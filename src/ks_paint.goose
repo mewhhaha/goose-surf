@@ -691,6 +691,21 @@ fn fill_span_alpha(es: Es&, y: i64, ix0: i64, ix1: i64, r: u8, g: u8, b: u8, a: 
 fn fill_shape(es: Es&, s: const Shape&, color: i64, alpha: f64) {
     let a = ((color & 255) as f64) / 255.0 * alpha;
     if a <= 0.0 { return; }
+    if es.sh_on {
+        // Decoration geometry joins glyph coverage before the blur.
+        // Clip the source to the mask, not the final compositing bounds.
+        let x0 = max(es.sh_x, floor(s.x0) as! i64);
+        let y0 = max(es.sh_y, floor(s.y0) as! i64);
+        let x1 = min(es.sh_x + es.sh_w, ceil_f(s.x1) as! i64);
+        let y1 = min(es.sh_y + es.sh_h, ceil_f(s.y1) as! i64);
+        let square = !is_round(s);
+        for y in y0..y1 { for x in x0..x1 {
+            let at = (y - es.sh_y) * es.sh_w + x - es.sh_x;
+            let cov = if square { a } else { a * shape_cov(s, (x as f64) + 0.5, (y as f64) + 0.5) };
+            es.sh_buf[at] = max(es.sh_buf[at], cov);
+        } }
+        return;
+    }
     let x0 = max(es.cx0, floor(s.x0) as! i64);
     let y0 = max(es.cy0, floor(s.y0) as! i64);
     let x1 = min(es.cx1, ceil_f(s.x1) as! i64);
@@ -834,6 +849,20 @@ fn mark_offset(es: Es&, box: i64, under: bool) -> f64 {
     }
     return offset;
 }
+fn emphasis_sesame(es: Es&, x: f64, y: f64, size: f64, color: i64, alpha: f64, open: bool) {
+    if size <= 0.0 || size * es.p_s > 1024.0 { return; }
+    if es.record_spans { es.span_failed = true; return; }
+    let old = es.pm;
+    let start = path_start(es);
+    // Rotate the narrow oval 45 degrees around the mark's center.
+    let c = 0.70710678118 * es.p_s;
+    es.pm = [c, c, -c, c, dev_x(es, x), dev_y(es, y)];
+    path_ellipse(es, 0.0, 0.0, size * 0.25, size * 0.11);
+    if open { path_ellipse(es, 0.0, 0.0, -size * 0.18, size * 0.057); }
+    es.pm = old;
+    let ink = (color & 0xFFFFFF00) | r0((color & 255) as f64 * alpha) as! i64;
+    fill_path(es, start, ink, dev_x(es, x - size * 0.5), dev_y(es, y - size * 0.5), size * es.p_s);
+}
 fn draw_emphasis(es: Es&, st: i64, f: Frag, x: f64, y: f64, color: i64, alpha: f64, vertical: bool) {
     let value = emphasis_value(es, st, "text-emphasis-style", "-webkit-text-emphasis-style");
     if value < 0 || str_eq_ascii(es, value, "none") { return; }
@@ -849,7 +878,7 @@ fn draw_emphasis(es: Es&, st: i64, f: Frag, x: f64, y: f64, color: i64, alpha: f
     let size = fs / 2.0;
     let face = style_face(es, st);
     let width = text_width(es, face, size, 0.0, mark, len);
-    let shown_mark, _glyph, _used, _c = next_glyph(es, face, mark, mark + len, false);
+    let shown_mark, glyph, _used, code = next_glyph(es, face, mark, mark + len, false);
     let above = fs * es.faces[face].em;
     let offset = if lay_has_ruby { mark_offset(es, f.box, under || left) } else { 0.0 };
     let base = if under { floor(y + fs - above + above * 0.5 + 0.45) + offset }
@@ -857,6 +886,11 @@ fn draw_emphasis(es: Es&, st: i64, f: Frag, x: f64, y: f64, color: i64, alpha: f
     let mid = x + (face_asc(es, face, fs) - face_desc(es, face, fs)) * 0.5;
     let mx = mid + (if left { -1.0 } else { 1.0 }) * (0.75 * fs + offset) - width * 0.5;
     let orient = if vertical { text_orientation(es, st) } else { -1 };
+    var combine_sesame = false;
+    if vertical && orient >= 0 && glyph == 0 && len == 1 && (code == 0xFE45 || code == 0xFE46) {
+        let combine, _style = kept_of(es, st, "text-combine-upright", "-webkit-text-combine", "", true);
+        combine_sesame = combine >= 0 && str_eq_ascii(es, combine, "all");
+    }
     let spacing = s_len(es, st, X_LETTER_SPACING, 0.0);
     var pen = if vertical { y } else { x };
     var prev: i64 = -1;
@@ -882,6 +916,12 @@ fn draw_emphasis(es: Es&, st: i64, f: Frag, x: f64, y: f64, color: i64, alpha: f
         }
         if pen - spacing <= start || !emphasis_eligible(first) { continue; }
         let center = (start + pen - spacing) * 0.5;
+        if combine_sesame {
+            // A combined upright run needs a visible mark even when the
+            // surrounding text face does not provide the sesame glyph.
+            emphasis_sesame(es, mx + width * 0.5, center, size, ink, alpha, code == 0xFE46);
+            continue;
+        }
         if vertical && orient < 0 {
             let at = if left { x - floor(fs - above * 0.5 + 0.45) - offset } else { x + ceil(above) + face_desc(es, face, size) + offset };
             draw_glyph_run(es, st, mark, len, center - width * 0.5, at, ink, alpha, 0.0, true, size);
@@ -2209,6 +2249,37 @@ fn deco_device(es: const Es&, x: f64, turn: i64) -> f64 {
     if turn < 0 { return -dev_y(es, -x); }
     return if turn > 0 { dev_y(es, x) } else { dev_x(es, x) };
 }
+struct DecorationLayer { style: i64 = -1, owner: i64 = -1, metrics: i64 = -1 }
+struct DecorationTint { lo: i64, hi: i64, color: i64 }
+fn draw_origin_line(es: Es&, layer: DecorationLayer, fi: i64, last: i64, x: f64, wide: f64,
+                    through: bool, turn: i64, shadow: i64, bit: i64, tints: const DecorationTint[:]) {
+    if tints.len == 0 {
+        draw_line_part(es, layer.style, fi, last, x, 0.0, wide, through, layer.owner, layer.metrics, turn, shadow, bit);
+        return;
+    }
+    // Clip each color to its own interval, keeping the same baseline,
+    // wave phase, and ink gaps. Do not double-paint translucent lines.
+    let left = es.cx0; let right = es.cx1;
+    var at = left;
+    for tint in tints {
+        let lo = max(at, min(right, tint.lo));
+        let hi = max(lo, min(right, tint.hi));
+        if lo > at {
+            es.cx0 = at; es.cx1 = lo;
+            draw_line_part(es, layer.style, fi, last, x, 0.0, wide, through, layer.owner, layer.metrics, turn, shadow, bit);
+        }
+        if hi > lo {
+            es.cx0 = lo; es.cx1 = hi;
+            draw_line_part(es, layer.style, fi, last, x, 0.0, wide, through, layer.owner, layer.metrics, turn, tint.color, bit);
+        }
+        at = hi;
+    }
+    if at < right {
+        es.cx0 = at; es.cx1 = right;
+        draw_line_part(es, layer.style, fi, last, x, 0.0, wide, through, layer.owner, layer.metrics, turn, shadow, bit);
+    }
+    es.cx0 = left; es.cx1 = right;
+}
 // Lines under, over (or, when `through`, through) a text fragment, from the
 // ancestors that decorate it.
 fn draw_lines(es: Es&, fi: i64, x: f64, through: bool, turn: i64 = 0, shadow: i64 = -1) {
@@ -2223,23 +2294,72 @@ fn draw_lines(es: Es&, fi: i64, x: f64, through: bool, turn: i64 = 0, shadow: i6
     var first = true;
     var was: i64 = -1;
     var line_style: i64 = -1;
+    let mask: i64 = if through { 4 } else { 3 };
+    var local = DecorationLayer {};
+    var layers: DecorationLayer[>..] = [];
     while p >= 0 {
         let q = es.boxes[p];
         if line_style < 0 && !q.anon && q.kind != BX_INLINE && q.kind != BX_TEXT { line_style = q.st; }
         if q.st >= 0 && q.st != was && s_kw(es, q.st, X_DISPLAY) != W_CONTENTS && (first || !q.anon || split_inline_owner(es, p) >= 0) {
             was = q.st;
-            draw_line_part(es, q.st, fi, last, x, 0.0, wide, through, p, line_style, turn, shadow);
+            if ((sv(es, q.st, X_TEXT_DECORATION_LINE).a as! i64) & mask) != 0 {
+                let layer = DecorationLayer { style: q.st, owner: p, metrics: line_style };
+                if local.style < 0 { local = layer; }
+                else { layers.push(layer); }
+            }
         }
         if es.quirks && q.node >= 0 && es.nodes[q.node].ns == 0 && es.nodes[q.node].name == A_TABLE { break; }
-        if !first && (q.kind != BX_INLINE && q.inl || q.out != 0) { break; }
+        // A ruby column is not an atomic inline for decoration propagation:
+        // the base inherits the decorating box's lines; the annotation does not.
+        if q.ruby == 3 || !first && (q.kind != BX_INLINE && q.inl && q.ruby != 1 || q.out != 0) { break; }
         first = false;
         p = q.parent;
+    }
+    if local.style < 0 { return; }
+    var tints: DecorationTint[>..] = [];
+    if turn == 0 && shadow < 0 && es.sel_lo.len > 0 {
+        let q = es.boxes[f.box];
+        if s_kw(es, q.st, X_USER_SELECT) != W_NONE && dict_or(es.sel_at, q.node, -1) >= 0 {
+            let selection = highlight_style(es, q.st, atom(es, "selection"));
+            if selection.st >= 0 && selection.recolor {
+                let color = s_color_own(es, selection.st);
+                for i in fi..last + 1 {
+                    let part = visible_fragment(es, i);
+                    let a, b = chosen_part(es, part, q.node);
+                    if b <= a { continue; }
+                    let l, r = part_bounds(es, part, a, b);
+                    let px = x + part.x - f.x;
+                    let lo = r0(dev_x(es, px + l)) as! i64;
+                    let hi = r0(dev_x(es, px + r)) as! i64;
+                    if hi <= lo { continue; }
+                    if tints.len > 0 && tints[tints.len - 1].hi == lo { tints[tints.len - 1].hi = hi; }
+                    else { tints.push(DecorationTint { lo: lo, hi: hi, color: color }); }
+                }
+            }
+        }
+    }
+    if layers.len == 0 {
+        draw_origin_line(es, local, fi, last, x, wide, through, turn, shadow, 7, tints[..]);
+        return;
+    }
+    // Outer decoration is below inner decoration at the same line level.
+    // Finish all underlines first; overlines are above them regardless of owner.
+    for bit in [1, 2, 4] {
+        if (mask & bit) == 0 { continue; }
+        for i in layers.len {
+            let layer = layers[layers.len - i - 1];
+            draw_origin_line(es, layer, fi, last, x, wide, through, turn, shadow, bit, tints[..]);
+        }
+        draw_origin_line(es, local, fi, last, x, wide, through, turn, shadow, bit, tints[..]);
     }
 }
 // An underline belongs to its decorating ancestor. Adjacent runs can
 // have different fonts, baselines and bidi levels. Only the two outside
 // edges take insets, even when those edges land on different lines.
 fn deco_neighbour(es: const Es&, start: i64, step: i64, owner: i64) -> i64 {
+    let source = es.frags[start].box;
+    let writing = s_kw(es, es.boxes[source].st, X_WRITING_MODE);
+    let source_root = ifc_root(es, source);
     var i = start + step;
     while i >= 0 && i < es.frags.len {
         let f = es.frags[i];
@@ -2249,16 +2369,22 @@ fn deco_neighbour(es: const Es&, start: i64, step: i64, owner: i64) -> i64 {
             if es.boxes[f.box].kind == BX_TEXT {
                 let root = ifc_root(es, f.box);
                 if root >= 0 && (i < es.boxes[root].f0 || i >= es.boxes[root].f0 + es.boxes[root].fn_) { return -1; }
+                // A propagated decoration restarts in an orthogonal
+                // formatting context, even when it shares an owner.
+                if root != source_root && s_kw(es, es.boxes[f.box].st, X_WRITING_MODE) != writing { return -1; }
             }
             var b: i64 = f.box;
             while b >= 0 {
                 if b == owner { return i; }
                 let q = es.boxes[b];
                 if es.quirks && q.node >= 0 && es.nodes[q.node].ns == 0 && es.nodes[q.node].name == A_TABLE { break; }
-                if q.out != 0 || q.kind != BX_INLINE && q.kind != BX_TEXT && q.inl { break; }
+                if q.ruby == 3 || q.out != 0 || q.kind != BX_INLINE && q.kind != BX_TEXT && q.inl && q.ruby != 1 { break; }
                 b = q.parent;
             }
-            return -1;
+            // Bidi order can put a different inline's text physically
+            // between two fragments of this sliced RTL decoration.
+            // Skip that text only within this same formatting context.
+            if !is_rtl(es, owner) || source_root < 0 || ifc_root(es, f.box) != source_root { return -1; }
         }
         i += step;
     }
@@ -2324,6 +2450,13 @@ fn deco_insets(es: Es&, st: i64, b: i64, fi: i64, last: i64, wide: f64, turn: i6
             while i >= 0 && (!clone || es.frags[i].base == first.base) { span += deco_span(es.frags[i], turn); i = deco_neighbour(es, i, -1, owner); }
             i = next;
             while i >= 0 && (!clone || es.frags[i].base == first.base) { span += deco_span(es.frags[i], turn); i = deco_neighbour(es, i, 1, owner); }
+            // The decorating inline's own padding and borders are not
+            // painted, but they are part of the percentage basis.
+            let q = es.boxes[owner];
+            if q.kind == BX_INLINE {
+                if turn == 0 { span += lb_pl(es, q) + lb_pr(es, q) + lb_bl(es, q) + lb_br(es, q); }
+                else { span += lb_pt(es, q) + lb_pb(es, q) + lb_bt(es, q) + lb_bb(es, q); }
+            }
         }
         let old = es.cx_st;
         let old_zoom = es.cx_zoom;
@@ -2340,18 +2473,135 @@ fn deco_insets(es: Es&, st: i64, b: i64, fi: i64, last: i64, wide: f64, turn: i6
     if !right { z = 0.0; }
     return a, z;
 }
-fn draw_line_part(es: Es&, st: i64, fi: i64, last: i64, x: f64, lo: f64, hi: f64, through: bool, owner: i64, line_style: i64 = -1, turn: i64 = 0, shadow: i64 = -1) {
+// Compute two MVAR deltas using the active weight and explicit CSS axes.
+// The item store is bounded by the table length, including every row and region.
+fn underline_var(es: Es&, face: i64, st: i64) -> f64, f64 {
+    let f = es.faces[face];
+    let end = f.mvar + f.mvar_len;
+    let fend = f.fvar + f.fvar_len;
+    if f.mvar <= 0 || f.mvar_len < 12 || end > es.fdata.len ||
+        f.fvar <= 0 || f.fvar_len < 16 || fend > es.fdata.len || fu16(es, f.mvar) != 1 { return 0.0, 0.0; }
+    let stride = fu16(es, f.mvar + 6);
+    let records = fu16(es, f.mvar + 8);
+    let store = f.mvar + fu16(es, f.mvar + 10);
+    if stride < 8 || f.mvar + 12 + records * stride > store || store + 8 > end || fu16(es, store) != 1 { return 0.0, 0.0; }
+    let regions = store + fu32(es, store + 2);
+    let data_count = fu16(es, store + 6);
+    if store + 8 + data_count * 4 > end || regions + 4 > end { return 0.0, 0.0; }
+    let axes = fu16(es, f.fvar + 8);
+    let axis_size = fu16(es, f.fvar + 10);
+    let axis_at = f.fvar + fu16(es, f.fvar + 4);
+    if axes == 0 || axes > 64 || axis_size < 20 || axis_at + axes * axis_size > fend ||
+        fu16(es, regions) != axes { return 0.0, 0.0; }
+    let region_count = fu16(es, regions + 2);
+    if regions + 4 + axes * 6 * region_count > end { return 0.0, 0.0; }
+    let settings, _owner = kept_of(es, st, "font-variation-settings", "", "", true);
+    let mark = es.vt.len;
+    if settings >= 0 {
+        let s = es.strs[settings];
+        css_tokens(es, s.start, s.start + s.len);
+    }
+    var coords: f64[>..] = [];
+    for i in axes {
+        let a = axis_at + i * axis_size;
+        let tag = fu32(es, a);
+        var z = if tag == 0x77676874 && i == f.axis { f.wght } else { 0.0 };
+        let lo = fixed(es, a + 4);
+        let mid = fixed(es, a + 8);
+        let hi = fixed(es, a + 12);
+        var j = mark;
+        while j + 1 < es.vt.len {
+            let key = es.vt[j];
+            let val = es.vt[j + 1];
+            if key.t != VT_STR || val.t != VT_NUM { break; }
+            let s = es.strs[key.s];
+            if s.len == 4 {
+                var code: i64 = 0;
+                for k in 4 { code = code * 256 + es.units[s.start + k] as i64; }
+                if code == tag {
+                    let x = min(hi, max(lo, val.a));
+                    z = if x < mid && mid > lo { (x - mid) / (mid - lo) }
+                        else if x > mid && hi > mid { (x - mid) / (hi - mid) } else { 0.0 };
+                }
+            }
+            j += 2;
+            if j < es.vt.len && es.vt[j].t == VT_CHAR && es.vt[j].s == 44 { j += 1; } else { break; }
+        }
+        coords.push(z);
+    }
+    es.vt.resize(mark);
+    var position = 0.0;
+    var thickness = 0.0;
+    for i in records {
+        let rec = f.mvar + 12 + i * stride;
+        let tag = fu32(es, rec);
+        if tag != 0x756e646f && tag != 0x756e6473 { continue; }  // undo, unds
+        let outer = fu16(es, rec + 4);
+        let inner = fu16(es, rec + 6);
+        if outer >= data_count { continue; }
+        let data = store + fu32(es, store + 8 + outer * 4);
+        if data + 6 > end || inner >= fu16(es, data) { continue; }
+        let word_flag = fu16(es, data + 2);
+        let words = word_flag & 0x7fff;
+        let unit: i64 = if (word_flag & 0x8000) != 0 { 2 } else { 1 };
+        let n = fu16(es, data + 4);
+        if words > n { continue; }
+        let row = (n + words) * unit;
+        let start = data + 6 + n * 2 + inner * row;
+        if start + row > end { continue; }
+        var delta = 0.0;
+        var q = start;
+        for k in n {
+            let width = if k < words { unit * 2 } else { unit };
+            let d = if width == 4 { fi16(es, q) * 65536 + fu16(es, q + 2) }
+                else if width == 2 { fi16(es, q) } else { fi8(es, q) };
+            q += width;
+            let index = fu16(es, data + 6 + k * 2);
+            if d == 0 || index >= region_count { continue; }
+            let r = regions + 4 + index * axes * 6;
+            var part = 1.0;
+            for a in axes {
+                let t = r + a * 6;
+                part *= var_part(coords[a], f2d14(es, t), f2d14(es, t + 2), f2d14(es, t + 4));
+            }
+            delta += (d as f64) * part;
+        }
+        if tag == 0x756e646f { position = delta; } else { thickness = delta; }
+    }
+    return position, thickness;
+}
+fn draw_line_part(es: Es&, st: i64, fi: i64, last: i64, x: f64, lo: f64, hi: f64, through: bool, owner: i64, line_style: i64 = -1, turn: i64 = 0, shadow: i64 = -1, mask: i64 = 7) {
     let f = visible_fragment(es, fi);
     let lines = sv(es, st, X_TEXT_DECORATION_LINE).a as! i64;
     var want = lines & 3;
     if through { want = lines & 4; }
+    want = want & mask;
     if want != 0 {
         if es.record_spans { es.span_failed = true; return; }
         // Propagated decorations restart at the nearest block. Keep
         // the ancestor's color and style, but use the local font metrics.
         let metrics = if line_style >= 0 { line_style } else { st };
         let size = s_fs(es, metrics) * es.p_s;
-        let th = deco_length(es, st, X_TEXT_DECORATION_THICKNESS, size, max(1.0, size / 10.0), true);
+        let face = style_face(es, metrics);
+        let fnt = es.faces[face];
+        let thickness = s_kw(es, st, X_TEXT_DECORATION_THICKNESS);
+        let use_thickness = thickness >= 0 && str_eq_ascii(es, thickness, "from-font") &&
+            fnt.has_underline_pos && fnt.underline_th > 0 && fnt.upem > 0.0;
+        var font_position = false;
+        if turn == 0 && (want & 1) != 0 && fnt.has_underline_pos && fnt.upem > 0.0 {
+            let pos, _style = kept_of(es, st, "text-underline-position", "", "", true);
+            font_position = pos >= 0 && has_word(es, pos, "from-font");
+        }
+        var pos_delta = 0.0;
+        var th_delta = 0.0;
+        if fnt.mvar > 0 && (font_position || use_thickness) {
+            let dp, dt = underline_var(es, face, metrics);
+            pos_delta = dp;
+            th_delta = dt;
+        }
+        let default_th = if use_thickness { max(1.0, r0(((fnt.underline_th as f64) + th_delta) * size / fnt.upem)) }
+            else { max(1.0, size / 10.0) };
+        let th = deco_length(es, st, X_TEXT_DECORATION_THICKNESS, size, default_th, true);
         // A propagated underline stays on the decorating baseline even
         // when an inline descendant raises or lowers its own text.
         var shift = 0.0;
@@ -2364,15 +2614,35 @@ fn draw_line_part(es: Es&, st: i64, fi: i64, last: i64, x: f64, lo: f64, hi: f64
         }
         let base = if turn == 0 { r0(dev_y(es, es.boxes[f.box].ay + f.base - shift)) }
             else { -turn as f64 * r0(dev_x(es, es.boxes[f.box].ax + f.base + turn as f64 * shift)) };
-        let face = style_face(es, metrics);
         let asc = face_asc(es, face, s_fs(es, metrics)) * es.p_s;
         let c = if shadow >= 0 { shadow } else { s_color(es, st, X_TEXT_DECORATION_COLOR) };
         if (c & 255) == 0 { return; }
         let style = s_kw(es, st, X_TEXT_DECORATION_STYLE);
         let l, r = deco_insets(es, st, owner, fi, last, hi - lo, turn);
-        let x0 = deco_device(es, x + lo + l, turn);
-        let x1 = deco_device(es, x + hi - r, turn);
+        var x0 = deco_device(es, x + lo + l, turn);
+        var x1 = deco_device(es, x + hi - r, turn);
+        // Snap explicit RTL insets like the corresponding clipping edges.
+        // Leave the untouched sides and un-inset glyph geometry alone.
+        if turn == 0 && owner >= 0 && (l != 0.0 || r != 0.0) && is_rtl(es, owner) {
+            if l != 0.0 { x0 = r0(x0); }
+            if r != 0.0 { x1 = r0(x1); }
+        }
         if x1 <= x0 { return; }
+        var wave_origin = x0;
+        if turn == 0 && owner >= 0 && style == atom(es, "wavy") {
+            let root = ifc_root(es, f.box);
+            var decorating = owner;
+            // Anonymous text or inline continuations can share the
+            // decorator's style. Match the same owner used for insets.
+            while es.boxes[decorating].parent >= 0 && es.boxes[es.boxes[decorating].parent].st == st {
+                decorating = es.boxes[decorating].parent;
+            }
+            if root >= 0 && es.boxes[root].st == st { decorating = root; }
+            let decor_box = es.boxes[decorating];
+            if decor_box.kind != BX_INLINE && decor_box.kind != BX_TEXT {
+                wave_origin = deco_device(es, decor_box.ax + lb_bl(es, decor_box) + lb_pl(es, decor_box), turn);
+            }
+        }
         let wm = s_kw(es, es.boxes[f.box].st, X_WRITING_MODE);
         let central = turn != 0 && text_orientation(es, es.boxes[f.box].st) >= 0 && (wm == W_VERTICAL_RL || wm == W_VERTICAL_LR);
         var right = false;
@@ -2389,9 +2659,15 @@ fn draw_line_part(es: Es&, st: i64, fi: i64, last: i64, x: f64, lo: f64, hi: f64
         }
         let edge = floor(size / 2.0) + 1.0;
         if (want & 1) != 0 {
-            let auto = if central { 0.0 } else { max(1.0, ceil_f(th / 2.0)) };
+            var auto = if central { 0.0 } else { max(1.0, ceil_f(th / 2.0)) };
+            var font_offset = 0.0;
+            if font_position {
+                // post measures the top of the line above the baseline.
+                font_offset = -((fnt.underline_pos as f64) + pos_delta) * size / fnt.upem;
+                auto = 0.0;
+            }
             let offset = deco_length(es, st, X_TEXT_UNDERLINE_OFFSET, size, auto, false);
-            let y = if right { center - edge - offset - th } else if central { center + edge + offset } else { base + offset };
+            let y = if right { center - edge - offset - th } else if central { center + edge + offset } else { base + font_offset + offset };
             es.gaps.clear();
             if s_kw(es, st, X_TEXT_DECORATION_SKIP_INK) != W_NONE {
                 let top = y - base - shift * es.p_s;
@@ -2400,14 +2676,14 @@ fn draw_line_part(es: Es&, st: i64, fi: i64, last: i64, x: f64, lo: f64, hi: f64
                     ink_gaps(es, g, x + deco_start(g, turn) - deco_start(f, turn), top, top + th, min(th, 13.0), turn);
                 }
             }
-            draw_deco(es, style, x0, x1, floor(y + 0.5), th, c, if right { -1.0 } else { 1.0 }, turn);
+            draw_deco(es, style, x0, x1, floor(y + 0.5), th, c, if right { -1.0 } else { 1.0 }, turn, wave_origin);
         }
         es.gaps.clear();
         if (want & 2) != 0 {
             let y = if right { center + edge } else if central { center - edge - th } else { base - asc - max(1.0, floor(th)) };
-            draw_deco(es, style, x0, x1, floor(y + 0.5), th, c, if right { 1.0 } else { -1.0 }, turn);
+            draw_deco(es, style, x0, x1, floor(y + 0.5), th, c, if right { 1.0 } else { -1.0 }, turn, wave_origin);
         }
-        if (want & 4) != 0 { draw_deco(es, style, x0, x1, floor((if central { center } else { base - asc / 3.0 }) - th / 2.0 + 0.5), th, c, 0.0, turn); }
+        if (want & 4) != 0 { draw_deco(es, style, x0, x1, floor((if central { center } else { base - asc / 3.0 }) - th / 2.0 + 0.5), th, c, 0.0, turn, wave_origin); }
     }
 }
 // Is the fragment after fi more of the same text on its line?
@@ -2466,14 +2742,14 @@ fn ink_gaps(es: Es&, f: Frag, x: f64, y0: f64, y1: f64, room: f64, turn: i64) {
     es.segs.clear();
 }
 // One line of a decoration, without the parts in es.gaps.
-fn draw_deco(es: Es&, style: i64, x0: f64, x1: f64, y: f64, th: f64, c: i64, side: f64, turn: i64) {
+fn draw_deco(es: Es&, style: i64, x0: f64, x1: f64, y: f64, th: f64, c: i64, side: f64, turn: i64, wave_origin: f64) {
     var from = x0;
     var i: i64 = 0;
     loop {
         var to = x1;
         var next = x1;
         if i + 1 < es.gaps.len { to = min(x1, es.gaps[i]); next = min(x1, es.gaps[i + 1]); }
-        if to > from { deco_part(es, style, x0, x1, from, to, y, th, c, side, turn); }
+        if to > from { deco_part(es, style, x0, x1, from, to, y, th, c, side, turn, wave_origin); }
         from = max(from, next);
         if i + 1 >= es.gaps.len || from >= x1 { return; }
         i += 2;
@@ -2484,7 +2760,7 @@ fn deco_shape(es: Es&, s: const Shape&, c: i64, turn: i64) {
     else if turn > 0 { let rotated = Shape { x0: -s.y1, y0: s.x0, x1: -s.y0, y1: s.x1 }; fill_shape(es, rotated, c, 1.0); }
     else { let rotated = Shape { x0: s.y0, y0: -s.x1, x1: s.y1, y1: -s.x0 }; fill_shape(es, rotated, c, 1.0); }
 }
-fn deco_part(es: Es&, style: i64, x0: f64, x1: f64, from: f64, to: f64, y: f64, th: f64, c: i64, side: f64, turn: i64) {
+fn deco_part(es: Es&, style: i64, x0: f64, x1: f64, from: f64, to: f64, y: f64, th: f64, c: i64, side: f64, turn: i64, wave_origin: f64) {
     let t = max(1.0, floor(th));
     if style == W_DOTTED || style == W_DASHED {
         var on = t;
@@ -2521,7 +2797,7 @@ fn deco_part(es: Es&, style: i64, x0: f64, x1: f64, from: f64, to: f64, y: f64, 
         let mid = y + w / 2.0 + side * (w + 1.0);
         var px = floor(from);
         while px < to {
-            let at = px + 0.5 - x0;
+            let at = px + 0.5 - wave_origin;
             let u = at - floor(at / (step * 2.0)) * step * 2.0;
             var a = 0.0;
             var z = 1.0;
@@ -2608,12 +2884,19 @@ fn draw_shadows_at(es: Es&, st: i64, f: Frag, x: f64, y: f64, fi: i64 = -1) {
             es.p_y = py;
             continue;
         }
-        blur_text(es, st, f, x + l0, y + l1, l2 * es.p_s / 2.0, color);
+        // Use the same translated backdrop for text and decoration masks.
+        let px = es.p_x;
+        let py = es.p_y;
+        es.p_x -= l0;
+        es.p_y -= l1;
+        blur_text(es, st, f, x, y, l2 * es.p_s / 2.0, color, fi);
+        es.p_x = px;
+        es.p_y = py;
     }
     es.vt.resize(mark);
 }
 // Text blurred, its baseline at (x, y).
-fn blur_text(es: Es&, st: i64, f: Frag, x: f64, y: f64, sigma: f64, color: i64) {
+fn blur_text(es: Es&, st: i64, f: Frag, x: f64, y: f64, sigma: f64, color: i64, fi: i64) {
     let r = ceil_f(sigma * 2.5) as! i64;
     let size = s_fs(es, st) * es.p_s;
     let down = es.boxes[f.box].vertical_stack;
@@ -2630,7 +2913,11 @@ fn blur_text(es: Es&, st: i64, f: Frag, x: f64, y: f64, sigma: f64, color: i64) 
     es.sh_buf.resize(w * h, 0.0);
     es.sh_tmp.resize(w * h, 0.0);
     es.sh_on = true;
+    let turn = if !down { 0 } else if s_kw(es, st, X_WRITING_MODE) == W_SIDEWAYS_LR { -1 } else { 1 };
+    let pen = if turn == 0 { x } else if turn > 0 { y } else { -y - f.h };
+    if fi >= 0 { draw_lines(es, fi, pen, false, turn, 255); }
     draw_oriented_run(es, st, f, x, y, 255);
+    if fi >= 0 { draw_lines(es, fi, pen, true, turn, 255); }
     es.sh_on = false;
     var ks: f64[512] = [0.0; 512];
     let rr = min(r, 255);
@@ -7663,6 +7950,8 @@ fn paint_overlay(es: Es&, rects: Val) {
     }
 }
 recursive fn cdp_screenshot(es: Es&, id: i64, p: Val, caret: Val) {
+    let profile = param_true(es, p, "profileCast") && param(es, p, "castViewport").k == VK_OBJ;
+    let begin = if profile { page_ticks(es) } else { 0 };
     if es.hi_used {
         let had = es.hi_spans.len > 0;
         es.hi_at.clear();
@@ -7754,6 +8043,7 @@ recursive fn cdp_screenshot(es: Es&, id: i64, p: Val, caret: Val) {
         es.itmp.clear();
     } else { paint(es, x, y, s, pw as! i64, ph as! i64); paint_caret(es, caret); paint_overlay(es, overlay); paint_overlay_quads(es, overlay_q); }
     if has_overlay { es.frame_ready = false; es.raster_ver = -1; }
+    let painted = if profile { page_ticks(es) } else { 0 };
     var top: i64 = 0;
     var height = es.ph;
     if jpeg { jpeg_encode(es, param_num(es, p, "quality", 80.0) as! i64); }
@@ -7776,10 +8066,15 @@ recursive fn cdp_screenshot(es: Es&, id: i64, p: Val, caret: Val) {
         }
     }
     else { png_deflate(es); }
+    let encoded = if profile { page_ticks(es) } else { 0 };
     // Keep the image response data-only for the native transport.
     if param_true(es, p, "reportRaster") {
         out(es, "{\"raster\":"); out_int(es, id);
         out(es, ",\"partial\":"); out_bool(es, es.frame_partial);
+        if profile {
+            out(es, ",\"paintTicks\":"); out_int(es, painted - begin);
+            out(es, ",\"encodeTicks\":"); out_int(es, encoded - painted);
+        }
         if stream.k == VK_OBJ {
             out(es, ",\"frame\":"); out_int(es, frame);
             out(es, ",\"viewport\":["); out_num(es, x); out(es, ","); out_num(es, y);

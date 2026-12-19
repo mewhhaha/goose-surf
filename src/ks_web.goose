@@ -519,6 +519,7 @@ fn web_init(es: Es&) {
     web_fn(es, o, "selectionRange", 1649);
     web_fn(es, o, "skipsContents", 1650);
     web_fn(es, o, "atScrollOrigin", 1651);
+    web_fn(es, o, "parserForm", 1652);
     web_fn(es, o, "scrollAnchor", 1618);
     web_fn(es, o, "rects", 1455);
     web_fn(es, o, "viewport", 1456);
@@ -1106,6 +1107,9 @@ fn simple_attribute(es: Es&, op: i64, base: i64, argc: i64, n: i64, ws: i64) -> 
             str_eq_ascii(es, name, "title") || str_eq_ascii(es, name, "role") { key = intern(es, name); }
         else { return false; }
     }
+    // An ID can retarget a custom form control elsewhere in the tree.
+    // Only that operation needs the JS path when such callbacks exist.
+    if key == A_ID && es.els[ws + 5] != PV_FALSE { return false; }
     text_escape(es, value);
     attr_set(es, n, key, value.r);
     es.stack[base - 2] = v_undef();
@@ -1135,7 +1139,7 @@ fn host_leaf(es: Es&, op: i64, base: i64, argc: i64) -> bool {
     }
     if op == 5 || op == 9 { return false; } // guarded in scan_items and host_get
     let w = es.dom_watch;
-    if w < 0 || es.realms.len != 1 || es.objs[w].el_len != 5 || es.objs[w].el_cap < 5 { return false; }
+    if w < 0 || es.realms.len != 1 || es.objs[w].el_len != 6 || es.objs[w].el_cap < 6 { return false; }
     let ws: i64 = es.objs[w].el_start;
     let u4 = es.els[ws + 4];
     if u4 != PV_FALSE && u4 != PV_UNDEF && u4 != PV_NULL && truthy(es, val_unpack(u4)) { return false; }
@@ -2504,6 +2508,11 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         let nv = nd_value(es, n);
         if nv >= 0 { el_push(es, l, v_str(nv)); } else { el_push(es, l, v_str(A_EMPTY)); }
         return v_obj(l), true;
+    }
+    if id == 1652 {
+        let n = node_of(es, a0);
+        if n < 0 { throw_type(es, "Illegal invocation"); return v_undef(), false; }
+        return v_node(es, parsed_form_get(es, n)), true;
     }
     if id >= 1450 { return native_layout(es, id, a0, a1, a2); }
     if id == 1400 {

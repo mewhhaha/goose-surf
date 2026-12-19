@@ -4948,6 +4948,11 @@ fn style_partial(es: Es&) {
     // A sole text edit can leave every computed style intact.
     let same = es.flow_ver == es.dom_ver && es.flow_edit > 0 && es.sd_nodes.len == 0;
     if !same {
+        // Highlight selectors and inherited pseudo styles can change even
+        // when ordinary computed values and the box tree are reusable.
+        // Old style indices can survive an incremental cascade.
+        es.hi_cached.clear();
+        es.hi_styles.clear();
         if es.flow_edit < 0 || es.sd_nodes.len != 1 || es.sd_nodes[0] != es.flow_node { es.flow_ver = -1; }
         if es.flow_ver == es.dom_ver {
             cls_cache_gen += 1;
@@ -6202,7 +6207,9 @@ fn highlight_style(es: Es&, st: i64, pe: i64) -> HighlightStyle {
             es.cx_lh = base;
             style_building = true;
             es.cq_self = true;
+            es.hi_recolor = h.recolor;
             style_apply(es, ps, 0);
+            h.recolor = es.hi_recolor;
             es.cq_self = false;
             style_building = false;
             h.st = ps;
@@ -8683,7 +8690,12 @@ fn inline_alignment(es: const Es&, st: i64) -> i64 {
 // Compute a specified value into the style.
 // Calculations may come out beyond what a property allows.
 recursive fn style_set(es: Es&, st: i64, p: i64, v: CVal) {
-    if es.cq_self && !highlight_property(p) { return; }
+    if es.cq_self {
+        if !highlight_property(p) { return; }
+        if p == X_COLOR && !(v.k == CV_KW && (v.s == W_INHERIT || v.s == W_UNSET)) {
+            es.hi_recolor = !(v.k == CV_KW && v.s == W_CURRENTCOLOR);
+        }
+    }
     // A later vertical-align resets a previous alignment-baseline.
     if p == X_VERTICAL_ALIGN && inline_alignment(es, st) >= 0 {
         style_keep(es, st, atom(es, "alignment-baseline"), W_BASELINE);

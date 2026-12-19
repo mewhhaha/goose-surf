@@ -2214,7 +2214,7 @@ const tracksOf = s => {
   const list = [...tracks];
   if (tree) list.tree = $.version(true);
   if (s.owner) watchContext(s.owner,local && live.has(s.owner) ? s.target : null);
-  list.samples = sharedSamples(list);
+  list.samples = local || tree ? null : sharedSamples(list);
   list.stable = !tree && !list.some(track => track[0].startsWith('--'));
   return s.tracks = list;
 };
@@ -2607,14 +2607,18 @@ const completePlayback = (onlyDriven = false) => {
     if (clock === null && st.pending && st.driven) continue;
     waitingPlayback.delete(a);
     if (clock === null || !st.pending) continue;
-    if (st.paused && st.driven) {
+    if (st.paused) {
       if (st.hold === null) st.hold = (clock - (st.start ?? 0)) * st.rate;
       st.start = null;
     }
+    // A rate change can be pending while the old start time is still
+    // resolved. Sample with the old rate at readiness, not request time.
+    if (!st.driven && !st.paused && st.nextRate !== undefined && st.hold === null && st.start !== null)
+      st.hold = (clock - st.start) * st.rate;
     applyPendingRate(st);
     if (!st.paused) {
-      st.start = st.driven && st.autoAlign
-        ? (st.rate < 0 ? animEnd(st) : 0) : clock - (st.rate ? st.hold / st.rate : 0);
+      if (st.driven && st.autoAlign) st.start = st.rate < 0 ? animEnd(st) : 0;
+      else if (st.hold !== null || st.start === null) st.start = clock - (st.rate ? st.hold / st.rate : 0);
       if (st.driven && st.autoAlign) st.hold = null;
       st.autoAlign = false;
       if (st.driven && st.rate === 0) st.hold = 0;
@@ -2654,7 +2658,17 @@ const rangeScale = st => {
 };
 const publicTime = (st, n) => n === null || !st.driven ? n : CSSFACTORIES.percent(n / progressScale(st) * rangeScale(st));
 const toLocalTime = (st, v) => {
-  if (!st.driven) return +v;
+  if (!st.driven) {
+    if (v instanceof G.CSSNumericValue) {
+      // A time-valued Typed OM expression must convert to milliseconds;
+      // dimensionless numbers are also accepted as milliseconds.
+      try { return G.CSSNumericValue.prototype.to.call(v, 'ms').value; }
+      catch { return G.CSSNumericValue.prototype.to.call(v, 'number').value; }
+    }
+    const value = +v;
+    if (!Number.isFinite(value)) throw new TypeError('Expected finite animation time');
+    return value;
+  }
   if (v?.unit !== 'percent') throw new TypeError('Expected percentage time');
   return v.value * progressScale(st) / (rangeScale(st) || 1);
 };
@@ -2683,7 +2697,8 @@ const animPlayState = st => {
   const t = animNow(st);
   if (t === null) return st.start === null && !st.pending ? 'idle' : 'running';
   if (st.start === null && !st.pending) return 'paused';
-  return (st.rate > 0 && t >= animEnd(st)) || (st.rate < 0 && t <= 0) ? 'finished' : 'running';
+  const rate = st.nextRate ?? st.rate;
+  return (rate > 0 && t >= animEnd(st)) || (rate < 0 && t <= 0) ? 'finished' : 'running';
 };
 const animChanged = (self, st) => {
   checked = sampledVersion = -1;
@@ -2717,7 +2732,9 @@ const animSettle = (self, st, explicit = false) => {
     if (st.pending && !(explicit && st.driven)) {
       const clock = animClock(st);
       if (clock === null) return;
-      st.start = clock - st.hold / st.rate;
+      const local = animNow(st);
+      applyPendingRate(st);
+      st.start = clock - local / st.rate;
       becomeReady(self);
     }
     st.told = true;
@@ -2861,13 +2878,16 @@ class Animation extends EventTarget {
       st.paused = st.hold !== null;
     } else {
       st.start = start; st.hold = null; st.paused = false;
-      if (st.driven) {
+      // An explicit start-time seek can place the playhead beyond an
+      // endpoint. Hold that exact position instead of clamping it on the next tick.
+      if (st.driven || st.rate !== 0) {
         const t = animNow(st);
         if (t !== null && (st.rate > 0 ? t >= animEnd(st) : t <= 0)) st.hold = t;
       }
     }
     if (st.kind === 'css' && paused !== st.paused) st.scriptPlay = true;
     animChanged(this, st);
+    if (!st.driven) animSettle(this, st);
   }
   get currentTime() { return publicTime(this[MOTION], animNow(this[MOTION])); }
   set currentTime(v) {
@@ -2883,7 +2903,7 @@ class Animation extends EventTarget {
       st.hold = v;
       if (st.driven) st.start = null;
     }
-    if (st.paused) becomeReady(this);
+    if (st.paused) { st.start = null; applyPendingRate(st); becomeReady(this); }
     animChanged(this, st); animSettle(this, st);
   }
   get playbackRate() { return this[MOTION].rate; }
@@ -2924,23 +2944,30 @@ class Animation extends EventTarget {
   }
   play() {
     const st = this[MOTION], end = animEnd(st);
-    const previous = animNow(st);
+    const previous = animNow(st), rate = st.nextRate ?? st.rate;
     let t = previous;
-    if (st.rate >= 0 && (t === null || t < 0 || t >= end)) t = 0;
-    else if (st.rate < 0 && (t === null || t <= 0 || t > end)) { if (end === Infinity) fail('InvalidStateError', "Failed to execute 'play' on 'Animation': Cannot play reversed Animation with infinite target effect end."); t = end; }
+    if (rate >= 0 && (t === null || t < 0 || t >= end)) t = 0;
+    else if (rate < 0 && (t === null || t <= 0 || t > end)) { if (end === Infinity) fail('InvalidStateError', "Failed to execute 'play' on 'Animation': Cannot play reversed Animation with infinite target effect end."); t = end; }
     if (st.kind === 'css' && !moving) st.scriptPlay = true;
-    if (!st.driven && previous === t && !st.paused && (st.pending || st.start !== null && animPlayState(st) === 'running')) return;
+    if (!st.driven && previous === t && !st.paused &&
+        (st.pending || st.nextRate === undefined && st.start !== null && animPlayState(st) === 'running')) return;
     if (st.gone && !st.free) {
       st.free = true;
       st.group = undefined;
       st.index = 0;
       st.seq = ++animationSeq;
     }
+    // Aborting a pending pause without a seek keeps the running clock.
+    const keepStart = !st.driven && previous === t &&
+      (st.paused ? st.pending : st.nextRate !== undefined) &&
+      st.start !== null && st.hold === null;
     st.paused = false;
-    st.start = null;
-    // A scroll timeline keeps its last sample until the pending play
-    // aligns to the range. On first play that sample is unresolved.
-    st.hold = st.driven ? previous : t;
+    if (!keepStart) {
+      st.start = null;
+      // A scroll timeline keeps its last sample until the pending play
+      // aligns to the range. On first play that sample is unresolved.
+      st.hold = st.driven ? previous : t;
+    }
     if (st.driven) st.autoAlign = true;
     requestPlayback(this);
     animChanged(this, st);
@@ -2958,9 +2985,8 @@ class Animation extends EventTarget {
     if (st.driven) {
       st.hold = null;
       st.autoAlign = false;
-    } else {
+    } else if (st.start === null) {
       st.hold = t;
-      st.start = null;
     }
     st.paused = true;
     requestPlayback(this);
@@ -2997,18 +3023,18 @@ class Animation extends EventTarget {
     K.motionNow();
   }
   reverse() {
-    const s = this[MOTION];
-    if (s.driven) {
-      if (animClock(s) === null) fail('InvalidStateError', 'Inactive timeline');
-      s.nextRate = -(s.nextRate ?? s.rate) || 0;
+    const st = this[MOTION];
+    if (animClock(st) === null) fail('InvalidStateError', 'Inactive timeline');
+    const before = st.nextRate, override = st.scriptPlay;
+    const wasRunning = !st.driven && animPlayState(st) === 'running';
+    st.nextRate = -(before ?? st.rate) || 0;
+    try {
       this.play();
-      return;
+    } catch (error) {
+      st.nextRate = before;
+      throw error;
     }
-    // Rebase the start time at the old playhead before changing direction.
-    const st = this[MOTION], running = animPlayState(st) === 'running', override = st.scriptPlay;
-    this.playbackRate = -this.playbackRate;
-    this.play();
-    if (running) st.scriptPlay = override;
+    if (wasRunning) st.scriptPlay = override;
   }
   updatePlaybackRate(r) {
     if (!this[MOTION]) illegal();
@@ -3021,12 +3047,12 @@ class Animation extends EventTarget {
       animChanged(this, st);
       return;
     }
-    if (st.driven && (st.pending || animPlayState(st) === 'running')) {
-      if (!st.pending) {
-        st.hold = animNow(st);
-        requestPlayback(this);
-      }
+    if (st.pending) { st.nextRate = +r; return; }
+    const current = animNow(st);
+    if (current !== null && animPlayState(st) === 'running') {
       st.nextRate = +r;
+      if (st.driven) st.hold = current;
+      requestPlayback(this);
       return;
     }
     this.playbackRate = r;

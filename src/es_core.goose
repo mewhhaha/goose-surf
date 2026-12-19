@@ -380,6 +380,7 @@ struct RememberedSize {
     offscreen: bool = false, placed: bool = false,
     selected: bool = false, next_selected: bool = false,
 }
+struct ParserForm { control: i64, owner: i64 }
 struct DNodeExt {
     remembered: i32 = -1,
     creation_trace: i32 = -1,
@@ -582,6 +583,8 @@ struct BaseAxis {
 }
 struct Face {
     names: i64 = 0, names_len: i64 = 0,  // OpenType name table, including collection faces
+    underline_pos: i64 = 0, underline_th: i64 = 0, has_underline_pos: bool = false,
+    mvar: i64 = 0, mvar_len: i64 = 0, fvar_len: i64 = 0,
     em: f64 = 0.0,                    // how much of an em is above the baseline
     ok: bool = false, at: i64 = 0, upem: f64 = 2048.0, asc: f64 = 0.0, desc: f64 = 0.0, gap: f64 = 0.0,
     cmap: i64 = -1, loca: i64 = 0, glyf: i64 = 0, hmtx: i64 = 0, nhm: i64 = 0, vmtx: i64 = 0, nvm: i64 = 0, vert_at: i64 = 0, vert_n: i64 = 0, nglyphs: i64 = 0, long_loca: bool = false, xh: f64 = 0.0, cap: f64 = 0.0,
@@ -705,7 +708,7 @@ struct LBox {
 }
 // k: 1 text, 2 inline box. s/n is a range of es.ltext; d0/dn of the DOM text.
 struct HighlightSpan { pe: i64, lo: i64, hi: i64, next: i64 }
-struct HighlightStyle { st: i64 = -1, fg: bool = false, bg: bool = false, shadow: bool = false }
+struct HighlightStyle { st: i64 = -1, fg: bool = false, bg: bool = false, shadow: bool = false, recolor: bool = false }
 // A hanging end contributes ink and selection geometry but no scroll
 // range. Negative for a left overhang. Fits before the aligned coordinates.
 struct Frag { k: u8, box: i32, st: i32 = -1, hang: f32 = 0.0, x: f64, y: f64, w: f64, h: f64, base: f64 = 0.0, s: i32 = 0, n: i32 = 0, d0: i32 = 0, dn: i32 = 0, rev: bool = false, lo: bool = false, ro: bool = false, trim_start: bool = false, cut: i32 = -1 }
@@ -1175,6 +1178,9 @@ root struct Es {
     hp_fmt: i64[>..] = [],
     hp_tmodes: i64[>..] = [],
     hp_seen: i64[>..] = [],
+    // Only the exceptional non-ancestor associations from full HTML parses.
+    parser_form: dictionary<i64, i64> = dictionary<i64, i64> {},
+    parser_form_pairs: ParserForm[>..] = [],
     hp_observe: bool = false,
     hp_slots: bool = false,
     hp_custom: bool = false, // registered elements may run constructors during this feed
@@ -1418,7 +1424,7 @@ root struct Es {
     // the lines left before a box is cut short, and the last of those
     clamp: LineClamp = LineClamp {},
     hi_at: dictionary<i64, i64> = dictionary<i64, i64> {}, hi_spans: HighlightSpan[>..] = [],
-    hi_measured: i64 = -1, hi_walk: i64[>..] = [], hi_pe: i64 = -1, hi_used: bool = false,
+    hi_measured: i64 = -1, hi_walk: i64[>..] = [], hi_pe: i64 = -1, hi_used: bool = false, hi_recolor: bool = false,
     hi_cached: dictionary<i64, i64> = dictionary<i64, i64> {}, hi_styles: HighlightStyle[>..] = [],
     sel_at: dictionary<i64, i64> = dictionary<i64, i64> {}, sel_lo: i64[>..] = [], sel_hi: i64[>..] = [],
     damage_clock: i64 = 0, damage_samples: PaintSample[>..] = [],
@@ -4086,4 +4092,33 @@ fn bytes_grow_zero(es: Es&, n: i64) {
         rem -= chunk;
     }
     if rem > 0 { es.bytes.append(es.zero_chunk[0..rem]); }
+}
+
+fn parsed_form_get(es: const Es&, control: i64) -> i64 {
+    if es.parser_form_pairs.len == 0 { return -1; }
+    let at = dict_or(es.parser_form, control, -1);
+    if at < 0 { return -1; }
+    return es.parser_form_pairs[at].owner;
+}
+fn parsed_form_remove_at(es: Es&, at: i64) {
+    let end = es.parser_form_pairs.len - 1;
+    es.parser_form.remove(es.parser_form_pairs[at].control);
+    if at < end {
+        let moved = es.parser_form_pairs[end];
+        es.parser_form_pairs[at] = moved;
+        es.parser_form.insert(moved.control, at);
+    }
+    es.parser_form_pairs.resize(end);
+}
+fn parsed_form_remove(es: Es&, control: i64) {
+    let at = dict_or(es.parser_form, control, -1);
+    if at >= 0 { parsed_form_remove_at(es, at); }
+}
+fn parsed_form_insert(es: Es&, control: i64, owner: i64) {
+    let at = dict_or(es.parser_form, control, -1);
+    if at >= 0 { es.parser_form_pairs[at].owner = owner; }
+    else {
+        es.parser_form.insert(control, es.parser_form_pairs.len);
+        es.parser_form_pairs.push(ParserForm { control: control, owner: owner });
+    }
 }
