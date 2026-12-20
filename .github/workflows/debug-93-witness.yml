@@ -1,0 +1,70 @@
+name: Isolated debugger regression witness
+on:
+  push:
+    branches: [ci/surf-debug-witness-93]
+permissions:
+  contents: read
+jobs:
+  witness:
+    runs-on: ubuntu-24.04
+    if: github.run_attempt == 1
+    timeout-minutes: 12
+    env:
+      BASE: 46a4482526174afeaf45aa19ba489dcb5365e8e0
+      FIX: b087587dbe651346702e7d762b5f0e3ddfd3e2ec
+      KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+      KS_SPLIT_BROWSER: '1'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 3
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Verify exact source pair and install standard dependencies
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = "$FIX"
+          test "$(git rev-parse HEAD^^)" = "$BASE"
+          git diff --exit-code "$FIX" HEAD -- . ':!.github/workflows/debug-93-witness.yml'
+          git diff --exit-code "$BASE" "$FIX" -- . ':!src/es_core.goose' ':!src/es_script_gc.goose' ':!test/debugger-scripts.mjs'
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang pkg-config libsoup-3.0-dev libjson-c-dev libfontconfig1-dev libicu-dev libssl-dev libbrotli-dev zlib1g-dev libzstd-dev liblz4-1
+          npm ci --prefix examples
+      - name: Replay the same debugger fixture before and after the source change
+        run: |
+          set -euo pipefail
+          for rev in base fix; do
+            sha="$BASE"
+            if [[ "$rev" == fix ]]; then sha="$FIX"; fi
+            mkdir sample
+            git archive "$sha" | tar -x -C sample
+            cp test/debugger-scripts.mjs sample/test/
+            (
+              cd sample
+              echo "$rev $sha"
+              sha256sum src/es_core.goose src/es_script_gc.goose test/debugger-scripts.mjs src/native/sandbox.c
+              timeout 300s bash build.sh --browser
+              for host in node native; do
+                export KS_HOST=
+                if [[ "$host" == native ]]; then export KS_HOST=out/ks-serve; fi
+                echo "$rev $host"
+                rc=0
+                timeout 50s node test/playwright-features.mjs debuggerScriptIdentity > "../$rev-$host.log" 2>&1 || rc=$?
+                cat "../$rev-$host.log"
+                printf '%s\n' "$rc" > "../$rev-$host.rc"
+              done
+            )
+            mv sample "done-$rev"
+          done
+      - name: Require the exact scope regression on base and successful reads and writes on candidate
+        run: |
+          set -euo pipefail
+          for host in node native; do
+            test "$(cat "fix-$host.rc")" = 0
+            grep -E '^ok +debuggerScriptIdentity ' "fix-$host.log"
+            test "$(cat "base-$host.rc")" = 1
+            grep -F 'FAIL debuggerScriptIdentity: AssertionError' "base-$host.log"
+            grep -E 'test/debugger-scripts.mjs:(99|102):' "base-$host.log"
+          done
