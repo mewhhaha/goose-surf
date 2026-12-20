@@ -10,9 +10,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 18
     env:
-      BASE: 46a4482526174afeaf45aa19ba489dcb5365e8e0
-      CANDIDATE: e8814d60c2c2793710b445f9cf7f09cfdcf104a8
-      MERGE_TREE: 9ffa7df35907f4787d9bee53e76b2ec0475312aa
+      BASE: 1e77c8a0c8b87fa31dfc976bf5e5d51a2835ed39
+      CANDIDATE: b7d27f3e3271de02eacd3135d4ba005ea0671479
+      MERGE_TREE: 90a01d0580645a2d3f1e33c5f1b9f20fbce03406
       KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
