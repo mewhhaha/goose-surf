@@ -14,7 +14,6 @@ jobs:
       CANDIDATE: e8814d60c2c2793710b445f9cf7f09cfdcf104a8
       MERGE_TREE: 9ffa7df35907f4787d9bee53e76b2ec0475312aa
       KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
-      PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/surf-browser
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -39,6 +38,8 @@ jobs:
           sudo apt-get install -y --no-install-recommends clang pkg-config libsoup-3.0-dev libjson-c-dev libfontconfig1-dev libicu-dev libssl-dev libbrotli-dev zlib1g-dev libzstd-dev liblz4-1
           npm ci --prefix examples
       - name: Use the repository Chromium setup
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/surf-browser
         run: |
           node examples/node_modules/playwright-core/cli.js install chromium --only-shell
           # Locate the installed shell directly rather than allowing a system
