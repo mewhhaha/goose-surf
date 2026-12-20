@@ -1,0 +1,88 @@
+name: Inline serialization paired capture
+on:
+  push:
+    branches: [bob/surf-90-inline-serialization]
+permissions:
+  contents: read
+jobs:
+  live:
+    if: github.ref == 'refs/heads/bob/surf-90-inline-serialization'
+    strategy:
+      fail-fast: false
+      matrix:
+        repeat: [1, 2]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      BASE: 46a4482526174afeaf45aa19ba489dcb5365e8e0
+      BASE_HOST: .inline-base/out/ks-serve
+      BASE_ENGINE: .inline-base/out/ks-engine
+      BASE_ASSETS: .inline-base/out/assets
+      KS_HOST: out/ks-serve
+      KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 12
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Build both uninstrumented browsers from pinned sources
+        id: build
+        env:
+          KS_BUILD_TIMINGS: '1'
+          KS_SPLIT_BROWSER: '0'
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor "$BASE" HEAD
+          git diff --exit-code "$BASE" HEAD -- build.sh src host tools/bench-browser.mjs .github/workflows/browser-regressions.yml ':!src/web/2-c-css-style.js'
+          git worktree add --detach .inline-base "$BASE"
+          mkdir -p out/inline90
+          git rev-parse HEAD "$BASE" >out/inline90/revisions.txt
+          git diff "$BASE" HEAD -- src >out/inline90/change.patch
+          node --check tools/inline90/frames.mjs
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang pkg-config libsoup-3.0-dev libjson-c-dev libfontconfig1-dev libicu-dev libssl-dev libbrotli-dev zlib1g-dev libzstd-dev liblz4-1
+          npm ci --prefix examples
+          (cd .inline-base && bash build.sh --browser) &
+          base_pid=$!
+          bash build.sh --browser
+          wait "$base_pid"
+          sha256sum out/ks-serve out/ks-engine "$BASE_HOST" "$BASE_ENGINE" >out/inline90/binaries.txt
+      - name: Alternate unchanged native full capture and separate fresh collection counts
+        env:
+          CAST_FRAMES: '180'
+          CPU_TIME: '1'
+        run: |
+          set -euo pipefail
+          RUNS=7 timeout 200s node tools/bench-browser.mjs paired stream | tee out/inline90/timing.jsonl
+          python3 tools/inline90/counts.py
+          RUNS=3 timeout 110s node tools/inline90-counts.mjs paired stream | tee out/inline90/counts.jsonl
+          python3 tools/inline90/report.py | tee out/inline90/profile.txt
+      - name: Verify all 180 fixed-time frames, visual counters and serialized declarations on both hosts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.repeat == 1 }}
+        run: |
+          set -euo pipefail
+          timeout 240s node tools/inline90/frames.mjs | tee out/inline90/frames.txt
+      - name: Check baseline and candidate CSSOM, animations, lifetime and capture contracts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          mode=native
+          if [[ "${{ matrix.repeat }}" == 1 ]]; then unset KS_HOST; mode=node; fi
+          cp test/playwright-features.mjs .inline-base/test/playwright-features.mjs
+          checks=(inlineSerialization screencast castViewport castLifecycle numericStages variableRestyles allDeclaration typedStyleValues styleChanges inlineStyleLifetime motionLifetime animationLifecycle motionSeek underlyingEffects importedImageURLs)
+          failed=0
+          for tree in .inline-base .; do
+            label=base
+            if [[ "$tree" == . ]]; then label=after; fi
+            (cd "$tree" && timeout 180s node test/playwright-features.mjs "${checks[@]}") | tee "out/inline90/$mode-$label.txt" || failed=1
+          done
+          exit "$failed"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: inline90-${{ matrix.repeat }}
+          path: out/inline90/
+          retention-days: 14
