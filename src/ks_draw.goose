@@ -2550,6 +2550,21 @@ fn box_blur_line4(src: const f64[:], dst: f64[:], len: i64, lo: i64, hi: i64) {
         }
     }
 }
+// Premultiply directly into the horizontal pass. Keep the f32 rounding
+// imposed by storing the input in the image buffer.
+// Scratch is reused, so transparent pixels must overwrite the last row.
+fn blur_input_row(rgb: const u8[:], alpha: const u8[:], dst: f64[:], row: i64, left: i64, right: i64) {
+    for x in left..right {
+        let i = row + x;
+        let p = i * 3;
+        let q = x * 4;
+        let a = alpha_unit[alpha[i] as i64];
+        dst[q] = ((alpha_unit[rgb[p] as i64] * a) as f32) as f64;
+        dst[q + 1] = ((alpha_unit[rgb[p + 1] as i64] * a) as f32) as f64;
+        dst[q + 2] = ((alpha_unit[rgb[p + 2] as i64] * a) as f32) as f64;
+        dst[q + 3] = (a as f32) as f64;
+    }
+}
 fn blur_layer(es: Es&, w: i64, h: i64, sigma: f64) {
     // Use the same premultiplied samples and kernel as feGaussianBlur,
     // skipping transparent margins and precomputing the kernel once.
@@ -2575,21 +2590,6 @@ fn blur_layer(es: Es&, w: i64, h: i64, sigma: f64) {
     let at = fx_new(es, n);
     let fb_all = es.fb[es.fb_at..es.fb_at + n * 3];
     let fpx = es.fpx[at..at + n * 4];
-    for y in iy0..iy1 {
-        let row = y * w;
-        for x in ix0..ix1 {
-            let i = row + x;
-            let a8 = la_all[i] as i64;
-            if a8 == 0 { continue; }
-            let a = alpha_unit[a8];
-            let p3 = i * 3;
-            let p4 = i * 4;
-            fpx[p4] = (alpha_unit[fb_all[p3] as i64] * a) as f32;
-            fpx[p4 + 1] = (alpha_unit[fb_all[p3 + 1] as i64] * a) as f32;
-            fpx[p4 + 2] = (alpha_unit[fb_all[p3 + 2] as i64] * a) as f32;
-            fpx[p4 + 3] = a as f32;
-        }
-    }
     var hx0 = ix0; var hx1 = ix1; var vy0 = iy0; var vy1 = iy1;
     es.acc.clear();
     if sigma < 2.0 {
@@ -2605,12 +2605,7 @@ fn blur_layer(es: Es&, w: i64, h: i64, sigma: f64) {
         let tmp = es.acc[t..t + span * 4];
         for y in iy0..iy1 {
             let row4 = y * w * 4;
-            for x in ix0..ix1 {
-                let s4 = row4 + x * 4;
-                let d4 = x * 4;
-                tmp[d4] = fpx[s4] as f64; tmp[d4 + 1] = fpx[s4 + 1] as f64;
-                tmp[d4 + 2] = fpx[s4 + 2] as f64; tmp[d4 + 3] = fpx[s4 + 3] as f64;
-            }
+            blur_input_row(fb_all, la_all, tmp, y * w, ix0, ix1);
             for x in hx0..hx1 {
                 let k0 = max(ix0, x - reach);
                 let k1 = min(ix1, x + reach + 1);
@@ -2665,12 +2660,7 @@ fn blur_layer(es: Es&, w: i64, h: i64, sigma: f64) {
         let hi2 = if d % 2 == 0 { d / 2 } else { hi0 };
         for y in iy0..iy1 {
             let row4 = y * w * 4;
-            for x in w {
-                let s4 = row4 + x * 4;
-                let d4 = x * 4;
-                a_buf[d4] = fpx[s4] as f64; a_buf[d4 + 1] = fpx[s4 + 1] as f64;
-                a_buf[d4 + 2] = fpx[s4 + 2] as f64; a_buf[d4 + 3] = fpx[s4 + 3] as f64;
-            }
+            blur_input_row(fb_all, la_all, a_buf, y * w, 0, w);
             box_blur_line4(a_buf, b_buf, w, lo0, hi0);
             box_blur_line4(b_buf, a_buf, w, lo1, hi1);
             box_blur_line4(a_buf, b_buf, w, lo2, hi2);
