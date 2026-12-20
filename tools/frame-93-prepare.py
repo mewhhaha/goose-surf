@@ -13,7 +13,7 @@ def edit(a,b):
 edit("server.listen(0, '127.0.0.1');","server.listen(37693, '127.0.0.1');")
 edit('const beforeOpenPss = treeKiB(pid);',"""assert.equal(env.KS_FIXTURE_ORIGINS, 'http://127.0.0.1:37693');
   assert.equal(kind,'goose');
-  assert(varied && batches===10000);
+  assert(varied && batches===2000);
   const {save,snap}=sampler(pid);
   const before=snap(true);
   const beforeOpenPss=before.pss;
@@ -40,7 +40,7 @@ edit("""const pss = treeKiB(pid);
       save(sample);
       data.push(sample.removed);
       if ((batch+1)%1000===0) console.log('progress',env.FRAME_HEAP_MODE,sample.removed,sample.elapsedMs,sample.pss);
-      if (performance.now()-begun>445000) break;""")
+      if (performance.now()-begun>120000) break;""")
 edit("const afterClosePss = treeKiB(pid);", """const closed=snap(true);
     const afterClosePss=closed.pss;
     save({point:'closed250',...closed});

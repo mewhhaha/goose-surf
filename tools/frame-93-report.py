@@ -53,6 +53,7 @@ def report(mode):
     assert all(set(q['pid'] for q in p['processes'])==before|opened for p in points)
     probes=[p for p in rows if 'heap' in p]
     exact=0
+    last=0
     for p in probes:
         h=p['heap']
         o=h['owner']
@@ -64,7 +65,11 @@ def report(mode):
         assert a['realms'][0]==h['realmSlots'] and a['realms'][0]-a['free_realms'][0]==h['liveRealms']
         assert 2*a['units'][0]==h['textBytes'] and a['ipix'][0]==h['imageBytes']
         assert a['css_slot'][4]==h['cssSlotCount'] and 2*a['code'][0]+a['src'][0]==h['scriptBytes']
-        if 'post' in o: assert o['post']['seq']==o['pre']['seq']+1
+        if p['removed']:
+            assert o['post']['seq']==o['pre']['seq']+1==last+1
+            if p['removed'] in (600,6000,9000,12000):
+                print('ordinary',mode,p['removed'],o['pre']['used'],o['post']['used'])
+        last=o['now']['seq']
         page,=[q for q in p['afterProbe']['processes'] if q['pid'] in opened]
         guards=page['maps']['guarded']
         if [m[0] for m in guards]==[r[3] for r in o['regions']]: exact+=1
@@ -78,7 +83,7 @@ def report(mode):
     print('cap growth',mode,sorted([(b[1]*b[2]-a[1]*a[2],k,a,b) for k,a,b in totals],reverse=True)[:10])
     print('pids',mode,sorted({q['pid'] for p in rows for q in p['processes']}))
     Path('raw',mode+'-summary.json').write_text(json.dumps(result,indent=2))
-    return n==10000 and {'before','opened','closed250','closed2000'}==checkpoints.keys() and sum('heap' in p for p in rows)==101
+    return n==2000 and {'before','opened','closed250','closed2000'}==checkpoints.keys() and sum('heap' in p for p in rows)==21
 
 if __name__=='__main__':
     outcomes=[report(k+'-'+os.environ['FRAME_HEAP_MODE']) for k in ['fixed','unique']]

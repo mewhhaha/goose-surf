@@ -92,6 +92,18 @@ def observe(d,compiler):
     s=replace(s,hook,replace(template,'OWNER_LAYOUT',table)+'\n'+hook)
     end='g_label428:;\n}\n}else{\n{\n'+root+' g_v432=g_l0;'
     s=replace(s,end,end.replace('g_label428:;', 'g_label428:;\nowner_emit(g_base,g_l0);'))
+    # gc_idle is inlined into the command loop. Sample the exact call
+    # to gc_reclaim and the collector return after its sequence increment.
+    decl='extern int owner_begin(int64_t,GRef);\nextern void owner_end(int64_t,GRef,int);\n'
+    entry='G_FN '+s[:s.index('g_v6470=g_fn_')].rsplit('\nG_FN ',1)[1].split('\n')[0]
+    assert '(int64_t g_base) {' in entry
+    s=replace(s,entry,decl+entry+'\nint owner_idle=0;')
+    inline=re.search(r'g_v6470=(g_fn_\w+)\(g_base\+583,g_v6469\);',s)
+    assert root+' g_v6469=g_l79;' in s
+    assert 'GRef g_v6609=g_v6608+(uintptr_t)256;' in s
+    assert 'g_label6399:;\ng_l77=g_v6397;' in s
+    s=replace(s,inline[0],'owner_idle=owner_begin(g_base+583,g_v6469);\n'+inline[0])
+    s=replace(s,'g_l77=g_v6397;','if(owner_idle) owner_end(g_base+583,g_l79,g_v6397);\ng_l77=g_v6397;')
     heap.write_text(s)
     pattern=r'G_FN g_t\d+ '+collect+r'\(int64_t g_base,(g_t\d+) g_l0\) \{'
     gc,t=unique_unit(pattern)
@@ -101,6 +113,7 @@ def observe(d,compiler):
     a=t.index(hook)
     b=t.index('\nG_FN ',a+len(hook))
     body=t[a:b]
+    assert 'g_v27='+inline[1]+'(g_base+0,g_v26);' in body
     assert 'GRef g_v122=g_v121+(uintptr_t)256;' in body and 'es\\137gc.goose' in body
     body=replace(body,hook,'extern int owner_begin(int64_t,GRef);\nextern void owner_end(int64_t,GRef,int);\n'+hook+'\nint owner_capture=owner_begin(g_base,g_l0);')
     body=replace(body,'return g_result;','if(owner_capture) owner_end(g_base,g_l0,g_result);\nreturn g_result;')
