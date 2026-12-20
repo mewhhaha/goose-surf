@@ -1,0 +1,70 @@
+name: Paired iframe metadata measurement
+on:
+  push:
+    branches: [ci/surf-debug-pair-93-a, ci/surf-debug-pair-93-b]
+
+permissions:
+  contents: read
+
+jobs:
+  frames:
+    if: github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 44
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [normal, forced]
+    env:
+      FRAME_HEAP_MODE: ${{ matrix.mode }}
+      FIX: b087587dbe651346702e7d762b5f0e3ddfd3e2ec
+      KS_SPLIT_BROWSER: '1'
+      VARIED_FRAMES: '1'
+      BATCHES: '10000'
+      FRAME_HEAP_EVERY: '100'
+      BASE: 46a4482526174afeaf45aa19ba489dcb5365e8e0
+      KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 3
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Verify both exact source trees and set trial order
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = "$FIX"
+          test "$(git rev-parse "$FIX^{tree}")" = 6358f48e7d47f8c2a22e2338180999a30da46d09
+          test "$(git rev-parse HEAD^^)" = "$BASE"
+          test "$(git rev-parse "$BASE^{tree}")" = 416df1516a4a747cf338f5983b21671af5c70db1
+          git diff --exit-code "$FIX" HEAD -- . ':!.github/workflows/frame-93.yml' ':!tools/frame-93-sample.mjs' ':!tools/frame-93-prepare.py' ':!tools/frame-93-report.py' ':!tools/frame-93-counters.h' ':!tools/frame-93-owners.py' ':!tools/frame-93-trial.sh'
+          mkdir results
+          bash -n tools/frame-93-trial.sh
+          case "$GITHUB_REF_NAME" in
+            ci/surf-debug-pair-93-a) echo FIRST=base >> "$GITHUB_ENV"; echo SECOND=fix >> "$GITHUB_ENV";;
+            ci/surf-debug-pair-93-b) echo FIRST=fix >> "$GITHUB_ENV"; echo SECOND=base >> "$GITHUB_ENV";;
+            *) exit 1;;
+          esac
+      - name: Install the usual browser dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang pkg-config libsoup-3.0-dev libjson-c-dev libfontconfig1-dev libicu-dev libssl-dev libbrotli-dev zlib1g-dev libzstd-dev liblz4-1
+          npm ci --prefix examples
+      - name: First exact build and both controlled sequences
+        run: bash tools/frame-93-trial.sh "$FIRST"
+      - name: Second exact build and both controlled sequences
+        run: bash tools/frame-93-trial.sh "$SECOND"
+      - name: Check pairs
+        run: |
+          cmp results/base/fields.json results/fix/fields.json
+          sha256sum results/*/*
+      - name: Preserve only measurement data and provenance
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: debug-pair-${{ github.run_id }}-${{ matrix.mode }}
+          path: results/
+          if-no-files-found: error
+          retention-days: 7
