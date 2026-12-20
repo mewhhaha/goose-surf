@@ -1,0 +1,114 @@
+name: Matched inline image lifetime measurements
+on:
+  push:
+    branches: [ci/surf-inline-pairs-93]
+permissions:
+  contents: read
+jobs:
+  images:
+    if: github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        order: [ab, ba, chromium, kitesurf]
+    env:
+      BASE: 46a4482526174afeaf45aa19ba489dcb5365e8e0
+      FIX: a6507c8b420dddd0dcb4770108af0bd3f430ff0f
+      ORDER: ${{ matrix.order }}
+      KS_SPLIT_BROWSER: '1'
+      CHROMIUM_SANDBOX: '1'
+      KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 3
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Check both source trees and ordinary driver
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = "$FIX"
+          test "$(git rev-parse "$FIX^{tree}")" = ffd550307cbecaf3824b0d1de2ac5ce44cad1684
+          test "$(git rev-parse HEAD^^)" = "$BASE"
+          test "$(git rev-parse "$BASE^{tree}")" = 416df1516a4a747cf338f5983b21671af5c70db1
+          git diff --exit-code "$FIX" HEAD -- . ':!.github/workflows/image-93.yml' ':!tools/image-93-sample.mjs' ':!tools/image-93-prepare.py' ':!tools/image-93-run.py' ':!tools/image-93-trial.sh'
+          git diff --exit-code "$BASE" "$FIX" -- . ':!src/web/5-window.js' ':!test/inline-image-lifetime.mjs' ':!test/playwright-features.mjs'
+          npm ci --prefix examples
+          mkdir results raw
+          bash -n tools/image-93-trial.sh
+          python3 -B tools/image-93-prepare.py
+          node --check tools/image-93-run.mjs
+          node --check tools/image-93-sample.mjs
+          case "$ORDER" in
+            ab) echo FIRST=base >> "$GITHUB_ENV"; echo SECOND=fix >> "$GITHUB_ENV";;
+            ba) echo FIRST=fix >> "$GITHUB_ENV"; echo SECOND=base >> "$GITHUB_ENV";;
+            chromium|kitesurf) echo "KIND=$ORDER" >> "$GITHUB_ENV";;
+            *) exit 1;;
+          esac
+      - name: Native build dependencies
+        if: env.FIRST != ''
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang pkg-config libsoup-3.0-dev libjson-c-dev libfontconfig1-dev libicu-dev libssl-dev libbrotli-dev zlib1g-dev libzstd-dev liblz4-1
+      - name: First native revision
+        id: trial1
+        if: env.FIRST != ''
+        run: KIND=goose bash tools/image-93-trial.sh "$FIRST"
+      - name: Second native revision
+        if: ${{ !cancelled() && (steps.trial1.outcome == 'success' || steps.trial1.outcome == 'failure') }}
+        run: KIND=goose bash tools/image-93-trial.sh "$SECOND"
+      - name: Compare paired screenshots
+        if: env.FIRST != ''
+        run: |
+          cmp results/base/proof.rgb results/fix/proof.rgb
+          sha256sum results/*/proof.rgb
+      - name: Standard pinned Chromium setup
+        if: env.KIND != ''
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/surf-browser
+        run: |
+          node examples/node_modules/playwright-core/cli.js install chromium --only-shell
+          # Locate the installed shell directly rather than allowing a system
+          # Chromium to change the reference browser between runs.
+          shell="$(find "$PLAYWRIGHT_BROWSERS_PATH" -type f -name chrome-headless-shell -print -quit)"
+          test -x "$shell"
+          # Ubuntu 24.04 restricts unprivileged user namespaces. Allow only
+          # this root-owned reference binary to create its own sandbox.
+          sudo install -d -m 0755 /opt/goose-surf-ci-chromium
+          sudo cp -R -- "$(dirname "$shell")"/. /opt/goose-surf-ci-chromium/
+          export CHROMIUM=/opt/goose-surf-ci-chromium/chrome-headless-shell
+          profile="$(mktemp "$RUNNER_TEMP/surf-chromium-profile.XXXXXX")"
+          cat >"$profile" <<'PROFILE'
+          abi <abi/4.0>,
+          include <tunables/global>
+          profile goose-surf-ci-chromium /opt/goose-surf-ci-chromium/chrome-headless-shell flags=(unconfined) {
+            userns,
+          }
+          PROFILE
+          sudo apparmor_parser -r "$profile"
+          "$CHROMIUM" --version | grep -F '159.0.8154.6'
+          echo "CHROMIUM=$CHROMIUM" >> "$GITHUB_ENV"
+          "$CHROMIUM" --version | tee -a raw/provenance.txt
+      - name: Independent reference
+        if: env.KIND != ''
+        run: |
+          {
+            printf '%s\n' "$GITHUB_SHA" "$FIX" "$GITHUB_RUN_ID" "$KIND"
+            uname -smr
+            node --version
+            sha256sum test/inline-image-lifetime.mjs tools/image-93-* tools/bench-browser.mjs
+          } >>raw/provenance.txt
+          trap 'mv raw "results/$ORDER"' EXIT
+          python3 -Bu tools/image-93-run.py
+      - name: Preserve ordinary data, separate checks and any failed prefixes
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: inline-93-${{ github.run_id }}-${{ matrix.order }}
+          path: results/
+          retention-days: 7
+          if-no-files-found: error
