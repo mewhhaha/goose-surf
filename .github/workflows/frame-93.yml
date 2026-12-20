@@ -23,14 +23,14 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-          fetch-depth: 2
+          fetch-depth: 3
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '24'
       - name: Verify source and prepare the temporary observer
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD^)" = "$BASE"
+          test "$(git rev-parse HEAD^^)" = "$BASE"
           test "$(git rev-parse "$BASE^{tree}")" = 416df1516a4a747cf338f5983b21671af5c70db1
           git diff --exit-code "$BASE" HEAD -- . ':!.github/workflows/frame-93.yml' ':!tools/frame-93-sample.mjs' ':!tools/frame-93-prepare.py' ':!tools/frame-93-report.py' ':!tools/frame-93-counters.h' ':!tools/frame-93-owners.py'
           mkdir raw
@@ -53,7 +53,7 @@ jobs:
           timeout 360s bash frame-owner-build.sh --browser
           git diff --exit-code -- src build.sh tools/bench-browser.mjs
           {
-            git rev-parse HEAD HEAD^
+            git rev-parse HEAD HEAD^^
             uname -smr
             node --version
             clang --version

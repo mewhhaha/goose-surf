@@ -13,7 +13,7 @@ static int owner_armed,owner_pair;
 
 static void owner_read(OwnerSnap *s,int64_t base,GRef root) {
     // Existing read-only heap_used, identical to the forced-GC report.
-    s->used=g_fn_783fc7890571(base,root);
+    s->used=OWNER_USED(base,root);
     memcpy(&s->seq,g_ptr(root)+256,8);
     for(int i=0;i<OWNER_N;i++) {
         const unsigned char *p=g_ptr(root)+owner_fields[i].off;

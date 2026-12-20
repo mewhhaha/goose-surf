@@ -42,8 +42,8 @@ def layout(compiler):
             tmp.unlink()
         unit,=[u for u in (p.read_text() for p in Path(d).glob('unit-*.c')) if r'OWNER\137BEGIN' in u]
     body=unit.split(r'OWNER\137BEGIN')[1].split(r'OWNER\137END')[0]
-    chunks=re.findall(r'g_label\d+:;\n(.*?)\ng_fn_d7f084e0221f\(',body,re.S)
-    assert len(chunks)==len(fields)
+    chunks=re.findall(r'g_label\d+:;\n(.*?)\ng_fn_[0-9a-f]{12}\(',body,re.S)
+    assert len(chunks)==len(fields),(len(chunks),len(fields))
     schema=[]
     last=0
     for (name,typ),c in zip(fields,chunks):
@@ -54,8 +54,8 @@ def layout(compiler):
         if typ=='dictionary':
             # Packed native dictionary has a signed count followed by a slot vector.
             t=re.search(r'const (g_t\d+)\*\)g_ptr\(g_v\d+\)\)->f0;',c)[1]
-            a=re.search(r'typedef struct \{g_t0 f0;(g_t\d+) f1;\} '+t+';',unit)[1]
-            assert 'typedef GArray '+a+';' in unit and 'typedef int64_t g_t0;' in unit
+            i,a=re.search(r'typedef struct \{(g_t\d+) f0;(g_t\d+) f1;\} '+t+';',unit).groups()
+            assert 'typedef GArray '+a+';' in unit and 'typedef int64_t '+i+';' in unit
             last=offset+32
         else:
             assert re.search(r'g_len_nn\(g_v\d+,3,-1,0\)',c)
@@ -72,22 +72,32 @@ def observe(d,compiler):
     schema=layout(compiler)
     Path('raw/fields.json').write_text(json.dumps(schema))
     table=','.join('{%d,%d}'%(o,t=='dictionary') for n,t,o in schema)
-    heap=d/'unit-02.c'
-    gc=d/'unit-08.c'
-    s=heap.read_text()
-    assert 'typedef GRef g_t1;' in s and 'typedef GRef g_t4;' in s
+    def unique_unit(pattern):
+        candidates=[(p,t) for p in d.glob('unit-*.c') if re.search(pattern,t:=p.read_text())]
+        assert len(candidates)==1,pattern
+        return candidates[0]
+    heap,s=unique_unit('cssSlotCount')
     assert r'g_v419=(GSlice){g_ref((void*)",\"cssSlotCount\":"),16};' in s
     assert 'GRef g_v422=g_v421+(uintptr_t)5636;' in s
-    assert 'g_v186=g_fn_783fc7890571(g_base+0,g_v185);' in s
-    assert 'g_v188=g_fn_458aeeca440e(g_base+0,g_v187);' in s
-    hook='G_FN g_t5 g_fn_61b3616a2891(int64_t g_base,g_t1 g_l0,g_t0 g_l1,g_t3 g_l2,g_t3 g_l3) {'
-    template=Path('tools/frame-93-counters.h').read_text()
+    probe=s.split('"Kitesurf.boaForceCollect"')[1].split('"Cannot collect while running script"')[0]
+    used=re.search(r'g_v186=(g_fn_[a-f0-9]{12})\(g_base\+0,g_v185\);',probe)[1]
+    collect=re.search(r'g_v188=(g_fn_[a-f0-9]{12})\(g_base\+0,g_v187\);',probe)[1]
+    usedsig=re.search(r'G_FN (g_t\d+) '+used+r'\(int64_t g_base,(g_t\d+) g_l0\);',s)
+    assert 'typedef int64_t '+usedsig[1]+';' in s and 'typedef GRef '+usedsig[2]+';' in s
+    hook=s[:s.index('cssSlotCount')].rsplit('\nG_FN ',1)[1].split('\n')[0]
+    root=re.fullmatch(r'g_t\d+ g_fn_[a-f0-9]{12}\(int64_t g_base,(g_t\d+) g_l0,g_t\d+ g_l1,g_t\d+ g_l2,g_t\d+ g_l3\) \{',hook)[1]
+    assert 'typedef GRef '+root+';' in s
+    hook='G_FN '+hook
+    template=replace(Path('tools/frame-93-counters.h').read_text(),'OWNER_USED',used)
     s=replace(s,hook,replace(template,'OWNER_LAYOUT',table)+'\n'+hook)
-    s=replace(s,'g_label428:;\n}\n}else{\n{\ng_t1 g_v432=g_l0;', 'g_label428:;\nowner_emit(g_base,g_l0);\n}\n}else{\n{\ng_t1 g_v432=g_l0;')
+    end='g_label428:;\n}\n}else{\n{\n'+root+' g_v432=g_l0;'
+    s=replace(s,end,end.replace('g_label428:;', 'g_label428:;\nowner_emit(g_base,g_l0);'))
     heap.write_text(s)
-    t=gc.read_text()
-    assert 'typedef GRef g_t1;' in t
-    hook='G_FN g_t4 g_fn_458aeeca440e(int64_t g_base,g_t1 g_l0) {'
+    pattern=r'G_FN g_t\d+ '+collect+r'\(int64_t g_base,(g_t\d+) g_l0\) \{'
+    gc,t=unique_unit(pattern)
+    signature=re.search(pattern,t)
+    assert 'typedef GRef '+signature[1]+';' in t and heap!=gc
+    hook=signature[0]
     a=t.index(hook)
     b=t.index('\nG_FN ',a+len(hook))
     body=t[a:b]
