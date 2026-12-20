@@ -1,0 +1,53 @@
+name: Matched inline bitmap reuse and cache observation
+on:
+  push:
+    branches: [ci/surf-169-churn]
+permissions:
+  contents: read
+jobs:
+  images:
+    if: github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [stock, counter]
+    env:
+      BASE: 46a4482526174afeaf45aa19ba489dcb5365e8e0
+      FIX: a6507c8b420dddd0dcb4770108af0bd3f430ff0f
+      MODE: ${{ matrix.mode }}
+      KS_SPLIT_BROWSER: '1'
+      KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 3
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Check both exact source trees and source delta
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = "$FIX"
+          test "$(git rev-parse "$FIX^{tree}")" = ffd550307cbecaf3824b0d1de2ac5ce44cad1684
+          test "$(git rev-parse HEAD^^)" = "$BASE"
+          test "$(git rev-parse "$BASE^{tree}")" = 416df1516a4a747cf338f5983b21671af5c70db1
+          git diff --exit-code "$FIX" HEAD -- . ':!.github/workflows/churn169.yml' ':!tools/churn169-check.mjs' ':!tools/churn169.py' ':!tools/churn169-trial.sh'
+          git diff --exit-code "$BASE" "$FIX" -- . ':!src/web/5-window.js' ':!test/inline-image-lifetime.mjs' ':!test/playwright-features.mjs'
+          npm ci --prefix examples
+          bash -n tools/churn169-trial.sh
+      - name: Native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang pkg-config libsoup-3.0-dev libjson-c-dev libfontconfig1-dev libicu-dev libssl-dev libbrotli-dev zlib1g-dev libzstd-dev liblz4-1
+      - name: Rebuild and run identical resource patterns
+        run: bash tools/churn169-trial.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: churn169-${{ github.run_id }}-${{ matrix.mode }}
+          path: raw/
+          retention-days: 7
+          if-no-files-found: error
