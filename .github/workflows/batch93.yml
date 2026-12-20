@@ -1,0 +1,73 @@
+name: Ordinary Wasm backing and descriptor measurements
+on:
+  push:
+    branches: [ci/surf-93-wasm-owner]
+permissions:
+  contents: read
+jobs:
+  ordinary:
+    if: github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        kind: [goose]
+    env:
+      FIX: b087587dbe651346702e7d762b5f0e3ddfd3e2ec
+      KIND: ${{ matrix.kind }}
+      KS_SPLIT_BROWSER: '1'
+      CHROMIUM_SANDBOX: '1'
+      KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Verify exact parent, comparison driver and ordinary sampling
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = "$FIX"
+          test "$(git rev-parse "$FIX^{tree}")" = 6358f48e7d47f8c2a22e2338180999a30da46d09
+          git diff --exit-code "$FIX" HEAD -- . ':!.github/workflows/batch93.yml' ':!tools/batch93-sample.mjs' ':!tools/batch93-prepare.py' ':!tools/batch93-task.py' ':!tools/batch93.mjs' ':!tools/frame-93-counters.h' ':!tools/frame-93-owners.py'
+          sha256sum -c - <<'HASHES'
+          c1a5139ff023ff5808a417ca85d91f3178c5c03597ad3d8e5037a5e1c3f81438  tools/frame-93-counters.h
+          79031e77caa48158dab65b9cc2740b3568c59d3a5c59bff5fa7d84bb273e32c9  tools/frame-93-owners.py
+          HASHES
+          mkdir raw
+          python3 -B tools/batch93-prepare.py
+          node --check tools/batch93-worker.mjs
+          node --check tools/batch93.mjs
+          node --check tools/batch93-run.mjs
+          node --check tools/batch93-sample.mjs
+          npm ci --prefix examples
+          {
+            printf '%s\n' "$GITHUB_SHA" "$FIX" "$KIND" "$GITHUB_RUN_ID"
+            uname -smr
+            node --version
+            lscpu | grep -E '^(Model name|CPU\(s\)):'
+            sha256sum tools/bench-browser.mjs tools/batch93* test/worker-lifetime.mjs test-engine-gc.py tools/update-benchmarks.py src/ks_engine.goose src/es_gc.goose src/es_core.goose src/es_script_gc.goose src/native/sandbox.c
+          } | tee raw/provenance.txt
+      - name: Attach the existing metadata observer to the candidate
+        if: matrix.kind == 'goose'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang pkg-config libsoup-3.0-dev libjson-c-dev libfontconfig1-dev libicu-dev libssl-dev libbrotli-dev zlib1g-dev libzstd-dev liblz4-1
+          export REV=fix
+          python3 -B tools/frame-93-owners.py
+          timeout 360s bash frame-owner-build.sh --browser
+          clang --version | tee -a raw/provenance.txt
+          sha256sum build.sh frame-owner-build.sh tools/frame-93-* out/ks-engine out/ks-serve | tee -a raw/provenance.txt
+      - name: Fresh browser for each ordinary workload
+        run: python3 -Bu tools/batch93-task.py
+      - name: Preserve status and raw samples including any failed prefixes
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: wasmowner93-${{ github.run_id }}-${{ matrix.kind }}
+          path: raw/
+          if-no-files-found: error
+          retention-days: 7
