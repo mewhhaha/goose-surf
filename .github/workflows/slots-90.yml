@@ -1,0 +1,81 @@
+name: Paired live slot diagnostic
+on:
+  push:
+    branches: [bob/surf-90-slot-diagnostic]
+permissions:
+  contents: read
+jobs:
+  allocation:
+    if: github.ref == 'refs/heads/bob/surf-90-slot-diagnostic'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    env:
+      BASE: 46a4482526174afeaf45aa19ba489dcb5365e8e0
+      BASE_HOST: .slot-base/out/ks-serve
+      KS_HOST: .slot-base/out/ks-serve
+      BASE_ENGINE: .slot-base/out/ks-engine
+      BASE_ASSETS: .slot-base/out/assets
+      KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 10
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Verify pinned source and generate disposable probes
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor "$BASE" HEAD
+          git diff --exit-code "$BASE" HEAD -- build.sh src host test tools/bench-browser.mjs .github/workflows/browser-regressions.yml
+          mkdir -p out/slots90
+          git rev-parse HEAD "$BASE" >out/slots90/revisions.txt
+          git worktree add --detach .slot-base "$BASE"
+          python3 tools/slots90/instrument.py
+          node --check tools/bench-browser.mjs
+          git diff --exit-code -- src/native host
+          git diff -- build.sh src tools/bench-browser.mjs >out/slots90/generated.patch
+          git diff --exit-code -- src/web src/ks_place.goose
+      - name: Build both engines and the common unmodified host
+        env:
+          KS_BUILD_TIMINGS: '1'
+          KS_SPLIT_BROWSER: '0'
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang pkg-config libsoup-3.0-dev libjson-c-dev libfontconfig1-dev libicu-dev libssl-dev libbrotli-dev zlib1g-dev libzstd-dev liblz4-1
+          npm ci --prefix examples
+          (cd .slot-base && bash build.sh --browser) &
+          base_pid=$!
+          bash build.sh --browser 2>out/slots90/build.log || { tail -60 out/slots90/build.log; exit 1; }
+          grep '^SITE90 ' out/slots90/build.log >out/slots90/templates.txt
+          wait "$base_pid"
+          cp .slot-base/out/assets/host.* out/assets/
+          cmp .slot-base/out/assets/web.js out/assets/web.js
+          git diff --exit-code -- src/native host
+          sha256sum "$KS_HOST" "$BASE_ENGINE" out/ks-engine >out/slots90/binaries.txt
+      - name: Run six balanced triplets in fresh processes
+        env:
+          CAST_FRAMES: '180'
+          CPU_TIME: '1'
+          RUNS: '6'
+        run: |
+          set -euo pipefail
+          timeout 330s node tools/bench-browser.mjs paired stream | tee out/slots90/trials.log
+          python3 tools/slots90/report.py | tee out/slots90/profile.txt
+      - name: Unchanged frame and stale acknowledgement tests on both hosts
+        run: |
+          set -euo pipefail
+          for mode in node native; do
+            (
+              if [[ "$mode" == node ]]; then unset KS_HOST; fi
+              timeout 120s node test/playwright-features.mjs screencast castViewport castLifecycle
+            ) | tee out/slots90/"$mode".log
+          done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: live-slot-diagnostic
+          path: out/slots90/
+          retention-days: 7

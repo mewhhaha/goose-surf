@@ -1,0 +1,79 @@
+// Only used by the generated diagnostic engine. No VM heap references:
+// IDs, counters and template keys live outside Es and outside GC roots.
+var slot90_request: bool = false;
+var slot90_on: bool = false;
+var slot90_sites: bool = false;
+var slot90_env_base: i64 = 0;
+var slot90_owners: i32[65536] = [0; 65536];
+var slot90_ids: i32[32768] = [0; 32768];
+var slot90_new: i64 = 0;
+var slot90_sources: i64[196608] = [0; 196608];
+var slot90_counters: i64[64] = [0; 64];
+
+// Stable prelude template, page script, or no JS frame.
+fn slot90_key(es: const Es&, t: i64) -> i64 {
+    if t < 0 { return 0; }
+    if t >= es.quiet_tmpls { return 1; }
+    if t >= 16382 { slot90_counters[63] += 1; return 0; }
+    return 2 + t;
+}
+fn slot90_current(es: const Es&) -> i64 {
+    if es.fp == 0 { return 0; }
+    return slot90_key(es, es.frames[es.fp-1].tmpl);
+}
+fn slot90_scope(es: const Es&, env: i64, t: i64, kind: i64) {
+    let at = env - slot90_env_base;
+    if at < 0 || at >= 65536 { slot90_counters[63] += 1; return; }
+    slot90_owners[at] = (slot90_key(es, t)*4 + kind) as i32;
+}
+fn slot90_obj(es: const Es&, id: i64, cls: i64, fresh: bool) {
+    if slot90_new >= 32768 { slot90_counters[63] += 1; return; }
+    slot90_ids[slot90_new] = id as i32;
+    slot90_new += 1;
+    let kind = if cls == OC_ARRAY { 1 } else { if cls == OC_PLAIN { 0 } else { if cls == OC_FUNC { 2 } else { 3 } } };
+    slot90_counters[32+kind] += 1;
+    if fresh { slot90_counters[36+kind] += 1; }
+    slot90_sources[12*slot90_current(es)+6+kind] += 1;
+}
+// 0..9 before and after measurement, 20..29 amount removed at collection.
+// Raw table length and occupied slot count differ when objects are reused.
+fn slot90_snapshot(es: const Es&, at: i64, sign: i64) {
+    slot90_counters[at] += sign*es.objs.len;
+    slot90_counters[at+1] += sign*es.props.len;
+    slot90_counters[at+2] += sign*es.els.len;
+    slot90_counters[at+3] += sign*es.env_vals.len;
+    slot90_counters[at+4] += sign*es.mapents.len;
+    slot90_counters[at+5] += sign*es.maptabs.len;
+    slot90_counters[at+6] += sign*(es.strs.len - es.gc_text_free.len);
+    slot90_counters[at+7] += sign*es.units.len;
+    var free = es.gc_free;
+    var n: i64 = 0;
+    while free >= 0 { n += 1; free = es.objs[free].a; }
+    slot90_counters[at+8] += sign*(es.objs.len - n);
+    slot90_counters[at+9] += sign*es.envs.len;
+}
+fn slot90_liveness(es: const Es&) {
+    for k in slot90_new {
+        let id = slot90_ids[k];
+        let cls = es.objs[id].cls;
+        let kind = if cls == OC_ARRAY { 1 } else { if cls == OC_PLAIN { 0 } else { if cls == OC_FUNC { 2 } else { 3 } } };
+        if es.gc_live[id] { slot90_counters[40+kind] += 1; }
+        else { slot90_counters[44+kind] += 1; }
+    }
+    slot90_new = 0;
+    // Scope slots popped on normal return are already gone. Record only
+    // those still taking budget at the first collection after creation.
+    if es.envs.len < slot90_env_base || es.envs.len-slot90_env_base > 65536 {
+        slot90_counters[63] += 1; return;
+    }
+    for j in slot90_env_base..es.envs.len {
+        let owner = slot90_owners[j-slot90_env_base] as i64;
+        let kind = owner % 4;
+        let source = owner / 4;
+        let len: i64 = es.envs[j].len;
+        let alive = es.gc_env[j] >= 0;
+        let offset = if alive { 3 } else { 0 };
+        slot90_sources[source*12+offset+kind] += len;
+        if kind == 0 { slot90_sources[source*12+11] += 1; }
+    }
+}
