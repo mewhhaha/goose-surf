@@ -1,0 +1,71 @@
+name: Paired live collection diagnostic
+on:
+  push:
+    branches: [bob/surf-90-gc-diagnostic]
+permissions:
+  contents: read
+jobs:
+  collection:
+    if: github.ref == 'refs/heads/bob/surf-90-gc-diagnostic'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    env:
+      BASE: 46a4482526174afeaf45aa19ba489dcb5365e8e0
+      BASE_HOST: .gc-base/out/ks-serve
+      KS_HOST: .gc-base/out/ks-serve
+      BASE_ENGINE: .gc-base/out/ks-engine
+      BASE_ASSETS: .gc-base/out/assets
+      KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 10
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Verify pinned source and generate disposable probes
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor "$BASE" HEAD
+          git diff --exit-code "$BASE" HEAD -- build.sh src host test tools/bench-browser.mjs .github/workflows/browser-regressions.yml
+          mkdir -p out/gc90
+          git rev-parse HEAD "$BASE" >out/gc90/revisions.txt
+          git worktree add --detach .gc-base "$BASE"
+          python3 tools/gc90/instrument.py
+          node --check tools/bench-browser.mjs
+          git diff --exit-code -- src/native host
+          git diff -- build.sh src tools/bench-browser.mjs >out/gc90/generated.patch
+          git diff --exit-code -- src/web src/ks_place.goose src/es_core.goose
+      - name: Build both engines and the common unmodified host
+        env:
+          KS_BUILD_TIMINGS: '1'
+          KS_SPLIT_BROWSER: '0'
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang pkg-config libsoup-3.0-dev libjson-c-dev libfontconfig1-dev libicu-dev libssl-dev libbrotli-dev zlib1g-dev libzstd-dev liblz4-1
+          npm ci --prefix examples
+          (cd .gc-base && bash build.sh --browser) &
+          base_pid=$!
+          bash build.sh --browser
+          wait "$base_pid"
+          cp .gc-base/out/assets/host.* out/assets/
+          cmp .gc-base/out/assets/web.js out/assets/web.js
+          git diff --exit-code -- src/native host
+          sha256sum "$KS_HOST" "$BASE_ENGINE" out/ks-engine >out/gc90/binaries.txt
+      - name: Run twelve balanced triplets in fresh processes
+        env:
+          CAST_FRAMES: '180'
+          CPU_TIME: '1'
+          RUNS: '12'
+        run: |
+          set -euo pipefail
+          timeout 330s node tools/bench-browser.mjs paired stream | tee out/gc90/trials.log
+          python3 tools/gc90/report.py | tee out/gc90/profile.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: live-gc-diagnostic
+          path: out/gc90/
+          retention-days: 7
