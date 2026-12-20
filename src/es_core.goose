@@ -876,6 +876,9 @@ struct RasterLayer {
     ink: i64[4] = [0; 4], primary: u32 = 0,
     projection: f64[14] = [0.0; 14], patch: i64 = -1, capacity: i64 = 0, ready: bool = false,
 }
+struct BlurPanel {
+    node: i64, at: i64, key: f64[8], ready: bool = false,
+}
 struct FillMask { key: f64[31], at: i64, tag_at: i64 = -1 }
 // Keep fractional dimensions until layout. The DOM rounds only when
 // reporting naturalWidth and naturalHeight. Negative flags denote a raster.
@@ -1537,6 +1540,8 @@ root struct Es {
     // own pixels. Record the last change inside each such group on the same
     // clock as image allocations and canvas writes.
     raster_ver: i64 = -1, in_replace: i64 = 0, in_promote: i64 = 0, raster_motion: dictionary<i64, i64> = dictionary<i64, i64> {},
+    blur_panels: BlurPanel[>..] = [], blur_rgb: u8[>..] = [], blur_horizontal: f32[>..] = [],
+    blur_hits: i64 = 0, blur_rows: i64 = 0, blur_misses: i64 = 0,
     raster_layers: RasterLayer[>..] = [], raster_rgba: u8[>..] = [], raster_tags: u8[>..] = [], raster_patches: u8[>..] = [],
     tmp_tags: u8[>..] = [],
     fill_mask: u8[>..] = [], fill_tags: u8[>..] = [], fill_cache: FillMask[>..] = [], fill_at: i64 = 0,

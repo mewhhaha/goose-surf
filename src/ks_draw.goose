@@ -2437,7 +2437,7 @@ fn shadow_of(es: Es&, st: i64, t: VTok) -> f64, f64, f64, i64 {
     return l[0], l[1], l[2], c;
 }
 // Applies a filter property to the w x h pixels being painted.
-fn filter_layer(es: Es&, st: i64, prop: i64, w: i64, h: i64) {
+fn filter_layer(es: Es&, st: i64, prop: i64, w: i64, h: i64, panel: i64 = -1) {
     let v = sv(es, st, prop);
     if v.k != CV_STR { return; }
     let mark = es.vt.len;
@@ -2448,7 +2448,16 @@ fn filter_layer(es: Es&, st: i64, prop: i64, w: i64, h: i64) {
         let t = es.vt[i];
         if t.t != VT_FUNC { continue; }
         if str_eq_ascii(es, t.s, "url") { if es.flt.n >= 0 { let f = filter_ref(es, t, v.source); if f >= 0 && svg_is(es, f, "filter") { svg_filter(es, f, w, h); } } }
-        else if str_eq_ascii(es, t.s, "blur") { let d = filter_px(es, st, t) * es.p_s; if d > 0.0 { blur_layer(es, w, h, d); } }
+        else if str_eq_ascii(es, t.s, "blur") {
+            let d = filter_px(es, st, t) * es.p_s;
+            if d > 0.0 {
+                // Only the first filter sees the original opaque RGB backdrop.
+                let slot = if panel >= 0 && i == mark && d >= 2.0 && d <= 32.0 {
+                    blur_panel(es, panel, w, h, d, v.s)
+                } else { -1 };
+                blur_layer(es, w, h, d, slot);
+            }
+        }
         else if str_eq_ascii(es, t.s, "drop-shadow") { let x, y, d, c = shadow_of(es, st, t); if s_says_current(es, sv(es, st, prop).s) { es.flt.hot = true; } drop_layer(es, w, h, x * es.p_s, y * es.p_s, d * es.p_s, c); }
         else if str_eq_ascii(es, t.s, "opacity") { let a = max(0.0, min(1.0, filter_amount(es, t, 1.0))); for k in w * h { let o = es.la[es.la_at + k] as f64; es.la[es.la_at + k] = (o * a + 0.5) as! u8; } }
         else if str_eq_ascii(es, t.s, "brightness") { let a = filter_amount(es, t, 1.0); tone_layer(es, w * h, a, 0.0); }
@@ -2550,7 +2559,33 @@ fn box_blur_line4(src: const f64[:], dst: f64[:], len: i64, lo: i64, hi: i64) {
         }
     }
 }
-fn blur_layer(es: Es&, w: i64, h: i64, sigma: f64) {
+fn blur_payload(es: const Es&) -> i64 {
+    return es.blur_rgb.len + es.blur_horizontal.len * 4;
+}
+fn discard_blur_rows(es: Es&) {
+    es.blur_panels.clear();
+    es.blur_rgb.clear();
+    es.blur_horizontal.clear();
+}
+// At most two panels of 8192 device pixels each, with three source bytes
+// and four f32 horizontal results per pixel. No eviction mid-frame.
+fn blur_panel(es: Es&, node: i64, w: i64, h: i64, sigma: f64, filter: i64) -> i64 {
+    let key: f64[8] = [es.p_x, es.p_y, es.p_s, w as f64, h as f64, sigma, filter as f64, es.dom_ver as f64];
+    for i in es.blur_panels.len {
+        let old = es.blur_panels[i];
+        if old.node == node { return if key == old.key { i } else { -1 }; }
+    }
+    if es.blur_panels.len >= 2 || h > 128 || w * h > 8192 {
+        if es.profile_canvas_paint { es.blur_misses += 1; }
+        return -1;
+    }
+    let at = es.blur_rgb.len / 3;
+    es.blur_rgb.resize((at + w * h) * 3, 0);
+    es.blur_horizontal.resize((at + w * h) * 4, 0.0);
+    es.blur_panels.push(BlurPanel { node: node, at: at, key: key });
+    return es.blur_panels.len - 1;
+}
+fn blur_layer(es: Es&, w: i64, h: i64, sigma: f64, slot: i64) {
     // Use the same premultiplied samples and kernel as feGaussianBlur,
     // skipping transparent margins and precomputing the kernel once.
     if w <= 0 || h <= 0 { return; }
@@ -2575,8 +2610,27 @@ fn blur_layer(es: Es&, w: i64, h: i64, sigma: f64) {
     let at = fx_new(es, n);
     let fb_all = es.fb[es.fb_at..es.fb_at + n * 3];
     let fpx = es.fpx[at..at + n * 4];
+    // The source alpha was set to 255 for every pixel in backdrop().
+    // Compare the complete input of the horizontal kernel, including
+    // pixels outside rounded corners. Never reuse a composited backdrop.
+    var reused: u8[128] = [0; 128];
+    let save = if slot >= 0 { es.blur_panels[slot].at } else { -1 };
+    let ready = slot >= 0 && es.blur_panels[slot].ready;
     for y in iy0..iy1 {
         let row = y * w;
+        if save >= 0 {
+            let s = (save + row) * 3;
+            let source = fb_all[row * 3..(row + w) * 3];
+            if es.profile_canvas_paint { es.blur_rows += 1; }
+            if ready && source == es.blur_rgb[s..s + w * 3] {
+                let p = (save + row) * 4;
+                fpx[row * 4..(row + w) * 4].copy_from(es.blur_horizontal[p..p + w * 4]);
+                reused[y] = 1;
+                if es.profile_canvas_paint { es.blur_hits += 1; }
+                continue;
+            }
+            es.blur_rgb[s..s + w * 3].copy_from(source);
+        }
         for x in ix0..ix1 {
             let i = row + x;
             let a8 = la_all[i] as i64;
@@ -2664,6 +2718,7 @@ fn blur_layer(es: Es&, w: i64, h: i64, sigma: f64) {
         let lo2 = d / 2;
         let hi2 = if d % 2 == 0 { d / 2 } else { hi0 };
         for y in iy0..iy1 {
+            if save >= 0 && reused[y] != 0 { continue; }
             let row4 = y * w * 4;
             for x in w {
                 let s4 = row4 + x * 4;
@@ -2682,7 +2737,13 @@ fn blur_layer(es: Es&, w: i64, h: i64, sigma: f64) {
                 fpx[d4 + 2] = max(0.0, b_buf[s4 + 2]) as f32;
                 fpx[d4 + 3] = max(0.0, b_buf[s4 + 3]) as f32;
             }
+            if save >= 0 {
+                let p = save * 4 + row4;
+                es.blur_horizontal[p..p + w * 4].copy_from(fpx[row4..row4 + w * 4]);
+            }
         }
+        if save >= 0 { es.blur_panels[slot].ready = true; }
+        // Vertical filtering always sees the full, freshly assembled plane.
         for x in hx0..hx1 {
             for y in h {
                 let s4 = (y * w + x) * 4;
@@ -2997,6 +3058,22 @@ fn backdrop(es: Es&, b: i64) {
     if w <= 0 || h <= 0 { return; }
     let pw = es.pw;
     let solid = !es.in_layer;
+    var panel: i64 = -1;
+    if solid && es.frame_partial && es.frame_allow && es.frame_direct && es.frame_ready &&
+       es.raster_ver == es.dom_ver && es.under == 255 && !es.print && es.p_s == es.dpr &&
+       q.node >= 0 && q.clip <= 0 && s_num(es, q.st, X_OPACITY, 1.0) == 1.0 &&
+       s.x0 >= 0.0 && s.y0 >= 0.0 && s.x1 <= (es.pw as f64) && s.y1 <= (es.ph as f64) {
+        let r = es.frame_clip;
+        if r.x <= x0 && r.y <= y0 && r.end >= x1 && r.bottom >= y1 {
+            panel = q.node;
+            for k in es.frame_layers.len {
+                let other = es.frame_layers[k];
+                if other.node == q.node || !other.bd_spread { continue; }
+                let box = other.tight;
+                if box.x < x1 && box.end > x0 && box.y < y1 && box.bottom > y0 { panel = -1; break; }
+            }
+        }
+    }
     let v = layer_open(es, x0, y0, w, h);
     for y in h {
         let src_fb = v.fb + ((y + y0) * pw + x0) * 3;
@@ -3015,7 +3092,7 @@ fn backdrop(es: Es&, b: i64) {
     // SVG filter regions use coordinates relative to the copied layer.
     let saved = es.flt;
     es.flt = Flt { n: q.node, kx: es.p_s, ky: es.p_s, tx: dev_x(es, q.ax), ty: dev_y(es, q.ay), bx: area.x - q.ax, by: area.y - q.ay, bw: area.w, bh: area.h, vw: es.vw, vh: es.vh };
-    filter_layer(es, q.st, X_BACKDROP_FILTER, w, h);
+    filter_layer(es, q.st, X_BACKDROP_FILTER, w, h, panel);
     es.flt = saved;
     let cbase = es.cv_cov.len;
     if clip_cover(es, b, ClipTarget { w: w, h: h }) { cover_layer(es, cbase, w * h); }

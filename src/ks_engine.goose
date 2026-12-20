@@ -156,6 +156,7 @@ recursive fn run_list(es: Es&, list: Val) {
 // A new document for the realm that es.realm names.
 // (`keep`: but the frame's first, empty one, already there, will do.)
 recursive fn commit(es: Es&, msg: Val, keep: bool) {
+    discard_blur_rows(es);
     let r = es.realm;
     es.realms[r].ctx = param_num(es, msg, "ctx", 1.0) as! i64;
     es.realms[r].trace_nodes = param_num(es, msg, "traceNodes", 0.0) as! i32;
@@ -293,7 +294,8 @@ fn heap_report(es: Es&, id: i64, details: bool, reset: bool) {
         out(es, ",\"wasmBytes\":"); out_int(es, wasm_bytes);
         out(es, ",\"regexProgBytes\":"); out_int(es, es.re_progs.len * 4 + es.re_code.len * 8);
         out(es, ",\"glyphCacheBytes\":"); out_int(es, es.gcov.len);
-        out(es, ",\"rasterCacheBytes\":"); out_int(es, es.raster_rgba.len + es.raster_tags.len + es.raster_patches.len);
+        out(es, ",\"rasterCacheBytes\":"); out_int(es, es.raster_rgba.len + es.raster_tags.len + es.raster_patches.len + blur_payload(es));
+        out(es, ",\"blurRowBytes\":"); out_int(es, blur_payload(es));
         out(es, ",\"handleSlots\":"); out_int(es, es.handles.len);
         out(es, ",\"scriptBytes\":"); out_int(es, es.code.len * 2 + es.src.len);
         out(es, ",\"cssSlotCount\":"); out_int(es, es.css_slot.count);

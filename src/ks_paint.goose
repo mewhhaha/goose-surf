@@ -5613,6 +5613,7 @@ fn sync_raster_layers(es: Es&) {
     es.raster_ver = es.dom_ver;
 }
 fn release_raster(es: Es&) {
+    discard_blur_rows(es);
     es.scene_capture = -1;
     es.frame_direct = false;
     es.frame_ready = false;
@@ -6429,6 +6430,7 @@ fn paint(es: Es&, x: f64, y: f64, scale: f64, w: i64, h: i64) {
     es.frame_partial = false;
     es.frame_direct = !grouped && !tracks && capture_regions(es, bg);
     es.frame_ready = es.frame_direct && es.frame_allow;
+    if !es.frame_ready || !es.frame_partial { discard_blur_rows(es); }
     es.cm_for = -1;
     es.span_ready = !grouped && !tracks && !es.frame_ready && capture_spans(es, bg, reuse);
     if es.span_ready { es.frame_ready = true; return; }
@@ -8288,7 +8290,10 @@ recursive fn cdp_screenshot(es: Es&, id: i64, p: Val, caret: Val) {
     let pw = r0(w * s);
     let ph = r0(h * s);
     if pw < 1.0 || ph < 1.0 || pw * ph > 200000000.0 { reply_error(es, id, "Unable to capture screenshot"); return; }
-    if repaint_profile { es.profile_canvas_parts = [0; 6]; }
+    if repaint_profile {
+        es.profile_canvas_parts = [0; 6];
+        es.blur_hits = 0; es.blur_rows = 0; es.blur_misses = 0;
+    }
     es.profile_canvas_paint = repaint_profile;
     es.fa.clear();
     let overlay = param(es, p, "highlightRects");
@@ -8384,7 +8389,12 @@ recursive fn cdp_screenshot(es: Es&, id: i64, p: Val, caret: Val) {
                 out(es, ",\"damageBoundsPixels\":"); out_int(es, damage_pixels);
                 out(es, ",\"viewportPixels\":"); out_int(es, viewport_pixels);
                 out(es, ",\"rasterPayloadBytes\":");
-                out_int(es, es.raster_rgba.len + es.raster_tags.len + es.raster_patches.len);
+                out_int(es, es.raster_rgba.len + es.raster_tags.len + es.raster_patches.len + blur_payload(es));
+                out(es, ",\"blurRowBytes\":"); out_int(es, blur_payload(es));
+                out(es, ",\"blurPanels\":"); out_int(es, es.blur_panels.len);
+                out(es, ",\"blurRows\":"); out_int(es, es.blur_rows);
+                out(es, ",\"blurHits\":"); out_int(es, es.blur_hits);
+                out(es, ",\"blurLimitFallbacks\":"); out_int(es, es.blur_misses);
                 out(es, ",\"pngSavedBytes\":"); out_int(es, es.png_saved.len);
                 out(es, ",\"canvasParts\":[");
                 for part in 6 {
