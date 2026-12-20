@@ -1,0 +1,123 @@
+name: Compare PR 170 with main and pinned Chromium
+on:
+  push:
+    branches: [bob/surf-90-stock-comparison]
+permissions:
+  contents: read
+jobs:
+  stock:
+    if: github.ref == 'refs/heads/bob/surf-90-stock-comparison'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    env:
+      BASE: 46a4482526174afeaf45aa19ba489dcb5365e8e0
+      CANDIDATE: e8814d60c2c2793710b445f9cf7f09cfdcf104a8
+      MERGE_TREE: 9ffa7df35907f4787d9bee53e76b2ec0475312aa
+      KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+      PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/surf-browser
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 12
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Pin two clean worktrees and shared fixtures
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor "$BASE" "$CANDIDATE"
+          test "$(git rev-parse "$CANDIDATE^{tree}")" = "$MERGE_TREE"
+          git worktree add --detach .main90 "$BASE"
+          git worktree add --detach .candidate90 "$CANDIDATE"
+          git diff --exit-code "$BASE" "$CANDIDATE" -- tools/bench-browser.mjs tools/reference-png.mjs build.sh host examples/package-lock.json
+          git diff --exit-code "$CANDIDATE" HEAD -- src host test build.sh tools/bench-browser.mjs tools/reference-png.mjs examples/package-lock.json .github/workflows/browser-regressions.yml
+          mkdir -p out/stock90
+          git rev-parse HEAD "$CANDIDATE" "$BASE" "$CANDIDATE^{tree}" | tee out/stock90/revisions.txt
+          sha256sum tools/bench-browser.mjs tools/reference-png.mjs examples/package-lock.json test/playwright-features.mjs tools/stock90/cache-control.js .github/workflows/browser-regressions.yml | tee out/stock90/fixtures.txt
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang pkg-config libsoup-3.0-dev libjson-c-dev libfontconfig1-dev libicu-dev libssl-dev libbrotli-dev zlib1g-dev libzstd-dev liblz4-1
+          npm ci --prefix examples
+      - name: Use the repository Chromium setup
+        run: |
+          node examples/node_modules/playwright-core/cli.js install chromium --only-shell
+          # Locate the installed shell directly rather than allowing a system
+          # Chromium to change the reference browser between runs.
+          shell="$(find "$PLAYWRIGHT_BROWSERS_PATH" -type f -name chrome-headless-shell -print -quit)"
+          test -x "$shell"
+          # Ubuntu 24.04 restricts unprivileged user namespaces. Allow only
+          # this root-owned reference binary to create its own sandbox.
+          sudo install -d -m 0755 /opt/goose-surf-ci-chromium
+          sudo cp -R -- "$(dirname "$shell")"/. /opt/goose-surf-ci-chromium/
+          export CHROMIUM=/opt/goose-surf-ci-chromium/chrome-headless-shell
+          profile="$(mktemp "$RUNNER_TEMP/surf-chromium-profile.XXXXXX")"
+          cat >"$profile" <<'PROFILE'
+          abi <abi/4.0>,
+          include <tunables/global>
+          profile goose-surf-ci-chromium /opt/goose-surf-ci-chromium/chrome-headless-shell flags=(unconfined) {
+            userns,
+          }
+          PROFILE
+          sudo apparmor_parser -r "$profile"
+          "$CHROMIUM" --version | grep -F '159.0.8154.6'
+          sha256sum "$CHROMIUM" >> out/stock90/fixtures.txt
+      - name: Compile both regular browsers
+        id: build
+        env:
+          KS_SPLIT_BROWSER: '0'
+          KS_BUILD_TIMINGS: '1'
+        run: |
+          set -euo pipefail
+          (cd .main90 && bash build.sh --browser) &
+          pid=$!
+          (cd .candidate90 && bash build.sh --browser)
+          wait "$pid"
+          git -C .candidate90 diff --exit-code
+          git -C .main90 diff --exit-code
+          sha256sum .{main,candidate}90/out/{ks-serve,ks-engine,assets/web.js} | tee out/stock90/binaries.txt
+      - name: Run the unchanged rotating three-lane benchmark once
+        env:
+          KS_HOST: out/ks-serve
+          BASE_HOST: ${{ github.workspace }}/.main90/out/ks-serve
+          BASE_ENGINE: ${{ github.workspace }}/.main90/out/ks-engine
+          BASE_ASSETS: ${{ github.workspace }}/.main90/out/assets
+          CHROMIUM: /opt/goose-surf-ci-chromium/chrome-headless-shell
+          CHROMIUM_SANDBOX: '1'
+          CPU_TIME: '1'
+          CAST_FRAMES: '180'
+          RUNS: '5'
+        run: |
+          set -euo pipefail
+          lscpu | grep -E '^CPU\(s\):|^Model name:' | tee out/stock90/cpu.txt
+          (cd .candidate90 && timeout 210s node tools/bench-browser.mjs stock-paired stream) | tee out/stock90/live.jsonl
+          python3 tools/stock90/measure.py | tee out/stock90/result.txt
+      - name: Check same-size edits and URL resolution after the measured run
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          src=Path('.candidate90/test/playwright-features.mjs').read_text()
+          marker='const T = {};'
+          assert src.count(marker)==1
+          augmented=src.replace(marker,marker+'\n'+Path('tools/stock90/cache-control.js').read_text())
+          for folder in ['.main90','.candidate90']:
+              Path(folder+'/test/cache-90.mjs').write_text(augmented)
+          PY
+          failed=0
+          for tree in .main90 .candidate90; do
+            for mode in node native; do
+              (
+                cd "$tree"
+                if [[ "$mode" == native ]]; then export KS_HOST=out/ks-serve; fi
+                timeout 100s node test/cache-90.mjs inlineSerialization inlineURLCache90 screencast castLifecycle castViewport
+              ) | tee "out/stock90/${tree#.}-$mode.log" || failed=1
+            done
+          done
+          exit "$failed"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: comparison-pr170
+          path: out/stock90
+          retention-days: 14
