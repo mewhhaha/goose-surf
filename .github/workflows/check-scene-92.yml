@@ -21,7 +21,7 @@ jobs:
           node-version: '24'
       - name: Check exact source tree and build with regular guards
         run: |
-          git diff --exit-code HEAD^ HEAD -- . ':!.github/workflows/check-scene-92.yml'
+          git diff --exit-code HEAD^2 HEAD -- . ':!.github/workflows/check-scene-92.yml'
           mkdir -p out/pr-wpt
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends clang pkg-config libsoup-3.0-dev libjson-c-dev libfontconfig1-dev libicu-dev libssl-dev libbrotli-dev zlib1g-dev libzstd-dev liblz4-1
