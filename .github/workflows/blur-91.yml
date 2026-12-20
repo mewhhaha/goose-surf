@@ -1,0 +1,93 @@
+name: Paired backdrop rows
+on:
+  push:
+    branches: [bob/surf-91-blur-rows]
+permissions:
+  contents: read
+jobs:
+  paint:
+    if: github.ref == 'refs/heads/bob/surf-91-blur-rows'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      BASE: 46a4482526174afeaf45aa19ba489dcb5365e8e0
+      BASE_HOST: .paint-base/out/ks-serve
+      BASE_ENGINE: .paint-base/out/ks-engine
+      BASE_ASSETS: .paint-base/out/assets
+      KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+      KS_HOST: out/ks-serve
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 10
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Compile regular browsers from the exact base and prototype
+        id: build
+        env:
+          KS_BUILD_TIMINGS: '1'
+          KS_SPLIT_BROWSER: '0'
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor "$BASE" HEAD
+          git diff --exit-code "$BASE" HEAD -- build.sh host src/native tools test/retained.mjs .github/workflows/browser-regressions.yml
+          mkdir -p out/paint-91
+          git rev-parse HEAD "$BASE" >out/paint-91/revisions.txt
+          git worktree add --detach .paint-base "$BASE"
+          node --check test/paint-91.mjs
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang pkg-config libsoup-3.0-dev libjson-c-dev libfontconfig1-dev libicu-dev libssl-dev libbrotli-dev zlib1g-dev libzstd-dev liblz4-1
+          npm ci --prefix examples
+          (cd .paint-base && bash build.sh --browser) &
+          base_pid=$!
+          bash build.sh --browser
+          wait "$base_pid"
+      - name: Original 618 checks on both builds and existing cross-version pixel checks
+        run: |
+          set -euo pipefail
+          export PROFILE_COMPOSITED_REPAINT=1
+          (cd .paint-base && unset BASE_ENGINE BASE_ASSETS && timeout 180s node test/retained.mjs) >out/paint-91/before.log
+          timeout 180s node test/retained.mjs >out/paint-91/after.log
+          for log in out/paint-91/{before,after}.log; do
+            grep -v '^{' "$log"
+            awk '/^[0-9]+ / && !/profiled|scaled-image/ {n+=$1} END {print "original checks",n;exit(n!=618)}' "$log"
+          done
+      - name: Exact source rows, cache limit, scale, release, navigation and all four paired profiles
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          timeout 240s node test/paint-91.mjs | tee out/paint-91/report.txt
+      - name: Repeat paired native seek to PNG, p90, CPU and peak PSS
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          CPU_TIME: '1'
+          RUNS: '11'
+        run: |
+          set -euo pipefail
+          for round in 1 2; do
+            scenes="effects backdrop masks children"
+            if (( round == 2 )); then scenes="children masks backdrop effects"; fi
+            for scene in $scenes; do
+              file="out/paint-91/$scene-$round.jsonl"
+              timeout 150s node tools/bench-browser.mjs paired "$scene" >"$file"
+              python3 - "$file" <<'PY'
+          import json,statistics,sys
+          a,b=map(json.loads,open(sys.argv[1]))
+          assert (a['kind'],b['kind'])==('baseline','goose')
+          assert a['runs']==b['runs']==len(a['data'])==len(b['data'])==11
+          print(sys.argv[1],'sampled peak KiB',a['peakSampleKiB'],b['peakSampleKiB'])
+          for k in ['medianCaptureMs','p90CaptureMs','medianSeekMs','medianScreenshotMs','pss','cpuMs']:
+              ds=[x[k]-y[k] for x,y in zip(a['data'],b['data'])]
+              print(k,round(a['median'][k],3),round(b['median'][k],3),'paired savings',round(statistics.median(ds),3),'wins',sum(d>0 for d in ds))
+          PY
+            done
+          done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: blur-91
+          path: out/paint-91/
+          if-no-files-found: error
+          retention-days: 7
