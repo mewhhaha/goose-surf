@@ -2716,6 +2716,56 @@ T.fontLayerOrder = async ({page}) => {
   assert.equal(widths[2], widths[0]);
 };
 
+// CSSOM and cascade serialization can agree for an ordinary block, then
+// diverge after an edit that leaves the number of declarations unchanged.
+T.inlineSerialization = async ({page}) => {
+  await page.setContent('<!doctype html><style>div{margin-left:13px}</style><div></div>');
+  const result = await page.evaluate(() => {
+    const el = document.querySelector('div'), s = el.style;
+    s.cssText = 'height:20px; width:40px; background:black';
+    const changes = new MutationObserver(() => {});
+    changes.observe(el,{attributes:true, attributeOldValue:true, attributeFilter:['style']});
+    const edits = [];
+    for (const color of ['white','black','white']) {
+      const old = el.getAttribute('style');
+      s.background = color;
+      const records = changes.takeRecords();
+      edits.push([records.length,records[0]?.oldValue === old,el.getAttribute('style') === s.cssText,
+        getComputedStyle(el).backgroundColor]);
+    }
+    changes.disconnect();
+    const sizes = [];
+    for (const term of ['-0em','0em','-0em']) {
+      s.width = 'calc(40px + 8px * clamp(-1, 1 / sign(' + term + '), 1))';
+      s.height = sizes.length + 1 + 'px';
+      sizes.push([s.width,el.offsetWidth]);
+    }
+    s.cssText = '--edge:7px 9px; margin:var(--edge); color:black';
+    const read = () => [getComputedStyle(el).marginLeft,getComputedStyle(el).marginRight,
+      s.cssText.includes('revert-layer')];
+    const edges = [read()];
+    s.removeProperty('margin-left');
+    s.color = 'green';
+    edges.push(read());
+    s.setProperty('margin-left','21px','important');
+    s.background = 'red';
+    edges.push(read());
+    const priority = s.getPropertyPriority('margin-left');
+    s.cssText = 'padding:3px; background:green';
+    s.padding = '2px 4px';
+    const padding = s.padding;
+    el.attributeStyleMap.clear();
+    s.padding = '4px 2px';
+    return {edits,sizes,edges,priority,padding,after:s.padding};
+  });
+  assert.deepEqual(result.edits,['rgb(255, 255, 255)','rgb(0, 0, 0)','rgb(255, 255, 255)']
+    .map(color=>[1,true,true,color]));
+  assert.equal(new Set(result.sizes.map(([text])=>text)).size,1);
+  assert.deepEqual(result.sizes.map(([,width])=>width),[32,48,32]);
+  assert.deepEqual(result.edges,[['9px','9px',false],['13px','9px',false],['21px','9px',false]]);
+  assert.equal(result.priority,'important');
+  assert.deepEqual([result.padding,result.after],['2px 4px','4px 2px']);
+};
 T.inlineStyleLifetime = async ({page,context}) => {
   await page.setContent('<div id="moving"></div><div style="width:37px" id="fixed"></div>');
   await page.evaluate(() => {
