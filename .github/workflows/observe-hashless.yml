@@ -1,0 +1,148 @@
+name: Observe native hashless page timing
+on:
+  push:
+    branches: [bob/surf-55-stage-timing]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  observe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Fetch the immutable browser from the original run
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          github-token: ${{ github.token }}
+          run-id: '50688195155'
+          name: browser-50688195155-1-50dae8864c490b9ed51151086f41336529f92f94
+          path: ${{ runner.temp }}/browser
+      - name: Fetch the native selection from the same run
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          github-token: ${{ github.token }}
+          run-id: '50688195155'
+          name: reports-native-50688195155-1
+          path: ${{ runner.temp }}/original
+      - name: Check dependencies and binary provenance
+        id: build
+        env:
+          LIBRARIES: libsoup-3.0-0 libjson-c5 libfontconfig1 libicu74 libssl3t64 libbrotli1 zlib1g libzstd1 liblz4-1 libglib2.0-0t64
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends $LIBRARIES
+          dpkg-query -W $LIBRARIES > "$RUNNER_TEMP/versions"
+          echo "183974b9ffcfdbe0f1fc84ea9892b512c6f3800a8c61eda68ff58c86728b2f7c  $RUNNER_TEMP/versions" | sha256sum -c -
+          npm ci --prefix examples
+          archive="$RUNNER_TEMP/browser/browser.tar.gz"
+          echo "583559611086d453a825d262cb359321d90618f7c6fa404e4f4691cb9154336f  $archive" | sha256sum -c -
+          echo "1a75a088531f948a2d565026a2f83fa0b96fef73ebb0c960a63ea5f00f8f1e36  $RUNNER_TEMP/original/tests.json" | sha256sum -c -
+          python3 - "$archive" <<'PY'
+          import sys, tarfile
+          from pathlib import Path
+          with tarfile.open(sys.argv[1], 'r:gz') as archive:
+              for item in archive:
+                  path = Path(item.name)
+                  if (not path.is_relative_to('out') or '..' in path.parts or
+                          not (item.isfile() or item.isdir())):
+                      raise ValueError('Unexpected browser archive entry')
+              archive.extractall(filter='data')
+          PY
+          test -x out/ks-engine
+          test -x out/ks-serve
+          echo 'ff1fd9f6d6bc4e4f5b3e3096c5dfe1f43205831d4354c5600adecaad8221ef40  out/ks-engine' | sha256sum -c -
+          echo 'c7670a21969a3d88407ea359d2558e3620108fad1d6588dc95190e404feabb5a  out/ks-serve' | sha256sum -c -
+      - &wpt
+        name: Check out pinned Web Platform Tests
+        id: wpt
+        if: ${{ !cancelled() && (github.job == 'chromium' || steps.build.outcome == 'success') }}
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        env:
+          # Large shallow packs can get canceled on the HTTP/2 transport.
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: http.version
+          GIT_CONFIG_VALUE_0: HTTP/1.1
+        with:
+          repository: web-platform-tests/wpt
+          ref: ed5a113c628a2fe255aad1861b2b6e6c230b1817
+          path: .wpt-ci
+          persist-credentials: false
+      - &upstream
+        name: Check out the pinned WPT runner
+        id: wpt_runner
+        if: ${{ !cancelled() && steps.wpt.outcome == 'success' }}
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: cloudflare/kitesurf
+          ref: 7c050cb21480ae52cc9a811806bcdf9bc76f69be
+          path: .kitesurf-wpt-ci
+          persist-credentials: false
+      - &runner_deps
+        name: Install pinned WPT runner dependencies
+        id: wpt_deps
+        if: ${{ !cancelled() && steps.wpt_runner.outcome == 'success' }}
+        working-directory: .kitesurf-wpt-ci
+        run: npm exec --yes --package pnpm@9.15.4 -- pnpm install --frozen-lockfile --ignore-scripts
+      - name: Observe the same 43 original display files in each mode
+        env:
+          WPT_SRC: ${{ github.workspace }}/.wpt-ci
+          KITESURF_SRC: ${{ github.workspace }}/.kitesurf-wpt-ci
+          KS_HOST: out/ks-serve
+          WPT_LOOPBACK_SITES: '1'
+          VERIFY_MANIFEST: '1'
+          WORKERS: '5'
+          TIMEOUT: '31000'
+          ONCE: '1'
+        run: |
+          mkdir -p out/hashless
+          export TESTS="$PWD/out/hashless/tests.json"
+          python3 - <<'PY'
+          import os,json,pathlib
+          from pathlib import Path
+          tests=json.load(open(Path(os.environ['RUNNER_TEMP'])/'original/tests.json'))
+          display={line.split('\t')[1] for line in Path('docs/issue-wpt-6b154a0.tsv').read_text().splitlines() if line.startswith('#55\t')}
+          selected=[t for t in tests if t in display]
+          assert len(set(selected))==len(selected)==43
+          json.dump(selected,open(os.environ['TESTS'],'w'))
+          PY
+          echo "b59ac38adb9008897c97f53cbf966648024b1f4a96365fa445fe69a64bc06ba6  $TESTS" | sha256sum -c -
+          echo "2881ce97f3f95e5b001797c2ec35d835f12adb4a24be6ed0dc881fc993d2d1e1  $WPT_SRC/quirks/hashless-hex-color/no-quirks.html" | sha256sum -c -
+          echo "f01d458982d06fcd5679fcea0dc0f86b8f27758535f5ed3563a8f2cad1a2a395  $WPT_SRC/quirks/hashless-hex-color/support/common.js" | sha256sum -c -
+          echo "df511187f9d58be75d7313498fd552d54d8519ed4bfbe27415a6caf280af758d  $WPT_SRC/quirks/support/test-ref-iframe.js" | sha256sum -c -
+          node tools/observe-hashless.mjs
+          for mode in reused fresh; do
+            export STAGE="$PWD/out/hashless/$mode"
+            export RESULTS="$STAGE.json" SUMMARY="$STAGE-summary.json"
+            args=()
+            if [[ $mode = fresh ]]; then args=(--fresh-context); fi
+            code=0
+            node test/wpt-observed.mjs --list "${args[@]}" || code=$?
+            test "$code" -le 1
+            python3 - <<'PY'
+          import json,os
+          s=json.load(open(os.environ['SUMMARY']))
+          r=json.load(open(os.environ['RESULTS']))
+          assert s['coverage']['ok'] and s['manifest']['ok'] and s['total']==len(r)==43
+          assert not s['retries'] and s['once'] and s['workers']==5 and s['timeoutMs']==31000
+          assert s['build']['hostMode']=='native'
+          d=json.load(open(os.environ['STAGE']+'-driver.json'))
+          assert len(d['cases'])==43
+          for c in d['cases']:
+              if '/hashless-hex-color/' in c['path']:print(c)
+          print('Available assertions passed',sum(v['pass'] for v in r.values()))
+          PY
+          done
+          git -C "$WPT_SRC" diff --exit-code
+          git diff --exit-code -- test/wpt-suite.mjs .github/workflows/browser-regressions.yml
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: hashless-stage-observations
+          path: out/hashless
+          retention-days: 7
