@@ -35,11 +35,12 @@ async function run(native,root) {
       const {width,height,deviceScaleFactor}=test.metrics;
       const both=[];
       for(const enabled of [false,true]) {
+        console.log(native?'native':'node',root,test.name,enabled?'incremental':'full');
         const ctx=await browser.newContext({viewport:{width,height},deviceScaleFactor});
         const page=await ctx.newPage(),cdp=await ctx.newCDPSession(page);
         const errors=[];
         page.on('pageerror',e=>errors.push(e.message));
-        await cdp.send('Kitesurf.setPartialRaster',{enabled});
+        assert.equal((await cdp.send('Kitesurf.setPartialRaster',{enabled})).enabled,enabled);
         await page.setContent(test.html);
         let dpr=deviceScaleFactor;
         const frames=[];
@@ -66,12 +67,23 @@ async function run(native,root) {
         if(test.name==='holes') {
           assert(new Set(frames).size>=7);
           assert.equal(frames[0],frames.at(-1));assert.equal(frames[3],frames.at(-2));
-        } else if(test.name.startsWith('overlap')) {
+        } else if(test.name.startsWith('overlap ')) {
+          // The eleven-step sequence restores the original after every edit.
+          assert.equal(frames.length,11);
           for(let i=1;i<frames.length;i+=2) {
             assert.notEqual(frames[0],frames[i],test.name+' '+i);
             assert.equal(frames[0],frames[i+1],test.name+' reversal '+i);
           }
-        } else assert.notEqual(frames[1],frames[2],test.name);
+        } else {
+          // The strip case named 'overlap' uses 0, 300, 600, 300 at
+          // each scale. Its last frame repeats the second frame.
+          const scales=test.name==='scale'?4:1;
+          for(let k=0;k<scales*4;k+=4) {
+            assert.notEqual(frames[k+1],frames[k+2],test.name);
+            assert.equal(frames[k+1],frames[k+3],test.name);
+          }
+          if(test.name==='three') assert.deepEqual(frames.slice(4,7),frames.slice(0,3));
+        }
         assert.deepEqual(errors,[]);
         await ctx.close();
         both.push(frames);
