@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import {readFileSync, mkdirSync, writeFileSync, appendFileSync} from 'node:fs';
 import {Process} from '../host/process.mjs';
+import {Engine} from '../host/engine.mjs';
 import {colors} from '../tools/reference-png.mjs';
 
 const dir = 'out/paint-91';
@@ -40,12 +41,16 @@ const median = values => {
 // The engine emits one raster report immediately before its PNG response.
 // drainMs measures the observed first-to-last response chunk interval. It is
 // included in deliveryMs, which also covers dispatch, base64 and JSON handling.
-async function replay(width,height,dpr,full,run) {
-  const child = baseline ? new Process(process.env.BASE_ENGINE,process.env.BASE_ASSETS) : new Process('out/ks-engine','out/assets');
+async function replay(width,height,dpr,full,run,navigation=false) {
+  // A top-level navigation must renew the engine. Use the host's actual
+  // commit queue for this untimed control, preserving raw timed calls.
+  const args=baseline?[process.env.BASE_ENGINE,process.env.BASE_ASSETS]:['out/ks-engine','out/assets'];
+  const host=navigation?new Engine(...args):null;
+  const child = host?null:new Process(...args);
   let seq=0, pending, tail='', raster, first;
   const rows=[], images=[];
-  child.on('exit',()=>pending?.reject(new Error('page engine exited')));
-  child.on('data',chunk=>{
+  child?.on('exit',()=>pending?.reject(new Error('page engine exited')));
+  child?.on('data',chunk=>{
     const arrived=now();
     const lines=(tail+chunk.toString('utf8')).split('\n');
     tail=lines.pop();
@@ -57,7 +62,14 @@ async function replay(width,height,dpr,full,run) {
       if (m.id) { assert.equal(m.id,seq); pending.resolve({result:m.result,arrived}); pending=null; }
     }
   });
-  const call = (method,params) => new Promise((resolve,reject)=>{
+  const call = host ? async (method,params)=>{
+    ++seq;
+    const result=await host.call(method,params);
+    assert(!result.exceptionDetails,JSON.stringify(result.exceptionDetails));
+    raster=result.raster;
+    first=now();
+    return {result,arrived:first};
+  } : (method,params) => new Promise((resolve,reject)=>{
     assert(!pending);
     pending={resolve,reject};
     child.writeLine(JSON.stringify({t:'cdp',id:++seq,method,params}));
@@ -68,11 +80,13 @@ async function replay(width,height,dpr,full,run) {
       dpr=scale;
       await call('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:dpr,mobile:false});
     },
+    async bodyId() { return (await call('Runtime.evaluate',{expression:'document.body.id'})).result.result.value; },
     async bytes() { return (await call('Kitesurf.getMemoryStats',{})).result.blurRowBytes; },
     async release() { await call('Kitesurf.disposeRenderer',{}); },
     setContent(html,url='https://fixture.invalid/') {
-      child.writeLine(JSON.stringify({t:'commit',url,html,
-        metrics:{width,height,deviceScaleFactor:dpr}}));
+      const message={url,html,metrics:{width,height,deviceScaleFactor:dpr}};
+      if(host)host.commit(message);
+      else child.writeLine(JSON.stringify({t:'commit',...message}));
     },
     async evaluate(fn,arg) {
       const expression='('+String(fn)+')('+JSON.stringify(arg)+')'+
@@ -110,7 +124,7 @@ async function replay(width,height,dpr,full,run) {
       return png;
     }
   };
-  try { await run(page); } finally { child.kill(); }
+  try { await run(page); } finally { (host||child).kill(); }
   return {rows,digests:images.map(frameDigest),images};
 }
 
@@ -229,12 +243,14 @@ async function exercise(name,c,full) {
         await page.screenshot();
       }
       stats.push(await page.bytes());
-      page.setContent('<!doctype html><body style="background:teal">','https://fixture.invalid/replaced');
+      page.setContent('<!doctype html><body id=replaced style="background:teal">','https://fixture.invalid/replaced');
       stats.push(await page.bytes());
+      assert.equal(await page.bodyId(),'replaced');
       await page.evaluate(()=>document.body.offsetWidth);
-      await page.screenshot();
+      const rgb=colors(await page.screenshot(),512,224);
+      assert.equal(rgb.readUIntBE(3*(112*512+256),3),0x008080);
     }
-  });
+  },name==='twoPlusOne');
   save(name,1,full,result);
   return {...result,stats};
 }
@@ -261,7 +277,8 @@ for(const [name,c] of Object.entries(cases)){
   if(name==='twoPlusOne') {
     assert.deepEqual(stats,[311296,0,311296,0]);
     assert(rows[2].blurLimitFallbacks>=1);
-    assert.equal(digests[6],digests[2]);
+    assert.deepEqual(digests.slice(4,7),digests.slice(0,3));
+    assert.notEqual(digests[7],digests[6]);
   }
   if(name==='oversized') assert(rows[2].blurLimitFallbacks>=1);
   if(name==='scales') assert.deepEqual(stats,[48640,109440,27360,48640]);
