@@ -1,0 +1,151 @@
+name: Matched native color comparison
+on:
+  push:
+    branches: [bob/surf-144-matched-native]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  observe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      OUTPUT: ${{ github.workspace }}/measurements
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Check out main at its exact revision
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 836aaf52a7c2db7efdc0f2ad91cda0317c1446a5
+          persist-credentials: false
+          path: arm-main
+      - name: Fetch main — the immutable browser from the original run
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          github-token: ${{ github.token }}
+          run-id: '50693917406'
+          name: browser-50693917406-1-cc9a13352cd6f17becc1b6aa5c880e73af14dcf9
+          path: ${{ runner.temp }}/main-browser
+      - name: Fetch main — the native selection from the same run
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          github-token: ${{ github.token }}
+          run-id: '50693917406'
+          name: reports-native-50693917406-1
+          path: ${{ runner.temp }}/main-original
+      - name: Check out candidate at its exact revision
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: cb50d40570a13e8df805c9d224cb9a4056234ffb
+          persist-credentials: false
+          path: arm-candidate
+      - name: Fetch candidate — the immutable browser from the original run
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          github-token: ${{ github.token }}
+          run-id: '50695184259'
+          name: browser-50695184259-1-7e2ee860bf2b9acafca654a51e66ed0b156ab0f4
+          path: ${{ runner.temp }}/candidate-browser
+      - name: Fetch candidate — the native selection from the same run
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          github-token: ${{ github.token }}
+          run-id: '50695184259'
+          name: reports-native-50695184259-1
+          path: ${{ runner.temp }}/candidate-original
+      - name: Check dependencies and binary provenance
+        id: build
+        env:
+          LIBRARIES: libsoup-3.0-0 libjson-c5 libfontconfig1 libicu74 libssl3t64 libbrotli1 zlib1g libzstd1 liblz4-1 libglib2.0-0t64
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends $LIBRARIES
+          dpkg-query -W $LIBRARIES > "$RUNNER_TEMP/versions"
+          echo "183974b9ffcfdbe0f1fc84ea9892b512c6f3800a8c61eda68ff58c86728b2f7c  $RUNNER_TEMP/versions" | sha256sum -c -
+          mkdir "$OUTPUT"
+          python3 tools/observe-144-prepare.py
+          for arm in arm-main arm-candidate; do
+            cp tools/observe-hashless.mjs tools/observe-144-paint.mjs "$arm/tools/"
+            (cd "$arm" && npm ci --prefix examples && node tools/observe-hashless.mjs)
+          done
+          cmp arm-main/test/wpt-observed.mjs arm-candidate/test/wpt-observed.mjs
+      - &wpt
+        name: Check out pinned Web Platform Tests
+        id: wpt
+        if: ${{ !cancelled() && (github.job == 'chromium' || steps.build.outcome == 'success') }}
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        env:
+          # Large shallow packs can get canceled on the HTTP/2 transport.
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: http.version
+          GIT_CONFIG_VALUE_0: HTTP/1.1
+        with:
+          repository: web-platform-tests/wpt
+          ref: ed5a113c628a2fe255aad1861b2b6e6c230b1817
+          path: .wpt-ci
+          persist-credentials: false
+      - &upstream
+        name: Check out the pinned WPT runner
+        id: wpt_runner
+        if: ${{ !cancelled() && steps.wpt.outcome == 'success' }}
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: cloudflare/kitesurf
+          ref: 7c050cb21480ae52cc9a811806bcdf9bc76f69be
+          path: .kitesurf-wpt-ci
+          persist-credentials: false
+      - &runner_deps
+        name: Install pinned WPT runner dependencies
+        id: wpt_deps
+        if: ${{ !cancelled() && steps.wpt_runner.outcome == 'success' }}
+        working-directory: .kitesurf-wpt-ci
+        run: npm exec --yes --package pnpm@9.15.4 -- pnpm install --frozen-lockfile --ignore-scripts
+      - name: Run the original 43 native fixtures in balanced order
+        env:
+          WPT_SRC: ${{ github.workspace }}/.wpt-ci
+          KITESURF_SRC: ${{ github.workspace }}/.kitesurf-wpt-ci
+          KS_HOST: out/ks-serve
+          WPT_LOOPBACK_SITES: '1'
+          VERIFY_MANIFEST: '1'
+          WORKERS: '5'
+          TIMEOUT: '31000'
+          ONCE: '1'
+        run: |
+          export TESTS="$OUTPUT/tests.json"
+          git -C "$WPT_SRC" ls-files -z -- quirks/hashless-hex-color | (cd "$WPT_SRC" && xargs -0 sha256sum) > "$OUTPUT/hashless.sha256"
+          for shot in main1 candidate1 candidate2 main2; do
+            export STAGE="$OUTPUT/$shot"
+            export RESULTS="$STAGE.json" SUMMARY="$STAGE-summary.json"
+            code=0
+            (cd "arm-${shot%?}" && node test/wpt-observed.mjs --list) || code=$?
+            test "$code" -le 1
+            test -s "$SUMMARY"
+          done
+          git -C "$WPT_SRC" diff --exit-code
+          for arm in arm-main arm-candidate; do git -C "$arm" diff --exit-code; done
+      - name: Compare all raw outcomes and nonpassing subtests
+        run: |
+          for n in 1 2; do
+            python3 tools/compare-wpt.py "$OUTPUT/main$n.json" "$OUTPUT/candidate$n.json" \
+              --reference "$OUTPUT/main$n.json" --subtests --out "$OUTPUT/pair$n"
+          done
+          python3 tools/observe-144-compare.py "$OUTPUT"
+      - name: Check typed and resolved color and inherited paint on each browser
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          rc=0
+          for arm in main candidate; do
+            (cd "arm-$arm" && timeout 30s node tools/observe-144-paint.mjs "$arm" "$OUTPUT") || rc=1
+          done
+          exit "$rc"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: matched-native-color
+          path: measurements
+          retention-days: 7
