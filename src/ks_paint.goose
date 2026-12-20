@@ -5606,6 +5606,9 @@ recursive fn paint_group(es: Es&, b: i64, lo: i64, hi: i64) {
 }
 fn sync_raster_layers(es: Es&) {
     if es.raster_ver == es.dom_ver { return; }
+    // Transform seeks can advance both versions together. Discard saved
+    // rows whenever the renderer invalidates the layer set itself.
+    discard_blur_rows(es);
     es.raster_layers.clear();
     es.raster_rgba.clear();
     es.raster_tags.clear();

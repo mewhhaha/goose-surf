@@ -2453,7 +2453,7 @@ fn filter_layer(es: Es&, st: i64, prop: i64, w: i64, h: i64, panel: i64 = -1) {
             if d > 0.0 {
                 // Only the first filter sees the original opaque RGB backdrop.
                 let slot = if panel >= 0 && i == mark && d >= 2.0 && d <= 32.0 {
-                    blur_panel(es, panel, w, h, d, v.s)
+                    blur_panel(es, panel, w, h, d)
                 } else { -1 };
                 blur_layer(es, w, h, d, slot);
             }
@@ -2569,8 +2569,10 @@ fn discard_blur_rows(es: Es&) {
 }
 // At most two panels of 8192 device pixels each, with three source bytes
 // and four f32 horizontal results per pixel. No eviction mid-frame.
-fn blur_panel(es: Es&, node: i64, w: i64, h: i64, sigma: f64, filter: i64) -> i64 {
-    let key: f64[8] = [es.p_x, es.p_y, es.p_s, w as f64, h as f64, sigma, filter as f64, es.dom_ver as f64];
+fn blur_panel(es: Es&, node: i64, w: i64, h: i64, sigma: f64) -> i64 {
+    // At this point blur is first, the source is opaque, and sigma is
+    // resolved to device pixels. All following filters run again.
+    let key: f64[6] = [es.p_x, es.p_y, es.p_s, w as f64, h as f64, sigma];
     for i in es.blur_panels.len {
         let old = es.blur_panels[i];
         if old.node == node { return if key == old.key { i } else { -1 }; }

@@ -877,7 +877,7 @@ struct RasterLayer {
     projection: f64[14] = [0.0; 14], patch: i64 = -1, capacity: i64 = 0, ready: bool = false,
 }
 struct BlurPanel {
-    node: i64, at: i64, key: f64[8], ready: bool = false,
+    node: i64, at: i64, key: f64[6], ready: bool = false,
 }
 struct FillMask { key: f64[31], at: i64, tag_at: i64 = -1 }
 // Keep fractional dimensions until layout. The DOM rounds only when
