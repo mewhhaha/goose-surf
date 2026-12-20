@@ -1,0 +1,85 @@
+name: PR 170 residual CPU and frame events
+on:
+  push:
+    branches: [bob/surf-90-residual]
+permissions:
+  contents: read
+jobs:
+  capture:
+    if: github.ref == 'refs/heads/bob/surf-90-residual'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    env:
+      BASE: e8814d60c2c2793710b445f9cf7f09cfdcf104a8
+      BASE_HOST: .inline-base/out/ks-serve
+      KS_HOST: .inline-base/out/ks-serve
+      BASE_ENGINE: .inline-base/out/ks-engine
+      BASE_ASSETS: .inline-base/out/assets
+      KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 10
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Verify pinned source and generate disposable probes
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor "$BASE" HEAD
+          git diff --exit-code "$BASE" HEAD -- build.sh src host test tools/bench-browser.mjs .github/workflows/browser-regressions.yml
+          mkdir -p out/residual90
+          git rev-parse HEAD "$BASE" >out/residual90/revisions.txt
+          git worktree add --detach .inline-base "$BASE"
+          python3 tools/residual90/instrument.py
+          node --check tools/bench-browser.mjs
+          git diff --exit-code -- src/native host
+          git diff -- build.sh src tools/bench-browser.mjs >out/residual90/generated.patch
+          git diff --exit-code -- src/web test
+          sha256sum .inline-base/tools/bench-browser.mjs tools/reference-png.mjs src/web/8-motion.js src/web/2-c-css-style.js test/playwright-features.mjs tools/residual90/frames.mjs >out/residual90/fixtures.txt
+      - name: Build both engines and the common unmodified host
+        env:
+          KS_BUILD_TIMINGS: '1'
+          KS_SPLIT_BROWSER: '0'
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang pkg-config libsoup-3.0-dev libjson-c-dev libfontconfig1-dev libicu-dev libssl-dev libbrotli-dev zlib1g-dev libzstd-dev liblz4-1
+          npm ci --prefix examples
+          (cd .inline-base && bash build.sh --browser) &
+          base_pid=$!
+          bash build.sh --browser 2>out/residual90/build.log || { tail -60 out/residual90/build.log; exit 1; }
+          grep '^RESITE ' out/residual90/build.log >out/residual90/templates.txt
+          wait "$base_pid"
+          python3 tools/residual90/verify.py | tee out/residual90/verify.txt
+          cp .inline-base/out/assets/host.* out/assets/
+          cp .inline-base/out/ks-serve out/ks-serve
+          cmp .inline-base/out/assets/web.js out/assets/web.js
+          git diff --exit-code -- src/native host
+          sha256sum "$KS_HOST" "$BASE_ENGINE" out/ks-engine >out/residual90/binaries.txt
+      - name: Run six balanced triplets in fresh processes
+        env:
+          CAST_FRAMES: '180'
+          CPU_TIME: '1'
+          RUNS: '6'
+        run: |
+          set -euo pipefail
+          timeout 390s node tools/bench-browser.mjs paired stream | tee out/residual90/trials.log
+          python3 tools/residual90/report.py | tee out/residual90/profile.txt
+      - name: Unchanged frame and stale acknowledgement tests on both hosts
+        run: |
+          set -euo pipefail
+          timeout 170s node tools/residual90/frames.mjs | tee out/residual90/frames.log
+          for mode in node native; do
+            (
+              if [[ "$mode" == node ]]; then unset KS_HOST; fi
+              timeout 120s node test/playwright-features.mjs screencast castViewport castLifecycle inlineSerialization frameClock motionTiming motionSeek motionLifetime animationLifecycle underlyingEffects animatedTransforms motionLayout pausedEffects scrollTimelineRates motionBeforeInsertion
+            ) | tee out/residual90/"$mode".log
+          done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: residual-90
+          path: out/residual90/
+          retention-days: 14

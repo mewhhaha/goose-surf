@@ -1,0 +1,11 @@
+{
+  "1":["gc",null], "2":["paint",null], "3":["encode",null],
+  "4":["style",null], "5":["stylePartial",null], "6":["layout",null],
+  "7":["motion",8477], "8":["motionNow",8469], "9":["motionSoon",8470],
+  "10":["animSettle",8377], "11":["effectNow",8247], "12":["passPhase",8466],
+  "13":["sampleInto",8317], "14":["applyMotion",8042], "15":["relevant",8425],
+  "16":["effectBox",8040], "17":["lines",1459], "18":["inlineSave",1503],
+  "19":["declare",1446], "20":["tracksOf",8310], "21":["nativeApply",null],
+  "22":["overlay",null], "23":["parseOverlay",null],
+  "24":["activate",8047], "25":["nativeMotion",null]
+}
