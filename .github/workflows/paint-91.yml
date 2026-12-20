@@ -1,0 +1,65 @@
+name: Paused card paint diagnostic
+on:
+  push:
+    branches: [bob/surf-91-paint-diagnostic]
+permissions:
+  contents: read
+
+jobs:
+  paint:
+    if: github.ref == 'refs/heads/bob/surf-91-paint-diagnostic'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 8
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Verify the exact source and original tests
+        run: |
+          base=46a4482526174afeaf45aa19ba489dcb5365e8e0
+          git merge-base --is-ancestor "$base" HEAD
+          git diff --exit-code "$base" HEAD -- . ':(exclude)test/paint-91.mjs' ':(exclude).github/workflows/paint-91.yml'
+          mkdir -p out/paint-91
+          git rev-parse HEAD "$base" > out/paint-91/revisions.txt
+          node --check test/paint-91.mjs
+      - name: Build the regular browser with the existing sandbox
+        env:
+          KS_BUILD_TIMINGS: '1'
+          KS_SPLIT_BROWSER: '0'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang pkg-config libsoup-3.0-dev libjson-c-dev libfontconfig1-dev libicu-dev libssl-dev libbrotli-dev zlib1g-dev libzstd-dev liblz4-1
+          npm ci --prefix examples
+          bash build.sh --browser
+      - name: Retain all 618 frame checks and the existing compositing diagnostics
+        run: |
+          set -o pipefail
+          PROFILE_COMPOSITED_REPAINT=1 timeout 180s node test/retained.mjs > out/paint-91/retained.log
+          grep -v '^{' out/paint-91/retained.log
+          awk '/^[0-9]+ / && !/profiled/ {n+=$1} END {print "original checks", n; exit(n!=618)}' out/paint-91/retained.log
+      - name: Unmodified native Goose seek to PNG including PSS
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+          KS_HOST: out/ks-serve
+          CPU_TIME: '1'
+          RUNS: '5'
+        run: |
+          set -o pipefail
+          for scene in effects backdrop masks children; do
+            timeout 90s node tools/bench-browser.mjs goose "$scene" | tee "out/paint-91/$scene.json"
+          done
+      - name: Profile paused scenes against full draws and isolate contribution of filters and blending
+        run: |
+          set -o pipefail
+          timeout 240s node test/paint-91.mjs | tee out/paint-91/report.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: paint-91
+          path: out/paint-91/
+          if-no-files-found: error
+          retention-days: 7
