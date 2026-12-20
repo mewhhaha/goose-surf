@@ -1,0 +1,90 @@
+name: Isolated unique frame PSS measurement
+on:
+  push:
+    branches: [ci/surf-frame-pss-93]
+
+permissions:
+  contents: read
+
+jobs:
+  frames:
+    if: github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      BASE: 46a4482526174afeaf45aa19ba489dcb5365e8e0
+      KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Verify source and prepare the temporary observer
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = "$BASE"
+          test "$(git rev-parse "$BASE^{tree}")" = 416df1516a4a747cf338f5983b21671af5c70db1
+          git diff --exit-code "$BASE" HEAD -- . ':!.github/workflows/frame-93.yml' ':!tools/frame-93-sample.mjs' ':!tools/frame-93-prepare.py' ':!tools/frame-93-report.py'
+          mkdir raw
+          python3 -B tools/frame-93-prepare.py
+          node --check tools/frame-93-run.mjs
+          node --check tools/frame-93-sample.mjs
+      - name: Install the usual browser dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang pkg-config libsoup-3.0-dev libjson-c-dev libfontconfig1-dev libicu-dev libssl-dev libbrotli-dev zlib1g-dev libzstd-dev liblz4-1
+          npm ci --prefix examples
+      - name: Build the unchanged split Clang browser once
+        id: build
+        env:
+          KS_SPLIT_BROWSER: '1'
+        run: |
+          set -euo pipefail
+          timeout 360s bash build.sh --browser
+          {
+            git rev-parse HEAD HEAD^
+            uname -smr
+            node --version
+            clang --version
+            lscpu | grep -E '^(Model name|CPU\(s\)):'
+            sha256sum build.sh tools/bench-browser.mjs tools/frame-93-run.mjs test-engine-gc.py src/native/sandbox.c out/ks-engine out/ks-serve
+          } | tee raw/provenance.txt
+      - name: Independent weak-key and GC correctness
+        run: |
+          set -euo pipefail
+          timeout 120s python3 -Bu test-engine-gc.py | tee raw/weak.txt
+      - name: Separate loopback limits, recovery and origin checks
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          timeout 90s node test/native-limits.mjs | tee raw/limits.txt
+          timeout 90s node test/native-origins.mjs | tee raw/origins.txt
+      - name: Fresh browser with ordinary collection
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env: &frame_env
+          KS_HOST: out/ks-serve
+          KS_FIXTURE_ORIGINS: http://127.0.0.1:37693
+          VARIED_FRAMES: '1'
+          BATCHES: '10000'
+          FRAME_HEAP_EVERY: '100'
+        run: FRAME_HEAP_MODE=normal timeout -k 5s 480s node tools/frame-93-run.mjs goose frames
+      - name: Fresh browser with forced collection only at heap probes
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env: *frame_env
+        run: FRAME_HEAP_MODE=forced timeout -k 5s 480s node tools/frame-93-run.mjs goose frames
+      - name: Report validated batches and tab closure
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          python3 -Bu tools/frame-93-report.py
+          sha256sum raw/*
+      - name: Preserve only measurement data and provenance
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: frame-93-pss
+          path: raw/
+          if-no-files-found: error
+          retention-days: 7
