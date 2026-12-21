@@ -12,7 +12,6 @@ jobs:
     env:
       WPT_SRC: ${{ github.workspace }}/.wpt-ci
       KITESURF_SRC: ${{ github.workspace }}/.kitesurf-wpt-ci
-      PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/surf-browser
       VERIFY_MANIFEST: '1'
       ONCE: '1'
       TIMEOUT: '31000'
@@ -66,6 +65,8 @@ jobs:
           node test/wpt-driver-navigation.mjs
           echo '["/css/css-text-decor/text-decoration-skip-ink-003.html", "/css/css-text-decor/text-decoration-skip-ink-upright-001.html", "/css/css-text-decor/text-decoration-skip-ink-upright-002.html", "/css/css-text-decor/text-decoration-skip-ink-vertical-001.html", "/css/css-text-decor/text-decoration-skip-ink-vertical-002.html", "/css/css-text-decor/text-underline-offset-scroll-001.html"]' > six/tests.json
       - name: Use the standard Browser CI sandboxed shell setup
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/surf-browser
         run: |
           node examples/node_modules/playwright-core/cli.js install chromium --only-shell
           # Locate the installed shell directly rather than allowing a system
