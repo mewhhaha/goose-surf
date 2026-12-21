@@ -1,0 +1,111 @@
+name: Trace frame delivery boundaries for 90
+on:
+  push:
+    branches: [bob/surf-90-frame-timeline]
+permissions:
+  contents: read
+jobs:
+  timeline:
+    if: github.ref == 'refs/heads/bob/surf-90-frame-timeline'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      MAIN: 7f39cf82bfb7c6819284ff761f0dbe02c98c943d
+      REVIEWED: b7d27f3e3271de02eacd3135d4ba005ea0671479
+      CANDIDATE: fbc0026dea46758b5636c0ee25ce0b470eabec9f
+      KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 8
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Verify engine and workload provenance
+        run: |
+          set -euo pipefail
+          mkdir -p out/split90
+          test "$(git rev-parse "$CANDIDATE^")" = "$MAIN"
+          test "$(git diff "$MAIN" "$CANDIDATE" | git patch-id --stable | cut -d' ' -f1)" = 124fd0173002e4fb6bd8ce07db947d4c082eb1f3
+          git diff --exit-code "$CANDIDATE" HEAD -- src host test build.sh tools/bench-browser.mjs tools/reference-png.mjs examples/package-lock.json .github/workflows/browser-regressions.yml
+          git diff --exit-code "$MAIN" "$CANDIDATE" -- host build.sh tools examples/package-lock.json
+          git rev-parse HEAD "$CANDIDATE" "$MAIN" "$CANDIDATE^{tree}" "$MAIN^{tree}" > out/split90/revisions.txt
+          echo "Reviewed #170 $REVIEWED" >> out/split90/revisions.txt
+          git diff "$MAIN" "$CANDIDATE" > out/split90/reviewed.patch
+          for type in inline marked; do
+            git worktree add --detach ".$type-base" "$MAIN"
+            git worktree add --detach ".$type-candidate" "$CANDIDATE"
+          done
+          for tree in .marked-base .marked-candidate; do
+            python3 tools/split90/instrument.py "$tree"
+            git -C "$tree" diff --exit-code -- host src/web src/native/sandbox.c test
+            git -C "$tree" diff >"out/split90/$tree.patch"
+          done
+          cmp out/split90/.marked-{base,candidate}.patch
+          cp out/split90/.marked-base.patch out/split90/probes.patch
+          python3 tools/split90/bench.py
+          node --check tools/timeline90.mjs
+          sha256sum tools/{bench-browser,timeline90,reference-png}.mjs tools/split90/* test/playwright-features.mjs examples/package-lock.json >out/split90/fixtures.txt
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang pkg-config libsoup-3.0-dev libjson-c-dev libfontconfig1-dev libicu-dev libssl-dev libbrotli-dev zlib1g-dev libzstd-dev liblz4-1
+          npm ci --prefix examples
+      - name: Build two clean and two disposable measured browsers
+        id: build
+        env:
+          KS_BUILD_TIMINGS: '1'
+          KS_SPLIT_BROWSER: '0'
+        run: |
+          set -euo pipefail
+          for type in inline marked; do
+            (cd ".$type-base" && bash build.sh --browser) &
+            pid=$!
+            (cd ".$type-candidate" && bash build.sh --browser)
+            wait "$pid"
+            cmp ".$type-base/out/ks-serve" ".$type-candidate/out/ks-serve"
+          done
+          for rev in base candidate; do
+            git -C ".inline-$rev" diff --exit-code
+            cmp ".inline-$rev/out/assets/web.js" ".marked-$rev/out/assets/web.js"
+          done
+          lscpu | grep -E '^CPU\(s\):|^Model name:' >out/split90/cpu.txt
+          sha256sum .{inline,marked}-{base,candidate}/out/{ks-serve,ks-engine,assets/web.js,assets/host.js} | tee out/split90/binaries.txt
+      - name: Eight balanced fresh-process blocks with original stream workload
+        env:
+          RUNS: '8'
+          CAST_FRAMES: '180'
+          CPU_TIME: '1'
+        run: |
+          set -euo pipefail
+          timeout 255s node tools/timeline90.mjs paired stream >out/split90/trials.jsonl 2>out/split90/host.log || { tail -20 out/split90/host.log | cut -c1-220; exit 1; }
+          python3 - <<'PY'
+          import json,statistics
+          from pathlib import Path
+          rows=list(map(json.loads,Path('out/split90/trials.jsonl').read_text().splitlines()))
+          assert len({r['pid'] for r in rows})==len(rows)==32
+          for arm in 'abAB':
+              series=[r['result'] for r in rows if r['arm']==arm]
+              assert len(series)==8
+              assert all(179<=r['distinct']<=180 for r in series), [r['distinct'] for r in series]
+              print(arm, [r['distinct'] for r in series], [round(statistics.median(r[k] for r in series),4) for k in ('p95GapMs','deliveredFps','cpuMs','pss')])
+          PY
+      - name: Exact sampled frames plus original clock, viewport and ACK checks on both hosts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          timeout 170s node tools/split90/frames.mjs | tee out/split90/frames.log
+          for tree in .inline-base .inline-candidate; do
+            for mode in node native; do
+              (
+                cd "$tree"
+                if [[ "$mode" == native ]]; then export KS_HOST=out/ks-serve; fi
+                timeout 120s node test/playwright-features.mjs screencast castViewport castLifecycle frameClock motionTiming motionSeek
+              ) | tee "out/split90/${tree#.}-$mode.log"
+            done
+          done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: frame-boundaries-90
+          path: out/split90/
+          retention-days: 14
