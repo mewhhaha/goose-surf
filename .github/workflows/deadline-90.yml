@@ -1,0 +1,139 @@
+name: Compare absolute frame deadline with serializer and main
+on:
+  push:
+    branches: [bob/surf-90-absolute-combo]
+permissions:
+  contents: read
+jobs:
+  deadline:
+    if: github.ref == 'refs/heads/bob/surf-90-absolute-combo'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      MAIN: b5789de8696528c2adac51b9658724eb23d4fc7a
+      SERIAL: a0dd8dc7700c1ee8a78cc6db5030491f81268145
+      COMBO: 94ad858ce02af4e1f4bb77f7d9b52763ce0c3eb4
+      KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 8
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Verify three exact uninstrumented source trees
+        run: |
+          set -euo pipefail
+          mkdir -p out/deadline90
+          test "$(git rev-parse "$COMBO^")" = "$SERIAL"
+          test "$(git rev-parse "$SERIAL^")" = "$MAIN"
+          test "$(git diff "$MAIN" "$SERIAL" | git patch-id --stable | cut -d' ' -f1)" = 124fd0173002e4fb6bd8ce07db947d4c082eb1f3
+          test "$(git diff "$SERIAL" "$COMBO" | git patch-id --stable | cut -d' ' -f1)" = b85332ecaec2fc55782220a8b701c6ae3a3e64d7
+          git diff --exit-code "$COMBO" HEAD -- src host test build.sh tools/bench-browser.mjs tools/reference-png.mjs examples/package-lock.json .github/workflows/browser-regressions.yml
+          git diff --exit-code "$MAIN" "$COMBO" -- host src/native build.sh tools examples/package-lock.json src/ks_engine.goose src/es_lib2.goose src/es_run.goose
+          git rev-parse HEAD "$MAIN" "$SERIAL" "$COMBO" "$MAIN^{tree}" "$SERIAL^{tree}" "$COMBO^{tree}" | tee out/deadline90/revisions.txt
+          git diff "$MAIN" "$SERIAL" > out/deadline90/serializer.patch
+          git diff "$SERIAL" "$COMBO" > out/deadline90/deadlines.patch
+          git worktree add --detach .inline-base "$MAIN"
+          git worktree add --detach .inline-serializer "$SERIAL"
+          git worktree add --detach .inline-candidate "$COMBO"
+          python3 tools/deadline90/compare.py
+          node --check tools/four-stream.mjs
+          sha256sum tools/bench-browser.mjs tools/four-stream.mjs tools/reference-png.mjs tools/deadline90/* test/playwright-features.mjs examples/package-lock.json >out/deadline90/fixtures.txt
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang pkg-config libsoup-3.0-dev libjson-c-dev libfontconfig1-dev libicu-dev libssl-dev libbrotli-dev zlib1g-dev libzstd-dev liblz4-1
+          npm ci --prefix examples
+      - name: Use the repository Chromium setup
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/surf-browser
+        run: |
+          node examples/node_modules/playwright-core/cli.js install chromium --only-shell
+          # Locate the installed shell directly rather than allowing a system
+          # Chromium to change the reference browser between runs.
+          shell="$(find "$PLAYWRIGHT_BROWSERS_PATH" -type f -name chrome-headless-shell -print -quit)"
+          test -x "$shell"
+          # Ubuntu 24.04 restricts unprivileged user namespaces. Allow only
+          # this root-owned reference binary to create its own sandbox.
+          sudo install -d -m 0755 /opt/goose-surf-ci-chromium
+          sudo cp -R -- "$(dirname "$shell")"/. /opt/goose-surf-ci-chromium/
+          export CHROMIUM=/opt/goose-surf-ci-chromium/chrome-headless-shell
+          profile="$(mktemp "$RUNNER_TEMP/surf-chromium-profile.XXXXXX")"
+          cat >"$profile" <<'PROFILE'
+          abi <abi/4.0>,
+          include <tunables/global>
+          profile goose-surf-ci-chromium /opt/goose-surf-ci-chromium/chrome-headless-shell flags=(unconfined) {
+            userns,
+          }
+          PROFILE
+          sudo apparmor_parser -r "$profile"
+          "$CHROMIUM" --version | grep -F '159.0.8154.6'
+          sha256sum "$CHROMIUM" >> out/deadline90/fixtures.txt
+      - name: Build main, serializer and combo without diagnostic hooks
+        env:
+          KS_BUILD_TIMINGS: '1'
+          KS_SPLIT_BROWSER: '0'
+        run: |
+          set -euo pipefail
+          (cd .inline-base && bash build.sh --browser) &
+          base_pid=$!
+          (cd .inline-serializer && bash build.sh --browser) &
+          serial_pid=$!
+          (cd .inline-candidate && bash build.sh --browser)
+          wait "$base_pid"
+          wait "$serial_pid"
+          for tree in .inline-base .inline-serializer .inline-candidate; do
+            git -C "$tree" diff --exit-code
+            cmp .inline-base/out/ks-serve "$tree/out/ks-serve"
+          done
+          sha256sum .inline-{base,serializer,candidate}/out/{ks-serve,ks-engine,assets/web.js,assets/host.js} | tee out/deadline90/binaries.txt
+      - name: Compare 180 exact samples with paused clocks and timer replacement on both hosts
+        run: |
+          set -euo pipefail
+          timeout 170s node tools/deadline90/frames.mjs | tee out/deadline90/frames.log
+      - name: Require original animation, multiframe, visibility, navigation and ACK controls
+        run: |
+          set -euo pipefail
+          for tree in .inline-base .inline-serializer .inline-candidate; do
+            for mode in node native; do
+              (
+                cd "$tree"
+                if [[ "$mode" == native ]]; then export KS_HOST=out/ks-serve; fi
+                extra=()
+                if [[ "$tree" != .inline-base ]]; then extra+=(inlineSerialization); fi
+                timeout 120s node test/playwright-features.mjs screencast castViewport castLifecycle frameClock timingAcrossGlobals motionTiming motionSeek motionLifetime animationLifecycle underlyingEffects animatedTransforms motionLayout pausedEffects scrollTimelineRates motionBeforeInsertion frameAnimations frameCallbacks "${extra[@]}"
+                if [[ "$mode" == native ]]; then
+                  timeout 60s node test/target-start.mjs
+                else
+                  timeout 60s node test/target-start.mjs --node
+                fi
+              ) | tee "out/deadline90/${tree#.}-$mode.log"
+            done
+          done
+      - name: Single rotating four-browser comparison with the original stream and budgets
+        env:
+          RUNS: '5'
+          CPU_TIME: '1'
+          CAST_FRAMES: '180'
+          KS_HOST: .inline-candidate/out/ks-serve
+          KS_ENGINE: .inline-candidate/out/ks-engine
+          KS_ASSETS: .inline-candidate/out/assets
+          BASE_HOST: .inline-base/out/ks-serve
+          BASE_ENGINE: .inline-base/out/ks-engine
+          BASE_ASSETS: .inline-base/out/assets
+          SERIAL_HOST: .inline-serializer/out/ks-serve
+          SERIAL_ENGINE: .inline-serializer/out/ks-engine
+          SERIAL_ASSETS: .inline-serializer/out/assets
+          CHROMIUM: /opt/goose-surf-ci-chromium/chrome-headless-shell
+          CHROMIUM_SANDBOX: '1'
+        run: |
+          set -euo pipefail
+          lscpu | grep -E '^CPU\(s\):|^Model name:' | tee out/deadline90/cpu.txt
+          timeout 210s node tools/four-stream.mjs stock-paired stream | tee out/deadline90/live.jsonl
+          python3 tools/deadline90/measure.py | tee out/deadline90/summary.log
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: deadline-90
+          path: out/deadline90
+          retention-days: 14
