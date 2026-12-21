@@ -89,6 +89,17 @@ export async function emphasisMarks({page, reference}, base) {
   const row = await capture('text-emphasis-style:"XY"', 'X<span style="color:green">#%&@</span>!.X');
   assert.deepEqual(solid(row, 'red'), [0,1,2,3,4,7].flatMap(i=>square(5 + i*20,20)).sort((a,b)=>a-b));
 
+  const samples = ['X X','X \u0301X','X \u0301\u0302X','X\u00a0X','X\u00a0\u0301X','X\u3000X','X\u3000\u0301X','X.\u0301X','X#\u0301X'];
+  const glyphs = Array.from('#%&@§¶؉؊٪‰‱⁊⁋⁓〽﹟﹠﹪﹫＃％＆＠');
+  for (const text of [...samples,...glyphs]) {
+    const image=await capture('white-space:pre', text);
+    const spans=[];
+    for (const x of [...new Set(solid(image,'red').map(i=>i%width))].sort((a,b)=>a-b)){
+      if (spans.length && spans.at(-1)[1]===x-1) spans.at(-1)[1]=x;
+      else spans.push([x,x]);
+    }
+    console.log('MARK',JSON.stringify([Array.from(text).map(c=>c.codePointAt(0).toString(16)),spans,solid(image,'red').length]));
+  }
   const current = await capture('text-emphasis-color:currentColor', 'X<span style="color:red">X</span>');
   assert.deepEqual(solid(current, 'red'), [...square(25,20), ...square(20,30,20)]);
   assert.deepEqual(solid(current, 'blue'), [...square(5,20), ...square(0,30,20)]);
