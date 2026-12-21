@@ -1281,7 +1281,7 @@ jobs:
           CHROMIUM: /opt/goose-surf-ci-chromium/chrome-headless-shell
         run: |
           set -o pipefail
-          checks=(rubyMetrics fontLoadingIdl)
+          checks=(rubyMetrics fontLoadingIdl typedFastPaths)
           checks+=(decorationLines pinnedSelectionDecoration selectionDecorationMoves staticSelectionDecoration selectionWaveOriginComparison)
           checks+=(gridDeclarations gridInterpolation gridCapabilities gridTrackFontUnits gridLines)
           lanes=(gridLaneReversal gridLaneOpenings gridLaneDistances)
