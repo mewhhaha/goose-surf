@@ -1,54 +1,70 @@
-name: Offline WPT progress and Node frame readiness
+name: Verify exact PR 175 tree and frame progress accounting
 on:
   push:
     branches: [bob/surf-12-progress-check]
 permissions:
   contents: read
-  actions: read
 jobs:
-  local:
+  frame-progress:
     runs-on: ubuntu-24.04
-    timeout-minutes: 6
+    timeout-minutes: 5
+    env:
+      BASE: a50b6bc5ffacf0b6640cc794783076282e79709b
+      PROPOSAL: 8c371a0706acae8a50cbfc4ac27ccc922ab8961b
+      MERGE: c59c5941d59862a0f134d9d78945558f5792fb9a
+      TREE: 1cc8bc49590173679b910cff9ee77d27b0585f38
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          persist-credentials: false
-      - name: Check out exact issue branch
+      - name: Check out only the proposed merge, with its two parents
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 71d1f448e6d8d2dac84b2f061588693d0335c0af
-          path: candidate
+          ref: refs/pull/175/merge
+          fetch-depth: 2
           persist-credentials: false
-      - name: Check out original accounting tool
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          ref: a50b6bc5ffacf0b6640cc794783076282e79709b
-          path: original
-          persist-credentials: false
-      - name: Verify head, test progress and compare prior outputs
+      - name: Verify both parents and the exact tree, test and tool
         run: |
-          git -C candidate show -s --format='%H %T'
-          git -C original show -s --format='%H %T'
-          test "$(git -C candidate rev-parse HEAD)" = '71d1f448e6d8d2dac84b2f061588693d0335c0af'
-          test "$(git -C candidate rev-parse HEAD^{tree})" = '7517c185af69d4243874744955c07a384ec784d9'
-          test "$(git -C original rev-parse HEAD^{tree})" = 'bf869d49f9289f4f3b528f175b1c2be25f6517c5'
-          python3 candidate/tools/test-compare-wpt.py -v
-          python3 tools/verify-frame-accounting.py
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with:
-          name: browser-50729742572-1-fa2b81edfdfd48ef5ecdcad9682ac7e01767e343
-          run-id: 50729742572
-          github-token: ${{ github.token }}
-          path: ${{ runner.temp }}
-      - name: Verify original browser from the identical integration tree
-        working-directory: candidate
-        id: verified
+          set -euo pipefail
+          git show -s --format='%H %T %P'
+          test "$(git rev-parse HEAD)" = "$MERGE"
+          test "$(git rev-parse HEAD^1)" = "$BASE"
+          test "$(git rev-parse HEAD^2)" = "$PROPOSAL"
+          test "$(git rev-parse HEAD^{tree})" = "$TREE"
+          test "$(git rev-parse "$PROPOSAL^{tree}")" = "$TREE"
+          git diff --exit-code "$PROPOSAL" HEAD
+          git diff --name-status "$BASE" HEAD
+          test -z "$(git status --porcelain)"
+          printf '%s  %s\n' 7b53e40cf13561c1088db6f91b9fe7e74674cc07b4b8b946fb53ccbc8c39be1d test/wpt-frame-progress.py \
+            ddb0ec4b34d6f14e15b01688d35dc8e5cb4bc81b61863a6f9684aad701b2496a tools/compare-wpt.py | sha256sum -c -
+          sha256sum test/wpt-frame-progress.py tools/compare-wpt.py
+      - name: Run both checked-in offline tests
         run: |
-          echo "e38b50cf06f593943e2e7fab0cb5b7a35fc6d93242c710dd52e3f36f08f125c5  $RUNNER_TEMP/browser.tar.gz" | sha256sum -c -
-          tar -xzf "$RUNNER_TEMP/browser.tar.gz"
-          echo '48f45e12f5f18c0ff7c2c80276d60bc31dc184ce6c601dcf378e38f87d6f2736  out/ks-engine' | sha256sum -c -
-          echo '10accf18d90eb7869fd93110b29dd07384ed205cc56e3da19d653eeca21a300b  out/ks-serve' | sha256sum -c -
-          node --version
-      - name: Local Node control
-        working-directory: candidate
-        run: node ../tools/check-frame-loading.mjs
+          set -euo pipefail
+          python3 test/wpt-frame-progress.py -v 2>&1 | tee "$RUNNER_TEMP/tests.log"
+          grep -E '^test_frame_reports .* ok$' "$RUNNER_TEMP/tests.log"
+          grep -E '^test_path_inventory_before_output .* ok$' "$RUNNER_TEMP/tests.log"
+          grep -E '^Ran 2 tests in ' "$RUNNER_TEMP/tests.log"
+          grep -x OK "$RUNNER_TEMP/tests.log"
+      - name: Require a missing reference path to exit 2 before writing output
+        run: |
+          set -euo pipefail
+          dir="$(mktemp -d)"
+          cd "$dir"
+          tool="$GITHUB_WORKSPACE/tools/compare-wpt.py"
+          echo '{"/load.html":{"actual":"TIMEOUT","pass":0,"failed":[]},"/ready.html":{"actual":"PASS","pass":1,"failed":[]}}' > after.json
+          echo '{"/load.html":{"actual":"TIMEOUT","pass":1,"failed":[]}}' > short.json
+          rc=0
+          python3 "$tool" after.json after.json --reference short.json --out incomplete --subtests 2> error.log || rc=$?
+          cat error.log
+          test "$rc" -eq 2
+          grep -F 'short.json has 1 missing and 0 extra files. First difference at /ready.html' error.log
+          test ! -e incomplete
+          echo 'Exit 2 verified, no report written'
+          echo '{"/load.html":{"actual":"TIMEOUT","pass":1,"failed":[]},"/ready.html":{"actual":"PASS","pass":1,"failed":[]}}' > ref.json
+          git -C "$GITHUB_WORKSPACE" show "$BASE:tools/compare-wpt.py" > old.py
+          python3 old.py after.json after.json --reference ref.json --subtests --out previous
+          python3 "$tool" after.json after.json --reference ref.json --subtests --out current
+          cat current/progress.tsv
+          for path in previous/*; do cmp "$path" "current/$(basename "$path")"; done
+          test "$(find previous -type f | wc -l)" = 9
+          test "$(find current -type f | wc -l)" = 10
+          test -z "$(git -C "$GITHUB_WORKSPACE" status --porcelain)"
+          echo 'All nine existing reports are identical, with a separate progress.tsv'
