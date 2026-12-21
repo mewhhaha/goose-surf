@@ -1,0 +1,177 @@
+name: Focused inline style and canvas comparison
+on:
+  push:
+    branches: [ci/inline-declarations-ea353c6]
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      -
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      -
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+      -
+        name: Install browser build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang binutils pkg-config libsoup-3.0-dev libjson-c-dev libfontconfig1-dev libicu-dev libssl-dev libbrotli-dev zlib1g-dev libzstd-dev liblz4-1
+          npm ci --prefix examples
+      -
+        name: Check out pinned Web Platform Tests
+        id: wpt
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        env:
+          # Large shallow packs can get canceled on the HTTP/2 transport.
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: http.version
+          GIT_CONFIG_VALUE_0: HTTP/1.1
+        with:
+          repository: web-platform-tests/wpt
+          ref: ed5a113c628a2fe255aad1861b2b6e6c230b1817
+          path: .wpt-ci
+          persist-credentials: false
+      -
+        name: Check out the pinned WPT runner
+        id: wpt_runner
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: cloudflare/kitesurf
+          ref: 7c050cb21480ae52cc9a811806bcdf9bc76f69be
+          path: .kitesurf-wpt-ci
+          persist-credentials: false
+      -
+        name: Install pinned WPT runner dependencies
+        id: wpt_deps
+        working-directory: .kitesurf-wpt-ci
+        run: npm exec --yes --package pnpm@9.15.4 -- pnpm install --frozen-lockfile --ignore-scripts
+      -
+        name: Install the pinned Chromium shell
+        id: shell_setup
+        env:
+          WPT_SRC: ${{ github.workspace }}/.wpt-ci
+          KITESURF_SRC: ${{ github.workspace }}/.kitesurf-wpt-ci
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/surf-browser
+          ONCE: '1'
+          WORKERS: '2'
+          TIMEOUT: '31000'
+          VERIFY_MANIFEST: '1'
+        run: |
+          node examples/node_modules/playwright-core/cli.js install chromium --only-shell
+          # Locate the installed shell directly rather than allowing a system
+          # Chromium to change the reference browser between runs.
+          shell="$(find "$PLAYWRIGHT_BROWSERS_PATH" -type f -name chrome-headless-shell -print -quit)"
+          test -x "$shell"
+          # Ubuntu 24.04 restricts unprivileged user namespaces. Allow only
+          # this root-owned reference binary to create its own sandbox.
+          sudo install -d -m 0755 /opt/goose-surf-ci-chromium
+          sudo cp -R -- "$(dirname "$shell")"/. /opt/goose-surf-ci-chromium/
+          export CHROMIUM=/opt/goose-surf-ci-chromium/chrome-headless-shell
+          profile="$(mktemp "$RUNNER_TEMP/surf-chromium-profile.XXXXXX")"
+          cat >"$profile" <<'PROFILE'
+          abi <abi/4.0>,
+          include <tunables/global>
+          profile goose-surf-ci-chromium /opt/goose-surf-ci-chromium/chrome-headless-shell flags=(unconfined) {
+            userns,
+          }
+          PROFILE
+          sudo apparmor_parser -r "$profile"
+          "$CHROMIUM" --version | grep -F '159.0.8154.6'
+      - name: Verify one isolated change against the opt-in draft
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = "ea353c62c7868d9145b5b4a368b3e61ff1e94c08"
+          test "$(git rev-parse HEAD^:src/web/2-c-css-style.js)" = "e039f68e0f6b404b17f148348d6bbd63230483c8"
+          test "$(git rev-parse HEAD:src/web/2-c-css-style.js)" = "75e2eb34cf2ae6e1758f35a062e56636895b1b39"
+          test "$(git rev-parse HEAD:test/cssom-acceptance.mjs)" = "e501fb4976dc38df77d3ba3f52924d185972fd26"
+          git diff --name-only HEAD^ HEAD | diff -u - <<'FILES'
+          .github/workflows/inline-declarations-ea353c6.yml
+          src/web/2-c-css-style.js
+          test/cssom-acceptance.mjs
+          FILES
+          python3 -B test/table-order.py
+          cat > "$RUNNER_TEMP/selection.json" <<'JSON'
+          ["/html/canvas/element/text/2d.text.measure.index-from-offset.tentative.html",
+           "/html/canvas/element/text/2d.text.measure.selection-rects.tentative.html"]
+          JSON
+      - name: Verify the same style, pixel and canvas assertions in pinned Chromium
+        env:
+          WPT_SRC: ${{ github.workspace }}/.wpt-ci
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+          KITESURF_SRC: ${{ github.workspace }}/.kitesurf-wpt-ci
+          CHROMIUM: /opt/goose-surf-ci-chromium/chrome-headless-shell
+        run: |
+          set -euo pipefail
+          node test/playwright-features.mjs --chromium canvasMetrics cssomValues | tee "$RUNNER_TEMP/checks"
+          for name in canvasMetrics cssomValues; do grep -Eq "^ok +$name " "$RUNNER_TEMP/checks"; done
+      - name: Compare stock and reuse on both supported host paths
+        env:
+          WPT_SRC: ${{ github.workspace }}/.wpt-ci
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+          KITESURF_SRC: ${{ github.workspace }}/.kitesurf-wpt-ci
+          CHROMIUM: /opt/goose-surf-ci-chromium/chrome-headless-shell
+          TESTS: ${{ runner.temp }}/selection.json
+          KS_SPLIT_BROWSER: '1'
+          ONCE: '1'
+          TIMEOUT: '31000'
+          VERIFY_MANIFEST: '1'
+        run: |
+          set -euo pipefail
+          unset LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT
+          for pair in clang-stock clang-reuse aot-reuse aot-stock; do
+            (
+              export KS_ENGINE_BACKEND="${pair%-*}" WORKERS=5
+              if [[ $KS_ENGINE_BACKEND == aot ]]; then export WORKERS=3; fi
+              rev=HEAD
+              if [[ $pair == *-stock ]]; then rev=HEAD^; fi
+              git worktree add --detach "$RUNNER_TEMP/$pair" "$rev"
+              cd "$RUNNER_TEMP/$pair"
+              test ! -e out
+              test ! -e toolchain
+              cp "$GITHUB_WORKSPACE/test/cssom-acceptance.mjs" test/cssom-acceptance.mjs
+              git diff --exit-code -- src
+              bash build.sh --browser
+              python3 -B tools/engine_layout.py out "$KS_ENGINE_BACKEND"
+              for host in node native; do
+                echo "Comparing $pair $host"
+                export KS_HOST=
+                if [[ $host == native ]]; then export KS_HOST=out/ks-serve; fi
+                node test/playwright-features.mjs canvasMetrics cssomValues | tee "$RUNNER_TEMP/checks"
+                for name in canvasMetrics cssomValues; do grep -Eq "^ok +$name " "$RUNNER_TEMP/checks"; done
+                export RESULTS="$RUNNER_TEMP/$pair-$host.json" SUMMARY="$RUNNER_TEMP/$pair-$host-summary.json"
+                rc=0
+                start=$(date +%s%3N)
+                node test/wpt-suite.mjs || rc=$?
+                echo "$pair $host two-file wall ms $(( $(date +%s%3N)-start ))"
+                test "$rc" -le 1
+              done
+            )
+          done
+          python3 - <<'PY'
+          from pathlib import Path
+          import json,os
+          root = Path(os.environ['RUNNER_TEMP'])
+          paths = json.loads((root/'selection.json').read_text())
+          failures = []
+          for pair in ('clang-stock','clang-reuse','aot-stock','aot-reuse'):
+              for host in ('node','native'):
+                  case = pair+'-'+host
+                  s = json.loads((root/(case+'-summary.json')).read_text())
+                  r = json.loads((root/(case+'.json')).read_text())
+                  assert s['coverage']['ok'] and s['once'] and s['retries']==0 and s['timeoutMs']==31000
+                  assert set(r)==set(paths)
+                  assert bool(s['build'].get('ksEngineLibrarySha256')) == pair.startswith('aot-')
+                  for p, count in zip(paths,(40,24)):
+                      row=r[p]
+                      print(case,Path(p).name,row['actual'],row['pass'],len(row['failed']))
+                      if row['actual']!='PASS' or row['pass']!=count or row['failed']:
+                          failures.append((case,Path(p).name))
+          if failures: raise SystemExit(f'Incomplete controls or candidates: {failures}')
+          PY
