@@ -1,0 +1,111 @@
+name: Matched rotating keeper capture phases
+on:
+  push:
+    branches: [ci/surf-93-shot-split]
+permissions:
+  contents: read
+jobs:
+  compare:
+    if: github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    env:
+      BASE: b5789de8696528c2adac51b9658724eb23d4fc7a
+      FIX: 07a8f7893eab624df33bc1332ecf3dbc5dd2589b
+      KS_SPLIT_BROWSER: '1'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          path: candidate-source
+          ref: 07a8f7893eab624df33bc1332ecf3dbc5dd2589b
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Verify the two source trees and prepare identical loopback inputs
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = "$BASE"
+          test "$(git -C candidate-source rev-parse HEAD)" = "$FIX"
+          test "$(git rev-parse "$BASE^{tree}")" = 822c9a3ac50fac3889c19d399bf2226c3c968df6
+          test "$(git -C candidate-source rev-parse "$FIX^{tree}")" = e73d48090165e992bdc4c90784fac257212d64ca
+          git diff --exit-code "$BASE" HEAD -- . ':!.github/workflows/slide-93.yml' ':!tools/*-93*'
+          node --version
+          lscpu | grep -E '^(Model name|CPU\(s\)):' || true
+          for detail in stock trace; do
+            mkdir "base-$detail" "fix-$detail"
+            git archive "$BASE" | tar -xf - -C "base-$detail"
+            git -C candidate-source archive "$FIX" | tar -xf - -C "fix-$detail"
+            diff -qr --exclude=es_script_gc.goose "base-$detail/src" "fix-$detail/src"
+            for rev in base fix; do
+              folder="$rev-$detail"
+              cp tools/{frame-93-*,keeper-93*,resource-93-sample.mjs,phase-93.py,slide-93-report.py} "$folder/tools/"
+              (
+                cd "$folder"
+                mkdir raw
+                sha256sum src/{es_gc,es_core,es_script_gc,ks_engine}.goose src/native/sandbox.c
+                npm ci --prefix examples
+                python3 -B tools/keeper-93-prepare.py
+                node --check tools/keeper-93-run.mjs
+                if [[ "$detail" == trace ]]; then
+                  python3 -B tools/phase-93.py
+                  node --check examples/node_modules/playwright-core/lib/coreBundle.js
+                  python3 -B tools/frame-93-owners.py
+                fi
+              )
+            done
+          done
+      - name: Build stock and observed versions with unchanged flags and sandbox
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang pkg-config libsoup-3.0-dev libjson-c-dev libfontconfig1-dev libicu-dev libssl-dev libbrotli-dev zlib1g-dev libzstd-dev liblz4-1
+          clang --version
+          for DETAIL in stock trace; do
+            for REV in base fix; do
+              export REV DETAIL
+              (
+                cd "$REV-$DETAIL"
+                export KITESURF_TEST_DEPS="$PWD/examples"
+                script=build.sh
+                if [[ "$DETAIL" == trace ]]; then script=frame-owner-build.sh; fi
+                timeout 360s bash "$script" --browser
+                sha256sum "$script" toolchain/goose.tar.gz out/ks-engine out/ks-serve
+              )
+            done
+          done
+          cmp base-trace/raw/fields.json fix-trace/raw/fields.json
+      - name: Matched rotating keepers in reversed order with stock controls
+        env:
+          KS_HOST: out/ks-serve
+          KS_FIXTURE_ORIGINS: http://127.0.0.1:37693
+          CASE: rotating
+        run: |
+          set -euo pipefail
+          run_series() (
+            export REV="$1" DETAIL="$2"
+            echo "SERIES $REV $DETAIL $3"
+            cd "$REV-$DETAIL" || exit 1
+            export KITESURF_TEST_DEPS="$PWD/examples"
+            if [[ "$3" == 2 ]]; then
+              for f in "$CASE" "$CASE-checks"; do
+                if [[ -f raw/$f.jsonl ]]; then mv "raw/$f.jsonl" "raw/$f-1.jsonl" || exit 1; fi
+              done
+            fi
+            timeout -k 5s 90s node tools/keeper-93-run.mjs goose live >"raw/$CASE.json" 2>"run-$3.err" || exit 1
+            python3 -B tools/slide-93-report.py "$CASE" "$REV" "$3" "$DETAIL" || exit 1
+          )
+          fail=0
+          run_series base trace 1 || fail=1
+          run_series fix trace 1 || fail=1
+          run_series fix stock 1 || fail=1
+          run_series base stock 1 || fail=1
+          run_series base stock 2 || fail=1
+          run_series fix stock 2 || fail=1
+          run_series fix trace 2 || fail=1
+          run_series base trace 2 || fail=1
+          exit "$fail"
