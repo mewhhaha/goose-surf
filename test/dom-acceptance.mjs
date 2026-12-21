@@ -4,6 +4,33 @@ import { colors } from '../tools/reference-png.mjs';
 
 export function domAcceptance(base) {
   return {
+    async detachedObservations({page}) {
+      const events = await page.evaluate(async () => {
+        const root = document.createElement('main');
+        root.innerHTML = '<div><span><b></b></span></div>';
+        const branch = root.firstChild, child = branch.firstChild, leaf = child.firstChild;
+        const seen = [];
+        const observer = new MutationObserver(records => {
+          for (const r of records) seen.push(r.attributeName || r.target.localName);
+        });
+        const options = {subtree:true, childList:true, attributes:true};
+        observer.observe(root, options);
+        branch.remove();
+        leaf.id = 'detached';
+        child.remove();
+        leaf.title = 'nested';
+        await Promise.resolve();
+        leaf.lang = 'en';
+        root.append(child);
+        child.remove();
+        observer.observe(root, options);
+        leaf.dir = 'rtl';
+        await Promise.resolve();
+        observer.disconnect();
+        return seen;
+      });
+      assert.deepEqual(events, ['main','id','div','title','main','main']);
+    },
     async listenerIncumbent({page}) {
       await page.goto(base + '/frames');
       const result = await page.evaluate(async () => {
