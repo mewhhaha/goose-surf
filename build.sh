@@ -89,10 +89,7 @@ compile_aot() {
   fetch "https://raw.githubusercontent.com/mewhhaha/wtime/$rev/tests/fixtures/aot/surf-host.c" \
     "$host" 2c0d2954dff9a00dd94720e5712575969bb99b64d0a3ef7bfa14ee73f55ff0cc
 
-  # Goosew v2026.6-1 assigns 14 global regions, then main's line buffer,
-  # then Es fields in order. Give Es.objs (14 + 1 + 7) five shares of
-  # the same 16 GiB. Three shares still exhaust it in css/cssom/idlharness.html.
-  printf '22 4\n' > out/engine.regions
+  python3 -B tools/check-aot.py profile > out/engine.regions
   build_phase goose-to-wasm/ks-engine "toolchain/$goose/bin/goosew" src/ks_engine.goose \
     --target wasm-direct --wasm-memory64 --wasm-bundled-host --wasm-max-pages 262144 \
     --wasm-region-profile out/engine.regions -O2 -o out/engine.wasm
