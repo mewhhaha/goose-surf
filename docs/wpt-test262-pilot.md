@@ -1,6 +1,6 @@
 # Six Test262 sources in WPT
 
-The phase checks are independent Node-only controls. This pilot reports
+The phase checks are independent Node-only controls. The source comparison reports
 **zero Surf or browser results** and runs no WPT wrappers.
 
 This local comparison keeps the WPT manifest identity of six ordinary scripts.
@@ -38,10 +38,57 @@ The optional `comparison` belongs only to `comparisonEngine` (standalone V8).
 Both commands emit zero wrapper executions. Leave Surf host, attempt, result
 and pass counts untouched.
 
-A future protected browser adapter must navigate each official wrapper URL,
-retain the host, Surf tree and attempt, and capture the outer testharness result
-and inner reporter outcome separately. Keep setup or script-load errors
-distinct from case execution. Negative cases also require direct evidence of
-the phase and exception type from that same engine. Without it, retain the raw
-WPT outcome and mark phase verification unavailable. The pinned reporter can
-accept an error with the right name without observing when it arose.
+## Protected wrapper plan
+
+Use a fresh, isolated Browser job with its usual protected build, pinned
+`WPT_SRC` and `KITESURF_SRC` checkouts, installed runner dependencies and
+unused WPT ports. Set `MANIFEST` to the verified v9 file. To regenerate it
+from the clean checkout use an absolute destination outside the WPT tree
+and run `(cd "$WPT_SRC" && python3 wpt manifest --no-download -p "$MANIFEST" --tests-root "$WPT_SRC")`.
+The digest check must succeed before any navigation. The expected SHA-256
+of the generated six-URL selection including its trailing newline is
+`dad0c29941c8a8a30bf14502925f8bad795488281c75235922048d936003daa0`.
+
+The explicit `TESTS` selection carries six official URLs. The stock suite
+starts WPT Serve and creates a fresh context for each URL. Use the existing
+single-worker fresh-context settings. Run this Bash block once per host in
+separate steps with `host=node` or `host=native`. Here `node` means the Surf
+Node host with ks-engine. The standalone V8 comparison is never an input.
+
+```bash
+set -euo pipefail
+case "$host" in
+  node)   export KS_HOST= WPT_LOOPBACK_SITES=0 ;;
+  native) export KS_HOST=out/ks-serve WPT_LOOPBACK_SITES=1 ;;
+  *) exit 2 ;;
+esac
+unset WPT_HOST SAMPLE
+export VERIFY_MANIFEST=1 ONCE=1 WORKERS=1 TIMEOUT=31000
+adapter=tools/wpt-test262-wrappers.mjs
+dir="$PWD/out/test262-$host"
+mkdir "$dir"
+export TESTS="$dir/tests.json" RESULTS="$dir/results.json" SUMMARY="$dir/summary.json"
+TMPDIR="$(mktemp -d)"
+export TMPDIR
+node "$adapter" --tests "$MANIFEST" > "$TESTS"
+code=0
+node test/wpt-suite.mjs --list --fresh-context || code=$?
+printf '%s\n' "$code" > "$dir/exit-code"
+test "$code" -le 1 || exit "$code"
+cp "$TMPDIR"/ks-wpt-*/http-report.json "$dir/raw.json"
+node "$adapter" --receipt "$MANIFEST" "$host" "$dir/raw.json" > "$dir/receipt.json"
+exit "$code"
+```
+
+Archive each host's output directory even on failure. Preserve the suite's
+exit code and all raw results. A missing report or failed preflight is an
+incomplete run. Avoid retrying or substituting source comparisons.
+
+The receipt checks exact URL coverage, the first attempt, host/build identity
+and raw subtest agreement. Each wrapper normally exposes one outer subtest
+named `Test`. A missing or unexpected subtest stays flagged even when the
+suite reports success. The outer harness cannot distinguish every inner setup
+failure from a semantic failure. Its reporter can also accept an exception by
+name or signal success on a script load error for a parse negative. Keep
+negative phases unknown and exception types unobserved until the same engine
+supplies direct evidence. Preserve the official WPT status separately.
