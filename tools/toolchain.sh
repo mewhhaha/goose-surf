@@ -1,6 +1,7 @@
 # Sourced by the build and compile-only probe. Use a separate cache for
 # each release so switching branches never reuses a different archive.
-goose_version=v2026.6-14
+# v2026.6-14 leaves a macro defined in native C and breaks ks-serve.
+goose_version=v2026.6-13
 goose=goose-to-wasm-$goose_version-linux-x64
 wtime_version=0.18.25
 wtime_rev=f51a55fb44b7c46a84aa19a6794a4e0adce8c2bc
@@ -15,7 +16,7 @@ install_goosew() {
   local dest="$1"
   mkdir -p "$dest"
   fetch "https://github.com/mewhhaha/goose-to-wasm/releases/download/$goose_version/$goose.tar.gz" \
-    "$dest/$goose.tar.gz" eea19c7cfc412c73bae60cdb4a356d56060b24d59057a253369e99442ac24963
+    "$dest/$goose.tar.gz" 45a83e203fb17405bcb92fba7d3a70066d9185286fd5cd20a0077dd0d89ac7b2
   tar -xf "$dest/$goose.tar.gz" -C "$dest"
 }
 
