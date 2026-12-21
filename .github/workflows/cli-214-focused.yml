@@ -1,0 +1,54 @@
+name: Surf CLI response-driven local fixture
+'on':
+  push:
+    branches: [diagnostics/214-cli-feedback-628cc29f]
+permissions:
+  contents: read
+jobs:
+  cli:
+    if: github.repository == 'mewhhaha/goose-surf' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 628cc29f6698a7229c208f0b58f3c5b758162bb0
+          fetch-depth: 3
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Verify reviewed source
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 628cc29f6698a7229c208f0b58f3c5b758162bb0
+          test "$(git rev-parse HEAD^)" = 61076e1967bfb62da7be20c2d02d9b2507d4786e
+          test "$(git rev-parse HEAD^{tree})" = 56c4550c896a07119e146aea111faec389a73821
+          git show -s --format='%H %P %T' HEAD
+          sha256sum -c <<'SUMS'
+          c164232770a6850101f27d76df8d27b69ca96573439d65ce0deb8b42291b3970  tools/surf.mjs
+          4ea604150f741ba340ada42ecb91a741c62d4e9e20271327c8282f00a7753c55  tools/test-surf-cli.mjs
+          1c570c6aa46c341f251d72363717dcd8c0a114f8abac2efe82a40a5504d22ed4  docs/surf-cli.md
+          030d0afa1d12515b8fa5ac2850444117b26833670bb88d1560fc016b345906bf  examples/package-lock.json
+          SUMS
+      - name: Install the standard native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang binutils pkg-config libsoup-3.0-dev libjson-c-dev libfontconfig1-dev libicu-dev libssl-dev libbrotli-dev zlib1g-dev libzstd-dev liblz4-1
+          npm ci --prefix examples --ignore-scripts --no-audit --no-fund
+      - name: Build the default native browser
+        env:
+          KS_ENGINE_BACKEND: clang
+          KS_SPLIT_BROWSER: '1'
+        run: |
+          bash build.sh --browser
+          python3 -B tools/engine_layout.py out clang
+          sha256sum out/ks-serve out/ks-engine
+          node --version
+      - name: Drive the native loopback form through the CLI
+        run: |
+          set -euo pipefail
+          result=0
+          node tools/test-surf-cli.mjs --live > "$RUNNER_TEMP/cli-check.txt" 2>&1 || result=$?
+          grep -E '^([✔✖ℹ] (tests|suites|pass|fail|cancelled|skipped|todo|duration_ms|native CLI from form|feedback uses)|    at .*test-surf-cli\.mjs:[0-9]+:[0-9]+)' "$RUNNER_TEMP/cli-check.txt" | sed -E 's@^    at .*test-surf-cli\.mjs:@test-surf-cli.mjs:@' || true
+          exit "$result"
