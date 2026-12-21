@@ -1,0 +1,133 @@
+name: Unicode range registration comparison
+
+on:
+  push:
+    branches: [bob/surf-52-raw-control]
+
+permissions:
+  contents: read
+
+jobs:
+  unicode-control:
+    if: github.ref == 'refs/heads/bob/surf-52-raw-control'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ee32e074ee81320a12cc29ebfcb1aead675a73fa
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+      - name: Install browser build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang pkg-config libsoup-3.0-dev libjson-c-dev libfontconfig1-dev libicu-dev libssl-dev libbrotli-dev zlib1g-dev libzstd-dev liblz4-1
+          npm ci --prefix examples
+      - name: Build from source
+        id: build
+        env:
+          KS_BUILD_TIMINGS: '1'
+          KS_SPLIT_BROWSER: '1'
+        run: bash build.sh --browser
+      - name: Check out pinned Web Platform Tests
+        id: wpt
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        env:
+          # Large shallow packs can get canceled on the HTTP/2 transport.
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: http.version
+          GIT_CONFIG_VALUE_0: HTTP/1.1
+        with:
+          repository: web-platform-tests/wpt
+          ref: ed5a113c628a2fe255aad1861b2b6e6c230b1817
+          path: .wpt-ci
+          persist-credentials: false
+      - name: Check out the pinned WPT runner
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: cloudflare/kitesurf
+          ref: 7c050cb21480ae52cc9a811806bcdf9bc76f69be
+          path: .kitesurf-wpt-ci
+          persist-credentials: false
+      - name: Install pinned WPT runner dependencies
+        working-directory: .kitesurf-wpt-ci
+        run: npm exec --yes --package pnpm@9.15.4 -- pnpm install --frozen-lockfile --ignore-scripts
+      - name: Compare selected WPT failures with Chromium (diagnostic)
+        env:
+          WPT_SRC: ${{ github.workspace }}/.wpt-ci
+          KITESURF_SRC: ${{ github.workspace }}/.kitesurf-wpt-ci
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/surf-browser
+          ONCE: '1'
+          WORKERS: '2'
+          TIMEOUT: '31000'
+          VERIFY_MANIFEST: '1'
+        run: |
+          node examples/node_modules/playwright-core/cli.js install chromium --only-shell
+          # Locate the installed shell directly rather than allowing a system
+          # Chromium to change the reference browser between runs.
+          shell="$(find "$PLAYWRIGHT_BROWSERS_PATH" -type f -name chrome-headless-shell -print -quit)"
+          test -x "$shell"
+          # Ubuntu 24.04 restricts unprivileged user namespaces. Allow only
+          # this root-owned reference binary to create its own sandbox.
+          sudo install -d -m 0755 /opt/goose-surf-ci-chromium
+          sudo cp -R -- "$(dirname "$shell")"/. /opt/goose-surf-ci-chromium/
+          export CHROMIUM=/opt/goose-surf-ci-chromium/chrome-headless-shell
+          profile="$(mktemp "$RUNNER_TEMP/surf-chromium-profile.XXXXXX")"
+          cat >"$profile" <<'PROFILE'
+          abi <abi/4.0>,
+          include <tunables/global>
+          profile goose-surf-ci-chromium /opt/goose-surf-ci-chromium/chrome-headless-shell flags=(unconfined) {
+            userns,
+          }
+          PROFILE
+          sudo apparmor_parser -r "$profile"
+          "$CHROMIUM" --version | grep -F '159.0.8154.6'
+          test "$(git rev-parse HEAD)" = ee32e074ee81320a12cc29ebfcb1aead675a73fa
+          export FILE=/css/css-syntax/non-ascii-codepoints.html
+          # This checkout is discarded after this job. Assert the single-byte edit.
+          python3 - <<'PY'
+          from pathlib import Path
+          import hashlib, os
+          f=Path(os.environ['WPT_SRC'] + os.environ['FILE'])
+          orig=f.read_bytes()
+          assert hashlib.sha256(orig).hexdigest()=='088c26b4953dea137e486a8b4b7fefb89cea2420e7c86bd2ad23ff12bd1d288d'
+          line=b'[0x203f, 0x2040]'
+          assert orig.count(line)==1
+          new=orig.replace(line+b'\n',line+b',\n')
+          assert len(new)==len(orig)+1
+          f.write_bytes(new)
+          print('Control SHA256',hashlib.sha256(new).hexdigest())
+          PY
+          git -C "$WPT_SRC" diff -- css/css-syntax/non-ascii-codepoints.html
+          for host in node native chromium; do
+            export KS_HOST= WPT_LOOPBACK_SITES=0
+            flags=()
+            if [ "$host" = native ]; then export KS_HOST=out/ks-serve WPT_LOOPBACK_SITES=1; fi
+            if [ "$host" = chromium ]; then flags=(--chromium); fi
+            export TMPDIR="$RUNNER_TEMP/only-$host"
+            mkdir -p "$TMPDIR"
+            export RESULTS="$TMPDIR/results.json" SUMMARY="$TMPDIR/summary.json"
+            code=0
+            node test/wpt-suite.mjs --list "${flags[@]}" "$FILE" || code=$?
+            test "$code" -le 1
+            python3 - "$host" <<'PY'
+          from pathlib import Path
+          import json,sys,os
+          results=json.load(open(os.environ['RESULTS']))
+          summary=json.load(open(os.environ['SUMMARY']))
+          print('RESULT',sys.argv[1],json.dumps(results))
+          print('SUMMARY',sys.argv[1],json.dumps(summary))
+          for f in Path(os.environ['TMPDIR']).glob('ks-wpt-*/http-report.json'):
+              raw=json.loads(f.read_text())
+              rows=raw if isinstance(raw,list) else raw['results']
+              for row in rows:
+                  print('HARNESS',sys.argv[1],row.get('harness'))
+                  for sub in row.get('subtests',[]):
+                      print('CASE',sys.argv[1],sub['status'],sub['name'])
+          assert list(results)==[os.environ['FILE']] and summary['coverage']['ok'] and summary['manifest']['ok']
+          assert summary['once'] and summary['retries']==summary['lostContext']==0
+          PY
+          done
