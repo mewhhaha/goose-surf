@@ -15,10 +15,12 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
+          ref: 922d122b6a10f23818a130d62598d449e3cbb87d
           persist-credentials: false
       - name: Verify proposed source and tree
         run: |
           git show -s --format="%H %T" HEAD
+          test "$(git rev-parse HEAD^{tree})" = a0c8ded878042d506c0d4a7036f3bb29deace312
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '24'

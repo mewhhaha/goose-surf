@@ -195,6 +195,15 @@ try {
 }
 
 for(const [name,rows] of Object.entries(result)) {
+  // The 40px line sets a shared central axis 20px from the right.
+  for (const id of ['vertical-grid','horizontal-flex'])
+    assert.deepEqual(rows[id].boxes,[[0,0,100,120],[70,0,20,60],[80,0,0,4],
+      [60,60,40,60],[80,60,0,4]],name+' '+id);
+  // Compare wrappers on the same renderer. The exact trim distance
+  // between columns is a separate question from Grid alignment.
+  assert.deepEqual(rows['columns-block'].boxes.slice(2).map(box=>box[1]),[0,0,60,60]);
+  assert.deepEqual(rows['columns-grid'].boxes,rows['columns-block'].boxes,name+' column markers');
+  assert.equal(rows['columns-grid'].vsBlock,0,name+' column crop');
   for(const [id,sample] of Object.entries(rows)) {
     if(!sample.expected) continue;
     assert.deepEqual(rows[id+'-static'].boxes,sample.expected,name+' static '+id);
