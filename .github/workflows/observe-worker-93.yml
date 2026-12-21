@@ -1,0 +1,67 @@
+name: Worker shutdown residency controls
+on:
+  push:
+    branches: [bob/surf-93-worker-residency]
+permissions:
+  contents: read
+jobs:
+  measure:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    env:
+      TESTED: 25e98c464894a6f84b0990b2558534789c1b318c
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ env.TESTED }}
+          path: production
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Check exact source tree and build with regular guards
+        working-directory: production
+        run: |
+          test "$(git rev-parse HEAD)" = "$TESTED"
+          test "$(git rev-parse 'HEAD^{tree}')" = 72d2ef3ea541318d22dec9eb63612c8997ca19e8
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang pkg-config libsoup-3.0-dev libjson-c-dev libfontconfig1-dev libicu-dev libssl-dev libbrotli-dev zlib1g-dev libzstd-dev liblz4-1
+          npm ci --prefix examples
+          mkdir raw
+          git rev-parse HEAD HEAD^{tree} > raw/base.txt
+          python3 ../tools/worker93/observe.py
+          KS_SPLIT_BROWSER=1 bash worker-build.sh --browser
+          sha256sum out/ks-observed > raw/observer.sha256
+          node ../tools/worker93/run.mjs
+          node --check out/run93.mjs
+          git diff --exit-code
+      - name: Matched native arms, separate final idle probes in the disposable host
+        working-directory: production
+        env:
+          KS_MAX_ENGINES: "6"
+          ROUNDS: "80"
+        run: |
+          export KITESURF_TEST_DEPS="$PWD/examples"
+          for mode in stock observed; do
+            if [[ "$mode" == stock ]]; then
+              export KS_HOST=out/ks-serve
+              arms=(blank workers)
+            else
+              export KS_HOST=out/ks-observed
+              arms=(workers blank)
+            fi
+            for arm in "${arms[@]}"; do
+              timeout 180s node out/run93.mjs "$mode" "$arm"
+            done
+          done
+          sha256sum -c raw/production.sha256
+          git diff --exit-code
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: native-worker-residency
+          path: production/raw/
+          retention-days: 14
