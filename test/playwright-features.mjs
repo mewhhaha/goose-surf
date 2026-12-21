@@ -6504,6 +6504,56 @@ T.collation = async ({page}) => {
   };
   assert.deepEqual(await page.evaluate(values),values());
 };
+T.numericProbe = async ({page}) => {
+  await page.goto(base);
+  function measure() {
+    const r = { numeric:typeof CSSNumericValue, unit:typeof CSSUnitValue, math:typeof CSSMathSum, namespace:typeof CSS };
+    if (r.numeric !== 'function') return r;
+    r.parse = typeof CSSNumericValue.parse;
+    r.styleParse = typeof CSSStyleValue.parse;
+    function test(name, fn) {
+      try { const x = fn(); r[name] = x.values ? Array.from(x.values,v=>[v.value,v.unit]) : [x.value,x.unit]; }
+      catch (e) {r[name] = e.name;}
+    }
+    test('x',()=>new CSSUnitValue(2,'x').to('dpi'));
+    test('toX',()=>CSS.dpi(192).to('x'));
+    test('xAlias',()=>CSS.x(2).to('dppx'));
+    test('Hz',()=>CSS.kHz(3).to('Hz'));
+    test('Q',()=>CSS.mm(2).to('Q'));
+    test('px',()=>new CSSUnitValue(2,'IN').to('PX'));
+    test('percentage',()=>CSS.percent(9).to('PERCENT'));
+    test('relative',()=>CSS.em(8).div(CSS.em(2)).to('number'));
+    test('absolute',()=>CSS.in(1).div(CSS.cm(2.54)).mul(CSS.s(1)).to('ms'));
+    test('ratio',()=>new CSSMathProduct(new CSSMathSum(CSS.mm(1),CSS.cm(1)), new CSSMathInvert(CSS.mm(11))).to('number'));
+    test('min',()=>new CSSMathMin(CSS.mm(1),CSS.cm(1)).to('mm'));
+    test('clamp',()=>new CSSMathClamp(CSS.s(3),CSS.ms(4000), CSS.ms(2000)).to('ms'));
+    test('unitOrder',()=>new CSSMathSum(CSS.px(10),CSS.em(1),CSS.in(1)).toSum('em','cm','px'));
+    test('unrelated',()=>CSS.px(1).toSum('cm','s'));
+    test('numberZero',()=>CSS.px(0).to('number'));
+    test('percentHint',()=>new CSSMathSum(CSS.px(20),CSS.percent(3)).toSum());
+    test('incompatible',()=>CSS.em(2).to('px'));
+    test('invalid',()=>CSS.px(5).to('unknown'));
+    for (const unit of ['rcap','rch','rlh','rex','ric','ic','svi','cqi','cqmin','lh','fr','dpcm','dppx']) {
+      test(unit,()=>new CSSUnitValue(2,unit).to(unit));
+    }
+    if (r.parse === 'function' && typeof document !== 'undefined') {
+      for (const [s,u] of [['2x','dpi'],['calc(2 * 1in / 2)','px'],['calc(96px / 1in)','number'],['calc(1in / 2.54cm * 1s)','ms'],['calc(2em + 3em)','em'],['calc(1px + 2px) ','px'],['calc(pi * 1rad)','deg'],['calc(1cm + 10mm)','mm'],['min(1in, 20mm)','px'],['clamp(1mm, 1cm, 1in)','mm'],['calc(50% + 50%)','percent']]) test(s,()=>CSSNumericValue.parse(s).to(u));
+    }
+    return r;
+  }
+  const win = await page.evaluate(measure);
+  const worker = await page.evaluate(async source => {
+    const url = URL.createObjectURL(new Blob([source], {type:'text/javascript'}));
+    const worker = new Worker(url);
+    try {
+      return await new Promise((resolve,reject) => {
+        worker.onmessage = e => resolve(e.data);
+        worker.onerror = e => reject(new Error(e.message));
+      });
+    } finally { worker.terminate(); URL.revokeObjectURL(url); }
+  }, 'postMessage(('+measure+')())');
+  console.log('NUM52', JSON.stringify({win,worker}));
+};
 T.cssomValues = cssomValues;
 T.numericStages = numericStages;
 T.decorationLines = options => decorationLines(options,base);
