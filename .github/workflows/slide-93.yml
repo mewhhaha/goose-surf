@@ -1,0 +1,124 @@
+name: Matched debugger metadata relocation
+on:
+  push:
+    branches: [ci/surf-93-slide-measure]
+permissions:
+  contents: read
+jobs:
+  compare:
+    if: github.run_attempt == 1
+    strategy:
+      fail-fast: false
+      matrix:
+        trial: [correctness, ordinary]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 14
+    env:
+      BASE: 7f39cf82bfb7c6819284ff761f0dbe02c98c943d
+      FIX: 8745feb01253db3c0573cff2d853f7a2fb429992
+      KS_SPLIT_BROWSER: '1'
+      TRIAL: ${{ matrix.trial }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 3
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Verify the two source trees
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = "$FIX"
+          test "$(git rev-parse HEAD^^)" = "$BASE"
+          test "$(git rev-parse "$BASE^{tree}")" = adf0eb0d70090f3a64928f85ac3391f8637665ef
+          test "$(git rev-parse "$FIX^{tree}")" = 4a1fc47ce376f443e2ac7b356104b1e53cd4f1c8
+          git diff --exit-code "$BASE" "$FIX" -- . ':!src/es_core.goose' ':!src/es_script_gc.goose'
+          git diff --exit-code "$FIX" HEAD -- . ':!.github/workflows/slide-93.yml' ':!tools/*-93*'
+          mkdir base fix
+          git archive "$BASE" | tar -xf - -C base
+          git archive "$FIX" | tar -xf - -C fix
+          node --version
+          lscpu | grep -E '^(Model name|CPU\(s)):' || true
+          for rev in base fix; do
+            sha256sum "$rev"/src/{es_gc,es_core,es_script_gc,ks_engine}.goose "$rev"/src/native/sandbox.c
+            npm ci --prefix "$rev/examples"
+            if [[ "$TRIAL" == ordinary ]]; then
+              cp tools/{frame-93-*,keeper-93*,resource-93-sample.mjs} "$rev/tools/"
+              (cd "$rev"; mkdir raw; python3 -B tools/keeper-93-prepare.py; node --check tools/keeper-93-run.mjs; python3 -B tools/frame-93-owners.py)
+            else
+              (cd "$rev"; python3 -B ../tools/slide-93-check.py)
+            fi
+          done
+      - name: Build both versions with the same compiler and standard sandbox
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang pkg-config libsoup-3.0-dev libjson-c-dev libfontconfig1-dev libicu-dev libssl-dev libbrotli-dev zlib1g-dev libzstd-dev liblz4-1
+          clang --version
+          for REV in base fix; do
+            export REV
+            (
+              cd "$REV"
+              export KITESURF_TEST_DEPS="$PWD/examples"
+              script=build.sh
+              if [[ "$TRIAL" == ordinary ]]; then script=frame-owner-build.sh; fi
+              timeout 360s bash "$script" --browser
+              sha256sum "$script" toolchain/goose.tar.gz out/ks-engine out/ks-serve
+            )
+          done
+      - name: Uninstrumented collector and debugger checks on each revision
+        if: matrix.trial == 'correctness'
+        run: |
+          set -euo pipefail
+          for rev in base fix; do
+            (
+              cd "$rev"
+              export KITESURF_TEST_DEPS="$PWD/examples"
+              timeout -k 5s 90s python3 -B scope-check.py >scope.out 2>scope.err
+              grep -q '^2,000 sibling closures' scope.out
+              grep -q '^Released older bytecode and constants' scope.out
+              echo "PASS $rev shared and suspended"
+              for test in native-limits native-origins; do
+                timeout -k 5s 90s node "test/$test.mjs" >"$test.out" 2>"$test.err"
+                echo "PASS $rev $test"
+              done
+              checks=(debuggerScriptIdentity debuggerSiblingClosures debuggerScopesAndEval debuggerSources debuggerSessionBreakpoints compiledScripts debuggerSourcesAndAsyncStacks)
+              for host in native node; do
+                export KS_HOST=
+                if [[ "$host" == native ]]; then export KS_HOST=out/ks-serve; fi
+                timeout -k 5s 120s node test/playwright-features.mjs "${checks[@]}" >"$host.out" 2>"$host.err"
+                for check in "${checks[@]}"; do
+                  grep -Eq "^ok +$check " "$host.out"
+                  echo "PASS $rev $host $check"
+                done
+              done
+            )
+          done
+      - name: Matched ordinary controls and rotating keepers in reversed order
+        if: matrix.trial == 'ordinary'
+        env:
+          KS_HOST: out/ks-serve
+          KS_FIXTURE_ORIGINS: http://127.0.0.1:37693
+        run: |
+          set -euo pipefail
+          cmp base/raw/fields.json fix/raw/fields.json
+          run_series() (
+            set -euo pipefail
+            cd "$1"
+            export CASE="$2"
+            export KITESURF_TEST_DEPS="$PWD/examples"
+            echo "SERIES $1 $CASE $3"
+            timeout -k 5s 90s node tools/keeper-93-run.mjs goose live >"raw/$CASE.json" 2>run.err
+            python3 -B ../tools/slide-93-report.py "$CASE" "$1" "$3"
+            mv "raw/$CASE.jsonl" "raw/$CASE-$3.jsonl"
+            mv "raw/$CASE-checks.jsonl" "raw/$CASE-checks-$3.jsonl"
+          )
+          run_series base fixed 1
+          run_series fix fixed 1
+          run_series base rotating 1
+          run_series fix rotating 1
+          run_series fix rotating 2
+          run_series base rotating 2
+          run_series fix fixed 2
+          run_series base fixed 2
