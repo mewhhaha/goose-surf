@@ -92,7 +92,7 @@ jobs:
             if [ "$host" = native ]; then export KS_HOST=out/ks-serve; fi
             if [ "$host" = chromium ]; then flags+=(--chromium); fi
             code=0
-            node test/playwright-features.mjs "${flags[@]}" numericProbe > out/pr-wpt/"$host"-edits.txt 2>&1 || code=$?
+            node test/playwright-features.mjs "${flags[@]}" cssomValues > out/pr-wpt/"$host"-edits.txt 2>&1 || code=$?
             cat out/pr-wpt/"$host"-edits.txt
             echo "$code" > out/pr-wpt/"$host"-exit.txt
           done
@@ -126,7 +126,7 @@ jobs:
           PY
           for host in node native chromium; do
             test "$(cat out/pr-wpt/"$host"-exit.txt)" = 0
-            for name in numericProbe; do
+            for name in cssomValues; do
               grep -Eq "^ok +$name " "out/pr-wpt/$host-edits.txt"
             done
           done
