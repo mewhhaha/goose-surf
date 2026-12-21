@@ -1,0 +1,206 @@
+name: Paired native local navigation on 889577d
+on:
+  push:
+    branches: [ci/surf-paired-navigation-889577d]
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 16
+    steps:
+      -
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      -
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+      -
+        name: Install browser build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang binutils pkg-config libsoup-3.0-dev libjson-c-dev libfontconfig1-dev libicu-dev libssl-dev libbrotli-dev zlib1g-dev libzstd-dev liblz4-1
+          npm ci --prefix examples
+      -
+        name: Check out pinned Web Platform Tests
+        id: wpt
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        env:
+          # Large shallow packs can get canceled on the HTTP/2 transport.
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: http.version
+          GIT_CONFIG_VALUE_0: HTTP/1.1
+        with:
+          repository: web-platform-tests/wpt
+          ref: ed5a113c628a2fe255aad1861b2b6e6c230b1817
+          path: .wpt-ci
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /fonts/Ahem.ttf
+            /fonts/CanvasTest.ttf
+            /images/green-16x16.png
+          persist-credentials: false
+      -
+        name: Install the pinned Chromium shell
+        id: shell_setup
+        env:
+          WPT_SRC: ${{ github.workspace }}/.wpt-ci
+          KITESURF_SRC: ${{ github.workspace }}/.kitesurf-wpt-ci
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/surf-browser
+          ONCE: '1'
+          WORKERS: '2'
+          TIMEOUT: '31000'
+          VERIFY_MANIFEST: '1'
+        run: |
+          node examples/node_modules/playwright-core/cli.js install chromium --only-shell
+          # Locate the installed shell directly rather than allowing a system
+          # Chromium to change the reference browser between runs.
+          shell="$(find "$PLAYWRIGHT_BROWSERS_PATH" -type f -name chrome-headless-shell -print -quit)"
+          test -x "$shell"
+          # Ubuntu 24.04 restricts unprivileged user namespaces. Allow only
+          # this root-owned reference binary to create its own sandbox.
+          sudo install -d -m 0755 /opt/goose-surf-ci-chromium
+          sudo cp -R -- "$(dirname "$shell")"/. /opt/goose-surf-ci-chromium/
+          export CHROMIUM=/opt/goose-surf-ci-chromium/chrome-headless-shell
+          profile="$(mktemp "$RUNNER_TEMP/surf-chromium-profile.XXXXXX")"
+          cat >"$profile" <<'PROFILE'
+          abi <abi/4.0>,
+          include <tunables/global>
+          profile goose-surf-ci-chromium /opt/goose-surf-ci-chromium/chrome-headless-shell flags=(unconfined) {
+            userns,
+          }
+          PROFILE
+          sudo apparmor_parser -r "$profile"
+          "$CHROMIUM" --version | grep -F '159.0.8154.6'
+      - name: Check out the identical proposal twice
+        env:
+          PROPOSAL: 889577d20ae54f542188fd48ca8e31c254ab528a
+          TREE: 6770254cb3b0180fe1b74a8f7aab3fe75dac51ea
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = "$PROPOSAL"
+          test "$(git rev-parse "$PROPOSAL^{tree}")" = "$TREE"
+          test "$(git diff --name-only "$PROPOSAL" HEAD)" = '.github/workflows/paired-navigation-889577d.yml'
+          for kind in clang aot; do
+            git worktree add --detach "$RUNNER_TEMP/$kind" "$PROPOSAL"
+            test "$(git -C "$RUNNER_TEMP/$kind" rev-parse HEAD)" = "$PROPOSAL"
+            test -z "$(git -C "$RUNNER_TEMP/$kind" status --porcelain)"
+          done
+          mkdir results
+          node --version
+          clang --version
+          lscpu | grep -E '^(Model name|CPU\(s\)):'
+      - name: Two clean native browser builds
+        env:
+          KS_BUILD_TIMINGS: '1'
+          KS_SPLIT_BROWSER: '1'
+        run: |
+          set -euo pipefail
+          unset LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT
+          for kind in clang aot; do
+            (
+              cd "$RUNNER_TEMP/$kind"
+              test ! -e out
+              test ! -e toolchain
+              start=$(date +%s%3N)
+              KS_ENGINE_BACKEND="$kind" bash build.sh --browser 2>&1 | tee "$RUNNER_TEMP/$kind.log"
+              end=$(date +%s%3N)
+              python3 -B tools/engine_layout.py out "$kind"
+              test -x out/ks-serve
+              {
+                echo "wall_ms $((end-start))"
+                grep '^build phase ' "$RUNNER_TEMP/$kind.log"
+                sha256sum toolchain/goose.tar.gz toolchain/goose-*/bin/goosew out/ks-serve out/ks-engine
+                if [[ $kind == aot ]]; then
+                  sha256sum toolchain/wtime-0.18.21/{compiler.tar.gz,wtime-aot,surf-host.c} out/engine.so
+                fi
+                sha256sum tools/bench-browser.mjs tools/navigation.mjs tools/reference-png.mjs examples/package-lock.json fixtures/block-margins.html
+                find out/ks-modules -type f -name '*.so' -exec sha256sum {} + | sort
+              } | tee "$GITHUB_WORKSPACE/results/$kind.txt"
+            )
+          done
+      - name: Alternate native visits with independent pinned Chromium references
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/surf-browser
+          WPT_SRC: ${{ github.workspace }}/.wpt-ci
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+          CHROMIUM: /opt/goose-surf-ci-chromium/chrome-headless-shell
+          RUNS: '1'
+        run: |
+          set -euo pipefail
+          unset LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT
+          sha256sum "$CHROMIUM" | cut -d' ' -f1 > results/chromium.sha256
+          cd "$WPT_SRC"
+          sha256sum -c - <<'CHECKS'
+          b719ecb31c5b21fc573c03f6421c74ac63c271a5a3ff841e34f9705fb94b8448  fonts/Ahem.ttf
+          990e405b6ee0865fb61f3eeb3a1733bd15b82b358e7a614f8b1c52f7f6caecce  fonts/CanvasTest.ttf
+          51e43b49ba3b67dd83dafc23839a623055155d3cdb30ba9012d6fdb84edbbcb4  images/green-16x16.png
+          CHECKS
+          for round in 1 2 3; do
+            order='clang aot'
+            if [[ $round == 2 ]]; then order='aot clang'; fi
+            for kind in $order; do
+              echo "Pair $round on $kind"
+              cd "$RUNNER_TEMP/$kind"
+              export KS_HOST="$PWD/out/ks-serve" KS_ENGINE="$PWD/out/ks-engine" KS_ASSETS="$PWD/out/assets"
+              NAV_OUTPUT="$RUNNER_TEMP/visit-$round-$kind" timeout 90s node tools/bench-browser.mjs stock navigation
+            done
+          done
+      - name: Compare native RGB and record fixture metrics
+        run: |
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import {readFileSync, writeFileSync, realpathSync} from 'node:fs';
+          import {createHash} from 'node:crypto';
+          import {colors} from './tools/reference-png.mjs';
+          const root=process.env.RUNNER_TEMP;
+          const digest=b=>createHash('sha256').update(b).digest('hex');
+          const records=[], paired=[];
+          for (const round of [1,2,3]) {
+            const clang=new Map();
+            for (const kind of ['clang','aot']) {
+              const dir=root+'/visit-'+round+'-'+kind;
+              const report=JSON.parse(readFileSync(dir+'/report.json'));
+              assert(report.passed && report.checks.length===20 && report.firstUse.length===4);
+              assert.equal(report.revision,'889577d20ae54f542188fd48ca8e31c254ab528a');
+              assert.equal(report.backend,kind);
+              assert.equal(report.assets,realpathSync(root+'/'+kind+'/out/assets'));
+              report.assets=kind+'/out/assets';
+              assert.equal(report.host,root+'/'+kind+'/out/ks-serve');
+              report.host=kind+'/out/ks-serve';
+              report.round=round;
+              report.order=round===2?'aot clang':'clang aot';
+              for (const row of report.timings) {
+                delete row.summary;
+                const label=[row.name,row.kind,row.visit].join('-');
+                const rgb=colors(readFileSync(dir+'/'+label+'.png'),240,128);
+                row.rgbSha256=digest(rgb);
+                if (kind==='clang') clang.set(label,rgb);
+                else {
+                  const other=clang.get(label);
+                  let changed=0;
+                  for (let i=0;i<rgb.length;i+=3) if (rgb.readUIntBE(i,3)!==other.readUIntBE(i,3)) changed++;
+                  paired.push({round,label,changed,diagnostic:row.name==='canvasFirst'});
+                }
+              }
+              records.push(report);
+            }
+          }
+          const mismatches=paired.filter(p=>p.changed&&!p.diagnostic);
+          const output={tree:'6770254cb3b0180fe1b74a8f7aab3fe75dac51ea',records,paired};
+          writeFileSync('results/visits.json',JSON.stringify(output,null,2));
+          console.log('Matched comparisons',paired.length,'required differences',mismatches.length,
+            'first-draw differences',paired.filter(p=>p.changed&&p.diagnostic).length);
+          assert.equal(paired.length,72);
+          assert.equal(mismatches.length,0);
+          JS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: ${{ !cancelled() }}
+        with:
+          name: paired-local-visits
+          path: results/
+          if-no-files-found: warn
+          retention-days: 7
