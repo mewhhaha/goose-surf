@@ -173,7 +173,7 @@ to try your own local app.
 Install the build dependencies on Ubuntu, or see the [full list](docs/native.md#build-requirements) for other distributions.
 
 ```sh
-sudo apt install git curl clang python3 pkg-config libsoup-3.0-dev libjson-c-dev \
+sudo apt install git curl clang binutils liblz4-1 python3 pkg-config libsoup-3.0-dev libjson-c-dev \
   libfontconfig1-dev libicu-dev libssl-dev libbrotli-dev zlib1g-dev libzstd-dev \
   libegl-dev libgles-dev libegl-mesa0 libgl1-mesa-dri
 ```
@@ -238,7 +238,10 @@ paper size and margins to every page.
 
 Goose Surf is an independent browser inspired by
 [Cloudflare Kitesurf](https://github.com/cloudflare/kitesurf).
-GooseW compiles the browser through C to two native executables.
+GooseW compiles the host through C. For the page engine it emits Wasm64,
+which wtime compiles ahead of time (AOT) into the native library
+`engine.so`. Keep that library beside `ks-engine`. The
+[build guide](docs/native.md#page-engine-builds) also covers the Clang option.
 The [packed runtime](docs/runtime-size.json) includes a separate host,
 page engine, fonts, browser scripts, optional service modules and a
 WebAssembly player for recorded scenes.
