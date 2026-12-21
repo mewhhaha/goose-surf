@@ -299,7 +299,7 @@ struct Job { kind: i32, trace: i32 = 0, a: Val, b: Val, c: Val, d: i64 = 0 }
 // operands refer to templates, constants and reductions in that same unit.
 struct ScriptMark {
     // Each compilation owns its binding snapshots, including those shared
-    // by sibling closures. These floors also cover holes after script packing.
+    // by sibling closures. Packing preserves both contiguous ranges.
     debug_scopes: i64, debug_binds: i64,
     literals: i64, tmpl: i64, code: i64, wide: i64, constants: i64,
     reductions: i64, marks: i64, src: i64, files: i64, refs: i64, entry: i64 = -1,
