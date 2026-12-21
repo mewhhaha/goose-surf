@@ -1,0 +1,121 @@
+--- a/src/ks_image.goose
++++ b/src/ks_image.goose
+@@ -121,11 +121,14 @@
+     } }
+     return raw;
+ }
+-fn png_decode(es: Es&, reuse: i64, orient: bool = false) -> i64 {
++fn png_decode(es: Es&, reuse: i64, orient: bool = false, certificate: i64 = -1) -> i64 {
+     var orientation: i64 = 1;
+     var saw_exif = false;
+     var saw_data = false;
+     let n = es.isrc.len;
++    // A narrow positive signal, never a change to decode acceptance.
++    var plain = certificate >= 0 && n >= 8 && es.isrc[0] == 137 && es.isrc[6] == 26 && es.isrc[7] == 10;
++    var ended = false;
+     var at: i64 = 8;
+     var w: i64 = 0; var h: i64 = 0; var depth: i64 = 8; var kind: i64 = 0; var lace: i64 = 0;
+     var pal: i64 = -1; var pal_n: i64 = 0; var trans: i64 = -1; var trans_n: i64 = 0;
+@@ -134,6 +137,12 @@
+         let len = be32(es, at);
+         let body = at + 8;
+         if len < 0 || body + len > n { break; }
++        if plain {
++            if at == 8 { plain = len == 13 && src_is(es, at + 4, "IHDR") &&
++                es.isrc[body + 10] == 0 && es.isrc[body + 11] == 0; }
++            else if src_is(es, at + 4, "IEND") { ended = len == 0 && at + 12 == n; }
++            else if !src_is(es, at + 4, "IDAT") { plain = false; }
++        }
+         if src_is(es, at + 4, "IHDR") && len >= 13 { w = be32(es, body); h = be32(es, body + 4); depth = es.isrc[body + 8] as i64; kind = es.isrc[body + 9] as i64; lace = es.isrc[body + 12] as i64; }
+         else if orient && !saw_data && src_is(es, at + 4, "eXIf") {
+             orientation = exif_orientation(es, body, body + len);
+@@ -191,6 +200,7 @@
+         for y in ph {
+             if row + 1 + stride > es.idat.len { if whole { return id; } return id; }
+             let f = es.idat[row] as i64;
++            if f > 4 { plain = false; }
+             let cur = row + 1;
+             for i in stride {
+                 var a: i64 = 0; var b: i64 = 0; var c: i64 = 0;
+@@ -227,6 +237,10 @@
+             row = cur + stride;
+         }
+     }
++    if plain && ended && whole && row == es.idat.len && orientation == 1 &&
++       lace == 0 && depth == 8 && (kind == 2 || kind == 6) {
++        el_push(es, certificate, v_bool(true));
++    }
+     return id;
+ }
+
+--- a/src/ks_web.goose
++++ b/src/ks_web.goose
+@@ -2217,7 +2217,10 @@
+         if a1.k == VK_NUM { reuse = a1.n as! i64; }
+         let before = es.img_order.len;
+         let pixels = es.ipix.len;
+-        let img = image_decode(es, reuse);
++        let report = arg(es, ab, argc, 4);
++        let certify = report.k == VK_OBJ && es.objs[report.r].cls == OC_ARRAY && es.objs[report.r].el_len == 0 &&
++            reuse == -1 && !truthy(es, arg(es, ab, argc, 3)) && src_is(es, 1, "PNG\r\n");
++        let img = if certify { png_decode(es, reuse, true, report.r) } else { image_decode(es, reuse) };
+         es.isrc.clear(); es.idat.clear(); es.itmp.clear();
+         if img < 0 {
+             // Decoders can fail after reserving a recycled descriptor.
+--- a/src/web/5-window.js
++++ b/src/web/5-window.js
+@@ -1408,13 +1408,42 @@
+   });
+ };
+ // Fragments select a view after decoding and are not part of the payload.
+-const inlineImage = url => {
++const pngKey = 'no-cors\0data:image/png;base64,', encodeBytes = G.btoa;
++const pngStarts = G.Function.prototype.call.bind(String.prototype.startsWith);
++const certifiedPNG = $.symbol('staticPNG');
++const inlineImage = (url, key) => {
+   const m = /^data:([^,]*?)(;base64)?,([^]*)$/i.exec(url.split('#',1)[0]);
+   if (!m) return null;
+   let body;
+   try { body = m[2] ? G.atob(decodeURIComponent(m[3]).replace(/\s+/g, '')) : decodeURIComponent(m[3]); } catch { return null; }
+-  const image = $.decodeImage(body, -1);
+-  return { status:200, mime:m[1] || '', width:image ? image[1] : 0, height:image ? image[2] : 0, image, body:image ? '' : body };
++  let image, eligible = false;
++  if (key && !K.cacheDisabled && !imageLoads.has(key) && typeof body === 'string' &&
++      url.length * 2 <= inlineCache.limit && pngStarts(key, pngKey)) {
++    // Compare the actual bytes against the complete encoded data field.
++    // A donor must still be current. Never use this comparison for a URL hit.
++    let token;
++    try { token = pngKey + encodeBytes(body); } catch {}
++    const matches = k => k === token || (k[token.length] === '#' && pngStarts(k, token));
++    if (token && matches(key)) {
++      for (let j = inlineCache.queue.length - 1; j >= 0; j--) {
++        const e = inlineCache.queue[j];
++        if (!e.load.result[certifiedPNG] || !matches(e.key) || imageLoads.get(e.key) !== e.load) continue;
++        const src = e.load.result.image;
++        image = [-1, src[1], src[2]];
++        image[0] = $.copyBitmap(src[0], image);
++        eligible = true;
++        break;
++      }
++      if (!image) {
++        const report = [];
++        image = $.decodeImage(body, -1, false, false, report);
++        eligible = !!image && report.length === 1 && report[0] === true;
++      }
++    }
++  }
++  if (image === undefined) image = $.decodeImage(body, -1);
++  if (eligible) Object.freeze(image);
++  return { [certifiedPNG]:eligible, status:200, mime:m[1] || '', width:image ? image[1] : 0, height:image ? image[2] : 0, image, body:image ? '' : body };
+ };
+ // The root of an SVG image.
+ const drawingOf = (r, depth = 0) => {
+@@ -1555,7 +1584,7 @@
+   const told = () => { for (const w of (info.waiting || []).splice(0)) w(); if (n[imageInfo] === info) fireSimple(n, info.ok ? 'load' : 'error'); };
+   if (here && here.status < 400) { show(here); setTimeout(told, 0); return; }
+   if (url.startsWith('data:')) {
+-    const r = inlineImage(url);
++    const r = inlineImage(url, !options && $.ns(n) === 0 && $.name(n) === 'img' ? key : null);
+     if (r) {
+       // A pending CSS load with this key still owns its waiting callbacks.
+       if (!K.cacheDisabled && !imageLoads.has(key)) {

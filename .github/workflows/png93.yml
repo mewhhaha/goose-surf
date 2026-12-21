@@ -1,0 +1,41 @@
+name: Isolated inline PNG copy trial
+on:
+  push:
+    branches: [ci/surf-93-png-copy]
+permissions:
+  contents: read
+jobs:
+  compare:
+    if: github.run_attempt == 1
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [stock, observe]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    env:
+      BASE: 25e98c464894a6f84b0990b2558534789c1b318c
+      MODE: ${{ matrix.mode }}
+      KS_SPLIT_BROWSER: '1'
+      KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Verify the exact main tree and install the locked dependencies
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = "$BASE"
+          test "$(git rev-parse "$BASE^{tree}")" = 72d2ef3ea541318d22dec9eb63612c8997ca19e8
+          git diff --exit-code "$BASE" HEAD -- . ':!.github/workflows/png93.yml' ':!tools/png93*'
+          git apply --check tools/png93.patch
+          bash -n tools/png93.sh
+          npm ci --prefix examples
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang pkg-config libsoup-3.0-dev libjson-c-dev libfontconfig1-dev libicu-dev libssl-dev libbrotli-dev zlib1g-dev libzstd-dev liblz4-1
+      - name: Compare fresh native hosts and verify both hosts on local fixtures
+        run: bash tools/png93.sh
