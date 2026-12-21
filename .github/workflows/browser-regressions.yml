@@ -556,7 +556,7 @@ jobs:
           run_wpt() {
             local host="$1" code=0
             RESULTS="$PWD/out/pr-wpt/$host.json" SUMMARY="$PWD/out/pr-wpt/$host-summary.json" \
-              node test/wpt-suite.mjs --list || code=$?
+              node test/wpt-suite.mjs --list --serial-workers || code=$?
             test "$code" -le 1
             python3 - "$host" <<'PY'
           import collections
@@ -1240,7 +1240,7 @@ jobs:
           checks+=(debuggerScriptIdentity asyncStacks isolatedWorlds)
           checks+=(inspectorViewport nodeTraces domHighlight styleSources styleTracking)
           checks+=(wasmJsApi wasmModules wasmValidation wasmCalls wasmExceptions)
-          checks+=(messageOwnership channelDelivery messageNavigation workerAtomics transferredPortRealms postedMessages detachedMessages)
+          checks+=(messageOwnership channelDelivery messageNavigation workerAtomics workerBurst transferredPortRealms postedMessages detachedMessages)
           for host in node native chromium; do
             export KS_HOST=
             args=()

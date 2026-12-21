@@ -6911,6 +6911,30 @@ T.sharedWorkers = async ({page,context}) => {
 T.messageOwnership = fixture => messageOwnership(fixture, base);
 T.channelDelivery = fixture => channelDelivery(fixture, base);
 T.messageNavigation = fixture => messageNavigation(fixture, base);
+T.workerBurst = async ({page}) => {
+  await page.goto(base + '/local-worker/');
+  const seen = await page.evaluate(async () => {
+    const url = URL.createObjectURL(new Blob([`
+      const text = 'x'.repeat(1024);
+      for (let i = 0; i < 64; i++) postMessage({i, text});
+      postMessage('done');
+      close();
+    `], {type:'text/javascript'}));
+    const worker = new Worker(url);
+    try {
+      return await new Promise((resolve, reject) => {
+        const messages = [];
+        worker.onmessage = ({data}) => {
+          if (data === 'done') resolve(messages);
+          else if (data.text === 'x'.repeat(1024)) messages.push(data.i);
+        };
+        worker.onerror = event => reject(new Error(event.message));
+      });
+    } finally { worker.terminate(); URL.revokeObjectURL(url); }
+  });
+  assert.deepEqual(seen, Array.from({length:64}, (_, i) => i));
+};
+
 T.workerAtomics = async ({page}) => {
   await page.goto(base + '/local-worker/');
   const result = await page.evaluate(async () => {
