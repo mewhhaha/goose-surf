@@ -51,7 +51,7 @@ def profile():
     weights = {
         'objs': 8, 'props': 4, 'els': 4, 'gc_index': 4,
         'envs': 3, 'env_vals': 6, 'gc_env': 3,
-        'bytes': 5, 'fdata': 3,
+        'units': 4, 'bytes': 5, 'fdata': 3,
     }
     for name, weight in weights.items():
         print(GLOBAL_REGIONS + 1 + owners.index(name), weight)
