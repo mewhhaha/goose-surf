@@ -1,0 +1,73 @@
+name: Check full-image scene recovery on both hosts and players
+on:
+  push:
+    branches: [bob/surf-scene-recovery-check]
+permissions:
+  contents: read
+jobs:
+  measure:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    env:
+      KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+      IMAGE: ghcr.io/cloudflare/kitesurf@sha256:a2933d7a4f7491203095d300c3dc4b7dff59fda7976df443aed0afc54381e503
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: d7cbd029247eef999ec7382ddacf0fd607e8ebf8
+          fetch-depth: 2
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Check exact source tree and build with regular guards
+        run: |
+          test "$(git rev-parse HEAD)" = d7cbd029247eef999ec7382ddacf0fd607e8ebf8
+          test "$(git rev-parse HEAD^)" = 36b52273b1474b7e65b6e934d4aabc54559d6493
+          git diff --exit-code HEAD^ HEAD -- . ':!host/scene.mjs' ':!docs/scene-strips.md' ':!test/scene-stream.mjs' ':!examples/scene-client.mjs'
+          mkdir -p out/pr-wpt
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang pkg-config libsoup-3.0-dev libjson-c-dev libfontconfig1-dev libicu-dev libssl-dev libbrotli-dev zlib1g-dev libzstd-dev liblz4-1
+          npm ci --prefix examples
+          KS_SPLIT_BROWSER=1 bash build.sh --browser
+      - name: Read only the pinned ABI 4 reference assets from the historical comparison image
+        run: |
+          docker pull "$IMAGE"
+          {
+            id=$(docker create "$IMAGE")
+            docker export "$id" > "$RUNNER_TEMP/reference.tar"
+            python3 - <<'PY'
+          import tarfile,pathlib,os
+          root=pathlib.Path('out/reference')
+          with tarfile.open(os.environ['RUNNER_TEMP']+'/reference.tar') as src:
+              players=[m for m in src.getmembers() if m.name.endswith('/scene_host.wasm') and m.isfile()]
+              print([(m.name,m.size) for m in players])
+              if players:
+                  assert len(players)==1
+                  root.mkdir()
+                  for m in (players[0],src.getmember(players[0].name[:-4]+'json')):
+                      assert m.isfile() and m.size<33554432
+                      (root/pathlib.Path(m.name).name).write_bytes(src.extractfile(m).read())
+          PY
+          }
+          echo 'e161ff9282f88b15b2f510776557f054c67a3a094bb38389a5429f7c32225c02  out/reference/scene_host.wasm' | sha256sum -c -
+      - name: Compare full frames with fresh screenshots and test scene controls
+        run: |
+          set -o pipefail
+          export GITHUB_SHA="$(git rev-parse HEAD)"
+          export SCENE_REFERENCE=out/reference/scene_host.wasm
+          rc=0
+          for mode in node native; do
+            export KS_HOST=
+            if [ "$mode" = native ]; then export KS_HOST=out/ks-serve; fi
+            timeout 60s node test/playwright-features.mjs sceneStream | tee out/pr-wpt/$mode-control.log || rc=1
+            grep -Eq '^ok +sceneStream ' out/pr-wpt/$mode-control.log || rc=1
+            echo "Checked $mode with $SCENE_REFERENCE"
+          done
+          exit "$rc"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: scene-recovery-controls-92
+          path: out/pr-wpt/
+          retention-days: 7
