@@ -1,0 +1,54 @@
+name: Offline WPT progress and Node frame readiness
+on:
+  push:
+    branches: [bob/surf-12-progress-check]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  local:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Check out exact issue branch
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 71d1f448e6d8d2dac84b2f061588693d0335c0af
+          path: candidate
+          persist-credentials: false
+      - name: Check out original accounting tool
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: a50b6bc5ffacf0b6640cc794783076282e79709b
+          path: original
+          persist-credentials: false
+      - name: Verify head, test progress and compare prior outputs
+        run: |
+          git -C candidate show -s --format='%H %T'
+          git -C original show -s --format='%H %T'
+          test "$(git -C candidate rev-parse HEAD)" = '71d1f448e6d8d2dac84b2f061588693d0335c0af'
+          test "$(git -C candidate rev-parse HEAD^{tree})" = '7517c185af69d4243874744955c07a384ec784d9'
+          test "$(git -C original rev-parse HEAD^{tree})" = 'bf869d49f9289f4f3b528f175b1c2be25f6517c5'
+          python3 candidate/tools/test-compare-wpt.py -v
+          python3 tools/verify-frame-accounting.py
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: browser-50729742572-1-fa2b81edfdfd48ef5ecdcad9682ac7e01767e343
+          run-id: 50729742572
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}
+      - name: Verify original browser from the identical integration tree
+        working-directory: candidate
+        id: verified
+        run: |
+          echo "e38b50cf06f593943e2e7fab0cb5b7a35fc6d93242c710dd52e3f36f08f125c5  $RUNNER_TEMP/browser.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/browser.tar.gz"
+          echo '48f45e12f5f18c0ff7c2c80276d60bc31dc184ce6c601dcf378e38f87d6f2736  out/ks-engine' | sha256sum -c -
+          echo '10accf18d90eb7869fd93110b29dd07384ed205cc56e3da19d653eeca21a300b  out/ks-serve' | sha256sum -c -
+          node --version
+      - name: Local Node control
+        working-directory: candidate
+        run: node ../tools/check-frame-loading.mjs
