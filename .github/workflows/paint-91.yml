@@ -1,0 +1,130 @@
+name: Blend footprint comparison
+on:
+  push:
+    branches: [bob/surf-backdrop-work-91]
+permissions:
+  contents: read
+jobs:
+  paint:
+    if: github.ref == 'refs/heads/bob/surf-backdrop-work-91'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 26
+    env:
+      CANDIDATE: a032842478976a65178e012cbfd74e4d989c1a48
+      BASE: 25e98c464894a6f84b0990b2558534789c1b318c
+      BASE_HOST: .paint-base/out/ks-serve
+      BASE_ENGINE: .paint-base/out/ks-engine
+      BASE_ASSETS: .paint-base/out/assets
+      KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+      KS_HOST: out/ks-serve
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 10
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Compile regular browsers from the exact base and prototype
+        id: build
+        env:
+          KS_BUILD_TIMINGS: '1'
+          KS_SPLIT_BROWSER: '0'
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse "$CANDIDATE^")" = "$BASE"
+          git merge-base --is-ancestor "$CANDIDATE" HEAD
+          git diff --exit-code "$CANDIDATE" HEAD -- src build.sh host test examples tools/bench-browser.mjs tools/profile-blends.mjs
+          git diff --exit-code "$BASE" HEAD -- build.sh host src/native tools/reference-png.mjs test/retained.mjs .github/workflows/browser-regressions.yml
+          test "$(git diff --name-only "$BASE" "$CANDIDATE" -- src)" = src/ks_paint.goose
+          mkdir -p out/paint-91
+          git rev-parse HEAD "$CANDIDATE" "$BASE" >out/paint-91/revisions.txt
+          git worktree add --detach .paint-base "$BASE"
+          sha256sum tools/bench-browser.mjs tools/reference-png.mjs test/retained.mjs \
+            tools/profile-blends.mjs tools/check91/* src/ks_paint.goose .paint-base/src/ks_paint.goose >out/paint-91/fixtures.txt
+          python3 tools/check91/export.py
+          node --check test/emit-91.mjs
+          node --check tools/profile-blends.mjs
+          node --check tools/check91/hosts.mjs
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang pkg-config libsoup-3.0-dev libjson-c-dev libfontconfig1-dev libicu-dev libssl-dev libbrotli-dev zlib1g-dev libzstd-dev liblz4-1
+          npm ci --prefix examples
+          (cd .paint-base && bash build.sh --browser) &
+          base_pid=$!
+          bash build.sh --browser
+          wait "$base_pid"
+          cmp out/assets/web.js .paint-base/out/assets/web.js
+          cmp out/ks-serve .paint-base/out/ks-serve
+          sha256sum out/ks-serve out/ks-engine .paint-base/out/ks-engine >out/paint-91/binaries.txt
+      - name: Unchanged PR 167 suite with the 618 original and 73 extra checks on both builds
+        run: |
+          set -euo pipefail
+          export PROFILE_COMPOSITED_REPAINT=1
+          (cd .paint-base && unset BASE_ENGINE BASE_ASSETS && timeout 210s node test/retained.mjs) >out/paint-91/before.log
+          timeout 210s node test/retained.mjs >out/paint-91/after.log
+          for log in out/paint-91/{before,after}.log; do
+            grep -F 'Backdrop checks passed for 33 overlap frames and 40 strip, scale and reset frames' "$log"
+            grep -v '^{' "$log"
+            awk '/^[0-9]+ / && !/profiled|scaled-image/ {n+=$1} END {print "original checks",n;exit(n!=618)}' "$log"
+          done
+      - name: Match Node and native against forced redraws and main on the panel and alpha fixtures
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          timeout 90s node test/emit-91.mjs
+          timeout 210s node tools/check91/hosts.mjs | tee out/paint-91/hosts.log
+      - name: Compare direct seek, paint, encoding, delivery and retained bytes in the four scenes
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          for scene in effects backdrop masks children; do
+            RUNS=12 timeout 120s node tools/bench-browser.mjs paired-paint "$scene" >"out/paint-91/stages-$scene.jsonl"
+          done
+      - name: Repeat paired Node and native seek to PNG, p90, CPU and peak PSS
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          CPU_TIME: '1'
+          RUNS: '11'
+        run: |
+          set -euo pipefail
+          for mode in native node; do
+          if [[ "$mode" == node ]]; then unset KS_HOST BASE_HOST; fi
+          for round in 1 2; do
+            scenes="effects backdrop masks children"
+            if (( round == 2 )); then scenes="children masks backdrop effects"; fi
+            for scene in $scenes; do
+              file="out/paint-91/$mode-$scene-$round.jsonl"
+              timeout 150s node tools/bench-browser.mjs paired "$scene" >"$file"
+              python3 - "$file" <<'PY'
+          import json,statistics,sys
+          a,b=map(json.loads,open(sys.argv[1]))
+          assert (a['kind'],b['kind'])==('baseline','goose')
+          assert a['runs']==b['runs']==len(a['data'])==len(b['data'])==11
+          print(sys.argv[1],'sampled peak KiB',a['peakSampleKiB'],b['peakSampleKiB'])
+          for k in ['medianCaptureMs','p90CaptureMs','medianSeekMs','medianScreenshotMs','pss','cpuMs']:
+              ds=[x[k]-y[k] for x,y in zip(a['data'],b['data'])]
+              print(k,round(a['median'][k],3),round(b['median'][k],3),'paired savings',round(statistics.median(ds),3),'wins',sum(d>0 for d in ds))
+          PY
+            done
+          done
+          done
+      - name: Count interior samples and damage growth separately from timings
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          git worktree add --detach .count "$CANDIDATE"
+          export BASE_ENGINE="$GITHUB_WORKSPACE/.paint-base/out/ks-engine"
+          export BASE_ASSETS="$GITHUB_WORKSPACE/.paint-base/out/assets"
+          cd .count
+          python3 ../tools/check91/count.py
+          bash build.sh --browser
+          for scene in effects backdrop masks children; do
+            RUNS=1 timeout 120s node tools/bench-browser.mjs paired-paint "$scene" >"../out/paint-91/count-$scene.jsonl"
+          done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: blend-samples-91
+          path: out/paint-91/
+          if-no-files-found: error
+          retention-days: 14
