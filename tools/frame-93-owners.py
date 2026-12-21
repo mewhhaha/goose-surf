@@ -82,7 +82,8 @@ def observe(d,compiler):
     heap,s=unique_unit('cssSlotCount')
     assert r'g_v419=(GSlice){g_ref((void*)",\"cssSlotCount\":"),16};' in s
     assert 'GRef g_v422=g_v421+(uintptr_t)5636;' in s
-    probe=s.split('"Kitesurf.boaForceCollect"')[1].split('"Cannot collect while running script"')[0]
+    _,handle=unique_unit('Kitesurf.boaForceCollect')
+    probe=handle.split('"Kitesurf.boaForceCollect"')[1].split('"Cannot collect while running script"')[0]
     used=re.search(r'g_v186=(g_fn_[a-f0-9]{12})\(g_base\+0,g_v185\);',probe)[1]
     collect=re.search(r'g_v188=(g_fn_[a-f0-9]{12})\(g_base\+0,g_v187\);',probe)[1]
     usedsig=re.search(r'G_FN (g_t\d+) '+used+r'\(int64_t g_base,(g_t\d+) g_l0\);',s)
@@ -95,32 +96,41 @@ def observe(d,compiler):
     s=replace(s,hook,replace(template,'OWNER_LAYOUT',table)+'\n'+hook)
     end='g_label428:;\n}\n}else{\n{\n'+root+' g_v432=g_l0;'
     s=replace(s,end,end.replace('g_label428:;', 'g_label428:;\nowner_emit(g_base,g_l0);'))
+    heap.write_text(s)
     pattern=r'G_FN g_t\d+ '+collect+r'\(int64_t g_base,(g_t\d+) g_l0\) \{'
     gc,t=unique_unit(pattern)
     signature=re.search(pattern,t)
-    assert 'typedef GRef '+signature[1]+';' in t and heap!=gc
+    assert 'typedef GRef '+signature[1]+';' in t
     hook=signature[0]
     a=t.index(hook)
     b=t.index('\nG_FN ',a+len(hook))
     body=t[a:b]
     assert 'GRef g_v122=g_v121+(uintptr_t)256;' in body and 'es\\137gc.goose' in body
     reclaim=re.search(r'g_v27=(g_fn_[a-f0-9]{12})\(g_base\+0,g_v26\);',body)[1]
-    rm=re.search(r'G_FN g_t\d+ '+reclaim+r'\(int64_t g_base,g_t\d+ g_l0\) \{',t)
-    target=t[rm.start():t.index('\nG_FN ',rm.end())]
-    assert 'g_v203=g_v202+(uintptr_t)1959;' in target and 'g_v212=(g_t2)UINT64_C(128);' in target
+    # A generated unit may hold both functions or only one, depending on
+    # source path. Resolve by the exact target of the gc_collect call.
+    rp=r'G_FN (g_t\d+) '+reclaim+r'\(int64_t g_base,(g_t\d+) g_l0\) \{'
+    unit,u=unique_unit(rp)
+    rm=re.search(rp,u)
+    assert 'typedef GRef '+rm[2]+';' in u and 'typedef uint8_t '+rm[1]+';' in u
+    assert 'typedef uint8_t '+re.search(r'G_FN (g_t\d+)',body)[1]+';' in t
+    target=u[rm.start():u.index('\nG_FN ',rm.end())]
+    print('Collector units',heap.name,gc.name,unit.name)
+    assert 'g_v203=g_v202+(uintptr_t)1959;' in target
+    limit=re.search(r'(g_t\d+) g_v212=\(\1\)UINT64_C\(128\);',target)[1]
+    assert 'typedef int64_t '+limit+';' in u
     call=re.search(r'g_fn_[a-f0-9]{12}\(g_base\+0,g_v206\);',target)[0]
-    heap.write_text(s)
     # Time the shared gc_reclaim implementation. Bracket the ordinary
     # gc_collect caller separately, including weight, trim and budget.
     timed=replace(target,call,'extern int64_t owner_clock(void); extern void owner_packed(int64_t);\nint64_t pack_t=owner_clock();\n'+call+'\nowner_packed(pack_t);')
     timed=replace(timed,rm[0],rm[0]+'\nextern int64_t owner_start(void); extern void owner_finish(int64_t);\nint64_t owner_t=owner_start();')
     timed=replace(timed,'return g_result;','if(g_result) owner_finish(owner_t);\nreturn g_result;')
-    t=replace(t,target,timed)
+    unit.write_text(replace(u,target,timed))
     begin='extern void owner_outer_begin(void); extern void owner_outer_end(void); owner_outer_begin();\n'
     end='\nowner_outer_end();'
     framed=replace(body,hook,hook+'\n'+begin)
     framed=replace(framed,'return g_result;',end+'\nreturn g_result;')
-    gc.write_text(replace(t,body,framed))
+    gc.write_text(replace(gc.read_text(),body,framed))
     # Identify the gc_idle inline site in any split unit via the initial
     # budget increase, call to gc_reclaim, scratch reset and collections++.
     sites=0

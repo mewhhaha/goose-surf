@@ -17,7 +17,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-          fetch-depth: 2
+          fetch-depth: 3
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
@@ -29,7 +29,7 @@ jobs:
       - name: Verify the two source trees and prepare identical loopback inputs
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD^)" = "$BASE"
+          test "$(git rev-parse HEAD^^)" = "$BASE"
           test "$(git -C candidate-source rev-parse HEAD)" = "$FIX"
           test "$(git rev-parse "$BASE^{tree}")" = 822c9a3ac50fac3889c19d399bf2226c3c968df6
           test "$(git -C candidate-source rev-parse "$FIX^{tree}")" = e73d48090165e992bdc4c90784fac257212d64ca
@@ -68,14 +68,18 @@ jobs:
           for DETAIL in stock trace; do
             for REV in base fix; do
               export REV DETAIL
+              # Preserve identical compiler working paths across builds.
+              test ! -e base
+              mv "$REV-$DETAIL" base
               (
-                cd "$REV-$DETAIL"
+                cd base
                 export KITESURF_TEST_DEPS="$PWD/examples"
                 script=build.sh
                 if [[ "$DETAIL" == trace ]]; then script=frame-owner-build.sh; fi
                 timeout 360s bash "$script" --browser
                 sha256sum "$script" toolchain/goose.tar.gz out/ks-engine out/ks-serve
               )
+              mv base "$REV-$DETAIL"
             done
           done
           cmp base-trace/raw/fields.json fix-trace/raw/fields.json
