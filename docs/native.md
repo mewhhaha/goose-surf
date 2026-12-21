@@ -41,7 +41,9 @@ python3 -B tools/engine_layout.py out aot
 ```
 
 This builds `src/ks_engine.goose` with Goosew v2026.6-1, wtime-aot
-v0.18.21 and the fixed typed adapter from that release. The build checks
+v0.18.21 and the fixed typed adapter from that release. The page library
+targets x86-64-v3 so a build on an AVX-512 machine can also run on
+AVX2/BMI2 hosts such as other CI runners. The build checks
 the archive, compiler and adapter hashes, the 40 callbacks, memory limits,
 entry points and native link before recording startup data. It fails if
 the requested backend or either embedded startup program is unavailable.
