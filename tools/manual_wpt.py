@@ -31,7 +31,30 @@ def digest(data):
     return sha256(data).hexdigest()
 
 
-def cards(wpt, manifest):
+def surf_source(root):
+    def git(*args):
+        return subprocess.check_output(['git', '-C', root, *args], text=True).strip()
+
+    require(Path(git('rev-parse', '--show-toplevel')).resolve() == root.resolve(), 'expected Surf root')
+    commit, tree = git('rev-parse', 'HEAD^{commit}', 'HEAD^{tree}').splitlines()
+    git('ls-files', '--error-unmatch', 'src/ks_engine.goose', 'host/ks-serve.mjs')
+    require(not git('status', '--porcelain', '--untracked-files=normal', '--ignore-submodules=none')
+            and git('rev-parse', 'HEAD') == commit, 'Surf checkout changed or dirty')
+    return dict(gitCommit=commit, gitTree=tree)
+
+
+def producer(root, host):
+    # Same build identifiers as test/manifest.mjs, plus the source tree.
+    entry = {'node': 'host/ks-serve.mjs', 'native': 'out/ks-serve'}[host]
+    record = dict(surf_source(root), hostMode=host, hostSha256=digest((root / entry).read_bytes()),
+                  ksEngineSha256=digest((root / 'out/ks-engine').read_bytes()))
+    library = root / 'out/engine.so'
+    if library.exists():
+        record['ksEngineLibrarySha256'] = digest(library.read_bytes())
+    return record
+
+
+def inventory(wpt, manifest):
     baseline = json.loads((ROOT / 'tools/wpt-shards-baseline.json').read_bytes())
     pin = json.loads((ROOT / 'test/scorecard-manifest.json').read_bytes())['revisions']['wpt']
     head = subprocess.check_output(['git', '-C', wpt, 'rev-parse', 'HEAD'], text=True).strip()
@@ -50,13 +73,19 @@ def cards(wpt, manifest):
         if kind != 'support':
             require(leaf[1:] == [[None, {}]], 'unexpected WPT variant')
             criteria[url] = ' '.join(re.search(r'<p>(.*?)</p>', data.decode(), re.S)[1].split())
+    return pin, baseline['manifestSha256'], files, criteria
+
+
+def cards(wpt, manifest, surf=ROOT):
+    source = surf_source(surf)
+    pin, manifest_sha, files, criteria = inventory(wpt, manifest)
     result = {}
     for host in ('node', 'native'):
         for name, (url, checks, frames) in CASES.items():
             urls = [url, CAT] if url == LOCAL else [url]
             result[host + '-' + name] = dict(
-                host=host, surf='00ce33717742cb4fe12cd9cc8f0e3f27d1f5c375', wpt=pin,
-                manifestSha256=baseline['manifestSha256'], url=url, kind=FILES[url][0],
+                host=host, surf=source, wpt=pin,
+                manifestSha256=manifest_sha, url=url, kind=FILES[url][0],
                 criterion=criteria[url], checks=list(checks), frames=list(frames),
                 expectedResponses={u: files[u] for u in urls})
     return result
@@ -70,23 +99,24 @@ def text(value):
     return isinstance(value, str) and bool(value.strip())
 
 
-def audit(card, folder):
+def audit(card, folder, surf=ROOT):
     result = dict(card=card, execution='no-result', state='no-result', verdict=None)
     if not folder.exists():
         return result
     raw = (folder / 'attempt.json').read_bytes()
     attempt = json.loads(raw)
-    require(attempt['card'] == card, 'changed fixture, criteria or host')
+    require(attempt['card'] == card, 'changed source, fixture, criteria or host')
     review = folder / 'review.json'
     if attempt['execution'] == 'blocked':
         fields(attempt, ['card', 'execution', 'reason'])
         require(text(attempt['reason']) and not review.exists(), 'invalid blocked record')
         return dict(result, execution='blocked', state='blocked', reason=attempt['reason'])
 
-    fields(attempt, ['card', 'execution', 'engineSha256', 'hostSha256', 'responses', 'captures'])
+    fields(attempt, ['card', 'execution', 'producer', 'responses', 'captures'])
     require(attempt['execution'] == 'executed', 'unknown execution')
-    for key in ('hostSha256', 'engineSha256'):
-        require(re.fullmatch('[a-f0-9]{64}', attempt[key]), 'missing build identity')
+    build = producer(surf, card['host'])
+    require(card['surf'] == {k: build[k] for k in ('gitCommit', 'gitTree')}, 'changed Surf source')
+    require(attempt['producer'] == build, 'producer differs from selected host or source')
     require(attempt['responses'] == card['expectedResponses'], 'missing or changed resource')
     frames = attempt['captures']
     fields(frames, card['frames'])
@@ -105,8 +135,7 @@ def audit(card, folder):
         a, b = frames['before'], frames['after']
         require(a['viewport'] == b['viewport'] and a['scrollTop'] == 0 and b['scrollTop'] >= 99,
                 'need a stable viewport and a container scroll of at least the cat image height')
-    result.update(execution='executed', state='manual-required', attemptSha256=digest(raw),
-                  engineSha256=attempt['engineSha256'], hostSha256=attempt['hostSha256'])
+    result.update(execution='executed', state='manual-required', attemptSha256=digest(raw), producer=build)
     if not review.exists():
         return result
     evidence = review.read_bytes()
@@ -132,8 +161,9 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ('wpt', 'manifest', 'receipts'):
         parser.add_argument(name, type=Path)
+    parser.add_argument('--surf', type=Path, default=ROOT, help='clean Surf source and build checkout')
     args = parser.parse_args()
-    expected = cards(args.wpt, args.manifest)
+    expected = cards(args.wpt, args.manifest, args.surf)
     if args.receipts.exists():
         require(all(f.name in expected for f in args.receipts.iterdir()), 'unknown receipt')
-    print(json.dumps({key: audit(card, args.receipts / key) for key, card in expected.items()}, indent=2))
+    print(json.dumps({key: audit(card, args.receipts / key, args.surf) for key, card in expected.items()}, indent=2))
