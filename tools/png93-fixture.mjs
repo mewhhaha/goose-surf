@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {crc32} from 'node:zlib';
 import {controls} from './png93-proof.mjs';
-import {colors} from './reference-png.mjs';
+import {readFileSync} from 'node:fs';
 const {ARM,SERIES,MODE,ROUND}=process.env;
 const observed=MODE==='observe';
 const patterns={three:n=>n%3,four:n=>n%4,six:n=>n%6,distinct:n=>n%6,disabled:n=>n%6,
@@ -58,7 +58,17 @@ export async function measurePNG({kind,context,pid},treeSample,heapSampler) {
       return urlList.map(s=>s.length);
     },palette);
     const cpu=new Map(),tree=new Set(),times=[],memory=[];
-    treeSample(pid,cpu,tree);
+    // Navigation can leave an exited page until the next 100 ms factory
+    // sweep. Settle before any image request or timing in both arms.
+    await new Promise(resolve=>setTimeout(resolve,300));
+    treeSample(pid,null,tree);
+    const names=Array.from(tree,p=>readFileSync('/proc/'+p+'/comm','utf8').trim());
+    console.log('TREE93',JSON.stringify([ARM,SERIES,ROUND,names]));
+    assert.equal(names[0],'ks-serve');
+    assert(names.length>=3 && names.slice(1).every(s=>s==='ks-engine'));
+    const initial=new Set();
+    treeSample(pid,cpu,initial);
+    assert.deepEqual(initial,tree);
     const start=performance.now();
     for(let b=0;b<120;b++){
       const keys=Array.from({length:6},(_,j)=>patterns[SERIES](6*b+j));
@@ -79,12 +89,14 @@ export async function measurePNG({kind,context,pid},treeSample,heapSampler) {
       times.push(performance.now()-tick);
       assert.equal(result,true);
       const seen=new Set(),pss=treeSample(pid,null,seen);
-      assert.equal(seen.size,3);
+      assert.deepEqual(seen,tree);
       assert(pss>0);memory.push(pss);
     }
     const elapsed=performance.now()-start;
     const split={root:pid,hostMs:0};
-    const cpuMs=treeSample(pid,cpu,new Set(),split);
+    const finalTree=new Set();
+    const cpuMs=treeSample(pid,cpu,finalTree,split);
+    assert.deepEqual(finalTree,tree);
     assert(cpuMs>0);
     await page.waitForFunction(()=>loads+errors===720);
     const tail=await page.evaluate(()=>{

@@ -33,8 +33,10 @@ probe() {
   if ! (cd "$1" && ARM="$1" SERIES="$2" ROUND="$3" KS_HOST="$host" timeout -k 5s 65s node tools/png93-run.mjs goose resources) >"reports/$name.out" 2>"reports/$name.err"; then
     echo "FAIL93 $name"
     grep -E '^AssertionError|^Error:|^TypeError|^    at .*png93-|^\+ +[0-9]+$|^- +[0-9]+$' "reports/$name.err" | head -12 | cut -c1-160 || true
+    grep -E '^([0-9]+ !== [0-9]+|  (actual|expected): [0-9]+|[+-] +[a-zA-Z]+: [0-9]+)' "reports/$name.err" | head -10 | cut -c1-100 || true
     failed=1
   fi
+  if [[ "$2" != proof ]]; then grep '^TREE93 ' "reports/$name.out" || failed=1; fi
   grep -E '^(TIME93 |COUNTS93 |PROOF93 |\{"image":)' "reports/$name.out" || failed=1
 }
 if [[ "$MODE" == stock ]]; then

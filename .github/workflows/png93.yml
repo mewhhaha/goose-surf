@@ -22,14 +22,14 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-          fetch-depth: 2
+          fetch-depth: 3
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '24'
       - name: Verify the exact main tree and install the locked dependencies
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD^)" = "$BASE"
+          test "$(git rev-parse HEAD^^)" = "$BASE"
           test "$(git rev-parse "$BASE^{tree}")" = 72d2ef3ea541318d22dec9eb63612c8997ca19e8
           git diff --exit-code "$BASE" HEAD -- . ':!.github/workflows/png93.yml' ':!tools/png93*'
           git apply --check tools/png93.patch
