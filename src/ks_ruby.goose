@@ -61,17 +61,19 @@ var emphasis_punctuation: i64[>..] = [];
 var emphasis_format: i64[>..] = [];
 var emphasis_unassigned: i64[>..] = [];
 var emphasis_separators: i64[>..] = [];
-fn emphasis_eligible(c: i64, rest: const u16[:]) -> bool {
-    // CSS Text Decoration §3.1 marks a space with combining characters.
-    // A joiner alone can extend the cluster but is not a combining mark.
-    if rest.len > 0 && c != 0x2028 && c != 0x2029 && unicode_member(emphasis_separators, "Separator", c) {
-        var i = 0;
-        while i < rest.len {
-            let cp, count = char_at(rest, i);
-            if unicode_member(wrap_marks, "Mark", cp) { return true; }
-            i += count;
-        }
+// CSS Text Decoration §3.1 marks a space carrying combining characters.
+// A joiner alone can extend the cluster but is not a combining mark.
+fn emphasis_combining(tail: const u16[:]) -> bool {
+    var i = 0;
+    while i < tail.len {
+        let cp, count = char_at(tail, i);
+        if !wrap_mark(cp) { break; }
+        if unicode_member(wrap_marks, "Mark", cp) { return true; }
+        i += count;
     }
+    return false;
+}
+fn emphasis_eligible(c: i64) -> bool {
     if c <= 32 || (c >= 0x7F && c <= 0xA0) || is_unseen(c) { return false; }
     if unicode_member(emphasis_punctuation, "Punctuation", c) {
         return c == '#' || c == '%' || c == '&' || c == '@' ||

@@ -96,16 +96,18 @@ export async function emphasisMarks({page, reference}, base) {
   const samples = [
     [' ',outside], ['\u00a0',outside], ['\u3000',outside], [' \u200d',outside], ['.\u0301',outside],
     [' \u0301',all], [' \u0301\u0302',all], ['\u00a0\u0301',all], ['\u3000\u0301',all], ['#\u0301',all],
+    ['  \u0301',all,'normal'], [' \u0301',all,'normal'],
   ];
   const measured = [];
-  for (const [middle] of samples) {
-    const image = await capture('white-space:pre', 'X' + middle + 'X');
+  for (const [middle,, whitespace = 'pre'] of samples) {
+    const image = await capture('white-space:' + whitespace, 'X' + middle + 'X');
     measured.push(solid(image,'red'));
   }
   // Chromium 159 skips the combined spaces and can shift the following letter.
   console.log('emphasis pixels for spaces and controls',measured.map(m=>m.length).join(','));
   for (const [i,[middle,expected]] of samples.entries()) {
     if (!reference || middle.length === 1) assert.deepEqual(measured[i],expected,JSON.stringify(middle));
+    else if (middle === '#\u0301' || middle === '.\u0301') assert.equal(measured[i].length,expected.length);
   }
 
   const current = await capture('text-emphasis-color:currentColor', 'X<span style="color:red">X</span>');

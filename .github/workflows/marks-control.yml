@@ -44,23 +44,69 @@ jobs:
           ref: ed5a113c628a2fe255aad1861b2b6e6c230b1817
           path: .wpt-ci
           persist-credentials: false
-      - name: Check emphasis ink with pinned Playwright
+      - name: Check out the pinned WPT runner
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: cloudflare/kitesurf
+          ref: 7c050cb21480ae52cc9a811806bcdf9bc76f69be
+          path: .kitesurf-wpt-ci
+          persist-credentials: false
+      - name: Install pinned WPT runner dependencies
+        working-directory: .kitesurf-wpt-ci
+        run: npm exec --yes --package pnpm@9.15.4 -- pnpm install --frozen-lockfile --ignore-scripts
+      - name: Compare selected WPT failures with Chromium (diagnostic)
         env:
           WPT_SRC: ${{ github.workspace }}/.wpt-ci
-          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/pw
+          KITESURF_SRC: ${{ github.workspace }}/.kitesurf-wpt-ci
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/surf-browser
+          ONCE: '1'
+          WORKERS: '2'
+          TIMEOUT: '31000'
+          VERIFY_MANIFEST: '1'
         run: |
           node examples/node_modules/playwright-core/cli.js install chromium --only-shell
-          export CHROMIUM=$(find "$PLAYWRIGHT_BROWSERS_PATH" -type f -name chrome-headless-shell -print -quit)
+          # Locate the installed shell directly rather than allowing a system
+          # Chromium to change the reference browser between runs.
+          shell="$(find "$PLAYWRIGHT_BROWSERS_PATH" -type f -name chrome-headless-shell -print -quit)"
+          test -x "$shell"
+          # Ubuntu 24.04 restricts unprivileged user namespaces. Allow only
+          # this root-owned reference binary to create its own sandbox.
+          sudo install -d -m 0755 /opt/goose-surf-ci-chromium
+          sudo cp -R -- "$(dirname "$shell")"/. /opt/goose-surf-ci-chromium/
+          export CHROMIUM=/opt/goose-surf-ci-chromium/chrome-headless-shell
+          profile="$(mktemp "$RUNNER_TEMP/surf-chromium-profile.XXXXXX")"
+          cat >"$profile" <<'PROFILE'
+          abi <abi/4.0>,
+          include <tunables/global>
+          profile goose-surf-ci-chromium /opt/goose-surf-ci-chromium/chrome-headless-shell flags=(unconfined) {
+            userns,
+          }
+          PROFILE
+          sudo apparmor_parser -r "$profile"
           "$CHROMIUM" --version | grep -F '159.0.8154.6'
           export KITESURF_TEST_DEPS=$PWD/examples
+          export TESTS=$PWD/out/punctuation-cases.json
+          printf '%s\n' '["/css/css-text-decor/text-emphasis-punctuation-1.html","/css/css-text-decor/text-emphasis-punctuation-2.html","/css/css-text-decor/text-emphasis-punctuation-3.html"]' > "$TESTS"
           failed=0
-          for host in native node chromium; do
+          for host in node native chromium; do
             echo "Playing $host"
-            export KS_HOST=
+            export KS_HOST= WPT_LOOPBACK_SITES=0
             flags=()
-            if [ "$host" = native ]; then export KS_HOST=out/ks-serve; fi
-            if [ "$host" = chromium ]; then flags+=(--chromium); fi
+            if [ "$host" = native ]; then export KS_HOST=out/ks-serve WPT_LOOPBACK_SITES=1; fi
+            if [ "$host" = chromium ]; then flags=(--chromium); fi
             node test/playwright-features.mjs "${flags[@]}" emphasisMarks | tee out/"$host".log || failed=1
             grep -Eq "^ok +emphasisMarks " out/"$host".log || failed=1
+            export RESULTS="$PWD/out/$host.json" SUMMARY="$PWD/out/$host-summary.json"
+            code=0
+            node test/wpt-suite.mjs --list "${flags[@]}" || code=$?
+            test "$code" -le 1
+            python3 - "$host" <<'PY'
+          import json,os,sys
+          rows=json.load(open(os.environ['RESULTS']))
+          info=json.load(open(os.environ['SUMMARY']))
+          print("OUTCOMES",sys.argv[1],json.dumps(rows))
+          assert set(rows)==set(json.load(open(os.environ['TESTS'])))
+          assert info['coverage']['ok'] and info['manifest']['ok'] and info['once'] and info['retries']==info['lostContext']==0
+          PY
           done
           exit "$failed"
