@@ -1,0 +1,184 @@
+name: Seven pinned SVG transform comparisons on both Surf hosts and Chromium
+on:
+  push:
+    branches: [bob/diag-203-svg-seven-64abad5f]
+permissions:
+  contents: read
+jobs:
+  svg:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    if: github.run_attempt == '1'
+    env:
+      KS_ENGINE_BACKEND: clang
+      KS_SPLIT_BROWSER: '0'
+      WPT_SRC: ${{ github.workspace }}/.wpt-ci
+      KITESURF_SRC: ${{ github.workspace }}/.kitesurf-wpt-ci
+      MANIFEST: ${{ github.workspace }}/MANIFEST.json
+      VERIFY_MANIFEST: '1'
+      ONCE: '1'
+      TIMEOUT: '31000'
+      WORKERS: '5'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 64abad5f6ad3c35181cf910d02f716211ebbe42a
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Verify and build the exact Surf source on Ubuntu
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          test "$(git rev-parse HEAD)" = 64abad5f6ad3c35181cf910d02f716211ebbe42a
+          test "$(git rev-parse HEAD^{tree})" = 99158276a6cb510effe30b67f92d522352dc6ea3
+          test "$(uname -m)" = x86_64
+          mkdir evidence
+          git show -s --format='%H %T' HEAD > evidence/inputs.txt
+          echo "$GITHUB_SHA $GITHUB_RUN_ID $GITHUB_RUN_ATTEMPT $GITHUB_JOB" >> evidence/inputs.txt
+          echo "$ImageOS $ImageVersion $(node --version)" >> evidence/inputs.txt
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang binutils pkg-config libsoup-3.0-dev libjson-c-dev libfontconfig1-dev libicu-dev libssl-dev libbrotli-dev zlib1g-dev libzstd-dev liblz4-1
+          npm ci --prefix examples
+          bash build.sh --browser
+          python3 -B tools/engine_layout.py out "$KS_ENGINE_BACKEND"
+          sha256sum out/ks-engine out/ks-serve host/ks-serve.mjs test/wpt-suite.mjs test/scorecard-manifest.json test/wpt-{exec,fresh-context,testdriver}.patch >> evidence/inputs.txt
+          sha256sum examples/package-lock.json tools/wpt-shards{.py,-baseline.json} test/{manifest,wpt-hosts}.mjs >> evidence/inputs.txt
+          if [[ -f out/engine.so ]]; then sha256sum out/engine.so >> evidence/inputs.txt; fi
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        env:
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: http.version
+          GIT_CONFIG_VALUE_0: HTTP/1.1
+        with:
+          repository: web-platform-tests/wpt
+          ref: ed5a113c628a2fe255aad1861b2b6e6c230b1817
+          path: .wpt-ci
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: cloudflare/kitesurf
+          ref: 7c050cb21480ae52cc9a811806bcdf9bc76f69be
+          path: .kitesurf-wpt-ci
+          persist-credentials: false
+      - name: Verify frozen dependencies, full manifest, local references and existing shard plan
+        shell: bash
+        run: |
+          set -euo pipefail
+          for repo in "$WPT_SRC" "$KITESURF_SRC"; do
+            git -C "$repo" show -s --format='%H %T' HEAD >> evidence/inputs.txt
+          done
+          test "$(git -C "$WPT_SRC" rev-parse HEAD)" = ed5a113c628a2fe255aad1861b2b6e6c230b1817
+          test "$(git -C "$KITESURF_SRC" rev-parse HEAD)" = 7c050cb21480ae52cc9a811806bcdf9bc76f69be
+          (cd "$KITESURF_SRC" && npm exec --yes --package pnpm@9.15.4 -- pnpm install --frozen-lockfile --ignore-scripts)
+          (cd "$WPT_SRC" && python3 wpt manifest --no-download -p "$MANIFEST" --tests-root "$WPT_SRC" --cache-root "$RUNNER_TEMP/wpt-cache")
+          for repo in . "$WPT_SRC" "$KITESURF_SRC"; do git -C "$repo" diff --quiet HEAD --; done
+          cat > evidence/selection.json <<'INPUT'
+          [
+            "/svg/coordinate-systems/outer-svg-transform-attribute-001.html",
+            "/svg/coordinate-systems/outer-svg-transform-attribute-002.html",
+            "/svg/coordinate-systems/outer-svg-transform-attribute-003.html",
+            "/svg/coordinate-systems/outer-svg-transform-attribute-individual-transform-properties-001.html",
+            "/svg/coordinate-systems/outer-svg-transform-attribute-stacking-context-001.html",
+            "/svg/coordinate-systems/outer-svg-transform-attribute-zoom-001.html",
+            "/svg/coordinate-systems/outer-svg-transform-attribute-zoom-002.html"
+          ]
+          INPUT
+          cat > evidence/fixtures.sha256 <<'INPUT'
+          13d4936bdb437dad9865461f8baf932417ab3946045a8170bfd68a9a6778b400  svg/coordinate-systems/outer-svg-transform-attribute-001-ref.html
+          7ca07095a10e5fb22d4ba409ead76be22c746391d1e023c1990ded10bf05314c  svg/coordinate-systems/outer-svg-transform-attribute-001.html
+          17a84a1c090a8746a4269aa2f418b5c76f40d10886d38dd4e7904afca6569759  svg/coordinate-systems/outer-svg-transform-attribute-002-ref.html
+          54e292a010fa8293a1927c72797e78907d67e91b55b14688226bbe196ec6b326  svg/coordinate-systems/outer-svg-transform-attribute-002.html
+          cf2321992d25376140cbd1b779b04b227cfee33c2515b168761932399abeb077  svg/coordinate-systems/outer-svg-transform-attribute-003-ref.html
+          905237cac727e624c6eac1aaa2d80b8296caf90b18fbdae6f5a0d69a2bc71eda  svg/coordinate-systems/outer-svg-transform-attribute-003.html
+          bfba21c6686a5704e220d873b023db6f7aa6995d8e0bfd322de890cd97d7984f  svg/coordinate-systems/outer-svg-transform-attribute-individual-transform-properties-001-ref.html
+          ec84d05182c0cb203dda489d08e6740a32a65c35ed057a1d101814831e9d239d  svg/coordinate-systems/outer-svg-transform-attribute-individual-transform-properties-001.html
+          20132936cb1d86de517d3f89dd575a5ba739b99b457c77ce6c54945909340433  svg/coordinate-systems/outer-svg-transform-attribute-stacking-context-001-ref.html
+          37ffe9b0dc02c18a60bbe905ed7d484968c2d16e257913d57e779d2657c02a62  svg/coordinate-systems/outer-svg-transform-attribute-stacking-context-001.html
+          cdd34048d5d6a3b7bd0cdc8320382277786b4f17d8ebe01d0a447c0335aedf8e  svg/coordinate-systems/outer-svg-transform-attribute-zoom-001-ref.html
+          bb8c15d565ceb5d5616bfaa362596ba2c29d0257b6c5a785676481889091714e  svg/coordinate-systems/outer-svg-transform-attribute-zoom-001.html
+          6c2cbfd2b93c8d74c9eb739629a0a62597eb38c4a0cabb2bc13ad673206d9d0c  svg/coordinate-systems/outer-svg-transform-attribute-zoom-002-ref.html
+          211efe5387a2e38e21ed00e19a777d8029ce0a1017b3291f9ceccac46cb3d01f  svg/coordinate-systems/outer-svg-transform-attribute-zoom-002.html
+          INPUT
+          sha256sum --check <<'PINS'
+          eafdc124a9e848c038ea79d281224b6189eb3ace8736a6077d58e754c482bfe4  MANIFEST.json
+          20ff1050cfeaf5825b548695bfbe067c68d9e3ff0c327f3541daac88cc902abc  evidence/selection.json
+          7f2b6e72998ad8528946e88ca37bb3a013d1a6bc095d0e68e9914a8a8999b237  evidence/fixtures.sha256
+          PINS
+          (cd "$WPT_SRC" && sha256sum --check "$GITHUB_WORKSPACE/evidence/fixtures.sha256")
+          for action in plan verify; do
+            python3 -B tools/wpt-shards.py "$action" "$MANIFEST" evidence/selection.json evidence/shards --size 8
+          done
+          echo 'a121fffcb7d7a0547076ef28ead2ee927687063ce1410347042f72b0ba0ab82e  evidence/shards/plan.json' | sha256sum --check
+          cmp evidence/selection.json evidence/shards/node-0000.json
+          cmp evidence/selection.json evidence/shards/native-0000.json
+          sha256sum MANIFEST.json evidence/{selection.json,fixtures.sha256,shards/*.json} >> evidence/inputs.txt
+          cat evidence/inputs.txt evidence/selection.json
+      - name: Install the pinned reference shell with the Browser workflow protections
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/surf-browser
+        run: |
+          node examples/node_modules/playwright-core/cli.js install chromium --only-shell
+          # Locate the installed shell directly rather than allowing a system
+          # Chromium to change the reference browser between runs.
+          shell="$(find "$PLAYWRIGHT_BROWSERS_PATH" -type f -name chrome-headless-shell -print -quit)"
+          test -x "$shell"
+          # Ubuntu 24.04 restricts unprivileged user namespaces. Allow only
+          # this root-owned reference binary to create its own sandbox.
+          sudo install -d -m 0755 /opt/goose-surf-ci-chromium
+          sudo cp -R -- "$(dirname "$shell")"/. /opt/goose-surf-ci-chromium/
+          export CHROMIUM=/opt/goose-surf-ci-chromium/chrome-headless-shell
+          profile="$(mktemp "$RUNNER_TEMP/surf-chromium-profile.XXXXXX")"
+          cat >"$profile" <<'PROFILE'
+          abi <abi/4.0>,
+          include <tunables/global>
+          profile goose-surf-ci-chromium /opt/goose-surf-ci-chromium/chrome-headless-shell flags=(unconfined) {
+            userns,
+          }
+          PROFILE
+          sudo apparmor_parser -r "$profile"
+          "$CHROMIUM" --version | grep -F '159.0.8154.6'
+          "$CHROMIUM" --version > evidence/chromium-version.txt
+          sha256sum "$CHROMIUM" >> evidence/inputs.txt
+      - name: Measure each original URL once in the standard tab configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset WPT_HOST SAMPLE
+          overall=0
+          for host in node native chromium; do
+            export KS_HOST= WPT_LOOPBACK_SITES=0
+            flags=(--list)
+            dir="$PWD/evidence/$host"
+            export TMPDIR="$RUNNER_TEMP/svg203-$host"
+            mkdir "$dir" "$TMPDIR"
+            export TESTS="$dir/tests.json" RESULTS="$dir/results.json" SUMMARY="$dir/summary.json" SAVE_DIFF="$dir/diffs"
+            if [[ $host == chromium ]]; then
+              unset KS_HOST
+              export WORKERS=2 CHROMIUM=/opt/goose-surf-ci-chromium/chrome-headless-shell
+              flags+=(--chromium)
+              cp evidence/selection.json "$TESTS"
+            else
+              if [[ $host == native ]]; then export KS_HOST=out/ks-serve WPT_LOOPBACK_SITES=1; fi
+              cp "evidence/shards/$host-0000.json" "$TESTS"
+            fi
+            code=0
+            node test/wpt-suite.mjs "${flags[@]}" 2>&1 | tee "$dir/runner.log" || code=$?
+            echo "$code" > "$dir/exit-code"
+            cp "$TMPDIR"/ks-wpt-*/http-report.json "$dir/raw.json"
+            cp "$TMPDIR"/ks-wpt-*/http-tests.json "$dir/http-tests.json"
+            test "$code" -le 1 || exit "$code"
+            cat "$RESULTS" "$SUMMARY"
+            if [[ "$code" != 0 ]]; then overall=1; fi
+          done
+          exit "$overall"
+      - name: Archive the original first attempts
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: surf-svg-seven-${{ github.run_id }}
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 7
