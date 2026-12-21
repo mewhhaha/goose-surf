@@ -1,0 +1,76 @@
+name: Debugger packing and suffix controls
+on:
+  push:
+    branches: [ci/surf-93-preflight-controls]
+permissions:
+  contents: read
+jobs:
+  preflight:
+    if: github.run_attempt == 1
+    strategy:
+      fail-fast: false
+      matrix:
+        policy: [normal, deferred]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      KS_SPLIT_BROWSER: '1'
+      VARIANT: ${{ matrix.policy }}
+      KITESURF_TEST_DEPS: ${{ github.workspace }}/sample/examples
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Check the exact parent and use an isolated copy
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = 07a8f7893eab624df33bc1332ecf3dbc5dd2589b
+          mkdir sample
+          git archive HEAD^ | tar -xf - -C sample
+          cd sample
+          python3 -B ../tools/slide-93-check.py "$VARIANT"
+          npm ci --prefix examples
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang pkg-config libsoup-3.0-dev libjson-c-dev libfontconfig1-dev libicu-dev libssl-dev libbrotli-dev zlib1g-dev libzstd-dev liblz4-1
+          timeout 360s bash build.sh --browser
+      - name: Check shared snapshots, suspension, scope ownership and physical release
+        working-directory: sample
+        run: |
+          set -euo pipefail
+          fail=0
+          timeout -k 5s 90s python3 -B scope-check.py >scope.out 2>scope.err || fail=1
+          if grep -q '^2,000 sibling closures' scope.out; then echo 'PASS siblings'; else echo 'MISSING siblings'; fail=1; fi
+          if grep -q '^Released older bytecode and constants' scope.out; then echo 'PASS suspended'; else echo 'MISSING suspended'; fail=1; fi
+          if grep -q '^Suffix control complete' scope.out; then echo 'PASS suffix control'; else echo 'MISSING suffix control'; fail=1; fi
+          grep -E '^G93 [a-z]+$|pack audit' scope.err | sort | uniq -c || true
+          for kind in code suspended suffix; do if ! grep -qx "G93 $kind" scope.err; then echo "MISSING collector $kind"; fail=1; fi; done
+          if [[ "$fail" == 0 ]]; then echo "PASS $VARIANT shared and suspended"; fi
+          checks=(debuggerScriptIdentity debuggerSiblingClosures debuggerScopesAndEval debuggerSources debuggerSessionBreakpoints compiledScripts debuggerSourcesAndAsyncStacks)
+          for host in native node; do
+            export KS_HOST=
+            if [[ "$host" == native ]]; then export KS_HOST=out/ks-serve; fi
+            timeout -k 5s 120s node test/playwright-features.mjs "${checks[@]}" >"$host.out" 2>"$host.err" || fail=1
+            grep -E '^G93 [a-z]+$|pack audit' "$host.err" | sort | uniq -c || true
+            for check in "${checks[@]}"; do
+              if grep -Eq "^ok +$check " "$host.out"; then
+                echo "PASS $VARIANT $host $check"
+              else
+                echo "MISSING $VARIANT $host $check"; fail=1
+              fi
+            done
+            for kind in code pinned unscoped empty pause suffix; do
+              if ! grep -qx "G93 $kind" "$host.err"; then echo "MISSING $host $kind"; fail=1; fi
+            done
+          done
+          for file in scope.err native.err node.err; do
+            wish=slide
+            reject=kept
+            if [[ "$VARIANT" == deferred ]]; then wish=kept; reject=slide; fi
+            grep -qx "G93 $wish" "$file" || fail=1
+            if grep -qx "G93 $reject" "$file"; then fail=1; fi
+          done
+          exit "$fail"
