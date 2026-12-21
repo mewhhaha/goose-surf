@@ -1,0 +1,53 @@
+name: Live capture phase attribution
+on:
+  push:
+    branches: [ci/surf-90-capture-trace]
+permissions:
+  contents: read
+jobs:
+  trace:
+    if: github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      BASE: 25e98c464894a6f84b0990b2558534789c1b318c
+      KS_SPLIT_BROWSER: '1'
+      KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Check main and prepare the disposable measurement build
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = "$BASE"
+          test "$(git rev-parse "$BASE^{tree}")" = 72d2ef3ea541318d22dec9eb63612c8997ca19e8
+          git diff --exit-code "$BASE" HEAD -- . ':!tools/live90/' ':!.github/workflows/capture-phases-90.yml'
+          git worktree add --detach .trace "$BASE"
+          python3 -B tools/live90/instrument.py .trace
+          git -C .trace diff --exit-code -- src/native/sandbox.c host src/web test tools
+          python3 -B tools/live90/bench.py
+          node --check tools/timeline90.mjs
+          sha256sum tools/bench-browser.mjs tools/reference-png.mjs .trace/src/native/sandbox.c
+          npm ci --prefix examples
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang pkg-config libsoup-3.0-dev libjson-c-dev libfontconfig1-dev libicu-dev libssl-dev libbrotli-dev zlib1g-dev libzstd-dev liblz4-1
+      - name: Build and match three fresh native streams to advancing counter IDs
+        env:
+          KS_HOST: .trace/out/ks-serve
+          KS_ENGINE: .trace/out/ks-engine
+          KS_ASSETS: .trace/out/assets
+          RUNS: '3'
+          CPU_TIME: '1'
+          CAST_FRAMES: '180'
+        run: |
+          set -euo pipefail
+          lscpu | grep -E '^(Model name|CPU\(s\)):'
+          (cd .trace && timeout 360s bash build.sh --browser)
+          mkdir raw
+          timeout 85s node tools/timeline90.mjs goose stream >raw/trials.jsonl 2>raw/host.log || { tail -20 raw/host.log | cut -c1-160; exit 1; }
+          python3 -Bu tools/live90/report.py raw
