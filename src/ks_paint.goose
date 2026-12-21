@@ -890,7 +890,7 @@ fn draw_emphasis(es: Es&, st: i64, box: i64, lo: i64, n: i64, x: f64, y: f64, co
         // A grapheme takes one mark even when it needs multiple glyphs.
         let at_start = i;
         let stop = i + char_span(es.ltext[..end], i);
-        let first, _n = char_at(es.ltext[..end], i);
+        let first, units = char_at(es.ltext[..end], i);
         var start = pen;
         while i < stop {
             let shown, orig, used, c = next_glyph(es, face, i, end, false);
@@ -903,7 +903,7 @@ fn draw_emphasis(es: Es&, st: i64, box: i64, lo: i64, n: i64, x: f64, y: f64, co
             let cell = if upright { upright_advance(es, shown, g, fs) } else { adv_px(es, shown, g, if g == orig { c } else { -1 }, fs) };
             if !upright || !is_unseen(c) { pen += cell + spacing; }
         }
-        if pen - spacing <= start || !emphasis_eligible(first) { continue; }
+        if pen - spacing <= start || !emphasis_eligible(first, es.ltext[at_start + units..stop]) { continue; }
         let center = (start + pen - spacing) * 0.5;
         if vertical && orient < 0 {
             let at = if left { x - floor(fs - above * 0.5 + 0.45) - offset } else { x + ceil(above) + face_desc(es, face, size) + offset };
