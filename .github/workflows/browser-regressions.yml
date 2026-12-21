@@ -16,6 +16,7 @@ on:
     paths:
       - '.github/workflows/browser-regressions.yml'
       - 'build.sh'
+      - 'tools/toolchain.sh'
       - 'tools/check-aot.py'
       - 'tools/engine_layout.py'
       - 'tools/pack-assets.py'

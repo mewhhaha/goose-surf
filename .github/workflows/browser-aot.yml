@@ -6,6 +6,7 @@ on:
       - '.github/workflows/browser-aot.yml'
       - '.github/workflows/browser-regressions.yml'
       - 'build.sh'
+      - 'tools/toolchain.sh'
       - 'tools/check-aot.py'
       - 'tools/check-runtime'
       - 'tools/engine_layout.py'

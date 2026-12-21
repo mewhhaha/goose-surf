@@ -1,19 +1,18 @@
 # Browser build timing and direct AOT
 
-The current browser build uses a Goose-to-C compiler, Clang, a separate
-native sandbox/supervisor, and native prelude and optional codec bindings.
-The legacy standalone artifact built without `--browser` is not the engine
-used by the hosted browser regression tests.
+The default Linux x86-64 browser build compiles the engine to Wasm64
+with Goosew, then to `engine.so` with wtime. Clang still builds the native
+host and sandbox. Set `KS_ENGINE_BACKEND=clang` for the native engine.
+The standalone offline renderer is separate from the browser engine.
 
-`KS_BUILD_TIMINGS=1 bash build.sh --browser` reports the Goose C generation,
-Clang object compilation, both native links and the separate scene Wasm
-asset. The normal artifact and security configuration do not change.
+`KS_BUILD_TIMINGS=1 bash build.sh --browser` reports each compilation
+and link phase for the selected backend, including the scene Wasm asset.
 
 ## Parallel native builds on pull requests
 
-On pull requests the workflow sets `KS_SPLIT_BROWSER=1` on the build
-step only. The pinned Goose compiler emits 12 C units for the engine and
-8 for the host, plus an entry and runtime file for each. Four Clang
+With `KS_SPLIT_BROWSER=1`, Goosew emits 8 C units for the host and,
+when using the Clang engine, 12 for the engine, plus an entry and
+runtime file for each. Four Clang
 workers compile each group with the existing flags. A relocatable link
 combines the parts in manifest order. The final links, prelude recording,
 sandbox, host bindings and test steps stay the same. The two resulting
@@ -50,9 +49,11 @@ percentages describe build time only.
 
 ## Direct Wasm64 experiment
 
-The **Browser AOT build probe** workflow measures the unchanged native
-build, checks the compiler release digests and runs the compile-only
-`tools/probe-browser-aot.sh` in scratch space. Each candidate phase has a
+The **Browser AOT build probe** workflow measures the Clang build, then
+runs `tools/probe-browser-aot.sh` in scratch space. Both use the release
+pins and checksums in `tools/toolchain.sh`. The probe builds the same
+Wasm64 region profile and typed callback library as the browser.
+Each candidate phase has a
 240-second timeout. Its TSV records exit status, milliseconds and output
 bytes even when compilation fails. No candidate is loaded or executed.
 
@@ -72,6 +73,6 @@ Both modules had 40 imports, including 16 browser-specific functions.
 one i64 result). Adding `--cdylib` rejected `goose.write` (i64 and i32,
 no result). All four attempts exited 4 and produced zero bytes. The
 [probe source](https://github.com/mewhhaha/goose-surf/blob/19a517dd104d188caad46e74c5f99b28182c9d3f/tools/probe-browser-aot.sh)
-includes both controls and static import inspection. A future replacement
-would need matching native bindings, confinement, loading policy and
-browser results, plus a repeatable timing gain on matched runners.
+includes both controls and static import inspection. These results predate
+typed callbacks. The current browser regression suite exercises the
+library through the sandboxed host.
