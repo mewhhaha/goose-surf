@@ -1,37 +1,83 @@
-name: Ordinary worker scope reuse on the exact property capacity candidate
+name: Separate native host rehash, trim and regrowth phase timings
 on:
   push:
     branches: [bob/surf-93-prop-proof]
 permissions:
   contents: read
 jobs:
-  scope-reuse:
+  compare:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 35
     env:
+      BASE: b1b57bb8c8de593f0bed3bcaff075238dbad9e3f
+      CANDIDATE: 679b4ad6c4adf166ede81ceb705dfb0fc9a5233b
       KS_MAX_ENGINES: '6'
       ROUNDS: '80'
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: b1b57bb8c8de593f0bed3bcaff075238dbad9e3f
+          path: base
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
           ref: 679b4ad6c4adf166ede81ceb705dfb0fc9a5233b
+          path: patch
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '24'
-      - name: Verify source and build the uninstrumented browser
+      - name: Confirm the pinned change and dependencies
         run: |
-          git rev-parse HEAD HEAD^{tree}
-          test "$(git rev-parse HEAD)" = 679b4ad6c4adf166ede81ceb705dfb0fc9a5233b
-          test "$(git rev-parse HEAD^{tree})" = 8706fb842c5847f83e58363b5d458b3781a2c32a
+          test "$(git -C base rev-parse HEAD)" = "$BASE"
+          test "$(git -C patch rev-parse HEAD)" = "$CANDIDATE"
+          test "$(git -C base rev-parse HEAD^{tree})" = 1290c8ed9e45342f79621a0151e2ff1133bdd1a2
+          test "$(git -C patch rev-parse HEAD^{tree})" = 8706fb842c5847f83e58363b5d458b3781a2c32a
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends clang pkg-config libsoup-3.0-dev libjson-c-dev libfontconfig1-dev libicu-dev libssl-dev libbrotli-dev zlib1g-dev libzstd-dev liblz4-1
-          npm ci --prefix examples
-          KS_SPLIT_BROWSER=1 bash build.sh --browser
-          sha256sum out/ks-engine out/ks-serve out/assets/host.seal test/worker-lifetime.mjs
-          git diff --exit-code
-      - name: Ordinary native worker lifetime and scope reuse
-        run: KITESURF_TEST_DEPS="$PWD/examples" KS_HOST=out/ks-serve timeout 180s node test/worker-lifetime.mjs
-      - name: Ordinary Node worker lifetime and scope reuse
-        if: ${{ !cancelled() && hashFiles('out/ks-engine') != '' }}
-        run: KITESURF_TEST_DEPS="$PWD/examples" timeout 180s node test/worker-lifetime.mjs --node
+          mkdir -p reports/base reports/patch
+          echo "CLOCK_TICKS=$(getconf CLK_TCK)" >> "$GITHUB_ENV"
+      - name: Build the exact binaries in matching paths and separate lookup-checking hosts
+        run: |
+          for rev in base patch; do
+            mv "$rev" production
+            (
+              cd production
+              ln -s "../reports/$rev" raw
+              git rev-parse HEAD HEAD^{tree} > raw/source.txt
+              npm ci --prefix examples
+              python3 ../tools/prop93/check-build.py prepare
+              KS_SPLIT_BROWSER=1 bash prop-build.sh --browser
+              sha256sum out/ks-observed >raw/observer.sha256
+              node ../tools/prop93/run.mjs
+              node --check out/run93.mjs
+              sha256sum out/run93.mjs > raw/fixture.sha256
+              test "$(sha256sum out/run93.mjs | cut -d' ' -f1)" = ca6bdc0e4e9591255e4a44802326f8c4fd2fb6c78f799fa0dffcf587700b4e01
+              sha256sum out/ks-engine out/ks-serve out/ks-observed out/ks-timed out/run93.mjs > binaries.sha256
+              find out/assets out/ks-modules -type f -print0 | sort -z | xargs -0 sha256sum >> binaries.sha256
+              cp binaries.sha256 raw/
+              git diff --exit-code
+            )
+            mv production "$rev"
+          done
+          cmp reports/{base,patch}/fixture.sha256
+          grep -m1 'model name' /proc/cpuinfo
+          tar -czf phase-hosts.tar.gz {base,patch}/{binaries.sha256,out/{ks-engine,ks-serve,ks-observed,ks-timed,run93.mjs,assets,ks-modules}}
+          sha256sum phase-hosts.tar.gz | tee reports/bundle.sha256
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: phase-control-hosts
+          path: phase-hosts.tar.gz
+          compression-level: 0
+          retention-days: 3
+      - name: Verify references and measure isolated phases and uninstrumented AB then BA
+        run: bash tools/prop93/paired.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: property-phase-results
+          path: reports/
+          retention-days: 14

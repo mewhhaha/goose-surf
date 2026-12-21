@@ -4,7 +4,7 @@ import {readFileSync as read, writeFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
 import assert from 'node:assert/strict';
 const s=read('test/worker-lifetime.mjs','utf8');
-assert.equal(createHash('sha256').update(s).digest('hex'),'f7abf12d0fbc94aeb559abdd6bbd13c26eb7b8884fbe53988366d487f841a73e');
+assert(['0c760e503cccebe4c60e8be544255af8eee1d4c44c8319db8bc6ab0b6ee5d281','f7abf12d0fbc94aeb559abdd6bbd13c26eb7b8884fbe53988366d487f841a73e'].includes(createHash('sha256').update(s).digest('hex')));
 const first=s.indexOf('  const owner = await ctx.newPage();');
 const start=s.indexOf('  for (let i=0;i<rounds;i++) {');
 const end=s.indexOf("  await checkpoint('unregistered',baseline);");
@@ -18,7 +18,7 @@ const head=s.slice(0,first)
  .replace("args,{stdio:",'args,{env:{...process.env,KS_FIXTURE_ORIGINS:origin},stdio:')
  .replace('console.log(name,stats);','await measure93(name,stats);');
 const loops=s.slice(start,end)
- .replaceAll('    const url =', '    const startOp=performance.now();\n    const url =')
+ .replaceAll('    const url =', '    trial.opNs.push(process.hrtime.bigint().toString()); const startOp=performance.now();\n    const url =')
  .replaceAll('    await page.goto(url);', '    const loadStart=performance.now(); await page.goto(url); trial.loads.push(performance.now()-loadStart);')
  .replace('const result = await page.evaluate(async () => {',`if (control) assert.equal(await page.title(),'local');
     else {
@@ -60,7 +60,7 @@ function cpu(includeTree=true){
   }
   return {hostMs,ticks,procs:procs.size};
 }
-assert(['stock','observed'].includes(mode)&&['workers','blank'].includes(arm));
+assert(['stock','observed','timed'].includes(mode)&&['workers','blank'].includes(arm));
 const control=arm==='blank';
 assert.equal(process.env.KS_MAX_ENGINES,'6');
 assert.equal(process.env.ROUNDS,'80');
@@ -69,7 +69,7 @@ async function measure93(stage,stats){
   const rollup=()=>Object.fromEntries([...readFileSync('/proc/'+host.pid+'/smaps_rollup','utf8')
     .matchAll(/^(Pss|Pss_Anon|Private_Dirty|SwapPss):\\s+(\\d+)/gm)].map(m=>[m[1],+m[2]]));
   const before=rollup();
-  const row={stage,cycle,...stats,before};
+  const row={stage,cycle,timeNs:process.hrtime.bigint().toString(),...stats,before};
   if (!/^(open|retained|removed|nav) /.test(stage)||/ (1|8|20|40|60|80)$/.test(stage)) {
     session??=await browser.newBrowserCDPSession();
     const {targetInfos}=await session.send('Target.getTargets');
@@ -121,7 +121,7 @@ const pre=`
   await checkpoint('warm',baseline);
   const start=cpu(),begin=performance.now();
   assert.equal(start.procs,2);
-  trial={cycle,waitMs:0,loads:[],reloads:[],open:[],remove:[]};
+  trial={cycle,waitMs:0,loads:[],reloads:[],open:[],remove:[],opNs:[]};
 `;
 const post=`
   await checkpoint('unregistered',baseline);

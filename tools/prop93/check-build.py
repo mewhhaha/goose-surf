@@ -25,6 +25,13 @@ if sys.argv[1]=='prepare':
     link_host -DKS_PRELUDE_EMBEDDED -Iout ../tools/prop93/count.c
     mv out/ks-serve.new out/ks-observed
     cp out/original.gc src/es_gc.goose
+    python3 ../tools/prop93/time.py
+    compile_native ks_host ks-serve "${host_cc[@]}"
+    link_host -DKS_PRELUDE_EMBEDDED -Iout
+    mv out/ks-serve.new out/ks-timed
+    cp out/es_core.goose.orig src/es_core.goose
+    cp out/es_gc.goose.orig src/es_gc.goose
+    cp out/host.c.orig src/native/host.c
     sha256sum -c raw/sha256''')
     Path('prop-build.sh').write_text(s)
 elif sys.argv[1]=='checks':
