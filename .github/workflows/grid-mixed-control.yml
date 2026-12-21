@@ -1,0 +1,57 @@
+name: Grid baseline box and range comparison
+
+on:
+  push:
+    branches: [bob/surf-206-mixed-control]
+
+permissions:
+  contents: read
+
+jobs:
+  browser:
+    if: github.ref == 'refs/heads/bob/surf-206-mixed-control'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+      - name: Install browser build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang pkg-config libsoup-3.0-dev libjson-c-dev libfontconfig1-dev libicu-dev libssl-dev libbrotli-dev zlib1g-dev libzstd-dev liblz4-1
+          npm ci --prefix examples
+      - name: Build from source
+        id: build
+        env:
+          KS_BUILD_TIMINGS: '1'
+          KS_SPLIT_BROWSER: '1'
+        run: bash build.sh --browser
+      - name: Check out pinned Web Platform Tests
+        id: wpt
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        env:
+          # Large shallow packs can get canceled on the HTTP/2 transport.
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: http.version
+          GIT_CONFIG_VALUE_0: HTTP/1.1
+        with:
+          repository: web-platform-tests/wpt
+          ref: ed5a113c628a2fe255aad1861b2b6e6c230b1817
+          path: .wpt-ci
+          persist-credentials: false
+      - name: Check grid baselines with pinned Playwright
+        env:
+          WPT_SRC: ${{ github.workspace }}/.wpt-ci
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/pw
+        run: |
+          node examples/node_modules/playwright-core/cli.js install chromium --only-shell
+          export CHROMIUM=$(find "$PLAYWRIGHT_BROWSERS_PATH" -type f -name chrome-headless-shell -print -quit)
+          "$CHROMIUM" --version | grep -F '159.0.8154.6'
+          export KITESURF_TEST_DEPS=$PWD/examples
+          node test/grid-references.mjs --node
+          KS_HOST=out/ks-serve node test/grid-references.mjs

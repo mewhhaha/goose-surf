@@ -221,6 +221,14 @@ try {
   for (const [test, ref, relation] of pairs) {
     const a = await capture(goose, test), ar = await capture(goose, ref);
     const b = await capture(chrome, test), br = await capture(chrome, ref);
+    if (test.endsWith('grid-item-mixed-baseline-001.html')) {
+      for (const key of ['boxes','words']) {
+        for (const [i,v] of a[key].entries()) {
+          if (String(v) !== String(ar[key][i])) console.log('DIFF',key,i, JSON.stringify([v,ar[key][i],b[key][i],br[key][i]]));
+        }
+        for (const [name,row] of Object.entries({a,ar,b,br})) console.log('DATA',name,key,JSON.stringify(row[key]));
+      }
+    }
     const diff = pixels(a, ar);
     const chromeDiff = pixels(b, br).count;
     const comparison = pixels(a, b);
