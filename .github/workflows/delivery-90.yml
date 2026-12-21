@@ -1,0 +1,128 @@
+name: Native delivery comparison
+on:
+  push:
+    branches: [ci/surf-90-delivery]
+permissions:
+  contents: read
+jobs:
+  compare:
+    if: github.run_attempt == 1
+    strategy:
+      fail-fast: false
+      matrix:
+        first: [main, delivery]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 17
+    env:
+      BASE: 25e98c464894a6f84b0990b2558534789c1b318c
+      FIRST: ${{ matrix.first }}
+      KS_SPLIT_BROWSER: '1'
+      KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+      CHROMIUM: /opt/goose-surf-ci-chromium/chrome-headless-shell
+      CHROMIUM_SANDBOX: '1'
+      CPU_TIME: '1'
+      CAST_FRAMES: '180'
+      RUNS: '5'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Check source and create independent worktrees
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = "$BASE"
+          test "$(git rev-parse "$BASE^{tree}")" = 72d2ef3ea541318d22dec9eb63612c8997ca19e8
+          git diff --exit-code "$BASE" HEAD -- . ':!tools/delivery90/' ':!.github/workflows/delivery-90.yml' ':!src/ks_host.goose'
+          git worktree add --detach .inline-base "$BASE"
+          git worktree add --detach .inline-candidate HEAD
+          git worktree add --detach .ctrl170 "$BASE"
+          git -C .ctrl170 apply ../tools/delivery90/inline.patch
+          test "$(git -C .ctrl170 diff | git patch-id --stable | cut -d' ' -f1)" = 22912a80c599747d8a7116c64d2f56b74666c3aa
+          test "$(git -C .ctrl170 diff --name-only)" = src/web/2-c-css-style.js
+          echo 'fae4671318276fbe703845d1ee2ec8a86fcca62bf37d8574fc5792a0f1eb8fd3  tools/bench-browser.mjs' | sha256sum -c -
+          git rev-parse HEAD HEAD^{tree} "$BASE"
+          sha256sum .inline-*/src/ks_host.goose .ctrl170/src/web/2-c-css-style.js
+          lscpu | grep -E '^(Model name|CPU\(s\)):'
+          npm ci --prefix examples
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang pkg-config libsoup-3.0-dev libjson-c-dev libfontconfig1-dev libicu-dev libssl-dev libbrotli-dev zlib1g-dev libzstd-dev liblz4-1
+      - name: Use the repository Chromium setup
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/surf-browser
+        run: |
+          node examples/node_modules/playwright-core/cli.js install chromium --only-shell
+          # Locate the installed shell directly rather than allowing a system
+          # Chromium to change the reference browser between runs.
+          shell="$(find "$PLAYWRIGHT_BROWSERS_PATH" -type f -name chrome-headless-shell -print -quit)"
+          test -x "$shell"
+          # Ubuntu 24.04 restricts unprivileged user namespaces. Allow only
+          # this root-owned reference binary to create its own sandbox.
+          sudo install -d -m 0755 /opt/goose-surf-ci-chromium
+          sudo cp -R -- "$(dirname "$shell")"/. /opt/goose-surf-ci-chromium/
+          export CHROMIUM=/opt/goose-surf-ci-chromium/chrome-headless-shell
+          profile="$(mktemp "$RUNNER_TEMP/surf-chromium-profile.XXXXXX")"
+          cat >"$profile" <<'PROFILE'
+          abi <abi/4.0>,
+          include <tunables/global>
+          profile goose-surf-ci-chromium /opt/goose-surf-ci-chromium/chrome-headless-shell flags=(unconfined) {
+            userns,
+          }
+          PROFILE
+          sudo apparmor_parser -r "$profile"
+          "$CHROMIUM" --version | grep -F '159.0.8154.6'
+          sha256sum "$CHROMIUM"
+      - name: Compile the three browser builds
+        id: build
+        run: |
+          set -euo pipefail
+          for dir in .inline-base .inline-candidate .ctrl170; do
+            (cd "$dir" && timeout 360s bash build.sh --browser)
+            sha256sum "$dir"/out/{ks-serve,ks-engine,assets/web.js}
+          done
+          git -C .inline-candidate diff --exit-code
+          git -C .inline-base diff --exit-code
+          cmp .inline-{base,candidate}/out/assets/web.js
+          cmp .inline-{base,candidate}/out/assets/host.js
+      - name: Uninstrumented rotating main, delivery and pinned Chromium
+        run: |
+          set -euo pipefail
+          a="$PWD/.inline-base/out"
+          b="$PWD/.inline-candidate/out"
+          if [[ "$FIRST" == delivery ]]; then temp="$a"; a="$b"; b="$temp"; fi
+          export BASE_HOST="$a/ks-serve" BASE_ENGINE="$a/ks-engine" BASE_ASSETS="$a/assets"
+          export KS_HOST="$b/ks-serve" KS_ENGINE="$b/ks-engine" KS_ASSETS="$b/assets"
+          printf 'baseline=%s goose=%s\n' "$a" "$b"
+          timeout 190s node tools/bench-browser.mjs stock-paired stream | python3 -u tools/delivery90/summarize.py
+      - name: Uninstrumented separate same-runner control with the PR 170 source diff
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          (cd .ctrl170 && KS_HOST=out/ks-serve timeout 100s node tools/bench-browser.mjs goose stream) | python3 -u tools/delivery90/summarize.py
+      - name: Uninstrumented separate same-runner Kitesurf reference
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          python3 -Bu tools/delivery90/reference.py | python3 -u tools/delivery90/summarize.py
+      - name: Check 180 fixed frames, Unicode and delayed acknowledgements on both hosts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: timeout 135s node tools/delivery90/frames.mjs
+      - name: Existing screencast and clock contracts on main and delivery
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          result=0
+          for dir in .inline-base .inline-candidate; do
+            for mode in node native; do
+              echo "$dir $mode"
+              (
+                cd "$dir"
+                if [[ "$mode" == native ]]; then export KS_HOST=out/ks-serve; fi
+                timeout 85s node test/playwright-features.mjs screencast castViewport castLifecycle frameClock motionTiming motionSeek
+              ) || result=1
+            done
+          done
+          exit "$result"

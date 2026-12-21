@@ -1,0 +1,40 @@
+diff --git a/src/web/2-c-css-style.js b/src/web/2-c-css-style.js
+index 3c9b367..0fec01a 100644
+--- a/src/web/2-c-css-style.js
++++ b/src/web/2-c-css-style.js
+@@ -336,9 +336,16 @@ const lines = (map, cascade) => {
+       return map[cacheKey] = out;
+     }
+   }
++  // Inline edits need both the cascade and CSSOM text. Ordinary declarations
++  // use the same lines in both. Pending shorthands take their own path below,
++  // and exact values can carry more precision than the exposed text.
++  let shareLines = cascade && size > 1 && !all;
+   if (cascade) {
+     let hasPartialFrom = false;
+-    for (const [, e] of map) if (e.from) { hasPartialFrom = true; break; }
++    for (const [, e] of map) {
++      if (e.from) { hasPartialFrom = true; break; }
++      if (e.exact !== undefined) shareLines = false;
++    }
+     if (hasPartialFrom) {
+       const seenFrom = new Set(), items = [];
+       for (const [l, e] of map) {
+@@ -424,6 +431,8 @@ const lines = (map, cascade) => {
+     out.push(`${declaredName(l)}: ${cascade && e.exact || e.v}${e.imp ? ' !important' : ''};`);
+   }
+   map._size = size;
++  // Callers treat the arrays as immutable. invalidateLines clears both.
++  if (shareLines) map._lines = out;
+   return map[cacheKey] = out;
+ };
+ return { legacyUnits, propName, split, strip, blockEnd, declare, read, get, priority, remove, lines, oneLine, shortText, oneLong };
+@@ -609,7 +618,7 @@ const inlineBlock = el => cached(el, 'inlineBlock', () => {
+       return;
+     }
+     const arr = DECLS.lines(m, true), t = arr.join(' ');
+-    const specArr = DECLS.lines(m, false), specT = specArr.join(' ');
++    const specArr = DECLS.lines(m, false), specT = specArr === arr ? t : specArr.join(' ');
+     src = specT; map = m;
+     const expandForEngine = /border-(?:top|right|bottom|left|block-start|block-end|inline-start|inline-end)-radius:|background:[^;]*border-area/.test(t);
+     if ((expandForEngine || t !== specT) && !t.includes('url(')) {

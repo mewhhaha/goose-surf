@@ -30,6 +30,22 @@ fn host_now_ms(es: Es&) -> f64 { return (time_ns() as f64) / 1000000.0; }
 fn console_call(es: Es&, id: i64, ab: i64, argc: i64) {}
 recursive fn host_report(es: Es&, e: Val) { report_uncaught(es, e); }
 
+// Large CDP payloads (including PNG data) are often entirely ASCII.
+// Only then is the byte count also the UTF-16 length. Check the entire
+// message before copying, keeping the normal codecs for mixed strings.
+fn host_bytes(es: const Es&, id: i64, buf: u8[>..]&) {
+    let units = str_units(es, id);
+    if units.len >= 4096 {
+        var bits: u16 = 0;
+        for u in units { bits |= u; }
+        if bits < 128 {
+            buf.resize(units.len, 0);
+            for i in 0..units.len { buf[i] = units[i] as u8; }
+            return;
+        }
+    }
+    units_to_utf8(buf, units);
+}
 fn incoming(es: Es&) -> Val {
     let n = payload_size();
     if n == 0 { return v_str(A_EMPTY); }
@@ -37,6 +53,16 @@ fn incoming(es: Es&) -> Val {
     bytes.resize(n, 0);
     copy_payload(bytes[..]);
     let start = es.units.len;
+    if n >= 4096 {
+        var bits: u8 = 0;
+        for b in bytes { bits |= b; }
+        if bits < 128 {
+            es.units.resize(start + n, 0);
+            let dst = es.units[start..start + n];
+            for i in 0..n { dst[i] = bytes[i] as u16; }
+            return v_str(js_tail(es, start));
+        }
+    }
     utf8_to_units(es.units, bytes[..]);
     return v_str(js_tail(es, start));
 }
@@ -54,7 +80,7 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         return charset_decode(es, kind, bytes.r, (channel & 1) != 0, (channel & 2) != 0, state), true;
     }
     var buf: u8[>..] = [];
-    if data.k == VK_STR { str_utf8(es, data.r, buf); }
+    if data.k == VK_STR { host_bytes(es, data.r, buf); }
     let result = transport(op, channel, buf[..]);
     if result == -2 { return incoming(es), true; }
     return v_int(result), true;
