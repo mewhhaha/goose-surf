@@ -44,13 +44,13 @@ on:
       - 'docs/issue-wpt-6b154a0.tsv'
       - 'docs/dom-acceptance.tsv'
       - 'docs/text-decoration.tsv'
-  workflow_call:
-    inputs:
-      engine_backend:
-        required: true
-        type: string
   workflow_dispatch:
     inputs:
+      engine_backend:
+        description: Page engine for this run
+        type: choice
+        options: [aot, clang]
+        default: aot
       cold_pr_baseline:
         description: Time the serial PR checks with split compilation and fresh Chromium results
         type: boolean
@@ -77,13 +77,13 @@ on:
         default: false
 
 env:
-  KS_ENGINE_BACKEND: ${{ inputs.engine_backend || 'clang' }}
+  KS_ENGINE_BACKEND: ${{ inputs.engine_backend || 'aot' }}
 
 permissions:
   contents: read
 
 concurrency:
-  group: browser-regressions-${{ inputs.engine_backend || 'clang' }}-${{ github.event.pull_request.number || github.ref }}
+  group: browser-regressions-${{ inputs.engine_backend || 'aot' }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -107,7 +107,6 @@ jobs:
       - &js_checks
         name: Run deterministic JavaScript regressions
         run: |
-          python3 -B test/table-order.py
           node test/performance-timeline.mjs
           node test/event-dispatch-state.mjs
           python3 -B test/table-order.py
@@ -116,15 +115,15 @@ jobs:
         name: Install browser build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clang pkg-config libsoup-3.0-dev libjson-c-dev libfontconfig1-dev libicu-dev libssl-dev libbrotli-dev zlib1g-dev libzstd-dev liblz4-1
+          sudo apt-get install -y --no-install-recommends clang binutils pkg-config libsoup-3.0-dev libjson-c-dev libfontconfig1-dev libicu-dev libssl-dev libbrotli-dev zlib1g-dev libzstd-dev liblz4-1
           npm ci --prefix examples
       - &compile_browser
         name: Build from source
         id: build
         env:
           KS_BUILD_TIMINGS: '1'
-          # Main and explicit runtime diagnostics keep the regular build.
-          KS_SPLIT_BROWSER: ${{ (github.event_name == 'pull_request' || (inputs.cold_pr_baseline && !inputs.runtime_benchmarks && !inputs.frame_retention && !inputs.cold_canvas && !inputs.repaint_ab && !inputs.animation_ab)) && '1' || '0' }}
+          # Split the native host for AOT, including main and manual builds.
+          KS_SPLIT_BROWSER: ${{ (env.KS_ENGINE_BACKEND == 'aot' || inputs.cold_pr_baseline) && '1' || '0' }}
         run: |
           time bash build.sh --browser
           python3 -B tools/engine_layout.py out "$KS_ENGINE_BACKEND"

@@ -80,4 +80,4 @@ def check(root, backend):
 if __name__ == '__main__':
     versions(sys.argv[1])
     with tempfile.TemporaryDirectory() as directory:
-        check(Path(directory), os.environ['KS_ENGINE_BACKEND'])
+        check(Path(directory), os.environ.get('KS_ENGINE_BACKEND', 'aot'))

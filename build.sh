@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")"
-backend="${KS_ENGINE_BACKEND-clang}"
+backend=aot
+if [[ ${KS_PGO:-0} == 1 ]]; then backend=clang; fi
+backend="${KS_ENGINE_BACKEND-$backend}"
 case "$backend" in
   clang) ;;
   aot)
-    if [[ ${1:-} != --browser || ${KS_PGO:-0} == 1 || $(uname -sm) != 'Linux x86_64' ]]; then
-      echo 'AOT requires --browser on Linux x86-64 without KS_PGO=1' >&2
+    if [[ ${KS_PGO:-0} == 1 || $(uname -sm) != 'Linux x86_64' ]]; then
+      echo 'AOT requires Linux x86-64 without KS_PGO=1' >&2
       exit 1
     fi
     ;;
@@ -48,8 +50,9 @@ build_phase() {
 # The hosted browser job has four CPUs. Ask Goose to split just the two
 # native objects and preserve manifest order when combining the parts.
 split_browser=0
-if [[ "${1:-}" == --browser && "${KS_SPLIT_BROWSER:-0}" == 1 && "${KS_PGO:-0}" != 1 ]]; then
-  split_browser=1
+if [[ $backend == aot ]]; then split_browser=1; fi
+if [[ ${KS_PGO:-0} != 1 ]]; then
+  split_browser="${KS_SPLIT_BROWSER-$split_browser}"
 fi
 compile_split() (
   local source=$1 binary=$2 units=12 dir
@@ -68,7 +71,7 @@ compile_split() (
   build_phase "combine/$binary" "$cc" -r "${files[@]/%.c/.o}" -o "../$binary.o"
 )
 compile_native() {
-  if (( split_browser )); then compile_split "$@"; return; fi
+  if [[ $split_browser == 1 && $2 != es ]]; then compile_split "$@"; return; fi
   local source=$1 binary=$2
   shift 2
   build_phase "goose-to-c/$binary" "toolchain/$goose/bin/goosew" "src/$source.goose" --target native -O2 --stack-reserve 64G -o "out/$binary.c"
