@@ -1,0 +1,77 @@
+name: CSSOM page and harness milestones
+on:
+  push:
+    branches: [ci/surf-178-cssom-ladder]
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 16
+    env:
+      SURF: 7ff88c0e1e8a316d03735de67ab5f7077585adbb
+      KS_SPLIT_BROWSER: '1'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Confirm only the diagnostic was added
+        run: |
+          test "$(git rev-parse HEAD^)" = "$SURF"
+          test "$(git rev-parse "$SURF^{tree}")" = d8629fa207529fec904458003444919fecb4c9b0
+          git diff --exit-code "$SURF" HEAD -- . ':!tools/cssom-ladder.mjs' ':!.github/workflows/cssom-ladder.yml'
+          python3 -B test/table-order.py
+          npm ci --prefix examples
+      - name: Install standard browser build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang pkg-config libsoup-3.0-dev libjson-c-dev libfontconfig1-dev libicu-dev libssl-dev libbrotli-dev zlib1g-dev libzstd-dev liblz4-1
+      - name: Check out pinned WPT
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        env:
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: http.version
+          GIT_CONFIG_VALUE_0: HTTP/1.1
+        with:
+          repository: web-platform-tests/wpt
+          ref: ed5a113c628a2fe255aad1861b2b6e6c230b1817
+          path: .wpt-ci
+          persist-credentials: false
+      - name: Check out pinned WPT runner
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: cloudflare/kitesurf
+          ref: 7c050cb21480ae52cc9a811806bcdf9bc76f69be
+          path: .kitesurf-wpt-ci
+          persist-credentials: false
+      - name: Install pinned WPT runner dependencies
+        working-directory: .kitesurf-wpt-ci
+        run: npm exec --yes --package pnpm@9.15.4 -- pnpm install --frozen-lockfile --ignore-scripts
+      - name: Build both real browser packages and verify the controller and startup data
+        run: |
+          for kind in clang aot; do
+            test ! -d out
+            KS_ENGINE_BACKEND="$kind" bash build.sh --browser
+            python3 -B tools/engine_layout.py out "$kind"
+            sha256sum out/ks-engine out/ks-serve
+            ldd -r out/ks-engine > "$RUNNER_TEMP/$kind.links" 2>&1
+            if grep -Eq 'not found|undefined symbol' "$RUNNER_TEMP/$kind.links"; then exit 1; fi
+            if [[ $kind == aot ]]; then
+              sha256sum out/engine.so
+              grep -Fq "$PWD/out/engine.so" "$RUNNER_TEMP/$kind.links"
+            fi
+            mv out "built-$kind"
+          done
+          for path in ks-serve assets/host.js assets/web.js assets/host.seal assets/web.seal; do
+            cmp "built-clang/$path" "built-aot/$path"
+            sha256sum "built-clang/$path"
+          done
+          git diff --exit-code HEAD
+      - name: Check local DOM and CSSOM, one-test WPT delivery and IDL setup only
+        run: |
+          test "$(git -C .wpt-ci rev-parse HEAD:css/cssom/idlharness.html)" = a54b77a3b94eb66b67b0b73a06033479bcd476ba
+          node tools/cssom-ladder.mjs
