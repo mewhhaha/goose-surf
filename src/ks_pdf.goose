@@ -1,6 +1,7 @@
 // Page.printToPDF: the display list as vector pages. The Liberation fonts
 // share their metrics with the PDF base fonts, so none are embedded.
 import ks_paint;
+import ks_page_margins;
 
 struct PdfPage { clip_sides: bool = false, clip_left: f64 = 0.0, width: f64 = 0.0, canvas: i64 = -1, x: f64, y: f64, k: f64, top: f64, bottom: f64 }
 
@@ -1133,6 +1134,8 @@ fn pdf_document(es: Es&, id: i64, pages: i64, images: PdfImages&, bg: bool) {
     o.append(" 0 R/XObject "); push_int(o, 5 + 2 * pages);
     o.append(" 0 R>>\nendobj\n");
     let canvas = if bg && es.root_box >= 0 { canvas_source(es) } else { -1 };
+    var margins = PdfMargins {};
+    pdf_margin_rules(es, margins);
     es.page_sheets.resize(pages);
     var strip_width = 0.0;
     for sheet in es.page_sheets { strip_width += sheet.w; }
@@ -1150,7 +1153,16 @@ fn pdf_document(es: Es&, id: i64, pages: i64, images: PdfImages&, bg: bool) {
         push_int(o, 5 + i * 2);
         o.append(" 0 R>>\nendobj\n");
         var c: u8[>..] = [];
+        // Scope the existing document clip to its own graphics state.
+        // Margin boxes belong to the sheet and never participate in breaks.
+        var boxes = [PdfMarginBox {}; 16];
+        let generated = pdf_margin_layout(es, margins, page, i, boxes);
+        if generated { c.append("q\n"); }
         pdf_contents(es, c, images, page, canvas, bg, strip_width, strip_x);
+        if generated {
+            c.append("Q\n");
+            pdf_margin_paint(es, c, page, boxes, bg);
+        }
         strip_x += page.w;
         pdf_obj(o, at);
         o.append("<</Length ");
