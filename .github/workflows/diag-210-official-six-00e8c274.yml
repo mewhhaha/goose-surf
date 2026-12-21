@@ -1,0 +1,116 @@
+name: Six Test262 wrappers on protected Surf 00e8c274
+on:
+  push:
+    branches: [bob/diag-210-official-six-00e8c274]
+permissions:
+  contents: read
+jobs:
+  wrappers:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    if: github.run_attempt == '1'
+    env:
+      KS_ENGINE_BACKEND: clang
+      KS_SPLIT_BROWSER: '0'
+      WPT_SRC: ${{ github.workspace }}/.wpt-ci
+      KITESURF_SRC: ${{ github.workspace }}/.kitesurf-wpt-ci
+      MANIFEST: ${{ github.workspace }}/MANIFEST.json
+      VERIFY_MANIFEST: '1'
+      ONCE: '1'
+      TIMEOUT: '31000'
+      WORKERS: '1'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 00e8c274e45c6c7b16a14cb8b07644a1eb7f07e8
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Build the exact accepted main with normal protections
+        run: |
+          test "$(git rev-parse HEAD)" = 00e8c274e45c6c7b16a14cb8b07644a1eb7f07e8
+          test "$(git rev-parse HEAD^{tree})" = e5a3a842ec96678fdf0a71801aa2de73a53babcd
+          mkdir evidence
+          git show -s --format='%H %T' HEAD > evidence/inputs.txt
+          echo "$GITHUB_SHA $GITHUB_RUN_ID $GITHUB_RUN_ATTEMPT" >> evidence/inputs.txt
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang binutils pkg-config libsoup-3.0-dev libjson-c-dev libfontconfig1-dev libicu-dev libssl-dev libbrotli-dev zlib1g-dev libzstd-dev liblz4-1
+          npm ci --prefix examples
+          bash build.sh --browser
+          python3 -B tools/engine_layout.py out "$KS_ENGINE_BACKEND"
+          sha256sum out/ks-engine out/ks-serve host/ks-serve.mjs test/wpt-suite.mjs test/scorecard-manifest.json test/wpt-{exec,fresh-context,testdriver}.patch >> evidence/inputs.txt
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 06292db7837ffb8290b475753d2b1a78d8161d9e
+          path: .review
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        env:
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: http.version
+          GIT_CONFIG_VALUE_0: HTTP/1.1
+        with:
+          repository: web-platform-tests/wpt
+          ref: ed5a113c628a2fe255aad1861b2b6e6c230b1817
+          path: .wpt-ci
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: cloudflare/kitesurf
+          ref: 7c050cb21480ae52cc9a811806bcdf9bc76f69be
+          path: .kitesurf-wpt-ci
+          persist-credentials: false
+      - name: Verify pins, adapter and manifest before any navigation
+        shell: bash
+        run: |
+          set -euo pipefail
+          for repo in .review "$WPT_SRC" "$KITESURF_SRC"; do
+            git -C "$repo" show -s --format='%H %T' HEAD >> evidence/inputs.txt
+          done
+          cp .review/tools/wpt-test262-{pilot,wrappers}.mjs tools/
+          sha256sum --check <<'SUMS'
+          342bd4e60935c32c19caea394ed790e436ca4b762f4047ae68fbd5d97f6044be  tools/wpt-test262-pilot.mjs
+          2b4ad81e81faff06e2f1e94aa92c6cfa8d198c97e18c6d9f8910c8c945cd4aee  tools/wpt-test262-wrappers.mjs
+          SUMS
+          (cd "$KITESURF_SRC" && npm exec --yes --package pnpm@9.15.4 -- pnpm install --frozen-lockfile --ignore-scripts)
+          (cd "$WPT_SRC" && python3 wpt manifest --no-download -p "$MANIFEST" --tests-root "$WPT_SRC" --cache-root "$RUNNER_TEMP/wpt-cache")
+          sha256sum tools/wpt-test262-{pilot,wrappers}.mjs MANIFEST.json >> evidence/inputs.txt
+          echo 'eafdc124a9e848c038ea79d281224b6189eb3ace8736a6077d58e754c482bfe4  MANIFEST.json' | sha256sum -c -
+          PATH="$WPT_SRC/_venv3/bin:$PATH" node tools/wpt-test262-wrappers.mjs --tests "$MANIFEST" > evidence/tests.json
+          echo 'dad0c29941c8a8a30bf14502925f8bad795488281c75235922048d936003daa0  evidence/tests.json' | sha256sum -c -
+          sha256sum evidence/tests.json >> evidence/inputs.txt
+          cat evidence/inputs.txt evidence/tests.json
+      - name: Observe the six wrappers once per host and preserve outer outcomes
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset WPT_HOST SAMPLE
+          export TESTS="$PWD/evidence/tests.json"
+          overall=0
+          for host in node native; do
+            export KS_HOST= WPT_LOOPBACK_SITES=0
+            if [[ $host == native ]]; then export KS_HOST=out/ks-serve WPT_LOOPBACK_SITES=1; fi
+            dir="$PWD/evidence/$host"
+            mkdir "$dir"
+            export RESULTS="$dir/results.json" SUMMARY="$dir/summary.json"
+            export TMPDIR="$RUNNER_TEMP/test262-$host"
+            mkdir "$TMPDIR"
+            code=0
+            node test/wpt-suite.mjs --list --fresh-context 2>&1 | tee "$dir/runner.log" || code=$?
+            echo "$code" > "$dir/exit-code"
+            cp "$TMPDIR"/ks-wpt-*/http-report.json "$dir/raw.json"
+            test "$code" -le 1 || exit "$code"
+            PATH="$WPT_SRC/_venv3/bin:$PATH" node tools/wpt-test262-wrappers.mjs --receipt "$MANIFEST" "$host" "$dir/raw.json" > "$dir/receipt.json"
+            cat "$dir/results.json" "$dir/summary.json"
+            if [[ $code != 0 ]]; then overall=$code; fi
+          done
+          exit "$overall"
+      - name: Archive the original first attempts
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: surf-test262-six-${{ github.run_id }}
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 7
