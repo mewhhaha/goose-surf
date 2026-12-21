@@ -85,12 +85,12 @@ def verify():
         assert 0<pack<=core<=gc and when>0
         def intersect(a,b,l,r):return max(0,min(r,b)-max(l,a))
         overlap=intersect(when,when+gc/1000,ts[0],ts[-1])
-        cmd=[];last=None
+        cmd=[];command_start=None
         paint=[]
         for tag,wall,cpu in o['phases']:
-            if tag==1:last=(wall,cpu)
-            elif tag==2 and last:
-                cmd.append((*last,wall,cpu));last=None
+            if tag==1:command_start=(wall,cpu)
+            elif tag==2 and command_start:
+                cmd.append((*command_start,wall,cpu));command_start=None
             elif 10<=tag<=14 and ts[0]<=wall<=ts[-1]:
                 paint.append((tag,wall,cpu))
         assert paint and len(paint)%5==0

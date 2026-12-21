@@ -17,7 +17,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-          fetch-depth: 3
+          fetch-depth: 4
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
@@ -29,7 +29,7 @@ jobs:
       - name: Verify the two source trees and prepare identical loopback inputs
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD^^)" = "$BASE"
+          test "$(git rev-parse HEAD^^^)" = "$BASE"
           test "$(git -C candidate-source rev-parse HEAD)" = "$FIX"
           test "$(git rev-parse "$BASE^{tree}")" = 822c9a3ac50fac3889c19d399bf2226c3c968df6
           test "$(git -C candidate-source rev-parse "$FIX^{tree}")" = e73d48090165e992bdc4c90784fac257212d64ca
