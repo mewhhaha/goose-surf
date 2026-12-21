@@ -18,8 +18,8 @@ jobs:
           node-version: '24'
       - name: Install browser build dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clang binutils pkg-config libsoup-3.0-dev libjson-c-dev libfontconfig1-dev libicu-dev libssl-dev libbrotli-dev zlib1g-dev libzstd-dev liblz4-1 poppler-utils qpdf python3-yaml
+          sudo apt-get -o Dir::Etc::SourceList=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::SourceParts=- update
+          sudo apt-get -o Dir::Etc::SourceList=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::SourceParts=- install -y --no-install-recommends clang binutils pkg-config libsoup-3.0-dev libjson-c-dev libfontconfig1-dev libicu-dev libssl-dev libbrotli-dev zlib1g-dev libzstd-dev liblz4-1 poppler-utils qpdf python3-yaml
           npm ci --prefix examples
 
       - name: Build regular Surf entries on the exact print branch
