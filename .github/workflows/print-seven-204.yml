@@ -1,4 +1,4 @@
-name: Audit seven print reftests on exact Surf 793dbf7b
+name: Compare seven pinned print cases and margin controls on Surf fd397208
 on:
   push:
     branches: [bob/surf-print-seven-204]
@@ -13,7 +13,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
-          ref: 793dbf7bbd821d8d731eaeaf34f573563a6f88aa
+          ref: fd397208bf0fcd226189fec3925de2a26baa2eb7
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '24'
@@ -24,10 +24,11 @@ jobs:
           sudo apt-get -o Dir::Etc::SourceList=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::SourceParts=- install -y --no-install-recommends clang binutils pkg-config libsoup-3.0-dev libjson-c-dev libfontconfig1-dev libicu-dev libssl-dev libbrotli-dev zlib1g-dev libzstd-dev liblz4-1 poppler-utils qpdf python3-yaml
           npm ci --prefix examples
 
-      - name: Build regular Surf entries on the exact main revision
+      - name: Build regular Surf entries on the exact candidate revision
         id: build
         run: |
-          test "$(git rev-parse HEAD)" = 793dbf7bbd821d8d731eaeaf34f573563a6f88aa
+          test "$(git rev-parse HEAD)" = fd397208bf0fcd226189fec3925de2a26baa2eb7
+          test "$(git rev-parse HEAD^{tree})" = 99158276a6cb510effe30b67f92d522352dc6ea3
           git show -s --format='%H %T'
           KS_SPLIT_BROWSER=1 bash build.sh --browser
       - name: Check out pinned Web Platform Tests
@@ -154,6 +155,7 @@ jobs:
           PYTHON
           git diff --exit-code
           sha256sum out/print-seven.mjs out/receipts/selection.json out/MANIFEST.json >>out/receipts/build.sha256
+          echo "3a80f8292ac8dd92df3cc740b6e1dff360c6b86255a1ae3f4925505037382c21  out/print-seven.mjs" | sha256sum -c -
           node out/print-seven.mjs self-test
           WPT_SRC=.wpt-ci WPT_MANIFEST=out/MANIFEST.json node out/print-seven.mjs inventory >/dev/null
       - name: Collect each first attempt with both Surf hosts and pinned Chromium
@@ -171,6 +173,150 @@ jobs:
           timeout 180s node out/print-seven.mjs native 2>&1 | tee out/receipts/native.log || rc=1
           timeout 120s node out/print-seven.mjs chromium 2>&1 | tee out/receipts/chromium.log || rc=1
           exit "$rc"
+      - name: Require the archived ordered sheet receipts with only the two intended corrections
+        id: matched
+        run: |
+          # Compare ordered URLs, references, metadata and all 72 page records with run
+          # 50874423323. Use its own unchanged reference for each failing Surf test.
+          cat >out/guard.py <<'PYTHON'
+          import json,hashlib,os
+          from pathlib import Path
+          digest=lambda data:hashlib.sha256(data).hexdigest()
+          def receipt(data):
+              return [[r['url'],r['refs'],r['meta'],r['test']['pages'],r['ref']['pages']] for r in data['results']]
+          expected={'chromium': 'dbd8a2c38345a77dd0383c63ac3994637755426ec55602e4e1393340bda534fb', 'native': '8d0b4e0750eba5b1ec09a93067b61241dfd943399ef8835592f6395ab56d35c0', 'node': '8d0b4e0750eba5b1ec09a93067b61241dfd943399ef8835592f6395ab56d35c0'}
+          for mode in expected:
+              path,=Path('out').glob('print-wpt-'+mode+'-*/results.json')
+              data=json.loads(path.read_bytes())
+              assert data['commit']=='fd397208bf0fcd226189fec3925de2a26baa2eb7' and data['tree']=='99158276a6cb510effe30b67f92d522352dc6ea3'
+              assert data['pin']=='ed5a113c628a2fe255aad1861b2b6e6c230b1817' and str(data['attempt'])=='1'
+              assert len(data['results'])==7 and all(r['status']=='PASS' for r in data['results'])
+              value=digest(json.dumps(receipt(data),sort_keys=True,separators=(',',':')).encode())
+              print(mode,'all 24 ordered test and reference sheets',value,flush=True)
+              assert value==expected[mode], 'different result from 50874423323 with only the margin-box correction'
+          PYTHON
+          python3 -B out/guard.py
+      - name: Run the unmodified print checks including generatedMargins and both delivery modes
+        id: permanent
+        env:
+          CHROMIUM: /opt/goose-surf-ci-chromium/chrome-headless-shell
+          WPT_SRC: ${{ github.workspace }}/.wpt-ci
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          set -eo pipefail
+          CHROMIUM= timeout 120s node test/print-checks.mjs --node --check-pdf 2>&1 | tee out/receipts/print-node.log
+          KS_HOST=out/ks-serve timeout 180s node test/print-checks.mjs --check-pdf 2>&1 | tee out/receipts/print-native.log
+          git diff --exit-code
+      - name: Run independent physical page selectors and default print callers
+        id: controls
+        env:
+          CHROMIUM: /opt/goose-surf-ci-chromium/chrome-headless-shell
+          KS_HOST: out/ks-serve
+        run: |
+          set -eo pipefail
+          cat >out/selectors.mjs <<'JS'
+          import {execFileSync,spawn} from 'node:child_process';
+          import {createInterface} from 'node:readline';
+          import {readFileSync,writeFileSync,mkdirSync} from 'node:fs';
+          import {createRequire} from 'node:module';
+          import {createHash} from 'node:crypto';
+          import {resolve} from 'node:path';
+          import assert from 'node:assert/strict';
+          import {bands,assertSamePages} from '../test/print-fragments.mjs';
+          const {chromium} = createRequire(resolve('examples')+'/')('playwright-core');
+          const mode = process.argv[2];
+          const dir='out/controls/'+mode;
+          mkdirSync(dir,{recursive:true});
+          const sha = bytes=>createHash('sha256').update(bytes).digest('hex');
+          const results={mode,prints:[],checks:[]};
+          function record(name) {
+            if (name) results.checks.push(name);
+            writeFileSync(dir+'/results.json',JSON.stringify(results,null,2)+'\n');
+          }
+          function raster(key, input) {
+            const base=dir+'/'+key;
+            const file=base+'.pdf';
+            writeFileSync(file,input);
+            execFileSync('qpdf',['--check',file]);
+            const n=Number(execFileSync('qpdf',['--show-npages',file]));
+            assert(Number.isInteger(n) && n>0 && n<=64);
+            execFileSync('pdftoppm',['-r','96',file,base]);
+            const pages=Array.from({length:n},(_,i)=>readFileSync(base+'-'+String(i+1).padStart(String(n).length,'0')+'.ppm'));
+            results.prints.push({key,pdf:sha(input),ppm:pages.map(sha)});
+            record();
+            return pages;
+          }
+          async function ready(page,html,key) {
+            writeFileSync(dir+'/'+key+'.html',html);
+            await page.setContent(html);
+            await page.evaluate(()=>document.fonts.ready.then(()=>true));
+            if (mode==='chromium') await page.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done(true)))));
+            return page.screenshot({path:dir+'/'+key+'-before.png'});
+          }
+          let host,browser;
+          try {
+            if (mode==='chromium') {
+              browser=await chromium.launch({executablePath:process.env.CHROMIUM,chromiumSandbox:true});
+              assert.equal(browser.version(),'159.0.8154.6');
+            } else {
+              const command=mode==='native'?[process.env.KS_HOST]:[process.execPath,'host/ks-serve.mjs'];
+              host=spawn(command[0],[...command.slice(1),'--port','0'],{stdio:['ignore','pipe','inherit']});
+              const lines=createInterface({input:host.stdout});
+              const first=await lines[Symbol.asyncIterator]().next();
+              const endpoint=first.value?.match(/ws:\/\/\S+/)?.[0];
+              assert(endpoint,'missing endpoint');
+              browser=await chromium.connectOverCDP(endpoint);
+            }
+            const page=await browser.newPage();
+            const session=await page.context().newCDPSession(page);
+            const options={width:'5in',height:'3in',printBackground:true,preferCSSPageSize:true,
+                margin:{top:'0.5in',right:'0.5in',bottom:'0.5in',left:'0.5in'}};
+            const source=`<!doctype html><style>
+              :root {print-color-adjust:exact}
+              @page {size:400px;margin:100px}
+              @page :first {@top-left {width:200px;content:"";background:purple}}
+              @page :left {@top-left {width:200px;content:"";background:orange}}
+              @page :right {@top-left {width:200px;content:"";background:yellow}}
+              body {margin:0} div {height:40px;background:blue}
+              div+div {break-before:page;background:green} div+div+div {background:red}
+              </style><div></div><div></div><div></div>`;
+            const screen=await ready(page,source,'sides');
+            const pages=raster('sides',await page.pdf(options));
+            assert.equal(pages.length,3);
+            for (const [i,[top,body]] of [['800080','0000ff'],['ffa500','008000'],['ffff00','ff0000']].entries()) {
+              for (const x of [0,99,100,199,299,300,399]) {
+                const rows=x<100 || x>=300 ? [[0,'ffffff']] : [[0,top],[100,body],[140,'ffffff']];
+                assert.deepEqual(bands(pages[i],x),[400,400,rows],mode+' selector page '+(i+1)+' x='+x);
+              }
+            }
+            assert(screen.equals(await page.screenshot({path:dir+'/sides-after.png'})));
+            record('first, left, right, page order, screen');
+            const sample=rules=>`<!doctype html><style>body{margin:0}${rules}</style>Default print caller`;
+            const defaults={};
+            for (const [key,rules] of [['ordinary',''],['suppressed','@page {@top-left {background:red} @top-right{content:none} @bottom-left{content:normal}}']]) {
+              const before=await ready(page,sample(rules),key);
+              const stream=await page.pdf();
+              const reply=await session.send('Page.printToPDF',{});
+              assert(reply.data && !reply.stream);
+              for (const [api,buf] of [['stream',stream],['inline',Buffer.from(reply.data,'base64')]]) {
+                const sheets=raster(key+'-'+api,buf);
+                assert.equal(sheets.length,1);
+                assert.deepEqual(bands(sheets[0],815).slice(0,2),[816,1056]);
+                assert.equal(execFileSync('pdftotext',['-','-'],{input:buf,encoding:'utf8'}).trim(),'Default print caller');
+                if(key==='ordinary') defaults[api]=sheets;
+                else assertSamePages(defaults[api],sheets,api+' ordinary vs suppressed');
+              }
+              assert(before.equals(await page.screenshot({path:dir+'/'+key+'-after.png'})));
+              record(key+' default Playwright stream and CDP inline, Letter size, text, screen');
+            }
+            console.log(mode,results.checks);
+          } finally {await browser?.close();host?.kill();}
+          JS
+          sha256sum out/guard.py out/selectors.mjs test/print-checks.mjs tools/test-print-margins.* >>out/receipts/build.sha256
+          bash tools/test-print-margins.sh | tee out/receipts/unit.log
+          timeout 120s node out/selectors.mjs node 2>&1 | tee out/receipts/controls-node.log
+          timeout 180s node out/selectors.mjs native 2>&1 | tee out/receipts/controls-native.log
+          timeout 120s node out/selectors.mjs chromium 2>&1 | tee out/receipts/controls-chromium.log
       - name: Record first-attempt setup and collection outcomes
         if: always()
         env:
@@ -181,7 +327,10 @@ jobs:
             "shell_setup":"${{ steps.shell_setup.outcome }}",
             "prototype":"${{ steps.prototype.outcome }}",
             "inventoried":"${{ steps.inventoried.outcome }}",
-            "collect":"${{ steps.collect.outcome }}"}
+            "collect":"${{ steps.collect.outcome }}",
+            "matched":"${{ steps.matched.outcome }}",
+            "controls":"${{ steps.controls.outcome }}",
+            "permanent":"${{ steps.permanent.outcome }}"}
         run: |
           mkdir -p out/receipts
           echo "$OUTCOMES" >out/receipts/outcomes.json
@@ -189,9 +338,13 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
-          name: print-seven-204
+          name: print-margin-225
           path: |
             out/receipts/
             out/print-wpt-*/
             out/print-seven.mjs
+            out/guard.py
+            out/selectors.mjs
+            out/controls/
+            out/print-checks-*/
           retention-days: 7
