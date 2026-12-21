@@ -6,9 +6,9 @@ Keep the host on loopback and use trusted content only.
 ## Build requirements
 
 For the native host on Linux x86-64 with AVX2/BMI2, install Bash, curl,
-tar, sha256sum, Clang (or set `CC=gcc`), Python 3, pkg-config, and the
-development packages for libsoup 3, json-c, zlib, libbrotlidec and libzstd
-(1.4 or newer). Install the Fontconfig and ICU development packages for
+tar, sha256sum, GNU binutils, liblz4, Clang (or set `CC=gcc`), Python 3,
+pkg-config, and the development packages for libsoup 3, json-c, zlib,
+libbrotlidec and libzstd (1.4 or newer). Install the Fontconfig and ICU development packages for
 system font fallback and locale support. Install OpenSSL development
 files for AES and HMAC. The build detects these optional libraries
 through pkg-config. The page process also uses libbrotlidec for WOFF2
@@ -28,11 +28,47 @@ bash build.sh --browser
 ./out/ks-serve --port 8787
 ```
 
+### Page engine builds
+
+Both `bash build.sh` and `bash build.sh --browser` compile the page engine
+ahead of time (AOT) from Wasm64 by default. Browser CI uses the same
+backend. The build machine must be able to run the engine to record
+startup data. To see the build timings and verify the linked library, run
+
+```sh
+KS_BUILD_TIMINGS=1 bash build.sh --browser
+python3 -B tools/engine_layout.py out aot
+```
+
+This builds `src/ks_engine.goose` with Goosew v2026.6-1, wtime-aot
+v0.18.21 and the fixed typed adapter from that release. The page library
+targets x86-64-v3 so a build on an AVX-512 machine can also run on
+AVX2/BMI2 hosts such as other CI runners. The build checks
+the archive, compiler and adapter hashes, the 40 callbacks, memory limits,
+entry points and native link before recording startup data. It fails if
+the requested backend or either embedded startup program is unavailable.
+The controller still builds through C with up to four concurrent compiler
+processes. Set `KS_SPLIT_BROWSER=0` for a single compilation unit.
+
+For a Clang comparison, run `KS_ENGINE_BACKEND=clang bash build.sh --browser`
+or choose `clang` when dispatching Browser regressions. A successful Clang
+build removes the previous AOT library. Repack into a new directory after
+switching backends. Setting `KS_PGO=1` selects Clang automatically.
+
+The `canvasTextDirection` test uses system fallback for Arabic letters
+and vowel marks. The CachyOS test image installs `ttf-dejavu` for both
+hosts. To check a local setup, run `fc-list ':charset=644 64e 651 fefb' family`
+and look for DejaVu Sans. The test uses the same bundled fonts on both
+backends and loads fallback faces from the system.
+
 ## Running and packaging
 
 The native runtime consists of `out/ks-serve`, `out/ks-engine`,
 `out/assets/` and `out/ks-modules/` plus the system shared libraries.
-It listens on 127.0.0.1.
+AOT additionally requires `out/engine.so` beside `out/ks-engine`.
+The runtime packer uses GNU readelf to check that the linked engine
+and its sibling files match. Keep the packed directory together.
+The host listens on 127.0.0.1.
 Use `--port 0` for an automatically chosen port, or override the default
 engine and asset paths with `--engine` and `--assets`. The assets include
 a small `scene_host.wasm` for
@@ -100,9 +136,8 @@ bytes on its decoder, so it can be collected even if it never receives a
 final chunk. To reproduce the tables from the pinned input files, see
 [the generator](../tools/encoding-indexes.py).
 
-Ship only the selected assets directory with the two executables and
-licenses. The packer keeps regular and bold Liberation Sans ready for
-first paint. Add `--all-fonts` for the smallest directory at the cost of
+Ship the packed runtime directory with its licenses. The packer keeps
+regular and bold Liberation Sans ready for first paint. Add `--all-fonts` for the smallest directory at the cost of
 decoding those two faces on first use. Both formats preserve all font data.
 The default build optimizes the host for speed. Set `KS_COMPACT_HOST=1`
 when building to optimize the host executable for size instead.
