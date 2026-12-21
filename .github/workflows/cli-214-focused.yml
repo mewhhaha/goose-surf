@@ -1,0 +1,50 @@
+name: Surf CLI local fixture
+'on':
+  push:
+    branches: [diagnostics/214-cli-bb38ac0b]
+permissions:
+  contents: read
+jobs:
+  cli:
+    if: github.repository == 'mewhhaha/goose-surf' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: bb38ac0b611c7d3e6e54f8b2bf145020bbdeb771
+          fetch-depth: 3
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Verify reviewed source
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = bb38ac0b611c7d3e6e54f8b2bf145020bbdeb771
+          test "$(git rev-parse HEAD^)" = 92348f685812fdae9ba67caee8a0c42d55c7492d
+          test "$(git rev-parse HEAD^^)" = 00e8c274e45c6c7b16a14cb8b07644a1eb7f07e8
+          test "$(git rev-parse HEAD^{tree})" = c2611432f5303eb4c750ca253483e473ae4bbe38
+          git show -s --format='%H %P %T' HEAD
+          sha256sum -c <<'SUMS'
+          c164232770a6850101f27d76df8d27b69ca96573439d65ce0deb8b42291b3970  tools/surf.mjs
+          98e1b445ea368ef2a03c68749dea92def267bce0d86804efe69a578a7526b399  tools/test-surf-cli.mjs
+          1c570c6aa46c341f251d72363717dcd8c0a114f8abac2efe82a40a5504d22ed4  docs/surf-cli.md
+          030d0afa1d12515b8fa5ac2850444117b26833670bb88d1560fc016b345906bf  examples/package-lock.json
+          SUMS
+      - name: Install the standard native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang binutils pkg-config libsoup-3.0-dev libjson-c-dev libfontconfig1-dev libicu-dev libssl-dev libbrotli-dev zlib1g-dev libzstd-dev liblz4-1
+          npm ci --prefix examples --ignore-scripts --no-audit --no-fund
+      - name: Build the default native browser
+        env:
+          KS_ENGINE_BACKEND: clang
+          KS_SPLIT_BROWSER: '1'
+        run: |
+          bash build.sh --browser
+          python3 -B tools/engine_layout.py out clang
+          sha256sum out/ks-serve out/ks-engine
+          node --version
+      - name: Drive the native loopback form through the CLI
+        run: node tools/test-surf-cli.mjs --live
