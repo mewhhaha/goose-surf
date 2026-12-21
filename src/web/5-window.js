@@ -217,7 +217,9 @@ const heldBack = () => {
 };
 // A callback that queues the next frame has already spent part of the
 // interval sampling styles and running script. Count that time once.
-let inFrame = false, rafDue = 0;
+// In thirtieths of a millisecond the page clock advances by 3 per tick
+// and the 60 Hz target by exactly 500. Keep the phase across callbacks.
+let inFrame = false, rafDue30 = 0, fallbackDue = 0;
 const showFrame = () => {
   if (heldBack()) { setTimeout(showFrame, 8); return; }
   K.rafOn = false;
@@ -243,9 +245,12 @@ const showFrame = () => {
 const scheduleFrame = () => {
   if (!K.rafOn) {
     K.rafOn = true;
-    const now = K.now(), step = 1000 / 60;
-    rafDue = inFrame && rafDue > 0 ? Math.max(now + 1, rafDue + step) : now + step;
-    setTimeout(showFrame, Math.max(1, Math.round(rafDue - now)));
+    const elapsed = $.clockTicks() - originTicks, now30 = elapsed * 3;
+    rafDue30 = inFrame && rafDue30 > 0 ? Math.max(now30 + 30, rafDue30 + 500) : now30 + 500;
+    if ($.queueFrame && $.queueFrame(showFrame, originTicks * 3 + rafDue30, setTimeout)) return;
+    const now = elapsed / 10, step = 1000 / 60;
+    fallbackDue = inFrame && fallbackDue > 0 ? Math.max(now + 1, fallbackDue + step) : now + step;
+    setTimeout(showFrame, Math.max(1, Math.round(fallbackDue - now)));
   }
 };
 K.captureFlush = () => { for (let i = 0; i < 2 && K.rafOn; i++) showFrame(); };

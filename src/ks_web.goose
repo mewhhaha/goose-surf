@@ -456,6 +456,7 @@ fn web_init(es: Es&) {
     web_fn(es, o, "publishHandlers", 1600);
     web_fn(es, o, "hasName", 1603);
     web_fn(es, o, "clockTicks", 1604);
+    web_fn(es, o, "queueFrame", 1653);
     web_fn(es, o, "queueTask", 1605);
     web_fn(es, o, "kids", 1439);
     web_fn(es, o, "post", 1440);
@@ -1398,6 +1399,23 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
     }
     if id == 1588 { return v_int(backend_id(es, node_of(es, a0))), true; }
     if id == 1604 { return v_int(page_ticks(es)), true; }
+    if id == 1653 {
+        // Only the internal frame timer has a page-clock deadline. A prelude
+        // with a custom timer keeps using its captured implementation.
+        let target = arg(es, ab, argc, 1);
+        let timer = arg(es, ab, argc, 2);
+        if !es.hosted || timer.k != VK_OBJ || es.objs[timer.r].cls != OC_NATIVE || es.objs[timer.r].a != 711 ||
+           target.k != VK_NUM || !(target.n >= 0.0 && target.n <= 9007199254740991.0) || !is_callable(es, a0) {
+            return v_bool(false), true;
+        }
+        host_clock(es);
+        es.timer_seq += 1;
+        let trace = async_schedule(es, 711);
+        // Round up once, preserving the same minimum as setTimeout(fn, 1).
+        let due = max(host_timer_base(es) + 1, ((target.n as! i64) + 29) / 30);
+        es.timers.push(HostTimer { id: es.timer_seq, due: due, fn_v: a0, interval: -1, live: !es.no_timers, trace: trace, realm: realm_now(es) });
+        return v_bool(true), true;
+    }
     if id == 1605 {
         let realm = realm_now(es);
         if !es.no_timers && !es.realms[realm].gone && is_callable(es, a0) {
