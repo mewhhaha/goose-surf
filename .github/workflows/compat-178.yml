@@ -1,0 +1,194 @@
+name: Surf 178 direct CSSOM and packed Arabic font controls
+on:
+  push:
+    branches: [ci/surf-178-cssom-font-control]
+permissions:
+  contents: read
+env:
+  SURF: 27e3eb6ec9c679fffd182fb51f4b2420291abf66
+  KS_SPLIT_BROWSER: '1'
+jobs:
+  cssom:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - &source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: 27e3eb6ec9c679fffd182fb51f4b2420291abf66
+      - &node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - &control
+        name: Verify the held source and prepare the ordinary test driver outside the checkout
+        run: |
+          test "$(git rev-parse HEAD)" = "$SURF"
+          test "$(git rev-parse HEAD^{tree})" = 5c81d34f782b813862329074ba5afcdf57ff0a7b
+          python3 -B test/table-order.py
+          npm ci --prefix examples
+          git diff --exit-code HEAD
+          cat > "$RUNNER_TEMP/compare.py" <<'PY'
+          import hashlib, json, os, shutil, subprocess, sys, tempfile
+          from pathlib import Path
+
+          def digest(path):
+              return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+          def run(*args, **kwargs):
+              subprocess.run(args, check=True, **kwargs)
+
+          def build(kind):
+              assert not Path('out').exists()
+              env = dict(os.environ, KS_ENGINE_BACKEND=kind)
+              run('bash', 'build.sh', '--browser', env=env)
+              run('python3','-B','tools/engine_layout.py','out',kind)
+              for name in ['assets/web.seal','assets/host.seal','ks-engine','ks-serve']:
+                  print(kind, name, digest('out/'+name))
+              links = subprocess.check_output(['ldd','-r','out/ks-engine'],text=True)
+              assert 'not found' not in links and 'undefined symbol' not in links
+              if kind=='aot':
+                  lib = Path('out/engine.so').resolve()
+                  assert str(lib) in links
+                  print('resolved sibling SHA256', digest(lib))
+              return env
+
+          def css(kind,env):
+              case='/css/cssom/idlharness.html'
+              tests=Path('out/tests.json')
+              tests.write_text(json.dumps([case]))
+              ok=True
+              for host in ('node','native'):
+                  result=Path('out/'+host+'.json')
+                  summary=Path('out/'+host+'-summary.json')
+                  e=dict(env, TESTS=str(tests.resolve()), RESULTS=str(result.resolve()), SUMMARY=str(summary.resolve()),
+                         KS_HOST='out/ks-serve' if host=='native' else '', WPT_LOOPBACK_SITES='1' if host=='native' else '0')
+                  p=subprocess.run(['node','test/wpt-suite.mjs','--list'],env=e,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=150)
+                  if not result.exists() or not summary.exists() or p.returncode not in (0,1):
+                      print('CSSOM',kind,host,'missing outcome',p.returncode)
+                      ok=False
+                      continue
+                  data=json.loads(result.read_text())
+                  s=json.loads(summary.read_text())
+                  assert list(data)==[case] and s['coverage']['ok'] and s['manifest']['ok']
+                  assert s['timeoutMs']==31000 and s['once'] and not s['retries'] and s['workers']==5
+                  assert s['build']['gitCommit']==os.environ['SURF'] and s['build']['hostMode']==host
+                  assert s['build']['ksEngineSha256']==digest('out/ks-engine')
+                  if kind=='aot': assert s['build']['ksEngineLibrarySha256']==digest('out/engine.so')
+                  row=data[case]
+                  print('CSSOM',kind,host,'actual',row['actual'],'passing',row['pass'],'failed',len(row['failed']),'retries',s['retries'])
+                  if row['actual']!='PASS' or row['pass']<497: ok=False
+              return ok
+
+          def font(kind,env,stage):
+              dest=stage/'out'
+              run('python3','-B','tools/pack-assets.py','--runtime','out',dest)
+              run('python3','-B','tools/engine_layout.py',dest,kind)
+              for name in ('ks-engine','ks-serve')+(('engine.so',) if kind=='aot' else ()):
+                  assert digest(dest/name)==digest(Path('out')/name)
+              for name in ('host','test','tools','fonts'): shutil.copytree(name,stage/name)
+              run('bash','tools/check-runtime',cwd=stage)
+              env.update(KITESURF_TEST_DEPS=str(Path('examples').resolve()))
+              ok=True
+              for host in ('node','native'):
+                  if host=='native': env['KS_HOST']='out/ks-serve'
+                  else: env.pop('KS_HOST',None)
+                  p=subprocess.run(['node','test/playwright-features.mjs','canvasTextDirection'],
+                                   env=env,text=True,cwd=stage,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=120)
+                  prefix='Arabic vowel marks '
+                  rows=[json.loads(line[len(prefix):]) for line in p.stdout.splitlines() if line.startswith(prefix)]
+                  if len(rows)!=1 or len(rows[0])!=12:
+                      print('DIRECTION',kind,host,'missing direction results',p.returncode)
+                      ok=False
+                      continue
+                  rows=rows[0]
+                  painted=sum(r['markPainted'] for r in rows)
+                  equal=sum(abs(r['plain']-r['canvas'])<=1/64 and abs(r['dom']-r['canvas'])<=1/64 for r in rows)
+                  fingerprint=hashlib.sha256(json.dumps(rows,sort_keys=True).encode()).hexdigest()
+                  print('DIRECTION',kind,host,'exit',p.returncode,'painted',painted,'equal',equal,'first',rows[0]['plain'],
+                        rows[0]['canvas'],rows[0]['dom'],'sha256',fingerprint)
+                  if p.returncode!=0 or painted!=12 or equal!=12 or 'ok   canvasTextDirection ' not in p.stdout: ok=False
+                  marks.append(fingerprint)
+              return ok
+
+          passed=True
+          marks=[]
+          for kind in ('clang','aot'):
+              env=build(kind)
+              if sys.argv[1]=='css': passed=css(kind,env) and passed
+              elif sys.argv[1]=='font':
+                  with tempfile.TemporaryDirectory() as tmp: passed=font(kind,env,Path(tmp)) and passed
+              else: raise ValueError('unexpected control')
+              Path('out').rename('built-'+kind)
+          for name in ('assets/web.seal','assets/host.seal','assets/web.js','assets/host.js'):
+              assert digest('built-clang/'+name)==digest('built-aot/'+name)
+          print('Shared JS and startup seals identical')
+          if sys.argv[1]=='font':
+              assert len(marks)==4 and len(set(marks))==1
+          if not passed: raise SystemExit(1)
+          PY
+      - name: Install standard browser build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang pkg-config libsoup-3.0-dev libjson-c-dev libfontconfig1-dev libicu-dev libssl-dev libbrotli-dev zlib1g-dev libzstd-dev liblz4-1
+      - name: Check out pinned WPT
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        env:
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: http.version
+          GIT_CONFIG_VALUE_0: HTTP/1.1
+        with:
+          repository: web-platform-tests/wpt
+          ref: ed5a113c628a2fe255aad1861b2b6e6c230b1817
+          path: .wpt-ci
+          persist-credentials: false
+      - name: Check out pinned WPT runner
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: cloudflare/kitesurf
+          ref: 7c050cb21480ae52cc9a811806bcdf9bc76f69be
+          path: .kitesurf-wpt-ci
+          persist-credentials: false
+      - name: Install pinned WPT runner dependencies
+        working-directory: .kitesurf-wpt-ci
+        run: npm exec --yes --package pnpm@9.15.4 -- pnpm install --frozen-lockfile --ignore-scripts
+      - name: Check CSSOM directly in each fresh build directory
+        env:
+          WPT_SRC: ${{ github.workspace }}/.wpt-ci
+          KITESURF_SRC: ${{ github.workspace }}/.kitesurf-wpt-ci
+          ONCE: '1'
+          WORKERS: '5'
+          TIMEOUT: '31000'
+          VERIFY_MANIFEST: '1'
+        run: python3 -Bu "$RUNNER_TEMP/compare.py" css
+  fonts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - *source
+      - *node
+      - *control
+      - name: Add the DejaVu font family to the identical CachyOS image, then check both packed builds
+        env:
+          KS_WEBGL2: '1'
+        run: |
+          docker build -t surf-cachyos - <<'DOCKER'
+          FROM cachyos/cachyos@sha256:9fcca854d7c106e9898333418ba8dd14b68d210fe6ebc84987bfda690b8b1288
+          RUN pacman -Syu --needed --noconfirm clang gcc binutils pkgconf libsoup3 json-c fontconfig icu openssl brotli lz4 python nodejs-lts-krypton ttf-liberation ttf-dejavu noto-fonts-emoji mesa libglvnd curl
+          RUN pkg-config --modversion zlib libzstd
+          DOCKER
+          docker run --rm -i --user "$(id -u):$(id -g)" --volume "$PWD:/project" --workdir /project \
+            --env HOME=/tmp --env KS_SPLIT_BROWSER --env KS_WEBGL2 \
+            surf-cachyos bash -ec '
+              node -v
+              pkg-config --modversion libsoup-3.0 icu-uc openssl
+              pacman -Q ttf-dejavu
+              for cp in 5d0 644 64e 651 fefb; do
+                echo "U+$cp"
+                fc-list ":charset=$cp" family | sort -u
+              done
+              face="$(fc-match -f "%{file}" "DejaVu Sans")"
+              sha256sum "$face"
+              python3 -Bu - font
+            ' < "$RUNNER_TEMP/compare.py"
