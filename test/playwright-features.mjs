@@ -6504,6 +6504,60 @@ T.collation = async ({page}) => {
   };
   assert.deepEqual(await page.evaluate(values),values());
 };
+T.positionProbe = async ({page}) => {
+  await page.setContent('<!doctype html><style>#rule {}</style><div id="inline"></div><div id="rule"></div>');
+  const rows = await page.evaluate(() => {
+    const results=[];
+    function attempt(f) { try { return f(); } catch(e) { return e.name; } }
+    for (const id of ['inline','rule']) {
+      const el = document.getElementById(id), rule = document.styleSheets[0].cssRules[0];
+      const map = id === 'inline' ? el.attributeStyleMap : rule.styleMap;
+      const style = id === 'inline' ? el.style : rule.style;
+      const p = 'background-position', x = p + '-x', y = p + '-y';
+      const typed = (m,k) => attempt(() => m.getAll(k).map(v=>[v.constructor.name,String(v)]));
+      const axes = [['right 10px','25%'],['15px','bottom 4px'],['left 5px','bottom'],['center','top 4px'],['right 1em','bottom 5%'],['right 10px','calc(25% + 2px)'],['calc(75% - 1px)','bottom 4px'],['calc(50% + 1px)','12px'],['15px','calc(50% + 1px)'],['right 4px, 18px','20%, bottom 7px'],['12px, 25%','25%'],['right 4px','top 7px, 8px']];
+      for(const [a,b] of axes) {
+        style.cssText='';
+        const set = attempt(()=>{map.set(x,a);map.set(y,b);return true;});
+        const value = style.getPropertyValue(p);
+        const computed = getComputedStyle(el);
+        const roundtrip = document.createElement('div');
+        roundtrip.style.cssText=style.cssText;
+        const row = {id,a,b,set,value,src:[style.getPropertyValue(x),style.getPropertyValue(y)],text:style.cssText,
+          map:typed(map,p),accepted:CSS.supports(p,value),parsed:attempt(()=>String(CSSStyleValue.parse(p,value))),
+          comp:[computed.getPropertyValue(p),computed.getPropertyValue(x),computed.getPropertyValue(y)],typed:typed(el.computedStyleMap(),p),
+          copy:[roundtrip.style.getPropertyValue(x),roundtrip.style.getPropertyValue(y)]};
+        style.cssText='background: none';
+        style.setProperty(x,a);
+        style.setProperty(y,b);
+        row.full=style.background;
+        results.push(row);
+      }
+      for(const s of ['right 10px top 25%', 'left 15px bottom 4px','right 4px center','left calc(20% + 2px) bottom 15%','top right 10px','bottom 5px left','left 20px, bottom 4px center','right 3px 25%','10px bottom 4px','calc(10% + 1px) 85%']) {
+        for (const prop of [p,'object-position']) {
+          style.cssText='';
+          style.setProperty(prop,s);
+          results.push({id,s,prop,supported:CSS.supports(prop,s),src:style.getPropertyValue(prop),map:typed(map,prop),
+            parsed:attempt(()=>String(CSSStyleValue.parse(prop,s))),comp:getComputedStyle(el).getPropertyValue(prop),typed:typed(el.computedStyleMap(),prop)});
+        }
+      }
+      for(const s of ['café','f\u203foo','f\u2070oo','漢字','foo👋','caf\\e9','\\31 abc','foo\\20 bar','foo\\1f44b','foo\\0000b7bar','foo\\203f oo','foo\\2070 oo','\\0000e9','--café']) {
+        const prop='animation-name';
+        style.cssText='';
+        style.setProperty(prop,s);
+        const row = {id,s,prop,supported:CSS.supports(prop,s),src:style.getPropertyValue(prop),map:typed(map,prop),
+            parsed:attempt(()=>String(CSSStyleValue.parse(prop,s))),comp:getComputedStyle(el).getPropertyValue(prop),typed:typed(el.computedStyleMap(),prop)};
+        const v=map.get(prop);
+        style.cssText='';
+        row.copy = attempt(()=>{map.set(prop,v);return style.animationName;});
+        results.push(row);
+      }
+    }
+    return results;
+  });
+  for (const row of rows) console.log('POS52',JSON.stringify(row));
+};
+
 T.cssomValues = cssomValues;
 T.numericStages = numericStages;
 T.decorationLines = options => decorationLines(options,base);
