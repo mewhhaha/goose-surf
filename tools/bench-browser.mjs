@@ -1373,7 +1373,10 @@ try {
     assert(target==='compare','recordScene requires Goose or Kitesurf');
     kinds.splice(kinds.indexOf('chromium'),1);
   }
-  if (workload === 'startup') {
+  if (target === 'paired-paint') {
+    const { comparePaint } = await import('./profile-blends.mjs');
+    await comparePaint(workload, measurePaint, runs);
+  } else if (workload === 'startup') {
     // The upstream endpoint is already running. A comparable fresh launch
     // requires control over the process and its lifetime.
     assert(target !== 'kitesurf', 'The upstream Kitesurf host is already running');

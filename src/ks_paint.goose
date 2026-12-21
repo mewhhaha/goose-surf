@@ -5014,6 +5014,28 @@ fn reuse_projection(es: Es&, i: i64, t: TForm, opacity: f64, x: i64, y: i64, w: 
     }
     return false, output;
 }
+// The retained transform already classifies each interior 2x2 footprint.
+// Read a uniform colour once. With an opaque destination and no mask the
+// resulting coverage is an integer over 255, so rounding cannot land on a
+// half-byte boundary. Mixed samples keep the original order and precision.
+inline fn sample_blend(src: const u8[:], at: i64, stride: i64, tag: u8,
+                       alpha: const u8[256]&, fu: f64, fv: f64) -> f64, f64, f64, f64 {
+    if tag >= 2 && tag < 128 { return 0.0, 0.0, 0.0, 0.0; }
+    let t = src[at..at + 8];
+    if tag != 0 {
+        let a = alpha[t[3] as i64] as f64;
+        return (t[0] as f64) * a, (t[1] as f64) * a, (t[2] as f64) * a, a;
+    }
+    let b = src[at + stride..at + stride + 8];
+    let wa = (alpha[t[3] as i64] as f64) * ((1.0 - fu) * (1.0 - fv));
+    let wb = (alpha[t[7] as i64] as f64) * (fu * (1.0 - fv));
+    let wc = (alpha[b[3] as i64] as f64) * ((1.0 - fu) * fv);
+    let wd = (alpha[b[7] as i64] as f64) * (fu * fv);
+    let r = (t[0] as f64) * wa + (t[4] as f64) * wb + (b[0] as f64) * wc + (b[4] as f64) * wd;
+    let g = (t[1] as f64) * wa + (t[5] as f64) * wb + (b[1] as f64) * wc + (b[5] as f64) * wd;
+    let blue = (t[2] as f64) * wa + (t[6] as f64) * wb + (b[2] as f64) * wc + (b[6] as f64) * wd;
+    return r, g, blue, wa + wb + wc + wd;
+}
 // Paint items lo..hi, the contents of the transformed box b: upright into a
 // layer of their own, which is then drawn through the box's matrix.
 recursive fn paint_group(es: Es&, b: i64, lo: i64, hi: i64) {
@@ -5490,6 +5512,9 @@ recursive fn paint_group(es: Es&, b: i64, lo: i64, hi: i64) {
         let use_stored = layer_idx >= 0;
         let src_at = if use_stored { es.raster_layers[layer_idx].at } else { 0 };
         if use_stored && es.raster_layers[layer_idx].ink[2] <= es.raster_layers[layer_idx].ink[0] { return; }
+        let blend_tags = if use_stored && flat && !es.in_layer && !es.cm_on && (mode == 11 || mode == 12) {
+            es.raster_layers[layer_idx].tag_at
+        } else { -1 };
         let cm_on = es.cm_on;
         let cm_x0 = es.cm_x0; let cm_y0 = es.cm_y0; let cm_w = es.cm_x1 - es.cm_x0;
         let dx0 = 0.5 / ps + pdx - t.e;
@@ -5540,19 +5565,25 @@ recursive fn paint_group(es: Es&, b: i64, lo: i64, hi: i64) {
                 let iv = if v < 0.0 { -1 } else { fast_trunc(v) };
                 let fu = u - (iu as f64); let fv = v - (iv as f64);
                 var r = 0.0; var g = 0.0; var bl = 0.0; var a = 0.0;
-                for c in 4 {
-                    let cx = iu + (c & 1); let cy = iv + (c >> 1);
-                    if cx < 0 || cy < 0 || cx >= w || cy >= h { continue; }
-                    var m = fu;
-                    if (c & 1) == 0 { m = 1.0 - fu; }
-                    if (c >> 1) == 0 { m = m * (1.0 - fv); } else { m = m * fv; }
-                    let at = src_at + (cy * w + cx) * 4;
-                    if use_stored {
-                        let al = (alpha[es.raster_rgba[at + 3] as i64] as f64) * m;
-                        r += (es.raster_rgba[at] as f64) * al; g += (es.raster_rgba[at + 1] as f64) * al; bl += (es.raster_rgba[at + 2] as f64) * al; a += al;
-                    } else {
-                        let al = (alpha[es.lay[at + 3] as i64] as f64) * m;
-                        r += (es.lay[at] as f64) * al; g += (es.lay[at + 1] as f64) * al; bl += (es.lay[at + 2] as f64) * al; a += al;
+                if blend_tags >= 0 && iu >= 0 && iv >= 0 && iu + 1 < w && iv + 1 < h {
+                    let cell = iv * w + iu;
+                    r, g, bl, a = sample_blend(es.raster_rgba[..], src_at + cell * 4, w * 4,
+                                               es.raster_tags[blend_tags + cell], alpha, fu, fv);
+                } else {
+                    for c in 4 {
+                        let cx = iu + (c & 1); let cy = iv + (c >> 1);
+                        if cx < 0 || cy < 0 || cx >= w || cy >= h { continue; }
+                        var m = fu;
+                        if (c & 1) == 0 { m = 1.0 - fu; }
+                        if (c >> 1) == 0 { m = m * (1.0 - fv); } else { m = m * fv; }
+                        let at = src_at + (cy * w + cx) * 4;
+                        if use_stored {
+                            let al = (alpha[es.raster_rgba[at + 3] as i64] as f64) * m;
+                            r += (es.raster_rgba[at] as f64) * al; g += (es.raster_rgba[at + 1] as f64) * al; bl += (es.raster_rgba[at + 2] as f64) * al; a += al;
+                        } else {
+                            let al = (alpha[es.lay[at + 3] as i64] as f64) * m;
+                            r += (es.lay[at] as f64) * al; g += (es.lay[at + 1] as f64) * al; bl += (es.lay[at + 2] as f64) * al; a += al;
+                        }
                     }
                 }
                 if a <= 0.0 { continue; }
