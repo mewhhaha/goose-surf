@@ -1,0 +1,345 @@
+name: Child prelude evaluation on 889577d
+on:
+  push:
+    branches: [ci/surf-prelude-evaluation-889577d]
+permissions:
+  contents: read
+jobs:
+  compare:
+    if: github.repository == 'mewhhaha/goose-surf'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 16
+    steps:
+      -
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      -
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+      -
+        name: Install browser build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang binutils pkg-config libsoup-3.0-dev libjson-c-dev libfontconfig1-dev libicu-dev libssl-dev libbrotli-dev zlib1g-dev libzstd-dev liblz4-1
+          npm ci --prefix examples
+      -
+        name: Check out pinned Web Platform Tests
+        id: wpt
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        env:
+          # Large shallow packs can get canceled on the HTTP/2 transport.
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: http.version
+          GIT_CONFIG_VALUE_0: HTTP/1.1
+        with:
+          repository: web-platform-tests/wpt
+          ref: ed5a113c628a2fe255aad1861b2b6e6c230b1817
+          path: .wpt-ci
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /fonts/Ahem.ttf
+            /fonts/CanvasTest.ttf
+            /images/green-16x16.png
+          persist-credentials: false
+      -
+        name: Install the pinned Chromium shell
+        id: shell_setup
+        env:
+          WPT_SRC: ${{ github.workspace }}/.wpt-ci
+          KITESURF_SRC: ${{ github.workspace }}/.kitesurf-wpt-ci
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/surf-browser
+          ONCE: '1'
+          WORKERS: '2'
+          TIMEOUT: '31000'
+          VERIFY_MANIFEST: '1'
+        run: |
+          node examples/node_modules/playwright-core/cli.js install chromium --only-shell
+          # Locate the installed shell directly rather than allowing a system
+          # Chromium to change the reference browser between runs.
+          shell="$(find "$PLAYWRIGHT_BROWSERS_PATH" -type f -name chrome-headless-shell -print -quit)"
+          test -x "$shell"
+          # Ubuntu 24.04 restricts unprivileged user namespaces. Allow only
+          # this root-owned reference binary to create its own sandbox.
+          sudo install -d -m 0755 /opt/goose-surf-ci-chromium
+          sudo cp -R -- "$(dirname "$shell")"/. /opt/goose-surf-ci-chromium/
+          export CHROMIUM=/opt/goose-surf-ci-chromium/chrome-headless-shell
+          profile="$(mktemp "$RUNNER_TEMP/surf-chromium-profile.XXXXXX")"
+          cat >"$profile" <<'PROFILE'
+          abi <abi/4.0>,
+          include <tunables/global>
+          profile goose-surf-ci-chromium /opt/goose-surf-ci-chromium/chrome-headless-shell flags=(unconfined) {
+            userns,
+          }
+          PROFILE
+          sudo apparmor_parser -r "$profile"
+          "$CHROMIUM" --version | grep -F '159.0.8154.6'
+      - name: Verify the proposal and prepare isolated diagnostic worktrees
+        env:
+          PROPOSAL: 889577d20ae54f542188fd48ca8e31c254ab528a
+          TREE: 6770254cb3b0180fe1b74a8f7aab3fe75dac51ea
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = "$PROPOSAL"
+          test "$(git rev-parse "$PROPOSAL^{tree}")" = "$TREE"
+          test "$(git diff --name-only "$PROPOSAL" HEAD)" = '.github/workflows/prelude-evaluation-889577d.yml'
+          cat > "$RUNNER_TEMP/overlay.py" <<'PY'
+          from pathlib import Path
+          def replace(s, old, new):
+              assert s.count(old)==1, old
+              return s.replace(old,new)
+
+          # Count and time any script parsing and bytecode emission within the child call.
+          for source,names,slot in [('es_parse',['parse_script'],1),('es_compile',['compile_script','compile_eval_script','compile_module'],2)]:
+              path=Path('src/'+source+'.goose')
+              s=path.read_text()
+              if source=='es_parse':
+                  s+="""
+          var visit_child: bool = false;
+          var visit_calls: i64[10] = [0; 10];
+          var visit_ticks: i64[10] = [0; 10];
+          """
+              for name in names:
+                  start=s.index('fn '+name+'(')
+                  middle=s.index('\n',start)
+                  end=s.index('\n}',middle)
+                  body=s[middle:end]
+                  assert body.count('    return ')==1
+                  line=body.rindex('    return ')
+                  s=s[:middle]+'''
+              let probe_started = if visit_child { time_ns() } else { 0 };'''+body[:line]+f'''    if visit_child {{
+                  visit_calls[{slot}] += 1;
+                  visit_ticks[{slot}] += ((time_ns() - probe_started) / 100000) as! i64;
+              }}
+          '''+body[line:]+s[end:]
+              path.write_text(s)
+
+          # Use elapsed boundaries on ordinary initializers. No new JS bindings.
+          web=Path('src/ks_web.goose')
+          s=web.read_text()
+          s=replace(s,'fn page_ticks(es: const Es&) -> i64 {','''var visit_boundary: i64 = 0;
+          fn page_ticks(es: const Es&) -> i64 {''')
+          mark='    if id == 1604 { return v_int(page_ticks(es)), true; }'
+          s=replace(s,mark,'''    if id == 1604 {
+                  if visit_child && argc == 1 && a0.k == VK_NUM {
+                      if a0.n == 100.0 { visit_boundary = ks_clock_ticks(); }
+                      for i in 3..10 {
+                          if a0.n == (100 + i) as f64 {
+                              let now = ks_clock_ticks();
+                              visit_calls[i] += 1;
+                              visit_ticks[i] += now - visit_boundary;
+                              visit_boundary = now;
+                          }
+                      }
+                  }
+                  return v_int(page_ticks(es)), true;
+              }''')
+          call='    let v, ok = call0(es, v_obj(f), v_obj(g));'
+          s=replace(s,'    es.loading_prelude = true;\n'+call,'''    es.loading_prelude = true;
+              let probe_begin = ks_clock_ticks();
+              visit_boundary = probe_begin;
+              visit_child = true;
+          '''+call+'''
+              visit_child = false;
+              visit_ticks[0] += ks_clock_ticks() - probe_begin;
+              visit_calls[0] += 1;''')
+          web.write_text(s)
+
+          def mark(file, before, number):
+              path=Path('src/web/'+file+'.js')
+              s=path.read_text()
+              path.write_text(replace(s,before,f';$.clockTicks({number});\n'+before))
+          mark('2-b-css-properties','const CSSP = (() => {',103)
+          mark('2-b-css-properties',"const oneOf = text => text.split(' ');",104)
+          mark('2-c-css-style','const LOGICAL = /',105)
+          mark('2-c-css-style','const physical = (p, el, pe) => {',106)
+          mark('2-c-css-style','const staticWanted = new Map();',107)
+          mark('2-dom','const NS = [',100)
+          mark('4-a-url','const SPECIAL = { ftp:',108)
+          mark('9-z-interfaces','// Complete WebGL1/WebGL2',100)
+          path=Path('src/web/9-z-interfaces.js')
+          path.write_text(path.read_text()+'\n;$.clockTicks(109);\n')
+
+          engine=Path('src/ks_engine.goose')
+          s=engine.read_text()
+          anchor='        out(es, ",\\"realmSlots\\":"); out_int(es, es.realms.len);'
+          s=replace(s,anchor,anchor+r"""
+                  out(es, ",\"visitPhases\":[");
+                  for i in 10 {
+                      if i > 0 { out(es, ","); }
+                      out(es, "["); out_int(es, visit_calls[i]); out(es, ",");
+                      out_int(es, visit_ticks[i]); out(es, "]");
+                  }
+                  out(es, "]");""")
+          engine.write_text(s)
+          PY
+          cat > "$RUNNER_TEMP/driver.py" <<'PY'
+          from pathlib import Path
+          def replace(s, old, new):
+              assert s.count(old)==1
+              return s.replace(old,new)
+          data=Path('tools/navigation.mjs').read_text()
+          data=replace(data,'const cases = {','const corpus = {')
+          data=replace(data,'const sha256 = data =>', '''const cases = {layout:corpus.layout,frame:corpus.frame};
+          const sha256 = data =>''')
+          data=replace(data,'const pssKiB=sample(treeSample,pid,null);','const pssKiB=null;')
+          data=replace(data,'report.checks.push({label,trial:i+1,match,...diff});','''assert.equal(match,'exact',label);
+                        report.checks.push({label,trial:i+1,match,...diff});
+                        // After capture, keep only aggregate timing and call counts.
+                        if (process.env.REALM_TRACE==='1' && kind==='goose') {
+                          const session=await context.newCDPSession(page);
+                          try {
+                            const {targetInfo:{targetId}}=await session.send('Target.getTargetInfo');
+                            const {visitPhases}=await session.send('Kitesurf.getMemoryStats',{targetId});
+                            assert(Array.isArray(visitPhases) && visitPhases.length===10);
+                            assert(visitPhases.every(row=>row.length===2 && row.every(Number.isSafeInteger)));
+                            (report.phases ??= {})[label]=visitPhases;
+                          } finally { await session.detach(); }
+                        }''')
+          # This two-case diagnostic does not visit the state or first-draw canvas pages.
+          start=data.index('    assert.equal(report.firstUse.length')
+          end=data.index('    const failed=report.checks',start)
+          data=data[:start]+'''    assert.equal(report.checks.length,2*kinds.length*runs*2);
+              assert.deepEqual([...new Set(report.checks.map(x=>x.label.split('-')[0]))],['layout','frame']);
+          '''+data[end:]
+          Path('tools/realm-visits.mjs').write_text(data)
+          driver=Path('tools/bench-browser.mjs').read_text()
+          Path('tools/realm-driver.mjs').write_text(replace(driver,"import('./navigation.mjs')","import('./realm-visits.mjs')"))
+          PY
+          mkdir results
+          node --version
+          clang --version
+          lscpu | grep -E '^(Model name|CPU\(s\)):'
+          for id in clang-control aot-control aot-timed clang-timed; do
+            git worktree add --detach "$RUNNER_TEMP/$id" "$PROPOSAL"
+            (
+              cd "$RUNNER_TEMP/$id"
+              test "$(git rev-parse HEAD)" = "$PROPOSAL"
+              test -z "$(git status --porcelain)"
+              python3 -B "$RUNNER_TEMP/driver.py"
+              sha256sum -c - <<'CHECKS'
+          83d0a5d63ec7b0328355792d31f04cab990014e17f1895bdfb98cb63ce2d0c52  tools/realm-driver.mjs
+          ea5b0b6a20a63625af63dda64726c4793562158793f45240671d7dd8d6c16549  tools/realm-visits.mjs
+          CHECKS
+              if [[ "$id" == *-timed ]]; then
+                python3 -B "$RUNNER_TEMP/overlay.py"
+                sha256sum -c - <<'CHECKS'
+          6535e7958630fdb30fdad077974db9d86a11d22f408979e7bd3299ee45016b69  src/es_compile.goose
+          36dbffe83163d8751c1ef7cac3c08a376f5cda12159d6dc75c9c500d147fc6ae  src/es_parse.goose
+          d2f7cf3fbc14fc53eb3051f20e9fa7db9662c746cd76db0ea44fad8e7f6d4122  src/ks_web.goose
+          df475f285a46166dba37904f1abedd9a43ef6bf72c68bc663dfe8c5922b1d3c3  src/ks_engine.goose
+          71f674362da28a89aac2d21ba3c932e1f50f337c47179f3c74afb4e42669c117  src/web/2-b-css-properties.js
+          f03465c8bc561249d8b683bff081e117d42465afd8d11b04c42eaeb75523b017  src/web/2-c-css-style.js
+          986328a9e7a7b21efc9dd0b01edcae2bdd2b22bfcf81cca926bb2d461783c723  src/web/2-dom.js
+          f343065df4f22163f27d778ef092647f859c3d0e7bd181c060da05e56a1f68b5  src/web/4-a-url.js
+          9ac87d721e84be9068ebd342e2b929fd31ca6f8f128496ae26a5ea8c4869bcd1  src/web/9-z-interfaces.js
+          CHECKS
+              else
+                git diff --exit-code --quiet
+              fi
+            )
+          done
+      - name: Build each backend with and without counters
+        env:
+          KS_SPLIT_BROWSER: '1'
+        run: |
+          set -euo pipefail
+          unset LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT
+          for id in clang-control aot-control aot-timed clang-timed; do
+            kind="${id%-*}"
+            cd "$RUNNER_TEMP/$id"
+            test ! -e out
+            test ! -e toolchain
+            echo "Building $id"
+            KS_ENGINE_BACKEND="$kind" bash build.sh --browser
+            python3 -B tools/engine_layout.py out "$kind"
+            test -x out/ks-serve
+            sha256sum src/ks_engine.goose src/ks_web.goose toolchain/goose-*/bin/goosew out/ks-serve out/ks-engine
+            if [[ $kind == aot ]]; then
+              sha256sum toolchain/wtime-0.18.21/{wtime-aot,surf-host.c} out/engine.so
+            fi
+          done
+      - name: Alternate native visits with independent pinned Chromium references
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/surf-browser
+          WPT_SRC: ${{ github.workspace }}/.wpt-ci
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+          CHROMIUM: /opt/goose-surf-ci-chromium/chrome-headless-shell
+          RUNS: '1'
+        run: |
+          set -euo pipefail
+          unset LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT
+          sha256sum "$CHROMIUM"
+          cd "$WPT_SRC"
+          sha256sum -c - <<'CHECKS'
+          b719ecb31c5b21fc573c03f6421c74ac63c271a5a3ff841e34f9705fb94b8448  fonts/Ahem.ttf
+          990e405b6ee0865fb61f3eeb3a1733bd15b82b358e7a614f8b1c52f7f6caecce  fonts/CanvasTest.ttf
+          51e43b49ba3b67dd83dafc23839a623055155d3cdb30ba9012d6fdb84edbbcb4  images/green-16x16.png
+          CHECKS
+          for round in 1 2 3; do
+            case "$round" in
+              1) order='clang-control aot-control aot-timed clang-timed' ;;
+              2) order='clang-timed aot-timed aot-control clang-control' ;;
+              3) order='aot-control clang-control clang-timed aot-timed' ;;
+            esac
+            for id in $order; do
+              echo "Round $round $id"
+              cd "$RUNNER_TEMP/$id"
+              export KS_HOST="$PWD/out/ks-serve" KS_ENGINE="$PWD/out/ks-engine" KS_ASSETS="$PWD/out/assets"
+              export REALM_TRACE=0
+              if [[ $id == *-timed ]]; then export REALM_TRACE=1; fi
+              NAV_OUTPUT="$RUNNER_TEMP/visit-$round-$id" timeout 90s node tools/realm-driver.mjs stock navigation
+            done
+          done
+      - name: Retain only phase counts, elapsed times, provenance and pixel equality
+        run: |
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import {readFileSync,writeFileSync,realpathSync} from 'node:fs';
+          import {createHash} from 'node:crypto';
+          import {colors} from './tools/reference-png.mjs';
+          const root=process.env.RUNNER_TEMP;
+          const digest=rgb=>createHash('sha256').update(rgb).digest('hex');
+          const records=[],images={},identity={};
+          const phases=['prelude','parse','emit','coreAndValues','cssTables','cssSetup','logicalForward','logicalReverse','domHtml','finalInterfaces'];
+          for (const round of [1,2,3]) {
+            for (const id of ['clang-control','aot-control','clang-timed','aot-timed']) {
+              const [kind,mode]=id.split('-');
+              const dir=root+'/visit-'+round+'-'+id;
+              const report=JSON.parse(readFileSync(dir+'/report.json'));
+              assert(report.passed && report.checks.length===8 && report.checks.every(c=>c.match==='exact'));
+              assert.equal(report.revision,'889577d20ae54f542188fd48ca8e31c254ab528a');
+              assert.equal(report.backend,kind);
+              assert.equal(report.assets,realpathSync(root+'/'+id+'/out/assets'));
+              assert.equal(report.host,root+'/'+id+'/out/ks-serve');
+              const {engine,engineLibrarySha256,hostSha256,assetsSha256}=report;
+              const provenance={engine,engineLibrarySha256,hostSha256,assetsSha256};
+              identity[id]??=provenance;
+              assert.deepEqual(identity[id],provenance);
+              for (const t of report.timings) {
+                const {name,visit}=t;
+                const label=[name,t.kind,visit].join('-');
+                const hash=digest(colors(readFileSync(dir+'/'+label+'.png'),240,128));
+                images[name]??=hash;
+                assert.equal(images[name],hash);
+                if (t.kind!=='goose') continue;
+                const {loadMs,readyMs,captureMs,totalMs,cpuMs}=t.samples[0];
+                const countsAndTicks=report.phases?.[label]??null;
+                assert.equal(!!countsAndTicks,mode==='timed');
+                records.push({round,id,name,visit,loadMs,readyAfterLoadMs:readyMs-loadMs,captureMs,totalMs,cpuMs,countsAndTicks});
+              }
+            }
+          }
+          assert.equal(records.length,48);
+          assert.equal(Object.keys(images).length,2);
+          console.log('Exact native and reference RGB across all 48 matched visits',images);
+          writeFileSync('results/visits.json',JSON.stringify({revision:'889577d20ae54f542188fd48ca8e31c254ab528a',tree:'6770254cb3b0180fe1b74a8f7aab3fe75dac51ea',identity,images,phases,ticksPerMs:10,records},null,2));
+          JS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: prelude-evaluation-phases
+          path: results/visits.json
+          if-no-files-found: error
+          retention-days: 7
