@@ -4,6 +4,32 @@ import { colors } from '../tools/reference-png.mjs';
 
 export function domAcceptance(base) {
   return {
+    async collapsedRanges({page}) {
+      const positions = await page.evaluate(() => {
+        const root = document.createElement('main');
+        root.innerHTML = '<i></i><b>text</b><u></u>';
+        const child = root.children[1];
+        const a = new Range();
+        a.selectNodeContents(child.firstChild);
+        const b = a.cloneRange(), c = a.cloneRange(), d = a.cloneRange();
+        Object.freeze(a);
+        child.remove();
+        root.prepend(document.createElement('br'));
+        const snapshot = () => [a,b,c,d].map(r => [
+          r.startContainer === root && r.startOffset, r.endContainer === root && r.endOffset,
+        ]);
+        const before = snapshot();
+        b.setStart(root, 1);
+        c.selectNode(root.lastChild);
+        d.insertNode(document.createElement('hr'));
+        root.firstChild.remove();
+        return [before, snapshot()];
+      });
+      assert.deepEqual(positions, [
+        [[2,2],[2,2],[2,2],[2,2]],
+        [[1,1],[0,1],[1,3],[1,2]],
+      ]);
+    },
     async detachedObservations({page}) {
       const events = await page.evaluate(async () => {
         const root = document.createElement('main');
