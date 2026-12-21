@@ -616,6 +616,51 @@ The other samples in the [long session measurements](long-session.json)
 use `NAVIGATIONS=500` for `lifetime`, `BATCHES=50` for `frames` and the
 default 80 navigations for `http`. Run each workload in a fresh browser.
 
+### Native host property storage after worker shutdown
+
+Run the ordinary [worker lifetime check](../test/worker-lifetime.mjs)
+on Linux with `KS_MAX_ENGINES=6 ROUNDS=80 node test/worker-lifetime.mjs`.
+After closing and revisiting the 80 scopes, it removes the registrations,
+reuses the first scope and checks registration and controller identity
+across a timer and an intercepted fetch. The child count must return to
+the starting level.
+
+In a [paired run](https://github.com/mewhhaha/goose-surf/actions/runs/50740861475)
+on `4ad0161` and `ee43f4c`, the native host's mutable property index grew
+to 65,536 slots. At 12 bytes per slot, rebuilding it with 16,384 slots
+saves 576 KiB of logical storage. After a full collection the host can
+do this with at most 4,096 entries. It can then hold 10,922 entries
+before growing again. The trim can also return other unused pages.
+
+The [measurement fixture](https://github.com/mewhhaha/goose-surf/tree/92b3c682572583d831315a9d8a5a6b9307655410/tools/prop93)
+used four pairs of fresh hosts, alternating which build went first in
+ABBA order. Each host ran two cycles of worker messages, 80 service and
+shared worker scopes, reverse removal, context close, 24 plain navigations
+and 40 reloads. No collection was forced. Separate checking builds verified
+the lookups after collection. Both rebuilds preserved every property ID,
+key, value, flag and next link (3,869 then 3,921 entries). After navigation
+and idle, both builds had zero worker records, registrations and live timers.
+
+| Uninstrumented builds, eight cycles each | Baseline median | With shrink median | Median paired change |
+| --- | ---: | ---: | ---: |
+| Host anonymous PSS after close and 2 s idle, KiB | 5,710 | 4,674 | −1,028 |
+| Process tree PSS at the same point, KiB | 22,733 | 21,670.5 | −1,067 |
+| Process tree PSS after reloads, KiB | 21,957 | 21,390 | −596 |
+| Largest sampled process tree PSS, KiB | 28,666 | 28,900.5 | +216.5 |
+| Process tree CPU, ms | 4,400 | 4,490 | +2.0% |
+| Active elapsed time, ms | 3,521 | 3,584 | +2.1% |
+| Per-cycle reload p95, ms | 4.021 | 3.965 | −3.0% |
+
+All eight comparisons saved memory after close and after reloads.
+The blank control used 3,660 and 3,664 KiB of host anonymous PSS after
+close. Samples can miss transient peaks. CPU and active time cover the
+scope work through navigation idle. Active time excludes checkpoint waits
+and fixed delays. Reloads were timed separately. The second cycle regrew
+the table and had a median paired active time increase of 2.7%, including
+a 5.4% increase in the removal phase. Across all cycles active time changes
+ranged from −0.5% to +10.9%. These short runs on one runner measure the
+cost of this workload and leave long-session growth open.
+
 ## Removing same-origin frames
 
 The Linux runner adds six hidden iframes at a time from a loopback HTTP

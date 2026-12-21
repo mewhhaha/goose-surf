@@ -193,6 +193,28 @@ try {
     await page.close();
   }
   await checkpoint('unregistered',baseline);
+  // Reuse a removed scope after the burst. The host can now have a
+  // smaller property index. The new registration and its controller
+  // must still resolve to the same objects across a timer and a fetch.
+  const again = await ctx.newPage();
+  const scope = origin + '/page0/';
+  await again.goto(scope);
+  await again.reload();
+  assert.deepEqual(await again.evaluate(async () => {
+    const sw = navigator.serviceWorker;
+    const before = (await sw.getRegistrations()).length;
+    const registration = await sw.register('script.js');
+    const ready = await sw.ready;
+    if (!sw.controller) await new Promise(r => sw.addEventListener('controllerchange',r,{once:true}));
+    const active = sw.controller;
+    await new Promise(r => setTimeout(r,10));
+    const body = await (await fetch('/ping')).text();
+    const current = await sw.getRegistration();
+    return [before,registration === ready,ready === current,active === current.active,
+      active === sw.controller,body,await current.unregister()];
+  }),[0,true,true,true,true,scope,true]);
+  await again.close();
+  await checkpoint('scope reused',baseline);
   await ctx.close();
   await checkpoint('closed',baseline);
   console.log('Revisited and removed',rounds,'registrations');
