@@ -1,0 +1,133 @@
+name: Check six WPT mismatch references
+on:
+  push:
+    branches: ['bob/surf-wpt-six-comparison']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      WPT_SRC: ${{ github.workspace }}/.wpt-ci
+      KITESURF_SRC: ${{ github.workspace }}/.kitesurf-wpt-ci
+      PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/surf-browser
+      VERIFY_MANIFEST: '1'
+      ONCE: '1'
+      TIMEOUT: '31000'
+      TESTS: ${{ github.workspace }}/six/tests.json
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Fetch the exact archived browser
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50845524923
+          name: browser-50845524923-1-e1e423346369cf4db7df844869e3c91db3bcf1d8
+          path: ${{ runner.temp }}/baseline
+      - name: Check production binary identity
+        run: |
+          mkdir six
+          tar -xzf "$RUNNER_TEMP/baseline/browser.tar.gz"
+          sha256sum --check <<'SUMS'
+          6ecaf0ef12f85b8a881865bf5b637dbfba455c6119e9593954ffe931494b389a  out/ks-engine
+          2389fbf2211145ed4cdd10123c5f0650146eaa8f32d7a5505acb0d8e68246f88  out/ks-serve
+          60045f27ee214e6509921345db255109efd65cde2e88c15d6eefbea9a24804e9  host/ks-serve.mjs
+          SUMS
+          sha256sum out/ks-engine out/ks-serve host/ks-serve.mjs test/wpt-exec.patch > six/inputs.txt
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libsoup-3.0-0 libjson-c5 libfontconfig1 libicu74 libssl3t64 libbrotli1 libzstd1 liblz4-1 libglib2.0-0t64
+          npm ci --prefix examples
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        env:
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: http.version
+          GIT_CONFIG_VALUE_0: HTTP/1.1
+        with:
+          repository: web-platform-tests/wpt
+          ref: ed5a113c628a2fe255aad1861b2b6e6c230b1817
+          path: .wpt-ci
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: cloudflare/kitesurf
+          ref: 7c050cb21480ae52cc9a811806bcdf9bc76f69be
+          path: .kitesurf-wpt-ci
+          persist-credentials: false
+      - name: Install the pinned runner and verify reference checks
+        run: |
+          (cd "$KITESURF_SRC" && npm exec --yes --package pnpm@9.15.4 -- pnpm install --frozen-lockfile --ignore-scripts)
+          node test/wpt-driver-navigation.mjs
+          echo '["/css/css-text-decor/text-decoration-skip-ink-003.html", "/css/css-text-decor/text-decoration-skip-ink-upright-001.html", "/css/css-text-decor/text-decoration-skip-ink-upright-002.html", "/css/css-text-decor/text-decoration-skip-ink-vertical-001.html", "/css/css-text-decor/text-decoration-skip-ink-vertical-002.html", "/css/css-text-decor/text-underline-offset-scroll-001.html"]' > six/tests.json
+      - name: Use the standard Browser CI sandboxed shell setup
+        run: |
+          node examples/node_modules/playwright-core/cli.js install chromium --only-shell
+          # Locate the installed shell directly rather than allowing a system
+          # Chromium to change the reference browser between runs.
+          shell="$(find "$PLAYWRIGHT_BROWSERS_PATH" -type f -name chrome-headless-shell -print -quit)"
+          test -x "$shell"
+          # Ubuntu 24.04 restricts unprivileged user namespaces. Allow only
+          # this root-owned reference binary to create its own sandbox.
+          sudo install -d -m 0755 /opt/goose-surf-ci-chromium
+          sudo cp -R -- "$(dirname "$shell")"/. /opt/goose-surf-ci-chromium/
+          export CHROMIUM=/opt/goose-surf-ci-chromium/chrome-headless-shell
+          profile="$(mktemp "$RUNNER_TEMP/surf-chromium-profile.XXXXXX")"
+          cat >"$profile" <<'PROFILE'
+          abi <abi/4.0>,
+          include <tunables/global>
+          profile goose-surf-ci-chromium /opt/goose-surf-ci-chromium/chrome-headless-shell flags=(unconfined) {
+            userns,
+          }
+          PROFILE
+          sudo apparmor_parser -r "$profile"
+          "$CHROMIUM" --version | grep -F '159.0.8154.6'
+      - name: Measure only the six existing reference tests
+        shell: bash
+        run: |
+          for host in node native chromium; do
+            export RESULTS="$PWD/six/$host.json" SUMMARY="$PWD/six/$host-summary.json"
+            export WORKERS=5 WPT_LOOPBACK_SITES=0 KS_HOST=
+            args=()
+            if [[ $host == native ]]; then export WPT_LOOPBACK_SITES=1 KS_HOST=out/ks-serve; fi
+            if [[ $host == chromium ]]; then
+              export WORKERS=2 CHROMIUM=/opt/goose-surf-ci-chromium/chrome-headless-shell
+              args+=(--chromium)
+            fi
+            code=0
+            node test/wpt-suite.mjs --list "${args[@]}" || code=$?
+            echo "$code" > "six/$host.exit"
+          done
+          python3 - <<'PY'
+          from pathlib import Path
+          import json
+          root=Path('six')
+          tests=json.loads((root/'tests.json').read_text())
+          assert len(tests)==len(set(tests))==6
+          failures=[]
+          for host in ['node','native','chromium']:
+              rows=json.loads((root/(host+'.json')).read_text())
+              summary=json.loads((root/(host+'-summary.json')).read_text())
+              assert summary['manifest']['ok'] and summary['coverage']['ok']
+              assert summary['once'] and summary['retries']==0 and summary['timeoutMs']==31000
+              assert rows.keys()==set(tests) and summary['total']==6
+              assert int((root/(host+'.exit')).read_text()) in (0,1)
+              print(host,summary['actual'])
+              for test in tests:
+                  r=rows[test]
+                  print(host,test,r['actual'],r['reason'])
+                  if r['actual']!='PASS': failures.append((host,test,r['actual']))
+                  else: assert r['reason'].count('mismatch:')+r['reason'].count(' match:')==2
+          assert not failures, failures
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: six-reference-outcomes
+          path: six/
+          retention-days: 7
