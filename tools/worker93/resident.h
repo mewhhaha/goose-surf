@@ -50,10 +50,14 @@ void report93(int64_t marker,int64_t used,int64_t n,int64_t workers,int64_t regs
         size_t top=r->stack.top?(size_t)(r->stack.top-r->base):0;
         size_t hi=top>r->high_water?top:r->high_water;
         static unsigned char resident[16384];
-        size_t pages=(hi+4095)/4096,total=0,above=0;
-        if(pages>sizeof resident||((uintptr_t)r->base%4096)||
-           (pages&&mincore(r->base,pages*4096,resident)))g_panic("region counter unavailable");
-        for(size_t k=0;k<pages;k++)if(resident[k]&1){total++;if(k*4096>=top)above++;}
+        // gs_reserve_region adds a per-stack 64-byte color inside the first page.
+        // Include that padding for mincore and for the runtime's trim cutoff.
+        size_t pad=(uintptr_t)r->base%4096;
+        size_t pages=(hi+pad+4095)/4096,total=0,above=0;
+        if(pages>sizeof resident)g_panic("unexpectedly large measured region");
+        if(pages&&mincore((void*)((uintptr_t)r->base-pad),pages*4096,resident))
+            g_panic("region counter unavailable");
+        for(size_t k=0;k<pages;k++)if(resident[k]&1){total++;if(k*4096>=top+pad)above++;}
         if(!total&&!top)continue;
         fprintf(f,"%s\"%d\":[%zu,%zu,%zu,%zu]",comma?",":"",i,top,hi,total*4,above*4);
         comma=1;

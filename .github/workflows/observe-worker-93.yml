@@ -45,17 +45,13 @@ jobs:
           ROUNDS: "80"
         run: |
           export KITESURF_TEST_DEPS="$PWD/examples"
-          for mode in stock observed; do
-            if [[ "$mode" == stock ]]; then
-              export KS_HOST=out/ks-serve
-              arms=(blank workers)
-            else
-              export KS_HOST=out/ks-observed
-              arms=(workers blank)
-            fi
-            for arm in "${arms[@]}"; do
-              timeout 180s node out/run93.mjs "$mode" "$arm"
-            done
+          # Stock controls completed in 50729835946. Match those exact binaries.
+          echo 'a44d8650c5bc5d0e5963eb6af17f7a59ff646ede6d7454668743e69a96d91c24  out/ks-engine' | sha256sum -c -
+          echo 'bd9268fc0425708859fa6eb37cf38c444f4a25e5a8519241ede4c98e6a6ba72a  out/ks-serve' | sha256sum -c -
+          echo '9ea66cdc62067e857bb656dc0884dc49ced5eafbd6cfb6224bff2f70c6003a44  out/assets/host.seal' | sha256sum -c -
+          export KS_HOST=out/ks-observed
+          for arm in workers blank; do
+            timeout 180s node out/run93.mjs observed "$arm"
           done
           sha256sum -c raw/production.sha256
           git diff --exit-code
