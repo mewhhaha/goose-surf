@@ -1671,10 +1671,17 @@ fn gc_weight(es: const Es&) -> i64 {
 fn gc_collect(es: Es&) -> bool {
     let before = gc_weight(es);
     if !gc_reclaim(es) { return false; }
+    // Limit this to the long-lived host after a burst across pages.
+    // Sweep has removed dead keys and remapped the remaining property IDs.
+    // pmap_grow rehashes live entries into the requested power of two.
+    // Leave at least 4x capacity before the next burst, with at most
+    // 192 KiB of scratch. The old table releases at least 576 KiB.
+    let shrink = es.gc_host && es.pmap_slots.len >= 65536 && es.pmap_count <= 4096;
+    if shrink { pmap_grow(es, 16384); }
     // Keep scratch resident for small allocations. Give whole pages back
     // after a large document, script, frame group or host burst has gone away.
     let trim_at = if es.gc_host { 524288 } else { 4194304 };
-    if es.gc_finish || before - gc_weight(es) >= trim_at {
+    if shrink || es.gc_finish || before - gc_weight(es) >= trim_at {
         es.gc_finish = false;
         gc_scratch(es);
         let _trimmed = trim_memory();
