@@ -663,10 +663,13 @@ fn pdf_descriptor(es: Es&, page: PdfStyle&, key: i64, m: i64, n: i64, rank: i64,
         return;
     }
 }
+fn pdf_decl_rank(d: CssDecl, layer: i64, specificity: i64) -> i64 {
+    return (if d.imp { 10000 - layer } else { 1 + layer }) * 131072 + specificity;
+}
 // Use ordinary expanded CSS declarations, but keep the winners separate
 // from the document root. Page styles never cascade back to its children.
 fn pdf_collect(page: PdfStyle&, rules: PdfDecl[>..]&, d: CssDecl, layer: i64, specificity: i64) {
-    let rank = (if d.imp { 10000 - layer } else { 1 + layer }) * 131072 + specificity;
+    let rank = pdf_decl_rank(d, layer, specificity);
     if d.prop == X_WRITING_MODE || d.prop == X_DIRECTION || d.prop == X_FONT_SIZE {
         if rank >= page.priority[d.prop] {
             page.values[d.prop] = d.v;
