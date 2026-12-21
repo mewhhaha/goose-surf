@@ -1,0 +1,133 @@
+name: Check PDF fixed margins and print page ranges
+on:
+  push:
+    branches: [bob/surf-print-212-check]
+permissions:
+  contents: read
+jobs:
+  pdf:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          ref: dba379e26fc22b36d601f60cdc8f607d40b1752e
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+      - name: Install browser build dependencies
+        run: |
+          sudo apt-get -o Dir::Etc::SourceList=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::SourceParts=- update
+          sudo apt-get -o Dir::Etc::SourceList=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::SourceParts=- install -y --no-install-recommends clang binutils pkg-config libsoup-3.0-dev libjson-c-dev libfontconfig1-dev libicu-dev libssl-dev libbrotli-dev zlib1g-dev libzstd-dev liblz4-1 poppler-utils qpdf python3-yaml
+          npm ci --prefix examples
+
+      - name: Build regular Surf entries on the exact print branch
+        id: build
+        run: |
+          test "$(git rev-parse HEAD)" = dba379e26fc22b36d601f60cdc8f607d40b1752e
+          git show -s --format='%H %T'
+          KS_SPLIT_BROWSER=1 bash build.sh --browser
+      - name: Check out pinned Web Platform Tests
+        id: wpt
+        if: ${{ !cancelled() && (github.job == 'chromium' || steps.build.outcome == 'success') }}
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        env:
+          # Large shallow packs can get canceled on the HTTP/2 transport.
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: http.version
+          GIT_CONFIG_VALUE_0: HTTP/1.1
+        with:
+          repository: web-platform-tests/wpt
+          ref: ed5a113c628a2fe255aad1861b2b6e6c230b1817
+          path: .wpt-ci
+          persist-credentials: false
+      - name: Install the pinned Chromium shell
+        id: shell_setup
+        env:
+          WPT_SRC: ${{ github.workspace }}/.wpt-ci
+          KITESURF_SRC: ${{ github.workspace }}/.kitesurf-wpt-ci
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/surf-browser
+          ONCE: '1'
+          WORKERS: '2'
+          TIMEOUT: '31000'
+          VERIFY_MANIFEST: '1'
+        run: |
+          node examples/node_modules/playwright-core/cli.js install chromium --only-shell
+          # Locate the installed shell directly rather than allowing a system
+          # Chromium to change the reference browser between runs.
+          shell="$(find "$PLAYWRIGHT_BROWSERS_PATH" -type f -name chrome-headless-shell -print -quit)"
+          test -x "$shell"
+          # Ubuntu 24.04 restricts unprivileged user namespaces. Allow only
+          # this root-owned reference binary to create its own sandbox.
+          sudo install -d -m 0755 /opt/goose-surf-ci-chromium
+          sudo cp -R -- "$(dirname "$shell")"/. /opt/goose-surf-ci-chromium/
+          export CHROMIUM=/opt/goose-surf-ci-chromium/chrome-headless-shell
+          profile="$(mktemp "$RUNNER_TEMP/surf-chromium-profile.XXXXXX")"
+          cat >"$profile" <<'PROFILE'
+          abi <abi/4.0>,
+          include <tunables/global>
+          profile goose-surf-ci-chromium /opt/goose-surf-ci-chromium/chrome-headless-shell flags=(unconfined) {
+            userns,
+          }
+          PROFILE
+          sudo apparmor_parser -r "$profile"
+          "$CHROMIUM" --version | grep -F '159.0.8154.6'
+
+      - name: Run the regular PDF suite on the Node entry, native entry and pinned Chromium
+        id: controls
+        env:
+          WPT_SRC: .wpt-ci
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+          CHROMIUM: /opt/goose-surf-ci-chromium/chrome-headless-shell
+        run: |
+          set -o pipefail
+          mkdir -p out/receipts
+          rc=0
+          CHROMIUM= timeout 120s node test/print-checks.mjs --node --check-pdf | tee out/receipts/node-controls.log || rc=1
+          KS_HOST=out/ks-serve timeout 180s node test/print-checks.mjs --check-pdf | tee out/receipts/native-controls.log || rc=1
+          exit "$rc"
+      - name: Retrieve only the immutable print diagnostic
+        if: ${{ !cancelled() && steps.shell_setup.outcome == 'success' }}
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: 187ddb197359d95a48687b858f81f2079cc92d33
+          path: .print-sample
+          sparse-checkout-cone-mode: false
+          sparse-checkout: /test/print-wpt.mjs
+      - name: Generate the pinned manifest offline and verify the print inventory
+        id: inventoried
+        if: ${{ !cancelled() && steps.shell_setup.outcome == 'success' }}
+        run: |
+          mkdir -p out/receipts
+          cd .wpt-ci
+          PYTHONPATH=tools:tools/third_party/atomicwrites:tools/third_party/html5lib:tools/third_party/six:tools/third_party/webencodings python3 -B -c 'from manifest.update import main;main()' --no-download --rebuild --no-parallel --cache-root ../out/manifest-cache -p ../out/MANIFEST.json
+          cd ..
+          cp .print-sample/test/print-wpt.mjs test/print-wpt.mjs
+          git diff --exit-code
+          node test/print-wpt.mjs self-test
+          WPT_SRC=.wpt-ci WPT_MANIFEST=out/MANIFEST.json node test/print-wpt.mjs inventory >out/receipts/print-inventory.json
+      - name: Collect each first attempt with both Surf hosts and pinned Chromium
+        if: ${{ !cancelled() && steps.inventoried.outcome == 'success' }}
+        env:
+          WPT_SRC: .wpt-ci
+          WPT_MANIFEST: out/MANIFEST.json
+          CHROMIUM: /opt/goose-surf-ci-chromium/chrome-headless-shell
+          KS_HOST: out/ks-serve
+        run: |
+          set -o pipefail
+          rc=0
+          timeout 120s node test/print-wpt.mjs node | tee out/receipts/node.log || rc=1
+          timeout 180s node test/print-wpt.mjs native | tee out/receipts/native.log || rc=1
+          timeout 120s node test/print-wpt.mjs chromium | tee out/receipts/chromium.log || rc=1
+          exit "$rc"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: print-pages-212
+          path: |
+            out/receipts/
+            out/print-wpt-*/
+            out/print-checks-*/*-fixed*
+          retention-days: 7
