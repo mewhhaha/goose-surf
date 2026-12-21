@@ -1,0 +1,33 @@
+name: Controlled clock for internal frame deadlines
+on:
+  push:
+    branches: [bob/surf-90-clock-check]
+permissions:
+  contents: read
+jobs:
+  clock:
+    if: github.ref == 'refs/heads/bob/surf-90-clock-check'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Compile the disposable isolated page fixture with the required sandbox
+        run: |
+          set -euo pipefail
+          mkdir -p toolchain out/assets/fonts
+          head -n 12 build.sh > clock-tools.sh
+          bash clock-tools.sh
+          sed 's/^export //' host/cache-store.mjs > out/assets/web.js
+          cat src/web/*.js >>out/assets/web.js
+          cp fonts/*.ttf out/assets/fonts/
+          cp host/encoding-indexes.bin out/assets
+          cp src/editing/commands.js out/assets/editing.js
+          CC=clang python3 tools/deadline90/clock-build.py toolchain/goose-to-wasm-v2026.6-1-linux-x64/bin/goosew
+          git diff --exit-code -- src host build.sh
+      - name: Sweep document clocks and install phases
+        run: timeout 120s node tools/deadline90/clock.mjs
