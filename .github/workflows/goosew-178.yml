@@ -1,0 +1,199 @@
+name: Surf Goosew guest CSSOM control
+on:
+  push:
+    branches: [ci/surf-178-goose13-control]
+permissions:
+  contents: read
+
+jobs:
+  cssom:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      KS_ENGINE_BACKEND: aot
+      KS_SPLIT_BROWSER: '1'
+      SURF: 7ff88c0e1e8a316d03735de67ab5f7077585adbb
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 7ff88c0e1e8a316d03735de67ab5f7077585adbb
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Verify the held Surf source and both compiler archives
+        run: |
+          test "$(git rev-parse HEAD)" = "$SURF"
+          test "$(git rev-parse HEAD^{tree})" = d8629fa207529fec904458003444919fecb4c9b0
+          git diff --exit-code HEAD
+          echo '0aa542339b9edb50d17fe307e8163f685a499a55a7f83cb90748240945df8723  src/native/sandbox.c' | sha256sum -c -
+          echo '9dd3dc4c9b03a91985e8158a9de2498e419e3a402aeb10bcad3f743efef1d039  src/native/prelude.c' | sha256sum -c -
+          echo 'eb3d9b3aa056e1c50b3bef5ef165cd24ac54bd020f9bd0870e3c1634ec2e9306  build.sh' | sha256sum -c -
+          python3 -B test/table-order.py
+          npm ci --prefix examples
+          mkdir -p toolchain
+          cd toolchain
+          url=https://github.com/mewhhaha/goose-to-wasm/releases/download
+          curl -fsSL --retry 3 "$url/v2026.6-1/goose-to-wasm-v2026.6-1-linux-x64.tar.gz" -o goose.tar.gz
+          echo '1f2dcceaa84f865474ee9132c1b1c127cf4fa4c28247e99399d32848ccf148d6  goose.tar.gz' | sha256sum -c -
+          tar -xzf goose.tar.gz
+          echo 'e2f52de2d59bc84151e9a2106b73ebf3c10c2b95e7cd6006b77e7c240ff9f5a9  goose-to-wasm-v2026.6-1-linux-x64/bin/goosew' | sha256sum -c -
+          pkg=goose-to-wasm-v2026.6-13-linux-x64.tar.gz
+          curl -fsSL --retry 3 "$url/v2026.6-13/SHA256SUMS.txt" -o SHA256SUMS.txt
+          echo '1603078664c41686336e3261632a5d92a57c23c6940ac99133ff34edad10f398  SHA256SUMS.txt' | sha256sum -c -
+          curl -fsSL --retry 3 "$url/v2026.6-13/$pkg" -o "$pkg"
+          echo "45a83e203fb17405bcb92fba7d3a70066d9185286fd5cd20a0077dd0d89ac7b2  $pkg" | sha256sum -c -
+          grep -F "  $pkg" SHA256SUMS.txt | sha256sum -c -
+          tar -xzf "$pkg"
+          echo '44e0a48ebb3d7b289eddf16eaeb57801012119ae96399716d53d74c8b66e394b  goose-to-wasm-v2026.6-13-linux-x64/bin/goosew' | sha256sum -c -
+      - name: Install standard browser build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang pkg-config libsoup-3.0-dev libjson-c-dev libfontconfig1-dev libicu-dev libssl-dev libbrotli-dev zlib1g-dev libzstd-dev liblz4-1
+      - name: Check out pinned WPT
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        env:
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: http.version
+          GIT_CONFIG_VALUE_0: HTTP/1.1
+        with:
+          repository: web-platform-tests/wpt
+          ref: ed5a113c628a2fe255aad1861b2b6e6c230b1817
+          path: .wpt-ci
+          persist-credentials: false
+      - name: Check out pinned WPT runner
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: cloudflare/kitesurf
+          ref: 7c050cb21480ae52cc9a811806bcdf9bc76f69be
+          path: .kitesurf-wpt-ci
+          persist-credentials: false
+      - name: Install pinned WPT runner dependencies
+        working-directory: .kitesurf-wpt-ci
+        run: npm exec --yes --package pnpm@9.15.4 -- pnpm install --frozen-lockfile --ignore-scripts
+      - name: Compile the two guest variants with the official wtime release and run one CSSOM selection
+        env:
+          WPT_SRC: ${{ github.workspace }}/.wpt-ci
+          KITESURF_SRC: ${{ github.workspace }}/.kitesurf-wpt-ci
+          ONCE: '1'
+          WORKERS: '5'
+          TIMEOUT: '31000'
+          VERIFY_MANIFEST: '1'
+        run: |
+          test "$(git -C .wpt-ci rev-parse HEAD:css/cssom/idlharness.html)" = a54b77a3b94eb66b67b0b73a06033479bcd476ba
+          test "$(git -C .kitesurf-wpt-ci rev-parse HEAD:scripts/wpt-exec.mjs)" = 5c05a9c1e02d00fff3e118befeffec6fce76ba71
+          python3 -Bu - <<'PY'
+          import hashlib, json, os, subprocess
+          from pathlib import Path
+
+          tmp=Path(os.environ['RUNNER_TEMP'])
+          adapter='toolchain/wtime-0.18.21/surf-host.c'
+          library=Path('out/engine.so')
+          wasm=Path('out/engine.wasm')
+          case='/css/cssom/idlharness.html'
+
+          def digest(path):
+              return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+          def run(*args):
+              subprocess.run(args,check=True)
+
+          def fixed_files():
+              return {str(p):digest(p) for p in sorted(Path('out').rglob('*')) if p.is_file() and p!=library}
+
+          def interface():
+              run('python3','-B','tools/check-aot.py','library',adapter)
+              run('python3','-B','tools/engine_layout.py','out','aot')
+              links=subprocess.check_output(['ldd','-r','out/ks-engine'],text=True)
+              assert 'not found' not in links and 'undefined symbol' not in links
+              assert str(library.resolve()) in links
+              table=subprocess.check_output(['readelf','-W','--dyn-syms',library],text=True)
+              return sorted(line.split()[-1] for line in table.splitlines() if ' wtime_aot_' in line)
+
+          def ordinary(kind, host):
+              results=tmp/'cssom-results.json'
+              summary=tmp/'cssom-summary.json'
+              for p in (results,summary):
+                  if p.exists(): p.unlink()
+              e=dict(os.environ, TESTS=str(tmp/'cssom.json'), RESULTS=str(results), SUMMARY=str(summary),
+                     KS_HOST='out/ks-serve' if host=='native' else '',
+                     WPT_LOOPBACK_SITES='1' if host=='native' else '0')
+              p=subprocess.run(['node','test/wpt-suite.mjs','--list'],env=e,stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT,timeout=150)
+              if p.returncode not in (0,1) or not results.exists() or not summary.exists():
+                  raise RuntimeError(f'No valid report for {kind} {host}: {p.returncode}')
+              data=json.loads(results.read_text())
+              s=json.loads(summary.read_text())
+              assert list(data)==[case] and s['coverage']['ok'] and s['manifest']['ok']
+              assert s['timeoutMs']==31000 and s['once'] and not s['retries'] and s['workers']==5
+              assert s['build']['gitCommit']==os.environ['SURF'] and s['build']['hostMode']==host
+              assert s['build']['ksEngineSha256']==fixed['out/ks-engine']
+              assert s['build']['ksEngineLibrarySha256']==digests[kind]
+              assert s['build']['hostSha256']==(fixed['out/ks-serve'] if host=='native' else digest('host/ks-serve.mjs'))
+              row=data[case]
+              print('CSSOM',kind,host,'actual',row['actual'],'passing',row['pass'],'failed',len(row['failed']),'retries',s['retries'])
+              return row['actual']=='PASS' and row['pass']>=497
+
+          if not __debug__: raise RuntimeError('Assertions required')
+          source=Path('build.sh').read_text()
+          guest='"toolchain/$goose/bin/goosew" src/ks_engine.goose'
+          assert source.count(guest)==1
+          old='v2026.6-1'
+          new='v2026.6-13'
+          bindings={}
+          artifacts={}
+          digests={}
+          surfaces={}
+          wasms={}
+          for kind in (old,new):
+              assert not Path('out').exists()
+              exe='toolchain/goose-to-wasm-'+kind+'-linux-x64/bin/goosew'
+              # Keep the controller, scene compiler, runtime, sandbox and all flags fixed.
+              src=source if kind==old else source.replace(guest,'"'+exe+'" src/ks_engine.goose')
+              # At the existing cleanup points record the Wasm and native adapter digests.
+              cleanup='  rm out/engine.wasm\n'
+              object_cleanup='  rm -f "out/$binary.o" out/ks-prelude.h out/ks-prelude.raw\n'
+              assert src.count(cleanup)==src.count(object_cleanup)==1
+              src=src.replace(cleanup,'  sha256sum out/engine.wasm > "$RUNNER_TEMP/module.sha256"\n'+cleanup)
+              src=src.replace(object_cleanup,'  if [[ $binary == ks-engine ]]; then sha256sum out/ks-engine.o > "$RUNNER_TEMP/adapter.sha256"; fi\n'+object_cleanup)
+              Path('compare-engine.sh').write_text(src)
+              run('bash','compare-engine.sh','--browser')
+              run('git','diff','--exit-code','HEAD')
+              assert digest(adapter)=='2c0d2954dff9a00dd94720e5712575969bb99b64d0a3ef7bfa14ee73f55ff0cc'
+              assert digest('toolchain/wtime-0.18.21/wtime-aot')=='34010ff2ae3d1723630827daa98ace141c90f2d5ba25fbbb1c453cd2ce0ae6c4'
+              assert digest(exe)=={old:'e2f52de2d59bc84151e9a2106b73ebf3c10c2b95e7cd6006b77e7c240ff9f5a9',new:'44e0a48ebb3d7b289eddf16eaeb57801012119ae96399716d53d74c8b66e394b'}[kind]
+              wasms[kind]=(tmp/'module.sha256').read_text().split()[0]
+              bindings[kind]=(tmp/'adapter.sha256').read_text().split()[0]
+              surfaces[kind]=interface()
+              digests[kind]=digest(library)
+              artifacts[kind]=fixed_files()
+              print(kind,'goosew',digest(exe),'Wasm',wasms[kind],'typed object',bindings[kind],'library',digests[kind])
+              for name in ('out/ks-serve','out/ks-engine','out/assets/web.slots','out/assets/web.seal','out/assets/host.seal'):
+                  print(kind,name,artifacts[kind][name])
+              Path('out').rename('built-'+kind)
+
+          assert wasms[old]=='85462fe4d3bdf567d77932cdefd6f98eb3a9a19622fbc3943d7158038200248d'
+          assert digests[old]=='d7091688f9f8fe109e89f8656736fa99ac3b7b1b060038640bdecd21b198f192'
+          assert artifacts[old]['out/ks-engine']=='8f1288545488f6bb096d5cc4e683566570b0cd019cef11497ffda04b345e956d'
+          assert bindings[old]==bindings[new] and surfaces[old]==surfaces[new] and surfaces[old]
+          assert artifacts[old].keys()==artifacts[new].keys()
+          changed={name for name in artifacts[old] if artifacts[old][name]!=artifacts[new][name]}
+          print('Changed files outside engine.so:',sorted(changed))
+          assert changed <= {'out/ks-engine','out/assets/web.slots'}
+          print('Matched typed adapter, exported symbols, controller, assets and seals')
+          (tmp/'cssom.json').write_text(json.dumps([case]))
+          passed=True
+          for kind in (old,new):
+              path=Path('built-'+kind)
+              path.rename('out')
+              try:
+                  fixed=artifacts[kind]
+                  assert fixed_files()==fixed and digest(library)==digests[kind] and interface()==surfaces[kind]
+                  for host in ('node','native'):
+                      ok=ordinary(kind,host)
+                      assert fixed_files()==fixed and digest(library)==digests[kind]
+                      passed=ok and passed
+              finally:
+                  Path('out').rename(path)
+          if not passed: raise SystemExit(1)
+          PY
