@@ -13,7 +13,7 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
-          fetch-depth: 2
+          fetch-depth: 3
       -
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
@@ -87,11 +87,12 @@ jobs:
       - name: Verify one isolated change against the opt-in draft
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD^)" = "ea353c62c7868d9145b5b4a368b3e61ff1e94c08"
-          test "$(git rev-parse HEAD^:src/web/2-c-css-style.js)" = "e039f68e0f6b404b17f148348d6bbd63230483c8"
+          test "$(git rev-parse HEAD~2)" = "ea353c62c7868d9145b5b4a368b3e61ff1e94c08"
+          test "$(git rev-parse HEAD~2:src/web/2-c-css-style.js)" = "e039f68e0f6b404b17f148348d6bbd63230483c8"
           test "$(git rev-parse HEAD:src/web/2-c-css-style.js)" = "75e2eb34cf2ae6e1758f35a062e56636895b1b39"
           test "$(git rev-parse HEAD:test/cssom-acceptance.mjs)" = "e501fb4976dc38df77d3ba3f52924d185972fd26"
-          git diff --name-only HEAD^ HEAD | diff -u - <<'FILES'
+          git diff --name-only HEAD~2 HEAD > "$RUNNER_TEMP/paths"
+          diff -u "$RUNNER_TEMP/paths" - <<'FILES'
           .github/workflows/inline-declarations-ea353c6.yml
           src/web/2-c-css-style.js
           test/cssom-acceptance.mjs
@@ -130,7 +131,7 @@ jobs:
               export KS_ENGINE_BACKEND="${pair%-*}" WORKERS=5
               if [[ $KS_ENGINE_BACKEND == aot ]]; then export WORKERS=3; fi
               rev=HEAD
-              if [[ $pair == *-stock ]]; then rev=HEAD^; fi
+              if [[ $pair == *-stock ]]; then rev=HEAD~2; fi
               git worktree add --detach "$RUNNER_TEMP/$pair" "$rev"
               cd "$RUNNER_TEMP/$pair"
               test ! -e out
