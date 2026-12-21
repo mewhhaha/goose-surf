@@ -200,7 +200,7 @@ async function sizeLimitOrder(page) {
         rows.push(read());
         map.set(logical,CSS.px(64));
         rows.push(read());
-        // A limit from the opposite group must not cause the write to move.
+        // Preserve the existing order across minimum and maximum groups.
         style.cssText = base + physical + ': 32px; ' + other;
         style.setProperty(physical,'40px');
         rows.push(read());
@@ -209,7 +209,7 @@ async function sizeLimitOrder(page) {
     }
     return results;
   },cases);
-  console.log('sizeLimits',JSON.stringify(results));
+  assert.equal(results.length,2 * cases.length);
   for (const id of ['inline','rule']) {
     for (const {base,physical,logical,other} of cases) {
       const first = [base + physical + ': 32px; ' + logical + ': 80px;','80px',80];
