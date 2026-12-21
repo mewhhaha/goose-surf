@@ -170,8 +170,6 @@ async function numericConversions(page,reference) {
     parsers:Array(3).fill('undefined')});
 }
 
-// Sample the endpoints and midpoint of each CSS Syntax identifier range,
-// plus both ends of each gap. U+D800 becomes U+FFFD during preprocessing.
 // A simple escape consumes one Unicode code point, even when it spans two
 // UTF-16 code units. Check both ends of the token and the following text.
 async function escapedIdentifiers(page) {
@@ -191,13 +189,14 @@ async function escapedIdentifiers(page) {
         style.setProperty(p,'old');
         style.setProperty(p,input);
         const specified = read();
-        style.setProperty(p,'old');
-        try { map.set(p,input); } catch (e) { rows.push([id,input,e.name]); continue; }
-        const typed = read();
         style.setProperty(p,'two words');
+        const afterInvalid = read();
+        style.setProperty(p,'old');
+        map.set(p,input);
+        const typed = read();
         let invalid;
         try { map.set(p,'two words'); } catch (e) { invalid = e.name; }
-        rows.push([id,input,specified,typed,invalid,read()]);
+        rows.push([id,input,specified,afterInvalid,typed,invalid,read()]);
       }
       style.removeProperty(p);
     }
@@ -206,11 +205,13 @@ async function escapedIdentifiers(page) {
   for (const id of ['inline','rule']) {
     for (const [input,name] of cases) {
       const values = Array(4).fill(name);
-      assert.deepEqual(rows.shift(),[id,input,values,values,'TypeError',values]);
+      assert.deepEqual(rows.shift(),[id,input,values,values,values,'TypeError',values]);
     }
   }
 }
 
+// Sample the endpoints and midpoint of each CSS Syntax identifier range,
+// plus both ends of each gap. U+D800 becomes U+FFFD during preprocessing.
 async function identifierMaps(page,reference) {
   const ranges = [[0xb7,0xb7],[0xc0,0xd6],[0xd8,0xf6],[0xf8,0x37d],[0x37f,0x1fff],
     [0x200c,0x200d],[0x203f,0x2040],[0x2070,0x218f],[0x2c00,0x2fef],[0x3001,0xd7ff],
