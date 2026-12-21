@@ -1,0 +1,76 @@
+name: Check debugger metadata ownership
+on:
+  push:
+    branches: [ci/surf-93-debug-proof]
+permissions:
+  contents: read
+jobs:
+  check:
+    if: github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      BASE: 7f39cf82bfb7c6819284ff761f0dbe02c98c943d
+      KS_SPLIT_BROWSER: '1'
+      KITESURF_TEST_DEPS: ${{ github.workspace }}/sample/examples
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Assert provenance and prepare a disposable copy
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = "$BASE"
+          test "$(git rev-parse "$BASE^{tree}")" = adf0eb0d70090f3a64928f85ac3391f8637665ef
+          git diff --exit-code "$BASE" HEAD -- . ':!.github/workflows/debug-proof-93.yml' ':!tools/debug-proof-93.py'
+          mkdir sample
+          git archive "$BASE" | tar -xf - -C sample
+          cd sample
+          touch proof-scratch
+          python3 -B ../tools/debug-proof-93.py
+          npm ci --prefix examples
+          sha256sum ../tools/debug-proof-93.py src/es_gc.goose src/ks_page.goose src/es_script_gc.goose src/native/sandbox.c scope-check.py
+      - name: Build with the standard sandbox and pinned compiler
+        id: build
+        working-directory: sample
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang pkg-config libsoup-3.0-dev libjson-c-dev libfontconfig1-dev libicu-dev libssl-dev libbrotli-dev zlib1g-dev libzstd-dev liblz4-1
+          timeout 360s bash build.sh --browser
+      - name: Shared snapshots and suspended code relocation
+        working-directory: sample
+        run: |
+          set -eu
+          status=0
+          timeout -k 5s 90s python3 -B scope-check.py >scope.out 2>scope.err || status=$?
+          grep -E '^D93 [a-z]+$|scope audit' scope.err | sort | uniq -c || true
+          test "$status" = 0
+          grep -q '^2,000 sibling closures' scope.out
+          grep -q '^Released older bytecode and constants' scope.out
+          for kind in pack shared order prefix suspended; do grep -qx "D93 $kind" scope.err; done
+          echo "Two original collector sections passed and exercised packing, sharing, nonmonotone template order, dead prefixes and suspended frames."
+      - name: Inspect retained scopes and resume on each host
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        working-directory: sample
+        run: |
+          set -eu
+          fail=0
+          checks=(debuggerScriptIdentity debuggerSiblingClosures debuggerScopesAndEval debuggerSources debuggerSessionBreakpoints compiledScripts debuggerSourcesAndAsyncStacks)
+          for host in native node; do
+            export KS_HOST=
+            if [[ "$host" == native ]]; then export KS_HOST=out/ks-serve; fi
+            timeout -k 5s 120s node test/playwright-features.mjs "${checks[@]}" >"$host.out" 2>"$host.err" || fail=1
+            grep -E '^D93 [a-z]+$|scope audit' "$host.err" | sort | uniq -c || true
+            for check in "${checks[@]}"; do
+              if grep -Eq "^ok +$check " "$host.out"; then
+                echo "PASS $host $check"
+              else
+                echo "MISSING $host $check"; fail=1
+              fi
+            done
+          done
+          exit "$fail"
