@@ -9,10 +9,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     env:
-      BASE: a50b6bc5ffacf0b6640cc794783076282e79709b
-      PROPOSAL: 8c371a0706acae8a50cbfc4ac27ccc922ab8961b
-      MERGE: c59c5941d59862a0f134d9d78945558f5792fb9a
-      TREE: 1cc8bc49590173679b910cff9ee77d27b0585f38
+      BASE: 8dc80f16dd2d347d54c5793033bc5a037073797f
+      PROPOSAL: 250ce04150dbe04bf1b18468436d3b6c06e98826
+      MERGE: 97db82b6f18eb67c5530c10e9542c2768da7490f
+      TREE: 80cc872c150b6195b8a918626879a2ed0bb37d53
     steps:
       - name: Check out only the proposed merge, with its two parents
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
