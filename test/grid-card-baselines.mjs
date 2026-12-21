@@ -12,6 +12,7 @@ import {gitRev,loadManifest} from './manifest.mjs';
 
 const {chromium} = createRequire(resolve('examples/package.json'))('playwright-core');
 const root = process.env.WPT_SRC, out = process.env.GRID_OUT || 'out/grid-card';
+assert.ok(root && process.env.CHROMIUM, 'Set WPT_SRC and CHROMIUM');
 assert.equal(gitRev(root),loadManifest().revisions.wpt);
 await mkdir(out,{recursive:true});
 const test = '/css/css-grid/alignment/grid-baseline-justify-001.html';
@@ -22,6 +23,7 @@ for (const [path,mime] of [[test,'text/html'],[ref,'text/html'],['/fonts/ahem.cs
 const server=createServer((req,res)=>{
   const file=fixtures.get(req.url);
   if (!file) return res.writeHead(404).end();
+  res.setHeader('Cache-Control','no-store');
   res.setHeader('Content-Type',file[0]);
   res.end(file[1]);
 });
@@ -35,7 +37,10 @@ for (const orientation of ['mixed','sideways']) for (const edge of ['first','las
     variants.push({orientation,edge,kind,asymmetric,id:[orientation,edge,kind,asymmetric?'margin':'plain'].join('-')});
 }
 const border=10, row=60;
-function geometry({edge,kind,asymmetric},width) {
+// The horizontal alignment context chooses alphabetic. Ahem's alphabetic
+// baseline is 80% of an em from the right or 20% from the left. First
+// baselines share a distance from the right, last ones from the left.
+function geometry({edge,kind,asymmetric,orientation},width) {
   const first=edge==='first';
   const items=[20,40,10].map((font,i)=>{
     const lines=i===0?3:1, left=asymmetric?[7,3,11][i]:0, right=asymmetric?[3,9,5][i]:0;
@@ -46,20 +51,29 @@ function geometry({edge,kind,asymmetric},width) {
   const baseline=Math.max(...items.map(i=>i.distance));
   for (const i of items) i.shift=baseline-i.distance;
   const track=width||Math.max(...items.map(i=>i.left+i.natural+i.right+i.shift));
-  for (const i of items) {
+  const boxes=[[0,0,track,row*items.length]];
+  for (const [n,i] of items.entries()) {
     const x=first?track-i.right-i.shift-i.natural:i.left+i.shift;
     i.x=kind==='self'?x:i.left;
-    i.w=kind==='self'?i.natural:track-i.left-i.right;
+    i.w=kind==='self'?i.natural:first?track-i.left-i.right:i.natural+i.shift;
     i.pad=i.x+i.w-x-i.natural;
+    boxes.push([i.x,n*row,i.w,row]);
+    // An empty inline block marks the internal line axis, which stays
+    // central for mixed text and alphabetic for sideways text.
+    const mark=x+i.natural-border-i.font*(orientation==='mixed'?.5:.8);
+    for(let j=0;j<i.lines;j++) boxes.push([mark-j*i.font,n*row,0,4]);
   }
-  return {track,items,baseline:first?track-baseline:baseline};
+  return {track,items,boxes,baseline:first?track-baseline:baseline};
 }
 function markup(v,width,fixed) {
   const {track,items}=geometry(v,width);
   const align=v.edge+' baseline';
+  // Stretch coordinates first content alignment only. Coordinate last
+  // content alignment by explicitly lining up the item's end margin.
+  const rule=v.kind==='self'?'justify-self:':v.edge==='first'?'align-content:':'justify-self:unsafe self-end;align-content:';
   const cards=items.map((i,n)=>{
     const pos=fixed?'position:absolute;top:'+n*row+'px;left:'+i.x+'px;width:'+i.w+'px;padding-right:'+i.pad+'px;':
-      'margin:0 '+i.right+'px 0 '+i.left+'px;'+(v.kind==='self'?'justify-self:':'align-content:')+align+';';
+      'margin:0 '+i.right+'px 0 '+i.left+'px;'+rule+align+';';
     return '<div style="'+pos+'font-size:'+i.font+'px">'+Array(i.lines).fill('<i></i>p').join('<br>')+'</div>';
   });
   return '<section class="grid" style="width:'+(fixed?track+'px':width?width+'px':'auto')+'">'+cards.join('')+'</section>';
@@ -105,18 +119,23 @@ async function measure(name,browser,base) {
         'i{display:inline-block;width:0;height:4px;vertical-align:baseline}#oracle .grid{display:block;height:180px}'+
         '</style><main>'+markup(v,0,false)+'</main><aside hidden id="oracle"></aside>']);
       await page.goto(base+'/cards'); await ready();
-      for(const [step,width] of [['auto',0],['wide',160],['narrow',128],['back',0]]) {
+      const states=[['auto',0],['wide',160],['narrow',128],['back',0]];
+      const live=new Map();
+      // Preserve the same grid and its layout state through both resizes.
+      for(const [step,width] of states) {
         const id=v.id+'-'+step;
         await page.evaluate(width=>{document.querySelector('main .grid').style.width=width?width+'px':'auto';},width);
-        const actual=await shot(id,192,180);
-        await page.evaluate(html=>{
-          document.querySelector('main').hidden=true;
-          const e=document.querySelector('aside');e.innerHTML=html;e.hidden=false;
-        },markup(v,width,true));
+        live.set(id,await shot(id,192,180));
+      }
+      await page.evaluate(()=>{document.querySelector('main').remove(); document.querySelector('aside').hidden=false;});
+      for(const [step,width] of states) {
+        const id=v.id+'-'+step;
+        await page.evaluate(html=>{document.querySelector('aside').innerHTML=html;},markup(v,width,true));
         const expected=await shot(id+'-static',192,180);
-        rows[id].diff=diff(actual,expected);
-        rows[id].baseline=geometry(v,width).baseline;
-        await page.evaluate(()=>{document.querySelector('aside').hidden=true;document.querySelector('main').hidden=false;});
+        const {boxes,baseline}=geometry(v,width);
+        rows[id].diff=diff(live.get(id),expected);
+        rows[id].baseline=baseline;
+        rows[id].expected=boxes;
       }
     }
   } finally {await page.close();}
@@ -142,4 +161,14 @@ try {
 } finally {
   server.close();
   await writeFile(join(out,'geometry.json'),JSON.stringify(result));
+}
+
+for(const [name,rows] of Object.entries(result)) {
+  for(const [id,sample] of Object.entries(rows)) {
+    if(!sample.expected) continue;
+    assert.deepEqual(rows[id+'-static'].boxes,sample.expected,name+' static '+id);
+    if(name==='chromium') continue;
+    assert.deepEqual(sample.boxes,sample.expected,name+' geometry '+id);
+    assert.equal(sample.diff,0,name+' crop '+id);
+  }
 }
