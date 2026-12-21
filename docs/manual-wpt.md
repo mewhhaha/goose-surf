@@ -26,7 +26,9 @@ is unavailable, record the blocker and leave the verdict empty.
 ## One directory per host and case
 
 Use `node-color`, `node-local`, `native-color` and `native-local` under a fresh
-root for each attempt. Retain the originals. A missing directory is **no-result**.
+root for each attempt. Retain the originals. Before execution, all four cards
+start at **no-result** with a null verdict. The synthetic tests use only files
+already in this repository and contribute no execution records.
 
 1. Save `attempt.json` with the exact emitted `card`. For **blocked**, add only
    `"execution":"blocked"` and a nonempty `reason`. Otherwise record
@@ -47,7 +49,12 @@ root for each attempt. Retain the originals. A missing directory is **no-result*
    `verdict` of `PASS` or `FAIL`. A missing initial cat blocks the trial.
    Preserve the emitted review digest with the receipt.
 
-The validator checks identities, recorded geometry and consistency. It cannot
-authenticate a reviewer, establish that the reported build ran or judge image
-content. Retain the build record and original observations for independent
-review. Neither a screenshot nor agreement with Chromium supplies a verdict.
+The `reviewer` field records an assertion of identity, even when its value
+looks like a hash. No field authenticates the human reviewer. The attempt
+and review digests bind the recorded bytes. They cannot establish who wrote
+the review, which build ran or what the images show. Retain the original
+build record and observations for independent review.
+
+Screenshots, scroll events and similarity to Chromium cannot award a verdict.
+Only an explicit, consistent human review of the visual or manual criteria
+can supply one.
