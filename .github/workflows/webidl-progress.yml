@@ -1,0 +1,245 @@
+name: CSSOM WebIDL page progress
+on:
+  push:
+    branches: [ci/surf-178-webidl-milestones]
+permissions:
+  contents: read
+jobs:
+  milestones:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 16
+    env:
+      KS_SPLIT_BROWSER: '1'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: 7ff88c0e1e8a316d03735de67ab5f7077585adbb
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Verify the held source and install standard dependencies
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = 7ff88c0e1e8a316d03735de67ab5f7077585adbb
+          test "$(git rev-parse HEAD^{tree})" = d8629fa207529fec904458003444919fecb4c9b0
+          python3 -B test/table-order.py
+          npm ci --prefix examples --no-audit --no-fund --silent
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends clang pkg-config libsoup-3.0-dev libjson-c-dev libfontconfig1-dev libicu-dev libssl-dev libbrotli-dev zlib1g-dev libzstd-dev liblz4-1 > "$RUNNER_TEMP/install.log" 2>&1
+      - name: Check out pinned WPT
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        env:
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: http.version
+          GIT_CONFIG_VALUE_0: HTTP/1.1
+        with:
+          repository: web-platform-tests/wpt
+          ref: ed5a113c628a2fe255aad1861b2b6e6c230b1817
+          path: .wpt-ci
+          persist-credentials: false
+      - name: Build the two matched browser packages
+        shell: bash
+        run: |
+          for kind in clang aot; do
+            test ! -d out
+            KS_ENGINE_BACKEND="$kind" bash build.sh --browser > "$RUNNER_TEMP/$kind.log" 2>&1
+            python3 -B tools/engine_layout.py out "$kind"
+            ldd -r out/ks-engine > "$RUNNER_TEMP/$kind.links" 2>&1
+            if grep -Eq 'not found|undefined symbol' "$RUNNER_TEMP/$kind.links"; then exit 1; fi
+            if [[ $kind == aot ]]; then
+              grep -Fq "$PWD/out/engine.so" "$RUNNER_TEMP/$kind.links"
+            fi
+            mkdir -p "check/$kind"
+            mv out "check/$kind/out"
+          done
+          git diff --quiet HEAD
+      - name: Compare the page output, completion and controller results
+        shell: bash
+        run: |
+          cat > tools/webidl-progress.mjs <<'JS'
+          // One ordinary CSSOM control and the complete HTML interface definition.
+          import assert from 'node:assert/strict';
+          import {spawn,execFileSync} from 'node:child_process';
+          import {once} from 'node:events';
+          import {readFileSync,writeFileSync,existsSync,mkdtempSync} from 'node:fs';
+          import {createRequire} from 'node:module';
+          import {join,resolve} from 'node:path';
+          import {setTimeout as wait} from 'node:timers/promises';
+          import {sha256File} from '../test/manifest.mjs';
+
+          const {chromium} = createRequire(resolve('examples/package.json'))('playwright-core');
+          const budget=31000, wpt=resolve(process.env.WPT_SRC || '.wpt-ci');
+          const control='/css/cssom/surf-markers.html', base='http://web-platform.test:8000';
+          const check=resolve('check');
+          const specNames=['cssom','SVG','uievents','html','dom','mathml-core'];
+          const expected={
+            clang:'93aa6648deb86c5146558be15f0abfd8a1a05d02fcb1341a23e3d111c97bf388',
+            aot:'8f1288545488f6bb096d5cc4e683566570b0cd019cef11497ffda04b345e956d'
+          };
+          const shared={
+            'ks-serve':'892bd9104af2e8a4896a4ec1085048640ff326730b6253233f0e9120239ba569',
+            'assets/host.js':'406601a6f0e8472cba7388924ca2cef1f7077b11ca352d02ff594b1ad2a3a9fe',
+            'assets/web.js':'5a13e669c336d4ec203ebc1098d3b827691d8a2d52cdcd2684153acf612b0250',
+            'assets/host.seal':'cef40a0a353324f2c178cbfda7e5465e9630896caf4fd70dfa917944fe55748a',
+            'assets/web.seal':'ca945f0bbf624cda394d4eed57d8fa8ac900adbb036b68d1033d953c4e3439bf'
+          };
+          function verify() {
+            const revision = execFileSync('git',['rev-parse','HEAD^{tree}'],{encoding:'utf8'}).trim();
+            assert.equal(revision,'d8629fa207529fec904458003444919fecb4c9b0');
+            execFileSync('git',['diff','--exit-code','HEAD','--','host','src','test','examples']);
+            for (const kind of ['clang','aot']) {
+              const out=join(check,kind,'out');
+              execFileSync('python3',['-B','tools/engine_layout.py',out,kind]);
+              assert.equal(sha256File(join(out,'ks-engine')),expected[kind]);
+              for (const [file,sha] of Object.entries(shared)) assert.equal(sha256File(join(out,file)),sha);
+              if(kind==='aot') assert.equal(sha256File(join(out,'engine.so')),'d7091688f9f8fe109e89f8656736fa99ac3b7b1b060038640bdecd21b198f192');
+            }
+            console.log('Matched both engines, sibling library, host and startup files');
+          }
+          const timeout = new Error('deadline');
+          async function bounded(promise, ms = budget) {
+            let timer;
+            try {
+              return await Promise.race([promise, new Promise((_, reject) => {
+                timer = setTimeout(() => reject(timeout), ms);
+              })]);
+            } finally { clearTimeout(timer); }
+          }
+
+          let phase = 'setup', server;
+          async function startWpt() {
+            if(server) return;
+            phase='pinned WPT availability';
+            assert(existsSync(join(wpt,'.git')));
+            const git=(...args)=>execFileSync('git',['-C',wpt,...args],{encoding:'utf8'}).trim();
+            assert.equal(git('rev-parse','HEAD'),'ed5a113c628a2fe255aad1861b2b6e6c230b1817');
+            git('diff','--exit-code','HEAD','--','interfaces','resources','css/cssom');
+            assert.equal(git('rev-parse','HEAD:css/cssom/idlharness.html'),'a54b77a3b94eb66b67b0b73a06033479bcd476ba');
+            const cssom = readFileSync(join(wpt,'css/cssom/idlharness.html'),'utf8');
+            const prefix = cssom.split('<script>')[0];
+            assert(prefix.includes('xmlssPiIframe') && !prefix.includes('idl_test('));
+            writeFileSync(wpt + control, prefix + [
+              '<output id="surfMark">ready</output>',
+              '<script>',
+              'self.surfFinished = -1;',
+              'add_completion_callback((tests, status) => {',
+              '  self.surfFinished = status.status === 0 && tests.length === 1 && tests[0].status === 0 ? 1 : 0;',
+              '});',
+              'const waitForLoad = new Promise(r => addEventListener("load", r));',
+              'promise_test(async () => {',
+              '  await waitForLoad;',
+              '  assert_equals(document.getElementById("styleElement").sheet.cssRules[4].style.color, "green");',
+              '}, "Read a style after load");',
+              '</script>'
+            ].join('\n'), {flag:'wx'});
+            phase='loopback WPT server';
+            const dir=mkdtempSync(join(check,'wpt-'));
+            const config=join(dir,'config.json');
+            writeFileSync(config,JSON.stringify({check_subdomains:false,server_host:'127.0.0.1',
+              bind_address:true,ports:{http:[8000,8001],https:[8443,8444],ws:[8002],wss:[8445]}}));
+            const ready=()=>fetch('http://127.0.0.1:8000/resources/testharness.js')
+              .then(async r=>{await r.arrayBuffer();return r.ok},()=>false);
+            assert(!await ready());
+            server=spawn('python3',['wpt','serve','--config',config,'--no-h2'],{cwd:wpt,stdio:'ignore',detached:true});
+            for(let i=0;i<300 && !await ready();i++)await wait(200);
+            assert(await ready());
+          }
+
+          // Only report category, count and marker transitions. Never serialize source, errors or stacks.
+          function parseInPage({index,spec}) {
+            const output=document.getElementById('surfMark');
+            function mark(value) {
+              output.textContent=spec+' '+value;
+              console.log('surf-marker '+output.textContent);
+            }
+            mark('entered');
+            try {
+              const parsed=WebIDL2.parse(surfSpecs[index].idl,{sourceName:spec});
+              surfTrees[index]=parsed;
+              mark('returned '+parsed.length);
+              return parsed.length;
+            } catch (e) {
+              const types=['TypeError','ReferenceError','RangeError','SyntaxError','WebIDLParseError','Error'];
+              const category=types.includes(e?.name)?e.name:'other';
+              mark('caught '+category);
+              return 'caught '+category;
+            }
+          }
+          const valid=/^(cssom|html) (ready|entered|returned [0-9]+|caught (TypeError|ReferenceError|RangeError|SyntaxError|WebIDLParseError|Error|other))$/;
+          async function compare(kind) {
+            phase=kind+' host startup';
+            const out=join(check,kind,'out');
+            const host=spawn(process.execPath,['--import',resolve('test/wpt-hosts.mjs'),resolve('host/ks-serve.mjs'),
+              '--port','0','--engine',join(out,'ks-engine'),'--assets',join(out,'assets')],
+              {stdio:['ignore','pipe','ignore'],env:{...process.env,KS_TOUCH:'1'}});
+            let browser, ended=false;
+            host.once('exit',()=>{ended=true});
+            try {
+              const [line]=await bounded(Promise.race([once(host.stdout,'data'),once(host,'exit')]),10000);
+              const ws=/ws:\S+/.exec(String(line))?.[0];
+              assert(ws);
+              browser=await bounded(chromium.connectOverCDP(ws));
+              phase=kind+' page creation';
+              const page=await bounded(browser.contexts()[0].newPage());
+              page.setDefaultTimeout(budget);
+              page.once('crash',()=>{ended=true});
+              page.once('close',()=>{ended=true});
+              page.on('console',event=>{
+                const s=event.text();
+                if (s.startsWith('surf-marker ') && valid.test(s.slice(12))) console.log(kind,'page',s.slice(12));
+              });
+              phase=kind+' document readiness';
+              assert(await bounded(page.evaluate('document.body !== null')));
+              console.log(kind,'page ready');
+              await startWpt();
+              phase=kind+' fixture delivery';
+              await bounded(page.goto(base+control,{waitUntil:'load'}));
+              assert(await bounded(page.evaluate('surfFinished === 1')));
+              const lengths=await bounded(page.evaluate(names=>Promise.all(names.map(globalThis.fetch_spec)).then(results=>{
+                self.surfSpecs=results;
+                self.surfTrees=[];
+                return results.map(r=>r.idl.length);
+              }),specNames));
+              assert.deepEqual(lengths,[6704,21756,4731,111777,23609,545]);
+              for (const [spec,index,count] of [['cssom',0,27],['html',3,424]]) {
+                phase=kind+' '+spec+' before';
+                assert(!ended);
+                const ready=await bounded(page.evaluate(name=>{
+                  const marker=document.getElementById('surfMark');
+                  marker.textContent=name+' ready';
+                  return marker.textContent;
+                },spec));
+                assert.equal(ready,spec+' ready');
+                console.log(kind,'visible',ready);
+                phase=kind+' '+spec+' call delivery';
+                const result=await bounded(page.evaluate(parseInPage,{index,spec}));
+                const status=typeof result==='number'?'returned '+result:result;
+                assert(valid.test(spec+' '+status));
+                console.log(kind,'controller',spec,status);
+                phase=kind+' '+spec+' marker delivery';
+                assert(!ended);
+                const visible=await bounded(page.evaluate('document.getElementById("surfMark").textContent'));
+                assert.equal(visible,spec+' '+status);
+                console.log(kind,'visible',visible);
+                assert.equal(result,count);
+              }
+            } finally {
+              if(ended)console.log(kind,'session ended, stopping');
+              if(browser)await bounded(browser.close(),5000).catch(()=>{});
+              host.kill();
+            }
+          }
+
+          try {
+            verify();
+            await compare('clang');
+            await compare('aot');
+          } catch (err) {
+            console.log('STOP',phase,err===timeout || err.name==='TimeoutError'?'deadline':'incomplete');
+            process.exitCode=1;
+          } finally {
+            if(server && server.exitCode===null && server.signalCode===null)process.kill(-server.pid);
+          }
+          JS
+          node tools/webidl-progress.mjs 2>"$RUNNER_TEMP/diagnostic.log"
