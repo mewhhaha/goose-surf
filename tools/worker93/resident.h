@@ -4,7 +4,7 @@
 #include <unistd.h>
 #include <malloc.h>
 #include <fcntl.h>
-static const unsigned char *worker93_root;
+const unsigned char *worker93_root;
 static const struct {int off,dict;} worker93_fields[]={WORKER_LAYOUT};
 _Static_assert(sizeof(GArray)==24,"expected native array layout");
 int64_t check93(void) {

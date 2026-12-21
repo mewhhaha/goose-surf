@@ -90,18 +90,23 @@ def insert(d,compiler):
     schema=layout(compiler)
     Path('raw/fields.json').write_text(json.dumps(schema))
     table=','.join('{%d,%d}'%(o,t=='dictionary') for n,t,o in schema)
-    p,=[p for p in d.glob('unit-*.c') if 'G_ASM_SYM("report93")' in p.read_text()]
-    src=p.read_text()
-    assert 'typedef GRef g_t8;' in src
-    assert len(re.findall(r'g_fn_bdf913aadc75\(g_base\+',src))==2
-    # es.gc_text_size is the last field read on both the inlined and ordinary paths.
-    for val,ref in [(271,272),(6759,6760)]:
-        key=f'GRef g_v{ref}=g_v{val}+(uintptr_t)362;'
-        assert f'g_t8 g_v{val}=' in src
-        src=replace(src,key,key+f'\nworker93_root=g_ptr(g_v{val});')
-    hook='#define g_ext_3c90f9f261d5 check93'
+    units={p:p.read_text() for p in d.glob('unit-*.c')}
+    # Internal compiler numbering and unit placement vary with the checkout path.
+    # Require the exact field read used for argument 10, on both emitted paths.
+    sym,=[m for src in units.values() for m in re.findall(
+        r'extern \w+ g_ext_([a-f0-9]{12})\(.*?G_ASM_SYM\("report93"\)',src)]
+    sites=0
+    for p,src in units.items():
+        for call in list(re.finditer(r'^g_fn_'+sym+r'\(g_base\+\d+,((?:g_v\d+,){10}g_v\d+)\);',src,re.M))[::-1]:
+            arg=call[1].split(',')[9]
+            m=re.search(r'(g_t\d+) (g_v\d+)=g_l\d+;\nGRef (g_v\d+)=\2\+\(uintptr_t\)362;\n'
+                        r'g_t\d+ '+arg+r'=g_load_nn_\d+\(\3\);\ng_t\d+ g_v\d+=g_l\d+;\n\Z',src[:call.start()])
+            assert m and 'typedef GRef '+m[1]+';' in src,(p.name,src[call.start()-195:call.end()])
+            src=src[:call.start()]+'extern const unsigned char *worker93_root; worker93_root=g_ptr('+m[2]+');\n'+src[call.start():]
+            sites+=1
+        if src!=units[p]:p.write_text(src)
+    assert sites==2,sites
     hdr=replace((here/'resident.h').read_text(),'WORKER_LAYOUT',table)
-    src=replace(src,'#ifdef GOOSE_C_HEADERS\n'+hook,hdr+'\n#ifdef GOOSE_C_HEADERS\n'+hook)
-    p.write_text(src)
+    with (d/'unit-entry.c').open('a') as f:f.write('\n'+hdr)
 if len(sys.argv)==1:prepare()
 else:insert(Path(sys.argv[1]),sys.argv[2])
