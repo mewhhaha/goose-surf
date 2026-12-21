@@ -1,0 +1,306 @@
+name: Check six pinned print counter cases on Surf 0269dee3
+on:
+  push:
+    branches: [bob/surf-counter-bounds-233]
+permissions:
+  contents: read
+jobs:
+  pdf:
+    if: github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          ref: 0269dee3a68fa412289ad2f8e568f2aa122d4403
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+      - name: Install browser build dependencies
+        id: deps
+        run: |
+          sudo apt-get -o Dir::Etc::SourceList=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::SourceParts=- update
+          sudo apt-get -o Dir::Etc::SourceList=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::SourceParts=- install -y --no-install-recommends clang binutils pkg-config libsoup-3.0-dev libjson-c-dev libfontconfig1-dev libicu-dev libssl-dev libbrotli-dev zlib1g-dev libzstd-dev liblz4-1 poppler-utils qpdf python3-yaml
+          npm ci --prefix examples
+
+      - name: Build regular Surf entries on the exact reviewed counter revision
+        id: build
+        run: |
+          test "$(git rev-parse HEAD)" = 0269dee3a68fa412289ad2f8e568f2aa122d4403
+          test "$(git rev-parse HEAD^{tree})" = 938e8136df3953d23431fd0c20ffa37793454e99
+          git show -s --format='%H %T'
+          KS_SPLIT_BROWSER=1 bash build.sh --browser
+      - name: Check out pinned Web Platform Tests
+        id: wpt
+        if: ${{ !cancelled() && (github.job == 'chromium' || steps.build.outcome == 'success') }}
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        env:
+          # Large shallow packs can get canceled on the HTTP/2 transport.
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: http.version
+          GIT_CONFIG_VALUE_0: HTTP/1.1
+        with:
+          repository: web-platform-tests/wpt
+          ref: ed5a113c628a2fe255aad1861b2b6e6c230b1817
+          path: .wpt-ci
+          persist-credentials: false
+      - name: Install the pinned Chromium shell
+        id: shell_setup
+        env:
+          WPT_SRC: ${{ github.workspace }}/.wpt-ci
+          KITESURF_SRC: ${{ github.workspace }}/.kitesurf-wpt-ci
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/surf-browser
+          ONCE: '1'
+          WORKERS: '2'
+          TIMEOUT: '31000'
+          VERIFY_MANIFEST: '1'
+        run: |
+          node examples/node_modules/playwright-core/cli.js install chromium --only-shell
+          # Locate the installed shell directly rather than allowing a system
+          # Chromium to change the reference browser between runs.
+          shell="$(find "$PLAYWRIGHT_BROWSERS_PATH" -type f -name chrome-headless-shell -print -quit)"
+          test -x "$shell"
+          # Ubuntu 24.04 restricts unprivileged user namespaces. Allow only
+          # this root-owned reference binary to create its own sandbox.
+          sudo install -d -m 0755 /opt/goose-surf-ci-chromium
+          sudo cp -R -- "$(dirname "$shell")"/. /opt/goose-surf-ci-chromium/
+          export CHROMIUM=/opt/goose-surf-ci-chromium/chrome-headless-shell
+          profile="$(mktemp "$RUNNER_TEMP/surf-chromium-profile.XXXXXX")"
+          cat >"$profile" <<'PROFILE'
+          abi <abi/4.0>,
+          include <tunables/global>
+          profile goose-surf-ci-chromium /opt/goose-surf-ci-chromium/chrome-headless-shell flags=(unconfined) {
+            userns,
+          }
+          PROFILE
+          sudo apparmor_parser -r "$profile"
+          "$CHROMIUM" --version | grep -F '159.0.8154.6'
+
+      - name: Retrieve only the immutable print diagnostic
+        id: prototype
+        if: ${{ !cancelled() && steps.shell_setup.outcome == 'success' }}
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: 187ddb197359d95a48687b858f81f2079cc92d33
+          path: .print-sample
+          sparse-checkout-cone-mode: false
+          sparse-checkout: /test/print-wpt.mjs
+      - name: Verify the pinned manifest and select only the six planned comparisons
+        id: inventoried
+        if: ${{ !cancelled() && steps.prototype.outcome == 'success' && steps.wpt.outcome == 'success' }}
+        run: |
+          mkdir -p out/receipts
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          test "$(git -C .print-sample rev-parse HEAD)" = 187ddb197359d95a48687b858f81f2079cc92d33
+          echo "24eb0a14de64ab0c9c2e283a5512ca817db64af8fd853cdb4d818f19a8e23b9b  /opt/goose-surf-ci-chromium/chrome-headless-shell" | sha256sum -c -
+          echo "030d0afa1d12515b8fa5ac2850444117b26833670bb88d1560fc016b345906bf  examples/package-lock.json" | sha256sum -c -
+          git show -s --format='%H %T' >out/receipts/source.txt
+          echo "$GITHUB_SHA $GITHUB_RUN_ID $GITHUB_RUN_ATTEMPT" >>out/receipts/source.txt
+          git -C .wpt-ci rev-parse HEAD >>out/receipts/source.txt
+          git -C .print-sample rev-parse HEAD >>out/receipts/source.txt
+          node -v >>out/receipts/source.txt
+          dpkg-query -W poppler-utils qpdf >>out/receipts/source.txt
+          if command -v fc-match >/dev/null; then fc-match serif >>out/receipts/source.txt; fi
+          sha256sum out/ks-engine out/ks-serve host/ks-serve.mjs examples/package-lock.json /opt/goose-surf-ci-chromium/chrome-headless-shell >out/receipts/build.sha256
+          cd .wpt-ci
+          PYTHONPATH=tools:tools/third_party/atomicwrites:tools/third_party/html5lib:tools/third_party/six:tools/third_party/webencodings python3 -B -c 'from manifest.update import main;main()' --no-download --rebuild --no-parallel --cache-root ../out/manifest-cache -p ../out/MANIFEST.json
+          cd ..
+          python3 -B tools/print-ledger.py out/MANIFEST.json >out/inventory.json
+          python3 -B - <<'PYTHON'
+          from pathlib import Path
+          import hashlib, json, subprocess
+          def sha(b):
+              return hashlib.sha256(b).hexdigest()
+          raw=Path('out/inventory.json').read_bytes()
+          assert sha(raw)=='22090643b6f8d0592df5af7d5c4de17aa0d14d6292bb7ac9f89c42e83d765d49'
+          ledger=json.loads(raw)
+          pin=ledger['pin']
+          urls=['/css/css-page/margin-boxes/content-%03d-print.html'%n for n in range(4,10)]
+          rows=[]
+          docs={}
+          for u in urls:
+              r,=[r for r in ledger['rows'] if r['url']==u]
+              assert r['evidence']=='no-record' and r['meta']=={} and len(r['refs'])==1 and r['refs'][0][1]=='=='
+              for path in (u,r['refs'][0][0]):
+                  spec=pin+':'+path[1:]
+                  data=subprocess.check_output(['git','show',spec],cwd='.wpt-ci')
+                  blob=subprocess.check_output(['git','rev-parse',spec],cwd='.wpt-ci',text=True).strip()
+                  docs[path]={'gitBlob':blob,'sha256':sha(data)}
+              rows.append({k:r[k] for k in ('url','meta','refs','evidence')} | {'blob':docs[u]['gitBlob']})
+          selection=dict(pin=pin,manifestSha256=ledger['manifestSha256'],rows=rows,documents=docs)
+          payload=json.dumps(selection,sort_keys=True,separators=(',',':')).encode()
+          assert sha(payload)=='c6b2433c692888ba2f78a89cbb328b76818d2a4ae4c964d363e8dfe68d653da8'
+          Path('out/receipts/selection.json').write_bytes(payload)
+          # Build an out-of-tree driver with only the imports and final cohort selection changed.
+          original=Path('.print-sample/test/print-wpt.mjs').read_bytes()
+          assert sha(original)=='3d6ff94aefe66dc322b088e36e62bb238c2ecb3313fc4860e7c5fa6322d3eaf6'
+          driver=original.decode().replace("from './","from '../test/")
+          selector='await run(rows.filter(r=>!r.reason));'
+          assert driver.count(selector)==1
+          driver=driver.replace(selector,'''const selected = JSON.parse(readFileSync('out/receipts/selection.json')).rows.map(expected => {
+                const row = rows.find(r=>r.url===expected.url);
+                assert.equal(row.reason,'outside reviewed sample');
+                assert.deepEqual([row.blob,row.refs,row.meta],[expected.blob,expected.refs,expected.meta]);
+                return expected;
+              });
+              assert.equal(selected.length,6);
+              await run(selected);''')
+          Path('out/print-six.mjs').write_text(driver)
+          PYTHON
+          git diff --exit-code
+          sha256sum out/print-six.mjs out/receipts/selection.json out/MANIFEST.json >>out/receipts/build.sha256
+          echo "a1bab6804bfc308f8d2800dd9011f2b08d1f9b112b5f298dc99fa71a85816dc8  out/print-six.mjs" | sha256sum -c -
+          node out/print-six.mjs self-test
+          WPT_SRC=.wpt-ci WPT_MANIFEST=out/MANIFEST.json node out/print-six.mjs inventory >/dev/null
+      - name: Collect each first attempt with both Surf hosts and pinned Chromium
+        id: collect
+        if: ${{ !cancelled() && steps.inventoried.outcome == 'success' }}
+        env:
+          WPT_SRC: .wpt-ci
+          WPT_MANIFEST: out/MANIFEST.json
+          CHROMIUM: /opt/goose-surf-ci-chromium/chrome-headless-shell
+          KS_HOST: out/ks-serve
+        run: |
+          set -o pipefail
+          rc=0
+          timeout 120s node out/print-six.mjs node 2>&1 | tee out/receipts/node.log || rc=1
+          timeout 180s node out/print-six.mjs native 2>&1 | tee out/receipts/native.log || rc=1
+          timeout 120s node out/print-six.mjs chromium 2>&1 | tee out/receipts/chromium.log || rc=1
+          exit "$rc"
+      - name: Collect independent repeat, screen, order and signed counter observations
+        if: always() && steps.inventoried.outcome == 'success' && steps.collect.outcome == 'success'
+        env:
+          CHROMIUM: /opt/goose-surf-ci-chromium/chrome-headless-shell
+          KS_HOST: out/ks-serve
+        run: |
+          cat >out/controls.mjs <<'JS'
+          import assert from 'node:assert/strict';
+          import { execFileSync, spawn } from 'node:child_process';
+          import { createHash } from 'node:crypto';
+          import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+          import { createRequire } from 'node:module';
+          import { join, resolve } from 'node:path';
+          import { createInterface } from 'node:readline';
+          import { buildIds, gitRev, sha256File } from '../test/manifest.mjs';
+          const {chromium} = createRequire(resolve('examples')+'/')('playwright-core');
+          const sha = bytes => createHash('sha256').update(bytes).digest('hex');
+          const mode = process.argv[2];
+          assert(['node','native','chromium'].includes(mode));
+          const dir = 'out/controls/'+mode;
+          mkdirSync(dir,{recursive:true});
+          const options = {width:'5in',height:'3in',printBackground:true,preferCSSPageSize:true,
+            margin:{top:'0.5in',right:'0.5in',bottom:'0.5in',left:'0.5in'}};
+          const report = {mode,commit:gitRev('.'),tree:execFileSync('git',['rev-parse','HEAD^{tree}'],{encoding:'utf8'}).trim(),
+            run:process.env.GITHUB_RUN_ID,attempt:process.env.GITHUB_RUN_ATTEMPT,paper:options,dpi:96,cases:[]};
+          const save=()=>writeFileSync(join(dir,'results.json'),JSON.stringify(report,null,2)+'\n');
+          let host,browser;
+          const top=label=>'@top-center {text-align:left;vertical-align:top;content:'+label+'}';
+          const count=top('"Page " counter(page) " / " counter(pages)');
+          const pair=(a,b)=>'@page{'+top('"Page '+a+' / 2"')+'} @page:left{'+top('"Page '+b+' / 2"')+'}';
+          const documents={
+            plain:'',
+            suppressed:'@page { @top-center {content:none; background:red} @bottom-center {content:normal;background:green} }',
+            literal:'@page{'+top('"Report"')+'}',
+            literalParts:'@page{'+top('"Rep" "ort"')+'}',
+            defaultNumbers:'@page{'+count+'}',
+            expectedDefault:pair(1,2),
+            ordering:'@page{counter-reset:page 7; counter-increment:page 2;'+count+'} @page:left{counter-set:page 4}',
+            expectedOrder:pair(9,4),
+            // One step to each signed 32-bit endpoint, then one unit beyond. The
+            // existing element counter policy retains the endpoint on that second step.
+            high:'@page{counter-increment:page 1;'+count+'} @page:first{counter-reset:page 2147483646}',
+            expectedHigh:pair(2147483647,2147483647),
+            low:'@page{counter-increment:page -1;'+count+'} @page:first{counter-reset:page -2147483647}',
+            expectedLow:pair(-2147483648,-2147483648),
+            // The first sheet overshoots from a reset. The next takes one step in range.
+            highReset:'@page{'+count+'} @page:first{counter-reset:page 2147483646; counter-increment:page 2}',
+            expectedHighReset:pair(2147483646,2147483647),
+            lowReset:'@page{counter-increment:page -1;'+count+'} @page:first{counter-reset:page -2147483647; counter-increment:page -2}',
+            expectedLowReset:pair(-2147483647,-2147483648),
+          };
+          async function capture(name,css) {
+            const row={name,prints:[]};report.cases.push(row);save();
+            const page=await browser.newPage();
+            try {
+              const markup='<!doctype html><style>body{margin:0;print-color-adjust:exact}div{height:40px;background:blue}div+div{break-before:page;background:green}'+css+'</style><div></div><div></div>';
+              row.document=sha(markup);
+              await page.setContent(markup);
+              await page.evaluate(()=>document.fonts.ready.then(()=>true));
+              if(mode==='chromium')await page.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done(true)))));
+              async function view(label) {
+                const screen=await page.screenshot();
+                writeFileSync(join(dir,name+'-'+label+'.png'),screen);
+                const dom=await page.evaluate(()=>({html:document.documentElement.outerHTML,ready:document.readyState,
+                  scroll:[scrollX,scrollY],rects:Array.from(document.querySelectorAll('div'),el=>{const r=el.getBoundingClientRect();return [r.left,r.top,r.width,r.height]})}));
+                return {screen:sha(screen),dom:sha(dom.html),ready:dom.ready,scroll:dom.scroll,rects:dom.rects};
+              }
+              row.before=await view('before');
+              for (let print=1;print<=2;print++) {
+                const prefix=join(dir,name+'-'+print),pdf=prefix+'.pdf';
+                await page.pdf({...options,path:pdf});
+                const entry={pdf:sha256File(pdf),after:await view('after'+print),pages:[]};
+                row.prints.push(entry);save();
+                execFileSync('qpdf',['--check',pdf]);
+                const n=Number(execFileSync('qpdf',['--show-npages',pdf]));
+                assert(Number.isInteger(n) && n>0 && n<=64);
+                execFileSync('pdftoppm',['-r','96',pdf,prefix]);
+                for(let number=1;number<=n;number++){
+                  const raw=readFileSync(prefix+'-'+String(number).padStart(String(n).length,'0')+'.ppm');
+                  const header=/^P6\s+(\d+)\s+(\d+)\s+255\n/.exec(raw.toString('ascii',0,64));
+                  assert(header);
+                  const width=Number(header[1]),height=Number(header[2]),rgb=raw.subarray(header[0].length);
+                  assert.equal(rgb.length,width*height*3);
+                  const text=execFileSync('pdftotext',['-layout','-f',String(number),'-l',String(number),pdf,'-'],{encoding:'utf8'}).trim();
+                  entry.pages.push({number,width,height,rgb:sha(rgb),text});
+                }
+                save();
+              }
+              console.log(mode,name,row.prints.map(p=>p.pages.map(f=>f.text)));
+            } catch(error) {
+              row.error=String(error.message).slice(0,300);process.exitCode=1;
+            } finally {save();await page.close();}
+          }
+          try {
+            if(mode==='chromium'){
+              browser=await chromium.launch({executablePath:process.env.CHROMIUM,chromiumSandbox:true});
+              assert.equal(browser.version(),'159.0.8154.6');
+              report.build={version:browser.version(),sha256:sha256File(process.env.CHROMIUM)};
+            } else {
+              const command=mode==='native'?[process.env.KS_HOST||'out/ks-serve']:[process.execPath,'host/ks-serve.mjs'];
+              report.build=buildIds({hostPath:mode==='native'?command[0]:null});
+              host=spawn(command[0],[...command.slice(1),'--port','0'],{stdio:['ignore','pipe','inherit']});
+              const lines=createInterface({input:host.stdout});
+              const first=await lines[Symbol.asyncIterator]().next();
+              const endpoint=first.value?.match(/ws:\/\/\S+/)?.[0];
+              assert(endpoint);
+              browser=await chromium.connectOverCDP(endpoint);
+            }
+            save();
+            for(const [name,css] of Object.entries(documents))await capture(name,css);
+          } finally {await browser?.close();host?.kill();save();}
+          JS
+          sha256sum out/controls.mjs >>out/receipts/build.sha256
+          set -o pipefail
+          rc=0
+          timeout 120s node out/controls.mjs node 2>&1 | tee out/receipts/node-controls.log || rc=1
+          timeout 180s node out/controls.mjs native 2>&1 | tee out/receipts/native-controls.log || rc=1
+          timeout 120s node out/controls.mjs chromium 2>&1 | tee out/receipts/chromium-controls.log || rc=1
+          exit "$rc"
+      - name: Verify unchanged producer and inputs
+        if: always() && steps.inventoried.outcome == 'success'
+        run: |
+          git diff --exit-code
+          sha256sum -c out/receipts/build.sha256
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: print-counter-233
+          path: |
+            out/receipts/
+            out/print-wpt-*/
+            out/controls.mjs
+            out/controls/
+            out/print-six.mjs
+          retention-days: 7
