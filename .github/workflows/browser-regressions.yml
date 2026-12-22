@@ -52,6 +52,10 @@ on:
         type: string
   workflow_dispatch:
     inputs:
+      reflection_255:
+        description: Exact reviewed diagnostic branch commit for the paired Node reflection check
+        type: string
+        default: ''
       cold_pr_baseline:
         description: Time the serial PR checks with split compilation and fresh Chromium results
         type: boolean
@@ -91,7 +95,7 @@ jobs:
   # Main, manual diagnostics, forks and Dependabot keep the single-runner
   # path. Both modes use the same step definitions and the same final gate.
   serial:
-    if: ${{ !(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]' && vars.GOOSE_SURF_SERIAL_BROWSER != '1') }}
+    if: ${{ !(github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/bob/surf-255-reflection-timing' && inputs.reflection_255 != '') && !(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]' && vars.GOOSE_SURF_SERIAL_BROWSER != '1') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     env:
@@ -550,7 +554,7 @@ jobs:
           WORKERS: ${{ env.KS_ENGINE_BACKEND == 'aot' && '3' || '5' }}
           TIMEOUT: '31000'
           VERIFY_MANIFEST: '1'
-        run: |
+        run: &measure_selected_wpt |
           export TESTS="$PWD/out/pr-wpt/tests.json"
           # The runner can return 1 for known conformance misses. A missing
           # outcome or a mismatched selection is still a CI failure.
@@ -2145,7 +2149,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     needs: [serial, compile, chromium, node, native, contracts, rendering]
-    if: always()
+    if: ${{ always() && !(github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/bob/surf-255-reflection-timing' && inputs.reflection_255 != '') }}
     steps:
       - name: Require every job in the selected mode
         if: always()
@@ -2265,3 +2269,88 @@ jobs:
           path: out/pr-wpt/
           if-no-files-found: error
           retention-days: 7
+
+  # Branch-only investigation. This is never a replacement for PR qualification.
+  reflection_255:
+    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/bob/surf-255-reflection-timing' && inputs.reflection_255 != '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      BEFORE: 271fa4df69cbde54285910074c205d30755b3a25
+      AFTER: 4088846c90d285f08aa0cd842f66f700cbede383
+    steps:
+      - name: Require the reviewed diagnostic commit and one initial attempt
+        env:
+          REVIEWED: ${{ inputs.reflection_255 }}
+          MIXED: ${{ inputs.cold_pr_baseline || inputs.runtime_benchmarks || inputs.frame_retention || inputs.cold_canvas || inputs.repaint_ab || inputs.animation_ab }}
+        run: |
+          test "$GITHUB_REPOSITORY" = mewhhaha/goose-surf
+          test "$GITHUB_SHA" = "$REVIEWED"
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          test "$MIXED" = false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 4
+      - name: Verify diagnostic ancestry and isolate the original trees
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = f7a6c3c0789bfe9f125abe8551c950073befce9e
+          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/browser-regressions.yml
+          git worktree add --detach "$RUNNER_TEMP/before" "$BEFORE"
+          git worktree add --detach "$RUNNER_TEMP/after" "$AFTER"
+      - *node_setup
+      - *deps
+      - name: Build the same way as the Node PR producer before applying timing hooks
+        id: build
+        env:
+          KS_SPLIT_BROWSER: '1'
+          KS_BUILD_TIMINGS: '1'
+        run: |
+          for side in before after; do
+            cd "$RUNNER_TEMP/$side"
+            bash build.sh --browser
+            python3 -B tools/engine_layout.py out "$KS_ENGINE_BACKEND"
+            git diff --quiet HEAD
+            cp "$GITHUB_WORKSPACE"/test/{wpt-suite,reflection-timing}.mjs test/
+            git add -- test/wpt-suite.mjs test/reflection-timing.mjs
+            if [[ $side == before ]]; then
+              test "$(git write-tree)" = 9ac0df7ab342c09e80f8f9b5b84c98beebabfe03
+            else
+              test "$(git write-tree)" = 2e0950d0607b21047e07c7cb3372536943ad7dff
+            fi
+          done
+      - *wpt
+      - *upstream
+      - *runner_deps
+      - *select_tests
+      - name: Require both unchanged Node checks and log only the selected timings
+        env:
+          HOST_CHECKS: *measure_selected_wpt
+          WPT_SRC: ${{ github.workspace }}/.wpt-ci
+          KITESURF_SRC: ${{ github.workspace }}/.kitesurf-wpt-ci
+          WPT_HOST_KIND: node
+          WORKERS: '5'
+          ONCE: '1'
+          TIMEOUT: '31000'
+          VERIFY_MANIFEST: '1'
+          KS_REFLECTION_TIMING: '1'
+        run: |
+          failed=0
+          for side in before after; do
+            cd "$RUNNER_TEMP/$side"
+            mkdir -p out/pr-wpt
+            cp "$GITHUB_WORKSPACE"/out/{query,form}-tests.json out/
+            cp "$GITHUB_WORKSPACE/out/pr-wpt/tests.json" out/pr-wpt/
+            rc=0
+            bash -eo pipefail -c "$HOST_CHECKS" >/dev/null 2>&1 || rc=$?
+            echo "$side $(git rev-parse HEAD) $(git write-tree) Node check exit $rc"
+            if [[ -f out/reflection-timing.json ]]; then
+              cat out/reflection-timing.json
+            else
+              echo "::error::Missing $side timing receipt"
+              failed=1
+            fi
+            if (( rc != 0 )); then failed=1; fi
+          done
+          exit "$failed"
