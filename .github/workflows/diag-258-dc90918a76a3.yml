@@ -1,0 +1,66 @@
+name: Surf 258 local media callbacks
+on:
+  push:
+    branches: [bob/diag-258-dc90918a76a3]
+permissions:
+  contents: read
+
+jobs:
+  media:
+    if: >-
+      github.repository == 'mewhhaha/goose-surf' && github.repository_id == '1488808268' &&
+      github.actor_id == '3399205' && github.actor == github.repository_owner &&
+      github.ref == 'refs/heads/bob/diag-258-dc90918a76a3' && github.run_attempt == '1' &&
+      github.event.created && !github.event.deleted && !github.event.forced
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      KS_ENGINE_BACKEND: clang
+      WPT_HOST_KIND: both
+      KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 4
+          persist-credentials: false
+      - name: Verify ancestry and detach at the test-only snapshot
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git log -1 --format=%P)" = dc90918a76a33c2fdf3c1b6e47e90faec4628d25
+          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/diag-258-dc90918a76a3.yml
+          git switch --detach HEAD^
+          test "$(git log -1 --format='%T %P')" = '3a4760e5f70c8f50dfbd372d51a0ef32db23973a d296e8e415219aeff57f1c0a4d1021c8ba677637'
+          test "$(git log -1 --format=%P HEAD^)" = a260b1f16dc0a19a8bcb2bfffa03fee54aeb3440
+          test "$(git diff --name-only HEAD^^ HEAD)" = test/playwright-features.mjs
+          git log -3 --format='%H %T'
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.22.3'
+      - name: Build split Clang Surf
+        id: build
+        env:
+          KS_BUILD_TIMINGS: '1'
+          KS_SPLIT_BROWSER: '1'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang binutils pkg-config libsoup-3.0-dev libjson-c-dev libfontconfig1-dev libicu-dev libssl-dev libbrotli-dev zlib1g-dev libzstd-dev liblz4-1
+          npm ci --prefix examples --no-audit --no-fund
+          time bash build.sh --browser
+          python3 -B tools/engine_layout.py out "$KS_ENGINE_BACKEND"
+          node --version
+          npm --version
+          clang --version
+          dpkg-query -W clang libicu74
+          if test -f out/ks-modules/graphics.so; then echo 'graphics.so present'; else echo 'graphics.so absent'; fi
+          sha256sum tools/toolchain.sh toolchain/goose-to-wasm-*/bin/goosew out/ks-engine out/ks-serve host/ks-serve.mjs test/playwright-features.mjs
+      - name: Node local media
+        timeout-minutes: 2
+        env:
+          KS_HOST: ''
+        run: timeout 100s node test/playwright-features.mjs timedTextEvents mediaTrackLifecycle
+      - name: Native local media
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 2
+        env:
+          KS_HOST: out/ks-serve
+        run: timeout 100s node test/playwright-features.mjs timedTextEvents mediaTrackLifecycle
