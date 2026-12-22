@@ -12623,9 +12623,25 @@ T.focusAndAccessKey = async ({ page }) => {
     return [afterFocus, fr.contentDocument.activeElement.tagName];
   }), [['fr', 'adopted'], 'BODY']);
 };
+// A timeout can leave evaluate pending. Keep only phase labels in the host
+// and report them on the runner's normal page close unless assertions passed.
+function mediaPhases(page, name) {
+  const phases = ['entry'];
+  const record = message => {
+    const text = message.text();
+    if (phases.length < 24 && /^track:[a-z-]{1,24}$/.test(text)) phases.push(text.slice(6));
+  };
+  const report = () => console.log(name, 'phases:', phases.join(' > '));
+  page.on('console', record);
+  page.once('close', report);
+  return { phases, done() { page.off('close', report); page.off('console', record); } };
+}
 T.timedTextEvents = async ({page}) => {
+  const {phases, done} = mediaPhases(page, 'timedTextEvents');
   await page.goto(base + '/two');
+  phases.push('navigated');
   const result = await page.evaluate(async () => {
+    console.log('track:evaluate');
     const video = document.createElement('video');
     const list = video.textTracks;
     const el = document.createElement('track');
@@ -12635,6 +12651,7 @@ T.timedTextEvents = async ({page}) => {
     const events = [];
     const observed = type => new Promise(resolve => {
       list.addEventListener(type, function(e) {
+        console.log('track:' + type);
         events.push([type, this === list, e.target === list, e.currentTarget === list,
           type === 'change' || e.track === el.track]);
         resolve();
@@ -12642,33 +12659,42 @@ T.timedTextEvents = async ({page}) => {
     });
     const added = observed('addtrack'), changed = observed('change');
     const loaded = new Promise((resolve, reject) => {
-      el.onload = () => resolve();
-      el.onerror = () => reject(Error('failed local VTT load'));
+      el.onload = () => { console.log('track:load'); resolve(); };
+      el.onerror = () => { console.log('track:error'); reject(Error('failed local VTT load')); };
     });
     video.appendChild(el);
     el.track.mode = 'hidden';
     await Promise.all([added,changed,loaded]);
+    console.log('track:initial-resolved');
     const cues = Array.from(el.track.cues, cue => [cue.id,cue.startTime,cue.endTime,cue.text]);
     const stable = [list === video.textTracks, list.constructor === TextTrackList,
       list.getTrackById === list.getTrackById, list.getTrackById('chapters') === el.track];
     const removed = observed('removetrack');
     el.remove();
     await removed;
+    console.log('track:removal-resolved');
     return {events,cues,stable,length:list.length};
   });
+  phases.push('returned');
   console.log('local timed text', JSON.stringify(result));
   assert.deepEqual(result, {
     events:['addtrack','change','removetrack'].map(type => [type,true,true,true,true]),
     cues:[['first',0,1.25,'start'],['hours',3600,3603,'short hours'],['last',3600,3602.5,'end']],
     stable:[true,true,true,true], length:0,
   });
+  done();
 };
 T.mediaTrackLifecycle = async ({page}) => {
+  const {phases, done} = mediaPhases(page, 'mediaTrackLifecycle');
   const values = await page.evaluate(async () => {
+    console.log('track:evaluate');
     const video = document.createElement('video'), track = document.createElement('track');
     const tracks = video.textTracks, events = [];
     track.default = true;
-    const record = e => events.push([e.type, track.track.mode]);
+    const record = e => {
+      console.log('track:' + e.type);
+      return events.push([e.type, track.track.mode]);
+    };
     tracks.addEventListener('addtrack',record);
     for (const type of ['play','waiting','pause']) video.addEventListener(type,record);
     const waiting = new Promise(resolve => video.addEventListener('waiting',resolve,{once:true}));
@@ -12676,16 +12702,25 @@ T.mediaTrackLifecycle = async ({page}) => {
     const initial = [tracks.length,tracks[0] === track.track,track.track.cues,video.paused];
     const pending = video.play().then(()=>'resolved',e=>e.name);
     await waiting;
+    console.log('track:waiting-resolved');
     const playing = [video.paused,track.track.cues.length];
     video.pause();
     const result = await pending;
-    const removed = new Promise(resolve => tracks.addEventListener('removetrack',e=>resolve(e.track === track.track),{once:true}));
+    console.log('track:play-settled');
+    const removed = new Promise(resolve => tracks.addEventListener('removetrack',e=>{
+      console.log('track:removetrack');
+      resolve(e.track === track.track);
+    },{once:true}));
     track.remove();
-    return [initial,events,playing,result,video.paused,tracks.length,await removed];
+    const snapshot = [initial,events,playing,result,video.paused,tracks.length,await removed];
+    console.log('track:removal-resolved');
+    return snapshot;
   });
+  phases.push('returned');
   assert.deepEqual(values,[[1,true,null,true],
     [['addtrack','disabled'],['play','showing'],['waiting','showing'],['pause','showing']],
     [false,0],'AbortError',true,0,true]);
+  done();
 };
 T.receiverConversionOrder = async ({page}) => {
   const values = await page.evaluate(() => {
