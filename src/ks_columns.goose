@@ -3082,6 +3082,11 @@ recursive fn lay_columns(es: Es&, b: i64, cw: f64, ch: f64, cbh: f64) -> f64 {
         var h = 0.0;
         if s1 > s0 + 0.01 {
             let room = if limit_h >= 0.0 { max(0.0, limit_h - y) } else { -1.0 };
+            // At the block end, or when continuing an existing column flow
+            // after a spanner, a zero-size line needs 1px for progress (CSS
+            // Break §4). Preserve first-line balancing if leading spanners
+            // put the start of the entire flow beyond the block end.
+            let exhausted = room == 0.0 && (y == limit_h || bx_cr_n(es, b) > 0);
             join_column_runs(es, um, room);
             let cm = es.cuts.len;
             if minimum > 0.0 && from >= 0 && es.boxes[from].kind == BX_FLEX {
@@ -3089,9 +3094,7 @@ recursive fn lay_columns(es: Es&, b: i64, cw: f64, ch: f64, cbh: f64) -> f64 {
                 // by forced breaks and can exceed n times the height.
                 h = minimum;
                 let _s = cut_at(es, um, s0, s1, h);
-            } else if room == 0.0 || (full && (room > 0.0 || unbounded && !forced_break)) {
-                // CSS Break §4: once a spanner exhausts the available height,
-                // balanced and sequential columns both need 1px to make progress.
+            } else if exhausted || (full && (room >= 0.0 || unbounded && !forced_break)) {
                 h = if room == 0.0 { 1.0 } else if ch >= 0.0 { room }
                     else if room > 0.0 { min(room, s1 - s0) } else { s1 - s0 };
                 let _s = cut_at(es, um, s0, s1, h);

@@ -341,38 +341,48 @@ async function exhaustedColumns(page) {
     console.log(name,ref,'exact RGB match');
   }
 
-  // Keep an over-tall leading spanner distinct from exact exhaustion.
-  // Collect both fill modes before asserting so one geometry difference
-  // cannot hide its screenshot or the remaining controls.
+  // The same footer offset can follow a leading spanner, two balanced
+  // columns, or a line with an overflow column as in 003. Preserve the
+  // unfragmented bar after an oversized leading spanner in balance mode.
   await page.setViewportSize({width:400,height:120});
   const observations = [], targets = [];
-  for (const fill of ['balance','auto']) for (const room of [4,1,0,-1]) {
-    const label = 'column-fill '+fill+', remaining '+room;
-    const top = 100-room;
-    const height = room<=1 ? 1 : fill==='balance' ? 2 : 4;
+  for (const [fill,flow,offsets] of [
+    // Prior content height (%), then [footer top, fragment height] in px.
+    ['balance',0,[[96,2],[99,1],[100,1],[101,4]]],
+    ['auto',0,[[96,4],[99,1],[100,1],[101,1]]],
+    ['balance',100,[[99,1],[100,1],[101,1]]],
+    ['balance',300,[[101,1]]],
+  ]) for (const [top,height] of offsets) {
+    const label = 'column-fill '+fill+', prior '+flow+'%, remaining '+(100-top);
+    const priorHeight = Math.min(flow/2,100);
+    const priorWidth = flow===300 ? 300 : 200;
+    const prior = flow ? '<div style="height:'+flow+'%;background:purple"></div>' : '';
     const width = 400/height;
     await page.setContent(`<!doctype html><style>
       body{margin:0} article{width:200px;height:100px;columns:2;column-gap:0;column-fill:${fill}}
-      header{column-span:all;height:${top}px;background:navy}
+      header{column-span:all;height:${top-priorHeight}px;background:navy}
       footer{height:4px;background:green}
-    </style><article><header></header><footer></footer></article>`);
-    const rect = await page.evaluate(() => {
-      const r = document.querySelector('footer').getBoundingClientRect();
+    </style><article>${prior}<header></header><footer></footer></article>`);
+    const boxes = await page.evaluate(() => Array.from(document.querySelector('article').children, el => {
+      const r = el.getBoundingClientRect();
       return [r.left,r.top,r.width,r.height];
-    });
+    }));
+    const expectedBoxes = [[0,priorHeight,200,top-priorHeight],[0,top,width,height]];
+    if (flow) expectedBoxes.unshift([0,0,priorWidth,priorHeight]);
     const stride = 400*3;
     const expected = Buffer.alloc(stride*120,255);
-    const navy = Buffer.from([0,0,128]), green = Buffer.from([0,128,0]);
-    for (let y=0; y<top; y++) expected.fill(navy,y*stride,y*stride+200*3);
+    const purple = Buffer.from([128,0,128]), navy = Buffer.from([0,0,128]), green = Buffer.from([0,128,0]);
+    for (let y=0; y<priorHeight; y++) expected.fill(purple,y*stride,y*stride+priorWidth*3);
+    for (let y=priorHeight; y<top; y++) expected.fill(navy,y*stride,y*stride+200*3);
     for (let y=top; y<top+height; y++) expected.fill(green,y*stride,y*stride+width*3);
     const rgb = colors(await page.screenshot(),400,120);
     let differingPixels = 0;
     for (let i=0; i<expected.length; i+=3) {
       if (rgb.readUIntBE(i,3)!==expected.readUIntBE(i,3)) differingPixels++;
     }
-    observations.push({label,rect,differingPixels});
-    targets.push({label,rect:[0,top,width,height],differingPixels:0});
-    console.log(label,rect,{differingPixels});
+    observations.push({label,boxes,differingPixels});
+    targets.push({label,boxes:expectedBoxes,differingPixels:0});
+    console.log(label,boxes,{differingPixels});
   }
   assert.deepEqual(observations,targets,'post-spanner geometry and exact RGB');
 }
