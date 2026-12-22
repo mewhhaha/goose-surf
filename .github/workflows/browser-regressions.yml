@@ -56,6 +56,10 @@ on:
         description: Exact reviewed diagnostic branch commit for the paired Node reflection check
         type: string
         default: ''
+      reflection_card_255:
+        description: Run only the paired loopback cards with a reviewed reflection_255 SHA
+        type: boolean
+        default: false
       cold_pr_baseline:
         description: Time the serial PR checks with split compilation and fresh Chromium results
         type: boolean
@@ -2272,14 +2276,15 @@ jobs:
 
   # Branch-only investigation. This is never a replacement for PR qualification.
   reflection_255:
-    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/bob/surf-255-reflection-timing' && inputs.reflection_255 != '' }}
+    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/bob/surf-255-reflection-timing' && inputs.reflection_255 != '' && !inputs.reflection_card_255 }}
     runs-on: ubuntu-24.04
     timeout-minutes: 35
-    env:
+    env: &reflection_revisions
       BEFORE: 271fa4df69cbde54285910074c205d30755b3a25
       AFTER: 4088846c90d285f08aa0cd842f66f700cbede383
     steps:
-      - name: Require the reviewed diagnostic commit and one initial attempt
+      - &reflection_guard
+        name: Require the reviewed diagnostic commit and one initial attempt
         env:
           REVIEWED: ${{ inputs.reflection_255 }}
           MIXED: ${{ inputs.cold_pr_baseline || inputs.runtime_benchmarks || inputs.frame_retention || inputs.cold_canvas || inputs.repaint_ab || inputs.animation_ab }}
@@ -2288,15 +2293,17 @@ jobs:
           test "$GITHUB_SHA" = "$REVIEWED"
           test "$GITHUB_RUN_ATTEMPT" = 1
           test "$MIXED" = false
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - &reflection_checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-          fetch-depth: 5
-      - name: Verify diagnostic ancestry and isolate the original trees
+          fetch-depth: 6
+      - &reflection_trees
+        name: Verify diagnostic ancestry and isolate the original trees
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = 298725f1862ef57258c11e38d1c5c4c3d002dc3b
-          test "$(git diff --name-only HEAD^ HEAD)" = $'.github/workflows/browser-regressions.yml\ntest/reflection-timing.mjs'
+          test "$(git rev-parse HEAD^)" = 743b8a11301158de4becc020f549222fa1bdfb99
+          test "$(git diff --name-only HEAD^ HEAD)" = $'.github/workflows/browser-regressions.yml\ntest/fixtures/reflection255/card.html\ntest/fixtures/reflection255/labels.js\ntest/reflection-card.mjs'
           git worktree add --detach "$RUNNER_TEMP/before" "$BEFORE"
           git worktree add --detach "$RUNNER_TEMP/after" "$AFTER"
       - *node_setup
@@ -2352,5 +2359,57 @@ jobs:
               failed=1
             fi
             if (( rc != 0 )); then failed=1; fi
+          done
+          exit "$failed"
+
+  reflection_card_255:
+    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/bob/surf-255-reflection-timing' && inputs.reflection_255 != '' && inputs.reflection_card_255 }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env: *reflection_revisions
+    steps:
+      - *reflection_guard
+      - *reflection_checkout
+      - *reflection_trees
+      - *node_setup
+      - *deps
+      - name: Build the two clean trees and verify the first paired producers
+        env:
+          KS_SPLIT_BROWSER: '1'
+          KS_BUILD_TIMINGS: '1'
+        run: |
+          for side in before after; do
+            cd "$RUNNER_TEMP/$side"
+            bash build.sh --browser
+            python3 -B tools/engine_layout.py out "$KS_ENGINE_BACKEND"
+            git diff --quiet HEAD
+            if [[ $side == before ]]; then
+              engine=0a4c779bdc3b4fc2a9c8f28ddd0aa5bec0bec998dc4daa7eb54a3f5bb7a579e9
+            else
+              engine=b933ce835904a7586a6b557be287f7838e13a4e35e556476b0ef8d42dd860f37
+            fi
+            echo "$engine  out/ks-engine" | sha256sum --check --status
+            echo '60045f27ee214e6509921345db255109efd65cde2e88c15d6eefbea9a24804e9  host/ks-serve.mjs' | sha256sum --check --status
+          done
+      - name: Check out the existing pinned Puppeteer dependency
+        id: wpt_runner
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: cloudflare/kitesurf
+          ref: 7c050cb21480ae52cc9a811806bcdf9bc76f69be
+          path: .kitesurf-wpt-ci
+          persist-credentials: false
+      - *runner_deps
+      - name: Compare plain and reflected labels on loopback once per engine
+        run: |
+          failed=0
+          for side in before after; do
+            cd "$RUNNER_TEMP/$side"
+            echo "$side"
+            result=$(node "$GITHUB_WORKSPACE/test/reflection-card.mjs") || failed=1
+            echo "$result"
+            for mode in plain reflect; do
+              [[ $(grep -c "^$mode .* complete 1$" <<< "$result") == 1 ]] || failed=1
+            done
           done
           exit "$failed"

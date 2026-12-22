@@ -1,0 +1,15 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Template reflection</title>
+<p id="state">Waiting</p>
+<script>
+function marker(name) {
+  document.getElementById('state').textContent = name;
+  console.log('card255/' + name);
+}
+document.addEventListener('DOMContentLoaded', () => marker('document-dom'));
+window.addEventListener('load', () => marker('window-load'));
+marker('before');
+</script>
+<script src="./labels.js"></script>
+<script>marker('parser-tail');</script>
