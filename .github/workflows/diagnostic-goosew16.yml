@@ -1,0 +1,114 @@
+name: Goosew split-C package comparison
+
+on:
+  push:
+    branches: [diagnostics/split-goosew16-4088846c]
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: Split C (${{ matrix.platform }})
+    if: github.repository == 'mewhhaha/goose-surf' && github.event.created && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [ubuntu-24.04-x64, linux-x64]
+    env:
+      PLATFORM: ${{ matrix.platform }}
+      KS_ENGINE_BACKEND: clang
+      KS_BUILD_TIMINGS: '1'
+      KS_SPLIT_BROWSER: '1'
+      KS_WEBGL2: '1'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: 4088846c90d285f08aa0cd842f66f700cbede383
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+      - name: Verify fixed Surf source and install the locked client once
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 4088846c90d285f08aa0cd842f66f700cbede383
+          test "$(git rev-parse HEAD^{tree})" = 5c113b61bad4ef734166935f6f36a788facf3b6d
+          python3 -B test/table-order.py
+          npm ci --prefix examples
+      - name: Install Ubuntu package dependencies
+        if: matrix.platform == 'ubuntu-24.04-x64'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang binutils pkg-config libsoup-3.0-dev libjson-c-dev libfontconfig1-dev libicu-dev libssl-dev libbrotli-dev zlib1g-dev libzstd-dev liblz4-1 libegl-dev libgles-dev libgl1-mesa-dri
+      - name: Build one CachyOS package image for the pair
+        if: matrix.platform == 'linux-x64'
+        run: |
+          docker build -t surf-cachyos - <<'DOCKER'
+          FROM cachyos/cachyos@sha256:9fcca854d7c106e9898333418ba8dd14b68d210fe6ebc84987bfda690b8b1288
+          RUN pacman -Syu --needed --noconfirm clang gcc binutils pkgconf libsoup3 json-c fontconfig icu openssl brotli lz4 python nodejs-lts-krypton ttf-liberation ttf-dejavu noto-fonts-emoji mesa libglvnd curl
+          RUN pkg-config --modversion zlib libzstd
+          DOCKER
+          docker image inspect --format '{{.Id}}' surf-cachyos
+      - name: Compare the two verified Goosew releases
+        shell: bash
+        run: |
+          set -euo pipefail
+          driver=$(cat <<'DRIVER'
+          set -euo pipefail
+          unset KS_PGO
+          clang --version
+          node -e "process.exit(process.versions.node.split('.')[0] === '24' ? 0 : 1)"
+          source tools/toolchain.sh
+          test "$goose_version" = "$2"
+          install_goosew toolchain
+          echo "$3  toolchain/$goose/bin/goosew" | sha256sum -c -
+          bash build.sh --browser 2>&1 | tee build.log
+          for binary in ks-engine ks-serve; do
+            test "$(grep -Ec "^build phase combine/$binary: [0-9]+ ms \\(exit 0\\)$" build.log)" = 1
+          done
+          python3 -Bu tools/test-browser-package.py "$1" 2>&1 | tee package.log
+          for host in node native; do
+            test "$(grep -Fxc "$host passed 56 of 56" package.log)" = 1
+          done
+          grep -Ex 'screenshot [0-9a-f]{64}' package.log > screenshot.sha
+          test "$(wc -l < screenshot.sha)" = 1
+          DRIVER
+          )
+          pair=$(mktemp -d "$RUNNER_TEMP/goosew.XXXXXXXX")
+          for version in v2026.6-13 v2026.6-16; do
+            echo "Checking $PLATFORM $version"
+            git worktree add --quiet --detach "$pair/src" HEAD
+            cp -a examples/node_modules "$pair/src/examples/"
+            (
+              cd "$pair/src"
+              if [[ "$version" == v2026.6-13 ]]; then
+                binary_sha=44e0a48ebb3d7b289eddf16eaeb57801012119ae96399716d53d74c8b66e394b
+                pin_blob=de6ac272afe9a0f25212b4d72a14907e6e7ea47c
+              else
+                binary_sha=aaf1af32a9f65e3cb189d1ce075982ca3854b4e41909d165781b9345c1b81a6b
+                pin_blob=758e3e4eaa51b792a187a84fa2b59055d957a799
+                sed -i -e 's/^goose_version=v2026\.6-13$/goose_version=v2026.6-16/' \
+                  -e 's/45a83e203fb17405bcb92fba7d3a70066d9185286fd5cd20a0077dd0d89ac7b2/ef8d2bfd941567ee4792a8caaef798d2a094f944893af7779b5bd0cfe6c1e87b/' tools/toolchain.sh
+              fi
+              test "$(git hash-object tools/toolchain.sh)" = "$pin_blob"
+              git diff --exit-code HEAD -- . ':!tools/toolchain.sh'
+              test ! -e out
+              test ! -e toolchain
+              runner=()
+              if [[ "$PLATFORM" == linux-x64 ]]; then
+                runner=(docker run --rm --user "$(id -u):$(id -g)" --volume "$PWD:/project" --workdir /project
+                  --env HOME=/tmp --env KS_ENGINE_BACKEND --env KS_BUILD_TIMINGS --env KS_SPLIT_BROWSER --env KS_WEBGL2
+                  surf-cachyos)
+              fi
+              if ! "${runner[@]}" bash -c "$driver" -- "$PLATFORM" "$version" "$binary_sha"; then
+                echo "::error::$PLATFORM $version failed"
+                touch "$pair/failed"
+              fi
+            )
+            git worktree move "$pair/src" "$pair/$version"
+          done
+          test ! -e "$pair/failed"
+          cmp "$pair/v2026.6-13/screenshot.sha" "$pair/v2026.6-16/screenshot.sha"
