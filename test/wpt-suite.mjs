@@ -118,6 +118,13 @@ if (manifestCheck.ok && process.env.ONCE === '1' && !reference && !nativeHost &&
         ...(trace && !r.subtests.length && !Object.values(r.counts ?? {}).some(Boolean)
           ? { fontScripts: trace.events } : {}),`));
 }
+const timing = process.env.KS_REFLECTION_TIMING === '1' ? await import('./reflection-timing.mjs') : null;
+if (timing) {
+  if (nativeHost || reference || wptHost !== 'web-platform.test' || process.argv.slice(2).join(' ') !== '--list' ||
+      !manifestCheck.ok || process.env.VERIFY_MANIFEST !== '1' || lanes !== 5 || process.env.TIMEOUT !== '31000' ||
+      process.env.ONCE !== '1' || process.env.WPT_PROFILE === '1') throw Error('Expected pinned Node #255 settings');
+  writeFileSync(runner, timing.scopeLaps(readFileSync(runner, 'utf8'), tests));
+}
 if (reference) {
   // Keep the upstream liveness probe, using Chromium's discovery endpoint.
   const source = readFileSync(runner, 'utf8');
@@ -317,6 +324,11 @@ if (process.env.SUMMARY) {
     neither,
     coverage,
   }, null, 2) + '\n');
+}
+if (timing) {
+  const report = { ...timing.receipt(rows, results, runner), actualCounts, coverageOK: coverage.ok, retryCount, lostContext };
+  writeFileSync('out/reflection-timing.json', JSON.stringify(report, null, 2) + '\n', { flag:'wx', mode:0o600 });
+  if (!report.timingComplete) throw Error('Incomplete #255 timing evidence');
 }
 if (rows.length > unlisted) {
   console.log(`Matched ${both}/${both + upstreamMisses} expected Kitesurf passes. Of the other listed tests, ${extra} passed and ${neither} did not.`);
