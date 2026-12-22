@@ -1,0 +1,192 @@
+name: Measure six pinned print geometry cases on Surf 900d11e3
+on:
+  push:
+    branches: [bob/surf-geometry-six-204]
+permissions:
+  contents: read
+jobs:
+  pdf:
+    if: github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          ref: 900d11e334497b41415dd5957f183936ae355eb3
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+      - name: Install browser build dependencies
+        id: deps
+        run: |
+          sudo apt-get -o Dir::Etc::SourceList=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::SourceParts=- update
+          sudo apt-get -o Dir::Etc::SourceList=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::SourceParts=- install -y --no-install-recommends clang binutils pkg-config libsoup-3.0-dev libjson-c-dev libfontconfig1-dev libicu-dev libssl-dev libbrotli-dev zlib1g-dev libzstd-dev liblz4-1 poppler-utils qpdf python3-yaml
+          npm ci --prefix examples
+
+      - name: Build regular Surf entries on the exact main revision
+        id: build
+        run: |
+          test "$(git rev-parse HEAD)" = 900d11e334497b41415dd5957f183936ae355eb3
+          test "$(git rev-parse HEAD^{tree})" = 0c7d94fbcf7842826c94eb599ac3355a52a7c537
+          git show -s --format='%H %T'
+          KS_SPLIT_BROWSER=1 bash build.sh --browser
+      - name: Check out pinned Web Platform Tests
+        id: wpt
+        if: ${{ !cancelled() && (github.job == 'chromium' || steps.build.outcome == 'success') }}
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        env:
+          # Large shallow packs can get canceled on the HTTP/2 transport.
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: http.version
+          GIT_CONFIG_VALUE_0: HTTP/1.1
+        with:
+          repository: web-platform-tests/wpt
+          ref: ed5a113c628a2fe255aad1861b2b6e6c230b1817
+          path: .wpt-ci
+          persist-credentials: false
+      - name: Install the pinned Chromium shell
+        id: shell_setup
+        env:
+          WPT_SRC: ${{ github.workspace }}/.wpt-ci
+          KITESURF_SRC: ${{ github.workspace }}/.kitesurf-wpt-ci
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/surf-browser
+          ONCE: '1'
+          WORKERS: '2'
+          TIMEOUT: '31000'
+          VERIFY_MANIFEST: '1'
+        run: |
+          node examples/node_modules/playwright-core/cli.js install chromium --only-shell
+          # Locate the installed shell directly rather than allowing a system
+          # Chromium to change the reference browser between runs.
+          shell="$(find "$PLAYWRIGHT_BROWSERS_PATH" -type f -name chrome-headless-shell -print -quit)"
+          test -x "$shell"
+          # Ubuntu 24.04 restricts unprivileged user namespaces. Allow only
+          # this root-owned reference binary to create its own sandbox.
+          sudo install -d -m 0755 /opt/goose-surf-ci-chromium
+          sudo cp -R -- "$(dirname "$shell")"/. /opt/goose-surf-ci-chromium/
+          export CHROMIUM=/opt/goose-surf-ci-chromium/chrome-headless-shell
+          profile="$(mktemp "$RUNNER_TEMP/surf-chromium-profile.XXXXXX")"
+          cat >"$profile" <<'PROFILE'
+          abi <abi/4.0>,
+          include <tunables/global>
+          profile goose-surf-ci-chromium /opt/goose-surf-ci-chromium/chrome-headless-shell flags=(unconfined) {
+            userns,
+          }
+          PROFILE
+          sudo apparmor_parser -r "$profile"
+          "$CHROMIUM" --version | grep -F '159.0.8154.6'
+
+      - name: Retrieve only the immutable print diagnostic
+        id: prototype
+        if: ${{ !cancelled() && steps.shell_setup.outcome == 'success' }}
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: 187ddb197359d95a48687b858f81f2079cc92d33
+          path: .print-sample
+          sparse-checkout-cone-mode: false
+          sparse-checkout: /test/print-wpt.mjs
+      - name: Verify the pinned manifest and select only the six planned comparisons
+        id: inventoried
+        if: ${{ !cancelled() && steps.prototype.outcome == 'success' && steps.wpt.outcome == 'success' }}
+        run: |
+          mkdir -p out/receipts
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          test "$(git -C .print-sample rev-parse HEAD)" = 187ddb197359d95a48687b858f81f2079cc92d33
+          echo "24eb0a14de64ab0c9c2e283a5512ca817db64af8fd853cdb4d818f19a8e23b9b  /opt/goose-surf-ci-chromium/chrome-headless-shell" | sha256sum -c -
+          echo "030d0afa1d12515b8fa5ac2850444117b26833670bb88d1560fc016b345906bf  examples/package-lock.json" | sha256sum -c -
+          git show -s --format='%H %T' >out/receipts/source.txt
+          echo "$GITHUB_SHA $GITHUB_RUN_ID $GITHUB_RUN_ATTEMPT" >>out/receipts/source.txt
+          git -C .wpt-ci rev-parse HEAD >>out/receipts/source.txt
+          git -C .print-sample rev-parse HEAD >>out/receipts/source.txt
+          node -v >>out/receipts/source.txt
+          dpkg-query -W poppler-utils qpdf >>out/receipts/source.txt
+          if command -v fc-match >/dev/null; then fc-match serif >>out/receipts/source.txt; fi
+          sha256sum out/ks-engine out/ks-serve host/ks-serve.mjs examples/package-lock.json /opt/goose-surf-ci-chromium/chrome-headless-shell >out/receipts/build.sha256
+          cd .wpt-ci
+          PYTHONPATH=tools:tools/third_party/atomicwrites:tools/third_party/html5lib:tools/third_party/six:tools/third_party/webencodings python3 -B -c 'from manifest.update import main;main()' --no-download --rebuild --no-parallel --cache-root ../out/manifest-cache -p ../out/MANIFEST.json
+          cd ..
+          python3 -B tools/print-ledger.py out/MANIFEST.json >out/inventory.json
+          python3 -B - <<'PYTHON'
+          from pathlib import Path
+          import hashlib, json, subprocess
+          def sha(b):
+              return hashlib.sha256(b).hexdigest()
+          raw=Path('out/inventory.json').read_bytes()
+          assert sha(raw)=='22090643b6f8d0592df5af7d5c4de17aa0d14d6292bb7ac9f89c42e83d765d49'
+          ledger=json.loads(raw)
+          pin=ledger['pin']
+          urls=[
+              '/css/css-flexbox/break-nested-float-in-flex-item-001-print.html',
+              '/css/css-flexbox/break-nested-float-in-flex-item-002-print.html',
+              '/css/CSS2/pagination/float-page-break-inside-avoid-2-print.html',
+              '/css/CSS2/pagination/float-page-break-inside-avoid-4-print.html',
+              '/css/css-tables/table-cell-percent-height-row-groups-print.html',
+              '/css/css-tables/table-cell-percent-height-rowspan-fragmented-print.html',
+          ]
+          rows=[]
+          docs={}
+          for u in urls:
+              r,=[r for r in ledger['rows'] if r['url']==u]
+              assert r['evidence']=='no-record' and r['meta']=={} and len(r['refs'])==1 and r['refs'][0][1]=='=='
+              for path in (u,r['refs'][0][0]):
+                  spec=pin+':'+path[1:]
+                  data=subprocess.check_output(['git','show',spec],cwd='.wpt-ci')
+                  blob=subprocess.check_output(['git','rev-parse',spec],cwd='.wpt-ci',text=True).strip()
+                  docs[path]={'gitBlob':blob,'sha256':sha(data)}
+              rows.append({k:r[k] for k in ('url','meta','refs','evidence')} | {'blob':docs[u]['gitBlob']})
+          selection=dict(pin=pin,manifestSha256=ledger['manifestSha256'],rows=rows,documents=docs)
+          payload=json.dumps(selection,sort_keys=True,separators=(',',':')).encode()
+          assert sha(payload)=='71d11c0374a3bc1184b97d4f364962f82ca1720a82396f0566954ef57bf3395d'
+          Path('out/receipts/selection.json').write_bytes(payload)
+          # Build an out-of-tree driver with only the imports and final cohort selection changed.
+          original=Path('.print-sample/test/print-wpt.mjs').read_bytes()
+          assert sha(original)=='3d6ff94aefe66dc322b088e36e62bb238c2ecb3313fc4860e7c5fa6322d3eaf6'
+          driver=original.decode().replace("from './","from '../test/")
+          selector='await run(rows.filter(r=>!r.reason));'
+          assert driver.count(selector)==1
+          driver=driver.replace(selector,'''const selected = JSON.parse(readFileSync('out/receipts/selection.json')).rows.map(expected => {
+                const row = rows.find(r=>r.url===expected.url);
+                assert.equal(row.reason,'outside reviewed sample');
+                assert.deepEqual([row.blob,row.refs,row.meta],[expected.blob,expected.refs,expected.meta]);
+                return expected;
+              });
+              assert.equal(selected.length,6);
+              await run(selected);''')
+          Path('out/print-six.mjs').write_text(driver)
+          PYTHON
+          git diff --exit-code
+          sha256sum out/print-six.mjs out/receipts/selection.json out/MANIFEST.json >>out/receipts/build.sha256
+          echo "a1bab6804bfc308f8d2800dd9011f2b08d1f9b112b5f298dc99fa71a85816dc8  out/print-six.mjs" | sha256sum -c -
+          node out/print-six.mjs self-test
+          WPT_SRC=.wpt-ci WPT_MANIFEST=out/MANIFEST.json node out/print-six.mjs inventory >/dev/null
+      - name: Collect each first attempt with both Surf hosts and pinned Chromium
+        id: collect
+        if: ${{ !cancelled() && steps.inventoried.outcome == 'success' }}
+        env:
+          WPT_SRC: .wpt-ci
+          WPT_MANIFEST: out/MANIFEST.json
+          CHROMIUM: /opt/goose-surf-ci-chromium/chrome-headless-shell
+          KS_HOST: out/ks-serve
+        run: |
+          set -o pipefail
+          rc=0
+          timeout 120s node out/print-six.mjs node 2>&1 | tee out/receipts/node.log || rc=1
+          timeout 180s node out/print-six.mjs native 2>&1 | tee out/receipts/native.log || rc=1
+          timeout 120s node out/print-six.mjs chromium 2>&1 | tee out/receipts/chromium.log || rc=1
+          exit "$rc"
+      - name: Verify unchanged producer and inputs
+        if: always() && steps.inventoried.outcome == 'success'
+        run: |
+          git diff --exit-code
+          sha256sum -c out/receipts/build.sha256
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: print-geometry-six-204
+          path: |
+            out/receipts/
+            out/print-wpt-*/
+            out/print-six.mjs
+          retention-days: 7
