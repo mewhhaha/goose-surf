@@ -237,7 +237,7 @@ function assertGreenSquare(rgb,file) {
 }
 
 // These two URLs are reference documents with no testharness completion.
-export async function displayReferences({page}) {
+export async function displayReferences({page,browser,reference}) {
   await page.setViewportSize({width:320,height:240});
   for (const file of ['body-fills-html-quirk-ref2.html','reference/green-100px-square-no-red.html']) {
     const html=await readFile(join(process.env.WPT_SRC ?? '.wpt-ci','quirks',file),'utf8');
@@ -247,7 +247,7 @@ export async function displayReferences({page}) {
   }
   await flexGapReferences(page);
   await absoluteSizingReferences(page);
-  await exhaustedColumns(page);
+  await exhaustedColumns(page,reference ? browser.version() : null);
 }
 
 // With 8px body margins the 304px inline axis fits three 88px items
@@ -325,9 +325,15 @@ async function absoluteSizingReferences(page) {
   }
 }
 
-// CSS Break §4 requires progress even when a spanner consumes the last
-// pixel of a column line. The WPT references use explicit row heights.
-async function exhaustedColumns(page) {
+function columnPixels(rgb,standard,target) {
+  let vsStandardPixels = 0;
+  for (let i=0; i<standard.length; i+=3) {
+    if (rgb.readUIntBE(i,3)!==standard.readUIntBE(i,3)) vsStandardPixels++;
+  }
+  return {vsStandardPixels,exactRGB:rgb.equals(target)};
+}
+
+async function exhaustedColumns(page,referenceVersion) {
   const root = join(process.env.WPT_SRC ?? '.wpt-ci','css/css-multicol');
   await page.setViewportSize({width:480,height:480});
   for (const id of ['001','002','003','008']) {
@@ -341,14 +347,18 @@ async function exhaustedColumns(page) {
     console.log(name,ref,'exact RGB match');
   }
 
-  // The same footer offset can follow a leading spanner, two balanced
-  // columns, or a line with an overflow column as in 003. Preserve the
-  // unfragmented bar after an oversized leading spanner in balance mode.
+  // CSS Break §4 requires progress. Use the 003 model of a 1px column
+  // after exhaustion for both Surf hosts, independent of prior content.
+  // Chromium 159 has a separate measured result for balanced -1px only
+  // (Contracts 157548201341). Report the full difference from the Surf
+  // target and require an exact image of the pinned result as well.
+  const diagnostic = referenceVersion !== null;
+  if (diagnostic) assert.equal(referenceVersion,'159.0.8154.6');
   await page.setViewportSize({width:400,height:120});
-  const observations = [], targets = [];
+  const observations = [], targets = [], diagnosticFlows = [];
   for (const [fill,flow,offsets] of [
     // Prior content height (%), then [footer top, fragment height] in px.
-    ['balance',0,[[96,2],[99,1],[100,1],[101,4]]],
+    ['balance',0,[[96,2],[99,1],[100,1],[101,1]]],
     ['auto',0,[[96,4],[99,1],[100,1],[101,1]]],
     ['balance',100,[[99,1],[100,1],[101,1]]],
     ['balance',300,[[101,1]]],
@@ -376,13 +386,34 @@ async function exhaustedColumns(page) {
     for (let y=priorHeight; y<top; y++) expected.fill(navy,y*stride,y*stride+200*3);
     for (let y=top; y<top+height; y++) expected.fill(green,y*stride,y*stride+width*3);
     const rgb = colors(await page.screenshot(),400,120);
-    let differingPixels = 0;
-    for (let i=0; i<expected.length; i+=3) {
-      if (rgb.readUIntBE(i,3)!==expected.readUIntBE(i,3)) differingPixels++;
+    if (diagnostic && fill==='balance' && top===101) {
+      // A 100×4 bar and four 100×1 strips share just the first 100 pixels.
+      diagnosticFlows.push(flow);
+      const pinned = Buffer.from(expected);
+      pinned.fill(255,top*stride);
+      for (let y=top; y<top+4; y++) pinned.fill(green,y*stride,y*stride+100*3);
+      const pinnedBoxes = [...expectedBoxes.slice(0,-1),[0,101,100,4]];
+      if (flow===0) {
+        // Recolor a pixel already outside the standard bar. The difference
+        // count is unchanged, but the exact pinned image must be rejected.
+        const wrong = Buffer.from(pinned);
+        wrong[(top+1)*stride] = 255;
+        assert.deepEqual(columnPixels(wrong,expected,pinned),{vsStandardPixels:600,exactRGB:false});
+      }
+      const pixels = columnPixels(rgb,expected,pinned);
+      observations.push({label,boxes,...pixels});
+      targets.push({label,boxes:pinnedBoxes,vsStandardPixels:600,exactRGB:true});
+      console.log('Chromium interop diagnostic',referenceVersion,label,boxes,pixels);
+    } else {
+      const pixels = columnPixels(rgb,expected,expected);
+      observations.push({label,boxes,...pixels});
+      targets.push({label,boxes:expectedBoxes,vsStandardPixels:0,exactRGB:true});
+      console.log('Standards control',label,boxes,pixels);
     }
-    observations.push({label,boxes,differingPixels});
-    targets.push({label,boxes:expectedBoxes,differingPixels:0});
-    console.log(label,boxes,{differingPixels});
   }
+  assert.equal(observations.length,12);
+  assert.deepEqual(diagnosticFlows,diagnostic ? [0,100,300] : []);
   assert.deepEqual(observations,targets,'post-spanner geometry and exact RGB');
+  console.log('Post-spanner controls',{standards:observations.length-diagnosticFlows.length,
+    chromiumInterop:diagnosticFlows.length});
 }
