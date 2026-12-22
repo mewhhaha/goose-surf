@@ -121,7 +121,7 @@ if (manifestCheck.ok && process.env.ONCE === '1' && !reference && !nativeHost &&
 const timing = process.env.KS_REFLECTION_TIMING === '1' ? await import('./reflection-timing.mjs') : null;
 if (timing) {
   if (nativeHost || reference || wptHost !== 'web-platform.test' || process.argv.slice(2).join(' ') !== '--list' ||
-      !manifestCheck.ok || process.env.VERIFY_MANIFEST !== '1' || lanes !== 5 || process.env.TIMEOUT !== '31000' ||
+      !manifestCheck.ok || process.env.VERIFY_MANIFEST !== '1' || lanes !== 1 || process.env.TIMEOUT !== '31000' ||
       process.env.ONCE !== '1' || process.env.WPT_PROFILE === '1') throw Error('Expected pinned Node #255 settings');
   writeFileSync(runner, timing.scopeLaps(readFileSync(runner, 'utf8'), tests));
 }

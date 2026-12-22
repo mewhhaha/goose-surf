@@ -2301,13 +2301,13 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-          fetch-depth: 7
+          fetch-depth: 8
       - &reflection_trees
         name: Verify diagnostic ancestry and isolate the original trees
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = 08eb2ad929c63bc04205f182424956a3ce0af884
-          test "$(git diff --name-only HEAD^ HEAD)" = $'.github/workflows/browser-regressions.yml\ntest/reflection-card.mjs\ntest/reflection-milestones-check.mjs\ntest/reflection-milestones.mjs'
+          test "$(git rev-parse HEAD^)" = 2139506d0e2f60f988f51f540a029e6179916ecb
+          test "$(git diff --name-only HEAD^ HEAD)" = $'.github/workflows/browser-regressions.yml\ntest/reflection-timing.mjs\ntest/wpt-suite.mjs'
           git worktree add --detach "$RUNNER_TEMP/before" "$BEFORE"
           git worktree add --detach "$RUNNER_TEMP/after" "$AFTER"
       - *node_setup
@@ -2323,12 +2323,19 @@ jobs:
             bash build.sh --browser
             python3 -B tools/engine_layout.py out "$KS_ENGINE_BACKEND"
             git diff --quiet HEAD
+            if [[ $side == before ]]; then
+              engine=0a4c779bdc3b4fc2a9c8f28ddd0aa5bec0bec998dc4daa7eb54a3f5bb7a579e9
+            else
+              engine=b933ce835904a7586a6b557be287f7838e13a4e35e556476b0ef8d42dd860f37
+            fi
+            echo "$engine  out/ks-engine" | sha256sum --check --status
+            echo '60045f27ee214e6509921345db255109efd65cde2e88c15d6eefbea9a24804e9  host/ks-serve.mjs' | sha256sum --check --status
             cp "$GITHUB_WORKSPACE"/test/{wpt-suite,reflection-timing}.mjs test/
             git add -- test/wpt-suite.mjs test/reflection-timing.mjs
             if [[ $side == before ]]; then
-              test "$(git write-tree)" = 8f741c7ff622010f18aa83a12b56ad2626e2e15f
+              test "$(git write-tree)" = 2bf95d27825f8f25f69cb8ac0da5c4a28d3e57ce
             else
-              test "$(git write-tree)" = c0f62135fa09ca82e44d929eeb4a66dac9e733d7
+              test "$(git write-tree)" = 7cf44ce28e8fe1f954056d277e47e6035a8e8c11
             fi
           done
       - *wpt
@@ -2341,7 +2348,8 @@ jobs:
           WPT_SRC: ${{ github.workspace }}/.wpt-ci
           KITESURF_SRC: ${{ github.workspace }}/.kitesurf-wpt-ci
           WPT_HOST_KIND: node
-          WORKERS: '5'
+          # Same executor and queue as 51076618853. Change the manual pair only.
+          WORKERS: '1'
           ONCE: '1'
           TIMEOUT: '31000'
           VERIFY_MANIFEST: '1'

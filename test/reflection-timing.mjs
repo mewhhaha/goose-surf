@@ -106,5 +106,5 @@ export function receipt(rows, results, runner) {
     readiness.some(([event]) => ['resolved','timeout','rejected'].includes(event)));
   const {wpt,upstream} = loadManifest().revisions;
   return {build:buildIds(),node:process.version,wpt,upstream,selection,executor:sha256File(runner),
-    workers:5,timeoutMs:31000,once:true,total:rows.length,timingComplete,readinessComplete,metrics};
+    workers:Number(process.env.WORKERS),timeoutMs:31000,once:true,total:rows.length,timingComplete,readinessComplete,metrics};
 }
