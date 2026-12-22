@@ -341,9 +341,11 @@ async function exhaustedColumns(page) {
     console.log(name,ref,'exact RGB match');
   }
 
-  // A 4px bar fragments into four 100×1 strips with at most 1px left.
-  // With 4px left, balancing uses two columns and auto fill uses one.
+  // Keep an over-tall leading spanner distinct from exact exhaustion.
+  // Collect both fill modes before asserting so one geometry difference
+  // cannot hide its screenshot or the remaining controls.
   await page.setViewportSize({width:400,height:120});
+  const observations = [], targets = [];
   for (const fill of ['balance','auto']) for (const room of [4,1,0,-1]) {
     const label = 'column-fill '+fill+', remaining '+room;
     const top = 100-room;
@@ -358,13 +360,19 @@ async function exhaustedColumns(page) {
       const r = document.querySelector('footer').getBoundingClientRect();
       return [r.left,r.top,r.width,r.height];
     });
-    assert.deepEqual(rect,[0,top,width,height],label);
     const stride = 400*3;
     const expected = Buffer.alloc(stride*120,255);
     const navy = Buffer.from([0,0,128]), green = Buffer.from([0,128,0]);
     for (let y=0; y<top; y++) expected.fill(navy,y*stride,y*stride+200*3);
     for (let y=top; y<top+height; y++) expected.fill(green,y*stride,y*stride+width*3);
-    assert(colors(await page.screenshot(),400,120).equals(expected),label);
-    console.log(label,rect,'exact RGB match');
+    const rgb = colors(await page.screenshot(),400,120);
+    let differingPixels = 0;
+    for (let i=0; i<expected.length; i+=3) {
+      if (rgb.readUIntBE(i,3)!==expected.readUIntBE(i,3)) differingPixels++;
+    }
+    observations.push({label,rect,differingPixels});
+    targets.push({label,rect:[0,top,width,height],differingPixels:0});
+    console.log(label,rect,{differingPixels});
   }
+  assert.deepEqual(observations,targets,'post-spanner geometry and exact RGB');
 }
