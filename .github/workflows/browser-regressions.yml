@@ -2301,18 +2301,18 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-          fetch-depth: 8
+          fetch-depth: 9
       - &reflection_trees
         name: Verify diagnostic ancestry and isolate the original trees
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = 2139506d0e2f60f988f51f540a029e6179916ecb
-          test "$(git diff --name-only HEAD^ HEAD)" = $'.github/workflows/browser-regressions.yml\ntest/reflection-timing.mjs\ntest/wpt-suite.mjs'
+          test "$(git rev-parse HEAD^)" = d3c6d6cd82a5bd8ce221ebc260d791e8ca8b8476
+          test "$(git diff --name-only HEAD^ HEAD)" = $'.github/workflows/browser-regressions.yml\ntest/reflection-context.mjs'
           git worktree add --detach "$RUNNER_TEMP/before" "$BEFORE"
           git worktree add --detach "$RUNNER_TEMP/after" "$AFTER"
       - *node_setup
       - *deps
-      - name: Build the same way as the Node PR producer before applying timing hooks
+      - name: Build and check both clean Node PR producers
         id: build
         env:
           KS_SPLIT_BROWSER: '1'
@@ -2330,49 +2330,21 @@ jobs:
             fi
             echo "$engine  out/ks-engine" | sha256sum --check --status
             echo '60045f27ee214e6509921345db255109efd65cde2e88c15d6eefbea9a24804e9  host/ks-serve.mjs' | sha256sum --check --status
-            cp "$GITHUB_WORKSPACE"/test/{wpt-suite,reflection-timing}.mjs test/
-            git add -- test/wpt-suite.mjs test/reflection-timing.mjs
-            if [[ $side == before ]]; then
-              test "$(git write-tree)" = 2bf95d27825f8f25f69cb8ac0da5c4a28d3e57ce
-            else
-              test "$(git write-tree)" = 7cf44ce28e8fe1f954056d277e47e6035a8e8c11
-            fi
           done
       - *wpt
       - *upstream
       - *runner_deps
       - *select_tests
-      - name: Require both unchanged Node checks and log only the selected timings
+      - name: Compare entries 49 and 50 with reused pages and fresh contexts
         env:
-          HOST_CHECKS: *measure_selected_wpt
           WPT_SRC: ${{ github.workspace }}/.wpt-ci
           KITESURF_SRC: ${{ github.workspace }}/.kitesurf-wpt-ci
           WPT_HOST_KIND: node
-          # Same executor and queue as 51076618853. Change the manual pair only.
           WORKERS: '1'
           ONCE: '1'
           TIMEOUT: '31000'
           VERIFY_MANIFEST: '1'
-          KS_REFLECTION_TIMING: '1'
-        run: |
-          failed=0
-          for side in before after; do
-            cd "$RUNNER_TEMP/$side"
-            mkdir -p out/pr-wpt
-            cp "$GITHUB_WORKSPACE"/out/{query,form}-tests.json out/
-            cp "$GITHUB_WORKSPACE/out/pr-wpt/tests.json" out/pr-wpt/
-            rc=0
-            bash -eo pipefail -c "$HOST_CHECKS" >/dev/null 2>&1 || rc=$?
-            echo "$side $(git rev-parse HEAD) $(git write-tree) Node check exit $rc"
-            if [[ -f out/reflection-timing.json ]]; then
-              cat out/reflection-timing.json
-            else
-              echo "::error::Missing $side timing receipt"
-              failed=1
-            fi
-            if (( rc != 0 )); then failed=1; fi
-          done
-          exit "$failed"
+        run: node test/reflection-context.mjs
 
   reflection_card_255:
     if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/bob/surf-255-reflection-timing' && inputs.reflection_255 != '' && inputs.reflection_card_255 }}
