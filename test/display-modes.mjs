@@ -247,6 +247,7 @@ export async function displayReferences({page}) {
   }
   await flexGapReferences(page);
   await absoluteSizingReferences(page);
+  await exhaustedColumns(page);
 }
 
 // With 8px body margins the 304px inline axis fits three 88px items
@@ -321,5 +322,49 @@ async function absoluteSizingReferences(page) {
     const actual = colors(await page.screenshot(),480,288);
     assert(actual.equals(expected),file+' differs from '+ref);
     console.log(file,layout,'exact RGB match');
+  }
+}
+
+// CSS Break §4 requires progress even when a spanner consumes the last
+// pixel of a column line. The WPT references use explicit row heights.
+async function exhaustedColumns(page) {
+  const root = join(process.env.WPT_SRC ?? '.wpt-ci','css/css-multicol');
+  await page.setViewportSize({width:480,height:480});
+  for (const id of ['001','002','003','008']) {
+    const name = 'multicol-span-all-children-height-' + id;
+    const ref = name + '-ref.html';
+    await page.setContent(await readFile(join(root,name+'.html'),'utf8'));
+    assert.equal(await page.getAttribute('link[rel=match]','href'),ref,name);
+    const actual = colors(await page.screenshot(),480,480);
+    await page.setContent(await readFile(join(root,ref),'utf8'));
+    assert(actual.equals(colors(await page.screenshot(),480,480)),name+' differs from '+ref);
+    console.log(name,ref,'exact RGB match');
+  }
+
+  // A 4px bar fragments into four 100×1 strips with at most 1px left.
+  // With 4px left, balancing uses two columns and auto fill uses one.
+  await page.setViewportSize({width:400,height:120});
+  for (const fill of ['balance','auto']) for (const room of [4,1,0,-1]) {
+    const label = 'column-fill '+fill+', remaining '+room;
+    const top = 100-room;
+    const height = room<=1 ? 1 : fill==='balance' ? 2 : 4;
+    const width = 400/height;
+    await page.setContent(`<!doctype html><style>
+      body{margin:0} article{width:200px;height:100px;columns:2;column-gap:0;column-fill:${fill}}
+      header{column-span:all;height:${top}px;background:navy}
+      footer{height:4px;background:green}
+    </style><article><header></header><footer></footer></article>`);
+    const rect = await page.evaluate(() => {
+      const r = document.querySelector('footer').getBoundingClientRect();
+      return [r.left,r.top,r.width,r.height];
+    });
+    assert.deepEqual(rect,[0,top,width,height],label);
+    const stride = 400*3;
+    const expected = Buffer.alloc(stride*120,255);
+    const navy = Buffer.from([0,0,128]), green = Buffer.from([0,128,0]);
+    for (let y=0; y<top; y++) expected.fill(navy,y*stride,y*stride+200*3);
+    for (let y=top; y<top+height; y++) expected.fill(green,y*stride,y*stride+width*3);
+    assert(colors(await page.screenshot(),400,120).equals(expected),label);
+    console.log(label,rect,'exact RGB match');
   }
 }
