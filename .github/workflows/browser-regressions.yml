@@ -2291,12 +2291,12 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-          fetch-depth: 4
+          fetch-depth: 5
       - name: Verify diagnostic ancestry and isolate the original trees
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = f7a6c3c0789bfe9f125abe8551c950073befce9e
-          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/browser-regressions.yml
+          test "$(git rev-parse HEAD^)" = 298725f1862ef57258c11e38d1c5c4c3d002dc3b
+          test "$(git diff --name-only HEAD^ HEAD)" = $'.github/workflows/browser-regressions.yml\ntest/reflection-timing.mjs'
           git worktree add --detach "$RUNNER_TEMP/before" "$BEFORE"
           git worktree add --detach "$RUNNER_TEMP/after" "$AFTER"
       - *node_setup
@@ -2315,9 +2315,9 @@ jobs:
             cp "$GITHUB_WORKSPACE"/test/{wpt-suite,reflection-timing}.mjs test/
             git add -- test/wpt-suite.mjs test/reflection-timing.mjs
             if [[ $side == before ]]; then
-              test "$(git write-tree)" = 9ac0df7ab342c09e80f8f9b5b84c98beebabfe03
+              test "$(git write-tree)" = 8f741c7ff622010f18aa83a12b56ad2626e2e15f
             else
-              test "$(git write-tree)" = 2e0950d0607b21047e07c7cb3372536943ad7dff
+              test "$(git write-tree)" = c0f62135fa09ca82e44d929eeb4a66dac9e733d7
             fi
           done
       - *wpt
