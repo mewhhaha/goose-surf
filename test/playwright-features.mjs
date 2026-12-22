@@ -12624,7 +12624,8 @@ T.focusAndAccessKey = async ({ page }) => {
   }), [['fr', 'adopted'], 'BODY']);
 };
 // A timeout can leave evaluate pending. Keep only phase labels in the host
-// and report them on the runner's normal page close unless assertions passed.
+// and print them in the existing failure path before attempting page cleanup.
+const mediaReports = new WeakMap();
 function mediaPhases(page, name) {
   const phases = ['entry'];
   const record = message => {
@@ -12633,8 +12634,8 @@ function mediaPhases(page, name) {
   };
   const report = () => console.log(name, 'phases:', phases.join(' > '));
   page.on('console', record);
-  page.once('close', report);
-  return { phases, done() { page.off('close', report); page.off('console', record); } };
+  mediaReports.set(page, report);
+  return { phases, done() { mediaReports.delete(page); page.off('console', record); } };
 }
 T.timedTextEvents = async ({page}) => {
   const {phases, done} = mediaPhases(page, 'timedTextEvents');
@@ -15609,6 +15610,7 @@ for (const [name, run] of Object.entries(T)) {
   } catch (e) {
     failed++;
     console.log(`FAIL ${name}: ${(e.stack ?? String(e)).split('\n').slice(0, only.length ? 40 : 9).join('\n     ')}`);
+    mediaReports.get(page)?.();
   }
   clearTimeout(timer);
   await Promise.race([real ? context.close() : page.close().then(() => context.clearCookies()), new Promise(f => setTimeout(f, 2000))]).catch(() => {});
