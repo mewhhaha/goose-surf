@@ -53,7 +53,7 @@ export async function observe(page, base, mode) {
   return { events, ok };
 }
 
-async function runCard(puppeteer, base, mode) {
+export async function runCard(puppeteer, base, mode, observer = observe) {
   const host = spawn(process.execPath, ['host/ks-serve.mjs', '--port', '0'],
     { stdio: ['ignore', 'pipe', 'ignore'] });
   const lines = createInterface({ input: host.stdout });
@@ -65,7 +65,7 @@ async function runCard(puppeteer, base, mode) {
     ]);
     if (!endpoint) throw Error('No host');
     browser = await puppeteer.connect({ browserWSEndpoint: endpoint });
-    return await observe(await browser.newPage(), base, mode);
+    return await observer(await browser.newPage(), base, mode);
   } finally {
     lines.close();
     try { await browser?.disconnect(); } finally { host.kill(); }

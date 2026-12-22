@@ -60,6 +60,10 @@ on:
         description: Run only the paired loopback cards with a reviewed reflection_255 SHA
         type: boolean
         default: false
+      reflection_milestones_255:
+        description: Observe two pinned loopback pages with the reviewed reflection_255 SHA
+        type: boolean
+        default: false
       cold_pr_baseline:
         description: Time the serial PR checks with split compilation and fresh Chromium results
         type: boolean
@@ -2276,7 +2280,7 @@ jobs:
 
   # Branch-only investigation. This is never a replacement for PR qualification.
   reflection_255:
-    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/bob/surf-255-reflection-timing' && inputs.reflection_255 != '' && !inputs.reflection_card_255 }}
+    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/bob/surf-255-reflection-timing' && inputs.reflection_255 != '' && !inputs.reflection_card_255 && !inputs.reflection_milestones_255 }}
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     env: &reflection_revisions
@@ -2287,7 +2291,7 @@ jobs:
         name: Require the reviewed diagnostic commit and one initial attempt
         env:
           REVIEWED: ${{ inputs.reflection_255 }}
-          MIXED: ${{ inputs.cold_pr_baseline || inputs.runtime_benchmarks || inputs.frame_retention || inputs.cold_canvas || inputs.repaint_ab || inputs.animation_ab }}
+          MIXED: ${{ inputs.cold_pr_baseline || inputs.runtime_benchmarks || inputs.frame_retention || inputs.cold_canvas || inputs.repaint_ab || inputs.animation_ab || (inputs.reflection_card_255 && inputs.reflection_milestones_255) }}
         run: |
           test "$GITHUB_REPOSITORY" = mewhhaha/goose-surf
           test "$GITHUB_SHA" = "$REVIEWED"
@@ -2297,13 +2301,13 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-          fetch-depth: 6
+          fetch-depth: 7
       - &reflection_trees
         name: Verify diagnostic ancestry and isolate the original trees
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = 743b8a11301158de4becc020f549222fa1bdfb99
-          test "$(git diff --name-only HEAD^ HEAD)" = $'.github/workflows/browser-regressions.yml\ntest/fixtures/reflection255/card.html\ntest/fixtures/reflection255/labels.js\ntest/reflection-card.mjs'
+          test "$(git rev-parse HEAD^)" = 08eb2ad929c63bc04205f182424956a3ce0af884
+          test "$(git diff --name-only HEAD^ HEAD)" = $'.github/workflows/browser-regressions.yml\ntest/reflection-card.mjs\ntest/reflection-milestones-check.mjs\ntest/reflection-milestones.mjs'
           git worktree add --detach "$RUNNER_TEMP/before" "$BEFORE"
           git worktree add --detach "$RUNNER_TEMP/after" "$AFTER"
       - *node_setup
@@ -2373,7 +2377,9 @@ jobs:
       - *reflection_trees
       - *node_setup
       - *deps
-      - name: Build the two clean trees and verify the first paired producers
+      - &reflection_build
+        name: Build the two clean trees and verify the first paired producers
+        id: build
         env:
           KS_SPLIT_BROWSER: '1'
           KS_BUILD_TIMINGS: '1'
@@ -2410,6 +2416,39 @@ jobs:
             echo "$result"
             for mode in plain reflect; do
               [[ $(grep -c "^$mode .* complete 1$" <<< "$result") == 1 ]] || failed=1
+            done
+          done
+          exit "$failed"
+
+  reflection_milestones_255:
+    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/bob/surf-255-reflection-timing' && inputs.reflection_255 != '' && inputs.reflection_milestones_255 && !inputs.reflection_card_255 }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env: *reflection_revisions
+    steps:
+      - *reflection_guard
+      - *reflection_checkout
+      - *reflection_trees
+      - *node_setup
+      - *deps
+      - name: Check diagnostic event accounting offline
+        run: node test/reflection-milestones-check.mjs
+      - *reflection_build
+      - *wpt
+      - *upstream
+      - *runner_deps
+      - name: Record public harness milestones only, without a WPT score
+        env:
+          WPT_SRC: ${{ github.workspace }}/.wpt-ci
+        run: |
+          failed=0
+          for side in before after; do
+            cd "$RUNNER_TEMP/$side"
+            echo "$side"
+            result=$(node "$GITHUB_WORKSPACE/test/reflection-milestones.mjs") || failed=1
+            echo "$result"
+            for mode in control template; do
+              [[ $(grep -c "^$mode .* observed 1$" <<< "$result") == 1 ]] || failed=1
             done
           done
           exit "$failed"
