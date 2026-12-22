@@ -2301,13 +2301,13 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-          fetch-depth: 9
+          fetch-depth: 11
       - &reflection_trees
         name: Verify diagnostic ancestry and isolate the original trees
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = d3c6d6cd82a5bd8ce221ebc260d791e8ca8b8476
-          test "$(git diff --name-only HEAD^ HEAD)" = $'.github/workflows/browser-regressions.yml\ntest/reflection-context.mjs'
+          test "$(git rev-parse HEAD^)" = 9d284e551f1f465195edce97acf32c82b8e39c03
+          test "$(git diff --name-only HEAD^ HEAD)" = '.github/workflows/browser-regressions.yml'
           git worktree add --detach "$RUNNER_TEMP/before" "$BEFORE"
           git worktree add --detach "$RUNNER_TEMP/after" "$AFTER"
       - *node_setup
@@ -2344,7 +2344,7 @@ jobs:
           ONCE: '1'
           TIMEOUT: '31000'
           VERIFY_MANIFEST: '1'
-        run: node test/reflection-context.mjs
+        run: node test/reflection-accessor.mjs
 
   reflection_card_255:
     if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/bob/surf-255-reflection-timing' && inputs.reflection_255 != '' && inputs.reflection_card_255 }}
