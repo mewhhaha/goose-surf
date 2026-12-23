@@ -1,7 +1,7 @@
 name: Surf 257 diagnostic form phases
 on:
   push:
-    branches: [bob/diag-257-phases-db13afd1a6f2]
+    branches: [bob/diag-257-counts-b896455c4be4]
 permissions:
   contents: read
 concurrency:
@@ -12,7 +12,7 @@ jobs:
     if: >-
       github.repository == 'mewhhaha/goose-surf' && github.repository_id == '1488808268' &&
       github.actor_id == '3399205' && github.actor == github.repository_owner &&
-      github.ref == 'refs/heads/bob/diag-257-phases-db13afd1a6f2' && github.run_attempt == '1' &&
+      github.ref == 'refs/heads/bob/diag-257-counts-b896455c4be4' && github.run_attempt == '1' &&
       github.event.created && !github.event.deleted && !github.event.forced
     runs-on: ubuntu-24.04
     timeout-minutes: 35
@@ -114,22 +114,30 @@ jobs:
           console.debug('D257:script');
           document.addEventListener('DOMContentLoaded', () => console.debug('D257:dom'));
           window.addEventListener('load', () => console.debug('D257:load'));
-          let d257First = true;
+          const d257 = [];
+          add_result_callback(t => {
+            // Exclude the standalone sync test and timeout-generated results.
+            if (d257[t.index] && (t.status === t.PASS || t.status === t.FAIL))
+              console.debug('D257:result:' + d257[t.index]);
+          });
           """)
-          html = once(html, '    iframe.onload = () => resolve(extractFromIframe(iframe));', """    const first = d257First;
-              d257First = false;
+          html = once(html, '    iframe.onload = () => resolve(extractFromIframe(iframe));', """    const id = (t.index + 1) + ($('form').getAttribute('method') === 'post' ? ':POST' : ':GET');
+              d257[t.index] = id;
               iframe.onload = () => {
-                if (first) console.debug('D257:callback');
+                console.debug('D257:callback:' + id);
                 resolve(extractFromIframe(iframe));
               };""")
-          html = once(html, "    $('form').submit();", "    if (first) console.debug('D257:submit');\n    $('form').submit();")
+          html = once(html, "    $('form').submit();", "    console.debug('D257:submit:' + id);\n    $('form').submit();")
           end = "  });\n}, 'Single value - name is missing');"
           html = once(html, end, "    console.debug('D257:expected');\n" + end)
           html = once(html, '\n</script>', "\nadd_completion_callback(() => console.debug('D257:complete'));\n</script>")
 
           # Extend only the existing debug listener in the temporary executor copy.
-          names = ['script','dom','load','submit','callback','expected','complete']
-          tags = ['D257:' + n for n in names]
+          names = ['script','dom','load','expected','complete']
+          phases = ['submit','callback','result']
+          methods = ['GET'] * 6 + ['GET','POST'] * 24
+          sequence = [f'{p}:{i}:{m}' for i,m in enumerate(methods, 1) for p in phases]
+          tags = ['D257:' + n for n in names + sequence]
           suite = checked(Path('test/wpt-suite.mjs'), '4d758a4ccfdc9989c99e6797887f19a1436e197686fa90d656fa74f1bce4902c')
           anchor = 'if (msg.type() !== "debug") return;'
           watch = anchor + '\n    if (' + json.dumps(tags) + '.includes(msg.text())) console.error(msg.text());'
@@ -142,7 +150,7 @@ jobs:
           driver = Path('test/diagnostic-257.mjs')
           with ExitStack() as cleanup:
               tmp = Path(cleanup.enter_context(tempfile.TemporaryDirectory()))
-              for path, data, sha in [(clone, html, 'db13afd1a6f23741f7b47b908b1275fc5d0df238e14d38205a06bbfd5c0444e8'), (driver, suite, '1e9484e8dc09891f261266b4e1e5737700988ae2e1d5dcceed51fc38c3e9ca59')]:
+              for path, data, sha in [(clone, html, 'b896455c4be4c75910e64846601537253b66a0bd3a62a24531e35f2e6e1df09b'), (driver, suite, '3eb3c5e7ed995909062bb758ee9b66f5e57186eb2714b00e5d615e05f951437b')]:
                   with path.open('x') as f:
                       cleanup.callback(path.unlink)
                       f.write(data)
@@ -157,7 +165,12 @@ jobs:
                              KS_HOST=host, WPT_LOOPBACK_SITES=str(int(bool(host))))
                   run = subprocess.run(['node',str(driver),'--list'], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
                   marks = [s[5:] for s in run.stderr.decode(errors='replace').splitlines() if s in tags]
-                  print(mode, 'diagnostic only', {n: marks.count(n) for n in names}, 'order', marks[:12], flush=True)
+                  events = [n for n in marks if n in sequence]
+                  print(mode, 'diagnostic only', {n: marks.count(n) for n in names},
+                        'ordered prefix', events == sequence[:len(events)], flush=True)
+                  for p in phases:
+                      seen = [e for e in events if e.startswith(p + ':')]
+                      print(mode, p, len(seen), 'last', seen[-1] if seen else '-', flush=True)
                   require(run.returncode in (0,1) and row.is_file() and summary.is_file(), 'runner setup failed')
                   rows, s = json.loads(row.read_text()), json.loads(summary.read_text())
                   require(list(rows) == [case] and s['manifest']['ok'] and s['coverage']['ok'] and s['total'] == 1 and
@@ -170,7 +183,7 @@ jobs:
                   print(mode, 'diagnostic only', r['actual'], r['pass'], len(r['failed']),
                         'hard36', str(r['reason']).startswith('hard deadline after 36000ms'))
                   ok &= (run.returncode == 0 and r['actual'] == 'PASS' and r['pass'] == 55 and not r['failed'] and
-                         all(n in marks for n in names))
+                         all(n in marks for n in names) and events == sequence)
           checked(original, fixture)
           require(ok, 'diagnostic incomplete or failed; no official credit')
           PY
