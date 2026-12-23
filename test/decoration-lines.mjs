@@ -53,6 +53,26 @@ export async function decorationLines({page, reference}, base) {
     stripe(fresh.rgb,y,4,[20,140]);
   }
 
+  // Both glyph boxes miss the 80x20 clip by 40px. The 80px lines cross
+  // it from opposite sides. Compare the whole viewport, including ink leaks.
+  for (const [line, top] of [['overline',60], ['underline',-60]]) {
+    for (const [thickness, color] of [['4em',0x008000], ['80px',0x008000],
+        ['1em',0xff0000], [null,0xff0000]]) {
+      await page.setContent(sheet + `<style>
+        body {margin:46px 20px;line-height:20px;color:black}
+        #clip {width:80px;height:20px;overflow:hidden;background:red}
+        #ink {position:relative;top:${top}px;text-underline-offset:auto;
+          text-decoration:${thickness ? line+' green '+thickness : 'none'}}
+        </style><div id="clip"><div id="ink">XXXXXXXX</div></div>`);
+      const {rgb,box} = await capture();
+      assert.deepEqual(box,[20,46+top,80,20]);
+      const expected = Buffer.alloc(width*height*3,255);
+      for (let y=46;y<66;y++) for (let x=20;x<100;x++)
+        expected.writeUIntBE(color,(y*width+x)*3,3);
+      assert(rgb.equals(expected),line+' clipped '+(thickness || 'undecorated'));
+    }
+  }
+
   // Inline descendants keep the decorating font. A block re-establishes
   // the decoration using its local size, including percentage offsets.
   const relative = 'text-decoration-thickness:20%;text-underline-offset:40%';

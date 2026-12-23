@@ -3532,15 +3532,18 @@ fn draw_line_part(es: Es&, st: i64, fi: i64, last: i64, x: f64, lo: f64, hi: f64
             }
             let offset = deco_length(es, st, X_TEXT_UNDERLINE_OFFSET, font_size, auto, false);
             let y = if right { center - edge - offset - th } else if central { center + edge + offset } else { base + font_offset + offset };
+            // Avoid tracing every glyph outline for a fully clipped underline.
+            let top_px = floor(y + 0.5);
+            let outside = turn == 0 && deco_outside_y(es, style, top_px, th);
             es.gaps.clear();
-            if s_kw(es, st, X_TEXT_DECORATION_SKIP_INK) != W_NONE {
+            if !outside && s_kw(es, st, X_TEXT_DECORATION_SKIP_INK) != W_NONE {
                 let top = y - base - shift * es.p_s;
                 for k in fi..(last + 1) {
                     let g = visible_fragment(es, k);
                     ink_gaps(es, g, x + deco_start(g, turn) - deco_start(f, turn), top, top + th, min(th, 13.0), turn);
                 }
             }
-            draw_deco(es, style, x0, x1, floor(y + 0.5), th, c, if right { -1.0 } else { 1.0 }, turn, pattern_origin, spaces[..]);
+            if !outside { draw_deco(es, style, x0, x1, top_px, th, c, if right { -1.0 } else { 1.0 }, turn, pattern_origin, spaces[..]); }
         }
         es.gaps.clear();
         if (want & 2) != 0 {
@@ -3608,8 +3611,19 @@ fn ink_gaps(es: Es&, f: Frag, x: f64, y0: f64, y1: f64, room: f64, turn: i64) {
     }
     es.segs.clear();
 }
+// Conservative bounds for horizontal ink, in device pixels.
+fn deco_outside_y(es: Es&, style: i64, y: f64, th: f64) -> bool {
+    let bottom = y + max(1.0, floor(th));
+    if y < es.cy1 as f64 && bottom > es.cy0 as f64 { return false; }
+    // Double adds a band on either side. For the curve in deco_part,
+    // |mid-y| <= 2.5w, |dy| <= 1.875w and half < 1.1w (|sy/sx| <= 2).
+    let reach = if style == W_DOUBLE { floor(th + 1.0) }
+        else if style == atom(es, "wavy") { 6.0 * max(1.0, th) } else { 0.0 };
+    return y - reach >= es.cy1 as f64 || bottom + reach <= es.cy0 as f64;
+}
 // One line of a decoration, without the parts in es.gaps.
 fn draw_deco(es: Es&, style: i64, x0: f64, x1: f64, y: f64, th: f64, c: i64, side: f64, turn: i64, pattern_origin: f64, spaces: const f64[:]) {
+    if turn == 0 && deco_outside_y(es, style, y, th) { return; }
     var from = x0;
     var i: i64 = 0;
     var j: i64 = 0;
@@ -3651,6 +3665,12 @@ fn deco_part(es: Es&, style: i64, x0: f64, x1: f64, from: f64, to: f64, y: f64, 
         }
         let pitch = on + max(off, 0.5);
         var p = if continuous { pattern_origin + floor((from - pattern_origin) / pitch) * pitch } else { x0 };
+        // Jump whole periods to the clip for distant runs, retaining the
+        // previous period in case it straddles the first visible pixel.
+        if turn == 0 && p + pitch < es.cx0 as f64 {
+            p += (floor(((es.cx0 as f64) - p) / pitch) - 1.0) * pitch;
+        }
+        let stop = if turn == 0 { min(to, es.cx1 as f64) } else { to };
         // A round dot crossing a cut still has one centre. Clip each
         // half to the current run so translucent edges paint once.
         let left = es.cx0; let right = es.cx1;
@@ -3658,7 +3678,7 @@ fn deco_part(es: Es&, style: i64, x0: f64, x1: f64, from: f64, to: f64, y: f64, 
             es.cx0 = max(left, r0(from) as! i64);
             es.cx1 = min(right, r0(to) as! i64);
         }
-        while p < to {
+        while p < stop {
             let a = max(p, from);
             let z = min(p + on, to);
             if z > a {
@@ -3680,8 +3700,11 @@ fn deco_part(es: Es&, style: i64, x0: f64, x1: f64, from: f64, to: f64, y: f64, 
         let reach = 0.5 + 2.0 * w;
         let step = w * 2.75;
         let mid = y + w / 2.0 + side * (w + 1.0);
-        var px = floor(from);
-        while px < to {
+        // Phase is relative to pattern_origin, so off-clip pixels need no
+        // curve evaluation. The clip is in device pixels for horizontal text.
+        var px = if turn == 0 { max(floor(from), es.cx0 as f64) } else { floor(from) };
+        let stop = if turn == 0 { min(to, es.cx1 as f64) } else { to };
+        while px < stop {
             let at = px + 0.5 - pattern_origin;
             let u = at - floor(at / (step * 2.0)) * step * 2.0;
             var a = 0.0;
@@ -3871,7 +3894,16 @@ recursive fn paint_single_item(es: Es&, d: DItem) {
         if es.cx1 <= es.cx0 || es.cy1 <= es.cy0 { return; }
         if !q.vertical_stack && !es.record_spans && (f.k == 2 || (sv(es, q.st, X_TEXT_SHADOW).k != CV_STR && !es.has_emphasis)) {
             let cmarg = max(32.0, f.h * es.p_s);
-            if dy0 >= (es.cy1 as f64) + cmarg || dy1 <= (es.cy0 as f64) - cmarg { return; }
+            if dy0 >= (es.cy1 as f64) + cmarg || dy1 <= (es.cy0 as f64) - cmarg {
+                // The glyphs are outside, but a thick or offset line can still
+                // reach the clip. Keep the normal ancestor, phase and selection
+                // logic without rasterizing the off-clip text.
+                if f.k == 1 && (f.st < 0 || s_num(es, f.st, X_OPACITY, 1.0) > 0.0) {
+                    draw_lines(es, d.f, x, false);
+                    draw_lines(es, d.f, x, true);
+                }
+                return;
+            }
             let dx0 = dev_x(es, x);
             let dx1 = dev_x(es, x + f.w);
             if dx0 >= (es.cx1 as f64) + cmarg || dx1 <= (es.cx0 as f64) - cmarg { return; }
