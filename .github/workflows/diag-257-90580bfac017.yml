@@ -1,0 +1,182 @@
+name: Surf 257 native setFormValue pair
+on:
+  push:
+    branches: [bob/diag-257-90580bfac017]
+permissions:
+  contents: read
+concurrency:
+  group: surf-auxiliary-qualification
+  cancel-in-progress: false
+jobs:
+  paired:
+    if: >-
+      github.repository == 'mewhhaha/goose-surf' && github.repository_id == '1488808268' &&
+      github.actor_id == '3399205' && github.actor == github.repository_owner &&
+      github.ref == 'refs/heads/bob/diag-257-90580bfac017' && github.run_attempt == '1' &&
+      github.event.created && !github.event.deleted && !github.event.forced
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      BASE: a260b1f16dc0a19a8bcb2bfffa03fee54aeb3440
+      HEAD257: 2f069cc7cfa4b4b4d94d865b36dcb7d530ac3f91
+      CASE257: /custom-elements/form-associated/ElementInternals-setFormValue.html
+      WPT_SRC: ${{ github.workspace }}/wpt
+      KITESURF_SRC: ${{ github.workspace }}/runner
+      SELECTION: d5385d06eac1fec5170c4f2eb3e5b287ec2d787f1727237083f12b629506e503
+      CC: clang
+      KS_ENGINE_BACKEND: clang
+      KS_SPLIT_BROWSER: '1'
+      KS_BUILD_TIMINGS: '1'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: main
+          path: base
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: refs/pull/257/head
+          fetch-depth: 2
+          path: candidate
+          persist-credentials: false
+      - name: Require reviewed pair before building
+        run: |
+          test "$(git -C base rev-parse HEAD)" = "$BASE"
+          test "$(git -C candidate rev-parse HEAD)" = "$HEAD257"
+          test "$(git -C candidate log -1 --format=%P)" = "$BASE"
+          test "$(git -C base rev-parse HEAD^{tree})" = cdc902ee77ec485ad02f6408c608721d4ebceb3a
+          test "$(git -C candidate rev-parse HEAD^{tree})" = 5e4054c6d6fc9160c7a6be24ccc9e7ec383c239d
+          mkdir receipts
+          git -C candidate diff --binary --full-index HEAD^ HEAD | sha256sum | tee receipts/diff.sha256
+          test "$(cut -d' ' -f1 receipts/diff.sha256)" = 90580bfac0174b28982ff1c32608a190bb975bfd69c62bae7cc61521661e27ee
+          printf '["%s"]\n' "$CASE257" > receipts/selection.json
+          echo "$SELECTION  receipts/selection.json" | sha256sum -c -
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.22.3'
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        env:
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: http.version
+          GIT_CONFIG_VALUE_0: HTTP/1.1
+        with:
+          repository: web-platform-tests/wpt
+          ref: ed5a113c628a2fe255aad1861b2b6e6c230b1817
+          path: wpt
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: cloudflare/kitesurf
+          ref: 7c050cb21480ae52cc9a811806bcdf9bc76f69be
+          path: runner
+          persist-credentials: false
+      - name: Verify inputs and build both native packages in sequence
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang binutils pkg-config libsoup-3.0-dev libjson-c-dev libfontconfig1-dev libicu-dev libssl-dev libbrotli-dev zlib1g-dev libzstd-dev liblz4-1
+          (cd runner && npm exec --yes --package pnpm@9.15.4 -- pnpm install --frozen-lockfile --ignore-scripts)
+          {
+            echo "$GITHUB_SHA $GITHUB_RUN_ID $GITHUB_RUN_ATTEMPT $ImageVersion"
+            echo "$CASE257"
+            echo "backend=$KS_ENGINE_BACKEND split=$KS_SPLIT_BROWSER"
+            node --version
+            clang --version
+            for dir in base candidate runner wpt; do echo "$dir $(git -C "$dir" log -1 --format='%H %T')"; done
+          }
+          test "$(git -C wpt rev-parse HEAD)" = ed5a113c628a2fe255aad1861b2b6e6c230b1817
+          test "$(git -C runner rev-parse HEAD)" = 7c050cb21480ae52cc9a811806bcdf9bc76f69be
+          sha256sum receipts/selection.json runner/pnpm-lock.yaml runner/scripts/wpt-exec.mjs wpt"$CASE257" wpt/common/blank.html wpt/FileAPI/file/resources/echo-content-escaped.py wpt/resources/testharness{,report}.js | tee receipts/shared.sha256
+          echo "4d05aeb552af1aa9699ba55ccfba85721bbd0ecabe070a7f5a2ee499a64e3cb5  runner/scripts/wpt-exec.mjs" | sha256sum -c -
+          echo "fba69abf16f01fc0fbbf85e5cf8e2227f826d137ae39b5737bf25f28a996f653  runner/pnpm-lock.yaml" | sha256sum -c -
+          for side in base candidate; do
+            (
+              cd "$side"
+              echo "building $side"
+              node --input-type=module <<'JS'
+          import { loadManifest, verifySuiteManifest } from './test/manifest.mjs';
+          const { wpt, upstream } = loadManifest().revisions;
+          if (wpt !== 'ed5a113c628a2fe255aad1861b2b6e6c230b1817' ||
+              upstream !== '7c050cb21480ae52cc9a811806bcdf9bc76f69be') throw Error('manifest pin mismatch');
+          verifySuiteManifest('wpt', {checkout:process.env.WPT_SRC, upstream:process.env.KITESURF_SRC, strict:true});
+          JS
+              npm ci --prefix examples
+              bash build.sh --browser
+              python3 -B tools/engine_layout.py out clang
+              git diff --quiet HEAD -- .
+              goosew=toolchain/goose-to-wasm-v2026.6-13-linux-x64/bin/goosew
+              echo "44e0a48ebb3d7b289eddf16eaeb57801012119ae96399716d53d74c8b66e394b  $goosew" | sha256sum -c -
+              sha256sum "$(command -v clang)" "$goosew" build.sh tools/toolchain.sh examples/package-lock.json test/scorecard-manifest.json test/manifest.mjs test/wpt-suite.mjs | tee "../receipts/$side.inputs"
+              sha256sum out/ks-engine out/ks-serve out/assets/web.js | tee "../receipts/$side.sha256"
+            )
+          done
+          cmp receipts/base.inputs receipts/candidate.inputs
+      - name: Measure only the official case once per build
+        env:
+          TESTS: ${{ github.workspace }}/receipts/selection.json
+          VERIFY_MANIFEST: '1'
+          KS_HOST: out/ks-serve
+          WPT_LOOPBACK_SITES: '1'
+          WORKERS: '5'
+          ONCE: '1'
+          TIMEOUT: '31000'
+        run: |
+          set -euo pipefail
+          echo "host=$KS_HOST loopback=$WPT_LOOPBACK_SITES workers=$WORKERS once=$ONCE timeoutMs=$TIMEOUT hardMs=$((TIMEOUT+5000)) verify=$VERIFY_MANIFEST"
+          for side in base candidate; do
+            echo "$SELECTION  receipts/selection.json" | sha256sum -c -
+            sha256sum -c receipts/shared.sha256
+            (
+              cd "$side"
+              prefix="$GITHUB_WORKSPACE/receipts/$side"
+              git -C "$WPT_SRC" diff --quiet HEAD -- .
+              git -C "$KITESURF_SRC" diff --quiet HEAD -- .
+              echo "b777928aa521f3eed0e26dd3b4a2718f4b402f1ef62ebdb8c0e8c0bfae93621f  $WPT_SRC$CASE257" | sha256sum -c -
+              sha256sum -c "$prefix.inputs" "$prefix.sha256"
+              rc=0
+              RESULTS="$prefix.json" SUMMARY="$prefix-summary.json" node test/wpt-suite.mjs --list > /dev/null 2>&1 || rc=$?
+              echo "$rc" > "$prefix.exit"
+              echo "$side runner_exit=$rc"
+              sha256sum "$prefix.json" "$prefix-summary.json"
+              test "$rc" -le 1 && test -s "$prefix.json" && test -s "$prefix-summary.json" || exit 2
+            )
+          done
+      - name: Check receipt identity, first attempt and all 55 assertions
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib
+          case = os.environ['CASE257']
+          def require(cond, label):
+              if not cond:
+                  raise SystemExit('Invalid evidence: ' + label)
+          def read(name):
+              return (pathlib.Path('receipts') / name).read_text()
+          require(json.loads(read('selection.json')) == [case], 'selection')
+          results = {}
+          for side, rev in [('base', 'BASE'), ('candidate', 'HEAD257')]:
+              s = json.loads(read(side+'-summary.json'))
+              rows = json.loads(read(side+'.json'))
+              rc = int(read(side+'.exit'))
+              hashes = {p: h for h,p in (line.split() for line in read(side+'.sha256').splitlines())}
+              b = s['build']
+              require(b['gitCommit'] == os.environ[rev] and b['hostMode'] == 'native' and
+                      b['hostSha256'] == hashes['out/ks-serve'] and b['ksEngineSha256'] == hashes['out/ks-engine'], side+' build')
+              require(s['manifest']['ok'] and s['coverage']['ok'] and s['total'] == 1 and list(rows) == [case] and
+                      s['timeoutMs'] == 31000 and s['workers'] == 5 and s['once'] and not s['freshContext'] and
+                      s['retries'] == 0 and s['wptHost'] == 'localhost' and s['alternateHost'] == '127.0.0.1' and
+                      s['nativeLimitations']['skippedHttpsCount'] == 0 and s['nativeLimitations']['loadingPolicyPreserved'], side+' profile')
+              r = rows[case]
+              status, passed, failed = r['actual'], r['pass'], r['failed']
+              require(s['actual'] == {status: 1} and rc == int(status != 'PASS'), side+' verdict')
+              require(status in ('PASS','FAIL','TIMEOUT','ERROR','CRASH','NOTRUN','SKIP') and type(passed) is int and
+                      passed >= 0 and isinstance(failed, list), side+' counts')
+              complete = passed + len(failed) == 55
+              ok = status == 'PASS' and complete and passed == 55 and not failed
+              failed_assertions = status == 'FAIL' and complete and failed and all(item[1] == 'FAIL' for item in failed)
+              results[side] = 'PASS' if ok else 'ASSERTION_FAILURE' if failed_assertions else 'UNRESOLVED'
+              hard = status == 'TIMEOUT' and str(r['reason']).startswith('hard deadline after 36000ms')
+              print(side, status, 'passed', passed, 'nonpass', len(failed), 'hard_deadline', hard, results[side])
+              print(side, 'manifest=ok coverage=1/1 host=native localhost retries=0 freshContext=false')
+          if results['candidate'] != 'PASS' or results['base'] == 'UNRESOLVED':
+              raise SystemExit('Pair incomplete or candidate did not pass all 55')
+          PY
