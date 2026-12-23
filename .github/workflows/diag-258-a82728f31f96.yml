@@ -1,0 +1,69 @@
+name: Surf 258 local text track qualification
+on:
+  push:
+    branches: [bob/diag-258-a82728f31f96]
+permissions:
+  contents: read
+
+jobs:
+  media:
+    if: >-
+      github.repository == 'mewhhaha/goose-surf' && github.repository_id == '1488808268' &&
+      github.actor_id == '3399205' && github.actor == github.repository_owner &&
+      github.ref == 'refs/heads/bob/diag-258-a82728f31f96' && github.run_attempt == '1' &&
+      github.event.created && !github.event.deleted && !github.event.forced
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      KS_ENGINE_BACKEND: clang
+      WPT_HOST_KIND: both
+      KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+    steps:
+      - name: Require the reviewed main revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: test "$(gh api repos/mewhhaha/goose-surf/commits/main --jq .sha)" = a260b1f16dc0a19a8bcb2bfffa03fee54aeb3440
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Verify ancestry and detach at the exact two-file candidate
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git log -1 --format=%P)" = a82728f31f960868113bf56e7d65f4b809f5afea
+          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/diag-258-a82728f31f96.yml
+          git switch --detach HEAD^
+          test "$(git log -1 --format='%T %P')" = 'bc58f5af1106b728aa691e0afceb6b8ee0b3b774 a260b1f16dc0a19a8bcb2bfffa03fee54aeb3440'
+          test "$(git diff --full-index HEAD^ HEAD | sha256sum | cut -d' ' -f1)" = 85672a9bc22acaf6c3fc97b2d5087fbd6c44a55565b4993def93f03b4b5a2a98
+          git log -2 --format='%H %T'
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.22.3'
+      - name: Build split Clang Surf
+        id: build
+        env:
+          KS_BUILD_TIMINGS: '1'
+          KS_SPLIT_BROWSER: '1'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang binutils pkg-config libsoup-3.0-dev libjson-c-dev libfontconfig1-dev libicu-dev libssl-dev libbrotli-dev zlib1g-dev libzstd-dev liblz4-1
+          npm ci --prefix examples --no-audit --no-fund
+          time bash build.sh --browser
+          python3 -B tools/engine_layout.py out "$KS_ENGINE_BACKEND"
+          node --version
+          npm --version
+          clang --version
+          dpkg-query -W clang libicu74
+          if test -f out/ks-modules/graphics.so; then echo 'graphics.so present'; else echo 'graphics.so absent'; fi
+          sha256sum tools/toolchain.sh toolchain/goose-to-wasm-*/bin/goosew out/ks-engine out/ks-serve host/ks-serve.mjs test/playwright-features.mjs
+      - name: Node local media
+        timeout-minutes: 2
+        env:
+          KS_HOST: ''
+        run: timeout 100s node test/playwright-features.mjs textTrackListListeners timedTextEvents mediaTrackLifecycle
+      - name: Native local media
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 2
+        env:
+          KS_HOST: out/ks-serve
+        run: timeout 100s node test/playwright-features.mjs textTrackListListeners timedTextEvents mediaTrackLifecycle
