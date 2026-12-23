@@ -1,7 +1,7 @@
 name: Surf 257 diagnostic form phases
 on:
   push:
-    branches: [bob/diag-257-counts-b896455c4be4]
+    branches: [bob/diag-257-swap-0a3d206482dc]
 permissions:
   contents: read
 concurrency:
@@ -12,7 +12,7 @@ jobs:
     if: >-
       github.repository == 'mewhhaha/goose-surf' && github.repository_id == '1488808268' &&
       github.actor_id == '3399205' && github.actor == github.repository_owner &&
-      github.ref == 'refs/heads/bob/diag-257-counts-b896455c4be4' && github.run_attempt == '1' &&
+      github.ref == 'refs/heads/bob/diag-257-swap-0a3d206482dc' && github.run_attempt == '1' &&
       github.event.created && !github.event.deleted && !github.event.forced
     runs-on: ubuntu-24.04
     timeout-minutes: 35
@@ -127,20 +127,26 @@ jobs:
                 console.debug('D257:callback:' + id);
                 resolve(extractFromIframe(iframe));
               };""")
-          html = once(html, "    $('form').submit();", "    console.debug('D257:submit:' + id);\n    $('form').submit();")
+          html = once(html, "    $('form').submit();", "    console.debug('D257:submit:' + id);\n    $('form').submit();\n    console.debug('D257:returned:' + id);")
           end = "  });\n}, 'Single value - name is missing');"
           html = once(html, end, "    console.debug('D257:expected');\n" + end)
           html = once(html, '\n</script>', "\nadd_completion_callback(() => console.debug('D257:complete'));\n</script>")
+          # Six initial GETs, then one GET/POST pair per call. Swap just LF and CR.
+          sep = '\ntestSerializedEntry({'
+          parts = html.split(sep)
+          require(len(parts) == 25 and parts[0].count('\npromise_test(') == 6, 'unexpected case layout')
+          parts[13], parts[14] = parts[14], parts[13]
+          html = sep.join(parts)
 
           # Extend only the existing debug listener in the temporary executor copy.
           names = ['script','dom','load','expected','complete']
-          phases = ['submit','callback','result']
+          phases = ['submit','returned','callback','result']
           methods = ['GET'] * 6 + ['GET','POST'] * 24
           sequence = [f'{p}:{i}:{m}' for i,m in enumerate(methods, 1) for p in phases]
           tags = ['D257:' + n for n in names + sequence]
           suite = checked(Path('test/wpt-suite.mjs'), '4d758a4ccfdc9989c99e6797887f19a1436e197686fa90d656fa74f1bce4902c')
           anchor = 'if (msg.type() !== "debug") return;'
-          watch = anchor + '\n    if (' + json.dumps(tags) + '.includes(msg.text())) console.error(msg.text());'
+          watch = anchor + '\n    if (' + json.dumps(tags) + '.includes(msg.text())) console.error(msg.text(), Math.trunc(performance.now()));'
           insert = "if (flag('--fresh-context'))"
           observer = f'''const observed = readFileSync(runner,"utf8");
           if (observed.split({json.dumps(anchor)}).length !== 2) throw Error('listener mismatch');
@@ -150,7 +156,7 @@ jobs:
           driver = Path('test/diagnostic-257.mjs')
           with ExitStack() as cleanup:
               tmp = Path(cleanup.enter_context(tempfile.TemporaryDirectory()))
-              for path, data, sha in [(clone, html, 'b896455c4be4c75910e64846601537253b66a0bd3a62a24531e35f2e6e1df09b'), (driver, suite, '3eb3c5e7ed995909062bb758ee9b66f5e57186eb2714b00e5d615e05f951437b')]:
+              for path, data, sha in [(clone, html, '0a3d206482dc3c84707e7db93838efa6137642da17205b2e33e9d4d762730762'), (driver, suite, '12090768da3867a7a10f945cecfdde2a81bdd1f8c9e867962aa6c7a3dd5e7bd2')]:
                   with path.open('x') as f:
                       cleanup.callback(path.unlink)
                       f.write(data)
@@ -164,13 +170,17 @@ jobs:
                   env = dict(os.environ, TESTS=str(selection), TMPDIR=str(tmp), RESULTS=str(row), SUMMARY=str(summary),
                              KS_HOST=host, WPT_LOOPBACK_SITES=str(int(bool(host))))
                   run = subprocess.run(['node',str(driver),'--list'], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-                  marks = [s[5:] for s in run.stderr.decode(errors='replace').splitlines() if s in tags]
+                  timed = [(tag[5:], int(ms)) for s in run.stderr.decode(errors='replace').splitlines()
+                           for tag, _, ms in [s.rpartition(' ')] if tag in tags and len(ms) <= 8 and ms.isascii() and ms.isdecimal()]
+                  marks = [n for n, _ in timed]
+                  elapsed = {n: t - timed[0][1] for n, t in timed}
                   events = [n for n in marks if n in sequence]
                   print(mode, 'diagnostic only', {n: marks.count(n) for n in names},
                         'ordered prefix', events == sequence[:len(events)], flush=True)
                   for p in phases:
                       seen = [e for e in events if e.startswith(p + ':')]
-                      print(mode, p, len(seen), 'last', seen[-1] if seen else '-', flush=True)
+                      last = seen[-1] if seen else '-'
+                      print(mode, p, len(seen), 'last', last, 'elapsedMs', elapsed.get(last, '-'), flush=True)
                   require(run.returncode in (0,1) and row.is_file() and summary.is_file(), 'runner setup failed')
                   rows, s = json.loads(row.read_text()), json.loads(summary.read_text())
                   require(list(rows) == [case] and s['manifest']['ok'] and s['coverage']['ok'] and s['total'] == 1 and
