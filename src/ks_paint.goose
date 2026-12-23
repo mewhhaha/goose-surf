@@ -3623,6 +3623,9 @@ fn ink_gaps(es: Es&, f: Frag, x: f64, y0: f64, y1: f64, room: f64, turn: i64) {
 }
 // Conservative bounds for horizontal ink, in device pixels.
 fn deco_outside_y(es: Es&, style: i64, y: f64, th: f64) -> bool {
+    // Ink outside the final clip can blur back into it. In a shadow pass,
+    // let fill_shape clip the source to the expanded mask on both axes.
+    if es.sh_on { return false; }
     let bottom = y + max(1.0, floor(th));
     if y < es.cy1 as f64 && bottom > es.cy0 as f64 { return false; }
     // Double adds a band on either side. For the curve in deco_part,
@@ -3659,6 +3662,7 @@ fn deco_shape(es: Es&, s: const Shape&, c: i64, turn: i64) {
 }
 fn deco_part(es: Es&, style: i64, x0: f64, x1: f64, from: f64, to: f64, y: f64, th: f64, c: i64, side: f64, turn: i64, pattern_origin: f64) {
     let t = max(1.0, floor(th));
+    let crop = turn == 0 && !es.sh_on;
     if style == W_DOTTED || style == W_DASHED {
         var on = t;
         var off = t;
@@ -3677,10 +3681,10 @@ fn deco_part(es: Es&, style: i64, x0: f64, x1: f64, from: f64, to: f64, y: f64, 
         var p = if continuous { pattern_origin + floor((from - pattern_origin) / pitch) * pitch } else { x0 };
         // Jump whole periods to the clip for distant runs, retaining the
         // previous period in case it straddles the first visible pixel.
-        if turn == 0 && p + pitch < es.cx0 as f64 {
+        if crop && p + pitch < es.cx0 as f64 {
             p += (floor(((es.cx0 as f64) - p) / pitch) - 1.0) * pitch;
         }
-        let stop = if turn == 0 { min(to, es.cx1 as f64) } else { to };
+        let stop = if crop { min(to, es.cx1 as f64) } else { to };
         // A round dot crossing a cut still has one centre. Clip each
         // half to the current run so translucent edges paint once.
         let left = es.cx0; let right = es.cx1;
@@ -3712,8 +3716,8 @@ fn deco_part(es: Es&, style: i64, x0: f64, x1: f64, from: f64, to: f64, y: f64, 
         let mid = y + w / 2.0 + side * (w + 1.0);
         // Phase is relative to pattern_origin, so off-clip pixels need no
         // curve evaluation. The clip is in device pixels for horizontal text.
-        var px = if turn == 0 { max(floor(from), es.cx0 as f64) } else { floor(from) };
-        let stop = if turn == 0 { min(to, es.cx1 as f64) } else { to };
+        var px = if crop { max(floor(from), es.cx0 as f64) } else { floor(from) };
+        let stop = if crop { min(to, es.cx1 as f64) } else { to };
         while px < stop {
             let at = px + 0.5 - pattern_origin;
             let u = at - floor(at / (step * 2.0)) * step * 2.0;

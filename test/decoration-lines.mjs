@@ -183,4 +183,34 @@ export async function decorationLines({page, reference}, base) {
       assert(cropped,style+' changed phase when clipped');
     }
   }
+
+  // Surf's shadow mask extends beyond the output clip. The solid underline
+  // begins at y=64, just below the bottom edge at 63. The patterns cross
+  // both horizontal clip edges. Compare the clipped result to a final crop.
+  if (!reference) {
+    const shadow = async (style, h, overflow) => {
+      await page.setContent(sheet + `<style>
+        body {margin:20px 90px}
+        #clip {width:80px;height:${h}px;overflow:${overflow}}
+        #ink {white-space:pre;position:relative;left:-73px;text-shadow:0px 0px 8px red;
+          ${style ? 'text-decoration-style:'+style : 'text-decoration:none'}}
+        </style><div id="clip"><div id="ink">XXXXXXXXXXXX</div></div>`);
+      return (await capture()).rgb;
+    };
+    const bare = await shadow(null,80,'visible');
+    for (const [style,h] of [['solid',43],['wavy',80],['dotted',80],['dashed',80]]) {
+      const visible = await shadow(style,h,'visible');
+      const clipped = await shadow(style,h,'hidden');
+      const crop = Buffer.alloc(width*height*3,255);
+      let shadowInk = false;
+      for (let y=20; y<20+h; y++) {
+        const at = (y*width+90)*3;
+        visible.copy(crop,at,at,at+80*3);
+        for (let i=at; i<at+80*3; i+=3)
+          if (visible[i] === 255 && visible[i+1] < bare[i+1]) shadowInk = true;
+      }
+      assert(shadowInk,style+' decoration must contribute red shadow inside the clip');
+      assert(clipped.equals(crop),style+' decoration must blur before clipping');
+    }
+  }
 }
