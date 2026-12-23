@@ -3351,7 +3351,10 @@ fn decoration_space_edges(es: Es&, fi: i64, last: i64, x: f64) -> f64, f64 {
             while j < g.n && decoration_spacer(es.ltext[g.s + j] as i64) { j += 1; }
             if j < g.n || i == last {
                 if i > fi || j > 0 {
-                    let pos, _other = part_bounds(es, g, j, j);
+                    // A preserved space and the following glyph may share one
+                    // shaped run. Include kerning across that boundary.
+                    let pos = text_upto(es, style_face(es, box.st), s_fs(es, box.st),
+                        s_len(es, box.st, X_LETTER_SPACING, 0.0), g.s, j, g.n);
                     a = dev_x(es, x + g.x - f.x + pos);
                 }
                 break;
@@ -3477,6 +3480,7 @@ fn draw_line_part(es: Es&, st: i64, fi: i64, last: i64, x: f64, lo: f64, hi: f64
                 if g.rev || spacing < 0.0 { continue; }
                 let left = x + g.x - f.x;
                 var pen = left;
+                var gap_end: i64 = -1;
                 var prev: i64 = -1;
                 var pf: i64 = -1;
                 var i: i64 = 0;
@@ -3484,6 +3488,11 @@ fn draw_line_part(es: Es&, st: i64, fi: i64, last: i64, x: f64, lo: f64, hi: f64
                     let shown, glyph, used, ch = next_glyph(es, text_face, g.s + i, g.s + g.n, spacing == 0.0);
                     i += used;
                     if prev >= 0 && pf == shown { pen += pair_px(es, shown, prev, glyph, text_size); }
+                    // Close the preceding space at the actual next glyph origin.
+                    if gap_end >= 0 {
+                        spaces[gap_end] = max(spaces[gap_end - 1], dev_x(es, pen));
+                        gap_end = -1;
+                    }
                     let to = if i == g.n { left + g.w } else { pen + adv_px(es, shown, glyph, ch, text_size) + spacing };
                     let space = decoration_spacer(ch) || ch == 9 || ch == 0x202F;
                     if space || i == g.n && k == last && spacing > 0.0 {
@@ -3494,6 +3503,7 @@ fn draw_line_part(es: Es&, st: i64, fi: i64, last: i64, x: f64, lo: f64, hi: f64
                             let n = spaces.len;
                             if n >= 2 && spaces[n - 1] >= a { spaces[n - 1] = max(spaces[n - 1], b); }
                             else { spaces.push(a); spaces.push(b); }
+                            if space { gap_end = spaces.len - 1; }
                         }
                     }
                     pen = to;

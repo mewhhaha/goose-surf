@@ -73,6 +73,46 @@ export async function decorationLines({page, reference}, base) {
     }
   }
 
+  // Surf supports skip-spaces. The pinned Chromium reference does not.
+  if (!reference) {
+    // Ahem has exact 20px advances and no pair adjustments.
+    const gaps = await show('white-space:pre;text-decoration-skip-spaces:all',' XX XX ');
+    stripe(gaps.rgb,52,4,[40,80],[100,140]);
+
+    // A single preserved run and individually decorated words must agree
+    // even where the serif face kerns a space with the next A.
+    for (const [mode, words] of [['start end',['ABCDEF']], ['all',['AB','ABCDEF']]]) {
+      const text = '   '+words.join(' ')+'   ';
+      const sample = async split => {
+        const markup = split ? '   '+words.map(word => '<span>'+word+'</span>').join(' ')+'   ' : text;
+        await page.setContent(`<!doctype html><style>
+          body {margin:8px;background:white}
+          div {font:32px/2 serif;white-space:pre;color:orange}
+          ${split ? 'span' : 'div'} {text-decoration:underline blue;text-decoration-skip-spaces:${mode}}
+          ::selection {background:transparent;color:red}
+        </style><div>${markup}</div>`);
+        const read = async () => colors(await page.screenshot(),width,height);
+        const initial = await read();
+        const selected = await page.evaluate(() => {
+          const range = document.createRange(), sel = getSelection();
+          range.selectNodeContents(document.querySelector('div'));
+          sel.removeAllRanges();
+          sel.addRange(range);
+          return sel.toString();
+        });
+        assert.equal(selected,text);
+        const active = await read();
+        assert(!active.equals(initial),'selection must change the glyphs');
+        await page.evaluate(() => getSelection().removeAllRanges());
+        assert((await read()).equals(initial),'clearing selection restores '+mode);
+        return {initial,active};
+      };
+      const expected = await sample(true), actual = await sample(false);
+      assert(actual.initial.equals(expected.initial),'preserved space boundary '+mode);
+      assert(actual.active.equals(expected.active),'selected space boundary '+mode);
+    }
+  }
+
   // Inline descendants keep the decorating font. A block re-establishes
   // the decoration using its local size, including percentage offsets.
   const relative = 'text-decoration-thickness:20%;text-underline-offset:40%';
