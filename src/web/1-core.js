@@ -750,7 +750,7 @@ const addListener = (t, type, l) => {
   if (!arr.some(x => x.handler) && handlerOf(t, type)) arr[arr.length] = { handler: true, capture: false };
   arr[arr.length] = l;
 };
-if (K._prejit) K._prejit.push(checkGlobal, listOf, addListener, isRootShadow, isClosed, isClosedRoot);
+if (K._prejit) K._prejit.push(checkGlobal, listOf, addListener, isRootShadow, isClosed, isClosedRoot, handlerOf);
 // Nodes consult their current document, including after adoption. An
 // inert HTML document is usable even though it also has no defaultView.
 const LEFT_DOC = $.symbol('document left');
@@ -926,6 +926,7 @@ const record = (type, target, x) => {
   if (observers.length === 0) return;
   notify({ type, target, addedNodes: x.added || nodeList([]), removedNodes: x.removed || nodeList([]), previousSibling: x.prev || null, nextSibling: x.next || null, attributeName: x.name || null, attributeNamespace: x.ns === undefined ? null : x.ns, oldValue: x.old === undefined ? null : x.old });
 };
+if (K._prejit) K._prejit.push(record);
 // A removed subtree is still watched until the observers have been told.
 const watchRemoved = (node, parent) => {
   for (const o of observers) {
