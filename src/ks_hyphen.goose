@@ -146,9 +146,9 @@ fn hyphen_part(es: Es&, it: LItem, from: i64, to: i64) {
     let st = es.boxes[it.box].st;
     let orient = if es.axis_box >= 0 && !es.axis_sideways { text_orientation(es, st) } else { -1 };
     piece.s += from;
-    piece.d0 += from;
+    piece.d0 += min(from, it.dn);
     piece.n = to - from;
-    piece.dn = piece.n;
+    if it.n == it.dn { piece.dn = piece.n; }
     piece.w = line_width(es, orient, style_face(es, st), s_fs(es, st), s_len(es, st, X_LETTER_SPACING, 0.0), piece.s, piece.n);
     piece.brk = to == it.n && it.brk;
     es.items.push(piece);
@@ -196,7 +196,7 @@ fn hyphenate_items(es: Es&, mark: i64) {
                         while k < points.len && points[k] <= off + it.n {
                             let at = points[k] - off;
                             hyphen_part(es, it, prev, at);
-                            hyphen_item(es, it.box, es.ltext.len, it.d0 + at, 0);
+                            hyphen_item(es, it.box, es.ltext.len, it.d0 + min(at, it.dn), 0);
                             prev = at;
                             k += 1;
                         }

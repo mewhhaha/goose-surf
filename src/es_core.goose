@@ -637,11 +637,12 @@ struct Face {
     mvar: i64 = 0, mvar_len: i64 = 0, fvar_len: i64 = 0,
     em: f64 = 0.0,                    // how much of an em is above the baseline
     ok: bool = false, at: i64 = 0, upem: f64 = 2048.0, asc: f64 = 0.0, desc: f64 = 0.0, gap: f64 = 0.0,
-    cmap: i64 = -1, loca: i64 = 0, glyf: i64 = 0, hmtx: i64 = 0, nhm: i64 = 0, vmtx: i64 = 0, nvm: i64 = 0, vert_at: i64 = 0, vert_n: i64 = 0, nglyphs: i64 = 0, long_loca: bool = false, xh: f64 = 0.0, cap: f64 = 0.0,
+    cmap: i64 = -1, loca: i64 = 0, glyf: i64 = 0, hmtx: i64 = 0, nhm: i64 = 0, vmtx: i64 = 0, nvm: i64 = 0, vorg: i64 = 0, vert_at: i64 = 0, vert_n: i64 = 0, nglyphs: i64 = 0, long_loca: bool = false, xh: f64 = 0.0, cap: f64 = 0.0,
     avg: f64 = 0.0, span: f64 = 0.0, // in ems, the width of a character on average and of the box they all fit in
     cff: i64 = 0, cff_chars: i64 = 0, cff_global: i64 = 0, cff_own: i64 = -1, cff_fds: i64 = 0, cff_pick: i64 = 0,
     chain: i64 = -1, chain_n: i64 = 0,      // a list of faces: es.links from here
-    vhal_at: i64 = 0, vhal_n: i64 = 0,
+    fixed_marks: bool = false, vhal_at: i64 = 0, vhal_n: i64 = 0, halt_at: i64 = 0, halt_n: i64 = 0,
+    marks_at: i64 = 0, marks_n: i64 = 0, piled_at: i64 = 0, piled_n: i64 = 0,    // GPOS: marks on letters, and on marks
     ligs_at: i64 = 0, ligs_n: i64 = 0, kerns_at: i64 = 0, kerns_n: i64 = 0, // lookups on es.looks
     math: i64 = 0,                    // the MATH table
     fvar: i64 = 0, avar: i64 = 0, gvar: i64 = 0, hvar: i64 = 0, gpos: i64 = 0, gsub: i64 = 0,
@@ -816,9 +817,10 @@ struct HighlightSpan { pe: i64, lo: i64, hi: i64, next: i64 }
 struct HighlightStyle { st: i64 = -1, fg: bool = false, bg: bool = false, shadow: bool = false, recolor: bool = false }
 // A hanging end contributes ink and selection geometry but no scroll
 // range. Negative for a left overhang. Fits before the aligned coordinates.
-struct Frag { k: u8, box: i32, st: i32 = -1, hang: f32 = 0.0, x: f64, y: f64, w: f64, h: f64, base: f64 = 0.0, s: i32 = 0, n: i32 = 0, d0: i32 = 0, dn: i32 = 0, rev: bool = false, lo: bool = false, ro: bool = false, trim_start: bool = false, cut: i32 = -1 }
+struct Frag { k: u8, box: i32, st: i32 = -1, hang: f32 = 0.0, x: f64, y: f64, w: f64, h: f64, base: f64 = 0.0, s: i32 = 0, n: i32 = 0, d0: i32 = 0, dn: i32 = 0, rev: bool = false, lo: bool = false, ro: bool = false, trim_start: bool = false, cut: i32 = -1, fit: f32 = 0.0 }
 // Frag.cut is -1 for uncut text, a TextCut index for shortened text,
 // and -2 minus the corresponding cut index for a generated marker.
+// Frag.fit is how much bigger than its style says its letters are, or 0.
 struct TextCut { n: i32, left: bool, w: f64, node: i32, pos: i32 }
 // A line of a box in columns: es.frags from f0 to f1 and, of es.col_atoms, a0 to a1.
 struct ColLine { baseline: f64, placed_y: f64 = 0.0, column: i32 = 0, slice: i32 = 0, y0: f64, y1: f64, f0: i64, f1: i64, a0: i64, a1: i64 }
@@ -863,7 +865,7 @@ struct RubyLine {
     f0: i32, end: i32, base: f64, a: f64, d: f64, w: f64, hang: f64,
     atom0: i32, atom_end: i32, rt_start: i32 = 0, rt_end: i32 = 0,
 }
-struct LItem { k: i64, box: i64, tab: f64 = 0.0, s: i64 = 0, n: i64 = 0, d0: i64 = 0, dn: i64 = 0, w: f64 = 0.0, m: f64 = 0.0, brk: bool = false, hyphen: bool = false, wrap: bool = true, emergency: bool = false, fallback_break: bool = false, word_head: bool = false, stuck: i64 = 0, lv: i64 = 0, pl: i64 = 0, rev: bool = false, trim_start: bool = false, rline: i32 = -1 }
+struct LItem { k: i64, box: i64, tab: f64 = 0.0, s: i64 = 0, n: i64 = 0, d0: i64 = 0, dn: i64 = 0, w: f64 = 0.0, m: f64 = 0.0, brk: bool = false, hyphen: bool = false, wrap: bool = true, emergency: bool = false, fallback_break: bool = false, word_head: bool = false, stuck: i64 = 0, lv: i64 = 0, pl: i64 = 0, rev: bool = false, trim_start: bool = false, half: f64 = 0.0, rline: i32 = -1 }
 struct LineClamp {
     left: i64 = -1, root: i64 = -1, box: i64 = -1, over: bool = false,
     f0: i64 = 0, f1: i64 = 0, x: f64 = 0.0,
@@ -1761,6 +1763,11 @@ root struct Es {
     gap_boxes: GapBox[>..] = [], gap_edges: f64[>..] = [], gap_cells: u8[>..] = [], gap_lines: f64[>..] = [],
     has_emphasis: bool = false,
     has_scroll_snap: bool = false,
+    // text-fit: the box whose text is fitted as one, how much bigger its letters
+    // are (0 while the lines are looked at) and the least that a line asks for.
+    has_fit: bool = false, fit_box: i64 = -1, fit_k: f64 = 0.0, fit_min: f64 = 0.0,
+    fit_styles: dictionary<i64, i64> = dictionary<i64, i64> {}, fit_boxes: i64[>..] = [],
+    has_locl: bool = false, has_text_stroke: bool = false, text_shadow: i64 = -1, text_mask: bool = false, has_justify_kind: bool = false, has_autospace: bool = false, has_spacing_trim: bool = false, has_halves: bool = false, halves: dictionary<i64, i64> = dictionary<i64, i64> {}, ink_halves: dictionary<i64, i64> = dictionary<i64, i64> {}, space_letters: i64[>..] = [], space_digits: i64[>..] = [], space_points: i64[>..] = [],
     has_interactivity: bool = false,   // a page's styles say what is inert
     has_vt_rule: bool = false,
     w_base_select: i64 = -1, // the word `base-select`
@@ -1796,6 +1803,9 @@ root struct Es {
     zl: ZEnt[>..] = [],
     opens: OpenI[>..] = [],
     il_ws: bool = true,
+    // A text as text-transform has it: ks_case.goose.
+    case_out: u16[>..] = [], case_at: i32[>..] = [], case_odd: bool = false,
+    case_alpha: i64[>..] = [], case_cased: i64[>..] = [], case_ignorable: i64[>..] = [],
     // painting
     segs: f64[>..] = [],
     gl_flag: i64[>..] = [],

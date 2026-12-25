@@ -1167,7 +1167,7 @@ const shadowPlan = (k, from, to) => {
     return result;
   };
 };
-const NONNEG_PROP = /^(?:(?:min-|max-)?(?:width|height|inline-size|block-size)|padding-[a-z-]+|border-(?:top|right|bottom|left)-width|border-.*-radius|border-image-(?:width|outset|slice)|mask-border-(?:width|outset|slice)|row-gap|column-gap|outline-width|column-width|column-height|flex-basis|flex-grow|flex-shrink|interest-delay-(?:start|end)|font-size|font-size-adjust|line-height|border-spacing)$/;
+const NONNEG_PROP = /^(?:(?:min-|max-)?(?:width|height|inline-size|block-size)|padding-[a-z-]+|border-(?:top|right|bottom|left)-width|border-.*-radius|border-image-(?:width|outset|slice)|mask-border-(?:width|outset|slice)|row-gap|column-gap|outline-width|column-width|column-height|flex-basis|flex-grow|flex-shrink|interest-delay-(?:start|end)|font-size|font-size-adjust|line-height|tab-size|border-spacing)$/;
 const box4Expand = parts => {
   const [a, b = a, c = a, d = b] = parts;
   return [a, b, c, d];
@@ -1404,6 +1404,10 @@ const mix = (prop, a, b, p) => {
   return t.replace(/\b(?:circle|ellipse)\([^)]*?(?=\)| at )/g, above0).replace(/ round ([^)]*)/g, (m, r) => { const s = above0(r); return /[1-9]/.test(s) ? ' round ' + s : ''; });
 };
 const mixed = (prop, a, b, p) => {
+  if (prop === 'letter-spacing' || prop === 'word-spacing') {
+    if (a === 'normal') a = '0px';
+    if (b === 'normal') b = '0px';
+  }
   if (a === b && !a.startsWith('rgb')) {
     if (a === 'Infinitypx') return '3.35544e+07px';
     if (a === '-Infinitypx') return '-3.35544e+07px';

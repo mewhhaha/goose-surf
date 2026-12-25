@@ -12,6 +12,7 @@ import ks_border;
 import ks_shapes;
 import ks_gaps;
 import ks_math;
+import ks_stroke;
 import ks_transition;
 import binary;
 
@@ -38,6 +39,10 @@ fn part_moved(es: Es&, face: i64, g: i64, part: i64) -> f64, f64 {
 recursive fn glyph_outline(es: Es&, face: i64, g: i64, a: f64, b: f64, c: f64, d: f64, e: f64, f: f64, depth: i64) {
     let fc = es.faces[face];
     if g >= fc.nglyphs || depth > 5 { return; }
+    if fc.halt_n > 0 && depth == 0 {
+        let _w, _h, x, _y = single_adjust(es, fc.halt_at, fc.halt_n, g);
+        if x != 0 { glyph_outline(es, face, g, a, b, c, d, e + a * (x as f64), f + b * (x as f64), 1); return; }
+    }
     if fc.cff > 0 { cff_outline(es, face, g, a, b, c, d, e, f); return; }
     if fc.glyf == 0 { return; }
     var o0: i64 = 0;
@@ -1071,7 +1076,7 @@ fn draw_emphasis(es: Es&, st: i64, box: i64, lo: i64, n: i64, x: f64, y: f64, co
     emphasis_mark(es, value, vertical);
     let len = es.ltext.len - mark;
     if len == 0 { return; }
-    let ink = emphasis_color(es, st, color);
+    let ink = if es.text_shadow >= 0 { es.text_shadow } else { emphasis_color(es, st, color) };
     let side = emphasis_below_or_left(es, st, vertical);
     let left = vertical && side;
     let under = !vertical && side;
@@ -1108,7 +1113,7 @@ fn draw_emphasis(es: Es&, st: i64, box: i64, lo: i64, n: i64, x: f64, y: f64, co
             if i == at_start { start = pen; }
             i += used;
             let cell = if upright { upright_advance(es, shown, g, fs) } else { adv_px(es, shown, g, if g == orig { c } else { -1 }, fs) };
-            if !upright || !is_unseen(c) { pen += cell + letter_gap(es, i - used, i, end, spacing); }
+            if !upright || !is_unseen(c) { pen += cell + letter_gap(es, lo, i - used, i, end, spacing); }
         }
         if pen - spacing <= start { continue; }
         if first == 32 || space_ba(first) || space_gl(first) {
@@ -1321,7 +1326,19 @@ fn palette_colors_read(es: Es&, p: i64) {
     es.font_palettes[p].at = at;
     es.font_palettes[p].n = es.palette_colors.len - at;
 }
-recursive fn draw_glyph_run(es: Es&, st: i64, lo: i64, n: i64, x: f64, y: f64, color: i64, alpha: f64, extra: f64, down: bool, mark_size: f64 = -1.0) {
+recursive fn draw_glyph_run(es: Es&, st: i64, lo: i64, n: i64, x: f64, y: f64, color: i64, alpha: f64, extra: f64, down: bool, mark_size: f64 = -1.0, pen_w: f64 = 0.0) {
+    // Letters with a line around them are drawn twice.
+    if es.has_text_stroke && es.text_shadow < 0 && pen_w == 0.0 {
+        let pen = text_stroke(es, st);
+        if pen.w > 0.0 {
+            if es.record_spans { es.span_failed = true; return; }
+            let ink = if es.text_mask { 255 } else { pen.c };
+            if pen.first { draw_glyph_run(es, st, lo, n, x, y, ink, alpha, extra, down, mark_size, pen.w); }
+            draw_glyph_run(es, st, lo, n, x, y, color, alpha, extra, down, mark_size, -1.0);
+            if !pen.first { draw_glyph_run(es, st, lo, n, x, y, ink, alpha, extra, down, mark_size, pen.w); }
+            return;
+        }
+    }
     let a = ((color & 255) as f64) / 255.0 * alpha;
     if a <= 0.0 { return; }
     if !es.in_layer { es.fb_clean_bg = -1; }
@@ -1337,21 +1354,27 @@ recursive fn draw_glyph_run(es: Es&, st: i64, lo: i64, n: i64, x: f64, y: f64, c
     var pen = if up { 0.0 - x } else { x };
     var prev: i64 = -1;
     var pf: i64 = -1;
+    var spot = MarkSpot {};
     var i: i64 = 0;
     while i < n {
         let shown, orig, used, c = next_glyph(es, face, lo + i, lo + n, orient <= 0 && sp == 0.0);
         i += used;
         let g, upright = vertical_glyph(es, shown, orig, c, orient);
         if !upright && prev >= 0 && pf == shown { pen += pair_px(es, shown, prev, g, fs); }
-        prev = if upright { -1 } else { g };
-        pf = shown;
+        if !is_unseen(c) { prev = if upright { -1 } else { g }; pf = shown; }
         var by = base;
+        let spot_x, spot_y = mark_shift(es, spot, if upright { -1 } else { shown }, g, c, pen, fs / es.faces[shown].upem);
         var dx = if up { 0.0 - dev_y(es, 0.0 - pen) } else if down { dev_y(es, pen) } else { dev_x(es, pen) };
+        if spot_x != 0.0 || spot_y != 0.0 {
+            dx += spot_x * es.p_s;
+            by = r0(if down { dev_x(es, y + (if up { -spot_y } else { spot_y })) } else { dev_y(es, y - spot_y) }) as! i64;
+        }
         let advance = adv_px(es, shown, g, if g == orig { c } else { -1 }, fs);
         var cell = advance;
         var shift = 0.0;
         if upright { cell, shift = upright_cell(es, shown, g, fs); }
-        if !upright || !is_unseen(c) { pen += cell + letter_gap(es, lo + i - used, lo + i, lo + n, sp); }
+        let start = pen;
+        if !upright || !is_unseen(c) { pen += cell + letter_gap(es, lo, lo + i - used, lo + i, lo + n, sp); }
         // Keep missing sesame glyphs visible in both the emphasis layer
         // and ordinary text (including ruby). Use the same advance and
         // baseline as a font glyph, without changing the shaped run.
@@ -1368,11 +1391,17 @@ recursive fn draw_glyph_run(es: Es&, st: i64, lo: i64, n: i64, x: f64, y: f64, c
         if g == 0 || (c == 32 || c == 0xA0) && shown < BUILTIN_FACES || is_unseen(c) { continue; }
         if es.record_spans && (a != 1.0 || es.cm_on || es.faces[shown].cblc > 0) { es.span_failed = true; return; }
         if upright {
-            let asc = face_asc(es, shown, fs);
-            let desc = face_desc(es, shown, fs);
             let middle = y + (face_asc(es, face, fs) - face_desc(es, face, fs)) * 0.5;
             dx = dev_x(es, middle - advance * 0.5);
-            by = r0(dev_y(es, pen - sp + shift - (cell - asc + desc) * 0.5)) as! i64;
+            by = r0(dev_y(es, start + shift + upright_origin(es, shown, g, fs))) as! i64;
+        }
+        if pen_w > 0.0 {
+            // A letter that stands upright was given its place on the page.
+            let turn = if !down || upright { 0 } else if up { -1 } else { 1 };
+            let at_x = if turn == 0 { dx } else { by as f64 };
+            let at_y = if turn == 0 { by as f64 } else if up { -dx } else { dx };
+            if es.faces[shown].cblc == 0 { stroke_glyph(es, shown, g, size, at_x, at_y, pen_w * es.p_s, turn, color, alpha); }
+            continue;
         }
         if es.faces[shown].cblc > 0 { draw_emoji(es, shown, g, size, dx, by as f64, a, down && !upright, up); continue; }
         if es.faces[shown].colr > 0 && !es.sh_on && (!down || upright) && draw_layers(es, shown, g, size, dx, by as f64, color, a) { continue; }
@@ -1465,9 +1494,9 @@ recursive fn draw_glyph_run(es: Es&, st: i64, lo: i64, n: i64, x: f64, y: f64, c
     }
 }
 // Draw a whole string in st's font.
-fn draw_string(es: Es&, st: i64, s: i64, x: f64, y: f64, color: i64, alpha: f64, transform: i64 = -1) {
+fn draw_string(es: Es&, st: i64, s: i64, x: f64, y: f64, color: i64, alpha: f64, transform: i64 = -1, node: i64 = -1) {
     let lo = es.ltext.len;
-    let len = push_label(es, s, transform);
+    let len = push_label(es, s, transform, node);
     draw_text(es, st, lo, len, x, y, color, alpha, 0.0);
     es.ltext.resize(lo);
 }
@@ -2476,6 +2505,11 @@ fn chosen_part(es: const Es&, f: const Frag&, n: i64) -> i64, i64 {
     }
     let i = dict_or(es.sel_at, n, -1);
     if i < 0 { return 0, 0; }
+    // One letter that became several, or several that became others.
+    if f.n != f.dn {
+        if es.sel_lo[i] < f.d0 + f.dn && es.sel_hi[i] > f.d0 { return 0, f.n; }
+        return 0, 0;
+    }
     let lo = max(0, es.sel_lo[i] - (f.d0 as i64));
     return lo, max(lo, min(f.n as i64, es.sel_hi[i] - (f.d0 as i64)));
 }
@@ -2594,7 +2628,7 @@ fn draw_highlights(es: Es&, fi: i64, first: i64, x: f64, y: f64, sa: i64, sz: i6
         }
         if es.cx1 > es.cx0 && es.cy1 > es.cy0 {
             if shadow >= 0 { draw_shadows_at(es, shadow, f, base_x, base_y); }
-            let color = if fg == -2 { 0x000000FF } else { s_color_own(es, if fg >= 0 { fg } else { q.st as i64 }) };
+            let color = if fg == -2 { 0x000000FF } else if fg >= 0 { s_color_own(es, fg) } else { text_ink(es, q.st) };
             draw_oriented_run(es, q.st, f, base_x, base_y, color);
         }
         es.cx0 = c0; es.cx1 = c1; es.cy0 = d0; es.cy1 = d1;
@@ -2658,14 +2692,14 @@ fn draw_control(es: Es&, b: i64) {
     let n = q.node;
     let st = q.st;
     if n < 0 { return; }
-    let color = s_color_own(es, st);
+    let color = text_ink(es, st);
     let x = q.ax + lb_bl(es, q) + lb_pl(es, q);
     let w = q.w - hedge(es, b);
     let bare = s_kw(es, st, X_APPEARANCE) == W_NONE || q.ctl == CT_PROGRESS && es.styles[st].dressed != 0;
     if q.ctl == CT_PERMISSION {
         let size = permission_icon_size(es, st);
         let ix, tx = permission_offsets(es, b, x, w);
-        permission_icon(es, es.nodes[n].name, ix, q.ay + (q.h - size) / 2.0, size, color);
+        permission_icon(es, es.nodes[n].name, ix, q.ay + (q.h - size) / 2.0, size, s_color_own(es, st));
         let label = permission_label(es, n);
         let spacing = s_len(es, st, X_WORD_SPACING, 0.0);
         let y = q.ay + lb_b0(es, q);
@@ -2727,11 +2761,11 @@ fn draw_control(es: Es&, b: i64) {
         var v = control_value(es, n);
         var placeholder = false;
         var c = color;
-        if q.ctl == CT_TEXT && date_kind(es, n) > 0 { if !bare { draw_picker(es, b, date_kind(es, n), color); } v = date_text(es, date_kind(es, n), v); }
-        else if es.strs[v].len == 0 { placeholder = true; let ph = attr_get(es, n, A_PLACEHOLDER); if ph < 0 { draw_grip(es, b); return; } v = ph; c = 0x757575FF; }
+        if q.ctl == CT_TEXT && date_kind(es, n) > 0 { if !bare { draw_picker(es, b, date_kind(es, n), s_color_own(es, st)); } v = date_text(es, date_kind(es, n), v); }
+        else if es.strs[v].len == 0 { placeholder = true; let ph = attr_get(es, n, A_PLACEHOLDER); if ph < 0 { draw_grip(es, b); return; } v = ph; if !es.has_text_stroke || color == s_color_own(es, st) { c = 0x757575FF; } }
         set_clip(es, q.iclip);
         let z = es.strs[v];
-        let lo = control_text(es,st,v,q.ctl == CT_TEXT && input_type_is(es,n,"password") && !placeholder);
+        let lo = control_text(es,st,v,q.ctl == CT_TEXT && input_type_is(es,n,"password") && !placeholder,n);
         var para = ControlParagraph {};
         if q.ctl == CT_TEXT {
             let axis = field_axis(es, q);
@@ -2772,8 +2806,8 @@ fn draw_control(es: Es&, b: i64) {
             set_clip(es, clip_with(es, q.clip, x, q.ay, x + w, q.ay + q.h));
             var at = x;
             if !bare { at += 4.0; }
-            if is_rtl(es, b) { at = x + w - text_advance(es, st, t, s_kw(es, st, X_TEXT_TRANSFORM)); if !bare { at -= 4.0; } }
-            draw_string(es, st, t, at, q.ay + lb_b0(es, q), ink, 1.0, s_kw(es, st, X_TEXT_TRANSFORM));
+            if is_rtl(es, b) { at = x + w - text_advance(es, st, t, s_kw(es, st, X_TEXT_TRANSFORM), n); if !bare { at -= 4.0; } }
+            draw_string(es, st, t, at, q.ay + lb_b0(es, q), ink, 1.0, s_kw(es, st, X_TEXT_TRANSFORM), n);
             set_clip(es, q.clip);
         }
         if bare { return; }
@@ -2784,6 +2818,7 @@ fn draw_control(es: Es&, b: i64) {
         path_move(es, cx - 3.5, cy - 3.414); path_line(es, cx, cy + 0.086); path_line(es, cx + 3.5, cy - 3.414);
         path_line(es, cx + 4.914, cy - 2.0); path_line(es, cx, cy + 2.914); path_line(es, cx - 4.914, cy - 2.0);
         path_close(es);
+        if es.has_text_stroke && ink == color { ink = s_color_own(es, st); }
         fill_path(es, from, ink, dev_x(es, cx - 5.0), dev_y(es, cy - 5.0), 10.0 * es.p_s);
         return;
     }
@@ -2803,7 +2838,7 @@ fn draw_control(es: Es&, b: i64) {
             let rows = button_rows(es, t);
             base -= ((rows - 1) as f64) * step / 2.0;
         }
-        let lo = control_text(es, st, t, false);
+        let lo = control_text(es, st, t, false, n);
         var para = ControlParagraph {};
         var start: i64 = 0;
         while start < z.len {
@@ -3057,7 +3092,7 @@ fn draw_marker(es: Es&, b: i64) {
     if st < 0 { st = q.st; }
     let fs = s_fs(es, st);
     let face = style_face(es, st);
-    let color = s_color_own(es, st);
+    let color = text_ink(es, st);
     var base = lb_b0(es, q);
     if base < 0.0 { base = lb_bt(es, q) + lb_pt(es, q) + face_asc(es, face, fs); }
     let y = q.ay + base;
@@ -3088,7 +3123,7 @@ fn draw_marker(es: Es&, b: i64) {
 fn draw_mark(es: Es&, st: i64, kind: i64, x0: f64, y: f64, rtl: bool) {
         let fs = s_fs(es, st);
         let face = style_face(es, st);
-        let color = s_color_own(es, st);
+        let color = text_ink(es, st);
         let asc = face_asc(es, face, fs);
         if kind > 3 {
             let s = fs * 0.66;
@@ -3583,7 +3618,7 @@ fn draw_line_part(es: Es&, st: i64, fi: i64, last: i64, x: f64, lo: f64, hi: f64
         let base = if turn == 0 { r0(dev_y(es, es.boxes[f.box].ay + f.base - shift)) }
             else { -turn as f64 * r0(dev_x(es, es.boxes[f.box].ax + f.base + turn as f64 * shift)) };
         let asc = face_asc(es, face, s_fs(es, metrics)) * es.p_s;
-        let c = if shadow >= 0 { shadow } else { s_color(es, st, X_TEXT_DECORATION_COLOR) };
+        let c = if shadow >= 0 { shadow } else { line_ink(es, st) };
         if (c & 255) == 0 { return; }
         let style = s_kw(es, st, X_TEXT_DECORATION_STYLE);
         let l, r = deco_insets(es, st, owner, fi, last, hi - lo, turn);
@@ -3644,7 +3679,7 @@ fn draw_line_part(es: Es&, st: i64, fi: i64, last: i64, x: f64, lo: f64, hi: f64
                         spaces[gap_end] = max(spaces[gap_end - 1], dev_x(es, pen));
                         gap_end = -1;
                     }
-                    let to = if i == g.n { left + g.w } else { pen + adv_px(es, shown, glyph, ch, text_size) + letter_gap(es, g.s + i - used, g.s + i, g.s + g.n, spacing) };
+                    let to = if i == g.n { left + g.w } else { pen + adv_px(es, shown, glyph, ch, text_size) + letter_gap(es, g.s as i64, g.s + i - used, g.s + i, g.s + g.n, spacing) };
                     let space = decoration_spacer(ch) || ch == 9 || ch == 0x202F;
                     if space || i == g.n && k == last && spacing > 0.0 {
                         let from = if space { pen - spacing } else { to - spacing };
@@ -3658,8 +3693,7 @@ fn draw_line_part(es: Es&, st: i64, fi: i64, last: i64, x: f64, lo: f64, hi: f64
                         }
                     }
                     pen = to;
-                    prev = glyph;
-                    pf = shown;
+                    if !is_unseen(ch) { prev = glyph; pf = shown; }
                 }
             }
         }
@@ -3745,10 +3779,9 @@ fn ink_gaps(es: Es&, f: Frag, x: f64, y0: f64, y1: f64, room: f64, turn: i64) {
         let shown, g, used, c = next_glyph(es, face, f.s + i, f.s + f.n, sp == 0.0);
         i += used;
         if prev >= 0 && pf == shown { pen += pair_px(es, shown, prev, g, fs); }
-        prev = g;
-        pf = shown;
+        if !is_unseen(c) { prev = g; pf = shown; }
         let dx = deco_device(es, pen, turn);
-        pen += adv_px(es, shown, g, c, fs) + letter_gap(es, f.s + i - used, f.s + i, f.s + f.n, sp);
+        pen += adv_px(es, shown, g, c, fs) + letter_gap(es, f.s as i64, f.s + i - used, f.s + i, f.s + f.n, sp);
         if g == 0 || (c == 32 || c == 0xA0) && shown < BUILTIN_FACES || is_unseen(c) { continue; }
         let k = fs * es.p_s / es.faces[shown].upem;
         es.segs.clear();
@@ -3899,11 +3932,19 @@ fn deco_part(es: Es&, style: i64, x0: f64, x1: f64, from: f64, to: f64, y: f64, 
 // Shadow offsets are physical even when the baseline is vertical.
 fn draw_oriented_run(es: Es&, st: i64, f: Frag, x: f64, y: f64, color: i64) {
     if vertical_run(es, es.boxes[f.box]) {
-        let start = if s_kw(es, st, X_WRITING_MODE) == W_SIDEWAYS_LR { y + f.h } else { y };
+        let half = if f.trim_start { 0.5 * font_size(s_fs(es, st)) } else { 0.0 };
+        let start = if s_kw(es, st, X_WRITING_MODE) == W_SIDEWAYS_LR { y + f.h + half } else { y - half };
         draw_glyph_run(es, st, f.s, f.n, start, x, color, 1.0, 0.0, true);
     } else {
         draw_text(es, st, f.s, f.n, text_ink_x(es, f, st, x), y, color, 1.0, 0.0);
     }
+}
+// A shadow is of the letters and their emphasis, not of lines around them.
+fn draw_shadow_run(es: Es&, st: i64, f: Frag, x: f64, y: f64, color: i64) {
+    draw_oriented_run(es, st, f, x, y, color);
+    if !es.has_emphasis { return; }
+    let down = vertical_run(es, es.boxes[f.box]);
+    draw_emphasis(es, st, f.box, f.s, f.n, if down { x } else { text_ink_x(es, f, st, x) }, y, color, 1.0, down, f.d0 + f.dn);
 }
 fn draw_text_shadows(es: Es&, f: Frag, x: f64, y: f64, fi: i64) {
     draw_shadows_at(es, es.boxes[f.box].st, f, x, y, fi);
@@ -3951,7 +3992,9 @@ fn draw_shadows_at(es: Es&, st: i64, f: Frag, x: f64, y: f64, fi: i64 = -1) {
             let turn = if !vertical { 0 } else if s_kw(es, st, X_WRITING_MODE) == W_SIDEWAYS_LR { -1 } else { 1 };
             let pen = if turn == 0 { x } else if turn > 0 { y } else { -y - f.h };
             if fi >= 0 { draw_lines(es, fi, pen, false, turn, color); }
-            draw_oriented_run(es, st, f, x, y, color);
+            es.text_shadow = color;
+            draw_shadow_run(es, st, f, x, y, color);
+            es.text_shadow = -1;
             if fi >= 0 { draw_lines(es, fi, pen, true, turn, color); }
             es.p_x = px;
             es.p_y = py;
@@ -3989,7 +4032,9 @@ fn blur_text(es: Es&, st: i64, f: Frag, x: f64, y: f64, sigma: f64, color: i64, 
     let turn = if !down { 0 } else if s_kw(es, st, X_WRITING_MODE) == W_SIDEWAYS_LR { -1 } else { 1 };
     let pen = if turn == 0 { x } else if turn > 0 { y } else { -y - f.h };
     if fi >= 0 { draw_lines(es, fi, pen, false, turn, 255); }
-    draw_oriented_run(es, st, f, x, y, 255);
+    es.text_shadow = 255;
+    draw_shadow_run(es, st, f, x, y, 255);
+    es.text_shadow = -1;
     if fi >= 0 { draw_lines(es, fi, pen, true, turn, 255); }
     es.sh_on = false;
     var ks: f64[512] = [0.0; 512];
@@ -4016,11 +4061,11 @@ fn first_line_color(es: Es&, b: i64, line: i64) -> i64 {
     var box = b;
     while box >= 0 && (es.boxes[box].kind != BX_BLOCK || es.boxes[box].ruby != 0) {
         let st = es.boxes[box].st;
-        if st >= 0 && es.styles[st].own_color && (es.boxes[box].kind == BX_INLINE || es.boxes[box].ruby == 3) { return s_color_own(es, st); }
+        if st >= 0 && es.styles[st].own_color && (es.boxes[box].kind == BX_INLINE || es.boxes[box].ruby == 3) { return text_ink(es, st); }
         box = es.boxes[box].parent;
     }
-    if es.styles[line].own_color { return s_color_own(es, line); }
-    return s_color_own(es, es.boxes[b].st);
+    if es.styles[line].own_color { return text_ink(es, line); }
+    return text_ink(es, es.boxes[b].st);
 }
 recursive fn paint_item(es: Es&, d: DItem) {
     let b = if d.k == 2 { es.frags[d.f].box } else { d.box };
@@ -4044,6 +4089,17 @@ recursive fn paint_item(es: Es&, d: DItem) {
     paint_single_item(es, d);
 }
 recursive fn paint_single_item(es: Es&, d: DItem) {
+    if d.k == 2 && es.has_fit && es.frags[d.f].fit > 0.0 {
+        let f = es.frags[d.f];
+        fit_fragment(es, d.f);
+        es.frags[d.f].fit = 0.0;
+        if f.st >= 0 { let to = fit_style(es, f.st, f.fit); es.frags[d.f].st = to as i32; }
+        paint_single_item(es, d);
+        es.frags[d.f].st = f.st;
+        es.frags[d.f].fit = f.fit;
+        fit_leave(es);
+        return;
+    }
     if d.box >= 0 && es.boxes[d.box].st >= 0 { let x = es.boxes[d.box]; es.cx_st = x.st; es.cx_lh = x.st; es.cx_node = x.node; if x.node < 0 { es.cx_node = es.styles[x.st].node; } }
     if d.k == 2 {
         let f = visible_fragment(es, d.f);
@@ -4094,7 +4150,7 @@ recursive fn paint_single_item(es: Es&, d: DItem) {
         if (hi >= 0 || sz > sa) && draw_highlights(es, d.f, hi, x, y, sa, sz) { return; }
         if sz > sa && s_kw(es, q.st, X_USER_SELECT) != W_NONE { fill_text_part(es, f, x, y, sa, sz, CHOSEN); }
         let text_st = if f.st >= 0 && q.kind != BX_BLOCK && es.boxes[d.box].ruby == 0 && style_face(es, q.st) == style_face(es, es.boxes[d.box].st) && s_fs(es, q.st) == s_fs(es, es.boxes[d.box].st) { f.st as i64 } else { q.st };
-        let text_col = if f.st >= 0 { first_line_color(es, f.box, f.st) } else { s_color_own(es, text_st) };
+        let text_col = if f.st >= 0 { first_line_color(es, f.box, f.st) } else { text_ink(es, text_st) };
         if q.vertical_stack {
             draw_text_shadows(es, f, q.ax + f.base, y, d.f);
             let up = s_kw(es, text_st, X_WRITING_MODE) == W_SIDEWAYS_LR;
@@ -4103,7 +4159,7 @@ recursive fn paint_single_item(es: Es&, d: DItem) {
             draw_lines(es, d.f, pen, false, turn);
             draw_oriented_run(es, text_st, f, q.ax + f.base, y, text_col);
             draw_lines(es, d.f, pen, true, turn);
-            if es.has_emphasis { draw_emphasis(es, text_st, f.box, f.s, f.n, q.ax + f.base, y, text_col, alpha, true, f.d0 + f.dn); }
+            if es.has_emphasis { draw_emphasis(es, text_st, f.box, f.s, f.n, q.ax + f.base, y, if f.st >= 0 && !es.has_text_stroke { text_col } else { s_color_own(es, text_st) }, alpha, true, f.d0 + f.dn); }
             return;
         }
         // justified spaces and letters carry their own widths
@@ -4111,7 +4167,7 @@ recursive fn paint_single_item(es: Es&, d: DItem) {
         draw_text_shadows(es, f, x, q.ay + f.base, d.f);
         draw_lines(es, d.f, x, false);
         draw_text(es, text_st, f.s, f.n, text_ink_x(es, f, text_st, x), q.ay + f.base, text_col, alpha, 0.0);
-        if es.has_emphasis { draw_emphasis(es, text_st, f.box, f.s, f.n, text_ink_x(es, f, text_st, x), q.ay + f.base, text_col, alpha, false, f.d0 + f.dn); }
+        if es.has_emphasis { draw_emphasis(es, text_st, f.box, f.s, f.n, text_ink_x(es, f, text_st, x), q.ay + f.base, if f.st >= 0 && !es.has_text_stroke { text_col } else { s_color_own(es, text_st) }, alpha, false, f.d0 + f.dn); }
         draw_lines(es, d.f, x, true);
         return;
     }
@@ -7670,7 +7726,7 @@ fn band_prepare(es: Es&, bg: i64, can_reuse: bool) -> bool {
         } else {
             let f = visible_fragment(es, d.f);
             if f.k == 1 && f.n == 0 { continue; }
-            if f.k != 1 || f.st >= 0 { es.band_ranges.clear(); return false; }
+            if f.k != 1 || f.st >= 0 || f.fit > 0.0 { es.band_ranges.clear(); return false; }
             let q = es.boxes[f.box];
             let st = q.st;
             if is_hidden(es, st) { continue; }
@@ -7714,7 +7770,11 @@ fn band_prepare(es: Es&, bg: i64, can_reuse: bool) -> bool {
             h = bh_f64(bh_f64(bh_f64(bh_f64(h, cl.x0), cl.y0), cl.x1), cl.y1);
             h = bh_mix(h, style_face(es, st) as! u64);
             h = bh_f64(h, fs);
-            h = bh_mix(h, s_color_own(es, st) as! u64);
+            h = bh_mix(h, text_ink(es, st) as! u64);
+            if es.has_text_stroke {
+                let pen = text_stroke(es, st);
+                h = bh_mix(bh_f64(h, if pen.first { -pen.w } else { pen.w }), pen.c as! u64);
+            }
             h = bh_f64(h, s_len(es, st, X_LETTER_SPACING, 0.0));
             h = bh_mix(h, f.n as! u64);
             let s0 = f.s as i64;

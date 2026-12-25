@@ -21,12 +21,17 @@ import ks_letters;
 import ks_fallback;
 import ks_hyphen;
 import ks_break_tables;
+import ks_breaks;
 import ks_fieldset;
 import ks_vertical;
 import ks_approx;
 import ks_damage;
 import ks_gaps;
 import ks_math;
+import ks_case;
+import ks_spacing;
+import ks_fit;
+import ks_justify;
 
 const BX_BLOCK: i64 = 1;
 const BX_FLEX: i64 = 2;
@@ -2513,7 +2518,7 @@ fn natural_own(es: Es&, b: i64) -> f64, f64 {
         // A themed button uses the native single-line height. Once
         // styled, its label (even an empty one) uses the CSS strut.
         let h = if native_look(es, b) { lh } else { line_height(es, x.st) };
-        let width, rows = button_measure(es, x.st, button_label(es, n));
+        let width, rows = button_measure(es, x.st, button_label(es, n), n);
         return width, h * (rows as f64);
     }
     if x.ctl == CT_SELECT {
@@ -2694,9 +2699,9 @@ fn button_rows(es: const Es&, t: i64) -> i64 {
     }
     return max(1, rows);
 }
-fn button_measure(es: Es&, st: i64, t: i64) -> f64, i64 {
+fn button_measure(es: Es&, st: i64, t: i64, node: i64) -> f64, i64 {
     let z = es.strs[t];
-    let lo = control_text(es, st, t, false);
+    let lo = control_text(es, st, t, false, node);
     let face = style_face(es, st);
     let fs = s_fs(es, st);
     let spacing = s_len(es, st, X_LETTER_SPACING, 0.0);
@@ -2745,26 +2750,27 @@ fn select_width(es: Es&, n: i64, st: i64) -> f64 {
     var w = 0.0;
     var c = node_next(es, n, n);
     while c >= 0 {
-        if is_option_of(es, c, n) { w = max(w, text_advance(es, st, option_text(es, c), s_kw(es, st, X_TEXT_TRANSFORM))); }
+        if is_option_of(es, c, n) { w = max(w, text_advance(es, st, option_text(es, c), s_kw(es, st, X_TEXT_TRANSFORM), n)); }
         c = node_next(es, c, n);
     }
     return ceil_f(w);
 }
 fn ceil_f(x: f64) -> f64 { return -floor(-x); }
 // Put the text of a control in es.ltext, as text-transform changes it.
-fn push_label(es: Es&, s: i64, transform: i64) -> i64 {
+fn push_label(es: Es&, s: i64, transform: i64, node: i64 = -1) -> i64 {
     let x = es.strs[s];
-    for i in x.len {
-        let u = es.units[x.start + i];
-        let upper = transform == W_UPPERCASE || transform == W_CAPITALIZE && (i == 0 || is_text_space(es.units[x.start + i - 1] as i64));
-        es.ltext.push(if upper { upper_unit(u as i64) as u16 } else if transform == W_LOWERCASE { lower_unit(u as i64) as u16 } else { u });
+    if transform != W_UPPERCASE && transform != W_LOWERCASE && transform != W_CAPITALIZE {
+        for i in x.len { es.ltext.push(es.units[x.start + i]); }
+        return x.len;
     }
-    return x.len;
+    case_text(es, x.start, x.len, transform, case_lang(es, node), true);
+    es.ltext.append(es.case_out[..]);
+    return es.case_out.len;
 }
 // Advance of a whole string in a style's font.
-fn text_advance(es: Es&, st: i64, s: i64, transform: i64 = -1) -> f64 {
+fn text_advance(es: Es&, st: i64, s: i64, transform: i64 = -1, node: i64 = -1) -> f64 {
     let lo = es.ltext.len;
-    let len = push_label(es, s, transform);
+    let len = push_label(es, s, transform, node);
     let w = text_width(es, style_face(es, st), s_fs(es, st), s_len(es, st, X_LETTER_SPACING, 0.0), lo, len);
     es.ltext.resize(lo);
     return w;
@@ -3206,6 +3212,7 @@ recursive fn intrinsic_inner(es: Es&, b: i64, cbh: f64) -> f64, f64 {
         if inl_collect(es, b, -1.0, -1.0, true, mark, tabs) { hyphenate_items(es, mark); }
         if lay_has_ruby { ruby_hangs(es, mark, true); }
         let _joined = join_items(es, b, mark, true);
+        if es.has_autospace { autospace_items(es, mark); }
         kern_items(es, mark);
         // A percentage depends on the eventual containing width. Use
         // only the fixed part for intrinsic sizing. Max-content has no
@@ -3224,6 +3231,7 @@ recursive fn intrinsic_inner(es: Es&, b: i64, cbh: f64) -> f64, f64 {
         var shut = -1.0;    // what the segment before a break came to, when nothing follows yet
         let qcell = es.quirks && is_cell(es, b) && s_auto(es, es.boxes[b].st, X_WIDTH);
         for i in mark..es.items.len {
+            if es.has_halves && at_start && es.items[i].k == IT_WORD { line_start_half(es, i, true); }
             let it = es.items[i];
             if it.k == IT_BR { lo = max(lo, seg - tail); hi = max(hi, line - hang); seg = hard; line = hard; at_start = true; hang = 0.0; tail = 0.0; continue; }
             if it.k == IT_WBR { if it.wrap { lo = max(lo, seg - tail); shut = seg - tail; seg = soft; tail = 0.0; } continue; }
@@ -4615,13 +4623,9 @@ fn cjk_lang(es: Es&, b: i64) -> bool {
     }
     return false;
 }
-const LB_OPEN: i64[16] = [0x28, 0x5B, 0x7B, 0x3008, 0x300A, 0x300C, 0x300E, 0x3010, 0x3014, 0x3016, 0x3018, 0x301A, 0xFF08, 0xFF3B, 0xFF5B, 0xFF62];
 const LB_CLOSE: i64[28] = [0x29, 0x5D, 0x7D, 0x2C, 0x2E, 0x21, 0x3F, 0x3A, 0x3B, 0x3001, 0x3002, 0x3009, 0x300B, 0x300D, 0x300F, 0x3011, 0x3015, 0x3017, 0x3019, 0x301B, 0xFF0C, 0xFF0E, 0xFF09, 0xFF3D, 0xFF5D, 0xFF61, 0xFF63, 0xFF64];
-const LB_SMALL: i64[34] = [0x3041, 0x3043, 0x3045, 0x3047, 0x3049, 0x3063, 0x3083, 0x3085, 0x3087, 0x308E, 0x3095, 0x3096, 0x30A1, 0x30A3, 0x30A5, 0x30A7, 0x30A9, 0x30C3, 0x30E3, 0x30E5, 0x30E7, 0x30EE, 0x30F5, 0x30F6, 0x30FC, 0xFF67, 0xFF68, 0xFF69, 0xFF6A, 0xFF6B, 0xFF6C, 0xFF6D, 0xFF6E, 0xFF6F];
 const LB_MARK: i64[6] = [0x3005, 0x303B, 0x309D, 0x309E, 0x30FD, 0x30FE];
 const LB_DOT: i64[10] = [0x30FB, 0xFF1A, 0xFF1B, 0xFF65, 0x203C, 0x2047, 0x2048, 0x2049, 0xFF01, 0xFF1F];
-const LB_AFTER: i64[14] = [0xB0, 0x25, 0xA2, 0x2031, 0x2109, 0xFE6A, 0x20A7, 0x2030, 0x2032, 0x2033, 0x2035, 0x2103, 0xFF05, 0xFFE0];
-const LB_BEFORE: i64[9] = [0x24, 0x20AC, 0xA3, 0xA5, 0x2116, 0xFF04, 0xFFE1, 0xFFE5, 0x2035];
 // Unicode spaces with a break after them (BA) and nonbreaking spaces (GL).
 fn space_ba(c: i64) -> bool {
     return c == 0x1680 || (c >= 0x2000 && c <= 0x200A && c != 0x2007) || c == 0x205F || c == 0x3000;
@@ -4649,12 +4653,12 @@ fn last_alignment(es: const Es&, st: i64) -> i64 {
     }
     return W_START;
 }
-// A justified last line with no expansion opportunities falls back to
-// center. Normal justification falls back to the last-line alignment.
-fn justify_fallback(es: const Es&, st: i64, rtl: bool) -> i64 {
+// Justification with nothing to stretch falls back to the last-line
+// alignment, and that of the last line to the start.
+// `blank`: the line has no text.
+fn justify_fallback(es: const Es&, st: i64, rtl: bool, blank: bool = false) -> i64 {
     let v = last_alignment(es, st);
-    if v == W_JUSTIFY { return W_CENTER; }
-    return physical_alignment(if v == W_AUTO { W_START } else { v }, rtl);
+    return physical_alignment(if v == W_JUSTIFY && blank { W_CENTER } else if v == W_AUTO || v == W_JUSTIFY { W_START } else { v }, rtl);
 }
 // Unicode Bidi_Control characters still take part in reordering. For CSS
 // whitespace processing they are transparent, including across inlines.
@@ -4666,33 +4670,6 @@ fn only_bidi_controls(es: const Es&, start: i64, n: i64) -> bool {
     }
     return n > 0;
 }
-// Adjust the advance of a space or the gap between adjacent ideographs.
-// Inline boundaries do not break a run of ideographs.
-fn justify_gaps(es: Es&, start: i64, end: i64, add: f64, ruby: bool) -> i64 {
-    var count: i64 = 0;
-    var prev: i64 = -1;
-    for j in start..end {
-        let it = es.items[j];
-        if it.k == IT_OPEN || it.k == IT_CLOSE || it.k == IT_ABS { continue; }
-        if it.k == IT_WORD && it.w == 0.0 && only_bidi_controls(es, it.s, it.n) { continue; }
-        if it.k == IT_WORD && it.n > 0 && (is_cjk(es.ltext[it.s] as i64) || (ruby && other_separator(es.ltext[it.s] as i64))) {
-            if prev >= 0 {
-                count += 1;
-                if add > 0.0 { es.items[prev].w += add; }
-            }
-            prev = j;
-        } else {
-            if justify_space(es, it) {
-                // In ruby a word space can expand on both sides.
-                let weight: i64 = if ruby { 2 } else { 1 };
-                count += weight;
-                if add > 0.0 { es.items[j].w += add * (weight as f64); }
-            }
-            prev = -1;
-        }
-    }
-    return count;
-}
 // Place the floats of a line that it had no room for, now that its bottom
 // is known.
 fn place_late_floats(es: Es&, b: i64, p: i64, e: i64, y: f64, cw: f64) {
@@ -4703,7 +4680,7 @@ fn place_late_floats(es: Es&, b: i64, p: i64, e: i64, y: f64, cw: f64) {
     }
 }
 fn justify_space(es: const Es&, it: LItem) -> bool {
-    if it.k == IT_SPACE { return it.w > 0.0; }
+    if it.k == IT_SPACE { return it.w > 0.0 && it.dn > 0; }
     if it.k != IT_WORD || it.n != 1 || it.tab > 0.0 { return false; }
     let c = es.ltext[it.s];
     return c == 32 || c == 0xA0;
@@ -4728,31 +4705,6 @@ fn range_at(from: const u32[:], to: const u32[:], c: i64) -> i64 {
         if (to[mid] as i64) < c { lo = mid + 1; } else { hi = mid; }
     }
     return if lo < from.len && from[lo] as i64 <= c { lo } else { -1 };
-}
-fn break_class(c: i64) -> i64 {
-    let at = range_at(LBC_FROM[..], LBC_TO[..], c);
-    return if at >= 0 { LBC_CLASS[at] as i64 } else { 0 };
-}
-fn may_break(es: Es&, b: i64, st: i64, p: i64, c: i64) -> bool {
-    let how = s_kw(es, st, X_LINE_BREAK);
-    if how == W_ANYWHERE { return true; }
-    if p == 32 { return true; }
-    if space_gl(p) || space_gl(c) || break_class(p) == LBC_GLUE || break_class(c) == LBC_GLUE { return false; }
-    if s_kw(es, st, X_WORD_BREAK) == W_KEEP_ALL && keep_word_unit(p) && keep_word_unit(c) { return false; }
-    if space_ba(c) || (c == 32 && s_kw(es, st, X_WHITE_SPACE) == W_BREAK_SPACES) {
-        return space_ba(p) && s_kw(es, st, X_WHITE_SPACE) == W_BREAK_SPACES;
-    }
-    if in_list(p, LB_OPEN[..]) || in_list(c, LB_CLOSE[..]) { return false; }
-    let loose = how == W_LOOSE;
-    let small = in_list(c, LB_SMALL[..]) || (c >= 0x31F0 && c <= 0x31FF) || c == 0xFF70;
-    if small { return how != W_STRICT; }
-    if c == 0x301C || c == 0x30A0 { return how != W_STRICT && cjk_lang(es, b); }
-    if c == 0x2010 || c == 0x2013 || in_list(c, LB_MARK[..]) { return loose; }
-    if (p == 0x2025 || p == 0x2026) && c == p { return loose; }
-    if in_list(c, LB_DOT[..]) || in_list(c, LB_AFTER[..]) || in_list(p, LB_BEFORE[..]) { return loose && cjk_lang(es, b); }
-    // Unicode keeps other closing punctuation and characters with a break
-    // after them on the line, and opening punctuation with what follows.
-    return break_class(p) != LBC_OPEN && break_class(c) == 0 || break_class(c) == LBC_OPEN && break_class(p) != LBC_OPEN;
 }
 fn trim_boundary(it: LItem) -> bool {
     return it.k == IT_OPEN || it.k == IT_CLOSE || it.k == IT_ABS || it.k == IT_FLOAT;
@@ -4974,12 +4926,38 @@ fn column_mark(c: i64) -> bool {
     return c == 0x3000 || c == 0x301C || c == 0x3030 || c == 0x30A0 || c == 0xFF5E ||
         range_at(LETTER_FROM[..], LETTER_TO[..], c) >= 0;
 }
+// What's before and after a text on its line, or 0.
+fn unit_before(es: const Es&, mark: i64) -> i64 {
+    var j = es.items.len;
+    while j > mark {
+        j -= 1;
+        let it = es.items[j];
+        if trim_boundary(it) { continue; }
+        return if it.k == IT_WORD && it.n > 0 { es.ltext[it.s + it.n - 1] as i64 } else { 0 };
+    }
+    return 0;
+}
+fn unit_after(es: const Es&, b: i64) -> i64 {
+    var at = b;
+    loop {
+        while es.boxes[at].next < 0 {
+            at = es.boxes[at].parent;
+            if at < 0 || es.boxes[at].kind != BX_INLINE { return 0; }
+        }
+        at = es.boxes[at].next;
+        while es.boxes[at].kind == BX_INLINE && es.boxes[at].first >= 0 { at = es.boxes[at].first; }
+        if es.boxes[at].kind == BX_INLINE { continue; }
+        if es.boxes[at].kind != BX_TEXT { return 0; }
+        let s = box_span(es, at);
+        if s.len > 0 { return es.units[s.start] as i64; }
+    }
+}
 // A line break in the source is a space, except next to a zero-width
 // space, between East Asian characters, and in Chinese and Japanese text
 // next to their punctuation.
-fn discard_segment(es: Es&, b: i64, start: i64, n: i64, i: i64, end: i64) -> bool {
-    let p = if i > 0 { es.units[start + i - 1] as i64 } else { 0 };
-    let q = if end < n { es.units[start + end] as i64 } else { 0 };
+fn discard_segment(es: Es&, b: i64, mark: i64, start: i64, n: i64, i: i64, end: i64) -> bool {
+    let p = if i > 0 { es.units[start + i - 1] as i64 } else { unit_before(es, mark) };
+    let q = if end < n { es.units[start + end] as i64 } else { unit_after(es, b) };
     if p < 0x80 && q < 0x80 { return false; }
     var newline = false;
     for k in i..end { if es.units[start+k] == 10 { newline = true; break; } }
@@ -4992,6 +4970,13 @@ fn discard_segment(es: Es&, b: i64, start: i64, n: i64, i: i64, end: i64) -> boo
     let aw = range_at(COLUMN_FROM[..], COLUMN_TO[..], after) >= 0;
     if bw && aw { return true; }
     return (bw && column_mark(before) || aw && column_mark(after)) && cjk_lang(es, b);
+}
+// Without the line break in the source a line can still end there.
+fn close_up(es: Es&, b: i64, st: i64, mark: i64, start: i64, n: i64, i: i64, end: i64) {
+    let j = es.items.len - 1;
+    if i == 0 || end >= n || j < mark || es.items[j].k != IT_WORD || es.items[j].box != b { return; }
+    let may = pair_breaks(es, b, st, es.units[start + i - 1] as i64, es.units[start + end] as i64);
+    es.items[j].brk = may;
 }
 // A space that collapses into one from a nowrap sibling still
 // contributes its wrapping opportunity.
@@ -5025,6 +5010,80 @@ fn text_word_head(es: const Es&, b: i64, pos: i64, start: i64, mark: i64) -> boo
         return false;
     }
     return true;
+}
+// Does nothing but plain edges of elements come after the last letter? Those
+// with room around them, or a direction of their own, keep letters apart.
+fn join_way(es: Es&, end: i64, mark: i64) -> bool {
+    var j = end;
+    while j > mark {
+        j -= 1;
+        let it = es.items[j];
+        if it.k == IT_ABS { continue; }
+        if it.k != IT_OPEN && it.k != IT_CLOSE { return true; }
+        // These letters go from right to left whatever the direction of the box.
+        let q = es.boxes[it.box];
+        let room = if it.k == IT_OPEN { lb_mr(es, q) + lb_br(es, q) + lb_pr(es, q) } else { lb_ml(es, q) + lb_bl(es, q) + lb_pl(es, q) };
+        if room != 0.0 { return false; }
+        let st = q.st;
+        if st < 0 { continue; }
+        let bidi = s_kw(es, st, X_UNICODE_BIDI);
+        if bidi == W_ISOLATE || bidi == W_ISOLATE_OVERRIDE || bidi == W_PLAINTEXT { return false; }
+    }
+    return true;
+}
+// Letters join across the plain edges of elements, whichever fonts they have. Gives the last letter before the n units of
+// es.ltext at `at` its form, and tells if it joins on to them.
+fn join_back(es: Es&, mark: i64, at: i64, n: i64, st: i64, face: i64, fs: f64) -> bool {
+    var k: i64 = 0;
+    while k < n && arab_mark(es.ltext[at + k] as i64) { k += 1; }
+    if k == n { return false; }
+    let c = es.ltext[at + k] as i64;
+    let _first, count = arab_forms(c);
+    if count < 2 { return false; }
+    let own_way = join_way(es, es.items.len, mark);
+    if !own_way { return false; }
+    var j = es.items.len;
+    var plain = true;
+    while j > mark {
+        j -= 1;
+        let it = es.items[j];
+        if it.k == IT_OPEN || it.k == IT_CLOSE || it.k == IT_ABS {
+            if it.w != 0.0 { plain = false; }
+            continue;
+        }
+        if it.k != IT_WORD || it.n == 0 || it.n != it.dn || it.tab > 0.0 { return false; }
+        let from = es.strs[es.boxes[it.box].txt].start + it.d0;
+        var q = it.n;
+        while q > 0 && arab_mark(es.units[from + q - 1] as i64) { q -= 1; }
+        if q == 0 { continue; }
+        q -= 1;
+        let u = es.units[from + q] as i64;
+        let base, forms = arab_forms(u);
+        if forms != 4 { return false; }
+        let own = es.boxes[it.box].st;
+        let f = style_face(es, own);
+        let shown = es.ltext[it.s + q] as i64;
+        var to = shown;
+        if base > 0 && shown >= base && shown < base + forms { to = base + ((shown - base) | 2); }
+        else if base > 0 && shown == u { to = base + 2; }
+        if u == 0x644 && plain && k == 0 && q == it.n - 1 && f == face && s_fs(es, own) == fs {
+            // Lam and alef are one shape in one font.
+            let alef = if c == 0x622 { 0 } else if c == 0x623 { 1 } else if c == 0x625 { 2 } else if c == 0x627 { 3 } else { -1 };
+            let both = 0xFEF5 + alef * 2 + ((to - base) & 1);
+            if alef >= 0 && face_gid(es, face_for(es, f, u), both) != 0 {
+                to = both;
+                es.ltext[at] = 0x200B;
+            }
+        }
+        if to != shown && face_gid(es, face_for(es, f, u), to) != 0 {
+            es.ltext[it.s + q] = to as! u16;
+            let orient = if es.axis_box >= 0 && !es.axis_sideways { text_orientation(es, own) } else { -1 };
+            let w = line_width(es, orient, f, s_fs(es, own), s_len(es, own, X_LETTER_SPACING, 0.0), it.s, it.n);
+            es.items[j].w = w;
+        }
+        return true;
+    }
+    return false;
 }
 // Split a text box into words and spaces.
 fn inl_text(es: Es&, b: i64, cw: f64, mark: i64) {
@@ -5096,7 +5155,7 @@ fn inl_text(es: Es&, b: i64, cw: f64, mark: i64) {
                     if st0 == 0 { collapsed_opportunity(es, mark); }
                     continue;
                 }
-                if discard_segment(es, b, s.start,s.len,st0,i) { continue; }
+                if discard_segment(es, b, mark, s.start,s.len,st0,i) { close_up(es, b, st, mark, s.start, s.len, st0, i); continue; }
                 es.il_ws = true;
                 let at = es.ltext.len;
                 es.ltext.push(32);
@@ -5109,10 +5168,12 @@ fn inl_text(es: Es&, b: i64, cw: f64, mark: i64) {
             var kv = 0.0;
             var pc: i64 = -1;
             var ok = true;
+            var brk = false;
             while i < s.len {
                 let u = es.units[s.start + i] as i64;
                 if u <= 32 && is_text_space(u) { break; }
-                if u < 32 || u >= 127 || u == '-' { ok = false; break; }
+                if u < 32 || u >= 127 { ok = false; break; }
+                if i > st0 && ascii_turn(pc, u) && ascii_break(es.units[s.start..s.start + s.len], i) { brk = true; break; }
                 es.ltext.push(u as u16);
                 w += ascii_chars[base + u].adv * size;
                 if !nokern && pc >= 0 {
@@ -5132,7 +5193,7 @@ fn inl_text(es: Es&, b: i64, cw: f64, mark: i64) {
                 break;
             }
             let n = i - st0;
-            es.items.push(LItem { k: IT_WORD, box: b, s: at, n: n, d0: st0, dn: n, w: w + kv * size, brk: false, wrap: true,
+            es.items.push(LItem { k: IT_WORD, box: b, s: at, n: n, d0: st0, dn: n, w: w + kv * size, brk: brk, wrap: true,
                 word_head: text_word_head(es, b, st0, s.start, mark) });
             es.il_ws = false;
         }
@@ -5184,7 +5245,7 @@ fn inl_text(es: Es&, b: i64, cw: f64, mark: i64) {
                     let st0 = i;
                     while i < s.len && is_text_space(es.units[s.start + i] as i64) { i += 1; }
                     if es.il_ws { continue; }
-                    if discard_segment(es, b, s.start, s.len, st0, i) { continue; }
+                    if discard_segment(es, b, mark, s.start, s.len, st0, i) { continue; }
                     es.il_ws = true;
                     let at = es.ltext.len;
                     es.ltext.push(32);
@@ -5200,7 +5261,7 @@ fn inl_text(es: Es&, b: i64, cw: f64, mark: i64) {
                 while i < s.len {
                     let u = es.units[s.start + i] as i64;
                     if u <= 32 && is_text_space(u) { break; }
-                    if u < 32 || u >= 127 || u == '-' { ok = false; break; }
+                    if u < 32 || u >= 127 { ok = false; break; }
                     es.ltext.push(u as u16);
                     w += ascii_chars[base + u].adv * size;
                     if !nokern && pc >= 0 {
@@ -5240,7 +5301,7 @@ fn inl_text(es: Es&, b: i64, cw: f64, mark: i64) {
                     if st0 == 0 && wrap { collapsed_opportunity(es, mark); }
                     continue;
                 }
-                if discard_segment(es, b, s.start, s.len, st0, i) { continue; }
+                if discard_segment(es, b, mark, s.start, s.len, st0, i) { close_up(es, b, st, mark, s.start, s.len, st0, i); continue; }
                 es.il_ws = true;
                 let at = es.ltext.len;
                 es.ltext.push(32);
@@ -5250,10 +5311,12 @@ fn inl_text(es: Es&, b: i64, cw: f64, mark: i64) {
             let st0 = i;
             let at = es.ltext.len;
             var ok = true;
+            var brk = false;
             while i < s.len {
                 let u = es.units[s.start + i] as i64;
                 if u <= 32 && is_text_space(u) { break; }
-                if u < 32 || u >= 127 || u == '-' || (u < 64 && i + 1 < s.len && (es.units[s.start + i + 1] as i64) >= 0xFE00) { ok = false; break; }
+                if u < 32 || u >= 127 || (u < 64 && i + 1 < s.len && (es.units[s.start + i + 1] as i64) >= 0xFE00) { ok = false; break; }
+                if wrap && i > st0 && ascii_turn(es.units[s.start + i - 1] as i64, u) && ascii_break(es.units[s.start..s.start + s.len], i) { brk = true; break; }
                 es.ltext.push(u as u16);
                 i += 1;
             }
@@ -5265,7 +5328,7 @@ fn inl_text(es: Es&, b: i64, cw: f64, mark: i64) {
             }
             let n = i - st0;
             let ww = text_width(es, face, fs, 0.0, at, n);
-            es.items.push(LItem { k: IT_WORD, box: b, s: at, n: n, d0: st0, dn: n, w: ww, brk: false, wrap: wrap,
+            es.items.push(LItem { k: IT_WORD, box: b, s: at, n: n, d0: st0, dn: n, w: ww, brk: brk, wrap: wrap,
                 word_head: text_word_head(es, b, st0, s.start, mark) });
             es.il_ws = false;
         }
@@ -5284,12 +5347,18 @@ fn inl_text(es: Es&, b: i64, cw: f64, mark: i64) {
             return;
         }
     }
+    let cased = tt == W_UPPERCASE || tt == W_LOWERCASE || tt == W_CAPITALIZE;
+    if cased {
+        case_text(es, s.start, es.strs[es.boxes[b].txt].len, tt, box_case_lang(es, b), tt == W_CAPITALIZE && i == 0 && case_head(es, mark));
+    }
     let use_dictionary = wrap && wb != W_BREAK_ALL && !anywhere &&
-        (wb == W_NORMAL || wb < 0 || !str_eq_ascii(es, wb, "manual"));
+        wb != W_KEEP_ALL && (wb == W_NORMAL || wb < 0 || !str_eq_ascii(es, wb, "manual"));
     var points: i64[>..] = [];
     var run_start = 0;
     var run_end = 0;
     var next_point = 0;
+    let ways = break_ways(es, b, st);
+    let plain_ways = ways & (LBW_STRICT | LBW_NORMAL | LBW_LOOSE | LBW_CJ);
     while i < s.len {
         let c = es.units[s.start + i] as i64;
         if c == 10 && keep_nl { es.items.push(LItem { k: IT_BR, box: b, d0: i, dn: 1 }); es.il_ws = true; i += 1; continue; }
@@ -5301,7 +5370,7 @@ fn inl_text(es: Es&, b: i64, cw: f64, mark: i64) {
                     if st0 == 0 && wrap { collapsed_opportunity(es, mark); }
                     continue;
                 }
-                if discard_segment(es, b, s.start,s.len,st0,i) { continue; }
+                if discard_segment(es, b, mark, s.start,s.len,st0,i) { close_up(es, b, st, mark, s.start, s.len, st0, i); continue; }
                 es.il_ws = true;
                 let at = es.ltext.len;
                 es.ltext.push(32);
@@ -5337,8 +5406,9 @@ fn inl_text(es: Es&, b: i64, cw: f64, mark: i64) {
         let st0 = i;
         let at = es.ltext.len;
         let word_head = text_word_head(es, b, i, s.start, mark);
-        var cap = tt == W_CAPITALIZE && word_head;
+        let at_start = i == bx_t0(es, b);
         var brk = false;
+        var split = false;      // the dictionary has a break here
         var any_arab = false;
         var shy = false;
         while i < s.len {
@@ -5358,53 +5428,72 @@ fn inl_text(es: Es&, b: i64, cw: f64, mark: i64) {
                 }
                 if next_point < points.len && i == run_start + points[next_point] {
                     next_point += 1;
-                    if i > st0 { brk = true; break; }
+                    if i > st0 { split = true; break; }
                 }
             }
             if u == 0xAD { shy = true; }
             if u >= 0x231A || ((u < 0x40 || u == 0xA9 || u == 0xAE) && i + 1 < s.len && (es.units[s.start + i + 1] as i64 == 0xFE0F || es.units[s.start + i + 1] as i64 == 0x20E3)) {
                 let ideo = ideo_span(es.units[s.start + i..s.start + s.len], 0);
                 if ideo > 0 {
-                    if i == st0 { for k in ideo { let x = es.units[s.start + i + k]; if x as i64 >= 0x590 && unit_is_bidi(x as i64) { il_has_bidi = true; } es.ltext.push(x); } i += ideo; brk = true; }
+                    if i == st0 { if u >= 0x3001 && wide_kind(u) != 0 { es.has_halves = true; } for k in ideo { var x = es.units[s.start + i + k]; if cased && es.case_at[i + k] + 1 == es.case_at[i + k + 1] { x = es.case_out[es.case_at[i + k]]; } if x as i64 >= 0x590 && unit_is_bidi(x as i64) { il_has_bidi = true; } es.ltext.push(x); } i += ideo; }
                     break;
                 }
             }
             var o = u;
-            if tt == W_UPPERCASE { o = upper_unit(u); } else if tt == W_LOWERCASE { o = lower_unit(u); }
-            if cap { if u < 0x24D0 || u > 0x24E9 { o = upper_unit(u); } cap = false; }
+            if cased {
+                let from = es.case_at[i] as i64;
+                let to = es.case_at[i + 1] as i64;
+                // A mark goes with what its letter becomes.
+                var together = i + 1;
+                var whole = to == from + 1;
+                while es.case_odd && together < s.len && case_mark(es.units[s.start + together] as i64) {
+                    if es.case_at[together] + 1 != es.case_at[together + 1] { whole = false; }
+                    together += 1;
+                }
+                if whole { o = es.case_out[from] as i64; }
+                else {
+                    // Another number of letters is a piece of its own, so
+                    // that all others keep their places in the text.
+                    if i > st0 { break; }
+                    for k in from..es.case_at[together] as i64 { es.ltext.push(es.case_out[k]); }
+                    i = together;
+                    while i < s.len && es.case_at[i + 1] == es.case_at[together] { i += 1; }
+                    break;
+                }
+            }
             if o >= 0x590 {
-                if o >= 0x620 && o < 0x6E0 { any_arab = true; }
+                if o >= 0x620 && o < 0x6E0 || o >= 0x5B0 && o <= 0x5C2 { any_arab = true; }
                 if unit_is_bidi(o) { il_has_bidi = true; }
             }
             es.ltext.push(o as u16);
             i += 1;
-            if (u == '-' || u == 0x2010 || u == 0x2013 || u == 0x2014) && i < s.len && i - st0 > 1 && !is_digit_unit(es.units[s.start + i] as i64) { brk = true; break; }
             if u == 0x2007 || u == 0x202F { break; }
-            // Tibetan tsheg and Ethiopic wordspace stay on the preceding line.
-            if u == 0xF0B || u == 0x1361 || u == 0x200B || (u >= 0x1680 && space_ba(u)) { brk = true; break; }
-            if u >= 0x58A && u != 0x2010 && u != 0x2013 && i < s.len {
-                let high = if i - st0 > 1 { es.units[s.start + i - 2] as i64 } else { 0 };
-                let pair = u >= 0xDC00 && u < 0xE000 && high >= 0xD800 && high < 0xDC00;
-                let cp = if pair { ((high - 0xD800) << 10) + u - 0xDC00 + 0x10000 } else { u };
-                if break_class(cp) == LBC_AFTER && !wrap_mark(es.units[s.start + i] as i64) { brk = true; break; }
-            }
+            if u >= 0x1680 && space_ba(u) { break; }
+            if i < s.len && !(simple_letter(u) && simple_letter(es.units[s.start + i] as i64)) && !is_text_space(es.units[s.start + i] as i64) &&
+                line_break_at(es.units[s.start..s.start + s.len], i, plain_ways) { break; }
         }
         if i < s.len && i > st0 {
-            let p = es.units[s.start + i - 1] as i64;
-            let q = es.units[s.start + i] as i64;
-            if is_text_space(q) {
-                if ws == W_BREAK_SPACES { brk = anywhere || space_ba(p); }
-            } else {
-                let q_ideo = q >= 0x231A || ((q < 0x40 || q == 0xA9 || q == 0xAE) && i + 1 < s.len && (es.units[s.start + i + 1] as i64 == 0xFE0F || es.units[s.start + i + 1] as i64 == 0x20E3));
-                if brk || is_cjk(p) || (q_ideo && ideo_span(es.units[s.start + i..s.start + s.len], 0) > 0) { brk = may_break(es, b, st, p, q); }
-            }
+            if is_text_space(es.units[s.start + i] as i64) {
+                brk = ws == W_BREAK_SPACES && (anywhere || space_ba(es.units[s.start + i - 1] as i64));
+            } else { brk = split || may_break(es.units[s.start..s.start + s.len], i, ways); }
         }
         let n = es.ltext.len - at;
-        if any_arab { arab_join(es, face, at, n); }
+        if any_arab || n > 0 && es.ltext[at] == 0x200D {
+            let before = at_start && join_back(es, mark, at, n, st, face, fs);
+            if any_arab { arab_join(es, face, at, n, before); }
+        }
         // Join letters across discretionary breaks before splitting the
         // word. Keep one DOM offset for each soft hyphen, even if the
         // string shown at the selected break has a different length.
         var start = 0;
+        if cased && n != i - st0 {
+            if n > 0 {
+                es.items.push(LItem { k: IT_WORD, box: b, s: at, n: n, d0: st0, dn: i - st0, w: line_width(es, orient, face, fs, sp, at, n),
+                    brk: anywhere || brk, wrap: wrap, word_head: word_head });
+                es.il_ws = false;
+            }
+            continue;
+        }
         if shy && wrap && s_kw(es, st, X_HYPHENS) != W_NONE {
             for j in n {
                 if es.ltext[at + j] != 0xAD { continue; }
@@ -5433,14 +5522,8 @@ fn inl_text(es: Es&, b: i64, cw: f64, mark: i64) {
     // immediately following it in the list item.
     if marker && s.len > 0 && is_text_space(es.units[s.start + s.len - 1] as i64) { es.il_ws = true; }
 }
-// Break-all adds opportunities between letters. Glue and punctuation
-// still constrain both sides of the break, including across inline edges.
-fn break_all_pair(es: Es&, b: i64, st: i64, p: i64, q: i64) -> bool {
-    if is_alpha_unit(p) && is_alpha_unit(q) { return true; }
-    if q == '/' || q == 0x1361 || q == 0xF0B || p == '\\' || p == 0x2060 || q == 0x2060 { return false; }
-    return may_break(es, b, st, p, q);
-}
 fn split_word(es: Es&, it: LItem, fallback: bool) {
+    if it.n != it.dn { es.items.push(it); return; }
     let st = es.boxes[it.box].st;
     let face = style_face(es, st);
     let fs = s_fs(es, st);
@@ -5448,6 +5531,7 @@ fn split_word(es: Es&, it: LItem, fallback: bool) {
     let orient = if es.axis_box >= 0 && !es.axis_sideways { text_orientation(es, st) } else { -1 };
     let break_all = !fallback && s_kw(es, st, X_WORD_BREAK) == W_BREAK_ALL && s_kw(es, st, X_LINE_BREAK) != W_ANYWHERE;
     let spaces = s_kw(es, st, X_WHITE_SPACE) == W_BREAK_SPACES;
+    let ways = if break_all { break_ways(es, it.box, st) } else { 0 };
     var k: i64 = 0;
     while k < it.n {
         let m = char_span(es.ltext[it.s..it.s + it.n], k);
@@ -5456,9 +5540,7 @@ fn split_word(es: Es&, it: LItem, fallback: bool) {
         // preserved space. An emergency break can still prevent overflow.
         let original = k + m == it.n && it.brk;
         var brk = fallback || original || k + m < it.n || !spaces;
-        if break_all && k + m < it.n {
-            brk = break_all_pair(es, it.box, st, es.ltext[it.s + k] as i64, es.ltext[it.s + k + m] as i64);
-        }
+        if break_all { brk = if k + m < it.n { may_break(es.ltext[it.s..it.s + it.n], k + m, ways) } else { original }; }
         es.items.push(LItem { k: IT_WORD, box: it.box, s: it.s + k, n: m, d0: it.d0 + k, dn: m, w: w, brk: brk, fallback_break: fallback && (!original || it.fallback_break), word_head: it.word_head && k == 0 });
         k += m;
     }
@@ -5659,24 +5741,45 @@ fn inl_position(es: Es&, b: i64, parent: f64, a: f64, d: f64, groups: const Inli
     }
     return parent + inl_shift(es, b);
 }
+// A line that ends at item j isn't moved by the letter that begins item `next`.
+fn unpair(es: Es&, j: i64, next: i64) {
+    let a = es.items[j];
+    let b = es.items[next];
+    if a.k != IT_WORD || b.k != IT_WORD || a.box != b.box || a.lv != b.lv || a.lv % 2 != 0 || a.n < 2 || b.n < 1 { return; }
+    var end = a.s + a.n - 1;
+    if es.ltext[end] != 0x200B { return; }
+    while end > a.s && is_unseen(es.ltext[end] as i64) { end -= 1; }
+    let st = es.boxes[a.box].st;
+    let k = pair_of(es, style_face(es, st), es.ltext[end] as i64, es.ltext[b.s] as i64, font_size(s_fs(es, st)));
+    es.items[j].w -= k;
+}
 // Moves what follows a piece of text as the pair of characters there asks.
 fn kern_items(es: Es&, mark: i64) {
     if es.items.len - mark <= 1 { return; }
     var last: i64 = -1;
+    var before: i64 = -1;   // the same, but whatever is around the elements between
     for j in mark..es.items.len {
         let it = es.items[j];
-        if it.k == IT_WORD || it.k == IT_SPACE {
-            if last >= 0 && bx_part(es, es.items[last].box) != it.box && it.n > 0 && it.lv == es.items[last].lv {
+        if es.has_halves && it.k == IT_WORD && it.n > 0 {
+            let was = before;
+            before = j;
+            if was >= 0 && it.lv == es.items[was].lv && share_halves(es, was, j) { last = j; continue; }
+        } else if it.k != IT_OPEN && it.k != IT_CLOSE && it.k != IT_ABS { before = -1; }
+        if it.k == IT_SPACE && it.dn == 0 && es.has_autospace { last = -1; }
+        else if it.k == IT_WORD || it.k == IT_SPACE {
+            if last >= 0 && it.n > 0 && (bx_part(es, es.items[last].box) != it.box || is_unseen(es.ltext[es.items[last].s + es.items[last].n - 1] as i64)) && it.lv == es.items[last].lv {
                 let was = es.items[last];
                 let st = es.boxes[it.box].st;
                 let sw = es.boxes[was.box].st;
                 let face = if !es.feats_lang && !es.has_opsz && es.styles[st].feat_owner < 0 { style_face_plain(es, st) } else { style_face(es, st) };
-                let a = es.ltext[was.s + was.n - 1] as i64;
+                var end = was.s + was.n - 1;
+                while end > was.s && is_unseen(es.ltext[end] as i64) { end -= 1; }
+                let a = es.ltext[end] as i64;
                 let b2 = es.ltext[it.s] as i64;
                 // RTL text has already been mirrored, but the items
                 // remain in logical order until the line is broken.
                 let rtl = it.lv % 2 != 0;
-                var skip = rtl && !(a >= 0x3001 && b2 >= 0x3001 && wide_mark(b2, a));
+                var skip = rtl;
                 if !skip && a < 128 && b2 < 128 && face >= 0 && face < ascii_faces.len && ascii_faces[face].state == 1 {
                     if es.faces[face].nokern { skip = true; }
                     else {
@@ -5695,12 +5798,6 @@ fn kern_items(es: Es&, mark: i64) {
                     // with a space the space takes it, which goes at the end of a line
                     var to = last;
                     if it.k == IT_SPACE || rtl { to = j; }
-                    // An opening mark loses its leading bearing. Keep
-                    // the preceding glyph's full hit and selection area.
-                    if !rtl && k < 0.0 && b2 >= 0x3001 && wide_kind(b2) == 1 && wide_mark(a, b2) && es.axis_box < 0 {
-                        to = j;
-                        es.items[j].trim_start = true;
-                    }
                     if k != 0.0 { es.items[to].w += k; }
                 }
             }
@@ -5715,6 +5812,30 @@ fn kern_items(es: Es&, mark: i64) {
     }
 }
 recursive fn lay_inline(es: Es&, b: i64, cw: f64, ch: f64) -> f64 {
+    if !es.has_fit || es.fit_box == b { return lay_lines(es, b, cw, ch); }
+    let way, how, limit = fit_asked(es, es.boxes[b].st);
+    let box = es.fit_box; let k = es.fit_k; let least = es.fit_min;
+    var h = 0.0;
+    if way == 0 || how != FIT_CONSISTENT {
+        es.fit_box = -1;
+        h = lay_lines(es, b, cw, ch);
+    } else {
+        // Look at all the lines first, then have them all as big as the one
+        // that asks for the least.
+        es.fit_box = b; es.fit_k = 0.0; es.fit_min = 1.0e30;
+        let clamp = es.clamp;
+        h = lay_lines(es, b, cw, ch);
+        let to = if es.fit_min < 1.0e30 { fit_within(way, limit, es.fit_min) } else { 1.0 };
+        if to != 1.0 && to > 0.0 {
+            es.fit_k = to;
+            es.clamp = clamp;
+            h = lay_lines(es, b, cw, ch);
+        }
+    }
+    es.fit_box = box; es.fit_k = k; es.fit_min = least;
+    return h;
+}
+recursive fn lay_lines(es: Es&, b: i64, cw: f64, ch: f64) -> f64 {
     let reuse = es.flow_reuse && es.col_deep == 0;
     let old_f0: i64 = es.boxes[b].f0;
     let old_fn: i64 = es.boxes[b].fn_;
@@ -5906,6 +6027,7 @@ fn first_line_width(es: Es&, it: LItem, st: i64, line: i64) -> f64 {
     let face = style_face(es, line);
     let fs = s_fs(es, line);
     let ls = s_len(es, line, X_LETTER_SPACING, 0.0);
+    if it.k == IT_SPACE && it.dn == 0 { return it.w * fs / s_fs(es, own); }
     if it.k == IT_SPACE {
         let ws = s_len(es, line, X_WORD_SPACING, 0.0);
         let ordinary_face = style_face(es, own);
@@ -5927,7 +6049,7 @@ fn first_line_width(es: Es&, it: LItem, st: i64, line: i64) -> f64 {
 // Only accepted items retain the alternative glyphs in the layout buffer.
 fn first_line_item(es: Es&, it: LItem, st: i64, line: i64, transform: bool, commit: bool) -> LItem {
     var out = it;
-    if transform && it.k == IT_WORD && it.tab == 0.0 && !it.hyphen && it.n > 0 && it.n == it.dn {
+    if transform && it.k == IT_WORD && it.tab == 0.0 && !it.hyphen && it.n > 0 {
         let q = es.boxes[it.box];
         if q.txt >= 0 {
             let text = es.strs[q.txt];
@@ -5947,27 +6069,27 @@ fn first_line_item(es: Es&, it: LItem, st: i64, line: i64, transform: bool, comm
                 if tt != old && (tt == W_UPPERCASE || tt == W_LOWERCASE || tt == W_CAPITALIZE || tt == W_NONE || tt < 0) {
                     let at = es.ltext.len;
                     var changed = false;
-                    for k in it.n {
+                    let plain = tt == W_NONE || tt < 0;
+                    if !plain { case_text(es, text.start + it.d0, it.dn, tt, box_case_lang(es, it.box), it.word_head); }
+                    for k in it.dn {
                         let raw = es.units[text.start + it.d0 + k] as i64;
-                        let upper = upper_unit(raw);
-                        let lower = lower_unit(raw);
-                        let prev = es.ltext[it.s + k] as i64;
                         // Preserve prepared non-cased glyphs, such as Arabic joining.
-                        var next = prev;
-                        if upper != lower {
-                            next = if tt == W_UPPERCASE || (tt == W_CAPITALIZE && it.word_head && k == 0) { upper }
-                                else if tt == W_LOWERCASE { lower } else { raw };
+                        if it.n == it.dn && upper_unit(raw) == lower_unit(raw) && (plain || es.case_at[k] + 1 == es.case_at[k + 1]) {
+                            es.ltext.push(es.ltext[it.s + k]);
                         }
-                        if next != prev { changed = true; }
-                        es.ltext.push(next as u16);
+                        else if plain { es.ltext.push(raw as u16); }
+                        else { for c in es.case_at[k] as i64..es.case_at[k + 1] as i64 { es.ltext.push(es.case_out[c]); } }
                     }
+                    let n = es.ltext.len - at;
+                    changed = n != it.n;
+                    if !changed { for k in n { if es.ltext[at + k] != es.ltext[it.s + k] { changed = true; break; } } }
                     if changed {
                         let f = style_face(es, sty);
                         let fs = s_fs(es, sty);
                         let ls = s_len(es, sty, X_LETTER_SPACING, 0.0);
                         let orient = if es.axis_box >= 0 && !es.axis_sideways { text_orientation(es, sty) } else { -1 };
-                        out.w = line_width(es, orient, f, fs, ls, at, it.n);
-                        if commit { out.s = at; }
+                        out.w = line_width(es, orient, f, fs, ls, at, n);
+                        if commit { out.s = at; out.n = n; }
                     }
                     if !changed || !commit { es.ltext.resize(at); }
                     if changed { return out; }
@@ -6278,27 +6400,9 @@ fn balance_paragraph(es: Es&, b: i64, p: i64, end: i64, cw: f64, y: f64, lh: f64
     }
 }
 
-// Break es.items[mark..] into lines of at most cw, emitting b's fragments.
-recursive fn break_lines(es: Es&, b: i64, cw: f64, mark: i64) -> f64 {
-    var moved_tabs = false;
-    let end0 = es.items.len;
-    if end0 == mark {
-        bx_set_ln_n(es, b, 0);
-        es.boxes[b].f0 = es.frags.len as i32;
-        es.boxes[b].fn_ = 0;
-        return 0.0;
-    }
-    if lay_has_ruby { ruby_hangs(es, mark, false); }
-    if join_items(es, b, mark, false) { emergency_breaks(es, mark, cw); }
-    let bidi = bidi_items(es, b, mark);
-    bx_set_ln_n(es, b, 0);
-    kern_items(es, mark);
-    let end = es.items.len;
-    let st = es.boxes[b].st;
-    let bfl = layout_flags(es, st);
-    let trim_start, trim_end, trim_edge = text_trim(es, b, st, false);
-    let x0 = inline_origin(es, b);
-    let y0 = bx_bt(es, b) + bx_pt(es, b);
+// The font of a style, its size and line height, how far it goes above and below
+// the baseline, its x-height, and how far a line of it goes above and below.
+fn line_metrics(es: Es&, st: i64) -> i64, f64, f64, f64, f64, f64, f64, f64 {
     let rm = row_metrics_idx(es, st);
     var face: i64 = 0; var fs = 0.0; var lh = 0.0; var asc = 0.0; var desc = 0.0; var xh = 0.0; var strut_a = 0.0; var strut_d = 0.0;
     if rm >= 0 {
@@ -6319,6 +6423,32 @@ recursive fn break_lines(es: Es&, b: i64, cw: f64, mark: i64) -> f64 {
         strut_d = desc + floor((lh - asc - desc) / 2.0);
         strut_a = lh - strut_d;
     }
+    return face, fs, lh, asc, desc, xh, strut_a, strut_d;
+}
+// Break es.items[mark..] into lines of at most cw, emitting b's fragments.
+recursive fn break_lines(es: Es&, b: i64, cw: f64, mark: i64) -> f64 {
+    var moved_tabs = false;
+    let end0 = es.items.len;
+    if end0 == mark {
+        bx_set_ln_n(es, b, 0);
+        es.boxes[b].f0 = es.frags.len as i32;
+        es.boxes[b].fn_ = 0;
+        return 0.0;
+    }
+    if lay_has_ruby { ruby_hangs(es, mark, false); }
+    if join_items(es, b, mark, false) { emergency_breaks(es, mark, cw); }
+    if es.has_autospace { autospace_items(es, mark); }
+    justify_split(es, b, mark);
+    let bidi = bidi_items(es, b, mark);
+    bx_set_ln_n(es, b, 0);
+    kern_items(es, mark);
+    let end = es.items.len;
+    let st = es.boxes[b].st;
+    let bfl = layout_flags(es, st);
+    let trim_start, trim_end, trim_edge = text_trim(es, b, st, false);
+    let x0 = inline_origin(es, b);
+    let y0 = bx_bt(es, b) + bx_pt(es, b);
+    var face, fs, lh, asc, desc, xh, strut_a, strut_d = line_metrics(es, st);
     // Inline runs separated by block children live in anonymous boxes.
     // The clipping parent supplies their non-inherited text-overflow.
     let parent = es.boxes[b].parent;
@@ -6354,8 +6484,18 @@ recursive fn break_lines(es: Es&, b: i64, cw: f64, mark: i64) -> f64 {
     var lined = false;   // has there been a line, and how far down does what's in it reach, from where the next starts
     var ruled = 0.0;
     var prior_under = -1.0e9;
-    let fl_st = first_line_style(es, b);
+    let fl_own = first_line_style(es, b);
+    var fl_st = fl_own;
     var fl_done = fl_st < 0;
+    // Text next to floats stays as it is.
+    var fit_way: i64 = 0; var fit_how: i64 = 0; var fit_limit = 1.0;
+    if es.has_fit && cw > 0.0 && (es.floats.len <= es.fl_mark || floats_bottom(es, W_BOTH) <= y) {
+        let way, how, limit = fit_asked(es, st);
+        fit_way = way; fit_how = how; fit_limit = limit;
+        if way != 0 { for j in p..end { if es.items[j].k == IT_FLOAT { fit_way = 0; } } }
+    }
+    let fit_looks = fit_way != 0 && fit_how == FIT_CONSISTENT && es.fit_box == b && es.fit_k == 0.0;
+    var fitted = 0.0;
     let fl_transform = fl_st >= 0 && s_kw(es, fl_st, X_TEXT_TRANSFORM) != s_kw(es, st, X_TEXT_TRANSFORM);
     let fl_measure = fl_st >= 0 && (fl_transform || style_face(es, fl_st) != face || s_fs(es, fl_st) != fs ||
         s_len(es, fl_st, X_LETTER_SPACING, 0.0) != s_len(es, st, X_LETTER_SPACING, 0.0));
@@ -6370,8 +6510,15 @@ recursive fn break_lines(es: Es&, b: i64, cw: f64, mark: i64) -> f64 {
     var line_opens_n: i64 = 0;
     var line_opens_over = false;
     while p < end {
+        if fitted > 0.0 {
+            if es.fit_boxes.len > 0 { fit_leave(es); }
+            fitted = 0.0;
+            fl_st = fl_own;
+            let face1, fs1, lh1, asc1, desc1, xh1, a1, d1 = line_metrics(es, st);
+            face = face1; fs = fs1; lh = lh1; asc = asc1; desc = desc1; xh = xh1; strut_a = a1; strut_d = d1;
+        }
         let line_top = y;
-        let line_st = if fl_done { -1 } else { fl_st };
+        var line_st = if fl_done { -1 } else { fl_st };
         let measure = !fl_done && fl_measure;
         let spacing = if fl_done || measure { 0.0 } else { s_len(es, fl_st, X_WORD_SPACING, 0.0) - s_len(es, st, X_WORD_SPACING, 0.0) };
         if balance && paragraph {
@@ -6399,6 +6546,8 @@ recursive fn break_lines(es: Es&, b: i64, cw: f64, mark: i64) -> f64 {
         var fallback_bp: i64 = -1;
         var before_bp: i64 = -1;    // the break before the content that bp follows
         var separator_tail = false;
+        var squeezed: i64 = -1;    // a mark at the end that gave up half its width
+        var squeeze = 0.0;
         var i = p;
         var content = false;     // something visible on the line
         var leading_annotation = false;
@@ -6427,7 +6576,7 @@ recursive fn break_lines(es: Es&, b: i64, cw: f64, mark: i64) -> f64 {
                 has_space = true;
                 if es.boxes[it.box].ruby == 1 { has_ruby_space = true; }
                 if !content || leading_annotation { es.items[i].w = 0.0; i += 1; continue; }
-                it.w += spacing;
+                if it.dn > 0 { it.w += spacing; }
             }
             if measure && (it.k == IT_OPEN || it.k == IT_CLOSE) { it.w = first_line_edge(es, it, cw); }
             if measure && (it.k == IT_WORD || it.k == IT_SPACE) { it = first_line_item(es, it, st, fl_st, fl_transform, false); }
@@ -6525,7 +6674,22 @@ recursive fn break_lines(es: Es&, b: i64, cw: f64, mark: i64) -> f64 {
                 es.items[i].w = w;
                 it.w = w;
             }
+            if es.has_halves && it.k == IT_WORD && !content {
+                line_start_half(es, i, p == mark || es.items[p - 1].k == IT_BR);
+                it.w = es.items[i].w;
+            }
             var over = x + it.w > r - l + 0.02;
+            // A closing mark can end the line with half of its width.
+            if over && es.has_halves && it.k == IT_WORD && content && x + it.w * 0.5 <= r - l + 0.02 {
+                let half = line_end_half(es, i);
+                if half > 0.0 && x + it.w - half <= r - l + 0.02 {
+                    over = false;
+                    it.w -= half;
+                    es.items[i].w = it.w;
+                    squeezed = i;
+                    squeeze = half;
+                }
+            }
             // Fit the untrimmed ruby before deciding where the line ends.
             if it.k == IT_ATOM && i + 1 < end && es.items[i + 1].k == IT_SPACE && es.items[i + 1].box == it.box {
                 over = x + it.w + es.items[i + 1].w > r - l + 0.02;
@@ -6552,6 +6716,7 @@ recursive fn break_lines(es: Es&, b: i64, cw: f64, mark: i64) -> f64 {
                 // A box that goes to the next line leaves this one as it was.
                 if it.k == IT_ATOM { l = before_l; r = before_r; }
                 i = if bp > p { bp } else { fallback_bp };
+                if squeezed >= i { es.items[squeezed].w += squeeze; }
                 wrapped = true; break;
             }
             // The first piece of a word may fit beside a float while
@@ -6621,10 +6786,10 @@ recursive fn break_lines(es: Es&, b: i64, cw: f64, mark: i64) -> f64 {
             for j in p..e {
                 let k = es.items[j].k;
                 if k == IT_WORD || k == IT_ATOM { seen = true; }
-                if seen && k == IT_SPACE { es.items[j].w += spacing; }
+                if seen && k == IT_SPACE && es.items[j].dn > 0 { es.items[j].w += spacing; }
             }
         }
-        if first && fl_done && e == end && !bidi && align == W_LEFT && !rtl && content && !forced &&
+        if first && fl_done && fit_way == 0 && e == end && !bidi && align == W_LEFT && !rtl && content && !forced &&
             x <= cw && fixed_run(es, b, p, e) { bx_set_line_fit(es, b, x + hedge(es, b) + 1.0); }
         var hyphenated = false;
         if wrapped {
@@ -6636,6 +6801,7 @@ recursive fn break_lines(es: Es&, b: i64, cw: f64, mark: i64) -> f64 {
                     hyphenated = true;
                     choose_hyphen(es, j);
                 }
+                else if e < end { unpair(es, j, e); }
             }
         }
         hyphen_lines = if hyphenated { hyphen_lines + 1 } else { 0 };
@@ -6709,6 +6875,28 @@ recursive fn break_lines(es: Es&, b: i64, cw: f64, mark: i64) -> f64 {
             }
             lw -= hanging;
         }
+        if fit_way != 0 && !blank {
+            var k = 1.0;
+            if fit_how != FIT_CONSISTENT || fit_looks {
+                if fit_how != FIT_PER_LINE || !last_line { k = fit_scale(es, p, justify_end, r - l); }
+                if fit_looks { if k >= 0.0 { es.fit_min = min(es.fit_min, k); } k = 1.0; }
+                else if k >= 0.0 { k = fit_within(fit_way, fit_limit, k); }
+            } else if es.fit_box == b { k = es.fit_k; }
+            if k > 0.0 && k != 1.0 {
+                fitted = (k as f32) as f64;
+                // The edges of elements are rounded up, which can take it past the line.
+                let slack = r - l - fit_reach(es, p, e, justify_end, fitted);
+                if slack < 0.0 && slack > -1.0 { fitted = ((fitted * (1.0 + (slack - 0.001) / (r - l))) as f32) as f64; }
+                for j in p..e {
+                    let t = es.items[j];
+                    if t.k != IT_WORD && t.k != IT_SPACE || t.w == 0.0 { continue; }
+                    let w = fit_width(es, t, fitted);
+                    es.items[j].w = w;
+                    es.items[j].half = t.half * fitted;
+                    if j < justify_end { lw += w - t.w; } else { hanging += w - t.w; }
+                }
+            }
+        }
         // A known final text line can be shortened in logical order.
         // Reorder only the retained prefix, so an opposite-direction
         // run loses its logical end rather than its visual end.
@@ -6744,20 +6932,32 @@ recursive fn break_lines(es: Es&, b: i64, cw: f64, mark: i64) -> f64 {
             // Stretching spaces before a preserved tab would move its stop.
             var start = p;
             for j in p..e { if es.items[j].tab > 0.0 { start = min(j + 1, justify_end); } }
-            let gaps = justify_gaps(es, start, justify_end, 0.0, between);
+            let gaps = if between { ruby_gaps(es, start, justify_end, 0.0) } else { justify_gaps(es, start, justify_end, 0.0) };
             if gaps > 0 {
                 // Each word space represents two opportunities, one
                 // on each side. Leave half a share at both outer edges.
                 let extra = r - l - reserved - lw;
                 let edge = if around { extra / ((gaps as f64) + 1.0) } else { 0.0 };
-                justify_gaps(es, start, justify_end, (extra - edge) / (gaps as f64), between);
+                let each = (extra - edge) / (gaps as f64);
+                if between { ruby_gaps(es, start, justify_end, each); } else { justify_gaps(es, start, justify_end, each); }
                 lw = r - l - reserved - edge;
                 if around { align = W_CENTER; }
             } else {
-                align = if between { W_CENTER } else { justify_fallback(es, st, rtl) };
+                var blank = true;
+                for j in p..e { if es.items[j].k == IT_WORD || es.items[j].k == IT_ATOM { blank = false; break; } }
+                align = if between { W_CENTER } else { justify_fallback(es, st, rtl, blank) };
             }
         }
         if measure && has_open { swap_line_inlines(es, p, e); }
+        if fitted > 0.0 {
+            // From here on all is as with bigger letters.
+            fit_enter(es, b, fitted);
+            for j in om..es.opens.len { fit_enter(es, es.opens[j].box, fitted); }
+            for j in p..e { let t = es.items[j]; if t.k == IT_WORD || t.k == IT_SPACE || t.k == IT_OPEN { fit_enter(es, t.box, fitted); } else if t.k == IT_ATOM { fit_enter(es, es.boxes[t.box].parent, fitted); } }
+            if !fl_done { let to = fit_style(es, fl_own, fitted); fl_st = to; line_st = to; }
+            let face1, fs1, lh1, asc1, desc1, xh1, a1, d1 = line_metrics(es, es.boxes[b].st);
+            face = face1; fs = fs1; lh = lh1; asc = asc1; desc = desc1; xh = xh1; strut_a = a1; strut_d = d1;
+        }
         // -- vertical extent
         var a = strut_a;
         var d = strut_d;
@@ -6821,6 +7021,7 @@ recursive fn break_lines(es: Es&, b: i64, cw: f64, mark: i64) -> f64 {
                     if own || it.k == IT_SPACE && it.w > 0.0 {
                         var ba = strut_a;
                         var bd = strut_d;
+                        if !fl_done { let ua, ud = inl_extent(es, fl_st); ba = ua; bd = ud; }
                         if es.opens.len > om { let ua, ud = inl_extent(es, es.boxes[es.opens[es.opens.len - 1].box].st); ba = ua - shift; bd = ud + shift; }
                         if own { a = max(a, ba); d = max(d, bd); } else { sp_a = max(sp_a, ba); sp_d = max(sp_d, bd); }
                     }
@@ -6829,7 +7030,11 @@ recursive fn break_lines(es: Es&, b: i64, cw: f64, mark: i64) -> f64 {
                 }
                 if it.k == IT_WORD && (es.fallen || es.links.len > 0) {
                     // the other fonts its characters come from
-                    let st = es.boxes[it.box].st;
+                    var st = es.boxes[it.box].st as i64;
+                    if !fl_done && es.boxes[it.box].kind == BX_TEXT {
+                        let up = es.boxes[it.box].parent as i64;
+                        if up == b { st = fl_st; } else if up >= 0 && es.boxes[up].kind == BX_INLINE { st = es.boxes[up].st; }
+                    }
                     let f = style_face(es, st);
                     if (es.fallen || f >= BUILTIN_FACES && es.faces[f].chain >= 0) && s_kw(es, st, X_LINE_HEIGHT) == W_NORMAL {
                         let size = s_fs(es, st);
@@ -6968,7 +7173,7 @@ recursive fn break_lines(es: Es&, b: i64, cw: f64, mark: i64) -> f64 {
         let line_a = a;
         let line_d = d;
         if !blank && es.has_text_trim {
-            let root = if line_st >= 0 { line_st } else { st };
+            let root = if line_st >= 0 { line_st } else { es.boxes[b].st as i64 };
             if trim_start && p == mark {
                 let top = if line_st >= 0 { face_asc(es, style_face(es, root), s_fs(es, root)) } else { asc };
                 a = trim_extent(es, root, trim_edge, true, top);
@@ -7009,6 +7214,7 @@ recursive fn break_lines(es: Es&, b: i64, cw: f64, mark: i64) -> f64 {
             if !legacy {
                 // Discard any clearance introduced by this rejected line.
                 y = line_top + ruby_tail;
+                if es.fit_boxes.len > 0 { fit_leave(es); }
                 if measure && has_open { swap_line_inlines(es, p, e); }
                 clamp_discard(es, p, end);
                 break;
@@ -7229,6 +7435,14 @@ recursive fn break_lines(es: Es&, b: i64, cw: f64, mark: i64) -> f64 {
             if bx_b0(es, b) < 0.0 { bx_set_b0(es, b, exported); }
             bx_set_b1(es, b, exported);
         }
+        if fitted > 0.0 {
+            for fi in lf..es.frags.len {
+                if es.frags[fi].k != 1 && es.frags[fi].k != 2 { continue; }
+                es.frags[fi].fit = fitted as f32;
+                if es.frags[fi].st >= 0 && es.frags[fi].st as i64 == fl_st { es.frags[fi].st = fl_own as i32; }
+            }
+            fit_leave(es);
+        }
         if measure && has_open { swap_line_inlines(es, p, e); }
         let line_top = y;
         y += a + d;
@@ -7314,6 +7528,7 @@ recursive fn break_lines(es: Es&, b: i64, cw: f64, mark: i64) -> f64 {
         if e != next_line { advance_opens(es, om, e, next_line); }
         p = next_line;
     }
+    if es.fit_boxes.len > 0 { fit_leave(es); }
     es.opens.resize(om);
     es.boxes[b].fn_ = (es.frags.len - es.boxes[b].f0) as i32;
     // Finish the parent fragment range before emitting child fragments.
@@ -7516,6 +7731,7 @@ fn cut_line(es: Es&, b: i64, f0: i64, f1: i64, edge: f64, dots: i64, p0: i64, p1
         if end <= lim + 0.02 { at = max(at, end); shown = true; continue; }
         if begin < nearest { nearest = begin; elided = i; }
         if begin >= lim && (i != first || shown) { set_text_cut(es, i, 0, 0.0, left); continue; }
+        if f.fit > 0.0 { fit_fragment(es, i); }
         let own = es.boxes[f.box].st;
         let root = es.boxes[b].st;
         let ts = if f.st >= 0 && style_face(es, own) == style_face(es, root) && s_fs(es, own) == s_fs(es, root) { f.st } else { own };
@@ -7523,6 +7739,7 @@ fn cut_line(es: Es&, b: i64, f0: i64, f1: i64, edge: f64, dots: i64, p0: i64, p1
         let fs = s_fs(es, ts);
         let gap = s_px(es, ts, X_LETTER_SPACING);
         let n, w = overflow_fit(es, face, fs, gap, f.s, f.n, lim - begin, left, i == first && !shown);
+        if f.fit > 0.0 { fit_leave(es); }
         set_text_cut(es, i, n, w, left);
         if n > 0 { at = max(at, begin + w); shown = true; }
     }

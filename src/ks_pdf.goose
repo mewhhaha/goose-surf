@@ -69,17 +69,19 @@ fn pdf_outlines(es: Es&, o: u8[>..]&, g: const PdfPage&, st: i64, face: i64, lo:
     var pen = x;
     var prev: i64 = -1;
     var pf: i64 = -1;
+    var spot = MarkSpot {};
     var i = lo;
     let mark = es.segs.len;
     while i < lo + n {
         let shown, glyph, used, cp = next_glyph(es, face, i, lo + n, spacing == 0.0);
         i += used;
         if pf == shown && prev >= 0 { pen += pair_px(es, shown, prev, glyph, fs); }
-        pf = shown; prev = glyph;
+        if !is_unseen(cp) { pf = shown; prev = glyph; }
+        let mark_x, mark_y = mark_shift(es, spot, shown, glyph, cp, pen, fs / es.faces[shown].upem);
         if !is_unseen(cp) {
             let k = fs * g.k / es.faces[shown].upem;
             glyph_outline(es, shown, glyph, k, 0.0, if es.faces[shown].slant { k * 0.25 } else { 0.0 }, k,
-                g.x + pen * g.k, g.y - (y - g.top) * g.k, 0);
+                g.x + (pen + mark_x) * g.k, g.y - (y - mark_y - g.top) * g.k, 0);
             // Close each contour explicitly. Degenerate edges and
             // duplicate endpoints can turn a straight pixel edge into
             // an antialiased seam in a PDF reader.
@@ -102,7 +104,7 @@ fn pdf_outlines(es: Es&, o: u8[>..]&, g: const PdfPage&, st: i64, face: i64, lo:
             }
             if j > mark { o.append("f\n"); es.segs.resize(mark, 0.0); }
         }
-        pen += adv_px(es, shown, glyph, cp, fs) + letter_gap(es, i - used, i, lo + n, spacing);
+        pen += adv_px(es, shown, glyph, cp, fs) + letter_gap(es, lo, i - used, i, lo + n, spacing);
     }
 }
 fn pdf_text(es: Es&, o: u8[>..]&, g: const PdfPage&, st: i64, lo: i64, n: i64, x: f64, y: f64, c: i64, alpha: f64) {
@@ -385,8 +387,17 @@ fn pdf_decor(es: Es&, o: u8[>..]&, images: PdfImages&, g: const PdfPage&, b: i64
     pdf_edge(es, o, g, x, y, x + lb_bl(es, q), y + h, s_color(es, q.st, X_BORDER_LEFT_COLOR), lb_alpha(es, q), s_kw(es, q.st, X_BORDER_LEFT_STYLE) == W_DOTTED);
     pdf_edge(es, o, g, x + w - lb_br(es, q), y, x + w, y + h, s_color(es, q.st, X_BORDER_RIGHT_COLOR), lb_alpha(es, q), s_kw(es, q.st, X_BORDER_RIGHT_STYLE) == W_DOTTED);
 }
-fn pdf_item(es: Es&, o: u8[>..]&, images: PdfImages&, g: const PdfPage&, d: DItem, bg: bool) {
+recursive fn pdf_item(es: Es&, o: u8[>..]&, images: PdfImages&, g: const PdfPage&, d: DItem, bg: bool) {
     if d.k >= 3 { return; }
+    if d.k == 2 && es.has_fit && es.frags[d.f].fit > 0.0 {
+        let k = es.frags[d.f].fit;
+        fit_fragment(es, d.f);
+        es.frags[d.f].fit = 0.0;
+        pdf_item(es, o, images, g, d, bg);
+        es.frags[d.f].fit = k;
+        fit_leave(es);
+        return;
+    }
     if d.k == 2 {
         let f = visible_fragment(es, d.f);
         if f.k == 1 && f.n == 0 { return; }
@@ -405,11 +416,11 @@ fn pdf_item(es: Es&, o: u8[>..]&, images: PdfImages&, g: const PdfPage&, d: DIte
             pdf_num(es, o, g.y - (y - g.top + (if up { f.h } else { 0.0 })) * g.k);
             o.append("cm\n");
             let run = PdfPage { x: 0.0, y: 0.0, top: 0.0, bottom: 1.0, k: g.k };
-            pdf_text(es, o, run, q.st, f.s, f.n, 0.0, 0.0, s_color_own(es, q.st), lb_alpha(es, q));
+            pdf_text(es, o, run, q.st, f.s, f.n, 0.0, 0.0, text_ink(es, q.st), lb_alpha(es, q));
             o.append("Q\n");
             return;
         }
-        pdf_text(es, o, g, q.st, f.s, f.n, text_ink_x(es, f, q.st, q.ax + f.x), q.ay + f.base, s_color_own(es, q.st), lb_alpha(es, q));
+        pdf_text(es, o, g, q.st, f.s, f.n, text_ink_x(es, f, q.st, q.ax + f.x), q.ay + f.base, text_ink(es, q.st), lb_alpha(es, q));
         // underlines of links
         if (sv(es, q.st, X_TEXT_DECORATION_LINE).a as! i64) % 2 == 1 { let y = q.ay + f.base + s_fs(es, q.st) * 0.11; pdf_rect(es, o, g, q.ax + f.x, y, q.ax + f.x + f.w, y + 1.0, s_color_own(es, q.st), lb_alpha(es, q)); }
         return;

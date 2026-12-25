@@ -59,7 +59,7 @@ const CSS_SHORTS = "font-synthesis 65 scroll-margin 58 scroll-margin-block 59 sc
 const SH_WRAP: i64 = 56; const SH_COLLAPSE: i64 = 57;
 const SH_CORNERS: i64 = 52; // corner-top-shape and so on around
 // Aliases: name and the longhand it stands for.
-const CSS_ALIASES = "scroll-margin-block-start scroll-margin-top scroll-margin-inline-end scroll-margin-right scroll-margin-block-end scroll-margin-bottom scroll-margin-inline-start scroll-margin-left -webkit-mask-image mask-image -webkit-mask-position mask-position -webkit-mask-size mask-size -webkit-mask-repeat mask-repeat -webkit-mask-origin mask-origin -webkit-mask-clip mask-clip -webkit-mask-composite mask-composite -webkit-mask-mode mask-mode -webkit-clip-path clip-path -webkit-filter filter -webkit-background-clip background-clip -webkit-background-size background-size -webkit-background-origin background-origin -webkit-backdrop-filter backdrop-filter word-wrap overflow-wrap grid-row-gap row-gap grid-column-gap column-gap margin-inline-start margin-left margin-inline-end margin-right margin-block-start margin-top margin-block-end margin-bottom padding-inline-start padding-left padding-inline-end padding-right padding-block-start padding-top padding-block-end padding-bottom inset-inline-start left inset-inline-end right inset-block-start top inset-block-end bottom border-inline-start-width border-left-width border-inline-end-width border-right-width border-start-start-radius border-top-left-radius border-start-end-radius border-top-right-radius border-end-start-radius border-bottom-left-radius border-end-end-radius border-bottom-right-radius inline-size width block-size height min-inline-size min-width max-inline-size max-width min-block-size min-height max-block-size max-height -webkit-user-select user-select -webkit-appearance appearance -webkit-box-shadow box-shadow -webkit-transform transform -webkit-text-fill-color color -webkit-flex-grow flex-grow overflow-inline overflow-x overflow-block overflow-y border-block-start-width border-top-width border-block-end-width border-bottom-width border-inline-start-color border-left-color border-inline-end-color border-right-color border-inline-start-style border-left-style border-inline-end-style border-right-style border-block-start-color border-top-color border-block-end-color border-bottom-color border-block-start-style border-top-style border-block-end-style border-bottom-style corner-start-start-shape corner-top-left-shape corner-start-end-shape corner-top-right-shape corner-end-start-shape corner-bottom-left-shape corner-end-end-shape corner-bottom-right-shape";
+const CSS_ALIASES = "scroll-margin-block-start scroll-margin-top scroll-margin-inline-end scroll-margin-right scroll-margin-block-end scroll-margin-bottom scroll-margin-inline-start scroll-margin-left -webkit-mask-image mask-image -webkit-mask-position mask-position -webkit-mask-size mask-size -webkit-mask-repeat mask-repeat -webkit-mask-origin mask-origin -webkit-mask-clip mask-clip -webkit-mask-composite mask-composite -webkit-mask-mode mask-mode -webkit-clip-path clip-path -webkit-filter filter -webkit-background-clip background-clip -webkit-background-size background-size -webkit-background-origin background-origin -webkit-backdrop-filter backdrop-filter word-wrap overflow-wrap grid-row-gap row-gap grid-column-gap column-gap margin-inline-start margin-left margin-inline-end margin-right margin-block-start margin-top margin-block-end margin-bottom padding-inline-start padding-left padding-inline-end padding-right padding-block-start padding-top padding-block-end padding-bottom inset-inline-start left inset-inline-end right inset-block-start top inset-block-end bottom border-inline-start-width border-left-width border-inline-end-width border-right-width border-start-start-radius border-top-left-radius border-start-end-radius border-top-right-radius border-end-start-radius border-bottom-left-radius border-end-end-radius border-bottom-right-radius inline-size width block-size height min-inline-size min-width max-inline-size max-width min-block-size min-height max-block-size max-height -webkit-user-select user-select -webkit-appearance appearance -webkit-box-shadow box-shadow -webkit-transform transform -webkit-flex-grow flex-grow overflow-inline overflow-x overflow-block overflow-y border-block-start-width border-top-width border-block-end-width border-bottom-width border-inline-start-color border-left-color border-inline-end-color border-right-color border-inline-start-style border-left-style border-inline-end-style border-right-style border-block-start-color border-top-color border-block-end-color border-bottom-color border-block-start-style border-top-style border-block-end-style border-bottom-style corner-start-start-shape corner-top-left-shape corner-start-end-shape corner-top-right-shape corner-end-start-shape corner-bottom-left-shape corner-end-end-shape corner-bottom-right-shape";
 
 // The user agent style sheet.
 // The number of a namespace beyond the known ones.
@@ -252,6 +252,10 @@ fn css_init(es: Es&) {
     es.keep_bits.insert(atom(es, "scroll-snap-type"), 9);
     es.keep_bits.insert(atom(es, "scroll-initial-target"), 24);
     es.keep_bits.insert(atom(es, "interactivity"), 23);
+    for w in ["text-autospace", "text-spacing", "text-spacing-trim"] { es.keep_bits.insert(atom(es, w), 25); }
+    es.keep_bits.insert(atom(es, "text-fit"), 26);
+    es.keep_bits.insert(atom(es, "text-justify"), 27);
+    for w in ["-webkit-text-stroke", "-webkit-text-stroke-width", "-webkit-text-stroke-color", "-webkit-text-fill-color"] { es.keep_bits.insert(atom(es, w), 28); }
     for w in ["scroll-marker-group", "scroll-target-group"] { es.keep_bits.insert(atom(es, w), 22); }
     for w in ["contain-intrinsic-width", "contain-intrinsic-height", "contain-intrinsic-inline-size", "contain-intrinsic-block-size", "contain-intrinsic-size"] {
         es.keep_bits.insert(atom(es, w), 10);
@@ -3618,17 +3622,54 @@ recursive fn css_style_rule(es: Es&, sel0: i64, lo: i64, hi: i64, media: i64, la
         p = e + 1;
     }
 }
-// "&:hover" or "a b" nested in `parent`.
+// "&:hover" or "a b" nested in `parent`. Each selector of a list that starts
+// with a combinator or doesn't say `&` is one inside the parent.
 fn css_nest(es: Es&, sel: i64, parent: i64) -> i64 {
     let st = es.strs[sel];
-    let u0 = es.units.len;
-    var has = false;
-    for i in st.len { if es.units[st.start + i] as i64 == '&' { has = true; } }
-    if !has { units_ascii(es, ":is("); units_add(es, parent); units_ascii(es, ") "); units_add(es, sel); return str_from_tail(es, u0); }
-    for i in st.len {
-        let c = es.units[st.start + i];
-        if c as i64 == '&' { units_ascii(es, ":is("); units_add(es, parent); units_ascii(es, ")"); } else { es.units.push(c); }
+    let end = st.start + st.len;
+    var from: i64 = st.start;
+    // Where each `&` is and where parts start. Adding text can move es.units,
+    // never what is before it.
+    var marks: i64[>..] = [];
+    while from <= end {
+        let to = css_scan(es, from, end, ',', -1, -1);
+        var p = css_skip(es, from, to);
+        let c: i64 = if p < to { es.units[p] as i64 } else { 0 };
+        let at = marks.len;
+        var i = from;
+        while i < to {
+            let u = es.units[i] as i64;
+            if u == '\\' { i += 2; continue; }
+            if u == '"' || u == '\'' {
+                i += 1;
+                while i < to && es.units[i] as i64 != u { if es.units[i] as i64 == '\\' { i += 1; } i += 1; }
+            } else if u == '/' && i + 1 < to && es.units[i + 1] as i64 == '*' {
+                i += 2;
+                while i + 1 < to && !(es.units[i] as i64 == '*' && es.units[i + 1] as i64 == '/') { i += 1; }
+                i += 1;
+            } else if u == '&' { marks.push(i * 2); }
+            i += 1;
+        }
+        if (marks.len == at || c == '>' || c == '+' || c == '~') && p < to {
+            // before any `&` of the same part
+            marks.push(0);
+            var k = marks.len - 1;
+            while k > at { marks[k] = marks[k - 1]; k -= 1; }
+            marks[at] = p * 2 + 1;
+        }
+        from = to + 1;
     }
+    let u0 = es.units.len;
+    var i: i64 = st.start;
+    for m in marks {
+        let p = m / 2;
+        while i < p { let c = es.units[i]; es.units.push(c); i += 1; }
+        units_ascii(es, ":is(");
+        units_add(es, parent);
+        units_ascii(es, if m % 2 != 0 { ") " } else { ")" });
+        if m % 2 == 0 { i = p + 1; }
+    }
+    while i < end { let c = es.units[i]; es.units.push(c); i += 1; }
     return str_from_tail(es, u0);
 }
 // `name: value;` pairs in es.units[lo..hi]; nested blocks are skipped.
@@ -4861,6 +4902,7 @@ fn style_update(es: Es&) {
     es.sh_cache_gen += 1;
     es.styles.clear();
     es.style_ext.clear();
+    es.fit_styles.clear();
     es.motion_values.clear();
     es.motion_base.clear();
     style_row_gen += 1;
@@ -9672,6 +9714,21 @@ fn style_keep(es: Es&, st: i64, name: i64, text: i64, source: i64 = -1) {
         }
         if bits == 24 {
             if text >= 0 && !str_eq_ascii(es, text, "none") { es.has_scroll_start = true; }
+            return;
+        }
+        if bits == 28 { es.has_text_stroke = true; return; }
+        if bits == 27 {
+            if text >= 0 && !str_eq_ascii(es, text, "auto") { es.has_justify_kind = true; }
+            return;
+        }
+        if bits == 26 {
+            if text >= 0 && !str_eq_ascii(es, text, "none") { es.has_fit = true; }
+            return;
+        }
+        if bits == 25 {
+            if text < 0 { return; }
+            if str_eq_ascii(es, name, "text-spacing-trim") || str_eq_ascii(es, name, "text-spacing") { es.has_spacing_trim = true; }
+            if !str_eq_ascii(es, name, "text-spacing-trim") && !str_eq_ascii(es, text, "no-autospace") { es.has_autospace = true; }
             return;
         }
         if bits == 23 { es.has_interactivity = true; return; }
