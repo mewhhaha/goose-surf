@@ -1469,6 +1469,20 @@ T.runningLoops = async ({page,context}) => {
   await c.detach();
 };
 
+// First everything stays, so there's nothing to free, and then hardly anything does.
+T.keptInTask = async ({page}) => {
+  const f=() => {
+    let a=[], q=0; const m=new Map;
+    for (let i=0;i<400000;i++) { a.push({i,n:'n'+i,b:[i],f:i%1000?0:()=>i}); if (i%50===0) m.set('m'+i,a[i]); }
+    for (const o of a) q+=o.b[0]+o.n.length+(o.f?o.f():0);
+    a=a.filter(o=>o.i%5000===0);
+    for (let i=0;i<800000;i++) { const o={i,b:[i]}; q+=o.b[0]&1; }
+    for (const [k,o] of m) q+=k.length+o.b[0]+o.n.length;
+    return [q,a.map(o=>o.n+o.b[0]+o.f())];
+  };
+  assert.deepEqual(await page.evaluate(f),f());
+};
+
 // Each part makes 1 to 2 GB of values in one task, more than a page can have.
 // Only what is still used may stay, wherever the script holds it.
 T.garbageInTask = async ({page,context}) => {

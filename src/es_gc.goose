@@ -1080,6 +1080,7 @@ fn gc_trace(es: Es&, request: Val, mark_text: bool = true) {
     es.gc_await.resize(es.awaits.len, -1);
     es.gc_tables.clear();
     es.gc_tables.resize(es.maptabs.len, -1);
+    es.gc_seen = HeapMark {};
     es.gc_live.resize(0);
     es.gc_live.resize(es.objs.len, false);
     es.gc_env.resize(0);
@@ -1257,6 +1258,7 @@ fn gc_drain(es: Es&) {
     let str_min = es.gc_str_min;
     let str_max = es.gc_str_max;
     let check_strs = str_min <= str_max;
+    var seen = es.gc_seen;
     while es.gc_work.len > 0 || es.gc_tree.len > 0 {
         if es.gc_tree.len > 0 {
             let node = es.gc_tree[es.gc_tree.len - 1];
@@ -1451,6 +1453,9 @@ fn gc_drain(es: Es&) {
                 for i in min(o.el_len as i64, o.el_cap as i64) { gc_pv(es, es.els[o.el_start + i]); }
             }
         }
+        seen.objs += 1;
+        seen.props += o.count as i64;
+        seen.els += o.el_cap as i64;
         let pf: i64 = o.first;
         if pf >= 0 {
             let pl: i64 = o.last;
@@ -1501,6 +1506,7 @@ fn gc_drain(es: Es&) {
             }
         }
     }
+    es.gc_seen = seen;
 }
 // Parents precede children, so each parent already has a new index when
 // its child moves. Only live closures and suspended frames need rewriting.
@@ -1518,6 +1524,7 @@ fn gc_scopes(es: Es&) {
         // Keep the global names of the environments that stay.
         for i in base_e { if es.envs[i].parent <= -2 { ngk = max(ngk, -1 - (es.envs[i].parent as i64)); } }
     }
+    var moved = false;
     for i in base_e..es.envs.len {
         let old = es.envs[i];
         let gk = env_gkey(es, old);
@@ -1527,6 +1534,7 @@ fn gc_scopes(es: Es&) {
         }
         var e = old;
         es.gc_env[i] = n;
+        if n != i { moved = true; }
         if e.parent >= 0 { e.parent = es.gc_env[e.parent] as i32; }
         else if gk >= 0 {
             if ngk != (-2 - e.parent) { es.env_gkeys[ngk] = gk; }
@@ -1546,12 +1554,13 @@ fn gc_scopes(es: Es&) {
     es.env_gkeys.resize(ngk);
     es.env_vals.resize(at);
     let func_start = min(es.gc_base_objs, es.objs.len);
-    for i in func_start..es.objs.len {
+    // Most programs that keep a lot of data keep few closures.
+    if moved { for i in func_start..es.objs.len {
         let o = es.objs[i];
         if es.gc_live[i] && o.cls == OC_FUNC && o.b >= base_e && es.gc_env[o.b] != o.b {
             es.objs[i].b = es.gc_env[o.b];
         }
-    }
+    } }
     for r_idx in es.realms.len {
         let r = es.realms[r_idx];
         if !r.marked || r.seed_dir < 0 { continue; }
@@ -1655,6 +1664,9 @@ fn gc_sweep(es: Es&) {
     es.gc_index.resize(post_p, -1);
     es.gc_free = -1;
     es.gc_spare = es.gc_text_free.len * 30;
+    // An older array at the end of the store can have grown in place.
+    var base_el = min(es.gc_base_els, es.els.len);
+    let pin = if es.gc_pinned { base_el } else { 0 };
     // A discarded suffix needs no free list entries or tombstone writes.
     // Drop its side table entries before shrinking the object store.
     let min_end = max(es.gc_floor, es.gc_base_objs);
@@ -1695,6 +1707,7 @@ fn gc_sweep(es: Es&) {
             es.gc_spare += 85;
             continue;
         }
+        if (es.objs[i].el_start as i64) < pin { base_el = max(base_el, (es.objs[i].el_start as i64) + (es.objs[i].el_cap as i64)); }
         let cls = es.objs[i].cls;
         if cls > OC_FUNC {
             if cls == OC_WEAKREF {
@@ -1813,15 +1826,6 @@ fn gc_sweep(es: Es&) {
     }
     // Array storage can include abandoned blocks after growth. Copy only
     // occupied post-fork ranges in ascending order, always toward lower addresses.
-    var base_el = min(es.gc_base_els, es.els.len);
-    if es.gc_pinned {
-        // An older array at the end of the store can have grown in place.
-        let pin = base_el;
-        for i in es.objs.len {
-            let o = es.objs[i];
-            if es.gc_live[i] && o.el_cap > 0 && (o.el_start as i64) < pin { base_el = max(base_el, (o.el_start as i64) + (o.el_cap as i64)); }
-        }
-    }
     if es.els.len > base_el {
         let post_el = es.els.len - base_el;
         es.gc_index.resize(0);
@@ -2253,11 +2257,39 @@ const TASK_SLACK: i64 = 33554432;
 // How much a script can allocate before the next collection inside it. Less when
 // the page nears the end of its memory: nested scripts each take their share.
 fn task_slack(used: i64) -> i64 {
-    return max(min(max(TASK_SLACK, used / 2), (TASK_SLACK * 24 - used) / 4), TASK_SLACK / 4);
+    return max(min(max(TASK_SLACK, used), (TASK_SLACK * 24 - used) / 3), TASK_SLACK / 4);
 }
 fn task_limit(es: const Es&) -> i64 {
     let used = gc_weight(es);
     return used + task_slack(used);
+}
+fn gc_unpin(es: Es&, base: HeapMark) {
+    es.gc_pinned = false;
+    es.gc_pin = HeapMark {};
+    es.gc_base_props = base.props;
+    es.gc_base_accessors = base.accessors;
+    es.gc_base_els = base.els;
+    es.gc_base_envs = base.envs;
+    es.gc_base_env_vals = base.env_vals;
+    es.gc_base_maptabs = base.maptabs;
+    es.gc_base_mapents = base.mapents;
+}
+// Is almost everything in use? Then a script is filling up its data, and moving
+// it together would take longer than finding out, for nothing. New text, buffers
+// and pictures count as free, since what they hold isn't known yet.
+fn gc_all_used(es: const Es&, since: HeapMark, weight: i64) -> bool {
+    if weight >= TASK_SLACK * 12 { return false; }
+    let seen = es.gc_seen;
+    var free = (es.objs.len - seen.objs) * 85 + (es.props.len - seen.props) * 17 + (es.els.len - seen.els) * 8 +
+        text_pending(es) + (es.bytes.len - min(since.bytes, es.bytes.len)) + (es.ipix.len - min(since.pixels, es.ipix.len));
+    if free * 8 >= weight { return false; }
+    var ents = es.mapents.len;
+    for i in es.gc_tables.len { if es.gc_tables[i] >= 0 { ents -= es.maptabs[i].size as i64; } }
+    var envs: i64 = 0;
+    var vals: i64 = 0;
+    for i in es.gc_env.len { if es.gc_env[i] < 0 { envs += 1; vals += es.envs[i].len as i64; } }
+    free += ents * 29 + envs * 12 + vals * 8;
+    return free * 8 < weight;
 }
 // Answers the weight at which to come again.
 fn gc_task(es: Es&, since: HeapMark) -> i64 {
@@ -2275,7 +2307,13 @@ fn gc_task(es: Es&, since: HeapMark) -> i64 {
     es.gc_base_env_vals = max(base.env_vals, since.env_vals);
     es.gc_base_maptabs = max(base.maptabs, since.maptabs);
     es.gc_base_mapents = max(base.mapents, since.mapents);
+    let ended = es.free_realms.len;
     gc_trace(es, v_undef());
+    let weight = gc_weight(es);
+    if es.free_realms.len == ended && gc_all_used(es, since, weight) {
+        gc_unpin(es, base);
+        return weight + task_slack(weight);
+    }
     if es.fp > 0 || es.depth > 0 {
         for i in es.gc_susp.len { es.gc_susp[i] = i; }
         for i in es.gc_await.len { es.gc_await[i] = i; }
@@ -2289,15 +2327,7 @@ fn gc_task(es: Es&, since: HeapMark) -> i64 {
     gc_sweep(es);
     gc_dom(es);
     jit_on_gc();
-    es.gc_pinned = false;
-    es.gc_pin = HeapMark {};
-    es.gc_base_props = base.props;
-    es.gc_base_accessors = base.accessors;
-    es.gc_base_els = base.els;
-    es.gc_base_envs = base.envs;
-    es.gc_base_env_vals = base.env_vals;
-    es.gc_base_maptabs = base.maptabs;
-    es.gc_base_mapents = base.mapents;
+    gc_unpin(es, base);
     es.gc_finish = true;
     es.collections += 1;
     // New objects and strings use free places first, so these are room as well.
