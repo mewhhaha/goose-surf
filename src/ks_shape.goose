@@ -165,12 +165,12 @@ fn next_glyph(es: Es&, face: i64, at: i64, end: i64, join: bool) -> i64, i64, i6
     // Prefer a canonically composed glyph for a base and combining
     // accents when the selected font has it. Keep the original text
     // and its UTF-16 offsets, including when a second mark composes.
-    if at + used < end && es.ltext[at + used] >= 0x300 && es.ltext[at + used] <= 0x36F {
+    if at + used < end && (es.ltext[at + used] >= 0x300 && es.ltext[at + used] <= 0x36F || es.ltext[at + used] >= 0x5B4 && es.ltext[at + used] <= 0x5C2) {
         let base = face_for(es, face, c);
         while at + used < end {
             let mark = es.ltext[at + used] as i64;
-            if mark < 0x300 || mark > 0x36F { break; }
-            let pair = norm_pair(c, mark);
+            if mark < 0x300 || mark > 0x36F && mark < 0x5B4 || mark > 0x5C2 { break; }
+            let pair = if mark < 0x5B0 { norm_pair(c, mark) } else { hebrew_pair(c, mark) };
             if pair < 0 || face_for(es, face, pair) != base || face_gid(es, base, pair) == 0 { break; }
             c = pair;
             used += 1;
@@ -186,6 +186,18 @@ fn next_glyph(es: Es&, face: i64, at: i64, end: i64, join: bool) -> i64, i64, i6
         if n > 0 { return shown, to, used + n, -1; }
     }
     return shown, g, used, said;
+}
+// Hebrew letters with a point that fonts have as one glyph, or -1.
+fn hebrew_pair(c: i64, mark: i64) -> i64 {
+    if mark == 0x5BC {
+        if c == 0xFB2A || c == 0xFB2B { return c + 2; }
+        if c < 0x5D0 || c > 0x5EA || c == 0x5D7 || c == 0x5DD || c == 0x5DF || c == 0x5E2 || c == 0x5E5 { return -1; }
+        return c - 0x5D0 + 0xFB30;
+    }
+    if mark == 0x5C1 || mark == 0x5C2 {
+        return if c == 0x5E9 { mark - 0x5C1 + 0xFB2A } else if c == 0xFB49 { mark - 0x5C1 + 0xFB2C } else { -1 };
+    }
+    return if mark == 0x5B9 && c == 0x5D5 { 0xFB4B } else if mark == 0x5B4 && c == 0x5D9 { 0xFB1D } else { -1 };
 }
 // How far a glyph takes the text at a size.
 fn adv_px(es: Es&, shown: i64, g: i64, c: i64, size: f64) -> f64 {
@@ -205,15 +217,15 @@ fn glyph_adv(es: Es&, shown: i64, g: i64, c: i64) -> f64 {
 }
 fn hmtx_adv(es: Es&, face: i64, g: i64) -> f64 {
     let f = es.faces[face];
-    let a = fu16(es, f.hmtx + min(g, f.nhm - 1) * 4) as f64;
+    var a = fu16(es, f.hmtx + min(g, f.nhm - 1) * 4) as f64;
+    if f.halt_n > 0 { let w, _h, _x, _y = single_adjust(es, f.halt_at, f.halt_n, g); a += w as f64; }
     if f.at_axes >= 0 { return (a + r0(var_adv(es, face, g))) / f.upem; }
     return a / f.upem;
 }
-// Is there half a character too much between two wide marks?
-fn wide_mark(a: i64, b: i64) -> bool {
-    let ka = wide_kind(a);
-    let kb = wide_kind(b);
-    return ka == 2 && kb > 0 || ka == 1 && kb == 1;
+// How wide a mark is with what its face's features make of it.
+fn mark_adv(es: Es&, face: i64, c: i64) -> f64 {
+    if es.faces[face].subs_n == 0 { return char_adv(es, face, c); }
+    return hmtx_adv(es, face, glyph_swap(es, face, face_gid(es, face, c)));
 }
 // 1 for a wide mark that opens, 2 for one that closes.
 fn wide_kind(c: i64) -> i64 {
@@ -228,10 +240,60 @@ fn wide_kind(c: i64) -> i64 {
     if c == 0xFF09 || c == 0xFF0C || c == 0xFF0E || c == 0xFF3D || c == 0xFF5D || c == 0xFF60 { return 2; }
     return 0;
 }
-// Adjacent full-width punctuation shares one half-em of side bearing.
+// Which half of full-width punctuation can be blank, and what else counts
+// beside such a mark.
+const HK_OPEN = 1; const HK_CLOSE = 2; const HK_MIDDLE = 3; const HK_SMALL_OPEN = 4; const HK_SMALL_CLOSE = 5;
+fn half_kind(es: Es&, face: i64, c: i64, upright: bool, centred: bool, chinese: bool = false) -> i64 {
+    if c < 128 {
+        if c == '(' || c == '[' || c == '{' { return HK_SMALL_OPEN; }
+        return if c == ')' || c == ']' || c == '}' { HK_SMALL_CLOSE } else { 0 };
+    }
+    if c == 0xB7 || c == 0x2027 || c == 0x30FB || c == 0x3000 { return HK_MIDDLE; }
+    if c == 0x2018 || c == 0x201C { return if chinese || mark_adv(es, face, c) >= 1.0 { HK_OPEN } else { HK_SMALL_OPEN }; }
+    if c == 0x2019 || c == 0x201D { return if chinese || mark_adv(es, face, c) >= 1.0 { HK_CLOSE } else { HK_SMALL_CLOSE }; }
+    if c < 0x3001 { return 0; }
+    // A font can have its stops in the corner or in the middle.
+    if c == 0x3001 || c == 0x3002 || c == 0xFF0C || c == 0xFF0E { return if centred { HK_MIDDLE } else { ink_half(es, face, c) }; }
+    if c == 0xFF1A || c == 0xFF1B { return if upright { 0 } else { ink_half(es, face, c) }; }
+    return wide_kind(c);
+}
+fn ink_half(es: Es&, face: i64, c: i64) -> i64 {
+    let key = (face << 24) | c;
+    let hit = es.ink_halves.get(key);
+    if hit { return hit; }
+    let left, right, _y0, _y1 = math_ink(es, face, glyph_swap(es, face, face_gid(es, face, c)));
+    let em = es.faces[face].upem;
+    let kind = if right <= left { 0 } else if right <= em * 0.5 { HK_CLOSE } else if left >= em * 0.25 && right <= em * 0.75 { HK_MIDDLE } else { 0 };
+    es.ink_halves.insert(key, kind);
+    return kind;
+}
+// Of two marks beside each other, the first (1) or the second (2) gives up
+// its blank half, or neither does.
+fn half_of_pair(a: i64, b: i64) -> i64 {
+    if b == HK_OPEN && a > 0 && a != HK_SMALL_CLOSE { return 2; }
+    if a == HK_CLOSE && (b == HK_CLOSE || b == HK_MIDDLE || b == HK_SMALL_CLOSE) { return 1; }
+    return 0;
+}
+// Only fonts that say how their marks look at half their width can have them so.
+fn has_halves(es: Es&, face: i64, upright: bool) -> bool {
+    let f = es.faces[face];
+    if f.gpos == 0 || f.at_axes >= 0 && f.gpos <= 0 { return false; }
+    let key = (face << 1) | (if upright { 1 } else { 0 });
+    let hit = es.halves.get(key);
+    if hit { return hit != 0; }
+    let list = f.gpos + fu16(es, f.gpos + 6);
+    var has = false;
+    for i in fu16(es, list) {
+        let tag = fu32(es, list + 2 + i * 6);
+        if tag == (if upright { 0x7668616C } else { 0x68616C74 }) || tag == (if upright { 0x76636877 } else { 0x63687773 }) { has = true; break; }
+    }
+    es.halves.insert(key, if has { 1 } else { 0 });
+    return has;
+}
 fn shared_bearing(es: Es&, face: i64, a: i64, b: i64) -> bool {
-    return a >= 0x3001 && b >= 0x3001 && wide_mark(a, b) &&
-        char_adv(es, face, a) >= 1.0 && char_adv(es, face, b) >= 1.0;
+    if a < 0xB7 || b < 0xB7 || !has_halves(es, face, false) { return false; }
+    let k = half_of_pair(half_kind(es, face, a, false, false), half_kind(es, face, b, false, false));
+    return k > 0 && mark_adv(es, face, if k == 1 { a } else { b }) >= 1.0;
 }
 // Position the next glyph on the same pixel grid used by advances.
 fn pair_px(es: Es&, face: i64, l: i64, r: i64, size: f64) -> f64 {
@@ -324,6 +386,88 @@ fn find_lookups(es: Es&, tab: i64, tags: const u8[:], want: i64, far: i64, axes:
         if want == 1 && means == 3 { es.looks.push(at | (pick << 40)); }
         else if means == want { es.looks.push(at); }
     }
+}
+// The lookups of a feature that places marks, for all scripts: which glyphs
+// they're about says enough.
+fn find_marks(es: Es&, tab: i64, tag: const u8[:], want: i64) {
+    let feats = tab + fu16(es, tab + 6);
+    let list = tab + fu16(es, tab + 8);
+    let count = fu16(es, list);
+    let from = es.looks.len;
+    for i in fu16(es, feats) {
+        let e = feats + 2 + i * 6;
+        var same = true;
+        for j in 4 { if fu8(es, e + j) != (tag[j] as i64) { same = false; } }
+        if !same { continue; }
+        let f = feats + fu16(es, e + 4);
+        for j in fu16(es, f + 2) {
+            let k = fu16(es, f + 4 + j * 2);
+            if k >= count { continue; }
+            let at = list + fu16(es, list + 2 + k * 2);
+            let kind = fu16(es, at);
+            let means = if kind == 9 && fu16(es, at + 4) > 0 { fu16(es, at + fu16(es, at + 6) + 2) } else { kind };
+            if means != want { continue; }
+            var seen = false;
+            for q in from..es.looks.len { if es.looks[q] == at { seen = true; } }
+            if !seen { es.looks.push(at); }
+        }
+    }
+}
+fn load_marks(es: Es&, face: i64) {
+    let gpos = es.faces[face].gpos;
+    let marks = es.looks.len;
+    find_marks(es, gpos, "mark", 4);
+    es.faces[face].marks_at = marks;
+    es.faces[face].marks_n = es.looks.len - marks;
+    let piled = es.looks.len;
+    find_marks(es, gpos, "mkmk", 6);
+    es.faces[face].piled_at = piled;
+    es.faces[face].piled_n = es.looks.len - piled;
+}
+// How far from where another glyph starts a mark on it does, in font units.
+fn mark_place(es: const Es&, looks: i64, count: i64, under: i64, mark: i64) -> bool, f64, f64 {
+    for i in count {
+        // the last one that knows both counts
+        let look = es.looks[looks + count - 1 - i];
+        for k in fu16(es, look + 4) {
+            let at = sub_table(es, look, k);
+            let m = coverage(es, at + fu16(es, at + 2), mark);
+            if m < 0 { continue; }
+            let b = coverage(es, at + fu16(es, at + 4), under);
+            if b < 0 { continue; }
+            let classes = fu16(es, at + 6);
+            let marks = at + fu16(es, at + 8);
+            let others = at + fu16(es, at + 10);
+            let kind = fu16(es, marks + 2 + m * 4);
+            let off = fu16(es, others + 2 + (b * classes + kind) * 2);
+            if kind >= classes || off == 0 { continue; }
+            let from = marks + fu16(es, marks + 4 + m * 4);
+            let to = others + off;
+            return true, (fi16(es, to + 2) - fi16(es, from + 2)) as f64, (fi16(es, to + 4) - fi16(es, from + 4)) as f64;
+        }
+    }
+    return false, 0.0, 0.0;
+}
+// Where the glyphs of a run are, to put marks on them.
+struct MarkSpot { face: i64 = -1, base: i64 = -1, x: f64 = 0.0, last: i64 = -1, lx: f64 = 0.0, ly: f64 = 0.0 }
+// How far from the pen at x to draw a glyph, up in y. `k` is the size of a font
+// unit.
+fn mark_shift(es: const Es&, spot: MarkSpot&, face: i64, g: i64, c: i64, x: f64, k: f64) -> f64, f64 {
+    if face < 0 { return 0.0, 0.0; }
+    let f = es.faces[face];
+    if f.marks_n == 0 { return 0.0, 0.0; }
+    if c < 0x300 && c >= 0 || !wrap_mark(c) || spot.face != face {
+        spot = MarkSpot { face: face, base: g, x: x };
+        return 0.0, 0.0;
+    }
+    if spot.last >= 0 && f.piled_n > 0 {
+        let on, dx, dy = mark_place(es, f.piled_at, f.piled_n, spot.last, g);
+        if on { spot.last = g; spot.lx += dx * k; spot.ly += dy * k; return spot.lx - x, spot.ly; }
+    }
+    let on, dx, dy = mark_place(es, f.marks_at, f.marks_n, spot.base, g);
+    if !on { spot.last = -1; return 0.0, 0.0; }
+    spot.last = g; spot.lx = spot.x + dx * k; spot.ly = dy * k;
+    return spot.lx - x, spot.ly;
 }
 // The first set of feature replacements whose axes are where they need to be.
 fn axis_subs(es: const Es&, tab: i64, axes: i64) -> i64 {

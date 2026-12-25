@@ -175,6 +175,7 @@ fn font_scan_wanted(es: Es&, r: i64) {
     var cur_parent: i64 = -1;
     var cur_face: i64 = -1;
     var cur_pending = false;
+    var cur_keeps = false;
     var n: i64 = root;
     while n >= 0 {
         let q = es.nodes[n];
@@ -220,6 +221,8 @@ fn font_scan_wanted(es: Es&, r: i64) {
                 let pst = if p >= 0 { es.nodes[p].style as i64 } else { -1 };
                 cur_face = if pst >= 0 { style_face(es, pst) } else { -1 };
                 cur_pending = if cur_face >= 0 { face_has_pending_font(es, cur_face, r) } else { false };
+                let ws = if cur_pending { s_kw(es, pst, X_WHITE_SPACE) } else { W_NORMAL };
+                cur_keeps = ws == W_PRE || ws == W_PRE_WRAP || ws == W_BREAK_SPACES || ws == W_SPACES_NOWRAP;
             }
             if cur_pending {
                 let s = es.strs[q.data];
@@ -227,8 +230,9 @@ fn font_scan_wanted(es: Es&, r: i64) {
                 while i < s.len {
                     let cp, step = utf16_scalar(es.units[s.start..s.start + s.len], i);
                     i += step;
-                    if cp <= 32 { continue; }
-                    let _shown = face_for(es, cur_face, cp);
+                    // Spaces that aren't collapsed are as wide as the font has them.
+                    if cp <= 32 && (cp != 32 && cp != 9 || !cur_keeps) { continue; }
+                    let _shown = face_for(es, cur_face, max(cp, 32));
                     if !face_has_pending_font(es, cur_face, r) {
                         cur_pending = false;
                         if !realm_has_pending_font(es, r) { return; }

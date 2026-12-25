@@ -710,7 +710,7 @@ fn ruby_attached_width(es: Es&, col: i64) -> f64 {
     let same_word = (is_alpha_unit(p) || is_digit_unit(p)) && (is_alpha_unit(q) || is_digit_unit(q));
     if same_word {
         if s_kw(es, st, X_WORD_BREAK) == W_BREAK_ALL || s_kw(es, st, X_LINE_BREAK) == W_ANYWHERE { return 0.0; }
-    } else if !in_list(q, LB_CLOSE[..]) || may_break(es, parent, es.boxes[col].st, p, q) { return 0.0; }
+    } else if !in_list(q, LB_CLOSE[..]) || pair_breaks(es, parent, es.boxes[col].st, p, q) { return 0.0; }
     let lo = es.ltext.len;
     for i in text.len {
         let c = es.units[text.start + i];
@@ -1306,6 +1306,13 @@ fn item_edge(es: const Es&, it: LItem, last: bool) -> i64 {
     if it.k == IT_ATOM && es.boxes[it.box].ruby == 1 { return box_edge(es, it.box, last); }
     return 0;
 }
+// Sets whether a line can end before (1) or after (2) an atomic box.
+fn atom_side(es: Es&, j: i64, side: i64, wraps: bool) {
+    if !wraps { es.items[j].stuck |= side; return; }
+    if es.items[j].wrap { return; }
+    es.items[j].wrap = true;
+    es.items[j].stuck = 3 - side;
+}
 // A preserved whitespace run may continue into the base. If the word
 // itself already overflowed, the run hangs together: the boundary in
 // its middle is not an opportunity to break off the ruby.
@@ -1332,16 +1339,13 @@ fn join_items(es: Es&, b: i64, mark: i64, measure: bool) -> bool {
     if es.items.len - mark <= 1 { return mark < es.items.len && es.items[mark].emergency; }
     var emergency = false;
     var was: i64 = -1;
-    var prev_attached = false;
     for j in mark..es.items.len {
         let it = es.items[j];
         if it.emergency { emergency = true; }
         if it.k == IT_OPEN || it.k == IT_CLOSE || it.k == IT_ABS { continue; }
-        if it.k != IT_WORD && it.k != IT_ATOM { was = -1; prev_attached = false; continue; }
+        if it.k != IT_WORD && it.k != IT_ATOM { was = -1; continue; }
         let a = was;
-        let had_prev = prev_attached;
         was = j;
-        prev_attached = a >= 0;
         if a < 0 { continue; }
         let pr = es.items[a];
         if pr.hyphen && pr.dn > 0 { join_hyphen_edges(es, mark, a, j); }
@@ -1352,16 +1356,23 @@ fn join_items(es: Es&, b: i64, mark: i64, measure: bool) -> bool {
             // Lines break beside an atomic box, but not where a joiner
             // or a nonbreaking character other than U+00A0 holds it.
             let c = p + q;
-            if c == 0x2007 || c == 0x202F || break_class(c) == LBC_GLUE {
+            if c == 0x2007 || c == 0x202F || break_class(c) == LBC_GL && c != 0xA0 || break_class(c) == LBC_WJ || break_class(c) == LBC_ZWJ {
                 if pr.k == IT_WORD { es.items[a].brk = false; } else { es.items[a].stuck |= 2; }
                 if it.k == IT_ATOM { es.items[j].stuck |= 1; }
+            } else if es.boxes[pr.box].parent != es.boxes[it.box].parent {
+                // What they are both in tells whether a line can end between.
+                var both = es.boxes[pr.box].parent;
+                while both >= 0 && !anchor_box_in(es, it.box, both) { both = es.boxes[both].parent; }
+                if both >= 0 {
+                    let wraps = inl_wraps(es, both);
+                    if pr.k == IT_ATOM { atom_side(es, a, 2, wraps); }
+                    if it.k == IT_ATOM { atom_side(es, j, 1, wraps); }
+                }
             }
             continue;
         }
-        var may = pr.brk || (p == '-' || p == 0x2010 || p == 0x2013 || p == 0x2014) && (pr.n > 1 || had_prev) && !is_digit_unit(q) && may_break(es, b, es.boxes[b].st, p, q);
-        if is_cjk(p) || is_cjk(q) || space_ba(p) || (pr.brk && (space_ba(q) || space_gl(q))) {
-            may = may_break(es, b, es.boxes[pr.box].st, p, q);
-        }
+        let words = pr.k == IT_WORD && it.k == IT_WORD && !pr.hyphen && pr.n > 0;
+        var may = if pr.hyphen { pr.brk } else if words { items_break(es, mark, a, j, b, es.boxes[pr.box].st) } else { pair_breaks(es, b, es.boxes[b].st, p, q) };
         if pr.k == IT_WORD && it.k == IT_WORD && !pr.hyphen {
             let ps = es.boxes[pr.box].st;
             let qs = es.boxes[it.box].st;
@@ -1369,6 +1380,7 @@ fn join_items(es: Es&, b: i64, mark: i64, measure: bool) -> bool {
             let po = s_kw(es, ps, X_OVERFLOW_WRAP);
             let qo = s_kw(es, qs, X_OVERFLOW_WRAP);
             let overflow = po == W_ANYWHERE || qo == W_ANYWHERE ||
+                s_kw(es, ps, X_WORD_BREAK) == W_BREAK_WORD || s_kw(es, qs, X_WORD_BREAK) == W_BREAK_WORD ||
                 !measure && (po == W_BREAK_WORD || qo == W_BREAK_WORD);
             if all || overflow || may && !pr.wrap {
                 // At a boundary, white-space comes from the nearest
@@ -1377,7 +1389,7 @@ fn join_items(es: Es&, b: i64, mark: i64, measure: bool) -> bool {
                 while parent >= 0 && !anchor_box_in(es, it.box, parent) { parent = es.boxes[parent].parent; }
                 if parent >= 0 {
                     es.items[a].wrap = inl_wraps(es, parent);
-                    if all { may = break_all_pair(es, parent, es.boxes[parent].st, p, q); }
+                    if all { may = items_break(es, mark, a, j, parent, es.boxes[parent].st, LBW_ALL); }
                     // A normal space or other legal break wins over
                     // overflow-wrap, even when it is earlier on the line.
                     if !may && overflow {

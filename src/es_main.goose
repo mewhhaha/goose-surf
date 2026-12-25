@@ -1,6 +1,7 @@
 // Standalone JS engine driver: runs a script from stdin and prints console output.
 import es_lib;
 import es_lib2;
+import es_gc;
 import es_lib3;
 import es_regex;
 import es_run;

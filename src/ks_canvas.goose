@@ -887,7 +887,7 @@ fn cv_text(es: Es&, text: i64, families: i64, font: Val, matrix: Val, images: Va
         let u = es.units[s.start + j];
         es.ltext.push(u);
         let c = u as i64;
-        if c >= 0x620 && c < 0x6E0 { join = true; }
+        if c >= 0x5B0 && c < 0x6E0 { join = true; }
         if unit_is_bidi(c) { reorder = true; }
     }
     // Position queries need the original UTF-16 offsets and levels.
@@ -900,6 +900,7 @@ fn cv_text(es: Es&, text: i64, families: i64, font: Val, matrix: Val, images: Va
         let _dir = bidi_text(es, lo, s.len, rtl, false);
     }
     var x0 = 1.0e9; var y0 = 1.0e9; var x1 = -1.0e9; var y1 = -1.0e9;
+    var spot = MarkSpot {};
     var i: i64 = 0;
     while i < s.len {
         // A visual neighbour in a different directional run was
@@ -944,9 +945,10 @@ fn cv_text(es: Es&, text: i64, families: i64, font: Val, matrix: Val, images: Va
             }
         }
         prev_cp = c;
-        prev = if gsize == size { g } else { -1 };
+        if !is_unseen(c) || gsize != size { prev = if gsize == size { g } else { -1 }; }
         pf = shown;
         es.segs.clear();
+        let mark_x, mark_y = mark_shift(es, spot, shown, g, c, pen, k);
         if !measure && g != 0 && c != 32 {
             if es.faces[shown].cblc > 0 {
                 // Bitmap strikes have no outline. Use the same decoded
@@ -969,7 +971,7 @@ fn cv_text(es: Es&, text: i64, families: i64, font: Val, matrix: Val, images: Va
                 }
             } else if mn == 6 {
                 let a = es.cv_num[mf]; let b = es.cv_num[mf + 1]; let cc = es.cv_num[mf + 2]; let d = es.cv_num[mf + 3];
-                glyph_outline(es, shown, g, a * k, b * k, -cc * k, -d * k, a * pen + es.cv_num[mf + 4], b * pen + es.cv_num[mf + 5], 0);
+                glyph_outline(es, shown, g, a * k, b * k, -cc * k, -d * k, a * (pen + mark_x) - cc * mark_y + es.cv_num[mf + 4], b * (pen + mark_x) - d * mark_y + es.cv_num[mf + 5], 0);
                 var lx = 0.0; var ly = 0.0;
                 var j: i64 = 0;
                 while j < es.segs.len {
@@ -980,12 +982,12 @@ fn cv_text(es: Es&, text: i64, families: i64, font: Val, matrix: Val, images: Va
                     j += 4;
                 }
             } else {
-                glyph_outline(es, shown, g, k, 0.0, 0.0, -k, pen, 0.0, 0);
+                glyph_outline(es, shown, g, k, 0.0, 0.0, -k, pen + mark_x, -mark_y, 0);
                 var j: i64 = 0;
                 while j < es.segs.len { x0 = min(x0, es.segs[j]); x1 = max(x1, es.segs[j]); y0 = min(y0, es.segs[j + 1]); y1 = max(y1, es.segs[j + 1]); j += 2; }
             }
         }
-        pen += adv_px(es, shown, g, c, gsize) + letter_gap(es, lo + i - used, lo + i, lo + s.len, sp);
+        pen += adv_px(es, shown, g, c, gsize) + letter_gap(es, lo, lo + i - used, lo + i, lo + s.len, sp);
         if c == 32 { pen += wsp; }
         if measure {
             // Carets can land inside a ligature. Also return the shaped

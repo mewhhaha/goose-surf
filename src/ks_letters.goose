@@ -14,17 +14,63 @@ fn dotted_i_lang(es: Es&, lang: i64) -> bool {
         lang_matches(es, lang, atom(es, "crh")) || lang_matches(es, lang, atom(es, "tt")) ||
         lang_matches(es, lang, atom(es, "ba"));
 }
+// Which region's shapes of ideographs a language is written with; 0 for no
+// matter. Only some fonts have more than one.
+fn lang_region(es: Es&, lang: i64) -> i64 {
+    if !es.has_locl || lang < 0 { return 0; }
+    if lang_matches(es, lang, atom(es, "ja")) { return 5; }
+    if lang_matches(es, lang, atom(es, "ko")) { return 4; }
+    if !lang_matches(es, lang, atom(es, "zh")) { return 0; }
+    if str_holds(es, lang, "-hk") || str_holds(es, lang, "-mo") { return 3; }
+    return if str_holds(es, lang, "-hant") || str_holds(es, lang, "-tw") { 2 } else { 1 };
+}
+const REGION_TAGS: i64[6] = [0, 0x5A485320, 0x5A485420, 0x5A484820, 0x4B4F5220, 0x4A414E20];    // ZHS ZHT ZHH KOR JAN
+// What a font has for a region, or -1.
+fn region_system(es: const Es&, gsub: i64, region: i64) -> i64 {
+    let scripts = gsub + fu16(es, gsub + 4);
+    for i in fu16(es, scripts) {
+        let script = scripts + fu16(es, scripts + 2 + i * 6 + 4);
+        for j in fu16(es, script + 2) {
+            let e = script + 4 + j * 6;
+            if fu32(es, e) == REGION_TAGS[region] { return script + fu16(es, e + 4); }
+        }
+    }
+    return -1;
+}
+fn has_regions(es: const Es&, gsub: i64) -> bool {
+    for k in 1..REGION_TAGS.len { if region_system(es, gsub, k) >= 0 { return true; } }
+    return false;
+}
+// Adds the lookups that give a region its own shapes.
+fn region_lookups(es: Es&, gsub: i64, region: i64) {
+    let sys = region_system(es, gsub, region);
+    if sys < 0 { return; }
+    let feats = gsub + fu16(es, gsub + 6);
+    let list = gsub + fu16(es, gsub + 8);
+    for i in fu16(es, sys + 4) {
+        let e = feats + 2 + fu16(es, sys + 6 + i * 2) * 6;
+        if fu32(es, e) != 0x6C6F636C { continue; }
+        let f = feats + fu16(es, e + 4);
+        for j in fu16(es, f + 2) {
+            let look = list + fu16(es, list + 2 + fu16(es, f + 4 + j * 2) * 2);
+            let kind = fu16(es, look);
+            if kind == 1 || kind == 7 && fu16(es, look + 4) > 0 && fu16(es, look + fu16(es, look + 6) + 2) == 1 { es.looks.push(look); }
+        }
+    }
+}
+// Does a language change the letters of a font?
+fn lang_letters(es: Es&, lang: i64) -> bool { return dotted_i_lang(es, lang) || lang_region(es, lang) > 0; }
 // Does any style ask for a feature of its font?
 fn feats_look(es: Es&) {
     // A reusable flow pass only changes dimensions or text. Avoid
     // walking attributes again on every size read during a resize.
     if !es.flow_reuse {
-        es.feats_lang = dotted_i_lang(es, es.doc_lang);
+        es.feats_lang = lang_letters(es, es.doc_lang);
         let lang = atom(es, "lang");
         let xml_lang = atom(es, "xml:lang");
         for i in es.attrs.len {
             let a = es.attrs[i];
-            if (a.name == lang || a.name == xml_lang) && dotted_i_lang(es, a.val) {
+            if (a.name == lang || a.name == xml_lang) && lang_letters(es, a.val) {
                 es.feats_lang = true;
                 break;
             }
@@ -140,6 +186,10 @@ fn feat_spec(es: Es&, st_in: i64, face: i64) -> i64 {
         feat_put(out, "liga", false);
         feat_put(out, "clig", false);
     }
+    if es.feats_lang && es.has_locl {
+        let region = lang_region(es, element_lang(es, es.styles[st].node));
+        if region > 0 { let tag = [REGION_TAG, 'l', 'o', 'c']; feat_pick(out, tag[..], region); }
+    }
     v, w = kept_of(es, st, "font-variant-ligatures", "font-variant", "font", true);
     if v >= 0 && w < 2 {
         if str_eq_ascii(es, v, "none") || str_holds(es, v, "no-common") { feat_put(out, "liga", false); feat_put(out, "clig", false); }
@@ -199,6 +249,7 @@ fn feat_spec(es: Es&, st_in: i64, face: i64) -> i64 {
 }
 // The palette goes along with the features, as a tag no font has.
 const PALETTE_TAG: u8 = 1;
+const REGION_TAG: u8 = 2;    // and so does the region of its language
 fn palette_put(out: u8[>..]&, p: i64) {
     let tag = [PALETTE_TAG, ('0' + ((p >> 8) & 15)) as! u8, ('0' + ((p >> 4) & 15)) as! u8, ('0' + (p & 15)) as! u8];
     feat_pick(out, tag[..], min(p >> 12, 15));
@@ -271,6 +322,7 @@ fn feats_read(es: const Es&, v: i64, out: u8[>..]&) {
         feat_pick(out, tag[..], n);
     }
 }
+fn tag_is(a: const u8[:], b: const u8[:]) -> bool { return a[0] == b[0] && a[1] == b[1] && a[2] == b[2] && a[3] == b[3]; }
 // A face, or each of a list, with some features on or off. Those its
 // @font-face asks for come first. With spec -1 there are only those.
 recursive fn face_variant(es: Es&, face: i64, spec: i64) -> i64 {
@@ -304,6 +356,7 @@ recursive fn face_variant(es: Es&, face: i64, spec: i64) -> i64 {
         var subs: u8[>..] = [];
         for t in "ligarligclig" { ligs.push(t); }
         var picks: u8[>..] = [];
+        var region: i64 = 0;
         if f.whole { for t in USUAL_FEATURES { subs.push(t); } for _i in subs.len / 4 { picks.push(1); } }
         for i in both.len / 5 {
             var tag: u8[4] = [0; 4];
@@ -311,6 +364,7 @@ recursive fn face_variant(es: Es&, face: i64, spec: i64) -> i64 {
             let pick = (both[i * 5] as i64) - '0';
             let on = pick > 0;
             if tag[0] == PALETTE_TAG { f.palette = pick * 4096 + ((tag[1] as i64) - '0') * 256 + ((tag[2] as i64) - '0') * 16 + (tag[3] as i64) - '0'; continue; }
+            if tag[0] == REGION_TAG { region = pick; continue; }
             var known = false;
             for j in ligs.len / 4 {
                 var same = true;
@@ -318,10 +372,18 @@ recursive fn face_variant(es: Es&, face: i64, spec: i64) -> i64 {
                 if same { known = true; if !on { ligs[j * 4] = 0; } }
             }
             if tag[0] == 'k' && tag[1] == 'e' && tag[2] == 'r' && tag[3] == 'n' { f.nokern = !on; known = true; }
-            if on && f.gpos > 0 && tag[0] == 'v' && tag[1] == 'h' && tag[2] == 'a' && tag[3] == 'l' {
+            // Asked for by the page, the widths of marks aren't changed further.
+            if on && (tag_is(tag[..], "halt") || tag_is(tag[..], "palt") || tag_is(tag[..], "vhal") || tag_is(tag[..], "vpal") ||
+                tag_is(tag[..], "hwid") || tag_is(tag[..], "pwid") || tag_is(tag[..], "fwid") || tag_is(tag[..], "qwid") || tag_is(tag[..], "twid")) { f.fixed_marks = true; }
+            if on && f.gpos > 0 && (tag_is(tag[..], "vhal") || tag_is(tag[..], "vpal")) {
                 f.vhal_at = es.looks.len;
-                find_lookups(es, f.gpos, "vhal", 1, 9);
+                find_lookups(es, f.gpos, tag[..], 1, 9);
                 f.vhal_n = es.looks.len - f.vhal_at;
+            }
+            if on && f.gpos > 0 && (tag_is(tag[..], "halt") || tag_is(tag[..], "palt")) {
+                f.halt_at = es.looks.len;
+                find_lookups(es, f.gpos, tag[..], 1, 9);
+                f.halt_n = es.looks.len - f.halt_at;
             }
             var usual = false;
             for j in subs.len / 4 {
@@ -336,6 +398,7 @@ recursive fn face_variant(es: Es&, face: i64, spec: i64) -> i64 {
             find_lookups(es, f.gsub, ligs[..], 4, 7, f.at_axes);
             f.ligs_n = es.looks.len - f.ligs_at;
             f.subs_at = es.looks.len;
+            if region > 0 { region_lookups(es, f.gsub, region); }
             if f.at_axes >= 0 { for t in "rvrn" { subs.push(t); } picks.push(1); }
             if subs.len > 0 { find_lookups(es, f.gsub, subs[..], 1, 7, f.at_axes, picks[..]); }
             f.subs_n = es.looks.len - f.subs_at;

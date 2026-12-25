@@ -1405,7 +1405,10 @@ fn draw_text_background(es: Es&, b: i64, s: const Shape&, r: Rect, color: i64) {
         if p < 0 { continue; }
         let q = es.boxes[f.box];
         es.cx0 = 0; es.cy0 = 0; es.cx1 = w; es.cy1 = h;
-        draw_text(es, q.st, f.s, f.n, text_ink_x(es, f, q.st, q.ax + f.x), q.ay + f.base, 255, 1.0, 0.0);
+        let st = if f.fit > 0.0 { fit_style(es, q.st, f.fit) } else { q.st as i64 };
+        es.text_mask = true;
+        draw_text(es, st, f.s, f.n, text_ink_x(es, f, st, q.ax + f.x), q.ay + f.base, 255, 1.0, 0.0);
+        es.text_mask = false;
     }
     layer_close(es, v2);
     for i in w * h { let a = es.la[es.la_at + i] as f64; let k = es.lay[i * 4 + 3] as f64; es.la[es.la_at + i] = (a * k / 255.0 + 0.5) as! u8; }

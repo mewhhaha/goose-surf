@@ -823,6 +823,8 @@ SERIAL['bg-position'] = positioned;
 SERIAL['bg-size'] = ps => { const s = texts(ps); return s.length === 2 && s[1] === 'auto' && s[0] === 'auto' ? ['auto'] : s.length === 1 && !['auto', 'cover', 'contain'].includes(s[0]) ? [s[0], 'auto'] : s; };
 SERIAL['repeat-style'] = ps => { const s = texts(ps); if (s.length === 1) return s; if (s[0] === s[1]) return [s[0]]; if (s[0] === 'repeat' && s[1] === 'no-repeat') return ['repeat-x']; if (s[0] === 'no-repeat' && s[1] === 'repeat') return ['repeat-y']; return s; };
 for (const p of ['border-top-left-radius', 'border-top-right-radius', 'border-bottom-right-radius', 'border-bottom-left-radius', 'border-start-start-radius', 'border-start-end-radius', 'border-end-start-radius', 'border-end-end-radius', 'border-spacing', 'border-image-repeat', 'scroll-snap-align', 'text-decoration-inset', 'mask-border-repeat']) SERIAL["'" + p] = twice;
+// An older name of the same.
+SERIAL["'text-justify"] = ps => texts(ps).map(s => s === 'distribute' ? 'inter-character' : s);
 SERIAL["'text-overflow"] = ps => { const s = texts(ps); return s.length === 2 && s[0] === s[1] ? [s[0]] : s; };
 for (const p of ['border-image-width', 'border-image-outset', 'mask-border-width', 'mask-border-outset']) SERIAL["'" + p] = box4;
 SERIAL["'border-image-slice"] = SERIAL["'mask-border-slice"] = ps => { const s = texts(ps), f = s.includes('fill'); return [...four(s.filter(x => x !== 'fill')), ...(f ? ['fill'] : [])]; };

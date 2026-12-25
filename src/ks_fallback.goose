@@ -444,9 +444,26 @@ fn arab_forms(u: i64) -> i64, i64 {
 }
 // Letters join across marks and discretionary hyphens.
 fn arab_mark(u: i64) -> bool { return u == 0xAD || u >= 0x64B && u <= 0x65F || u == 0x670 || u >= 0x6D6 && u <= 0x6ED && u != 0x6DD && u != 0x6E5 && u != 0x6E6; }
+// The order of Hebrew and Arabic marks on a letter; 0 is none of those.
+fn point_rank(c: i64) -> i64 {
+    if c < 0x5B0 || c > 0x651 { return 0; }
+    if c == 0x5C1 || c == 0x5C2 || c == 0x651 { return 1; }
+    if c == 0x5BC { return 2; }
+    return if c <= 0x5BB || c >= 0x64B { 3 } else { 0 };
+}
 // Gives the Arabic letters of the n units of es.ltext at `at` their forms.
-fn arab_join(es: Es&, face: i64, at: i64, n: i64) {
-    var before = false; // does what's before join on?
+// `from`: does what's before join on?
+fn arab_join(es: Es&, face: i64, at: i64, n: i64, from: bool = false) {
+    var before = from;
+    // Some marks are nearer to the letter than its vowel.
+    for k in 1..n {
+        let mark = es.ltext[at + k];
+        let rank = point_rank(mark as i64);
+        if rank == 0 { continue; }
+        var to = at + k;
+        while to > at && point_rank(es.ltext[to - 1] as i64) > rank { es.ltext[to] = es.ltext[to - 1]; to -= 1; }
+        es.ltext[to] = mark;
+    }
     for k in n {
         let u = es.ltext[at + k] as i64;
         if arab_mark(u) { continue; }
