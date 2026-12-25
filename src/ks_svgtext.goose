@@ -40,6 +40,10 @@ fn svg_list(es: Es&, n: i64, name: const u8[:], base: f64) {
     }
     es.vt.resize(mark);
 }
+fn svg_cased(es: const Es&, at: i64, end: i64) -> i64, i64 {
+    let c, size = char_at(es.case_out[at..end], 0);
+    return c, at + size;
+}
 // Adds the letters in n to es.schars, with what its attributes say of them.
 recursive fn svg_chars(es: Es&, n: i64, path: i64, keep0: bool) {
     let st = es.nodes[n].style;
@@ -61,6 +65,8 @@ recursive fn svg_chars(es: Es&, n: i64, path: i64, keep0: bool) {
         else if is_text(es.nodes[c].kind) && es.nodes[c].data >= 0 {
             let s = es.strs[es.nodes[c].data];
             var i: i64 = 0;
+            let cased = tt == W_UPPERCASE || tt == W_LOWERCASE || tt == W_CAPITALIZE;
+            if cased { case_text(es, s.start, s.len, tt, case_lang(es, c), es.schars.len == 0 || !case_wordish(es, es.schars[es.schars.len - 1].u)); }
             while i < s.len {
                 let off = i;
                 var u = es.units[s.start + i] as i64;
@@ -68,9 +74,14 @@ recursive fn svg_chars(es: Es&, n: i64, path: i64, keep0: bool) {
                 i += 1;
                 if u == 9 || u == 10 || u == 13 { u = 32; }
                 if u == 32 && !keep { if es.svg_sp { continue; } es.svg_sp = true; } else { es.svg_sp = false; }
-                if u < 0x10000 {
-                    if tt == W_UPPERCASE || tt == W_CAPITALIZE && (es.schars.len == 0 || es.schars[es.schars.len - 1].u == 32) { u = upper_unit(u); }
-                    else if tt == W_LOWERCASE { u = lower_unit(u); }
+                var more: i64 = 0;
+                var more_end: i64 = 0;
+                if cased && u != 32 {
+                    // Letters that one becomes are put one after another.
+                    let from = es.case_at[off] as i64;
+                    more_end = es.case_at[i] as i64;
+                    if from == more_end { continue; }
+                    u, more = svg_cased(es, from, more_end);
                 }
                 var own: i64 = st;
                 if caps > 0 {
@@ -79,6 +90,10 @@ recursive fn svg_chars(es: Es&, n: i64, path: i64, keep0: bool) {
                     if small && u < 0x10000 { u = upper_unit(u); }
                 }
                 es.schars.push(SChar { u: u, node: c, off: off, units: i - off, el: n, st: own, path: path, keep: keep });
+                while more < more_end {
+                    u, more = svg_cased(es, more, more_end);
+                    es.schars.push(SChar { u: u, node: c, off: off, units: 0, el: n, st: own, path: path, keep: keep });
+                }
             }
         }
         c = es.nodes[c].next;

@@ -33,6 +33,7 @@ fn face_load(es: Es&, i: i64) {
     let at = es.fdata.len;
     if !read_asset(path[..], es.fdata) { write_stderr("cannot read font "); write_stderr(path[..]); write_stderr("\n"); es.faces[i] = Face { ok: true, at: at }; return; }
     face_parse(es, i, at, at);
+    if es.faces[i].gpos > 0 { load_marks(es, i); }
 }
 // Match baseline tags to coordinates for the default script, falling
 // back to Latin and then to the first script as for canvas metrics.
@@ -111,6 +112,7 @@ fn face_parse(es: Es&, i: i64, at: i64, dir: i64) {
         else if tag == 0x686d7478 { f.hmtx = off; }
         else if tag == 0x76686561 && fu32(es, e + 12) >= 36 { f.nvm = fu16(es, off + 34); } // vhea
         else if tag == 0x766d7478 { f.vmtx = off; } // vmtx
+        else if tag == 0x564F5247 { f.vorg = off; } // VORG
         else if tag == 0x6c6f6361 { f.loca = off; }
         else if tag == 0x676c7966 { f.glyf = off; }
         else if tag == 0x636d6170 {                                    // cmap
@@ -704,12 +706,14 @@ fn font_take(es: Es&, at: i64, index: i64) -> i64 {
         find_lookups(es, f.gsub, "vert", 1, 7);
         es.faces[i].vert_at = vert;
         es.faces[i].vert_n = es.looks.len - vert;
+        if has_regions(es, f.gsub) { es.has_locl = true; }
     }
     if f.gpos > 0 {
         let n = es.looks.len;
         find_lookups(es, f.gpos, "kern", 2, 9);
         es.faces[i].kerns_at = n;
         es.faces[i].kerns_n = es.looks.len - n;
+        load_marks(es, i);
     }
     return i;
 }
@@ -748,11 +752,13 @@ fn joined_script(c: i64) -> bool {
 }
 // The letter spacing after the glyph for the text in at..next. Marks stay
 // on their base, and invisible characters take none.
-fn letter_gap(es: const Es&, at: i64, next: i64, end: i64, spacing: f64) -> f64 {
+fn letter_gap(es: const Es&, start: i64, at: i64, next: i64, end: i64, spacing: f64) -> f64 {
     if spacing == 0.0 { return 0.0; }
     let c = es.ltext[at] as i64;
-    if is_unseen(c) || joined_script(c) || next < end && wrap_mark(es.ltext[next] as i64) { return 0.0; }
-    return spacing;
+    if joined_script(c) || next < end && wrap_mark(es.ltext[next] as i64) { return 0.0; }
+    // A joiner is part of what it follows. Between emoji it isn't seen here.
+    if c == 0x200D { return if at == start || (es.ltext[at - 1] <= 32 || is_unseen(es.ltext[at - 1] as i64) || joined_script(es.ltext[at - 1] as i64)) { 0.0 } else { spacing }; }
+    return if is_unseen(c) { 0.0 } else { spacing };
 }
 fn text_width(es: Es&, face: i64, size0: f64, spacing: f64, lo: i64, n: i64) -> f64 {
     let s64 = floor(size0 * 64.0 + 0.001) as! i64;
@@ -847,10 +853,10 @@ fn text_width(es: Es&, face: i64, size0: f64, spacing: f64, lo: i64, n: i64) -> 
     }
     while i < end {
         let shown, g, used, c = next_glyph(es, face, i, end, spacing == 0.0);
-        w += adv_px(es, shown, g, c, size) + letter_gap(es, i, i + used, end, spacing);
+        w += adv_px(es, shown, g, c, size) + letter_gap(es, lo, i, i + used, end, spacing);
         if pg > 0 && pf == shown { w += pair_px(es, shown, pg, g, size); }
-        pg = g;
-        pf = shown;
+        // Fonts pair letters across what isn't seen.
+        if !is_unseen(c) { pg = g; pf = shown; }
         i += used;
     }
     let res = w + k * size;

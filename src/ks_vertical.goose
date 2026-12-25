@@ -128,10 +128,15 @@ fn line_prefix(es: Es&, orient: i64, face: i64, fs: f64, sp: f64, lo: i64, k: i6
 // The advance shortens the cell. The origin remains relative to the
 // original cell, with positive OpenType Y placement pointing upwards.
 fn vertical_half(es: const Es&, f: const Face&, glyph: i64, size: f64) -> f64, f64 {
-    var advance: i64 = 0;
-    var placement: i64 = 0;
-    for i in f.vhal_n {
-        let look = es.looks[f.vhal_at + i];
+    let _w, advance, _x, placement = single_adjust(es, f.vhal_at, f.vhal_n, glyph);
+    let scale = size / f.upem;
+    return (advance as f64) * scale, (placement as f64) * scale;
+}
+// What some single-glyph lookups do to a glyph: its width, height and place.
+fn single_adjust(es: const Es&, from: i64, count: i64, glyph: i64) -> i64, i64, i64, i64 {
+    var v: i64[4] = [0; 4];
+    for i in count {
+        let look = es.looks[from + i];
         for k in fu16(es, look + 4) {
             let at = sub_table(es, look, k);
             let fmt = fu16(es, at);
@@ -139,14 +144,12 @@ fn vertical_half(es: const Es&, f: const Face&, glyph: i64, size: f64) -> f64, f
             if fmt != 1 && fmt != 2 || flags > 255 { continue; }
             let n = coverage(es, at + fu16(es, at + 2), glyph);
             if n < 0 || (fmt == 2 && n >= fu16(es, at + 6)) { continue; }
-            let off = if fmt == 1 { at + 6 } else { at + 8 + n * bits_of(flags) * 2 };
-            if (flags & 2) != 0 { placement += fi16(es, off + 2 * (flags & 1)); }
-            if (flags & 8) != 0 { advance += fi16(es, off + 2 * bits_of(flags & 7)); }
+            var off = if fmt == 1 { at + 6 } else { at + 8 + n * bits_of(flags) * 2 };
+            for j in 4 { if (flags & (1 << j)) != 0 { v[j] += fi16(es, off); off += 2; } }
             break;
         }
     }
-    let scale = size / f.upem;
-    return (advance as f64) * scale, (placement as f64) * scale;
+    return v[2], v[3], v[0], v[1];
 }
 // Use the face's vertical advance for each glyph. Without a vmtx table,
 // the cell spans the font ascent and descent, including for space.
@@ -156,11 +159,35 @@ fn upright_cell(es: const Es&, face: i64, g: i64, fs: f64) -> f64, f64 {
         let advance = (fu16(es, f.vmtx + 4 * min(g, f.nvm - 1)) as f64) * fs / f.upem;
         if f.vhal_n > 0 {
             let delta, shift = vertical_half(es, f, g, fs);
-            return max(0.0, advance + delta), -shift - delta * 0.5;
+            return max(0.0, advance + delta), -shift;
         }
         return advance, 0.0;
     }
     return face_asc(es, face, fs) + face_desc(es, face, fs), 0.0;
+}
+// How far the top of an upright glyph's cell is above its baseline.
+fn upright_origin(es: Es&, face: i64, g: i64, fs: f64) -> f64 {
+    let f = es.faces[face];
+    let k = fs / f.upem;
+    if f.vorg > 0 {
+        var lo: i64 = 0;
+        var hi = fu16(es, f.vorg + 6);
+        while lo < hi {
+            let mid = (lo + hi) / 2;
+            let at = f.vorg + 8 + mid * 4;
+            let one = fu16(es, at);
+            if one == g { return (fi16(es, at + 2) as f64) * k; }
+            if one < g { lo = mid + 1; } else { hi = mid; }
+        }
+        return (fi16(es, f.vorg + 4) as f64) * k;
+    }
+    if f.vmtx == 0 || f.nvm == 0 || f.glyf == 0 || g >= f.nglyphs { return face_asc(es, face, fs); }
+    // The room above the glyph, and its highest point.
+    let above = fi16(es, if g < f.nvm { f.vmtx + 4 * g + 2 } else { f.vmtx + 4 * f.nvm + 2 * (g - f.nvm) });
+    let from = if f.long_loca { fu32(es, f.loca + g * 4) } else { fu16(es, f.loca + g * 2) * 2 };
+    let to = if f.long_loca { fu32(es, f.loca + g * 4 + 4) } else { fu16(es, f.loca + g * 2 + 2) * 2 };
+    let top = if to > from { fi16(es, f.glyf + from + 8) } else { 0 };
+    return ((above + top) as f64) * k;
 }
 fn upright_advance(es: const Es&, face: i64, g: i64, fs: f64) -> f64 {
     let w, _offset = upright_cell(es, face, g, fs);
@@ -175,7 +202,7 @@ fn mixed_width(es: Es&, face: i64, fs: f64, sp: f64, lo: i64, n: i64) -> f64 {
         let id, vertical = vertical_glyph(es, shown, g, c, 0);
         if vertical {
             if at > run { w += text_width(es, face, fs, sp, run, at - run); }
-            w += upright_advance(es, shown, id, fs) + letter_gap(es, at, at + used, lo + n, sp);
+            w += upright_advance(es, shown, id, fs) + letter_gap(es, lo, at, at + used, lo + n, sp);
             run = at + used;
         }
         at += used;
@@ -195,7 +222,7 @@ fn upright_width(es: Es&, face: i64, fs: f64, sp: f64, lo: i64, n: i64) -> f64 {
     while at < lo + n {
         let shown, g, used, c = next_glyph(es, face, at, lo + n, false);
         let id, _standing = vertical_glyph(es, shown, g, c, 1);
-        if !is_unseen(c) { w += upright_advance(es, shown, id, fs) + letter_gap(es, at, at + used, lo + n, sp); }
+        if !is_unseen(c) { w += upright_advance(es, shown, id, fs) + letter_gap(es, lo, at, at + used, lo + n, sp); }
         at += used;
     }
     return w;

@@ -2,6 +2,7 @@
 // display list, hit testing, and the natives and queries built on them.
 import ks_snap;
 import ks_layout;
+import ks_case;
 import ks_motion;
 
 const SF_POS: i64 = 1;
@@ -4878,9 +4879,10 @@ fn box_text_rects(es: Es&, b: i64, lo: i64, hi: i64) {
     let root = ifc_root(es, b);
     if root < 0 { return; }
     let r = es.boxes[root];
-    let face = style_face(es, x.st);
-    let fs = s_fs(es, x.st);
-    let sp = s_len(es, x.st, X_LETTER_SPACING, 0.0);
+    var face = style_face(es, x.st);
+    var fs = s_fs(es, x.st);
+    let own_fs = fs;
+    var sp = s_len(es, x.st, X_LETTER_SPACING, 0.0);
     let mark = es.rect_out.len;
     var base = -1.0e9;
     var after_br: i64 = -1;
@@ -4904,12 +4906,19 @@ fn box_text_rects(es: Es&, b: i64, lo: i64, hi: i64) {
         }
         if f.k != 1 || f.d0 + f.dn < lo || f.d0 > hi { continue; }
         if (f.d0 + f.dn == lo || f.d0 == hi) && lo != hi { continue; }
+        let size = if f.fit > 0.0 { own_fs * (f.fit as f64) } else { own_fs };
+        if size != fs {
+            fs = size;
+            let st = if f.fit > 0.0 { fit_style(es, x.st, f.fit) } else { x.st as i64 };
+            face = style_face(es, st);
+            sp = s_len(es, st, X_LETTER_SPACING, 0.0);
+        }
         var a = max(0, min(f.n as i64, lo - (f.d0 as i64)));
         var z = max(a, min(f.n as i64, hi - (f.d0 as i64)));
         // A generated hyphen string belongs to the single selected U+00AD.
-        if f.dn == 1 && f.n > 1 {
-            if lo > f.d0 { a = f.n; }
-            if hi > f.d0 { z = f.n; }
+        if f.dn == 1 && f.n > 1 || f.dn != f.n {
+            a = if lo > f.d0 { f.n as i64 } else { 0 };
+            z = if hi > f.d0 { f.n as i64 } else { a };
         }
         // Include the complete character even for a collapsed DOM range
         // between its two code units. Reversed runs store visual order.
@@ -5069,19 +5078,32 @@ fn caret_at(es: Es&, vx: f64, vy: f64, root: i64) -> i64, i64 {
         let half = (if q.vertical_stack { f.h } else { f.w }) * 0.5;
         at = if (into > half) != f.rev { 1 } else { 0 };
     }
-    else if f.rev { at = f.n - caret_in(es, q.st, f.s, f.n, into); } else { at = caret_in(es, q.st, f.s, f.n, into); }
+    else {
+        let st = if f.fit > 0.0 { fit_style(es, q.st, f.fit) } else { q.st as i64 };
+        at = caret_in(es, st, f.s, f.n, into);
+        if f.rev { at = f.n - at; }
+    }
     return q.node, f.d0 + min(at, f.dn);
 }
 // Build the same transient run for painting, measuring and locating a
 // caret. Joining may change glyphs but preserves UTF-16 value offsets.
-fn control_text(es: Es&, st: i64, v: i64, mask: bool) -> i64 {
+// `node` is the control whose text it is, for text-transform. Letters that
+// would become several stay, since carets go by places in the value.
+fn control_text(es: Es&, st: i64, v: i64, mask: bool, node: i64 = -1) -> i64 {
     let z = es.strs[v];
     let start = es.ltext.len;
     var join = false;
     for i in z.len {
         let c = if mask { 0x2022 as u16 } else { es.units[z.start+i] };
-        if c >= 0x620 && c < 0x6E0 { join = true; }
+        if c >= 0x5B0 && c < 0x6E0 { join = true; }
         es.ltext.push(c);
+    }
+    let tt = if node >= 0 && !mask { s_kw(es, st, X_TEXT_TRANSFORM) } else { W_NONE };
+    if tt == W_UPPERCASE || tt == W_LOWERCASE || tt == W_CAPITALIZE {
+        case_text(es, z.start, z.len, tt, case_lang(es, node), true);
+        for i in z.len {
+            if es.case_at[i] + 1 == es.case_at[i + 1] { es.ltext[start + i] = es.case_out[es.case_at[i]]; }
+        }
     }
     if join { arab_join(es,style_face(es,st),start,z.len); }
     return start;
@@ -5131,7 +5153,7 @@ fn control_position(es: Es&, b: i64, x: f64, y: f64, offset: i64, limit: i64) ->
     let v = control_value(es, q.node);
     let z = es.strs[v];
     let single = q.ctl == CT_TEXT;
-    let start = control_text(es,q.st,v,single && input_type_is(es,q.node,"password"));
+    let start = control_text(es,q.st,v,single && input_type_is(es,q.node,"password"),q.node);
     let st = q.st;
     let face = style_face(es, st);
     let fs = s_fs(es, st);
@@ -5356,7 +5378,7 @@ fn field_layout(es: Es&, b: i64, clip: i64) {
     let z = es.strs[v];
     var sw = w;
     if z.len > 0 {
-        let start = control_text(es,st,v,input_type_is(es,n,"password"));
+        let start = control_text(es,st,v,input_type_is(es,n,"password"),n);
         var advance = text_width(es,style_face(es,st),s_fs(es,st),s_len(es,st,X_LETTER_SPACING,0.0),start,z.len);
         es.ltext.resize(start);
         // The spinner and search cancel button take space in the inner
@@ -5389,7 +5411,7 @@ fn area_layout(es: Es&, b: i64) {
     let wrap = area_wrap(es,q,q.w - hedge(es,b));
     let v = control_value(es,n);
     let z = es.strs[v];
-    let lo = control_text(es,q.st,v,false);
+    let lo = control_text(es,q.st,v,false,n);
     let lh = line_height(es,q.st);
     let first, more, below = area_emphasis(es, q, lh);
     let rtl = s_kw(es,q.st,X_DIRECTION) == W_RTL;
@@ -5514,7 +5536,7 @@ fn measure_area_line(es: Es&, st: i64, lo: i64, s: i64, n: i64, w: f64) -> i64, 
 }
 
 // ---------------------------------------------------------------- innerText
-struct InnerT { selection_root: i64 = -1, nl: i64 = 0, space: bool = false, any: bool = false, u0: i64 = 0, in_select: i64 = 0, has_row: bool = false, a_lang: i64 = -1, a_xml: i64 = -1 }
+struct InnerT { selection_root: i64 = -1, nl: i64 = 0, space: bool = false, any: bool = false, u0: i64 = 0, in_select: i64 = 0, has_row: bool = false }
 fn inner_block(t: InnerT&, n: i64) { t.nl = max(t.nl, n); t.space = false; }
 fn inner_flush(es: Es&, t: InnerT&) {
     if es.units.len > t.u0 { for i in t.nl { es.units.push(10); } }
@@ -5524,28 +5546,6 @@ fn inner_ignored(es: const Es&, n: i64) -> bool {
     let d = es.nodes[n];
     if d.kind != NK_ELEMENT || d.ns != 0 { return false; }
     return permission_control(d.name) || d.name == A_TEXTAREA || d.name == A_INPUT_TAG || d.name == A_IFRAME || d.name == A_VIDEO || d.name == A_CANVAS || d.name == A_IMG || d.name == A_OBJECT || str_eq_ascii(es, d.name, "audio") || (es.hp_scripting && str_eq_ascii(es, d.name, "noscript"));
-}
-fn inner_is_turkic(es: const Es&, n: i64, a_lang: i64, a_xml: i64) -> bool {
-    var cur = n;
-    while cur >= 0 {
-        if es.nodes[cur].kind == NK_ELEMENT {
-            var a = attr_get(es, cur, a_lang);
-            if a < 0 { a = attr_get(es, cur, a_xml); }
-            if a >= 0 {
-                let s = es.strs[a];
-                if s.len >= 2 {
-                    var c0 = es.units[s.start] as i64;
-                    var c1 = es.units[s.start + 1] as i64;
-                    if c0 >= 65 && c0 <= 90 { c0 += 32; }
-                    if c1 >= 65 && c1 <= 90 { c1 += 32; }
-                    if ((c0 == 116 && c1 == 114) || (c0 == 97 && c1 == 122)) && (s.len == 2 || es.units[s.start + 2] as i64 == 45) { return true; }
-                }
-                return false;
-            }
-        }
-        cur = es.nodes[cur].parent;
-    }
-    return false;
 }
 fn inner_char_tt(es: const Es&, n: i64, st: i64, tt: i64, idx: i64) -> i64 {
     let b = es.nodes[n].box;
@@ -5622,8 +5622,7 @@ recursive fn inner_walk(es: Es&, n: i64, st: i64, t: InnerT&) {
         let ws = s_kw(es, st, X_WHITE_SPACE);
         let lines = ws == W_PRE_LINE || ws == W_BREAKS_NOWRAP;
         let tt = s_kw(es, st, X_TEXT_TRANSFORM);
-        let turkic = !es.inner_sel && inner_is_turkic(es, n, t.a_lang, t.a_xml);
-        var start = true;
+        var cased: i64 = -1;
         var from: i64 = 0;
         var till = s.len;
         if es.inner_sel {
@@ -5635,7 +5634,6 @@ recursive fn inner_walk(es: Es&, n: i64, st: i64, t: InnerT&) {
         for i in from..till {
             let c = es.units[s.start + i] as i64;
             if !keep && is_css_space(c) {
-                start = true;
                 if lines && c == 10 { t.space = false; inner_flush(es, t); es.units.push(10); t.any = true; }
                 else if t.any && t.nl == 0 && (es.units.len == t.u0 || es.units[es.units.len - 1] as i64 != 10) { t.space = true; }
                 continue;
@@ -5643,24 +5641,18 @@ recursive fn inner_walk(es: Es&, n: i64, st: i64, t: InnerT&) {
             inner_flush(es, t);
             if t.space { es.units.push(32); t.space = false; }
             let ctt = if es.inner_sel { tt } else { inner_char_tt(es, n, st, tt, i) };
-            if ctt == W_UPPERCASE {
-                if c == 0x00DF { es.units.push(83); es.units.push(83); }
-                else if c == 0x0069 && turkic { es.units.push(0x0130); }
-                else if c == 0x0131 { es.units.push(73); }
-                else { es.units.push(upper_unit(c) as u16); }
-            } else if ctt == W_LOWERCASE {
-                if c == 0x0049 && turkic { es.units.push(0x0131); }
-                else if c == 0x0130 { es.units.push(105); }
-                else { es.units.push(lower_unit(c) as u16); }
-            } else if ctt == W_CAPITALIZE && start {
-                if c == 0x00DF { es.units.push(83); es.units.push(115); }
-                else if c == 0x0069 && turkic { es.units.push(0x0130); }
-                else if c == 0x0131 { es.units.push(73); }
-                else { es.units.push(upper_unit(c) as u16); }
-            } else {
-                es.units.push(c as u16);
-            }
-            start = is_css_space(c);
+            if ctt == W_UPPERCASE || ctt == W_LOWERCASE || ctt == W_CAPITALIZE || ctt == W_MATH_AUTO {
+                if ctt != cased {
+                    if ctt == W_MATH_AUTO { case_math(es, s.start, s.len); }
+                    else {
+                        // A word can have begun in the text before this one.
+                        let starts = es.nodes[n].box < 0 || case_head_box(es, es.nodes[n].box);
+                        case_text(es, s.start, s.len, ctt, case_lang(es, n), starts);
+                    }
+                    cased = ctt;
+                }
+                es.units.append(es.case_out[es.case_at[i] as i64..es.case_at[i + 1] as i64]);
+            } else { es.units.push(c as u16); }
             t.any = true;
         }
         return;
@@ -5701,7 +5693,7 @@ recursive fn inner_walk(es: Es&, n: i64, st: i64, t: InnerT&) {
                 t.any = true;
             }
             let mark = es.units.len;
-            var sub = InnerT { u0: mark, in_select: t.in_select, a_lang: t.a_lang, a_xml: t.a_xml };
+            var sub = InnerT { u0: mark, in_select: t.in_select };
             let shut = details_closed(es, n);
             var c: i64 = if shut { details_summary(es, n) } else { d.first };
             while c >= 0 {
@@ -5772,11 +5764,9 @@ fn inner_text(es: Es&, n: i64) -> i64 {
     layout_update(es);
     let st = es.nodes[n].style;
     if st < 0 || s_kw(es, st, X_DISPLAY) == W_NONE { return text_content(es, n); }
-    let a_lang = atom(es, "lang");
-    let a_xml = atom(es, "xml:lang");
     let u0 = es.units.len;
     if inner_ignored(es, n) || hides_inside(es, n, true) || locked_by(es, n, true) >= 0 { return str_from_tail(es, u0); }
-    var t = InnerT { u0: u0, a_lang: a_lang, a_xml: a_xml };
+    var t = InnerT { u0: u0 };
     if es.nodes[n].kind == NK_ELEMENT && es.nodes[n].ns == 0 {
         if es.nodes[n].name == A_SELECT { t.in_select = 1; }
         else if es.nodes[n].name == A_OPTGROUP && es.nodes[n].parent >= 0 && is_el(es, es.nodes[n].parent, A_SELECT) { t.in_select = 2; }
