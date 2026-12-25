@@ -6,6 +6,7 @@ import es_regex;
 import es_normalize;
 import es_unicode_case;
 import ks_css;
+import ks_breaks;
 import ks_fallback;
 import ks_math;
 
@@ -41,10 +42,10 @@ fn case_mark(c: i64) -> bool {
 // A letter that words of an alphabet are made of.
 fn case_letter(es: Es&, c: i64) -> bool {
     if c < 128 { return is_alpha_unit(c); }
-    if c >= 0x2E80 && c < 0xA000 || c >= 0xF900 && c < 0xFB00 || c >= 0x20000 && c < 0x40000 || c >= 0xFF66 && c < 0xFFA0 || dictionary_script(c) { return false; }
+    if c >= 0x2E80 && c < 0xA000 || c >= 0xF900 && c < 0xFB00 || c >= 0x20000 && c < 0x40000 || c >= 0xFF66 && c < 0xFFA0 || c >= 0xAC00 && c < 0xD7A4 { return false; }
     return unicode_member(es.case_alpha, "Alphabetic", c);
 }
-fn case_wordish(es: Es&, c: i64) -> bool { return c == '_' || c >= '0' && c <= '9' || case_letter(es, c); }
+fn case_wordish(es: Es&, c: i64) -> bool { return c == '_' || is_digit_unit(c) || case_letter(es, c) || c > 0x600 && unicode_member(es.case_digits, "Decimal_Number", c); }
 fn case_code(es: const Es&, i: i64, end: i64) -> i64 {
     let u = es.units[i] as i64;
     if u >= 0xD800 && u < 0xDC00 && i + 1 < end {
@@ -61,31 +62,24 @@ fn case_code_before(es: const Es&, lo: i64, i: i64) -> i64 {
     }
     return u;
 }
-// The place before i and the marks that belong to what's there, from lo on.
-fn case_back(es: const Es&, lo: i64, i: i64) -> i64 {
-    var p = i;
-    while p > lo {
-        let c = case_code_before(es, lo, p);
-        if !case_mark(c) { break; }
-        p -= if c >= 0x10000 { 2 } else { 1 };
-    }
-    return p;
+// What comes before a place in a text, without marks: the last two characters,
+// and whether underscores there join on to a word.
+struct CaseBefore { last: i64 = -1, prior: i64 = -1, joined: bool = false }
+fn case_pass(es: Es&, was: CaseBefore, c: i64) -> CaseBefore {
+    if case_mark(c) { return was; }
+    let joined = if c != '_' { false } else if was.last == '_' { was.joined } else { was.last >= 0 && case_wordish(es, was.last) };
+    return CaseBefore { last: c, prior: was.last, joined: joined };
 }
-// Does a word begin at es.units[i]? The text starts at lo.
-fn case_starts(es: Es&, lo: i64, i: i64, end: i64) -> bool {
-    var p = case_back(es, lo, i);
-    if p > lo && es.units[p - 1] == '_' {
-        // A line joins letters to one word, whose capital can come after it.
-        while p > lo && es.units[p - 1] == '_' { p = case_back(es, lo, p - 1); }
-        return p == lo || !case_wordish(es, case_code_before(es, lo, p));
-    }
-    if p == lo { return true; }
-    let c = case_code_before(es, lo, p);
-    if case_wordish(es, c) { return false; }
+// Does a word begin with c?
+fn case_starts(es: Es&, before: CaseBefore, c: i64) -> bool {
+    let last = before.last;
+    // A line joins letters to one word, whose capital can come after it.
+    if last == '_' { return !before.joined; }
+    if last < 0 { return true; }
+    if case_wordish(es, last) { return false; }
     // An apostrophe or a middle dot between letters doesn't end a word.
-    if c != 39 && c != 0x2019 && c != 0x2018 && c != 0xB7 && c != 0x2027 && c != 0xFF07 { return true; }
-    let q = case_back(es, lo, p - 1);
-    return q == lo || !case_letter(es, case_code_before(es, lo, q)) || !case_letter(es, case_code(es, i, end));
+    if last != 39 && last != 0x2019 && last != 0x2018 && last != 0xB7 && last != 0x2027 && last != 0xFF07 { return true; }
+    return before.prior < 0 || !case_letter(es, before.prior) || !case_letter(es, c);
 }
 // Final_Sigma looks past what case ignores on either side.
 fn case_beside(es: Es&, lo: i64, end: i64, at: i64, back: bool) -> bool {
@@ -224,6 +218,7 @@ fn case_text(es: Es&, lo: i64, n: i64, tt: i64, lang: i64, head: bool) {
     if tt == W_UPPERCASE && lang == CL_GREEK { case_greek(es, lo, n); return; }
     let end = lo + n;
     var i = lo;
+    var before = CaseBefore {};
     while i < end {
         let c = case_code(es, i, end);
         let was = i;
@@ -247,7 +242,7 @@ fn case_text(es: Es&, lo: i64, n: i64, tt: i64, lang: i64, head: bool) {
             }
             else if c < 128 { es.case_out.push(lower_unit(c) as! u16); }
             else { append_case(es.case_out, c, CASE_LOWER[..], EXTRA_LOWER[..]); }
-        } else if tt == W_CAPITALIZE && (c < 128 && is_alpha_unit(c) || c > 0xAD && (c < 0x24B6 || c > 0x24E9)) && (if was == lo { head } else { case_starts(es, lo, was, end) }) {
+        } else if tt == W_CAPITALIZE && (c < 128 && is_alpha_unit(c) || c > 0xAD && (c < 0x24B6 || c > 0x24E9)) && (if was == lo { head } else { case_starts(es, before, c) }) {
             case_title(es, c, lang);
             if lang == CL_DUTCH && (c == 'i' || c == 'I' || c == 0x131) && i < end && (es.units[i] == 'j' || es.units[i] == 'J') && (i + 1 >= end || norm_class(es.units[i + 1] as i64) == 0) {
                 case_sources(es, i - lo);
@@ -255,6 +250,7 @@ fn case_text(es: Es&, lo: i64, n: i64, tt: i64, lang: i64, head: bool) {
                 i += 1;
             }
         } else { push_cp(es.case_out, c); }
+        if tt == W_CAPITALIZE { before = case_pass(es, before, case_code_before(es, lo, i)); }
         // Both halves of a pair have one of the two that it becomes.
         if c >= 0x10000 && es.case_out.len == (es.case_at[was - lo] as i64) + 2 { es.case_at.push((es.case_out.len - 1) as i32); }
         case_sources(es, i - lo);
@@ -293,8 +289,11 @@ fn case_head_box(es: Es&, b: i64) -> bool {
     }
     if last < 0 || es.boxes[last].kind != BX_TEXT { return true; }
     let s = es.strs[es.boxes[last].txt];
-    return s.len == 0 || !case_wordish(es, es.units[s.start + s.len - 1] as i64);
+    return s.len == 0 || !case_joins(case_code_before(es, s.start, s.start + s.len));
 }
+// Does what ends an element leave the first letter after it as it is? Only a
+// letter of any kind does, not a number or a mark.
+fn case_joins(c: i64) -> bool { return if c < 128 { is_alpha_unit(c) } else { unicode_member(wrap_letters, "Letter", c) }; }
 // Can the text after es.items[mark..] begin with the first letter of a word?
 fn case_head(es: Es&, mark: i64) -> bool {
     if es.il_ws { return true; }
@@ -304,9 +303,9 @@ fn case_head(es: Es&, mark: i64) -> bool {
         let prior = es.items[j];
         if trim_boundary(prior) || prior.k == IT_WBR { continue; }
         if prior.k != IT_WORD || prior.n <= 0 { return true; }
-        let c = es.ltext[prior.s + prior.n - 1] as i64;
-        if prior.n > 1 && case_mark(c) { return !case_wordish(es, es.ltext[prior.s + prior.n - 2] as i64); }
-        return !case_wordish(es, c);
+        let text = item_text(es, prior);
+        let c, _at = scalar_before(text[..], text.len);
+        return !case_joins(c);
     }
     return true;
 }

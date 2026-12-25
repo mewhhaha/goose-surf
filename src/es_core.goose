@@ -1805,7 +1805,7 @@ root struct Es {
     il_ws: bool = true,
     // A text as text-transform has it: ks_case.goose.
     case_out: u16[>..] = [], case_at: i32[>..] = [], case_odd: bool = false,
-    case_alpha: i64[>..] = [], case_cased: i64[>..] = [], case_ignorable: i64[>..] = [],
+    case_alpha: i64[>..] = [], case_cased: i64[>..] = [], case_ignorable: i64[>..] = [], case_digits: i64[>..] = [],
     // painting
     segs: f64[>..] = [],
     gl_flag: i64[>..] = [],

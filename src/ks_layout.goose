@@ -5359,6 +5359,9 @@ fn inl_text(es: Es&, b: i64, cw: f64, mark: i64) {
     var next_point = 0;
     let ways = break_ways(es, b, st);
     let plain_ways = ways & (LBW_STRICT | LBW_NORMAL | LBW_LOOSE | LBW_CJ);
+    var whole_to = 0;    // what text-transform gives has as many letters until here
+    var flags_to = 0;
+    var flags = 0;
     while i < s.len {
         let c = es.units[s.start + i] as i64;
         if c == 10 && keep_nl { es.items.push(LItem { k: IT_BR, box: b, d0: i, dn: 1 }); es.il_ws = true; i += 1; continue; }
@@ -5446,11 +5449,11 @@ fn inl_text(es: Es&, b: i64, cw: f64, mark: i64) {
                 // A mark goes with what its letter becomes.
                 var together = i + 1;
                 var whole = to == from + 1;
-                while es.case_odd && together < s.len && case_mark(es.units[s.start + together] as i64) {
+                while es.case_odd && i >= whole_to && together < s.len && case_mark(es.units[s.start + together] as i64) {
                     if es.case_at[together] + 1 != es.case_at[together + 1] { whole = false; }
                     together += 1;
                 }
-                if whole { o = es.case_out[from] as i64; }
+                if whole { o = es.case_out[from] as i64; whole_to = max(whole_to, together); }
                 else {
                     // Another number of letters is a piece of its own, so
                     // that all others keep their places in the text.
@@ -5475,7 +5478,15 @@ fn inl_text(es: Es&, b: i64, cw: f64, mark: i64) {
         if i < s.len && i > st0 {
             if is_text_space(es.units[s.start + i] as i64) {
                 brk = ws == W_BREAK_SPACES && (anywhere || space_ba(es.units[s.start + i - 1] as i64));
-            } else { brk = split || may_break(es.units[s.start..s.start + s.len], i, ways); }
+            } else {
+                var more = ways;
+                if es.units[s.start + i] == 0xD83C {
+                    flags = flag_halves(es.units[s.start..s.start + s.len], flags_to, i, flags);
+                    flags_to = i;
+                    more |= if flags % 2 == 0 { LBW_EVEN } else { LBW_ODD };
+                }
+                brk = split || may_break(es.units[s.start..s.start + s.len], i, more);
+            }
         }
         let n = es.ltext.len - at;
         if any_arab || n > 0 && es.ltext[at] == 0x200D {
@@ -5532,6 +5543,8 @@ fn split_word(es: Es&, it: LItem, fallback: bool) {
     let break_all = !fallback && s_kw(es, st, X_WORD_BREAK) == W_BREAK_ALL && s_kw(es, st, X_LINE_BREAK) != W_ANYWHERE;
     let spaces = s_kw(es, st, X_WHITE_SPACE) == W_BREAK_SPACES;
     let ways = if break_all { break_ways(es, it.box, st) } else { 0 };
+    var text: u16[>..] = [];
+    if break_all { text = item_text(es, it); }
     var k: i64 = 0;
     while k < it.n {
         let m = char_span(es.ltext[it.s..it.s + it.n], k);
@@ -5540,7 +5553,7 @@ fn split_word(es: Es&, it: LItem, fallback: bool) {
         // preserved space. An emergency break can still prevent overflow.
         let original = k + m == it.n && it.brk;
         var brk = fallback || original || k + m < it.n || !spaces;
-        if break_all { brk = if k + m < it.n { may_break(es.ltext[it.s..it.s + it.n], k + m, ways) } else { original }; }
+        if break_all { brk = if k + m < it.n { may_break(text[..], k + m, ways) } else { original }; }
         es.items.push(LItem { k: IT_WORD, box: it.box, s: it.s + k, n: m, d0: it.d0 + k, dn: m, w: w, brk: brk, fallback_break: fallback && (!original || it.fallback_break), word_head: it.word_head && k == 0 });
         k += m;
     }

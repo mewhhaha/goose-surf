@@ -25,6 +25,9 @@ export const textCases = async ({ page }) => {
     <p style="text-transform:capitalize">it’s o'neill ǆ “quoted” x-ray<p lang=nl style="text-transform:capitalize">ijsland<p lang=tr style="text-transform:lowercase">Iİ<p style="text-transform:lowercase">ΟΔΟΣ ΣΑ`);
   assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('p')].map(p => p.innerText.trim())),
     ['STRASSE FIN ʼN', 'İI', 'ΑΛΦΑ Ϊ', 'I\u0301', 'It’s O\'neill ǅ “Quoted” X-Ray', 'IJsland', 'ıi', 'οδος σα']);
+  // Letters go on over the edges of elements, numbers don't. Hangul doesn't join to Latin letters.
+  await page.setContent(head + '<p style="text-transform:capitalize"><b>1</b>í <b>漢</b>é <b>a</b>í 1í 한é');
+  assert.equal(await page.evaluate(() => document.querySelector('p').innerText.trim()), '1Í 漢é Aí 1í 한É');
 };
 export const lineBreaks = async ({ page }) => {
   const texts = ['a?b', '1234-5678', 'x-ray', 'a/b', 'a—b', 'f(x)', '$(5)', 'a\u200bb', '日本語。', '「日本」', '100%の', 'ab\u00a0cd', 'a\u2060-b', '한국어 말', '日本𠀀𠀁', 'a…b', '－5', 'x\u0301-y', 'T\u200bA'];
@@ -34,6 +37,14 @@ export const lineBreaks = async ({ page }) => {
     <div lang=ja style="line-break:strict">ァア</div><div lang=ja style="line-break:loose">あ々</div><div><b>日</b>。<b>本</b></div><div style="hyphens:none">so&shy;ft</div>
     <div style="word-break:break-word"><b>x</b><b>y</b></div>`);
   assert.deepEqual(await lines(page, 'div'), ['a|b.|c', '日本|語', 'ァ|ア', 'あ|々', '日。|本', 'soft', 'x|y']);
+  // An alef that its lam has taken in is still a letter. Ellipses can't start a line after one.
+  await page.setContent(head + `<style>div{width:0}</style><div><b>لا</b>$5</div><div><b>لا</b>Σ</div><div><b>مر</b><b>لا</b>“</div><div style="line-break:loose">a1…»</div>`);
+  assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('div')].map(d => d.clientHeight / 24)), [1, 1, 1, 1]);
+  // Time that grows with the square of these lengths would be half a minute.
+  const start = Date.now();
+  await page.setContent(head + `<style>div{width:200px}</style><div>${'🇸🇪'.repeat(20000)}</div><div style="text-transform:uppercase">ß a${'\u0301'.repeat(40000)}</div><div style="text-transform:capitalize">ß a${'\u0301'.repeat(40000)}</div>`);
+  assert.ok(await page.evaluate(() => document.body.offsetHeight) > 1000);
+  assert.ok(Date.now() - start < 10000);
   // Beside boxes in the line, at the edges of elements that don't wrap.
   await page.setContent(head + `<style>div{width:0}i{display:inline-block;width:20px;height:9px}span{white-space:nowrap}</style>
     <div>a<i></i>b</div><div><span>a<i></i></span>b</div><div><span>a</span><i></i>b</div>`);

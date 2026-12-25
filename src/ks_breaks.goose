@@ -10,6 +10,8 @@ const LBW_CJ = 8;       // Chinese or Japanese text
 const LBW_ALL = 16; const LBW_KEEP = 32;
 const LBW_ANYWHERE = 64;
 const LBW_SPACES = 128;    // white-space: break-spaces
+// Halves of flags that end there: an odd or even number, if it's known.
+const LBW_ODD = 256; const LBW_EVEN = 512;
 fn break_ways(es: Es&, b: i64, st: i64) -> i64 {
     var ways: i64 = 0;
     let how = s_kw(es, st, X_LINE_BREAK);
@@ -137,7 +139,7 @@ fn unicode_break(u: const u16[:], i: i64, ways: i64) -> bool {
     if q == LBC_HH && p == LBC_ID && ways & LBW_LOOSE != 0 { return true; }
     if q == LBC_BA || q == LBC_HH || q == LBC_HY || q == LBC_NS || p == LBC_BB { return false; }  // 21
     if hyphen && o == LBC_HL && q != LBC_HL || p == LBC_SY && q == LBC_HL { return false; }
-    if q == LBC_IN { return ways & LBW_LOOSE != 0; }          // 22
+    if q == LBC_IN { return ways & LBW_LOOSE != 0 && (p == LBC_IN || takes_column(pc)); }  // 22
     if break_letter(p) && q == LBC_NU || p == LBC_NU && break_letter(q) { return false; }  // 23
     if ways & LBW_LOOSE != 0 && ways & LBW_CJ != 0 {
         if in_list(pc, LOOSE_BEFORE[..]) || in_list(qc, LOOSE_BEFORE[..]) && p != LBC_NU ||
@@ -171,6 +173,7 @@ fn unicode_break(u: const u16[:], i: i64, ways: i64) -> bool {
     if (break_letter(p) || p == LBC_NU) && q == LBC_OP && !takes_column(qc) ||
         p == LBC_CP && !takes_column(pc) && (break_letter(q) || q == LBC_NU) { return false; }  // 30
     if p == LBC_RI && q == LBC_RI {                                         // 30a
+        if ways & (LBW_ODD | LBW_EVEN) != 0 { return ways & LBW_EVEN != 0; }
         var count = 0;
         var at = i;
         loop {
@@ -182,6 +185,18 @@ fn unicode_break(u: const u16[:], i: i64, ways: i64) -> bool {
         return count % 2 == 0;
     }
     return true;
+}
+// How many halves of flags in a row end at `to`, when `n` did at `from`.
+fn flag_halves(u: const u16[:], from: i64, to: i64, n: i64) -> i64 {
+    var count = n;
+    var at = from;
+    while at < to {
+        let c, size = scalar_at(u, at);
+        if c >= 0x1F1E6 && c <= 0x1F1FF { count += 1; }
+        else if count > 0 && !break_mark(break_class(c)) { count = 0; }
+        at += size;
+    }
+    return count;
 }
 fn ascii_word(c: i64) -> bool { return is_alpha_unit(c) || is_digit_unit(c); }
 // Letters that never have a break between them.
@@ -253,6 +268,16 @@ fn may_break(u: const u16[:], i: i64, ways: i64) -> bool {
     if space_ba(c) || c == 32 && ways & LBW_SPACES != 0 { return ways & LBW_SPACES != 0 && space_ba(p); }
     return line_break_at(u, i, ways);
 }
+// The text of an item as it was, with the letters that others have taken in.
+fn item_text(es: const Es&, it: LItem) -> u16[>..] {
+    var text: u16[>..] = [];
+    text.append(es.ltext[it.s..it.s + it.n]);
+    let txt = es.boxes[it.box].txt;
+    if it.n != it.dn || txt < 0 { return text; }
+    let s = es.strs[txt];
+    for i in it.n { if text[i] == 0x200B && it.d0 + i < s.len { text[i] = es.units[s.start + it.d0 + i]; } }
+    return text;
+}
 // The same between two items of a line, over the edges of elements.
 fn items_break(es: Es&, mark: i64, a: i64, j: i64, b: i64, st: i64, more: i64 = 0) -> bool {
     var text: u16[>..] = [];
@@ -267,7 +292,7 @@ fn items_break(es: Es&, mark: i64, a: i64, j: i64, b: i64, st: i64, more: i64 = 
     }
     for k in first..a + 1 {
         let it = es.items[k];
-        if it.k == IT_WORD { text.append(es.ltext[it.s..it.s + it.n]); }
+        if it.k == IT_WORD { let part = item_text(es, it); text.append(part[..]); }
     }
     let at = text.len;
     var k = j;
@@ -276,7 +301,8 @@ fn items_break(es: Es&, mark: i64, a: i64, j: i64, b: i64, st: i64, more: i64 = 
         k += 1;
         if it.k == IT_OPEN || it.k == IT_CLOSE || it.k == IT_ABS { continue; }
         if it.k != IT_WORD || it.tab > 0.0 { break; }
-        text.append(es.ltext[it.s..it.s + it.n]);
+        let part = item_text(es, it);
+        text.append(part[..]);
     }
     let ways = break_ways(es, b, st) | more;
     return at > 0 && at < text.len && may_break(text[..], at, ways);
