@@ -36,6 +36,6 @@ Article, table and script pages load as fast as in alpha 14.
 - Trusted Types are not enforced.
 - `:visited` colors and COLR version 1 fonts are not supported.
 
-The times were measured when each change was made, on builds from source. The full Web Platform Tests were not run again for this release.
+Speed was compared on profile-guided builds from source. The full Web Platform Tests were not run again for this release.
 
 Use this prerelease only with trusted local pages and clients. See the [alpha 2 scorecard](https://github.com/mewhhaha/goose-surf/tree/v0.1.0-alpha.15/docs/releases/v0.1.0-alpha.2/README.md) for the latest full compatibility matrix.
