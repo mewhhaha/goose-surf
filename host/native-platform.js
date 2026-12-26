@@ -3,6 +3,7 @@ const performance = {now: () => Date.now()};
 const setImmediate = fn => setTimeout(fn, 0);
 const now = () => performance.now() / 1000;
 const safeDecode = s => { try { return decodeURIComponent(s); } catch { return s; } };
+const isBlank = url => /^about:blank(?:[?#]|$)/.test(url);
 const basename = path => path.split('/').pop();
 const extname = path => /\.[^.]*$/.exec(basename(path))?.[0] ?? '';
 const newId = () => bridge(21);

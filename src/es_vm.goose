@@ -1306,7 +1306,7 @@ recursive fn own_keys_prefix(es: Es&, obj: i64, strings: bool, symbols: bool, en
         var p = es.objs[obj].first;
         while p >= 0 {
             let pr = es.props[p];
-            if key_is_sym(pr.key) && !private_key(es, pr.key) && (!enum_only || (pr.flags & PF_ENUM) != 0) { es.ktmp.push(pr.key); }
+            if key_is_sym(pr.key) && !unseen_key(es, pr.key) && (!enum_only || (pr.flags & PF_ENUM) != 0) { es.ktmp.push(pr.key); }
             p = pr.next;
         }
     }
@@ -5946,5 +5946,16 @@ recursive fn copy_data_properties(es: Es&, target: i64, src: Val, ex_base: i64, 
         define_own(es, target, k, v, PF_DEFAULT);
     }
     es.ktmp.resize(mark);
+    // The prelude's own copies keep what it noted under its symbols.
+    if es.fp > 0 && is_prelude(es, es.frames[es.fp - 1].tmpl) && es.objs[o].cls != OC_PROXY {
+        var p = es.objs[o].first;
+        while p >= 0 {
+            let pr = es.props[p];
+            p = pr.next;
+            if pr.key < 0 && unseen_key(es, pr.key) && !private_key(es, pr.key) && (pr.flags & PF_ENUM) != 0 && (pr.flags & PF_ACCESSOR) == 0 {
+                define_own(es, target, pr.key, val_unpack(pr.v), PF_DEFAULT);
+            }
+        }
+    }
     return true;
 }

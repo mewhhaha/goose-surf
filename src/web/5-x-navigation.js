@@ -275,12 +275,7 @@
       if (job.download) $.post('download',JSON.stringify(job.download));
       else if (job.to) traverseHistory(hist.indexOf(job.to)-histAt);
       else if (job.classic) writeHistory(job.url,job.state,job.type==='push');
-      else if (job.fragment) {
-        const oldURL = K.url;
-        writeHistory(job.url, null, !initial() && job.type==='push');
-        K.revealFragment(updateFragmentTarget(job.url));
-        if (oldURL !== job.url) queueTask(() => fire(G,new HashChangeEvent('hashchange',{oldURL,newURL:job.url})));
-      }
+      else if (job.fragment) changeFragment(job.url, job.type !== 'push');
       else if (job.type==='reload') {
         // Reloading an empty lazy frame must not race the pending src.
         if (!initial() || !K.frameParent?.lazyFrame(K.framePlace)) $.post('reload','{}');

@@ -12,6 +12,9 @@ export class TabHistory {
     }
     return 0;
   }
+  // Where a frame is at the step that the tab is at, or on its way to.
+  indexIn(frame) { return this.#index(frame, this.#moving ?? this.steps[this.at]); }
+  #moving = null;
   describe() {
     const frame = this.page.main;
     return { currentIndex:this.at, entries:this.steps.map(id => {
@@ -71,14 +74,35 @@ export class TabHistory {
     return -1;
   }
   #queue = Promise.resolve();
+  // The steps that calls to go back and forward ask for, each from where the
+  // one before leads: entries that a document adds meanwhile don't count.
+  #asked = [];
+  #under = null;
+  ask(delta) {
+    const from = this.steps.indexOf(this.#asked.at(-1) ?? this.#under ?? this.steps[this.at]);
+    const step = this.steps[(from < 0 ? this.at : from) + delta];
+    if (step !== undefined) this.#asked.push(step);
+  }
+  // Another document is only loaded for the last call that waits. Within a
+  // document the page sees every step.
+  #next() {
+    let step;
+    while ((step = this.#asked.shift()) !== undefined)
+      if (!this.#asked.length || !this.#loads(step)) break;
+    this.#under = step ?? null;
+    return step === undefined ? -1 : this.steps.indexOf(step);
+  }
+  #loads(step) {
+    return [...this.page.main.tree()].some(f => f.history.length && !f.shows(f.history[this.#index(f,step)]));
+  }
   go(target, source, request) {
     // A second back() can arrive before the first traversal's popstate.
     // Resolve each delta against the last committed tab position.
     const base = source?.base;
     this.#queue = this.#queue.then(() => {
       if (source && (source.closed || source.base !== base)) return;
-      return this.#move(typeof target === 'function' ? target() : target,source,request);
-    }).catch(() => {});
+      return this.#move(target === null ? this.#next() : typeof target === 'function' ? target() : target,source,request);
+    }).catch(() => {}).then(() => { this.#under = null; });
     return this.#queue;
   }
   async #move(position, source, request) {
@@ -105,10 +129,13 @@ export class TabHistory {
       moves.push({frame,to,base:frame.base});
     }
     const latest = this.steps.at(-1);
-    for (const {frame,to,base} of moves) {
-      if (frame.closed || frame.base !== base) continue;
-      if (this.steps[position] !== step || !await frame.traverse(to,frame === source ? request : 0,position)) { cancel(); return; }
-    }
+    this.#moving = step;
+    try {
+      for (const {frame,to,base} of moves) {
+        if (frame.closed || frame.base !== base) continue;
+        if (this.steps[position] !== step || !await frame.traverse(to,frame === source ? request : 0,position)) { cancel(); return; }
+      }
+    } finally { this.#moving = null; }
     if (this.steps[position] !== step || this.steps.at(-1) !== latest) return;
     this.at = position;
     for (const f of this.page.main.tree()) this.#sync(f);

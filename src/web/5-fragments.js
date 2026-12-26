@@ -171,6 +171,9 @@ const fragmentURL = url => {
     }
   };
   K.revealFragment = ({n, id, range}, force) => {
+    // A fragment selects a part of a drawing, which the drawing shows. Only
+    // what is no drawing itself is somewhere to scroll to.
+    if (K.contentType === 'image/svg+xml' && (!n || $.ns(n) === 1)) return;
     if (range) {
       const {sc, so, ec, eo} = range[R];
       const start = $.parent(sc);

@@ -536,7 +536,11 @@ const callHandler = (t, ev, fn) => {
   try {
     if (e.type === 'error' && Object.prototype.toString.call(ev) === '[object ErrorEvent]' && (t === G || t.window === t || (G.WorkerGlobalScope && t instanceof G.WorkerGlobalScope))) { if (fn.call(t, ev.message, ev.filename, ev.lineno, ev.colno, ev.error) === true) e.prevented = true; return; }
     const r = fn.call(t, ev);
-    if (e.type === 'beforeunload' && ev instanceof BeforeUnloadEvent) { if (r !== undefined && r !== null) { e.prevented = true; if (!e.returns) e.returns = str(r); } }
+    if (e.type === 'beforeunload') {
+      // The answer is text here, so false says as much as any other. The
+      // event may come from the realm of another window.
+      if (r !== undefined && r !== null && Object.prototype.toString.call(ev) === '[object BeforeUnloadEvent]') { e.prevented = true; if (!e.returns) e.returns = str(r); }
+    }
     else if (r === false) ev.preventDefault();
   } catch (x) { report(x); }
 };
@@ -742,6 +746,9 @@ const isClosed = n => !!K.shadows && isClosedRoot(n);
 K.PARENT = $.symbol('event parent');
 // Dispatch a browser-generated event.
 const fire = (target, ev) => { ev[EV].trusted = true; return dispatch(target, ev); };
+// Events about the life of a document reach its window alone, but name the
+// document as their target.
+const fireDocument = ev => { ev[EV].trusted = true; return dispatch(G, ev, document); };
 // Asks for many targets in turn whether anyone would hear an event that is not
 // composed. What was found deaf stays so until a listener runs: call reset().
 const hearing = type => {

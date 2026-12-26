@@ -878,7 +878,7 @@ recursive fn apply_descriptor(es: Es&, o: i64, key: i64, d: Val[6]) -> bool, boo
     if es.objs[o].cls == OC_PROXY {
         let target = es.objs[o].a;
         let handler = es.objs[o].b;
-        let trap, ok = proxy_trap(es, o, atom(es, "defineProperty"));
+        let trap, ok = proxy_key_trap(es, o, atom(es, "defineProperty"), key);
         if !ok { return false, false; }
         if trap.k == VK_UNDEF { return apply_descriptor(es, target, key, d); }
         let copy = descriptor_object(es, d);
@@ -1072,7 +1072,7 @@ fn freeze_obj(es: Es&, o: i64, freeze: bool) {
     es.objs[o].extensible = false;
     var p = es.objs[o].first;
     while p >= 0 {
-        if private_key(es, es.props[p].key) { p = es.props[p].next; continue; }
+        if unseen_key(es, es.props[p].key) { p = es.props[p].next; continue; }
         var fl = es.props[p].flags & ~PF_CONF;
         if freeze && (fl & PF_ACCESSOR) == 0 { fl = fl & ~PF_WRITE; }
         es.props[p].flags = fl as u8;
@@ -1087,7 +1087,7 @@ fn is_frozen(es: Es&, o: i64, check_write: bool) -> bool {
     if has_elements(es, o) && es.objs[o].el_len > 0 && check_write && pv_k(es.objs[o].pv) != VK_BOOL { return false; }
     var p = es.objs[o].first;
     while p >= 0 {
-        if private_key(es, es.props[p].key) { p = es.props[p].next; continue; }
+        if unseen_key(es, es.props[p].key) { p = es.props[p].next; continue; }
         let fl = es.props[p].flags;
         if (fl & PF_CONF) != 0 { return false; }
         if check_write && (fl & PF_ACCESSOR) == 0 && (fl & PF_WRITE) != 0 { return false; }

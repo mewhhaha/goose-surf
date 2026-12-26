@@ -211,6 +211,15 @@ popups, sandboxed documents and windows that switch to a different
 origin use separate processes. Live DOM access is unavailable across
 those processes.
 
+The scripts in `src/web/` share the page's JavaScript engine, so a page
+must not get hold of their internals. They keep state on objects under
+symbols from `$.symbol`, which page code never sees, not even with
+proxies or `getOwnPropertySymbols`. Don't pass a document's `K` object
+to a method that a page can replace, such as `Map.prototype.set`.
+`loadForPage` in `host/network.mjs` checks every request again. It never
+gives a page's process the text of a document, or what another site
+hasn't shared.
+
 On Linux the
 engine requires Landlock and seccomp. If either fails to install, the
 engine exits before accepting page commands. Use only trusted fixtures.

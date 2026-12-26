@@ -1,6 +1,7 @@
 // -------------------------------------------------------------- window
 K.readyState = 'loading';
 K.url = 'about:blank';
+const isBlank = url => /^about:blank(?:[?#]|$)/.test(url);
 K.siteURL = () => (/^about:/.test(K.url) && embedder ? embedder.siteURL() : K.url);
 K.origin = Date.now();
 // Durations and frame times share the timer clock. The wall clock and
@@ -64,7 +65,7 @@ for (const n of ['self', 'frames', 'parent']) getter(n, selfOf);
 // Elements are reachable from the global scope by id (and some by name).
 const wpNamed = k => {
   if (typeof k !== 'string' || k === '' || !_hasOwn.call(G, 'document')) return null;
-  const framed = K.frameCount() && K.frameElements().find(f => $.attr(f, 'name') === k);
+  const framed = K.frameCount() && K.frameElements().find(f => K.namesFrame(f, k));
   if (framed) return K.frameWindow(framed);
   if (!$.hasName(k)) return null;
   const esc = CSS.escape(k);
@@ -118,14 +119,21 @@ Object.setPrototypeOf(Window.prototype, wpProxy);
 const vp = () => $.viewport();
 getter('innerWidth', () => $.viewport(true)[0]); getter('innerHeight', () => $.viewport(true)[1]); getter('outerWidth', () => vp()[0]); getter('outerHeight', () => vp()[1]);
 getter('scrollX', () => vp()[2]); getter('scrollY', () => vp()[3]); getter('pageXOffset', () => vp()[2]); getter('pageYOffset', () => vp()[3]); getter('devicePixelRatio', () => vp()[4]);
-getter('screenX', () => 0); getter('screenY', () => 0); getter('screenLeft', () => 0); getter('screenTop', () => 0); getter('length', () => K.frameCount()); roGetter('closed', () => !!K.left);
+getter('screenX', () => 0); getter('screenY', () => 0); getter('screenLeft', () => 0); getter('screenTop', () => 0); getter('length', () => K.frameCount()); roGetter('closed', () => !!K.left || !!K.closing);
 getter('event', () => K.currentEvent);
 getter('origin', () => K.originHere()); roGetter('isSecureContext', () => /^(https|wss|file):|^http:\/\/(localhost|127\.|\[::1\]|[^/:]*\.localhost[:/])/.test(/^(about|blob|data):/.test(K.url) ? (embedder ? embedder.siteURL() : K.base || 'https:') : K.url));
 roGetter('frameElement', () => (K.frameParent && !K.left && sameDomain(K.frameParent) ? K.frameParent.elementAt(K.framePlace) : null));
 getter('opener', () => K.opener && !K.gone.has('opener') ?
-  (localPopup && !embedder.left ? embedder.window() : windowFor('opener', K.opener)) : null);
+  (localPopup && !popupOwner.left ? popupOwner.window() : windowFor('opener', K.opener)) : null);
 let windowName = '', windowStatus = '';
-getter('name', () => windowName, v => { windowName = str(v); });
+// It outlives the document, so the host keeps it.
+const nameWindow = name => {
+  if (name === windowName) return;
+  windowName = name;
+  $.post('windowName', JSON.stringify({ name }));
+};
+K.windowName = () => windowName;
+getter('name', () => windowName, v => { nameWindow(str(v)); });
 getter('status', () => windowStatus, v => { windowStatus = str(v); });
 const screenSize = () => (K.frameParent ? K.frameParent.screenSize() : vp());
 K.screenSize = screenSize;
@@ -223,8 +231,7 @@ const heldBack = () => {
     if (m && !matchMedia(m).matches) continue;
     const at = h === null ? -1 : h.indexOf('#');
     if (at < 0 || h.slice(0, at) !== document.URL.split('#')[0]) continue;
-    let id = h.slice(at + 1);
-    try { id = decodeURIComponent(id); } catch { /* as it is */ }
+    const id = fragmentId(h.slice(at + 1));
     if (id && !document.getElementById(id)) return true;
   }
   return false;
@@ -320,11 +327,14 @@ expose('print', function print() { checkGlobal(this); });
 expose('stop', function stop() { checkGlobal(this); K.stopLoading(); });
 expose('focus', function focus() { checkGlobal(this); K.focusWindow(); });
 expose('blur', function blur() { checkGlobal(this); });
-K.closeTop = () => K.frameParent ? K.frameParent.closeTop() : $.post('close', '{}');
+K.closeTop = () => {
+  if (K.frameParent) return K.frameParent.closeTop();
+  if (localPopup || K.opener) K.closing = true;
+  $.post('close', '{}');
+};
 expose('close', function () {
   // A child can call its own close method with the popup as receiver.
-  if (K.frameParent && this === K.top()) return K.closeTop();
-  $.post('close', '{}');
+  if (!K.frameParent || this === K.top()) K.closeTop();
 });
 // Another page's window, as far as a page in another process can see it.
 const CROSS_SAFE = new Set(['window', 'self', 'frames', 'parent', 'top', 'location', 'closed', 'opener', 'close', 'focus', 'blur', 'postMessage', 'length', 'then', Symbol.toStringTag, Symbol.hasInstance]);
@@ -338,30 +348,38 @@ const otherWindow = (id, url, w) => {
     if (id.startsWith('popup:')) checkPopupNavigation(G);
     if (K.sandbox) {
       if (id === 'top' || (id === 'parent' && K.top() === windowFor('parent', ''))) {
-        if (!K.may('top-navigation') && !(K.may('top-navigation-by-user-activation') && K.userActivation?.isActive)) {
+        if (!K.may('top-navigation') && !(K.may('top-navigation-by-user-activation') && K.userActive())) {
           fail('SecurityError', 'The frame attempting navigation of the top-level window is sandboxed without allow-top-navigation.');
         }
       } else if (id === 'parent' || id === 'opener') {
         fail('SecurityError', 'The frame attempting navigation is sandboxed.');
       }
     }
-    tell('navigate', { url: new URL(str(u), K.baseURL()).href, replace, userActivation: !!K.userActivation?.isActive });
+    // A page may lead the page around all others elsewhere, but not a frame
+    // between, unless one further out is of its own origin.
+    if (id === 'parent' && !K.frameParentIsTop && !G.location.ancestorOrigins.contains(K.originHere()))
+      fail('SecurityError', `The current window does not have permission to navigate the target frame to '${str(u)}'.`);
+    tell('navigate', { url: new URL(str(u), K.baseURL()).href, replace, userActivation: K.userActive() });
   };
+  const deny = () => fail('SecurityError', `Blocked a frame with origin "${K.originHere()}" from accessing a cross-origin frame.`);
+  // Whether it is known to be of another origin.
+  const foreign = () => inside || sibling || nested ||
+    (id === 'parent' ? K.embedderOrigin : id === 'top' && K.ancestors?.length ? K.ancestors.at(-1) : K.originHere()) !== K.originHere();
   const loc = new Proxy({
     get href() {
-      if (inside || sibling || nested) fail('SecurityError', 'Cannot read the location of a cross-origin frame');
+      if (foreign()) fail('SecurityError', 'Cannot read the location of a cross-origin frame');
       return url;
     },
-    set href(v) { go(v); }, assign(v) { go(v); }, replace(v) { go(v, true); },
-    reload() { tell('reload'); }, toString() { return this.href; },
+    set href(v) { go(v); }, get assign() { return foreign() ? deny() : v => go(v); }, replace(v) { go(v, true); },
+    get reload() { return foreign() ? deny() : () => tell('reload'); }, toString() { return this.href; },
   }, {
     get(t, k, r) {
       if (k === 'href' || k === 'assign' || k === 'replace' || k === 'reload' || k === 'toString' || k === 'valueOf' || typeof k === 'symbol') return Reflect.get(t, k, r);
-      fail('SecurityError', `Blocked a frame with origin "${K.originHere()}" from accessing a cross-origin frame.`);
+      deny();
     },
     set(t, k, v, r) {
       if (k === 'href') { go(v); return true; }
-      fail('SecurityError', `Blocked a frame with origin "${K.originHere()}" from accessing a cross-origin frame.`);
+      deny();
     },
   });
   Object.defineProperties(w, {
@@ -377,7 +395,6 @@ const otherWindow = (id, url, w) => {
       else queueTask(send, 'postMessage');
     } },
   });
-  const deny = () => fail('SecurityError', `Blocked a frame with origin "${K.originHere()}" from accessing a cross-origin frame.`);
   const proxy = existing ? w : new Proxy(w, {
     get(t, k) {
       if (typeof k === 'string' && /^\d+$/.test(k)) return K.remoteIndex(id, Number(k));
@@ -428,18 +445,50 @@ const windowNamed = id => {
   return f ? K.frameWindow(f) : windowFor(id, '');
 };
 const popupPlaces = new Map();
-K.popupPlace = slot => popupPlaces.has(slot);
-const localPopup = !!embedder && embedder.popupPlace($.embedder()[1]);
+// The page's own document makes the places for the windows that its frames
+// open too, so that they stay when such a frame goes.
+const popupOwners = Object.create(null); // no methods that a page can replace
+const popupWindows = Object.create(null);
+K.popupOwner = slot => popupOwners[slot];
+K.placePopup = owner => {
+  const [slot, win] = $.place();
+  popupOwners[slot] = owner;
+  popupWindows[slot] = win;
+  K.realms = K.docs = true;
+  return { slot, win, make:(w, h) => $.realm(slot, w || G.innerWidth, h || G.innerHeight), gone:() => { delete popupOwners[slot]; delete popupWindows[slot]; } };
+};
+K.placesPopups = () => !embedder && !K.inFrame;
+const popupOwner = embedder?.popupOwner($.embedder()[1]);
+const localPopup = !!popupOwner;
+// The page around this document, if scripts here can reach all the way up.
+const popupPlacer = () => {
+  let k = K;
+  while (k.frameParent && !k.left && k.frameParent.originHere() === K.originHere()) k = k.frameParent;
+  return k.placesPopups() ? k : null;
+};
+const dropPopup = (slot, w) => {
+  keeperOf(w)?.leave?.(true);
+  $.realmGone(slot); // its things move out of the window, which stays in use
+  $.wipe(w);
+  $.realmGone(slot, true);
+};
 K.windowEvent = m => {
   if (m.from && (m.type === 'remote' || m.type === 'closed')) {
-    for (const [slot,id] of popupPlaces) if (id === m.from) {
+    for (const [slot,{id,gone}] of popupPlaces) if (id === m.from) {
       const w = windows.get(id);
-      $.realmGone(slot);
-      $.wipe(w);
+      dropPopup(slot,w);
       windowFor(id,m.url || '',w);
       popupPlaces.delete(slot);
+      gone();
       break;
     }
+  }
+  // The document that opened it is gone, so this one takes it down.
+  if (m.place && popupWindows[m.place]) {
+    const w = popupWindows[m.place];
+    dropPopup(m.place,w);
+    windowFor(m.from, m.url || '', w);
+    delete popupOwners[m.place]; delete popupWindows[m.place];
   }
   if (m.type === 'closed') { if (m.from) { K.gone.add(m.from); windows.delete(m.from); } }
   else if (m.type === 'fragment' && m.url.split('#')[0] === K.url.split('#')[0]) hashTo(m.url,m.replace,null,false,true);
@@ -458,13 +507,17 @@ let windowSeq = 0;
 const named = new Map();
 expose('open', (u, t, f) => {
   let url;
-  try { url = u === undefined || str(u) === '' ? 'about:blank' : new URL(str(u), K.baseURL()).href; } catch { fail('SyntaxError', `Failed to execute 'open' on 'Window': Unable to open a window with invalid URL '${u}'.`); }
+  try { url = u === undefined || str(u) === '' ? 'about:blank' : new URL(str(u), entryBase()).href; } catch { fail('SyntaxError', `Failed to execute 'open' on 'Window': Unable to open a window with invalid URL '${u}'.`); }
   t = t === undefined ? '_blank' : str(t);
   const noopener = /\bno(opener|referrer)\b/.test(str(f === undefined ? '' : f));
+  const policy = f !== undefined && /\bnoreferrer\b/.test(str(f)) ? 'no-referrer' : undefined;
   if (t === '_self' || (!K.inFrame && (t === '_top' || t === '_parent'))) { goTo(url,false,null,false,true); return G; }
   if (K.inFrame && (t === '_top' || t === '_parent') && !K.may('top-navigation')) return null;
   if (t === '_top' || t === '_parent') { G[t.slice(1)].location = url; return G[t.slice(1)]; }
-  if (named.has(t) && !K.gone.has(named.get(t))) { const w = windows.get(named.get(t)); if (url !== 'about:blank') w.location = url; return w; }
+  const near = windowNear(t);
+  if (near === K) { if (url !== 'about:blank') goTo(url,false,null,false,true); return G; }
+  if (near) { if (url !== 'about:blank') near.navigateTarget(url, null, null, false, null); return near.window(); }
+  if (named.has(t) && !K.gone.has(named.get(t))) { const w = windows.get(named.get(t)); if (url !== 'about:blank') { const k = keeperOf(w); if (k) k.navigateTarget(url, null, null, false, null); else w.location = url; } return w; }
   if (K.frameNamed(t, url)) return K.frameWindow(K.frameNamed(t));
   if (!K.may('popups')) return null;
   // Features with a size ask for a window apart, of that size.
@@ -479,28 +532,27 @@ expose('open', (u, t, f) => {
   // A same-origin auxiliary window shares JavaScript objects with the
   // opener. Reserve a place before returning so even the initial blank
   // document is synchronously accessible. The host checks the final URL.
-  let slot = 0, win;
-  const initialURL = /^about:blank(?:#|$)/.test(url) || url.startsWith('javascript:');
+  let slot = 0, win, made;
+  const initialURL = isBlank(url) || url.startsWith('javascript:');
   const cspSandboxed = policies.some(d => d.has('sandbox'));
   const escapeSandbox = K.may('popups-to-escape-sandbox') && !cspSandboxed;
-  if (!noopener && !embedder && (!K.sandbox || escapeSandbox) &&
+  const placer = noopener ? null : popupPlacer();
+  if (placer && (!K.sandbox || escapeSandbox) &&
       ((/^https?:/.test(K.url) && (initialURL || escapeSandbox || new URL(url).origin === K.originHere())) ||
        (/^about:(?:blank|srcdoc)(?:#|$)/.test(K.url) && (initialURL || escapeSandbox)))) {
-    [slot,win] = $.place();
+    made = placer.placePopup(K);
+    ({slot, win} = made);
     windows.set(id,win);
-    popupPlaces.set(slot,id);
+    popupPlaces.set(slot,{id, gone:made.gone});
     K.realms = K.docs = true;
   }
-  $.post('open', JSON.stringify({ url: slot && initialURL ? 'about:blank' : url, id: noopener ? 0 : windowSeq, noopener, place:slot, size }));
+  $.post('open', JSON.stringify({ url: slot && !isBlank(url) && initialURL ? 'about:blank' : url, id: noopener ? 0 : windowSeq, noopener, place:slot, size, policy, gesture:K.userActive(), ...(lc(t) !== '_blank' && t !== '' ? { name:t } : {}), ...askedBy(true) }));
   if (slot) {
-    const inner = $.realm(slot, size ? size[0] : G.innerWidth, size ? size[1] : G.innerHeight);
-    inner.start('about:blank','',{opener:K.url,tabHistory:K.tabHistory});
+    const inner = made.make(size?.[0], size?.[1]);
+    inner.start(isBlank(url) ? url : 'about:blank','',{opener:K.url,...(lc(t) !== '_blank' ? { windowName:t } : {}),tabHistory:K.tabHistory,referrer:/^https?:/.test(K.url) ? K.url : ''});
     inner.boot();
     inner.readyState = 'complete';
-    if (initialURL && url !== 'about:blank') {
-      if (!url.startsWith('javascript:')) win.location.replace(url);
-      else if (K.inlineAllowed()) inner.runURL(url, true);
-    }
+    if (url.startsWith('javascript:') && K.inlineAllowed()) inner.runURL(url, true);
     return win;
   }
   return noopener ? null : windowFor(id, url);
@@ -623,7 +675,7 @@ expose('Audio', ctorFor('HTMLAudioElement', 'Audio', s => { const a = document.c
 // ------------------------------------------------- storage and cookies
 const STORE_LOCAL = $.symbol('store local');
 const makeStorage = kind => {
-  const m = localPopup && kind === 'sessionStorage' ? new Map(embedder.stores[kind]) :
+  const m = localPopup && kind === 'sessionStorage' ? new Map(popupOwner.stores[kind]) :
     embedder ? embedder.stores[kind] : new Map();
   K.stores[kind] = m;
   const api = Object.create(Storage.prototype);
@@ -698,6 +750,7 @@ const armRefresh = () => {
   task.timer = setTimeout(() => {
     if (task !== refreshTask || K.left) return;
     if (task.url === K.url && K.navigate) K.navigate({url:K.url,type:'reload'});
+    else if (task.url !== K.url && task.url.includes('#') && task.url.split('#')[0] === K.url.split('#')[0]) hashTo(task.url, task.seconds <= 1, null, false, true);
     else navigate(task.url, { replace:task.seconds <= 1, reason:task.reason });
   }, task.seconds * 1000);
 };
@@ -727,26 +780,43 @@ K.meta = (n, parsed) => {
     scheduleRefresh($.attr(n, 'content'), 'metaTagRefresh');
 };
 let unloading = false;
+// The documents in its frames are asked after a document itself.
+K.askBeforeUnload = () => {
+  if (hasWinListener('beforeunload')) fireDocument(new BeforeUnloadEvent('beforeunload', { cancelable:true }));
+  K.askFrames();
+};
 K.beforeUnload = () => {
   if (unloading) return false;
   unloading = true;
   try {
-    if (hasWinListener('beforeunload')) fire(G, new BeforeUnloadEvent('beforeunload', { cancelable:true }));
+    K.askBeforeUnload();
     cancelRefresh();
     flushHistoryScroll();
     if (K.readyState !== 'complete') stopParsing();
     return true;
   } finally { unloading = false; }
 };
+// The keeper of a window that shares this process, by its global object.
+const KEEPER = $.symbol('keeper');
+hide(G, KEEPER, K);
+const keeperOf = w => w === G ? K : w?.[KEEPER];
+// Relative URLs are resolved against the document whose code the browser
+// called, which need not be the one this window belongs to.
+const entryBase = () => K.realms && keeperOf($.incumbent(K.invokeListener, true))?.baseURL() || K.baseURL();
+// The document whose script asks for a navigation, if it is another one.
+const askedBy = (entry = false) => {
+  const k = K.realms && keeperOf($.incumbent(K.invokeListener, entry));
+  return k && k !== K && k.frameId ? {from:k.frameId} : null;
+};
 const navigate = (url, o, source = null, user = false, formData = null, explicit = false) => {
-  if (K.navigate) {
-    // During load, scripted redirects replace the current entry.
-    // Links and explicit targets push. Forms choose at submission time.
-    const replace = !!o?.replace || (!source && !user && !explicit && !K.loadComplete) ||
-      (url === K.url && !formData);
-    return K.navigate({url, type:replace ? 'replace' : 'push', source, user, formData, request:{...o,replace,user}});
-  }
-  loadDocument(url,o);
+  // During load, scripted redirects replace the current entry.
+  // Links and explicit targets push. Forms choose at submission time.
+  // Whatever follows an initial empty document takes its place.
+  const replace = !!o?.replace || K.initialBlank || (!source && !user && !explicit && !K.loadComplete) ||
+    (url === K.url && !formData && o?.method !== 'POST');
+  const request = {...o, replace, user, ...(source ? {policy:linkPolicy(source)} : askedBy())};
+  if (K.navigate) return K.navigate({url, type:replace ? 'replace' : 'push', source, user, formData, request});
+  loadDocument(url,request);
 };
 // The parent supplies srcdoc contents, sandbox flags and frame size.
 // Only the child can dispatch navigate and decide whether to proceed.
@@ -761,7 +831,7 @@ const loadDocument = (url, o) => {
   if (!K.beforeUnload()) return;
   // The host may not have assigned a context to an initial empty
   // document yet. Send its navigation through the embedding frame.
-  if (K.url === 'about:blank' && K.frameParent?.navigateInitialFrame(K.framePlace, url, o)) return;
+  if (K.initialBlank && K.frameParent?.navigateInitialFrame(K.framePlace, url, o)) return;
   if (K.frameParent) K.frameParent.frameNavigating(K.framePlace);
   K.lookForSwap();
   $.post('navigate', JSON.stringify({ url, ...o }));
@@ -837,8 +907,9 @@ const restoredEntry = e => ({
   key:e.key, id:e.id, other:e.other,
   navState:e.navState ?? undefined
 });
+K.isInitial = () => !!K.initialBlank;
 const restoreHistory = (session, url) => {
-  K.initialBlank = url === 'about:blank' && !session;
+  K.initialBlank = isBlank(url) && !session;
   histAt = session?.at ?? 0;
   if (session?.entries) {
     hist.length = 0;
@@ -882,6 +953,7 @@ const sameDoc = (url, state, push) => {
   writeHistory(url,state,push);
 };
 const writeHistory = (url, state, push, navState) => {
+  if (K.initialBlank) push = false;
   const h = hist[histAt], entry = historyEntry(url, state, h.restoration);
   currentState = null;
   entry.navState = navState;
@@ -926,7 +998,7 @@ K.runURL = (url, initial = false) => {
     if (typeof v === 'string') {
       if (K.frameParent && !initial) {
         // Leave the listeners attached through pagehide and unload.
-        K.frameParent.replaceFrame(K.framePlace,K.url,v);
+        K.frameParent.replaceFrame(K.framePlace,K.url,v.toWellFormed());
         return;
       }
       if (initial) {
@@ -939,8 +1011,17 @@ K.runURL = (url, initial = false) => {
         expose('document', document);
         K.located(document);
       }
+      if (K.contentType !== 'text/html') {
+        // What it says is HTML, whatever was here before.
+        K.contentType = 'text/html';
+        K.charset = 'UTF-8';
+        K.mainXML = false;
+        parser.xml = null;
+        $.setState(document, $.state(document) & ~(XML_OWNER | 16384));
+        Object.setPrototypeOf(document, HTMLDocument.prototype);
+      }
       K.open(document, initial);
-      K.write(document, v);
+      K.write(document, v.toWellFormed());
       K.close(document);
     } else if (initial) finishLoad();
   });
@@ -956,9 +1037,9 @@ const checkPopupNavigation = opener => {
   fail('SecurityError', 'This sandboxed document did not open the popup.');
 };
 const goTo = (u, replace, source = null, user = false, explicit = false) => {
-  if (localPopup) checkPopupNavigation(embedder.window());
+  if (localPopup) checkPopupNavigation(popupOwner.window());
   let t;
-  try { t = new URL(str(u), K.baseURL()); } catch { fail('SyntaxError', `'${u}' is not a valid URL.`); }
+  try { t = new URL(str(u), source ? K.baseURL() : entryBase()); } catch { fail('SyntaxError', `'${u}' is not a valid URL.`); }
   if (t.protocol === 'javascript:') { K.runURL(t.href); return; }
   const cur = new URL(K.url);
   if (t.href.includes('#') && t.href.split('#')[0] === cur.href.split('#')[0]) { hashTo(t.href, replace, source, user, explicit); return; }
@@ -972,8 +1053,7 @@ let pendingDirective = null;
 const updateFragmentTarget = (href, restore = false) => {
   const visible = fragmentURL(href);
   const raw = new URL(visible).hash.slice(1);
-  let id = raw;
-  try { id = decodeURIComponent(raw); } catch {}
+  const id = fragmentId(raw);
   const directive = !restore && visible !== href;
   const ranges = directive ? K.matchFragments(href) : [];
   pendingDirective = !restore && !K.loaded && directive && !ranges.length ? href : null;
@@ -991,13 +1071,26 @@ const updateFragmentTarget = (href, restore = false) => {
   return { n, id, range };
 };
 const hashTo = (href, replace, source = null, user = false, explicit = false) => {
-  if (K.navigate && href !== K.url) return K.navigate({url:href, type:replace || (!source && !explicit && !K.loadComplete) ? 'replace' : 'push', fragment:true, source, user});
+  replace = replace || href === K.url || K.initialBlank || (!source && !explicit && !K.loadComplete);
+  if (K.navigate) return K.navigate({url:href, type:replace ? 'replace' : 'push', fragment:true, source, user});
+  changeFragment(href, replace);
+};
+// Navigating to the fragment a document is at already is a step as well, of
+// which only popstate tells.
+const changeFragment = (href, replace) => {
   const old = K.url;
-  if (href !== old) writeHistory(href, null, !replace && !K.initialBlank, hist[histAt].navState);
+  writeHistory(href, null, !replace, hist[histAt].navState);
+  if (hasWinListener('popstate')) fire(G, new PopStateEvent('popstate', { state:null }));
+  if (K.left) return;
   K.revealFragment(updateFragmentTarget(href));
   if (href !== old) queueTask(() => fire(G, new HashChangeEvent('hashchange', { oldURL: old, newURL: href })));
 };
-class Location { get href() { return K.url; } set href(v) { goTo(v); } assign(u) { goTo(u); } replace(u) { goTo(u, true); } reload() { if (K.inFrame && K.url === 'about:blank') return; if (K.navigate) K.navigate({url:K.url,type:'reload'}); else $.post('reload', '{}'); } toString() { return K.url; } get ancestorOrigins() { return []; } }
+let ancestorList = null;
+class Location { get href() { return K.url; } set href(v) { goTo(v); } assign(u) { goTo(u); } replace(u) { goTo(u, true); } reload() { if (K.inFrame && K.url === 'about:blank') return; if (K.navigate) K.navigate({url:K.url,type:'reload'}); else $.post('reload', '{}'); } toString() { return K.url; } get ancestorOrigins() {
+  const list = K.left ? [] : K.ancestors || [];
+  if (!ancestorList || ancestorList.of !== list && (list.length || ancestorList.of.length)) ancestorList = { of:list, names:domStrings(list) };
+  return ancestorList.names;
+} }
 let locUrl = null, locRec = null;
 const locState = () => {
   const u = K.url;
@@ -1008,7 +1101,7 @@ const locState = () => {
   const defLoc = (p, get) => {
     Object.defineProperty(Location.prototype, p, {
       get,
-      set(v) { const u = new URL(K.url); u[p] = v; if (p === 'hash') hashTo(u.href); else goTo(u.href); },
+      set(v) { const u = new URL(K.url); const was = u.hash; u[p] = v; if (p !== 'hash') goTo(u.href); else if (u.hash !== was) hashTo(u.href); },
       configurable: true,
       enumerable: true,
     });
@@ -1525,9 +1618,7 @@ const drawingOf = (r, depth = 0) => {
       if (sub.image) $.showImage(n, sub.image[0]);
       else {
         const child = drawingOf(sub, depth + 1);
-        let frag = '';
-        try { frag = decodeURIComponent(url.hash.slice(1)); } catch {}
-        if (child) $.showImage(n, child, frag);
+        if (child) $.showImage(n, child, fragmentId(url.hash.slice(1)));
       }
     }
   }
@@ -1608,7 +1699,7 @@ const runImageUpdate = (n, force) => {
   const info = hide(n, imageInfo, { done: false, ok: false, w: 0, h: 0, url, src: s, currentSrc: url, key, density });
   const here = imageLoads.get(key)?.result;
   let frag = '';
-  try { frag = decodeURIComponent(new URL(url).hash.slice(1)); } catch {}
+  try { frag = fragmentId(new URL(url).hash.slice(1)); } catch {}
   const show = r => {
     if (n[imageInfo] !== info || ($.name(n) === 'video' && n[MOVIE]?.pixels && !n[MOVIE].poster)) return;
     info.done = true;
@@ -1934,6 +2025,7 @@ const stopParsing = () => {
   setReady('complete');
 };
 K.stopLoading = () => {
+  plannedForms.delete(G);
   if (K.abortNavigation) K.abortNavigation();
   cancelRefresh();
   const loading = K.readyState !== 'complete';
@@ -2338,6 +2430,11 @@ const clearDocumentListeners = (d, keepWindow = false) => {
   }
 };
 K.open = (d, keepWindow = false) => {
+  if (d === document && K.initialBlank && !parser.constructing && !unloading) {
+    // What is written into it makes a document of its own.
+    K.initialBlank = false;
+    $.post('replaceInitial', '{}');
+  }
   if (d === document && parser.constructing) fail('InvalidStateError', 'The parser is constructing a custom element');
   const replacing = d === document && parser.network && !parser.busy;
   if (d === document && (unloading || parser.aborted || (parser.on && !replacing) || parser.level)) return;
@@ -2392,8 +2489,11 @@ K.close = d => {
 const WRITTEN = $.symbol('written');
 const finishLoad = () => {
   const firstFrame = initialScript;
+  // The empty document that a frame or popup starts with tells nobody.
+  const still = K.initialBlank && !firstFrame && (K.inFrame || !!K.opener);
   initialScript = false;
-  if (pendingDirective) {
+  // Only text is searched for what a directive says.
+  if (pendingDirective && /^text\/(?:html|plain)$/.test(K.contentType)) {
     const target = updateFragmentTarget(pendingDirective);
     pendingDirective = null;
     if (target.n) K.revealFragment(target);
@@ -2401,12 +2501,12 @@ const finishLoad = () => {
     const target = updateFragmentTarget(K.url);
     if (target.n && initialHash === K.url) K.revealFragment(target);
   }
-  initialHash = null;
+  initialHash = pendingDirective = null;
   K.loaded = true;
   K.svgEpoch = K.now();
   if (svgTracks.size) svgSample();
   K.times.domComplete = K.now(); setReady('complete');
-  K.times.loadEventStart = K.now(); if (hasWinListener('load')) fire(G, new Event('load')); K.times.loadEventEnd = K.now();
+  K.times.loadEventStart = K.now(); if (!still && hasWinListener('load')) fireDocument(new Event('load')); K.times.loadEventEnd = K.now();
   K.finishNavigationTiming();
   if (K.svgObject && K.contentType === 'image/svg+xml') K.sendIntrinsic();
   if (K.inFrame) K.sizeFrame(true);
@@ -2414,10 +2514,10 @@ const finishLoad = () => {
   if (firstFrame) embedder.initialFrameLoaded(K.framePlace);
   else if (K.frameParent && K.localLoad)
     K.frameParent.localFrameLoaded(K.framePlace, K);
-  // Navigation from the embedding element's load listener still
-  // replaces this entry, even after the child's window load ended.
+  if (!still && !K.left && hasWinListener('pageshow')) fireDocument(new PageTransitionEvent('pageshow', { bubbles:true, cancelable:true }));
+  // Navigation from the load listener of the embedding element or from
+  // pageshow still replaces this entry.
   K.loadComplete = true;
-  if (!K.left && hasWinListener('pageshow')) fire(G, new PageTransitionEvent('pageshow'));
   if (!K.left && initialPosition) restorePosition(true);
   if (!K.revealed && hasWinListener('pagereveal')) scheduleFrame();
   // Nothing is worked out for this alone, since most pages have no use for it.
@@ -2516,14 +2616,16 @@ K.start = (url, html, o) => {
   K.tabHistory = o.tabHistory;
   if (K.frameParent) K.historyGroup = K.frameParent.historyGroup;
   if (o.histLen) K.historyChanged({at:o.histIndex, length:o.histLen});
+  if (o.windowName !== undefined) windowName = o.windowName;
   restoreHistory(o.session, url);
   K.refreshActivation?.();
   K.lastModified = o.lastModified ?? null;
   if (o.refresh) scheduleRefresh(o.refresh, 'httpHeaderRefresh');
-  // Only process initial text directives in a top-level browsing context.
+  // Only process initial text directives in a top-level browsing context,
+  // which nobody else opened unless the user made them.
   // Same-document navigations can subsequently indicate text in a frame.
-  pendingDirective = url !== K.url && !embedder && !o.frame && !o.opener ? url : null;
-  if (K.url.includes('#')) { let id = K.url.slice(K.url.indexOf('#') + 1); try { id = decodeURIComponent(id); } catch {} $.target(id || null); } else $.target(null);
+  pendingDirective = url !== K.url && !o.frame && (!o.opener || o.gesture) ? url : null;
+  if (K.url.includes('#')) $.target(fragmentId(K.url.slice(K.url.indexOf('#') + 1)) || null); else $.target(null);
   for (const [k, v] of o.cookies || []) cookies.set(k, v);
   if (!embedder || localPopup) for (const kind of ['localStorage', 'sessionStorage']) {
     const s = G[kind];
@@ -2568,7 +2670,9 @@ K.start = (url, html, o) => {
   parser.closed = !parser.network;
   parser.rest = html;
   K.srcdoc = !!o.frame && url === 'about:srcdoc';
-  $.parseOpen(document, false, K.srcdoc);
+  // Neither has a doctype, and neither is in quirks mode.
+  const standards = K.srcdoc || !/html/.test(K.contentType);
+  $.parseOpen(document, false, standards);
 };
 // Asks the host for something and waits for the answer.
 K.ask = (what, o) => JSON.parse($.dialog('sync', JSON.stringify({ what, ...o }), '') || '{"error":"net::ERR_FAILED"}');

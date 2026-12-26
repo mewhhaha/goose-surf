@@ -285,7 +285,7 @@ try{
   const firstPixels=await screenshot();
   assert.deepEqual(await click(12),[],'Canceled click must never propose a navigation');
   assert.deepEqual(await state(),{...a,clicks:1});
-  assert.deepEqual(await click(36),[{post:'navigate',data:{url:second,replace:false}}]);
+  assert.deepEqual(await click(36),[{post:'navigate',data:{url:second,replace:false,user:true}}]);
   assert.deepEqual(await state(),{...a,clicks:1},'A request is not a document commit');
   await commit(second,2);
   assert.deepEqual(await state(),{url:second,title:'Second',clicks:null});

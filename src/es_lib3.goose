@@ -989,6 +989,15 @@ recursive fn proxy_trap(es: Es&, p: i64, name: i64) -> Val, bool {
     return t, true;
 }
 
+// The trap for one key. A trap of the page doesn't learn the symbols of the
+// prelude, so they go to the target as if there were none.
+recursive fn proxy_key_trap(es: Es&, p: i64, name: i64, key: i64) -> Val, bool {
+    let t, ok = proxy_trap(es, p, name);
+    if ok && t.k == VK_OBJ && unseen_key(es, key) &&
+        !(es.objs[t.r].cls == OC_FUNC && is_prelude(es, es.objs[t.r].a)) { return v_undef(), true; }
+    return t, ok;
+}
+
 recursive fn proxy_check_value(es: Es&, target: i64, key: i64, value: Val, write: bool) -> bool {
     if es.objs[target].cls == OC_PLAIN {
         let p = own(es, target, key);
@@ -1016,7 +1025,7 @@ recursive fn proxy_can_hide(es: Es&, target: i64, current: Val) -> bool {
 
 recursive fn proxy_get(es: Es&, p: i64, key: i64, receiver: Val) -> Val, bool {
     let handler = es.objs[p].b;
-    let t, ok = proxy_trap(es, p, atom(es, "get"));
+    let t, ok = proxy_key_trap(es, p, atom(es, "get"), key);
     if !ok { return v_undef(), false; }
     let target = es.objs[p].a;
     if t.k == VK_UNDEF { return get_from(es, target, key, receiver); }
@@ -1029,7 +1038,7 @@ recursive fn proxy_get(es: Es&, p: i64, key: i64, receiver: Val) -> Val, bool {
 }
 recursive fn proxy_set(es: Es&, p: i64, key: i64, v: Val, receiver: Val) -> bool {
     let handler = es.objs[p].b;
-    let t, ok = proxy_trap(es, p, atom(es, "set"));
+    let t, ok = proxy_key_trap(es, p, atom(es, "set"), key);
     if !ok { return false; }
     let target = es.objs[p].a;
     if t.k == VK_UNDEF { return set_on(es, target, key, v, receiver); }
@@ -1044,7 +1053,7 @@ recursive fn proxy_set(es: Es&, p: i64, key: i64, v: Val, receiver: Val) -> bool
 }
 recursive fn proxy_has(es: Es&, p: i64, key: i64) -> bool, bool {
     let handler = es.objs[p].b;
-    let t, ok = proxy_trap(es, p, atom(es, "has"));
+    let t, ok = proxy_key_trap(es, p, atom(es, "has"), key);
     if !ok { return false, false; }
     let target = es.objs[p].a;
     if t.k == VK_UNDEF { return has_property(es, target, key); }
@@ -1061,7 +1070,7 @@ recursive fn delete_result(es: Es&, p: i64, key: i64) -> bool, bool {
     if es.objs[p].cls != OC_PROXY { return delete_prop(es, p, key), true; }
     let handler = es.objs[p].b;
     let target = es.objs[p].a;
-    let t, ok = proxy_trap(es, p, atom(es, "deleteProperty"));
+    let t, ok = proxy_key_trap(es, p, atom(es, "deleteProperty"), key);
     if !ok { return false, false; }
     if t.k == VK_UNDEF { return delete_result(es, target, key); }
     let r, called = call2(es, t, v_obj(handler), v_obj(target), key_to_val(es, key));
@@ -1192,7 +1201,7 @@ recursive fn proxy_call(es: Es&, p: i64, argbase: i64, argc: i64, construct: boo
 recursive fn proxy_get_own_descriptor(es: Es&, p: i64, key: i64) -> Val, bool {
     let handler = es.objs[p].b;
     let target = es.objs[p].a;
-    let t, ok = proxy_trap(es, p, atom(es, "getOwnPropertyDescriptor"));
+    let t, ok = proxy_key_trap(es, p, atom(es, "getOwnPropertyDescriptor"), key);
     if !ok { return v_undef(), false; }
     if t.k == VK_UNDEF { return from_property_descriptor(es, target, key); }
     let r, called = call2(es, t, v_obj(handler), v_obj(target), key_to_val(es, key));

@@ -255,6 +255,7 @@ const activationSnapshot = () => {
   const a = activationState();
   return { hasBeenActive: !!a.ever, isActive: activationLive(a) };
 };
+K.userActive = () => activationLive(activationState());
 class UserActivation {
   constructor() { illegal(); }
   get hasBeenActive() { return navOwn(this, UserActivation).hasBeenActive ?? !!activationState().ever; }

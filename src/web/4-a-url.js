@@ -775,6 +775,8 @@ const partsOn = (proto, read, write, names = Object.keys(urlParts)) => { for (co
 let ownedURLs;
 const blobs = K.blobs = embedder ? embedder.blobs : new Map();
 
+// The id that a fragment names: bytes that aren't UTF-8 become U+FFFD.
+const fragmentId = s => (s.includes('%') ? unutf8(unpct(s)) : s);
 const decodeForm = s => unutf8(unpct(s.replace(/\+/g, ' ')));
 const decodeFormBytes = s => unutf8(s.replace(/\+/g, ' ').replace(/%[\da-f]{2}/gi, h => String.fromCharCode(parseInt(h.slice(1), 16))));
 const encodeForm = s => {

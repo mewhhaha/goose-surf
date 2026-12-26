@@ -283,7 +283,8 @@ class IDBTransaction extends EventTarget {
 }
 tag(IDBTransaction, 'IDBTransaction');
 onHandlers(IDBTransaction.prototype, ['abort', 'complete', 'error']);
-const idbNames = list => { const l = [...new Set(list)].sort(); const o = Object.create(DOMStringList.prototype); o._l = l; return o; };
+const domStrings = l => { const o = Object.create(DOMStringList.prototype); hide(o, '_l', l); for (let i = 0; i < l.length; i++) Object.defineProperty(o, i, { value: l[i], enumerable: true, configurable: true }); return o; };
+const idbNames = list => { const o = Object.create(DOMStringList.prototype); o._l = [...new Set(list)].sort(); return o; };
 class DOMStringList {
   constructor() { illegal(); }
   get length() { return this._l.length; }
