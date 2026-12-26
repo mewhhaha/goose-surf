@@ -1152,6 +1152,7 @@ recursive fn native_realm(es: Es&, id: i64, a0: Val, a1: Val, a2: Val) -> Val, b
         let hit = es.hidden_syms.get(k);
         if hit { return v_sym(hit), true; }
         let s = sym_new(es, k);
+        es.syms[s].private_kind = 3;
         es.hidden_syms.insert(k, s);
         return v_sym(s), true;
     }

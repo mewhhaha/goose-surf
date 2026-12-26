@@ -262,3 +262,65 @@ export const textInOpenedWindows = ({ page }) => withSites(async near => {
   await page.waitForFunction('seen.length === 2');
   assert.deepEqual(await page.evaluate('seen'), [false, true]);
 });
+// A frame that goes doesn't keep the windows it opened from closing.
+export const windowsOfRemovedFrames = ({ page }) => withSites(async (near, far) => {
+  await page.goto(near + '/one');
+  const before = page.context().pages().length;
+  for (const url of ['', '/two', far + '/two']) {
+    const closed = await page.evaluate(async url => {
+      const f = document.createElement('iframe');
+      document.body.append(f);
+      const w = f.contentWindow.open(url);
+      f.remove();
+      await new Promise(r => setTimeout(r, 100));
+      const open = !w.closed;
+      w.close();
+      return open && w.closed;
+    }, url);
+    assert.ok(closed, url);
+  }
+  for (let i = 0; i < 100 && page.context().pages().length > before; i++) await new Promise(r => setTimeout(r, 20));
+  assert.equal(page.context().pages().length, before);
+});
+// What the browser's own scripts keep on objects stays out of a page's sight,
+// also when it replaces built-in functions or puts proxies in their way.
+export const hiddenInternals = ({ page }) => withSites(async near => {
+  await page.goto(near + inPage('<iframe name="inner" src="/one"></iframe><input id="i"><div id="d"></div>'));
+  assert.deepEqual(await page.evaluate(async () => {
+    const known = new Set(Reflect.ownKeys(Symbol).map(k => Symbol[k])), seen = new Set(), reflect = Object.fromEntries(Reflect.ownKeys(Reflect).map(k => [k, Reflect[k]]));
+    let busy = false;
+    const note = (where, v) => {
+      if (busy) return;
+      busy = true;
+      look(where, v);
+      busy = false;
+    };
+    const look = (where, v) => {
+      if (typeof v === 'symbol' && !known.has(v)) seen.add(where + ' ' + String(v));
+      if (typeof v !== 'object' || !v || v instanceof Node) return;
+      for (const o of [v, v.inner]) if (o && typeof o === 'object' && 'hostAsk' in o) seen.add(where + ' internals');
+    };
+    for (const C of [Map, WeakMap, Set, Array]) for (const m of ['get', 'set', 'has', 'add', 'delete', 'push', 'find', 'map', 'filter']) {
+      const old = C.prototype[m];
+      if (old) C.prototype[m] = function (...a) {
+        const r = reflect.apply(old, this, a);
+        for (let i = 0; i < a.length; i++) note(C.name + '.' + m, a[i]);
+        note(C.name + '.' + m + ' result', r);
+        return r;
+      };
+    }
+    const traps = {};
+    for (const t of ['get', 'set', 'has', 'defineProperty', 'deleteProperty', 'getOwnPropertyDescriptor']) traps[t] = (...a) => { note(t, a[1]); return reflect[t](...a); };
+    const d = document.getElementById('d'), i = document.getElementById('i');
+    for (const n of [d, i, document]) Object.setPrototypeOf(n, new Proxy(Object.getPrototypeOf(n), traps));
+    d.addEventListener('click', () => {}); d.click(); i.focus(); i.value = 'x'; i.select(); d.attachShadow({ mode: 'closed' });
+    const w = open('/two', 'other'), f = document.createElement('iframe');
+    document.body.append(f); f.src = '/two'; open('/two', 'inner');
+    await new Promise(r => { f.onload = r; });
+    for (const o of [window, document, d, i, w, f.contentWindow, new Event('a'), new Response(''), new MessageChannel().port1, navigator, history, location])
+      for (const k of Object.getOwnPropertySymbols(o)) note('own', k);
+    try { structuredClone(new Proxy({}, traps)); } catch {}
+    w.close();
+    return [...seen];
+  }), []);
+});

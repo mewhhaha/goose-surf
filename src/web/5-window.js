@@ -119,7 +119,7 @@ Object.setPrototypeOf(Window.prototype, wpProxy);
 const vp = () => $.viewport();
 getter('innerWidth', () => $.viewport(true)[0]); getter('innerHeight', () => $.viewport(true)[1]); getter('outerWidth', () => vp()[0]); getter('outerHeight', () => vp()[1]);
 getter('scrollX', () => vp()[2]); getter('scrollY', () => vp()[3]); getter('pageXOffset', () => vp()[2]); getter('pageYOffset', () => vp()[3]); getter('devicePixelRatio', () => vp()[4]);
-getter('screenX', () => 0); getter('screenY', () => 0); getter('screenLeft', () => 0); getter('screenTop', () => 0); getter('length', () => K.frameCount()); roGetter('closed', () => !!K.left);
+getter('screenX', () => 0); getter('screenY', () => 0); getter('screenLeft', () => 0); getter('screenTop', () => 0); getter('length', () => K.frameCount()); roGetter('closed', () => !!K.left || !!K.closing);
 getter('event', () => K.currentEvent);
 getter('origin', () => K.originHere()); roGetter('isSecureContext', () => /^(https|wss|file):|^http:\/\/(localhost|127\.|\[::1\]|[^/:]*\.localhost[:/])/.test(/^(about|blob|data):/.test(K.url) ? (embedder ? embedder.siteURL() : K.base || 'https:') : K.url));
 roGetter('frameElement', () => (K.frameParent && !K.left && sameDomain(K.frameParent) ? K.frameParent.elementAt(K.framePlace) : null));
@@ -327,11 +327,14 @@ expose('print', function print() { checkGlobal(this); });
 expose('stop', function stop() { checkGlobal(this); K.stopLoading(); });
 expose('focus', function focus() { checkGlobal(this); K.focusWindow(); });
 expose('blur', function blur() { checkGlobal(this); });
-K.closeTop = () => K.frameParent ? K.frameParent.closeTop() : $.post('close', '{}');
+K.closeTop = () => {
+  if (K.frameParent) return K.frameParent.closeTop();
+  if (localPopup || K.opener) K.closing = true;
+  $.post('close', '{}');
+};
 expose('close', function () {
   // A child can call its own close method with the popup as receiver.
-  if (K.frameParent && this === K.top()) return K.closeTop();
-  $.post('close', '{}');
+  if (!K.frameParent || this === K.top()) K.closeTop();
 });
 // Another page's window, as far as a page in another process can see it.
 const CROSS_SAFE = new Set(['window', 'self', 'frames', 'parent', 'top', 'location', 'closed', 'opener', 'close', 'focus', 'blur', 'postMessage', 'length', 'then', Symbol.toStringTag, Symbol.hasInstance]);
@@ -444,13 +447,15 @@ const windowNamed = id => {
 const popupPlaces = new Map();
 // The page's own document makes the places for the windows that its frames
 // open too, so that they stay when such a frame goes.
-const popupOwners = new Map();
-K.popupOwner = slot => popupOwners.get(slot);
+const popupOwners = Object.create(null); // no methods that a page can replace
+const popupWindows = Object.create(null);
+K.popupOwner = slot => popupOwners[slot];
 K.placePopup = owner => {
   const [slot, win] = $.place();
-  popupOwners.set(slot, owner);
+  popupOwners[slot] = owner;
+  popupWindows[slot] = win;
   K.realms = K.docs = true;
-  return { slot, win, make:(w, h) => $.realm(slot, w || G.innerWidth, h || G.innerHeight), gone:() => popupOwners.delete(slot) };
+  return { slot, win, make:(w, h) => $.realm(slot, w || G.innerWidth, h || G.innerHeight), gone:() => { delete popupOwners[slot]; delete popupWindows[slot]; } };
 };
 K.placesPopups = () => !embedder && !K.inFrame;
 const popupOwner = embedder?.popupOwner($.embedder()[1]);
@@ -461,17 +466,29 @@ const popupPlacer = () => {
   while (k.frameParent && !k.left && k.frameParent.originHere() === K.originHere()) k = k.frameParent;
   return k.placesPopups() ? k : null;
 };
+const dropPopup = (slot, w) => {
+  keeperOf(w)?.leave?.(true);
+  $.realmGone(slot); // its things move out of the window, which stays in use
+  $.wipe(w);
+  $.realmGone(slot, true);
+};
 K.windowEvent = m => {
   if (m.from && (m.type === 'remote' || m.type === 'closed')) {
     for (const [slot,{id,gone}] of popupPlaces) if (id === m.from) {
       const w = windows.get(id);
-      $.realmGone(slot);
-      $.wipe(w);
+      dropPopup(slot,w);
       windowFor(id,m.url || '',w);
       popupPlaces.delete(slot);
       gone();
       break;
     }
+  }
+  // The document that opened it is gone, so this one takes it down.
+  if (m.place && popupWindows[m.place]) {
+    const w = popupWindows[m.place];
+    dropPopup(m.place,w);
+    windowFor(m.from, m.url || '', w);
+    delete popupOwners[m.place]; delete popupWindows[m.place];
   }
   if (m.type === 'closed') { if (m.from) { K.gone.add(m.from); windows.delete(m.from); } }
   else if (m.type === 'fragment' && m.url.split('#')[0] === K.url.split('#')[0]) hashTo(m.url,m.replace,null,false,true);

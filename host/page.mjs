@@ -156,6 +156,7 @@ export class Page {
     this.network = new PageNetwork(this);
     this.main = this.focused = new Frame(this);
     this.main.windowName = this.windowName;
+    if (this.popup) this.placed = {engine:this.popup.engine, place:this.popup.place};
     this.main.commit({ url: this.popup?.url ?? 'about:blank', html: '', mime: 'text/html', referrer: this.popup?.site, loaderId: this.main.loaderId, keep: !!this.popup, lazy: !this.popup && !this.opener });
   }
 
@@ -204,6 +205,15 @@ export class Page {
   get openerFrame() {
     const parent = this.openerReachable && this.browser.page(this.opener);
     return parent ? parent.#frames.get(this.openerNumber) : undefined;
+  }
+  // The frame may be gone by now, or have another document. Then the one
+  // that made the place for this window clears it.
+  tellOpener(event) {
+    const {placed} = this;
+    this.openerFrame?.windowEvent(this.main, event);
+    if (placed?.engine.hasScripts)
+      placed.engine.fetched(-1, {window:{...event, from:`page:${this.id}`, place:placed.place}});
+    if (placed) placed.place = 0;
   }
   get id() { return this.main.id; }
   get url() { return this.main.url; }

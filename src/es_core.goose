@@ -192,9 +192,15 @@ struct Str {
 struct Room { lo0: i32, lo: i32, hi: i32, hi0: i32 }
 
 // A private name is a fresh, unobservable key on every class evaluation.
-// Its private kind is 1 for a field, 2 for a method or accessor.
+// Its private kind is 1 for a field, 2 for a method or accessor. 3 is a
+// symbol of the prelude: an ordinary key there, which pages never get to see.
 struct Sym { desc: i64 = -1, registered: bool = false, private_kind: u8 = 0 }
 fn private_key(es: const Es&, k: i64) -> bool {
+    if k >= 0 { return false; }
+    let kind = es.syms[key_sym_id(k)].private_kind;
+    return kind == 1 || kind == 2;
+}
+fn unseen_key(es: const Es&, k: i64) -> bool {
     return k < 0 && es.syms[key_sym_id(k)].private_kind != 0;
 }
 

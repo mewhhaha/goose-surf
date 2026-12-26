@@ -3,7 +3,10 @@
 // this one, and has the frame's place here; others are in processes of their
 // own.
 const FRAME = $.symbol('frame');
-const frames = new Map(); // key -> {el, place, win, inner, remote, loading, size}
+// The keeper of the document in a frame of this process. A page that replaces
+// the methods of Map gets the records, so what is in here must be unseen.
+const INNER = $.symbol('inner keeper');
+const frames = new Map(); // key -> {el, place, win, [INNER], remote, loading, size}
 let frameSeq = 0;
 K.frameCount = () => K.left ? 0 : frames.size;
 // Window indices follow browsing context creation order, including
@@ -21,8 +24,8 @@ const frameView = (n, win) => {
   if (!f || K.left) return null;
   if (!f.place || f.remote) return win ? windowFor(`frame:${K.frameKey(n)}`, n.src) : null;
   fillFrame(f);
-  if (f.inner && !sameDomain(f.inner)) return win ? windowFor(`frame:${K.frameKey(n)}`, n.src) : null;
-  return win ? f.win : f.inner ? f.inner.document : null;
+  if (f[INNER] && !sameDomain(f[INNER])) return win ? windowFor(`frame:${K.frameKey(n)}`, n.src) : null;
+  return win ? f.win : f[INNER] ? f[INNER].document : null;
 };
 hide(Document.prototype, FRAME_VIEW, frameView);
 const frameAccess = (n, win) => {
@@ -42,22 +45,22 @@ const ancestorsIn = (n, own) => {
 };
 // Makes the empty document that a frame has until it loads another.
 const fillFrame = f => {
-  if (!f || !f.place || f.inner || f.remote) return;
-  f.inner = $.realm(f.place, f.size);
+  if (!f || !f.place || f[INNER] || f.remote) return;
+  f[INNER] = $.realm(f.place, f.size);
   const srcAttr = $.attr(f.el, 'src');
   const initialPending = srcAttr !== null && srcAttr.trim() !== '' && !/^about:blank(?:[?#]|$)/i.test(srcAttr.trim());
-  f.inner.start(f.blank || 'about:blank', '', { tabHistory:K.tabHistory, frame: { name: frameName(f.el), ancestors: ancestorsIn(f.el, K.originHere()) }, sandbox: sandboxed(f.el), allow: $.attr(f.el, 'allow'), allowfullscreen: $.attr(f.el, 'allowfullscreen') !== null, initialPending });
-  f.inner.boot();
-  f.inner.readyState = 'complete';
+  f[INNER].start(f.blank || 'about:blank', '', { tabHistory:K.tabHistory, frame: { name: frameName(f.el), ancestors: ancestorsIn(f.el, K.originHere()) }, sandbox: sandboxed(f.el), allow: $.attr(f.el, 'allow'), allowfullscreen: $.attr(f.el, 'allowfullscreen') !== null, initialPending });
+  f[INNER].boot();
+  f[INNER].readyState = 'complete';
 };
 // The window in a frame can take another name than its element gives it.
 // An id alone, which `name` tells too, still leads to the element.
-K.namesFrame = (n, name) => $.attr(n, 'name') === name || (name !== '' && $.attr(n, 'id') !== name && frameOf(n)?.inner?.windowName?.() === name);
+K.namesFrame = (n, name) => $.attr(n, 'name') === name || (name !== '' && $.attr(n, 'id') !== name && frameOf(n)?.[INNER]?.windowName?.() === name);
 const frameName = n => $.attr(n, 'name') || $.attr(n, 'id') || '';
 // What documents in the frames ask.
 K.elementAt = place => { for (const f of frames.values()) if (f.place === place) return f.el; return null; };
 K.window = () => G;
-K.checkChildMedia = () => { for (const f of frames.values()) f.inner?.checkMedia?.(); };
+K.checkChildMedia = () => { for (const f of frames.values()) f[INNER]?.checkMedia?.(); };
 K.top = () => (K.remoteParent ? embedder.top() : K.frameParent ? K.frameParent.top() : K.inFrame ? windowFor('top', '') : G);
 // Child windows below a remote frame, in browsing context creation order.
 // Only the host can commit a document to a reserved same-origin place.
@@ -77,14 +80,14 @@ K.remoteIndex = (id, index) => {
   const children = nestedWindows.get(id);
   if (!children || index >= children.size) return undefined;
   const entry = Array.from(children.values())[index];
-  return entry.inner && sameDomain(entry.inner) ? entry.win : windowFor(entry.id, '');
+  return entry[INNER] && sameDomain(entry[INNER]) ? entry.win : windowFor(entry.id, '');
 };
 // A grandchild sees the same parent window as the outer document. Send
 // the message from the calling realm so the parent can reply to its source.
 K.nestedSender = (id, caller) => {
   const children = nestedWindows.get(id);
   if (children) for (const entry of children.values()) {
-    if (entry.win === caller && entry.inner && !entry.inner.left) return entry.inner;
+    if (entry.win === caller && entry[INNER] && !entry[INNER].left) return entry[INNER];
   }
 };
 K.messageParent = payload => $.post('window', JSON.stringify({to:'parent', type:'message', ...payload}));
@@ -95,7 +98,7 @@ const outerWindow = ({action,key,number}) => {
     if (!frames.has(key) || K.left) return 0;
     if (!children) nestedWindows.set(id, children = new Map());
     const [place, win] = $.place(true);
-    const entry = { place, win, id:'nested:' + number, inner:null };
+    const entry = { place, win, id:'nested:' + number, [INNER]:null };
     windowFor(entry.id, '', win);
     outerPlaces.set(place, entry);
     children.set(number, entry);
@@ -104,7 +107,7 @@ const outerWindow = ({action,key,number}) => {
   const entry = children?.get(number);
   if (!entry) return;
   const remove = action === 'remove';
-  entry.inner?.leave(true);
+  entry[INNER]?.leave(true);
   $.realmGone(entry.place, remove);
   if (remove) {
     outerPlaces.delete(entry.place);
@@ -113,7 +116,7 @@ const outerWindow = ({action,key,number}) => {
     K.gone.add(entry.id);
     windows.delete(entry.id);
   } else {
-    entry.inner = null;
+    entry[INNER] = null;
     $.wipe(entry.win);
     windowFor(entry.id, '', entry.win);
   }
@@ -121,14 +124,14 @@ const outerWindow = ({action,key,number}) => {
 K.frameRealm = (place, hooks) => {
   const nested = outerPlaces.get(place);
   if (nested) {
-    nested.inner = hooks;
+    nested[INNER] = hooks;
     windows.delete(nested.id);
     return;
   }
   for (const f of frames.values()) if (f.place === place) {
-    if (!focusOwner.current && f.inner?.leftFocused) focusOwner.current = hooks;
+    if (!focusOwner.current && f[INNER]?.leftFocused) focusOwner.current = hooks;
     if (f.remote) windows.delete('frame:' + K.frameKey(f.el));
-    f.inner = hooks;
+    f[INNER] = hooks;
     f.remote = false;
   }
 };
@@ -167,16 +170,16 @@ K.visibility = state => {
   }
   if (K.tabBlurred !== blurred) tabFocus(blurred);
   // Synchronous about:blank children may have no host frame yet.
-  for (const f of frames.values()) f.inner?.visibility(state);
+  for (const f of frames.values()) f[INNER]?.visibility(state);
 };
 K.focusFrame = n => {
   const f = frameOf(n);
   fillFrame(f);
-  f?.inner?.focusWindow();
+  f?.[INNER]?.focusWindow();
 };
 K.blurWindow = next => {
   const active = $.focus();
-  if (active && frameOf(active)?.inner !== next) {
+  if (active && frameOf(active)?.[INNER] !== next) {
     // The control blurs before its window loses focus.
     focusOwner.leaving = K;
     K.focus(null);
@@ -202,13 +205,13 @@ K.focusWindow = () => {
 K.frameRemote = key => {
   const f = frames.get(key);
   if (!f || !f.place || f.remote) return;
-  if (f.inner) f.inner.leave();
-  f.remote = true; f.inner = null;
+  if (f[INNER]) f[INNER].leave();
+  f.remote = true; f[INNER] = null;
   $.realmGone(f.place);
   $.wipe(f.win);
   f.win = windowFor(`frame:${key}`, f.el.src, f.win);
 };
-K.askFrames = () => { for (const f of [...frames.values()]) if (f.inner && !f.inner.left) f.inner.askBeforeUnload(); };
+K.askFrames = () => { for (const f of [...frames.values()]) if (f[INNER] && !f[INNER].left) f[INNER].askBeforeUnload(); };
 // This document goes away.
 K.leave = (destroy = false) => {
   if (K.left || K.leaving) return;
@@ -219,7 +222,7 @@ K.leave = (destroy = false) => {
   // The host discards child frames with their parent. Their elements
   // can still be connected to the old document, so framesGone won't run.
   for (const f of frames.values()) {
-    if (f.inner) f.inner.leave(destroy);
+    if (f[INNER]) f[INNER].leave(destroy);
     if (f.place) $.realmGone(f.place, true);
   }
   if (!destroy) {
@@ -272,7 +275,7 @@ K.findFrameWindow = id => {
   };
   return walk(root);
 };
-K.frameInner = el => frameOf(el)?.inner || null;
+K.frameInner = el => frameOf(el)?.[INNER] || null;
 let frameIndexCount = 0;
 const syncFrameIndices = () => {
   const n = frames.size;
@@ -291,21 +294,21 @@ const loadFrame = (n, url, html, o, quiet) => {
   let key = K.frameKey(n), first = !key;
   if (first) {
     key = hide(n, FRAME, ++frameSeq);
-    frames.set(key, { el: n, place: 0, win: null, inner: null, remote: false, loading: false, size: null });
+    frames.set(key, { el: n, place: 0, win: null, [INNER]: null, remote: false, loading: false, size: null });
     syncFrameIndices();
     const own = ownSandbox(n);
     if (own === null || own.includes('allow-same-origin')) { const f = frames.get(key); [f.place, f.win] = $.place(true, n); K.realms = K.docs = true; }
   }
   const f = frames.get(key), size = frameSize(n, f.size), [width, height, zoom, hidden] = size;
   const byScript = o?.byScript;
-  if (!o && f.inner && !f.inner.initialBlank && !f.inner.left) {
-    const replace = url === f.inner.url || !f.inner.loadComplete;
-    if (!f.inner.prepareFrame(url,replace) || frameOf(n) !== f) return;
+  if (!o && f[INNER] && !f[INNER].initialBlank && !f[INNER].left) {
+    const replace = url === f[INNER].url || !f[INNER].loadComplete;
+    if (!f[INNER].prepareFrame(url,replace) || frameOf(n) !== f) return;
     if (replace) o = {replace:true};
-  } else if (!o && f.inner?.initialBlank && !first) o = {replace:true};
+  } else if (!o && f[INNER]?.initialBlank && !first) o = {replace:true};
   // The initial document invokes beforeunload itself before delegating
   // a navigation to the parent while it has no host context.
-  if (!o?.fromInitial && !byScript && f.inner && (!f.inner.beforeUnload() || frameOf(n) !== f)) return;
+  if (!o?.fromInitial && !byScript && f[INNER] && (!f[INNER].beforeUnload() || frameOf(n) !== f)) return;
   f.size = size;
   if (url.startsWith('blob:') && blobs.has(url.split('#')[0])) { const b = blobs.get(url.split('#')[0]); html = unutf8(b[BLOB_BYTES]); o = { ...o, mime: b.type }; }
   // the empty document a frame starts with is there at once
@@ -343,7 +346,7 @@ const runJSFrame = (n, code, forceLoad = false) => {
     fillFrame(f);
     const fireLoad = initial || forceLoad;
     if (fireLoad) { f.loading = true; K.pending++; }
-    f.inner.runURL(code, fireLoad);
+    f[INNER].runURL(code, fireLoad);
   }
 };
 const frameNow = n => {
@@ -526,7 +529,7 @@ const discardFrame = f => {
   frames.delete(key);
   syncFrameIndices();
   // No script runs while a frame is removed, except for an update from the parser.
-  if (f.inner) f.inner.leave(!parser.updating);
+  if (f[INNER]) f[INNER].leave(!parser.updating);
   if (f.place) $.realmGone(f.place, true);
   $.post('frameGone', JSON.stringify({ key }));
   if (f.loading) K.settle();
@@ -541,8 +544,8 @@ K.framesGone = movingRoot => {
       // Keep the existing entry (including its window index) only for a
       // settled local iframe with an already accessible document.
       if (movingRoot && $.name(f.el) === 'iframe' && encloses(movingRoot, f.el) &&
-          f.inner && !f.inner.left && !f.loading && !lazyFrames.has(f.el) &&
-          !sandboxed(f.el) && !f.inner.sandbox && frameView(f.el, false)) continue;
+          f[INNER] && !f[INNER].left && !f.loading && !lazyFrames.has(f.el) &&
+          !sandboxed(f.el) && !f[INNER].sandbox && frameView(f.el, false)) continue;
     }
     discardFrame(f);
   }
@@ -573,7 +576,7 @@ K.frameLoaded = (key, stopped, failed) => {
 // after the child's window load and before its pageshow.
 K.localFrameLoaded = (place, child, stopped = false) => {
   const f = frameOf(K.elementAt(place));
-  if (f?.inner === child) finishFrame(f, stopped);
+  if (f?.[INNER] === child) finishFrame(f, stopped);
 };
 K.initialFrameLoaded = place => {
   const f = frameOf(K.elementAt(place));
@@ -583,14 +586,14 @@ K.replaceFrame = (place, url, html) => {
   const el = K.elementAt(place);
   if (el) loadFrame(el, url, html, {replace:true, byScript:true});
 };
-K.frameKeeper = name => { const n = K.frameElements().find(x => K.namesFrame(x, name)), k = n && frameOf(n)?.inner; return k && !k.left ? k : null; };
+K.frameKeeper = name => { const n = K.frameElements().find(x => K.namesFrame(x, name)), k = n && frameOf(n)?.[INNER]; return k && !k.left ? k : null; };
 // The frame a link or form targets by name; with a URL, also loads it there.
 K.frameNamed = (name, url, o, source = null, user = false, entries = null) => {
   const n = K.frameElements().find(x => K.namesFrame(x, name));
   if (n && url !== undefined) {
     // The target window owns the navigate event. A remote frame has
     // no accessible inner window in this realm.
-    const inner = frameOf(n)?.inner;
+    const inner = frameOf(n)?.[INNER];
     if (url.startsWith('javascript:')) runJSFrame(n,url,false);
     else if (inner && !inner.initialBlank && !inner.left) inner.navigateTarget(url,o,source,user,entries);
     else loadFrame(n,url,null,o);
@@ -690,7 +693,7 @@ K.syncFrameSights = () => {
     const sig = JSON.stringify(s);
     if (sig !== f.sightSig) {
       f.sightSig = sig;
-      if (f.inner) { f.inner.setFrameSight?.(s); f.inner.lookAtSight?.(); }
+      if (f[INNER]) { f[INNER].setFrameSight?.(s); f[INNER].lookAtSight?.(); }
       else $.post('frameSight', JSON.stringify({ key, ...s }));
     }
   }
@@ -750,7 +753,7 @@ const forHost = {
       if (f) {
         const s = K.frameSightFor(f.el);
         f.sightSig = JSON.stringify(s);
-        if (f.inner) { f.inner.setFrameSight?.(s); f.inner.lookAtSight?.(); }
+        if (f[INNER]) { f[INNER].setFrameSight?.(s); f[INNER].lookAtSight?.(); }
         else $.post('frameSight', JSON.stringify({ key, ...s }));
       }
     }
@@ -763,7 +766,7 @@ const forHost = {
   },
   frameFocus({ key }) {
     const f = frames.get(key);
-    if (!f || f.inner || K.left) return;
+    if (!f || f[INNER] || K.left) return;
     const old = focusOwner.current;
     if (old?.frameParent === K && old.remoteKey === key) return;
     // Keep activeElement on the embedding frame without applying :focus

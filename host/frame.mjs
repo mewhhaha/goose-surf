@@ -189,6 +189,7 @@ export class Frame {
   // and load events still belong to the actual parent.
   #outerPlace = 0;
   #reserveOuter;
+  #localSeat = null; // of a popup in its opener's process, now or before
   #localRoot = false;
   #outerWindow(action) {
     return this.parent.parent.hook('outerWindow', { action, key:this.parent.key, number:this.number }).catch(() => 0);
@@ -199,7 +200,9 @@ export class Frame {
   #start(lazy = false) {
     const { browser } = this.page;
     const popup = this.main && this.page.popup;
-    const owner = popup && this.page.openerFrame, inOwner = !!owner?.engine && (owner.engine.owner ?? owner.engine) === popup.engine;
+    // It stays there when the frame that opened it goes.
+    const owner = popup && this.page.openerFrame, inOwner = !!popup &&
+      (owner ? !!owner.engine && (owner.engine.owner ?? owner.engine) === popup.engine : this.page.openerGone && popup.engine.hasScripts);
     const localPopup = inOwner && this.origin === popup.origin && !this.opaque &&
       (popup.origin !== 'null' || /^about:blank(?:#|$)/.test(this.url));
     const shared = localPopup || (!!this.place && this.#sharesOrigin());
@@ -210,7 +213,7 @@ export class Frame {
     if (this.#localRoot) this.#outerWindow('remote');
     this.#localRoot = localRoot;
     if (popup && !localPopup) {
-      if (inOwner) owner.windowEvent(this, {type:'remote', url:this.url});
+      if (inOwner) this.page.tellOpener({type:'remote', url:this.url});
       this.page.popup = null;
     }
     this.engine?.kill();
@@ -219,6 +222,7 @@ export class Frame {
       localRoot ? this.parent.parent.engine.seat(this.#outerPlace) :
       shared ? this.parent.engine.seat(this.place) : new Engine(browser.program, browser.assets, { lazy: lazy && this.main });
     engine.onevent = m => { if (engine === this.engine) this.#event(m); };
+    if (localPopup) (this.#localSeat = engine).onlateclose = () => this.#post('close');
     engine.onexit = () => {
       this.page.context.indexedDB.release(engine);
       this.page.context.slowCrypto?.release(engine);
@@ -245,13 +249,15 @@ export class Frame {
   close(reason) {
     if (this.#closed) return;
     this.#closed = true;
+    if (this.#localSeat) this.#localSeat.onlateclose = null;
     if (this.#reserveOuter) this.#outerWindow('remove');
     // Both sides outlive individual documents. Only dropping the frame
     // severs the link to an auxiliary browsing context.
-    if (this.main) this.page.openerFrame?.windowEvent(this, { type: 'closed' });
+    if (this.main) this.page.tellOpener({ type: 'closed' });
     for (const popup of this.#windows.values()) {
       popup.main.windowEvent(this, { type: 'closed' });
       popup.openerReachable = false;
+      popup.openerGone = true;
     }
     this.#windows.clear();
     this.#leave(reason);
@@ -599,6 +605,10 @@ export class Frame {
       }
       case 'popup': return this.#windows.get(Number(n))?.main;
       case 'popup-frame': return this.#windows.get(Number(n))?.frameByNumber(Number(sub));
+      case 'page': { // the document that opened it is gone
+        const page = this.page.browser.page(n);
+        return page?.placed?.engine === this.engine ? page.main : null;
+      }
       case 'opener': return this.page.openerFrame;
       case 'top-opener': return this.page.openerFrame;
     }

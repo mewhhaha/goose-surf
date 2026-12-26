@@ -30,6 +30,7 @@ export class Engine {
   #dialogOpen = false;
   #commits = []; // {last, slot, keep}: the last call sent before each commit under way
   #released = false;
+  #moved = new Map(); // places that popups have left -> their old seats
   #popups = new Set();
   #seats = new Map(); // place -> Seat
   #about = 0; // the place that the lines coming in are about
@@ -150,6 +151,7 @@ export class Engine {
     for (const message of after) this.#send(message);
   }
   // A document in a frame of the engine's page. `place` in a line says which.
+  get hasScripts() { return !this.#exited && !this.#released; }
   get hasPopups() { return this.#popups.size > 0; }
   seat(place, popup = false) {
     if (this.isLazy) this.#materialize(true);
@@ -157,13 +159,17 @@ export class Engine {
     const seat = new Seat(this, place, message => {
       if (message.t === 'enter') this.#commits.push({ last: this.#nextId, slot: place });
       if (message.t === 'leave') { this.#drop(p => p.r === place, 'Cannot find context with specified id'); if (this.#seats.get(place) === seat) this.#seats.delete(place); }
-      if (message.t === 'leave' && this.#popups.delete(place) && this.#released && !this.hasPopups) {
-        this.#end('Target closed');
-        return;
+      if (message.t === 'leave' && this.#popups.delete(place)) {
+        if (this.#released && !this.hasPopups) {
+          this.#end('Target closed');
+          return;
+        }
+        if (seat.onlateclose) this.#moved.set(place, seat);
       }
       if (!this.#exited) this.#send(message);
     });
     this.#seats.set(place, seat);
+    this.#moved.delete(place);
     return seat;
   }
   #drop(which, why) { for (const [id, p] of this.#pending) if (which(p, id)) { this.#pending.delete(id); p.reject(new Error(why)); } }
@@ -355,6 +361,9 @@ export class Engine {
       // Synchronous host calls still need an answer before the old process
       // can reach idle, even when their frame has already been detached.
       if (m.dialog) this.answerDialog(false, m.dialog === 'sync' ? '{}' : '');
+      // A window can be closed just before the script that does so hears
+      // that it has moved to another process.
+      else if (!this.#after && m.post === 'close') this.#moved.get(this.#about)?.onlateclose?.();
       return;
     }
     if (m.dialog) { this.#dialogOpen = true; this.#guard(); }
@@ -369,6 +378,7 @@ class Seat {
   #place;
   #send;
   onevent = () => {};
+  onlateclose = null; // for a popup, while it has a window
   onexit = () => {};
   constructor(engine, place, send) { this.#engine = engine; this.#place = place; this.#send = send; }
   call(method, params) { return this.#engine.call(method, params, this.#place); }

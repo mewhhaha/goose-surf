@@ -742,6 +742,10 @@ export class PageNetwork {
       frame.console('error', `Access to ${kind === 'xhr' ? 'XMLHttpRequest' : kind} at '${hop}' from origin '${origin}' has been blocked by CORS policy: ${why}`);
       return fail('net::ERR_FAILED');
     };
+    // Without a check that the other site shares it, only what a page can't
+    // read out may come from there. This doesn't trust what the page's
+    // process says about its request.
+    const shared = script && mode !== 'no-cors';
     let tainted = false; // some hop left the page's origin
     let navTainted = false; // some navigation hop left its originating origin
     const reqOrigin = kind === 'document'
@@ -1286,7 +1290,7 @@ export class PageNetwork {
           continue;
         }
         const sri = parseIntegrity(integrity);
-        const orbOpaque = kind !== 'document' && tainted && mode === 'no-cors' && !response.worker;
+        const orbOpaque = kind !== 'document' && kind !== 'prefetch' && tainted && !shared && !response.worker;
         if (sri.length && orbOpaque) return barred('integrity check requires a non-opaque response.');
         let orbSniff = false;
         if (orbOpaque) {
@@ -1456,21 +1460,26 @@ export class PageNetwork {
   // which are always text.
   // `part` gets the pieces of a response that streams, and `control` the
   // means to abort it.
-  async loadForPage(frame, o, { control, part, response, allowCachedBody = false }) {
+  async loadForPage(frame, o, { control, part, response, allowCachedBody = false, sourceSite }) {
+    // Documents are for the host to load. Their text goes to their own site.
+    if (o.kind === 'document' || !Object.hasOwn(TYPES,o.kind)) return {error:'net::ERR_ABORTED'};
     if (o.url.startsWith('blob:')) return this.#page.context.readBlob(frame.origin,o);
     const abort = new AbortController();
     control(abort);
-    const r = response || await this.load(frame, { ...o, control: abort, part, body: o.body && Buffer.from(o.body, 'latin1') });
+    const r = response || await this.load(frame, { ...o, control: abort, part, sourceSite,
+      navigation:undefined, loaderId:undefined, requestId:undefined, referer:undefined, bypassWorkers:undefined, // the host's own
+      body: o.body && Buffer.from(o.body, 'latin1') });
     if (r.error) return { error: r.error };
     if (frame.serviceWorker && o.kind === 'worker' && !javascriptMime(r.mime)) return {error:'Unsupported script MIME type'};
     if (o.stream) return { end: true };
     const out = { status: r.status, statusText: r.statusText, decodedLength:r.bytes.length, headers: r.headers, url: r.url, redirected: r.redirected, cors: r.cors, muted: r.muted, body: '', cookies: this.#page.context.cookies.forScript(frame.site) };
     if (r.opaque) return { opaque: true };
+    if (o.kind === 'prefetch') return { ...out, headers: [] }; // only fills the cache
     if (o.kind === 'image') {
       out.mime = r.mime;
       [out.width, out.height] = imageSize(r.bytes, r.mime);
     }
-    const isBin = o.kind === 'fetch' || o.kind === 'xhr' || o.kind === 'image' || o.kind === 'font' || o.kind === 'prefetch' || (o.kind === 'module' && r.mime === 'application/wasm');
+    const isBin = o.kind === 'fetch' || o.kind === 'xhr' || o.kind === 'image' || o.kind === 'font' || (o.kind === 'module' && r.mime === 'application/wasm');
     if (allowCachedBody && r.bytes.length >= 256 && typeof Process !== 'undefined' && Process.cacheBody) {
       if (isBin) {
         let h = r.bytes._binHandle;
