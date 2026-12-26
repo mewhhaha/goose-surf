@@ -348,3 +348,21 @@ export const cookiesThereAndBack = async ({ page }) => {
     assert.deepEqual(seen, [true, false, true, false]);
   } finally { await page.unroute('**/*'); for (const s of [one, two]) { s.closeAllConnections(); s.close(); } }
 };
+// Methods called on what isn't a sound or a video fail at once, and leave
+// nothing behind that fails later.
+export const mediaReceivers = async ({ page }) => {
+  await page.setContent('<!doctype html><p>');
+  const said = await page.evaluate(async () => {
+    const out = [], proto = HTMLMediaElement.prototype;
+    addEventListener('error', e => out.push('later: ' + e.message));
+    for (const on of [{}, document.querySelector('p'), proto, document.createElementNS('x', 'video')]) {
+      for (const f of [() => proto.load.call(on), () => proto.pause.call(on), () => Reflect.get(proto, 'paused', on), () => Reflect.set(proto, 'muted', true, on)]) {
+        try { f(); out.push('returned'); } catch (e) { out.push(e.name); }
+      }
+      out.push(await proto.play.call(on).catch(e => 'rejected ' + e.name));
+    }
+    await new Promise(f => setTimeout(f, 50));
+    return out;
+  });
+  assert.deepEqual(said, Array(4).fill([...Array(4).fill('TypeError'), 'rejected TypeError']).flat());
+};
