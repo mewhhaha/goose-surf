@@ -2294,22 +2294,36 @@ fn gc_unpin(es: Es&, base: HeapMark) {
     es.gc_base_maptabs = base.maptabs;
     es.gc_base_mapents = base.mapents;
 }
-// Is almost everything in use? Then a script is filling up its data, and moving
-// it together would take longer than finding out, for nothing. New text, buffers
-// and pictures count as free, since what they hold isn't known yet.
-fn gc_all_used(es: const Es&, since: HeapMark, weight: i64) -> bool {
-    if weight >= TASK_SLACK * 12 { return false; }
+// Zero means sweep now. A dense heap can still contain many dead slots,
+// so defer less than 16 MiB and count it against a 128 MiB growth cap.
+// Pending text and new byte/pixel ranges may survive. Counting them as
+// waste can only make us sweep earlier.
+fn gc_skip_budget(es: const Es&, since: HeapMark, weight: i64) -> i64 {
+    if weight >= TASK_SLACK * 12 { return 0; }
     let seen = es.gc_seen;
     var free = (es.objs.len - seen.objs) * 85 + (es.props.len - seen.props) * 17 + (es.els.len - seen.els) * 8 +
         text_pending(es) + (es.bytes.len - min(since.bytes, es.bytes.len)) + (es.ipix.len - min(since.pixels, es.ipix.len));
-    if free * 8 >= weight { return false; }
+    if free >= TASK_SLACK / 2 || free * 8 >= weight { return 0; }
     var ents = es.mapents.len;
     for i in es.gc_tables.len { if es.gc_tables[i] >= 0 { ents -= es.maptabs[i].size as i64; } }
     var envs: i64 = 0;
     var vals: i64 = 0;
     for i in es.gc_env.len { if es.gc_env[i] < 0 { envs += 1; vals += es.envs[i].len as i64; } }
     free += ents * 29 + envs * 12 + vals * 8;
-    return free * 8 < weight;
+    if free < 0 || free >= TASK_SLACK / 2 || free * 8 >= weight { return 0; }
+    return min(task_slack(weight), TASK_SLACK * 4 - free);
+}
+
+// A sweep can leave reusable holes even when the arena barely shrinks.
+// The gap includes old holes, so limit the adjustment to a quarter of
+// the normal allowance and leave windows of 32 MiB or less unchanged.
+// As before, only growth beyond the reusable slots counts toward the limit.
+fn gc_after_sweep(before: i64, used: i64, spare: i64) -> i64 {
+    let occupied = max(0, used - spare);
+    let slack = task_slack(occupied);
+    let gap = max(0, before - occupied);
+    let cut = min(max(0, slack - TASK_SLACK), min(slack / 4, gap / 2));
+    return used + max(TASK_SLACK / 4, slack - cut - spare);
 }
 // Answers the weight at which to come again.
 fn gc_task(es: Es&, since: HeapMark) -> i64 {
@@ -2330,9 +2344,10 @@ fn gc_task(es: Es&, since: HeapMark) -> i64 {
     let ended = es.free_realms.len;
     gc_trace(es, v_undef());
     let weight = gc_weight(es);
-    if es.free_realms.len == ended && gc_all_used(es, since, weight) {
+    let budget = if es.free_realms.len == ended { gc_skip_budget(es, since, weight) } else { 0 };
+    if budget > 0 {
         gc_unpin(es, base);
-        return weight + task_slack(weight);
+        return weight + budget;
     }
     if es.fp > 0 || es.depth > 0 || es.gc_inside {
         for i in es.gc_susp.len { es.gc_susp[i] = i; }
@@ -2352,7 +2367,7 @@ fn gc_task(es: Es&, since: HeapMark) -> i64 {
     es.collections += 1;
     // New objects and strings use free places first, so these are room as well.
     let used = gc_weight(es);
-    return used + max(TASK_SLACK / 4, task_slack(used - es.gc_spare) - es.gc_spare);
+    return gc_after_sweep(weight, used, es.gc_spare);
 }
 fn call_pace(es: const Es&) -> CallPace { return CallPace { objs: objs_len(es), els: els_len(es) }; }
 fn between_calls(es: Es&, pace: CallPace&) {
