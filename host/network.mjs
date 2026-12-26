@@ -611,7 +611,7 @@ const parseIntegrity = raw => {
     const rest = tok.slice(dash + 1);
     const q = rest.indexOf('?');
     const digest = q < 0 ? rest : rest.slice(0, q);
-    if (!digest) continue;
+    if (!/^[\w+/-]+=*$/.test(digest)) continue;
     out.push({ bits: Number(alg.slice(3)), digest });
   }
   return out;

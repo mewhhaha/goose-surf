@@ -742,6 +742,7 @@ fn web_init(es: Es&) {
     web_fn(es, o, "snapAsks", 1693);
     web_fn(es, o, "boxEdges", 1694);
     web_fn(es, o, "mediaLook", 1695);
+    web_fn(es, o, "scanAhead", 1696);
     web_fn(es, o, "byId", 1689);
     web_fn(es, o, "media", 1457);
     web_fn(es, o, "motion", 1476);
@@ -2812,6 +2813,12 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
             es.raster_ver = -1;
         }
         return v_undef(), true;
+    }
+    if id == 1696 { // scanAhead(source, state, list): how much of it was read
+        let src = web_str(es, a0);
+        let out = arg(es, ab, argc, 2);
+        if a1.k != VK_OBJ || out.k != VK_OBJ { return v_num(0.0), true; }
+        return v_num(scan_ahead(es, src, a1.r, out.r) as f64), true;
     }
     if id == 1694 { return native_box_edges(es, node_of(es, a0), a1.n as! i64), true; }
     if id == 1688 {

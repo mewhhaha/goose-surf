@@ -77,7 +77,7 @@ const drainResourceOverflow = () => {
     overflowPending = false;
   }
 };
-const initiators = new Map([['stylesheet','link'],['image','img'],['xhr','xmlhttprequest'],
+const initiators = new Map([['stylesheet','link'],['link','link'],['image','img'],['xhr','xmlhttprequest'],
   ['font','css'],['script','script'],['module','script'],['fetch','fetch']]);
 const publishResource = (name, initiatorType, startTime, responseStart, responseEnd, local, responseStatus, decodedBodySize) => {
   const deferred = overflowPending || resourceCount >= resourceLimit;
@@ -130,7 +130,7 @@ K.timeResource = (kind, name, done) => {
       }
     }
     if (local && r.chunk) decodedBodySize += r.chunk.length;
-    if (r.more === undefined && !r.error) {
+    if (r.more === undefined && !r.stopped) {
       const responseEnd = Math.max(startTime,responseStart,K.now());
       publishResource(name, initiatorType, startTime, responseStart, responseEnd, local, responseStatus, decodedBodySize);
     }
