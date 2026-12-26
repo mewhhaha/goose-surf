@@ -414,7 +414,7 @@ K.focus = (n, o) => {
   if (n && delegates(n)) { if (old && flatHas(n, old)) return; n = blocked(n) ? null : focusDelegate(n, false); if (!n) return; }
   const switchWindow = (n || o?.mouse) && K.realms && K.focusOwner.current !== K;
   // Repeating focus on the active element needs no geometry read.
-  if (n && old === n && !switchWindow && !K.frameKey(n)) { $.partAt(3, null); return; }
+  if (n && old === n && !switchWindow && !K.frameKey(n) && !$.partAt(3)) return;
   if (n && !focusable(n, true)) return;
   if (n && old === n && K.frameKey(n)) { K.focusFrame(n); return; }
   if (switchWindow) {
@@ -422,7 +422,8 @@ K.focus = (n, o) => {
     if (K.focusOwner.current !== K) return;
     old = $.focus();
   }
-  if (old === n) return;
+  const part = $.partAt(3), was = part ? $.parent(part) : old;
+  if (old === n && !part) return;
   if (K.navigationFocus) K.navigationFocus();
   // shown to have it, unless it was a mouse that gave it to what isn't typed in
   const seen = !!n && (o && o.focusVisible !== undefined ? !!o.focusVisible : isEditable(n) || n.isContentEditable || !!K.keyed || (!(o && o.mouse) && (!K.moused || (!!old && $.matches(old, ':focus-visible')))));
@@ -432,10 +433,12 @@ K.focus = (n, o) => {
     if (history) history.group = null;
     commitChange(old);
     $.focus(null);
+    $.partAt(3, null);
     if ($.name(old) === 'input' && isEditable(old) && $.connected(old) && (old.scrollLeft || old.scrollTop)) K.scroll(old,0,0);
     if (!K.tabBlurred) {
-      fire(old, new FocusEvent('blur', { view: G, composed: true, relatedTarget: n }));
-      fire(old, new FocusEvent('focusout', { view: G, bubbles: true, composed: true, relatedTarget: n }));
+      const init = { view: G, composed: true, relatedTarget: o?.next || n, [HIT_PSEUDO]: partPseudo(part) };
+      fire(was, new FocusEvent('blur', init));
+      fire(was, new FocusEvent('focusout', { ...init, bubbles: true }));
     }
     if ($.focus() !== null && $.focus() !== n) return;
   }
@@ -470,8 +473,8 @@ K.focus = (n, o) => {
     K.reveal(n, { ifNeeded: true, focus: true });
   }
   if (K.tabBlurred) return;
-  fire(n, new FocusEvent('focus', { view: G, composed: true, relatedTarget: old }));
-  if ($.focus() === n) fire(n, new FocusEvent('focusin', { view: G, bubbles: true, composed: true, relatedTarget: old }));
+  fire(n, new FocusEvent('focus', { view: G, composed: true, relatedTarget: was }));
+  if ($.focus() === n) fire(n, new FocusEvent('focusin', { view: G, bubbles: true, composed: true, relatedTarget: was }));
 };
 hide(Document.prototype, K.FOCUS_IN, (n, o) => K.focus(n, o));
 hide(Document.prototype, K.BLUR_IN, n => {
@@ -1761,8 +1764,8 @@ K.execCommand = (c, v) => {
 
 // --------------------------------------------------------------- keyboard
 const MOVE = { ArrowLeft: 1, ArrowRight: 1, ArrowUp: 1, ArrowDown: 1, Home: 1, End: 1 };
-const keyInit = p => ({ bubbles: true, cancelable: true, composed: true, view: G, key: p.key || '', code: p.code || '', location: p.location || 0, repeat: !!p.autoRepeat, altKey: !!(p.modifiers & 1), ctrlKey: !!(p.modifiers & 2), metaKey: !!(p.modifiers & 4), shiftKey: !!(p.modifiers & 8), keyCode: p.windowsVirtualKeyCode || 0, which: p.windowsVirtualKeyCode || 0 });
-const keyTarget = () => $.focus() || document.body || document.documentElement;
+const keyInit = p => ({ [HIT_PSEUDO]: partPseudo($.partAt(3)), bubbles: true, cancelable: true, composed: true, view: G, key: p.key || '', code: p.code || '', location: p.location || 0, repeat: !!p.autoRepeat, altKey: !!(p.modifiers & 1), ctrlKey: !!(p.modifiers & 2), metaKey: !!(p.modifiers & 4), shiftKey: !!(p.modifiers & 8), keyCode: p.windowsVirtualKeyCode || 0, which: p.windowsVirtualKeyCode || 0 });
+const keyTarget = () => { const part = $.partAt(3); return part ? $.parent(part) : $.focus() || document.body || document.documentElement; };
 const charKey = (p, text) => {
   const t = keyTarget();
   const code = text.charCodeAt(0);
@@ -2001,7 +2004,7 @@ const hover = (t, p) => {
   const parent = overChain.find((n,i) => i > 0 && $.connected(n));
   const old = over && $.connected(over) && (!parent || $.contains(parent,over)) ? over : null;
   if (old === t && over === t) return;
-  p = {...p, button:'none'};
+  p = {...p, button:'none', [HIT_PSEUDO]:null};
   const a = overChain.filter(n => (old || n !== over) && $.connected(n)), b = chain(t);
   over = t; overChain = b.slice();
   $.hover(t, inPicker);
@@ -2357,8 +2360,9 @@ K.mouse = (p, hosted = false) => {
   const t = Array.isArray(hit) ? hit[0] : hit;
   if (hit !== t && (hit[1] === 4 || hit[1] === 6)) p[HIT_PICKER] = partHit(hit[1]);
   else if (hit !== t && hit[1] === 5) p[HIT_LABEL] = true;
-  else if (hit !== t && hit[1] === 7) p[HIT_PART] = $.partAt(0);
-  else if (hit !== t) p[HIT_PSEUDO] = getPseudo(t,['','::before','::after','::marker'][hit[1]]);
+  else if (hit !== t && hit[1] === 7) p[HIT_PSEUDO] = partPseudo(p[HIT_PART] = $.partAt(0));
+  else if (hit !== t && hit[2]) { const v = vtNodes.get(hit[2]); p[HIT_PSEUDO] = v && getPseudo(v[0], vtText(v)); }
+  else if (hit !== t) p[HIT_PSEUDO] = pseudoAt(t, hit[1]);
   if (p.type !== 'mouseWheel') $.partAt(1, p[HIT_PART] || null);
   if (p.type === 'mouseMoved') {
     if (wheelTxn && (p.x !== wheelTxn.x || p.y !== wheelTxn.y)) clearWheelTxn();
@@ -2390,7 +2394,7 @@ K.mouse = (p, hosted = false) => {
     K.recordActivation();
     hover(t, p);
     const n = p.clickCount || 1;
-    downAt = { t, x: p.x, y: p.y, label: !!p[HIT_LABEL], part: p[HIT_PART] };
+    downAt = { t, x: p.x, y: p.y, label: !!p[HIT_LABEL], part: p[HIT_PART], pseudo: p[HIT_PSEUDO] };
     K.keyed = false; K.moused = true;
     pointers.set(1,{current:null,next:null,info:{cancelable:false}});
     $.press(t, p[HIT_PICKER] || false);
@@ -2438,8 +2442,13 @@ K.mouse = (p, hosted = false) => {
     if (d && n > 0 && $.connected(t)) {
       const ds = chain(d.t), c = chain(t).find(x => ds.includes(x));
       if (c) {
+        // A click is for what the press and the release have in common.
+        const up = [];
+        for (let x = d.pseudo; x && x !== d.t; x = x.parent) up.push(x);
+        while (p[HIT_PSEUDO] && !up.includes(p[HIT_PSEUDO])) p[HIT_PSEUDO] = p[HIT_PSEUDO].parent[PSEUDO] ? p[HIT_PSEUDO].parent : null;
         if ((p.button === 'left' || p.button === undefined) && d.part && d.part === p[HIT_PART] && partActs(d.part)) {
           if (fire(c, pointer('click', p, { detail: n, pressure: 0 }))) activatePart(d.part);
+          if (n === 2 && $.connected(c)) fire(c, new MouseEvent('dblclick', mouseInit(p, { detail: n })));
         } else if (p.button === 'left' || p.button === undefined) {
           K.click(c, pointer('click', p, { detail: n, pressure: 0 }), true, d.label && !!p[HIT_LABEL] && c === t && c === d.t);
           if (n === 2 && $.connected(c)) fire(c, new MouseEvent('dblclick', mouseInit(p, { detail: n })));
@@ -2460,7 +2469,7 @@ K.mouse = (p, hosted = false) => {
     wheelTxn.timer = setTimeout(() => { wheelTxn = null; K.wheelActive = false; }, 500);
     // The transaction target remains fixed while the hit can change as
     // the content scrolls underneath the pointer.
-    if (!fire(wt, new WheelEvent('wheel', mouseInit(p, { relatedTarget: t, deltaX: p.deltaX || 0, deltaY: p.deltaY || 0 })))) return;
+    if (!fire(wt, new WheelEvent('wheel', mouseInit(p, { [HIT_PSEUDO]: null, relatedTarget: t, deltaX: p.deltaX || 0, deltaY: p.deltaY || 0 })))) return;
     let dx = p.deltaX || 0, dy = p.deltaY || 0;
     if ($.hasScrollSnap()) {
       const g = wheeling ||= { scrolled: new Set(), timer: 0 };

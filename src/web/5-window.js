@@ -193,9 +193,12 @@ const navigatorObj = Object.create(Navigator.prototype);
 roGetter('navigator', () => navigatorObj);
 getter('clientInformation', () => navigatorObj);
 Object.defineProperty(G, 'getSelection', { value: { getSelection() { if (this !== undefined && this !== null && this !== G && !(this instanceof Window)) throw new TypeError('Illegal invocation'); return theSelection; } }.getSelection, writable: true, configurable: true, enumerable: true });
+const ANY_PSEUDO = /^(?:before|after|first-l(?:ine|etter)|marker|selection|target-text|search-text|spelling-error|grammar-error|placeholder|backdrop|file-selector-button|details-content|checkmark|picker-icon|column|scroll-marker(?:-group)?|scroll-button\([^()]*\)?|picker\([^()]*\)?|highlight\([^()]*\)?|view-transition(?:-[a-z-]+\([^()]*\)?)?|cue(?:\(.*)?|-.*)$/i;
 expose('getComputedStyle', function getComputedStyle(el, pseudo = null) {
   if (!$.isNode(el) || $.kind(el) !== 1) throw new TypeError("Failed to execute 'getComputedStyle' on 'Window': parameter 1 is not of type 'Element'.");
-  const name = pseudo ? str(pseudo).replace(/^:+/, '') : '';
+  const [, colons, name] = /^(:*)([^]*)$/.exec(pseudo ? str(pseudo) : '');
+  // Without colons it isn't taken for one, whatever it is.
+  if (colons && !(colons === ':' ? /^(?:before|after|first-l(?:ine|etter))$/i : colons === '::' ? ANY_PSEUDO : /^$/).test(name)) return COMPUTED.nothing();
   // Only the pseudo-element name is ASCII case-insensitive.
   const pe = /^highlight\(/i.test(name) ? 'highlight' + name.slice(9) : lc(name);
   if (pe.startsWith('view-transition')) { const n = vtStyleNode(el, name); if (n) return COMPUTED.style(n, ''); }

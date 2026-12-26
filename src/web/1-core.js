@@ -244,8 +244,8 @@ const subEvent = (name, Base, fields, extra) => {
         // The target may belong to a different same-origin window. Keep
         // the event's interface through subclass construction and initEvent.
         this[EV].mouse = true;
-        if (init && init[HIT_PSEUDO]) this[EV].pseudo = init[HIT_PSEUDO];
       }
+      if (init && init[HIT_PSEUDO]) this[EV].pseudo = init[HIT_PSEUDO];
       if (name === 'InputEvent') {
         const tr = [];
         if (init && init.targetRanges !== undefined) {
@@ -271,7 +271,11 @@ const initMethod = (name, fields) => ({ [name](type, bubbles = false, cancelable
   fields.forEach((k, i) => { if (k === 'relatedTarget') this[EV].related = rest[i] === undefined ? null : rest[i]; else this[DATA][k] = member(k, rest[i], k === 'ports' ? Object.freeze([]) : typeof this[DATA][k] === 'number' ? 0 : typeof this[DATA][k] === 'boolean' ? false : typeof this[DATA][k] === 'string' ? '' : null); });
 } })[name];
 const CustomEvent = subEvent('CustomEvent', Event, { detail: null }, { initCustomEvent(type, b = false, c = false, d = null) { need(1, arguments, "'initCustomEvent' on 'CustomEvent'"); if (initEvent(this, type, b, c)) this[DATA].detail = d; } });
-const UIEvent = subEvent('UIEvent', Event, { view: null, detail: 0, sourceCapabilities: null }, { initUIEvent: initMethod('initUIEvent', ['view', 'detail']), get which() { if (!this?.[DATA]) throw new TypeError('Illegal invocation'); return 0; }, get pseudoTarget() { if (!this?.[DATA]) throw new TypeError('Illegal invocation'); return this[EV].pseudo || null; } });
+// The pseudo-element that a browser's own event is for. Only known while it is
+// on its way, and only where its target is seen.
+const pseudoTarget = { get pseudoTarget() { if (!this?.[DATA]) throw new TypeError('Illegal invocation'); const e = this[EV]; return e.pseudo && e.dispatching && e.target === e.pseudo.element ? e.pseudo : null; } };
+const UIEvent = subEvent('UIEvent', Event, { view: null, detail: 0, sourceCapabilities: null }, { initUIEvent: initMethod('initUIEvent', ['view', 'detail']), get which() { if (!this?.[DATA]) throw new TypeError('Illegal invocation'); return 0; } });
+Object.defineProperties(UIEvent.prototype, Object.getOwnPropertyDescriptors(pseudoTarget));
 const MODS = { ctrlKey: false, shiftKey: false, altKey: false, metaKey: false };
 const MODIFIER = $.symbol('modifiers'), MODIFIERS = ['AltGraph', 'CapsLock', 'Fn', 'FnLock', 'Hyper', 'NumLock', 'ScrollLock', 'Super', 'Symbol', 'SymbolLock'];
 const modState = { getModifierState(k) { if (!this?.[DATA]) throw new TypeError('Illegal invocation'); need(1, arguments, "'getModifierState'"); k = str(k); return !!({ Control: this.ctrlKey, Shift: this.shiftKey, Alt: this.altKey, Meta: this.metaKey, Accel: this.ctrlKey })[k] || !!this[MODIFIER]?.includes(k); } };
@@ -399,8 +403,8 @@ const makeTouches = items => {
 };
 const TouchEvent = subEvent('TouchEvent', UIEvent, { touches: [], targetTouches: [], changedTouches: [], ...MODS }, modState);
 subEvent('ClipboardEvent', Event, { clipboardData: null });
-subEvent('AnimationEvent', Event, { animationName: '', elapsedTime: 0, pseudoElement: '', animation: null });
-subEvent('TransitionEvent', Event, { propertyName: '', elapsedTime: 0, pseudoElement: '', animation: null });
+subEvent('AnimationEvent', Event, { animationName: '', elapsedTime: 0, pseudoElement: '', animation: null }, pseudoTarget);
+subEvent('TransitionEvent', Event, { propertyName: '', elapsedTime: 0, pseudoElement: '', animation: null }, pseudoTarget);
 const ErrorEvent = subEvent('ErrorEvent', Event, { message: '', filename: '', lineno: 0, colno: 0, error: undefined });
 const PromiseRejectionEvent = subEvent('PromiseRejectionEvent', Event, { promise: null, reason: undefined });
 const MessageEvent = subEvent('MessageEvent', Event, { data: null, origin: '', lastEventId: '', source: null, ports: Object.freeze([]), userActivation: null }, {

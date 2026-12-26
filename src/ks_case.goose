@@ -256,6 +256,14 @@ fn case_text(es: Es&, lo: i64, n: i64, tt: i64, lang: i64, head: bool) {
         case_sources(es, i - lo);
     }
 }
+// A string as text-transform has it, in the language of an element.
+fn cased_text(es: Es&, id: i64, tt: i64, node: i64) -> i64 {
+    let s = es.strs[id];
+    case_text(es, s.start, s.len, tt, case_lang(es, node), true);
+    let from = es.units.len;
+    for u in es.case_out { es.units.push(u); }
+    return str_from_tail(es, from);
+}
 // A letter that loses its dot under an accent.
 fn soft_dotted(c: i64) -> bool { return c == 'i' || c == 'j' || c == 0x12F || c == 0x268 || c == 0x456 || c == 0x458 || c == 0x1E2D || c == 0x1ECB; }
 // The same for a text that is math-auto, which one letter changes in.

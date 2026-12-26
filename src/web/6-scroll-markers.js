@@ -188,9 +188,10 @@ const canScroll = (el, way) => {
 let partsSeen = -1;
 K.updateParts = () => {
   if (!$.partInfo() || !G.document || !document.documentElement) return;
+  let moved = null;
   for (let round = 0; round < 3; round++) {
     const v = $.renderVersion();
-    if (v === partsSeen) return;
+    if (v === partsSeen) break;
     partsSeen = v;
     scrollLines = new Map(); scrollersUp = new Map();
     const now = new Set(), found = [], news = [];
@@ -218,19 +219,25 @@ K.updateParts = () => {
     }
     // Marks change styles, so all that is measured comes before the first.
     for (const [part, list, current, tabs] of found) {
-      if (!list) { mark(part, current); continue; }
+      if (!list) {
+        mark(part, current);
+        if (current === MARK_DISABLED && $.partAt(3) === part) moved = [part, null];
+        continue;
+      }
       const at = list.indexOf(current);
       let changed = false;
       for (const [i, m] of list.entries()) if (mark(m, markAt(i, at))) changed = true;
       if (changed) news.push([part, current]);
       const focused = tabs && $.partAt(3);
-      if (focused && focused !== current && list.includes(focused)) $.partAt(3, current);
+      if (changed && focused && focused !== current && list.includes(focused)) moved = [focused, current];
     }
     for (const n of marked) if (!now.has(n)) $.partMark(n, MARK_NONE);
     marked = now;
     // A group that scrolls keeps the current one in view.
     for (const [part, current] of news) if (current && $.partInfo(part)) K.revealPart(part, current);
   }
+  // The focus stays with the current tab, and leaves a button that is done.
+  if (moved && $.partAt(3) === moved[0]) { if (moved[1]) focusPart(moved[1], $.matches($.focus(), ':focus-visible')); else K.focus(null); }
 };
 K.revealPart = (group, part) => {
   if (!/auto|scroll|hidden/.test($.style(group, 'overflow-y') + $.style(group, 'overflow-x'))) return;
@@ -245,16 +252,20 @@ K.revealPart = (group, part) => {
 // A pointer went down on a part, or a key moved to one.
 const focusPart = (part, seen) => {
   const info = $.partInfo(part);
-  const el = $.parent(info[0] === PART_BUTTON ? part : info[3] || part);
-  if ($.focus() !== el) {
-    K.focus(null);
-    if ($.focus()) return;
-    $.focus(el, seen);
-    tabStartsAt(el);
-  } else $.focus(el, seen);
+  const el = $.parent(info[0] === PART_BUTTON ? part : info[3] || part), owner = $.parent(part), was = $.partAt(3);
+  if (was === part) { $.focus(el, seen); $.partAt(3, part); return; }
+  const from = was ? $.parent(was) : $.focus();
+  if (from) K.focus(null, { next: owner });
+  if ($.focus() || !$.partInfo(part)) return;
+  $.focus(el, seen);
+  tabStartsAt(el);
   $.partAt(3, part);
+  // Pages hear of it at the element that the part is of.
+  const init = { view: G, composed: true, relatedTarget: from, [HIT_PSEUDO]: partPseudo(part) };
+  fire(owner, new FocusEvent('focus', init));
+  if ($.partAt(3) === part) fire(owner, new FocusEvent('focusin', { ...init, bubbles: true }));
 };
-const activatePart = (part, byKey) => {
+const activatePart = part => {
   const info = $.partInfo(part);
   if (!info) return;
   if (info[0] === PART_BUTTON) {
@@ -270,7 +281,7 @@ const activatePart = (part, byKey) => {
     // Where it goes is what the target asks for.
     const [block, inline] = placeWanted(snapAlign(target.el, !!target.area));
     K.reveal(target.el, { block, inline, until: $.parent(group), column: target.column }, target.area);
-    if (!info[2] && !byKey) tabStartsAt(target.el);
+    if (!info[2]) { if ($.partAt(3) === part) K.focus(null); tabStartsAt(target.el); }
   }
   K.updateParts();
 };
@@ -282,16 +293,15 @@ const partActs = part => {
 const partPressed = part => {
   const info = $.partInfo(part);
   if (!info || info[0] === PART_GROUP) return false;
-  const live = info[0] === PART_BUTTON ? canScroll($.parent(part), info[1]) : info[2];
-  if (live) focusPart(part, false);
-  else if (info[0] !== PART_BUTTON) K.focus(null, { mouse: true });
+  if (info[0] !== PART_BUTTON || canScroll($.parent(part), info[1])) focusPart(part, false);
+  else K.focus(null, { mouse: true });
   return true;
 };
 // The keys of a part that has the focus. True if it was for that.
 const partKey = p => {
   const part = $.partAt(3);
   if (!part || p.modifiers & 7) return false;
-  if (p.key === 'Enter' || p.key === ' ') { activatePart(part, true); return true; }
+  if (p.key === 'Enter' || p.key === ' ') { activatePart(part); return true; }
   const info = $.partInfo(part);
   if (!info[2] || !/^Arrow/.test(p.key)) return false;
   const list = $.scrollParts(info[3]), css = getComputedStyle($.parent(info[3]));
@@ -301,7 +311,7 @@ const partKey = p => {
   if (across === vertical ? css.writingMode === 'vertical-rl' : rtl) on = !on;
   const i = (list.indexOf(part) + (on ? 1 : list.length - 1)) % list.length;
   if (!list[i]) return true;
-  focusPart(list[i], true);
-  activatePart(list[i], true);
+  // The focus follows the current one.
+  activatePart(list[i]);
   return true;
 };

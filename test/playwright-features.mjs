@@ -36,6 +36,7 @@ import { numericStages } from './numeric-stages.mjs';
 import { scrollResnap, scrollDispatch, scrollWheelRetarget, scrollViewport, scrollGestures, scrollPinch } from './scroll-events.mjs';
 import { gridDeclarations, gridInterpolation, gridCapabilities } from './grid-contracts.mjs';
 import * as textContracts from './text-contracts.mjs';
+import * as pseudoContracts from './pseudo-contracts.mjs';
 import { displayModes, displayReferences } from './display-modes.mjs';
 import { sceneStream } from './scene-stream.mjs';
 import { nestedActivation, nestedEventGlobals, eventTimeAndHandlers, shadowEventActivation } from './event-globals.mjs';
@@ -11024,6 +11025,7 @@ T.offscreenRelevance = async ({page}) => {
 };
 
 Object.assign(T, textContracts);
+Object.assign(T, pseudoContracts);
 T.scrollSnap = async ({page}) => {
   await page.setContent(`<style>
     #s{width:160px;height:60px;overflow:auto;scroll-snap-type:x mandatory;position:relative;scroll-padding-left:12px}

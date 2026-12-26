@@ -420,26 +420,119 @@ fn svg_text(es: Es&, t: i64) {
     }
 }
 fn svg_text_run(es: Es&, t: i64, a: i64, z: i64, box: Rect, trims: SvgTrim[>..]&) {
-    let el = es.schars[a].el;
-    let st = es.nodes[el].style;
-    let v = sv(es, st, X_TEXT_SHADOW);
-    if v.k == CV_STR {
-        let q = es.strs[v.s];
-        let mark = es.vt.len;
-        css_tokens(es, q.start, q.start + q.len);
-        var end = es.vt.len;
-        while end > mark {
-            let next, dx, dy, blur, color = text_shadow_layer(es, st, mark, end);
-            end = next;
-            if blur > 0.0 || (color & 255) == 0 { continue; }
-            let saved = es.pm;
-            pm_mul(es, 1.0, 0.0, 0.0, 1.0, dx, dy);
-            svg_text_layer(es, t, a, z, box, color, trims);
-            es.pm = saved;
+    let st = es.nodes[es.schars[a].el].style as i64;
+    // What is behind highlighted letters is under the text's own shadow.
+    let lit = es.sel_lo.len > 0 || es.hi_spans.len > 0;
+    if lit { svg_text_lit(es, t, a, z, box, true, trims); }
+    svg_text_shadows(es, t, a, z, box, st, trims);
+    if lit { svg_text_lit(es, t, a, z, box, false, trims); }
+    else { svg_text_layer(es, t, a, z, box, -1, trims); }
+}
+// Letters next to each other that the same highlights cover go together.
+fn svg_text_lit(es: Es&, t: i64, a: i64, z: i64, box: Rect, behind: bool, trims: SvgTrim[>..]&) {
+    let st = es.nodes[es.schars[a].el].style as i64;
+    var from = a;
+    while from < z {
+        var layers: HighlightStyle[>..] = [];
+        var names: i64[>..] = [];
+        svg_highlights(es, from, names);
+        var to = from + 1;
+        while to < z {
+            var more: i64[>..] = [];
+            svg_highlights(es, to, more);
+            if more[..] != names[..] { break; }
+            to += 1;
         }
-        es.vt.resize(mark);
+        for pe in names { let h = highlight_style(es, st, pe); layers.push(h); }
+        svg_text_highlit(es, t, from, to, box, names[..], layers[..], behind, trims);
+        from = to;
     }
-    svg_text_layer(es, t, a, z, box, -1, trims);
+}
+fn svg_text_shadows(es: Es&, t: i64, a: i64, z: i64, box: Rect, st: i64, trims: SvgTrim[>..]&) {
+    let v = sv(es, st, X_TEXT_SHADOW);
+    if v.k != CV_STR { return; }
+    let q = es.strs[v.s];
+    let mark = es.vt.len;
+    css_tokens(es, q.start, q.start + q.len);
+    var end = es.vt.len;
+    while end > mark {
+        let next, dx, dy, blur, color = text_shadow_layer(es, st, mark, end);
+        end = next;
+        if blur > 0.0 || (color & 255) == 0 { continue; }
+        let saved = es.pm;
+        pm_mul(es, 1.0, 0.0, 0.0, 1.0, dx, dy);
+        svg_text_layer(es, t, a, z, box, color, trims);
+        es.pm = saved;
+    }
+    es.vt.resize(mark);
+}
+// The names of what highlights letter i, the lowest first.
+fn svg_highlights(es: Es&, i: i64, names: i64[>..]&) {
+    let c = es.schars[i];
+    var at = if es.hi_spans.len > 0 { dict_or(es.hi_at, c.node, -1) } else { -1 };
+    while at >= 0 {
+        let v = es.hi_spans[at];
+        if v.lo <= c.off && v.hi > c.off { names.push(v.pe); }
+        at = v.next;
+    }
+    // The spans of a node are listed from the topmost down.
+    for k in names.len / 2 { let x = names[k]; names[k] = names[names.len - 1 - k]; names[names.len - 1 - k] = x; }
+    let sel = dict_or(es.sel_at, c.node, -1);
+    if sel >= 0 && es.sel_lo[sel] <= c.off && es.sel_hi[sel] > c.off && s_kw(es, c.st, X_USER_SELECT) != W_NONE { names.push(atom(es, "selection")); }
+}
+// Letters a to z with their highlights. Of these only the background, the
+// shadow, the fill and the stroke are for text of a drawing.
+fn svg_text_highlit(es: Es&, t: i64, a: i64, z: i64, box: Rect, names: const i64[:], layers: const HighlightStyle[:], behind: bool, trims: SvgTrim[>..]&) {
+    let at = es.styles[es.nodes[es.schars[a].el].style].values as i64;
+    let fill = es.cvals[at + X_FILL]; let stroke = es.cvals[at + X_STROKE]; let wide = es.cvals[at + X_STROKE_WIDTH];
+    for k in layers.len {
+        let h = layers[k];
+        if behind {
+            let back = if h.bg { s_color(es, h.st, X_BACKGROUND_COLOR) }
+                else if h.fg { 0 }
+                else if str_eq_ascii(es, names[k], "selection") { CHOSEN }
+                else if str_eq_ascii(es, names[k], "target-text") { TARGET_BACK } else { 0 };
+            if (back & 255) != 0 { svg_text_back(es, a, z, back); }
+            if h.shadow { svg_text_shadows(es, t, a, z, box, h.st, trims); }
+            continue;
+        }
+        if h.fill { es.cvals[at + X_FILL] = es.cvals[es.styles[h.st].values + X_FILL]; }
+        if h.stroke { es.cvals[at + X_STROKE] = es.cvals[es.styles[h.st].values + X_STROKE]; }
+        if h.stroke_wide { es.cvals[at + X_STROKE_WIDTH] = es.cvals[es.styles[h.st].values + X_STROKE_WIDTH]; }
+    }
+    if !behind { svg_text_layer(es, t, a, z, box, -1, trims); }
+    es.cvals[at + X_FILL] = fill; es.cvals[at + X_STROKE] = stroke; es.cvals[at + X_STROKE_WIDTH] = wide;
+}
+// The colour behind letters a to z, each turned as its letter is.
+fn svg_text_back(es: Es&, a: i64, z: i64, color: i64) {
+    let m = es.pm;
+    es.segs.clear();
+    var i = a;
+    while i < z {
+        let c = es.schars[i];
+        i += 1;
+        if c.hid { continue; }
+        let up, down = svg_cell(es, c);
+        var wide = c.adv;
+        while i < z && es.schars[i].turn == c.turn && c.turn == 0.0 && !es.schars[i].hid && abs_f(es.schars[i].px - c.px - wide) < 0.01 && es.schars[i].py == c.py {
+            wide = es.schars[i].px + es.schars[i].adv - c.px;
+            i += 1;
+        }
+        let r = c.turn * D_PI / 180.0;
+        let co = m_cos(r); let si = m_sin(r);
+        var px: f64[4] = [0.0; 4];
+        var py: f64[4] = [0.0; 4];
+        for k in 4 {
+            let x = if k == 1 || k == 2 { wide } else { 0.0 };
+            let y = if k < 2 { 0.0 - up } else { down };
+            let u = c.px + co * x - si * y; let v = c.py + si * x + co * y;
+            px[k] = m[0] * u + m[2] * v + m[4]; py[k] = m[1] * u + m[3] * v + m[5];
+            if c.turn == 0.0 && m[1] == 0.0 && m[2] == 0.0 { px[k] = r0(px[k]); py[k] = r0(py[k]); }
+        }
+        for k in 4 { let n = (k + 1) % 4; es.segs.push(px[k]); es.segs.push(py[k]); es.segs.push(px[n]); es.segs.push(py[n]); }
+    }
+    if es.segs.len > 0 { segs_fill(es, false, Paint { k: 1, c: color }, 1.0); }
+    es.segs.clear();
 }
 // Preserve fill:none, stroke width and dashing when painting a shadow.
 fn svg_text_paint(es: Es&, el: i64, st: i64, prop: i64, box: Rect, shadow: i64) -> Paint {

@@ -1143,6 +1143,12 @@ const selected = (s, r, back, ends) => {
   else if (was && !r) forgetSelection(c);
   if (was === null && r === null) return;
   selectionMoved();
+  if (r) focusSelected(s);
+};
+// What can be edited around the start of the selection gets the focus.
+const focusSelected = s => {
+  const host = K.richHost(s[SEL].c.sc);
+  if (host && host !== $.focus()) K.focus(host, { preventScroll: true });
 };
 const forgetSelection = c => {
   const i = ranges.indexOf(c);
@@ -1168,20 +1174,28 @@ const selectionMoved = () => {
   }
 };
 // Have what's selected painted as that.
-let shown = false;
+let shown = false, shownField = null;
+// What is selected in the field with the focus can change without the page's
+// selection: ask before a picture is taken.
+K.showField = () => {
+  const n = $.focus(), r = n && n[SELR];
+  if (r && r.start < r.end ? !shownField || shownField[0] !== n || shownField[1] !== r.start || shownField[2] !== r.end : shownField) showSelection();
+};
 const showSelection = () => {
   const n = $.focus();
+  shownField = null;
   let list = [];
   const r = selRange0();
-  if (n && n[SELR] && n[SELR].start < n[SELR].end) list.push([n, n[SELR].start, n[SELR].end]);
+  if (n && n[SELR] && n[SELR].start < n[SELR].end) list.push(shownField = [n, n[SELR].start, n[SELR].end]);
   else if (r) {
     const c = theSelection[SEL].c;
-    if ($.root(c.sc) === $.root(c.ec) && !K.shadows) { if (!r.collapsed) list = rangeTexts(r); }
+    if ($.root(c.sc) === $.root(c.ec) && !K.shadows) { if (!r.collapsed) list = rangeTexts(r, 'highlights'); }
     else {
       // across shadow roots, what's seen between the two ends
       const visit = x => {
         if ($.kind(x) === 3) { const len = $.data(x).length; const s = x === c.sc ? c.so : cmpComposed(x, 0, c.sc, c.so) < 0 ? len : 0, e = x === c.ec ? c.eo : cmpComposed(x, len, c.ec, c.eo) > 0 ? 0 : len; if (s < e) list.push([x, s, e]); return; }
         if ($.kind(x) !== 1 && $.kind(x) !== 11) return;
+        if (['img', 'canvas', 'video'].includes($.name(x)) && cmpComposed(c.sc, c.so, x, 0) <= 0 && cmpComposed(x, 0, c.ec, c.eo) <= 0) { list.push([x, 0, 1]); return; }
         const sh = $.kind(x) === 1 ? $.shadow(x, false) : null;
         const l = sh ? $.kids(sh, false) : $.name(x) === 'slot' ? x.assignedNodes() : [];
         for (const k of l.length || sh ? l : $.kids(x, false)) visit(k);
@@ -1574,8 +1588,6 @@ class Selection {
     pointOk(n, o);
     if (ours(n)) {
       selected(this, newRange(n, o, n, o));
-      const host = K.richHost(n);
-      if (host && host !== $.focus()) K.focus(host, { preventScroll: true });
     }
   }
   setPosition(n, o = 0) { isSelection(this); need(1, arguments, "'setPosition' on 'Selection'"); this.collapse(n, o); }

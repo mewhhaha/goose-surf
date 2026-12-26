@@ -2481,10 +2481,9 @@ fn draw_control_run(es: Es&, b: i64, lo: i64, n: i64, offset: i64, at: f64, widt
         let sa, sz = chosen_part(es, f, q.node);
         let fi = es.frags.len;
         es.frags.push(f);
-        let drawn = draw_highlights(es, fi, hi, q.ax + f.x, q.ay + f.y, sa, sz);
+        let drawn = draw_highlights(es, fi, hi, q.ax + f.x, q.ay + f.y, sa, sz, st, c, c);
         es.frags.resize(fi);
         if drawn { return; }
-        if sz > sa { fill_text_part(es, f, q.ax + f.x, q.ay + f.y, sa, sz, CHOSEN); }
     }
     let axis = field_axis(es, q);
     draw_glyph_run(es, st, lo, n, if axis == 2 { -at } else { at }, y, c, 1.0, 0.0, axis != 0);
@@ -2493,7 +2492,7 @@ fn draw_control_run(es: Es&, b: i64, lo: i64, n: i64, offset: i64, at: f64, widt
     }
 }
 // The colour behind selected text.
-const CHOSEN: i64 = 0x3390FFFF;
+const CHOSEN: i64 = 0x3367D1FF;
 // Which units of fragment f, of text node n, are selected.
 fn chosen_part(es: const Es&, f: const Frag&, n: i64) -> i64, i64 {
     if f.cut < -1 {
@@ -2535,40 +2534,31 @@ fn part_bounds(es: Es&, f: Frag, sa: i64, sz: i64) -> f64, f64 {
     if f.rev != up { let t = xa; xa = extent - xz; xz = extent - t; }
     return xa, xz;
 }
-fn fill_text_part(es: Es&, f: Frag, x: f64, y: f64, sa: i64, sz: i64, color: i64) {
+fn fill_text_part(es: Es&, f0: Frag, x0: f64, y0: f64, sa: i64, sz: i64, color: i64, lined: bool = false) {
+    var f = f0;
+    var x = x0;
+    var y = y0;
     let q = es.boxes[f.box];
+    // A selection is as tall as the line, but never less than the text.
+    if lined {
+        let over = max(0.0, f.over as f64); let under = max(0.0, f.under as f64);
+        if vertical_run(es, q) { x -= if s_kw(es, q.st, X_WRITING_MODE) == W_VERTICAL_RL || s_kw(es, q.st, X_WRITING_MODE) == W_SIDEWAYS_RL { under } else { over }; f.w += over + under; }
+        else { y -= over; f.h += over + under; }
+    }
     let xa, xz = part_bounds(es, f, sa, sz);
     if vertical_run(es, q) { fill_rect(es, dev_x(es, x), dev_y(es, y + xa), dev_x(es, x + f.w), dev_y(es, y + xz), color, 1.0); }
     else { fill_rect(es, dev_x(es, x + xa), dev_y(es, y), dev_x(es, x + xz), dev_y(es, y + f.h), color, 1.0); }
 }
-struct HighlightPart { lo: i64, hi: i64, st: HighlightStyle, default_target: bool = false }
-fn highlight_lines(es: Es&, fi: i64, x: f64, parts: const HighlightPart[:], through: bool) {
-    let f = visible_fragment(es, fi);
-    let q = es.boxes[f.box];
-    if !vertical_run(es, q) {
-        draw_lines(es, fi, x, through);
-        for i in parts.len {
-            let v = parts[parts.len - i - 1];
-            if v.st.st >= 0 && sv(es, v.st.st, X_TEXT_DECORATION_LINE).a > 0.0 {
-                let left, right = part_bounds(es, f, v.lo, v.hi);
-                draw_line_part(es, v.st.st, fi, fi, x, left, right, through, -1);
-            }
-        }
-    }
-}
-// Overlay backgrounds in registration/priority order. Clip the original
-// glyph run for each foreground interval instead of reshaping substrings.
-fn draw_highlights(es: Es&, fi: i64, first: i64, x: f64, y: f64, sa: i64, sz: i64) -> bool {
-    let f = visible_fragment(es, fi);
-    let q = es.boxes[f.box];
-    var parts: HighlightPart[>..] = [];
-    var chosen = sz > sa && s_kw(es, q.st, X_USER_SELECT) != W_NONE;
-    if chosen {
-        let selection = highlight_style(es, q.st, atom(es, "selection"));
-        if selection.st >= 0 {
-            parts.push(HighlightPart { lo: sa, hi: sz, st: selection });
-            chosen = !selection.fg && !selection.bg;
-        }
+// A highlight over units lo to hi of a fragment. `own` is the pair of colours
+// a browser gives one that has neither: 1 for ::target-text, 2 for a selection.
+struct HighlightPart { lo: i64, hi: i64, st: i64, own: i64, recolor: bool, bg: bool, shadow: bool, lined: bool = false }
+const TARGET_BACK: i64 = 0xE9D2FDFF;
+// What is over text fragment f, the topmost first.
+fn highlight_parts(es: Es&, f: const Frag&, first: i64, sa: i64, sz: i64, parts: HighlightPart[>..]&) {
+    let st = es.boxes[f.box].st as i64;
+    if sz > sa && s_kw(es, st, X_USER_SELECT) != W_NONE {
+        let h = highlight_style(es, st, atom(es, "selection"));
+        parts.push(HighlightPart { lo: sa, hi: sz, st: h.st, own: if h.fg || h.bg { 0 } else { 2 }, recolor: h.recolor, bg: h.bg, shadow: h.shadow, lined: true });
     }
     var at = first;
     while at >= 0 {
@@ -2576,49 +2566,148 @@ fn draw_highlights(es: Es&, fi: i64, first: i64, x: f64, y: f64, sa: i64, sz: i6
         let a = max(0, v.lo - (f.d0 as i64));
         let b = min(f.n as i64, v.hi - (f.d0 as i64));
         if b > a {
-            let h = highlight_style(es, q.st, v.pe);
-            // Paint the UA color pair only when neither color was specified.
-            // These colors are not author declarations in computed style.
-            let ua = !h.fg && !h.bg && str_eq_ascii(es, v.pe, "target-text");
-            if h.st >= 0 || ua { parts.push(HighlightPart { lo: a, hi: b, st: h, default_target: ua }); }
+            let h = highlight_style(es, st, v.pe);
+            let own = if !h.fg && !h.bg && str_eq_ascii(es, v.pe, "target-text") { 1 } else { 0 };
+            if h.st >= 0 || own != 0 {
+                parts.push(HighlightPart { lo: a, hi: b, st: h.st, own: own, recolor: h.recolor, bg: h.bg, shadow: h.shadow });
+            }
         }
         at = v.next;
     }
-    if parts.len == 0 { return false; }
+}
+fn highlight_part_ink(es: Es&, v: const HighlightPart&, under: i64) -> i64 {
+    if v.own != 0 { return if v.own == 1 { 0x000000FF } else { 0xFFFFFFFF }; }
+    return if v.recolor { s_color_own(es, v.st) } else { under };
+}
+// The colour of the letters at unit `at` once the parts from the lowest up to
+// `top` are over them, and whether any of these changes it.
+fn highlight_ink(es: Es&, parts: const HighlightPart[:], top: i64, at: i64, base: i64) -> i64, bool {
+    var ink = base;
+    var changed = false;
+    var i = parts.len - 1;
+    while i >= top {
+        let v = parts[i];
+        if v.lo <= at && v.hi > at {
+            ink = highlight_part_ink(es, v, ink);
+            if v.own != 0 || v.recolor { changed = true; }
+        }
+        i -= 1;
+    }
+    return ink, changed;
+}
+// Where what is over unit `at` changes next, among the parts from `top` down.
+fn highlight_edge(parts: const HighlightPart[:], top: i64, at: i64, end: i64) -> i64 {
+    var to = end;
+    for i in top..parts.len {
+        if parts[i].lo > at { to = min(to, parts[i].lo); }
+        else if parts[i].hi > at { to = min(to, parts[i].hi); }
+    }
+    return to;
+}
+// currentcolor in a highlight is the colour of what is under it.
+fn highlight_dye(es: Es&, st: i64, ink: i64) -> CVal {
+    let at = es.styles[st].values + X_COLOR;
+    let was = es.cvals[at];
+    es.cvals[at] = CVal { k: CV_COLOR as u8, s: ink as! i32 };
+    return was;
+}
+fn highlight_lines(es: Es&, fi: i64, x: f64, parts: const HighlightPart[:], ink: i64, through: bool, turn: i64) {
+    draw_lines(es, fi, x, through, turn);
+    let f = visible_fragment(es, fi);
     for i in parts.len {
-        let v = parts[parts.len - i - 1];
-        if v.default_target { fill_text_part(es, f, x, y, v.lo, v.hi, 0xE9D2FDFF); }
-        else if v.st.bg {
-            let color = s_color(es, v.st.st, X_BACKGROUND_COLOR);
-            if (color & 255) != 0 { fill_text_part(es, f, x, y, v.lo, v.hi, color); }
+        let top = parts.len - i - 1;
+        let v = parts[top];
+        if v.st < 0 || sv(es, v.st, X_TEXT_DECORATION_LINE).a == 0.0 { continue; }
+        var from = v.lo;
+        while from < v.hi {
+            let to = highlight_edge(parts, top, from, v.hi);
+            let color, _changed = highlight_ink(es, parts, top, from, ink);
+            var left, right = part_bounds(es, f, from, to);
+            if turn < 0 { let t = left; left = f.h - right; right = f.h - t; }
+            let was = highlight_dye(es, v.st, color);
+            draw_line_part(es, v.st, fi, fi, x, left, right, through, -1, -1, turn);
+            es.cvals[es.styles[v.st].values + X_COLOR] = was;
+            from = to;
         }
     }
-    if chosen { fill_text_part(es, f, x, y, sa, sz, CHOSEN); }
-    let base_x = if vertical_run(es, q) { q.ax + f.base } else { x };
-    let base_y = if vertical_run(es, q) { y } else { q.ay + f.base };
+}
+// The backgrounds and shadows of all highlights go from the lowest to the
+// topmost, over the text's own shadows. The letters are drawn once, in the
+// colour of the topmost.
+fn draw_highlights(es: Es&, fi: i64, first: i64, x: f64, y: f64, sa: i64, sz: i64, st: i64, ink: i64, marks: i64) -> bool {
+    let f = visible_fragment(es, fi);
+    let q = es.boxes[f.box];
+    var parts: HighlightPart[>..] = [];
+    highlight_parts(es, f, first, sa, sz, parts);
+    if parts.len == 0 { return false; }
+    if es.record_spans { es.span_failed = true; return true; }
+    let down = vertical_run(es, q);
+    let base_x = if down { q.ax + f.base } else { x };
+    let base_y = if down { y } else { q.ay + f.base };
+    let turn = if !q.vertical_stack { 0 } else if s_kw(es, st, X_WRITING_MODE) == W_SIDEWAYS_LR { -1 } else { 1 };
+    let pen = if turn == 0 { x } else if turn > 0 { y } else { -y - f.h };
     draw_text_shadows(es, f, base_x, base_y, fi);
-    highlight_lines(es, fi, x, parts[..], false);
+    // What isn't highlighted is under what sticks out of a highlight.
+    let early = !lined_text(es, f.box);
+    if early { highlight_text(es, f, x, y, base_x, base_y, st, ink, marks, parts[..], true, false); }
+    for i in parts.len {
+        let top = parts.len - i - 1;
+        let v = parts[top];
+        if v.own != 0 { fill_text_part(es, f, x, y, v.lo, v.hi, if v.own == 1 { TARGET_BACK } else { CHOSEN }, v.lined); }
+        if !v.bg && !v.shadow { continue; }
+        // The colour under it matters only to what follows it.
+        var from = v.lo;
+        while from < v.hi {
+            let to = if v.recolor || v.own != 0 { v.hi } else { highlight_edge(parts, top, from, v.hi) };
+            let color, _changed = highlight_ink(es, parts, top, from, ink);
+            let was = highlight_dye(es, v.st, color);
+            if v.bg {
+                let back = s_color(es, v.st, X_BACKGROUND_COLOR);
+                if (back & 255) != 0 { fill_text_part(es, f, x, y, from, to, back, v.lined); }
+            }
+            if v.shadow { draw_shadows_at(es, v.st, f, base_x, base_y, -1, from, to); }
+            es.cvals[es.styles[v.st].values + X_COLOR] = was;
+            from = to;
+        }
+    }
+    highlight_lines(es, fi, pen, parts[..], ink, false, turn);
+    highlight_text(es, f, x, y, base_x, base_y, st, ink, marks, parts[..], early, true);
+    highlight_lines(es, fi, pen, parts[..], ink, true, turn);
+    return true;
+}
+// Is the box in one that draws lines at its text?
+fn lined_text(es: const Es&, b: i64) -> bool {
+    var p = b;
+    while p >= 0 {
+        if es.boxes[p].st >= 0 && sv(es, es.boxes[p].st, X_TEXT_DECORATION_LINE).a != 0.0 { return true; }
+        p = es.boxes[p].parent;
+    }
+    return false;
+}
+fn highlight_covers(parts: const HighlightPart[:], at: i64) -> bool {
+    for v in parts { if v.lo <= at && v.hi > at { return true; } }
+    return false;
+}
+// The letters of f, in the colours that `parts` give them: the run is
+// clipped, not shaped anew. With `split` only
+// those under a part (`over`), or only the others.
+fn highlight_text(es: Es&, f: Frag, x: f64, y: f64, base_x: f64, base_y: f64, st: i64, ink: i64, marks: i64, parts: const HighlightPart[:], split: bool, over: bool) {
+    let down = vertical_run(es, es.boxes[f.box]);
     let c0 = es.cx0; let c1 = es.cx1; let d0 = es.cy0; let d1 = es.cy1;
+    let extent = if down { f.h } else { f.w };
     var start: i64 = 0;
     while start < f.n {
-        var end = f.n as i64;
-        var fg: i64 = -1;
-        var shadow: i64 = -1;
-        for i in parts.len {
-            let v = parts[i];
-            if !v.st.fg && !v.st.shadow && !v.default_target { continue; }
-            if v.lo > start { end = min(end, v.lo); }
-            else if v.hi > start {
-                end = min(end, v.hi);
-                if v.default_target && fg == -1 { fg = -2; }
-                if v.st.fg && fg == -1 { fg = v.st.st; }
-                if v.st.shadow && shadow < 0 { shadow = v.st.st; }
-            }
+        var end = highlight_edge(parts, 0, start, f.n as i64);
+        let color, changed = highlight_ink(es, parts, 0, start, ink);
+        let covered = !split || highlight_covers(parts, start);
+        while end < f.n {
+            let next, also = highlight_ink(es, parts, 0, end, ink);
+            if next != color || also != changed || split && highlight_covers(parts, end) != covered { break; }
+            end = highlight_edge(parts, 0, end, f.n as i64);
         }
         if start > 0 || end < f.n {
             let l, r = part_bounds(es, f, start, end);
-            let extent = if vertical_run(es, q) { f.h } else { f.w };
-            if vertical_run(es, q) {
+            if down {
                 if l > 0.0 { es.cy0 = max(d0, r0(dev_y(es, y + l)) as! i64); }
                 if r < extent { es.cy1 = min(d1, r0(dev_y(es, y + r)) as! i64); }
             } else {
@@ -2626,16 +2715,55 @@ fn draw_highlights(es: Es&, fi: i64, first: i64, x: f64, y: f64, sa: i64, sz: i6
                 if r < extent { es.cx1 = min(c1, r0(dev_x(es, x + r)) as! i64); }
             }
         }
-        if es.cx1 > es.cx0 && es.cy1 > es.cy0 {
-            if shadow >= 0 { draw_shadows_at(es, shadow, f, base_x, base_y); }
-            let color = if fg == -2 { 0x000000FF } else if fg >= 0 { s_color_own(es, fg) } else { text_ink(es, q.st) };
-            draw_oriented_run(es, q.st, f, base_x, base_y, color);
+        if (!split || covered == over) && es.cx1 > es.cx0 && es.cy1 > es.cy0 {
+            draw_oriented_run(es, st, f, base_x, base_y, color);
+            if es.has_emphasis { draw_emphasis(es, st, f.box, f.s, f.n, if down { base_x } else { text_ink_x(es, f, st, x) }, base_y, if changed { color } else { marks }, 1.0, down, f.d0 + f.dn); }
         }
         es.cx0 = c0; es.cx1 = c1; es.cy0 = d0; es.cy1 = d1;
         start = end;
     }
-    highlight_lines(es, fi, x, parts[..], true);
-    return true;
+}
+// The colours the lines of text fragments fi to last have where highlights
+// give their letters another, in the order the device has them.
+fn highlight_tints(es: Es&, fi: i64, last: i64, x: f64, turn: i64, tints: DecorationTint[>..]&) {
+    if es.sel_lo.len == 0 && es.hi_spans.len == 0 { return; }
+    let f = visible_fragment(es, fi);
+    var whole = true;
+    var one: i64 = -1;
+    for i in fi..last + 1 {
+        let part = visible_fragment(es, i);
+        let node = es.boxes[part.box].node as i64;
+        let a, b = chosen_part(es, part, node);
+        let first = if es.hi_spans.len > 0 { dict_or(es.hi_at, node, -1) } else { -1 };
+        var parts: HighlightPart[>..] = [];
+        if b > a || first >= 0 { highlight_parts(es, part, first, a, b, parts); }
+        if parts.len == 0 { whole = false; continue; }
+        var from: i64 = 0;
+        while from < part.n {
+            let to = highlight_edge(parts[..], 0, from, part.n as i64);
+            let color, changed = highlight_ink(es, parts[..], 0, from, 0);
+            if !changed { whole = false; }
+            else {
+                if one < 0 { one = color; } else if one != color { whole = false; }
+                let l, r = part_bounds(es, part, from, to);
+                let lo = r0(if turn == 0 { dev_x(es, x + part.x - f.x + l) } else { dev_y(es, es.boxes[part.box].ay + part.y + l) }) as! i64;
+                let hi = r0(if turn == 0 { dev_x(es, x + part.x - f.x + r) } else { dev_y(es, es.boxes[part.box].ay + part.y + r) }) as! i64;
+                if hi > lo {
+                    var k = tints.len;
+                    tints.push(DecorationTint { lo: lo, hi: hi, color: color });
+                    while k > 0 && tints[k - 1].lo > lo { tints[k] = tints[k - 1]; k -= 1; }
+                    tints[k] = DecorationTint { lo: lo, hi: hi, color: color };
+                }
+            }
+            from = to;
+        }
+    }
+    // A wholly highlighted run also owns its decoration end pixels: rounding
+    // the glyph range can leave part of the last wave in the original color.
+    if whole && tints.len > 0 {
+        tints.resize(1);
+        tints[0] = if turn == 0 { DecorationTint { lo: es.cx0, hi: es.cx1, color: one } } else { DecorationTint { lo: es.cy0, hi: es.cy1, color: one } };
+    }
 }
 // A location pin, camera or download arrow, in a 24-unit square.
 fn permission_icon(es: Es&, tag: i64, x: f64, y: f64, size: f64, color: i64) {
@@ -3045,9 +3173,14 @@ fn marker_image_rect(es: Es&, b: i64) -> Rect, Pic, VTok {
     let ms = if inside { q.st } else { lb_mst(es, q) };
     let pic, tok, w, h = marker_picture(es, st, ms);
     let rtl = s_kw(es, st, X_DIRECTION) == W_RTL;
-    let gap = MARK_GAP * st_zoom(es, st);
+    let gap = marker_gap(es, st, ms);
     var x = if rtl { q.ax + q.w - w } else { q.ax };
     var base = q.h;
+    let way, high = marker_way(es, b);
+    if !inside && way != 0 {
+        let line = q.ax + es.b_ext[q.ext].mark_x as f64;
+        return Rect { x: if way > 0 { line } else { line - w }, y: if high { q.ay + q.h + gap } else { q.ay - h - gap }, w: w, h: h }, pic, tok;
+    }
     if !inside {
         x = if rtl { q.ax + q.w + gap } else { q.ax - w - gap };
         base = lb_b0(es, q);
@@ -3085,6 +3218,84 @@ fn draw_marker_image(es: Es&, b: i64) {
     let sh = Shape { x0: x, y0: y, x1: x + w, y1: y + h };
     draw_tiles(es, es.boxes[b].st, pic, tok, sh, x, y, w, h, w, h, false, false, 0);
 }
+// How an outside marker lies: along vertical lines (1 down, -1 up) or not (0),
+// and whether it is at the higher end of the line.
+fn marker_way(es: const Es&, b: i64) -> i64, bool {
+    let q = es.boxes[b];
+    let rtl = s_kw(es, q.st, X_DIRECTION) == W_RTL;
+    if !q.vertical_stack || q.ext < 0 || es.b_ext[q.ext].mark_x < 0.0 { return 0, rtl; }
+    let up = s_kw(es, q.st, X_WRITING_MODE) == W_SIDEWAYS_LR;
+    return if up { -1 } else { 1 }, up != rtl;
+}
+// The text of an outside marker, with its tabs and word spacing. Answers how
+// wide it is, and only that unless `draw`.
+fn marker_run(es: Es&, st: i64, lo: i64, n: i64, x: f64, y: f64, way: i64, draw: bool) -> f64 {
+    let face = style_face(es, st);
+    let fs = s_fs(es, st);
+    let gap = s_len(es, st, X_LETTER_SPACING, 0.0);
+    let wide = s_len(es, st, X_WORD_SPACING, 0.0);
+    let orient = if way > 0 && s_kw(es, st, X_WRITING_MODE) != W_SIDEWAYS_RL { text_orientation(es, st) } else { -1 };
+    let color = text_ink(es, st);
+    var at = 0.0;
+    var from = lo;
+    for i in lo..lo + n + 1 {
+        let c = if i < lo + n { es.ltext[i] as i64 } else { -1 };
+        let tab = c == 9;
+        if c >= 0 && !tab && (wide == 0.0 || c != 32 && c != 0xA0) { continue; }
+        let end = if tab || c < 0 { i } else { i + 1 };
+        if end > from {
+            if draw {
+                let pen = if way < 0 { x - at } else { x + at };
+                draw_glyph_run(es, st, from, end - from, pen, y, color, 1.0, 0.0, way != 0);
+                if es.has_emphasis { draw_emphasis(es, st, -1, from, end - from, if way != 0 { y } else { pen }, if way != 0 { pen } else { y }, color, 1.0, way != 0); }
+            }
+            at += line_width(es, orient, face, fs, gap, from, end - from);
+        }
+        from = i + 1;
+        if tab {
+            let step = tab_width(es, st, metric_advance(es, face, 32, font_size(fs)) + gap + wide);
+            if step > 0.0 { at = (floor(at / step) + 1.0) * step; }
+        } else if c >= 0 { at += wide; }
+    }
+    return at;
+}
+// Where an outside marker is. For a pointer at px, py that can't be on it, the
+// answer is empty, without measuring any text.
+fn marker_bounds(es: Es&, b: i64, px: f64 = -1.0e9, py: f64 = -1.0e9) -> Rect {
+    let none = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 };
+    let q = es.boxes[b];
+    let pointed = px > -1.0e9;
+    let way, high = marker_way(es, b);
+    if pointed && way == 0 && (if high { px < q.ax + q.w } else { px >= q.ax }) { return none; }
+    if pointed && way != 0 && (if high { py < q.ay + q.h } else { py >= q.ay }) { return none; }
+    var st = lb_mst(es, q);
+    if st < 0 { st = q.st; }
+    let fs = s_fs(es, st);
+    let face = style_face(es, st);
+    let asc = face_asc(es, face, fs);
+    let desc = face_desc(es, face, fs);
+    let tall = line_height(es, st);
+    let half = (tall - asc - desc) / 2.0;
+    var near = 0.0; // the edge towards the start of the page
+    if way != 0 { near = q.ax + es.b_ext[q.ext].mark_x as f64 - (if way > 0 { desc } else { asc }) - half; }
+    else {
+        var base = lb_b0(es, q);
+        if base < 0.0 { base = lb_bt(es, q) + lb_pt(es, q) + asc; }
+        near = q.ay + base - asc - half;
+    }
+    if pointed { let at = if way != 0 { px } else { py }; if at < near || at >= near + tall { return none; } }
+    var w = 0.0;
+    if lb_mkind(es, q) == MARK_IMAGE { let r, _pic, _tok = marker_image_rect(es, b); w = (if way != 0 { r.h } else { r.w }) + marker_gap(es, q.st, st); }
+    else if lb_mkind(es, q) > 0 { w = floor(asc * 2.0 / 3.0) + 8.0; }
+    else {
+        let marker = lb_marker(es, q);
+        let lo = control_text(es, st, marker, false);
+        w = marker_run(es, st, lo, es.strs[marker].len, 0.0, 0.0, way, false);
+        es.ltext.resize(lo);
+    }
+    if way != 0 { return Rect { x: near, y: if high { q.ay + q.h } else { q.ay - w }, w: tall, h: w }; }
+    return Rect { x: if high { q.ax + q.w } else { q.ax - w }, y: near, w: w, h: tall };
+}
 fn draw_marker(es: Es&, b: i64) {
     let q = es.boxes[b];
     if lb_marker(es, q) < 0 { return; }
@@ -3092,19 +3303,23 @@ fn draw_marker(es: Es&, b: i64) {
     if st < 0 { st = q.st; }
     let fs = s_fs(es, st);
     let face = style_face(es, st);
-    let color = text_ink(es, st);
+    let way, high = marker_way(es, b);
     var base = lb_b0(es, q);
     if base < 0.0 { base = lb_bt(es, q) + lb_pt(es, q) + face_asc(es, face, fs); }
-    let y = q.ay + base;
+    let y = if way != 0 { q.ax + es.b_ext[q.ext].mark_x as f64 } else { q.ay + base };
     // It is content of the box, and is cut off with the rest of it.
     set_clip(es, q.iclip);
-    let rtl = s_kw(es, q.st, X_DIRECTION) == W_RTL;
     if lb_mkind(es, q) == MARK_IMAGE { draw_marker_image(es, b); return; }
+    if way == 0 && !es.has_emphasis && !es.record_spans {
+        // Nothing of one that is out of sight needs to be measured.
+        let reach = face_asc(es, face, fs) + face_desc(es, face, fs) + fs;
+        if dev_y(es, y + reach) < es.cy0 as f64 || dev_y(es, y - reach) > es.cy1 as f64 { return; }
+    }
+    let from = if way != 0 { q.ay } else { q.ax };
+    let to = if way != 0 { q.ay + q.h } else { q.ax + q.w };
     if lb_mkind(es, q) > 0 {
-        var x = q.ax - floor(face_asc(es, face, fs) * 2.0 / 3.0) - 8.0;
-        if lb_mkind(es, q) > 3 { x = q.ax - fs * 0.66 - 8.0; }
-        if rtl { x = 2.0 * q.ax + q.w - x; }
-        draw_mark(es, st, lb_mkind(es, q), x, y, rtl);
+        let away = if lb_mkind(es, q) > 3 { fs * 0.66 + 8.0 } else { floor(face_asc(es, face, fs) * 2.0 / 3.0) + 8.0 };
+        draw_mark(es, st, lb_mkind(es, q), if high { to + away } else { from - away }, y, high, way);
         return;
     }
     // Resolve the outside marker as its own bidi paragraph. Measure the
@@ -3113,14 +3328,15 @@ fn draw_marker(es: Es&, b: i64) {
     let lo = control_text(es, st, marker, false);
     let n = es.strs[marker].len;
     let _r = bidi_text(es, lo, n, s_kw(es, st, X_DIRECTION) == W_RTL, s_kw(es, st, X_UNICODE_BIDI) == W_PLAINTEXT);
-    let w = text_width(es, face, fs, s_len(es, st, X_LETTER_SPACING, 0.0), lo, n);
-    let x = if rtl { q.ax + q.w } else { q.ax - w };
-    draw_text(es, st, lo, n, x, y, color, 1.0, 0.0);
+    let w = marker_run(es, st, lo, n, 0.0, y, way, false);
+    let start = if high { to } else { from - w };
+    let _w = marker_run(es, st, lo, n, if way < 0 { start + w } else { start }, y, way, true);
     es.ltext.resize(lo);
 }
 // A disc, a circle, a square or a triangle before (after, from right to left)
-// x, at the baseline y.
-fn draw_mark(es: Es&, st: i64, kind: i64, x0: f64, y: f64, rtl: bool) {
+// x, at the baseline y. In vertical lines (`way`, see marker_way) x is down the
+// page and y across it.
+fn draw_mark(es: Es&, st: i64, kind: i64, x0: f64, y: f64, rtl: bool, way: i64 = 0) {
         let fs = s_fs(es, st);
         let face = style_face(es, st);
         let color = text_ink(es, st);
@@ -3130,6 +3346,22 @@ fn draw_mark(es: Es&, st: i64, kind: i64, x0: f64, y: f64, rtl: bool) {
             var left = x0;
             if rtl { left -= s; }
             let from = path_start(es);
+            if way != 0 {
+                // Open it points to the next line, closed along this one.
+                let x1 = if way > 0 { y } else { y - s };
+                if kind == 4 {
+                    let tip = if rtl { left + 0.14 * s } else { left + 0.86 * s };
+                    let foot = if rtl { left + s } else { left };
+                    path_move(es, x1, foot); path_line(es, x1 + 0.5 * s, tip); path_line(es, x1 + s, foot);
+                } else {
+                    let back = way > 0 && writing_axis(s_kw(es, st, X_WRITING_MODE)) < 0;
+                    let foot = if back { x1 + 0.93 * s } else { x1 + 0.07 * s };
+                    path_move(es, foot, left); path_line(es, if back { x1 + 0.07 * s } else { x1 + 0.93 * s }, left + 0.5 * s); path_line(es, foot, left + s);
+                }
+                path_close(es);
+                fill_path(es, from, color, dev_x(es, x1), dev_y(es, left), s * es.p_s);
+                return;
+            }
             let top = y - s;
             if kind == 5 { path_move(es, left, top + 0.07 * s); path_line(es, left + 0.5 * s, top + 0.93 * s); path_line(es, left + s, top + 0.07 * s); }
             else if rtl { path_move(es, left + s, top); path_line(es, left + 0.14 * s, top + 0.5 * s); path_line(es, left + s, top + s); }
@@ -3144,8 +3376,9 @@ fn draw_mark(es: Es&, st: i64, kind: i64, x0: f64, y: f64, rtl: bool) {
         if rtl { x -= w; }
         let top = y - asc + floor(3.0 * (asc - t) / 2.0);
         let r = w / 2.0 * es.p_s;
-        let cx = dev_x(es, x) + r;
-        let cy = dev_y(es, top) + r;
+        let rise = y - top - w / 2.0;
+        let cx = if way != 0 { r0(dev_x(es, y + (if way > 0 { rise } else { -rise }) - w / 2.0)) + r } else { dev_x(es, x) + r };
+        let cy = if way != 0 { dev_y(es, x) + r } else { dev_y(es, top) + r };
         if kind == 3 { fill_rect(es, cx - r, cy - r, cx + r, cy + r, color, 1.0); return; }
         if kind == 1 { fill_circle(es, cx, cy, r, color, 1.0); return; }
         let o = Shape { x0: cx - r, y0: cy - r, x1: cx + r, y1: cy + r, tl: r, tr: r, br: r, bl: r };
@@ -3193,26 +3426,25 @@ fn draw_origin_line(es: Es&, layer: DecorationLayer, fi: i64, last: i64, x: f64,
     }
     // Clip each color to its own interval, keeping the same baseline,
     // wave phase, and ink gaps. Do not double-paint translucent lines.
-    let left = es.cx0; let right = es.cx1;
-    var at = left;
-    for tint in tints {
-        let lo = max(at, min(right, tint.lo));
-        let hi = max(lo, min(right, tint.hi));
+    let first = if turn == 0 { es.cx0 } else { es.cy0 };
+    let end = if turn == 0 { es.cx1 } else { es.cy1 };
+    var at = first;
+    for i in tints.len + 1 {
+        let lo = if i < tints.len { max(at, min(end, tints[i].lo)) } else { end };
         if lo > at {
-            es.cx0 = at; es.cx1 = lo;
+            if turn == 0 { es.cx0 = at; es.cx1 = lo; } else { es.cy0 = at; es.cy1 = lo; }
             draw_line_part(es, layer.style, fi, last, x, 0.0, wide, through, layer.owner, layer.metrics, turn, shadow, bit);
         }
+        at = lo;
+        if i == tints.len { break; }
+        let hi = max(lo, min(end, tints[i].hi));
         if hi > lo {
-            es.cx0 = lo; es.cx1 = hi;
-            draw_line_part(es, layer.style, fi, last, x, 0.0, wide, through, layer.owner, layer.metrics, turn, tint.color, bit);
+            if turn == 0 { es.cx0 = lo; es.cx1 = hi; } else { es.cy0 = lo; es.cy1 = hi; }
+            draw_line_part(es, layer.style, fi, last, x, 0.0, wide, through, layer.owner, layer.metrics, turn, tints[i].color, bit);
         }
         at = hi;
     }
-    if at < right {
-        es.cx0 = at; es.cx1 = right;
-        draw_line_part(es, layer.style, fi, last, x, 0.0, wide, through, layer.owner, layer.metrics, turn, shadow, bit);
-    }
-    es.cx0 = left; es.cx1 = right;
+    if turn == 0 { es.cx0 = first; es.cx1 = end; } else { es.cy0 = first; es.cy1 = end; }
 }
 // Lines under, over (or, when `through`, through) a text fragment, from the
 // ancestors that decorate it.
@@ -3251,36 +3483,7 @@ fn draw_lines(es: Es&, fi: i64, x: f64, through: bool, turn: i64 = 0, shadow: i6
     }
     if local.style < 0 { return; }
     var tints: DecorationTint[>..] = [];
-    if turn == 0 && shadow < 0 && es.sel_lo.len > 0 {
-        let q = es.boxes[f.box];
-        if s_kw(es, q.st, X_USER_SELECT) != W_NONE && dict_or(es.sel_at, q.node, -1) >= 0 {
-            let selection = highlight_style(es, q.st, atom(es, "selection"));
-            if selection.st >= 0 && selection.recolor {
-                let color = s_color_own(es, selection.st);
-                var fully_selected = true;
-                for i in fi..last + 1 {
-                    let part = visible_fragment(es, i);
-                    let a, b = chosen_part(es, part, q.node);
-                    if a != 0 || b != part.n { fully_selected = false; }
-                    if b <= a { continue; }
-                    let l, r = part_bounds(es, part, a, b);
-                    let px = x + part.x - f.x;
-                    let lo = r0(dev_x(es, px + l)) as! i64;
-                    let hi = r0(dev_x(es, px + r)) as! i64;
-                    if hi <= lo { continue; }
-                    if tints.len > 0 && tints[tints.len - 1].hi == lo { tints[tints.len - 1].hi = hi; }
-                    else { tints.push(DecorationTint { lo: lo, hi: hi, color: color }); }
-                }
-                // A fully selected run also owns its decoration end pixels:
-                // rounding the glyph range can leave part of the last wave
-                // in the original color. Partial selections still clip.
-                if fully_selected && tints.len > 0 {
-                    tints.resize(1);
-                    tints[0] = DecorationTint { lo: es.cx0, hi: es.cx1, color: color };
-                }
-            }
-        }
-    }
+    if shadow < 0 { highlight_tints(es, fi, last, x, turn, tints); }
     if layers.len == 0 {
         draw_origin_line(es, local, fi, last, x, wide, through, turn, shadow, 7, tints[..]);
         return;
@@ -3970,7 +4173,18 @@ fn text_shadow_layer(es: Es&, st: i64, mark: i64, end: i64) -> i64, f64, f64, f6
     }
     return start - 1, l0, l1, l2, if k < 2 { 0 } else { color };
 }
-fn draw_shadows_at(es: Es&, st: i64, f: Frag, x: f64, y: f64, fi: i64 = -1) {
+// The pixels along the line that units from..to of a fragment take. The first
+// and the last also have what sticks out of it.
+fn shadow_part(es: Es&, f: Frag, x: f64, y: f64, from: i64, to: i64) -> i64, i64 {
+    let l, r = part_bounds(es, f, from, to);
+    let down = vertical_run(es, es.boxes[f.box]);
+    let wide = if down { f.h } else { f.w };
+    let a = if l <= 0.0 { -1000000 } else { r0(if down { dev_y(es, y + l) } else { dev_x(es, x + l) }) as! i64 };
+    let b = if r >= wide { 1000000 } else { r0(if down { dev_y(es, y + r) } else { dev_x(es, x + r) }) as! i64 };
+    return a, b;
+}
+// With a `to` they are only of units from..to of it.
+fn draw_shadows_at(es: Es&, st: i64, f: Frag, x: f64, y: f64, fi: i64 = -1, from: i64 = 0, to: i64 = -1) {
     let v = sv(es, st, X_TEXT_SHADOW);
     if v.k != CV_STR { return; }
     let mark = es.vt.len;
@@ -3993,7 +4207,13 @@ fn draw_shadows_at(es: Es&, st: i64, f: Frag, x: f64, y: f64, fi: i64 = -1) {
             let pen = if turn == 0 { x } else if turn > 0 { y } else { -y - f.h };
             if fi >= 0 { draw_lines(es, fi, pen, false, turn, color); }
             es.text_shadow = color;
+            let c0 = es.cx0; let c1 = es.cx1; let d0 = es.cy0; let d1 = es.cy1;
+            if to >= 0 {
+                let lo, hi = shadow_part(es, f, x, y, from, to);
+                if vertical { es.cy0 = max(d0, lo); es.cy1 = min(d1, hi); } else { es.cx0 = max(c0, lo); es.cx1 = min(c1, hi); }
+            }
             draw_shadow_run(es, st, f, x, y, color);
+            es.cx0 = c0; es.cx1 = c1; es.cy0 = d0; es.cy1 = d1;
             es.text_shadow = -1;
             if fi >= 0 { draw_lines(es, fi, pen, true, turn, color); }
             es.p_x = px;
@@ -4005,14 +4225,14 @@ fn draw_shadows_at(es: Es&, st: i64, f: Frag, x: f64, y: f64, fi: i64 = -1) {
         let py = es.p_y;
         es.p_x -= l0;
         es.p_y -= l1;
-        blur_text(es, st, f, x, y, l2 * es.p_s / 2.0, color, fi);
+        blur_text(es, st, f, x, y, l2 * es.p_s / 2.0, color, fi, from, to);
         es.p_x = px;
         es.p_y = py;
     }
     es.vt.resize(mark);
 }
 // Text blurred, its baseline at (x, y).
-fn blur_text(es: Es&, st: i64, f: Frag, x: f64, y: f64, sigma: f64, color: i64, fi: i64) {
+fn blur_text(es: Es&, st: i64, f: Frag, x: f64, y: f64, sigma: f64, color: i64, fi: i64, from: i64 = 0, to: i64 = -1) {
     let r = ceil_f(sigma * 2.5) as! i64;
     let size = s_fs(es, st) * es.p_s;
     let down = es.boxes[f.box].vertical_stack;
@@ -4037,6 +4257,14 @@ fn blur_text(es: Es&, st: i64, f: Frag, x: f64, y: f64, sigma: f64, color: i64, 
     es.text_shadow = -1;
     if fi >= 0 { draw_lines(es, fi, pen, true, turn, 255); }
     es.sh_on = false;
+    if to >= 0 {
+        // What isn't of the part casts no shadow.
+        let a, b = shadow_part(es, f, x, y, from, to);
+        for yy in h { for xx in w {
+            let p = if down { y0 + yy } else { x0 + xx };
+            if p < a || p >= b { es.sh_buf[yy * w + xx] = 0.0; }
+        } }
+    }
     var ks: f64[512] = [0.0; 512];
     let rr = min(r, 255);
     var sum = 0.0;
@@ -4147,10 +4375,10 @@ recursive fn paint_single_item(es: Es&, d: DItem) {
         if f.k == 2 { draw_decor(es, f.box, x, y, f.w, f.h, f.lo, f.ro); return; }
         let sa, sz = chosen_part(es, f, q.node);
         let hi = if es.hi_spans.len > 0 { dict_or(es.hi_at, q.node, -1) } else { -1 };
-        if (hi >= 0 || sz > sa) && draw_highlights(es, d.f, hi, x, y, sa, sz) { return; }
-        if sz > sa && s_kw(es, q.st, X_USER_SELECT) != W_NONE { fill_text_part(es, f, x, y, sa, sz, CHOSEN); }
         let text_st = if f.st >= 0 && q.kind != BX_BLOCK && es.boxes[d.box].ruby == 0 && style_face(es, q.st) == style_face(es, es.boxes[d.box].st) && s_fs(es, q.st) == s_fs(es, es.boxes[d.box].st) { f.st as i64 } else { q.st };
         let text_col = if f.st >= 0 { first_line_color(es, f.box, f.st) } else { text_ink(es, text_st) };
+        let mark_col = if f.st >= 0 && !es.has_text_stroke { text_col } else { s_color_own(es, text_st) };
+        if (hi >= 0 || sz > sa) && draw_highlights(es, d.f, hi, x, y, sa, sz, text_st, text_col, mark_col) { return; }
         if q.vertical_stack {
             draw_text_shadows(es, f, q.ax + f.base, y, d.f);
             let up = s_kw(es, text_st, X_WRITING_MODE) == W_SIDEWAYS_LR;
@@ -4159,7 +4387,7 @@ recursive fn paint_single_item(es: Es&, d: DItem) {
             draw_lines(es, d.f, pen, false, turn);
             draw_oriented_run(es, text_st, f, q.ax + f.base, y, text_col);
             draw_lines(es, d.f, pen, true, turn);
-            if es.has_emphasis { draw_emphasis(es, text_st, f.box, f.s, f.n, q.ax + f.base, y, if f.st >= 0 && !es.has_text_stroke { text_col } else { s_color_own(es, text_st) }, alpha, true, f.d0 + f.dn); }
+            if es.has_emphasis { draw_emphasis(es, text_st, f.box, f.s, f.n, q.ax + f.base, y, mark_col, alpha, true, f.d0 + f.dn); }
             return;
         }
         // justified spaces and letters carry their own widths
@@ -4167,7 +4395,7 @@ recursive fn paint_single_item(es: Es&, d: DItem) {
         draw_text_shadows(es, f, x, q.ay + f.base, d.f);
         draw_lines(es, d.f, x, false);
         draw_text(es, text_st, f.s, f.n, text_ink_x(es, f, text_st, x), q.ay + f.base, text_col, alpha, 0.0);
-        if es.has_emphasis { draw_emphasis(es, text_st, f.box, f.s, f.n, text_ink_x(es, f, text_st, x), q.ay + f.base, if f.st >= 0 && !es.has_text_stroke { text_col } else { s_color_own(es, text_st) }, alpha, false, f.d0 + f.dn); }
+        if es.has_emphasis { draw_emphasis(es, text_st, f.box, f.s, f.n, text_ink_x(es, f, text_st, x), q.ay + f.base, mark_col, alpha, false, f.d0 + f.dn); }
         draw_lines(es, d.f, x, true);
         return;
     }
@@ -4272,6 +4500,16 @@ recursive fn paint_single_item(es: Es&, d: DItem) {
     if lb_marks(es, q) > 0 { draw_math(es, d.box, q.ax, q.ay); }
     if q.kind == BX_REPL {
         if !skipped_inside(es, d.box) && !draw_replaced_image(es, d.box) { draw_control(es, d.box); }
+        if es.sel_lo.len > 0 && q.ctl == CT_IMG && dict_or(es.sel_at, q.node, -1) >= 0 && s_kw(es, q.st, X_USER_SELECT) != W_NONE {
+            // A selected picture shows through what covers it.
+            let h = highlight_style(es, q.st, atom(es, "selection"));
+            var c = if h.fg || h.bg { 0 } else { 0x0041C6CC };
+            if h.bg {
+                c = s_color(es, h.st, X_BACKGROUND_COLOR);
+                if (c & 255) == 255 { c = c - 51; }
+            }
+            if (c & 255) != 0 { fill_rect(es, dev_x(es, q.ax), dev_y(es, q.ay), dev_x(es, q.ax + q.w), dev_y(es, q.ay + q.h), c, 1.0); }
+        }
         if es.hi_spans.len > 0 && (q.ctl == CT_IMG || q.ctl == CT_OTHER) {
             var at = dict_or(es.hi_at, q.node, -1);
             var layers: HighlightStyle[>..] = [];
@@ -10355,6 +10593,7 @@ recursive fn cdp_screenshot(es: Es&, id: i64, p: Val, caret: Val) {
         (param_true(es, p, "profileScene") && param_num(es, p, "sceneTicket", -1.0) >= 0.0);
     let begin = if profile { page_ticks(es) } else { 0 };
     let repaint_profile = profile && param_true(es, p, "profileRepaint");
+    hook0(es, "showField");
     if es.hi_used {
         let had = es.hi_spans.len > 0;
         es.hi_at.clear();
