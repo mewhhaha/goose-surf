@@ -16,7 +16,12 @@ const root = process.env.WPT_SRC ?? join(homedir(), '.cache/kitesurf-wpt/src');
 const mp4 = await readFile(join(root,'media/green-at-15.mp4'));
 const disabled = process.argv.includes('--no-video');
 const webm = process.argv.includes('--webm');
-const clips = new Map();
+// Twelve pictures at ten a second, each lighter than the one before. They
+// are stored in another order than they are shown: ffmpeg -bf 3, the same in
+// fragments, and VP9 with invisible pictures.
+const clips = new Map(await Promise.all(['film.mp4','film-parts.mp4','film.webm'].map(async name =>
+  ['/' + name,await readFile(new URL('fixtures/' + name,import.meta.url))])));
+for (const type of ['mp4','webm']) clips.set('/growing.' + type,await readFile(join(root,`media/400x300-red-resize-200x150-green.${type}`)));
 if (webm) {
   const vp8 = await readFile(join(root,'css/css-contain/support/white.webm'));
   clips.set('/vp8',vp8);
@@ -41,7 +46,7 @@ const server = createServer((req,res) => {
     res.end('WEBVTT\n\n00:00.000 --> 00:15.000\nfirst\n\n00:15.000 --> 00:30.000\nsecond\n');
   } else if (clips.has(req.url) || req.url === '/movie' || req.url === '/bad') {
     const data = clips.get(req.url) ?? (req.url === '/movie' ? mp4 : mp4.subarray(0,100));
-    res.setHeader('content-type',clips.has(req.url) ? 'video/webm' : 'video/mp4');
+    res.setHeader('content-type',clips.has(req.url) && !req.url.endsWith('mp4') ? 'video/webm' : 'video/mp4');
     res.setHeader('accept-ranges','bytes');
     const range = /^bytes=(\d+)-(\d*)$/.exec(req.headers.range || '');
     if (range) {
@@ -52,6 +57,30 @@ const server = createServer((req,res) => {
   } else { res.writeHead(404); res.end(); }
 });
 await new Promise(r => server.listen(0,'127.0.0.1',r));
+
+// What a film's pictures look like in the page, first each by itself in a mixed
+// order, then as they come while it plays.
+const filmLight = picture => 20+18*picture;
+async function filmPictures(src) {
+  const v = document.createElement('video'), canvas = new OffscreenCanvas(48,48), pen = canvas.getContext('2d',{willReadFrequently:true});
+  const light = () => { pen.drawImage(v,0,0); return pen.getImageData(24,24,1,1).data[0]; };
+  v.muted = true;
+  v.src = src;
+  await new Promise((resolve,reject) => { v.onloadeddata = resolve; v.onerror = () => reject(v.error); });
+  const shown = [];
+  for (const picture of [0,1,2,3,4,5,6,7,8,9,10,11,3,2,9,8,1,6,5,0,11]) {
+    v.currentTime = (picture+0.5)/10;
+    await new Promise(resolve => { v.onseeked = resolve; });
+    shown.push([picture,light()]);
+  }
+  const duration = v.duration, played = [];
+  v.currentTime = 0;
+  const each = () => { const now = light(); if (now !== played.at(-1)) played.push(now); if (!v.ended) v.requestVideoFrameCallback(each); };
+  v.requestVideoFrameCallback(each);
+  await v.play();
+  await new Promise(resolve => { v.onended = resolve; });
+  return {duration, shown, played};
+}
 
 // A successful no-CORS load can display the movie, but does not permit
 // reading its pixels. Anonymous loads require permission from the server.
@@ -244,6 +273,28 @@ async function check(browser, name, noVideo) {
     });
     assert.equal(error,'NotSupportedError');
     console.log(name,noVideo ? 'decoder disabled, unsupported resource rejected' : 'source fallback, worker import, WebVTT cue transitions, seeking, frame pixels, controls, picture-in-picture, end and replacement passed');
+    if (!noVideo) {
+      for (const type of webm ? ['film.mp4','film-parts.mp4','film.webm'] : ['film.mp4','film-parts.mp4']) {
+        const {duration, shown, played} = await page.evaluate(filmPictures,'/' + type);
+        assert.ok(Math.abs(duration-1.2) < 0.02,`${type} lasts ${duration}`);
+        shown.forEach(([picture,light]) => assert.ok(Math.abs(light-filmLight(picture)) <= 8,`${type}: picture ${picture} is ${light}`));
+        assert.ok(played.length > 4 && played.every((light,i) => !i || light > played[i-1]),`${type} plays ${played}`);
+      }
+      console.log(name,'pictures stored out of order passed');
+      for (const type of webm ? ['mp4','webm'] : ['mp4']) {
+        const sizes = await page.evaluate(src => new Promise((resolve,reject) => {
+          const v = document.createElement('video'), seen = [];
+          v.muted = true;
+          v.onresize = () => seen.push(v.videoWidth + 'x' + v.videoHeight);
+          v.onended = () => resolve([seen,v.duration > 1.9 && v.duration < 2.1]);
+          v.onerror = () => reject(v.error);
+          v.src = src;
+          v.play();
+        }),'/growing.' + type);
+        assert.deepEqual(sizes,[['400x300','200x150'],true],type);
+      }
+      console.log(name,'videos that change size passed');
+    }
     if (webm && !noVideo) {
       // A fresh page gets the movie itself through a worker dependency.
       await page.goto('http://127.0.0.1:' + server.address().port + '/worker-player');

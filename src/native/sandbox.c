@@ -83,10 +83,9 @@ int64_t ks_br_step(CodecArgs state, Bytes input, Bytes output) {
 
 static int64_t (*audio_codec)(CodecArgs, Bytes, Bytes, Bytes);
 static int64_t (*video_codec)(CodecArgs, Bytes, Bytes);
-static int64_t (*decode_avc)(int64_t, Bytes, Bytes, int64_t, int64_t);
 
 #ifdef __linux__
-static int64_t media_rpc(uint32_t kind, CodecArgs args, Bytes input, Bytes desc, Bytes output, int64_t id, int64_t w, int64_t h);
+static int64_t media_rpc(uint32_t kind, CodecArgs args, Bytes input, Bytes desc, Bytes output);
 static int media_fd = -1;
 static int media_has_audio = 0, media_has_video = 0;
 #endif
@@ -94,7 +93,7 @@ static int media_has_audio = 0, media_has_video = 0;
 int64_t ks_audio(CodecArgs args, Bytes input, Bytes desc, Bytes output) {
   if (audio_codec) return audio_codec(args, input, desc, output);
 #ifdef __linux__
-  if (media_fd >= 0 && media_has_audio) return media_rpc(1, args, input, desc, output, 0, 0, 0);
+  if (media_fd >= 0 && media_has_audio) return media_rpc(1, args, input, desc, output);
 #endif
   return args.len ? -1 : 0;
 }
@@ -102,25 +101,21 @@ int64_t ks_audio(CodecArgs args, Bytes input, Bytes desc, Bytes output) {
 int64_t ks_codec(CodecArgs args, Bytes input, Bytes output) {
   if (video_codec) return video_codec(args, input, output);
 #ifdef __linux__
-  if (media_fd >= 0 && media_has_video) return media_rpc(2, args, input, (Bytes){0, 0}, output, 0, 0, 0);
+  if (media_fd >= 0 && media_has_video) return media_rpc(2, args, input, (Bytes){0, 0}, output);
 #endif
   return 0;
 }
 
+/* Only says whether there is a decoder. ks_codec does all decoding, but the
+   AOT host adapter in wtime has a fixed list of imports, with this one. */
 int64_t ks_video(int64_t id, Bytes input, Bytes output, int64_t w, int64_t h) {
-  if (id < 0) {
-    if (decode_avc != NULL) return 1;
+  (void)id; (void)input; (void)output; (void)w; (void)h;
+  if (video_codec) return 1;
 #ifdef __linux__
-    return (media_fd >= 0 && media_has_video) ? 1 : 0;
+  return media_fd >= 0 && media_has_video;
 #else
-    return 0;
-#endif
-  }
-  if (decode_avc) return decode_avc(id, input, output, w, h);
-#ifdef __linux__
-  if (media_fd >= 0 && media_has_video) return media_rpc(3, (CodecArgs){0, 0}, input, (Bytes){0, 0}, output, id, w, h);
-#endif
   return 0;
+#endif
 }
 
 /* Elapsed time in 100 microsecond ticks. Keep this independent of the
@@ -282,7 +277,6 @@ struct media_msg {
   uint32_t kind;
   uint32_t argc;
   int64_t args[12];
-  int64_t id, w, h;
   uint64_t in_len, desc_len, out_cap;
 };
 struct media_reply {
@@ -291,14 +285,14 @@ struct media_reply {
   uint64_t out_len;
 };
 
-static int64_t media_rpc(uint32_t kind, CodecArgs args, Bytes input, Bytes desc, Bytes output, int64_t id, int64_t w, int64_t h) {
+static int64_t media_rpc(uint32_t kind, CodecArgs args, Bytes input, Bytes desc, Bytes output) {
   if (media_fd < 0 || args.len < 0 || args.len > 12 ||
       input.len < 0 || (uint64_t)input.len > MEDIA_DATA_LIMIT ||
       desc.len < 0 || (uint64_t)desc.len > MEDIA_DATA_LIMIT ||
       output.len < 0 || (uint64_t)output.len > MEDIA_DATA_LIMIT)
     return kind == 1 && args.len ? -1 : 0;
   struct media_msg msg = {
-    .kind = kind, .argc = (uint32_t)args.len, .id = id, .w = w, .h = h,
+    .kind = kind, .argc = (uint32_t)args.len,
     .in_len = (uint64_t)input.len, .desc_len = (uint64_t)desc.len, .out_cap = (uint64_t)output.len,
   };
   if (args.len) memcpy(msg.args, args.data, (size_t)args.len * sizeof(int64_t));
@@ -491,7 +485,6 @@ static _Noreturn void serve_media(int fd) {
   if (video_mod[0]) {
     void *v = dlopen(video_mod, RTLD_NOW | RTLD_LOCAL);
     if (v) {
-      decode_avc = dlsym(v, "ks_decode_avc");
       video_codec = dlsym(v, "ks_video_codec");
     }
   }
@@ -534,9 +527,6 @@ static _Noreturn void serve_media(int fd) {
     } else if (msg.kind == 2) {
       rep.ret = video_codec ? video_codec(ca, bi, bo) : 0;
       if (msg.argc && rep.ret > 0 && (uint64_t)rep.ret <= msg.out_cap) rep.out_len = (uint64_t)rep.ret;
-    } else if (msg.kind == 3) {
-      rep.ret = decode_avc ? decode_avc(msg.id, bi, bo, msg.w, msg.h) : 0;
-      if (rep.ret > 0 && msg.out_cap > 0) rep.out_len = msg.out_cap;
     }
     if (!transfer(0, &rep, sizeof rep, 1) ||
         (rep.out_len && !transfer(0, out_buf, (size_t)rep.out_len, 1))) _exit(0);
@@ -741,7 +731,6 @@ static void codec_modules(void) {
   strcpy(end, "/ks-modules/video.so");
   void *lib = dlopen(path, RTLD_NOW | RTLD_LOCAL);
   if (lib) {
-    decode_avc = dlsym(lib, "ks_decode_avc");
     video_codec = dlsym(lib, "ks_video_codec");
   }
 }

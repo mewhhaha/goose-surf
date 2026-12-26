@@ -45,8 +45,7 @@ const settlePlays = (list, how) => {
   for (const p of list.splice(0)) if (how) p.reject(new DOMException(how === 'AbortError' ? 'The play() request was interrupted.' : 'The element has no supported sources.', how)); else p.resolve();
 };
 const releaseDecoder = s => {
-  if (s.decoder && s.movie?.codec) $.videoCodec([-s.movie.codec, s.decoder], null);
-  else if (s.decoder) $.video(null, s.decoder);
+  if (s.decoder) $.videoCodec([-s.movie.codec, s.decoder], null);
   s.decoder = 0;
 };
 // Delaying the page's load event. A server can keep a response open for ever.
@@ -161,7 +160,7 @@ const presentVideos = () => {
   }
 };
 const showVideoFrame = (n,s,time) => {
-  const {w,h,times,keys,packet,codec} = s.movie;
+  const {w,h,times,order,place,keys,packet,codec} = s.movie;
   let i = 0, end = times.length;
   while (i+1 < end) {
     const mid = (i+end) >> 1;
@@ -170,35 +169,48 @@ const showVideoFrame = (n,s,time) => {
   }
   if (s.index === i) return true;
   const started = K.now();
-  // Seek from a sync sample, decoding intervening pictures without painting.
+  // Seek from a sync sample, decoding what is between without painting it.
   // A paused or evicted decoder can be reconstructed from the same index.
-  let start = i;
-  while (!keys[start] && !(s.decoder && start === s.index+1)) {
-    if (i-start >= 600) return false;
-    start--;
-  }
-  if (keys[start]) releaseDecoder(s);
+  let start = place[i];
+  while (start && !(keys[start] && order[start] <= i)) start--;
+  if (!s.decoder || i < s.index || start > s.fed+1) { releaseDecoder(s); s.fed = start-1; }
+  // H.264 decoders put pictures in order themselves, so one can come some
+  // packets later, or after the last packet.
+  const last = place[i]+(codec === 3 ? 32 : 0);
+  if (last-s.fed > 640) return false;
   try {
-    for (let j = start; j <= i; j++) {
-      const result = $.video(packet(j,!s.decoder),s.decoder,w,h,j === i ? (s.pixels?.[0] ?? -1) : undefined,codec);
+    while (s.fed < last) {
+      const j = ++s.fed;
+      const result = $.video(j < order.length ? packet(j,!s.decoder) : undefined,s.decoder,w,h,s.pixels?.[0] ?? -1,codec,order[j]+1,i+1);
       if (result === -1 && s.decoder) { s.decoder = 0; return showVideoFrame(n,s,time); }
-      if (!result || result === -1) return false;
-      if (j === i) {
-        s.pixels = result;
-        s.index = i;
-        s.decoder = result[1];
-        if (!s.poster) $.showImage(n,result[0]);
-        s.presented = (s.presented || 0)+1;
-        s.presentedAt = K.now();
-        s.processing = (s.presentedAt-started)/1000;
-        if (n[VIDEO_CALLBACKS]?.size) {
-          videoPresentations.set(n,s);
-          scheduleFrame();
-        }
-      } else s.decoder = result;
+      if (!result || result === -1) { s.decoder = 0; return false; }
+      if (typeof result === 'number') { s.decoder = result; continue; }
+      s.decoder = result[1];
+      if (result[0] < 0) {
+        // The decoder is past it, so it starts again.
+        releaseDecoder(s);
+        s.pixels = null;
+        [,,s.movie.w,s.movie.h] = result;
+        if (!s.poster) $.natural(n,s.movie.w,s.movie.h);
+        if (s.ready) mediaEvent(n,s,'resize');
+        return showVideoFrame(n,s,time);
+      }
+      s.pixels = result;
+      if (!s.poster) $.showImage(n,result[0]);
+      s.presented = (s.presented || 0)+1;
+      s.presentedAt = K.now();
+      s.processing = (s.presentedAt-started)/1000;
+      if (n[VIDEO_CALLBACKS]?.size) {
+        videoPresentations.set(n,s);
+        scheduleFrame();
+      }
+      s.index = i;
+      return true;
     }
   } catch { return false; }
-  return true;
+  // A film can leave a picture out. The one before stays.
+  s.index = i;
+  return !!s.pixels;
 };
 
 // ------------------------------------------------------------------ play, pause and seek

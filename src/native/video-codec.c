@@ -18,6 +18,10 @@
 typedef struct { uint8_t *data; int64_t len; } Bytes;
 typedef struct { int64_t *data; int64_t len; } CodecArgs;
 enum { OP, ID, WIDTH, HEIGHT, FORMAT, BITRATE, FPS, KEY, SRC_W, SRC_H, PROFILE, MODE };
+// A film (MODE 1) says which picture a packet holds and which one it wants to
+// see, by their places on the screen from 1, and KEY answers which one came.
+// STAMP -1 asks for what a decoder holds back after the last packet.
+enum { STAMP = SRC_W, WANTED = SRC_H };
 enum { VP8 = 1, VP9, AVC, AV1 };
 enum { I420 = 1, NV12, RGBA, BGRA };
 typedef struct {
@@ -65,8 +69,15 @@ void video_rgba420(Bytes output, int width, int height, uint8_t **plane, int *st
 
 static int pack(Bytes out, int64_t *args, int w, int h, uint8_t **planes, int *stride) {
     if (args[MODE]) {
-        if (!valid(w,h) || w != args[WIDTH] || h != args[HEIGHT]) return 0;
-        if (args[MODE] == 2) return 1; // Decode-only sample during a seek.
+        if (!valid(w,h)) return 0;
+        // Decoded only because later pictures need it.
+        if (args[MODE] == 1 && args[KEY] < args[WANTED]) return 1;
+        if (w != args[WIDTH] || h != args[HEIGHT]) {
+            // The film goes on in another size, which the page has to know.
+            args[WIDTH] = w;
+            args[HEIGHT] = h;
+            return args[MODE] == 1;
+        }
         if (out.len != 4*w*h) return 0;
         for (int i = 0; i < 3; i++)
             if (!planes[i] || stride[i] < (i ? (w+1)/2 : w)) return 0;
@@ -182,10 +193,15 @@ static int avc_decode(Session *s, int64_t *a, Bytes in, Bytes out) {
         if ((*s->decoder)->Initialize(s->decoder, &cfg)) return 0;
     }
     uint8_t *planes[3] = {0};
-    SBufferInfo info = {0};
-    if ((*s->decoder)->DecodeFrameNoDelay(s->decoder, in.data, in.len, planes, &info)) return 0;
+    SBufferInfo info = {.uiInBsTimeStamp = a[STAMP]};
+    if (in.len ? (*s->decoder)->DecodeFrameNoDelay(s->decoder, in.data, in.len, planes, &info) :
+        (*s->decoder)->FlushFrame(s->decoder, planes, &info)) return 0;
+    if (a[MODE]) {
+        // Pictures come in the order they are shown, some packets later.
+        a[KEY] = info.iBufferStatus == 1 ? info.uiOutYuvTimeStamp : 0;
+        if (!a[KEY]) return 1;
     // This low-latency path accepts one decode-order picture per packet.
-    if (!info.iBufferStatus && (*s->decoder)->FlushFrame(s->decoder,planes,&info)) return 0;
+    } else if (!info.iBufferStatus && (*s->decoder)->FlushFrame(s->decoder,planes,&info)) return 0;
     SSysMEMBuffer *pic = &info.UsrData.sSystemBuffer;
     if (info.iBufferStatus != 1 || pic->iFormat != videoFormatI420) return 0;
     int stride[] = {pic->iStride[0],pic->iStride[1],pic->iStride[1]};
@@ -258,6 +274,11 @@ static int vp_decode(Session *s, int64_t *a, Bytes in, Bytes out) {
     if (vpx_codec_decode(&s->ctx,in.data,in.len,NULL,0)) return 0;
     vpx_codec_iter_t iter = NULL;
     vpx_image_t *img = vpx_codec_get_frame(&s->ctx,&iter);
+    // A picture that only others are made from is never shown.
+    if (a[MODE]) {
+        a[KEY] = img ? a[STAMP] : 0;
+        if (!img) return 1;
+    }
     if (!img || img->fmt != VPX_IMG_FMT_I420 || vpx_codec_get_frame(&s->ctx,&iter)) return 0;
     return pack(out,a,img->d_w,img->d_h,img->planes,img->stride);
 }
@@ -310,6 +331,10 @@ static int av1_decode(Session *s, int64_t *a, Bytes in, Bytes out) {
     if (aom_codec_decode(&s->av1,in.data,in.len,NULL)) return 0;
     aom_codec_iter_t iter = NULL;
     aom_image_t *img = aom_codec_get_frame(&s->av1,&iter);
+    if (a[MODE] == 1) {
+        a[KEY] = img ? a[STAMP] : 0;
+        if (!img) return 1;
+    }
     if (!img || aom_codec_get_frame(&s->av1,&iter)) return 0;
     // ImageDecoder needs the original AV1 planes, including 10/12-bit
     // samples and 4:2:2 or 4:4:4 chroma. Keep video output unchanged.
@@ -335,8 +360,8 @@ static int av1_decode(Session *s, int64_t *a, Bytes in, Bytes out) {
     if (a[MODE] && img->fmt == AOM_IMG_FMT_I444 && img->mc == AOM_CICP_MC_IDENTITY) {
         // AV1 identity matrix pictures store the original G, B and R planes.
         int w = img->d_w, h = img->d_h;
+        if (a[MODE] == 1 && a[KEY] < a[WANTED]) return 1;
         if (!valid(w,h) || w != a[WIDTH] || h != a[HEIGHT]) return 0;
-        if (a[MODE] == 2) return 1;
         if (out.len < 4*w*h) return 0;
         if (a[MODE] == 3) a[KEY] = 0;
         for (int i=0; i<3; i++) if (!img->planes[i] || img->stride[i] < w) return 0;
@@ -373,7 +398,7 @@ int64_t ks_video_codec(CodecArgs args, Bytes in, Bytes out) {
         if (sessions[i].used < s->used) s = sessions+i;
     }
     if (a[ID] && (a[ID] != s->id || op != s->op)) return -1;
-    if (!in.len) {
+    if (!in.len && (a[STAMP] != -1 || !a[ID])) {
         if (a[ID]) release(s);
         return 0;
     }
@@ -405,8 +430,9 @@ int64_t ks_video_codec(CodecArgs args, Bytes in, Bytes out) {
 #endif
         }
         free(data);
-    } else if (op < 0 && in.len > 0 && in.len <= 4194304) {
+    } else if (op < 0 && in.len <= 4194304) {
         if (op == -AVC) n = avc_decode(s,a,in,out);
+        else if (!in.len) a[KEY] = 0, n = 1; // The others hold nothing back.
 #ifdef KS_AOM
         else if (op == -AV1) n = av1_decode(s,a,in,out);
 #endif
