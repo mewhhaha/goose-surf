@@ -1127,7 +1127,7 @@ fn gc_trace(es: Es&, request: Val, mark_text: bool = true) {
         nd_set_backend(es, i, 0);
     }
     if es.nodes.len > 0 { gc_node(es, es.doc); }
-    gc_node(es, es.focus); gc_node(es, es.hover); gc_node(es, es.pressed);
+    gc_node(es, es.focus); gc_node(es, es.hover); gc_node(es, es.pressed); gc_node(es, es.hover_also); gc_node(es, es.pressed_also);
     gc_node(es, es.focus_part); gc_node(es, es.hover_part); gc_node(es, es.press_part); gc_node(es, es.hit_part);
     // A script can detach an element that a paused parser still has open.
     // A finished parser's stacks are empty, and it must not keep its document.

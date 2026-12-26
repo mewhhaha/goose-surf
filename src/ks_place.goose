@@ -5535,6 +5535,36 @@ fn area_layout(es: Es&, b: i64) {
     if nd_sx(es,n) < x0 || nd_sx(es,n) > x1 { nd_set_sx(es,n,max(x0,min(nd_sx(es,n),x1))); }
     if nd_sy(es,n) > max(0.0,sh-ch) { nd_set_sy(es,n,max(0.0,sh-ch)); }
 }
+// Where the lines of a textarea begin that no newline of its text starts.
+fn area_wraps(es: Es&, n: i64) -> i64 {
+    let out = array_new(es);
+    let b: i64 = es.nodes[n].box;
+    if b < 0 || !is_el(es, n, A_TEXTAREA) { return out; }
+    let q = es.boxes[b];
+    var room = q.w - hedge(es, b);
+    let over = s_kw(es, q.st, X_OVERFLOW_Y);
+    if over == W_HIDDEN || over == W_CLIP {
+        // The room for a scrollbar that never comes isn't for characters.
+        let bar = scrollbar_track(es, q.st);
+        let chars = ceil_f(attr_int(es, n, A_COLS, 20) as f64 * average_char(es, style_face(es, q.st), s_fs(es, q.st)));
+        if abs(room - chars - bar) < 0.5 { room = chars; }
+    }
+    let wrap = area_wrap(es, q, room);
+    if wrap < 0.0 { return out; }
+    let v = control_value(es, n);
+    let len: i64 = es.strs[v].len;
+    let lo = control_text(es, q.st, v, false, n);
+    var row_at = area_rows(es, q.st, lo, len, wrap);
+    var start: i64 = 0;
+    while start <= len {
+        let end, next = area_line(es, q.st, lo, start, len, wrap, row_at);
+        if row_at >= 0 { row_at += 1; }
+        if next == end && next < len { el_push(es, out, v_num(next as f64)); }
+        start = next;
+    }
+    es.ltext.resize(lo);
+    return out;
+}
 // A caret move may ask for the same wrapped lines during layout, hit
 // testing, scrolling and paint. Keep one bounded list of row starts.
 // Compare the shaped UTF-16 units, since string ids can be reclaimed.
@@ -7493,6 +7523,7 @@ recursive fn native_layout(es: Es&, id: i64, a0: Val, a1: Val, a2: Val) -> Val, 
     if id == 1458 { return v_str(inner_text(es, n)), true; }
     if id == 1461 {
         peek_inside(es, n);
+        if a1.n < 0.0 { return v_obj(area_wraps(es, n)), true; }
         let mark = es.rect_out.len;
         text_rects(es, n, a1.n as! i64, a2.n as! i64);
         return rects_array(es, mark), true;

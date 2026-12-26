@@ -59,7 +59,7 @@ fn dom_init(es: Es&) {
     A_DIV = atom(es, "div"); A_SPAN = atom(es, "span"); A_FORM = atom(es, "form"); A_LABEL = atom(es, "label");
     A_FIELDSET = atom(es, "fieldset"); A_LEGEND = atom(es, "legend"); A_OPTGROUP = atom(es, "optgroup"); A_SELECTEDCONTENT = atom(es, "selectedcontent"); A_DETAILS = atom(es, "details");
     A_SUMMARY = atom(es, "summary"); A_TABINDEX = atom(es, "tabindex"); A_EDITABLE = atom(es, "contenteditable"); A_OPEN = atom(es, "open"); A_READONLY = atom(es, "readonly"); A_REQUIRED = atom(es, "required");
-    A_PLACEHOLDER = atom(es, "placeholder"); A_SLOT = atom(es, "slot"); A_IFRAME = atom(es, "iframe"); A_CANVAS = atom(es, "canvas");
+    es.a_list = atom(es, "list"); A_PLACEHOLDER = atom(es, "placeholder"); A_SLOT = atom(es, "slot"); A_IFRAME = atom(es, "iframe"); A_CANVAS = atom(es, "canvas");
     A_META = atom(es, "meta"); A_BASE = atom(es, "base"); A_FRAME = atom(es, "frame");
     A_WIDTH = atom(es, "width"); A_HEIGHT = atom(es, "height"); A_LINK = atom(es, "link"); A_REL = atom(es, "rel");
     A_MEDIA = atom(es, "media"); A_VIDEO = atom(es, "video"); A_AUDIO = atom(es, "audio"); A_UL = atom(es, "ul"); A_OL = atom(es, "ol");
@@ -309,6 +309,8 @@ recursive fn has_sees_under(es: Es&, n: i64) -> bool {
     while c >= 0 { if es.nodes[c].kind == NK_ELEMENT && has_sees_under(es, c) { return true; } c = es.nodes[c].next; }
     return false;
 }
+// Is something :active?
+fn pressing(es: const Es&) -> bool { return es.pressed >= 0 || es.pressed_also >= 0; }
 // Does an attribute make a state that :has() asks about?
 fn has_state_attr(es: const Es&, n: i64, name: i64) -> bool {
     if !es.has_state || name == A_CLASS || name == A_ID || name == A_STYLE { return false; }
@@ -334,7 +336,7 @@ fn touch_attr(es: Es&, n: i64, name: i64, was: i64, now: i64) {
 fn has_gate_active(es: const Es&) -> bool {
     let m = es.has_gate_mask;
     if m == 0 { return false; }
-    if es.forced_pseudo.count > 0 || es.pressed >= 0 { return true; }
+    if es.forced_pseudo.count > 0 || pressing(es) { return true; }
     if (m & 1) != 0 && es.focus >= 0 { return true; }
     if (m & 2) != 0 && es.hover >= 0 { return true; }
     if (m & 8) != 0 && es.tops.len > 0 { return true; }
@@ -755,7 +757,8 @@ fn node_detach(es: Es&, n: i64) {
         var f: i64 = 0;
         while f < es.parser_form_pairs.len {
             let pair = es.parser_form_pairs[f];
-            if node_contains(es, n, pair.control) || node_contains(es, n, pair.owner) { parsed_form_remove_at(es, f); }
+            // The two stay together while they are in the same tree.
+            if node_contains(es, n, pair.control) != node_contains(es, n, pair.owner) { parsed_form_remove_at(es, f); }
             else { f += 1; }
         }
     }

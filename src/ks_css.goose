@@ -117,6 +117,7 @@ fn ua_css(b: u8[>..]&) {
     b.append("a:link{color:linktext;text-decoration:underline;cursor:pointer}\n");
     b.append("hr{color:gray;border:1px inset;margin:.5em auto;overflow:hidden}\n");
     b.append("::marker,::before::marker,::after::marker{unicode-bidi:isolate;font-variant-numeric:tabular-nums;text-transform:none;text-indent:0}\n");
+    b.append("::placeholder{color:#757575;display:block;overflow:hidden;writing-mode:inherit!important;direction:inherit!important;text-orientation:inherit!important}input::placeholder{white-space:pre}\n");
     b.append("table{display:table;border-spacing:2px;box-sizing:border-box;text-indent:0}\n");
     b.append("caption{display:table-caption;text-align:-webkit-center}\n");
     b.append("thead{display:table-header-group;vertical-align:middle}\n");
@@ -4942,7 +4943,7 @@ fn style_all(es: Es&) {
     cls_cache_gen += 1;
     cur_style_root = es.doc;
     let sh_base = !sweep_images && !tag_rf_over && !cls_rf_over &&
-        !es.doc_quirks && es.hover < 0 && es.pressed < 0 && es.forced_pseudo.count == 0 &&
+        !es.doc_quirks && es.hover < 0 && !pressing(es) && es.forced_pseudo.count == 0 &&
         es.tops.len == 0 && !es.pseudo_motion && !es.cq_used && es.funcs.count == 0 &&
         es.ua_sheet >= 0 && es.act.len > 0 && !es.any_parts;
     el_sh_active = sh_base;
@@ -7352,6 +7353,7 @@ fn css_index(es: Es&) {
     pe_el_mask = 0;
     pe_line = -1;
     es.any_marker = false; // the browser's own rules don't count
+    es.any_placeholder = false;
     pe_before_mask = 0;
     pe_after_mask = 0;
     pe_before_tag = -2;
@@ -7403,6 +7405,7 @@ fn css_index(es: Es&) {
         let ar = es.act[i];
         let r = es.rules[ar.rule];
         if ar.origin > 0 && r.pe >= 0 && has_ascii_end(es, r.pe, "marker") && !has_ascii_end(es, r.pe, "scroll-marker") { es.any_marker = true; }
+        if ar.origin > 0 && r.pe >= 0 && has_ascii_end(es, r.pe, "placeholder") { es.any_placeholder = true; }
         sel_record_dep(es, r.sel, false, false);
         var kind: i64 = 0;
         var what: i64 = 0;
@@ -7868,7 +7871,7 @@ fn css_match_collect(es: Es&, n: i64, pe: i64) {
             let p = es.nodes[n].parent;
             if p >= 0 && es.nodes[p].kind == NK_DOCUMENT { css_pseudo_cand(es, pe, PS_ROOT); }
         }
-        let has_fp = es.forced_pseudo.count > 0 || es.pressed >= 0;
+        let has_fp = es.forced_pseudo.count > 0 || pressing(es);
         if (mask & (1 << (8 + PS_FOCUS))) != 0 && (es.focus == n || has_fp || host_has_focus(es, n)) { css_pseudo_cand(es, pe, PS_FOCUS); }
         if (mask & (1 << (8 + PS_FOCUS_VISIBLE))) != 0 && ((es.focus == n && es.focus_seen) || has_fp) { css_pseudo_cand(es, pe, PS_FOCUS_VISIBLE); }
         if (mask & (1 << (8 + PS_FOCUS_WITHIN))) != 0 && (es.focus >= 0 || has_fp) { css_pseudo_cand(es, pe, PS_FOCUS_WITHIN); }
@@ -7900,7 +7903,7 @@ fn css_match_collect(es: Es&, n: i64, pe: i64) {
     let np = es.nodes[n].parent;
     let slot = if np >= 0 && es.nodes[np].kind == NK_ELEMENT && nd_shadow(es, np) >= 0 { slot_of(es, n) } else { -1 };
     let filtered = es.rule_cand.len > 1 && bl_ready(es, n);
-    let no_fp = es.forced_pseudo.count == 0 && es.pressed < 0;
+    let no_fp = es.forced_pseudo.count == 0 && !pressing(es);
     let no_hover = no_fp && es.hover < 0;
     let no_focus = no_fp && es.focus < 0;
     let has_starting = es.starting_rules.count > 0;

@@ -1745,7 +1745,19 @@ fn is_text_control(es: const Es&, n: i64) -> bool {
 fn control_value(es: Es&, n: i64) -> i64 {
     let nv = nd_value(es, n);
     if nv >= 0 { return nv; }
-    if is_el(es, n, A_TEXTAREA) { return text_content(es, n); }
+    if is_el(es, n, A_TEXTAREA) {
+        // Only the text right in it counts, not that of elements in it.
+        var c = es.nodes[n].first as i64;
+        while c >= 0 && es.nodes[c].kind != NK_ELEMENT { c = es.nodes[c].next; }
+        if c < 0 { return text_content(es, n); }
+        let start = es.units.len;
+        c = es.nodes[n].first;
+        while c >= 0 {
+            if is_text(es.nodes[c].kind) { units_add(es, es.nodes[c].data); }
+            c = es.nodes[c].next;
+        }
+        return str_from_tail(es, start);
+    }
     let v = attr_get(es, n, A_VALUE_ATTR);
     if v < 0 { return A_EMPTY; }
     return v;
@@ -1903,11 +1915,11 @@ fn sel_pseudo(es: Es&, n: i64, id: i64, scope: i64) -> bool {
         PS_MARK_CURRENT => { return nd_mark(es, n) == MARK_CURRENT; },
         PS_MARK_BEFORE => { return nd_mark(es, n) == MARK_BEFORE; },
         PS_MARK_AFTER => { return nd_mark(es, n) == MARK_AFTER; },
-        PS_ACTIVE => { return is_part(es, n) && part_pointed(es, n, es.press_part) || pointed(es, n, es.pressed, es.pressed_end) || (es.forced_pseudo.count > 0 && (dict_or(es.forced_pseudo, n, 0) & 1) != 0); },
+        PS_ACTIVE => { return is_part(es, n) && part_pointed(es, n, es.press_part) || pointed(es, n, es.pressed, es.pressed_end) || n == es.pressed_also || (es.forced_pseudo.count > 0 && (dict_or(es.forced_pseudo, n, 0) & 1) != 0); },
         PS_FOCUS => { return has_focus_itself(es, n) || host_has_focus(es, n) || (es.forced_pseudo.count > 0 && (dict_or(es.forced_pseudo, n, 0) & 2) != 0); },
         PS_FOCUS_VISIBLE => { return (has_focus_itself(es, n) && es.focus_seen) || (es.forced_pseudo.count > 0 && (dict_or(es.forced_pseudo, n, 0) & 32) != 0); },
         PS_FOCUS_WITHIN => { return is_part(es, n) && part_pointed(es, n, es.focus_part) || holds_focus(es, n) || es.nodes[n].ns == NS_LABEL && label_focused(es, es.nodes[n].parent) || (es.forced_pseudo.count > 0 && (dict_or(es.forced_pseudo, n, 0) & 16) != 0); },
-        PS_HOVER => { return is_part(es, n) && part_pointed(es, n, es.hover_part) || pointed(es, n, es.hover, es.hover_end) || (es.forced_pseudo.count > 0 && (dict_or(es.forced_pseudo, n, 0) & 4) != 0); },
+        PS_HOVER => { return is_part(es, n) && part_pointed(es, n, es.hover_part) || pointed(es, n, es.hover, es.hover_end) || n == es.hover_also || (es.forced_pseudo.count > 0 && (dict_or(es.forced_pseudo, n, 0) & 4) != 0); },
         PS_VISITED => { return es.forced_pseudo.count > 0 && (dict_or(es.forced_pseudo, n, 0) & 8) != 0; },
         PS_LINK => { return (nm == A_A || str_eq_ascii(es, nm, "area")) && attr_has(es, n, A_HREF); },
         PS_REQUIRED => { return can_require(es, n) && attr_has(es, n, A_REQUIRED); },

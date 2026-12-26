@@ -796,6 +796,7 @@ K.beforeUnload = () => {
     K.askBeforeUnload();
     cancelRefresh();
     flushHistoryScroll();
+    if (!K.left && K.tabHistory && K.loadComplete) { const kept = K.controlsToKeep(); if (kept) saveHistoryScroll(hist[histAt], kept); }
     if (K.readyState !== 'complete') stopParsing();
     return true;
   } finally { unloading = false; }
@@ -893,10 +894,10 @@ const scrollState = h => ({
   x:h.x, y:h.y, restoration:h.restoration,
   anchor:h.restoration === 'auto' && (h.x || h.y) ? historyAnchor() : undefined
 });
-const saveHistoryScroll = h => {
+const saveHistoryScroll = (h, controls) => {
   const view = vp();
   h.x = view[2]; h.y = view[3];
-  if (scrollDirty && K.tabHistory) $.post('entryState',JSON.stringify({scroll:scrollState(h)}));
+  if ((scrollDirty || controls) && K.tabHistory) $.post('entryState',JSON.stringify({scroll:{...scrollState(h),controls}}));
   scrollDirty = false;
 };
 const flushHistoryScroll = () => {
@@ -912,6 +913,7 @@ const restoredEntry = e => ({
   navState:e.navState ?? undefined
 });
 K.isInitial = () => !!K.initialBlank;
+let initialControls = null;
 const restoreHistory = (session, url) => {
   K.initialBlank = isBlank(url) && !session;
   histAt = session?.at ?? 0;
@@ -926,6 +928,8 @@ const restoreHistory = (session, url) => {
   const returning = session?.type === 'reload' || session?.type === 'traverse';
   const h = hist[histAt];
   scrollDirty = false;
+  initialControls = returning && Array.isArray(h.controls) ? h.controls : null;
+  delete h.controls;
   initialPosition = returning && h.restoration === 'auto' && (h.x || h.y)
     ? {entry:h,x:h.x,y:h.y,anchor:h.anchor,applied:false} : null;
   initialHash = !returning && K.url.includes('#') ? K.url : null;
@@ -987,17 +991,24 @@ const writeHistory = (url, state, push, navState) => {
 // A string completion replaces the document. An initial empty frame
 // keeps its Window (and queued messages) across this first navigation.
 let initialScript = false;
+let scriptPlanned = -1;
+// A form sent here goes before a javascript: URL that hasn't run.
+K.dropURL = () => { if (scriptPlanned === loadGeneration) { loadGeneration++; scriptPlanned = -1; } };
 K.runURL = (url, initial = false) => {
   K.abortNavigation?.();
   if (initial) { initialScript = true; loadGeneration++; }
   // document.open() supersedes a queued javascript: navigation.
-  const generation = loadGeneration;
+  const generation = scriptPlanned = loadGeneration;
   queueTask(() => {
     if (K.left || generation !== loadGeneration) return;
+    scriptPlanned = -1;
     let code = url.slice(11), v;
     if (K.may('scripts')) {
+      const planned = plannedForms.get(G);
       try { code = decodeURIComponent(code); } catch {}
       try { v = $.run(code); } catch (e) { report(e); }
+      // A form it submitted goes before the text it returned.
+      if (plannedForms.get(G) !== planned) v = undefined;
     }
     if (typeof v === 'string') {
       if (K.frameParent && !initial) {
@@ -2121,6 +2132,7 @@ const settleParsed = (by = parser, list = by === parser && parser.xml ? parser.s
       const up = $.parent(n);
       if (up instanceof HTMLMediaElement) name === 'track' ? K.syncTextTracks(up) : K.mediaSource(up);
     }
+    else if (name === 'input') K.checkParsed(n);
     else if (name === 'iframe' || name === 'frame' || name === 'object' || (name === 'embed' && K.isEmbedFrame(n))) K.frameChanged(n);
     else if (name === 'style') K.style(n, own);
     else if (name === 'meta') {
@@ -2635,6 +2647,8 @@ const finishLoad = () => {
   if (svgTracks.size) svgSample();
   K.times.domComplete = K.now(); setReady('complete');
   K.times.loadEventStart = K.now(); if (!still && hasWinListener('load')) fireDocument(new Event('load')); K.times.loadEventEnd = K.now();
+  if (initialControls && !K.left) K.restoreControls(initialControls);
+  initialControls = null;
   K.finishNavigationTiming();
   if (K.svgObject && K.contentType === 'image/svg+xml') K.sendIntrinsic();
   if (K.inFrame) K.sizeFrame(true);
