@@ -475,7 +475,15 @@ export class Frame {
         }
         break;
       }
-      case 'open': { if (!this.allows('popups')) break; const popup = page.browser.openPopup(this, data, this.allows('popups-to-escape-sandbox') ? null : this.sandbox); if (data.id) this.#windows.set(data.id, popup); break; }
+      case 'open': {
+        if (!this.allows('popups')) break;
+        // Clients that set a size on every page leave out windows that say theirs.
+        page.emit('Page', 'Page.windowOpen', { url:data.url, windowName:data.name ?? '', userGesture:!!data.gesture,
+          windowFeatures:(data.features ?? '').toLowerCase().split(/[\s,]+/).filter(Boolean) });
+        const popup = page.browser.openPopup(this, data, this.allows('popups-to-escape-sandbox') ? null : this.sandbox);
+        if (data.id) this.#windows.set(data.id, popup);
+        break;
+      }
       case 'window': this.#toWindow(data); break;
       case 'drawFrames': page.drawFrames(this).finally(() => this.hook('framesDrawn').catch(() => {})); break;
       case 'resizeWindow': if (this.main) page.resizeWindow(data.width, data.height); break;

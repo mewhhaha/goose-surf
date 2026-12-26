@@ -150,8 +150,10 @@ try {
   check('frame', await pixel([50, 50]), RED);
 
   // A window takes the size that its features and scripts say.
-  await page.goto(site + '/plain');
-  check('popup', await page.evaluate(async () => {
+  // A client that sets a size on each page overrides them, so this one doesn't.
+  const free = await (await browser.newContext({viewport:null})).newPage();
+  await free.goto(site + '/plain');
+  check('popup', await free.evaluate(async () => {
     const w = open('plain', '', 'width=300,height=200');
     await new Promise(done => { w.onload = done; });
     const was = w.innerWidth + 'x' + w.innerHeight;
@@ -162,6 +164,12 @@ try {
     w.close();
     return was + ' ' + is;
   }), '300x200 250x180');
+  await free.context().close();
+  await page.goto(site + '/plain');
+  const [small] = await Promise.all([page.waitForEvent('popup'), page.evaluate(() => { open('plain', '', 'width=300,height=200'); })]);
+  await small.waitForLoadState();
+  check('popup with a size in a sized page', await small.evaluate(() => innerWidth + 'x' + innerHeight), '300x200');
+  await small.close();
   // The page hears of a rejection after what was queued before it.
   check('late handler', await page.evaluate(() => new Promise(done => {
     let told = 0;
