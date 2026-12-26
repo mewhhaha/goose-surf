@@ -880,7 +880,7 @@ export class Frame {
       else { this.#stopped(); if (this.parent) this.parent.engine?.fetched(-1, { frameLoaded: this.key }); }
       return { loaderId, errorText };
     };
-    let crossed = false, imageResponse, html = '', rawHtml = null, mime = 'text/html', charset = this.parent?.charset ?? 'UTF-8', final = url, csp = [], policy = '', refresh, lastModified, lang = '', permPolicy = [], crossOriginIsolated = false, originAgentCluster;
+    let crossed = false, imageResponse, html = '', rawHtml = null, mime = 'text/html', charset = this.parent?.charset ?? 'UTF-8', final = url, csp = [], links = '', policy = '', refresh, lastModified, lang = '', permPolicy = [], crossOriginIsolated = false, originAgentCluster;
     const u = new URL(url);
     if (this.repeatsAncestor(u.href)) return this.#skipEmbedding(loaderId);
     const swap = async () => {
@@ -897,7 +897,7 @@ export class Frame {
       const ready = performance.now();
       this.#pendingNavigation = null;
       committed(loaderId);
-      this.commit({ url: final, html, _rawHtml: rawHtml, mime, charset, loaderId, replace, history, referrer: referer ?? (source && /^https?:/.test(source) ? refererFor(askedPolicy, source, new URL(final)) : null), csp, policy, refresh, lastModified, lang, permPolicy, streaming, crossed, crossOriginIsolated, originAgentCluster, gesture });
+      this.commit({ url: final, html, _rawHtml: rawHtml, mime, charset, loaderId, replace, history, referrer: referer ?? (source && /^https?:/.test(source) ? refererFor(askedPolicy, source, new URL(final)) : null), csp, links, policy, refresh, lastModified, lang, permPolicy, streaming, crossed, crossOriginIsolated, originAgentCluster, gesture });
       this.#navigationStart = start;
       this.navigationPhases = {responseMs:ready - start, commitMs:performance.now() - ready};
     };
@@ -921,6 +921,7 @@ export class Frame {
         final = r.url;
         crossed = r.crossed;
         csp = header('content-security-policy');
+        links = header('link').join();
         policy = header('referrer-policy').join().split(',').pop().trim();
         refresh = header('refresh')[0];
         lastModified = header('last-modified')[0];
@@ -1124,7 +1125,7 @@ export class Frame {
     return engine === this.engine && text || null;
   }
   // Replaces the document.
-  commit({ url, html, _rawHtml = null, mime, charset = 'UTF-8', loaderId, replace = false, history = null, referrer = null, csp = [], policy = '', keep = false, uncommitted = false, refresh, lastModified, lang = '', permPolicy = [], streaming = false, crossed = false, crossOriginIsolated = false, originAgentCluster, gesture = false, lazy = false }) {
+  commit({ url, html, _rawHtml = null, mime, charset = 'UTF-8', loaderId, replace = false, history = null, referrer = null, csp = [], links = '', policy = '', keep = false, uncommitted = false, refresh, lastModified, lang = '', permPolicy = [], streaming = false, crossed = false, crossOriginIsolated = false, originAgentCluster, gesture = false, lazy = false }) {
     const wasInitial = !!this.history[this.at]?.initial;
     const { page } = this;
     this.cspSandboxed = csp.some(p => p.split(/[;,]/).some(d => /^\s*sandbox(?:\s|$)/i.test(d)));
@@ -1218,7 +1219,7 @@ export class Frame {
         ...(page.violationLimits ? { violationLimits: page.violationLimits } : {}),
         hidden: page.hidden, tabBlurred: page.tabBlurred, scriptsDisabled: page.scriptsDisabled, cacheDisabled: page.network.cacheDisabled, offline: page.network.offline, crossOriginIsolated: !!this.crossOriginIsolated, fullscreenAllowed: !!this.fullscreenAllowed,
         type: mime, charset, originAgentCluster, mediaCluster: this.mediaCluster,
-        referrer: referrer && /^https?:/.test(referrer) ? referrer : '', userAgent: page.userAgent, touch: page.touch, csp, bypassCSP: page.bypassCSP, opener: this.main && page.openerFrame ? 'about:blank' : null, gesture,
+        referrer: referrer && /^https?:/.test(referrer) ? referrer : '', userAgent: page.userAgent, touch: page.touch, csp, ...(links ? { links } : {}), bypassCSP: page.bypassCSP, opener: this.main && page.openerFrame ? 'about:blank' : null, gesture,
         // The window of an initial empty document stays for the next one.
         ...(this.windowName !== undefined ? { windowName: this.windowName } : {}),
         initialWindow:(this.main ? wasInitial && this.#doc === 2 : this.#doc === 1) && !this.object && this.engine instanceof Seat &&

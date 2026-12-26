@@ -166,6 +166,7 @@ const policyOf = headers => {
   for (const [k, v] of headers || []) if (lc(k) === 'referrer-policy') for (const p of v.split(',')) if (referrerPolicy(p.trim())) policy = lc(p.trim());
   return policy;
 };
+const moduleRequest = (url, type, by, integrity) => ({ kind: 'module', url, method: 'GET', headers: MODULE_ACCEPT[type] ? [['accept', MODULE_ACCEPT[type]]] : [], body: null, mode: 'cors', credentials: by.credentials, policy: by.policy, referrer: by.url && /^https?:/.test(by.url) ? by.url : undefined, integrity: integrity || '', dest: MODULE_DEST[type] || 'script' });
 // `by` is the module or script that asks for it, or for one that a script
 // element names, the options of that. Only those have an integrity of their own.
 const fetchModule = (url, type, by = PLAIN, integrity = importMap.integrity.get(url)) => {
@@ -177,8 +178,7 @@ const fetchModule = (url, type, by = PLAIN, integrity = importMap.integrity.get(
   const failure = () => ({ e: new TypeError(`Failed to fetch dynamically imported module: ${url}`), fetch: true });
   if (!allowed(null, 'script', url)) { m = newModule(url); m.failure = failure(); return m; }
   moduleMap.set(key, m = newModule(url, by));
-  const headers = MODULE_ACCEPT[type] ? [['accept', MODULE_ACCEPT[type]]] : [];
-  m.loaded = new Promise(done => loadURL({ kind: 'module', url, method: 'GET', headers, body: null, mode: 'cors', credentials: by.credentials, policy: by.policy, referrer: by.url && /^https?:/.test(by.url) ? by.url : undefined, integrity: integrity || '', dest: MODULE_DEST[type] || 'script' }, r => {
+  m.loaded = new Promise(done => loadURL(moduleRequest(url, type, by, integrity), r => {
     const essence = mimeEssence(r.headers);
     if (r.error || r.status >= 400 || !moduleMimeOk(r.headers, type)) { m.failure = failure(); moduleMap.delete(key); }
     else {

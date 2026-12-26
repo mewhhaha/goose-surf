@@ -769,6 +769,7 @@ const scheduleRefresh = (input, reason) => {
   refreshTask = { seconds, url, reason, timer:null };
   if (K.readyState === 'complete') armRefresh();
 };
+const POLICY = $.symbol('policy');
 K.meta = (n, parsed) => {
   if ($.ns(n) !== 0 || $.root(n) !== document) return;
   if (K.inFrame) K.sizingMeta(n, parsed);
@@ -776,7 +777,10 @@ K.meta = (n, parsed) => {
     const policy = lc(($.attr(n,'content') || '').trim());
     if (policy && REFERRER_POLICIES.includes(policy)) $.post('referrerPolicy', JSON.stringify({policy}));
   }
-  if (lc($.attr(n, 'http-equiv') || '') === 'refresh')
+  const pragma = lc($.attr(n, 'http-equiv') || '');
+  // Its policy stays, also when the element goes.
+  if (pragma === 'content-security-policy' && !K.bypassCSP && !n[POLICY] && $.attr(n, 'content') !== null) { hide(n, POLICY, true); addPolicy($.attr(n, 'content')); }
+  if (pragma === 'refresh')
     scheduleRefresh($.attr(n, 'content'), 'metaTagRefresh');
 };
 let unloading = false;
@@ -1239,9 +1243,30 @@ roGetter('history', () => historyObj);
 
 // -------------------------------------------------------- stylesheets & resource hints
 K.sheets = 0; // stylesheets scripts wait for
-const PRELOAD_KIND = { style: 'stylesheet', script: 'script', image: 'image', font: 'font', fetch: 'fetch' };
-const PRELOAD_CSP = { style: 'style', script: 'script', image: 'img', font: 'font', fetch: 'connect' };
-const preloaded = new Map(); // kind\0url -> { result, waiters }
+const PRELOAD_KIND = { style: 'stylesheet', script: 'script', image: 'image', font: 'font', fetch: 'fetch', track: 'fetch' };
+const PRELOAD_CSP = { style: 'style', script: 'script', image: 'img', font: 'font', fetch: 'connect', track: 'media' };
+// How a link asks for what it names. `attr` gives its attributes.
+const linkRequest = (kind, url, attr) => {
+  const co = attr('crossorigin') ?? null;
+  return { kind, url, method: 'GET', headers: [], body: null, mode: co === null ? 'no-cors' : 'cors',
+    credentials: co !== null && lc(co) === 'use-credentials' ? 'include' : 'same-origin',
+    policy: referrerPolicy(attr('referrerpolicy')), integrity: attr('integrity') || '' };
+};
+const mediaFits = m => !m || !!$.media(K.mediaText ? K.mediaText(m) : m);
+const FONT_MIME = /^(?:font\/(?:collection|otf|sfnt|ttf|woff2?)|application\/(?:x-)?font-(?:ttf|otf|truetype|opentype|sfnt|woff2?)|application\/vnd\.ms-opentype)$/;
+const fitsType = (as, type) => !type || (as === 'style' ? type === 'text/css' : as === 'script' ? isJsMime(type) : as === 'image' ? SUPPORTED_IMG_MIME.test(type) :
+  as === 'font' ? FONT_MIME.test(type) : as !== 'track' || type === 'text/vtt');
+// What a preload asks for, or null if this page has no use for it. `address`
+// makes a URL of what the attributes say.
+const preloadRequest = (attr, address) => {
+  const as = lc(attr('as') || ''), set = as === 'image' && attr('imagesrcset');
+  if (!PRELOAD_KIND[as] || !mediaFits(attr('media')) || !fitsType(as, lc(attr('type') || '').split(';')[0].trim())) return null;
+  const url = address(set ? pickCandidate(parseSrcset(set), null, attr('imagesizes'), attr('href'))?.url : attr('href'));
+  return url ? linkRequest(PRELOAD_KIND[as], url, attr) : null;
+};
+// Which module a modulepreload names: its type, or null if it is none.
+const NO_MODULE = new Set(['audio', 'document', 'embed', 'fetch', 'font', 'frame', 'iframe', 'image', 'manifest', 'object', 'report', 'track', 'video', 'webidentity', 'xslt']);
+const moduleTypeOf = as => { as = lc(as || ''); return NO_MODULE.has(as) ? null : as === 'json' || as === 'text' ? as : as === 'style' ? 'css' : undefined; };
 const PRELOADED = $.symbol('preloaded'), PREFETCHED = $.symbol('prefetched');
 K.link = (n, parsed) => {
   const rels = lc($.attr(n, 'rel') || '').split(/\s+/).filter(Boolean);
@@ -1251,8 +1276,9 @@ K.link = (n, parsed) => {
       if (n[LINKED]) { hide(n, LINKED, null); K.detachLinkSheet(n); $.setValue(n, ''); readFonts(n, '', K.baseURL()); $.touch(); }
       return;
     }
-    const h = $.attr(n, 'href');
+    const h = $.attr(n, 'href'), type = $.attr(n, 'type');
     if (!h || !$.connected(n) || n[LINKED] === h) return;
+    if (type && lc(type.split(';')[0].trim()) !== 'text/css') return;
     hide(n, LINKED, h);
     let url;
     try { url = new URL(h, K.baseURL()).href; } catch { return; }
@@ -1283,67 +1309,73 @@ K.link = (n, parsed) => {
       const kept = hide(n, IMPORTS, new Map());
       withImports(r.body || '', r.url || url, [url], (t, chunks) => { const loweredText = giveText(n, t, /@import/i.test(r.body || '') ? absoluteURLs(r.body, r.url || url) : t, r.url || url, chunks); readFonts(n, t, K.baseURL(), loweredText); if (/(^|\s)alternate(\s|$)/i.test($.attr(n, 'rel')) && $.attr(n, 'title') && !n[K.ENABLED]) sheetOf(n).disabled = true; if (inline) setTimeout(end, 0); else end(); }, kept);
     };
-    const key = 'stylesheet\0' + url;
-    const hit = preloaded.get(key);
-    if (hit) {
-      preloaded.delete(key);
-      if (hit.result) Promise.resolve().then(() => got(hit.result));
-      else hit.waiters.push(got);
-      return;
-    }
     // What the URL itself holds is there at once.
     if (inline) { let body = null; try { body = decodeURIComponent(inline[2]); if (inline[1]) body = G.atob(body); } catch {} if (body !== null) { got({ status: 200, body, url }); return; } }
-    loadURL({ kind: 'stylesheet', url, method: 'GET', headers: [], body: null }, got);
+    loadURL(linkRequest('stylesheet', url, name => $.attr(n, name)), got);
     return;
   }
+  if (docOf(n) !== document || !$.connected(n)) return;
+  const attr = name => name === 'nonce' ? nonceOf(n) : $.attr(n, name);
+  const address = v => { if (v) try { return new URL(v, K.baseURL()).href; } catch {} return null; };
+  const h = attr('href');
   if (rels.includes('preload')) {
-    const h = $.attr(n, 'href'), as = lc($.attr(n, 'as') || ''), kind = PRELOAD_KIND[as];
-    if (!h || !kind || !$.connected(n)) return;
-    const sig = kind + '\0' + h;
+    const as = lc(attr('as') || ''), sig = as + '\0' + (h || '') + '\0' + (attr('imagesrcset') || '');
     if (n[PRELOADED] === sig) return;
+    const request = preloadRequest(attr, address);
+    if (!request) return;
     hide(n, PRELOADED, sig);
-    let url;
-    try { url = new URL(h, K.baseURL()).href; } catch { return; }
-    if (!allowed(n, PRELOAD_CSP[as], url)) { setTimeout(() => fireSimple(n, 'error'), 0); return; }
-    const key = kind + '\0' + url;
-    const entry = { result: null, waiters: [] };
-    preloaded.set(key, entry);
-    K.pending++;
-    loadURL({ kind, url, method: 'GET', headers: [], body: null }, r => {
-      entry.result = r;
-      const waiters = entry.waiters.splice(0);
-      for (const w of waiters) w(r);
-      if ($.connected(n) && n[PRELOADED] === sig) fireSimple(n, !r.error && r.status < 400 ? 'load' : 'error');
-      K.settle();
-    });
+    if (!allowed(n, PRELOAD_CSP[as], request.url, !!parsed)) { setTimeout(() => fireSimple(n, 'error'), 0); return; }
+    // The page's load event waits for it only once something else needs it.
+    preload(request, r => { if ($.connected(n) && n[PRELOADED] === sig) fireSimple(n, r.error ? 'error' : 'load'); });
     return;
   }
   if (rels.includes('modulepreload')) {
-    const h = $.attr(n, 'href'), as = lc($.attr(n, 'as') || 'script');
-    if (!h || (as !== 'script' && as !== '') || !$.connected(n) || K.scriptsDisabled) return;
+    if (!h || K.scriptsDisabled) return;
     const sig = 'modulepreload\0' + h;
     if (n[PRELOADED] === sig) return;
     hide(n, PRELOADED, sig);
-    let url;
-    try { url = new URL(h, K.baseURL()).href; } catch { return; }
-    if (!allowed(n, 'script', url)) { setTimeout(() => fireSimple(n, 'error'), 0); return; }
-    const m = K.fetchModule(url, undefined, scriptOptions(n), $.attr(n, 'integrity') ?? undefined);
-    if (m.loaded) m.loaded.then(() => {
-      if ($.connected(n) && n[PRELOADED] === sig) fireSimple(n, m.failure ? 'error' : 'load');
-    });
+    const url = address(h), type = moduleTypeOf(attr('as'));
+    if (!url) return;
+    if (type === null || !allowed(n, 'script', url)) { setTimeout(() => fireSimple(n, 'error'), 0); return; }
+    const m = K.fetchModule(url, type, scriptOptions(n), attr('integrity') ?? undefined);
+    // Whether there is a mistake in it shows when it is needed.
+    const told = () => { if ($.connected(n) && n[PRELOADED] === sig) fireSimple(n, m.failure?.fetch ? 'error' : 'load'); };
+    if (m.loaded) m.loaded.then(told); else setTimeout(told, 0);
     return;
   }
   if (rels.includes('prefetch')) {
-    const h = $.attr(n, 'href');
-    if (!h || !$.connected(n) || n[PREFETCHED] === h) return;
+    if (!h || n[PREFETCHED] === h) return;
     hide(n, PREFETCHED, h);
-    let url;
-    try { url = new URL(h, K.baseURL()).href; } catch { return; }
-    K.pending++;
-    loadURL({ kind: 'prefetch', url, method: 'GET', headers: [], body: null }, r => {
-      if ($.connected(n) && n[PREFETCHED] === h) fireSimple(n, !r.error && r.status < 400 ? 'load' : 'error');
-      K.settle();
+    const url = address(h), as = lc(attr('as') || '');
+    if (url) loadURL({ kind: 'prefetch', url, method: 'GET', headers: !as || as === 'document' || !PREFETCH_PLAIN.has(as) ? [['accept', 'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8']] : [], body: null }, r => {
+      if ($.connected(n) && n[PREFETCHED] === h) fireSimple(n, r.error ? 'error' : 'load');
     });
+  }
+};
+const PREFETCH_PLAIN = new Set([...NO_MODULE, 'json', 'script', 'sharedworker', 'style', 'text', 'worker']);
+const preload = (request, told = null) => {
+  if (!/^https?:/.test(request.url)) { loadURL(request, told || (() => {})); return; }
+  const entry = askAhead(request, request, 'link'), before = entry.told;
+  entry.link = request;
+  if (!told) return;
+  if (entry.result) queueTask(() => told(entry.result));
+  else entry.told = r => { before?.(r); told(r); };
+};
+// What the document's Link headers ask for.
+const headerLinks = headers => {
+  const address = v => { if (v) try { return new URL(v, K.url).href; } catch {} return null; };
+  for (const [, target, rest] of headers.matchAll(/<([^>]*)>((?:[^,"]|"(?:[^"\\]|\\.)*")*)/g)) {
+    const a = { __proto__: null };
+    for (const [, name, quoted, plain] of rest.matchAll(/;[\t ]*([^\s=;,"]+)[\t ]*(?:=[\t ]*(?:"((?:[^"\\]|\\.)*)"|([^\s;,"]*)))?/g)) a[lc(name)] ??= quoted !== undefined ? quoted.replace(/\\(.)/g, '$1') : plain ?? '';
+    const rels = lc(a.rel || '').split(/\s+/), attr = k => a[k] ?? null;
+    a.href = target.trim();
+    if (rels.includes('preload')) {
+      const request = preloadRequest(attr, address);
+      if (request && allowedAhead(PRELOAD_CSP[lc(a.as)], request.url, a.nonce, [])) preload(request);
+    } else if (rels.includes('modulepreload')) {
+      const url = address(a.href), type = moduleTypeOf(a.as);
+      if (url && type !== null && allowedAhead('script', url, a.nonce, [])) K.fetchModule(url, type, fetchOptions(attr('crossorigin'), attr('referrerpolicy')), a.integrity);
+    }
   }
 };
 K.ENABLED = $.symbol('enabled');
@@ -1433,7 +1465,7 @@ const parseSizesAttr = (sizesAttr, img) => {
   if (!raw) return vw;
   const parts = CSSP.splitList(raw);
   // Check sizes="auto" (first entry case-insensitive "auto" when img allows auto-sizes: loading="lazy").
-  if (parts.length && lc(parts[0].trim()) === 'auto' && lc($.attr(img, 'loading') || '') === 'lazy') {
+  if (img && parts.length && lc(parts[0].trim()) === 'auto' && lc($.attr(img, 'loading') || '') === 'lazy') {
     if ($.connected(img) && $.rects(img).length) {
       const r = $.rect(img), m = $.metrics(img);
       const b1 = m[3] || 0, b2 = parseFloat($.style(img, 'border-right-width')) || 0;
@@ -1476,7 +1508,7 @@ const pickCandidate = (candidates, img, sizesAttr, fallbackSrc) => {
   }
   if (!hasWidth && fallbackSrc && !seenD.has(1)) list.push({ url: fallbackSrc, d: 1 });
   if (!list.length) return null;
-  const dpr = G.devicePixelRatio || 1;
+  const dpr = vp()[4] || 1;
   list.sort((a, b) => a.d - b.d);
   for (const c of list) if (c.d >= dpr) return c;
   return list[list.length - 1];
@@ -1536,8 +1568,8 @@ K.clearImageCache = disabled => {
 const imageLoadKey = (url, opts) => opts
   ? JSON.stringify([url, opts.mode, opts.credentials, opts.policy, opts.integrity, opts.referrer])
   : 'no-cors\0' + url;
-const imageOptions = n => {
-  const co = $.attr(n, 'crossorigin'), policy = $.attr(n, 'referrerpolicy');
+const imageOptions = n => imageOptionsOf($.attr(n, 'crossorigin'), $.attr(n, 'referrerpolicy'));
+const imageOptionsOf = (co, policy) => {
   if (co === null && !policy) return;
   return {mode: co === null ? 'no-cors' : 'cors',
     credentials: co === null || lc(co) === 'use-credentials' ? 'include' : 'same-origin',
@@ -1557,6 +1589,7 @@ const accountImage = (url, key, load) => {
     cache.bytes -= old.bytes;
   }
 };
+const imageRequest = (url, options) => ({ kind: 'image', url, method: 'GET', headers: [], body: null, mode: 'no-cors', ...options });
 const loadImage = (url, cb, options) => {
   const key = imageLoadKey(url, options);
   const l = imageLoads.get(key);
@@ -1564,7 +1597,7 @@ const loadImage = (url, cb, options) => {
   if (l) { l.waiting.push(cb); return; }
   const load = { result: null, waiting: [cb] };
   imageLoads.set(key, load);
-  loadURL({ kind: 'image', url, method: 'GET', headers: [], body: null, mode: 'no-cors', ...options }, r => {
+  loadURL(imageRequest(url, options), r => {
     const waiting = load.waiting;
     load.waiting = null;
     // Clearing the cache during a request must neither silence its
@@ -1696,6 +1729,13 @@ const runImageUpdate = (n, force) => {
   }
   const key = imageLoadKey(url, options);
   if (!force && prev && prev.key === key && prev.density === density) return;
+  // What an image document shows is what its policy came with.
+  if (policies.length && (K.contentType === 'image/svg+xml' || !K.contentType.startsWith('image/')) && !allowed(n, 'img', url)) {
+    if ($.ns(n) === 1 || $.name(n) === 'img') clearImage(n, true);
+    hide(n, imageInfo, { done: true, ok: false, w: 0, h: 0, src: s, currentSrc: url, key, density });
+    if ($.name(n) !== 'video') setTimeout(() => fireSimple(n, 'error'), 0);
+    return;
+  }
   const info = hide(n, imageInfo, { done: false, ok: false, w: 0, h: 0, url, src: s, currentSrc: url, key, density });
   const here = imageLoads.get(key)?.result;
   let frag = '';
@@ -1775,10 +1815,10 @@ K.image = (n, force = false) => {
 };
 // ------------------------------------------ Content-Security-Policy
 let policies = [];
-const addPolicy = text => { for (const p of text.split(',')) { const d = new Map(); for (const part of p.split(';')) { const [n, ...v] = part.trim().split(/\s+/); if (n && !d.has(lc(n))) d.set(lc(n), v); } if (d.size) policies.push(d); } };
+const addPolicy = (text, to = policies) => { for (const p of text.split(',')) { const d = new Map(); for (const part of p.split(';')) { const [n, ...v] = part.split(/[\t\n\f\r ]+/).filter(Boolean); if (n && !d.has(lc(n)) && v.every(x => /^[\x21-\x7e]+$/.test(x))) d.set(lc(n), v); } if (d.size) to.push(d); } };
 const sourceAllows = (src, u) => {
   if (src === '*') return /^(https?|wss?):$/.test(u.protocol);
-  if (src === "'self'") return u.origin === new URL(K.url).origin;
+  if (src === "'self'") return u.origin === K.originHere();
   if (/^[a-z][a-z0-9+.-]*:$/i.test(src)) return u.protocol === lc(src) || (src === 'http:' && u.protocol === 'https:');
   const m = /^(?:([a-z][a-z0-9+.-]*):\/\/)?(\*|(?:\*\.)?[^/:']+)(?::(\d+|\*))?(\/.*)?$/i.exec(src);
   if (!m) return false;
@@ -1796,22 +1836,37 @@ K.inlineAllowed = () => K.may('scripts') && policies.every(p => {
 });
 // Does every policy let the element load the URL, or with no URL its own text?
 // The element is null for what a module imports.
-const allowed = (n, kind, url) => {
+const nonceOf = n => { const h = n[NONCE], a = $.attr(n, 'nonce'); return h && h.attr === a ? h.value : a; };
+const allowed = (n, kind, url, parsed = true) => {
   if (kind === 'script' && !K.may('scripts')) return false;
   for (const p of policies) {
     const name = [kind + '-src-elem', kind + '-src', 'default-src'].find(x => p.has(x));
     if (!name) continue;
-    const list = p.get(name), nonce = n && $.attr(n, 'nonce');
+    const list = p.get(name), nonce = n && nonceOf(n);
     if (!n && list.some(s => /^'(nonce-.*|strict-dynamic)'$/.test(s))) continue;
     if (nonce && list.includes(`'nonce-${nonce}'`)) continue;
     if (url === undefined && list.some(s => { const m = /^'sha(256|384|512)-(.+)'$/.exec(s); return m && K.ask('hash', { bits: m[1], text: kind === 'script' ? childText(n) : $.text(n) }).hash === m[2].replace(/-/g, '+').replace(/_/g, '/'); })) continue;
-    const strict = list.some(s => /^'(nonce|sha\d+)-/.test(s));
-    if (url === undefined ? list.includes("'unsafe-inline'") && !strict : list.some(s => sourceAllows(s, new URL(url)))) continue;
-    const what = url === undefined ? (kind === 'script' ? 'execute inline script' : 'apply inline style') : `load the ${kind === 'script' ? 'script' : 'stylesheet'} '${url}'`;
+    // Scripts that let others in don't go by where those come from.
+    const dynamic = kind === 'script' && list.includes("'strict-dynamic'");
+    if (dynamic && !parsed && url !== undefined) continue;
+    const strict = dynamic || list.some(s => /^'(nonce|sha\d+)-/.test(s));
+    if (url === undefined ? list.includes("'unsafe-inline'") && !strict : !dynamic && list.some(s => sourceAllows(s, new URL(url)))) continue;
+    const what = url === undefined ? (kind === 'script' ? 'execute inline script' : 'apply inline style') : `load the ${kind === 'style' ? 'stylesheet' : kind === 'img' ? 'image' : kind} '${url}'`;
     G.console.error(`Refused to ${what} because it violates the following Content Security Policy directive: "${name} ${list.join(' ')}".`);
     return false;
   }
   return true;
+};
+// The same for what is only read ahead: nothing is said about it. `more` is
+// policies the parser has not come to yet.
+const allowedAhead = (kind, url, nonce, more) => {
+  if (kind === 'script' && (K.scriptsDisabled || !K.may('scripts'))) return false;
+  const fits = p => {
+    const list = p.get([kind + '-src-elem', kind + '-src', 'default-src'].find(x => p.has(x)));
+    if (!list || (nonce && list.includes(`'nonce-${nonce}'`))) return true;
+    return !(kind === 'script' && list.includes("'strict-dynamic'")) && list.some(s => sourceAllows(s, new URL(url)));
+  };
+  return policies.every(fits) && more.every(fits);
 };
 K.style = (n, parsed) => {
   if (policies.length && !allowed(n, 'style')) { $.setValue(n, ''); return; }
@@ -1854,12 +1909,10 @@ const forLater = n => {
   const target = $.attr(n, 'for'), event = $.attr(n, 'event');
   return target !== null && event !== null && (trimmed(target) !== 'window' || !/^onload(\(\))?$/.test(trimmed(event)));
 };
-const isClassic = n => {
-  const type = $.attr(n, 'type');
+const isClassic = n => classicType($.attr(n, 'type'), $.attr(n, 'language'), $.ns(n) === 1);
+const classicType = (type, lang, svg) => {
   if (type === null) {
-    if ($.ns(n) === 1) return true;
-    const lang = $.attr(n, 'language');
-    if (lang === null || lang === '') return true;
+    if (svg || lang === null || lang === '') return true;
     return isJsMime('text/' + lc(lang));
   }
   if (type === '') return true;
@@ -1872,9 +1925,9 @@ const scriptURL = n => { const src = scriptSource(n); if (src) try { return new 
 const scriptSource = n => $.ns(n) === 1 ? $.attr(n, 'href') ?? $.attr(n, 'xlink:href') : $.attr(n, 'src');
 // How a script element's request is made. What the script imports goes the
 // same way, except that it always needs the other site's leave.
-const scriptOptions = n => {
-  const co = $.attr(n, 'crossorigin');
-  return { mode: co === null ? 'no-cors' : 'cors', credentials: co !== null && lc(co) === 'use-credentials' ? 'include' : 'same-origin', policy: referrerPolicy($.attr(n, 'referrerpolicy')) };
+const scriptOptions = n => fetchOptions($.attr(n, 'crossorigin'), $.attr(n, 'referrerpolicy'));
+const fetchOptions = (co, policy) => {
+  return { mode: co === null ? 'no-cors' : 'cors', credentials: co !== null && lc(co) === 'use-credentials' ? 'include' : 'same-origin', policy: referrerPolicy(policy) };
 };
 // Runs a classic script. For one from a URL, `r` is the response and
 // `options` how it was asked for.
@@ -1900,10 +1953,10 @@ const scriptJob = (n, job) => {
   return () => { if (docOf(n) === owner) job(); };
 };
 // Loads a module script's graph; run() gets a function that evaluates it.
-const moduleScript = (n, run) => {
+const moduleScript = (n, run, parsed = true) => {
   const src = scriptSource(n);
   const url = src === null ? undefined : scriptURL(n);
-  if (!allowed(n, 'script', url)) { run(scriptJob(n, () => fireSimple(n, 'error'))); return; }
+  if (!allowed(n, 'script', url, parsed)) { run(scriptJob(n, () => fireSimple(n, 'error'))); return; }
   K.pending++;
   const m = src === null ? inlineModule(childText(n), n[LINE] || 1, scriptOptions(n)) : fetchModule(url, undefined, scriptOptions(n), $.attr(n, 'integrity') ?? undefined);
   const ran = () => { $.checkpoint(); if (src !== null) fireSimple(n, 'load'); };
@@ -1918,14 +1971,12 @@ const moduleScript = (n, run) => {
   }), f => ready(() => { if (f.fetch) fireSimple(n, 'error'); else { report(f.e, false, f.at); ran(); } }));
 };
 // Gives cb the text of a classic script and the response, or null.
-const fetchScript = (n, options, cb) => {
+const fetchScript = (n, options, cb, parsed = true) => {
   const url = scriptURL(n);
-  if (!allowed(n, 'script', url)) { setTimeout(() => cb(null), 0); return; }
+  if (!allowed(n, 'script', url, parsed)) { setTimeout(() => cb(null), 0); return; }
   K.pending++;
   const done = r => { r.asked = url; if (!r.error && r.status < 400) cb(r.body || '', r); else cb(null); K.settle(); };
   const integrity = $.attr(n, 'integrity') || '', charset = $.attr(n, 'charset') || undefined;
-  const e = options.mode === 'no-cors' && !options.policy && !integrity && !charset && early.get(url);
-  if (e) { early.delete(url); if (e.result) Promise.resolve().then(() => done(e.result)); else e.then = done; return; }
   loadURL({ kind: 'script', url, method: 'GET', headers: [], body: null, ...options, integrity, charset }, done);
 };
 // Scripts a page adds with async set to false run in the order it added them.
@@ -1953,7 +2004,7 @@ K.script = n => {
   $.setState(n, st | 16);
   if (!isModule(n) && ($.attr(n, 'nomodule') !== null || forLater(n))) return;
   if (src !== null && scriptURL(n) === null) { queueTask(() => fireSimple(n, 'error')); return; }
-  if (isModule(n)) { moduleScript(n, ordered ? inOrder() : go => go()); return; }
+  if (isModule(n)) { moduleScript(n, ordered ? inOrder() : go => go(), false); return; }
   if (src === null) { if (allowed(n, 'script')) runScript(n, text); return; }
   const owner = document;
   const turn = ordered ? inOrder() : go => go(), options = scriptOptions(n);
@@ -1962,7 +2013,7 @@ K.script = n => {
     if (t === null) { fireSimple(n, 'error'); return; }
     runScript(n, t, true, r, options);
     fireSimple(n, 'load');
-  }));
+  }), false);
 };
 const setReady = s => { K.readyState = s; fireSimple(document, 'readystatechange'); };
 // Makes the shadow root that a template with a shadowrootmode asks for, or
@@ -2020,7 +2071,7 @@ const stopParsing = () => {
   parser.wait = parser.style = null;
   parser.deferred.length = 0;
   parser.shadows.clear();
-  early.clear();
+  forgetAhead(true);
   K.parsed = K.loadedSoon = true;
   setReady('complete');
 };
@@ -2071,7 +2122,6 @@ const settleParsed = (by = parser, list = by === parser && parser.xml ? parser.s
     else if (name === 'iframe' || name === 'frame' || name === 'object' || (name === 'embed' && K.isEmbedFrame(n))) K.frameChanged(n);
     else if (name === 'style') K.style(n, own);
     else if (name === 'meta') {
-      if (!K.bypassCSP && lc($.attr(n, 'http-equiv') || '') === 'content-security-policy') addPolicy(str($.attr(n, 'content')));
       K.meta(n, own);
     }
     else if (name === 'template') { if ($.attr(n, 'shadowrootmode') !== null) declareShadow(n); else declareShadows(n.content); }
@@ -2192,6 +2242,10 @@ const withNext = (left, later) => {
   return left + (n === 1 ? later.shift() : later.splice(0, n).join(''));
 };
 const addSource = text => {
+  if (text.includes('\r')) text = text.replace(/\r\n?/g, '\n');
+  look.more = true;
+  look.left += text.length;
+  look.from += text.length;
   if (parser.later.length) { for (const piece of inPieces(text)) parser.later.push(piece); return; }
   parser.later = inPieces(parser.rest + text);
   parser.rest = parser.later.shift();
@@ -2279,11 +2333,10 @@ const parse = () => {
     for (;;) {
       if (parser.wait) {
         const run = parser.wait.run;
-        if (!run) return;
+        if (!run) { lookAhead(); return; }
         parser.wait = null;
         runParsed(run);
-        parser.rest = parser.written + parser.rest;
-        parser.written = '';
+        takeWritten();
         continue;
       }
       if (parser.on) {
@@ -2304,13 +2357,14 @@ const parse = () => {
         if (n) {
           $.checkpoint();
           runParsed(() => parsedScript(n));
-          parser.rest = parser.written + parser.rest;
-          parser.written = '';
+          takeWritten();
           continue;
         }
         if (parser.later.length) { parser.rest = withNext(parser.rest, parser.later); continue; }
         if (!parser.closed) return;
         parser.on = false;
+        // The images of what came last ask in a job of their own.
+        if (ahead.size || askedFor.size) queueTask(() => forgetAhead(false));
         if (!parser.xml) parseHTML(null, true);
         parser.shadows.clear();
         settleParsed();
@@ -2335,83 +2389,154 @@ const parse = () => {
     }
   } finally { parser.busy = false; }
 };
-K.boot = () => { settleParsed(); fetchAhead(parser.rest); addSource(''); parse(); };
+K.boot = () => { settleParsed(); look.left = look.from = parser.rest.length; addSource(''); parse(); };
 K.documentChunk = r => {
   if (!parser.on || r.documentStream !== parser.network) return;
-  const first = !parser.lines && !parser.rest;
   addSource(r.text);
-  if (first && r.text.length >= 32) fetchAhead(r.text);
   if (r.end) { parser.network = null; parser.closed = true; }
   parse();
 };
-// Scripts, stylesheets, and modulepreload links the page is sure to ask for are fetched side by side.
-const early = new Map(); // URL -> {result} or {then}
-// Attributes that change how a script is asked for.
-const ownRequest = /\b(integrity|crossorigin|referrerpolicy)\b/i;
-const fetchAhead = html => {
-  if (policies.length || html.length < 32) return;
-  const headRaw = html.length > 32768 ? html.slice(0, 32768) : html;
-  if (/<base\b|security-policy/i.test(headRaw)) return;
-  if (html.length > 32768 && (html.includes('<base') || html.includes('<BASE') || html.includes('security-policy') || html.includes('SECURITY-POLICY'))) {
-    if (/<base\b|<meta[^>]*security-policy/i.test(html)) return;
-  }
-  const headClean = headRaw.includes('<!--') ? headRaw.replace(/<!--[^]*?-->/g, '') : headRaw;
-  const base = K.baseURL();
-  // Preload stylesheets first, then ES modulepreload links from the head so CSS and JS overlap with HTML parsing.
-  const hasImportMap = /<script\b[^>]*\btype\s*=\s*["']?importmap\b/i.test(headClean);
-  if (/<link\b/i.test(headClean)) {
-    const modUrls = [];
-    for (const m of headClean.matchAll(/<link\b([^>]*)>/gi)) {
-      const attrs = m[1];
-      const relM = /\brel\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/i.exec(attrs);
-      if (!relM) continue;
-      const rels = lc(relM[1] || relM[2] || relM[3]).split(/\s+/);
-      const hrefM = /\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/i.exec(attrs);
-      if (!hrefM) continue;
-      const href = hrefM[1] || hrefM[2] || hrefM[3];
-      if (!href || href.startsWith('data:')) continue;
-      let url;
-      try { url = new URL(href, base).href; } catch { continue; }
-      if (rels.includes('stylesheet') && !rels.includes('alternate') && !/\b(disabled|media)\b/i.test(attrs)) {
-        const key = 'stylesheet\0' + url;
-        if (!preloaded.has(key) && allowed(null, 'style', url)) {
-          const entry = { result: null, waiters: [] };
-          preloaded.set(key, entry);
-          loadURL({ kind: 'stylesheet', url, method: 'GET', headers: [], body: null }, r => {
-            entry.result = r;
-            const waiters = entry.waiters.splice(0);
-            for (const w of waiters) w(r);
-          });
-        }
-      } else if (!K.scriptsDisabled && !hasImportMap && rels.includes('modulepreload')) {
-        const asM = /\bas\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/i.exec(attrs);
-        const as = asM ? lc(asM[1] || asM[2] || asM[3]) : 'script';
-        if ((as === 'script' || as === '') && !ownRequest.test(attrs)) modUrls.push(url);
+// While a script holds the parser up, the source after it is read for what
+// the page is going to load. All of that is then fetched side by side.
+const newLook = () => ({
+  left: 0, // how much of the end of the source is still to be read
+  from: 0, // and how much there was of it where the reading started
+  more: false, // is there more to read than last time?
+  state: [0, null, 0, 0, 0, 0],
+  // What the source read ahead says about the page, and an open <picture>.
+  base: null, referrer: undefined, policies: [], maps: false, picture: null,
+});
+let look = newLook();
+const LOOK_SIZE = 1 << 18; // read at a time
+// The last `n` units of the source.
+const sourceEnd = n => {
+  const parts = [];
+  for (let i = parser.later.length; i-- && n > 0;) { const p = parser.later[i]; parts.push(p.length > n ? p.slice(p.length - n) : p); n -= p.length; }
+  if (n > 0) parts.push(parser.rest.slice(-n));
+  return parts.reverse().join('');
+};
+const sourceLeft = () => parser.later.reduce((n, p) => n + p.length, parser.rest.length);
+// The parser went past what was read.
+const catchUp = size => {
+  if (size < look.left) { look.more = true; look.left = size; look.state = [0, null, 0, 0, 0, 0]; look.picture = null; }
+  if (size < look.from) look.from = size;
+};
+// What scripts wrote comes before what is left.
+const takeWritten = () => {
+  if (!parser.written) return;
+  catchUp(sourceLeft());
+  parser.rest = parser.written + parser.rest;
+  parser.written = '';
+};
+const sourceStart = n => {
+  let text = parser.rest.slice(0, n);
+  for (let i = 0; text.length < n && i < parser.later.length; i++) text += parser.later[i].slice(0, n - text.length);
+  return text;
+};
+const lookAhead = () => {
+  if (parser.xml || !parser.on) return;
+  const size = sourceLeft();
+  catchUp(size);
+  // A script wrote something before what was read already.
+  if (size > look.from) wantAhead(sourceStart(size - look.from), [0, null, 0, 0, 0, 0]);
+  look.from = size;
+  if (!look.left || !look.more) return;
+  look.more = false;
+  const text = sourceEnd(look.left);
+  let done = 0;
+  if (text.length > LOOK_SIZE) { done = wantAhead(text.slice(0, LOOK_SIZE), look.state); look.more = !!done; }
+  look.left -= done || wantAhead(text, look.state);
+};
+// Reads a piece of source. Returns how much of it is done with.
+const wantAhead = (text, state) => {
+  const found = [], done = $.scanAhead(text, state, found), pictures = [];
+  let base;
+  const address = v => {
+    if (!v) return null;
+    base ??= look.base ?? K.baseURL();
+    try { const u = new URL(v, base); return /^https?:$/.test(u.protocol) ? u.href : null; } catch { return null; }
+  };
+  // Asks for it, unless something in the source did so before.
+  const want = (kind, nonce, o) => {
+    const way = wayOf(o);
+    if (askedFor.has(way) || !allowedAhead(kind, o.url, nonce, look.policies)) return;
+    askedFor.add(way);
+    askAhead(o, look.referrer && !o.policy ? { ...o, policy: look.referrer } : o);
+  };
+  const image = (v, a) => {
+    const url = address(v);
+    if (!url) return;
+    const options = imageOptionsOf(a.crossorigin ?? null, a.referrerpolicy ?? null);
+    if (!imageLoads.has(imageLoadKey(url, options))) pictures.push([a.nonce, imageRequest(url, options)]);
+  };
+  const candidate = (a, src) => {
+    if (!a.srcset || /^\s*auto\b/i.test(a.sizes || '')) return null;
+    const list = parseSrcset(a.srcset);
+    return list.length ? pickCandidate(list, null, a.sizes, src)?.url : null;
+  };
+  const module = (url, a) => {
+    const options = fetchOptions(a.crossorigin ?? null, a.referrerpolicy), integrity = a.integrity ?? undefined;
+    if (look.maps || look.referrer || look.policies.length) want('script', a.nonce, moduleRequest(url, undefined, options, integrity));
+    else if (allowedAhead('script', url, a.nonce, [])) K.fetchModule(url, undefined, options, integrity);
+  };
+  for (let i = 0; i < found.length;) {
+    const name = found[i], svg = !!(found[i + 1] & 1), shadow = !!(found[i + 1] & 2), a = { __proto__: null };
+    const end = i + 3 + 2 * found[i + 2];
+    for (i += 3; i < end; i += 2) a[found[i]] = found[i + 1];
+    switch (name) {
+      case 'base':
+        if (shadow || a.href === undefined || look.base || $.query(document, 'base[href]', false)) break;
+        base = undefined;
+        try { look.base = new URL(a.href, K.base || K.url).href; } catch {}
+        break;
+      case 'meta':
+        if (shadow || !a.content) break;
+        if (lc(a['http-equiv'] || '') === 'content-security-policy') { if (!K.bypassCSP) addPolicy(a.content, look.policies); }
+        else if (lc(a.name || '') === 'referrer') look.referrer = referrerPolicy(a.content.trim()) ?? look.referrer;
+        break;
+      case 'script': {
+        const src = svg ? a.href ?? a['xlink:href'] : a.src, type = lc(a.type || '');
+        if (type === 'importmap') look.maps = true;
+        const url = address(src);
+        if (!url) break;
+        if (type === 'module') { module(url, a); break; }
+        if (!classicType(a.type ?? null, a.language ?? null, svg) || a.nomodule !== undefined || (a.for !== undefined && a.event !== undefined)) break;
+        want('script', a.nonce, { kind: 'script', url, method: 'GET', headers: [], body: null,
+          ...fetchOptions(a.crossorigin ?? null, a.referrerpolicy), integrity: a.integrity || '', charset: a.charset || undefined });
+        break;
       }
+      case 'link': {
+        const rels = lc(a.rel || '').split(/\s+/), url = address(a.href), attr = k => a[k] ?? null;
+        if (!url && !a.imagesrcset) break;
+        if (rels.includes('stylesheet')) {
+          if (rels.includes('alternate') || a.disabled !== undefined || (a.type && lc(a.type.split(';')[0].trim()) !== 'text/css') || !mediaFits(a.media)) break;
+          want('style', a.nonce, linkRequest('stylesheet', url, attr));
+        } else if (rels.includes('preload')) {
+          const request = preloadRequest(attr, address);
+          if (request) want(PRELOAD_CSP[lc(a.as)], a.nonce, request);
+        } else if (rels.includes('modulepreload') && moduleTypeOf(a.as) === undefined) module(url, a);
+        break;
+      }
+      case 'picture': look.picture = { url: null }; break;
+      case '/picture': look.picture = null; break;
+      case 'source': {
+        const p = look.picture;
+        if (!p || p.url || !a.srcset || !mediaFits(a.media) || (a.type && !SUPPORTED_IMG_MIME.test(a.type.trim()))) break;
+        p.url = candidate(a, null);
+        break;
+      }
+      case 'img':
+      case 'image':
+        if (svg) image(a.href ?? a['xlink:href'], a);
+        else if (lc(a.loading || '') !== 'lazy') image(look.picture?.url || candidate(a, a.src || null) || a.src, a);
+        break;
+      case 'input': if (lc(a.type || '') === 'image') image(a.src, a); break;
+      case 'video': image(a.poster, a); break;
     }
-    for (const url of modUrls) K.fetchModule(url);
   }
-  if (K.scriptsDisabled) return;
-  const scriptSrc = html.length <= 65536
-    ? (html.includes('<!--') ? html.replace(/<!--[^]*?-->/g, '') : html)
-    : headClean;
-  if (!/<script\b[^>]*\ssrc\s*=/i.test(scriptSrc)) return;
-  const urls = new Set();
-  for (const m of scriptSrc.matchAll(/<script\b([^>]*)>|<(template|noscript|textarea|style|xmp)\b[^]*?<\/\2\s*>/gi)) {
-    if (!m[1]) continue;
-    const src = /\ssrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/i.exec(m[1]);
-    if (!src) continue;
-    let url;
-    try { url = new URL(src[1] || src[2] || src[3], base).href; } catch { continue; }
-    if (/\btype\s*=\s*(?:"module"|'module'|module(?:\s|$))/i.test(m[1])) {
-      if (!hasImportMap && !ownRequest.test(m[1])) K.fetchModule(url);
-      continue;
-    }
-    if (/\s(type|nomodule|async|charset)\b/i.test(m[1]) || ownRequest.test(m[1])) continue;
-    urls.add(url);
-  }
-  if (urls.size < 2) return;
-  for (const url of urls) { const e = { result: null, then: null }; early.set(url, e); loadURL({ kind: 'script', url, method: 'GET', headers: [], body: null, mode: 'no-cors' }, r => { if (e.then) e.then(r); else e.result = r; }); }
+  // What the page can't be shown without goes first.
+  for (const [nonce, o] of pictures) want('img', nonce, o);
+  return done;
 };
 // document.open, write and close.
 const clearDocumentListeners = (d, keepWindow = false) => {
@@ -2440,7 +2565,6 @@ K.open = (d, keepWindow = false) => {
   if (d === document && (unloading || parser.aborted || (parser.on && !replacing) || parser.level)) return;
   if (replacing) {
     $.post('cancelDocument', JSON.stringify({loaderId:parser.network}));
-    early.clear();
   }
   clearDocumentListeners(d, keepWindow);
   if (d !== document) { for (const c of $.kids(d, false)) removeNode(c); hide(d, WRITTEN, ''); return; }
@@ -2456,6 +2580,8 @@ K.open = (d, keepWindow = false) => {
     }
   }
   cancelRefresh();
+  forgetAhead(true);
+  look = newLook();
   for (const c of $.kids(d, false)) removeNode(c);
   $.focus(null);
   Object.assign(parser, { on: true, busy: false, cr: false, lines: 0, rest: '', later: [], written: '', closed: false, network: null, wait: null, style: null, deferred: [], shadows: new Set() });
@@ -2608,7 +2734,7 @@ K.start = (url, html, o) => {
     delete G.ImageTrack;
     delete G.ImageTrackList;
   }
-  K.offline = !!o.offline; K.referrer = o.referrer || ''; K.userAgent = o.userAgent; K.touchPoints = o.touch | 0; if (K.touchPoints) touchHandlers(); K.opener = o.opener; K.bypassCSP = !!o.bypassCSP; if (embedder) K.docs = true; if (embedder && /^about:/.test(url)) { if (!o.base) K.base = embedder.baseURL(); for (const [k, v] of embedder.cookies()) cookies.set(k, v); K.userAgent = embedder.userAgent; K.referrer = o.referrer || embedder.url; } if (o.frame) K.enterFrame(o.frame); if (o.worker) { K.enterWorker(o); return; } K.serviceClient(o.service); policies = []; for (const c of o.csp || []) addPolicy(c); K.times.domLoading = 0;
+  K.offline = !!o.offline; K.referrer = o.referrer || ''; K.userAgent = o.userAgent; K.touchPoints = o.touch | 0; if (K.touchPoints) touchHandlers(); K.opener = o.opener; K.bypassCSP = !!o.bypassCSP; if (embedder) K.docs = true; if (embedder && /^about:/.test(url)) { if (!o.base) K.base = embedder.baseURL(); for (const [k, v] of embedder.cookies()) cookies.set(k, v); K.userAgent = embedder.userAgent; K.referrer = o.referrer || embedder.url; } if (o.frame) K.enterFrame(o.frame); if (o.worker) { K.enterWorker(o); return; } K.serviceClient(o.service); policies = []; for (const c of o.csp || []) addPolicy(c); if (o.links) headerLinks(o.links); K.times.domLoading = 0;
   K.times.url = K.url;
   K.localLoad = o.frame?.localLoad;
   K.isSubframe = !!o.frame;

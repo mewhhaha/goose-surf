@@ -534,7 +534,8 @@ fn h_seen(es: Es&, n: i64, c: i64, name: i64) {
     var dash = false;
     if c == 0 { let s = es.strs[name]; for i in s.len { if es.units[s.start + i] == '-' { dash = true; } } }
     if dash || c == HT_LINK || c == HT_IMG || c == HT_IFRAME || c == HT_FRAME || c == HT_STYLE || c == HT_META || c == HT_OBJECT || c == HT_EMBED || c == HT_CANVAS ||
-       permission_control(name) || name == A_VIDEO || name == A_SOURCE || str_eq_ascii(es, name, "audio") || str_eq_ascii(es, name, "track") || attr_has(es, n, es.hp_is) || attr_has(es, n, es.hp_autofocus) { es.hp_seen.push(n); }
+       permission_control(name) || name == A_VIDEO || name == A_SOURCE || str_eq_ascii(es, name, "audio") || str_eq_ascii(es, name, "track") || attr_has(es, n, es.hp_is) || attr_has(es, n, es.hp_autofocus) ||
+       (c == HT_INPUT && str_is_nocase(es, max(attr_get(es, n, A_TYPE), A_EMPTY), "image")) { es.hp_seen.push(n); }
 }
 // The last option of a select that is marked as selected wins. At most one
 // before it still is, so the walk back never goes over the same options twice.
@@ -2831,4 +2832,144 @@ fn h_patch_event(es: Es&) {
     let e = es.hp_into[es.hp_into.len - 1];
     es.hp_event[0] = es.nodes[e.start].next;
     es.hp_event[1] = e.end;
+}
+
+// -------------------------------------------------- looking ahead of the parser
+// Reads source the parser has not come to yet, for what it will load. `st`
+// keeps between two pieces of source what the first ended in:
+//   0 the kind and 1 the name of the raw element that is open
+//   2 how many templates are open, 3 a bit for each that is inert
+//   4 how many foreign roots and HTML parts of those are open, 5 two bits
+//     each: 1 SVG, 2 MathML, 0 HTML
+// Appends to `out`, for each start tag that matters, its name, 1 for SVG plus
+// 2 inside a shadow root, the number of its attributes and those. Returns how
+// much of the source it has done with.
+const AHEAD_DEEP: i64 = 24; // of what bits are kept for
+fn ahead_num(es: const Es&, st: i64, at: i64) -> i64 { return el_get(es, st, at).n as! i64; }
+fn ahead_find(es: const Es&, from: i64, w: const u8[:]) -> i64 {
+    for p in from..es.h.end - w.len + 1 {
+        var j: i64 = 0;
+        while j < w.len && es.units[p + j] == w[j] as u16 { j += 1; }
+        if j == w.len { return p; }
+    }
+    return -1;
+}
+fn scan_ahead(es: Es&, src: i64, st: i64, out: i64) -> i64 {
+    let saved = es.h;
+    let s = es.strs[src];
+    es.h.pos = s.start;
+    es.h.end = s.start + s.len;
+    es.h.final = false;
+    es.h.raw = ahead_num(es, st, 0);
+    let rn = el_get(es, st, 1);
+    es.h.raw_name = if rn.k == VK_STR { intern(es, rn.r) } else { -1 };
+    var deep = ahead_num(es, st, 2);
+    var inert = ahead_num(es, st, 3);
+    var foreign = ahead_num(es, st, 4);
+    var kinds = ahead_num(es, st, 5);
+    while es.h.pos < es.h.end {
+        let end = es.h.end;
+        if es.h.raw != RAW_NONE {
+            let q = h_raw_end(es);
+            if q < 0 { break; }
+            // Its end tag goes with it, unless that is cut off.
+            es.h.pos = q + 2;
+            if h_tag(es) < 0 { es.h.pos = q; break; }
+            es.h.raw = RAW_NONE;
+        }
+        var p = es.h.pos;
+        while p < end && es.units[p] != '<' { p += 1; }
+        es.h.pos = p;
+        if p + 2 >= end { break; }
+        let d = es.units[p + 1] as i64;
+        let closes = d == '/';
+        if !is_alpha_unit(d) && !(closes && is_alpha_unit(es.units[p + 2])) {
+            if d != '!' && d != '?' && !closes { es.h.pos = p + 1; continue; }
+            var q: i64 = -1;
+            var n: i64 = 1;
+            if d == '!' && p + 9 > end && (es.units[p + 2] == '-' || es.units[p + 2] == '[') { break; } // which of them?
+            if d == '!' && es.units[p + 2] == '-' && es.units[p + 3] == '-' {
+                q = ahead_find(es, p + 2, "-->");
+                n = 3;
+            } else if d == '!' && foreign > 0 && kinds & 3 != 0 && es.units[p + 2] == '[' { q = ahead_find(es, p + 3, "]]>"); n = 3; }
+            else { q = ahead_find(es, p + 2, ">"); }
+            if q < 0 { break; }
+            es.h.pos = q + n;
+            continue;
+        }
+        es.h.pos = if closes { p + 2 } else { p + 1 };
+        let name = h_tag(es);
+        if name < 0 { es.h.pos = p; break; }
+        var ns = if foreign > 0 { kinds & 3 } else { 0 };
+        var c = tag_code(es, name);
+        if c == 0 && foreign > 0 { c = tag_code(es, h_tag_name(es, name, 1)); } // foreignObject
+        if c == 0 { continue; }
+        // The parts of foreign content that hold HTML.
+        let part = c == HT_FOREIGNOBJECT || c == HT_DESC || c == HT_TITLE;
+        let text = c == HT_MI || c == HT_MO || c == HT_MN || c == HT_MS || c == HT_MTEXT;
+        if closes {
+            if foreign > 0 && ns == 0 && (if (kinds >> 2) & 3 == 1 { part } else { text }) { foreign -= 1; kinds = kinds >> 2; }
+            else if ns != 0 && (c == HT_SVG || c == HT_MATH) {
+                // Only up to the HTML it is in.
+                let kind = if c == HT_SVG { 1 } else { 2 };
+                var up: i64 = 0;
+                while up < foreign && (kinds >> (2 * up)) & 3 != 0 && (kinds >> (2 * up)) & 3 != kind { up += 1; }
+                if up < foreign && (kinds >> (2 * up)) & 3 == kind { foreign -= up + 1; kinds = kinds >> (2 * (up + 1)); }
+            } else if c == HT_TEMPLATE && ns == 0 && deep > 0 { deep -= 1; inert = inert >> 1; }
+            else if c == HT_PICTURE && ns == 0 && inert == 0 {
+                el_push(es, out, v_str(atom(es, "/picture")));
+                el_push(es, out, v_num(0.0));
+                el_push(es, out, v_num(0.0));
+            }
+            continue;
+        }
+        if ns != 0 && (tag_has(c, TB_BREAKOUT) || (c == HT_FONT && (h_attr(es, es.hp_color) >= 0 || h_attr(es, es.hp_face) >= 0 || h_attr(es, A_SIZE) >= 0))) {
+            while foreign > 0 && kinds & 3 != 0 { foreign -= 1; kinds = kinds >> 2; }
+            ns = 0;
+        }
+        let into = if ns == 0 { if c == HT_SVG { 1 } else if c == HT_MATH { 2 } else { -1 } } else if (ns == 1 && part) || (ns == 2 && text) { 0 } else if (ns == 1 && c == HT_SVG) || (ns == 2 && c == HT_MATH) { ns } else { -1 };
+        if into >= 0 {
+            if es.h.selfclose { continue; }
+            if foreign >= AHEAD_DEEP { es.h.raw = RAW_PLAIN; continue; } // no more of this
+            foreign += 1;
+            kinds = (kinds << 2) | into;
+            continue;
+        }
+        if ns == 0 {
+            if c == HT_TEMPLATE {
+                if deep >= AHEAD_DEEP { es.h.raw = RAW_PLAIN; continue; }
+                let mode = h_attr(es, es.hp_shadowmode);
+                let shadow = mode >= 0 && (str_is_nocase(es, mode, "open") || str_is_nocase(es, mode, "closed"));
+                deep += 1;
+                inert = inert << 1;
+                if !shadow { inert = inert | 1; }
+                continue;
+            }
+            es.h.raw_name = name;
+            if c == HT_TITLE || c == HT_TEXTAREA { es.h.raw = RAW_RCDATA; }
+            else if c == HT_STYLE || c == HT_XMP || c == HT_IFRAME || c == HT_NOEMBED || c == HT_NOFRAMES || (c == HT_NOSCRIPT && saved.scripting) { es.h.raw = RAW_TEXT; }
+            else if c == HT_SCRIPT { es.h.raw = RAW_SCRIPT; }
+            else if c == HT_PLAINTEXT { es.h.raw = RAW_PLAIN; }
+        }
+        if inert != 0 || ns == 2 { continue; }
+        if c != HT_SCRIPT && c != HT_IMAGE && (ns == 1 || (c != HT_LINK && c != HT_IMG && c != HT_PICTURE && c != HT_SOURCE && c != HT_BASE && c != HT_META && c != HT_INPUT && c != HT_VIDEO)) { continue; }
+        el_push(es, out, v_str(name));
+        el_push(es, out, v_num(if deep > 0 { (ns + 2) as f64 } else { ns as f64 }));
+        el_push(es, out, v_num(es.hp_an.len as f64));
+        for i in es.hp_an.len {
+            el_push(es, out, v_str(es.hp_an[i]));
+            el_push(es, out, v_str(es.hp_av[i]));
+        }
+    }
+    let done = es.h.pos - s.start;
+    let raw = es.h.raw;
+    let raw_name = es.h.raw_name;
+    es.h = saved;
+    el_set(es, st, 0, v_num(raw as f64));
+    el_set(es, st, 1, if raw != RAW_NONE && raw_name >= 0 { v_str(raw_name) } else { v_null() });
+    el_set(es, st, 2, v_num(deep as f64));
+    el_set(es, st, 3, v_num(inert as f64));
+    el_set(es, st, 4, v_num(foreign as f64));
+    el_set(es, st, 5, v_num(kinds as f64));
+    return done;
 }

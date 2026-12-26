@@ -958,7 +958,61 @@ let fetchSeq = 0;
 const inflight = new Map();
 // Ask the host for a resource; cb({error}|{status,statusText,headers,body,url}).
 // With `stream`, cb hears {more, status, ...}, then {more, chunk}s, then {end}.
-const hostFetch = (o, cb) => { const id = ++fetchSeq, trace = $.asyncTrace('fetch'), wrapped = K.timeResource(o.kind, o.url, cb); inflight.set(id, trace ? r => queueTask(() => wrapped(r), trace) : wrapped); $.post('fetch', JSON.stringify({ id, ...o })); return id; };
+// What was asked for ahead of the parser or by a preload link. The first to ask
+// for the same in the same way gets that answer.
+const ahead = new Map(); // what is asked for and how -> {id, result, then, told, link: how a link asked}
+const askedFor = new Set(); // by whatever is in the source, while it is parsed
+const AHEAD = new Set(['script', 'module', 'stylesheet', 'image', 'font', 'fetch', 'xhr']);
+const wayOf = o => [o.kind, o.url, o.mode === 'cors' ? 'cors ' + (o.credentials || 'same-origin') : '', o.policy || '', o.integrity || '', o.charset || '', o.referrer || '', o.dest || ''].join('\0');
+const askAhead = (o, sent = o, by = o.kind) => {
+  const way = wayOf(o);
+  let entry = ahead.get(way);
+  if (entry) return entry;
+  entry = { id: 0, result: null, then: null, told: null, link: null };
+  entry.id = hostFetch(sent, r => {
+    entry.result = r;
+    entry.told?.(r);
+    if (entry.then) entry.then(r);
+  }, by);
+  ahead.set(way, entry);
+  return entry;
+};
+// A preload also serves who says less about how it is to be loaded.
+const linkFor = o => {
+  for (const [way, entry] of ahead) {
+    const p = entry.link;
+    // One for a track or fetch() may have a mode of its own.
+    const plain = p?.kind === 'fetch' && (o.kind === 'fetch' || o.kind === 'xhr') && o.method === 'GET' && !o.body && !o.headers?.length && !o.referrer &&
+      (o.redirect ?? 'follow') === 'follow' && (o.cache ?? 'default') === 'default';
+    const mode = o.mode === 'same-origin' ? 'no-cors' : o.mode || 'no-cors';
+    if (p && (p.kind === 'fetch' ? plain : p.kind === o.kind) && p.url === o.url && p.mode === mode && (p.mode !== 'cors' || p.credentials === (o.credentials || 'same-origin')) && (!o.integrity || o.integrity === p.integrity)) return way;
+  }
+  return null;
+};
+const takeAhead = (o, cb) => {
+  if (o.method !== 'GET') return 0;
+  let way = wayOf(o);
+  // fetch() has more ways to ask than are told apart here.
+  if (o.kind === 'fetch' || o.kind === 'xhr') { way = linkFor(o); if (way === null) return 0; }
+  else if (!ahead.has(way)) way = linkFor(o) ?? way;
+  const entry = ahead.get(way);
+  if (!entry) { if (K.readyState === 'loading') askedFor.add(way); return 0; }
+  ahead.delete(way);
+  if (!entry.result) { entry.then = cb; return entry.id; }
+  const id = ++fetchSeq;
+  inflight.set(id, cb);
+  queueTask(() => { if (inflight.delete(id)) cb(entry.result); }, 'fetch');
+  return id;
+};
+// Drops what nothing in the source came to ask for.
+const forgetAhead = links => {
+  askedFor.clear();
+  for (const [way, entry] of ahead) if (links || !entry.link) {
+    ahead.delete(way);
+    if (!entry.result && !entry.link) cancelLoad(entry.id);
+  }
+};
+const hostFetch = (o, cb, by = o.kind) => { const id = ++fetchSeq, trace = $.asyncTrace('fetch'), wrapped = K.timeResource(by, o.url, cb); inflight.set(id, trace ? r => queueTask(() => wrapped(r), trace) : wrapped); $.post('fetch', JSON.stringify({ id, ...o })); return id; };
 // Asks the host something, for a promise.
 K.hostAsk = (what, o) => new Promise((res, rej) => { const id = ++fetchSeq; inflight.set(id, r => res(r.answer)); $.post('ask', JSON.stringify({ id, what, ...o })); });
 const cancelLoad = id => { if (id && inflight.delete(id)) $.post('cancel', JSON.stringify({ id })); };
@@ -998,7 +1052,7 @@ const loadURL = (o, cb) => {
     const ranges = (o.headers || []).filter(h => lc(h[0]) === 'range').map(h => h[1]);
     r = blobResponse(o.url, o.method || 'GET', ranges.length ? ranges.join(', ') : undefined, o.blob) || { error: 'blob not found' };
   }
-  else return hostFetch(o, cb);
+  else return AHEAD.has(o.kind) && takeAhead(o, cb) || hostFetch(o, cb);
   if (r.body !== undefined && (o.kind === 'script' || o.kind === 'stylesheet' || (o.kind === 'module' && mimeOf({ list: lowerHeaders(r.headers || []) })?.essence !== 'application/wasm'))) r.body = unbom(r.body);
   const id = ++fetchSeq;
   inflight.set(id, cb);
