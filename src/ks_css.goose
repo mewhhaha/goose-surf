@@ -707,13 +707,33 @@ const MT_PCT: i64 = 64;
 const MT_ANGLE: i64 = 4096;
 const MT_TIME: i64 = 262144;
 const MT_RES: i64 = 16777216;
+const MT_FLEX: i64 = 1073741824;
 const MT_ANY: i64 = 1099511627776; // not known here, goes with everything
 const MT_BAD: i64 = 2199023255552;
+// The type v with its percentages as what they are of: lengths, angles or
+// times, if just one of these is in it too.
+fn css_math_whole(v: i64) -> i64 {
+    if v == MT_BAD || v == MT_ANY { return v; }
+    let length = (v + 32 & 63) - 32;
+    let percent = ((v - length) / 64 + 32 & 63) - 32;
+    if percent == 0 { return v; }
+    let rest = v - length - percent * MT_PCT;
+    if rest == 0 { return if length != 0 { length + percent } else { v }; }
+    if length != 0 { return v; }
+    let angle = (rest / MT_ANGLE + 32 & 63) - 32;
+    if rest == angle * MT_ANGLE { return rest + percent * MT_ANGLE; }
+    let time = (rest / MT_TIME + 32 & 63) - 32;
+    if rest == time * MT_TIME { return rest + percent * MT_TIME; }
+    return v;
+}
 // The type of two values that are added or compared.
-fn css_math_same(a: i64, b: i64) -> i64 {
-    if a == MT_BAD || b == MT_BAD { return MT_BAD; }
-    if a == b || b == MT_ANY { return a; }
-    if a == MT_ANY { return b; }
+fn css_math_same(a0: i64, b0: i64) -> i64 {
+    if a0 == MT_BAD || b0 == MT_BAD { return MT_BAD; }
+    if a0 == b0 || b0 == MT_ANY { return a0; }
+    if a0 == MT_ANY { return b0; }
+    let a = css_math_whole(a0);
+    let b = css_math_whole(b0);
+    if a == b { return a; }
     // A percentage is of a length, an angle or a time.
     if a == MT_PCT && (b == MT_LEN || b == MT_ANGLE || b == MT_TIME) { return b; }
     if b == MT_PCT && (a == MT_LEN || a == MT_ANGLE || a == MT_TIME) { return a; }
@@ -765,7 +785,7 @@ recursive fn css_math_type(es: Es&, t: VTok, depth: i64) -> i64 {
         if css_angle(t.s) { return MT_ANGLE; }
         if t.s == U_S || t.s == U_MS { return MT_TIME; }
         if css_len_unit(t.s) { return MT_LEN; }
-        if t.s == U_FR { return MT_BAD; }
+        if t.s == U_FR { return MT_FLEX; }
         if cq_resolution(es, t) > 0.0 { return MT_RES; }
         return MT_ANY;
     }
@@ -797,6 +817,7 @@ recursive fn css_math_type(es: Es&, t: VTok, depth: i64) -> i64 {
         i += 1;
     }
     es.vt.resize(m);
+    all = css_math_whole(all);
     if all == MT_BAD { return all; }
     let known = all != MT_ANY;
     let most = if f == 2 || f == 3 || f == 17 { n } else if f == 4 || f == 24 { 3 } else if f >= 5 && f <= 7 || f == 14 || f == 15 || f == 18 { 2 } else { 1 };
@@ -819,8 +840,8 @@ recursive fn css_math_sound(es: Es&, lo: i64, hi: i64, depth: i64) -> bool {
         let t = es.vt[i];
         if t.t != VT_FUNC { continue; }
         if css_is_math(es, t.s) {
-            let ty = css_math_type(es, t, depth);
-            if ty != 0 && ty != MT_LEN && ty != MT_PCT && ty != MT_ANGLE && ty != MT_TIME && ty != MT_RES && ty != MT_ANY { return false; }
+            let ty = css_math_whole(css_math_type(es, t, depth));
+            if ty != 0 && ty != MT_LEN && ty != MT_PCT && ty != MT_ANGLE && ty != MT_TIME && ty != MT_RES && ty != MT_FLEX && ty != MT_ANY { return false; }
             continue;
         }
         var nested = false;

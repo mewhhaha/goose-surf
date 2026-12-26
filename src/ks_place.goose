@@ -6134,6 +6134,8 @@ fn has_prev_cell(es: const Es&, n: i64) -> bool {
 fn inner_text(es: Es&, n: i64) -> i64 {
     layout_update(es);
     let st = es.nodes[n].style;
+    // What is in an audio element is for browsers without one.
+    if is_el(es, n, A_AUDIO) { return str_from_tail(es, es.units.len as i64); }
     if st < 0 || s_kw(es, st, X_DISPLAY) == W_NONE { return text_content(es, n); }
     let u0 = es.units.len;
     if inner_ignored(es, n) || hides_inside(es, n, true) || locked_by(es, n, true) >= 0 { return str_from_tail(es, u0); }
