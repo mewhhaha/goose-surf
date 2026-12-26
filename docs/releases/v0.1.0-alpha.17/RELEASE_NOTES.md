@@ -1,4 +1,4 @@
-Run trusted local apps through Playwright or Puppeteer on Linux x64. Alpha 17 plays videos and sounds with the events, controls and captions data that Chromium has, and sets large first letters and mixed lines like Chromium.
+Run trusted local apps through Playwright or Puppeteer on Linux x64. Alpha 17 gives sounds the clock, events, controls and caption data that Chromium has, and sets large first letters and mixed lines like Chromium.
 
 ### Get started
 
@@ -6,7 +6,7 @@ Download the archive for your system and its matching `.sha256` file. Choose **u
 
 ### New
 
-- **Video and audio elements:** WAV, MP3, Ogg, FLAC, WebM and MP4 sounds have a length, a clock and all events, and stay silent. Sources, posters, `loading=lazy`, `#t=` in addresses, errors and the promises of `play()` follow the specification. 404 of the 582 Web Platform Tests for media pass, up from 193 (#336).
+- **Video and audio elements:** WAV, MP3, Ogg, FLAC, WebM and MP4 sounds have a length, a clock and all events, and stay silent. Sources, posters, `loading=lazy`, `#t=` in addresses, errors and the promises of `play()` follow the specification. 404 of the 582 Web Platform Tests for media pass in a build with video decoders, up from 193 (#336).
 - **Player controls** are drawn like Chromium's, and `:playing`, `:paused`, `:seeking`, `:muted` and `:picture-in-picture` match (#336).
 - **Captions for scripts:** a new WebVTT parser with regions and cue settings, and cue events in the right order. Adding thousands of cues from a script is fast now (#336).
 - **Large first letters:** `initial-letter` in all writing modes, and `baseline-source` (#333).
@@ -22,6 +22,7 @@ Article and table pages load up to 2% slower than in alpha 16, script pages as f
 
 ### Known limits
 
+- These archives have no video decoder, so a `<video>` reports an error for its file. To play videos, [build from source](https://github.com/mewhhaha/goose-surf/tree/v0.1.0-alpha.17/docs/native.md#local-video) with OpenH264, and libvpx for WebM.
 - Player controls do not react to the mouse, and captions are not drawn on the video.
 - MP4 files with frames stored out of order, fragmented MP4, some VP9 files and MediaSource are not supported.
 - AES-KW, `getPublicKey` and the newer Web Crypto algorithms are not supported. Generated RSA keys have the public exponent 3 or 65537.
