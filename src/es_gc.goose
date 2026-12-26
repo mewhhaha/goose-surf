@@ -1749,6 +1749,7 @@ fn gc_sweep(es: Es&) {
         n += 1;
     }
     es.props.resize(n);
+    es.prop_before.clear();
     es.field_ic.clear();
     es.cond_plans.clear();
     es.global_ic.clear();
@@ -2248,6 +2249,13 @@ fn gc_paused(es: Es&, request: Val) {
     es.gc_finish = true;
     es.collections += 1;
 }
+fn heap_mark(es: const Es&) -> HeapMark {
+    return HeapMark {
+        objs: objs_len(es), props: props_len(es), accessors: accessors_len(es), els: els_len(es),
+        envs: envs_len(es), env_vals: env_vals_len(es), maptabs: es.maptabs.len, mapents: mapents_len(es),
+        strs: strs_len(es), units: es.units.len, bytes: es.bytes.len, pixels: es.ipix.len, nodes: es.nodes.len
+    };
+}
 // Free memory in the middle of a script. What the script holds is on the
 // interpreter's stack, but the native code that called it may hold anything
 // under a bare number, and expects older data to stay in place. All of that is
@@ -2333,6 +2341,25 @@ fn gc_task(es: Es&, since: HeapMark) -> i64 {
     // New objects and strings use free places first, so these are room as well.
     let used = gc_weight(es);
     return used + max(TASK_SLACK / 4, task_slack(used - es.gc_spare) - es.gc_spare);
+}
+fn call_pace(es: const Es&) -> CallPace { return CallPace { objs: objs_len(es) }; }
+fn between_calls(es: Es&, pace: CallPace&) {
+    pace.left -= 1;
+    if pace.left > 0 && objs_len(es) - pace.objs < 16384 { return; }
+    pace_check(es, pace);
+}
+fn pace_check(es: Es&, pace: CallPace&) {
+    let weight = gc_weight(es);
+    if pace.limit == 0 {
+        pace.before = heap_mark(es);
+        pace.limit = weight + task_slack(weight);
+    } else if weight >= pace.limit && !es.gc_host && !es.loading_prelude && es.gc_floor > 0 {
+        pace.limit = gc_task(es, pace.before);
+    }
+    pace.every = if weight - pace.weight < 65536 { min(pace.every * 2, PACE_CALLS * 8) } else { PACE_CALLS };
+    pace.left = pace.every;
+    pace.weight = gc_weight(es);
+    pace.objs = objs_len(es);
 }
 fn gc_reclaim(es: Es&) -> bool {
     if es.fp != 0 || es.depth != 0 || es.sp != 0 || es.in_jobs || es.w_fp != 0 || es.w_sp != 0 { return false; }

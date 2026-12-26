@@ -1285,15 +1285,7 @@ recursive fn own_keys_prefix(es: Es&, obj: i64, strings: bool, symbols: bool, en
         // Merge numeric descriptors with ordinary elements. Host-provided
         // names can include strings and have their own prescribed order.
         let ordered = if has_elements(es, obj) { first } else { ist };
-        var i = max(ordered + 1, ist);
-        while i < es.ktmp.len {
-            let x = es.ktmp[i];
-            let xi = str_index(es, x);
-            var j = i - 1;
-            while j >= ordered && str_index(es, es.ktmp[j]) > xi { es.ktmp[j + 1] = es.ktmp[j]; j -= 1; }
-            es.ktmp[j + 1] = x;
-            i += 1;
-        }
+        if es.ktmp.len > max(ordered + 1, ist) { sort_index_keys(es, ordered); }
         if !enum_only && (cls == OC_ARRAY || cls == OC_STRING) { es.ktmp.push(A_LENGTH); }
         // The unforgeable location getter is installed on the document itself.
         if isolated && es.objs[obj].b == NODE_DOC {
@@ -1318,6 +1310,39 @@ recursive fn own_keys_prefix(es: Es&, obj: i64, strings: bool, symbols: bool, en
             p = pr.next;
         }
     }
+}
+// Put the keys from `start` on, all array indices, in ascending order.
+fn sort_index_keys(es: Es&, start: i64) {
+    let n = es.ktmp.len - start;
+    var from: i64[2][>..] = [];
+    var sorted = true;
+    for i in n {
+        let key = es.ktmp[start + i];
+        let index = str_index(es, key);
+        if i > 0 && from[i - 1][0] > index { sorted = false; }
+        from.push([index, key]);
+    }
+    if sorted { return; }
+    var to: i64[2][>..] = [];
+    to.resize(n, [0, 0]);
+    var width: i64 = 1;
+    while width < n {
+        var lo: i64 = 0;
+        while lo < n {
+            let mid = min(lo + width, n);
+            let hi = min(mid + width, n);
+            var a = lo;
+            var b = mid;
+            for k in lo..hi {
+                if a < mid && (b >= hi || from[a][0] <= from[b][0]) { to[k] = from[a]; a += 1; }
+                else { to[k] = from[b]; b += 1; }
+            }
+            lo = hi;
+        }
+        for k in n { from[k] = to[k]; }
+        width *= 2;
+    }
+    for i in n { es.ktmp[start + i] = from[i][1]; }
 }
 fn index_atom(es: Es&, i: i64) -> i64 {
     if i < 10 {
@@ -4074,13 +4099,6 @@ fn exec_return_val(es: Es&, v_in: Val, fi: i64, env: i64) -> bool, bool {
     es.sp = f_args - 1;
     es.fp -= 1;
     return true, f_stop;
-}
-fn heap_mark(es: const Es&) -> HeapMark {
-    return HeapMark {
-        objs: objs_len(es), props: props_len(es), accessors: accessors_len(es), els: els_len(es),
-        envs: envs_len(es), env_vals: env_vals_len(es), maptabs: es.maptabs.len, mapents: mapents_len(es),
-        strs: strs_len(es), units: es.units.len, bytes: es.bytes.len, pixels: es.ipix.len, nodes: es.nodes.len
-    };
 }
 recursive fn run_loop(es: Es&, floor: i64, can_pause: bool) -> i64 {
     es.debug_escape = 0;

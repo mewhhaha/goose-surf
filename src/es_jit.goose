@@ -77,6 +77,7 @@ const JIT_REQ_IN: i64 = 46;          // req[1]=k_pv, req[2]=b_pv
 const JIT_REQ_DEL_PROP: i64 = 47;    // req[1]=base_pv, req[2]=key, req[3]=strict
 const JIT_REQ_DEL_ELEM: i64 = 48;    // req[1]=base_pv, req[2]=key_pv, req[3]=strict
 const JIT_REQ_FINISH: i64 = 66;      // req[1]=this_pv, req[2]=pc, req[3]=env, req[4]=entry_env or -1, req[5]=operands, req[6]=handlers
+const JIT_REQ_BETWEEN_CALLS: i64 = 67; // req[1]=slot in es.paces, req[2]=first check?, req[3]=pv to keep; res=that pv, req[2]=calls until the next check
 const JIT_REQ_TYPEOF_GLOBAL: i64 = 49;// req[1]=name, req[2]=world
 const JIT_REQ_GET_GLOBAL_IC: i64 = 50;// req[1]=name, req[2]=world -> returns val_pv + ic_kind/ic_idx in req[1..2]
 const JIT_REQ_PROTO_PROP: i64 = 51;  // req[1]=start_proto, req[2]=key -> returns holder in req[0], prop in req[1]
@@ -2151,6 +2152,18 @@ recursive fn jit_run(es: Es&, f: i64, argbase: i64, argc: i64, thisv: Val, alrea
                 // The one that makes most garbage may not even have a loop.
                 finished += 1;
                 if finished == 64 { finished = 0; finish_at = 0; }
+            },
+            JIT_REQ_BETWEEN_CALLS => {
+                push(es, val_unpack(req[3] as! u64));
+                if req[2] != 0 {
+                    es.paces.resize(req[1]);
+                    es.paces.push(call_pace(es));
+                }
+                var pace = es.paces[req[1]];
+                pace_check(es, pace);
+                es.paces[req[1]] = pace;
+                req[2] = pace.every;
+                res_pv = val_pack(pop(es));
             },
             _ => {
                 ok = throw_syntax(es, "internal: unknown jit request");

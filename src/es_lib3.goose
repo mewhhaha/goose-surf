@@ -347,7 +347,9 @@ recursive fn native_collection(es: Es&, id: i64, f: i64, this: Val, ab: i64, arg
         let pristine = es.objs[adder.r].cls == OC_NATIVE && es.objs[adder.r].a == adder_id;
         let it, nx, ok2 = get_iterator(es, a0);
         if !ok2 { return v_undef(), false; }
+        var pace = call_pace(es);
         loop {
+            between_calls(es, pace);
             let e, done, ok3 = iter_step(es, it, nx);
             if !ok3 { return v_undef(), false; }
             if done { break; }
@@ -417,12 +419,15 @@ recursive fn native_collection(es: Es&, id: i64, f: i64, this: Val, ab: i64, arg
             let t, ok = this_coll(es, this, cls, "forEach");
             if !ok { return v_undef(), false; }
             if !is_callable(es, a0) { throw_type(es, "forEach callback is not a function"); return v_undef(), false; }
-            var e = es.maptabs[t].first;
+            var pace = call_pace(es);
+            var e: i64 = es.maptabs[t].first;
             while e >= 0 {
                 if es.mapents[e].live {
                     let ent = es.mapents[e];
                     let r, ok2 = call3(es, a0, a1, val_unpack(ent.v), val_unpack(ent.key), this);
                     if !ok2 { return v_undef(), false; }
+                    // An entry added since then could move away from `e`.
+                    if pace.limit == 0 || e < pace.before.mapents { between_calls(es, pace); }
                 }
                 e = es.mapents[e].next;
             }
@@ -472,6 +477,7 @@ recursive fn native_collection(es: Es&, id: i64, f: i64, this: Val, ab: i64, arg
             let it, nx, ok = get_iterator(es, a0);
             if !ok { return v_undef(), false; }
             var i: i64 = 0;
+            var pace = call_pace(es);
             loop {
                 let e, done, ok2 = iter_step(es, it, nx);
                 if !ok2 { return v_undef(), false; }
@@ -482,6 +488,7 @@ recursive fn native_collection(es: Es&, id: i64, f: i64, this: Val, ab: i64, arg
                 if ent < 0 { map_put(es, t, k, v_obj(array_new(es))); ent = map_find(es, t, k); }
                 el_push(es, pv_r(es.mapents[ent].v), e);
                 i += 1;
+                between_calls(es, pace);
             }
             return v_obj(m), true;
         },
