@@ -622,7 +622,7 @@ struct CssHint { prop: i64, v: CVal, name: i64 = -1 }
 // fabs: its font size came from a length, not from a keyword
 // Values are immutable once shared. Each node still owns its Style and pseudos.
 struct MotionValue { previous: i32 = -1, prop: i32, value: CVal }
-struct StyleExtra { alignment: i32 = -1, full: i32 = -1, underlying: i32 = -1, try_priority: i32 = 0, zoom: f64 = 1.0, before: i32 = -1, after: i32 = -1, marker: i32 = -1, first_line: i32 = -1, backdrop: i32 = -1, glyph: i32 = -1, bare_before: i32 = -1, bare_after: i32 = -1, destination: i32 = -1, leaving: bool = false }
+struct StyleExtra { alignment: i32 = -1, line_source: i32 = 0, full: i32 = -1, underlying: i32 = -1, try_priority: i32 = 0, zoom: f64 = 1.0, before: i32 = -1, after: i32 = -1, marker: i32 = -1, first_line: i32 = -1, backdrop: i32 = -1, glyph: i32 = -1, bare_before: i32 = -1, bare_after: i32 = -1, destination: i32 = -1, leaving: bool = false }
 // Bits of Style.math_flags: math-style: compact, and math-shift: compact.
 const MATH_COMPACT: i64 = 1;
 const MATH_LOW: i64 = 2;
@@ -771,6 +771,10 @@ struct BoxExt {
     math_slant: f32 = 0.0,            // the italic correction of a shaped operator
     gaps: i32 = -1,                   // of es.gap_boxes, for a grid or flex container with lines in its gaps
     sub: i32 = -1,                    // of a grid whose tracks are those of the one it's in: es.subs
+    // Of a first letter with initial-letter: how many lines high it is, how many it
+    // goes down, how wide it is, where its text and its box start, how wide the blank before it is, and how far it
+    // goes above and below its baseline.
+    initial: f32 = 0.0, sink: f32 = 0.0, ini_w: f32 = 0.0, ini_lead: f32 = 0.0, ini_blank: f32 = 0.0, ini_x: f32 = 0.0, ini_up: f32 = 0.0, ini_down: f32 = 0.0,
     flex_offset: f32 = 0.0,          // item border relative to its distributed row start
     flex_blank: f32 = 0.0,           // preceding stretch or fractional gap left at a forced break
     flex_carry: f32 = 0.0,           // space carried to a line after a row resumed in another column
@@ -883,7 +887,7 @@ struct LineClamp {
     rtl: bool = false, room: f64 = 0.0, overflow: i64 = -1
 }
 // from..end is its shape's outline in es.shape_edges, if it has one.
-struct FloatB { left: bool, x0: f64, x1: f64, y0: f64, y1: f64, from: i64 = -1, end: i64 = -1, margin: f64 = 0.0 }
+struct FloatB { left: bool, letter: bool = false, x0: f64, x1: f64, y0: f64, y1: f64, from: i64 = -1, end: i64 = -1, margin: f64 = 0.0 }
 // Print-only data, indexed by layout box while composing a PDF.
 // Sheet geometry is shared by the break pass and the vector PDF writer.
 // top, w and h are in layout pixels. The paper and offsets use PDF points.
@@ -1109,7 +1113,8 @@ struct GImg { at: i64, w: i64, h: i64, left: i64, top: i64 }
 struct GStop { p: f64, c: i64, color: i64 = -1, power: f64 = 1.0 }
 struct OpenI { box: i64, x: f64, shift: f64, cont: bool = false }
 // Where a line is: its box's content edges, its baseline and extent.
-struct LineAt { x0: f64, y0: f64, y: f64, base: f64, a: f64, d: f64, xh: f64, asc: f64, desc: f64 }
+// letter is the top of the line for a first letter that drops into it.
+struct LineAt { x0: f64, y0: f64, y: f64, base: f64, a: f64, d: f64, xh: f64, asc: f64, desc: f64, letter: f64 = 0.0, indent: f64 = 0.0, cw: f64 = 0.0, rtl: bool = false }
 
 struct DebugScope { tmpl: i32, parent: i32, kind: i32, pc_start: i32, pc_end: i32, b0: i32, bn: i32, hops: i32, materialized: bool = false }
 struct DebugBind { name: i32, slot: i32, kind: i32, imported: i32 }
@@ -1777,7 +1782,7 @@ root struct Es {
     has_scroll_snap: bool = false,
     // text-fit: the box whose text is fitted as one, how much bigger its letters
     // are (0 while the lines are looked at) and the least that a line asks for.
-    has_fit: bool = false, fit_box: i64 = -1, fit_k: f64 = 0.0, fit_min: f64 = 0.0,
+    has_initial: bool = false, has_fit: bool = false, fit_box: i64 = -1, fit_k: f64 = 0.0, fit_min: f64 = 0.0,
     fit_styles: dictionary<i64, i64> = dictionary<i64, i64> {}, fit_boxes: i64[>..] = [],
     has_locl: bool = false, has_text_stroke: bool = false, text_shadow: i64 = -1, text_mask: bool = false, has_justify_kind: bool = false, has_autospace: bool = false, has_spacing_trim: bool = false, has_halves: bool = false, halves: dictionary<i64, i64> = dictionary<i64, i64> {}, ink_halves: dictionary<i64, i64> = dictionary<i64, i64> {}, space_letters: i64[>..] = [], space_digits: i64[>..] = [], space_points: i64[>..] = [],
     has_interactivity: bool = false,   // a page's styles say what is inert

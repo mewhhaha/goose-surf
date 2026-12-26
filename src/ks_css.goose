@@ -256,6 +256,8 @@ fn css_init(es: Es&) {
     for w in ["text-autospace", "text-spacing", "text-spacing-trim"] { es.keep_bits.insert(atom(es, w), 25); }
     es.keep_bits.insert(atom(es, "text-fit"), 26);
     es.keep_bits.insert(atom(es, "text-justify"), 27);
+    es.keep_bits.insert(atom(es, "initial-letter"), 29);
+    es.keep_bits.insert(atom(es, "baseline-source"), 30);
     for w in ["-webkit-text-stroke", "-webkit-text-stroke-width", "-webkit-text-stroke-color", "-webkit-text-fill-color"] { es.keep_bits.insert(atom(es, w), 28); }
     for w in ["scroll-marker-group", "scroll-target-group"] { es.keep_bits.insert(atom(es, w), 22); }
     for w in ["contain-intrinsic-width", "contain-intrinsic-height", "contain-intrinsic-inline-size", "contain-intrinsic-block-size", "contain-intrinsic-size"] {
@@ -5599,7 +5601,7 @@ recursive fn styles_paint_only_check(es: const Es&, node: i64, old: i64, nst: i6
     if a.extra >= 0 || b.extra >= 0 {
         let ea = if a.extra >= 0 { es.style_ext[a.extra] } else { StyleExtra {} };
         let eb = if b.extra >= 0 { es.style_ext[b.extra] } else { StyleExtra {} };
-        if ea.alignment != eb.alignment || ea.full != eb.full || ea.try_priority != eb.try_priority ||
+        if ea.alignment != eb.alignment || ea.line_source != eb.line_source || ea.full != eb.full || ea.try_priority != eb.try_priority ||
            ea.zoom != eb.zoom || ea.first_line != eb.first_line || ea.marker != eb.marker ||
            ea.backdrop != eb.backdrop || ea.glyph != eb.glyph { return false; }
         if (ea.before < 0) != (eb.before < 0) || (ea.after < 0) != (eb.after < 0) { return false; }
@@ -5945,7 +5947,7 @@ fn styles_anim_self_only(es: const Es&, old: i64, nst: i64) -> bool {
         let ea = if a.extra >= 0 { es.style_ext[a.extra] } else { StyleExtra {} };
         let eb = if b.extra >= 0 { es.style_ext[b.extra] } else { StyleExtra {} };
         if ea.zoom != eb.zoom || ea.first_line != eb.first_line || ea.destination != eb.destination ||
-           ea.alignment != eb.alignment || ea.full != eb.full || ea.try_priority != eb.try_priority { return false; }
+           ea.alignment != eb.alignment || ea.line_source != eb.line_source || ea.full != eb.full || ea.try_priority != eb.try_priority { return false; }
     }
     var left = a.vars;
     var right = b.vars;
@@ -9731,6 +9733,10 @@ fn style_keep(es: Es&, st: i64, name: i64, text: i64, source: i64 = -1) {
             if text >= 0 && !str_eq_ascii(es, text, "none") { es.has_scroll_start = true; }
             return;
         }
+        if bits == 29 {
+            if text >= 0 && !str_eq_ascii(es, text, "normal") { es.has_initial = true; }
+            return;
+        }
         if bits == 28 { es.has_text_stroke = true; return; }
         if bits == 27 {
             if text >= 0 && !str_eq_ascii(es, text, "auto") { es.has_justify_kind = true; }
@@ -9761,6 +9767,13 @@ fn style_keep(es: Es&, st: i64, name: i64, text: i64, source: i64 = -1) {
             if align < 0 && es.styles[st].extra < 0 { return; }
             let ext = st_ext_at(es, st);
             es.style_ext[ext].alignment = align as i32;
+            return;
+        }
+        if bits == 30 {
+            let from = if text >= 0 && str_eq_ascii(es, text, "first") { 1 } else if text >= 0 && str_eq_ascii(es, text, "last") { 2 } else { 0 };
+            if from == 0 && es.styles[st].extra < 0 { return; }
+            let ext = st_ext_at(es, st);
+            es.style_ext[ext].line_source = from as i32;
             return;
         }
         if bits == 12 {
@@ -11119,6 +11132,12 @@ fn inline_alignment(es: const Es&, st: i64) -> i64 {
     if extra < 0 { return -1; }
     return es.style_ext[extra].alignment;
 }
+// Which of its lines an atomic inline is aligned by: 1 the first, 2 the last,
+// 0 the one that is usual for it (baseline-source).
+fn line_source(es: const Es&, st: i64) -> i64 {
+    let extra = es.styles[st].extra;
+    return if extra < 0 { 0 } else { es.style_ext[extra].line_source as i64 };
+}
 // Compute a specified value into the style.
 // Calculations may come out beyond what a property allows.
 recursive fn style_set(es: Es&, st: i64, p: i64, v: CVal) {
@@ -11150,6 +11169,7 @@ recursive fn style_set(es: Es&, st: i64, p: i64, v: CVal) {
     if p == X_VERTICAL_ALIGN && inline_alignment(es, st) >= 0 {
         style_keep(es, st, atom(es, "alignment-baseline"), W_BASELINE);
     }
+    if p == X_VERTICAL_ALIGN && line_source(es, st) != 0 { style_keep(es, st, atom(es, "baseline-source"), W_AUTO); }
     if es.track_inheritance {
         es.motion_inherits[p] = v.k == CV_KW && (v.s == W_INHERIT || v.s == W_UNSET && es.css_inh[p]);
     }

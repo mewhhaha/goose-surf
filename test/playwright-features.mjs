@@ -37,6 +37,7 @@ import { scrollResnap, scrollDispatch, scrollWheelRetarget, scrollViewport, scro
 import { gridDeclarations, gridInterpolation, gridCapabilities } from './grid-contracts.mjs';
 import * as textContracts from './text-contracts.mjs';
 import * as pseudoContracts from './pseudo-contracts.mjs';
+import * as inlineContracts from './inline-contracts.mjs';
 import { displayModes, displayReferences } from './display-modes.mjs';
 import { sceneStream } from './scene-stream.mjs';
 import { nestedActivation, nestedEventGlobals, eventTimeAndHandlers, shadowEventActivation } from './event-globals.mjs';
@@ -11024,8 +11025,9 @@ T.offscreenRelevance = async ({page}) => {
   ]);
 };
 
-Object.assign(T, textContracts);
-Object.assign(T, pseudoContracts);
+// A second test of the same name would take the place of the first.
+for (const more of [textContracts, pseudoContracts, inlineContracts])
+  for (const name of Object.keys(more)) { assert.ok(!(name in T), `two tests are called ${name}`); T[name] = more[name]; }
 T.scrollSnap = async ({page}) => {
   await page.setContent(`<style>
     #s{width:160px;height:60px;overflow:auto;scroll-snap-type:x mandatory;position:relative;scroll-padding-left:12px}
