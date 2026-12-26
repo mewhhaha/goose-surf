@@ -356,7 +356,7 @@ export class Browser {
     for (const page of this.#pages.values()) { const frame = page.frame(id); if (frame) return frame; }
     return null;
   }
-  openPopup(frame, { url, noopener, place, size, method, body, contentType, gesture, ...data }, sandboxFlags = null) {
+  openPopup(frame, { url, noopener, place, size, method, body, contentType, gesture, features, ...data }, sandboxFlags = null) {
     const {page} = frame;
     const opening = {tabs:page.tabs, windowName:data.name, opener:page.id, openerNumber:frame.number, openerFrameId:frame.id,
       openerReachable:!noopener, sandboxFlags, request:{method, body, contentType, gesture, ...frame.askedBy(data)}};
