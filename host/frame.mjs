@@ -546,9 +546,11 @@ export class Frame {
     if (!this.#closed && base === this.base && engine === this.engine) engine?.fetched(data.id, { answer: r });
   }
   async #fetch(data) {
-    const { engine } = this, navigation = this.#navigation;
+    const { engine, base } = this, navigation = this.#navigation;
     let controller;
-    const tell = r => { if (engine === this.engine && navigation === this.#navigation) engine?.fetched(data.id, r); };
+    // A document can still ask while its replacement is on the way. Its
+    // replies must not reach the next one, which counts from 1 as well.
+    const tell = r => { if (base === this.base && engine === this.engine && navigation === this.#navigation) engine?.fetched(data.id, r); };
     // An image document contains one generated img. Its navigation
     // already fetched the pixels, even if the response isn't cacheable.
     const response = data.kind === 'image' && data.url === this.url && this.#imageResponse;
