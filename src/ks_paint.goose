@@ -1576,7 +1576,7 @@ fn box_shape(es: Es&, b: i64, x: f64, y: f64, w: f64, h: f64) -> Shape {
         if ok { return device_contour(es, outer); }
     }
     var s = Shape { x0: r0(dev_x(es, x)), y0: r0(dev_y(es, y)), x1: r0(dev_x(es, x + w)), y1: r0(dev_y(es, y + h)) };
-    if es.p_exact { s = Shape { x0: dev_x(es, r0(x)), y0: dev_y(es, r0(y)), x1: dev_x(es, r0(x + w)), y1: dev_y(es, r0(y + h)) }; }
+    if es.p_exact { s = Shape { x0: on_pixel(dev_x(es, r0(x))), y0: on_pixel(dev_y(es, r0(y))), x1: on_pixel(dev_x(es, r0(x + w))), y1: on_pixel(dev_y(es, r0(y + h))) }; }
     return box_corners(es, st, s, w, h, es.p_s);
 }
 // Painting uses device coordinates. Hit testing uses unsnapped CSS pixels.
@@ -2197,7 +2197,8 @@ fn solid_round_box(es: Es&, b: i64, s: const Shape&) -> bool {
 fn decor(es: Es&, b: i64, x: f64, y: f64, w: f64, h: f64, left_open: bool, right_open: bool, legend: i64) {
     let q = es.boxes[b];
     let st = q.st;
-    if w <= 0.0 && h <= 0.0 { return; }
+    // An empty box still has an outline around it.
+    if w <= 0.0 && h <= 0.0 && s_kw(es, st, X_OUTLINE_STYLE) == W_NONE { return; }
     if !es.record_spans && sv(es, st, X_BORDER_SHAPE).k != CV_STR && sv(es, st, X_BOX_SHADOW).k != CV_STR &&
         (b == es.canvas_box || ((s_color(es, st, X_BACKGROUND_COLOR) & 255) == 0 && sv(es, st, X_BACKGROUND_IMAGE).k != CV_STR)) &&
         lb_bt(es, q) == 0.0 && lb_br(es, q) == 0.0 && lb_bb(es, q) == 0.0 && lb_bl(es, q) == 0.0 &&
@@ -2215,6 +2216,13 @@ fn decor(es: Es&, b: i64, x: f64, y: f64, w: f64, h: f64, left_open: bool, right
             sv(es, st, X_BACKGROUND_IMAGE).k != CV_STR && sv(es, st, X_BOX_SHADOW).k != CV_STR &&
             s_kw(es, st, X_OUTLINE_STYLE) == W_NONE;
         if !es.record_spans && (paths.vector || stroke) {
+            if named_box(es, st, X_BACKGROUND_CLIP, list_len(es, st, X_BACKGROUND_IMAGE) - 1) >= 4 {
+                // A path can reach outside of its box.
+                let _odd = border_segments(es, st, paths, 0, false, paths.count == 1);
+                let at = segs_bounds(es);
+                let around = Shape { x0: at.x, y0: at.y, x1: at.x + at.w, y1: at.y + at.h };
+                draw_backgrounds(es, b, around, r);
+            }
             draw_vector_border(es, st, paths);
             return;
         }
@@ -2264,7 +2272,7 @@ fn decor(es: Es&, b: i64, x: f64, y: f64, w: f64, h: f64, left_open: bool, right
             gap_back(es, held, x0, y0, x1, y1);
         } else { draw_sides(es, f, s); }
     }
-    if !late_outline(es, b) { draw_outline(es, st, s); }
+    if !late_outline(es, b) && !inline_outline(es, b) { draw_outline(es, st, s); }
 }
 // Cut through the full block-start border even when thicker than the caption.
 fn gap_rect(es: Es&, c: i64, s: const Shape&, f: const Sides&) -> i64, i64, i64, i64 {
@@ -2314,11 +2322,13 @@ fn native_look(es: Es&, b: i64) -> bool {
     if es.nodes[q.node].ns != 0 && !part { return false; }
     let nm = if part { A_BUTTON } else { es.nodes[q.node].name as i64 };
     // A list box uses its CSS border, even when the author squares
-    // the default corners. Only the drop-down uses a native face.
+    // the default corners. Only the drop-down uses a native face, and not
+    // as a menulist-button.
+    if nm == A_SELECT && str_eq_ascii(es, s_kw(es, q.st, X_APPEARANCE), "menulist-button") { return false; }
     if nm == A_SELECT && q.kind != BX_REPL { return false; }
     let btn = nm == A_BUTTON || q.kind == BX_REPL && (q.ctl == CT_BUTTON || q.ctl == CT_COLOR);
     if !btn && nm != A_SELECT && !(q.kind == BX_REPL && (q.ctl == CT_TEXT || q.ctl == CT_AREA)) { return false; }
-    if s_kw(es, q.st, X_APPEARANCE) == W_NONE || nm != A_SELECT && es.styles[q.st].dressed != 0 { return false; }
+    if s_kw(es, q.st, X_APPEARANCE) == W_NONE || es.styles[q.st].dressed != 0 { return false; }
     var wide = 2.0;
     if nm == A_SELECT || q.ctl == CT_COLOR || q.ctl == CT_AREA { wide = 1.0; }
     let one = wide == 1.0;
@@ -2398,6 +2408,21 @@ fn draw_track(es: Es&, s: const Shape&, f: f64, vertical: bool, reverse: bool, f
 const INK: i64 = 0x000000FF;
 const GREY: i64 = 0x767676FF;
 const BLUE: i64 = 0x0075FFFF;
+// The colour a form control of style st is filled with.
+fn control_accent(es: Es&, st: i64) -> i64 {
+    let c = accent_color(es, st, s_color_own(es, st));
+    if c < 0 { return BLUE; }
+    let a = c & 255;
+    if a == 255 { return c; }
+    // One that lets something through is mixed with the page's own colour.
+    let under = col_system(es, atom(es, "canvas"), s_night(es, st));
+    var out: i64 = 255;
+    for i in 3 {
+        let by = (i + 1) * 8;
+        out |= ((((c >> by) & 255) * a + ((under >> by) & 255) * (255 - a) + 127) / 255) << by;
+    }
+    return out;
+}
 const WHITE: i64 = 0xFFFFFFFF;
 
 // A line of a control's text, between x and x + w.
@@ -2464,7 +2489,7 @@ fn draw_control_run(es: Es&, b: i64, lo: i64, n: i64, offset: i64, at: f64, widt
     let st = q.st;
     let chosen = dict_or(es.sel_at, q.node, -1);
     let hi = if es.hi_spans.len > 0 { dict_or(es.hi_at, q.node, -1) } else { -1 };
-    if (hi >= 0 || chosen >= 0) && n > 0 {
+    if (hi >= 0 || chosen >= 0 || es.caret_node == (q.node as i64)) && n > 0 {
         // Form controls do not expose their text nodes. Describe this
         // wrapped line in value coordinates for the ordinary text painter.
         let face = style_face(es, st);
@@ -2563,12 +2588,18 @@ fn fill_text_part(es: Es&, f0: Frag, x0: f64, y0: f64, sa: i64, sz: i64, color: 
     else { fill_rect(es, dev_x(es, x + xa), dev_y(es, y), dev_x(es, x + xz), dev_y(es, y + f.h), color, 1.0); }
 }
 // A highlight over units lo to hi of a fragment. `own` is the pair of colours
-// a browser gives one that has neither: 1 for ::target-text, 2 for a selection.
+// a browser gives one that has neither: 1 for ::target-text, 2 for a
+// selection, 3 for a block caret.
 struct HighlightPart { lo: i64, hi: i64, st: i64, own: i64, recolor: bool, bg: bool, shadow: bool, lined: bool = false }
 const TARGET_BACK: i64 = 0xE9D2FDFF;
 // What is over text fragment f, the topmost first.
 fn highlight_parts(es: Es&, f: const Frag&, first: i64, sa: i64, sz: i64, parts: HighlightPart[>..]&) {
     let st = es.boxes[f.box].st as i64;
+    if es.caret_node >= 0 && es.caret_node == (es.boxes[f.box].node as i64) {
+        let a = max(0, es.caret_lo - (f.d0 as i64));
+        let b = min(f.n as i64, es.caret_hi - (f.d0 as i64));
+        if b > a { parts.push(HighlightPart { lo: a, hi: b, st: -1, own: 3, recolor: false, bg: false, shadow: false }); }
+    }
     if sz > sa && s_kw(es, st, X_USER_SELECT) != W_NONE {
         let h = highlight_style(es, st, atom(es, "selection"));
         parts.push(HighlightPart { lo: sa, hi: sz, st: h.st, own: if h.fg || h.bg { 0 } else { 2 }, recolor: h.recolor, bg: h.bg, shadow: h.shadow, lined: true });
@@ -2589,6 +2620,7 @@ fn highlight_parts(es: Es&, f: const Frag&, first: i64, sa: i64, sz: i64, parts:
     }
 }
 fn highlight_part_ink(es: Es&, v: const HighlightPart&, under: i64) -> i64 {
+    if v.own == 3 { return if es.caret_text >= 0 { es.caret_text } else { under }; }
     if v.own != 0 { return if v.own == 1 { 0x000000FF } else { 0xFFFFFFFF }; }
     return if v.recolor { s_color_own(es, v.st) } else { under };
 }
@@ -2602,7 +2634,7 @@ fn highlight_ink(es: Es&, parts: const HighlightPart[:], top: i64, at: i64, base
         let v = parts[i];
         if v.lo <= at && v.hi > at {
             ink = highlight_part_ink(es, v, ink);
-            if v.own != 0 || v.recolor { changed = true; }
+            if v.own == 1 || v.own == 2 || v.own == 3 && es.caret_text >= 0 || v.recolor { changed = true; }
         }
         i -= 1;
     }
@@ -2666,7 +2698,7 @@ fn draw_highlights(es: Es&, fi: i64, first: i64, x: f64, y: f64, sa: i64, sz: i6
     for i in parts.len {
         let top = parts.len - i - 1;
         let v = parts[top];
-        if v.own != 0 { fill_text_part(es, f, x, y, v.lo, v.hi, if v.own == 1 { TARGET_BACK } else { CHOSEN }, v.lined); }
+        if v.own != 0 { fill_text_part(es, f, x, y, v.lo, v.hi, if v.own == 1 { TARGET_BACK } else if v.own == 2 { CHOSEN } else { es.caret_ink }, v.lined); }
         if !v.bg && !v.shadow { continue; }
         // The colour under it matters only to what follows it.
         var from = v.lo;
@@ -2869,9 +2901,9 @@ fn draw_control(es: Es&, b: i64) {
         let s = Shape { x0: s0.x0, y0: s0.y0, x1: s0.x1, y1: s0.y1, tl: r, tr: r, br: r, bl: r };
         let off = node_disabled(es, n);
         var line = GREY;
-        var full = BLUE;
+        var full = control_accent(es, st);
         var blank = WHITE;
-        var tick = WHITE;
+        var tick = if full == BLUE { WHITE } else { ink_on(full) };
         if off { line = 0xD1D1D1FF; full = 0xD1D1D1FF; blank = 0xF8F8F8FF; tick = 0xEDEDEDFF; }
         if !on {
             fill_shape(es, s, line, 1.0);
@@ -3083,7 +3115,7 @@ fn draw_control(es: Es&, b: i64) {
             if bare {
                 fill_shape(es, s, 0x808080FF, 1.0);
                 if has { fill_track(es, s, f, vertical, reverse, 0x008000FF); }
-            } else { draw_track(es, s, f, vertical, reverse, 0xEFEFEFFF, BLUE); }
+            } else { draw_track(es, s, f, vertical, reverse, 0xEFEFEFFF, control_accent(es, st)); }
             return;
         }
         if q.ctl == CT_PROGRESS {
@@ -3124,7 +3156,7 @@ fn draw_control(es: Es&, b: i64) {
         let pos = 8.0 + (if reverse { 1.0 - f } else { f }) * travel;
         let cx = if vertical { mid_x } else { q.ax + pos };
         let cy = if vertical { q.ay + pos } else { mid_y };
-        let full = if off { 0xCBCBCBFF } else { BLUE };
+        let full = if off { 0xCBCBCBFF } else { control_accent(es, st) };
         draw_ticks(es, b, mn, mx, vertical, reverse, travel);
         if !bare && length > 2.0 {
             if vertical { s.y0 += es.p_s; s.y1 -= es.p_s; }
@@ -4395,6 +4427,10 @@ fn blur_text(es: Es&, st: i64, f: Frag, x: f64, y: f64, sigma: f64, color: i64, 
     } }
 }
 fn is_hidden(es: const Es&, st: i64) -> bool { let v = s_kw(es, st, X_VISIBILITY); return v == W_HIDDEN || v == W_COLLAPSE; }
+// An edge that is on a pixel's but for the last digits is on it.
+fn on_pixel(x: f64) -> f64 { let r = r0(x); return if abs_f(x - r) < 0.00001 { r } else { x }; }
+// Is a box hidden that is no drawing, whose parts can be seen all the same?
+fn is_unseen(es: const Es&, q: const Bx&) -> bool { return is_hidden(es, q.st) && !(q.kind == BX_REPL && q.node >= 0 && svg_is(es, q.node, "svg")); }
 fn first_line_color(es: Es&, b: i64, line: i64) -> i64 {
     var box = b;
     while box >= 0 && (es.boxes[box].kind != BX_BLOCK || es.boxes[box].ruby != 0) {
@@ -4488,7 +4524,7 @@ recursive fn paint_single_item(es: Es&, d: DItem) {
         let text_st = if f.st >= 0 && q.kind != BX_BLOCK && es.boxes[d.box].ruby == 0 && style_face(es, q.st) == style_face(es, es.boxes[d.box].st) && s_fs(es, q.st) == s_fs(es, es.boxes[d.box].st) { f.st as i64 } else { q.st };
         let text_col = if f.st >= 0 { first_line_color(es, f.box, f.st) } else { text_ink(es, text_st) };
         let mark_col = if f.st >= 0 && !es.has_text_stroke { text_col } else { s_color_own(es, text_st) };
-        if (hi >= 0 || sz > sa) && draw_highlights(es, d.f, hi, x, y, sa, sz, text_st, text_col, mark_col) { return; }
+        if (hi >= 0 || sz > sa || es.caret_node >= 0 && es.caret_node == (q.node as i64)) && draw_highlights(es, d.f, hi, x, y, sa, sz, text_st, text_col, mark_col) { return; }
         if q.vertical_stack {
             draw_text_shadows(es, f, q.ax + f.base, y, d.f);
             let up = s_kw(es, text_st, X_WRITING_MODE) == W_SIDEWAYS_LR;
@@ -4526,12 +4562,20 @@ recursive fn paint_single_item(es: Es&, d: DItem) {
         return;
     }
     if d.k == 5 { if !is_hidden(es, q.st) { draw_shared(es, d.box); } return; }
-    if q.anon || q.hid || is_hidden(es, q.st) { return; }
+    if q.anon || q.hid { return; }
+    if is_hidden(es, q.st) {
+        // What is in a drawing can be seen all the same.
+        if d.k == 1 && q.kind == BX_REPL && q.node >= 0 && svg_is(es, q.node, "svg") && !skipped_inside(es, d.box) {
+            set_clip(es, q.clip);
+            if es.cx1 > es.cx0 && es.cy1 > es.cy0 { let _d = draw_replaced_image(es, d.box); }
+        }
+        return;
+    }
     let reach = 100.0 + es.band_reach;
     if dev_y(es, q.ay) > (es.ph as f64) + reach || dev_y(es, q.ay + q.h) < -reach { return; }
     set_clip(es, q.clip);
     if es.cx1 <= es.cx0 || es.cy1 <= es.cy0 { return; }
-    if d.k != DL_OUTLINE && !q.vertical_stack && !es.record_spans && !lb_ruled(es, q) && d.box != es.root_box &&
+    if d.k != DL_OUTLINE && !(q.kind == BX_REPL && picture_sticks_out(es, d.box)) && !q.vertical_stack && !es.record_spans && !lb_ruled(es, q) && d.box != es.root_box &&
        (q.node < 0 || (es.nodes[q.node].name != A_BODY && es.nodes[q.node].name != A_HTML)) &&
        sv(es, q.st, X_BOX_SHADOW).k != CV_STR && sv(es, q.st, X_BORDER_IMAGE_SOURCE).k != CV_STR &&
        sv(es, q.st, X_BORDER_SHAPE).k != CV_STR {
@@ -4540,6 +4584,14 @@ recursive fn paint_single_item(es: Es&, d: DItem) {
             return;
         }
     }
+    if d.k == DL_OUTLINE && d.f >= 0 {
+        let f = es.frags[d.f];
+        var s = box_shape(es, d.box, q.ax + f.x, q.ay + f.y, f.w, f.h);
+        if f.lo { s.tl = 0.0; s.bl = 0.0; s.tlv = 0.0; s.blv = 0.0; }
+        if f.ro { s.tr = 0.0; s.br = 0.0; s.trv = 0.0; s.brv = 0.0; }
+        draw_outline(es, q.st, s);
+        return;
+    }
     if d.k == DL_OUTLINE {
         if lb_sl_n(es, q) > 0 && es.slices[lb_sl(es, q)].whole {
             for i in lb_sl(es, q)..lb_sl(es, q) + lb_sl_n(es, q) {
@@ -4547,7 +4599,7 @@ recursive fn paint_single_item(es: Es&, d: DItem) {
                 let shape = box_shape(es, d.box, q.ax + s.x, q.ay + s.y, s.w, s.h);
                 draw_outline(es, q.st, shape);
             }
-        } else if q.w > 0.0 || q.h > 0.0 {
+        } else {
             let shape = box_shape(es, d.box, q.ax, q.ay, q.w, q.h);
             draw_outline(es, q.st, shape);
         }
@@ -4763,6 +4815,25 @@ fn embedded_svg_area(es: Es&, b: i64, cw: f64, ch: f64) -> Rect, bool {
     }
     return Rect { x: 0.0, y: 0.0, w: cw, h: ch }, false;
 }
+// Box b, that takes up r, with its picture where that is larger.
+fn picture_reach(es: Es&, b: i64, r: Rect) -> Rect {
+    let q = es.boxes[b];
+    let edge = picture_edges(es, b);
+    // What a drawing holds isn't known here.
+    var a = Rect { x: r.x - 150.0, y: r.y - 150.0, w: r.w + 300.0, h: r.h + 300.0 };
+    let shown = es.node_img.get(q.node);
+    if shown && !content_is_image(es, q.st) {
+        let m = es.imgs[shown];
+        let area = object_area(es, q.st, q.w - hedge(es, b), q.h - vedge(es, b), m.w as f64, m.h as f64, true);
+        a = Rect { x: q.ax + lb_bl(es, q) + lb_pl(es, q) + area.x, y: q.ay + lb_bt(es, q) + lb_pt(es, q) + area.y, w: area.w, h: area.h };
+    }
+    let left = max(a.x, q.ax + lb_bl(es, q) + lb_pl(es, q) - edge[3]);
+    let top = max(a.y, q.ay + lb_bt(es, q) + lb_pt(es, q) - edge[0]);
+    let right = min(a.x + a.w, q.ax + q.w - lb_br(es, q) - lb_pr(es, q) + edge[1]);
+    let bottom = min(a.y + a.h, q.ay + q.h - lb_bb(es, q) - lb_pb(es, q) + edge[2]);
+    let x = min(r.x, left); let y = min(r.y, top);
+    return Rect { x: x, y: y, w: max(r.x + r.w, right) - x, h: max(r.y + r.h, bottom) - y };
+}
 fn draw_image(es: Es&, b: i64, img: i64) {
     let q = es.boxes[b];
     let m = es.imgs[img];
@@ -4770,7 +4841,10 @@ fn draw_image(es: Es&, b: i64, img: i64) {
     if cw <= 0.0 || ch <= 0.0 || m.w < 1 || m.h < 1 { return; }
     let z = es.p_s;
     let outer = box_shape(es, b, q.ax, q.ay, q.w, q.h);
-    let shape = shape_inset(outer, 0.0, r0((lb_bt(es, q) + lb_pt(es, q)) * z), r0((lb_br(es, q) + lb_pr(es, q)) * z), r0((lb_bb(es, q) + lb_pb(es, q)) * z), r0((lb_bl(es, q) + lb_pl(es, q)) * z));
+    let edge = picture_edges(es, b);
+    let cut = shape_inset(outer, 0.0, r0((lb_bt(es, q) + lb_pt(es, q) - edge[0]) * z), r0((lb_br(es, q) + lb_pr(es, q) - edge[1]) * z), r0((lb_bb(es, q) + lb_pb(es, q) - edge[2]) * z), r0((lb_bl(es, q) + lb_pl(es, q) - edge[3]) * z));
+    // Corners only cut what both axes cut.
+    let shape = if edge[0] == PICTURE_OPEN || edge[1] == PICTURE_OPEN { Shape { x0: cut.x0, y0: cut.y0, x1: cut.x1, y1: cut.y1 } } else { cut };
     let fitted, embedded = embedded_svg_area(es, b, cw, ch);
     let area = if embedded { fitted } else { object_area(es, q.st, cw, ch, m.w as f64, m.h as f64, true) };
     let ox = q.ax + lb_bl(es, q) + lb_pl(es, q) + area.x;
@@ -4802,13 +4876,15 @@ fn draw_drawing(es: Es&, b: i64, n: i64) {
     let tw = area.w; let th = area.h;
     let pw = max(1, r0(tw * es.p_s) as! i64); let ph = max(1, r0(th * es.p_s) as! i64);
     if pw > 4000 || ph > 4000 { es.svg_view_node = prev_view; return; }
-    set_clip(es, q.iclip);
+    let edge = picture_edges(es, b);
+    let out = edge[0] > 0.0 || edge[1] > 0.0 || edge[2] > 0.0 || edge[3] > 0.0;
+    set_clip(es, if out { q.clip } else { q.iclip });
     let dx = area.x; let dy = area.y;
     let x = q.ax + lb_bl(es, q) + lb_pl(es, q); let y = q.ay + lb_bt(es, q) + lb_pt(es, q);
-    let x0 = max(es.cx0, r0(dev_x(es, x)) as! i64);
-    let y0 = max(es.cy0, r0(dev_y(es, y)) as! i64);
-    let x1 = min(es.cx1, r0(dev_x(es, x + cw)) as! i64);
-    let y1 = min(es.cy1, r0(dev_y(es, y + ch)) as! i64);
+    let x0 = max(es.cx0, r0(dev_x(es, x - edge[3])) as! i64);
+    let y0 = max(es.cy0, r0(dev_y(es, y - edge[0])) as! i64);
+    let x1 = min(es.cx1, r0(dev_x(es, x + cw + edge[1])) as! i64);
+    let y1 = min(es.cy1, r0(dev_y(es, y + ch + edge[2])) as! i64);
     svg_tile(es, n, pw, ph, tw * es.p_s, th * es.p_s, st_zoom(es, q.st));
     es.svg_view_node = prev_view;
     es.cx0 = x0; es.cy0 = y0; es.cx1 = x1; es.cy1 = y1;
@@ -5122,6 +5198,8 @@ fn some_bounds(es: Es&, lo: i64, hi: i64, ti: i64, b: i64) -> f64, f64, f64, f64
         let d = es.dl[i];
         if d.k == DL_CAPTURED { if !es.vt_whole { past = d.f as i64; } continue; }
         if d.k == 3 { continue; }
+        // What can't be seen at all doesn't make the picture larger.
+        if d.k == 4 && b < 0 && s_num(es, es.boxes[d.box].st, X_OPACITY, 1.0) <= 0.0 { past = d.f as i64; continue; }
         if b >= 0 {
             let c = es.boxes[d.box];
             if d.k == 2 || d.box != b && lb_tf(es, c) == ti && s_kw(es, c.st, X_POSITION) == W_STATIC && sv(es, c.st, X_TRANSFORM).k != CV_STR { continue; }
@@ -5131,6 +5209,7 @@ fn some_bounds(es: Es&, lo: i64, hi: i64, ti: i64, b: i64) -> f64, f64, f64, f64
         var r = Rect { x: q.ax, y: q.ay, w: q.w, h: q.h };
         if d.k == 2 { let f = es.frags[d.f]; q = es.boxes[f.box]; r = Rect { x: q.ax + f.x, y: q.ay + f.y, w: f.w, h: f.h }; }
         else if q.kind == BX_REPL && q.node >= 0 && es.nodes[q.node].ns == NS_VT { r = shot_reach(es, d.box, r); }
+        else if b < 0 && q.kind == BX_REPL && d.k == 1 && picture_sticks_out(es, d.box) { r = picture_reach(es, d.box, r); }
         // through transforms nested inside this one
         var k = lb_tf(es, q);
         while k >= 0 && k != ti {
@@ -6182,7 +6261,7 @@ fn retained_fill(es: Es&, b: i64, w: i64, h: i64) -> i64 {
     let color = s_color(es, st, X_BACKGROUND_COLOR);
     if (color & 255) == 0 { return -1; }
     let how = named_box(es, st, X_BACKGROUND_CLIP, list_len(es, st, X_BACKGROUND_IMAGE) - 1);
-    if how == 4 { return -1; }
+    if how >= 4 { return -1; }
     set_clip(es, q.clip);
     if es.cm_on { return -1; }
     let shape = box_shape(es, b, q.ax, q.ay, q.w, q.h);
@@ -6299,7 +6378,7 @@ fn local_group_effects(es: Es&, st: i64) -> bool {
 // backdrop filters to the group's own offscreen buffer.
 fn raster_revision_info(es: Es&, b: i64, lo: i64, hi: i64, allow_static: bool) -> i64, i32 {
     let n = es.boxes[b].node;
-    if n < 0 || es.nodes[n].box != b || es.print { return -1, -2; }
+    if n < 0 || es.nodes[n].box != b || es.print || es.any_backdrop && !holds_backdrop(es, es.boxes[b].st) && sees_behind(es, lo, hi) { return -1, -2; }
     let moving = es.raster_motion.contains(n);
     var revision: i64 = 0;
     if moving {
@@ -6452,6 +6531,41 @@ fn reduced_svg_grid(es: Es&, b: i64, lo: i64, hi: i64, t: TForm, x0: f64, y0: f6
 
 // Paint items lo..hi, the contents of the transformed box b: upright into a
 // layer of their own, which is then drawn through the box's matrix.
+// The part of a rectangle whose picture through t is inside another one and
+// in front of the viewer. Every edge is a line in the first, so this cuts a
+// polygon by five of them.
+fn seen_part(t: const TForm&, r: Rect, x0: f64, y0: f64, x1: f64, y1: f64) -> Rect {
+    var px: f64[16] = [0.0; 16]; var py: f64[16] = [0.0; 16];
+    px[1] = r.w; px[2] = r.w; py[2] = r.h; py[3] = r.h;
+    for i in 4 { px[i] += r.x; py[i] += r.y; }
+    var n: i64 = 4;
+    for side in 5 {
+        // a x + b y + c is zero on the edge.
+        var a = t.g; var b = t.h; var c = t.w - 0.0001;
+        if side == 1 { a = t.a - x0 * t.g; b = t.c - x0 * t.h; c = t.e - x0 * t.w; }
+        else if side == 2 { a = x1 * t.g - t.a; b = x1 * t.h - t.c; c = x1 * t.w - t.e; }
+        else if side == 3 { a = t.b - y0 * t.g; b = t.d - y0 * t.h; c = t.f - y0 * t.w; }
+        else if side == 4 { a = y1 * t.g - t.b; b = y1 * t.h - t.d; c = y1 * t.w - t.f; }
+        var qx: f64[16] = [0.0; 16]; var qy: f64[16] = [0.0; 16];
+        var m: i64 = 0;
+        for i in n {
+            let j = if i + 1 < n { i + 1 } else { 0 };
+            let u = a * px[i] + b * py[i] + c;
+            let v = a * px[j] + b * py[j] + c;
+            if u >= 0.0 && m < 16 { qx[m] = px[i]; qy[m] = py[i]; m += 1; }
+            if (u >= 0.0) != (v >= 0.0) && m < 16 {
+                let k = u / (u - v);
+                qx[m] = px[i] + (px[j] - px[i]) * k; qy[m] = py[i] + (py[j] - py[i]) * k;
+                m += 1;
+            }
+        }
+        px = qx; py = qy; n = m;
+        if n == 0 { return Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }; }
+    }
+    var ax = 1.0e9; var ay = 1.0e9; var bx = -1.0e9; var by = -1.0e9;
+    for i in n { ax = min(ax, px[i]); ay = min(ay, py[i]); bx = max(bx, px[i]); by = max(by, py[i]); }
+    return Rect { x: ax, y: ay, w: bx - ax, h: by - ay };
+}
 recursive fn paint_group(es: Es&, b: i64, lo: i64, hi: i64) {
     let cached_lb = es.frame_bounds_item == lo - 1;
     let clb = es.frame_lb;
@@ -6486,6 +6600,12 @@ recursive fn paint_group(es: Es&, b: i64, lo: i64, hi: i64) {
         let ux, uy, ok = tf_back(t, dx / es.p_s + es.p_x, dy / es.p_s + es.p_y);
         if !ok { ux0 = -1.0e9; uy0 = -1.0e9; ux1 = 1.0e9; uy1 = 1.0e9; continue; }
         ux0 = min(ux0, ux); uy0 = min(uy0, uy); ux1 = max(ux1, ux); uy1 = max(uy1, uy);
+    }
+    if !flat && x1 > x0 && y1 > y0 {
+        let part = seen_part(t, Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 },
+            (kx0 as f64) / es.p_s + es.p_x, (ky0 as f64) / es.p_s + es.p_y, (kx1 as f64) / es.p_s + es.p_x, (ky1 as f64) / es.p_s + es.p_y);
+        if part.w <= 0.0 && part.h <= 0.0 { return; }
+        ux0 = part.x; uy0 = part.y; ux1 = part.x + part.w; uy1 = part.y + part.h;
     }
     // Keep the sampling margin and its rounding in raster pixels. A CSS
     // pixel can span thousands of pixels inside a magnified parent layer.
@@ -6575,7 +6695,8 @@ recursive fn paint_group(es: Es&, b: i64, lo: i64, hi: i64) {
     let node = es.boxes[b].node;
     let pixels = w * h;
     let bytes = pixels * 4;
-    if solid < 0 && flat && !larger && bytes <= 524288 {
+    let through = sees_behind(es, lo, hi);
+    if solid < 0 && flat && !larger && bytes <= 524288 && !through {
         if fl_rev >= 0 && t.parent < 0 {
             revision = fl_rev;
         } else if t.parent < 0 || es.raster_motion.contains(node) || es.in_replace > 0 {
@@ -6642,6 +6763,7 @@ recursive fn paint_group(es: Es&, b: i64, lo: i64, hi: i64) {
         let exact = es.p_exact;
         es.p_exact = larger;
         es.p_x = x0; es.p_y = y0; es.p_s = k;
+        if through { es.behind.push(Behind { at: es.fb_at, fb: view.fb, la: view.la, x: view.x, y: view.y, s: view.s, w: view.w, h: view.h, solid: !view.was, t: t }); }
         if replace >= 0 || resize_slot >= 0 || probe_changed { es.in_replace += 1; }
         if promote_slot >= 0 || immediate_new { es.in_promote += 1; }
         if strip_effects_opacity { paint_effects_opacity(es, b, start + 1, hi, 1.0, false); }
@@ -6649,6 +6771,7 @@ recursive fn paint_group(es: Es&, b: i64, lo: i64, hi: i64) {
         if promote_slot >= 0 || immediate_new { es.in_promote -= 1; }
         if replace >= 0 || resize_slot >= 0 || probe_changed { es.in_replace -= 1; }
         es.p_exact = exact;
+        if through { es.behind.resize(es.behind.len - 1); }
         layer_close(es, view);
         if profile_canvas {
             es.profile_canvas_parts[0] += page_ticks(es) - scratch_begin;
@@ -7688,7 +7811,7 @@ fn span_decor(es: Es&, b: i64, s: const Shape&, left_open: bool, right_open: boo
         if (color & 255) != 0 {
             let how = named_box(es, st, X_BACKGROUND_CLIP, list_len(es, st, X_BACKGROUND_IMAGE) - 1);
             let c = shape_part(es, b, s, how);
-            if how == 4 || (color & 255) != 255 || is_round(c) || cells_filled(es, b) >= 0 { es.span_failed = true; return; }
+            if how >= 4 || (color & 255) != 255 || is_round(c) || cells_filled(es, b) >= 0 { es.span_failed = true; return; }
             span_add(es, InkRect { x: max(es.cx0, floor(c.x0) as! i64), y: max(es.cy0, floor(c.y0) as! i64),
                 end: min(es.cx1, ceil_f(c.x1) as! i64), bottom: min(es.cy1, ceil_f(c.y1) as! i64) }, color, -1, 0);
         }
@@ -7997,7 +8120,7 @@ fn band_prepare(es: Es&, bg: i64, can_reuse: bool) -> bool {
                 q.ctl == CT_MARK || q.ctl == CT_GENERATED {
                 es.band_ranges.clear(); return false;
             }
-            if q.anon || q.hid || is_hidden(es, st) { continue; }
+            if q.anon || q.hid || is_unseen(es, q) { continue; }
             if st < 0 || es.clips[max(q.clip, 0)].r >= 0 ||
                 sv(es, st, X_BACKGROUND_IMAGE).k == CV_STR ||
                 sv(es, st, X_BORDER_IMAGE_SOURCE).k == CV_STR ||
@@ -8008,7 +8131,7 @@ fn band_prepare(es: Es&, bg: i64, can_reuse: bool) -> bool {
             }
             var img_h: u64 = 0;
             if q.kind == BX_REPL {
-                if q.node < 0 || content_is_image(es, st) || es.node_svg.contains(q.node) ||
+                if q.node < 0 || content_is_image(es, st) || es.node_svg.contains(q.node) || picture_sticks_out(es, d.box) ||
                     es.nodes[q.node].ns != 0 {
                     es.band_ranges.clear(); return false;
                 }
@@ -8280,16 +8403,8 @@ fn paint(es: Es&, x: f64, y: f64, scale: f64, w: i64, h: i64) {
     let band_reuse = es.frame_ready && es.band_has_prev;
     // A forced repaint may use the same PNG encoder, but must read every
     // pixel afresh, without retaining any pixels, layers or bands.
-    var track_x = 0.0;
-    var track_y = 0.0;
-    if es.root_box >= 0 && (es.icb.w < es.vw || es.icb.h < es.vh) {
-        let tx, ty = viewport_tracks(es, es.boxes[es.root_box].st);
-        track_x = tx;
-        track_y = ty;
-    }
-    let tracks = track_x > 0.0 || track_y > 0.0;
     // A frame of a transition shares nothing with the next.
-    let alone = tracks || moving;
+    let alone = moving;
     es.frame_partial = false;
     es.band_ready = false;
     es.frame_direct = !grouped && !alone && capture_regions(es, bg);
@@ -8344,16 +8459,6 @@ fn paint(es: Es&, x: f64, y: f64, scale: f64, w: i64, h: i64) {
         paint_range(es, 0, es.dl.len);
     }
     es.fb_clean_bg = -1;
-    // The viewport's reserved tracks are outside the document canvas.
-    if tracks {
-        es.cx0 = 0; es.cy0 = 0; es.cx1 = w; es.cy1 = h;
-        es.cm_on = false;
-        let surface = (es.under << 24) | (es.under << 16) | (es.under << 8) | 255;
-        let right = dev_x(es, es.vw);
-        let bottom = dev_y(es, es.vh);
-        if track_x > 0.0 { fill_rect(es, dev_x(es, es.vw - track_x), dev_y(es, 0.0), right, bottom, surface, 1.0); }
-        if track_y > 0.0 { fill_rect(es, dev_x(es, 0.0), dev_y(es, es.vh - track_y), right, bottom, surface, 1.0); }
-    }
 }
 
 // General tall-strip painter + direct PNG band encoder for large full-page PNGs.
@@ -8449,7 +8554,7 @@ recursive fn strip_mark_range(es: Es&, lo: i64, hi: i64, y: f64, h: i64, strip_r
             let q = es.boxes[d.box];
             let st = q.st;
             let special = q.ctl == CT_GENERATED || (q.ctl == CT_MARK && q.kind == BX_REPL);
-            if (!special && (q.anon || q.hid)) || (st >= 0 && is_hidden(es, st)) {
+            if (!special && (q.anon || q.hid)) || (st >= 0 && is_unseen(es, q)) {
                 i = next_i;
                 continue;
             }
@@ -8528,8 +8633,9 @@ recursive fn strip_mark_range(es: Es&, lo: i64, hi: i64, y: f64, h: i64, strip_r
             var by0 = q.ay - 8.0;
             var by1 = q.ay + q.h + 8.0;
             if spread {
-                by0 -= 150.0;
-                by1 += 150.0;
+                let far = if filter_has_url(es, q.st, X_FILTER) { 1.0e6 } else { max(150.0, filter_reach(es, q.st, X_FILTER)) };
+                by0 -= far;
+                by1 += far;
             }
             iy0 = floor(by0 - y) as! i64;
             iy1 = ceil_f(by1 - y) as! i64;
@@ -8537,8 +8643,9 @@ recursive fn strip_mark_range(es: Es&, lo: i64, hi: i64, y: f64, h: i64, strip_r
             if !ok { return false, 0, -1; }
             if cs1 >= cs0 {
                 if spread {
-                    s0 = max(0, cs0 - 1);
-                    s1 = min(n_strips - 1, cs1 + 1);
+                    let far = if filter_has_url(es, q.st, X_FILTER) { n_strips } else { 1 + (filter_reach(es, q.st, X_FILTER) as! i64) / max(1, strip_rows) };
+                    s0 = max(0, cs0 - far);
+                    s1 = min(n_strips - 1, cs1 + far);
                 } else {
                     s0 = cs0;
                     s1 = cs1;
@@ -8553,7 +8660,7 @@ recursive fn strip_mark_range(es: Es&, lo: i64, hi: i64, y: f64, h: i64, strip_r
             let q = es.boxes[d.box];
             let st = q.st;
             if q.anon || q.hid || (st >= 0 && is_hidden(es, st)) { i = next_i; continue; }
-            if q.ext >= 0 && es.b_ext[q.ext].copies_n > 0 {
+            if d.f >= 0 || q.ext >= 0 && es.b_ext[q.ext].copies_n > 0 {
                 iy0 = 0; iy1 = h;
             } else {
                 let ow = if st >= 0 { abs_f(s_len(es, st, X_OUTLINE_OFFSET, 0.0)) + s_len(es, st, X_OUTLINE_WIDTH, 3.0) + 16.0 } else { 16.0 };
@@ -8618,10 +8725,6 @@ fn paint_and_encode_strips(es: Es&, x: f64, y: f64, w: i64, h: i64) -> bool {
     }
     if grouped { return false; }
     if es.canvas_box >= 0 && sv(es, es.boxes[es.canvas_box].st, X_BACKGROUND_IMAGE).k == CV_STR { return false; }
-    if es.root_box >= 0 && (es.icb.w < es.vw || es.icb.h < es.vh) {
-        let tx, ty = viewport_tracks(es, es.boxes[es.root_box].st);
-        if tx > 0.0 || ty > 0.0 { return false; }
-    }
     let stride = 3 * w;
     let row_stride = stride + 1;
     let rows = band_rows(stride);
@@ -10623,15 +10726,37 @@ fn out_png_base64(es: Es&, width: i64, height: i64) {
 // The selection reports viewport coordinates. Convert to the same device
 // space and ancestor clip as the editable box, even for cropped captures.
 fn paint_caret(es: Es&, caret: Val) {
-    if caret.k != VK_OBJ || es.objs[caret.r].el_len != 5 { return; }
+    // A block over a letter is painted with the text.
+    if caret.k != VK_OBJ || es.objs[caret.r].el_len != 10 || es.caret_node >= 0 { return; }
     let n = node_of(es, el_get(es, caret.r, 0));
     if n < 0 || es.nodes[n].box < 0 { return; }
-    let x = dev_x(es, el_get(es, caret.r, 1).n + es.doc_sx);
-    let y = dev_y(es, el_get(es, caret.r, 2).n + es.doc_sy);
-    let h = el_get(es, caret.r, 3).n * es.p_s;
-    let color = el_get(es, caret.r, 4).n as! i64;
-    set_clip(es, es.boxes[es.nodes[n].box].clip);
-    fill_rect(es, x, y, x + max(1.0, es.p_s), y + h, color, 1.0);
+    let q = es.boxes[es.nodes[n].box];
+    var x = el_get(es, caret.r, 1).n + es.doc_sx;
+    var y = el_get(es, caret.r, 2).n + es.doc_sy;
+    var w = el_get(es, caret.r, 3).n;
+    var h = el_get(es, caret.r, 4).n;
+    let zero = if w < 0.0 || h < 0.0 { unit_ch_of(es, q.st, s_fs(es, q.st)) } else { 0.0 };
+    if w < 0.0 { if w == -2.0 { x -= zero; } w = zero; }
+    if h < 0.0 { if h == -2.0 { y -= zero; } h = zero; }
+    let color = el_get(es, caret.r, 5).n as! i64;
+    set_clip(es, q.clip);
+    let left = dev_x(es, x);
+    let top = dev_y(es, y);
+    let thin = max(1.0, es.p_s);
+    fill_rect(es, left, top, left + max(thin, w * es.p_s), top + max(thin, h * es.p_s), color, 1.0);
+}
+// Note the text that a block caret stands on.
+fn note_caret(es: Es&, caret: Val) {
+    let had = es.caret_node;
+    es.caret_node = -1;
+    if caret.k == VK_OBJ && es.objs[caret.r].el_len == 10 {
+        es.caret_node = node_of(es, el_get(es, caret.r, 6));
+        es.caret_ink = el_get(es, caret.r, 5).n as! i64;
+        es.caret_lo = el_get(es, caret.r, 7).n as! i64;
+        es.caret_hi = el_get(es, caret.r, 8).n as! i64;
+        es.caret_text = el_get(es, caret.r, 9).n as! i64;
+    }
+    if had >= 0 || es.caret_node >= 0 { es.raster_ver = -1; es.frame_ready = false; es.scene_capture = -1; }
 }
 // Inspector paint is separate from document layout. The host resolves
 // each rectangle in viewport CSS pixels, including any frame offsets.
@@ -10716,6 +10841,7 @@ recursive fn cdp_screenshot(es: Es&, id: i64, p: Val, caret: Val) {
         hook0(es, "paintHighlights");
         if had || es.hi_spans.len > 0 { es.raster_ver = -1; es.frame_ready = false; es.scene_capture = -1; }
     }
+    note_caret(es, caret);
     damage_resolve(es);
     let previous = es.scene_capture;
     es.scene_capture = -1;

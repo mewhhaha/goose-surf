@@ -546,7 +546,8 @@ recursive fn vertical_size(es: Es&, b: i64, bw: f64, bh: f64, cbh: f64) -> f64 {
 }
 
 // Min-content and max-content height (logical inline size) of an orthogonal child.
-recursive fn orthogonal_intrinsic_height(es: Es&, b: i64) -> f64, f64 {
+// `content` leaves out the height the box itself asks for, and its edges.
+recursive fn orthogonal_intrinsic_height(es: Es&, b: i64, content: bool = false) -> f64, f64 {
     let x = es.boxes[b];
     let axis = writing_axis(s_kw(es, x.st, X_WRITING_MODE));
     let cross = es.axis_box >= 0;
@@ -572,7 +573,13 @@ recursive fn orthogonal_intrinsic_height(es: Es&, b: i64) -> f64, f64 {
     if shares_borders(es, b) { turn_edges(es, b, edges, back, up, cross); }
     bx_set_imin(es, b, -1.0);
     es.ih = -1.0;
-    let lo, hi = intrinsic(es, b);
+    var lo = 0.0;
+    var hi = 0.0;
+    if content {
+        let least, most = intrinsic_content(es, b);
+        lo = least;
+        hi = most;
+    } else { let least, most = intrinsic(es, b); lo = least; hi = most; }
     es.ih = ih;
     es.axis_box = outer;
     es.horizontal_root = previous_root;
@@ -599,7 +606,7 @@ fn orthogonal_room(es: Es&, b: i64) -> f64 {
     let all = if es.axis_box >= 0 { es.vw } else { es.vh };
     var p = es.boxes[b].parent;
     while p >= 0 && es.boxes[p].anon { p = es.boxes[p].parent; }
-    if p < 0 || es.boxes[p].kind != BX_BLOCK { return all; }
+    if p < 0 || es.boxes[p].kind != BX_BLOCK && es.boxes[p].kind != BX_FLEX { return all; }
     var most = height_prop(es, p, X_MAX_HEIGHT, -1.0);
     if most < 0.0 { return all; }
     most = max(most, height_prop(es, p, X_MIN_HEIGHT, -1.0));
@@ -712,7 +719,7 @@ recursive fn orthogonal_metrics(es: Es&, b: i64, bw: f64, bh: f64, cbh: f64, siz
     if x.kind == BX_TABLE { h = max(h, table_least(es, b)); }
     // A block size that comes from the content is nothing to take shares of,
     // also when the container lays the box out again at that size.
-    let from_content = x.known == 0 && x.out < 3 && x.kind == BX_BLOCK && bw >= 0.0 && s_kw(es, x.st, X_HEIGHT) == W_AUTO &&
+    let from_content = x.known == 0 && x.out < 3 && (x.kind == BX_BLOCK || x.kind == BX_FLEX) && bw >= 0.0 && s_kw(es, x.st, X_HEIGHT) == W_AUTO &&
         x.parent >= 0 && es.boxes[x.parent].kind == BX_BLOCK;
     if from_content { es.boxes[b].known = 2; }
     // What boxes in b owe is due before its axes are turned back.

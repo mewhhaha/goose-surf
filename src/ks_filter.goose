@@ -166,7 +166,12 @@ fn fx_len(es: Es&, n: i64, name: const u8[:], frac: bool, whole: f64, size: f64,
         let t = es.vt[mark];
         if t.t == VT_NUM && frac { v = t.a * size; }
         else if t.t == VT_DIM && t.s == U_PCT { v = t.a / 100.0 * (if frac { size } else { whole }); }
-        else { v = css_calc_tok(es, t, 16.0, whole); }
+        else {
+            // A length is that many times the box when it is in its units.
+            let st = es.nodes[n].style;
+            let em = if st >= 0 { s_fs(es, st) } else { 16.0 };
+            v = if frac { css_calc_tok(es, t, em, 1.0) * size } else { css_calc_tok(es, t, em, whole) };
+        }
     }
     es.vt.resize(mark);
     return v;
@@ -201,13 +206,104 @@ fn fx_write_layer(es: Es&, at: i64, n: i64) {
         if a > 0.0 { for c in 3 { es.fb[es.fb_at + i * 3 + c] = clamp8(es.fpx[at + i * 4 + c] as f64 / a * 255.0) as! u8; } }
     }
 }
+// The pixels a rectangle in the filter's units covers. What is mirrored has
+// a negative scale.
+fn fx_pixels(es: const Es&, r: Rect) -> i64, i64, i64, i64 {
+    let b = es.flt;
+    let x0 = r0(r.x * b.kx + b.tx); let x1 = r0((r.x + r.w) * b.kx + b.tx);
+    let y0 = r0(r.y * b.ky + b.ty); let y1 = r0((r.y + r.h) * b.ky + b.ty);
+    return min(x0, x1) as! i64, min(y0, y1) as! i64, max(x0, x1) as! i64, max(y0, y1) as! i64;
+}
+// Does a drawing have lengths that are shares of its viewport?
+recursive fn svg_relative(es: Es&, n: i64) -> bool {
+    if es.nodes[n].kind != NK_ELEMENT || !svg_drawn(es, n) { return false; }
+    for name in ["x", "y", "width", "height", "cx", "cy", "r", "rx", "ry", "x1", "y1", "x2", "y2", "dx", "dy"] {
+        let v = fx_attr(es, n, name);
+        if v < 0 { continue; }
+        let s = es.strs[v];
+        if s.len > 0 && es.units[s.start + s.len - 1] as i64 == '%' { return true; }
+    }
+    var c = es.nodes[n].first;
+    while c >= 0 { if svg_relative(es, c) { return true; } c = es.nodes[c].next; }
+    return false;
+}
+// How big the viewport is that element n of the page draws in.
+fn svg_viewport_of(es: Es&, n: i64) -> f64, f64 {
+    var p = es.nodes[n].parent as i64;
+    while p >= 0 && !(es.nodes[p].kind == NK_ELEMENT && svg_is(es, p, "svg")) { p = es.nodes[p].parent; }
+    if p < 0 { return 0.0, 0.0; }
+    var v: f64[4] = [0.0; 4];
+    if svg_four(es, p, "viewBox", v[..]) == 4 && v[2] > 0.0 && v[3] > 0.0 { return v[2], v[3]; }
+    let b = es.nodes[p].box;
+    if b >= 0 {
+        let z = st_zoom(es, es.boxes[b].st);
+        return (es.boxes[b].w - hedge(es, b)) / z, (es.boxes[b].h - vedge(es, b)) / z;
+    }
+    return svg_len(es, p, "width", es.svg_w, es.svg_w), svg_len(es, p, "height", es.svg_h, es.svg_h);
+}
+// What an feImage shows in its part `sub` of the filter: an element of the
+// page, or a picture.
+recursive fn fx_image(es: Es&, e: i64, p: FxR, sub: Rect, w: i64, h: i64) -> i64 {
+    let n = w * h;
+    let b = es.flt;
+    let target = svg_href(es, e);
+    let drawing = target >= 0;
+    if drawing && (es.nodes[target].ns != 1 || es.nodes[target].style < 0 || !svg_drawn(es, target) || es.svg_using.contains(target)) ||
+        !(sub.w > 0.0 && sub.h > 0.0) || p.x1 <= p.x0 || p.y1 <= p.y0 { let none = fx_new(es, n); return none; }
+    // What is shown may have filters of its own.
+    let held = es.fx_held.len;
+    let parts = es.fx_parts.len;
+    let made = es.fpx.len;
+    es.fx_held.resize(held + made, 0.0);
+    es.fx_held[held..].copy_from(es.fpx[..]);
+    for part in es.fxr { es.fx_parts.push(part); }
+    let m = es.pm; let vw = es.svg_w; let vh = es.svg_h;
+    let context = es.svg_context;
+    es.svg_context = -1;
+    let v = layer_open(es, 0, 0, w, h);
+    es.cx0 = p.x0; es.cy0 = p.y0; es.cx1 = p.x1; es.cy1 = p.y1;
+    es.pm = [b.kx, 0.0, 0.0, b.ky, b.tx, b.ty];
+    if drawing {
+        let relative = svg_relative(es, target);
+        let tw, th = svg_viewport_of(es, target);
+        es.svg_w = tw; es.svg_h = th;
+        if relative && tw > 0.0 && th > 0.0 { pm_mul(es, sub.w / tw, 0.0, 0.0, sub.h / th, sub.x, sub.y); }
+        else { pm_mul(es, 1.0, 0.0, 0.0, 1.0, sub.x, sub.y); }
+        es.svg_using.insert(target, 1);
+        svg_el(es, target, 1);
+        es.svg_using.remove(target);
+    } else {
+        es.svg_w = b.vw; es.svg_h = b.vh;
+        svg_image_in(es, e, sub, 1);
+    }
+    layer_close(es, v);
+    es.pm = m; es.svg_w = vw; es.svg_h = vh; es.svg_context = context;
+    es.flt = b;
+    es.fxr.clear();
+    for part in es.fx_parts[parts..] { es.fxr.push(part); }
+    es.fpx.resize(made, 0.0);
+    es.fpx[..].copy_from(es.fx_held[held..]);
+    es.fx_held.resize(held);
+    es.fx_parts.resize(parts);
+    let at = fx_new(es, n);
+    for i in n {
+        let a = (es.lay[i * 4 + 3] as f64) / 255.0;
+        if a <= 0.0 { continue; }
+        for c in 3 { es.fpx[at + i * 4 + c] = ((es.lay[i * 4 + c] as f64) / 255.0 * a) as f32; }
+        es.fpx[at + i * 4 + 3] = a as f32;
+    }
+    if !p.lin { return at; }
+    let linear = fx_convert(es, at, n, true);
+    return linear;
+}
 // Puts the layer being painted, w x h pixels, through the filter element f.
-fn svg_filter(es: Es&, f: i64, w: i64, h: i64) {
+recursive fn svg_filter(es: Es&, f: i64, w: i64, h: i64) {
     let n = w * h;
     let b = es.flt;
     let r = fx_region(es, f);
-    let rx0 = max(0, r0(r.x * b.kx + b.tx) as! i64); let ry0 = max(0, r0(r.y * b.ky + b.ty) as! i64);
-    let rx1 = min(w, r0((r.x + r.w) * b.kx + b.tx) as! i64); let ry1 = min(h, r0((r.y + r.h) * b.ky + b.ty) as! i64);
+    let gx0, gy0, gx1, gy1 = fx_pixels(es, r);
+    let rx0 = max(0, gx0); let ry0 = max(0, gy0);
+    let rx1 = min(w, gx1); let ry1 = min(h, gy1);
     es.fpx.clear();
     es.fxr.clear();
     es.fxn.clear();
@@ -225,6 +321,7 @@ fn svg_filter(es: Es&, f: i64, w: i64, h: i64) {
         if es.nodes[e].kind == NK_ELEMENT {
             // where it shows
             var p = FxR { name: fx_attr(es, e, "result"), at: -1, lin: true, x0: rx0, y0: ry0, x1: rx1, y1: ry1 };
+            var sub = r;
             if fx_attr(es, e, "x") >= 0 || fx_attr(es, e, "y") >= 0 || fx_attr(es, e, "width") >= 0 || fx_attr(es, e, "height") >= 0 {
                 var x = fx_len(es, e, "x", frac, b.vw, b.bw, 1.0e9);
                 var y = fx_len(es, e, "y", frac, b.vh, b.bh, 1.0e9);
@@ -232,13 +329,15 @@ fn svg_filter(es: Es&, f: i64, w: i64, h: i64) {
                 if y > 0.9e9 { y = r.y; } else if frac { y += b.by; }
                 let pw = fx_len(es, e, "width", frac, b.vw, b.bw, r.w);
                 let ph = fx_len(es, e, "height", frac, b.vh, b.bh, r.h);
-                p.x0 = max(rx0, r0(x * b.kx + b.tx) as! i64); p.y0 = max(ry0, r0(y * b.ky + b.ty) as! i64);
-                p.x1 = min(rx1, r0((x + pw) * b.kx + b.tx) as! i64); p.y1 = min(ry1, r0((y + ph) * b.ky + b.ty) as! i64);
+                sub = Rect { x: x, y: y, w: pw, h: ph };
+                let px0, py0, px1, py1 = fx_pixels(es, sub);
+                p.x0 = max(rx0, px0); p.y0 = max(ry0, py0);
+                p.x1 = min(rx1, px1); p.y1 = min(ry1, py1);
             }
             let sp = fx_prop(es, e, "color-interpolation-filters", true);
             p.lin = if sp < 0 { linear } else { !str_eq_ascii(es, sp, "sRGB") };
             es.fx_hot = false;
-            p.at = fx_part(es, e, p, w, h, frac);
+            p.at = fx_part(es, e, p, sub, w, h, frac);
             p.hot = es.fx_hot;
             if p.at >= 0 {
                 // nothing outside of there
@@ -258,19 +357,20 @@ fn svg_filter(es: Es&, f: i64, w: i64, h: i64) {
     es.fpx.clear();
 }
 // What one part makes: where in es.fpx, or -1.
-fn fx_part(es: Es&, e: i64, p: FxR, w: i64, h: i64, frac: bool) -> i64 {
+recursive fn fx_part(es: Es&, e: i64, p: FxR, sub: Rect, w: i64, h: i64, frac: bool) -> i64 {
     let n = w * h;
     let b = es.flt;
     // a length in a part's own units is this many pixels
     let ux = b.kx * (if frac { b.bw } else { 1.0 });
     let uy = b.ky * (if frac { b.bh } else { 1.0 });
+    let ax = abs_f(ux); let ay = abs_f(uy);
     let lin = p.lin;
     if svg_is(es, e, "feGaussianBlur") {
         let sx, sy = fx_two(es, e, "stdDeviation", 0.0);
         let from = fx_input(es, e, "in", n, lin);
         let at = fx_copy(es, from, n);
         if sx < 0.0 || sy < 0.0 { return at; }
-        fx_blur(es, at, w, h, sx * ux, sy * uy);
+        fx_blur(es, at, w, h, sx * ax, sy * ay);
         return at;
     }
     if svg_is(es, e, "feOffset") {
@@ -306,7 +406,7 @@ fn fx_part(es: Es&, e: i64, p: FxR, w: i64, h: i64, frac: bool) -> i64 {
         var k: f64[4] = [0.0; 4];
         for j in 4 { k[j] = es.fpx[col + j] as f64; }
         for i in n { let a = es.fpx[at + i * 4 + 3] as f64; for j in 4 { es.fpx[at + i * 4 + j] = (a * k[j]) as f32; } }
-        if sx >= 0.0 && sy >= 0.0 { fx_blur(es, at, w, h, sx * ux, sy * uy); }
+        if sx >= 0.0 && sy >= 0.0 { fx_blur(es, at, w, h, sx * ax, sy * ay); }
         fx_over(es, at, from, n);
         return at;
     }
@@ -401,7 +501,7 @@ fn fx_part(es: Es&, e: i64, p: FxR, w: i64, h: i64, frac: bool) -> i64 {
     }
     if svg_is(es, e, "feMorphology") {
         let rx0_, ry0_ = fx_two(es, e, "radius", 0.0);
-        let rx = floor(rx0_ * ux + 0.0001) as! i64; let ry = floor(ry0_ * uy + 0.0001) as! i64;
+        let rx = floor(rx0_ * ax + 0.0001) as! i64; let ry = floor(ry0_ * ay + 0.0001) as! i64;
         let grow = fx_says(es, e, "operator", "dilate");
         let from = fx_input(es, e, "in", n, lin);
         if rx < 0 || ry < 0 || rx == 0 && ry == 0 { let at = fx_copy(es, from, n); return at; }
@@ -448,8 +548,8 @@ fn fx_part(es: Es&, e: i64, p: FxR, w: i64, h: i64, frac: bool) -> i64 {
     }
     if svg_is(es, e, "feTurbulence") { let at = fx_noise(es, e, p, w, n); return at; }
     if svg_is(es, e, "feConvolveMatrix") { let at = fx_convolve(es, e, p, w, h, lin); return at; }
-    if svg_is(es, e, "feDiffuseLighting") || svg_is(es, e, "feSpecularLighting") { let at = fx_light(es, e, p, w, h, ux, uy, lin); return at; }
-    if svg_is(es, e, "feImage") { let at = fx_new(es, n); return at; }
+    if svg_is(es, e, "feDiffuseLighting") || svg_is(es, e, "feSpecularLighting") { let at = fx_light(es, e, p, w, h, ax, ay, lin); return at; }
+    if svg_is(es, e, "feImage") { let at = fx_image(es, e, p, sub, w, h); return at; }
     return -1;
 }
 fn fx_channel(es: Es&, e: i64, name: const u8[:]) -> i64 {
@@ -746,7 +846,8 @@ fn fx_noise(es: Es&, e: i64, p: FxR, w: i64, n: i64) -> i64 {
     let seed = fx_num(es, e, "seed", 0.0);
     noise_start(es, (if seed < 0.0 { ceil_f(seed) } else { floor(seed) }) as! i64);
     var fx, fy = fx_two(es, e, "baseFrequency", 0.0);
-    if fx < 0.0 || fy < 0.0 { return at; }
+    // One that is out of range counts as none given.
+    if fx < 0.0 || fy < 0.0 { fx = 0.0; fy = 0.0; }
     let many = max(0, min(10, fx_num(es, e, "numOctaves", 1.0) as! i64));
     let fractal = fx_says(es, e, "type", "fractalNoise");
     let stitch = fx_says(es, e, "stitchTiles", "stitch");

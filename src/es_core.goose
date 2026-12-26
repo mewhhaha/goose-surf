@@ -728,13 +728,14 @@ struct TurnMemo {
 struct LayMemo {
     prev: i32 = -1, known: u8 = 0, turn: u8 = 0, pct: bool = false,
     bw: f64 = 0.0, bh: f64 = 0.0, cbh: f64 = 0.0, ih: f64 = 0.0, edges: BoxEdges = BoxEdges {},
-    h: f64 = 0.0, b0: f64 = 0.0, b1: f64 = 0.0, mbo: f64 = 0.0, cdy: f64 = 0.0, cont: f64 = 0.0,
+    h: f64 = 0.0, b0: f64 = 0.0, b1: f64 = 0.0, mbo: f64 = 0.0, mb_neg: f64 = 0.0, cdy: f64 = 0.0, cont: f64 = 0.0,
 }
 // The top margin of a box with those of its contents, or whether its margins
 // meet, with what that depends on: the room and see top_key.
-struct TopMemo { key: i64 = 0, room: f64 = 0.0, top: f64 = 0.0, meet: bool = false }
+struct TopMemo { key: i64 = 0, room: f64 = 0.0, top: f64 = 0.0, neg: f64 = 0.0, meet: bool = false }
 struct BoxLay {
     mbo: f64 = 0.0,           // bottom margin after collapsing through children
+    mb_neg: f64 = 0.0,        // and how much of that the negative margins in it take away
     b0: f64 = -1.0, b1: f64 = -1.0,   // first and last baseline from the border top
     line_fit: f64 = -1.0, // min border width for a single fixed run
     flow_cw: f64 = -1.0, // content width last used for block children
@@ -751,6 +752,7 @@ struct BoxExt {
     sw: f64 = 0.0, sh: f64 = 0.0,     // scrollable overflow size
     sux: f64 = 0.0, suy: f64 = 0.0,   // static position of an out-of-flow box
     cdy: f64 = 0.0,           // vertical shift of the content
+    flow_h: f64 = 0.0,        // how high its lines and blocks are, if that is more than its height
     alpha: f64 = 1.0,
     cspan: i32 = 1, rspan: i32 = 1,
     marker: i32 = -1, mkind: i32 = 0, mst: i32 = -1, // the mark of a list item, and its style
@@ -1006,6 +1008,10 @@ struct Anchoring {
 struct AnchorUse { ab: i64, c: i64, cb: i64 = -1, tf: i64 = -1, clip: i64 = -1, gone: bool = false, live: Rect = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, x: f64 = 0.0, y: f64 = 0.0 }
 // A transformed box: its matrix (page coordinates to its parent's), the clip
 // it is seen through, and the transformed box around it.
+// Pixels that a layer lies over and that a backdrop filter in it sees: at is
+// the layer, the rest what is under it, t takes the layer's page coordinates
+// to those of the pixels.
+struct Behind { at: i64, fb: i64, la: i64, x: f64, y: f64, s: f64, w: i64, h: i64, solid: bool, t: TForm }
 struct TForm { parent: i64, clip: i64, a: f64 = 1.0, b: f64 = 0.0, c: f64 = 0.0, d: f64 = 1.0, e: f64 = 0.0, f: f64 = 0.0, g: f64 = 0.0, h: f64 = 0.0, w: f64 = 1.0 }
 // A box's whole transform in three dimensions (by columns), from the outermost
 // box that it's in one space with (up: its parent's, or -1). That is in what's
@@ -1059,6 +1065,12 @@ struct Rect { x: f64, y: f64, w: f64, h: f64 }
 struct SvgBox { box: Rect = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, w: f64 = 0.0, h: f64 = 0.0, done: bool = false }
 struct SvgPan { x: f64, y: f64, scale: f64 }
 struct SvgContext { parent: i64, owner: i64, resource: i64, matrix: f64[6], bounds: Rect }
+// The bounds of what a box shows, empty at first.
+struct Reach { l: f64 = 1.0e9, t: f64 = 1.0e9, r: f64 = -1.0e9, b: f64 = -1.0e9 }
+// What is placed by a box further out than its parent: a positioned box
+// (3, fixed 4), or one in a three-dimensional space (5) that starts at
+// transform base.
+struct LooseReach { k: i64, base: i64, at: Reach }
 struct ScrollExtent { clip: i64, left: f64, top: f64, right: f64, bottom: f64 }
 struct Clip { x0: f64, y0: f64, x1: f64, y1: f64, r: i64 = -1, box: i64 = -1, up: i64 = -1, in_: i64 = -1,
     // First x where a positioned continuation has no matching parent slice.
@@ -1720,9 +1732,13 @@ root struct Es {
     sub_units: u8 = 0, sub_image: bool = false,
     cvup: i64 = -1,
     style_ver: i64 = -1,
-    root_fs: f64 = 16.0, root_st: i64 = -1, root_custom_scrollbar: bool = false, font_unit_used: bool = false,
+    root_fs: f64 = 16.0, root_st: i64 = -1, font_unit_used: bool = false,
     // whose fonts, line height and siblings units and functions speak of
     cx_st: i64 = -1, cx_lh: i64 = -1, cx_node: i64 = -1,
+    cx_flow: i64 = -1, // the style a declaration goes into, whose writing mode vi and vb follow
+    any_justify: bool = false, // is there a justify-self or justify-items other than the usual?
+    sib_used: bool = false, // sibling-index() or sibling-count() was asked for
+    sib_query: bool = false, // and in a container query
     fs_base: f64 = 16.0, cx_zoom: f64 = 1.0, // cx_zoom: how much bigger than they say lengths are to be
     cx_size: f64 = 0.0, // size in the current calc-size() calculation
     // fonts
@@ -1766,7 +1782,7 @@ root struct Es {
     // the lines left before a box is cut short, and the last of those
     clamp: LineClamp = LineClamp {},
     hi_at: dictionary<i64, i64> = dictionary<i64, i64> {}, hi_spans: HighlightSpan[>..] = [],
-    hi_measured: i64 = -1, hi_walk: i64[>..] = [], hi_pe: i64 = -1, hi_used: bool = false, hi_now: HighlightStyle = HighlightStyle {}, hi_up: HighlightStyle = HighlightStyle {},
+    hi_measured: i64 = -1, hi_walk: i64[>..] = [], hi_pe: i64 = -1, caret_node: i64 = -1, caret_lo: i64 = 0, caret_hi: i64 = 0, caret_ink: i64 = 0, caret_text: i64 = -1, hi_used: bool = false, hi_now: HighlightStyle = HighlightStyle {}, hi_up: HighlightStyle = HighlightStyle {},
     hi_cached: dictionary<i64, i64> = dictionary<i64, i64> {}, hi_styles: HighlightStyle[>..] = [],
     sel_at: dictionary<i64, i64> = dictionary<i64, i64> {}, sel_lo: i64[>..] = [], sel_hi: i64[>..] = [],
     damage_clock: i64 = 0, damage_samples: PaintSample[>..] = [],
@@ -1779,7 +1795,7 @@ root struct Es {
     ruby_lines: RubyLine[>..] = [],
     ruby_atoms: i32[>..] = [],
     overflow_cuts: TextCut[>..] = [],
-    flt: Flt = Flt {}, fpx: f32[>..] = [], fx_hot: bool = false, fxr: FxR[>..] = [], fxn: f64[>..] = [], fx_lin: f64[>..] = [], fx_gam: f64[>..] = [], fx_perm: i64[>..] = [], fx_grid: f64[>..] = [],
+    flt: Flt = Flt {}, fpx: f32[>..] = [], fx_held: f32[>..] = [], fx_parts: FxR[>..] = [], fx_hot: bool = false, fxr: FxR[>..] = [], fxn: f64[>..] = [], fx_lin: f64[>..] = [], fx_gam: f64[>..] = [], fx_perm: i64[>..] = [], fx_grid: f64[>..] = [],
     tile_cut: Cut = Cut {},
     grid_lines: f64[>..] = [],
     lane_slots: LaneSlot[>..] = [], lane_tracks: LaneTrack[>..] = [],
@@ -1832,7 +1848,8 @@ root struct Es {
     gstack: i64[>..] = [], ih: f64 = -1.0, gap_px: u8[>..] = [], free_box: i64 = -1, grid_of: i64 = -1, grid_in: f64 = -1.0, stretch_box: i64 = -1, stretch_h: f64 = 0.0, band_deep: i64 = 0, fill_box: i64 = -1, fill_w: f64 = 0.0, fill_h: f64 = 0.0, pad_shim_box: i64 = -1, pad_shim_top: f64 = 0.0, pad_shim_bot: f64 = 0.0, ginfo: GInfo[>..] = [], gsz: f64[>..] = [], gabs: GAbs[>..] = [], gt_total: f64 = 0.0,
     gocc: i64[>..] = [],
     clips: Clip[>..] = [],
-    escaped_extents: ScrollExtent[>..] = [],
+    escaped_extents: ScrollExtent[>..] = [], loose_reach: LooseReach[>..] = [],
+    reach_odd: bool = false, reach_back: bool = false, reach_x: f64 = -1.0e9, reach_y: f64 = -1.0e9, // is a box there that needs reach_inside, and where the scroller being placed starts
     dl: DItem[>..] = [],
     paint_next: i32[>..] = [], // fragment links for the current inline paint walk
     zl: ZEnt[>..] = [],
@@ -1908,6 +1925,7 @@ root struct Es {
     p_x: f64 = 0.0, p_y: f64 = 0.0, p_s: f64 = 1.0,
     cx0: i64 = 0, cy0: i64 = 0, cx1: i64 = 0, cy1: i64 = 0,
     canvas_box: i64 = -1,
+    top_neg: f64 = 0.0,       // what negative margins took away from the last collapsed_top
     top_memos: dictionary<i64, TopMemo> = dictionary<i64, TopMemo> {}, // by box * 2, and one more for whether they meet
     vts: VtTree[>..] = [], vt_shots: VtShot[>..] = [], vt_now: i64 = -1, vt_wanted: bool = false, vt_ghost: bool = false, vt_types: dictionary<i64, i64> = dictionary<i64, i64> {}, vt_sized: dictionary<i64, VtSize> = dictionary<i64, VtSize> {},
     vt_whole: bool = false, vt_tight: bool = false,
@@ -1916,12 +1934,12 @@ root struct Es {
     clip_base: i64 = -1, p_exact: bool = false, cm_on: bool = false, cm_for: i64 = -1, clip_now: i64 = 0,
     cm_rb: i64 = -1, cm_convex: bool = false, cm_x0: i64 = 0, cm_y0: i64 = 0, cm_x1: i64 = 0, cm_y1: i64 = 0,
     cm_px: f64 = 0.0, cm_py: f64 = 0.0, cm_ps: f64 = 0.0, cm_pw: i64 = 0, cm_ph: i64 = 0,
-    any_blend: bool = false,
+    any_blend: bool = false, any_backdrop: bool = false, behind: Behind[>..] = [],
     css_decode_bytes: dictionary<i64, i64> = dictionary<i64, i64> {},
     css_free: i64[>..] = [],
     cssi: CssImg[>..] = [], css_imgs: dictionary<i64, i64> = dictionary<i64, i64> {}, css_img_seen: dictionary<i64, i64> = dictionary<i64, i64> {},
     // colours: what relative ones' letters are, the current colour, is it dark
-    chan: Chan = Chan { on: false, k: 0, a: 0.0, b: 0.0, c: 0.0, al: 0.0 }, col_cur: i64 = 255, col_night: bool = false, col_any: bool = false,
+    chan: Chan = Chan { on: false, k: 0, a: 0.0, b: 0.0, c: 0.0, al: 0.0 }, col_cur: i64 = 255, col_night: bool = false, col_st: i64 = -1, col_own: bool = false, col_up: bool = false, col_any: bool = false,
     col_names: i64[>..] = [], col_light: dictionary<i64, i64> = dictionary<i64, i64> {}, col_dark: dictionary<i64, i64> = dictionary<i64, i64> {},
     col_memo: dictionary<i64, i64> = dictionary<i64, i64> {}, col_stack: ColShare[>..] = [], calc_turn: bool = false,
     pmi: f64[6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], cv_out: f64[>..] = [], act_held: ActRule[>..] = [],
@@ -4666,7 +4684,10 @@ fn bx_lw(es: const Es&, b: i64) -> f64 { let l = es.boxes[b].lay; if l < 0 { ret
 fn bx_lh(es: const Es&, b: i64) -> f64 { let l = es.boxes[b].lay; if l < 0 { return -2.0; } return es.b_lay[l].lh; }
 fn bx_lc(es: const Es&, b: i64) -> f64 { let l = es.boxes[b].lay; if l < 0 { return -2.0; } return es.b_lay[l].lc; }
 
-fn bx_set_mbo(es: Es&, b: i64, v: f64) { if v == 0.0 && es.boxes[b].lay < 0 { return; } let at = bx_lay_at(es, b); es.b_lay[at].mbo = v; }
+fn bx_mb_neg(es: const Es&, b: i64) -> f64 { let l = es.boxes[b].lay; if l < 0 { return 0.0; } return es.b_lay[l].mb_neg; }
+// The bottom margin v, of which neg comes from the negative margins that met in it.
+fn bx_set_mbos(es: Es&, b: i64, v: f64, neg: f64) { if v == 0.0 && neg == 0.0 && es.boxes[b].lay < 0 { return; } let at = bx_lay_at(es, b); es.b_lay[at].mbo = v; es.b_lay[at].mb_neg = neg; }
+fn bx_set_mbo(es: Es&, b: i64, v: f64) { bx_set_mbos(es, b, v, min(v, 0.0)); }
 fn bx_set_b0(es: Es&, b: i64, v: f64) { if v == -1.0 && es.boxes[b].lay < 0 { return; } let at = bx_lay_at(es, b); es.b_lay[at].b0 = v; }
 fn bx_set_b1(es: Es&, b: i64, v: f64) { if v == -1.0 && es.boxes[b].lay < 0 { return; } let at = bx_lay_at(es, b); es.b_lay[at].b1 = v; }
 fn bx_set_line_fit(es: Es&, b: i64, v: f64) { if v == -1.0 && es.boxes[b].lay < 0 { return; } let at = bx_lay_at(es, b); es.b_lay[at].line_fit = v; }

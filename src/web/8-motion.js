@@ -1094,10 +1094,18 @@ const geometryPlan = (prop, a, b) => {
 // zero shadows of the corresponding type. Inset and outer shadows cannot
 // interpolate with one another, even if other pairs in the list match.
 const shadowProperty = p => p === 'text-shadow' || p === 'box-shadow';
+// A drop shadow that names no colour has that of the text.
+const withShadowColor = (el, pe, v) => !v.includes('drop-shadow(') ? v : CSSP.splitTop(v).map(part => {
+  const inner = /^drop-shadow\((.*)\)$/i.exec(part)?.[1].trim();
+  return inner && CSSP.splitTop(inner).every(x => /^(?:[-+.\d]|calc\()/.test(x)) ? `drop-shadow(${$.style(el, 'color', pe)} ${inner})` : part;
+}).join(' ');
 const computedPaint = (el, pe, prop, text) => {
   if (shadowProperty(prop)) return COMPUTED.shadow(el, pe, prop, text);
   if (originProperty(prop) || prop === 'mask-position' || prop === 'object-position' && /[a-z]{3}/.test(text) || prop === 'transform' && /(?:\dem\b|\drem\b|\d(?:v[wh]|ex|ch)\b|calc\()/i.test(text))
     return COMPUTED.computeFor(el, pe, prop, text) || text;
+  // Units, sums and colours that filterList doesn't know.
+  if ((prop === 'filter' || prop === 'backdrop-filter') && /drop-shadow\(|\([^()]*\(|\d(?!deg|px)[a-z]+/i.test(text) && !/url\(/i.test(text))
+    return withShadowColor(el, pe, COMPUTED.computeFor(el, pe, prop, text) || text);
   if (text && (prop === 'color' || prop.endsWith('-color') || prop === 'fill' || prop === 'stroke') &&
       (prop === 'accent-color' || /^(?:currentcolor|color-mix\(|(?:color|rgba?|hsla?|hwb|lch|lab|oklch|oklab)\(from\s)/i.test(text)))
     return COMPUTED.computeFor(el, pe, prop, text) || text;
@@ -1424,6 +1432,16 @@ const mixed = (prop, a, b, p) => {
       /^(?:top|right|bottom|left|inset-(?:block|inline)-(?:start|end)|(?:min-|max-)?(?:width|height|inline-size|block-size)|margin-(?:top|right|bottom|left))$/.test(prop)) {
     const length = v => /^(?:anchor(?:-size)?|calc|min|max|clamp)\(/.test(v) || lengthParts(v);
     if (length(a) && length(b)) {
+      if (p === 0) return a;
+      if (p === 1) return b;
+      return `calc(${1 - p} * ${a} + ${p} * ${b})`;
+    }
+  }
+  // So does min() or max() with a percentage: which side counts is only
+  // known at layout.
+  if (/^(?:top|right|bottom|left|inset-(?:block|inline)-(?:start|end)|(?:min-|max-)?(?:width|height|inline-size|block-size)|(?:margin|padding)-(?:top|right|bottom|left|(?:block|inline)-(?:start|end))|flex-basis|(?:row|column)-gap)$/.test(prop)) {
+    const math = /^(?:calc|min|max|clamp|round|mod|rem|abs|hypot)\(/, open = v => math.test(v) && v.includes('%') && !lengthParts(v);
+    if ((open(a) || open(b)) && (math.test(a) || lengthParts(a)) && (math.test(b) || lengthParts(b))) {
       if (p === 0) return a;
       if (p === 1) return b;
       return `calc(${1 - p} * ${a} + ${p} * ${b})`;
@@ -2276,7 +2294,7 @@ const frameValue = (target, p, text) => {
   if (p === 'background-size') return COMPUTED.computeFor(target, '', p, text) || text;
   if (p === 'transform') return text.replace(/\btranslate\(([^,()]+),\s*0(?:px)?\)/gi, 'translate($1)');
   if ((p === 'filter' || p === 'backdrop-filter') && text.includes('drop-shadow(')) {
-    const parts = filterList(text);
+    const parts = filterList(computedPaint(target, '', p, text));
     if (parts && parts.length) return parts.map(([fn, value]) => fn + '(' + value + ')').join(' ');
   }
   return text;

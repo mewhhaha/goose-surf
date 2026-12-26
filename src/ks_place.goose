@@ -4,6 +4,7 @@ import ks_snap;
 import ks_layout;
 import ks_case;
 import ks_motion;
+import ks_reach;
 
 const SF_POS: i64 = 1;
 const SF_XFORM: i64 = 2;
@@ -98,7 +99,8 @@ fn s_says(es: const Es&, st: i64, p: i64, w: const u8[:]) -> bool {
 }
 // Does b hold the fixed boxes in it?
 fn holds_fixed_with_flags(es: const Es&, b: i64, st: i64, flags: i64) -> bool {
-    return (flags & SF_FILTER) != 0 || takes_transform(es, b, st, flags) ||
+    // A filter on the root is on all of the canvas.
+    return (flags & SF_FILTER) != 0 && b != es.root_box || takes_transform(es, b, st, flags) ||
         ((flags & SF_FIX_BLK) != 0 && es.boxes[b].kind != BX_INLINE && !ruby_text(es, b));
 }
 fn holds_fixed(es: const Es&, b: i64) -> bool {
@@ -659,7 +661,12 @@ fn sticky_bounds(es: Es&, b: i64, col: bool, scr: i64) -> f64, f64, f64, f64, i6
     var c1 = q.ax + q.w - lb_br(es, q) - lb_pr(es, q);
     if !margin_auto(es, b, X_MARGIN_LEFT) { c0 += lb_ml(es, x); }
     if !margin_auto(es, b, X_MARGIN_RIGHT) { c1 -= lb_mr(es, x); }
-    if col { c0 = q.ay + lb_bt(es, q) + lb_pt(es, q) + lb_mt(es, x); c1 = q.ay + q.h - lb_bb(es, q) - lb_pb(es, q) - lb_mb(es, x); }
+    if col {
+        c0 = q.ay + lb_bt(es, q) + lb_pt(es, q);
+        c1 = q.ay + q.h - lb_bb(es, q) - lb_pb(es, q);
+        if !margin_auto(es, b, X_MARGIN_TOP) { c0 += lb_mt(es, x); }
+        if !margin_auto(es, b, X_MARGIN_BOTTOM) { c1 -= lb_mb(es, x); }
+    }
     if c == scr && q.node >= 0 {
         let y0, y1 = scroll_span(lb_sh(es, q) - (q.h - lb_bt(es, q) - lb_bb(es, q)), (q.back & 2) != 0);
         let x0, x1 = scroll_span(lb_sw(es, q) - (q.w - lb_bl(es, q) - lb_br(es, q)), (q.back & 1) != 0);
@@ -888,8 +895,33 @@ fn clip_margins(es: Es&, b: i64) -> f64[4] {
     let svg = q.kind == BX_REPL && q.node >= 0 && es.nodes[q.node].ns == 1;
     let scroll = !svg && (scroll_axis(es, st, X_OVERFLOW_X) || scroll_axis(es, st, X_OVERFLOW_Y));
     if scroll && border_box { return [0.0; 4]; }
+    // The text in place of a picture isn't a picture.
+    if scroll && q.node >= 0 && es.nodes[q.node].ns == 0 && es.nodes[q.node].name == A_IMG && !es.node_img.contains(q.node) && !es.node_svg.contains(q.node) { return [0.0; 4]; }
     for j in 4 { sides[j] += spread; if scroll { sides[j] = min(0.0, sides[j]); } }
     return sides;
+}
+// How far outside its content box the picture of replaced box b can be seen,
+// on the top, right, bottom and left. PICTURE_OPEN where nothing cuts it.
+const PICTURE_OPEN: f64 = 1.0e9;
+fn picture_edges(es: Es&, b: i64) -> f64[4] {
+    let q = es.boxes[b];
+    // Nothing is seen outside the svg that is a whole document.
+    let hold = contained(es, q.st) & HOLD_PAINT != 0 || b == es.root_box || q.node >= 0 && q.node == doc_element(es);
+    let cut_x = hold || s_kw(es, q.st, X_OVERFLOW_X) != W_VISIBLE;
+    let cut_y = hold || s_kw(es, q.st, X_OVERFLOW_Y) != W_VISIBLE;
+    if !cut_x || !cut_y {
+        let x = if cut_x { 0.0 } else { PICTURE_OPEN };
+        let y = if cut_y { 0.0 } else { PICTURE_OPEN };
+        return [y, x, y, x];
+    }
+    let v = sv(es, q.st, X_OVERFLOW_CLIP_MARGIN);
+    if (v.k == CV_STR || v.k == CV_KW) && str_eq_ascii(es, v.s, "content-box") { return [0.0; 4]; }
+    let m = clip_margins(es, b);
+    return [m[0] + lb_pt(es, q), m[1] + lb_pr(es, q), m[2] + lb_pb(es, q), m[3] + lb_pl(es, q)];
+}
+fn picture_sticks_out(es: Es&, b: i64) -> bool {
+    let e = picture_edges(es, b);
+    return e[0] > 0.0 || e[1] > 0.0 || e[2] > 0.0 || e[3] > 0.0;
 }
 // A fragmented clip is a union of boxes. Keep the column gutters
 // outside it and inset the block edges only where the box starts or ends.
@@ -914,6 +946,17 @@ fn rounded(es: const Es&, st: i64) -> bool {
 }
 // Does b clip (and scroll) its contents? The root's and body's overflow
 // belong to the viewport.
+// Is n the body element whose overflow is the viewport's? A later one
+// keeps its own.
+fn first_body(es: const Es&, n: i64) -> bool {
+    if es.nodes[n].ns != 0 || es.nodes[n].name != A_BODY || es.nodes[n].parent != doc_element(es) { return false; }
+    var c = es.nodes[es.nodes[n].parent].first;
+    while c >= 0 && c != n {
+        if es.nodes[c].kind == NK_ELEMENT && es.nodes[c].ns == 0 && es.nodes[c].name == A_BODY { return false; }
+        c = es.nodes[c].next;
+    }
+    return true;
+}
 fn clips_content(es: const Es&, b: i64) -> bool {
     let kind = es.boxes[b].kind;
     if kind == BX_TEXT || kind == BX_INLINE || kind == BX_ROW || kind == BX_GROUP || es.boxes[b].anon { return false; }
@@ -926,7 +969,7 @@ fn clips_content(es: const Es&, b: i64) -> bool {
     if parent < 0 { return false; }
     if (style_flags(es, es.boxes[b].st) & SF_OVF) == 0 { return false; }
     let node = es.boxes[b].node;
-    if node >= 0 && es.nodes[node].name == A_BODY && es.boxes[parent].st >= 0 { return s_kw(es, es.boxes[parent].st, X_OVERFLOW_Y) != W_VISIBLE || root_contained(es, es.boxes[parent].st, es.boxes[b].st); }
+    if node >= 0 && first_body(es, node) && es.boxes[parent].st >= 0 { return s_kw(es, es.boxes[parent].st, X_OVERFLOW_Y) != W_VISIBLE || root_contained(es, es.boxes[parent].st, es.boxes[b].st); }
     return true;
 }
 // A clip on one axis can leave the perpendicular axis visible.
@@ -1079,6 +1122,8 @@ recursive fn place_in(es: Es&, b: i64, ox: f64, oy: f64, clip_: i64, aclip: i64,
     let bh_ = es.boxes[b].h;
     if es.cur_tf == es.ext_tf && bw_ > 0.0 && bh_ > 0.0 { es.ext_l = min(es.ext_l, ax); es.ext_t = min(es.ext_t, ay); }
     if kind == BX_TEXT || kind == BX_BR { return ax, ay; }
+    if (fl & (SF_POS | SF_XFORM)) != 0 && kind != BX_INLINE && (es.reach_back || bw_ <= 0.0 || bh_ <= 0.0 ||
+        ax + bw_ <= es.reach_x || ay + bh_ <= es.reach_y || (fl & SF_XFORM) != 0 && !only_moves(es, b)) { es.reach_odd = true; }
     if kind == BX_REPL {
         let rc = clip_with(es, clip, ax + bx_bl(es, b), ay + bx_bt(es, b), ax + bw_ - bx_br(es, b), ay + bh_ - bx_bb(es, b));
         es.boxes[b].iclip = (if skipped_inside(es, b) { clip_with(es, rc, ax, ay, ax, ay) } else { rc }) as i32;
@@ -1110,6 +1155,8 @@ recursive fn place_in(es: Es&, b: i64, ox: f64, oy: f64, clip_: i64, aclip: i64,
     let open_y = clips && visible_axis(es, b, X_OVERFLOW_Y);
     if clips {
         let spread = clip_margins(es, b);
+        // What a clip lets out can be scrolled to.
+        if s_kw(es, st, X_OVERFLOW_X) == W_CLIP && (spread[0] > 0.0 || spread[1] > 0.0 || spread[2] > 0.0 || spread[3] > 0.0) { es.reach_odd = true; }
         let sliced = bx_sl_n(es, b) > 1;
         let l = if sliced { -max(0.0, spread[3]) } else { bx_bl(es, b) + (gutters.l as f64) - spread[3] };
         let t = if sliced { -max(0.0, spread[0]) } else { bx_bt(es, b) + (gutters.t as f64) - spread[0] };
@@ -1175,6 +1222,9 @@ recursive fn place_in(es: Es&, b: i64, ox: f64, oy: f64, clip_: i64, aclip: i64,
     let back = if clips || es.boxes[b].vertical_stack { scrolls_back(es, b, scroll_x || scroll_y) } else { 0 };
     es.boxes[b].back = back as u8;
     if clips { es.ext_tf = es.cur_tf; }
+    let was_odd = es.reach_odd; let was_back = es.reach_back; let was_x = es.reach_x; let was_y = es.reach_y;
+    if clips { es.reach_odd = false; es.reach_back = back != 0; }
+    var kept_w = -1.0; var kept_h = -1.0;
     // what is on the border doesn't scroll
     let legend = if clips { legend_of(es, b) } else { -1 };
     var bbl = 0.0; var bbt = 0.0; var bbr = 0.0; var bbb = 0.0;
@@ -1202,6 +1252,9 @@ recursive fn place_in(es: Es&, b: i64, ox: f64, oy: f64, clip_: i64, aclip: i64,
         let by = ay - sy + bcdy;
         mr = ax - sx + bbl;
         mb = ay - sy + bbt;
+        // The margin boxes of what is in the flow, with the padding.
+        var flow = Reach {};
+        if clips { es.reach_x = mr; es.reach_y = mb; }
         if !clips { mr = ax + bw_; mb = ay + bh_; }
         var c = es.boxes[b].first;
         var any_oof = false;
@@ -1229,11 +1282,18 @@ recursive fn place_in(es: Es&, b: i64, ox: f64, oy: f64, clip_: i64, aclip: i64,
                 if clips {
                     let ck = es.boxes[c].kind;
                     if ck != BX_TEXT && ck != BX_INLINE && ck != BX_BR {
-                        let under = if bpb == 0.0 && bbb == 0.0 && !is_bfc(es, b) { 0.0 } else { trailing_margin(es, b, c) };
-                        d = max(d, by + es.boxes[c].y + es.boxes[c].h + under + bpb);
-                        r = max(r, bx + es.boxes[c].x + es.boxes[c].w + bx_mr(es, c) + bpr);
-                        es.ext_l = min(es.ext_l, bx + es.boxes[c].x - bx_ml(es, c) - bpl);
-                        es.ext_t = min(es.ext_t, by + es.boxes[c].y - max(0.0, bx_mt(es, c)) - bpt);
+                        // The last margins of blocks in the flow are in flow_h.
+                        let through = es.boxes[c].out == 0 && es.boxes[b].kind == BX_BLOCK && !es.boxes[b].vertical_stack && !es.boxes[c].inl && legend < 0 &&
+                            flow_beyond(es, b) > 0.0;
+                        var under = if bpb == 0.0 && bbb == 0.0 && !is_bfc(es, b) { 0.0 } else { trailing_margin(es, b, c) };
+                        if through { under = min(under, 0.0); }
+                        let low = by + es.boxes[c].y + es.boxes[c].h + under + bpb;
+                        let far = bx + es.boxes[c].x + es.boxes[c].w + bx_mr(es, c) + bpr;
+                        let left = bx + es.boxes[c].x - bx_ml(es, c) - bpl;
+                        let top = by + es.boxes[c].y - max(0.0, bx_mt(es, c)) - bpt;
+                        d = max(d, low); r = max(r, far);
+                        es.ext_l = min(es.ext_l, left); es.ext_t = min(es.ext_t, top);
+                        flow.l = min(flow.l, left); flow.t = min(flow.t, top); flow.r = max(flow.r, far); flow.b = max(flow.b, low);
                     }
                 } else if es.boxes[c].inl {
                     // A line is as long as what stands in it with its margins.
@@ -1270,9 +1330,24 @@ recursive fn place_in(es: Es&, b: i64, ox: f64, oy: f64, clip_: i64, aclip: i64,
             }
             es.escaped_extents.resize(keep);
         }
+        // The lines, and margins that go through blocks.
+        let flow_h = if clips { flow_beyond(es, b) } else { 0.0 };
+        if (scroll_x || scroll_y) && es.reach_odd && round == 0 && es.col_runs.len == 0 && !es.paginating {
+            let start = Rect { x: ax - sx + bbl, y: ay - sy + bbt, w: bw_ - bbl - bbr, h: bh_ - bbt - bbb };
+            let reach = reach_inside(es, b, true, start, back);
+            mr = max(start.x, max(reach.r, flow.r)); mb = max(start.y, max(reach.b, flow.b));
+            es.ext_l = min(reach.l, flow.l); es.ext_t = min(reach.t, flow.t);
+            kept_w = 0.0; kept_h = 0.0;
+        }
+        if flow_h > 0.0 {
+            if !es.boxes[b].vertical_stack { mb = max(mb, by + bbt + bpt + flow_h + bpb); }
+            else if (back & 1) != 0 { es.ext_l = min(es.ext_l, bx + bw_ - bbr - bpr - flow_h - bpl); }
+            else { mr = max(mr, bx + bbl + bpl + flow_h + bpr); }
+        }
         for i in bf0..bf0 + bfn {
             let f = es.frags[i];
-            mr = max(mr, bx + scroll_right(f));
+            mr = max(mr, bx + scroll_right(f) + (if clips && (back & 1) == 0 && !es.boxes[b].vertical_stack { bpr } else { 0.0 }));
+            if clips && es.boxes[b].vertical_stack && (back & 2) == 0 { mb = max(mb, by + f.y + f.h + bpb); }
             if clips && es.boxes[b].vertical_stack && (back & 2) != 0 { es.ext_t = min(es.ext_t, by + f.y - bpt); }
             if clips { es.ext_l = min(es.ext_l, bx + f.x - min(0.0, f.hang as f64) - bpl); }
             if f.k == 1 { mb = max(mb, by + f.y + f.h); }
@@ -1313,7 +1388,10 @@ recursive fn place_in(es: Es&, b: i64, ox: f64, oy: f64, clip_: i64, aclip: i64,
                 flow = child.next;
             }
         }
-        if round == 0 { bx_set_sw(es, b, sw); bx_set_sh(es, b, sh); }
+        if round == 0 {
+            bx_set_sw(es, b, sw); bx_set_sh(es, b, sh);
+            if kept_w >= 0.0 { kept_w = sw; kept_h = sh; }
+        } else if kept_w >= 0.0 { sw = kept_w; sh = kept_h; }
         let again = round == 0 && es.unstuck == 1 && es.saw_sticky;
         if round == 0 { es.unstuck -= 1; es.saw_sticky = es.saw_sticky || saw; }
         let x0, x1 = scroll_span(if scroll_x { sw - cwid } else { 0.0 }, (back & 1) != 0);
@@ -1328,7 +1406,10 @@ recursive fn place_in(es: Es&, b: i64, ox: f64, oy: f64, clip_: i64, aclip: i64,
     es.sty = sty;
     es.fcb = fcb;
     es.fclip = fclip;
-    if clips { es.ext_tf = ext_tf; es.ext_l = min(ext_l, ax); es.ext_t = min(ext_t, ay); }
+    if clips {
+        es.ext_tf = ext_tf; es.ext_l = min(ext_l, ax); es.ext_t = min(ext_t, ay);
+        es.reach_odd = was_odd || (open_x || open_y) && es.reach_odd; es.reach_back = was_back; es.reach_x = was_x; es.reach_y = was_y;
+    }
     if clips {
         return if open_x { max(ax + bw_, mr) } else { ax + bw_ }, if open_y { max(ay + bh_, mb) } else { ay + bh_ };
     }
@@ -1435,6 +1516,11 @@ fn static_side(es: Es&, c: i64, col: bool) -> f64, f64, f64 {
         let jc = s_kw(es, p.st, X_JUSTIFY_CONTENT);
         if jc == W_CENTER || jc == W_SPACE_AROUND || jc == W_SPACE_EVENLY { return at, size, 0.5; }
         if jc == W_START || jc == W_END || col && (jc == W_LEFT || jc == W_RIGHT) { return at, size, align_share(jc, back, own); }
+        if (jc == W_LEFT || jc == W_RIGHT) && !block_axis {
+            // Along vertical lines, left is where they start.
+            let up = s_kw(es, p.st, X_WRITING_MODE) == W_SIDEWAYS_LR;
+            return at, size, if (jc == W_LEFT) != up { 0.0 } else { 1.0 };
+        }
         if jc == W_LEFT || jc == W_RIGHT { return at, size, align_share(W_START, back, own); }
         if jc == W_FLEX_END { return at, size, align_share(W_END, back != rev, own); }
         return at, size, align_share(W_START, back != rev, own);
@@ -3579,6 +3665,27 @@ fn inner_effects(es: const Es&, st: i64) -> bool {
     if s_kw(es, st, X_ISOLATION) != W_AUTO { return true; }
     return s_kw(es, st, X_CLIP_PATH) != W_NONE || s_kw(es, st, X_MASK_IMAGE) != W_NONE || s_kw(es, st, X_FILTER) != W_NONE || s_kw(es, st, X_BACKDROP_FILTER) != W_NONE;
 }
+// Do backdrop filters in what has style st see only what is in it?
+fn holds_backdrop(es: const Es&, st: i64) -> bool {
+    return transition_named(es, st) || s_num(es, st, X_OPACITY, 1.0) < 1.0 || s_kw(es, st, X_CLIP_PATH) != W_NONE || s_kw(es, st, X_MASK_IMAGE) != W_NONE ||
+        s_kw(es, st, X_FILTER) != W_NONE || s_kw(es, st, X_BACKDROP_FILTER) != W_NONE || s_kw(es, st, X_MIX_BLEND_MODE) != W_NORMAL ||
+        s_says(es, st, X_WILL_CHANGE, "clip-path") || s_says(es, st, X_WILL_CHANGE, "mix-blend-mode") || s_says(es, st, X_WILL_CHANGE, "opacity") ||
+        s_says(es, st, X_WILL_CHANGE, "filter") || s_says(es, st, X_WILL_CHANGE, "backdrop-filter") || s_says(es, st, X_WILL_CHANGE, "mask");
+}
+// Does one of the items lo..hi have a backdrop filter that sees past them?
+fn sees_behind(es: const Es&, lo: i64, hi: i64) -> bool {
+    if !es.any_backdrop { return false; }
+    var i = lo;
+    while i < hi {
+        let d = es.dl[i];
+        i += 1;
+        if d.k != 4 { continue; }
+        let st = es.boxes[d.box].st;
+        if s_kw(es, st, X_BACKDROP_FILTER) != W_NONE { return true; }
+        if holds_backdrop(es, st) { i = d.f; }
+    }
+    return false;
+}
 fn is_layered(es: const Es&, b: i64) -> bool {
     let k = es.boxes[b].kind;
     if es.boxes[b].anon || k == BX_TEXT || k == BX_BR { return false; }
@@ -3850,6 +3957,12 @@ fn late_outline(es: Es&, b: i64) -> bool {
         lb_sl_n(es, q) == 0 && legend_of(es, b) < 0 && !native_look(es, b) &&
         sv(es, q.st, X_BORDER_SHAPE).k != CV_STR;
 }
+// An inline's outline goes over its text, line by line.
+fn inline_outline(es: Es&, b: i64) -> bool {
+    let q = es.boxes[b];
+    return q.kind == BX_INLINE && !q.anon && s_kw(es, q.st, X_OUTLINE_STYLE) != W_NONE &&
+        s_px(es, q.st, X_OUTLINE_WIDTH) > 0.0 && sv(es, q.st, X_BORDER_SHAPE).k != CV_STR;
+}
 recursive fn paint_inline(es: Es&, b: i64) {
     paint_inline_content(es, b);
     if late_outline(es, b) { es.dl.push(DItem { k: DL_OUTLINE, box: b as i32 }); }
@@ -3867,7 +3980,16 @@ recursive fn paint_inline_content(es: Es&, b: i64) {
         if es.boxes[c].cut { c = nx; continue; }
         if es.boxes[c].out == 0 && kind != BX_TEXT && (!dl_has_layer || !is_layered(es, c)) {
             if items { paint_context(es, c, false); }
-            else if kind != BX_REPL { paint_inline(es, c); }
+            else if kind != BX_REPL {
+                // What is in the lines of a block takes part in the effects
+                // of an inline around it. Its background doesn't.
+                let owner = if dl_has_layer && es.boxes[c].anon && kind == BX_BLOCK { split_inline_owner(es, c) } else { -1 };
+                let shares = owner >= 0 && has_effects(es, es.boxes[owner].st) && s_kw(es, es.boxes[owner].st, X_BACKDROP_FILTER) == W_NONE;
+                let at = es.dl.len;
+                if shares { es.dl.push(DItem { k: 4, box: owner as i32 }); }
+                paint_inline(es, c);
+                if shares { es.dl[at].f = es.dl.len as i32; }
+            }
         }
         c = nx;
     }
@@ -3929,6 +4051,13 @@ recursive fn paint_line_children(es: Es&, root: i64, b: i64, delta: i64) {
         }
         c = q.next;
     }
+    if b != root && inline_outline(es, b) {
+        var i = es.boxes[b].paint_head as i64;
+        while i >= 0 {
+            if es.frags[i].k == 2 { es.dl.push(DItem { k: DL_OUTLINE, box: b as i32, f: i as i32 }); }
+            i = es.paint_next[delta - i];
+        }
+    }
 }
 recursive fn paint_inline_box(es: Es&, b: i64) {
     let root = ifc_root(es, b);
@@ -3941,11 +4070,16 @@ fn display_list(es: Es&) {
     es.dl.clear();
     es.zl.clear();
     es.any_blend = es.svg_has_blend;
+    es.any_backdrop = false;
     var any_layer = false;
     var any_float = false;
     for i in es.boxes.len {
         let st = es.boxes[i].st;
-        if st >= 0 && (style_flags(es, st) & SF_BLEND) != 0 { es.any_blend = true; }
+        if st >= 0 {
+            let flags = style_flags(es, st);
+            if (flags & SF_BLEND) != 0 { es.any_blend = true; }
+            if (flags & SF_FILTER) != 0 && s_kw(es, st, X_BACKDROP_FILTER) != W_NONE { es.any_backdrop = true; }
+        }
         if !any_layer && is_layered(es, i) { any_layer = true; }
         let o = es.boxes[i].out;
         if o == 1 || o == 2 { any_float = true; }
@@ -4134,6 +4268,31 @@ fn hit_test(es: Es&, vx: f64, vy: f64) -> i64, i64 {
     }
     return if node >= 0 { node } else { doc_element(es) }, pseudo;
 }
+// Is a point of the view outside the rounded corners of one of the boxes that
+// cut what has a clip in transform tf?
+fn outside_corners(es: Es&, clip: i64, tf: i64, vx: f64, vy: f64) -> bool {
+    var c = max(clip, 0);
+    var at = tf;
+    loop {
+        var r = es.clips[c].r;
+        while r >= 0 {
+            let part = es.clips[r];
+            let owner = es.boxes[part.box];
+            if lb_sl_n(es, owner) <= 1 && part.unclipped_from >= 1.0e9 && rounded(es, owner.st) {
+                let x, y, ok = tf_in(es, bx_tf(es, part.box), vx, vy);
+                let px = es.p_x; let py = es.p_y; let ps = es.p_s;
+                es.p_x = 0.0; es.p_y = 0.0; es.p_s = 1.0;
+                let shape = overflow_contour(es, part);
+                es.p_x = px; es.p_y = py; es.p_s = ps;
+                if ok && shape_cov(shape, x, y) < 0.5 { return true; }
+            }
+            r = part.up;
+        }
+        if at < 0 { return false; }
+        c = max(es.tforms[at].clip, 0);
+        at = es.tforms[at].parent;
+    }
+}
 recursive fn hit_range(es: Es&, vx: f64, vy: f64, start: i64) -> i64, i64 {
     var x = vx + es.doc_sx;
     var y = vy + es.doc_sy;
@@ -4224,13 +4383,11 @@ recursive fn hit_range(es: Es&, vx: f64, vy: f64, start: i64) -> i64, i64 {
             let svg = es.boxes[b];
             if d.k == 2 || svg.kind != BX_REPL || svg.node < 0 || es.nodes[svg.node].ns != 1 ||
                 x >= bx && x < bx + w && y >= by && y < by + h { continue; }
-            let clip_x = s_kw(es, svg.st, X_OVERFLOW_X) != W_VISIBLE;
-            let clip_y = s_kw(es, svg.st, X_OVERFLOW_Y) != W_VISIBLE;
-            let m = if clip_x && clip_y { clip_margins(es, b) } else { [0.0; 4] };
-            if clip_x && (x < bx + lb_bl(es, svg) + lb_pl(es, svg) - m[3] ||
-                           x >= bx + w - lb_br(es, svg) - lb_pr(es, svg) + m[1]) { continue; }
-            if clip_y && (y < by + lb_bt(es, svg) + lb_pt(es, svg) - m[0] ||
-                           y >= by + h - lb_bb(es, svg) - lb_pb(es, svg) + m[2]) { continue; }
+            let m = picture_edges(es, b);
+            if x < bx + lb_bl(es, svg) + lb_pl(es, svg) - m[3] ||
+               x >= bx + w - lb_br(es, svg) - lb_pr(es, svg) + m[1] { continue; }
+            if y < by + lb_bt(es, svg) + lb_pt(es, svg) - m[0] ||
+               y >= by + h - lb_bb(es, svg) - lb_pb(es, svg) + m[2] { continue; }
         }
         // The bounding box spans the gutters too. Pick the same
         // fragment and enclosing clip used by the painter.
@@ -4266,7 +4423,7 @@ recursive fn hit_range(es: Es&, vx: f64, vy: f64, start: i64) -> i64, i64 {
             }
             mask = part.up;
         }
-        if gap { continue; }
+        if gap || outside_corners(es, clip, tf, vx + es.doc_sx, vy + es.doc_sy) { continue; }
         if q.anon && q.kind != BX_TEXT {
             if q.kind != BX_BLOCK || q.node < 0 || es.nodes[q.node].box < 0 ||
                 bx_part(es, es.nodes[q.node].box) < 0 { continue; }
@@ -4515,6 +4672,15 @@ fn scrolls_back(es: Es&, b: i64, scroller: bool) -> i64 {
             let g = es.ginfo[grid];
             if g.reverse_x { back = back ^ (if x.vertical_stack { 2 } else { 1 }); }
             if g.reverse_y { back = back ^ (if x.vertical_stack { 1 } else { 2 }); }
+        }
+        if x.kind == BX_FLEX {
+            // Its lines run down, and stack sideways.
+            let row = flex_is_row(es, b);
+            let dir = s_kw(es, x.st, X_FLEX_DIRECTION);
+            let rev = dir == W_ROW_REVERSE || dir == W_COLUMN_REVERSE;
+            let flip = flex_wraps_back(es, x.st);
+            if if row { rev } else { flip } { back = back ^ 2; }
+            if if row { flip } else { rev } { back = back ^ 1; }
         }
         return back;
     }
@@ -5646,6 +5812,8 @@ fn measure_area_line(es: Es&, st: i64, lo: i64, s: i64, n: i64, w: f64) -> i64, 
     if good < n && es.ltext[lo+good] >= 0xdc00 && es.ltext[lo+good] <= 0xdfff {
         if good == s+1 { good += 1; } else { good -= 1; }
     }
+    // One wide character that ends the line or the text.
+    if good == n || es.ltext[lo+good] == 10 { return good,good+1; }
     return good,good;
 }
 
@@ -6420,6 +6588,7 @@ recursive fn native_cascaded(es: Es&, a0: Val, a1: Val, up: bool, a3: Val, mode:
     if v < 0 { return v_null(), true; }
     var c = CssVar { name: 0, val: 0, next: 0 };
     if mode == 2 { c = es.told_vars[v]; } else { c = es.cvars[v]; }
+    if c.val < 0 { return v_null(), true; }
     let o = array_new(es);
     el_push(es, o, v_str(c.name));
     el_push(es, o, v_str(c.val));
@@ -6444,7 +6613,9 @@ fn kept_first(vs: const CssVar[:], v0: i64, x: i64) -> i64 {
     return -1;
 }
 // The names in a chain that aren't custom properties go on es.kept_seen.
-fn kept_names(es: Es&, v0: i64, told: bool) {
+// Custom properties without a type count only when `free`: they change
+// halfway, and only where transition-behavior allows that.
+fn kept_names(es: Es&, v0: i64, told: bool, free: bool) {
     var v = v0;
     while v >= 0 {
         var c = CssVar { name: 0, val: 0, next: 0 };
@@ -6452,7 +6623,7 @@ fn kept_names(es: Es&, v0: i64, told: bool) {
         v = c.next;
         if c.name < 0 { continue; }
         let s = es.strs[c.name];
-        if s.len > 1 && es.units[s.start] as i64 == '-' && es.units[s.start + 1] as i64 == '-' && dict_or(es.reg_at, c.name, -1) < 0 { continue; }
+        if !free && s.len > 1 && es.units[s.start] as i64 == '-' && es.units[s.start + 1] as i64 == '-' && dict_or(es.reg_at, c.name, -1) < 0 { continue; }
         var had = false;
         for x in es.kept_seen { if x == c.name { had = true; } }
         if !had { es.kept_seen.push(c.name); }
@@ -6474,15 +6645,17 @@ fn kept_moved(es: Es&, key: i64) -> i64 {
     if b == -2 { b = es.styles[st].vars; }
     if es.told_same_arena && a == b { return -1; }
     if a < 0 && b < 0 { return -1; }
+    let how = sv(es, st, X_TRANSITION_BEHAVIOR);
+    let free = (how.k == CV_STR || how.k == CV_KW) && !str_eq_ascii(es, how.s, "normal");
     var l: i64 = -1;
     for now in 2 {
         es.kept_seen.clear();
-        if now == 0 { kept_names(es, a, true); } else { kept_names(es, b, false); }
+        if now == 0 { kept_names(es, a, true, free); } else { kept_names(es, b, false, free); }
         for i in es.kept_seen.len {
             let x = es.kept_seen[i];
             let p = kept_first(es.told_vars[..], a, x);
             if now == 1 { if p >= 0 { continue; } }
-            else { let q = kept_first(es.cvars[..], b, x); if q >= 0 && (p == q || str_eq(es, p, q)) { continue; } }
+            else { let q = kept_first(es.cvars[..], b, x); if q >= 0 && (p == q || p >= 0 && str_eq(es, p, q)) { continue; } }
             if l < 0 { l = array_new(es); }
             el_push(es, l, v_str(x));
         }
@@ -7488,8 +7661,15 @@ recursive fn native_layout(es: Es&, id: i64, a0: Val, a1: Val, a2: Val) -> Val, 
         // In quirks mode the root itself can have a different scroll area.
         if vertical_field { sw = cw; }
         else if field { sh = ch; }
-        else if x.ctl != CT_AREA && (!clips_content(es, b) || x.kind == BX_REPL) {
-            let mr, mb = visible_extent(es, b);
+        else if x.ctl != CT_AREA && (!clips_content(es, b) || x.kind == BX_REPL ||
+            x.kind != BX_TABLE && (es.col_runs.len == 0 || positioned_column_root(es, b) < 0) && !scroll_axis(es, x.st, X_OVERFLOW_X) && !scroll_axis(es, x.st, X_OVERFLOW_Y)) {
+            // As far as it would scroll, though Chromium leaves out the margins
+            // and the padding around what is in the flow.
+            var mr, mb = visible_extent(es, b, whole || x.kind == BX_REPL);
+            if !whole && x.kind != BX_REPL {
+                let reach = reach_inside(es, b, false, Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, 0);
+                mr = max(mr, reach.r); mb = max(mb, reach.b);
+            }
             sw = max(cw, mr - x.ax - lb_bl(es, x));
             sh = max(ch, mb - x.ay - lb_bt(es, x));
             if x.kind == BX_GRID && !x.vertical_stack && is_rtl(es, b) {
@@ -7576,8 +7756,9 @@ fn column_right(es: const Es&, b: i64, left: f64) -> f64 {
 // Both scrollports and overflow:visible boxes expose scrollWidth.
 fn scroll_right(f: const Frag&) -> f64 { return f.x + f.w - max(0.0, f.hang as f64); }
 // How far the contents of a box that doesn't clip them reach, with its
-// padding around those in the flow.
-fn visible_extent(es: const Es&, b: i64) -> f64, f64 {
+// padding around those in the flow: all of it, or only what isn't in the
+// boxes of its children (see ks_reach.goose).
+fn visible_extent(es: const Es&, b: i64, all: bool) -> f64, f64 {
     let x = es.boxes[b];
     var mr = max(x.ax + lb_bl(es, x), column_right(es, b, x.ax));
     var mb = x.ay + lb_bt(es, x);
@@ -7595,12 +7776,17 @@ fn visible_extent(es: const Es&, b: i64) -> f64, f64 {
     while c >= 0 {
         let k = es.boxes[c];
         if k.out != 4 && (k.out != 3 || inside) {
-            let r, d = content_extent(es, c, false, inside);
-            mr = max(mr, r);
-            mb = max(mb, d);
+            if all {
+                let r, d = content_extent(es, c, false, inside);
+                mr = max(mr, r);
+                mb = max(mb, d);
+            }
             if k.out < 3 && k.kind != BX_TEXT && k.kind != BX_INLINE && k.kind != BX_BR {
-                mr = max(mr, x.ax + k.x + k.w + lb_mr(es, k) + lb_pr(es, x));
+                // Margins of items in a flex container or a grid don't count.
+                let items = x.kind == BX_FLEX || x.kind == BX_GRID;
+                mr = max(mr, x.ax + k.x + k.w + (if items { min(lb_mr(es, k), 0.0) } else { lb_mr(es, k) }) + lb_pr(es, x));
                 var under = trailing_margin(es, b, c);
+                if items { under = min(under, 0.0); }
                 // a margin that collapses through the bottom is outside
                 if lb_pb(es, x) == 0.0 && lb_bb(es, x) == 0.0 && !is_bfc(es, b) { under = 0.0; }
                 mb = max(mb, x.ay + lb_cdy(es, x) + k.y + k.h + under + lb_pb(es, x));

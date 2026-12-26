@@ -778,7 +778,22 @@ const contextOf = (el, pe) => {
     stdUrl: true,
     unit,
     color: () => { const t = CSSV.tokenize($.style(el, 'color', pe)); return (t.length && CSSV.readColor(t[0])) || { sp: 'srgb', c: [0, 0, 0], a: 1, old: true }; },
-    system(n) { return systemColor(n, this.dark()); },
+    system(n) {
+      const plain = systemColor(n, this.dark());
+      if (!n.startsWith('accentcolor')) return plain;
+      const v = $.style(el, 'accent-color', pe);
+      if (v === 'auto' || /accentcolor/i.test(v)) return plain;
+      const c = v === 'currentcolor' ? this.color() : CSSV.computing(this, () => CSSV.readColor(CSSV.tokenize(v)[0]));
+      if (!c || !c.c) return plain;
+      const rgb = CSSV.convert(c, 'srgb').map(x => (x || 0) * 255);
+      if (n === 'accentcolor') return [...rgb, c.a ?? 1];
+      const known = systemColor('accentcolor', this.dark());
+      if (rgb.every((x, i) => Math.round(x) === known[i])) return plain;
+      // Black or white, whichever is easier to read on it.
+      const [r, g, b] = rgb.map(x => { x /= 255; return x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4; });
+      const y = 0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05;
+      return y * y > 0.0525 ? [0, 0, 0, 1] : [255, 255, 255, 1];
+    },
     dark: () => /^dark$/.test(get(el, 'color-scheme', pe)) || (/dark/.test(get(el, 'color-scheme', pe)) && $.media('(prefers-color-scheme: dark)')),
     url: u => { try { return !u || u.startsWith('#') ? u : new URL(u, CSSP.baseURL()).href; } catch { return u; } },
     sibling: n => { const p = $.parent(el); if (!p) return 1; const l = $.kids(p).filter(x => $.kind(x) === 1); return n === 'sibling-count' ? l.length : l.indexOf(el) + 1; },
@@ -895,19 +910,21 @@ const turned = (box, moved, list, out) => {
     if (!wanted.size) return;
   }
   const seen = new Set();
+  let discrete;
   for (let mi = 0; mi < moved.length; mi++) {
     const name = moved[mi];
     if (name.startsWith('--')) {
       if (seen.has(name) || (wanted && !wanted.has(name))) continue;
-      const syn = $.registered(name);
-      if (!syn || syn === '*') continue;
+      const syn = $.registered(name), typed = syn && syn !== '*';
+      // Values without a type only go from one to the other halfway.
+      if (!typed && !(discrete ??= $.style(el, 'transition-behavior', pe)).includes('allow-discrete')) continue;
       seen.add(name);
       const read = m => {
         const hit = $.cascaded(el, name, true, pe, m);
         return hit ? hit[1] : '';
       };
       const was = read(2), now = read(1);
-      if (was !== now && was && now) out.push(box, name, was, now);
+      if (was !== now && (!typed || was && now)) out.push(box, name, was, now);
       continue;
     }
     const items = name === 'all' ? (list || EMPTY_KEPT) : keptLongsOf(name);

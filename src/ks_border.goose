@@ -369,7 +369,10 @@ fn draw_outline(es: Es&, st: i64, s: const Shape&) {
     if k == W_NONE { return; }
     ow = max(1.0, floor(ow));
     let off = s_px(es, st, X_OUTLINE_OFFSET) * es.p_s;
-    let i = shape_outset(s, max(off, 0.0 - min(s.x1 - s.x0, s.y1 - s.y0) / 2.0));
+    // Pulled in, it is at least as wide and as tall as its two sides.
+    let dx = min(-off, (s.x1 - s.x0) / 2.0);
+    let dy = min(-off, (s.y1 - s.y0) / 2.0);
+    let i = if off < 0.0 { shape_inset(s, 0.0, dy, dx, dy, dx) } else { shape_outset(s, off) };
     let o = shape_outset(i, ow);
     let c = s_color(es, st, X_OUTLINE_COLOR);
     if k == W_SOLID || k == W_AUTO { fill_ring(es, o, i, c, 1.0); return; }

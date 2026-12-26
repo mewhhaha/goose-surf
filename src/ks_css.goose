@@ -138,6 +138,9 @@ fn ua_css(b: u8[>..]&) {
     b.append("select{overflow-inline:hidden;overflow-block:scroll;box-sizing:border-box;border:1px solid #767676;background-color:buttonface;border-radius:0;white-space:pre}option,optgroup{white-space:nowrap}option{font-weight:normal;padding-inline:2px;padding-block-end:1px;min-block-size:1.2em}\n");
     b.append("select:disabled{border-color:rgba(118,118,118,.3)}option:disabled,optgroup:disabled{color:graytext}optgroup{font-weight:bolder}optgroup option{padding-left:20px}select hr{margin:.5em 0 0;border:0}\n");
     b.append("select:is([size],[multiple]) option{line-height:normal}\n");
+    // A multiple select with size=1 keeps the single-row defaults.
+    b.append("select:-ks-list:not(:-ks-base){display:inline-block;vertical-align:text-bottom;background-color:field;border-radius:2px;white-space:nowrap}\n");
+    b.append("dialog:modal{interactivity:auto}[inert]{interactivity:inert!important}\n");
     // A focused list box keeps the selected foreground and background
     // even when an author sets important colors on the option.
     let list_box = "select:is([multiple]:not([size='1']),[size]:not([size='1'],[size='0'],[size=''])):not(:-ks-base)";
@@ -157,7 +160,7 @@ fn ua_css(b: u8[>..]&) {
     b.append("input:not([type=range i],[type=checkbox i],[type=radio i]){overflow:clip!important}textarea{overflow:auto}:is(input,textarea,button):disabled{color:#545454}select:disabled,select:disabled option{color:graytext}\n");
     b.append(":is(input,textarea):disabled{border-color:rgba(118,118,118,.3);background-color:rgba(239,239,239,.3)}input:is([type=checkbox i],[type=radio i],[type=range i],[type=file i]):disabled{background-color:transparent}\n");
     b.append(":is(button,input[type=submit i],input[type=button i],input[type=reset i],input[type=color i]):disabled{color:rgba(16,16,16,.3);border-color:rgba(118,118,118,.3);background-color:rgba(239,239,239,.3)}\n");
-    b.append("*|marker,*|foreignObject{overflow:hidden}img,*|svg,canvas,video,iframe,embed,object{overflow:clip}\n");
+    b.append("*|marker,*|foreignObject,*|symbol,*|svg:not(:root){overflow:hidden}img,canvas,video,iframe,embed,object{overflow:clip}img,*|svg:not(:root),canvas,video,iframe,embed,object{overflow-clip-margin:content-box}\n");
     b.append("progress,meter{display:inline-block;box-sizing:border-box;inline-size:10em;block-size:1em;vertical-align:-.2em}meter{inline-size:5em}\n");
     b.append("audio:not([controls]){display:none}\n");
     b.append("iframe{border:2px inset}\n");
@@ -688,6 +691,142 @@ fn css_math_at(es: const Es&, name: i64) -> i64 {
     return -1;
 }
 
+// The type of a calculation: how often each kind of unit is multiplied
+// into it, in base 64. Zero is a plain number, and adding two types gives
+// that of their product.
+const MT_LEN: i64 = 1;
+const MT_PCT: i64 = 64;
+const MT_ANGLE: i64 = 4096;
+const MT_TIME: i64 = 262144;
+const MT_RES: i64 = 16777216;
+const MT_ANY: i64 = 1099511627776; // not known here, goes with everything
+const MT_BAD: i64 = 2199023255552;
+// The type of two values that are added or compared.
+fn css_math_same(a: i64, b: i64) -> i64 {
+    if a == MT_BAD || b == MT_BAD { return MT_BAD; }
+    if a == b || b == MT_ANY { return a; }
+    if a == MT_ANY { return b; }
+    // A percentage is of a length, an angle or a time.
+    if a == MT_PCT && (b == MT_LEN || b == MT_ANGLE || b == MT_TIME) { return b; }
+    if b == MT_PCT && (a == MT_LEN || a == MT_ANGLE || a == MT_TIME) { return a; }
+    return MT_BAD;
+}
+fn css_math_type_ident(es: const Es&, s: i64) -> i64 {
+    if str_eq_ascii(es, s, "size") { return MT_LEN; }
+    // channels of a relative colour, and e
+    if es.strs[s].len == 1 { return 0; }
+    for name in ["pi", "infinity", "-infinity", "nan", "alpha"] { if str_eq_ascii(es, s, name) { return 0; } }
+    return MT_BAD;
+}
+recursive fn css_math_type_unit(es: Es&, i: i64, end: i64, depth: i64) -> i64, i64 {
+    if i >= end { return MT_BAD, end; }
+    let t = es.vt[i];
+    if t.t == VT_CHAR && t.s == '(' {
+        let v, k = css_math_type_sum(es, i + 1, end, depth + 1);
+        if k >= end || es.vt[k].t != VT_CHAR || es.vt[k].s != ')' { return MT_BAD, end; }
+        return v, k + 1;
+    }
+    return css_math_type(es, t, depth), i + 1;
+}
+recursive fn css_math_type_sum(es: Es&, lo: i64, end: i64, depth: i64) -> i64, i64 {
+    if depth > 100 { return MT_ANY, end; }
+    var i = lo;
+    var sum = MT_ANY;
+    loop {
+        var v, k = css_math_type_unit(es, i, end, depth);
+        i = k;
+        while i < end && es.vt[i].t == VT_CHAR && (es.vt[i].s == '*' || es.vt[i].s == '/') {
+            let by = es.vt[i].s == '/';
+            let w, k2 = css_math_type_unit(es, i + 1, end, depth);
+            i = k2;
+            if v == MT_BAD || w == MT_BAD { v = MT_BAD; }
+            else if v == MT_ANY || w == MT_ANY { v = MT_ANY; }
+            else if by { v -= w; }
+            else { v += w; }
+        }
+        sum = css_math_same(sum, v);
+        if i >= end || es.vt[i].t != VT_CHAR || (es.vt[i].s != '+' && es.vt[i].s != '-') { return sum, i; }
+        i += 1;
+    }
+}
+recursive fn css_math_type(es: Es&, t: VTok, depth: i64) -> i64 {
+    if t.t == VT_NUM { return 0; }
+    if t.t == VT_IDENT { return css_math_type_ident(es, t.s); }
+    if t.t == VT_DIM {
+        if t.s == U_PCT { return MT_PCT; }
+        if css_angle(t.s) { return MT_ANGLE; }
+        if t.s == U_S || t.s == U_MS { return MT_TIME; }
+        if css_len_unit(t.s) { return MT_LEN; }
+        if t.s == U_FR { return MT_BAD; }
+        if cq_resolution(es, t) > 0.0 { return MT_RES; }
+        return MT_ANY;
+    }
+    if t.t != VT_FUNC { return MT_BAD; }
+    let f = css_math_at(es, t.s);
+    if f == 22 || f == 23 { return 0; }
+    if f < 0 || f >= 25 || depth > 100 { return MT_ANY; }
+    let m = es.vt.len;
+    css_tokens(es, t.lo, t.hi);
+    let end = es.vt.len;
+    var i = m;
+    if f == 5 && i < end && css_round_strategy(es, es.vt[i]) >= 0 {
+        i += 1;
+        if i < end && es.vt[i].t == VT_CHAR && es.vt[i].s == ',' { i += 1; }
+    }
+    if f == 24 && i < end && es.vt[i].t == VT_IDENT && str_eq_ascii(es, es.vt[i].s, "no-clamp") { i += 1; }
+    var n: i64 = 0;
+    var all = MT_ANY;
+    loop {
+        if f == 4 && i < end && es.vt[i].t == VT_IDENT && str_eq_ascii(es, es.vt[i].s, "none") { i += 1; }
+        else {
+            let v, k = css_math_type_sum(es, i, end, depth + 1);
+            all = css_math_same(all, v);
+            i = k;
+        }
+        n += 1;
+        if i >= end { break; }
+        if es.vt[i].t != VT_CHAR || es.vt[i].s != ',' { all = MT_BAD; break; }
+        i += 1;
+    }
+    es.vt.resize(m);
+    if all == MT_BAD { return all; }
+    let known = all != MT_ANY;
+    let most = if f == 2 || f == 3 || f == 17 { n } else if f == 4 || f == 24 { 3 } else if f >= 5 && f <= 7 || f == 14 || f == 15 || f == 18 { 2 } else { 1 };
+    if n > most || n < most && f != 5 && f != 18 { return MT_BAD; }
+    if f == 5 && n == 1 && known && all != 0 { return MT_BAD; }
+    if f >= 8 && f <= 10 { return if known && all != 0 && all != MT_ANGLE { MT_BAD } else { 0 }; }
+    if f >= 11 && f <= 13 || f == 15 || f == 16 || f == 18 || f == 19 {
+        if known && all != 0 { return MT_BAD; }
+        return if f <= 13 { MT_ANGLE } else { 0 };
+    }
+    if f == 14 { return MT_ANGLE; }
+    if f == 21 || f == 24 { return 0; }
+    return all;
+}
+// Do the calculations among these tokens have a type a property can use?
+// One that doesn't makes its whole declaration count for nothing.
+recursive fn css_math_sound(es: Es&, lo: i64, hi: i64, depth: i64) -> bool {
+    if depth > 100 { return true; }
+    for i in lo..hi {
+        let t = es.vt[i];
+        if t.t != VT_FUNC { continue; }
+        if css_is_math(es, t.s) {
+            let ty = css_math_type(es, t, depth);
+            if ty != 0 && ty != MT_LEN && ty != MT_PCT && ty != MT_ANGLE && ty != MT_TIME && ty != MT_RES && ty != MT_ANY { return false; }
+            continue;
+        }
+        var nested = false;
+        for k in t.lo..t.hi { if es.units[k] as i64 == '(' { nested = true; break; } }
+        if !nested || str_eq_ascii(es, t.s, "url") { continue; }
+        let m = es.vt.len;
+        css_tokens(es, t.lo, t.hi);
+        let ok = css_math_sound(es, m, es.vt.len, depth + 1);
+        es.vt.resize(m);
+        if !ok { return false; }
+    }
+    return true;
+}
+
 // The innermost basis determines intrinsic sizing and percentage
 // dependencies. A percentage in the calculation alone never makes the
 // basis indefinite. Nonnegative bases are ordinary keyword atoms.
@@ -736,6 +875,7 @@ fn css_value(es: Es&, t: VTok, ty: u8) -> CVal {
         // kept as it is, when it's one
         es.col_cur = 255;
         es.col_night = false;
+        es.col_st = -1;
         if !col_token(es, t).ok { return CVal {}; }
         es.col_any = true;
         if t.t == VT_IDENT { return CVal { k: CV_STR, s: css_text(es, t.lo, t.hi) as i32 }; }
@@ -1255,6 +1395,7 @@ fn css_decl(es: Es&, name: i64, lo0: i64, hi0: i64, imp: bool) {
     let mark = es.vt.len;
     css_tokens(es, lo, hi);
     let n = es.vt.len - mark;
+    if !css_math_sound(es, mark, mark + n, 0) { es.vt.resize(mark); return; }
     if n > 0 && nm.len == 8 && str_eq_ascii(es, name, "text-box") { css_text_box(es, mark, n, imp); }
     else if n > 0 && nm.len == 12 && str_eq_ascii(es, name, "position-try") {
         // Keep both longhands in the normal cascade, including when the
@@ -1767,7 +1908,7 @@ fn css_longhand(es: Es&, id: i64, m: i64, n: i64, lo: i64, hi: i64, imp: bool) {
         }
         if (id == X_BOX_SHADOW || id == X_TEXT_SHADOW) && !css_shadow_ok(es, id == X_BOX_SHADOW, m, n) { return; }
         if (id == X_FILL || id == X_STROKE) && !css_paint_ok(es, m, n) { return; }
-        if (id == X_BOX_SHADOW || id == X_TEXT_SHADOW || id == X_FILL || id == X_STROKE) && !(n == 1 && t.t == VT_IDENT && t.s == W_NONE) { es.col_any = true; }
+        if (id == X_BOX_SHADOW || id == X_TEXT_SHADOW || id == X_FILL || id == X_STROKE || id == X_ACCENT_COLOR) && !(n == 1 && t.t == VT_IDENT && t.s == W_NONE) { es.col_any = true; }
         if (id == X_ANIMATION_NAME || id == X_CONTAINER_NAME) && !(n == 1 && t.t == VT_IDENT && t.s == W_NONE) { css_push(es, id, CVal { k: CV_STR, s: css_text(es, lo, hi) as i32 }, imp); return; }
         if (id == X_BACKGROUND_IMAGE || id == X_MASK_IMAGE || id == X_LIST_STYLE_IMAGE || id == X_BORDER_IMAGE_SOURCE) && !css_images_ok(es, m, n) { return; }
         if id == X_GRID_TEMPLATE_COLUMNS || id == X_GRID_TEMPLATE_ROWS {
@@ -4296,12 +4437,40 @@ fn unit_tall(es: Es&, st: i64, fs: f64, caps: bool) -> f64 {
     if caps { return es.faces[f].cap * fs / es.faces[f].upem; }
     return es.faces[f].xh * fs / es.faces[f].upem;
 }
+// The first face of a font family list with a glyph for a character, or -1.
+// Fonts of the system that would step in don't count.
+fn listed_face(es: Es&, face: i64, cp: i64) -> i64 {
+    let f = es.faces[face];
+    if f.chain < 0 { return if face_gid(es, face, cp) != 0 { face } else { -1 }; }
+    for k in f.chain_n {
+        let x = es.links[f.chain + k];
+        if !range_has(es, x, cp) { continue; }
+        if x.face < 0 { es.web_fonts[-2 - x.face].wanted = true; continue; }
+        if face_gid(es, x.face, cp) != 0 { return x.face; }
+    }
+    return -1;
+}
+// ic: the advance of the ideograph for water in the line's direction.
+fn unit_ic_of(es: Es&, st: i64, fs: f64) -> f64 {
+    es.font_unit_used = true;
+    if st < 0 { return fs; }
+    let shown = listed_face(es, style_face(es, st), 0x6C34);
+    if shown < 0 { return fs; }
+    if run_orientation(es, st) >= 0 {
+        let id, _standing = vertical_glyph(es, shown, face_gid(es, shown, 0x6C34), 0x6C34, 1);
+        return upright_advance(es, shown, id, fs);
+    }
+    return metric_advance(es, shown, 0x6C34, fs);
+}
 fn unit_ch_of(es: Es&, st: i64, fs: f64) -> f64 {
     es.font_unit_used = true;
     if st < 0 { return fs * 0.5561523; }
     let face = style_face(es, st);
+    let upright = run_orientation(es, st) > 0;
+    // A family without a zero, such as one of icons.
+    if es.faces[face].chain >= 0 && listed_face(es, face, '0') < 0 { return if upright { fs } else { fs * 0.5 }; }
     // ch follows the advance of the zero in the inline direction.
-    if run_orientation(es, st) > 0 {
+    if upright {
         let shown = face_for(es, face, '0');
         let id, _standing = vertical_glyph(es, shown, face_gid(es, shown, '0'), '0', 1);
         return upright_advance(es, shown, id, fs);
@@ -4320,17 +4489,15 @@ fn css_abs_px(es: Es&, v0: f64, u: i64, fs: f64) -> f64 {
         U_EM => { return v * fs; },
         U_REM => { return v * es.root_fs; },
         U_VW, U_VH, U_VI, U_VB, U_VMIN, U_VMAX => {
-            var w = es.vw;
-            var h = es.vh;
-            let root = es.root_st;
-            if root >= 0 && es.cx_st >= 0 {
-                let x, y = viewport_tracks(es, root);
-                w = max(0.0, w - x);
-                h = max(0.0, h - y);
-            }
+            let w = es.vw;
+            let h = es.vh;
             if u == U_VMIN { return v * min(w, h) / 100.0; }
             if u == U_VMAX { return v * max(w, h) / 100.0; }
-            let vertical = root >= 0 && s_kw(es, root, X_WRITING_MODE) != W_HORIZONTAL_TB;
+            // The line direction is the element's own, also for its font size.
+            // Formulas are always horizontal and go by the page's.
+            var own = if es.cx_flow >= 0 { es.cx_flow } else { es.cx_st };
+            if own >= 0 && es.styles[own].node >= 0 && es.nodes[es.styles[own].node].ns == 2 { own = es.root_st; }
+            let vertical = own >= 0 && s_kw(es, own, X_WRITING_MODE) != W_HORIZONTAL_TB;
             if u == U_VH || u == U_VI && vertical || u == U_VB && !vertical { return v * h / 100.0; }
             return v * w / 100.0;
         },
@@ -4348,11 +4515,11 @@ fn css_abs_px(es: Es&, v0: f64, u: i64, fs: f64) -> f64 {
             return v * unit_lh(es, if init { -1 } else { es.root_st }, if init { 16.0 } else { es.root_fs });
         },
         U_CAP => { return v * unit_tall(es, es.cx_st, fs, true); },
-        U_IC => { es.font_unit_used = true; return v * fs; },
+        U_IC => { return v * unit_ic_of(es, es.cx_st, fs); },
         U_RCH => { return v * unit_ch_of(es, es.root_st, es.root_fs); },
         U_REX => { return v * unit_tall(es, es.root_st, es.root_fs, false); },
         U_RCAP => { return v * unit_tall(es, es.root_st, es.root_fs, true); },
-        U_RIC => { es.font_unit_used = true; return v * es.root_fs; },
+        U_RIC => { return v * unit_ic_of(es, es.root_st, es.root_fs); },
         U_CQW => { return v * cq_unit(es, false); },
         U_CQH => { return v * cq_unit(es, true); },
         U_CQMIN => { let w = cq_unit(es, false); let h = cq_unit(es, true); return v * min(w, h); },
@@ -4465,7 +4632,7 @@ recursive fn css_calc_tok(es: Es&, t: VTok, fs: f64, base: f64) -> f64 {
     }
     if t.t != VT_FUNC { return 0.0; }
     let f = css_math_at(es, t.s);
-    if f == 22 || f == 23 { es.node_dependent = true; return css_sibling(es, f == 22); }
+    if f == 22 || f == 23 { es.node_dependent = true; es.sib_used = true; return css_sibling(es, f == 22); }
     if f == 25 { return css_random_eval_tok(es, t, fs, base); }
     if f == 26 { return css_mix_eval(es, t, fs, base); }
     let turn = es.calc_turn;
@@ -4684,6 +4851,9 @@ fn css_size_used(es: Es&, st: i64, v: CVal, size: f64, base: f64) -> f64 {
 // ------------------------------------------------------------ computed style
 fn sv(es: const Es&, st: i64, p: i64) -> CVal { return es.cvals[es.styles[st].values + p]; }
 fn s_kw(es: const Es&, st: i64, p: i64) -> i64 { let v = es.cvals[es.styles[st].values + p]; if v.k == CV_KW { return v.s; } return -1; }
+// The percentage a table takes from a width or height. A sum with lengths,
+// and functions such as min(), count as auto there.
+fn s_table_pct(es: const Es&, st: i64, p: i64) -> f64 { let v = sv(es, st, p); return if v.k == CV_LEN && v.a == 0.0 { max(0.0, v.b) } else { 0.0 }; }
 fn s_px(es: const Es&, st: i64, p: i64) -> f64 { return es.cvals[es.styles[st].values + p].a; }
 fn s_auto(es: const Es&, st: i64, p: i64) -> bool { let v = es.cvals[es.styles[st].values + p]; return v.k != CV_LEN && v.k != CV_CALC && v.k != CV_SIZE; }
 // Length with percentages of `base`; keywords are 0.
@@ -8129,16 +8299,6 @@ recursive fn style_under(es: Es&, n: i64, parent: i64) {
     es.mkeys.clear();
     es.mroots.clear();
     es.mhosts.clear();
-    if parent < 0 {
-        // Custom scrollbar tracks overlay the viewport in this renderer.
-        let pe = atom(es, "-webkit-scrollbar");
-        css_match_collect(es, n, pe);
-        es.root_custom_scrollbar = es.mlist.len > 0;
-        es.mlist.clear();
-        es.mkeys.clear();
-        es.mroots.clear();
-        es.mhosts.clear();
-    }
     motion_match(es, n, -1, n);
     es.hints.clear();
     style_hints(es, n);
@@ -9210,7 +9370,7 @@ fn svg_hints(es: Es&, n: i64) {
         if timing && str_eq_ascii(es, es.svg_names[i], "fill") { continue; }
         svg_hint(es, n, es.svg_names[i]);
     }
-    if (es.nodes[n].state & NS_DOM_IMAGE) == 0 && str_eq_ascii(es, es.nodes[n].name, "image") {
+    if (es.nodes[n].state & NS_DOM_IMAGE) == 0 && (svg_is(es, n, "image") || svg_is(es, n, "feImage")) {
         var a = attr_get(es, n, atom(es, "href"));
         if a < 0 { a = attr_get(es, n, atom(es, "xlink:href")); }
         if a >= 0 { let s = es.strs[a]; css_img(es, s.start, s.start + s.len); }
@@ -11189,6 +11349,7 @@ recursive fn style_set(es: Es&, st: i64, p: i64, v: CVal) {
         es.motion_inherits[p] = v.k == CV_KW && (v.s == W_INHERIT || v.s == W_UNSET && es.css_inh[p]);
     }
     style_put(es, st, p, v);
+    es.cx_flow = -1;
     if p == X_TEXT_INDENT && v.b >= 2.0 && (v.k == CV_DIM || v.k == CV_CALC) {
         let i = es.styles[st].values + p;
         let x = es.cvals[i];
@@ -11213,6 +11374,7 @@ recursive fn style_set(es: Es&, st: i64, p: i64, v: CVal) {
     }
 }
 recursive fn style_put(es: Es&, st: i64, p: i64, v: CVal) {
+    if (p == X_JUSTIFY_SELF || p == X_JUSTIFY_ITEMS) && v.k == CV_KW && v.s != W_AUTO && v.s != W_NORMAL && v.s != W_LEGACY { es.any_justify = true; }
     // An inline's specified color can equal its parent's normal color
     // and still override the first line's inherited color.
     if p == X_COLOR {
@@ -11275,6 +11437,7 @@ recursive fn style_put(es: Es&, st: i64, p: i64, v: CVal) {
     es.cx_st = st;
     es.cx_lh = st;
     es.cx_node = es.styles[st].node;
+    es.cx_flow = st;
     if p == X_FONT_SIZE { es.cx_st = parent; es.cx_lh = parent; } else { fs = s_fs(es, st); if p == X_LINE_HEIGHT { es.cx_lh = parent; } }
     if p == X_HYPHENATE_LIMIT_CHARS && v.k == CV_STR {
         // Resolve each integer in the list, retaining explicit auto values.
@@ -11707,6 +11870,7 @@ fn anchor_drop(es: Es&, st: i64) {
             es.vt.resize(mark);
         }
         style_put(es, st, p, plain);
+        es.cx_flow = -1;
     }
 }
 fn style_fix(es: Es&, st: i64, n: i64) {

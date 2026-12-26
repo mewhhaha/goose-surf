@@ -1100,6 +1100,28 @@ recursive fn svg_kids(es: Es&, n: i64, depth: i64) {
     var c = es.nodes[n].first;
     while c >= 0 { svg_el(es, c, depth); c = es.nodes[c].next; }
 }
+// The device pixels that the filters of element n read.
+recursive fn svg_filter_room(es: Es&, n: i64, st: i64, depth: i64) -> i64[4] {
+    let none: i64[4] = [es.cx0, es.cy0, es.cx1, es.cy1];
+    if !filter_scan(es, st, X_FILTER, true) { return none; }
+    let m = es.pm;
+    let box = svg_bbox(es, n, depth);
+    es.pm = m;
+    es.cx0 = none[0]; es.cy0 = none[1]; es.cx1 = none[2]; es.cy1 = none[3];
+    if !(box.w > 0.0 && box.h > 0.0) { return none; }
+    var x0 = 1.0e9; var y0 = 1.0e9; var x1 = -1.0e9; var y1 = -1.0e9;
+    for c in 4 {
+        let x = if (c & 1) == 1 { box.x + box.w } else { box.x };
+        let y = if c >= 2 { box.y + box.h } else { box.y };
+        let dx = m[0] * x + m[2] * y + m[4]; let dy = m[1] * x + m[3] * y + m[5];
+        x0 = min(x0, dx); y0 = min(y0, dy); x1 = max(x1, dx); y1 = max(y1, dy);
+    }
+    let most = 1000.0;
+    return [max(x0, (none[0] as f64) - most) as! i64, max(y0, (none[1] as f64) - most) as! i64,
+        min(x1, (none[2] as f64) + most) as! i64, min(y1, (none[3] as f64) + most) as! i64];
+}
+// How long a unit along an axis is on the screen, negative when it is mirrored.
+fn fx_scale(along: f64, across: f64) -> f64 { return if across == 0.0 { along } else { sqrt(along * along + across * across) }; }
 recursive fn svg_el(es: Es&, n: i64, depth: i64) {
     if es.nodes[n].kind != NK_ELEMENT || es.nodes[n].ns != 1 || depth > 40 { return; }
     let st = es.nodes[n].style;
@@ -1112,8 +1134,12 @@ recursive fn svg_el(es: Es&, n: i64, depth: i64) {
         s_kw(es, st, X_FILTER) != W_NONE || s_kw(es, st, X_MIX_BLEND_MODE) != W_NORMAL ||
         s_kw(es, st, X_ISOLATION) != W_AUTO || s_says(es, st, X_WILL_CHANGE, "opacity");
     if !whole { svg_body(es, n, st, depth); es.pm = m; return; }
-    let x0 = es.cx0; let y0 = es.cy0; let w = es.cx1 - x0; let h = es.cy1 - y0;
-    if op <= 0.0 || w <= 0 || h <= 0 { es.pm = m; return; }
+    let seen: i64[4] = [es.cx0, es.cy0, es.cx1, es.cy1];
+    if op <= 0.0 || seen[2] <= seen[0] || seen[3] <= seen[1] { es.pm = m; return; }
+    // A filter can move into sight what is out of it.
+    let room = svg_filter_room(es, n, st, depth);
+    let x0 = min(seen[0], room[0]); let y0 = min(seen[1], room[1]);
+    let w = max(seen[2], room[2]) - x0; let h = max(seen[3], room[3]) - y0;
     let v = layer_open(es, x0, y0, w, h);
     es.pm[4] -= x0 as f64;
     es.pm[5] -= y0 as f64;
@@ -1124,9 +1150,9 @@ recursive fn svg_el(es: Es&, n: i64, depth: i64) {
     let box = svg_bbox(es, n, depth);
     es.pm = mine;
     es.cx0 = 0; es.cy0 = 0; es.cx1 = w; es.cy1 = h;
-    es.flt = Flt { n: n, kx: sqrt(mine[0] * mine[0] + mine[1] * mine[1]), ky: sqrt(mine[2] * mine[2] + mine[3] * mine[3]), tx: mine[4], ty: mine[5], bx: box.x, by: box.y, bw: box.w, bh: box.h, vw: es.svg_w, vh: es.svg_h };
+    es.flt = Flt { n: n, kx: fx_scale(mine[0], mine[1]), ky: fx_scale(mine[3], mine[2]), tx: mine[4], ty: mine[5], bx: box.x, by: box.y, bw: box.w, bh: box.h, vw: es.svg_w, vh: es.svg_h };
     var flt_user = false;
-    if box.w <= 0.0 && box.h <= 0.0 && (svg_is(es, n, "g") || svg_is(es, n, "svg") || svg_is(es, n, "a")) && s_kw(es, st, X_FILTER) != W_NONE {
+    if box.w <= 0.0 && box.h <= 0.0 && (svg_is(es, n, "g") || svg_is(es, n, "svg") || svg_is(es, n, "a") || svg_is(es, n, "foreignObject")) && s_kw(es, st, X_FILTER) != W_NONE {
         let fn_ = svg_url(es, n, st, X_FILTER);
         if fn_ >= 0 && svg_is(es, fn_, "filter") && fx_says(es, fn_, "filterUnits", "userSpaceOnUse") { flt_user = true; }
     }
@@ -1136,7 +1162,7 @@ recursive fn svg_el(es: Es&, n: i64, depth: i64) {
     es.pm = mine;
     svg_mask_layer(es, n, st, box, w, h, depth);
     layer_close(es, v);
-    es.cx0 = x0; es.cy0 = y0; es.cx1 = x0 + w; es.cy1 = y0 + h;
+    es.cx0 = seen[0]; es.cy0 = seen[1]; es.cx1 = seen[2]; es.cy1 = seen[3];
     layer_onto(es, x0, y0, w, h, op, blend_mode(es, s_kw(es, st, X_MIX_BLEND_MODE)));
     es.pm = m;
 }
@@ -1274,13 +1300,21 @@ fn svg_graphic_size(es: Es&, n: i64) -> f64, f64 {
 }
 // Render embedded drawings in the parent's device space. Rasterizing first
 // would scale non-scaling strokes along with the rest of the picture.
-recursive fn svg_embedded(es: Es&, n: i64, root: i64, depth: i64) {
+recursive fn svg_embedded(es: Es&, n: i64, root: i64, into: Rect, depth: i64) {
     let iw, ih, ratio = svg_dimensions(es, root);
     if iw == 0.0 || ih == 0.0 { return; }
-    let w, h = svg_image_used(es, n, iw, ih, ratio);
+    var w, h = svg_image_used(es, n, iw, ih, ratio);
+    var x = svg_len(es, n, "x", es.svg_w, 0.0);
+    var y = svg_len(es, n, "y", es.svg_h, 0.0);
+    if into.w > 0.0 {
+        x = into.x; y = into.y; w = into.w; h = into.h;
+        if iw > 0.0 && ih > 0.0 && svg_ratio(es, root) <= 0.0 {
+            // A picture with only a size keeps its shape.
+            let sx, sy, ox, oy = svg_fit(es, n, iw, ih, w, h);
+            x += ox; y += oy; w = iw * sx; h = ih * sy;
+        }
+    }
     if w <= 0.0 || h <= 0.0 { return; }
-    let x = svg_len(es, n, "x", es.svg_w, 0.0);
-    let y = svg_len(es, n, "y", es.svg_h, 0.0);
     // Ordinarily the external root fits its own viewBox into this viewport.
     // With "none" stretch the intrinsic picture independently on each axis.
     var vw = w; var vh = h;
@@ -1291,6 +1325,12 @@ recursive fn svg_embedded(es: Es&, n: i64, root: i64, depth: i64) {
     } else if ratio > 0.0 && fit >= 0 && has_word(es, fit, "none") {
         vw = h * ratio;
     }
+    let ax = x; let ay = y; let aw = w; let ah = h;
+    if ratio > 0.0 && fit >= 0 && svg_ratio(es, root) > 0.0 && !has_word(es, fit, "none") {
+        // Where the element says that the whole picture goes.
+        let sx, sy, ox, oy = svg_fit(es, n, ratio, 1.0, w, h);
+        x += ox; y += oy; w = ratio * sx; h = sy; vw = w; vh = h;
+    }
     let page_w = es.vw; let page_h = es.vh;
     es.vw = vw; es.vh = vh;
     svg_style(es, root);
@@ -1298,13 +1338,15 @@ recursive fn svg_embedded(es: Es&, n: i64, root: i64, depth: i64) {
     let m = es.pm; let context = es.svg_context;
     let x0 = es.cx0; let y0 = es.cy0; let x1 = es.cx1; let y1 = es.cy1;
     es.svg_context = -1;
-    svg_clip_to(es, x, y, w, h);
+    svg_clip_to(es, ax, ay, aw, ah);
     pm_mul(es, w / vw, 0.0, 0.0, h / vh, x, y);
     svg_view(es, root, vw, vh, depth + 1);
     es.cx0 = x0; es.cy0 = y0; es.cx1 = x1; es.cy1 = y1;
     es.pm = m; es.svg_context = context;
 }
-recursive fn svg_image(es: Es&, n: i64, depth: i64) {
+recursive fn svg_image(es: Es&, n: i64, depth: i64) { svg_image_in(es, n, Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, depth); }
+// The picture of image element n, or of an feImage in the place it has.
+recursive fn svg_image_in(es: Es&, n: i64, into: Rect, depth: i64) {
     var drawing = -1;
     var img = -1;
     if (es.nodes[n].state & NS_DOM_IMAGE) != 0 {
@@ -1327,7 +1369,7 @@ recursive fn svg_image(es: Es&, n: i64, depth: i64) {
         let view = es.svg_view_node;
         let frag = es.node_svg_frag.get(n);
         es.svg_view_node = if frag { svg_view_el(es, drawing, frag) } else { -1 };
-        svg_embedded(es, n, drawing, depth);
+        svg_embedded(es, n, drawing, into, depth);
         es.svg_images.resize(es.svg_images.len - 1);
         es.svg_view_node = view;
         return;
@@ -1335,8 +1377,9 @@ recursive fn svg_image(es: Es&, n: i64, depth: i64) {
     if img < 0 { return; }
     img = svg_oriented_image(es, n, img);
     let m = es.imgs[img];
-    let x = svg_len(es, n, "x", es.svg_w, 0.0); let y = svg_len(es, n, "y", es.svg_h, 0.0);
-    let w, h = svg_image_used(es, n, m.w as f64, m.h as f64, (m.w as f64) / (m.h as f64));
+    var x = svg_len(es, n, "x", es.svg_w, 0.0); var y = svg_len(es, n, "y", es.svg_h, 0.0);
+    var w, h = svg_image_used(es, n, m.w as f64, m.h as f64, (m.w as f64) / (m.h as f64));
+    if into.w > 0.0 { x = into.x; y = into.y; w = into.w; h = into.h; }
     if w <= 0.0 || h <= 0.0 { return; }
     let sx, sy, ox, oy = svg_fit(es, n, m.w as f64, m.h as f64, w, h);
     let p = es.pm;
@@ -1431,12 +1474,11 @@ recursive fn svg_view(es: Es&, n: i64, w: f64, h: f64, depth: i64) {
         // The outermost svg has a CSS box with two independent edges.
         // Nested SVG establishes a single clipping viewport.
         if depth == 0 && b >= 0 && es.boxes[b].kind == BX_REPL {
-            let clip_x = s_kw(es, st, X_OVERFLOW_X) != W_VISIBLE;
-            let clip_y = s_kw(es, st, X_OVERFLOW_Y) != W_VISIBLE;
-            if clip_x && clip_y {
-                let margins = clip_margins(es, b);
-                svg_clip_to(es, -margins[3], -margins[0], w + margins[1] + margins[3], h + margins[0] + margins[2]);
-            } else if clip_x || clip_y {
+            let m = picture_edges(es, b);
+            let clip_x = m[1] < PICTURE_OPEN;
+            let clip_y = m[0] < PICTURE_OPEN;
+            if clip_x && clip_y { svg_clip_to(es, -m[3], -m[0], w + m[1] + m[3], h + m[0] + m[2]); }
+            else if clip_x || clip_y {
                 svg_clip_to(es, 0.0, 0.0, w, h);
                 if !clip_x { es.cx0 = x0; es.cx1 = x1; }
                 if !clip_y { es.cy0 = y0; es.cy1 = y1; }

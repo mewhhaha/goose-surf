@@ -351,6 +351,11 @@ K.tabStartsAt = (n, at = AT_IT) => {
   tabAt = at;
 };
 const tabStartsAt = K.tabStartsAt;
+// What the keys scroll from while nothing has the focus.
+K.pressedNear = () => {
+  if (!tabFrom || !$.connected(tabFrom) || docOf(tabFrom) !== document) return null;
+  return tabAt === PAST_IT ? flatUp(tabFrom) : tabFrom;
+};
 K.keepTabPlace = (node, moving) => {
   if (!tabFrom || (moving && (tabFrom !== node || tabAt === AT_IT)) || !(K.shadows ? flatHas(node, tabFrom) : $.contains(node, tabFrom))) return;
   const up = flatUp(node);

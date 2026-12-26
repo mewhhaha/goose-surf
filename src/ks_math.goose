@@ -356,7 +356,12 @@ fn math_hint(es: Es&, n: i64, name: const u8[:], prop: i64) {
     es.vt.resize(mark);
     if !ok { return; }
     let m = es.decls.len;
+    // vi and vb go by the writing mode that it inherits.
+    let up = style_parent(es, n);
+    let flow = es.cx_flow;
+    es.cx_flow = if up >= 0 { es.nodes[up].style as i64 } else { -1 };
     css_decl(es, atom(es, name), lo, hi, false);
+    es.cx_flow = flow;
     for j in m..es.decls.len { let d = es.decls[j]; if d.prop == prop { style_hint(es, prop, d.v); } }
     es.decls.resize(m);
 }

@@ -1113,6 +1113,7 @@ fn grad_parse(es: Es&, source: VTok, w: f64, h: f64, st: i64) -> Grad {
             if q.t == VT_FUNC && col_is(es, q.s) {
                 es.col_cur = s_color_own(es, st);
                 es.col_night = s_night(es, st);
+                es.col_st = st;
                 let raw = col_token(es, q);
                 if raw.ok {
                     let legacy = raw.sp == CS_SRGB || raw.sp == CS_HSL || raw.sp == CS_HWB;
@@ -1289,12 +1290,15 @@ fn box_part(es: const Es&, b: i64, r: Rect, how: i64) -> Rect {
     if how == 2 { t += lb_pt(es, q); rt += lb_pr(es, q); bt += lb_pb(es, q); l += lb_pl(es, q); }
     return Rect { x: r.x + l, y: r.y + t, w: max(0.0, r.w - l - rt), h: max(0.0, r.h - t - bt) };
 }
-// Which box of its own a value names: 0 border, 1 padding, 2 content, 3 none of them.
+// Which box of its own a value names: 0 border, 1 padding, 2 content, 3 none of
+// them, 4 only its text, 5 only its borders, 6 both of those.
 fn named_box(es: const Es&, st: i64, p: i64, k: i64) -> i64 {
     if list_is(es, st, p, k, "padding-box") { return 1; }
     if list_is(es, st, p, k, "content-box") || list_is(es, st, p, k, "fill-box") { return 2; }
     if list_is(es, st, p, k, "no-clip") { return 3; }
     if list_is(es, st, p, k, "text") { return 4; }
+    if list_is(es, st, p, k, "border-area") { return 5; }
+    if list_is(es, st, p, k, "border-area text") { return 6; }
     return 0;
 }
 fn shape_part(es: const Es&, b: i64, s: const Shape&, how: i64) -> Shape {
@@ -1317,8 +1321,30 @@ fn cells_filled(es: const Es&, b: i64) -> i64 {
     let sparse = kind == BX_COL && es.tinfo[id].cells_n < es.tinfo[id].nc * es.tinfo[id].nr;
     return if sparse || table_spacing(es, tbl) > 0.0 || table_rowspacing(es, tbl) > 0.0 { id } else { -1 };
 }
+// Does image k of box b's background, or its colour with the last, move with
+// what is scrolled in the box?
+fn background_local(es: Es&, b: i64, k: i64) -> bool {
+    if b < 0 || es.boxes[b].node < 0 || !list_is(es, es.boxes[b].st, X_BACKGROUND_ATTACHMENT, k, "local") { return false; }
+    return clips_content(es, b) && b != es.root_box;
+}
+// The border box of box b around all of what it scrolls, for a border box r.
+fn scrolled_box(es: Es&, b: i64, r: Rect) -> Rect {
+    let n = es.boxes[b].node as i64;
+    let rx, ry = scroll_room(es, b);
+    let back = scrolls_back(es, b, true);
+    let x0, _x1 = scroll_span(rx, back & 1 != 0);
+    let y0, _y1 = scroll_span(ry, back & 2 != 0);
+    return Rect { x: r.x + x0 - nd_sx(es, n), y: r.y + y0 - nd_sy(es, n), w: r.w + rx, h: r.h + ry };
+}
+// Fill or draw in shape c and in box part how of a scrolled background only.
+fn clip_scrolled(es: Es&, b: i64, r: Rect, how: i64) {
+    if how != 2 { return; }
+    let p = box_part(es, b, scrolled_box(es, b, r), 2);
+    es.cx0 = max(es.cx0, r0(dev_x(es, p.x)) as! i64); es.cx1 = min(es.cx1, r0(dev_x(es, p.x + p.w)) as! i64);
+    es.cy0 = max(es.cy0, r0(dev_y(es, p.y)) as! i64); es.cy1 = min(es.cy1, r0(dev_y(es, p.y + p.h)) as! i64);
+}
 // A box's background: its colour and images, in a shape.
-fn draw_backgrounds(es: Es&, b: i64, s: const Shape&, r: Rect) {
+recursive fn draw_backgrounds(es: Es&, b: i64, s: const Shape&, r: Rect) {
     let st = es.boxes[b].st;
     let color = s_color(es, st, X_BACKGROUND_COLOR);
     let images = sv(es, st, X_BACKGROUND_IMAGE).k == CV_STR;
@@ -1371,30 +1397,52 @@ fn draw_backgrounds(es: Es&, b: i64, s: const Shape&, r: Rect) {
     }
     if !images {
         let clip_v = sv(es, st, X_BACKGROUND_CLIP);
-        if clip_v.k == CV_KW && clip_v.a == (W_BORDER_BOX as f64) {
+        if clip_v.k == CV_KW && clip_v.a == (W_BORDER_BOX as f64) && !background_local(es, b, 0) {
             fill_shape(es, s, color, 1.0);
             return;
         }
     }
     let last = if images { list_len(es, st, X_BACKGROUND_IMAGE) - 1 } else { 0 };
     let how = named_box(es, st, X_BACKGROUND_CLIP, last);
-    if how == 4 { draw_text_background(es, b, s, r, color); return; }
-    let c = shape_part(es, b, s, how);
-    fill_shape(es, c, color, 1.0);
+    if how >= 4 {
+        if images { draw_layers(es, b, b, s, r, false, color); }
+        else { draw_masked_layer(es, b, b, s, r, -1, how, color, 0); }
+        return;
+    }
+    if (color & 255) != 0 {
+        let ox0 = es.cx0; let oy0 = es.cy0; let ox1 = es.cx1; let oy1 = es.cy1;
+        var part = how;
+        if background_local(es, b, last) { clip_scrolled(es, b, r, how); part = 1; }
+        let c = shape_part(es, b, s, part);
+        fill_shape(es, c, color, 1.0);
+        es.cx0 = ox0; es.cy0 = oy0; es.cx1 = ox1; es.cy1 = oy1;
+    }
     if images { draw_layers(es, b, b, s, r, false); }
 }
-// A background that shows through the letters only.
-fn draw_text_background(es: Es&, b: i64, s: const Shape&, r: Rect, color: i64) {
-    let x0 = max(es.cx0, floor(s.x0) as! i64); let y0 = max(es.cy0, floor(s.y0) as! i64);
-    let w = min(es.cx1, ceil_f(s.x1) as! i64) - x0; let h = min(es.cy1, ceil_f(s.y1) as! i64) - y0;
-    if w <= 0 || h <= 0 { return; }
-    let fx = x0 as f64; let fy = y0 as f64;
-    let v = layer_open(es, x0, y0, w, h);
-    var in_ = s;
-    in_.x0 -= fx; in_.x1 -= fx; in_.y0 -= fy; in_.y1 -= fy;
-    fill_shape(es, in_, color, 1.0);
-    draw_layers(es, b, b, in_, r, false);
-    let v2 = layer_open(es, 0, 0, w, h);
+// Everything a box's borders cover, in black, for a background that shows
+// only there. What colour they have themselves doesn't matter.
+fn draw_border_mask(es: Es&, b: i64, s: const Shape&, r: Rect) {
+    let q = es.boxes[b];
+    let st = q.st;
+    if sv(es, st, X_BORDER_SHAPE).k == CV_STR {
+        let paths = border_paths(es, b, r);
+        let outer, inner, _side, ok = rounded_edges(es, st, paths);
+        if ok && !paths.vector {
+            let edge = device_contour(es, outer);
+            let hole = device_contour(es, inner);
+            fill_ring(es, edge, hole, 255, 1.0);
+        } else { draw_vector_border(es, st, paths, true); }
+        return;
+    }
+    var f = Sides { w: [lb_bt(es, q) * es.p_s, lb_br(es, q) * es.p_s, lb_bb(es, q) * es.p_s, lb_bl(es, q) * es.p_s] };
+    for j in 4 {
+        if f.w[j] > 0.0 { f.w[j] = max(1.0, floor(f.w[j])); }
+        f.k[j] = s_kw(es, st, X_BORDER_TOP_STYLE + j);
+        f.c[j] = 255;
+    }
+    draw_sides(es, f, s);
+}
+fn draw_text_mask(es: Es&, b: i64, w: i64, h: i64) {
     for i in es.dl.len {
         let d = es.dl[i];
         if d.k != 2 { continue; }
@@ -1410,23 +1458,52 @@ fn draw_text_background(es: Es&, b: i64, s: const Shape&, r: Rect, color: i64) {
         draw_text(es, st, f.s, f.n, text_ink_x(es, f, st, q.ax + f.x), q.ay + f.base, 255, 1.0, 0.0);
         es.text_mask = false;
     }
+}
+// A background's colour and its image k, if any, that show through the text
+// or in the borders only.
+recursive fn draw_masked_layer(es: Es&, b: i64, from: i64, s: const Shape&, r: Rect, k: i64, how: i64, color: i64, mode: i64) {
+    let x0 = max(es.cx0, floor(s.x0) as! i64); let y0 = max(es.cy0, floor(s.y0) as! i64);
+    let w = min(es.cx1, ceil_f(s.x1) as! i64) - x0; let h = min(es.cy1, ceil_f(s.y1) as! i64) - y0;
+    if w <= 0 || h <= 0 { return; }
+    let fx = x0 as f64; let fy = y0 as f64;
+    let v = layer_open(es, x0, y0, w, h);
+    var in_ = s;
+    in_.x0 -= fx; in_.x1 -= fx; in_.y0 -= fy; in_.y1 -= fy;
+    // The last image blends with the colour below it, the others with
+    // what is on the page already.
+    let under = (color & 255) != 0;
+    if under { fill_shape(es, in_, color, 1.0); }
+    if k >= 0 { draw_layer(es, es.boxes[b].st, from, false, k, in_, r, if under { mode } else { 0 }); }
+    let v2 = layer_open(es, 0, 0, w, h);
+    if how != 5 { draw_text_mask(es, b, w, h); }
+    es.cx0 = 0; es.cy0 = 0; es.cx1 = w; es.cy1 = h;
+    if how >= 5 { draw_border_mask(es, b, in_, r); }
     layer_close(es, v2);
-    for i in w * h { let a = es.la[es.la_at + i] as f64; let k = es.lay[i * 4 + 3] as f64; es.la[es.la_at + i] = (a * k / 255.0 + 0.5) as! u8; }
+    for i in w * h { let a = es.la[es.la_at + i] as f64; let m = es.lay[i * 4 + 3] as f64; es.la[es.la_at + i] = (a * m / 255.0 + 0.5) as! u8; }
     layer_close(es, v);
-    es.cx0 = x0; es.cy0 = y0; es.cx1 = x0 + w; es.cy1 = y0 + h;
-    layer_onto(es, x0, y0, w, h, 1.0, 0);
+    layer_onto(es, x0, y0, w, h, 1.0, if under { 0 } else { mode });
 }
 // The images of box b's background, the last first. Their places are of box
-// `from`, at the rectangle r.
-recursive fn draw_layers(es: Es&, b: i64, from: i64, s: const Shape&, r: Rect, canvas: bool) {
+// `from`, at the rectangle r. `color` is for below the last, if that one shows
+// only in part of the box.
+recursive fn draw_layers(es: Es&, b: i64, from: i64, s: const Shape&, r: Rect, canvas: bool, color: i64 = 0) {
     let st = es.boxes[b].st;
-    var k = list_len(es, st, X_BACKGROUND_IMAGE) - 1;
+    let last = list_len(es, st, X_BACKGROUND_IMAGE) - 1;
+    var k = last;
     while k >= 0 {
         let how = named_box(es, st, X_BACKGROUND_CLIP, k);
-        var c = s;
-        if !canvas { c = shape_part(es, b, s, how); }
         let mode = list_mode(es, st, k);
-        draw_layer(es, st, from, false, k, c, r, mode);
+        if how >= 4 && !canvas { draw_masked_layer(es, b, from, s, r, k, how, if k == last { color } else { 0 }, mode); }
+        else {
+            var c = s;
+            let local = !canvas && from == b && background_local(es, b, k);
+            if !canvas { c = shape_part(es, b, s, if local { 1 } else { how }); }
+            let ox0 = es.cx0; let oy0 = es.cy0; let ox1 = es.cx1; let oy1 = es.cy1;
+            if local { clip_scrolled(es, b, r, how); }
+            let at = if local { scrolled_box(es, b, r) } else { r };
+            draw_layer(es, st, from, false, k, c, at, mode);
+            es.cx0 = ox0; es.cy0 = oy0; es.cx1 = ox1; es.cy1 = oy1;
+        }
         k -= 1;
     }
 }
@@ -2250,9 +2327,9 @@ fn vector_border_hit(es: Es&, st: i64, paths: const BorderPaths&, x: f64, y: f64
     if cv_contains(es, stroked, x, y) { return !inner; }
     return inside;
 }
-fn draw_vector_border(es: Es&, st: i64, paths: const BorderPaths&) {
-    let bg = s_color(es, st, X_BACKGROUND_COLOR);
-    let color = s_color(es, st, X_BORDER_TOP_COLOR + paths.side);
+fn draw_vector_border(es: Es&, st: i64, paths: const BorderPaths&, mask: bool = false) {
+    let bg = if mask || named_box(es, st, X_BACKGROUND_CLIP, list_len(es, st, X_BACKGROUND_IMAGE) - 1) >= 4 { 0 } else { s_color(es, st, X_BACKGROUND_COLOR) };
+    let color = if mask { 255 } else { s_color(es, st, X_BORDER_TOP_COLOR + paths.side) };
     let odd = border_segments(es, st, paths, 0, false, false);
     if paths.count == 1 {
         if (bg & 255) != 0 { segs_fill(es, odd, Paint { k: 1, c: bg }, 1.0); }
@@ -2686,7 +2763,7 @@ fn shadow_of(es: Es&, st: i64, t: VTok) -> f64, f64, f64, i64 {
     return l[0], l[1], l[2], c;
 }
 // Applies a filter property to the w x h pixels being painted.
-fn filter_layer(es: Es&, st: i64, prop: i64, w: i64, h: i64) {
+recursive fn filter_layer(es: Es&, st: i64, prop: i64, w: i64, h: i64) {
     let v = sv(es, st, prop);
     if v.k != CV_STR { return; }
     let mark = es.vt.len;
@@ -3127,6 +3204,7 @@ recursive fn paint_effects_opacity(es: Es&, b: i64, lo: i64, hi: i64, opacity: f
        s_kw(es, st, X_CLIP_PATH) == W_NONE &&
        s_kw(es, st, X_MASK_IMAGE) == W_NONE {
         var need_iso = false;
+        let root = holds_backdrop(es, st);
         var b_opaque = -1;
         for i in lo..hi {
             let d = es.dl[i];
@@ -3139,7 +3217,7 @@ recursive fn paint_effects_opacity(es: Es&, b: i64, lo: i64, hi: i64, opacity: f
                             need_iso = true;
                             break;
                         }
-                        if d.k == 4 && db != b && s_kw(es, dst, X_BACKDROP_FILTER) != W_NONE {
+                        if d.k == 4 && db != b && root && s_kw(es, dst, X_BACKDROP_FILTER) != W_NONE {
                             if b_opaque < 0 {
                                 let bs = box_shape(es, b, q.ax, q.ay, q.w, q.h);
                                 let ok_bg = !es.in_layer && lo < hi && es.dl[lo].k == 1 && es.dl[lo].box == b &&
@@ -3209,7 +3287,7 @@ recursive fn paint_effects_opacity(es: Es&, b: i64, lo: i64, hi: i64, opacity: f
     if !canvas && bytes <= 524288 && !(lb_tf(es, q) >= 0 && es.in_layer) &&
        (!es.in_layer || es.in_replace > 0 || es.raster_motion.contains(node)) &&
        !filter_has_url(es, st, X_FILTER) && local_clip_path(es, st) && local_mask(es, st) {
-        revision = raster_revision(es, b, lo, hi, !es.in_layer || es.in_replace > 0);
+        if holds_backdrop(es, st) || !sees_behind(es, lo, hi) { revision = raster_revision(es, b, lo, hi, !es.in_layer || es.in_replace > 0); }
     }
     if revision >= 0 {
         sync_raster_layers(es);
@@ -3271,12 +3349,15 @@ recursive fn paint_effects_opacity(es: Es&, b: i64, lo: i64, hi: i64, opacity: f
     }
     let base_was = es.clip_base;
     if more > 0 { es.clip_base = max(q.clip, 0); }
+    let through = es.any_backdrop && !holds_backdrop(es, st);
+    if through { es.behind.push(Behind { at: es.fb_at, fb: v.fb, la: v.la, x: v.x, y: v.y, s: v.s, w: v.w, h: v.h, solid: !v.was, t: TForm { parent: -1, clip: 0 } }); }
     if replace >= 0 || resize_slot >= 0 || probe_changed { es.in_replace += 1; }
     if promote_slot >= 0 || immediate_new { es.in_promote += 1; }
     paint_range(es, lo, hi);
     if promote_slot >= 0 || immediate_new { es.in_promote -= 1; }
     if replace >= 0 || resize_slot >= 0 || probe_changed { es.in_replace -= 1; }
     es.clip_base = base_was;
+    if through { es.behind.resize(es.behind.len - 1); }
     flt_of(es, b, lo, hi);
     filter_layer(es, st, X_FILTER, w, h);
     let base = es.cv_cov.len;
@@ -3374,7 +3455,7 @@ fn flt_of(es: Es&, b: i64, lo: i64, hi: i64) {
         let a0, b0, a1, b1 = some_bounds(es, lo, hi, lb_tf(es, q), b);
         x0 = min(x0, a0); y0 = min(y0, b0); x1 = max(x1, a1); y1 = max(y1, b1);
     }
-    es.flt = Flt { n: q.node, kx: es.p_s, ky: es.p_s, tx: dev_x(es, q.ax), ty: dev_y(es, q.ay), bx: x0 - q.ax, by: y0 - q.ay, bw: x1 - x0, bh: y1 - y0, vw: es.vw, vh: es.vh };
+    es.flt = Flt { n: q.node, kx: es.p_s, ky: es.p_s, tx: dev_x(es, q.ax), ty: dev_y(es, q.ay), bx: x0 - q.ax, by: y0 - q.ay, bw: x1 - x0, bh: y1 - y0, vw: r.w, vh: r.h };
 }
 // True when a filter property contains only blur(...) functions (or no functions).
 fn filter_is_pure_blur(es: Es&, st: i64, prop: i64) -> bool {
@@ -3429,6 +3510,49 @@ fn fb_rect_uniform(es: const Es&, fb_at: i64, pw: i64, x0: i64, y0: i64, w: i64,
     }
     return true;
 }
+// Puts what a layer lies over behind the w x h pixels being painted, which
+// are the part of layer `at` from device pixel (x0, y0) on.
+fn paint_behind(es: Es&, at: i64, v: View, x0: i64, y0: i64, w: i64, h: i64) {
+    for y in h { for x in w {
+        let i = y * w + x;
+        var left = 1.0 - (es.la[es.la_at + i] as f64) / 255.0;
+        if left <= 0.0 { continue; }
+        var sum: f64[3] = [0.0; 3];
+        for c in 3 { sum[c] = (es.fb[es.fb_at + i * 3 + c] as f64) * (1.0 - left); }
+        var px = v.x + ((x + x0) as f64 + 0.5) / v.s;
+        var py = v.y + ((y + y0) as f64 + 0.5) / v.s;
+        var layer = at;
+        var k = es.behind.len - 1;
+        while k >= 0 && left > 0.0 && es.behind[k].at == layer {
+            let b = es.behind[k];
+            px, py = tf_map(b.t, px, py);
+            // The four pixels around that place.
+            let fx = (px - b.x) * b.s - 0.5; let fy = (py - b.y) * b.s - 0.5;
+            if !(fx > -2.0 && fy > -2.0 && fx < (b.w as f64) + 1.0 && fy < (b.h as f64) + 1.0) { break; }
+            let ix = floor(fx + 0.0001) as! i64; let iy = floor(fy + 0.0001) as! i64;
+            let ax = max(0.0, fx - (ix as f64)); let ay = max(0.0, fy - (iy as f64));
+            var got: f64[4] = [0.0; 4];
+            for q in 4 {
+                let qx = max(0, min(b.w - 1, ix + (q & 1))); let qy = max(0, min(b.h - 1, iy + (q >> 1)));
+                let part = (if (q & 1) == 1 { ax } else { 1.0 - ax }) * (if q >= 2 { ay } else { 1.0 - ay });
+                if part <= 0.0 { continue; }
+                let from = qy * b.w + qx;
+                let a = part * (if b.solid { 1.0 } else { (es.la[b.la + from] as f64) / 255.0 });
+                for c in 3 { got[c] += (es.fb[b.fb + from * 3 + c] as f64) * a; }
+                got[3] += a;
+            }
+            for c in 3 { sum[c] += got[c] * left; }
+            left *= max(0.0, 1.0 - got[3]);
+            if b.solid { break; }
+            layer = b.fb;
+            k -= 1;
+        }
+        let a = 1.0 - left;
+        if a <= 0.0 { continue; }
+        for c in 3 { es.fb[es.fb_at + i * 3 + c] = clamp8(sum[c] / a) as! u8; }
+        es.la[es.la_at + i] = clamp8(a * 255.0) as! u8;
+    } }
+}
 // What is behind box b, through its backdrop-filter.
 fn backdrop(es: Es&, b: i64) {
     let q = es.boxes[b];
@@ -3470,10 +3594,10 @@ fn backdrop(es: Es&, b: i64) {
     if solid {
         let dla = es.la[es.la_at..es.la_at + w * h];
         for i in w * h { dla[i] = 255; }
-    }
+    } else if es.behind.len > 0 && es.behind[es.behind.len - 1].at == v.fb { paint_behind(es, v.fb, v, x0, y0, w, h); }
     // SVG filter regions use coordinates relative to the copied layer.
     let saved = es.flt;
-    es.flt = Flt { n: q.node, kx: es.p_s, ky: es.p_s, tx: dev_x(es, q.ax), ty: dev_y(es, q.ay), bx: area.x - q.ax, by: area.y - q.ay, bw: area.w, bh: area.h, vw: es.vw, vh: es.vh };
+    es.flt = Flt { n: q.node, kx: es.p_s, ky: es.p_s, tx: dev_x(es, q.ax), ty: dev_y(es, q.ay), bx: area.x - q.ax, by: area.y - q.ay, bw: area.w, bh: area.h, vw: area.w, vh: area.h, hot: true };
     filter_layer(es, q.st, X_BACKDROP_FILTER, w, h);
     es.flt = saved;
     let cbase = es.cv_cov.len;

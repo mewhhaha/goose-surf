@@ -671,6 +671,16 @@ fn touch_tree(es: Es&, parent: i64, n: i64, gone: bool) {
     while prev_el >= 0 && es.nodes[prev_el].kind != NK_ELEMENT { prev_el = es.nodes[prev_el].prev; }
     var next_el: i64 = es.nodes[n].next;
     while next_el >= 0 && es.nodes[next_el].kind != NK_ELEMENT { next_el = es.nodes[next_el].next; }
+    // sibling-count() of them all changes, and what's inside a container
+    // follows what its query asks.
+    if es.sib_query { es.sd_full = true; return; }
+    if es.sib_used {
+        var s = es.nodes[parent].first;
+        while s >= 0 {
+            if es.nodes[s].kind == NK_ELEMENT && s != n { style_mark(es, s); }
+            s = es.nodes[s].next;
+        }
+    }
     let empty = es.sx_empty && prev_el < 0 && next_el < 0;
     if empty {
         if !sx_empty_in_anc && !es.rule_stale { style_mark_anim(es, parent); }

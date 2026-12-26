@@ -263,7 +263,7 @@ recursive fn table_columns(es: Es&, b: i64, id: i64, sp: f64) {
             let st = es.boxes[x].st;
             let least = width_prop(es, x, X_MIN_WIDTH, -1.0);
             if least > 0.0 { c.lo = max(c.lo, least); c.hi = max(c.hi, least); }
-            if s_pct(es, st, X_WIDTH) { c.pct = max(0.0, sv(es, st, X_WIDTH).b); }
+            if s_pct(es, st, X_WIDTH) { c.pct = s_table_pct(es, st, X_WIDTH); }
             else { let w = width_prop(es, x, X_WIDTH, -1.0); if w >= 0.0 { c.hi = max(c.lo, w); c.lo = if w > 0.0 && false { w } else { c.lo }; c.fixed = true; } }
         }
         es.tc.push(c);
@@ -301,7 +301,7 @@ recursive fn table_columns(es: Es&, b: i64, id: i64, sp: f64) {
             var fixed = false;
             var pct = 0.0;
             if !anon {
-                if s_pct(es, st, X_WIDTH) { pct = max(0.0, sv(es, st, X_WIDTH).b); }
+                if s_pct(es, st, X_WIDTH) { pct = s_table_pct(es, st, X_WIDTH); }
                 else {
                     let w = width_prop(es, g.box, X_WIDTH, -1.0);
                     if w >= 0.0 { hi = r0(w); fixed = true; if es.quirks && attr_has(es, es.boxes[g.box].node, atom(es, "nowrap")) { lo = max(lo, hi); } }
@@ -516,6 +516,16 @@ fn lay_captions(es: Es&, b: i64, y0: f64, bottom: bool) -> f64 {
     }
     return y - y0;
 }
+// How high the captions of table b are, once it has been laid out.
+fn table_captions(es: const Es&, b: i64) -> f64 {
+    var sum = 0.0;
+    var c = es.boxes[b].first;
+    while c >= 0 {
+        if is_caption(es, c) { sum += es.boxes[c].h + bx_mt(es, c) + bx_mb(es, c); }
+        c = es.boxes[c].next;
+    }
+    return sum;
+}
 // The baseline of a cell's content: with no line of text in it, the bottom of
 // what there is, and -1 for nothing at all.
 fn cell_baseline(es: Es&, c: i64) -> f64 {
@@ -543,7 +553,7 @@ recursive fn lay_table(es: Es&, b: i64, cw: f64, ch0: f64) -> f64 {
     var ch = ch0;
     // a height it is made to have has room for them too
     if ch >= 0.0 && bx_lh(es, b) >= 0.0 { ch = max(0.0, ch - cap_t - lay_captions(es, b, 0.0, true)); }
-    if !es.boxes[b].anon { let least = height_prop(es, b, X_MIN_HEIGHT, -1.0); if least > 0.0 { ch = max(ch, least - vedge(es, b)); } }
+    if !es.boxes[b].anon && bx_lh(es, b) != MEASURE_CONTENT { let least = height_prop(es, b, X_MIN_HEIGHT, -1.0); if least > 0.0 { ch = max(ch, least - vedge(es, b)); } }
     var vis_cols: i64 = 0;
     for i in t.nc { if !col_collapsed(es, t, i) { vis_cols += 1; } }
     let inner = max(0.0, cw - sp * (if vis_cols > 0 { (vis_cols + 1) as f64 } else { 0.0 }));
@@ -553,7 +563,7 @@ recursive fn lay_table(es: Es&, b: i64, cw: f64, ch0: f64) -> f64 {
             for k in 2 {
                 let x = es.tcols[t.cols + i * 2 + 1 - k];
                 if x < 0 { continue; }
-                if s_pct(es, es.boxes[x].st, X_WIDTH) { c.pct = max(0.0, sv(es, es.boxes[x].st, X_WIDTH).b); c.fixed = false; }
+                if s_pct(es, es.boxes[x].st, X_WIDTH) { c.pct = s_table_pct(es, es.boxes[x].st, X_WIDTH); c.fixed = false; }
                 else { let w = width_prop(es, x, X_WIDTH, -1.0); if w >= 0.0 { c.lo = w; c.hi = w; c.fixed = true; } }
             }
             es.tc.push(c);
@@ -565,7 +575,7 @@ recursive fn lay_table(es: Es&, b: i64, cw: f64, ch0: f64) -> f64 {
             let gst = es.boxes[g.box].st;
             for k in m + g.c..m + g.c + g.cs {
                 if es.tc[k].fixed || es.tc[k].pct > 0.0 { continue; }
-                if s_pct(es, gst, X_WIDTH) { es.tc[k].pct = sv(es, gst, X_WIDTH).b / (g.cs as f64); if g.cs == 1 && s_kw(es, gst, X_BOX_SIZING) != W_BORDER_BOX { es.tc[k].over = hedge(es, g.box); } }
+                if s_pct(es, gst, X_WIDTH) { es.tc[k].pct = s_table_pct(es, gst, X_WIDTH) / (g.cs as f64); if g.cs == 1 && s_kw(es, gst, X_BOX_SIZING) != W_BORDER_BOX { es.tc[k].over = hedge(es, g.box); } }
                 else { let w = width_prop(es, g.box, X_WIDTH, -1.0); if w >= 0.0 { let one = max(0.0, w - sp * ((g.cs - 1) as f64)) / (g.cs as f64); es.tc[k].lo = one; es.tc[k].hi = one; es.tc[k].fixed = true; } }
             }
         }
@@ -594,7 +604,7 @@ recursive fn lay_table(es: Es&, b: i64, cw: f64, ch0: f64) -> f64 {
         var pct = 0.0;
         let rst = es.boxes[row].st;
         if !es.boxes[row].anon {
-            if s_pct(es, rst, X_HEIGHT) { pct = sv(es, rst, X_HEIGHT).b; }
+            if s_pct(es, rst, X_HEIGHT) { pct = s_table_pct(es, rst, X_HEIGHT); }
             else if !s_auto(es, rst, X_HEIGHT) { h = s_len(es, rst, X_HEIGHT, 0.0); given = 1; }
         }
         es.gt.push(GTrack { mink: given, minv: 0.0, maxk: 0, maxv: 0.0, base: h, limit: pct });
@@ -614,7 +624,7 @@ recursive fn lay_table(es: Es&, b: i64, cw: f64, ch0: f64) -> f64 {
         if g.rs == 1 && any_vis_col {
             let h = q.h;
             if !q.anon {
-                if s_pct(es, q.st, X_HEIGHT) { es.gt[k].limit = max(es.gt[k].limit, sv(es, q.st, X_HEIGHT).b); }
+                if s_pct(es, q.st, X_HEIGHT) { es.gt[k].limit = max(es.gt[k].limit, s_table_pct(es, q.st, X_HEIGHT)); }
                 else if !s_auto(es, q.st, X_HEIGHT) { es.gt[k].mink = 1; }
             }
             es.gt[k].base = max(es.gt[k].base, h);
