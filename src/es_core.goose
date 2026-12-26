@@ -589,8 +589,9 @@ struct HeapMark { objs: i64 = 0, props: i64 = 0, accessors: i64 = 0, els: i64 = 
 // A native function that calls a script over and over takes one of these when it
 // has what it needs, and asks between the calls (between_calls). Anything newer
 // that it still holds then has to be on the stack. Where the older data ends is
-// only noted at the first check, as most natives are done before that.
-struct CallPace { objs: i64, left: i64 = PACE_CALLS, every: i64 = PACE_CALLS, limit: i64 = 0, weight: i64 = 0, before: HeapMark = HeapMark {} }
+// only noted once the calls have added something, as most natives are done
+// before that.
+struct CallPace { objs: i64, els: i64, start: i64 = 0, left: i64 = PACE_CALLS, every: i64 = PACE_CALLS, limit: i64 = 0, weight: i64 = 0, before: HeapMark = HeapMark {} }
 const PACE_CALLS: i64 = 64; // look at the memory after so many calls, or up to 8 times as many when little is added
 struct TextRange { lo: i64, hi: i64 }
 // A custom property registered by @property or by script (syntax and initial
@@ -1129,11 +1130,11 @@ root struct Es {
     gc_free: i64 = -1, gc_next: i64 = 0, gc_bytes_min: i64 = 0, gc_started: bool = false,
     gc_strings: bool[>..] = [], gc_str_min: i64 = 1, gc_str_max: i64 = 0, gc_text_size: i64 = 0,
     gc_units_at: i64 = 0, gc_left: TextRange[>..] = [], gc_spans: TextRange[>..] = [], gc_roomy: bool = false,
-    gc_spare: i64 = 0, gc_pin: HeapMark = HeapMark {}, gc_seen: HeapMark = HeapMark {}, gc_pinned: bool = false, gc_tight: bool = false,
+    gc_spare: i64 = 0, gc_pin: HeapMark = HeapMark {}, gc_seen: HeapMark = HeapMark {}, gc_pinned: bool = false, gc_inside: bool = false, gc_tight: bool = false,
     // Strings from here on, and the recycled IDs in text_given from
     // text_given_at on, can come from compiled code. See text_adopt.
     text_seen: i64 = 0, text_given: i64[>..] = [], text_given_at: i64 = 0,
-    gc_candidates: i64[>..] = [], gc_text_free: i64[>..] = [], gc_drop: u64[>..] = [],
+    gc_candidates: i64[>..] = [], gc_text_free: i64[>..] = [], gc_text_later: i64[>..] = [], gc_drop: u64[>..] = [],
     gc_host: bool = false,
     gc_susp: i64[>..] = [], gc_await: i64[>..] = [],
     gc_env: i64[>..] = [], gc_tables: i64[>..] = [],

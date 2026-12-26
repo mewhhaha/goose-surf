@@ -98,6 +98,7 @@ const JIT_REQ_CLASS_OP: i64 = 65;    // class ops
 
 var jit_sync_gen: i64 = 1;
 fn jit_free_strs() -> i64 { return es_jit_free_strs(); }
+fn jit_take_strs() { let none: i64[1] = [0]; es_jit_give_strs(none[0..0]); }
 fn jit_on_gc() { jit_sync_gen += 1; es_jit_invalidate(0); }
 fn jit_on_script_gc() {
     jit_sync_gen += 1;
