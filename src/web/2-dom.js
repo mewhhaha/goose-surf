@@ -179,7 +179,11 @@ const insertInto = (parent, node, before, quiet, moving = false) => {
   if (name === 'script' && $.connected(parent)) K.script(parent);
   else if (name === 'style' && $.connected(parent)) K.style(parent);
   if ($.connected(parent)) inserted(list,batch,moving);
-  else if (batch) {
+  else if (name && $.closest(parent, 'form')) {
+    const radios = list.flatMap(c => $.kind(c) === 1 ? [c, ...$.first(c) ? $.query(c, 'input:checked', true) : []] : []).filter(c => $.state(c) & 1 && isRadio(c));
+    if (radios.length) oneOfEach(radios);
+  }
+  if (batch && !$.connected(parent)) {
     if (faceReactions) for (const c of list) for (const el of customTree(c)) ceFormState(batch, el);
     if (faceReactions && list.some(isFormLegend)) ceFieldset(batch, parent);
     ceFlush(batch);
@@ -245,7 +249,7 @@ const inserted = (list,batch,moving) => {
   for (const node of list) {
     if ($.kind(node) !== 1) continue;
     const all = batch || K.shadows || contents ? customTree(node) :
-        $.first(node) ? [node, ...$.query(node, 'script,style,link,img,image,video,audio,animate,animateMotion,animateTransform,set,iframe,frame,object,embed,meta,geolocation,usermedia,install,[autofocus],form[toolname],input:checked,details[open][name]', true)] : [node];
+        $.first(node) ? [node, ...$.query(node, 'script,style,link,img,image,video,audio,animate,animateMotion,animateTransform,set,iframe,frame,object,embed,meta,geolocation,usermedia,install,[autofocus],form[toolname],input:checked,input[value],details[open][name]', true)] : [node];
     for (const el of all) {
       const n = $.name(el);
       if ($.attr(el,'autofocus')!==null) K.offerAutofocus(el);
@@ -287,6 +291,7 @@ const nowIn = (el, n) => {
     else if (n === 'audio' || n === 'video') { K.media(el); if (n === 'video' && $.attr(el, 'poster')) K.image(el); }
     else if (n === 'style') K.style(el);
     else if (n === 'form' && $.attr(el, 'toolname') !== null) K.formToolTouched?.();
+    else if (n === 'input') K.checkParsed(el);
 };
 const customName = el => { const n = $.name(el); return n.includes('-') ? n : $.attr(el, 'is') || n; };
 const replaceAll = (parent, node) => {
@@ -1398,8 +1403,10 @@ const attrChanged = (el, n, old, v, ns) => {
     if (n === 'popover' && $.ns(el) === 0) K.popoverChanged(el, old, v);
     if (K.shadows) { if (n === 'slot') { const p = $.parent(el), sr = p && $.kind(p) === 1 ? $.shadow(p, false) : null; if (sr) assignSlots(sr); } else if (n === 'name' && t === 'slot') assignSlots($.root(el)); }
     if ((t === 'input' || t === 'textarea' || t === 'select') &&
-        /^(type|value|checked|required|disabled|readonly|multiple|pattern|min|max|step|minlength|maxlength|name|form|size)$/.test(n))
+        /^(type|value|checked|required|disabled|readonly|multiple|pattern|min|max|step|minlength|maxlength|name|form|size)$/.test(n)) {
       K.constraintChanged(el);
+      if (t === 'input' && (n === 'name' || n === 'form')) K.radioRegrouped(el);
+    }
     // setting an inline handler's attribute replaces the handler
     if (n[0] === 'o' && n[1] === 'n' && `on${n.slice(2)}` in el) {
       const type = n.slice(2), win = /^(body|frameset)$/.test(t) && BODY_EVENTS.has(type) ? G : el, h = win[HAND];

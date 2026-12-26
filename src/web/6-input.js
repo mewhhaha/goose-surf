@@ -425,7 +425,12 @@ K.focus = (n, o) => {
   const switchWindow = (n || o?.mouse) && K.realms && K.focusOwner.current !== K;
   // Repeating focus on the active element needs no geometry read.
   if (n && old === n && !switchWindow && !K.frameKey(n) && !$.partAt(3)) return;
-  if (n && !focusable(n, true)) return;
+  if (n && !focusable(n, true)) {
+    // A label that can't have the focus itself passes it on.
+    const c = !o?.mouse && $.name(n) === 'label' && $.ns(n) === 0 && labelControl(n);
+    if (c && focusable(c, true)) K.focus(c, o);
+    return;
+  }
   if (n && old === n && K.frameKey(n)) { K.focusFrame(n); return; }
   if (switchWindow) {
     K.focusWindow();
@@ -438,6 +443,7 @@ K.focus = (n, o) => {
   // shown to have it, unless it was a mouse that gave it to what isn't typed in
   const seen = !!n && (o && o.focusVisible !== undefined ? !!o.focusVisible : isEditable(n) || n.isContentEditable || !!K.keyed || (!(o && o.mouse) && !K.pointed));
   if (old) {
+    keyReleased();
     if (composing?.n === old) endComposition();
     const history = undoStacks.get(old);
     if (history) history.group = null;
@@ -461,7 +467,6 @@ K.focus = (n, o) => {
   if (K.frameKey(n)) K.focusFrame(n);
   else if (!switchWindow && (K.inFrame || K.frameCount())) $.post('focus', '{}');
   if (isEditable(n)) {
-    hide(n, FOCUSV, n.value);
     if (selecting) {
       selecting = null;
       const p = $.parent(n);
@@ -475,7 +480,8 @@ K.focus = (n, o) => {
     const cur = selRange0();
     if (!cur || !$.contains(n, cur.startContainer)) placeCaretStart(n);
   }
-  if (!(o && o.preventScroll)) {
+  // What was pressed is in sight, but the whole of a select has to be to open.
+  if (!(o && (o.preventScroll || o.mouse && $.name(n) !== 'select'))) {
     if (isEditable(n)) {
       const r = editRange(n);
       revealCaret(n, r.dir === 'backward' ? r.start : r.end, true);
@@ -525,16 +531,9 @@ const hasActivation = n => {
   if (t === 'summary') { const d = $.parent(n); return !!d && $.name(d) === 'details' && $.ns(d) === 0 && $.kids(d, true).find(c => $.name(c) === 'summary' && $.ns(c) === 0) === n; }
   return false;
 };
-const activationTarget = (n, bubbles) => {
-  if (!bubbles) return $.kind(n) === 1 && hasActivation(n) ? n : null;
-  for (n = $.kind(n) === 1 ? n : $.parent(n); n && $.kind(n) === 1; n = $.parent(n)) {
-    // A label for nothing leaves the click to what it is in.
-    if (hasActivation(n) && !($.name(n) === 'label' && $.ns(n) === 0 && !labelControl(n))) return n;
-  }
-  return null;
-};
+const ACTIVE_TAGS = new Set(['a', 'area', 'button', 'input', 'label', 'summary']);
 const FORWARDED = ['pointerId', 'pointerType', 'isPrimary', 'clientX', 'clientY', 'screenX', 'screenY', 'button', 'buttons', 'altKey', 'ctrlKey', 'metaKey', 'shiftKey'];
-const isInteractive = n => { const t = $.name(n); return ['button', 'details', 'embed', 'iframe', 'label', 'select', 'textarea'].includes(t) || (t === 'input' && n.type !== 'hidden') || (t === 'a' && $.attr(n, 'href') !== null) || ((t === 'audio' || t === 'video') && $.attr(n, 'controls') !== null) || ((t === 'img' || t === 'object') && $.attr(n, 'usemap') !== null); };
+const isInteractive = n => { if ($.ns(n) !== 0) return $.ns(n) === 1 && $.name(n) === 'a' && ($.attr(n, 'href') ?? $.attr(n, 'xlink:href')) !== null; const t = $.name(n); return ['button', 'details', 'embed', 'iframe', 'label', 'select', 'textarea'].includes(t) || (t === 'input' && n.type !== 'hidden') || (t === 'a' && $.attr(n, 'href') !== null) || ((t === 'audio' || t === 'video') && $.attr(n, 'controls') !== null) || (t === 'img' && $.attr(n, 'usemap') !== null); };
 const toggleInput = (n, trusted = true) => { syncControl(n, trusted); fire(n, new Event('input', { bubbles: true, composed: true })); fireSimple(n, 'change', true); };
 // CDP can commit a value without synthesizing keystrokes or a click.
 // Validate the whole selection before changing any option.
@@ -586,31 +585,46 @@ K.click = (target, ev, trusted, onLabel = false) => {
     if (ownSummary(target)) target.open = !target.open;
     return true;
   }
-  const a = activationTarget(target, ev.bubbles);
-  if (!a) return send();
-  if (trusted && ['input', 'button', 'select', 'textarea'].includes($.name(a)) && $.disabled(a) && a === target) return true;
-  let t = $.name(a) === 'input' || $.name(a) === 'button' ? a.type : '';
+  const path = [];
+  for (let n = $.kind(target) === 1 ? target : $.parent(target); n && $.kind(n) === 1; n = $.parent(n)) {
+    if (n !== target && !ev.bubbles) break;
+    if (ACTIVE_TAGS.has($.name(n)) || isPermissionTag($.name(n))) path.push(n);
+  }
+  if (!path.length) return send();
+  const a = path.find(n => hasActivation(n) && !($.name(n) === 'label' && !labelControl(n)));
+  if (trusted && a === target && ['input', 'button', 'select', 'textarea'].includes($.name(a)) && $.disabled(a)) return true;
+  let t = a && $.name(a) === 'input' && $.ns(a) === 0 ? a.type : '';
   let undo = null;
-  if ($.name(a) === 'input' && (t === 'checkbox' || t === 'radio')) {
+  if (t === 'checkbox' || t === 'radio') {
     if (trusted && $.disabled(a)) return send();
     const before = a.checked, ind = a.indeterminate, prev = t === 'radio' ? radioGroup(a).find(r => r.checked) : null;
     if (t === 'checkbox') { a.checked = !before; a.indeterminate = false; } else a.checked = true;
     undo = () => { a.checked = before; a.indeterminate = ind; if (prev) prev.checked = true; };
     if (!send()) { undo(); return false; }
-    if (a.checked !== before && $.connected(a)) toggleInput(a, trusted);
+    if (a.type !== t) { if (clickWorks(a, target, ev, trusted)) return true; }
+    else if (a.checked !== before && $.connected(a)) toggleInput(a, trusted);
     return true;
   }
   if (!send()) return false;
-  t = $.name(a) === 'input' || $.name(a) === 'button' ? a.type : '';
+  for (const n of path) if (clickWorks(n, target, ev, trusted)) break;
+  return true;
+};
+// What a click does at one of the elements it went through, now that all have heard
+// of it. False if it does nothing there, or leaves the click to what the element is in.
+const clickWorks = (a, target, ev, trusted) => {
+  if ($.ns(a) !== 0 && !($.ns(a) === 1 && $.name(a) === 'a')) return false;
+  const t = $.name(a) === 'input' || $.name(a) === 'button' ? a.type : '';
   switch ($.name(a)) {
     case 'geolocation': case 'usermedia':
       if (trusted) K.requestFeature(a);
-      break;
+      return true;
     case 'a': case 'area': {
+      const link = $.attr(a, 'href') ?? $.attr(a, 'xlink:href');
+      if (link === null) return false;
       if (richHost(a)) return true;
-      const href = resolved($.attr(a, 'href') ?? $.attr(a, 'xlink:href'));
+      const href = resolved(link);
       if (href === null) return true;
-      const to = $.attr(a, 'target') || '';
+      const to = targetOf(a, $.attr(a, 'target'));
       const name = $.attr(a, 'download');
       if (name !== null) {
         const download = {url:href,name};
@@ -631,7 +645,7 @@ K.click = (target, ev, trusted, onLabel = false) => {
     }
     case 'input': case 'button':
       if ($.disabled(a)) return true;
-      if ($.name(a) === 'button' && $.attr(a, 'commandfor') !== null && !(formOf(a) && lc($.attr(a, 'type') || '') !== 'button')) { K.buttonWorks(a, target); return true; }
+      if ($.name(a) === 'button' && $.attr(a, 'commandfor') !== null && !(formOf(a) && lc($.attr(a, 'type') || '') !== 'button')) { K.buttonWorks(a, target); return false; }
       if (t === 'submit' || t === 'image') {
         const f = formOf(a);
         if (f) {
@@ -649,21 +663,30 @@ K.click = (target, ev, trusted, onLabel = false) => {
         const form = formOf(a);
         if (form) { resetForm(form, true); return true; }
       }
-      if (t === 'file' && $.name(a) === 'input') $.fileChooser(a, $.attr(a, 'multiple') !== null);
       if ($.attr(a, 'popovertarget') !== null) K.buttonWorks(a, target);
+      if (t !== 'file' || $.name(a) !== 'input') return false;
+      $.fileChooser(a, $.attr(a, 'multiple') !== null);
       return true;
     case 'label': {
-      const c = a.control;
-      if (!c || c === target || $.contains(c, target)) return true;
+      const c = labelControl(a);
+      // A label for nothing leaves the click to what it is in.
+      if (!c) return false;
+      if (c === target || $.contains(c, target)) return true;
       for (let n = target; n && n !== a; n = $.parent(n)) if (isInteractive(n)) return true;
       if ($.disabled(c)) return true;
       if (trusted) { K.focus(c); if ($.name(c) === 'select' && !isList(c)) openSelect(c); }
       K.click(c, new PointerEvent('click', { bubbles: true, cancelable: true, composed: true, view: G, detail: ev.detail, ...FORWARDED.reduce((o, k) => ({ ...o, [k]: ev[k] }), {}) }), trusted);
       return true;
     }
-    case 'summary': { const d = $.parent(a); if (d && $.name(d) === 'details' && $.kids(d, true).find(c => $.name(c) === 'summary') === a) { d.open = !d.open; } return true; }
+    case 'summary': {
+      if (!hasActivation(a)) return false;
+      for (let n = target; n && n !== a; n = $.parent(n)) if (isInteractive(n)) return false;
+      const d = $.parent(a);
+      d.open = !d.open;
+      return true;
+    }
   }
-  return true;
+  return false;
 };
 
 // ------------------------------------------------------------------ forms
@@ -675,6 +698,14 @@ const isSubmitButton = n => {
   return false;
 };
 const BUILDING = $.symbol('building'), CLICKED = $.symbol('clicked');
+// A textarea's value with the lines it is shown in, if it asks for that.
+const hardWrapped = n => {
+  const v = n.value;
+  if (lc($.attr(n, 'wrap') || '') !== 'hard' || !v || !$.connected(n)) return v;
+  let out = '', from = 0;
+  for (const at of $.rangeRect(n, -1, 0)) { out += v.slice(from, at) + '\n'; from = at; }
+  return out + v.slice(from);
+};
 // The names and values a form sends; null while it is already at it.
 K.formEntries = (form, submitter, encoding = 'UTF-8') => {
   if (form[BUILDING]) return null;
@@ -694,7 +725,7 @@ K.formEntries = (form, submitter, encoding = 'UTF-8') => {
       else if (type === 'checkbox' || type === 'radio') add(name, $.attr(c, 'value') ?? 'on');
       else if (type === 'file') { const fs = c[FILES] || []; if (!fs.length) add(name, makeFile('', '', 'application/octet-stream')); for (const f of fs) add(name, f); }
       else if (type === 'hidden' && lc(name) === '_charset_') add(name, encoding);
-      else add(name, c.value);
+      else add(name, t === 'textarea' ? hardWrapped(c) : c.value);
       const dir = $.attr(c, 'dirname');
       if (dir && (t === 'textarea' || /^(hidden|text|search|tel|url|email|password|submit|reset|button)$/.test(type))) add(dir, $.matches(c, ':dir(rtl)') ? 'rtl' : 'ltr');
     }
@@ -710,9 +741,24 @@ const urlencoded = (list, encoding) => {
   const one = s => (encoding === 'UTF-8' || !/[^\0-\x7f]/.test(s) ? encodeForm(s) : encodedText(s, encoding).replace(/[^*\-.0-9A-Z_a-z ]/g, c => hexByte(c.charCodeAt(0))).replace(/ /g, '+'));
   return list.map(([k, v]) => one(crlf(k)) + '=' + one(crlf(isWebBlob(v) ? v.name : v))).join('&');
 };
+// The name of the window a link or form opens in, its own or the document's base's.
+const targetOf = (n, name) => {
+  if (name === null) name = $.attr($.query(docOf(n), 'base[target]', false) ?? n, 'target');
+  return !name ? '' : /[\t\n\r]/.test(name) && name.includes('<') ? '_blank' : name;
+};
+// The keeper of the window whose document a node is in now, if there is one.
+const homeOf = n => {
+  const d = docOf(n);
+  if (d === G.document) return K;
+  let top = K;
+  while (top.frameParent && !top.frameParent.left) top = top.frameParent;
+  return top.homeOf(d);
+};
 // Only the latest planned submission to a given browsing context runs.
-const plannedForms = new Map();
-K.submitForm = (form, btn, user = false) => {
+const plannedForms = new Map(), PLANNED = $.symbol('planned submission');
+K.submitForm = (form, btn, user = false, asked = false) => {
+  const home = homeOf(form);
+  if (home !== K) { home?.submitForm(form, btn, user, asked); return; }
   if (!$.connected(form) || !K.may('forms')) return;
   K.formSent(form);
   const at = (n, d) => (btn && $.attr(btn, 'form' + n) !== null ? $.attr(btn, 'form' + n) : $.attr(form, n)) ?? d;
@@ -726,12 +772,16 @@ K.submitForm = (form, btn, user = false) => {
   if (method === 'dialog') { const d = $.closest(form, 'dialog'); if (d && $.attr(d, 'open') !== null) closeDialog(d, btn ? (btn[CLICKED] && btn.type === 'image' ? btn[CLICKED].join() : $.attr(btn, 'value')) : null, null); return; }
   let u = resolveURL(at('action', '') || K.url);
   if (!u) return;
-  const target = at('target', '') || '', go = o => {
+  const target = targetOf(form, at('target', null)), go = o => {
     const to = lc(target), url = hrefOf(u), source = btn || form;
     const self = !to || to === '_self' || !K.inFrame && (to === '_top' || to === '_parent');
     const key = self ? G : to === '_blank' ? o : target;
     if (self && !user && !K.loadComplete && !plannedForms.has(key)) o.replace = true;
+    // What submit() planned while the page heard of the click or the submission never comes.
+    if (asked) for (const [k, was] of plannedForms) if (was === form[PLANNED]) plannedForms.delete(k);
     plannedForms.set(key,o);
+    if (!self && !url.startsWith('javascript:')) { const n = K.frameElements().find(x => K.namesFrame(x, target)); if (n) frameOf(n)?.[INNER]?.dropURL?.(); }
+    hide(form, PLANNED, o);
     // The request bytes are fixed. The target's navigate event, in
     // contrast, observes a fresh entry list when its task runs.
     const entries = method === 'post' && u.scheme !== 'javascript' ? () => K.formEntries(form,btn,encoding) : null;
@@ -802,7 +852,7 @@ K.requestSubmit = (form, btn, user = false) => {
     if ($.attr(form, 'novalidate') === null && !(btn && $.attr(btn, 'formnovalidate') !== null) &&
         !validateControls(controls, true)) return;
     const run = K.formRuns(form);
-    if (fire(form, new SubmitEvent('submit', { bubbles: true, cancelable: true, submitter: btn, agentInvoked: !!run })) && $.connected(form)) K.submitForm(form, btn, user);
+    if (fire(form, new SubmitEvent('submit', { bubbles: true, cancelable: true, composed: true, submitter: btn, agentInvoked: !!run })) && $.connected(form)) K.submitForm(form, btn, user, true);
     if (run && K.formRuns(form) === run) run.settle();
   } finally { hide(form, SUBMITTING, false); }
 };
@@ -1006,7 +1056,7 @@ const recordControlUndo = (n, inputType) => {
   const r = editRange(n);
   if (inputType === 'insertText' && h.group === 'insertText' && h.undo.length &&
       r.start === r.end && r.start === h.caret) return;
-  h.undo.push({ value: n.value, start: r.start, end: r.end });
+  h.undo.push({ value: rawValue(n), start: r.start, end: r.end });
   if (h.undo.length > 100) h.undo.shift();
   h.redo.length = 0;
   h.group = inputType === 'insertText' ? 'insertText' : null;
@@ -1025,10 +1075,11 @@ const runHistory = (n, redo, fromExec = false) => {
     if (!fromExec && !fire(n, new InputEvent('beforeinput', { bubbles: true, cancelable: true, composed: true, data: null, inputType }))) return false;
     h.group = null;
     const r = editRange(n);
-    to.push({ value: n.value, start: r.start, end: r.end });
+    to.push({ value: rawValue(n), start: r.start, end: r.end });
     const snap = from.pop();
+    userEdits(n);
     $.setValue(n, snap.value);
-    hide(n, DIRTY, true); hide(n, EDITED, true); syncControl(n);
+    syncControl(n);
     caret(n, snap.start, snap.end);
     revealCaret(n, snap.end);
     fire(n, new InputEvent('input', { bubbles: true, composed: true, data: null, inputType }));
@@ -1474,14 +1525,24 @@ const editControl = (n, s, e, text, inputType, data, fromExec = false) => {
   if ($.attr(n, 'readonly') !== null || $.disabled(n)) return false;
   if (!fromExec && !fire(n, new InputEvent('beforeinput', { bubbles: true, cancelable: true, composed: true, data, inputType }))) return false;
   if (!fromExec && (inputType === 'insertText' || inputType === 'insertLineBreak') && !fire(n, K.newTextEvent('textInput', { bubbles: true, cancelable: true, composed: true, view: G, data: data ?? '\n' }))) return false;
-  recordControlUndo(n, inputType);
   const v = rawValue(n);
+  if ($.name(n) === 'input' && n.type === 'number' && text) {
+    text = numberChars(v.slice(0, s), text, v.slice(e));
+    if (!text && s === e) return false;
+  }
+  recordControlUndo(n, inputType);
   const mx = $.name(n) === 'textarea' || TEXTY.includes(n.type) || n.type === 'email' ? n.maxLength : -1;
-  if (text && mx >= 0) text = text.slice(0, Math.max(0, mx - (v.length - (e - s))));
+  if (text && mx >= 0) {
+    let room = Math.max(0, mx - (v.length - (e - s)));
+    // Never half of a character.
+    if (room < text.length && /^[\ud800-\udbff][\udc00-\udfff]$/.test(text.slice(room - 1, room + 1))) room--;
+    text = text.slice(0, room);
+  }
   if ($.name(n) === 'input') text = text.replace(/[\r\n]+/g, '');
+  userEdits(n);
   $.setValue(n, v.slice(0, s) + text + v.slice(e));
   editValueRanges(n, s, e, text.length);
-  hide(n, DIRTY, true); hide(n, EDITED, true); syncControl(n);
+  syncControl(n);
   caret(n, s + text.length);
   historyOf(n).caret = s + text.length;
   revealCaret(n, s + text.length);
@@ -1624,15 +1685,15 @@ K.composition = (p,commit = false) => {
   if ($.attr(n,'readonly') !== null || $.disabled(n)) return false;
   let {start,end} = composing || editRange(n);
   if (p.replacementStart >= 0 && p.replacementEnd >= p.replacementStart) {
-    start = Math.min(n.value.length,p.replacementStart);
-    end = Math.min(n.value.length,p.replacementEnd);
+    start = Math.min(rawValue(n).length,p.replacementStart);
+    end = Math.min(rawValue(n).length,p.replacementEnd);
   }
   const text = $.name(n) === 'input' ? p.text.replace(/[\r\n]+/g,'') : p.text;
   const initial = !composing;
   if (!text && initial) return true;
   caret(n,start,end);
   if (initial) {
-    compositionEvent(n,'compositionstart',n.value.slice(start,end));
+    compositionEvent(n,'compositionstart',rawValue(n).slice(start,end));
     if ($.focus() !== n) return false;
   }
   const c = composing = {n,start,end:start+text.length,text};
@@ -1642,9 +1703,10 @@ K.composition = (p,commit = false) => {
   fire(n,new InputEvent('beforeinput',{...init,data:text}));
   if (composing !== c) return false;
   if (initial) recordControlUndo(n,init.inputType);
-  $.setValue(n,n.value.slice(0,start)+text+n.value.slice(end));
+  const was = rawValue(n);
+  userEdits(n);
+  $.setValue(n,was.slice(0,start)+text+was.slice(end));
   editValueRanges(n, start, end, text.length);
-  hide(n,DIRTY,true); hide(n,EDITED,true);
   const position = k => start + Math.min(text.length,Math.max(0,k ?? text.length));
   caret(n,position(p.selectionStart),position(p.selectionEnd));
   fire(n,new InputEvent('input',{...init,data:text || null}));
@@ -1799,6 +1861,9 @@ K.execCommand = (c, v) => {
 
 // --------------------------------------------------------------- keyboard
 const MOVE = { ArrowLeft: 1, ArrowRight: 1, ArrowUp: 1, ArrowDown: 1, Home: 1, End: 1 };
+// Is the element with the focus :active because the space bar is held down on it?
+let keyPressed = false;
+const keyReleased = () => { if (keyPressed) { keyPressed = false; $.press(null); } };
 const keyInit = p => ({ [HIT_PSEUDO]: partPseudo($.partAt(3)), bubbles: true, cancelable: true, composed: true, view: G, key: p.key || '', code: p.code || '', location: p.location || 0, repeat: !!p.autoRepeat, altKey: !!(p.modifiers & 1), ctrlKey: !!(p.modifiers & 2), metaKey: !!(p.modifiers & 4), shiftKey: !!(p.modifiers & 8), keyCode: p.windowsVirtualKeyCode || 0, which: p.windowsVirtualKeyCode || 0 });
 const keyTarget = () => { const part = $.partAt(3); return part ? $.parent(part) : $.focus() || document.body || document.documentElement; };
 const charKey = (p, text) => {
@@ -1831,7 +1896,7 @@ const defaultKey = p => {
     editRich(richHost(n), () => { editCommand(cmd, ''); }, it, null, null, true);
     return;
   }
-  if (mod && (lc(k) === 'c' || lc(k) === 'x') && n) { if (isEditable(n)) { const r = editRange(n); K.clip = n.value.slice(r.start, r.end); if (lc(k) === 'x') editControl(n, r.start, r.end, '', 'deleteByCut', null); } else { K.clip = theSelection.toString(); if (lc(k) === 'x' && richHost(n)) editRich(richHost(n), () => { editCommand('delete', ''); }, 'deleteByCut', null); } return; }
+  if (mod && (lc(k) === 'c' || lc(k) === 'x') && n) { if (isEditable(n)) { const r = editRange(n); K.clip = rawValue(n).slice(r.start, r.end); if (lc(k) === 'x') editControl(n, r.start, r.end, '', 'deleteByCut', null); } else { K.clip = theSelection.toString(); if (lc(k) === 'x' && richHost(n)) editRich(richHost(n), () => { editCommand('delete', ''); }, 'deleteByCut', null); } return; }
   if (mod && lc(k) === 'v') { if (K.clip) K.insertText(K.clip); return; }
   if (k === 'Tab') return K.advanceTab(n, !!(p.modifiers & 8));
   if (groupArrow(n, p)) return;
@@ -1886,7 +1951,7 @@ const defaultKey = p => {
     return;
   }
   if (n && isEditable(n) && MOVE[k]) {
-    const r = editRange(n), v = n.value, fwd = k === 'ArrowRight' || k === 'ArrowDown' || k === 'End';
+    const r = editRange(n), v = rawValue(n), fwd = k === 'ArrowRight' || k === 'ArrowDown' || k === 'End';
     const back = r.dir === 'backward', anchor = back ? r.end : r.start, head = back ? r.start : r.end;
     let to;
     if (k === 'Home') { to = !mod && $.name(n) === 'textarea' ? v.lastIndexOf('\n', head - 1) + 1 : 0; }
@@ -1965,6 +2030,7 @@ K.key = p => {
   const init = keyInit(p);
   if (p.type === 'char') { if (p.text && !keyHeld) charKey(p, p.text); return; }
   if (p.type === 'keyUp') {
+    if (p.key === ' ') keyReleased();
     const t = keyTarget();
     const ok = fire(t, new KeyboardEvent('keyup', init));
     const n = $.focus();
@@ -1976,7 +2042,10 @@ K.key = p => {
   keyHeld = !fire(keyTarget(), new KeyboardEvent('keydown', init));
   if (keyHeld) return;
   if (partKey(p)) { keyHeld = true; return; }
-  if (p.key === ' ' && $.focus() === on) spaced = on;
+  if (p.key === ' ' && $.focus() === on) {
+    spaced = on;
+    if (on && !$.disabled(on) && $.ns(on) === 0 && (['button', 'summary'].includes($.name(on)) || $.name(on) === 'input' && !TYPED.includes(on.type) && on.type !== 'range')) { $.press(null, false, on); keyPressed = true; }
+  }
   if (activateAccessKey(p)) { keyHeld = true; return; }
   if (selectKey(p)) { keyHeld = true; return; }
   if (p.text && !(p.modifiers & 6 && p.text !== '\r')) charKey(p, p.text);
@@ -2029,9 +2098,11 @@ const applyCapture = (id,p,end = false) => {
   }
   return next;
 };
+// The control of the label around an element, which is :hover and :active with it.
+const labeledBy = n => { const l = n && $.closest(n, 'label'); return l && $.ns(l) === 0 ? labelControl(l) : null; };
 const hover = (t, p) => {
   const inPicker = p?.[HIT_PICKER] || false;
-  if (over === t && overPicker !== inPicker) $.hover(t, inPicker);
+  if (over === t && overPicker !== inPicker) $.hover(t, inPicker, labeledBy(t));
   overPicker = inPicker;
   // A removed target can be reinserted before the next layout. Keep the
   // old entry only if it still belongs to the last surviving ancestor.
@@ -2042,7 +2113,7 @@ const hover = (t, p) => {
   p = {...p, button:'none', [HIT_PSEUDO]:null};
   const a = overChain.filter(n => (old || n !== over) && $.connected(n)), b = chain(t);
   over = t; overChain = b.slice();
-  $.hover(t, inPicker);
+  $.hover(t, inPicker, labeledBy(t));
   if (old) { fire(old, pointer('pointerout', p, { relatedTarget: t })); fire(old, new MouseEvent('mouseout', mouseInit(p, { relatedTarget: t }))); }
   // Many elements can be left and entered at once, and few pages listen.
   const crossed = (kind, list, but, relatedTarget) => {
@@ -2432,7 +2503,8 @@ K.mouse = (p, hosted = false) => {
     downAt = { t, x: p.x, y: p.y, label: !!p[HIT_LABEL], part: p[HIT_PART], pseudo: p[HIT_PSEUDO] };
     K.keyed = false; K.moused = true;
     pointers.set(1,{current:null,next:null,info:{cancelable:false}});
-    $.press(t, p[HIT_PICKER] || false);
+    keyPressed = false;
+    $.press(t, p[HIT_PICKER] || false, labeledBy(t));
     $.partAt(2, p[HIT_PART] || null);
     quiet = !fire(t, pointer('pointerdown', p));
     lightDown(t, p);

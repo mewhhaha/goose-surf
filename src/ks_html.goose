@@ -424,7 +424,7 @@ fn h_put(es: Es&, n: i64) {
         if (str_eq_ascii(es, name, "input") || str_eq_ascii(es, name, "select") ||
             str_eq_ascii(es, name, "textarea") || str_eq_ascii(es, name, "button") ||
             str_eq_ascii(es, name, "fieldset") || str_eq_ascii(es, name, "output") ||
-            str_eq_ascii(es, name, "object")) && !node_contains(es, f, p) &&
+            str_eq_ascii(es, name, "object") || str_eq_ascii(es, name, "img")) && !node_contains(es, f, p) &&
            !h_in_template(es) && node_root(es, f) == node_root(es, p) {
             parsed_form_insert(es, n, f);
         }
@@ -528,6 +528,17 @@ fn h_create(es: Es&, name: i64) -> i64 {
     h_seen(es, n, c, name);
     return n;
 }
+// Is there an image to load, or a value that may not fit the pattern or type?
+fn h_input_seen(es: Es&, n: i64) -> bool {
+    let kind = attr_get(es, n, A_TYPE);
+    if attr_has(es, n, A_VALUE_ATTR) {
+        if attr_has(es, n, atom(es, "pattern")) { return true; }
+        for t in ["email", "url", "number", "date", "time", "month", "week", "datetime-local"] {
+            if kind >= 0 && str_is_nocase(es, kind, t) { return true; }
+        }
+    }
+    return kind >= 0 && str_is_nocase(es, kind, "image");
+}
 // Elements the prelude has work to do for once they are in the document.
 fn h_seen(es: Es&, n: i64, c: i64, name: i64) {
     if es.h.frag && !es.h.live { return; }
@@ -535,7 +546,7 @@ fn h_seen(es: Es&, n: i64, c: i64, name: i64) {
     if c == 0 { let s = es.strs[name]; for i in s.len { if es.units[s.start + i] == '-' { dash = true; } } }
     if dash || c == HT_LINK || c == HT_IMG || c == HT_IFRAME || c == HT_FRAME || c == HT_STYLE || c == HT_META || c == HT_OBJECT || c == HT_EMBED || c == HT_CANVAS ||
        permission_control(name) || name == A_VIDEO || name == A_SOURCE || str_eq_ascii(es, name, "audio") || str_eq_ascii(es, name, "track") || attr_has(es, n, es.hp_is) || attr_has(es, n, es.hp_autofocus) ||
-       (c == HT_INPUT && str_is_nocase(es, max(attr_get(es, n, A_TYPE), A_EMPTY), "image")) { es.hp_seen.push(n); }
+       (c == HT_INPUT && h_input_seen(es, n)) { es.hp_seen.push(n); }
 }
 // The last option of a select that is marked as selected wins. At most one
 // before it still is, so the walk back never goes over the same options twice.

@@ -60,6 +60,12 @@ const frameName = n => $.attr(n, 'name') || $.attr(n, 'id') || '';
 // What documents in the frames ask.
 K.elementAt = place => { for (const f of frames.values()) if (f.place === place) return f.el; return null; };
 K.window = () => G;
+K.homeOf = d => {
+  if (K.left) return null;
+  if (K.document === d) return K;
+  for (const f of frames.values()) { const k = f[INNER]?.homeOf(d); if (k) return k; }
+  return null;
+};
 K.checkChildMedia = () => { for (const f of frames.values()) f[INNER]?.checkMedia?.(); };
 K.top = () => (K.remoteParent ? embedder.top() : K.frameParent ? K.frameParent.top() : K.inFrame ? windowFor('top', '') : G);
 // Child windows below a remote frame, in browsing context creation order.
@@ -778,6 +784,7 @@ const forHost = {
     if (!focusOwner.current && frames.get(key) === f) focusOwner.current = remote;
   },
   outerWindow,
+  controlsToKeep: () => K.left || !K.loadComplete ? undefined : K.controlsToKeep(),
   frameAt({ x, y }) {
     const n = K.hitTest(x, y), key = K.frameKey(n);
     const point = key && $.framePoints(n, [x,y], 'hit');

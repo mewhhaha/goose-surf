@@ -2528,7 +2528,8 @@ fn natural_own(es: Es&, b: i64) -> f64, f64 {
     if x.ctl == CT_AREA {
         let cols = attr_int(es, n, A_COLS, 20) as f64;
         let rows = attr_int(es, n, A_ROWS, 2) as f64;
-        return ceil_f(cols * average_char(es, face, fs)) + 15.0, rows * line_height(es, x.st);
+        // There is room for a scrollbar next to the lines, also when none can come.
+        return ceil_f(cols * average_char(es, face, fs)) + scrollbar_track(es, x.st), rows * line_height(es, x.st);
     }
     if x.ctl == CT_CHECK || x.ctl == CT_RADIO { return 13.0, 13.0; }
     if x.ctl == CT_PERMISSION { return permission_width(es, n, x.st), permission_icon_size(es, x.st); }
@@ -2547,7 +2548,7 @@ fn natural_own(es: Es&, b: i64) -> f64, f64 {
     }
     if x.ctl == CT_FILE { return 253.0, max(lh + 6.0, line_height(es, x.st)); }
     if x.ctl == CT_PROGRESS { return 160.0, 16.0; }
-    if x.ctl == CT_RANGE { return 129.0, 16.0; }
+    if x.ctl == CT_RANGE { return 129.0, if list_of(es, n) >= 0 { 22.0 } else { 16.0 }; }
     if x.ctl == CT_COLOR { return 44.0, 23.0; }
     if es.nodes[n].ns == 1 {
         let sw = svg_attr_px(es, b, n, A_WIDTH);

@@ -219,7 +219,8 @@ const messagePorts = v => {
   }
   return Object.freeze(ports);
 };
-const MEMBERS = { ports: messagePorts, origin: v => usv(v), view: v => { if (v !== null && v !== G && !(G.Window && v instanceof G.Window)) throw new TypeError("Failed to construct 'UIEvent': member view is not of type Window."); return v; }, relatedTarget: v => eventTarget(v, 'relatedTarget'), source: v => v, code: v => v };
+const memberIs = (name, k, kind, ok) => v => { if (v !== null && !ok(v)) throw new TypeError(`Failed to construct '${name}': Failed to read the '${k}' property from '${name}Init': Failed to convert value to '${kind}'.`); return v; };
+const MEMBERS = { submitter: memberIs('SubmitEvent', 'submitter', 'HTMLElement', v => $.isNode(v) && v instanceof G.HTMLElement), formData: memberIs('FormDataEvent', 'formData', 'FormData', v => v instanceof G.FormData), ports: messagePorts, origin: v => usv(v), view: v => { if (v !== null && v !== G && !(G.Window && v instanceof G.Window)) throw new TypeError("Failed to construct 'UIEvent': member view is not of type Window."); return v; }, relatedTarget: v => eventTarget(v, 'relatedTarget'), source: v => v, code: v => v };
 const INTS = new Set(['persistentDeviceId','detail', 'button', 'buttons', 'lineno', 'colno', 'location', 'keyCode', 'charCode', 'which', 'deltaMode', 'loaded', 'total', 'pointerId', 'tiltX', 'tiltY', 'twist']);
 const member = (k, v, was) => (v === undefined ? was : MEMBERS[k] && typeof was !== 'number' ? (k === 'code' ? str(v) : MEMBERS[k](v)) : typeof was === 'boolean' ? !!v : typeof was === 'string' ? str(v) : typeof was === 'number' ? (INTS.has(k) ? (k === 'button' ? (toLong(v) << 16) >> 16 : k === 'buttons' ? toULong(v) & 0xffff : k === 'loaded' || k === 'total' ? Math.trunc(Number(v)) || 0 : toLong(v)) : Number(v)) : v);
 const subEvent = (name, Base, fields, extra) => {
@@ -228,6 +229,7 @@ const subEvent = (name, Base, fields, extra) => {
     constructor(type, init) {
       if (arguments.length === 0) throw new TypeError(`Failed to construct '${name}': 1 argument required, but only 0 present.`);
       super(type, init);
+      if (name === 'FormDataEvent' && (!init || init.formData === undefined || init.formData === null)) throw new TypeError("Failed to construct 'FormDataEvent': Failed to read the 'formData' property from 'FormDataEventInit': Required member is undefined.");
       if (name === 'PromiseRejectionEvent' && (!init || init.promise === undefined)) throw new TypeError("Failed to construct 'PromiseRejectionEvent': Failed to read the 'promise' property from 'PromiseRejectionEventInit': Required member is undefined.");
       const d = this[DATA] || hide(this, DATA, {});
       for (const k of keys) d[k] = member(k, init ? init[k] : undefined, fields[k]);

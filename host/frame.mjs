@@ -1139,6 +1139,10 @@ export class Frame {
       this.hook('pageSwap', this.#swapData(url, crossed, sandbox, replace, history)).catch(() => {});
     }
     this.opening = false;
+    const left = this.history[this.at];
+    // What people filled in stays with the entry, for when they come back.
+    if (left && !wasInitial && this.engine && !this.engine.isLazy)
+      this.hook('controlsToKeep').then(controls => { if (controls) left.scroll = {...left.scroll, controls}; }).catch(() => {});
     this.navigationPhases = this.memoryBaseline = null;
     page.dropDialog(this);
     page.clearTools(this);

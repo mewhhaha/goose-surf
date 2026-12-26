@@ -53,7 +53,7 @@ fn show_realm(es: Es&, r: i64) {
     es.hp_into.clear();
     es.hp_stack.clear(); es.hp_fmt.clear(); es.hp_options.clear(); es.hp_tmodes.clear();
     let n = es.realms[r];
-    es.doc = n.doc; es.focus = n.focus; es.hover = n.hover; es.focus_part = n.focus_part; es.hover_part = -1; es.press_part = -1; es.adopted = n.adopted;
+    es.doc = n.doc; es.focus = n.focus; es.hover = n.hover; es.hover_also = -1; es.focus_part = n.focus_part; es.hover_part = -1; es.press_part = -1; es.adopted = n.adopted;
     es.doc_quirks = n.quirks; es.doc_lang = n.doc_lang; es.doc_limited = n.limited; es.vw = n.vw; es.vh = n.vh; es.dpr = n.dpr;
     es.mobile = n.mobile; es.print = n.print; es.dark = n.dark; es.reduced = n.reduced;
     es.media_type = n.media_type; es.contrast = n.contrast; es.forced_colors = n.forced_colors; es.reduced_transparency = n.reduced_transparency; es.inverted_colors = n.inverted_colors;
@@ -3102,9 +3102,10 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         if n < 0 { throw_type(es, "Illegal invocation"); return v_undef(), false; }
         return v_node(es, parsed_form_get(es, n)), true;
     }
-    if id == 1667 { // press(what a pointer went down on, the same, or null)
+    if id == 1667 { // press(what a pointer went down on, the same, or null, what else is active)
         let h = node_of(es, a0);
         es.pressed = h;
+        es.pressed_also = node_of(es, arg(es, ab, argc, 2));
         es.pressed_end = if h < 0 { -1 } else if a1.k == VK_NUM { IN_DETAILS } else { pointer_end(es, h, truthy(es, a1)) };
         if es.uses_active { touch_shown(es); }
         return v_undef(), true;
@@ -3242,10 +3243,11 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         if es.focus != had { es.focus_part = -1; }
         return v_node(es, es.focus), true;
     }
-    if id == 1436 { // hover(what the pointer is on, whether it's on the select's picker)
+    if id == 1436 { // hover(what the pointer is on, whether it's on the select's picker, what else is hovered)
         let h = node_of(es, a0);
         let end = if h < 0 { -1 } else if a1.k == VK_NUM { IN_DETAILS } else { pointer_end(es, h, truthy(es, a1)) };
-        if h != es.hover || end != es.hover_end { es.hover = h; es.hover_end = end; touch_shown(es); }
+        let also = node_of(es, arg(es, ab, argc, 2));
+        if h != es.hover || end != es.hover_end || also != es.hover_also { es.hover = h; es.hover_end = end; es.hover_also = also; touch_shown(es); }
         return v_undef(), true;
     }
     if id == 1437 {
@@ -3260,7 +3262,7 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
             es.doc_realm.insert(d, r);
             es.realms[r].doc = d;
             es.doc = d;
-            es.focus = -1; es.hover = -1; es.focus_part = -1;
+            es.focus = -1; es.hover = -1; es.hover_also = -1; es.focus_part = -1;
             es.doc_sx = 0.0; es.doc_sy = 0.0;
             touch_shown(es);
         }
@@ -3321,7 +3323,10 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
             return v_undef(), true;
         },
         1413 => { node_detach(es, n); return v_undef(), true; },
-        1414 => { return v_str_or_null(attr_get(es, n, intern(es, web_str(es, a1)))), true; },
+        1414 => { // attr(element, name[, only one without a namespace])
+            let nm = intern(es, web_str(es, a1));
+            return v_str_or_null(if argc > 2 { attr_get_ns0(es, n, nm) } else { attr_get(es, n, nm) }), true;
+        },
         1415 => {
             let nm = intern(es, web_str(es, a1));
             let vl = web_str(es, a2);

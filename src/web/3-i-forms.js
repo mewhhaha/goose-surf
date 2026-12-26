@@ -63,7 +63,7 @@ const labelsOf = n => (labelable(n) ? cached(n, 'labels', () => liveList(NodeLis
   return out;
 })) : null);
 const LABELABLE = ['button', 'input', 'meter', 'output', 'progress', 'select', 'textarea'];
-const SELR = $.symbol('selection range'), FOCUSV = $.symbol('value at focus'), VALID = $.symbol('custom validity'), FILES = $.symbol('files'), DIRTY = $.symbol('dirty');
+const SELR = $.symbol('selection range'), FOCUSV = $.symbol('value at focus'), VALID = $.symbol('custom validity'), FILES = $.symbol('files'), DIRTY = $.symbol('dirty'), BYUSER = $.symbol('last changed by the user');
 const TEXTY = ['text', 'search', 'url', 'tel', 'password'];
 const DATED = ['date', 'month', 'week', 'time', 'datetime-local'];
 const NUMERIC = [...DATED, 'number', 'range'];
@@ -127,7 +127,17 @@ const stepBase = n => { const t = n.type, lo = limitOf(n, 'min'); if (!Number.is
 const decimals = x => { const m = /^-?\d*(?:\.(\d+))?(?:e([-+]?\d+))?$/.exec(String(x)); return m ? Math.max(0, (m[1] || '').length - +(m[2] || 0)) : 0; };
 // The value k steps along from base.
 const atStep = (base, step, k) => { const d = Math.min(20, Math.max(decimals(base), decimals(step))); return +(base + step * k).toFixed(d); };
-const misaligned = (v, base, step) => { const q = (v - base) / step, r = Math.abs(q - Math.round(q)); return r > 1e-9 * Math.max(1, Math.abs(q)) && r > 1e-7; };
+// The digits of a number, and the power of ten they are multiplied by.
+const decimal = v => { const [d, e = 0] = String(v).split('e'), at = d.indexOf('.'); return [BigInt(d.replace('.', '')), +e - (at < 0 ? 0 : d.length - at - 1)]; };
+// Counted in decimals, as people write them. Differences a float couldn't show don't matter, as in Chromium.
+const misaligned = (v, base, step) => {
+  const q = (v - base) / step;
+  if (!(Math.abs(q) < 2 ** 53) || Number.isInteger(v) && Number.isInteger(base) && step === 1) return false;
+  const all = [v, base, step].map(decimal), low = Math.min(...all.map(x => x[1]));
+  const [a, b, s] = all.map(x => x[0] * 10n ** BigInt(x[1] - low));
+  const left = (a - b) % s, off = left < 0n ? -left : left, least = s >> 24n;
+  return off > least && off < s - least;
+};
 const sanitize = (n, v, t = n.type) => {
   v = v === null || v === undefined ? '' : str(v);
   switch (t) {
@@ -189,15 +199,27 @@ const oneOfEach = came => {
     const name = $.attr(n, 'name');
     if (!name) continue;
     if (!winners.has(name)) winners.set(name, new Map());
-    winners.get(name).set(formOf(n), n);
+    const form = formOf(n);
+    // Outside of the document only a form keeps to one of each.
+    if (form || $.connected(n)) winners.get(name).set(form, n);
   }
   if (!winners.size) return;
-  for (const n of $.query($.root(came[0]), 'input[type="radio" i]:checked', true)) {
+  const root = $.root(came[0]);
+  for (const n of [...isRadio(root) ? [root] : [], ...$.query(root, 'input[type="radio" i]:checked', true)]) {
     const to = winners.get($.attr(n, 'name'))?.get(formOf(n));
     if (to && to !== n) $.setState(n, $.state(n) & ~1);
   }
 };
-const radioGroup = n => { const name = $.attr(n, 'name'); if (!name) return [n]; const f = formOf(n), r = $.root(n); return r === n ? [n] : $.query(r, `input[type="radio" i][name="${CSS.escape(name)}"]`, true).filter(x => formOf(x) === f); };
+const radioGroup = n => {
+  const name = $.attr(n, 'name');
+  if (!name) return [n];
+  const f = formOf(n), r = $.root(n), all = $.first(r) ? $.query(r, `input[type="radio" i][name="${CSS.escape(name)}"]`, true) : [];
+  // A radio button can be the root of a tree itself.
+  if (isRadio(r) && $.attr(r, 'name') === name) all.unshift(r);
+  return all.filter(x => formOf(x) === f);
+};
+// A checked radio button came into another group, which only keeps that one.
+K.radioRegrouped = n => { if ($.state(n) & 1 && isRadio(n)) for (const r of radioGroup(n)) if (r !== n) $.setState(r, $.state(r) & ~1); };
 const EMAIL = /^[a-zA-Z0-9.!#$%&'*+\/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$/;
 const FLAWS = ['valueMissing', 'typeMismatch', 'patternMismatch', 'tooLong', 'tooShort', 'rangeUnderflow', 'rangeOverflow', 'stepMismatch', 'badInput', 'customError'];
 // Is a control's validity looked at?
@@ -215,6 +237,7 @@ const flawsOf = n => {
   if (n[INTERNALS]) { Object.assign(s, n[INTERNALS].flags); return s; }
   if (k !== 'input' && k !== 'select' && k !== 'textarea') return s;
   const t = n.type, on = !$.disabled(n) && (k === 'select' || $.attr(n, 'readonly') === null), v = n.value;
+  if (k === 'input' && t === 'number' && v === '' && n[BYUSER]) s.badInput = rawValue(n) !== '';
   if ($.attr(n, 'required') !== null) {
     if (k === 'select') s.valueMissing = !selectedOptions(n).some(o => !(o === placeholderOf(n)));
     else if (k === 'textarea') { if (on) s.valueMissing = v === ''; }
@@ -226,7 +249,7 @@ const flawsOf = n => {
   if (k === 'input' && t === 'radio' && $.attr(n, 'name')) { const g = radioGroup(n); s.valueMissing = g.some(r => $.attr(r, 'required') !== null) && !g.some(r => r.checked); }
   if (k === 'select' || v === '') return s;
   if (k === 'textarea' || TEXTY.includes(t) || t === 'email') {
-    if (n[DIRTY]) { const mx = n.maxLength, mn = n.minLength, l = n[EDITED] ? v.length : -1; if (l >= 0) { s.tooLong = mx >= 0 && l > mx; s.tooShort = mn >= 0 && l < mn; } }
+    if (n[DIRTY]) { const mx = n.maxLength, mn = n.minLength, l = n[BYUSER] ? v.length : -1; if (l >= 0) { s.tooLong = mx >= 0 && l > mx; s.tooShort = mn >= 0 && l < mn; } }
   }
   if (k === 'textarea') return s;
   const many = t === 'email' && $.attr(n, 'multiple') !== null;
@@ -261,19 +284,44 @@ const syncControl = (n, interacted = false) => {
   if (state !== old) $.setState(n, state);
 };
 K.constraintChanged = syncControl;
+// Selectors can tell on their own whether a value is there and in its range, but not
+// whether it fits its pattern or type.
+K.checkParsed = n => {
+  if ($.attr(n, 'value') && !($.state(n) & CONSTRAINTS) && $.ns(n) === 0 && ($.attr(n, 'pattern') !== null || [...DATED, 'number', 'email', 'url'].includes(n.type))) syncControl(n);
+};
+// What is wrong with the first address that isn't one.
+const emailMessage = (v, many) => {
+  const s = (many ? v.split(',') : [v]).find(x => !EMAIL.test(x)) || '', at = s.indexOf('@');
+  if (!s) return 'Please enter a non-empty email address.';
+  if (at < 0) return `Please include an '@' in the email address. '${s}' is missing an '@'.`;
+  const name = s.slice(0, at), host = s.slice(at + 1);
+  if (!name) return `Please enter a part followed by '@'. '${s}' is incomplete.`;
+  if (!host) return `Please enter a part following '@'. '${s}' is incomplete.`;
+  const c = /[^a-zA-Z0-9.!#$%&'*+\/=?^_`{|}~-]/u.exec(name), d = /[^a-zA-Z0-9.-]/u.exec(host);
+  if (c) return `A part followed by '@' should not contain the symbol '${c[0]}'.`;
+  if (d) return `A part following '@' should not contain the symbol '${d[0]}'.`;
+  if (/^\.|\.$|\.\./.test(host)) return `'.' is used at a wrong position in '${host}'.`;
+  return 'Please enter an email address.';
+};
 const messageOf = n => {
   if (!validates(n)) return '';
   if (n[INTERNALS]) return n[INTERNALS].message;
   const s = flawsOf(n), k = $.name(n), t = n.type, v = n.value;
   if (s.customError) return n[VALID];
+  if (s.badInput) return 'Please enter a number.';
   if (s.valueMissing) return t === 'checkbox' ? 'Please check this box if you want to proceed.' : t === 'radio' ? 'Please select one of these options.' : k === 'select' ? 'Please select an item in the list.' : t === 'file' ? 'Please select a file.' : 'Please fill out this field.';
-  if (s.typeMismatch) return t === 'url' ? 'Please enter a URL.' : !v.includes('@') ? `Please include an '@' in the email address. '${v}' is missing an '@'.` : 'Please enter an email address.';
+  if (s.typeMismatch) return t === 'url' ? 'Please enter a URL.' : emailMessage(v, $.attr(n, 'multiple') !== null);
   if (s.patternMismatch) return 'Please match the requested format.';
   if (s.tooLong) return `Please shorten this text to ${n.maxLength} characters or less (you are currently using ${v.length} characters).`;
   if (s.tooShort) return `Please lengthen this text to ${n.minLength} characters or more (you are currently using ${v.length} characters).`;
   if (s.rangeUnderflow) return `Value must be ${t === 'number' || t === 'range' ? 'greater than or equal to' : ''} ${$.attr(n, 'min')}${t === 'number' || t === 'range' ? '' : ' or later'}.`.replace('be  ', 'be ');
   if (s.rangeOverflow) return `Value must be ${t === 'number' || t === 'range' ? 'less than or equal to' : ''} ${$.attr(n, 'max')}${t === 'number' || t === 'range' ? '' : ' or earlier'}.`.replace('be  ', 'be ');
-  if (s.stepMismatch) return 'Please enter a valid value.';
+  if (s.stepMismatch) {
+    if (t !== 'number') return 'Please enter a valid value.';
+    const x = floatOf(v), step = stepOf(n), base = stepBase(n), k = Math.floor((x - base) / step), lo = minOf(n), hi = maxOf(n);
+    const near = [atStep(base, step, k), atStep(base, step, k + 1)].filter(y => !(y < lo) && !(y > hi));
+    return 'Please enter a valid value.' + (near.length === 2 && near[0] !== near[1] ? ` The two nearest valid values are ${near[0]} and ${near[1]}.` : near.length ? ` The nearest valid value is ${near[0]}.` : '');
+  }
   return '';
 };
 const INTERNALS = $.symbol('element internals'), CONTROL = $.symbol('control');
@@ -323,12 +371,39 @@ const Control = {
 
 // ------------------------------------------------------- selected text
 const rawValue = K.rawValue = n => {
-  if ($.name(n) === 'input' && n.type === 'email') {
-    const v = $.value(n);
-    return v !== null ? v : ($.attr(n, 'value') || '').replace(/[\r\n]/g, '');
+  if ($.name(n) === 'input') {
+    const t = n.type, v = t === 'email' || t === 'number' ? $.value(n) : null;
+    if (v !== null) return v;
+    if (t === 'email') return ($.attr(n, 'value') || '').replace(/[\r\n]/g, '');
   }
   return n.value;
 };
+// What a number field takes of a text typed between left and right, as Chromium has it.
+const numberChars = (left, text, right) => {
+  let out = '';
+  for (const c of text.normalize('NFKC')) {
+    const before = left + out, all = before + right, e = before.search(/e/i);
+    if (/[0-9.]/.test(c)) {
+      if (!before && /^[-+]/.test(right) || c === '.' && (all.includes('.') || e >= 0)) continue;
+    } else if (c === 'e' || c === 'E') {
+      if (/e/i.test(all) || right.includes('.')) continue;
+    } else if (c === '-' || c === '+') {
+      if (/^[-+]/.test(right) || all.replace(/[^-+]/g, '').length > 1) continue;
+      if (e >= 0 ? !/e$/i.test(before) : /e/i.test(right) && (before || c === '+')) continue;
+    } else continue;
+    out += c;
+  }
+  return out;
+};
+// The number a number field with this text has as its value, or ''.
+const typedNumber = v => { v = v.replace(/^\+(?=[\d.])/, '').replace(/^(-?\d+)\.$/, '$1'); return Number.isNaN(floatOf(v)) ? '' : v; };
+// An address with the name of its server as it goes over the wire.
+const wireEmail = (v, many) => /[^\0-\x7f]/.test(v) ? (many ? v.split(',') : [v]).map(s => {
+  const i = s.lastIndexOf('@'), host = i < 0 ? '' : s.slice(i + 1), a = /[^\0-\x7f]/.test(host) ? toASCII(host) : null;
+  return a ? s.slice(0, i + 1) + a : s;
+}).join(',') : v;
+// Before the user's first change since the last change event: what that compares with.
+const userEdits = n => { if (!n[EDITED]) hide(n, FOCUSV, n.value); hide(n, DIRTY, true); hide(n, EDITED, true); hide(n, BYUSER, true); };
 const selects = n => $.name(n) === 'textarea' || TEXTY.includes(n.type);
 const selRange = n => { if (!selects(n)) return null; const len = n.value.length; let r = n[SELR]; if (!r) r = hide(n, SELR, { start: 0, end: 0, dir: 'none' }); if (r.start > len) r.start = len; if (r.end > len) r.end = len; return r; };
 const SELECTING = $.symbol('select event');
@@ -461,8 +536,14 @@ el('HTMLInputElement', 'input', 'accept alt autocomplete formTarget:s:formtarget
     if (m === 'on') { const v = $.attr(this, 'value'); return v === null ? 'on' : v; }
     if (m === 'default') return $.attr(this, 'value') || '';
     const v = $.value(this);
-    if (v !== null) return t === 'email' ? sanitize(this, v, t) : v;
-    return sanitize(this, $.attr(this, 'value') || '', t);
+    if (v !== null) {
+      if (t === 'number') return this[BYUSER] ? typedNumber(v) : v;
+      if (t !== 'email') return v;
+      const s = sanitize(this, v, t);
+      return this[BYUSER] ? wireEmail(s, $.attr(this, 'multiple') !== null) : s;
+    }
+    const s = sanitize(this, $.attr(this, 'value') || '', t);
+    return t === 'email' ? wireEmail(s, $.attr(this, 'multiple') !== null) : s;
   },
   set value(v) {
     checkInputReceiver(this);
@@ -471,7 +552,7 @@ el('HTMLInputElement', 'input', 'accept alt autocomplete formTarget:s:formtarget
     if (m === 'filename') { if (v === '') { hide(this, FILES, []); syncControl(this); } else fail('InvalidStateError', "Failed to set the 'value' property on 'HTMLInputElement': This input element accepts a filename, which may only be programmatically set to the empty string."); return; }
     if (m !== 'value') { this.setAttribute('value', v); return; }
     const old = rawValue(this), nv = sanitize(this, v, t);
-    hide(this, DIRTY, true); if (this[EDITED]) hide(this, EDITED, false);
+    hide(this, DIRTY, true); if (this[BYUSER]) hide(this, BYUSER, false);
     if (K.clearControlUndo) K.clearControlUndo(this);
     if (nv !== old) setValue(this, nv); else $.setValue(this, nv);
     syncControl(this);
@@ -495,8 +576,8 @@ el('HTMLInputElement', 'input', 'accept alt autocomplete formTarget:s:formtarget
   get files() { if (this.type !== 'file') return null; const f = this[FILES] || hide(this, FILES, []); return fileList(f); },
   set files(v) { if (this.type !== 'file' || v === null) return; if (!(v instanceof FileList)) throw new TypeError("Failed to set the 'files' property on 'HTMLInputElement': Failed to convert value to 'FileList'."); hide(this, FILES, v); syncControl(this); },
   get list() { const t = this.type; if (['hidden', 'password', 'checkbox', 'radio', 'file', 'submit', 'image', 'reset', 'button'].includes(t)) return null; const id = $.attr(this, 'list'), d = id ? $.byId($.root(this), id) : null; return resolveRefTarget(d, isDatalistEl); },
-  get width() { return this.type === 'image' && $.connected(this) && leadingInt($.attr(this, 'width')) === null ? this.offsetWidth : leadingInt($.attr(this, 'width')) || 0; }, set width(v) { v = toULong(v); this.setAttribute('width', v > 2147483647 ? 0 : v); },
-  get height() { return this.type === 'image' && $.connected(this) && leadingInt($.attr(this, 'height')) === null ? this.offsetHeight : leadingInt($.attr(this, 'height')) || 0; }, set height(v) { v = toULong(v); this.setAttribute('height', v > 2147483647 ? 0 : v); },
+  get width() { return this.type === 'image' ? imgBoxDim(this, true) : 0; }, set width(v) { v = toULong(v); this.setAttribute('width', v > 2147483647 ? 0 : v); },
+  get height() { return this.type === 'image' ? imgBoxDim(this, false) : 0; }, set height(v) { v = toULong(v); this.setAttribute('height', v > 2147483647 ? 0 : v); },
   get willValidate() { return validates(this); },
   stepUp(n = 1) { stepBy(this, toLong(n), 'stepUp'); }, stepDown(n = 1) { stepBy(this, -toLong(n), 'stepDown'); }, showPicker() { const t = this.type; checkPicker(this, t !== 'file' && t !== 'color', $.attr(this, 'readonly') !== null && WITH_READONLY.has(t)); },
 });
@@ -510,14 +591,31 @@ class FileList {
 }
 hide(FileList.prototype, Symbol.iterator, Array.prototype[Symbol.iterator]);
 tag(FileList, 'FileList');
+// What a control may be filled in with, as the page put it, or '' where that says nothing.
+const FILL_KINDS = new Set('name honorific-prefix given-name additional-name family-name honorific-suffix nickname username new-password current-password one-time-code organization-title organization street-address address-line1 address-line2 address-line3 address-level4 address-level3 address-level2 address-level1 country country-name postal-code cc-name cc-given-name cc-additional-name cc-family-name cc-number cc-exp cc-exp-month cc-exp-year cc-csc cc-type transaction-currency transaction-amount language bday bday-day bday-month bday-year sex url photo'.split(' '));
+const FILL_CONTACT = new Set('tel tel-country-code tel-national tel-area-code tel-local tel-local-prefix tel-local-suffix tel-extension email impp'.split(' '));
+const fillText = n => {
+  const words = lc($.attr(n, 'autocomplete') || '').split(/[\t\n\f\r ]+/).filter(Boolean), out = [];
+  if (!words.length) return '';
+  if (words[words.length - 1] === 'webauthn') { out.unshift(words.pop()); if (!words.length) return 'webauthn'; }
+  const field = words.pop();
+  if (field === 'on' || field === 'off') return words.length || out.length || $.name(n) === 'input' && n.type === 'hidden' ? '' : field;
+  const contact = FILL_CONTACT.has(field);
+  if (!contact && !FILL_KINDS.has(field)) return '';
+  out.unshift(field);
+  if (contact && /^(home|work|mobile|fax|pager)$/.test(words[words.length - 1])) out.unshift(words.pop());
+  if (/^(shipping|billing)$/.test(words[words.length - 1])) out.unshift(words.pop());
+  if (/^section-/.test(words[words.length - 1])) out.unshift(words.pop());
+  return words.length ? '' : out.join(' ');
+};
 enumAttr(G.HTMLInputElement, 'colorSpace', 'colorspace', ['limited-srgb', 'display-p3'], 'limited-srgb');
 enumAttr(G.HTMLInputElement, 'popoverTargetAction', 'popovertargetaction', ['toggle', 'show', 'hide'], 'toggle');
 for (const [a, b] of [['maxLength', 'minLength'], ['minLength', 'maxLength']]) { countAttr(G.HTMLInputElement, a, b); }
 sizeAttr(G.HTMLInputElement, 'size', 20, true);
 el('HTMLTextAreaElement', 'textarea', 'placeholder readOnly:b required:b autocomplete wrap dirName', {
   get type() { return 'textarea'; },
-  get value() { const v = $.value(this); return v !== null ? v : $.text(this).replace(/\r\n?/g, '\n'); },
-  set value(v) { v = v === null ? '' : str(v).replace(/\r\n?/g, '\n'); const old = this.value; hide(this, DIRTY, true); if (this[EDITED]) hide(this, EDITED, false); if (K.clearControlUndo) K.clearControlUndo(this); if (v !== old) setValue(this, v); else $.setValue(this, v); syncControl(this); },
+  get value() { const v = $.value(this); if (v !== null) return v; const f = $.first(this); return !f ? '' : (!$.next(f) && $.kind(f) === 3 ? $.data(f) : this.defaultValue).replace(/\r\n?/g, '\n'); },
+  set value(v) { v = v === null ? '' : str(v).replace(/\r\n?/g, '\n'); const old = this.value; hide(this, DIRTY, true); if (this[BYUSER]) hide(this, BYUSER, false); if (K.clearControlUndo) K.clearControlUndo(this); if (v !== old) setValue(this, v); else $.setValue(this, v); syncControl(this); },
   get defaultValue() { let s = ''; for (const c of $.kids(this, false)) if ($.kind(c) === 3 || $.kind(c) === 4) s += $.data(c); return s; },
   set defaultValue(v) { const was = this.value; this.textContent = v; if ($.value(this) === null && this.value !== was && this[SELR]) { const r = this[SELR], l = this.value.length; hide(this, SELR, { start: Math.min(r.start, l), end: Math.min(r.end, l), dir: r.dir }); } },
   get textLength() { return this.value.length; },
@@ -543,9 +641,9 @@ const selectOf = o => $.selectOf(o);
 const grouped = o => { for (let p = $.parent(o); p && $.name(p) !== 'select'; p = $.parent(p)) if ($.name(p) === 'optgroup') return true; return false; };
 const optionText = n => { let s = ''; for (const c of $.kids(n, false)) { if ($.kind(c) === 3 || $.kind(c) === 4) s += $.data(c); else if ($.kind(c) === 1 && !($.name(c) === 'script' && ($.ns(c) === 0 || $.ns(c) === 1))) s += optionText(c); } return s; };
 el('HTMLOptionElement', 'option', 'disabled:b', {
-  get value() { const v = $.attr(this, 'value'); return v !== null ? v : this.text; }, set value(v) { this.setAttribute('value', v); },
+  get value() { const v = $.attr(this, 'value', true); return v !== null ? v : this.text; }, set value(v) { this.setAttribute('value', v); },
   get text() { return optionText(this).replace(/[ \t\n\f\r]+/g, ' ').replace(/^ | $/g, ''); }, set text(v) { this.textContent = v; },
-  get label() { const l = $.attr(this, 'label'); return l !== null ? l : this.text; }, set label(v) { this.setAttribute('label', v); },
+  get label() { const l = $.attr(this, 'label', true); return l !== null ? l : this.text; }, set label(v) { this.setAttribute('label', v); },
   get selected() { const s = selectOf(this); return s && !s.multiple ? choiceNow(s) === this : !!($.state(this) & 4); },
   set selected(v) { v = !!v; const s = selectOf(this); if (this.selected === v) { if (v || !s) $.setState(this, $.state(this) | (v ? 12 : 8)); return; } if (v && s && !s.multiple) $.choose(s, this, true); const st = $.state(this); $.setState(this, v ? st | 12 : st & ~4 | 8); if (s) { unclear(s); if (!v && !s.multiple && choiceNow(s) === this) $.setState(this, (st | 4) & ~8); syncControl(s); choiceChanged(s); } },
   get defaultSelected() { return $.attr(this, 'selected') !== null; }, set defaultSelected(v) { this.toggleAttribute('selected', !!v); },
@@ -709,6 +807,8 @@ el('HTMLSelectElement', 'select', 'multiple:b required:b autocomplete', {
   [Symbol.iterator]() { return this.options[Symbol.iterator](); },
 });
 
+for (const c of ['HTMLInputElement', 'HTMLTextAreaElement', 'HTMLSelectElement']) Object.defineProperty(G[c].prototype, 'autocomplete', { configurable: true, enumerable: true, get() { checkElementReceiver(this); return fillText(this); }, set(v) { this.setAttribute('autocomplete', v); } });
+
 // ---------------------------------------------------------------- others
 const listedIn = n => $.query(n, 'button,fieldset,input,object,output,select,textarea' + (customs.size ? ',*' : ''), true).filter(c => isListed(c));
 const isListed = c => $.ns(c) === 0 && (['button', 'fieldset', 'input', 'object', 'output', 'select', 'textarea'].includes($.name(c)) || !!(customs.size && formAssociated(c)));
@@ -762,6 +862,7 @@ const resetControl = c => {
     $.setValue(c, null);
     hide(c, DIRTY, false);
     hide(c, EDITED, false);
+    hide(c, BYUSER, false);
     // Resetting to the same value preserves the range and its direction.
     if (old !== null && c[SELR]) {
       const restored = rawValue(c);
@@ -781,6 +882,52 @@ const resetControl = c => {
   if (n === 'input' || n === 'textarea' || n === 'select') {
     $.setState(c, $.state(c) & ~USER_VALIDITY);
     syncControl(c);
+  }
+};
+// What people left in the controls comes back with the history entry. Controls
+// are told apart by their form, name and type, then by their order.
+const keptControls = () => {
+  const forms = new Map([[null, '']]), list = [];
+  for (const c of $.query(document, 'input,textarea,select', true) || []) {
+    const type = c.type, form = formOf(c);
+    if (type === 'password' || type === 'hidden' || type === 'file' || type === 'submit' || type === 'image' || type === 'button' || type === 'reset') continue;
+    if ([c, form].some(n => n && lc($.attr(n, 'autocomplete') || '').trim() === 'off')) continue;
+    if (!forms.has(form)) forms.set(form, `${($.attr(form, 'action') || '').split('?')[0]} ${formControls(form).map(x => $.attr(x, 'name')).filter(Boolean).slice(0, 2)}`);
+    list.push([c, JSON.stringify([forms.get(form), $.attr(c, 'name') || '', type])]);
+  }
+  return list;
+};
+const MOST_KEPT = 1 << 18; // characters
+K.controlsToKeep = () => {
+  if (!$.query(document, 'input,textarea,select', false)) return undefined;
+  const all = [];
+  let size = 0;
+  for (const [c, key] of keptControls()) {
+    const kind = $.name(c), ticks = kind === 'input' && (c.type === 'checkbox' || c.type === 'radio');
+    const v = kind === 'select' ? selectedOptions(c).map(o => o.value) : ticks ? c.checked : c[DIRTY] ? rawValue(c) : null;
+    size += key.length + (typeof v === 'string' ? v.length : 8 * (v?.length || 1));
+    if (size > MOST_KEPT) break;
+    all.push([key, v]);
+  }
+  return all.length ? all : undefined;
+};
+K.restoreControls = kept => {
+  const by = new Map();
+  for (const [key, v] of kept) { if (!by.has(key)) by.set(key, []); by.get(key).push(v); }
+  for (const [c, key] of keptControls()) {
+    const l = by.get(key);
+    if (!l || !l.length || !$.connected(c)) continue;
+    const v = l.shift();
+    if (v === null) continue;
+    if ($.name(c) === 'select') {
+      const was = selectedOptions(c).map(o => o.value);
+      if (was.length === v.length && was.every((x, i) => x === v[i])) continue;
+      const found = optionsOf(c).filter(o => v.includes(o.value));
+      if (c.multiple) { for (const o of optionsOf(c)) o.selected = found.includes(o); }
+      else if (found.length || !v.length) pickOption(c, found[0]);
+      else resetControl(c);
+    } else if (typeof v === 'boolean') { if (c.checked !== v) c.checked = v; }
+    else if (v !== rawValue(c)) c.value = v;
   }
 };
 const RESETTING = $.symbol('resetting');

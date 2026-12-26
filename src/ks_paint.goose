@@ -2487,7 +2487,19 @@ fn draw_control_run(es: Es&, b: i64, lo: i64, n: i64, offset: i64, at: f64, widt
         if drawn { return; }
     }
     let axis = field_axis(es, q);
+    let lined = axis == 0 && n > 0 && !es.record_spans && sv(es, st, X_TEXT_DECORATION_LINE).a != 0.0;
+    var fi: i64 = -1;
+    if lined {
+        // Lines under and through it, as for other text.
+        let face = style_face(es, st);
+        let asc = face_asc(es, face, s_fs(es, st));
+        fi = es.frags.len;
+        es.frags.push(Frag { k: 1, box: b as i32, x: at - q.ax, y: y - asc - q.ay, w: width, h: asc + face_desc(es, face, s_fs(es, st)),
+            base: y - q.ay, s: lo as i32, n: n as i32, d0: offset as i32, dn: n as i32, rev: rtl });
+        draw_line_part(es, st, fi, fi, at, 0.0, width, false, b);
+    }
     draw_glyph_run(es, st, lo, n, if axis == 2 { -at } else { at }, y, c, 1.0, 0.0, axis != 0);
+    if lined { draw_line_part(es, st, fi, fi, at, 0.0, width, true, b); es.frags.resize(fi); }
     if es.has_emphasis && q.ctl == CT_AREA && n > 0 {
         draw_emphasis(es, st, b, lo, n, at, y, c, 1.0, false);
     }
@@ -2819,7 +2831,7 @@ fn control_label(es: Es&, st: i64, axis: i64, t: i64, start: f64, base: f64, ink
 fn draw_control(es: Es&, b: i64) {
     let q = es.boxes[b];
     let n = q.node;
-    let st = q.st;
+    var st: i64 = q.st;
     if n < 0 { return; }
     let color = text_ink(es, st);
     let x = q.ax + lb_bl(es, q) + lb_pl(es, q);
@@ -2891,7 +2903,29 @@ fn draw_control(es: Es&, b: i64) {
         var placeholder = false;
         var c = color;
         if q.ctl == CT_TEXT && date_kind(es, n) > 0 { if !bare { draw_picker(es, b, date_kind(es, n), s_color_own(es, st)); } v = date_text(es, date_kind(es, n), v); }
-        else if es.strs[v].len == 0 { placeholder = true; let ph = attr_get(es, n, A_PLACEHOLDER); if ph < 0 { draw_grip(es, b); return; } v = ph; if !es.has_text_stroke || color == s_color_own(es, st) { c = 0x757575FF; } }
+        else if es.strs[v].len == 0 {
+            placeholder = true;
+            let ph = attr_get(es, n, A_PLACEHOLDER);
+            if ph < 0 { draw_grip(es, b); return; }
+            v = placeholder_text(es, ph, q.ctl == CT_AREA);
+            if !es.has_text_stroke || color == s_color_own(es, st) { c = 0x757575FF; }
+            if es.any_placeholder {
+                // It has a style of its own, on the lines of the control.
+                let own = cached_pseudo_style(es, q.st, n, A_PLACEHOLDER);
+                let alpha = s_num(es, own, X_OPACITY, 1.0);
+                c = with_alpha(s_color_own(es, own), alpha);
+                st = own;
+                let back = s_color(es, own, X_BACKGROUND_COLOR);
+                if back & 255 != 0 && q.ctl == CT_TEXT && field_axis(es, q) == 0 {
+                    set_clip(es, q.iclip);
+                    let face = style_face(es, own);
+                    let fs = s_fs(es, own);
+                    let top = q.ay + lb_b0(es, q) - face_asc(es, face, fs) - floor((line_height(es, own) - face_asc(es, face, fs) - face_desc(es, face, fs)) / 2.0);
+                    fill_rect(es, dev_x(es, x), dev_y(es, top), dev_x(es, x + w), dev_y(es, top + line_height(es, own)), with_alpha(back, alpha), 1.0);
+                }
+            }
+        }
+        es.boxes[b].st = st as i32;
         set_clip(es, q.iclip);
         let z = es.strs[v];
         let lo = control_text(es,st,v,q.ctl == CT_TEXT && input_type_is(es,n,"password") && !placeholder,n);
@@ -2901,6 +2935,7 @@ fn draw_control(es: Es&, b: i64) {
             let length = if axis == 0 { w } else { q.h - vedge(es, b) };
             draw_control_line(es, b, lo, z.len, 0, field_origin(es, q, axis), length, control_baseline(es, q, axis), c, false, z.len, para);
             es.ltext.resize(lo);
+            es.boxes[b].st = q.st;
             return;
         }
         let face = style_face(es, st);
@@ -2923,6 +2958,7 @@ fn draw_control(es: Es&, b: i64) {
             s = next;
         }
         es.ltext.resize(lo);
+        es.boxes[b].st = q.st;
         draw_grip(es, b);
         return;
     }
@@ -3076,6 +3112,12 @@ fn draw_control(es: Es&, b: i64) {
         let vs = es.strs[control_value(es, n)];
         var v = units_to_num(es.units[vs.start..vs.start + vs.len]);
         if vs.len == 0 || v != v { v = (mn + mx) / 2.0; }
+        // It stands on a step, like its value.
+        let step = attr_num(es, n, atom(es, "step"), 1.0);
+        if step > 0.0 && attr_has(es, n, atom(es, "min")) && !str_is_nocase(es, max(attr_get(es, n, atom(es, "step")), A_EMPTY), "any") {
+            let k = floor((v - mn) / step + 0.5);
+            v = mn + step * (if mn + step * k > mx { k - 1.0 } else { k });
+        }
         var f = 0.0;
         if mx > mn { f = max(0.0, min(1.0, (v - mn) / (mx - mn))); }
         let travel = max(0.0, length - 16.0);
@@ -3083,6 +3125,7 @@ fn draw_control(es: Es&, b: i64) {
         let cx = if vertical { mid_x } else { q.ax + pos };
         let cy = if vertical { q.ay + pos } else { mid_y };
         let full = if off { 0xCBCBCBFF } else { BLUE };
+        draw_ticks(es, b, mn, mx, vertical, reverse, travel);
         if !bare && length > 2.0 {
             if vertical { s.y0 += es.p_s; s.y1 -= es.p_s; }
             else { s.x0 += es.p_s; s.x1 -= es.p_s; }
@@ -3091,6 +3134,72 @@ fn draw_control(es: Es&, b: i64) {
         }
         fill_circle(es, dev_x(es, cx), dev_y(es, cy), 8.0 * es.p_s, full, 1.0);
     }
+}
+// The datalist a control names, or -1.
+fn list_of(es: Es&, n: i64) -> i64 {
+    let id = attr_get(es, n, es.a_list);
+    if id < 0 || es.strs[id].len == 0 || !is_el(es, n, A_INPUT_TAG) { return -1; }
+    let root = node_root(es, n);
+    var list = id_holder(es, intern(es, id), root);
+    if list == -2 {
+        list = node_next(es, root, root);
+        while list >= 0 {
+            if es.nodes[list].kind == NK_ELEMENT {
+                let its = attr_get_ns0(es, list, A_ID);
+                if its >= 0 && str_eq(es, its, id) { break; }
+            }
+            list = node_next(es, list, root);
+        }
+    }
+    return if list >= 0 && es.nodes[list].ns == 0 && str_eq_ascii(es, es.nodes[list].name, "datalist") { list } else { -1 };
+}
+// Marks under a slider, one for each value its datalist suggests.
+fn draw_ticks(es: Es&, b: i64, mn: f64, mx: f64, vertical: bool, reverse: bool, travel: f64) {
+    let q = es.boxes[b];
+    let n: i64 = q.node;
+    let list = list_of(es, n);
+    if list < 0 || mx <= mn || s_kw(es, q.st, X_APPEARANCE) == W_NONE { return; }
+    let step = attr_num(es, n, atom(es, "step"), 1.0);
+    let any = str_is_nocase(es, max(attr_get(es, n, atom(es, "step")), A_EMPTY), "any");
+    let ink = if node_disabled(es, n) { 0xCBCBCBFF } else { 0x9D968EFF };
+    var o = node_next(es, list, list);
+    while o >= 0 {
+        if is_el(es, o, A_OPTION) && !node_disabled(es, o) {
+            var t = attr_get_ns0(es, o, A_VALUE_ATTR);
+            if t < 0 { t = option_text(es, o); }
+            let s = es.strs[t];
+            let v = if s.len == 0 { 0.0 / 0.0 } else { units_to_num(es.units[s.start..s.start + s.len]) };
+            let k = (v - mn) / step;
+            if v >= mn && v <= mx && (any || step <= 0.0 || abs(k - floor(k + 0.5)) < 0.000001) {
+                let f = (v - mn) / (mx - mn);
+                var at = floor(7.5 + f * travel);
+                if reverse { at = (if vertical { q.h } else { q.w }) - 1.0 - at; }
+                var x0 = q.ax + at; var y0 = q.ay + q.h / 2.0 + 7.0;
+                var x1 = x0 + 1.0; var y1 = y0 + 4.0;
+                if vertical { x0 = q.ax + q.w / 2.0 + 7.0; y0 = q.ay + at; x1 = x0 + 4.0; y1 = y0 + 1.0; }
+                fill_rect(es, r0(dev_x(es, x0)), r0(dev_y(es, y0)), r0(dev_x(es, x1)), r0(dev_y(es, y1)), ink, 1.0);
+            }
+        }
+        o = node_next(es, o, list);
+    }
+}
+// A placeholder as it shows: on one line in a field, with plain newlines in a textarea.
+fn placeholder_text(es: Es&, t: i64, lines: bool) -> i64 {
+    let s = es.strs[t];
+    var plain = true;
+    for i in s.len {
+        let c = es.units[s.start + i];
+        if c == 13 || c == 10 && !lines { plain = false; break; }
+    }
+    if plain { return t; }
+    let from = es.units.len;
+    for i in s.len {
+        let c = es.units[s.start + i];
+        if c == 10 && lines && i > 0 && es.units[s.start + i - 1] == 13 { continue; }
+        if c != 13 && c != 10 { es.units.push(c); }
+        else if lines { es.units.push(10); }
+    }
+    return str_from_tail(es, from);
 }
 // The little calendar or clock at the end of a date or time.
 fn draw_picker(es: Es&, b: i64, kind: i64, color: i64) {

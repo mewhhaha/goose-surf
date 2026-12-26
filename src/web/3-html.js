@@ -243,8 +243,8 @@ const imgBoxDim = (el, horiz) => {
   }
   const attr = $.attr(el, horiz ? 'width' : 'height');
   if (attr !== null) {
-    const m = /^[ \t\n\f\r]*([+]?\d+)/.exec(attr);
-    if (m) return parseInt(m[1], 10);
+    const m = /^[ \t\n\f\r]*([+]?\d+|-0+(?!\d))/.exec(attr);
+    if (m) return parseInt(m[1], 10) || 0;
   }
   const i = el[imageInfo];
   return i && i.ok ? (horiz ? i.w : i.h) : 0;
