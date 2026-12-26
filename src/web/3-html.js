@@ -44,7 +44,7 @@ el('HTMLModElement', 'ins del', 'cite:u dateTime');
 el('HTMLTimeElement', 'time', 'dateTime');
 el('HTMLDataElement', 'data', 'value');
 el('HTMLPictureElement', 'picture');
-el('HTMLSourceElement', 'source', 'src:u srcset:v sizes media type');
+el('HTMLSourceElement', 'source', 'src:u srcset:v sizes media type width:n height:n');
 el('HTMLTrackElement', 'track', 'src:u kind label srclang');
 el('HTMLMapElement', 'map', 'name');
 el('HTMLAreaElement', 'area', 'alt href:u target');

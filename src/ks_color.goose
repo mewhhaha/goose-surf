@@ -414,6 +414,7 @@ recursive fn col_parts(es: Es&, name: i64, m: i64, end: i64) -> Col {
     if same { v[0] = origin.a; v[1] = origin.b; v[2] = origin.c; none = origin.none; n = 3; }
     var bad = false;
     var slash = false; var comma = false;
+    var nums = 0; var pcts = 0;     // with commas, all or none are percentages
     while i < end && !bad {
         let t = es.vt[i];
         i += 1;
@@ -435,8 +436,8 @@ recursive fn col_parts(es: Es&, name: i64, m: i64, end: i64) -> Col {
             else if sp == CS_OKLAB || sp == CS_OKLCH { base = 0.4; if n == 0 { base = 1.0; } }
         }
         var x = 0.0;
-        if t.t == VT_NUM { x = t.a; }
-        else if t.t == VT_DIM && t.s == U_PCT { if hue { bad = true; } x = t.a * base / 100.0; }
+        if t.t == VT_NUM { x = t.a; if n < 3 { nums += 1; } }
+        else if t.t == VT_DIM && t.s == U_PCT { if n < 3 { pcts += 1; } if hue { bad = true; } x = t.a * base / 100.0; }
         else if t.t == VT_DIM { if !hue || !css_angle(t.s) { bad = true; } else { x = tm_angle(es, t) * 180.0 / 3.141592653589793; } }
         else if t.t == VT_IDENT && str_eq_ascii(es, t.s, "none") { if comma { bad = true; } if n < 3 { none = none | (1 << n); } else { none = none | 8; } }
         else if t.t == VT_IDENT && chan_has(es, t.s) { x = chan_at(es, t.s); }
@@ -449,7 +450,7 @@ recursive fn col_parts(es: Es&, name: i64, m: i64, end: i64) -> Col {
         n += 1;
     }
     es.chan = was;
-    if bad || n < 3 || (slash && n < 4) { return Col { ok: false }; }
+    if bad || n < 3 || (slash && n < 4) || bytes && comma && nums > 0 && pcts > 0 { return Col { ok: false }; }
     v[3] = max(0.0, min(1.0, v[3]));
     if bytes {
         for j in 3 { if !origin.ok { v[j] = max(0.0, min(255.0, v[j])); } v[j] = v[j] / 255.0; }

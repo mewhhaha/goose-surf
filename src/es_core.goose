@@ -517,6 +517,7 @@ struct Realm {
     calm: i64 = -1,                // the version at which it had no more to do or tell, by `settled`
     calm_alone: bool = false,      // that version is its own, whatever other documents do
     frame_owner: i64 = -1, frame_ver: i64 = -1,
+    frame_margin_x: f64 = -1.0, frame_margin_y: f64 = -1.0, // what the frame's own attributes ask
     trace_nodes: i32 = 0,
     dom_inspect: bool = false,
     async_depth: i32 = 0, debug_mask: i32 = 0,
@@ -585,6 +586,16 @@ struct CVal { k: u8 = 0, a: f64 = 0.0, b: f64 = 0.0, s: i32 = -1, source: i32 = 
 struct VTok { t: i64, a: f64 = 0.0, s: i64 = -1, lo: i64 = 0, hi: i64 = 0, part: i64 = -1 }
 // flow: it names a side by the direction text flows in.
 struct CssDecl { prop: i16, name: i32, v: CVal, imp: bool, flow: bool = false, base: i32 = -1 }
+// A symbol of a counter style, in es.cst_text, and its weight in one that adds up.
+struct CounterSym { lo: i64 = -1, hi: i64 = -1, weight: i64 = 0 }
+struct CounterRange { lo: i64, hi: i64 }
+// A counter style: see ks_counter_style.goose.
+struct CounterStyle {
+    sys: i64 = 0, first: i64 = 1, base: i64 = -1, root: i64 = -1, path: i64 = 0, got: i64 = 0, builtin: bool = false,
+    syms: i64 = 0, nsyms: i64 = 0, sums: i64 = 0, nsums: i64 = 0, ranges: i64 = 0, nranges: i64 = 0,
+    pad_n: i64 = 0, fill: CounterSym, before: CounterSym, after: CounterSym,
+    prefix: CounterSym, suffix: CounterSym, fall: i64 = -1, fall_root: i64 = -1,
+}
 struct CssRule { sel: i32, spec: i32, pe: i32, d0: i32, dn: i32, media: i32, layer: i32, cont: i32 = -1, scope: i32 = -1, need: i64 = 0 }
 struct CssLazyBody { text: i32, base: i32, lo: i32, hi: i32, d0: i32 = -1, dn: i32 = 0, quirks: bool = false }
 // The condition of an @container rule, and the one it is in.
@@ -626,7 +637,7 @@ struct CssLayerUse { layer: i64, media: i64 }
 struct CssNamedRule { name: i64, body: i64, media: i64, layer: i64, counter: bool = false, try_rule: bool = false, page: bool = false, font: i64 = 0 } // font: 1 for @font-feature-values, 2 for @font-palette-values
 // A counter: its name and value, whether it counts down.
 struct Counter { name: i64, n: i64, rev: bool, local: bool = false }
-struct CssHint { prop: i64, v: CVal, name: i64 = -1 }
+struct CssHint { prop: i64, v: CVal, name: i64 = -1, flow: bool = false }
 // fabs: its font size came from a length, not from a keyword
 // Values are immutable once shared. Each node still owns its Style and pseudos.
 struct MotionValue { previous: i32 = -1, prop: i32, value: CVal }
@@ -732,7 +743,7 @@ struct LayMemo {
 }
 // The top margin of a box with those of its contents, or whether its margins
 // meet, with what that depends on: the room and see top_key.
-struct TopMemo { key: i64 = 0, room: f64 = 0.0, top: f64 = 0.0, neg: f64 = 0.0, meet: bool = false }
+struct TopMemo { key: i64 = 0, room: f64 = 0.0, beside: f64 = 0.0, top: f64 = 0.0, neg: f64 = 0.0, meet: bool = false }
 struct BoxLay {
     mbo: f64 = 0.0,           // bottom margin after collapsing through children
     mb_neg: f64 = 0.0,        // and how much of that the negative margins in it take away
@@ -757,6 +768,8 @@ struct BoxExt {
     cspan: i32 = 1, rspan: i32 = 1,
     marker: i32 = -1, mkind: i32 = 0, mst: i32 = -1, // the mark of a list item, and its style
     mark_x: f32 = -1.0,                         // and the baseline of its first line, if that is vertical
+    picture: i32 = 0,         // which picture of its style's content it shows
+    mark_dx: f32 = 0.0,       // how far floats push it from the edge
     grid: i32 = -1,           // of es.ginfo, for a grid
     garea: i32 = -1,          // of es.gabs, placement data for positioned boxes
     tf: i32 = -1,             // the innermost transform it sits in
@@ -848,6 +861,9 @@ struct Frag { k: u8, box: i32, st: i32 = -1, hang: f32 = 0.0, x: f64, y: f64, w:
 struct TextCut { n: i32, left: bool, w: f64, node: i32, pos: i32 }
 // A line of a box in columns: es.frags from f0 to f1 and, of es.col_atoms, a0 to a1.
 struct ColLine { baseline: f64, placed_y: f64 = 0.0, column: i32 = 0, slice: i32 = 0, y0: f64, y1: f64, f0: i64, f1: i64, a0: i64, a1: i64 }
+// A group of rows of a table: from which row, how many and how high they
+// are; its given height (0), a percentage (1) or neither (2).
+struct TSection { box: i64, r: i64, n: i64, h: f64 = 0.0, pct: f64 = 0.0, kind: i64 = 2, body: bool = false, y: f64 = 0.0 }
 struct TInfo { cells: i64 = 0, cells_n: i64 = 0, rows: i64 = 0, nr: i64 = 0, cols: i64 = 0, nc: i64 = 0, ev: i64 = 0, eh: i64 = 0, lines: i64 = -1, turn: i64 = 0, bt: f64 = 0.0, br: f64 = 0.0, bb: f64 = 0.0, bl: f64 = 0.0, endless: bool = false }
 // A border between cells; shut: it is inside of one.
 struct TEdge { w: f64 = 0.0, kind: i64 = -1, color: i64 = 0, rank: i64 = 0, shut: bool = false }
@@ -1610,6 +1626,9 @@ root struct Es {
     stx: i64 = -1,
     sty: i64 = -1,
     unstuck: i64 = 0,
+    zero_cell: i64 = -1,      // a cell that's measured, whose scrollers of a share of its height ask for none
+    shared_hint: i64 = 0,       // the cell to look from for parts of a table whose borders are drawn
+    own_table: i64 = -1,      // a table that's asked for its widths by its own layout
     pct_miss: i64 = 0,        // how many such percentages were met
     // what holds fixed boxes, if not the viewport, and its clip
     fcb: i64 = -1,
@@ -1707,6 +1726,8 @@ root struct Es {
     motion_inherits: bool[>..] = [], track_inheritance: bool = false,
     cvals: CVal[>..] = [],
     axis_styles: AxisStyles[>..] = [], axis_box: i64 = -1, horizontal_root: i64 = -1, span_lo: f64 = 0.0, span_hi: f64 = 0.0, top_floats: i64 = 0, axis_lr: bool = false, axis_sideways: bool = false,
+    top_clears: bool = false, // has a child that clears floats ever kept its margin to itself
+    top_gap: f64 = 0.0,       // the margin above the block being laid out that those of its first children join
     shared_at: dictionary<i64, i64> = dictionary<i64, i64> {},
     shared_styles: SharedStyle[>..] = [],
     shared_rules: i64[>..] = [],
@@ -1816,7 +1837,7 @@ root struct Es {
     has_scroll_snap: bool = false,
     // text-fit: the box whose text is fitted as one, how much bigger its letters
     // are (0 while the lines are looked at) and the least that a line asks for.
-    has_initial: bool = false, has_fit: bool = false, fit_box: i64 = -1, fit_k: f64 = 0.0, fit_min: f64 = 0.0,
+    has_initial: bool = false, has_field_sizing: bool = false, has_fit: bool = false, fit_box: i64 = -1, fit_k: f64 = 0.0, fit_min: f64 = 0.0,
     fit_styles: dictionary<i64, i64> = dictionary<i64, i64> {}, fit_boxes: i64[>..] = [],
     has_locl: bool = false, has_text_stroke: bool = false, text_shadow: i64 = -1, text_mask: bool = false, has_justify_kind: bool = false, has_autospace: bool = false, has_spacing_trim: bool = false, has_halves: bool = false, halves: dictionary<i64, i64> = dictionary<i64, i64> {}, ink_halves: dictionary<i64, i64> = dictionary<i64, i64> {}, space_letters: i64[>..] = [], space_digits: i64[>..] = [], space_points: i64[>..] = [],
     has_interactivity: bool = false,   // a page's styles say what is inert
@@ -1841,6 +1862,7 @@ root struct Es {
     bfc_y: f64 = 0.0,
     ruby_clearance: f64 = 0.0, // room above the first line within this formatting context
     fx: FlexI[>..] = [],
+    tsect: TSection[>..] = [],
     gt: GTrack[>..] = [],
     gi: GItem[>..] = [],
     gn: GName[>..] = [], gn_at: i64 = -1, gn_col: bool = false,
@@ -1944,7 +1966,10 @@ root struct Es {
     col_memo: dictionary<i64, i64> = dictionary<i64, i64> {}, col_stack: ColShare[>..] = [], calc_turn: bool = false,
     pmi: f64[6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], cv_out: f64[>..] = [], act_held: ActRule[>..] = [],
     cnt_buf: u16[>..] = [], cnts: Counter[>..] = [], cnt_mark: i64 = 0, cnt_wall: i64 = 0, cnt_item: i64 = -1, cnt_sum: i64 = 0, cnt_last: i64 = 0, cnt_done: bool = false, mark_kind: i64 = 0, quote_at: i64 = 0,
-    cstyles: dictionary<i64, i64> = dictionary<i64, i64> {}, any_marker: bool = false, any_placeholder: bool = false, a_list: i64 = -1, marker_st: i64 = -1, has_intrinsic_sizes: bool = false, has_position_tries: bool = false, has_reading_flow: bool = false, any_letter: bool = false, inh_used0: u64 = 0, inh_used1: u64 = 0, inh_used2: u64 = 0, inh_used3: u64 = 0, sh_track_impure: bool = false, sh_impure_hit: bool = false, hosted: bool = false, fallen: bool = false, emoji_is: i64 = -2,
+    cstyles: dictionary<i64, i64> = dictionary<i64, i64> {},     // bodies of @counter-style rules by (root, name)
+    cst: CounterStyle[>..] = [], cst_at: dictionary<i64, i64> = dictionary<i64, i64> {}, cst_syms: CounterSym[>..] = [], cst_ranges: CounterRange[>..] = [], cst_text: u16[>..] = [],
+    cnt_root: i64 = -1, cnt_st: i64 = -1,
+    any_marker: bool = false, any_placeholder: bool = false, a_list: i64 = -1, marker_st: i64 = -1, has_intrinsic_sizes: bool = false, has_position_tries: bool = false, has_reading_flow: bool = false, any_letter: bool = false, inh_used0: u64 = 0, inh_used1: u64 = 0, inh_used2: u64 = 0, inh_used3: u64 = 0, sh_track_impure: bool = false, sh_impure_hit: bool = false, hosted: bool = false, fallen: bool = false, emoji_is: i64 = -2,
     ascii1_atom: i32[128] = [-1; 128], kw_atom: i32[52] = [-1; 52],
     parse_id_gen: u32 = 0,
     parse_id_g: u32[1024] = [0; 1024],
@@ -4793,6 +4818,7 @@ fn lb_alpha(es: const Es&, q: const LBox&) -> f64 { if q.ext < 0 { return 1.0; }
 fn lb_cspan(es: const Es&, q: const LBox&) -> i64 { if q.ext < 0 { return 1; } return es.b_ext[q.ext].cspan; }
 fn lb_rspan(es: const Es&, q: const LBox&) -> i64 { if q.ext < 0 { return 1; } return es.b_ext[q.ext].rspan; }
 fn lb_marker(es: const Es&, q: const LBox&) -> i64 { if q.ext < 0 { return -1; } return es.b_ext[q.ext].marker; }
+fn lb_mark_dx(es: const Es&, q: const LBox&) -> f64 { if q.ext < 0 { return 0.0; } return es.b_ext[q.ext].mark_dx as f64; }
 fn lb_mkind(es: const Es&, q: const LBox&) -> i64 { if q.ext < 0 { return 0; } return es.b_ext[q.ext].mkind; }
 fn lb_mst(es: const Es&, q: const LBox&) -> i64 { if q.ext < 0 { return -1; } return es.b_ext[q.ext].mst; }
 fn lb_garea(es: const Es&, q: const LBox&) -> i64 { if q.ext < 0 { return -1; } return es.b_ext[q.ext].garea; }

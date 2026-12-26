@@ -1261,7 +1261,13 @@ const linkRequest = (kind, url, attr) => {
   const co = attr('crossorigin') ?? null;
   return { kind, url, method: 'GET', headers: [], body: null, mode: co === null ? 'no-cors' : 'cors',
     credentials: co !== null && lc(co) === 'use-credentials' ? 'include' : 'same-origin',
-    policy: referrerPolicy(attr('referrerpolicy')), integrity: attr('integrity') || '' };
+    policy: referrerPolicy(attr('referrerpolicy')), integrity: attr('integrity') || '',
+    charset: kind === 'stylesheet' && attr('charset') || undefined };
+};
+// Was a style sheet sent as one? Old pages may say anything about their own.
+const sentAsSheet = r => {
+  const type = mimeEssence(r.headers);
+  return !type || type === 'text/css' || type === 'application/x-unknown-content-type' || $.quirks() && !!r.url && new URL(r.url).origin === location.origin;
 };
 const mediaFits = m => !m || !!$.media(K.mediaText ? K.mediaText(m) : m);
 const FONT_MIME = /^(?:font\/(?:collection|otf|sfnt|ttf|woff2?)|application\/(?:x-)?font-(?:ttf|otf|truetype|opentype|sfnt|woff2?)|application\/vnd\.ms-opentype)$/;
@@ -1299,7 +1305,7 @@ K.link = (n, parsed) => {
     if (parsed) K.sheets++;
     const inline = /^data:text\/css(?:;charset=[^;,]*)?(;base64)?,(.*)$/is.exec(url);
     const got = r => {
-      const ok = !r.error && r.status >= 200 && r.status < 300;
+      const ok = !r.error && r.status >= 200 && r.status < 300 && (!!inline || sentAsSheet(r));
       const end = () => { if ($.connected(n) && n[LINKED] === h) fireSimple(n, ok ? 'load' : 'error'); if (parsed) { K.sheets--; parse(); } K.settle(); };
       const isTainted = () => {
         if (inline) return false;
@@ -1894,7 +1900,7 @@ K.style = (n, parsed) => {
   const hasAt = text.includes('@');
   if (!hasAt || !/@import/i.test(text)) {
     let loweredText = null;
-    if (hasAt && /@supports/i.test(text)) { hide(n, IMPORTED, ++importSeq); loweredText = giveText(n, text); }
+    if (hasAt && /@supports/i.test(text) || DECLS.whole(text) !== text) { hide(n, IMPORTED, ++importSeq); loweredText = giveText(n, text); }
     if (n[RULED] || (hasAt && /@(font-face|supports)/i.test(text))) readFonts(n, text, K.baseURL(), loweredText);
     loaded();
     return;

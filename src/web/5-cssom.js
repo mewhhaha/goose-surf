@@ -3,7 +3,7 @@
 // first asks for them; when the page changes them, their text becomes the
 // sheet's text.
 
-const { SELECT, supportsText, CSSStyleSheet, sheetOf, styleSheetsOf, syncAdopted, giveText, lowered, inspectSheets, scanBodyOffsets } = (() => {
+const { SELECT, supportsText, CSSStyleSheet, sheetOf, styleSheetsOf, syncAdopted, giveText, lowered, inspectSheets, scanBodyOffsets, statements } = (() => {
 // ---------------------------------------------------------- selectors
 const SELECT = (() => {
 const { tokenize, idText, strText, rawText, splitComma, low } = CSSV;
@@ -416,7 +416,7 @@ tag(CSSNamespaceRule, 'CSSNamespaceRule');
 class CSSPropertyRule extends CSSRule { get name() { return this[RU].name; } get syntax() { return this[RU].get('syntax'); } get inherits() { return this[RU].get('inherits'); } get initialValue() { return this[RU].get('initial-value'); } }
 tag(CSSPropertyRule, 'CSSPropertyRule');
 class CSSCounterStyleRule extends CSSRule { get name() { return this[RU].name; } set name(v) { v = str(v); const t = CSSV.tokenize(v); if (t.length === 1 && t[0].t === 'i' && counterName(t[0])) { this[RU].name = t[0].v; ruleChanged(this); } } }
-for (const k of ['system', 'symbols', 'additive-symbols', 'negative', 'prefix', 'suffix', 'range', 'pad', 'speak-as', 'fallback']) { const p = k.replace(/-(.)/g, (m, c) => c.toUpperCase()); Object.defineProperty(CSSCounterStyleRule.prototype, p, { ...Object.getOwnPropertyDescriptor({ get [p]() { return this[RU].decls.get(k) || ''; }, set [p](v) { const d = this[RU]; if (!d) throw new TypeError('Illegal invocation'); const s = descriptor('counter-style', k, str(v)); if (s !== null) { d.decls.set(k, s); ruleChanged(this); } } }, p), enumerable: true }); }
+for (const k of ['system', 'symbols', 'additive-symbols', 'negative', 'prefix', 'suffix', 'range', 'pad', 'speak-as', 'fallback']) { const p = k.replace(/-(.)/g, (m, c) => c.toUpperCase()); Object.defineProperty(CSSCounterStyleRule.prototype, p, { ...Object.getOwnPropertyDescriptor({ get [p]() { return this[RU].decls.get(k) || ''; }, set [p](v) { const d = this[RU]; if (!d) throw new TypeError('Illegal invocation'); const s = descriptor('counter-style', k, str(v)); if (s !== null && counterKeeps(d.decls, k, s)) { d.decls.set(k, s); ruleChanged(this); } } }, p), enumerable: true }); }
 tag(CSSCounterStyleRule, 'CSSCounterStyleRule');
 class CSSFontPaletteValuesRule extends CSSRule { get name() { return this[RU].name; } get fontFamily() { return this[RU].decls.get('font-family') || ''; } get basePalette() { return this[RU].decls.get('base-palette') || ''; } get overrideColors() { return this[RU].decls.get('override-colors') || ''; } }
 tag(CSSFontPaletteValuesRule, 'CSSFontPaletteValuesRule');
@@ -482,7 +482,8 @@ const newRule = (C, data) => { const r = Object.create(C.prototype); hide(r, RU,
 const BARRED = [[() => CSSKeyframeRule, /^animation-(?!timing-function|composition)/], [() => CSSPageRule, /^(?:transform|animation-.*)$/]];
 const declared = (r, map, C, own) => { const d = r[RU]; d.decls = map; let s = null; d.style = () => s || (s = makeStyle(blockData(() => d.decls, m => { for (const [c, p] of BARRED) if (r instanceof c()) for (const n of [...m.keys()]) if (p.test(n)) m.delete(n); d.decls = m; ruleChanged(r); }, { rule: r, ...own }), C)); };
 const namespaces = r => { const s = r && (r instanceof CSSStyleSheet ? r : sheetOfRule(r)), set = new Map(); if (s) for (const x of s[SH].rules || []) if (x instanceof CSSNamespaceRule) set.set(x[RU].prefix, x[RU].uri); return set; };
-// Splits text into statements: [prelude, block or null] each.
+// Splits text into statements: prelude, block or null, start and end of each,
+// until `each` returns false.
 const statements = (text, each) => {
   const n = text.length;
   let i = 0;
@@ -492,17 +493,14 @@ const statements = (text, each) => {
     if (c === '/' && text[i + 1] === '*') { const e = text.indexOf('*/', i + 2); i = e < 0 ? n : e + 2; continue; }
     if (text.startsWith('<!--', i)) { i += 4; continue; }
     if (text.startsWith('-->', i)) { i += 3; continue; }
-    const s = i, at = c === '@';
-    let d = 0, body = null;
-    for (; i < n; i++) {
-      const x = text[i];
-      if (x === '\\') { i++; continue; }
-      if (x === '"' || x === "'") { for (i++; i < n && text[i] !== x && text[i] !== '\n'; i++) if (text[i] === '\\') i++; continue; }
-      if (x === '/' && text[i + 1] === '*') { const e = text.indexOf('*/', i + 2); i = e < 0 ? n : e + 1; continue; }
-      if (x === '(' || x === '[') d++; else if (x === ')' || x === ']') { if (d) d--; } else if (x === ';' && at && !d) break;
-      else if (x === '{' && !d) break;
-    }
-    if (text[i] === '{') { const e = DECLS.blockEnd(text, i); body = text.slice(i + 1, e); const head = text.slice(s, i); i = e + 1; each(head, body); } else { each(text.slice(s, i), null); i++; }
+    const s = i;
+    // An `@` that no name follows starts a rule like any other.
+    i = DECLS.seek(text, i, n, c === '@' && /^@-?[-a-z_\\\x80-\uffff]/i.test(text.slice(i, i + 3)) ? ';{' : '{');
+    const head = text.slice(s, i);
+    let body = null;
+    if (text[i] === '{') { const e = DECLS.blockEnd(text, i); body = text.slice(i + 1, e); i = e; }
+    i++;
+    if (each(head, body, s, Math.min(i, n)) === false) return;
   }
 };
 const rulesFrom = (text, parent, sheet) => { const out = []; statements(text, (head, body) => { const r = makeRule(head, body, parent, sheet, out); if (r) out.push(r); }); return out; };
@@ -658,6 +656,13 @@ const descriptor = (kind, k, v) => {
   return p && (kind !== 'counter-style' || counterText(k, T)) ? CSSV.join(p) : null;
 };
 // What the grammar of a counter style's descriptor doesn't say: names that can't be, ranges the wrong way, and weights that don't go down.
+// A counter style can't change the way it counts, nor lose the symbols that way needs.
+const counterKeeps = (decls, k, s) => {
+  const way = (decls.get('system') || 'symbolic').split(' ')[0];
+  if (k === 'system') return s.split(' ')[0] === way;
+  if (k === 'symbols') return way !== 'extends' && (way !== 'numeric' && way !== 'alphabetic' || CSSV.tokenize(s).length > 1);
+  return k !== 'additive-symbols' || way !== 'extends';
+};
 const counterText = (k, T) => {
   const named = t => t.t !== 'i' || !(CSSV.WIDE.has(t.l) || t.l === 'none' || t.l === 'default');
   if (k === 'fallback' || k === 'speak-as') return named(T[0]);
@@ -1124,7 +1129,7 @@ const giveText = (n, text, written = text, base = undefined, chunks = undefined)
       offset += css.length;
     }
     l = pieces.join('');
-  } else l = lowered(text);
+  } else l = lowered(DECLS.whole(text));
   $.setValue(n, l, base, sources);
   hide(n, WRITTEN, [l, written]);
   return l;
@@ -1960,5 +1965,5 @@ K.matchedStyles = (el, prefix) => {
   for (let parent = flatParent(el); parent; parent = flatParent(parent)) inherited.push(inspect(parent));
   return JSON.stringify({ ...inspect(el), inherited, ...(pseudoElements.length ? { pseudoElements } : {}) });
 };
-return { SELECT, supportsText, CSSStyleSheet, sheetOf, styleSheetsOf, syncAdopted, giveText, lowered, inspectSheets, scanBodyOffsets };
+return { SELECT, supportsText, CSSStyleSheet, sheetOf, styleSheetsOf, syncAdopted, giveText, lowered, inspectSheets, scanBodyOffsets, statements };
 })();

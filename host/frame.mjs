@@ -699,7 +699,7 @@ export class Frame {
     if (other.main && (this.allows('top-navigation') || (userActivation && this.allows('top-navigation-by-user-activation')))) return true;
     return false;
   }
-  #frame({ elementPolicy, key, url, html, place, first, uncommitted, fromInitial, replace, object, name, width, height, zoom, hidden, sandbox, allow, allowfullscreen, mime, method, body, contentType, from, policy, byScript }) {
+  #frame({ elementPolicy, key, url, html, place, first, uncommitted, fromInitial, replace, object, name, width, height, zoom, hidden, margins, sandbox, allow, allowfullscreen, mime, method, body, contentType, from, policy, byScript }) {
     let child = this.children.get(key), old;
     if (!child) {
       child = new Frame(this.page, { parent: this, key, name, place });
@@ -716,7 +716,7 @@ export class Frame {
     if (object) child.object = true;
     child.elementPolicy = elementPolicy;
     replace ||= !!child.history[child.at]?.initial;
-    if (width !== undefined) child.size = { width, height, zoom, hidden };
+    if (width !== undefined) child.size = { width, height, zoom, hidden, margins };
     if (sandbox !== undefined) { child.ownSandbox = sandbox; child.flags = bothAllow(this.sandbox, sandbox); }
     if (allow !== undefined) child.allowAttr = allow;
     if (allowfullscreen !== undefined) child.allowFullscreenAttr = !!allowfullscreen;
@@ -757,8 +757,8 @@ export class Frame {
     referrer ??= keep ? site : /^https?:/.test(site) ? refererFor(referrerPolicy, site, new URL(url)) : null;
     this.commit({ url, html, mime, loaderId: newId(), replace: replace || !this.base, referrer, policy: referrerPolicy, keep, uncommitted });
   }
-  resize({ width, height, zoom, hidden }) {
-    this.size = { width, height, zoom, hidden };
+  resize({ width, height, zoom, hidden, margins }) {
+    this.size = { width, height, zoom, hidden, margins };
     this.lastFramePng = null;
     if (this.engine && this.base) this.call('Emulation.setDeviceMetricsOverride', this.#metrics()).catch(() => {});
   }
@@ -778,8 +778,8 @@ export class Frame {
   #metrics() {
     const m = this.page.metrics;
     if (this.main) return m;
-    const { width = 300, height = 150, zoom = 1, hidden = false } = this.size ?? {};
-    return { ...m, width, height, frameZoom: zoom, frameHidden: hidden, deviceScaleFactor: (m.deviceScaleFactor ?? 1) * zoom };
+    const { width = 300, height = 150, zoom = 1, hidden = false, margins: [frameMarginX, frameMarginY] = [-1, -1] } = this.size ?? {};
+    return { ...m, width, height, frameZoom: zoom, frameHidden: hidden, frameMarginX, frameMarginY, deviceScaleFactor: (m.deviceScaleFactor ?? 1) * zoom };
   }
   // Map CDP quads and captured pointer positions through the same chain
   // of transforms used for hit testing, in opposite directions.

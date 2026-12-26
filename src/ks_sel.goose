@@ -39,7 +39,7 @@ const PS_VALID: i64 = 21; const PS_INVALID: i64 = 22; const PS_DEFINED: i64 = 23
 const PS_DEFAULT: i64 = 25; const PS_IN_RANGE: i64 = 26; const PS_OUT_RANGE: i64 = 27; const PS_TOOL: i64 = 28; const PS_TARGET: i64 = 29; const PS_MODAL: i64 = 30; const PS_FOCUS_VISIBLE: i64 = 31;
 const PS_USER_VALID: i64 = 32; const PS_USER_INVALID: i64 = 33; const PS_VISITED: i64 = 34;
 const PS_MARK_CURRENT: i64 = 48; const PS_MARK_BEFORE: i64 = 49; const PS_MARK_AFTER: i64 = 50; const PS_PIP: i64 = 51;
-const PS_PLAYING: i64 = 52; const PS_PAUSED: i64 = 53; const PS_SEEKING: i64 = 54; const PS_MUTED: i64 = 55; const PS_BUFFERING: i64 = 56;
+const PS_PLAYING: i64 = 52; const PS_PAUSED: i64 = 53; const PS_SEEKING: i64 = 54; const PS_MUTED: i64 = 55; const PS_BUFFERING: i64 = 56; const PS_HTML: i64 = 57;
 
 var ever_parsed_host: bool = false;
 var ever_parsed_context: bool = false;   // :host-context()
@@ -133,6 +133,7 @@ fn sp_ident_rest(es: const Es&, sp: SelP&, b: u16[>..]&, lower: bool) {
             if is_css_nl(sp_unit(es, sp, 1)) { break; }
             sp.pos += 1;
             sp_escape(es, sp, b);
+            if lower && b[b.len - 1] >= 'A' && b[b.len - 1] <= 'Z' { b[b.len - 1] += 32; }
             continue;
         }
         sp.pos += 1;
@@ -141,6 +142,8 @@ fn sp_ident_rest(es: const Es&, sp: SelP&, b: u16[>..]&, lower: bool) {
         else { b.push(c as u16); }
     }
 }
+// A string ends at an unescaped line break too, which stays and makes
+// what the string is part of an error.
 fn sp_string(es: Es&, sp: SelP&) -> i64 {
     var b: u16[>..] = [];
     let q = sp_unit(es, sp, 0);
@@ -148,10 +151,13 @@ fn sp_string(es: Es&, sp: SelP&) -> i64 {
     loop {
         let c = sp_unit(es, sp, 0);
         if c < 0 { break; }
+        if is_css_nl(c) { sp.err = true; break; }
         sp.pos += 1;
         if c == q { break; }
         if c == '\\' {
-            if sp_unit(es, sp, 0) == '\n' { sp.pos += 1; continue; }
+            let next = sp_unit(es, sp, 0);
+            if next < 0 { break; }
+            if is_css_nl(next) { sp.pos += if next == 13 && sp_unit(es, sp, 1) == 10 { 2 } else { 1 }; continue; }
             sp_escape(es, sp, b);
             continue;
         }
@@ -520,6 +526,7 @@ fn pseudo_id(es: const Es&, n: i64) -> i64 {
         if str_eq_ascii(es, n, "-ks-base") { return PS_BASE; }
         if str_eq_ascii(es, n, "-ks-select-button") { return PS_THE_BUTTON; }
         if str_eq_ascii(es, n, "-ks-list") { return PS_LIST; }
+        if str_eq_ascii(es, n, "-ks-html") { return PS_HTML; }
     }
     if str_eq_ascii(es, n, "modal") { return PS_MODAL; }
     if str_eq_ascii(es, n, "default") { return PS_DEFAULT; }
@@ -1965,6 +1972,7 @@ fn sel_pseudo(es: Es&, n: i64, id: i64, scope: i64) -> bool {
             return attr_has(es, n, A_OPEN);
         },
         PS_BASE => { return base_control(es, n); },
+        PS_HTML => { return tag_folds(es, n); },
         PS_LIST => { return is_el(es, n, A_SELECT) && is_list(es, n); },
         PS_THE_BUTTON => { let p = es.nodes[n].parent; return p >= 0 && is_el(es, p, A_SELECT) && select_button(es, p) == n; },
         PS_VALID, PS_INVALID, PS_USER_VALID, PS_USER_INVALID => {
@@ -2251,10 +2259,14 @@ recursive fn text_dir(es: Es&, n: i64) -> i64 {
     }
     return -1;
 }
+// Does a type selector match element n in any letter case?
+fn tag_folds(es: const Es&, n: i64) -> bool {
+    return es.nodes[n].ns == 0 && (!es.has_xml_docs || (es.nodes[node_root(es, n)].state & (NS_XML_DOC as u16)) == 0);
+}
 recursive fn sel_simple(es: Es&, n: i64, at: i64, scope: i64) -> bool {
     let a = es.sel[at + 1];
     match es.sel[at] {
-        SK_TAG => { if es.nodes[n].ns == 0 { return es.nodes[n].name == a; } return es.nodes[n].name == es.sel[at + 2]; },
+        SK_TAG => { return es.nodes[n].name == (if tag_folds(es, n) { a } else { es.sel[at + 2] }); },
         SK_ID => { let v = attr_get_ns0(es, n, A_ID); return v >= 0 && (v == a || str_eq(es, v, a) || (es.doc_quirks && es.strs[v].len == es.strs[a].len && units_at(es, v, 0, a, true))); },
         SK_CLASS => {
             if es.doc_quirks {
@@ -2523,9 +2535,7 @@ recursive fn sel_complex(es: Es&, n: i64, c: i64, i: i64, scope: i64) -> bool {
             let sat = simples + k * 5;
             let sk = es.sel[sat];
             if sk == SK_TAG {
-                let a = es.sel[sat + 1];
-                if es.nodes[n].ns == 0 { if es.nodes[n].name != a { return false; } }
-                else if es.nodes[n].name != es.sel[sat + 2] { return false; }
+                if es.nodes[n].name != (if tag_folds(es, n) { es.sel[sat + 1] } else { es.sel[sat + 2] }) { return false; }
             } else if sk == SK_CLASS && !es.doc_quirks {
                 let a = es.sel[sat + 1];
                 let c0, cn = node_classes(es, n);
@@ -2551,9 +2561,7 @@ recursive fn sel_complex(es: Es&, n: i64, c: i64, i: i64, scope: i64) -> bool {
             let sat = simples + k * 5;
             let sk = es.sel[sat];
             if sk == SK_TAG {
-                let a = es.sel[sat + 1];
-                if es.nodes[n].ns == 0 { if es.nodes[n].name != a { return false; } }
-                else if es.nodes[n].name != es.sel[sat + 2] { return false; }
+                if es.nodes[n].name != (if tag_folds(es, n) { es.sel[sat + 1] } else { es.sel[sat + 2] }) { return false; }
             } else if sk == SK_CLASS && !es.doc_quirks {
                 let a = es.sel[sat + 1];
                 let c0, cn = node_classes(es, n);

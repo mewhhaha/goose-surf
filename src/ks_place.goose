@@ -17,6 +17,7 @@ const SF_BLEND: i64 = 128;
 
 var dl_has_layer: bool = true;
 var dl_has_float: bool = true;
+var dl_has_outline: bool = true;
 
 // Retained declarations live on the style, outside the shared value row.
 fn perspective_value(es: const Es&, st: i64) -> i64 {
@@ -2506,7 +2507,7 @@ fn abs_coords(es: Es&, c: i64, x0: f64, y0: f64, cw: f64, ch: f64, ox: f64, oy: 
     if !ta && !ba {
         let room = ch - t - d - h - lb_mt(es, x) - lb_mb(es, x);
         ny = y0 + t + lb_mt(es, x);
-        if mta && mba { ny += max(0.0, room / 2.0); }
+        if mta && mba { ny += room / 2.0; }
         else if mta { ny += room; }
         else if !mba {
             if !a_fills { ny += abs_aligned(ay, room, t, d); }
@@ -3213,6 +3214,7 @@ recursive fn position_box(es: Es&, c: i64, kcb: i64, cst: i64, base_anchor: i64,
         if !ra { avail -= r; }
         es.ih = lay_ch;
         if la && ra && !acol { avail = static_room_x(es, c, ox, x0, cw, m); }
+        if x.kind == BX_TABLE { avail = min(avail, cw); }
         if x.kind == BX_REPL && h >= 0.0 && auto_w && aspect_of(es, c) > 0.0 { w = clamp_w(es, c, max(0.0, h - vedge(es, c)) * aspect_of(es, c) + hedge(es, c), cw); }
         else if h >= 0.0 && auto_w && vertical_context(es, c) { w = clamp_w(es, c, vertical_size(es, c, -1.0, h, lay_ch), cw); }
         else {
@@ -3234,9 +3236,8 @@ recursive fn position_box(es: Es&, c: i64, kcb: i64, cst: i64, base_anchor: i64,
         if limited != w { w = clamp_w(es, c, limited, cw); }
     }
     // A table's stretched size is still bounded by its intrinsic minimum.
-    if x.kind == BX_TABLE && auto_w && js == W_STRETCH && !la && !ra && !vertical_context(es, c) {
-        w = max(w, table_least(es, c));
-    }
+    if x.kind == BX_TABLE && !vertical_context(es, c) { w = max(w, table_least(es, c)); }
+    if x.kind == BX_TABLE && !auto_w && vertical_context(es, c) { w = max(w, vertical_size(es, c, -1.0, h, lay_ch)); }
     let max_hk = s_kw(es, st, X_MAX_HEIGHT);
     let min_hk = s_kw(es, st, X_MIN_HEIGHT);
     let fit_max_h = max_hk == W_FIT_CONTENT || max_hk == W_MIN_CONTENT || max_hk == W_MAX_CONTENT;
@@ -3467,7 +3468,13 @@ fn slice_shift(piece: Slice, vertical: bool) -> f64, f64 {
 // placing a descendant of the first run, so use the wrappers' layout offsets.
 fn interrupted_cb(es: Es&, first: i64) -> Rect, InlineColumns {
     var last = first;
-    while bx_part(es, last) >= 0 { last = bx_part(es, last); }
+    // Blocks at its end have nothing after them that would be the end of it.
+    var part = first;
+    while bx_part(es, part) >= 0 {
+        part = bx_part(es, part);
+        if bx_part(es, part) < 0 && inline_bounds(es, last).w > 0.0 && inline_bounds(es, part).w == 0.0 { break; }
+        last = part;
+    }
     let a = ifc_root(es, first);
     let b = ifc_root(es, last);
     let start, leading = inline_cb_rect(es, first, a, false, false, -1);
@@ -3688,7 +3695,11 @@ fn sees_behind(es: const Es&, lo: i64, hi: i64) -> bool {
 }
 fn is_layered(es: const Es&, b: i64) -> bool {
     let k = es.boxes[b].kind;
-    if es.boxes[b].anon || k == BX_TEXT || k == BX_BR { return false; }
+    if k == BX_TEXT || k == BX_BR { return false; }
+    if es.boxes[b].anon {
+        // A block that interrupts an inline box is painted as part of that.
+        return k == BX_BLOCK && split_inline_owner(es, b) >= 0 && (style_flags(es, es.boxes[b].st) & (SF_POS | SF_FILTER | SF_EFFECTS)) != 0;
+    }
     if bx_top(es, b) > 0 || bx_m3(es, b) >= 0 { return true; }
     let st = es.boxes[b].st;
     let fl = style_flags(es, st);
@@ -3735,7 +3746,7 @@ recursive fn layer_collect(es: Es&, b: i64, clipped: i64) {
             // so clipped pieces stay excluded and hit testing sees paint order.
             var order = es.zl.len;
             let q = es.boxes[c];
-            if !sc && q.kind == BX_INLINE && q.node >= 0 {
+            if !sc && (q.kind == BX_INLINE || q.anon) && q.node >= 0 {
                 let first = es.nodes[q.node].box;
                 if first >= 0 && bx_part(es, first) >= 0 {
                     let slot = es.boxes[first].ext;
@@ -3828,12 +3839,12 @@ fn has_canvas_paint(es: Es&, b: i64) -> bool {
 }
 fn canvas_source(es: Es&) -> i64 {
     let root = es.root_box;
-    if !has_canvas_paint(es, root) {
-        var k = es.boxes[root].first;
-        while k >= 0 {
-            let n = es.boxes[k].node;
-            if n >= 0 && es.nodes[n].name == A_BODY { return if root_contained(es, es.boxes[root].st, es.boxes[k].st) { root } else { k }; }
-            k = es.boxes[k].next;
+    if !has_canvas_paint(es, root) && es.boxes[root].node >= 0 {
+        var n: i64 = es.nodes[es.boxes[root].node].first;
+        while n >= 0 {
+            let k = es.nodes[n].box as i64;
+            if es.nodes[n].name == A_BODY && k >= 0 { return if root_contained(es, es.boxes[root].st, es.boxes[k].st) { root } else { k }; }
+            n = es.nodes[n].next;
         }
     }
     return root;
@@ -3879,17 +3890,27 @@ recursive fn paint_flat(es: Es&, b: i64, context: bool) {
     if turned { es.dl.push(DItem { k: 3, box: b as i32 }); }
     var whole: i64 = -1;
     let isolate = es.any_blend && context && (is_context(es, b) || b == es.root_box && !has_canvas_paint(es, canvas_source(es)));
-    if !es.boxes[b].anon && es.boxes[b].kind != BX_TEXT && (has_effects(es, es.boxes[b].st) || isolate) {
+    let owner = split_inline_owner(es, b);
+    if owner >= 0 && has_effects(es, es.boxes[owner].st) && s_kw(es, es.boxes[owner].st, X_BACKDROP_FILTER) == W_NONE {
+        whole = es.dl.len;
+        es.dl.push(DItem { k: 4, box: owner as i32 });
+    } else if !es.boxes[b].anon && es.boxes[b].kind != BX_TEXT && (has_effects(es, es.boxes[b].st) || isolate) {
         whole = es.dl.len;
         es.dl.push(DItem { k: 4, box: b as i32 });
     }
-    if es.boxes[b].kind != BX_INLINE { es.dl.push(DItem { k: 1, box: b as i32 }); }
+    if es.boxes[b].kind != BX_INLINE {
+        es.dl.push(DItem { k: 1, box: b as i32 });
+        // Its background doesn't hide the borders it shares with other cells.
+        if es.boxes[b].kind == BX_BLOCK && shared_table(es, b) >= 0 { es.dl.push(DItem { k: 5, box: b as i32 }); }
+    }
     for i in mark..end { let z = es.zl[i]; if z.z < 0.0 { paint_context(es, z.box, z.sc); } }
     if es.boxes[b].kind == BX_INLINE { if dl_has_float { paint_floats(es, b); } paint_inline_box(es, b); }
     else {
         paint_blocks(es, b);
+        if (es.boxes[b].kind == BX_ROW || es.boxes[b].kind == BX_GROUP) && shared_table(es, b) >= 0 { es.dl.push(DItem { k: 5, box: b as i32 }); }
         if dl_has_float { paint_floats(es, b); }
         paint_inline(es, b);
+        if dl_has_outline { paint_outlines(es, b); }
     }
     for i in mark..end { let z = es.zl[i]; if z.z >= 0.0 { paint_context(es, z.box, z.sc); } }
     if whole >= 0 { es.dl[whole].f = es.dl.len as i32; }
@@ -3950,9 +3971,11 @@ fn paint_frag_count(es: const Es&, b: i64) -> i64 {
 // below positioned descendants. Slices and shaped borders have their
 // own contours and stay with the corresponding decoration.
 const DL_OUTLINE: u8 = 6;
+// The outside mark of a list item is painted with the text beside it.
+const DL_MARKER: u8 = 8;
 fn late_outline(es: Es&, b: i64) -> bool {
     let q = es.boxes[b];
-    return q.kind == BX_BLOCK && q.first >= 0 && !q.anon && !q.bare &&
+    return q.kind == BX_BLOCK && !q.anon && !q.bare &&
         s_kw(es, q.st, X_OUTLINE_STYLE) != W_NONE && s_px(es, q.st, X_OUTLINE_WIDTH) > 0.0 &&
         lb_sl_n(es, q) == 0 && legend_of(es, b) < 0 && !native_look(es, b) &&
         sv(es, q.st, X_BORDER_SHAPE).k != CV_STR;
@@ -3963,11 +3986,20 @@ fn inline_outline(es: Es&, b: i64) -> bool {
     return q.kind == BX_INLINE && !q.anon && s_kw(es, q.st, X_OUTLINE_STYLE) != W_NONE &&
         s_px(es, q.st, X_OUTLINE_WIDTH) > 0.0 && sv(es, q.st, X_BORDER_SHAPE).k != CV_STR;
 }
-recursive fn paint_inline(es: Es&, b: i64) {
-    paint_inline_content(es, b);
+// The outlines of b and of the blocks in it that are painted with it.
+recursive fn paint_outlines(es: Es&, b: i64) {
+    if !paints_items(es, b) && !es.boxes[b].ifc {
+        var c = es.boxes[b].first;
+        while c >= 0 {
+            let kind = es.boxes[c].kind;
+            if !es.boxes[c].cut && es.boxes[c].out == 0 && kind != BX_TEXT && kind != BX_REPL && (!dl_has_layer || !is_layered(es, c)) { paint_outlines(es, c); }
+            c = es.boxes[c].next;
+        }
+    }
     if late_outline(es, b) { es.dl.push(DItem { k: DL_OUTLINE, box: b as i32 }); }
 }
-recursive fn paint_inline_content(es: Es&, b: i64) {
+recursive fn paint_inline(es: Es&, b: i64) {
+    if bx_marker(es, b) >= 0 { es.dl.push(DItem { k: DL_MARKER, box: b as i32 }); }
     if es.boxes[b].ifc {
         paint_line_contents(es, b, b);
         return;
@@ -3980,16 +4012,7 @@ recursive fn paint_inline_content(es: Es&, b: i64) {
         if es.boxes[c].cut { c = nx; continue; }
         if es.boxes[c].out == 0 && kind != BX_TEXT && (!dl_has_layer || !is_layered(es, c)) {
             if items { paint_context(es, c, false); }
-            else if kind != BX_REPL {
-                // What is in the lines of a block takes part in the effects
-                // of an inline around it. Its background doesn't.
-                let owner = if dl_has_layer && es.boxes[c].anon && kind == BX_BLOCK { split_inline_owner(es, c) } else { -1 };
-                let shares = owner >= 0 && has_effects(es, es.boxes[owner].st) && s_kw(es, es.boxes[owner].st, X_BACKDROP_FILTER) == W_NONE;
-                let at = es.dl.len;
-                if shares { es.dl.push(DItem { k: 4, box: owner as i32 }); }
-                paint_inline(es, c);
-                if shares { es.dl[at].f = es.dl.len as i32; }
-            }
+            else if kind != BX_REPL { paint_inline(es, c); }
         }
         c = nx;
     }
@@ -4073,6 +4096,7 @@ fn display_list(es: Es&) {
     es.any_backdrop = false;
     var any_layer = false;
     var any_float = false;
+    var any_outline = false;
     for i in es.boxes.len {
         let st = es.boxes[i].st;
         if st >= 0 {
@@ -4081,14 +4105,17 @@ fn display_list(es: Es&) {
             if (flags & SF_FILTER) != 0 && s_kw(es, st, X_BACKDROP_FILTER) != W_NONE { es.any_backdrop = true; }
         }
         if !any_layer && is_layered(es, i) { any_layer = true; }
+        if !any_outline && st >= 0 && es.boxes[i].kind == BX_BLOCK && !es.boxes[i].anon && s_kw(es, st, X_OUTLINE_STYLE) != W_NONE { any_outline = true; }
         let o = es.boxes[i].out;
         if o == 1 || o == 2 { any_float = true; }
     }
     dl_has_layer = any_layer;
     dl_has_float = any_float;
+    dl_has_outline = any_outline;
     if es.root_box >= 0 { paint_context(es, es.root_box, true); }
     dl_has_layer = true;
     dl_has_float = true;
+    dl_has_outline = true;
 }
 // Do the styles of a page make this inert? A scroll marker is as its group is.
 fn inert_style(es: Es&, style: i64) -> bool {
@@ -5378,7 +5405,9 @@ fn field_axis(es: Es&, q: const LBox&) -> i64 {
 fn field_origin(es: const Es&, q: const LBox&, axis: i64) -> f64 {
     if axis == 2 { return nd_sy(es, q.node) - q.ay - q.h + lb_bb(es, q) + lb_pb(es, q); }
     if axis != 0 { return q.ay + lb_bt(es, q) + lb_pt(es, q) - nd_sy(es, q.node); }
-    return q.ax + lb_bl(es, q) + lb_pl(es, q) - nd_sx(es, q.node);
+    let indent = if q.ctl == CT_TEXT { sv(es, q.st, X_TEXT_INDENT) } else { CVal {} };
+    let first = if indent.k == CV_LEN && s_kw(es, q.st, X_DIRECTION) != W_RTL { indent.a } else { 0.0 };
+    return q.ax + lb_bl(es, q) + lb_pl(es, q) - nd_sx(es, q.node) + first;
 }
 // Textarea rows bypass inline layout. Share the extra leading between
 // paint, scroll extents and caret hit tests. An over mark can occupy the
@@ -5654,12 +5683,15 @@ fn field_layout(es: Es&, b: i64, clip: i64) {
     }
 }
 fn area_layout(es: Es&, b: i64) {
-    let q = es.boxes[b];
+    var q = es.boxes[b];
     let n: i64 = q.node;
     let cw = max(0.0, q.w - lb_bl(es,q) - lb_br(es,q));
     let ch = max(0.0, q.h - lb_bt(es,q) - lb_bb(es,q));
+    var v = control_value(es,n);
+    let ph = attr_get(es,n,A_PLACEHOLDER);
+    // The placeholder can be more than there is room for, too.
+    if es.strs[v].len == 0 && ph >= 0 { v = placeholder_text(es,ph,true); q.st = placeholder_style(es,q.st) as i32; }
     let wrap = area_wrap(es,q,q.w - hedge(es,b));
-    let v = control_value(es,n);
     let z = es.strs[v];
     let lo = control_text(es,q.st,v,false,n);
     let lh = line_height(es,q.st);
@@ -6301,6 +6333,16 @@ fn computed(es: Es&, n: i64, name: i64, pe: i64) -> i64 {
         if id_fast >= 0 && (id_fast < X_MARGIN_TOP || (id_fast > X_LEFT && id_fast != X_TRANSFORM && id_fast != X_GRID_TEMPLATE_COLUMNS && id_fast != X_GRID_TEMPLATE_ROWS)) {
             let style = style_of(es, n, pe);
             if style < 0 { return A_EMPTY; }
+            if id_fast == X_TEXT_ALIGN && attr_get(es, n, A_ALIGN) >= 0 && es.nodes[n].style == style {
+                // The align of a table's parts reads as the plain keyword,
+                // though it moves blocks too.
+                let kind = hint_kind(es, es.nodes[n].name);
+                if es.nodes[n].ns == 0 && kind >= 11 && kind <= 13 {
+                    let v = s_kw(es, style, X_TEXT_ALIGN);
+                    if v != W_WEBKIT_LEFT && v != W_WEBKIT_CENTER && v != W_WEBKIT_RIGHT { return css_value_text(es, style, id_fast); }
+                    return text_alignment(es, style);
+                }
+            }
             return css_value_text(es, style, id_fast);
         }
     }
@@ -6408,7 +6450,18 @@ fn native_computed(es: Es&, a0: Val, a1: Val, a2: Val) -> Val, bool {
             var i: i64 = es.style_ext[x].underlying;
             while i >= 0 {
                 let item = es.motion_values[i];
-                if item.prop == id { return v_str(css_longhand_text(es, st, id, item.value)), true; }
+                if item.prop == id {
+                    // The other half of the space is of the same level.
+                    let y = es.styles[st].values + X_BORDER_SPACING_Y;
+                    let was = es.cvals[y];
+                    if id == X_BORDER_SPACING {
+                        var j: i64 = es.style_ext[x].underlying;
+                        while j >= 0 { if es.motion_values[j].prop == X_BORDER_SPACING_Y { es.cvals[y] = es.motion_values[j].value; } j = es.motion_values[j].previous; }
+                    }
+                    let text = css_longhand_text(es, st, id, item.value);
+                    es.cvals[y] = was;
+                    return v_str(text), true;
+                }
                 i = item.previous;
             }
         }
