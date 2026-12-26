@@ -3,12 +3,17 @@
 //
 // network and ready are the numbers of networkState and readyState. `run` goes
 // up with each load, so that what an earlier one still had queued is dropped.
-const mediaState = n => n[MOVIE] || hide(n, MOVIE, {
+const mediaState = n => n[MOVIE] || hide(ofMedia(n), MOVIE, {
   run: 0, network: 0, ready: 0, error: null, url: '', object: null, movie: null, clean: true,
   paused: true, auto: true, time: 0, start: 0, clock: null, seeking: 0, started: false, attached: false, update: 0,
   rate: 1, baseRate: 1, pitch: true, volume: 1, muted: null, pending: [], taken: [], played: [],
   index: -1, decoder: 0, pixels: null, place: null, waiting: false, go: null, request: 0,
 });
+// A page can call the methods on anything.
+const ofMedia = n => {
+  if ($.ns(n) !== 0 || $.name(n) !== 'audio' && $.name(n) !== 'video') throw new TypeError('Illegal invocation');
+  return n;
+};
 const MEDIA_MOST = 1 << 24;   // the largest file that is read into memory
 const mediaTime = s => !s ? 0 : s.clock === null ? s.time :
   Math.max(0, Math.min(s.movie.duration, s.time + Math.max(0, K.now() - s.clock) / 1000 * s.rate));

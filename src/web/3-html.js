@@ -69,7 +69,7 @@ const numberConstants = (cls, names, from) => {
   for (const [i,k] of names.entries()) for (const o of [cls,cls.prototype]) Object.defineProperty(o,k,{value:i+from,enumerable:true});
 };
 const HTMLMediaElement = el('HTMLMediaElement', '', 'src:u autoplay:b controls:b loop:b preload', {
-  play() { return K.playMedia(this); },
+  play() { try { return K.playMedia(this); } catch (e) { return Promise.reject(e); } },
   pause() { K.pauseMedia(this); },
   load() { K.loadMedia(this); },
   canPlayType(type) { need(1,arguments,"'canPlayType' on 'HTMLMediaElement'"); return mediaCanPlay(str(type)); },
