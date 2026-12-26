@@ -1075,6 +1075,8 @@ struct RasterLayer {
 struct FillMask { key: f64[31], at: i64, tag_at: i64 = -1 }
 // Keep fractional dimensions until layout. The DOM rounds only when
 // reporting naturalWidth and naturalHeight. Negative flags denote a raster.
+// What the controls of an audio or video element show.
+struct MediaLook { time: f64 = 0.0, length: f64 = -1.0, flags: i64 = 0 }
 struct ImageSize { w: f64, h: f64, ratio: f64 = 0.0, flags: i64 = -1, failed: bool = false }
 struct CssImg { used: bool = true, filter: bool = false, affects_layout: bool = false, source: i32 = -1, next: i64 = -1, url: i64, doc: i64, how: i64 = 0, img: i64 = -1, node: i64 = -1, w: f64 = 0.0, h: f64 = 0.0 }
 struct DItem { k: u8, box: i32, f: i32 = -1 }
@@ -1552,7 +1554,7 @@ root struct Es {
     quirk_top: bool = false,  // inside quirks mode's body top margin
     quirks: bool = false,     // the document has no doctype
     adopted: i64 = -1,          // text of the adopted style sheets
-    img_size: dictionary<i64, ImageSize> = dictionary<i64, ImageSize> {},
+    img_size: dictionary<i64, ImageSize> = dictionary<i64, ImageSize> {}, media_looks: dictionary<i64, MediaLook> = dictionary<i64, MediaLook> {},
     targets: dictionary<i64, i64> = dictionary<i64, i64> {}, // each realm's :target, an ID or -2 minus the indicated node
     ns_uris: i64[>..] = [], // namespaces from the seventh on, as atoms
     vw: f64 = 1280.0,

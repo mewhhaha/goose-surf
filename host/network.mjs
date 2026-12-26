@@ -817,7 +817,7 @@ export class PageNetwork {
           h.set('sec-fetch-mode', kind === 'document' ? 'navigate' : (script || kind === 'font') ? mode : kind === 'worker' ? 'same-origin' : 'no-cors');
           h.set('sec-fetch-site', fetchSite);
         }
-        const cookies = !script || (credentials !== 'omit' && (credentials === 'include' || !crossOrigin));
+        const cookies = !script || (credentials !== 'omit' && (credentials === 'include' || !tainted));
         const cookie = !cookies ? '' : page.context.cookies.header(target.href, from && /^https?:/.test(from) ? from : null, kind === 'document');
         if (login && cookies && !(script && tainted) && !h.has('authorization')) h.set('authorization', login);
         if (cookie) h.set('cookie', cookie);
@@ -906,7 +906,7 @@ export class PageNetwork {
               request = { ...request, ...verdict.request };
               // Always refresh cookies from the browser cookie store on continue.
               const finalUrl = request.url === hop ? target : new URL(request.url);
-              const sendCookies = !script || (credentials !== 'omit' && (credentials === 'include' || finalUrl.origin === origin));
+              const sendCookies = !script || (credentials !== 'omit' && (credentials === 'include' || (!tainted && finalUrl.origin === origin)));
               const freshCookie = !sendCookies ? '' : page.context.cookies.header(finalUrl.href, from && /^https?:/.test(from) ? from : null, kind === 'document');
               request.headers = request.headers.filter(([k]) => k.toLowerCase() !== 'cookie');
               if (freshCookie) request.headers.push(['cookie', freshCookie]);

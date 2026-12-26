@@ -37,7 +37,8 @@ const PS_SCOPE: i64 = 17; const PS_INDETERMINATE: i64 = 18; const PS_ALWAYS: i64
 const PS_VALID: i64 = 21; const PS_INVALID: i64 = 22; const PS_DEFINED: i64 = 23; const PS_POPOVER: i64 = 24;
 const PS_DEFAULT: i64 = 25; const PS_IN_RANGE: i64 = 26; const PS_OUT_RANGE: i64 = 27; const PS_TOOL: i64 = 28; const PS_TARGET: i64 = 29; const PS_MODAL: i64 = 30; const PS_FOCUS_VISIBLE: i64 = 31;
 const PS_USER_VALID: i64 = 32; const PS_USER_INVALID: i64 = 33; const PS_VISITED: i64 = 34;
-const PS_MARK_CURRENT: i64 = 48; const PS_MARK_BEFORE: i64 = 49; const PS_MARK_AFTER: i64 = 50;
+const PS_MARK_CURRENT: i64 = 48; const PS_MARK_BEFORE: i64 = 49; const PS_MARK_AFTER: i64 = 50; const PS_PIP: i64 = 51;
+const PS_PLAYING: i64 = 52; const PS_PAUSED: i64 = 53; const PS_SEEKING: i64 = 54; const PS_MUTED: i64 = 55; const PS_BUFFERING: i64 = 56;
 
 var ever_parsed_host: bool = false;
 
@@ -450,6 +451,10 @@ fn sp_skip_paren(es: const Es&, sp: SelP&) {
     }
 }
 
+// A sound or a video. 3-n-media.js keeps in its state what selectors ask.
+fn is_player(es: const Es&, n: i64) -> bool {
+    return es.nodes[n].ns == 0 && (es.nodes[n].name == A_VIDEO || es.nodes[n].name == A_AUDIO);
+}
 fn pseudo_id(es: const Es&, n: i64) -> i64 {
     if str_eq_ascii(es, n, "root") { return PS_ROOT; }
     if str_eq_ascii(es, n, "empty") { return PS_EMPTY; }
@@ -488,13 +493,21 @@ fn pseudo_id(es: const Es&, n: i64) -> i64 {
     if str_eq_ascii(es, n, "invalid") { return PS_INVALID; }
     if str_eq_ascii(es, n, "visited") { return PS_VISITED; }
     if str_eq_ascii(es, n, "fullscreen")
-        || str_eq_ascii(es, n, "autofill") || str_eq_ascii(es, n, "playing") || str_eq_ascii(es, n, "paused") { return PS_NEVER; }
+        || str_eq_ascii(es, n, "autofill") { return PS_NEVER; }
     if str_eq_ascii(es, n, "tool-form-active") || str_eq_ascii(es, n, "tool-submit-active") { return PS_TOOL; }
     if str_eq_ascii(es, n, "target") { return PS_TARGET; }
     if str_eq_ascii(es, n, "target-current") { return PS_MARK_CURRENT; }
     if str_eq_ascii(es, n, "target-before") { return PS_MARK_BEFORE; }
     if str_eq_ascii(es, n, "target-after") { return PS_MARK_AFTER; }
-    if str_eq_ascii(es, n, "target-within") || str_eq_ascii(es, n, "picture-in-picture") || str_eq_ascii(es, n, "current") { return PS_NEVER; }
+    if str_eq_ascii(es, n, "target-within") || str_eq_ascii(es, n, "current") { return PS_NEVER; }
+    if str_eq_ascii(es, n, "picture-in-picture") { return PS_PIP; }
+    if str_eq_ascii(es, n, "playing") { return PS_PLAYING; }
+    if str_eq_ascii(es, n, "paused") { return PS_PAUSED; }
+    if str_eq_ascii(es, n, "seeking") { return PS_SEEKING; }
+    if str_eq_ascii(es, n, "muted") { return PS_MUTED; }
+    if str_eq_ascii(es, n, "buffering") { return PS_BUFFERING; }
+    // No volume here is locked, and a download that stands still isn't noticed.
+    if str_eq_ascii(es, n, "volume-locked") || str_eq_ascii(es, n, "stalled") { return PS_NEVER; }
     return -1;
 }
 fn is_pseudo_el(es: const Es&, n: i64) -> bool {
@@ -1861,6 +1874,16 @@ fn sel_pseudo(es: Es&, n: i64, id: i64, scope: i64) -> bool {
         PS_DEFINED => { return es.nodes[n].ns != 0 || !has_dash(es, nm) || es.protos.contains(nm); },
         PS_POPOVER => { return (es.nodes[n].state & 256) != 0; },
         PS_MODAL => { return (es.nodes[n].state & 512) != 0; },
+        PS_PIP => { return es.nodes[n].name == A_VIDEO && (es.nodes[n].state & 1024) != 0; },
+        PS_PLAYING => { return is_player(es, n) && (es.nodes[n].state & 2048) != 0; },
+        PS_PAUSED => { return is_player(es, n) && (es.nodes[n].state & 2048) == 0; },
+        PS_SEEKING => { return is_player(es, n) && (es.nodes[n].state & 4096) != 0; },
+        PS_MUTED => {
+            if !is_player(es, n) { return false; }
+            if (es.nodes[n].state & 2) != 0 { return (es.nodes[n].state & 1) != 0; }
+            return attr_has(es, n, atom(es, "muted"));
+        },
+        PS_BUFFERING => { return is_player(es, n) && (es.nodes[n].state & 4) != 0; },
         PS_DEFAULT => { return sel_default(es, n); },
         PS_IN_RANGE => { return sel_range(es, n) == 1; },
         PS_OUT_RANGE => { return sel_range(es, n) == 2; },

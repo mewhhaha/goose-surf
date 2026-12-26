@@ -1,4 +1,5 @@
 // Painting: the display list into an RGB framebuffer, and PNG.
+import ks_controls;
 import ks_place;
 import ks_vertical;
 import ks_markers;
@@ -4499,7 +4500,10 @@ recursive fn paint_single_item(es: Es&, d: DItem) {
     if lb_gaps(es, q) >= 0 { draw_gaps(es, d.box, lb_gaps(es, q)); }
     if lb_marks(es, q) > 0 { draw_math(es, d.box, q.ax, q.ay); }
     if q.kind == BX_REPL {
-        if !skipped_inside(es, d.box) && !draw_replaced_image(es, d.box) { draw_control(es, d.box); }
+        if !skipped_inside(es, d.box) {
+            if !draw_replaced_image(es, d.box) { draw_control(es, d.box); }
+            if q.ctl == CT_OTHER { draw_media_controls(es, d.box); }
+        }
         if es.sel_lo.len > 0 && q.ctl == CT_IMG && dict_or(es.sel_at, q.node, -1) >= 0 && s_kw(es, q.st, X_USER_SELECT) != W_NONE {
             // A selected picture shows through what covers it.
             let h = highlight_style(es, q.st, atom(es, "selection"));

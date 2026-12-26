@@ -64,23 +64,44 @@ el('HTMLEmbedElement', 'embed', 'src:u type', {
 });
 el('HTMLMenuElement', 'menu');
 el('HTMLCanvasElement', 'canvas');
-const HTMLMediaElement = el('HTMLMediaElement', '', 'src:u autoplay:b controls:b loop:b muted:b preload', {
+// Constants of an interface, on it and its prototype.
+const numberConstants = (cls, names, from) => {
+  for (const [i,k] of names.entries()) for (const o of [cls,cls.prototype]) Object.defineProperty(o,k,{value:i+from,enumerable:true});
+};
+const HTMLMediaElement = el('HTMLMediaElement', '', 'src:u autoplay:b controls:b loop:b preload', {
   play() { return K.playMedia(this); },
   pause() { K.pauseMedia(this); },
-  load() { K.media(this,true); },
-  canPlayType(type) { need(1,arguments,"'canPlayType' on 'HTMLMediaElement'"); return videoCanPlay(str(type)); },
-  get paused() { return !this[MOVIE]?.playing; },
-  get currentTime() { return mediaTime(this[MOVIE]); },
+  load() { K.loadMedia(this); },
+  canPlayType(type) { need(1,arguments,"'canPlayType' on 'HTMLMediaElement'"); return mediaCanPlay(str(type)); },
+  get srcObject() { return mediaState(this).object; },
+  set srcObject(v) { if (v !== null && v !== undefined && !(v instanceof Blob)) throw new TypeError("Failed to set the 'srcObject' property on 'HTMLMediaElement': The provided value is not of type 'Blob'."); mediaState(this).object = v || null; K.loadMedia(this); },
+  get networkState() { return mediaState(this).network; },
+  get readyState() { return mediaState(this).ready; },
+  get currentSrc() { return mediaState(this).url; },
+  get error() { return mediaState(this).error; },
+  get paused() { return mediaState(this).paused; },
+  get ended() { return mediaEnded(this,mediaState(this)); },
+  get seeking() { return !!mediaState(this).seeking; },
+  get duration() { return mediaState(this).movie?.duration ?? NaN; },
+  get currentTime() { const s = mediaState(this); return s.ready ? mediaTime(s) : s.start; },
   set currentTime(t) { seekMedia(this,asDouble(t,'HTMLMediaElement')); },
-  get duration() { return this[MOVIE]?.movie?.duration ?? NaN; },
-  get readyState() { return this[MOVIE]?.ready || 0; },
-  get currentSrc() { return this[MOVIE]?.url || ''; },
-  get ended() { return !!this[MOVIE]?.ended; },
-  get seeking() { return !!this[MOVIE]?.seeking; },
-  get error() { return this[MOVIE]?.error || null; },
+  fastSeek(t) { need(1,arguments,"'fastSeek' on 'HTMLMediaElement'"); seekMedia(this,asDouble(t,'HTMLMediaElement')); },
+  get buffered() { const s = mediaState(this); return timeRanges(s.ready ? [[0,s.movie.duration]] : []); },
+  get seekable() { const s = mediaState(this); return timeRanges(s.ready ? [[0,s.movie.duration]] : []); },
+  get played() { const s = mediaState(this), t = mediaTime(s); return timeRanges(s.clock !== null && t !== s.time ? [...s.played,[Math.min(s.time,t),Math.max(s.time,t)]] : s.played); },
+  get playbackRate() { return mediaState(this).rate; },
+  set playbackRate(v) { setMediaRate(this,'rate',asDouble(v,'HTMLMediaElement')); },
+  get defaultPlaybackRate() { return mediaState(this).baseRate; },
+  set defaultPlaybackRate(v) { setMediaRate(this,'baseRate',asDouble(v,'HTMLMediaElement')); },
+  get preservesPitch() { return mediaState(this).pitch; },
+  set preservesPitch(v) { mediaState(this).pitch = !!v; },
+  get volume() { return mediaState(this).volume; },
+  set volume(v) { v = asDouble(v,'HTMLMediaElement'); if (v < 0 || v > 1) fail('IndexSizeError',`Failed to set the 'volume' property on 'HTMLMediaElement': The volume provided (${v}) is outside the range [0, 1].`); setMediaVolume(this,'volume',v); },
+  get muted() { return mediaMuted(this); },
+  set muted(v) { setMediaVolume(this,'muted',!!v); },
 });
-for (const [v,k] of ['HAVE_NOTHING','HAVE_METADATA','HAVE_CURRENT_DATA','HAVE_FUTURE_DATA','HAVE_ENOUGH_DATA'].entries())
-  for (const o of [HTMLMediaElement,HTMLMediaElement.prototype]) Object.defineProperty(o,k,{value:v,enumerable:true});
+numberConstants(HTMLMediaElement,['HAVE_NOTHING','HAVE_METADATA','HAVE_CURRENT_DATA','HAVE_FUTURE_DATA','HAVE_ENOUGH_DATA'],0);
+numberConstants(HTMLMediaElement,['NETWORK_EMPTY','NETWORK_IDLE','NETWORK_LOADING','NETWORK_NO_SOURCE'],0);
 el('HTMLVideoElement', 'video', 'poster:u width:n height:n', {
   requestVideoFrameCallback(callback) {
     if (typeof callback !== 'function') throw new TypeError('Expected a callback');
