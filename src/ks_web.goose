@@ -743,6 +743,7 @@ fn web_init(es: Es&) {
     web_fn(es, o, "boxEdges", 1694);
     web_fn(es, o, "mediaLook", 1695);
     web_fn(es, o, "scanAhead", 1696);
+    web_fn(es, o, "setStates", 1697);
     web_fn(es, o, "byId", 1689);
     web_fn(es, o, "media", 1457);
     web_fn(es, o, "motion", 1476);
@@ -1985,16 +1986,19 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
             }
         }
         let is_host_rule = !slotted && ar_root >= 0 && ar_root == host;
+        var as_host = false;
         if !slotted {
             if is_host_rule && has_scope {
                 if sc_root != n || !sel_uses_scope(es, c) { return v_null(), true; }
-            } else if is_host_rule || ever_parsed_host {
-                if is_host_rule != sel_hosts(es, c, 0) { return v_null(), true; }
-            }
+                as_host = host_fit(es, n, c, 0, sc_root) == 1;
+            } else if is_host_rule {
+                if host_fit(es, n, c, 0, root) != 1 { return v_null(), true; }
+                as_host = true;
+            } else if ever_parsed_host && sel_hosts(es, c, 0) { return v_null(), true; }
         }
         if part { es.part_target_root = ar_root; es.part_matched_host = -1; }
         let match_scope = if has_scope { sc_root } else if part { ar_root } else { root };
-        if !sel_complex(es, n, c, 0, match_scope) { return v_null(), true; }
+        if !as_host && !sel_complex(es, n, c, 0, match_scope) { return v_null(), true; }
         if cont_v.k == VK_STR && es.strs[cont_v.r].len > 0 {
             let cs = es.strs[cont_v.r];
             var p = cs.start;
@@ -2814,6 +2818,14 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         }
         return v_undef(), true;
     }
+    if id == 1697 { // setStates(element, names between spaces)
+        let n = node_of(es, a0);
+        if n < 0 || a1.k != VK_STR { return v_undef(), true; }
+        let x = nd_ext_at(es, n);
+        es.node_ext[x].states = if es.strs[a1.r].len > 0 { intern(es, a1.r) as i32 } else { -1 };
+        if ever_parsed_state { touch_document(es, n); }
+        return v_undef(), true;
+    }
     if id == 1696 { // scanAhead(source, state, list): how much of it was read
         let src = web_str(es, a0);
         let out = arg(es, ab, argc, 2);
@@ -3203,6 +3215,9 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         es.gc_owned.push(RealmRoot { realm: realm_now(es), key: key, obj: a1.r });
         if es.protos.contains(key) { es.protos.update(key, a1.r) { it = a1.r; }; } else { es.protos.insert(key, a1.r); }
         proto_cache_gen += 1;
+        // Its elements are :defined now.
+        let name = key & 0xffffffffff;
+        if name < es.strs.len && has_dash(es, name) { es.sd_full = true; es.dom_ver += 1; }
         return v_undef(), true;
     }
     if id == 1401 {

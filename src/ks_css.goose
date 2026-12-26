@@ -4762,6 +4762,12 @@ fn discard_author_sheets(es: Es&) {
 // Bring computed styles up to date with the DOM.
 fn style_update(es: Es&) {
     if es.style_ver == es.dom_ver { return; }
+    es.has_pass = es.sx_has > 0;
+    style_all(es);
+    es.has_pass = false;
+    if es.has_told.count > 0 { es.has_told.clear(); }
+}
+fn style_all(es: Es&) {
     let prev_style_ver = es.style_ver;
     es.style_ver = es.dom_ver;
     // Image IDs stay stable for outstanding callbacks. Periodically
@@ -7271,17 +7277,20 @@ fn pseudo_content_rule_matches(es: Es&, n: i64, part: i64) -> bool {
             sc_root = css_scope_match(es, n, r.scope, ar.root);
             if sc_root < 0 { continue; }
         }
+        var as_host = false;
         if !slotted {
             let is_host_rule = ar.root >= 0 && ar.root == host;
             if is_host_rule && r.scope >= 0 {
                 if sc_root != n || !sel_uses_scope(es, r.sel) { continue; }
-            } else if is_host_rule || ever_parsed_host {
-                if is_host_rule != sel_hosts(es, r.sel, 0) { continue; }
-            }
+                as_host = host_fit(es, n, r.sel, 0, sc_root) == 1;
+            } else if is_host_rule {
+                if host_fit(es, n, r.sel, 0, root) != 1 { continue; }
+                as_host = true;
+            } else if ever_parsed_host && sel_hosts(es, r.sel, 0) { continue; }
         }
         if is_part { es.part_target_root = ar.root; es.part_matched_host = -1; }
         let match_scope = if r.scope >= 0 { sc_root } else if is_part { ar.root as i64 } else { root };
-        if sel_complex(es, n, r.sel, 0, match_scope) {
+        if as_host || sel_complex(es, n, r.sel, 0, match_scope) {
             if r.cont >= 0 {
                 if es.sh_track_impure { es.sh_impure_hit = true; }
                 if !cq_holds(es, n, r.cont, true, false) { continue; }
@@ -7467,7 +7476,7 @@ fn css_index(es: Es&) {
             ar_fl = ar_fl | 1;
         }
         es.act[i].flags = ar_fl;
-        if kind == 0 && es.sel[r.sel + 2] >= 2 && es.sel[r.sel + 3] == '>' && !sel_hosts(es, r.sel, 1) {
+        if kind == 0 && es.sel[r.sel + 2] >= 2 && es.sel[r.sel + 3] == '>' && !sel_host_able(es, r.sel, 1) {
             let s1 = es.sel[r.sel + 7];
             for k in es.sel[r.sel + 8] {
                 let at = s1 + k * 5;
@@ -7699,8 +7708,8 @@ fn sel_list_match_scope(es: Es&, n: i64, l: i64, scope: i64, as_host: bool) -> b
     for i in es.sel[l] {
         let c = es.sel[l + 1 + i];
         if es.sel[c + 1] >= 0 || es.sel[c + 3] == 's' || es.sel[c + 3] == 'p' { continue; }
-        if sel_hosts(es, c, 0) != as_host { continue; }
-        if sel_complex(es, n, c, 0, scope) { return true; }
+        if as_host { if host_fit(es, n, c, 0, scope) == 1 { return true; } continue; }
+        if !sel_hosts(es, c, 0) && sel_complex(es, n, c, 0, scope) { return true; }
     }
     return false;
 }
@@ -7960,18 +7969,21 @@ fn css_match_collect(es: Es&, n: i64, pe: i64) {
             sc_root = css_scope_match(es, n, r.scope, ar.root);
             if sc_root < 0 { continue; }
         }
+        var as_host = false;
         if !slotted {
             let is_host_rule = ar.root >= 0 && ar.root == host;
             if is_host_rule && r.scope >= 0 {
                 if sc_root != n || !sel_uses_scope(es, r.sel) { continue; }
-            } else if is_host_rule || ever_parsed_host {
-                if is_host_rule != sel_hosts(es, r.sel, 0) { continue; }
-            }
+                as_host = host_fit(es, n, r.sel, 0, sc_root) == 1;
+            } else if is_host_rule {
+                if host_fit(es, n, r.sel, 0, root) != 1 { continue; }
+                as_host = true;
+            } else if ever_parsed_host && sel_hosts(es, r.sel, 0) { continue; }
         }
         if filtered && (ar.root < 0 || (ar.root == root && !part && !slotted && ar.root != host)) && !bl_may(es, ar.rule) { continue; }
         if part { es.part_target_root = ar.root; es.part_matched_host = -1; }
         let match_scope = if r.scope >= 0 { sc_root } else if part { ar.root as i64 } else { root };
-        if sel_complex(es, n, r.sel, 0, match_scope) {
+        if as_host || sel_complex(es, n, r.sel, 0, match_scope) {
             if r.cont >= 0 {
                 if es.sh_track_impure { es.sh_impure_hit = true; }
                 if !cq_holds(es, n, r.cont, pe >= 0, pe >= 0 && es.part_owner >= 0 && beside_scroller(es, pe)) { continue; }

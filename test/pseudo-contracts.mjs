@@ -103,3 +103,64 @@ export const pseudoBoxes = async ({ page }) => {
     [[10, 10, 70, 50], [13, 13, 64, 44], [15, 15, 60, 40], [20, 20, 50, 30]]);
   assert.deepEqual(await page.evaluate(() => [a.pseudo('::after').getBoxQuads().length, (r => r.right <= 100 && r.width > 10)(b.pseudo('::marker').getBoxQuads()[0].getBounds())]), [0, true]);
 };
+
+// A style that uses :has() goes with every change its argument asks about.
+export const hasUpdates = async ({ page }) => {
+  await page.setContent(`<style>
+    .s { width: 1px } .state:has(#i:disabled) { width: 2px } .state:has(#i:checked) { width: 3px }
+    .around .s:has(b:is(.far u, .far b)) { width: 4px } .not:has(b:not(.off b)) { width: 5px }
+    .next:has(b + i) { width: 6px } .own:has(x-late:state(on)) { width: 7px } x-late:defined { width: 8px }
+    </style><div class="s state"><input id=i type=checkbox></div><div class=around id=far><div class="s"><b></b></div></div>
+    <div id=off><div class="s not"><b></b></div></div><div class="s next"><b></b><u></u><i></i></div>
+    <div class="s own"><x-late style="display:block"></x-late></div>`);
+  assert.deepEqual(await page.evaluate(() => {
+    const got = [], [state, around, not, next, own] = document.querySelectorAll('.s'), late = document.querySelector('x-late');
+    const look = e => got.push(parseInt(getComputedStyle(e).width));
+    look(state); i.disabled = true; look(state); i.disabled = false; i.checked = true; look(state); i.checked = false; look(state);
+    look(around); far.classList.add('far'); look(around); far.classList.remove('far'); look(around);
+    look(not); off.className = 'off'; look(not);
+    look(next); next.querySelector('u').remove(); look(next); next.firstChild.after(document.createElement('u')); look(next);
+    let inner; look(own); customElements.define('x-late', class extends HTMLElement { constructor() { super(); inner = this.attachInternals(); } });
+    look(late); inner.states.add('on'); look(own); inner.states.delete('on'); look(own);
+    return got;
+  }), [1, 2, 3, 1, 1, 4, 1, 5, 1, 1, 6, 1, 1, 8, 7, 1]);
+};
+
+// Inside its shadow tree a host has no name, class or attribute. Only :host
+// selects it, alone or in a list.
+export const hostSelectors = async ({ page }) => {
+  await page.setContent('<main class=m><section class=c><p></p></section></main>');
+  assert.deepEqual(await page.evaluate(() => {
+    const host = document.querySelector('section'), sheet = {
+      yes: [':host', ':host:host', ':host(.c)', ':is(:host, aside)', ':not(:not(:host))', ':host:has(b)', ':host-context(.m)', ':host-context(section)'],
+      no: ['section:host', ':host.c', '*:host', ':not(aside)', ':is(:host.c)', ':host:not(aside)', ':host:has(p)', ':has(b)', ':host-context(.z)', 'main :host'],
+    };
+    const root = host.attachShadow({ mode: 'open' }), style = root.appendChild(document.createElement('style')), b = root.appendChild(document.createElement('b'));
+    b.style.display = 'block';
+    const wrong = [];
+    for (const [kind, list] of Object.entries(sheet)) for (const s of list) {
+      style.textContent = `${s} { outline-offset: 3px } ${s} b { order: 3 }`;
+      if ((getComputedStyle(host).outlineOffset === '3px') !== (kind === 'yes') || (getComputedStyle(b).order === '3') !== (kind === 'yes')) wrong.push(s);
+    }
+    return [wrong, document.querySelector(':host'), root.querySelectorAll(':scope > b').length];
+  }), [[], null, 0]);
+};
+
+// What is around an element in the top layer isn't hovered or focused with it.
+export const topLayerStates = async ({ page }) => {
+  await page.setContent('<body style="margin:0"><div id=out><div id=pop popover=manual style="inset:0;margin:0;border:0;padding:0"><button id=b style="width:50px;height:50px"></button></div></div>');
+  await page.evaluate(() => pop.showPopover());
+  await page.mouse.move(20, 20);
+  const look = () => page.evaluate(() => { b.focus(); return [b, pop, out, document.body].map(e => [e.matches(':hover'), e.matches(':focus-within')]); });
+  assert.deepEqual(await look(), [[true, true], [true, true], [false, false], [false, false]]);
+};
+
+// A script that moves the focus shows it, unless a mouse gave it to something.
+export const scriptFocusVisible = async ({ page }) => {
+  await page.setContent('<div id=plain style="height:40px">a</div><button id=b style="height:40px">b</button><div id=t tabindex=0>c</div>');
+  const after = async (id, blur) => {
+    await page.click(id);
+    return page.evaluate(blur => { if (blur) document.activeElement.blur(); t.focus(); const seen = t.matches(':focus-visible'); t.blur(); return seen; }, blur);
+  };
+  assert.deepEqual([await after('#plain', false), await after('#b', false), await after('#b', true), await after('#plain', true)], [true, false, false, true]);
+};

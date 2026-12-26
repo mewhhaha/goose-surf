@@ -397,6 +397,7 @@ struct RememberedSize {
 }
 struct ParserForm { control: i64, owner: i64 }
 struct DNodeExt {
+    states: i32 = -1,    // a custom element's states, between spaces
     remembered: i32 = -1,
     creation_trace: i32 = -1,
     trace_epoch: i32 = 0,
@@ -1425,6 +1426,11 @@ root struct Es {
     has_attr: dictionary<i64, bool> = dictionary<i64, bool> {},   // the attributes
     has_any: bool = false,         // anything, as far as can be told
     has_struct: bool = false,      // where elements are among their siblings
+    has_told: dictionary<i64, i64> = dictionary<i64, i64> {},     // what :has() came to in this pass over the styles
+    has_pass: bool = false,
+    has_next: bool = false,        // which elements are side by side
+    has_state: bool = false,       // states that attributes other than classes and ids make
+    has_wide: bool = false,        // what is around the element :has() is said of
     has_gate_mask: i64 = 0,        // dynamic pseudo-state gates inside :has()
     has_rel_sib: bool = false,     // any :has() uses + or ~ relative combinator
     has_subj_feat: dictionary<i64, bool> = dictionary<i64, bool> {}, // tag/class/id on ungated :has() subject

@@ -100,7 +100,7 @@ export const sourceReadAhead = async ({ page }) => {
     await loaded;
     assert.deepEqual(await page.evaluate(() => [list, document.querySelector('#written').getBoundingClientRect().width,
       [...document.images].filter(i => i.loading !== 'lazy').map(i => i.naturalWidth)]), [['first', 'a', 'b', 'last'], 77, [1, 1]]);
-    for (const x of wanted) assert.equal(server.asked.filter(y => y === x).length, 1, x);
+    for (const x of wanted) assert.equal(server.asked.filter(y => y === x).length, 1, x + ' of ' + server.asked);
     assert.ok(!server.asked.some(x => /no\d/.test(x)), String(server.asked));
   } finally { server.release(); server.close(); }
 };
