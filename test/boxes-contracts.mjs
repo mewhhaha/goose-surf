@@ -108,3 +108,13 @@ export const filterInputs = async ({ page }) => {
     <div style="left:60px;top:10px;width:10px;height:10px;transform-origin:0 0;transform:scale(2);backdrop-filter:invert(1)"></div>`);
   assert.deepEqual(await pixels(page, 100, 40, [[10, 10], [70, 20], [55, 5]]), ['0,0,255', '0,255,255', '255,0,0']);
 };
+// A calculation may mix percentages with what they are of, and hold fr units.
+export const mixedCalc = async ({ page }) => {
+  await page.setContent('<!doctype html><style>body{margin:0;width:200px;font-size:10px}div{width:50px;height:5px}</style><div></div><audio>x</audio>');
+  assert.deepEqual(await page.evaluate(() => {
+    const n = document.querySelector('div');
+    return ['calc(1px * pow(50% / 1px, 1))', 'calc(4px / round(100% / 25px))', 'calc((10% * 1%) / 1px)', 'calc(3px * 2deg / 1deg)',
+      'calc((1% * 1deg) / 1px)', 'calc((1% * 1% * 1%) / 1px)', 'calc(1px * 1px)', 'calc(1px + 1deg)'].map(v => { n.style.width = ''; n.style.width = v; return n.style.width ? 1 : 0; }).join('');
+  }), '11110000');
+  assert.equal(await page.evaluate(() => { const n = document.querySelector('div'); n.style.width = 'calc(1px * pow(50% / 1px, 1))'; return n.offsetWidth; }), 100);
+};
