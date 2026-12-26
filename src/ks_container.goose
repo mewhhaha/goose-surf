@@ -585,7 +585,11 @@ recursive fn cq_operand(es: Es&, ctx: CssCond, lo: i64, hi: i64) -> f64, i64 {
         es.cx_node = es.styles[ctx.st].node;
         fs = s_fs(es, ctx.st) / st_zoom(es, ctx.st);
     }
+    let used = es.sib_used;
+    es.sib_used = false;
     let v = css_calc_tok(es, t, fs, 100.0);
+    if es.sib_used { es.sib_query = true; }
+    es.sib_used = used || es.sib_used;
     return v, dim;
 }
 recursive fn cq_range(es: Es&, ctx: CssCond, lo: i64, hi: i64, first: i64) -> i64 {

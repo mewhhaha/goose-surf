@@ -38,6 +38,7 @@ import { gridDeclarations, gridInterpolation, gridCapabilities } from './grid-co
 import * as textContracts from './text-contracts.mjs';
 import * as pseudoContracts from './pseudo-contracts.mjs';
 import * as formsContracts from './forms-contracts.mjs';
+import * as boxesContracts from './boxes-contracts.mjs';
 import * as inlineContracts from './inline-contracts.mjs';
 import * as mediaContracts from './media-contracts.mjs';
 import * as navigationContracts from './navigation-contracts.mjs';
@@ -11038,7 +11039,7 @@ T.offscreenRelevance = async ({page}) => {
 };
 
 // A second test of the same name would take the place of the first.
-for (const more of [textContracts, pseudoContracts, formsContracts, inlineContracts, mediaContracts, navigationContracts, loadingContracts])
+for (const more of [textContracts, pseudoContracts, formsContracts, boxesContracts, inlineContracts, mediaContracts, navigationContracts, loadingContracts])
   for (const name of Object.keys(more)) { assert.ok(!(name in T), `two tests are called ${name}`); T[name] = fixture => more[name](fixture, base); }
 T.scrollSnap = async ({page}) => {
   await page.setContent(`<style>

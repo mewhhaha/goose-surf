@@ -287,7 +287,7 @@ const nowIn = (el, n) => {
     else if (isPermissionTag(n)) K.permissionAttached(el);
     else if (n === 'link') K.link(el);
     else if (n === 'meta') K.meta(el);
-    else if (n === 'img' || (n === 'embed' && !K.isEmbedFrame(el)) || (n === 'image' && $.ns(el) === 1) || (n === 'input' && lc($.attr(el, 'type') || '') === 'image')) K.image(el);
+    else if (n === 'img' || (n === 'embed' && !K.isEmbedFrame(el)) || ((n === 'image' || n === 'feImage') && $.ns(el) === 1) || (n === 'input' && lc($.attr(el, 'type') || '') === 'image')) K.image(el);
     else if (n === 'audio' || n === 'video') { K.media(el); if (n === 'video' && $.attr(el, 'poster')) K.image(el); }
     else if (n === 'style') K.style(el);
     else if (n === 'form' && $.attr(el, 'toolname') !== null) K.formToolTouched?.();
@@ -1353,10 +1353,10 @@ const attrChanged = (el, n, old, v, ns) => {
   if (observers.length) record('attributes', el, { name: n, ns, old });
   const t = $.name(el);
   if ((t === 'animate' || t === 'animateMotion' || t === 'animateTransform' || t === 'set') && $.ns(el) === 1 && $.connected(el)) svgMount(el);
-  if ((t === 'image' || t === 'script') && $.ns(el) === 1) {
+  if ((t === 'image' || t === 'feImage' || t === 'script') && $.ns(el) === 1) {
     const xlink = ns === NS[4] && n === 'href' || !ns && n === 'xlink:href';
     if ((!ns && n === 'href') || (xlink && !findAttrNS(el, null, 'href'))) {
-      if (t === 'image') K.image(el, true);
+      if (t !== 'script') K.image(el, true);
       else if (v !== null) K.script(el);
     }
   }

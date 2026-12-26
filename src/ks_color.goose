@@ -293,8 +293,49 @@ fn col_system(es: Es&, name: i64, dark: bool) -> i64 {
     if dark { return dict_or(es.col_dark, name, -1); }
     return dict_or(es.col_light, name, -1);
 }
-// The colour a token is, with es.col_cur the current colour and es.col_night
-// whether the page is dark here.
+fn accent_name(es: const Es&, s: i64) -> bool {
+    return str_eq_ascii(es, s, "accentcolor") || str_eq_ascii(es, s, "accentcolortext");
+}
+// What `accent-color` is on an element of style st whose current colour is
+// cur: 0xRRGGBBAA, or -1 for auto.
+recursive fn accent_color(es: Es&, st: i64, cur: i64) -> i64 {
+    if st < 0 { return -1; }
+    let v = es.cvals[es.styles[st].values + X_ACCENT_COLOR];
+    if (v.k != CV_STR && v.k != CV_KW) || v.s == W_AUTO || str_eq_ascii(es, v.s, "auto") { return -1; }
+    return col_text(es, v.s, cur, st);
+}
+// AccentColor and AccentColorText follow the accent-color of the element, or
+// are `plain` without one.
+recursive fn accent_keyword(es: Es&, text: bool, plain: i64) -> i64 {
+    es.node_dependent = true;
+    if es.col_st < 0 || es.col_own { return plain; }
+    let cur = es.col_cur; let night = es.col_night; let st = es.col_st;
+    es.col_own = true;
+    let c = accent_color(es, st, if es.col_up { s_color_own(es, st) } else { cur });
+    es.col_own = false;
+    es.col_cur = cur; es.col_night = night; es.col_st = st;
+    if c < 0 || text && c == col_system(es, atom(es, "accentcolor"), night) { return plain; }
+    return if text { ink_on(c) } else { c };
+}
+// Black or white, whichever is easier to read on colour c.
+fn ink_on(c: i64) -> i64 {
+    let _x, y, _z = col_xyz(CS_SRGB, ((c >> 24) & 255) as f64 / 255.0, ((c >> 16) & 255) as f64 / 255.0, ((c >> 8) & 255) as f64 / 255.0);
+    return if 1.05 / (y + 0.05) >= (y + 0.05) / 0.05 { 0xFFFFFFFF } else { 0x000000FF };
+}
+fn says_accent(es: const Es&, s: i64) -> bool {
+    let q = es.strs[s];
+    let word: const u8[:] = "accentcolor";
+    var i: i64 = 0;
+    while i + word.len <= q.len {
+        var k: i64 = 0;
+        while k < word.len && ascii_lower(es.units[q.start + i + k] as i64) == word[k] as i64 { k += 1; }
+        if k == word.len { return true; }
+        i += 1;
+    }
+    return false;
+}
+// The colour a token is, with es.col_cur the current colour, es.col_night
+// whether the page is dark here and es.col_st the style it is for.
 recursive fn col_token(es: Es&, t: VTok) -> Col {
     if t.t == VT_HASH { let v = css_color(es, t); if v < 0 { return Col { ok: false }; } return col_of_bytes(v); }
     if t.t == VT_IDENT {
@@ -302,7 +343,10 @@ recursive fn col_token(es: Es&, t: VTok) -> Col {
         let v = css_color(es, t);
         if v >= 0 { return col_of_bytes(v); }
         let s = col_system(es, t.s, es.col_night);
-        if s >= 0 { return col_of_bytes(s); }
+        if s >= 0 {
+            if accent_name(es, t.s) { return col_of_bytes(accent_keyword(es, str_eq_ascii(es, t.s, "accentcolortext"), s)); }
+            return col_of_bytes(s);
+        }
         return Col { ok: false };
     }
     if t.t != VT_FUNC || !col_is(es, t.s) { return Col { ok: false }; }
@@ -522,7 +566,7 @@ fn s_night(es: const Es&, st: i64) -> bool {
 }
 // A colour kept as its text, for an element of style st whose current colour
 // is cur: 0xRRGGBBAA.
-fn col_text(es: Es&, s: i64, cur: i64, st: i64) -> i64 {
+recursive fn col_text(es: Es&, s: i64, cur: i64, st: i64) -> i64 {
     let q = es.strs[s];
     let has_rand = units_have(es, q.start, q.start + q.len, "random(");
     let night = s_night(es, st);
@@ -533,13 +577,14 @@ fn col_text(es: Es&, s: i64, cur: i64, st: i64) -> i64 {
         if hit { return hit; }
     }
     let prev_node = es.cx_node; let prev_st = es.cx_st; let prev_lh = es.cx_lh;
-    es.cx_node = es.styles[st].node; es.cx_st = st; es.cx_lh = st;
+    es.cx_node = if st >= 0 { es.styles[st].node as i64 } else { -1 }; es.cx_st = st; es.cx_lh = st;
     // A container unit or sibling function inside a channel depends on
     // the element and layout. Its result cannot share the global key.
     let dependent = es.node_dependent;
     es.node_dependent = false;
     es.col_cur = cur;
     es.col_night = night;
+    es.col_st = st;
     let m = es.vt.len;
     css_tokens(es, q.start, q.start + q.len);
     var r: i64 = 0;
@@ -557,6 +602,7 @@ fn s_color_tok(es: Es&, st: i64, t: VTok) -> i64 {
     if v >= 0 { return v; }
     es.col_cur = s_color_own(es, st);
     es.col_night = s_night(es, st);
+    es.col_st = st;
     let c = col_token(es, t);
     if !c.ok { return -1; }
     return col_bytes(c);
@@ -569,7 +615,7 @@ fn col_settles(es: Es&, s: i64, own: bool) -> bool {
     if es.vt.len == m { return false; }
     let t = es.vt[m];
     es.vt.resize(m);
-    return t.t == VT_IDENT || has_word(es, s, "light-dark") || has_word(es, s, "LIGHT-DARK") || (own && (has_word(es, s, "urrent") || has_word(es, s, "URRENT")));
+    return t.t == VT_IDENT || says_accent(es, s) || has_word(es, s, "light-dark") || has_word(es, s, "LIGHT-DARK") || (own && (has_word(es, s, "urrent") || has_word(es, s, "URRENT")));
 }
 fn col_resolve_str(es: Es&, st: i64, s: i64, cur: i64, single: bool) -> i64 {
     let q = es.strs[s];
@@ -581,6 +627,7 @@ fn col_resolve_str(es: Es&, st: i64, s: i64, cur: i64, single: bool) -> i64 {
     var last = q.start;
     es.col_cur = cur;
     es.col_night = s_night(es, st);
+    es.col_st = st;
     for i in m..end {
         let t = es.vt[i];
         var check = false;
@@ -627,6 +674,16 @@ fn color_told(es: Es&, s: i64, cur: i64) -> i64 {
 // What colours with light-dark() and the like are on this element; what
 // inherits them gets that.
 fn style_colors(es: Es&, st: i64) {
+    // In accent-color itself the keywords are those of the parent.
+    let own = es.cvals[es.styles[st].values + X_ACCENT_COLOR];
+    if (own.k == CV_STR || own.k == CV_KW) && says_accent(es, own.s) {
+        es.col_up = true;
+        let c = col_text(es, own.s, s_color_own(es, st), es.styles[st].parent);
+        es.col_up = false;
+        let u0 = es.units.len;
+        css_units_color(es, c);
+        es.cvals[es.styles[st].values + X_ACCENT_COLOR] = CVal { k: CV_STR as u8, s: str_from_tail(es, u0) as i32 };
+    }
     for p in NX {
         if es.css_types[p] == 'c' {
             let v = es.cvals[es.styles[st].values + p];
@@ -644,7 +701,7 @@ fn style_colors(es: Es&, st: i64) {
             var cur: i64 = 255;
             let parent = es.styles[st].parent;
             if p != X_COLOR { cur = s_color_own(es, st); } else if parent >= 0 { cur = s_color_own(es, parent); }
-            if p == X_COLOR && !has_word(es, v.s, "light-dark") && !has_word(es, v.s, "LIGHT-DARK") {
+            if p == X_COLOR && !says_accent(es, v.s) && !has_word(es, v.s, "light-dark") && !has_word(es, v.s, "LIGHT-DARK") {
                 // A script is told the color space that a mix was made in.
                 let named = color_told(es, v.s, cur);
                 if named >= 0 { es.cvals[es.styles[st].values + p].s = named as i32; continue; }

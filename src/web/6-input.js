@@ -120,6 +120,8 @@ K.scroll = (n, x, y, gesture, behavior = 'instant', way = SNAP_TO, axes = 3) => 
     }
   }
   if (active) finishScroll(t,true);
+  // The parts of a drag don't add up to whole pixels exactly.
+  if (gesture) { x = Math.round(x*1024)/1024; y = Math.round(y*1024)/1024; }
   applyScroll(t,x,y,gesture);
 };
 // Explicit scrolling and anchor adjustments share a single pending event.
@@ -1578,18 +1580,66 @@ const editRich = (host, act, inputType, data, targetRanges = null, fromExec = fa
 };
 // Take one sample for the whole capture, including transparent backgrounds.
 // The client can hide the caret through the ordinary CSS cascade.
+// A block or an underscore is as wide as the character after the caret.
+// Returns the host, the rectangle, the colour, the text under a block and
+// the colour it gets there, or -1. A width of -1 or -2 stands for that of a zero,
+// after the caret or before it.
 K.captureCaret = () => {
-  const host = $.focus(), r = selRange0();
-  if (!host || !r || !r.collapsed || !richHost(host) || !$.contains(host, r.startContainer)) return;
-  const css = getComputedStyle(host);
+  const host = $.focus();
+  if (!host) return;
+  let node, at, text;
+  if ($.name(host) === 'textarea' || $.name(host) === 'input' && (TEXTY.includes(host.type) || /^(?:email|number)$/.test(host.type))) {
+    // Blinking carets in fields are left out: a client that wants a steady
+    // picture can't hide them.
+    if (getComputedStyle(host).caretAnimation !== 'manual' || $.disabled(host) || $.attr(host, 'readonly') !== null) return;
+    const s = editRange(host);
+    if (s.start !== s.end) return;
+    node = host; at = s.start; text = rawValue(host);
+  } else {
+    const r = selRange0();
+    if (!r || !r.collapsed || !richHost(host) || !$.contains(host, r.startContainer)) return;
+    node = r.startContainer; at = r.startOffset;
+    if ($.kind(node) === 3) text = $.data(node);
+  }
+  const css = getComputedStyle(text === undefined || node === host ? host : $.parent(node));
   if (css.visibility !== 'visible' || +css.opacity === 0) return;
   if (css.caretAnimation !== 'manual' && (K.now() - K.caretSince) % 1000 >= 500) return;
-  const color = parseColor(css.caretColor, parseColor(css.color));
+  // The second colour is for the text under a block.
+  const [first, second] = CSSP.splitTop(css.caretColor);
+  const color = parseColor(first, parseColor(css.color));
   if (!color || !color[3]) return;
-  const rect = caretPlace(r.startContainer, r.startOffset);
-  if (!rect || !(rect[3] > 0)) return;
-  const [red, green, blue, alpha] = color;
-  return [host, rect[0], rect[1], rect[3], ((red << 24) | (green << 16) | (blue << 8) | Math.round(255 * alpha)) >>> 0];
+  const packed = ([r, g, b, a]) => ((r << 24) | (g << 16) | (b << 8) | Math.round(255 * a)) >>> 0;
+  const ink = second && parseColor(second);
+  const rect = node === host && text !== undefined ? $.rangeRect(host, at, at)[0] : caretPlace(node, at);
+  if (!rect) return;
+  const mode = css.writingMode, tall = mode !== 'horizontal-tb', shape = css.caretShape;
+  let [x, y, w, h] = rect;
+  if (!((tall ? w : h) > 0)) return;
+  let [red, green, blue, alpha] = color, under = null, end = 0;
+  const back = (css.direction === 'rtl') !== (mode === 'sideways-lr');
+  // An empty element's caret is at the start of its line.
+  if (back && text === undefined && !$.first(node)) { if (tall) y += h; else x += w; }
+  if (shape !== 'block' && shape !== 'underscore') { if (tall) h = 0; else w = 0; }
+  else {
+    let size = back ? -2 : -1;
+    if (text) {
+      const to = characterEdge(text, at, true);
+      const next = to > at && text[at] !== '\n' ? $.rangeRect(node, at, to)[0] : null;
+      if (next && next[tall ? 3 : 2] > 0 && Math.abs(next[tall ? 0 : 1] - rect[tall ? 0 : 1]) < 1) {
+        [x, y, w, h] = next;
+        size = next[tall ? 3 : 2];
+        if (shape === 'block') { under = node; end = to; }
+      }
+    }
+    if (tall) h = size; else w = size;
+    // Without a colour of its own a block lets the text show through.
+    if (shape === 'block' && $.style(host, 'caret-color') === 'auto') alpha /= 2;
+    if (shape === 'underscore') {
+      if (!tall) { y += h - 1; h = 1; }
+      else { if (mode === 'sideways-lr') x += w - 1; w = 1; }
+    }
+  }
+  return [host, x, y, w, h, packed([red, green, blue, alpha]), under, at, end, ink ? packed(ink) : -1];
 };
 const insertRich = (r, text) => {
   r.deleteContents();
@@ -1966,7 +2016,7 @@ const defaultKey = p => {
     return;
   }
   if (n && (isEditable(n) || richHost(n))) return;
-  const on = n || document.documentElement, box = chain(on).find(e => e !== document.body && e !== document.documentElement && /auto|scroll/.test($.style(e, 'overflow-y')));
+  const on = n || K.pressedNear() || document.documentElement, box = chain(on).find(e => e !== document.body && e !== document.documentElement && /auto|scroll/.test($.style(e, 'overflow-y')));
   // Moves on by most of what shows, less what scroll-padding keeps clear.
   const tall = box ? $.metrics(box)[1] : G.innerHeight, pads = getComputedStyle(box || document.documentElement);
   const page = Math.floor(Math.max(0, tall - usedScrollPadding(pads, 'top', tall) - usedScrollPadding(pads, 'bottom', tall)) * 0.875);

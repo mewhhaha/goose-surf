@@ -1527,10 +1527,11 @@ const pickCandidate = (candidates, img, sizesAttr, fallbackSrc) => {
 const SUPPORTED_IMG_MIME = /^image\/(png|jpeg|jpg|gif|webp|svg\+xml|bmp|x-icon|vnd\.microsoft\.icon|apng)(?:\s*;|$)/i;
 const imageSourceInfo = n => {
   const tag = $.name(n);
-  if ($.ns(n) === 1 && tag === 'image') {
+  if ($.ns(n) === 1 && (tag === 'image' || tag === 'feImage')) {
     // setAttributeNS may install a namespaced href without a prefix.
     const url = findAttrNS(n, null, 'href')?.value ?? findAttrNS(n, NS[4], 'href')?.value ?? $.attr(n, 'xlink:href') ?? '';
-    return {url,d:1};
+    // An feImage shows an element of the page, too.
+    return { url: tag === 'feImage' && /^[\t\n\f\r ]*#/.test(url) ? '' : url, d: 1 };
   }
   if (tag === 'video') return { url: !K.mediaDeferred(n) && $.attr(n, 'poster') || '', d: 1 };
   if (tag === 'embed' || tag === 'input') return { url: $.attr(n, 'src') || '', d: 1 };
@@ -2115,7 +2116,7 @@ const settleParsed = (by = parser, list = by === parser && parser.xml ? parser.s
     if (last && parser.on && $.name(last) === 'style' && !$.first(last)) { parser.style = last; list = list.slice(0, -1); }
   }
   // The first image to load may need styles. Those must not ask for SVG images too.
-  for (const n of list) if ($.name(n) === 'image' && $.ns(n) === 1) $.setState(n, $.state(n) | 16384);
+  for (const n of list) if (($.name(n) === 'image' || $.name(n) === 'feImage') && $.ns(n) === 1) $.setState(n, $.state(n) | 16384);
   for (const n of list) {
     if (!$.connected(n)) continue;
     const name = $.name(n);
@@ -2123,7 +2124,7 @@ const settleParsed = (by = parser, list = by === parser && parser.xml ? parser.s
     if ((name === 'animate' || name === 'animateMotion' || name === 'animateTransform' || name === 'set') && $.ns(n) === 1) svgMount(n);
     else if (isPermissionTag(name)) K.permissionAttached(n);
     else if (name === 'link') K.link(n, own);
-    else if (name === 'img' || (name === 'embed' && !K.isEmbedFrame(n)) || ($.ns(n) === 1 && name === 'image') || (name === 'input' && lc($.attr(n, 'type') || '') === 'image')) K.image(n);
+    else if (name === 'img' || (name === 'embed' && !K.isEmbedFrame(n)) || ($.ns(n) === 1 && (name === 'image' || name === 'feImage')) || (name === 'input' && lc($.attr(n, 'type') || '') === 'image')) K.image(n);
     else if (name === 'audio' || name === 'video') {
       K.media(n);
       if (name === 'video' && $.attr(n, 'poster')) K.image(n);

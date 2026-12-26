@@ -494,6 +494,7 @@ ruby-position ~ [ alternate || [ over | under ] ] | inter-character ~ alternate 
 rx ~ auto | <lp0> ~ auto
 ry ~ auto | <lp0> ~ auto
 scale ~ none | <np>{1,3} ~ none
+scroll-axis-lock ~ auto | none ~ auto
 scroll-behavior ~ auto | smooth | instant ~ auto
 scroll-initial-target ~ none | nearest ~ none
 scroll-margin-top ~ <length> ~ 0px
