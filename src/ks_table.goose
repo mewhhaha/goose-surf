@@ -1121,7 +1121,29 @@ fn draw_shared(es: Es&, part: i64) {
     let t = es.tinfo[lb_tbl(es, q)];
     if t.nr == 0 || t.nc == 0 || t.lines < 0 { return; }
     set_clip(es, q.clip);
+    if lb_sl_n(es, q) <= 1 { shared_lines(es, b, part, 0.0, 0.0); return; }
+    // In columns each of them has the lines that are in it.
+    for i in lb_sl(es, q)..lb_sl(es, q) + lb_sl_n(es, q) {
+        let s = es.slices[i];
+        set_clip(es, q.clip);
+        es.cx0 = max(es.cx0, r0(dev_x(es, q.ax + s.x)) as! i64);
+        es.cy0 = max(es.cy0, r0(dev_y(es, q.ay + s.y)) as! i64);
+        es.cx1 = min(es.cx1, r0(dev_x(es, q.ax + s.x + s.w)) as! i64);
+        es.cy1 = min(es.cy1, r0(dev_y(es, q.ay + s.y + s.h)) as! i64);
+        if es.cx1 <= es.cx0 || es.cy1 <= es.cy0 { continue; }
+        let dx, dy = slice_shift(s, q.vertical_stack);
+        shared_lines(es, b, part, dx, dy);
+    }
+    set_clip(es, q.clip);
+}
+fn shared_lines(es: Es&, b: i64, part: i64, dx: f64, dy: f64) {
+    let q = es.boxes[b];
+    let t = es.tinfo[lb_tbl(es, q)];
     let ky = t.lines + t.nc + 1;
+    // In columns the box is around all of its pieces.
+    let cut = lb_sl_n(es, q) > 1;
+    let deep = if cut { es.slices[lb_sl(es, q)].all } else { q.w };
+    let wide_h = if cut { es.slices[lb_sl(es, q)].h } else { q.h };
     let wide = t.nc + 1;
     var r_lo: i64 = 0; var r_hi = t.nr;
     var c_lo: i64 = 0; var c_hi = t.nc;
@@ -1181,14 +1203,14 @@ fn draw_shared(es: Es&, part: i64) {
                 }
                 let across = (turn == 0) != (t.turn != 0);
                 if t.turn != 0 {
-                    let left = if t.turn == 1 { q.w - y1 } else { y0 };
-                    let top = if t.turn == 3 { q.h - x1 } else { x0 };
+                    let left = if t.turn == 1 { deep - y1 } else { y0 };
+                    let top = if t.turn == 3 { wide_h - x1 } else { x0 };
                     let w = y1 - y0;
                     y1 = top + x1 - x0; y0 = top;
                     x0 = left; x1 = left + w;
                 }
-                x0 += q.ax; x1 += q.ax;
-                y0 += q.ay; y1 += q.ay;
+                x0 += q.ax + dx; x1 += q.ax + dx;
+                y0 += q.ay + dy; y1 += q.ay + dy;
                 let ax = r0(dev_x(es, x0)); let ay = r0(dev_y(es, y0));
                 var bx = r0(dev_x(es, x1)); var by = r0(dev_y(es, y1));
                 let fat = max(1.0, floor(e.w * es.p_s));
