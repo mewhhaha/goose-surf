@@ -1349,7 +1349,7 @@ const MARK_GAP: f64 = 7.0;
 // An image marker is baseline-aligned. Use the same intrinsic size in
 // the line box, the inside marker advance, and both painters.
 fn marker_picture(es: Es&, st: i64, ms: i64) -> Pic, VTok, f64, f64 {
-    let v = sv(es, st, X_LIST_STYLE_IMAGE);
+    let v = sv(es, if content_is_image(es, ms) { ms } else { st }, if content_is_image(es, ms) { X_CONTENT } else { X_LIST_STYLE_IMAGE });
     let at = es.vt.len;
     if v.k == CV_STR {
         let s = es.strs[v.s];
@@ -1365,6 +1365,8 @@ fn marker_picture(es: Es&, st: i64, ms: i64) -> Pic, VTok, f64, f64 {
     let h = if pic.h > 0.0 { pic.h * z } else { dot };
     return pic, tok, w, h;
 }
+// Only a list-style-image keeps a distance.
+fn marker_gap(es: Es&, st: i64, ms: i64) -> f64 { return if content_is_image(es, ms) { 0.0 } else { MARK_GAP * st_zoom(es, st) }; }
 // The mark before list item n: a box of its own when it's inside.
 fn list_marker(es: Es&, n: i64, b: i64, st: i64, which: i64 = 0) {
     var ms: i64 = -1;
@@ -1373,13 +1375,26 @@ fn list_marker(es: Es&, n: i64, b: i64, st: i64, which: i64 = 0) {
         let pe = if which == 1 { atom(es, "before::marker") } else { atom(es, "after::marker") };
         ms = style_pseudo(es, st, n, pe, false);
     }
-    if ms < 0 { ms = st; }
-    else { cnt_enter(es, n, ms, true, false); }
+    if ms < 0 {
+        ms = st;
+        let tt = s_kw(es, st, X_TEXT_TRANSFORM);
+        if tt != W_NONE && tt >= 0 || has_even_figures(es, style_face(es, st)) {
+            ms = style_pseudo(es, st, n, atom(es, if which == 1 { "before::marker" } else if which == 2 { "after::marker" } else { "marker" }), true);
+            if which == 0 { st_set_marker(es, st, ms); }
+        }
+    } else { cnt_enter(es, n, ms, true, false); }
     var s = cnt_marker(es, st);
     if ms != st {
         let c = sv(es, ms, X_CONTENT);
         if c.k == CV_KW && c.s == W_NONE { return; }
-        if c.k == CV_STR { s = css_content(es, ms, n); es.mark_kind = 0; }
+        if c.k == CV_STR {
+            s = css_content(es, ms, n);
+            es.mark_kind = 0;
+            if content_is_image(es, ms) {
+                let pic, _tok, _w, _h = marker_picture(es, st, ms);
+                if pic.k != 0 { es.mark_kind = MARK_IMAGE; s = A_EMPTY; }
+            }
+        }
     }
     if (ms == st || sv(es, ms, X_CONTENT).k != CV_STR) && sv(es, st, X_LIST_STYLE_IMAGE).k == CV_STR {
         let pic, _tok, _w, _h = marker_picture(es, st, ms);
@@ -1405,6 +1420,8 @@ fn list_marker(es: Es&, n: i64, b: i64, st: i64, which: i64 = 0) {
         es.boxes[t].anon = true;
         return;
     }
+    let tt = s_kw(es, ms, X_TEXT_TRANSFORM);
+    if ms != st && es.mark_kind == 0 && tt != W_NONE && tt >= 0 { s = cased_text(es, s, tt, n); }
     bx_set_marker(es, b, s);
     bx_set_mkind(es, b, es.mark_kind);
     bx_set_mst(es, b, ms);
@@ -2469,7 +2486,7 @@ fn natural_own(es: Es&, b: i64) -> f64, f64 {
         if lb_mkind(es, x) == MARK_FALLBACK { let side = 16.0 * st_zoom(es, x.st); return side, side; }
         if lb_mkind(es, x) == MARK_IMAGE {
             let _pic, _tok, w, h = marker_picture(es, lb_mst(es, x), x.st);
-            return w + MARK_GAP * st_zoom(es, x.st), h;
+            return w + marker_gap(es, x.st, x.st), h;
         }
         if lb_mkind(es, x) > 3 { return floor(fs * 0.66 * 64.0) / 64.0 + floor(fs * 0.4 * 64.0) / 64.0, 0.0; }
         let asc = face_asc(es, style_face(es, x.st), fs);
@@ -5124,11 +5141,6 @@ fn inl_text(es: Es&, b: i64, cw: f64, mark: i64) {
     if wrap && es.styles[st].ruby_flow && ruby_in_base(es, es.boxes[b].parent) {
         wrap = false; anywhere = false; any_break = false; emergency = false;
     }
-    let marker = es.boxes[b].anon && es.boxes[b].parent >= 0 && es.boxes[es.boxes[b].parent].anon && lb_mst(es, es.boxes[es.boxes[b].parent]) >= 0;
-    if marker {
-        ws = W_PRE; collapse = false; keep_nl = true; wrap = false;
-        anywhere = false; any_break = false; tt = W_NONE;
-    }
     let face = if rm >= 0 { style_row_cache[rm].mface } else { style_face(es, st) };
     let fs = if rm >= 0 { style_row_cache[rm].fs } else { s_fs(es, st) };
     var s = es.strs[es.boxes[b].txt];
@@ -5159,7 +5171,8 @@ fn inl_text(es: Es&, b: i64, cw: f64, mark: i64) {
                 es.il_ws = true;
                 let at = es.ltext.len;
                 es.ltext.push(32);
-                es.items.push(LItem { k: IT_SPACE, box: b, s: at, n: 1, d0: st0, dn: i - st0, w: space, wrap: true });
+                let kept = !any_break && i == s.len && ends_marker(es, b);
+                es.items.push(LItem { k: if kept { IT_WORD } else { IT_SPACE }, box: b, s: at, n: 1, d0: st0, dn: i - st0, w: space, brk: kept, wrap: true });
                 continue;
             }
             let st0 = i;
@@ -5305,7 +5318,8 @@ fn inl_text(es: Es&, b: i64, cw: f64, mark: i64) {
                 es.il_ws = true;
                 let at = es.ltext.len;
                 es.ltext.push(32);
-                es.items.push(LItem { k: IT_SPACE, box: b, s: at, n: 1, d0: st0, dn: i - st0, w: space, wrap: wrap });
+                let kept = !any_break && i == s.len && ends_marker(es, b);
+                es.items.push(LItem { k: if kept { IT_WORD } else { IT_SPACE }, box: b, s: at, n: 1, d0: st0, dn: i - st0, w: space, brk: kept && wrap, wrap: wrap });
                 continue;
             }
             let st0 = i;
@@ -5377,7 +5391,8 @@ fn inl_text(es: Es&, b: i64, cw: f64, mark: i64) {
                 es.il_ws = true;
                 let at = es.ltext.len;
                 es.ltext.push(32);
-                es.items.push(LItem { k: IT_SPACE, box: b, s: at, n: 1, d0: st0, dn: i - st0, w: space, wrap: wrap });
+                let kept = !any_break && i == s.len && ends_marker(es, b);
+                es.items.push(LItem { k: if kept { IT_WORD } else { IT_SPACE }, box: b, s: at, n: 1, d0: st0, dn: i - st0, w: space, brk: kept && wrap, wrap: wrap });
             } else {
                 i += 1;
                 // A preserved character separates collapsible runs on its two sides.
@@ -5529,9 +5544,6 @@ fn inl_text(es: Es&, b: i64, cw: f64, mark: i64) {
         }
         if es.il_ws && !only_bidi_controls(es, at, n) { es.il_ws = false; }
     }
-    // Preserve the marker's own suffix while collapsing whitespace
-    // immediately following it in the list item.
-    if marker && s.len > 0 && is_text_space(es.units[s.start + s.len - 1] as i64) { es.il_ws = true; }
 }
 fn split_word(es: Es&, it: LItem, fallback: bool) {
     if it.n != it.dn { es.items.push(it); return; }
@@ -5612,6 +5624,20 @@ fn middle_drop(es: const Es&, asc: f64, desc: f64) -> f64 {
     let half = floor((asc + desc) / 2.0);
     return if under_first(es) { asc - half } else { half - desc };
 }
+// Is this the text of an inside marker that nothing follows? The space it ends
+// with doesn't go away then.
+fn ends_marker(es: const Es&, b: i64) -> bool {
+    let p = es.boxes[b].parent;
+    if !es.boxes[b].anon || p < 0 || !inside_marker(es, p) || es.boxes[p].next >= 0 { return false; }
+    // A line under the text would go on under the space.
+    var up = es.boxes[p].parent as i64;
+    while up >= 0 {
+        if es.boxes[up].st >= 0 && s_kw(es, es.boxes[up].st, X_TEXT_DECORATION_LINE) != W_NONE { return false; }
+        up = es.boxes[up].parent as i64;
+    }
+    return true;
+}
+fn marker_text(es: const Es&, b: i64) -> bool { return es.boxes[b].anon && es.boxes[b].parent >= 0 && inside_marker(es, es.boxes[b].parent); }
 fn inside_marker(es: const Es&, b: i64) -> bool { return es.boxes[b].anon && lb_mst(es, es.boxes[b]) >= 0; }
 // Vertical lines with mixed or upright text align the middles of their
 // fonts, not their alphabetic baselines.
@@ -5780,7 +5806,7 @@ fn kern_items(es: Es&, mark: i64) {
         } else if it.k != IT_OPEN && it.k != IT_CLOSE && it.k != IT_ABS { before = -1; }
         if it.k == IT_SPACE && it.dn == 0 && es.has_autospace { last = -1; }
         else if it.k == IT_WORD || it.k == IT_SPACE {
-            if last >= 0 && it.n > 0 && (bx_part(es, es.items[last].box) != it.box || is_unseen(es.ltext[es.items[last].s + es.items[last].n - 1] as i64)) && it.lv == es.items[last].lv {
+            if last >= 0 && it.n > 0 && it.lv == es.items[last].lv {
                 let was = es.items[last];
                 let st = es.boxes[it.box].st;
                 let sw = es.boxes[was.box].st;
@@ -5808,9 +5834,10 @@ fn kern_items(es: Es&, mark: i64) {
                 if !skip && (st == sw || face == style_face(es, sw) && s_fs(es, st) == s_fs(es, sw)) {
                     let size = font_size(s_fs(es, st));
                     let k = if rtl { pair_of(es, face, b2, a, size) } else { pair_of(es, face, a, b2, size) };
-                    // with a space the space takes it, which goes at the end of a line
+                    // with a space the space takes it, which goes at the end of a line,
+                    // unless it begins a text: that is drawn on its own
                     var to = last;
-                    if it.k == IT_SPACE || rtl { to = j; }
+                    if it.k == IT_SPACE && was.box == it.box || rtl { to = j; }
                     if k != 0.0 { es.items[to].w += k; }
                 }
             }
@@ -6034,6 +6061,7 @@ fn first_line_edge(es: Es&, it: LItem, cw: f64) -> f64 {
 // Use the first-line font while choosing a break, but leave the
 // uncommitted suffix measured in its ordinary font for the next line.
 fn first_line_width(es: Es&, it: LItem, st: i64, line: i64) -> f64 {
+    if marker_text(es, it.box) { return it.w; }
     if it.tab > 0.0 || it.hyphen || it.n <= 0 { return it.w; }
     let own = es.boxes[it.box].st;
     if own != st && (s_fs(es, own) != s_fs(es, st) || style_face(es, own) != style_face(es, st)) { return it.w; }
@@ -6062,7 +6090,7 @@ fn first_line_width(es: Es&, it: LItem, st: i64, line: i64) -> f64 {
 // Only accepted items retain the alternative glyphs in the layout buffer.
 fn first_line_item(es: Es&, it: LItem, st: i64, line: i64, transform: bool, commit: bool) -> LItem {
     var out = it;
-    if transform && it.k == IT_WORD && it.tab == 0.0 && !it.hyphen && it.n > 0 {
+    if transform && it.k == IT_WORD && !marker_text(es, it.box) && it.tab == 0.0 && !it.hyphen && it.n > 0 {
         let q = es.boxes[it.box];
         if q.txt >= 0 {
             let text = es.strs[q.txt];
@@ -6474,7 +6502,7 @@ recursive fn break_lines(es: Es&, b: i64, cw: f64, mark: i64) -> f64 {
        ((if owner == b { bfl } else { layout_flags(es, ost) }) & LF_OVF_VISIBLE) == 0 &&
        s_kw(es, ost, if es.axis_box >= 0 { X_OVERFLOW_Y } else { X_OVERFLOW_X }) != W_VISIBLE {
         dots = overflow_mark(es, ost);
-        if dots >= 0 && es.focus == node && sel_writable(es, node) { dots = -1; }
+        if dots >= 0 && es.focus >= 0 && sel_writable(es, node) && node_contains(es, es.focus, node) { dots = -1; }
         if dots >= 0 {
             offset = if es.axis_box >= 0 { nd_sy(es, node) } else { nd_sx(es, node) };
             if es.axis_lr && es.axis_sideways { offset = 0.0 - offset; }
@@ -7096,6 +7124,12 @@ recursive fn break_lines(es: Es&, b: i64, cw: f64, mark: i64) -> f64 {
                 }
                 else if it.k == IT_ATOM {
                     let up, dn, full, edge = atom_extent(es, it.box, xh, asc, desc);
+                    if es.boxes[it.box].ctl == CT_MARK && lb_mkind(es, es.boxes[it.box]) > 0 {
+                        // A disc is drawn, but the line is as tall as its text would be.
+                        let ua, ud = inl_extent(es, es.boxes[it.box].st);
+                        a = max(a, ua - shift);
+                        d = max(d, ud + shift);
+                    }
                     atom_cbox = it.box; atom_cup = up; atom_cfull = full; atom_edge = edge;
                     if edge {
                         if s_kw(es, es.boxes[it.box].st, X_VERTICAL_ALIGN) == W_BOTTOM {
@@ -7413,7 +7447,8 @@ recursive fn break_lines(es: Es&, b: i64, cw: f64, mark: i64) -> f64 {
                             es.frags[fi].st = inline_box.st;
                         }
                     }
-                    if es.frags[fi].k != 1 { continue; }
+                    // A marker isn't part of the first line.
+                    if es.frags[fi].k != 1 || marker_text(es, es.frags[fi].box) { continue; }
                     es.frags[fi].st = fl_st as i32;
                     let own = es.boxes[es.frags[fi].box].st;
                     if measure && (own == st || style_face(es, own) == face && s_fs(es, own) == fs) {
@@ -7459,6 +7494,11 @@ recursive fn break_lines(es: Es&, b: i64, cw: f64, mark: i64) -> f64 {
         if measure && has_open { swap_line_inlines(es, p, e); }
         let line_top = y;
         y += a + d;
+        for fi in lf..es.frags.len {
+            let f = es.frags[fi];
+            es.frags[fi].over = (f.y - y0 - line_top) as f32;
+            es.frags[fi].under = (y0 + y - f.y - f.h) as f32;
+        }
         if late { place_late_floats(es, b, p, e, y, cw); }
         // A clearing line break moves the next line past the relevant
         // float margin, without changing this line's text baseline.
@@ -7766,6 +7806,12 @@ fn cut_line(es: Es&, b: i64, f0: i64, f1: i64, edge: f64, dots: i64, p0: i64, p1
     // first hidden character. Link to its cut, independent of fragment order.
     let marker = if elided >= 0 { -2 - es.frags[elided].cut } else { -1 };
     es.frags.push(Frag { k: 1, box: b as i32, st: line_st as i32, x: (if left { 0.0 - at - ew } else { at }) - fixed_offset, y: base - ta, w: ew, h: ta + face_desc(es, bface, bfs), base: base, s: s as i32, n: n as i32, cut: marker as i32 });
+    if elided >= 0 {
+        let f = es.frags[elided];
+        let last = es.frags.len - 1;
+        es.frags[last].over = (es.frags[last].y - f.y + f.over as f64) as f32;
+        es.frags[last].under = (f.y + f.h + f.under as f64 - es.frags[last].y - es.frags[last].h) as f32;
+    }
 }
 fn block_mark(es: Es&, st: i64) -> i64 {
     let v = sv(es, st, X_BLOCK_ELLIPSIS);

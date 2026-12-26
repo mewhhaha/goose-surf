@@ -8,6 +8,7 @@ const SELECT_OPEN = 2;
 const isPicker = n => pickers.count > 0 && $.ns(n) === PICKER_NS;
 const PICKER_NS = -8;
 const DETAILS_NS = -9; // of what a details element opens
+const LABEL_NS = -10;
 const looksBase = s => $.style(s, 'appearance') === 'base-select';
 const selectOpen = s => ($.state(s) & SELECT_OPEN) !== 0;
 const markOpen = (s, on) => { const st = $.state(s); $.setState(s, on ? st | SELECT_OPEN : st & ~SELECT_OPEN); };

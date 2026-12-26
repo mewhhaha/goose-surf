@@ -415,6 +415,13 @@ fn axis_box(es: Es&, b: i64, span: f64, along: f64, back: bool, up: bool, cross:
             es.slices[i] = Slice { x: axis_start(s.y, s.h, x.h, back), y: axis_start(s.x, s.w, x.w, up), w: s.h, h: s.w, off: axis_start(s.off, s.h, s.all, back), all: s.all, whole: s.whole };
         }
     }
+    if !cross && lb_marker(es, x) >= 0 {
+        var line = lb_b0(es, x);
+        if line < 0.0 { let st = lb_mst(es, x); line = lb_bt(es, x) + lb_pt(es, x) + face_asc(es, style_face(es, st), s_fs(es, st)); }
+        if inner_back { line = x.h - line; }
+        for i in x.f0..x.f0 + x.fn_ { if es.frags[i].k == 1 { line = es.frags[i].base; break; } }
+        es.b_ext[x.ext].mark_x = line as f32;
+    }
     let sw = lb_sw(es, x); let sh = lb_sh(es, x);
     let sux = lb_sux(es, x); let suy = lb_suy(es, x);
     let e = if x.edges >= 0 { es.b_edges[x.edges] } else { BoxEdges {} };

@@ -1186,7 +1186,8 @@ const get = (el, name, pe, plain) => {
     if (/^border-(top|right|bottom|left|(?:block|inline)-(?:start|end))-width$/.test(p)) return '0px';
     return PROPS.get(p).inherited ? get(el, p, '') : initial(el, p, pe);
   }
-  if (pe === 'marker' && !OF_MARKER.test(p)) return p === 'display' ? 'inline' : PROPS.get(p).inherited ? get(el, p, '') : initial(el, p, pe);
+  if (pe === 'marker' && !OF_MARKER.test(p)) return p === 'display' ? get(el, 'list-style-position', '') === 'inside' ? 'inline' : 'inline-block' :
+    p === 'text-align' ? 'start' : p === 'text-indent' ? '0px' : PROPS.get(p).inherited ? get(el, p, '') : initial(el, p, pe);
   if (p in WHOLE && !plain) { const v = (p.endsWith('-width') || p.endsWith('-height')) && $.style(el, p, pe) !== 'fit-content' ? '' : kept(el, p, pe); if (WHOLE[p].test(v)) return v; }
   if (p === 'caret-color' && !plain) {
     const v = kept(el, p, pe);
@@ -1342,7 +1343,9 @@ const shadow = (el, pe, p, text) => {
   const value = computeFor(el, pe, p, text);
   return value ? finish(el, p, value, pe, true) : text;
 };
-return { style, get, customs, contextOf, compute, computeFor, shadow, motionProp, longhands, physical, turned, keyframed, underlying, native, insetsOf };
+// The style of something that there is no such thing as.
+const nothing = () => makeStyle({ name: DECLS.propName, names: () => [], get: () => '', priority: () => '', text: () => '', set: p => locked(p), setText: () => locked('') });
+return { style, nothing, get, customs, contextOf, compute, computeFor, shadow, motionProp, longhands, physical, turned, keyframed, underlying, native, insetsOf };
 })();
 
 // Inspect the same declarations and resolved values used by the CSSOM.

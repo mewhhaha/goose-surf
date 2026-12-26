@@ -1259,22 +1259,77 @@ class CSSPseudoElement {
   get type() { return this[PSEUDO].type; }
   get element() { return this[PSEUDO].element; }
   get parent() { return this[PSEUDO].parent; }
+  get selectorText() { return this[PSEUDO].text; }
   pseudo(type) { return getPseudo(this,str(type)); }
 }
 tag(CSSPseudoElement,'CSSPseudoElement');
-const getPseudo = (parent,name) => {
-  const match = /^:{1,2}(before|after|marker)$/i.exec(name);
-  if (!match || (match[1].toLowerCase() === 'marker' && name[1] !== ':')) return null;
-  const type = '::' + match[1].toLowerCase();
-  const element = parent instanceof CSSPseudoElement ? parent.element : parent;
-  if (parent !== element && (type !== '::marker' || parent.type === '::marker')) return null;
-  const by = parent[PSEUDOS] || hide(parent,PSEUDOS,{});
-  if (!by[type]) {
-    const p = Object.create(CSSPseudoElement.prototype);
-    hide(p,PSEUDO,{type,element,parent});
-    by[type] = p;
+Object.defineProperty(CSSPseudoElement.prototype, 'selectorText', { enumerable: true });
+const pseudoIn = (parent, element, text) => {
+  const by = parent[PSEUDOS] || hide(parent, PSEUDOS, new Map());
+  let p = by.get(text);
+  if (!p) {
+    p = Object.create(CSSPseudoElement.prototype);
+    hide(p, PSEUDO, { type: text.replace(/\(.*/s, ''), element, parent, text });
+    by.set(text, p);
   }
-  return by[type];
+  return p;
+};
+const PSEUDO_TEXT = /^(?::(?:before|after)|::(?:before|after|marker|backdrop|scroll-marker|scroll-button\(\s*(?:up|down|left|right|(?:block|inline)-(?:start|end))\s*\)))$/;
+// What a part of a view transition is in.
+const vtPath = (part, name) => part === '' ? [''] : part === 'group' ? ['', 'group'] : part === 'image-pair' || part === 'group-children' ? ['', 'group', part] : ['', 'group', 'image-pair', part];
+const getPseudo = (parent, name) => {
+  const element = parent instanceof CSSPseudoElement ? parent.element : parent;
+  name = name.trim();
+  const vt = name.startsWith('::') && vtParse(name);
+  if (vt) {
+    let p = element, under = parent === element;
+    for (const part of vtPath(...vt)) {
+      p = pseudoIn(p, element, '::view-transition' + (part && `-${part}(${G.CSS.escape(vt[1])})`));
+      if (p === parent && part !== vt[0]) under = true;
+    }
+    return under ? p : null;
+  }
+  const text = lc(name);
+  if (!PSEUDO_TEXT.test(text)) return null;
+  if (parent !== element && !(text === '::marker' && (parent.type === '::before' || parent.type === '::after'))) return null;
+  return pseudoIn(parent, element, (text[1] === ':' ? text : ':' + text).replace(/\s/g, ''));
+};
+// The pseudo-element that one of the nodes the browser has for them stands for.
+const WAYS = ['up', 'down', 'left', 'right'];
+const logicalWay = (el, way) => {
+  const css = G.getComputedStyle(el), mode = css.writingMode, across = way > 1, end = way === 1 || way === 3;
+  const down = mode.startsWith('vertical') || mode.startsWith('sideways');
+  if (across === down) return 'block-' + (end !== (mode === 'vertical-rl' || mode === 'sideways-rl') ? 'end' : 'start');
+  return 'inline-' + (end !== ((css.direction === 'rtl') !== (mode === 'sideways-lr')) ? 'end' : 'start');
+};
+const physicalWay = (el, way) => { const i = WAYS.indexOf(way); return i >= 0 ? i : [0, 1, 2, 3].find(w => logicalWay(el, w) === way); };
+const partText = n => {
+  const info = $.partInfo(n);
+  if (!info) return null;
+  return info[0] === PART_BUTTON ? `::scroll-button(${logicalWay($.parent(n), info[1])})` : info[0] === PART_GROUP ? '::scroll-marker-group' : info[0] === PART_COLUMN ? '::column::scroll-marker' : '::scroll-marker';
+};
+const partPseudo = n => { const text = n && partText(n); return text ? getPseudo($.parent(n), text) : null; };
+// Where a pseudo-element, or an element, has its boxes: a node and the number
+// that the engine knows it by.
+const HIT_PARTS = ['', '::before', '::after', '::marker', '', '', '', '', '::before::marker', '::after::marker', '::backdrop'];
+const pseudoAt = (el, hit) => {
+  let p = el;
+  for (const text of HIT_PARTS[hit].match(/::[a-z]+/g) || []) p = getPseudo(p, text);
+  return p === el ? null : p;
+};
+const pseudoPlace = p => {
+  if (!(p instanceof CSSPseudoElement)) return [p, 0];
+  const { element: el, parent, text, type } = p[PSEUDO];
+  if (type.startsWith('::view-transition')) return [vtNode(el, text), 0];
+  if (type === '::scroll-button') {
+    const way = physicalWay(el, text.slice(16, -1));
+    return [$.scrollParts().find(b => $.parent(b) === el && $.partInfo(b)?.[0] === PART_BUTTON && $.partInfo(b)[1] === way), 0];
+  }
+  if (type === '::scroll-marker') {
+    for (const g of $.scrollParts()) for (const m of $.partInfo(g)?.[0] === PART_GROUP ? $.scrollParts(g) : []) if ($.parent(m) === el && $.partInfo(m)[0] !== PART_COLUMN) return [m, 0];
+    return [null, 0];
+  }
+  return [el, HIT_PARTS.indexOf((parent === el ? '' : parent[PSEUDO].text) + text)];
 };
 mixin(Element,{pseudo(type) {
   need(1,arguments,"'pseudo' on 'Element'");

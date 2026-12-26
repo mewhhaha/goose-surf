@@ -129,9 +129,18 @@ fn caps_of(es: Es&, st: i64) -> i64 {
     return c;
 }
 // Has the font text is mostly in a feature?
+fn first_face(es: const Es&, face: i64) -> i64 {
+    let f = es.faces[face];
+    if f.chain >= 0 { for k in f.chain_n { let x = es.links[f.chain + k]; if x.face >= 0 { return x.face as i64; } } }
+    return face;
+}
+fn has_even_figures(es: Es&, face: i64) -> bool {
+    let at = first_face(es, face);
+    if es.faces[at].tnum < 0 { let has = face_has(es, at, "tnum"); es.faces[at].tnum = if has { 1 } else { 0 }; }
+    return es.faces[at].tnum > 0;
+}
 fn face_has(es: Es&, face: i64, tag: const u8[:]) -> bool {
-    var f = es.faces[face];
-    if f.chain >= 0 { for k in f.chain_n { let x = es.links[f.chain + k]; if x.face >= 0 { f = es.faces[x.face]; break; } } }
+    let f = es.faces[first_face(es, face)];
     if f.gsub == 0 { return false; }
     let n = es.looks.len;
     find_lookups(es, f.gsub, tag, 1, 7);
@@ -503,7 +512,7 @@ recursive fn letter_text(es: const Es&, b: i64) -> i64 {
     var c = es.boxes[b].first;
     while c >= 0 {
         let x = es.boxes[c];
-        if x.out == 0 {
+        if x.out == 0 && !(x.anon && (x.ctl == CT_MARK || lb_mst(es, x) >= 0 && x.kind == BX_INLINE)) {
             if x.kind == BX_TEXT { if !blank_text(es, c) { return c; } }
             else if x.lettered { return -2; }
             else if x.ruby == 1 {
@@ -515,6 +524,8 @@ recursive fn letter_text(es: const Es&, b: i64) -> i64 {
             else if x.kind == BX_INLINE || x.kind == BX_BLOCK && !x.inl {
                 let r = letter_text(es, c);
                 if r != -1 { return r; }
+                // What comes after a block isn't on the first line.
+                if x.kind == BX_BLOCK && !x.anon { return -2; }
             }
             else { return -2; }
         }
@@ -522,17 +533,59 @@ recursive fn letter_text(es: const Es&, b: i64) -> i64 {
     }
     return -1;
 }
-// Is a character punctuation, as goes with a first letter?
-// How many units of punctuation are at i, or zero.
-fn letter_mark_span(es: const Es&, i: i64, end: i64) -> i64 {
-    let c, n = char_at(es.units[i..end], 0);
-    return if letter_mark(c) { n } else { 0 };
-}
-fn letter_mark(u: i64) -> bool {
-    if u < 128 { return u >= 33 && u <= 47 && u != '$' && u != '+' && u != '-' || u == ':' || u == ';' || u == '?' || u == '@' || u >= 91 && u <= 93 || u == '{' || u == '}'; }
-    return range_at(LETTER_FROM[..], LETTER_TO[..], u) >= 0;
+// Is a character punctuation, as goes before a first letter, or after it?
+fn letter_mark(es: Es&, c: i64, after: bool) -> bool {
+    let dash = if c < 128 { c == '-' } else { unicode_member(es.letter_dashes, "Dash_Punctuation", c) };
+    if after && (dash || (if c < 128 { c == '(' || c == '[' || c == '{' } else { unicode_member(es.letter_opens, "Open_Punctuation", c) })) { return false; }
+    if c < 128 { return c >= 33 && c <= 47 && c != '$' && c != '+' || c == ':' || c == ';' || c == '?' || c == '@' || c >= 91 && c <= 93 || c == '_' || c == '{' || c == '}'; }
+    return dash || range_at(LETTER_FROM[..], LETTER_TO[..], c) >= 0 || unicode_member(es.letter_joints, "Connector_Punctuation", c);
 }
 fn is_joined(u: i64) -> bool { return u >= 0x300 && u <= 0x36F || u >= 0x1AB0 && u <= 0x1AFF || u >= 0x1DC0 && u <= 0x1DFF || u >= 0x20D0 && u <= 0x20FF || u >= 0xFE00 && u <= 0xFE0F || u == 0x200D; }
+fn letter_joined(es: Es&, c: i64) -> bool { return c >= 0x300 && (c == 0x200D || unicode_member(es.letter_marks, "Mark", c)); }
+// The end of the marks from i on.
+fn letter_marks_end(es: Es&, i0: i64, end: i64) -> i64 {
+    var i = i0;
+    while i < end {
+        let c, n = char_at(es.units[i..end], 0);
+        if !letter_joined(es, c) { break; }
+        i += n;
+    }
+    return i;
+}
+// A sign that joins two consonants of a syllable.
+fn letter_virama(c: i64) -> bool { return c == 0x94D || c == 0x9CD || c == 0xACD || c == 0xB4D || c == 0xC4D || c == 0xD4D; }
+// A space that can be between a first letter and its punctuation.
+fn letter_space(c: i64, after: bool) -> bool {
+    return !after && (c == 32 || c == 0xA0) || c == 0x1680 || c >= 0x2000 && c <= 0x200A || c == 0x202F || c == 0x205F;
+}
+// The end of the punctuation from i on, with the spaces in it. Before a letter
+// also the spaces that come last.
+fn letter_marks_around(es: Es&, i0: i64, end: i64, after: bool) -> i64 {
+    var i = i0;
+    var at = i0;
+    while i < end {
+        let c, n = char_at(es.units[i..end], 0);
+        if letter_mark(es, c, after) { i = letter_marks_end(es, i + n, end); at = i; }
+        else if letter_space(c, after) && (after || at > i0) { i += n; }
+        else { break; }
+    }
+    return if after || i == end { at } else { i };
+}
+// The end of the letter at i: a whole syllable where signs join consonants.
+fn letter_end(es: Es&, i0: i64, end: i64) -> i64 {
+    var i = i0;
+    while i < end {
+        let _c, n = char_at(es.units[i..end], 0);
+        let from = i + n;
+        i = letter_marks_end(es, from, end);
+        if i >= end || i == from { break; }
+        let last = if es.units[i - 1] as i64 == 0x200D && i - 1 > from { i - 2 } else { i - 1 };
+        if !letter_virama(es.units[last] as i64) { break; }
+        let next, _n = char_at(es.units[i..end], 0);
+        if next < 0x900 || next >= 0xD80 || is_css_space(next) { break; }
+    }
+    return i;
+}
 // Puts the first letter of a block in a box of its own, as ::first-letter says.
 fn first_letter(es: Es&, b: i64) {
     let y = es.boxes[b];
@@ -555,14 +608,16 @@ fn first_letter(es: Es&, b: i64) {
     let end = if xt1 >= 0 { xt1 } else { s.len };
     var i = xt0;
     while i < end && is_css_space(es.units[s.start + i] as i64) { i += 1; }
-    while i < end { let n = letter_mark_span(es, s.start + i, s.start + end); if n == 0 { break; } i += n; }
+    // A line break comes before it.
+    if !ws_collapses(es, x.st) || s_kw(es, x.st, X_WHITE_SPACE) == W_PRE_LINE {
+        for k in xt0..i { if es.units[s.start + k] as i64 == 10 { return; } }
+    }
+    i = letter_marks_around(es, s.start + i, s.start + end, false) - s.start;
     var letter: i64 = 0;
     if i < end && !is_css_space(es.units[s.start + i] as i64) {
         letter = es.units[s.start + i] as i64;
-        i += 1;
-        if letter >= 0xD800 && letter < 0xDC00 && i < end { i += 1; }
-        while i < end && is_joined(es.units[s.start + i] as i64) { i += 1; }
-        while i < end { let n = letter_mark_span(es, s.start + i, s.start + end); if n == 0 { break; } i += n; }
+        i = letter_end(es, s.start + i, s.start + end);
+        i = letter_marks_around(es, i, s.start + end, true) - s.start;
     }
     var own = st;
     let caps = caps_of(es, st);

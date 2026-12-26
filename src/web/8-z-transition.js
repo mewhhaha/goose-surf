@@ -10,6 +10,8 @@ const vtNodes = new WeakMap(); // pseudo-element -> [its originating element, pa
 const publicEffect = s => {
   if (s.target && $.ns(s.target) === DETAILS_NS) return [$.parent(s.target), '::details-content' + (s.pseudo || '')];
   if (s.target && $.ns(s.target) === PICKER_NS) return [$.parent(s.target), '::picker(select)' + (s.pseudo || '')];
+  const part = s.target && ownNode(s.target) && partText(s.target);
+  if (part) return [$.parent(s.target), part + (s.pseudo || '')];
   const v = s.target && $.ns(s.target) === VT_NS && vtNodes.get(s.target);
   return v ? [v[0], vtText(v)] : [s.target, s.pseudo];
 };

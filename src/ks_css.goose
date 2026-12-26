@@ -116,6 +116,7 @@ fn ua_css(b: u8[>..]&) {
     b.append("center{text-align:center}\n");
     b.append("a:link{color:linktext;text-decoration:underline;cursor:pointer}\n");
     b.append("hr{color:gray;border:1px inset;margin:.5em auto;overflow:hidden}\n");
+    b.append("::marker,::before::marker,::after::marker{unicode-bidi:isolate;font-variant-numeric:tabular-nums;text-transform:none;text-indent:0}\n");
     b.append("table{display:table;border-spacing:2px;box-sizing:border-box;text-indent:0}\n");
     b.append("caption{display:table-caption;text-align:-webkit-center}\n");
     b.append("thead{display:table-header-group;vertical-align:middle}\n");
@@ -180,7 +181,7 @@ fn ua_css(b: u8[>..]&) {
     b.append("ruby{display:ruby}rb{display:ruby-base}rtc{display:ruby-text-container;font-size:50%}rtc>rt{font-size:inherit}rt{display:ruby-text;font-size:50%;line-height:normal;text-align:start;text-emphasis:none}ruby,rt{text-indent:0}\n");
     b.append("rt:lang(zh){ruby-align:center}rt:lang(zh-TW){font-size:30%}\n");
     b.append("br[clear=left i]{clear:left}br[clear=right i]{clear:right}br[clear=all i],br[clear=both i]{clear:both}\n");
-    b.append(":focus-visible{outline:2px auto #101010}\n");
+    b.append(":focus-visible{outline:2px auto #101010}html:focus-visible,body:focus-visible,iframe:focus-visible,frame:focus-visible{outline:none}\n");
     b.append("::view-transition{display:block;position:absolute;inset:0}::view-transition-group(*){display:block;position:absolute;top:0;left:0;animation-duration:.25s;animation-fill-mode:both}\n");
     b.append("::view-transition-image-pair(*){display:block;position:absolute;inset:0}::view-transition-group-children(*){display:block;position:absolute;inset:0;border-style:solid;border-color:transparent}\n");
     b.append("::view-transition-old(*),::view-transition-new(*){display:block;position:absolute;inset-block-start:0;inline-size:100%;block-size:auto}\n");
@@ -368,7 +369,7 @@ fn css_init(es: Es&) {
     es.ua_sheet = css_sheet(es, ua, 0);
     es.has_intrinsic_sizes = sizes;
     es.has_reading_flow = flow;
-    es.any_parts = parts; es.any_column = column;
+    es.any_parts = parts; es.any_column = column; es.any_marker = false;
     var mb: u8[>..] = [];
     ua_math_css(mb);
     math_tags(es);
@@ -7339,6 +7340,7 @@ fn css_index(es: Es&) {
     for pi in 40 { pe_el_pseudo_head[pi] = -1; }
     pe_el_mask = 0;
     pe_line = -1;
+    es.any_marker = false; // the browser's own rules don't count
     pe_before_mask = 0;
     pe_after_mask = 0;
     pe_before_tag = -2;
@@ -7389,6 +7391,7 @@ fn css_index(es: Es&) {
         let i = es.act.len - 1 - j;
         let ar = es.act[i];
         let r = es.rules[ar.rule];
+        if ar.origin > 0 && r.pe >= 0 && has_ascii_end(es, r.pe, "marker") && !has_ascii_end(es, r.pe, "scroll-marker") { es.any_marker = true; }
         sel_record_dep(es, r.sel, false, false);
         var kind: i64 = 0;
         var what: i64 = 0;
@@ -8257,26 +8260,32 @@ fn style_bare(es: Es&, st: i64, pe: i64) -> i64 {
     if pe == W_AFTER { st_set_bare_after(es, st, b); } else { st_set_bare_before(es, st, b); }
     return b;
 }
+// Has a page's own sheet a rule among those that matched?
+fn author_matched(es: const Es&) -> bool {
+    for k in es.mkeys { if k >= 0x400000000000000 { return true; } }
+    return false;
+}
 // Style of ::before or ::after, or -1 when it generates nothing (unless `all`).
 fn style_pseudo(es: Es&, st: i64, n: i64, pe: i64, all: bool) -> i64 {
     es.mlist.clear();
     es.mkeys.clear();
     es.mroots.clear();
     es.mhosts.clear();
-    let marker = str_eq_ascii(es, pe, "marker");
+    let own_marker = str_eq_ascii(es, pe, "marker");
+    let marker = own_marker || has_ascii_end(es, pe, "::marker");
     let line = str_eq_ascii(es, pe, "first-line");
     let back = str_eq_ascii(es, pe, "backdrop");
     let glyph = !all && (str_eq_ascii(es, pe, "checkmark") || str_eq_ascii(es, pe, "picker-icon"));
-    let part = if back { MOTION_BACKDROP } else if glyph { MOTION_GLYPH } else if line { 4 } else if marker { 3 } else { if pe == W_BEFORE { 1 } else { 2 } };
+    let part = if back { MOTION_BACKDROP } else if glyph { MOTION_GLYPH } else if line { 4 } else if own_marker { 3 } else { if pe == W_BEFORE { 1 } else { 2 } };
     var starting: i64 = -1;
-    if !all && (back || line || marker || glyph || pe == W_BEFORE || pe == W_AFTER) {
+    if !all && (back || line || own_marker || glyph || pe == W_BEFORE || pe == W_AFTER) {
         motion_match(es, n, pe, motion_key(n, part));
         if es.matched_starting {
             es.hints.clear();
             starting = motion_start(es, n, st, 0);
         }
     } else { css_match_rules(es, n, pe); }
-    if es.mlist.len == 0 && !all && !(marker && es.pseudo_motion && es.css_over.contains(motion_key(n, 3))) { return -1; }
+    if (if marker { !author_matched(es) } else { es.mlist.len == 0 }) && !all && !(own_marker && es.pseudo_motion && es.css_over.contains(motion_key(n, 3))) { return -1; }
     if !all && (pe == W_BEFORE || pe == W_AFTER) && !(es.pseudo_motion && es.css_over.contains(motion_key(n, part))) {
         var has_c = false;
         for mi in es.mlist.len {
@@ -8286,12 +8295,20 @@ fn style_pseudo(es: Es&, st: i64, n: i64, pe: i64, all: bool) -> i64 {
     }
     let se_mark = es.style_ext.len;
     let ps = style_new(es, n, st);
+    // An outside marker is a box of its own, whose text doesn't wrap.
+    let outside = marker && s_kw(es, st, X_LIST_STYLE_POSITION) != W_INSIDE;
+    if outside {
+        es.cvals[es.styles[ps].values + X_WHITE_SPACE] = cv_kw(W_PRE);
+        es.marker_st = ps;
+    }
     es.hints.clear();
     let saved_pe = es.rand_pe;
     es.rand_pe = pe;
     style_building = true;
     style_apply(es, ps, 0);
     style_building = false;
+    if marker { es.cvals[es.styles[ps].values + X_DISPLAY] = cv_kw(if outside { W_INLINE_BLOCK } else { W_INLINE }); }
+    es.marker_st = -1;
     let c = sv(es, ps, X_CONTENT);
     if str_eq_ascii(es, pe, "first-letter") { style_fix(es, ps, n); es.rand_pe = saved_pe; return ps; }
     if !back && !marker && !line && c.k == CV_KW && (c.s == W_NONE || c.s == W_NORMAL) && !all {
@@ -8330,6 +8347,9 @@ fn highlight_base(es: Es&, n: i64, base: i64, h: HighlightStyle) -> i64 {
         if h.fg && h.recolor { es.cvals[dst + X_COLOR] = es.cvals[src + X_COLOR]; }
         if h.bg { es.cvals[dst + X_BACKGROUND_COLOR] = es.cvals[src + X_BACKGROUND_COLOR]; }
         if h.shadow { es.cvals[dst + X_TEXT_SHADOW] = es.cvals[src + X_TEXT_SHADOW]; }
+        if h.fill { es.cvals[dst + X_FILL] = es.cvals[src + X_FILL]; }
+        if h.stroke { es.cvals[dst + X_STROKE] = es.cvals[src + X_STROKE]; }
+        if h.stroke_wide { es.cvals[dst + X_STROKE_WIDTH] = es.cvals[src + X_STROKE_WIDTH]; }
         es.cvals[dst + X_TEXT_DECORATION_LINE] = es.cvals[src + X_TEXT_DECORATION_LINE];
         es.cvals[dst + X_TEXT_DECORATION_COLOR] = es.cvals[src + X_TEXT_DECORATION_COLOR];
         es.cvals[dst + X_TEXT_DECORATION_STYLE] = es.cvals[src + X_TEXT_DECORATION_STYLE];
@@ -8378,27 +8398,16 @@ fn highlight_style(es: Es&, st: i64, pe: i64) -> HighlightStyle {
         css_match_finish(es);
         if es.mlist.len > 0 {
             let ps = highlight_base(es, n, base, h);
-            for j in es.mlist.len {
-                let ri = es.mlist[j];
-                if es.rules[ri].d0 < 0 { css_rule_ready(es, ri); }
-                let r = es.rules[ri];
-                for k in r.dn {
-                    let d = es.decls[r.d0 + k];
-                    let p = if d.prop == -3 { dict_or(es.css_ids, d.name, -1) } else { d.prop as i64 };
-                    if p == X_COLOR { h.fg = true; }
-                    if p == X_BACKGROUND_COLOR || d.prop == -3 && dict_or(es.css_short, d.name, 0) == SH_BACKGROUND { h.bg = true; }
-                    if p == X_TEXT_SHADOW { h.shadow = true; }
-                }
-            }
             es.hints.clear();
             es.cx_node = n;
             es.cx_st = base;
             es.cx_lh = base;
             style_building = true;
             es.cq_self = true;
-            es.hi_recolor = h.recolor;
+            es.hi_up = h;
+            es.hi_now = h;
             style_apply(es, ps, 0);
-            h.recolor = es.hi_recolor;
+            h = es.hi_now;
             es.cq_self = false;
             style_building = false;
             h.st = ps;
@@ -8672,7 +8681,9 @@ fn style_motion(es: Es&, st: i64, n: i64, inl: i64, key: i64, starting: i64) {
 // pushed on the tail of es.css_moves (was = value). Returns how many.
 fn style_values(es: Es&, n: i64, text: i64, part: i64) -> i64 {
     style_now(es);
-    let src = motion_style(es, n, part);
+    var src = motion_style(es, n, part);
+    // A marker without rules about it has no style yet.
+    if src < 0 && part == 3 && es.nodes[n].style >= 0 { src = cached_pseudo_style(es, es.nodes[n].style, n, atom(es, "marker")); }
     if src < 0 { return 0; }
     var from = es.styles[src];
     let prev_node = es.cx_node;
@@ -9252,7 +9263,11 @@ fn style_apply(es: Es&, st: i64, inl: i64) {
         }
     }
     for pass in 5 {
-        if es.cq_self && pass != 4 { continue; }
+        // A highlight can have custom properties, but no font.
+        if es.cq_self && pass > 0 && pass < 4 {
+            if pass == 1 { es.font_vars.clear(); css_vars_resolve(es, st); }
+            continue;
+        }
         // 0: custom properties; 1: font-family, writing-mode; 2: font-size, overflow; 3: line-height
         // and the font; 4: the rest
         if pass == 1 { es.font_vars.clear(); css_vars_resolve(es, st); }
@@ -9468,7 +9483,7 @@ recursive fn style_revert(es: Es&, st: i64, p: i64, kw: i64) {
         i -= 1;
     }
     if p == X_FONT_SIZE { es.cvals[es.styles[st].values + p] = cv_px(es.fs_base); return; }
-    style_set(es, st, p, cv_kw(W_UNSET));
+    style_set(es, st, p, cv_kw(if st == es.marker_st && p == X_WHITE_SPACE { W_PRE } else { W_UNSET }));
 }
 fn css_reverts(w: i64) -> bool { return w == W_REVERT || w == W_REVERT_LAYER || w == W_REVERT_RULE; }
 // A declaration containing var() is expanded only after the cascade.
@@ -11109,8 +11124,26 @@ fn inline_alignment(es: const Es&, st: i64) -> i64 {
 recursive fn style_set(es: Es&, st: i64, p: i64, v: CVal) {
     if es.cq_self {
         if !highlight_property(p) { return; }
-        if p == X_COLOR && !(v.k == CV_KW && (v.s == W_INHERIT || v.s == W_UNSET)) {
-            es.hi_recolor = !(v.k == CV_KW && v.s == W_CURRENTCOLOR);
+        // All of them are inherited, from the same highlight of the parent.
+        let up = v.k == CV_KW && (v.s == W_INHERIT || v.s == W_UNSET);
+        if p == X_COLOR {
+            es.hi_now.fg = if up { es.hi_up.fg } else { true };
+            es.hi_now.recolor = if up { es.hi_up.recolor } else { !(v.k == CV_KW && v.s == W_CURRENTCOLOR) };
+        }
+        else if p == X_BACKGROUND_COLOR { es.hi_now.bg = if up { es.hi_up.bg } else { true }; }
+        else if p == X_TEXT_SHADOW { es.hi_now.shadow = if up { es.hi_up.shadow } else { true }; }
+        else if p == X_FILL { es.hi_now.fill = if up { es.hi_up.fill } else { true }; }
+        else if p == X_STROKE { es.hi_now.stroke = if up { es.hi_up.stroke } else { true }; }
+        else if p == X_STROKE_WIDTH { es.hi_now.stroke_wide = if up { es.hi_up.stroke_wide } else { true }; }
+        if up {
+            let h = es.hi_up;
+            let at = es.styles[st].values + p;
+            let own = if p == X_COLOR { h.recolor } else if p == X_BACKGROUND_COLOR { h.bg } else if p == X_TEXT_SHADOW { h.shadow }
+                else if p == X_FILL { h.fill } else if p == X_STROKE { h.stroke } else if p == X_STROKE_WIDTH { h.stroke_wide } else { h.st >= 0 };
+            es.cvals[at] = if own { es.cvals[es.styles[h.st].values + p] }
+                else if p == X_COLOR || p == X_FILL || p == X_STROKE || p == X_STROKE_WIDTH { es.cvals[es.styles[es.styles[st].parent].values + p] }
+                else { es.css_init[p] };
+            return;
         }
     }
     // A later vertical-align resets a previous alignment-baseline.
@@ -11273,8 +11306,46 @@ recursive fn style_put(es: Es&, st: i64, p: i64, v: CVal) {
     }
     es.cvals[at] = v;
     if v.k == CV_LEN { es.cvals[at].a = v.a * st_zoom(es, st); }
+    if v.k == CV_STR && p == X_TEXT_SHADOW { let s = shadow_lengths(es, v.s, fs); es.cvals[at].s = s as i32; }
     if v.k == CV_STR && (p == X_BACKGROUND_IMAGE || p == X_MASK_IMAGE || p == X_BORDER_IMAGE_SOURCE || p == X_LIST_STYLE_IMAGE || p == X_CONTENT) { css_want(es, v.s, v.source); }
     if v.k == CV_STR && (p == X_FILTER || p == X_BACKDROP_FILTER) { filter_want(es, v.s, v.source); }
+}
+// Is token i the third length of its shadow?
+fn shadow_blur(es: const Es&, mark: i64, i: i64) -> bool {
+    var n: i64 = 0;
+    var k = i - 1;
+    while k >= mark && !(es.vt[k].t == VT_CHAR && es.vt[k].s == ',') {
+        if es.vt[k].t == VT_DIM || es.vt[k].t == VT_NUM || es.vt[k].t == VT_FUNC && css_is_math(es, es.vt[k].s) { n += 1; }
+        k -= 1;
+    }
+    return n == 2;
+}
+// Those who inherit a shadow have the lengths it has here, not ones of their
+// own font.
+fn shadow_lengths(es: Es&, s: i64, fs: f64) -> i64 {
+    let q = es.strs[s];
+    let mark = es.vt.len;
+    css_tokens(es, q.start, q.start + q.len);
+    var from: i64 = -1;
+    var last = q.start;
+    for i in mark..es.vt.len {
+        let t = es.vt[i];
+        let math = t.t == VT_FUNC && css_is_math(es, t.s);
+        if !math && (t.t != VT_DIM || t.s == U_PX || t.s < 0) { continue; }
+        // It is drawn as many times larger as the element is.
+        var x = css_calc_tok(es, t, fs, 0.0) / es.cx_zoom;
+        if x < 0.0 && shadow_blur(es, mark, i) { x = 0.0; }
+        if from < 0 { from = es.units.len; }
+        for k in last..(if math { t.lo - es.strs[t.s].len - 1 } else { t.lo }) { es.units.push(es.units[k]); }
+        units_num(es, x);
+        es.units.push('p');
+        es.units.push('x');
+        last = if math { t.hi + 1 } else { t.hi };
+    }
+    es.vt.resize(mark);
+    if from < 0 { return s; }
+    for k in last..q.start + q.len { es.units.push(es.units[k]); }
+    return str_from_tail(es, from);
 }
 // Compute net length/percentage dimension power of a calc token tree.
 recursive fn css_calc_dim_tok(es: Es&, t: VTok) -> i64 {

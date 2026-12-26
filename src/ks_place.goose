@@ -4040,6 +4040,71 @@ fn outside_clip_path(es: Es&, b: i64, x: f64, y: f64) -> bool {
     }
     return false;
 }
+// What a hit's second number says: 0 the element, 1 its ::before, 2 its
+// ::after, 3 its ::marker, 8 and 9 the ::marker of those, 10 its ::backdrop,
+// 11 a pseudo-element of its transition. 4 to 7 are what it has nodes for.
+const HIT_TRANSITION: i64 = 11;
+// Which of the pseudo-elements of an element with style st has that style?
+fn style_part(es: const Es&, st: i64, of: i64) -> i64 {
+    if of < 0 || of == st { return 0; }
+    let before = st_before(es, st);
+    let after = st_after(es, st);
+    if before == of { return 1; }
+    if after == of { return 2; }
+    if st_marker(es, st) == of { return 3; }
+    if before >= 0 && es.styles[of].parent == before { return 8; }
+    if after >= 0 && es.styles[of].parent == after { return 9; }
+    return if st_backdrop(es, st) == of { 10 } else { 0 };
+}
+// Is a box in a line a marker, or its text?
+fn in_marker(es: const Es&, b: i64) -> bool {
+    let q = es.boxes[b];
+    return inside_marker(es, b) || lb_mkind(es, q) > 0 && lb_marker(es, q) < 0 || q.anon && q.kind == BX_TEXT && q.parent >= 0 && inside_marker(es, q.parent);
+}
+// The box of node n, or of a pseudo-element of it, as numbered above, or -1.
+// The marker of a list item that isn't in it has none: that says true.
+fn part_box(es: Es&, n: i64, part: i64) -> i64, bool {
+    if n < 0 { return -1, false; }
+    if part == 0 { return es.nodes[n].box, false; }
+    let st = es.nodes[n].style as i64;
+    if st < 0 || es.nodes[n].kind != NK_ELEMENT { return -1, false; }
+    let of = if part == 8 { st_before(es, st) } else if part == 9 { st_after(es, st) } else { st };
+    var text: i64 = -1;
+    for b in es.boxes.len {
+        let q = es.boxes[b];
+        if q.st < 0 { continue; }
+        if (part == 3 || part >= 8 && part <= 9) && q.st == of && lb_marker(es, q) >= 0 { return b, true; }
+        if (part == 3 || part >= 8 && part <= 9) && of >= 0 && q.parent >= 0 && es.boxes[q.parent].st == of && in_marker(es, b) { return if q.first >= 0 { q.first as i64 } else { b }, false; }
+        if q.st == st || style_part(es, st, q.st) != part { continue; }
+        if q.kind != BX_TEXT { return b, false; }
+        if text < 0 { text = b; }
+    }
+    return text, false;
+}
+// boxEdges(node, part): whether it is in a line, its margins, borders and
+// padding (from the top, clockwise), and its rectangles. Null without a box.
+fn native_box_edges(es: Es&, n: i64, part: i64) -> Val {
+    layout_update(es);
+    let b, outside = part_box(es, n, part);
+    if b < 0 { return v_null(); }
+    let l = array_new(es);
+    let q = es.boxes[b];
+    let line = q.kind == BX_INLINE || q.kind == BX_TEXT || q.kind == BX_BR;
+    el_push(es, l, v_num(if line && !outside { 1.0 } else { 0.0 }));
+    if outside {
+        for _i in 12 { el_push(es, l, v_num(0.0)); }
+        let r = marker_bounds(es, b);
+        for v in [r.x - es.doc_sx, r.y - es.doc_sy, r.w, r.h] { el_push(es, l, v_num(v)); }
+        return v_obj(l);
+    }
+    for v in [lb_mt(es, q), lb_mr(es, q), lb_mb(es, q), lb_ml(es, q), lb_bt(es, q), lb_br(es, q), lb_bb(es, q), lb_bl(es, q),
+              lb_pt(es, q), lb_pr(es, q), lb_pb(es, q), lb_pl(es, q)] { el_push(es, l, v_num(v)); }
+    let mark = es.rect_out.len;
+    box_rects(es, b, n);
+    for i in mark..es.rect_out.len { let v = es.rect_out[i]; el_push(es, l, v_num(v)); }
+    es.rect_out.resize(mark);
+    return v_obj(l);
+}
 fn hit_test(es: Es&, vx: f64, vy: f64) -> i64, i64 {
     display_list(es);
     var x = vx + es.doc_sx;
@@ -4050,8 +4115,9 @@ fn hit_test(es: Es&, vx: f64, vy: f64) -> i64, i64 {
     // Of a transition's pseudo-elements it is the element they are in that is hit.
     if node >= 0 && es.nodes[node].ns == NS_VT {
         var up = node;
+        es.hit_part = node;
         while up >= 0 && es.nodes[up].ns == NS_VT { up = es.nodes[up].parent as i64; }
-        return if up >= 0 { up } else { doc_element(es) }, 0;
+        return if up >= 0 { up } else { doc_element(es) }, HIT_TRANSITION;
     }
     if node >= 0 && es.nodes[node].ns == NS_PICKER { return es.nodes[node].parent as i64, 4; }
     if node >= 0 && es.nodes[node].ns == NS_DETAILS { return es.nodes[node].parent as i64, 6; }
@@ -4128,6 +4194,7 @@ recursive fn hit_range(es: Es&, vx: f64, vy: f64, start: i64) -> i64, i64 {
             }
         }
         var inside = x >= bx && y >= by && x < bx + w && y < by + h;
+        var on_marker = false;
         if d.k != 2 && !es.boxes[b].anon && sv(es, es.boxes[b].st, X_BORDER_SHAPE).k == CV_STR {
             let paths = border_paths(es, b, Rect { x: bx, y: by, w: w, h: h });
             let outer, inner, side, ok = rounded_edges(es, es.boxes[b].st, paths);
@@ -4148,6 +4215,11 @@ recursive fn hit_range(es: Es&, vx: f64, vy: f64, start: i64) -> i64, i64 {
         }
         // Painted SVG descendants can extend beyond the CSS box.
         // The box itself is never a fallback target in the overflow.
+        if !inside && d.k != 2 && lb_marker(es, es.boxes[b]) >= 0 {
+            let r = marker_bounds(es, b, x, y);
+            inside = x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
+            on_marker = inside;
+        }
         if !inside {
             let svg = es.boxes[b];
             if d.k == 2 || svg.kind != BX_REPL || svg.node < 0 || es.nodes[svg.node].ns != 1 ||
@@ -4222,9 +4294,9 @@ recursive fn hit_range(es: Es&, vx: f64, vy: f64, start: i64) -> i64, i64 {
         if n >= 0 {
             let st = es.nodes[n].style;
             if st >= 0 {
-                if st_before(es, st) == q.st { return n, 1; }
-                if st_after(es, st) == q.st { return n, 2; }
-                if st_marker(es, st) == q.st { return n, 3; }
+                let part = style_part(es, st, q.st);
+                if on_marker || in_marker(es, b) { return n, if part == 1 || part == 8 { 8 } else if part == 2 || part == 9 { 9 } else { 3 }; }
+                return n, part;
             }
             return n, 0;
         }
@@ -4310,6 +4382,10 @@ fn placed_rects_opt(es: Es&, n: i64, stroke: bool) {
         rects_out(es, in_, mark);
         return;
     }
+    box_rects(es, b, n);
+}
+// The rectangles of box b, which is of node n.
+fn box_rects(es: Es&, b: i64, n: i64) {
     let x = es.boxes[b];
     if x.kind == BX_INLINE || x.kind == BX_TEXT || x.kind == BX_BR {
         var part: i64 = b;
@@ -6936,6 +7012,7 @@ recursive fn native_layout(es: Es&, id: i64, a0: Val, a1: Val, a2: Val) -> Val, 
             let pair = array_new(es);
             el_push(es, pair, v_node(es, n));
             el_push(es, pair, v_int(pseudo));
+            if pseudo == HIT_TRANSITION { el_push(es, pair, v_node(es, es.hit_part)); }
             return v_obj(pair), true;
         }
         return v_node(es, n), true;

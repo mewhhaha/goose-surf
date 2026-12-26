@@ -32,8 +32,8 @@ const fragmentURL = url => {
       return [prefix, tokens[0], tokens[1], suffix].map(token => {
         if (token === undefined) return '';
         if (!token || token.includes('-')) throw 0;
-        const text = fold(decodeURIComponent(token)).trim().replace(/\s+/g, ' ');
-        if (!text) throw 0;
+        const text = fold(decodeURIComponent(token)).replace(/\s+/g, ' ');
+        if (!text.trim()) throw 0;
         return text;
       });
     } catch { return null; }
@@ -48,7 +48,8 @@ const fragmentURL = url => {
     for (const cut of run.breaks) {
       if (cut <= prev) continue;
       const raw = run.text.slice(prev, cut);
-      const text = fold(raw).trim().replace(/\s{2,}|[^\S ]/g, ' ');
+      // A no-break space stands for itself, also at the end.
+      const text = fold(raw).replace(/^[ \t\n\f\r]+|[ \t\n\f\r]+$/g, '').replace(/[ \t\n\f\r]{2,}|[^\S ]/g, ' ');
       if (text) {
         pieces.push(text);
         blocks.push({at:pos, start:prev, raw, direct:text.length === raw.length && !/[^\x00-\x7f]/.test(raw)});
@@ -85,8 +86,8 @@ const fragmentURL = url => {
         for (const cp of block.raw) {
           const start = cursor;
           cursor += cp.length;
-          if (/\s/.test(cp)) { gap = true; continue; }
-          const part = cp.charCodeAt(0) < 128 ? cp : fold(cp);
+          if (/[ \t\n\f\r]/.test(cp)) { gap = true; continue; }
+          const part = cp.charCodeAt(0) < 128 ? cp : /\s/.test(cp) ? ' ' : fold(cp);
           if (!part) {
             if (ends.length) ends[ends.length - 1] = cursor;
             continue;

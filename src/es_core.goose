@@ -639,6 +639,7 @@ struct BaseAxis {
     idtp: i32 = NO_BASE, icfb: i32 = NO_BASE, icft: i32 = NO_BASE
 }
 struct Face {
+    tnum: i8 = -1, // does it have figures of one width? -1: not looked yet
     names: i64 = 0, names_len: i64 = 0,  // OpenType name table, including collection faces
     underline_pos: i64 = 0, underline_th: i64 = 0, has_underline_pos: bool = false,
     mvar: i64 = 0, mvar_len: i64 = 0, fvar_len: i64 = 0,
@@ -745,6 +746,7 @@ struct BoxExt {
     alpha: f64 = 1.0,
     cspan: i32 = 1, rspan: i32 = 1,
     marker: i32 = -1, mkind: i32 = 0, mst: i32 = -1, // the mark of a list item, and its style
+    mark_x: f32 = -1.0,                         // and the baseline of its first line, if that is vertical
     grid: i32 = -1,           // of es.ginfo, for a grid
     garea: i32 = -1,          // of es.gabs, placement data for positioned boxes
     tf: i32 = -1,             // the innermost transform it sits in
@@ -821,12 +823,13 @@ struct LBox {
 }
 // k: 1 text, 2 inline box. s/n is a range of es.ltext; d0/dn of the DOM text.
 struct HighlightSpan { pe: i64, lo: i64, hi: i64, next: i64 }
-struct HighlightStyle { st: i64 = -1, fg: bool = false, bg: bool = false, shadow: bool = false, recolor: bool = false }
+struct HighlightStyle { st: i64 = -1, fg: bool = false, bg: bool = false, shadow: bool = false, recolor: bool = false, fill: bool = false, stroke: bool = false, stroke_wide: bool = false }
 // A hanging end contributes ink and selection geometry but no scroll
 // range. Negative for a left overhang. Fits before the aligned coordinates.
-struct Frag { k: u8, box: i32, st: i32 = -1, hang: f32 = 0.0, x: f64, y: f64, w: f64, h: f64, base: f64 = 0.0, s: i32 = 0, n: i32 = 0, d0: i32 = 0, dn: i32 = 0, rev: bool = false, lo: bool = false, ro: bool = false, trim_start: bool = false, cut: i32 = -1, fit: f32 = 0.0 }
+struct Frag { k: u8, box: i32, st: i32 = -1, hang: f32 = 0.0, x: f64, y: f64, w: f64, h: f64, base: f64 = 0.0, s: i32 = 0, n: i32 = 0, d0: i32 = 0, dn: i32 = 0, rev: bool = false, lo: bool = false, ro: bool = false, trim_start: bool = false, cut: i32 = -1, fit: f32 = 0.0, over: f32 = 0.0, under: f32 = 0.0 }
 // Frag.cut is -1 for uncut text, a TextCut index for shortened text,
 // and -2 minus the corresponding cut index for a generated marker.
+// Frag.over and Frag.under are how far its line goes past it, for selections.
 // Frag.fit is how much bigger than its style says its letters are, or 0.
 struct TextCut { n: i32, left: bool, w: f64, node: i32, pos: i32 }
 // A line of a box in columns: es.frags from f0 to f1 and, of es.col_atoms, a0 to a1.
@@ -1740,7 +1743,7 @@ root struct Es {
     // the lines left before a box is cut short, and the last of those
     clamp: LineClamp = LineClamp {},
     hi_at: dictionary<i64, i64> = dictionary<i64, i64> {}, hi_spans: HighlightSpan[>..] = [],
-    hi_measured: i64 = -1, hi_walk: i64[>..] = [], hi_pe: i64 = -1, hi_used: bool = false, hi_recolor: bool = false,
+    hi_measured: i64 = -1, hi_walk: i64[>..] = [], hi_pe: i64 = -1, hi_used: bool = false, hi_now: HighlightStyle = HighlightStyle {}, hi_up: HighlightStyle = HighlightStyle {},
     hi_cached: dictionary<i64, i64> = dictionary<i64, i64> {}, hi_styles: HighlightStyle[>..] = [],
     sel_at: dictionary<i64, i64> = dictionary<i64, i64> {}, sel_lo: i64[>..] = [], sel_hi: i64[>..] = [],
     damage_clock: i64 = 0, damage_samples: PaintSample[>..] = [],
@@ -1814,7 +1817,7 @@ root struct Es {
     il_ws: bool = true,
     // A text as text-transform has it: ks_case.goose.
     case_out: u16[>..] = [], case_at: i32[>..] = [], case_odd: bool = false,
-    case_alpha: i64[>..] = [], case_cased: i64[>..] = [], case_ignorable: i64[>..] = [], case_digits: i64[>..] = [],
+    case_alpha: i64[>..] = [], case_cased: i64[>..] = [], case_ignorable: i64[>..] = [], case_digits: i64[>..] = [], letter_marks: i64[>..] = [], letter_dashes: i64[>..] = [], letter_opens: i64[>..] = [], letter_joints: i64[>..] = [],
     // painting
     segs: f64[>..] = [],
     gl_flag: i64[>..] = [],
@@ -1900,7 +1903,7 @@ root struct Es {
     col_memo: dictionary<i64, i64> = dictionary<i64, i64> {}, col_stack: ColShare[>..] = [], calc_turn: bool = false,
     pmi: f64[6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], cv_out: f64[>..] = [], act_held: ActRule[>..] = [],
     cnt_buf: u16[>..] = [], cnts: Counter[>..] = [], cnt_mark: i64 = 0, cnt_wall: i64 = 0, cnt_item: i64 = -1, cnt_sum: i64 = 0, cnt_last: i64 = 0, cnt_done: bool = false, mark_kind: i64 = 0, quote_at: i64 = 0,
-    cstyles: dictionary<i64, i64> = dictionary<i64, i64> {}, any_marker: bool = false, has_intrinsic_sizes: bool = false, has_position_tries: bool = false, has_reading_flow: bool = false, any_letter: bool = false, inh_used0: u64 = 0, inh_used1: u64 = 0, inh_used2: u64 = 0, inh_used3: u64 = 0, sh_track_impure: bool = false, sh_impure_hit: bool = false, hosted: bool = false, fallen: bool = false, emoji_is: i64 = -2,
+    cstyles: dictionary<i64, i64> = dictionary<i64, i64> {}, any_marker: bool = false, marker_st: i64 = -1, has_intrinsic_sizes: bool = false, has_position_tries: bool = false, has_reading_flow: bool = false, any_letter: bool = false, inh_used0: u64 = 0, inh_used1: u64 = 0, inh_used2: u64 = 0, inh_used3: u64 = 0, sh_track_impure: bool = false, sh_impure_hit: bool = false, hosted: bool = false, fallen: bool = false, emoji_is: i64 = -2,
     ascii1_atom: i32[128] = [-1; 128], kw_atom: i32[52] = [-1; 52],
     parse_id_gen: u32 = 0,
     parse_id_g: u32[1024] = [0; 1024],

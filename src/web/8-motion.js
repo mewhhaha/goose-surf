@@ -25,7 +25,7 @@ const effectBox = s => {
 // A pseudo-element of a view transition, or a select's picker, is animated as
 // the node it has, when it is there. Pages see the element it is in, and its
 // name.
-const ownNode = n => $.ns(n) === VT_NS || $.ns(n) === PICKER_NS || $.ns(n) === DETAILS_NS;
+const ownNode = n => { const ns = $.ns(n); return ns <= VT_NS && ns !== LABEL_NS; };
 const effectTarget = (target, pseudo) => {
   if (target && ownNode(target)) [target, pseudo] = publicEffect({ target, pseudo });
   const node = target && pseudo && pseudo.startsWith('::view-transition') && vtNode(target, pseudo);
@@ -37,6 +37,10 @@ const effectTarget = (target, pseudo) => {
   if (target && pseudo && pseudo.startsWith('::details-content')) {
     const inside = $.name(target) === 'details' && $.ns(target) === 0 && $.picker(target);
     if (inside) return [inside, pseudo.slice(17) || null];
+  }
+  if (target && /^::scroll-(?:marker|button\()/.test(pseudo || '')) {
+    const p = getPseudo(target, pseudo), part = p && pseudoPlace(p)[0];
+    if (part) return [part, null];
   }
   return [target, pseudo];
 };
@@ -3501,11 +3505,11 @@ const dispatchMotion = () => {
   }
   for (const {a, type, elapsed} of events) {
     const st = a[MOTION], css = st.kind === 'css';
-    const inTree = ownNode(st.target) && publicEffect({ target: st.target, pseudo: boxPseudo(st.box) });
-    const init = { bubbles:true, animation:a, pseudoElement:inTree ? inTree[1] : boxPseudo(st.box) || '', elapsedTime:elapsed / 1000 };
+    const [target, part] = ownNode(st.target) ? publicEffect({ target: st.target, pseudo: boxPseudo(st.box) }) : [st.target, boxPseudo(st.box)];
+    const init = { bubbles:true, animation:a, pseudoElement:part || '', elapsedTime:elapsed / 1000, [HIT_PSEUDO]: part && getPseudo(target, part) };
     if (css) init.animationName = st.name;
     else init.propertyName = st.name;
-    fire(inTree ? inTree[0] : st.target, css ? new AnimationEvent(type, init) : new TransitionEvent(type, init));
+    fire(target, css ? new AnimationEvent(type, init) : new TransitionEvent(type, init));
   }
 };
 const SIMPLE_POS_TIME = /^(?:\d+\.?\d*|\.\d+)m?s$/;

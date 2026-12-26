@@ -519,33 +519,48 @@ tag(VisualViewport, 'VisualViewport');
 onHandlers(VisualViewport.prototype, ['resize', 'scroll', 'scrollend']);
 Object.setPrototypeOf(visualViewportObj, VisualViewport.prototype);
 {
-  const geomBox = (node, box) => {
+  // The rectangles of an element or pseudo-element, of the box asked for.
+  const BOXES = ['margin', 'border', 'padding', 'content'];
+  const geomRects = (node, box = 'border') => {
+    if (node instanceof Element && box === 'border') return [...node.getClientRects()];
+    const [n, part] = pseudoPlace(node), all = n && $.boxEdges(n, part);
+    if (!all) return [];
+    const side = i => box === 'margin' ? -all[1 + i] : box === 'border' ? 0 : all[5 + i] + (box === 'content' ? all[9 + i] : 0);
+    const [top, right, bottom, left] = [0, 1, 2, 3].map(side), out = [], last = all.length - 4;
+    for (let i = 13; i <= last; i += 4) {
+      // What a line has only a part of has its sides at its ends.
+      const l = all[0] && i > 13 ? 0 : left, r = all[0] && i < last ? 0 : right;
+      out.push(new DOMRect(all[i] + l, all[i + 1] + top, Math.max(0, all[i + 2] - l - r), Math.max(0, all[i + 3] - top - bottom)));
+    }
+    return out;
+  };
+  const geomBox = (node, box = 'border') => {
+    if (box !== 'border' && (node instanceof Element || node instanceof CSSPseudoElement)) return geomRects(node, box)[0] || new DOMRect();
     if (node instanceof Document) return new DOMRect(0, 0, vp()[0], vp()[1]);
     if (node instanceof Element) return node.getBoundingClientRect();
     if (node instanceof Text) { const r = document.createRange(); r.selectNodeContents(node); return r.getBoundingClientRect(); }
-    if (node instanceof CSSPseudoElement) return node.element.getBoundingClientRect();
-    return new DOMRect();
+    return geomRects(node)[0] || new DOMRect();
+  };
+  const geomShift = (to, from, options) => {
+    const a = geomBox(from, options?.fromBox), b = geomBox(to, options?.toBox);
+    return [a.x - b.x, a.y - b.y];
   };
   const checkGeom = o => { if (!(o instanceof Text) && !(o instanceof Element) && !(o instanceof CSSPseudoElement) && !(o instanceof Document)) illegal(); };
   const geomMethods = {
     getBoxQuads(options = {}) {
       checkGeom(this);
-      const r = geomBox(this, options?.box);
-      if (this instanceof Element) {
-        const rs = this.getClientRects();
-        if (rs.length) return [...rs].map(x => DOMQuad.fromRect(x));
-      }
-      return [DOMQuad.fromRect(r)];
+      const box = options?.box === undefined ? 'border' : str(options.box), to = options?.relativeTo ?? null;
+      if (!BOXES.includes(box)) throw new TypeError(`Failed to execute 'getBoxQuads': The provided value '${box}' is not a valid enum value of type CSSBoxType.`);
+      if (to !== null) checkGeom(to);
+      const from = to === null || to instanceof Document ? new DOMRect() : geomBox(to);
+      let list = this instanceof Element || this instanceof CSSPseudoElement ? geomRects(this, box) : [geomBox(this)];
+      if (!list.length && this instanceof Element) list = [this.getBoundingClientRect()];
+      return list.map(r => DOMQuad.fromRect(new DOMRect(r.x - from.x, r.y - from.y, r.width, r.height)));
     },
     convertQuadFromNode(quad, from, options = {}) {
       checkGeom(this); need(2, arguments, "'convertQuadFromNode'"); checkGeom(from);
-      const q = DOMQuad.fromQuad(quad), fr = geomBox(from), tr = geomBox(this), dx = fr.left - tr.left, dy = fr.top - tr.top;
-      return new DOMQuad(
-        { x: q.p1.x + dx, y: q.p1.y + dy, z: q.p1.z, w: q.p1.w },
-        { x: q.p2.x + dx, y: q.p2.y + dy, z: q.p2.z, w: q.p2.w },
-        { x: q.p3.x + dx, y: q.p3.y + dy, z: q.p3.z, w: q.p3.w },
-        { x: q.p4.x + dx, y: q.p4.y + dy, z: q.p4.z, w: q.p4.w }
-      );
+      const q = DOMQuad.fromQuad(quad), [dx, dy] = geomShift(this, from, options);
+      return new DOMQuad(...['p1', 'p2', 'p3', 'p4'].map(k => ({ x: q[k].x + dx, y: q[k].y + dy, z: q[k].z, w: q[k].w })));
     },
     convertRectFromNode(rect, from, options = {}) {
       checkGeom(this); need(2, arguments, "'convertRectFromNode'"); checkGeom(from);
@@ -553,8 +568,8 @@ Object.setPrototypeOf(visualViewportObj, VisualViewport.prototype);
     },
     convertPointFromNode(point, from, options = {}) {
       checkGeom(this); need(2, arguments, "'convertPointFromNode'"); checkGeom(from);
-      const p = DOMPoint.fromPoint(point), fr = geomBox(from), tr = geomBox(this);
-      return new DOMPoint(p.x + fr.left - tr.left, p.y + fr.top - tr.top, p.z, p.w);
+      const p = DOMPoint.fromPoint(point), [dx, dy] = geomShift(this, from, options);
+      return new DOMPoint(p.x + dx, p.y + dy, p.z, p.w);
     },
   };
   for (const C of [Text, Element, CSSPseudoElement, Document])
