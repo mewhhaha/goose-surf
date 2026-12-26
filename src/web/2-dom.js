@@ -165,7 +165,7 @@ const insertInto = (parent, node, before, quiet, moving = false) => {
   const name = $.kind(parent) === 1 ? $.name(parent) : '';
   if (name === 'video' || name === 'audio') {
     K.syncTextTracks(parent);
-    if (list.some(c => $.kind(c) === 1 && $.name(c) === 'source')) K.media(parent);
+    if (list.some(c => $.kind(c) === 1 && $.name(c) === 'source')) K.mediaSource(parent);
   }
   if (name === 'picture') {
     for (const c of list) {
@@ -215,6 +215,7 @@ const removeNode = (node, quiet, batch, moving = false) => {
   if (was && K.xmlDocs) markXML(node,was);
   if (was && (was !== G.document || node[OWNER] || (K.realms && !(node instanceof Node)))) hide(node, OWNER, was);
   if (wasConnected) {
+    K.mediaRemoved();
     // When a different window performs the removal, the old document
     // still owns the browsing contexts of the removed subtree.
     const movingRoot = moving ? node : null;
@@ -792,7 +793,7 @@ const DocumentOrShadow = {
   get styleSheets() { if (!$.isNode(this) || ($.kind(this) !== 9 && !($.kind(this) === 11 && $.hostOf(this)))) throw new TypeError('Illegal invocation'); return styleSheetsOf(this); },
   get fullscreenElement() { return null; },
   get pointerLockElement() { return null; },
-  get pictureInPictureElement() { return null; },
+  get pictureInPictureElement() { return inPip(this); },
   getAnimations() { return K.animationsIn ? K.animationsIn(this) : []; },
 };
 const SROOT = $.symbol('shadow options');
@@ -1372,13 +1373,13 @@ const attrChanged = (el, n, old, v, ns) => {
       if (relevant) K.image(el, true);
     }
     else if (t === 'source' && (n === 'srcset' || n === 'sizes' || n === 'media' || n === 'type')) { const p = $.parent(el); if (p && $.kind(p) === 1 && $.name(p) === 'picture') for (let c = $.next(el); c; c = $.next(c)) if ($.kind(c) === 1 && $.name(c) === 'img') K.image(c, true); }
-    else if (t === 'source' && n === 'src' && $.parent(el) instanceof HTMLMediaElement) K.media($.parent(el));
-    else if (t === 'track' && n === 'src' && el[TRACK_STATE]) loadTrackElement(el);
-    else if ((t === 'audio' || t === 'video') && n === 'src') K.media(el);
-    else if (t === 'video' && n === 'poster' && !el[MOVIE]?.pixels) {
-      if (!v && !el[MOVIE]?.movie) $.natural(el, 0, 0);
-      K.image(el, true);
-    }
+    else if (t === 'track' && n === 'src') loadTrackElement(el, true);
+    else if ((t === 'audio' || t === 'video') && n === 'src') { if (v !== null) K.loadMedia(el); }
+    else if (t === 'video' && n === 'poster') { K.image(el, true); if (!v) K.posterGone(el); }
+    else if ((t === 'audio' || t === 'video') && n === 'loading') K.mediaDue(el);
+    else if ((t === 'audio' || t === 'video') && n === 'controls') { if (v !== null) K.controlsShown(el); }
+    else if ((t === 'audio' || t === 'video') && n === 'muted') K.mutedChanged(el);
+    else if (t === 'video' && n === 'disablepictureinpicture' && v !== null) K.pipLeaves(el);
     else if ((t === 'iframe' || t === 'frame') && (n === 'src' || n === 'srcdoc')) K.frameChanged(el);
     else if (t === 'object' && (n === 'data' || n === 'type')) K.objectChanged(el);
     else if (t === 'embed' && (n === 'src' || n === 'type')) { if (K.isEmbedFrame(el)) K.frameChanged(el); else K.image(el, true); }

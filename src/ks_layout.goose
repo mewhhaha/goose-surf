@@ -1289,7 +1289,7 @@ fn control_kind(es: Es&, n: i64) -> i64 {
     }
     if d.name == A_TEXTAREA { return CT_AREA; }
     if d.name == A_SELECT { if list_rows(es, n) > 0 || base_control(es, n) { return 0; } return CT_SELECT; }
-    if d.name == A_CANVAS || d.name == A_VIDEO || d.name == A_IFRAME || d.name == A_FRAME { return CT_OTHER; }
+    if d.name == A_CANVAS || d.name == A_VIDEO || d.name == A_AUDIO || d.name == A_IFRAME || d.name == A_FRAME { return CT_OTHER; }
     if d.name == A_PROGRESS || d.name == A_METER { return CT_PROGRESS; }
     if d.name == A_EMBED { return CT_OTHER; }
     // An object with an active document or image is replaced content.
@@ -2569,6 +2569,7 @@ fn natural_own(es: Es&, b: i64) -> f64, f64 {
             return natural_image(es, n, x.st, size);
         }
     }
+    if es.nodes[n].ns == 0 && es.nodes[n].name == A_AUDIO { return 300.0, if attr_has(es, n, atom(es, "controls")) { 54.0 } else { 0.0 }; }
     if es.framed_sizes && es.nodes[n].ns == 0 && es.nodes[n].name == A_IFRAME { return framed_natural(es, b); }
     if content_is_image(es, es.boxes[b].st) {
         let pic = content_picture(es, es.boxes[b].st);
@@ -2857,7 +2858,8 @@ fn physical_ratio(es: Es&, b: i64) -> f64, bool {
     // Form controls keep their own sizing even with table-cell display.
     if is_cell(es, b) && es.boxes[b].kind != BX_REPL && !is_el(es, es.boxes[b].node, A_BUTTON) { return 0.0, false; }
     let v = sv(es, st, X_ASPECT_RATIO);
-    if v.k == CV_STR {
+    // The box of a sound's controls has no ratio to keep.
+    if v.k == CV_STR && !(es.boxes[b].kind == BX_REPL && is_el(es, es.boxes[b].node, A_AUDIO)) {
         let mark = es.vt.len;
         let s = es.strs[v.s];
         css_tokens(es, s.start, s.start + s.len);
@@ -2911,7 +2913,7 @@ fn natural_ratio(es: Es&, b: i64) -> f64 {
             if sw > 0.0 && sh > 0.0 { return sw / sh; }
             return svg_ratio(es, n);
         }
-        if es.boxes[b].ctl == CT_OTHER && es.nodes[n].name != A_CANVAS && es.nodes[n].ns != NS_VT { return 0.0; }
+        if es.boxes[b].ctl == CT_OTHER && es.nodes[n].name != A_CANVAS && !(es.nodes[n].name == A_VIDEO && es.img_size.contains(n)) && es.nodes[n].ns != NS_VT { return 0.0; }
         if es.boxes[b].ctl == CT_IMG && !es.img_size.contains(n) { return 0.0; }
         let img = image_size(es, b);
         if img.flags >= 0 {

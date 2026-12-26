@@ -192,6 +192,25 @@ async function check(browser, name, noVideo) {
       assert.deepEqual(back.slice(0,2),[true,['first']]);
       assert.ok(back[3] && back[2].includes('second exit'));
       assert.ok(initial.equals(await frame()),'backward seek should reproduce the first frame');
+      // The controls lie over the end of the picture, and leave no trace.
+      await video.evaluate(v => { v.controls = true; });
+      const player = await frame();
+      const at = (rgb,x,y) => rgb[(y*320+x)*3+2];
+      assert.equal(at(player,160,40),at(initial,160,40),'the controls leave the top of the picture alone');
+      assert.ok(at(player,160,238) < at(initial,160,238)/2,'the picture is dark behind the controls');
+      await video.evaluate(v => { v.controls = false; });
+      assert.ok(initial.equals(await frame()),'without controls only the picture is left');
+      // Chromium's headless shell has no such window.
+      if (name !== 'chromium') assert.deepEqual(await video.evaluate(async v => {
+        const seen = [];
+        v.onenterpictureinpicture = v.onleavepictureinpicture = e => seen.push(e.type);
+        const win = await v.requestPictureInPicture();
+        await new Promise(resolve => setTimeout(resolve));
+        const inside = [document.pictureInPictureElement === v,v.matches(':picture-in-picture'),win.width > 0];
+        await document.exitPictureInPicture();
+        await new Promise(resolve => setTimeout(resolve));
+        return [...inside,document.pictureInPictureElement,win.width,seen];
+      }),[true,true,true,null,0,['enterpictureinpicture','leavepictureinpicture']]);
       await seek(29.85);
       await video.evaluate(v => new Promise((resolve,reject) => {
         v.addEventListener('ended',() => resolve(),{once:true});
@@ -224,7 +243,7 @@ async function check(browser, name, noVideo) {
       try { await v.play(); return 'played'; } catch (e) { return e.name; }
     });
     assert.equal(error,'NotSupportedError');
-    console.log(name,noVideo ? 'decoder disabled, unsupported resource rejected' : 'source fallback, worker import, WebVTT cue transitions, seeking, frame pixels, end and replacement passed');
+    console.log(name,noVideo ? 'decoder disabled, unsupported resource rejected' : 'source fallback, worker import, WebVTT cue transitions, seeking, frame pixels, controls, picture-in-picture, end and replacement passed');
     if (webm && !noVideo) {
       // A fresh page gets the movie itself through a worker dependency.
       await page.goto('http://127.0.0.1:' + server.address().port + '/worker-player');

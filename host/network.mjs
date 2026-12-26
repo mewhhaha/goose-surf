@@ -817,7 +817,7 @@ export class PageNetwork {
           h.set('sec-fetch-mode', kind === 'document' ? 'navigate' : (script || kind === 'font') ? mode : kind === 'worker' ? 'same-origin' : 'no-cors');
           h.set('sec-fetch-site', fetchSite);
         }
-        const cookies = !script || (credentials !== 'omit' && (credentials === 'include' || !crossOrigin));
+        const cookies = !script || (credentials !== 'omit' && (credentials === 'include' || !tainted));
         const cookie = !cookies ? '' : page.context.cookies.header(target.href, from && /^https?:/.test(from) ? from : null, kind === 'document');
         if (login && cookies && !(script && tainted) && !h.has('authorization')) h.set('authorization', login);
         if (cookie) h.set('cookie', cookie);

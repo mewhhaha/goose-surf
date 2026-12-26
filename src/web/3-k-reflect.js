@@ -69,8 +69,8 @@ for (const [n, s] of Object.entries({
   HTMLEmbedElement: 'width; height; align; name',
   HTMLObjectElement: 'name; useMap; width; height; align; archive; code; declare b; hspace U; vspace U; standby; codeBase u; codeType; border S',
   HTMLParamElement: 'name; value; type; valueType',
-  HTMLMediaElement: 'crossOrigin e:cors; preload e:preload; defaultMuted b muted; loading e:loading',
-  HTMLVideoElement: 'width U; height U; playsInline b',
+  HTMLMediaElement: 'crossOrigin e:cors; preload e:preload; defaultMuted b muted; loading e:loading; disableRemotePlayback b',
+  HTMLVideoElement: 'width U; height U; playsInline b; disablePictureInPicture b',
   HTMLTrackElement: 'kind e:kind; default b',
   HTMLTableCaptionElement: 'align', HTMLTableColElement: 'span C:1:1000:1; align; ch s char; chOff s charoff; vAlign; width',
   HTMLTableCellElement: 'colSpan C:1:1000:1; rowSpan C:0:65534:1; scope e:scope',
@@ -82,7 +82,7 @@ for (const [n, s] of Object.entries({
   HTMLTemplateElement: 'htmlFor s for; shadowRootMode e:shadow; shadowRootSlotAssignment e:slotassign',
 })) reflects(n, s);
 for (const c of ['Link', 'Script', 'Style']) tokens(G[`HTML${c}Element`], 'blocking', 'blocking', ['render']);
-tokens(G.HTMLMediaElement, 'controlsList', 'controlslist', ['nodownload', 'nofullscreen', 'noremoteplayback']);
+tokens(G.HTMLMediaElement, 'controlsList', 'controlslist', ['nodownload', 'nofullscreen', 'noplaybackrate', 'noremoteplayback']);
 Object.defineProperty(G.HTMLInputElement.prototype, 'size', { configurable: true, enumerable: true, get: Object.getOwnPropertyDescriptor(G.HTMLInputElement.prototype, 'size').get, set(v) { v = toULong(v); if (v === 0) fail('IndexSizeError', "Failed to set the 'size' property on 'HTMLInputElement': The value provided is 0, which is an invalid size."); this.setAttribute('size', v > 2147483647 ? 20 : v); } });
 Object.defineProperties(HTMLElement.prototype, {
   tabIndex: { configurable: true, enumerable: true, get() { return countIn($.attr(this, 'tabindex')) ?? K.defaultTabIndex(this); }, set(v) { this.setAttribute('tabindex', toLong(v)); } },

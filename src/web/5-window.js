@@ -1396,7 +1396,7 @@ const imageSourceInfo = n => {
     const url = findAttrNS(n, null, 'href')?.value ?? findAttrNS(n, NS[4], 'href')?.value ?? $.attr(n, 'xlink:href') ?? '';
     return {url,d:1};
   }
-  if (tag === 'video') return { url: $.attr(n, 'poster') || '', d: 1 };
+  if (tag === 'video') return { url: !K.mediaDeferred(n) && $.attr(n, 'poster') || '', d: 1 };
   if (tag === 'embed' || tag === 'input') return { url: $.attr(n, 'src') || '', d: 1 };
   const p = $.parent(n);
   if (p && $.kind(p) === 1 && $.name(p) === 'picture') {
@@ -1584,6 +1584,7 @@ const imgPending = new WeakSet();
 const clearImage = (n, failed = false) => {
   $.showImage(n, -1);
   if ($.name(n) === 'img' && $.ns(n) === 0) $.natural(n, null, failed);
+  else if ($.name(n) === 'video') $.natural(n, null);
 };
 const runImageUpdate = (n, force) => {
   const { url: s, d: density } = imageSourceInfo(n);
@@ -1609,7 +1610,7 @@ const runImageUpdate = (n, force) => {
   let frag = '';
   try { frag = decodeURIComponent(new URL(url).hash.slice(1)); } catch {}
   const show = r => {
-    if (n[imageInfo] !== info || ($.name(n) === 'video' && n[MOVIE]?.pixels)) return;
+    if (n[imageInfo] !== info || ($.name(n) === 'video' && n[MOVIE]?.pixels && !n[MOVIE].poster)) return;
     info.done = true;
     info.ok = !r.error && r.status < 400;
     info.cors = options?.mode === 'cors';
@@ -1635,8 +1636,9 @@ const runImageUpdate = (n, force) => {
       if (!info.w && !image && !svg) info.ok = false;
     }
     if (!info.ok && ($.ns(n) === 1 || $.name(n) === 'img')) clearImage(n, true);
+    if (!info.ok && $.name(n) === 'video') K.posterGone(n);
   };
-  const told = () => { for (const w of (info.waiting || []).splice(0)) w(); if (n[imageInfo] === info) fireSimple(n, info.ok ? 'load' : 'error'); };
+  const told = () => { for (const w of (info.waiting || []).splice(0)) w(); if (n[imageInfo] === info && $.name(n) !== 'video') fireSimple(n, info.ok ? 'load' : 'error'); };
   if (here && here.status < 400) { show(here); setTimeout(told, 0); return; }
   if (url.startsWith('data:')) {
     const r = inlineImage(url);
@@ -1969,6 +1971,10 @@ const settleParsed = (by = parser, list = by === parser && parser.xml ? parser.s
     else if (name === 'audio' || name === 'video') {
       K.media(n);
       if (name === 'video' && $.attr(n, 'poster')) K.image(n);
+    }
+    else if (name === 'source' || name === 'track') {
+      const up = $.parent(n);
+      if (up instanceof HTMLMediaElement) name === 'track' ? K.syncTextTracks(up) : K.mediaSource(up);
     }
     else if (name === 'iframe' || name === 'frame' || name === 'object' || (name === 'embed' && K.isEmbedFrame(n))) K.frameChanged(n);
     else if (name === 'style') K.style(n, own);

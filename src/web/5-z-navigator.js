@@ -302,17 +302,91 @@ const mediaCapability = (config, encode) => {
 };
 class MediaCapabilities {
   constructor() { illegal(); }
-  async decodingInfo(c) { navOwn(this, MediaCapabilities); return mediaCapability(c, false); }
+  async decodingInfo(c) { navOwn(this, MediaCapabilities); if (c?.keySystemConfiguration !== undefined && !G.isSecureContext) throw new DOMException('Encrypted media needs a secure context.', 'SecurityError'); return mediaCapability(c, false); }
   async encodingInfo(c) { navOwn(this, MediaCapabilities); return mediaCapability(c, true); }
 }
 tag(MediaCapabilities, 'MediaCapabilities');
+const MEDIA_ACTIONS = ['play', 'pause', 'previoustrack', 'nexttrack', 'seekbackward', 'seekforward', 'skipad', 'stop', 'seekto', 'togglemicrophone', 'togglecamera', 'togglescreenshare', 'hangup', 'previousslide', 'nextslide', 'enterpictureinpicture', 'voiceactivity'];
+// What a page says about what it plays. Pictures and chapters are kept as
+// frozen copies with whole addresses.
+const metaList = (v, what, each) => {
+  if (v === undefined) return Object.freeze([]);
+  if (v === null || typeof v !== 'object' && typeof v !== 'function' || typeof v[Symbol.iterator] !== 'function') throw new TypeError(`${what}: The provided value cannot be converted to a sequence.`);
+  return Object.freeze(Array.from(v, each));
+};
+const metaPictures = (v, what) => metaList(v, what, x => {
+  const { sizes = '', src, type = '' } = dictionary(x, what);
+  if (src === undefined) throw new TypeError(`${what}: Failed to read the 'src' property from 'MediaImage': Required member is undefined.`);
+  let href;
+  try { href = new URL(usv(src), document.baseURI).href; } catch { throw new TypeError(`${what}: '${src}' can't be resolved to a valid URL.`); }
+  return Object.freeze({ src: href, sizes: str(sizes), type: str(type) });
+});
+class ChapterInformation {
+  constructor() { illegal(); }
+  get title() { return navOwn(this, ChapterInformation).title; }
+  get startTime() { return navOwn(this, ChapterInformation).startTime; }
+  get artwork() { return navOwn(this, ChapterInformation).artwork; }
+}
+tag(ChapterInformation, 'ChapterInformation');
+class MediaMetadata {
+  constructor(init = {}) {
+    const what = "Failed to construct 'MediaMetadata'";
+    const { album = '', artist = '', artwork, chapterInfo, title = '' } = dictionary(init, what);
+    NAV.set(this, {
+      album: str(album), artist: str(artist), title: str(title), artwork: metaPictures(artwork, what),
+      chapterInfo: metaList(chapterInfo, what, x => {
+        const { artwork, startTime = 0, title = '' } = dictionary(x, what);
+        const c = Object.create(ChapterInformation.prototype);
+        NAV.set(c, { artwork: metaPictures(artwork, what), startTime: asDouble(startTime, what), title: str(title) });
+        return Object.freeze(c);
+      }),
+    });
+  }
+  get title() { return navOwn(this, MediaMetadata).title; }
+  set title(v) { navOwn(this, MediaMetadata).title = str(v); }
+  get artist() { return navOwn(this, MediaMetadata).artist; }
+  set artist(v) { navOwn(this, MediaMetadata).artist = str(v); }
+  get album() { return navOwn(this, MediaMetadata).album; }
+  set album(v) { navOwn(this, MediaMetadata).album = str(v); }
+  get artwork() { return navOwn(this, MediaMetadata).artwork; }
+  set artwork(v) {
+    const own = navOwn(this, MediaMetadata), what = "Failed to set the 'artwork' property on 'MediaMetadata'";
+    if (v === undefined) throw new TypeError(`${what}: The provided value cannot be converted to a sequence.`);
+    own.artwork = metaPictures(v, what);
+  }
+  get chapterInfo() { return navOwn(this, MediaMetadata).chapterInfo; }
+}
+tag(MediaMetadata, 'MediaMetadata');
 class MediaSession {
   constructor() { illegal(); }
   get metadata() { return navOwn(this, MediaSession).metadata || null; }
-  set metadata(v) { navOwn(this, MediaSession).metadata = v; }
+  set metadata(v) {
+    const own = navOwn(this, MediaSession);
+    if (v !== null && v !== undefined && !navIs(v, MediaMetadata)) throw new TypeError("Failed to set the 'metadata' property on 'MediaSession': Failed to convert value to 'MediaMetadata'.");
+    own.metadata = v;
+  }
   get playbackState() { return navOwn(this, MediaSession).state || 'none'; }
   set playbackState(v) { if (['none', 'paused', 'playing'].includes(v)) navOwn(this, MediaSession).state = v; }
-  setActionHandler() {} setPositionState() {} setMicrophoneActive() {} setCameraActive() {}
+  setActionHandler(action, handler) {
+    need(2, arguments, "'setActionHandler' on 'MediaSession'");
+    navOwn(this, MediaSession);
+    action = str(action);
+    if (!MEDIA_ACTIONS.includes(action)) throw new TypeError(`Failed to execute 'setActionHandler' on 'MediaSession': The provided value '${action}' is not a valid enum value of type MediaSessionAction.`);
+    if (handler !== null && handler !== undefined && typeof handler !== 'function') throw new TypeError("Failed to execute 'setActionHandler' on 'MediaSession': parameter 2 is not of type 'Function'.");
+  }
+  setPositionState(state) {
+    navOwn(this, MediaSession);
+    const { duration, position, playbackRate } = dictionary(state, "'setPositionState' on 'MediaSession'");
+    const bad = why => { throw new TypeError(`Failed to execute 'setPositionState' on 'MediaSession': ${why}`); };
+    const length = duration === undefined ? undefined : Number(duration), at = position === undefined ? 0 : asDouble(position, 'MediaSession'), rate = playbackRate === undefined ? 1 : asDouble(playbackRate, 'MediaSession');
+    if (Number.isNaN(length)) bad('The provided double value is non-finite.');
+    if (length === undefined) { if (position !== undefined || playbackRate !== undefined) bad('The duration must be provided.'); return; }
+    if (length < 0) bad('The provided duration cannot be less than zero.');
+    if (at < 0) bad('The provided position cannot be less than zero.');
+    if (at > length) bad('The provided position cannot be greater than the duration.');
+    if (rate === 0) bad('The provided playbackRate cannot be equal to zero.');
+  }
+  setMicrophoneActive() {} setCameraActive() {}
 }
 tag(MediaSession, 'MediaSession');
 class CredentialsContainer {
@@ -840,7 +914,11 @@ class SpeechSynthesis extends EventTarget {
   constructor() { illegal(); }
   get pending() { return false; } get speaking() { return false; } get paused() { return false; }
   getVoices() { return []; }
-  speak(u) { setTimeout(() => u && u.dispatchEvent && u.dispatchEvent(new Event('error')), 0); }
+  speak(u) {
+    if (!(u instanceof SpeechSynthesisUtterance)) throw new TypeError("Failed to execute 'speak' on 'SpeechSynthesis': parameter 1 is not of type 'SpeechSynthesisUtterance'.");
+    const error = activationState().ever ? 'voice-unavailable' : 'not-allowed';
+    setTimeout(() => fire(u, new G.SpeechSynthesisErrorEvent('error', { utterance: u, error })), 0);
+  }
   cancel() {} pause() {} resume() {}
 }
 tag(SpeechSynthesis, 'SpeechSynthesis');
@@ -850,6 +928,31 @@ class SpeechSynthesisUtterance extends EventTarget {
 }
 tag(SpeechSynthesisUtterance, 'SpeechSynthesisUtterance');
 onHandlers(SpeechSynthesisUtterance.prototype, ['start', 'end', 'error', 'pause', 'resume', 'mark', 'boundary']);
+const SPEECH_ERRORS = ['canceled', 'interrupted', 'audio-busy', 'audio-hardware', 'network', 'synthesis-unavailable', 'synthesis-failed', 'language-unavailable', 'voice-unavailable', 'text-too-long', 'invalid-argument', 'not-allowed'];
+class SpeechSynthesisEvent extends Event {
+  constructor(type, init) {
+    const name = new.target === SpeechSynthesisErrorEvent ? 'SpeechSynthesisErrorEvent' : 'SpeechSynthesisEvent';
+    need(2, arguments, `'${name}'`);
+    super(type, init);
+    const d = dictionary(init, `'${name}'`), bad = why => { throw new TypeError(`Failed to construct '${name}': ${why}`); };
+    if (d.utterance === undefined) bad("Failed to read the 'utterance' property from 'SpeechSynthesisEventInit': Required member is undefined.");
+    if (!(d.utterance instanceof SpeechSynthesisUtterance)) bad("Failed to read the 'utterance' property from 'SpeechSynthesisEventInit': Failed to convert value to 'SpeechSynthesisUtterance'.");
+    NAV.set(this, { utterance: d.utterance, charIndex: toULong(d.charIndex ?? 0), charLength: toULong(d.charLength ?? 0), elapsedTime: Math.fround(asDouble(d.elapsedTime ?? 0, name)), name: d.name === undefined ? '' : str(d.name) });
+  }
+}
+for (const k of ['utterance', 'charIndex', 'charLength', 'elapsedTime', 'name']) Object.defineProperty(SpeechSynthesisEvent.prototype, k, { get() { return navOwn(this, SpeechSynthesisEvent)[k]; }, enumerable: true, configurable: true });
+tag(SpeechSynthesisEvent, 'SpeechSynthesisEvent');
+class SpeechSynthesisErrorEvent extends SpeechSynthesisEvent {
+  constructor(type, init) {
+    need(2, arguments, "'SpeechSynthesisErrorEvent'");
+    super(type, init);
+    const error = init.error === undefined ? '' : str(init.error);
+    if (!SPEECH_ERRORS.includes(error)) throw new TypeError(`Failed to construct 'SpeechSynthesisErrorEvent': Failed to read the 'error' property from 'SpeechSynthesisErrorEventInit': The provided value '${error}' is not a valid enum value of type SpeechSynthesisErrorCode.`);
+    navOwn(this, SpeechSynthesisErrorEvent).error = error;
+  }
+  get error() { return navOwn(this, SpeechSynthesisErrorEvent).error; }
+}
+tag(SpeechSynthesisErrorEvent, 'SpeechSynthesisErrorEvent');
 const speech_ = Object.setPrototypeOf(new EventTarget(), SpeechSynthesis.prototype);
 getter('speechSynthesis', () => speech_);
 

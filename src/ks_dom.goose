@@ -21,7 +21,7 @@ var A_SUMMARY: i64 = -1; var A_OPEN: i64 = -1; var A_READONLY: i64 = -1; var A_R
 var A_PLACEHOLDER: i64 = -1; var A_SLOT: i64 = -1; var A_IFRAME: i64 = -1; var A_CANVAS: i64 = -1;
 var A_META: i64 = -1; var A_BASE: i64 = -1; var A_FRAME: i64 = -1;
 var A_WIDTH: i64 = -1; var A_HEIGHT: i64 = -1; var A_LINK: i64 = -1; var A_REL: i64 = -1;
-var A_MEDIA: i64 = -1; var A_VIDEO: i64 = -1; var A_UL: i64 = -1; var A_OL: i64 = -1;
+var A_MEDIA: i64 = -1; var A_VIDEO: i64 = -1; var A_AUDIO: i64 = -1; var A_UL: i64 = -1; var A_OL: i64 = -1;
 var A_HR: i64 = -1; var A_PRE: i64 = -1; var A_MULTIPLE: i64 = -1; var A_SIZE: i64 = -1;
 var A_ROWS: i64 = -1; var A_COLS: i64 = -1; var A_COLSPAN: i64 = -1; var A_ROWSPAN: i64 = -1;
 var A_ALIGN: i64 = -1; var A_VALIGN: i64 = -1; var A_BGCOLOR: i64 = -1; var A_BORDER: i64 = -1;
@@ -62,7 +62,7 @@ fn dom_init(es: Es&) {
     A_PLACEHOLDER = atom(es, "placeholder"); A_SLOT = atom(es, "slot"); A_IFRAME = atom(es, "iframe"); A_CANVAS = atom(es, "canvas");
     A_META = atom(es, "meta"); A_BASE = atom(es, "base"); A_FRAME = atom(es, "frame");
     A_WIDTH = atom(es, "width"); A_HEIGHT = atom(es, "height"); A_LINK = atom(es, "link"); A_REL = atom(es, "rel");
-    A_MEDIA = atom(es, "media"); A_VIDEO = atom(es, "video"); A_UL = atom(es, "ul"); A_OL = atom(es, "ol");
+    A_MEDIA = atom(es, "media"); A_VIDEO = atom(es, "video"); A_AUDIO = atom(es, "audio"); A_UL = atom(es, "ul"); A_OL = atom(es, "ol");
     A_HR = atom(es, "hr"); A_DATALIST = atom(es, "datalist"); A_PRE = atom(es, "pre"); A_MULTIPLE = atom(es, "multiple"); A_SIZE = atom(es, "size");
     A_ROWS = atom(es, "rows"); A_COLS = atom(es, "cols"); A_COLSPAN = atom(es, "colspan"); A_ROWSPAN = atom(es, "rowspan");
     A_ALIGN = atom(es, "align"); A_VALIGN = atom(es, "valign"); A_BGCOLOR = atom(es, "bgcolor"); A_BORDER = atom(es, "border");

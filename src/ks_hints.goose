@@ -221,6 +221,16 @@ fn hint_img_border(es: Es&, n: i64) {
     let x, _pc, ok = hint_number(es, a);
     if ok && x > 0.0 { say(es, "border-style:solid;border-width:"); say_num(es, x); say(es, "px;"); }
 }
+// The ratio of the width and height attributes, until there is a natural one.
+fn hint_ratio(es: Es&, n: i64) {
+    let w = at(es, n, "width"); let h = at(es, n, "height");
+    if w < 0 || h < 0 { return; }
+    let width, wp, wok = hint_number(es, w);
+    let height, hp, hok = hint_number(es, h);
+    if !wok || !hok || wp || hp { return; }
+    say(es, "aspect-ratio:auto "); say_num(es, width);
+    say(es, " / "); say_num(es, height); say(es, ";");
+}
 fn hints_of(es: Es&, n: i64) {
     let k = hint_kind(es, es.nodes[n].name);
     if k == 0 { return; }
@@ -236,18 +246,11 @@ fn hints_of(es: Es&, n: i64) {
     else if k == 29 {
         // Canvas dimensions describe the bitmap. They also supply a
         // preferred ratio, which author CSS can override with auto.
-        let w = at(es, n, "width"); let h = at(es, n, "height");
-        if w >= 0 && h >= 0 {
-            let width, wp, wok = hint_number(es, w);
-            let height, hp, hok = hint_number(es, h);
-            if wok && hok && !wp && !hp && width > 0.0 && height > 0.0 {
-                say(es, "aspect-ratio:auto "); say_num(es, width);
-                say(es, " / "); say_num(es, height); say(es, ";");
-            }
-        }
+        hint_ratio(es, n);
     }
     else if k == 2 {
         hint_replaced(es, n);
+        if es.nodes[n].name == A_VIDEO { hint_ratio(es, n); }
         if at(es, n, "frameborder") >= 0 && (says(es, at(es, n, "frameborder"), "0") || says(es, at(es, n, "frameborder"), "no")) { say(es, "border-width:0;"); }
     }
     else if k == 91 { if es.doc_quirks { say(es, "margin-block-end:1em;"); } }

@@ -255,7 +255,7 @@ fn font_from(es: Es&, t: i64) -> i64 {
 }
 // Whether what a native answers depends on the document shown.
 fn about_document(id: i64) -> bool {
-    return (id >= 1684 && id <= 1694 || id == 1674 || id == 1675 || id == 1677 || id == 1678 || id >= 1656 && id <= 1668) || (id >= 1450 && id <= 1461) || (id >= 1475 && id <= 1479) || (id >= 1423 && id <= 1425) || id == 1435 || id == 1436 || (id >= 1444 && id <= 1448) || id == 1485 || id == 1495 || id == 1525 || id == 1526 || id == 1527 || id == 1529 || id == 1515 || id == 1565 || id == 1567 || id == 1572 || id == 1575 || id == 1603 || id == 1609 || id == 1618 || id == 1619 || id == 1620 || id == 1622 || id == 1656;
+    return (id >= 1684 && id <= 1695 || id == 1674 || id == 1675 || id == 1677 || id == 1678 || id >= 1656 && id <= 1668) || (id >= 1450 && id <= 1461) || (id >= 1475 && id <= 1479) || (id >= 1423 && id <= 1425) || id == 1435 || id == 1436 || (id >= 1444 && id <= 1448) || id == 1485 || id == 1495 || id == 1525 || id == 1526 || id == 1527 || id == 1529 || id == 1515 || id == 1565 || id == 1567 || id == 1572 || id == 1575 || id == 1603 || id == 1609 || id == 1618 || id == 1619 || id == 1620 || id == 1622 || id == 1656;
 }
 var html_proto_gen: i64 = 0;
 var html_proto_count: i64 = -1;
@@ -741,6 +741,7 @@ fn web_init(es: Es&) {
     web_fn(es, o, "snapHold", 1692);
     web_fn(es, o, "snapAsks", 1693);
     web_fn(es, o, "boxEdges", 1694);
+    web_fn(es, o, "mediaLook", 1695);
     web_fn(es, o, "byId", 1689);
     web_fn(es, o, "media", 1457);
     web_fn(es, o, "motion", 1476);
@@ -2789,6 +2790,14 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         return v_bool(true), true;
     }
     if id >= 1690 && id <= 1693 { return native_snap(es, id, a0, a1, arg(es, ab, argc, 2), arg(es, ab, argc, 3), arg(es, ab, argc, 4)), true; }
+    if id == 1695 { // mediaLook(element, time, length, flags)
+        let n = node_of(es, a0);
+        if n >= 0 {
+            es.media_looks.insert(n, MediaLook { time: a1.n, length: a2.n, flags: arg(es, ab, argc, 3).n as! i64 });
+            es.raster_ver = -1;
+        }
+        return v_undef(), true;
+    }
     if id == 1694 { return native_box_edges(es, node_of(es, a0), a1.n as! i64), true; }
     if id == 1688 {
         // targetPlaces([element or null...]): of each its rectangle in the

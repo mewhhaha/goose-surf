@@ -6,7 +6,10 @@ const indexed = (cls, list) => {
   // The indexed proxy reads hidden slots from its target. Install the
   // listener map there before EventTarget methods run on the public proxy.
   if (cls === TextTrackList) hide(o, LIST, new Map());
+  const place = (t, k) => typeof k === 'string' && /^\d+$/.test(k) && k in t[TRACK];
   return new Proxy(o, {
+    getOwnPropertyDescriptor: (t, k) => place(t, k) ? { value: t[TRACK][k], writable: false, enumerable: true, configurable: true } : Reflect.getOwnPropertyDescriptor(t, k),
+    ownKeys: t => [...t[TRACK].keys()].map(String).concat(Reflect.ownKeys(t)),
     get: (t, k) => (typeof k === 'string' && /^\d+$/.test(k) ? t[TRACK][k] : Reflect.get(t, k, o)),
     has: (t, k) => (typeof k === 'string' && /^\d+$/.test(k) ? k in t[TRACK] : k in t),
     set: (t, k, v) => (typeof k === 'string' && /^\d+$/.test(k) ? false : Reflect.set(t, k, v, t)),
@@ -70,99 +73,272 @@ class VTTCue extends TextTrackCue {
   get line() { return cueOf(this).line; } set line(v) { cueOf(this).line = v === 'auto' ? v : asDouble(v, 'VTTCue'); }
   get position() { return cueOf(this).position; } set position(v) { const c = cueOf(this); if (v !== 'auto') { v = asDouble(v, 'VTTCue'); if (v < 0 || v > 100) fail('IndexSizeError', 'The value provided is outside the range [0, 100].'); } c.position = v; }
   get size() { return cueOf(this).size; } set size(v) { const c = cueOf(this); v = asDouble(v, 'VTTCue'); if (v < 0 || v > 100) fail('IndexSizeError', 'The value provided is outside the range [0, 100].'); c.size = v; }
-  getCueAsHTML() { const f = document.createDocumentFragment(); f.append(this.text.replace(/<[^>]*>/g, '')); return f; }
+  getCueAsHTML() { return cueTree(cueOf(this).text); }
 }
 for (const k of Object.keys(CUE_WORDS)) Object.defineProperty(VTTCue.prototype, k, { get() { return cueOf(this)[k]; }, set(v) { const c = cueOf(this); v = str(v); if (CUE_WORDS[k].includes(v)) c[k] = v; }, enumerable: true, configurable: true });
 tag(VTTCue, 'VTTCue');
-// Keep the list object live, including synchronous cue edits between frames.
-const updateActiveCues = (track, tick = false) => {
-  const t = track[TRACK], s = t.media?.[MOVIE];
-  const active = t.active[TRACK];
-  if (!s?.started && !active.length) return;
-  const time = mediaTime(s);
-  const next = s?.started && t.mode !== 'disabled' ? t.all.filter(c => c.startTime <= time && time < c.endTime) : [];
-  if (active.length === next.length && active.every((c,i) => next[i] === c)) return;
-  const exited = active.filter(c => !next.includes(c)), entered = next.filter(c => !active.includes(c));
-  active.length = 0;
-  for (const cue of next) active.push(cue);
-  if (tick && exited.some(c => c.pauseOnExit)) K.pauseMedia(t.media);
+// The nodes that a cue's text stands for.
+const CUE_TAGS = { c: 'span', i: 'i', b: 'b', u: 'u', ruby: 'ruby', rt: 'rt', v: 'span', lang: 'span' };
+const cueTree = text => {
+  const root = document.createDocumentFragment(), open = [[root, '']];
+  const decoded = t => t.includes('&') ? fragmentFrom(null, t.replace(/</g, '&lt;'), true).textContent : t;
+  const add = node => rawInsert(open[open.length - 1][0], node, null);
+  const say = t => { if (t) add(document.createTextNode(decoded(t))); };
+  let i = 0;
+  if (!text) add(document.createTextNode(''));
+  while (i < text.length) {
+    const at = text.indexOf('<', i);
+    if (at < 0) { say(text.slice(i)); break; }
+    say(text.slice(i, at));
+    const end = text.indexOf('>', at), inside = text.slice(at + 1, end < 0 ? text.length : end);
+    i = end < 0 ? text.length : end + 1;
+    if (inside[0] === '/') {
+      const name = inside.slice(1), top = open[open.length - 1][1];
+      if (name === top) open.pop();
+      else if (name === 'ruby' && top === 'rt') open.length -= 2;
+      continue;
+    }
+    if (/^\d/.test(inside)) {
+      const time = parseVttTime(inside);
+      if (time >= 0) add(document.createProcessingInstruction('timestamp', cueStamp(time)));
+      continue;
+    }
+    const [, name, classes, note] = /^([^\t\n\f .]*)((?:\.[^\t\n\f .]*)*)(?:[\t\n\f ]([^]*))?/.exec(inside);
+    if (!Object.hasOwn(CUE_TAGS, name) || name === 'rt' && open[open.length - 1][1] !== 'ruby') continue;
+    const el = document.createElement(CUE_TAGS[name]);
+    const list = classes.split('.').filter(Boolean).join(' '), said = decoded(note || '').replace(/[\t\n\f\r ]+/g, ' ').replace(/^ | $/g, '');
+    if (list) el.className = list;
+    if (name === 'v') el.title = said;
+    if (name === 'lang') el.lang = said;
+    add(el);
+    open.push([el, name]);
+  }
+  return root;
+};
+const cueStamp = time => {
+  const ms = Math.round(time * 1000), two = n => String(n).padStart(2, '0');
+  return `${two(Math.floor(ms / 3600000))}:${two(Math.floor(ms / 60000) % 60)}:${two(Math.floor(ms / 1000) % 60)}.${String(ms % 1000).padStart(3, '0')}`;
+};
+// Which cues are active now. `on` says that time came here by playing, so that
+// cues it went over were seen for an instant. Lists stay the same objects.
+const marchCues = (n, s, on = false) => {
+  const list = n[TRACK]?.[TRACK];
+  if (list) marchTracks(list, s, on);
+};
+const updateActiveCues = track => {
+  const media = track[TRACK].media;
+  marchTracks([track], media?.[MOVIE], false);
+};
+const marchTracks = (tracks, s, on) => {
+  if (!s?.started && !tracks.some(t => t[TRACK].active[TRACK].length)) return;
+  const time = mediaTime(s), events = [], changed = [], from = on ? s.cueTime ?? time : time;
+  let pause = false;
+  for (const [place, track] of tracks.entries()) {
+    const t = track[TRACK], active = t.active[TRACK];
+    if (!t.all.length && !active.length) continue;
+    const live = s?.started && t.mode !== 'disabled';
+    const next = live ? t.all.filter(c => c.startTime <= time && time < c.endTime) : [];
+    const missed = live && on && time > from ? t.all.filter(c => c.startTime > from && c.startTime <= time && c.endTime <= time && !active.includes(c)) : [];
+    if (!missed.length && active.length === next.length && active.every((c, i) => next[i] === c)) continue;
+    const order = c => t.all.indexOf(c);
+    for (const cue of active) if (!next.includes(cue)) { events.push([Math.max(cue.endTime, cue.startTime), place, order(cue), 1, cue]); if (on && cue.pauseOnExit) pause = true; }
+    for (const cue of missed) { events.push([cue.startTime, place, order(cue), 0, cue], [Math.max(cue.endTime, cue.startTime), place, order(cue), 1, cue]); if (cue.pauseOnExit) pause = true; }
+    for (const cue of next) if (!active.includes(cue)) events.push([cue.startTime, place, order(cue), 0, cue]);
+    active.length = 0;
+    for (const cue of next) active.push(cue);
+    changed.push(track);
+  }
+  if (s) s.cueTime = time;
+  if (!changed.length) return;
+  events.sort((a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2] || a[3] - b[3]);
+  if (pause) K.pauseMedia(changed[0][TRACK].media);
   queueTask(() => {
-    for (const cue of exited) fireSimple(cue,'exit');
-    for (const cue of entered) fireSimple(cue,'enter');
-    fireSimple(track,'cuechange');
-    if (t.of) fireSimple(t.of,'cuechange');
+    for (const e of events) fireSimple(e[4], e[3] ? 'exit' : 'enter');
+    for (const track of changed) {
+      fireSimple(track, 'cuechange');
+      if (track[TRACK].of) fireSimple(track[TRACK].of, 'cuechange');
+    }
   });
+};
+// When the next cue starts or ends after a time.
+const nextCueChange = (n, time) => {
+  let next = Infinity;
+  for (const track of n[TRACK]?.[TRACK] || []) {
+    const t = track[TRACK];
+    if (t.mode === 'disabled') continue;
+    for (const c of t.all) {
+      const { start, end } = c[TRACK];
+      if (start > time) { next = Math.min(next, start); break; }
+    }
+    for (const c of t.active[TRACK]) if (c[TRACK].end > time) next = Math.min(next, c[TRACK].end);
+  }
+  return next;
 };
 const cuesSorted = t => {
   t[TRACK].all.sort((a,b) => a.startTime - b.startTime || b.endTime - a.endTime);
   updateActiveCues(t);
 };
-const parseVttTime = s => {
-  const m = /^(?:(\d+):)?([0-5]\d):([0-5]\d)\.(\d{3})$/.exec(s.trim());
-  if (!m) return NaN;
-  return (m[1] ? Number(m[1]) * 3600 : 0) + Number(m[2]) * 60 + Number(m[3]) + Number(m[4]) / 1000;
+
+// ------------------------------------------------------------------ WebVTT
+const VTT_TIME = '(?:(\\d+):)?(\\d\\d):(\\d\\d)\\.(\\d{3})(?!\\d)';
+const vttSeconds = (h, m, s, ms) => (m > 59 || s > 59 ? NaN : Number(h || 0) * 3600 + Number(m) * 60 + Number(s) + Number(ms) / 1000);
+const parseVttTime = s => { const m = new RegExp(`^${VTT_TIME}$`).exec(s); return m ? vttSeconds(...m.slice(1)) : NaN; };
+const vttTimings = line => {
+  const m = new RegExp(`^[\\t\\f ]*${VTT_TIME}[\\t\\f ]*-->[\\t\\f ]*${VTT_TIME}`).exec(line);
+  if (!m) return null;
+  const start = vttSeconds(...m.slice(1, 5)), end = vttSeconds(...m.slice(5, 9));
+  return Number.isFinite(start) && Number.isFinite(end) ? { start, end, rest: line.slice(m[0].length) } : null;
 };
-const parseWebVTT = (text, track) => {
-  const lines = text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').split('\n');
-  if (!/^WEBVTT(?:[ \t]|$)/.test(lines[0] || '')) return false;
-  let i = 1;
-  while (i < lines.length && lines[i].trim() !== '') i++;
-  while (i < lines.length) {
-    while (i < lines.length && lines[i].trim() === '') i++;
-    if (i >= lines.length) break;
-    if (/^(NOTE|STYLE|REGION)(?:[ \t]|$)/.test(lines[i])) {
-      while (i < lines.length && lines[i].trim() !== '') i++;
-      continue;
+const vttPercent = s => { const m = /^(\d+(?:\.\d+)?)%$/.exec(s), v = m ? Number(m[1]) : NaN; return v <= 100 ? v : null; };
+const vttSettings = (text, f) => {
+  for (const word of text.split(/[\t\n\f\r ]+/)) {
+    const i = word.indexOf(':');
+    if (i > 0 && i < word.length - 1) f(word.slice(0, i), word.slice(i + 1));
+  }
+};
+const vttRegion = text => {
+  const region = new VTTRegion(), r = region[REGION];
+  vttSettings(text, (k, v) => {
+    if (k === 'id') { if (!v.includes('-->')) r.id = v; }
+    else if (k === 'width') { v = vttPercent(v); if (v !== null) r.width = v; }
+    else if (k === 'lines') { if (/^\d+$/.test(v)) r.lines = Number(v) % 4294967296; }
+    else if (k === 'regionanchor' || k === 'viewportanchor') {
+      const [x, y, more] = v.split(',').map(vttPercent), to = k === 'regionanchor' ? 'regionAnchor' : 'viewportAnchor';
+      if (more === undefined && x !== null && y !== null && y !== undefined) { r[to + 'X'] = x; r[to + 'Y'] = y; }
     }
-    let id = '';
-    if (!lines[i].includes('-->')) {
-      id = lines[i++];
-      if (i >= lines.length || !lines[i].includes('-->')) {
-        while (i < lines.length && lines[i].trim() !== '') i++;
-        continue;
+    else if (k === 'scroll' && v === 'up') r.scroll = 'up';
+  });
+  return region;
+};
+const vttCueSettings = (cue, text, regions) => {
+  const c = cue[TRACK];
+  vttSettings(text, (k, v) => {
+    if (k === 'region') c.region = regions.findLast(r => r.id === v) || null;
+    else if (k === 'vertical') { if (v === 'rl' || v === 'lr') c.vertical = v; }
+    else if (k === 'line') {
+      const [at, align, more] = v.split(','), percent = at.endsWith('%');
+      const n = percent ? vttPercent(at) : /^-?\d+(?:\.\d+)?$/.test(at) ? Number(at) : null;
+      if (n === null || more !== undefined || align !== undefined && !CUE_WORDS.lineAlign.includes(align)) return;
+      c.line = n;
+      c.snapToLines = !percent;
+      if (align) c.lineAlign = align;
+    }
+    else if (k === 'position') {
+      const [at, align, more] = v.split(','), n = vttPercent(at);
+      if (n === null || more !== undefined || align !== undefined && !['line-left', 'center', 'line-right'].includes(align)) return;
+      c.position = n;
+      if (align) c.positionAlign = align;
+    }
+    else if (k === 'size') { const n = vttPercent(v); if (n !== null) c.size = n; }
+    else if (k === 'align') { if (CUE_WORDS.align.includes(v)) c.align = v; }
+  });
+  if (c.line !== 'auto' || c.size !== 100 || c.vertical) c.region = null;
+};
+// The cues of a file, or null if it isn't WebVTT.
+const parseWebVTT = text => {
+  const lines = text.replace(/\0/g, '\uFFFD').replace(/\r\n?/g, '\n').split('\n');
+  if (!/^WEBVTT(?:[ \t]|$)/.test(lines[0])) return null;
+  const cues = [], regions = [];
+  let i = 1;
+  // A block ends at an empty line, or before the timings of a next one.
+  const block = header => {
+    let count = 0, buffer = '', cue = null, arrow = false, region = false;
+    for (; i < lines.length; i++) {
+      const line = lines[i];
+      count++;
+      if (line.includes('-->')) {
+        if (header || count !== 1 && (count !== 2 || arrow)) break;
+        arrow = true;
+        const at = vttTimings(line);
+        if (at) {
+          cue = new VTTCue(at.start, at.end, '');
+          cue[TRACK].id = buffer;
+          vttCueSettings(cue, at.rest, regions);
+          buffer = '';
+        }
+      } else if (line === '') break;
+      else {
+        if (!header && count === 2 && !cue) {
+          if (/^STYLE[\t\f ]*$/.test(buffer)) buffer = '';
+          else if (/^REGION[\t\f ]*$/.test(buffer)) { region = true; buffer = ''; }
+        }
+        buffer += buffer === '' ? line : '\n' + line;
       }
     }
-    const timing = lines[i++].split('-->');
-    const start = parseVttTime(timing[0]);
-    const rest = (timing[1] || '').trim().split(/[ \t]+/);
-    const end = parseVttTime(rest[0] || '');
-    const body = [];
-    while (i < lines.length && lines[i].trim() !== '') body.push(lines[i++]);
-    if (Number.isFinite(start) && Number.isFinite(end)) {
-      const cue = new VTTCue(start, end, body.join('\n'));
-      cue.id = id;
-      track.addCue(cue);
-    }
-  }
-  return true;
+    if (cue) { cue[TRACK].text = buffer; cues.push(cue); }
+    else if (region) regions.push(vttRegion(buffer));
+  };
+  if (i < lines.length && lines[i] !== '') block(true);
+  while (i < lines.length) if (lines[i] === '') i++; else block(false);
+  return cues;
 };
-const loadTrackElement = el => {
+// Reads a track once it is wanted: it is in an audio or video element, and its
+// mode isn't disabled.
+const loadTrackElement = (el, again = false) => {
+  const st = el[TRACK_STATE] || hide(el, TRACK_STATE, { readyState: 0, loaded: null, run: 0, request: null });
   const src = $.attr(el, 'src');
-  const st = el[TRACK_STATE] || hide(el, TRACK_STATE, { readyState: 0, loadedSrc: null, generation: 0 });
-  if (st.loadedSrc === src && st.readyState >= 1) return;
-  const generation = ++st.generation;
-  if (st.loadedSrc !== null) {
-    const cues = el.track[TRACK].all;
-    for (const cue of cues) cue[TRACK].track = null;
-    cues.length = 0;
-    updateActiveCues(el.track);
+  if (again) {
+    // Its address changed.
+    st.run++;
+    if (st.readyState === 1) queueTask(() => fireSimple(el, 'error'));
+    st.request?.abort();
+    st.request = null;
+    st.loaded = null;
+    dropCues(el.track);
+    st.readyState = 0;
   }
-  st.loadedSrc = src;
-  if (!src || el.track.mode === 'disabled') { st.readyState = 0; return; }
-  st.readyState = 1;
-  const url = resolved(src);
-  if (!url) { st.readyState = 3; setTimeout(() => { if (st.generation === generation) fireSimple(el, 'error'); }, 0); return; }
-  G.fetch(url).then(r => r.ok ? r.text() : Promise.reject(new Error('HTTP ' + r.status))).then(txt => {
-    if (st.generation !== generation) return;
-    const tr = el.track;
-    if (parseWebVTT(txt, tr)) { st.readyState = 2; fireSimple(el, 'load'); }
-    else { st.readyState = 3; fireSimple(el, 'error'); }
-  }).catch(() => {
-    if (st.generation !== generation) return;
-    st.readyState = 3;
-    fireSimple(el, 'error');
+  const media = el.track[TRACK].media;
+  if (st.loaded !== null || !media || el.track.mode === 'disabled') return;
+  st.loaded = src || '';
+  const run = ++st.run;
+  queueMicrotask(() => {
+    if (st.run !== run) return;
+    st.readyState = 1;
+    const over = (state, type) => {
+      if (st.run !== run) return;
+      st.request = null;
+      queueTask(() => {
+        if (st.run !== run) return;
+        st.readyState = state;
+        fireSimple(el, type);
+        K.trackSettled?.(media);
+      });
+    };
+    const url = src ? mediaURL(src, el) : null;
+    if (!url || !allowed(media, 'media', url)) { over(3, 'error'); return; }
+    const cross = $.attr(media, 'crossorigin');
+    const request = st.request = new G.AbortController();
+    G.fetch(url, { mode: cross === null ? 'same-origin' : 'cors', credentials: cross !== null && lc(cross) === 'use-credentials' ? 'include' : 'same-origin', signal: request.signal })
+      .then(r => r.ok ? r.text() : Promise.reject(new Error('HTTP ' + r.status))).then(text => {
+        if (st.run !== run) return;
+        const cues = parseWebVTT(text);
+        if (!cues) { over(3, 'error'); return; }
+        const all = el.track[TRACK].all;
+        for (const cue of cues) { cue[TRACK].track = el.track; all.push(cue); }
+        cuesSorted(el.track);
+        over(2, 'load');
+      }).catch(() => over(3, 'error'));
   });
 };
+const dropCues = track => {
+  const all = track[TRACK].all;
+  for (const cue of all) cue[TRACK].track = null;
+  all.length = 0;
+  updateActiveCues(track);
+};
+// Data that is to come waits for the tracks that were chosen.
+const TRACKS_AWAITED = $.symbol('tracks awaited');
+K.whenTracksReady = (n, s, f) => {
+  const run = s.run;
+  hide(n, TRACKS_AWAITED, [...(n[TRACKS_AWAITED] || []), () => {
+    if (s.run !== run) return true;
+    if ((n[TRACK]?.[TRACK] || []).some(t => t[TRACK].of && t.mode !== 'disabled' && t[TRACK].of.readyState < 2)) return false;
+    f();
+    return true;
+  }]);
+  K.trackSettled(n);
+};
+K.trackSettled = n => { if (n[TRACKS_AWAITED]) hide(n, TRACKS_AWAITED, n[TRACKS_AWAITED].filter(f => !f())); };
 const TRACK_STATE = $.symbol('track state');
 class TextTrack extends EventTarget {
   constructor() { illegal(); }
@@ -174,6 +350,7 @@ class TextTrack extends EventTarget {
     const t = this[TRACK];
     if (!['disabled', 'hidden', 'showing'].includes(v) || v === t.mode) return;
     t.mode = v;
+    t.honored = true;
     updateActiveCues(this);
     if (t.of && v !== 'disabled') loadTrackElement(t.of);
     const l = t.media && t.media[TRACK];
@@ -201,6 +378,7 @@ K.syncTextTracks = media => {
     t[TRACK].media = null;
     updateActiveCues(t);
     emit('removetrack',t);
+    K.trackSettled(media);
   }
   const scripted = list.filter(t => !t[TRACK].of);
   list.length = 0;
@@ -208,14 +386,26 @@ K.syncTextTracks = media => {
   for (const t of added) {
     t[TRACK].media = media;
     emit('addtrack',t);
+    if (t.mode !== 'disabled') loadTrackElement(t[TRACK].of);
     if (t[TRACK].of.default) queueTask(() => {
-      if (t[TRACK].media !== media || !t[TRACK].of.default || t.mode !== 'disabled') return;
-      const group = k => k === 'captions' ? 'subtitles' : k;
-      if (!list.some(other => other.mode === 'showing' && group(other.kind) === group(t.kind)))
-        t.mode = t.kind === 'metadata' ? 'hidden' : 'showing';
+      if (t[TRACK].media === media) K.honorTracks(media);
     });
   }
   return view;
+};
+// Turns on the tracks that are to be on without being asked for: one that is
+// marked so of each kind, and all of those that are for scripts.
+K.honorTracks = media => {
+  const list = media[TRACK]?.[TRACK] || [];
+  const group = k => k === 'captions' ? 'subtitles' : k;
+  for (const t of list) {
+    if (t[TRACK].honored || !t[TRACK].of) continue;
+    const el = t[TRACK].of;
+    if (!el.default || t.mode !== 'disabled') continue;
+    t[TRACK].honored = true;
+    if (t.kind === 'metadata') t.mode = 'hidden';
+    else if (['subtitles', 'captions', 'descriptions', 'chapters'].includes(t.kind) && !list.some(o => o !== t && o.mode === 'showing' && group(o.kind) === group(t.kind))) t.mode = 'showing';
+  }
 };
 Object.defineProperties(G.HTMLMediaElement.prototype, {
   textTracks: { get() { return K.syncTextTracks(this); }, enumerable: true, configurable: true },

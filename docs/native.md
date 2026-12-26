@@ -485,8 +485,8 @@ pkg-config. The module needs the corresponding system libraries at
 runtime. A missing module or linked library leaves `canPlayType('video/mp4')` empty. The page starts
 decoding only after process confinement. Both hosts use the same engine.
 
-[The media element](../src/web/3-m-video.js) chooses sources and reads a
-bounded response into memory. For non-fragmented MP4 with AVC, VP9 or
+[The media element](../src/web/3-n-media.js) chooses sources, keeps the
+clock and reads a bounded response into memory. For non-fragmented MP4 with AVC, VP9 or
 AV1, it indexes sample times, byte ranges and sync samples. With
 libvpx it also reads finite WebM files with VP8 or VP9, an explicit
 duration and a single video track. Blocks must contain one visible
@@ -494,7 +494,7 @@ frame each in increasing timestamp order. Lacing, unknown element
 sizes and encrypted tracks are unsupported. It passes one
 access unit at a time to the [AVC decoder](../src/native/video.c) or the
 [codec module](../src/native/video-codec.c). The page clock drives frame
-selection and active WebVTT cues. A seek can replay up to 600 earlier
+selection and active [WebVTT cues](../src/web/3-l-tracks.js). A seek can replay up to 600 earlier
 samples without converting each one to RGB. Four slots per process
 handle AVC playback. Other video elements share the eight WebCodecs
 slots. Pausing releases a slot and the last image remains visible.
@@ -504,7 +504,17 @@ axis and 4 MiB per access unit. The MP4 reader needs 32-bit chunk offsets
 and decode-order samples. Conversion assumes limited-range BT.601 for
 4:2:0 video. AV1 can also carry full-resolution RGB planes.
 Playback is silent. The media element does not implement audio
-decoding, streaming, reordered frames or visible caption layout.
+decoding, streaming, fragmented MP4, reordered frames or visible caption
+layout.
+
+[Sound files](../src/web/3-m-sound.js) only give their length: WAV, MP3,
+Ogg, FLAC, and WebM or MP4 without a video track. The clock, the events and the
+cues of an `<audio>` element follow it. This part needs no decoder and is
+in every build. With `controls`, a video or a sound shows a [player like
+Chromium's](../src/ks_controls.goose). It shows the state, but doesn't
+react to the mouse yet and doesn't hide while the video plays.
+Picture-in-picture and remote playback only exist for scripts: there is no
+second window and no other device.
 
 `navigator.mediaCapabilities.decodingInfo()` checks file video against
 the same installed decoders, codec labels and axis limits. Audio playback,
@@ -537,6 +547,8 @@ or recorded account is needed.
   320 × 240 picture. Without video codecs even the valid MP4 must reject
   with `NotSupportedError` and zero ready state.
 * `timedTextEvents` checks list targets and cue parsing without a movie.
+  [test/media-contracts.mjs](../test/media-contracts.mjs) checks sounds,
+  cues, controls and captions from other origins, also without one.
   `mediaTrackLifecycle` covers an interrupted play request.
   `mediaCapabilityReporting` checks support estimates separately.
 
