@@ -2103,6 +2103,8 @@ const settleParsed = (by = parser, list = by === parser && parser.xml ? parser.s
     const last = list[list.length - 1];
     if (last && parser.on && $.name(last) === 'style' && !$.first(last)) { parser.style = last; list = list.slice(0, -1); }
   }
+  // The first image to load may need styles. Those must not ask for SVG images too.
+  for (const n of list) if ($.name(n) === 'image' && $.ns(n) === 1) $.setState(n, $.state(n) | 16384);
   for (const n of list) {
     if (!$.connected(n)) continue;
     const name = $.name(n);

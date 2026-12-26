@@ -1932,7 +1932,7 @@ class HTMLElement extends Element {
       fail('NotSupportedError', 'Element internals cannot be attached to this element');
     }
     const internals = Object.create(ElementInternals.prototype);
-    hide(internals, INTERNALS_TARGET, { element: this, states: new Set(), shadowRoot: $.shadow(this, false) });
+    hide(internals, INTERNALS_TARGET, { element: this, states: customStates(this), shadowRoot: $.shadow(this, false) });
     hide(this, ATTACHED_INTERNALS, internals);
     if (def.formAssociated) hide(this, INTERNALS, { flags: {}, message: '', anchor: this });
     return internals;
@@ -1950,6 +1950,38 @@ const internalsControl = i => {
   if (!formAssociated(element)) fail('NotSupportedError', 'The target is not a form-associated custom element');
   return element;
 };
+const STATES = $.symbol('states'), setOps = { __proto__: null };
+for (const name of ['add', 'delete', 'clear', 'has', 'keys', 'values', 'entries', 'forEach']) setOps[name] = Function.prototype.call.bind(Set.prototype[name]);
+setOps.size = Function.prototype.call.bind(Object.getOwnPropertyDescriptor(Set.prototype, 'size').get);
+const customStates = element => { const s = Object.create(CustomStateSet.prototype); hide(s, STATES, { element, set: new Set() }); return s; };
+const statesOf = s => {
+  const d = s?.[STATES];
+  if (!d) throw new TypeError('Illegal invocation');
+  return d.set;
+};
+// What :state() goes by.
+const tellStates = s => {
+  let all = '';
+  setOps.forEach(statesOf(s), name => { if (!/\s/.test(name)) all += (all && ' ') + name; });
+  $.setStates(s[STATES].element, all);
+};
+class CustomStateSet {
+  constructor() { throw new TypeError('Illegal constructor'); }
+  get size() { return setOps.size(statesOf(this)); }
+  has(v) { need(1, arguments, "'has' on 'CustomStateSet'"); return setOps.has(statesOf(this), str(v)); }
+  add(v) { need(1, arguments, "'add' on 'CustomStateSet'"); setOps.add(statesOf(this), str(v)); tellStates(this); return this; }
+  delete(v) { need(1, arguments, "'delete' on 'CustomStateSet'"); const was = setOps.delete(statesOf(this), str(v)); if (was) tellStates(this); return was; }
+  clear() { setOps.clear(statesOf(this)); tellStates(this); }
+  keys() { return setOps.keys(statesOf(this)); }
+  values() { return setOps.values(statesOf(this)); }
+  entries() { return setOps.entries(statesOf(this)); }
+  forEach(f, self = undefined) {
+    if (typeof f !== 'function') throw new TypeError("Failed to execute 'forEach' on 'CustomStateSet': The callback provided is not a function.");
+    setOps.forEach(statesOf(this), v => f.call(self, v, v, this));
+  }
+}
+hide(CustomStateSet.prototype, Symbol.iterator, CustomStateSet.prototype.values);
+tag(CustomStateSet, 'CustomStateSet');
 class ElementInternals {
   constructor() { throw new TypeError('Illegal constructor'); }
   setFormValue(value) {

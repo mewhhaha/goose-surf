@@ -580,8 +580,13 @@ fn letter_marks_around(es: Es&, i0: i64, end: i64, after: bool) -> i64 {
 fn letter_end(es: Es&, i0: i64, end: i64) -> i64 {
     var i = i0;
     while i < end {
-        let _c, n = char_at(es.units[i..end], 0);
-        let from = i + n;
+        let c, n = char_at(es.units[i..end], 0);
+        var from = i + n;
+        // Two letters of a flag are one.
+        if c >= 0x1F1E6 && c <= 0x1F1FF && from < end {
+            let d, m = char_at(es.units[from..end], 0);
+            if d >= 0x1F1E6 && d <= 0x1F1FF { from += m; }
+        }
         i = letter_marks_end(es, from, end);
         if i >= end || i == from { break; }
         let last = if es.units[i - 1] as i64 == 0x200D && i - 1 > from { i - 2 } else { i - 1 };

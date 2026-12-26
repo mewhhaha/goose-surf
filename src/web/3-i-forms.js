@@ -440,6 +440,7 @@ K.typeChanged = (n, old, now) => {
   if (is === 'value') { const v = $.value(n); if (v !== null) { const w = sanitize(n, v, b); if (w !== v) $.setValue(n, w); } }
   if (!TEXTY.includes(a) && TEXTY.includes(b)) hide(n, SELR, { start: 0, end: 0, dir: 'none' });
   if (b === 'radio' && n.checked) n.checked = true;
+  if (TEXTY.includes(b) && $.focus() === n && !$.matches(n, ':focus-visible')) $.focus(n, true);
 };
 
 K.multipleChanged = n => { const v = $.value(n); if (v !== null && n.type === 'email') $.setValue(n, sanitize(n, v, 'email')); };

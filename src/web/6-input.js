@@ -417,6 +417,9 @@ let radioFocusSerial = 0;
 // Once a script takes the choice away, a group starts from its first button again.
 const forgetRadios = n => { for (const r of radioGroup(n)) radioFocusHistory.delete(r); };
 K.focus = (n, o) => {
+  // Was what was pressed last something that takes the focus? Then scripts that
+  // move the focus go on with that.
+  if (o && o.mouse) K.pointed = !!n;
   let old = $.focus();
   if (n && delegates(n)) { if (old && flatHas(n, old)) return; n = blocked(n) ? null : focusDelegate(n, false); if (!n) return; }
   const switchWindow = (n || o?.mouse) && K.realms && K.focusOwner.current !== K;
@@ -433,7 +436,7 @@ K.focus = (n, o) => {
   if (old === n && !part) return;
   if (K.navigationFocus) K.navigationFocus();
   // shown to have it, unless it was a mouse that gave it to what isn't typed in
-  const seen = !!n && (o && o.focusVisible !== undefined ? !!o.focusVisible : isEditable(n) || n.isContentEditable || !!K.keyed || (!(o && o.mouse) && (!K.moused || (!!old && $.matches(old, ':focus-visible')))));
+  const seen = !!n && (o && o.focusVisible !== undefined ? !!o.focusVisible : isEditable(n) || n.isContentEditable || !!K.keyed || (!(o && o.mouse) && !K.pointed));
   if (old) {
     if (composing?.n === old) endComposition();
     const history = undoStacks.get(old);
@@ -1954,7 +1957,7 @@ K.key = p => {
   if ((p.type === 'rawKeyDown' || p.type === 'keyDown') &&
       !(p.modifiers & 7) && !/^(Shift|Control|Alt|Meta)$/.test(p.key)) {
     if (p.key !== 'Escape') K.recordActivation();
-    K.keyed = true;
+    K.keyed = true; K.pointed = false;
     // A keyboard action can reveal the existing focus without moving it.
     const focused = $.focus();
     if (focused && !$.matches(focused, ':focus-visible')) $.focus(focused, true);
@@ -2441,7 +2444,7 @@ K.mouse = (p, hosted = false) => {
       let f = t;
       while (f && !($.kind(f) === 1 && takesClick(f) && !(labelStop(f) && !(f === t && p[HIT_LABEL])))) f = flatUp(f);
       const lab = !f && $.closest(t, 'label');
-      if (!lab) K.focus(f || null, { mouse: true });
+      if (!lab) K.focus(f || null, { mouse: true }); else K.pointed = true;
       tabStartsAt(t);
       const { button } = mouseInit(p);
       if (button === 0) press(t, f, p, n);

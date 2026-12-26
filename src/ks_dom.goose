@@ -309,6 +309,13 @@ recursive fn has_sees_under(es: Es&, n: i64) -> bool {
     while c >= 0 { if es.nodes[c].kind == NK_ELEMENT && has_sees_under(es, c) { return true; } c = es.nodes[c].next; }
     return false;
 }
+// Does an attribute make a state that :has() asks about?
+fn has_state_attr(es: const Es&, n: i64, name: i64) -> bool {
+    if !es.has_state || name == A_CLASS || name == A_ID || name == A_STYLE { return false; }
+    if es.nodes[n].ns != 0 { return str_eq_ascii(es, name, "href"); }
+    for plain in ["src", "width", "height", "alt", "title", "role", "tabindex", "name"] { if str_eq_ascii(es, name, plain) { return false; } }
+    return !str_starts_ascii(es, name, "data-") && !str_starts_ascii(es, name, "aria-");
+}
 // An attribute (or state) of element n is changing from was to now (string ids or -1).
 fn touch_attr(es: Es&, n: i64, name: i64, was: i64, now: i64) {
     if name == A_FORM && was != now && es.parser_form_pairs.len > 0 { parsed_form_remove(es, n); }
@@ -348,7 +355,7 @@ fn has_subj_sees(es: Es&, n: i64) -> bool {
     return false;
 }
 fn has_invalidate(es: Es&, start: i64) {
-    if es.has_rel_sib || es.has_subj_any || has_gate_active(es) {
+    if es.has_rel_sib || es.has_wide || es.has_subj_any || has_gate_active(es) {
         es.sd_full = true;
         es.layout_struct_dirty = true;
         return;
@@ -452,13 +459,13 @@ fn mark_attr_change(es: Es&, n: i64, name: i64, was: i64, now: i64) {
     let k = es.nodes[n].name;
     let p = es.nodes[n].parent;
     if es.sx_has > 0 {
-        if has_gate_active(es) { es.sd_full = true; es.layout_struct_dirty = true; return; }
+        if has_gate_active(es) || has_state_attr(es, n, name) { es.sd_full = true; es.layout_struct_dirty = true; return; }
         if es.has_any || es.has_attr.contains(name) || ((name == A_CLASS || name == A_ID) && (has_words(es, was) || has_words(es, now) || has_sees(es, n))) {
             has_invalidate(es, p);
             if es.sd_full { return; }
         }
     }
-    if name == A_SLOT || k == A_STYLE || k == A_LINK || k == A_SLOT || k == A_HTML || k == A_BODY || nd_shadow(es, n) >= 0 || (p >= 0 && nd_shadow(es, p) >= 0) || (es.nodes[n].ns == 0 && (k == A_META || k == A_BASE)) { es.sd_full = true; es.layout_struct_dirty = true; return; }
+    if name == A_SLOT || (ever_parsed_context && name != A_STYLE) || k == A_STYLE || k == A_LINK || k == A_SLOT || k == A_HTML || k == A_BODY || nd_shadow(es, n) >= 0 || (p >= 0 && nd_shadow(es, p) >= 0) || (es.nodes[n].ns == 0 && (k == A_META || k == A_BASE)) { es.sd_full = true; es.layout_struct_dirty = true; return; }
     let css_only = name == A_CLASS || name == A_ID || name == A_STYLE ||
         (name >= 0 && (str_starts_ascii(es, name, "data-") || str_starts_ascii(es, name, "aria-") ||
         str_eq_ascii(es, name, "role") || str_eq_ascii(es, name, "title") || str_eq_ascii(es, name, "tabindex")));
@@ -626,6 +633,12 @@ fn touch_tree(es: Es&, parent: i64, n: i64, gone: bool) {
         if has_gate_active(es) { es.sd_full = true; return; }
         var seen = es.has_any || has_sees_under(es, n);
         if !seen && es.has_struct { var s = es.nodes[parent].first; while s >= 0 && !seen { seen = has_sees(es, s); s = es.nodes[s].next; } }
+        if !seen && es.has_next {
+            // What comes and goes before an element changes what it is next to.
+            var s: i64 = es.nodes[n].next;
+            while s >= 0 && es.nodes[s].kind != NK_ELEMENT { s = es.nodes[s].next; }
+            seen = s >= 0 && has_sees(es, s);
+        }
         if seen { has_invalidate(es, parent); if es.sd_full { return; } }
     }
     if es.nodes[parent].kind != NK_ELEMENT || nd_shadow(es, parent) >= 0 || styles_doc(es, n) || es.nodes[parent].name == A_STYLE || es.nodes[parent].name == A_TEXTAREA || es.nodes[parent].name == A_HTML { es.sd_full = true; return; }
@@ -790,6 +803,18 @@ fn node_contains(es: const Es&, a: i64, b: i64) -> bool {
     while n >= 0 { if n == a { return true; } n = es.nodes[n].parent; }
     return false;
 }
+// Is c in n, with nothing from the top layer in between? What is around an
+// element of the top layer isn't hovered, pressed or focused with it.
+fn holds_shown(es: const Es&, n: i64, c: i64) -> bool {
+    if es.tops.len == 0 { return node_contains(es, n, c); }
+    var x = c;
+    while x >= 0 {
+        if x == n { return true; }
+        for t in es.tops { if t == x { return false; } }
+        x = es.nodes[x].parent;
+    }
+    return false;
+}
 // Is the focus in the shadow tree of an element, or in one inside that?
 fn host_has_focus(es: const Es&, n: i64) -> bool {
     if es.focus < 0 || nd_shadow(es, n) < 0 { return false; }
@@ -814,6 +839,9 @@ fn holds_focus(es: Es&, n: i64) -> bool {
         var c = es.focus;
         while c >= 0 {
             es.focus_line.insert(c, 1);
+            var top = false;
+            for t in es.tops { if t == c { top = true; } }
+            if top { break; }
             let p = es.nodes[c].parent as i64;
             if p < 0 { c = nd_host(es, c); continue; }
             let s = if nd_shadow(es, p) >= 0 { slot_of(es, c) } else { -1 };

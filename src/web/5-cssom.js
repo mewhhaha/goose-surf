@@ -21,10 +21,11 @@ const nth = T => {
   if (s === 'even') return '2n' + of;
   if (s === 'odd') return '2n+1' + of;
   let m = /^[+-]?\d+$/.exec(s);
-  if (m) return String(parseInt(s, 10)) + of;
+  const int = v => Math.max(-0x80000000, Math.min(0x7fffffff, parseInt(v, 10)));
+  if (m) return String(int(s)) + of;
   m = /^([+-]?\d*)n(?:\s*([+-])\s*(\d+))?$/.exec(s);
   if (!m) return null;
-  const a = m[1] === '' || m[1] === '+' ? 1 : m[1] === '-' ? -1 : parseInt(m[1], 10), b = m[3] ? (m[2] === '-' ? -1 : 1) * parseInt(m[3], 10) : 0;
+  const a = m[1] === '' || m[1] === '+' ? 1 : m[1] === '-' ? -1 : int(m[1]), b = m[3] ? int((m[2] || '') + m[3]) : 0;
   if (a === 0) return String(b) + of;
   return (a === 1 ? 'n' : a === -1 ? '-n' : a + 'n') + (b > 0 ? '+' + b : b < 0 ? b : '') + of;
 };
@@ -98,7 +99,7 @@ const attribute = (T, o) => {
 };
 const words = (T, min) => (T.length >= min && T.every(t => t.t === 'i') ? T.map(t => idText(t.v)).join(' ') : null);
 const pseudoElement = (c, o) => {
-  if (c.t === 'i') return ELEMENTS.has(c.l) || c.l.startsWith('-webkit-') || (c.l === 'slotted' && false) ? '::' + c.l : null;
+  if (c.t === 'i') return ELEMENTS.has(c.l) || c.l.startsWith('-webkit-') || (c.l === 'slotted' && false) ? (c.l.startsWith('-webkit-') ? '::' + idText(c.l) : '::' + c.l) : null;
   const one = () => { const r = compound(c.a, 0, { ...o, noPseudo: true, simple: true }); return r && r[1] === c.a.length ? r[0] : null; };
   let a = null;
   switch (c.l) {
