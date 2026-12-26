@@ -13,7 +13,7 @@ import os;
 
 extern fn ks_audio(args: i64[:], data: const u8[:], description: const u8[:], out: u8[:]) -> i64;
 extern fn ks_codec(args: i64[:], data: const u8[:], out: u8[:]) -> i64;
-extern fn ks_video(id: i64, data: const u8[:], out: u8[:], w: i64, h: i64) -> i64;
+extern fn ks_video(id: i64, data: const u8[:], out: u8[:], w: i64, h: i64) -> i64; // is there a decoder?
 extern fn ks_clock_ticks() -> i64;
 fn page_ticks(es: const Es&) -> i64 {
     if !es.hosted { return 0; }
@@ -2458,39 +2458,43 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         el_push(es, reply, v_int(params[7]));
         return v_obj(reply), true;
     }
-    if id == 1641 { // video(buffer, decoder, width, height, image to update)
-        if argc == 0 { return v_bool(ks_video(-1, es.bytes[..0], es.ipix[..0], 0, 0) != 0), true; }
-        let handle = a1.n as! i64;
-        if a0.k == VK_NULL { return v_int(ks_video(handle, es.bytes[..0], es.ipix[..0], 0, 0)), true; }
-        if a0.k != VK_OBJ || es.objs[a0.r].cls != OC_BUFFER { return v_null(), true; }
-        let input = es.objs[a0.r];
+    if id == 1641 { // video(buffer, decoder, width, height, image to update, codec, picture, wanted)
+        // Decodes a packet of a film. The packet holds one picture, and the
+        // answer has the wanted one, a later one or, as the decoder alone, none.
+        // [-1, decoder, width, height] says that the wanted one has that size.
+        // Without a buffer, it asks for what the decoder still holds back.
+        if argc == 0 { return v_bool(ks_video(-1, es.bytes[..0], es.itmp[..0], 0, 0) != 0), true; }
         let w = a2.n as! i64; let h = arg(es, ab, argc, 3).n as! i64;
-        if w <= 0 || h <= 0 || w > 2048 || h > 2048 || input.b <= 0 || input.b > 4194304 { return v_null(), true; }
-        let key = arg(es, ab, argc, 4);
-        let present = key.k == VK_NUM;
-        let size = if present { w * h * 4 } else { 0 };
-        es.itmp.resize(size, 0);
-        let codec = arg(es, ab, argc, 5);
-        var got = 0;
-        if codec.k == VK_NUM && codec.n > 0.0 {
-            // MP4 playback can skip intermediate pictures without copying
-            // their planes. The presented sample writes RGBA directly.
-            var params: i64[12] = [0; 12];
-            params[0] = -(codec.n as! i64); params[1] = handle;
-            params[2] = w; params[3] = h; params[11] = if present { 1 } else { 2 };
-            let n = ks_codec(params[..], es.bytes[input.a..input.a + input.b], es.itmp[..]);
-            got = if n > 0 { params[1] } else { n };
-        } else {
-            got = ks_video(handle, es.bytes[input.a..input.a + input.b], es.itmp[..], w, h);
+        if w <= 0 || h <= 0 || w > 2048 || h > 2048 { return v_null(), true; }
+        var start: i64 = 0; var len: i64 = 0;
+        if a0.k == VK_OBJ && es.objs[a0.r].cls == OC_BUFFER {
+            start = es.objs[a0.r].a; len = es.objs[a0.r].b;
+            if len <= 0 || len > 4194304 { return v_null(), true; }
         }
-        if got <= 0 || !present { es.itmp.clear(); return v_int(got), true; }
+        let key = arg(es, ab, argc, 4);
+        let size = w * h * 4;
+        var params: i64[12] = [0; 12];
+        params[0] = -(arg(es, ab, argc, 5).n as! i64); params[1] = a1.n as! i64;
+        params[2] = w; params[3] = h; params[11] = 1;
+        params[8] = if len > 0 { arg(es, ab, argc, 6).n as! i64 } else { -1 };
+        let wanted = arg(es, ab, argc, 7).n as! i64;
+        params[9] = wanted;
+        es.itmp.resize(size, 0);
+        let got = ks_codec(params[..], es.bytes[start..start + len], es.itmp[..]);
+        if got <= 0 || params[7] < wanted { es.itmp.clear(); return v_int(if got > 0 { params[1] } else { got }), true; }
+        if params[2] != w || params[3] != h { // the picture has another size
+            es.itmp.clear();
+            let l = array_new(es);
+            el_push(es, l, v_int(-1)); el_push(es, l, v_int(params[1])); el_push(es, l, v_int(params[2])); el_push(es, l, v_int(params[3]));
+            return v_obj(l), true;
+        }
         let img = img_new(es, w, h, key.n as! i64);
         let at = es.imgs[img].at;
         es.ipix[at..at + size].copy_from(es.itmp[..size]);
         es.itmp.clear();
         let l = array_new(es);
         es.imgs[img].owner = l;
-        el_push(es, l, v_int(img)); el_push(es, l, v_int(got));
+        el_push(es, l, v_int(img)); el_push(es, l, v_int(params[1]));
         return v_obj(l), true;
     }
     if id == 1645 { // frameDisplay(bitmap, buffer, layout)
