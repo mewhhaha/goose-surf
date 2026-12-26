@@ -489,7 +489,7 @@ const fetchMedia = (n, s, url, bad, own = false) => {
       let movie = null;
       try {
         tried = size;
-        if (early && !decode && pictures && ['webm', 'mp4'].includes(mediaKind(unpack(parts[0])))) throw new TypeError('No decoder');
+        if (early && !decode && pictures && mayHavePictures(unpack(parts[0]))) throw new TypeError('No decoder');
         if (whole || early && size < 1 << 17) movie = openMedia(unpack(parts.join('')), whole ? 0 : total, pictures);
         if (!movie && size > MEDIA_MOST) throw new TypeError('Too large');
       } catch { known = true; stop(); bad(); return; }

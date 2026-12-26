@@ -34,8 +34,8 @@ class TextTrackCue extends EventTarget {
   constructor() { if (new.target === TextTrackCue) illegal(); super(); }
   get track() { return this[TRACK].track; }
   get id() { return this[TRACK].id; } set id(v) { this[TRACK].id = str(v); }
-  get startTime() { return this[TRACK].start; } set startTime(v) { this[TRACK].start = asDouble(v, 'TextTrackCue'); if (this.track) cuesSorted(this.track); }
-  get endTime() { return this[TRACK].end; } set endTime(v) { v = Number(v); if (Number.isNaN(v) || v === -Infinity) throw new TypeError("Failed to set the 'endTime' property on 'TextTrackCue': The provided double value is non-finite."); this[TRACK].end = v; if (this.track) cuesSorted(this.track); }
+  get startTime() { return this[TRACK].start; } set startTime(v) { this[TRACK].start = asDouble(v, 'TextTrackCue'); cueMoved(this); }
+  get endTime() { return this[TRACK].end; } set endTime(v) { v = Number(v); if (Number.isNaN(v) || v === -Infinity) throw new TypeError("Failed to set the 'endTime' property on 'TextTrackCue': The provided double value is non-finite."); this[TRACK].end = v; cueMoved(this); }
   get pauseOnExit() { return this[TRACK].pause; } set pauseOnExit(v) { this[TRACK].pause = !!v; }
 }
 onHandlers(TextTrackCue.prototype, ['enter', 'exit']);
@@ -174,17 +174,48 @@ const nextCueChange = (n, time) => {
   }
   return next;
 };
+const cueOrder = (a, b) => {
+  const x = a[TRACK], y = b[TRACK];
+  return x.start - y.start || (x.end === y.end ? 0 : y.end > x.end ? 1 : -1);
+};
 const cuesSorted = t => {
-  t[TRACK].all.sort((a,b) => a.startTime - b.startTime || b.endTime - a.endTime);
+  t[TRACK].all.sort(cueOrder);
   updateActiveCues(t);
+};
+// Puts a cue into a list in order, after those that are its equals. Scripts
+// add cues one by one and mostly in order.
+const placeCue = (all, cue) => {
+  let from = 0, to = all.length;
+  if (to && cueOrder(all[to - 1], cue) <= 0) from = to;
+  while (from < to) {
+    const mid = from + to >> 1;
+    if (cueOrder(all[mid], cue) <= 0) from = mid + 1; else to = mid;
+  }
+  if (from === all.length) all.push(cue); else all.splice(from, 0, cue);
+};
+// One cue came, went or changed: nothing else can become active or stop.
+const cueNow = (track, cue) => {
+  const t = track[TRACK], s = t.media?.[MOVIE], c = cue[TRACK];
+  const time = s?.started ? mediaTime(s) : NaN;
+  if (t.active[TRACK].includes(cue) || c.start <= time && time < c.end) updateActiveCues(track);
+};
+const cueMoved = cue => {
+  const track = cue.track;
+  if (!track) return;
+  const all = track[TRACK].all;
+  all.splice(all.indexOf(cue), 1);
+  placeCue(all, cue);
+  cueNow(track, cue);
 };
 
 // ------------------------------------------------------------------ WebVTT
 const VTT_TIME = '(?:(\\d+):)?(\\d\\d):(\\d\\d)\\.(\\d{3})(?!\\d)';
 const vttSeconds = (h, m, s, ms) => (m > 59 || s > 59 ? NaN : Number(h || 0) * 3600 + Number(m) * 60 + Number(s) + Number(ms) / 1000);
 const parseVttTime = s => { const m = new RegExp(`^${VTT_TIME}$`).exec(s); return m ? vttSeconds(...m.slice(1)) : NaN; };
+const VTT_LINE = new RegExp(`^[\\t\\f ]*${VTT_TIME}[\\t\\f ]*-->[\\t\\f ]*${VTT_TIME}`);
 const vttTimings = line => {
-  const m = new RegExp(`^[\\t\\f ]*${VTT_TIME}[\\t\\f ]*-->[\\t\\f ]*${VTT_TIME}`).exec(line);
+  // The shortest is 00:00.000-->00:00.000.
+  const m = line.length < 21 ? null : VTT_LINE.exec(line);
   if (!m) return null;
   const start = vttSeconds(...m.slice(1, 5)), end = vttSeconds(...m.slice(5, 9));
   return Number.isFinite(start) && Number.isFinite(end) ? { start, end, rest: line.slice(m[0].length) } : null;
@@ -356,8 +387,8 @@ class TextTrack extends EventTarget {
     const l = t.media && t.media[TRACK];
     if (l) setTimeout(() => fireSimple(l, 'change'), 0);
   }
-  addCue(cue) { need(1, arguments, "'addCue' on 'TextTrack'"); if (!(cue instanceof TextTrackCue)) throw new TypeError("Failed to execute 'addCue' on 'TextTrack': parameter 1 is not of type 'TextTrackCue'."); const was = cue.track; if (was) { if (was === this) return; was.removeCue(cue); } cue[TRACK].track = this; this[TRACK].all.push(cue); cuesSorted(this); }
-  removeCue(cue) { need(1, arguments, "'removeCue' on 'TextTrack'"); if (!(cue instanceof TextTrackCue)) throw new TypeError("Failed to execute 'removeCue' on 'TextTrack': parameter 1 is not of type 'TextTrackCue'."); if (cue.track !== this) fail('NotFoundError', "Failed to execute 'removeCue' on 'TextTrack': The specified cue is not listed in the TextTrack's list of cues."); const l = this[TRACK].all; l.splice(l.indexOf(cue), 1); cue[TRACK].track = null; updateActiveCues(this); }
+  addCue(cue) { need(1, arguments, "'addCue' on 'TextTrack'"); if (!(cue instanceof TextTrackCue)) throw new TypeError("Failed to execute 'addCue' on 'TextTrack': parameter 1 is not of type 'TextTrackCue'."); const was = cue.track; if (was) { if (was === this) return; was.removeCue(cue); } cue[TRACK].track = this; placeCue(this[TRACK].all, cue); cueNow(this, cue); }
+  removeCue(cue) { need(1, arguments, "'removeCue' on 'TextTrack'"); if (!(cue instanceof TextTrackCue)) throw new TypeError("Failed to execute 'removeCue' on 'TextTrack': parameter 1 is not of type 'TextTrackCue'."); if (cue.track !== this) fail('NotFoundError', "Failed to execute 'removeCue' on 'TextTrack': The specified cue is not listed in the TextTrack's list of cues."); const l = this[TRACK].all; l.splice(l.indexOf(cue), 1); cue[TRACK].track = null; cueNow(this, cue); }
 }
 for (const k of ['kind', 'label', 'language', 'id']) Object.defineProperty(TextTrack.prototype, k, { get() { const t = this[TRACK]; return t.of ? (k === 'id' ? t.of.id : k === 'kind' ? t.of.kind : k === 'label' ? t.of.label : t.of.srclang) : t[k]; }, enumerable: true, configurable: true });
 onHandlers(TextTrack.prototype, ['cuechange']);

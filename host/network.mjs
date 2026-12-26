@@ -906,7 +906,7 @@ export class PageNetwork {
               request = { ...request, ...verdict.request };
               // Always refresh cookies from the browser cookie store on continue.
               const finalUrl = request.url === hop ? target : new URL(request.url);
-              const sendCookies = !script || (credentials !== 'omit' && (credentials === 'include' || finalUrl.origin === origin));
+              const sendCookies = !script || (credentials !== 'omit' && (credentials === 'include' || (!tainted && finalUrl.origin === origin)));
               const freshCookie = !sendCookies ? '' : page.context.cookies.header(finalUrl.href, from && /^https?:/.test(from) ? from : null, kind === 'document');
               request.headers = request.headers.filter(([k]) => k.toLowerCase() !== 'cookie');
               if (freshCookie) request.headers.push(['cookie', freshCookie]);

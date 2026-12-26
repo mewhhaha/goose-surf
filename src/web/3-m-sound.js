@@ -38,30 +38,36 @@ const mp3Length = (bytes, total) => {
 const waveLength = (bytes, total) => {
   const u32 = i => (bytes[i] | bytes[i + 1] << 8 | bytes[i + 2] << 16 | bytes[i + 3] << 24) >>> 0;
   let i = 12, rate = 0;
-  while (i + 8 <= bytes.length) {
-    const name = ascii(bytes, i, 4), size = u32(i + 4);
-    if (name === 'fmt ' && i + 20 <= bytes.length) rate = u32(i + 16);
-    if (name === 'data') return rate ? Math.min(size, (total || bytes.length) - i - 8) / rate : NaN;
+  // Real files have a few parts. Give up on one that is made of tiny ones.
+  for (let n = 0; n < 10000 && i + 8 <= bytes.length; n++) {
+    const name = u32(i), size = u32(i + 4);
+    if (name === 0x20746d66 && i + 20 <= bytes.length) rate = u32(i + 16); // 'fmt '
+    if (name === 0x61746164) return rate ? Math.min(size, (total || bytes.length) - i - 8) / rate : NaN;
     i += 8 + size + (size & 1);
   }
-  return total ? null : NaN;
+  return total && i + 8 > bytes.length ? null : NaN;
 };
 const oggLength = (bytes, total) => {
   if (total) return null;
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const u32 = i => (bytes[i] | bytes[i + 1] << 8 | bytes[i + 2] << 16 | bytes[i + 3] << 24) >>> 0;
   let rate = 0, skip = 0, end = 0, serial = -1;
-  for (let i = 0; i + 27 <= bytes.length && ascii(bytes, i, 4) === 'OggS';) {
+  for (let i = 0; i + 27 <= bytes.length && u32(i) === 0x5367674f;) {
     const parts = bytes[i + 26];
     let size = 27 + parts;
     if (i + size > bytes.length) break;
-    const at = i + size, from = view.getUint32(i + 14, true);
+    const at = i + size, first = bytes[i + 5] & 2;
+    // Streams begin before anything else, so without a known one here there
+    // is nothing to play.
+    if (!first && !rate) break;
+    const from = u32(i + 14);
     for (let k = 0; k < parts; k++) size += bytes[i + 27 + k];
-    if (bytes[i + 5] & 2 && at + 16 <= bytes.length) {
+    if (first && at + 16 <= bytes.length) {
       if (ascii(bytes, at, 8) === 'OpusHead') { rate = 48000; skip = view.getUint16(at + 10, true); serial = from; }
       else if (ascii(bytes, at + 1, 6) === 'vorbis') { rate = view.getUint32(at + 12, true); serial = from; }
       else if (ascii(bytes, at + 1, 4) === 'FLAC' && at + 40 <= bytes.length) { rate = view.getUint32(at + 27) >>> 12; serial = from; }
     } else if (from === serial) {
-      const granule = view.getUint32(i + 10, true) * 4294967296 + view.getUint32(i + 6, true);
+      const granule = u32(i + 10) * 4294967296 + u32(i + 6);
       if (granule < 2 ** 53) end = Math.max(end, granule);
     }
     i += size;
@@ -129,6 +135,12 @@ const hasPictures = (bytes, kind) => {
   if (kind === 'webm') return webmTracks(bytes).types.includes(1);
   const { file, boxes, box, u32 } = mediaBoxes(bytes);
   return boxes(box(file, 'moov'), 'trak').some(t => u32(box(box(t, 'mdia'), 'hdlr', 12).at + 8) === 0x76696465);
+};
+// The same of the start of a file. It has them unless it says that it doesn't.
+const mayHavePictures = bytes => {
+  const kind = mediaKind(bytes);
+  if (kind !== 'webm') return kind === 'mp4';
+  try { return hasPictures(bytes, kind); } catch { return true; }
 };
 const webmSound = bytes => {
   const { types, duration } = webmTracks(bytes);

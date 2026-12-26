@@ -286,3 +286,65 @@ export const mediaStates = async ({ page }) => {
     return out;
   }, sound(1)), ['paused muted red', 'paused red', 'playing muted green', 'playing seeking muted green', 'paused muted red', 0, true]);
 };
+
+// Scripts add thousands of cues one by one, and files can be made to be slow.
+export const manyCues = async ({ page }, base) => {
+  await page.setContent('<!doctype html><body>');
+  assert.deepEqual(await page.evaluate(() => {
+    const t = document.createElement('video').addTextTrack('metadata'), all = [];
+    const sorted = () => all.sort((a, b) => a.startTime - b.startTime || (a.endTime === b.endTime ? 0 : b.endTime - a.endTime));
+    const same = () => t.cues.length === all.length && all.every((c, i) => t.cues[i] === c);
+    let seed = 7; const some = n => (seed = seed * 48271 % 2147483647) % n;
+    for (let i = 0; i < 300; i++) { const c = new VTTCue(some(20), some(9) ? some(30) : Infinity, i); all.push(c); sorted(); t.addCue(c); }
+    const out = [same()];
+    for (let i = 0; i < 60; i++) {
+      const c = all.splice(some(all.length), 1)[0];
+      if (i % 3) { i % 2 ? c.startTime = some(20) : c.endTime = some(30); all.push(c); sorted(); } else t.removeCue(c);
+      // Those that are equal now may be in another order.
+      out[1] = t.cues.length === all.length && all.every((c, i) => t.cues[i].startTime === c.startTime && t.cues[i].endTime === c.endTime);
+      all.splice(0, all.length, ...t.cues);
+    }
+    const start = performance.now(), many = document.createElement('video').addTextTrack('metadata');
+    for (let i = 0; i < 4000; i++) many.addCue(new VTTCue(4000 - i, 9999, ''));
+    return [...out, many.cues.length, many.cues[0].startTime, performance.now() - start < 8000];
+  }), [true, true, 4000, 1, true]);
+  assert.deepEqual(await page.evaluate(async () => {
+    const out = [], start = performance.now();
+    const of = async parts => {
+      const a = new Audio(URL.createObjectURL(new Blob(parts)));
+      await new Promise(r => a.onerror = a.onloadedmetadata = r);
+      return a.error ? a.error.code : a.duration;
+    };
+    const page = new Uint8Array(27); page.set([79, 103, 103, 83]);
+    const pages = new Uint8Array(27 * 200000); for (let i = 0; i < pages.length; i += 27) pages.set(page, i);
+    out.push(await of([pages]));
+    const text = s => new TextEncoder().encode(s), u32 = n => new Uint8Array(Uint32Array.of(n).buffer);
+    out.push(await of(['RIFF', u32(8e6), 'WAVE', new Uint8Array(8e6)]));
+    // Parts that nobody knows come before the sound.
+    out.push(await of(['RIFF', u32(8060), 'WAVEfmt ', u32(16), Uint8Array.of(1, 0, 1, 0), u32(8000), u32(8000), Uint8Array.of(1, 0, 8, 0), 'odd ', u32(3), text('abc '), 'data', u32(8000), new Uint8Array(8000)]));
+    return [...out, performance.now() - start < 8000];
+  }), [4, 4, 1, true]);
+};
+
+// A request that went to another origin takes no cookies along on its way back,
+// whether a client looks at requests or not.
+export const cookiesThereAndBack = async ({ page }) => {
+  const seen = [];
+  const server = to => createServer((q, r) => {
+    if (q.url === '/there') { r.writeHead(302, { Location: to() + '/back', 'Access-Control-Allow-Origin': '*' }); r.end(); return; }
+    if (q.url === '/back' || q.url === '/own') seen.push(/near=yes/.test(q.headers.cookie ?? ''));
+    r.writeHead(200, { 'Set-Cookie': 'near=yes; Path=/', 'Content-Type': 'text/html', 'Access-Control-Allow-Origin': '*' });
+    r.end('ok');
+  });
+  const at = s => `http://127.0.0.1:${s.address().port}`;
+  const one = server(() => ''), two = server(() => at(one));
+  for (const s of [one, two]) await new Promise(r => s.listen(0, '127.0.0.1', r));
+  try {
+    await page.goto(at(one) + '/');
+    const ask = () => page.evaluate(async far => { await (await fetch('/own')).text(); return (await fetch(far + '/there')).text(); }, at(two));
+    assert.equal(await ask(), 'ok');
+    await page.route('**/*', r => r.continue());
+    assert.equal(await ask(), 'ok');
+    assert.deepEqual(seen, [true, false, true, false]);
+  } finally { await page.unroute('**/*'); for (const s of [one, two]) { s.closeAllConnections(); s.close(); } }
+};
