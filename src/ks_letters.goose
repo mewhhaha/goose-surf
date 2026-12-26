@@ -454,10 +454,8 @@ fn box_span(es: const Es&, b: i64) -> Str {
     s.len -= t0;
     return s;
 }
-// A style like another but for its letters, which are small capitals.
-fn caps_style(es: Es&, st: i64) -> i64 {
-    let hit = es.caps_st.get(st);
-    if hit { return hit; }
+// A copy of a style, for its values to be changed.
+fn style_like(es: Es&, st: i64) -> i64 {
     let to = es.styles.len;
     let like = es.styles[st];
     es.styles.push(like);
@@ -467,6 +465,13 @@ fn caps_style(es: Es&, st: i64) -> i64 {
     for p in NX { let v = es.cvals[es.styles[st].values + p]; es.cvals[es.styles[to].values + p] = v; }
     let z = st_zoom(es, st);
     if z != 1.0 { st_set_zoom(es, to, z); }
+    return to;
+}
+// A style like another but for its letters, which are small capitals.
+fn caps_style(es: Es&, st: i64) -> i64 {
+    let hit = es.caps_st.get(st);
+    if hit { return hit; }
+    let to = style_like(es, st);
     st_set_full(es, to, st);
     let size = floor(s_fs(es, st) * 0.7 + 0.5);
     es.cvals[es.styles[to].values + X_FONT_SIZE].a = size;
@@ -598,8 +603,15 @@ fn first_letter(es: Es&, b: i64) {
     var under = y.st;
     if es.boxes[p].st >= 0 && (es.boxes[p].kind == BX_INLINE && !es.boxes[p].anon ||
             es.boxes[p].ruby == 2) { under = es.boxes[p].st; }
-    let st = style_pseudo(es, under, y.node, atom(es, "first-letter"), false);
+    var st = style_pseudo(es, under, y.node, atom(es, "first-letter"), false);
     if st < 0 { return; }
+    var big = 0.0;
+    if es.has_initial && under == y.st && st_first_line(es, under) >= 0 { let size, _sink = initial_said(es, st); big = size; }
+    if big > 0.0 {
+        // It inherits from the first line, as one box of its own.
+        let to = style_pseudo(es, st_first_line(es, under), y.node, atom(es, "first-letter"), false);
+        if to >= 0 { st = to; }
+    }
     es.boxes[b].lettered = true;
     let x = es.boxes[t];
     let s = es.strs[x.txt];
@@ -627,8 +639,23 @@ fn first_letter(es: Es&, b: i64) {
     }
     let l = box_new(es, -1, y.node, st, BX_INLINE);
     es.boxes[l].parent = p;
+    var lines = 0.0;
+    if es.has_initial {
+        let size, sink = initial_said(es, st);
+        lines = size;
+        if size > 0.0 {
+            var q = p;
+            while q >= 0 && es.boxes[q].kind == BX_INLINE { q = es.boxes[q].parent; }
+            var line: i64 = es.boxes[if q >= 0 { q } else { b }].st;
+            if q == b && st_first_line(es, line) >= 0 { line = st_first_line(es, line); }
+            own = initial_style(es, own, line, size);
+            let ext = bx_ext_at(es, l);
+            es.b_ext[ext].initial = size as f32;
+            es.b_ext[ext].sink = sink as f32;
+        }
+    }
     box_kind(es, l, st, if s_kw(es, st, X_FLOAT) == W_NONE { W_INLINE } else { W_BLOCK });
-    if es.boxes[l].out == 0 { es.boxes[l].inl = true; es.boxes[l].kind = BX_INLINE as u8; } else { es.boxes[l].ifc = true; }
+    if es.boxes[l].out == 0 { es.boxes[l].inl = true; es.boxes[l].kind = if lines > 0.0 { BX_BLOCK as u8 } else { BX_INLINE as u8 }; es.boxes[l].ifc = lines > 0.0; } else { es.boxes[l].ifc = true; }
     if es.boxes[l].out >= 3 { es.boxes[l].out = 0; }
     es.boxes[l].next = t as i32;
     if es.boxes[p].first == t { es.boxes[p].first = l as i32; }

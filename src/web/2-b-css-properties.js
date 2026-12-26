@@ -356,7 +356,7 @@ hyphens ~ none | manual | auto ~ manual ~ i
 image-orientation ~ from-image | none ~ from-image ~ i
 image-rendering ~ auto | smooth | high-quality | pixelated | crisp-edges | -webkit-optimize-contrast ~ auto ~ i
 image-resolution ~ [ from-image || <resolution> ] && snap? ~ 1dppx ~ i
-initial-letter ~ normal | <number [1,∞]> [ <integer [1,∞]> | drop | raise ]? ~ normal
+initial-letter ~ normal | <number [1,∞]> [ <integer [1,∞]> | drop | raise ]? | [ drop | raise ] <number [1,∞]> ~ normal
 inline-size ~ auto | <lp0> | <size-word> ~ auto
 inset-block-end ~ auto | <inset-value> ~ auto
 inset-block-start ~ auto | <inset-value> ~ auto
@@ -1025,6 +1025,7 @@ SERIAL["'text-emphasis-style"] = ps => {
   return s;
 };
 SERIAL["'ruby-overhang"] = ps => texts(ps).map(x => x === 'none' ? 'spaces' : x);
+SERIAL["'initial-letter"] = ps => { const s = texts(ps); return /^[dr]/.test(s[0]) ? s.reverse() : s; };
 SERIAL["'text-fit"] = ps => { const s = texts(ps); return CSSV.computed() ? s.filter(x => x !== 'consistent') : s; };
 SERIAL["'ruby-position"] = ps => { const s = texts(ps); return s.length === 2 && s[1] === 'over' ? ['alternate'] : s; };
 SERIAL["'font-size-adjust"] = ps => { const s = texts(ps); return s.length === 2 && s[0] === 'ex-height' ? [s[1]] : s; };

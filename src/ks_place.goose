@@ -4950,6 +4950,13 @@ fn text_rects(es: Es&, n: i64, lo: i64, hi: i64) {
         b = bx_part(es, b);
     }
 }
+// The style whose letters a fragment of text in a block of style root has: that
+// of the first line, unless the element it's in has a font of its own.
+fn frag_font_style(es: Es&, f: const Frag&, root: i64) -> i64 {
+    let own = es.boxes[f.box].st as i64;
+    if f.st < 0 || own != root && (style_face(es, own) != style_face(es, root) || s_fs(es, own) != s_fs(es, root)) { return own; }
+    return f.st as i64;
+}
 fn box_text_rects(es: Es&, b: i64, lo: i64, hi: i64) {
     let x = es.boxes[b];
     let root = ifc_root(es, b);
@@ -4957,7 +4964,7 @@ fn box_text_rects(es: Es&, b: i64, lo: i64, hi: i64) {
     let r = es.boxes[root];
     var face = style_face(es, x.st);
     var fs = s_fs(es, x.st);
-    let own_fs = fs;
+    var font_st = x.st as i64;
     var sp = s_len(es, x.st, X_LETTER_SPACING, 0.0);
     let mark = es.rect_out.len;
     var base = -1.0e9;
@@ -4982,10 +4989,11 @@ fn box_text_rects(es: Es&, b: i64, lo: i64, hi: i64) {
         }
         if f.k != 1 || f.d0 + f.dn < lo || f.d0 > hi { continue; }
         if (f.d0 + f.dn == lo || f.d0 == hi) && lo != hi { continue; }
-        let size = if f.fit > 0.0 { own_fs * (f.fit as f64) } else { own_fs };
-        if size != fs {
-            fs = size;
-            let st = if f.fit > 0.0 { fit_style(es, x.st, f.fit) } else { x.st as i64 };
+        let shown = frag_font_style(es, f, r.st);
+        if f.fit > 0.0 || shown != font_st {
+            let st = if f.fit > 0.0 { fit_style(es, x.st, f.fit) } else { shown };
+            font_st = if f.fit > 0.0 { -1 } else { shown };
+            fs = s_fs(es, st);
             face = style_face(es, st);
             sp = s_len(es, st, X_LETTER_SPACING, 0.0);
         }
@@ -5155,7 +5163,7 @@ fn caret_at(es: Es&, vx: f64, vy: f64, root: i64) -> i64, i64 {
         at = if (into > half) != f.rev { 1 } else { 0 };
     }
     else {
-        let st = if f.fit > 0.0 { fit_style(es, q.st, f.fit) } else { q.st as i64 };
+        let st = if f.fit > 0.0 { fit_style(es, q.st, f.fit) } else { frag_font_style(es, f, es.boxes[max(0, ifc_root(es, f.box))].st) };
         at = caret_in(es, st, f.s, f.n, into);
         if f.rev { at = f.n - at; }
     }

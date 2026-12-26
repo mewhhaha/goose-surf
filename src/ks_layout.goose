@@ -31,6 +31,7 @@ import ks_math;
 import ks_case;
 import ks_spacing;
 import ks_fit;
+import ks_initial;
 import ks_justify;
 
 const BX_BLOCK: i64 = 1;
@@ -2792,8 +2793,10 @@ fn text_advance(es: Es&, st: i64, s: i64, transform: i64 = -1, node: i64 = -1) -
     es.ltext.resize(lo);
     return w;
 }
-fn line_height(es: Es&, st: i64) -> f64 {
-    let v = sv(es, st, X_LINE_HEIGHT);
+fn line_height(es: Es&, st: i64) -> f64 { return line_height_in(es, st, st); }
+// What the line height of a style comes to with the font of another.
+fn line_height_in(es: Es&, from: i64, st: i64) -> f64 {
+    let v = sv(es, from, X_LINE_HEIGHT);
     let fs = s_fs(es, st);
     // Unitless line heights multiply the nearest layout-unit font
     // size. The computed CSS value retains the original precision.
@@ -3652,6 +3655,20 @@ recursive fn floats_width(es: Es&, b: i64, cbw: f64) -> f64 {
     while c >= 0 { sum += floats_width(es, c, cbw); c = es.boxes[c].next; }
     return sum;
 }
+// Does an inline box have a margin, a border or padding on the side it starts
+// or ends on? They make a line even if they add up to nothing.
+fn inline_edged(es: Es&, b: i64, start: bool) -> bool {
+    let st = es.boxes[b].st;
+    if (layout_flags(es, st) & LF_ZERO_EDGES) != 0 { return false; }
+    let open_l, open_r = split_edges(es, b);
+    let left = start != is_rtl(es, b);
+    if left && open_l || !left && open_r { return false; }
+    let v0 = es.styles[st].values;
+    let m = es.cvals[v0 + (if left { X_MARGIN_LEFT } else { X_MARGIN_RIGHT })];
+    let p = es.cvals[v0 + (if left { X_PADDING_LEFT } else { X_PADDING_RIGHT })];
+    return says_length(m) || says_length(p) || s_px(es, st, if left { X_BORDER_LEFT_WIDTH } else { X_BORDER_RIGHT_WIDTH }) != 0.0;
+}
+fn says_length(v: CVal) -> bool { return v.k == CV_CALC || v.k == CV_LEN && (v.a != 0.0 || v.b != 0.0); }
 // Is there nothing in this inline content that makes a line?
 recursive fn no_lines(es: Es&, b: i64) -> bool {
     var c = es.boxes[b].first;
@@ -3659,7 +3676,7 @@ recursive fn no_lines(es: Es&, b: i64) -> bool {
         let x = es.boxes[c];
         if x.out == 0 {
             if x.kind == BX_TEXT { if !ws_collapses(es, x.st) || !white_text(es, c) { return false; } }
-            else if x.kind != BX_INLINE || x.st < 0 || (layout_flags(es, x.st) & LF_ZERO_EDGES) == 0 || !no_lines(es, c) { return false; }
+            else if x.kind != BX_INLINE || x.st < 0 || inline_edged(es, c, true) || inline_edged(es, c, false) || !no_lines(es, c) { return false; }
         }
         c = es.boxes[c].next;
     }
@@ -4246,6 +4263,17 @@ fn replaced_baseline(es: Es&, b: i64) {
     if x.ctl == CT_CHECK || x.ctl == CT_RADIO { bx_set_b0(es, b, x.h); bx_set_b1(es, b, x.h); return; }
     if x.ctl == CT_RANGE { bx_set_b0(es, b, x.h); bx_set_b1(es, b, x.h); return; }
     if x.ctl == CT_COLOR { bx_set_b0(es, b, x.h - 6.0); bx_set_b1(es, b, x.h - 6.0); return; }
+    if x.ctl == CT_AREA && line_source(es, x.st) == 1 {
+        let f = style_face(es, x.st);
+        let fs = s_fs(es, x.st);
+        let a = face_asc(es, f, fs);
+        let d = face_desc(es, f, fs);
+        let up = if es.axis_box < 0 { a } else if central_line(es, x.st) { a - middle_drop(es, a, d) } else if under_first(es) { d } else { a };
+        let y = min(x.h, lb_bt(es, x) + lb_pt(es, x) + floor((line_height(es, x.st) - a - d) / 2.0) + up);
+        bx_set_b0(es, b, y);
+        bx_set_b1(es, b, y);
+        return;
+    }
     if text_control(es, b) {
         let f = style_face(es, x.st);
         let fs = s_fs(es, x.st);
@@ -4278,7 +4306,10 @@ fn block_baselines(es: Es&, b: i64, c: i64) {
     if es.boxes[c].kind == BX_TABLE {
         var parent = b;
         while parent >= 0 && es.boxes[parent].kind == BX_BLOCK {
-            if es.boxes[parent].inl { return; }
+            if es.boxes[parent].inl {
+                if line_source(es, es.boxes[parent].st) == 0 { return; }
+                break;
+            }
             parent = es.boxes[parent].parent;
         }
     }
@@ -4492,7 +4523,7 @@ recursive fn lay_blocks(es: Es&, b: i64, cw: f64, ch: f64, auto_h: bool) -> f64 
             }
         }
         // One that is made 0 high still has the lines that are in it.
-        let through = es.boxes[c].h == 0.0 && vedge(es, c) == 0.0 && !is_bfc(es, c) &&
+        let through = es.boxes[c].h == 0.0 && (bx_b0(es, c) < 0.0 || !es.boxes[c].ifc) && vedge(es, c) == 0.0 && !is_bfc(es, c) &&
             (es.boxes[c].anon || s_kw(es, es.boxes[c].st, X_HEIGHT) == W_AUTO || contents_meet(es, c, available));
         if before.root >= 0 {
             // A fitting empty descendant also establishes a clamp point.
@@ -4567,6 +4598,7 @@ fn floats_bottom(es: const Es&, side: i64, from: i64 = 0) -> f64 {
     var y = 0.0;
     for i in max(from, es.fl_mark)..es.floats.len {
         let f = es.floats[i];
+        if f.letter { continue; }
         if side == W_BOTH || (side == W_LEFT && f.left) || (side == W_RIGHT && !f.left) { y = max(y, f.y1 - es.bfc_y); }
     }
     return y;
@@ -4586,6 +4618,7 @@ fn float_place(es: Es&, b: i64, c: i64, y0: f64, cw: f64) {
     if es.floats.len > es.fl_mark { y = max(y, es.floats[es.floats.len - 1].y0 - es.bfc_y); }
     let cl = float_side(es, c, X_CLEAR);
     if cl != W_NONE { y = max(y, floats_bottom(es, cl)); }
+    if es.has_initial { y = max(y, initials_bottom(es, x.out == 1, x.out == 2)); }
     var guard_n: i64 = 0;
     loop {
         let l, r = float_band(es, y, max(h, 1.0), cw);
@@ -4818,7 +4851,11 @@ recursive fn inl_collect(es: Es&, b: i64, cw: f64, ch: f64, measure: bool, mark:
         else if es.boxes[c].out > 0 {
             box_edges(es, c, max(cw, 0.0));
             let m = bx_ml(es, c) + bx_mr(es, c);
-            if measure { let lo, hi = intrinsic(es, c); es.items.push(LItem { k: IT_FLOAT, box: c, w: hi + m, m: lo + m }); }
+            if es.has_initial && is_initial(es, c) {
+                let w = if measure { initial_measure(es, c) } else { initial_lay(es, c, ch) };
+                es.items.push(LItem { k: IT_FLOAT, box: c, w: w, m: w });
+            }
+            else if measure { let lo, hi = intrinsic(es, c); es.items.push(LItem { k: IT_FLOAT, box: c, w: hi + m, m: lo + m }); }
             else {
                 let bw = fit_width(es, c, cw, cw - m);
                 lay(es, c, bw, -1.0, ch);
@@ -4860,7 +4897,11 @@ recursive fn inl_collect(es: Es&, b: i64, cw: f64, ch: f64, measure: bool, mark:
             // base/annotation column still allows breaks on either side.
             let wraps = inl_wraps(es, es.boxes[c].parent) &&
                 !(lay_has_ruby && es.boxes[c].ruby == 0 && inside_ruby_flow(es, es.boxes[c].parent));
-            if measure { let lo, hi = intrinsic(es, c); es.items.push(LItem { k: IT_ATOM, box: c, w: hi + m, m: lo + m, wrap: wraps }); }
+            if es.has_initial && is_initial(es, c) {
+                let w = if measure { initial_measure(es, c) } else { initial_lay(es, c, ch) };
+                es.items.push(LItem { k: IT_ATOM, box: c, w: w, m: w, wrap: wraps });
+            }
+            else if measure { let lo, hi = intrinsic(es, c); es.items.push(LItem { k: IT_ATOM, box: c, w: hi + m, m: lo + m, wrap: wraps }); }
             else {
                 let bw = fit_width(es, c, cw, cw - m);
                 if es.boxes[c].ruby == 1 && wraps && es.boxes[tabs.line].ruby == 0 && m == 0.0 && !il_has_bidi {
@@ -6547,6 +6588,18 @@ recursive fn break_lines(es: Es&, b: i64, cw: f64, mark: i64) -> f64 {
     var paragraph = true;
     var visible_height = -1.0;
     var ruby_tail = 0.0;
+    if es.floats.len > es.fl_mark && es.has_initial {
+        // What clears a first letter, or has one itself, starts below it.
+        var left = false;
+        var right = false;
+        for j in p..end { if es.items[j].k == IT_ATOM { if is_initial(es, es.items[j].box) { left = true; right = true; } break; } }
+        if !es.boxes[owner].anon {
+            let side = float_side(es, owner, X_CLEAR);
+            if side == W_LEFT || side == W_BOTH { left = true; }
+            if side == W_RIGHT || side == W_BOTH { right = true; }
+        }
+        y = max(y, initials_bottom(es, left, right));
+    }
     var line_opens: OpenI[32] = [OpenI { box: 0, x: 0.0, shift: 0.0 }; 32];
     var line_opens_n: i64 = 0;
     var line_opens_over = false;
@@ -6577,11 +6630,17 @@ recursive fn break_lines(es: Es&, b: i64, cw: f64, mark: i64) -> f64 {
         align = physical_alignment(align, rtl);
         var l = 0.0;
         var r = cw;
-        if es.floats.len > es.fl_mark { let fl0, fr0 = line_band(es, y, lh, cw); l = fl0; r = fr0; }
+        if es.floats.len > es.fl_mark {
+            // What is under the line before can push this one down.
+            let push = if lay_has_ruby && lined { max(0.0, floor(prior_under - (strut_a - asc) + 0.5)) } else { 0.0 };
+            let fl0, fr0 = line_band(es, y + push, lh, cw);
+            l = fl0; r = fr0;
+        }
         // A tall box widens the band of the line it is on.
         var tall = lh;
         var before_l = l;
         var before_r = r;
+        var letter: i64 = -1;    // the first letter that lines are beside
         var x = indent;
         var bp: i64 = -1;
         var fallback_bp: i64 = -1;
@@ -6684,6 +6743,13 @@ recursive fn break_lines(es: Es&, b: i64, cw: f64, mark: i64) -> f64 {
                 if es.boxes[it.box].ruby == 1 {
                     var note = es.boxes[it.box].first;
                     while note >= 0 { if es.boxes[note].ruby == 3 { high += es.boxes[note].h; } note = es.boxes[note].next; }
+                }
+                if es.has_initial && is_initial(es, it.box) {
+                    // It is indented once more than its line.
+                    if letter < 0 { it.w += indent; es.items[i].w = it.w; }
+                    letter = it.box;
+                    let _top, letter_end = initial_place(es, letter);
+                    high = letter_end;
                 }
                 if high > tall {
                     tall = high;
@@ -6886,8 +6952,10 @@ recursive fn break_lines(es: Es&, b: i64, cw: f64, mark: i64) -> f64 {
             }
         }
         var blank = !content && !forced;
+        var letter_top = y;
+        if letter >= 0 { y += initial_drop(es, letter); }
         // inline boxes with edges make a line even when empty
-        if blank && has_open { for j in p..e { let k = es.items[j].k; if (k == IT_OPEN || k == IT_CLOSE) && es.items[j].w != 0.0 { blank = false; } } }
+        if blank && has_open { for j in p..e { let k = es.items[j].k; if (k == IT_OPEN || k == IT_CLOSE) && (es.items[j].w != 0.0 || inline_edged(es, es.items[j].box, k == IT_OPEN)) { blank = false; } } }
         // A preserved space at a soft wrap stays selectable outside the
         // aligned content. In an RTL paragraph it hangs on the left.
         var hanging = 0.0;
@@ -7015,8 +7083,8 @@ recursive fn break_lines(es: Es&, b: i64, cw: f64, mark: i64) -> f64 {
             let _pic, _tok, _w, h = marker_picture(es, st, lb_mst(es, es.boxes[b]));
             a = max(a, h);
         }
-        var sp_a = 0.0;      // what the spaces so far have it be
-        var sp_d = 0.0;
+        var sp_a = -1.0e9;   // what the spaces so far have it be
+        var sp_d = -1.0e9;
         var lone = true;     // nothing there but a break
         var tall = 0.0;
         var bottom_extent = 0.0;
@@ -7063,8 +7131,13 @@ recursive fn break_lines(es: Es&, b: i64, cw: f64, mark: i64) -> f64 {
                         var ba = strut_a;
                         var bd = strut_d;
                         if !fl_done { let ua, ud = inl_extent(es, fl_st); ba = ua; bd = ud; }
-                        if es.opens.len > om { let ua, ud = inl_extent(es, es.boxes[es.opens[es.opens.len - 1].box].st); ba = ua - shift; bd = ud + shift; }
-                        if own { a = max(a, ba); d = max(d, bd); } else { sp_a = max(sp_a, ba); sp_d = max(sp_d, bd); }
+                        if it.k == IT_BR && es.boxes[it.box].kind == BX_BR && es.boxes[it.box].parent >= 0 && fl_done {
+                            // A break alone in its line has a line height of its own.
+                            let ua, ud = break_extent(es, it.box);
+                            ba = ua - shift; bd = ud + shift;
+                        }
+                        else if es.opens.len > om { let ua, ud = inl_extent(es, es.boxes[es.opens[es.opens.len - 1].box].st); ba = ua - shift; bd = ud + shift; }
+                        if own { if a == 0.0 && d == 0.0 { a = ba; d = bd; } else { a = max(a, ba); d = max(d, bd); } } else { sp_a = max(sp_a, ba); sp_d = max(sp_d, bd); }
                     }
                     // a space that nothing comes after hangs
                     if it.k == IT_WORD || it.k == IT_ATOM { a = max(a, sp_a); d = max(d, sp_d); }
@@ -7122,6 +7195,7 @@ recursive fn break_lines(es: Es&, b: i64, cw: f64, mark: i64) -> f64 {
                     a = max(a, line.a - shift);
                     d = max(d, line.d + shift);
                 }
+                else if it.k == IT_ATOM && it.box == letter { }
                 else if it.k == IT_ATOM {
                     let up, dn, full, edge = atom_extent(es, it.box, xh, asc, desc);
                     if es.boxes[it.box].ctl == CT_MARK && lb_mkind(es, es.boxes[it.box]) > 0 {
@@ -7181,6 +7255,7 @@ recursive fn break_lines(es: Es&, b: i64, cw: f64, mark: i64) -> f64 {
             if tall > a + d { d = tall - a; }
             if bottom_extent > a + d { a = bottom_extent - d; }
         }
+        var letter_down = 0.0;
         // what is written above and under it takes room between it and the lines around
         if lay_has_ruby || es.has_emphasis {
             let room = if lined { 0.0 } else { es.ruby_clearance };
@@ -7200,6 +7275,13 @@ recursive fn break_lines(es: Es&, b: i64, cw: f64, mark: i64) -> f64 {
                 let ex = bx_ext_at(es, b);
                 if da > 0.0 { es.b_ext[ex].ruby_rise = da as f32; }
                 if under0 >= 0.0 { es.b_ext[ex].ruby_under = true; }
+            }
+            letter_down = da;
+            if letter >= 0 && da > 0.0 {
+                // What is over it can be beside a raised letter.
+                let take = min(da, y - letter_top);
+                y -= take;
+                letter_down -= take;
             }
             if da > 0.0 {
                 a += da;
@@ -7224,6 +7306,8 @@ recursive fn break_lines(es: Es&, b: i64, cw: f64, mark: i64) -> f64 {
             if trim_start && p == mark {
                 let top = if line_st >= 0 { face_asc(es, style_face(es, root), s_fs(es, root)) } else { asc };
                 a = trim_extent(es, root, trim_edge, true, top);
+                // What a letter is raised by goes as well.
+                if letter >= 0 { let up = y - letter_top; y -= up; letter_top -= up; }
             }
             // Only the last visible line can use the reduced descent.
             // If fitting requires the trim, commit to this clamp point.
@@ -7285,7 +7369,8 @@ recursive fn break_lines(es: Es&, b: i64, cw: f64, mark: i64) -> f64 {
         else if rtl { lx = l + room; }
         let base = y + a;
         es.line_blank = blank;
-        let ln = LineAt { x0: x0, y0: y0, y: base - line_a, base: base, a: line_a, d: line_d, xh: xh, asc: asc, desc: desc };
+        let ln = LineAt { x0: x0, y0: y0, y: base - line_a, base: base, a: line_a, d: line_d, xh: xh, asc: asc, desc: desc,
+            letter: letter_top + a - line_a + letter_down, indent: indent, cw: cw, rtl: rtl };
         let allow_merge = spacing == 0.0 && !es.feats_used && align != W_JUSTIFY && !between && !es.boxes[b].vertical_stack && !es.axis_lr;
         var cx = lx + indent;
         if bidi {
@@ -7380,6 +7465,7 @@ recursive fn break_lines(es: Es&, b: i64, cw: f64, mark: i64) -> f64 {
                     }
                     cx += it.w;
                 }
+                else if it.k == IT_ATOM && it.box == letter { initial_put(es, letter, cx, ln); cx += it.w; }
                 else if it.k == IT_ATOM {
                     if follows_text(es, j, p) {
                         cx = up64(cx + rounding);
@@ -7624,6 +7710,7 @@ fn place_leaf(es: Es&, it: LItem, cx: f64, shift: f64, ln: const LineAt&) {
         }
         es.frags.push(Frag { k: 1, box: it.box as i32, x: x0 + cx, y: y0 + ln.base + shift - ta, w: it.w, h: ta + td, base: y0 + ln.base + shift, s: it.s as i32, n: it.n as i32, d0: it.d0 as i32, dn: it.dn as i32, rev: it.rev, trim_start: it.trim_start });
     }
+    else if it.k == IT_ATOM && es.has_initial && is_initial(es, it.box) { initial_put(es, it.box, cx, ln); }
     else if it.k == IT_ATOM {
         let up, _dn, full, edge = atom_extent(es, it.box, ln.xh, ln.asc, ln.desc);
         var ty = ln.y + ln.a + shift - up;
@@ -8020,7 +8107,7 @@ recursive fn float_spot(es: Es&, c: i64, y0: f64, tall0: f64, base: f64, availab
         if align == W_WEBKIT_CENTER { auto_l = true; auto_r = true; }
         else if align == W_WEBKIT_RIGHT { auto_l = true; }
     }
-    var y = y0;
+    var y = if es.has_initial { max(y0, initials_bottom(es, true, true)) } else { y0 };
     var tall = tall0;
     while true {
         let l, r = float_band(es, y, tall, available);
@@ -8122,6 +8209,21 @@ fn parent_size(es: const Es&, b: i64) -> f64 {
     let p = es.boxes[b].parent;
     return s_fs(es, es.boxes[if p >= 0 { p } else { b }].st);
 }
+// The extent of a br in quirks mode: its own line height, but the font of what
+// it is in.
+fn break_extent(es: Es&, b: i64) -> f64, f64 {
+    let st = es.boxes[es.boxes[b].parent].st;
+    let own = line_height_in(es, es.boxes[b].st, st);
+    let up, down = inl_extent(es, st);
+    let lh = up + down;
+    if own == lh { return up, down; }
+    let f = style_face(es, st);
+    let fs = s_fs(es, st);
+    let text = face_asc(es, f, fs) + face_desc(es, f, fs);
+    let more = floor((own - text) / 2.0) - floor((lh - text) / 2.0);
+    if es.axis_lr && !es.axis_sideways { return own - down - more, down + more; }
+    return up + more, own - up - more;
+}
 // Extent of an atomic inline above and below the baseline; or its full
 // height when it aligns to the line box. A zero-height atom may still
 // align to an edge, so its height cannot stand in for the alignment.
@@ -8133,12 +8235,14 @@ fn atom_extent(es: Es&, b: i64, xh: f64, asc: f64, desc: f64) -> f64, f64, f64, 
     let fl = layout_flags(es, st);
     let kind = es.boxes[b].kind;
     // A control keeps the baseline that its own text is drawn on.
+    let source = if es.boxes[b].anon { 0 } else { line_source(es, st) };
+    let firsts = source == 1 || source == 0 && (kind == BX_FLEX || kind == BX_TABLE || kind == BX_GRID);
     let b1 = if kind == BX_REPL && !es.boxes[b].anon && contained(es, st) & HOLD_LAYOUT != 0 { -1.0 } else { bx_b1(es, b) };
     var up = full;
     // A ruby column borrows its parent's style, not its overflow clip.
-    let scrolls = (fl & LF_OVF_VISIBLE) == 0 && es.boxes[b].ctl != CT_ALT_INLINE && es.boxes[b].ruby != 1 && s_kw(es, st, X_OVERFLOW_Y) != W_VISIBLE && s_kw(es, st, X_OVERFLOW_Y) != W_CLIP &&
+    let scrolls = source == 0 && (fl & LF_OVF_VISIBLE) == 0 && es.boxes[b].ctl != CT_ALT_INLINE && es.boxes[b].ruby != 1 && s_kw(es, st, X_OVERFLOW_Y) != W_VISIBLE && s_kw(es, st, X_OVERFLOW_Y) != W_CLIP &&
         kind != BX_FLEX && kind != BX_GRID && kind != BX_TABLE && !(is_el(es, es.boxes[b].node, A_BUTTON) && es.nodes[es.boxes[b].node].style == st);
-    if b1 >= 0.0 && (!scrolls || kind == BX_REPL) { up = mt + b1; if kind == BX_FLEX || kind == BX_TABLE || kind == BX_GRID { up = mt + bx_b0(es, b); } }
+    if b1 >= 0.0 && (!scrolls || kind == BX_REPL) { up = mt + (if firsts { bx_b0(es, b) } else { b1 }); }
     if es.axis_box >= 0 {
         // A sideways line uses the alphabetic baseline. Without one,
         // align the atom at its under margin. Upright runs use a central
@@ -8162,7 +8266,7 @@ fn atom_extent(es: Es&, b: i64, xh: f64, asc: f64, desc: f64) -> f64, f64, f64, 
         }
         else {
             let central = !es.axis_sideways && text_orientation(es, st) >= 0;
-            if under_first(es) && kind == BX_REPL && !text_control(es, b) { up = full - up; }
+            if under_first(es) && kind == BX_REPL && !text_control(es, b) && !(source == 1 && es.boxes[b].ctl == CT_AREA) { up = full - up; }
             else if under_first(es) && !central && !scrolls { up += asc - desc; }
             if central && (!scrolls || kind == BX_REPL) { up += middle_drop(es, asc, desc); }
         }
