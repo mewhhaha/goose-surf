@@ -1513,6 +1513,84 @@ T.garbageInTask = async ({page,context}) => {
   assert.ok((await c.send('Kitesurf.getMemoryStats',{targetId})).textBytes<8e6);
 };
 
+// One native call can run a function a million times. What those calls leave
+// behind has to go before the last one, and what the native has so far must stay.
+const garbageIn=(n,parts) => async ({page}) => {
+  const waste="var waste=x=>{ const big=Array(2000).fill(x); return {x,k:big.length,b:[big[7],big.length]}; };";
+  for (const f of parts) {
+    const run=waste+`(${f})(${n})`;
+    assert.deepEqual(await page.evaluate(run),(0,eval)(run),String(f));
+  }
+};
+T.garbageInCallbacks = garbageIn(90000,[
+  n => { const a=Array(n).fill(0).map((_,i)=>waste(i)); return a.every((o,i)=>o.x===i&&o.b[1]===o.k); },
+  n => Array(n).fill(0).map((_,i)=>i).filter(i=>waste(i).x%2).length,
+  n => { const r=Array(n).fill(1).reduce((o,x)=>({n:o.n+waste(x).x,t:'t'+o.n,up:[o.t]}),{n:0}); return [r.n,r.t,r.up]; },
+]);
+T.garbageInMappers = garbageIn(90000,[
+  n => { const a=Array.from({length:n},(_,i)=>waste(i)); return a.every((o,i)=>o.x===i); },
+  n => { const a=Array.from(new Set(Array(n).fill(0).map((_,i)=>i)),i=>waste(i)); return a.every((o,i)=>o.x===i); },
+  n => { const a=Array(n).fill(0).map((_,i)=>i).flatMap(i=>[waste(i),[i]]); return [a.length,a[n].x,a[n+1]]; },
+]);
+T.garbageInMoreCallbacks = garbageIn(30000,[
+  n => { const a=Array.from({length:n/5},(_,i)=>({v:i*7919%1000003,i})); return a.sort((x,y)=>waste(x).x.v-waste(y).x.v).every((o,i)=>!i||a[i-1].v<=o.v); },
+  n => { const a=Array(n).fill(1); let q=0; a.forEach(x=>{ q+=waste(x).x; }); return [q,a.find(x=>waste(x).x>1),a.some(x=>waste(x).x>1)]; },
+  n => { const a=new Float64Array(n).map((_,i)=>waste(i).x); return [a[n-1],a.filter(x=>waste(x).x%2).length,a.reduce((o,x)=>({n:o.n+waste(x).x}),{n:0})]; },
+  n => {
+    const m=new Map(function*() { for (let i=0;i<n;i++) yield ['k'+i,waste(i)]; }()); let q=0;
+    m.forEach((o,k)=>{ q+=waste(o).x.x; if (o.x%3===0) m.delete(k); if (o.x<9 && k[0]==='k') m.set('new'+k,{x:0.5,k}); });
+    return [q,m.size,m.get('newk4').k,m.get('k1000').x,Object.groupBy([...m.keys()],k=>waste(k).x.length)[4].length];
+  },
+  n => [1,2,3].map(i=>Array(n/20).fill(i).map(x=>({v:waste(x)})).filter(o=>waste(o).x.v.x).sort((x,y)=>waste(x).x.v.x-waste(y).x.v.x).length),
+]);
+
+// A timer or a promise can call the native itself, with no script on the stack
+// that would hold what it has so far.
+T.garbageWithoutScript = async ({page}) => {
+  const f=async () => {
+    const n=600, a=Array.from({length:n},(_,i)=>i), out=[]; let count=0, bad=0, last;
+    const waste=() => { let q=0; for (let k=0;k<20;k++) q+=Array(3000).fill(k).length; return q; };
+    const gen=function*(i) { const o={i}; for (;;) yield o; }, before=gen('old'); before.next();
+    const values=[
+      i=>['t'+i,x=>x==='t'+i],
+      i=>[{i,l:[i]},x=>x.i===i&&x.l[0]===i],
+      i=>[(1n<<90n)+BigInt(i),x=>x===(1n<<90n)+BigInt(i)],
+      i=>{ const g=gen(i); g.next(); return [g,x=>x.next().value.i===i]; },
+    ];
+    const run=(call,timer) => timer?new Promise(done => { setTimeout(call,0); setTimeout(() => done(last),0); }):Promise.resolve().then(call);
+    for (const make of values) for (const [name,timer] of [['reduce',true],['reduceRight',false],['reduce',false]]) {
+      let check=null; count=bad=0;
+      await run(a[name].bind(a,x => { waste(); if (check&&!check(x)) bad++; const [v,c]=make(count++); check=c; return last=v; },'first'),timer);
+      out.push(count,bad,check(last));
+    }
+    const kept=await run(a.map.bind(a,i => { waste(); return {i,t:'t'+i}; }));
+    out.push(kept.every((o,i)=>o.i===i&&o.t==='t'+i));
+    out.push((await run(kept.filter.bind(kept,o => waste()&&o.i%3===0))).length);
+    out.push((await run(kept.slice(0,300).sort.bind(kept.slice(0,300),(x,y) => (waste(),y.i-x.i))))[0].t);
+    out.push((await run(Array.from.bind(Array,new Set(a),i => (waste(),['v'+i])))).every((v,i)=>v[0]==='v'+i));
+    out.push((await run(kept.flatMap.bind(kept,o => (waste(),[o.t,o]))))[1001].i, before.next().value.i);
+    return out;
+  };
+  assert.deepEqual(await page.evaluate(f),await f());
+};
+
+// Every deletion used to walk through all the properties before it.
+T.deleteManyKeys = async ({page}) => {
+  const f=() => {
+    const m={}, out=[], n=400000;
+    for (let i=0;i<n;i++) { m['k'+i]={i}; }
+    for (let i=0;i<n;i+=3) delete m['k'+i];
+    for (let i=0;i<n;i+=9) { m['k'+i]={i:-i}; if (i%2) delete m['k'+(n-1-i)]; }
+    const keys=Object.keys(m); out.push(keys.length,keys[0],keys[100000],keys.at(-1),keys.every(k=>Math.abs(m[k].i)===+k.slice(1)));
+    for (const k of keys) if (k!=='k7') delete m[k];
+    out.push(JSON.stringify(m)); m.z=1; delete m.k7; out.push(Object.keys(m).join());
+    const x={}; for (let i=n/2;i--;) { x[i*7]=i; if (i%3===0) delete x[i*14]; }
+    const ids=Object.keys(x); out.push(ids.length,ids.every((k,i)=>!i||+ids[i-1]<+k));
+    return out;
+  };
+  assert.deepEqual(await page.evaluate(f),f());
+};
+
 // Large arrays keep their room to grow when memory is freed inside the task.
 // Otherwise nearly every new element doubles one and frees memory again.
 T.arraysInTask = async ({page}) => {

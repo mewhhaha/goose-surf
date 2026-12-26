@@ -586,6 +586,13 @@ struct CssScope { start: i32, end: i32, up: i32, owner: i32 }
 // How far each store reached when a script began to run. The native code that
 // waits for it can only know what was there before. See gc_task.
 struct HeapMark { objs: i64 = 0, props: i64 = 0, accessors: i64 = 0, els: i64 = 0, envs: i64 = 0, env_vals: i64 = 0, maptabs: i64 = 0, mapents: i64 = 0, strs: i64 = 0, units: i64 = 0, bytes: i64 = 0, pixels: i64 = 0, nodes: i64 = 0 }
+// A native function that calls a script over and over takes one of these when it
+// has what it needs, and asks between the calls (between_calls). Anything newer
+// that it still holds then has to be on the stack. Where the older data ends is
+// only noted once the calls have added something, as most natives are done
+// before that.
+struct CallPace { objs: i64, els: i64, start: i64 = 0, left: i64 = PACE_CALLS, every: i64 = PACE_CALLS, limit: i64 = 0, weight: i64 = 0, before: HeapMark = HeapMark {} }
+const PACE_CALLS: i64 = 64; // look at the memory after so many calls, or up to 8 times as many when little is added
 struct TextRange { lo: i64, hi: i64 }
 // A custom property registered by @property or by script (syntax and initial
 // value are strings; -1 for none), and where in es.cvars its initial value is.
@@ -1123,11 +1130,11 @@ root struct Es {
     gc_free: i64 = -1, gc_next: i64 = 0, gc_bytes_min: i64 = 0, gc_started: bool = false,
     gc_strings: bool[>..] = [], gc_str_min: i64 = 1, gc_str_max: i64 = 0, gc_text_size: i64 = 0,
     gc_units_at: i64 = 0, gc_left: TextRange[>..] = [], gc_spans: TextRange[>..] = [], gc_roomy: bool = false,
-    gc_spare: i64 = 0, gc_pin: HeapMark = HeapMark {}, gc_seen: HeapMark = HeapMark {}, gc_pinned: bool = false, gc_tight: bool = false,
+    gc_spare: i64 = 0, gc_pin: HeapMark = HeapMark {}, gc_seen: HeapMark = HeapMark {}, gc_pinned: bool = false, gc_inside: bool = false, gc_tight: bool = false,
     // Strings from here on, and the recycled IDs in text_given from
     // text_given_at on, can come from compiled code. See text_adopt.
     text_seen: i64 = 0, text_given: i64[>..] = [], text_given_at: i64 = 0,
-    gc_candidates: i64[>..] = [], gc_text_free: i64[>..] = [], gc_drop: u64[>..] = [],
+    gc_candidates: i64[>..] = [], gc_text_free: i64[>..] = [], gc_text_later: i64[>..] = [], gc_drop: u64[>..] = [],
     gc_host: bool = false,
     gc_susp: i64[>..] = [], gc_await: i64[>..] = [],
     gc_env: i64[>..] = [], gc_tables: i64[>..] = [],
@@ -1333,6 +1340,8 @@ root struct Es {
     re_saved: i64[>..] = [],
     // scratch stacks used with marks across re-entrant calls
     ktmp: i64[>..] = [],
+    prop_before: i32[>..] = [], // see prop_previous
+    paces: CallPace[>..] = [],  // of the helpers of compiled code that are under way
     set_failed: bool = false,
     in_jobs: bool = false,  // a microtask checkpoint is under way
     ba: i64[>..] = [],        // BigInt limbs, see es_bigint
@@ -4055,12 +4064,47 @@ fn add_prop(es: Es&, obj: i64, key: i64, v: Val, flags: i64) -> i64 {
     if last >= 0 { es.props[last].next = id; } else { es.objs[obj].first = id; }
     es.objs[obj].last = id;
     es.objs[obj].count += 1;
+    if es.prop_before.len > 0 { note_previous(es, id as i64, last as i64); }
     if es.objs[obj].indexed {
         pmap_insert(es, pkey(obj, key), id);
     } else if es.objs[obj].count > SMALL_PROPS || es.objs[obj].shape != -1 {
         pmap_detach(es, obj);
     }
     return id;
+}
+// Properties are linked forwards only. The first deletion far into a large
+// object notes for each of its properties which one comes before it, so that
+// the next deletions needn't walk there. A note can be out of date: it only
+// counts when that property still leads here.
+fn note_previous(es: Es&, p: i64, prev: i64) {
+    if es.prop_before.len <= p { es.prop_before.resize(max(p + 1, es.props.len), -1); }
+    es.prop_before[p] = prev as i32;
+}
+fn leads_to(es: const Es&, prev: i64, p: i64) -> bool {
+    return prev >= 0 && prev < es.props.len && (es.props[prev].flags & PF_DELETED) == 0 && es.props[prev].next == p;
+}
+fn prop_previous(es: Es&, obj: i64, p: i64) -> i64 {
+    let first: i64 = es.objs[obj].first;
+    if p == first { return -1; }
+    if p > first && leads_to(es, p - 1, p) { return p - 1; }
+    if p < es.prop_before.len {
+        let noted: i64 = es.prop_before[p];
+        if leads_to(es, noted, p) { return noted; }
+    }
+    var cur = first;
+    for _i in 256 {
+        if cur < 0 || es.props[cur].next == p { return cur; }
+        cur = es.props[cur].next;
+    }
+    cur = first;
+    var found: i64 = -1;
+    while cur >= 0 {
+        let next: i64 = es.props[cur].next;
+        if next >= 0 { note_previous(es, next, cur); }
+        if next == p { found = cur; }
+        cur = next;
+    }
+    return found;
 }
 fn remove_prop(es: Es&, obj: i64, p_in: i64) {
     var p = p_in;
@@ -4074,17 +4118,8 @@ fn remove_prop(es: Es&, obj: i64, p_in: i64) {
     let was_base = es.objs[obj].shape == -2;
     if !was_base { es.objs[obj].shape = -1; }
     let pr = es.props[p];
-    let first: i64 = es.objs[obj].first;
-    var prev: i64 = -1;
-    if p != first {
-        if p > first && (es.props[p - 1].flags & PF_DELETED) == 0 && es.props[p - 1].next == p {
-            prev = p - 1;
-        } else {
-            var cur = first;
-            while cur >= 0 && es.props[cur].next != p { cur = es.props[cur].next; }
-            prev = cur;
-        }
-    }
+    let prev = prop_previous(es, obj, p);
+    if pr.next >= 0 && es.prop_before.len > 0 { note_previous(es, pr.next, prev); }
     if prev >= 0 { es.props[prev].next = pr.next; } else { es.objs[obj].first = pr.next; }
     if pr.next < 0 { es.objs[obj].last = prev as i32; }
     es.props[p].flags = PF_DELETED as u8;

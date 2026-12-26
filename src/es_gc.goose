@@ -281,6 +281,7 @@ fn gc_cut_strs(es: Es&) {
     while end > 0 && es.strs[end - 1].chain == TEXT_FREE { end -= 1; }
     // Compiled code has these.
     for id in es.text_given { end = max(end, id + 1); }
+    for id in es.gc_text_later { end = max(end, id + 1); }
     if es.strs.len - end < 4096 { return; }
     var n: i64 = 0;
     for i in es.gc_text_free.len {
@@ -334,6 +335,14 @@ fn gc_rooms(es: Es&) {
 }
 fn gc_text(es: Es&) {
     let share = !es.gc_pinned && !es.gc_host && es.units.len >= es.gc_units_at + 1048576;
+    if es.gc_text_later.len > 0 {
+        var n: i64 = 0;
+        for i in es.gc_text_later.len {
+            let id = es.gc_text_later[i];
+            if id < es.gc_pin.strs { es.gc_text_later[n] = id; n += 1; } else { es.gc_text_free.push(id); }
+        }
+        es.gc_text_later.resize(n);
+    }
     if es.gc_candidates.len == 0 && !share { return; }
     if es.gc_candidates.len > 0 {
         for i in es.syms.len { gc_keep_text(es, es.syms[i].desc); }
@@ -1071,7 +1080,7 @@ fn gc_pin_roots(es: Es&) {
     for i in min(pin.envs, es.envs.len) { gc_scope(es, i); }
     for i in min(pin.nodes, es.nodes.len) { if es.nodes[i].kind != 0 { gc_node(es, i); } }
     // A frame that is still on the stack knows its own number.
-    for i in es.susp.len { if (es.fp > 0 || es.depth > 0) && es.susp[i].state != GEN_DONE { gc_suspended(es, i); } }
+    for i in es.susp.len { if (es.fp > 0 || es.depth > 0 || es.gc_inside) && es.susp[i].state != GEN_DONE { gc_suspended(es, i); } }
 }
 fn gc_trace(es: Es&, request: Val, mark_text: bool = true) {
     es.gc_susp.clear();
@@ -1150,7 +1159,9 @@ fn gc_trace(es: Es&, request: Val, mark_text: bool = true) {
     }
     for v in es.vts { gc_node(es, v.root); gc_node(es, v.scope); }
     gc_roots(es);
-    if es.fp > 0 {
+    // A timer or a promise can call a native itself. What that keeps between
+    // the calls it makes is on the stack, though no script is.
+    if es.fp > 0 || es.sp > 0 {
         gc_val(es, request);
         for i in es.sp { gc_val(es, es.stack[i]); }
         for i in es.fp {
@@ -1696,7 +1707,8 @@ fn gc_sweep(es: Es&) {
             if i >= end { continue; }
             // Never place pre-fork object slots on gc_free so runtime
             // allocations stay in private post-fork pages without COW.
-            if i < es.gc_base_objs {
+            // What is put before a pin counts as used at the next collection.
+            if i < es.gc_base_objs || i < es.gc_pin.objs {
                 if cls != -1 { es.objs[i] = Obj { cls: -1, a: -1 }; }
                 continue;
             }
@@ -1749,6 +1761,7 @@ fn gc_sweep(es: Es&) {
         n += 1;
     }
     es.props.resize(n);
+    es.prop_before.clear();
     es.field_ic.clear();
     es.cond_plans.clear();
     es.global_ic.clear();
@@ -2248,6 +2261,13 @@ fn gc_paused(es: Es&, request: Val) {
     es.gc_finish = true;
     es.collections += 1;
 }
+fn heap_mark(es: const Es&) -> HeapMark {
+    return HeapMark {
+        objs: objs_len(es), props: props_len(es), accessors: accessors_len(es), els: els_len(es),
+        envs: envs_len(es), env_vals: env_vals_len(es), maptabs: es.maptabs.len, mapents: mapents_len(es),
+        strs: strs_len(es), units: es.units.len, bytes: es.bytes.len, pixels: es.ipix.len, nodes: es.nodes.len
+    };
+}
 // Free memory in the middle of a script. What the script holds is on the
 // interpreter's stack, but the native code that called it may hold anything
 // under a bare number, and expects older data to stay in place. All of that is
@@ -2314,7 +2334,7 @@ fn gc_task(es: Es&, since: HeapMark) -> i64 {
         gc_unpin(es, base);
         return weight + task_slack(weight);
     }
-    if es.fp > 0 || es.depth > 0 {
+    if es.fp > 0 || es.depth > 0 || es.gc_inside {
         for i in es.gc_susp.len { es.gc_susp[i] = i; }
         for i in es.gc_await.len { es.gc_await[i] = i; }
     } else { gc_suspensions(es); }
@@ -2333,6 +2353,48 @@ fn gc_task(es: Es&, since: HeapMark) -> i64 {
     // New objects and strings use free places first, so these are room as well.
     let used = gc_weight(es);
     return used + max(TASK_SLACK / 4, task_slack(used - es.gc_spare) - es.gc_spare);
+}
+fn call_pace(es: const Es&) -> CallPace { return CallPace { objs: objs_len(es), els: els_len(es) }; }
+fn between_calls(es: Es&, pace: CallPace&) {
+    pace.left -= 1;
+    if pace.left > 0 && objs_len(es) - pace.objs < 16384 && els_len(es) - pace.els < 131072 { return; }
+    pace_check(es, pace);
+}
+// New values take the places of dead ones. Before a mark that would make them
+// look older than it, and what the calls leave there would stay to the end. So
+// they go behind the mark, and the places are for the next collection that
+// looks at them.
+fn heap_behind(es: Es&) {
+    text_adopt(es);
+    if es.text_given.len > 0 {
+        es.gc_text_later.append(es.text_given[..]);
+        es.text_given.clear();
+        jit_take_strs();
+    }
+    es.gc_text_later.append(es.gc_text_free[..]);
+    es.gc_text_free.clear();
+    es.gc_free = -1;
+}
+fn pace_check(es: Es&, pace: CallPace&) {
+    let weight = gc_weight(es);
+    if pace.limit == 0 {
+        // A short native shouldn't cost the page all those places.
+        if pace.start == 0 { pace.start = weight; }
+        if weight - pace.start >= 1048576 || objs_len(es) - pace.objs >= 16384 {
+            heap_behind(es);
+            pace.before = heap_mark(es);
+            pace.limit = weight + task_slack(weight);
+        }
+    } else if weight >= pace.limit && !es.gc_host && !es.loading_prelude && es.gc_floor > 0 {
+        es.gc_inside = true;
+        pace.limit = gc_task(es, pace.before);
+        es.gc_inside = false;
+    }
+    pace.every = if weight - pace.weight < 65536 { min(pace.every * 2, PACE_CALLS * 8) } else { PACE_CALLS };
+    pace.left = pace.every;
+    pace.weight = gc_weight(es);
+    pace.objs = objs_len(es);
+    pace.els = els_len(es);
 }
 fn gc_reclaim(es: Es&) -> bool {
     if es.fp != 0 || es.depth != 0 || es.sp != 0 || es.in_jobs || es.w_fp != 0 || es.w_sp != 0 { return false; }

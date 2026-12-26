@@ -391,7 +391,7 @@ enum {
     JIT_REQ_TYPE_OP = 56, JIT_REQ_SP_OP = 57, JIT_REQ_OBJECT_IS_STR = 58,
     JIT_REQ_STR_EQ = 59, JIT_REQ_STR_CMP = 60, JIT_REQ_ARRAY_PUSH_SLOW = 61,
     JIT_REQ_NEW_OBJ_PROP = 62, JIT_REQ_TYPED_GET = 63, JIT_REQ_TYPED_PUT = 64,
-    JIT_REQ_CLASS_OP = 65, JIT_REQ_FINISH = 66,
+    JIT_REQ_CLASS_OP = 65, JIT_REQ_FINISH = 66, JIT_REQ_BETWEEN_CALLS = 67,
 };
 
 /* -------------------------------------------------------------------------
@@ -686,6 +686,7 @@ struct JitCtx {
         int32_t res_sid;
     } str_num_cache[1024];
 
+    int64_t paces;          /* helpers calling a function over and over that asked to free memory, see CallPace */
     int64_t uses_tmpl;      /* highest template seen by the current compilation */
 
     /* A frame that moves between the interpreter and compiled code at a loop head */
@@ -3512,10 +3513,34 @@ static uint64_t jit_h_map_set(JitCtx *ctx, uint64_t this_pv, uint64_t key_pv, ui
     return jit_yield(ctx, JIT_REQ_MAP_SET, mo, (int64_t)key_pv, (int64_t)val_pv, 0, 0, 0, NULL, NULL);
 }
 
+/* A helper that calls a function over and over asks after each call, so that what
+ * the calls leave behind is freed before the last one. Goose is only asked now and
+ * then, or when a call made a lot, so a short array costs nothing. The first request
+ * tells where the older data ends. After it a helper may hold newer values only in
+ * `keep`, which can move. */
+typedef struct { int64_t left, room, slot; } JitPace;
+static inline int64_t jit_pace_used(const JitCtx *ctx) { return ctx->lens[0] * 8 + ctx->lens[2]; }
+static JitPace jit_pace(const JitCtx *ctx) {
+    JitPace pace = { 64, jit_pace_used(ctx) + 131072, 0 };
+    return pace;
+}
+static __attribute__((noinline)) uint64_t jit_pace_check(JitCtx *ctx, JitPace *pace, uint64_t keep) {
+    int64_t first = pace->slot == 0;
+    if (first) pace->slot = ++ctx->paces;
+    uint64_t kept = jit_yield(ctx, JIT_REQ_BETWEEN_CALLS, pace->slot - 1, first, (int64_t)keep, 0, 0, 0, &pace->left, NULL);
+    pace->room = jit_pace_used(ctx) + 131072;
+    return kept;
+}
+static inline uint64_t jit_between_calls(JitCtx *ctx, JitPace *pace, uint64_t keep) {
+    if (--pace->left > 0 && jit_pace_used(ctx) < pace->room) return keep;
+    return jit_pace_check(ctx, pace, keep);
+}
+
 /* Direct C+JIT Array.prototype higher-order methods (filter, map, forEach, reduce, every, some, sort) */
-static uint64_t jit_h_array_hof(JitCtx *ctx, int64_t nid, uint64_t this_pv,
+static uint64_t jit_run_array_hof(JitCtx *ctx, int64_t nid, uint64_t this_pv,
                                 const uint64_t *args, int64_t argc, int *out_handled) {
     *out_handled = 0;
+    JitPace pace = jit_pace(ctx);
     if (argc < 1 || this_pv < PV_TAG || pv_k(this_pv) != VK_OBJ) return 0;
     int32_t ao = pv_r(this_pv);
     const GsObj *a = &ctx->objs[ao];
@@ -3584,6 +3609,7 @@ static uint64_t jit_h_array_hof(JitCtx *ctx, int64_t nid, uint64_t this_pv,
                     }
                     if (d > 0.0) dst[k++] = src[j++];
                     else dst[k++] = src[i++];
+                    jit_between_calls(ctx, &pace, PV_UNDEF);
                 }
                 while (i < mid) dst[k++] = src[i++];
                 while (j < hi) dst[k++] = src[j++];
@@ -3627,6 +3653,7 @@ static uint64_t jit_h_array_hof(JitCtx *ctx, int64_t nid, uint64_t this_pv,
             cargs[0] = acc; cargs[1] = el; cargs[2] = pv_from_f64((double)i); cargs[3] = this_pv;
             acc = es_jit_call_entry(ctx, jf->entry, cb_obj, PV_UNDEF, cargs, 4);
             if (acc == JIT_EXC) return JIT_EXC;
+            acc = jit_between_calls(ctx, &pace, acc);
         }
         return acc;
     }
@@ -3644,6 +3671,7 @@ static uint64_t jit_h_array_hof(JitCtx *ctx, int64_t nid, uint64_t this_pv,
             if (rv == JIT_EXC) return JIT_EXC;
             if (nid == 331 && jit_h_truthy(ctx, rv)) return PV_TRUE;
             if (nid == 332 && !jit_h_truthy(ctx, rv)) return PV_FALSE;
+            jit_between_calls(ctx, &pace, PV_UNDEF);
         }
         return (nid == 331) ? PV_FALSE : ((nid == 332) ? PV_TRUE : PV_UNDEF);
     }
@@ -3671,6 +3699,7 @@ static uint64_t jit_h_array_hof(JitCtx *ctx, int64_t nid, uint64_t this_pv,
             uint64_t rv = es_jit_call_entry(ctx, jf->entry, cb_obj, this_arg, cargs, 3);
             if (rv == JIT_EXC) return JIT_EXC;
             ctx->els[ctx->objs[res_id].el_start + i] = rv;
+            jit_between_calls(ctx, &pace, PV_UNDEF);
         }
         return pv_tag(VK_OBJ, res_id);
     }
@@ -3708,11 +3737,20 @@ static uint64_t jit_h_array_hof(JitCtx *ctx, int64_t nid, uint64_t this_pv,
                     if (jit_h_array_push_elem(ctx, res_pv, el) == JIT_EXC) return JIT_EXC;
                 }
             }
+            jit_between_calls(ctx, &pace, PV_UNDEF);
         }
         return res_pv;
     }
 
     return 0;
+}
+
+static uint64_t jit_h_array_hof(JitCtx *ctx, int64_t nid, uint64_t this_pv,
+                                const uint64_t *args, int64_t argc, int *out_handled) {
+    int64_t paces = ctx->paces;
+    uint64_t r = jit_run_array_hof(ctx, nid, this_pv, args, argc, out_handled);
+    ctx->paces = paces;
+    return r;
 }
 
 static inline double jit_typed_read_elem(const uint8_t *p, int64_t tk) {
@@ -3748,9 +3786,10 @@ static inline void jit_typed_write_elem(uint8_t *p, int64_t tk, double d) {
 }
 
 /* Direct C+JIT TypedArray higher-order methods: viewFilter (366), viewMap (367), TypedArray.prototype.reduce (369) */
-static uint64_t jit_h_typed_hof(JitCtx *ctx, int64_t nid, uint64_t this_pv,
+static uint64_t jit_run_typed_hof(JitCtx *ctx, int64_t nid, uint64_t this_pv,
                                 const uint64_t *args, int64_t argc, int *out_handled) {
     *out_handled = 0;
+    JitPace pace = jit_pace(ctx);
     if (argc < 1 || this_pv < PV_TAG || pv_k(this_pv) != VK_OBJ) return 0;
     int32_t so = pv_r(this_pv);
     const GsObj *s = &ctx->objs[so];
@@ -3807,6 +3846,7 @@ static uint64_t jit_h_typed_hof(JitCtx *ctx, int64_t nid, uint64_t this_pv,
             if (jit_typed_span(ctx, dst_o, &db2, &dl2, &dk2) && i < dl2) {
                 jit_typed_write_elem(ctx->bytes + db2 + i * dsz, dk, dv);
             }
+            jit_between_calls(ctx, &pace, PV_UNDEF);
         }
         return args[2];
     }
@@ -3845,6 +3885,7 @@ static uint64_t jit_h_typed_hof(JitCtx *ctx, int64_t nid, uint64_t this_pv,
                     if (jit_h_array_push_elem(ctx, res_pv, x_pv) == JIT_EXC) return JIT_EXC;
                 }
             }
+            jit_between_calls(ctx, &pace, PV_UNDEF);
         }
         return res_pv;
     }
@@ -3870,11 +3911,20 @@ static uint64_t jit_h_typed_hof(JitCtx *ctx, int64_t nid, uint64_t this_pv,
             cargs[0] = acc; cargs[1] = x_pv; cargs[2] = pv_from_f64((double)i); cargs[3] = this_pv;
             acc = es_jit_call_entry(ctx, jf->entry, cb_obj, PV_UNDEF, cargs, 4);
             if (acc == JIT_EXC) return JIT_EXC;
+            acc = jit_between_calls(ctx, &pace, acc);
         }
         return acc;
     }
 
     return 0;
+}
+
+static uint64_t jit_h_typed_hof(JitCtx *ctx, int64_t nid, uint64_t this_pv,
+                                const uint64_t *args, int64_t argc, int *out_handled) {
+    int64_t paces = ctx->paces;
+    uint64_t r = jit_run_typed_hof(ctx, nid, this_pv, args, argc, out_handled);
+    ctx->paces = paces;
+    return r;
 }
 
 /* Fast JSON.stringify for plain dense int32 OC_ARRAY (when argc==1, gc_floor==0, no toJSON) */
@@ -3996,6 +4046,8 @@ static uint64_t jit_h_array_from_fast(JitCtx *ctx, uint64_t this_pv, const uint6
     if (!cb_entry) return pv_tag(VK_OBJ, res_id);
 
     int plain_empty = 1;
+    int64_t paces = ctx->paces;
+    JitPace pace = jit_pace(ctx);
     for (int64_t i = 0; i < len; i++) {
         uint64_t elem = PV_UNDEF;
         if (plain_empty) {
@@ -4006,13 +4058,18 @@ static uint64_t jit_h_array_from_fast(JitCtx *ctx, uint64_t this_pv, const uint6
         }
         if (!plain_empty) {
             elem = jit_yield(ctx, JIT_REQ_GET_ELEM, (int64_t)a0, (int64_t)pv_from_f64((double)i), 0, 0, 0, 0, NULL, NULL);
-            if (elem == JIT_EXC) return JIT_EXC;
+            if (elem == JIT_EXC) { ctx->paces = paces; return JIT_EXC; }
         }
         uint64_t cargs[3] = { elem, pv_from_f64((double)i), PV_UNDEF };
         uint64_t rv = es_jit_call_entry(ctx, cb_entry, cb_obj, this_arg, cargs, 2);
-        if (rv == JIT_EXC) return JIT_EXC;
+        if (rv == JIT_EXC) { ctx->paces = paces; return JIT_EXC; }
         ctx->els[ctx->objs[res_id].el_start + i] = rv;
+        /* Freeing memory leaves the prototypes as they were. */
+        int same = ctx->proto_ver == pver;
+        jit_between_calls(ctx, &pace, PV_UNDEF);
+        if (same) pver = ctx->proto_ver;
     }
+    ctx->paces = paces;
     return pv_tag(VK_OBJ, res_id);
 }
 

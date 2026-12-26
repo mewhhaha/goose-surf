@@ -5,6 +5,7 @@ const HAS_JIT = false;
 const HAS_VECTORS = false;
 fn jit_on_gc() {}
 fn jit_free_strs() -> i64 { return 0; }
+fn jit_take_strs() { }
 fn jit_on_script_gc() {}
 fn jit_on_script_cut(cut: i64) { let _c = cut; }
 fn jit_precompile_prelude(es: Es&) { let _e = es.realm; }

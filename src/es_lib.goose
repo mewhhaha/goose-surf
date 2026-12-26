@@ -1336,6 +1336,7 @@ recursive fn native_object(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i
             let o = plain_obj(es);
             let it, nx, ok = get_iterator(es, a0);
             if !ok { return v_undef(), false; }
+            var pace = call_pace(es);
             loop {
                 let e, done, ok2 = iter_step(es, it, nx);
                 if !ok2 { return v_undef(), false; }
@@ -1347,6 +1348,7 @@ recursive fn native_object(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i
                 let key, ok5 = to_key(es, k);
                 if !ok5 { return v_undef(), false; }
                 define_own(es, o, key, v, PF_DEFAULT);
+                between_calls(es, pace);
             }
             return v_obj(o), true;
         },
@@ -1357,6 +1359,7 @@ recursive fn native_object(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i
             let it, nx, ok = get_iterator(es, a0);
             if !ok { return v_undef(), false; }
             var i: i64 = 0;
+            var pace = call_pace(es);
             loop {
                 let e, done, ok2 = iter_step(es, it, nx);
                 if !ok2 { return v_undef(), false; }
@@ -1369,6 +1372,7 @@ recursive fn native_object(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i
                 if p < 0 { p = add_prop(es, out, key, v_obj(array_new(es)), PF_DEFAULT); }
                 el_push(es, pv_r(es.props[p].v), e);
                 i += 1;
+                between_calls(es, pace);
             }
             return v_obj(out), true;
         },
@@ -1846,7 +1850,7 @@ recursive fn sort_compare(es: Es&, cmp: Val, a: Val, b: Val) -> i64, bool {
     return str_cmp(es, sa, sb), true;
 }
 // Merge sort of es.stack[vb+lo..vb+hi) using es.stack[tb..] as scratch.
-recursive fn merge_sort(es: Es&, vb: i64, tb: i64, lo: i64, hi: i64, cmp: Val) -> bool {
+recursive fn merge_sort(es: Es&, vb: i64, tb: i64, lo: i64, hi: i64, cmp: Val, pace: CallPace&) -> bool {
     if hi - lo < 2 { return true; }
     if hi - lo <= 8 {
         var i = lo + 1;
@@ -1856,6 +1860,7 @@ recursive fn merge_sort(es: Es&, vb: i64, tb: i64, lo: i64, hi: i64, cmp: Val) -
             while j >= lo {
                 let c, ok = sort_compare(es, cmp, es.stack[vb + j], x);
                 if !ok { return false; }
+                between_calls(es, pace);
                 if c <= 0 { break; }
                 es.stack[vb + j + 1] = es.stack[vb + j];
                 j -= 1;
@@ -1866,14 +1871,15 @@ recursive fn merge_sort(es: Es&, vb: i64, tb: i64, lo: i64, hi: i64, cmp: Val) -
         return true;
     }
     let mid = (lo + hi) / 2;
-    if !merge_sort(es, vb, tb, lo, mid, cmp) { return false; }
-    if !merge_sort(es, vb, tb, mid, hi, cmp) { return false; }
+    if !merge_sort(es, vb, tb, lo, mid, cmp, pace) { return false; }
+    if !merge_sort(es, vb, tb, mid, hi, cmp, pace) { return false; }
     var i = lo;
     var j = mid;
     var k = lo;
     while i < mid && j < hi {
         let c, ok = sort_compare(es, cmp, es.stack[vb + i], es.stack[vb + j]);
         if !ok { return false; }
+        between_calls(es, pace);
         if c <= 0 { es.stack[tb + k] = es.stack[vb + i]; i += 1; } else { es.stack[tb + k] = es.stack[vb + j]; j += 1; }
         k += 1;
     }
@@ -1980,7 +1986,10 @@ recursive fn is_concat_spreadable(es: Es&, v: Val) -> bool, bool {
 
 recursive fn flatten_into(es: Es&, out: i64, fresh: bool, start: i64, src: Val, len: i64, depth: f64, mapper: Val, this_arg: Val) -> i64, bool {
     var next = start;
+    var pace = call_pace(es);
     for i in len {
+        // What the mapper gave the one before isn't held here, only by the arrays above.
+        if mapper.k != VK_UNDEF { between_calls(es, pace); }
         var v, read = array_item(es, src.r, i);
         if !read { return 0, false; }
         if v.k == VK_HOLE { continue; }
@@ -2411,6 +2420,7 @@ recursive fn native_array_impl(es: Es&, code: i64, f: i64, this: Val, ab: i64, a
             }
             let it, nx, ok2 = iterator_from_method(es, a0, im);
             if !ok2 { return v_undef(), false; }
+            var pace = call_pace(es);
             var i: i64 = 0;
             loop {
                 if i >= 9007199254740991 {
@@ -2428,6 +2438,7 @@ recursive fn native_array_impl(es: Es&, code: i64, f: i64, this: Val, ab: i64, a
                 }
                 if !array_result_write(es, out, fresh, i, x) { return array_from_fail(es, it); }
                 i += 1;
+                between_calls(es, pace);
             }
             if !array_result_length(es, out, fresh, i) { return v_undef(), false; }
             return v_obj(out), true;
@@ -2447,7 +2458,7 @@ recursive fn native_array_impl(es: Es&, code: i64, f: i64, this: Val, ab: i64, a
         let a0_last: i64 = if plain_empty { es.objs[a0.r].last } else { -1 };
         let a0_count: i64 = if plain_empty { es.objs[a0.r].count } else { -1 };
         let a0_proto: i64 = if plain_empty { es.objs[a0.r].proto } else { -1 };
-        let pver = es.proto_ver;
+        var pver = es.proto_ver;
         if mapper.k == VK_UNDEF && plain_empty && fresh && len <= 10000000 && es.objs[out].el_cap >= len {
             let out_start: i64 = es.objs[out].el_start;
             for i in len { es.els[out_start + i] = PV_UNDEF; }
@@ -2457,6 +2468,7 @@ recursive fn native_array_impl(es: Es&, code: i64, f: i64, this: Val, ab: i64, a
         let cb_plain_fn = mapper.k == VK_OBJ && es.objs[mapper.r].cls == OC_FUNC &&
             (es.tmpls[es.objs[mapper.r].a].flags & (TF_GEN | TF_ASYNC | TF_CTOR)) == 0;
         var leaf_fast = true;
+        var pace = call_pace(es);
         var i: i64 = 0;
         while i < len {
             if plain_empty && (i >= 4294967295 || es.objs[a0.r].count != a0_count || es.objs[a0.r].last != a0_last ||
@@ -2518,6 +2530,10 @@ recursive fn native_array_impl(es: Es&, code: i64, f: i64, this: Val, ab: i64, a
                 es.objs[out].el_len = (i + 1) as u32;
             } else if !array_result_write(es, out, fresh, i, x) { return v_undef(), false; }
             i += 1;
+            // Freeing memory leaves the prototypes as they were.
+            let same = es.proto_ver == pver;
+            between_calls(es, pace);
+            if same { pver = es.proto_ver; }
         }
         if !array_result_length(es, out, fresh, len) { return v_undef(), false; }
         return v_obj(out), true;
@@ -2935,7 +2951,9 @@ recursive fn native_array_impl(es: Es&, code: i64, f: i64, this: Val, ab: i64, a
             let rev = id == 324 || id == 325;
             let cb_plain_fn = a0.k == VK_OBJ && es.objs[a0.r].cls == OC_FUNC &&
                 (es.tmpls[es.objs[a0.r].a].flags & (TF_GEN | TF_ASYNC | TF_CTOR)) == 0;
+            var pace = call_pace(es);
             for k in len {
+                if k > 0 { between_calls(es, pace); }
                 var i = k;
                 if rev { i = len - 1 - k; }
                 var v = v_undef();
@@ -3002,6 +3020,7 @@ recursive fn native_array_impl(es: Es&, code: i64, f: i64, this: Val, ab: i64, a
             let cb_plain_fn = a0.k == VK_OBJ && es.objs[a0.r].cls == OC_FUNC &&
                 (es.tmpls[es.objs[a0.r].a].flags & (TF_GEN | TF_ASYNC | TF_CTOR)) == 0;
             var leaf_fast = true;
+            var pace = call_pace(es);
             var i: i64 = 0;
             while i < len {
                 if view && leaf_fast && cb_plain_fn {
@@ -3234,6 +3253,7 @@ recursive fn native_array_impl(es: Es&, code: i64, f: i64, this: Val, ab: i64, a
                 else if id == 331 { if truthy(es, r) { return v_bool(true), true; } }
                 else if id == 332 { if !truthy(es, r) { return v_bool(false), true; } }
                 i += 1;
+                between_calls(es, pace);
             }
             if id == 327 && fresh && es.objs[out].el_len < len { set_length(es, out, v_int(len)); }
             if id == 326 || id == 327 { return v_obj(out), true; }
@@ -3253,6 +3273,7 @@ recursive fn native_array_impl(es: Es&, code: i64, f: i64, this: Val, ab: i64, a
             let cb_plain_fn = a0.k == VK_OBJ && es.objs[a0.r].cls == OC_FUNC &&
                 (es.tmpls[es.objs[a0.r].a].flags & (TF_GEN | TF_ASYNC | TF_CTOR)) == 0;
             var leaf_fast = true;
+            var pace = call_pace(es);
             while k < len {
                 if view && have && leaf_fast && cb_plain_fn {
                     let tier: i64 = es.tmpl_tier[es.objs[a0.r].a];
@@ -3314,6 +3335,9 @@ recursive fn native_array_impl(es: Es&, code: i64, f: i64, this: Val, ab: i64, a
                     if !ok3 { return v_undef(), false; }
                     acc = r;
                 }
+                push(es, acc);
+                between_calls(es, pace);
+                acc = pop(es);
             }
             if !have { throw_type(es, "Reduce of empty array with no initial value"); return v_undef(), false; }
             return acc, true;
@@ -3344,8 +3368,9 @@ recursive fn native_array_impl(es: Es&, code: i64, f: i64, this: Val, ab: i64, a
             let n = es.sp - vb;
             let tb = es.sp;
             for i in n { push(es, es.stack[vb + i]); }
+            var pace = call_pace(es);
             let sorted, valid = sort_strings(es, a0, vb, tb, n);
-            if !valid || (!sorted && !merge_sort(es, vb, tb, 0, n, a0)) { es.sp = vb; return v_undef(), false; }
+            if !valid || (!sorted && !merge_sort(es, vb, tb, 0, n, a0, pace)) { es.sp = vb; return v_undef(), false; }
             if id == 344 {
                 let out = array_new(es);
                 el_reserve(es, out, n);

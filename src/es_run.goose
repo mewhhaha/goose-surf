@@ -164,12 +164,15 @@ recursive fn report_uncaught(es: Es&, v: Val) {
 recursive fn run_event_loop(es: Es&, budget_ms: i64) {
     let limit = es.now_ms + budget_ms;
     var loop_guard: i64 = 0;
+    let full = task_limit(es);
     loop {
         run_microtasks(es);
         // A timer or one of its microtasks can queue a selection event,
         // message or navigation. Give the page a turn before taking the
         // next timer. Always allow one due timer through a busy task queue.
-        if loop_guard > 0 && es.task_head < es.page_tasks.len { break; }
+        // Timers that left a lot behind also end the turn: all of that can be
+        // collected after it, but not by what the next timer calls.
+        if loop_guard > 0 && (es.task_head < es.page_tasks.len || !es.gc_host && gc_weight(es) >= full) { break; }
         var best: i64 = -1;
         for t, i in es.timers {
             if !t.live { continue; }
