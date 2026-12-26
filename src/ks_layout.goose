@@ -3765,7 +3765,8 @@ fn is_bfc(es: const Es&, b: i64, inside: bool = false) -> bool {
     if es.boxes[b].anon {
         return es.boxes[b].inl || es.boxes[b].ruby != 0 || parent >= 0 && es.boxes[parent].kind == BX_ROW;
     }
-    if es.axis_box == b || es.horizontal_root == b || es.boxes[b].out != 0 || es.boxes[b].inl || parent < 0 { return true; }
+    if es.axis_box == b || es.horizontal_root == b || es.boxes[b].out != 0 || es.boxes[b].inl || parent < 0 ||
+        es.boxes[b].ext >= 0 && es.b_ext[es.boxes[b].ext].spans { return true; }
     let node = es.boxes[b].node;
     if node >= 0 && (control_container(es, b) || is_legend(es, b)) { return true; }
     let pk = es.boxes[parent].kind;
@@ -4296,6 +4297,7 @@ recursive fn lay_new(es: Es&, b: i64, bw: f64, bh: f64, cbh: f64, bfc: bool) {
         es.b_ext[ex].copies_n = 0;
         es.b_ext[ex].parallel_columns = false;
         es.b_ext[ex].column_tail = false;
+        if es.b_ext[ex].cr_n > 0 { forget_pieces(es, b); }
         es.b_ext[ex].cr_n = 0;
     }
     let legend = legend_of(es, b);

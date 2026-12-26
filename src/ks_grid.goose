@@ -2662,67 +2662,119 @@ fn fragment_lane_rows(es: Es&, s: GridS, ge: i64, depth: f64, inset: f64, fixed:
     }
     return true, advance;
 }
-// Fragment an auto-sized row at line or child boundaries before
-// resolving grid areas for positioned descendants. With overlapping
-// items, row spans or linked rows the outer breaker needs the tracks.
+// Is something right in b too high for a column, and can't be broken?
+fn holds_tall(es: Es&, b: i64, height: f64) -> bool {
+    if es.boxes[b].ifc { return false; }
+    var c = es.boxes[b].first;
+    while c >= 0 {
+        if es.boxes[c].out == 0 && es.boxes[c].h > height + 0.01 && column_monolith(es, c) { return true; }
+        c = es.boxes[c].next;
+    }
+    return false;
+}
+// Fragment auto-sized rows at line or child boundaries before
+// resolving grid areas for positioned descendants. With row spans or
+// linked rows the outer breaker needs the tracks.
 fn expand_grid_rows(es: Es&, s: GridS, ge: i64, height: f64, inset: f64) -> f64 {
     let rt = s.t0 + s.nc;
+    // The items of each row, one after the other.
     var rows: i64[>..] = [];
+    var links: i64[>..] = [];
     rows.resize(s.nr, -1);
+    links.resize(ge - s.gm, -1);
     var grow: bool[>..] = [];
-    grow.resize(s.nr, false);
+    grow.resize(ge - s.gm, false);
     var inner = false;
+    var several = s.nr == 1;
+    var broken = false;
     for i in s.gm..ge {
         let g = es.gi[i];
         let q = es.boxes[g.box];
-        if g.rs != 1 || g.r < 0 || g.r >= s.nr || rows[g.r] >= 0 || column_edge_avoid(es, g.box, true) ||
+        if g.rs != 1 || g.r < 0 || g.r >= s.nr || column_edge_avoid(es, g.box, true) ||
             column_edge_avoid(es, g.box, false) || forced_item_end(es, g.box) { return -1.0; }
+        // What several items need at a break is only known for plain ones.
+        if (rows[g.r] >= 0 || s.nr == 1) && (q.anon || es.styles[q.st].broken || lb_mt(es, q) != 0.0 || lb_mb(es, q) != 0.0 || holds_tall(es, g.box, height)) { return -1.0; }
         let t = es.gt[rt + g.r];
-        grow[g.r] = t.maxk == GK_AUTO && q.kind == BX_BLOCK && !q.anon && q.first >= 0 &&
+        let grows = t.maxk == GK_AUTO && q.kind == BX_BLOCK && !q.anon && q.first >= 0 &&
             !column_monolith(es, g.box) && !clips_content(es, g.box) &&
-            abs_f(q.h - t.base) < 0.01 && abs_f(q.y - inset - t.pos) < 0.01 &&
+            q.y > inset + t.pos - 0.01 && q.y + q.h < inset + t.pos + t.base + 0.01 &&
             s_auto(es, q.st, X_HEIGHT) && (q.ifc && lb_ln_n(es, q) >= 2 ||
                 !q.ifc && es.boxes[q.first].next >= 0 && lane_blocks(es, g.box));
+        grow[i - s.gm] = grows;
         // A shorter balanced row has no definite break position yet.
-        if grow[g.r] && (es.lane_h > 0.0 || t.base > height) { inner = true; }
-        rows[g.r] = g.box;
+        if grows && (es.lane_h > 0.0 || t.base > height) { inner = true; }
+        if rows[g.r] >= 0 { several = true; }
+        if !q.anon && es.styles[q.st].broken { broken = true; }
+        links[i - s.gm] = rows[g.r];
+        rows[g.r] = i;
     }
-    if !inner { return -1.0; }
+    if !inner || several && broken { return -1.0; }
     // Moving a whole item advances the flow. Only a break within an
     // item expands its track and changes later grid line positions.
     var added = 0.0;
     var expanded = 0.0;
     for r in s.nr {
-        let b = rows[r];
         es.gt[rt + r].pos += expanded;
-        if b < 0 { continue; }
-        let item = es.boxes[b];
-        let anchor = item.y + added;
-        let boundary = ceil(anchor / height) * height;
-        var keep = 0.0;
-        if !item.anon && column_avoid(es, item.st, "break-inside", "-webkit-column-break-inside") { keep = item.h; }
-        else if item.ifc && lb_ln_n(es, item) > 0 {
-            let at = lb_ln(es, item);
-            let take = min(lb_ln_n(es, item), column_line_min(es, item.st, "orphans", lb_ln_n(es, item)));
-            keep = es.col_lines[at + take - 1].y1;
-            if keep > height { keep = height; }
-        } else if item.first >= 0 {
-            let child = es.boxes[item.first];
-            if !child.anon && child.out == 0 && child.kind == BX_BLOCK && column_avoid(es, child.st, "break-inside", "-webkit-column-break-inside") {
-                keep = child.y + child.h;
+        // Whatever has to stay together takes the row along.
+        var push = 0.0;
+        var i = rows[r];
+        while i >= 0 {
+            let b = es.gi[i].box;
+            i = links[i - s.gm];
+            let item = es.boxes[b];
+            let anchor = item.y + added;
+            let boundary = ceil(anchor / height) * height;
+            var keep = 0.0;
+            if !item.anon && column_avoid(es, item.st, "break-inside", "-webkit-column-break-inside") { keep = item.h; }
+            else if item.ifc && lb_ln_n(es, item) > 0 {
+                let at = lb_ln(es, item);
+                let take = min(lb_ln_n(es, item), column_line_min(es, item.st, "orphans", lb_ln_n(es, item)));
+                keep = es.col_lines[at + take - 1].y1;
+                // More of them than a column holds still start in the next one.
+                if keep > height { keep = if r > 0 { height } else { es.col_lines[at].y1 }; }
+            } else if item.first >= 0 {
+                let child = es.boxes[item.first];
+                if !child.anon && child.out == 0 && child.kind == BX_BLOCK && column_avoid(es, child.st, "break-inside", "-webkit-column-break-inside") {
+                    keep = child.y + child.h;
+                }
+            }
+            if keep > 0.0 && keep <= height && anchor + keep > boundary && boundary > anchor {
+                push = max(push, boundary - anchor);
             }
         }
-        if keep > 0.0 && keep <= height && anchor + keep > boundary && boundary > anchor {
-            added += boundary - anchor;
+        added += push;
+        let base = es.gt[rt + r].base;
+        let top = inset + es.gt[rt + r].pos - expanded;
+        var growth = 0.0;
+        i = rows[r];
+        while i >= 0 {
+            let b = es.gi[i].box;
+            es.boxes[b].y += added;
+            let q = es.boxes[b];
+            if grow[i - s.gm] {
+                // As high as what is in it needs, and not as it was stretched.
+                let _all = lane_expand(es, b, q.y, height, 0.0);
+                let last = es.boxes[es.boxes[lane_content(es, b)].last];
+                let h = lb_pb(es, q) + lb_bb(es, q) + (if q.ifc && lane_content(es, b) == b { es.col_lines[lb_ln(es, q) + lb_ln_n(es, q) - 1].y1 } else { last.y + last.h });
+                es.boxes[b].h = max(q.h, h);
+                growth = max(growth, q.y - added - top + h - base);
+            }
+            i = links[i - s.gm];
         }
-        es.boxes[b].y += added;
-        let q = es.boxes[b];
-        if grow[r] {
-            let growth = lane_expand(es, b, q.y, height, 0.0) - q.h;
-            es.gt[rt + r].base += growth;
-            added += growth;
-            expanded += growth;
+        if growth <= 0.0 { continue; }
+        i = rows[r];
+        while i >= 0 {
+            let b = es.gi[i].box;
+            i = links[i - s.gm];
+            let q = es.boxes[b];
+            let align = self_align(es, s.owner, b, X_ALIGN_SELF, X_ALIGN_ITEMS);
+            if !q.anon && s_auto(es, q.st, X_HEIGHT) && (align == W_STRETCH || align == W_NORMAL) && !column_monolith(es, b) {
+                es.boxes[b].h = max(q.h, base + growth);
+            }
         }
+        es.gt[rt + r].base += growth;
+        added += growth;
+        expanded += growth;
     }
     return added;
 }
@@ -3160,7 +3212,7 @@ recursive fn lay_grid(es: Es&, b: i64, cw: f64, ch: f64) -> f64 {
     }
     if !planned && !stack_y && !stack_x && ch < 0.0 && es.grid_cap > 0.0 && b == es.lane_root &&
         bx_mt(es, b) == 0.0 && py < es.grid_cap && !vertical_context(es, b) &&
-        !column_monolith(es, b) && !clips_content(es, b) && s.nr > 1 {
+        !column_monolith(es, b) && !clips_content(es, b) && (s.nr > 1 || ge > s.gm + 1) {
         let extra = expand_grid_rows(es, s, ge, es.grid_cap, py);
         if extra >= 0.0 { planned = true; total += extra; }
     }

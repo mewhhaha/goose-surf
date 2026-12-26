@@ -782,9 +782,12 @@ struct BoxExt {
     column_tail: bool = false, parallel_columns: bool = false, // aligned cells with independent column overflow
     flex_before: bool = false, flex_after: bool = false, // item break at an outer flex edge
     col_skip: f32 = 0.0,         // deferred float occupying continuation fragments
+    spans: bool = false,        // goes across all columns
+    col_apart: bool = false,    // its overflow is broken apart from what follows it
     col_end: f32 = 0.0,          // last visible content beyond the box in column layout
     before_clip: i32 = -1,       // box starts and ends before this containing block
     col_static: i32 = 0,         // the column that the static position of an absolute box is in
+    spent_h: f64 = -1.0,         // the height left of a box when breaks have used up a part of it (spend_breaks)
     clone_h: f64 = -1.0,         // the height left of a border box that repeats its borders
     col_first: i32 = 0,          // first column occupied by a positioned containing block
     inline_anchor: i32 = -1, // resolved bidi direction of an inline static position
@@ -876,6 +879,7 @@ struct Flt { n: i64 = -1, kx: f64 = 1.0, ky: f64 = 1.0, tx: f64 = 0.0, ty: f64 =
 // A picture in a filter: in es.fx from at, in linear colours or not, and where it shows.
 struct FxR { name: i64, at: i64, lin: bool, hot: bool = false, x0: i64, y0: i64, x1: i64, y1: i64 }
 struct ColUnit {
+    joined: bool = false, // two pieces that are not to be broken between, if that can be helped
     y0: f64, y1: f64, trim_start: f32 = 0.0, trim_end: f32 = 0.0,
     avoid_before: bool = false, avoid_after: bool = false, column_top: bool = false, column_bottom: bool = false,
     forced: bool, row_start: bool = false, soft: bool, collapsed: bool = false, whole: bool = false,
@@ -892,10 +896,13 @@ struct ColCut {
     head: f64 = 0.0, foot: f64 = 0.0, // repeated sections reserved in this column
     clone_head: f64 = 0.0, clone_foot: f64 = 0.0 // the part of those that boxes with cloned decorations take
 }
+// A column as positioned boxes go through them, and where that is on the page.
+struct ColLane { x: f64, y: f64, h: f64 }
 struct ColRun {
     x: f64, y: f64, w: f64, pitch: f64, n: i64, h: f64, final_row: bool,
     gap: f64 = -1.0,         // the gap between it and the row of columns before, if there is one
     nested_flow: f64 = 0.0, // length of the continuous flex layout awaiting outer column breaks
+    in_rows: bool = false,  // its rows end where the outer columns do
 }
 // A piece of a box, from its corner: what is `off` down of the `all` there is.
 struct Slice { x: f64 = 0.0, y: f64 = 0.0, w: f64 = 0.0, h: f64 = 0.0, off: f64 = 0.0, all: f64 = 0.0, columns: i32 = -1, before_clip: i32 = -1, whole: bool = false } // whole: with borders and padding of its own
@@ -1824,6 +1831,9 @@ root struct Es {
     tinfo: TInfo[>..] = [], tcells: GItem[>..] = [], trows: i64[>..] = [], tcols: i64[>..] = [], tedge: TEdge[>..] = [], tlines: f64[>..] = [], tc: TCol[>..] = [],
     col_deep: i64 = 0, col_lines: ColLine[>..] = [], col_atoms: i64[>..] = [], col_runs: ColRun[>..] = [], slices: Slice[>..] = [],
     flex_stacks: FlexStack[>..] = [], stack_base: i64 = 0,
+    lanes: ColLane[>..] = [], set_empty: bool = false, cut_lane: i64 = -1, // the first of them for cut_move, if it's not for even columns
+    apart_now: i64 = -1, apart_n: i64 = 0, balancing: bool = false, // the box whose overflow is cut on its own (move_apart), and how many columns such ones needed
+    nest_h: f64 = 0.0, nest_room: f64 = 0.0, // the outer columns' height for the next column set to lay out, and what is left of the first
     lane_h: f64 = 0.0, grid_cap: f64 = -1.0, lane_root: i64 = -1,
     cut_units: ColUnit[>..] = [], cut_clones: ColClone[>..] = [], clone_path: ColClone[>..] = [], clone_base: i64 = 0, cut_next: bool = false, cuts: ColCut[>..] = [], cut_m: i64 = 0, cut_n: i64 = 0, cut_per_page: i64 = 0, cut_stride: f64 = -1.0, cut_lead: f64 = 0.0, cut_first: f64 = 0.0, cut_last: f64 = 0.0, cut_pitch: f64 = 0.0, cut_top: f64 = 0.0, cut_h: f64 = 0.0,
     has_text_trim: bool = false, has_deco_clone: bool = false, clone_up: i64 = -1, clone_extra: f64 = 0.0, clone_from: f64 = 0.0, clone_edge: f64 = 0.0, clone_foot: f64 = 0.0, has_gap_rules: bool = false,

@@ -176,6 +176,8 @@ recursive fn split_column_blocks(es: Es&, b: i64, root: i64) {
         let child = es.boxes[c];
         if run != b { es.boxes[c].parent = run as i32; }
         if spans_columns(es, c) {
+            let span_ext = bx_ext_at(es, c);
+            es.b_ext[span_ext].spans = true;
             if b != root {
                 let tail = box_new(es, -1, q.node, q.st, BX_BLOCK);
                 es.boxes[tail].parent = q.parent;
@@ -183,7 +185,8 @@ recursive fn split_column_blocks(es: Es&, b: i64, root: i64) {
                 es.boxes[tail].next = q.next;
                 let tail_ext = bx_ext_at(es, tail);
                 es.b_ext[tail_ext].column_used = 0.0;
-                bx_set_part(es, run, tail);
+                // What interrupts an inline box is no piece of its own.
+                if q.anon { es.boxes[tail].anon = true; } else { bx_set_part(es, run, tail); }
                 es.boxes[run].last = prev as i32;
                 if prev < 0 { es.boxes[run].first = -1; }
                 else { es.boxes[prev].next = -1; }
@@ -195,7 +198,7 @@ recursive fn split_column_blocks(es: Es&, b: i64, root: i64) {
                 c = child.next;
                 continue;
             }
-        } else if child.kind == BX_BLOCK && !child.ifc && child.first >= 0 && !child.anon &&
+        } else if child.kind == BX_BLOCK && !child.ifc && child.first >= 0 && (!child.anon || child.node >= 0) &&
                 child.out == 0 && !child.inl && !is_bfc(es, c) && !holds_fixed(es, c) &&
                 !(child.ext >= 0 && es.b_ext[child.ext].column_used >= 0.0) {
             split_column_blocks(es, c, root);
@@ -297,7 +300,8 @@ fn may_cut(es: Es&, c: i64) -> bool {
     }
     // Layout containment stops a descendant from spanning the outer
     // columns, but the containing block can itself break across them.
-    let can_split_block = x.kind == BX_BLOCK && (fieldset || item || column_grid_flow(es, x.parent) || column_grid_rows(es, x.parent) || !is_bfc(es, c) ||
+    let spans = x.ext >= 0 && es.b_ext[x.ext].spans && !in_columns(es, c);
+    let can_split_block = x.kind == BX_BLOCK && (fieldset || item || spans || column_grid_flow(es, x.parent) || column_grid_rows(es, x.parent) || !is_bfc(es, c) ||
         x.out != 0 || !x.anon && (s_kw(es, x.st, X_DISPLAY) == W_FLOW_ROOT ||
         !in_columns(es, c) && contained(es, x.st) & (HOLD_LAYOUT | HOLD_PAINT) != 0));
     if !tbl_part && !grid && x.kind != BX_FLEX && !can_split_block { return false; }
@@ -440,6 +444,54 @@ fn clone_border_box(es: Es&, c: i64, top: f64) {
         b = parent;
     }
 }
+// Does anything in the flow come after c in its columns?
+fn flow_goes_on(es: Es&, c: i64) -> bool {
+    var b = c;
+    while b >= 0 {
+        var n = es.boxes[b].next;
+        while n >= 0 && es.boxes[n].out != 0 { n = es.boxes[n].next; }
+        if n >= 0 { return !spans_columns(es, n); }
+        b = es.boxes[b].parent;
+        if b < 0 || es.boxes[b].kind != BX_BLOCK || es.boxes[b].out != 0 || in_columns(es, b) { return false; }
+    }
+    return false;
+}
+// Moves c, more of whose contents than it has a height for, into columns that
+// break at those contents alone.
+recursive fn move_apart(es: Es&, c: i64, ox: f64, oy: f64, nx: f64, ny: f64) {
+    let ext = es.boxes[c].ext;
+    es.b_ext[ext].col_apart = false;
+    let um = es.cut_units.len;
+    let was = es.apart_now;
+    let pending = es.cut_next;
+    let m = es.cut_m;
+    let n = es.cut_n;
+    es.apart_now = c;
+    es.cut_next = false;
+    cut_box(es, c, oy, true);
+    es.apart_now = was;
+    es.cut_next = pending;
+    let top = oy + es.boxes[c].y;
+    let k = cut_column(es, top);
+    let from = es.cuts[m + k];
+    var end = top;
+    for i in um..es.cut_units.len { end = max(end, es.cut_units[i].y1); es.cut_units[i].avoid_before = es.cut_units[i].avoid_before && i > um; }
+    let at = es.cuts.len;
+    for i in k { let cut = es.cuts[m + i]; es.cuts.push(cut); }
+    if es.cut_lane >= 0 { lane_cuts(es, um, end, es.cut_lane + k, from.head, from.start); }
+    else { let _short = cut_at(es, um, from.start, end, es.cut_h, -1, from.head); }
+    es.cuts[at + k].at = from.at;
+    es.cuts[at + k].trim = from.trim;
+    es.cuts[at + k].forced = from.forced;
+    es.cut_m = at;
+    es.cut_n = es.cuts.len - at;
+    es.apart_n = max(es.apart_n, es.cut_n);
+    cut_move(es, c, ox, oy, nx, ny);
+    es.cut_m = m;
+    es.cut_n = n;
+    es.cuts.resize(at);
+    drop_units(es, um);
+}
 // What of c, whose parent is at oy, has to be kept whole.
 recursive fn cut_box(es: Es&, c: i64, oy: f64, fixed: bool, positioned: bool = false) {
     var x = es.boxes[c];
@@ -454,7 +506,7 @@ recursive fn cut_box(es: Es&, c: i64, oy: f64, fixed: bool, positioned: bool = f
     // constrain where a table can break or reserve their own space.
     if x.kind == BX_COL { return; }
     if x.kind == BX_TEXT || x.kind == BX_BR || x.out >= 3 && !positioned || x.inl && x.out == 0 { return; }
-    if x.ext >= 0 { es.b_ext[x.ext].col_end = 0.0; }
+    if x.ext >= 0 { es.b_ext[x.ext].col_end = 0.0; es.b_ext[x.ext].col_apart = false; }
     let top = oy + x.y;
     let broken = !x.anon && es.styles[x.st].broken;
     let before = broken && !(fixed && x.ext >= 0 && es.b_ext[x.ext].flex_before);
@@ -493,13 +545,13 @@ recursive fn cut_box(es: Es&, c: i64, oy: f64, fixed: bool, positioned: bool = f
         }
         // A nested column set establishes a formatting context, but
         // its whole height is not a minimum for the enclosing columns.
-        if lb_cr_n(es, x) == 1 && !es.cut_units[m].whole {
+        if (lb_cr_n(es, x) == 1 || lb_cr_n(es, x) > 1 && es.col_runs[lb_cr(es, x)].in_rows) && !es.cut_units[m].whole {
             let _w0, flow = column_stream(es, c);
             let avoid, _w = kept_of(es, x.st, "break-inside", "-webkit-column-break-inside", "page-break-inside", false);
             // With several inner columns an avoid-break child can
             // move the group to a fresh outer column. In one column
             // there is no inner break to avoid.
-            var split = x.ifc || es.col_runs[lb_cr(es, x)].nested_flow > 0.0 && x.first != x.last;
+            var split = x.ifc || es.col_runs[lb_cr(es, x)].in_rows || es.col_runs[lb_cr(es, x)].nested_flow > 0.0 && x.first != x.last;
             if flow > 0.0 {
                 let lanes, _width = columns_used(es, x.st, x.w - hedge(es, c));
                 split = lanes == 1 || may_cut(es, x.first);
@@ -587,18 +639,33 @@ recursive fn cut_box(es: Es&, c: i64, oy: f64, fixed: bool, positioned: bool = f
             // Room that a height leaves between them can be.
             let spare = !x.anon && !s_auto(es, x.st, X_HEIGHT) && x.kind == BX_BLOCK &&
                 es.cut_units[l].y1 < end - lb_pb(es, x) - lb_bb(es, x) - 0.01;
-            if !spare && lb_pb(es, x) + lb_bb(es, x) > 0.0 && (!fixed || !es.cut_units[l].whole ||
+            if !spare && lb_pb(es, x) + lb_bb(es, x) > 0.0 && (!fixed || !es.cut_units[l].whole || !es.cut_units[l].monolith && x.kind == BX_BLOCK && es.lane_h > 0.0 && end - es.cut_units[l].y0 <= es.lane_h ||
                     es.cut_units[l].monolith && !x.anon && column_clone(es, x.st)) {
                 es.cut_units[l].y1 = max(es.cut_units[l].y1, end);
             }
             let constrained = x.kind == BX_FLEX && !s_auto(es, x.st, X_HEIGHT);
             let clipped = clips_content(es, c) && !visible_axis(es, c, X_OVERFLOW_Y);
+            var apart = fixed && !positioned && !clipped && x.kind == BX_BLOCK && x.out == 0 && !x.anon && !x.vertical_stack &&
+                !s_auto(es, x.st, X_HEIGHT) && !es.paginating && c != es.apart_now && es.cut_clones.len == 0 && flow_goes_on(es, c);
+            if apart {
+                var low = end;
+                for k in m..es.cut_units.len {
+                    if es.cut_units[k].monolith || es.cut_units[k].table >= 0 { apart = false; break; }
+                    low = max(low, es.cut_units[k].y1);
+                }
+                if low < end + 0.5 { apart = false; }
+            }
             var max_y = top;
             var continuation = top;
             var kept = m;
             for k in m..es.cut_units.len {
                 var u = es.cut_units[k];
                 if clipped && u.y0 >= end { continue; }
+                if apart {
+                    if k > m && u.y0 >= end - 0.01 { continue; }
+                    // What can't be broken takes the box along from its top.
+                    if u.soft || u.y0 > top + 0.01 { u.y1 = max(u.y0, min(u.y1, end)); }
+                }
                 if clipped {
                     u.y1 = min(u.y1, end);
                     if u.table >= 0 && (u.clip_end < 0.0 || u.clip_end > end) { u.clip_end = end as f32; }
@@ -640,6 +707,11 @@ recursive fn cut_box(es: Es&, c: i64, oy: f64, fixed: bool, positioned: bool = f
                 kept += 1;
             }
             es.cut_units.resize(kept);
+            if apart {
+                let ext = bx_ext_at(es, c);
+                es.b_ext[ext].col_apart = true;
+                es.cut_next = false;
+            }
             // Nor do borders past the end of a clipped box repeat.
             if clipped {
                 for i in clone..es.cut_clones.len {
@@ -649,7 +721,7 @@ recursive fn cut_box(es: Es&, c: i64, oy: f64, fixed: bool, positioned: bool = f
             }
             // An item starting exactly at the border can still
             // produce a zero-height continuation of its parent.
-            if (constrained || continuation >= end) && continuation > top {
+            if !apart && (constrained || continuation >= end) && continuation > top {
                 let ext = bx_ext_at(es, c);
                 es.b_ext[ext].col_end = (continuation - top) as f32;
             }
@@ -658,7 +730,7 @@ recursive fn cut_box(es: Es&, c: i64, oy: f64, fixed: bool, positioned: bool = f
             if constrained && l > m && s_len(es, x.st, X_ROW_GAP, x.h) == 0.0 {
                 es.cut_units.push(ColUnit { y0: top, y1: end, forced: false, soft: true });
             } else if end > max_y + 0.01 && !(fixed && column_row_trailing_margin(es, c, max_y - top)) {
-                if fixed || end - max_y > column_last_margin(es, x) + 0.01 { cut_unit(es, max_y, end, true); }
+                if fixed && x.kind != BX_BLOCK || end - max_y > column_last_margin(es, x) + 0.01 { cut_unit(es, max_y, end, true); }
             }
         }
     }
@@ -672,6 +744,22 @@ recursive fn cut_box(es: Es&, c: i64, oy: f64, fixed: bool, positioned: bool = f
             // the border. Anchor the break to the caption itself.
             if x.y == lb_cap_t(es, table) + inset { es.cut_units[m].y0 = oy + lb_cap_t(es, table); }
         }
+    }
+    // Its first borders and padding aren't broken.
+    let lead = if x.kind == BX_BLOCK && x.edges >= 0 { lb_pt(es, x) + lb_bt(es, x) } else { 0.0 };
+    if lead > 0.0 && !positioned && !es.paginating && es.cut_clones.len == 0 && lead < x.h && es.cut_units.len > m &&
+        es.cut_units[m].soft && !es.cut_units[m].independent && es.cut_units[m].table < 0 && abs_f(es.cut_units[m].y0 - top) < 0.01 && es.cut_units[m].y1 > top + lead {
+        var rest = es.cut_units[m];
+        es.cut_units[m].y1 = top + lead;
+        es.cut_units[m].soft = false;
+        rest.y0 = top + lead;
+        rest.forced = false;
+        rest.avoid_before = false;
+        es.cut_units[m].avoid_after = false;
+        var i = es.cut_units.len;
+        es.cut_units.push(rest);
+        while i > m + 1 { es.cut_units[i] = es.cut_units[i - 1]; i -= 1; }
+        es.cut_units[m + 1] = rest;
     }
     if es.cut_units.len > m {
         if fixed && x.kind == BX_FLEX && may_cut(es, c) { flex_column_edges(es, c, top); }
@@ -687,6 +775,16 @@ recursive fn cut_box(es: Es&, c: i64, oy: f64, fixed: bool, positioned: bool = f
         let edge = top - lb_mt(es, x);
         es.cut_units[m].y0 = edge;
         es.cut_units[m].y1 = max(edge, es.cut_units[m].y1);
+    }
+    // What a page asks to break doesn't take the margin after it away.
+    else if es.cut_units.len > m && es.cut_units[m].forced && !positioned && x.out == 0 && !x.inl && x.parent >= 0 &&
+        es.boxes[x.parent].kind == BX_BLOCK && !es.boxes[x.parent].ifc && x.kind != BX_REPL && !es.paginating {
+        let margin = collapsed_top(es, c, es.boxes[x.parent].w - hedge(es, x.parent as i64));
+        if margin != 0.0 {
+            es.cut_units[m].y0 = top - margin;
+            es.cut_units[m].y1 = max(top - margin, es.cut_units[m].y1);
+            if margin < 0.0 { let ext = bx_ext_at(es, c); es.b_ext[ext].flex_margin_break = true; }
+        }
     }
     // The forced cut consumes the space left by the preceding row.
     if fixed && before && x.ext >= 0 && es.cut_units.len > m && es.cut_units[m].forced &&
@@ -1097,7 +1195,17 @@ recursive fn cut_inside(es: Es&, b: i64, top: f64, fixed: bool) {
                 }
                 // A vertical stack taller than a column can make
                 // progress without moving every lane to the next one.
-                let split = g.fill_y && fixed && es.lane_h > 0.0 && es.gsz[at + 1] > es.lane_h;
+                var split = g.fill_y && fixed && es.lane_h > 0.0 && es.gsz[at + 1] > es.lane_h;
+                // Nothing keeps a row together that no item is in.
+                if !split && es.gsz[at + 1] > 0.0 {
+                    var held = x.first;
+                    while held >= 0 {
+                        let q = es.boxes[held];
+                        if q.out == 0 && q.y < es.gsz[at] + es.gsz[at + 1] - 0.01 && q.y + q.h > es.gsz[at] + 0.01 { break; }
+                        held = q.next;
+                    }
+                    split = held < 0;
+                }
                 cut_unit(es, y, y + es.gsz[at + 1], split);
                 let flags = es.gsz[at + 2] as! i64;
                 let unit = es.cut_units.len - 1;
@@ -1115,7 +1223,9 @@ recursive fn cut_inside(es: Es&, b: i64, top: f64, fixed: bool) {
     if x.ifc && lb_ln_n(es, x) > 0 {
         // An anonymous wrapper following a block in an inline resumes
         // the paragraph. Its first line can fill the previous column.
-        let n = lb_ln_n(es, x);
+        var n = lb_ln_n(es, x);
+        // The last can be there for floats only.
+        while n > 1 && es.col_lines[lb_ln(es, x) + n - 1].y1 - es.col_lines[lb_ln(es, x) + n - 1].y0 <= 0.0 { n -= 1; }
         let head = x.first;
         let first = if x.anon && head >= 0 && es.boxes[head].kind == BX_INLINE && es.boxes[head].node >= 0 {
             es.nodes[es.boxes[head].node].box
@@ -1208,7 +1318,7 @@ fn join_column_runs(es: Es&, um: i64, room: f64) {
             if !u.soft || u.monolith || abs_f(prev.y1 - u.y0) > 0.01 || u.y0 - prev.y0 >= room - 0.01 { continue; }
             until = min(until, u.y0 + 0.03);
         }
-        es.cut_units.push(ColUnit { y0: prev.y0, y1: until, forced: false, soft: false });
+        es.cut_units.push(ColUnit { y0: prev.y0, y1: until, forced: false, soft: false, joined: true });
     }
 }
 // Where columns h tall begin, of contents from s0 to s1: onto es.cuts. How
@@ -1375,10 +1485,17 @@ fn cut_at(es: Es&, um: i64, s0: f64, s1: f64, height: f64, limit_at: i64 = -1, i
                     if q.unit >= um && clone_open(q, brk) && q.y1 > full + eps { short = min(short, q.y1 - full); }
                 }
             }
-            while moved {
+            // First without what is only to be kept together if it can be.
+            let whole_brk = brk;
+            var apart_brk = -1.0;
+            var joins = false;
+            for i in um..es.cut_units.len { if es.cut_units[i].joined { joins = true; break; } }
+            while moved || joins && apart_brk < 0.0 {
+                if !moved { apart_brk = brk; brk = whole_brk; }
                 moved = false;
                 for i in um..es.cut_units.len {
                     let u = es.cut_units[i];
+                    if u.joined && joins && apart_brk < 0.0 { continue; }
                     if u.independent || u.soft && !(u.monolith && u.y1 - u.y0 > h + eps) { continue; }
                     if u.y0 >= brk - eps || u.y1 <= brk + eps { continue; }
                     if u.y0 <= s + eps { continue; }
@@ -1402,6 +1519,13 @@ fn cut_at(es: Es&, um: i64, s0: f64, s1: f64, height: f64, limit_at: i64 = -1, i
                 for i in 0..es.cut_clones.len {
                     let q = es.cut_clones[i];
                     if q.unit >= um && q.y0 > s + eps && brk > q.y0 + eps && brk <= q.y0 + q.before + eps { brk = q.y0; moved = true; }
+                }
+            }
+            if joins && brk < apart_brk - eps && !es.balancing {
+                // No place keeps all of it: then as much as fits stays.
+                for i in um..es.cut_units.len {
+                    let u = es.cut_units[i];
+                    if u.joined && u.y0 < brk - eps && u.y1 > brk + eps { brk = apart_brk; break; }
                 }
             }
         }
@@ -1472,11 +1596,13 @@ fn column_offset(pitch: f64, k: i64) -> f64 {
 }
 // In paged media the column progression wraps at the page edge.
 fn column_x(es: const Es&, k: i64) -> f64 {
+    if es.cut_lane >= 0 { return es.lanes[es.cut_lane + k].x - es.lanes[es.cut_lane].x; }
     let i = if es.cut_per_page > 0 { k % es.cut_per_page } else { k };
     return column_offset(es.cut_pitch, i);
 }
 fn column_y(es: const Es&, k: i64) -> f64 {
     let y = es.cut_top + es.cuts[es.cut_m + k].head;
+    if es.cut_lane >= 0 { return y + es.lanes[es.cut_lane + k].y - es.lanes[es.cut_lane].y; }
     if es.cut_per_page <= 0 { return y; }
     let row = k / es.cut_per_page;
     if es.cut_stride < 0.0 { return y + (row as f64) * es.cut_h; }
@@ -1484,6 +1610,7 @@ fn column_y(es: const Es&, k: i64) -> f64 {
 }
 // How much of the contents column k has room for.
 fn column_tall(es: const Es&, k: i64) -> f64 {
+    if es.cut_lane >= 0 { return es.lanes[es.cut_lane + k].h; }
     if es.cut_per_page <= 0 || es.cut_stride < 0.0 { return es.cut_h; }
     let row = k / es.cut_per_page;
     return if row == (es.cut_n - 1) / es.cut_per_page { es.cut_last } else if row == 0 { es.cut_first } else { es.cut_h };
@@ -1870,10 +1997,10 @@ fn column_float_space(es: Es&, f: i64, py: f64, height: f64) {
 // A break before an indivisible child uses the remaining space
 // in the current column. It counts against a fixed parent height.
 // Children past that height overflow alongside the next sibling.
+// This is for flexboxes. spend_breaks does it for blocks and grids.
 fn column_stack_advance(es: Es&, b: i64, height: f64, start: f64) -> f64 {
     let q = es.boxes[b];
-    if q.first < 0 || q.anon || q.ifc || q.h <= height || start < 0.0 ||
-        (q.kind != BX_BLOCK && q.kind != BX_FLEX && q.kind != BX_GRID) ||
+    if q.first < 0 || q.anon || q.ifc || q.h <= height || start < 0.0 || q.kind != BX_FLEX ||
         s_auto(es, q.st, X_HEIGHT) || !may_cut(es, b) || vedge(es, b) != 0.0 { return 0.0; }
     var filled = start - floor(start / height) * height;
     var end = 0.0;
@@ -2055,6 +2182,8 @@ fn column_flex_breaks(es: Es&, b: i64, height: f64, start: f64) -> f64 {
 // the next sibling starts after the last copy, including partial columns.
 fn reserve_column_edges(es: Es&, b: i64, py: f64, height: f64) -> f64 {
     var extra = 0.0;
+    var lost = 0.0;
+    var before: i64 = -1;
     var c = es.boxes[b].first;
     while c >= 0 {
         let q = es.boxes[c];
@@ -2064,6 +2193,11 @@ fn reserve_column_edges(es: Es&, b: i64, py: f64, height: f64) -> f64 {
             if lb_cr_n(es, q) == 1 && es.col_runs[lb_cr(es, q)].nested_flow > 0.0 {
                 if q.first != q.last { extra += nested_sibling_height(es, c, height, q.y + extra - py); }
                 else { extra += nested_flex_height(es, c, height, q.y + extra - py); }
+            }
+            else {
+                lost += break_room(es, c, before, height, q.y + extra - py + lost);
+                extra += nested_sets(es, c, height, q.y + extra - py + lost);
+                before = c;
             }
             if q.kind == BX_FLEX { extra += column_flex_breaks(es, c, height, q.y + extra - py); }
             if q.kind == BX_BLOCK && q.first >= 0 && q.first == q.last && !q.anon && !s_auto(es, q.st, X_HEIGHT) {
@@ -2091,6 +2225,234 @@ fn reserve_column_edges(es: Es&, b: i64, py: f64, height: f64) -> f64 {
         c = q.next;
     }
     return extra;
+}
+// The space a break leaves in a column counts for the height of a box that has
+// a given one. Makes the first such box in b as much less high as it's broken
+// into the columns there are now, and moves up what follows it.
+// Answers if there was one, and how much less high b is.
+recursive fn spend_breaks(es: Es&, b: i64, oy: f64, end: f64) -> bool, f64 {
+    let q = es.boxes[b];
+    if q.out != 0 || q.ifc && q.anon || q.kind != BX_BLOCK && q.kind != BX_GRID || q.vertical_stack || !may_cut(es, b) || lb_cr_n(es, q) > 0 { return false, 0.0; }
+    let top = oy + q.y;
+    let k = cut_column(es, top);
+    let z = cut_column(es, top + q.h - 0.02);
+    // What is beyond the box that holds it is beside what follows that.
+    if z <= k || top + q.h > end + 0.01 { return false, 0.0; }
+    for j in k..z + 1 { if es.cuts[es.cut_m + j].head > 0.0 || es.cuts[es.cut_m + j].foot > 0.0 { return false, 0.0; } }
+    // An item fills a row that doesn't grow with it.
+    var row = false;
+    if q.parent >= 0 && es.boxes[q.parent].kind == BX_GRID && q.ifc && lb_ln_n(es, q) > 0 {
+        row = q.h < es.col_lines[lb_ln(es, q) + lb_ln_n(es, q) - 1].y1 - 0.5;
+    }
+    let done = q.ext >= 0 && es.b_ext[q.ext].spent_h == q.h;
+    let given = !q.anon && !done && (!s_auto(es, q.st, X_HEIGHT) && !s_pct(es, q.st, X_HEIGHT) || row);
+    if given && !column_clone(es, q.st) {
+        var left = q.h;
+        var y = top;
+        for j in k..z {
+            let at = es.cuts[es.cut_m + j];
+            let next = es.cuts[es.cut_m + j + 1];
+            let room = at.start + column_tall(es, j) - at.head - y;
+            if left <= room + 0.01 { break; }
+            left -= max(room, next.at - y);
+            y = next.at;
+        }
+        let h = max(0.0, y - top + left);
+        if h < q.h - 0.02 {
+            es.boxes[b].h = h;
+            let ext = bx_ext_at(es, b);
+            es.b_ext[ext].spent_h = h;
+            return true, q.h - h;
+        }
+    }
+    if q.ifc { return false, 0.0; }
+    var c = q.first;
+    while c >= 0 {
+        let next = es.boxes[c].next;
+        let found, less = spend_breaks(es, c, top, if q.kind == BX_GRID { 1.0e18 } else { top + q.h });
+        if found {
+            if less > 0.0 && q.kind == BX_BLOCK {
+                move_up(es, next, less);
+                if !given && !done { es.boxes[b].h -= less; return true, less; }
+            }
+            return true, 0.0;
+        }
+        c = next;
+    }
+    return false, 0.0;
+}
+fn move_up(es: Es&, from: i64, by: f64) {
+    var c = from;
+    while c >= 0 {
+        let x = es.boxes[c];
+        if x.out >= 3 { bx_set_suy(es, c, lb_suy(es, x) - by); } else { es.boxes[c].y -= by; }
+        c = x.next;
+    }
+}
+// What a break asked for between two boxes leaves of a column.
+fn break_room(es: Es&, b: i64, before: i64, height: f64, y: f64) -> f64 {
+    if before < 0 { return 0.0; }
+    let _a, start = column_edge_break(es, b, true, true);
+    let _b, end = column_edge_break(es, before, false, true);
+    if !start && !end && !forced_at(es, b, true) && !forced_at(es, before, false) { return 0.0; }
+    let into = row_part(y, height);
+    return if into > 0.01 { height - into } else { 0.0 };
+}
+fn forced_at(es: Es&, b: i64, before: bool) -> bool {
+    let q = es.boxes[b];
+    if q.anon || q.st < 0 || !es.styles[q.st].broken { return false; }
+    return if before { says_column(es, q.st, "break-before", "-webkit-column-break-before", "break-before") }
+        else { says_column(es, q.st, "break-after", "-webkit-column-break-after", "break-after") };
+}
+// Column sets in the columns of another, `start` down its flow. When they don't
+// fit, they are laid out again in rows that end where the outer columns do.
+// Answers how much higher b is for it.
+recursive fn nested_sets(es: Es&, b: i64, height: f64, start: f64) -> f64 {
+    let q = es.boxes[b];
+    let set = in_columns(es, b);
+    if q.kind != BX_BLOCK || q.ifc && !set || q.anon || q.vertical_stack || q.out != 0 || es.col_deep > 3 || !set && !s_auto(es, q.st, X_HEIGHT) ||
+        !s_auto(es, q.st, X_MIN_HEIGHT) || !s_auto(es, q.st, X_MAX_HEIGHT) || column_monolith(es, b) || column_clone(es, q.st) || spans_columns(es, b) { return 0.0; }
+    if !set {
+        var extra = 0.0;
+        var lost = 0.0;
+        var before: i64 = -1;
+        var c = q.first;
+        while c >= 0 {
+            let x = es.boxes[c];
+            es.boxes[c].y += extra;
+            if x.out == 0 {
+                lost += break_room(es, c, before, height, start + x.y + extra + lost);
+                extra += nested_sets(es, c, height, start + x.y + extra + lost);
+                before = c;
+            }
+            c = x.next;
+        }
+        es.boxes[b].h += extra;
+        return extra;
+    }
+    if q.first < 0 || lb_cr_n(es, q) == 0 || es.col_runs[lb_cr(es, q)].nested_flow > 0.0 { return 0.0; }
+    let fill, _f = kept_of(es, q.st, "column-fill", "-webkit-column-fill", "column-fill", false);
+    let full = fill >= 0 && str_eq_ascii(es, fill, "auto");
+    let own = !s_auto(es, q.st, X_HEIGHT);
+    let _w, flow = column_stream(es, b);
+    if flow > 0.0 && (own || !full) { return 0.0; }
+    if column_avoid(es, q.st, "break-inside", "-webkit-column-break-inside") { return 0.0; }
+    let top = lb_bt(es, q) + lb_pt(es, q);
+    var room = height - row_part(start + top, height);
+    if q.h - top <= room && (own || !full || es.col_runs[lb_cr(es, q)].n <= 1) { return 0.0; }
+    // Without room for anything of it, all of it goes to the next column.
+    var gap = 0.0;
+    if room < height && start > 0.01 && !column_avoid(es, q.st, "break-before", "-webkit-column-break-before") {
+        let need = first_need(es, b, height - top);
+        if need > room + 0.01 { gap = height - row_part(start, height); room = height - top; }
+    }
+    es.boxes[b].y += gap;
+    es.nest_h = height;
+    es.nest_room = room;
+    lay(es, b, q.w, -1.0, -1.0);
+    es.nest_h = 0.0;
+    return gap + es.boxes[b].h - q.h;
+}
+// How far down what's in b the first place is where it can break.
+recursive fn first_need(es: Es&, b: i64, height: f64) -> f64 {
+    let q = es.boxes[b];
+    if q.ifc {
+        let n = lb_ln_n(es, q);
+        if n == 0 { return 0.0; }
+        let at = lb_ln(es, q);
+        let first = es.col_lines[at];
+        // As many lines as have to be together, if a column has room for them.
+        var keep = min(n, column_line_min(es, q.st, "orphans", n));
+        if n < keep + column_line_min(es, q.st, "widows", n) { keep = n; }
+        let all = es.col_lines[at + keep - 1].y1 - first.y0;
+        return if all <= height + 0.01 { all } else { first.y1 - first.y0 };
+    }
+    var c = q.first;
+    while c >= 0 && es.boxes[c].out != 0 { c = es.boxes[c].next; }
+    if c < 0 { return 0.0; }
+    let x = es.boxes[c];
+    if spans_columns(es, c) { return 0.0; }
+    if !may_cut(es, c) { return x.h; }
+    if x.kind != BX_BLOCK { return 0.0; }
+    let need = first_need(es, c, height);
+    return if need > 0.0 { need + lb_bt(es, x) + lb_pt(es, x) } else { 0.0 };
+}
+// Moves what is in b, a column set in rows, into the outer columns it's broken
+// into. Its boxes are in pieces already, each of them within an outer column.
+recursive fn rows_shift(es: Es&, b: i64, ox: f64, oy: f64, nx: f64, ny: f64) {
+    let x = es.boxes[b];
+    if x.ifc {
+        var top = -1.0;
+        var bottom = -1.0;
+        for i in lb_ln(es, x)..lb_ln(es, x) + lb_ln_n(es, x) {
+            let l = es.col_lines[i];
+            let y = oy + l.y0 + l.placed_y;
+            let k = cut_column(es, y);
+            let dx = ox + column_x(es, k) - nx;
+            let dy = oy - cut_origin(es, k, y) + column_y(es, k) - ny;
+            es.col_lines[i].placed_y += dy;
+            if l.baseline >= 0.0 {
+                let at = l.baseline + l.placed_y + dy;
+                if top < 0.0 || at < top { top = at; }
+                bottom = max(bottom, at);
+            }
+            shift_column_line(es, l, dx, dy);
+        }
+        if top >= 0.0 { bx_set_b0(es, b, top); bx_set_b1(es, b, bottom); }
+    }
+    var c = x.first;
+    let set = lb_cr_n(es, x) > 0;
+    while c >= 0 {
+        // What spans the columns isn't broken into them, but can be here.
+        if set && spans_columns(es, c) { cut_move(es, c, ox, oy, nx, ny); }
+        else { rows_move(es, c, ox, oy, nx, ny); }
+        c = es.boxes[c].next;
+    }
+    if !x.ifc { column_baselines(es, b); }
+}
+recursive fn rows_move(es: Es&, c: i64, ox: f64, oy: f64, nx: f64, ny: f64) {
+    let x = es.boxes[c];
+    if x.kind == BX_INLINE {
+        var child = x.first;
+        while child >= 0 { rows_move(es, child, ox, oy, nx, ny); child = es.boxes[child].next; }
+        return;
+    }
+    if x.kind == BX_TEXT || x.kind == BX_BR || x.inl && x.out == 0 { return; }
+    if x.out >= 3 {
+        let y = oy + lb_suy(es, x);
+        let k = cut_column(es, y);
+        bx_set_sux(es, c, ox + lb_sux(es, x) + column_x(es, k) - nx);
+        bx_set_suy(es, c, y - cut_origin(es, k, y) + column_y(es, k) - ny);
+        return;
+    }
+    let fx = ox + x.x;
+    let fy = oy + x.y;
+    let first = lb_sl(es, x);
+    let count = lb_sl_n(es, x);
+    var mx = 1.0e18;
+    var my = 1.0e18;
+    var right = -1.0e18;
+    var low = -1.0e18;
+    for i in max(1, count) {
+        let s = if count > 0 { es.slices[first + i] } else { Slice { w: x.w, h: x.h } };
+        let y = fy + s.y;
+        let k = cut_column(es, y);
+        let sx = fx + s.x + column_x(es, k);
+        let sy = y - cut_origin(es, k, y) + column_y(es, k);
+        if count > 0 { es.slices[first + i].x = sx; es.slices[first + i].y = sy; }
+        mx = min(mx, sx);
+        my = min(my, sy);
+        right = max(right, sx + s.w);
+        low = max(low, sy + s.h);
+    }
+    if count > 0 {
+        for i in first..first + count { es.slices[i].x -= mx; es.slices[i].y -= my; }
+        es.boxes[c].w = right - mx;
+        es.boxes[c].h = low - my;
+    }
+    es.boxes[c].x = mx - nx;
+    es.boxes[c].y = my - ny;
+    rows_shift(es, c, fx, fy, mx, my);
 }
 // Each full group consumes one outer column. Its first row only
 // has the remaining height below earlier siblings.
@@ -2355,6 +2717,7 @@ fn column_stream(es: Es&, b: i64) -> f64, f64 {
     let child = es.boxes[c];
     let run = es.col_runs[lb_cr(es, q)];
     if run.nested_flow > 0.0 { return child.w, run.nested_flow; }
+    if run.in_rows { return 0.0, 0.0; }
     if child.kind != BX_BLOCK || child.first >= 0 || child.out != 0 || child.y != 0.0 ||
         child.anon || column_monolith(es, c) || column_clone(es, child.st) { return 0.0, 0.0; }
     if lb_sl_n(es, child) > 0 {
@@ -2723,6 +3086,10 @@ recursive fn cut_move(es: Es&, c: i64, ox: f64, oy: f64, nx: f64, ny: f64, posit
     }
     let fx = ox + x.x;
     let fy = oy + x.y;
+    if x.ext >= 0 && es.b_ext[x.ext].col_apart && es.cut_per_page <= 0 {
+        let k = cut_column(es, fy);
+        if k == 0 || es.cuts[es.cut_m + k].head == 0.0 { move_apart(es, c, ox, oy, nx, ny); return; }
+    }
     let at_margin = force_margin || x.ext >= 0 && es.b_ext[x.ext].flex_margin_break;
     var k = cut_column(es, if at_margin { fy - min(lb_mt(es, x), 0.0) } else { fy });
     // An empty containing block, flex item or monolith fits at the
@@ -2736,6 +3103,14 @@ recursive fn cut_move(es: Es&, c: i64, ox: f64, oy: f64, nx: f64, ny: f64, posit
         k -= 1;
     }
     let parent = x.parent;
+    // A negative margin pulls a box up in the column that the one before
+    // it ends in, and not into an earlier one.
+    if x.out == 0 && !x.inl && x.edges >= 0 && lb_mt(es, x) < 0.0 && parent >= 0 && es.boxes[parent].kind == BX_BLOCK && !es.paginating {
+        var before = es.boxes[parent].first;
+        var end = -1.0;
+        while before >= 0 && before != c { let p = es.boxes[before]; if p.out == 0 { end = fy - lb_mt(es, x); } before = p.next; }
+        if end > fy { k = max(k, cut_column(es, end - 0.02)); }
+    }
     // Negative margins can paint above the cell's first fragment,
     // but cannot put its contents into an earlier column.
     if fy < oy && x.out == 0 && parent >= 0 {
@@ -2949,6 +3324,11 @@ recursive fn cut_move(es: Es&, c: i64, ox: f64, oy: f64, nx: f64, ny: f64, posit
             es.boxes[c].h = room;
         }
     }
+    if z == k && cut && x.kind == BX_BLOCK {
+        // Nor does the margin of its last child go on past a column.
+        let over = my + x.h - column_y(es, k) - column_tall(es, k);
+        if over > 0.0 && over <= column_last_margin(es, x) + 0.01 { es.boxes[c].h -= over; }
+    }
     if column_parallel(es, parent) { column_row_slices(es, c, fy, k); }
     es.boxes[c].x = mx - nx;
     es.boxes[c].y = my - ny;
@@ -2957,6 +3337,14 @@ recursive fn cut_move(es: Es&, c: i64, ox: f64, oy: f64, nx: f64, ny: f64, posit
         bx_set_sl_n(es, c, 1);
         es.slices.push(Slice { x: 0.0, y: 0.0, w: x.w, h: x.h, off: 0.0, all: x.h });
         if nested_block(es, c) { return; }
+    }
+    if z > k && lb_cr_n(es, x) > 0 && es.col_runs[lb_cr(es, x)].in_rows {
+        rows_shift(es, c, fx, fy, mx, my);
+        let first = lb_sl(es, es.boxes[c]);
+        for i in lb_sl_n(es, es.boxes[c]) {
+            es.slices[first + i].columns = (if i < lb_cr_n(es, x) { es.col_runs[lb_cr(es, x) + i].n } else { 0 }) as! i32;
+        }
+        return;
     }
     if z > k && x.ifc && lb_cr_n(es, x) == 1 && lb_ln_n(es, x) > 0 && !x.vertical_stack {
         nested_lines(es, c);
@@ -2977,14 +3365,15 @@ recursive fn cut_move(es: Es&, c: i64, ox: f64, oy: f64, nx: f64, ny: f64, posit
     }
 }
 // Sizing and placement must use the same set of column fragments.
-fn positioned_column_root(es: Es&, cb: i64) -> i64 {
+// With `any` also one that isn't a single row of even columns (column_lanes).
+fn positioned_column_root(es: Es&, cb: i64, any: bool = false, turned: bool = false) -> i64 {
     var b = es.boxes[cb].parent;
-    while b >= 0 && bx_cr_n(es, b) == 0 { b = es.boxes[b].parent; }
+    while b >= 0 && bx_cr_n(es, b) == 0 && !(any && in_columns(es, b)) { b = es.boxes[b].parent; }
     if b < 0 { return -1; }
     let p = es.boxes[b];
     // If the column set is itself fragmented, its run is in the
     // unfragmented coordinate space. Keep the enclosing slices.
-    if p.vertical_stack || lb_cr_n(es, p) != 1 || lb_sl_n(es, p) > 1 { return -1; }
+    if p.vertical_stack != turned || !any && (lb_cr_n(es, p) != 1 || lb_sl_n(es, p) > 1) { return -1; }
     // An absolute box placed in something around the column set isn't
     // broken into its columns, and neither is what is placed in that box
     // or in one that can't be broken.
@@ -2992,9 +3381,8 @@ fn positioned_column_root(es: Es&, cb: i64) -> i64 {
     while at != b {
         if column_monolith(es, at) || es.boxes[at].parent == b && spans_columns(es, at) { return -1; }
         let apart = es.boxes[at].out >= 3;
-        let holder = if apart { positioned_holder(es, at) } else { es.boxes[at].parent };
-        while at != b && at != holder { at = es.boxes[at].parent; }
-        if at == b && (apart || holder != b) { return -1; }
+        at = if apart { positioned_holder(es, at) } else { es.boxes[at].parent };
+        if at < 0 || at == b && apart { return -1; }
     }
     return b;
 }
@@ -3017,13 +3405,19 @@ fn column_of(es: const Es&, c: i64) -> i64 { return if es.boxes[c].ext >= 0 { es
 // An absolute box that c is in, and that isn't what c is placed in.
 fn positioned_between(es: const Es&, c: i64, holder: i64) -> i64 {
     var b = es.boxes[c].parent;
-    while b >= 0 && b != holder { if es.boxes[b].out >= 3 { return b; } b = es.boxes[b].parent; }
+    while b >= 0 && b != holder && split_inline_owner(es, b) != holder { if es.boxes[b].out >= 3 { return b; } b = es.boxes[b].parent; }
     return -1;
 }
 fn positioned_holder(es: const Es&, c: i64) -> i64 {
     let fixed = es.boxes[c].out == 4;
-    var b = es.boxes[c].parent;
-    while b >= 0 && !(!fixed && positioned(es, b) || holds_fixed(es, b)) { b = es.boxes[b].parent; }
+    var b = es.boxes[c].parent as i64;
+    while b >= 0 {
+        // What interrupts an inline box is still in it.
+        let owner = split_inline_owner(es, b);
+        let at = if owner >= 0 { owner } else { b };
+        if !fixed && positioned(es, at) || holds_fixed(es, at) { return at; }
+        b = es.boxes[b].parent;
+    }
     return b;
 }
 fn block_column_inset(es: Es&, c: i64, cb: i64) -> bool {
@@ -3124,6 +3518,281 @@ recursive fn positioned_columns(es: Es&, c: i64, cb: i64, y: f64, previous: i64)
     es.boxes[c].y += dy;
     es.cuts.resize(cm);
     drop_units(es, um);
+}
+// Do the positioned boxes in cb go through columns that are in more than one
+// row, or in other columns? Answers the column set, or -1.
+fn laned_root(es: Es&, cb: i64, always: bool = false) -> i64 {
+    if es.paginating || es.col_runs.len == 0 && !es.set_empty { return -1; }
+    let b = positioned_column_root(es, cb, true);
+    if b < 0 || column_monolith(es, cb) || vertical_context(es, b) || vertical_context(es, cb) { return -1; }
+    let p = es.boxes[b];
+    if lb_cr_n(es, p) == 1 && es.col_runs[lb_cr(es, p)].nested_flow > 0.0 { return -1; }
+    if !always && lb_cr_n(es, p) == 1 && lb_sl_n(es, p) <= 1 && es.col_runs[lb_cr(es, p)].final_row && positioned_column_root(es, b, true) < 0 { return -1; }
+    return b;
+}
+// The set of vertical columns that cb and what is positioned in it go through.
+fn turned_root(es: Es&, cb: i64) -> i64 {
+    if es.paginating || es.col_runs.len == 0 { return -1; }
+    let b = positioned_column_root(es, cb, true, true);
+    if b < 0 { return -1; }
+    let p = es.boxes[b];
+    if !p.vertical_stack || column_monolith(es, cb) || lb_cr_n(es, p) != 1 || lb_sl_n(es, p) > 0 || positioned_column_root(es, b, true) >= 0 { return -1; }
+    let run = es.col_runs[lb_cr(es, p)];
+    if run.h <= 0.0 || run.pitch == 0.0 || run.nested_flow > 0.0 || run.in_rows { return -1; }
+    var c = cb;
+    while c != b { if !es.boxes[c].vertical_stack && es.boxes[c].kind != BX_INLINE { return -1; } c = es.boxes[c].parent; }
+    return b;
+}
+// As place_in_lanes, for the vertical columns of root. `from` is where the
+// first piece of what holds c is down the page.
+fn place_in_turned(es: Es&, c: i64, cb: i64, root: i64, x: f64, y: f64, given_x: bool, given_y: bool, from: f64, sy: f64) -> f64, f64 {
+    let mx, my = relative_shift(es, cb, root);
+    let ox, oy = relative_shift(es, es.boxes[c].parent as i64, root);
+    let gx = if given_x { mx } else { ox };
+    let gy = if given_y { my } else { oy };
+    let px, py = turned_place(es, c, root, x - gx, y - gy, given_x, given_y, from - my, sy - oy);
+    return px + gx, py + gy;
+}
+fn turned_place(es: Es&, c: i64, root: i64, x: f64, y: f64, given_x: bool, given_y: bool, from: f64, sy: f64) -> f64, f64 {
+    let p = es.boxes[root];
+    let q = es.boxes[c];
+    let run = es.col_runs[lb_cr(es, p)];
+    var span = inline_column_span(es, p, 0, 1);
+    let up = writing_axis(s_kw(es, p.st, X_WRITING_MODE)) == 2;
+    let top = if up { p.ay + p.h - run.x - run.w } else { p.ay + run.x };
+    // Which column a place is in, and where it is as if all were one.
+    let holder = max(0.0, floor((from - top) / span.pitch + (if span.pitch < 0.0 { 0.9999 - run.w / abs_f(span.pitch) } else { 0.0001 })));
+    let still = max(0.0, floor((sy - top) / span.pitch + (if span.pitch < 0.0 { 0.9999 - run.w / abs_f(span.pitch) } else { 0.0001 })));
+    let down = (if given_x { holder } else { still }) * span.depth;
+    let nx = if span.back { x - down } else { x + down };
+    let ny = y - (if given_y { holder } else { still }) * span.pitch;
+    let start = if span.back { span.edge - nx - q.w } else { nx - span.edge };
+    let first = max(0.0, floor(start / span.depth + 0.0001));
+    if q.kind != BX_BLOCK || q.first >= 0 || column_monolith(es, c) || start + q.w <= (first + 1.0) * span.depth + 0.01 {
+        let by = first * span.depth;
+        return if span.back { nx + by } else { nx - by }, ny + first * span.pitch;
+    }
+    span.count = min(2000.0, ceil((start + q.w) / span.depth - 0.0001)) as! i64;
+    let px, py = slice_positioned(es, c, span, nx, ny);
+    return px, py;
+}
+// The one of the lanes from..end that has a point in it, or is nearest.
+fn lane_at(es: const Es&, from: i64, end: i64, x: f64, y: f64) -> i64 {
+    var best = from;
+    var least = 1.0e18;
+    for i in from..end {
+        let q = es.lanes[i];
+        let off = x - q.x;
+        var far = if off < -0.01 { 1.0e5 - off } else { off };
+        if y < q.y - 0.01 || y > q.y + q.h + 0.01 { far += 1.0e9; }
+        else if y > q.y + q.h - 0.01 { far += 0.001; }
+        if far < least - 0.0001 { least = far; best = i; }
+    }
+    return best;
+}
+// Adds the columns of b, where they are on the page, to es.lanes: those that
+// there are and those that would come after them, `most` in all. Inside of
+// other columns each of these has as many as b has, one after the other.
+recursive fn column_lanes(es: Es&, b: i64, most: i64) -> i64 {
+    let q = es.boxes[b];
+    let outer = positioned_column_root(es, b, true);
+    var from = es.lanes.len;
+    if outer >= 0 { from = column_lanes(es, outer, most); }
+    let base = es.lanes.len;
+    let pieces = lb_sl_n(es, q);
+    let first = if pieces > 0 { es.slices[lb_sl(es, q)] } else { Slice { w: q.w, h: q.h, all: q.h } };
+    let cw = max(0.0, first.w - hedge(es, b));
+    let n, w = columns_used(es, q.st, cw);
+    let gap = columns_gap(es, q.st, cw);
+    let rtl = is_rtl(es, b);
+    let pitch = if rtl { 0.0 - w - gap } else { w + gap };
+    let px = lb_bl(es, q) + lb_pl(es, q) + (if rtl { cw - w } else { 0.0 });
+    let py = lb_bt(es, q) + lb_pt(es, q);
+    let own = !s_auto(es, q.st, X_HEIGHT);
+    let fill, _f = kept_of(es, q.st, "column-fill", "-webkit-column-fill", "column-fill", false);
+    let full = fill >= 0 && str_eq_ascii(es, fill, "auto");
+    var at = if outer >= 0 { lane_at(es, from, base, q.ax + first.x, q.ay + first.y) } else { -1 };
+    let start = at;
+    let runs = lb_cr_n(es, q);
+    var ended = false;
+    let whole = pieces > 1 && runs == 1 && !es.col_runs[lb_cr(es, q)].in_rows;
+    var rowed = outer >= 0 && own && runs > 0 && es.col_runs[lb_cr(es, q)].in_rows;
+    if rowed { let c = q.last; if c < 0 || es.boxes[c].out == 0 && spans_columns(es, c) { rowed = false; } }
+    for i in if whole { pieces } else { runs } {
+        let run = es.col_runs[lb_cr(es, q) + (if whole { 0 } else { i })];
+        var x = q.ax;
+        var y = q.ay + run.y;
+        var h = run.h;
+        if whole {
+            let s = es.slices[lb_sl(es, q) + i];
+            x = q.ax + s.x;
+            y = q.ay + s.y + (if i == 0 { run.y } else { 0.0 });
+            h = s.h - (if i == 0 { run.y } else { 0.0 });
+        } else {
+            for k in pieces {
+                let s = es.slices[lb_sl(es, q) + k];
+                if k + 1 < pieces && run.y >= es.slices[lb_sl(es, q) + k + 1].off - 0.01 { continue; }
+                x = q.ax + s.x;
+                y = q.ay + s.y + run.y - s.off;
+                break;
+            }
+        }
+        let last = i + 1 == (if whole { pieces } else { runs }) && run.final_row;
+        if last { ended = true; }
+        if at >= 0 {
+            at = lane_at(es, from, base, x, y);
+            if last && full && !own || rowed && i + 1 == runs && pieces > runs { h = max(h, es.lanes[at].y + es.lanes[at].h - y); }
+        }
+        if h <= 0.01 { continue; }
+        let count = if outer >= 0 && !(own && last) { n } else if last { most } else { max(n, run.n) };
+        for k in count {
+            if es.lanes.len - base >= most { return base; }
+            es.lanes.push(ColLane { x: x + px + column_offset(pitch, k), y: y, h: h });
+        }
+    }
+    if rowed && pieces > runs {
+        // It goes on for its height without contents.
+        for i in runs..pieces {
+            let s = es.slices[lb_sl(es, q) + i];
+            for k in if i + 1 == pieces { most } else { n } {
+                if es.lanes.len - base >= most { return base; }
+                es.lanes.push(ColLane { x: q.ax + s.x + px + column_offset(pitch, k), y: q.ay + s.y, h: s.h });
+            }
+        }
+        return base;
+    }
+    if !ended {
+        // The columns after what spans them all, or those of an empty set.
+        var y = q.ay + py;
+        if runs > 0 {
+            let c = es.boxes[b].last;
+            var k = es.boxes[b].first;
+            while k >= 0 { let x = es.boxes[k]; if x.out == 0 { y = max(y, q.ay + x.y + x.h + lb_mb(es, x)); } k = x.next; }
+            let _last = c;
+        }
+        let low = if outer >= 0 && !own { es.lanes[at].y + es.lanes[at].h } else { q.ay + q.h - lb_bb(es, q) - lb_pb(es, q) };
+        let h = low - y;
+        if h > 0.01 { for k in if outer >= 0 { n } else { most } { es.lanes.push(ColLane { x: q.ax + first.x + px + column_offset(pitch, k), y: y, h: h }); } }
+    }
+    if outer >= 0 {
+        let dx = q.ax + first.x - es.lanes[start].x + px;
+        for j in at + 1..base {
+            let o = es.lanes[j];
+            for k in n {
+                if es.lanes.len - base >= most { return base; }
+                es.lanes.push(ColLane { x: o.x + dx + column_offset(pitch, k), y: o.y, h: o.h });
+            }
+        }
+    }
+    if es.lanes.len == base { es.lanes.push(ColLane { x: q.ax + first.x + px, y: q.ay + py, h: max(1.0, q.h) }); }
+    return base;
+}
+// Cuts c, `inset` down the lane it starts in, where lanes from there on end.
+fn lane_cuts(es: Es&, um: i64, end: f64, lane: i64, inset: f64, start: f64 = 0.0) {
+    let stop = es.lanes.len;
+    var cut = ColCut { at: start, start: start, head: inset };
+    var unit = um;
+    for i in lane..stop {
+        let t = es.cuts.len;
+        es.cuts.push(cut);
+        if i + 1 == stop { break; }
+        while unit < es.cut_units.len && es.cut_units[unit].y1 <= cut.start { unit += 1; }
+        let _short = cut_at(es, unit, cut.start, end, es.lanes[i].h, t + 3, if i == lane { inset } else { 0.0 });
+        if es.cuts.len <= t + 2 { es.cuts.resize(t + 1); break; }
+        cut = es.cuts[t + 2];
+        es.cuts.resize(t + 1);
+    }
+}
+// How far relative positions move b on the page, up to the column set root.
+// They don't change which column anything is in.
+fn relative_shift(es: const Es&, from: i64, root: i64) -> f64, f64 {
+    var dx = 0.0;
+    var dy = 0.0;
+    var b = from;
+    while b >= 0 && b != root {
+        let q = es.boxes[b];
+        if q.out >= 3 { b = positioned_holder(es, b); continue; }
+        if q.parent < 0 { break; }
+        if q.kind != BX_TEXT && q.kind != BX_BR {
+            let p = es.boxes[q.parent];
+            dx += q.ax - p.ax - (if q.kind == BX_INLINE { 0.0 } else { q.x });
+            dy += q.ay - p.ay - (if q.kind == BX_INLINE { 0.0 } else { q.y });
+        }
+        b = q.parent;
+    }
+    return dx, dy;
+}
+// Puts c, an absolute or fixed box at (x, y) as if cb went on in one column,
+// into the columns of root. For the axes that aren't given it has its static
+// position, which is where that is on the page. Answers its place.
+recursive fn place_in_lanes(es: Es&, c: i64, cb: i64, root: i64, x: f64, y: f64, given_x: bool, given_y: bool, sx: f64, sy: f64) -> f64, f64 {
+    let old = es.lanes.len;
+    let q = es.boxes[c];
+    let base = column_lanes(es, root, 400);
+    let end = es.lanes.len;
+    let p = es.boxes[cb];
+    let pieces = lb_sl_n(es, p);
+    let mx, my = relative_shift(es, cb, root);
+    let ox, oy = relative_shift(es, q.parent as i64, root);
+    let head = if p.kind == BX_INLINE { let r = inline_start(es, cb); Slice { x: r.x - p.ax, y: r.y - p.ay, w: r.w, h: r.h, all: r.h } } else if pieces > 0 { es.slices[lb_sl(es, p)] } else { Slice { w: p.w, h: p.h, all: p.h } };
+    let first = lane_at(es, base, end, p.ax + head.x - mx, p.ay + head.y - my);
+    var lane = first;
+    var ny = y - (if given_y { my } else { oy });
+    if given_y {
+        let down = y - p.ay - head.y;
+        for i in pieces {
+            let s = es.slices[lb_sl(es, p) + i];
+            if i > 0 && down < s.off - 0.01 { break; }
+            lane = lane_at(es, base, end, p.ax + s.x - mx, p.ay + s.y - my);
+            ny = p.ay + s.y - my + down - s.off;
+        }
+        while lane + 1 < end && ny >= es.lanes[lane].y + es.lanes[lane].h - 0.01 && (q.h > 0.0 || ny > es.lanes[lane].y + es.lanes[lane].h + 0.01) {
+            ny += es.lanes[lane + 1].y - es.lanes[lane].y - es.lanes[lane].h;
+            lane += 1;
+        }
+        while lane > base && ny < es.lanes[lane].y - 0.01 {
+            ny += es.lanes[lane - 1].y + es.lanes[lane - 1].h - es.lanes[lane].y;
+            lane -= 1;
+        }
+    } else {
+        lane = lane_at(es, base, end, sx - ox, sy - oy);
+        while lane + 1 < end && q.h > 0.0 && ny >= es.lanes[lane].y + es.lanes[lane].h - 0.01 {
+            ny += es.lanes[lane + 1].y - es.lanes[lane].y - es.lanes[lane].h;
+            lane += 1;
+        }
+    }
+    let was = if given_x { first } else { lane_at(es, base, end, sx - ox, sy - oy) };
+    var nx = x + es.lanes[lane].x - es.lanes[was].x;
+    let inset = ny - es.lanes[lane].y;
+    if q.kind == BX_BLOCK && !column_monolith(es, c) && inset + 0.01 < es.lanes[lane].h && lb_cr_n(es, q) == 0 {
+        let um = es.cut_units.len;
+        let cm = es.cuts.len;
+        es.cut_next = false;
+        cut_box(es, c, 0.0, true, true);
+        var low = q.h;
+        for i in um..es.cut_units.len { low = max(low, es.cut_units[i].y1); }
+        if low > es.lanes[lane].h - inset + 0.01 {
+            lane_cuts(es, um, low, lane, inset);
+            if es.cuts.len > cm + 1 {
+                let lanes = es.cut_lane;
+                es.cut_lane = lane;
+                es.cut_m = cm;
+                es.cut_n = es.cuts.len - cm;
+                es.cut_top = -inset;
+                es.cut_h = es.lanes[min(end - 1, lane + 1)].h;
+                cut_move(es, c, 0.0, 0.0, 0.0, 0.0, true);
+                es.cut_lane = lanes;
+                nx += es.boxes[c].x;
+                ny += es.boxes[c].y;
+                es.boxes[c].x = 0.0;
+                es.boxes[c].y = 0.0;
+            }
+        }
+        es.cuts.resize(cm);
+        drop_units(es, um);
+    }
+    es.lanes.resize(old);
+    return nx, ny + (if given_y { my } else { oy });
 }
 // For one uninterrupted stack of indivisible lane items, give the
 // balancer whole runs in place of synthetic grid rows. On success
@@ -3287,6 +3956,44 @@ fn balance_positioned(es: Es&, c: i64) {
         child = x.next;
     }
 }
+// The columns also have to be high enough for absolute and fixed boxes in them,
+// wherever those are. b's parent is at y in the flow. What holds absolute boxes
+// is at hy and hh high, what holds fixed ones at fy and fh high, -1 for none.
+recursive fn balance_apart(es: Es&, b: i64, y: f64, top: i64, hy0: f64, hh0: f64, fy0: f64, fh0: f64) {
+    let q = es.boxes[b];
+    if q.kind == BX_TEXT || q.kind == BX_BR || q.kind == BX_REPL || q.first < 0 && q.out < 3 { return; }
+    var at = y + q.y;
+    if q.kind == BX_INLINE { at = y; }
+    var high = q.h;
+    if q.out >= 3 {
+        let hy = if q.out == 4 { fy0 } else { hy0 };
+        let hh = if q.out == 4 { fh0 } else { hh0 };
+        if hy < 0.0 { return; }
+        let given = !s_auto(es, q.st, X_TOP) || !s_auto(es, q.st, X_BOTTOM);
+        high = height_prop(es, b, X_HEIGHT, hh);
+        if high >= 0.0 { high = clamp_h(es, b, high, hh); }
+        else if !s_auto(es, q.st, X_TOP) && !s_auto(es, q.st, X_BOTTOM) { high = max(0.0, hh - s_len(es, q.st, X_TOP, hh) - s_len(es, q.st, X_BOTTOM, hh)); }
+        else { high = 0.0; }
+        at = if !s_auto(es, q.st, X_TOP) { hy + s_len(es, q.st, X_TOP, hh) }
+            else if !s_auto(es, q.st, X_BOTTOM) { hy + hh - s_len(es, q.st, X_BOTTOM, hh) - high }
+            else { y + lb_suy(es, q) };
+        // balance_positioned has seen the static ones in the top box.
+        if high > 0.0 && !(q.parent == top && !given && s_kw(es, es.boxes[top].st, X_POSITION) == W_RELATIVE) {
+            let whole = column_monolith(es, b);
+            es.cut_units.push(ColUnit { y0: max(0.0, at), y1: max(0.0, at + high), forced: false, soft: true, independent: whole, monolith: whole });
+        }
+    } else if q.kind != BX_INLINE && column_monolith(es, b) { return; }
+    var hy = hy0; var hh = hh0; var fy = fy0; var fh = fh0;
+    if !q.anon {
+        if positioned(es, b) { hy = at; hh = high; }
+        if holds_fixed(es, b) { hy = at; hh = high; fy = at; fh = high; }
+    }
+    var c = q.first;
+    while c >= 0 {
+        balance_apart(es, c, at, top, hy, hh, fy, fh);
+        c = es.boxes[c].next;
+    }
+}
 // Each forced break consumes one available column. When none
 // remain for a soft break, allow room for the flexbox's definite
 // height and every uninterrupted run of content. Count the gap
@@ -3317,16 +4024,32 @@ fn column_row(y: f64, h: f64, stride: f64) -> f64 {
     let into = row_part(y, stride);
     return if into > 0.01 && into >= h - 0.01 { y + stride - into } else { y };
 }
+// The boxes in b were cut into columns. Their sizes are those of the pieces now,
+// so all of them have to be laid out again.
+recursive fn forget_pieces(es: Es&, b: i64) {
+    var c = es.boxes[b].first;
+    while c >= 0 {
+        if es.boxes[c].lay >= 0 { es.b_lay[es.boxes[c].lay].lw = -1.0e9; }
+        forget_pieces(es, c);
+        c = es.boxes[c].next;
+    }
+}
 // Lays out b's contents in columns, in a box cw wide and ch high inside, less
 // than 0 if that's not known. Returns their height.
 recursive fn lay_columns(es: Es&, b: i64, cw: f64, own_height: f64, cbh: f64) -> f64 {
     let st = es.boxes[b].st;
     count_columns(es, b, 0);
+    es.set_empty = true;
     let row_said, wrap_said = column_rows(es, st);
-    let ch = if row_said >= 0.0 { row_said } else { own_height };
+    // In the columns of another set, its rows end where those do. The first
+    // is then only as high as what is left there, `lift` less than the rest.
+    let nest = es.nest_h > 0.0 && row_said < 0.0;
+    let lift = if nest { es.nest_h - es.nest_room } else { 0.0 };
+    let ch = if row_said >= 0.0 { row_said } else if nest { es.nest_h } else { own_height };
+    es.nest_h = 0.0;
     // The columns go in rows this high, a gap apart.
-    let wrap = wrap_said && ch >= 0.0;
-    let row_gap = if !wrap { 0.0 } else if s_auto(es, st, X_ROW_GAP) { s_fs(es, st) } else { s_len(es, st, X_ROW_GAP, max(own_height, 0.0)) };
+    let wrap = (wrap_said || nest) && ch >= 0.0;
+    let row_gap = if !wrap || nest { 0.0 } else if s_auto(es, st, X_ROW_GAP) { s_fs(es, st) } else { s_len(es, st, X_ROW_GAP, max(own_height, 0.0)) };
     let stride = ch + row_gap;
     let n, w = columns_used(es, st, cw);
     let gap = columns_gap(es, st, cw);
@@ -3364,7 +4087,8 @@ recursive fn lay_columns(es: Es&, b: i64, cw: f64, own_height: f64, cbh: f64) ->
     let measure = floor(w * 64.0 + 0.0001) / 64.0;
     es.col_deep += 1;
     var tall = 0.0;
-    if es.boxes[b].ifc { tall = lay_inline(es, b, w, ch); } else { tall = lay_blocks(es, b, measure, ch, false); }
+    let given = if nest { own_height } else { ch };
+    if es.boxes[b].ifc { tall = lay_inline(es, b, w, given); } else { tall = lay_blocks(es, b, measure, given, false); }
     es.col_deep -= 1;
     es.grid_cap = old_cap;
     es.lane_h = ch;
@@ -3409,7 +4133,7 @@ recursive fn lay_columns(es: Es&, b: i64, cw: f64, own_height: f64, cbh: f64) ->
     bx_set_cr_n(es, b, 0);
     var first_line = -1.0;
     var last_line = -1.0;
-    var y = 0.0;       // how far down the columns are
+    var y = lift;      // how far down the columns are
     var s0 = py;       // what is laid out so far of the contents in one
     // With no column height limit, sequential fill has no soft
     // break pressure. Forced breaks still need a common row height.
@@ -3420,6 +4144,10 @@ recursive fn lay_columns(es: Es&, b: i64, cw: f64, own_height: f64, cbh: f64) ->
         if limit >= 0 && !str_eq_ascii(es, limit, "auto") { unbounded = false; }
     }
     var extra = 0.0;
+    var spanned = false;
+    var span_end = 0.0;
+    var between = false; // is there anything after the last box across all columns?
+    var span_margin = 0.0;
     var c = es.boxes[b].first;
     loop {
         // up to what goes across all of them
@@ -3463,7 +4191,7 @@ recursive fn lay_columns(es: Es&, b: i64, cw: f64, own_height: f64, cbh: f64) ->
                     balance_min = max(balance_min, balance_flex_min(es, mark, n, x));
                 }
             }
-            if es.boxes[c].out == 0 { prev = c; }
+            if es.boxes[c].out == 0 { prev = c; between = true; }
             c = es.boxes[c].next;
         }
         // Keep these constraints together so a trial only needs to
@@ -3473,6 +4201,7 @@ recursive fn lay_columns(es: Es&, b: i64, cw: f64, own_height: f64, cbh: f64) ->
             var item = from;
             while item != c {
                 balance_positioned(es, item);
+                balance_apart(es, item, 0.0, item, -1.0, 0.0, -1.0, 0.0);
                 item = es.boxes[item].next;
             }
         }
@@ -3509,10 +4238,18 @@ recursive fn lay_columns(es: Es&, b: i64, cw: f64, own_height: f64, cbh: f64) ->
             let first = max(1.0, room);
             let room0 = room;
             if wrap {
-                let _s = cut_at(es, um, s0, s1, max(1.0, ch), -1, 0.0, n, first);
+                // A given height ends the rows of a set in another's columns.
+                let left = if nest && own_height >= 0.0 { max(0.0, own_height - (y - lift)) } else { -1.0 };
+                let rows = if left < 0.0 { -1 } else if left <= first { 0 } else { ceil((left - first) / max(1.0, ch) - 0.0001) as! i64 };
+                let _s = cut_at(es, um, s0, s1, max(1.0, ch), if rows < 0 { -1 } else { cm + rows * n + 1 }, 0.0, n, first);
                 last_m = cm + (es.cuts.len - cm - 1) / n * n;
                 last_s = es.cuts[last_m].start;
                 h = if last_m == cm { first } else { max(1.0, ch) };
+                if rows >= 0 && last_m == cm + rows * n {
+                    h = max(1.0, if rows == 0 { left } else { left - first - ((rows - 1) as f64) * ch });
+                    es.cuts.resize(last_m);
+                    let _t = cut_at(es, um, last_s, s1, h);
+                }
                 room = h;
             }
             let balance = !wrap || (!full || c >= 0) && !(last_m > cm && es.cuts[last_m].head > 0.0);
@@ -3544,6 +4281,7 @@ recursive fn lay_columns(es: Es&, b: i64, cw: f64, own_height: f64, cbh: f64) ->
                         h = max(h, u.y1 - (if first { s0 } else { max(last_s, u.y0) }));
                     }
                 }
+                es.balancing = true;
                 for turn in 400 {
                     es.cuts.resize(last_m);
                     var short = cut_at(es, um, last_s, s1, h);
@@ -3573,6 +4311,7 @@ recursive fn lay_columns(es: Es&, b: i64, cw: f64, own_height: f64, cbh: f64) ->
                     if room >= 0.0 && h + short > room { break; }
                     h += short;
                 }
+                es.balancing = false;
                 if room >= 0.0 && h > room { h = room; es.cuts.resize(last_m); let _s = cut_at(es, um, last_s, s1, h); }
             }
             es.cut_per_page = 0;
@@ -3593,20 +4332,50 @@ recursive fn lay_columns(es: Es&, b: i64, cw: f64, own_height: f64, cbh: f64) ->
             }
             es.cut_m = cm;
             es.cut_n = es.cuts.len - cm;
+            if !wrap && minimum < 0.0 && !es.paginating && !es.boxes[b].ifc && es.cut_n > 1 && es.cut_clones.len == 0 {
+                es.cut_h = h;
+                for _turn in 20 {
+                    var found = false;
+                    var less = 0.0;
+                    var k = from;
+                    while k >= 0 && k != c {
+                        let next = es.boxes[k].next;
+                        let some, by = spend_breaks(es, k, 0.0, 1.0e18);
+                        if some { found = true; less = by; move_up(es, next, by); break; }
+                        k = next;
+                    }
+                    if !found { break; }
+                    drop_units(es, um);
+                    es.cut_next = false;
+                    k = from;
+                    while k >= 0 && k != c { cut_box(es, k, 0.0, full && ch >= 0.0); k = es.boxes[k].next; }
+                    if c < 0 { tall -= less; }
+                    s1 = if c >= 0 { s1 - less } else { py + tall };
+                    for i in um..es.cut_units.len { s1 = max(s1, es.cut_units[i].y1); }
+                    join_column_runs(es, um, room);
+                    es.cuts.resize(cm);
+                    let _s = cut_at(es, um, s0, s1, h);
+                    es.cut_m = cm;
+                    es.cut_n = es.cuts.len - cm;
+                }
+            }
             count_columns(es, b, es.cut_n);
             es.cut_pitch = pitch;
-            es.cut_top = py + y;
+            es.cut_top = py + y - lift;
             es.cut_h = h;
             if wrap {
                 for r in (es.cut_n - 1) / n + 1 {
                     let k = r * n;
                     es.col_runs.push(ColRun { x: px + edge, y: column_y(es, k) - es.cuts[cm + k].head, w: w, pitch: pitch, n: min(n, es.cut_n - k), h: if c < 0 && k + n >= es.cut_n { if r == 0 { first } else { ch } } else { column_tall(es, k) }, final_row: false, gap: if r > 0 || y > 0.0 && row_part(y, stride) == 0.0 { row_gap } else { -1.0 } });
+                    es.col_runs[es.col_runs.len - 1].in_rows = nest;
                     bx_set_cr_n(es, b, bx_cr_n(es, b) + 1);
                 }
             } else {
                 es.col_runs.push(ColRun { x: px + edge, y: py + y, w: w, pitch: pitch, n: es.cut_n, h: h, final_row: c < 0 });
                 bx_set_cr_n(es, b, bx_cr_n(es, b) + (1));
             }
+            let apart_was = es.apart_n;
+            es.apart_n = 0;
             if from == es.boxes[b].first && es.boxes[b].ifc { cut_shift(es, b, edge, 0.0, 0.0, 0.0); }
             else {
                 var k = from;
@@ -3648,9 +4417,17 @@ recursive fn lay_columns(es: Es&, b: i64, cw: f64, own_height: f64, cbh: f64) ->
                 }
                 last_line = max(last_line, bottom);
             }
+            if es.apart_n > es.cut_n && !wrap {
+                count_columns(es, b, es.apart_n);
+                es.col_runs[es.col_runs.len - 1].n = es.apart_n;
+            }
+            es.apart_n = apart_was;
             if wrap {
                 let last = (es.cut_n - 1) / n;
-                y = column_y(es, last * n) - es.cuts[cm + last * n].head - py + (if c >= 0 { min(es.cut_last, max(ch, 0.0)) } else if last == 0 { room0 } else { ch });
+                y = column_y(es, last * n) - es.cuts[cm + last * n].head - py + lift + (if nest && c < 0 {
+                    // As high as its last row needs: all of it with more than one column.
+                    if es.cut_n - last * n > 1 || !full { es.cut_last } else { min(es.cut_last, s1 - es.cuts[cm + last * n].start) }
+                } else if c >= 0 { min(es.cut_last, max(ch, 0.0)) } else if last == 0 { room0 } else { ch });
                 es.cut_per_page = 0;
                 es.cut_stride = -1.0;
             } else if es.cut_per_page > 0 {
@@ -3676,7 +4453,7 @@ recursive fn lay_columns(es: Es&, b: i64, cw: f64, own_height: f64, cbh: f64) ->
             var empty = from;
             while empty >= 0 && empty != c {
                 es.boxes[empty].x += edge;
-                es.boxes[empty].y += py + y - s0;
+                es.boxes[empty].y += py + y - lift - s0;
                 empty = es.boxes[empty].next;
             }
         }
@@ -3684,20 +4461,33 @@ recursive fn lay_columns(es: Es&, b: i64, cw: f64, own_height: f64, cbh: f64) ->
         if c < 0 { break; }
         // and that itself
         box_edges(es, c, cw);
-        y += bx_mt(es, c);
+        // Its margin joins that of one right before it.
+        if spanned && y == span_end && !between { y += margin_join(bx_mt(es, c), span_margin) - span_margin; }
+        else { y += bx_mt(es, c); }
         let bw = block_width(es, c, cw);
         lay(es, c, bw, -1.0, ch);
         // What doesn't fit under the columns of a row starts the next.
-        if wrap && (row_part(y, stride) > 0.01 && row_part(y, stride) + es.boxes[c].h > ch + 0.01 || row_part(y, stride) > ch + 0.01) {
+        if wrap && !(nest && may_cut(es, c)) && (row_part(y, stride) > 0.01 && row_part(y, stride) + es.boxes[c].h > ch + 0.01 || row_part(y, stride) > ch + 0.01) {
             y = (floor(y / stride + 0.0001) + 1.0) * stride;
         }
         es.boxes[c].x = px + bx_ml(es, c) + (if rtl { cw - bw - bx_ml(es, c) - bx_mr(es, c) } else { 0.0 });
-        es.boxes[c].y = py + y;
+        es.boxes[c].y = py + y - lift;
         y += es.boxes[c].h + bx_mb(es, c);
+        spanned = true;
+        between = false;
+        span_end = y;
+        span_margin = bx_mb(es, c);
         c = es.boxes[c].next;
         var k = c;
         while k >= 0 && es.boxes[k].out != 0 { k = es.boxes[k].next; }
-        if k < 0 { break; }
+        if k < 0 {
+            // There can be floats still.
+            k = c;
+            while k >= 0 && es.boxes[k].out != 1 && es.boxes[k].out != 2 { k = es.boxes[k].next; }
+            if k < 0 { break; }
+            s0 = es.boxes[k].y - bx_mt(es, k);
+            continue;
+        }
         s0 = es.boxes[k].y - collapsed_top(es, k, w);
     }
     if !es.boxes[b].ifc {
@@ -3711,5 +4501,5 @@ recursive fn lay_columns(es: Es&, b: i64, cw: f64, own_height: f64, cbh: f64) ->
     es.stack_base = saved_base;
     es.lane_h = old_h;
     es.lane_root = old_root;
-    return y;
+    return y - lift;
 }

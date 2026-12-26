@@ -1178,6 +1178,7 @@ recursive fn place_in(es: Es&, b: i64, ox: f64, oy: f64, clip_: i64, aclip: i64,
         }
     }
     if own && holds_fixed_with_flags(es, b, st, fl) { kcb = b; kac = kclip; es.fcb = b; es.fclip = kclip; }
+    else if split_owner >= 0 && (style_flags(es, es.boxes[split_owner].st) & SF_FILTER) != 0 { kcb = split_owner; kac = kclip; es.fcb = split_owner; es.fclip = kclip; }
     bx_set_stx(es, b, es.stx);
     bx_set_sty(es, b, es.sty);
     if kind == BX_INLINE {
@@ -2570,6 +2571,10 @@ recursive fn place_abs(es: Es&, c: i64, ox0: f64, oy0: f64, cb0: i64, aclip: i64
     var columns = InlineColumns {};
     var split: i64 = -1;
     var flex_span = false;
+    var laned: i64 = -1;
+    var turned: i64 = -1;
+    var turned_top = 0.0;
+    var turned_back = false;
     // An inline box continues through the columns its lines are in.
     var through_lines = false;
     if fixed { x0 += es.doc_sx; y0 += es.doc_sy; kcb = -1; kc = 0; }
@@ -2578,12 +2583,23 @@ recursive fn place_abs(es: Es&, c: i64, ox0: f64, oy0: f64, cb0: i64, aclip: i64
         // cut_move already translated static positions. Explicit insets on
         // both axes instead resolve in the continuous containing block.
         let root = if p.kind == BX_INLINE { ifc_root(es, cb) } else { cb };
-        if root >= 0 && lb_sl_n(es, es.boxes[root]) > 1 &&
+        let grid = p.kind == BX_GRID;
+        // Lines right in the columns have what they need in their slices.
+        let across_auto = s_auto(es, st, X_LEFT) && s_auto(es, st, X_RIGHT);
+        let down_auto = s_auto(es, st, X_TOP) && s_auto(es, st, X_BOTTOM);
+        let own_lines = p.kind == BX_INLINE && root >= 0 && across_auto == down_auto &&
+            (in_columns(es, root) || es.boxes[root].anon && es.boxes[root].parent >= 0 && in_columns(es, es.boxes[root].parent));
+        if !top_layer && !(grid && (bx_grid(es, cb) < 0 || es.ginfo[bx_grid(es, cb)].lane_breaks)) { laned = laned_root(es, cb, p.kind == BX_INLINE && !own_lines || grid); }
+        if laned < 0 && !top_layer && !grid && p.kind != BX_FLEX && !own_lines && !(p.kind == BX_INLINE && root >= 0 && is_rtl(es, root)) {
+            turned = turned_root(es, cb);
+            turned_back = turned >= 0 && writing_axis(s_kw(es, es.boxes[turned].st, X_WRITING_MODE)) < 0;
+        }
+        if laned >= 0 || turned >= 0 {} else if root >= 0 && lb_sl_n(es, es.boxes[root]) > 1 &&
            (!s_auto(es, st, X_LEFT) || !s_auto(es, st, X_RIGHT) ||
             p.kind == BX_BLOCK && !p.vertical_stack && p.parent >= 0 &&
             es.boxes[p.parent].kind == BX_GRID && bx_grid(es, p.parent) >= 0 && es.ginfo[bx_grid(es, p.parent)].lane_breaks) &&
            (!s_auto(es, st, X_TOP) || !s_auto(es, st, X_BOTTOM)) { split = root; }
-        columns = flex_column_span(es, c, cb);
+        if laned < 0 && turned < 0 { columns = flex_column_span(es, c, cb); }
         if columns.count > 1 { split = cb; flex_span = true; }
         // Grid alignment uses the continuous area even when both
         // insets are auto. A descendant of a static item can also
@@ -2598,15 +2614,24 @@ recursive fn place_abs(es: Es&, c: i64, ox0: f64, oy0: f64, cb0: i64, aclip: i64
             let first = if p.node >= 0 { es.nodes[p.node].box } else { -1 };
             if first >= 0 && bx_part(es, first) >= 0 {
                 let r, span = interrupted_cb(es, first);
+                if laned >= 0 || turned >= 0 {
+                    let at = inline_start(es, cb);
+                    x0 = at.x; y0 = at.y; cw = r.w; ch = r.h;
+                    if turned >= 0 { turned_top = at.y; if turned_back { x0 += at.w - cw; } }
+                } else {
                 if span.count > 1 { columns = span; split = -1; }
                 x0 = r.x; y0 = r.y; cw = r.w; ch = r.h;
+                }
             } else {
                 through_lines = split < 0 && root >= 0 && lb_sl_n(es, es.boxes[root]) > 1 && !es.boxes[root].vertical_stack &&
                     s_auto(es, st, X_LEFT) && s_auto(es, st, X_RIGHT) && (!s_auto(es, st, X_TOP) || !s_auto(es, st, X_BOTTOM)) &&
                     positioned_column_root(es, cb) >= 0;
-                let r, span = inline_cb_rect(es, cb, root, !through_lines && es.boxes[c].kind == BX_BLOCK && es.boxes[c].first < 0, split >= 0 || through_lines, 0);
-                columns = span;
+                through_lines = through_lines && laned < 0 && turned < 0;
+                let r, span = inline_cb_rect(es, cb, root, laned < 0 && turned < 0 && !through_lines && es.boxes[c].kind == BX_BLOCK && es.boxes[c].first < 0, split >= 0 || through_lines || (laned >= 0 || turned >= 0) && lb_sl_n(es, es.boxes[root]) > 1, 0);
+                if laned < 0 && turned < 0 { columns = span; }
                 x0 = r.x; y0 = r.y; cw = r.w; ch = r.h;
+                if turned >= 0 { let at = inline_start(es, cb); y0 = at.y; turned_top = at.y; x0 = if turned_back { at.x + at.w - cw } else { at.x }; }
+                if laned >= 0 { let at = inline_start(es, cb); x0 = at.x; y0 = at.y; }
                 if through_lines {
                     let dx, dy = slice_shift(es.slices[lb_sl(es, es.boxes[root]) + span.slice], false);
                     x0 += dx; y0 += dy;
@@ -2620,12 +2645,29 @@ recursive fn place_abs(es: Es&, c: i64, ox0: f64, oy0: f64, cb0: i64, aclip: i64
             y0 = p.ay + lb_bt(es, p) + (g.t as f64);
             cw = max(0.0, p.w - lb_bl(es, p) - lb_br(es, p) - ((g.l + g.r) as f64));
             ch = max(0.0, p.h - lb_bt(es, p) - lb_bb(es, p) - ((g.t + g.b) as f64));
+            if laned >= 0 && lb_sl_n(es, p) > 0 {
+                let first = es.slices[lb_sl(es, p)];
+                x0 += first.x; y0 += first.y;
+                cw = max(0.0, cw - p.w + first.w);
+                ch = max(0.0, ch - p.h + first.all);
+            }
+            if turned >= 0 {
+                turned_top = p.ay;
+                if lb_sl_n(es, p) > 0 {
+                    let first = es.slices[lb_sl(es, p)];
+                    turned_top += first.y;
+                    x0 += if turned_back { first.x + first.w - first.all } else { first.x };
+                    y0 += first.y;
+                    cw = max(0.0, cw - p.w + first.all);
+                    ch = max(0.0, ch - p.h + first.h);
+                }
+            }
             // Static coordinates already follow the containing block's
             // fragments. Percentages still use its continuous padding box.
             // A flex span or a grid lane projects its own first fragment
             // below. Translating here too would apply the offset twice.
             let from_first = split < 0 && block_column_inset(es, c, cb);
-            if split >= 0 || from_first || p.kind == BX_BLOCK && !p.vertical_stack && lb_sl_n(es, p) > 1 &&
+            if laned >= 0 || turned >= 0 {} else if split >= 0 || from_first || p.kind == BX_BLOCK && !p.vertical_stack && lb_sl_n(es, p) > 1 &&
                     (visible_axis(es, cb, X_OVERFLOW_X) || s_auto(es, st, X_TOP) && s_auto(es, st, X_BOTTOM)) && positioned_column_root(es, cb) >= 0 {
                 let first = es.slices[lb_sl(es, p)];
                 cw = max(0.0, cw - p.w + (if p.vertical_stack { first.all } else { first.w }));
@@ -2719,7 +2761,15 @@ recursive fn place_abs(es: Es&, c: i64, ox0: f64, oy0: f64, cb0: i64, aclip: i64
     // Flex alignment can also supply the static position when the
     // containing block is the outer multicolumn box. The origin is
     // already in the first physical column in this case.
-    if split < 0 && own.parent >= 0 && es.boxes[own.parent].kind == BX_FLEX &&
+    if laned >= 0 {
+        let px, py = place_in_lanes(es, c, cb, laned, nx, ny, acol || !s_auto(es, st, X_LEFT) || !s_auto(es, st, X_RIGHT),
+            arow || !s_auto(es, st, X_TOP) || !s_auto(es, st, X_BOTTOM), ox + lb_sux(es, own), oy + lb_suy(es, own));
+        nx = px; ny = py;
+    } else if turned >= 0 {
+        let px, py = place_in_turned(es, c, cb, turned, nx, ny, !s_auto(es, st, X_LEFT) || !s_auto(es, st, X_RIGHT),
+            !s_auto(es, st, X_TOP) || !s_auto(es, st, X_BOTTOM), turned_top, oy + lb_suy(es, own));
+        nx = px; ny = py;
+    } else if split < 0 && own.parent >= 0 && es.boxes[own.parent].kind == BX_FLEX &&
         cb >= 0 && es.boxes[own.parent].parent == cb && lb_sl_n(es, es.boxes[own.parent]) > 1 &&
         lb_cr_n(es, es.boxes[cb]) == 1 && !es.boxes[cb].vertical_stack &&
         s_auto(es, st, X_TOP) && s_auto(es, st, X_BOTTOM) && s_auto(es, st, X_LEFT) && s_auto(es, st, X_RIGHT) {
@@ -3639,6 +3689,13 @@ fn inline_cb_rect(es: Es&, b: i64, root: i64, fragment: bool, split: bool, endpo
     return Rect { x: x0 - dx, y: y0 - dy, w: max(0.0, x1 - x0), h: max(0.0, y1 - y0) }, span;
 }
 // Document-space bounds of an inline box's fragments.
+// Where the first piece of an inline box is on the page.
+fn inline_start(es: Es&, b: i64) -> Rect {
+    var first = if es.boxes[b].node >= 0 { es.nodes[es.boxes[b].node].box as i64 } else { b };
+    if first < 0 || es.boxes[first].kind != BX_INLINE { first = b; }
+    let r, _span = inline_cb_rect(es, first, ifc_root(es, first), false, false, -1);
+    return r;
+}
 fn inline_bounds(es: Es&, b: i64) -> Rect {
     let root = ifc_root(es, b);
     var r = Rect { x: es.boxes[b].ax, y: es.boxes[b].ay, w: 0.0, h: 0.0 };
