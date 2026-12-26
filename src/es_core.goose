@@ -3416,18 +3416,20 @@ fn pmap_get(es: const Es&, key: u64) -> i64 {
     }
 }
 fn pmap_grow(es: Es&, cap: i64) {
-    // Keep only live entries in scratch space. The doubled table belongs
-    // in the larger pmap_slots region.
-    var old: PMapSlot[>..] = [];
-    for s in es.pmap_slots { if s.prop >= 0 { old.push(s); } }
-    es.pmap_slots.clear();
-    es.pmap_slots.resize(cap, PMapSlot {});
+    // The new table is made behind the old one and then moved down. A list of
+    // its own for the old entries wouldn't have the room of pmap_slots.
+    let was = es.pmap_slots.len;
+    es.pmap_slots.resize(was + cap, PMapSlot {});
     let mask = cap - 1;
-    for s in old {
+    for i in was {
+        let s = es.pmap_slots[i];
+        if s.prop < 0 { continue; }
         var j = (pmap_hash(s.key) & (mask as u64)) as! i64;
-        while es.pmap_slots[j].prop >= 0 { j = (j + 1) & mask; }
-        es.pmap_slots[j] = s;
+        while es.pmap_slots[was + j].prop >= 0 { j = (j + 1) & mask; }
+        es.pmap_slots[was + j] = s;
     }
+    for i in cap { es.pmap_slots[i] = es.pmap_slots[was + i]; }
+    es.pmap_slots.resize(cap);
 }
 fn pmap_insert(es: Es&, key: u64, prop: i64) {
     if es.pmap_slots.len == 0 { es.pmap_slots.resize(64, PMapSlot {}); }

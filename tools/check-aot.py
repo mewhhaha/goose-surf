@@ -49,9 +49,11 @@ def profile():
     # Extra shares within 64 GiB. Keep collector scratch space proportional
     # to the tables it compacts, including gc_index for every entry in els.
     weights = {
-        'objs': 10, 'props': 4, 'pmap_slots': 3, 'els': 4, 'gc_index': 4,
+        # What a page may use in all, 800 MB, has to fit in each table that
+        # one script can fill: many arrays, objects, a long text or one large Map.
+        'objs': 10, 'props': 11, 'pmap_slots': 6, 'els': 12, 'gc_index': 12, 'mapents': 11, 'map_buckets': 4,
         'envs': 3, 'env_vals': 6, 'gc_env': 3,
-        'units': 8, 'jout': 4, 'out': 2,
+        'units': 12, 'jout': 4, 'out': 2,
         # Every string made in one task has an entry of 32 bytes.
         'strs': 16, 'gc_candidates': 4, 'gc_text_free': 4,
         'nodes': 2, 'boxes': 6, 'b_ext': 8, 'bytes': 5, 'fdata': 3,

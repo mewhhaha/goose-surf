@@ -1546,6 +1546,14 @@ T.garbageInMoreCallbacks = garbageIn(30000,[
   n => [1,2,3].map(i=>Array(n/20).fill(i).map(x=>({v:waste(x)})).filter(o=>waste(o).x.v.x).sort((x,y)=>waste(x).x.v.x-waste(y).x.v.x).length),
 ]);
 
+// One script can put most of what a page may use in a single kind of data.
+T.muchOfOneKind = async ({page}) => {
+  for (const f of [
+    () => { const m=new Map; for (let i=0;i<3e6;i++) m.set(i,-i); return [m.size,m.get(2999999)]; },
+    () => { const l=[]; for (let i=0;i<24000;i++) l.push(Array(2000).fill(i)); return [l.length,l[23999][1999]]; },
+  ]) assert.deepEqual(await page.evaluate(f),f());
+};
+
 // A timer or a promise can call the native itself, with no script on the stack
 // that would hold what it has so far.
 T.garbageWithoutScript = async ({page}) => {
