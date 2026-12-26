@@ -260,6 +260,9 @@ const frameSize = (n, previous) => {
   const m = $.metrics(n), pad = s => parseFloat($.style(n, 'padding-' + s)) || 0;
   return [m[0] - pad('left') - pad('right'), m[1] - pad('top') - pad('bottom'), 1, false];
 };
+// The margins that the attributes of a frame ask of the page in it, -1 for none.
+const wholeAttr = (n, name) => { const m = /^[ \t\n\f\r]*\+?(\d+)/.exec($.attr(n, name) ?? ''); return m ? +m[1] : -1; };
+const frameMargins = n => [wholeAttr(n, 'marginwidth'), wholeAttr(n, 'marginheight')];
 const ownSandbox = n => { const t = $.name(n) === 'iframe' ? $.attr(n, 'sandbox') : null; return t === null ? null : lc(t).split(/[ \t\n\f\r]+/).filter(w => w.startsWith('allow-')); };
 const sandboxed = n => { const own = ownSandbox(n); return own && K.sandbox ? own.filter(w => K.sandbox.includes(w)) : own || K.sandbox; };
 K.sandboxChanged = n => { const key = K.frameKey(n); if (key) $.post('frameSandbox', JSON.stringify({ key, sandbox: ownSandbox(n) })); };
@@ -321,7 +324,7 @@ const loadFrame = (n, url, html, o, quiet) => {
   const blank = first && !o?.object && f.place && html === null && isBlank(url);
   if (blank) f.blank = url;
   if (!blank && !f.loading && !quiet) { f.loading = true; K.pending++; }
-  $.post('frame', JSON.stringify({ sandbox: ownSandbox(n), allow: $.attr(n, 'allow'), allowfullscreen: $.attr(n, 'allowfullscreen') !== null, key, url, html, place: f.place, first, policy: elementPolicy(n), ...o, elementPolicy: elementPolicy(n), name: frameName(n), width, height, zoom, hidden }));
+  $.post('frame', JSON.stringify({ sandbox: ownSandbox(n), allow: $.attr(n, 'allow'), allowfullscreen: $.attr(n, 'allowfullscreen') !== null, key, url, html, place: f.place, first, policy: elementPolicy(n), ...o, elementPolicy: elementPolicy(n), name: frameName(n), width, height, zoom, hidden, margins: f.margins = frameMargins(n) }));
   if (blank && !quiet) fireSimple(n, 'load');
 };
 // Frames with loading=lazy, which load once they are near what is shown.
@@ -682,10 +685,12 @@ K.settled = () => {
   K.syncFrameSights();
   for (const [key, f] of frames) {
     const size = frameSize(f.el, f.size), [width, height, zoom, hidden] = size;
-    if (!f.size || f.untold || width !== f.size[0] || height !== f.size[1] || zoom !== f.size[2] || hidden !== f.size[3]) {
+    if (!f.size || f.untold || width !== f.size[0] || height !== f.size[1] || zoom !== f.size[2] || hidden !== f.size[3] ||
+        f.margins && String(f.margins) !== String(frameMargins(f.el))) {
       f.size = size;
+      f.margins = frameMargins(f.el);
       f.untold = false;
-      $.post('frameSize', JSON.stringify({ key, width, height, zoom, hidden }));
+      $.post('frameSize', JSON.stringify({ key, width, height, zoom, hidden, margins: f.margins }));
     }
   }
 };

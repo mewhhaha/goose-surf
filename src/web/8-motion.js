@@ -1399,6 +1399,11 @@ const mix = (prop, a, b, p) => {
   }
   if (cornerProperty.test(prop)) return mixCorner(a, b, p, true);
   if (prop === 'text-indent') return mixIndent(a, b, p);
+  if (prop === 'border-spacing' && a !== b) {
+    // One length stands for both directions.
+    const two = v => CSSP.splitTop(v).length === 1 ? `${v} ${v}` : v;
+    a = two(a); b = two(b);
+  }
   if (ruleProperty.test(prop)) return mixRule(prop, a, b, p);
   if (shadowProperty(prop)) {
     const plan = shadowPlan(prop,a,b);

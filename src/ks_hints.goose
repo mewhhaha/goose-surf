@@ -55,6 +55,26 @@ fn hint_size(es: Es&, n: i64, name: const u8[:], prop: const u8[:], some: bool) 
     say_num(es, x);
     if pc { say(es, "%;"); } else { say(es, "px;"); }
 }
+fn hint_sides_size(es: Es&, n: i64, name: const u8[:], one: const u8[:], other: const u8[:]) {
+    hint_size(es, n, name, one, false);
+    hint_size(es, n, name, other, false);
+}
+// The margin that the frame a document is in asks of it, or -1.
+fn frame_margin(es: Es&, r: i64, down: bool) -> f64 {
+    let owner = es.realms[r].frame_owner;
+    if owner < 0 { return if down { es.realms[r].frame_margin_y } else { es.realms[r].frame_margin_x }; }
+    let x, ok = attr_whole(es, owner, atom(es, if down { "marginheight" } else { "marginwidth" }));
+    return if ok { x as f64 } else { -1.0 };
+}
+// A margin of the page: its own attributes are first, then the frame it is in.
+fn hint_page_margin(es: Es&, n: i64, name: const u8[:], old: const u8[:], frame: f64, one: const u8[:], other: const u8[:]) {
+    var x, ok = attr_whole(es, n, atom(es, name));
+    if !ok || x < 0 { x, ok = attr_whole(es, n, atom(es, old)); }
+    if !ok || x < 0 { x = frame as! i64; }
+    if x < 0 { return; }
+    say(es, one); say(es, ":"); say_num(es, x as f64); say(es, "px;");
+    say(es, other); say(es, ":"); say_num(es, x as f64); say(es, "px;");
+}
 // HTML's dimension values: digits, maybe a fraction, maybe a %.
 fn hint_number(es: Es&, a: i64) -> f64, bool, bool {
     let s = es.strs[a];
@@ -141,9 +161,21 @@ fn hint_back(es: Es&, n: i64) {
 fn hint_text_align(es: Es&, n: i64) {
     let a = attr_get(es, n, A_ALIGN);
     if a < 0 { return; }
-    if says(es, a, "center") || says(es, a, "middle") { say(es, "text-align:center;"); }
-    else if says(es, a, "left") { say(es, "text-align:left;"); }
-    else if says(es, a, "right") { say(es, "text-align:right;"); }
+    // The prefixed ones move blocks as well as lines.
+    let part = hint_kind(es, es.nodes[n].name) < 20;
+    let middle = says(es, a, "center") || says(es, a, "middle");
+    // Headings have only their lines moved.
+    if es.nodes[n].name != A_DIV && !part && es.nodes[n].name != A_P {
+        if middle { say(es, "text-align:center;"); }
+        else if says(es, a, "left") { say(es, "text-align:left;"); }
+        else if says(es, a, "right") { say(es, "text-align:right;"); }
+        else if says(es, a, "justify") { say(es, "text-align:justify;"); }
+        return;
+    }
+    if middle { say(es, "text-align:-webkit-center;"); }
+    else if part && says(es, a, "absmiddle") { say(es, "text-align:center;"); }
+    else if says(es, a, "left") { say(es, "text-align:-webkit-left;"); }
+    else if says(es, a, "right") { say(es, "text-align:-webkit-right;"); }
     else if says(es, a, "justify") { say(es, "text-align:justify;"); }
 }
 fn hint_valign(es: Es&, n: i64) {
@@ -165,9 +197,9 @@ fn hint_table_of(es: Es&, n: i64) -> i64 {
 fn hint_border(es: Es&, t: i64) -> f64 {
     let a = attr_get(es, t, A_BORDER);
     if a < 0 { return 0.0; }
-    let x, _pc, ok = hint_number(es, a);
-    if !ok { return 1.0; }
-    return x;
+    let x, ok = attr_whole(es, t, A_BORDER);
+    if !ok || x < 0 { return 1.0; }
+    return x as f64;
 }
 // The frame and rules of a table: which sides have a border.
 fn hint_sides(es: Es&, t: bool, r: bool, b: bool, l: bool, style: const u8[:]) {
@@ -177,7 +209,8 @@ fn hint_sides(es: Es&, t: bool, r: bool, b: bool, l: bool, style: const u8[:]) {
     if b { say(es, "border-bottom-style:"); say(es, style); say(es, ";"); } else { say(es, "border-bottom-style:hidden;"); }
     if l { say(es, "border-left-style:"); say(es, style); say(es, ";"); } else { say(es, "border-left-style:hidden;"); }
 }
-fn hint_img_picture_size(es: Es&, n: i64) {
+// Where the size of an image is written: on the source it takes, or itself.
+fn hint_img_source(es: Es&, n: i64) -> i64 {
     let p = es.nodes[n].parent;
     if p >= 0 && es.nodes[p].kind == NK_ELEMENT && es.nodes[p].ns == 0 && str_eq_ascii(es, es.nodes[p].name, "picture") {
         // HTML presentational hints: <picture><source width/height> applies to <img> when active.
@@ -190,44 +223,48 @@ fn hint_img_picture_size(es: Es&, n: i64) {
                 let supported = mime < 0 || says(es, mime, "") || image_type_supported(es, mime);
                 if candidates >= 0 && !says(es, candidates, "") && supported &&
                     (media < 0 || says(es, media, "") || css_media(es, media)) {
-                    if at(es, c, "width") >= 0 { hint_size(es, c, "width", "width", false); }
-                    if at(es, c, "height") >= 0 { hint_size(es, c, "height", "height", false); }
-                    return;
+                    if at(es, c, "width") < 0 && at(es, c, "height") < 0 { return n; }
+                    return c;
                 }
             }
             c = es.nodes[c].next;
         }
     }
+    return n;
 }
 fn hint_replaced(es: Es&, n: i64) {
-    hint_size(es, n, "width", "width", false);
-    hint_size(es, n, "height", "height", false);
-    if es.nodes[n].name == A_IMG { hint_img_picture_size(es, n); }
-    hint_size(es, n, "hspace", "margin-inline", false);
-    hint_size(es, n, "vspace", "margin-block", false);
+    let from = if es.nodes[n].name == A_IMG { hint_img_source(es, n) } else { n };
+    hint_size(es, from, "width", "width", false);
+    hint_size(es, from, "height", "height", false);
+    if es.nodes[n].name == A_IMG || es.nodes[n].name == A_VIDEO || es.nodes[n].name == A_INPUT_TAG { hint_ratio(es, from, false); }
+    hint_sides_size(es, n, "hspace", "margin-left", "margin-right");
+    hint_sides_size(es, n, "vspace", "margin-top", "margin-bottom");
     let a = at(es, n, "align");
     if a < 0 { return; }
     if says(es, a, "left") { say(es, "float:left;"); }
     else if says(es, a, "right") { say(es, "float:right;"); }
     else if says(es, a, "top") { say(es, "vertical-align:top;"); }
     else if says(es, a, "texttop") { say(es, "vertical-align:text-top;"); }
-    else if says(es, a, "middle") || says(es, a, "absmiddle") || says(es, a, "abscenter") { say(es, "vertical-align:middle;"); }
+    else if says(es, a, "middle") || says(es, a, "center") { say(es, "vertical-align:-webkit-baseline-middle;"); }
+    else if says(es, a, "absmiddle") || says(es, a, "abscenter") { say(es, "vertical-align:middle;"); }
     else if says(es, a, "bottom") || says(es, a, "baseline") { say(es, "vertical-align:baseline;"); }
     else if says(es, a, "absbottom") { say(es, "vertical-align:bottom;"); }
 }
 fn hint_img_border(es: Es&, n: i64) {
     let a = attr_get(es, n, A_BORDER);
     if a < 0 { return; }
-    let x, _pc, ok = hint_number(es, a);
-    if ok && x > 0.0 { say(es, "border-style:solid;border-width:"); say_num(es, x); say(es, "px;"); }
+    let x, ok = attr_whole(es, n, A_BORDER);
+    if ok && x > 0 { say(es, "border-style:solid;border-width:"); say_num(es, x as f64); say(es, "px;"); }
 }
 // The ratio of the width and height attributes, until there is a natural one.
-fn hint_ratio(es: Es&, n: i64) {
+fn hint_ratio(es: Es&, n: i64, whole: bool) {
     let w = at(es, n, "width"); let h = at(es, n, "height");
     if w < 0 || h < 0 { return; }
-    let width, wp, wok = hint_number(es, w);
-    let height, hp, hok = hint_number(es, h);
-    if !wok || !hok || wp || hp { return; }
+    var width, wp, wok = hint_number(es, w);
+    var height, hp, hok = hint_number(es, h);
+    if !wok || !hok || (wp || hp) && !whole { return; }
+    // A canvas counts whole pixels.
+    if whole { width = floor(width); height = floor(height); }
     say(es, "aspect-ratio:auto "); say_num(es, width);
     say(es, " / "); say_num(es, height); say(es, ";");
 }
@@ -240,18 +277,22 @@ fn hints_of(es: Es&, n: i64) {
         let an = es.attrs[a0].name;
         if an == A_CLASS || an == A_ID || an == A_STYLE { no_hint_attr = true; }
     }
-    if no_hint_attr && !es.doc_quirks && (k < 11 || k > 14) && k != 1 { return; }
+    if no_hint_attr && !es.doc_quirks && (k < 11 || k > 14) && k != 1 && !(k == 20 && (es.realms.len > 1 || es.realms[0].framed)) { return; }
     es.hbuf.clear();
     if k == 1 { hint_replaced(es, n); hint_img_border(es, n); }
     else if k == 29 {
         // Canvas dimensions describe the bitmap. They also supply a
         // preferred ratio, which author CSS can override with auto.
-        hint_ratio(es, n);
+        hint_ratio(es, n, true);
     }
     else if k == 2 {
         hint_replaced(es, n);
-        if es.nodes[n].name == A_VIDEO { hint_ratio(es, n); }
-        if at(es, n, "frameborder") >= 0 && (says(es, at(es, n, "frameborder"), "0") || says(es, at(es, n, "frameborder"), "no")) { say(es, "border-width:0;"); }
+        if es.nodes[n].name == A_OBJECT { hint_img_border(es, n); }
+        if es.nodes[n].name == A_IFRAME && at(es, n, "frameborder") >= 0 {
+            // Whatever isn't a number is no border either.
+            let border, ok = attr_whole(es, n, atom(es, "frameborder"));
+            if !ok || border == 0 { say(es, "border-width:0;"); }
+        }
     }
     else if k == 91 { if es.doc_quirks { say(es, "margin-block-end:1em;"); } }
     else if k == 92 { if es.doc_quirks { say(es, "box-sizing:border-box;"); } }
@@ -261,8 +302,6 @@ fn hints_of(es: Es&, n: i64) {
         hint_size(es, n, "width", "width", true);
         hint_size(es, n, "height", "height", false);
         hint_size(es, n, "cellspacing", "border-spacing", false);
-        hint_size(es, n, "hspace", "margin-inline", false);
-        hint_size(es, n, "vspace", "margin-block", false);
         hint_paint(es, n, "bgcolor", "background-color");
         hint_back(es, n);
         let a = at(es, n, "align");
@@ -328,12 +367,9 @@ fn hints_of(es: Es&, n: i64) {
         hint_paint(es, n, "bgcolor", "background-color");
         hint_paint(es, n, "text", "color");
         hint_back(es, n);
-        hint_size(es, n, "marginheight", "margin-block", false);
-        hint_size(es, n, "topmargin", "margin-top", false);
-        hint_size(es, n, "bottommargin", "margin-bottom", false);
-        hint_size(es, n, "marginwidth", "margin-inline", false);
-        hint_size(es, n, "leftmargin", "margin-left", false);
-        hint_size(es, n, "rightmargin", "margin-right", false);
+        let r = node_realm(es, n);
+        hint_page_margin(es, n, "marginheight", "topmargin", frame_margin(es, r, true), "margin-top", "margin-bottom");
+        hint_page_margin(es, n, "marginwidth", "leftmargin", frame_margin(es, r, false), "margin-left", "margin-right");
     }
     else if k == 21 {
         let a = at(es, n, "align");
@@ -408,8 +444,8 @@ fn hints_of(es: Es&, n: i64) {
     else if k == 27 {
         hint_size(es, n, "width", "width", false);
         hint_size(es, n, "height", "height", false);
-        hint_size(es, n, "hspace", "margin-inline", false);
-        hint_size(es, n, "vspace", "margin-block", false);
+        hint_sides_size(es, n, "hspace", "margin-left", "margin-right");
+        hint_sides_size(es, n, "vspace", "margin-top", "margin-bottom");
         hint_paint(es, n, "bgcolor", "background-color");
     }
     if es.hbuf.len == 0 { return; }
@@ -423,7 +459,7 @@ fn hints_of(es: Es&, n: i64) {
         let t = es.strs[key];
         let m = es.decls.len;
         css_decl_list(es, t.start, t.start + t.len);
-        for j in m..es.decls.len { let d = es.decls[j]; if d.prop >= 0 { es.hint_pool.push(CssHint { prop: d.prop, v: d.v }); } }
+        for j in m..es.decls.len { let d = es.decls[j]; if d.prop >= 0 { es.hint_pool.push(CssHint { prop: d.prop, v: d.v, flow: d.flow }); } }
         es.decls.resize(m);
         es.hint_pool[i].prop = es.hint_pool.len - i - 1;
     }

@@ -462,7 +462,23 @@ const readFonts = (owner, text, base, preLowered = null) => {
   if (all.length) ruledOwners.add(owner);
 };
 // Puts together a stylesheet's text and what it imports.
-const IMPORT = /^((?:\s|\/\*[^]*?\*\/|<!--|-->|@charset[^;]*;|@layer[^{;]*;)*)@import\s+(?:url\(\s*("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^)"'\s]+)((?:\s*[\w-]+\(\s*(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[\w-]+)\s*\))*)\s*\)|("[^"]*"|'[^']*'))\s*([^;]*)(?:;|$)/i;
+const RULES = /^@(?:media|supports|container|layer|scope|starting-style|(?:-webkit-)?keyframes|font-face|page|property|counter-style|font-feature-values|font-palette-values|view-transition|position-try|function)(?![-\w])/i;
+// The imports at the start of a sheet. What isn't a rule doesn't end them.
+const importsOf = text => {
+  const out = [];
+  statements(text, (head, body, from, to) => {
+    if (head[0] !== '@') return body === null || SELECT.text(head, { ns: { get: () => '', has: () => true } }) === null;
+    if (/^@namespace(?![-\w])/i.test(head)) return false;
+    if (RULES.test(head)) return body === null;
+    if (body !== null || !/^@import(?![-\w])/i.test(head)) return true;
+    const rest = head.slice(7), tokens = CSSV.tokenize(rest), t = tokens[0];
+    if (!t || tokens.some(x => x.t === '!')) return true;
+    const address = t.t === 's' || t.t === 'u' ? { url: t.v } : t.t === 'f' && t.l === 'url' ? CSSV.parseUrlFn(t) : null;
+    if (address) out.push({ from, to, url: address.url, options: t.t === 'f' ? cssRequestOptions(address) : undefined, cond: DECLS.strip(tokens[1] ? rest.slice(tokens[1].s) : '') });
+    return true;
+  });
+  return out;
+};
 const cssRequestOptions = parsed => ({
   mode: parsed.crossOrigin ? 'cors' : 'no-cors',
   credentials: parsed.crossOrigin === 'anonymous' ? 'same-origin' : 'include',
@@ -550,7 +566,7 @@ const withImports = (text, base, seen, done, got) => {
   // Keep the source of each imported fragment through flattening.
   // A relative URL can appear later when a declaration substitutes var().
   const parts = [], imports = new Map();
-  let left = 1, m;
+  let left = 1, last = 0;
   const part = () => {
     if (--left !== 0) return;
     const chunks = [];
@@ -562,18 +578,11 @@ const withImports = (text, base, seen, done, got) => {
     }
     done(chunks.map(x => x[0]).join(''), chunks);
   };
-  while ((m = IMPORT.exec(text))) {
-    text = text.slice(m[0].length);
-    parts.push(m[1]);
+  for (const { from, to, url: raw, options, cond: when } of importsOf(text)) {
+    parts.push(text.slice(last, from));
+    last = to;
     const at = parts.push('') - 1;
-    let url, options, cond = m[5].trim();
-    let raw = unquote(m[2] || m[4]);
-    if (m[3]) {
-      const parsed = CSSV.parseUrlFn(CSSV.tokenize('url(' + m[2] + m[3] + ')')[0]);
-      if (!parsed) continue;
-      raw = parsed.url;
-      options = cssRequestOptions(parsed);
-    }
+    let url, cond = when;
     try { url = new URL(raw, base).href; } catch { continue; }
     if (seen.includes(url) || seen.length > 20) continue;
     const open = [], layer = /^layer(?:\(\s*([^)]*?)\s*\))?(?=\s|$)/i.exec(cond);
@@ -583,19 +592,21 @@ const withImports = (text, base, seen, done, got) => {
     if (cond) open.push(`@media ${cond}`);
     left++;
     loadURL({ kind: 'stylesheet', url, method: 'GET', headers: [], body: null, ...options }, r => {
-      if (r.error || r.status >= 400) { part(); return; }
+      if (r.error || r.status >= 400 || !sentAsSheet(r)) { part(); return; }
       if (got) got.set(url, absoluteURLs(r.body || '', r.url || url));
       const source = r.url || url;
       withImports(r.body || '', source, [...seen, url], (t, chunks) => {
         const body = chunks || [[t, source]];
         if (open.length) body.unshift([open.map(o => o + ' {\n').join(''), base]);
-        body.push(['\n' + '}'.repeat(open.length), base]);
+        // Whatever the sheet ends in is not to reach what follows.
+        const end = DECLS.whole(t, true).slice(t.length), done = /(?:^|\})\s*$/.test((t + end).slice(-200));
+        body.push([end + (done ? '' : ';{}') + '\n' + '}'.repeat(open.length), base]);
         imports.set(at, body);
         part();
       }, got);
     });
   }
-  parts.push(absoluteURLs(text, base));
+  parts.push(absoluteURLs(text.slice(last), base));
   part();
 };
 

@@ -27,7 +27,7 @@ const split = (text, each, nested) => {
     for (; i < n; i++) {
       const c = text[i];
       if (c === '\\') { i++; continue; }
-      if (c === '"' || c === "'") { for (i++; i < n && text[i] !== c && text[i] !== '\n'; i++) if (text[i] === '\\') i++; continue; }
+      if (c === '"' || c === "'") { i = stringEnd(text, i, n); continue; }
       if (c === '/' && text[i + 1] === '*') { const e = text.indexOf('*/', i + 2); i = e < 0 ? n : e + 1; continue; }
       if (c === '(' || c === '[') { depth++; continue; }
       if (c === ')' || c === ']') { if (depth) depth--; continue; }
@@ -71,16 +71,54 @@ const stripOuterDecl = s => {
   return s.slice(a, b);
 };
 const strip = s => (s.includes('/*') ? s.replace(/\/\*[^]*?(?:\*\/|$)/g, ' ') : s).trim();
-const blockEnd = (text, i) => {
-  let d = 0;
-  for (; i < text.length; i++) {
+// The first of the characters `stops` in text[i..n] that is outside of strings,
+// comments and brackets, or n. Without stops, the end of the bracket at i.
+// `open` gets what is still to be closed.
+const PLAIN = /[^\\"'/(){}[\];]+/y;
+const ESCAPE = /\\(?:[\da-f]{1,6}(?:\r\n|\s)?|\r\n|[^])?/iy;
+// The quote that ends the string at i, or the line break that does so early.
+const stringEnd = (text, i, n) => {
+  const q = text[i++];
+  while (i < n) {
     const c = text[i];
-    if (c === '\\') { i++; continue; }
-    if (c === '"' || c === "'") { for (i++; i < text.length && text[i] !== c && text[i] !== '\n'; i++) if (text[i] === '\\') i++; continue; }
-    if (c === '/' && text[i + 1] === '*') { const e = text.indexOf('*/', i + 2); i = e < 0 ? text.length : e + 1; continue; }
-    if (c === '{') d++; else if (c === '}' && --d === 0) return i;
+    if (c === q || c === '\n' || c === '\r' || c === '\f') return i;
+    if (c === '\\') { ESCAPE.lastIndex = i; ESCAPE.test(text); i = ESCAPE.lastIndex; } else i++;
   }
-  return text.length;
+  return n;
+};
+const CLOSES = { '(': ')', '[': ']', '{': '}' };
+const seek = (text, i, n, stops, open = []) => {
+  while (i < n) {
+    PLAIN.lastIndex = i;
+    if (PLAIN.test(text)) { i = PLAIN.lastIndex; continue; }
+    const c = text[i];
+    if (!open.length && stops.includes(c)) return i;
+    if (c === '\\') { i += 2; continue; }
+    if (c === '"' || c === "'") {
+      i = stringEnd(text, i, n);
+      if (i >= n) open.push(c);
+    } else if (c === '/' && text[i + 1] === '*') {
+      const e = text.indexOf('*/', i + 2);
+      if (e < 0) { open.push('*/'); return n; }
+      i = e + 1;
+    } else if (c === '(' && /(?:^|[^-\w\\])url$/i.test(text.slice(Math.max(0, i - 4), i)) && !/^\s*["']/.test(text.slice(i + 1, i + 40))) {
+      // an address without quotes, where only a bracket ends it
+      for (i++; i < n && text[i] !== ')'; i++) if (text[i] === '\\') i++;
+      if (i >= n) open.push(')');
+    } else if (CLOSES[c]) open.push(CLOSES[c]);
+    else if (open.length && c === open[open.length - 1]) { open.pop(); if (!stops && !open.length) return i; }
+    i++;
+  }
+  return n;
+};
+const blockEnd = (text, i) => seek(text, i, text.length, '');
+// A sheet with what it lacks when it ends in the middle of something. Only
+// braces are missing after a `}` or a `;`, which matters if more follows.
+const whole = (text, followed) => {
+  if (!followed && /(?:^|[};])\s*$/.test(text.slice(-200))) return text;
+  const open = [];
+  seek(text, 0, text.length, '\0', open);
+  return text + open.reverse().join('');
 };
 // Numbers, and lengths in pixels, are what scripts set over and over: those
 // that a property takes whatever they are need no parsing.
@@ -496,7 +534,7 @@ const lines = (map, cascade) => {
   }
   return map[cacheKey] = out;
 };
-return { legacyUnits, propName, split, strip, blockEnd, declare, read, get, priority, remove, lines, oneLine, shortText, oneLong };
+return { legacyUnits, propName, split, strip, blockEnd, seek, whole, declare, read, get, priority, remove, lines, oneLine, shortText, oneLong };
 })();
 
 const SD = $.symbol('style data');

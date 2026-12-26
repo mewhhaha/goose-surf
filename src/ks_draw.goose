@@ -1316,9 +1316,10 @@ fn cells_filled(es: const Es&, b: i64) -> i64 {
     var tbl = es.boxes[b].parent;
     while tbl >= 0 && es.boxes[tbl].kind != BX_TABLE { tbl = es.boxes[tbl].parent; }
     let id = if tbl >= 0 { bx_tbl(es, tbl) } else { -1 };
-    if id < 0 || table_collapsed(es, tbl) { return -1; }
-    // A short row leaves uncovered slots even with no border spacing.
-    let sparse = kind == BX_COL && es.tinfo[id].cells_n < es.tinfo[id].nc * es.tinfo[id].nr;
+    if id < 0 { return -1; }
+    // A short row leaves uncovered slots even with no border spacing, and
+    // cells of several rows or columns go beyond the one they start in.
+    let sparse = es.tinfo[id].cells_n < es.tinfo[id].nc * es.tinfo[id].nr;
     return if sparse || table_spacing(es, tbl) > 0.0 || table_rowspacing(es, tbl) > 0.0 { id } else { -1 };
 }
 // Does image k of box b's background, or its colour with the last, move with
@@ -1355,9 +1356,6 @@ recursive fn draw_backgrounds(es: Es&, b: i64, s: const Shape&, r: Rect) {
         if id >= 0 {
             let t = es.tinfo[id];
             let ox0 = es.cx0; let oy0 = es.cy0; let ox1 = es.cx1; let oy1 = es.cy1;
-            let last = list_len(es, st, X_BACKGROUND_IMAGE) - 1;
-            let how = named_box(es, st, X_BACKGROUND_CLIP, last);
-            let c = shape_part(es, b, s, how);
             for i in t.cells..t.cells + t.cells_n {
                 let g = es.tcells[i];
                 let cell = g.box;
@@ -1365,11 +1363,7 @@ recursive fn draw_backgrounds(es: Es&, b: i64, s: const Shape&, r: Rect) {
                 var hit = false;
                 if bk == BX_ROW { hit = es.boxes[cell].parent == b; }
                 else if bk == BX_GROUP { let rp = es.boxes[cell].parent; hit = rp >= 0 && es.boxes[rp].parent == b; }
-                else {
-                    for col in g.c..g.c + g.cs {
-                        if es.tcols[t.cols + col * 2] == b || es.tcols[t.cols + col * 2 + 1] == b { hit = true; break; }
-                    }
-                }
+                else if g.c < t.nc { hit = es.tcols[t.cols + g.c * 2] == b || es.tcols[t.cols + g.c * 2 + 1] == b; }
                 if !hit { continue; }
                 let q = es.boxes[cell];
                 // Intersect with each cell fragment separately. Its bounding
@@ -1387,8 +1381,14 @@ recursive fn draw_backgrounds(es: Es&, b: i64, s: const Shape&, r: Rect) {
                     let cy1 = min(oy1, r0(dev_y(es, y + h)) as! i64);
                     if cx1 <= cx0 || cy1 <= cy0 { continue; }
                     es.cx0 = cx0; es.cy0 = cy0; es.cx1 = cx1; es.cy1 = cy1;
-                    fill_shape(es, c, color, 1.0);
-                    if images { draw_layers(es, b, b, s, r, false); }
+                    var whole = Shape { x0: cx0 as f64, y0: cy0 as f64, x1: cx1 as f64, y1: cy1 as f64 };
+                    if lb_sl_n(es, es.boxes[b]) > 0 {
+                        // each piece of it is drawn on its own
+                        whole = Shape { x0: max(whole.x0, s.x0), y0: max(whole.y0, s.y0), x1: min(whole.x1, s.x1), y1: min(whole.y1, s.y1) };
+                        if whole.x1 <= whole.x0 || whole.y1 <= whole.y0 { continue; }
+                    }
+                    fill_shape(es, whole, color, 1.0);
+                    if images { draw_layers(es, b, b, whole, r, false); }
                 }
             }
             es.cx0 = ox0; es.cy0 = oy0; es.cx1 = ox1; es.cy1 = oy1;

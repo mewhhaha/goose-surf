@@ -482,6 +482,11 @@ fn bidi_blank(es: const Es&, it: LItem) -> bool {
 fn bidi_leaf(es: const Es&, it: LItem) -> bool {
     return it.k == IT_WORD || it.k == IT_ATOM || it.k == IT_BR || it.k == IT_SPACE && it.w > 0.0 || abs_placeholder(es, it);
 }
+fn bidi_silent(es: const Es&, it: LItem) -> bool {
+    if it.k != IT_WORD || it.n == 0 { return false; }
+    for q in it.s..it.s + it.n { let c = es.ltext[q] as i64; if (c < U_LRE || c > U_RLO) && (c < U_LRI || c > U_PDI) { return false; } }
+    return true;
+}
 // The leaves of items p..e, as they're seen, into es.bd_v.
 fn bidi_order(es: Es&, p: i64, e: i64) {
     es.bd_v.clear();
@@ -503,7 +508,16 @@ fn bidi_order(es: Es&, p: i64, e: i64) {
         if leaf { es.bd_v.push(j); es.bd_k.push(it.lv); }
         else if it.rev && (it.k == IT_OPEN || it.k == IT_CLOSE) { es.bd_v.push(-1); es.bd_k.push(it.lv); }
     }
+    // What only says a direction has no place of its own: it goes with the text
+    // after it, or else before it, and starts no other part of its element.
     let n = es.bd_v.len;
+    for j in n {
+        let v = es.bd_v[j];
+        if v < 0 || !bidi_silent(es, es.items[v]) { continue; }
+        let holder = bidi_holder(es, es.items[v]);
+        if j + 1 < n && es.bd_v[j + 1] >= 0 && bidi_holder(es, es.items[es.bd_v[j + 1]]) == holder { let l = es.bd_k[j + 1]; es.bd_k[j] = l; }
+        else if j > 0 && es.bd_v[j - 1] >= 0 && bidi_holder(es, es.items[es.bd_v[j - 1]]) == holder { let l = es.bd_k[j - 1]; es.bd_k[j] = l; }
+    }
     var z = n;
     while z > 0 && (es.bd_v[z - 1] < 0 || bidi_blank(es, es.items[es.bd_v[z - 1]])) { z -= 1; if es.bd_v[z] >= 0 { let pl = es.items[es.bd_v[z]].pl; es.bd_k[z] = pl; } }
     bidi_reorder(es);

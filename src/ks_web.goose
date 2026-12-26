@@ -214,7 +214,7 @@ fn font_scan_wanted(es: Es&, r: i64) {
             n = node_next(es, n, root);
             continue;
         }
-        if q.kind == NK_TEXT && q.data >= 0 {
+        if is_text(q.kind) && q.data >= 0 {
             let p = q.parent as i64;
             if p != cur_parent {
                 cur_parent = p;
@@ -3427,6 +3427,11 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         1431 => { return v_str_or_null(nd_value(es, n)), true; },
         1432 => {
             if is_nullish(a1) { nd_set_value(es, n, -1); } else { let vs = web_str(es, a1); nd_set_value(es, n, vs); }
+            if es.has_field_sizing && es.nodes[n].kind == NK_ELEMENT && touch_node(es, n) {
+                // A control may be as big as its value.
+                es.layout_struct_dirty = true;
+                style_mark(es, n);
+            }
             if es.sheet_base.contains(n) { clear_sheet_sources(es, n); }
             if argc >= 3 && a2.k == VK_STR && es.strs[a2.r].len > 0 {
                 es.sheet_base.insert(n, a2.r);
