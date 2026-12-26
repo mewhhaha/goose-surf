@@ -214,6 +214,7 @@ export class Frame {
     engine.onevent = m => { if (engine === this.engine) this.#event(m); };
     engine.onexit = () => {
       this.page.context.indexedDB.release(engine);
+      this.page.context.slowCrypto?.release(engine);
       this.page.context.cacheStorage.release(engine);
       if (this.#closed || engine !== this.engine) return;
       this.engine = null;
@@ -267,6 +268,7 @@ export class Frame {
     if (this.engine) {
       this.page.context.ports.release(this.engine);
       this.page.context.indexedDB.release(this.engine);
+      this.page.context.slowCrypto?.release(this.engine);
       this.page.context.cacheStorage.release(this.engine);
       this.page.context.releaseURLs(this.engine);
     }

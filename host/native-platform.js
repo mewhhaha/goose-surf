@@ -71,7 +71,7 @@ const intlRequest = json => {
   return res;
 };
 const fontCache = new Map();
-async function answer(network, frame, o) {
+async function answer(network, frame, o, client = frame.engine) {
   switch (o.what) {
     case 'editing': return {text: bridge(10)};
     case 'cachedFont': return network.loadForPage(frame, { ...o, freshFont:true }, { control() {} });
@@ -91,7 +91,7 @@ async function answer(network, frame, o) {
     case 'hash': return {hash:bridge(24, Number(o.bits), btoa($.utf8(o.text)))};
     case 'cryptoCapabilities': return o.query ? { supported: false } : { native: true, keys: !!bridge(26) };
     case 'crypto': {
-      if (o.method !== 'digest') return nativeKeyOperation(frame.page.context, o);
+      if (o.method !== 'digest') return nativeKeyOperation(frame.page.context, client, o);
       const [alg, bytes] = o.args;
       const match = /^sha-(1|256|384|512)$/i.exec(typeof alg === 'string' ? alg : alg.name);
       if (!match) return {error:'NotSupportedError', message:'Unrecognized digest algorithm'};

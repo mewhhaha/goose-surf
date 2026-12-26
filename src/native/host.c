@@ -625,6 +625,7 @@ static int exe_module_path(const char *file, char *out, size_t cap) {
 }
 
 typedef void *(*JsonService)(const char *, size_t);
+typedef void *(*CryptoService)(const char *, size_t, const int *stop);
 
 typedef struct {
     int tried;
@@ -1967,7 +1968,8 @@ static int open_page(int from_reserved) {
 #ifdef KS_CRYPTO
 /* Making an RSA key or stretching a password can take seconds. Those run on
  * threads of their own, and the event loop reports the answer. Only a thread
- * that runs touches its job; the queue belongs to the main thread. */
+ * that runs touches its job, except for `stop`, which the main thread sets when
+ * the page has gone away; the queue belongs to the main thread. */
 enum { CRYPTO_THREADS = 4 };
 typedef struct CryptoJob {
     struct CryptoJob *next;
@@ -1975,18 +1977,20 @@ typedef struct CryptoJob {
     char *data;
     size_t len;
     void *result;
+    int stop;
 } CryptoJob;
 static GBytesService crypto_mod;
 static CryptoJob *crypto_head, *crypto_tail;
+static CryptoJob *crypto_busy[CRYPTO_THREADS];
 static int crypto_running, crypto_pipe[2] = { -1, -1 };
 
-static JsonService crypto_service(void) {
-    return (JsonService)load_gbytes_service(&crypto_mod, "crypto.so", "ks_crypto");
+static CryptoService crypto_service(void) {
+    return (CryptoService)load_gbytes_service(&crypto_mod, "crypto.so", "ks_crypto");
 }
 
 static void *crypto_thread(void *arg) {
     CryptoJob *job = arg;
-    job->result = ((JsonService)crypto_mod.entry)(job->data, job->len);
+    job->result = ((CryptoService)crypto_mod.entry)(job->data, job->len, &job->stop);
     ssize_t n;
     do { n = write(crypto_pipe[1], &job, sizeof job); } while (n < 0 && errno == EINTR);
     return NULL;
@@ -2010,6 +2014,9 @@ static void crypto_start(void) {
         pthread_t tid;
         if (pthread_create(&tid, NULL, crypto_thread, job) == 0) {
             pthread_detach(tid);
+            int slot = 0;
+            while (crypto_busy[slot]) slot++;
+            crypto_busy[slot] = job;
             crypto_running++;
         } else crypto_finish(job);
     }
@@ -2029,11 +2036,28 @@ static int crypto_queue(int id, Slice data) {
     return 0;
 }
 
+/* The answer still comes, but soon and empty. */
+static void crypto_cancel(int id) {
+    for (int i = 0; i < CRYPTO_THREADS; i++)
+        if (crypto_busy[i] && crypto_busy[i]->id == id)
+            __atomic_store_n(&crypto_busy[i]->stop, 1, __ATOMIC_RELAXED);
+    CryptoJob *last = NULL;
+    for (CryptoJob *job = crypto_head; job; last = job, job = job->next) {
+        if (job->id != id) continue;
+        if (last) last->next = job->next;
+        else crypto_head = job->next;
+        if (crypto_tail == job) crypto_tail = last;
+        crypto_finish(job);
+        return;
+    }
+}
+
 static void crypto_read(void) {
     CryptoJob *job;
     ssize_t n;
     do { n = read(crypto_pipe[0], &job, sizeof job); } while (n < 0 && errno == EINTR);
     if (n != (ssize_t)sizeof job) return;
+    for (int i = 0; i < CRYPTO_THREADS; i++) if (crypto_busy[i] == job) crypto_busy[i] = NULL;
     crypto_running--;
     crypto_finish(job);
     crypto_start();
@@ -2927,9 +2951,9 @@ int64_t transport(int64_t op, int64_t id, Slice data) {
     }
     if (op == 26) {
 #ifdef KS_CRYPTO
-        JsonService run = crypto_service();
+        CryptoService run = crypto_service();
         if (!data.len) return run != NULL;
-        if (run) take_gbytes(&crypto_mod, run((const char *)data.data, (size_t)data.len));
+        if (run) take_gbytes(&crypto_mod, run((const char *)data.data, (size_t)data.len, NULL));
 #else
         if (!data.len) return 0;
 #endif
@@ -2937,6 +2961,7 @@ int64_t transport(int64_t op, int64_t id, Slice data) {
     }
 #ifdef KS_CRYPTO
     if (op == 41) return crypto_queue(id, data);
+    if (op == 42) { crypto_cancel(id); return 0; }
 #endif
     if (op == 25) {
 #ifdef KS_ICU

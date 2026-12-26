@@ -143,7 +143,39 @@ static const EVP_MD *digest_of(json_object *obj) {
            bits == 512 ? EVP_sha512() : bits == 1 ? EVP_sha1() : NULL;
 }
 
-static GBytes *pbkdf2(json_object *obj, const guchar *key, gsize k) {
+// A job on a thread of its own ends early once its page has gone away.
+static gboolean stopped(const int *stop) { return stop && __atomic_load_n(stop, __ATOMIC_RELAXED); }
+
+// PKCS5_PBKDF2_HMAC does the same work in the same time, but can't be stopped.
+static gboolean stretch(const EVP_MD *hash, const guchar *key, gsize k, const guchar *salt, gsize sn,
+                        int iterations, guchar *out, int bytes, const int *stop) {
+    int width = EVP_MD_get_size(hash);
+    HMAC_CTX *keyed = HMAC_CTX_new(), *ctx = HMAC_CTX_new();
+    guchar u[EVP_MAX_MD_SIZE], sum[EVP_MAX_MD_SIZE];
+    gboolean ok = keyed && ctx && HMAC_Init_ex(keyed, k ? key : (const guchar *)"", (int)k, hash, NULL);
+    for (guint32 block = 1; ok && bytes > 0; ++block) {
+        guint32 number = GUINT32_TO_BE(block);
+        ok = !stopped(stop) && HMAC_CTX_copy(ctx, keyed) && (!sn || HMAC_Update(ctx, salt, sn)) &&
+             HMAC_Update(ctx, (const guchar *)&number, sizeof number) && HMAC_Final(ctx, u, NULL);
+        memcpy(sum, u, width);
+        for (int i = 1; ok && i < iterations; ++i) {
+            ok = HMAC_CTX_copy(ctx, keyed) && HMAC_Update(ctx, u, width) && HMAC_Final(ctx, u, NULL) &&
+                 (i % 1024 || !stopped(stop));
+            for (int j = 0; j < width; ++j) sum[j] ^= u[j];
+        }
+        int n = MIN(bytes, width);
+        if (ok) memcpy(out, sum, n);
+        out += n;
+        bytes -= n;
+    }
+    HMAC_CTX_free(ctx);
+    HMAC_CTX_free(keyed);
+    OPENSSL_cleanse(u, sizeof u);
+    OPENSSL_cleanse(sum, sizeof sum);
+    return ok;
+}
+
+static GBytes *pbkdf2(json_object *obj, const guchar *key, gsize k, const int *stop) {
     const EVP_MD *hash = digest_of(obj);
     int64_t iterations = json_object_get_int64(json_object_object_get(obj, "iterations"));
     int bytes = json_object_get_int(json_object_object_get(obj, "bytes"));
@@ -154,8 +186,7 @@ static GBytes *pbkdf2(json_object *obj, const guchar *key, gsize k) {
     if (sn > G_MAXINT) return NULL;
     g_autofree guchar *out = g_malloc(bytes);
     GBytes *result = NULL;
-    if (PKCS5_PBKDF2_HMAC(k ? (const char *)key : "", (int)k, sn ? salt : (const guchar *)"",
-                          (int)sn, (int)iterations, hash, bytes, out) == 1)
+    if (stretch(hash, key, k, salt, sn, (int)iterations, out, bytes, stop))
         result = binary_result(out, bytes);
     OPENSSL_cleanse(out, bytes);
     return result;
@@ -199,6 +230,14 @@ static gboolean put_der(json_object *out, const char *name, EVP_PKEY *key, gbool
     return n > 0;
 }
 
+// Keys of other kinds are refused by their name alone: OpenSSL computes the
+// public half of a DSA key while it reads one, which takes a page's choice of time.
+static gboolean known_algorithm(const ASN1_OBJECT *name) {
+    int nid = OBJ_obj2nid(name);
+    return nid == NID_rsaEncryption || nid == NID_X9_62_id_ecPublicKey ||
+           nid == NID_ED25519 || nid == NID_X25519;
+}
+
 static EVP_PKEY *read_der(json_object *obj, const char *name, gboolean secret) {
     gsize n;
     g_autofree guchar *der = decode(obj, name, &n);
@@ -207,7 +246,9 @@ static EVP_PKEY *read_der(json_object *obj, const char *name, gboolean secret) {
     EVP_PKEY *key = NULL;
     if (secret) {
         PKCS8_PRIV_KEY_INFO *info = d2i_PKCS8_PRIV_KEY_INFO(NULL, &p, n);
-        if (info && p == der + n) key = EVP_PKCS82PKEY(info);
+        const ASN1_OBJECT *algorithm = NULL;
+        if (info && p == der + n && PKCS8_pkey_get0(&algorithm, NULL, NULL, NULL, info) &&
+            known_algorithm(algorithm)) key = EVP_PKCS82PKEY(info);
         PKCS8_PRIV_KEY_INFO_free(info);
     } else {
         key = d2i_PUBKEY(NULL, &p, n);
@@ -276,6 +317,8 @@ end:
     return key;
 }
 
+enum { RSA_BITS_MAX = 16384 };
+
 // The private numbers of an RSA key must agree with each other. This does not
 // test primality, which is slow.
 static gboolean rsa_consistent(const EVP_PKEY *key) {
@@ -288,7 +331,9 @@ static gboolean rsa_consistent(const EVP_PKEY *key) {
     BN_CTX *ctx = BN_CTX_new();
     BIGNUM *r = BN_new(), *m = BN_new();
     gboolean ok = ctx && r && m;
-    for (int i = 0; ok && i < 8; ++i) ok = EVP_PKEY_get_bn_param(key, names[i], &v[i]);
+    // Longer numbers would keep the event loop busy for as long as a page likes.
+    for (int i = 0; ok && i < 8; ++i)
+        ok = EVP_PKEY_get_bn_param(key, names[i], &v[i]) && BN_num_bits(v[i]) <= RSA_BITS_MAX;
     ok = ok && BN_is_odd(v[0]) && BN_is_odd(v[1]) && !BN_is_one(v[1]) &&
          BN_is_odd(v[3]) && !BN_is_one(v[3]) && BN_is_odd(v[4]) && !BN_is_one(v[4]) &&
          BN_mul(r, v[3], v[4], ctx) && !BN_cmp(r, v[0]) &&
@@ -310,6 +355,7 @@ static gboolean key_is_valid(EVP_PKEY *key, const char *type, gboolean secret) {
         BIGNUM *n = NULL, *e = NULL;
         gboolean ok = EVP_PKEY_get_bn_param(key, OSSL_PKEY_PARAM_RSA_N, &n) &&
                       EVP_PKEY_get_bn_param(key, OSSL_PKEY_PARAM_RSA_E, &e) &&
+                      BN_num_bits(n) <= RSA_BITS_MAX && BN_num_bits(e) <= RSA_BITS_MAX &&
                       BN_is_odd(n) && BN_is_odd(e) && !BN_is_one(e);
         BN_free(n);
         BN_free(e);
@@ -331,7 +377,9 @@ static gboolean describe(json_object *out, const EVP_PKEY *key, const char *type
     return put_number(out, "e", key, OSSL_PKEY_PARAM_RSA_E, 0);
 }
 
-static EVP_PKEY *generate_pair(json_object *obj, const char *type) {
+static int keep_going(EVP_PKEY_CTX *ctx) { return !stopped(EVP_PKEY_CTX_get_app_data(ctx)); }
+
+static EVP_PKEY *generate_pair(json_object *obj, const char *type, const int *stop) {
     if (!strcmp(type, "EC")) return EVP_PKEY_Q_keygen(NULL, NULL, "EC", text_of(obj, "curve"));
     int bits = json_object_get_int(json_object_object_get(obj, "bits"));
     gsize n;
@@ -339,7 +387,11 @@ static EVP_PKEY *generate_pair(json_object *obj, const char *type) {
     BIGNUM *e = n && n <= 8 ? BN_bin2bn(bytes, n, NULL) : NULL;
     EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new_from_name(NULL, "RSA", NULL);
     EVP_PKEY *key = NULL;
-    if (!e || !ctx || bits < 512 || bits > 16384 || EVP_PKEY_keygen_init(ctx) <= 0 ||
+    if (ctx) {
+        EVP_PKEY_CTX_set_app_data(ctx, (void *)stop);
+        EVP_PKEY_CTX_set_cb(ctx, keep_going);
+    }
+    if (!e || !ctx || bits < 512 || bits > RSA_BITS_MAX || EVP_PKEY_keygen_init(ctx) <= 0 ||
         EVP_PKEY_CTX_set_rsa_keygen_bits(ctx, bits) <= 0 ||
         EVP_PKEY_CTX_set1_rsa_keygen_pubexp(ctx, e) <= 0 || EVP_PKEY_generate(ctx, &key) <= 0)
         key = NULL;
@@ -555,13 +607,13 @@ static GBytes *okp(json_object *obj, const guchar *input, gsize n) {
     return result;
 }
 
-static GBytes *asymmetric(json_object *obj, const guchar *input, gsize n) {
+static GBytes *asymmetric(json_object *obj, const guchar *input, gsize n, const int *stop) {
     if (!strcmp(text_of(obj, "type"), "OKP")) return okp(obj, input, n);
     const char *op = text_of(obj, "op");
     const char *type = strcmp(text_of(obj, "type"), "EC") ? "RSA" : "EC";
     gboolean secret = json_object_get_boolean(json_object_object_get(obj, "private"));
     gboolean generate = !strcmp(op, "generate"), import = !strcmp(op, "import");
-    EVP_PKEY *key = generate ? generate_pair(obj, type) :
+    EVP_PKEY *key = generate ? generate_pair(obj, type, stop) :
                     import && !strcmp(text_of(obj, "format"), "parts") ? from_parts(obj, type, secret) :
                     read_der(obj, "key", secret);
     if (!key) return NULL;
@@ -608,7 +660,8 @@ static GBytes *asymmetric(json_object *obj, const guchar *input, gsize n) {
     return result;
 }
 
-GBytes *ks_crypto(const char *data, gsize len) {
+// A thread passes `stop`, which becomes 1 when nobody waits for the answer.
+GBytes *ks_crypto(const char *data, gsize len, const int *stop) {
     if (len >= G_MAXINT) return NULL;
     g_autofree char *text = g_strndup(data, len);
     json_object *obj = json_tokener_parse(text);
@@ -619,9 +672,9 @@ GBytes *ks_crypto(const char *data, gsize len) {
     g_autofree guchar *key = decode(obj, "key", &k);
     g_autofree guchar *input = decode(obj, "input", &n);
     if (!g_strcmp0(method, "deriveBits") || !g_strcmp0(method, "deriveKey")) {
-        result = json_object_object_get(obj, "iterations") ? pbkdf2(obj, key, k) : hkdf(obj, key, k);
+        result = json_object_object_get(obj, "iterations") ? pbkdf2(obj, key, k, stop) : hkdf(obj, key, k);
     } else if (!g_strcmp0(method, "asymmetric")) {
-        result = asymmetric(obj, input, n);
+        result = asymmetric(obj, input, n, stop);
     } else if (!g_strcmp0(method, "generateKey")) {
         int bytes = json_object_get_int(json_object_object_get(obj, "bytes"));
         if (bytes > 0 && bytes <= 65536) {

@@ -377,9 +377,11 @@ and imported and exported as SPKI, PKCS #8 and JWK, public keys other than
 RSA also as raw bytes. Generated RSA keys have 512 to 16,384 bits in whole
 bytes and the public exponent 3 or 65537. AES-GCM, AES-CBC, AES-CTR and
 RSA-OAEP wrap and unwrap keys. PBKDF2 gives at most 16 MiB and takes at
-most 2,147,483,647 iterations. RSA key generation and PBKDF2 run on up to
-four threads beside the event loop; everything else runs on it. AES-KW,
-getPublicKey and the modern algorithms report `NotSupportedError`.
+most 2,147,483,647 iterations. RSA key generation, PBKDF2 and work with a
+private RSA key of more than 4,096 bits run on up to four threads beside the
+event loop, and end with the document or worker that asked for them. Everything
+else runs on the event loop. Imported RSA keys have at most 16,384 bits.
+AES-KW, getPublicKey and the modern algorithms report `NotSupportedError`.
 
 The [known-answer checks](../test/webcrypto-native.mjs) run on either host.
 The [Web Crypto checks](../test/webcrypto-contracts.mjs) compare the page

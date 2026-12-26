@@ -1,13 +1,23 @@
-// RSA key generation and PBKDF2 can take long. The host does them beside its
-// event loop, so that no other page waits.
+// RSA key generation, PBKDF2 and the private half of a long RSA key can take
+// long. The host does them beside its event loop, so that no other page waits.
 const slowCrypto = new Map();
 let slowCryptoId = 0;
 const slowCryptoDone = (id, text) => { const done = slowCrypto.get(id); slowCrypto.delete(id); done?.(text); };
+// `client` is the engine of the document or worker that asks. Its work ends with it.
+class SlowCryptoJobs extends Map {
+  add(client, id) { this.set(client, (this.get(client) ?? new Set()).add(id)); }
+  done(client, id) { const own = this.get(client); if (own?.delete(id) && !own.size) this.delete(client); }
+  release(client) {
+    const own = this.get(client);
+    this.delete(client);
+    for (const id of own ?? []) bridge(42, id);
+  }
+}
 
 // The page receives a handle and public metadata. The host checks usages
 // against the original key on every operation, including after cloning.
 // `use` is what the key has to permit, where that's not the method itself.
-function nativeKeyOperation(context, {method, args}, use = method) {
+async function nativeKeyOperation(context, client, {method, args}, use = method) {
   const fail = (error, message) => ({error, message});
   const unsupported = fail('NotSupportedError', 'Unsupported native Web Crypto operation');
   const operation = fail('OperationError', 'Operation failed');
@@ -15,13 +25,16 @@ function nativeKeyOperation(context, {method, args}, use = method) {
   const run = params => bridge(26, 0, JSON.stringify({method, ...params}));
   const runSlowly = params => new Promise(done => {
     const id = slowCryptoId = slowCryptoId % 0x7fffffff + 1;
-    slowCrypto.set(id, done);
+    const jobs = context.slowCrypto ??= new SlowCryptoJobs();
+    jobs.add(client, id);
+    slowCrypto.set(id, text => { jobs.done(client, id); done(text); });
     if (bridge(41, id, JSON.stringify({method, ...params})) < 0) slowCryptoDone(id, '');
   });
   if (!bridge(26)) return unsupported;
   const jwkAlgorithm = alg => alg.name === 'HMAC' ? 'HS' + alg.hash.name.slice(4) :
     'A' + alg.length + alg.name.slice(4);
   const keys = context.keys ??= new Map();
+  const runWith = (key, params) => key.type === 'private' && key.algorithm.modulusLength > 4096 ? runSlowly(params) : run(params);
   const hashOf = alg => {
     if (alg?.hash === undefined) return {error:fail('TypeError','Missing hash')};
     const hash = nameOf(alg.hash);
@@ -202,7 +215,7 @@ function nativeKeyOperation(context, {method, args}, use = method) {
       'c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a'].includes(text);
   }
 
-  function signOrVerify(alg, key, data, message) {
+  async function signOrVerify(alg, key, data, message) {
     const params = {op:method, type:typeOf(key.algorithm), private:key.type === 'private', key:key.bytes};
     if (key.algorithm.name === 'Ed25519') {
       // A key or R of small order verifies nothing.
@@ -226,18 +239,18 @@ function nativeKeyOperation(context, {method, args}, use = method) {
     }
     params.input = btoa((method === 'verify' ? message : data).b);
     if (method === 'verify') params.sig = btoa(data.b);
-    const result = run({method:'asymmetric', ...params});
+    const result = await runWith(key, {method:'asymmetric', ...params});
     if (method === 'verify') return result === 'yes' || result === 'no' ? {value:result === 'yes'} : operation;
     return result && result[0] === '+' ? {value:{b:atob(result.slice(1))}} : operation;
   }
 
   // RSAES-OAEP: the public key encrypts and the private key decrypts.
-  function oaep(alg, key, data) {
+  async function oaep(alg, key, data) {
     if (alg.label !== undefined && typeof alg.label?.b !== 'string')
       return fail('TypeError','The label must be a buffer source');
     if (key.type !== (method === 'encrypt' ? 'public' : 'private'))
       return fail('InvalidAccessError','Wrong key type for this operation');
-    const result = run({method:'asymmetric', op:method, type:'RSA', private:key.type === 'private', key:key.bytes,
+    const result = await runWith(key, {method:'asymmetric', op:method, type:'RSA', private:key.type === 'private', key:key.bytes,
       bits:Number(key.algorithm.hash.name.slice(4)), label:btoa(alg.label?.b ?? ''), input:btoa(data.b)});
     return result && result[0] === '+' ? {value:{b:atob(result.slice(1))}} : operation;
   }
@@ -316,18 +329,18 @@ function nativeKeyOperation(context, {method, args}, use = method) {
   if (method === 'wrapKey') {
     const [format, handle, wrapper, alg] = args;
     if (nameOf(alg) !== nameOf(keys.get(wrapper.k)?.algorithm) || !keys.get(wrapper.k).usages.includes('wrapKey')) return fail('InvalidAccessError','Key does not permit this operation');
-    const {value, ...failed} = nativeKeyOperation(context, {method:'exportKey', args:[format, handle]});
+    const {value, ...failed} = await nativeKeyOperation(context, client, {method:'exportKey', args:[format, handle]});
     if (!value) return failed;
     const data = {b:value.j ? $.utf8(JSON.stringify(value.j)) : value.b};
-    return nativeKeyOperation(context, {method:'encrypt', args:[alg, wrapper, data]}, 'wrapKey');
+    return nativeKeyOperation(context, client, {method:'encrypt', args:[alg, wrapper, data]}, 'wrapKey');
   }
   if (method === 'unwrapKey') {
     const [format, wrapped, wrapper, alg, type, extractable, usages] = args;
-    const {value, ...failed} = nativeKeyOperation(context, {method:'decrypt', args:[alg, wrapper, wrapped]}, 'unwrapKey');
+    const {value, ...failed} = await nativeKeyOperation(context, client, {method:'decrypt', args:[alg, wrapper, wrapped]}, 'unwrapKey');
     if (!value) return failed;
     let data = value;
     if (format === 'jwk') try { data = {j:JSON.parse($.unutf8(value.b))}; } catch { return fail('DataError','The wrapped key is not a JSON web key'); }
-    return nativeKeyOperation(context, {method:'importKey', args:[format, data, type, extractable, usages]});
+    return nativeKeyOperation(context, client, {method:'importKey', args:[format, data, type, extractable, usages]});
   }
   if (!['exportKey','encrypt','decrypt','sign','verify','deriveKey','deriveBits'].includes(method)) return unsupported;
   const [alg, handle, data, message] = args;
@@ -384,7 +397,7 @@ function nativeKeyOperation(context, {method, args}, use = method) {
 
   function derived(raw) {
     if (method === 'deriveBits') return {value:raw};
-    return nativeKeyOperation(context, {method:'importKey', args:['raw', raw, data, args[3], args[4]]});
+    return nativeKeyOperation(context, client, {method:'importKey', args:['raw', raw, data, args[3], args[4]]});
   }
 
   if (method === 'deriveBits' || method === 'deriveKey') {

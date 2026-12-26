@@ -119,6 +119,17 @@ async function answers() {
     const der = new Uint8Array(await s.exportKey('spki', await s.importKey('jwk', pub, rsa(PKCS1), true, ['verify'])));
     return s.importKey('spki', der.slice(0, -9), rsa(PKCS1), true, ['verify']);
   }, 'DataError');
+  // OpenSSL would compute the public half of a DSA key while reading it, in time that grows with the cube of its length.
+  await same('a long DSA key is no RSA key', async () => {
+    const part = (tag, ...all) => {
+      const body = all.flat(), n = body.length;
+      return [tag, ...(n < 128 ? [n] : n < 256 ? [129, n] : [130, n >> 8, n & 255]), ...body];
+    };
+    const long = part(2, [0, ...new Array(5000).fill(255)]);
+    const name = part(6, [0x2a, 0x86, 0x48, 0xce, 0x38, 4, 1]);
+    const der = part(48, part(2, [0]), part(48, name, part(48, long, part(2, [0, ...new Array(32).fill(255)]), part(2, [5]))), part(4, long));
+    return s.importKey('pkcs8', new Uint8Array(der), rsa(PKCS1), true, ['sign']);
+  }, 'DataError');
   await same('a generated RSA pair', async () => {
     const pair = await s.generateKey({...rsa('RSA-OAEP'), modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1])}, true, ['wrapKey', 'unwrapKey']);
     return [pair.privateKey.type, pair.privateKey.usages, pair.publicKey.usages, pair.publicKey.algorithm.modulusLength, pair.publicKey.algorithm.hash.name];
@@ -197,6 +208,20 @@ try {
     check(`${name}: another page goes on`, await page.evaluate(() => state), 'working');
     await page.waitForFunction(() => state !== 'working', null, {timeout: 60000});
     check(`${name}: the answer comes`, await page.evaluate(() => state), 'done');
+  }
+  // Work ends with the page that asked for it. Node can't stop its own.
+  if (process.env.KS_HOST) {
+    const gone = await open();
+    await gone.evaluate(async () => {
+      const base = await crypto.subtle.importKey('raw', new Uint8Array(8), 'PBKDF2', false, ['deriveBits']);
+      for (let i = 0; i < 6; i++) crypto.subtle.deriveBits({name: 'PBKDF2', hash: 'SHA-256', salt: new Uint8Array(8), iterations: 2 ** 31 - 1}, base, 256);
+    });
+    await gone.close();
+    check('a closed page leaves room for others', await other.evaluate(async () => {
+      const base = await crypto.subtle.importKey('raw', new Uint8Array(8), 'PBKDF2', false, ['deriveBits']);
+      return Promise.race([crypto.subtle.deriveBits({name: 'PBKDF2', hash: 'SHA-256', salt: new Uint8Array(8), iterations: 1000}, base, 256).then(() => 'done'),
+        new Promise(f => setTimeout(() => f('still waiting'), 10000))]);
+    }), 'done');
   }
   console.log(`${passed} passed, ${failed} failed`);
 } catch (e) {
