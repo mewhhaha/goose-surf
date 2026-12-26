@@ -65,7 +65,7 @@ const listen = () => {
     document.addEventListener(type, e => heard.push([type, e.target.id, e.pseudoTarget?.selectorText ?? '-', e.relatedTarget?.id].join(' ').trim()), true);
 };
 // Events are for the element, and say which of its pseudo-elements it was.
-export const pseudoTargets = async ({ page }) => {
+export const pseudoEventTargets = async ({ page }) => {
   await page.setContent(`<!doctype html><style>body{margin:0}#a{padding:20px;width:100px;height:20px}#a::before{content:"";display:block;width:50px;height:20px}
     #d::backdrop{background:red}#d{margin:auto;padding:0;width:50px;height:50px}</style><div id=a></div><dialog id=d></dialog><div id=h></div>`);
   await page.evaluate(listen);
