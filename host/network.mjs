@@ -36,7 +36,7 @@ const errorText = (e, beforeHeaders = false) => {
 };
 // The Referer a policy lets a document at `from` send to `target`.
 let _lastRefFrom = '', _lastRefUrl = null;
-const refererFor = (policy, from, target) => {
+export const refererFor = (policy, from, target) => {
   let f;
   if (from === _lastRefFrom && _lastRefUrl) f = _lastRefUrl;
   else { f = new URL(from); _lastRefFrom = from; _lastRefUrl = f; }
@@ -150,7 +150,9 @@ const rawHeaderObject = list => {
 export const globToRegExp = pattern => new RegExp('^' + pattern.replace(/\\([*?\\])|([*?])|[.+^${}()|[\]\\/]/g, (m, esc, wild) => (esc ? '\\' + esc : wild === '*' ? '.*' : wild === '?' ? '.' : '\\' + m)) + '$', 's');
 
 // Can a response replace the page's document?
-export const displayable = r => r.status !== 204 && r.status !== 205 && !/^attachment/i.test(r.disposition) && (!r.mime || /^text\/|html|xml|json|javascript|^image\//.test(r.mime));
+// Sound and video that a document of its own can play.
+export const isMedia = mime => /^(?:audio|video)\/(?:mp4|webm|ogg|mpeg|mp3|wav|x-wav|x-m4a|aac|flac)$/.test(mime);
+export const displayable = r => r.status !== 204 && r.status !== 205 && !/^attachment/i.test(r.disposition) && (!r.mime || /^text\/|html|xml|json|javascript|^image\//.test(r.mime) || isMedia(r.mime));
 
 // Width and height of an image, from its first bytes.
 const byteAt = (b, i) => (typeof b.bytes === 'string' ? b.bytes.charCodeAt(i) : b[i]);
@@ -771,8 +773,9 @@ export class PageNetwork {
         if (crossOrigin) tainted = true;
         if (/^https?:$/.test(target.protocol) && reqOrigin && reqOrigin !== 'null' && target.origin !== reqOrigin) navTainted = true;
         if (fetchSite !== 'none' && /^https?:$/.test(target.protocol)) {
-          if (!origin || origin === 'null') fetchSite = 'cross-site';
-          else if (target.origin !== origin) fetchSite = fetchSite !== 'cross-site' && sameSiteOrigin(origin, target) ? 'same-site' : 'cross-site';
+          const asker = kind === 'document' ? reqOrigin : origin;
+          if (!asker || asker === 'null') fetchSite = 'cross-site';
+          else if (target.origin !== asker) fetchSite = fetchSite !== 'cross-site' && sameSiteOrigin(asker, target) ? 'same-site' : 'cross-site';
         }
         if ((script || kind === 'image') && mode === 'same-origin' && crossOrigin) return refuse(hop, 'the request\'s mode is "same-origin".');
         const login = target.username ? 'Basic ' + Buffer.from(`${decodeURIComponent(target.username)}:${decodeURIComponent(target.password)}`).toString('base64') : null;
@@ -793,7 +796,8 @@ export class PageNetwork {
         if (cache === 'no-cache' && !h.has('cache-control')) h.set('cache-control', 'max-age=0');
         if (cache === 'no-store' || cache === 'reload') { if (!h.has('pragma')) h.set('pragma', 'no-cache'); if (!h.has('cache-control')) h.set('cache-control', 'no-cache'); }
         if (from && /^https?:/.test(from)) {
-          const rp = policy || frame.referrerPolicy;
+          // A navigation goes by the document that asked for it.
+          const rp = policy || (kind === 'document' ? '' : frame.referrerPolicy);
           const r = referrer === '' ? null : refererFor(rp, referrer && referrer !== 'about:client' ? referrer : from, target);
           if (r) h.set('referer', r);
           if (script) referrer = r ?? '';
@@ -1250,7 +1254,7 @@ export class PageNetwork {
           let next;
           try { next = new URL(location.replace(/[\x80-\xff]/g, c => '%' + c.charCodeAt(0).toString(16).toUpperCase()), hop); }
           catch { return fail('net::ERR_FAILED'); }
-          if (script && !/^https?:$/.test(next.protocol)) return fail('net::ERR_UNSAFE_REDIRECT');
+          if ((script || kind === 'document') && !/^https?:$/.test(next.protocol)) return fail('net::ERR_UNSAFE_REDIRECT');
           if (script && mode === 'cors' && (next.username || next.password) && (tainted || next.origin !== origin)) return refuse(hop, 'the redirect has credentials in its URL.');
           redirected = makeDescribed();
           redirectHasExtraInfo = hasExtraInfo;

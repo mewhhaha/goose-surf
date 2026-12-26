@@ -203,7 +203,14 @@ K.reveal = (n, o, area) => {
   if ($.locked(n, false)) return;
   // A real zero-size box can scroll into view; an element without a box cannot.
   if (!o.ifNeeded && (!$.connected(n) || !$.rects(n).length)) return;
-  const block = o.block || (o.ifNeeded ? 'nearest' : 'start'), inline = o.inline || 'nearest';
+  // Start and end follow the element's writing mode. From here on `block` is
+  // where it goes up or down, and `inline` sideways.
+  let block = o.block || (o.ifNeeded ? 'nearest' : 'start'), inline = o.inline || 'nearest';
+  if (!o.physical && (/start|end/).test(block + inline)) {
+    const mode = $.style(n, 'writing-mode'), flip = a => (a === 'start' ? 'end' : a === 'end' ? 'start' : a);
+    if (($.style(n, 'direction') === 'rtl') !== (mode === 'sideways-lr')) inline = flip(inline);
+    if (mode !== 'horizontal-tb') [block, inline] = [inline, mode.endsWith('-rl') ? flip(block) : block];
+  }
   // The target's scroll margin expands its alignment bounds, not its layout.
   const focus = o.focus && !area;
   const margin = side => o.ifNeeded && !focus ? 0 : parseFloat($.style(n, 'scroll-margin-' + side)) || 0;
@@ -277,10 +284,10 @@ K.reveal = (n, o, area) => {
     if (o.container === 'nearest' || p === o.until) break;
   }
   if (o.until) return pending[0];
-  if (K.svgObject && K.contentType === 'image/svg+xml' && K.frameParent && !K.left &&
-      o.container !== 'nearest' && !o.ifNeeded) {
-    const r = $.rect(n);
-    const job = K.frameParent.revealChild(K.framePlace, r, {block, inline, behavior});
+  if (K.frameParent && !K.left && o.container !== 'nearest' && !o.ifNeeded) {
+    const r = area ? area() : $.rect(n);
+    if (!r) return;
+    const job = K.frameParent.revealChild(K.framePlace, [r[0] - shiftX, r[1] - shiftY, r[2], r[3]], {block, inline, behavior, physical:true});
     if (job) pending.push(job);
   }
   if (pending.length === 1) return pending[0];
@@ -291,7 +298,7 @@ K.reveal = (n, o, area) => {
     });
   });
 };
-// Scroll the embedder to the selected part of a same-origin SVG. Project
+// Scroll the embedder to what was revealed in a same-origin frame. Project
 // all four corners because the frame itself can be rotated or reflected.
 K.revealChild = (place, [x,y,w,h], options) => {
   const el = K.elementAt(place);
@@ -608,9 +615,14 @@ K.click = (target, ev, trusted, onLabel = false) => {
         else $.post('download',JSON.stringify(download));
         return true;
       }
+      // This starts after what a form planned meanwhile, so that never comes.
+      // But not for a place in the document that is there, or a script.
+      const there = !to || lc(to) === '_self' ? K : windowNear(to) || K.frameKeeper(to) || K;
+      if (!href.startsWith('javascript:') && !(href.includes('#') && href.split('#')[0] === there.url.split('#')[0]))
+        plannedForms.delete(!to || lc(to) === '_self' ? G : to);
       if (to === '_top' || to === '_parent') G.open(href, to);
-      else if (to && to !== '_self' && K.frameNamed(to, href, null, a, trusted)) return true;
-      else if (to && to !== '_self') $.post('open', JSON.stringify({ url: href, link: true, noopener: !/\bopener\b/.test($.attr(a, 'rel') || '') }));
+      else if (to && lc(to) !== '_self' && lc(to) !== '_blank' && goNear(to, k => k.navigateTarget(href, null, a, trusted), k => k.frameNamed(to, href, null, a, trusted))) return true;
+      else if (to && lc(to) !== '_self') $.post('open', JSON.stringify({ url: href, link: true, noopener: !/\bopener\b/.test($.attr(a, 'rel') || ''), policy:linkPolicy(a) }));
       else goTo(href, false, a, trusted);
       return true;
     }
@@ -719,14 +731,14 @@ K.submitForm = (form, btn, user = false) => {
     plannedForms.set(key,o);
     // The request bytes are fixed. The target's navigate event, in
     // contrast, observes a fresh entry list when its task runs.
-    const entries = method === 'post' ? () => K.formEntries(form,btn,encoding) : null;
+    const entries = method === 'post' && u.scheme !== 'javascript' ? () => K.formEntries(form,btn,encoding) : null;
     queueTask(() => {
       if (plannedForms.get(key) !== o) return;
       plannedForms.delete(key);
       if (!K.left) formTo(target,url,o,form,source,user,entries);
     });
   };
-  if (u.scheme === 'javascript') { goTo(hrefOf(u)); return; }
+  if (u.scheme === 'javascript') { go({}); return; }
   if (method !== 'post') {
     if (u.scheme !== 'mailto' && u.scheme !== 'data') {
       // The action may be shared or already have a serialized href.
@@ -741,6 +753,25 @@ K.submitForm = (form, btn, user = false) => {
   else if (enc === 'text/plain') go({ method: 'POST', body: encodedText(list.map(([k, v]) => `${crlf(k)}=${crlf(isWebBlob(v) ? v.name : v)}\r\n`).join(''), encoding), contentType: 'text/plain' });
   else go({ method: 'POST', body: urlencoded(list, encoding), contentType: 'application/x-www-form-urlencoded' });
 };
+// The policy that a link or form has of its own for what the next document
+// may know of this one.
+const linkPolicy = n => /(?:^|\s)noreferrer(?:\s|$)/i.test($.attr(n, 'rel') || '') ? 'no-referrer' : referrerPolicy($.attr(n, 'referrerpolicy'));
+// The window with a name among this one and those around it.
+const windowNear = name => {
+  if (!name || name[0] === '_') return null;
+  if (G.name === name) return K;
+  if (!K.sandbox) for (let k = K.frameParent; k && !k.left; k = k.frameParent) if (k.window().name === name) return k;
+  return null;
+};
+// Sends a link or form to the window with a name: this one, one around it,
+// a frame in this one or a frame of one around it.
+const goNear = (name, go, inside) => {
+  const near = windowNear(name);
+  if (near) { go(near); return true; }
+  if (inside(K)) return true;
+  if (!K.sandbox) for (let k = K.frameParent; k && !k.left; k = k.frameParent) if (inside(k)) return true;
+  return false;
+};
 // Navigates the window a form or link names.
 K.navigateTarget = (url,o,source,user,entries) => {
   if (!entries) return goTo(url,!!o?.replace,source,user,true);
@@ -752,8 +783,9 @@ const formTo = (target, url, o, n, source, user, entries) => {
   const to = lc(target);
   if (to === '' || to === '_self') { K.navigateTarget(url,o,source,user,entries); return; }
   if (to === '_top' || to === '_parent') { if (!K.inFrame) K.navigateTarget(url,o,source,user,entries); else G.open(url, to); return; }
-  if (to !== '_blank' && K.frameNamed(target, url, o, source, user, entries)) return;
-  $.post('open', JSON.stringify({ url, link: true, ...o, noopener: /\b(noopener|noreferrer)\b/.test($.attr(n, 'rel') || '') || (to === '_blank' && !/\bopener\b/.test($.attr(n, 'rel') || '')) }));
+  if (to !== '_blank' && goNear(target, k => k.navigateTarget(url, o, source, user, entries), k => k.frameNamed(target, url, o, source, user, entries))) return;
+  if (url.startsWith('javascript:')) { G.open(url, target); return; }
+  $.post('open', JSON.stringify({ url, link: true, ...o, policy:linkPolicy(n), noopener: /\b(noopener|noreferrer)\b/.test($.attr(n, 'rel') || '') || (to === '_blank' && !/\bopener\b/.test($.attr(n, 'rel') || '')) }));
 };
 K.requestSubmit = (form, btn, user = false) => {
   if (!$.connected(form) || form[SUBMITTING]) return;

@@ -31,16 +31,28 @@ const frameAccess = (n, win) => {
 };
 K.frameWindow = n => frameAccess(n, true);
 K.frameDocument = n => frameAccess(n, false);
+// What the document in a frame may know of the origins around it. The host has
+// the same rule for the documents that it loads.
+const elementPolicy = n => ($.name(n) === 'iframe' ? referrerPolicy($.attr(n, 'referrerpolicy')) : '');
+const ancestorsIn = (n, own) => {
+  const policy = elementPolicy(n), outer = K.originHere();
+  let hidden = policy === 'no-referrer' || (policy === 'same-origin' && own !== outer);
+  const rest = (K.ancestors || []).map(o => ((hidden &&= o === outer) ? 'null' : o));
+  return [policy === 'no-referrer' || (policy === 'same-origin' && own !== outer) ? 'null' : outer, ...rest];
+};
 // Makes the empty document that a frame has until it loads another.
 const fillFrame = f => {
   if (!f || !f.place || f.inner || f.remote) return;
   f.inner = $.realm(f.place, f.size);
   const srcAttr = $.attr(f.el, 'src');
-  const initialPending = srcAttr !== null && srcAttr.trim() !== '' && !/^about:blank(?:#|$)/i.test(srcAttr.trim());
-  f.inner.start('about:blank', '', { tabHistory:K.tabHistory, frame: { name: frameName(f.el) }, sandbox: sandboxed(f.el), allow: $.attr(f.el, 'allow'), allowfullscreen: $.attr(f.el, 'allowfullscreen') !== null, initialPending });
+  const initialPending = srcAttr !== null && srcAttr.trim() !== '' && !/^about:blank(?:[?#]|$)/i.test(srcAttr.trim());
+  f.inner.start(f.blank || 'about:blank', '', { tabHistory:K.tabHistory, frame: { name: frameName(f.el), ancestors: ancestorsIn(f.el, K.originHere()) }, sandbox: sandboxed(f.el), allow: $.attr(f.el, 'allow'), allowfullscreen: $.attr(f.el, 'allowfullscreen') !== null, initialPending });
   f.inner.boot();
   f.inner.readyState = 'complete';
 };
+// The window in a frame can take another name than its element gives it.
+// An id alone, which `name` tells too, still leads to the element.
+K.namesFrame = (n, name) => $.attr(n, 'name') === name || (name !== '' && $.attr(n, 'id') !== name && frameOf(n)?.inner?.windowName?.() === name);
 const frameName = n => $.attr(n, 'name') || $.attr(n, 'id') || '';
 // What documents in the frames ask.
 K.elementAt = place => { for (const f of frames.values()) if (f.place === place) return f.el; return null; };
@@ -196,6 +208,7 @@ K.frameRemote = key => {
   $.wipe(f.win);
   f.win = windowFor(`frame:${key}`, f.el.src, f.win);
 };
+K.askFrames = () => { for (const f of [...frames.values()]) if (f.inner && !f.inner.left) f.inner.askBeforeUnload(); };
 // This document goes away.
 K.leave = (destroy = false) => {
   if (K.left || K.leaving) return;
@@ -210,9 +223,10 @@ K.leave = (destroy = false) => {
     if (f.place) $.realmGone(f.place, true);
   }
   if (!destroy) {
-    if (hasWinListener('pagehide')) fire(G, new PageTransitionEvent('pagehide'));
-    if (hasWinListener('unload')) fire(G, new Event('unload'));
+    if (hasWinListener('pagehide')) fireDocument(new PageTransitionEvent('pagehide', { bubbles:true, cancelable:true }));
+    if (hasWinListener('unload')) fireDocument(new Event('unload'));
   }
+  if (PIP.el) leavePip();
   // Only the nodes still in the outgoing tree lose their listeners.
   clearDocumentListeners(document);
   // Release the outgoing document's observers without removing a parent
@@ -283,20 +297,22 @@ const loadFrame = (n, url, html, o, quiet) => {
     if (own === null || own.includes('allow-same-origin')) { const f = frames.get(key); [f.place, f.win] = $.place(true, n); K.realms = K.docs = true; }
   }
   const f = frames.get(key), size = frameSize(n, f.size), [width, height, zoom, hidden] = size;
+  const byScript = o?.byScript;
   if (!o && f.inner && !f.inner.initialBlank && !f.inner.left) {
     const replace = url === f.inner.url || !f.inner.loadComplete;
     if (!f.inner.prepareFrame(url,replace) || frameOf(n) !== f) return;
     if (replace) o = {replace:true};
-  }
+  } else if (!o && f.inner?.initialBlank && !first) o = {replace:true};
   // The initial document invokes beforeunload itself before delegating
   // a navigation to the parent while it has no host context.
-  if (!o?.fromInitial && f.inner && (!f.inner.beforeUnload() || frameOf(n) !== f)) return;
+  if (!o?.fromInitial && !byScript && f.inner && (!f.inner.beforeUnload() || frameOf(n) !== f)) return;
   f.size = size;
   if (url.startsWith('blob:') && blobs.has(url.split('#')[0])) { const b = blobs.get(url.split('#')[0]); html = unutf8(b[BLOB_BYTES]); o = { ...o, mime: b.type }; }
   // the empty document a frame starts with is there at once
-  const blank = first && !o?.object && f.place && html === null && url === 'about:blank';
+  const blank = first && !o?.object && f.place && html === null && isBlank(url);
+  if (blank) f.blank = url;
   if (!blank && !f.loading && !quiet) { f.loading = true; K.pending++; }
-  $.post('frame', JSON.stringify({ sandbox: ownSandbox(n), allow: $.attr(n, 'allow'), allowfullscreen: $.attr(n, 'allowfullscreen') !== null, key, url, html, place: f.place, first, ...o, name: frameName(n), width, height, zoom, hidden }));
+  $.post('frame', JSON.stringify({ sandbox: ownSandbox(n), allow: $.attr(n, 'allow'), allowfullscreen: $.attr(n, 'allowfullscreen') !== null, key, url, html, place: f.place, first, policy: elementPolicy(n), ...o, elementPolicy: elementPolicy(n), name: frameName(n), width, height, zoom, hidden }));
   if (blank && !quiet) fireSimple(n, 'load');
 };
 // Frames with loading=lazy, which load once they are near what is shown.
@@ -565,16 +581,18 @@ K.initialFrameLoaded = place => {
 };
 K.replaceFrame = (place, url, html) => {
   const el = K.elementAt(place);
-  if (el) loadFrame(el, url, html, {replace:true});
+  if (el) loadFrame(el, url, html, {replace:true, byScript:true});
 };
+K.frameKeeper = name => { const n = K.frameElements().find(x => K.namesFrame(x, name)), k = n && frameOf(n)?.inner; return k && !k.left ? k : null; };
 // The frame a link or form targets by name; with a URL, also loads it there.
 K.frameNamed = (name, url, o, source = null, user = false, entries = null) => {
-  const n = K.frameElements().find(x => $.attr(x, 'name') === name);
+  const n = K.frameElements().find(x => K.namesFrame(x, name));
   if (n && url !== undefined) {
     // The target window owns the navigate event. A remote frame has
     // no accessible inner window in this realm.
     const inner = frameOf(n)?.inner;
-    if (inner && !inner.initialBlank && !inner.left) inner.navigateTarget(url,o,source,user,entries);
+    if (url.startsWith('javascript:')) runJSFrame(n,url,false);
+    else if (inner && !inner.initialBlank && !inner.left) inner.navigateTarget(url,o,source,user,entries);
     else loadFrame(n,url,null,o);
   }
   return n || null;
@@ -839,6 +857,7 @@ K.enterFrame = f => {
   K.remoteParent = !!f.remoteParent;
   K.svgObject = f.object;
   K.embedderOrigin = f.parentOrigin;
+  K.ancestors = f.ancestors || [];
   sizedFrame = !!f.sized;
   K.frameParentIsTop = !!f.parentIsTop;
   K.topHasOpener = !!f.topHasOpener;
@@ -855,7 +874,7 @@ K.enterFrame = f => {
     focusOwner.current = null;
     K.realms = true;
   }
-  G.name = f.name;
+  windowName = f.name;
   // A replaced document can still refer to the current outer window.
   // Removing an ancestor detaches every descendant, even while the old
   // document still contains the frame element.

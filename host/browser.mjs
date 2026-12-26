@@ -10,7 +10,7 @@ import { IndexedDatabases } from './indexeddb.mjs';
 import { CookieJar, site } from './cookies.mjs';
 import { HttpCache } from './network.mjs';
 import { Page, USER_AGENT } from './page.mjs';
-import { newId } from './common.mjs';
+import { isBlank, newId } from './common.mjs';
 
 // Message ports that left the process they were made in: which engine each is
 // in now, or what is waiting for it while it travels.
@@ -339,7 +339,7 @@ export class Browser {
     if (!tabs.pages.length) windows.push(tabs);
     const background = !!opening.background && tabs.pages.length > 0;
     const page = new Page(this, context, { ...opening, tabs, background });
-    const navigate = url && url !== 'about:blank';
+    const navigate = url && !(opening.popup ? isBlank(url) : url === 'about:blank');
     if (opening.opener && navigate) page.main.opening = true;
     tabs.add(page);
     this.#pages.set(page.id, page);
@@ -348,22 +348,29 @@ export class Browser {
       if (this.#matchesPageAutoAttach(sub.filter)) this.attach(page, sub.wait, parent, true);
     }
     // A newly opened window replaces its initial empty document.
-    if (navigate) page.main.navigate(url, {replace:!!opening.opener}).catch(() => {});
+    if (navigate) page.main.navigate(url, {replace:!!opening.opener, ...opening.request}).catch(() => {});
     return page;
   }
   page(id) { return this.#pages.get(id); }
-  openPopup(frame, { url, noopener, place, size }, sandboxFlags = null) {
+  frame(id) {
+    for (const page of this.#pages.values()) { const frame = page.frame(id); if (frame) return frame; }
+    return null;
+  }
+  openPopup(frame, { url, noopener, place, size, method, body, contentType, gesture, ...data }, sandboxFlags = null) {
     const {page} = frame;
-    const opening = {tabs:page.tabs, opener:page.id, openerNumber:frame.number, openerFrameId:frame.id,
-      openerReachable:!noopener, sandboxFlags};
+    const opening = {tabs:page.tabs, windowName:data.name, opener:page.id, openerNumber:frame.number, openerFrameId:frame.id,
+      openerReachable:!noopener, sandboxFlags, request:{method, body, contentType, gesture, ...frame.askedBy(data)}};
     if (size) opening.metrics = opening.windowMetrics = {width:size[0], height:size[1], deviceScaleFactor:1, mobile:false};
     if (!noopener) {
       opening.clusterGroup = page.clusterGroup ?? page.id;
       opening.sessionStorage = new Map([...page.sessionStorage].map(([key,values]) => [key,new Map(values)]));
-      if (place && !sandboxFlags && frame.engine instanceof Engine &&
+      if (place && !sandboxFlags && frame.engine &&
           (frame.origin !== 'null' || (!frame.cspSandboxed && frame.allows('popups-to-escape-sandbox')) ||
            (/^about:blank(?:#|$)/.test(url) && !frame.opaque && /^about:blank(?:#|$)/.test(frame.url))))
-        opening.popup = {place, engine:frame.engine, origin:frame.origin, site:frame.site};
+        opening.popup = {place, engine:frame.engine.owner ?? frame.engine, origin:frame.origin, site:frame.site, url:isBlank(url) ? url : 'about:blank'};
+      // Its first window is as big as the one that opened it, and so are the next.
+      const {width, height} = page.metrics;
+      if (opening.popup && !size && width) opening.metrics = {width, height};
     }
     return this.#create(page.context, url, opening);
   }

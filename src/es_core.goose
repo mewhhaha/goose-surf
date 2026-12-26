@@ -277,6 +277,7 @@ const TF_SIMPLE_PARAMS: i64 = 128;
 const TF_HAS_FIELDS: i64 = 256;
 const TF_GETTER: i64 = 1024;
 const TF_SETTER: i64 = 2048;
+const TF_SCRIPT: i64 = 4096;  // a whole script that a page runs, not a function
 const TF_CLOSED: i64 = 512;   // makes no closures: nothing outlives its environments
 
 struct Source { start: i64, len: i64, name: i64 }

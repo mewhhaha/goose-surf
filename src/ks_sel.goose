@@ -1867,6 +1867,10 @@ fn sel_pseudo(es: Es&, n: i64, id: i64, scope: i64) -> bool {
         PS_TARGET => {
             if es.forced_pseudo.count > 0 && (dict_or(es.forced_pseudo, n, 0) & 64) != 0 { return true; }
             let t = dict_or(es.targets, node_realm(es, n), -1);
+            if t == -1 { return false; }
+            // A document without a window has no target.
+            let top = node_outer_root(es, n);
+            if es.nodes[top].kind == NK_DOCUMENT && !es.doc_realm.contains(top) { return false; }
             if t < 0 { return t == -2 - n; }
             let v = attr_get_ns0(es, n, A_ID);
             return v >= 0 && str_eq(es, v, t);

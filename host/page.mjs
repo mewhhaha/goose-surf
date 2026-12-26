@@ -155,7 +155,8 @@ export class Page {
     this.layoutMode = browser.layoutMode;
     this.network = new PageNetwork(this);
     this.main = this.focused = new Frame(this);
-    this.main.commit({ url: 'about:blank', html: '', mime: 'text/html', loaderId: this.main.loaderId, keep: !!this.popup, lazy: !this.popup && !this.opener });
+    this.main.windowName = this.windowName;
+    this.main.commit({ url: this.popup?.url ?? 'about:blank', html: '', mime: 'text/html', referrer: this.popup?.site, loaderId: this.main.loaderId, keep: !!this.popup, lazy: !this.popup && !this.opener });
   }
 
   // Auto-attached clients install bindings and init scripts before a
@@ -355,6 +356,7 @@ export class Page {
   // ------------------------------------------------------------ frames
   adopt(frame) { this.#frames.set(this.#nextFrame, frame); return this.#nextFrame++; }
   frameByNumber(n) { return this.#frames.get(n); }
+  frame(id) { for (const f of this.#frames.values()) if (f.id === id) return f; return null; }
   abandon(frame) {
     this.clearTools(frame);
     this.#frames.delete(frame.number);
@@ -929,8 +931,9 @@ export class Page {
     return frame.base + i;
   }
   #frameById(id) {
-    for (const f of this.#frames.values()) if (f.id === id) return f;
-    throw new Error('No frame for given id found');
+    const frame = this.frame(id);
+    if (!frame) throw new Error('No frame for given id found');
+    return frame;
   }
   // The frame a call is about, told by the ids among its parameters.
   #frameOf(p, requireObjectContext = false) {

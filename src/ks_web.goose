@@ -1120,21 +1120,31 @@ recursive fn native_realm(es: Es&, id: i64, a0: Val, a1: Val, a2: Val) -> Val, b
         el_push(es, l, v_int(es.realms[r].slot));
         return v_obj(l), true;
     }
-    if id == 1508 { // incumbent(): the global object of the page's code that is running
+    if id == 1508 { // incumbent(boundary, entry): the global object of the page's code that is running
+        // With entry, that of the code which the browser called: it called
+        // what is running now, perhaps through functions of other windows.
+        let entry = a1.k == VK_BOOL && a1.r != 0;
         var i = es.fp - 1;
+        var world: i64 = -1;
         while i >= 0 {
             let t = es.frames[i].tmpl;
-            if !is_prelude(es, t) { return v_obj(realm_global(es, es.frames[i].world)), true; }
+            if !is_prelude(es, t) {
+                world = es.frames[i].world;
+                // What a script runs into is of no concern: it was entered last.
+                if !entry || (es.tmpls[t].flags & (TF_SCRIPT as! u16)) != 0 { return v_obj(realm_global(es, es.frames[i].world)), true; }
+            }
             // For local postMessage only, stop at the listener invocation.
             // A bound platform method has no page frame of its own. Use
             // its registration global instead of the script dispatching
             // the event. Ordinary page callbacks win above this boundary.
             if a0.k == VK_OBJ && es.frames[i].fobj == a0.r {
+                if world >= 0 { break; }
                 let caller = arg(es, es.frames[i].args, es.frames[i].argc, 0);
                 if caller.k == VK_OBJ { return caller, true; }
             }
             i -= 1;
         }
+        if world >= 0 { return v_obj(realm_global(es, world)), true; }
         return v_obj(es.realms[realm_now(es)].global), true;
     }
     if id == 1509 { // symbol(name): the same in every realm
@@ -3250,6 +3260,8 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
             }
             return v_undef(), false;
         }
+        let whole = es.objs[script].a;
+        es.tmpls[whole].flags = es.tmpls[whole].flags | (TF_SCRIPT as! u16);
         let notify = arg(es, ab, argc, 3);
         if is_callable(es, notify) {
             let serial, ok = call3(es, notify, v_undef(), a0, a1, arg(es, ab, argc, 2));
