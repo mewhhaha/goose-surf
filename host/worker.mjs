@@ -175,7 +175,7 @@ export class Worker {
     const r = data.what === 'cacheStorage' ? this.context.cacheStorage.ask(this.#engine, this.#origin, this.storageSite, data)
       : data.what === 'indexedDB' ? await this.context.indexedDB.ask(this.#engine, this.#origin, data)
       : this.#service && data.what === 'service' ? await this.#service.request(data)
-      : await answer(this.#frame.page.network, this.#frame, data);
+      : await answer(this.#frame.page.network, this.#frame, data, this.#engine);
     if (!this.#closed) this.#engine.fetched(data.id, { answer: r });
   }
   async #fetch(data) {
@@ -198,6 +198,7 @@ export class Worker {
     this.#shared?.closed();
     this.context.ports.release(this.#engine);
     this.context.indexedDB.release(this.#engine);
+    this.context.slowCrypto?.release(this.#engine);
     this.context.cacheStorage.release(this.#engine);
     this.context.releaseURLs(this.#engine);
     for (const entry of this.#streams.values()) if (!entry.keepalive) entry.control.abort();
