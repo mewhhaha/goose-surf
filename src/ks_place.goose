@@ -491,12 +491,21 @@ fn tf_back(t: const TForm&, x: f64, y: f64) -> f64, f64, bool {
     let v = (a * f - b * e) / det;
     return u, v, t.g * u + t.h * v + t.w > 0.0;
 }
+// Transform k, or that of its piece that has (x, y) in it.
+fn form_at(es: const Es&, k: i64, x: f64, y: f64) -> TForm {
+    let t = es.tforms[k];
+    for i in t.pieces_n as i64 {
+        var p = es.tforms[t.pieces + i];
+        if x >= p.x0 && x < p.x1 && y >= p.y0 && y < p.y1 { p.parent = t.parent; p.clip = t.clip; return p; }
+    }
+    return t;
+}
 // A point in page coordinates of transform i (and those around it) to the page's.
 fn tf_out(es: const Es&, i: i64, x0: f64, y0: f64) -> f64, f64 {
     var x = x0;
     var y = y0;
     var k = i;
-    while k >= 0 { let t = es.tforms[k]; let nx, ny = tf_map(t, x, y); x = nx; y = ny; k = t.parent; }
+    while k >= 0 { let t = if es.cut_forms { form_at(es, k, x, y) } else { es.tforms[k] }; let nx, ny = tf_map(t, x, y); x = nx; y = ny; k = t.parent; }
     return x, y;
 }
 // The other way; false when a transform on the way hides the point.
@@ -513,11 +522,132 @@ recursive fn unproject(es: const Es&, i: i64, x0: f64, y0: f64, clip: bool) -> f
         let c = es.clips[max(t.clip, 0)];
         if x < c.x0 || y < c.y0 || x >= c.x1 || y >= c.y1 { return 0.0, 0.0, false; }
     }
+    // Of the pieces that a point can be in, the last one is on top.
+    for j in t.pieces_n as i64 {
+        let p = es.tforms[t.pieces + t.pieces_n - 1 - j];
+        let u, v, back = tf_back(p, x, y);
+        if back && u >= p.x0 && u < p.x1 && v >= p.y0 && v < p.y1 { return u, v, true; }
+    }
     let u, v, back = tf_back(t, x, y);
     return u, v, back;
 }
+// The bounds of r seen through transform k alone, each piece of it through
+// its own.
+fn form_bounds(es: const Es&, k: i64, r: Rect) -> Rect {
+    let t = es.tforms[k];
+    var out = Rect { x: 1.0e18, y: 1.0e18, w: 0.0, h: 0.0 };
+    var right = -1.0e18;
+    var low = -1.0e18;
+    for i in t.pieces_n as i64 {
+        let p = es.tforms[t.pieces + i];
+        let x0 = max(r.x, p.x0); let x1 = min(r.x + r.w, p.x1);
+        let y0 = max(r.y, p.y0); let y1 = min(r.y + r.h, p.y1);
+        if x1 < x0 || y1 < y0 || x1 == x0 && r.w > 0.0 || y1 == y0 && r.h > 0.0 { continue; }
+        let o = turned_bounds(p, Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 });
+        out.x = min(out.x, o.x); out.y = min(out.y, o.y);
+        right = max(right, o.x + o.w); low = max(low, o.y + o.h);
+    }
+    if right < out.x { return turned_bounds(t, r); }
+    out.w = right - out.x; out.h = low - out.y;
+    return out;
+}
+// How many columns b goes through, counted from the one it starts in, or more.
+recursive fn columns_through(es: const Es&, b: i64) -> i64 {
+    let x = es.boxes[b];
+    if x.kind == BX_TEXT || x.kind == BX_BR { return 1; }
+    var n = max(1, lb_sl_n(es, x));
+    if lb_cr_n(es, x) > 0 { return n; }
+    var c = x.first as i64;
+    while c >= 0 {
+        let q = es.boxes[c];
+        n = max(n, columns_through(es, c) + (if q.out >= 3 { if q.ext < 0 { 0 } else { max(0, max(es.b_ext[q.ext].col_first, es.b_ext[q.ext].lane_first) as i64) } } else { 0 }));
+        c = q.next;
+    }
+    return n;
+}
+// Gives b, whose transform is i, one for each column that it or something in
+// it goes through. Where b itself isn't, its piece has no height.
+fn cut_form(es: Es&, b: i64, i: i64) {
+    let root = positioned_column_root(es, b, true, es.boxes[b].vertical_stack);
+    if root < 0 || column_monolith(es, b) { return; }
+    let count = min(400, columns_through(es, b));
+    if count < 2 { return; }
+    let q = es.boxes[b];
+    let p = es.boxes[root];
+    let have = lb_sl_n(es, q);
+    let whole = Rect { x: q.ax, y: q.ay, w: q.w, h: q.h };
+    let head = if have > 0 { let s = es.slices[lb_sl(es, q)]; Rect { x: q.ax + s.x, y: q.ay + s.y, w: s.w, h: s.h } } else { whole };
+    let mx, my = relative_shift(es, b, root);
+    let from = es.tforms.len;
+    if p.vertical_stack {
+        if lb_cr_n(es, p) != 1 { return; }
+        let run = es.col_runs[lb_cr(es, p)];
+        let span = inline_column_span(es, p, 0, 1);
+        if span.count == 0 || span.pitch == 0.0 { return; }
+        let up = writing_axis(s_kw(es, p.st, X_WRITING_MODE)) == 2;
+        let top = my + (if up { p.ay + p.h - run.x - run.w } else { p.ay + run.x });
+        let first = max(0.0, floor((head.y - top) / span.pitch + 0.0001));
+        let side = (abs_f(span.pitch) - run.w) / 2.0;
+        for k in count {
+            let y = top + (first + k as f64) * span.pitch;
+            let last = k + 1 == count;
+            var r = if k == 0 { head } else { Rect { x: span.edge + mx, y: y + head.y - top - first * span.pitch, w: 0.0, h: head.h } };
+            if k > 0 && k < have { let s = es.slices[lb_sl(es, q) + k]; r = Rect { x: q.ax + s.x, y: q.ay + s.y, w: s.w, h: s.h }; }
+            es.tforms.push(TForm { parent: -1, clip: 0, a: r.x, b: r.y, c: r.w, d: r.h, cut: true,
+                y0: if span.pitch < 0.0 && last || span.pitch > 0.0 && k == 0 { -1.0e9 } else { y - side },
+                y1: if span.pitch > 0.0 && last || span.pitch < 0.0 && k == 0 { 1.0e9 } else { y + run.w + side } });
+        }
+    } else {
+        let old = es.lanes.len;
+        let base = column_lanes(es, root, 400);
+        let end = es.lanes.len;
+        let first = lane_at(es, base, end, head.x - mx, head.y - my);
+        let cw = max(0.0, (if lb_sl_n(es, p) > 0 { es.slices[lb_sl(es, p)].w } else { p.w }) - hedge(es, root));
+        let _n, wide = columns_used(es, p.st, cw);
+        let side = columns_gap(es, p.st, cw) / 2.0;
+        let rtl = is_rtl(es, root);
+        let last = min(end, first + count) - 1;
+        var rows = false;
+        for k in first..last + 1 { if abs_f(es.lanes[k].y - es.lanes[first].y) > 0.01 { rows = true; } }
+        for k in first..last + 1 {
+            let l = es.lanes[k];
+            var r = if k == first { head } else { Rect { x: head.x + l.x - es.lanes[first].x, y: l.y + my, w: head.w, h: 0.0 } };
+            if k > first && k - first < have { let s = es.slices[lb_sl(es, q) + k - first]; r = Rect { x: q.ax + s.x, y: q.ay + s.y, w: s.w, h: s.h }; }
+            let open0 = !rows && k == (if rtl { last } else { first });
+            let open1 = !rows && k == (if rtl { first } else { last });
+            es.tforms.push(TForm { parent: -1, clip: 0, a: r.x, b: r.y, c: r.w, d: r.h, cut: true,
+                x0: if open0 { -1.0e9 } else { l.x + mx - side }, x1: if open1 { 1.0e9 } else { l.x + mx + wide + side },
+                y0: if rows { l.y + my } else { -1.0e9 }, y1: if rows { l.y + my + l.h } else { 1.0e9 } });
+        }
+        es.lanes.resize(old);
+    }
+    // A piece's transform is about its own place and size.
+    var plain = es.tforms[i];
+    let form = es.form3[bx_m3(es, b)].m;
+    for k in from..es.tforms.len {
+        let t = es.tforms[k];
+        es.boxes[b].ax = t.a; es.boxes[b].ay = t.b; es.boxes[b].w = t.c; es.boxes[b].h = t.d;
+        settle_form(es, b);
+        var own = es.tforms[i];
+        own.parent = -1; own.clip = 0; own.cut = true;
+        own.x0 = t.x0; own.y0 = t.y0; own.x1 = t.x1; own.y1 = t.y1;
+        es.tforms[k] = own;
+    }
+    es.boxes[b].ax = whole.x; es.boxes[b].ay = whole.y; es.boxes[b].w = whole.w; es.boxes[b].h = whole.h;
+    es.form3[bx_m3(es, b)].m = form;
+    plain.pieces = from as! i32;
+    plain.pieces_n = (es.tforms.len - from) as! i32;
+    es.tforms[i] = plain;
+    es.cut_forms = true;
+}
 // The bounds of a rectangle seen through transform i.
 fn tf_bounds(es: const Es&, i: i64, x: f64, y: f64, w: f64, h: f64) -> Rect {
+    if es.cut_forms {
+        var r = Rect { x: x, y: y, w: w, h: h };
+        var k = i;
+        while k >= 0 { r = form_bounds(es, k, r); k = es.tforms[k].parent; }
+        return r;
+    }
     let ax, ay = tf_out(es, i, x, y);
     let bx, by = tf_out(es, i, x + w, y);
     let cx, cy = tf_out(es, i, x, y + h);
@@ -620,6 +750,7 @@ recursive fn place(es: Es&, b: i64, ox: f64, oy: f64, inherited_clip: i64, aclip
     let r, d = place_in(es, b, ox, oy, open, open, cb, alpha);
     es.cur_tf = was;
     if up >= 0 || es.paginating { return r, min(d, bottom); }
+    if es.col_runs.len > 0 && transformed(es, b) { cut_form(es, b, i); }
     let x = es.boxes[b];
     es.tforms[i].parent = -1;
     let o = tf_bounds(es, i, x.ax, x.ay, r - x.ax, d - x.ay);
@@ -1799,8 +1930,8 @@ fn anchor_live(es: Es&, ab: i64, cb: i64, tf: i64) -> Rect {
     var px = [r.x, r.x + r.w, r.x, r.x + r.w];
     var py = [r.y, r.y, r.y + r.h, r.y + r.h];
     while k >= 0 && k != tf && k < es.tforms.len {
+        for i in 4 { let t = form_at(es, k, px[i], py[i]); let x, y = tf_map(t, px[i], py[i]); px[i] = x; py[i] = y; }
         let t = es.tforms[k];
-        for i in 4 { let x, y = tf_map(t, px[i], py[i]); px[i] = x; py[i] = y; }
         k = t.parent;
     }
     let x0 = min(min(px[0], px[1]), min(px[2], px[3]));
@@ -1880,7 +2011,7 @@ fn anchor_gone(es: Es&, ab: i64, stop: i64) -> bool {
     var i = q.clip as i64;
     if own_tform(es, ab) >= 0 {
         let t = es.tforms[tf];
-        r = turned_bounds(t, r);
+        r = form_bounds(es, tf, r);
         i = t.clip; tf = t.parent;
     }
     for _step in es.clips.len {
@@ -1893,7 +2024,7 @@ fn anchor_gone(es: Es&, ab: i64, stop: i64) -> bool {
         i = k.in_;
         if i < 0 && tf >= 0 && tf < es.tforms.len {
             let t = es.tforms[tf];
-            r = turned_bounds(t, r);
+            r = form_bounds(es, tf, r);
             i = t.clip; tf = t.parent;
         }
     }
@@ -2669,7 +2800,7 @@ recursive fn place_abs(es: Es&, c: i64, ox0: f64, oy0: f64, cb0: i64, aclip: i64
             // A flex span or a grid lane projects its own first fragment
             // below. Translating here too would apply the offset twice.
             let from_first = split < 0 && block_column_inset(es, c, cb);
-            if laned >= 0 || turned >= 0 {} else if split >= 0 || from_first || p.kind == BX_BLOCK && !p.vertical_stack && lb_sl_n(es, p) > 1 &&
+            if laned >= 0 || turned >= 0 {} else if split >= 0 || from_first || (p.kind == BX_BLOCK || p.kind == BX_TABLE) && !p.vertical_stack && lb_sl_n(es, p) > 1 &&
                     (visible_axis(es, cb, X_OVERFLOW_X) || s_auto(es, st, X_TOP) && s_auto(es, st, X_BOTTOM)) && positioned_column_root(es, cb) >= 0 {
                 let first = es.slices[lb_sl(es, p)];
                 cw = max(0.0, cw - p.w + (if p.vertical_stack { first.all } else { first.w }));
@@ -2731,7 +2862,11 @@ recursive fn place_abs(es: Es&, c: i64, ox0: f64, oy0: f64, cb0: i64, aclip: i64
     let qroot_def = if def_root >= 0 { def_root } else if es.boxes[c].node >= 0 { node_root(es, es.boxes[c].node) } else { es.doc };
     let def_ab = if def_aname >= 0 { anchor_find_box(es, c, def_aname, qroot_def, kcb) } else { -1 };
     let outer = Rect { x: x0, y: y0, w: cw, h: ch };
+    // What goes on in the next column keeps track of its lines and rows.
+    let broken = cb >= 0 && !top_layer && es.col_runs.len > 0 && !es.paginating && es.col_deep == 0 && (laned >= 0 || positioned_column_root(es, cb) >= 0);
+    if broken { es.col_deep = 1; }
     let pos, paired_x, paired_y = position_select(es, c, kcb, cst, def_ab, outer, ox, oy, acol, arow);
+    if broken { es.col_deep = 0; }
     let anchored = es.anchoring;
     var unseen = false;
     let valid, seen, inside = anchor_visibility(es, st);
@@ -4491,6 +4626,12 @@ recursive fn hit_range(es: Es&, vx: f64, vy: f64, start: i64) -> i64, i64 {
         }
         var inside = x >= bx && y >= by && x < bx + w && y < by + h;
         var on_marker = false;
+        if inside && d.k == 2 && es.frags[d.f].k == 2 && rounded(es, es.boxes[b].st) {
+            // The piece of an inline on one line has the corners at the ends that aren't broken.
+            var shape = box_corners(es, es.boxes[b].st, Shape { x0: bx, y0: by, x1: bx + w, y1: by + h }, w, h, 1.0);
+            open_corners(shape, open_ends(es, b, es.frags[d.f].lo, es.frags[d.f].ro));
+            if shape_cov(shape, x, y) < 0.5 { continue; }
+        }
         if d.k != 2 && !es.boxes[b].anon && sv(es, es.boxes[b].st, X_BORDER_SHAPE).k == CV_STR {
             let paths = border_paths(es, b, Rect { x: bx, y: by, w: w, h: h });
             let outer, inner, side, ok = rounded_edges(es, es.boxes[b].st, paths);
@@ -4762,11 +4903,11 @@ fn placed_rect_opt(es: Es&, n: i64, stroke: bool) -> Rect {
         let y = es.rect_out[i + 1];
         let w = es.rect_out[i + 2];
         let h = es.rect_out[i + 3];
-        // CSSOM View keeps empty fragments in getClientRects(), but only
-        // returns the first one as the bounds if every fragment is empty.
-        if i != mark && (w == 0.0 || h == 0.0) { i += 4; continue; }
+        // CSSOM View keeps empty fragments in getClientRects(). As in
+        // Chromium the bounds leave them out after one that isn't empty, and
+        // are the last one if all of them are.
         if i == mark || r.w == 0.0 || r.h == 0.0 { r = Rect { x: x, y: y, w: w, h: h }; }
-        else {
+        else if w > 0.0 && h > 0.0 {
             let x1 = max(r.x + r.w, x + w);
             let y1 = max(r.y + r.h, y + h);
             r.x = min(r.x, x);
@@ -6894,6 +7035,7 @@ fn kept_moved(es: Es&, key: i64) -> i64 {
 fn unfragmented_size(es: const Es&, q: const LBox&) -> f64, f64 {
     if lb_sl_n(es, q) == 0 { return q.w, q.h; }
     let first = es.slices[lb_sl(es, q)];
+    if writing_axis(s_kw(es, q.st, X_WRITING_MODE)) != 0 { return first.all, first.h; }
     return first.w, first.all;
 }
 // Walk the selected interval in the same order as cmpComposed. A shadow
@@ -7907,6 +8049,13 @@ recursive fn native_layout(es: Es&, id: i64, a0: Val, a1: Val, a2: Val) -> Val, 
                 if x.back & 1 != 0 { sw = max(cw, x.ax + x.w - lb_br(es, x) - reverse_edge(es, b, true)); }
                 if x.back & 2 != 0 { sh = max(ch, x.ay + x.h - lb_bb(es, x) - reverse_edge(es, b, false)); }
             }
+            if lb_sl_n(es, x) > 1 && !whole {
+                // One in columns is as big as if they weren't there.
+                let along, down = flow_extent(es, b);
+                let turned = writing_axis(s_kw(es, x.st, X_WRITING_MODE)) != 0;
+                sw = max(cw, (if turned { down } else { along }) - lb_bl(es, x));
+                sh = max(ch, (if turned { along } else { down }) - lb_bt(es, x));
+            }
         }
         el_push(es, o, v_num(cw)); el_push(es, o, v_num(ch)); el_push(es, o, v_num(if whole { 0.0 } else { lb_bt(es, x) - lb_leg(es, x) + (g.t as f64) + (if vertical_field { lb_pt(es,x) } else { 0.0 }) })); el_push(es, o, v_num(if whole { 0.0 } else { lb_bl(es, x) + (g.l as f64) + (if field && !vertical_field { lb_pl(es,x) } else { 0.0 }) }));
         el_push(es, o, v_num(sw)); el_push(es, o, v_num(sh)); el_push(es, o, v_num(nd_sy(es, n))); el_push(es, o, v_num(nd_sx(es, n)));
@@ -7980,6 +8129,57 @@ fn column_right(es: const Es&, b: i64, left: f64) -> f64 {
     let run = es.col_runs[lb_cr(es, es.boxes[b])];
     if run.n <= 1 || run.pitch <= 0.0 || es.boxes[b].vertical_stack { return -1.0e9; }
     return left + run.x + ((run.n - 1) as f64) * run.pitch + run.w;
+}
+// Where the block r is in b as if b weren't cut into columns: along its
+// lines, and down its blocks.
+fn flow_offset(es: const Es&, b: i64, r: Rect) -> f64, f64 {
+    let x = es.boxes[b];
+    let axis = writing_axis(s_kw(es, x.st, X_WRITING_MODE));
+    var at = Slice { w: x.w, h: x.h };
+    for i in lb_sl(es, x)..lb_sl(es, x) + lb_sl_n(es, x) {
+        let s = es.slices[i];
+        if i > lb_sl(es, x) && !(if axis != 0 { r.y >= x.ay + s.y - 0.01 } else { r.x >= x.ax + s.x - 0.01 }) { continue; }
+        at = s;
+    }
+    if axis == 0 { return r.x - x.ax - at.x, r.y - x.ay - at.y + at.off; }
+    return r.y - x.ay - at.y, (if axis < 0 { x.ax + at.x + at.w - r.x - r.w } else { r.x - x.ax - at.x }) + at.off;
+}
+// How far b, that is cut into columns, and its contents reach along its lines
+// and down its blocks as if it weren't.
+recursive fn flow_extent(es: const Es&, b: i64) -> f64, f64 {
+    let x = es.boxes[b];
+    let v = writing_axis(s_kw(es, x.st, X_WRITING_MODE)) != 0;
+    let first = if lb_sl_n(es, x) > 0 { es.slices[lb_sl(es, x)] } else { Slice { w: x.w, h: x.h } };
+    var along = if v { first.h } else { first.w };
+    var down = if lb_sl_n(es, x) > 0 { first.all } else if v { x.w } else { x.h };
+    if clips_content(es, b) { return along, down; }
+    for i in x.f0..x.f0 + x.fn_ {
+        let f = es.frags[i];
+        if f.k != 1 { continue; }
+        let q = es.boxes[f.box];
+        let a, d = flow_offset(es, b, Rect { x: q.ax + f.x, y: q.ay + f.y, w: f.w, h: f.h });
+        along = max(along, a + (if v { f.h } else { f.w }));
+        down = max(down, d + (if v { f.w } else { f.h }));
+    }
+    var c = x.first;
+    while c >= 0 {
+        let q = es.boxes[c];
+        if q.out < 3 && q.kind != BX_TEXT && q.kind != BX_INLINE && q.kind != BX_BR {
+            let s = if lb_sl_n(es, q) > 0 { es.slices[lb_sl(es, q)] } else { Slice { w: q.w, h: q.h } };
+            let a, d = flow_offset(es, b, Rect { x: q.ax + s.x, y: q.ay + s.y, w: s.w, h: s.h });
+            // One without blocks can have none of the two directions.
+            var ca = if v { q.h } else { q.w };
+            var cd = if v { q.w } else { q.h };
+            if (writing_axis(s_kw(es, q.st, X_WRITING_MODE)) != 0) == v {
+                let a1, d1 = flow_extent(es, c);
+                ca = a1; cd = d1;
+            }
+            along = max(along, a + ca);
+            down = max(down, d + cd);
+        }
+        c = q.next;
+    }
+    return along, down;
 }
 // Both scrollports and overflow:visible boxes expose scrollWidth.
 fn scroll_right(f: const Frag&) -> f64 { return f.x + f.w - max(0.0, f.hang as f64); }

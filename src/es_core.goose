@@ -796,6 +796,7 @@ struct BoxExt {
     spent_h: f64 = -1.0,         // the height left of a box when breaks have used up a part of it (spend_breaks)
     clone_h: f64 = -1.0,         // the height left of a border box that repeats its borders
     col_first: i32 = 0,          // first column occupied by a positioned containing block
+    lane_first: i32 = 0,         // how many columns after its containing block a positioned box starts
     inline_anchor: i32 = -1, // resolved bidi direction of an inline static position
     tbl: i32 = -1, cap_t: f64 = 0.0, cap_b: f64 = 0.0, // of a table: its es.tinfo, and how tall its captions are
     m3: i32 = -1,                     // its transform, in es.form3
@@ -885,12 +886,15 @@ struct Flt { n: i64 = -1, kx: f64 = 1.0, ky: f64 = 1.0, tx: f64 = 0.0, ty: f64 =
 // A picture in a filter: in es.fx from at, in linear colours or not, and where it shows.
 struct FxR { name: i64, at: i64, lin: bool, hot: bool = false, x0: i64, y0: i64, x1: i64, y1: i64 }
 struct ColUnit {
+    stacked: bool = false, // forced by something before it, that can have no height
+    margin: f32 = 0.0, // below a float, which has to fit with it
     joined: bool = false, // two pieces that are not to be broken between, if that can be helped
     y0: f64, y1: f64, trim_start: f32 = 0.0, trim_end: f32 = 0.0,
     avoid_before: bool = false, avoid_after: bool = false, column_top: bool = false, column_bottom: bool = false,
     forced: bool, row_start: bool = false, soft: bool, collapsed: bool = false, whole: bool = false,
     independent: bool = false, // counts toward balancing but does not advance following flex items
-    monolith: bool = false, fit_end: f32 = 0.0, table: i32 = -1, clip_end: f32 = -1.0, widow_line: i32 = -1, before: i32 = 0, after: i32 = 0
+    monolith: bool = false, fit_end: f32 = 0.0, table: i32 = -1, clip_end: f32 = -1.0, widow_line: i32 = -1, before: i32 = 0, after: i32 = 0,
+    lines: i32 = 0, first_line: i32 = -1 // lines that are only kept together if nothing worse comes of it
 }
 // Each wrapped flex item points at the breaks for its own line.
 struct FlexStack { box: i32, line: i32, forced: bool = false, cut: i32 = 0, count: i32 = 0 }
@@ -986,7 +990,7 @@ struct SubGrid { projected: i64 = -1, cross: bool = false, back_c: bool = false,
 struct GName { col: bool, line: i64, name: i64, area: bool = false }
 struct GArea { name: i64, c0: i64, c1: i64, r0: i64, r1: i64 }
 // A laid out grid's tracks: their sizes in es.gsz from `at` (rows from `rat`).
-struct GInfo { sub_x: bool = false, sub_y: bool = false, track_w: f64 = 0.0, track_h: f64 = 0.0, lane_breaks: bool = false, fill_x: bool = false, fill_y: bool = false, reverse_x: bool = false, reverse_y: bool = false, at: i64, rat: i64, row_pos: i64 = -1, nc: i64, nr: i64, oc: i64, orw: i64, ac: i64, ar: i64 }
+struct GInfo { edges: i64 = 0, sub_x: bool = false, sub_y: bool = false, track_w: f64 = 0.0, track_h: f64 = 0.0, lane_breaks: bool = false, fill_x: bool = false, fill_y: bool = false, reverse_x: bool = false, reverse_y: bool = false, at: i64, rat: i64, row_pos: i64 = -1, nc: i64, nr: i64, oc: i64, orw: i64, ac: i64, ar: i64 }
 // A fallback is committed only at the rendering boundary, never by
 // reading geometry from an intermediate style in the same frame.
 struct TryResult { key: i64, doc: i64, frame: i64 = -1, list: i64, choice: i64, body: i64, order: i64 = 0, entry: i64 = -1 }
@@ -1041,7 +1045,11 @@ struct AnchorUse { ab: i64, c: i64, cb: i64 = -1, tf: i64 = -1, clip: i64 = -1, 
 // the layer, the rest what is under it, t takes the layer's page coordinates
 // to those of the pixels.
 struct Behind { at: i64, fb: i64, la: i64, x: f64, y: f64, s: f64, w: i64, h: i64, solid: bool, t: TForm }
-struct TForm { parent: i64, clip: i64, a: f64 = 1.0, b: f64 = 0.0, c: f64 = 0.0, d: f64 = 1.0, e: f64 = 0.0, f: f64 = 0.0, g: f64 = 0.0, h: f64 = 0.0, w: f64 = 1.0 }
+struct TForm { parent: i64, clip: i64, a: f64 = 1.0, b: f64 = 0.0, c: f64 = 0.0, d: f64 = 1.0, e: f64 = 0.0, f: f64 = 0.0, g: f64 = 0.0, h: f64 = 0.0, w: f64 = 1.0,
+    // A box in several columns has a transform for each, on es.tforms from
+    // `pieces` on. One of those goes for what is between x0, y0 and x1, y1.
+    pieces: i32 = -1, pieces_n: i32 = 0, cut: bool = false,
+    x0: f64 = -1.0e9, y0: f64 = -1.0e9, x1: f64 = 1.0e9, y1: f64 = 1.0e9 }
 // A box's whole transform in three dimensions (by columns), from the outermost
 // box that it's in one space with (up: its parent's, or -1). That is in what's
 // seen through transform base and clip.
@@ -1667,7 +1675,7 @@ root struct Es {
     doc_h: f64 = 0.0,
     rect_flat: bool = false, // rectangles come as they are before transforms
     rect_out: f64[>..] = [],
-    tforms: TForm[>..] = [],
+    tforms: TForm[>..] = [], cut_forms: bool = false, // has a box a transform for each of its pieces?
     cur_tf: i64 = -1,
     form3: Form3[>..] = [], tm3: f64[16] = [0.0; 16], org_z: f64 = 0.0, tm_motion: bool = false,
     shape_from: bool = false, shape_x: f64 = 0.0, shape_y: f64 = 0.0,
@@ -1842,7 +1850,8 @@ root struct Es {
     apart_now: i64 = -1, apart_n: i64 = 0, balancing: bool = false, // the box whose overflow is cut on its own (move_apart), and how many columns such ones needed
     nest_h: f64 = 0.0, nest_room: f64 = 0.0, // the outer columns' height for the next column set to lay out, and what is left of the first
     lane_h: f64 = 0.0, grid_cap: f64 = -1.0, lane_root: i64 = -1,
-    cut_units: ColUnit[>..] = [], cut_clones: ColClone[>..] = [], clone_path: ColClone[>..] = [], clone_base: i64 = 0, cut_next: bool = false, cuts: ColCut[>..] = [], cut_m: i64 = 0, cut_n: i64 = 0, cut_per_page: i64 = 0, cut_stride: f64 = -1.0, cut_lead: f64 = 0.0, cut_first: f64 = 0.0, cut_last: f64 = 0.0, cut_pitch: f64 = 0.0, cut_top: f64 = 0.0, cut_h: f64 = 0.0,
+    cut_units: ColUnit[>..] = [], cut_after: bool = false, // is cut_next for what comes after a box?
+    cut_clones: ColClone[>..] = [], clone_path: ColClone[>..] = [], clone_base: i64 = 0, cut_next: bool = false, cuts: ColCut[>..] = [], cut_m: i64 = 0, cut_n: i64 = 0, cut_per_page: i64 = 0, cut_stride: f64 = -1.0, cut_lead: f64 = 0.0, cut_first: f64 = 0.0, cut_last: f64 = 0.0, cut_pitch: f64 = 0.0, cut_top: f64 = 0.0, cut_h: f64 = 0.0,
     has_text_trim: bool = false, has_deco_clone: bool = false, clone_up: i64 = -1, clone_extra: f64 = 0.0, clone_from: f64 = 0.0, clone_edge: f64 = 0.0, clone_foot: f64 = 0.0, has_gap_rules: bool = false,
     math_names: dictionary<i64, i64> = dictionary<i64, i64> {}, math_fit: MathFit = MathFit {}, math_fits: dictionary<i64, MathFit> = dictionary<i64, MathFit> {}, // box -> how it was last stretched
     math_cores: dictionary<i64, i64> = dictionary<i64, i64> {}, math_ops: dictionary<i64, MathOp> = dictionary<i64, MathOp> {}, // box -> what math_core and math_op said

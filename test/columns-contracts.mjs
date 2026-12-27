@@ -44,3 +44,32 @@ export const columnPlaces = async ({ page }) => {
     <div class=v><div style="width:120px"></div><div id=r style="position:relative;width:60px"><div id=a style="position:absolute;right:20px;top:10px;width:30px;height:30px"></div></div></div>`);
   assert.deepEqual(await pieces(page, '#r,#a'), ['20,100,60,100', '30,110,30,30']);
 };
+// What goes on in the next column: lines of positioned boxes, both pieces of a
+// moved box, rows with a forced break, boxes across the columns of an inner set.
+export const columnPieces = async ({ page }) => {
+  await page.setContent(`<!doctype html><style>body{margin:0;font:10px/20px monospace}.c{columns:2;column-gap:0;column-fill:auto;width:100px;height:100px}.g{height:20px}</style>
+    <div class=c><div style="height:200px;position:relative"><div style="position:absolute;width:50px;top:0">a<br>b<br>c<br>d<br>e<br><i class=g style="display:inline-block;vertical-align:top;width:9px"></i><br>g</div></div></div>
+    <div class=c><div style="display:grid;grid-template-columns:20px 20px"><div class=g></div><div class=g></div><div class=g></div><div class=g style="break-before:column"></div></div></div>
+    <div style="columns:2;gap:10px 0;column-wrap:wrap;width:100px"><p class=g style="margin:0;break-after:column"></p><p class=g style="margin:0;break-after:column"></p><p class=g style="margin:0"></p></div>
+    <div class=c style="height:60px"><div style="height:40px"></div><div style="columns:2;column-gap:0"><div id=n style="column-span:all;height:80px"></div></div></div>
+    <div class=c style="height:60px"><div id=t style="height:100px;transform:translate(10px,5px)"></div></div>
+    <div class=c><div id=s style="height:150px;width:50px"><div style="height:180px"></div></div></div>`);
+  assert.deepEqual(await pieces(page, '.g'), ['50,0,9,20', '0,100,20,20', '20,100,20,20', '50,100,20,20', '70,100,20,20',
+    '0,200,50,20', '50,200,50,20', '0,230,50,10 50,230,50,10']);
+  assert.deepEqual(await pieces(page, '#n,#t'), ['0,280,50,20 50,240,50,60', '10,305,50,60 60,305,50,40']);
+  assert.deepEqual(await page.evaluate(() => [s.scrollHeight, s.scrollWidth]), [180, 50]);
+};
+// The corners of an inline that goes over two lines are at its ends only.
+export const columnCorners = async ({ page }) => {
+  await page.setContent('<!doctype html><div style="font-size:20px;line-height:60px"><span id=r style="padding:20px;border-radius:30px;background:tan">FOO<br>BAR</span></div>');
+  assert.deepEqual(await page.evaluate(() => {
+    const [a, b] = r.getClientRects(), at = (x, y) => document.elementFromPoint(x, y) === r;
+    return [at(a.x + 2, a.y + 2), at(a.x + 20, a.y + 20), at(a.right - 2, a.y + 2), at(b.x + 2, b.y + 2), at(b.right - 2, b.bottom - 2)];
+  }), [false, true, true, true, false]);
+  assert.equal(await page.evaluate(() => { const d = document.createElement('div'); d.style.pageBreakBefore = 'always'; return d.style.cssText; }), 'break-before: page;');
+};
+// `columns: 3` is both a count and `auto` widths: neither undoes the other.
+export const columnClamp = async ({ page }) => {
+  await page.setContent(`<!doctype html><style>body{margin:0;font:10px/20px monospace}p{margin:0}</style><div style="line-clamp:2;columns:3;column-gap:0;width:300px">${'<p>x</p>'.repeat(9)}</div>`);
+  assert.deepEqual(await pieces(page, 'p'), [0, 100, 200].flatMap(x => [0, 20, 40].map(y => `${x},${y},100,20`)));
+};

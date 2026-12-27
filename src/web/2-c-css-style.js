@@ -354,11 +354,13 @@ const remove = (map, name) => {
 const none = [];
 const oneLong = new Set();
 for (const [p, d] of PROPS) {
-  if (d.in && d.in.length) {
-    const shs = new Array(d.in.length);
+  // The old names of the break properties never show in a block's text.
+  const within = (d.in || []).filter(s => !s.startsWith('page-break-'));
+  if (within.length) {
+    const shs = new Array(within.length);
     let min = 999;
-    for (let i = 0; i < d.in.length; i++) {
-      const sh = SHORTS.get(d.in[i]);
+    for (let i = 0; i < within.length; i++) {
+      const sh = SHORTS.get(within[i]);
       shs[i] = sh;
       if (sh.longs.length < min) min = sh.longs.length;
     }

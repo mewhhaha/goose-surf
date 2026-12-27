@@ -575,7 +575,7 @@ fn reposition_scroll(es: Es&, doc: bool) -> bool {
         es.placement_pending || es.print || es.realms[es.shown].layout_off { return false; }
     if doc && !es.saw_sticky && es.icb.w == es.vw && es.icb.h == es.vh { return true; }
     es.layout_seq += 1;
-    es.clips.clear(); es.tforms.clear(); es.form3.clear();
+    es.clips.clear(); es.tforms.clear(); es.form3.clear(); es.cut_forms = false;
     es.cur_tf = -1;
     layout_place(es);
     return true;
@@ -2216,7 +2216,7 @@ recursive fn intrinsic_free(es: Es&, b: i64) -> f64, f64 {
     es.free_box = b;
     let lo, hi = intrinsic(es, b);
     es.free_box = was;
-    return lo, hi;
+    return lo, columns_most(es, b, hi);
 }
 // What a width of min-content and one of max-content are: with a ratio, both
 // come from the height.
@@ -2305,7 +2305,8 @@ fn clamp_h(es: Es&, b: i64, h0: f64, cbh: f64, bw: f64 = -1.0) -> f64 {
 recursive fn intrinsic_for_width(es: Es&, b: i64, cbw: f64) -> f64, f64 {
     let x = es.boxes[b];
     if x.kind != BX_GRID || cbw < 0.0 || (!s_pct(es, x.st, X_MIN_WIDTH) && !s_pct(es, x.st, X_MAX_WIDTH)) {
-        return intrinsic(es, b);
+        let lo, hi = intrinsic(es, b);
+        return lo, columns_most(es, b, hi);
     }
     let prev = es.grid_of;
     let basis = es.grid_in;

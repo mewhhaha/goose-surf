@@ -1285,6 +1285,8 @@ fn ruby_room(es: Es&, container: i64, p: i64, e: i64, a: f64, d: f64, xh: f64, a
         // boundary between inline formatting contexts.
         top_b = min(top_b, ty + lb_b0(es, x) - (if central { above } else { ceil(above) }));
         bot_b = max(bot_b, ty + lb_b1(es, x) + (if central { below } else { floor(below) }));
+        let solid = ruby_empty_atom(es, x.first);
+        if solid >= 0 { let r = es.boxes[solid]; bot_b = max(bot_b, ty + es.boxes[x.first].y + r.y + r.h + lb_mb(es, r)); }
     }
     return over, under, top_b, bot_b;
 }

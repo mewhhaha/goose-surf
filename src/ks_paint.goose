@@ -6719,6 +6719,16 @@ recursive fn paint_group(es: Es&, b: i64, lo: i64, hi: i64) {
     let ti = bx_tf(es, b);
     if ti < 0 { return; }
     let t = es.tforms[ti];
+    if t.pieces_n > 0 {
+        for i in t.pieces_n as i64 {
+            var p = es.tforms[t.pieces + i];
+            p.parent = t.parent; p.clip = t.clip;
+            es.tforms[ti] = p;
+            paint_group(es, b, lo, hi);
+        }
+        es.tforms[ti] = t;
+        return;
+    }
     let flat = t.g == 0.0 && t.h == 0.0 && t.w == 1.0;
     let det = t.a * t.d - t.b * t.c;
     if flat && abs_f(det) < 0.000001 { return; }
@@ -6727,6 +6737,10 @@ recursive fn paint_group(es: Es&, b: i64, lo: i64, hi: i64) {
         x0 = clb[0]; y0 = clb[1]; x1 = clb[2]; y1 = clb[3];
     } else {
         x0, y0, x1, y1 = items_bounds(es, lo, hi, ti);
+    }
+    if t.cut {
+        x0 = max(x0, t.x0); y0 = max(y0, t.y0); x1 = min(x1, t.x1); y1 = min(y1, t.y1);
+        if x1 <= x0 || y1 <= y0 { return; }
     }
     // of that, what can be seen: the target's corners brought inside
     let _qr, _rb = set_clip_rect(es, t.clip);
@@ -6804,7 +6818,7 @@ recursive fn paint_group(es: Es&, b: i64, lo: i64, hi: i64) {
         }
     }
     var solid: i64 = -1;
-    if mode == 0 && flat && start + 1 == hi && es.dl[start].k == 1 && es.dl[start].box == b && (w + 2) * (h + 2) <= 262144 {
+    if mode == 0 && flat && !t.cut && start + 1 == hi && es.dl[start].k == 1 && es.dl[start].box == b && (w + 2) * (h + 2) <= 262144 {
         let was_in = es.in_layer;
         let saved_pw = es.pw; let saved_ph = es.ph;
         let saved_exact = es.p_exact;
@@ -6836,7 +6850,7 @@ recursive fn paint_group(es: Es&, b: i64, lo: i64, hi: i64) {
     let pixels = w * h;
     let bytes = pixels * 4;
     let through = sees_behind(es, lo, hi);
-    if solid < 0 && flat && !larger && bytes <= 524288 && !through {
+    if solid < 0 && flat && !larger && !t.cut && bytes <= 524288 && !through {
         if fl_rev >= 0 && t.parent < 0 {
             revision = fl_rev;
         } else if t.parent < 0 || es.raster_motion.contains(node) || es.in_replace > 0 {
@@ -6884,7 +6898,7 @@ recursive fn paint_group(es: Es&, b: i64, lo: i64, hi: i64) {
     let profile_canvas = es.profile_canvas_paint && !es.in_layer &&
         node >= 0 && es.nodes[node].name == A_CANVAS;
     if revision < 0 && solid < 0 && retained < 0 && flat &&
-       t.a == 1.0 && t.b == 0.0 && t.c == 0.0 && t.d == 1.0 &&
+       t.a == 1.0 && t.b == 0.0 && t.c == 0.0 && t.d == 1.0 && !t.cut &&
        mode == 0 && opacity == 1.0 && !strip_effects_opacity &&
        !es.any_blend && !profile_canvas &&
        es.clips[max(t.clip, 0)].r < 0 &&
@@ -7482,7 +7496,7 @@ fn capture_regions(es: Es&, bg: i64) -> bool {
             ti = lb_tf(es, q);
             if ti < 0 { return false; }
             let t = es.tforms[ti];
-            if t.parent >= 0 || t.g != 0.0 || t.h != 0.0 || t.w != 1.0 ||
+            if t.parent >= 0 || t.pieces_n > 0 || t.g != 0.0 || t.h != 0.0 || t.w != 1.0 ||
                 (t.b == 0.0 && t.c == 0.0 && t.a > 1.0 && t.a == t.d) { return false; }
             var fast_ok = false;
             if can_fast {
