@@ -1121,6 +1121,9 @@ tag(IDBFactory, 'IDBFactory');
 const idbAllowed = what => {
   if (K.sandbox && !K.may('same-origin') || /^(about|data):/.test(K.url) && !K.base || !/^file:/.test(K.url) && K.originHere() === 'null') throw idbErr('SecurityError', `Failed to execute '${what}' on 'IDBFactory': access to the Indexed Database API is denied in this context.`);
 };
-const indexedDB_ = idbMake(IDBFactory, {});
-K.indexedDB = indexedDB_;
-Object.defineProperty(G, 'indexedDB', Object.getOwnPropertyDescriptor({ get indexedDB() { if (this !== undefined && this !== null && this !== G) throw new TypeError('Illegal invocation'); return indexedDB_; } }, 'indexedDB'));
+// A frame can start from a recording of this set-up, which has no entries in
+// the shared IDB. So the factory gets its own on first use.
+const indexedDB_ = Object.create(IDBFactory.prototype);
+const theFactory = () => IDB.has(indexedDB_) ? indexedDB_ : idbKeep(indexedDB_, IDBFactory, {});
+K.indexedDB = theFactory;
+Object.defineProperty(G, 'indexedDB', Object.getOwnPropertyDescriptor({ get indexedDB() { if (this !== undefined && this !== null && this !== G) throw new TypeError('Illegal invocation'); return theFactory(); } }, 'indexedDB'));

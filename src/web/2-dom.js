@@ -1136,7 +1136,7 @@ class Element extends Node {
     checkElementReceiver(this);
     if (v === undefined) needCount(2, $.argumentCount(), "'setAttribute' on 'Element'");
     n = str(n);
-    if (!K.typesNeeded && !K.realms) v = str(v);
+    v = K.typesNeeded || K.realms ? K.typeOrText(v) : str(v);
     if (!okAttrName(n)) badChar(`Failed to execute 'setAttribute' on 'Element': '${n}' is not a valid attribute name.`);
     if (htmlNames(this)) n = lc(n);
     if (K.typesNeeded || K.typedName(n)) v = K.attrText(this, n, null, v);
@@ -1148,7 +1148,7 @@ class Element extends Node {
     need(3, arguments, "'setAttributeNS' on 'Element'");
     ns = nsArg(ns);
     n = str(n);
-    if (!K.typesNeeded && !K.realms) v = str(v);
+    v = K.typesNeeded || K.realms ? K.typeOrText(v) : str(v);
     const [uri, , local] = extract(ns, n, false);
     if (K.typesNeeded || K.realms) v = K.attrText(this, local, uri, v);
     const x = findAttrNS(this, uri, local);

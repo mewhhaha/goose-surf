@@ -438,7 +438,7 @@ K.timerCode = (handler, name) => {
   return !policies.length || mayEval(code) ? code : null;
 };
 K.wasmAllowed = () => {
-  if (!policies.length || mayEval('', true)) return;
+  if (!policies.length || K.wasmLoads || mayEval('', true)) return;
   throw new G.WebAssembly.CompileError(`Refused to compile or instantiate WebAssembly module because 'unsafe-eval' is not an allowed source of script in the following Content Security Policy directive: ${K.evalRefused}`);
 };
 
@@ -464,6 +464,8 @@ const wrapTrusted = (C, v) => {
 };
 const trustedText = o => o[TYPE_HELD][1];
 const isTyped = (C, v) => typeof v === 'object' && v !== null && !$.isProxy(v) && _hasOwn.call(v, TYPE_HELD) && v[TYPE_HELD][0] === C;
+// What a parameter takes that is a trusted type or a string.
+K.typeOrText = v => typeof v === 'object' && v !== null && !$.isProxy(v) && _hasOwn.call(v, TYPE_HELD) ? v : str(v);
 const isTrustedScript = v => isTyped('TrustedScript', v);
 // The type of another window's value counts too.
 let defaultTypePolicy = null;

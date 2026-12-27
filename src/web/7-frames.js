@@ -1047,7 +1047,7 @@ K.enterWorker = o => {
   tag(WorkerGlobalScope, 'WorkerGlobalScope'); tag(DedicatedWorkerGlobalScope, 'DedicatedWorkerGlobalScope');
   Object.defineProperty(WorkerGlobalScope.prototype, 'navigator', Object.getOwnPropertyDescriptor({ get navigator() { checkGlobal(this); return workerNav; } }, 'navigator'));
   delete G.indexedDB;
-  Object.defineProperty(WorkerGlobalScope.prototype, 'indexedDB', Object.getOwnPropertyDescriptor({ get indexedDB() { checkGlobal(this); return K.indexedDB; } }, 'indexedDB'));
+  Object.defineProperty(WorkerGlobalScope.prototype, 'indexedDB', Object.getOwnPropertyDescriptor({ get indexedDB() { checkGlobal(this); return K.indexedDB(); } }, 'indexedDB'));
   delete G.crypto;
   Object.defineProperty(WorkerGlobalScope.prototype, 'crypto', Object.getOwnPropertyDescriptor({ get crypto() { checkGlobal(this); return K.crypto; } }, 'crypto'));
   delete G.performance;

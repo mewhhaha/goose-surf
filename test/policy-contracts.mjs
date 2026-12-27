@@ -57,6 +57,13 @@ export const keptRecords = ({ page }) => served({ '/': ['text/html', '<!doctype 
     db = await open(2, (d, tr, e) => versions.push(e.oldVersion, e.newVersion, [...tr.objectStoreNames].join()));
     db.close();
     await done(indexedDB.deleteDatabase('kept'));
+    // Every frame has a database factory that works, the first and later ones.
+    for (let i = 0; i < 3; i++) {
+      const f = document.body.appendChild(document.createElement('iframe')), q = f.contentWindow.indexedDB.open('inFrame' + i);
+      if (q.readyState !== 'pending') throw new Error('frame ' + i);
+      f.remove();
+      if (typeof q.readyState !== 'string') throw new Error('removed frame ' + i);
+    }
     return { keys, walked, at, some, versions, left: (await indexedDB.databases()).length };
   });
   assert.deepEqual(seen, { keys: [1, 2, 3], walked: [['b', 2], ['b', 1], ['a', 1]], at: 5, some: [2, 3], versions: [1, 2, 's'], left: 0 });

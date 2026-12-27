@@ -101,10 +101,14 @@ const wasmReserved = s => s.startsWith('wasm:') || s.startsWith('wasm-js:');
 const compileWasmESM = (url, body) => {
   let mod = wasmSources.get(url);
   if (!mod) {
-    mod = new G.WebAssembly.Module(unpack(body), {
-      builtins: ['js-string'],
-      importedStringConstants: 'wasm:js/string-constants',
-    });
+    // The policy was asked about its address, as for any script.
+    K.wasmLoads = true;
+    try {
+      mod = new G.WebAssembly.Module(unpack(body), {
+        builtins: ['js-string'],
+        importedStringConstants: 'wasm:js/string-constants',
+      });
+    } finally { K.wasmLoads = false; }
     wasmSources.set(url, mod);
   }
   return mod;
