@@ -2441,6 +2441,14 @@ recursive fn grid_natural_heights(es: Es&, b: i64, s: GridS, ge: i64, cgap: f64,
 const ROW_MONOLITH: i64 = 1;
 const ROW_AVOID_BEFORE: i64 = 2;
 const ROW_AVOID_AFTER: i64 = 4;
+const ROW_FORCE_BEFORE: i64 = 8;
+const ROW_FORCE_AFTER: i64 = 16;
+// A break asked for by any item in a row is the row's.
+fn row_forced(es: Es&, box: i64, before: bool) -> bool {
+    if es.boxes[box].out == 0 && forced_at(es, box, before) { return true; }
+    let _avoid, force = column_edge_break(es, box, before, true);
+    return force;
+}
 // Plan breaks while the grid still knows the lane range of each item.
 // Each lane advances separately until an item spans several of them.
 struct LaneBreak { keep: f64 = 0.0, force: bool = false }
@@ -3295,6 +3303,21 @@ recursive fn lay_grid(es: Es&, b: i64, cw: f64, ch: f64) -> f64 {
             es.gsz[at + 1] = max(es.gsz[at + 1], end - es.gsz[at]);
         }
     }
+    var edges: i64 = 0;
+    if !planned && es.col_deep > 0 && s.nr > 0 {
+        for i in gm..ge {
+            let item = es.gi[i];
+            let last = item.r + item.rs - 1;
+            if (item.r == 0 || row_pos >= 0) && row_forced(es, item.box, true) {
+                if item.r == 0 { edges = edges | ROW_FORCE_BEFORE; }
+                if row_pos >= 0 { let at = row_pos + 3 * item.r + 2; es.gsz[at] = ((es.gsz[at] as! i64) | ROW_FORCE_BEFORE) as f64; }
+            }
+            if (last == s.nr - 1 || row_pos >= 0) && row_forced(es, item.box, false) {
+                if last == s.nr - 1 { edges = edges | ROW_FORCE_AFTER; }
+                if row_pos >= 0 { let at = row_pos + 3 * last + 2; es.gsz[at] = ((es.gsz[at] as! i64) | ROW_FORCE_AFTER) as f64; }
+            }
+        }
+    }
     if wants_gaps(es, b) && !s.fill_x && !s.fill_y { grid_gaps(es, b, s, ge, px, py, cw, max(ch, total)); }
     var shown = s.nc;
     if s.ec == 0 && ge == gm { shown = 0; }
@@ -3310,7 +3333,7 @@ recursive fn lay_grid(es: Es&, b: i64, cw: f64, ch: f64) -> f64 {
         let last = es.gt[rt + s.nr - 1];
         track_h = if shift_y { room - es.gt[rt].pos } else { track_end(last) };
     }
-    es.ginfo.push(GInfo { sub_x: s.sub.cs > 0, sub_y: s.sub.rs > 0, track_w: track_w, track_h: track_h, lane_breaks: planned, fill_x: s.fill_x, fill_y: s.fill_y, reverse_x: s.reverse_x, reverse_y: s.reverse_y, at: g0, rat: g0 + s.nc, row_pos: row_pos, nc: shown, nr: s.nr, oc: s.oc, orw: s.orw, ac: s.ac, ar: s.ar });
+    es.ginfo.push(GInfo { edges: edges, sub_x: s.sub.cs > 0, sub_y: s.sub.rs > 0, track_w: track_w, track_h: track_h, lane_breaks: planned, fill_x: s.fill_x, fill_y: s.fill_y, reverse_x: s.reverse_x, reverse_y: s.reverse_y, at: g0, rat: g0 + s.nc, row_pos: row_pos, nc: shown, nr: s.nr, oc: s.oc, orw: s.orw, ac: s.ac, ar: s.ar });
     bx_set_grid(es, b, es.ginfo.len - 1);
     grid_close(es, s);
     // Empty row lanes still expose their tracks and scrollable overflow.

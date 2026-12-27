@@ -97,12 +97,8 @@ recursive fn reach_of(es: Es&, b: i64, tf: i64) -> Reach {
     if ti >= 0 && ti != tf {
         let t = es.tforms[ti];
         if out.r > out.l {
-            var seen = Reach {};
-            for c in 4 {
-                let px, py = tf_map(t, if (c & 1) == 1 { out.r } else { out.l }, if c >= 2 { out.b } else { out.t });
-                seen.l = min(seen.l, px); seen.r = max(seen.r, px); seen.t = min(seen.t, py); seen.b = max(seen.b, py);
-            }
-            out = seen;
+            let r = form_bounds(es, ti, Rect { x: out.l, y: out.t, w: out.r - out.l, h: out.b - out.t });
+            out = Reach { l: r.x, t: r.y, r: r.x + r.w, b: r.y + r.h };
         }
         // In one space with a box around it, this goes to where that starts.
         if t.parent != tf {

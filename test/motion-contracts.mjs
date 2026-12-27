@@ -121,3 +121,8 @@ export const offsetParents = async ({ page }) => {
     return [i.offsetLeft === Math.round(i.getBoundingClientRect().left - s.getBoundingClientRect().left), document.querySelector('b').offsetParent.id];
   }), [true, 'd']);
 };
+// Only opacities stop at 1, not the other numbers of a drawing's lines.
+export const strokeNumbers = async ({ page }) => {
+  await page.setContent('<!doctype html><svg><path id=p style="stroke-miterlimit:8;stroke-dashoffset:calc(3px + 4px);stroke-opacity:3;fill-opacity:-1;stop-opacity:2"/></svg>');
+  assert.deepEqual(await page.evaluate(() => { const s = getComputedStyle(p); return [s.strokeMiterlimit, s.strokeDashoffset, s.strokeOpacity, s.fillOpacity, s.stopOpacity]; }), ['8', '7px', '1', '0', '1']);
+};

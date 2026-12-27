@@ -1588,7 +1588,7 @@ const mixed = (prop, a, b, p) => {
   }
   if (!sa.includes('#')) return null;
   if (prop === 'z-index' || prop === 'order') return str(Math.round(round(lerp(+a, +b, p), 10)));
-  if (prop === 'column-count') return str(Math.max(1, Math.round(round(lerp(+a, +b, p), 10))));
+  if (prop === 'column-count' || prop === 'widows' || prop === 'orphans') return str(Math.max(1, Math.round(round(lerp(+a, +b, p), 10))));
   const nums = b.match(NUMBER).map(Number);
   let i = 0;
   const colours = [...a.matchAll(/rgba?\([^)]*\)/g)].map(m => [m.index, m.index + m[0].length]);

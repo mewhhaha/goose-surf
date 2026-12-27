@@ -6024,7 +6024,7 @@ recursive fn po_check_shift_sub(es: Es&, b: i64, is_root: bool, has_cb: bool, in
         let tf = f3.tf;
         if tf < 0 || f3.up >= 0 || bx_tf(es, b) != tf || es.tforms[tf].parent >= 0 { return false; }
         let t = es.tforms[tf];
-        if t.g != 0.0 || t.h != 0.0 || t.w != 1.0 { return false; }
+        if t.g != 0.0 || t.h != 0.0 || t.w != 1.0 || t.pieces_n > 0 { return false; }
         if !bx.anon && bx.kind != BX_TEXT && es.styles[bx.st].deep { return false; }
         let up = box_up(es, b);
         if up >= 0 && view_of(es, up) >= 0.0 { return false; }
@@ -6172,7 +6172,7 @@ fn po_place_incremental(es: Es&, np: i64) -> bool {
         if m3 >= 0 {
             // Subcase A: turned -> turned (box already owns a TForm; subtree stays in untransformed coords!)
             let tf = es.form3[m3].tf;
-            if tf < 0 || es.form3[m3].up >= 0 || es.tforms[tf].parent >= 0 || bx_tf(es, b) != tf { return false; }
+            if tf < 0 || es.form3[m3].up >= 0 || es.tforms[tf].parent >= 0 || es.tforms[tf].pieces_n > 0 || bx_tf(es, b) != tf { return false; }
             if !transformed(es, b) { return false; }
             transform_matrix(es, b);
             if only_moves(es, b) { return false; }
@@ -10143,7 +10143,11 @@ fn style_keep(es: Es&, st: i64, name: i64, text: i64, source: i64 = -1) {
         }
         if bits == 11 { es.has_gap_rules = true; return; }
         if bits == 5 { es.has_text_trim = true; }
-        if bits == 1 { es.styles[st].parts = true; } else if bits == 2 { es.styles[st].cols = true; } else if bits == 4 { es.styles[st].deep = true; } else { es.styles[st].broken = true; }
+        if bits == 1 { es.styles[st].parts = true; } else if bits == 2 {
+            // Said again, `auto` takes the columns back.
+            es.styles[st].cols = !(text >= 0 && (str_eq_ascii(es, text, "auto") || str_eq_ascii(es, text, "initial") || str_eq_ascii(es, text, "unset"))) ||
+                str_eq_ascii(es, name, "-webkit-column-count") || sv(es, st, X_COLUMN_COUNT).k == CV_NUM;
+        } else if bits == 4 { es.styles[st].deep = true; } else { es.styles[st].broken = true; }
     }
 }
 // The last of the declarations named in `names` (a list) that were kept for
@@ -11534,7 +11538,7 @@ recursive fn style_set(es: Es&, st: i64, p: i64, v: CVal) {
         if x.k == CV_LEN { es.cvals[i].s = (if x.s == 1 { 1 } else { 0 }) + (v.b as! i32); }
         else if x.k == CV_CALC { es.cvals[i].b = 1.0 + v.b; }
     }
-    let clear = p == X_OPACITY || p >= X_FILL_OPACITY && p <= X_STOP_OPACITY;
+    let clear = p == X_OPACITY || p == X_FILL_OPACITY || p == X_STROKE_OPACITY || p == X_STOP_OPACITY;
     if v.k != CV_CALC && !clear && p != X_FONT_WEIGHT { return; }
     let at = es.styles[st].values + p;
     var x = es.cvals[at];

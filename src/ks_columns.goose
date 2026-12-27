@@ -98,6 +98,21 @@ fn columns_intrinsic(es: Es&, b: i64, lo: f64, hi: f64) -> f64, f64 {
     if w >= 0.0 { return min(w, lo), max(w, hi) * k + gap * (k - 1.0); }
     return lo * k + gap * (k - 1.0), hi * k + gap * (k - 1.0);
 }
+// The most that b takes for its own width, where what is around it sees `hi`.
+// With a column width and no count, that is one column as wide as said, or
+// what goes across the columns.
+recursive fn columns_most(es: Es&, b: i64, hi: f64) -> f64 {
+    if !in_columns(es, b) || sizeless(es, b) & 1 != 0 { return hi; }
+    let n, w = columns_said(es, es.boxes[b].st);
+    if n > 0 || w < 0.0 { return hi; }
+    var most = w;
+    var c = es.boxes[b].first;
+    while c >= 0 {
+        if es.boxes[c].out == 0 && spans_columns(es, c) { let _lo, z = intrinsic(es, c); most = max(most, z + bx_ml(es, c) + bx_mr(es, c)); }
+        c = es.boxes[c].next;
+    }
+    return min(hi, most + hedge(es, b));
+}
 fn forces_column(es: Es&, v: i64) -> bool {
     return v >= 0 && (str_eq_ascii(es, v, "column") || str_eq_ascii(es, v, "always") || str_eq_ascii(es, v, "all"));
 }
@@ -138,6 +153,8 @@ fn column_edge_break(es: Es&, b: i64, before: bool, descendants: bool) -> bool, 
             // suppression at internal boundaries of flex rows.
             if c != b && force && forces_column(es, v) { return avoid, true; }
         }
+        if q.kind == BX_GRID && force && bx_grid(es, c) >= 0 &&
+            es.ginfo[bx_grid(es, c)].edges & (if before { ROW_FORCE_BEFORE } else { ROW_FORCE_AFTER }) != 0 { return avoid, true; }
         if q.ifc || q.kind == BX_FLEX || q.kind == BX_GRID || q.kind == BX_REPL { break; }
         force = force && propagates_breaks(es, c);
         if avoid && !force { break; }
@@ -218,7 +235,8 @@ fn column_monolith(es: Es&, c: i64) -> bool {
             es.ginfo[bx_grid(es, x.parent)].fill_x && vertical_context(es, c) { return true; }
         // Scroll containers keep their own viewport. overflow:clip
         // clips paint alone and still allows fragmentation.
-        let overflow = s_kw(es, x.st, X_OVERFLOW_Y);
+        // It doesn't apply to the rows of a table.
+        let overflow = if x.kind == BX_ROW || x.kind == BX_GROUP || x.kind == BX_COL { -1 } else { s_kw(es, x.st, X_OVERFLOW_Y) };
         if overflow == W_AUTO || overflow == W_SCROLL || overflow == W_HIDDEN { return true; }
     }
     return x.kind == BX_REPL || sizeless(es, c) & 2 != 0 ||
@@ -303,6 +321,7 @@ fn may_cut(es: Es&, c: i64) -> bool {
     let spans = x.ext >= 0 && es.b_ext[x.ext].spans && !in_columns(es, c);
     let can_split_block = x.kind == BX_BLOCK && (fieldset || item || spans || column_grid_flow(es, x.parent) || column_grid_rows(es, x.parent) || !is_bfc(es, c) ||
         x.out != 0 || !x.anon && (s_kw(es, x.st, X_DISPLAY) == W_FLOW_ROOT ||
+        in_columns(es, c) && x.first >= 0 && lb_cr_n(es, x) == 0 && spans_columns(es, x.first) && !es.paginating ||
         !in_columns(es, c) && contained(es, x.st) & (HOLD_LAYOUT | HOLD_PAINT) != 0));
     if !tbl_part && !grid && x.kind != BX_FLEX && !can_split_block { return false; }
     if x.anon || !es.styles[x.st].broken { return true; }
@@ -378,8 +397,9 @@ fn outer_clones(es: const Es&, y: f64) -> f64, f64 {
     return before, after;
 }
 fn cut_unit(es: Es&, y0: f64, y1: f64, soft: bool) {
-    es.cut_units.push(ColUnit { y0: y0, y1: y1, forced: es.cut_next, soft: soft });
+    es.cut_units.push(ColUnit { stacked: es.cut_next && es.cut_after, y0: y0, y1: y1, forced: es.cut_next, soft: soft });
     es.cut_next = false;
+    es.cut_after = false;
 }
 // A trailing margin inside an auto-sized formatting context can
 // consume spare room, but cannot create a column on its own.
@@ -805,7 +825,12 @@ recursive fn cut_box(es: Es&, c: i64, oy: f64, fixed: bool, positioned: bool = f
     if fixed && x.kind == BX_TABLE && es.cut_units.len > m && may_cut(es, c) {
         es.cut_units[m].table = c as i32;
     }
-    if after && says_column(es, x.st, "break-after", "-webkit-column-break-after", "break-after") { es.cut_next = true; }
+    if after && says_column(es, x.st, "break-after", "-webkit-column-break-after", "break-after") { es.cut_next = true; es.cut_after = x.h == 0.0 && x.out == 0 && x.next >= 0 && es.boxes[x.next].out == 0 && es.boxes[x.parent].kind == BX_BLOCK; }
+    // The margin below a float has to fit as well.
+    if (x.out == 1 || x.out == 2) && fixed && !positioned && es.cut_units.len > m && lb_mb(es, x) > 0.0 {
+        let l = es.cut_units.len - 1;
+        if es.cut_units[l].y1 <= top + x.h + 0.01 { es.cut_units.push(ColUnit { margin: lb_mb(es, x) as f32, y0: top, y1: top + x.h, forced: false, soft: true }); }
+    }
 }
 // Keep outer breaks off the internal boundaries between parallel
 // items. A break at the start has no height and cannot fill row gaps.
@@ -1206,8 +1231,10 @@ recursive fn cut_inside(es: Es&, b: i64, top: f64, fixed: bool) {
                     }
                     split = held < 0;
                 }
-                cut_unit(es, y, y + es.gsz[at + 1], split);
                 let flags = es.gsz[at + 2] as! i64;
+                if flags & ROW_FORCE_BEFORE != 0 { es.cut_next = true; }
+                cut_unit(es, y, y + es.gsz[at + 1], split);
+                if flags & ROW_FORCE_AFTER != 0 { es.cut_next = true; }
                 let unit = es.cut_units.len - 1;
                 es.cut_units[unit].avoid_before = flags & ROW_AVOID_BEFORE != 0;
                 es.cut_units[unit].avoid_after = flags & ROW_AVOID_AFTER != 0;
@@ -1262,6 +1289,7 @@ recursive fn cut_inside(es: Es&, b: i64, top: f64, fixed: bool) {
             cut_unit(es, top + a.y0, top + z.y1, false);
             let k = es.cut_units.len - 1;
             es.cut_units[k].whole = e == i + 1;
+            if e > i + 1 { es.cut_units[k].lines = (e - i) as i32; es.cut_units[k].first_line = (lb_ln(es, x) + i) as i32; }
             if e == n && i > 0 && e - i > 1 && orphans > 1 {
                 es.cut_units[k].widow_line = (lb_ln(es, x) + i) as i32;
                 es.cut_units[k].before = min(i, orphans) as i32;
@@ -1273,6 +1301,17 @@ recursive fn cut_inside(es: Es&, b: i64, top: f64, fixed: bool) {
         }
     }
     var c = x.first;
+    // Cells are side by side. What breaks after one of them breaks after the row.
+    if x.kind == BX_ROW {
+        var end = false;
+        while c >= 0 {
+            cut_box(es, c, top, fixed);
+            if es.cut_next { end = true; es.cut_next = false; }
+            c = es.boxes[c].next;
+        }
+        if end { es.cut_next = true; }
+        return;
+    }
     // Search for an earlier break in physical row order. A reversed
     // wrap puts the preceding row later in the box tree.
     if fixed && x.kind == BX_FLEX && flex_is_row(es, b) && flex_wraps_back(es, x.st) {
@@ -1314,6 +1353,20 @@ fn join_column_runs(es: Es&, um: i64, room: f64) {
         // At an avoid boundary a splittable next item only needs to
         // start in this column. Allow the break inside the item.
         var until = u.y1;
+        // Breaking between lines is better than where that is to be avoided.
+        if room >= 0.0 && u.lines > 0 && u.y1 - prev.y0 > room + 0.01 {
+            let line = es.col_lines[u.first_line as i64];
+            let shift = u.y0 - line.y0;
+            if line.y1 + shift - prev.y0 <= room + 0.01 {
+                for k in 1..u.lines as i64 {
+                    let more = es.col_lines[(u.first_line as i64) + k];
+                    es.cut_units.push(ColUnit { y0: more.y0 + shift, y1: more.y1 + shift, forced: false, soft: false, whole: true });
+                }
+                until = line.y1 + shift;
+                es.cut_units[i].y1 = until;
+                es.cut_units[i].whole = true;
+            }
+        }
         if room >= 0.0 && until - prev.y0 > room + 0.01 {
             if !u.soft || u.monolith || abs_f(prev.y1 - u.y0) > 0.01 || u.y0 - prev.y0 >= room - 0.01 { continue; }
             until = min(until, u.y0 + 0.03);
@@ -1330,8 +1383,15 @@ fn cut_at(es: Es&, um: i64, s0: f64, s1: f64, height: f64, limit_at: i64 = -1, i
     var s = s0;
     let base = es.cuts.len;
     es.cuts.push(ColCut { at: s0, start: s0, head: inset });
-    for turn in 2000 {
+    // Few boxes can go through very many columns.
+    let turns = if es.cut_units.len - um < 64 { 20000 } else { 2000 };
+    for turn in turns {
         let current = es.cuts.len - 1;
+        // A break right after a box without height leaves an empty column.
+        if turn == 0 && um < es.cut_units.len && es.cut_units[um].stacked && abs_f(es.cut_units[um].y0 - s) < eps && !(limit_at >= 0 && es.cuts.len >= limit_at) {
+            es.cuts.push(ColCut { at: s, start: s, forced: true });
+            continue;
+        }
         let h = if current - base < lead { first } else { height };
         var brk = s + h - es.cuts[current].head;
         var foot = 0.0;
@@ -1471,6 +1531,13 @@ fn cut_at(es: Es&, um: i64, s0: f64, s1: f64, height: f64, limit_at: i64 = -1, i
                     let u = es.cut_units[i];
                     if u.trim_end > 0.0 && u.y0 < limit - eps && u.y1 > limit + eps &&
                             u.y1 - (u.trim_end as f64) <= limit + eps { brk = max(brk, u.y1); }
+                }
+            }
+            for i in um..es.cut_units.len {
+                let u = es.cut_units[i];
+                if u.margin > 0.0 && u.y0 > s + eps && u.y0 < brk - eps && u.y1 <= brk + eps && u.y1 + (u.margin as f64) > brk + eps {
+                    short = min(short, u.y1 + (u.margin as f64) - brk);
+                    brk = u.y0;
                 }
             }
             if brk >= s1 - eps { break; }
@@ -3038,7 +3105,7 @@ recursive fn cut_move(es: Es&, c: i64, ox: f64, oy: f64, nx: f64, ny: f64, posit
             }
             let holder = positioned_holder(es, c);
             if holder >= 0 && holder != x.parent && block_column_inset(es, c, holder) {
-                let first = if positioned_between(es, c, holder) >= 0 { 0 } else { column_of(es, holder) };
+                let first = if es.boxes[holder].out >= 3 || positioned_between(es, c, holder) >= 0 { 0 } else { column_of(es, holder) };
                 bx_set_sux(es, c, ox + lb_sux(es, x) + column_x(es, first) - nx);
                 return;
             }
@@ -3568,6 +3635,7 @@ fn turned_place(es: Es&, c: i64, root: i64, x: f64, y: f64, given_x: bool, given
     let ny = y - (if given_y { holder } else { still }) * span.pitch;
     let start = if span.back { span.edge - nx - q.w } else { nx - span.edge };
     let first = max(0.0, floor(start / span.depth + 0.0001));
+    if first > holder { let ext = bx_ext_at(es, c); es.b_ext[ext].lane_first = (first - holder) as! i32; }
     if q.kind != BX_BLOCK || q.first >= 0 || column_monolith(es, c) || start + q.w <= (first + 1.0) * span.depth + 0.01 {
         let by = first * span.depth;
         return if span.back { nx + by } else { nx - by }, ny + first * span.pitch;
@@ -3761,6 +3829,7 @@ recursive fn place_in_lanes(es: Es&, c: i64, cb: i64, root: i64, x: f64, y: f64,
             lane += 1;
         }
     }
+    if lane > first { let ext = bx_ext_at(es, c); es.b_ext[ext].lane_first = (lane - first) as i32; }
     let was = if given_x { first } else { lane_at(es, base, end, sx - ox, sy - oy) };
     var nx = x + es.lanes[lane].x - es.lanes[was].x;
     let inset = ny - es.lanes[lane].y;
@@ -4051,6 +4120,8 @@ recursive fn lay_columns(es: Es&, b: i64, cw: f64, own_height: f64, cbh: f64) ->
     let wrap = (wrap_said || nest) && ch >= 0.0;
     let row_gap = if !wrap || nest { 0.0 } else if s_auto(es, st, X_ROW_GAP) { s_fs(es, st) } else { s_len(es, st, X_ROW_GAP, max(own_height, 0.0)) };
     let stride = ch + row_gap;
+    // Rows of no given height end where forced breaks have filled their columns.
+    let fold = wrap_said && !nest && ch < 0.0 && !es.paginating && !es.boxes[b].ifc;
     let n, w = columns_used(es, st, cw);
     let gap = columns_gap(es, st, cw);
     let rtl = is_rtl(es, b);
@@ -4164,7 +4235,13 @@ recursive fn lay_columns(es: Es&, b: i64, cw: f64, own_height: f64, cbh: f64) ->
             if es.boxes[c].kind == BX_FLEX { balance_flex_stacks(es, c, n) } else { balance_lane_stack(es, c, n) }
         } else { -1.0 };
         var balance_min = 0.0;
+        var folded = false;
+        var breaks: i64 = 0;
         while c >= 0 && !spans_columns(es, c) {
+            if fold && prev >= 0 && es.boxes[c].out == 0 && (row_forced(es, prev, false) || row_forced(es, c, true)) {
+                breaks += 1;
+                if breaks == n { folded = true; break; }
+            }
             if minimum < 0.0 {
                 let mark = es.cut_units.len;
                 if extra > 0.0 { es.boxes[c].y += extra; }
@@ -4191,7 +4268,8 @@ recursive fn lay_columns(es: Es&, b: i64, cw: f64, own_height: f64, cbh: f64) ->
                     balance_min = max(balance_min, balance_flex_min(es, mark, n, x));
                 }
             }
-            if es.boxes[c].out == 0 { prev = c; between = true; }
+            // The empty pieces that these leave of a box don't count.
+            if es.boxes[c].out == 0 { prev = c; if !(es.boxes[c].h == 0.0 && es.boxes[c].ext >= 0 && es.b_ext[es.boxes[c].ext].column_used >= 0.0) { between = true; } }
             c = es.boxes[c].next;
         }
         // Keep these constraints together so a trial only needs to
@@ -4209,7 +4287,9 @@ recursive fn lay_columns(es: Es&, b: i64, cw: f64, own_height: f64, cbh: f64) ->
         // Include visible in-flow overflow even without a following
         // spanner. Clipped content was bounded at its clipping ancestor.
         var forced_break = false;
-        var s1 = if c >= 0 { s0 } else { py + tall };
+        // Floats of an earlier row can go on below all of this one.
+        let ended = c >= 0 || spanned;
+        var s1 = if ended { s0 } else { py + tall };
         // Spanners separate column rows. Only the outer rows touch
         // the multicol's trimmed edges. Descendant clone requests
         // still repeat independently in every fragment.
@@ -4217,9 +4297,10 @@ recursive fn lay_columns(es: Es&, b: i64, cw: f64, own_height: f64, cbh: f64) ->
             if from != es.boxes[b].first && es.cut_units[i].column_top { es.cut_units[i].trim_start = 0.0; }
             if c >= 0 && es.cut_units[i].column_bottom { es.cut_units[i].trim_end = 0.0; }
             s1 = max(s1, es.cut_units[i].y1);
-            if es.cut_units[i].forced { forced_break = true; }
+            // One before everything makes no column.
+            if es.cut_units[i].forced && es.cut_units[i].y0 > s0 + 0.01 { forced_break = true; }
         }
-        if c >= 0 {
+        if ended {
             // margins don't join across it
             if prev >= 0 { s1 = max(s1, es.boxes[prev].y + es.boxes[prev].h + bx_mbo(es, prev)); }
         }
@@ -4350,7 +4431,7 @@ recursive fn lay_columns(es: Es&, b: i64, cw: f64, own_height: f64, cbh: f64) ->
                     k = from;
                     while k >= 0 && k != c { cut_box(es, k, 0.0, full && ch >= 0.0); k = es.boxes[k].next; }
                     if c < 0 { tall -= less; }
-                    s1 = if c >= 0 { s1 - less } else { py + tall };
+                    s1 = if ended { s1 - less } else { py + tall };
                     for i in um..es.cut_units.len { s1 = max(s1, es.cut_units[i].y1); }
                     join_column_runs(es, um, room);
                     es.cuts.resize(cm);
@@ -4459,6 +4540,13 @@ recursive fn lay_columns(es: Es&, b: i64, cw: f64, own_height: f64, cbh: f64) ->
         }
         drop_units(es, um);
         if c < 0 { break; }
+        if folded {
+            y += if s_auto(es, st, X_ROW_GAP) { s_fs(es, st) } else { s_len(es, st, X_ROW_GAP, max(own_height, 0.0)) };
+            s0 = es.boxes[c].y - collapsed_top(es, c, w);
+            spanned = true;
+            between = false;
+            continue;
+        }
         // and that itself
         box_edges(es, c, cw);
         // One at an edge of the set can have its margin there trimmed.
