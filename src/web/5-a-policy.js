@@ -144,7 +144,7 @@ const violated = (p, directive, blocked, o = {}) => {
   const [file, line, column] = o.n?.[LINE] && !(o.sort && place[0]) ? [K.url, o.n[LINE], o.n[COLUMN] || 0] : place;
   const v = {
     documentURI: shortURL(K.url), referrer: K.referrer || '', blockedURI: blocked, effectiveDirective: directive, violatedDirective: directive, originalPolicy: p.text,
-    sourceFile: file ? shortFile(file) : '', sample: o.whole ?? (o.sample !== undefined && list.some(s => lc(s) === "'report-sample'") ? o.sample.slice(0, 40) : ''),
+    sourceFile: file ? shortFile(file) : '', sample: o.whole ?? (o.sample !== undefined && list.some(s => lc(s) === "'report-sample'") ? clipped(o.sample) : ''),
     disposition: p.report ? 'report' : 'enforce', statusCode: K.statusCode || 0, lineNumber: file ? line : 0, columnNumber: file ? column : 0,
   };
   const n = o.inline ? o.n : null;
@@ -155,6 +155,8 @@ const violated = (p, directive, blocked, o = {}) => {
   });
   reportViolation(p, v);
 };
+// What a report shows of a text. No character is cut in two.
+const clipped = s => s.slice(0, s.length > 40 && (s.charCodeAt(39) & 0xfc00) === 0xd800 ? 41 : 40);
 const sayRefused = (what, p, name, list) => G.console.error(`${p.report ? '[Report Only] ' : ''}Refused to ${what} because it violates the following Content Security Policy directive: "${name} ${list.join(' ')}".`);
 
 // ---- may it?
@@ -258,6 +260,8 @@ const allowed = (n, kind, url, parsed = true, more) => {
   if (!policies.length) return true;
   return url === undefined ? mayInline(kind, kind === 'script' ? childText(n) : $.text(n), n) : mayLoad(kind, url, n, { ...more, parsed });
 };
+// May the script run this text, which a policy may have made of its own?
+const inlineRuns = (n, text) => K.may('scripts') && (!policies.length || mayInline('script', text, n));
 // May the code of a javascript: URL run?
 K.inlineAllowed = (url = '', n = null) => K.may('scripts') && (!policies.length || mayInline('script', url, n, { url: url || ' ' }));
 // An on… attribute whose policies were told of it when it was set.
@@ -270,8 +274,8 @@ K.scriptURLAllowed = (url, n = null) => {
   if (K.typesNeeded) {
     const code = url.slice(11);
     let made;
-    try { made = compliant('TrustedScript', code, 'Location href', true); } catch { return null; }
-    if (made !== code) try { url = new URL('javascript:' + made).href; } catch { return null; }
+    try { made = compliant('TrustedScript', code, 'Location href', s => URL.canParse('javascript:' + s)); } catch { return null; }
+    if (made !== code) url = new URL('javascript:' + made).href;
   }
   return K.inlineAllowed(url, n) ? url : null;
 };
@@ -355,7 +359,8 @@ const guardAttributes = () => {
 // Styles can read attributes, so with a policy from the server a nonce is
 // no longer in its attribute once the element is in the page.
 const hidesNonces = () => policies.some(p => !p.meta);
-const hideNonce = n => { const v = $.attr(n, 'nonce'); if (!v || !hidesNonces()) return; treeState.nonces = true; hide(n, NONCE, { attr: '', value: nonceOf(n) }); $.setAttr(n, 'nonce', ''); };
+const hideNonce = n => { const v = $.attr(n, 'nonce'); if (!v || !hidesNonces()) return; treeState.nonces = true; hide(n, NONCE, { attr: '', value: nonceOf(n) }); $.setAttr(n, 'nonce', ''); if (customs.has(customName(n))) attrChanged(n, 'nonce', v, '', null, true); };
+K.hideNonce = hideNonce;
 K.hideNonces = list => { if (hidesNonces()) for (const c of list) for (const n of $.guarded(c)) hideNonce(n); };
 const guardAttribute = (n, name, v) => {
   if (name === 'style') {
@@ -370,7 +375,7 @@ const guardAttribute = (n, name, v) => {
 const inTemplate = n => { const r = $.root(n); return $.kind(r) === 11 && !!r[THOST]; };
 const guardParsed = (list, inert = false) => {
   for (const n of list) {
-    if (!inert && $.connected(n)) hideNonce(n);
+    if (!inert && $.connected(n) && !customs.has(customName(n))) hideNonce(n); // those once they are upgraded
     const a = $.attrs(n);
     for (let i = 0; i < a.length; i += 4) if (a[i + 2] === 0 && (a[i] === 'style' || !inert && a[i].startsWith('on'))) K.attrGuard(n, a[i], a[i + 3]);
   }
@@ -381,6 +386,8 @@ const guardStrings = () => {
   K.typesNeeded = policies.some(p => p.said.has('require-trusted-types-for') && p.said.get('require-trusted-types-for').includes("'script'"));
   if (K.typesNeeded || policies.some(p => { const name = chainOf(p, 'eval'); return name && (!hasKeyword(p.said.get(name), "'unsafe-eval'") || hashesLike(p.said.get(name), EVAL_HASH).length); })) $.guardEval(true);
 };
+// Is there a policy that holds back strings, not one that only reports?
+const typesHeld = () => policies.some(p => !p.report && p.said.get('require-trusted-types-for')?.includes("'script'"));
 const mayEval = (text, wasm = false) => {
   let ok = true;
   for (const p of policies) {
@@ -389,7 +396,7 @@ const mayEval = (text, wasm = false) => {
     const list = p.said.get(name);
     const hashes = wasm ? [] : hashesLike(list, EVAL_HASH);
     if (hashes.length ? hashFits(hashes, str(text)) : hasKeyword(list, "'unsafe-eval'") || wasm && hasKeyword(list, "'wasm-unsafe-eval'")) continue;
-    if (!wasm && K.typesNeeded && hasKeyword(list, "'trusted-types-eval'")) continue;
+    if (!wasm && typesHeld() && hasKeyword(list, "'trusted-types-eval'")) continue;
     if (!p.report) ok = false;
     violated(p, 'script-src', wasm ? 'wasm-eval' : 'eval', { by: name, ...(wasm ? {} : { sample: text }) });
     if (!p.report) K.evalRefused = `"${name} ${list.join(' ')}"`;
@@ -456,7 +463,9 @@ const isTrustedScript = v => isTyped('TrustedScript', v);
 // The type of another window's value counts too.
 let defaultTypePolicy = null;
 // What a sink that takes C makes of a value: its text, or a TypeError.
-const compliant = (C, v, sink, quiet = false) => {
+// With `fits`, for a link's code, a rule that throws or makes something that
+// doesn't fit counts as no rule.
+const compliant = (C, v, sink, fits = null) => {
   if (isTyped(C, v)) return trustedText(v);
   const s = str(v);
   if (!K.typesNeeded) return s;
@@ -464,20 +473,20 @@ const compliant = (C, v, sink, quiet = false) => {
     const rule = typePolicies.get(defaultTypePolicy).rules[TRUSTED_RULE[C]];
     if (rule) {
       let made = null;
-      try { made = rule(s, C, sink); } catch (e) { if (!quiet) throw e; }
-      if (made !== null && made !== undefined) return str(made);
+      try { made = rule(s, C, sink); } catch (e) { if (!fits) throw e; }
+      if (made !== null && made !== undefined && (!fits || fits(made = str(made)))) return str(made);
     }
   }
   let ok = true;
   for (const p of policies) {
     if (!p.said.get('require-trusted-types-for')?.includes("'script'")) continue;
     if (!p.report) ok = false;
-    violated(p, 'require-trusted-types-for', 'trusted-types-sink', { whole: `${sink}|${sink === 'Function' ? functionSample(s) : s.slice(0, 40)}` });
+    violated(p, 'require-trusted-types-for', 'trusted-types-sink', { whole: `${sink}|${clipped(sink === 'Function' ? functionSample(s) : s)}` });
   }
   if (!ok) throw new TypeError(`This document requires '${C}' assignment. The action has been blocked.`);
   return s;
 };
-const functionSample = s => s.replace(/^(?:async )?function\*? anonymous/, '').slice(0, 40);
+const functionSample = s => s.replace(/^(?:async )?function\*? anonymous/, '');
 const typePolicies = new WeakMap();
 class TrustedTypePolicy {
   constructor() { illegal(); }
@@ -504,7 +513,7 @@ const mayMakeTypes = name => {
     const again = typeNames.has(name) && !hasKeyword(list, "'allow-duplicates'");
     if (!none && !again && (list.includes('*') || TYPE_NAME.test(name) && list.includes(name))) continue;
     if (!p.report) ok = false;
-    violated(p, 'trusted-types', 'trusted-types-policy', { whole: name.slice(0, 40) });
+    violated(p, 'trusted-types', 'trusted-types-policy', { whole: clipped(name) });
   }
   return ok;
 };
@@ -567,12 +576,16 @@ const attributeType = (t, a, elementNs, attrNs) => {
   return null;
 };
 const isHandlerName = a => a === 'onbegin' || a === 'onend' || a === 'onrepeat' || a in HTMLElement.prototype || a in G.SVGElement.prototype || a in G || a in G.HTMLBodyElement.prototype;
+const REFUSED_TYPE = /^This document requires 'Trusted/;
 // The text to give an attribute.
 const attrText = (el, local, ns, v) => {
   // The page that the element is in now says what is needed.
   if (K.realms) {
     const d = docOf(el), home = d === document ? K : K.keeperOf(d) ?? K;
-    if (home !== K) return home.typesNeeded ? home.attrText(el, local, ns, v) : str(v);
+    if (home !== K) {
+      if (!home.typesNeeded) return str(v);
+      try { return home.attrText(el, local, ns, v); } catch (e) { throw REFUSED_TYPE.test(e?.message) ? new TypeError(e.message) : e; }
+    }
   }
   if (!K.typesNeeded && typeof v === 'string') return v;
   const sort = attributeType($.name(el), local, NS[$.ns(el)], ns || null);

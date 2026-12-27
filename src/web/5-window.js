@@ -529,7 +529,9 @@ const openWindow = (url, t, f, by = null, sent = null, user = false, entries = n
   if (near) { if (url !== 'about:blank') near.navigateTarget(url, null, null, false, null); return near.window(); }
   const known = openedAs(t);
   if (known) { if (url !== 'about:blank' || by) { const k = keeperOf(known); if (k) k.navigateTarget(url, sent, by, user, entries); else if (sent?.method === 'POST') $.post('window', JSON.stringify({ to: named.get(t), type: 'navigate', url, ...sent, policy })); else known.location = url; } return known; }
-  if (K.frameNamed(t, url)) return K.frameWindow(K.frameNamed(t));
+  let holder = K;
+  if (!K.sandbox) while (holder && (holder.left || !holder.frameNamed(t))) holder = holder.frameParent;
+  if (holder?.frameNamed(t, url, sent, by, user, entries)) return holder.frameWindow(holder.frameNamed(t));
   if (!K.may('popups')) return null;
   // Features with a size ask for a window apart, of that size.
   let size = null;
@@ -820,15 +822,16 @@ const entryBase = () => K.realms && keeperOf($.incumbent(K.invokeListener, true)
 // The document whose script asks for a navigation, if it is another one.
 const askedBy = (entry = false) => {
   const k = K.realms && keeperOf($.incumbent(K.invokeListener, entry));
-  return k && k !== K && k.frameId ? {from:k.frameId} : null;
+  return sentBy(k);
 };
+const sentBy = k => k && k !== K && k.frameId ? {from:k.frameId} : null;
 const navigate = (url, o, source = null, user = false, formData = null, explicit = false) => {
   // During load, scripted redirects replace the current entry.
   // Links and explicit targets push. Forms choose at submission time.
   // Whatever follows an initial empty document takes its place.
   const replace = !!o?.replace || K.initialBlank || (!source && !user && !explicit && !K.loadComplete) ||
     (url === K.url && !formData && o?.method !== 'POST');
-  const request = {...o, replace, user, ...(source ? {policy:linkPolicy(source)} : askedBy())};
+  const request = {...o, replace, user, ...(source ? {policy:linkPolicy(source), ...sentBy(docOf(source)[KEEPER])} : askedBy())};
   if (K.navigate) return K.navigate({url, type:replace ? 'replace' : 'push', source, user, formData, request});
   loadDocument(url,request);
 };
@@ -1066,7 +1069,7 @@ const goTo = (u, replace, source = null, user = false, explicit = false) => {
   try { t = new URL(str(u), source ? K.baseURL() : entryBase()); } catch { fail('SyntaxError', `'${u}' is not a valid URL.`); }
   if (t.protocol === 'javascript:') {
     // The page that asks looks at it first, then the one that is to run it.
-    const from = K.realms && keeperOf(source ? docOf(source) === document ? G : K.keeperOf(docOf(source))?.window() : $.incumbent(K.invokeListener)) || K;
+    const from = (source ? docOf(source)[KEEPER] : K.realms && keeperOf($.incumbent(K.invokeListener))) || K;
     const code = from.scriptURLAllowed(t.href, source);
     if (code !== null && (from === K || K.inlineAllowed(code))) K.runURL(code);
     return;
@@ -1955,10 +1958,10 @@ const scriptJob = (n, job) => {
   return () => { if (docOf(n) === owner) job(); };
 };
 // Loads a module script's graph; run() gets a function that evaluates it.
-const moduleScript = (n, run, parsed = true, text = childText(n)) => {
+const moduleScript = (n, run, parsed, text) => {
   const src = scriptSource(n);
   const url = src === null ? undefined : scriptURL(n);
-  if (!allowed(n, 'script', url, parsed)) { run(scriptJob(n, () => fireSimple(n, 'error'))); return; }
+  if (url === undefined ? !inlineRuns(n, text) : !allowed(n, 'script', url, parsed)) { run(scriptJob(n, () => fireSimple(n, 'error'))); return; }
   K.pending++;
   const m = src === null ? inlineModule(text, n[LINE] || 1, scriptOptions(n, parsed)) : fetchModule(url, undefined, scriptOptions(n, parsed), $.attr(n, 'integrity') ?? undefined, true);
   const ran = () => { $.checkpoint(); if (src !== null) fireSimple(n, 'load'); };
@@ -2001,7 +2004,7 @@ K.script = n => {
   // A default policy sees the text first, and may change the element too.
   const text = src === null ? scriptText(n) : '';
   if (src === null && !text || $.state(n) & 16) return;
-  if (isImportMap(n)) { $.setState(n, st | 16); if (allowed(n, 'script')) K.importMap(text); return; }
+  if (isImportMap(n)) { $.setState(n, st | 16); if (inlineRuns(n, text)) K.importMap(text); return; }
   if (!isClassic(n) && !isModule(n)) return;
   hide(n, FORCE_ASYNC, forcedAsync(n));
   const ordered = $.name(n) === 'script' && !$.ns(n) && !n.async;
@@ -2009,7 +2012,7 @@ K.script = n => {
   if (!isModule(n) && ($.attr(n, 'nomodule') !== null || forLater(n))) return;
   if (src !== null && scriptURL(n) === null) { queueTask(() => fireSimple(n, 'error')); return; }
   if (isModule(n)) { moduleScript(n, ordered ? inOrder() : go => go(), false, text); return; }
-  if (src === null) { if (allowed(n, 'script')) runScript(n, text); return; }
+  if (src === null) { if (inlineRuns(n, text)) runScript(n, text); return; }
   const owner = document;
   const turn = ordered ? inOrder() : go => go(), options = scriptOptions(n, false);
   fetchScript(n, options, (t, r) => turn(() => {
@@ -2136,6 +2139,7 @@ const settleParsed = (by = parser, list = by === parser && parser.xml ? parser.s
     else if (name === 'option' || name === 'selectedcontent') K.choiceParsed(n);
     else if (customs.size && customs.has(customName(n))) {
       upgrade(n, true);
+      if (K.attrGuard) K.hideNonce(n);
       // What its constructor put in a shadow tree is in the document from now on.
       const inside = $.shadow(n, false);
       if (inside) upgradeTree(inside);
@@ -2160,7 +2164,7 @@ const parsedScript = (n, by = parser) => {
   if (n[SCRIPT_TEXT] === undefined && !n[FILLED]) hide(n, SCRIPT_TEXT, own);
   const text = src === null ? scriptText(n) : '';
   if (src === null && !text) return;
-  if (isImportMap(n)) { $.setState(n, $.state(n) | 16); if (docOf(n) === document && allowed(n, 'script')) K.importMap(text); return; }
+  if (isImportMap(n)) { $.setState(n, $.state(n) | 16); if (docOf(n) === document && inlineRuns(n, text)) K.importMap(text); return; }
   if (!isClassic(n) && !isModule(n)) return;
   const later = $.attr(n, 'async') !== null;
   $.setState(n, $.state(n) | 16);
@@ -2170,14 +2174,14 @@ const parsedScript = (n, by = parser) => {
   if (!isModule(n) && ($.attr(n, 'nomodule') !== null || forLater(n))) return;
   if (src !== null && scriptURL(n) === null) { queueTask(() => fireSimple(n, 'error')); return; }
   if (isModule(n)) {
-    if (later) { moduleScript(n, go => go()); return; }
+    if (later) { moduleScript(n, go => go(), true, text); return; }
     const job = { run: null };
     by.deferred.push(job);
-    moduleScript(n, go => { job.run = go; by.go(); });
+    moduleScript(n, go => { job.run = go; by.go(); }, true, text);
     return;
   }
   if (src === null) {
-    if (!allowed(n, 'script')) return;
+    if (!inlineRuns(n, text)) return;
     const run = scriptJob(n, () => runScript(n, text));
     if (by.sheets()) by.wait = { get run() { return by.sheets() ? null : run; } };
     else run();
@@ -2623,7 +2627,14 @@ K.open = (d, keepWindow = false) => {
 };
 K.write = (d, h) => {
   if (d === document && parser.constructing) fail('InvalidStateError', 'The parser is constructing a custom element');
-  if (d !== document) { if (d[WRITTEN] === undefined) K.open(d); hide(d, WRITTEN, d[WRITTEN] + h); for (const c of $.kids(d, false)) removeNode(c); $.parse(d, null, d[WRITTEN]); if (docInfo(d)?.shadows) declareShadows(d); K.openParsed(); for (const s of $.query(d, 'script', true)) $.setState(s, $.state(s) | 16); K.showChoices(d); return; }
+  if (d !== document) {
+    if (d[WRITTEN] === undefined) K.open(d);
+    else if (d[WRITTEN] && d[WROTE] !== $.html(d, false, false)) {
+      // The page changed it meanwhile, so this only adds to what is there.
+      const body = $.query(d, 'body', false);
+      if (body) { adjacent(body, 'beforeend', fragmentFrom(body, h), 'write'); hide(d, WROTE, $.html(d, false, false)); return; }
+    }
+    hide(d, WRITTEN, d[WRITTEN] + h); for (const c of $.kids(d, false)) removeNode(c); $.parse(d, null, d[WRITTEN]); if (docInfo(d)?.shadows) declareShadows(d); K.openParsed(); for (const s of $.query(d, 'script', true)) $.setState(s, $.state(s) | 16); K.showChoices(d); hide(d, WROTE, $.html(d, false, false)); return; }
   if (parser.aborted || K.quiet) return; // scripts that load on their own write nothing
   if (parser.level) { parseWritten(h); return; }
   if (!parser.on || (parser.network && !parser.busy)) K.open(d);
@@ -2640,7 +2651,7 @@ K.close = d => {
   parser.closed = true;
   parse();
 };
-const WRITTEN = $.symbol('written');
+const WRITTEN = $.symbol('written'), WROTE = $.symbol('what was written');
 // Every outermost <svg> of the document hears that it has loaded.
 const svgLoaded = () => {
   const found = [];
@@ -2750,7 +2761,7 @@ K.start = (url, html, o) => {
   K.hidden = o.hidden === undefined && o.frame && embedder ? !!embedder.hidden : !!o.hidden;
   K.tabBlurred = o.tabBlurred === undefined && o.frame && embedder ? !!embedder.tabBlurred : !!o.tabBlurred;
   originTicks = $.clockTicks();
-  K.url = fragmentURL(url); K.origin = Date.now(); K.sandbox = o.sandbox || null;
+  hide(document, KEEPER, K); K.url = fragmentURL(url); K.origin = Date.now(); K.sandbox = o.sandbox || null;
   if (K.sandbox && embedder) (treeState.sandboxed ??= new WeakMap()).set(G, K);
   K.base = o.base || (o.worker && !/^https?:/.test(K.url) ? o.origin : undefined);
   // Blank and srcdoc documents inherit the creator's live origin.

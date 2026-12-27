@@ -193,6 +193,8 @@ export function rawFetch(url, { method = 'GET', headers = [], body = null, signa
           headText = s.endsWith('\n') ? s + '\n' : s + '\r\n\r\n';
           rest = Buffer.alloc(0);
         } else return;
+        // A line that starts with a space goes on with the one before it.
+        headText = headText.replace(/([^\s:])(?:\r?\n|\r)[\t ]+(?=\S)/g, '$1 ');
         if (headText.includes('\0') || /\r(?!\n)/.test(headText)) return fail(new Error('Invalid control byte in HTTP headers'));
         buf = rest;
         const lines = headText.replace(/\r?\n\r?\n$/, '').split(/\r?\n/);

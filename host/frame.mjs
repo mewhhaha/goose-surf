@@ -727,7 +727,7 @@ export class Frame {
     child.srcAttr = url;
     if (old && child.#restore(old, url)) return;
     if (refused) child.refuse();
-    else if (html !== null && html !== undefined) child.load({ url, html, mime, replace, referrer: byScript ? child.history[child.at]?.referrer ?? '' : undefined });
+    else if (html !== null && html !== undefined) child.load({ url, html, mime, replace, referrer: byScript ? child.history[child.at]?.referrer ?? '' : undefined, policies: byScript ? child.policies : undefined });
     else if (isBlank(url)) child.load({ url, html: '', uncommitted, keep: first && !object && !!place, replace });
     else if (!first && !object && !fromInitial && method !== 'POST' && child.#fragment(url,replace))
       this.engine?.fetched(-1, {frameLoaded:key, stopped:true});
@@ -753,7 +753,7 @@ export class Frame {
   }
   // Its parent's policies keep it from showing what it was to show.
   refuse() { this.#swapped?.(''); this.#navigation++; this.commit({ url:'chrome-error://chromewebdata/', html:'', mime:'text/html', loaderId:newId(), replace:true }); }
-  load({ url, html, mime = 'text/html', keep, replace, uncommitted, referrer }) {
+  load({ url, html, mime = 'text/html', keep, replace, uncommitted, referrer, policies }) {
     this.#swapped?.('');
     this.#navigation++;
     if (/^about:srcdoc/.test(url)) this.#srcdoc = html;
@@ -761,7 +761,8 @@ export class Frame {
     if (this.repeatsAncestor(url)) return this.#skipEmbedding(newId());
     // The empty document a frame starts with knows its parent. Another without
     // a URL of its own knows what one of another origin would.
-    const {site, referrerPolicy, policies} = this.parent;
+    const {site, referrerPolicy} = this.parent;
+    policies ??= this.parent.policies; // what a script made keeps its own
     referrer ??= keep ? site : /^https?:/.test(site) ? refererFor(referrerPolicy, site, new URL(url)) : null;
     this.commit({ url, html, mime, loaderId: newId(), replace: replace || !this.base, referrer, policy: referrerPolicy, keep, uncommitted, ...this.#held(policies) });
   }
@@ -929,7 +930,7 @@ export class Frame {
     // A document without an address of its own gets the policies of who made it.
     if (!/^(?:https?|file):$/.test(u.protocol)) {
       if (history !== null) csp = this.history[history]?.csp ?? [];
-      else ({csp} = this.#held(initiator?.policies ?? [], required));
+      else ({csp} = this.#held((u.protocol === 'blob:' ? page.context.blobPolicies(u.href) : null) ?? initiator?.policies ?? [], required));
     }
     if (u.protocol === 'about:') { if (history !== null && u.pathname === 'srcdoc') this.#srcdoc = html = this.history[history]?.html ?? ''; }
     else {

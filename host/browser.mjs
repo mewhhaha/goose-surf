@@ -82,24 +82,29 @@ class Context {
   // Keep the bytes in the creating document or worker. Only reads from a
   // different engine need a trip through the host.
   #urls;
-  blobURL(engine,origin,{url,revoke}) {
+  blobURL(engine,origin,{url,revoke,csp}) {
     if (!origin || origin === 'null' || !url.startsWith('blob:'+origin+'/')) return;
     if (revoke) {
       const owner = this.#urls?.get(url);
       if (!owner) return;
       this.#urls.delete(url);
       owner.blobURLs.delete(url);
+      this.#blobPolicies.delete(url);
       if (engine !== owner) owner.fetched(-1,{revokeBlob:url});
     } else {
       (this.#urls ??= new Map()).set(url,engine);
       (engine.blobURLs ??= new Set()).add(url);
+      if (csp) this.#blobPolicies.set(url,csp);
     }
   }
   releaseURLs(engine) {
     if (!engine.blobURLs) return;
-    for (const url of engine.blobURLs) this.#urls.delete(url);
+    for (const url of engine.blobURLs) { this.#urls.delete(url); this.#blobPolicies.delete(url); }
     engine.blobURLs.clear();
   }
+  // A document from such an address has the policies of the page that made it.
+  #blobPolicies = new Map();
+  blobPolicies(url) { url = url.split('#')[0]; return this.#urls?.has(url) ? this.#blobPolicies.get(url) ?? [] : null; }
   async readBlob(origin,request) {
     const url = request.url.split('#')[0];
     const owner = this.#urls?.get(url);

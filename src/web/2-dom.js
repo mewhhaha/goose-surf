@@ -938,7 +938,7 @@ class Attr extends Node {
   get localName() { return this[AINFO].local; }
   get name() { return this[AINFO].name; }
   get value() { const el = this[AOWNER]; if (!el) return $.data(this) || ''; const x = findAttrNS(el, this.namespaceURI, this[AINFO].local); return x ? x.value : ''; }
-  set value(v) { if (!$.isNode(this) || $.kind(this) !== 2) throw new TypeError('Illegal invocation'); const el = this[AOWNER]; v = el ? K.attrText(el, this[AINFO].local, this.namespaceURI, v) : str(v); if (!el) $.setData(this, v); else { const x = findAttrNS(el, this.namespaceURI, this[AINFO].local); if (x) putAttr(el, x, v); } }
+  set value(v) { if (!$.isNode(this) || $.kind(this) !== 2) throw new TypeError('Illegal invocation'); let el = this[AOWNER]; v = str(v); if (el) v = K.attrText(el, this[AINFO].local, this.namespaceURI, v); el = this[AOWNER]; if (!el) $.setData(this, v); else { const x = findAttrNS(el, this.namespaceURI, this[AINFO].local); if (x) putAttr(el, x, v); } }
   get ownerElement() { return this[AOWNER]; }
   get specified() { return true; }
 }
@@ -946,9 +946,9 @@ tag(Attr, 'Attr');
 const isAttr = (a, m) => { if (!$.isNode(a) || $.kind(a) !== 2) throw new TypeError(`Failed to execute '${m}' on 'Element': parameter 1 is not of type 'Attr'.`); };
 const setAttrNode = (el, a) => {
   isAttr(a, 'setAttributeNode');
-  if (a[AOWNER] === el) return a;
   const { name, local, i } = a[AINFO], ns = a.namespaceURI;
   const value = K.attrText(el, local, ns, a.value);
+  if (a[AOWNER] === el) return a;
   if (a[AOWNER]) fail('InUseAttributeError', "Failed to execute 'setAttributeNode' on 'Element': The node provided is an attribute node that is already an attribute of another Element; attribute nodes must be explicitly cloned.");
   const x = findAttrNS(el, ns, local);
   let was = null;

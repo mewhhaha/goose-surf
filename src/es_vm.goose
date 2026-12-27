@@ -5529,7 +5529,9 @@ recursive fn run_loop(es: Es&, floor: i64, can_pause: bool) -> i64 {
                     }
                     if ok {
                         es.frames[fi].pc = pc;
+                        es.set_failed = false;
                         ok = set_on(es, global, name, v, v_obj(global));
+                        if ok && es.set_failed { ok = set_failure(es, fi); }
                     }
                 }
             },
