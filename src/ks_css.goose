@@ -10405,8 +10405,8 @@ fn style_longhand(es: Es&, st: i64, d0: i64, d: CssDecl) {
         es.col_any = true;
         return;
     }
-    if p == X_ANIMATION_NAME && es.cur_root >= 0 {
-        // the name means the @keyframes that the tree of this rule sees
+    if es.cur_root >= 0 && (p == X_ANIMATION_NAME || d.v.k == CV_ANCHOR) {
+        // the name means the @keyframes or anchors that the tree of this rule sees
         var v = d.v;
         v.a = es.cur_root as f64 + 1.0;
         style_set(es, st, p, v);

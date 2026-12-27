@@ -2300,7 +2300,7 @@ recursive fn anchor_subst(es: Es&, c: i64, cb: i64, st: i64, prop: i64, lo: i64,
         if kind == 1 && !is_inset { return false; }
         if kind == 2 && !is_inset && !is_size && !is_margin { return false; }
         if !bad && aname >= 0 && c >= 0 {
-            let qroot = if declaration_root >= 0 { declaration_root } else if es.boxes[c].node >= 0 { node_root(es, es.boxes[c].node) } else { es.doc };
+            let qroot = if declaration_root >= 0 { declaration_root } else if es.anchor_root >= 0 { es.anchor_root } else if es.boxes[c].node >= 0 { node_root(es, es.boxes[c].node) } else { es.doc };
             let ab = anchor_find_box(es, c, aname, qroot, cb);
             if ab >= 0 {
                 let ax = anchor_rect(es, ab, c, cb, kind == 1 && (prop == X_LEFT || prop == X_RIGHT), kind == 1 && (prop == X_TOP || prop == X_BOTTOM));
@@ -2377,7 +2377,10 @@ fn anchor_subst_str(es: Es&, c: i64, cb: i64, st: i64, prop: i64, lo: i64, hi: i
 }
 fn anchor_eval_len(es: Es&, c: i64, cb: i64, st: i64, prop: i64, v: CVal, base: f64, x0: f64, y0: f64, cw: f64, ch: f64, flip_frac: bool = false, swap: bool = false) -> f64, bool, i64 {
     let s = es.strs[v.s];
+    // The tree of the rule that gave it says which names it can see.
+    es.anchor_root = v.a as! i64 - 1;
     let sub, ok = anchor_subst_str(es, c, cb, st, prop, s.start, s.start + s.len, x0, y0, cw, ch, flip_frac, swap);
+    es.anchor_root = -1;
     if !ok || sub < 0 { return 0.0, true, -1; }
     let ss = es.strs[sub];
     let mark = es.vt.len;
@@ -2392,7 +2395,57 @@ fn anchor_eval_len(es: Es&, c: i64, cb: i64, st: i64, prop: i64, v: CVal, base: 
     }
     es.vt.resize(mark);
     if !bad && (prop >= X_WIDTH && prop <= X_MAX_HEIGHT) { val = max(0.0, val); }
+    if es.css_motion && !bad && !flip_frac && !swap { anchor_px_note(es, c, prop, val / st_zoom(es, st)); }
     return val, bad, sub;
+}
+fn anchor_px_note(es: Es&, c: i64, prop: i64, px: f64) {
+    let n = es.boxes[c].node as i64;
+    if n < 0 { return; }
+    let key = n * 4096 + prop;
+    let at = dict_or(es.anchor_px_at, key, -1);
+    if at >= 0 { es.anchor_px[at].now = px; es.anchor_px[at].pass = es.anchor_pass; return; }
+    es.anchor_px_at.insert(key, es.anchor_px.len);
+    es.anchor_px.push(AnchorPx { key: key, now: px, pass: es.anchor_pass });
+}
+// anchorShift(): what anchors give other values than when this was last asked,
+// as [element, property, before, now, ...], or null. A transition can start there.
+fn anchor_shift(es: Es&) -> Val {
+    if es.anchor_px.len == 0 { return v_null(); }
+    // What the last layout gave is what new ones start from.
+    for i in es.anchor_px.len {
+        let x = es.anchor_px[i];
+        if !x.known && x.pass == es.anchor_pass { es.anchor_px[i].was = x.now; es.anchor_px[i].known = true; }
+    }
+    layout_update(es);
+    let names = ["top", "right", "bottom", "left"];
+    let margins = ["margin-top", "margin-right", "margin-bottom", "margin-left"];
+    let sizes = ["width", "height", "min-width", "min-height", "max-width", "max-height"];
+    var out = v_null();
+    var kept: i64 = 0;
+    es.anchor_px_at.clear();
+    for i in es.anchor_px.len {
+        var x = es.anchor_px[i];
+        // The last layout didn't ask an anchor for this one.
+        if x.pass != es.anchor_pass { continue; }
+        if x.known && abs(x.now - x.was) > 0.01 {
+            if out.k != VK_OBJ { out = v_obj(array_new(es)); }
+            let prop = x.key & 4095;
+            let name = if prop >= X_MARGIN_TOP && prop < X_MARGIN_TOP + 4 { atom(es, margins[prop - X_MARGIN_TOP]) }
+                else if prop >= X_TOP && prop < X_TOP + 4 { atom(es, names[prop - X_TOP]) } else { atom(es, sizes[prop - X_WIDTH]) };
+            el_push(es, out.r, v_node(es, x.key / 4096));
+            el_push(es, out.r, v_str(name));
+            let before = px_text(es, x.was);
+            el_push(es, out.r, v_str(before));
+            let after = px_text(es, x.now);
+            el_push(es, out.r, v_str(after));
+        }
+        if x.known { x.was = x.now; }
+        es.anchor_px[kept] = x;
+        es.anchor_px_at.insert(x.key, kept);
+        kept += 1;
+    }
+    es.anchor_px.resize(kept, AnchorPx { key: 0, now: 0.0, pass: 0 });
+    return out;
 }
 // A tactic permutes physical edges. Keep its inverse so an inset, its
 // anchor query, margins and the corresponding dimension move together.
@@ -3554,8 +3607,19 @@ recursive fn position_box(es: Es&, c: i64, kcb: i64, cst: i64, base_anchor: i64,
         // this axis in abs_coords. Only center an unpinned full span.
         if pa.x == 3 && ax.how == W_CENTER && la == ra { nx = ab.x + (ab.w - w + lb_ml(es, x) - lb_mr(es, x)) / 2.0; }
         if pa.y == 3 && ay.how == W_CENTER && ta == ba { ny = ab.y + (ab.h - h + lb_mt(es, x) - lb_mb(es, x)) / 2.0; }
-        nx = area_safe(nx, ax, min(outer.x, ab.x) + lb_ml(es, x), max(outer.x + outer.w, ab.x + ab.w) - w - lb_mr(es, x));
-        ny = area_safe(ny, ay, min(outer.y, ab.y) + lb_mt(es, x), max(outer.y + outer.h, ab.y + ab.h) - h - lb_mb(es, x));
+        // A box in an area of a grid can use the room of the whole grid.
+        var room = outer;
+        let area = lb_garea(es, own);
+        if kcb >= 0 && own.out == 3 && es.boxes[kcb].kind == BX_GRID && area >= 0 && es.gabs[area].box == kcb {
+            let p = es.boxes[kcb];
+            let g = box_gutters(es, p);
+            room.w = max(room.w, p.w - lb_bl(es, p) - lb_br(es, p) - ((g.l + g.r) as f64));
+            room.h = max(room.h, p.h - lb_bt(es, p) - lb_bb(es, p) - ((g.t + g.b) as f64));
+            room.x -= es.gabs[area].l;
+            room.y -= es.gabs[area].t;
+        }
+        nx = area_safe(nx, ax, min(room.x, ab.x) + lb_ml(es, x), max(room.x + room.w, ab.x + ab.w) - w - lb_mr(es, x));
+        ny = area_safe(ny, ay, min(room.y, ab.y) + lb_mt(es, x), max(room.y + room.h, ab.y + ab.h) - h - lb_mb(es, x));
     }
     if center_x || center_y {
         let ab = anchor_rect(es, def_ab, c, kcb, center_x, center_y);

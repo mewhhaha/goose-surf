@@ -647,6 +647,7 @@ fn layout_place(es: Es&) {
     es.unstuck = 1;
     es.saw_sticky = false;
     es.anchor_uses.clear();
+    es.anchor_pass += 1;
     es.anchor_names_kept = true;
     es.anchor_names_listed = false;
     es.ext_l = view.x; es.ext_t = view.y; es.ext_tf = -1;

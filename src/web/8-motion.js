@@ -4631,6 +4631,15 @@ K.motion = fresh => {
         startTransition(el, prop, f1[i + 2], f1[i + 3], lastProps, changed);
       }
     }
+    // Lengths that come from anchors can be others with the same styles.
+    const moved = $.anchorShift();
+    if (moved) {
+      transitionGeneration++;
+      for (let i = 0; i < moved.length; i += 4) {
+        if (!transitions.get(moved[i])?.has(moved[i + 1])) startTransition(moved[i], moved[i + 1], moved[i + 2], moved[i + 3], transitionProps(moved[i]), {});
+      }
+      found ||= moved;
+    }
     // A style change can attach an animation during this very frame.
     // Sample its clock before rAF even if the playback timer has yet to run.
     if (samplingScroll && waitingPlayback.size) completePlayback(true);

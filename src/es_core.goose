@@ -1041,6 +1041,7 @@ struct Anchoring {
 }
 // What an anchor gave box c while boxes were being placed: a rectangle, or
 // with a clip whether it is out of sight.
+struct AnchorPx { key: i64, now: f64, was: f64 = 0.0, known: bool = false, pass: i64 }
 struct AnchorUse { ab: i64, c: i64, cb: i64 = -1, tf: i64 = -1, clip: i64 = -1, gone: bool = false, live: Rect = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, x: f64 = 0.0, y: f64 = 0.0 }
 // A transformed box: its matrix (page coordinates to its parent's), the clip
 // it is seen through, and the transformed box around it.
@@ -1681,6 +1682,10 @@ root struct Es {
     anchor_last: dictionary<i64, i64> = dictionary<i64, i64> {}, // name -> its last entry
     anchor_names_kept: bool = false,  // boxes are being placed, so the list stays right
     anchor_names_listed: bool = false,
+    anchor_px: AnchorPx[>..] = [],    // what anchors gave the properties of elements that may have transitions
+    anchor_px_at: dictionary<i64, i64> = dictionary<i64, i64> {}, // node * 4096 + property -> its place there
+    anchor_pass: i64 = 0,
+    anchor_root: i64 = -1,    // the tree that the anchor() being worked out was written for
     doc_sy: f64 = 0.0,
     anchors: ScrollAnchor[>..] = [],
     snaps: SnapState[>..] = [],
