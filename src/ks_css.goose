@@ -184,7 +184,7 @@ fn ua_css(b: u8[>..]&) {
     b.append("option,optgroup{display:block}\n");
     b.append("slot{display:contents}\n");
     ua_base_select(b);
-    b.append("marquee{display:inline-block;width:-webkit-fill-available;overflow:hidden;white-space:nowrap;text-align:initial}\n");
+    b.append("marquee{display:inline-block;width:-webkit-fill-available;overflow:hidden !important;white-space:nowrap;text-align:initial}\n");
     b.append("ruby{display:ruby}rb{display:ruby-base}rtc{display:ruby-text-container;font-size:50%}rtc>rt{font-size:inherit}rt{display:ruby-text;font-size:50%;line-height:normal;text-align:start;text-emphasis:none}ruby,rt{text-indent:0}\n");
     b.append("rt:lang(zh){ruby-align:center}rt:lang(zh-TW){font-size:30%}\n");
     b.append("br[clear=left i]{clear:left}br[clear=right i]{clear:right}br[clear=all i],br[clear=both i]{clear:both}\n");
@@ -8832,6 +8832,12 @@ fn style_motion(es: Es&, st: i64, n: i64, inl: i64, key: i64, starting: i64) {
     if rendered && (!hidden || discrete) {
         let s = es.strs[d.s];
         for i in s.len { let c = es.units[s.start + i] as i64; if c >= '1' && c <= '9' { on = true; } }
+        // One that takes no time can still wait before it.
+        let w = sv(es, st, X_TRANSITION_DELAY);
+        if !on && w.k == CV_STR {
+            let s = es.strs[w.s];
+            for i in s.len { let c = es.units[s.start + i] as i64; if c >= '1' && c <= '9' { on = true; } }
+        }
     }
     var slot = dict_or(es.css_slot, key, -1);
     let over = dict_or(es.css_over, key, -1);
@@ -8850,7 +8856,10 @@ fn style_motion(es: Es&, st: i64, n: i64, inl: i64, key: i64, starting: i64) {
             es.css_base.resize((slot + 1) * NX, CVal {});
             es.css_slot.insert(key, slot);
         }
-        let prev = if key == n { es.nodes[n].values_prev as i64 } else { dict_or(es.pseudo_prev, key, -1) };
+        var prev = if key == n { es.nodes[n].values_prev as i64 } else { dict_or(es.pseudo_prev, key, -1) };
+        // What is in an element that wasn't shown had no style before.
+        let host = es.nodes[n].values_prev as i64;
+        if key != n && host >= 0 && prev >= 0 && !es.css_held[slot] && (if es.sd_inc { es.cvals[host + X_DISPLAY].s } else { es.css_prev[host + X_DISPLAY].s }) == W_NONE { prev = -1; }
         var held = es.css_held[slot] && (key == n || prev >= 0);
         if (!held || es.css_base[slot * NX + X_DISPLAY].s == W_NONE) && starting >= 0 && es.cvals[starting + X_DISPLAY].s != W_NONE {
             for p in NX { es.css_base[slot * NX + p] = es.cvals[starting + p]; }
@@ -8957,11 +8966,14 @@ fn style_motion(es: Es&, st: i64, n: i64, inl: i64, key: i64, starting: i64) {
             let decl = es.decls[m + j];
             let p = if decl.prop == -2 { -1 - decl.name } else { decl_prop(es, st, decl) };
             // The motion overlay is applied in a normal-declaration pass
-            // after author importance. Its transition insets outrank both
-            // !important and the position fallback origin.
-            if decl.imp && p >= X_TOP && p <= X_LEFT {
+            // after author importance. Transitions, and only they, say
+            // !important: they outrank it and the position fallback origin.
+            if decl.imp {
+                var own = false;
+                for q in es.imp_props { if q == p + OWN_IMPORTANT { own = true; } }
+                if own { fast_visual = false; continue; }
                 es.decls[m + j].imp = false;
-                fast_visual = false;
+                if fast_visual && (p >= X_TOP && p <= X_LEFT || motion_decl_visual_bit(es, st, es.decls[m + j]) < 0) { fast_visual = false; }
                 continue;
             }
             var imp_hit = false;
@@ -9966,9 +9978,14 @@ fn style_dress(es: Es&, st: i64, p: i64, own: bool) {
     let was = es.styles[st].dressed;
     es.styles[st].dressed = if own { was | bit } else { was & ~bit };
 }
+const OWN_IMPORTANT: i64 = 0x100000;
 fn style_longhand(es: Es&, st: i64, d0: i64, d: CssDecl) {
     let p = decl_prop(es, st, d);
-    if d.imp && es.css_motion { es.imp_props.push(p); }
+    if d.imp && es.css_motion {
+        es.imp_props.push(p);
+        // Nothing wins over what the browser's own sheet insists on.
+        if es.cur_key < 0x400000000000000 { es.imp_props.push(p + OWN_IMPORTANT); }
+    }
     if d.imp || es.over_dn > 0 && d0 == es.over_d0 { position_priority(es, st, p); }
     // The page's own border or background turns off a control's native look.
     // Reverting it takes that back, unless style_revert finds an earlier one.
@@ -11517,13 +11534,14 @@ recursive fn style_set(es: Es&, st: i64, p: i64, v: CVal) {
         if x.k == CV_LEN { es.cvals[i].s = (if x.s == 1 { 1 } else { 0 }) + (v.b as! i32); }
         else if x.k == CV_CALC { es.cvals[i].b = 1.0 + v.b; }
     }
-    if v.k != CV_CALC && p != X_OPACITY && p != X_FONT_WEIGHT { return; }
+    let clear = p == X_OPACITY || p >= X_FILL_OPACITY && p <= X_STOP_OPACITY;
+    if v.k != CV_CALC && !clear && p != X_FONT_WEIGHT { return; }
     let at = es.styles[st].values + p;
     var x = es.cvals[at];
     if x.k == CV_NUM {
         if css_whole(p) { x.a = floor(x.a + 0.5); }
         if x.a < css_least(p) { x.a = css_least(p); }
-        if p == X_OPACITY && x.a > 1.0 { x.a = 1.0; }
+        if clear { x.a = max(0.0, min(1.0, x.a)); }
         if p == X_FONT_WEIGHT && x.a > 1000.0 { x.a = 1000.0; }
         es.cvals[at] = x;
     }

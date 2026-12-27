@@ -751,6 +751,7 @@ fn web_init(es: Es&) {
     web_fn(es, o, "mediaLook", 1695);
     web_fn(es, o, "scanAhead", 1696);
     web_fn(es, o, "setStates", 1697);
+    web_fn(es, o, "hitList", 1698);
     web_fn(es, o, "byId", 1689);
     web_fn(es, o, "media", 1457);
     web_fn(es, o, "motion", 1476);
@@ -2825,6 +2826,7 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         }
         return v_undef(), true;
     }
+    if id == 1698 { return native_hit_list(es, a0.n, a1.n), true; }
     if id == 1697 { // setStates(element, names between spaces)
         let n = node_of(es, a0);
         if n < 0 || a1.k != VK_STR { return v_undef(), true; }

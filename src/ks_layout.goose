@@ -3865,7 +3865,7 @@ recursive fn collapsed_top(es: Es&, b: i64, cbw: f64, past: bool = false, deep: 
     // The largest and the most negative margin count, whatever else meets.
     var neg = min(m, 0.0);
     es.top_neg = neg;
-    if es.boxes[b].ifc || !top_collapses(es, b) || trims_margin(es, b, true) { return m; }
+    if es.boxes[b].ifc || !top_collapses(es, b) || trims_margin(es, b, true) || trims_margin(es, b, false) && contents_meet(es, b, cbw) { return m; }
     var c = es.boxes[b].first;
     // The margins of what has no height join on both sides of it, so that what
     // comes next meets the parent's top edge as well, next to the same floats.
@@ -4646,6 +4646,34 @@ fn block_baselines(es: Es&, b: i64, c: i64) {
     if bx_b0(es, b) < 0.0 { bx_set_b0(es, b, y + bx_b0(es, c)); }
     bx_set_b1(es, b, y + bx_b1(es, c));
 }
+// Do the margins of this box, which is laid out, meet through it?
+fn laid_through(es: Es&, c: i64, room: f64) -> bool {
+    return es.boxes[c].h == 0.0 && (bx_b0(es, c) < 0.0 || !es.boxes[c].ifc) && vedge(es, c) == 0.0 && !is_bfc(es, c) &&
+        (es.boxes[c].anon || s_kw(es, es.boxes[c].st, X_HEIGHT) == W_AUTO || contents_meet(es, c, room));
+}
+// All the margins that meet at the end of b are trimmed: the empty boxes there
+// follow the last one with a height directly, and so do those inside that one.
+fn settle_trimmed(es: Es&, b: i64, room: f64) {
+    var p = b;
+    while true {
+        var last: i64 = -1;
+        var c = es.boxes[p].first;
+        while c >= 0 {
+            if es.boxes[c].out == 0 && !laid_through(es, c, room) { last = c; }
+            c = es.boxes[c].next;
+        }
+        var y = bx_bt(es, p) + bx_pt(es, p);
+        if last >= 0 { y = es.boxes[last].y + es.boxes[last].h; }
+        c = if last >= 0 { es.boxes[last].next } else { es.boxes[p].first };
+        while c >= 0 {
+            if es.boxes[c].out == 0 { es.boxes[c].y = y; }
+            c = es.boxes[c].next;
+        }
+        if last < 0 || es.boxes[last].kind != BX_BLOCK || es.boxes[last].ifc || is_bfc(es, last) || bx_pb(es, last) != 0.0 || bx_bb(es, last) != 0.0 { return; }
+        if !es.boxes[last].anon && s_kw(es, es.boxes[last].st, X_HEIGHT) != W_AUTO { return; }
+        p = last;
+    }
+}
 // Block children. Returns the content height.
 recursive fn lay_blocks(es: Es&, b: i64, cw: f64, ch: f64, auto_h: bool) -> f64 {
     let px = inline_origin(es, b);
@@ -4857,8 +4885,7 @@ recursive fn lay_blocks(es: Es&, b: i64, cw: f64, ch: f64, auto_h: bool) -> f64 
             }
         }
         // One that is made 0 high still has the lines that are in it.
-        let through = es.boxes[c].h == 0.0 && (bx_b0(es, c) < 0.0 || !es.boxes[c].ifc) && vedge(es, c) == 0.0 && !is_bfc(es, c) &&
-            (es.boxes[c].anon || s_kw(es, es.boxes[c].st, X_HEIGHT) == W_AUTO || contents_meet(es, c, available));
+        let through = laid_through(es, c, available);
         if before.root >= 0 {
             // A fitting empty descendant also establishes a clamp point.
             // It ends the preceding line's eligibility for the marker.
@@ -4910,7 +4937,7 @@ recursive fn lay_blocks(es: Es&, b: i64, cw: f64, ch: f64, auto_h: bool) -> f64 
     }
     if all_fit && child_cnt >= 2 { flow_fit_box = b; }
     else if flow_fit_box == b { flow_fit_box = -1; }
-    if trims_margin(es, b, false) { pm = 0.0; pm_neg = 0.0; }
+    if trims_margin(es, b, false) { pm = 0.0; pm_neg = 0.0; if !held { settle_trimmed(es, b, cw); } }
     // the last bottom margin escapes through an open bottom edge
     if auto_h && es.boxes[b].kind == BX_BLOCK && bx_pb(es, b) == 0.0 && bx_bb(es, b) == 0.0 && !held && !is_bfc(es, b) {
         if any {

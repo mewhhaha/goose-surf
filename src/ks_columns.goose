@@ -4461,6 +4461,13 @@ recursive fn lay_columns(es: Es&, b: i64, cw: f64, own_height: f64, cbh: f64) ->
         if c < 0 { break; }
         // and that itself
         box_edges(es, c, cw);
+        // One at an edge of the set can have its margin there trimmed.
+        if !spanned && y == lift && trims_margin(es, b, true) { bx_set_mt(es, c, 0.0); }
+        if trims_margin(es, b, false) {
+            var after = es.boxes[c].next;
+            while after >= 0 && es.boxes[after].out != 0 { after = es.boxes[after].next; }
+            if after < 0 { bx_set_mb(es, c, 0.0); }
+        }
         // Its margin joins that of one right before it.
         if spanned && y == span_end && !between { y += margin_join(bx_mt(es, c), span_margin) - span_margin; }
         else { y += bx_mt(es, c); }

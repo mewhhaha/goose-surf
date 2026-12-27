@@ -1487,6 +1487,7 @@ root struct Es {
     // The scroll marker or button that has the focus, the pointer on it, or is
     // held down. The element it belongs to is in `focus` and so on.
     focus_part: i64 = -1, hover_part: i64 = -1, press_part: i64 = -1, hit_part: i64 = -1,
+    hit_list: i64 = -1, // an array that takes all that is hit, not only the first
     part_list: i64[>..] = [],
     any_parts: bool = false, // may a page have scroll markers?
     any_column: bool = false, // does a page's rule name ::column?

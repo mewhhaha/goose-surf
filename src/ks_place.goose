@@ -781,8 +781,10 @@ fn box_offset(es: Es&, b: i64, p: i64) -> f64, f64 {
     if to >= 0 {
         let q = es.boxes[to];
         let px, py = offset_origin(es, to);
-        x -= px + lb_bl(es, q);
-        y -= py + lb_bt(es, q) - lb_leg(es, q);
+        x -= px;
+        y -= py;
+        // Chromium measures from the outside of an inline element.
+        if q.kind != BX_INLINE { x -= lb_bl(es, q); y -= lb_bt(es, q) - lb_leg(es, q); }
     }
     return x, y;
 }
@@ -4323,6 +4325,54 @@ fn native_box_edges(es: Es&, n: i64, part: i64) -> Val {
     es.rect_out.resize(mark);
     return v_obj(l);
 }
+// hitList(x, y): everything that is hit at a place, from the top down.
+fn native_hit_list(es: Es&, vx: f64, vy: f64) -> Val {
+    let l = array_new(es);
+    display_list(es);
+    if es.realms[es.shown].layout_off { return v_obj(l); }
+    es.hit_list = l;
+    let _n, _part = hit_range(es, vx, vy, 0);
+    es.hit_list = -1;
+    return v_obj(l);
+}
+// Puts a node on the list of what is hit, as the element that pages know.
+fn bare_cells(es: const Es&, b: i64) -> bool {
+    var c = es.boxes[b].first;
+    if c >= 0 && es.boxes[c].kind == BX_ROW { c = es.boxes[c].first; }
+    return c >= 0 && es.boxes[c].anon;
+}
+// The box b, if a pseudo-element of n made it, or -1.
+fn pseudo_box(es: const Es&, n: i64, b: i64) -> i64 {
+    let st = es.nodes[n].style;
+    return if st >= 0 && es.boxes[b].st >= 0 && !es.boxes[b].anon && style_part(es, st, es.boxes[b].st) != 0 { b } else { -1 };
+}
+// `own` tells it from other boxes of that element, like those of its pseudo-elements.
+fn hit_listed(es: Es&, n: i64, own: i64 = -1) {
+    var e = n;
+    while e >= 0 && (es.nodes[e].ns == NS_VT || es.nodes[e].ns == NS_PICKER || es.nodes[e].ns == NS_DETAILS || es.nodes[e].ns == NS_LABEL || is_part(es, e)) { e = es.nodes[e].parent as i64; }
+    if e < 0 { e = doc_element(es); }
+    if e >= 0 { el_push(es, es.hit_list, v_node(es, e)); el_push(es, es.hit_list, v_num((if own < 0 { n } else { -1 - own }) as f64)); }
+}
+// The inline elements around box b that have a rectangle at the place.
+fn hit_inlines(es: Es&, b: i64, x: f64, y: f64) {
+    var p = es.boxes[b].parent as i64;
+    while p >= 0 && es.boxes[p].kind == BX_INLINE {
+        let n = es.boxes[p].node as i64;
+        if n >= 0 && es.nodes[n].kind == NK_ELEMENT && s_kw(es, es.boxes[p].st, X_POINTER_EVENTS) != W_NONE && s_kw(es, es.boxes[p].st, X_VISIBILITY) == W_VISIBLE {
+            let root = ifc_root(es, p);
+            if root >= 0 {
+                let r = es.boxes[root];
+                for i in r.f0..r.f0 + r.fn_ {
+                    let f = es.frags[i];
+                    let left = es.boxes[p].ax + f.x;
+                    let top = es.boxes[p].ay + f.y;
+                    if f.box == p && x >= left && y >= top && x < left + f.w && y < top + f.h { hit_listed(es, n, pseudo_box(es, n, p)); break; }
+                }
+            }
+        }
+        p = es.boxes[p].parent as i64;
+    }
+}
 fn hit_test(es: Es&, vx: f64, vy: f64) -> i64, i64 {
     display_list(es);
     var x = vx + es.doc_sx;
@@ -4396,7 +4446,10 @@ recursive fn hit_range(es: Es&, vx: f64, vy: f64, start: i64) -> i64, i64 {
         }
         let d = es.dl[i];
         i -= 1;
-        if d.k >= 3 || d.k == 1 && es.boxes[d.box].kind == BX_COL { continue; }
+        let kind = es.boxes[d.box].kind;
+        // The pointer goes past rows and groups of them to the table, unless
+        // what is there is a cell that no element made.
+        if d.k >= 3 || d.k == 1 && kind == BX_COL || d.k != 2 && (kind == BX_ROW || kind == BX_GROUP) && !bare_cells(es, d.box) { continue; }
         var at = bx_tf(es, d.box);
         if d.k == 2 { at = bx_tf(es, es.frags[d.f].box); }
         if at != tf {
@@ -4523,6 +4576,11 @@ recursive fn hit_range(es: Es&, vx: f64, vy: f64, start: i64) -> i64, i64 {
             if !inside { continue; }
         }
         if s_kw(es, q.st, X_VISIBILITY) == W_HIDDEN || s_kw(es, q.st, X_VISIBILITY) == W_COLLAPSE || s_kw(es, q.st, X_POINTER_EVENTS) == W_NONE { continue; }
+        if es.hit_list >= 0 {
+            // Text only counts as a hit of the inline element it is in.
+            if q.kind == BX_TEXT && p >= 0 && es.boxes[p].kind != BX_INLINE { continue; }
+        }
+        var at: i64 = b;
         while (n < 0 || es.nodes[n].kind != NK_ELEMENT) && p >= 0 {
             if n >= 0 && is_text(es.nodes[n].kind) {
                 // a text node: its flat-tree parent element
@@ -4530,8 +4588,10 @@ recursive fn hit_range(es: Es&, vx: f64, vy: f64, start: i64) -> i64, i64 {
                 if e >= 0 && nd_shadow(es, e) < 0 { n = e; break; }
             }
             n = es.boxes[p].node;
+            at = p as i64;
             p = es.boxes[p].parent;
         }
+        if n >= 0 && es.hit_list >= 0 { hit_listed(es, n, pseudo_box(es, n, at)); hit_inlines(es, b, x, y); continue; }
         if n >= 0 {
             let st = es.nodes[n].style;
             if st >= 0 {
@@ -6773,6 +6833,26 @@ fn kept_names(es: Es&, v0: i64, told: bool, free: bool) {
     }
 }
 
+// Does a property that is inherited from element n say something else now?
+fn kept_above(es: Es&, n: i64, x: i64) -> bool {
+    var p = n;
+    while p >= 0 && es.nodes[p].kind == NK_ELEMENT {
+        let st = es.nodes[p].style as i64;
+        let told = es.nodes[p].style_told as i64;
+        if st < 0 || told < 0 || told >= es.told_styles.len { return false; }
+        var a = es.told_styles[told].plain_vars;
+        if a == -2 { a = es.told_styles[told].vars; }
+        var b = es.styles[st].plain_vars;
+        if b == -2 { b = es.styles[st].vars; }
+        let was = kept_first(es.told_vars[..], a, x);
+        let now = kept_first(es.cvars[..], b, x);
+        if was < 0 || now < 0 { return was != now; }
+        if !str_eq(es, was, now) { return true; }
+        if !str_eq_ascii(es, now, "inherit") { return false; }
+        p = style_parent(es, p);
+    }
+    return false;
+}
 // The properties kept as text that say something else of n than when motion was
 // last asked, or -1.
 fn kept_moved(es: Es&, key: i64) -> i64 {
@@ -6781,12 +6861,14 @@ fn kept_moved(es: Es&, key: i64) -> i64 {
     let st = motion_style(es, n, part);
     let told = if part == 0 { es.nodes[n].style_told } else { dict_or(es.told_pseudo, key, -1) };
     if st < 0 || told < 0 || told >= es.told_styles.len { return -1; }
-    if es.told_same_arena && st == told { return -1; }
+    let up = if part == 0 { style_parent(es, n) } else { n };
+    let above = up >= 0 && es.nodes[up].kind == NK_ELEMENT && (!es.told_same_arena || es.nodes[up].style != es.nodes[up].style_told);
+    if es.told_same_arena && st == told && !above { return -1; }
     var a = es.told_styles[told].plain_vars;
     if a == -2 { a = es.told_styles[told].vars; }
     var b = es.styles[st].plain_vars;
     if b == -2 { b = es.styles[st].vars; }
-    if es.told_same_arena && a == b { return -1; }
+    if es.told_same_arena && a == b && !above { return -1; }
     if a < 0 && b < 0 { return -1; }
     let how = sv(es, st, X_TRANSITION_BEHAVIOR);
     let free = (how.k == CV_STR || how.k == CV_KW) && !str_eq_ascii(es, how.s, "normal");
@@ -6798,7 +6880,7 @@ fn kept_moved(es: Es&, key: i64) -> i64 {
             let x = es.kept_seen[i];
             let p = kept_first(es.told_vars[..], a, x);
             if now == 1 { if p >= 0 { continue; } }
-            else { let q = kept_first(es.cvars[..], b, x); if q >= 0 && (p == q || p >= 0 && str_eq(es, p, q)) { continue; } }
+            else { let q = kept_first(es.cvars[..], b, x); if q >= 0 && (p == q || p >= 0 && str_eq(es, p, q)) && !(above && str_eq_ascii(es, q, "inherit") && kept_above(es, up, x)) { continue; } }
             if l < 0 { l = array_new(es); }
             el_push(es, l, v_str(x));
         }
@@ -7409,7 +7491,10 @@ recursive fn native_layout(es: Es&, id: i64, a0: Val, a1: Val, a2: Val) -> Val, 
         for i in es.css_easing.len {
             let k = es.css_easing[i];
             let mn = motion_node(k);
-            if es.told_same_arena && motion_part(k) == 0 && es.nodes[mn].style == es.nodes[mn].style_told { continue; }
+            if es.told_same_arena && motion_part(k) == 0 && es.nodes[mn].style == es.nodes[mn].style_told {
+                let up = style_parent(es, mn);
+                if up < 0 || es.nodes[up].kind != NK_ELEMENT || es.nodes[up].style == es.nodes[up].style_told { continue; }
+            }
             if motion_owner(es, mn) != es.doc { continue; }
             let names = kept_moved(es, k);
             if names < 0 { continue; }

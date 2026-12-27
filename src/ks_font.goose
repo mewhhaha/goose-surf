@@ -437,21 +437,27 @@ fn web_cost(w: const WebFont&, ask: FontAsk) -> f64 {
     }
     // Only the last choice for italics that oblique ones may not stand in for.
     if ask.slant == STRICT_ITALIC && w.slant == 2 { return c + 1.0e16; }
-    var style = 0.0;
+    // The rank comes first: wtime v0.18.58 can lose a sum that waits for a call.
+    let rank = style_rank(w, ask) * 1.0e4;
+    return rank + c;
+}
+// How far the style of a page's font is from the wanted one: 0 to 40,000.
+fn style_rank(w: const WebFont&, ask: FontAsk) -> f64 {
     let requested = if ask.slant == STRICT_ITALIC { 1 } else { ask.slant };
-    if w.slant == 2 && requested != 1 {
-        // Both are angles. A steep one looks for steeper ones first and a slight
-        // one for slighter ones, and those that lean the other way come last.
-        if ask.lean < w.lean_lo || ask.lean > w.lean_hi {
-            let near = if ask.lean < w.lean_lo { w.lean_lo } else { w.lean_hi };
-            style += (if requested == 0 { 10000.0 } else { 5000.0 }) + abs_f(near - ask.lean) * 20.0;
-            if near * ask.lean < 0.0 || (ask.lean == 0.0 && near < 0.0) { style += 8000.0; }
-            else if (abs_f(near) > abs_f(ask.lean)) != (abs_f(ask.lean) >= LEAN) { style += 4000.0; }
-        }
-    } else if requested != w.slant {
-        style += if w.slant == 2 || (requested == 2 && w.slant == 1) { 10000.0 } else { 20000.0 };
-    }
-    return c + style * 1.0e4;
+    if requested == w.slant && w.slant != 2 { return 0.0; }
+    // An italic font is nearer than an upright one if the text leans forward.
+    if w.slant == 1 { return if requested == 2 && ask.lean > 0.0 { 29000.0 } else { 40000.0 }; }
+    // Both are angles now. An upright font leans by 0, and italics take what
+    // comes nearest to LEAN.
+    let lean = if requested == 1 { LEAN } else { ask.lean };
+    if lean >= w.lean_lo && lean <= w.lean_hi { return if requested == 1 { 5000.0 } else { 0.0 }; }
+    let near = if lean < w.lean_lo { w.lean_lo } else { w.lean_hi };
+    let apart = min(abs_f(near - lean), 400.0) * 20.0;
+    // A steep one looks for steeper ones first and a slight one for slighter
+    // ones. Those that stand upright or lean the other way come last.
+    if near * lean < 0.0 || (lean != 0.0 && near == 0.0) || (lean == 0.0 && near < 0.0) { return 30000.0 + apart; }
+    if (abs_f(near) > abs_f(lean)) != (abs_f(lean) >= LEAN) { return 20000.0 + apart; }
+    return 10000.0 + apart;
 }
 fn style_face(es: Es&, st: i64) -> i64 {
     var f = style_face_plain(es, st);

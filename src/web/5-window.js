@@ -560,10 +560,12 @@ expose('open', (u, t, f) => {
 expose('moveTo', () => {});
 for (const [name, by] of [['scrollTo', false], ['scroll', false], ['scrollBy', true]]) exposeEnum(name, { [name](...a) { if (this != null && this !== G) return Promise.reject(new TypeError('Illegal invocation')); return K.scrolls(a, by); } }[name]);
 const MQL_LAST = $.symbol('mql last');
+const MQL_BORN = $.symbol('mql born');
+let mediaBorn = 0;
 const mediaLists = new Set();
 K.checkMedia = () => {
   if (K.left) return;
-  for (const mql of [...mediaLists]) {
+  for (const mql of [...mediaLists].sort((a, b) => a[MQL_BORN] - b[MQL_BORN])) {
     if (!listOf(mql, 'change').length) { mediaLists.delete(mql); continue; }
     const now = $.media(mql.media);
     if (now !== mql[MQL_LAST]) {
@@ -593,6 +595,7 @@ const makeMQL = q => {
   const text = K.mediaText ? K.mediaText(q) : q;
   hide(o, MQL_MEDIA, text);
   hide(o, MQL_LAST, $.media(text));
+  hide(o, MQL_BORN, mediaBorn++);
   return o;
 };
 onHandlers(MediaQueryList.prototype, ['change']);
@@ -1243,7 +1246,7 @@ const traverseHistory = (n, changed, intercepted = false, position) => {
   // Restore target styling without jumping to the fragment's scroll position.
   // State writes alone leave the target untouched.
   updateFragmentTarget(h.url, true);
-  if (!intercepted && h.restoration === 'auto') K.scroll(document, h.x, h.y);
+  if (!intercepted && h.restoration === 'auto') K.scroll(document, h.x, h.y, null, 'auto');
   if (!intercepted && old.split('#')[0] === h.url.split('#')[0] && old !== h.url)
     fire(G, new HashChangeEvent('hashchange', { oldURL: old, newURL: h.url }));
   return true;

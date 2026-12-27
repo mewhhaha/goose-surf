@@ -253,8 +253,8 @@ el('HTMLImageElement', 'img', 'alt src:u srcset:v sizes useMap:s:usemap crossOri
   get complete() { const i = this[imageInfo]; return !i || i.done; }, get naturalWidth() { const i = this[imageInfo]; return i && i.ok ? i.w : 0; }, get naturalHeight() { const i = this[imageInfo]; return i && i.ok ? i.h : 0; },
   get width() { return imgBoxDim(this, true); }, set width(v) { v = toULong(v); this.setAttribute('width', v > 2147483647 ? 0 : v); },
   get height() { return imgBoxDim(this, false); }, set height(v) { v = toULong(v); this.setAttribute('height', v > 2147483647 ? 0 : v); },
-  get x() { if (!$.isNode(this) || $.kind(this) !== 1) illegal(); K.motionCheck(); return Math.round($.offset(this, null)[0] / $.zoom(this)); },
-  get y() { if (!$.isNode(this) || $.kind(this) !== 1) illegal(); K.motionCheck(); return Math.round($.offset(this, null)[1] / $.zoom(this)); },
+  get x() { if (!$.isNode(this) || $.kind(this) !== 1) illegal(); K.motionCheck(); return Math.round($.offset(this, null)[0]); },
+  get y() { if (!$.isNode(this) || $.kind(this) !== 1) illegal(); K.motionCheck(); return Math.round($.offset(this, null)[1]); },
   get currentSrc() { const i = this[imageInfo]; return (i && i.currentSrc) || ''; },
   decode() {
     const bad = () => new DOMException('The source image cannot be decoded.', 'EncodingError');

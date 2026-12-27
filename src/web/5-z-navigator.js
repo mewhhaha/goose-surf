@@ -563,12 +563,14 @@ class ScreenOrientation extends EventTarget {
 }
 tag(ScreenOrientation, 'ScreenOrientation');
 onHandlers(ScreenOrientation.prototype, ['change']);
+// A window without a page has no screen.
+const screenArea = () => (K.left ? [0, 0] : vp());
 class Screen {
   constructor() { illegal(); }
-  get width() { navOwn(this, Screen); return vp()[0]; }
-  get height() { navOwn(this, Screen); return vp()[1]; }
-  get availWidth() { navOwn(this, Screen); return vp()[0]; }
-  get availHeight() { navOwn(this, Screen); return vp()[1]; }
+  get width() { navOwn(this, Screen); return screenArea()[0]; }
+  get height() { navOwn(this, Screen); return screenArea()[1]; }
+  get availWidth() { navOwn(this, Screen); return screenArea()[0]; }
+  get availHeight() { navOwn(this, Screen); return screenArea()[1]; }
   get availLeft() { navOwn(this, Screen); return 0; }
   get availTop() { navOwn(this, Screen); return 0; }
   get colorDepth() { navOwn(this, Screen); return 24; }

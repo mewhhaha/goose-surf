@@ -60,6 +60,7 @@ const frameName = n => $.attr(n, 'name') || $.attr(n, 'id') || '';
 // What documents in the frames ask.
 K.elementAt = place => { for (const f of frames.values()) if (f.place === place) return f.el; return null; };
 K.window = () => G;
+K.hasFrames = () => frames.size > 0;
 K.homeOf = d => {
   if (K.left) return null;
   if (K.document === d) return K;
@@ -543,7 +544,8 @@ const discardFrame = f => {
   $.post('frameGone', JSON.stringify({ key }));
   if (f.loading) K.settle();
 };
-K.framesGone = movingRoot => {
+K.framesGone = (movingRoot, node) => {
+  if (!movingRoot) K.motionLeft(node);
   if (!hiddenObjects.size && !frames.size) return;
   for (const n of hiddenObjects) if (!$.connected(n)) hiddenObjects.delete(n);
   for (const f of frames.values()) {
