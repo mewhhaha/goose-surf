@@ -1,6 +1,6 @@
 # Sourced by the build and compile-only probe. Use a separate cache for
 # each release so switching branches never reuses a different archive.
-goose_version=v2026.6-34
+goose_version=v2026.6-35
 goose=goose-to-wasm-$goose_version-linux-x64
 wtime_version=0.18.59
 wtime_rev=c118bd549944847a07dacbefd1b75d8fac87faef
@@ -15,7 +15,7 @@ install_goosew() {
   local dest="$1"
   mkdir -p "$dest"
   fetch "https://github.com/mewhhaha/goose-to-wasm/releases/download/$goose_version/$goose.tar.gz" \
-    "$dest/$goose.tar.gz" 9abc61139cf2efe3eeb2a1800fade9225e68623037ec4792c837dda31b7f15a9
+    "$dest/$goose.tar.gz" 3031d5fd6b13976c18bf4c27ea1fca973a9f5c173fd15617305a548939081695
   tar -xf "$dest/$goose.tar.gz" -C "$dest"
 }
 
