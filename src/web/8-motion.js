@@ -320,8 +320,17 @@ const easing = text => {
   if (m[1] === 'cubic-bezier') { const p = args.map(Number); return p.length === 4 && p.every(Number.isFinite) && p[0] >= 0 && p[0] <= 1 && p[2] >= 0 && p[2] <= 1 ? (EASINGS[text] = bezier(...p)) : null; }
   if (m[1] === 'steps') { const n = parseInt(args[0], 10); return n >= 1 ? (EASINGS[text] = steps(n, args[1] || 'end')) : null; }
   if (m[1] === 'linear') {
-    const stops = args.map(a => { const p = a.split(/\s+/); const at = p.find(x => x.endsWith('%')); return { v: Number(p.find(x => !x.endsWith('%'))), at: at ? parseFloat(at) / 100 : null }; });
+    // Two places make two points of the same height. None goes back.
+    const stops = args.flatMap(a => {
+      const p = a.split(/\s+/), v = Number(p.find(x => !x.endsWith('%'))), at = p.filter(x => x.endsWith('%'));
+      return at.length ? at.map(x => ({ v, at: parseFloat(x) / 100 })) : [{ v, at: null }];
+    });
+    let least = -Infinity;
+    if (stops[0].at === null) stops[0].at = 0;
+    for (const s of stops) if (s.at !== null) least = s.at = Math.max(s.at, least);
     spaceOut(stops, 'at');
+    const end = stops[stops.length - 1];
+    end.at = Math.max(end.at, least);
     return EASINGS[text] = x => { let i = 0; while (i < stops.length - 2 && x >= stops[i + 1].at) i++; const a = stops[i], b = stops[i + 1] || a; return b.at === a.at ? b.v : a.v + (b.v - a.v) * (x - a.at) / (b.at - a.at); };
   }
   return null;
@@ -349,8 +358,8 @@ const mixColor = (a, b, p, clipAlpha = false, add = false) => {
   // those bytes through premultiplication and round at output precision.
   const x = Math.round(a[3] * 255), y = Math.round(b[3] * 255);
   const rawAlpha = add ? x + y : x + (y - x) * p;
-  // Only a sum has more than all of the alpha there is.
-  const alpha = clipAlpha || x > 255 || y > 255 ? Math.min(255, rawAlpha) : rawAlpha;
+  // A sum, and a curve that goes too far, have more than all of the alpha there is.
+  const alpha = Math.min(255, rawAlpha);
   if (alpha <= 0) return 'rgba(0, 0, 0, 0)';
   const c = [0, 1, 2].map(i => {
     const sample = (a[i] * x + (add ? b[i] * y : (b[i] * y - a[i] * x) * p)) / alpha;
@@ -389,7 +398,7 @@ const transformOps = text => {
       if (name.endsWith('y')) args.unshift(rest);
       if (args.length === 1) args.push(name === 'scale' ? args[0] : rest);
     }
-    ops.push({ kind, args, text: m[0] });
+    ops.push({ kind, name, args, text: m[0] });
   }
   return ops;
 };
@@ -589,6 +598,10 @@ const quaternionPlan = (x, y) => {
     return x.map((n, idx) => u * n + v * y[idx]);
   };
 };
+// How the functions that go by one axis are written.
+const AXIS_NAMES = { translatex: 'translateX', translatey: 'translateY', translatez: 'translateZ', scalex: 'scaleX', scaley: 'scaleY', scalez: 'scaleZ', rotatex: 'rotateX', rotatey: 'rotateY', rotatez: 'rotateZ', skewx: 'skewX', skewy: 'skewY' };
+// What comes second in a function can be left out when it adds nothing.
+const shortTransform = text => text.replace(/translate\(([^(),]+), 0(?:px|%)?\)/g, 'translate($1)').replace(/scale\(([^(),]+), \1\)/g, 'scale($1)');
 const transformPlan = (from, to, target) => {
   const a = transformOps(from), b = transformOps(to);
   if (!a || !b) return null;
@@ -640,11 +653,18 @@ const transformPlan = (from, to, target) => {
     }
     if (!/^(?:translate(?:3d|z)?|scale(?:3d|z)?|rotate[xy]?|skew[xy]?)$/.test(kind)) return null;
     if (left && right && left.args.length !== right.args.length) return null;
-    text += kind + '(';
+    const { name } = left || right;
+    const same = !left || !right || left.name === right.name;
+    if (!same && kind === 'rotate') {
+      text += 'rotate3d(0, 0, 1, ';
+    } else text += (same && AXIS_NAMES[name] || AXIS_NAMES[kind] || kind) + '(';
+    // One that goes by one axis has only that.
+    const only = same && args.length === 2 ? /^(?:translate|scale)x$/.test(name) ? 0 : /^(?:translate|scale)y$/.test(name) ? 1 : -1 : -1;
     for (let j = 0; j < args.length; j++) {
+      if (only >= 0 && j !== only) continue;
       const arg = argumentPlan(kind, left && left.args[j], right && right.args[j]);
       if (!arg) return null;
-      if (j) text += ', ';
+      if (j && only < 0) text += ', ';
       slot(arg);
     }
     text += ')';
@@ -1112,7 +1132,12 @@ const withShadowColor = (el, pe, v) => !v.includes('drop-shadow(') ? v : CSSP.sp
 }).join(' ');
 const computedPaint = (el, pe, prop, text) => {
   if (shadowProperty(prop)) return COMPUTED.shadow(el, pe, prop, text);
-  if (originProperty(prop) || prop === 'mask-position' || prop === 'object-position' && /[a-z]{3}/.test(text) || prop === 'transform' && /(?:\dem\b|\drem\b|\d(?:v[wh]|ex|ch)\b|calc\()/i.test(text))
+  if (prop === 'background-position' && /[a-z]{3}/.test(text)) {
+    const axes = new Map(COMPUTED.keyframed(el, prop, text, pe));
+    const x = motionList(axes.get('background-position-x') || ''), y = motionList(axes.get('background-position-y') || '');
+    return x.length === y.length && x[0] ? x.map((v, i) => `${v.trim()} ${y[i].trim()}`).join(', ') : text;
+  }
+  if (originProperty(prop) || prop === 'mask-position' || prop.startsWith('background-position-') && /[a-z]{3}/.test(text) || prop === 'object-position' && /[a-z]{3}/.test(text) || prop === 'transform' && /(?:\dem\b|\drem\b|\d(?:v[wh]|ex|ch)\b|calc\()/i.test(text))
     return COMPUTED.computeFor(el, pe, prop, text) || text;
   // Units, sums and colours that filterList doesn't know.
   if ((prop === 'filter' || prop === 'backdrop-filter') && /drop-shadow\(|\([^()]*\(|\d(?!deg|px)[a-z]+/i.test(text) && !/url\(/i.test(text))
@@ -1390,6 +1415,21 @@ const mixCorner = (a, b, p, nonneg, add) => {
   const u = mixUnitToken(x[0], y[0], p, nonneg, add), v = mixUnitToken(x[1] || x[0], y[1] || y[0], p, nonneg, add);
   return u === null || v === null ? null : u === v ? u : u + ' ' + v;
 };
+// A corner's shape moves by how far out its middle is, from 0 to 1.
+const cornerShape = /^corner-(?:top|bottom|start|end)-(?:left|right|start|end)-shape$/;
+const CORNER_WORDS = { round: 1, scoop: -1, bevel: 0, notch: -Infinity, square: Infinity, squircle: 2 };
+const cornerMiddle = text => {
+  const n = CORNER_WORDS[text] ?? +/^superellipse\((.*)\)$/.exec(text)[1].replace('infinity', 'Infinity');
+  const out = Math.pow(0.5, Math.pow(0.5, Math.abs(n)));
+  return n < 0 ? 1 - out : out;
+};
+const mixCornerShape = (a, b, p) => {
+  const x = cornerMiddle(a), at = x + (cornerMiddle(b) - x) * p;
+  if (at <= 0) return 'superellipse(-infinity)';
+  if (at >= 1) return 'superellipse(infinity)';
+  const n = Math.log2(Math.log(0.5) / Math.log(Math.max(at, 1 - at)));
+  return `superellipse(${str(at < 0.5 ? -n : n)})`;
+};
 // An indent keeps its words when both ends have the same ones.
 const mixIndent = (a, b, p, add) => {
   const split = text => { const t = CSSP.splitTop(text); return [t[0], t.slice(1).join(' ')]; };
@@ -1412,6 +1452,7 @@ const mix = (prop, a, b, p) => {
     if (plan) return plan(p);
   }
   if (cornerProperty.test(prop)) return mixCorner(a, b, p, true);
+  if (cornerShape.test(prop)) return a === b ? a : mixCornerShape(a, b, p);
   if (prop === 'text-indent') return mixIndent(a, b, p);
   if (prop === 'border-spacing' && a !== b) {
     // One length stands for both directions.
@@ -1550,6 +1591,7 @@ const mixed = (prop, a, b, p) => {
     }
     return out.join(' ');
   }
+  if (prop === 'zoom' && Number.isFinite(+a) && Number.isFinite(+b)) { const v = round(lerp(+a, +b, p), 6); return v > 0 ? String(v) : '1'; }
   if (prop === 'perspective' && a.endsWith('px') && b.endsWith('px')) return Math.max(0, round(lerp(parseFloat(a), parseFloat(b), p), 6)) + 'px';
   if (prop === 'visibility' || prop === 'content-visibility' && a !== 'auto' && b !== 'auto') return a === 'visible' || b === 'visible' ? (p <= 0 ? a : p >= 1 ? b : 'visible') : null;
   const ca = rgba(a), cb = rgba(b);
@@ -1801,7 +1843,7 @@ const frameProperty = k => {
   if (k.startsWith('--')) return k.length > 2;
   if (k === 'offset' || k === 'easing' || k === 'composite' || k === 'float' || k.includes('-')) return false;
   const name = keyName(k);
-  return CSSP.isProperty(name) && !/^(?:animation(?:-|$)|transition(?:-|$)|contain$|direction$|text-combine-upright$|text-orientation$|unicode-bidi$|will-change$|writing-mode$)/.test(name);
+  return CSSP.isProperty(name) && !/^(?:animation(?:-|$)|transition(?:-|$)|contain$|container(?:-|$)|direction$|text-combine-upright$|text-orientation$|unicode-bidi$|will-change$|writing-mode$)/.test(name);
 };
 const keyInput = f => {
   if (f == null) return {};
@@ -2070,10 +2112,58 @@ tag(SequenceEffect, 'SequenceEffect');
 const treeFunction = /\bsibling-(?:index|count)\(/i;
 const registeredFrame = (target, name, text) => {
   const syntax = $.registered(name);
-  if (!syntax || !/^<(?:time|resolution|angle|number|integer|percentage|length|length-percentage|color)>[+#]?$/.test(syntax)) return text;
+  if (!syntax || syntax === '*') return text;
   const tokens = CSSV.tokenize(text), context = COMPUTED.contextOf(target, '');
   const parts = CSSV.computing(context, () => CSSV.withRandProp(name, tokens, () => CSSV.matchAll(CSSV.compile(syntax), tokens)));
   return parts ? CSSV.join(parts) : text;
+};
+// Two values of a registered property, as the parts they have in one of its
+// kinds: [kind, what is between them, parts, parts], or null if they share none.
+const registeredParts = (name, a, b) => {
+  const syntax = $.registered(name);
+  if (!syntax || syntax === '*') return null;
+  for (const way of syntax.split('|')) {
+    const grammar = CSSV.compile(way.trim());
+    const fits = [a, b].filter(v => CSSV.matchAll(grammar, CSSV.tokenize(v))).length;
+    if (!fits) continue;
+    // Values of different kinds have nothing in common.
+    const m = fits === 2 && /^<([a-z-]+)>([+#]?)$/.exec(way.trim());
+    if (!m) return null;
+    const kind = m[1];
+    if (!m[2]) return [m[1], '', [a], [b]];
+    const cut = v => m[2] === '#' ? CSSP.splitList(v) : CSSP.splitTop(v);
+    return [kind, m[2] === '#' ? ', ' : ' ', cut(a), cut(b)];
+  }
+  return null;
+};
+const registeredPlan = (name, a, b, target) => {
+  const both = /^[-\d.]/.test(a) && !a.includes(' ') ? null : registeredParts(name, a, b);
+  if (!both) return null;
+  const [kind, between, x, y] = both, turns = kind.startsWith('transform-');
+  if (!between && !turns) return null;
+  const plans = x.length === y.length ? x.map((v, i) => turns && (/matrix|rotate3d|perspective/i.test(v) || v.replace(NUMBER, '#') !== y[i].replace(NUMBER, '#')) ?
+    transformPlan(v, y[i], target) : p => mix(name, v, y[i], p)) : [null];
+  if (plans.includes(null) || plans.some(p => p(.5) === null)) return p => p < .5 ? a : b;
+  return p => plans.map(f => f(p)).join(between);
+};
+const addRegistered = (name, base, extra, op, target) => {
+  const both = registeredParts(name, base, extra);
+  if (!both) return extra;
+  const [kind, between, x, y] = both;
+  if (kind === 'transform-list') return op === 'accumulate' ? accumulateTransforms(base, extra, target) : base + ' ' + extra;
+  if (x.length !== y.length) return extra;
+  const out = x.map((v, i) => {
+    if (kind === 'transform-function') return accumulateTransforms(v, y[i], target);
+    if (kind === 'color') {
+      const c0 = rgba(v), c1 = rgba(y[i]);
+      return c0 && c1 ? addColor(c0, c1) : null;
+    }
+    const numbers = /^([-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?)([a-z%]*)$/i, m = numbers.exec(v), n = numbers.exec(y[i]);
+    if (m && n && m[2] === n[2]) return round(+m[1] + +n[1], 6) + m[2];
+    const la = kind === 'length-percentage' && lengthParts(v), lb = la && lengthParts(y[i]);
+    return lb ? `calc(${round(la[1] + lb[1], 6)}% + ${round(la[0] + lb[0], 6)}px)` : null;
+  });
+  return out.includes(null) ? extra : out.join(between);
 };
 // Apply the composite operation to each endpoint before interpolation.
 // Add concatenates filter/transform lists. Accumulation of compatible
@@ -2187,6 +2277,7 @@ const compositeValue = (k, base, extra, op, target, pe = '') => {
     if (ra && rb && ra.auto === rb.auto) return (ra.auto ? 'auto ' : '') + round(ra.r * rb.r, 6) + ' / 1';
     return extra;
   }
+  if (k.startsWith('--') && !(op === 'add' && /\battr\(/i.test(extra))) return addRegistered(k, base, extra, op, target);
   const c0 = rgba(base), c1 = rgba(extra);
   if (c0 && c1 && !k.startsWith('--')) return addColor(c0, c1);
   if (k === 'stroke-dasharray') return extra;
@@ -2271,7 +2362,10 @@ const frameLonghands = (s, text, rawProps) => {
     if (/^(?:animation|transition)-/.test(p)) continue;
     let v = l[i+1];
     if (!p.startsWith('--')) v = computedPaint(s.target, s.pseudo || '', p, v);
-    else if (/^(?:revert|revert-layer|unset)$/i.test(v)) v = $.style(s.target,p,s.pseudo || '');
+    else if (/^(?:initial|inherit|unset)$/i.test(v)) {
+      const up = v[2] !== 'i' && (lc(v) === 'inherit' || $.registered(p, 0)) ? s.pseudo ? s.target : flatUp(s.target) : null;
+      v = (up ? $.style(up, p, '') : $.registered(p, true)) ?? '';
+    } else if (/^(?:revert|revert-layer)$/i.test(v)) v = $.style(s.target,p,s.pseudo || '');
     seen.set(p,v);
   }
   if (rawProps) {
@@ -2388,6 +2482,9 @@ const computedKeyframes = s => {
   return groups.sort((a,b) =>
     (!!a.offset?.rangeName - !!b.offset?.rangeName) || a.computedOffset - b.computedOffset);
 };
+// Names of a keyframe that a script made, those that win last: longhands after
+// shorthands, physical names after the ones that go by the flow.
+const frameRank = k => { const p = keyName(k); return (CSSP.SHORTS.has(p) ? 0 : 2) + (COMPUTED.isLogical(p) ? 0 : 1); };
 const tracksOf = s => {
   if (s.frames.ranged) resolveFrameOffsets(s);
   if (s.tracks && !s.tracks.detached && (s.tracks.tree === undefined || s.tracks.tree === $.version(true))) return s.tracks;
@@ -2418,9 +2515,14 @@ const tracksOf = s => {
       tracks.get(k).push({ at: f.at, value: underlyingValue(s, k), underlying: true, ease: easing(f.easing) });
       local = true;
     }
-    const text = Object.keys(f.props).filter(k => !back.includes(k)).map(k => `${keyName(k)}:${f.props[k]}`).join(';');
+    const names = Object.keys(f.props).filter(k => !back.includes(k)), flow = names.some(k => COMPUTED.isLogical(keyName(k)));
+    if (flow) {
+      local = true;
+      if (s.cssBody == null && names.length > 1) names.sort((a, b) => frameRank(a) - frameRank(b));
+    }
+    const text = names.map(k => `${keyName(k)}:${f.props[k]}`).join(';');
     if (!text) continue;
-    if (!s.pseudo && /\binherit\b/i.test(text)) up = flatUp(s.target);
+    if (!s.pseudo && /\b(?:inherit|unset)\b/i.test(text)) up = flatUp(s.target);
     if (f.props.fontSize || f.props['font-size']) local = true;
     if (treeFunction.test(text)) tree = true;
     if (!local && relativeFrame.test(text)) local = true;
@@ -2434,7 +2536,7 @@ const tracksOf = s => {
         ? CSSP.parseLonghand(k, v) || v : v;
       if (shapeProperty(k) && COMPUTED.native(k)) value = shapeEndpoint(s.target, k, value);
       if (k === 'transform' && value.includes('%')) local = true;
-      if (k.startsWith('--') && (treeFunction.test(value) || (/\(/.test(value) && !/\battr\(/i.test(value)))) value = registeredFrame(s.target, k, value);
+      if (k.startsWith('--') && (treeFunction.test(value) || relativeFrame.test(value) && !/\battr\(/i.test(value) || (/\(/.test(value) && !/\battr\(/i.test(value)))) value = registeredFrame(s.target, k, value);
       if (k === 'transform' && /\([^()]*\(/.test(value)) value = COMPUTED.computeFor(s.target, s.pseudo || '', k, value) || value;
       const composite = f.composite === 'auto' ? s.composite : f.composite;
       if (composite !== 'replace' && (shapeProperty(k) || k === 'shape-margin')) {
@@ -2506,11 +2608,12 @@ const sharedSamples = list => {
 const sampleInto = (a, out, sample) => {
   const eff = a[MOTION].effect, s = eff && eff[MOTION];
   if (!s || !s.target || (s.pseudo && !pseudoPart(s.pseudo))) return '';
-  const { progress, before } = sample || effectNow(s);
+  const { progress, before, iteration } = sample || effectNow(s);
   if (progress === null) return '';
+  const rounds = s.iterationComposite === 'accumulate' && iteration > 0 ? Math.min(iteration, 1000) : 0;
   let text = '';
   const tracks = tracksOf(s);
-  const cache = !out && tracks.samples && tracks.samples.values;
+  const cache = !out && !rounds && tracks.samples && tracks.samples.values;
   if (cache) {
     const hit = cache.get(progress);
     if (hit !== undefined) return hit;
@@ -2530,7 +2633,16 @@ const sampleInto = (a, out, sample) => {
       x = { at: x.at, ease: x.ease, value: endpoint(x) };
       y = { at: y.at, value: endpoint(y) };
     }
+    if (rounds > 0) {
+      // Every iteration goes on from where the last one ended.
+      const last = l[l.length - 1].value;
+      let sum = last;
+      for (let n = 1; n < rounds; n++) sum = compositeValue(k, sum, last, 'accumulate', s.target, s.pseudo || '');
+      x = { at: x.at, ease: x.ease, value: compositeValue(k, sum, x.value, 'accumulate', s.target, s.pseudo || '') };
+      y = { at: y.at, value: compositeValue(k, sum, y.value, 'accumulate', s.target, s.pseudo || '') };
+    }
     const p = y.at === x.at ? 1 : (progress - x.at) / (y.at - x.at);
+    if (x.plan === undefined && k.startsWith('--')) x.plan = registeredPlan(k, x.value, y.value, s.target);
     if (x.plan === undefined) {
       if (k === 'transform') x.plan = transformPlan(x.value, y.value, s.target);
       else if (individual(k)) x.plan = individualPlan(k, x.value, y.value);
@@ -3368,7 +3480,7 @@ class Animation extends EventTarget {
     for (const [k] of tracksOf(s)) {
       if (!out.has(k)) continue;
       const before = DECLS.get(next, k), priority = DECLS.priority(next, k);
-      if (DECLS.declare(next, k, out.get(k), false, false) && (DECLS.get(next, k) !== before || priority)) changed = true;
+      if (DECLS.declare(next, k, k === 'transform' ? shortTransform(out.get(k)) : out.get(k), false, false) && (DECLS.get(next, k) !== before || priority)) changed = true;
     }
     if (changed) save(next);
   }
@@ -3514,7 +3626,7 @@ const readKeyframes = body => {
       if (k === 'animation-timing-function') ease = v;
       else if (k === 'animation-composition' && /^(replace|add|accumulate)$/.test(v)) composite = v;
       else if (k && v) {
-        if (!k.startsWith('--') && /^(?:animation(?:-|$)|transition(?:-|$)|contain$|direction$|text-combine-upright$|text-orientation$|unicode-bidi$|will-change$|writing-mode$)/.test(lc(k))) continue;
+        if (!k.startsWith('--') && /^(?:animation(?:-|$)|transition(?:-|$)|contain$|container(?:-|$)|direction$|text-combine-upright$|text-orientation$|unicode-bidi$|will-change$|writing-mode$)/.test(lc(k))) continue;
         if (k === 'd' && !CSSP.parseLonghand(k, v)) continue;
         props[k] = v;
       }
@@ -3717,7 +3829,7 @@ const startCssOne = (box, by, name, dur, ease, del, iters, dir, fill, paused, ke
   const n = boxNode(box), pseudo = boxPseudo(box);
   const timing = { duration: dur, delay: del, iterations: iters, direction: dir, fill };
   const had = by && by.get(key);
-  const body = vtFrames(n, name) ?? $.keyframes(name);
+  const body = vtFrames(n, name) ?? $.keyframes(name, n, boxPart(box));
   if (body === null) {
     if (had) { by.delete(key); stopCss(had); }
     return by;
@@ -3876,17 +3988,23 @@ const stopCss = a => {
 // transition-property in the same writing mode when starting or stopping.
 const NO_TRANSITION = new Set(['will-change', 'direction', 'unicode-bidi', 'writing-mode', 'text-orientation', 'contain', 'container-type', 'container-name']);
 const nonTransitionable = p => p.startsWith('animation-') || p.startsWith('transition-') || NO_TRANSITION.has(p);
+// Of a shorthand that goes by the flow, the longhands it means there.
+const transitionName = (p, n, pe) => {
+  p = CSSP.resolveName(p);
+  const sh = COMPUTED.isLogical(p) && CSSP.SHORTS.get(p);
+  return sh ? sh.longs.map(l => COMPUTED.physical(l, n, pe)) : COMPUTED.physical(p, n, pe);
+};
 const transitionProps = box => {
   const n = boxNode(box), pe = boxPseudo(box) || '';
   const raw = $.style(n, 'transition-property', pe);
   if (!raw.includes(',')) {
     const p = raw.trim();
-    return [p === 'all' || p === 'none' || p.startsWith('--') ? p : COMPUTED.physical(CSSP.resolveName(p), n, pe)];
+    return [p === 'all' || p === 'none' || p.startsWith('--') ? p : transitionName(p, n, pe)];
   }
-  const list = motionList(raw);
+  const list = [...motionList(raw)];
   for (let i = 0; i < list.length; i++) {
     const p = list[i];
-    if (p !== 'all' && p !== 'none' && !p.startsWith('--')) list[i] = COMPUTED.physical(CSSP.resolveName(p), n, pe);
+    if (p !== 'all' && p !== 'none' && !p.startsWith('--')) list[i] = transitionName(p, n, pe);
   }
   return list;
 };
@@ -3918,6 +4036,7 @@ const controlledProperties = (n, changed) => {
   return props;
 };
 const matchesTransitionProp = (p, prop) => {
+  if (typeof p !== 'string') return p.includes(prop);
   if (p === 'all' || p === prop || prop.startsWith(p + '-')) return true;
   const sh = CSSP.SHORTS.get(p);
   return !!(sh && sh.longs.includes(prop));
@@ -4048,7 +4167,7 @@ const overlayState = K.overlayState = new Map();
 const syncOverlay = n => {
   const by = transitions.get(n);
   const a = by?.get('overlay');
-  let shown = popShows(n) || isModal(n);
+  let shown = popShows(n) || isModal(n) || isFull(n);
   if (a && a[MOTION].effect) {
     const sample = new Map();
     sampleInto(a, sample);
@@ -4365,8 +4484,13 @@ K.motionCheck = of => {
   // The document of an element in a frame has its own clock and styles.
   if (of && K.hasFrames?.()) { const home = K.homeOf(docOf(of)); if (home && home !== K) home.motionCheck(); }
   if (moving || $.renderVersion(true) === checked) return;
-  K.motion(true);
-  checked = $.renderVersion(true);
+  // A container an animation has resized can start others in it.
+  for (let i = 0; i < 4; i++) {
+    const before = $.renderVersion(true);
+    K.motion(true);
+    checked = $.renderVersion(true);
+    if (checked === before || !(cssAnims.size || transitions.size) || !$.renderVersion(3)) break;
+  }
 };
 // Take up what the style sheets now say, then bring everything up to now.
 let lastTreeVer = -1, lastMotionDoc = null;

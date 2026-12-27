@@ -230,6 +230,8 @@ fn layout_ensure(es: Es&, size_only: bool) {
         if es.placement_pending && !size_only { layout_place(es); }
         return;
     }
+    es.shape_pics.clear();
+    es.shape_alpha.clear();
     let limit = es.realms[es.shown].layout_limit;
     let start = if limit >= 0.0 && es.sp > 0 { page_ticks(es) } else { -1 };
     let watching = es.realms[es.shown].damage_mark > 0;
@@ -242,8 +244,8 @@ fn layout_ensure(es: Es&, size_only: bool) {
             es.cq_again = false;
         }
         if es.anchors.len != 0 { anchor_check_flow(es); }
-        layout_pass(es, size_only && !watching && es.anchors.len == 0 && !es.has_scroll_snap && !es.has_scroll_start);
-        if es.has_intrinsic_sizes && initial_offscreen_sizes(es) { layout_pass(es, false); }
+        layout_once(es, size_only && !watching && es.anchors.len == 0 && !es.has_scroll_snap && !es.has_scroll_start);
+        if es.has_intrinsic_sizes && initial_offscreen_sizes(es) { layout_once(es, false); }
         // A marker for each column can move what the columns are in.
         if es.any_parts {
             for _k in 4 {
@@ -252,32 +254,36 @@ fn layout_ensure(es: Es&, size_only: bool) {
                 es.cq_again = true;
                 style_update(es);
                 es.cq_again = false;
-                layout_pass(es, false);
+                layout_once(es, false);
             }
         }
         // Containers' sizes bear on styles, and those on sizes.
         if es.cq_used {
-            for _k in 8 {
-                if !cq_measure(es) { break; }
+            // One in another settles after it, so go on for as long as the
+            // first that changed is one further in.
+            var at: i64 = -1;
+            for k in 256 {
+                if !cq_measure(es) || k >= 8 && es.cq_first <= at { break; }
+                at = es.cq_first;
                 es.style_ver = -1;
                 es.cq_again = true;
                 style_update(es);
                 es.cq_again = false;
-                layout_pass(es, false);
+                layout_once(es, false);
             }
         }
         var moved = es.anchors.len != 0 && anchor_adjust(es);
         let starts = es.has_scroll_start || es.starts.len > 0;
         let snaps = es.has_scroll_snap || es.snaps.len > 0;
         // Both read where the boxes are now.
-        if moved && (starts || snaps) && !reposition_scroll(es, false) { layout_pass(es, false); }
+        if moved && (starts || snaps) && !reposition_scroll(es, false) { layout_once(es, false); }
         if starts || snaps { moved = false; }
         if starts && start_adjust(es) {
             moved = true;
-            if snaps { if !reposition_scroll(es, false) { layout_pass(es, false); } moved = false; }
+            if snaps { if !reposition_scroll(es, false) { layout_once(es, false); } moved = false; }
         }
         if snaps { moved = snap_adjust(es); }
-        if moved && !reposition_scroll(es, false) { layout_pass(es, false); }
+        if moved && !reposition_scroll(es, false) { layout_once(es, false); }
     }
     if start >= 0 { violation(es, "longLayout", "", limit, ((page_ticks(es) - start) as f64) / 10.0); }
     if watching { damage_sample(es, false); }
@@ -402,6 +408,10 @@ recursive fn flow_clear(es: Es&, b: i64) {
     if bx_line_fit(es, b) >= 0.0 || b == flow_fit_box { return; }
     var c = es.boxes[b].first;
     while c >= 0 { flow_clear(es, c); c = es.boxes[c].next; }
+}
+fn layout_once(es: Es&, size_only: bool) {
+    layout_pass(es, size_only);
+    if es.shape_pics.len > 0 && draw_shape_pics(es) { layout_pass(es, size_only); }
 }
 fn layout_pass(es: Es&, size_only: bool) {
     es.flow_reuse = !es.realms[es.shown].frame_hidden && flow_prepare(es);
@@ -992,7 +1002,7 @@ fn float_side(es: const Es&, b: i64, prop: i64) -> i64 {
     let side = s_kw(es, x.st, prop);
     if side != W_INLINE_START && side != W_INLINE_END { return side; }
     var parent = x.parent;
-    while parent >= 0 && es.boxes[parent].kind == BX_INLINE { parent = es.boxes[parent].parent; }
+    while parent >= 0 && (es.boxes[parent].kind == BX_INLINE || es.boxes[parent].anon) { parent = es.boxes[parent].parent; }
     let rtl = parent >= 0 && s_kw(es, es.boxes[parent].st, X_DIRECTION) == W_RTL;
     return if (side == W_INLINE_START) != rtl { W_LEFT } else { W_RIGHT };
 }
@@ -1211,6 +1221,7 @@ recursive fn build_box(es: Es&, c: i64, pb: i64, pst: i64) {
     let b = box_new(es, pb, c, st, BX_BLOCK);
     es.nodes[c].box = b as i32;
     box_kind(es, b, st, disp);
+    if (disp == W_TABLE_COLUMN || disp == W_TABLE_COLUMN_GROUP) && !control_container(es, b) && !is_el(es, c, A_LEGEND) { es.boxes[b].inl = true; }
     if list_display(disp) && !control_container(es, b) { list_marker(es, c, b, st, 0); }
     // A replaced element never receives an anonymous table wrapper.
     // In a ruby run it still participates as one inline atom.
@@ -1701,7 +1712,7 @@ fn box_fixup(es: Es&, b: i64) {
                 let position, _which = kept_of(es, ps, "ruby-position", "-webkit-ruby-position", "", false);
                 move_ruby = position >= 0;
             }
-            if move_ruby || s_fs(es, ps) != s_fs(es, st) || style_face(es, ps) != style_face(es, st) {
+            if move_ruby || s_fs(es, ps) != s_fs(es, st) || style_face(es, ps) != style_face(es, st) || es.styles[ps].own_color {
                 first_line_children(es, b, ps);
             }
         }
@@ -2151,7 +2162,7 @@ fn shows_scroll(es: const Es&, st: i64) -> bool {
     return v == W_AUTO || v == W_SCROLL;
 }
 recursive fn height_prop(es: Es&, b: i64, p: i64, cbh: f64) -> f64 {
-    if es.boxes[b].anon || es.boxes[b].ctl == CT_ALT_INLINE || p == X_MIN_HEIGHT && is_cell(es, b) { return -1.0; }
+    if es.boxes[b].anon || es.boxes[b].ctl == CT_ALT_INLINE || (p == X_MIN_HEIGHT || p == X_MAX_HEIGHT) && is_cell(es, b) { return -1.0; }
     let st = es.boxes[b].st;
     let v = sv(es, st, p);
     if v.k == CV_SIZE {
@@ -2533,7 +2544,7 @@ fn intrinsic_override(es: Es&, st: i64, height: bool, is_block: bool) -> f64, bo
     let physical = if height { atom(es, "contain-intrinsic-height") } else { atom(es, "contain-intrinsic-width") };
     let logical = if is_block { atom(es, "contain-intrinsic-block-size") } else { atom(es, "contain-intrinsic-inline-size") };
     let shorthand = atom(es, "contain-intrinsic-size");
-    let v, _owner = style_kept(es, es.cvars[..], es.styles[..], st, [physical, logical, shorthand], false, false);
+    let v = kept_place(es, st, [physical, logical, shorthand], false);
     if v < 0 || es.cvars[v].val < 0 { return -1.0, forced; }
     let text = es.strs[es.cvars[v].val];
     let mark = es.vt.len;
@@ -2878,7 +2889,7 @@ fn natural_own(es: Es&, b: i64) -> f64, f64 {
     if content_is_image(es, es.boxes[b].st) {
         let pic = content_picture(es, es.boxes[b].st);
         if (pic.k == 1 || pic.k == 2) && pic.w > 0.0 && pic.h > 0.0 { return pic.w, pic.h; }
-        if pic.k == 0 { return 0.0, 0.0; }
+        if pic.k == 0 || pic.k == 3 { return 0.0, 0.0; }
     }
     return 300.0, 150.0;
 }
@@ -3285,6 +3296,7 @@ fn replaced_width(es: Es&, b: i64, cbw: f64) -> f64 {
         else { room = hedge(es, b); }
         return if h < 0.0 { ratio_width_limits(es, b, room, es.ih, r, border) } else { room };
     }
+    if es.boxes[b].ctl == CT_GENERATED && cbw >= 0.0 && generated_picture(es, b).k == 3 { return cbw; }
     let nw, nh = natural_size(es, b);
     if r > 0.0 && h < 0.0 {
         // CSS Sizing 4: transfer block min/max constraints through the preferred aspect ratio.
@@ -3335,6 +3347,7 @@ fn replaced_least(es: Es&, b: i64, cbh: f64) -> f64 {
     return w + hedge(es, b);
 }
 fn replaced_height(es: Es&, b: i64, bw: f64, cbh: f64, measure: bool = false) -> f64 {
+    if es.boxes[b].ctl == CT_GENERATED && generated_picture(es, b).k == 3 { return max(0.0, cbh); }
     if !measure {
         let h = height_prop(es, b, X_HEIGHT, cbh);
         if h >= 0.0 { return h; }
@@ -4671,9 +4684,13 @@ fn replaced_baseline(es: Es&, b: i64) {
     }
     if x.ctl == CT_FILE && writing_axis(s_kw(es, x.st, X_WRITING_MODE)) == 0 {
         let k = file_button(es, b, x.w - hedge(es, b));
-        let up, _down = file_line(es, b, k);
-        bx_set_b0(es, b, lb_bt(es, x) + lb_pt(es, x) + up);
-        bx_set_b1(es, b, lb_bt(es, x) + lb_pt(es, x) + up);
+        let up, down = file_line(es, b, k);
+        let spare = x.h - vedge(es, b) - up - down;
+        let ac = s_kw(es, x.st, X_ALIGN_CONTENT);
+        let into = if ac == W_CENTER || ac == W_SPACE_AROUND || ac == W_SPACE_EVENLY { spare / 2.0 } else if ac == W_END || ac == W_FLEX_END { spare } else { 0.0 };
+        let base = lb_bt(es, x) + lb_pt(es, x) + max(0.0, into) + up;
+        bx_set_b0(es, b, base);
+        bx_set_b1(es, b, base);
         return;
     }
     if text_control(es, b) {
@@ -6545,6 +6562,7 @@ recursive fn first_line_children(es: Es&, root: i64, parent: i64) {
             style_apply(es, ps, inl);
             style_building = false;
             style_fix(es, ps, n);
+            style_moved(es, ps, n);
             let ext = bx_ext_at(es, b);
             es.b_ext[ext].fl_st = ps as i32;
             first_line_children(es, b, ps);
@@ -6564,6 +6582,7 @@ fn first_line_edge(es: Es&, it: LItem, cw: f64) -> f64 {
         inline_edges(es, b, cw);
         swap_line_inline(es, b);
     }
+    if es.b_ext[slot].fl_edges == es.boxes[b].edges { es.b_ext[slot].fl_edges = -1; }
     let ix = es.b_ext[slot].fl_edges;
     if ix < 0 { return 0.0; }
     let edge = es.b_edges[ix];
@@ -6685,7 +6704,7 @@ fn trim_sides(es: Es&, st: i64) -> bool, bool {
     return both || str_eq_ascii(es, how.s, "trim-start"), both || str_eq_ascii(es, how.s, "trim-end");
 }
 fn trim_edge_value(es: Es&, st: i64) -> i64 {
-    let edge, _owner = style_kept(es, es.cvars[..], es.styles[..], st, [atom(es, "text-box-edge")], true, false);
+    let edge = kept_place(es, st, [atom(es, "text-box-edge")], true);
     return if edge >= 0 { es.cvars[edge].val } else { -1 };
 }
 // The two keywords select the over and under edges, respectively.
@@ -7302,7 +7321,8 @@ recursive fn break_lines(es: Es&, b: i64, cw: f64, mark: i64) -> f64 {
             if !over && !content && (l > 0.0 || r < cw) && it.k == IT_WORD && i + 1 < end && es.items[i + 1].hyphen {
                 over = x + it.w + es.items[i + 1].m > r - l + 0.02;
             }
-            if over && !content && (l > 0.0 || r < cw) && (it.k == IT_WORD && it.wrap || it.k == IT_ATOM) {
+            // What takes no room is beside a float that leaves none too.
+            if over && !content && (l > 0.0 || r < cw) && (it.k == IT_WORD && it.wrap || it.k == IT_ATOM) && !(it.k == IT_ATOM && x + it.w <= 0.0 && r < l) {
                 // does not fit beside floats: move the line below them
                 var ny = next_float_edge(es, y);
                 if ny > y + 1.0 && shape_beside(es, y) { ny = y + 1.0; }
@@ -7998,10 +8018,11 @@ recursive fn break_lines(es: Es&, b: i64, cw: f64, mark: i64) -> f64 {
                 let fl_a = face_asc(es, fl_face, fl_fs);
                 let fl_d = face_desc(es, fl_face, fl_fs);
                 for fi in lf..es.frags.len {
-                    if es.frags[fi].k == 2 && measure {
+                    if es.frags[fi].k == 2 {
                         let inline_box = es.boxes[es.frags[fi].box];
                         if inline_box.kind == BX_INLINE && inline_box.ext >= 0 && es.b_ext[inline_box.ext].fl_st >= 0 {
                             es.frags[fi].st = inline_box.st;
+                            if !measure { es.b_ext[inline_box.ext].fl_edges = inline_box.edges; }
                         }
                     }
                     // A marker isn't part of the first line.
@@ -8015,7 +8036,7 @@ recursive fn break_lines(es: Es&, b: i64, cw: f64, mark: i64) -> f64 {
                 }
                 // Draw the root inline behind descendant decorations, across
                 // the text and any inside marker, excluding outside markers.
-                if (s_color(es, fl_st, X_BACKGROUND_COLOR) & 255) != 0 {
+                if (s_color(es, fl_st, X_BACKGROUND_COLOR) & 255) != 0 || sv(es, fl_st, X_BACKGROUND_IMAGE).k == CV_STR {
                     let start = up64(x0 + lx + indent);
                     let stop = up64(x0 + lx + lw);
                     es.frags.push(Frag { k: 2, box: b as i32, st: fl_st as i32, x: start,

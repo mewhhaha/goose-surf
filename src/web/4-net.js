@@ -1024,7 +1024,7 @@ const dataURL = (u, raster = false) => {
   let type = m[1].replace(/^[\t\n\f\r ]+|[\t\n\f\r ]+$/g, ''), body = unpct(m[2]);
   const b64 = /; *base64$/i.exec(type);
   if (raster && b64 && /^image\/(png|jpeg|webp)$/i.test(type.slice(0, b64.index))) {
-    const image = $.decodeImage(body, -1, true);
+    const image = moves($.decodeImage(body, -1, true), body, true);
     if (image) return {status:200, image};
   }
   if (b64) { type = type.slice(0, b64.index); try { body = atob(body); } catch { return null; } }

@@ -492,7 +492,22 @@ const reifyOne = (p, text, computed) => {
 const OPAQUE_WORDS = new Set(['font-family', 'transition-property', 'vertical-align', 'will-change']);
 const OPAQUE_NUMBERS = new Set(['aspect-ratio', 'border-image-slice', 'border-image-width', 'border-image-outset', 'rotate', 'scale', 'translate', 'object-position', 'vertical-align']);
 const hasVar = text => CSSV.some(tokenize(text), CSSP.substitutes);
+// The computed value of a custom property that is registered with a type.
+const reifyRegistered = (p, text) => {
+  const syntax = $.registered(p), T = tokenize(text);
+  if (!syntax || syntax === '*') return null;
+  for (const way of syntax.split('|')) {
+    if (!CSSV.matchAll(CSSV.compile(way.trim()), T)) continue;
+    const m = /^(?:<([a-z-]+)>|.*?)([+#]?)$/.exec(way.trim()), kind = m[1];
+    if (kind === 'transform-list') return [reifyOne('transform', text, true)];
+    return (m[2] === '#' ? CSSP.splitList(text) : m[2] ? CSSP.splitTop(text) : [text]).map(t =>
+      kind === 'image' ? reifyOne('background-image', t, true) : /^(?:color|url|string|transform-function)$/.test(kind) ? opaque(p, t) : reifyOne('--', t, true));
+  }
+  return null;
+};
 const reify = (p, text, computed) => {
+  const typed = computed && p.startsWith('--') && reifyRegistered(p, text);
+  if (typed) return typed;
   if (p.startsWith('--') || hasVar(text)) return [unparsed(text)];
   if (!CSSP.PROPS.has(p)) { const T = tokenize(text); return [T.length === 1 && T[0].t === 'i' && CSSV.WIDE.has(T[0].l) ? keyword(T[0].v) : opaque(p, text)]; }
   return (isList(p) ? CSSP.splitTypedList(text) : [text]).map(t => reifyOne(p, t, computed));
@@ -511,7 +526,7 @@ const given = (p, v, what) => {
   const d = v[V], text = textOf(v);
   if (v instanceof CSSUnparsedValue) return text;
   if (d.prop && d.prop !== p) bad();
-  if (p.startsWith('--')) return text;
+  if (p.startsWith('--')) { if ($.registered(p) !== null) bad(); return text; }
   if (v instanceof CSSTransformValue && p !== 'transform') bad();
   if (p === 'shape-image-threshold' && v instanceof CSSNumericValue && !same(d.type, {})) bad();
   if (v instanceof CSSNumericValue && ((OPAQUE_NUMBERS.has(p) && !compound.test(p)) || gridLine.test(p))) bad();

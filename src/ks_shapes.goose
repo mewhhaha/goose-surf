@@ -66,13 +66,32 @@ fn outside_box(es: Es&, c: i64, r: Rect, word: i64, turn: const Turn&) -> Shape 
     m.bl = margin_radius(s.bl, g[3]); m.blv = margin_radius(s.blv, g[2]);
     return m;
 }
+// Draws the SVG pictures that the last layout wanted floats to follow, a pixel
+// for each of CSS. Layout can't draw them itself, as they have layouts inside.
+fn draw_shape_pics(es: Es&) -> bool {
+    var any = false;
+    for i in es.shape_pics.len {
+        let p = es.shape_pics[i];
+        if p.at >= 0 { continue; }
+        any = true;
+        let w = max(1, ceil_f(p.w) as! i64); let h = max(1, ceil_f(p.h) as! i64);
+        let scale = es.p_s; let px = es.p_x; let py = es.p_y; let pm = es.pm;
+        let st0 = es.cx_st; let lh0 = es.cx_lh; let zoom0 = es.cx_zoom; let node0 = es.cx_node;
+        es.p_s = 1.0;
+        svg_tile(es, p.node, w, h, p.w, p.h, p.zoom, p.part);
+        es.p_s = scale; es.p_x = px; es.p_y = py; es.pm = pm;
+        es.cx_st = st0; es.cx_lh = lh0; es.cx_zoom = zoom0; es.cx_node = node0;
+        es.shape_pics[i].at = es.shape_alpha.len;
+        for k in w * h { es.shape_alpha.push(if k * 4 + 3 < es.lay.len { es.lay[k * 4 + 3] } else { 0 as u8 }); }
+    }
+    return any;
+}
 // Where a picture stretched over r is more opaque than the threshold, as
 // the left and right end of each row of pixels. False until it has loaded.
 fn outside_picture(es: Es&, st: i64, tok: VTok, source: i64, r: Rect, threshold: f64, turn: const Turn&) -> bool {
     let pic = pic_of(es, tok, true, st, source);
     let w = r0(r.w) as! i64; let h = r0(r.h) as! i64;
     if pic.k == 0 || w <= 0 || h <= 0 || w * h > 16000000 { return false; }
-    if pic.k != 1 && pic.k != 3 { return false; }
     var g = Grad { k: 0, rep: false, x: 0.0, y: 0.0, dx: 0.0, dy: 0.0 };
     let page = turn_rect(turn, r);
     if pic.k == 3 {
@@ -86,6 +105,18 @@ fn outside_picture(es: Es&, st: i64, tok: VTok, source: i64, r: Rect, threshold:
     let m = if pic.k == 1 { es.imgs[pic.img] } else { Img { w: 1, h: 1, at: 0, room: 0 } };
     let kx = m.w as f64 / page.w; let ky = m.h as f64 / page.h;
     let least = threshold * 255.0;
+    let lw = max(1, ceil_f(page.w) as! i64);
+    var drawn: i64 = -1;
+    if pic.k == 2 {
+        let want = ShapePic { node: pic.node, part: pic.view, w: page.w, h: page.h, zoom: st_zoom(es, st), at: -1 };
+        for i in es.shape_pics.len {
+            let p = es.shape_pics[i];
+            if p.node == want.node && p.part == want.part && p.w == want.w && p.h == want.h && p.zoom == want.zoom { drawn = p.at; break; }
+            if i == es.shape_pics.len - 1 { es.shape_pics.push(want); }
+        }
+        if es.shape_pics.len == 0 { es.shape_pics.push(want); }
+        if drawn < 0 { return false; }
+    }
     for j in h {
         var a: i64 = -1;
         var b: i64 = -1;
@@ -94,6 +125,10 @@ fn outside_picture(es: Es&, st: i64, tok: VTok, source: i64, r: Rect, threshold:
             let u = px - page.x; let v = py - page.y;
             var alpha = 0.0;
             if pic.k == 3 { alpha = (grad_at(es, g, u, v) & 255) as f64; }
+            else if pic.k == 2 {
+                let at = drawn + max(0, floor(v) as! i64) * lw + max(0, min(lw - 1, floor(u) as! i64));
+                alpha = if at < es.shape_alpha.len { es.shape_alpha[at] as f64 } else { 0.0 };
+            }
             else { let c, cover = img_at(es, m, u * kx, v * ky, kx, ky, kx <= 1.0 && ky <= 1.0); alpha = (c & 255) as f64 * cover; }
             if alpha > least { if a < 0 { a = i; } b = i + 1; }
         }
@@ -222,7 +257,7 @@ fn shape_reach(es: const Es&, f: const FloatB&, y: f64, h: f64) -> bool, f64, f6
         }
     }
     // Layout works in 64ths of a pixel.
-    return b >= a, floor(a * 64.0 + 0.5) / 64.0, floor(b * 64.0 + 0.5) / 64.0;
+    return b >= a, floor(a * 64.0 + 1.0e-6) / 64.0, floor(b * 64.0 + 1.0e-6) / 64.0;
 }
 // Between what lines y to y + h of the current block lie: the margin boxes
 // of floats, or their shapes.

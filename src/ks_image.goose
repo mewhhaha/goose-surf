@@ -14,6 +14,7 @@ fn img_new(es: Es&, w: i64, h: i64, reuse: i64) -> i64 {
         es.imgs[reuse].dirty_end = 0;
         es.imgs[reuse].orientation = 1;
         es.imgs[reuse].raw = -1;
+        es.imgs[reuse].now = -1;
         es.imgs[reuse].w = w;
         es.imgs[reuse].h = h;
         let at = es.imgs[reuse].at;
@@ -101,6 +102,8 @@ fn oriented_pixel(o: i64, x: i64, y: i64, w: i64, h: i64) -> i64 {
     let v = if o == 3 || o == 4 || o == 6 || o == 7 { h - 1 - y } else { y };
     return if o >= 5 { u * h + v } else { v * w + u };
 }
+// What an animated picture shows now.
+fn shown_image(es: const Es&, id: i64) -> i64 { let now = es.imgs[id].now; return if now >= 0 { now } else { id }; }
 // Only allocate a second raster when a style requests unrotated pixels.
 // Both descriptors follow the decoded image owner's GC lifetime.
 fn raw_image(es: Es&, id: i64) -> i64 {
@@ -121,38 +124,12 @@ fn raw_image(es: Es&, id: i64) -> i64 {
     } }
     return raw;
 }
-fn png_decode(es: Es&, reuse: i64, orient: bool = false) -> i64 {
-    var orientation: i64 = 1;
-    var saw_exif = false;
-    var saw_data = false;
-    let n = es.isrc.len;
-    var at: i64 = 8;
-    var w: i64 = 0; var h: i64 = 0; var depth: i64 = 8; var kind: i64 = 0; var lace: i64 = 0;
-    var pal: i64 = -1; var pal_n: i64 = 0; var trans: i64 = -1; var trans_n: i64 = 0;
-    es.itmp.clear();
-    while at + 12 <= n {
-        let len = be32(es, at);
-        let body = at + 8;
-        if len < 0 || body + len > n { break; }
-        if src_is(es, at + 4, "IHDR") && len >= 13 { w = be32(es, body); h = be32(es, body + 4); depth = es.isrc[body + 8] as i64; kind = es.isrc[body + 9] as i64; lace = es.isrc[body + 12] as i64; }
-        else if orient && !saw_data && src_is(es, at + 4, "eXIf") {
-            orientation = exif_orientation(es, body, body + len);
-            saw_exif = true;
-        }
-        else if orient && !saw_exif && !saw_data && src_is(es, at + 4, "zTXt") && len >= 23 && src_is(es, body, "Raw profile type exif") {
-            orientation = png_profile_orientation(es, body, body + len);
-            saw_exif = true;
-        }
-        else if src_is(es, at + 4, "PLTE") { pal = body; pal_n = len / 3; }
-        else if src_is(es, at + 4, "tRNS") { trans = body; trans_n = len; }
-        else if src_is(es, at + 4, "IDAT") { saw_data = true; for i in len { es.itmp.push(es.isrc[body + i]); } }
-        else if src_is(es, at + 4, "IEND") { break; }
-        at = body + len + 4;
-    }
-    if w < 1 || h < 1 || w * h > 100000000 || es.itmp.len < 6 { return -1; }
-    if depth != 1 && depth != 2 && depth != 4 && depth != 8 && depth != 16 { return -1; }
+struct PngLook { depth: i64 = 8, kind: i64 = 0, lace: i64 = 0, ch: i64 = 1, tr: i64 = -1, tg: i64 = -1, tb: i64 = -1, wide: bool = false }
+// How a PNG's pixels are stored. Its palette goes to es.ipal.
+fn png_look(es: Es&, depth: i64, kind: i64, lace: i64, pal: i64, pal_n: i64, trans: i64, trans_n: i64) -> PngLook, bool {
+    if depth != 1 && depth != 2 && depth != 4 && depth != 8 && depth != 16 { return PngLook {}, false; }
     var ch: i64 = 1;
-    if kind == 2 { ch = 3; } else if kind == 4 { ch = 2; } else if kind == 6 { ch = 4; } else if kind != 0 && kind != 3 { return -1; }
+    if kind == 2 { ch = 3; } else if kind == 4 { ch = 2; } else if kind == 6 { ch = 4; } else if kind != 0 && kind != 3 { return PngLook {}, false; }
     // transparent colour, read before the source gives way to the data
     var tr: i64 = -1; var tg: i64 = -1; var tb: i64 = -1;
     if trans >= 0 && kind == 0 && trans_n >= 2 { tr = be16(es, trans); }
@@ -166,13 +143,41 @@ fn png_decode(es: Es&, reuse: i64, orient: bool = false) -> i64 {
             es.ipal.push(c);
         }
     }
-    es.isrc.clear();
-    for x in es.itmp { es.isrc.push(x); }
-    es.idat.clear();
-    let whole = inflate(es, 2, es.isrc.len);
-    let id = if orientation >= 5 { img_new(es, h, w, reuse) } else { img_new(es, w, h, reuse) };
-    es.imgs[id].orientation = orientation;
-    let out_ = es.imgs[id].at;
+    return PngLook { depth: depth, kind: kind, lace: lace, ch: ch, tr: tr, tg: tg, tb: tb }, true;
+}
+// The last colour that was taken from Display P3 to sRGB.
+struct Wide { on: bool, key: i64 = -1, r: i64 = 0, g: i64 = 0, b: i64 = 0 }
+fn wide_linear(v: i64) -> f64 { let c = (v as f64) / 255.0; return if c <= 0.04045 { c / 12.92 } else { m_pow((c + 0.055) / 1.055, 2.4) }; }
+fn wide_coded(v: f64) -> i64 { let c = max(0.0, min(1.0, v)); return ((if c <= 0.0031308 { c * 12.92 } else { 1.055 * m_pow(c, 1.0 / 2.4) - 0.055 }) * 255.0 + 0.5) as! i64; }
+fn png_put(es: Es&, wide: Wide&, at: i64, r_: i64, g_: i64, b_: i64, a: i64, over: bool) {
+    var r = r_; var g = g_; var b = b_;
+    if wide.on {
+        let key = r * 65536 + g * 256 + b;
+        if key != wide.key {
+            let x = wide_linear(r); let y = wide_linear(g); let z = wide_linear(b);
+            wide.key = key;
+            wide.r = wide_coded(1.2249401 * x - 0.2249404 * y); wide.g = wide_coded(1.0420571 * y - 0.0420569 * x);
+            wide.b = wide_coded(1.0982735 * z - 0.0196376 * x - 0.0786361 * y);
+        }
+        r = wide.r; g = wide.g; b = wide.b;
+    }
+    if !over || a == 255 { put_px(es, at, r, g, b, a); return; }
+    if a == 0 { return; }
+    let below = (es.ipix[at + 3] as i64) * (255 - a);
+    let all = a * 255 + below;
+    put_px(es, at, (r * a * 255 + (es.ipix[at] as i64) * below + all / 2) / all, (g * a * 255 + (es.ipix[at + 1] as i64) * below + all / 2) / all,
+        (b * a * 255 + (es.ipix[at + 2] as i64) * below + all / 2) / all, (all + 127) / 255);
+}
+// Writes the pixels whose compressed data is in es.isrc into a picture of cw x ch, at fx, fy.
+fn png_pixels(es: Es&, look: PngLook&, w: i64, h: i64, out_: i64, orientation: i64, cw: i64, ch_: i64, fx: i64, fy: i64, over: bool) {
+    let depth = look.depth; let kind = look.kind; let lace = look.lace; let ch = look.ch;
+    // Colour bits that a shallow picture can't have don't count.
+    let bits = (1 << depth) - 1;
+    let tr = if look.tr < 0 { -1 } else { look.tr & bits };
+    let tg = if look.tg < 0 { -1 } else { look.tg & bits };
+    let tb = if look.tb < 0 { -1 } else { look.tb & bits };
+    var wide = Wide { on: look.wide };
+    let _whole = inflate(es, 2, es.isrc.len);
     let px_bits = ch * depth;
     let bpp = max(1, px_bits / 8);
     var row: i64 = 0; // start of the next filtered row in es.idat
@@ -189,7 +194,7 @@ fn png_decode(es: Es&, reuse: i64, orient: bool = false) -> i64 {
         let stride = (pw * px_bits + 7) / 8;
         var prev: i64 = -1;
         for y in ph {
-            if row + 1 + stride > es.idat.len { if whole { return id; } return id; }
+            if row + 1 + stride > es.idat.len { return; }
             let f = es.idat[row] as i64;
             let cur = row + 1;
             for i in stride {
@@ -201,73 +206,251 @@ fn png_decode(es: Es&, reuse: i64, orient: bool = false) -> i64 {
                 es.idat[cur + i] = (v & 255) as! u8;
             }
             for x in pw {
-                let to = out_ + oriented_pixel(orientation, x0 + x * xs, y0 + y * ys, w, h) * 4;
+                let to = out_ + oriented_pixel(orientation, fx + x0 + x * xs, fy + y0 + y * ys, cw, ch_) * 4;
                 if depth < 8 {
                     let bit = x * depth;
                     let v = ((es.idat[cur + bit / 8] as i64) >> (8 - depth - bit % 8)) & ((1 << depth) - 1);
-                    if kind == 3 { let c = es.ipal[v]; put_px(es, to, (c >> 24) & 255, (c >> 16) & 255, (c >> 8) & 255, c & 255); }
-                    else { let g = v * 255 / ((1 << depth) - 1); var al: i64 = 255; if v == tr { al = 0; } put_px(es, to, g, g, g, al); }
+                    if kind == 3 { let c = es.ipal[v]; png_put(es, wide, to, (c >> 24) & 255, (c >> 16) & 255, (c >> 8) & 255, c & 255, over); }
+                    else { let g = v * 255 / ((1 << depth) - 1); var al: i64 = 255; if v == tr { al = 0; } png_put(es, wide, to, g, g, g, al, over); }
                     continue;
                 }
                 let q = cur + x * px_bits / 8;
                 let step = depth / 8;
                 let v0 = es.idat[q] as i64;
-                if kind == 3 { let c = es.ipal[v0]; put_px(es, to, (c >> 24) & 255, (c >> 16) & 255, (c >> 8) & 255, c & 255); }
-                else if kind == 0 { var al: i64 = 255; if v0 == tr && step == 1 { al = 0; } put_px(es, to, v0, v0, v0, al); }
-                else if kind == 4 { let al = es.idat[q + step] as i64; put_px(es, to, v0, v0, v0, al); }
+                if kind == 3 { let c = es.ipal[v0]; png_put(es, wide, to, (c >> 24) & 255, (c >> 16) & 255, (c >> 8) & 255, c & 255, over); }
+                else if kind == 0 { var al: i64 = 255; if tr >= 0 && (if step == 1 { v0 } else { v0 * 256 + (es.idat[q + 1] as i64) }) == tr { al = 0; } png_put(es, wide, to, v0, v0, v0, al, over); }
+                else if kind == 4 { let al = es.idat[q + step] as i64; png_put(es, wide, to, v0, v0, v0, al, over); }
                 else {
                     let g = es.idat[q + step] as i64; let b = es.idat[q + 2 * step] as i64;
                     var al: i64 = 255;
                     if kind == 6 { al = es.idat[q + 3 * step] as i64; }
                     else if step == 1 && v0 == tr && g == tg && b == tb { al = 0; }
-                    put_px(es, to, v0, g, b, al);
+                    else if step == 2 && tr >= 0 && be16_of(es, q) == tr && be16_of(es, q + 2) == tg && be16_of(es, q + 4) == tb { al = 0; }
+                    png_put(es, wide, to, v0, g, b, al, over);
                 }
             }
             prev = cur;
             row = cur + stride;
         }
     }
+}
+fn be16_of(es: const Es&, at: i64) -> i64 { return (es.idat[at] as i64) * 256 + (es.idat[at + 1] as i64); }
+
+fn png_decode(es: Es&, reuse: i64, orient: bool = false) -> i64 {
+    var orientation: i64 = 1;
+    es.img_moves = false;
+    var saw_exif = false;
+    var saw_data = false;
+    let n = es.isrc.len;
+    var at: i64 = 8;
+    var w: i64 = 0; var h: i64 = 0; var depth: i64 = 8; var kind: i64 = 0; var lace: i64 = 0;
+    var pal: i64 = -1; var pal_n: i64 = 0; var trans: i64 = -1; var trans_n: i64 = 0;
+    var p3 = false;
+    es.itmp.clear();
+    while at + 12 <= n {
+        let len = be32(es, at);
+        let body = at + 8;
+        if len < 0 { break; }
+        if body + len > n {
+            // Show what there is of a file that ends too early.
+            if src_is(es, at + 4, "IDAT") { for i in n - body { es.itmp.push(es.isrc[body + i]); } }
+            break;
+        }
+        if src_is(es, at + 4, "IHDR") && len >= 13 { w = be32(es, body); h = be32(es, body + 4); depth = es.isrc[body + 8] as i64; kind = es.isrc[body + 9] as i64; lace = es.isrc[body + 12] as i64; }
+        else if orient && !saw_data && src_is(es, at + 4, "eXIf") {
+            orientation = exif_orientation(es, body, body + len);
+            saw_exif = true;
+        }
+        else if orient && !saw_exif && !saw_data && src_is(es, at + 4, "zTXt") && len >= 23 && src_is(es, body, "Raw profile type exif") {
+            orientation = png_profile_orientation(es, body, body + len);
+            saw_exif = true;
+        }
+        else if src_is(es, at + 4, "PLTE") { pal = body; pal_n = len / 3; }
+        else if src_is(es, at + 4, "tRNS") { trans = body; trans_n = len; }
+        else if src_is(es, at + 4, "cICP") && len >= 4 { p3 = es.isrc[body] == 12 && es.isrc[body + 1] == 13 && es.isrc[body + 2] == 0; }
+        else if src_is(es, at + 4, "acTL") && !saw_data && len >= 8 { es.img_moves = true; }
+        else if src_is(es, at + 4, "IDAT") { saw_data = true; for i in len { es.itmp.push(es.isrc[body + i]); } }
+        else if src_is(es, at + 4, "IEND") { break; }
+        at = body + len + 4;
+    }
+    if w < 1 || h < 1 || w * h > 100000000 || es.itmp.len < 6 { return -1; }
+    var look, known = png_look(es, depth, kind, lace, pal, pal_n, trans, trans_n);
+    if !known { return -1; }
+    look.wide = p3;
+    es.isrc.clear();
+    for x in es.itmp { es.isrc.push(x); }
+    es.idat.clear();
+    let id = if orientation >= 5 { img_new(es, h, w, reuse) } else { img_new(es, w, h, reuse) };
+    es.imgs[id].orientation = orientation;
+    png_pixels(es, look, w, h, es.imgs[id].at, orientation, w, h, 0, 0, false);
     return id;
+}
+
+// Reads the next frame of an animated PNG into its picture. False at the end.
+fn png_step(es: Es&, reel: Reel&) -> bool {
+    let n = es.isrc.len;
+    var at: i64 = 8;
+    var w: i64 = 0; var h: i64 = 0; var depth: i64 = 8; var kind: i64 = 0; var lace: i64 = 0;
+    var pal: i64 = -1; var pal_n: i64 = 0; var trans: i64 = -1; var trans_n: i64 = 0;
+    var p3 = false;
+    if reel.at < 8 { reel.at = 8; }
+    while at + 12 <= n {
+        let len = be32(es, at); let body = at + 8;
+        if len < 0 || body + len > n || src_is(es, at + 4, "IDAT") { break; }
+        if src_is(es, at + 4, "IHDR") && len >= 13 { w = be32(es, body); h = be32(es, body + 4); depth = es.isrc[body + 8] as i64; kind = es.isrc[body + 9] as i64; lace = es.isrc[body + 12] as i64; }
+        else if src_is(es, at + 4, "PLTE") { pal = body; pal_n = len / 3; }
+        else if src_is(es, at + 4, "tRNS") { trans = body; trans_n = len; }
+        else if src_is(es, at + 4, "cICP") && len >= 4 { p3 = es.isrc[body] == 12 && es.isrc[body + 1] == 13 && es.isrc[body + 2] == 0; }
+        else if src_is(es, at + 4, "acTL") && len >= 8 && reel.shows < 0 { reel.shows = be32(es, body + 4); }
+        at = body + len + 4;
+    }
+    if w != es.imgs[reel.now].w || h != es.imgs[reel.now].h { return false; }
+    var look, known = png_look(es, depth, kind, lace, pal, pal_n, trans, trans_n);
+    if !known { return false; }
+    look.wide = p3;
+    es.itmp.clear();
+    var found = false;
+    at = reel.at;
+    while at + 12 <= n {
+        let len = be32(es, at); let body = at + 8;
+        if len < 0 || body + len > n { break; }
+        if src_is(es, at + 4, "fcTL") && len >= 26 {
+            if found && es.itmp.len > 0 { break; }
+            reel_drop(es, reel);
+            reel.w = be32(es, body + 4); reel.h = be32(es, body + 8); reel.x = be32(es, body + 12); reel.y = be32(es, body + 16);
+            var under = be16(es, body + 22);
+            if under == 0 { under = 100; }
+            reel.wait = be16(es, body + 20) * 1000 / under;
+            let drop = es.isrc[body + 24] as i64;
+            reel.drop = if drop == 1 { 2 } else if drop == 2 { if reel.frame == 0 { 2 } else { 3 } } else { 0 };
+            reel.clear = es.isrc[body + 25] as i64;
+            found = reel.w > 0 && reel.h > 0 && reel.x >= 0 && reel.y >= 0 && reel.x + reel.w <= w && reel.y + reel.h <= h;
+            if !found { return false; }
+        }
+        else if src_is(es, at + 4, "IDAT") { if found { es.itmp.append(es.isrc[body..body + len]); } }
+        else if src_is(es, at + 4, "fdAT") && len >= 4 { if found { es.itmp.append(es.isrc[body + 4..body + len]); } }
+        else if src_is(es, at + 4, "IEND") { break; }
+        at = body + len + 4;
+    }
+    reel.at = at;
+    if !found || es.itmp.len < 6 { return false; }
+    reel_keep(es, reel);
+    var file: u8[>..] = [];
+    file.append(es.isrc[..]);
+    es.isrc.clear(); es.isrc.append(es.itmp[..]);
+    es.idat.clear();
+    png_pixels(es, look, reel.w, reel.h, es.imgs[reel.now].at, 1, w, h, reel.x, reel.y, reel.clear == 1);
+    es.isrc.clear(); es.isrc.append(file[..]);
+    return true;
+}
+// Keeps what a frame covers, when it is to come back after it.
+fn reel_keep(es: Es&, reel: Reel&) {
+    if reel.drop != 3 { return; }
+    let m = es.imgs[reel.now];
+    if reel.saved < 0 { reel.saved = img_new(es, m.w, m.h, -1); es.imgs[reel.saved].owner = m.owner; }
+    let from = es.imgs[reel.now].at; let to = es.imgs[reel.saved].at;
+    for i in m.w * m.h * 4 { es.ipix[to + i] = es.ipix[from + i]; }
+}
+// Takes the last frame away, as it asked for.
+fn reel_drop(es: Es&, reel: Reel&) {
+    let m = es.imgs[reel.now];
+    if reel.drop == 2 {
+        for y in max(0, min(reel.h, m.h - reel.y)) { for x in max(0, min(reel.w, m.w - reel.x)) { put_px(es, m.at + ((reel.y + y) * m.w + reel.x + x) * 4, 0, 0, 0, 0); } }
+    } else if reel.drop == 3 && reel.saved >= 0 {
+        let from = es.imgs[reel.saved].at;
+        for i in m.w * m.h * 4 { es.ipix[m.at + i] = es.ipix[from + i]; }
+    }
+}
+// Brings an animated picture to a time since its start. Gives the time of its next frame, or -1 when it stays. Its file is in es.isrc.
+fn reel_run(es: Es&, reel: Reel&, time: i64) -> i64 {
+    let png = src_is(es, 1, "PNG\r\n");
+    loop {
+        if reel.frame > 0 {
+            if reel.wait < 0 { return -1; }
+            if reel.since + reel.wait > time { return reel.since + reel.wait; }
+            reel.since += reel.wait;
+        }
+        let more = if png { png_step(es, reel) } else { gif_step(es, reel) };
+        if more {
+            // Frames that say they are shorter than this aren't meant to be.
+            if reel.wait <= 10 { reel.wait = 100; }
+            reel.frame += 1;
+            continue;
+        }
+        if reel.frame <= 1 { reel.wait = -1; if reel.frame == 0 { reel.frame = 1; } return -1; }
+        // The last frame stays when it has been shown often enough.
+        reel.round += 1;
+        if reel.shows > 0 && reel.round >= reel.shows { reel.wait = -1; return -1; }
+        let all = reel.since - reel.start;
+        if all > 0 && time > reel.since + all {
+            var skip = (time - reel.since) / all;
+            if reel.shows > 0 { skip = min(skip, reel.shows - reel.round - 1); }
+            reel.since += skip * all; reel.round += skip;
+        }
+        reel.start = reel.since;
+        reel_clear(es, reel);
+    }
+}
+fn reel_clear(es: Es&, reel: Reel&) {
+    let m = es.imgs[reel.now];
+    for i in m.w * m.h * 4 { es.ipix[m.at + i] = 0; }
+    reel.at = 0; reel.drop = 0; reel.frame = 0; reel.clear = -1;
 }
 
 // --------------------------------------------------------------------- GIF
 fn gif_decode(es: Es&, reuse: i64, target: i64) -> i64 {
-    let n = es.isrc.len;
-    if n < 14 { return -1; }
+    es.img_moves = false;
+    if es.isrc.len < 14 { return -1; }
     let w = le16(es, 6); let h = le16(es, 8);
     if w < 1 || h < 1 || w * h > 100000000 { return -1; }
-    let flags = es.isrc[10] as i64;
-    var at: i64 = 13;
-    var pal: i64 = -1;
-    var pal_n: i64 = 0;
-    if (flags & 128) != 0 { pal = at; pal_n = 2 << (flags & 7); at += 3 * pal_n; }
-    let global_pal = pal; let global_n = pal_n;
-    var clear_ix: i64 = -1;
-    var disposal = 0;
-    var frame = 0;
-    var saved: u8[>..] = [];
     let id = img_new(es, w, h, reuse);
-    let out_ = es.imgs[id].at;
+    var reel = Reel { now: id, at: 0, shows: -1 };
+    for i in target + 1 {
+        if !gif_step(es, reel) { return if target == 0 { id } else { -1 }; }
+        reel.frame += 1;
+    }
+    // Something follows the first frame other than the end.
+    es.img_moves = reel.at + 10 < es.isrc.len && es.isrc[reel.at] != 0x3B;
+    return id;
+}
+// Reads the next frame of a GIF into its picture. False at the end.
+fn gif_step(es: Es&, reel: Reel&) -> bool {
+    let n = es.isrc.len;
+    let w = es.imgs[reel.now].w; let h = es.imgs[reel.now].h;
+    if n < 14 || le16(es, 6) != w || le16(es, 8) != h { return false; }
+    let flags = es.isrc[10] as i64;
+    var pal: i64 = -1; var pal_n: i64 = 0;
+    if (flags & 128) != 0 { pal = 13; pal_n = 2 << (flags & 7); }
+    if reel.at == 0 {
+        reel.at = 13 + 3 * pal_n;
+        if reel.shows < 0 { reel.shows = 1; }
+    }
+    var at = reel.at;
+    var clear_ix: i64 = -1; var drop: i64 = 0; var wait: i64 = 0;
     while at < n {
         let k = es.isrc[at] as i64;
         if k == 0x21 && at + 2 < n {
             if es.isrc[at + 1] == 0xF9 && at + 7 < n {
                 let mode = es.isrc[at + 3] as i64;
-                disposal = (mode >> 2) & 7;
-                if (mode & 1) != 0 { clear_ix = es.isrc[at + 6] as i64; }
+                drop = (mode >> 2) & 7;
+                clear_ix = if (mode & 1) != 0 { es.isrc[at + 6] as i64 } else { -1 };
+                wait = le16(es, at + 4) * 10;
+            }
+            else if es.isrc[at + 1] == 0xFF && at + 18 < n && (src_is(es, at + 3, "NETSCAPE2.0") || src_is(es, at + 3, "ANIMEXTS1.0")) && es.isrc[at + 14] == 3 && es.isrc[at + 15] == 1 {
+                let more = le16(es, at + 16);
+                reel.shows = if more == 0 { 0 } else { more + 1 };
             }
             at += 2;
             while at < n && es.isrc[at] != 0 { at += (es.isrc[at] as i64) + 1; }
             at += 1;
             continue;
         }
-        if k != 0x2C || at + 10 >= n { break; }
+        if k != 0x2C || at + 10 >= n { return false; }
         let fx = le16(es, at + 1); let fy = le16(es, at + 3); let fw = le16(es, at + 5); let fh = le16(es, at + 7);
         let ff = es.isrc[at + 9] as i64;
         at += 10;
-        pal = global_pal; pal_n = global_n;
         if (ff & 128) != 0 { pal = at; pal_n = 2 << (ff & 7); at += 3 * pal_n; }
-        if at >= n { break; }
+        if at >= n { return false; }
         let min_code = es.isrc[at] as i64;
         at += 1;
         es.itmp.clear();
@@ -276,7 +459,7 @@ fn gif_decode(es: Es&, reuse: i64, target: i64) -> i64 {
             for i in l { if at + 1 + i < n { es.itmp.push(es.isrc[at + 1 + i]); } }
             at += l + 1;
         }
-        if min_code > 11 { break; }
+        if min_code > 11 { return false; }
         // the dictionary: each code's prefix and last byte
         let clear_code = 1 << min_code;
         es.lz_pre.clear(); es.lz_byte.clear();
@@ -313,11 +496,12 @@ fn gif_decode(es: Es&, reuse: i64, target: i64) -> i64 {
             }
             old = code;
         }
+        reel_drop(es, reel);
+        reel.at = at + 1; reel.wait = wait; reel.drop = drop; reel.clear = clear_ix;
+        reel.x = fx; reel.y = fy; reel.w = fw; reel.h = fh;
+        reel_keep(es, reel);
+        let out_ = es.imgs[reel.now].at;
         var i: i64 = 0;
-        if frame < target && disposal == 3 {
-            saved.clear();
-            saved.append(es.ipix[out_..out_ + 4 * w * h]);
-        }
         let starts: i64[4] = [0, 4, 2, 1]; let steps: i64[4] = [8, 8, 4, 2];
         var passes: i64 = 1;
         if (ff & 64) != 0 { passes = 4; }
@@ -329,28 +513,15 @@ fn gif_decode(es: Es&, reuse: i64, target: i64) -> i64 {
                     if i >= es.idat.len { break; }
                     let v = es.idat[i] as i64;
                     i += 1;
-                    if v == clear_ix || fx + x >= w || fy + y >= h || v >= pal_n { continue; }
+                    if v == reel.clear || fx + x >= w || fy + y >= h || v >= pal_n { continue; }
                     put_px(es, out_ + ((fy + y) * w + fx + x) * 4, es.isrc[pal + v * 3] as i64, es.isrc[pal + v * 3 + 1] as i64, es.isrc[pal + v * 3 + 2] as i64, 255);
                 }
                 y += step;
             }
         }
-        if frame == target { return id; }
-        // Composite only up to the requested image. Disposal applies
-        // after showing this frame, before drawing the next one.
-        if disposal == 2 {
-            for y in max(0, min(fh, h - fy)) { for x in max(0, min(fw, w - fx)) {
-                put_px(es, out_ + ((fy + y) * w + fx + x) * 4, 0, 0, 0, 0);
-            } }
-        } else if disposal == 3 {
-            for j in saved.len { es.ipix[out_ + j] = saved[j]; }
-        }
-        at += 1;
-        frame += 1;
-        clear_ix = -1;
-        disposal = 0;
+        return true;
     }
-    return if target == 0 { id } else { -1 };
+    return false;
 }
 
 // -------------------------------------------------------------------- JPEG
@@ -653,8 +824,169 @@ fn clamp8(v: f64) -> i64 { return max(0.0, min(255.0, v + 0.5)) as! i64; }
 
 // The image in es.isrc, or -1 when it is no kind known here.
 fn image_decode(es: Es&, reuse: i64) -> i64 {
-    return image_decode_frame(es, reuse, 0, false);
+    icc_find(es);
+    let id = image_decode_frame(es, reuse, 0, false);
+    if id >= 0 && es.icc.len > 0 { icc_apply(es, id); }
+    es.icc.clear();
+    return id;
 }
+
+// ---------------------------------------------------------- colour profiles
+// Most a file's profile may take, unpacked.
+const ICC_MOST: i64 = 1048576;
+// Takes the ICC profile of the file in es.isrc into es.icc.
+fn icc_find(es: Es&) {
+    es.icc.clear();
+    let n = es.isrc.len;
+    if src_is(es, 1, "PNG\r\n") {
+        var at: i64 = 8;
+        while at + 12 <= n {
+            let len = be32(es, at); let body = at + 8;
+            // How the colours are coded wins over a profile.
+            if len < 0 || body + len > n || src_is(es, at + 4, "IDAT") { return; }
+            if src_is(es, at + 4, "cICP") { es.icc.clear(); return; }
+            if src_is(es, at + 4, "iCCP") {
+                var z = body; let end = body + len;
+                while z < end && es.isrc[z] != 0 { z += 1; }
+                z += 2;
+                if end - z >= 6 && (es.isrc[z] & 15) == 8 && be16(es, z) % 31 == 0 && (es.isrc[z + 1] & 32) == 0 {
+                    es.idat.clear();
+                    if inflate_until(es, z + 2, end - 4, ICC_MOST) >= 0 { es.icc.append(es.idat[..]); }
+                    es.idat.clear();
+                }
+            }
+            at = body + len + 4;
+        }
+    } else if n > 4 && es.isrc[0] == 0xFF && es.isrc[1] == 0xD8 {
+        var at: i64 = 2;
+        while at + 4 <= n && es.isrc[at] == 0xFF {
+            let m = es.isrc[at + 1];
+            if m == 0xFF { at += 1; continue; }
+            if m == 0xDA || m == 0xD9 { return; }
+            let end = at + 2 + be16(es, at + 2);
+            if end > n || end < at + 4 { return; }
+            if m == 0xE2 && at + 18 <= end && src_is(es, at + 4, "ICC_PROFILE\0") && es.icc.len < ICC_MOST { es.icc.append(es.isrc[at + 18..end]); }
+            at = end;
+        }
+    } else if src_is(es, 0, "RIFF") && src_is(es, 8, "WEBP") {
+        var at: i64 = 12;
+        while at + 8 <= n {
+            let len = (es.isrc[at + 4] as i64) + (es.isrc[at + 5] as i64) * 256 + (es.isrc[at + 6] as i64) * 65536 + (es.isrc[at + 7] as i64) * 16777216;
+            if at + 8 + len > n { return; }
+            if src_is(es, at, "ICCP") { if len <= ICC_MOST { es.icc.append(es.isrc[at + 8..at + 8 + len]); } return; }
+            at += 8 + len + (len & 1);
+        }
+    }
+}
+fn icc_word(es: const Es&, at: i64) -> i64 {
+    if at < 0 || at + 4 > es.icc.len { return 0; }
+    return (es.icc[at] as i64) * 16777216 + (es.icc[at + 1] as i64) * 65536 + (es.icc[at + 2] as i64) * 256 + (es.icc[at + 3] as i64);
+}
+fn icc_half(es: const Es&, at: i64) -> i64 { return icc_word(es, at) >> 16; }
+fn icc_fixed(es: const Es&, at: i64) -> f64 {
+    let v = icc_word(es, at);
+    return (if v >= 2147483648 { v - 4294967296 } else { v }) as f64 / 65536.0;
+}
+// Where a tag's data is, or -1.
+fn icc_tag(es: const Es&, name: i64) -> i64 {
+    for i in min(200, icc_word(es, 128)) {
+        let at = 132 + i * 12;
+        if icc_word(es, at) == name {
+            let to = icc_word(es, at + 4);
+            return if to + 12 <= es.icc.len { to } else { -1 };
+        }
+    }
+    return -1;
+}
+// How bright each of the 256 values of a channel is, by the curve at `at`.
+fn icc_curve(es: const Es&, at: i64, out: f64[256]&) -> bool {
+    if at < 0 { return false; }
+    let kind = icc_word(es, at);
+    if kind == 0x63757276 {
+        let n = icc_word(es, at + 8);
+        if n > 1 && at + 12 + n * 2 > es.icc.len { return false; }
+        for i in 256 {
+            let x = (i as f64) / 255.0;
+            if n == 0 { out[i] = x; }
+            else if n == 1 { out[i] = m_pow(x, (icc_half(es, at + 12) as f64) / 256.0); }
+            else {
+                let p = x * ((n - 1) as f64);
+                let k = min(n - 2, p as! i64);
+                let a = icc_table(es, at + 12, k); let b = icc_table(es, at + 12, k + 1);
+                out[i] = (a + (b - a) * (p - (k as f64))) / 65535.0;
+            }
+        }
+        return true;
+    }
+    if kind != 0x70617261 { return false; }
+    let form = icc_half(es, at + 8);
+    if form > 4 { return false; }
+    let count: i64[5] = [1, 3, 4, 5, 7];
+    if at + 12 + count[form] * 4 > es.icc.len { return false; }
+    var v: f64[7] = [1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+    for i in count[form] { v[i] = icc_fixed(es, at + 12 + i * 4); }
+    if form == 1 || form == 2 {
+        // Below -b/a it's the constant.
+        if v[1] == 0.0 { return false; }
+        v[4] = -v[2] / v[1];
+        let c = if form == 2 { v[3] } else { 0.0 };
+        v[3] = 0.0; v[5] = c; v[6] = c;
+    }
+    for i in 256 {
+        let x = (i as f64) / 255.0;
+        out[i] = if form == 0 { m_pow(x, v[0]) } else if x >= v[4] { m_pow(max(0.0, v[1] * x + v[2]), v[0]) + v[5] } else { v[3] * x + v[6] };
+    }
+    return true;
+}
+fn icc_table(es: const Es&, at: i64, i: i64) -> f64 { return ((es.icc[at + i * 2] as i64) * 256 + (es.icc[at + i * 2 + 1] as i64)) as f64; }
+// Takes a picture's colours from those of its profile to sRGB.
+fn icc_apply(es: Es&, id: i64) {
+    let space = icc_word(es, 16);
+    if es.icc.len < 144 || icc_word(es, 36) != 0x61637370 || icc_word(es, 20) != 0x58595A20 { return; }
+    var red: f64[256] = [0.0; 256]; var green: f64[256] = [0.0; 256]; var blue: f64[256] = [0.0; 256];
+    var m: f64[9] = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+    if space == 0x47524159 {
+        if !icc_curve(es, icc_tag(es, 0x6B545243), red) { return; }
+        green = red; blue = red;
+    } else if space == 0x52474220 {
+        if !icc_curve(es, icc_tag(es, 0x72545243), red) || !icc_curve(es, icc_tag(es, 0x67545243), green) || !icc_curve(es, icc_tag(es, 0x62545243), blue) { return; }
+        let names: i64[3] = [0x7258595A, 0x6758595A, 0x6258595A];
+        // From the profile's white (D50) to the primaries of sRGB.
+        let back: f64[9] = [3.1341359, -1.6172206, -0.4906860, -0.9787684, 1.9161415, 0.0334540, 0.0719453, -0.2289914, 1.4052427];
+        for i in 3 {
+            let at = icc_tag(es, names[i]);
+            if at < 0 || at + 20 > es.icc.len { return; }
+            for j in 3 {
+                var sum = 0.0;
+                for k in 3 { sum += back[j * 3 + k] * icc_fixed(es, at + 8 + k * 4); }
+                m[j * 3 + i] = sum;
+            }
+        }
+    } else { return; }
+    let pic = es.imgs[id];
+    // Leave a picture that is in sRGB, or nearly, as it is.
+    var same = true;
+    for i in 9 { if abs_f(m[i] - (if i % 4 == 0 { 1.0 } else { 0.0 })) > 0.003 { same = false; } }
+    for i in 256 { if abs_i(wide_coded(red[i]) - i) > 1 || abs_i(wide_coded(green[i]) - i) > 1 || abs_i(wide_coded(blue[i]) - i) > 1 { same = false; } }
+    if same { return; }
+    var last: i64 = -1;
+    var r: i64 = 0; var g: i64 = 0; var b: i64 = 0;
+    // The coded value of 4096 steps of brightness, by its root.
+    var coded: u8[4097] = [0; 4097];
+    for i in 4097 { let v = (i as f64) / 4096.0; coded[i] = wide_coded(v * v) as! u8; }
+    for i in pic.w * pic.h {
+        let at = pic.at + i * 4;
+        let r0_ = es.ipix[at] as i64; let g0_ = es.ipix[at + 1] as i64; let b0_ = es.ipix[at + 2] as i64;
+        let key = (r0_ * 256 + g0_) * 256 + b0_;
+        if key != last {
+            last = key;
+            let x = red[r0_]; let y = green[g0_]; let z = blue[b0_];
+            r = icc_step(m[0] * x + m[1] * y + m[2] * z); g = icc_step(m[3] * x + m[4] * y + m[5] * z); b = icc_step(m[6] * x + m[7] * y + m[8] * z);
+        }
+        es.ipix[at] = coded[r]; es.ipix[at + 1] = coded[g]; es.ipix[at + 2] = coded[b];
+    }
+}
+fn icc_step(v: f64) -> i64 { return if v > 0.0 { (min(1.0, sqrt(v)) * 4096.0 + 0.5) as! i64 } else { 0 }; }
 fn image_decode_frame(es: Es&, reuse: i64, index: i64, planar: bool) -> i64 {
     if src_is(es, 1, "PNG\r\n") { return png_decode(es, reuse, !planar); }
     if src_is(es, 0, "GIF8") { return gif_decode(es, reuse, index); }

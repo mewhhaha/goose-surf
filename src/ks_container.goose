@@ -83,7 +83,7 @@ fn contained(es: const Es&, st: i64) -> i64 {
         }
     }
     if s_kw(es, st, X_CONTENT_VISIBILITY) != W_VISIBLE { r = HOLD_LAYOUT | HOLD_PAINT | HOLD_STYLE; }
-    if s_kw(es, st, X_CONTAINER_TYPE) != W_NORMAL { r |= HOLD_STYLE; }
+    if cq_type(es, st) != 0 { r |= HOLD_STYLE; }
     if r & (HOLD_LAYOUT | HOLD_PAINT) == 0 { return r; }
     // The parts of a table other than its cells, and of ruby, have no
     // principal box of the kind that can be contained.
@@ -256,13 +256,16 @@ fn cq_unit(es: Es&, down: bool) -> f64 {
     es.node_dependent = true;
     es.cq_used = true;
     var n = es.cx_node;
-    if n >= 0 && !es.cq_self { n = flat_up(es, n); }
+    // What stands for a part of an element asks the element first.
+    let own = if es.cx_flow >= 0 { es.cx_flow } else { es.cx_st };
+    let over = if own >= 0 { es.styles[own].parent as i64 } else { -1 };
+    let part = over >= 0 && n >= 0 && es.styles[over].node == n as i32;
+    if n >= 0 && !es.cq_self && !part { n = flat_up(es, n); }
     while n >= 0 {
         let st = es.nodes[n].style;
         if st < 0 { break; }
-        var need: i64 = 1;
-        if down { need = 2; }
-        if cq_type(es, st) & need != 0 {
+        let kind = cq_type(es, st);
+        if kind == 3 || kind == 1 && down == (s_kw(es, st, X_WRITING_MODE) != W_HORIZONTAL_TB) {
             let at = dict_or(es.cq_at, n, -1);
             if at >= 0 { if down { return es.cq_list[at + 2] / 100.0; } return es.cq_list[at + 1] / 100.0; }
         }
@@ -311,11 +314,13 @@ fn cq_measure(es: Es&) -> bool {
         // physical gutter edges already account for the writing mode.
         let g = box_gutters(es, es.boxes[b]);
         now.push(n as f64);
-        now.push(max(0.0, es.boxes[b].w - hedge(es, b) - (g.l as f64) - (g.r as f64)));
-        now.push(max(0.0, es.boxes[b].h - vedge(es, b) - (g.t as f64) - (g.b as f64)));
+        let w, h = unfragmented_size(es, es.boxes[b]);
+        now.push(max(0.0, w - hedge(es, b) - (g.l as f64) - (g.r as f64)));
+        now.push(max(0.0, h - vedge(es, b) - (g.t as f64) - (g.b as f64)));
     }
     var same = now.len == es.cq_list.len;
-    if same { for x, i in now { if abs_f(x - es.cq_list[i]) > 0.001 { same = false; break; } } }
+    es.cq_first = -1;
+    if same { for x, i in now { if abs_f(x - es.cq_list[i]) > 0.001 { same = false; es.cq_first = i; break; } } }
     if same { return tried; }
     es.cq_list.clear();
     es.cq_at.clear();
@@ -342,6 +347,39 @@ recursive fn cq_holds(es: Es&, n: i64, c: i64, own: bool, beside: bool) -> bool 
     }
     return false;
 }
+// Can what stands from lo to hi be the conditions of an @container rule? What
+// is in their parentheses is not looked at.
+fn cq_fits(es: Es&, lo: i64, hi: i64) -> bool {
+    var p = lo;
+    loop {
+        let e = css_scan(es, p, hi, ',', -1, -1);
+        var sp = SelP { pos: p, end: e };
+        sp_ws(es, sp);
+        let save = sp.pos;
+        let name = sp_ident(es, sp, true);
+        let named = name >= 0 && sp_unit(es, sp, 0) != '(' && !str_eq_ascii(es, name, "not");
+        if named { sp_ws(es, sp); } else { sp.pos = save; }
+        if !named || sp.pos < e {
+            let at = sp.pos;
+            let word = sp_ident(es, sp, true);
+            var only = word >= 0 && sp_unit(es, sp, 0) != '(' && str_eq_ascii(es, word, "not");
+            if !only { sp.pos = at; }
+            loop {
+                sp_ws(es, sp);
+                let _f = sp_ident(es, sp, true);
+                if sp_unit(es, sp, 0) != '(' { return false; }
+                sp.pos = min(css_scan(es, sp.pos + 1, e, ')', -1, -1) + 1, e);
+                sp_ws(es, sp);
+                if sp.pos >= e { break; }
+                let join = sp_ident(es, sp, true);
+                if only || join < 0 || !str_eq_ascii(es, join, "and") && !str_eq_ascii(es, join, "or") { return false; }
+            }
+        }
+        if e >= hi { return true; }
+        p = e + 1;
+    }
+    return false;
+}
 fn units_have(es: const Es&, lo: i64, hi: i64, w: const u8[:]) -> bool {
     var i = lo;
     while i + w.len <= hi {
@@ -364,7 +402,9 @@ recursive fn cq_one(es: Es&, n: i64, lo: i64, hi: i64, own: bool, beside: bool) 
     var need_inline = false;
     var need_block = false;
     var need_both = false;
-    let style = units_have(es, sp.pos, hi, "style(") || units_have(es, sp.pos, hi, "anchored(");
+    let wants_roll = units_have(es, sp.pos, hi, "scroll-state(");
+    if wants_roll { es.roll_used = true; }
+    let style = wants_roll || units_have(es, sp.pos, hi, "style(") || units_have(es, sp.pos, hi, "anchored(");
     let wants_anchored = units_have(es, sp.pos, hi, "anchored(");
     if !style || units_have(es, sp.pos, hi, " and ") {
         if units_have(es, sp.pos, hi, "width") { need_w = true; }
@@ -387,7 +427,7 @@ recursive fn cq_one(es: Es&, n: i64, lo: i64, hi: i64, own: bool, beside: bool) 
             if need_inline || (!vert && need_w) || (vert && need_h) { need |= 1; }
             if need_block || (!vert && need_h) || (vert && need_w) { need |= 2; }
         }
-        let anc_ok = !wants_anchored || s_word(es, st, X_CONTAINER_TYPE, w_anchored);
+        let anc_ok = (!wants_anchored || s_word(es, st, X_CONTAINER_TYPE, w_anchored)) && (!wants_roll || s_word(es, st, X_CONTAINER_TYPE, atom(es, "scroll-state")));
         if (name < 0 || s_word(es, st, X_CONTAINER_NAME, name)) && cq_type(es, st) & need == need && anc_ok && !(beside && p == n && need != 0 && style_parent(es, n) >= 0) { break; }
         p = flat_up(es, p);
     }
@@ -396,17 +436,25 @@ recursive fn cq_one(es: Es&, n: i64, lo: i64, hi: i64, own: bool, beside: bool) 
         let text = css_text(es, sp.pos, hi);
         let vars = es.styles[es.nodes[p].style].vars;
         let full = css_subst(es, text, vars, true);
-        if full < 0 { return false; }
-        sp = SelP { pos: es.strs[full].start, end: es.strs[full].start + es.strs[full].len };
+        // What names no value makes only the part unknown that it is in.
+        if full >= 0 { sp = SelP { pos: es.strs[full].start, end: es.strs[full].start + es.strs[full].len }; }
     }
     let saved = es.sub_node;
     let saved_mq = es.mq_node;
     es.sub_node = p;
     es.mq_node = p;
+    let saved_flow = es.cx_flow;
+    es.cq_bad = false;
     let r = css_media_cond(es, sp);
+    es.cx_flow = saved_flow;
     es.mq_node = saved_mq;
     es.sub_node = saved;
-    return r == 1;
+    return r == 1 && !es.cq_bad;
+}
+// Does it name something of a container's size?
+fn cq_sized(es: const Es&, lo: i64, hi: i64) -> bool {
+    return units_have(es, lo, hi, "width") || units_have(es, lo, hi, "height") || units_have(es, lo, hi, "inline-size") ||
+        units_have(es, lo, hi, "block-size") || units_have(es, lo, hi, "aspect-ratio") || units_have(es, lo, hi, "orientation");
 }
 // What the container asked about has of a feature that is a range.
 fn cq_has(es: const Es&, name: const u16[:]) -> f64, bool {
@@ -600,12 +648,19 @@ recursive fn cq_operand(es: Es&, ctx: CssCond, lo: i64, hi: i64) -> f64, i64 {
     es.sib_used = used || es.sib_used;
     return v, dim;
 }
+// Something, and no "!" on its own.
+fn cq_operand_fits(es: const Es&, lo: i64, hi: i64) -> bool {
+    var any = false;
+    for i in lo..hi { if es.units[i] as i64 == '!' { return false; } if !is_css_space(es.units[i] as i64) { any = true; } }
+    return any;
+}
 recursive fn cq_range(es: Es&, ctx: CssCond, lo: i64, hi: i64, first: i64) -> i64 {
     let start, kind = cq_operand(es, ctx, lo, first);
     var x = start;
     var dx = kind;
     var op = first;
     var matched = true;
+    var fits = true; // can they be compared?
     for i in 2 {
         let c = es.units[op] as i64;
         if i > 0 && (c == '=' || c != es.units[first] as i64) { return 2; }
@@ -613,16 +668,29 @@ recursive fn cq_range(es: Es&, ctx: CssCond, lo: i64, hi: i64, first: i64) -> i6
         let equal = c != '=' && p < hi && es.units[p] as i64 == '=';
         if equal { p += 1; }
         let next = css_scan(es, p, hi, '<', '=', '>');
+        if !cq_operand_fits(es, lo, first) || !cq_operand_fits(es, p, next) { return 2; }
         let y, dy = cq_operand(es, ctx, p, next);
         // Only a zero without units can be taken as a length.
-        if dx < 0 || dy < 0 || dx != dy && !(dx == CQ_NUMBER && x == 0.0 && dy == CQ_LENGTH || dy == CQ_NUMBER && y == 0.0 && dx == CQ_LENGTH) { return 2; }
+        if dx < 0 || dy < 0 || dx != dy && !(dx == CQ_NUMBER && x == 0.0 && dy == CQ_LENGTH || dy == CQ_NUMBER && y == 0.0 && dx == CQ_LENGTH) { fits = false; }
         if !((equal || c == '=') && x == y || c == '<' && x < y || c == '>' && x > y) { matched = false; }
-        if next == hi { return css_yes(matched); }
+        if next == hi { return css_yes(matched && fits); }
         x = y;
         dx = dy;
         op = next;
     }
     return 2;
+}
+// Where a declaration's value ends, without "!important".
+fn cq_value_end(es: const Es&, lo: i64, hi: i64) -> i64 {
+    var p = hi;
+    while p > lo && is_css_space(es.units[p - 1] as i64) { p -= 1; }
+    let word: const u8[:] = "important";
+    if p - lo <= word.len { return hi; }
+    let at = p - word.len;
+    for i in word.len { if (es.units[at + i] as i64 | 32) != word[i] as i64 { return hi; } }
+    p = at;
+    while p > lo && is_css_space(es.units[p - 1] as i64) { p -= 1; }
+    return if p > lo && es.units[p - 1] as i64 == '!' { p - 1 } else { hi };
 }
 // The inside of style(): a condition of further parts, or a custom property.
 recursive fn cq_style(es: Es&, lo: i64, hi: i64, ctx: CssCond) -> i64 {
@@ -680,10 +748,12 @@ recursive fn cq_style(es: Es&, lo: i64, hi: i64, ctx: CssCond) -> i64 {
     if reg >= 0 && es.regs[reg].slot >= 0 { initial = es.cvars[es.regs[reg].slot].val; }
     if sp.pos >= hi { return css_yes(have >= 0 && (initial < 0 || !str_eq(es, have, initial))); }
     if sp_unit(es, sp, 0) != ':' { return 2; }
-    let text = css_text(es, sp.pos + 1, hi);
+    let end = cq_value_end(es, sp.pos + 1, hi);
+    if css_scan(es, sp.pos + 1, end, ';', -1, -1) < end { return 2; }
+    let text = css_text(es, sp.pos + 1, end);
     if !ctx.inline_if && css_has_random_any(es, text) { return 2; }
     var full = css_subst(es, text, ctx.vars, ctx.known);
-    if full < 0 { return 0; }
+    if full < 0 { return if ctx.inline_if { 0 } else { css_yes(have < 0) }; }
     if !ctx.inline_if && css_has_random_any(es, full) { return 2; }
     if ctx.inline_if && css_has_random(es, full) {
         let p = if es.rand_prop >= 0 { es.rand_prop } else { atom(es, "all") };
@@ -702,7 +772,16 @@ recursive fn cq_style(es: Es&, lo: i64, hi: i64, ctx: CssCond) -> i64 {
         if a < 0 { return 0; }
     }
     if a < 0 || have < 0 { return css_yes(a == have); }
-    let b = str_trim(es, have, true, true);
+    var b = str_trim(es, have, true, true);
+    if reg >= 0 && !str_eq(es, a, b) {
+        // What a value comes to can hang on its element, as light-dark() does.
+        if ctx.st >= 0 && match_syntax(es, str_trim(es, es.regs[reg].syntax, true, true)) == 7 {
+            let own = s_color_own(es, ctx.st);
+            return css_yes(col_text(es, a, own, ctx.st) == col_text(es, b, own, ctx.st));
+        }
+        let now = reg_value(es, ctx.st, b, es.regs[reg].syntax);
+        if now >= 0 { b = now; }
+    }
     return css_yes(str_eq(es, a, b));
 }
 fn cq_try_tactic(es: const Es&, w: i64) -> i64 {
@@ -800,6 +879,67 @@ fn cq_same_area(es: Es&, lo: i64, hi: i64) -> bool {
     }
     es.vt.resize(mark);
     return ok;
+}
+// What scroll-state() can ask of a container: four bits of what was noted of
+// it, one for each side from the top on, clockwise.
+const ROLL_STUCK: i64 = 0;
+const ROLL_ROOM: i64 = 4;    // it can be scrolled that way
+const ROLL_WENT: i64 = 8;    // the last relative scroll went that way
+const ROLL_SNAPPED: i64 = 12; // sides are axes here
+const ROLL_X: i64 = 10;
+const ROLL_Y: i64 = 5;
+// The side where a line starts, and the one where the first line is.
+fn roll_starts(es: const Es&, st: i64) -> i64, i64 {
+    let rtl = s_kw(es, st, X_DIRECTION) == W_RTL;
+    let axis = writing_axis(s_kw(es, st, X_WRITING_MODE));
+    if axis == 0 { return if rtl { 2 } else { 8 }, 1; }
+    return if rtl != (axis == 2) { 4 } else { 1 }, if axis > 0 { 8 } else { 2 };
+}
+fn roll_across(side: i64) -> i64 { return if side < 4 { side * 4 } else { side / 4 }; }
+recursive fn cq_roll(es: Es&, lo: i64, hi: i64, ctx: CssCond) -> i64 {
+    var sp = SelP { pos: lo, end: hi };
+    sp_ws(es, sp);
+    let start = sp.pos;
+    let w = sp_ident(es, sp, true);
+    let after = sp_unit(es, sp, 0);
+    sp_ws(es, sp);
+    if after == '(' || w >= 0 && str_eq_ascii(es, w, "not") && sp_unit(es, sp, 0) == '(' {
+        sp.pos = start;
+        let r = css_condition(es, sp, ctx);
+        if r < 0 { return 2; }
+        return r;
+    }
+    if w < 0 { return 2; }
+    var at: i64 = -1;
+    if str_eq_ascii(es, w, "stuck") { at = ROLL_STUCK; }
+    else if str_eq_ascii(es, w, "scrollable") { at = ROLL_ROOM; }
+    else if str_eq_ascii(es, w, "scrolled") { at = ROLL_WENT; }
+    else if str_eq_ascii(es, w, "snapped") { at = ROLL_SNAPPED; }
+    if at < 0 { return 2; }
+    let has = (dict_or(es.rolls, es.mq_node, 0) >> at) & 15;
+    if sp.pos >= hi { return css_yes(has != 0); }
+    if sp_unit(es, sp, 0) != ':' { return 2; }
+    sp.pos += 1;
+    sp_ws(es, sp);
+    let v = sp_ident(es, sp, true);
+    sp_ws(es, sp);
+    if v < 0 || sp.pos < hi { return 2; }
+    if v == W_NONE { return css_yes(has == 0); }
+    let line, first = roll_starts(es, ctx.st);
+    let across = str_eq_ascii(es, v, "x") || str_eq_ascii(es, v, if line == 2 || line == 8 { "inline" } else { "block" });
+    let axis = across || str_eq_ascii(es, v, "y") || str_eq_ascii(es, v, "inline") || str_eq_ascii(es, v, "block");
+    if axis { return if at == ROLL_STUCK { 2 } else { css_yes(has & (if across { ROLL_X } else { ROLL_Y }) != 0) }; }
+    if at == ROLL_SNAPPED { return if str_eq_ascii(es, v, "both") { css_yes(has == 15) } else { 2 }; }
+    var side: i64 = 0;
+    if str_eq_ascii(es, v, "top") { side = 1; }
+    else if str_eq_ascii(es, v, "right") { side = 2; }
+    else if str_eq_ascii(es, v, "bottom") { side = 4; }
+    else if str_eq_ascii(es, v, "left") { side = 8; }
+    else if str_eq_ascii(es, v, "inline-start") { side = line; }
+    else if str_eq_ascii(es, v, "inline-end") { side = roll_across(line); }
+    else if str_eq_ascii(es, v, "block-start") { side = first; }
+    else if str_eq_ascii(es, v, "block-end") { side = roll_across(first); }
+    return if side == 0 { 2 } else { css_yes(has & side != 0) };
 }
 recursive fn cq_anchored(es: Es&, lo: i64, hi: i64, st: i64) -> i64 {
     if !s_word(es, st, X_CONTAINER_TYPE, atom(es, "anchored")) { return 2; }
@@ -905,7 +1045,7 @@ recursive fn css_supports(es: Es&, lo: i64, hi: i64) -> bool {
                 sp_ws(es, nsp);
                 let feat = sp_ident(es, nsp, true);
                 sp_ws(es, nsp);
-                ok = feat >= 0 && nsp.pos == e && str_eq_ascii(es, feat, "single-axis-scroll-container");
+                ok = feat >= 0 && nsp.pos == e && (str_eq_ascii(es, feat, "single-axis-scroll-container") || str_eq_ascii(es, feat, "anchor-position-follows-transforms"));
             }
         }
         else { ok = css_supports_part(es, a, e); }

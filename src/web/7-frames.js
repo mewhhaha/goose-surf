@@ -67,6 +67,8 @@ K.homeOf = d => {
   for (const f of frames.values()) { const k = f[INNER]?.homeOf(d); if (k) return k; }
   return null;
 };
+// The same for a document anywhere in this process's pages.
+K.keeperOf = d => { let k = K; while (k.frameParent?.homeOf) k = k.frameParent; return k.homeOf(d); };
 K.checkChildMedia = () => { for (const f of frames.values()) f[INNER]?.checkMedia?.(); };
 K.top = () => (K.remoteParent ? embedder.top() : K.frameParent ? K.frameParent.top() : K.inFrame ? windowFor('top', '') : G);
 // Child windows below a remote frame, in browsing context creation order.

@@ -11,7 +11,7 @@ import ks_filter;
 struct Grad { k: i64, rep: bool, x: f64, y: f64, dx: f64, dy: f64, space: i64 = -1, hue: i64 = 0 }
 // A picture: k 0 nothing, 1 pixels, 2 an SVG, 3 a gradient.
 // Its own size and the ratio of them are 0 where it has none.
-struct Pic { k: i64, img: i64 = -1, node: i64 = -1, w: f64 = 0.0, h: f64 = 0.0, r: f64 = 0.0 }
+struct Pic { k: i64, img: i64 = -1, node: i64 = -1, w: f64 = 0.0, h: f64 = 0.0, r: f64 = 0.0, view: i64 = -1 }
 struct View { x: f64, y: f64, s: f64, w: i64, h: i64, was: bool, fb: i64, la: i64, x0: i64, y0: i64, x1: i64, y1: i64, clip: i64, round: bool }
 
 const D_PI: f64 = 3.14159265358979323846;
@@ -828,6 +828,11 @@ fn filter_image(es: Es&, t: VTok, source: i64) -> i64 {
     }
     return -1;
 }
+fn url_is_local(es: const Es&, t: VTok) -> bool {
+    var lo = t.lo;
+    while lo < t.hi && (is_css_space(es.units[lo] as i64) || es.units[lo] as i64 == '"' || es.units[lo] as i64 == '\'') { lo += 1; }
+    return lo >= t.hi || es.units[lo] as i64 == '#';
+}
 fn filter_ref(es: Es&, t: VTok, source: i64) -> i64 {
     let image = filter_image(es, t, source);
     if image < 0 { return svg_ref(es, es.flt.n, t.lo, t.hi); }
@@ -857,9 +862,11 @@ fn css_want(es: Es&, s: i64, source: i64) {
     for i in mark..end {
         let t = es.vt[i];
         if t.t != VT_FUNC { continue; }
+        if css_light_image(es, t) { es.lit_any = true; es.col_any = true; }
         if str_eq_ascii(es, t.s, "url") || str_eq_ascii(es, t.s, "src") { css_img(es, t.lo, t.hi, source); }
         else if css_is_set(es, t) {
             let pick, density = set_choice(es, t);
+            if css_light_image(es, pick) { es.lit_any = true; es.col_any = true; }
             if pick.t == VT_STR || (pick.t == VT_FUNC && str_eq_ascii(es, pick.s, "url")) { css_img(es, pick.lo, pick.hi, source); }
         }
     }
@@ -917,6 +924,12 @@ fn set_choice(es: Es&, t: VTok) -> VTok, f64 {
     es.vt.resize(mark);
     return best, at;
 }
+fn url_view(es: Es&, t: VTok, root: i64) -> i64 {
+    var hi = t.hi;
+    while hi > t.lo && (is_css_space(es.units[hi - 1] as i64) || es.units[hi - 1] as i64 == '"' || es.units[hi - 1] as i64 == '\'') { hi -= 1; }
+    for i in t.lo..hi { if es.units[i] as i64 == '#' { return if i + 1 < hi { svg_view_el(es, root, css_text(es, i + 1, hi)) } else { -1 }; } }
+    return -1;
+}
 fn pic_of(es: Es&, t0: VTok, for_layout: bool = false, st: i64 = -1, source: i64 = -1) -> Pic {
     var t = t0;
     var density = 1.0;
@@ -931,11 +944,19 @@ fn pic_of(es: Es&, t0: VTok, for_layout: bool = false, st: i64 = -1, source: i64
     let c = es.cssi[i];
     if c.how != 2 { return Pic { k: 0 }; }
     if c.img >= 0 {
-        let img = if st >= 0 && s_kw(es, st, X_IMAGE_ORIENTATION) == W_NONE { raw_image(es, c.img) } else { c.img };
+        let img = if st >= 0 && s_kw(es, st, X_IMAGE_ORIENTATION) == W_NONE { raw_image(es, c.img) } else { shown_image(es, c.img) };
         let w = es.imgs[img].w as f64; let h = es.imgs[img].h as f64;
         return Pic { k: 1, img: img, w: w / density, h: h / density, r: w / h };
     }
-    if c.node >= 0 { let w, h, r = svg_size(es, c.node); return Pic { k: 2, node: c.node, w: w / density, h: h / density, r: r }; }
+    if c.node >= 0 {
+        // A <view> of the file can say what part of it to show.
+        let was = es.svg_view_node;
+        es.svg_view_node = url_view(es, t, c.node);
+        let w, h, r = svg_size(es, c.node);
+        let view = es.svg_view_node;
+        es.svg_view_node = was;
+        return Pic { k: 2, node: c.node, w: w / density, h: h / density, r: r, view: view };
+    }
     return Pic { k: 0 };
 }
 // The colour of image m around (u, v), a pixel kx x ky of its own across;
@@ -994,7 +1015,7 @@ fn grad_parse(es: Es&, source: VTok, w: f64, h: f64, st: i64) -> Grad {
     css_tokens(es, t.lo, t.hi);
     let end = es.vt.len;
     // the first there is of containers may be here
-    if !es.cq_used { for j in mark..end { let d = es.vt[j]; if d.t == VT_DIM && d.s >= U_CQW && d.s <= U_CQMAX { es.cq_used = true; let _m = cq_measure(es); break; } } }
+    if !es.cq_used { for j in mark..end { let d = es.vt[j]; if d.t == VT_DIM && d.s >= U_CQI && d.s <= U_CQMAX { es.cq_used = true; let _m = cq_measure(es); break; } } }
     var e = mark;
     while e < end && !(es.vt[e].t == VT_CHAR && es.vt[e].s == ',') { e += 1; }
     var i = mark;
@@ -1320,7 +1341,7 @@ fn cells_filled(es: const Es&, b: i64) -> i64 {
     // A short row leaves uncovered slots even with no border spacing, and
     // cells of several rows or columns go beyond the one they start in.
     let sparse = es.tinfo[id].cells_n < es.tinfo[id].nc * es.tinfo[id].nr;
-    return if sparse || table_spacing(es, tbl) > 0.0 || table_rowspacing(es, tbl) > 0.0 { id } else { -1 };
+    return if sparse || es.border_shaped || table_spacing(es, tbl) > 0.0 || table_rowspacing(es, tbl) > 0.0 { id } else { -1 };
 }
 // Does image k of box b's background, or its colour with the last, move with
 // what is scrolled in the box?
@@ -1345,11 +1366,55 @@ fn clip_scrolled(es: Es&, b: i64, r: Rect, how: i64) {
     es.cy0 = max(es.cy0, r0(dev_y(es, p.y)) as! i64); es.cy1 = min(es.cy1, r0(dev_y(es, p.y + p.h)) as! i64);
 }
 // A box's background: its colour and images, in a shape.
-recursive fn draw_backgrounds(es: Es&, b: i64, s: const Shape&, r: Rect) {
+// What of a cell with a border-shape shows the background of its row or column:
+// a single shape's own outline, or the outer one of two.
+fn cell_shape(es: Es&, b: i64, r: Rect, plain: Shape) -> Shape {
+    var paths = border_paths(es, b, r);
+    paths.width = 0.0;
+    let outer, _inner, _side, ok = rounded_edges(es, es.boxes[b].st, paths);
+    return if ok { device_contour(es, outer) } else { plain };
+}
+fn background_blends(es: Es&, st: i64) -> bool {
+    let v = sv(es, st, X_BACKGROUND_BLEND_MODE);
+    if v.k == CV_KW { return blend_mode(es, v.s) != 0; }
+    if v.k != CV_STR { return false; }
+    for k in list_len(es, st, X_BACKGROUND_IMAGE) { if list_mode(es, st, k) != 0 { return true; } }
+    return false;
+}
+recursive fn draw_backgrounds(es: Es&, b: i64, s: const Shape&, r: Rect, apart: bool = false) {
     let st = es.boxes[b].st;
     let color = s_color(es, st, X_BACKGROUND_COLOR);
     let images = sv(es, st, X_BACKGROUND_IMAGE).k == CV_STR;
     if (color & 255) == 0 && !images { return; }
+    // Images blend with what is below them in the same background, never with
+    // what is behind the box.
+    if images && !apart && background_blends(es, st) &&
+       ((color & 255) != 255 || is_round(s) || named_box(es, st, X_BACKGROUND_CLIP, list_len(es, st, X_BACKGROUND_IMAGE) - 1) != 0) {
+        let x0 = max(es.cx0, floor(s.x0) as! i64); let y0 = max(es.cy0, floor(s.y0) as! i64);
+        let w = min(es.cx1, ceil_f(s.x1) as! i64) - x0; let h = min(es.cy1, ceil_f(s.y1) as! i64) - y0;
+        if w <= 0 || h <= 0 { return; }
+        let v = layer_open(es, x0, y0, w, h);
+        var in_ = s;
+        in_.x0 -= x0 as f64; in_.x1 -= x0 as f64; in_.y0 -= y0 as f64; in_.y1 -= y0 as f64;
+        // Cut to the text or the borders all at once, if all of it is.
+        let last = list_len(es, st, X_BACKGROUND_IMAGE) - 1;
+        let how = named_box(es, st, X_BACKGROUND_CLIP, last);
+        var alike = how >= 4;
+        for k in last { if named_box(es, st, X_BACKGROUND_CLIP, k) != how { alike = false; } }
+        if alike {
+            if (color & 255) != 0 { fill_shape(es, in_, color, 1.0); }
+            for k in last + 1 { draw_layer(es, st, b, false, last - k, in_, r, list_mode(es, st, last - k)); }
+            let v2 = layer_open(es, 0, 0, w, h);
+            if how != 5 { draw_text_mask(es, b, w, h); }
+            es.cx0 = 0; es.cy0 = 0; es.cx1 = w; es.cy1 = h;
+            if how >= 5 { draw_border_mask(es, b, in_, r); }
+            layer_close(es, v2);
+            for i in w * h { let a = es.la[es.la_at + i] as f64; let m = es.lay[i * 4 + 3] as f64; es.la[es.la_at + i] = (a * m / 255.0 + 0.5) as! u8; }
+        } else { draw_backgrounds(es, b, in_, r, true); }
+        layer_back(es, v);
+        layer_onto(es, x0, y0, w, h, 1.0, 0);
+        return;
+    }
     let bk = es.boxes[b].kind;
     if bk == BX_ROW || bk == BX_GROUP || bk == BX_COL {
         let id = cells_filled(es, b);
@@ -1382,6 +1447,7 @@ recursive fn draw_backgrounds(es: Es&, b: i64, s: const Shape&, r: Rect) {
                     if cx1 <= cx0 || cy1 <= cy0 { continue; }
                     es.cx0 = cx0; es.cy0 = cy0; es.cx1 = cx1; es.cy1 = cy1;
                     var whole = Shape { x0: cx0 as f64, y0: cy0 as f64, x1: cx1 as f64, y1: cy1 as f64 };
+                    if count == 0 && sv(es, q.st, X_BORDER_SHAPE).k == CV_STR { whole = cell_shape(es, cell, Rect { x: x, y: y, w: w, h: h }, whole); }
                     if lb_sl_n(es, es.boxes[b]) > 0 {
                         // each piece of it is drawn on its own
                         whole = Shape { x0: max(whole.x0, s.x0), y0: max(whole.y0, s.y0), x1: min(whole.x1, s.x1), y1: min(whole.y1, s.y1) };
@@ -1565,6 +1631,16 @@ fn axis_offset(es: Es&, st: i64, x: bool, a: VTok, last: VTok, fs: f64, free: f6
     }
     return if reverse { free - offset } else { offset };
 }
+// Where in the room that's left image k goes.
+fn one_place(es: Es&, st: i64, p: i64, k: i64, fs: f64, fw: f64, fh: f64, axes: bool) -> f64, f64 {
+    let lo, hi = list_at(es, st, p, k);
+    let mark = es.vt.len;
+    css_tokens(es, lo, hi);
+    let px, py = place_at(es, mark, es.vt.len, fs, fw, fh);
+    es.vt.resize(mark);
+    if !axes { return px, py; }
+    return background_axis(es, st, true, k, fw, px), background_axis(es, st, false, k, fh, py);
+}
 // One image of a background (or a mask), in shape s.
 recursive fn draw_layer(es: Es&, st: i64, b: i64, mask: bool, k: i64, s: const Shape&, r: Rect, mode: i64) {
     var base = X_BACKGROUND_IMAGE; var at_ = X_BACKGROUND_POSITION; var size_ = X_BACKGROUND_SIZE; var rep_ = X_BACKGROUND_REPEAT; var org_ = X_BACKGROUND_ORIGIN;
@@ -1581,7 +1657,7 @@ recursive fn draw_layer(es: Es&, st: i64, b: i64, mask: bool, k: i64, s: const S
     if pic.k == 0 { return; }
     // where it goes
     var area = if b < 0 { r } else { box_part(es, b, r, named_box(es, st, org_, k)) };
-    if !mask && list_is(es, st, X_BACKGROUND_ATTACHMENT, k, "fixed") && (b < 0 || bx_tf(es, b) < 0) { area = Rect { x: es.doc_sx, y: es.doc_sy, w: es.vw, h: es.vh }; }
+    if !mask && list_is(es, st, X_BACKGROUND_ATTACHMENT, k, "fixed") && (b < 0 || bx_tf(es, b) < 0 && !in_transform(es, b)) { area = Rect { x: es.doc_sx, y: es.doc_sy, w: es.vw, h: es.vh }; }
     let ax = r0(dev_x(es, area.x)); let ay = r0(dev_y(es, area.y));
     let w = r0(dev_x(es, area.x + area.w)) - ax; let h = r0(dev_y(es, area.y + area.h)) - ay;
     // how big a piece is
@@ -1640,6 +1716,9 @@ recursive fn draw_layer(es: Es&, st: i64, b: i64, mask: bool, k: i64, s: const S
     var ox = ax + (if axes { background_axis(es,st,true,k,fw,px) } else { px }) * z;
     var oy = ay + (if axes { background_axis(es,st,false,k,fh,py) } else { py }) * z;
     var stepx = tw; var stepy = th;
+    // Alone it goes by where the box really is.
+    if rx == 0 { let fx = (area.w * z - tw) / z; let at, _y = one_place(es, st, at_, k, fs, fx, fh, axes); ox = dev_x(es, area.x) + at * z; }
+    if ry == 0 { let fy = (area.h * z - th) / z; let _x, at = one_place(es, st, at_, k, fs, fw, fy, axes); oy = dev_y(es, area.y) + at * z; }
     if rx == 2 { let c = floor(w / tw + 0.0001); if c >= 2.0 { ox = ax; stepx = tw + (w - c * tw) / (c - 1.0); } else { rx = 0; } }
     if ry == 2 { let c = floor(h / th + 0.0001); if c >= 2.0 { oy = ay; stepy = th + (h - c * th) / (c - 1.0); } else { ry = 0; } }
     // whole pixels, where the size allows
@@ -1673,14 +1752,14 @@ fn draw_tiles(es: Es&, st: i64, pic: Pic, tok: VTok, s: const Shape&, ox: f64, o
         let gw = cut.iw * tw / cut.w / kx; let gh = cut.ih * th / cut.h / ky;
         lw = max(1, ceil_f(gw) as! i64);
         lh = max(1, ceil_f(gh) as! i64);
-        svg_tile(es, pic.node, lw, lh, gw, gh, st_zoom(es, st));
+        svg_tile(es, pic.node, lw, lh, gw, gh, st_zoom(es, st), pic.view, cut.iw, cut.ih);
     }
     else if pic.k == 3 { gr = grad_parse(es, tok, tw, th, st); if es.gstops.len == 0 { return; } }
     else if pic.k == 1 { m = es.imgs[pic.img]; kx = (m.w as f64) / tw; ky = (m.h as f64) / th; }
     else {
         lw = min(4000, ceil_f(tw) as! i64);
         lh = min(4000, ceil_f(th) as! i64);
-        svg_tile(es, pic.node, lw, lh, tw, th, st_zoom(es, st));
+        svg_tile(es, pic.node, lw, lh, tw, th, st_zoom(es, st), pic.view);
     }
     let near = s_says(es, st, X_IMAGE_RENDERING, "pixelated") || s_says(es, st, X_IMAGE_RENDERING, "crisp-edges");
     let round = is_round(s);
@@ -1821,7 +1900,7 @@ fn draw_tiles(es: Es&, st: i64, pic: Pic, tok: VTok, s: const Shape&, ox: f64, o
                 // nothing from beyond the slice
                 var su = cut.x + u * kx; var sv_ = cut.y + v * ky;
                 su = max(min(su, cut.x + cut.w - min(0.5, cut.w / 2.0)), cut.x + min(0.5, cut.w / 2.0)); sv_ = max(min(sv_, cut.y + cut.h - min(0.5, cut.h / 2.0)), cut.y + min(0.5, cut.h / 2.0));
-                let q, a = img_at(es, m, su, sv_, kx, ky, near && kx <= 1.0 && ky <= 1.0);
+                let q, a = img_at(es, m, su, sv_, kx, ky, near);
                 c = q; cov = cov * a;
             }
             else if cut.on {
@@ -1837,7 +1916,7 @@ fn draw_tiles(es: Es&, st: i64, pic: Pic, tok: VTok, s: const Shape&, ox: f64, o
                 else { c = grad_at(es, gr, u, v); }
                 cov = cov * ((c & 255) as f64) / 255.0;
             }
-            else if pic.k == 1 { let q, a = img_at(es, m, u * kx, v * ky, kx, ky, near && kx <= 1.0 && ky <= 1.0); c = q; cov = cov * a; }
+            else if pic.k == 1 { let q, a = img_at(es, m, u * kx, v * ky, kx, ky, near); c = q; cov = cov * a; }
             else {
                 let at = (min(lh - 1, floor(v) as! i64) * lw + min(lw - 1, floor(u) as! i64)) * 4;
                 c = ((es.lay[at] as i64) << 24) | ((es.lay[at + 1] as i64) << 16) | ((es.lay[at + 2] as i64) << 8) | 255;
@@ -2075,6 +2154,18 @@ fn own_rect(es: const Es&, b: i64) -> Rect {
     }
     if x1 < x0 { return Rect { x: q.ax, y: q.ay, w: 0.0, h: 0.0 }; }
     return Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+}
+fn first_piece(es: const Es&, b: i64) -> Rect {
+    let q = es.boxes[b];
+    let root = ifc_root(es, b);
+    if root >= 0 {
+        let x = es.boxes[root];
+        for i in x.f0..x.f0 + x.fn_ {
+            let f = es.frags[i];
+            if f.k == 2 && f.box == b { return Rect { x: q.ax + f.x, y: q.ay + f.y, w: f.w, h: f.h }; }
+        }
+    }
+    return own_rect(es, b);
 }
 // How far (x, y) is from a side of r, for circle() and its like.
 fn reach_of(es: const Es&, t: VTok, r: Rect, x: f64, y: f64, axis: i64) -> f64 {
@@ -2579,9 +2670,11 @@ recursive fn clip_cover(es: Es&, b: i64, dest: ClipTarget) -> bool {
     var word: i64 = -1;
     var f: i64 = -1;
     for i in mark..end { if es.vt[i].t == VT_IDENT { word = es.vt[i].s; } else if es.vt[i].t == VT_FUNC { f = i; } }
-    let r = ref_box(es, b, word);
+    let whole = ref_box(es, b, word);
+    // A shape goes by the first piece of an inline box, as in Chromium.
+    let r = if es.boxes[b].kind == BX_INLINE { reference_rect(es, b, first_piece(es, b), word) } else { whole };
     var done = false;
-    if f >= 0 && str_eq_ascii(es, es.vt[f].s, "url") { done = svg_clip(es, b, es.vt[f], r, dest); }
+    if f >= 0 && str_eq_ascii(es, es.vt[f].s, "url") { done = svg_clip(es, b, r, dest); }
     else if f >= 0 {
         let t = es.vt[f];
         let from = path_start(es);
@@ -2599,7 +2692,12 @@ recursive fn clip_cover(es: Es&, b: i64, dest: ClipTarget) -> bool {
         else if str_eq_ascii(es, word, "margin-box") {
             let x = es.boxes[b];
             s = Shape { x0: r0(dev_x(es, r.x)), y0: r0(dev_y(es, r.y)), x1: r0(dev_x(es, r.x + r.w)), y1: r0(dev_y(es, r.y + r.h)) };
-            if is_round(s0) { let g = shape_outset(s0, max(0.0, min(min(lb_mt(es, x), lb_mb(es, x)), min(lb_ml(es, x), lb_mr(es, x)))) * es.p_s); s.tl = g.tl; s.tr = g.tr; s.br = g.br; s.bl = g.bl; s.tlv = g.tlv; s.trv = g.trv; s.brv = g.brv; s.blv = g.blv; }
+            if is_round(s0) {
+                let z = es.p_s;
+                var g = shape_around(s0, lb_mt(es, x) * z, lb_mr(es, x) * z, lb_mb(es, x) * z, lb_ml(es, x) * z);
+                g.x0 = s.x0; g.y0 = s.y0; g.x1 = s.x1; g.y1 = s.y1;
+                s = g;
+            }
         }
         let from = path_start(es);
         es.pm = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
@@ -2611,15 +2709,18 @@ recursive fn clip_cover(es: Es&, b: i64, dest: ClipTarget) -> bool {
     return done;
 }
 // A clipPath element over a box of the page.
-fn svg_clip(es: Es&, b: i64, t: VTok, r: Rect, dest: ClipTarget) -> bool {
+fn svg_clip(es: Es&, b: i64, r: Rect, dest: ClipTarget) -> bool {
     let n = es.boxes[b].node;
     if n < 0 { return false; }
-    let c = svg_ref(es, n, t.lo, t.hi);
-    if c < 0 || !svg_is(es, c, "clipPath") { return false; }
+    let c = svg_clip_ref(es, n, es.boxes[b].st);
+    if c == -2 { es.cv_cov.resize(es.cv_cov.len + dest.w * dest.h, 0.0); return true; }
+    if c < 0 { return false; }
     let _f = path_start(es);
-    pm_mul(es, 1.0, 0.0, 0.0, 1.0, r.x, r.y);
-    es.svg_w = r.w; es.svg_h = r.h;
-    svg_clip_cover(es, c, Rect { x: 0.0, y: 0.0, w: r.w, h: r.h }, dest, 0);
+    // Its units are CSS pixels, before zoom.
+    let z = st_zoom(es, es.boxes[b].st);
+    pm_mul(es, z, 0.0, 0.0, z, r.x, r.y);
+    es.svg_w = r.w / z; es.svg_h = r.h / z;
+    svg_clip_cover(es, c, Rect { x: 0.0, y: 0.0, w: r.w / z, h: r.h / z }, dest, 0);
     return true;
 }
 
@@ -2637,11 +2738,17 @@ recursive fn mask_layer(es: Es&, b: i64, w: i64, h: i64) {
     var k = n - 1;
     while k >= 0 {
         let ref = mask_ref(es, es.boxes[b].node, st, k);
+        if ref < 0 && mask_loading(es, st, k) {
+            // Nothing is seen before all of the pictures are there.
+            for i in w * h { es.cv_cov[base + i] = 0.0; }
+            break;
+        }
         if ref >= 0 {
             let _f = path_start(es);
-            pm_mul(es, 1.0, 0.0, 0.0, 1.0, r.x, r.y);
-            es.svg_w = r.w; es.svg_h = r.h;
-            svg_mask_cover(es, ref, Rect { x: 0.0, y: 0.0, w: r.w, h: r.h }, w, h, 0);
+            let z = st_zoom(es, st);
+            pm_mul(es, z, 0.0, 0.0, z, r.x, r.y);
+            es.svg_w = r.w / z; es.svg_h = r.h / z;
+            svg_mask_cover(es, ref, Rect { x: 0.0, y: 0.0, w: r.w / z, h: r.h / z }, w, h, 0);
             let top = es.cv_cov.len - w * h;
             for i in w * h { let d = es.cv_cov[top + i]; es.lay[i * 4 + 3] = clamp8(d * 255.0) as! u8; }
             es.cv_cov.resize(top);
@@ -2662,6 +2769,18 @@ recursive fn mask_layer(es: Es&, b: i64, w: i64, h: i64) {
         k -= 1;
     }
     cover_layer(es, base, w * h);
+}
+fn mask_loading(es: Es&, st: i64, k: i64) -> bool {
+    let lo, hi = list_at(es, st, X_MASK_IMAGE, k);
+    let mark = es.vt.len;
+    css_tokens(es, lo, hi);
+    var is = false;
+    if es.vt.len > mark {
+        let t = es.vt[mark];
+        if t.t == VT_FUNC && str_eq_ascii(es, t.s, "url") && !url_is_local(es, t) { is = es.cssi[css_img(es, t.lo, t.hi, sv(es, st, X_MASK_IMAGE).source)].how < 2; }
+    }
+    es.vt.resize(mark);
+    return is;
 }
 // CSS boxes and SVG shapes composite the same stack, bottom layer first.
 fn mask_operation(es: const Es&, st: i64, k: i64, count: i64) -> i64 {
@@ -2687,7 +2806,19 @@ fn mask_ref(es: Es&, node: i64, st: i64, k: i64) -> i64 {
     let mark = es.vt.len;
     css_tokens(es, lo, hi);
     var r: i64 = -1;
-    if es.vt.len > mark { let t = es.vt[mark]; if t.t == VT_FUNC && str_eq_ascii(es, t.s, "url") && node >= 0 { r = svg_named(es, node, t.lo, t.hi); } }
+    if es.vt.len > mark { let t = es.vt[mark]; if t.t == VT_FUNC && str_eq_ascii(es, t.s, "url") && node >= 0 {
+        r = svg_named(es, node, t.lo, t.hi);
+        // Or a mask of another file, which is loaded as a picture.
+        if r < 0 {
+            var at = t.lo;
+            while at < t.hi && es.units[at] as i64 != '#' { at += 1; }
+            let i = if at > t.lo && at + 1 < t.hi { css_img(es, t.lo, t.hi, sv(es, st, X_MASK_IMAGE).source) } else { -1 };
+            if i >= 0 && es.cssi[i].how == 2 && es.cssi[i].node >= 0 {
+                r = svg_named(es, es.cssi[i].node, at, t.hi);
+                if r >= 0 && svg_is(es, r, "mask") { svg_style(es, r); } else { r = -1; }
+            }
+        }
+    } }
     es.vt.resize(mark);
     if !svg_mask_available(es, r) { return -1; }
     return r;
@@ -3162,7 +3293,8 @@ fn layer_ink(src: const u8[:], w: i64, h: i64) -> i64[4] {
 fn canvas_in_effects(es: Es&) -> bool {
     if es.root_box < 0 { return false; }
     let st = es.boxes[es.root_box].st;
-    return has_effects(es, st) && (s_num(es, st, X_OPACITY, 1.0) < 1.0 || s_kw(es, st, X_FILTER) != W_NONE);
+    return has_effects(es, st) && (s_num(es, st, X_OPACITY, 1.0) < 1.0 || s_kw(es, st, X_FILTER) != W_NONE ||
+        s_kw(es, st, X_CLIP_PATH) != W_NONE || s_kw(es, st, X_MASK_IMAGE) != W_NONE);
 }
 // Paint items lo..hi, all there is of box b, as one picture with its effects.
 recursive fn paint_effects(es: Es&, b: i64, lo: i64, hi: i64) {
@@ -3602,6 +3734,7 @@ fn backdrop(es: Es&, b: i64) {
     es.flt = saved;
     let cbase = es.cv_cov.len;
     if clip_cover(es, b, ClipTarget { w: w, h: h }) { cover_layer(es, cbase, w * h); }
+    mask_layer(es, b, w, h);
     let fx = x0 as f64; let fy = y0 as f64;
     let fade = s_num(es, q.st, X_OPACITY, 1.0);
     var flut: u8[256] = [0; 256];

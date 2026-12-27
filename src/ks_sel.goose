@@ -35,6 +35,7 @@ const PS_ENABLED: i64 = 5; const PS_FOCUS: i64 = 6; const PS_FOCUS_WITHIN: i64 =
 const PS_ACTIVE: i64 = 9; const PS_LINK: i64 = 10; const PS_NEVER: i64 = 11; const PS_REQUIRED: i64 = 12;
 const PS_OPTIONAL: i64 = 13; const PS_READ_ONLY: i64 = 14; const PS_READ_WRITE: i64 = 15; const PS_PLACEHOLDER: i64 = 16;
 const PS_SCOPE: i64 = 17; const PS_INDETERMINATE: i64 = 18; const PS_ALWAYS: i64 = 19; const PS_OPEN: i64 = 20; const PS_BASE: i64 = 45; const PS_THE_BUTTON: i64 = 46; const PS_LIST: i64 = 47;
+const PS_FULLSCREEN: i64 = 59;
 const PS_VALID: i64 = 21; const PS_INVALID: i64 = 22; const PS_DEFINED: i64 = 23; const PS_POPOVER: i64 = 24;
 const PS_DEFAULT: i64 = 25; const PS_IN_RANGE: i64 = 26; const PS_OUT_RANGE: i64 = 27; const PS_TOOL: i64 = 28; const PS_TARGET: i64 = 29; const PS_MODAL: i64 = 30; const PS_FOCUS_VISIBLE: i64 = 31;
 const PS_USER_VALID: i64 = 32; const PS_USER_INVALID: i64 = 33; const PS_VISITED: i64 = 34;
@@ -538,8 +539,8 @@ fn pseudo_id(es: const Es&, n: i64) -> i64 {
     if str_eq_ascii(es, n, "user-invalid") { return PS_USER_INVALID; }
     if str_eq_ascii(es, n, "invalid") { return PS_INVALID; }
     if str_eq_ascii(es, n, "visited") { return PS_VISITED; }
-    if str_eq_ascii(es, n, "fullscreen")
-        || str_eq_ascii(es, n, "autofill") { return PS_NEVER; }
+    if str_eq_ascii(es, n, "fullscreen") || str_eq_ascii(es, n, "-webkit-full-screen") { return PS_FULLSCREEN; }
+    if str_eq_ascii(es, n, "autofill") || str_eq_ascii(es, n, "-webkit-autofill") { return PS_NEVER; }
     if str_eq_ascii(es, n, "tool-form-active") || str_eq_ascii(es, n, "tool-submit-active") { return PS_TOOL; }
     if str_eq_ascii(es, n, "target") { return PS_TARGET; }
     if str_eq_ascii(es, n, "target-current") { return PS_MARK_CURRENT; }
@@ -914,7 +915,7 @@ recursive fn sel_parse_complex(es: Es&, sp: SelP&, nested: bool, relative: bool)
                 sp_simple(es, SK_ATTR, nm, op, val, flags + orig * 256);
                 spec += 1000;
             }
-            else if u == '&' { sp.pos += 1; sp_simple(es, SK_PSEUDO, PS_SCOPE, 0, 0, 0); spec += 1000; }
+            else if u == '&' { sp.pos += 1; sp_simple(es, SK_PSEUDO, PS_SCOPE, 0, 0, 0); }
             else if u == ':' {
                 sp.pos += 1;
                 let dbl = sp_unit(es, sp, 0) == ':';
@@ -1951,8 +1952,10 @@ fn sel_pseudo(es: Es&, n: i64, id: i64, scope: i64) -> bool {
             return v >= 0 && str_eq(es, v, t);
         },
         PS_DEFINED => { return es.nodes[n].ns != 0 || !has_dash(es, nm) || es.protos.contains(nm); },
-        PS_POPOVER => { return (es.nodes[n].state & 256) != 0; },
+        PS_POPOVER => { return (es.nodes[n].state & 768) == 256; },
         PS_MODAL => { return (es.nodes[n].state & 512) != 0; },
+        // Shown as a popover and modal at once, which nothing else can be.
+        PS_FULLSCREEN => { return (es.nodes[n].state & 768) == 768; },
         // A dialog that was modal, until its overlay has gone.
         PS_TOP => {
             if (es.nodes[n].state & 512) != 0 { return true; }
@@ -2045,8 +2048,8 @@ fn is_submit(es: Es&, n: i64) -> bool {
 }
 fn str_number(es: Es&, id: i64) -> f64, bool {
     if id < 0 { return 0.0, false; }
-    let v, ok = to_number(es, v_str(id));
-    return v, ok && v == v && es.strs[id].len > 0;
+    let v = units_to_num(str_units(es, id));
+    return v, v == v && es.strs[id].len > 0;
 }
 // 0 no range, 1 in it, 2 outside.
 fn sel_range(es: Es&, n: i64) -> i64 {
@@ -2456,7 +2459,8 @@ fn part_exposed_host(es: Es&, n: i64, target_root: i64, want: i64) -> i64 {
     if part_attr < 0 { return -1; }
     var host = nd_host(es, node_root(es, n));
     if host < 0 { return -1; }
-    if node_root(es, host) == target_root {
+    // The sheets of the tree the part is in reach it from :host.
+    if node_root(es, host) == target_root || node_root(es, n) == target_root {
         if has_word(es, part_attr, want, false) { return host; }
         return -1;
     }
@@ -2587,13 +2591,13 @@ recursive fn sel_complex(es: Es&, n: i64, c: i64, i: i64, scope: i64) -> bool {
     if comb == 'p' {
         let host = if part_host >= 0 { part_host } else { nd_host(es, node_root(es, n)) };
         es.part_matched_host = host as i32;
-        return host >= 0 && (sel_complex(es, host, c, i + 1, scope) || (ever_parsed_host && sel_hosts(es, c, i + 1) && host_fit(es, host, c, i + 1, scope) == 1));
+        return host >= 0 && (node_root(es, n) != es.part_target_root && sel_complex(es, host, c, i + 1, scope) || (ever_parsed_host && node_root(es, n) == es.part_target_root && sel_host_able(es, c, i + 1) && host_fit(es, host, c, i + 1, scope) == 1));
     }
     if comb == 's' {
         if es.sh_track_impure { es.sh_impure_hit = true; }
         var p = slot_of(es, n);
         while p >= 0 {
-            if sel_complex(es, p, c, i + 1, scope) { return true; }
+            if node_root(es, p) == es.slotted_root { return sel_complex(es, p, c, i + 1, scope); }
             p = slot_of(es, p);
         }
         return false;

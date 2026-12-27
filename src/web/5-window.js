@@ -201,14 +201,15 @@ const navigatorObj = Object.create(Navigator.prototype);
 roGetter('navigator', () => navigatorObj);
 getter('clientInformation', () => navigatorObj);
 Object.defineProperty(G, 'getSelection', { value: { getSelection() { if (this !== undefined && this !== null && this !== G && !(this instanceof Window)) throw new TypeError('Illegal invocation'); return theSelection; } }.getSelection, writable: true, configurable: true, enumerable: true });
-const ANY_PSEUDO = /^(?:before|after|first-l(?:ine|etter)|marker|selection|target-text|search-text|spelling-error|grammar-error|placeholder|backdrop|file-selector-button|details-content|checkmark|picker-icon|column|scroll-marker(?:-group)?|scroll-button\([^()]*\)?|picker\([^()]*\)?|highlight\([^()]*\)?|view-transition(?:-[a-z-]+\([^()]*\)?)?|cue(?:\(.*)?|-.*)$/i;
+const ANY_PSEUDO = /^(?:before|after|first-l(?:ine|etter)|marker|selection|target-text|search-text|spelling-error|grammar-error|placeholder|backdrop|file-selector-button|details-content|checkmark|picker-icon|column|scroll-marker(?:-group)?|scroll-button\([^()]*\)?|picker\(\s*select\s*\)?|highlight\(\s*-?(?:-|[a-z_]|\\[^\n]|[^\0-\x7f])(?:[-\w]|\\[^\n]|[^\0-\x7f])*\s*\)?|view-transition(?:-[a-z-]+\(\s*-?(?:-|[a-z_]|\\[^\n]|[^\0-\x7f])(?:[-\w]|\\[^\n]|[^\0-\x7f])*\s*\)?)?|cue(?:\(.*)?|-.*)$/i;
 expose('getComputedStyle', function getComputedStyle(el, pseudo = null) {
   if (!$.isNode(el) || $.kind(el) !== 1) throw new TypeError("Failed to execute 'getComputedStyle' on 'Window': parameter 1 is not of type 'Element'.");
   const [, colons, name] = /^(:*)([^]*)$/.exec(pseudo ? str(pseudo) : '');
   // Without colons it isn't taken for one, whatever it is.
   if (colons && !(colons === ':' ? /^(?:before|after|first-l(?:ine|etter))$/i : colons === '::' ? ANY_PSEUDO : /^$/).test(name)) return COMPUTED.nothing();
+  if (!colons) return COMPUTED.style(el, '');
   // Only the pseudo-element name is ASCII case-insensitive.
-  const pe = /^highlight\(/i.test(name) ? 'highlight' + name.slice(9) : lc(name);
+  const pe = /^highlight\(/i.test(name) ? `highlight(${CSSV.idText(CSSV.tokenize(name)[0].a[0].v)})` : lc(name);
   if (pe.startsWith('view-transition')) { const n = vtStyleNode(el, name); if (n) return COMPUTED.style(n, ''); }
   return COMPUTED.style(el, pe);
 });
@@ -259,9 +260,7 @@ const showFrame = () => {
   if (K.renderHeld) return;
   K.rafOn = false;
   K.motionFrame();
-  const l = [...raf], t = motionNow();
-  raf.clear();
-  rafOff.clear();
+  const t = motionNow();
   inFrame = true;
   try {
     K.flushAutofocus();
@@ -269,6 +268,10 @@ const showFrame = () => {
     K.checkMedia();
     K.advanceScrolls(t);
     if (videoPresentations.size) presentVideos();
+    if (fullJobs.length) fullFrame();
+    const l = [...raf];
+    raf.clear();
+    rafOff.clear();
     for (const [id, f] of l) {
       if (rafOff.has(id)) continue;
       try { f(t); } catch (e) { report(e); }
@@ -287,7 +290,7 @@ const scheduleFrame = () => {
     setTimeout(showFrame, Math.max(1, Math.round(rafDue - now)));
   }
 };
-K.captureFlush = () => { for (let i = 0; i < 2 && K.rafOn; i++) showFrame(); };
+K.captureFlush = () => { for (let i = 0; i < 2 && K.rafOn; i++) showFrame(); $.scrollStates(); if (reels.length) runPictures(); };
 expose('requestAnimationFrame', cb => {
   const id = ++rafSeq;
   raf.set(id, cb);
@@ -609,27 +612,20 @@ onHandlers(MediaQueryList.prototype, ['change']);
 }
 tag(MediaQueryList, 'MediaQueryList');
 exposeEnum('matchMedia', function matchMedia(q) { checkGlobal(this); need(1, arguments, "'matchMedia' on 'Window'"); return makeMQL(str(q)); });
-const CSS = { escape(s) { s = str(s); let o = ''; for (let i = 0; i < s.length; i++) { const c = s.charCodeAt(i); if (c === 0) o += '�'; else if ((c >= 1 && c <= 31) || c === 127 || (i === 0 && c >= 48 && c <= 57) || (i === 1 && c >= 48 && c <= 57 && s[0] === '-')) o += '\\' + c.toString(16) + ' '; else if (i === 0 && c === 45 && s.length === 1) o += '\\-'; else if (c >= 128 || c === 45 || c === 95 || (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122)) o += s[i]; else o += '\\' + s[i]; } return o; }, supports(p, v) { need(1, arguments, "'supports' on 'CSS'"); if (arguments.length < 2) return supportsText(str(p)); p = str(p); v = str(v); if (!p.startsWith('--')) p = lc(p); if (p === 'size' || p === 'page-orientation') return /^\s*(auto|upright|initial|inherit|unset|revert|revert-layer)\s*$/i.test(v); return CSSP.parse(p, v) !== null && !/!\s*important\s*$/i.test(v); } };
+const CSS = { escape(s) { need(1, arguments, "'escape' on 'CSS'"); s = str(s); let o = ''; for (let i = 0; i < s.length; i++) { const c = s.charCodeAt(i); if (c === 0) o += '�'; else if ((c >= 1 && c <= 31) || c === 127 || (i === 0 && c >= 48 && c <= 57) || (i === 1 && c >= 48 && c <= 57 && s[0] === '-')) o += '\\' + c.toString(16) + ' '; else if (i === 0 && c === 45 && s.length === 1) o += '\\-'; else if (c >= 128 || c === 45 || c === 95 || (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122)) o += s[i]; else o += '\\' + s[i]; } return o; }, supports(p, v) { need(1, arguments, "'supports' on 'CSS'"); if (arguments.length < 2) return supportsText(str(p)); p = str(p); v = str(v); if (!p.startsWith('--')) p = lc(p); if (p === 'size' || p === 'page-orientation') return /^\s*(auto|upright|initial|inherit|unset|revert|revert-layer)\s*$/i.test(v); return CSSP.parse(p, v) !== null && !/!\s*important\s*$/i.test(v); } };
 Object.assign(CSS, CSSFACTORIES);
-const SYNTAXES = /^(?:<(?:length|number|percentage|length-percentage|color|image|url|integer|angle|time|resolution|transform-function|transform-list|custom-ident|string)>[+#]?|(?!(?:initial|inherit|unset|revert|revert-layer|default)$)-?(?:[a-z_]|\\.)(?:[-\w]|\\.)*[+#]?|--[-\w]+[+#]?)$/i;
 CSS.registerProperty = function registerProperty(o) {
   need(1, arguments, "'registerProperty' on 'CSS'");
   const F = "Failed to execute 'registerProperty' on 'CSS': ";
   if (o === null || typeof o !== 'object') throw new TypeError(F + "The provided value is not of type 'PropertyDefinition'.");
-  if (o.inherits === undefined) throw new TypeError(F + "Failed to read the 'inherits' property from 'PropertyDefinition': Required member is undefined.");
   if (o.name === undefined) throw new TypeError(F + "Failed to read the 'name' property from 'PropertyDefinition': Required member is undefined.");
-  const name = str(o.name), syntax = o.syntax === undefined ? '*' : str(o.syntax).trim(), init = o.initialValue === undefined ? null : str(o.initialValue);
+  const name = str(o.name), syntax = o.syntax === undefined ? '*' : propertySyntax(str(o.syntax)), init = o.initialValue === undefined ? null : str(o.initialValue);
   if (!name.startsWith('--')) fail('SyntaxError', F + 'Custom property names must start with \'--\'.');
   if ($.registered(name) !== null && registeredHere.has(name)) fail('InvalidModificationError', F + 'The name provided has already been registered.');
-  if (syntax !== '*') {
-    if (!syntax || !syntax.split('|').every(p => SYNTAXES.test(p.trim()) && !/^<transform-list>[+#]/.test(p.trim()))) fail('SyntaxError', F + 'The syntax provided is not a valid custom property syntax.');
-    if (init === null) fail('SyntaxError', F + 'An initial value must be provided if the syntax is not \'*\'');
-    const T = CSSV.tokenize(init);
-    if (/(?:^|[^-\w])(?:var|env|attr|random|random-item)\(/i.test(init) || CSSV.matchAll(CSSV.compile(syntax), T) === null) fail('SyntaxError', F + 'The initial value provided does not parse for the given syntax.');
-    if (/\d(?:em|rem|ex|rex|ch|rch|lh|rlh|cap|rcap|ic|ric)\b/i.test(init)) fail('SyntaxError', F + 'The initial value provided is not computationally independent.');
-  }
+  if (syntax === null) fail('SyntaxError', F + 'The syntax provided is not a valid custom property syntax.');
+  if (init !== null && !initialFits(syntax, init)) fail('SyntaxError', F + 'The initial value provided does not parse for the given syntax, or is not computationally independent.');
   registeredHere.add(name);
-  $.registered(name, syntax, !!o.inherits, init === null ? null : init.trim());
+  $.registered(name, syntax, o.inherits === undefined || !!o.inherits, init === null ? null : init.trim());
 };
 const registeredHere = new Set();
 Object.defineProperty(CSS, Symbol.toStringTag, { value: 'CSS', configurable: true });
@@ -1293,7 +1289,7 @@ K.link = (n, parsed) => {
   if (rels.includes('stylesheet')) {
     if ($.attr(n, 'disabled') !== null) {
       // what it had is dropped
-      if (n[LINKED]) { hide(n, LINKED, null); K.detachLinkSheet(n); $.setValue(n, ''); readFonts(n, '', K.baseURL()); $.touch(); }
+      if (n[LINKED]) { hide(n, LINKED, null); K.detachSheet(n); $.setValue(n, ''); readFonts(n, '', K.baseURL()); $.touch(); }
       return;
     }
     const h = $.attr(n, 'href'), type = $.attr(n, 'type');
@@ -1327,7 +1323,7 @@ K.link = (n, parsed) => {
       if (n[LINKED] !== h) { end(); return; }
       if (!ok) { giveText(n, ''); end(); return; }
       const kept = hide(n, IMPORTS, new Map());
-      withImports(r.body || '', r.url || url, [url], (t, chunks) => { const loweredText = giveText(n, t, /@import/i.test(r.body || '') ? absoluteURLs(r.body, r.url || url) : t, r.url || url, chunks); readFonts(n, t, K.baseURL(), loweredText); if (/(^|\s)alternate(\s|$)/i.test($.attr(n, 'rel')) && $.attr(n, 'title') && !n[K.ENABLED]) sheetOf(n).disabled = true; if (inline) setTimeout(end, 0); else end(); }, kept);
+      withImports(r.body || '', r.url || url, [url], (t, chunks) => { const loweredText = giveText(n, t, /@import/i.test(r.body || '') ? absoluteURLs(r.body, r.url || url) : t, r.url || url, chunks); readFonts(n, t, K.baseURL(), loweredText); K.preferSheet(n); if (inline) setTimeout(end, 0); else end(); }, kept);
     };
     // What the URL itself holds is there at once.
     if (inline) { let body = null; try { body = decodeURIComponent(inline[2]); if (inline[1]) body = G.atob(body); } catch {} if (body !== null) { got({ status: 200, body, url }); return; } }
@@ -1610,6 +1606,18 @@ const accountImage = (url, key, load) => {
     cache.bytes -= old.bytes;
   }
 };
+// Animated pictures that were loaded, by what decodes them. A page sees them move, but nothing is done for it until it's drawn.
+const reels = [], Weak = G.WeakRef, derefOf = Weak.prototype.deref;
+const moves = (image, file, coded) => { if (image?.[4]) { hide(image, REEL, { file, coded, start: K.now(), due: 0, state: [] }); const ref = new Weak(image); hide(ref, 'deref', derefOf); reels.push(ref); } return image; };
+const runPictures = () => {
+  for (let i = reels.length; i--;) {
+    const image = reels[i].deref(), r = image?.[REEL];
+    if (!r || r.due < 0) { reels.splice(i, 1); continue; }
+    const time = Math.floor(K.now() - r.start);
+    if (time >= r.due) r.due = $.runPicture(image, r.file, r.coded, time, r.state);
+  }
+};
+const REEL = $.symbol('reel');
 const imageRequest = (url, options) => ({ kind: 'image', url, method: 'GET', headers: [], body: null, mode: 'no-cors', ...options });
 const loadImage = (url, cb, options) => {
   const key = imageLoadKey(url, options);
@@ -1630,7 +1638,7 @@ const loadImage = (url, cb, options) => {
     else {
       const clean = u => u.startsWith('data:') || new URL(u).origin === K.originHere();
       const opaque = options?.mode !== 'cors' && (!clean(url) || !clean(r.url || url));
-      const image = r.image || $.decodeImage(r.body || '', -1, false, opaque);
+      const image = r.image || moves($.decodeImage(r.body || '', -1, false, opaque), r.body, false);
       r = load.result = { opaque, status: r.status, mime:r.mime || (!image && mimeOf({list:lowerHeaders(r.headers || [])})?.essence), width: r.width, height: r.height, image, body: image ? '' : r.body };
       if (current && K.cacheDisabled) imageLoads.delete(key);
       else if (current) accountImage(url, key, load);
@@ -1644,7 +1652,7 @@ const inlineImage = url => {
   if (!m) return null;
   let body;
   try { body = m[2] ? G.atob(decodeURIComponent(m[3]).replace(/\s+/g, '')) : decodeURIComponent(m[3]); } catch { return null; }
-  const image = $.decodeImage(body, -1);
+  const image = moves($.decodeImage(body, -1), body, false);
   return { status:200, mime:m[1] || '', width:image ? image[1] : 0, height:image ? image[2] : 0, image, body:image ? '' : body };
 };
 // The root of an SVG image.
@@ -1691,7 +1699,7 @@ K.cssImages = (now, print) => {
       u = parsed.url;
       options = cssRequestOptions(parsed);
     } else {
-      u = unquote(raw).replace(/\\(?:([0-9a-f]{1,6})\s?|(.))/gi, (_, x, c) => (x ? String.fromCodePoint(parseInt(x, 16)) : c));
+      u = unquote(raw).replace(/\\(?:\r\n|[\n\r\f])/g, '').replace(/\\(?:([0-9a-f]{1,6})\s?|(.))/gi, (_, x, c) => (x ? String.fromCodePoint(parseInt(x, 16)) : c));
     }
     let url, id;
     try {
@@ -1715,7 +1723,7 @@ K.cssImages = (now, print) => {
       if (filter) {
         const root = !r.error && r.status < 400 && !r.opaque && r.mime === 'image/svg+xml' ? drawingOf(r) : null;
         const node = root?.ownerDocument.getElementById(id);
-        $.imageGot(i, -1, node && $.ns(node) === 1 && $.name(node) === 'filter' ? node : null);
+        $.imageGot(i, -1, node && $.ns(node) === 1 && ['filter', 'clipPath'].includes($.name(node)) ? node : null);
       } else {
         const image = !r.error && r.status < 400 ? r.image : null, drawing = image || r.error || r.status >= 400 ? null : drawingOf(r);
         $.imageGot(i, image ? image[0] : -1, drawing);
@@ -1894,6 +1902,7 @@ K.style = (n, parsed) => {
   if (n[IMPORTED] || $.value(n) !== null) { $.setValue(n, null); hide(n, IMPORTED, 0); }
   const type = $.attr(n, 'type');
   if (type && lc(type) !== 'text/css') return;
+  K.detachSheet(n);
   const text = $.text(n);
   // Both parser-created and dynamically inserted sheets delay window load.
   K.pending++;
@@ -1905,6 +1914,7 @@ K.style = (n, parsed) => {
     let loweredText = null;
     if (hasAt && /@supports/i.test(text) || DECLS.whole(text) !== text) { hide(n, IMPORTED, ++importSeq); loweredText = giveText(n, text); }
     if (n[RULED] || (hasAt && /@(font-face|supports)/i.test(text))) readFonts(n, text, K.baseURL(), loweredText);
+    if ($.attr(n, 'title')) K.preferSheet(n);
     loaded();
     return;
   }
@@ -1912,7 +1922,7 @@ K.style = (n, parsed) => {
   if (parsed && $.attr(n, 'media') && !$.media($.attr(n, 'media'))) parsed = false;
   if (parsed) K.sheets++;
   withImports(text, K.baseURL(), [], (t, chunks) => {
-    if (n[IMPORTED] === turn) { const loweredText = giveText(n, t, text, K.baseURL(), chunks); readFonts(n, t, K.baseURL(), loweredText); }
+    if (n[IMPORTED] === turn) { const loweredText = giveText(n, t, text, K.baseURL(), chunks); readFonts(n, t, K.baseURL(), loweredText); K.preferSheet(n); }
     if (parsed) { K.sheets--; parse(); }
     loaded();
   }, hide(n, IMPORTS, new Map()));
@@ -2150,7 +2160,12 @@ const settleParsed = (by = parser, list = by === parser && parser.xml ? parser.s
     }
     else if (name === 'template') { if ($.attr(n, 'shadowrootmode') !== null) declareShadow(n); else declareShadows(n.content); }
     else if (name === 'option' || name === 'selectedcontent') K.choiceParsed(n);
-    else if (customs.size && customs.has(customName(n))) upgrade(n, true);
+    else if (customs.size && customs.has(customName(n))) {
+      upgrade(n, true);
+      // What its constructor put in a shadow tree is in the document from now on.
+      const inside = $.shadow(n, false);
+      if (inside) upgradeTree(inside);
+    }
   }
   // The parser links native nodes without going through insertInto.
   // Refresh only IDs with observers, before the next parser script,

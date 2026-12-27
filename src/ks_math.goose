@@ -1228,7 +1228,9 @@ fn draw_math(es: Es&, b: i64, ax: f64, ay: f64) {
             fill_rect(es, left, top, right, top + max(1.0, r0(m.size * es.p_s)), color, 1.0);
             continue;
         }
-        draw_glyph(es, m.face, m.g, m.size * es.p_s, dev_x(es, ax + m.x), dev_y(es, ay + m.y), color, a);
+        var gx = dev_x(es, ax + m.x);
+        if es.faces[m.face].whole && es.p_s == 1.0 { gx = floor(gx + 0.5 + 1.0 / 128.0); }
+        draw_glyph(es, m.face, m.g, m.size * es.p_s, gx, dev_y(es, ay + m.y), color, a);
     }
 }
 fn draw_glyph(es: Es&, face: i64, g: i64, size: f64, x: f64, y: f64, color: i64, a: f64) {

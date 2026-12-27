@@ -216,6 +216,7 @@ const removeNode = (node, quiet, batch, moving = false) => {
   }
   if (OPTION_PLACES.has(pn) || holdsOptions(parent, node)) K.optionsChanged(parent, null);
   if (pn === 'textarea' && $.ns(parent) === 0) K.textareaChildrenChanged(parent);
+  if (pn === 'style' && !quiet) styleChanged(parent);
   if (was && K.xmlDocs) markXML(node,was);
   if (was && (was !== G.document || node[OWNER] || (K.realms && !(node instanceof Node)))) hide(node, OWNER, was);
   if (wasConnected) {
@@ -225,7 +226,7 @@ const removeNode = (node, quiet, batch, moving = false) => {
     const movingRoot = moving ? node : null;
     if (was && was !== document) was[FRAMES_GONE]?.(movingRoot, node);
     else K.framesGone(movingRoot, node);
-    if (!moving) K.topGone();
+    if (!moving) (was && was !== document ? K.keeperOf(was) ?? K : K).topGone();
   }
   if (observers.length) { if (!quiet) record('childList', parent, { removed: nodeList([node]), prev, next }); watchRemoved(node, parent); }
   if (K.shadows) slotsAfterRemove(parent, node, slot);
@@ -294,6 +295,8 @@ const nowIn = (el, n) => {
     else if (n === 'input') K.checkParsed(el);
 };
 const customName = el => { const n = $.name(el); return n.includes('-') ? n : $.attr(el, 'is') || n; };
+// The text of a style element became shorter or another one.
+const styleChanged = n => { if ($.kind(n) === 1 && $.name(n) === 'style' && $.connected(n)) K.style(n); };
 const replaceAll = (parent, node) => {
   if (!$.first(parent)) {
     if (node && !simpleAppend(parent, node)) insertInto(parent, node, null, false);
@@ -303,6 +306,7 @@ const replaceAll = (parent, node) => {
   const added = node ? ($.kind(node) === 11 ? $.kids(node, false) : [node]) : [];
   for (const c of old) removeNode(c, true);
   if (node) insertInto(parent, node, null, true);
+  else styleChanged(parent);
   if (observers.length) record('childList', parent, { added: nodeList(added), removed: nodeList(old) });
 };
 const replaceNode = (parent, node, child) => {
@@ -529,6 +533,7 @@ const replaceData = (n, o, c, s, split = null) => {
   if (ranges.length) rangesReplace(n, o, c, s.length);
   const p = $.kind(n) === 3 ? $.parent(n) : null;
   if (p && $.kind(p) === 1 && $.name(p) === 'script' && $.connected(p)) K.script(p);
+  else if (p) styleChanged(p);
 };
 class CharacterData extends Node {
   get data() { return $.data(this); }
@@ -797,7 +802,6 @@ const DocumentOrShadow = {
   get adoptedStyleSheets() { if (!$.isNode(this) || ($.kind(this) !== 9 && !($.kind(this) === 11 && $.hostOf(this)))) throw new TypeError('Illegal invocation'); return this[ADOPTED] || adopt(this, []); },
   set adoptedStyleSheets(v) { if (!$.isNode(this) || ($.kind(this) !== 9 && !($.kind(this) === 11 && $.hostOf(this)))) throw new TypeError('Illegal invocation'); adopt(this, v); syncAdopted(); },
   get styleSheets() { if (!$.isNode(this) || ($.kind(this) !== 9 && !($.kind(this) === 11 && $.hostOf(this)))) throw new TypeError('Illegal invocation'); return styleSheetsOf(this); },
-  get fullscreenElement() { return null; },
   get pointerLockElement() { return null; },
   get pictureInPictureElement() { return inPip(this); },
   getAnimations() { return K.animationsIn ? K.animationsIn(this) : []; },
@@ -1252,7 +1256,6 @@ class Element extends Node {
   setPointerCapture(id) { need(1,arguments,'setPointerCapture'); K.capturePointer(this,toLong(id),'set'); }
   releasePointerCapture(id) { need(1,arguments,'releasePointerCapture'); K.capturePointer(this,toLong(id),'release'); }
   hasPointerCapture(id) { need(1,arguments,'hasPointerCapture'); return K.capturePointer(this,toLong(id),'has'); }
-  requestFullscreen() { return Promise.reject(new TypeError('fullscreen is not supported')); }
   get currentCSSZoom() { return !$.connected(this) || !$.rects(this).length ? 1 : $.zoom(this); }
   computedStyleMap() { return cached(this, 'computed', () => computedMap(this)); }
 }

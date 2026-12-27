@@ -713,8 +713,7 @@ recursive fn grid_setup(es: Es&, b: i64, cw: f64, ch: f64, cgap: f64, rgap: f64,
     var fill_reverse = false;
     var natural_stack = true;
     if lanes {
-        let direction, _owner = style_kept(es, es.cvars[..], es.styles[..], st,
-            [atom(es, "grid-lanes-direction"), atom(es, "grid-lanes")], false, false);
+        let direction = kept_place(es, st, [atom(es, "grid-lanes-direction"), atom(es, "grid-lanes")], false);
         let dir = if direction >= 0 { es.cvars[direction].val } else { -1 };
         // Areas supply implicit line names and can extend either axis.
         // Only a track list (including inherited tracks) sets direction.

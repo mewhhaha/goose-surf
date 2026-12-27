@@ -270,7 +270,7 @@ fn col_is(es: const Es&, s: i64) -> bool {
     return str_eq_ascii(es, s, "color") || str_eq_ascii(es, s, "color-mix") || str_eq_ascii(es, s, "light-dark") || str_eq_ascii(es, s, "contrast-color") || str_eq_ascii(es, s, "alpha");
 }
 // Names of system colours, with what they are on a light page and a dark one.
-const SYSTEM_COLORS = "accentcolor 0075ff 0075ff;accentcolortext ffffff ffffff;activetext ff0000 ff9e9e;buttonborder 000000 ffffff;buttonface efefef 6b6b6b;buttontext 000000 ffffff;canvas ffffff 121212;canvastext 000000 ffffff;field ffffff 3b3b3b;fieldtext 000000 ffffff;graytext 808080 808080;highlight 0041c6 0041c6;highlighttext ffffff ffffff;linktext 0000ee 9e9eff;mark ffff00 ffff00;marktext 000000 000000;selecteditem 1967d2 99c8ff;selecteditemtext ffffff 3b3b3b;visitedtext 551a8b d0adf0;activeborder 000000 ffffff;activecaption 000000 ffffff;appworkspace ffffff 121212;background ffffff 121212;buttonhighlight efefef 6b6b6b;buttonshadow efefef 6b6b6b;captiontext 000000 ffffff;inactiveborder 000000 ffffff;inactivecaption ffffff 121212;inactivecaptiontext 808080 808080;infobackground ffffff 121212;infotext 000000 ffffff;menu ffffff 121212;menutext 000000 ffffff;scrollbar ffffff 121212;threeddarkshadow 000000 ffffff;threedface efefef 6b6b6b;threedhighlight 000000 ffffff;threedlightshadow 000000 ffffff;threedshadow 000000 ffffff;window ffffff 121212;windowframe 000000 ffffff;windowtext 000000 ffffff;-webkit-link 0000ee 9e9eff;-webkit-focus-ring-color 101010 ffffff;-webkit-activelink ff0000 ff9e9e;-webkit-text 000000 ffffff;";
+const SYSTEM_COLORS = "accentcolor 0075ff 0075ff;accentcolortext ffffff ffffff;activetext ff0000 ff9e9e;buttonborder 000000 ffffff;buttonface efefef 6b6b6b;buttontext 000000 ffffff;canvas ffffff 121212;canvastext 000000 ffffff;field ffffff 3b3b3b;fieldtext 000000 ffffff;graytext 808080 808080;highlight 0041c6 0041c6;highlighttext ffffff ffffff;linktext 0000ee 9e9eff;mark ffff00 ffff00;marktext 000000 000000;selecteditem 1967d2 99c8ff;selecteditemtext ffffff 3b3b3b;visitedtext 551a8b d0adf0;activeborder 000000 ffffff;activecaption ffffff 121212;appworkspace ffffff 121212;background ffffff 121212;buttonhighlight efefef 6b6b6b;buttonshadow efefef 6b6b6b;captiontext 000000 ffffff;inactiveborder 000000 ffffff;inactivecaption ffffff 121212;inactivecaptiontext 808080 808080;infobackground ffffff 121212;infotext 000000 ffffff;menu ffffff 121212;menutext 000000 ffffff;scrollbar ffffff 121212;threeddarkshadow 000000 ffffff;threedface efefef 6b6b6b;threedhighlight 000000 ffffff;threedlightshadow 000000 ffffff;threedshadow 000000 ffffff;window ffffff 121212;windowframe 000000 ffffff;windowtext 000000 ffffff;-webkit-link 0000ee 9e9eff;-webkit-focus-ring-color 101010 ffffff;-webkit-activelink ff0000 ff9e9e;-webkit-text 000000 ffffff;";
 // 0xRRGGBBAA, or -1.
 fn col_system(es: Es&, name: i64, dark: bool) -> i64 {
     if es.col_names.len == 0 {
@@ -414,17 +414,19 @@ recursive fn col_parts(es: Es&, name: i64, m: i64, end: i64) -> Col {
     if same { v[0] = origin.a; v[1] = origin.b; v[2] = origin.c; none = origin.none; n = 3; }
     var bad = false;
     var slash = false; var comma = false;
+    var commas: i64 = 0;
     var nums = 0; var pcts = 0;     // with commas, all or none are percentages
     while i < end && !bad {
         let t = es.vt[i];
         i += 1;
         if t.t == VT_CHAR {
             if t.s == '/' { if slash || n != 3 { bad = true; } slash = true; }
-            else if t.s == ',' { if origin.ok || slash || (sp != CS_SRGB && sp != CS_HSL) || plain { bad = true; } comma = true; }
+            else if t.s == ',' { if origin.ok || slash || (sp != CS_SRGB && sp != CS_HSL) || plain || n != commas + 1 { bad = true; } comma = true; commas += 1; }
             else { bad = true; }
             continue;
         }
         if n >= 4 || (n == 3 && !slash && !comma) { bad = true; continue; }
+        if comma && n != commas { bad = true; continue; }
         let hue = n < 3 && n == col_hue(sp);
         // what a percentage is of
         var base = 1.0;
@@ -436,7 +438,7 @@ recursive fn col_parts(es: Es&, name: i64, m: i64, end: i64) -> Col {
             else if sp == CS_OKLAB || sp == CS_OKLCH { base = 0.4; if n == 0 { base = 1.0; } }
         }
         var x = 0.0;
-        if t.t == VT_NUM { x = t.a; if n < 3 { nums += 1; } }
+        if t.t == VT_NUM { x = t.a; if n < 3 { nums += 1; } if comma && sp == CS_HSL && (n == 1 || n == 2) { bad = true; } }
         else if t.t == VT_DIM && t.s == U_PCT { if n < 3 { pcts += 1; } if hue { bad = true; } x = t.a * base / 100.0; }
         else if t.t == VT_DIM { if !hue || !css_angle(t.s) { bad = true; } else { x = tm_angle(es, t) * 180.0 / 3.141592653589793; } }
         else if t.t == VT_IDENT && str_eq_ascii(es, t.s, "none") { if comma { bad = true; } if n < 3 { none = none | (1 << n); } else { none = none | 8; } }
@@ -450,7 +452,7 @@ recursive fn col_parts(es: Es&, name: i64, m: i64, end: i64) -> Col {
         n += 1;
     }
     es.chan = was;
-    if bad || n < 3 || (slash && n < 4) || bytes && comma && nums > 0 && pcts > 0 { return Col { ok: false }; }
+    if bad || n < 3 || comma && commas != n - 1 || (slash && n < 4) || bytes && comma && nums > 0 && pcts > 0 { return Col { ok: false }; }
     v[3] = max(0.0, min(1.0, v[3]));
     if bytes {
         for j in 3 { if !origin.ok { v[j] = max(0.0, min(255.0, v[j])); } v[j] = v[j] / 255.0; }
@@ -563,6 +565,7 @@ fn s_night(es: const Es&, st: i64) -> bool {
     if st < 0 { return false; }
     let v = es.cvals[es.styles[st].values + X_COLOR_SCHEME];
     if v.k != CV_STR && v.k != CV_KW { return false; }
+    if v.k == CV_KW && v.s == W_NORMAL { return es.page_night & 2 != 0 && (es.dark || es.page_night & 1 == 0); }
     return has_word(es, v.s, "dark") && (es.dark || !has_word(es, v.s, "light"));
 }
 // A colour kept as its text, for an element of style st whose current colour
@@ -672,9 +675,63 @@ fn color_told(es: Es&, s: i64, cur: i64) -> i64 {
     }
     return intern(es, str_from_tail(es, u0));
 }
+// The pictures in es.units[lo..hi], each light-dark() of them replaced by its
+// side for this page, into es.lit.
+recursive fn light_pictures(es: Es&, lo: i64, hi: i64, night: bool, depth: i64) {
+    let m = es.vt.len;
+    css_tokens(es, lo, hi);
+    let end = es.vt.len;
+    var from = lo;
+    var i = m;
+    while i < end && depth < 20 {
+        let t = es.vt[i];
+        i += 1;
+        let light = css_light_image(es, t);
+        if !light && !css_is_set(es, t) { continue; }
+        // The name and the bracket are before the token's contents.
+        var a = t.lo; var b = t.hi;
+        if light {
+            a = t.lo - es.strs[t.s].len - 1;
+            for k in from..a { es.lit.push(es.units[k]); }
+            let at = es.vt.len;
+            css_tokens(es, t.lo, t.hi);
+            var cut = t.hi;
+            for k in at..es.vt.len { if es.vt[k].t == VT_CHAR && es.vt[k].s == ',' { cut = es.vt[k].lo; break; } }
+            es.vt.resize(at);
+            a = t.lo; b = cut;
+            if night && cut < t.hi { a = cut + 1; b = t.hi; }
+            while a < b && is_css_space(es.units[a] as i64) { a += 1; }
+            while b > a && is_css_space(es.units[b - 1] as i64) { b -= 1; }
+            if b - a == 4 && units_have(es, a, b, "none") { for c in "image(rgba(0,0,0,0))" { es.lit.push(c as u16); } }
+            else { light_pictures(es, a, b, night, depth + 1); }
+            from = min(hi, t.hi + 1);
+        } else {
+            for k in from..t.lo { es.lit.push(es.units[k]); }
+            light_pictures(es, t.lo, t.hi, night, depth + 1);
+            from = t.hi;
+        }
+    }
+    es.vt.resize(m);
+    for k in from..hi { es.lit.push(es.units[k]); }
+}
+fn style_pictures(es: Es&, st: i64) {
+    for p in [X_BACKGROUND_IMAGE, X_MASK_IMAGE, X_BORDER_IMAGE_SOURCE, X_LIST_STYLE_IMAGE, X_CONTENT] {
+        let v = es.cvals[es.styles[st].values + p];
+        if v.k != CV_STR || !has_word(es, v.s, "light-dark(") && !has_word(es, v.s, "LIGHT-DARK(") { continue; }
+        let q = es.strs[v.s];
+        es.lit.clear();
+        light_pictures(es, q.start, q.start + q.len, s_night(es, st), 0);
+        let u0 = es.units.len;
+        for i in es.lit.len { es.units.push(es.lit[i]); }
+        let s = str_from_tail(es, u0);
+        es.cvals[es.styles[st].values + p].s = s as i32;
+        css_want(es, s, v.source);
+    }
+}
 // What colours with light-dark() and the like are on this element; what
 // inherits them gets that.
 fn style_colors(es: Es&, st: i64) {
+    if es.lit_any { style_pictures(es, st); }
     // In accent-color itself the keywords are those of the parent.
     let own = es.cvals[es.styles[st].values + X_ACCENT_COLOR];
     if (own.k == CV_STR || own.k == CV_KW) && says_accent(es, own.s) {

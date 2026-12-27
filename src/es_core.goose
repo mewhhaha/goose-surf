@@ -554,7 +554,7 @@ struct Realm {
     vw: f64 = 1280.0, vh: f64 = 720.0, dpr: f64 = 1.0, frame_zoom: f64 = 1.0, frame_hidden: bool = false, framed: bool = false,
     // The picture of the view that is shown for now: -1 none, -2 to be taken.
     vt_page: i64 = -1,
-    mobile: bool = false, print: bool = false, dark: bool = false, reduced: bool = false,
+    mobile: bool = false, print: bool = false, dark: bool = false, dark_owner: bool = false, reduced: bool = false,
     media_type: i64 = -1, contrast: i64 = 0, forced_colors: bool = false, reduced_transparency: bool = false, inverted_colors: bool = false,
     sx: f64 = 0.0, sy: f64 = 0.0,
     h: Hs = Hs {},
@@ -628,7 +628,7 @@ struct ActRule { rule: i32, origin: i32, root: i32, flags: u8 = 0 }
 // A custom property (or one only script asks for) of a style, linked to those
 // before it and the inherited ones. how: 0 as written, 1 being worked out, 2 in
 // a cycle, 3 known (val is -1 when there is none).
-struct CssVar { name: i32, val: i32, next: i32, how: u8 = 0, taint: bool = false, unit_deps: u8 = 0, image_taint: bool = false, lev: i64 = 0, scope: i32 = -1 }
+struct CssVar { name: i32, val: i32, next: i32, how: u8 = 0, taint: bool = false, unit_deps: u8 = 0, image_taint: bool = false, lev: i64 = 0, scope: i32 = -1, base: i32 = -1 }
 // A cascade layer inside another (or -1), where it is named, and its place in
 // the order once sheets are collected.
 struct CssLayer { up: i64, name: i64, seq: i64 = -1, at: i64 = 0 }
@@ -930,6 +930,8 @@ struct LineClamp {
     bottom: f64 = -1.0, tail: f64 = 0.0, dots: i64 = 0, shift: f64 = 0.0,
     rtl: bool = false, room: f64 = 0.0, overflow: i64 = -1
 }
+// An SVG picture drawn for a shape, at `at` in es.shape_alpha once it has been.
+struct ShapePic { node: i64, part: i64, w: f64, h: f64, zoom: f64, at: i64 }
 // from..end is its shape's outline in es.shape_edges, if it has one.
 struct FloatB { left: bool, letter: bool = false, x0: f64, x1: f64, y0: f64, y1: f64, from: i64 = -1, end: i64 = -1, margin: f64 = 0.0 }
 // Print-only data, indexed by layout box while composing a PDF.
@@ -1054,7 +1056,7 @@ struct TForm { parent: i64, clip: i64, a: f64 = 1.0, b: f64 = 0.0, c: f64 = 0.0,
 // A box's whole transform in three dimensions (by columns), from the outermost
 // box that it's in one space with (up: its parent's, or -1). That is in what's
 // seen through transform base and clip.
-struct Form3 { up: i64, base: i64, clip: i64, box: i64, tf: i64 = -1, m: f64[16] = [0.0; 16] }
+struct Form3 { up: i64, base: i64, clip: i64, box: i64, tf: i64 = -1, m: f64[16] = [0.0; 16], gone: bool = false }
 // r: the innermost rounded clip around here; box and up are a rounded one's
 // box and the rounded one around it.
 struct ScrollAnchor {
@@ -1096,6 +1098,7 @@ struct SnapState {
     to_x: f64 = 0.0, to_y: f64 = 0.0, asked: bool = false, // where it is to move to smoothly
     down: bool = false, seen: bool = false, moved: bool = false,
     ties: i64 = 0,
+    next_x: i64 = -1, next_y: i64 = -1, // what it goes to while it is held
     held: bool = false // a gesture or an animation moves it
 }
 struct Rect { x: f64, y: f64, w: f64, h: f64 }
@@ -1165,6 +1168,8 @@ const DL_CAPTURED: u8 = 7;
 struct ZEnt { z: f64, box: i64, order: i32, sc: bool }
 struct Img {
     orientation: i64 = 1, raw: i64 = -1,
+    // The picture that an animated one shows now.
+    now: i64 = -1,
     w: i64, h: i64, at: i64, room: i64, owner: i64 = -1,
     serial: i64 = 0, written: i64 = 0, dirty_start: i64 = 0, dirty_end: i64 = 0,
     previous_write: i64 = 0, write_y0: i64 = 0, write_y1: i64 = 0,
@@ -1182,7 +1187,17 @@ struct PausedScope { frame: i32, env: i32, scope_idx: i32, kind: i32, scope_num:
 struct PageTask { callback: i32, realm: i32, trace: i32 = 0 }
 struct HostTimer { id: i64, due: i64, fn_v: Val, interval: i64, live: bool, trace: i32 = 0, realm: i64 = 0 }
 
+// Where the showing of an animated picture has got to. Times are in milliseconds from its start.
+struct Reel {
+    now: i64, saved: i64 = -1, at: i64, start: i64 = 0, since: i64 = 0, wait: i64 = 0, frame: i64 = 0, shows: i64, round: i64 = 0,
+    drop: i64 = 0, x: i64 = 0, y: i64 = 0, w: i64 = 0, h: i64 = 0,
+    // GIF: its transparent colour. PNG: 1 when the frame goes over what is there.
+    clear: i64 = -1,
+}
+
 root struct Es {
+    // Whether the last picture that was read is animated.
+    img_moves: bool = false,
     units: u16[>..] = [],
     recent_text: i32[>..] = [],
     strs: Str[>..] = [], rooms: Room[>..] = [],
@@ -1616,6 +1631,7 @@ root struct Es {
     anim_slot: dictionary<i64, i64> = dictionary<i64, i64> {}, anim_base: CVal[>..] = [], anim_new: i64[>..] = [],   // what elements' animations were, and whose are not
     css_base: CVal[>..] = [],               // styles before animations, to see transitions by
     css_prev: CVal[>..] = [],               // every style of the last pass
+    sd_from: i64 = 0,                       // the first style of the last partial pass
     css_held: bool[>..] = [],               // whether a place holds a style
     css_moves: CssMove[>..] = [],           // values that changed under a transition
     quirk_top: bool = false,  // inside quirks mode's body top margin
@@ -1684,6 +1700,7 @@ root struct Es {
     tm: f64[6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],   // the matrix last worked out
     // style
     css_ids: dictionary<i64, i64> = dictionary<i64, i64> {},     // property atom -> id
+    css_same: dictionary<i64, i64> = dictionary<i64, i64> {},    // -webkit- names and what they are now
     css_short: dictionary<i64, i64> = dictionary<i64, i64> {},   // shorthand atom -> code
     css_colors: dictionary<i64, i64> = dictionary<i64, i64> {},
     css_names: i64[>..] = [],
@@ -1713,10 +1730,11 @@ root struct Es {
     rule_stale: bool = true,
     // container queries: the one being read, the sizes of containers (node,
     // width, height) at the last layout, and the one being asked
-    conts: CssCont[>..] = [], css_cont: i64 = -1, cq_used: bool = false, cq_self: bool = false, cq_again: bool = false, cq_list: f64[>..] = [], cq_at: dictionary<i64, i64> = dictionary<i64, i64> {},
-    scopes: CssScope[>..] = [], css_scope: i64 = -1, cur_sheet_owner: i64 = -1,
+    conts: CssCont[>..] = [], css_cont: i64 = -1, cq_used: bool = false, cq_self: bool = false, cq_bad: bool = false, cq_again: bool = false, cq_first: i64 = -1, cq_list: f64[>..] = [], rolls: dictionary<i64, i64> = dictionary<i64, i64> {}, roll_ways: dictionary<i64, i64> = dictionary<i64, i64> {}, roll_used: bool = false, roll_dx: f64 = 0.0, roll_dy: f64 = 0.0, cq_at: dictionary<i64, i64> = dictionary<i64, i64> {},
+    scopes: CssScope[>..] = [], css_scope: i64 = -1, scope_kept: dictionary<i64, i64> = dictionary<i64, i64> {}, cur_sheet_owner: i64 = -1,
     part_target_root: i64 = -1, part_matched_host: i32 = -1, quirks_color_prop: bool = false,
     font_vars: i64[>..] = [],
+    font_cyc: i64 = -1, font_cyc_new: bool = false, // a font size or line height that depends on itself: its text
     over_d0: i64 = 0, over_dn: i64 = 0, mq_node: i64 = -1, css_moves_at: i64 = 0, css_base_was: CVal[>..] = [], css_held_was: bool[>..] = [],
     css_known: dictionary<i64, i64> = dictionary<i64, i64> {},    // properties only the prelude knows
     rule_cand: i64[>..] = [],
@@ -1731,7 +1749,7 @@ root struct Es {
     sel_anchor: i64 = -1, sel_ns_any: i64 = -1, sel_ns_open: bool = false,
     imp_props: i64[>..] = [],      // properties an !important declaration sets on it
     cur_imp: bool = false,
-    cur_at: i64 = 0, cur_key: i64 = 0, cur_root: i32 = -1, cur_host: i32 = -1,   // the place in mlist of the rule being applied, its key, tree root and ::part host
+    cur_at: i64 = 0, cur_key: i64 = 0, cur_root: i32 = -1, slotted_root: i32 = -1, fn_for_font: bool = false, page_night: i64 = 0, cur_host: i32 = -1,   // the place in mlist of the rule being applied, its key, tree root and ::part host
     ilist: i64[>..] = [], ikeys: i64[>..] = [],     // places in mlist, in order for !important
     ua_sheet: i64 = -1, ua_quirks: i64 = -1, ua_math: i64 = -1,
     has_math: bool = false,      // some element is MathML
@@ -1884,6 +1902,8 @@ root struct Es {
     bd_s: i64[>..] = [], bd_k: i64[>..] = [], bd_p: i64[>..] = [], bd_x: i64[>..] = [], bd_v: i64[>..] = [], bd_open: i64[>..] = [], bd_out: LItem[>..] = [],
     floats: FloatB[>..] = [],
     shape_edges: f64[>..] = [],      // x0, y0, x1, y1 of each edge, downwards
+    shape_pics: ShapePic[>..] = [],  // SVG pictures that floats have as their shape
+    shape_alpha: u8[>..] = [],       // how opaque their pixels are
     fl_mark: i64 = 0,
     bfc_x: f64 = 0.0,
     bfc_y: f64 = 0.0,
@@ -2016,6 +2036,7 @@ root struct Es {
     node_svg: dictionary<i64, i64> = dictionary<i64, i64> {}, // the SVG an <img> shows
     node_svg_frag: dictionary<i64, i64> = dictionary<i64, i64> {},
     svg_view_node: i64 = -1,
+    border_shaped: bool = false, // has any style had a border-shape?
     svg_patterns: i64[>..] = [],
     svg_context: i64 = -1,
     svg_image_zoom: f64 = 1.0,
@@ -2039,7 +2060,7 @@ root struct Es {
     // Legacy text tables are loaded only for pages that request them.
     charset_index: u32[>..] = [], charset_reverse: u16[>..] = [],
     charset_last: i64 = -1,
-    isrc: u8[>..] = [], idat: u8[>..] = [], itmp: u8[>..] = [], ipal: i64[>..] = [],
+    isrc: u8[>..] = [], idat: u8[>..] = [], itmp: u8[>..] = [], icc: u8[>..] = [], lit: u16[>..] = [], lit_any: bool = false, ipal: i64[>..] = [],
     huf: i64[>..] = [], hlen: i64[>..] = [], hlen2: i64[>..] = [],
     lz_pre: i64[>..] = [], lz_byte: i64[>..] = [], lz_stack: i64[>..] = [],
     jcoef: i32[>..] = [], jcodes: i64[>..] = [], icos: f64[>..] = [],

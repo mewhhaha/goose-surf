@@ -22,13 +22,13 @@ var dl_has_outline: bool = true;
 // Retained declarations live on the style, outside the shared value row.
 fn perspective_value(es: const Es&, st: i64) -> i64 {
     if !es.styles[st].deep { return W_NONE; }
-    let v, _owner = style_kept(es, es.cvars[..], es.styles[..], st, [W_PERSPECTIVE, W_WEBKIT_PERSPECTIVE], false, false);
+    let v = kept_place(es, st, [W_PERSPECTIVE, W_WEBKIT_PERSPECTIVE], false);
     if v < 0 || es.cvars[v].val < 0 { return W_NONE; }
     return es.cvars[v].val;
 }
 // What a transition can capture is painted as a whole, also without one.
 fn transition_named(es: const Es&, st: i64) -> bool {
-    let v, _owner = style_kept(es, es.cvars[..], es.styles[..], st, [W_VIEW_TRANSITION_NAME], false, false);
+    let v = kept_place(es, st, [W_VIEW_TRANSITION_NAME], false);
     return v >= 0 && es.cvars[v].val >= 0 && !str_eq_ascii(es, es.cvars[v].val, "none");
 }
 // Is b the box of an element that a transition has captured?
@@ -51,20 +51,52 @@ fn style_flags(es: const Es&, st: i64) -> i64 {
     let more = if transition_named(es, st) { fl | SF_EFFECTS } else { fl };
     return if str_eq_ascii(es, perspective_value(es, st), "none") { more } else { more | SF_FIX_BLK };
 }
+// What the names in will-change stand for: a box is already what a change of
+// them could make it.
+fn will_flags(es: const Es&, st: i64) -> i64 {
+    let v = sv(es, st, X_WILL_CHANGE);
+    if v.k != CV_STR { return 0; }
+    let s = es.strs[v.s];
+    let end = s.start + s.len;
+    var fl: i64 = 0;
+    var i = s.start;
+    while i < end {
+        while i < end && (is_css_space(es.units[i] as i64) || es.units[i] as i64 == ',') { i += 1; }
+        let lo = i;
+        while i < end && es.units[i] as i64 != ',' && !is_css_space(es.units[i] as i64) { i += 1; }
+        if i == lo { break; }
+        if will_is(es, lo, i, "position") { fl = fl | SF_POS | SF_EFFECTS; }
+        else if will_is(es, lo, i, "z-index") { fl = fl | SF_ZINDEX; }
+        else if will_is(es, lo, i, "filter") || will_is(es, lo, i, "-webkit-filter") || will_is(es, lo, i, "backdrop-filter") { fl = fl | SF_FILTER | SF_EFFECTS; }
+        else if will_is(es, lo, i, "transform") || will_is(es, lo, i, "-webkit-transform") || will_is(es, lo, i, "perspective") || will_is(es, lo, i, "-webkit-perspective") ||
+            will_is(es, lo, i, "translate") || will_is(es, lo, i, "rotate") || will_is(es, lo, i, "scale") || will_is(es, lo, i, "offset-path") || will_is(es, lo, i, "transform-style") || will_is(es, lo, i, "contain") { fl = fl | SF_FIX_BLK; }
+        else {
+            for name in ["opacity", "clip-path", "-webkit-clip-path", "mix-blend-mode", "isolation", "view-transition-name", "mask", "mask-image", "mask-border", "-webkit-mask", "-webkit-mask-image", "-webkit-mask-box-image"] {
+                if will_is(es, lo, i, name) { fl = fl | SF_EFFECTS; }
+            }
+        }
+    }
+    return fl;
+}
+fn will_is(es: const Es&, lo: i64, hi: i64, w: const u8[:]) -> bool {
+    if hi - lo != w.len { return false; }
+    for i in w.len { if (es.units[lo + i] as i64 | 32) != w[i] as i64 && es.units[lo + i] as i64 != w[i] as i64 { return false; } }
+    return true;
+}
 fn style_row_flags(es: const Es&, st: i64) -> i64 {
     if st < 0 { return 0; }
     let row = es.styles[st].values / NX;
     if row < style_row_cache.len && style_row_cache[row].sgen == style_row_gen { return style_row_cache[row].sflags; }
-    var fl: i64 = 0;
+    var fl = will_flags(es, st);
     if s_kw(es, st, X_POSITION) != W_STATIC { fl = fl | SF_POS; }
     if sv(es, st, X_TRANSFORM).k == CV_STR { fl = fl | SF_XFORM; }
     let flt = sv(es, st, X_FILTER).k == CV_STR || sv(es, st, X_BACKDROP_FILTER).k == CV_STR;
-    if flt || s_says(es, st, X_WILL_CHANGE, "filter") { fl = fl | SF_FILTER; }
+    if flt { fl = fl | SF_FILTER; }
     let held = contained(es, st);
-    if held & (HOLD_LAYOUT | HOLD_PAINT) != 0 || s_says(es, st, X_WILL_CHANGE, "transform") || s_says(es, st, X_WILL_CHANGE, "perspective") { fl = fl | SF_FIX_BLK; }
+    if held & (HOLD_LAYOUT | HOLD_PAINT) != 0 { fl = fl | SF_FIX_BLK; }
     let blend = s_kw(es, st, X_MIX_BLEND_MODE) != W_NORMAL;
     if blend { fl = fl | SF_BLEND; }
-    if s_num(es, st, X_OPACITY, 1.0) < 1.0 || blend || s_kw(es, st, X_ISOLATION) != W_AUTO || s_kw(es, st, X_CLIP_PATH) != W_NONE || s_kw(es, st, X_MASK_IMAGE) != W_NONE || s_kw(es, st, X_FILTER) != W_NONE || s_kw(es, st, X_BACKDROP_FILTER) != W_NONE || s_says(es, st, X_WILL_CHANGE, "clip-path") || s_says(es, st, X_WILL_CHANGE, "mix-blend-mode") || s_says(es, st, X_WILL_CHANGE, "opacity") || s_says(es, st, X_WILL_CHANGE, "filter") || s_says(es, st, X_WILL_CHANGE, "backdrop-filter") || s_says(es, st, X_WILL_CHANGE, "mask") || s_says(es, st, X_WILL_CHANGE, "isolation") || s_says(es, st, X_WILL_CHANGE, "contain") { fl = fl | SF_EFFECTS; }
+    if s_num(es, st, X_OPACITY, 1.0) < 1.0 || blend || s_kw(es, st, X_ISOLATION) != W_AUTO || s_kw(es, st, X_CLIP_PATH) != W_NONE || s_kw(es, st, X_MASK_IMAGE) != W_NONE || s_kw(es, st, X_FILTER) != W_NONE || s_kw(es, st, X_BACKDROP_FILTER) != W_NONE { fl = fl | SF_EFFECTS; }
     if sv(es, st, X_Z_INDEX).k == CV_NUM { fl = fl | SF_ZINDEX; }
     if s_kw(es, st, X_OVERFLOW_Y) != W_VISIBLE || s_kw(es, st, X_OVERFLOW_X) != W_VISIBLE || held & HOLD_PAINT != 0 { fl = fl | SF_OVF; }
     if row >= style_row_cache.len { style_row_cache.resize(row + 1, StyleRowCache {}); }
@@ -83,6 +115,26 @@ fn transformed(es: const Es&, b: i64) -> bool {
     if es.boxes[b].anon || es.boxes[b].kind == BX_TEXT || es.boxes[b].kind == BX_INLINE { return false; }
     let st = es.boxes[b].st;
     return takes_transform(es, b, st, style_flags(es, st));
+}
+// Is b, or something around it, moved by a transform, or about to be?
+fn in_transform(es: const Es&, b: i64) -> bool {
+    var c = b;
+    while c >= 0 {
+        if transformed(es, c) { return true; }
+        let x = es.boxes[c];
+        if !x.anon && x.kind != BX_TEXT && x.kind != BX_INLINE && s_says(es, x.st, X_WILL_CHANGE, "transform") { return true; }
+        c = x.parent;
+    }
+    return false;
+}
+// The root box where its background goes on the canvas, which doesn't move
+// with it.
+fn canvas_area(es: Es&) -> Rect {
+    let b = es.root_box;
+    let q = es.boxes[b];
+    var r = Rect { x: q.ax, y: q.ay, w: q.w, h: q.h };
+    if transformed(es, b) { transform_matrix(es, b); if only_moves(es, b) { r.x -= es.tm[4]; r.y -= es.tm[5]; } }
+    return r;
 }
 // Does a property's text have a word in it?
 fn s_says(es: const Es&, st: i64, p: i64, w: const u8[:]) -> bool {
@@ -203,7 +255,7 @@ fn transform_matrix(es: Es&, b: i64) {
 // something w x h big.
 fn transform_parts(es: Es&, st: i64, w: f64, h: f64) {
     for what in [W_TRANSLATE, W_ROTATE, W_SCALE] {
-        let v, _o = style_kept(es, es.cvars[..], es.styles[..], st, [what], false, false);
+        let v = kept_place(es, st, [what], false);
         if v < 0 || es.cvars[v].val < 0 { continue; }
         let s = es.strs[es.cvars[v].val];
         let mark = es.vt.len;
@@ -358,15 +410,24 @@ fn only_moves(es: Es&, b: i64) -> bool {
     if es.paginating || es.tm_motion || captured_box(es, b) { return false; }
     if es.tm[0] != 1.0 || es.tm[1] != 0.0 || es.tm[2] != 0.0 || es.tm[3] != 1.0 { return false; }
     let m = es.tm3;
-    if m[3] != 0.0 || m[7] != 0.0 || m[15] != 1.0 { return false; }
-    if m[14] == 0.0 && m[2] == 0.0 && m[6] == 0.0 { return true; }
+    // Flattened, nothing is left to see, or it's the back.
+    if m[3] != 0.0 || m[7] != 0.0 || m[15] != 1.0 || m[10] <= 0.0 { return false; }
+    if m[14] == 0.0 && m[2] == 0.0 && m[6] == 0.0 {
+        // What shares its space goes by the rest too.
+        return m[8] == 0.0 && m[9] == 0.0 && m[10] == 1.0 && m[11] == 0.0 || !keeps_depth(es, b);
+    }
     // how deep it is shows where there's depth
     return !in_depth(es, b);
 }
 // The box that b's element is in.
 fn box_up(es: const Es&, b: i64) -> i64 {
     var p = es.boxes[b].parent;
-    while p >= 0 && es.boxes[p].anon { p = es.boxes[p].parent; }
+    while p >= 0 && es.boxes[p].anon {
+        // a block in an inline box
+        let owner = split_inline_owner(es, p);
+        if owner >= 0 { return owner; }
+        p = es.boxes[p].parent;
+    }
     return p;
 }
 fn in_depth(es: Es&, b: i64) -> bool {
@@ -379,7 +440,13 @@ fn keeps_depth(es: Es&, b: i64) -> bool {
     let x = es.boxes[b];
     if x.anon || x.kind == BX_TEXT || x.kind == BX_INLINE || !es.styles[x.st].deep || ruby_text(es, b) { return false; }
     let s, _w = kept_of(es, x.st, "transform-style", "-webkit-transform-style", "transform-style", false);
-    return s >= 0 && str_eq_ascii(es, s, "preserve-3d") && !clips_content(es, b) && !has_effects(es, x.st) && !captured_box(es, b) && s_num(es, x.st, X_OPACITY, 1.0) >= 1.0;
+    return s >= 0 && str_eq_ascii(es, s, "preserve-3d") && !clips_content(es, b) && !has_effects(es, x.st) && !captured_box(es, b) && s_num(es, x.st, X_OPACITY, 1.0) >= 1.0 && !cut_by_clip(es, b);
+}
+fn cut_by_clip(es: Es&, b: i64) -> bool {
+    let p = s_kw(es, es.boxes[b].st, X_POSITION);
+    if p != W_ABSOLUTE && p != W_FIXED { return false; }
+    let s, _k = kept_of(es, es.boxes[b].st, "clip", "clip", "clip", false);
+    return s >= 0 && !str_eq_ascii(es, s, "auto");
 }
 // From how far what's in b is seen; less than 0 if not from anywhere.
 fn view_of(es: Es&, b: i64) -> f64 {
@@ -443,6 +510,7 @@ fn settle_form(es: Es&, b: i64) {
         es.tforms[f.tf].e = m[12]; es.tforms[f.tf].f = m[13]; es.tforms[f.tf].w = m[15];
     }
     es.form3[i].m = m;
+    es.form3[i].gone = det4(m) == 0.0;
 }
 fn det3(a: f64, b: f64, c: f64, d: f64, e: f64, f: f64, g: f64, h: f64, i: f64) -> f64 { return a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g); }
 // Is it the back of b that is seen?
@@ -451,13 +519,17 @@ fn turned_away(es: const Es&, b: i64) -> bool {
     if i < 0 { return false; }
     let m = es.form3[i].m;
     let co = det3(m[0], m[1], m[3], m[4], m[5], m[7], m[12], m[13], m[15]);
+    let all = det4(m);
+    return abs_f(all) > 0.000000001 && co * all < 0.0;
+}
+fn det4(m: f64[16]) -> f64 {
     var all = 0.0;
     // along the first column
     all += m[0] * det3(m[5], m[6], m[7], m[9], m[10], m[11], m[13], m[14], m[15]);
     all -= m[4] * det3(m[1], m[2], m[3], m[9], m[10], m[11], m[13], m[14], m[15]);
     all += m[8] * det3(m[1], m[2], m[3], m[5], m[6], m[7], m[13], m[14], m[15]);
     all -= m[12] * det3(m[1], m[2], m[3], m[5], m[6], m[7], m[9], m[10], m[11]);
-    return abs_f(all) > 0.000000001 && co * all < 0.0;
+    return all;
 }
 // How near the middle of b is.
 fn nearness(es: const Es&, b: i64) -> f64 {
@@ -679,10 +751,11 @@ fn rects_out(es: Es&, b: i64, mark: i64) {
     var k = mark;
     while k + 3 < es.rect_out.len {
         let r = tf_bounds(es, i, es.rect_out[k] + es.doc_sx, es.rect_out[k + 1] + es.doc_sy, es.rect_out[k + 2], es.rect_out[k + 3]);
-        es.rect_out[k] = r.x - es.doc_sx;
-        es.rect_out[k + 1] = r.y - es.doc_sy;
-        es.rect_out[k + 2] = r.w;
-        es.rect_out[k + 3] = r.h;
+        // at the precision of the painted matrix, as other browsers do
+        es.rect_out[k] = (r.x - es.doc_sx) as f32 as f64;
+        es.rect_out[k + 1] = (r.y - es.doc_sy) as f32 as f64;
+        es.rect_out[k + 2] = r.w as f32 as f64;
+        es.rect_out[k + 3] = r.h as f32 as f64;
         k += 4;
     }
 }
@@ -735,6 +808,8 @@ recursive fn place(es: Es&, b: i64, ox: f64, oy: f64, inherited_clip: i64, aclip
         let p = box_up(es, b);
         if p >= 0 && bx_m3(es, p) >= 0 && keeps_depth(es, p) { up = bx_m3(es, p); base = es.form3[up].base; bclip = es.form3[up].clip; }
         if es.styles[es.boxes[b].st].deep && !deep { deep = keeps_depth(es, b) || up >= 0 && hides_back(es, b); }
+        // What is painted on its own is a plane of the space it's in.
+        if up >= 0 && !deep { deep = (style_flags(es, es.boxes[b].st) & (SF_POS | SF_FIX_BLK | SF_FILTER | SF_EFFECTS)) != 0; }
     }
     if deep {
         bx_set_m3(es, b, es.form3.len);
@@ -1247,7 +1322,12 @@ recursive fn place_in(es: Es&, b: i64, ox: f64, oy: f64, clip_: i64, aclip: i64,
         }
         if own && takes_transform(es, b, st, fl) { transform_matrix(es, b); if only_moves(es, b) { ax += es.tm[4]; ay += es.tm[5]; } }
         if (fl & SF_EFFECTS) != 0 { al = alpha * s_num(es, st, X_OPACITY, 1.0); }
-        if own && (fl & SF_POS) != 0 && es.boxes[b].out >= 3 { clip = legacy_clip(es, b, clip, ax, ay); }
+        if own && (fl & SF_POS) != 0 && es.boxes[b].out >= 3 {
+            let cut = legacy_clip(es, b, clip, ax, ay);
+            // This also cuts the fixed boxes in it.
+            if cut != clip { es.fclip = legacy_clip(es, b, es.fclip, ax, ay); }
+            clip = cut;
+        }
     }
     if ay != flow_y || es.boxes[b].ext >= 0 { let ext = bx_ext_at(es, b); es.b_ext[ext].moved = ay - flow_y; }
     es.boxes[b].ax = ax;
@@ -1710,7 +1790,7 @@ fn anchor_scope_owner(es: Es&, node: i64, name: i64, root: i64) -> i64 {
     var p = node;
     while p >= 0 {
         if es.nodes[p].kind == NK_ELEMENT && es.nodes[p].style >= 0 {
-            let vi, _o = style_kept(es, es.cvars[..], es.styles[..], es.nodes[p].style, [as_atom], false, false);
+            let vi = kept_place(es, es.nodes[p].style, [as_atom], false);
             if vi >= 0 && es.cvars[vi].val >= 0 {
                 let scope = if es.cvars[vi].scope >= 0 { es.cvars[vi].scope as i64 } else { node_root(es, p) };
                 if scope == root && anchor_scope_matches(es, es.cvars[vi].val, name) { return p; }
@@ -1723,7 +1803,7 @@ fn anchor_scope_owner(es: Es&, node: i64, name: i64, root: i64) -> i64 {
 fn anchor_default_name(es: Es&, st: i64) -> i64, i64 {
     if st < 0 { return -1, -1; }
     let pa = atom(es, "position-anchor");
-    let vi, _o = style_kept(es, es.cvars[..], es.styles[..], st, [pa], false, false);
+    let vi = kept_place(es, st, [pa], false);
     if vi < 0 || es.cvars[vi].val < 0 { return W_NORMAL, -1; }
     let s = es.strs[es.cvars[vi].val];
     let mark = es.vt.len;
@@ -1798,7 +1878,7 @@ fn anchor_list_names(es: Es&) {
     for i in es.boxes.len {
         let q = es.boxes[i];
         if q.anon || q.st < 0 || q.node < 0 { continue; }
-        let vi, _owner = style_kept(es, es.cvars[..], es.styles[..], q.st, [aname], false, false);
+        let vi = kept_place(es, q.st, [aname], false);
         if vi < 0 || es.cvars[vi].val < 0 { continue; }
         let s = es.strs[es.cvars[vi].val];
         let mark = es.vt.len;
@@ -1827,7 +1907,7 @@ fn anchor_find_box(es: Es&, c: i64, name: i64, query_root: i64, cb: i64) -> i64 
             if source < 0 { return -1; }
         } else if base < 0 || (st_before(es, base) != q.st && st_after(es, base) != q.st) { return -1; }
         if name == W_NORMAL {
-            let vi, _o = style_kept(es, es.cvars[..], es.styles[..], q.st, [atom(es, "position-area")], false, false);
+            let vi = kept_place(es, q.st, [atom(es, "position-area")], false);
             if vi < 0 || es.cvars[vi].val < 0 || str_eq_ascii(es, es.cvars[vi].val, "none") { return -1; }
         }
         let b = es.nodes[source].box;
@@ -1859,7 +1939,7 @@ fn anchor_find_box(es: Es&, c: i64, name: i64, query_root: i64, cb: i64) -> i64 
     return best;
 }
 fn anchor_named(es: Es&, st: i64) -> bool {
-    let at, _owner = style_kept(es, es.cvars[..], es.styles[..], st, [atom(es, "anchor-name")], false, false);
+    let at = kept_place(es, st, [atom(es, "anchor-name")], false);
     return at >= 0 && es.cvars[at].val >= 0 && !str_eq_ascii(es, es.cvars[at].val, "none");
 }
 // Where an anchor is, painted at r, when the columns of `root` are one long
@@ -2090,7 +2170,7 @@ fn anchor_begin(es: Es&, ab: i64, c: i64, cb: i64) {
     if ab >= 0 { es.anchoring.now = anchor_travel(es, ab, c, cb, es.cur_tf); }
 }
 fn anchor_visibility(es: Es&, st: i64) -> bool, bool, bool {
-    let v, _o = style_kept(es, es.cvars[..], es.styles[..], st, [atom(es, "position-visibility")], false, false);
+    let v = kept_place(es, st, [atom(es, "position-visibility")], false);
     if v < 0 || es.cvars[v].val < 0 { return false, true, false; }
     let s = es.strs[es.cvars[v].val];
     var valid = false; var seen = false; var inside = false;
@@ -2719,7 +2799,7 @@ recursive fn place_abs(es: Es&, c: i64, ox0: f64, oy0: f64, cb0: i64, aclip: i64
     var turned_back = false;
     // An inline box continues through the columns its lines are in.
     var through_lines = false;
-    if fixed { x0 += es.doc_sx; y0 += es.doc_sy; kcb = -1; kc = 0; }
+    if fixed { x0 += es.doc_sx; y0 += es.doc_sy; kcb = -1; if top_layer { kc = 0; } }
     else if cb >= 0 {
         let p = es.boxes[cb];
         // cut_move already translated static positions. Explicit insets on
@@ -3100,7 +3180,7 @@ fn position_select(es: Es&, c: i64, kcb: i64, cst: i64, def_ab: i64, outer: Rect
     var options: PositionOption[>..] = [];
     var list: i64 = -1;
     if !own.anon && own.node >= 0 && es.styles[st].vars >= 0 {
-        let vi, _owner = style_kept(es, es.cvars[..], es.styles[..], st, [atom(es, "position-try-fallbacks")], false, false);
+        let vi = kept_place(es, st, [atom(es, "position-try-fallbacks")], false);
         if vi >= 0 && es.cvars[vi].val >= 0 && !str_eq_ascii(es, es.cvars[vi].val, "none") {
             list = es.cvars[vi].val;
             let scope = if es.cvars[vi].scope >= 0 { es.cvars[vi].scope as i64 } else { node_root(es, own.node) };
@@ -3110,7 +3190,7 @@ fn position_select(es: Es&, c: i64, kcb: i64, cst: i64, def_ab: i64, outer: Rect
     }
     var order: i64 = 0;
     if options.len > 1 {
-        let vi, _owner = style_kept(es, es.cvars[..], es.styles[..], st, [atom(es, "position-try-order")], false, false);
+        let vi = kept_place(es, st, [atom(es, "position-try-order")], false);
         if vi >= 0 && es.cvars[vi].val >= 0 {
             order = position_order_axis(es, es.cvars[vi].val, cst >= 0 && writing_axis(s_kw(es, cst, X_WRITING_MODE)) != 0);
         }
@@ -3230,7 +3310,7 @@ recursive fn position_box(es: Es&, c: i64, kcb: i64, cst: i64, base_anchor: i64,
     var cw = outer.w; var ch = outer.h;
     var ax = abs_axis(es, st, cst, true);
     var ay = abs_axis(es, st, cst, false);
-    let pa_vi, _pao = style_kept(es, es.cvars[..], es.styles[..], st, [atom(es, "position-area")], false, false);
+    let pa_vi = kept_place(es, st, [atom(es, "position-area")], false);
     let has_pa = pa_vi >= 0 && es.cvars[pa_vi].val >= 0 && !str_eq_ascii(es, es.cvars[pa_vi].val, "none");
     let values = position_values(es, st, opt);
     // Keep an alternate default anchor local to this attempt. All anchor()
@@ -3919,17 +3999,19 @@ fn is_layered(es: const Es&, b: i64) -> bool {
     } else {
         if es.styles[st].parts || (fl & (SF_POS | SF_XFORM | SF_FILTER | SF_FIX_BLK | SF_EFFECTS)) != 0 { return true; }
     }
-    if (fl & SF_ZINDEX) != 0 {
-        let p = es.boxes[b].parent;
-        if p >= 0 && (es.boxes[p].kind == BX_FLEX || es.boxes[p].kind == BX_GRID) { return true; }
-    }
-    return false;
+    return (fl & SF_ZINDEX) != 0 && takes_z(es, b, fl);
+}
+// z-index is for what is positioned, and for the items of a flex box or a grid.
+fn takes_z(es: const Es&, b: i64, flags: i64) -> bool {
+    if (flags & SF_POS) != 0 { return true; }
+    let p = es.boxes[b].parent;
+    return p >= 0 && (es.boxes[p].kind == BX_FLEX || es.boxes[p].kind == BX_GRID);
 }
 fn is_context(es: const Es&, b: i64) -> bool {
     if bx_top(es, b) > 0 || bx_m3(es, b) >= 0 { return true; }
     let st = es.boxes[b].st;
     let fl = style_flags(es, st);
-    if (fl & (SF_ZINDEX | SF_EFFECTS)) != 0 { return true; }
+    if (fl & SF_EFFECTS) != 0 || (fl & SF_ZINDEX) != 0 && takes_z(es, b, fl) { return true; }
     if (fl & SF_POS) != 0 {
         let p = s_kw(es, st, X_POSITION);
         if p == W_FIXED || p == W_STICKY { return true; }
@@ -3950,7 +4032,7 @@ recursive fn layer_collect(es: Es&, b: i64, clipped: i64) {
         if cut >= 0 { layer_collect(es, c, cut); }
         else if is_layered(es, c) {
             let sc = is_context(es, c);
-            var z = s_num(es, es.boxes[c].st, X_Z_INDEX, 0.0);
+            var z = if takes_z(es, c, style_flags(es, es.boxes[c].st)) { s_num(es, es.boxes[c].st, X_Z_INDEX, 0.0) } else { 0.0 };
             if bx_top(es, c) > 0 { z = 1.0e15 + bx_top(es, c) as! f64; }
             // A relative inline at z-index:auto paints all its continuations
             // before its positioned descendants. Keep the normal traversal
@@ -3977,7 +4059,8 @@ recursive fn layer_collect(es: Es&, b: i64, clipped: i64) {
 recursive fn paint_context(es: Es&, b: i64, context: bool) {
     let m3 = bx_m3(es, b);
     if m3 >= 0 {
-        if turned_away(es, b) && hides_back(es, b) { return; }
+        // What shares a space with it can still face the other way.
+        if es.form3[m3].gone || turned_away(es, b) && hides_back(es, b) && !keeps_depth(es, b) { return; }
         if es.form3[m3].up >= 0 && es.scene >= 0 && es.scene_now != b {
             // it is in a space with others: which are painted from the back
             es.planes.push(b);
@@ -3987,6 +4070,8 @@ recursive fn paint_context(es: Es&, b: i64, context: bool) {
     }
     paint_flat(es, b, context);
 }
+// The nearness of a plane whose hidden back is what there is to see.
+const UNSEEN: f64 = -1.0e300;
 // What shares a space with b, the farthest first.
 recursive fn paint_scene(es: Es&, b: i64, context: bool) {
     let was = es.scene;
@@ -3998,7 +4083,7 @@ recursive fn paint_scene(es: Es&, b: i64, context: bool) {
     es.scene_now = b;
     let zm = es.plane_z.len;
     es.plane_at.push(from);
-    let z0 = nearness(es, b);
+    let z0 = if turned_away(es, b) && hides_back(es, b) { UNSEEN } else { nearness(es, b) };
     es.plane_z.push(z0);
     paint_flat(es, b, context);
     var i = mark;
@@ -4006,7 +4091,7 @@ recursive fn paint_scene(es: Es&, b: i64, context: bool) {
         let p = es.planes[i];
         es.scene_now = p;
         es.plane_at.push(es.dl.len);
-        let z = nearness(es, p);
+        let z = if turned_away(es, p) && hides_back(es, p) { UNSEEN } else { nearness(es, p) };
         es.plane_z.push(z);
         paint_flat(es, p, true);
         i += 1;
@@ -4029,6 +4114,7 @@ recursive fn paint_scene(es: Es&, b: i64, context: bool) {
     es.dl.resize(from);
     for i in n {
         let k = es.planes[mark + i];
+        if es.plane_z[zm + k] == UNSEEN { continue; }
         let a = es.plane_at[at + k];
         let by = es.dl.len - a;
         for q in a..es.plane_at[at + k + 1] {
@@ -4384,7 +4470,7 @@ fn inert_at(es: Es&, b: i64) -> bool {
     let name = atom(es, "inert");
     if es.has_interactivity && inert_style(es, es.boxes[b].st) { return true; }
     var modal: i64 = -1;
-    for t in es.tops { if (es.nodes[t].state & 512) != 0 { modal = t; } }
+    for t in es.tops { if (es.nodes[t].state & 768) == 512 { modal = t; } }
     var i = b;
     while i >= 0 {
         let n = es.boxes[i].node;
@@ -4679,7 +4765,16 @@ recursive fn hit_range(es: Es&, vx: f64, vy: f64, start: i64) -> i64, i64 {
                 }
             }
         }
-        var inside = x >= bx && y >= by && x < bx + w && y < by + h;
+        // What a transform is undone for is off by a rounding.
+        let slack = if tf >= 0 { 0.000001 } else { 0.0 };
+        var inside = x + slack >= bx && y + slack >= by && x + slack < bx + w && y + slack < by + h;
+        if tf >= 0 && !inside {
+            // A pointer covers a CSS pixel, of which another corner can be on it.
+            for k in 1..4 {
+                let cx, cy, ok = tf_in(es, tf, vx + es.doc_sx + (if k % 2 == 1 { 0.999 } else { 0.0 }), vy + es.doc_sy + (if k > 1 { 0.999 } else { 0.0 }));
+                if ok && cx >= bx && cy >= by && cx < bx + w && cy < by + h { inside = true; break; }
+            }
+        }
         var on_marker = false;
         if inside && d.k == 2 && es.frags[d.f].k == 2 && rounded(es, es.boxes[b].st) {
             // The piece of an inline on one line has the corners at the ends that aren't broken.
@@ -4692,7 +4787,7 @@ recursive fn hit_range(es: Es&, vx: f64, vy: f64, start: i64) -> i64, i64 {
             let outer, inner, side, ok = rounded_edges(es, es.boxes[b].st, paths);
             if paths.vector { inside = vector_border_hit(es, es.boxes[b].st, paths, x, y, false); }
             if ok { inside = x >= outer.x0 && x < outer.x1 && y >= outer.y0 && y < outer.y1 && shape_cov(outer, x, y) >= 0.5; }
-        } else if inside && d.k != 2 && !es.boxes[b].anon && lb_sl_n(es, es.boxes[b]) == 0 {
+        } else if inside && d.k != 2 && !es.boxes[b].anon && lb_sl_n(es, es.boxes[b]) == 0 && rounded(es, es.boxes[b].st) {
             let bounds = Shape { x0: bx, y0: by, x1: bx + w, y1: by + h };
             let shape = box_corners(es, es.boxes[b].st, bounds, w, h, 1.0);
             inside = shape_cov(shape, x, y) >= 0.5;
@@ -6502,8 +6597,12 @@ fn resolved(es: Es&, n: i64, st: i64, p: i64, pseudo: bool) -> i64 {
         }
         if x.kind != BX_INLINE {
             let inner = s_kw(es, st, X_BOX_SIZING) != W_BORDER_BOX;
-            if p == X_WIDTH { if inner { return px_text(es, (snap(x.w - hedge(es, b))) / z); } return px_text(es, (snap(x.w)) / z); }
-            if p == X_HEIGHT { if inner { return px_text(es, (snap(x.h - vedge(es, b))) / z); } return px_text(es, (snap(x.h)) / z); }
+            if p == X_WIDTH || p == X_HEIGHT {
+                let w, h = unfragmented_size(es, es.boxes[b]);
+                let whole = if p == X_WIDTH { w } else { h };
+                let edges = if !inner { 0.0 } else if p == X_WIDTH { hedge(es, b) } else { vedge(es, b) };
+                return px_text(es, snap(whole - edges) / z);
+            }
         }
         // Fixed margins and padding serialize at computed precision.
         // Percentages and automatic margins need the used layout value.
@@ -6520,6 +6619,21 @@ fn resolved(es: Es&, n: i64, st: i64, p: i64, pseudo: bool) -> i64 {
         if p == X_PADDING_RIGHT { return px_text(es, (snap(lb_pr(es, x))) / z); }
         if p == X_PADDING_BOTTOM { return px_text(es, (snap(lb_pb(es, x))) / z); }
         if p == X_PADDING_LEFT { return px_text(es, (snap(lb_pl(es, x))) / z); }
+        if p >= X_TOP && p <= X_LEFT && s_kw(es, st, X_POSITION) == W_RELATIVE {
+            // What it moves by. An `auto` side goes the other way of its opposite.
+            let other = X_TOP + (p - X_TOP + 2) % 4;
+            let from = if s_auto(es, st, p) { other } else { p };
+            if s_auto(es, st, from) { return px_text(es, 0.0); }
+            var span = 0.0;
+            if s_pct(es, st, from) {
+                var c: i64 = x.parent;
+                while c >= 0 && (es.boxes[c].kind == BX_INLINE || es.boxes[c].anon) { c = es.boxes[c].parent; }
+                let col = p == X_TOP || p == X_BOTTOM;
+                span = if c < 0 { if col { es.vh } else { es.vw } } else if col { es.boxes[c].h - vedge(es, c) } else { es.boxes[c].w - hedge(es, c) };
+            }
+            let by = s_len(es, st, from, max(0.0, span));
+            return px_text(es, css_finite((if from == p { by } else { 0.0 - by }) / z));
+        }
         if p >= X_TOP && p <= X_LEFT && s_kw(es, st, X_POSITION) == W_STICKY && s_pct(es, st, p) {
             let col = p == X_TOP || p == X_BOTTOM;
             var span = es.vw;
@@ -6533,8 +6647,20 @@ fn resolved(es: Es&, n: i64, st: i64, p: i64, pseudo: bool) -> i64 {
         // A non-replaced inline has no transform reference box. Its
         // computed transform still resolves to a matrix for CSSOM.
         let box = b >= 0 && es.boxes[b].kind != BX_INLINE;
+        var w = 0.0; var h = 0.0;
+        let up = es.nodes[n].parent;
+        if box {
+            w = es.boxes[b].w; h = es.boxes[b].h;
+            if content_transform(es, st) { w -= hedge(es, b); h -= vedge(es, b); }
+        } else if es.nodes[n].ns == 1 && up >= 0 && es.nodes[up].ns == 1 && !svg_is(es, up, "foreignObject") {
+            let ow = es.svg_w; let oh = es.svg_h; let pm = es.pm;
+            svg_info_space(es, n);
+            let r = svg_transform_box(es, n, st);
+            w = r.w; h = r.h;
+            es.svg_w = ow; es.svg_h = oh; es.pm = pm;
+        }
         tm_reset(es);
-        transform_list(es, st, if box { es.boxes[b].w } else { 0.0 }, if box { es.boxes[b].h } else { 0.0 });
+        transform_list(es, st, w, h);
         let u0 = es.units.len;
         let m = es.tm3;
         let flat = m[2] == 0.0 && m[3] == 0.0 && m[6] == 0.0 && m[7] == 0.0 &&
@@ -6763,7 +6889,7 @@ fn native_unit_px(es: Es&, a0: Val, a1: Val, a2: Val) -> Val, bool {
     es.cx_st = st;
     es.cx_lh = st;
     es.cx_node = n;
-    if u >= U_CQW && u <= U_CQMAX && !es.cq_used {
+    if u >= U_CQI && u <= U_CQMAX && !es.cq_used {
         es.cq_used = true;
         es.layout_ver = -1;
         layout_update(es);
@@ -6826,7 +6952,7 @@ fn native_computed(es: Es&, a0: Val, a1: Val, a2: Val) -> Val, bool {
     if id < 0 { return v_undef(), true; }
     if id >= X_WIDTH && id <= X_LEFT && es.has_position_tries &&
        es.styles[st].vars >= 0 && es.nodes[n].style == st {
-        let vi, _owner = style_kept(es, es.cvars[..], es.styles[..], st, [atom(es, "position-try-fallbacks")], false, false);
+        let vi = kept_place(es, st, [atom(es, "position-try-fallbacks")], false);
         if vi >= 0 {
             layout_update(es);
             st = es.nodes[n].style;
@@ -6864,6 +6990,7 @@ fn native_customs(es: Es&, a0: Val) -> Val, bool {
             if s.len > 2 && es.units[s.start] as i64 == '-' && es.units[s.start + 1] as i64 == '-' { let t = v_str(es.cvars[v].name); el_push(es, o, t); }
             v = es.cvars[v].next;
         }
+        for r in es.regs { if r.slot >= 0 { let t = v_str(r.name); el_push(es, o, t); } }
     }
     return v_obj(o), true;
 }
@@ -7284,7 +7411,7 @@ fn resize_sizes(es: Es&, n: i64) -> Val {
         pt = lb_pt(es, q);
         x = q.ax;
         y = q.ay;
-        bw = q.w; bh = q.h;
+        bw, bh = unfragmented_size(es, q);
         w = max(0.0, bw - hedge(es, b) - ((g.l + g.r) as f64));
         h = max(0.0, bh - vedge(es, b) + lb_leg(es, q) - ((g.t + g.b) as f64));
     }
@@ -7325,7 +7452,7 @@ fn motion_owner(es: const Es&, n: i64) -> i64 {
 fn timeline_tree(es: Es&, n: i64, longhand: i64, shorthand: i64) -> i64 {
     let st = es.nodes[n].style;
     if st >= 0 {
-        let v, _owner = style_kept(es, es.cvars[..], es.styles[..], st, [longhand, shorthand], false, false);
+        let v = kept_place(es, st, [longhand, shorthand], false);
         if v >= 0 && es.cvars[v].scope >= 0 { return es.cvars[v].scope; }
     }
     return node_root(es, n);
@@ -7350,10 +7477,9 @@ fn timeline_candidates(es: Es&, n: i64) -> i64 {
     var bit: i64 = 1;
     for ps in [st as i64, st_before(es, st), st_after(es, st)] {
         if ps >= 0 && es.styles[ps].vars >= 0 {
-            let v, _owner = style_kept(es, es.cvars[..], es.styles[..], ps,
-                [atom(es, "scroll-timeline-name"), atom(es, "scroll-timeline"),
+            let v = kept_place(es, ps, [atom(es, "scroll-timeline-name"), atom(es, "scroll-timeline"),
                  atom(es, "view-timeline-name"), atom(es, "view-timeline"),
-                 atom(es, "timeline-scope")], false, false);
+                 atom(es, "timeline-scope")], false);
             if v >= 0 { mask = mask | bit; }
         }
         bit *= 2;
@@ -7379,7 +7505,7 @@ recursive fn position_transitions(es: Es&) {
         let at = motion_position_area(es, n);
         if at < 0 || st < 0 { continue; }
         if !es.gabs[at].tried {
-            let vi, _owner = style_kept(es, es.cvars[..], es.styles[..], st, [atom(es, "position-try-fallbacks")], false, false);
+            let vi = kept_place(es, st, [atom(es, "position-try-fallbacks")], false);
             if vi < 0 || es.cvars[vi].val < 0 || str_eq_ascii(es, es.cvars[vi].val, "none") { continue; }
         }
         es.position_before.push(PositionBefore { node: n, area: es.gabs[at] });
@@ -7732,10 +7858,11 @@ recursive fn native_layout(es: Es&, id: i64, a0: Val, a1: Val, a2: Val) -> Val, 
         return v_obj(o), true;
     }
     if id == 1478 {
-        // keyframes(name): the rule's body, or null
+        // keyframes(name, node, part): the rule's body, or null
         let s = web_str(es, a0);
         let nm = intern(es, s);
-        let body = dict_or(es.keyframes, nm, -1);
+        let who = node_of(es, a1);
+        let body = keyframes_of(es, if who < 0 { -1 } else { motion_style(es, who, motion_arg(a2)) }, nm);
         if body < 0 { return v_null(), true; }
         return v_str(body), true;
     }
@@ -7953,7 +8080,7 @@ recursive fn native_layout(es: Es&, id: i64, a0: Val, a1: Val, a2: Val) -> Val, 
             if (fl & (SF_XFORM | SF_FILTER | SF_FIX_BLK)) != 0 {
                 var hf = sv(es, st, X_TRANSFORM).k == CV_STR || sv(es, st, X_FILTER).k == CV_STR;
                 if !hf && es.styles[st].deep && !str_eq_ascii(es, perspective_value(es, st), "none") { hf = true; }
-                if !hf && (s_says(es, st, X_WILL_CHANGE, "transform") || s_says(es, st, X_WILL_CHANGE, "filter") || s_says(es, st, X_WILL_CHANGE, "perspective")) { hf = true; }
+                if !hf && (will_flags(es, st) & (SF_FILTER | SF_FIX_BLK)) != 0 { hf = true; }
                 if !hf && contained(es, st) & (HOLD_LAYOUT | HOLD_PAINT) != 0 { hf = true; }
                 if hf { mask = mask | 128; }
             }
@@ -8123,7 +8250,12 @@ recursive fn native_layout(es: Es&, id: i64, a0: Val, a1: Val, a2: Val) -> Val, 
         return v_obj(o), true;
     }
     if id == 1454 {
+        layout_update(es);
+        let owner = if n == scroll_node(es) { es.doc } else { n };
+        let x, y = snap_offsets(es, owner);
         let moved = scroll_set(es, n, a1.n, a2.n);
+        let x1, y1 = snap_offsets(es, owner);
+        es.roll_dx = x1 - x; es.roll_dy = y1 - y;
         snap_after_scroll(es, n);
         return v_bool(moved), true;
     }

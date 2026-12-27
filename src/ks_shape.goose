@@ -253,9 +253,10 @@ fn hebrew_pair(c: i64, mark: i64) -> i64 {
 }
 // How far a glyph takes the text at a size.
 fn adv_px(es: Es&, shown: i64, g: i64, c: i64, size: f64) -> f64 {
-    let w = glyph_adv(es, shown, g, c) * size;
-    if es.faces[shown].whole { return floor(w + 0.5); }
-    return w;
+    let em = glyph_adv(es, shown, g, c);
+    // Such a font is measured at whole sizes too.
+    if es.faces[shown].whole { return floor(em * floor(size + 0.5) + 0.5); }
+    return em * size;
 }
 // How far a glyph takes the text, in ems; `c` is its character, if it's of one.
 fn glyph_adv(es: Es&, shown: i64, g: i64, c: i64) -> f64 {

@@ -36,7 +36,7 @@ fn svg_len(es: Es&, n: i64, name: const u8[:], base: f64, other: f64) -> f64 {
     if es.vt.len > mark {
         let t = es.vt[mark];
         var fs = 16.0;
-        if es.nodes[n].style >= 0 { fs = fs_for(es, es.nodes[n].style); }
+        if es.nodes[n].style >= 0 { fs = fs_for(es, es.nodes[n].style); es.cx_lh = es.nodes[n].style; }
         if t.t == VT_NUM || t.t == VT_DIM || t.t == VT_FUNC { r = css_calc_tok(es, t, fs, base); }
     }
     es.vt.resize(mark);
@@ -105,7 +105,7 @@ fn svg_image_value(es: Es&, a: i64, fs: f64, font: bool) -> f64 {
                 else if u == U_CAP || u == U_RCAP { result = scale * fs * face.cap / face.upem; }
                 else { result = scale * (face_asc(es, f, fs) + face_desc(es, f, fs) + face_gap(es, f, fs)); }
             }
-            else if u >= U_VW && u <= U_VMAX || u == U_VI || u == U_VB || u >= U_CQW && u <= U_CQMAX { result = 0.0; }
+            else if u >= U_VW && u <= U_VMAX || u == U_VI || u == U_VB || u >= U_CQI && u <= U_CQMAX { result = 0.0; }
             else if u == U_PX || u >= U_PT && u <= U_Q { result = css_abs_px(es, scale, u, fs); }
         }
         else if t.t == VT_FUNC && css_is_math(es, t.s) {
@@ -193,7 +193,7 @@ fn pm_list(es: Es&, lo: i64, hi: i64, fs: f64, w: f64, h: f64) {
             let q = es.vt[j];
             if q.t == VT_CHAR || k >= 6 { continue; }
             if turns && (q.t == VT_DIM || (q.t == VT_NUM && k == 0)) { g[k] = tm_angle(es, q); }
-            else if k == 0 { g[k] = css_calc_tok(es, q, fs, w); }
+            else if k == 0 { g[k] = css_calc_tok(es, q, fs, if str_eq_ascii(es, t.s, "translatey") { h } else { w }); }
             else { g[k] = css_calc_tok(es, q, fs, h); }
             k += 1;
         }
@@ -216,6 +216,25 @@ fn pm_list(es: Es&, lo: i64, hi: i64, fs: f64, w: f64, h: f64) {
         else if str_eq_ascii(es, t.s, "matrix") { pm_mul(es, g[0], g[1], g[2], g[3], g[4], g[5]); }
     }
     es.vt.resize(mark);
+}
+// Is there something in a transform list that attributes can't say?
+fn css_only_transform(es: Es&, lo: i64, hi: i64) -> bool {
+    let mark = es.vt.len;
+    css_tokens(es, lo, hi);
+    let end = es.vt.len;
+    var is = false;
+    for i in mark..end {
+        let t = es.vt[i];
+        if t.t != VT_FUNC { continue; }
+        if has_word(es, t.s, "3d") || str_eq_ascii(es, t.s, "rotatex") || str_eq_ascii(es, t.s, "rotatey") || str_eq_ascii(es, t.s, "translatez") ||
+           str_eq_ascii(es, t.s, "scalez") || str_eq_ascii(es, t.s, "skew") || str_eq_ascii(es, t.s, "perspective") { is = true; break; }
+        if !has_word(es, t.s, "scale") { continue; }
+        css_tokens(es, t.lo, t.hi);
+        for j in end..es.vt.len { if es.vt[j].t == VT_FUNC || es.vt[j].t == VT_DIM { is = true; } }
+        es.vt.resize(end);
+    }
+    es.vt.resize(mark);
+    return is;
 }
 // What an element's transform is relative to: the viewport, unless
 // transform-box asks for the element's own box.
@@ -276,7 +295,12 @@ recursive fn svg_transform(es: Es&, n: i64, st: i64) {
     }
     if v.k == CV_STR {
         let s = es.strs[v.s];
-        pm_list(es, s.start, s.start + s.len, fs, r.w, r.h);
+        if css_only_transform(es, s.start, s.start + s.len) {
+            // flattened, as there's no depth in a picture
+            tm_reset(es);
+            transform_list(es, st, r.w, r.h);
+            pm_mul(es, es.tm[0], es.tm[1], es.tm[2], es.tm[3], es.tm[4], es.tm[5]);
+        } else { pm_list(es, s.start, s.start + s.len, fs, r.w, r.h); }
     }
     pm_mul(es, 1.0, 0.0, 0.0, 1.0, 0.0 - ox, 0.0 - oy);
 }
@@ -1295,7 +1319,7 @@ fn svg_image_used(es: Es&, n: i64, iw: f64, ih: f64, ratio: f64) -> f64, f64 {
 fn svg_oriented_image(es: Es&, n: i64, img: i64) -> i64 {
     let st = es.nodes[n].style;
     if st >= 0 && s_kw(es, st, X_IMAGE_ORIENTATION) == W_NONE { return raw_image(es, img); }
-    return img;
+    return shown_image(es, img);
 }
 fn svg_graphic_size(es: Es&, n: i64) -> f64, f64 {
     if svg_is(es, n, "image") {
@@ -1545,7 +1569,9 @@ recursive fn svg_bbox_add(es: Es&, n: i64, depth: i64, top: bool, stroke: bool) 
     else if svg_is_shape(es, n) {
         let start = es.cv_num.len;
         svg_outline(es, n);
-        if stroke && s_kw(es, st, X_STROKE) != W_NONE {
+        // A line that keeps its width whatever the transform has no size here.
+        let steady = style_kept_value(es, st, atom(es, "vector-effect"));
+        if stroke && s_kw(es, st, X_STROKE) != W_NONE && !(steady.k == CV_STR && str_eq_ascii(es, steady.s, "non-scaling-stroke")) {
             let at = es.cv_num.len;
             if svg_pen(es, st) {
                 cv_flatten(es, start, at - start, false);
@@ -1661,6 +1687,30 @@ fn svg_url_text(es: Es&, n: i64, value: i64) -> i64 {
     es.vt.resize(mark);
     return r;
 }
+// The element that the clip-path of n's style refers to: -1 if there is none,
+// -2 while the file it is in loads, when nothing is let through.
+fn svg_clip_ref(es: Es&, n: i64, st: i64) -> i64 {
+    let v = sv(es, st, X_CLIP_PATH);
+    if v.k != CV_STR { return -1; }
+    let s = es.strs[v.s];
+    let mark = es.vt.len;
+    css_tokens(es, s.start, s.start + s.len);
+    var r: i64 = -1;
+    if es.vt.len > mark {
+        let t = es.vt[mark];
+        if t.t == VT_FUNC && str_eq_ascii(es, t.s, "url") {
+            let file = filter_image(es, t, v.source);
+            if file < 0 { r = svg_ref(es, n, t.lo, t.hi); }
+            else if es.cssi[file].how < 2 { r = -2; }
+            else {
+                r = es.cssi[file].node;
+                if r >= 0 { svg_style(es, r); }
+            }
+        }
+    }
+    es.vt.resize(mark);
+    return if r == -2 || r >= 0 && svg_is(es, r, "clipPath") { r } else { -1 };
+}
 recursive fn svg_clip_layer(es: Es&, n: i64, st: i64, box: Rect, w: i64, h: i64) {
     let base = es.cv_cov.len;
     if svg_clip_value(es, n, st, box, ClipTarget { w: w, h: h }) { cover_layer(es, base, w * h); }
@@ -1668,9 +1718,9 @@ recursive fn svg_clip_layer(es: Es&, n: i64, st: i64, box: Rect, w: i64, h: i64)
 recursive fn svg_clip_value(es: Es&, n: i64, st: i64, box: Rect, dest: ClipTarget) -> bool {
     let v = sv(es, st, X_CLIP_PATH);
     if v.k != CV_STR { return false; }
-    let c = svg_url(es, n, st, X_CLIP_PATH);
+    let c = svg_clip_ref(es, n, st);
+    if c == -2 { es.cv_cov.resize(es.cv_cov.len + dest.w * dest.h, 0.0); return true; }
     if c >= 0 {
-        if !svg_is(es, c, "clipPath") { return false; }
         svg_clip_cover(es, c, box, dest, 0);
         return true;
     }
@@ -1687,7 +1737,7 @@ recursive fn svg_clip_value(es: Es&, n: i64, st: i64, box: Rect, dest: ClipTarge
     if (f >= 0 && !str_eq_ascii(es, es.vt[f].s, "url")) || (f < 0 && word >= 0) {
         var r = box;
         if word >= 0 && str_eq_ascii(es, word, "view-box") { r = Rect { x: 0.0, y: 0.0, w: es.svg_w, h: es.svg_h }; }
-        else if word >= 0 && (str_eq_ascii(es, word, "stroke-box") || str_eq_ascii(es, word, "border-box") || str_eq_ascii(es, word, "margin-box")) {
+        else if word < 0 || (str_eq_ascii(es, word, "stroke-box") || str_eq_ascii(es, word, "border-box") || str_eq_ascii(es, word, "margin-box")) {
             r = svg_bbox_with_stroke(es, n, 0, true);
         }
         let from = es.cv_num.len;
@@ -1738,7 +1788,8 @@ recursive fn svg_mask_layer(es: Es&, n: i64, st: i64, box: Rect, w: i64, h: i64,
             let mark = es.vt.len;
             css_tokens(es, lo, hi);
             var picture = false;
-            if es.vt.len > mark { let t = es.vt[mark]; picture = pic_of(es, t, false, -1, sv(es, st, X_MASK_IMAGE).source).k != 0; }
+            var missing = false;
+            if es.vt.len > mark { let t = es.vt[mark]; missing = t.t == VT_FUNC && str_eq_ascii(es, t.s, "url") && !url_is_local(es, t); picture = pic_of(es, t, false, -1, sv(es, st, X_MASK_IMAGE).source).k != 0; }
             es.vt.resize(mark);
             if picture {
                 var area = box;
@@ -1748,6 +1799,10 @@ recursive fn svg_mask_layer(es: Es&, n: i64, st: i64, box: Rect, w: i64, h: i64,
                 if list_is(es, st, X_MASK_ORIGIN, k, "view-box") { area = Rect { x: 0.0, y: 0.0, w: vw, h: vh }; }
                 es.pm = matrix;
                 svg_picture_mask(es, st, k, area, w, h, base, op);
+                any = true;
+            } else if missing && count > 1 {
+                // A picture that isn't there is one with nothing in it.
+                for i in w * h { es.cv_cov[base + i] = mask_combine(0.0, es.cv_cov[base + i], op); }
                 any = true;
             }
         }
@@ -1847,8 +1902,10 @@ fn svg_box_draw(es: Es&, b: i64) {
 }
 // An SVG image over w x h pixels of their own, into es.lay. (tw, th) is how
 // big it is to be, (ow, oh) its own size, if it has one.
-fn svg_tile(es: Es&, node: i64, w: i64, h: i64, tw: f64, th: f64, zoom: f64) {
+recursive fn svg_tile(es: Es&, node: i64, w: i64, h: i64, tw: f64, th: f64, zoom: f64, part: i64 = -1, nw: f64 = 0.0, nh: f64 = 0.0) {
     let old_zoom = es.svg_image_zoom;
+    let old_view = es.svg_view_node;
+    if part >= 0 { es.svg_view_node = part; }
     es.svg_image_zoom = zoom;
     let v = layer_open(es, 0, 0, w, h);
     let iw, ih, r = svg_dimensions(es, node);
@@ -1864,9 +1921,12 @@ fn svg_tile(es: Es&, node: i64, w: i64, h: i64, tw: f64, th: f64, zoom: f64) {
     }
     // what rounding to whole pixels took from its shape stretches it
     if r > 0.0 { let whole = th / sy * r; if abs_f(tw / sx - whole) < 1.0 && whole > 0.0 { sx = tw / whole; } }
+    // A picture of a set size is stretched as a whole.
+    if nw > 0.0 && nh > 0.0 { sx = tw / nw; sy = th / nh; }
     es.pm = [sx, 0.0, 0.0, sy, 0.0, 0.0];
     svg_view(es, node, tw / sx, th / sy, 0);
     es.svg_image_zoom = old_zoom;
+    es.svg_view_node = old_view;
     layer_back(es, v);
 }
 
@@ -2035,6 +2095,12 @@ fn svg_info(es: Es&, n: i64, what: i64, a: f64, b: f64) -> Val {
         el_push(es, o, v_num(r.x)); el_push(es, o, v_num(r.y)); el_push(es, o, v_num(r.w)); el_push(es, o, v_num(r.h));
         return v_obj(o);
     }
+    if what == 11 {
+        let r = if es.nodes[n].style >= 0 { svg_transform_box(es, n, es.nodes[n].style) } else { Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } };
+        let o = array_new(es);
+        el_push(es, o, v_num(r.w)); el_push(es, o, v_num(r.h));
+        return v_obj(o);
+    }
     if what == 5 { return svg_chars_said(es, n); }
     if what == 6 || what == 7 { return svg_motion_path(es, n, a, what == 7); }
     let from = es.cv_num.len;
@@ -2133,7 +2199,7 @@ recursive fn svg_foreign_children(es: Es&, n: i64, owner: i64, depth: i64) {
 fn svg_foreign_box(es: Es&, n: i64, st: i64, owner: i64) {
     let w = svg_len(es, n, "width", es.svg_w, 0.0);
     let h = svg_len(es, n, "height", es.svg_h, 0.0);
-    if w <= 0.0 || h <= 0.0 { return; }
+    if w < 0.0 || h < 0.0 { return; }
     let x = svg_len(es, n, "x", es.svg_w, 0.0);
     let y = svg_len(es, n, "y", es.svg_h, 0.0);
     pm_mul(es, 1.0, 0.0, 0.0, 1.0, x, y);
@@ -2172,7 +2238,7 @@ recursive fn svg_paint_foreign(es: Es&, n: i64) {
     let b = es.nodes[n].box;
     if b < 0 || !es.boxes[b].anon || es.boxes[b].first < 0 { return; }
     let ti = bx_tf(es, b);
-    if ti < 0 || es.svg_foreign_depth >= 16 { return; }
+    if ti < 0 || es.svg_foreign_depth >= 16 || es.boxes[b].w <= 0.0 || es.boxes[b].h <= 0.0 { return; }
     es.svg_foreign_depth += 1;
     let vw = es.svg_w; let vh = es.svg_h;
     let cx = es.cx_node; let style = es.cx_st; let lh = es.cx_lh;

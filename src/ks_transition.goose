@@ -72,9 +72,8 @@ fn vt_paint(es: Es&, lo: i64, hi: i64, paper: bool, x0: f64, y0: f64, k: f64, w:
     if paper && es.canvas_box >= 0 {
         if (color & 255) != 0 { fill_rect(es, 0.0, 0.0, w as f64, h as f64, color, 1.0); }
         if sv(es, es.boxes[es.canvas_box].st, X_BACKGROUND_IMAGE).k == CV_STR {
-            let q = es.boxes[es.root_box];
             let all = Shape { x0: 0.0, y0: 0.0, x1: w as f64, y1: h as f64 };
-            draw_layers(es, es.canvas_box, es.root_box, all, Rect { x: q.ax, y: q.ay, w: q.w, h: q.h }, true);
+            draw_layers(es, es.canvas_box, es.root_box, all, canvas_area(es), true);
         }
     }
     paint_range(es, lo, hi);
@@ -236,7 +235,7 @@ fn vt_end(es: Es&, r: i64) {
     es.realms[r].vt_page = -1;
 }
 fn vt_word(es: const Es&, st: i64, name: i64, tree: i64) -> CVal {
-    let v, _owner = style_kept(es, es.cvars[..], es.styles[..], st, [name], false, false);
+    let v = kept_place(es, st, [name], false);
     if v < 0 || es.cvars[v].val < 0 { return CVal {}; }
     let from = if es.cvars[v].scope >= 0 { es.cvars[v].scope as i64 } else { node_root(es, es.styles[st].node as i64) };
     return if from == tree { CVal { k: CV_STR, s: es.cvars[v].val } } else { CVal {} };

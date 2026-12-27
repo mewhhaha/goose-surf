@@ -5,8 +5,7 @@ import ks_columns;
 // its glyph outside the shaped text so it never changes caret offsets.
 fn emphasis_value(es: Es&, st: i64, long: const u8[:], alias: const u8[:]) -> i64 {
     if es.styles[st].combined { return -1; }
-    let v, _owner = style_kept(es, es.cvars[..], es.styles[..], st,
-        [atom(es, long), atom(es, alias), atom(es, "text-emphasis"), atom(es, "-webkit-text-emphasis")], true, false);
+    let v = kept_place(es, st, [atom(es, long), atom(es, alias), atom(es, "text-emphasis"), atom(es, "-webkit-text-emphasis")], true);
     return if v < 0 { -1 } else { es.cvars[v].val };
 }
 fn emphasis_mark(es: Es&, value: i64, vertical: bool) {

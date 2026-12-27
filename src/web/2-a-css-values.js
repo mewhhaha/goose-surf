@@ -703,7 +703,7 @@ const numeric = (t, want, lo, hi, pctHint = null) => {
   if (t.t === 'p') return (base !== want || want === 'percentage') && inRange(t.n, lo, hi) ? numText(t.n) + '%' : null;
   if (t.t === 'n') {
     if (base === 'number') return inRange(t.n, lo, hi) ? numText(t.n) : null;
-    if (base === 'integer') return t.int && inRange(t.n, lo, hi) ? String(t.n) : null;
+    if (base === 'integer') return t.int && inRange(t.n, lo, hi) ? String(Math.max(-0x80000000, Math.min(0x7fffffff, t.n))) : null;
     return base === 'length' && t.n === 0 ? '0px' : null;
   }
   if (t.t !== 'd') return null;

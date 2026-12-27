@@ -105,6 +105,7 @@ const tellSizes = () => {
     }
     depth = next;
     for (const [o, list] of turns) { try { o[WATCH].call.call(o, list, o); } catch (e) { (K.realms && $.callbackHook(o[WATCH].call) || report)(e); } $.checkpoint(); }
+    $.scrollStates();
   }
 };
 
@@ -966,6 +967,7 @@ K.frame = () => {
   // Resize observations come after outstanding animation callbacks. A
   // skipped target waits for the next frame, even if an error handler
   // changes layout again.
+  if (inFrame || !K.rafOn) $.scrollStates();
   if (deliverSizes) tellSizes();
   if (sightWatchers.size) lookAtSight();
   K.syncFrameSights?.();

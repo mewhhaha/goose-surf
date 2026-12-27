@@ -774,7 +774,70 @@ fn snap_push_targets(es: Es&, o: i64, down: bool, x: SnapTarget, y: SnapTarget) 
 // Two of the parts of one element are different things to snap to.
 fn snap_key(node: i64, part: i64) -> f64 { return if node >= 0 { (node * 65536 + part) as f64 } else { -1.0 }; }
 fn snap_part(es: const Es&, k: i64) -> f64 { return if k >= 0 { snap_key(es.snap_areas[k].node, es.snap_areas[k].part) } else { -1.0 }; }
+// Notes what scroll-state() is to say of the containers from now on; whether
+// that is news.
+fn roll_look(es: Es&) -> bool {
+    layout_update(es);
+    if !es.roll_used { return false; }
+    let word = atom(es, "scroll-state");
+    var news = false;
+    for b in es.boxes.len {
+        let q = es.boxes[b];
+        if q.anon || q.st < 0 || q.node < 0 || es.nodes[q.node].box != b as i32 || !s_word(es, q.st, X_CONTAINER_TYPE, word) { continue; }
+        let n = q.node as i64;
+        var has: i64 = 0;
+        if s_kw(es, q.st, X_POSITION) == W_STICKY {
+            let dx = bx_sdx(es, b); let dy = bx_sdy(es, b);
+            if dy > 0.0 { has |= 1; } else if dy < 0.0 { has |= 4; }
+            if dx > 0.0 { has |= 8; } else if dx < 0.0 { has |= 2; }
+        }
+        let root = b == es.root_box;
+        if snap_scrolls(es, b) {
+            var p = SnapPort { owner: if root { es.doc } else { n } };
+            snap_measure(es, p, b);
+            let x, y = snap_offsets(es, p.owner);
+            // Not one that only scripts scroll.
+            var free_x = s_kw(es, q.st, X_OVERFLOW_X); var free_y = s_kw(es, q.st, X_OVERFLOW_Y);
+            if root && free_x == W_VISIBLE && free_y == W_VISIBLE {
+                let body = page_body(es);
+                if body >= 0 && to_viewport(es, body) && es.nodes[body].style >= 0 { free_x = s_kw(es, es.nodes[body].style, X_OVERFLOW_X); free_y = s_kw(es, es.nodes[body].style, X_OVERFLOW_Y); }
+            }
+            if free_y != W_HIDDEN {
+                if y > p.y.min { has |= 1 << ROLL_ROOM; }
+                if y < p.y.max { has |= 4 << ROLL_ROOM; }
+            }
+            if free_x != W_HIDDEN {
+                if x > p.x.min { has |= 8 << ROLL_ROOM; }
+                if x < p.x.max { has |= 2 << ROLL_ROOM; }
+            }
+            has |= dict_or(es.roll_ways, p.owner, 0) << ROLL_WENT;
+        }
+        for s in es.snaps {
+            if s.doc != es.doc { continue; }
+            if (if s.held { s.next_x } else { s.x.node }) == n { has |= ROLL_X << ROLL_SNAPPED; }
+            if (if s.held { s.next_y } else { s.y.node }) == n { has |= ROLL_Y << ROLL_SNAPPED; }
+        }
+        if dict_or(es.rolls, n, 0) != has { es.rolls.insert(n, has); news = true; }
+    }
+    if news { touch_shown(es); }
+    return news;
+}
+// A scroll by some distance, not to some place, has moved n.
+fn roll_went(es: Es&, n: i64, dx: f64, dy: f64) {
+    let owner = if n == doc_element(es) || n == scroll_node(es) { es.doc } else { n };
+    var way = dict_or(es.roll_ways, owner, 0);
+    if dx != 0.0 { way = way & ROLL_Y | (if dx > 0.0 { 2 } else { 8 }); }
+    if dy != 0.0 { way = way & ROLL_X | (if dy > 0.0 { 4 } else { 1 }); }
+    if way != 0 { es.roll_ways.insert(owner, way); }
+}
 fn native_snap(es: Es&, id: i64, a0: Val, a1: Val, a2: Val, a3: Val, a4: Val) -> Val {
+    if id == 1700 { return v_bool(roll_look(es)); }
+    if id == 1701 {
+        // scrolled(element, dx, dy): without distances, those of the last scroll
+        let n = node_of(es, a0);
+        if n >= 0 { if a1.k == VK_UNDEF { roll_went(es, n, es.roll_dx, es.roll_dy); } else { roll_went(es, n, a1.n, a2.n); } }
+        return v_undef();
+    }
     if id == 1690 {
         // snapTo(element, x, y, how, axes): where it comes to rest, or null for
         // one that doesn't snap; then what it snaps to across and along the lines,
@@ -785,12 +848,18 @@ fn native_snap(es: Es&, id: i64, a0: Val, a1: Val, a2: Val, a3: Val, a4: Val) ->
         let p = es.snap_ports[at];
         let cx, cy = snap_offsets(es, p.owner);
         let axes = a4.n as! i64;
-        let ask = SnapAsk { how: a3.n as! i64, fx: cx, fy: cy, tx: a1.n, ty: a2.n };
+        let look = a3.n as! i64 == 5; // only to know where a scroll under way ends
+        let ask = SnapAsk { how: if look { SNAP_TO } else { a3.n as! i64 }, fx: cx, fy: cy, tx: a1.n, ty: a2.n };
         let x, y = snap_find(es, p, ask, (axes & 1) != 0, (axes & 2) != 0, -1, -1);
         let nx = if x.area >= 0 { floor(x.at + 0.5) } else { x.at };
         let ny = if y.area >= 0 { floor(y.at + 0.5) } else { y.at };
         let ax = snap_choose(es, p, 0, max(p.x.min, min(nx, p.x.max)), max(p.y.min, min(ny, p.y.max)));
         let ay = snap_choose(es, p, 1, max(p.x.min, min(nx, p.x.max)), max(p.y.min, min(ny, p.y.max)));
+        if look {
+            let i = snap_state(es, p.owner);
+            es.snaps[i].next_x = if ax >= 0 { es.snap_areas[ax].node as i64 } else { -1 };
+            es.snaps[i].next_y = if ay >= 0 { es.snap_areas[ay].node as i64 } else { -1 };
+        }
         let o = array_new(es);
         el_push(es, o, v_num(nx)); el_push(es, o, v_num(ny));
         snap_push_targets(es, o, p.down, if ax >= 0 { SnapTarget { node: es.snap_areas[ax].node } } else { SnapTarget {} },
@@ -837,7 +906,14 @@ fn native_snap(es: Es&, id: i64, a0: Val, a1: Val, a2: Val, a3: Val, a4: Val) ->
     let i = snap_state(es, es.snap_ports[at].owner);
     let held = truthy(es, a1);
     let was = es.snaps[i].held;
+    if held && !was { es.snaps[i].next_x = es.snaps[i].x.node; es.snaps[i].next_y = es.snaps[i].y.node; }
     es.snaps[i].held = held;
     if was && !held { let p = es.snap_ports[at]; snap_settle(es, p); }
     return v_undef();
+}
+fn page_body(es: Es&) -> i64 {
+    let root = doc_element(es);
+    var c = if root >= 0 { es.nodes[root].first as i64 } else { -1 };
+    while c >= 0 && !(es.nodes[c].name == A_BODY && es.nodes[c].ns == 0) { c = es.nodes[c].next; }
+    return c;
 }

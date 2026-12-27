@@ -1,7 +1,19 @@
 // Dialogs and popovers.
-// Popovers that show, by how they were opened (the last on top); dialogs that do; what a close request closes, last first.
-const popAuto = [], popHint = [], popManual = [], openDialogs = [], closeable = [];
-const POP = $.symbol('popover'), DLG = $.symbol('dialog');
+// Popovers that show, by how they were opened (the last on top); dialogs that do; the page's own close watchers.
+const popAuto = [], popHint = [], popManual = [], openDialogs = [];
+// What a close request closes, in groups, last first. Each time the user does something the page may start another group.
+// What it opens beyond that closes together, so a page can't pile up things to close.
+const closeGroups = [];
+let groupsAllowed = 1, groupWaits = true, inputSeen = 0;
+const countInput = () => { const c = K.inputCount(); if (c !== inputSeen) { inputSeen = c; if (groupWaits) { groupsAllowed++; groupWaits = false; } } };
+const watchClose = n => {
+  if (closeGroups.some(g => g.includes(n))) return;
+  countInput();
+  if (closeGroups.length < groupsAllowed) closeGroups.push([n]); else closeGroups[closeGroups.length - 1].push(n);
+  groupWaits = true;
+};
+const unwatchClose = n => { for (const g of closeGroups) dropFrom(g, n); for (let i = closeGroups.length; i--;) if (!closeGroups[i].length) closeGroups.splice(i, 1); };
+const POP = $.symbol('popover'), DLG = $.symbol('dialog'), CLOSER = $.symbol('close watcher');
 const popOf = n => n[POP] || hide(n, POP, { showing: false, as: null, source: null, before: null, busy: false });
 const dlgOf = n => n[DLG] || hide(n, DLG, { modal: false, before: null, value: '', busy: false });
 const dropFrom = (l, x) => { const i = l.indexOf(x); if (i >= 0) l.splice(i, 1); };
@@ -66,6 +78,7 @@ const popCheck = (n, showing, loud, doc) => {
   if (!$.connected(n)) return no('InvalidStateError', 'Invalid on disconnected popover elements.');
   if (doc && docOf(n) !== doc) return no('InvalidStateError', 'Invalid when the document changes while showing or hiding a popover element.');
   if (!docOf(n).defaultView) return no('InvalidStateError', 'Invalid for popovers within documents that are not fully active.');
+  if (!showing && isFull(n)) return no('InvalidStateError', 'The element is already in fullscreen mode, and therefore cannot be opened as a popover.');
   if (isDialog(n) && !showing && isModal(n)) return no('InvalidStateError', 'The dialog is already open as a dialog, and therefore cannot be opened as a popover.');
   return true;
 };
@@ -131,7 +144,7 @@ const showPop = (n, loud, source) => {
       if (!popCheck(n, false, loud, doc)) return;
       refocus = !popAuto.length && !popHint.length;
       stack.push(n);
-      closeable.push(n);
+      watchClose(n);
     } else popManual.push(n);
     s.as = mode;
     s.before = null;
@@ -172,7 +185,7 @@ const hidePop = (n, refocus, events, loud, source) => {
       if (listed() && popAuto[popAuto.length - 1] !== n && popHint[popHint.length - 1] !== n) hideAbove(popAuto.includes(n) ? popAuto : popHint, n, refocus, false);
       if (!popShows(n)) return;
     }
-    dropFrom(popAuto, n); dropFrom(popHint, n); dropFrom(popManual, n); dropFrom(closeable, n);
+    dropFrom(popAuto, n); dropFrom(popHint, n); dropFrom(popManual, n); unwatchClose(n);
     s.showing = false;
     s.as = null;
     $.setState(n, $.state(n) & ~256);
@@ -206,8 +219,8 @@ const dialogFocus = n => {
   const to = ($.attr(n, 'autofocus') !== null && focusable(n) ? n : null) || autofocused(n) || focusDelegate(n, true) || n;
   if (focusable(to)) K.focus(to); else if (blocked($.focus())) K.focus(null);
 };
-const dialogUp = n => { openDialogs.push(n); if (!closeable.includes(n)) closeable.push(n); };
-const dialogDown = n => { dropFrom(openDialogs, n); dropFrom(closeable, n); };
+const dialogUp = n => { openDialogs.push(n); watchClose(n); };
+const dialogDown = n => { dropFrom(openDialogs, n); unwatchClose(n); };
 const closedBy = n => { const v = lc($.attr(n, 'closedby') ?? ''); return v === 'any' || v === 'closerequest' || v === 'none' ? v : isModal(n) ? 'closerequest' : 'none'; };
 const openDialog = (n, modal, source) => {
   const s = dlgOf(n), what = modal ? 'showModal' : 'show';
@@ -272,10 +285,11 @@ K.topGone = () => {
   if (pickers.list && !$.connected(pickers.list)) closeSelect(pickers.list);
   // Closing elements can still be painted after leaving the open lists.
   if (K.overlayState?.size) for (const n of K.overlayState.keys()) if (!$.connected(n)) K.dropOverlay(n);
-  if (!popAuto.length && !popHint.length && !popManual.length && !openDialogs.length) return;
-  for (const n of [...popAuto, ...popHint, ...popManual, ...openDialogs]) if (!$.connected(n)) leaveTop(n);
+  if (!popAuto.length && !popHint.length && !popManual.length && !openDialogs.length && !full.length) return;
+  for (const n of [...full, ...popAuto, ...popHint, ...popManual, ...openDialogs]) if (!$.connected(n)) leaveTop(n);
 };
 const leaveTop = n => {
+  if (isFull(n)) fullGone(n);
   if (popAuto.includes(n)) hideAbove(popAuto, n, false, false); else if (popHint.includes(n)) hideAbove(popHint, n, false, false);
   dropFrom(popManual, n);
   dropFrom(popAuto, n); dropFrom(popHint, n); dialogDown(n);
@@ -289,14 +303,55 @@ K.topLeft = n => { if (popShows(n) || isModal(n) || openDialogs.includes(n)) lea
 
 // ------------------------------------------------------------ closing by hand
 K.escape = () => {
+  if (K.leaveFull()) return true;
   parsedDialogs();
-  const n = closeable[closeable.length - 1];
-  if (!n) return false;
-  if (popShows(n)) hidePop(n, true, true, false, null);
-  // Only a page that keeps it open uses up what the user did.
-  else if (closedBy(n) !== 'none' && requestClose(n, '', null, K.freshInput())) K.consumeInput();
+  countInput();
+  const g = closeGroups[closeGroups.length - 1];
+  if (!g) return false;
+  for (const n of [...g].reverse()) {
+    if (!g.includes(n)) continue;
+    const held = closeGroups.length < groupsAllowed && K.heldInput();
+    let kept = false;
+    if (n[CLOSER]) kept = askWatcher(n, held);
+    else if (popShows(n)) hidePop(n, true, true, false, null);
+    else if (closedBy(n) === 'none') break;
+    else kept = requestClose(n, '', null, held);
+    // Only a page that keeps something open uses up what the user did.
+    if (kept) { K.releaseInput(); break; }
+  }
+  if (groupsAllowed > 1) groupsAllowed--;
   return true;
 };
+// Whether the page kept it open.
+const askWatcher = (w, cancelable) => {
+  const s = w[CLOSER];
+  if (s.busy || !s.active || K.left) return false;
+  s.busy = true;
+  try { if (!fireSimple(w, 'cancel', false, cancelable)) return true; } finally { s.busy = false; }
+  closeWatcher(w);
+  return false;
+};
+const endWatcher = w => { w[CLOSER].active = false; unwatchClose(w); };
+const closeWatcher = w => { if (!w[CLOSER].active || K.left) return; endWatcher(w); fireSimple(w, 'close'); };
+const watcherOf = w => { if (!w?.[CLOSER]) throw new TypeError('Illegal invocation'); return w; };
+class CloseWatcher extends EventTarget {
+  constructor(options = {}) {
+    if (options !== null && options !== undefined && typeof options !== 'object' && typeof options !== 'function') throw new TypeError("Failed to construct 'CloseWatcher': The provided value is not of type 'CloseWatcherOptions'.");
+    const signal = options?.signal;
+    if (signal !== undefined && !isAbortSignal(signal)) throw new TypeError("Failed to construct 'CloseWatcher': Failed to read the 'signal' property from 'CloseWatcherOptions': Failed to convert value to 'AbortSignal'.");
+    super();
+    if (K.left) fail('InvalidStateError', "Failed to construct 'CloseWatcher': CloseWatchers cannot be created in detached Windows.");
+    hide(this, CLOSER, { active: true, busy: false });
+    if (signal?.aborted) { this[CLOSER].active = false; return; }
+    watchClose(this);
+    if (signal) onAbort(signal, () => endWatcher(this));
+  }
+  requestClose() { askWatcher(watcherOf(this), true); }
+  close() { closeWatcher(watcherOf(this)); }
+  destroy() { endWatcher(watcherOf(this)); }
+}
+onHandlers(CloseWatcher.prototype, ['cancel', 'close']);
+tag(CloseWatcher, 'CloseWatcher');
 let pressedPop = null, pressedDialog = null;
 const clickedPop = t => { for (const l of [popHint, popAuto]) { const a = innerOpen(t, l), b = aimedOpen(t, l); if (a || b) return !a ? b : !b ? a : l.indexOf(a) > l.indexOf(b) ? a : b; } return null; };
 const clickedDialog = (t, p) => {
