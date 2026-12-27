@@ -172,9 +172,42 @@ const list = (T, o) => {
   return out.join(', ');
 };
 const forgiving = (T, o) => { if (!T.length) return ''; return splitComma(T).map(p => complex(p, o)).filter(s => s !== null).join(', '); };
+const fastSimpleSelector = s => {
+  const n = s.length;
+  let a = 0, b = n;
+  while (a < b) { const c = s.charCodeAt(a); if (c === 32 || c === 9 || c === 10 || c === 13 || c === 12) a++; else break; }
+  while (b > a) { const c = s.charCodeAt(b - 1); if (c === 32 || c === 9 || c === 10 || c === 13 || c === 12) b--; else break; }
+  if (a >= b) return null;
+  const c0 = s.charCodeAt(a);
+  if (c0 === 46 || c0 === 35) { // .class or #id
+    if (b - a < 2) return null;
+    const c1 = s.charCodeAt(a + 1);
+    if (!((c1 >= 97 && c1 <= 122) || (c1 >= 65 && c1 <= 90) || c1 === 95)) return null;
+    for (let i = a + 2; i < b; i++) {
+      const c = s.charCodeAt(i);
+      if (!((c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) || c === 45 || c === 95)) return null;
+    }
+    return a === 0 && b === n ? s : s.slice(a, b);
+  }
+  if (c0 >= 97 && c0 <= 122) { // lowercase tag only (e.g. div, h1, button)
+    for (let i = a + 1; i < b; i++) {
+      const c = s.charCodeAt(i);
+      if (!((c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c === 45)) return null;
+    }
+    return a === 0 && b === n ? s : s.slice(a, b);
+  }
+  return null;
+};
 return {
   // The canonical text of a selector list, or null when it's invalid.
-  text(s, o = {}) { const T = tokenize(s); return T.some(t => t.t === '!') ? null : list(T, o); },
+  text(s, o = {}) {
+    if (!o.nested && !o.under && (!o.ns || o.ns.size === 0)) {
+      const fast = fastSimpleSelector(s);
+      if (fast !== null) return fast;
+    }
+    const T = tokenize(s);
+    return T.some(t => t.t === '!') ? null : list(T, o);
+  },
   complex: (s, o = {}) => complex(tokenize(s), o),
 };
 })();
@@ -311,9 +344,10 @@ class CSSRuleList {
 hide(CSSRuleList.prototype, Symbol.iterator, Array.prototype[Symbol.iterator]);
 tag(CSSRuleList, 'CSSRuleList');
 const cssRulesOf = items => { const o = Object.create(CSSRuleList.prototype); hide(o, RU, items); return indexed(o, items); };
+const ensureRule = d => { const f = d.lazy; if (f) { d.lazy = null; f(); } };
 class CSSRule {
   constructor() { illegal(); }
-  get cssText() { return this[RU].text(); }
+  get cssText() { const d = this[RU]; if (d.lazy) ensureRule(d); return d.text(); }
   set cssText(v) { if (!this[RU]) throw new TypeError('Illegal invocation'); }
   get parentRule() { return this[RU].parent; }
   get parentStyleSheet() { return sheetOfRule(this); }
@@ -333,9 +367,9 @@ const inserting = (rules, text, i, make) => {
   return i;
 };
 // A rule that is taken out is in nothing any more, and neither is what it holds.
-const letGo = r => hide(r, RU, { ...r[RU], gone: true, parent: null });
+const letGo = r => { const d = r[RU]; if (d.lazy) ensureRule(d); hide(r, RU, { ...d, gone: true, parent: null }); };
 const deleting = (rules, i) => { if (i >= rules.length) fail('IndexSizeError', `Failed to execute 'deleteRule': The index provided (${i}) is larger than the maximum index (${rules.length - 1}).`); letGo(rules[i]); rules.splice(i, 1); };
-const groupOf = { get cssRules() { const d = this[RU]; return d.list || (d.list = cssRulesOf(() => d.rules)); }, insertRule(t, i = 0) { need(1, arguments, "'insertRule' on 'CSSGroupingRule'"); const d = this[RU]; if (/^\s*@(import|namespace)\b/i.test(str(t))) fail('HierarchyRequestError', "Failed to execute 'insertRule' on 'CSSGroupingRule': This rule can't be in a group."); inserting(d.rules, t, toULong(i), s => { const r = oneRule(s, this); if (!r && inStyle(this) && oneRule(s, null)) fail('HierarchyRequestError', "Failed to execute 'insertRule' on 'CSSGroupingRule': This rule can't be in a style rule."); return r; }); ruleChanged(this); return toULong(i); }, deleteRule(i) { need(1, arguments, "'deleteRule' on 'CSSGroupingRule'"); deleting(this[RU].rules, toULong(i)); ruleChanged(this); } };
+const groupOf = { get cssRules() { const d = this[RU]; return d.list || (d.list = cssRulesOf(() => { if (d.lazy) ensureRule(d); return d.rules; })); }, insertRule(t, i = 0) { need(1, arguments, "'insertRule' on 'CSSGroupingRule'"); const d = this[RU]; if (d.lazy) ensureRule(d); if (/^\s*@(import|namespace)\b/i.test(str(t))) fail('HierarchyRequestError', "Failed to execute 'insertRule' on 'CSSGroupingRule': This rule can't be in a group."); inserting(d.rules, t, toULong(i), s => { const r = oneRule(s, this); if (!r && inStyle(this) && oneRule(s, null)) fail('HierarchyRequestError', "Failed to execute 'insertRule' on 'CSSGroupingRule': This rule can't be in a style rule."); return r; }); ruleChanged(this); return toULong(i); }, deleteRule(i) { need(1, arguments, "'deleteRule' on 'CSSGroupingRule'"); const d = this[RU]; if (d.lazy) ensureRule(d); deleting(d.rules, toULong(i)); ruleChanged(this); } };
 const mix = (C, o) => { for (const k of Object.keys(o)) mixMember(C, k, { ...Object.getOwnPropertyDescriptor(o, k), enumerable: true }); return C; };
 class CSSGroupingRule extends CSSRule {}
 mix(CSSGroupingRule, groupOf);
@@ -343,9 +377,9 @@ tag(CSSGroupingRule, 'CSSGroupingRule');
 class CSSStyleRule extends CSSGroupingRule {
   get selectorText() { return this[RU].sel; }
   set selectorText(v) { const s = SELECT.text(str(v), { nested: !!this[RU].parent, under: under(this[RU].parent), ns: namespaces(this) }); if (s !== null) { this[RU].sel = s; ruleChanged(this); } }
-  get style() { return this[RU].style(); }
+  get style() { const d = this[RU]; if (d.lazy) ensureRule(d); return d.style(); }
   set style(v) { Reflect.set(this.style, 'cssText', v); }
-  get styleMap() { const d = this[RU]; return d.map2 || (d.map2 = declaredMap(() => d.decls, () => ruleChanged(this))); }
+  get styleMap() { const d = this[RU]; return d.map2 || (d.map2 = declaredMap(() => { if (d.lazy) ensureRule(d); return d.decls; }, () => ruleChanged(this))); }
 }
 tag(CSSStyleRule, 'CSSStyleRule');
 class CSSConditionRule extends CSSGroupingRule { get conditionText() { return this[RU].cond(); } }
@@ -370,25 +404,28 @@ class CSSKeyframesRule extends CSSRule {
   get name() { return this[RU].name; }
   set name(v) { this[RU].name = str(v); ruleChanged(this); }
   get cssRules() { return groupOfRules(this); }
-  get length() { return this[RU].rules.length; }
+  get length() { const d = this[RU]; if (d.lazy) ensureRule(d); return d.rules.length; }
   appendRule(t) {
     if (!(this instanceof CSSKeyframesRule) || !this[RU]) illegal();
     need(1, arguments, "'appendRule' on 'CSSKeyframesRule'");
-    const r = keyframe(str(t), this); if (r) { this[RU].rules.push(r); ruleChanged(this); } }
+    const d = this[RU]; if (d.lazy) ensureRule(d);
+    const r = keyframe(str(t), this); if (r) { d.rules.push(r); ruleChanged(this); } }
   findRule(k) {
     if (!(this instanceof CSSKeyframesRule) || !this[RU]) illegal();
     need(1, arguments, "'findRule' on 'CSSKeyframesRule'");
-    const s = keySelector(str(k)); return this[RU].rules.filter(r => r[RU].key === s).pop() || null; }
+    const d = this[RU]; if (d.lazy) ensureRule(d);
+    const s = keySelector(str(k)); return d.rules.filter(r => r[RU].key === s).pop() || null; }
   deleteRule(k) {
     if (!(this instanceof CSSKeyframesRule) || !this[RU]) illegal();
     need(1, arguments, "'deleteRule' on 'CSSKeyframesRule'");
-    const s = keySelector(str(k)), l = this[RU].rules; for (let i = l.length - 1; i >= 0; i--) if (l[i][RU].key === s) { letGo(l[i]); l.splice(i, 1); ruleChanged(this); return; } }
+    const d = this[RU]; if (d.lazy) ensureRule(d);
+    const s = keySelector(str(k)), l = d.rules; for (let i = l.length - 1; i >= 0; i--) if (l[i][RU].key === s) { letGo(l[i]); l.splice(i, 1); ruleChanged(this); return; } }
 }
-const groupOfRules = r => { const d = r[RU]; return d.list || (d.list = cssRulesOf(() => d.rules)); };
+const groupOfRules = r => { const d = r[RU]; return d.list || (d.list = cssRulesOf(() => { if (d.lazy) ensureRule(d); return d.rules; })); };
 tag(CSSKeyframesRule, 'CSSKeyframesRule');
 class CSSKeyframeRule extends CSSRule { get keyText() { return this[RU].key; } set keyText(v) { if (!(this instanceof CSSKeyframeRule) || !this[RU]) illegal(); const s = keySelector(str(v)); if (s === null) fail('SyntaxError', `Failed to set the 'keyText' property on 'CSSKeyframeRule': The key '${v}' is invalid and cannot be parsed`); this[RU].key = s; ruleChanged(this); } get style() { return this[RU].style(); } set style(v) { this[RU].style().cssText = v; } }
 tag(CSSKeyframeRule, 'CSSKeyframeRule');
-class CSSFontFaceRule extends CSSRule { get style() { return this[RU].style(); } set style(v) { this[RU].style().cssText = v; } }
+class CSSFontFaceRule extends CSSRule { get style() { const d = this[RU]; if (d.lazy) ensureRule(d); return d.style(); } set style(v) { this.style.cssText = v; } }
 tag(CSSFontFaceRule, 'CSSFontFaceRule');
 class CSSPageDescriptors extends CSSStyleDeclaration {}
 for (const name of ['margin', 'marginTop', 'marginRight', 'marginBottom', 'marginLeft', 'margin-top', 'margin-right', 'margin-bottom', 'margin-left', 'size', 'pageOrientation', 'page-orientation', 'marks', 'bleed']) {
@@ -400,7 +437,7 @@ for (const name of ['margin', 'marginTop', 'marginRight', 'marginBottom', 'margi
   });
 }
 tag(CSSPageDescriptors, 'CSSPageDescriptors');
-class CSSPageRule extends CSSGroupingRule { get selectorText() { return this[RU].sel; } set selectorText(v) { const s = pageSelector(str(v)); if (s !== null) { this[RU].sel = s; ruleChanged(this); } } get style() { return this[RU].style(); } set style(v) { this[RU].style().cssText = v; } }
+class CSSPageRule extends CSSGroupingRule { get selectorText() { return this[RU].sel; } set selectorText(v) { const s = pageSelector(str(v)); if (s !== null) { this[RU].sel = s; ruleChanged(this); } } get style() { const d = this[RU]; if (d.lazy) ensureRule(d); return d.style(); } set style(v) { this.style.cssText = v; } }
 tag(CSSPageRule, 'CSSPageRule');
 class CSSMarginRule extends CSSRule { get name() { return this[RU].name; } get style() { return this[RU].style(); } set style(v) { this[RU].style().cssText = v; } }
 tag(CSSMarginRule, 'CSSMarginRule');
@@ -468,7 +505,7 @@ for (const prop of TRY_NAMES) for (const name of new Set([prop.replace(/-(.)/g, 
     set(v) { this[SD].set(prop, v === null ? '' : str(v), false); },
   });
 tag(CSSPositionTryDescriptors, 'CSSPositionTryDescriptors');
-class CSSPositionTryRule extends CSSRule { get name() { return this[RU].name; } get style() { return this[RU].style(); } set style(v) { this[RU].style().cssText = v; } }
+class CSSPositionTryRule extends CSSRule { get name() { return this[RU].name; } get style() { const d = this[RU]; if (d.lazy) ensureRule(d); return d.style(); } set style(v) { this.style.cssText = v; } }
 tag(CSSPositionTryRule, 'CSSPositionTryRule');
 class CSSViewTransitionRule extends CSSRule { get navigation() { return this[RU].decls.get('navigation') || ''; } get types() { const v = this[RU].decls.get('types'); return Object.freeze(v && v !== 'none' ? CSSV.tokenize(v).filter(t => t.t === 'i').map(t => t.v) : []); } }
 tag(CSSViewTransitionRule, 'CSSViewTransitionRule');
@@ -498,6 +535,15 @@ const declared = (r, map, C, own) => { const d = r[RU]; d.decls = map; let s = n
 const namespaces = r => { const s = r && (r instanceof CSSStyleSheet ? r : sheetOfRule(r)), set = new Map(); if (s) for (const x of s[SH].rules || []) if (x instanceof CSSNamespaceRule) set.set(x[RU].prefix, x[RU].uri); return set; };
 // Splits text into statements: prelude, block or null, start and end of each,
 // until `each` returns false.
+const isAtIdent = (text, i) => {
+  const c1 = text.charCodeAt(i + 1);
+  if ((c1 >= 97 && c1 <= 122) || (c1 >= 65 && c1 <= 90) || c1 === 95 || c1 === 92 || c1 >= 128) return true;
+  if (c1 === 45) {
+    const c2 = text.charCodeAt(i + 2);
+    return (c2 >= 97 && c2 <= 122) || (c2 >= 65 && c2 <= 90) || c2 === 45 || c2 === 95 || c2 === 92 || c2 >= 128;
+  }
+  return false;
+};
 const statements = (text, each) => {
   const n = text.length;
   let i = 0;
@@ -505,11 +551,11 @@ const statements = (text, each) => {
     const c = text[i];
     if (c === ' ' || c === '\n' || c === '\t' || c === '\r' || c === '\f') { i++; continue; }
     if (c === '/' && text[i + 1] === '*') { const e = text.indexOf('*/', i + 2); i = e < 0 ? n : e + 2; continue; }
-    if (text.startsWith('<!--', i)) { i += 4; continue; }
-    if (text.startsWith('-->', i)) { i += 3; continue; }
+    if (c === '<' && text.startsWith('<!--', i)) { i += 4; continue; }
+    if (c === '-' && text.startsWith('-->', i)) { i += 3; continue; }
     const s = i;
     // An `@` that no name follows starts a rule like any other.
-    i = DECLS.seek(text, i, n, c === '@' && /^@-?[-a-z_\\\x80-\uffff]/i.test(text.slice(i, i + 3)) ? ';{' : '{');
+    i = DECLS.seek(text, i, n, c === '@' && isAtIdent(text, i) ? ';{' : '{');
     const head = text.slice(s, i);
     let body = null;
     if (text[i] === '{') { const e = DECLS.blockEnd(text, i); body = text.slice(i + 1, e); i = e; }
@@ -887,13 +933,13 @@ const makeRule = (head, body, parent, sheet, before) => {
     const sel = SELECT.text(head, { nested: !!styled, under: under(parent), ns: namespaces(sheet || parent) });
     if (sel === null) return null;
     const r = newRule(CSSStyleRule, { ...base, type: 1, sel, text() { return this.sel + styleText2(this); } });
-    nestedBody(r, body, true);
+    r[RU].lazy = () => { nestedBody(r, body, true); };
     return r;
   }
   const m = /^@(-?[a-zA-Z_][-\w]*)/.exec(head);
   if (!m) return null;
   const name = lc(m[1]).replace(/^-webkit-(keyframes)$/, '$1'), prelude = DECLS.strip(head.slice(m[0].length)), T = CSSV.tokenize(prelude), styled = parent && inStyle(parent), inFn = parent && inFunction(parent);
-  const fill = r => { if (inFn) funcBody(r, body); else if (styled) nestedBody(r, body, false); else r[RU].rules = rulesFrom(body, r, null); return r; };
+  const fill = r => { r[RU].lazy = () => { if (inFn) funcBody(r, body); else if (styled) nestedBody(r, body, false); else r[RU].rules = rulesFrom(body, r, null); }; return r; };
   const raw = () => CSSV.rawText(T);
   if (parent && parent instanceof CSSPageRule && !MARGINS.test(name)) return null;
   switch (name) {
@@ -919,7 +965,7 @@ const makeRule = (head, body, parent, sheet, before) => {
       if (T[i] && T[i].t === 'i' && T[i].l === 'to') { if (!T[i + 1] || T[i + 1].t !== '(') return null; end = SELECT.text(prelude.slice(T[i + 1].s + 1, T[i + 1].e - 1), { nested: true }); if (end === null || element(end)) return null; i += 2; }
       if (i < T.length) return null;
       const r = newRule(CSSScopeRule, { ...base, start, end, text: groupText(() => `@scope${start === null ? '' : ` (${start})`}${end === null ? '' : ` to (${end})`}`) });
-      nestedBody(r, body, false);
+      r[RU].lazy = () => { nestedBody(r, body, false); };
       return r;
     }
     case 'starting-style': return body === null || T.length ? null : fill(newRule(CSSStartingStyleRule, { ...base, text: groupText(() => '@starting-style') }));
@@ -929,17 +975,16 @@ const makeRule = (head, body, parent, sheet, before) => {
     case 'keyframes': {
       if (body === null || T.length !== 1 || (T[0].t !== 'i' && T[0].t !== 's') || (T[0].t === 'i' && (CSSV.WIDE.has(T[0].l) || T[0].l === 'none' || T[0].l === 'default')) || T[0].v === '') return null;
       const rule = newRule(CSSKeyframesRule, { ...base, type: 7, name: T[0].v, rules: [], text() { const n = /^(none|initial|inherit|unset|revert|revert-layer|default)$/i.test(this.name) ? CSSV.strText(this.name) : CSSV.idText(this.name); return `@keyframes ${n} { \n${this.rules.map(x => '  ' + x.cssText + '\n').join('')}}`; } });
-      const r = indexed(rule, () => rule[RU].rules);
-      statements(body, (h, b) => { const k = b === null ? null : keyframeRule(h, b, r); if (k) r[RU].rules.push(k); });
+      const r = indexed(rule, () => { const d = rule[RU]; if (d.lazy) ensureRule(d); return d.rules; });
+      rule[RU].lazy = () => { statements(body, (h, b) => { const k = b === null ? null : keyframeRule(h, b, r); if (k) r[RU].rules.push(k); }); };
       return r;
     }
-    case 'font-face': { if (body === null || T.length) return null; const r = newRule(CSSFontFaceRule, { ...base, type: 5, text() { return descText('@font-face', this.decls); } }); descStyle(r, 'font-face', descriptors('font-face', body)); return r; }
+    case 'font-face': { if (body === null || T.length) return null; const r = newRule(CSSFontFaceRule, { ...base, type: 5, text() { return descText('@font-face', this.decls); } }); r[RU].lazy = () => { descStyle(r, 'font-face', descriptors('font-face', body)); }; return r; }
     case 'page': {
       const sel = body === null ? null : pageSelector(prelude);
       if (sel === null) return null;
       const r = newRule(CSSPageRule, { ...base, type: 6, sel, text() { return '@page' + (this.sel ? ' ' + this.sel : '') + styleText2(this); } });
-      nestedBody(r, body, true);
-      for (const n of ['transform', 'animation-name']) r[RU].decls.delete(n);
+      r[RU].lazy = () => { nestedBody(r, body, true); for (const n of ['transform', 'animation-name']) r[RU].decls.delete(n); };
       return r;
     }
     case 'import': {
@@ -1017,7 +1062,7 @@ const makeRule = (head, body, parent, sheet, before) => {
         return map;
       };
       const own = k => { const n = DECLS.propName(k); return TRY_SET.has(n) ? n : null; };
-      declared(r, read(body), CSSPositionTryDescriptors, { name: own, takes: p => TRY_SET.has(p), setText(v) { r[RU].decls = read(v); ruleChanged(r); } });
+      r[RU].lazy = () => { declared(r, read(body), CSSPositionTryDescriptors, { name: own, takes: p => TRY_SET.has(p), setText(v) { r[RU].decls = read(v); ruleChanged(r); } }); };
       return r;
     }
     case 'view-transition': { if (body === null || T.length) return null; return newRule(CSSViewTransitionRule, { ...base, decls: descriptors('view-transition', body), text() { return descText('@view-transition', this.decls); } }); }
@@ -1034,7 +1079,7 @@ const makeRule = (head, body, parent, sheet, before) => {
           return inner.length ? `@function ${CSSV.idText(this.name)}(${ps})${ret} { ${inner.join(' ')} }` : `@function ${CSSV.idText(this.name)}(${ps})${ret} { }`;
         },
       });
-      funcBody(r, body);
+      r[RU].lazy = () => { funcBody(r, body); };
       return r;
     }
   }

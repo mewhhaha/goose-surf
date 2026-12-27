@@ -2426,6 +2426,39 @@ recursive fn native_array_impl(es: Es&, code: i64, f: i64, this: Val, ab: i64, a
             if !is_callable(es, im) { return v_undef(), throw_type(es, "Symbol.iterator is not callable"); }
             let out, fresh, made = array_factory(es, this, -1);
             if !made { return v_undef(), false; }
+            // Fast path for unmapped Array.from(array / live DOM collection) with pristine built-in iterator.
+            if fresh && mapper.k == VK_UNDEF && a0.k == VK_OBJ &&
+                im.k == VK_OBJ && es.objs[im.r].cls == OC_NATIVE && es.objs[im.r].a == 338 {
+                let nextp = own_prop(es, P_ARRAY_ITER, A_NEXT);
+                if nextp >= 0 && es.props[nextp].v == pv_tag(VK_OBJ, NATIVE_ITER_NEXT_OBJ as i32) {
+                    var src = -1;
+                    if es.objs[a0.r].cls == OC_ARRAY && es.objs[a0.r].el_len <= es.objs[a0.r].el_cap && es.objs[a0.r].count == 0 {
+                        src = a0.r;
+                    } else if es.objs[a0.r].cls == OC_PROXY {
+                        src = scan_items(es, a0.r);
+                        if src < 0 {
+                            let _, ok_l = get(es, a0, A_LENGTH);
+                            if !ok_l { return v_undef(), false; }
+                            src = scan_items(es, a0.r);
+                        }
+                    }
+                    if src >= 0 && es.objs[src].el_len <= es.objs[src].el_cap {
+                        let slen = es.objs[src].el_len as i64;
+                        let sstart = es.objs[src].el_start as i64;
+                        var has_hole = false;
+                        for k in slen { if es.els[sstart + k] == PV_HOLE { has_hole = true; break; } }
+                        if !has_hole {
+                            if slen > 0 {
+                                el_reserve(es, out, slen);
+                                let dstart = es.objs[out].el_start as i64;
+                                for k in slen { es.els[dstart + k] = es.els[sstart + k]; }
+                                es.objs[out].el_len = slen as u32;
+                            }
+                            return v_obj(out), true;
+                        }
+                    }
+                }
+            }
             // Fast path for unmapped Array.from(typedArray) with pristine built-in iterator.
             if fresh && mapper.k == VK_UNDEF && a0.k == VK_OBJ && es.objs[a0.r].cls == OC_HOST &&
                 im.k == VK_OBJ && es.objs[im.r].cls == OC_NATIVE && es.objs[im.r].a == 338 + TYPED_METHOD_OFFSET &&

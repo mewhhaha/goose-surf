@@ -5393,6 +5393,7 @@ fn style_all(es: Es&) {
     es.flow_ver = -1;
     es.sd_inc = false;
     es.sd_full = false;
+    es.kept_fast_mask = 0;
     for n in es.sd_nodes { es.nodes[n].sdirty = 0; }
     es.sd_nodes.resize(0);
     if es.css_motion {
@@ -10534,6 +10535,13 @@ fn style_keep(es: Es&, st: i64, name: i64, text: i64, source: i64 = -1) {
     es.styles[st].vars = (es.cvars.len - 1) as i32;
     es.styles[st].has_own_kept = true;
     es.styles[st].kept_mask = es.styles[st].kept_mask | ((1 as u64) << ((name & 63) as u64));
+    let knm = es.strs[name];
+    if knm.len == 3 && str_eq_ascii(es, name, "all") { es.kept_fast_mask = es.kept_fast_mask | 31; }
+    else if knm.len == 4 && str_eq_ascii(es, name, "clip") { es.kept_fast_mask = es.kept_fast_mask | 1; }
+    else if knm.len == 7 && str_eq_ascii(es, name, "display") { es.kept_fast_mask = es.kept_fast_mask | 8; }
+    else if str_starts_ascii(es, name, "mask-border") || str_starts_ascii(es, name, "-webkit-mask-border") { es.kept_fast_mask = es.kept_fast_mask | 2; }
+    else if str_eq_ascii(es, name, "perspective") || str_eq_ascii(es, name, "-webkit-perspective") { es.kept_fast_mask = es.kept_fast_mask | 4; }
+    else if str_eq_ascii(es, name, "-webkit-text-fill-color") { es.kept_fast_mask = es.kept_fast_mask | 16; }
     let hit = es.keep_bits.get(name);
     if hit {
         let bits: i64 = hit;

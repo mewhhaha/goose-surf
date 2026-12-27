@@ -163,6 +163,39 @@ typedef struct {
     int32_t local;          /* +20 */
 } GsDAttr; /* 24 bytes */
 
+typedef struct {
+    uint8_t k;              /* +0 */
+    double  a;              /* +1 */
+    double  b;              /* +9 */
+    int32_t s;              /* +17 */
+    int32_t source;         /* +21 */
+} GsCVal; /* 25 bytes */
+
+typedef struct {
+    int32_t  node;          /* +0 */
+    int32_t  parent;        /* +4 */
+    int32_t  values;        /* +8 */
+    int32_t  vars;          /* +12 */
+    int32_t  plain_vars;    /* +16 */
+    int32_t  extra;         /* +20 */
+    int32_t  feat_owner;    /* +24 */
+    uint8_t  combined;      /* +28 */
+    uint64_t kept_mask;     /* +29 */
+    uint8_t  parts;         /* +37 */
+    uint8_t  cols;          /* +38 */
+    uint8_t  broken;        /* +39 */
+    uint8_t  deep;          /* +40 */
+    uint8_t  fabs_fs;       /* +41 */
+    uint8_t  was_inline;    /* +42 */
+    uint8_t  own_color;     /* +43 */
+    uint8_t  ruby_flow;     /* +44 */
+    uint8_t  has_intrinsic; /* +45 */
+    uint8_t  has_own_kept;  /* +46 */
+    int32_t  dressed;       /* +47 */
+    int16_t  math_depth;    /* +51 */
+    uint8_t  math_flags;    /* +53 */
+} GsStyle; /* 54 bytes */
+
 #pragma pack(pop)
 
 _Static_assert(sizeof(GsObj) == 86, "GsObj size mismatch");
@@ -178,6 +211,8 @@ _Static_assert(sizeof(GsReduction) == 72, "GsReduction size mismatch");
 _Static_assert(sizeof(GsPMapSlot) == 12, "GsPMapSlot size mismatch");
 _Static_assert(sizeof(GsDNode) == 80, "GsDNode size mismatch");
 _Static_assert(sizeof(GsDAttr) == 24, "GsDAttr size mismatch");
+_Static_assert(sizeof(GsCVal) == 25, "GsCVal size mismatch");
+_Static_assert(sizeof(GsStyle) == 54, "GsStyle size mismatch");
 
 /* Goose foreign slice ABI (16-byte struct passed by value) */
 typedef struct { GsObj *data; int64_t len; } SliceObj;
@@ -202,7 +237,59 @@ typedef struct { GsPMapSlot *data; int64_t len; } SlicePMap;
 typedef struct { const GsPMapSlot *data; int64_t len; } SliceCPMap;
 typedef struct { GsDNode *data; int64_t len; } SliceDNode;
 typedef struct { GsDAttr *data; int64_t len; } SliceDAttr;
+typedef struct { const GsStyle *data; int64_t len; } SliceCStyle;
+typedef struct { const GsCVal *data; int64_t len; } SliceCCVal;
 typedef struct { int64_t *data; int64_t len; } SliceI64;
+
+enum {
+    CV_KW = 1,
+    CV_LEN = 2,
+    CV_NUM = 4,
+    CV_COLOR = 5,
+    CV_STR = 6,
+};
+
+enum {
+    CSS_X_DISPLAY = 0,
+    CSS_X_POSITION = 1,
+    CSS_X_FLOAT = 2,
+    CSS_X_CLEAR = 3,
+    CSS_X_VISIBILITY = 4,
+    CSS_X_OVERFLOW_X = 5,
+    CSS_X_OVERFLOW_Y = 6,
+    CSS_X_BOX_SIZING = 7,
+    CSS_X_WHITE_SPACE = 8,
+    CSS_X_TEXT_TRANSFORM = 11,
+    CSS_X_FONT_STYLE = 13,
+    CSS_X_Z_INDEX = 22,
+    CSS_X_POINTER_EVENTS = 23,
+    CSS_X_FONT_SIZE = 24,
+    CSS_X_FONT_WEIGHT = 25,
+    CSS_X_LINE_HEIGHT = 26,
+    CSS_X_COLOR = 29,
+    CSS_X_BACKGROUND_COLOR = 30,
+    CSS_X_OPACITY = 70,
+    CSS_X_TRANSFORM = 71,
+    CSS_X_CURSOR = 73,
+    CSS_X_BACKGROUND_IMAGE = 74,
+    CSS_X_WORD_BREAK = 80,
+    CSS_X_OVERFLOW_WRAP = 81,
+    CSS_X_USER_SELECT = 101,
+    CSS_X_DIRECTION = 106,
+    CSS_X_CLIP_PATH = 109,
+    CSS_X_FILTER = 110,
+    CSS_X_WILL_CHANGE = 120,
+    CSS_X_WRITING_MODE = 124,
+    CSS_X_ISOLATION = 125,
+    CSS_X_MIX_BLEND_MODE = 126,
+    CSS_X_CONTENT_VISIBILITY = 127,
+    CSS_X_CONTAIN = 128,
+    CSS_X_MASK_IMAGE = 156,
+    CSS_X_MASK_MODE = 163,
+    CSS_X_BACKDROP_FILTER = 171,
+    CSS_X_CONTAINER_TYPE = 205,
+    CSS_NX = 238,
+};
 
 enum {
     NK_ELEMENT  = 1,
@@ -573,6 +660,12 @@ struct JitCtx {
     int64_t nodes_cap;
     GsDAttr *attrs;
     int64_t attrs_cap;
+    const GsStyle *styles;
+    int64_t styles_len;
+    const GsCVal *cvals;
+    int64_t cvals_len;
+    const GsCVal *css_init;
+    int64_t css_init_len;
 
     /* Additional atoms/protos */
     int64_t p_string, p_number, p_boolean, p_symbol, p_bigint, p_array_iter;
@@ -596,6 +689,19 @@ struct JitCtx {
     int32_t dom_a_geo, dom_a_umedia, dom_a_install, dom_a_link, dom_a_img;
     int32_t dom_a_iframe, dom_a_frame, dom_a_object, dom_a_meta;
     int32_t dom_a_option, dom_a_optgroup, dom_a_details, dom_a_summary;
+    int32_t dom_a_id, dom_a_body, dom_a_frameset;
+    int32_t a_get_prop_val, a_zero, a_one, w_currentcolor, w_none;
+    int64_t css_style_proto_ver;
+    int32_t css_style_proto_ok;
+    int32_t css_color_gen;
+    struct {
+        uint32_t rgba;
+        int32_t sid;
+    } css_color_cache[64];
+    struct {
+        uint32_t key;
+        int32_t sid;
+    } css_num_cache[64];
     int64_t dom_tag_proto_ver;
     int64_t dom_tag_proto_cnt;
     struct {
@@ -1470,6 +1576,7 @@ static inline int32_t jit_live_snapshot(JitCtx *ctx, int32_t oid) {
     uint64_t v = o->pv;
     if (v < PV_TAG || pv_k(v) != VK_OBJ || o->b < 0) return -1;
     int64_t ow = o->c;
+    if (ow < -1) return -1;
     int64_t cur;
     if (ow >= 0) {
         if (!ctx->nodes || ow >= ctx->lens[14] || ctx->nodes[ow].kind == 0) return -1;
@@ -1828,6 +1935,17 @@ static inline int jit_obj_no_sym_props(const JitCtx *ctx, const GsObj *o) {
     return 1;
 }
 
+static inline int jit_obj_no_str_props(const JitCtx *ctx, const GsObj *o) {
+    if (o->count == 0) return 1;
+    if (o->indexed || o->shape != -1 || o->count > 8) return 0;
+    int32_t p = o->first;
+    while (p >= 0) {
+        if (ctx->props[p].key >= 0) return 0;
+        p = ctx->props[p].next;
+    }
+    return 1;
+}
+
 static inline int jit_dom_no_prefix(const JitCtx *ctx, const GsObj *o) {
     if (ctx->dom_watch >= 0 && ctx->realms_len == 1) {
         const GsObj *dw = &ctx->objs[ctx->dom_watch];
@@ -1847,15 +1965,679 @@ static inline int jit_names_not_used(const JitCtx *ctx, int32_t key) {
     return (ctx->names_bits[b2 >> 6] & (1ULL << (b2 & 63u))) == 0;
 }
 
+/* Smart MutationObserver checks using domWatch[0] (observers), [7] (moFlags), [8] (moAttrFilter).
+ * Returns 1 if an active observer could observe this op, 0 if guaranteed unobserved. */
+static inline int jit_dom_mo_blocks_tree(const JitCtx *ctx, int32_t ws, uint32_t wlen, int32_t parent, int is_childlist) {
+    uint64_t u0 = ctx->els[ws];
+    if (u0 < PV_TAG || pv_k(u0) != VK_OBJ) return 1;
+    const GsObj *wo = &ctx->objs[pv_r(u0)];
+    if (wo->cls != OC_ARRAY) return 1;
+    if (wo->el_len == 0) return 0;
+    if (wlen < 9) return 1;
+    uint64_t u7 = ctx->els[ws + 7];
+    if (u7 >= PV_TAG) return 1;
+    int64_t mfl = (int64_t)pv_f64(u7);
+    if (is_childlist && (mfl & 4) == 0) return 0;
+    if ((mfl & 16) == 0 && jit_dom_node_root(ctx, parent) != (int32_t)ctx->dom_doc) return 0;
+    return 1;
+}
+
+static inline int jit_dom_mo_blocks_attr(const JitCtx *ctx, int32_t ws, uint32_t wlen, int32_t parent, int32_t key) {
+    uint64_t u0 = ctx->els[ws];
+    if (u0 < PV_TAG || pv_k(u0) != VK_OBJ) return 1;
+    const GsObj *wo = &ctx->objs[pv_r(u0)];
+    if (wo->cls != OC_ARRAY) return 1;
+    if (wo->el_len == 0) return 0;
+    if (wlen < 9) return 1;
+    uint64_t u7 = ctx->els[ws + 7];
+    if (u7 >= PV_TAG) return 1;
+    int64_t mfl = (int64_t)pv_f64(u7);
+    if ((mfl & 3) == 0) return 0;
+    if ((mfl & 16) == 0 && jit_dom_node_root(ctx, parent) != (int32_t)ctx->dom_doc) return 0;
+    if ((mfl & 1) != 0) return 1; /* wildcard attributes observer */
+    uint64_t u8 = ctx->els[ws + 8];
+    if (u8 == PV_NULL || u8 == PV_UNDEF) return 0;
+    if (u8 < PV_TAG || pv_k(u8) != VK_OBJ) return 1;
+    const GsObj *fa = &ctx->objs[pv_r(u8)];
+    if (fa->cls != OC_ARRAY || fa->el_len > fa->el_cap) return 1;
+    const GsStr *ks = &ctx->strs[key];
+    for (uint32_t i = 0; i < fa->el_len; i++) {
+        uint64_t fi = ctx->els[fa->el_start + i];
+        if (fi < PV_TAG || pv_k(fi) != VK_STR) return 1;
+        int32_t fsid = pv_r(fi);
+        if (fsid == key) return 1;
+        const GsStr *fs = &ctx->strs[fsid];
+        if (fs->atom >= 0 && ks->atom >= 0) {
+            if (fs->atom == ks->atom) return 1;
+        } else if (fs->len == ks->len &&
+                   memcmp(ctx->units + fs->start, ctx->units + ks->start, (size_t)ks->len * 2u) == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static inline int32_t jit_dom_find_attr_atom(const JitCtx *ctx, int32_t n, int32_t key) {
+    int32_t a = ctx->nodes[n].attr;
+    while (a >= 0) {
+        if (ctx->attrs[a].name == key) return ctx->attrs[a].val;
+        a = ctx->attrs[a].next;
+    }
+    return -1;
+}
+
+static inline int32_t jit_css_alloc_ascii_str(JitCtx *ctx, const char *buf, int len) {
+    jit_str_room(ctx);
+    int64_t u0 = ctx->lens[6];
+    if (u0 + len > ctx->units_cap) {
+        jit_refill(ctx, 6, len);
+        u0 = ctx->lens[6];
+    }
+    uint16_t *dst = ctx->units + u0;
+    for (int i = 0; i < len; i++) dst[i] = (uint16_t)(uint8_t)buf[i];
+    ctx->lens[6] = u0 + len;
+    int32_t sid = jit_take_str(ctx);
+    GsStr *ns = &ctx->strs[sid];
+    ns->start = u0;
+    ns->len = len;
+    jit_init_str(ctx, ns);
+    return sid;
+}
+
+static int32_t jit_css_format_color(JitCtx *ctx, uint32_t rgba) {
+    if (ctx->str_num_gen == 0) ctx->str_num_gen = 1;
+    if (ctx->css_color_gen != ctx->str_num_gen) {
+        for (int i = 0; i < 64; i++) {
+            ctx->css_color_cache[i].sid = -1;
+            ctx->css_num_cache[i].sid = -1;
+        }
+        ctx->css_color_gen = ctx->str_num_gen;
+    }
+    uint32_t slot = ((rgba * 2654435761u) >> 26) & 63u;
+    if (ctx->css_color_cache[slot].sid >= 0 && ctx->css_color_cache[slot].rgba == rgba) {
+        return ctx->css_color_cache[slot].sid;
+    }
+    uint32_t r = (rgba >> 24) & 255u;
+    uint32_t g = (rgba >> 16) & 255u;
+    uint32_t b = (rgba >> 8) & 255u;
+    uint32_t a = rgba & 255u;
+    char buf[48];
+    int len;
+    if (a == 255u) {
+        len = snprintf(buf, sizeof(buf), "rgb(%u, %u, %u)", r, g, b);
+    } else if (a == 0u) {
+        len = snprintf(buf, sizeof(buf), "rgba(%u, %u, %u, 0)", r, g, b);
+    } else {
+        double x = floor(((double)a / 255.0) * 100.0 + 0.5) / 100.0;
+        int cb = (int)floor(x * 255.0 + 0.5);
+        if (cb < 0) cb = 0; else if (cb > 255) cb = 255;
+        if ((uint32_t)cb != a) x = floor(((double)a / 255.0) * 1000.0 + 0.5) / 1000.0;
+        char abuf[16];
+        int alen = snprintf(abuf, sizeof(abuf), "%.3f", x);
+        while (alen > 1 && abuf[alen - 1] == '0') alen--;
+        if (alen > 1 && abuf[alen - 1] == '.') alen--;
+        abuf[alen] = '\0';
+        len = snprintf(buf, sizeof(buf), "rgba(%u, %u, %u, %s)", r, g, b, abuf);
+    }
+    int32_t sid = jit_css_alloc_ascii_str(ctx, buf, len);
+    ctx->css_color_cache[slot].rgba = rgba;
+    ctx->css_color_cache[slot].sid = sid;
+    return sid;
+}
+
+static inline int jit_css_ascii_eq(const uint16_t *u, int32_t len, const char *lit, int32_t lit_len) {
+    if (len != lit_len) return 0;
+    for (int32_t i = 0; i < len; i++) {
+        uint16_t c = u[i];
+        if (c >= 'A' && c <= 'Z') c = (uint16_t)(c + 32);
+        if (c != (uint16_t)(uint8_t)lit[i]) return 0;
+    }
+    return 1;
+}
+
+static inline int jit_css_exact_eq(const uint16_t *u, int32_t len, const char *lit, int32_t lit_len) {
+    if (len != lit_len) return 0;
+    for (int32_t i = 0; i < len; i++) {
+        if (u[i] != (uint16_t)(uint8_t)lit[i]) return 0;
+    }
+    return 1;
+}
+
+static int32_t jit_css_format_qpx_or_int(JitCtx *ctx, uint32_t key, int is_px) {
+    if (ctx->str_num_gen == 0) ctx->str_num_gen = 1;
+    if (ctx->css_color_gen != ctx->str_num_gen) {
+        for (int i = 0; i < 64; i++) {
+            ctx->css_color_cache[i].sid = -1;
+            ctx->css_num_cache[i].sid = -1;
+        }
+        ctx->css_color_gen = ctx->str_num_gen;
+    }
+    uint32_t tag_key = key | (is_px ? 0x80000000u : 0u);
+    uint32_t slot = ((tag_key * 2654435761u) >> 26) & 63u;
+    if (ctx->css_num_cache[slot].sid >= 0 && ctx->css_num_cache[slot].key == tag_key) {
+        return ctx->css_num_cache[slot].sid;
+    }
+    char buf[32];
+    int len;
+    if (!is_px) {
+        len = snprintf(buf, sizeof(buf), "%u", key);
+    } else {
+        uint32_t whole = key >> 2;
+        uint32_t frac = key & 3u;
+        if (frac == 0u) len = snprintf(buf, sizeof(buf), "%upx", whole);
+        else if (frac == 1u) len = snprintf(buf, sizeof(buf), "%u.25px", whole);
+        else if (frac == 2u) len = snprintf(buf, sizeof(buf), "%u.5px", whole);
+        else len = snprintf(buf, sizeof(buf), "%u.75px", whole);
+    }
+    int32_t sid = jit_css_alloc_ascii_str(ctx, buf, len);
+    ctx->css_num_cache[slot].key = tag_key;
+    ctx->css_num_cache[slot].sid = sid;
+    return sid;
+}
+
+/* Direct C computed style lookup for clean connected elements (pseudo_mode: 1='', 2='before', 3='after').
+ * Returns 1 and writes *out_pv on fast hit, 0 to fall back to JS. */
+static int jit_css_get_computed_fast(JitCtx *ctx, int32_t node_id, int32_t prop_sid, int camel_mode, int pseudo_mode, uint64_t *out_pv) {
+    int64_t df = ctx->lens[22];
+    if ((df & 16) == 0 || ctx->lens[30] != ctx->lens[12] || ctx->lens[30] < 0) return 0;
+    if (!ctx->styles || !ctx->cvals || !ctx->css_init || !ctx->nodes || ctx->dom_watch < 0) return 0;
+    if (node_id < 0 || node_id >= ctx->lens[14]) return 0;
+    const GsDNode *nd = &ctx->nodes[node_id];
+    if (nd->kind != NK_ELEMENT) return 0;
+    /* Ensure K.motionCheck(el) is a no-op for the current renderVersion(true) */
+    const GsObj *dw = &ctx->objs[ctx->dom_watch];
+    if (dw->el_len < 16 || dw->el_cap < 16) return 0;
+    int32_t ws = (int32_t)dw->el_start;
+    uint64_t u9 = ctx->els[ws + 9];
+    int64_t rv = ctx->lens[26] > ctx->lens[27] ? ctx->lens[26] : ctx->lens[27];
+    if (u9 >= PV_TAG || (int64_t)pv_f64(u9) != rv) return 0;
+    int32_t st = nd->style;
+    if (st < 0 || st >= ctx->styles_len) return 0;
+    const GsStyle *so = &ctx->styles[st];
+    int32_t voff = so->values;
+    if (voff < 0 || (int64_t)voff + CSS_NX > ctx->cvals_len) return 0;
+    /* Verify element is connected to main document (guarantees in_flat_tree when single-realm & !shadows) */
+    uint64_t u4 = ctx->els[ws + 4];
+    if (u4 != PV_FALSE && u4 != PV_UNDEF && u4 != PV_NULL && !(u4 < PV_TAG && pv_f64(u4) == 0.0)) return 0;
+    if (jit_dom_node_root(ctx, node_id) != (int32_t)ctx->dom_doc) return 0;
+
+    if (prop_sid < 0 || prop_sid >= ctx->strs_cap) return 0;
+    const GsStr *ps = &ctx->strs[prop_sid];
+    int32_t plen = ps->len;
+    if (plen <= 0 || plen > 26) return 0;
+    const uint16_t *u = ctx->units + ps->start;
+
+    if (pseudo_mode != 1) {
+        if ((pseudo_mode == 2 || pseudo_mode == 3) && so->extra < 0 && ctx->w_none >= 0 &&
+            plen == 7 && ((!camel_mode && jit_css_ascii_eq(u, 7, "content", 7)) || (camel_mode && jit_css_exact_eq(u, 7, "content", 7)))) {
+            *out_pv = pv_tag(VK_STR, ctx->w_none);
+            return 1;
+        }
+        return 0;
+    }
+
+    const GsCVal *cv = ctx->cvals + voff;
+    int64_t kept_seen = ctx->lens[31];
+    uint16_t c0 = u[0];
+    if (!camel_mode && c0 >= 'A' && c0 <= 'Z') c0 = (uint16_t)(c0 + 32);
+
+    int prop_x = -1;
+    int kind = 0; /* 1=kw, 2=init_only, 3=opacity, 4=z_index, 5=perspective, 6=mask_border, 7=mask, 8=overflow, 9=display, 10=color, 11=clip, 12=empty, 13=font_size, 14=font_weight, 15=line_height */
+    switch (c0) {
+        case 'o':
+            if ((!camel_mode && jit_css_ascii_eq(u, plen, "opacity", 7)) || (camel_mode && jit_css_exact_eq(u, plen, "opacity", 7))) { prop_x = CSS_X_OPACITY; kind = 3; }
+            else if ((!camel_mode && jit_css_ascii_eq(u, plen, "overflow", 8)) || (camel_mode && jit_css_exact_eq(u, plen, "overflow", 8))) { kind = 8; }
+            else if ((!camel_mode && jit_css_ascii_eq(u, plen, "overflow-x", 10)) || (camel_mode && (jit_css_exact_eq(u, plen, "overflowX", 9) || jit_css_exact_eq(u, plen, "overflow-x", 10)))) { prop_x = CSS_X_OVERFLOW_X; kind = 1; }
+            else if ((!camel_mode && jit_css_ascii_eq(u, plen, "overflow-y", 10)) || (camel_mode && (jit_css_exact_eq(u, plen, "overflowY", 9) || jit_css_exact_eq(u, plen, "overflow-y", 10)))) { prop_x = CSS_X_OVERFLOW_Y; kind = 1; }
+            else if ((!camel_mode && jit_css_ascii_eq(u, plen, "overflow-wrap", 13)) || (camel_mode && (jit_css_exact_eq(u, plen, "overflowWrap", 12) || jit_css_exact_eq(u, plen, "overflow-wrap", 13)))) { prop_x = CSS_X_OVERFLOW_WRAP; kind = 1; }
+            break;
+        case 'p':
+            if ((!camel_mode && jit_css_ascii_eq(u, plen, "position", 8)) || (camel_mode && jit_css_exact_eq(u, plen, "position", 8))) { prop_x = CSS_X_POSITION; kind = 1; }
+            else if ((!camel_mode && jit_css_ascii_eq(u, plen, "perspective", 11)) || (camel_mode && jit_css_exact_eq(u, plen, "perspective", 11))) { kind = 5; }
+            else if ((!camel_mode && jit_css_ascii_eq(u, plen, "pointer-events", 14)) || (camel_mode && (jit_css_exact_eq(u, plen, "pointerEvents", 13) || jit_css_exact_eq(u, plen, "pointer-events", 14)))) { prop_x = CSS_X_POINTER_EVENTS; kind = 1; }
+            break;
+        case 'z':
+            if ((!camel_mode && jit_css_ascii_eq(u, plen, "z-index", 7)) || (camel_mode && (jit_css_exact_eq(u, plen, "zIndex", 6) || jit_css_exact_eq(u, plen, "z-index", 7)))) { prop_x = CSS_X_Z_INDEX; kind = 4; }
+            break;
+        case 'c':
+            if ((!camel_mode && jit_css_ascii_eq(u, plen, "color", 5)) || (camel_mode && jit_css_exact_eq(u, plen, "color", 5))) { prop_x = CSS_X_COLOR; kind = 10; }
+            else if ((!camel_mode && jit_css_ascii_eq(u, plen, "clip-path", 9)) || (camel_mode && (jit_css_exact_eq(u, plen, "clipPath", 8) || jit_css_exact_eq(u, plen, "clip-path", 9)))) { prop_x = CSS_X_CLIP_PATH; kind = 2; }
+            else if ((!camel_mode && jit_css_ascii_eq(u, plen, "clip", 4)) || (camel_mode && jit_css_exact_eq(u, plen, "clip", 4))) { kind = 11; }
+            else if ((!camel_mode && jit_css_ascii_eq(u, plen, "contain", 7)) || (camel_mode && jit_css_exact_eq(u, plen, "contain", 7))) { prop_x = CSS_X_CONTAIN; kind = 2; }
+            else if ((!camel_mode && jit_css_ascii_eq(u, plen, "content-visibility", 18)) || (camel_mode && (jit_css_exact_eq(u, plen, "contentVisibility", 17) || jit_css_exact_eq(u, plen, "content-visibility", 18)))) { prop_x = CSS_X_CONTENT_VISIBILITY; kind = 1; }
+            else if ((!camel_mode && jit_css_ascii_eq(u, plen, "container-type", 14)) || (camel_mode && (jit_css_exact_eq(u, plen, "containerType", 13) || jit_css_exact_eq(u, plen, "container-type", 14)))) { prop_x = CSS_X_CONTAINER_TYPE; kind = 1; }
+            else if ((!camel_mode && jit_css_ascii_eq(u, plen, "clear", 5)) || (camel_mode && jit_css_exact_eq(u, plen, "clear", 5))) { prop_x = CSS_X_CLEAR; kind = 1; }
+            else if ((!camel_mode && jit_css_ascii_eq(u, plen, "cursor", 6)) || (camel_mode && jit_css_exact_eq(u, plen, "cursor", 6))) { prop_x = CSS_X_CURSOR; kind = 1; }
+            else if (camel_mode && jit_css_exact_eq(u, plen, "cssFloat", 8)) { prop_x = CSS_X_FLOAT; kind = 1; }
+            break;
+        case 'd':
+            if ((!camel_mode && jit_css_ascii_eq(u, plen, "display", 7)) || (camel_mode && jit_css_exact_eq(u, plen, "display", 7))) { prop_x = CSS_X_DISPLAY; kind = 9; }
+            else if ((!camel_mode && jit_css_ascii_eq(u, plen, "direction", 9)) || (camel_mode && jit_css_exact_eq(u, plen, "direction", 9))) { prop_x = CSS_X_DIRECTION; kind = 1; }
+            break;
+        case 'v':
+            if ((!camel_mode && jit_css_ascii_eq(u, plen, "visibility", 10)) || (camel_mode && jit_css_exact_eq(u, plen, "visibility", 10))) { prop_x = CSS_X_VISIBILITY; kind = 1; }
+            break;
+        case 'f':
+            if ((!camel_mode && jit_css_ascii_eq(u, plen, "float", 5)) || (camel_mode && jit_css_exact_eq(u, plen, "float", 5))) { prop_x = CSS_X_FLOAT; kind = 1; }
+            else if ((!camel_mode && jit_css_ascii_eq(u, plen, "filter", 6)) || (camel_mode && jit_css_exact_eq(u, plen, "filter", 6))) { prop_x = CSS_X_FILTER; kind = 2; }
+            else if ((!camel_mode && jit_css_ascii_eq(u, plen, "font-style", 10)) || (camel_mode && (jit_css_exact_eq(u, plen, "fontStyle", 9) || jit_css_exact_eq(u, plen, "font-style", 10)))) { prop_x = CSS_X_FONT_STYLE; kind = 1; }
+            else if ((!camel_mode && jit_css_ascii_eq(u, plen, "font-size", 9)) || (camel_mode && (jit_css_exact_eq(u, plen, "fontSize", 8) || jit_css_exact_eq(u, plen, "font-size", 9)))) { prop_x = CSS_X_FONT_SIZE; kind = 13; }
+            else if ((!camel_mode && jit_css_ascii_eq(u, plen, "font-weight", 11)) || (camel_mode && (jit_css_exact_eq(u, plen, "fontWeight", 10) || jit_css_exact_eq(u, plen, "font-weight", 11)))) { prop_x = CSS_X_FONT_WEIGHT; kind = 14; }
+            break;
+        case 'b':
+            if ((!camel_mode && jit_css_ascii_eq(u, plen, "background-color", 16)) || (camel_mode && (jit_css_exact_eq(u, plen, "backgroundColor", 15) || jit_css_exact_eq(u, plen, "background-color", 16)))) { prop_x = CSS_X_BACKGROUND_COLOR; kind = 10; }
+            else if ((!camel_mode && jit_css_ascii_eq(u, plen, "background-image", 16)) || (camel_mode && (jit_css_exact_eq(u, plen, "backgroundImage", 15) || jit_css_exact_eq(u, plen, "background-image", 16)))) { prop_x = CSS_X_BACKGROUND_IMAGE; kind = 2; }
+            else if ((!camel_mode && jit_css_ascii_eq(u, plen, "backdrop-filter", 15)) || (camel_mode && (jit_css_exact_eq(u, plen, "backdropFilter", 14) || jit_css_exact_eq(u, plen, "backdrop-filter", 15)))) { prop_x = CSS_X_BACKDROP_FILTER; kind = 2; }
+            else if ((!camel_mode && jit_css_ascii_eq(u, plen, "box-sizing", 10)) || (camel_mode && (jit_css_exact_eq(u, plen, "boxSizing", 9) || jit_css_exact_eq(u, plen, "box-sizing", 10)))) { prop_x = CSS_X_BOX_SIZING; kind = 1; }
+            break;
+        case 'm':
+            if ((!camel_mode && jit_css_ascii_eq(u, plen, "mix-blend-mode", 14)) || (camel_mode && (jit_css_exact_eq(u, plen, "mixBlendMode", 12) || jit_css_exact_eq(u, plen, "mix-blend-mode", 14)))) { prop_x = CSS_X_MIX_BLEND_MODE; kind = 1; }
+            else if ((!camel_mode && jit_css_ascii_eq(u, plen, "mask-border", 11)) || (camel_mode && (jit_css_exact_eq(u, plen, "maskBorder", 10) || jit_css_exact_eq(u, plen, "mask-border", 11)))) { kind = 6; }
+            else if ((!camel_mode && jit_css_ascii_eq(u, plen, "mask", 4)) || (camel_mode && jit_css_exact_eq(u, plen, "mask", 4))) { kind = 7; }
+            else if ((!camel_mode && jit_css_ascii_eq(u, plen, "mask-image", 10)) || (camel_mode && (jit_css_exact_eq(u, plen, "maskImage", 9) || jit_css_exact_eq(u, plen, "mask-image", 10)))) { prop_x = CSS_X_MASK_IMAGE; kind = 2; }
+            break;
+        case 'i':
+            if ((!camel_mode && jit_css_ascii_eq(u, plen, "isolation", 9)) || (camel_mode && jit_css_exact_eq(u, plen, "isolation", 9))) { prop_x = CSS_X_ISOLATION; kind = 1; }
+            break;
+        case 'l':
+            if ((!camel_mode && jit_css_ascii_eq(u, plen, "line-height", 11)) || (camel_mode && (jit_css_exact_eq(u, plen, "lineHeight", 10) || jit_css_exact_eq(u, plen, "line-height", 11)))) { prop_x = CSS_X_LINE_HEIGHT; kind = 15; }
+            break;
+        case 'u':
+            if ((!camel_mode && jit_css_ascii_eq(u, plen, "user-select", 11)) || (camel_mode && (jit_css_exact_eq(u, plen, "userSelect", 10) || jit_css_exact_eq(u, plen, "user-select", 11)))) { prop_x = CSS_X_USER_SELECT; kind = 1; }
+            break;
+        case 'w':
+            if ((!camel_mode && jit_css_ascii_eq(u, plen, "will-change", 11)) || (camel_mode && (jit_css_exact_eq(u, plen, "willChange", 10) || jit_css_exact_eq(u, plen, "will-change", 11)))) { prop_x = CSS_X_WILL_CHANGE; kind = 2; }
+            else if ((!camel_mode && jit_css_ascii_eq(u, plen, "writing-mode", 12)) || (camel_mode && (jit_css_exact_eq(u, plen, "writingMode", 11) || jit_css_exact_eq(u, plen, "writing-mode", 12)))) { prop_x = CSS_X_WRITING_MODE; kind = 1; }
+            else if ((!camel_mode && jit_css_ascii_eq(u, plen, "white-space", 11)) || (camel_mode && (jit_css_exact_eq(u, plen, "whiteSpace", 10) || jit_css_exact_eq(u, plen, "white-space", 11)))) { prop_x = CSS_X_WHITE_SPACE; kind = 1; }
+            else if ((!camel_mode && jit_css_ascii_eq(u, plen, "word-break", 10)) || (camel_mode && (jit_css_exact_eq(u, plen, "wordBreak", 9) || jit_css_exact_eq(u, plen, "word-break", 10)))) { prop_x = CSS_X_WORD_BREAK; kind = 1; }
+            break;
+        case 't':
+            if ((!camel_mode && jit_css_ascii_eq(u, plen, "transform", 9)) || (camel_mode && jit_css_exact_eq(u, plen, "transform", 9))) { prop_x = CSS_X_TRANSFORM; kind = 2; }
+            else if ((!camel_mode && jit_css_ascii_eq(u, plen, "text-transform", 14)) || (camel_mode && (jit_css_exact_eq(u, plen, "textTransform", 13) || jit_css_exact_eq(u, plen, "text-transform", 14)))) { prop_x = CSS_X_TEXT_TRANSFORM; kind = 1; }
+            break;
+        case '-':
+            if (!camel_mode) {
+                if (jit_css_ascii_eq(u, plen, "-webkit-transform", 17)) { prop_x = CSS_X_TRANSFORM; kind = 2; }
+                else if (jit_css_ascii_eq(u, plen, "-webkit-mask", 12)) { kind = 7; }
+                else if (jit_css_ascii_eq(u, plen, "-webkit-mask-image", 18)) { prop_x = CSS_X_MASK_IMAGE; kind = 2; }
+                else if (jit_css_ascii_eq(u, plen, "-webkit-mask-border", 19)) { kind = 6; }
+                else if (jit_css_ascii_eq(u, plen, "-webkit-perspective", 19)) { kind = 5; }
+                else if (jit_css_ascii_eq(u, plen, "-webkit-text-fill-color", 23)) { if ((kept_seen & 16) == 0) { prop_x = CSS_X_COLOR; kind = 10; } }
+                else if (jit_css_ascii_eq(u, plen, "-ms-transform", 13)) { kind = 12; }
+            }
+            break;
+        default: break;
+    }
+    if (kind == 0) return 0;
+    switch (kind) {
+        case 1: { /* pure CV_KW longhand */
+            GsCVal v = cv[prop_x];
+            if (v.k == CV_KW && v.s >= 0 && v.s != ctx->w_currentcolor) {
+                *out_pv = pv_tag(VK_STR, v.s);
+                return 1;
+            }
+            return 0;
+        }
+        case 2: { /* CV_KW / CV_STR longhand when equal to initial value (e.g. "none" / "auto") */
+            GsCVal v = cv[prop_x];
+            GsCVal iv = ctx->css_init[prop_x];
+            if ((v.k == CV_KW || v.k == CV_STR) && v.k == iv.k && v.s >= 0 && v.s == iv.s) {
+                *out_pv = pv_tag(VK_STR, v.s);
+                return 1;
+            }
+            return 0;
+        }
+        case 3: { /* opacity */
+            GsCVal v = cv[CSS_X_OPACITY];
+            if (v.k == CV_NUM) {
+                if (v.a == 1.0 && ctx->a_one >= 0) { *out_pv = pv_tag(VK_STR, ctx->a_one); return 1; }
+                if (v.a == 0.0 && ctx->a_zero >= 0) { *out_pv = pv_tag(VK_STR, ctx->a_zero); return 1; }
+            }
+            return 0;
+        }
+        case 4: { /* z-index */
+            GsCVal v = cv[CSS_X_Z_INDEX];
+            if (v.k == CV_KW && v.s >= 0) { *out_pv = pv_tag(VK_STR, v.s); return 1; }
+            if (v.k == CV_NUM && v.a == 0.0 && ctx->a_zero >= 0) { *out_pv = pv_tag(VK_STR, ctx->a_zero); return 1; }
+            if (v.k == CV_NUM && v.a == 1.0 && ctx->a_one >= 0) { *out_pv = pv_tag(VK_STR, ctx->a_one); return 1; }
+            return 0;
+        }
+        case 5: { /* perspective / -webkit-perspective */
+            if (!so->deep && (kept_seen & 4) == 0 && ctx->w_none >= 0) { *out_pv = pv_tag(VK_STR, ctx->w_none); return 1; }
+            return 0;
+        }
+        case 6: { /* mask-border / -webkit-mask-border */
+            if ((kept_seen & 2) == 0 && ctx->w_none >= 0) { *out_pv = pv_tag(VK_STR, ctx->w_none); return 1; }
+            return 0;
+        }
+        case 7: { /* mask / -webkit-mask */
+            if ((kept_seen & 2) == 0 && ctx->w_none >= 0) {
+                for (int p = CSS_X_MASK_IMAGE; p <= CSS_X_MASK_MODE; p++) {
+                    GsCVal v = cv[p], iv = ctx->css_init[p];
+                    if (v.k != iv.k || v.s != iv.s || v.a != iv.a || v.b != iv.b) return 0;
+                }
+                *out_pv = pv_tag(VK_STR, ctx->w_none);
+                return 1;
+            }
+            return 0;
+        }
+        case 8: { /* overflow shorthand */
+            GsCVal ox = cv[CSS_X_OVERFLOW_X], oy = cv[CSS_X_OVERFLOW_Y];
+            if (ox.k == CV_KW && oy.k == CV_KW && ox.s >= 0 && ox.s == oy.s) {
+                *out_pv = pv_tag(VK_STR, ox.s);
+                return 1;
+            }
+            return 0;
+        }
+        case 9: { /* display */
+            if ((kept_seen & 8) == 0 && nd->ns != 2 &&
+                ctx->dom_a_style >= 0 && jit_dom_find_attr_atom(ctx, node_id, ctx->dom_a_style) < 0) {
+                GsCVal v = cv[CSS_X_DISPLAY];
+                if (v.k == CV_KW && v.s >= 0) {
+                    const GsStr *ds = &ctx->strs[v.s];
+                    if (ds->len > 0 && ctx->units[ds->start] != '-') {
+                        *out_pv = pv_tag(VK_STR, v.s);
+                        return 1;
+                    }
+                }
+            }
+            return 0;
+        }
+        case 10: { /* color / background-color / -webkit-text-fill-color */
+            if (ctx->dom_a_style >= 0 && jit_dom_find_attr_atom(ctx, node_id, ctx->dom_a_style) < 0) {
+                GsCVal v = cv[prop_x];
+                if (v.k == CV_COLOR) {
+                    int32_t sid = jit_css_format_color(ctx, (uint32_t)v.s);
+                    *out_pv = pv_tag(VK_STR, sid);
+                    return 1;
+                }
+            }
+            return 0;
+        }
+        case 11: { /* clip */
+            if ((kept_seen & 1) == 0) {
+                int32_t auto_s = ctx->css_init[CSS_X_Z_INDEX].s;
+                if (auto_s >= 0) { *out_pv = pv_tag(VK_STR, auto_s); return 1; }
+            }
+            return 0;
+        }
+        case 12: { /* unknown vendor property (-ms-transform) -> "" */
+            *out_pv = pv_tag(VK_STR, (int32_t)ctx->a_empty);
+            return 1;
+        }
+        case 13: { /* font-size */
+            if (so->extra < 0) {
+                GsCVal v = cv[CSS_X_FONT_SIZE];
+                if (v.k == CV_LEN && v.b == 0.0 && v.a >= 0.0 && v.a <= 10000.0) {
+                    double q = v.a * 4.0;
+                    if (floor(q) == q) {
+                        *out_pv = pv_tag(VK_STR, jit_css_format_qpx_or_int(ctx, (uint32_t)q, 1));
+                        return 1;
+                    }
+                }
+            }
+            return 0;
+        }
+        case 14: { /* font-weight */
+            GsCVal v = cv[CSS_X_FONT_WEIGHT];
+            if (v.k == CV_NUM && v.a >= 1.0 && v.a <= 1000.0 && floor(v.a) == v.a) {
+                *out_pv = pv_tag(VK_STR, jit_css_format_qpx_or_int(ctx, (uint32_t)v.a, 0));
+                return 1;
+            }
+            return 0;
+        }
+        case 15: { /* line-height */
+            GsCVal v = cv[CSS_X_LINE_HEIGHT];
+            if (v.k == CV_KW && v.s >= 0) { *out_pv = pv_tag(VK_STR, v.s); return 1; }
+            if (so->extra < 0) {
+                double px = -1.0;
+                if (v.k == CV_LEN && v.b == 0.0) px = v.a;
+                else if (v.k == CV_NUM && cv[CSS_X_FONT_SIZE].k == CV_LEN) px = v.a * cv[CSS_X_FONT_SIZE].a;
+                if (px >= 0.0 && px <= 10000.0) {
+                    double q = px * 4.0;
+                    if (floor(q) == q) {
+                        *out_pv = pv_tag(VK_STR, jit_css_format_qpx_or_int(ctx, (uint32_t)q, 1));
+                        return 1;
+                    }
+                }
+            }
+            return 0;
+        }
+    }
+    return 0;
+}
+
 static int jit_host_leaf_fast_args(JitCtx *ctx, int64_t leaf_id, uint64_t this_pv,
                                    const uint64_t *args, int64_t argc, uint64_t *out_pv) {
+    /* 34 = window.getComputedStyle(el, pseudo): this_pv may be undefined! */
+    if (leaf_id == 34) {
+        if (ctx->world != 0 || ctx->realms_len != 1 || (ctx->meta_flags & (2 | 16)) != 0 ||
+            !ctx->nodes || ctx->dom_watch < 0 || argc < 1) return 0;
+        uint64_t a0 = args[0];
+        if (a0 < PV_TAG || pv_k(a0) != VK_OBJ) return 0;
+        const GsObj *eo = &ctx->objs[pv_r(a0)];
+        if (eo->cls != OC_NODE) return 0;
+        int64_t n = eo->a;
+        if (n < 0 || n >= ctx->lens[14] || ctx->nodes[n].kind != NK_ELEMENT) return 0;
+        int pmode = 1;
+        if (argc >= 2 && args[1] != PV_UNDEF && args[1] != PV_NULL) {
+            uint64_t a1 = args[1];
+            if (a1 < PV_TAG || pv_k(a1) != VK_STR) return 0;
+            const GsStr *ps = &ctx->strs[pv_r(a1)];
+            if (ps->len > 0 && ctx->units[ps->start] == ':') {
+                const uint16_t *pu = ctx->units + ps->start;
+                int32_t off = (ps->len >= 2 && pu[1] == ':') ? 2 : 1;
+                if (ps->len - off == 6 && jit_css_ascii_eq(pu + off, 6, "before", 6)) pmode = 2;
+                else if (ps->len - off == 5 && jit_css_ascii_eq(pu + off, 5, "after", 5)) pmode = 3;
+                else return 0;
+            }
+        }
+        const GsObj *dw = &ctx->objs[ctx->dom_watch];
+        if (dw->el_len < 19 || dw->el_cap < 19) return 0;
+        int32_t ws = (int32_t)dw->el_start;
+        uint64_t proto_pv = ctx->els[ws + 10];
+        uint64_t hand_pv = ctx->els[ws + 11];
+        uint64_t sym_pv = ctx->els[ws + 12];
+        uint64_t pe_sym_pv = (pmode > 1) ? ctx->els[ws + 16] : PV_UNDEF;
+        uint64_t pe_str_pv = (pmode == 2) ? ctx->els[ws + 17] : (pmode == 3 ? ctx->els[ws + 18] : PV_UNDEF);
+        if (proto_pv < PV_TAG || pv_k(proto_pv) != VK_OBJ ||
+            hand_pv < PV_TAG || pv_k(hand_pv) != VK_OBJ ||
+            sym_pv < PV_TAG || pv_k(sym_pv) != VK_SYM) return 0;
+        if (pmode > 1 && (pe_sym_pv < PV_TAG || pv_k(pe_sym_pv) != VK_SYM ||
+                          pe_str_pv < PV_TAG || pv_k(pe_str_pv) != VK_STR)) return 0;
+        int32_t s_oid = jit_alloc_obj(ctx, pv_r(proto_pv), OC_PLAIN);
+        jit_alloc_prop(ctx, s_oid, -pv_r(sym_pv) - 1, a0, PF_HIDDEN);
+        if (pmode > 1) jit_alloc_prop(ctx, s_oid, -pv_r(pe_sym_pv) - 1, pe_str_pv, PF_HIDDEN);
+        int32_t p_oid = jit_alloc_obj(ctx, -1, OC_PROXY);
+        GsObj *po = &ctx->objs[p_oid];
+        po->a = s_oid;
+        po->b = pv_r(hand_pv);
+        po->c = -1000 - n;
+        po->d = pmode;
+        po->pv = PV_UNDEF;
+        *out_pv = pv_tag(VK_OBJ, p_oid);
+        return 1;
+    }
+
     if (this_pv < PV_TAG || pv_k(this_pv) != VK_OBJ) return 0;
     int32_t recv_id = pv_r(this_pv);
     const GsObj *o = &ctx->objs[recv_id];
+
+    /* 35 = CSSStyleDeclaration.prototype.getPropertyValue(prop) */
+    if (leaf_id == 35) {
+        if (o->cls == OC_PROXY && o->c <= -1000 && o->d >= 1 && o->d <= 3 && argc >= 1 &&
+            args[0] >= PV_TAG && pv_k(args[0]) == VK_STR) {
+            int32_t node_id = (int32_t)(-1000 - o->c);
+            return jit_css_get_computed_fast(ctx, node_id, pv_r(args[0]), 0, (int)o->d, out_pv);
+        }
+        return 0;
+    }
+
     if (leaf_id == 4) {
         if (argc == 0 && o->cls == OC_ARGUMENTS && o->d == 1) {
             *out_pv = pv_from_f64((double)o->el_len);
             return 1;
+        }
+        return 0;
+    }
+    /* 19..33: read-only DOM getters & getAttribute/hasAttribute/hasChildNodes */
+    if (leaf_id >= 19 && leaf_id <= 33) {
+        if (o->cls != OC_NODE || !ctx->nodes) return 0;
+        int64_t n = o->a;
+        int64_t nlen = ctx->lens[14];
+        if (n < 0 || n >= nlen) return 0;
+        const GsDNode *nd = &ctx->nodes[n];
+        if (leaf_id == 19 || leaf_id == 20) { /* getAttribute / hasAttribute */
+            if (nd->kind != NK_ELEMENT || !ctx->attrs || argc < 1) return 0;
+            uint64_t a0 = args[0];
+            if (a0 < PV_TAG || pv_k(a0) != VK_STR) return 0;
+            int32_t sid = pv_r(a0);
+            const GsStr *s = &ctx->strs[sid];
+            int32_t slen = s->len;
+            const uint16_t *su = ctx->units + s->start;
+            int html = (nd->ns == 0 && (nd->state & 32768) == 0);
+            int has_upper = 0;
+            if (html) {
+                for (int32_t i = 0; i < slen; i++) {
+                    if (su[i] >= 'A' && su[i] <= 'Z') { has_upper = 1; break; }
+                }
+            }
+            int32_t a = nd->attr;
+            if (!has_upper && s->atom == sid) {
+                while (a >= 0) {
+                    if (ctx->attrs[a].name == sid) {
+                        *out_pv = (leaf_id == 19) ? pv_tag(VK_STR, ctx->attrs[a].val) : PV_TRUE;
+                        return 1;
+                    }
+                    a = ctx->attrs[a].next;
+                }
+                *out_pv = (leaf_id == 19) ? PV_NULL : PV_FALSE;
+                return 1;
+            }
+            if (slen > 64) return 0;
+            uint16_t lbuf[64];
+            if (has_upper) {
+                for (int32_t i = 0; i < slen; i++) {
+                    uint16_t c = su[i];
+                    lbuf[i] = (c >= 'A' && c <= 'Z') ? (uint16_t)(c + 32) : c;
+                }
+                su = lbuf;
+            }
+            while (a >= 0) {
+                int32_t an = ctx->attrs[a].name;
+                if (an >= 0 && ctx->strs[an].len == slen &&
+                    memcmp(ctx->units + ctx->strs[an].start, su, (size_t)slen * 2u) == 0) {
+                    *out_pv = (leaf_id == 19) ? pv_tag(VK_STR, ctx->attrs[a].val) : PV_TRUE;
+                    return 1;
+                }
+                a = ctx->attrs[a].next;
+            }
+            *out_pv = (leaf_id == 19) ? PV_NULL : PV_FALSE;
+            return 1;
+        }
+        if (argc != 0) return 0;
+        if (leaf_id == 21) { /* parentElement */
+            int32_t p = nd->parent;
+            if (p < 0 || p >= nlen || ctx->nodes[p].kind != NK_ELEMENT) { *out_pv = PV_NULL; return 1; }
+            if (ctx->nodes[p].wrap >= 0) { *out_pv = pv_tag(VK_OBJ, ctx->nodes[p].wrap); return 1; }
+            return 0;
+        }
+        if (leaf_id == 22) { /* localName */
+            if (nd->kind != NK_ELEMENT) return 0;
+            *out_pv = pv_tag(VK_STR, nd->name);
+            return 1;
+        }
+        if (leaf_id == 23) { /* isConnected */
+            int32_t r = jit_dom_node_root(ctx, (int32_t)n);
+            if (r == (int32_t)ctx->dom_doc) { *out_pv = PV_TRUE; return 1; }
+            if (ctx->nodes[r].ext < 0 && ctx->nodes[r].kind != NK_DOCUMENT) { *out_pv = PV_FALSE; return 1; }
+            return 0;
+        }
+        if (leaf_id == 24) { /* hasChildNodes */
+            *out_pv = (nd->first >= 0) ? PV_TRUE : PV_FALSE;
+            return 1;
+        }
+        if (leaf_id == 25 || leaf_id == 26) { /* id / className getter */
+            if (nd->kind != NK_ELEMENT || !ctx->attrs) return 0;
+            int32_t want = (leaf_id == 25) ? ctx->dom_a_id : ctx->dom_a_class;
+            if (want < 0) return 0;
+            int32_t val = jit_dom_find_attr_atom(ctx, (int32_t)n, want);
+            *out_pv = pv_tag(VK_STR, (val >= 0) ? val : (int32_t)ctx->a_empty);
+            return 1;
+        }
+        if (leaf_id == 27) { /* firstElementChild */
+            if (nd->kind != NK_ELEMENT && nd->kind != NK_DOCUMENT && nd->kind != NK_FRAGMENT) return 0;
+            for (int32_t c = nd->first; c >= 0 && c < nlen; c = ctx->nodes[c].next) {
+                if (ctx->nodes[c].kind == NK_ELEMENT) {
+                    if (ctx->nodes[c].wrap >= 0) { *out_pv = pv_tag(VK_OBJ, ctx->nodes[c].wrap); return 1; }
+                    return 0;
+                }
+            }
+            *out_pv = PV_NULL; return 1;
+        }
+        if (leaf_id == 28) { /* lastElementChild */
+            if (nd->kind != NK_ELEMENT && nd->kind != NK_DOCUMENT && nd->kind != NK_FRAGMENT) return 0;
+            for (int32_t c = nd->last; c >= 0 && c < nlen; c = ctx->nodes[c].prev) {
+                if (ctx->nodes[c].kind == NK_ELEMENT) {
+                    if (ctx->nodes[c].wrap >= 0) { *out_pv = pv_tag(VK_OBJ, ctx->nodes[c].wrap); return 1; }
+                    return 0;
+                }
+            }
+            *out_pv = PV_NULL; return 1;
+        }
+        if (leaf_id == 29) { /* nextElementSibling */
+            for (int32_t c = nd->next; c >= 0 && c < nlen; c = ctx->nodes[c].next) {
+                if (ctx->nodes[c].kind == NK_ELEMENT) {
+                    if (ctx->nodes[c].wrap >= 0) { *out_pv = pv_tag(VK_OBJ, ctx->nodes[c].wrap); return 1; }
+                    return 0;
+                }
+            }
+            *out_pv = PV_NULL; return 1;
+        }
+        if (leaf_id == 30) { /* previousElementSibling */
+            for (int32_t c = nd->prev; c >= 0 && c < nlen; c = ctx->nodes[c].prev) {
+                if (ctx->nodes[c].kind == NK_ELEMENT) {
+                    if (ctx->nodes[c].wrap >= 0) { *out_pv = pv_tag(VK_OBJ, ctx->nodes[c].wrap); return 1; }
+                    return 0;
+                }
+            }
+            *out_pv = PV_NULL; return 1;
+        }
+        if (leaf_id == 31) { /* childElementCount */
+            if (nd->kind != NK_ELEMENT && nd->kind != NK_DOCUMENT && nd->kind != NK_FRAGMENT) return 0;
+            int32_t cnt = 0;
+            for (int32_t c = nd->first; c >= 0 && c < nlen; c = ctx->nodes[c].next) {
+                if (ctx->nodes[c].kind == NK_ELEMENT) cnt++;
+            }
+            *out_pv = pv_from_f64((double)cnt); return 1;
+        }
+        if (leaf_id == 32) { /* documentElement */
+            if (nd->kind != NK_DOCUMENT) return 0;
+            for (int32_t c = nd->first; c >= 0 && c < nlen; c = ctx->nodes[c].next) {
+                if (ctx->nodes[c].kind == NK_ELEMENT) {
+                    if (ctx->nodes[c].wrap >= 0) { *out_pv = pv_tag(VK_OBJ, ctx->nodes[c].wrap); return 1; }
+                    return 0;
+                }
+            }
+            *out_pv = PV_NULL; return 1;
+        }
+        if (leaf_id == 33) { /* document.body */
+            if (nd->kind != NK_DOCUMENT) return 0;
+            int32_t h = -1;
+            for (int32_t c = nd->first; c >= 0 && c < nlen; c = ctx->nodes[c].next) {
+                if (ctx->nodes[c].kind == NK_ELEMENT) { h = c; break; }
+            }
+            if (h < 0 || ctx->nodes[h].ns != 0) { *out_pv = PV_NULL; return 1; }
+            const GsStr *hs = &ctx->strs[ctx->nodes[h].name];
+            if (hs->len != 4 || !jit_css_exact_eq(ctx->units + hs->start, 4, "html", 4)) { *out_pv = PV_NULL; return 1; }
+            for (int32_t c = ctx->nodes[h].first; c >= 0 && c < nlen; c = ctx->nodes[c].next) {
+                if (ctx->nodes[c].kind == NK_ELEMENT && ctx->nodes[c].ns == 0 &&
+                    (ctx->nodes[c].name == ctx->dom_a_body || ctx->nodes[c].name == ctx->dom_a_frameset)) {
+                    if (ctx->nodes[c].wrap >= 0) { *out_pv = pv_tag(VK_OBJ, ctx->nodes[c].wrap); return 1; }
+                    return 0;
+                }
+            }
+            *out_pv = PV_NULL; return 1;
         }
         return 0;
     }
@@ -1941,15 +2723,12 @@ static int jit_host_leaf_fast_args(JitCtx *ctx, int64_t leaf_id, uint64_t this_p
     int32_t parent = (int32_t)o->a;
     if (parent < 0 || parent >= ctx->lens[14]) return 0;
     int32_t ws = (int32_t)ctx->objs[ctx->dom_watch].el_start;
+    uint32_t wlen = ctx->objs[ctx->dom_watch].el_len;
     uint64_t u4 = ctx->els[ws + 4];
     if (u4 != PV_FALSE && u4 != PV_UNDEF && u4 != PV_NULL && !(u4 < PV_TAG && pv_f64(u4) == 0.0)) return 0;
 
     if (leaf_id == 7 || leaf_id == 6) {
-        if (ctx->nodes[parent].kind != NK_ELEMENT || o->count != 0 || o->seed_idx >= 0) return 0;
-        uint64_t u0 = ctx->els[ws];
-        if (u0 < PV_TAG || pv_k(u0) != VK_OBJ) return 0;
-        const GsObj *wo = &ctx->objs[pv_r(u0)];
-        if (wo->cls != OC_ARRAY || wo->el_len != 0) return 0;
+        if (ctx->nodes[parent].kind != NK_ELEMENT || o->seed_idx >= 0 || !jit_obj_no_sym_props(ctx, o)) return 0;
         uint64_t val_pv = (leaf_id == 6) ? (argc > 1 ? args[1] : PV_UNDEF) : (argc > 0 ? args[0] : PV_UNDEF);
         if (val_pv < PV_TAG || pv_k(val_pv) != VK_STR) return 0;
         int32_t vsid = pv_r(val_pv);
@@ -1958,6 +2737,15 @@ static int jit_host_leaf_fast_args(JitCtx *ctx, int64_t leaf_id, uint64_t this_p
             uint64_t name_pv = argc > 0 ? args[0] : PV_UNDEF;
             if (name_pv < PV_TAG || pv_k(name_pv) != VK_STR) return 0;
             if (!jit_dom_attr_name_ok_c(ctx, pv_r(name_pv), ctx->nodes[parent].ns, &key)) return 0;
+        }
+        if (jit_dom_mo_blocks_attr(ctx, ws, wlen, parent, key)) return 0;
+        /* Fast no-op when setting an existing attribute to the exact same string value */
+        {
+            int32_t old_val = jit_dom_find_attr_atom(ctx, parent, key);
+            if (old_val >= 0 && (old_val == vsid || jit_str_eq_c(ctx, old_val, vsid))) {
+                *out_pv = PV_UNDEF;
+                return 1;
+            }
         }
         int tk = jit_dom_touch_classify(ctx, parent);
         if (!tk) return 0;
@@ -2026,8 +2814,9 @@ static int jit_host_leaf_fast_args(JitCtx *ctx, int64_t leaf_id, uint64_t this_p
         return 1;
     }
 
-    /* Ops 1, 2, 3 all check ws[0..2] watch arrays are empty */
-    for (int i = 0; i < 3; i++) {
+    /* Ops 1, 2, 3 check ranges/iterators empty (ws[1..2]) and MutationObservers via smart filter */
+    if (jit_dom_mo_blocks_tree(ctx, ws, wlen, parent, leaf_id != 3)) return 0;
+    for (int i = 1; i < 3; i++) {
         uint64_t ui = ctx->els[ws + i];
         if (ui < PV_TAG || pv_k(ui) != VK_OBJ) return 0;
         const GsObj *ao = &ctx->objs[pv_r(ui)];
@@ -2314,7 +3103,7 @@ static inline int jit_try_call_getter(JitCtx *ctx, int32_t acc_id, uint64_t this
                 if (fw == 0 && gt < ctx->tmpl_tier_len && ctx->tmpl_tier[gt] < -1) {
                     int64_t leaf_id = -(int64_t)ctx->tmpl_tier[gt] - 2;
                     if (jit_host_leaf_fast(ctx, leaf_id, this_pv, out)) return 1;
-                    return 0;
+                    if (leaf_id < 19) return 0;
                 }
                 JitFunc *gjf = jit_ensure_func(ctx, gt);
                 if (gjf && gjf->status == 0) {
@@ -2377,6 +3166,49 @@ static int jit_proxy_get_fast(JitCtx *ctx, int32_t oid, int32_t key, uint64_t ke
     int32_t handler = (int32_t)o->b;
     if (handler < 0 || target < 0) return 0;
     const GsObj *to = &ctx->objs[target];
+    /* Fast path for computed CSSStyleDeclaration proxies (o->c <= -1000 && o->d in 1..3) */
+    if (o->c <= -1000 && o->d >= 1 && o->d <= 3 && key >= 0 &&
+        ctx->world == 0 && ctx->realms_len == 1 && (ctx->meta_flags & (2 | 16)) == 0 &&
+        ctx->dom_watch >= 0 && to->cls == OC_PLAIN && to->seed_idx < 0 &&
+        to->count <= 2 && jit_obj_no_str_props(ctx, to)) {
+        const GsObj *dw = &ctx->objs[ctx->dom_watch];
+        if (dw->el_len >= 16 && dw->el_cap >= 16) {
+            int32_t ws = (int32_t)dw->el_start;
+            uint64_t proto_pv = ctx->els[ws + 10];
+            uint64_t hand_pv = ctx->els[ws + 11];
+            uint64_t gpv_pv = ctx->els[ws + 13];
+            if (proto_pv >= PV_TAG && pv_k(proto_pv) == VK_OBJ && to->proto == pv_r(proto_pv) &&
+                hand_pv >= PV_TAG && pv_k(hand_pv) == VK_OBJ && handler == pv_r(hand_pv)) {
+                if (key == ctx->a_get_prop_val && gpv_pv >= PV_TAG && pv_k(gpv_pv) == VK_OBJ) {
+                    if (ctx->css_style_proto_ver == ctx->proto_ver) {
+                        *out_res = gpv_pv;
+                        return 1;
+                    }
+                    int32_t pp = jit_proto_cache_lookup(ctx, to->proto, key);
+                    if (pp < -1) {
+                        pp = jit_proto_walk_c(ctx, to->proto, key, NULL);
+                        if (pp >= -1) jit_proto_cache_put(ctx, to->proto, key, pp);
+                    }
+                    if (pp >= 0 && (ctx->props[pp].flags & (PF_ACCESSOR | PF_DELETED)) == 0 &&
+                        ctx->props[pp].v == gpv_pv) {
+                        ctx->css_style_proto_ver = ctx->proto_ver;
+                        *out_res = gpv_pv;
+                        return 1;
+                    }
+                } else if (to->proto >= 0) {
+                    int32_t pp = jit_proto_cache_lookup(ctx, to->proto, key);
+                    if (pp < -1) {
+                        pp = jit_proto_walk_c(ctx, to->proto, key, NULL);
+                        if (pp >= -1) jit_proto_cache_put(ctx, to->proto, key, pp);
+                    }
+                    if (pp == -1) {
+                        int32_t node_id = (int32_t)(-1000 - o->c);
+                        if (jit_css_get_computed_fast(ctx, node_id, key, 1, (int)o->d, out_res)) return 1;
+                    }
+                }
+            }
+        }
+    }
     const GsObj *ho = &ctx->objs[handler];
     if (ho->cls != OC_PLAIN || ho->seed_idx >= 0) return 0;
     int32_t tp = (ho->count > 0) ? jit_own_prop_fast(ctx, handler, (int32_t)ctx->a_get) : -1;
@@ -2766,7 +3598,7 @@ static uint64_t jit_h_get_prop(JitCtx *ctx, JitPropIC *ic, uint64_t base_pv, int
                                 int64_t leaf_id = -(int64_t)ctx->tmpl_tier[t] - 2;
                                 uint64_t fast_res;
                                 if (jit_host_leaf_fast(ctx, leaf_id, base_pv, &fast_res)) return fast_res;
-                                if (ctx->world == 0) {
+                                if (ctx->world == 0 && leaf_id < 19) {
                                     uint64_t yr = jit_yield(ctx, JIT_REQ_HOST_LEAF, leaf_id, (int64_t)base_pv, 0, getter, 0, 0, NULL, NULL);
                                     if ((leaf_id == 17 || leaf_id == 18) && yr != JIT_EXC && yr >= PV_TAG && pv_k(yr) == VK_STR && ctx->nodes) {
                                         const GsObj *o2 = &ctx->objs[pv_r(base_pv)];
@@ -4662,23 +5494,27 @@ static uint64_t jit_h_ois_const_global(JitCtx *ctx, JitGlobalIC *ic, int32_t ato
 static uint64_t jit_h_call(JitCtx *ctx, JitCallIC *ic, uint64_t callee_pv,
                            uint64_t this_pv, const uint64_t *args, int64_t argc, int32_t site_pc) {
     ctx->cur_pc = site_pc;
+    int keep_leaf_ic = 0;
     if (ic && ic->fobj_pv == callee_pv && ic->native_id <= -100) {
         int64_t leaf_id = (int64_t)(-100 - ic->native_id);
         uint64_t fast_res;
         if (jit_host_leaf_fast_args(ctx, leaf_id, this_pv, args, argc, &fast_res)) return fast_res;
-        JitFiber *f = &ctx->fibers[ctx->fiber_depth - 1];
-        for (int64_t i = 0; i < argc && i < 64; i++) f->args_out[i] = args[i];
-        int64_t leaf_ok = 0;
-        uint64_t r = jit_yield(ctx, JIT_REQ_HOST_LEAF, leaf_id, (int64_t)this_pv, argc, ic->fobj, 0, 0, &leaf_ok, NULL);
-        if (leaf_id == 0 && leaf_ok == 1 && r != JIT_EXC && r >= PV_TAG && pv_k(r) == VK_OBJ &&
-            argc >= 1 && args[0] >= PV_TAG && pv_k(args[0]) == VK_STR) {
-            int32_t sid = pv_r(args[0]);
-            if (sid >= 0 && sid != ctx->dom_a_form && sid != ctx->dom_a_select &&
-                jit_dom_ordinary_tag_c(ctx, sid) && ctx->objs[pv_r(r)].cls == OC_NODE) {
-                jit_dom_tag_proto_put(ctx, sid, ctx->objs[pv_r(r)].proto);
+        if (leaf_id < 19) {
+            JitFiber *f = &ctx->fibers[ctx->fiber_depth - 1];
+            for (int64_t i = 0; i < argc && i < 64; i++) f->args_out[i] = args[i];
+            int64_t leaf_ok = 0;
+            uint64_t r = jit_yield(ctx, JIT_REQ_HOST_LEAF, leaf_id, (int64_t)this_pv, argc, ic->fobj, 0, 0, &leaf_ok, NULL);
+            if (leaf_id == 0 && leaf_ok == 1 && r != JIT_EXC && r >= PV_TAG && pv_k(r) == VK_OBJ &&
+                argc >= 1 && args[0] >= PV_TAG && pv_k(args[0]) == VK_STR) {
+                int32_t sid = pv_r(args[0]);
+                if (sid >= 0 && sid != ctx->dom_a_form && sid != ctx->dom_a_select &&
+                    jit_dom_ordinary_tag_c(ctx, sid) && ctx->objs[pv_r(r)].cls == OC_NODE) {
+                    jit_dom_tag_proto_put(ctx, sid, ctx->objs[pv_r(r)].proto);
+                }
             }
+            return r;
         }
-        return r;
+        keep_leaf_ic = 1;
     }
     if (callee_pv >= PV_TAG && pv_k(callee_pv) == VK_OBJ) {
         int32_t fobj = pv_r(callee_pv);
@@ -4688,7 +5524,7 @@ static uint64_t jit_h_call(JitCtx *ctx, JitCallIC *ic, uint64_t callee_pv,
             uint16_t tf = ctx->tmpls[tmpl].flags;
             if ((tf & (TF_GEN | TF_ASYNC | TF_CTOR)) == 0) {
                 /* Check host_leaf fast tier first (main realm only)! */
-                if (ctx->world == 0 && fn_world(fo->pv) == 0 && tmpl < ctx->tmpl_tier_len && ctx->tmpl_tier[tmpl] < -1) {
+                if (!keep_leaf_ic && ctx->world == 0 && fn_world(fo->pv) == 0 && tmpl < ctx->tmpl_tier_len && ctx->tmpl_tier[tmpl] < -1) {
                     int64_t leaf_id = -(int64_t)ctx->tmpl_tier[tmpl] - 2;
                     if (ic) {
                         ic->fobj_pv = callee_pv; ic->fobj = fobj;
@@ -4697,19 +5533,22 @@ static uint64_t jit_h_call(JitCtx *ctx, JitCallIC *ic, uint64_t callee_pv,
                     }
                     uint64_t fast_res;
                     if (jit_host_leaf_fast_args(ctx, leaf_id, this_pv, args, argc, &fast_res)) return fast_res;
-                    JitFiber *f = &ctx->fibers[ctx->fiber_depth - 1];
-                    for (int64_t i = 0; i < argc && i < 64; i++) f->args_out[i] = args[i];
-                    int64_t leaf_ok = 0;
-                    uint64_t r = jit_yield(ctx, JIT_REQ_HOST_LEAF, leaf_id, (int64_t)this_pv, argc, fobj, 0, 0, &leaf_ok, NULL);
-                    if (leaf_id == 0 && leaf_ok == 1 && r != JIT_EXC && r >= PV_TAG && pv_k(r) == VK_OBJ &&
-                        argc >= 1 && args[0] >= PV_TAG && pv_k(args[0]) == VK_STR) {
-                        int32_t sid = pv_r(args[0]);
-                        if (sid >= 0 && sid != ctx->dom_a_form && sid != ctx->dom_a_select &&
-                            jit_dom_ordinary_tag_c(ctx, sid) && ctx->objs[pv_r(r)].cls == OC_NODE) {
-                            jit_dom_tag_proto_put(ctx, sid, ctx->objs[pv_r(r)].proto);
+                    if (leaf_id < 19) {
+                        JitFiber *f = &ctx->fibers[ctx->fiber_depth - 1];
+                        for (int64_t i = 0; i < argc && i < 64; i++) f->args_out[i] = args[i];
+                        int64_t leaf_ok = 0;
+                        uint64_t r = jit_yield(ctx, JIT_REQ_HOST_LEAF, leaf_id, (int64_t)this_pv, argc, fobj, 0, 0, &leaf_ok, NULL);
+                        if (leaf_id == 0 && leaf_ok == 1 && r != JIT_EXC && r >= PV_TAG && pv_k(r) == VK_OBJ &&
+                            argc >= 1 && args[0] >= PV_TAG && pv_k(args[0]) == VK_STR) {
+                            int32_t sid = pv_r(args[0]);
+                            if (sid >= 0 && sid != ctx->dom_a_form && sid != ctx->dom_a_select &&
+                                jit_dom_ordinary_tag_c(ctx, sid) && ctx->objs[pv_r(r)].cls == OC_NODE) {
+                                jit_dom_tag_proto_put(ctx, sid, ctx->objs[pv_r(r)].proto);
+                            }
                         }
+                        return r;
                     }
-                    return r;
+                    keep_leaf_ic = 1;
                 }
                 if (fn_world(fo->pv) == ctx->world) {
                     JitFunc *jf = jit_ensure_func(ctx, tmpl);
@@ -4720,7 +5559,7 @@ static uint64_t jit_h_call(JitCtx *ctx, JitCallIC *ic, uint64_t callee_pv,
                         }
                     }
                     if (jf && jf->status == 1 && jf->entry) {
-                        if (ic) {
+                        if (ic && !keep_leaf_ic) {
                             ic->tmpl = (int32_t)tmpl; ic->fobj = fobj; ic->native_id = -1;
                             ic->fobj_pv = callee_pv; ic->world = ctx->world; ic->entry = jf->entry;
                         }
@@ -4740,7 +5579,111 @@ static uint64_t jit_h_call(JitCtx *ctx, JitCallIC *ic, uint64_t callee_pv,
                 ic->native_id = (int32_t)nid; ic->tmpl = -1; ic->fobj = fobj;
                 ic->fobj_pv = 0; ic->world = -1; ic->entry = NULL;
             }
-            if ((uint64_t)nid < 1700u) switch ((uint64_t)nid / 100u) {
+            if ((uint64_t)nid < 1720u) switch ((uint64_t)nid / 100u) {
+            case 17: {
+                if (nid == 1710 && fo->b < 0 && argc >= 3 &&
+                    args[0] >= PV_TAG && pv_k(args[0]) == VK_STR &&
+                    args[1] < PV_TAG &&
+                    args[2] >= PV_TAG && pv_k(args[2]) == VK_STR) {
+                    const GsStr *s = &ctx->strs[pv_r(args[0])];
+                    const GsStr *st = &ctx->strs[pv_r(args[2])];
+                    int64_t n = s->len;
+                    int64_t i = (int64_t)pv_f64(args[1]);
+                    if (i < 0) i = 0;
+                    const uint16_t *u = ctx->units + s->start;
+                    int64_t stop_len = st->len;
+                    int32_t stop0 = (stop_len > 0) ? (int32_t)ctx->units[st->start] : -1;
+                    int32_t stop1 = (stop_len > 1) ? (int32_t)ctx->units[st->start + 1] : -1;
+                    uint8_t stk[256];
+                    int depth = 0;
+                    while (i < n) {
+                        while (i < n) {
+                            uint16_t cc = u[i];
+                            if (cc == '{' || cc == '}' || cc == '(' || cc == ')' || cc == '[' || cc == ']' ||
+                                cc == ';' || cc == '"' || cc == '\'' || cc == '\\' || cc == '/') break;
+                            i++;
+                        }
+                        if (i >= n) break;
+                        uint16_t c = u[i];
+                        if (depth == 0 && ((int32_t)c == stop0 || (int32_t)c == stop1)) return pv_from_f64((double)i);
+                        if (c == '\\') { i += 2; continue; }
+                        if (c == '"' || c == '\'') {
+                            uint16_t q = c;
+                            i++;
+                            while (i < n) {
+                                uint16_t ch = u[i];
+                                if (ch == q || ch == '\n' || ch == '\r' || ch == '\f') break;
+                                if (ch == '\\') {
+                                    i++;
+                                    if (i < n) {
+                                        uint16_t h0 = u[i];
+                                        if ((h0 >= '0' && h0 <= '9') || (h0 >= 'A' && h0 <= 'F') || (h0 >= 'a' && h0 <= 'f')) {
+                                            int cnt = 1; i++;
+                                            while (cnt < 6 && i < n) {
+                                                uint16_t hx = u[i];
+                                                if (!((hx >= '0' && hx <= '9') || (hx >= 'A' && hx <= 'F') || (hx >= 'a' && hx <= 'f'))) break;
+                                                i++; cnt++;
+                                            }
+                                            if (i < n) {
+                                                uint16_t ws = u[i];
+                                                if (ws == '\r' && i + 1 < n && u[i + 1] == '\n') i += 2;
+                                                else if (ws == ' ' || ws == '\t' || ws == '\n' || ws == '\r' || ws == '\f') i++;
+                                            }
+                                        } else if (h0 == '\r' && i + 1 < n && u[i + 1] == '\n') {
+                                            i += 2;
+                                        } else {
+                                            i++;
+                                        }
+                                    }
+                                } else {
+                                    i++;
+                                }
+                            }
+                            i++;
+                            continue;
+                        }
+                        if (c == '/' && i + 1 < n && u[i + 1] == '*') {
+                            i += 2;
+                            while (i + 1 < n && !(u[i] == '*' && u[i + 1] == '/')) i++;
+                            if (i + 1 >= n) return pv_from_f64((double)n);
+                            i += 2;
+                            continue;
+                        }
+                        if (c == '(' && i >= 3 &&
+                            (u[i - 3] | 32) == 'u' && (u[i - 2] | 32) == 'r' && (u[i - 1] | 32) == 'l') {
+                            int ok_url = (i == 3);
+                            if (!ok_url) {
+                                uint16_t p = u[i - 4];
+                                ok_url = !(p == '-' || p == '_' || p == '\\' || (p >= '0' && p <= '9') || (p >= 'A' && p <= 'Z') || (p >= 'a' && p <= 'z'));
+                            }
+                            if (ok_url) {
+                                int64_t k = i + 1;
+                                int64_t klim = (i + 40 < n) ? (i + 40) : n;
+                                while (k < klim && (u[k] == ' ' || u[k] == '\t' || u[k] == '\n' || u[k] == '\r' || u[k] == '\f')) k++;
+                                if (k >= n || (u[k] != '"' && u[k] != '\'')) {
+                                    i++;
+                                    while (i < n && u[i] != ')') {
+                                        if (u[i] == '\\') i++;
+                                        i++;
+                                    }
+                                    i++;
+                                    continue;
+                                }
+                            }
+                        }
+                        if (c == '(' || c == '[' || c == '{') {
+                            if (depth >= 256) return pv_from_f64(-1.0);
+                            stk[depth++] = (c == '(') ? ')' : (c == '[' ? ']' : '}');
+                        } else if (depth > 0 && c == stk[depth - 1]) {
+                            depth--;
+                            if (stop_len == 0 && depth == 0) return pv_from_f64((double)i);
+                        }
+                        i++;
+                    }
+                    return pv_from_f64((double)n);
+                }
+                break;
+            }
             case 14: {
                 if (nid >= 1402 && nid <= 1438 && fo->b < 0 && ctx->world == 0 &&
                     (ctx->meta_flags & (2 | 16)) == 0 && ctx->nodes != NULL && argc >= 1) {
@@ -19081,6 +20024,12 @@ void es_jit_set_arenas_d(SliceCI16 tmpl_tier, SliceU64 proto_bits,
     g_jit.attrs = attrs.data; g_jit.attrs_cap = attrs.len;
 }
 
+void es_jit_set_arenas_style(SliceCStyle styles, SliceCCVal cvals, SliceCCVal css_init) {
+    g_jit.styles = styles.data; g_jit.styles_len = styles.len;
+    g_jit.cvals = cvals.data; g_jit.cvals_len = cvals.len;
+    g_jit.css_init = css_init.data; g_jit.css_init_len = css_init.len;
+}
+
 void es_jit_sync_str(SliceStr strs, SliceU16 units) {
     g_jit.strs = strs.data; g_jit.strs_cap = strs.len;
     g_jit.units = units.data; g_jit.units_cap = units.len;
@@ -19195,6 +20144,16 @@ void es_jit_set_meta(SliceI64 meta, SliceI64 lens) {
                 g_jit.dom_a_optgroup = (int32_t)m[73];
                 g_jit.dom_a_details = (int32_t)m[74];
                 g_jit.dom_a_summary = (int32_t)m[75];
+                if (meta.len >= 108) {
+                    g_jit.dom_a_id = (int32_t)m[100];
+                    g_jit.dom_a_body = (int32_t)m[101];
+                    g_jit.dom_a_frameset = (int32_t)m[102];
+                    g_jit.a_get_prop_val = (int32_t)m[103];
+                    g_jit.a_zero = (int32_t)m[104];
+                    g_jit.a_one = (int32_t)m[105];
+                    g_jit.w_currentcolor = (int32_t)m[106];
+                    g_jit.w_none = (int32_t)m[107];
+                }
             }
             g_jit.dom_doc_ver = m[59];
             g_jit.dom_map_size_ver = m[60];
@@ -19406,6 +20365,8 @@ void es_jit_invalidate(int64_t kind) {
     ctx->tojson_atom = -1;
     ctx->dom_tag_proto_ver = -1;
     ctx->regex_cache_ready = 0;
+    ctx->css_color_gen = 0;
+    ctx->css_style_proto_ver = -1;
     ctx->dom_tag_proto_cnt = -1;
     for (int k = 0; k < 64; k++) ctx->dom_tag_proto[k].sid = -1;
     if (ctx->str_num_gen) {
@@ -19474,6 +20435,7 @@ void es_jit_set_arenas_a(AnySlice a, AnySlice b, AnySlice c, AnySlice d, AnySlic
 void es_jit_set_arenas_b(AnySlice a, AnySlice b, AnySlice c, AnySlice d, AnySlice e, AnySlice f) { (void)a;(void)b;(void)c;(void)d;(void)e;(void)f; }
 void es_jit_set_arenas_c(AnySlice a, AnySlice b, AnySlice c, AnySlice d, AnySlice e, AnySlice f) { (void)a;(void)b;(void)c;(void)d;(void)e;(void)f; }
 void es_jit_set_arenas_d(AnySlice a, AnySlice b, AnySlice c, AnySlice d, AnySlice e, AnySlice f) { (void)a;(void)b;(void)c;(void)d;(void)e;(void)f; }
+void es_jit_set_arenas_style(AnySlice a, AnySlice b, AnySlice c) { (void)a;(void)b;(void)c; }
 void es_jit_sync_str(AnySlice a, AnySlice b) { (void)a;(void)b; }
 void es_jit_give_strs(AnySlice a) { (void)a; }
 int64_t es_jit_free_strs(void) { return 0; }

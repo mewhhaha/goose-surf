@@ -7993,6 +7993,7 @@ recursive fn native_layout(es: Es&, id: i64, a0: Val, a1: Val, a2: Val) -> Val, 
         // Scrolling to a descendant needs its real position and the
         // scroll range of the expanded subtree. Activate all its auto
         // ancestors together, until proximity is checked next frame.
+        if !es.has_intrinsic_sizes && es.remembered_sizes.len == 0 { return v_undef(), true; }
         layout_update(es);
         if es.remembered_sizes.len == 0 { return v_undef(), true; }
         var b = es.nodes[n].box;

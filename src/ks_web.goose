@@ -801,6 +801,7 @@ fn web_init(es: Es&) {
     web_fn(es, o, "guardAttrs", 1706);
     web_fn(es, o, "guarded", 1707);
     web_fn(es, o, "muteStyle", 1708);
+    web_fn(es, o, "cssSeek", 1710);
     web_fn(es, o, "byId", 1689);
     web_fn(es, o, "media", 1457);
     web_fn(es, o, "motion", 1476);
@@ -1402,11 +1403,18 @@ fn initial_text(es: Es&, parent: i64, text: Val) -> bool {
 // in JS. Named attribute setters do not dispatch through this.setAttribute.
 fn simple_attribute(es: Es&, op: i64, base: i64, argc: i64, n: i64, ws: i64) -> bool {
     let receiver = es.stack[base - 1];
-    if es.nodes[n].kind != NK_ELEMENT || es.objs[receiver.r].count != 0 || es.objs[receiver.r].seed_idx >= 0 { return false; }
+    if es.nodes[n].kind != NK_ELEMENT || es.objs[receiver.r].seed_idx >= 0 { return false; }
+    if es.objs[receiver.r].count > 0 {
+        var pp: i64 = es.objs[receiver.r].first;
+        while pp >= 0 {
+            if (es.props[pp].flags & PF_DELETED) == 0 && es.props[pp].key < 0 { return false; }
+            pp = es.props[pp].next;
+        }
+    }
     let u0 = es.els[ws];
     if u0 < PV_TAG || ((u0 >> 32) & 0xFFFF) != VK_OBJ { return false; }
     let wo: i64 = pv_r(u0);
-    if es.objs[wo].cls != OC_ARRAY || es.objs[wo].el_len != 0 { return false; }
+    if es.objs[wo].cls != OC_ARRAY { return false; }
     let value = arg(es, base, argc, if op == 6 { 1 } else { 0 });
     if value.k != VK_STR { return false; }
     var key = if op == 7 { A_CLASS } else { A_ID };
@@ -1419,6 +1427,30 @@ fn simple_attribute(es: Es&, op: i64, base: i64, argc: i64, n: i64, ws: i64) -> 
         else if str_starts_ascii(es, name, "data-") || str_starts_ascii(es, name, "aria-") ||
             str_eq_ascii(es, name, "title") || str_eq_ascii(es, name, "role") { key = intern(es, name); }
         else { return false; }
+    }
+    if es.objs[wo].el_len != 0 {
+        let wlen = es.objs[es.dom_watch].el_len;
+        if wlen < 9 { return false; }
+        let u7 = es.els[ws + 7];
+        if u7 >= PV_TAG { return false; }
+        let mfl: i64 = val_unpack(u7).n as! i64;
+        if (mfl & 3) != 0 {
+            if (mfl & 16) != 0 || node_root(es, n) == es.doc {
+                if (mfl & 1) != 0 { return false; }
+                let f8 = es.els[ws + 8];
+                if f8 != PV_NULL && f8 != PV_UNDEF {
+                    if f8 < PV_TAG || ((f8 >> 32) & 0xFFFF) != VK_OBJ { return false; }
+                    let fa = pv_r(f8);
+                    if es.objs[fa].cls != OC_ARRAY || es.objs[fa].el_len > es.objs[fa].el_cap { return false; }
+                    let fs = es.objs[fa].el_start;
+                    for fi in es.objs[fa].el_len {
+                        let fv = es.els[fs + fi];
+                        if fv < PV_TAG || ((fv >> 32) & 0xFFFF) != VK_STR { return false; }
+                        if str_eq(es, pv_r(fv), key) { return false; }
+                    }
+                }
+            }
+        }
     }
     // An ID can retarget a custom form control elsewhere in the tree.
     // Only that operation needs the JS path when such callbacks exist.
@@ -1525,7 +1557,7 @@ fn host_leaf(es: Es&, op: i64, base: i64, argc: i64) -> bool {
         }
         return false;
     }
-    if op == 5 || op == 9 { return false; } // guarded in scan_items and host_get
+    if op == 5 || op == 9 || op >= 19 { return false; } // guarded in scan_items, host_get, or JIT C fast path
     let w = es.dom_watch;
     if w < 0 || es.realms.len != 1 || es.objs[w].el_len < 6 || es.objs[w].el_cap < 6 { return false; }
     let ws: i64 = es.objs[w].el_start;
@@ -1632,7 +1664,7 @@ fn native_text_inputs(es: Es&, id: i64, ab: i64, argc: i64) {
         1450, 1451, 1454, 1455, 1458, 1529 => { return; }, // geometry and text reads
         1579, 1582, 1587, 1588, 1590, 1591, 1592, 1593, 1596, 1599, 1600, 1612, 1626, 1627, 1628, 1629, 1630, 1631, 1632, 1633, 1634, 1635, 1636, 1637, 1638, 1639, 1654 => { return; }, // append and prelude setup
         1477 => { return; }, // gc_text traces each active animation overlay
-        1585, 1603 => { return; }, // asciiLower and hasName only read the input
+        1585, 1603, 1710 => { return; }, // asciiLower, hasName, cssSeek only read the input
         1462, 1463, 1474, 1531, 1594, 1595, 1597, 1598 => { return; }, // UTF-8 conversion, image decode, draw
         _ => {},
     }
@@ -1764,7 +1796,7 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
                 if dg.k == VK_OBJ && es.objs[dg.r].cls == OC_FUNC { es.dom_doc_getter = es.objs[dg.r].a as i32; }
             }
             if argc >= 13 {
-                for j in 0..min(9, argc - 12) {
+                for j in 0..min(26, argc - 12) {
                     let gv = es.stack[ab + 12 + j];
                     if gv.k == VK_OBJ && es.objs[gv.r].cls == OC_FUNC { es.tmpl_tier[es.objs[gv.r].a] = (-12 - j) as i16; }
                 }
@@ -2916,6 +2948,114 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         return v_bool(es.attrs[a].resolved == -2), true;
     }
     if id == 1704 { return v_bool(a0.k == VK_OBJ && es.objs[a0.r].cls == OC_PROXY), true; }
+    if id == 1710 { // cssSeek(text, start, stops): fast CSS scanner matching DECLS.seek without open array
+        if a0.k != VK_STR || a1.k != VK_NUM || a2.k != VK_STR { return v_int(-1), true; }
+        let s = es.strs[a0.r];
+        let st = es.strs[a2.r];
+        let n = s.len;
+        var i = a1.n as! i64;
+        if i < 0 { i = 0; }
+        let base = s.start;
+        let stop_len = st.len;
+        let stop0: i64 = if stop_len > 0 { es.units[st.start] as i64 } else { -1 };
+        let stop1: i64 = if stop_len > 1 { es.units[st.start + 1] as i64 } else { -1 };
+        var stk: u8[256] = [0; 256];
+        var depth: i64 = 0;
+        while i < n {
+            while i < n {
+                let cc = es.units[base + i] as i64;
+                if cc == 123 || cc == 125 || cc == 40 || cc == 41 || cc == 91 || cc == 93 || cc == 59 || cc == 34 || cc == 39 || cc == 92 || cc == 47 { break; }
+                i += 1;
+            }
+            if i >= n { break; }
+            let c = es.units[base + i] as i64;
+            if depth == 0 && (c == stop0 || c == stop1) { return v_int(i), true; }
+            if c == 92 { i += 2; continue; }
+            if c == 34 || c == 39 {
+                let q = c;
+                i += 1;
+                while i < n {
+                    let ch = es.units[base + i] as i64;
+                    if ch == q || ch == 10 || ch == 13 || ch == 12 { break; }
+                    if ch == 92 {
+                        i += 1;
+                        if i < n {
+                            let h0 = es.units[base + i] as i64;
+                            if (h0 >= 48 && h0 <= 57) || (h0 >= 65 && h0 <= 70) || (h0 >= 97 && h0 <= 102) {
+                                var cnt: i64 = 1;
+                                i += 1;
+                                while cnt < 6 && i < n {
+                                    let hx = es.units[base + i] as i64;
+                                    if !((hx >= 48 && hx <= 57) || (hx >= 65 && hx <= 70) || (hx >= 97 && hx <= 102)) { break; }
+                                    i += 1; cnt += 1;
+                                }
+                                if i < n {
+                                    let ws = es.units[base + i] as i64;
+                                    if ws == 13 && i + 1 < n && es.units[base + i + 1] as i64 == 10 { i += 2; }
+                                    else if ws == 32 || ws == 9 || ws == 10 || ws == 13 || ws == 12 { i += 1; }
+                                }
+                            } else if h0 == 13 && i + 1 < n && es.units[base + i + 1] as i64 == 10 {
+                                i += 2;
+                            } else {
+                                i += 1;
+                            }
+                        }
+                    } else {
+                        i += 1;
+                    }
+                }
+                i += 1;
+                continue;
+            }
+            if c == 47 && i + 1 < n && es.units[base + i + 1] as i64 == 42 {
+                i += 2;
+                while i + 1 < n && !(es.units[base + i] as i64 == 42 && es.units[base + i + 1] as i64 == 47) { i += 1; }
+                if i + 1 >= n { return v_int(n), true; }
+                i += 2;
+                continue;
+            }
+            if c == 40 && i >= 3 {
+                let u1 = es.units[base + i - 1] as i64;
+                let u2 = es.units[base + i - 2] as i64;
+                let u3 = es.units[base + i - 3] as i64;
+                if (u3 == 117 || u3 == 85) && (u2 == 114 || u2 == 82) && (u1 == 108 || u1 == 76) {
+                    var ok_url = i == 3;
+                    if !ok_url {
+                        let p = es.units[base + i - 4] as i64;
+                        ok_url = !(p == 45 || p == 95 || p == 92 || (p >= 48 && p <= 57) || (p >= 65 && p <= 90) || (p >= 97 && p <= 122));
+                    }
+                    if ok_url {
+                        var k = i + 1;
+                        let klim = min(n, i + 40);
+                        while k < klim {
+                            let ws = es.units[base + k] as i64;
+                            if !(ws == 32 || ws == 9 || ws == 10 || ws == 13 || ws == 12) { break; }
+                            k += 1;
+                        }
+                        if k >= n || (es.units[base + k] as i64 != 34 && es.units[base + k] as i64 != 39) {
+                            i += 1;
+                            while i < n && es.units[base + i] as i64 != 41 {
+                                if es.units[base + i] as i64 == 92 { i += 1; }
+                                i += 1;
+                            }
+                            i += 1;
+                            continue;
+                        }
+                    }
+                }
+            }
+            if c == 40 || c == 91 || c == 123 {
+                if depth >= 256 { return v_int(-1), true; }
+                stk[depth] = (if c == 40 { 41 } else if c == 91 { 93 } else { 125 }) as! u8;
+                depth += 1;
+            } else if depth > 0 && c == (stk[depth - 1] as i64) {
+                depth -= 1;
+                if stop_len == 0 && depth == 0 { return v_int(i), true; }
+            }
+            i += 1;
+        }
+        return v_int(n), true;
+    }
     if id == 1702 {
         let n = node_of(es, a0);
         if n >= 0 { return anchor_px_last(es, n, a1), true; }

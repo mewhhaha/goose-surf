@@ -25,7 +25,12 @@ onHandlers(G.HTMLBodyElement.prototype, WINDOW_EVENTS);
 // after tracing their owning wrappers and any current selection.
 // The last flags say an ID write may retarget a custom form control, and
 // whether any element has an XML namespace prefix.
-const domWatch = [observers, ranges, iterators, customs, false, false, false];
+const domWatch = K.domWatch = [
+  observers, ranges, iterators, customs, false, false, false,
+  0, null, -1,
+  K.cssStylePropsProto, K.cssStyleProxy, K.cssCsElSym, CSSStyleDeclaration.prototype.getPropertyValue,
+  NodeList.prototype, HTMLCollection.prototype, K.cssCsPeSym, 'before', 'after',
+];
 let document = $.document();
 K.document = document;
 const roGetter = (n, get) => {
@@ -45,23 +50,6 @@ const selfOf = () => G;
 roGetter('window', selfOf);
 roGetter('document', () => document);
 roGetter('top', selfOf);
-$.lowerDOM(domWatch, Document.prototype.createElement, Node.prototype.appendChild,
-  Element.prototype.append, Object.getOwnPropertyDescriptor(Node.prototype, 'textContent').set,
-  Object.getOwnPropertyDescriptor(NodeList.prototype, 'length').get,
-  Object.getOwnPropertyDescriptor(HTMLCollection.prototype, 'length').get,
-  Element.prototype.setAttribute, Object.getOwnPropertyDescriptor(Element.prototype, 'className').set,
-  Object.getOwnPropertyDescriptor(Element.prototype, 'id').set,
-  Object.getOwnPropertyDescriptor(TypedArray.prototype, 'length').get,
-  Object.getOwnPropertyDescriptor(G, 'document').get,
-  Object.getOwnPropertyDescriptor(Node.prototype, 'firstChild').get,
-  Object.getOwnPropertyDescriptor(Node.prototype, 'nodeType').get,
-  Object.getOwnPropertyDescriptor(Node.prototype, 'nextSibling').get,
-  Object.getOwnPropertyDescriptor(Node.prototype, 'parentNode').get,
-  Object.getOwnPropertyDescriptor(Node.prototype, 'lastChild').get,
-  Object.getOwnPropertyDescriptor(Node.prototype, 'previousSibling').get,
-  Object.getOwnPropertyDescriptor(Element.prototype, 'shadowRoot').get,
-  Object.getOwnPropertyDescriptor(Node.prototype, 'nodeName').get,
-  Object.getOwnPropertyDescriptor(Element.prototype, 'tagName').get);
 for (const n of ['self', 'frames', 'parent']) getter(n, selfOf);
 // Elements are reachable from the global scope by id (and some by name).
 const wpNamed = k => {
@@ -233,6 +221,40 @@ expose('getComputedStyle', function getComputedStyle(el, pseudo = null) {
   return COMPUTED.style(el, pe);
 });
 Object.defineProperty(G, 'getComputedStyle', { enumerable: true });
+$.lowerDOM(domWatch, Document.prototype.createElement, Node.prototype.appendChild,
+  Element.prototype.append, Object.getOwnPropertyDescriptor(Node.prototype, 'textContent').set,
+  Object.getOwnPropertyDescriptor(NodeList.prototype, 'length').get,
+  Object.getOwnPropertyDescriptor(HTMLCollection.prototype, 'length').get,
+  Element.prototype.setAttribute, Object.getOwnPropertyDescriptor(Element.prototype, 'className').set,
+  Object.getOwnPropertyDescriptor(Element.prototype, 'id').set,
+  Object.getOwnPropertyDescriptor(TypedArray.prototype, 'length').get,
+  Object.getOwnPropertyDescriptor(G, 'document').get,
+  Object.getOwnPropertyDescriptor(Node.prototype, 'firstChild').get,
+  Object.getOwnPropertyDescriptor(Node.prototype, 'nodeType').get,
+  Object.getOwnPropertyDescriptor(Node.prototype, 'nextSibling').get,
+  Object.getOwnPropertyDescriptor(Node.prototype, 'parentNode').get,
+  Object.getOwnPropertyDescriptor(Node.prototype, 'lastChild').get,
+  Object.getOwnPropertyDescriptor(Node.prototype, 'previousSibling').get,
+  Object.getOwnPropertyDescriptor(Element.prototype, 'shadowRoot').get,
+  Object.getOwnPropertyDescriptor(Node.prototype, 'nodeName').get,
+  Object.getOwnPropertyDescriptor(Element.prototype, 'tagName').get,
+  Element.prototype.getAttribute,
+  Element.prototype.hasAttribute,
+  Object.getOwnPropertyDescriptor(Node.prototype, 'parentElement').get,
+  Object.getOwnPropertyDescriptor(Element.prototype, 'localName').get,
+  Object.getOwnPropertyDescriptor(Node.prototype, 'isConnected').get,
+  Node.prototype.hasChildNodes,
+  Object.getOwnPropertyDescriptor(Element.prototype, 'id').get,
+  Object.getOwnPropertyDescriptor(Element.prototype, 'className').get,
+  Object.getOwnPropertyDescriptor(Element.prototype, 'firstElementChild').get,
+  Object.getOwnPropertyDescriptor(Element.prototype, 'lastElementChild').get,
+  Object.getOwnPropertyDescriptor(Element.prototype, 'nextElementSibling').get,
+  Object.getOwnPropertyDescriptor(Element.prototype, 'previousElementSibling').get,
+  Object.getOwnPropertyDescriptor(Element.prototype, 'childElementCount').get,
+  Object.getOwnPropertyDescriptor(Document.prototype, 'documentElement').get,
+  Object.getOwnPropertyDescriptor(Document.prototype, 'body').get,
+  G.getComputedStyle,
+  CSSStyleDeclaration.prototype.getPropertyValue);
 const raf = new Map(), rafOff = new Set();
 let rafSeq = 0, presented = 1;
 // A positive number identifies a completed frame with a successor due.

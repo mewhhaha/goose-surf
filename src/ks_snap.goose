@@ -777,8 +777,9 @@ fn snap_part(es: const Es&, k: i64) -> f64 { return if k >= 0 { snap_key(es.snap
 // Notes what scroll-state() is to say of the containers from now on; whether
 // that is news.
 fn roll_look(es: Es&) -> bool {
-    layout_update(es);
+    style_update(es);
     if !es.roll_used { return false; }
+    layout_update(es);
     let word = atom(es, "scroll-state");
     var news = false;
     for b in es.boxes.len {

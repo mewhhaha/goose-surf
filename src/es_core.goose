@@ -2031,7 +2031,7 @@ root struct Es {
     cstyles: dictionary<i64, i64> = dictionary<i64, i64> {},     // bodies of @counter-style rules by (root, name)
     cst: CounterStyle[>..] = [], cst_at: dictionary<i64, i64> = dictionary<i64, i64> {}, cst_syms: CounterSym[>..] = [], cst_ranges: CounterRange[>..] = [], cst_text: u16[>..] = [],
     cnt_root: i64 = -1, cnt_st: i64 = -1,
-    any_marker: bool = false, any_placeholder: bool = false, a_list: i64 = -1, marker_st: i64 = -1, has_intrinsic_sizes: bool = false, has_position_tries: bool = false, has_reading_flow: bool = false, any_letter: bool = false, inh_used0: u64 = 0, inh_used1: u64 = 0, inh_used2: u64 = 0, inh_used3: u64 = 0, sh_track_impure: bool = false, sh_impure_hit: bool = false, hosted: bool = false, fallen: bool = false, emoji_is: i64 = -2,
+    any_marker: bool = false, any_placeholder: bool = false, a_list: i64 = -1, marker_st: i64 = -1, has_intrinsic_sizes: bool = false, has_position_tries: bool = false, has_reading_flow: bool = false, any_letter: bool = false, kept_fast_mask: i64 = 0, inh_used0: u64 = 0, inh_used1: u64 = 0, inh_used2: u64 = 0, inh_used3: u64 = 0, sh_track_impure: bool = false, sh_impure_hit: bool = false, hosted: bool = false, fallen: bool = false, emoji_is: i64 = -2,
     ascii1_atom: i32[128] = [-1; 128], kw_atom: i32[52] = [-1; 52],
     parse_id_gen: u32 = 0,
     parse_id_g: u32[1024] = [0; 1024],

@@ -903,6 +903,50 @@ const deliverMutations = K.deliverMutations = (cb, observer, queue) => {
   if (K.left) return;
   try { Reflect.apply(cb, observer, [mutationList(queue), observer]); } catch (e) { report(e); }
 };
+let moFlags = 0;
+let moAttrFilterSet = null;
+const syncMoSummary = () => {
+  let fl = 0;
+  let names = null;
+  const doc = K.document;
+  for (let i = 0; i < observers.length; i++) {
+    const state = watches.state.get(observers[i]);
+    if (!state) continue;
+    const regs = state.regs;
+    for (let j = 0; j < regs.length; j++) {
+      const r = regs[j];
+      const p = r.opts;
+      if (p.attributes) {
+        if (p.attributeFilter) {
+          fl |= 2;
+          if (!names) names = new Set();
+          for (let k = 0; k < p.attributeFilter.length; k++) names.add(p.attributeFilter[k]);
+        } else {
+          fl |= 1;
+        }
+      }
+      if (p.childList) fl |= 4;
+      if (p.characterData) fl |= 8;
+      const rn = r.node;
+      if (r.removed && r.removed.size > 0) fl |= 16;
+      else if (rn !== doc && (!doc || $.parent(rn) !== doc || $.kind(rn) !== 1)) fl |= 16;
+    }
+  }
+  moFlags = fl;
+  moAttrFilterSet = (fl & 1) ? null : names;
+  if (K.domWatch) {
+    K.domWatch[7] = fl;
+    K.domWatch[8] = moAttrFilterSet && moAttrFilterSet.size > 0 ? [...moAttrFilterSet] : null;
+  }
+};
+K.syncMoSummary = syncMoSummary;
+const mayObserveAttr = (el, n, ns) => {
+  if (observers.length === 0) return false;
+  if ((moFlags & 3) === 0) return false;
+  if ((moFlags & 16) === 0 && !$.connected(el)) return false;
+  if ((moFlags & 1) === 0 && (ns !== null || !moAttrFilterSet || !moAttrFilterSet.has(n))) return false;
+  return true;
+};
 const queueObservers = () => {
   if (watches.scheduled) return;
   watches.scheduled = true;
@@ -911,13 +955,15 @@ const queueObservers = () => {
     const list = [...pendingObservers], slots = [...slotsSignalled];
     pendingObservers.clear();
     slotsSignalled.clear();
+    let hadRemoved = false;
     for (const o of list) {
       const state = watches.state.get(o);
-      for (const r of state.regs) r.removed = null;
+      for (const r of state.regs) { if (r.removed) { r.removed = null; hadRemoved = true; } }
       const q = state.queue;
       state.queue = [];
       if (q.length) state.deliver(state.cb, o, q);
     }
+    if (hadRemoved) syncMoSummary();
     for (const s of slots) fire(s, new Event('slotchange', { bubbles: true }));
   });
 };
@@ -928,6 +974,7 @@ const stopObserving = o => {
   state.owner.delete(o);
   const i = observers.indexOf(o);
   if (i >= 0) observers.splice(i, 1);
+  syncMoSummary();
 };
 // Until delivery, a subtree observer also covers the roots removed from
 // its tree. Walk the target's ancestors once, even after many removals.
@@ -939,40 +986,66 @@ const watchesSubtree = (r, node) => {
   }
   return false;
 };
-const notify = rec => {
-  for (const o of observers) {
+const notify = (type, target, added, removed, prev, next, name, ns, oldVal) => {
+  for (let i = 0; i < observers.length; i++) {
+    const o = observers[i];
     let wanted = false, old = false;
     const state = watches.state.get(o);
-    for (const r of state.regs) {
+    const regs = state.regs;
+    for (let j = 0; j < regs.length; j++) {
+      const r = regs[j];
       const p = r.opts;
-      if (r.node !== rec.target && !watchesSubtree(r, rec.target)) continue;
-      if (rec.type === 'childList' && !p.childList) continue;
-      if (rec.type === 'attributes' && (!p.attributes || (p.attributeFilter && (rec.attributeNamespace !== null || !p.attributeFilter.includes(rec.attributeName))))) continue;
-      if (rec.type === 'characterData' && !p.characterData) continue;
+      if (type === 'childList' && !p.childList) continue;
+      if (type === 'attributes' && (!p.attributes || (p.attributeFilter && (ns !== null || !p.attributeFilter.includes(name))))) continue;
+      if (type === 'characterData' && !p.characterData) continue;
+      if (r.node !== target && !watchesSubtree(r, target)) continue;
       wanted = true;
-      if (rec.type === 'attributes' ? p.attributeOldValue : p.characterDataOldValue) old = true;
+      if (type === 'attributes' ? p.attributeOldValue : p.characterDataOldValue) old = true;
     }
     if (!wanted) continue;
-    state.queue.push(old || rec.oldValue === null ? { ...rec } : { ...rec, oldValue: null });
+    state.queue.push({
+      type, target,
+      addedNodes: added || nodeList([]),
+      removedNodes: removed || nodeList([]),
+      previousSibling: prev, nextSibling: next,
+      attributeName: name, attributeNamespace: ns,
+      oldValue: old ? oldVal : null,
+    });
     pendingObservers.add(o);
     queueObservers();
   }
 };
 const record = (type, target, x) => {
   if (observers.length === 0) return;
-  notify({ type, target, addedNodes: x.added || nodeList([]), removedNodes: x.removed || nodeList([]), previousSibling: x.prev || null, nextSibling: x.next || null, attributeName: x.name || null, attributeNamespace: x.ns === undefined ? null : x.ns, oldValue: x.old === undefined ? null : x.old });
+  if (type === 'attributes') {
+    const ns = x.ns === undefined ? null : x.ns;
+    if (!mayObserveAttr(target, x.name || null, ns)) return;
+  } else if (type === 'childList') {
+    if ((moFlags & 4) === 0) return;
+    if ((moFlags & 16) === 0 && !$.connected(target)) return;
+  } else if (type === 'characterData') {
+    if ((moFlags & 8) === 0) return;
+    if ((moFlags & 16) === 0 && !$.connected(target)) return;
+  }
+  notify(type, target, x.added || null, x.removed || null, x.prev || null, x.next || null, x.name || null, x.ns === undefined ? null : x.ns, x.old === undefined ? null : x.old);
 };
 if (K._prejit) K._prejit.push(record);
 // A removed subtree is still watched until the observers have been told.
 const watchRemoved = (node, parent) => {
+  let addedRemoved = false;
   for (const o of observers) {
     for (const r of watches.state.get(o).regs) {
       if (!watchesSubtree(r, parent)) continue;
       if (!r.removed) r.removed = new Set();
       r.removed.add(node);
+      addedRemoved = true;
       pendingObservers.add(o);
       queueObservers();
     }
+  }
+  if (addedRemoved && (moFlags & 16) === 0) {
+    moFlags |= 16;
+    if (K.domWatch) K.domWatch[7] = moFlags;
   }
 };
 class MutationObserver {
@@ -1000,6 +1073,7 @@ class MutationObserver {
       state.owner.add(this);
       observers.push(this);
     }
+    syncMoSummary();
   }
   disconnect() { stopObserving(this); }
   takeRecords() {

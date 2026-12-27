@@ -89,10 +89,18 @@ const stringEnd = (text, i, n) => {
   return n;
 };
 const CLOSES = { '(': ')', '[': ']', '{': '}' };
-const seek = (text, i, n, stops, open = []) => {
+const seek = (text, i, n, stops, open = undefined) => {
+  if (open === undefined && n === text.length && stops.length <= 2) {
+    const r = $.cssSeek(text, i, stops);
+    if (r >= 0) return r;
+  }
+  open = open || [];
   while (i < n) {
-    PLAIN.lastIndex = i;
-    if (PLAIN.test(text)) { i = PLAIN.lastIndex; continue; }
+    for (; i < n; i++) {
+      const cc = text.charCodeAt(i);
+      if (cc === 123 || cc === 125 || cc === 40 || cc === 41 || cc === 91 || cc === 93 || cc === 59 || cc === 34 || cc === 39 || cc === 92 || cc === 47) break;
+    }
+    if (i >= n) break;
     const c = text[i];
     if (!open.length && stops.includes(c)) return i;
     if (c === '\\') { i += 2; continue; }
@@ -542,18 +550,30 @@ return { legacyUnits, propName, split, strip, blockEnd, seek, whole, declare, re
 })();
 
 const SD = $.symbol('style data');
+const CS_EL = $.symbol('computed element');
+const CS_PE = $.symbol('computed pseudo');
 const STYLE_DATA = new WeakMap();
+let makeComputedData = null;
+const dataOfTarget = (t, p) => {
+  let d = t[SD];
+  if (!d && t[CS_EL] && makeComputedData) {
+    d = makeComputedData(t[CS_EL], t[CS_PE] || '');
+    hide(t, SD, d);
+    if (p) STYLE_DATA.set(p, d);
+  }
+  return d;
+};
 const styleData = o => STYLE_DATA.get(o) ?? o[SD];
 const blockText = map => DECLS.lines(map).join(' ');
 class CSSStyleDeclaration {
   constructor() { illegal(); }
   getPropertyValue(p) {
-    need(1, arguments, "'getPropertyValue' on 'CSSStyleDeclaration'");
+    if (p === undefined) needCount(1, $.argumentCount(), "'getPropertyValue' on 'CSSStyleDeclaration'");
     p = typeof p === 'string' ? p : str(p);
     return styleData(this).get(p.charCodeAt(0) === 45 && p.charCodeAt(1) === 45 ? p : $.asciiLower(p));
   }
   getPropertyPriority(p) {
-    need(1, arguments, "'getPropertyPriority' on 'CSSStyleDeclaration'");
+    if (p === undefined) needCount(1, $.argumentCount(), "'getPropertyPriority' on 'CSSStyleDeclaration'");
     p = typeof p === 'string' ? p : str(p);
     return styleData(this).priority(p.charCodeAt(0) === 45 && p.charCodeAt(1) === 45 ? p : $.asciiLower(p));
   }
@@ -566,8 +586,8 @@ class CSSStyleDeclaration {
     if (imp !== '' && imp !== 'important') return;
     styleData(this).set(p, v === null ? '' : str(v), imp !== '');
   }
-  removeProperty(p) { need(1, arguments, "'removeProperty' on 'CSSStyleDeclaration'"); p = str(p); if (!p.startsWith('--')) p = lc(p); const d = styleData(this), old = d.get(p); d.set(p, '', false); return old; }
-  item(i) { need(1, arguments, "'item' on 'CSSStyleDeclaration'"); return styleData(this).names()[toULong(i)] || ''; }
+  removeProperty(p) { if (p === undefined) needCount(1, $.argumentCount(), "'removeProperty' on 'CSSStyleDeclaration'"); p = str(p); if (!p.startsWith('--')) p = lc(p); const d = styleData(this), old = d.get(p); d.set(p, '', false); return old; }
+  item(i) { if (i === undefined) needCount(1, $.argumentCount(), "'item' on 'CSSStyleDeclaration'"); return styleData(this).names()[toULong(i)] || ''; }
   get length() { return styleData(this).names().length; }
   get cssText() { return styleData(this).text(); }
   set cssText(v) { styleData(this).setText(v === null ? '' : str(v)); }
@@ -584,28 +604,34 @@ tag(CSSStyleProperties, 'CSSStyleProperties');
 let propList = null;
 const propNames = () => propList || (propList = [...new Set([...CSSP.PROPS.keys(), ...CSSP.SHORTS.keys(), ...Object.keys(CSSP.ALIAS)].flatMap(p => { const c = p.replace(/^-webkit-/, 'webkit-').replace(/-([a-z])/g, (_, x) => x.toUpperCase()); return p === 'float' ? ['cssFloat', 'float'] : [c, p]; }))]);
 const styleProxy = {
-  get(t, k) {
+  get(t, k, r) {
+    if (k === SD) return dataOfTarget(t, r);
     if (typeof k === 'symbol' || k in t) return Reflect.get(t, k, t);
-    const d = t[SD];
+    const d = dataOfTarget(t, r);
     const p = d.name(k);
     if (p) return d.get(p);
     const i = indexKey(k);
     return i >= 0 ? d.names()[i] : undefined;
   },
-  set(t, k, v) {
-    if (typeof k !== 'symbol') { const p = t[SD].name(k); if (p) { t[SD].set(p, v === null ? '' : str(v), false); return true; } }
+  set(t, k, v, r) {
+    if (typeof k !== 'symbol') { const d = dataOfTarget(t, r); const p = d.name(k); if (p) { d.set(p, v === null ? '' : str(v), false); return true; } }
     return Reflect.set(t, k, v, t);
   },
-  has(t, k) { if (typeof k === 'symbol' || k in t || t[SD].name(k)) return true; const i = indexKey(k); return i >= 0 && i < t[SD].names().length; },
-  ownKeys(t) { return [...t[SD].names().keys()].map(String).concat(propNames().filter(p => !(p in t)), Reflect.ownKeys(t).filter(k => k !== SD)); },
+  has(t, k) { if (typeof k === 'symbol' || k in t || dataOfTarget(t).name(k)) return true; const i = indexKey(k); return i >= 0 && i < dataOfTarget(t).names().length; },
+  ownKeys(t) { return [...dataOfTarget(t).names().keys()].map(String).concat(propNames().filter(p => !(p in t)), Reflect.ownKeys(t).filter(k => k !== SD && k !== CS_EL && k !== CS_PE)); },
   getOwnPropertyDescriptor(t, k) {
     const i = indexKey(k);
-    if (i >= 0) { const l = t[SD].names(); return i < l.length ? { value: l[i], enumerable: true, configurable: true, writable: false } : undefined; }
-    if (k === SD || (k in t && !_hasOwn.call(t, k))) return undefined;
-    const p = typeof k === 'symbol' ? null : t[SD].name(k);
-    return p ? { value: t[SD].get(p), enumerable: true, configurable: true, writable: true } : Reflect.getOwnPropertyDescriptor(t, k);
+    if (i >= 0) { const l = dataOfTarget(t).names(); return i < l.length ? { value: l[i], enumerable: true, configurable: true, writable: false } : undefined; }
+    if (k === SD || k === CS_EL || k === CS_PE || (k in t && !_hasOwn.call(t, k))) return undefined;
+    const d = dataOfTarget(t);
+    const p = typeof k === 'symbol' ? null : d.name(k);
+    return p ? { value: d.get(p), enumerable: true, configurable: true, writable: true } : Reflect.getOwnPropertyDescriptor(t, k);
   },
 };
+K.cssStylePropsProto = CSSStyleProperties.prototype;
+K.cssStyleProxy = styleProxy;
+K.cssCsElSym = CS_EL;
+K.cssCsPeSym = CS_PE;
 const makeStyle = (data, C = CSSStyleProperties) => { const s = Object.create(C.prototype); hide(s, SD, data); const p = new Proxy(s, styleProxy); STYLE_DATA.set(p, data); return p; };
 // A block of declarations: `load` gives its Map, `save` keeps what changed.
 const blockData = (load, save, extra) => ({
@@ -1530,6 +1556,12 @@ const computedDataProto = {
   text() { return ''; },
   set(p) { locked(p); },
   setText() { locked(''); },
+};
+makeComputedData = (el, pe = '') => {
+  const d = Object.create(computedDataProto);
+  d.el = el;
+  d.pe = pe;
+  return d;
 };
 const style = (el, pe) => {
   const d = Object.create(computedDataProto);

@@ -3005,7 +3005,7 @@ const completePlayback = (onlyDriven = false) => {
     activate(a);
     animSettle(a, st);
   }
-  checked = sampledVersion = -1;
+  checked = sampledVersion = -1; if (K.domWatch) K.domWatch[9] = -1;
   K.motion();
 };
 const requestPlayback = a => {
@@ -3078,7 +3078,7 @@ const animPlayState = (st, sampled = undefined) => {
   return (rate > 0 && t >= animEnd(st)) || (rate < 0 && t <= 0) ? 'finished' : 'running';
 };
 const animChanged = (self, st) => {
-  checked = sampledVersion = -1;
+  checked = sampledVersion = -1; if (K.domWatch) K.domWatch[9] = -1;
   activate(self);
   // A paused seek cannot introduce an earlier deadline. Reconcile
   // the timer once when the pending effects are sampled together.
@@ -4491,6 +4491,7 @@ K.motionCheck = of => {
     const before = $.renderVersion(true);
     K.motion(true);
     checked = $.renderVersion(true);
+    if (K.domWatch) K.domWatch[9] = checked;
     if (checked === before || !(cssAnims.size || transitions.size) || !$.renderVersion(3)) break;
   }
 };
@@ -4665,7 +4666,7 @@ K.motion = fresh => {
       if (found || fireSoon.length || sampledVersion !== $.renderVersion(true)) {
         K.motionNow();
         sampledVersion = $.renderVersion(true);
-        if (fresh || found) checked = sampledVersion;
+        if (fresh || found) { checked = sampledVersion; if (K.domWatch) K.domWatch[9] = checked; }
       }
     }
     if (!fresh) removeCovered();
@@ -4679,7 +4680,7 @@ K.scrollTimelineChanged = () => {
 };
 K.motionFrame = () => {
   if (pendingEffects.size && compose().driven) {
-    checked = sampledVersion = -1;
+    checked = sampledVersion = -1; if (K.domWatch) K.domWatch[9] = -1;
     lastNowClock = NaN;
   }
   samplingScroll = true;

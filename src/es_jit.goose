@@ -22,6 +22,9 @@ extern fn es_jit_set_arenas_d(
     pmap_slots: PMapSlot[:], base_pmap: const PMapSlot[:],
     nodes: DNode[:], attrs: DAttr[:]
 );
+extern fn es_jit_set_arenas_style(
+    styles: const Style[:], cvals: const CVal[:], css_init: const CVal[:]
+);
 extern fn es_jit_give_strs(ids: i64[:]);
 extern fn es_jit_free_strs() -> i64;
 extern fn es_jit_sync_str(strs: Str[:], units: u16[:]);
@@ -102,21 +105,21 @@ fn jit_take_strs() { let none: i64[1] = [0]; es_jit_give_strs(none[0..0]); }
 fn jit_on_gc() { jit_sync_gen += 1; es_jit_invalidate(0); }
 fn jit_on_script_gc() {
     jit_sync_gen += 1;
-    for i in 16384 { tmpl_seen_mask[i] = 0; tmpl_alloc_mask[i] = 0; }
+    for i in 65536 { tmpl_seen_mask[i] = 0; tmpl_alloc_mask[i] = 0; }
     es_jit_invalidate(1);
 }
 
 // Only templates at the end went away. The rest did not move.
 fn jit_on_script_cut(cut: i64) {
     jit_sync_gen += 1;
-    for i in min(cut, 16384)..16384 { tmpl_seen_mask[i] = 0; tmpl_alloc_mask[i] = 0; }
+    for i in min(cut, 65536)..65536 { tmpl_seen_mask[i] = 0; tmpl_alloc_mask[i] = 0; }
     es_jit_drop_from(cut);
 }
 
 var prejit_bits: u64[256] = [0; 256];
 var pre_hits: u8[16384] = [0; 16384];
-var tmpl_seen_mask: u8[16384] = [0; 16384];
-var tmpl_alloc_mask: u8[16384] = [0; 16384];
+var tmpl_seen_mask: u8[65536] = [0; 65536];
+var tmpl_alloc_mask: u8[65536] = [0; 65536];
 
 // Pre-compile curated trusted web-prelude templates once before factory fork (strict W^X RX).
 fn jit_precompile_prelude(es: Es&) {
@@ -133,7 +136,7 @@ fn jit_precompile_prelude(es: Es&) {
     let n = es.objs[arr].el_len;
     if n <= 0 { return; }
     var req: i64[16] = [0; 16];
-    var lens: i64[30] = [0; 30];
+    var lens: i64[32] = [0; 32];
     var args_pv: u64[64] = [PV_UNDEF; 64];
     jit_sync_arenas(es, 0, lens[..]);
     let s0 = es.objs[arr].el_start;
@@ -174,6 +177,11 @@ fn jit_load_dom_lens(es: Es&, lens: i64[:]) {
         if es.dom_doc_ver == es.proto_ver && es.dom_doc_prop >= 0 && (es.dom_doc_prop as i64) < es.props.len { df = df | 4; }
         // A <selectedcontent> copies what goes into options, in the prelude.
         if es.dom_map_size_ver == es.proto_ver && !es.any_content { df = df | 8; }
+        if es.ua_sheet >= 0 && (!es.cq_used || es.layout_ver == es.dom_ver) && !es.css_discrete && !es.sd_full &&
+           es.sd_nodes.len == 0 && es.styles.len > 0 && es.css_init.len >= 238 {
+            df = df | 16;
+        }
+        if es.css_motion { df = df | 32; }
     }
     lens[22] = df;
     var mv = es.style_ver;
@@ -186,6 +194,8 @@ fn jit_load_dom_lens(es: Es&, lens: i64[:]) {
     lens[27] = es.render_tree;
     lens[28] = if es.realms.len > 0 { es.realms[0].render_ver } else { 0 };
     lens[29] = es.scroll_seq;
+    lens[30] = es.style_ver;
+    lens[31] = es.kept_fast_mask;
 }
 
 fn jit_flush_dom(es: Es&, lens: i64[:]) {
@@ -237,6 +247,7 @@ fn jit_sync_arenas(es: Es&, world: i64, lens: i64[:], init_mask: i64 = 0) {
     es_jit_set_arenas_a(es.objs[..], es.props[..], es.els[..], es.envs[..], es.env_vals[..], es.accessors[..]);
     es_jit_set_arenas_c(es.strs[..], es.units[..], es.bytes[..], es.maptabs[..], es.mapents[..], es.map_buckets[..]);
     es_jit_set_arenas_d(es.tmpl_tier[..], es.proto_bits[..], es.pmap_slots[..], es.base_pmap[..], es.nodes[..], es.attrs[..]);
+    es_jit_set_arenas_style(es.styles[..], es.cvals[..], es.css_init[..]);
     let r = world_realm(world);
     let doc_wrap = if es.realms.len == 1 && es.doc >= 0 && es.doc < es.nodes.len { es.nodes[es.doc].wrap as i64 } else { -1 };
     let dbg_on = es.debug_bps.count > 0 || es.debug_step != 0 || (es.realms[r].debug_mask & 7) != 0;
@@ -254,7 +265,7 @@ fn jit_sync_arenas(es: Es&, world: i64, lens: i64[:], init_mask: i64 = 0) {
         return;
     }
     es_jit_set_arenas_b(es.code[..], es.wide_code[..], es.wide_base[..], es.consts[..], es.tmpls[..], es.reductions[..]);
-    var meta: i64[100] = [0; 100];
+    var meta: i64[108] = [0; 108];
     meta[0] = es.proto_ver;
     meta[1] = world;
     meta[2] = realm_global(es, world);
@@ -382,6 +393,14 @@ fn jit_sync_arenas(es: Es&, world: i64, lens: i64[:], init_mask: i64 = 0) {
             meta[73] = atom(es, "optgroup");
             meta[74] = atom(es, "details");
             meta[75] = atom(es, "summary");
+            meta[100] = atom(es, "id");
+            meta[101] = atom(es, "body");
+            meta[102] = atom(es, "frameset");
+            meta[103] = atom(es, "getPropertyValue");
+            meta[104] = atom(es, "0");
+            meta[105] = atom(es, "1");
+            meta[106] = atom(es, "currentcolor");
+            meta[107] = atom(es, "none");
         } else {
             meta[41] = -1;
         }
@@ -448,6 +467,7 @@ fn jit_sync_light(es: Es&, lens: i64[:], hot_mask: i64) {
     es_jit_set_arenas_a(es.objs[..], es.props[..], es.els[..], es.envs[..], es.env_vals[..], es.accessors[..]);
     es_jit_set_arenas_c(es.strs[..], es.units[..], es.bytes[..], es.maptabs[..], es.mapents[..], es.map_buckets[..]);
     es_jit_set_arenas_d(es.tmpl_tier[..], es.proto_bits[..], es.pmap_slots[..], es.base_pmap[..], es.nodes[..], es.attrs[..]);
+    es_jit_set_arenas_style(es.styles[..], es.cvals[..], es.css_init[..]);
 }
 
 // Record exact live lengths for the 6 persistent-headroom arenas without shrinking,
@@ -614,7 +634,7 @@ recursive fn jit_try_call(es: Es&, f: i64, argbase: i64, argc: i64) -> bool, boo
         }
     }
     var req: i64[16] = [0; 16];
-    var lens: i64[30] = [0; 30];
+    var lens: i64[32] = [0; 32];
     var none: u64[1] = [0];
 
     // Zero-sync fast probe: reject unsupported or cold templates BEFORE jit_sync_arenas!
@@ -769,7 +789,7 @@ recursive fn jit_run(es: Es&, f: i64, argbase: i64, argc: i64, thisv: Val, alrea
     let tmpl_id = es.objs[f].a;
     let world = fn_world(es.objs[f].pv);
     var req: i64[16] = [0; 16];
-    var lens: i64[30] = [0; 30];
+    var lens: i64[32] = [0; 32];
     var args_pv: u64[64] = [PV_UNDEF; 64];
     for i in argc { args_pv[i] = val_pack(es.stack[argbase + i]); }
 
@@ -780,7 +800,7 @@ recursive fn jit_run(es: Es&, f: i64, argbase: i64, argc: i64, thisv: Val, alrea
     req[4] = already_counted;
 
     es.depth += 1;
-    let init_mask = if tmpl_id >= 0 && tmpl_id < 16384 { tmpl_alloc_mask[tmpl_id] as i64 } else { 0 };
+    let init_mask = if tmpl_id >= 0 && tmpl_id < 65536 { tmpl_alloc_mask[tmpl_id] as i64 } else { 0 };
     jit_sync_arenas(es, world, lens[..], init_mask);
     var synced_pver = es.proto_ver;
     var synced_realms = es.realms.len;
@@ -805,7 +825,7 @@ recursive fn jit_run(es: Es&, f: i64, argbase: i64, argc: i64, thisv: Val, alrea
     }
 
     var refill_scale: i64 = 1;
-    var seen_mask: i64 = if tmpl_id >= 0 && tmpl_id < 16384 { tmpl_seen_mask[tmpl_id] as i64 } else { 0 };
+    var seen_mask: i64 = if tmpl_id >= 0 && tmpl_id < 65536 { tmpl_seen_mask[tmpl_id] as i64 } else { 0 };
     var hot_mask: i64 = init_mask;
     // From here on, frames that did not come from the interpreter finish there.
     var finished: i64 = 0;
@@ -818,11 +838,11 @@ recursive fn jit_run(es: Es&, f: i64, argbase: i64, argc: i64, thisv: Val, alrea
             let new_seen = seen_mask | rlow;
             if new_hot != hot_mask {
                 hot_mask = new_hot;
-                if tmpl_id >= 0 && tmpl_id < 16384 { tmpl_alloc_mask[tmpl_id] = hot_mask as! u8; }
+                if tmpl_id >= 0 && tmpl_id < 65536 { tmpl_alloc_mask[tmpl_id] = hot_mask as! u8; }
             }
             if new_seen != seen_mask {
                 seen_mask = new_seen;
-                if tmpl_id >= 0 && tmpl_id < 16384 { tmpl_seen_mask[tmpl_id] = seen_mask as! u8; }
+                if tmpl_id >= 0 && tmpl_id < 65536 { tmpl_seen_mask[tmpl_id] = seen_mask as! u8; }
             }
             if refill_scale < 64 { refill_scale = refill_scale * 2; }
             finish_at = jit_watch(es, lens[..], limit, finish_at, false);
@@ -1186,10 +1206,14 @@ recursive fn jit_run(es: Es&, f: i64, argbase: i64, argc: i64, thisv: Val, alrea
         if status == JIT_REQ_HOST_LEAF {
             // op == 1 (appendChild) and op == 2 (append) only mutate existing DOM nodes
             // and never allocate objs/nodes/attrs/strs/units — keep all JIT headroom intact!
-            if req[1] == 1 || req[1] == 2 {
+            if req[1] == 1 || req[1] == 2 || ((req[1] == 6 || req[1] == 7 || req[1] == 8) && lens[15] == es.attrs.len && lens[5] == es.strs.len && lens[6] == es.units.len) {
                 es.proto_ver = lens[7];
                 es.dom_ver = lens[12];
                 es.element_ver = lens[18];
+                let old_attrs = es.attrs.len;
+                let old_strs = es.strs.len;
+                let old_units = es.units.len;
+                let old_objs = es.objs.len;
                 let cv = lens[21];
                 if cv >= 0 {
                     if cv > es.render_all { es.render_all = cv; }
@@ -1213,11 +1237,19 @@ recursive fn jit_run(es: Es&, f: i64, argbase: i64, argc: i64, thisv: Val, alrea
                     let rv = es.stack[base];
                     es.sp = base;
                     if es.proto_ver == synced_pver && es.realms.len == synced_realms &&
-                       es.dom_map_size_ver == synced_map_ver {
+                       es.dom_map_size_ver == synced_map_ver &&
+                       es.objs.len == old_objs && es.strs.len == old_strs && es.units.len == old_units {
                         lens[12] = es.dom_ver;
                         lens[18] = es.element_ver;
-                        var df: i64 = lens[22] & (~2);
+                        if es.attrs.len != old_attrs {
+                            lens[15] = es.attrs.len;
+                            lens[17] = es.free_attr;
+                            es_jit_sync_dom(es.objs[..], es.strs[..], es.units[..], es.nodes[..], es.attrs[..]);
+                        }
+                        var df: i64 = lens[22] & (~(2 | 16));
                         if es.sd_full { df = df | 2; }
+                        if es.ua_sheet >= 0 && (!es.cq_used || es.layout_ver == es.dom_ver) && !es.css_discrete && !es.sd_full &&
+                           es.sd_nodes.len == 0 && es.styles.len > 0 && es.css_init.len >= 238 { df = df | 16; }
                         lens[22] = df;
                         var mv = es.style_ver;
                         if es.layout_ver > mv { mv = es.layout_ver; }
@@ -1229,6 +1261,8 @@ recursive fn jit_run(es: Es&, f: i64, argbase: i64, argc: i64, thisv: Val, alrea
                         lens[27] = es.render_tree;
                         lens[28] = if es.realms.len > 0 { es.realms[0].render_ver } else { 0 };
                         lens[29] = es.scroll_seq;
+                        lens[30] = es.style_ver;
+                        lens[31] = es.kept_fast_mask;
                     } else {
                         // Trimming writes these back, so keep what appending changed.
                         lens[7] = es.proto_ver;
