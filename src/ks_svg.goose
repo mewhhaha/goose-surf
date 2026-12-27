@@ -2251,6 +2251,21 @@ fn svg_hit(es: Es&, n: i64, b: i64, x: f64, y: f64) -> i64 {
     es.pm = m; es.svg_w = w; es.svg_h = h;
     return hit;
 }
+// n is hit. On a list, what is under it can be hit too.
+fn svg_took(es: Es&, n: i64) -> i64 {
+    if es.hit_list < 0 { return n; }
+    el_push(es, es.hit_list, v_node(es, n));
+    el_push(es, es.hit_list, v_num(n as f64));
+    return -1;
+}
+fn svg_clipped_away(es: Es&, n: i64, st: i64, x: f64, y: f64, depth: i64) -> bool {
+    if s_kw(es, st, X_CLIP_PATH) == W_NONE { return false; }
+    let r = svg_bbox(es, n, depth);
+    let at = es.cv_cov.len;
+    let away = svg_clip_value(es, n, st, r, ClipTarget { point: true, x: x, y: y }) && es.cv_cov[at] == 0.0;
+    es.cv_cov.resize(at);
+    return away;
+}
 recursive fn svg_hit_kids(es: Es&, n: i64, x: f64, y: f64, depth: i64) -> i64 {
     if svg_is(es, n, "switch") {
         let child = svg_switch_child(es, n);
@@ -2282,7 +2297,7 @@ recursive fn svg_hit_el(es: Es&, n: i64, x: f64, y: f64, depth: i64) -> i64 {
     var hit: i64 = -1;
     let a, b, ok = pm_in(es, x, y);
     let pe = s_kw(es, st, X_POINTER_EVENTS);
-    if !ok { es.pm = m; return -1; }
+    if !ok || es.hit_list >= 0 && svg_clipped_away(es, n, st, x, y, depth) { es.pm = m; return -1; }
     if svg_is(es, n, "foreignObject") {
         let root = es.nodes[n].box;
         if root >= 0 && bx_tf(es, root) >= 0 {
@@ -2295,14 +2310,16 @@ recursive fn svg_hit_el(es: Es&, n: i64, x: f64, y: f64, depth: i64) -> i64 {
             hit = target;
             if hit < 0 && pe != W_NONE && !is_hidden(es, st) {
                 let lx, ly, inside = tf_back(t, x, y);
-                if inside && lx >= 0.0 && ly >= 0.0 && lx < es.boxes[root].w && ly < es.boxes[root].h { hit = n; }
+                if inside && lx >= 0.0 && ly >= 0.0 && lx < es.boxes[root].w && ly < es.boxes[root].h { hit = svg_took(es, n); }
             }
         }
     }
-    else if svg_is_shape(es, n) { if svg_touch(es, n, st, pe, a, b) { hit = n; } }
+    else if svg_is_shape(es, n) { if svg_touch(es, n, st, pe, a, b) { hit = svg_took(es, n); } }
     else if svg_is(es, n, "use") {
         let t = svg_used(es, n);
         if t >= 0 {
+            let list = es.hit_list;
+            es.hit_list = -1;
             let ow = es.svg_w; let oh = es.svg_h;
             let ux = svg_len(es, n, "x", ow, 0.0); let uy = svg_len(es, n, "y", oh, 0.0);
             let uw = svg_len(es, n, "width", ow, ow); let uh = svg_len(es, n, "height", oh, oh);
@@ -2314,7 +2331,8 @@ recursive fn svg_hit_el(es: Es&, n: i64, x: f64, y: f64, depth: i64) -> i64 {
             svg_return(es, t);
             es.svg_using.remove(t);
             es.svg_w = ow; es.svg_h = oh;
-            if hit >= 0 { hit = n; }
+            es.hit_list = list;
+            if hit >= 0 { hit = svg_took(es, n); }
         }
     }
     else if svg_is(es, n, "svg") {
@@ -2330,21 +2348,25 @@ recursive fn svg_hit_el(es: Es&, n: i64, x: f64, y: f64, depth: i64) -> i64 {
     else if svg_is_text(es, n) || svg_is(es, n, "image") {
         if svg_is_text(es, n) { hit = svg_hit_kids(es, n, x, y, depth + 1); }
         if hit < 0 && pe != W_NONE && s_kw(es, st, X_VISIBILITY) == W_VISIBLE {
-            if svg_is_text(es, n) { if svg_text_at(es, n, a, b) { hit = n; } }
+            if svg_is_text(es, n) { if svg_text_at(es, n, a, b) { hit = svg_took(es, n); } }
             else {
                 let r = svg_bbox(es, n, depth);
-                if a >= r.x && b >= r.y && a < r.x + r.w && b < r.y + r.h { hit = n; }
+                if a >= r.x && b >= r.y && a < r.x + r.w && b < r.y + r.h { hit = svg_took(es, n); }
             }
         }
     }
     else { hit = svg_hit_kids(es, n, x, y, depth + 1); }
     es.pm = mine;
-    if hit >= 0 && s_kw(es, st, X_CLIP_PATH) != W_NONE {
-        let r = svg_bbox(es, n, depth);
-        let at = es.cv_cov.len;
-        if svg_clip_value(es, n, st, r, ClipTarget { point: true, x: x, y: y }) && es.cv_cov[at] == 0.0 { hit = -1; }
-        es.cv_cov.resize(at);
+    // Groups and inner drawings take the pointer when their style says so.
+    if hit < 0 && (svg_is(es, n, "g") || svg_is(es, n, "svg")) && str_eq_ascii(es, pe, "bounding-box") {
+        var r = svg_bbox(es, n, depth);
+        if svg_is(es, n, "svg") {
+            r = Rect { x: svg_len(es, n, "x", es.svg_w, 0.0), y: svg_len(es, n, "y", es.svg_h, 0.0),
+                w: svg_len(es, n, "width", es.svg_w, es.svg_w), h: svg_len(es, n, "height", es.svg_h, es.svg_h) };
+        }
+        if a >= r.x && b >= r.y && a < r.x + r.w && b < r.y + r.h { hit = svg_took(es, n); }
     }
+    if hit >= 0 && svg_clipped_away(es, n, st, x, y, depth) { hit = -1; }
     es.pm = m;
     return hit;
 }

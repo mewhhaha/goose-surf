@@ -33,6 +33,23 @@ K.hitTest = (x, y, pseudo = false) => {
   if (hit && !Array.isArray(hit) && $.name(hit) === 'img') return mappedArea(hit,$.attr(hit,'usemap'),x,y) || hit;
   return hit;
 };
+// All the elements at a place, from the top down. The root always takes part.
+K.hitAll = (x, y) => {
+  const size = $.viewport(true), root = document.documentElement;
+  if (x < 0 || y < 0 || x >= size[0] || y >= size[1]) return [];
+  // An inline element can be hit by itself and by what is in it.
+  // The list has the number of the box's own node after each: a
+  // pseudo-element counts apart from its element.
+  const all = [], list = $.hitList(x, y), seen = new Set();
+  for (let i = 0; i < list.length; i += 2) {
+    if (seen.has(list[i + 1])) continue;
+    seen.add(list[i + 1]);
+    const n = list[i], e = $.name(n) === 'img' && mappedArea(n, $.attr(n, 'usemap'), x, y) || n;
+    if (e !== all[all.length - 1]) all.push(e);
+  }
+  if (root && all[all.length - 1] !== root) all.push(root);
+  return all;
+};
 const scrollPending = new Set();
 // Turns of the wheel over something that snaps: it comes to rest after the last.
 let wheeling = null;
@@ -221,12 +238,19 @@ K.reveal = (n, o, area) => {
   let shiftX = 0, shiftY = 0;
   const pending = [], ports = [];
   // A picker is around the options that it shows, and in front of the page.
-  const up = openPickers.size ? c => (isPicker(c) ? null : flatUp(c)) : c => ($.kind(c) === 11 ? $.hostOf(c) : $.parent(c));
+  const up = c => (openPickers.size && isPicker(c) ? null : flatUp(c));
   let p = area || n === document.scrollingElement ? n : up(n);
+  // Scrolling a box only moves what it is a containing block of.
+  let around = null;
+  const moves = box => {
+    if (!around) { around = new Set(); for (let b = $.metrics(n, 3); b && !around.has(b); b = $.metrics(b, 3)) around.add(b); }
+    return !around.size || around.has(box);
+  };
   for (; p; p = up(p)) {
     const isRoot = p === document.documentElement;
     if ($.kind(p) !== 1) continue;
     if (!isRoot && !(area && p === n && isEditable(p)) && (p === document.body || !/auto|scroll|hidden/.test($.style(p, 'overflow-y') + $.style(p, 'overflow-x')))) continue;
+    if (!isRoot && p !== n && !openPickers.size && !moves(p)) continue;
     const m = $.metrics(p, 'scrollport'), r = area ? area() : $.rect(n), stuck = $.offset(n, isRoot ? null : p, true);
     if (!r) return;
     r[0] -= stuck[0] + shiftX; r[1] -= stuck[1] + shiftY;
@@ -247,7 +271,9 @@ K.reveal = (n, o, area) => {
     }
     let vx, vy;
     if (isRoot) { vx = m[3]; vy = m[2]; } else { const b = $.rect(p); vx = b[0] + m[3]; vy = b[1] + m[2]; }
-    const w = m[0], h = m[1];
+    let w = m[0], h = m[1];
+    const pinched = isRoot && visual.scale > 1;
+    if (pinched) { vx += visual.x; vy += visual.y; w /= visual.scale; h /= visual.scale; }
     if (o.ifNeeded && !focus && r[0] >= vx && r[1] >= vy && r[0] + r[2] <= vx + w && r[1] + r[3] <= vy + h) {
       if (o.container === 'nearest') break;
       continue;
@@ -263,11 +289,20 @@ K.reveal = (n, o, area) => {
     // Focus brings what is out of sight to the middle. What shows in part is
     // completed up or down, but stays where it is sideways.
     const offX = focus && (r[0] >= x1 || r[0] + r[2] <= x0), offY = focus && (r[1] >= y1 || r[1] + r[3] <= y0);
-    const dx = focus && !offX ? 0 : alignTo(offX ? 'center' : inline, r[0] - ml, r[0] + r[2] + mr, x0, x1);
+    let dx = focus && !offX ? 0 : alignTo(offX ? 'center' : inline, r[0] - ml, r[0] + r[2] + mr, x0, x1);
     let dy = alignTo(offY ? 'center' : block, r[1] - mt, r[1] + r[3] + mb, y0, y1);
     if (area) {
       const scale = G.devicePixelRatio || 1;
       dy = Math.round(dy * scale) / scale;
+    }
+    // A page that is zoomed in moves within what it shows first.
+    if (pinched) {
+      const nx = Math.max(0, Math.min(m[0] - w, visual.x + dx)), ny = Math.max(0, Math.min(m[1] - h, visual.y + dy));
+      if (nx !== visual.x || ny !== visual.y) {
+        dx -= nx - visual.x; dy -= ny - visual.y;
+        visual.x = nx; visual.y = ny;
+        setTimeout(() => fireSimple(G.visualViewport, 'scroll'), 0);
+      }
     }
     if (!dx && !dy) { if (!o.ifNeeded) scrollAims.set(p, { node: n, column: o.column }); }
     else {
@@ -2732,7 +2767,7 @@ K.touch = p => {
     if (g.points.size === 2 && allAllowed && !p.noPinch) {
       const [a, b] = [...g.points.values()];
       const dist = Math.hypot(a.x - b.x, a.y - b.y);
-      if (g.pinchDist > 0 && dist > 0 && a.allowed && b.allowed) {
+      if (g.pinchDist >= 0 && dist > 0 && a.allowed && b.allowed) {
         let base = g.pinchDist;
         if (!g.pinching) {
           const diff = dist - base;

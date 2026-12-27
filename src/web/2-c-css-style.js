@@ -1389,7 +1389,7 @@ const locked = p => { fail('NoModificationAllowedError', `Failed to execute 'set
 const style = (el, pe) => makeStyle({
   name: DECLS.propName,
   names: () => ($.connected(el) ? longhands().concat(customs(el)) : []),
-  get: p => { if (!p.startsWith('--') && !CSSP.isProperty(p)) return ''; K.motionCheck(); return get(el, p, pe); },
+  get: p => { if (!p.startsWith('--') && !CSSP.isProperty(p)) return ''; K.motionCheck(el); return get(el, p, pe); },
   priority: () => '', text: () => '', set: p => locked(p), setText: () => locked(''),
 });
 // Normalize the lengths, color position and omitted components through
@@ -1401,7 +1401,7 @@ const shadow = (el, pe, p, text) => {
 };
 // The style of something that there is no such thing as.
 const nothing = () => makeStyle({ name: DECLS.propName, names: () => [], get: () => '', priority: () => '', text: () => '', set: p => locked(p), setText: () => locked('') });
-return { style, nothing, get, customs, contextOf, compute, computeFor, shadow, motionProp, longhands, physical, turned, keyframed, underlying, native, insetsOf };
+return { style, nothing, get, customs, contextOf, compute, computeFor, shadow, motionProp, longhands, physical, turned, keyframed, longsOf, underlying, native, insetsOf };
 })();
 
 // Inspect the same declarations and resolved values used by the CSSOM.

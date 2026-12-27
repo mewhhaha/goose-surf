@@ -76,18 +76,22 @@ const dirtyTargets = new Set();
 const contextEffects = new Map();
 // A target can have several paused effects. Observe it once and release
 // the subscription with its last dependent animation.
-const watchContext = (a, target) => {
-  const st = a[MOTION], prev = st.watching;
-  if (prev === target) return;
-  if (prev) {
+// `up` is the element that its keyframes inherit from, if they do.
+const watchContext = (a, target, up = null) => {
+  const st = a[MOTION];
+  if (st.watching === target && (st.watchingUp || null) === up) return;
+  for (const prev of [st.watching, st.watchingUp]) {
+    if (!prev) continue;
     const set = contextEffects.get(prev);
     set.delete(a);
     if (!set.size) { contextEffects.delete(prev); $.watchMotion(prev,false); }
   }
   st.watching = target;
-  if (target) {
-    let set = contextEffects.get(target);
-    if (!set) { contextEffects.set(target, set = new Set()); $.watchMotion(target,true); }
+  st.watchingUp = up;
+  for (const n of [target, up]) {
+    if (!n) continue;
+    let set = contextEffects.get(n);
+    if (!set) { contextEffects.set(n, set = new Set()); $.watchMotion(n,true); }
     set.add(a);
   }
 };
@@ -106,7 +110,7 @@ const checkRegistrations = () => {
     activate(a);
   }
 };
-const relativeFrame = /\d(?:r?(?:e[mx]|ch|cap|ic|lh)|[sld]?v(?:h|w|min|max|b|i)|cq(?:h|w|min|max|b|i))\b|\b(?:currentcolor|inherit)\b|\b(?:var|attr|env|light-dark)\(/i;
+const relativeFrame = /\d(?:r?(?:e[mx]|ch|cap|ic|lh)|[sld]?v(?:h|w|min|max|b|i)|cq(?:h|w|min|max|b|i))\b|\b(?:currentcolor|inherit|larger|smaller|bolder|lighter|revert(?:-layer|-rule)?)\b|\b(?:var|attr|env|light-dark)\(/i;
 let resolvedAt = -1;
 const resumeTarget = target => {
   const a = held.get(target);
@@ -269,9 +273,13 @@ const motionNow = () => { if (motionAt === null) { motionAt = K.now(); $.stir();
 const bezier = (x1, y1, x2, y2) => {
   const cx = 3 * x1, bx = 3 * (x2 - x1) - cx, ax = 1 - cx - bx;
   const cy = 3 * y1, by = 3 * (y2 - y1) - cy, ay = 1 - cy - by;
+  if (x1 === y1 && x2 === y2) return x => x;
+  // Outside of 0 to 1 the curve goes on along its tangents.
+  const first = x1 > 0 ? y1 / x1 : y1 ? 0 : x2 > 0 ? y2 / x2 : y2 ? 0 : 1;
+  const last = x2 < 1 ? (y2 - 1) / (x2 - 1) : y2 !== 1 ? 0 : x1 < 1 ? (y1 - 1) / (x1 - 1) : y1 !== 1 ? 0 : 1;
   return x => {
-    if (x <= 0) return x1 > 0 ? (x * y1) / x1 : 0;
-    if (x >= 1) return x2 < 1 ? 1 + ((x - 1) * (y2 - 1)) / (x2 - 1) : 1;
+    if (x <= 0) return x * first;
+    if (x >= 1) return 1 + (x - 1) * last;
     let t = x;
     for (let i = 0; i < 6; i++) {
       const err = ((ax * t + bx) * t + cx) * t - x;
@@ -421,7 +429,10 @@ const argumentPlan = (kind, a, b) => {
     return {start:u, delta:v-u, unit};
   }
   if (!kind.startsWith('translate')) return null;
-  return p => `calc(${round(u * (1 - p), 6)}${x[1]} + ${round(v * p, 6)}${y[1]})`;
+  if (x[1] !== '%' && y[1] !== '%' || x[1] !== 'px' && y[1] !== 'px') return p => `calc(${round(u * (1 - p), 6)}${x[1]} + ${round(v * p, 6)}${y[1]})`;
+  // In the order that later steps can read again.
+  const px = x[1] === 'px' ? 0 : 1, at = p => [round(u * (1 - p), 6), round(v * p, 6)];
+  return p => { const l = at(p); return `calc(${l[1 - px]}% ${l[px] < 0 ? '-' : '+'} ${Math.abs(l[px])}px)`; };
 };
 // Split a homogeneous matrix into perspective, translation, rotation,
 // shear and scale. The columns of the affine part form the local axes.
@@ -1109,6 +1120,11 @@ const computedPaint = (el, pe, prop, text) => {
   if (text && (prop === 'color' || prop.endsWith('-color') || prop === 'fill' || prop === 'stroke') &&
       (prop === 'accent-color' || /^(?:currentcolor|color-mix\(|(?:color|rgba?|hsla?|hwb|lch|lab|oklch|oklab)\(from\s)/i.test(text)))
     return COMPUTED.computeFor(el, pe, prop, text) || text;
+  // Whatever still depends on a font or the view was kept as text.
+  if (/\d(?:r?(?:em|ex|ch|cap|ic|lh)|[sld]?v(?:h|w|min|max|b|i))\b/i.test(text)) {
+    const name = CSSP.resolveName(prop);
+    if (CSSP.PROPS.has(name)) return COMPUTED.computeFor(el, pe, name, text) || text;
+  }
   return text;
 };
 const colorStop = text => {
@@ -1122,8 +1138,6 @@ const oklabPlan = (from, to) => {
   const a = colorStop(from), b = colorStop(to);
   if (!a || !b) return null;
   return at => {
-    if (at === 0) return from;
-    if (at === 1) return to;
     const color = CSSV.blend({sp:'oklab'}, a, b, 1-at);
     if (color.a !== null) color.a = Math.max(0, Math.min(1, color.a));
     if (color.c[0] !== null) color.c[0] = Math.max(0, Math.min(1, color.c[0]));
@@ -1927,7 +1941,9 @@ const effectNow = (state, inclusive = false) => {
   const odd = iteration % 2 === 1;
   const back = t.direction === 'reverse' || (t.direction === 'alternate' && odd) || (t.direction === 'alternate-reverse' && !odd);
   const directed = back ? 1 - simple : simple;
-  return { local, progress: state.ease(directed, phase === 'before' && !back), iteration, phase };
+  // Steps jump the moment they are reached, but not from the other side.
+  const before = phase === 'before' && !back || phase === 'after' && back;
+  return { local, progress: state.ease(directed, before), iteration, phase, before };
 };
 const makeEffect = (target, frames, timing, composite = 'replace', pseudo = null) => {
   const e = Object.create(KeyframeEffect.prototype);
@@ -1940,7 +1956,7 @@ class KeyframeEffect extends AnimationEffect {
   constructor(target, frames = null, opts) {
     super();
     if (!(target instanceof KeyframeEffect)) need(2, arguments, "'KeyframeEffect'");
-    if (target instanceof KeyframeEffect) { const s = target[MOTION]; opts = { ...s.timing, composite:s.composite, pseudoElement:target.pseudoElement }; frames = target.getKeyframes().map(f => ({ ...f, computedOffset: undefined })); target = target.target; }
+    if (target instanceof KeyframeEffect) { const s = target[MOTION]; opts = { ...s.timing, composite:s.composite, iterationComposite:s.iterationComposite || 'replace', pseudoElement:target.pseudoElement }; frames = target.getKeyframes().map(f => ({ ...f, computedOffset: undefined })); target = target.target; }
     const state = { target: target || null, frames: readFrames(frames), timing: timingOf(opts), composite: opts && opts.composite !== undefined ? keyComposite(opts.composite, false) : 'replace', iterationComposite: opts && opts.iterationComposite !== undefined ? (['replace', 'accumulate'].includes(str(opts.iterationComposite)) ? str(opts.iterationComposite) : (() => { throw new TypeError('Invalid iterationComposite'); })()) : 'replace', pseudo: animationPseudo(opts && typeof opts === 'object' ? opts.pseudoElement : null), owner: null, tracks: null };
     if (state.pseudo) [state.target, state.pseudo] = effectTarget(state.target, state.pseudo);
     hide(this, MOTION, state);
@@ -2262,6 +2278,11 @@ const frameLonghands = (s, text, rawProps) => {
     for (const k in rawProps) {
       const p = keyName(k), raw = rawProps[k];
       if (!raw || typeof raw !== 'string') continue;
+      // More or less than what can be seen counts when effects are combined.
+      if (/(?:^|-)opacity$/.test(p) && /^\s*[-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?%?\s*$/i.test(raw)) {
+        const v = parseFloat(raw) / (raw.includes('%') ? 100 : 1);
+        if (v < 0 || v > 1) seen.set(p, str(v));
+      }
       if ((p === 'font-style' || p === 'font-weight' || p === 'font-palette' || p === 'font-variation-settings') &&
           /(?:calc|sign|palette-mix|random)\(/i.test(raw)) {
         const cv = COMPUTED.computeFor(s.target, s.pseudo || '', p, raw);
@@ -2386,11 +2407,21 @@ const tracksOf = s => {
     return none;
   }
   const tracks = new Map();
-  let tree = false, local = !!s.pseudo;
+  let tree = false, local = !!s.pseudo, up = null;
   const frames = s.frames.ranged ? s.frames.filter(f => f.at !== null).sort((a,b) => a.at - b.at) : s.frames;
   for (const f of frames) {
-    const text = Object.keys(f.props).map(k => `${keyName(k)}:${f.props[k]}`).join(';');
+    // The value without this effect is what these go back to.
+    const back = Object.keys(f.props).filter(k => /^\s*revert-(?:layer|rule)\s*$/i.test(f.props[k]));
+    for (const name of back) for (const l of COMPUTED.longsOf(keyName(name))) {
+      const k = l.startsWith('--') ? l : COMPUTED.physical(l, s.target, s.pseudo || '');
+      if (!tracks.has(k)) tracks.set(k, []);
+      tracks.get(k).push({ at: f.at, value: underlyingValue(s, k), underlying: true, ease: easing(f.easing) });
+      local = true;
+    }
+    const text = Object.keys(f.props).filter(k => !back.includes(k)).map(k => `${keyName(k)}:${f.props[k]}`).join(';');
     if (!text) continue;
+    if (!s.pseudo && /\binherit\b/i.test(text)) up = flatUp(s.target);
+    if (f.props.fontSize || f.props['font-size']) local = true;
     if (treeFunction.test(text)) tree = true;
     if (!local && relativeFrame.test(text)) local = true;
     const seen = frameLonghands(s, text, f.props);
@@ -2438,7 +2469,7 @@ const tracksOf = s => {
   }
   const list = [...tracks];
   if (tree) list.tree = $.version(true);
-  if (s.owner) watchContext(s.owner,local && live.has(s.owner) ? s.target : null);
+  if (s.owner) { const on = local && live.has(s.owner); watchContext(s.owner, on ? s.target : null, on ? up : null); }
   list.samples = local || tree ? null : sharedSamples(list);
   const custom = list.some(track => track[0].startsWith('--')), watched = custom && s.owner && live.has(s.owner);
   if (watched) watchRegistered(s.owner);
@@ -2470,13 +2501,12 @@ const sharedSamples = list => {
   sampleGroups.set(key, group);
   return group;
 };
-// Tag transition insets only in the internal declaration string. Maps
+// Transitions win over !important rules. Only the internal declaration says so. Maps
 // used for interpolation and commitStyles keep ordinary property values.
-const transitionInset = k => k === 'top' || k === 'right' || k === 'bottom' || k === 'left';
 const sampleInto = (a, out, sample) => {
   const eff = a[MOTION].effect, s = eff && eff[MOTION];
   if (!s || !s.target || (s.pseudo && !pseudoPart(s.pseudo))) return '';
-  const { progress } = sample || effectNow(s);
+  const { progress, before } = sample || effectNow(s);
   if (progress === null) return '';
   let text = '';
   const tracks = tracksOf(s);
@@ -2490,6 +2520,8 @@ const sampleInto = (a, out, sample) => {
     let i = 0;
     while (i < l.length - 2 && progress >= l[i + 1].at) i++;
     let x = l[i], y = l[i + 1] || x;
+    // Of several frames at the start, the first is what comes before it.
+    if (progress < 0 && y.at === 0) y = x;
     // The result of earlier effects is the underlying value at this
     // instant. Do not retain a plan tied to it on the resolved segment.
     if (out && (x.underlying || y.underlying || x.operation || y.operation) && out.has(k)) {
@@ -2517,7 +2549,7 @@ const sampleInto = (a, out, sample) => {
         x.plan = sizePlan(s.target, x.value, y.value) || (p => p < 0.5 ? x.value : y.value);
       } else x.plan = null;
     }
-    const at = x.ease(p);
+    const at = x.ease(p, before);
     // A held effect may be sampled hundreds of times as other elements
     // change. Cache only the last interpolation on this resolved segment.
     // Registered values can change their syntax without changing the text.
@@ -2531,7 +2563,7 @@ const sampleInto = (a, out, sample) => {
     }
     if (out) out.set(k, value);
     else text += (text ? ';' : '') + k + ':' + value +
-      (a[MOTION].kind === 'transition' && transitionInset(k) ? ' !important' : '');
+      (a[MOTION].kind === 'transition' ? ' !important' : '');
   }
   if (cache) {
     if (cache.size >= 128) cache.clear();
@@ -3069,7 +3101,7 @@ class Animation extends EventTarget {
     const changingProgress = wasDriven || t instanceof ScrollTimeline;
     const current = changingProgress || !t ? animNow(st) : null;
     const previousEnd = animEnd(st);
-    if (!t) st.cancelTime = current;
+    if (!t) { st.cancelTime = current; if (st.start !== null) st.hold = null; }
     st.timeline = t;
     st.driven = t instanceof ScrollTimeline;
     composition = null;
@@ -3261,8 +3293,7 @@ class Animation extends EventTarget {
     if (animNow(st) !== null || st.start !== null) {
       if (st.finished) st.finished.reject(new DOMException('The user aborted a request.', 'AbortError'));
       st.finished = null;
-      const ev = new AnimationPlaybackEvent('cancel', { currentTime: null, timelineTime: st.timeline?.currentTime ?? null });
-      setTimeout(() => fire(this, ev), 0);
+      tellCancel(this, st);
     }
     st.start = st.hold = null; st.paused = false; st.told = false;
     if (st.dropped) st.dropped();
@@ -3418,9 +3449,11 @@ Object.defineProperties(Element.prototype, {
     const pe = animationPseudo(o?.pseudoElement), subtree = !!o?.subtree;
     // Effects on an element outside the document are not listed.
     if (!$.connected(this)) return [];
-    return listAnimations((n, pseudo) => subtree ? within(this,n) && (!pe || pseudo === pe) : n === this && pseudo === pe);
+    const home = K.hasFrames?.() && K.homeOf(docOf(this));
+    return (home && home !== K ? home : K).animationsAt((n, pseudo) => subtree ? within(this,n) && (!pe || pseudo === pe) : n === this && pseudo === pe);
   }, writable: true, configurable: true, enumerable: true },
 });
+K.animationsAt = listAnimations;
 const ANIMATE_ELEMENT = $.symbol('animate element');
 hide(Element.prototype, ANIMATE_ELEMENT, Element.prototype.animate);
 for (const C of [Document, ShadowRoot]) Object.defineProperty(C.prototype, 'getAnimations', { value: function getAnimations() { if (!(this instanceof C) || !$.isNode(this)) illegal(); return $.connected(this) ? listAnimations(n => n.getRootNode() === this) : []; }, writable: true, configurable: true, enumerable: true });
@@ -3819,17 +3852,22 @@ const startCss = box => {
   }
   return keys;
 };
+const tellCancel = (a, st) => {
+  const ev = new AnimationPlaybackEvent('cancel', { currentTime: null, timelineTime: st.timeline?.currentTime ?? null });
+  setTimeout(() => fire(a, ev), 0);
+};
 const stopCss = a => {
   becomeReady(a, true);
   const st = a[MOTION], was = st.phase;
   st.gone = true;
   st.paused = false;
   const at = animNow(st), timing = st.effect && st.effect[MOTION].timing;
+  if (at !== null || st.start !== null) tellCancel(a, st);
   st.start = st.hold = null;
   if (st.finished && !st.told) st.finished.reject(new DOMException('The animation was cancelled.', 'AbortError'));
   st.finished = null;
   st.told = false;
-  if (was !== 'idle' && was !== 'after' && st.target.isConnected) {
+  if (was !== 'idle' && was !== 'after') {
     queueMotion(a, 'animationcancel', Math.max(0, (at || 0) - (timing?.delay || 0)));
   }
   deactivate(a);
@@ -3896,14 +3934,34 @@ const startTransition = (box, prop, was, now, cachedProps, changed) => {
   const running = by && by.get(prop);
   if (!running && i >= 0 && live.size && controlledProperties(box, changed)?.has(prop)) return;
   if (running && running[MOTION].to === now && animPlayState(running[MOTION]) === 'running') return;
-  let from = was;
-  if (running) { const out = new Map(); sampleInto(running, out); if (out.has(prop)) from = out.get(prop); by.delete(prop); endTransition(running); }
+  let from = was, factor = 1, first;
+  if (running) {
+    const st = running[MOTION];
+    // One that waits for its first frame has run since it was made.
+    if (st.pending && !st.paused && st.start === null && st.hold === 0) st.hold = Math.max(0, animClock(st) - st.born) || 0;
+    const out = new Map([[prop, was]]);
+    sampleInto(running, out);
+    from = out.get(prop);
+    // On its way back a transition takes as long as it took to come here.
+    if (st.first === now) { factor = Math.min(1, Math.abs(st.output() * st.factor + 1 - st.factor)); first = st.to; }
+    by.delete(prop);
+    endTransition(running);
+  }
   if (i < 0 || from === now || prop === 'interpolate-size') return;
+  // What it takes from its parent follows the transition there.
+  if (!prop.startsWith('--') && !COMPUTED.native(prop)) {
+    const up = pseudo ? n : flatUp(n);
+    if (up && transitions.get(up)?.get(prop)?.[MOTION].to === now && $.cascaded(n, prop, false, pseudo || '', 1)?.[1].trim() === 'inherit') return;
+  }
   const durRaw = $.style(n, 'transition-duration', pseudo || '');
-  const duration = durRaw === '0s' ? 0 : SIMPLE_POS_TIME.test(durRaw) ? millis(durRaw) : millis(cyclic(motionList(COMPUTED.motionProp(n, 'transition-duration', durRaw)), i));
+  let duration = durRaw === '0s' ? 0 : SIMPLE_POS_TIME.test(durRaw) ? millis(durRaw) : millis(cyclic(motionList(COMPUTED.motionProp(n, 'transition-duration', durRaw)), i));
   const delRaw = $.style(n, 'transition-delay', pseudo || '');
-  const delay = delRaw === '0s' ? 0 : SIMPLE_TIME.test(delRaw) ? millis(delRaw) : millis(cyclic(motionList(COMPUTED.motionProp(n, 'transition-delay', delRaw)), i));
+  let delay = delRaw === '0s' ? 0 : SIMPLE_TIME.test(delRaw) ? millis(delRaw) : millis(cyclic(motionList(COMPUTED.motionProp(n, 'transition-delay', delRaw)), i));
   if (Math.max(0, duration) + delay <= 0) return;
+  duration *= factor;
+  if (delay < 0) delay *= factor;
+  const to = now;
+  first ??= from;
   if (shapeProperty(prop)) {
     from = shapeEndpoint(n, prop, from);
     now = shapeEndpoint(n, prop, now);
@@ -3963,7 +4021,8 @@ const startTransition = (box, prop, was, now, cachedProps, changed) => {
   if (plan !== undefined) track[0][1][0].plan = plan;
   e[MOTION].tracks = track;
   const a = new CSSTransition(e), st = a[MOTION];
-  Object.assign(st, { kind: 'transition', name: prop, to: now, target: n, box, duration, generation: transitionGeneration });
+  const output = () => { const at = duration > 0 ? (animNow(st) - delay) / duration : 1; return easing(easeStr)(Math.max(0, Math.min(1, at))); };
+  Object.assign(st, { kind: 'transition', name: prop, to, first, factor, output, born: animClock(st), target: n, box, duration, generation: transitionGeneration });
   if (!by) transitions.set(box, (by = new Map()));
   by.set(prop, a);
   a.play();
@@ -3978,6 +4037,7 @@ const endTransition = a => {
     const delay = st.effect?.[MOTION].delay ?? 0;
     queueMotion(a, 'transitioncancel', Math.max(0, Math.min(st.duration, (animNow(st) || 0) - delay)));
   }
+  if (st.phase !== 'after' && animNow(st) !== null) tellCancel(a, st);
   st.gone = true;
   st.start = st.hold = null;
   deactivate(a);
@@ -4209,7 +4269,7 @@ K.motionNow = () => {
       let text = '';
       if (typeof m === 'string') text = m;
       else for (const [k, v] of m) text += (text ? ';' : '') + k + ':' + v +
-        (transitionInset(k) && transitions.get(n)?.has(k) ? ' !important' : '');
+        (transitions.get(n)?.has(k) ? ' !important' : '');
       if ((painted.get(n) || '') === text) continue;
       if (text) { painted.set(n, text); applyMotion(n, text); } else { painted.delete(n); applyMotion(n, null); }
     }
@@ -4301,18 +4361,41 @@ const removeCovered = () => {
 };
 // Start what the styles have come to say since last time.
 let checked = -1, sampledVersion = -1;
-K.motionCheck = () => {
+K.motionCheck = of => {
+  // The document of an element in a frame has its own clock and styles.
+  if (of && K.hasFrames?.()) { const home = K.homeOf(docOf(of)); if (home && home !== K) home.motionCheck(); }
   if (moving || $.renderVersion(true) === checked) return;
   K.motion(true);
   checked = $.renderVersion(true);
 };
 // Take up what the style sheets now say, then bring everything up to now.
 let lastTreeVer = -1, lastMotionDoc = null;
+// The boxes with animations of styles that left the document. Those end with
+// it, wherever the element goes next.
+const leftBoxes = new Set();
+K.motionLeft = node => {
+  if (!cssAnims.size && !transitions.size) return;
+  const leaf = !$.first(node);
+  for (const map of [cssAnims, transitions]) {
+    if (leaf && map.has(node)) leftBoxes.add(node);
+    else for (const box of map.keys()) { const n = boxNode(box); if (n === node || !leaf && $.contains(node, n)) leftBoxes.add(box); }
+  }
+  if (leftBoxes.size) scheduleFrame();
+};
+const endLeft = () => {
+  for (const box of leftBoxes) {
+    const css = cssAnims.get(box), by = transitions.get(box);
+    if (css) { cssAnims.delete(box); for (const a of [...css.values()].sort(sequenceOrder)) stopCss(a); }
+    if (by) { transitions.delete(box); for (const a of by.values()) endTransition(a); }
+  }
+  leftBoxes.clear();
+};
 K.motion = fresh => {
   if (moving || !G.document) return;
   moving = true;
   try {
     svgSample();
+    if (leftBoxes.size) endLeft();
     if (waitingPlayback.size && !playbackQueued && !fresh) completePlayback();
     // Script effects also use the CSS override layer. Its presence alone
     // does not imply a CSS animation or transition needs reconciliation.
@@ -4324,7 +4407,7 @@ K.motion = fresh => {
         if (!set) continue;
         for (const a of set) {
           const e = a[MOTION].effect;
-          if (!e || e[MOTION].target !== n) continue;
+          if (!e || e[MOTION].target !== n && a[MOTION].watchingUp !== n) continue;
           e[MOTION].tracks = null;
           activate(a);
         }

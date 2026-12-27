@@ -871,7 +871,7 @@ const makeRule = (head, body, parent, sheet, before) => {
   if (styled) return null;
   switch (name) {
     case 'keyframes': {
-      if (body === null || T.length !== 1 || (T[0].t !== 'i' && T[0].t !== 's') || (T[0].t === 'i' && (CSSV.WIDE.has(T[0].l) || T[0].l === 'none' || T[0].l === 'default'))) return null;
+      if (body === null || T.length !== 1 || (T[0].t !== 'i' && T[0].t !== 's') || (T[0].t === 'i' && (CSSV.WIDE.has(T[0].l) || T[0].l === 'none' || T[0].l === 'default')) || T[0].v === '') return null;
       const rule = newRule(CSSKeyframesRule, { ...base, type: 7, name: T[0].v, rules: [], text() { const n = /^(none|initial|inherit|unset|revert|revert-layer|default)$/i.test(this.name) ? CSSV.strText(this.name) : CSSV.idText(this.name); return `@keyframes ${n} { \n${this.rules.map(x => '  ' + x.cssText + '\n').join('')}}`; } });
       const r = indexed(rule, () => rule[RU].rules);
       statements(body, (h, b) => { const k = b === null ? null : keyframeRule(h, b, r); if (k) r[RU].rules.push(k); });

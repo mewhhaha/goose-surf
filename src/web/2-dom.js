@@ -223,8 +223,8 @@ const removeNode = (node, quiet, batch, moving = false) => {
     // When a different window performs the removal, the old document
     // still owns the browsing contexts of the removed subtree.
     const movingRoot = moving ? node : null;
-    if (was && was !== document) was[FRAMES_GONE]?.(movingRoot);
-    else K.framesGone(movingRoot);
+    if (was && was !== document) was[FRAMES_GONE]?.(movingRoot, node);
+    else K.framesGone(movingRoot, node);
     if (!moving) K.topGone();
   }
   if (observers.length) { if (!quiet) record('childList', parent, { removed: nodeList([node]), prev, next }); watchRemoved(node, parent); }
@@ -770,25 +770,26 @@ const adopt = (root, list) => {
   })));
 };
 K.adopters = new Set(); // documents and shadow roots with adopted sheets
+const finiteArg = (v, what) => { v = +v; if (!Number.isFinite(v)) throw new TypeError(`Failed to execute ${what}: The provided double value is non-finite.`); return v; };
+// Is a node in a document that isn't shown?
+const viewless = n => { const d = $.kind(n) === 9 ? n : n.ownerDocument; return !d.defaultView; };
 const DocumentOrShadow = {
-  elementFromPoint(x, y) { if (!$.isNode(this) || ($.kind(this) !== 9 && !isRoot(this))) illegal(); need(2, arguments, "'elementFromPoint' on 'Document'"); const e = K.hitTest(x, y); return e ? retarget(e, this) : null; },
+  elementFromPoint(x, y) {
+    if (!$.isNode(this) || ($.kind(this) !== 9 && !isRoot(this))) illegal();
+    need(2, arguments, "'elementFromPoint' on 'Document'");
+    x = finiteArg(x, "'elementFromPoint' on 'Document'"); y = finiteArg(y, "'elementFromPoint' on 'Document'");
+    const e = viewless(this) ? null : K.hitTest(x, y);
+    return e ? retarget(e, this) : null;
+  },
   elementsFromPoint(x, y) {
     if (!$.isNode(this) || ($.kind(this) !== 9 && !isRoot(this))) illegal();
     need(2, arguments, "'elementsFromPoint' on 'Document'");
+    x = finiteArg(x, "'elementsFromPoint' on 'Document'"); y = finiteArg(y, "'elementsFromPoint' on 'Document'");
     const out = [];
-    let cur = K.hitTest(x, y);
-    const first = cur;
-    while (cur) {
-      if ($.kind(cur) === 1 && (cur === first || !K.shadows || $.rects(cur).length > 0)) {
-        const t = retarget(cur, this);
-        if (t && $.kind(t) === 1 && out[out.length - 1] !== t) out.push(t);
-      }
-      if (K.shadows) {
-        const s = slotFor(cur, true);
-        if (s) { cur = s; continue; }
-      }
-      const p = $.parent(cur);
-      cur = p || ($.kind(cur) === 11 ? $.hostOf(cur) : null);
+    if (viewless(this)) return out;
+    for (const e of K.hitAll(x, y)) {
+      const t = retarget(e, this);
+      if (t && $.kind(t) === 1 && out[out.length - 1] !== t) out.push(t);
     }
     return out;
   },
@@ -1896,7 +1897,7 @@ class HTMLElement extends Element {
       const ps = $.style(e, 'perspective'); if (ps && ps !== 'none') return true;
       const ct = $.style(e, 'contain'); if (ct && /\b(?:paint|layout|strict|content)\b/.test(ct)) return true;
       const wc = $.style(e, 'will-change'); if (wc && /\b(?:transform|filter|backdrop-filter|perspective)\b/.test(wc)) return true;
-      return false;
+      return getComputedStyle(e).transformStyle === 'preserve-3d';
     };
     const flatUp = n => {
       if (K.shadows) { const s = slotFor(n, true); if (s) return s; }
