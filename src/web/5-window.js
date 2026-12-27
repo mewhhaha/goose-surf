@@ -68,8 +68,7 @@ const wpNamed = k => {
   const framed = K.frameCount() && K.frameElements().find(f => K.namesFrame(f, k));
   if (framed) return K.frameWindow(framed);
   if (!$.hasName(k)) return null;
-  const esc = CSS.escape(k);
-  return $.query(document, `#${esc}`, false) || $.query(document, `:is(form,img,embed,object)[name="${esc}"]`, false);
+  return $.byId(document, k) || $.query(document, `:is(form,img,embed,object)[name="${CSS.escape(k)}"]`, false);
 };
 const wpTarget = Object.create(EventTarget.prototype);
 Object.defineProperty(wpTarget, Symbol.toStringTag, { value: 'WindowProperties', writable: false, enumerable: false, configurable: true });
