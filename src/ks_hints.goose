@@ -209,10 +209,15 @@ fn hint_sides(es: Es&, t: bool, r: bool, b: bool, l: bool, style: const u8[:]) {
     if b { say(es, "border-bottom-style:"); say(es, style); say(es, ";"); } else { say(es, "border-bottom-style:hidden;"); }
     if l { say(es, "border-left-style:"); say(es, style); say(es, ";"); } else { say(es, "border-left-style:hidden;"); }
 }
+// Is this in a <picture>? Then its style depends on the sources before it too.
+fn in_picture(es: Es&, n: i64) -> bool {
+    let p = es.nodes[n].parent;
+    return p >= 0 && es.nodes[p].kind == NK_ELEMENT && es.nodes[p].ns == 0 && str_eq_ascii(es, es.nodes[p].name, "picture");
+}
 // Where the size of an image is written: on the source it takes, or itself.
 fn hint_img_source(es: Es&, n: i64) -> i64 {
     let p = es.nodes[n].parent;
-    if p >= 0 && es.nodes[p].kind == NK_ELEMENT && es.nodes[p].ns == 0 && str_eq_ascii(es, es.nodes[p].name, "picture") {
+    if in_picture(es, n) {
         // HTML presentational hints: <picture><source width/height> applies to <img> when active.
         var c = es.nodes[p].first;
         while c >= 0 && c != n {

@@ -680,6 +680,22 @@ fn layout_place(es: Es&) {
 // ---------------------------------------------------------------- box tree
 // The top layer's elements, each above a backdrop of its own, under the root.
 fn build_tops(es: Es&, r: i64) {
+    if es.svg_has_foreign {
+        // The boxes in a foreignObject are made after the layout, but those
+        // of the top layer don't wait for them.
+        for t in es.tops {
+            if es.nodes[t].style < 0 || s_kw(es, es.nodes[t].style, X_DISPLAY) == W_NONE { continue; }
+            var up = flat_up(es, t);
+            let st = if up >= 0 { es.nodes[up].style as i64 } else { -1 };
+            var inside = false;
+            while up >= 0 && es.nodes[up].kind == NK_ELEMENT {
+                if es.nodes[up].style < 0 || s_kw(es, es.nodes[up].style, X_DISPLAY) == W_NONE { inside = false; break; }
+                if svg_is(es, up, "foreignObject") { inside = true; }
+                up = flat_up(es, up);
+            }
+            if inside && st >= 0 { es.tops_shown.insert(t, st); }
+        }
+    }
     var again = true;
     while again {
         again = false;
@@ -1170,7 +1186,7 @@ recursive fn build_box(es: Es&, c: i64, pb: i64, pst: i64) {
         es.nodes[c].box = b as i32;
         return;
     }
-    if (disp == W_TABLE_COLUMN || disp == W_TABLE_COLUMN_GROUP) && !is_el(es, c, A_FIELDSET) && !is_el(es, c, A_BUTTON) &&
+    if (disp == W_TABLE_COLUMN || disp == W_TABLE_COLUMN_GROUP) && !(d.ns == 0 && (d.name == A_IMG || d.name == A_CANVAS || d.name == A_VIDEO || d.name == A_IFRAME)) && !is_el(es, c, A_FIELDSET) && !is_el(es, c, A_BUTTON) &&
         !(is_el(es, c, A_LEGEND) && pb >= 0 && is_el(es, es.boxes[pb].node, A_FIELDSET)) {
         if pb < 0 { return; }
         let b = box_new(es, pb, c, st, BX_COL);
@@ -2657,6 +2673,43 @@ fn placeholder_style(es: Es&, st: i64) -> i64 {
     let own = if es.any_placeholder { dict_or(es.style_pes, st * 65536 + A_PLACEHOLDER, -1) } else { -1 };
     return if own < 0 { st } else { own };
 }
+// The button of a file field, as ::file-selector-button says, in the
+// field's own writing direction: its size and how far its label's baseline is
+// from its top.
+struct FileButton { st: i64, w: f64, h: f64, up: f64, label: i64, e: BoxEdges }
+fn file_button(es: Es&, b: i64, cbw: f64) -> FileButton {
+    let n = es.boxes[b].node;
+    let st = dict_or(es.style_pes, (es.boxes[b].st as i64) * 65536 + atom(es, "file-selector-button"), -1);
+    let label = atom(es, if attr_get(es, n, atom(es, "multiple")) >= 0 { "Choose Files" } else { "Choose File" });
+    if st < 0 || !style_displayed(es, st) { return FileButton { st: -1, w: 0.0, h: 0.0, up: 0.0, label: label, e: BoxEdges {} }; }
+    let e = BoxEdges {
+        mt: s_len(es, st, X_MARGIN_TOP, cbw), mr: s_len(es, st, X_MARGIN_RIGHT, cbw), mb: s_len(es, st, X_MARGIN_BOTTOM, cbw), ml: s_len(es, st, X_MARGIN_LEFT, cbw),
+        pt: max(0.0, s_len(es, st, X_PADDING_TOP, cbw)), pr: max(0.0, s_len(es, st, X_PADDING_RIGHT, cbw)), pb: max(0.0, s_len(es, st, X_PADDING_BOTTOM, cbw)), pl: max(0.0, s_len(es, st, X_PADDING_LEFT, cbw)),
+        bt: s_px(es, st, X_BORDER_TOP_WIDTH), br: s_px(es, st, X_BORDER_RIGHT_WIDTH), bb: s_px(es, st, X_BORDER_BOTTOM_WIDTH), bl: s_px(es, st, X_BORDER_LEFT_WIDTH) };
+    let across = e.pl + e.pr + e.bl + e.br;
+    let down = e.pt + e.pb + e.bt + e.bb;
+    let whole = s_kw(es, st, X_BOX_SIZING) == W_BORDER_BOX;
+    let lh = line_height(es, st);
+    var w = text_advance(es, st, label, s_kw(es, st, X_TEXT_TRANSFORM), n) + across;
+    var h = lh + down;
+    if !s_auto(es, st, X_WIDTH) { w = max(across, s_len(es, st, X_WIDTH, cbw) + (if whole { 0.0 } else { across })); }
+    if !s_auto(es, st, X_HEIGHT) { h = max(down, s_len(es, st, X_HEIGHT, -1.0) + (if whole { 0.0 } else { down })); }
+    // The label is in the middle of the button.
+    let f = style_face(es, st);
+    let fs = s_fs(es, st);
+    let up = e.bt + e.pt + (h - down - lh) / 2.0 + floor((lh - face_asc(es, f, fs) - face_desc(es, f, fs)) / 2.0) + face_asc(es, f, fs);
+    return FileButton { st: st, w: w, h: h, up: up, label: label, e: e };
+}
+// How far a file field's line reaches above and below its baseline.
+fn file_line(es: Es&, b: i64, k: const FileButton&) -> f64, f64 {
+    let st = es.boxes[b].st;
+    let f = style_face(es, st);
+    let fs = s_fs(es, st);
+    let lh = line_height(es, st);
+    let a = floor((lh - face_asc(es, f, fs) - face_desc(es, f, fs)) / 2.0) + face_asc(es, f, fs);
+    if k.st < 0 { return a, lh - a; }
+    return max(a, k.up + k.e.mt), max(lh - a, k.h - k.up + k.e.mb);
+}
 fn grown_field(es: Es&, b: i64) -> f64, f64 {
     let st = es.boxes[b].st;
     let n = es.boxes[b].node;
@@ -2792,7 +2845,11 @@ fn natural_own(es: Es&, b: i64) -> f64, f64 {
         if s_kw(es, x.st, X_APPEARANCE) == W_NONE { let o = line_height(es, x.st); return text, if o == lh { tall } else { o }; }
         return text + 20.0, tall + 2.0;
     }
-    if x.ctl == CT_FILE { return 253.0, max(lh + 6.0, line_height(es, x.st)); }
+    if x.ctl == CT_FILE {
+        let k = file_button(es, b, 0.0);
+        let up, down = file_line(es, b, k);
+        return ceil_f(34.0 * text_advance(es, x.st, atom(es, "0"))), up + down;
+    }
     if x.ctl == CT_PROGRESS { return 160.0, 16.0; }
     if x.ctl == CT_RANGE { return 129.0, if list_of(es, n) >= 0 { 22.0 } else { 16.0 }; }
     if x.ctl == CT_COLOR { return 44.0, 23.0; }
@@ -3326,7 +3383,7 @@ recursive fn intrinsic(es: Es&, b: i64) -> f64, f64 {
     let e = hedge(es, b);
     var fixed = if free { -1.0 } else { width_prop(es, b, X_WIDTH, -1.0) };
     if !free && fixed < 0.0 && es.boxes[b].kind != BX_REPL && !es.boxes[b].anon &&
-        (!s_pct(es, es.boxes[b].st, X_WIDTH) || size_intrinsic(s_kw(es, es.boxes[b].st, X_MIN_WIDTH))) {
+        (!s_pct(es, es.boxes[b].st, X_WIDTH) || es.boxes[b].kind == BX_BLOCK || size_intrinsic(s_kw(es, es.boxes[b].st, X_MIN_WIDTH))) {
         fixed = ratio_width(es, b, ih);
     }
     if fixed >= 0.0 { lo = fixed; hi = fixed; if es.boxes[b].kind == BX_REPL && s_pct(es, es.boxes[b].st, X_MAX_WIDTH) && !own_vertical(es, b) { lo = e; } }
@@ -3510,6 +3567,7 @@ recursive fn intrinsic_inner(es: Es&, b: i64, cbh: f64) -> f64, f64 {
         if lay_has_ruby { ruby_hangs(es, mark, true); }
         let _joined = join_items(es, b, mark, true);
         if es.has_autospace { autospace_items(es, mark); }
+        let _bidi = bidi_items(es, b, mark);
         kern_items(es, mark);
         // A percentage depends on the eventual containing width. Use
         // only the fixed part for intrinsic sizing. Max-content has no
@@ -3519,12 +3577,18 @@ recursive fn intrinsic_inner(es: Es&, b: i64, cbh: f64) -> f64, f64 {
         var soft = 0.0;
         if es.items.len > mark && (layout_flags(es, es.boxes[b].st) & LF_FIXED_BLOCK_OK) == 0 {
             let start, forced, wrapped = line_indents(es, b, 0.0);
-            line = start; hard = forced; soft = wrapped;
+            // What floats or is positioned doesn't make a line to indent.
+            var some = start == 0.0;
+            for i in mark..es.items.len { let k = es.items[i].k; if k != IT_FLOAT && k != IT_ABS && k != IT_SPACE { some = true; break; } }
+            if some { line = start; } else { line = 0.0; }
+            hard = forced; soft = wrapped;
         }
         var seg = line;
         var at_start = true;
         var hang = 0.0;     // the spaces each ends with so far
         var tail = 0.0;
+        var floated = false;
+        var below = -1.0;   // the floats under the ones next to the line
         var shut = -1.0;    // what the segment before a break came to, when nothing follows yet
         let qcell = es.quirks && is_cell(es, b) && s_auto(es, es.boxes[b].st, X_WIDTH);
         for i in mark..es.items.len {
@@ -3532,7 +3596,14 @@ recursive fn intrinsic_inner(es: Es&, b: i64, cbh: f64) -> f64, f64 {
             let it = es.items[i];
             if it.k == IT_BR { lo = max(lo, seg - tail); hi = max(hi, line - hang); seg = hard; line = hard; at_start = true; hang = 0.0; tail = 0.0; continue; }
             if it.k == IT_WBR { if it.wrap { lo = max(lo, seg - tail); shut = seg - tail; seg = soft; tail = 0.0; } continue; }
-            if it.k == IT_FLOAT { lo = max(lo, it.m); if clears(es, it.box) { hi = max(hi, line - hang); line = 0.0; hang = 0.0; } line += it.w; continue; }
+            if it.k == IT_FLOAT {
+                lo = max(lo, it.m);
+                // One that goes below others leaves the line where it is.
+                if clears(es, it.box) && floated { hi = max(hi, below); below = 0.0; }
+                floated = true;
+                if below >= 0.0 { below += it.w; } else { line += it.w; }
+                continue;
+            }
             if it.k == IT_ABS { continue; }
             if it.k == IT_SPACE {
                 line += it.w;
@@ -3603,7 +3674,7 @@ recursive fn intrinsic_inner(es: Es&, b: i64, cbh: f64) -> f64, f64 {
             if it.brk && it.wrap { lo = max(lo, seg + it.m); shut = seg + it.m; seg = soft; }
         }
         lo = max(lo, seg - tail);
-        hi = max(lo, max(hi, line - hang));
+        hi = max(max(lo, below), max(hi, line - hang));
         es.items.resize(mark);
         return lo, hi;
     }
@@ -4098,10 +4169,12 @@ recursive fn lay(es: Es&, b: i64, bw: f64, bh: f64, cbh: f64) {
     else if es.axis_box >= 0 && reverse_block_flow(es, b) { lay_reverse_block(es, b, bw, bh, cbh); }
     else {
         lay_new(es, b, bw, bh, cbh, bfc);
-        // A box with layout containment has no baseline.
-        if bfc && !es.boxes[b].anon && bx_b0(es, b) >= 0.0 && contained(es, es.boxes[b].st) & HOLD_LAYOUT != 0 {
+        // A box with layout containment has no baseline. Controls keep
+        // theirs, because their own text is drawn on it.
+        if bfc && !es.boxes[b].anon && es.boxes[b].kind != BX_REPL && (if bx_b0(es, b) >= 0.0 { contained(es, es.boxes[b].st) & HOLD_LAYOUT != 0 } else { is_el(es, es.boxes[b].node, A_BUTTON) }) {
             // A cell then goes by the bottom of its contents.
-            let line = if s_kw(es, es.boxes[b].st, X_DISPLAY) == W_TABLE_CELL { es.boxes[b].h - lb_bb(es, es.boxes[b]) - lb_pb(es, es.boxes[b]) } else { -1.0 };
+            // So does a button, also when it is empty.
+            let line = if s_kw(es, es.boxes[b].st, X_DISPLAY) == W_TABLE_CELL || control_container(es, b) && is_el(es, es.boxes[b].node, A_BUTTON) { es.boxes[b].h - lb_bb(es, es.boxes[b]) - lb_pb(es, es.boxes[b]) } else { -1.0 };
             bx_set_b0(es, b, line);
             bx_set_b1(es, b, line);
         }
@@ -4477,6 +4550,11 @@ recursive fn lay_new(es: Es&, b: i64, bw: f64, bh: f64, cbh: f64, bfc: bool) {
                 if h < 0.0 { h = clamp_h(es, b, content + ve, cbh); }
                 let basis = if lo.b == W_AUTO as f64 && (!by_ratio || scrolls(es, b, X_OVERFLOW_Y)) { ve } else { content + ve };
                 h = max(h, sized_box(es, b, lo, basis, ve, cbh));
+                // Items are aligned in the height that comes to.
+                if h > content + ve + 0.001 {
+                    if kind == BX_FLEX { let _f = lay_flex(es, b, cw, max(0.0, h - ve), cbh); }
+                    else if kind == BX_GRID { let _g = lay_grid(es, b, cw, max(0.0, h - ve)); }
+                }
             }
         }
     }
@@ -4556,7 +4634,7 @@ recursive fn lay_new(es: Es&, b: i64, bw: f64, bh: f64, cbh: f64, bfc: bool) {
             }
         }
         if ac == W_NORMAL || ac == W_STRETCH || ac == W_START || ac == W_FLEX_START || ac == W_BASELINE || ac == W_SPACE_BETWEEN { return; }
-        let room = h - ve - content;
+        let room = h - ve - (if sz_less & 2 != 0 { laid_out_content } else { content });
         // Block content overflows toward the end unless the author
         // explicitly requests unsafe alignment.
         if room < 0.0 && sv(es, st, X_ALIGN_CONTENT).a != 2.0 { return; }
@@ -4589,6 +4667,13 @@ fn replaced_baseline(es: Es&, b: i64) {
         // Its own line crosses the one it is on.
         let end = if x.ctl == CT_BUTTON { x.h - lb_bb(es, x) - lb_pb(es, x) } else { x.h };
         bx_set_b0(es, b, end); bx_set_b1(es, b, end);
+        return;
+    }
+    if x.ctl == CT_FILE && writing_axis(s_kw(es, x.st, X_WRITING_MODE)) == 0 {
+        let k = file_button(es, b, x.w - hedge(es, b));
+        let up, _down = file_line(es, b, k);
+        bx_set_b0(es, b, lb_bt(es, x) + lb_pt(es, x) + up);
+        bx_set_b1(es, b, lb_bt(es, x) + lb_pt(es, x) + up);
         return;
     }
     if text_control(es, b) {
@@ -4647,9 +4732,19 @@ fn block_baselines(es: Es&, b: i64, c: i64) {
     if bx_b0(es, b) < 0.0 { bx_set_b0(es, b, y + bx_b0(es, c)); }
     bx_set_b1(es, b, y + bx_b1(es, c));
 }
+// Whether a box that is not high still has lines in it.
+recursive fn holds_line(es: const Es&, b: i64) -> bool {
+    if es.boxes[b].kind != BX_BLOCK { return false; }
+    var c = es.boxes[b].first;
+    while c >= 0 {
+        if es.boxes[c].out == 0 && lb_b0(es, es.boxes[c]) >= 0.0 && (es.boxes[c].ifc || holds_line(es, c)) { return true; }
+        c = es.boxes[c].next;
+    }
+    return false;
+}
 // Do the margins of this box, which is laid out, meet through it?
 fn laid_through(es: Es&, c: i64, room: f64) -> bool {
-    return es.boxes[c].h == 0.0 && (bx_b0(es, c) < 0.0 || !es.boxes[c].ifc) && vedge(es, c) == 0.0 && !is_bfc(es, c) &&
+    return es.boxes[c].h == 0.0 && (bx_b0(es, c) < 0.0 || !es.boxes[c].ifc && !holds_line(es, c)) && vedge(es, c) == 0.0 && !is_bfc(es, c) &&
         (es.boxes[c].anon || s_kw(es, es.boxes[c].st, X_HEIGHT) == W_AUTO || contents_meet(es, c, room));
 }
 // All the margins that meet at the end of b are trimmed: the empty boxes there
@@ -6226,14 +6321,16 @@ fn kern_items(es: Es&, mark: i64) {
                 let st = es.boxes[it.box].st;
                 let sw = es.boxes[was.box].st;
                 let face = if !es.feats_lang && !es.has_opsz && es.styles[st].feat_owner < 0 { style_face_plain(es, st) } else { style_face(es, st) };
-                var end = was.s + was.n - 1;
-                while end > was.s && is_unseen(es.ltext[end] as i64) { end -= 1; }
-                let a = es.ltext[end] as i64;
-                let b2 = es.ltext[it.s] as i64;
                 // RTL text has already been mirrored, but the items
                 // remain in logical order until the line is broken.
                 let rtl = it.lv % 2 != 0;
-                var skip = rtl;
+                let left = if rtl { it } else { was };
+                let right = if rtl { was } else { it };
+                var end = left.s + left.n - 1;
+                while end > left.s && is_unseen(es.ltext[end] as i64) { end -= 1; }
+                let a = es.ltext[end] as i64;
+                let b2 = es.ltext[right.s] as i64;
+                var skip = false;
                 if !skip && a < 128 && b2 < 128 && face >= 0 && face < ascii_faces.len && ascii_faces[face].state == 1 {
                     if es.faces[face].nokern { skip = true; }
                     else {
@@ -6248,11 +6345,11 @@ fn kern_items(es: Es&, mark: i64) {
                 }
                 if !skip && (st == sw || face == style_face(es, sw) && s_fs(es, st) == s_fs(es, sw)) {
                     let size = font_size(s_fs(es, st));
-                    let k = if rtl { pair_of(es, face, b2, a, size) } else { pair_of(es, face, a, b2, size) };
+                    let k = pair_of(es, face, a, b2, size);
                     // with a space the space takes it, which goes at the end of a line,
                     // unless it begins a text: that is drawn on its own
                     var to = last;
-                    if it.k == IT_SPACE && was.box == it.box || rtl { to = j; }
+                    if it.k == IT_SPACE && was.box == it.box || rtl && was.k != IT_SPACE { to = j; }
                     if k != 0.0 { es.items[to].w += k; }
                 }
             }
@@ -8031,6 +8128,7 @@ recursive fn break_lines(es: Es&, b: i64, cw: f64, mark: i64) -> f64 {
         }
         first = false;
         if !blank { indent = if forced { hard_indent } else { soft_indent }; }
+        if lf > es.boxes[b].f0 as i64 && es.frags.len > lf && !es.frags[lf - 1].odd { for j in lf..es.frags.len { es.frags[j].odd = true; } }
         if measure && has_open && es.opens.len > om {
             var s = 0.0;
             for j in om..es.opens.len {
@@ -8624,6 +8722,7 @@ fn atom_extent(es: Es&, b: i64, xh: f64, asc: f64, desc: f64) -> f64, f64, f64, 
     // A ruby column borrows its parent's style, not its overflow clip.
     let scrolls = source == 0 && (fl & LF_OVF_VISIBLE) == 0 && es.boxes[b].ctl != CT_ALT_INLINE && es.boxes[b].ruby != 1 && s_kw(es, st, X_OVERFLOW_Y) != W_VISIBLE && s_kw(es, st, X_OVERFLOW_Y) != W_CLIP &&
         kind != BX_FLEX && kind != BX_GRID && kind != BX_TABLE && !(is_el(es, es.boxes[b].node, A_BUTTON) && es.nodes[es.boxes[b].node].style == st);
+    if b1 < 0.0 && es.boxes[b].ctl == CT_SELECT { up = mt + es.boxes[b].h - bx_bb(es, b) - bx_pb(es, b); }
     if b1 >= 0.0 && (!scrolls || kind == BX_REPL) { up = mt + (if firsts { bx_b0(es, b) } else { b1 }); }
     if es.axis_box >= 0 {
         // A sideways line uses the alphabetic baseline. Without one,

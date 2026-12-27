@@ -214,6 +214,12 @@ K.tellSnaps = () => {
     tellSnap('scrollsnapchange', t, block, inline);
   }
 };
+// Does the body scroll by itself? Its overflow is the page's, unless the root
+// has some of its own or either of them is contained.
+const ownScroll = body => {
+  const root = document.documentElement;
+  return !/visible/.test($.style(root, 'overflow-y')) || [root, body].some(e => $.style(e, 'contain') !== 'none' || $.style(e, 'content-visibility') !== 'visible');
+};
 K.reveal = (n, o, area) => {
   if (o === false) o = { block: 'end' };
   o = typeof o === 'object' && o ? o : {};
@@ -249,7 +255,7 @@ K.reveal = (n, o, area) => {
   for (; p; p = up(p)) {
     const isRoot = p === document.documentElement;
     if ($.kind(p) !== 1) continue;
-    if (!isRoot && !(area && p === n && isEditable(p)) && (p === document.body || !/auto|scroll|hidden/.test($.style(p, 'overflow-y') + $.style(p, 'overflow-x')))) continue;
+    if (!isRoot && !(area && p === n && isEditable(p)) && (p === document.body && !ownScroll(p) || !/auto|scroll|hidden/.test($.style(p, 'overflow-y') + $.style(p, 'overflow-x')))) continue;
     if (!isRoot && p !== n && !openPickers.size && !moves(p)) continue;
     const m = $.metrics(p, 'scrollport'), r = area ? area() : $.rect(n), stuck = $.offset(n, isRoot ? null : p, true);
     if (!r) return;
@@ -689,7 +695,7 @@ const clickWorks = (a, target, ev, trusted) => {
           if ($.connected(f)) {
             // Only a direct pointing-device activation chooses a coordinate.
             if (t === 'image' && trusted && a === target && ev.pointerId >= 0 && ev.detail > 0) {
-              hide(a, CLICKED, [Math.max(0, Math.trunc(ev.offsetX)), Math.max(0, Math.trunc(ev.offsetY))]);
+              hide(a, CLICKED, [ev.offsetX, ev.offsetY]);
             }
             K.requestSubmit(f, a, trusted);
           }
@@ -754,7 +760,7 @@ K.formEntries = (form, submitter, encoding = 'UTF-8') => {
       if ($.disabled(c) || $.closest(c, 'datalist') || ((t === 'button' || (t === 'input' && /^(submit|image|reset|button)$/.test(type))) && c !== submitter)) continue;
       if (t === 'input' && (type === 'checkbox' || type === 'radio') && !c.checked) continue;
       const name = $.attr(c, 'name') || '';
-      if (t === 'input' && type === 'image') { const at = c[CLICKED] || [0, 0], p = name ? name + '.' : ''; add(p + 'x', String(at[0])); add(p + 'y', String(at[1])); continue; }
+      if (t === 'input' && type === 'image') { const at = c[CLICKED] || [0, 0], p = name ? name + '.' : ''; add(p + 'x', String(Math.max(0, Math.trunc(at[0])))); add(p + 'y', String(Math.max(0, Math.trunc(at[1])))); continue; }
       const state = c[FORMVALUE];
       if (state !== undefined) { if (state instanceof FormData) for (const [k, v] of state._l) add(k, v); else if (state !== null && name) add(name, state); continue; }
       if (!name || t === 'fieldset' || t === 'output' || t === 'object' || t === 'img' || customs.has(t)) continue;
@@ -806,7 +812,7 @@ K.submitForm = (form, btn, user = false, asked = false) => {
   if (list === null || !$.connected(form)) return;
   // The HTML submission algorithm reads these after firing formdata.
   const method = lc(at('method', 'get'));
-  if (method === 'dialog') { const d = $.closest(form, 'dialog'); if (d && $.attr(d, 'open') !== null) closeDialog(d, btn ? (btn[CLICKED] && btn.type === 'image' ? btn[CLICKED].join() : $.attr(btn, 'value')) : null, null); return; }
+  if (method === 'dialog') { const d = $.closest(form, 'dialog'); if (d && $.attr(d, 'open') !== null) closeDialog(d, btn ? (btn[CLICKED] && btn.type === 'image' ? btn[CLICKED].join() : $.attr(btn, 'value')) : '', null); return; }
   let u = resolveURL(at('action', '') || K.url);
   if (!u) return;
   const target = targetOf(form, at('target', null)), go = o => {
@@ -2051,7 +2057,7 @@ const defaultKey = p => {
     return;
   }
   if (n && (isEditable(n) || richHost(n))) return;
-  const on = n || K.pressedNear() || document.documentElement, box = chain(on).find(e => e !== document.body && e !== document.documentElement && /auto|scroll/.test($.style(e, 'overflow-y')));
+  const on = n || K.pressedNear() || document.documentElement, box = chain(on).find(e => (e !== document.body || ownScroll(e)) && e !== document.documentElement && /auto|scroll/.test($.style(e, 'overflow-y')));
   // Moves on by most of what shows, less what scroll-padding keeps clear.
   const tall = box ? $.metrics(box)[1] : G.innerHeight, pads = getComputedStyle(box || document.documentElement);
   const page = Math.floor(Math.max(0, tall - usedScrollPadding(pads, 'top', tall) - usedScrollPadding(pads, 'bottom', tall)) * 0.875);
@@ -2489,7 +2495,7 @@ const scrollFrom = (t, dx, dy, gesture, part, way = SNAP_TO) => {
   const group = part && ($.partInfo(part)[3] || part), beside = group && $.parent(group);
   for (const n of group ? [group, ...(flatUp(beside) ? chain(flatUp(beside)) : [beside])] : openPickers.size ? pickerChain(t) : chain(t)) {
     const root = n === document.documentElement, m = $.metrics(n);
-    if (!root && (n === document.body || !/auto|scroll/.test($.style(n, 'overflow-y') + $.style(n, 'overflow-x')))) continue;
+    if (!root && (n === document.body && !ownScroll(n) || !/auto|scroll/.test($.style(n, 'overflow-y') + $.style(n, 'overflow-x')))) continue;
     if (root && visual.scale > 1) {
       const [vw, vh] = $.viewport(true);
       const maxX = Math.max(0, vw - vw / visual.scale), maxY = Math.max(0, vh - vh / visual.scale);
@@ -2698,6 +2704,7 @@ const touchPointer = (q,type) => {
   } else target = applyCapture(id,p) || target;
   fire(target, pointer(type,p,info));
   if (!p.buttons) applyCapture(id,p,true);
+  return target;
 };
 const finishPan = g => { K.touching = null; restScroll(g); };
 const restScroll = g => {
@@ -2731,7 +2738,7 @@ K.touch = p => {
         if (/auto|scroll/.test($.style(n,'overflow-y') + $.style(n,'overflow-x'))) break;
       }
       touchPointer(q,'pointerdown');
-      if (q.primary) lightDown(t,pt);
+      if (q.primary) lightDown(pointers.get(q.pointerId)?.next || t,pt);
       q.allowed = touchEvent(g,'touchstart',t,[q.contact]);
     }
     if (g.points.size === 2) {
@@ -2820,10 +2827,11 @@ K.touch = p => {
       const q = g.points.get(id);
       if (!q) continue;
       g.points.delete(id);
-      if (!q.canceled) touchPointer(q,'pointerup');
-      if (q.primary) lightUp(q.t,q);
+      const caught = q.canceled ? null : touchPointer(q,'pointerup');
+      // One that this closed keeps the click from what is behind it.
+      const shut = q.primary && lightUp(caught || q.t,q);
       const ok = touchEvent(g,'touchend',q.t,[q.contact]);
-      if (ok && q.allowed && !g.multi && !q.moved) {
+      if (ok && !shut && q.allowed && !g.multi && !q.moved) {
         const b = { x:q.x, y:q.y, button:'left', clickCount:1, touched:true };
         K.mouse({...b,type:'mousePressed',buttons:1});
         K.mouse({...b,type:'mouseReleased',buttons:0});

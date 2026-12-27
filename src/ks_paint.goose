@@ -2402,6 +2402,8 @@ fn native_look(es: Es&, b: i64) -> bool {
     let btn = nm == A_BUTTON || q.kind == BX_REPL && (q.ctl == CT_BUTTON || q.ctl == CT_COLOR);
     if !btn && nm != A_SELECT && !(q.kind == BX_REPL && (q.ctl == CT_TEXT || q.ctl == CT_AREA)) { return false; }
     if s_kw(es, q.st, X_APPEARANCE) == W_NONE || es.styles[q.st].dressed != 0 { return false; }
+    // Colours from an animation or a transition alone don't change its look.
+    let moved = es.css_over.count > 0 && es.css_over.contains(q.node);
     var wide = 2.0;
     if nm == A_SELECT || q.ctl == CT_COLOR || q.ctl == CT_AREA { wide = 1.0; }
     let one = wide == 1.0;
@@ -2412,12 +2414,13 @@ fn native_look(es: Es&, b: i64) -> bool {
     for i in 4 {
         if s_kw(es, q.st, X_BORDER_TOP_STYLE + i) != style { return false; }
         let c = s_color(es, q.st, X_BORDER_TOP_COLOR + i);
-        if c != GREY && !(btn && c == 0x000000FF) && c / 256 != 0x767676 { return false; }
+        if !moved && c != GREY && !(btn && c == 0x000000FF) && c / 256 != 0x767676 { return false; }
         let r = sv(es, q.st, X_BORDER_TOP_LEFT_RADIUS + i);
         if r.k != CV_LEN || r.a != 0.0 || r.b != 0.0 { return false; }
     }
     if sv(es, q.st, X_BACKGROUND_IMAGE).k == CV_STR { return false; }
     let g = s_color(es, q.st, X_BACKGROUND_COLOR);
+    if moved { return true; }
     if btn || nm == A_SELECT { return g / 256 == 0xEFEFEF; }
     return g == WHITE || g / 256 == 0xEFEFEF && g % 256 < 255;
 }
@@ -2428,15 +2431,18 @@ fn draw_native(es: Es&, b: i64, s: const Shape&) {
     var line = GREY;
     var face = WHITE;
     if off { line = 0xD0D0D0FF; face = 0xF8F8F8FF; }
+    let list = !part && es.nodes[q.node].name == A_SELECT;
+    if off && list { line = 0xE0E0E0FF; face = 0xFAFAFAFF; }
     let z = max(1.0, es.p_s);
     if part || es.nodes[q.node].name == A_BUTTON || q.kind == BX_REPL && (q.ctl == CT_BUTTON || q.ctl == CT_COLOR) {
         if !off {
             face = 0xEFEFEFFF;
             if part && es.hover_part == q.node || es.hover >= 0 && node_contains(es, q.node, es.hover) { face = 0xE5E5E5FF; line = 0x4F4F4FFF; }
-        }
+        } else { face = 0xEEEEEEFF; }
         native_face(es, s, 2.0 * es.p_s, z, face, line);
         return;
     }
+    if off && !list { line = 0xD4D4D4FF; }
     if !off && es.hover >= 0 && node_contains(es, q.node, es.hover) && q.kind == BX_REPL { line = 0x4F4F4FFF; }
     fill_rect(es, s.x0 + z, s.y0, s.x1 - z, s.y1, line, 1.0);
     fill_rect(es, s.x0, s.y0 + z, s.x0 + z, s.y1 - z, line, 1.0);
@@ -3135,6 +3141,7 @@ fn draw_control(es: Es&, b: i64) {
     if q.ctl == CT_FILE {
         let axis = writing_axis(s_kw(es, st, X_WRITING_MODE));
         let reverse = is_rtl(es, b) != (axis == 2);
+        if axis == 0 { draw_file_field(es, b, x, w, color); return; }
         let t = if attr_get(es, n, atom(es, "multiple")) >= 0 { atom(es, "Choose Files") } else { atom(es, "Choose File") };
         let tw = text_advance(es, st, t) + 16.0;
         let length = if axis == 0 { w } else { q.h - vedge(es, b) };
@@ -3298,6 +3305,72 @@ fn draw_ticks(es: Es&, b: i64, mn: f64, mx: f64, vertical: bool, reverse: bool, 
         }
         o = node_next(es, o, list);
     }
+}
+// A horizontal file field: its button and what is chosen.
+fn draw_file_field(es: Es&, b: i64, x: f64, w: f64, color: i64) {
+    let q = es.boxes[b];
+    let n = q.node;
+    let k = file_button(es, b, w);
+    let base = q.ay + lb_b0(es, q);
+    let rtl = is_rtl(es, b);
+    var room = w;
+    let cx0 = es.cx0; let cy0 = es.cy0; let cx1 = es.cx1; let cy1 = es.cy1;
+    es.cx0 = max(cx0, r0(dev_x(es, q.ax + lb_bl(es, q))) as! i64); es.cx1 = min(cx1, r0(dev_x(es, q.ax + q.w - lb_br(es, q))) as! i64);
+    es.cy0 = max(cy0, r0(dev_y(es, q.ay + lb_bt(es, q))) as! i64); es.cy1 = min(cy1, r0(dev_y(es, q.ay + q.h - lb_bb(es, q))) as! i64);
+    if k.st >= 0 {
+        let whole = k.w + k.e.ml + k.e.mr;
+        room -= whole;
+        let left = (if rtl { x + w - whole } else { x }) + k.e.ml;
+        let top = base - k.up;
+        // It is painted as the box it would be.
+        let edges = bx_edges_at(es, b);
+        let held = es.b_edges[edges];
+        es.b_edges[edges] = k.e;
+        es.boxes[b].st = k.st as i32;
+        let s = box_shape(es, b, left, top, k.w, k.h);
+        let own = file_native(es, k);
+        var ink = text_ink(es, k.st);
+        if own {
+            let off = node_disabled(es, n);
+            draw_shadow(es, k.st, s, false);
+            native_face(es, s, 2.0 * es.p_s, max(1.0, es.p_s), if off { 0xEEEEEEFF } else { 0xEFEFEFFF }, if off { 0xD0D0D0FF } else { GREY });
+            if off { ink = 0xA7A7A7FF; }
+        } else { decor(es, b, left, top, k.w, k.h, 0, -1); }
+        es.boxes[b].st = q.st;
+        es.b_edges[edges] = held;
+        let how = s_kw(es, k.st, X_TEXT_TRANSFORM);
+        let spare = k.w - k.e.bl - k.e.br - k.e.pl - k.e.pr - text_advance(es, k.st, k.label, how, n);
+        let align = s_kw(es, k.st, X_TEXT_ALIGN);
+        let ends = align == W_RIGHT || align == (if s_kw(es, k.st, X_DIRECTION) == W_RTL { W_START } else { W_END });
+        let into = if align == W_CENTER { max(0.0, spare / 2.0) } else if ends { max(0.0, spare) } else { 0.0 };
+        draw_string(es, k.st, k.label, left + k.e.bl + k.e.pl + into, base, ink, 1.0, how, n);
+    }
+    let how = s_kw(es, q.st, X_TEXT_TRANSFORM);
+    let said = shortened(es, q.st, atom(es, "No file chosen"), room, how, n);
+    let wide = text_advance(es, q.st, said, how, n);
+    draw_string(es, q.st, said, if rtl { x + room - wide } else { x + w - room }, base, color, 1.0, how, n);
+    es.cx0 = cx0; es.cy0 = cy0; es.cx1 = cx1; es.cy1 = cy1;
+}
+// Does the button of a file field have the browser's own face?
+fn file_native(es: Es&, k: const FileButton&) -> bool {
+    return s_kw(es, k.st, X_APPEARANCE) != W_NONE && es.styles[k.st].dressed == 0;
+}
+// t, with "…" for its middle where it is wider than room.
+fn shortened(es: Es&, st: i64, t: i64, room: f64, how: i64, n: i64) -> i64 {
+    if text_advance(es, st, t, how, n) <= room + 0.01 { return t; }
+    let s = es.strs[t];
+    var out: u16[64] = [0; 64];
+    var keep = min(s.len - 1, 63);
+    while keep >= 0 {
+        let first = (keep + 1) / 2;
+        for i in first { out[i] = es.units[s.start + i]; }
+        out[first] = 0x2026;
+        for i in keep - first { out[first + 1 + i] = es.units[s.start + s.len - keep + first + i]; }
+        let short = atom_units(es, out[0..keep + 1]);
+        if text_advance(es, st, short, how, n) <= room + 0.01 { return short; }
+        keep -= 1;
+    }
+    return A_EMPTY;
 }
 // A placeholder as it shows: on one line in a field, with plain newlines in a textarea.
 fn placeholder_text(es: Es&, t: i64, lines: bool) -> i64 {

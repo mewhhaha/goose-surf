@@ -73,3 +73,8 @@ export const columnClamp = async ({ page }) => {
   await page.setContent(`<!doctype html><style>body{margin:0;font:10px/20px monospace}p{margin:0}</style><div style="line-clamp:2;columns:3;column-gap:0;width:300px">${'<p>x</p>'.repeat(9)}</div>`);
   assert.deepEqual(await pieces(page, 'p'), [0, 100, 200].flatMap(x => [0, 20, 40].map(y => `${x},${y},100,20`)));
 };
+// A break at the edge of a box with layout containment stays in that box.
+export const columnContainment = async ({ page }) => {
+  await page.setContent(`${base}p{margin:0;height:20px}</style><div class=c><p></p><div id=a style="contain:layout"><p style="break-before:column"></p></div><p></p></div><div class=c><p></p><div><p style="break-before:column"></p></div><p></p></div>`);
+  assert.deepEqual(await pieces(page, 'p'), ['0,0,100,20', '0,20,100,20', '0,40,100,20', '0,100,100,20', '100,100,100,20', '100,120,100,20']);
+};

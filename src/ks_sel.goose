@@ -39,7 +39,7 @@ const PS_VALID: i64 = 21; const PS_INVALID: i64 = 22; const PS_DEFINED: i64 = 23
 const PS_DEFAULT: i64 = 25; const PS_IN_RANGE: i64 = 26; const PS_OUT_RANGE: i64 = 27; const PS_TOOL: i64 = 28; const PS_TARGET: i64 = 29; const PS_MODAL: i64 = 30; const PS_FOCUS_VISIBLE: i64 = 31;
 const PS_USER_VALID: i64 = 32; const PS_USER_INVALID: i64 = 33; const PS_VISITED: i64 = 34;
 const PS_MARK_CURRENT: i64 = 48; const PS_MARK_BEFORE: i64 = 49; const PS_MARK_AFTER: i64 = 50; const PS_PIP: i64 = 51;
-const PS_PLAYING: i64 = 52; const PS_PAUSED: i64 = 53; const PS_SEEKING: i64 = 54; const PS_MUTED: i64 = 55; const PS_BUFFERING: i64 = 56; const PS_HTML: i64 = 57;
+const PS_PLAYING: i64 = 52; const PS_PAUSED: i64 = 53; const PS_SEEKING: i64 = 54; const PS_MUTED: i64 = 55; const PS_BUFFERING: i64 = 56; const PS_HTML: i64 = 57; const PS_TOP: i64 = 58;
 
 var ever_parsed_host: bool = false;
 var ever_parsed_context: bool = false;   // :host-context()
@@ -527,6 +527,7 @@ fn pseudo_id(es: const Es&, n: i64) -> i64 {
         if str_eq_ascii(es, n, "-ks-select-button") { return PS_THE_BUTTON; }
         if str_eq_ascii(es, n, "-ks-list") { return PS_LIST; }
         if str_eq_ascii(es, n, "-ks-html") { return PS_HTML; }
+        if str_eq_ascii(es, n, "-ks-top") { return PS_TOP; }
     }
     if str_eq_ascii(es, n, "modal") { return PS_MODAL; }
     if str_eq_ascii(es, n, "default") { return PS_DEFAULT; }
@@ -1952,6 +1953,13 @@ fn sel_pseudo(es: Es&, n: i64, id: i64, scope: i64) -> bool {
         PS_DEFINED => { return es.nodes[n].ns != 0 || !has_dash(es, nm) || es.protos.contains(nm); },
         PS_POPOVER => { return (es.nodes[n].state & 256) != 0; },
         PS_MODAL => { return (es.nodes[n].state & 512) != 0; },
+        // A dialog that was modal, until its overlay has gone.
+        PS_TOP => {
+            if (es.nodes[n].state & 512) != 0 { return true; }
+            if attr_has(es, n, atom(es, "popover")) { return false; }
+            for t in es.tops { if t == n { return true; } }
+            return false;
+        },
         PS_PIP => { return es.nodes[n].name == A_VIDEO && (es.nodes[n].state & 1024) != 0; },
         PS_PLAYING => { return is_player(es, n) && (es.nodes[n].state & 2048) != 0; },
         PS_PAUSED => { return is_player(es, n) && (es.nodes[n].state & 2048) == 0; },

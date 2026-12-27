@@ -863,9 +863,10 @@ struct HighlightSpan { pe: i64, lo: i64, hi: i64, next: i64 }
 struct HighlightStyle { st: i64 = -1, fg: bool = false, bg: bool = false, shadow: bool = false, recolor: bool = false, fill: bool = false, stroke: bool = false, stroke_wide: bool = false }
 // A hanging end contributes ink and selection geometry but no scroll
 // range. Negative for a left overhang. Fits before the aligned coordinates.
-struct Frag { k: u8, box: i32, st: i32 = -1, hang: f32 = 0.0, x: f64, y: f64, w: f64, h: f64, base: f64 = 0.0, s: i32 = 0, n: i32 = 0, d0: i32 = 0, dn: i32 = 0, rev: bool = false, lo: bool = false, ro: bool = false, trim_start: bool = false, cut: i32 = -1, fit: f32 = 0.0, over: f32 = 0.0, under: f32 = 0.0 }
+struct Frag { k: u8, box: i32, st: i32 = -1, hang: f32 = 0.0, x: f64, y: f64, w: f64, h: f64, base: f64 = 0.0, s: i32 = 0, n: i32 = 0, d0: i32 = 0, dn: i32 = 0, rev: bool = false, lo: bool = false, ro: bool = false, trim_start: bool = false, odd: bool = false, cut: i32 = -1, fit: f32 = 0.0, over: f32 = 0.0, under: f32 = 0.0 }
 // Frag.cut is -1 for uncut text, a TextCut index for shortened text,
 // and -2 minus the corresponding cut index for a generated marker.
+// Frag.odd changes from each line that has any to the next.
 // Frag.over and Frag.under are how far its line goes past it, for selections.
 // Frag.fit is how much bigger than its style says its letters are, or 0.
 struct TextCut { n: i32, left: bool, w: f64, node: i32, pos: i32 }

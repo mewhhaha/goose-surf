@@ -164,3 +164,13 @@ export const scriptFocusVisible = async ({ page }) => {
   };
   assert.deepEqual([await after('#plain', false), await after('#b', false), await after('#b', true), await after('#plain', true)], [true, false, false, true]);
 };
+// A first letter inherits from the first line, and its background picture is loaded.
+export const letterOnLine = async ({ page }) => {
+  await page.setContent(`<!doctype html><style>body{margin:0}p{margin:0;font:20px monospace}p::first-line{font-size:40px}p::first-letter{line-height:1;background-image:url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='9' height='9'><rect width='9' height='9' fill='%2300aa00'/></svg>")}</style><p><span>M</span>M</p>`);
+  const [one, two] = await page.evaluate(() => { const r = document.createRange(), t = document.querySelector('p').lastChild; r.selectNodeContents(document.querySelector('span')); const a = r.getBoundingClientRect().width; r.selectNodeContents(t); return [a, r.getBoundingClientRect().width]; });
+  assert.ok(Math.abs(one - two) < 0.1, `${one} ${two}`);
+  const shot = colors(await page.screenshot({ clip: { x: 0, y: 0, width: 40, height: 60 } }), 40, 60);
+  let green = 0;
+  for (let i = 0; i < shot.length; i += 3) if (shot[i] === 0 && shot[i + 1] === 170 && shot[i + 2] === 0) green++;
+  assert.ok(green > 200, `green ${green}`);
+};

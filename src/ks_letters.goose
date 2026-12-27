@@ -644,10 +644,8 @@ fn first_letter(es: Es&, b: i64) {
             es.boxes[p].ruby == 2) { under = es.boxes[p].st; }
     var st = style_pseudo(es, under, y.node, atom(es, "first-letter"), false);
     if st < 0 { return; }
-    var big = 0.0;
-    if es.has_initial && under == y.st && st_first_line(es, under) >= 0 { let size, _sink = initial_said(es, st); big = size; }
-    if big > 0.0 {
-        // It inherits from the first line, as one box of its own.
+    if under == y.st && st_first_line(es, under) >= 0 {
+        // It inherits from the first line.
         let to = style_pseudo(es, st_first_line(es, under), y.node, atom(es, "first-letter"), false);
         if to >= 0 { st = to; }
     }
