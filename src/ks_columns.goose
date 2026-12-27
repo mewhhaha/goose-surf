@@ -265,6 +265,11 @@ fn column_broken(es: Es&, b: i64) -> bool {
     }
     return false;
 }
+// A break can be anywhere in an item of a grid that holds nothing.
+fn empty_item(es: Es&, b: i64) -> bool {
+    let x = es.boxes[b];
+    return x.first < 0 && x.kind == BX_BLOCK && !column_monolith(es, b) && !column_avoid(es, x.st, "break-inside", "-webkit-column-break-inside");
+}
 fn column_parallel(es: const Es&, b: i64) -> bool {
     return b >= 0 && es.boxes[b].ext >= 0 && es.b_ext[es.boxes[b].ext].parallel_columns;
 }
@@ -1241,12 +1246,12 @@ recursive fn cut_inside(es: Es&, b: i64, top: f64, fixed: bool) {
                 // A vertical stack taller than a column can make
                 // progress without moving every lane to the next one.
                 var split = g.fill_y && fixed && es.lane_h > 0.0 && es.gsz[at + 1] > es.lane_h;
-                // Nothing keeps a row together that no item is in.
+                // Nothing keeps a row together that no item is in, or only empty ones.
                 if !split && es.gsz[at + 1] > 0.0 {
                     var held = x.first;
                     while held >= 0 {
                         let q = es.boxes[held];
-                        if q.out == 0 && q.y < es.gsz[at] + es.gsz[at + 1] - 0.01 && q.y + q.h > es.gsz[at] + 0.01 { break; }
+                        if q.out == 0 && !(empty_item(es, held) && (es.gsz[at + 2] as! i64) & ROW_MONOLITH == 0) && q.y < es.gsz[at] + es.gsz[at + 1] - 0.01 && q.y + q.h > es.gsz[at] + 0.01 { break; }
                         held = q.next;
                     }
                     split = held < 0;
