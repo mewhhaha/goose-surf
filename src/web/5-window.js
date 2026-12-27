@@ -2634,6 +2634,12 @@ K.close = d => {
   parse();
 };
 const WRITTEN = $.symbol('written');
+// Every outermost <svg> of the document hears that it has loaded.
+const svgLoaded = () => {
+  const found = [];
+  for (const n of $.query(document, K.xmlDocs ? '*' : 'svg', true)) if ($.ns(n) === 1 && $.name(n) === 'svg' && !svgRootOf(n) && (n[LIST]?.get('load')?.length || handlerOf(n, 'load'))) found.push(n);
+  for (const n of found) fireSimple(n, 'load');
+};
 const finishLoad = () => {
   const firstFrame = initialScript;
   // The empty document that a frame or popup starts with tells nobody.
@@ -2653,7 +2659,9 @@ const finishLoad = () => {
   K.svgEpoch = K.now();
   if (svgTracks.size) svgSample();
   K.times.domComplete = K.now(); setReady('complete');
-  K.times.loadEventStart = K.now(); if (!still && hasWinListener('load')) fireDocument(new Event('load')); K.times.loadEventEnd = K.now();
+  K.times.loadEventStart = K.now();
+  if (!still) svgLoaded();
+  if (!still && hasWinListener('load')) fireDocument(new Event('load')); K.times.loadEventEnd = K.now();
   if (initialControls && !K.left) K.restoreControls(initialControls);
   initialControls = null;
   K.finishNavigationTiming();

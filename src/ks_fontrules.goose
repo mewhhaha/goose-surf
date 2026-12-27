@@ -26,6 +26,24 @@ fn font_value_key(es: Es&, family: i64, kind: i64, name: i64) -> i64 {
     let text = str_from_tail(es, from);
     return intern(es, text);
 }
+// A name as an atom, with what its escapes stand for.
+fn font_value_name(es: Es&, lo: i64, hi: i64) -> i64 {
+    var name: u16[>..] = [];
+    var i = lo;
+    while i < hi {
+        let c = es.units[i];
+        i += 1;
+        if c != '\\' as u16 || i >= hi { name.push(c); continue; }
+        var code: i64 = 0;
+        var n: i64 = 0;
+        while i < hi && n < 6 && css_hex(es.units[i] as i64) >= 0 { code = code * 16 + css_hex(es.units[i] as i64); i += 1; n += 1; }
+        if n == 0 { let u = es.units[i]; name.push(u); i += 1; continue; }
+        if i < hi && is_css_space(es.units[i] as i64) { i += 1; }
+        if code >= 0x10000 && code < 0x110000 { name.push((0xD800 + ((code - 0x10000) >> 10)) as! u16); name.push((0xDC00 + ((code - 0x10000) & 0x3FF)) as! u16); }
+        else { name.push((if code == 0 || code >= 0x110000 { 0xFFFD } else { code }) as! u16); }
+    }
+    return atom_units(es, name[..]);
+}
 // Each family of a list, unquoted and in small letters, as atoms.
 fn font_families(es: Es&, text: i64, out: i64[>..]&) {
     let s = es.strs[text];
@@ -39,6 +57,17 @@ fn font_families(es: Es&, text: i64, out: i64[>..]&) {
         while i < s.len {
             var c = es.units[s.start + i] as i64;
             if c == (if quote != 0 { quote } else { ',' as i64 }) { break; }
+            if c == '\\' && i + 1 < s.len {
+                let from = i;
+                i += 2;
+                if css_hex(es.units[s.start + i - 1] as i64) >= 0 {
+                    while i < s.len && i - from < 7 && css_hex(es.units[s.start + i] as i64) >= 0 { i += 1; }
+                    if i < s.len && is_css_space(es.units[s.start + i] as i64) { i += 1; }
+                }
+                let said = es.strs[font_value_name(es, s.start + from, s.start + i)];
+                for k in said.len { let u = lower_unit(es.units[said.start + k] as i64); name.push(u as! u16); }
+                continue;
+            }
             if c >= 'A' && c <= 'Z' { c += 32; }
             if quote != 0 || !is_css_space(c) || name.len > 0 && name[name.len - 1] != 32 { name.push((if is_css_space(c) { 32 } else { c }) as! u16); }
             i += 1;
@@ -92,7 +121,7 @@ fn font_values_read(es: Es&, family: i64, body: i64, layer: i64) {
                 numbers.push((n + 1) as! u16);
             }
             if !ok || numbers.len == 0 || kind != 'y' && numbers.len > (if kind == 'c' { 2 } else { 1 }) { continue; }
-            let name = atom_units(es, es.units[from..to]);
+            let name = font_value_name(es, from, to);
             let value = atom_units(es, numbers[..]);
             for f in families {
                 let key = font_value_key(es, f, kind, name);

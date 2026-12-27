@@ -1179,7 +1179,7 @@ const shadowPlan = (k, from, to) => {
     return result;
   };
 };
-const NONNEG_PROP = /^(?:(?:min-|max-)?(?:width|height|inline-size|block-size)|padding-[a-z-]+|border-(?:top|right|bottom|left)-width|border-.*-radius|border-image-(?:width|outset|slice)|mask-border-(?:width|outset|slice)|row-gap|column-gap|outline-width|column-width|column-height|flex-basis|flex-grow|flex-shrink|interest-delay-(?:start|end)|font-size|font-size-adjust|line-height|tab-size|border-spacing)$/;
+const NONNEG_PROP = /^(?:(?:min-|max-)?(?:width|height|inline-size|block-size)|padding-[a-z-]+|border-(?:top|right|bottom|left)-width|border-.*-radius|border-image-(?:width|outset|slice)|mask-border-(?:width|outset|slice)|row-gap|column-gap|outline-width|column-width|column-height|flex-basis|flex-grow|flex-shrink|interest-delay-(?:start|end)|font-size|font-size-adjust|font-width|line-height|tab-size|border-spacing)$/;
 const box4Expand = parts => {
   const [a, b = a, c = a, d = b] = parts;
   return [a, b, c, d];
@@ -1452,7 +1452,7 @@ const mixed = (prop, a, b, p) => {
       return `calc(${1 - p} * ${a} + ${p} * ${b})`;
     }
   }
-  if (prop === 'font-style') { const deg = t => (t === 'normal' ? 0 : t === 'oblique' ? 14 : /^oblique (-?[\d.]+)deg$/.test(t) ? parseFloat(t.slice(8)) : null), x = deg(a), y = deg(b); return x === null || y === null ? null : `oblique ${round(x + (y - x) * p, 6)}deg`; }
+  if (prop === 'font-style') { const deg = t => (t === 'normal' ? 0 : t === 'oblique' ? 14 : /^oblique (-?[\d.]+)deg$/.test(t) ? parseFloat(t.slice(8)) : null), x = deg(a), y = deg(b); return x === null || y === null ? null : `oblique ${round(Math.max(-90, Math.min(90, x + (y - x) * p)), 6)}deg`; }
   if (prop === 'font-palette') {
     if (p <= 0) return a;
     if (p >= 1) return b;

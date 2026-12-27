@@ -248,7 +248,7 @@ fn css_init(es: Es&) {
     for w in [W_OFFSET, W_OFFSET_PATH] { es.keep_bits.insert(w, KEEP_MOTION); }
     for w in [W_PERSPECTIVE, atom(es, "transform-style"), atom(es, "backface-visibility"), W_WEBKIT_PERSPECTIVE, atom(es, "-webkit-transform-style"), atom(es, "-webkit-backface-visibility"), W_VIEW_TRANSITION_NAME] { es.keep_bits.insert(w, 4); }
     for w in [atom(es, "columns"), atom(es, "column-width"), atom(es, "-webkit-columns"), atom(es, "-webkit-column-width"), atom(es, "-webkit-column-count")] { es.keep_bits.insert(w, 2); }
-    for w in ["font-variant", "font-variant-caps", "font-variant-ligatures", "font-variant-numeric", "font-variant-position", "font-variant-alternates", "font-variant-east-asian", "font-kerning", "font-feature-settings", "-webkit-font-feature-settings", "font-width", "font-stretch", "font-variation-settings", "font-optical-sizing", "font-size-adjust", "font-palette", "font"] {
+    for w in ["font-variant", "font-variant-caps", "font-variant-ligatures", "font-variant-numeric", "font-variant-position", "font-variant-alternates", "font-variant-east-asian", "font-variant-emoji", "font-language-override", "font-kerning", "font-feature-settings", "-webkit-font-feature-settings", "font-width", "font-stretch", "font-variation-settings", "font-optical-sizing", "font-size-adjust", "font-palette", "font"] {
         es.keep_bits.insert(atom(es, w), KEEP_FONT_FEATURE);
     }
     es.keep_bits.insert(atom(es, "column-height"), 12);
@@ -1823,6 +1823,7 @@ fn css_longhand(es: Es&, id: i64, m: i64, n: i64, lo: i64, hi: i64, imp: bool) {
         }
         return;
     }
+    if id == X_TEXT_ORIENTATION && n == 1 && t.t == VT_IDENT && str_eq_ascii(es, t.s, "sideways-right") { css_push(es, id, cv_kw(W_SIDEWAYS), imp); return; }
     if id == X_WRITING_MODE && n == 1 && t.t == VT_IDENT {
         // The SVG writing-mode aliases compute to CSS writing modes.
         if str_eq_ascii(es, t.s, "tb") || str_eq_ascii(es, t.s, "tb-rl") {
@@ -3219,6 +3220,14 @@ fn css_font(es: Es&, m: i64, n: i64, hi: i64, imp: bool) {
     let end = m + n;
     var style = cv_kw(W_NORMAL);
     var weight = CVal { k: CV_NUM, a: 400.0 };
+    if n == 1 && es.vt[m].t == VT_IDENT && words_have(es, " caption icon menu message-box small-caption status-bar ", es.vt[m].lo, es.vt[m].hi) {
+        css_push(es, X_FONT_STYLE, style, imp);
+        css_push(es, X_FONT_WEIGHT, weight, imp);
+        css_push(es, X_FONT_SIZE, CVal { k: CV_DIM, a: 13.3333, s: U_PX as i32 }, imp);
+        css_push(es, X_LINE_HEIGHT, cv_kw(W_NORMAL), imp);
+        css_push(es, X_FONT_FAMILY, CVal { k: CV_STR, s: atom(es, "system-ui") as i32 }, imp);
+        return;
+    }
     loop {
         if i >= end { return; }
         let t = es.vt[i];
@@ -7047,9 +7056,9 @@ fn style_reset_vals(es: Es&, st: i64, parent: i64, at: i64) {
     }
     // Reapplying the cascade for animation starts from the same
     // inherited scale. style_zoom applies the element's own zoom once.
+    es.styles[st].math_depth = if parent >= 0 { es.styles[parent].math_depth } else { 0 };
+    es.styles[st].math_flags = if parent >= 0 { es.styles[parent].math_flags } else { 0 };
     if es.has_math {
-        es.styles[st].math_depth = if parent >= 0 { es.styles[parent].math_depth } else { 0 };
-        es.styles[st].math_flags = if parent >= 0 { es.styles[parent].math_flags } else { 0 };
         let n = es.styles[st].node;
         // Every MathML element is a box of its own. ::before and the like,
         // whose parent is the style of the same node, are not.
@@ -8330,7 +8339,7 @@ fn style_element(es: Es&, n: i64) {
 fn shared_key(es: const Es&, n: i64, parent: i64, inl: i64) -> i64 {
     if es.motion_values.len > 0 && motion_destination(es, parent) >= 0 { return -1; }
     if parent < 0 || es.hints.len > 0 || es.nodes[n].ns != 0 || es.scopes.len > es.ua_scopes ||
-        es.tops.len > 0 || es.forced_pseudo.count > 0 || (es.css_over.count > 0 && es.css_over.contains(n)) || es.mlist.len > 64 { return -1; }
+        es.styles[parent].math_depth != 0 || es.styles[parent].math_flags != 0 || es.tops.len > 0 || es.forced_pseudo.count > 0 || (es.css_over.count > 0 && es.css_over.contains(n)) || es.mlist.len > 64 { return -1; }
     for r in es.mroots { if r >= 0 && r != es.doc { return -1; } }
     for h in es.mhosts { if h >= 0 { return -1; } }
     var key: i64 = (((es.styles[parent].values as i64) + 1) * 31 + (es.nodes[n].name as i64)) & 0x7FFFFFFF;
@@ -11564,7 +11573,7 @@ recursive fn style_put(es: Es&, st: i64, p: i64, v: CVal) {
         if w == W_INITIAL || w == W_UNSET { es.cvals[at] = es.css_init[p]; if es.cvals[at].k == CV_LEN { es.cvals[at].a *= st_zoom(es, st); } return; }
         if css_reverts(w) { style_revert(es, st, p, w); return; }
         if p == X_ZOOM { es.cvals[at] = CVal { k: CV_NUM as u8, a: 1.0 }; return; }
-        if p == X_FONT_SIZE && w == W_MATH { let k = math_scale(es, st); es.cvals[at] = cv_px(es.fs_base * k); return; }
+        if p == X_FONT_SIZE && w == W_MATH { let k = math_scale(es, st); es.cvals[at] = cv_px((es.fs_base * k) as f32 as f64); return; }
         if p == X_FONT_SIZE { var x = style_font_kw(es, w); if w != W_LARGER && w != W_SMALLER { x *= st_zoom(es, st); } es.cvals[at] = cv_px(x); return; }
         if p == X_FONT_WEIGHT {
             var pw = 400.0;
@@ -11888,10 +11897,16 @@ fn style_math(es: Es&, st: i64, name: i64, text: i64) {
 fn math_scale(es: Es&, st: i64) -> f64 {
     let parent = es.styles[st].parent;
     if parent < 0 { return 1.0; }
-    let face = style_face(es, parent);
+    // The font says how much, once it is there.
+    es.font_unit_used = true;
+    let faces = style_face(es, parent);
+    math_want(es, faces);
+    let face = first_face(es, faces);
     var from = es.styles[parent].math_depth as i64;
     var to = es.styles[st].math_depth as i64;
     if from == to { return 1.0; }
+    // Beyond these there is nothing left to see, or no number for it.
+    if abs(to - from) > 2000 { return if to < from { 1.0e30 } else { 0.0 }; }
     let up = to < from;
     if up { let k = from; from = to; to = k; }
     var left = to - from;

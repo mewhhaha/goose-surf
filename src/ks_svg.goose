@@ -3,6 +3,7 @@
 import ks_draw;
 import ks_motion;
 import ks_svgtext;
+import ks_colour_glyph;
 
 // What fills a shape: k 0 nothing, 1 a colour, 2 a gradient, 3 a tiled pattern.
 struct Paint { k: i64, c: i64 = 0, g: Grad = Grad { k: 0, rep: false, x: 0.0, y: 0.0, dx: 1.0, dy: 1.0 }, flip: bool = false, pattern: i64 = -1, tile_w: i64 = 0, tile_h: i64 = 0 }

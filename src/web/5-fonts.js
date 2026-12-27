@@ -56,6 +56,7 @@ const fontDescriptor = (k, v) => {
     return out.join(', ');
   }
   const x = K.fontDescriptor(FONT_DESCRIPTORS[k][0], v);
+  if (k === 'style' && x === 'oblique 0deg') return 'normal';
   return x !== null && k === 'featureSettings' ? x.replace(/ on\b/g, '').replace(/ off\b/g, ' 0') : x;
 };
 // A face that is in use goes by other words from now on.

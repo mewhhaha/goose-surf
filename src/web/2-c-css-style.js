@@ -1008,6 +1008,7 @@ const kept = (el, p, pe, plain) => {
     } else if (!pe && from === el && d.inherited && hit[0] === p) { const up = el.parentElement; if (up) return get(up, p, ''); }
     if (hit[0] === 'all' && WIDEWORD.has(hit[1].trim())) text = hit[1].trim();
   }
+  if (p === 'text-orientation' && text === 'sideways-right') return 'sideways';
   if (p === 'text-combine-upright' && text && /\(/.test(text)) return 'none';
   if (hit && hit[0] === 'all' && /^revert/.test(text)) text = 'unset';
   if (text === 'unset' || text === 'revert' || text === 'revert-layer' || text === 'revert-rule') text = d.inherited ? 'inherit' : 'initial';

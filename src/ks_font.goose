@@ -121,6 +121,7 @@ fn face_parse(es: Es&, i: i64, at: i64, dir: i64) {
                 let fmt = fu16(es, sub);
                 if fmt == 4 && f.cmap < 0 { f.cmap = sub; }
                 if fmt == 12 && f.cmap12 < 0 { f.cmap12 = sub; }
+                if fmt == 14 && f.uvs == 0 { f.uvs = sub; }
             }
         }
         else if tag == 0x6b65726e { if fu16(es, off + 2) > 0 && fu16(es, off + 8) / 256 == 0 { face_kern(es, i, off + 4); } }   // kern
@@ -133,6 +134,7 @@ fn face_parse(es: Es&, i: i64, at: i64, dir: i64) {
         else if tag == 0x4d564152 { f.mvar = off; f.mvar_len = fu32(es, e + 12); }
         else if tag == 0x43424c43 { f.cblc = off; }
         else if tag == 0x43424454 { f.cbdt = off; }
+        else if tag == 0x47444546 { f.gdef = off; }
         else if tag == 0x434f4c52 { f.colr = off; }
         else if tag == 0x4350414c { f.cpal = off; }
         else if tag == 0x61766172 { f.avar = off; }
@@ -221,6 +223,7 @@ fn face_gid(es: Es&, face: i64, cp: i64) -> i64 {
     // Keep the nonbreaking character for layout even when the font
     // provides only the ordinary hyphen glyph.
     if g == 0 && cp == 0x2011 { g = face_lookup(es, face, 0x2010); }
+    if g == 0 && cp == 0xA0 { g = face_lookup(es, face, 32); }
     es.gids.insert(key, g);
     return g;
 }
@@ -255,6 +258,43 @@ fn face_lookup(es: const Es&, face: i64, cp: i64) -> i64 {
     let g = fu16(es, ro_at + ro + (cp - start) * 2);
     if g == 0 { return 0; }
     return (g + delta) % 65536;
+}
+// The glyph a face has for a character with a variation selector, or 0.
+fn face_varied(es: Es&, face: i64, cp: i64, selector: i64) -> i64 {
+    let at = es.faces[face].uvs;
+    if at == 0 { return 0; }
+    for i in fu32(es, at + 6) {
+        let e = at + 10 + i * 11;
+        if e + 11 > es.fdata.len { return 0; }
+        let s = (fu8(es, e) << 16) + fu16(es, e + 1);
+        if s < selector { continue; }
+        if s > selector { return 0; }
+        let usual = fu32(es, e + 3);
+        let own = fu32(es, e + 7);
+        if own > 0 {
+            var a: i64 = 0;
+            var z = min(fu32(es, at + own), (es.fdata.len - at - own) / 5);
+            while a < z {
+                let m = (a + z) / 2;
+                let q = at + own + 4 + m * 5;
+                let c = (fu8(es, q) << 16) + fu16(es, q + 1);
+                if c == cp { return fu16(es, q + 3); }
+                if c < cp { a = m + 1; } else { z = m; }
+            }
+        }
+        if usual > 0 {
+            var a: i64 = 0;
+            var z = min(fu32(es, at + usual), (es.fdata.len - at - usual) / 4);
+            while a < z {
+                let m = (a + z) / 2;
+                let q = at + usual + 4 + m * 4;
+                let c = (fu8(es, q) << 16) + fu16(es, q + 1);
+                if cp < c { z = m; } else if cp > c + fu8(es, q + 3) { a = m + 1; } else { return face_gid(es, face, cp); }
+            }
+        }
+        return 0;
+    }
+    return 0;
 }
 // Characters that only say something about others.
 fn is_unseen(cp: i64) -> bool {
@@ -348,8 +388,8 @@ fn char_adv(es: Es&, first: i64, cp: i64) -> f64 {
     return a;
 }
 // fontSlant in 5-fonts.js distinguishes upright (0), italic (1) and
-// oblique (2). With oblique-only, an italic request also excludes
-// oblique fallback. Ordinary synthesis:none still permits a real face.
+// oblique (2). With oblique-only, an italic request takes oblique faces only
+// when the family has no others.
 const STRICT_ITALIC: i64 = 3;
 const NO_FACE: f64 = 1.0e18;
 // Puts the page's fonts of a family that are nearest to a weight and style on
@@ -392,24 +432,26 @@ fn web_cost(w: const WebFont&, ask: FontAsk) -> f64 {
     if ask.width < w.wide_lo || ask.width > w.wide_hi {
         // Normal and narrower look for narrower ones first, the rest for wider.
         let near = if ask.width < w.wide_lo { w.wide_lo } else { w.wide_hi };
-        c += abs_f(near - ask.width) * 1.0e6;
-        if (near > ask.width) == (ask.width <= 100.0) { c += 1.0e12; }
+        c += abs_f(near - ask.width) * 1.0e10;
+        if (near > ask.width) == (ask.width <= 100.0) { c += 1.0e14; }
     }
-    if ask.slant == STRICT_ITALIC && w.slant == 2 { return NO_FACE; }
+    // Only the last choice for italics that oblique ones may not stand in for.
+    if ask.slant == STRICT_ITALIC && w.slant == 2 { return c + 1.0e16; }
+    var style = 0.0;
     let requested = if ask.slant == STRICT_ITALIC { 1 } else { ask.slant };
     if w.slant == 2 && requested != 1 {
         // Both are angles. A steep one looks for steeper ones first and a slight
         // one for slighter ones, and those that lean the other way come last.
         if ask.lean < w.lean_lo || ask.lean > w.lean_hi {
             let near = if ask.lean < w.lean_lo { w.lean_lo } else { w.lean_hi };
-            c += (if requested == 0 { 10000.0 } else { 5000.0 }) + abs_f(near - ask.lean) * 20.0;
-            if near * ask.lean < 0.0 || (ask.lean == 0.0 && near < 0.0) { c += 8000.0; }
-            else if (abs_f(near) > abs_f(ask.lean)) != (abs_f(ask.lean) >= LEAN) { c += 4000.0; }
+            style += (if requested == 0 { 10000.0 } else { 5000.0 }) + abs_f(near - ask.lean) * 20.0;
+            if near * ask.lean < 0.0 || (ask.lean == 0.0 && near < 0.0) { style += 8000.0; }
+            else if (abs_f(near) > abs_f(ask.lean)) != (abs_f(ask.lean) >= LEAN) { style += 4000.0; }
         }
     } else if requested != w.slant {
-        c += if w.slant == 2 || (requested == 2 && w.slant == 1) { 10000.0 } else { 20000.0 };
+        style += if w.slant == 2 || (requested == 2 && w.slant == 1) { 10000.0 } else { 20000.0 };
     }
-    return c;
+    return c + style * 1.0e4;
 }
 fn style_face(es: Es&, st: i64) -> i64 {
     var f = style_face_plain(es, st);
@@ -587,14 +629,39 @@ fn configured_face(es: Es&, family: i64, kind: i64) -> i64 {
     }
     return 8 + kind;
 }
+// Puts letters where a list of families has escapes for them.
+fn family_unescape(text: u8[>..]&) {
+    var to: i64 = 0;
+    var i: i64 = 0;
+    while i < text.len {
+        let c = text[i];
+        i += 1;
+        if c != '\\' || i >= text.len { text[to] = c; to += 1; continue; }
+        var code: i64 = 0;
+        var n: i64 = 0;
+        while i < text.len && n < 6 && css_hex(text[i] as i64) >= 0 { code = code * 16 + css_hex(text[i] as i64); i += 1; n += 1; }
+        if n == 0 { text[to] = text[i]; to += 1; i += 1; continue; }
+        if i < text.len && is_css_space(text[i] as i64) { i += 1; }
+        // An escape is longer than the bytes of what it stands for.
+        if code < 0x80 { text[to] = (if code == 0 { 63 } else { code }) as! u8; to += 1; }
+        else if code < 0x800 { text[to] = (0xC0 | code >> 6) as! u8; text[to + 1] = (0x80 | code & 63) as! u8; to += 2; }
+        else if code < 0x10000 { text[to] = (0xE0 | code >> 12) as! u8; text[to + 1] = (0x80 | (code >> 6) & 63) as! u8; text[to + 2] = (0x80 | code & 63) as! u8; to += 3; }
+        else if n >= 5 && code < 0x110000 { text[to] = (0xF0 | code >> 18) as! u8; text[to + 1] = (0x80 | (code >> 12) & 63) as! u8; text[to + 2] = (0x80 | (code >> 6) & 63) as! u8; text[to + 3] = (0x80 | code & 63) as! u8; to += 4; }
+    }
+    text.resize(to);
+}
 fn face_of_list(es: Es&, list: i64, ask: FontAsk, kind: i64) -> i64 {
     var text: u8[>..] = [];
     str_utf8(es, list, text);
+    family_unescape(text);
     for i in text.len { if text[i] >= 'A' && text[i] <= 'Z' { text[i] = text[i] + 32; } }
     var r: i64 = -1;
     let from = es.links.len;
     var i: i64 = 0;
-    while i < text.len && r < 0 {
+    // Families after the first of the system's own count too, if the page brings them.
+    var ends = -1;
+    var own = -1;
+    while i < text.len && (r < 0 || es.web_fonts.len > 0) {
         while i < text.len && (text[i] == ' ' || text[i] == ',') { i += 1; }
         if i >= text.len { break; }
         var quoted = false;
@@ -612,9 +679,15 @@ fn face_of_list(es: Es&, list: i64, ask: FontAsk, kind: i64) -> i64 {
             let is_gen = is_generic_family(text[i..z]);
             let generic = !quoted && is_gen;
             let was = es.links.len;
-            if !generic && es.web_fonts.len > 0 { let name = atom(es, text[i..z]); web_faces(es, name, ask); }
+            var brought = false;
+            if !generic && es.web_fonts.len > 0 {
+                let name = atom(es, text[i..z]);
+                web_faces(es, name, ask);
+                for w in es.web_fonts { if w.family == name && w.realm == es.shown { brought = true; break; } }
+            }
+            if es.links.len > was { ends = es.links.len; }
             // One of the page's own takes the place of any other of its name.
-            if !(quoted && is_gen) && !(es.links.len > was && !generic) {
+            if r < 0 && !(quoted && is_gen) && !brought {
                 r = family_word(text[i..z]);
                 if generic {
                     if r < 0 { r = 1; }
@@ -629,7 +702,16 @@ fn face_of_list(es: Es&, list: i64, ask: FontAsk, kind: i64) -> i64 {
         }
         while e < text.len && text[e] != ',' { e += 1; }
         i = e + 1;
+        if r >= 0 {
+            if es.web_fonts.len == 0 { break; }
+            if own < 0 {
+                own = configured_face(es, r, kind);
+                face_load(es, own);
+                es.links.push(FaceLink { face: own, at: 0, n: 0 });
+            }
+        }
     }
+    if ends >= 0 { es.links.resize(ends); } else { es.links.resize(from); }
     if r < 0 { r = es.generic_standard; }
     r = configured_face(es, r, kind);
     if es.links.len == from { face_load(es, r); return r; }
@@ -699,7 +781,8 @@ fn font_take(es: Es&, at: i64, index: i64) -> i64 {
     if f.hmtx == 0 || f.upem <= 0.0 || (f.cmap < 0 && f.cmap12 < 0) { return -1; }
     if f.gsub > 0 {
         let n = es.looks.len;
-        find_lookups(es, f.gsub, "ligarligclig", 4, 7);
+        // Emoji fonts put their sequences together as one letter.
+        find_lookups(es, f.gsub, if f.cblc > 0 || f.colr > 0 { "ligarligcligccmp" } else { "ligarligclig" }, 4, 7);
         es.faces[i].ligs_at = n;
         es.faces[i].ligs_n = es.looks.len - n;
         let vert = es.looks.len;
@@ -730,6 +813,8 @@ fn has_sub(b: const u8[:], s: const u8[:]) -> bool {
 }
 fn family_word(w: const u8[:]) -> i64 {
     if w.len > 8 && has_sub(w[0..8], "-webkit-") { return -1; }
+    // Names of a system's own and of one style of a family aren't families.
+    if w.len > 0 && w[0] == '.' || w.len > 5 && has_sub(w[w.len - 5..], "-bold") { return -1; }
     if has_sub(w, "mono") || has_sub(w, "courier") || has_sub(w, "consol") || has_sub(w, "menlo") { return 2; }
     if has_sub(w, "sans") || has_sub(w, "arial") || has_sub(w, "helvetica") || has_sub(w, "system-ui") || has_sub(w, "ui-rounded") || has_sub(w, "verdana") || has_sub(w, "tahoma") || has_sub(w, "segoe") || has_sub(w, "roboto") || has_sub(w, "inter") || has_sub(w, "apple-system") { return 0; }
     if has_sub(w, "serif") || has_sub(w, "times") || has_sub(w, "georgia") { return 1; }
