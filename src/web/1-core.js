@@ -544,7 +544,7 @@ const callHandler = (t, ev, fn) => {
       if (r !== undefined && r !== null && Object.prototype.toString.call(ev) === '[object BeforeUnloadEvent]') { e.prevented = true; if (!e.returns) e.returns = str(r); }
     }
     else if (r === false) ev.preventDefault();
-  } catch (x) { report(x); }
+  } catch (x) { e.threw = true; report(x); }
 };
 // The first argument gives incumbent() a fallback at this callback
 // boundary. It is independent of the realm used for exception reporting.
@@ -561,7 +561,7 @@ K.invokeListener = (registrant, t, ev, cb, isHandler, inShadow) => {
           if (typeof f !== 'function') throw new TypeError("Failed to execute 'handleEvent' on 'EventListener': The object is not callable.");
           f.call(cb, ev);
         }
-      } catch (x) { report(x); }
+      } catch (x) { ev[EV].threw = true; report(x); }
     }
   } finally {
     // Finish a standalone listener's queued jobs while its event is

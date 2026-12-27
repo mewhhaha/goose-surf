@@ -118,7 +118,7 @@ const serialize = (value, transfer = [], what = '', forStorage = false) => {
         return;
       }
       case CLS.buffer: {
-        if ($.bufferInfo(v, 1)) { if (!G.crossOriginIsolated) notCloned('A SharedArrayBuffer could not be cloned.'); put(['H', v]); return; }
+        if ($.bufferInfo(v, 1)) { if (!G.crossOriginIsolated || forStorage) notCloned('A SharedArrayBuffer could not be cloned.'); put(['H', v]); return; }
         if ($.bufferInfo(v, 0)) notCloned('An ArrayBuffer is detached and could not be cloned.');
         put(['Y', cloneBuffer(v)]);
         return;

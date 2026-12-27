@@ -794,6 +794,8 @@ fn web_init(es: Es&) {
     web_fn(es, o, "scrollStates", 1700);
     web_fn(es, o, "scrolled", 1701);
     web_fn(es, o, "anchorShift", 1702);
+    web_fn(es, o, "lastJob", 1703);
+    web_fn(es, o, "isProxy", 1704);
     web_fn(es, o, "byId", 1689);
     web_fn(es, o, "media", 1457);
     web_fn(es, o, "motion", 1476);
@@ -2875,7 +2877,12 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         touch_shown(es);
         return v_bool(true), true;
     }
-    if id == 1702 { 
+    if id == 1703 { // lastJob(f): calls f when no other microtask is left
+        enqueue(es, Job { kind: JOB_CALLBACK, trace: es.async_current, a: a0, b: v_undef(), c: v_undef(), d: 1 });
+        return v_undef(), true;
+    }
+    if id == 1704 { return v_bool(a0.k == VK_OBJ && es.objs[a0.r].cls == OC_PROXY), true; }
+    if id == 1702 {
         let n = node_of(es, a0);
         if n >= 0 { return anchor_px_last(es, n, a1), true; }
         return anchor_shift(es, a0.k != VK_UNDEF), true;

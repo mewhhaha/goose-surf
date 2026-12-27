@@ -2079,6 +2079,12 @@ recursive fn run_microtasks(es: Es&) {
         }
         let j = es.jobs[es.job_head];
         es.job_head += 1;
+        // A last job waits until no other is left.
+        if j.kind == JOB_CALLBACK && j.d == 1 {
+            var others = false;
+            for i in es.job_head..es.jobs.len { if es.jobs[i].kind != JOB_CALLBACK || es.jobs[i].d != 1 { others = true; break; } }
+            if others { es.jobs.push(j); continue; }
+        }
         es.async_current = j.trace;
         run_job(es, j);
         if es.job_head == es.jobs.len { es.jobs.clear(); es.job_head = 0; }
