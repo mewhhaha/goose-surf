@@ -45,15 +45,15 @@ fn has_regions(es: const Es&, gsub: i64) -> bool {
     for k in 1..REGION_TAGS.len { if region_system(es, gsub, k) >= 0 { return true; } }
     return false;
 }
-// Adds the lookups that give a region its own shapes.
-fn region_lookups(es: Es&, gsub: i64, region: i64) {
+// Adds the lookups of a feature that a region has: `locl` gives it its own shapes.
+fn region_lookups(es: Es&, gsub: i64, region: i64, tag: i64) {
     let sys = region_system(es, gsub, region);
     if sys < 0 { return; }
     let feats = gsub + fu16(es, gsub + 6);
     let list = gsub + fu16(es, gsub + 8);
     for i in fu16(es, sys + 4) {
         let e = feats + 2 + fu16(es, sys + 6 + i * 2) * 6;
-        if fu32(es, e) != 0x6C6F636C { continue; }
+        if fu32(es, e) != tag { continue; }
         let f = feats + fu16(es, e + 4);
         if es.looks.len > MANY_LOOKUPS * 64 { return; }
         for j in min(fu16(es, f + 2), MANY_LOOKUPS) {
@@ -440,10 +440,13 @@ recursive fn face_variant(es: Es&, face: i64, spec: i64) -> i64 {
             find_lookups(es, f.gsub, ligs[..], 4, 7, f.at_axes);
             f.ligs_n = es.looks.len - f.ligs_at;
             f.subs_at = es.looks.len;
-            if region > 0 { region_lookups(es, f.gsub, region); }
+            if region > 0 { region_lookups(es, f.gsub, region, 0x6C6F636C); }
             if f.at_axes >= 0 { for t in "rvrn" { subs.push(t); } picks.push(1); }
             if subs.len > 0 { find_lookups(es, f.gsub, subs[..], 1, 7, f.at_axes, picks[..]); }
             f.subs_n = es.looks.len - f.subs_at;
+            let vert = es.looks.len;
+            if region > 0 { region_lookups(es, f.gsub, region, 0x76657274); }
+            if es.looks.len > vert { f.vert_at = vert; f.vert_n = es.looks.len - vert; }
         }
     }
     f.varied = true;

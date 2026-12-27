@@ -129,14 +129,18 @@ fn vertical_kind(c: i64) -> i64 {
     }
     return 0;
 }
-fn vertical_glyph(es: const Es&, shown: i64, g: i64, c: i64, orient: i64) -> i64, bool {
+// `at`: where its text starts, for a glyph that isn't its character's usual one (c < 0).
+fn vertical_glyph(es: const Es&, shown: i64, g: i64, c0: i64, orient: i64, at: i64 = -1) -> i64, bool {
     if orient < 0 { return g, false; }
     let f = es.faces[shown];
+    var c = c0;
+    if c < 0 && at >= 0 { let own, _n = char_at(es.ltext[..], at); c = own; }
     let how = if orient > 0 || f.cblc > 0 { 1 } else { vertical_kind(c) };
     if how == 0 { return g, false; }
     if f.vert_n > 0 {
         let alt = glyph_substitute(es, f.vert_at, f.vert_n, g);
-        if alt != g { return alt, true; }
+        // A font with vertical forms but none for this one has it upright.
+        return alt, true;
     }
     return g, how == 1;
 }
@@ -305,7 +309,7 @@ fn mixed_width(es: Es&, face: i64, fs: f64, sp: f64, lo: i64, n: i64) -> f64 {
     var w = 0.0;
     while at < lo + n {
         let shown, g, used, c = next_glyph(es, face, at, lo + n, sp == 0.0);
-        let id, vertical = vertical_glyph(es, shown, g, c, 0);
+        let id, vertical = vertical_glyph(es, shown, g, c, 0, at);
         if vertical {
             if at > run { w += text_width(es, face, fs, sp, run, at - run); }
             w += upright_advance(es, shown, id, fs) + letter_gap(es, lo, at, at + used, lo + n, sp);

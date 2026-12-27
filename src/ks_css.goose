@@ -3582,6 +3582,9 @@ fn css_namespace(es: Es&, lo: i64, hi: i64) {
     else if str_eq_ascii(es, uri, "http://www.w3.org/2000/svg") { ns = 1; }
     else if str_eq_ascii(es, uri, "http://www.w3.org/1998/Math/MathML") { ns = 2; }
     else if es.strs[uri].len == 0 { ns = 3; }
+    else if str_eq_ascii(es, uri, "http://www.w3.org/1999/xlink") { ns = 4; }
+    else if str_eq_ascii(es, uri, "http://www.w3.org/XML/1998/namespace") { ns = 5; }
+    else if str_eq_ascii(es, uri, "http://www.w3.org/2000/xmlns/") { ns = 6; }
     else { ns = ns_index(es, uri); }
     if prefix < 0 { es.sel_ns_any = ns; }
     else { es.sel_ns.push(prefix); es.sel_ns.push(ns); }

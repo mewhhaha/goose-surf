@@ -27,7 +27,7 @@ const SK_STATE: i64 = 18;   // a state of a custom element
 const SK_VT: i64 = 15;      // of a view transition pseudo-element: a name, a class, or :only-child
 // Flags of an attribute selector; its name as written is above them.
 const AS_FOLD: i64 = 1;
-const AS_ANY: i64 = 2;      // in any namespace
+const AS_ANY: i64 = 2;      // in a namespace: its number plus one is above the operator, 0 for any
 const AS_HTML: i64 = 4;     // HTML folds this attribute's value
 
 const PS_ROOT: i64 = 1; const PS_EMPTY: i64 = 2; const PS_CHECKED: i64 = 3; const PS_DISABLED: i64 = 4;
@@ -864,6 +864,7 @@ recursive fn sel_parse_complex(es: Es&, sp: SelP&, nested: bool, relative: bool)
                 sp.pos += 1;
                 sp_ws(es, sp);
                 var flags = 0;
+                var space: i64 = -1;
                 if sp_unit(es, sp, 0) == '*' {
                     if sp_unit(es, sp, 1) != '|' { sp.err = true; return -1; }
                     sp.pos += 2;
@@ -875,8 +876,10 @@ recursive fn sel_parse_complex(es: Es&, sp: SelP&, nested: bool, relative: bool)
                 if sp_unit(es, sp, 0) == '|' && sp_unit(es, sp, 1) != '=' {
                     sp.pos = from;
                     let pre = sp_ident(es, sp, false);
-                    if sp_prefix(es, pre) < 0 { sp.err = true; return -1; }
-                    flags = AS_ANY;
+                    space = sp_prefix(es, pre);
+                    if space < 0 { sp.err = true; return -1; }
+                    // Without a namespace is what no prefix means too.
+                    if space != 3 { flags = AS_ANY; }
                     sp.pos += 1;
                     from = sp.pos;
                     nm = sp_ident(es, sp, true);
@@ -912,7 +915,9 @@ recursive fn sel_parse_complex(es: Es&, sp: SelP&, nested: bool, relative: bool)
                     if close >= 0 && close != ']' { sp.err = true; return -1; }
                     if close >= 0 { sp.pos += 1; }
                 }
-                sp_simple(es, SK_ATTR, nm, op, val, flags + orig * 256);
+                // Attributes number XHTML's namespace 3.
+                if space == 0 { space = 3; }
+                sp_simple(es, SK_ATTR, nm, if (flags & AS_ANY) != 0 { op + (space + 1) * 256 } else { op }, val, flags + orig * 256);
                 spec += 1000;
             }
             else if u == '&' { sp.pos += 1; sp_simple(es, SK_PSEUDO, PS_SCOPE, 0, 0, 0); }
@@ -1450,7 +1455,7 @@ fn sel_attr(es: const Es&, n: i64, lower: i64, op: i64, val: i64, d: i64) -> boo
         if (d & AS_ANY) != 0 {
             var lo = es.attrs[a].local;
             if lo < 0 { lo = es.attrs[a].name; }
-            if lo == name && attr_matches(es, es.attrs[a].val, op, val, ci) { return true; }
+            if lo == name && (op < 256 || es.attrs[a].ns == op / 256 - 1) && attr_matches(es, es.attrs[a].val, op & 255, val, ci) { return true; }
         } else if es.attrs[a].name == name && es.attrs[a].ns == 0 { return attr_matches(es, es.attrs[a].val, op, val, ci); }
         a = es.attrs[a].next;
     }

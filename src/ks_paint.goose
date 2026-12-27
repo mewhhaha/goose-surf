@@ -1171,7 +1171,7 @@ fn draw_emphasis(es: Es&, st: i64, box: i64, lo: i64, n: i64, x: f64, y: f64, co
         var start = pen;
         while i < stop {
             let shown, orig, used, c = next_glyph(es, face, i, end, false);
-            let g, upright = vertical_glyph(es, shown, orig, c, orient);
+            let g, upright = vertical_glyph(es, shown, orig, c, orient, i);
             if !upright && prev >= 0 && pf == shown { pen += pair_px(es, shown, prev, g, fs); }
             pf = shown;
             prev = if upright { -1 } else { g };
@@ -1443,8 +1443,8 @@ recursive fn draw_glyph_run(es: Es&, st: i64, lo: i64, n: i64, x: f64, y: f64, c
     var i: i64 = 0;
     while i < n {
         let shown, orig, used, c = next_glyph(es, face, lo + i, lo + n, orient <= 0 && sp == 0.0);
+        let g, upright = vertical_glyph(es, shown, orig, c, orient, lo + i);
         i += used;
-        let g, upright = vertical_glyph(es, shown, orig, c, orient);
         if !upright && prev >= 0 && pf == shown { pen += pair_px(es, shown, prev, g, fs); }
         if !is_unseen(c) { prev = if upright { -1 } else { g }; pf = shown; }
         var by = base;

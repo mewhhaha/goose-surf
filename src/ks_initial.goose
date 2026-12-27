@@ -68,7 +68,7 @@ fn letter_ink(es: Es&, st: i64, s: i64, n: i64, ink: LetterInk&) {
         let from = i;
         i += used;
         if is_unseen(c) { continue; }
-        let id, upright = vertical_glyph(es, shown, g, c, orient);
+        let id, upright = vertical_glyph(es, shown, g, c, orient, s + from);
         let k = fs / es.faces[shown].upem;
         let x0, x1, y0, y1 = math_ink(es, shown, if upright { id } else { g });
         let empty = x0 == x1 && y0 == y1;

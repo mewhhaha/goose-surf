@@ -12,6 +12,24 @@ const LBW_ANYWHERE = 64;
 const LBW_SPACES = 128;    // white-space: break-spaces
 // Halves of flags that end there: an odd or even number, if it's known.
 const LBW_ODD = 256; const LBW_EVEN = 512;
+// Does a box's text have marks that Chinese breaks lines beside in its own way?
+var marks_text: i64 = -1;
+var marks_from: i64 = -1;
+var marks_there = false;
+fn own_marks(es: const Es&, b: i64) -> bool {
+    let t = es.boxes[b].txt;
+    if t < 0 { return true; }
+    let s = es.strs[t];
+    if t == marks_text && s.start == marks_from { return marks_there; }
+    marks_text = t;
+    marks_from = s.start;
+    marks_there = false;
+    for i in s.len {
+        let c = es.units[s.start + i];
+        if c >= 0x201C && (c <= 0x201D || c == 0x301C || c == 0x30A0) { marks_there = true; break; }
+    }
+    return marks_there;
+}
 fn break_ways(es: Es&, b: i64, st: i64) -> i64 {
     var ways: i64 = 0;
     let how = s_kw(es, st, X_LINE_BREAK);
@@ -19,6 +37,8 @@ fn break_ways(es: Es&, b: i64, st: i64) -> i64 {
     else if how == W_LOOSE { ways = LBW_LOOSE; }
     else if how == W_NORMAL { ways = LBW_NORMAL; }
     if (ways == LBW_LOOSE || ways == LBW_NORMAL) && cjk_lang(es, b) { ways |= LBW_CJ; }
+    // Chinese is normal by itself.
+    else if ways == 0 && how == W_AUTO && own_marks(es, b) && box_chinese(es, b) >= 0 { ways = LBW_CJ; }
     let word = s_kw(es, st, X_WORD_BREAK);
     if word == W_BREAK_ALL { ways |= LBW_ALL; } else if word == W_KEEP_ALL { ways |= LBW_KEEP; }
     if how == W_ANYWHERE { ways |= LBW_ANYWHERE; }
