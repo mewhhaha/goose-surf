@@ -584,16 +584,19 @@ const withImports = (text, base, seen, done, got) => {
     last = to;
     const at = parts.push('') - 1;
     let url, cond = when;
+    if (!raw) continue; // not the page itself
     try { url = new URL(raw, base).href; } catch { continue; }
     if (seen.includes(url) || seen.length > 20) continue;
     const open = [], layer = /^layer(?:\(\s*([^)]*?)\s*\))?(?=\s|$)/i.exec(cond);
-    if (layer) { open.push(`@layer ${layer[1] || ''}`); cond = cond.slice(layer[0].length).trim(); }
+    if (layer) cond = cond.slice(layer[0].length).trim();
     const sup = /^supports\(((?:[^()]|\([^()]*\))*)\)/i.exec(cond);
     if (sup) { open.push(`@supports (${sup[1]})`); cond = cond.slice(sup[0].length).trim(); }
     if (cond) open.push(`@media ${cond}`);
+    // Innermost: a sheet that doesn't apply makes no layer.
+    if (layer) open.push(`@layer ${layer[1] || ''}`);
     left++;
     loadURL({ kind: 'stylesheet', url, method: 'GET', headers: [], body: null, ...options }, r => {
-      if (r.error || r.status >= 400 || !sentAsSheet(r)) { part(); return; }
+      if (r.error || r.status >= 400 || !sentAsSheet(r)) { if (layer) imports.set(at, [[open.map(o => o + ' {').join('') + '}'.repeat(open.length), base]]); part(); return; }
       if (got) got.set(url, absoluteURLs(r.body || '', r.url || url));
       const source = r.url || url;
       withImports(r.body || '', source, [...seen, url], (t, chunks) => {

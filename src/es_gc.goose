@@ -2117,6 +2117,8 @@ fn gc_dom(es: Es&) {
         if es.vt_types.count > 0 { es.vt_types.remove(i); }
         if es.vt_sized.count > 0 { es.vt_sized.remove(i); }
         if es.cq_tried.count > 0 { es.cq_tried.remove(i); }
+        if es.rolls.count > 0 { es.rolls.remove(i); }
+        if es.roll_ways.count > 0 { es.roll_ways.remove(i); }
         if es.try_last.count > 0 {
             for part in 0..MOTION_PARTS { es.try_last.remove(motion_key(i, part)); }
         }

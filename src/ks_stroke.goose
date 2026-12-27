@@ -60,7 +60,7 @@ fn text_stroke(es: Es&, st: i64) -> TextStroke {
             let w = if t.s == W_THIN { 1.0 } else if t.s == W_MEDIUM { 3.0 } else if t.s == W_THICK { 5.0 } else { 0.0 };
             if w > 0.0 { r.w = w * st_zoom(es, st); break; }
         } else if t.t == VT_DIM || t.t == VT_NUM || t.t == VT_FUNC && css_is_math(es, t.s) {
-            r.w = max(0.0, css_calc_tok(es, t, fs, 0.0));
+            r.w = max(0.0, css_calc_tok(es, t, fs, 0.0)) * st_zoom(es, st) / st_zoom(es, owner);
             break;
         }
     }

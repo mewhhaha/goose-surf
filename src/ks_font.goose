@@ -356,9 +356,9 @@ fn ascii_prepare(es: Es&, face: i64) -> bool {
 // Use the same pixel advance for layout spaces and ch units as for
 // individually shaped glyphs, including web fonts with integer advances.
 fn metric_advance(es: Es&, face: i64, cp: i64, size: f64) -> f64 {
-    let w = char_adv(es, face, cp) * size;
-    if face >= BUILTIN_FACES && es.faces[face_for(es,face,cp)].whole { return floor(w + 0.5); }
-    return w;
+    let em = char_adv(es, face, cp);
+    if face >= BUILTIN_FACES && es.faces[face_for(es,face,cp)].whole { return floor(em * floor(size + 0.5) + 0.5); }
+    return em * size;
 }
 // Advance of a character in em units.
 fn char_adv(es: Es&, first: i64, cp: i64) -> f64 {
@@ -437,9 +437,7 @@ fn web_cost(w: const WebFont&, ask: FontAsk) -> f64 {
     }
     // Only the last choice for italics that oblique ones may not stand in for.
     if ask.slant == STRICT_ITALIC && w.slant == 2 { return c + 1.0e16; }
-    // The rank comes first: wtime v0.18.58 can lose a sum that waits for a call.
-    let rank = style_rank(w, ask) * 1.0e4;
-    return rank + c;
+    return c + style_rank(w, ask) * 1.0e4;
 }
 // How far the style of a page's font is from the wanted one: 0 to 40,000.
 fn style_rank(w: const WebFont&, ask: FontAsk) -> f64 {

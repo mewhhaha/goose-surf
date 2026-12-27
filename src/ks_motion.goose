@@ -38,7 +38,7 @@ fn motion_part(es: Es&, st: i64, what: i64) -> i64, i64 {
     let name = if what == MO_PATH { W_OFFSET_PATH } else if what == MO_DISTANCE { W_OFFSET_DISTANCE } else if what == MO_ROTATE { W_OFFSET_ROTATE }
         else if what == MO_ANCHOR { W_OFFSET_ANCHOR } else { W_OFFSET_POSITION };
     let at = es.vt.len;
-    let v, _owner = style_kept(es, es.cvars[..], es.styles[..], st, [name, W_OFFSET], false, false);
+    let v = kept_place(es, st, [name, W_OFFSET], false);
     if v < 0 || es.cvars[v].val < 0 { return at, at; }
     let s = es.strs[es.cvars[v].val];
     css_tokens(es, s.start, s.start + s.len);

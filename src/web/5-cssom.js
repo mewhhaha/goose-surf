@@ -3,7 +3,7 @@
 // first asks for them; when the page changes them, their text becomes the
 // sheet's text.
 
-const { SELECT, supportsText, CSSStyleSheet, sheetOf, styleSheetsOf, syncAdopted, giveText, lowered, inspectSheets, scanBodyOffsets, statements } = (() => {
+const { SELECT, supportsText, CSSStyleSheet, sheetOf, styleSheetsOf, syncAdopted, giveText, lowered, inspectSheets, scanBodyOffsets, statements, propertySyntax, initialFits } = (() => {
 // ---------------------------------------------------------- selectors
 const SELECT = (() => {
 const { tokenize, idText, strText, rawText, splitComma, low } = CSSV;
@@ -43,7 +43,7 @@ const compound = (T, i, o) => {
       if (isC(t, '|')) { ns = ''; name = T[++i]; } else if (isC(T[i + 1], '|') && !T[i + 1].w && T[i + 2] && !T[i + 2].w && (T[i + 2].t === 'i' || isC(T[i + 2], '*'))) { ns = t.t === 'i' ? idText(t.v) : '*'; name = T[i + 2]; i += 2; }
       if (name.t !== 'i' && !isC(name, '*')) return null;
       if (ns !== null && ns !== '' && ns !== '*' && !(o.ns && o.ns.has(T[i - 2].v))) return null;
-      const v = name.t === 'i' ? idText(name.v) : '*', pre = ns === null ? '' : ns === '*' && !(o.ns && o.ns.has('')) ? '' : ns + '|';
+      const v = name.t === 'i' ? idText(name.v) : '*', pre = ns === null ? '' : ns === '*' && !(o.ns && o.ns.has('')) ? '' : ns !== '' && ns !== '*' && o.ns.has('') && o.ns.get('') === o.ns.get(T[i - 2].v) ? '' : ns + '|';
       if (v === '*' && pre === '') star = '*'; else s += pre + v;
       n++; i++;
       continue;
@@ -67,7 +67,7 @@ const compound = (T, i, o) => {
             : pe.startsWith('::picker(') ? /^::(picker\(|before|after|marker|placeholder|backdrop|first-line|first-letter|selection|target-text|spelling-error|grammar-error|search-text|highlight\()/.test(p)
             : (pe === '::before' || pe === '::after') ? (p === '::marker' || p === '::column')
             : (pe === '::column' || pe === '::before::column' || pe === '::after::column') ? p === '::scroll-marker'
-            : pe === '::details-content' ? (p === '::before' || p === '::after')
+            : pe === '::details-content' ? /^::(before|after|first-line|first-letter|marker)$/.test(p)
             : false;
           if (!okPair) return null;
         }
@@ -126,6 +126,7 @@ const AFTER_PE = (pe, l) => {
   if (n === 'search-text') return l === 'current' || l === 'not';
   if (/^scroll-(marker|button)/.test(n)) return /^(hover|active|focus|focus-visible|focus-within|enabled|disabled|target-current|target-before|target-after)$/.test(l);
   if (n === 'picker' && l === 'popover-open') return false;
+  if (n === 'details-content' && /^(lang|dir)$/.test(l)) return true;
   return /^(-webkit-.*|file-selector-button|placeholder|details-content|picker|picker-icon|checkmark|cue)$/.test(n) && /^(hover|active|focus|focus-visible|focus-within|enabled|disabled|state|window-inactive|horizontal|vertical|is|where|not|past|future|popover-open|open)$/.test(l);
 };
 const pseudoClass = (c, o, pe) => {
@@ -163,9 +164,11 @@ const complex = (T, o) => {
     if (t.t === 'c' && '>+~'.includes(t.v)) { s += ` ${t.v} `; i++; if (i >= T.length) return null; } else if (t.w) s += ' '; else return null;
   }
 };
+const names = T => T.some(t => isC(t, '&') || (t.a && names(t.a)));
 const list = (T, o) => {
   const out = [];
-  for (const p of splitComma(T)) { const s = complex(p, o); if (s === null) return null; out.push(s); }
+  // Right in a style rule a selector that doesn't say \`&\` starts with one.
+  for (const p of splitComma(T)) { const s = complex(p, o); if (s === null) return null; out.push(o.under && (!names(p) || (p[0].t === 'c' && '>+~'.includes(p[0].v))) ? `& ${s}` : s); }
   return out.join(', ');
 };
 const forgiving = (T, o) => { if (!T.length) return ''; return splitComma(T).map(p => complex(p, o)).filter(s => s !== null).join(', '); };
@@ -179,11 +182,13 @@ return {
 // --------------------------------------------------- media and supports
 const mediaQuery = T => {
   const IS = (t, w) => t && t.t === 'i' && t.l === w;
-  const value = V => { let o = ''; V.forEach((t, i) => { const s = t.t === 'i' ? t.l : t.t === 'f' ? (t.l === 'random' ? CSSV.tokText(t) : CSSV.numeric(t, 'length') || CSSV.numeric(t, 'number') || CSSV.tokText(t)) : CSSV.tokText(t); o += s === '/' ? ' / ' : i && o && !o.endsWith(' ') ? ' ' + s : s; }); return o; };
+  const value = V => { let o = ''; V.forEach((t, i) => { const s = t.t === 'i' ? t.l : t.t === 'f' ? (t.l === 'random' ? CSSV.tokText(t) : CSSV.numeric(t, 'length') || CSSV.numeric(t, 'number') || CSSV.numeric(t, 'resolution') || CSSV.tokText(t)) : CSSV.tokText(t); o += s === '/' ? ' / ' : i && o && !o.endsWith(' ') ? ' ' + s : s; }); return o; };
   const feature = A => {
     const colon = A.findIndex(t => t.t === 'c' && t.v === ':');
-    if (colon === 1 && A[0].t === 'i' && A.length > 2) return `(${A[0].l}: ${value(A.slice(2))})`;
-    if (A.length === 1 && A[0].t === 'i') return `(${A[0].l})`;
+    const called = t => CSSV.idText(t.v.startsWith('--') ? t.v : t.l);
+    // A slash between words is no ratio, and nothing else that is known.
+    if (colon === 1 && A[0].t === 'i' && A.length > 2) return A.some(t => t.t === 'c' && t.v === '/') && A.some((t, i) => i > 1 && t.t === 'i') ? null : `(${called(A[0])}: ${value(A.slice(2))})`;
+    if (A.length === 1 && A[0].t === 'i') return `(${called(A[0])})`;
     if (A.some(t => t.t === 'c' && '<>='.includes(t.v))) { let o = '', op = ''; const parts = []; let cur = []; for (let i = 0; i < A.length; i++) { const t = A[i]; if (t.t === 'c' && '<>='.includes(t.v)) { op = t.v; if (A[i + 1] && A[i + 1].t === 'c' && A[i + 1].v === '=' && !A[i + 1].w && t.v !== '=') { op += '='; i++; } parts.push(value(cur), op); cur = []; } else cur.push(t); } parts.push(value(cur)); if (parts.includes('')) return null; return `(${parts.join(' ')})`; }
     return null;
   };
@@ -241,6 +246,13 @@ const indexed = (o, items) => new Proxy(o, {
   getOwnPropertyDescriptor(t, k) { const i = indexKey(k), l = i >= 0 ? items() : null; return l ? (i < l.length ? { value: l[i], enumerable: true, configurable: true, writable: false } : undefined) : Reflect.getOwnPropertyDescriptor(t, k); },
 });
 const mediaList = (text, changed) => { let l = mediaQueries(text); const o = Object.create(MediaList.prototype); hide(o, ML, { get: () => l, set(v) { l = v; if (changed) changed(); } }); return indexed(o, () => l); };
+// A condition as it is written, but for at-rule(), which says only a name.
+const supportsWritten = (T, written) => {
+  let out = '', at = 0;
+  const walk = A => { for (const t of A) if (t.t === 'f' && t.l === 'at-rule') { out += written.slice(at, t.s) + CSSV.tokText(t); at = t.e; } else if (t.t === '(') walk(t.a); };
+  walk(T);
+  return out + written.slice(at);
+};
 // CSS.supports(condition)
 const ODD_PSEUDO = /::-webkit-(?!(?:scrollbar|slider|file-upload-button|inner-spin-button|outer-spin-button|calendar-picker-indicator|search|details-marker|progress|meter|input-placeholder|resizer|media|datetime|date-and-time|color-swatch|textfield|text-fill|clear-button|box))/i;
 const supportsText = (text, rule) => {
@@ -261,14 +273,14 @@ const supportsText = (text, rule) => {
   };
   const one = t => {
     if (!t) return null;
-    if (t.t === '(') { if (!t.a.length) return null; const d = decl(t.a); return d === null ? (t.a[0].t === '(' || t.a[0].t === 'f' || IS(t.a[0], 'not') ? cond(t.a) : false) : d; }
+    if (t.t === '(') { if (!t.a.length) return false; const d = decl(t.a); return d === null ? (t.a[0].t === '(' || t.a[0].t === 'f' || IS(t.a[0], 'not') ? cond(t.a) ?? false : false) : d; }
     if (t.t !== 'f') return null;
     if (t.l === 'selector') { const s = t.a.length ? src(t.a) : ''; if (ODD_PSEUDO.test(s)) return false; const q = /([-\w]+)\|[-\w*]/.exec(s.replace(/\[[^\]]*\]/g, '')); if (q && !(typeof rule === 'string' && new RegExp(`@namespace\\s+${q[1]}\\s`, 'i').test(rule))) return false; if (q) return true; }
     if (t.l === 'selector') return t.a.length ? SELECT.text(src(t.a).replace(/:(is|where)\(/gi, ":not(")) !== null && !t.a.some(x => x.t === 'c' && x.v === ',' ) : false;
     if (t.l === 'font-tech') return t.a.length === 1 && /^(features-opentype|color-colrv0|variations|color-svg|features-aat)$/.test(t.a[0].l);
     if (t.l === 'font-format') return t.a.length === 1 && /^(opentype|truetype|woff)$/.test(t.a[0].l);
-    if (t.l === 'named-feature') return t.a.length === 1 && t.a[0].t === 'i' && t.a[0].l === 'single-axis-scroll-container';
-    if (t.l === 'at-rule') return t.a.length >= 1 && t.a[0].t === '@' && /^(media|supports|import|font-face|keyframes|layer|namespace|page|container|property|function)$/.test(t.a[0].l);
+    if (t.l === 'named-feature') return t.a.length === 1 && t.a[0].t === 'i' && /^(single-axis-scroll-container|anchor-position-follows-transforms)$/.test(t.a[0].l);
+    if (t.l === 'at-rule') return t.a.length === 1 && t.a[0].t === '@' && /^(media|supports|import|font-face|keyframes|layer|namespace|page|container|property|function|counter-style|font-feature-values|font-palette-values|swash|styleset|stylistic|character-variant|annotation|ornaments|starting-style|scope|position-try|view-transition)$/.test(t.a[0].l);
     return false;
   };
   const cond = T => {
@@ -312,7 +324,7 @@ for (const k in TYPES) for (const o of [CSSRule, CSSRule.prototype]) Object.defi
 tag(CSSRule, 'CSSRule');
 const sheetOfRule = r => { let u = r; while (u[RU].parent) u = u[RU].parent; return u[RU].gone ? null : u[RU].sheet; };
 const ruleChanged = r => { const s = sheetOfRule(r); if (s) sheetChanged(s); };
-const block = (head, lines) => (lines.length ? `${head} {\n${lines.map(l => '  ' + l.replace(/\n/g, '\n  ')).join('\n')}\n}` : `${head} {\n}`);
+const block = (head, lines) => (lines.length ? `${head} {\n${lines.map(l => '  ' + l).join('\n')}\n}` : `${head} {\n}`);
 const inserting = (rules, text, i, make) => {
   if (i > rules.length) fail('IndexSizeError', `Failed to execute 'insertRule': The index provided (${i}) is larger than the maximum index (${rules.length}).`);
   const r = make(str(text));
@@ -320,15 +332,17 @@ const inserting = (rules, text, i, make) => {
   rules.splice(i, 0, r);
   return i;
 };
-const deleting = (rules, i) => { if (i >= rules.length) fail('IndexSizeError', `Failed to execute 'deleteRule': The index provided (${i}) is larger than the maximum index (${rules.length - 1}).`); hide(rules[i], RU, { ...rules[i][RU], gone: true, parent: null }); rules.splice(i, 1); };
-const groupOf = { get cssRules() { const d = this[RU]; return d.list || (d.list = cssRulesOf(() => d.rules)); }, insertRule(t, i = 0) { need(1, arguments, "'insertRule' on 'CSSGroupingRule'"); const d = this[RU]; if (/^\s*@(import|namespace)\b/i.test(str(t))) fail('HierarchyRequestError', "Failed to execute 'insertRule' on 'CSSGroupingRule': This rule can't be in a group."); inserting(d.rules, t, toULong(i), s => oneRule(s, this)); ruleChanged(this); return toULong(i); }, deleteRule(i) { need(1, arguments, "'deleteRule' on 'CSSGroupingRule'"); deleting(this[RU].rules, toULong(i)); ruleChanged(this); } };
+// A rule that is taken out is in nothing any more, and neither is what it holds.
+const letGo = r => hide(r, RU, { ...r[RU], gone: true, parent: null });
+const deleting = (rules, i) => { if (i >= rules.length) fail('IndexSizeError', `Failed to execute 'deleteRule': The index provided (${i}) is larger than the maximum index (${rules.length - 1}).`); letGo(rules[i]); rules.splice(i, 1); };
+const groupOf = { get cssRules() { const d = this[RU]; return d.list || (d.list = cssRulesOf(() => d.rules)); }, insertRule(t, i = 0) { need(1, arguments, "'insertRule' on 'CSSGroupingRule'"); const d = this[RU]; if (/^\s*@(import|namespace)\b/i.test(str(t))) fail('HierarchyRequestError', "Failed to execute 'insertRule' on 'CSSGroupingRule': This rule can't be in a group."); inserting(d.rules, t, toULong(i), s => { const r = oneRule(s, this); if (!r && inStyle(this) && oneRule(s, null)) fail('HierarchyRequestError', "Failed to execute 'insertRule' on 'CSSGroupingRule': This rule can't be in a style rule."); return r; }); ruleChanged(this); return toULong(i); }, deleteRule(i) { need(1, arguments, "'deleteRule' on 'CSSGroupingRule'"); deleting(this[RU].rules, toULong(i)); ruleChanged(this); } };
 const mix = (C, o) => { for (const k of Object.keys(o)) mixMember(C, k, { ...Object.getOwnPropertyDescriptor(o, k), enumerable: true }); return C; };
 class CSSGroupingRule extends CSSRule {}
 mix(CSSGroupingRule, groupOf);
 tag(CSSGroupingRule, 'CSSGroupingRule');
 class CSSStyleRule extends CSSGroupingRule {
   get selectorText() { return this[RU].sel; }
-  set selectorText(v) { const s = SELECT.text(str(v), { nested: !!this[RU].parent, ns: namespaces(this) }); if (s !== null) { this[RU].sel = s; ruleChanged(this); } }
+  set selectorText(v) { const s = SELECT.text(str(v), { nested: !!this[RU].parent, under: under(this[RU].parent), ns: namespaces(this) }); if (s !== null) { this[RU].sel = s; ruleChanged(this); } }
   get style() { return this[RU].style(); }
   set style(v) { Reflect.set(this.style, 'cssText', v); }
   get styleMap() { const d = this[RU]; return d.map2 || (d.map2 = declaredMap(() => d.decls, () => ruleChanged(this))); }
@@ -340,7 +354,7 @@ class CSSMediaRule extends CSSConditionRule { get media() { return this[RU].medi
 tag(CSSMediaRule, 'CSSMediaRule');
 class CSSSupportsRule extends CSSConditionRule { get matches() { return supportsText(this[RU].cond()); } }
 tag(CSSSupportsRule, 'CSSSupportsRule');
-class CSSContainerRule extends CSSConditionRule { get containerName() { return this[RU].cname; } get containerQuery() { return this[RU].query; } }
+class CSSContainerRule extends CSSConditionRule { get containerName() { const a = this[RU].asks; return a.length === 1 ? a[0].name : ''; } get containerQuery() { const a = this[RU].asks; return a.length === 1 ? a[0].query : ''; } get conditions() { return this[RU].asks; } }
 tag(CSSContainerRule, 'CSSContainerRule');
 class CSSLayerBlockRule extends CSSGroupingRule { get name() { return this[RU].name; } }
 tag(CSSLayerBlockRule, 'CSSLayerBlockRule');
@@ -368,7 +382,7 @@ class CSSKeyframesRule extends CSSRule {
   deleteRule(k) {
     if (!(this instanceof CSSKeyframesRule) || !this[RU]) illegal();
     need(1, arguments, "'deleteRule' on 'CSSKeyframesRule'");
-    const s = keySelector(str(k)), l = this[RU].rules; for (let i = l.length - 1; i >= 0; i--) if (l[i][RU].key === s) { l.splice(i, 1); ruleChanged(this); return; } }
+    const s = keySelector(str(k)), l = this[RU].rules; for (let i = l.length - 1; i >= 0; i--) if (l[i][RU].key === s) { letGo(l[i]); l.splice(i, 1); ruleChanged(this); return; } }
 }
 const groupOfRules = r => { const d = r[RU]; return d.list || (d.list = cssRulesOf(() => d.rules)); };
 tag(CSSKeyframesRule, 'CSSKeyframesRule');
@@ -513,6 +527,9 @@ const oneRule = (text, parent, sheet) => {
   return null;
 };
 const inStyle = p => { for (; p; p = p[RU].parent) if (p instanceof CSSStyleRule || p instanceof CSSScopeRule) return true; return false; };
+// Is what's around a rule a style rule, and no @scope in between?
+const under = p => { for (; p; p = p[RU].parent) { if (p instanceof CSSStyleRule) return true; if (p instanceof CSSScopeRule) return false; } return false; };
+const element = sel => sel.replace(/"(?:[^"\\]|\\.)*"/g, '').includes('::');
 const inFunction = p => { for (; p; p = p[RU].parent) if (p instanceof CSSFunctionRule) return true; return false; };
 const fnDescClean = map => {
   const out = new Map();
@@ -614,10 +631,12 @@ const pageSize = v => {
   return t.every(x => /^\+?(\d*\.)?\d+(px|in|cm|mm|q|pt|pc|em|rem)$/.test(x)) ? (t[0] === t[1] ? t[0] : t.join(' ')) : null;
 };
 const styleText2 = d => { if (d.rules && d.rules.length && d.rules.every(r => r instanceof G.CSSMarginRule)) return ` { ${[...DECLS.lines(d.decls), ...d.rules.map(r => r.cssText)].join(' ')} }`;
-  const l = DECLS.lines(d.decls); if (!d.rules || !d.rules.length) return l.length ? ` { ${l.join(' ')} }` : ' { }'; return block('', [...(l.length ? [l.join(' ')] : []), ...d.rules.map(r => r.cssText)]); };
-const groupText = head => function () { return block(head(this), this.rules.map(r => r.cssText)); };
+  const l = DECLS.lines(d.decls); if (!d.rules || !d.rules.length) return l.length ? ` { ${l.join(' ')} }` : ' { }'; return block('', [...(l.length ? [l.join(' ')] : []), ...rulesText(d.rules)]); };
+// Without the declarations between rules that were all taken out.
+const rulesText = rules => rules.filter(r => !(r instanceof CSSNestedDeclarations) || r[RU].decls.size).map(r => r.cssText);
+const groupText = head => function () { return block(head(this), rulesText(this.rules)); };
 const keySelector = s => { const out = []; for (const p of s.split(',')) { const t = lc(p.trim()); if (t === 'from') out.push('0%'); else if (t === 'to') out.push('100%'); else { const m = /^(?:(cover|contain|entry|exit|entry-crossing|exit-crossing)\s+)?([+-]?[\d.]+(?:e[+-]?\d+)?)%$/.exec(t); if (!m || (!m[1] && (+m[2] < 0 || +m[2] > 100))) return null; out.push((m[1] ? m[1] + ' ' : '') + CSSV.numText(+m[2]) + '%'); } } return out.join(', '); };
-const keyframe = (text, parent) => { let r = null; statements(text, (head, body) => { r = body === null ? null : keyframeRule(head, body, parent); }); return r; };
+const keyframe = (text, parent) => { let r = null, n = 0; statements(text, (head, body) => { r = n++ || body === null ? null : keyframeRule(head, body, parent); }); return r; };
 const keyframeRule = (head, body, parent) => {
   const key = keySelector(DECLS.strip(head));
   if (key === null) return null;
@@ -763,6 +782,34 @@ const parseCssType = (T, i) => {
   const c = parseSyntaxComponent(T, i);
   return c ? [c[0], c[1], false] : null;
 };
+// The syntax of a custom property, or null when it isn't one.
+const propertySyntax = text => {
+  if (/<[^>]*\\/.test(text)) return null;
+  text = text.trim();
+  if (text === '*') return '*';
+  if (/<[a-z-]*[A-Z]/.test(text)) return null;
+  const T = CSSV.tokenize(text), parts = [];
+  if (T.open) return null;
+  for (let j = 0;; j++) {
+    const c = parseSyntaxComponent(T, j);
+    if (!c) return null;
+    parts.push(c[0]);
+    j = c[1];
+    if (j === T.length) return parts.join(' | ');
+    if (T[j].t !== 'c' || T[j].v !== '|') return null;
+  }
+};
+// Can `text` be the initial value of a custom property of that syntax?
+// It can't depend on anything else of the page.
+const soundText = T => T.every(t => t.t !== '!' && !(t.t === 'c' && (t.v === '!' || t.v === ';')) && (!t.a || t.a.every(x => x.t !== '!') && soundText(t.a.filter(x => x.t !== 'c'))));
+const initialFits = (syntax, text) => {
+  const T = CSSV.tokenize(text);
+  if (soundText(T) === false || CSSP.substitutes(T)) return false;
+  if (T.length === 1 && T[0].t === 'i' && CSSV.WIDE.has(T[0].l)) return false;
+  if (/(?:^|[^-\w])(?:var|env|attr|random|random-item)\(/i.test(text)) return false;
+  return syntax === '*' || !!validateTypedDefault(syntax, T) &&
+    !/\d(?:em|rem|ex|rex|ch|rch|lh|rlh|cap|rcap|ic|ric|cqw|cqh|cqi|cqb|cqmin|cqmax)\b/i.test(text);
+};
 const hasBadToken = T => T.open || T.some(t => t.t === '!' || (t.a && hasBadToken(t.a)));
 const validateTypedDefault = (typeStr, valTokens) => {
   if (typeStr === '*') return true;
@@ -826,7 +873,7 @@ const makeRule = (head, body, parent, sheet, before) => {
   const base = { parent: parent || null, sheet };
   if (head[0] !== '@') {
     if (body === null || parent instanceof CSSPageRule || (parent && inFunction(parent))) return null;
-    const styled = parent && inStyle(parent), sel = SELECT.text(head, { nested: !!styled, ns: namespaces(sheet || parent) });
+    const styled = parent && inStyle(parent), sel = SELECT.text(head, { nested: !!styled, under: under(parent), ns: namespaces(sheet || parent) });
     if (sel === null) return null;
     const r = newRule(CSSStyleRule, { ...base, type: 1, sel, text() { return this.sel + styleText2(this); } });
     nestedBody(r, body, true);
@@ -839,15 +886,13 @@ const makeRule = (head, body, parent, sheet, before) => {
   const raw = () => CSSV.rawText(T);
   if (parent && parent instanceof CSSPageRule && !MARGINS.test(name)) return null;
   switch (name) {
-    case 'media': { if (body === null) return null; const r = newRule(CSSMediaRule, { ...base, type: 4, cond() { return this.media.mediaText; }, text: groupText(d => `@media ${d.media.mediaText}`.trimEnd()) }); r[RU].media = mediaList(prelude, () => ruleChanged(r)); return fill(r); }
-    case 'supports': { if (body === null || !T.length) return null; const c = raw(); return fill(newRule(CSSSupportsRule, { ...base, type: 12, cond: () => c, text: groupText(() => `@supports ${c}`) })); }
+    case 'media': { if (body === null) return null; const r = newRule(CSSMediaRule, { ...base, type: 4, cond() { return this.media.mediaText; }, text: groupText(d => `@media ${d.media.mediaText}`) }); r[RU].media = mediaList(prelude, () => ruleChanged(r)); return fill(r); }
+    case 'supports': { if (body === null || !T.length) return null; const c = supportsWritten(T, prelude); return fill(newRule(CSSSupportsRule, { ...base, type: 12, cond: () => c, text: groupText(() => `@supports ${c}`) })); }
     case 'container': {
       if (body === null || !T.length) return null;
-      let i = 0, cname = '';
-      if (T[0].t === 'i' && T[0].l !== 'not') { if (/^(none|and|or|inherit|initial|unset|revert|revert-layer|default)$/.test(T[0].l)) return null; cname = CSSV.idText(T[0].v); i = 1; }
-      const q = i < T.length ? containerQuery(T.slice(i), prelude) : '';
-      if (q === null || (!cname && !q)) return null;
-      return fill(newRule(CSSContainerRule, { ...base, cname, query: q, cond: () => [cname, q].filter(Boolean).join(' '), text: groupText(d => `@container ${d.cond()}`) }));
+      const asks = containerConditions(T, prelude);
+      if (!asks) return null;
+      return fill(newRule(CSSContainerRule, { ...base, asks, cond: () => asks.map(c => [c.name, c.query].filter(Boolean).join(' ')).join(', '), text: groupText(d => `@container ${d.cond()}`) }));
     }
     case 'layer': {
       const names = T.length ? CSSV.splitComma(T).map(layerName) : [];
@@ -859,8 +904,8 @@ const makeRule = (head, body, parent, sheet, before) => {
     case 'scope': {
       if (body === null) return null;
       let i = 0, start = null, end = null;
-      if (T[i] && T[i].t === '(') { start = SELECT.text(prelude.slice(T[i].s + 1, T[i].e - 1)); if (start === null) return null; i++; }
-      if (T[i] && T[i].t === 'i' && T[i].l === 'to') { if (!T[i + 1] || T[i + 1].t !== '(') return null; end = SELECT.text(prelude.slice(T[i + 1].s + 1, T[i + 1].e - 1), { nested: true }); if (end === null) return null; i += 2; }
+      if (T[i] && T[i].t === '(') { start = SELECT.text(prelude.slice(T[i].s + 1, T[i].e - 1)); if (start === null || element(start)) return null; i++; }
+      if (T[i] && T[i].t === 'i' && T[i].l === 'to') { if (!T[i + 1] || T[i + 1].t !== '(') return null; end = SELECT.text(prelude.slice(T[i + 1].s + 1, T[i + 1].e - 1), { nested: true }); if (end === null || element(end)) return null; i += 2; }
       if (i < T.length) return null;
       const r = newRule(CSSScopeRule, { ...base, start, end, text: groupText(() => `@scope${start === null ? '' : ` (${start})`}${end === null ? '' : ` to (${end})`}`) });
       nestedBody(r, body, false);
@@ -915,8 +960,10 @@ const makeRule = (head, body, parent, sheet, before) => {
     case 'property': {
       if (body === null || T.length !== 1 || T[0].t !== 'i' || !/^--./.test(T[0].v)) return null;
       const map = descriptors('property', body), syn = map.get('syntax'), inh = map.get('inherits'), iv = map.get('initial-value');
-      if (!syn || !inh || (iv === undefined && syn !== '"*"')) return null;
-      const r = newRule(CSSPropertyRule, { ...base, name: T[0].v, get: k => (k === 'syntax' ? CSSV.tokenize(syn)[0].v : k === 'inherits' ? inh === 'true' : iv === undefined ? null : iv), text() { return `@property ${CSSV.idText(this.name)} { syntax: ${syn}; inherits: ${inh};${iv === undefined ? '' : ` initial-value: ${iv};`} }`; } });
+      // All three may be missing. A syntax that isn't one counts as missing.
+      const way = syn ? CSSV.tokenize(syn)[0].v : '*', syntax = propertySyntax(way) === null ? '*' : way;
+      if (iv !== undefined && !initialFits(propertySyntax(syntax), iv)) return null;
+      const r = newRule(CSSPropertyRule, { ...base, name: T[0].v, get: k => (k === 'syntax' ? syntax : k === 'inherits' ? inh !== 'false' : iv === undefined ? null : iv), text() { return `@property ${CSSV.idText(this.name)} { syntax: ${CSSV.strText(syntax)}; inherits: ${inh || 'true'};${iv === undefined ? '' : ` initial-value: ${iv};`} }`; } });
       return r;
     }
     case 'counter-style': { if (body === null || T.length !== 1 || T[0].t !== 'i' || !counterName(T[0])) return null; return newRule(CSSCounterStyleRule, { ...base, type: 11, name: T[0].v, decls: descriptors('counter-style', body), text() { return descText(`@counter-style ${CSSV.idText(this.name)}`, this.decls); } }); }
@@ -1012,12 +1059,103 @@ const anchoredCond = A => {
   };
   return expr(A);
 };
+// The canonical text of what style() or scroll-state() asks, or null. `feat`
+// gives that of one feature; what it doesn't know is kept as it is written.
+const askedOf = (A, feat, written) => {
+  const IS = (t, w) => t && t.t === 'i' && t.l === w;
+  const group = B => B.length && (B[0].t === '(' || IS(B[0], 'not'));
+  const one = t => {
+    if (!t || t.t !== '(') return null;
+    const c = group(t.a) ? expr(t.a) : feat(t.a, written);
+    return c === null ? written.slice(t.s, t.e) : `(${c})`;
+  };
+  const expr = B => {
+    if (IS(B[0], 'not')) { const c = B.length === 2 ? one(B[1]) : null; return c === null ? null : `not ${c}`; }
+    const out = [one(B[0])];
+    for (let i = 1; i < B.length; i += 2) {
+      if ((!IS(B[i], 'and') && !IS(B[i], 'or')) || (i > 1 && out[1] !== B[i].l)) return null;
+      out.push(B[i].l, one(B[i + 1]));
+    }
+    return out.includes(null) ? null : out.join(' ');
+  };
+  return group(A) ? expr(A) : feat(A, written);
+};
+const styleAsked = (F, written) => {
+  if (!F.length) return null;
+  const own = F[0].t === 'i' && F[0].v.startsWith('--');
+  if (own && F.length === 1) return CSSV.idText(F[0].v);
+  const mark = (t, c) => t && t.t === 'c' && t.v === c;
+  if (F.some(t => mark(t, ';'))) return null;
+  if (own && mark(F[1], ':')) return `${CSSV.idText(F[0].v)}: ${F.length > 2 ? written.slice(F[2].s, F.at(-1).e) : ''}`;
+  let out = '', from = 0, ops = 0;
+  const operand = to => { if (to === from) return false; out += from + 1 === to && F[from].t === 'i' ? CSSV.idText(F[from].v) : written.slice(F[from].s, F[to - 1].e); return true; };
+  for (let i = 0; i < F.length; i++) {
+    if (!mark(F[i], '<') && !mark(F[i], '>') && !mark(F[i], '=')) continue;
+    if (!operand(i)) return null;
+    const equal = !mark(F[i], '=') && mark(F[i + 1], '=') && !F[i + 1].w;
+    out += ` ${F[i].v}${equal ? '=' : ''} `;
+    if (equal) i++;
+    from = i + 1;
+    ops++;
+  }
+  return ops && ops < 3 && operand(F.length) ? out : null;
+};
+const SIDES_ASKED = new Set(['none', 'top', 'right', 'bottom', 'left', 'inline-start', 'inline-end', 'block-start', 'block-end']);
+const AXES_ASKED = ['x', 'y', 'inline', 'block'];
+const SCROLL_ASKED = { stuck: SIDES_ASKED, snapped: new Set(['none', 'both', ...AXES_ASKED]), scrollable: new Set([...SIDES_ASKED, ...AXES_ASKED]), scrolled: new Set([...SIDES_ASKED, ...AXES_ASKED]) };
+const scrollAsked = F => {
+  const name = F.length && F[0].t === 'i' ? F[0].l : '';
+  if (!Object.hasOwn(SCROLL_ASKED, name)) return null;
+  if (F.length === 1) return name;
+  return F.length === 3 && F[1].v === ':' && F[2].t === 'i' && SCROLL_ASKED[name].has(F[2].l) ? `${name}: ${F[2].l}` : null;
+};
 // A container query's canonical text, or null.
 const containerQuery = (T, written) => {
   const IS = (t, w) => t && t.t === 'i' && t.l === w;
-  const one = t => { if (!t) return null; if (t.t === 'f') { const low = t.l; if (low === 'anchored') { const c = anchoredCond(t.a); return c === null ? written.slice(t.s, t.e) : `anchored(${c})`; } return /^(?:style|scroll-state|font-tech|font-format)$/.test(low) ? `${low}(${CSSV.rawText(t.a)})` : CSSV.tokText(t); } if (t.t !== '(' || !t.a.length) return null; if (t.a[0].t === '(' || t.a[0].t === 'f' || IS(t.a[0], 'not')) { const c = cond(t.a); return c === null ? `(${CSSV.rawText(t.a)})` : `(${c})`; } const c = mediaQuery([t]); return c === null ? `(${CSSV.rawText(t.a)})` : c; };
-  const cond = A => { if (IS(A[0], 'not')) { const x = A.length === 2 ? one(A[1]) : null; return x === null ? null : `not ${x}`; } const out = [one(A[0])]; let op = ''; for (let i = 1; i < A.length; i += 2) { if ((!IS(A[i], 'and') && !IS(A[i], 'or')) || (op && op !== A[i].l)) return null; op = A[i].l; out.push(op, one(A[i + 1])); } return out.includes(null) ? null : out.join(' '); };
+  const one = t => {
+    if (!t) return null;
+    if (t.t === 'f') {
+      const low = t.l;
+      const c = low === 'anchored' ? anchoredCond(t.a) : low === 'style' ? askedOf(t.a, styleAsked, written) : low === 'scroll-state' ? askedOf(t.a, scrollAsked, written) : null;
+      return c === null ? written.slice(t.s, t.e) : `${low}(${c})`;
+    }
+    if (t.t !== '(' || !t.a.length) return null;
+    // A sum can stand at the start of a range.
+    const range = t.a.some(x => x.t === 'c' && /[<=>]/.test(x.v));
+    if (!range && (t.a[0].t === '(' || t.a[0].t === 'f' || IS(t.a[0], 'not'))) { const c = cond(t.a); return c === null ? `(${CSSV.rawText(t.a)})` : `(${c})`; }
+    const c = mediaQuery([t]);
+    return c === null ? `(${CSSV.rawText(t.a)})` : c;
+  };
+  const cond = A => {
+    if (IS(A[0], 'not')) { const x = A.length === 2 ? one(A[1]) : null; return x === null ? null : `not ${x}`; }
+    const out = [one(A[0])];
+    let op = '';
+    for (let i = 1; i < A.length; i += 2) {
+      if ((!IS(A[i], 'and') && !IS(A[i], 'or')) || (op && op !== A[i].l)) return null;
+      op = A[i].l;
+      out.push(op, one(A[i + 1]));
+    }
+    return out.includes(null) ? null : out.join(' ');
+  };
   return cond(T);
+};
+// What an @container rule asks, as its name and query for each of the
+// conditions between commas, or null.
+const containerConditions = (T, written) => {
+  const out = [];
+  for (const A of CSSV.splitComma(T)) {
+    let name = '', i = 0;
+    if (!A.length) return null;
+    if (A[0].t === 'i' && A[0].l !== 'not') {
+      if (/^(none|and|or|inherit|initial|unset|revert|revert-layer|default)$/.test(A[0].l)) return null;
+      name = CSSV.idText(A[0].v);
+      i = 1;
+    }
+    const query = i < A.length ? containerQuery(A.slice(i), written) : '';
+    if (query === null) return null;
+    out.push(Object.freeze({ name, query }));
+  }
+  return Object.freeze(out);
 };
 
 // ------------------------------------------------------------- sheets
@@ -1145,9 +1283,9 @@ class StyleSheet {
   constructor() { illegal(); }
   get type() { shBrand(this); return 'text/css'; }
   get href() { const d = shBrand(this), n = d.owner; return n && $.name(n) === 'link' ? n[SHEETURL] || n.href : d.href || null; }
-  get ownerNode() { return shBrand(this).owner; }
+  get ownerNode() { const n = shBrand(this).owner; return n && n[SHEETED] === this && $.connected(n) ? n : null; }
   get parentStyleSheet() { const rule = shBrand(this).rule; return rule ? sheetOfRule(rule) : null; }
-  get title() { const n = shBrand(this).owner; return (n && n.getAttribute('title')) || null; }
+  get title() { const n = shBrand(this).owner; return (n && $.kind($.root(n)) !== 11 && $.attr(n, 'title')) || null; }
   get media() { const d = shBrand(this); return d.media || (d.media = mediaList((d.owner && $.attr(d.owner, 'media')) || d.mediaText || '', () => { if (d.owner) d.owner.setAttribute('media', d.media.mediaText); else syncAdopted(); })); }
   set media(v) { Reflect.set(this.media, 'mediaText', v); }
   get disabled() { return shBrand(this).disabled; }
@@ -1167,7 +1305,7 @@ const writeSheet = (s, text) => {
   const d = s[SH], n = d.owner;
   if (d.rule) return;
   let loweredText = null;
-  if (n) { const turn = hide(n, IMPORTED, ++importSeq); loweredText = giveText(n, text); if (/@import/i.test(text)) withImports(text, K.baseURL(), [], (t, chunks) => { if (n[IMPORTED] === turn) giveText(n, t, text, K.baseURL(), chunks); }, hide(n, IMPORTS, new Map())); } else { d.text = text; syncAdopted(); }
+  if (n) { const turn = hide(n, IMPORTED, ++importSeq); loweredText = giveText(n, text); if (/@import/i.test(text)) { K.pending++; withImports(text, K.baseURL(), [], (t, chunks) => { if (n[IMPORTED] === turn) giveText(n, t, text, K.baseURL(), chunks); K.settle(); }, hide(n, IMPORTS, new Map())); } } else { d.text = text; syncAdopted(); }
   readFonts(n || s, text, d.base || K.baseURL(), loweredText);
   $.touch();
 };
@@ -1199,19 +1337,23 @@ class CSSStyleSheet extends StyleSheet {
       if (r instanceof CSSImportRule && this[SH].made) fail('SyntaxError', "Failed to execute 'insertRule' on 'CSSStyleSheet': Can't insert @import rules into a constructed stylesheet.");
       const early = x => x instanceof CSSImportRule || x instanceof CSSLayerStatementRule;
       if (r instanceof CSSImportRule && l.slice(0, i).some(x => !early(x))) fail('HierarchyRequestError', "Failed to execute 'insertRule' on 'CSSStyleSheet': Failed to insert the rule.");
-      if (!early(r) && l.slice(i).some(x => x instanceof CSSImportRule)) fail('HierarchyRequestError', "Failed to execute 'insertRule' on 'CSSStyleSheet': Failed to insert the rule.");
+      if (!early(r) && l.slice(i).some(x => x instanceof CSSImportRule || (x instanceof CSSNamespaceRule && !(r instanceof CSSNamespaceRule)))) fail('HierarchyRequestError', "Failed to execute 'insertRule' on 'CSSStyleSheet': Failed to insert the rule.");
       if (r instanceof CSSNamespaceRule && l.some(x => !early(x) && !(x instanceof CSSNamespaceRule))) fail('InvalidStateError', "Failed to execute 'insertRule' on 'CSSStyleSheet': Failed to insert the rule.");
       return r;
     });
     sheetChanged(this);
     return i;
   }
-  deleteRule(i) { need(1, arguments, "'deleteRule' on 'CSSStyleSheet'"); originClean(this, 'deleteRule'); mutable(this, 'deleteRule'); deleting(sheetRules(this), toULong(i)); sheetChanged(this); }
+  deleteRule(i) { need(1, arguments, "'deleteRule' on 'CSSStyleSheet'"); originClean(this, 'deleteRule'); mutable(this, 'deleteRule');
+    const l = sheetRules(this);
+    i = toULong(i);
+    if (l[i] instanceof CSSNamespaceRule && l.some(x => !(x instanceof CSSImportRule || x instanceof CSSNamespaceRule || x instanceof CSSLayerStatementRule))) fail('InvalidStateError', "Failed to execute 'deleteRule' on 'CSSStyleSheet': Failed to delete rule");
+    deleting(l, i); sheetChanged(this); }
   addRule(sel = 'undefined', style = 'undefined', i) { originClean(this, 'addRule'); const n = sheetRules(this).length; this.insertRule(`${sel} { ${style} }`, i === undefined ? n : i); return -1; }
   removeRule(i = 0) { this.deleteRule(i); }
   replaceSync(t) { need(1, arguments, "'replaceSync' on 'CSSStyleSheet'"); const d = shBrand(this); if (!d.made) fail('NotAllowedError', "Failed to execute 'replaceSync' on 'CSSStyleSheet': Can't call replaceSync on non-constructed CSSStyleSheets."); mutable(this, 'replaceSync'); this._replace(str(t)); }
   replace(t) { try { need(1, arguments, "'replace' on 'CSSStyleSheet'"); t = str(t); const d = shBrand(this); if (!d.made) fail('NotAllowedError', "Failed to execute 'replace' on 'CSSStyleSheet': Can't call replace on non-constructed CSSStyleSheets."); mutable(this, 'replace'); d.replacing = true; return Promise.resolve().then(() => { d.replacing = false; this._replace(t); return this; }); } catch (e) { return Promise.reject(e); } }
-  _replace(t) { const d = this[SH]; d.rules = null; d.text = t; d.revision = (d.revision || 0) + 1; const l = sheetRules(this); const k = l.filter(r => !(r instanceof CSSImportRule)); if (k.length !== l.length) { d.rules = k; sheetChanged(this); return; } syncAdopted(); readFonts(this, t, d.base); $.touch(); }
+  _replace(t) { const d = this[SH]; d.rules?.forEach(letGo); d.rules = null; d.text = t; d.revision = (d.revision || 0) + 1; const l = sheetRules(this); const k = l.filter(r => !(r instanceof CSSImportRule)); if (k.length !== l.length) { d.rules = k; sheetChanged(this); return; } syncAdopted(); readFonts(this, t, d.base); $.touch(); }
 }
 hide(CSSStyleSheet.prototype, '_replace', CSSStyleSheet.prototype._replace);
 tag(CSSStyleSheet, 'CSSStyleSheet');
@@ -1226,7 +1368,18 @@ const sheetOf = n => {
   return s;
 };
 const SHEETED = $.symbol('its sheet');
-K.detachLinkSheet = n => {
+// Of the sheets with a title only those named like the first one apply, and
+// alternate ones only when a script turns them on.
+const PREFERRED = $.symbol('preferred style sheets');
+K.preferSheet = n => {
+  const title = $.attr(n, 'title'), sheet = title && !n[K.ENABLED] && sheetOf(n);
+  if (!sheet || $.kind($.root(n)) !== 9) return;
+  const doc = docOf(n);
+  if ($.name(n) === 'link' && /(^|\s)alternate(\s|$)/i.test($.attr(n, 'rel'))) { sheet.disabled = true; return; }
+  if (!doc[PREFERRED]) hide(doc, PREFERRED, title);
+  else if (doc[PREFERRED] !== title) sheet.disabled = true;
+};
+K.detachSheet = n => {
   const sheet = n[SHEETED];
   if (!sheet) return;
   const d = sheet[SH];
@@ -1968,5 +2121,5 @@ K.matchedStyles = (el, prefix) => {
   for (let parent = flatParent(el); parent; parent = flatParent(parent)) inherited.push(inspect(parent));
   return JSON.stringify({ ...inspect(el), inherited, ...(pseudoElements.length ? { pseudoElements } : {}) });
 };
-return { SELECT, supportsText, CSSStyleSheet, sheetOf, styleSheetsOf, syncAdopted, giveText, lowered, inspectSheets, scanBodyOffsets, statements };
+return { SELECT, supportsText, CSSStyleSheet, sheetOf, styleSheetsOf, syncAdopted, giveText, lowered, inspectSheets, scanBodyOffsets, statements, propertySyntax, initialFits };
 })();

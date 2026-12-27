@@ -768,6 +768,10 @@ fn cv_stroke_sub(es: Es&, q: i64, out_: i64, dash: i64, nd: i64, closed: bool) {
     var x = es.cv_run[0]; var y = es.cv_run[1];
     var pieces: i64 = 0;
     if k % 2 == 0 { es.cv_run.push(x); es.cv_run.push(y); }
+    // A dash that goes on where a closed line began is one with the first.
+    // That is kept until then, before the points of the others.
+    let around = closed && k % 2 == 0;
+    var base = len;
     var i: i64 = 2;
     while i < len && pieces < 100000 {
         let tx = es.cv_run[i]; let ty = es.cv_run[i + 1];
@@ -782,14 +786,22 @@ fn cv_stroke_sub(es: Es&, q: i64, out_: i64, dash: i64, nd: i64, closed: bool) {
         x += (tx - x) * left / l; y += (ty - y) * left / l;
         if k % 2 == 0 {
             es.cv_run.push(x); es.cv_run.push(y);
-            cv_stroke_run(es, q, out_, len, es.cv_run.len, false);
-            es.cv_run.resize(len, 0.0);
+            if around && base == len { base = es.cv_run.len; }
+            else {
+                cv_stroke_run(es, q, out_, base, es.cv_run.len, false);
+                es.cv_run.resize(base, 0.0);
+            }
         } else { es.cv_run.push(x); es.cv_run.push(y); }
         k = (k + 1) % (nd - 1);
         left = es.cv_num[dash + 1 + k];
         pieces += 1;
     }
-    if k % 2 == 0 { cv_stroke_run(es, q, out_, len, es.cv_run.len, false); }
+    if k % 2 == 0 {
+        for j in len + 2..base { let v = es.cv_run[j]; es.cv_run.push(v); }
+        let whole = around && base == len && es.cv_run.len > len + 4;
+        if whole { es.cv_run.resize(es.cv_run.len - 2, 0.0); }
+        cv_stroke_run(es, q, out_, base, es.cv_run.len, whole);
+    } else if base > len { cv_stroke_run(es, q, out_, len, base, false); }
     es.cv_run.clear();
 }
 // stroke(path, pen, dashes): the outline of a path's stroke, as a path.

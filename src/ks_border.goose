@@ -372,15 +372,16 @@ fn draw_outline(es: Es&, st: i64, s: const Shape&) {
     // Pulled in, it is at least as wide and as tall as its two sides.
     let dx = min(-off, (s.x1 - s.x0) / 2.0);
     let dy = min(-off, (s.y1 - s.y0) / 2.0);
-    let i = if off < 0.0 { shape_inset(s, 0.0, dy, dx, dy, dx) } else { shape_outset(s, off) };
-    let o = shape_outset(i, ow);
+    let i = if off < 0.0 { shape_inset(s, 0.0, dy, dx, dy, dx) } else { shape_outset(s, off, true) };
+    // A corner that goes in is measured from where it was.
+    let o = if off < 0.0 { shape_outset(i, ow, true) } else { shape_outset(s, off + ow, true) };
     let c = s_color(es, st, X_OUTLINE_COLOR);
     if k == W_SOLID || k == W_AUTO { fill_ring(es, o, i, c, 1.0); return; }
     // A shaped outline has continuous bands, without the four side joins.
     if sv(es, st, X_BORDER_SHAPE).k == CV_STR {
         if k == W_INSET || k == W_OUTSET { fill_ring(es, o, i, side_tone(es, k, c, 0, 0.0), 1.0); return; }
         if str_eq_ascii(es, k, "groove") || str_eq_ascii(es, k, "ridge") {
-            let mid = shape_outset(i, ow / 2.0);
+            let mid = if off < 0.0 { shape_outset(i, ow / 2.0, true) } else { shape_outset(s, off + ow / 2.0, true) };
             fill_ring(es, o, mid, side_tone(es, k, c, 0, 0.0), 1.0);
             fill_ring(es, mid, i, side_tone(es, k, c, 0, 1.0), 1.0);
             return;
@@ -449,7 +450,7 @@ fn draw_border_image(es: Es&, st: i64, s: const Shape&, w: const f64[:]) -> bool
     for j in 4 { cut[j] = max(0.0, min(cut[j], if j % 2 == 0 { ih } else { iw })); }
     var wide: f64[4] = [0.0; 4];
     let _g = image_four(es, st, X_BORDER_IMAGE_WIDTH, w, fs, aw, ah, z, wide);
-    for j in 4 { if wide[j] < 0.0 { wide[j] = if pic.k == 3 { w[j] } else { cut[j] * z }; } }
+    for j in 4 { if wide[j] < 0.0 { wide[j] = cut[j] * z; } }
     let k = min(1.0, min(aw / max(0.0001, wide[1] + wide[3]), ah / max(0.0001, wide[0] + wide[2])));
     for j in 4 { wide[j] = r0(wide[j] * k); }
     // how the sides go on

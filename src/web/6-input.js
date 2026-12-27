@@ -57,8 +57,9 @@ const gestureHas = n => K.touching?.scrolled.has(n) || wheeling?.scrolled.has(n)
 // One outstanding motion per scrolling box. The root element and window
 // share a viewport, including when a later scroll interrupts the first.
 const scrollMotions = new Map();
-const applyScroll = (t,x,y,gesture) => {
+const applyScroll = (t,x,y,gesture,by) => {
   if (!$.scrollTo(t,x,y)) return false;
+  if (by) $.scrolled(t);
   if (t === document) K.navigationScroll?.();
   if (gesture && !gesture.scrolled.has(t)) { gesture.scrolled.add(t); $.snapHold(t, true); }
   scrollNotice(t);
@@ -99,8 +100,9 @@ K.advanceScrolls = time => {
   }
   if (scrollMotions.size) scheduleFrame();
 };
-// `way` tells what kind of scroll it is, `axes` has 1 for x and 2 for y.
-K.scroll = (n, x, y, gesture, behavior = 'instant', way = SNAP_TO, axes = 3) => {
+// `way` tells what kind of scroll it is, `axes` has 1 for x and 2 for y, and
+// `by` whether it was asked for as a distance.
+K.scroll = (n, x, y, gesture, behavior = 'instant', way = SNAP_TO, axes = 3, by = way === SNAP_BY) => {
   const isDoc = $.kind(n) === 9 || n === document.scrollingElement;
   const t = isDoc ? document : n;
   const el = isDoc ? document.documentElement : n;
@@ -124,6 +126,7 @@ K.scroll = (n, x, y, gesture, behavior = 'instant', way = SNAP_TO, axes = 3) => 
       const distance = Math.max(Math.abs(dx),Math.abs(dy));
       if (active) finishScroll(t,true);
       if (!distance) return;
+      if (by) $.scrolled(t,dx,dy);
       // Repeating the destination replaces the promise but keeps the
       // animation clock running, even if requests arrive every frame.
       // Measured at 60 Hz, a 1000px move takes about 32 frames.
@@ -139,7 +142,7 @@ K.scroll = (n, x, y, gesture, behavior = 'instant', way = SNAP_TO, axes = 3) => 
   if (active) finishScroll(t,true);
   // The parts of a drag don't add up to whole pixels exactly.
   if (gesture) { x = Math.round(x*1024)/1024; y = Math.round(y*1024)/1024; }
-  applyScroll(t,x,y,gesture);
+  applyScroll(t,x,y,gesture,by);
 };
 // Explicit scrolling and anchor adjustments share a single pending event.
 const scrollNotice = ev => {
@@ -179,7 +182,7 @@ const usedScrollPadding = (style, side, size) => {
 };
 // How a scroll says where it goes, for containers that snap: to a place, by a
 // distance, a step that way, or by what is in sight. See src/ks_snap.goose.
-const SNAP_TO = 0, SNAP_BY = 1, SNAP_STEP = 2, SNAP_PAGE = 4;
+const SNAP_TO = 0, SNAP_BY = 1, SNAP_STEP = 2, SNAP_PAGE = 4, SNAP_LOOK = 5;
 // What each container was last said to snap to when it comes to rest.
 const snapSaid = new WeakMap();
 const tellSnap = (type, el, block, inline) => {
@@ -198,7 +201,7 @@ K.tellSnaps = () => {
   if (!G.document || !document.documentElement || !$.hasScrollSnap()) return;
   K.anchoring = true; $.stir();
   const look = (t, x, y) => {
-    const el = t === document ? document.documentElement : t, to = $.connected(el) && $.snapTo(el, x, y, SNAP_TO, 3);
+    const el = t === document ? document.documentElement : t, to = $.connected(el) && $.snapTo(el, x, y, SNAP_LOOK, 3);
     if (to) snapsNext(t, to.slice(2));
   };
   for (const t of [...K.touching?.scrolled || [], ...wheeling?.scrolled || []]) { const m = t === document ? null : $.metrics(t); look(t, m ? m[7] : G.scrollX, m ? m[6] : G.scrollY); }
@@ -399,7 +402,14 @@ const focusShown = n => {
     return !!name && $.query(docOf(n),'img[usemap],object[usemap]',true).some(img =>
       $.attr(img,'usemap')==='#'+name && $.rects(img).length>0 && $.style(img,'visibility')==='visible');
   }
-  while ($.style(n, 'display') === 'contents') { const p = $.parent(n); if (!p) return true; n = $.kind(p) === 11 ? $.hostOf(p) : p; if (!n || $.kind(n) !== 1) return true; } return $.rects(n).length > 0; };
+  while ($.style(n, 'display') === 'contents') { const p = $.parent(n); if (!p) return true; n = $.kind(p) === 11 ? $.hostOf(p) : p; if (!n || $.kind(n) !== 1) return true; }
+  if ($.rects(n).length > 0) return true;
+  // What a canvas shows instead of itself takes the keyboard though it has no box.
+  const canvas = $.closest(n, 'canvas');
+  if (!canvas || canvas === n || !$.rects(canvas).length) return false;
+  for (let p = n; p && p !== canvas; p = $.parent(p)) if ($.style(p, 'display') === 'none') return false;
+  return true;
+};
 const scrollFocusable = n => n !== document.documentElement && n !== document.body &&
   ((/auto|scroll/.test($.style(n, 'overflow-y')) && $.metrics(n)[5] > $.metrics(n)[1]) ||
    (/auto|scroll/.test($.style(n, 'overflow-x')) && $.metrics(n)[4] > $.metrics(n)[0]));
@@ -2062,7 +2072,7 @@ const defaultKey = p => {
   const tall = box ? $.metrics(box)[1] : G.innerHeight, pads = getComputedStyle(box || document.documentElement);
   const page = Math.floor(Math.max(0, tall - usedScrollPadding(pads, 'top', tall) - usedScrollPadding(pads, 'bottom', tall)) * 0.875);
   const dy = { PageDown: page, PageUp: -page, ' ': p.modifiers & 8 ? -page : page, ArrowDown: 40, ArrowUp: -40, End: 1e9, Home: -1e9 }[k], dx = { ArrowLeft: -40, ArrowRight: 40 }[k];
-  if (dx || dy) scrollFrom(on, dx || 0, dy || 0, undefined, undefined, /^Arrow/.test(k) ? SNAP_STEP : /^(Home|End)$/.test(k) ? SNAP_TO : SNAP_PAGE);
+  if (dx || dy) scrollFrom(on, dx || 0, dy || 0, undefined, undefined, /^Arrow/.test(k) ? SNAP_STEP : /^(Home|End)$/.test(k) ? SNAP_TO : SNAP_PAGE, !/^(Home|End)$/.test(k));
 };
 // The element a space went down on.
 let spaced = null;
@@ -2490,7 +2500,7 @@ const dragSelect = (t, p) => {
 };
 // Scrolls what is around an element that can still go that way: a box, the
 // document, or what is around the frame it is in.
-const scrollFrom = (t, dx, dy, gesture, part, way = SNAP_TO) => {
+const scrollFrom = (t, dx, dy, gesture, part, way = SNAP_TO, by = true) => {
   // A group of scroll markers, and a scroll button, are beside what scrolls.
   const group = part && ($.partInfo(part)[3] || part), beside = group && $.parent(group);
   for (const n of group ? [group, ...(flatUp(beside) ? chain(flatUp(beside)) : [beside])] : openPickers.size ? pickerChain(t) : chain(t)) {
@@ -2524,9 +2534,9 @@ const scrollFrom = (t, dx, dy, gesture, part, way = SNAP_TO) => {
     const axes = (dx ? 1 : 0) | (dy ? 2 : 0);
     // An arrow key can go far to what comes next, so show the way there.
     const how = way === SNAP_STEP && $.hasScrollSnap() && $.style(n, 'scroll-snap-type') !== 'none' ? 'smooth' : 'instant';
-    if (root) K.scroll(document, vp()[2] + dx, vp()[3] + dy,gesture,how,way,axes);
+    if (root) K.scroll(document, vp()[2] + dx, vp()[3] + dy,gesture,how,way,axes,by);
     else {
-      K.scroll(n, m[7] + dx, m[6] + dy,gesture,how,way,axes);
+      K.scroll(n, m[7] + dx, m[6] + dy,gesture,how,way,axes,by);
       // It did move, though it snaps back to where it was.
       if (!gesture && !scrollMotions.has(n)) scrollNotice(n);
     }

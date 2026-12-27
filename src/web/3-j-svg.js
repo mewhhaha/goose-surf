@@ -41,7 +41,7 @@ class SVGLength {
   constructor() { illegal(); }
   get unitType() { const i = LENGTH_UNITS.indexOf(lc(svgOf(this).get()[1] || ''), 1); return i < 0 ? 0 : i; }
   get value() { const s = svgOf(this), [v, u] = s.get(); return Math.fround(v * unitSize(s.n, lc(u || ''), s.way)); }
-  set value(v) { const s = svgOf(this), u = s.get()[1]; s.put([svg_finite(v, 'SVGLength.value') / unitSize(s.n, lc(u || ''), s.way), u]); }
+  set value(v) { const s = svgOf(this); let u = s.get()[1]; if (/^cq/i.test(u)) u = ''; s.put([svg_finite(v, 'SVGLength.value') / unitSize(s.n, lc(u || ''), s.way), u]); }
   get valueInSpecifiedUnits() { return Math.fround(svgOf(this).get()[0]); }
   set valueInSpecifiedUnits(v) { const s = svgOf(this); s.put([svg_finite(v, 'SVGLength.valueInSpecifiedUnits'), s.get()[1]]); }
   get valueAsString() { const [v, u] = svgOf(this).get(); return svgNumberText(v) + (u || ''); }
@@ -275,7 +275,8 @@ const svgLengths = (C, t) => { for (const w of t.split(' ')) {
   // length falls back to this element's default (100% for <svg>).
   const nonnegative = /^(?:width|height|markerWidth|markerHeight|textLength|r|rx|ry|fr)$/.test(name);
   const read = n => {
-    const value = LENGTH.exec($.attr(n, name) || '');
+    const said = ($.attr(n, name) || '').trim(), value = LENGTH.exec(said);
+    if (!value && /^calc\(/i.test(said)) { const all = svgTrackLength(n, way, said); if (all) return all; }
     const m = value && !(nonnegative && +value[1] < 0) && svgLengthUnit(lc(value[2] || '')) ? value : base;
     return [+m[1], lc(m[2] || '')];
   };

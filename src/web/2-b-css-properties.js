@@ -54,7 +54,7 @@ angular-stop = <color> && <angle-pct>{0,2}
 angle-pct = <az> | <angle-percentage>
 image-set() = image-set( <image-set-option># ) | -webkit-image-set( <image-set-option># )
 image-set-option = [ <image-set-image> | <string-url> ] [ <resolution> || type( <string> ) ]?
-image-set-image = <url> | <gradient> | <cross-fade()>
+image-set-image = <url> | <gradient> | <cross-fade()> | <light-dark-image>
 cross-fade() = cross-fade( [ [ <image> | <color> ] && <percentage [0,100]>? ]# ) | -webkit-cross-fade( <image> , <image> , <np> )
 element() = element( <hash> )
 paint() = paint( <ident> [ , <any> ]? )
@@ -94,7 +94,9 @@ shape-control = <position> | <lp>{2} [ from [ start | end | origin ] ]?
 filter-list = [ <filter-fn> | <url> ]+
 filter-fn = blur( <length [0,∞]>? ) | brightness( <np-filter>? ) | contrast( <np-filter>? ) | grayscale( <np-filter>? ) | invert( <np-filter>? ) | opacity( <np-filter>? ) | saturate( <np-filter>? ) | sepia( <np-filter>? ) | hue-rotate( [ <angle0> ]? ) | drop-shadow( <color>? && [ <length>{2} <length [0,∞]>? ] )
 np-filter = <number [0,∞]> | <percentage [0,∞]>
-transform-fn = matrix( <number>#{6} ) | matrix3d( <number>#{16} ) | translate( <lp> [ , <lp> ]? ) | translateX( <lp> ) | translateY( <lp> ) | translateZ( <length> ) | translate3d( <lp> , <lp> , <length> ) | scale( <np> [ , <np> ]? ) | scalex( <np> ) | scaley( <np> ) | scalez( <np> ) | scale3d( <np> , <np> , <np> ) | rotate( <angle0> ) | rotateX( <angle0> ) | rotateY( <angle0> ) | rotateZ( <angle0> ) | rotate3d( <number> , <number> , <number> , <angle0> ) | skew( <angle0> [ , <angle0> ]? ) | skewx( <angle0> ) | skewy( <angle0> ) | perspective( [ <length [0,∞]> | none ] )
+transform-function = <transform-fn>
+transform-list = <transform-fn>+
+transform-fn = matrix( <number>#{6} ) | matrix3d( <number>#{16} ) | translate( <lp> [ , <lp> ]? ) | translateX( <lp> ) | translateY( <lp> ) | translateZ( <length> ) | translate3d( <lp> , <lp> , <length> ) | scale( <np> [ , <np> ]? ) | scaleX( <np> ) | scaleY( <np> ) | scaleZ( <np> ) | scale3d( <np> , <np> , <np> ) | rotate( <angle0> ) | rotateX( <angle0> ) | rotateY( <angle0> ) | rotateZ( <angle0> ) | rotate3d( <number> , <number> , <number> , <angle0> ) | skew( <angle0> [ , <angle0> ]? ) | skewX( <angle0> ) | skewY( <angle0> ) | perspective( [ <length [0,∞]> | none ] )
 easing = linear | ease | ease-in | ease-out | ease-in-out | step-start | step-end | cubic-bezier( <number [0,1]> , <number> , <number [0,1]> , <number> ) | steps( <integer [1,∞]> [ , [ jump-start | jump-end | jump-none | jump-both | start | end ] ]? ) | linear( [ <number> && <percentage>{0,2} ]# )
 line-names = ⟦ <custom-ident^span,auto>* ⟧
 track-breadth = <lp0> | <flex [0,∞]> | min-content | max-content | auto
@@ -1038,7 +1040,7 @@ SERIAL.ratio = ps => { const s = texts(ps); return s.length === 1 ? [s[0], '/', 
 SERIAL["'rotate"] = ps => { const s = texts(ps); if (s.length === 1) return s; const a = s.pop(), r = s; if (r.length === 3) { const [x, y, z] = r; if (!r.some(v => v.includes('('))) { const back = a[0] === '-' ? a.slice(1) : a.includes('(') || +a.replace(/[a-z]+$/, '') === 0 ? a : '-' + a; if (+x === 0 && +y === 0 && +z) return [+z < 0 ? back : a]; if (+y === 0 && +z === 0 && +x) return ['x', +x < 0 ? back : a]; if (+x === 0 && +z === 0 && +y) return ['y', +y < 0 ? back : a]; } return [...r, a]; } return r[0] === 'z' ? [a] : [r[0], a]; };
 const scaleRatios = ps => texts(ps).map(v =>
   v.endsWith('%') && !v.includes('(') ? CSSV.numText(parseFloat(v) / 100) : v);
-for (const name of ['scale', 'scalex', 'scaley', 'scalez', 'scale3d']) SERIAL[name + '()'] = scaleRatios;
+for (const name of ['scale', 'scaleX', 'scaleY', 'scaleZ', 'scale3d']) SERIAL[name + '()'] = scaleRatios;
 SERIAL["'scale"] = ps => { let s = scaleRatios(ps); if (s.length === 3 && s[2] === '1') s = s.slice(0, 2); return s.length === 2 && s[0] === s[1] ? [s[0]] : s; };
 SERIAL["'translate"] = ps => { let s = texts(ps); const z = v => v === '0px'; if (s.length === 3 && z(s[2])) s = s.slice(0, 2); if (s.length === 2 && z(s[1])) s = s.slice(0, 1); return s; };
 SERIAL['transform-origin-value'] = ps => { let s = texts(ps); if (s.length === 1) s = KY.has(s[0]) ? ['center', s[0]] : [s[0], 'center']; if (CSSV.computed() && s.length === 3 && s[2] === '0px') s = s.slice(0, 2); return CSSV.computed() ? s.map(v => PX[v] || positionValue(v)) : s; };
@@ -2103,9 +2105,18 @@ for (const d of PROPS.values()) if (d.in) d.in = d.in.filter(n => n !== 'all').s
 // ------------------------------------------------------------- reading
 const SUBSTITUTES = new Set(['var', 'env', 'attr', 'if', 'inherit', 'ident', 'random-item']);
 const substitutes = t => t.t === 'f' && (SUBSTITUTES.has(t.l) || (t.v.startsWith('--') && t.v.length > 2));
+// The arguments of a function that the page made: each has something in it,
+// may be in braces, and doesn't look as if it had a name.
+const argumentsFit = a => {
+  if (!a.length) return true;
+  const bad = l => l.some(x => ((x.t === 'c' || x.t === '!') && (x.v === '!' || x.v === ';' || x.t === '!')) || x.t === '{' && bad(x.a));
+  return !bad(a) && CSSV.splitComma(a).every(p => p.length && (p[0].t === '{' ? p.length === 1 && p[0].a.length :
+    !p.some(x => x.t === '{') && !(p[0].t === 'i' && p[0].v.startsWith('--') && p[1]?.v === ':')));
+};
 // var(--x) and friends are well formed.
 const wellFormed = T => T.every(t => {
   if (t.t === '!') return false;
+  if (t.t === 'f' && t.v.startsWith('--') && t.v.length > 2 && !argumentsFit(t.a)) return false;
   if (t.t === 'f' && (t.l === 'var' || t.l === 'env' || t.l === 'attr' || t.l === 'inherit' || t.l === 'ident' || t.l === 'random-item')) {
     const parts = CSSV.splitComma(t.a);
     const p = parts[0];

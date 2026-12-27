@@ -4,7 +4,7 @@ import ks_layout;
 
 // Where the last of the declarations named in `names` is that a style has, or
 // where the one is that it inherits the value of.
-fn kept_place(es: Es&, st: i64, names: const i64[:], up: bool) -> i64 {
+fn kept_place(es: const Es&, st: i64, names: const i64[:], up: bool) -> i64 {
     var v, owner = style_kept(es, es.cvars[..], es.styles[..], st, names, up, false);
     while v >= 0 && es.cvars[v].val >= 0 && str_is_nocase(es, es.cvars[v].val, "inherit") {
         let parent = es.styles[owner].parent;
@@ -897,7 +897,7 @@ fn column_trim(es: Es&, b: i64) -> bool, bool, bool, bool {
     return start, end, column_top, column_bottom;
 }
 fn column_line_min(es: Es&, st: i64, name: const u8[:], n: i64) -> i64 {
-    let v, _owner = style_kept(es, es.cvars[..], es.styles[..], st, [atom(es, name)], true, false);
+    let v = kept_place(es, st, [atom(es, name)], true);
     if v >= 0 && es.cvars[v].val >= 0 {
         let x = es.strs[es.cvars[v].val];
         let value, end = svg_number(es, x.start, x.start + x.len);
@@ -1854,8 +1854,7 @@ recursive fn cut_shift(es: Es&, b: i64, ox: f64, oy: f64, nx: f64, ny: f64) {
 }
 fn column_clone(es: Es&, st: i64) -> bool {
     if !es.has_deco_clone { return false; }
-    let split, _at = style_kept(es, es.cvars[..], es.styles[..], st,
-        [atom(es, "box-decoration-break"), atom(es, "-webkit-box-decoration-break")], false, false);
+    let split = kept_place(es, st, [atom(es, "box-decoration-break"), atom(es, "-webkit-box-decoration-break")], false);
     return split >= 0 && es.cvars[split].val >= 0 && str_eq_ascii(es, es.cvars[split].val, "clone");
 }
 // A row advances by its longest flow. A child taller than a column

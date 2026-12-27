@@ -55,7 +55,7 @@ fn fx_prop(es: Es&, n: i64, name: const u8[:], up: bool) -> i64 {
     let id = atom(es, name);
     let st = es.nodes[n].style;
     if st >= 0 {
-        let s, _w = style_kept(es, es.cvars[..], es.styles[..], st, [id], up, false);
+        let s = kept_place(es, st, [id], up);
         if s >= 0 { return es.cvars[s].val; }
     }
     var p = n;

@@ -380,6 +380,8 @@ class Document extends Node {
     const hit = K.hitTest(x,y);
     if (!hit) return null;
     let [node,offset] = $.caretAt(x,y,hit) || [hit,0];
+    // There is no place in a player: it is where the player starts.
+    if (/^(?:audio|video)$/.test($.name(node)) && $.parent(node)) { offset = indexOf(node); node = $.parent(node); }
     // An unrequested shadow tree is represented by the boundary immediately
     // before its host. Stop once we reach a shadow tree the caller requested.
     for (let root = $.root(node); isRoot(root);) {
@@ -544,8 +546,8 @@ class Document extends Node {
   get defaultView() { return K.left || docInfo(this) ? null : G; }
   get hidden() { return !!docInfo(this) || !!K.hidden; }
   get visibilityState() { return this.hidden ? 'hidden' : 'visible'; }
-  get fullscreenEnabled() { return !docInfo(this) && !!K.fullscreenAllowed; }
-  set fullscreenEnabled(_) {}
+  get fullscreenEnabled() { fullRoot(this); return !docInfo(this) && !K.left && !!K.fullscreenAllowed; }
+  set fullscreenEnabled(_) { fullRoot(this); }
   get activeElement() { if (docInfo(this)) return this.body || this.documentElement; let a = $.focus() || K.focusedFrame(); while (a && $.kind($.root(a)) === 11) a = $.hostOf($.root(a)); return a || this.body || this.documentElement; }
   get scrollingElement() {
     if (!$.isNode(this) || $.kind(this) !== 9) illegal();
@@ -564,7 +566,7 @@ class Document extends Node {
   writeln(...a) { noXML(this); K.write(this, a.map(str).join('') + '\n'); }
   open(...a) { if (a.length > 2) return G.open(...a); noXML(this); K.open(this); return this; }
   close() { noXML(this); K.close(this); }
-  execCommand(c, ui = false, v = '') { c = lc(c); v = str(v); noXML(this); return this === document && !!K.execCommand(c, v); } queryCommandSupported(c) { return edits(this, 'Supported', c, false); } queryCommandEnabled(c) { return edits(this, 'Enabled', c, false); } queryCommandState(c) { return edits(this, 'State', c, false); } queryCommandIndeterm(c) { return edits(this, 'Indeterm', c, false); } queryCommandValue(c) { return edits(this, 'Value', c, ''); } exitFullscreen() { return Promise.resolve(); } startViewTransition(cb) { const p = Promise.resolve().then(cb); return { finished: p, ready: p, updateCallbackDone: p, skipTransition() {} }; }
+  execCommand(c, ui = false, v = '') { c = lc(c); v = str(v); noXML(this); return this === document && !!K.execCommand(c, v); } queryCommandSupported(c) { return edits(this, 'Supported', c, false); } queryCommandEnabled(c) { return edits(this, 'Enabled', c, false); } queryCommandState(c) { return edits(this, 'State', c, false); } queryCommandIndeterm(c) { return edits(this, 'Indeterm', c, false); } queryCommandValue(c) { return edits(this, 'Value', c, ''); } startViewTransition(cb) { const p = Promise.resolve().then(cb); return { finished: p, ready: p, updateCallbackDone: p, skipTransition() {} }; }
   get designMode() { return this[DESIGN] || 'off'; }
   set designMode(v) { v = lc(v); if (v === 'on' || v === 'off') hide(this, DESIGN, v); }
   get bgColor() { return bodyAttr(this, 'bgcolor'); } set bgColor(v) { bodyAttr(this, 'bgcolor', nullStr(v)); }

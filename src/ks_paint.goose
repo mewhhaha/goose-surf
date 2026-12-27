@@ -300,20 +300,28 @@ fn glyph_image(es: Es&, face: i64, g: i64, size: f64, sub: i64) -> i64 {
     let w = (ceil_f(x1 * k + sx) as! i64) - left + 3;
     let h = top - (floor(y0 * k + sy) as! i64) + 1;
     if w > 4000 || h > 4000 { es.gimgs.push(GImg { at: 0, w: 0, h: 0, left: 0, top: 0 }); return id; }
-    es.acc.clear();
-    for j in w * h { es.acc.push(0.0); }
-    i = 0;
-    while i < es.segs.len {
-        acc_line(es, w, h, es.segs[i] * k + sx - (left as f64), (top as f64) - sy - es.segs[i + 1] * k, es.segs[i + 2] * k + sx - (left as f64), (top as f64) - sy - es.segs[i + 3] * k);
-        i += 4;
-    }
     let at = es.gcov.len;
-    for y in h {
-        var sum = 0.0;
-        for x in w {
-            sum += es.acc[y * w + x];
-            es.gcov.push((min(abs_f(sum), 1.0) * 255.0 + 0.5) as! u8);
+    // A large glyph is made in bands: es.acc has little room in the AOT build.
+    let band = max(1, 1048576 / w);
+    var row: i64 = 0;
+    while row < h {
+        let rows = min(band, h - row);
+        let from = (top as f64) - (row as f64) - sy;
+        es.acc.clear();
+        es.acc.resize(w * rows, 0.0);
+        i = 0;
+        while i < es.segs.len {
+            acc_line(es, w, rows, es.segs[i] * k + sx - (left as f64), from - es.segs[i + 1] * k, es.segs[i + 2] * k + sx - (left as f64), from - es.segs[i + 3] * k);
+            i += 4;
         }
+        for y in rows {
+            var sum = 0.0;
+            for x in w {
+                sum += es.acc[y * w + x];
+                es.gcov.push((min(abs_f(sum), 1.0) * 255.0 + 0.5) as! u8);
+            }
+        }
+        row += rows;
     }
     es.gimgs.push(GImg { at: at, w: w, h: h, left: left, top: top });
     return id;
@@ -618,25 +626,45 @@ fn shape_inset(s: const Shape&, whole: f64, t: f64, r: f64, b: f64, l: f64) -> S
     o.bl, o.blv, o.bl_dx, o.bl_dy = offset_corner(s.bl, down_of(s.bl, s.blv), s.blk, l, b);
     return o;
 }
-fn spread_corner(x: f64, y: f64, k: f64, d: f64, w: f64, h: f64) -> f64, f64, f64, f64 {
+fn spread_corner(x: f64, y: f64, k: f64, d: f64, w: f64, h: f64, exact: bool) -> f64, f64, f64, f64 {
+    if k < 1.0 && exact { return offset_corner(x, y, k, 0.0 - d, 0.0 - d); }
     let cover = 2.0 * min(x / w, y / h);
     let rx = outset_r(x, cover, d);
     let ry = outset_r(y, cover, d);
     if k >= 1.0 { return rx, ry, 0.0, 0.0; }
     return offset_corner(x, y, k, x-rx, y-ry);
 }
-fn shape_outset(s: const Shape&, d: f64) -> Shape {
+fn shape_outset(s: const Shape&, d: f64, exact: bool = false) -> Shape {
     if d == 0.0 { return s; }
     if d < 0.0 { return shape_inset(s, 0.0, -d, -d, -d, -d); }
     let w = s.x1 - s.x0; let h = s.y1 - s.y0;
     var o = s;
     o.x0 -= d; o.y0 -= d; o.x1 += d; o.y1 += d;
     if !is_round(s) || w <= 0.0 || h <= 0.0 { return o; }
-    o.tl, o.tlv, o.tl_dx, o.tl_dy = spread_corner(s.tl, down_of(s.tl, s.tlv), s.tlk, d, w, h);
-    o.tr, o.trv, o.tr_dx, o.tr_dy = spread_corner(s.tr, down_of(s.tr, s.trv), s.trk, d, w, h);
-    o.br, o.brv, o.br_dx, o.br_dy = spread_corner(s.br, down_of(s.br, s.brv), s.brk, d, w, h);
-    o.bl, o.blv, o.bl_dx, o.bl_dy = spread_corner(s.bl, down_of(s.bl, s.blv), s.blk, d, w, h);
+    o.tl, o.tlv, o.tl_dx, o.tl_dy = spread_corner(s.tl, down_of(s.tl, s.tlv), s.tlk, d, w, h, exact);
+    o.tr, o.trv, o.tr_dx, o.tr_dy = spread_corner(s.tr, down_of(s.tr, s.trv), s.trk, d, w, h, exact);
+    o.br, o.brv, o.br_dx, o.br_dy = spread_corner(s.br, down_of(s.br, s.brv), s.brk, d, w, h, exact);
+    o.bl, o.blv, o.bl_dx, o.bl_dy = spread_corner(s.bl, down_of(s.bl, s.blv), s.blk, d, w, h, exact);
     return o;
+}
+// The same with sides that move by lengths of their own.
+fn shape_around(s: const Shape&, t: f64, r: f64, b: f64, l: f64) -> Shape {
+    let w = s.x1 - s.x0; let h = s.y1 - s.y0;
+    var o = s;
+    o.x0 -= l; o.y0 -= t; o.x1 += r; o.y1 += b;
+    if w <= 0.0 || h <= 0.0 { return o; }
+    o.tl, o.tlv, o.tl_dx, o.tl_dy = around_corner(s.tl, down_of(s.tl, s.tlv), s.tlk, l, t, w, h);
+    o.tr, o.trv, o.tr_dx, o.tr_dy = around_corner(s.tr, down_of(s.tr, s.trv), s.trk, r, t, w, h);
+    o.br, o.brv, o.br_dx, o.br_dy = around_corner(s.br, down_of(s.br, s.brv), s.brk, r, b, w, h);
+    o.bl, o.blv, o.bl_dx, o.bl_dy = around_corner(s.bl, down_of(s.bl, s.blv), s.blk, l, b, w, h);
+    return o;
+}
+fn around_corner(x: f64, y: f64, k: f64, d: f64, e: f64, w: f64, h: f64) -> f64, f64, f64, f64 {
+    let cover = 2.0 * min(x / w, y / h);
+    let rx = max(0.0, outset_r(x, cover, d));
+    let ry = max(0.0, outset_r(y, cover, e));
+    if k >= 1.0 { return rx, ry, 0.0, 0.0; }
+    return offset_corner(x, y, k, x - rx, y - ry);
 }
 fn outset_r(r: f64, cover: f64, d: f64) -> f64 {
     if r <= 0.0 { return 0.0; }
@@ -1462,7 +1490,9 @@ recursive fn draw_glyph_run(es: Es&, st: i64, lo: i64, n: i64, x: f64, y: f64, c
         }
         if es.faces[shown].cblc > 0 { draw_emoji(es, shown, g, size, dx, by as f64, a, down && !upright, up); continue; }
         if es.faces[shown].colr > 0 && !es.sh_on && (!down || upright) && draw_layers(es, shown, g, size, dx, by as f64, color, a) { continue; }
-        let q = floor(dx * 4.0 + 0.5);
+        // A quarter of a pixel is as near as it gets, for a font that takes
+        // the text on by whole pixels a whole one.
+        let q = if es.faces[shown].whole && es.p_s == 1.0 { floor(dx + 0.5 + 1.0 / 128.0) * 4.0 } else { floor(dx * 4.0 + 0.5) };
         let ix = floor(q / 4.0);
         let sub = (q - ix * 4.0) as! i64;
         let gi = glyph_image(es, shown, g, size, sub);
@@ -1682,7 +1712,7 @@ struct ShadowCacheSlot {
 var sh_cache: ShadowCacheSlot[16] = [ShadowCacheSlot {}; 16];
 
 // A box's shadows: those around it, or those inside its padding edge.
-fn draw_shadow(es: Es&, st: i64, s: const Shape&, within: bool) {
+fn draw_shadow(es: Es&, st: i64, s: const Shape&, within: bool, bare: bool = false) {
     let v = sv(es, st, X_BOX_SHADOW);
     if v.k != CV_STR { return; }
     let q = es.strs[v.s];
@@ -1754,7 +1784,7 @@ fn draw_shadow(es: Es&, st: i64, s: const Shape&, within: bool) {
         if !within && !has_out { return; }
     }
     // under an opaque background, a shadow goes on a little
-    let solid = !within && (s_color(es, st, X_BACKGROUND_COLOR) & 255) == 255;
+    let solid = !within && !bare && (s_color(es, st, X_BACKGROUND_COLOR) & 255) == 255;
     var hole = s;
     if solid { hole = shape_inset(s, 0.0, 1.0, 1.0, 1.0, 1.0); }
     for idx in count {
@@ -2208,6 +2238,25 @@ fn open_ends(es: const Es&, b: i64, lo: bool, ro: bool) -> i64 {
     let swap = axis == 2;
     return (if lo { if swap { 8 } else { 4 } } else { 0 }) + (if ro { if swap { 4 } else { 8 } } else { 0 });
 }
+fn cloned(es: Es&, st: i64) -> bool {
+    let split = kept_place(es, st, [atom(es, "box-decoration-break"), atom(es, "-webkit-box-decoration-break")], false);
+    return split >= 0 && es.cvars[split].val >= 0 && str_eq_ascii(es, es.cvars[split].val, "clone");
+}
+// The shadow of a piece of a box that goes on at some of its ends: that of all
+// of the box, cut there.
+fn draw_piece_shadow(es: Es&, b: i64, s: const Shape&, within: bool, ends: i64) {
+    let bare = b == es.canvas_box;
+    if ends == 0 || cloned(es, es.boxes[b].st) || sv(es, es.boxes[b].st, X_BOX_SHADOW).k != CV_STR { draw_shadow(es, es.boxes[b].st, s, within, bare); return; }
+    var whole = s;
+    let ox0 = es.cx0; let oy0 = es.cy0; let ox1 = es.cx1; let oy1 = es.cy1;
+    let far = 4096.0;
+    if ends & 1 != 0 { es.cx0 = max(ox0, r0(s.x0) as! i64); whole.x0 -= far; }
+    if ends & 2 != 0 { es.cx1 = min(ox1, r0(s.x1) as! i64); whole.x1 += far; }
+    if ends & 4 != 0 { es.cy0 = max(oy0, r0(s.y0) as! i64); whole.y0 -= far; }
+    if ends & 8 != 0 { es.cy1 = min(oy1, r0(s.y1) as! i64); whole.y1 += far; }
+    if es.cx0 < es.cx1 && es.cy0 < es.cy1 { draw_shadow(es, es.boxes[b].st, whole, within, bare); }
+    es.cx0 = ox0; es.cy0 = oy0; es.cx1 = ox1; es.cy1 = oy1;
+}
 fn open_corners(s: Shape&, ends: i64) {
     if ends & 5 != 0 { s.tl = 0.0; s.tlv = 0.0; }
     if ends & 6 != 0 { s.tr = 0.0; s.trv = 0.0; }
@@ -2269,8 +2318,8 @@ fn solid_round_box(es: Es&, b: i64, s: const Shape&) -> bool {
 fn decor(es: Es&, b: i64, x: f64, y: f64, w: f64, h: f64, ends: i64, legend: i64) {
     let q = es.boxes[b];
     let st = q.st;
-    // An empty box still has an outline around it.
-    if w <= 0.0 && h <= 0.0 && s_kw(es, st, X_OUTLINE_STYLE) == W_NONE { return; }
+    // An empty box still has an outline around it, and shadows.
+    if w <= 0.0 && h <= 0.0 && s_kw(es, st, X_OUTLINE_STYLE) == W_NONE && sv(es, st, X_BOX_SHADOW).k != CV_STR && sv(es, st, X_BORDER_IMAGE_SOURCE).k != CV_STR { return; }
     if !es.record_spans && sv(es, st, X_BORDER_SHAPE).k != CV_STR && sv(es, st, X_BOX_SHADOW).k != CV_STR &&
         (b == es.canvas_box || ((s_color(es, st, X_BACKGROUND_COLOR) & 255) == 0 && sv(es, st, X_BACKGROUND_IMAGE).k != CV_STR)) &&
         lb_bt(es, q) == 0.0 && lb_br(es, q) == 0.0 && lb_bb(es, q) == 0.0 && lb_bl(es, q) == 0.0 &&
@@ -2313,16 +2362,22 @@ fn decor(es: Es&, b: i64, x: f64, y: f64, w: f64, h: f64, ends: i64, legend: i64
         }
     }
     var s = box_shape(es, b, x, y, w, h);
+    // Corners are those of the whole box, however short its pieces are.
+    if ends != 0 && is_round(s) {
+        var long = 0.0;
+        for f in es.frags { if f.k == 2 && f.box == (b as i32) { long += if ends & 3 != 0 { f.w } else { f.h }; } }
+        s = box_corners(es, st, Shape { x0: s.x0, y0: s.y0, x1: s.x1, y1: s.y1 }, if ends & 3 != 0 { max(w, long) } else { w }, if ends & 3 != 0 { h } else { max(h, long) }, es.p_s);
+    }
     open_corners(s, ends);
     if es.record_spans { span_decor(es, b, s, ends, legend); return; }
-    draw_shadow(es, st, s, false);
+    draw_piece_shadow(es, b, s, false, ends);
     if native_look(es, b) { draw_native(es, b, s); draw_outline(es, st, s); return; }
     if legend < 0 && ends == 0 && is_round(s) && solid_round_box(es, b, s) {
         if !late_outline(es, b) { draw_outline(es, st, s); }
         return;
     }
     if b != es.canvas_box { draw_backgrounds(es, b, s, Rect { x: x, y: y, w: w, h: h }); }
-    if sv(es, st, X_BOX_SHADOW).k == CV_STR { let n = shape_inset(s, 0.0, r0(lb_bt(es, q) * es.p_s), r0(lb_br(es, q) * es.p_s), r0(lb_bb(es, q) * es.p_s), r0(lb_bl(es, q) * es.p_s)); draw_shadow(es, st, n, true); }
+    if sv(es, st, X_BOX_SHADOW).k == CV_STR { let n = shape_inset(s, 0.0, r0(lb_bt(es, q) * es.p_s), r0(lb_br(es, q) * es.p_s), r0(lb_bb(es, q) * es.p_s), r0(lb_bl(es, q) * es.p_s)); draw_piece_shadow(es, b, n, true, ends); }
     // borders
     if q.bare || q.kind == BX_COL { return; }
     let bt = lb_bt(es, q) * es.p_s; let br = lb_br(es, q) * es.p_s; let bb = lb_bb(es, q) * es.p_s; let bl = lb_bl(es, q) * es.p_s;
@@ -2414,15 +2469,29 @@ fn native_look(es: Es&, b: i64) -> bool {
     for i in 4 {
         if s_kw(es, q.st, X_BORDER_TOP_STYLE + i) != style { return false; }
         let c = s_color(es, q.st, X_BORDER_TOP_COLOR + i);
-        if !moved && c != GREY && !(btn && c == 0x000000FF) && c / 256 != 0x767676 { return false; }
+        if !moved && c != GREY && c != 0x858585FF && !(btn && (c == 0x000000FF || c == 0xFFFFFFFF && s_night(es, q.st))) && c / 256 != 0x767676 && c / 256 != 0xC3C3C3 { return false; }
         let r = sv(es, q.st, X_BORDER_TOP_LEFT_RADIUS + i);
         if r.k != CV_LEN || r.a != 0.0 || r.b != 0.0 { return false; }
     }
     if sv(es, q.st, X_BACKGROUND_IMAGE).k == CV_STR { return false; }
     let g = s_color(es, q.st, X_BACKGROUND_COLOR);
     if moved { return true; }
+    if s_night(es, q.st) { return g / 256 == 0x6B6B6B || g / 256 == 0x3B3B3B || btn && g / 256 == 0x130101; }
     if btn || nm == A_SELECT { return g / 256 == 0xEFEFEF; }
     return g == WHITE || g / 256 == 0xEFEFEF && g % 256 < 255;
+}
+// The colours controls have on a dark page, for those they have on a light one.
+const DUSK: i64[34] = [
+    0x767676FF, 0x858585FF, 0xFFFFFFFF, 0x3B3B3BFF, 0x0075FFFF, 0x99C8FFFF, 0xEFEFEFFF, 0x3B3B3BFF,
+    0xD0D0D0FF, 0x626262FF, 0xD1D1D1FF, 0x757575FF, 0xD4D4D4FF, 0x626262FF, 0xE0E0E0FF, 0x424242FF,
+    0xF8F8F8FF, 0x363636FF, 0xFAFAFAFF, 0x2B2B2BFF, 0xEDEDEDFF, 0x3B3B3BFF, 0xCBCBCBFF, 0x757575FF,
+    0xA7A7A7FF, 0x757575FF, 0x4F4F4FFF, 0xACACACFF, 0x666666FF, 0xBEBEBEFF, 0x107C10FF, 0x74B374FF,
+    0xFFB900FF, 0xF2C812FF
+];
+fn dusk(es: const Es&, st: i64, c: i64) -> i64 {
+    if !s_night(es, st) { return c; }
+    for i in DUSK.len / 2 { if DUSK[i * 2] == c { return DUSK[i * 2 + 1]; } }
+    return c;
 }
 fn draw_native(es: Es&, b: i64, s: const Shape&) {
     let q = es.boxes[b];
@@ -2439,11 +2508,18 @@ fn draw_native(es: Es&, b: i64, s: const Shape&) {
             face = 0xEFEFEFFF;
             if part && es.hover_part == q.node || es.hover >= 0 && node_contains(es, q.node, es.hover) { face = 0xE5E5E5FF; line = 0x4F4F4FFF; }
         } else { face = 0xEEEEEEFF; }
+        if s_night(es, q.st) {
+            // without a line, a little lighter under the mouse
+            face = if off { 0x363636FF } else if face == 0xE5E5E5FF { 0x7B7B7BFF } else { 0x6B6B6BFF };
+            line = face;
+        }
         native_face(es, s, 2.0 * es.p_s, z, face, line);
         return;
     }
     if off && !list { line = 0xD4D4D4FF; }
     if !off && es.hover >= 0 && node_contains(es, q.node, es.hover) && q.kind == BX_REPL { line = 0x4F4F4FFF; }
+    line = dusk(es, q.st, line);
+    face = if off && !list && s_night(es, q.st) { 0x3B3B3BFF } else { dusk(es, q.st, face) };
     fill_rect(es, s.x0 + z, s.y0, s.x1 - z, s.y1, line, 1.0);
     fill_rect(es, s.x0, s.y0 + z, s.x0 + z, s.y1 - z, line, 1.0);
     fill_rect(es, s.x1 - z, s.y0 + z, s.x1, s.y1 - z, line, 1.0);
@@ -2474,7 +2550,7 @@ fn fill_track(es: Es&, track: const Shape&, f: f64, vertical: bool, reverse: boo
     }
     fill_shape(es, e, color, 1.0);
 }
-fn draw_track(es: Es&, s: const Shape&, f: f64, vertical: bool, reverse: bool, face: i64, full: i64) {
+fn draw_track(es: Es&, s: const Shape&, f: f64, vertical: bool, reverse: bool, face: i64, full: i64, off: bool, st: i64) {
     let r = (if vertical { s.x1 - s.x0 } else { s.y1 - s.y0 }) / 2.0;
     let o = Shape { x0: s.x0, y0: s.y0, x1: s.x1, y1: s.y1, tl: r, tr: r, br: r, bl: r };
     fill_shape(es, o, face, 1.0);
@@ -2482,7 +2558,7 @@ fn draw_track(es: Es&, s: const Shape&, f: f64, vertical: bool, reverse: bool, f
     let z = max(1.0, es.p_s);
     let k = max(0.0, r - z);
     let i = Shape { x0: s.x0 + z, y0: s.y0 + z, x1: s.x1 - z, y1: s.y1 - z, tl: k, tr: k, br: k, bl: k };
-    fill_ring(es, o, i, 0x76767680, 1.0);
+    fill_ring(es, o, i, if !s_night(es, st) { 0x76767680 } else if off { 0x626262FF } else { 0x858585FF }, 1.0);
 }
 const INK: i64 = 0x000000FF;
 const GREY: i64 = 0x767676FF;
@@ -2490,7 +2566,7 @@ const BLUE: i64 = 0x0075FFFF;
 // The colour a form control of style st is filled with.
 fn control_accent(es: Es&, st: i64) -> i64 {
     let c = accent_color(es, st, s_color_own(es, st));
-    if c < 0 { return BLUE; }
+    if c < 0 { return dusk(es, st, BLUE); }
     let a = c & 255;
     if a == 255 { return c; }
     // One that lets something through is mixed with the page's own colour.
@@ -2609,7 +2685,7 @@ fn draw_control_run(es: Es&, b: i64, lo: i64, n: i64, offset: i64, at: f64, widt
     }
 }
 // The colour behind selected text.
-const CHOSEN: i64 = 0x3367D1FF;
+const CHOSEN: i64 = 0x0041C6CC;
 // Which units of fragment f, of text node n, are selected.
 fn chosen_part(es: const Es&, f: const Frag&, n: i64) -> i64, i64 {
     if f.cut < -1 {
@@ -2987,6 +3063,10 @@ fn draw_control(es: Es&, b: i64) {
         var blank = WHITE;
         var tick = if full == BLUE { WHITE } else { ink_on(full) };
         if off { line = 0xD1D1D1FF; full = 0xD1D1D1FF; blank = 0xF8F8F8FF; tick = 0xEDEDEDFF; }
+        if s_night(es, st) {
+            line = if off { 0x626262FF } else { 0x858585FF }; blank = 0x3B3B3BFF;
+            if off { full = 0x757575FF; tick = blank; } else if full == 0x99C8FFFF { tick = blank; }
+        }
         if !on {
             fill_shape(es, s, line, 1.0);
             let i = Shape { x0: s.x0 + 1.0, y0: s.y0 + 1.0, x1: s.x1 - 1.0, y1: s.y1 - 1.0, tl: max(0.0, r - 1.0), tr: max(0.0, r - 1.0), br: max(0.0, r - 1.0), bl: max(0.0, r - 1.0) };
@@ -3087,7 +3167,7 @@ fn draw_control(es: Es&, b: i64) {
     if q.ctl == CT_SELECT {
         let o = select_shown(es, n);
         var ink = color;
-        if node_disabled(es, n) && native_look(es, b) { ink = 0xA7A7A7FF; }
+        if node_disabled(es, n) && native_look(es, b) { ink = dusk(es, q.st, 0xA7A7A7FF); }
         if o >= 0 {
             let t = option_text(es, o);
             set_clip(es, clip_with(es, q.clip, x, q.ay, x + w, q.ay + q.h));
@@ -3156,6 +3236,7 @@ fn draw_control(es: Es&, b: i64) {
         var line = GREY;
         var ink = 0x000000FF;
         if node_disabled(es, n) { face = 0xF8F8F8FF; line = 0xD0D0D0FF; ink = 0xA7A7A7FF; }
+        if s_night(es, st) { face = if node_disabled(es, n) { 0x363636FF } else { 0x6B6B6BFF }; line = face; ink = if node_disabled(es, n) { 0x757575FF } else { 0xFFFFFFFF }; }
         native_face(es, s, 2.0 * es.p_s, max(1.0, es.p_s), face, line);
         let base = control_baseline(es, q, axis);
         control_label(es, st, axis, t, pos + (if axis == 2 { tw - 8.0 } else { 8.0 }), base, ink);
@@ -3206,7 +3287,7 @@ fn draw_control(es: Es&, b: i64) {
             if bare {
                 fill_shape(es, s, 0x808080FF, 1.0);
                 if has { fill_track(es, s, f, vertical, reverse, 0x008000FF); }
-            } else { draw_track(es, s, f, vertical, reverse, 0xEFEFEFFF, control_accent(es, st)); }
+            } else { draw_track(es, s, f, vertical, reverse, dusk(es, st, 0xEFEFEFFF), control_accent(es, st), off, st); }
             return;
         }
         if q.ctl == CT_PROGRESS {
@@ -3224,10 +3305,10 @@ fn draw_control(es: Es&, b: i64) {
             if good == 1 && mine != 1 || good != 1 && mine == 1 { c = 0xFFB900FF; } else if mine != good { c = 0xD83B01FF; }
             var f = 0.0;
             if mx > mn { f = (v - mn) / (mx - mn); }
-            native_face(es, s, 4.0 * es.p_s, max(1.0, es.p_s), 0xEFEFEFFF, 0xCBCBCBFF);
+            native_face(es, s, 4.0 * es.p_s, max(1.0, es.p_s), dusk(es, st, 0xEFEFEFFF), if s_night(es, st) { 0x757575FF } else { 0xCBCBCBFF });
             let z = max(1.0, es.p_s);
             let i = Shape { x0: s.x0 + z, y0: s.y0 + z, x1: s.x1 - z, y1: s.y1 - z, tl: 3.0 * es.p_s, tr: 3.0 * es.p_s, br: 3.0 * es.p_s, bl: 3.0 * es.p_s };
-            fill_track(es, i, f, vertical, reverse, c);
+            fill_track(es, i, f, vertical, reverse, dusk(es, st, c));
             return;
         }
         let mn = attr_num(es, n, atom(es, "min"), 0.0);
@@ -3247,13 +3328,13 @@ fn draw_control(es: Es&, b: i64) {
         let pos = 8.0 + (if reverse { 1.0 - f } else { f }) * travel;
         let cx = if vertical { mid_x } else { q.ax + pos };
         let cy = if vertical { q.ay + pos } else { mid_y };
-        let full = if off { 0xCBCBCBFF } else { control_accent(es, st) };
+        let full = if off { dusk(es, st, 0xCBCBCBFF) } else { control_accent(es, st) };
         draw_ticks(es, b, mn, mx, vertical, reverse, travel);
         if !bare && length > 2.0 {
             if vertical { s.y0 += es.p_s; s.y1 -= es.p_s; }
             else { s.x0 += es.p_s; s.x1 -= es.p_s; }
             let face = if off { 0xF8F8F8FF } else { 0xEFEFEFFF };
-            draw_track(es, s, (7.0 + f * travel) / (length - 2.0), vertical, reverse, face, full);
+            draw_track(es, s, (7.0 + f * travel) / (length - 2.0), vertical, reverse, dusk(es, st, face), full, off, st);
         }
         fill_circle(es, dev_x(es, cx), dev_y(es, cy), 8.0 * es.p_s, full, 1.0);
     }
@@ -3333,8 +3414,8 @@ fn draw_file_field(es: Es&, b: i64, x: f64, w: f64, color: i64) {
         if own {
             let off = node_disabled(es, n);
             draw_shadow(es, k.st, s, false);
-            native_face(es, s, 2.0 * es.p_s, max(1.0, es.p_s), if off { 0xEEEEEEFF } else { 0xEFEFEFFF }, if off { 0xD0D0D0FF } else { GREY });
-            if off { ink = 0xA7A7A7FF; }
+            native_face(es, s, 2.0 * es.p_s, max(1.0, es.p_s), if s_night(es, k.st) { if off { 0x363636FF } else { 0x6B6B6BFF } } else if off { 0xEEEEEEFF } else { 0xEFEFEFFF }, if s_night(es, k.st) { if off { 0x363636FF } else { 0x6B6B6BFF } } else if off { 0xD0D0D0FF } else { GREY });
+            if off { ink = dusk(es, k.st, 0xA7A7A7FF); }
         } else { decor(es, b, left, top, k.w, k.h, 0, -1); }
         es.boxes[b].st = q.st;
         es.b_edges[edges] = held;
@@ -3443,8 +3524,8 @@ fn draw_grip(es: Es&, b: i64) {
     let z = es.p_s;
     let x = r0(dev_x(es, q.ax + q.w - lb_br(es, q))) - 3.0 * z;
     let y = r0(dev_y(es, q.ay + q.h - lb_bb(es, q))) - 3.0 * z;
-    for k in 7 { let d = (k as f64) * z; fill_rect(es, x - d, y - 6.0 * z + d, x - d + z, y - 5.0 * z + d, 0x666666FF, 1.0); }
-    for k in 3 { let d = (k as f64) * z; fill_rect(es, x - d, y - 2.0 * z + d, x - d + z, y - z + d, 0x666666FF, 1.0); }
+    for k in 7 { let d = (k as f64) * z; fill_rect(es, x - d, y - 6.0 * z + d, x - d + z, y - 5.0 * z + d, dusk(es, q.st, 0x666666FF), 1.0); }
+    for k in 3 { let d = (k as f64) * z; fill_rect(es, x - d, y - 2.0 * z + d, x - d + z, y - z + d, dusk(es, q.st, 0x666666FF), 1.0); }
 }
 // A date or time as it's shown for editing.
 fn date_text(es: Es&, kind: i64, v: i64) -> i64 {
@@ -3941,8 +4022,7 @@ fn deco_insets(es: Es&, st: i64, b: i64, fi: i64, last: i64, wide: f64, turn: i6
     while es.boxes[owner].parent >= 0 && es.boxes[es.boxes[owner].parent].st == st {
         owner = es.boxes[owner].parent;
     }
-    let split, _at = style_kept(es, es.cvars[..], es.styles[..], st,
-        [atom(es, "box-decoration-break"), atom(es, "-webkit-box-decoration-break")], false, false);
+    let split = kept_place(es, st, [atom(es, "box-decoration-break"), atom(es, "-webkit-box-decoration-break")], false);
     let clone = split >= 0 && es.cvars[split].val >= 0 && str_eq_ascii(es, es.cvars[split].val, "clone");
     let first = es.frags[fi];
     let prev = deco_neighbour(es, fi, -1, owner);
@@ -4729,6 +4809,13 @@ recursive fn paint_single_item(es: Es&, d: DItem) {
         if f.k == 2 && f.st >= 0 {
             fill_rect(es, dev_x(es, x), dev_y(es, y), dev_x(es, x + f.w), dev_y(es, y + f.h),
                       s_color(es, f.st, X_BACKGROUND_COLOR), alpha);
+            if sv(es, f.st, X_BACKGROUND_IMAGE).k == CV_STR {
+                let of = es.boxes[f.box].st; let edges = es.boxes[f.box].edges;
+                es.boxes[f.box].st = f.st; es.boxes[f.box].edges = -1;
+                let area: Shape = Shape { x0: r0(dev_x(es, x)), y0: r0(dev_y(es, y)), x1: r0(dev_x(es, x + f.w)), y1: r0(dev_y(es, y + f.h)) };
+                draw_layers(es, f.box as i64, f.box as i64, area, Rect { x: x, y: y, w: f.w, h: f.h }, false);
+                es.boxes[f.box].st = of; es.boxes[f.box].edges = edges;
+            }
             return;
         }
         if f.k == 2 { draw_decor(es, f.box, x, y, f.w, f.h, f.lo, f.ro); return; }
@@ -4959,6 +5046,31 @@ fn draw_shot(es: Es&, b: i64) {
     set_clip(es, q.clip);
     draw_pixels(es, s.img, shape, r0(dev_x(es, a.x)), r0(dev_y(es, a.y)), r0(dev_x(es, a.x + a.w)), r0(dev_y(es, a.y + a.h)), 1.0, false);
 }
+// A gradient as the content of box b fills it.
+fn draw_content_gradient(es: Es&, b: i64, pic: Pic) {
+    let q = es.boxes[b];
+    let z = es.p_s;
+    let cw = q.w - hedge(es, b); let ch = q.h - vedge(es, b);
+    if cw <= 0.0 || ch <= 0.0 { return; }
+    let v = sv(es, q.st, X_CONTENT);
+    let mark = es.vt.len;
+    css_tokens(es, es.strs[v.s].start, es.strs[v.s].start + es.strs[v.s].len);
+    var left = if q.ctl == CT_GENERATED && q.ext >= 0 { es.b_ext[q.ext].picture as i64 } else { 0 };
+    var at = -1;
+    for i in mark..es.vt.len {
+        if !css_is_image(es, es.vt[i]) { continue; }
+        if left == 0 { at = i; break; }
+        left -= 1;
+    }
+    if at < 0 { es.vt.resize(mark); return; }
+    let tok = es.vt[at];
+    es.vt.resize(mark);
+    let x0 = r0(dev_x(es, q.ax + lb_bl(es, q) + lb_pl(es, q))); let y0 = r0(dev_y(es, q.ay + lb_bt(es, q) + lb_pt(es, q)));
+    let x1 = r0(dev_x(es, q.ax + lb_bl(es, q) + lb_pl(es, q) + cw)); let y1 = r0(dev_y(es, q.ay + lb_bt(es, q) + lb_pt(es, q) + ch));
+    set_clip(es, q.clip);
+    let whole = Shape { x0: x0, y0: y0, x1: x1, y1: y1 };
+    draw_tiles(es, q.st as i64, pic, tok, whole, x0, y0, x1 - x0, y1 - y0, x1 - x0, y1 - y0, false, false, 0);
+}
 fn draw_replaced_image(es: Es&, b: i64) -> bool {
     if !es.in_layer { es.fb_clean_bg = -1; }
     let q = es.boxes[b];
@@ -4967,12 +5079,13 @@ fn draw_replaced_image(es: Es&, b: i64) -> bool {
         let pic = generated_picture(es, b);
         if pic.k == 1 { draw_image(es, b, pic.img); }
         else if pic.k == 2 { draw_drawing(es, b, pic.node); }
+        else if pic.k == 3 { draw_content_gradient(es, b, pic); }
         return true;
     }
     let shown = es.node_img.get(q.node);
     let drawing = es.node_svg.get(q.node);
     if shown {
-        let img = if s_kw(es, q.st, X_IMAGE_ORIENTATION) == W_NONE { raw_image(es, shown) } else { shown };
+        let img = if s_kw(es, q.st, X_IMAGE_ORIENTATION) == W_NONE { raw_image(es, shown) } else { shown_image(es, shown) };
         draw_image(es, b, img);
     }
     else if drawing { draw_drawing(es, b, drawing); }
@@ -5099,6 +5212,16 @@ fn draw_drawing(es: Es&, b: i64, n: i64) {
     let x1 = min(es.cx1, r0(dev_x(es, x + cw + edge[1])) as! i64);
     let y1 = min(es.cy1, r0(dev_y(es, y + ch + edge[2])) as! i64);
     svg_tile(es, n, pw, ph, tw * es.p_s, th * es.p_s, st_zoom(es, q.st));
+    let z = es.p_s;
+    let outer = box_shape(es, b, q.ax, q.ay, q.w, q.h);
+    let cut = shape_inset(outer, 0.0, r0((lb_bt(es, q) + lb_pt(es, q) - edge[0]) * z), r0((lb_br(es, q) + lb_pr(es, q) - edge[1]) * z), r0((lb_bb(es, q) + lb_pb(es, q) - edge[2]) * z), r0((lb_bl(es, q) + lb_pl(es, q) - edge[3]) * z));
+    if is_round(cut) && edge[0] != PICTURE_OPEN && edge[1] != PICTURE_OPEN {
+        let px = r0(dev_x(es, x + dx)) + 0.5; let py = r0(dev_y(es, y + dy)) + 0.5;
+        for j in ph { for i in pw {
+            let at = (j * pw + i) * 4 + 3;
+            if es.lay[at] != 0 { es.lay[at] = ((es.lay[at] as f64) * shape_cov(cut, px + (i as f64), py + (j as f64)) + 0.5) as! u8; }
+        } }
+    }
     es.svg_view_node = prev_view;
     es.cx0 = x0; es.cy0 = y0; es.cx1 = x1; es.cy1 = y1;
     layer_onto(es, r0(dev_x(es, x + dx)) as! i64, r0(dev_y(es, y + dy)) as! i64, pw, ph, 1.0, 0);
@@ -5195,7 +5318,7 @@ fn draw_pixels(es: Es&, img: i64, shape: const Shape&, x0: f64, y0: f64, x1: f64
             return;
         }
     }
-    if near && kx <= 1.0 && ky <= 1.0 {
+    if near {
         for y in py0..py1 { for x in px0..px1 {
             let px = (x as f64) + 0.5; let py = (y as f64) + 0.5;
             let color, a = img_at(es, m, (px - x0) * kx, (py - y0) * ky, kx, ky, true);
@@ -8004,7 +8127,8 @@ fn span_decor(es: Es&, b: i64, s: const Shape&, ends: i64, legend: i64) {
     let q = es.boxes[b];
     let st = q.st;
     if es.cm_on || sv(es, st, X_BOX_SHADOW).k == CV_STR || sv(es, st, X_BACKGROUND_IMAGE).k == CV_STR ||
-        sv(es, st, X_BORDER_IMAGE_SOURCE).k == CV_STR || s_kw(es, st, X_OUTLINE_STYLE) != W_NONE {
+        sv(es, st, X_BORDER_IMAGE_SOURCE).k == CV_STR || s_kw(es, st, X_OUTLINE_STYLE) != W_NONE ||
+        sv(es, st, X_BORDER_SHAPE).k == CV_STR || background_local(es, b, 0) {
         es.span_failed = true;
         return;
     }
@@ -8597,6 +8721,21 @@ fn paint_regions(es: Es&, bg: i64) {
         }
     }
 }
+// What a page without a background is on.
+fn paper(es: const Es&) -> i64 { return (es.under << 24) | (es.under << 16) | (es.under << 8) | 255; }
+// Is there nothing in the document, as in a frame that hasn't loaded one?
+fn empty_page(es: const Es&) -> bool {
+    let root = doc_element(es);
+    if root < 0 { return true; }
+    var c = es.nodes[root].first;
+    while c >= 0 { if es.nodes[c].first >= 0 { return false; } c = es.nodes[c].next; }
+    return true;
+}
+// 255 under a light page, the dark canvas under a dark one.
+fn paper_shade(es: const Es&) -> i64 {
+    let root = doc_element(es);
+    return if root >= 0 && s_night(es, es.nodes[root].style) { 0x12 } else { 255 };
+}
 fn paint(es: Es&, x: f64, y: f64, scale: f64, w: i64, h: i64) {
     if es.vt_wanted {
         // A capture runs frames itself, and then comes before the timers.
@@ -8615,7 +8754,7 @@ fn paint(es: Es&, x: f64, y: f64, scale: f64, w: i64, h: i64) {
     es.p_s = scale;
     es.pw = w;
     es.ph = h;
-    var bg = (es.under << 24) | (es.under << 16) | (es.under << 8) | 255;
+    var bg = paper(es);
     let under = es.under as f64;
     es.canvas_box = -1;
     var grouped = false;
@@ -8671,9 +8810,8 @@ fn paint(es: Es&, x: f64, y: f64, scale: f64, w: i64, h: i64) {
     if !grouped && es.canvas_box >= 0 && sv(es, es.boxes[es.canvas_box].st, X_BACKGROUND_IMAGE).k == CV_STR {
         es.fb_clean_bg = -1;
         set_clip(es, 0);
-        let q = es.boxes[es.root_box];
         let all = Shape { x0: 0.0, y0: 0.0, x1: w as f64, y1: h as f64 };
-        draw_layers(es, es.canvas_box, es.root_box, all, Rect { x: q.ax, y: q.ay, w: q.w, h: q.h }, true);
+        draw_layers(es, es.canvas_box, es.root_box, all, canvas_area(es), true);
     }
     if es.frame_direct {
         for k in es.frame_layers.len {
@@ -8941,7 +9079,7 @@ fn paint_and_encode_strips(es: Es&, x: f64, y: f64, w: i64, h: i64) -> bool {
     }
     display_list(es);
     if es.any_blend || es.dl.len == 0 { return false; }
-    var bg = (es.under << 24) | (es.under << 16) | (es.under << 8) | 255;
+    var bg = paper(es);
     let under = es.under as f64;
     es.canvas_box = -1;
     var grouped = false;
@@ -11082,7 +11220,12 @@ recursive fn cdp_screenshot(es: Es&, id: i64, p: Val, caret: Val) {
     es.scene_capture = -1;
     let ticket = param_num(es, p, "sceneTicket", -1.0) as! i64;
     let region = ticket >= 0 && previous >= 0 && param_num(es, p, "sceneBase", -1.0) == (previous as f64);
-    let transparent = es.clear_back || param_true(es, p, "omitBackground");
+    var transparent = es.clear_back || param_true(es, p, "omitBackground");
+    if transparent && es.realms[es.shown].framed {
+        // A frame shows what is behind it, unless one of both is dark.
+        style_now(es);
+        if (paper_shade(es) != 255) != es.realms[es.shown].dark_owner && !empty_page(es) { transparent = false; }
+    }
     let fmt = param_str(es, p, "format");
     let jpeg = fmt >= 0 && str_eq_ascii(es, fmt, "jpeg");
     let webp = fmt >= 0 && str_eq_ascii(es, fmt, "webp");
@@ -11127,7 +11270,8 @@ recursive fn cdp_screenshot(es: Es&, id: i64, p: Val, caret: Val) {
     es.band_allow = es.frame_allow && !param_true(es, p, "sceneRetain");
     let ink = region && es.frame_allow && s == 1.0 && param_true(es, p, "sceneInk");
     es.scene_ink = if ink { InkRect { x: pw as! i64, y: ph as! i64 } } else { InkRect { x: -1 } };
-    es.under = 255;
+    style_now(es);
+    es.under = if transparent { 255 } else { paper_shade(es) };
     let pw_i = pw as! i64;
     let ph_i = ph as! i64;
     var strip_done = false;

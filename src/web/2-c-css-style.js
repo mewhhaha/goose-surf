@@ -36,8 +36,10 @@ const split = (text, each, nested) => {
       if (c === '{') {
         const e = blockEnd(text, i);
         if (depth || (colon >= 0 && (text.slice(s, colon).trim().startsWith('--') || (text.slice(colon + 1, i).trim() === '' && /^\s*(;|$)/.test(text.slice(e + 1)))))) { i = e; continue; }
-        if (nested) nested(text.slice(s, i), text.slice(i + 1, e));
         plain = false;
+        // Where no rules can be, only one that starts with `@` ends here.
+        if (!nested && !/^\s*@/.test(text.slice(s, i))) { i = e; continue; }
+        if (nested) nested(text.slice(s, i), text.slice(i + 1, e));
         break;
       }
       if (c === '}' && !depth) { plain = plain && colon >= 0; }
@@ -694,6 +696,8 @@ const inlineBlock = el => cached(el, 'inlineBlock', () => {
   };
   return [load, (m, hint) => {
     const size = m.size;
+    // One property set to what it is already is no change at all.
+    if (hint !== undefined && src !== null && !src.includes('url(') && blockText(m) === src) return;
     if (size === 0) { src = ''; map = m; putPlain(''); return; }
     if (size === 1) {
       const t = DECLS.oneLine(m, true, hint);
@@ -961,7 +965,7 @@ const turned = (box, moved, list, out) => {
       seen.add(name);
       const read = m => {
         const hit = $.cascaded(el, name, true, pe, m);
-        return hit ? hit[1] : '';
+        return hit ? hit[1] : typed ? $.registered(name, true) ?? '' : '';
       };
       const was = read(2), now = read(1);
       if (was !== now && (!typed || was && now)) out.push(box, name, was, now);
@@ -1150,7 +1154,7 @@ const finish = (el, p, v, pe, keyframe = false) => {
       const zoom = $.zoom(el);
       const parent = $.parent(el);
       const svg = !perspective && $.ns(el) === 1 && parent && $.ns(parent) === 1 && $.name(parent) !== 'foreignObject';
-      const box = svg ? viewportOf(el).map(x => x * zoom) : $.metrics(el);
+      const box = svg ? $.svgInfo(el, 11).map(x => x * zoom) : $.metrics(el);
       return m.map((x, i) => {
         if (i > 1 || !x.includes('%') && (!perspective || !x.endsWith('px'))) return x;
         const c = /^calc\((-?[\d.]+)% ([-+]) ([\d.]+)px\)$/.exec(x);
@@ -1183,6 +1187,14 @@ const intrinsicAutoRepeat = raw => raw.includes('(') && CSSV.tokenize(raw).some(
   const fixed = CSSV.production('fixed-size');
   return t.a.slice(2).some(track => track.t !== '[' && !CSSV.matchAll(fixed, [track]));
 });
+// Colours and addresses in a registered property, as they are computed.
+const registeredText = (el, name, pe, text) => {
+  const syntax = $.registered(name);
+  if (!syntax || !/<(?:color|url|image)>/.test(syntax)) return text;
+  const tokens = CSSV.tokenize(text);
+  const parts = CSSV.computing(contextOf(el, pe), () => CSSV.matchAll(CSSV.compile(syntax), tokens));
+  return parts ? CSSV.join(parts) : text;
+};
 const get = (el, name, pe, plain) => {
   // A select's picker is a node of its own while it has the base look.
   if (pe && pe.startsWith('picker(select)') && $.name(el) === 'select' && $.ns(el) === 0) {
@@ -1195,7 +1207,10 @@ const get = (el, name, pe, plain) => {
     if (inside) return get(inside, name, pe.slice(17), plain);
   }
   if (name === 'view-transition-scope' && !pe && K.transitionsNow.has(el)) return 'all';
-  if (name.startsWith('--')) return $.style(el, name, pe);
+  if (name.startsWith('--')) {
+    const v = $.style(el, name, pe);
+    return /^\s*currentcolor|\(/i.test(v) && !/^rgba?\([\d., ]*\)$/.test(v) ? registeredText(el, name, pe, v) : v;
+  }
   let p = CSSP.resolveName(name);
   if (!$.style(el, 'display', pe)) return name === 'content' && (pe === 'before' || pe === 'after') && $.style(el, 'display', '') ? 'none' : '';
   p = physical(p, el, pe);
@@ -1403,7 +1418,7 @@ const shadow = (el, pe, p, text) => {
 };
 // The style of something that there is no such thing as.
 const nothing = () => makeStyle({ name: DECLS.propName, names: () => [], get: () => '', priority: () => '', text: () => '', set: p => locked(p), setText: () => locked('') });
-return { style, nothing, get, customs, contextOf, compute, computeFor, shadow, motionProp, longhands, physical, turned, keyframed, longsOf, underlying, native, insetsOf };
+return { style, nothing, get, customs, contextOf, compute, computeFor, shadow, motionProp, longhands, physical, isLogical: p => LOGICAL_MAP.has(p) || /^(?:(?:scroll-)?(?:margin|padding)|inset|border)-(?:block|inline)/.test(p), turned, keyframed, longsOf, underlying, native, insetsOf };
 })();
 
 // Inspect the same declarations and resolved values used by the CSSOM.

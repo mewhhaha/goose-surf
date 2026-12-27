@@ -15,6 +15,35 @@ extern fn ks_audio(args: i64[:], data: const u8[:], description: const u8[:], ou
 extern fn ks_codec(args: i64[:], data: const u8[:], out: u8[:]) -> i64;
 extern fn ks_video(id: i64, data: const u8[:], out: u8[:], w: i64, h: i64) -> i64; // is there a decoder?
 extern fn ks_clock_ticks() -> i64;
+// runPicture([id], file, base64, time, state): shows the frame of an animated picture for a time since its start, in milliseconds.
+// Gives the time of its next frame, or -1. The state is a list that this alone reads and writes.
+fn native_run_picture(es: Es&, picture: Val, file: Val, coded: bool, time: i64, state: Val) -> Val {
+    if picture.k != VK_OBJ || es.objs[picture.r].cls != OC_ARRAY || state.k != VK_OBJ || es.objs[state.r].cls != OC_ARRAY { return v_int(-1); }
+    let id = el_get(es, picture.r, 0).n as! i64;
+    if id < 0 || id >= es.imgs.len || es.imgs[id].owner != picture.r { return v_int(-1); }
+    let t = web_str(es, file);
+    es.isrc.clear();
+    if coded { if !image_base64(es, t) { es.isrc.clear(); return v_int(-1); } }
+    else { let s = es.strs[t]; for i in s.len { es.isrc.push((es.units[s.start + i] & 255) as! u8); } }
+    var v: i64[15] = [0; 15];
+    if es.objs[state.r].el_len == 15 { for i in 15 { v[i] = el_get(es, state.r, i).n as! i64; } }
+    else {
+        v[0] = img_new(es, es.imgs[id].w, es.imgs[id].h, -1);
+        es.imgs[v[0]].owner = picture.r;
+        v[1] = -1; v[6] = -1; v[13] = -1;
+        for i in 15 { el_push(es, state.r, v_int(v[i])); }
+    }
+    var reel = Reel { now: v[0], saved: v[1], at: v[2], start: v[3], since: v[4], wait: v[5], frame: v[7], shows: v[6], round: v[8], drop: v[9], x: v[10], y: v[11], w: v[12], h: v[14], clear: v[13] };
+    let due = reel_run(es, reel, time);
+    let left: i64[15] = [reel.now, reel.saved, reel.at, reel.start, reel.since, reel.wait, reel.shows, reel.frame, reel.round, reel.drop, reel.x, reel.y, reel.w, reel.clear, reel.h];
+    for i in 15 { el_set(es, state.r, i, v_int(left[i])); }
+    es.isrc.clear(); es.idat.clear(); es.itmp.clear();
+    es.paint_serial += 1;
+    es.imgs[reel.now].serial = es.paint_serial;
+    es.imgs[id].now = reel.now;
+    es.raster_ver = -1; es.frame_ready = false; es.scene_capture = -1;
+    return v_int(due);
+}
 fn page_ticks(es: const Es&) -> i64 {
     if !es.hosted { return 0; }
     return ks_clock_ticks() - es.start_ticks;
@@ -83,6 +112,15 @@ fn show_realm(es: Es&, r: i64) {
 // A parent can resize its iframe and synchronously read the child's
 // layout in the same task, before the next host frameSize message. Only
 // lay out embedding documents that changed since the preceding read.
+// Does frame element n ask for a dark document? One that says nothing leaves
+// it to the user.
+fn frame_dark(es: Es&, n: i64) -> bool {
+    let st = es.nodes[n].style;
+    if st < 0 { return es.dark; }
+    let v = sv(es, st, X_COLOR_SCHEME);
+    if v.k == CV_KW && v.s == W_NORMAL && es.page_night == 0 { return es.dark; }
+    return s_night(es, st);
+}
 recursive fn sync_frame_layout(es: Es&, r: i64) {
     if r <= 0 || es.realms[r].gone || es.realms[r].retired || es.realms[r].layout_off { return; }
     let n = es.realms[r].frame_owner;
@@ -104,7 +142,10 @@ recursive fn sync_frame_layout(es: Es&, r: i64) {
         let w, h, z, hidden = frame_metrics(es, f);
         let dpr = es.dpr * z / es.realms[parent].frame_zoom;
         let was = es.realms[q];
-        if hidden == was.frame_hidden && (hidden || w == was.vw && h == was.vh && z == was.frame_zoom && dpr == was.dpr) { continue; }
+        let dark = frame_dark(es, f);
+        es.realms[q].dark = dark;
+        es.realms[q].dark_owner = s_night(es, es.nodes[f].style);
+        if dark == was.dark && hidden == was.frame_hidden && (hidden || w == was.vw && h == was.vh && z == was.frame_zoom && dpr == was.dpr) { continue; }
         es.realms[q].frame_hidden = hidden;
         if !hidden {
             es.realms[q].vw = w;
@@ -757,6 +798,9 @@ fn web_init(es: Es&) {
     web_fn(es, o, "scanAhead", 1696);
     web_fn(es, o, "setStates", 1697);
     web_fn(es, o, "hitList", 1698);
+    web_fn(es, o, "runPicture", 1699);
+    web_fn(es, o, "scrollStates", 1700);
+    web_fn(es, o, "scrolled", 1701);
     web_fn(es, o, "byId", 1689);
     web_fn(es, o, "media", 1457);
     web_fn(es, o, "motion", 1476);
@@ -1109,6 +1153,8 @@ recursive fn native_realm(es: Es&, id: i64, a0: Val, a1: Val, a2: Val) -> Val, b
             es.realms[r].frame_zoom = z;
             es.realms[r].framed = true;
             es.realms[r].frame_hidden = truthy(es, el_get(es, a1.r, 3));
+            let owner = es.realms[r].frame_owner;
+            if owner >= 0 && owner < es.nodes.len && node_realm(es, owner) == es.shown { es.realms[r].dark = frame_dark(es, owner); es.realms[r].dark_owner = s_night(es, es.nodes[owner].style); }
             es.realms[r].dpr *= z / es.realms[outer].frame_zoom;
             es.realms[r].frame_ver = max(es.render_all, es.realms[outer].render_ver);
         } else {
@@ -1650,7 +1696,9 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
             if id == 1476 && !es.css_motion { return v_null(), true; }
             if id == 1515 {
                 let doc = if r == es.shown { es.doc } else { es.realms[r].doc };
-                if !es.css_decode_bytes.contains(doc) { return pending_images(es, doc), true; }
+                // First letters get their styles, and so their images, with their boxes.
+                let laid = !es.any_letter || r == es.shown && es.layout_ver == es.dom_ver;
+                if laid && !es.css_decode_bytes.contains(doc) { return pending_images(es, doc), true; }
             }
         }
     }
@@ -1931,7 +1979,8 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
             es.sel_ns.push(atom(es, "svg")); es.sel_ns.push(1);
             es.sel_ns.push(atom(es, "math")); es.sel_ns.push(2);
         }
-        let l = sel_compile(es, sel_s);
+        let in_scope = scope_v.k == VK_OBJ && es.objs[scope_v.r].el_len >= 3;
+        let l = sel_compile(es, if in_scope { css_nest(es, sel_s, scope_parent(es)) } else { sel_s });
         if is_ua {
             es.sel_ns.clear();
             es.sel_ns_any = saved_any;
@@ -1943,10 +1992,12 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         let host = nd_shadow(es, n);
         let part = es.sel[c + 3] == 'p';
         var slotted = false;
+        var seen_as = n;
         if part {
             var outer = nd_host(es, root);
-            while outer >= 0 && node_root(es, outer) != ar_root { outer = nd_host(es, node_root(es, outer)); }
+            while outer >= 0 && ar_root != root && node_root(es, outer) != ar_root { outer = nd_host(es, node_root(es, outer)); }
             if outer < 0 { return v_null(), true; }
+            seen_as = outer;
         } else if ar_root >= 0 {
             slotted = es.sel[c + 3] == 's';
             if slotted {
@@ -1954,10 +2005,10 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
                 var at = if np >= 0 && es.nodes[np].kind == NK_ELEMENT && nd_shadow(es, np) >= 0 { slot_of(es, n) } else { -1 };
                 while at >= 0 && node_root(es, at) != ar_root { at = slot_of(es, at); }
                 if at < 0 { return v_null(), true; }
+                seen_as = at;
             } else if ar_root != root && ar_root != host { return v_null(), true; }
         }
         // Evaluate nested @scope chain if provided as [startText, endText, ownerNode, ...].
-        var sc_root: i64 = -1;
         var has_scope = false;
         var proximity: i64 = 0;
         if scope_v.k == VK_OBJ && es.objs[scope_v.r].el_len >= 3 {
@@ -1973,11 +2024,12 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
                 var st_sel: i64 = -1;
                 var en_sel: i64 = -1;
                 if st_v.k == VK_STR && es.strs[st_v.r].len > 0 {
-                    st_sel = sel_compile(es, st_v.r);
+                    let st_txt = if si > 0 { css_nest(es, st_v.r, scope_parent(es)) } else { st_v.r };
+                    st_sel = sel_compile(es, st_txt);
                     if st_sel < 0 { ok_sc = false; break; }
                 }
                 if en_v.k == VK_STR && es.strs[en_v.r].len > 0 {
-                    en_sel = sel_compile(es, en_v.r);
+                    en_sel = sel_compile(es, css_nest(es, en_v.r, scope_parent(es)));
                     if en_sel < 0 { ok_sc = false; break; }
                 }
                 let ow = node_of(es, ow_v);
@@ -1985,32 +2037,22 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
                 up_sc = es.scopes.len - 1;
                 si += 3;
             }
-            if ok_sc && up_sc >= 0 { sc_root = css_scope_match(es, n, up_sc, ar_root); }
+            if part { es.part_target_root = ar_root; es.part_matched_host = -1; }
+            if ok_sc && up_sc >= 0 { proximity = scope_steps(es, n, c, up_sc, ar_root, seen_as, !slotted && ar_root >= 0 && ar_root == host); }
+            else { proximity = -1; }
             es.scopes.resize(saved_sc);
-            if sc_root < 0 { return v_null(), true; }
-            var cur = n;
-            let sh_host = if ar_root >= 0 { nd_host(es, ar_root) } else { -1 };
-            while cur >= 0 && cur != sc_root {
-                proximity += 1;
-                let p = es.nodes[cur].parent;
-                if p >= 0 && es.nodes[p].kind == NK_ELEMENT { cur = p; }
-                else if p == ar_root && sh_host >= 0 { cur = sh_host; }
-                else { break; }
-            }
+            if proximity < 0 { return v_null(), true; }
         }
         let is_host_rule = !slotted && ar_root >= 0 && ar_root == host;
-        var as_host = false;
-        if !slotted {
-            if is_host_rule && has_scope {
-                if sc_root != n || !sel_uses_scope(es, c) { return v_null(), true; }
-                as_host = host_fit(es, n, c, 0, sc_root) == 1;
-            } else if is_host_rule {
+        var as_host = has_scope;
+        if !slotted && !has_scope {
+            if is_host_rule {
                 if host_fit(es, n, c, 0, root) != 1 { return v_null(), true; }
                 as_host = true;
             } else if ever_parsed_host && sel_hosts(es, c, 0) { return v_null(), true; }
         }
         if part { es.part_target_root = ar_root; es.part_matched_host = -1; }
-        let match_scope = if has_scope { sc_root } else if part { ar_root } else { root };
+        let match_scope = if part { ar_root } else { root };
         if !as_host && !sel_complex(es, n, c, 0, match_scope) { return v_null(), true; }
         if cont_v.k == VK_STR && es.strs[cont_v.r].len > 0 {
             let cs = es.strs[cont_v.r];
@@ -2232,7 +2274,9 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
     }
     if id == 1577 {
         // renderVersion(1 of any document, 2 with scrolling too): what depends on
-        // where things are also changes when anything is scrolled.
+        // where things are also changes when anything is scrolled. 3: do styles
+        // depend on how big containers are?
+        if a0.k == VK_NUM && a0.n == 3.0 { return v_bool(es.cq_used), true; }
         let version = if truthy(es, a0) { es.render_tree } else { es.realms[realm_now(es)].render_ver };
         let moved = if a0.k == VK_NUM && a0.n == 2.0 { es.scroll_seq } else { 0 };
         return v_int(max(es.render_all, version) + moved), true;
@@ -2345,6 +2389,17 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
             es.reg_js.push(CssReg { name: name, syntax: a.r, inherits: b, initial: initial });
             dom_touch(es);
             return v_undef(), true;
+        }
+        if a.k == VK_BOOL { // registered(name, true): its initial value as computed, or null
+            style_update(es);
+            let at = dict_or(es.reg_at, name, -1);
+            if at < 0 || es.regs[at].slot < 0 || es.cvars[es.regs[at].slot].val < 0 { return v_null(), true; }
+            return v_str(es.cvars[es.regs[at].slot].val), true;
+        }
+        if a.k == VK_NUM { // registered(name, 0): does it inherit?
+            style_update(es);
+            let at = dict_or(es.reg_at, name, -1);
+            return v_bool(at < 0 || es.regs[at].inherits), true;
         }
         for r in es.reg_js { if r.name == name { return v_str(r.syntax), true; } }
         style_update(es);
@@ -2651,7 +2706,8 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         if argc >= 4 && truthy(es, arg(es, ab, argc, 3)) { es.imgs[img].orientation = 1; }
         es.imgs[img].owner = l;
         el_push(es, l, v_int(img)); el_push(es, l, v_int(es.imgs[img].w)); el_push(es, l, v_int(es.imgs[img].h));
-        if es.imgs[img].orientation != 1 { el_push(es, l, v_int(es.imgs[img].orientation)); }
+        if es.imgs[img].orientation != 1 || es.img_moves { el_push(es, l, v_int(es.imgs[img].orientation)); }
+        if es.img_moves { el_push(es, l, v_bool(true)); }
         return v_obj(l), true;
     }
     if id == 1475 { // showImage(element, image, frag?)
@@ -2826,7 +2882,7 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         touch_shown(es);
         return v_bool(true), true;
     }
-    if id >= 1690 && id <= 1693 { return native_snap(es, id, a0, a1, arg(es, ab, argc, 2), arg(es, ab, argc, 3), arg(es, ab, argc, 4)), true; }
+    if id >= 1690 && id <= 1693 || id == 1700 || id == 1701 { return native_snap(es, id, a0, a1, arg(es, ab, argc, 2), arg(es, ab, argc, 3), arg(es, ab, argc, 4)), true; }
     if id == 1695 { // mediaLook(element, time, length, flags)
         let n = node_of(es, a0);
         if n >= 0 {
@@ -2835,6 +2891,7 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         }
         return v_undef(), true;
     }
+    if id == 1699 { return native_run_picture(es, a0, a1, a2.k == VK_BOOL && a2.r != 0, arg(es, ab, argc, 3).n as! i64, arg(es, ab, argc, 4)), true; }
     if id == 1698 { return native_hit_list(es, a0.n, a1.n), true; }
     if id == 1697 { // setStates(element, names between spaces)
         let n = node_of(es, a0);
