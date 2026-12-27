@@ -266,9 +266,44 @@ fn column_broken(es: Es&, b: i64) -> bool {
     return false;
 }
 // A break can be anywhere in an item of a grid that holds nothing.
-fn empty_item(es: Es&, b: i64) -> bool {
+recursive fn empty_item(es: Es&, b: i64) -> bool {
     let x = es.boxes[b];
-    return x.first < 0 && x.kind == BX_BLOCK && !column_monolith(es, b) && !column_avoid(es, x.st, "break-inside", "-webkit-column-break-inside");
+    if x.kind != BX_BLOCK && x.kind != BX_GRID || column_monolith(es, b) || column_avoid(es, x.st, "break-inside", "-webkit-column-break-inside") { return false; }
+    if x.first >= 0 && x.kind != BX_GRID { return false; }
+    var c = x.first;
+    while c >= 0 { if !empty_item(es, c) { return false; } c = es.boxes[c].next; }
+    return true;
+}
+// Whether something in a grid that can break goes through the gap before y, and
+// ends before `end`.
+fn grid_bridged(es: Es&, b: i64, y: f64, end: f64 = 1.0e18) -> bool {
+    var c = es.boxes[b].first;
+    while c >= 0 {
+        let q = es.boxes[c];
+        if q.out == 0 && q.y < y - 0.01 && q.y + q.h > y + 0.01 && q.y + q.h <= end + 0.01 && (empty_item(es, c) || may_cut(es, c)) { return true; }
+        c = q.next;
+    }
+    return false;
+}
+// The gaps that breaks in this grid fell in: the row after one starts at the
+// top of its column, and is as much taller as was left of the gap.
+fn grid_pull(es: Es&, b: i64, oy: f64) {
+    if es.boxes[b].kind != BX_GRID { return; }
+    for k in 1..es.cut_n {
+        let cut = es.cuts[es.cut_m + k];
+        if cut.pull <= 0.0 || cut.held >= 0 { continue; }
+        let y = cut.at + cut.pull - oy;
+        if !grid_bridged(es, b, y) { continue; }
+        var c = es.boxes[b].first;
+        while c >= 0 {
+            let q = es.boxes[c];
+            if q.out == 0 && abs_f(q.y - lb_mt(es, q) - y) < 0.02 {
+                es.boxes[c].y -= cut.pull;
+                if s_auto(es, q.st, X_HEIGHT) && item_align(es, b, c) == W_STRETCH { es.boxes[c].h += cut.pull; }
+            }
+            c = q.next;
+        }
+    }
 }
 fn column_parallel(es: const Es&, b: i64) -> bool {
     return b >= 0 && es.boxes[b].ext >= 0 && es.b_ext[es.boxes[b].ext].parallel_columns;
@@ -1261,6 +1296,7 @@ recursive fn cut_inside(es: Es&, b: i64, top: f64, fixed: bool) {
                 cut_unit(es, y, y + es.gsz[at + 1], split);
                 if flags & ROW_FORCE_AFTER != 0 { es.cut_next = true; }
                 let unit = es.cut_units.len - 1;
+                es.cut_units[unit].bridge = i > 0 && grid_bridged(es, b, es.gsz[at], es.gsz[at] + es.gsz[at + 1]);
                 es.cut_units[unit].avoid_before = flags & ROW_AVOID_BEFORE != 0;
                 es.cut_units[unit].avoid_after = flags & ROW_AVOID_AFTER != 0;
                 if fixed && flags & ROW_MONOLITH != 0 {
@@ -1645,6 +1681,14 @@ fn cut_at(es: Es&, um: i64, s0: f64, s1: f64, height: f64, limit_at: i64 = -1, i
         // A collapsed track belongs to the new column, but takes no
         // space. Discard the leading margin of the next block as usual.
         s = if !forced && content < 1.0e17 { content } else { next };
+        var pull = 0.0;
+        if !forced && next > brk + eps {
+            for i in um..es.cut_units.len {
+                let u = es.cut_units[i];
+                if u.bridge && abs_f(u.y0 - next) < eps { pull = next - brk; }
+            }
+            if pull > 0.0 { next = brk; s = brk; }
+        }
         var trim = 0.0;
         if es.has_text_trim {
             for i in um..es.cut_units.len {
@@ -1669,7 +1713,7 @@ fn cut_at(es: Es&, um: i64, s0: f64, s1: f64, height: f64, limit_at: i64 = -1, i
             es.cuts[current].clone_foot = after;
             es.cuts[current].foot += after;
         }
-        es.cuts.push(ColCut { at: next, start: s, trim: trim, head: head + clone_head, clone_head: clone_head, forced: forced });
+        es.cuts.push(ColCut { forced: forced, at: next, start: s, trim: trim, pull: pull, head: head + clone_head, clone_head: clone_head });
         if limit_at >= 0 && es.cuts.len >= limit_at { break; }
     }
     return short;
@@ -1797,6 +1841,20 @@ fn shift_column_line(es: Es&, l: ColLine, dx: f64, dy: f64) {
     for j in l.f0..l.f1 { es.frags[j].x += dx; es.frags[j].y += dy; es.frags[j].base += dy; }
     for j in l.a0..l.a1 { let a = es.col_atoms[j]; es.boxes[a].x += dx; es.boxes[a].y += dy; }
 }
+fn hold_pulls(es: Es&, c: i64, oy: f64, on: bool) {
+    let q = es.boxes[c];
+    for k in 0..es.cut_n {
+        let at = es.cut_m + k;
+        let cut = es.cuts[at];
+        if on && cut.held < 0 && cut.pull > 0.0 && oy + q.y < cut.at - 0.01 && oy + q.y + q.h > cut.at + cut.pull + 0.01 {
+            es.cuts[at].held = c as i32;
+            es.cuts[at].start += cut.pull;
+        } else if !on && cut.held == c {
+            es.cuts[at].held = -1;
+            es.cuts[at].start -= cut.pull;
+        }
+    }
+}
 // The contents of b, at (ox, oy) in one column, go to where they are in many;
 // b itself is at (nx, ny) now.
 recursive fn cut_shift(es: Es&, b: i64, ox: f64, oy: f64, nx: f64, ny: f64) {
@@ -1853,8 +1911,16 @@ recursive fn cut_shift(es: Es&, b: i64, ox: f64, oy: f64, nx: f64, ny: f64) {
     if x.kind == BX_FLEX && !s_auto(es, x.st, X_HEIGHT) && lb_sl_n(es, x) > 1 {
         cut_flex_stack(es, b, oy);
     }
+    grid_pull(es, b, oy);
     var c = x.first;
-    while c >= 0 { cut_move(es, c, ox, oy, nx, ny); c = es.boxes[c].next; }
+    while c >= 0 {
+        // A grid that goes through a gap has one of its own there, that goes away.
+        let inner = x.kind == BX_GRID && es.boxes[c].kind == BX_GRID;
+        if inner { hold_pulls(es, c, oy, true); }
+        cut_move(es, c, ox, oy, nx, ny);
+        if inner { hold_pulls(es, c, oy, false); }
+        c = es.boxes[c].next;
+    }
     if !x.ifc && lb_sl_n(es, x) > 0 { column_baselines(es, b); }
 }
 fn column_clone(es: Es&, st: i64) -> bool {
@@ -3402,7 +3468,7 @@ recursive fn cut_move(es: Es&, c: i64, ox: f64, oy: f64, nx: f64, ny: f64, posit
                 used += excluded;
                 from += excluded;
             }
-            es.slices.push(Slice { x: fx + column_x(es, j) - x0, y: ya - y0, w: x.w, h: tall, off: from - fy - used + grown_before, all: extent - skip, before_clip: point.before_clip, whole: clone && j <= last });
+            es.slices.push(Slice { x: fx + column_x(es, j) - x0, y: ya - y0, w: x.w, h: tall, off: from - fy - used + grown_before, all: extent - skip, before_clip: point.before_clip, whole: clone && j <= last, past: if j > k { max(0.0, point.start - fy - x.h) } else { 0.0 } });
             deep = max(deep, ya + tall - y0);
         }
         if grown > 0.0 { for i in es.slices.len - (z - k + 1)..es.slices.len { es.slices[i].all += grown; } }
