@@ -1486,7 +1486,11 @@ fn host_leaf(es: Es&, op: i64, base: i64, argc: i64) -> bool {
             return true;
         }
         if k == NK_ELEMENT {
-            var no_sym = es.objs[v.r].count == 0;
+            let dw = es.dom_watch;
+            var no_sym = dw >= 0 && es.realms.len == 1 &&
+                es.objs[dw].el_len >= 7 && es.objs[dw].el_cap >= 7 &&
+                es.els[(es.objs[dw].el_start as i64) + 6] == PV_FALSE;
+            if !no_sym { no_sym = es.objs[v.r].count == 0; }
             if !no_sym && !es.objs[v.r].indexed && es.objs[v.r].shape == -1 && es.objs[v.r].count <= 8 {
                 no_sym = true;
                 var pp: i64 = es.objs[v.r].first;
@@ -1523,7 +1527,7 @@ fn host_leaf(es: Es&, op: i64, base: i64, argc: i64) -> bool {
     }
     if op == 5 || op == 9 { return false; } // guarded in scan_items and host_get
     let w = es.dom_watch;
-    if w < 0 || es.realms.len != 1 || es.objs[w].el_len != 6 || es.objs[w].el_cap < 6 { return false; }
+    if w < 0 || es.realms.len != 1 || es.objs[w].el_len < 6 || es.objs[w].el_cap < 6 { return false; }
     let ws: i64 = es.objs[w].el_start;
     let u4 = es.els[ws + 4];
     if u4 != PV_FALSE && u4 != PV_UNDEF && u4 != PV_NULL && truthy(es, val_unpack(u4)) { return false; }

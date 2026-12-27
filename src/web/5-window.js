@@ -23,8 +23,9 @@ onHandlers(G.HTMLBodyElement.prototype, WINDOW_EVENTS);
 // The VM checks these private live collections before entering a native
 // DOM method. The collector compacts ranges and iterators in place
 // after tracing their owning wrappers and any current selection.
-// The last flag says an ID write may retarget a custom form control.
-const domWatch = [observers, ranges, iterators, customs, false, false];
+// The last flags say an ID write may retarget a custom form control, and
+// whether any element has an XML namespace prefix.
+const domWatch = [observers, ranges, iterators, customs, false, false, false];
 let document = $.document();
 K.document = document;
 const roGetter = (n, get) => {
@@ -116,8 +117,21 @@ wpProxy = new Proxy(wpTarget, Object.assign(Object.create(null), {
 }));
 Object.setPrototypeOf(Window.prototype, wpProxy);
 const vp = () => $.viewport();
-getter('innerWidth', () => $.viewport(true)[0]); getter('innerHeight', () => $.viewport(true)[1]); getter('outerWidth', () => vp()[0]); getter('outerHeight', () => vp()[1]);
-getter('scrollX', () => vp()[2]); getter('scrollY', () => vp()[3]); getter('pageXOffset', () => vp()[2]); getter('pageYOffset', () => vp()[3]); getter('devicePixelRatio', () => vp()[4]);
+let vpRv = -1, vpDimCache = null, vpInCache = null;
+const vpDim = () => {
+  if (K.inFrame) return $.viewport(false, 0);
+  const rv = $.renderVersion(2);
+  if (rv !== vpRv) { vpRv = rv; vpDimCache = null; vpInCache = null; }
+  return vpDimCache || (vpDimCache = $.viewport(false, 0));
+};
+const vpIn = () => {
+  if (K.inFrame) return $.viewport(true, 0);
+  const rv = $.renderVersion(2);
+  if (rv !== vpRv) { vpRv = rv; vpDimCache = null; vpInCache = null; }
+  return vpInCache || (vpInCache = $.viewport(true, 0));
+};
+getter('innerWidth', () => vpIn()[0]); getter('innerHeight', () => vpIn()[1]); getter('outerWidth', () => vpDim()[0]); getter('outerHeight', () => vpDim()[1]);
+getter('scrollX', () => vp()[2]); getter('scrollY', () => vp()[3]); getter('pageXOffset', () => vp()[2]); getter('pageYOffset', () => vp()[3]); getter('devicePixelRatio', () => vpDim()[4]);
 getter('screenX', () => 0); getter('screenY', () => 0); getter('screenLeft', () => 0); getter('screenTop', () => 0); getter('length', () => K.frameCount()); roGetter('closed', () => !!K.left || !!K.closing);
 getter('event', () => K.currentEvent);
 getter('origin', () => K.originHere()); roGetter('isSecureContext', () => /^(https|wss|file):|^http:\/\/(localhost|127\.|\[::1\]|[^/:]*\.localhost[:/])/.test(/^(about|blob|data):/.test(K.url) ? (embedder ? embedder.siteURL() : K.base || 'https:') : K.url));
@@ -134,7 +148,7 @@ const nameWindow = name => {
 K.windowName = () => windowName;
 getter('name', () => windowName, v => { nameWindow(str(v)); });
 getter('status', () => windowStatus, v => { windowStatus = str(v); });
-const screenSize = () => (K.frameParent ? K.frameParent.screenSize() : vp());
+const screenSize = () => (K.frameParent ? K.frameParent.screenSize() : vpDim());
 K.screenSize = screenSize;
 const screenObj = { get width() { return screenSize()[0]; }, get height() { return screenSize()[1]; }, get availWidth() { return screenSize()[0]; }, get availHeight() { return screenSize()[1]; }, colorDepth: 24, pixelDepth: 24, orientation: { type: 'landscape-primary', angle: 0, addEventListener() {} } };
 getter('screen', () => screenObj);
@@ -206,7 +220,10 @@ Object.defineProperty(G, 'getSelection', { value: { getSelection() { if (this !=
 const ANY_PSEUDO = /^(?:before|after|first-l(?:ine|etter)|marker|selection|target-text|search-text|spelling-error|grammar-error|placeholder|backdrop|file-selector-button|details-content|checkmark|picker-icon|column|scroll-marker(?:-group)?|scroll-button\([^()]*\)?|picker\(\s*select\s*\)?|highlight\(\s*-?(?:-|[a-z_]|\\[^\n]|[^\0-\x7f])(?:[-\w]|\\[^\n]|[^\0-\x7f])*\s*\)?|view-transition(?:-[a-z-]+\(\s*-?(?:-|[a-z_]|\\[^\n]|[^\0-\x7f])(?:[-\w]|\\[^\n]|[^\0-\x7f])*\s*\)?)?|cue(?:\(.*)?|-.*)$/i;
 expose('getComputedStyle', function getComputedStyle(el, pseudo = null) {
   if (!$.isNode(el) || $.kind(el) !== 1) throw new TypeError("Failed to execute 'getComputedStyle' on 'Window': parameter 1 is not of type 'Element'.");
-  const [, colons, name] = /^(:*)([^]*)$/.exec(pseudo ? str(pseudo) : '');
+  if (!pseudo) return COMPUTED.style(el, '');
+  const ps = str(pseudo);
+  if (!ps || ps.charCodeAt(0) !== 58) return COMPUTED.style(el, '');
+  const [, colons, name] = /^(:*)([^]*)$/.exec(ps);
   // Without colons it isn't taken for one, whatever it is.
   if (colons && !(colons === ':' ? /^(?:before|after|first-l(?:ine|etter))$/i : colons === '::' ? ANY_PSEUDO : /^$/).test(name)) return COMPUTED.nothing();
   if (!colons) return COMPUTED.style(el, '');

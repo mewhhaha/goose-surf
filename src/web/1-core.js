@@ -1056,7 +1056,7 @@ const liveList = (proto, compute, names, owner) => {
     if (v !== seen) {
       items = compute();
       seen = v;
-      if (proto === NodeList.prototype || proto === HTMLCollection.prototype || proto === HTMLAllCollection.prototype)
+      if (proto === NodeList.prototype || proto === HTMLCollection.prototype || proto === HTMLAllCollection.prototype || proto === K.NamedNodeMapProto)
         $.listSnapshot(t[SELF_LIST], items, t, liveHandler, v, owner || null);
     }
     return items;

@@ -7818,7 +7818,8 @@ recursive fn native_layout(es: Es&, id: i64, a0: Val, a1: Val, a2: Val) -> Val, 
         return v_bool(es.has_scroll_snap || es.has_scroll_start), true;
     }
     if id == 1456 {
-        if !(a1.k == VK_BOOL && !truthy(es, a1) && es.doc_sx == 0.0 && es.doc_sy == 0.0) {
+        if !(a1.k == VK_BOOL && !truthy(es, a1) && es.doc_sx == 0.0 && es.doc_sy == 0.0) &&
+           !(a1.k == VK_NUM && a1.n == 0.0 && es.shown == 0) {
             layout_update(es);
         }
         let o = array_new(es);
@@ -8159,6 +8160,18 @@ recursive fn native_layout(es: Es&, id: i64, a0: Val, a1: Val, a2: Val) -> Val, 
     }
     if id == 1452 {
         if a1.k == VK_NUM {
+            if a1.n == 2.0 {
+                if n < 0 || !in_flat_tree(es, n) { return v_bool(false), true; }
+                style_now(es);
+                let st = es.nodes[n].style;
+                if st < 0 { return v_bool(false), true; }
+                for p in X_MASK_IMAGE..X_MASK_MODE + 1 {
+                    let v = sv(es, st, p);
+                    let iv = es.css_init[p];
+                    if v.k != iv.k || v.s != iv.s || v.a != iv.a || v.b != iv.b { return v_bool(false), true; }
+                }
+                return v_bool(true), true;
+            }
             if n < 0 || !in_flat_tree(es, n) { return v_int(-1), true; }
             style_now(es);
             let st = es.nodes[n].style;

@@ -542,32 +542,42 @@ return { legacyUnits, propName, split, strip, blockEnd, seek, whole, declare, re
 })();
 
 const SD = $.symbol('style data');
+const STYLE_DATA = new WeakMap();
+const styleData = o => STYLE_DATA.get(o) ?? o[SD];
 const blockText = map => DECLS.lines(map).join(' ');
 class CSSStyleDeclaration {
   constructor() { illegal(); }
-  getPropertyValue(p) { need(1, arguments, "'getPropertyValue' on 'CSSStyleDeclaration'"); p = str(p); return this[SD].get(p.startsWith('--') ? p : lc(p)); }
-  getPropertyPriority(p) { need(1, arguments, "'getPropertyPriority' on 'CSSStyleDeclaration'"); p = str(p); return this[SD].priority(p.startsWith('--') ? p : lc(p)); }
+  getPropertyValue(p) {
+    need(1, arguments, "'getPropertyValue' on 'CSSStyleDeclaration'");
+    p = typeof p === 'string' ? p : str(p);
+    return styleData(this).get(p.charCodeAt(0) === 45 && p.charCodeAt(1) === 45 ? p : $.asciiLower(p));
+  }
+  getPropertyPriority(p) {
+    need(1, arguments, "'getPropertyPriority' on 'CSSStyleDeclaration'");
+    p = typeof p === 'string' ? p : str(p);
+    return styleData(this).priority(p.charCodeAt(0) === 45 && p.charCodeAt(1) === 45 ? p : $.asciiLower(p));
+  }
   setProperty(p, v, imp = undefined) {
     need(2, arguments, "'setProperty' on 'CSSStyleDeclaration'");
-    p = str(p);
+    p = typeof p === 'string' ? p : str(p);
     if (p.startsWith('--')) { if (!/^--[^\s]+$/.test(p)) return; }
-    else p = lc(p);
+    else p = $.asciiLower(p);
     imp = imp === undefined || imp === null ? '' : lc(imp);
     if (imp !== '' && imp !== 'important') return;
-    this[SD].set(p, v === null ? '' : str(v), imp !== '');
+    styleData(this).set(p, v === null ? '' : str(v), imp !== '');
   }
-  removeProperty(p) { need(1, arguments, "'removeProperty' on 'CSSStyleDeclaration'"); p = str(p); if (!p.startsWith('--')) p = lc(p); const d = this[SD], old = d.get(p); d.set(p, '', false); return old; }
-  item(i) { need(1, arguments, "'item' on 'CSSStyleDeclaration'"); return this[SD].names()[toULong(i)] || ''; }
-  get length() { return this[SD].names().length; }
-  get cssText() { return this[SD].text(); }
-  set cssText(v) { this[SD].setText(v === null ? '' : str(v)); }
-  get parentRule() { return this[SD].rule || null; }
+  removeProperty(p) { need(1, arguments, "'removeProperty' on 'CSSStyleDeclaration'"); p = str(p); if (!p.startsWith('--')) p = lc(p); const d = styleData(this), old = d.get(p); d.set(p, '', false); return old; }
+  item(i) { need(1, arguments, "'item' on 'CSSStyleDeclaration'"); return styleData(this).names()[toULong(i)] || ''; }
+  get length() { return styleData(this).names().length; }
+  get cssText() { return styleData(this).text(); }
+  set cssText(v) { styleData(this).setText(v === null ? '' : str(v)); }
+  get parentRule() { return styleData(this).rule || null; }
 }
 hide(CSSStyleDeclaration.prototype, Symbol.iterator, Array.prototype[Symbol.iterator]);
 tag(CSSStyleDeclaration, 'CSSStyleDeclaration');
 class CSSStyleProperties extends CSSStyleDeclaration {
-  get cssFloat() { return this[SD].get('float'); }
-  set cssFloat(v) { this[SD].set('float', v === null ? '' : str(v), false); }
+  get cssFloat() { return styleData(this).get('float'); }
+  set cssFloat(v) { styleData(this).set('float', v === null ? '' : str(v), false); }
 }
 tag(CSSStyleProperties, 'CSSStyleProperties');
 // Every property's name as a style has it: backgroundColor, background-color.
@@ -576,10 +586,11 @@ const propNames = () => propList || (propList = [...new Set([...CSSP.PROPS.keys(
 const styleProxy = {
   get(t, k) {
     if (typeof k === 'symbol' || k in t) return Reflect.get(t, k, t);
-    const p = t[SD].name(k);
-    if (p) return t[SD].get(p);
+    const d = t[SD];
+    const p = d.name(k);
+    if (p) return d.get(p);
     const i = indexKey(k);
-    return i >= 0 ? t[SD].names()[i] : undefined;
+    return i >= 0 ? d.names()[i] : undefined;
   },
   set(t, k, v) {
     if (typeof k !== 'symbol') { const p = t[SD].name(k); if (p) { t[SD].set(p, v === null ? '' : str(v), false); return true; } }
@@ -595,7 +606,7 @@ const styleProxy = {
     return p ? { value: t[SD].get(p), enumerable: true, configurable: true, writable: true } : Reflect.getOwnPropertyDescriptor(t, k);
   },
 };
-const makeStyle = (data, C = CSSStyleProperties) => { const s = Object.create(C.prototype); hide(s, SD, data); return new Proxy(s, styleProxy); };
+const makeStyle = (data, C = CSSStyleProperties) => { const s = Object.create(C.prototype); hide(s, SD, data); const p = new Proxy(s, styleProxy); STYLE_DATA.set(p, data); return p; };
 // A block of declarations: `load` gives its Map, `save` keeps what changed.
 const blockData = (load, save, extra) => ({
   name: DECLS.propName,
@@ -802,7 +813,7 @@ const contextOf = (el, pe) => {
       case 'ex': case 'ch': case 'cap': case 'ic': case 'lh': case 'rlh': case 'rex': case 'rch': case 'rcap': case 'ric': case 'cqw': case 'cqh': case 'cqi': case 'cqb': case 'cqmin': case 'cqmax': return $.unitPx(el, u, pe);
     }
     if (!view) {
-      const [vw0, vh0] = $.viewport();
+      const [vw0, vh0] = $.viewport(false, 0);
       const root = document.documentElement;
       const rw = root && $.style(root, 'overflow-y', '') === 'scroll' ? Math.max(0, vw0 - 15) : vw0;
       const rh = root && $.style(root, 'overflow-x', '') === 'scroll' ? Math.max(0, vh0 - 15) : vh0;
@@ -1036,7 +1047,22 @@ const kept = (el, p, pe, plain) => {
 const WIDEWORD = CSSV.WIDE;
 const back = new Map();
 const aliases = p => { let l = back.get(p); if (!l) { l = Object.keys(CSSP.ALIAS).filter(a => CSSP.ALIAS[a] === p); back.set(p, l); } return l; };
-const initial = (el, p, pe) => { const t = PROPS.get(p).initial, v = computeFor(el, pe, p, t); return v === null ? t : v; };
+const INITIAL_CACHE = new Map();
+const initial = (el, p, pe) => {
+  const c = INITIAL_CACHE.get(p);
+  if (c !== undefined) return c;
+  const t = PROPS.get(p).initial;
+  const hit = CSSP.peekComputed(p, t);
+  if (hit !== undefined) {
+    const res = hit === null ? t : hit;
+    INITIAL_CACHE.set(p, res);
+    return res;
+  }
+  const v = compute(contextOf(el, pe), p, t);
+  const res = v === null ? t : v;
+  if (CSSP.peekComputed(p, t) !== undefined) INITIAL_CACHE.set(p, res);
+  return res;
+};
 const WIDTHS = { thin: '1px', medium: '3px', thick: '5px', hairline: '1px' };
 const STRETCH = { normal: '100%', 'ultra-condensed': '50%', 'extra-condensed': '62.5%', condensed: '75%', 'semi-condensed': '87.5%', 'semi-expanded': '112.5%', expanded: '125%', 'extra-expanded': '150%', 'ultra-expanded': '200%' };
 const linearStops = t => {
@@ -1199,7 +1225,42 @@ const registeredText = (el, name, pe, text) => {
   const parts = CSSV.computing(contextOf(el, pe), () => CSSV.matchAll(CSSV.compile(syntax), tokens));
   return parts ? CSSV.join(parts) : text;
 };
+const MASK_BORDER_WANTED = 'mask-border-source mask-border-slice mask-border-width mask-border-outset mask-border-repeat mask-border-mode mask-border mask -webkit-mask all';
+const PLAIN_DISPLAY = new Set(['block', 'inline', 'inline-block', 'flex', 'inline-flex', 'grid', 'inline-grid', 'none', 'contents', 'table', 'table-cell', 'table-row', 'table-row-group', 'table-header-group', 'table-footer-group', 'table-column', 'table-column-group', 'table-caption', 'inline-table', 'list-item', 'flow-root', 'ruby', 'ruby-text']);
+const SPECIAL_NATIVE = new Set([
+  'view-transition-scope', 'background-position-x', 'background-position-y',
+  'white-space', 'text-wrap-mode', 'white-space-collapse',
+  'caret-color', 'outline-color',
+  'grid-template-rows', 'grid-template-columns', 'grid-template-areas',
+  'border-shape', 'overflow-clip-margin',
+  'contain-intrinsic-width', 'contain-intrinsic-height',
+  'letter-spacing', 'text-align', 'outline-width', 'display',
+  'object-fit', 'outline-offset', 'word-spacing', 'animation-duration',
+]);
+let simpleInit = false;
+const SIMPLE_NATIVE = new Set();
+const SIMPLE_COLOR = new Set();
+const initSimple = () => {
+  simpleInit = true;
+  for (const p of PROPS.keys()) {
+    if (p in CSSP.ALIAS || SHORTS.has(p) || LOGICAL_MAP.has(p) || p in WHOLE ||
+        CLAMPED_NATIVE.has(p) || TEXTUAL.has(p) || SPECIAL_NATIVE.has(p) ||
+        p.startsWith('contain-intrinsic-') || !native(p)) continue;
+    if (p === 'color' || p.endsWith('color')) SIMPLE_COLOR.add(p);
+    else SIMPLE_NATIVE.add(p);
+  }
+};
 const get = (el, name, pe, plain) => {
+  if (!pe && !plain) {
+    if (!simpleInit) initSimple();
+    if (SIMPLE_NATIVE.has(name)) {
+      const raw = $.style(el, name, '');
+      if (raw === '' || (!raw.includes('%') && !raw.startsWith('calc-size('))) return raw;
+    } else if (SIMPLE_COLOR.has(name) && !$.attr(el, 'style')) {
+      const raw = $.style(el, name, '');
+      if (raw === '' || !raw.includes('(') || /^rgba?\([\d., ]*\)$/.test(raw)) return raw;
+    }
+  }
   // A select's picker is a node of its own while it has the base look.
   if (pe && pe.startsWith('picker(select)') && $.name(el) === 'select' && $.ns(el) === 0) {
     const picker = $.picker(el);
@@ -1216,9 +1277,20 @@ const get = (el, name, pe, plain) => {
     return /^\s*currentcolor|\(/i.test(v) && !/^rgba?\([\d., ]*\)$/.test(v) ? registeredText(el, name, pe, v) : v;
   }
   let p = CSSP.resolveName(name);
-  if (!$.style(el, 'display', pe)) return name === 'content' && (pe === 'before' || pe === 'after') && $.style(el, 'display', '') ? 'none' : '';
+  const dispStyle = $.style(el, 'display', pe);
+  if (!dispStyle) return name === 'content' && (pe === 'before' || pe === 'after') && $.style(el, 'display', '') ? 'none' : '';
   p = physical(p, el, pe);
   if (!pe && p.startsWith('contain-intrinsic-') && isPermissionTag($.name(el)) && $.ns(el) === 0) return 'none';
+  if (p === 'overflow' && pe !== 'first-line' && pe !== 'first-letter' && pe !== 'marker') {
+    const ox = $.style(el, 'overflow-x', pe), oy = $.style(el, 'overflow-y', pe);
+    return ox === oy ? ox : ox + ' ' + oy;
+  }
+  if (p === 'mask-border' && pe !== 'first-line' && pe !== 'first-letter' && pe !== 'marker') {
+    if (!$.cascaded(el, MASK_BORDER_WANTED, false, pe, castOf)) return 'none';
+  }
+  if (p === 'mask' && !pe) {
+    if ($.style(el, 2) === true && !$.cascaded(el, MASK_BORDER_WANTED, false, '', castOf)) return 'none';
+  }
   const sh = SHORTS.get(p);
   // Serialize the shorthand from both computed lists below. The native
   // pair alone cannot describe independently cascaded axes.
@@ -1314,30 +1386,40 @@ const get = (el, name, pe, plain) => {
   if (p === 'display' && pe === 'first-line') return 'inline';
   if (p === 'display' && pe === 'first-letter') return $.style(el, 'float', pe) === 'none' ? 'inline' : 'block';
   if (p === 'display' && !plain) {
-    if (!pe && $.ns(el) === 2) { const v = $.style(el, p); if (v === 'math' || v === 'block math') return v; }
-    const blockified = /^(absolute|fixed)$/.test($.style(el, 'position', pe)) || $.style(el, 'float', pe) !== 'none';
-    const inl = !pe && $.attr(el, 'style') ? DECLS.get(inlineBlock(el)[0](), 'display') : '';
-    const d = inl && (inl.includes(' ') || inl === 'math' || inl === 'run-in' || inl === 'grid-lanes' || inl === 'inline-grid-lanes' || inl === 'ruby-base') ? inl : kept(el, p, pe);
-    if (d === 'math' || d === 'inline math' || d === 'math inline') {
-      if (pe || $.ns(el) !== 2) return blockified ? 'block' : 'inline';
-      return blockified ? 'block math' : 'math';
+    if (!pe && $.ns(el) === 2) { if (dispStyle === 'math' || dispStyle === 'block math') return dispStyle; }
+    const inlRaw = !pe ? $.attr(el, 'style') : null;
+    const inl = inlRaw && /display/i.test(inlRaw) ? DECLS.get(inlineBlock(el)[0](), 'display') : '';
+    const inlSpecial = inl && (inl.includes(' ') || inl === 'math' || inl === 'run-in' || inl === 'grid-lanes' || inl === 'inline-grid-lanes' || inl === 'ruby-base');
+    let d = '';
+    if (inlSpecial) {
+      d = inl;
+    } else {
+      const hit = $.cascaded(el, 'display all', false, pe, castOf);
+      if (hit && !(hit[0] === 'display' && PLAIN_DISPLAY.has(hit[1]))) d = kept(el, p, pe);
     }
-    if (d === 'block math' || d === 'math block') {
-      return pe || $.ns(el) !== 2 ? 'block' : 'block math';
-    }
-    if (!pe) {
-      if (d === 'ruby-base' && blockified) return 'block';
-      // The cascade can change the outer display inside a ruby.
-      if (d === 'block ruby' || d === 'flow-root list-item') return $.style(el, p, pe);
-      if (d && (d.includes(' ') || d === 'run-in' || d === 'grid-lanes' || d === 'inline-grid-lanes')) {
-        if (blockified) {
-          if (d === 'inline-grid-lanes' || d === 'inline grid-lanes') return 'grid-lanes';
-          if (d === 'inline flow-root') return 'flow-root';
-          if (d === 'inline list-item') return 'list-item';
-          if (d === 'inline flow-root list-item') return 'flow-root list-item';
-          if (d.startsWith('inline ')) return d.slice(7);
+    if (d) {
+      const blockified = /^(absolute|fixed)$/.test($.style(el, 'position', pe)) || $.style(el, 'float', pe) !== 'none';
+      if (d === 'math' || d === 'inline math' || d === 'math inline') {
+        if (pe || $.ns(el) !== 2) return blockified ? 'block' : 'inline';
+        return blockified ? 'block math' : 'math';
+      }
+      if (d === 'block math' || d === 'math block') {
+        return pe || $.ns(el) !== 2 ? 'block' : 'block math';
+      }
+      if (!pe) {
+        if (d === 'ruby-base' && blockified) return 'block';
+        // The cascade can change the outer display inside a ruby.
+        if (d === 'block ruby' || d === 'flow-root list-item') return dispStyle;
+        if (d.includes(' ') || d === 'run-in' || d === 'grid-lanes' || d === 'inline-grid-lanes') {
+          if (blockified) {
+            if (d === 'inline-grid-lanes' || d === 'inline grid-lanes') return 'grid-lanes';
+            if (d === 'inline flow-root') return 'flow-root';
+            if (d === 'inline list-item') return 'list-item';
+            if (d === 'inline flow-root list-item') return 'flow-root list-item';
+            if (d.startsWith('inline ')) return d.slice(7);
+          }
+          return d;
         }
-        return d;
       }
     }
   }
@@ -1373,7 +1455,7 @@ const get = (el, name, pe, plain) => {
     }
   }
   if (p === 'word-spacing' && $.computed(el, p, pe) === 'normal') return '0px';
-  const raw = (plain && !p.endsWith('-color') && p !== 'border-spacing' && $.computed(el, p, pe)) || (plain && p !== 'color' && p.endsWith('color') && $.computed(el, p, pe) === 'currentcolor' ? 'currentcolor' : $.style(el, p, pe));
+  const raw = (plain && !p.endsWith('-color') && p !== 'border-spacing' && $.computed(el, p, pe)) || (plain && p !== 'color' && p.endsWith('color') && $.computed(el, p, pe) === 'currentcolor' ? 'currentcolor' : (p === 'display' ? dispStyle : $.style(el, p, pe)));
   // On a time-based timeline an automatic duration resolves to zero.
   if (!plain && p === 'animation-duration' && raw.includes('auto') && get(el, 'animation-timeline', pe) === 'auto') return raw.replace(/\bauto\b/g, '0s');
   if (plain && p === 'transform' && raw !== 'none') return compute(contextOf(el, pe), p, raw) || raw;
@@ -1408,12 +1490,53 @@ const position = (el, pe) => {
 let list = null;
 const longhands = () => list || (list = [...PROPS.keys()].filter(p => p !== 'border-shape').sort((a, b) => (a[0] === '-') - (b[0] === '-') || (a < b ? -1 : 1)));
 const locked = p => { fail('NoModificationAllowedError', `Failed to execute 'setProperty' on 'CSSStyleDeclaration': These styles are computed, and therefore ${p ? `the '${p}' property is` : 'they are'} read-only.`); };
-const style = (el, pe) => makeStyle({
+let csRv = -1, csDv = -1;
+const csCache = new Map();
+const computedDataProto = {
   name: DECLS.propName,
-  names: () => ($.connected(el) ? longhands().concat(customs(el)) : []),
-  get: p => { if (!p.startsWith('--') && !CSSP.isProperty(p)) return ''; K.motionCheck(el); return get(el, p, pe); },
-  priority: () => '', text: () => '', set: p => locked(p), setText: () => locked(''),
-});
+  names() { return $.connected(this.el) ? longhands().concat(customs(this.el)) : []; },
+  get(p) {
+    K.motionCheck(this.el);
+    if (this.pe === '' && !K.inFrame && (!K.hasFrames || !K.hasFrames())) {
+      const rv = $.renderVersion(2), dv = $.version();
+      if (rv !== csRv || dv !== csDv) {
+        if (csCache.size) csCache.clear();
+        csRv = rv;
+        csDv = dv;
+      } else {
+        const row = csCache.get(this.el);
+        if (row !== undefined) {
+          for (let i = 0, n = row.length; i < n; i += 2) {
+            if (row[i] === p) return row[i + 1];
+          }
+          if (!p.startsWith('--') && !CSSP.isProperty(p)) return '';
+          const val = get(this.el, p, '');
+          const n = row.length;
+          row[n] = p;
+          row[n + 1] = val;
+          return val;
+        }
+      }
+      if (!p.startsWith('--') && !CSSP.isProperty(p)) return '';
+      const val = get(this.el, p, '');
+      if (csCache.size >= 1024) csCache.clear();
+      csCache.set(this.el, [p, val]);
+      return val;
+    }
+    if (!p.startsWith('--') && !CSSP.isProperty(p)) return '';
+    return get(this.el, p, this.pe);
+  },
+  priority() { return ''; },
+  text() { return ''; },
+  set(p) { locked(p); },
+  setText() { locked(''); },
+};
+const style = (el, pe) => {
+  const d = Object.create(computedDataProto);
+  d.el = el;
+  d.pe = pe;
+  return makeStyle(d);
+};
 // Normalize the lengths, color position and omitted components through
 // the same path used by getComputedStyle before interpolating a shadow.
 const shadow = (el, pe, p, text) => {

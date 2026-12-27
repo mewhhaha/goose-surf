@@ -972,6 +972,7 @@ class NamedNodeMap {
 }
 hide(NamedNodeMap.prototype, Symbol.iterator, Array.prototype[Symbol.iterator]);
 tag(NamedNodeMap, 'NamedNodeMap');
+K.NamedNodeMapProto = NamedNodeMap.prototype;
 const attributeMap = el => {
   let shown = -1, names = [];
   const list = () => { if (shown !== $.version()) { shown = $.version(); const html = htmlNames(el); names = [...new Set(attrsOf(el).map(x => x.name))].filter(n => !html || n === lc(n)); } return names; };
@@ -1114,6 +1115,54 @@ const setStringAttribute = (el, n, v) => {
 const checkElementReceiver = el => {
   if ($.kind(el) !== 1) throw new TypeError('Illegal invocation');
 };
+let metricsVer = -1, metricsDocVer = -1;
+const metricsCache = new Map();
+const cachedMetrics = el => {
+  const rv = $.renderVersion(2), dv = $.version();
+  if (rv === metricsVer && dv === metricsDocVer) {
+    const hit = metricsCache.get(el);
+    if (hit !== undefined) return hit;
+  } else {
+    metricsCache.clear();
+    metricsVer = rv;
+    metricsDocVer = dv;
+  }
+  const m = $.metrics(el);
+  const z = $.zoom(el);
+  const entry = [m, z];
+  const rv2 = $.renderVersion(2), dv2 = $.version();
+  if (rv2 !== metricsVer || dv2 !== metricsDocVer) {
+    metricsCache.clear();
+    metricsVer = rv2;
+    metricsDocVer = dv2;
+  }
+  if (metricsCache.size >= 512) metricsCache.clear();
+  metricsCache.set(el, entry);
+  return entry;
+};
+let rectVer = -1, rectDocVer = -1;
+const rectCache = new Map();
+const cachedRect = el => {
+  const rv = $.renderVersion(2), dv = $.version();
+  if (rv === rectVer && dv === rectDocVer) {
+    const hit = rectCache.get(el);
+    if (hit !== undefined) return hit;
+  } else {
+    rectCache.clear();
+    rectVer = rv;
+    rectDocVer = dv;
+  }
+  const r = $.rect(el);
+  const rv2 = $.renderVersion(2), dv2 = $.version();
+  if (rv2 !== rectVer || dv2 !== rectDocVer) {
+    rectCache.clear();
+    rectVer = rv2;
+    rectDocVer = dv2;
+  }
+  if (rectCache.size >= 512) rectCache.clear();
+  rectCache.set(el, r);
+  return r;
+};
 class Element extends Node {
   get customElementRegistry() { return registryFor(this); }
   constructor() { illegal(); }
@@ -1229,17 +1278,17 @@ class Element extends Node {
   }
   getHTML(options) { return htmlWith(this, options); }
   get assignedSlot() { return slotFor(this); }
-  getBoundingClientRect() { K.motionCheck(); const r = $.rect(this); return new DOMRect(r[0], r[1], r[2], r[3]); }
+  getBoundingClientRect() { K.motionCheck(); const r = cachedRect(this); return makeRect(r[0], r[1], r[2], r[3]); }
   getClientRects() { K.motionCheck(); return rectList($.rects(this)); }
-  get clientWidth() { K.motionCheck(); return Math.round($.metrics(this)[0] / $.zoom(this)); }
-  get clientHeight() { K.motionCheck(); return Math.round($.metrics(this)[1] / $.zoom(this)); }
-  get clientTop() { return Math.round($.metrics(this)[2] / $.zoom(this)); }
-  get clientLeft() { return Math.round($.metrics(this)[3] / $.zoom(this)); }
-  get scrollWidth() { K.motionCheck(); return Math.round($.metrics(this)[4] / $.zoom(this)); }
-  get scrollHeight() { K.motionCheck(); return Math.round($.metrics(this)[5] / $.zoom(this)); }
-  get scrollTop() { return $.metrics(this)[6] / $.zoom(this); }
+  get clientWidth() { K.motionCheck(); const e = cachedMetrics(this); return Math.round(e[0][0] / e[1]); }
+  get clientHeight() { K.motionCheck(); const e = cachedMetrics(this); return Math.round(e[0][1] / e[1]); }
+  get clientTop() { const e = cachedMetrics(this); return Math.round(e[0][2] / e[1]); }
+  get clientLeft() { const e = cachedMetrics(this); return Math.round(e[0][3] / e[1]); }
+  get scrollWidth() { K.motionCheck(); const e = cachedMetrics(this); return Math.round(e[0][4] / e[1]); }
+  get scrollHeight() { K.motionCheck(); const e = cachedMetrics(this); return Math.round(e[0][5] / e[1]); }
+  get scrollTop() { const e = cachedMetrics(this); return e[0][6] / e[1]; }
   set scrollTop(v) { const y = finiteScrollOffset(v), z = $.zoom(this); K.scroll(this, this.scrollLeft * z, y * z, null, 'auto', 0, 2); }
-  get scrollLeft() { return $.metrics(this)[7] / $.zoom(this); }
+  get scrollLeft() { const e = cachedMetrics(this); return e[0][7] / e[1]; }
   set scrollLeft(v) { const x = finiteScrollOffset(v), z = $.zoom(this); K.scroll(this, x * z, this.scrollTop * z, null, 'auto', 0, 1); }
   scrollTo(...a) { if (!$.isNode(this) || $.kind(this) !== 1) return Promise.reject(new TypeError('Illegal invocation')); return K.scrolls(a, false, this); }
   scroll(...a) { if (!$.isNode(this) || $.kind(this) !== 1) return Promise.reject(new TypeError('Illegal invocation')); return K.scrolls(a, false, this); }
@@ -2183,5 +2232,5 @@ class DOMRectList {
   item(i) { if (!(this instanceof DOMRectList) || this === DOMRectList.prototype) throw new TypeError('Illegal invocation'); need(1, arguments, "'item' on 'DOMRectList'"); return this[toULong(i)] || null; }
 }
 hide(DOMRectList.prototype, Symbol.iterator, Array.prototype[Symbol.iterator]);
-const rectList = l => $.list(l.map(r => new DOMRect(r[0], r[1], r[2], r[3])), DOMRectList.prototype);
+const rectList = l => $.list(l.map(r => makeRect(r[0], r[1], r[2], r[3])), DOMRectList.prototype);
 tag(DOMRectList, 'DOMRectList');

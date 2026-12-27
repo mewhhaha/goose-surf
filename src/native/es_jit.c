@@ -479,7 +479,7 @@ typedef struct {
 #define MAX_MID_HEADS 32
 #define MAX_MID_STACK 16 /* so that the operands and handlers of a loop head fit in 64 values */
 #define JIT_STACK_SIZE (4u * 1024u * 1024u)
-#define JIT_CODE_CAP   (32u * 1024u * 1024u)
+#define JIT_CODE_CAP   (64u * 1024u * 1024u)
 
 typedef struct JitCtx JitCtx;
 
@@ -581,6 +581,10 @@ struct JitCtx {
     int64_t a_value, a_writable, a_enumerable, a_configurable, a_get, a_set;
     int64_t obj_proto_desc_clean_ver;
     int64_t sym_has_instance_key, fn_has_instance_obj;
+    int64_t sym_iterator_key, a_callee, p_array_values, p_throw_type_error;
+    int64_t sym_to_primitive_key, a_to_string, a_value_of;
+    int64_t sym_is_concat_spreadable_key;
+    uint64_t names_bits[16];
     int64_t array_proto_ver, realms_len, gc_floor, quiet_tmpls;
 
     /* Direct C DOM host_leaf fast-path state (browser mode only) */
@@ -640,11 +644,11 @@ struct JitCtx {
     JitFunc *funcs;
 
     /* Chunked IC slabs (fixed pointers, small initial footprint, cleared in O(used) on GC) */
-    JitPropIC   *prop_ic_slabs[256];
+    JitPropIC   *prop_ic_slabs[512];
     size_t       prop_ic_used;
-    JitGlobalIC *global_ic_slabs[64];
+    JitGlobalIC *global_ic_slabs[128];
     size_t       global_ic_used;
-    JitCallIC   *call_ic_slabs[64];
+    JitCallIC   *call_ic_slabs[128];
     size_t       call_ic_used;
     JitMathIC   *math_ics;
     size_t       math_ic_used;
@@ -897,9 +901,9 @@ static void *jit_publish_code(JitCtx *ctx, const uint8_t *src, size_t len) {
 #define IC_SLAB_SHIFT  8u
 #define IC_SLAB_SIZE   (1u << IC_SLAB_SHIFT)
 #define IC_SLAB_MASK   (IC_SLAB_SIZE - 1u)
-#define MAX_PROP_ICS   (256u * IC_SLAB_SIZE)
-#define MAX_GLOBAL_ICS (64u * IC_SLAB_SIZE)
-#define MAX_CALL_ICS   (64u * IC_SLAB_SIZE)
+#define MAX_PROP_ICS   (512u * IC_SLAB_SIZE)
+#define MAX_GLOBAL_ICS (128u * IC_SLAB_SIZE)
+#define MAX_CALL_ICS   (128u * IC_SLAB_SIZE)
 
 static int jit_ensure_ic_pools(JitCtx *ctx) {
     (void)ctx;
@@ -945,7 +949,7 @@ static JitGlobalIC *jit_alloc_global_ic(JitCtx *ctx) {
     return ic;
 }
 
-#define MAX_MATH_ICS 256
+#define MAX_MATH_ICS 512
 static JitMathIC *jit_alloc_math_ic(JitCtx *ctx) {
     if (ctx->math_ic_used >= MAX_MATH_ICS) return NULL;
     if (!ctx->math_ics) {
@@ -1824,6 +1828,25 @@ static inline int jit_obj_no_sym_props(const JitCtx *ctx, const GsObj *o) {
     return 1;
 }
 
+static inline int jit_dom_no_prefix(const JitCtx *ctx, const GsObj *o) {
+    if (ctx->dom_watch >= 0 && ctx->realms_len == 1) {
+        const GsObj *dw = &ctx->objs[ctx->dom_watch];
+        if (dw->el_len >= 7 && dw->el_cap >= 7 &&
+            ctx->els[dw->el_start + 6] == PV_FALSE) {
+            return 1;
+        }
+    }
+    return jit_obj_no_sym_props(ctx, o);
+}
+
+static inline int jit_names_not_used(const JitCtx *ctx, int32_t key) {
+    if ((ctx->meta_flags & 8) == 0 || key < 0) return 1;
+    uint32_t b1 = (uint32_t)key & 1023u;
+    if ((ctx->names_bits[b1 >> 6] & (1ULL << (b1 & 63u))) == 0) return 1;
+    uint32_t b2 = (uint32_t)((((uint64_t)(uint32_t)key * 2654435761ULL) >> 22) & 1023ULL);
+    return (ctx->names_bits[b2 >> 6] & (1ULL << (b2 & 63u))) == 0;
+}
+
 static int jit_host_leaf_fast_args(JitCtx *ctx, int64_t leaf_id, uint64_t this_pv,
                                    const uint64_t *args, int64_t argc, uint64_t *out_pv) {
     if (this_pv < PV_TAG || pv_k(this_pv) != VK_OBJ) return 0;
@@ -1846,7 +1869,7 @@ static int jit_host_leaf_fast_args(JitCtx *ctx, int64_t leaf_id, uint64_t this_p
                     *out_pv = pv_tag(VK_STR, ctx->nodes[n].name);
                     return 1;
                 }
-                if (k == NK_ELEMENT && jit_obj_no_sym_props(ctx, o)) {
+                if (k == NK_ELEMENT && jit_dom_no_prefix(ctx, o)) {
                     if (ctx->nodes[n].ns != 0) {
                         *out_pv = pv_tag(VK_STR, ctx->nodes[n].name);
                         return 1;
@@ -2294,6 +2317,12 @@ static inline int jit_try_call_getter(JitCtx *ctx, int32_t acc_id, uint64_t this
                     return 0;
                 }
                 JitFunc *gjf = jit_ensure_func(ctx, gt);
+                if (gjf && gjf->status == 0) {
+                    gjf->hits++;
+                    if (jit_should_compile(ctx, gt, gjf)) {
+                        jit_compile_template(ctx, gt);
+                    }
+                }
                 if (gjf && gjf->status == 1 && gjf->entry) {
                     uint64_t empty[3] = { PV_UNDEF, PV_UNDEF, PV_UNDEF };
                     int64_t sw = ctx->world;
@@ -2333,6 +2362,80 @@ static int32_t jit_proto_walk_c(JitCtx *ctx, int32_t proto, int32_t key, int32_t
     }
     if (out_holder) *out_holder = -1;
     return -1;
+}
+
+static uint64_t jit_h_call(JitCtx *ctx, JitCallIC *ic, uint64_t callee_pv,
+                           uint64_t this_pv, const uint64_t *args, int64_t argc, int32_t site_pc);
+
+/* Direct C Proxy `get` trap fast path (matches proxy_get / proxy_key_trap / proxy_check_value).
+ * Returns 1 if handled (*out_res set, possibly JIT_EXC), 0 to fall back before invoking trap. */
+static int jit_proxy_get_fast(JitCtx *ctx, int32_t oid, int32_t key, uint64_t key_pv,
+                              uint64_t receiver_pv, int32_t site_pc, uint64_t *out_res) {
+    if (ctx->call_fwd_depth >= 16 || ctx->a_get < 0) return 0;
+    const GsObj *o = &ctx->objs[oid];
+    int32_t target = (int32_t)o->a;
+    int32_t handler = (int32_t)o->b;
+    if (handler < 0 || target < 0) return 0;
+    const GsObj *to = &ctx->objs[target];
+    const GsObj *ho = &ctx->objs[handler];
+    if (ho->cls != OC_PLAIN || ho->seed_idx >= 0) return 0;
+    int32_t tp = (ho->count > 0) ? jit_own_prop_fast(ctx, handler, (int32_t)ctx->a_get) : -1;
+    if (tp == -2) return 0;
+    if (tp == -1 && ho->proto >= 0) {
+        int32_t hp = ho->proto;
+        tp = jit_proto_cache_lookup(ctx, hp, (int32_t)ctx->a_get);
+        if (tp < -1) {
+            tp = jit_proto_walk_c(ctx, hp, (int32_t)ctx->a_get, NULL);
+            if (tp >= -1) jit_proto_cache_put(ctx, hp, (int32_t)ctx->a_get, tp);
+        }
+        if (tp < -1) return 0;
+    }
+    uint64_t trap_pv = PV_UNDEF;
+    if (tp >= 0) {
+        GsProp tpr = ctx->props[tp];
+        if ((tpr.flags & (PF_ACCESSOR | PF_DELETED)) != 0) return 0;
+        trap_pv = tpr.v;
+    }
+    if (trap_pv == PV_UNDEF || trap_pv == PV_NULL) {
+        if (to->cls == OC_ARRAY && key == ctx->a_length) {
+            *out_res = pv_from_f64((double)to->el_len);
+            return 1;
+        }
+        return 0;
+    }
+    if (to->cls != OC_PLAIN || to->seed_idx >= 0 || to->shape >= 0) return 0;
+    if (trap_pv < PV_TAG || pv_k(trap_pv) != VK_OBJ) return 0;
+    const GsObj *tro = &ctx->objs[pv_r(trap_pv)];
+    if (!tro->callable) return 0;
+    /* Preserve unseen_key(es, key): page traps must not observe prelude/private symbols. */
+    if (key < 0 && !(tro->cls == OC_FUNC && tro->a < ctx->quiet_tmpls)) return 0;
+    uint64_t targs[3] = { pv_tag(VK_OBJ, target), key_pv, receiver_pv };
+    ctx->call_fwd_depth++;
+    uint64_t r = jit_h_call(ctx, NULL, trap_pv, pv_tag(VK_OBJ, handler), targs, 3, site_pc);
+    ctx->call_fwd_depth--;
+    if (r == JIT_EXC) { *out_res = JIT_EXC; return 1; }
+    /* Verify proxy_check_value invariant on OC_PLAIN target without ever re-invoking trap. */
+    const GsObj *to2 = &ctx->objs[target];
+    int32_t kp = (to2->count > 0) ? jit_own_prop_fast(ctx, target, key) : -1;
+    if (kp >= 0) {
+        GsProp pr = ctx->props[kp];
+        if ((pr.flags & PF_CONF) == 0) {
+            int ok_inv = 0;
+            if ((pr.flags & PF_ACCESSOR) != 0) {
+                int32_t acc_id = pv_r(pr.v);
+                int32_t g = (acc_id >= 0 && acc_id < ctx->accessors_len) ? ctx->accessors[acc_id].getter : -1;
+                if (g >= 0 || r == PV_UNDEF) ok_inv = 1;
+            } else {
+                if ((pr.flags & PF_WRITE) != 0 || jit_h_object_is(ctx, r, pr.v) == PV_TRUE) ok_inv = 1;
+            }
+            if (!ok_inv) {
+                *out_res = jit_yield(ctx, JIT_REQ_THROW_ERR, 5, 0, 0, 0, 0, 0, NULL, NULL);
+                return 1;
+            }
+        }
+    }
+    *out_res = r;
+    return 1;
 }
 
 static uint64_t jit_h_get_prop(JitCtx *ctx, JitPropIC *ic, uint64_t base_pv, int32_t key, int32_t site_pc) {
@@ -2546,7 +2649,18 @@ static uint64_t jit_h_get_prop(JitCtx *ctx, JitPropIC *ic, uint64_t base_pv, int
                         }
                     }
                 }
-            } else if ((cls == OC_MAP || cls == OC_SET) && key >= 0 && o->count == 0 && o->seed_idx < 0) {
+            } else if ((cls == OC_MAP || cls == OC_SET || cls == OC_WEAKMAP || cls == OC_WEAKSET || cls == OC_ITER) && key >= 0 && o->seed_idx < 0) {
+                if (o->count > 0) {
+                    int32_t op = jit_own_prop_fast(ctx, oid, key);
+                    if (op >= 0) {
+                        GsProp pr = ctx->props[op];
+                        if ((pr.flags & PF_ACCESSOR) == 0) return pr.v;
+                        uint64_t gres;
+                        if (jit_try_call_getter(ctx, pv_r(pr.v), base_pv, &gres)) return gres;
+                        goto slow;
+                    }
+                    if (op == -2) goto slow;
+                }
                 int32_t proto = o->proto;
                 if (proto >= 0) {
                     int32_t pp = -2;
@@ -2598,7 +2712,7 @@ static uint64_t jit_h_get_prop(JitCtx *ctx, JitPropIC *ic, uint64_t base_pv, int
                     }
                 }
             } else if (cls == OC_NODE && key >= 0 && o->seed_idx < 0 &&
-                       (((ctx->world & 255) == 0 && (o->b <= 0 || (o->b == NODE_DOC && (ctx->meta_flags & 8) == 0))) ||
+                       (((ctx->world & 255) == 0 && (o->b <= 0 || (o->b == NODE_DOC && jit_names_not_used(ctx, key)))) ||
                         ((ctx->world & 255) != 0 && (ctx->world >> 8) == 0 && (ctx->meta_flags & 1024) != 0 &&
                          o->b <= 0 && (o->pv < PV_TAG || pv_k(o->pv) != VK_OBJ)))) {
                 if ((ctx->world & 255) == 0 && o->count > 0) {
@@ -2657,7 +2771,7 @@ static uint64_t jit_h_get_prop(JitCtx *ctx, JitPropIC *ic, uint64_t base_pv, int
                                     if ((leaf_id == 17 || leaf_id == 18) && yr != JIT_EXC && yr >= PV_TAG && pv_k(yr) == VK_STR && ctx->nodes) {
                                         const GsObj *o2 = &ctx->objs[pv_r(base_pv)];
                                         int64_t nn = o2->a;
-                                        if (o2->cls == OC_NODE && nn >= 0 && nn < ctx->lens[14] && ctx->nodes[nn].kind == NK_ELEMENT && ctx->nodes[nn].ns == 0 && (ctx->nodes[nn].state & 32768) == 0 && jit_obj_no_sym_props(ctx, o2)) {
+                                        if (o2->cls == OC_NODE && nn >= 0 && nn < ctx->lens[14] && ctx->nodes[nn].kind == NK_ELEMENT && ctx->nodes[nn].ns == 0 && (ctx->nodes[nn].state & 32768) == 0 && jit_dom_no_prefix(ctx, o2)) {
                                             int32_t nm = ctx->nodes[nn].name;
                                             int32_t out_s = pv_r(yr);
                                             if (nm >= 0 && out_s >= 0 && ctx->strs[nm].atom == nm && ctx->strs[out_s].atom == out_s) {
@@ -2750,7 +2864,14 @@ static uint64_t jit_h_get_prop(JitCtx *ctx, JitPropIC *ic, uint64_t base_pv, int
                 } else if ((cls == OC_ARGUMENTS && o->d == 1) || cls == OC_PROXY) {
                     int32_t items = jit_scan_items(ctx, oid);
                     if (items >= 0) return pv_from_f64((double)ctx->objs[items].el_len);
+                    if (cls == OC_PROXY && key >= 0) {
+                        uint64_t pres;
+                        if (jit_proxy_get_fast(ctx, oid, key, pv_tag(VK_STR, key), base_pv, site_pc, &pres)) return pres;
+                    }
                 }
+            } else if (cls == OC_PROXY && key >= 0) {
+                uint64_t pres;
+                if (jit_proxy_get_fast(ctx, oid, key, pv_tag(VK_STR, key), base_pv, site_pc, &pres)) return pres;
             }
         } else if (k == VK_STR && key >= 0) {
             if (key == ctx->a_length) {
@@ -2873,11 +2994,13 @@ static uint64_t jit_h_set_prop(JitCtx *ctx, JitPropIC *ic, uint64_t base_pv,
                 }
                 goto slow;
             }
-            if (p == -1 && o->extensible && !o->indexed && o->shape == -1 && o->count < SMALL_PROPS) {
+            if (p == -1 && o->extensible && o->shape == -1) {
                 int32_t proto = o->proto;
                 int proto_clear = (proto < 0);
                 if (!proto_clear) {
-                    if (ic->proto_ver == ctx->proto_ver && ic->proto == proto && ic->proto_prop == -1) {
+                    if (ic->proto_ver == ctx->proto_ver && ic->proto == proto &&
+                        (ic->proto_prop == -1 ||
+                         (ic->proto_prop >= 0 && (ctx->props[ic->proto_prop].flags & (PF_WRITE | PF_ACCESSOR | PF_DELETED)) == PF_WRITE))) {
                         proto_clear = 1;
                     } else {
                         int32_t pp = jit_proto_cache_lookup(ctx, proto, key);
@@ -2898,27 +3021,41 @@ static uint64_t jit_h_set_prop(JitCtx *ctx, JitPropIC *ic, uint64_t base_pv,
                         if (pp >= -1) {
                             ic->proto = proto; ic->proto_holder = ch;
                             ic->proto_prop = pp; ic->proto_ver = ctx->proto_ver;
-                            proto_clear = (pp == -1);
+                            proto_clear = (pp == -1) ||
+                                          (pp >= 0 && (ctx->props[pp].flags & (PF_WRITE | PF_ACCESSOR | PF_DELETED)) == PF_WRITE);
                         }
                     }
                 }
                 if (proto_clear) {
-                    jit_proto_touch(ctx, oid);
-                    int32_t np = jit_alloc_prop(ctx, oid, key, val_pv, PF_DEFAULT);
                     o = &ctx->objs[oid];
-                    if (o->first >= 0 && o->last - o->first + 1 == o->count) {
-                        int32_t off = np - o->first;
-                        int dup = 0;
-                        for (int i = 0; i < 4; i++) if (ic->off[i] == off) { dup = 1; break; }
-                        if (!dup) {
-                            int slot = ic->off_next & 3;
-                            for (int i = 0; i < 4; i++) if (ic->off[i] < 0) { slot = i; break; }
-                            ic->off[slot] = off;
-                            ic->off_next = (slot + 1) & 3;
+                    if (!o->indexed && o->count < SMALL_PROPS) {
+                        jit_proto_touch(ctx, oid);
+                        int32_t np = jit_alloc_prop(ctx, oid, key, val_pv, PF_DEFAULT);
+                        o = &ctx->objs[oid];
+                        if (o->first >= 0 && o->last - o->first + 1 == o->count) {
+                            int32_t off = np - o->first;
+                            int dup = 0;
+                            for (int i = 0; i < 4; i++) if (ic->off[i] == off) { dup = 1; break; }
+                            if (!dup) {
+                                int slot = ic->off_next & 3;
+                                for (int i = 0; i < 4; i++) if (ic->off[i] < 0) { slot = i; break; }
+                                ic->off[slot] = off;
+                                ic->off_next = (slot + 1) & 3;
+                            }
                         }
+                        return val_pv;
+                    } else {
+                        jit_yield(ctx, JIT_REQ_PMAP_ADD, oid, key, (int64_t)val_pv, PF_DEFAULT, 0, 0, NULL, NULL);
+                        return val_pv;
                     }
-                    return val_pv;
                 }
+            }
+        } else if (o->cls == OC_REGEXP && key == ctx->a_last_index && o->seed_idx < 0) {
+            int32_t fp = o->first;
+            if (fp >= 0 && ctx->props[fp].key == key &&
+                (ctx->props[fp].flags & (PF_WRITE | PF_ACCESSOR | PF_DELETED)) == PF_WRITE) {
+                ctx->props[fp].v = val_pv;
+                return val_pv;
             }
         } else if (o->cls == OC_NODE && key >= 0 && (ctx->world & 255) == 0 &&
                    o->b <= 0 && o->seed_idx < 0) {
@@ -3135,6 +3272,35 @@ static uint64_t jit_h_get_elem(JitCtx *ctx, uint64_t base_pv, uint64_t key_pv, i
                         if (idx < (int64_t)o->el_len && o->el_len <= o->el_cap) {
                             uint64_t eu = ctx->els[o->el_start + idx];
                             if (eu != PV_HOLE) return eu;
+                            if (cls == OC_ARRAY && o->seed_idx < 0 && o->count == 0 &&
+                                (o->proto < 0 || (o->proto == ctx->p_array && (ctx->meta_flags & 4)))) {
+                                return PV_UNDEF;
+                            }
+                        } else if (cls == OC_ARRAY && idx >= (int64_t)o->el_len && o->seed_idx < 0 && o->count == 0 &&
+                                   (o->proto < 0 || (o->proto == ctx->p_array && (ctx->meta_flags & 4)))) {
+                            return PV_UNDEF;
+                        }
+                    } else if (cls == OC_PLAIN && o->seed_idx < 0 && idx <= 2147483647) {
+                        if (o->count == 0) {
+                            if (o->proto < 0 || (o->proto == ctx->p_object && (ctx->meta_flags & 4))) return PV_UNDEF;
+                        } else if (!o->indexed && o->shape == -1 && o->count <= 16) {
+                            uint16_t buf[12]; int nlen = 0;
+                            if (idx == 0) { buf[0] = '0'; nlen = 1; }
+                            else {
+                                uint32_t u = (uint32_t)idx;
+                                uint16_t rev[12]; int r = 0;
+                                while (u > 0) { rev[r++] = (uint16_t)('0' + (u % 10u)); u /= 10u; }
+                                while (r > 0) buf[nlen++] = rev[--r];
+                            }
+                            for (int32_t p = o->first; p >= 0; p = ctx->props[p].next) {
+                                int32_t pk = ctx->props[p].key;
+                                if (pk >= 0 && ctx->strs[pk].len == nlen &&
+                                    memcmp(ctx->units + ctx->strs[pk].start, buf, (size_t)nlen * 2u) == 0) {
+                                    if ((ctx->props[p].flags & PF_ACCESSOR) == 0) return ctx->props[p].v;
+                                    goto slow;
+                                }
+                            }
+                            if (o->proto < 0 || (o->proto == ctx->p_object && (ctx->meta_flags & 4))) return PV_UNDEF;
                         }
                     } else if (cls == OC_PROXY) {
                         int32_t items = jit_live_snapshot(ctx, oid);
@@ -3213,6 +3379,62 @@ static uint64_t jit_h_get_elem(JitCtx *ctx, uint64_t base_pv, uint64_t key_pv, i
                                 if ((pr.flags & (PF_ACCESSOR | PF_DELETED)) == 0) return pr.v;
                             }
                         }
+                    } else if (kk == VK_STR) {
+                        /* Non-interned string key on plain object: fast scan small objects or empty null-proto dicts */
+                        if (o->count == 0) {
+                            if (o->proto < 0) return PV_UNDEF;
+                        } else if (!o->indexed && o->shape == -1 && o->count <= 16) {
+                            int32_t sid = pv_r(key_pv);
+                            int32_t p = o->first;
+                            while (p >= 0) {
+                                GsProp pr = ctx->props[p];
+                                if (pr.key >= 0 && jit_str_eq_c(ctx, pr.key, sid)) {
+                                    if ((pr.flags & PF_ACCESSOR) == 0) return pr.v;
+                                    goto slow;
+                                }
+                                p = pr.next;
+                            }
+                            if (o->proto < 0) return PV_UNDEF;
+                        }
+                    }
+                }
+            } else if (cls == OC_PROXY) {
+                int32_t kk = pv_k(key_pv);
+                if (kk == VK_STR || kk == VK_SYM) {
+                    int32_t key = (kk == VK_SYM) ? (-pv_r(key_pv) - 1) : ctx->strs[pv_r(key_pv)].atom;
+                    if (kk == VK_SYM || key >= 0) {
+                        uint64_t pres;
+                        if (jit_proxy_get_fast(ctx, oid, key, key_pv, base_pv, site_pc, &pres)) return pres;
+                    }
+                }
+            } else if (cls == OC_NODE && o->seed_idx < 0 && (ctx->world & 255) == 0) {
+                int32_t kk = pv_k(key_pv);
+                if (kk == VK_STR || kk == VK_SYM) {
+                    int32_t key = (kk == VK_SYM) ? (-pv_r(key_pv) - 1) : ctx->strs[pv_r(key_pv)].atom;
+                    if ((kk == VK_SYM || key >= 0) &&
+                        (o->b <= 0 || (o->b == NODE_DOC && (kk == VK_SYM || jit_names_not_used(ctx, key))))) {
+                        int32_t p = (o->count > 0) ? jit_own_prop_fast(ctx, oid, key) : -1;
+                        if (p >= 0) {
+                            GsProp pr = ctx->props[p];
+                            if ((pr.flags & PF_ACCESSOR) == 0) return pr.v;
+                            goto slow;
+                        }
+                        if (p == -1 && o->proto >= 0) {
+                            int32_t pp = jit_proto_cache_lookup(ctx, o->proto, key);
+                            if (pp < -1) {
+                                pp = jit_proto_walk_c(ctx, o->proto, key, NULL);
+                                if (pp >= -1) jit_proto_cache_put(ctx, o->proto, key, pp);
+                            }
+                            if (pp == -1) return PV_UNDEF;
+                            if (pp >= 0) {
+                                GsProp pr = ctx->props[pp];
+                                if ((pr.flags & (PF_ACCESSOR | PF_DELETED)) == 0) return pr.v;
+                                if ((pr.flags & (PF_ACCESSOR | PF_DELETED)) == PF_ACCESSOR) {
+                                    uint64_t gres;
+                                    if (jit_try_call_getter(ctx, pv_r(pr.v), base_pv, &gres)) return gres;
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -3243,12 +3465,43 @@ static uint64_t jit_h_set_elem(JitCtx *ctx, uint64_t base_pv, uint64_t key_pv,
                     uint32_t el_cap = o->el_cap;
                     if (idx < (int64_t)el_len && el_len <= el_cap) {
                         uint64_t *slot = &ctx->els[o->el_start + idx];
-                        if (*slot != PV_HOLE) { *slot = val_pv; return val_pv; }
+                        if (*slot != PV_HOLE || (o->extensible && (o->proto < 0 || (o->proto == ctx->p_array && (ctx->meta_flags & 4))))) {
+                            *slot = val_pv;
+                            return val_pv;
+                        }
                     } else if (idx == (int64_t)el_len && el_len <= el_cap &&
                                o->extensible && pv_r(o->pv) == 0 &&
                                (o->proto < 0 || (o->proto == ctx->p_array && (ctx->meta_flags & 4)))) {
                         if (jit_h_array_push_elem(ctx, base_pv, val_pv) == JIT_EXC) return JIT_EXC;
                         return val_pv;
+                    } else if (idx > (int64_t)el_len && el_len <= el_cap &&
+                               o->extensible && pv_r(o->pv) == 0 &&
+                               (o->proto < 0 || (o->proto == ctx->p_array && (ctx->meta_flags & 4)))) {
+                        if (idx < (int64_t)el_cap) {
+                            uint64_t *els = ctx->els + o->el_start;
+                            for (int64_t i = el_len; i < idx; i++) els[i] = PV_HOLE;
+                            els[idx] = val_pv;
+                            o->el_len = (uint32_t)(idx + 1);
+                            return val_pv;
+                        } else if (idx < 4096 && idx < (int64_t)el_len + 512) {
+                            uint32_t ncap = (uint32_t)(idx + 1);
+                            if (el_cap * 2u > ncap) ncap = el_cap * 2u;
+                            if (ncap < 8u) ncap = 8u;
+                            int64_t el_end = ctx->lens[2];
+                            if (el_end + (int64_t)ncap > ctx->els_cap) {
+                                jit_refill(ctx, 2, (int64_t)ncap);
+                                o = &ctx->objs[oid];
+                                el_end = ctx->lens[2];
+                            }
+                            if (el_len > 0) memcpy(ctx->els + el_end, ctx->els + o->el_start, (size_t)el_len * 8u);
+                            for (uint32_t i = el_len; i < ncap; i++) ctx->els[el_end + i] = PV_HOLE;
+                            ctx->els[el_end + idx] = val_pv;
+                            ctx->lens[2] = el_end + (int64_t)ncap;
+                            o->el_start = (uint32_t)el_end;
+                            o->el_cap = ncap;
+                            o->el_len = (uint32_t)(idx + 1);
+                            return val_pv;
+                        }
                     }
                 } else if (cls == OC_HOST && val_pv < PV_TAG && o->a != TK_I64 && o->a != TK_U64 && o->a != TK_F16) {
                     int64_t tbase, tlen, tk;
@@ -3290,7 +3543,7 @@ static uint64_t jit_h_set_elem(JitCtx *ctx, uint64_t base_pv, uint64_t key_pv,
                         }
                         goto slow;
                     }
-                    if (p == -1 && o->extensible && !o->indexed && o->shape == -1 && o->count < SMALL_PROPS) {
+                    if (p == -1 && o->extensible && o->shape == -1) {
                         int32_t proto = o->proto;
                         int proto_clear = (proto < 0);
                         if (!proto_clear) {
@@ -3308,12 +3561,31 @@ static uint64_t jit_h_set_elem(JitCtx *ctx, uint64_t base_pv, uint64_t key_pv,
                                     jit_proto_cache_put(ctx, proto, key, pp);
                                 }
                             }
-                            proto_clear = (pp == -1);
+                            proto_clear = (pp == -1) ||
+                                          (pp >= 0 && (ctx->props[pp].flags & (PF_WRITE | PF_ACCESSOR | PF_DELETED)) == PF_WRITE);
                         }
                         if (proto_clear) {
-                            jit_proto_touch(ctx, oid);
-                            jit_alloc_prop(ctx, oid, key, val_pv, PF_DEFAULT);
-                            return val_pv;
+                            o = &ctx->objs[oid];
+                            if (!o->indexed && o->count < SMALL_PROPS) {
+                                jit_proto_touch(ctx, oid);
+                                jit_alloc_prop(ctx, oid, key, val_pv, PF_DEFAULT);
+                                return val_pv;
+                            } else {
+                                jit_yield(ctx, JIT_REQ_PMAP_ADD, oid, key, (int64_t)val_pv, PF_DEFAULT, 0, 0, NULL, NULL);
+                                return val_pv;
+                            }
+                        }
+                    }
+                } else if (cls == OC_PLAIN && kk == VK_STR && !o->indexed && o->shape == -1 && o->count > 0 && o->count <= 16) {
+                    int32_t sid = pv_r(key_pv);
+                    for (int32_t p = o->first; p >= 0; p = ctx->props[p].next) {
+                        int32_t pk = ctx->props[p].key;
+                        if (pk >= 0 && jit_str_eq_c(ctx, pk, sid)) {
+                            if ((ctx->props[p].flags & (PF_WRITE | PF_ACCESSOR | PF_DELETED)) == PF_WRITE) {
+                                ctx->props[p].v = val_pv;
+                                return val_pv;
+                            }
+                            goto slow;
                         }
                     }
                 }
@@ -3551,6 +3823,63 @@ static uint64_t jit_run_array_hof(JitCtx *ctx, int64_t nid, uint64_t this_pv,
     if (cb_pv < PV_TAG || pv_k(cb_pv) != VK_OBJ) return 0;
     int32_t cb_obj = pv_r(cb_pv);
     const GsObj *cbo = &ctx->objs[cb_obj];
+    if (cbo->cls == OC_NATIVE && cbo->a == 520 &&
+        (nid == 322 || nid == 323 || nid == 326 || nid == 331 || nid == 332)) {
+        /* Fast Boolean predicate for filter / some / every / find / findIndex */
+        uint32_t len = a->el_len;
+        *out_handled = 1;
+        const uint64_t *els = ctx->els + a->el_start;
+        if (nid == 331) {
+            for (uint32_t i = 0; i < len; i++) {
+                uint64_t e = els[i];
+                if (e != PV_HOLE && jit_h_truthy(ctx, e)) return PV_TRUE;
+            }
+            return PV_FALSE;
+        }
+        if (nid == 332) {
+            for (uint32_t i = 0; i < len; i++) {
+                uint64_t e = els[i];
+                if (e != PV_HOLE && !jit_h_truthy(ctx, e)) return PV_FALSE;
+            }
+            return PV_TRUE;
+        }
+        if (nid == 322) {
+            for (uint32_t i = 0; i < len; i++) {
+                uint64_t e = els[i];
+                if (e != PV_HOLE && jit_h_truthy(ctx, e)) return e;
+            }
+            return PV_UNDEF;
+        }
+        if (nid == 323) {
+            for (uint32_t i = 0; i < len; i++) {
+                uint64_t e = els[i];
+                if (e != PV_HOLE && jit_h_truthy(ctx, e)) return pv_from_f64((double)i);
+            }
+            return pv_from_f64(-1.0);
+        }
+        /* nid == 326: filter(Boolean) */
+        uint32_t cnt = 0;
+        for (uint32_t i = 0; i < len; i++) {
+            uint64_t e = els[i];
+            if (e != PV_HOLE && jit_h_truthy(ctx, e)) cnt++;
+        }
+        int32_t res_id = jit_alloc_obj(ctx, (int32_t)ctx->p_array, OC_ARRAY);
+        if (cnt > 0) {
+            if (ctx->lens[2] + (int64_t)cnt > ctx->els_cap) jit_refill(ctx, 2, (int64_t)cnt);
+            int64_t rstart = ctx->lens[2];
+            ctx->lens[2] = rstart + (int64_t)cnt;
+            const uint64_t *src = ctx->els + ctx->objs[ao].el_start;
+            uint64_t *dst = ctx->els + rstart;
+            uint32_t w = 0;
+            for (uint32_t i = 0; i < len; i++) {
+                uint64_t e = src[i];
+                if (e != PV_HOLE && jit_h_truthy(ctx, e)) dst[w++] = e;
+            }
+            GsObj *ro = &ctx->objs[res_id];
+            ro->el_start = (uint32_t)rstart; ro->el_len = cnt; ro->el_cap = cnt;
+        }
+        return pv_tag(VK_OBJ, res_id);
+    }
     if (cbo->cls != OC_FUNC || fn_world(cbo->pv) != ctx->world) return 0;
     int64_t cb_tmpl = cbo->a;
     if ((ctx->tmpls[cb_tmpl].flags & (TF_GEN | TF_ASYNC | TF_CTOR)) != 0) return 0;
@@ -3558,15 +3887,17 @@ static uint64_t jit_run_array_hof(JitCtx *ctx, int64_t nid, uint64_t this_pv,
     if (nid == 333 && len <= 1 && a->extensible && pv_k(a->pv) != VK_BOOL && pv_r(a->pv) == 0) {
         *out_handled = 1; return this_pv;
     }
-    if (len == 0 && (nid == 328 || nid == 331 || nid == 332)) {
+    if (len == 0 && (nid == 322 || nid == 323 || nid == 328 || nid == 331 || nid == 332)) {
         *out_handled = 1;
-        if (nid == 328) return PV_UNDEF;
+        if (nid == 322 || nid == 328) return PV_UNDEF;
+        if (nid == 323) return pv_from_f64(-1.0);
         return (nid == 331) ? PV_FALSE : PV_TRUE;
     }
     if (len == 0 && (nid == 326 || nid == 327)) {
         *out_handled = 1;
         return pv_tag(VK_OBJ, jit_alloc_obj(ctx, (int32_t)ctx->p_array, OC_ARRAY));
     }
+    if (cb_tmpl < ctx->tmpl_tier_len && ctx->tmpl_tier[cb_tmpl] < -1) return 0;
     JitFunc *jf = jit_ensure_func(ctx, cb_tmpl);
     if (!jf) return 0;
     if (jf->status == 0) {
@@ -3656,6 +3987,25 @@ static uint64_t jit_run_array_hof(JitCtx *ctx, int64_t nid, uint64_t this_pv,
             acc = jit_between_calls(ctx, &pace, acc);
         }
         return acc;
+    }
+
+    if (nid == 322 || nid == 323) { /* find(322), findIndex(323) — visits holes as undefined */
+        *out_handled = 1;
+        uint64_t cargs[3];
+        for (uint32_t i = 0; i < len; i++) {
+            const GsObj *ao_cur = &ctx->objs[ao];
+            uint64_t el = PV_UNDEF;
+            if (ao_cur->el_len <= ao_cur->el_cap && i < ao_cur->el_len) {
+                uint64_t raw = ctx->els[ao_cur->el_start + i];
+                if (raw != PV_HOLE) el = raw;
+            }
+            cargs[0] = el; cargs[1] = pv_from_f64((double)i); cargs[2] = this_pv;
+            uint64_t rv = es_jit_call_entry(ctx, jf->entry, cb_obj, this_arg, cargs, 3);
+            if (rv == JIT_EXC) return JIT_EXC;
+            if (jit_h_truthy(ctx, rv)) return (nid == 322) ? el : pv_from_f64((double)i);
+            jit_between_calls(ctx, &pace, PV_UNDEF);
+        }
+        return (nid == 322) ? PV_UNDEF : pv_from_f64(-1.0);
     }
 
     if (nid == 328 || nid == 331 || nid == 332) { /* forEach(328), some(331), every(332) */
@@ -3964,11 +4314,87 @@ static uint64_t jit_h_array_from_fast(JitCtx *ctx, uint64_t this_pv, const uint6
     if (this_pv < PV_TAG || pv_k(this_pv) != VK_OBJ) return 0;
     int32_t toid = pv_r(this_pv);
     if (ctx->objs[toid].cls != OC_NATIVE || ctx->objs[toid].a != 300) return 0;
-    /* Require a0 to be plain { length: N } object with count == 1 and no Symbol.iterator on Object.prototype */
     uint64_t a0 = args[0];
     if (a0 < PV_TAG || pv_k(a0) != VK_OBJ) return 0;
     int32_t oid = pv_r(a0);
     const GsObj *o = &ctx->objs[oid];
+    /* 1-arg Array.from(array / NodeList / DOMRectList / HTMLCollection / NamedNodeMap) */
+    if ((argc == 1 || args[1] == PV_UNDEF) && (ctx->meta_flags & 256) != 0 &&
+        ctx->sym_iterator_key < 0 && ctx->p_array_values >= 0) {
+        int32_t src_oid = -1;
+        if (o->cls == OC_ARRAY && o->el_len <= o->el_cap && o->count == 0 &&
+            o->seed_idx < 0 && o->proto == ctx->p_array) {
+            src_oid = oid;
+        } else if (o->cls == OC_ARGUMENTS && o->count == 0 && o->seed_idx < 0 &&
+                   o->el_len <= o->el_cap && o->proto >= 0) {
+            int32_t ip = jit_proto_walk_c(ctx, o->proto, (int32_t)ctx->sym_iterator_key, NULL);
+            if (ip >= 0 && (ctx->props[ip].flags & (PF_ACCESSOR | PF_DELETED)) == 0 &&
+                ctx->props[ip].v == pv_tag(VK_OBJ, (int32_t)ctx->p_array_values)) {
+                int32_t lp = jit_proto_walk_c(ctx, o->proto, (int32_t)ctx->a_length, NULL);
+                if (lp >= 0 && (ctx->props[lp].flags & (PF_ACCESSOR | PF_DELETED)) == PF_ACCESSOR) {
+                    int32_t acc = pv_r(ctx->props[lp].v);
+                    if (acc >= 0 && acc < ctx->accessors_len) {
+                        int32_t g = ctx->accessors[acc].getter;
+                        if (g >= 0 && ctx->objs[g].cls == OC_FUNC && ctx->objs[g].a < ctx->quiet_tmpls) {
+                            int has_hole = 0;
+                            const uint64_t *els = ctx->els + o->el_start;
+                            for (uint32_t i = 0; i < o->el_len; i++) {
+                                if (els[i] == PV_HOLE) { has_hole = 1; break; }
+                            }
+                            if (!has_hole) src_oid = oid;
+                        }
+                    }
+                }
+            }
+        } else if (o->cls == OC_PROXY) {
+            int32_t items = jit_live_snapshot(ctx, oid);
+            if (items >= 0) {
+                int32_t target = (int32_t)o->a;
+                const GsObj *to = &ctx->objs[target];
+                const GsObj *io = &ctx->objs[items];
+                if (io->cls == OC_ARRAY && io->el_len <= io->el_cap && to->seed_idx < 0 && to->proto >= 0 &&
+                    (to->count == 0 || (jit_own_prop_fast(ctx, target, (int32_t)ctx->a_length) == -1 &&
+                                        jit_own_prop_fast(ctx, target, (int32_t)ctx->sym_iterator_key) == -1))) {
+                    int32_t ip = jit_proto_walk_c(ctx, to->proto, (int32_t)ctx->sym_iterator_key, NULL);
+                    if (ip >= 0 && (ctx->props[ip].flags & (PF_ACCESSOR | PF_DELETED)) == 0 &&
+                        ctx->props[ip].v == pv_tag(VK_OBJ, (int32_t)ctx->p_array_values)) {
+                        int32_t lp = jit_proto_walk_c(ctx, to->proto, (int32_t)ctx->a_length, NULL);
+                        if (lp >= 0 && (ctx->props[lp].flags & (PF_ACCESSOR | PF_DELETED)) == PF_ACCESSOR) {
+                            int32_t acc = pv_r(ctx->props[lp].v);
+                            if (acc >= 0 && acc < ctx->accessors_len) {
+                                int32_t g = ctx->accessors[acc].getter;
+                                if (g >= 0 && ctx->objs[g].cls == OC_FUNC && ctx->objs[g].a < ctx->quiet_tmpls) {
+                                    src_oid = items;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (src_oid >= 0) {
+            uint32_t slen = ctx->objs[src_oid].el_len;
+            *out_handled = 1;
+            int32_t res_id = jit_alloc_obj(ctx, (int32_t)ctx->p_array, OC_ARRAY);
+            if (slen > 0) {
+                if (ctx->lens[2] + (int64_t)slen > ctx->els_cap) jit_refill(ctx, 2, (int64_t)slen);
+                int64_t rstart = ctx->lens[2];
+                ctx->lens[2] = rstart + (int64_t)slen;
+                const uint64_t *src = ctx->els + ctx->objs[src_oid].el_start;
+                uint64_t *dst = ctx->els + rstart;
+                for (uint32_t i = 0; i < slen; i++) {
+                    uint64_t v = src[i];
+                    dst[i] = (v == PV_HOLE) ? PV_UNDEF : v;
+                }
+                GsObj *ro = &ctx->objs[res_id];
+                ro->el_start = (uint32_t)rstart;
+                ro->el_len = slen;
+                ro->el_cap = slen;
+            }
+            return pv_tag(VK_OBJ, res_id);
+        }
+    }
+    /* Require a0 to be plain { length: N } object with count == 1 and no Symbol.iterator on Object.prototype */
     if (o->cls != OC_PLAIN || o->seed_idx >= 0 || o->indexed != 0 || o->count != 1 || o->first < 0) return 0;
     if (o->proto >= 0 && o->proto != ctx->p_object) return 0;
     if (o->proto == ctx->p_object) {
@@ -4113,6 +4539,7 @@ static uint64_t jit_h_json_stringify_fast(JitCtx *ctx, const uint64_t *args, int
         uint64_t u = els[i];
         if (u >= PV_TAG) return 0;
         double d = pv_f64(u);
+        if (!(d >= -2147483648.0 && d <= 2147483647.0)) return 0;
         int32_t iv = (int32_t)d;
         if ((double)iv != d) return 0;
         if (i > 0) *dst++ = ',';
@@ -4411,6 +4838,10 @@ static uint64_t jit_h_call(JitCtx *ctx, JitCallIC *ic, uint64_t callee_pv,
                             }
                         }
                     }
+                } else if (nid == 1480 && fo->b < 0 && ctx->world == 0 && (ctx->meta_flags & (2 | 16)) == 0) {
+                    /* $.version(elemOnly): direct DOM/element version counter */
+                    if (argc >= 1 && args[0] == PV_TRUE) return pv_from_f64((double)ctx->lens[18]);
+                    return pv_from_f64((double)ctx->lens[12]);
                 } else if (nid == 1467 && fo->b < 0 && argc >= 2 && args[1] < PV_TAG) {
                     /* $.typedInfo(x, mode) */
                     if (args[0] < PV_TAG || pv_k(args[0]) != VK_OBJ) return pv_from_f64(-1.0);
@@ -4431,7 +4862,19 @@ static uint64_t jit_h_call(JitCtx *ctx, JitCallIC *ic, uint64_t callee_pv,
                 break;
             }
             case 15: {
-                if (nid == 1578 && fo->b < 0 && ctx->world == 0 && (ctx->meta_flags & (2 | 16)) == 0 &&
+                if (nid == 1577 && fo->b < 0 && ctx->world == 0 && (ctx->meta_flags & (2 | 16)) == 0) {
+                    /* $.renderVersion(mode): direct render/scroll version counter */
+                    uint64_t a0 = (argc >= 1) ? args[0] : PV_UNDEF;
+                    if (!(a0 < PV_TAG && pv_f64(a0) == 3.0) && !(a0 >= PV_TAG && pv_k(a0) == VK_BIG)) {
+                        int64_t cv = ctx->lens[21];
+                        int64_t rall = ctx->lens[26]; if (cv > rall) rall = cv;
+                        int64_t rtree = ctx->lens[27]; if (cv > rtree) rtree = cv;
+                        int64_t rver = ctx->lens[28]; if (cv > rver) rver = cv;
+                        int64_t ver = (a0 != PV_UNDEF && jit_h_truthy(ctx, a0)) ? rtree : rver;
+                        int64_t moved = (a0 < PV_TAG && pv_f64(a0) == 2.0) ? ctx->lens[29] : 0;
+                        return pv_from_f64((double)((rall > ver ? rall : ver) + moved));
+                    }
+                } else if (nid == 1578 && fo->b < 0 && ctx->world == 0 && (ctx->meta_flags & (2 | 16)) == 0 &&
                     ctx->nodes != NULL && argc >= 3 && args[2] < PV_TAG) {
                     /* $.walkNext(at, root, show): TreeWalker traversal without crossing into Goose */
                     double sd = pv_f64(args[2]);
@@ -4538,7 +4981,12 @@ static uint64_t jit_h_call(JitCtx *ctx, JitCallIC *ic, uint64_t callee_pv,
                 break;
             }
             case 1: {
-                if (nid == 120) { /* Object.is */
+                if (nid == 105 && argc >= 1 && (argc == 1 || args[1] == PV_UNDEF)) {
+                    /* Object.create(proto) fast path */
+                    uint64_t p0 = args[0];
+                    if (p0 == PV_NULL) return pv_tag(VK_OBJ, jit_alloc_obj(ctx, -1, OC_PLAIN));
+                    if (p0 >= PV_TAG && pv_k(p0) == VK_OBJ) return pv_tag(VK_OBJ, jit_alloc_obj(ctx, pv_r(p0), OC_PLAIN));
+                } else if (nid == 120) { /* Object.is */
                     uint64_t a0 = argc > 0 ? args[0] : PV_UNDEF;
                     uint64_t a1 = argc > 1 ? args[1] : PV_UNDEF;
                     return jit_h_object_is(ctx, a0, a1);
@@ -4546,27 +4994,71 @@ static uint64_t jit_h_call(JitCtx *ctx, JitCallIC *ic, uint64_t callee_pv,
                     /* Object.hasOwn(obj, key) / Object.prototype.hasOwnProperty.call(obj, key) */
                     uint64_t o_pv = (nid == 123) ? args[0] : this_pv;
                     uint64_t k_pv = (nid == 123) ? args[1] : args[0];
-                    if (o_pv >= PV_TAG && pv_k(o_pv) == VK_OBJ && k_pv >= PV_TAG) {
-                        int32_t kk = pv_k(k_pv);
-                        if (kk == VK_STR || kk == VK_SYM) {
-                            int32_t oid = pv_r(o_pv);
-                            const GsObj *o = &ctx->objs[oid];
-                            if (o->seed_idx < 0) {
-                                int32_t key = (kk == VK_SYM) ? (-pv_r(k_pv) - 1) : ctx->strs[pv_r(k_pv)].atom;
-                                if (kk == VK_SYM || key >= 0) {
-                                    if (o->cls == OC_PLAIN || (o->cls == OC_NODE && o->b <= 0)) {
-                                        int32_t p = (o->count > 0) ? jit_own_prop_fast(ctx, oid, key) : -1;
-                                        if (p >= 0) return PV_TRUE;
-                                        if (p == -1) return PV_FALSE;
-                                    } else if (o->cls == OC_ARRAY && kk == VK_STR) {
+                    if (o_pv >= PV_TAG && pv_k(o_pv) == VK_OBJ) {
+                        int32_t oid = pv_r(o_pv);
+                        const GsObj *o = &ctx->objs[oid];
+                        if (o->seed_idx < 0) {
+                            if (k_pv < PV_TAG) {
+                                double kd = pv_f64(k_pv);
+                                if (o->cls == OC_ARRAY && kd >= 0.0 && kd <= 4294967294.0 && floor(kd) == kd) {
+                                    uint32_t idx = (uint32_t)kd;
+                                    if (idx >= o->el_len) {
+                                        if (o->count == 0) return PV_FALSE;
+                                    } else if (o->el_len <= o->el_cap) {
+                                        return ctx->els[o->el_start + idx] != PV_HOLE ? PV_TRUE : PV_FALSE;
+                                    }
+                                } else if (o->cls == OC_PLAIN || (o->cls == OC_NODE && o->b <= 0)) {
+                                    if (o->count == 0) return PV_FALSE;
+                                    if (!o->indexed && o->shape == -1 && o->count <= 16 &&
+                                        kd >= 0.0 && kd <= 2147483647.0) {
+                                        int32_t iv = (int32_t)kd;
+                                        if ((double)iv == kd) {
+                                            uint16_t buf[12]; int nlen = 0;
+                                            if (iv == 0) { buf[0] = '0'; nlen = 1; }
+                                            else {
+                                                uint32_t u = (uint32_t)iv;
+                                                uint16_t rev[12]; int r = 0;
+                                                while (u > 0) { rev[r++] = (uint16_t)('0' + (u % 10u)); u /= 10u; }
+                                                while (r > 0) buf[nlen++] = rev[--r];
+                                            }
+                                            for (int32_t pp = o->first; pp >= 0; pp = ctx->props[pp].next) {
+                                                int32_t pk = ctx->props[pp].key;
+                                                if (pk >= 0 && ctx->strs[pk].len == nlen &&
+                                                    memcmp(ctx->units + ctx->strs[pk].start, buf, (size_t)nlen * 2u) == 0) {
+                                                    return PV_TRUE;
+                                                }
+                                            }
+                                            return PV_FALSE;
+                                        }
+                                    }
+                                }
+                            } else {
+                                int32_t kk = pv_k(k_pv);
+                                if (kk == VK_STR || kk == VK_SYM) {
+                                    int32_t ksid = pv_r(k_pv);
+                                    int32_t key = (kk == VK_SYM) ? (-ksid - 1) : ctx->strs[ksid].atom;
+                                    if (o->cls == OC_ARRAY && kk == VK_STR) {
                                         if (key == ctx->a_length) return PV_TRUE;
-                                        int64_t idx = jit_str_index_c(ctx, pv_r(k_pv));
+                                        int64_t idx = jit_str_index_c(ctx, ksid);
                                         if (idx >= 0) {
                                             if (idx >= o->el_len) return PV_FALSE;
                                             if (o->el_len <= o->el_cap) {
                                                 return ctx->els[o->el_start + idx] != PV_HOLE ? PV_TRUE : PV_FALSE;
                                             }
                                         } else if (o->count == 0) {
+                                            return PV_FALSE;
+                                        }
+                                    } else if (o->cls == OC_PLAIN || (o->cls == OC_NODE && o->b <= 0)) {
+                                        if (o->count == 0) return PV_FALSE;
+                                        if (kk == VK_SYM || key >= 0) {
+                                            int32_t p = jit_own_prop_fast(ctx, oid, key);
+                                            if (p >= 0) return PV_TRUE;
+                                            if (p == -1) return PV_FALSE;
+                                        } else if (!o->indexed && o->shape == -1 && o->count <= 16) {
+                                            for (int32_t pp = o->first; pp >= 0; pp = ctx->props[pp].next) {
+                                                int32_t pk = ctx->props[pp].key;
+                                                if (pk >= 0 && jit_str_eq_c(ctx, pk, ksid)) return PV_TRUE;
+                                            }
                                             return PV_FALSE;
                                         }
                                     }
@@ -4732,11 +5224,61 @@ static uint64_t jit_h_call(JitCtx *ctx, JitCallIC *ic, uint64_t callee_pv,
                 }
                 break;
             }
+            case 11: {
+                if (nid == 1104 && argc >= 2 && args[0] >= PV_TAG && pv_k(args[0]) == VK_OBJ) {
+                    /* Reflect.get(target, key, receiver) fast path for OC_PLAIN targets */
+                    int32_t tid = pv_r(args[0]);
+                    const GsObj *to = &ctx->objs[tid];
+                    if (to->cls == OC_PLAIN && to->seed_idx < 0 && args[1] >= PV_TAG) {
+                        int32_t kk = pv_k(args[1]);
+                        if (kk == VK_STR || kk == VK_SYM) {
+                            int32_t key = (kk == VK_SYM) ? (-pv_r(args[1]) - 1) : ctx->strs[pv_r(args[1])].atom;
+                            if (kk == VK_SYM || key >= 0) {
+                                uint64_t recv = (argc >= 3) ? args[2] : args[0];
+                                int32_t p = (to->count > 0) ? jit_own_prop_fast(ctx, tid, key) : -1;
+                                if (p >= 0) {
+                                    GsProp pr = ctx->props[p];
+                                    if ((pr.flags & PF_ACCESSOR) == 0) return pr.v;
+                                    uint64_t gres;
+                                    if (jit_try_call_getter(ctx, pv_r(pr.v), recv, &gres)) return gres;
+                                } else if (p == -1) {
+                                    int32_t proto = to->proto;
+                                    if (proto < 0) return PV_UNDEF;
+                                    int32_t pp = jit_proto_cache_lookup(ctx, proto, key);
+                                    if (pp < -1) {
+                                        pp = jit_proto_walk_c(ctx, proto, key, NULL);
+                                        if (pp >= -1) jit_proto_cache_put(ctx, proto, key, pp);
+                                    }
+                                    if (pp < -1) {
+                                        int64_t pprop = -2, holder = -1;
+                                        uint64_t yr = jit_yield(ctx, JIT_REQ_PROTO_PROP, proto, key, 0, 0, 0, 0, &pprop, &holder);
+                                        if (yr == JIT_EXC) return JIT_EXC;
+                                        if (pprop >= -1) {
+                                            pp = (int32_t)pprop;
+                                            jit_proto_cache_put(ctx, proto, key, pp);
+                                        }
+                                    }
+                                    if (pp == -1) return PV_UNDEF;
+                                    if (pp >= 0) {
+                                        GsProp pr = ctx->props[pp];
+                                        if ((pr.flags & (PF_ACCESSOR | PF_DELETED)) == 0) return pr.v;
+                                        if ((pr.flags & (PF_ACCESSOR | PF_DELETED)) == PF_ACCESSOR) {
+                                            uint64_t gres;
+                                            if (jit_try_call_getter(ctx, pv_r(pr.v), recv, &gres)) return gres;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                break;
+            }
             case 2: {
                 if (nid == 201 && this_pv >= PV_TAG && pv_k(this_pv) == VK_OBJ && ctx->call_fwd_depth < 16) {
                     /* Function.prototype.call(thisArg, ...args) direct in-C dispatch */
                     int8_t tc = ctx->objs[pv_r(this_pv)].cls;
-                    if (tc == OC_FUNC || tc == OC_NATIVE) {
+                    if (tc == OC_FUNC || tc == OC_NATIVE || tc == OC_BOUND) {
                         uint64_t nt = argc > 0 ? args[0] : PV_UNDEF;
                         const uint64_t *na = argc > 1 ? args + 1 : NULL;
                         int64_t nac = argc > 1 ? argc - 1 : 0;
@@ -4744,6 +5286,55 @@ static uint64_t jit_h_call(JitCtx *ctx, JitCallIC *ic, uint64_t callee_pv,
                         uint64_t r = jit_h_call(ctx, NULL, this_pv, nt, na, nac, site_pc);
                         ctx->call_fwd_depth--;
                         return r;
+                    }
+                } else if (nid == 202 && this_pv >= PV_TAG && pv_k(this_pv) == VK_OBJ && ctx->call_fwd_depth < 16) {
+                    /* Function.prototype.apply(thisArg, argArray) direct in-C dispatch */
+                    int8_t tc = ctx->objs[pv_r(this_pv)].cls;
+                    if (tc == OC_FUNC || tc == OC_NATIVE || tc == OC_BOUND) {
+                        uint64_t nt = argc > 0 ? args[0] : PV_UNDEF;
+                        if (argc < 2 || args[1] == PV_UNDEF || args[1] == PV_NULL) {
+                            ctx->call_fwd_depth++;
+                            uint64_t r = jit_h_call(ctx, NULL, this_pv, nt, NULL, 0, site_pc);
+                            ctx->call_fwd_depth--;
+                            return r;
+                        }
+                        if (args[1] >= PV_TAG && pv_k(args[1]) == VK_OBJ) {
+                            int32_t aid = pv_r(args[1]);
+                            const GsObj *ao = &ctx->objs[aid];
+                            if (((ao->cls == OC_ARRAY && ao->count == 0 && ao->seed_idx < 0 &&
+                                  (ao->proto < 0 || (ao->proto == ctx->p_array && (ctx->meta_flags & 4)))) ||
+                                 (ao->cls == OC_ARGUMENTS && ao->d != 1 && ao->seed_idx < 0 && (ao->a <= 0 || ao->a == ao->b))) &&
+                                ao->el_len <= 64 && ao->el_len <= ao->el_cap) {
+                                int len_ok = 1;
+                                if (ao->cls == OC_ARGUMENTS) {
+                                    int32_t lp = (ao->count > 0) ? jit_own_prop_fast(ctx, aid, (int32_t)ctx->a_length) : -1;
+                                    if (lp < 0 || (ctx->props[lp].flags & (PF_ACCESSOR | PF_DELETED)) != 0 ||
+                                        ctx->props[lp].v >= PV_TAG || pv_f64(ctx->props[lp].v) != (double)ao->el_len) {
+                                        len_ok = 0;
+                                    }
+                                }
+                                if (len_ok) {
+                                    uint32_t n = ao->el_len;
+                                    uint64_t tmp[64];
+                                    const uint64_t *src = ctx->els + ao->el_start;
+                                    int dense = 1;
+                                    for (uint32_t i = 0; i < n; i++) {
+                                        uint64_t v = src[i];
+                                        if (v == PV_HOLE) {
+                                            if (ao->cls == OC_ARRAY) v = PV_UNDEF;
+                                            else { dense = 0; break; }
+                                        }
+                                        tmp[i] = v;
+                                    }
+                                    if (dense) {
+                                        ctx->call_fwd_depth++;
+                                        uint64_t r = jit_h_call(ctx, NULL, this_pv, nt, tmp, (int64_t)n, site_pc);
+                                        ctx->call_fwd_depth--;
+                                        return r;
+                                    }
+                                }
+                            }
+                        }
                     }
                 } else if (nid == 203 && this_pv >= PV_TAG && pv_k(this_pv) == VK_OBJ && argc <= 16 && ctx->a_name >= 0) {
                     /* Function.prototype.bind(thisArg, ...args) fast path for OC_FUNC (unmat or mat), OC_BOUND, OC_NATIVE */
@@ -4831,6 +5422,37 @@ static uint64_t jit_h_call(JitCtx *ctx, JitCallIC *ic, uint64_t callee_pv,
             }
             case 3: {
                 switch (nid) {
+                case 300: { /* Array(...) non-constructor fast path */
+                    if (argc == 0) return pv_tag(VK_OBJ, jit_alloc_obj(ctx, (int32_t)ctx->p_array, OC_ARRAY));
+                    if (argc == 1 && args[0] < PV_TAG) {
+                        double d = pv_f64(args[0]);
+                        if (d >= 0.0 && d <= 1024.0 && floor(d) == d) {
+                            uint32_t n = (uint32_t)d;
+                            int32_t res_id = jit_alloc_obj(ctx, (int32_t)ctx->p_array, OC_ARRAY);
+                            if (n > 0) {
+                                if (ctx->lens[2] + (int64_t)n > ctx->els_cap) jit_refill(ctx, 2, (int64_t)n);
+                                int64_t rstart = ctx->lens[2];
+                                ctx->lens[2] = rstart + (int64_t)n;
+                                for (uint32_t i = 0; i < n; i++) ctx->els[rstart + i] = PV_HOLE;
+                                GsObj *ro = &ctx->objs[res_id];
+                                ro->el_start = (uint32_t)rstart; ro->el_len = n; ro->el_cap = n;
+                            }
+                            return pv_tag(VK_OBJ, res_id);
+                        }
+                        break;
+                    }
+                    if (argc <= 16) {
+                        int32_t res_id = jit_alloc_obj(ctx, (int32_t)ctx->p_array, OC_ARRAY);
+                        if (ctx->lens[2] + argc > ctx->els_cap) jit_refill(ctx, 2, argc);
+                        int64_t rstart = ctx->lens[2];
+                        ctx->lens[2] = rstart + argc;
+                        memcpy(ctx->els + rstart, args, (size_t)argc * sizeof(uint64_t));
+                        GsObj *ro = &ctx->objs[res_id];
+                        ro->el_start = (uint32_t)rstart; ro->el_len = (uint32_t)argc; ro->el_cap = (uint32_t)argc;
+                        return pv_tag(VK_OBJ, res_id);
+                    }
+                    break;
+                }
                 case 301: { /* Array.isArray(x) */
                     uint64_t x = argc > 0 ? args[0] : PV_UNDEF;
                     if (x < PV_TAG || pv_k(x) != VK_OBJ) return PV_FALSE;
@@ -4872,6 +5494,107 @@ static uint64_t jit_h_call(JitCtx *ctx, JitCallIC *ic, uint64_t callee_pv,
                                 ctx->els[a->el_start + idx] = PV_HOLE;
                                 a->el_len = idx;
                                 return ev;
+                            }
+                        }
+                    }
+                    break;
+                }
+                case 314: { /* Array.prototype.slice(start, end) fast path for pristine dense OC_ARRAY */
+                    if (this_pv >= PV_TAG && pv_k(this_pv) == VK_OBJ && (ctx->meta_flags & (4 | 64)) == (4 | 64)) {
+                        int32_t ao = pv_r(this_pv);
+                        const GsObj *a = &ctx->objs[ao];
+                        if (a->cls == OC_ARRAY && a->el_len <= a->el_cap && a->count == 0 && a->seed_idx < 0 &&
+                            a->proto == ctx->p_array) {
+                            int64_t len = (int64_t)a->el_len;
+                            int64_t s0 = 0, s1 = len;
+                            if (argc >= 1 && args[0] != PV_UNDEF) {
+                                if (args[0] >= PV_TAG) break;
+                                double d = pv_f64(args[0]);
+                                if (d != d) s0 = 0;
+                                else if (d <= -(double)len) s0 = 0;
+                                else if (d >= (double)len) s0 = len;
+                                else { int64_t iv = (int64_t)trunc(d); s0 = iv < 0 ? len + iv : iv; }
+                            }
+                            if (argc >= 2 && args[1] != PV_UNDEF) {
+                                if (args[1] >= PV_TAG) break;
+                                double d = pv_f64(args[1]);
+                                if (d != d) s1 = 0;
+                                else if (d <= -(double)len) s1 = 0;
+                                else if (d >= (double)len) s1 = len;
+                                else { int64_t iv = (int64_t)trunc(d); s1 = iv < 0 ? len + iv : iv; }
+                            }
+                            if (s0 < 0) s0 = 0;
+                            if (s1 > len) s1 = len;
+                            int64_t cnt = (s1 > s0) ? (s1 - s0) : 0;
+                            int32_t res_id = jit_alloc_obj(ctx, (int32_t)ctx->p_array, OC_ARRAY);
+                            if (cnt > 0) {
+                                if (ctx->lens[2] + cnt > ctx->els_cap) jit_refill(ctx, 2, cnt);
+                                int64_t rstart = ctx->lens[2];
+                                ctx->lens[2] = rstart + cnt;
+                                memcpy(ctx->els + rstart, ctx->els + ctx->objs[ao].el_start + s0, (size_t)cnt * sizeof(uint64_t));
+                                GsObj *ro = &ctx->objs[res_id];
+                                ro->el_start = (uint32_t)rstart;
+                                ro->el_len = (uint32_t)cnt;
+                                ro->el_cap = (uint32_t)cnt;
+                            }
+                            return pv_tag(VK_OBJ, res_id);
+                        }
+                    }
+                    break;
+                }
+                case 316: { /* Array.prototype.concat fast path for pristine dense arrays & primitives */
+                    if (argc <= 8 && this_pv >= PV_TAG && pv_k(this_pv) == VK_OBJ &&
+                        (ctx->meta_flags & (4 | 64)) == (4 | 64) && ctx->sym_is_concat_spreadable_key < 0) {
+                        int32_t ao = pv_r(this_pv);
+                        const GsObj *a = &ctx->objs[ao];
+                        if (a->cls == OC_ARRAY && a->el_len <= a->el_cap && a->count == 0 && a->seed_idx < 0 &&
+                            a->proto == ctx->p_array &&
+                            jit_proto_walk_c(ctx, (int32_t)ctx->p_array, (int32_t)ctx->sym_is_concat_spreadable_key, NULL) == -1) {
+                            int64_t total = (int64_t)a->el_len;
+                            int ok = 1;
+                            for (int64_t i = 0; i < argc; i++) {
+                                uint64_t v = args[i];
+                                if (v >= PV_TAG && pv_k(v) == VK_OBJ) {
+                                    const GsObj *vo = &ctx->objs[pv_r(v)];
+                                    if (vo->cls == OC_ARRAY && vo->el_len <= vo->el_cap && vo->count == 0 &&
+                                        vo->seed_idx < 0 && vo->proto == ctx->p_array) {
+                                        total += (int64_t)vo->el_len;
+                                    } else {
+                                        ok = 0; break;
+                                    }
+                                } else {
+                                    total += 1;
+                                }
+                            }
+                            if (ok && total <= 65536) {
+                                int32_t res_id = jit_alloc_obj(ctx, (int32_t)ctx->p_array, OC_ARRAY);
+                                if (total > 0) {
+                                    if (ctx->lens[2] + total > ctx->els_cap) jit_refill(ctx, 2, total);
+                                    int64_t rstart = ctx->lens[2];
+                                    ctx->lens[2] = rstart + total;
+                                    uint64_t *dst = ctx->els + rstart;
+                                    int64_t pos = 0;
+                                    const GsObj *a2 = &ctx->objs[ao];
+                                    if (a2->el_len > 0) {
+                                        memcpy(dst, ctx->els + a2->el_start, (size_t)a2->el_len * sizeof(uint64_t));
+                                        pos += a2->el_len;
+                                    }
+                                    for (int64_t i = 0; i < argc; i++) {
+                                        uint64_t v = args[i];
+                                        if (v >= PV_TAG && pv_k(v) == VK_OBJ) {
+                                            const GsObj *vo = &ctx->objs[pv_r(v)];
+                                            if (vo->el_len > 0) {
+                                                memcpy(dst + pos, ctx->els + vo->el_start, (size_t)vo->el_len * sizeof(uint64_t));
+                                                pos += vo->el_len;
+                                            }
+                                        } else {
+                                            dst[pos++] = v;
+                                        }
+                                    }
+                                    GsObj *ro = &ctx->objs[res_id];
+                                    ro->el_start = (uint32_t)rstart; ro->el_len = (uint32_t)total; ro->el_cap = (uint32_t)total;
+                                }
+                                return pv_tag(VK_OBJ, res_id);
                             }
                         }
                     }
@@ -4960,7 +5683,48 @@ static uint64_t jit_h_call(JitCtx *ctx, JitCallIC *ic, uint64_t callee_pv,
                     }
                     break;
                 }
-                case 326: case 327: case 328: case 329: case 331: case 332: case 333: {
+                case 319: case 321: { /* Array.prototype.indexOf (319) / includes (321) fast path */
+                    if (this_pv >= PV_TAG && pv_k(this_pv) == VK_OBJ) {
+                        int32_t ao = pv_r(this_pv);
+                        const GsObj *a = &ctx->objs[ao];
+                        if (a->cls == OC_ARRAY && a->el_len <= a->el_cap && a->count == 0 && a->seed_idx < 0 &&
+                            (a->proto < 0 || (a->proto == ctx->p_array && (ctx->meta_flags & 4)))) {
+                            uint32_t len = a->el_len;
+                            int64_t from = 0;
+                            if (argc >= 2 && args[1] != PV_UNDEF) {
+                                if (args[1] >= PV_TAG) break;
+                                double d = pv_f64(args[1]);
+                                if (d != d || d == 0.0) from = 0;
+                                else if (d >= (double)len) return (nid == 321) ? PV_FALSE : pv_from_f64(-1.0);
+                                else if (d < 0.0) {
+                                    from = (d <= -(double)len) ? 0 : ((int64_t)len + (int64_t)trunc(d));
+                                    if (from < 0) from = 0;
+                                } else {
+                                    from = (int64_t)trunc(d);
+                                }
+                            }
+                            uint64_t needle = (argc >= 1) ? args[0] : PV_UNDEF;
+                            const uint64_t *els = ctx->els + a->el_start;
+                            if (nid == 321) {
+                                for (int64_t i = from; i < (int64_t)len; i++) {
+                                    uint64_t e = els[i];
+                                    if (e == PV_HOLE) e = PV_UNDEF;
+                                    if (jit_same_value_zero(ctx, e, needle)) return PV_TRUE;
+                                }
+                                return PV_FALSE;
+                            } else {
+                                for (int64_t i = from; i < (int64_t)len; i++) {
+                                    uint64_t e = els[i];
+                                    if (e == PV_HOLE) continue;
+                                    if (jit_h_seq(ctx, e, needle)) return pv_from_f64((double)i);
+                                }
+                                return pv_from_f64(-1.0);
+                            }
+                        }
+                    }
+                    break;
+                }
+                case 322: case 323: case 326: case 327: case 328: case 329: case 331: case 332: case 333: {
                     int handled = 0;
                     uint64_t r = jit_h_array_hof(ctx, nid, this_pv, args, argc, &handled);
                     if (handled) return r;
@@ -4995,27 +5759,98 @@ static uint64_t jit_h_call(JitCtx *ctx, JitCallIC *ic, uint64_t callee_pv,
                 if (nid == 400) { /* String(v) non-constructor fast path */
                     if (argc == 0) return pv_tag(VK_STR, (int32_t)ctx->a_empty);
                     uint64_t a0 = args[0];
-                    if (a0 >= PV_TAG && pv_k(a0) == VK_STR) return a0;
-                    if (a0 < PV_TAG) {
-                        double dv = pv_f64(a0);
-                        int32_t iv = (int32_t)dv;
-                        if ((double)iv == dv && iv >= 0) {
-                            uint32_t slot = (0x9E3779B9u ^ ((uint32_t)iv * 40503u)) & 1023u;
-                            if (ctx->str_num_gen && ctx->str_num_cache[slot].base_sid == -2 &&
-                                ctx->str_num_cache[slot].num == iv && ctx->str_num_cache[slot].res_sid >= 0) {
-                                return pv_tag(VK_STR, ctx->str_num_cache[slot].res_sid);
-                            }
-                            uint64_t res = jit_yield(ctx, JIT_REQ_TO_STR, (int64_t)a0, 0, 0, 0, 0, 0, NULL, NULL);
-                            if (res != JIT_EXC && res >= PV_TAG && pv_k(res) == VK_STR) {
-                                if (!ctx->str_num_gen) {
-                                    for (int k = 0; k < 1024; k++) ctx->str_num_cache[k].base_sid = -1;
-                                    ctx->str_num_gen = 1;
+                    if (a0 >= PV_TAG) {
+                        int32_t k0 = pv_k(a0);
+                        if (k0 == VK_STR) return a0;
+                        if (k0 == VK_BOOL) return pv_tag(VK_STR, pv_r(a0) ? (int32_t)ctx->a_true : (int32_t)ctx->a_false);
+                        if (k0 == VK_UNDEF) return pv_tag(VK_STR, (int32_t)ctx->a_undefined);
+                        if (k0 == VK_NULL) return pv_tag(VK_STR, (int32_t)ctx->a_null);
+                        if (k0 == VK_OBJ && ctx->call_fwd_depth < 16 &&
+                            ctx->sym_to_primitive_key < 0 && ctx->a_to_string >= 0 && ctx->a_value_of >= 0) {
+                            int32_t oid = pv_r(a0);
+                            const GsObj *o = &ctx->objs[oid];
+                            if (o->cls == OC_PLAIN && o->seed_idx < 0) {
+                                int32_t tp = (o->count > 0) ? jit_own_prop_fast(ctx, oid, (int32_t)ctx->sym_to_primitive_key) : -1;
+                                if (tp == -1 && (o->proto < 0 || jit_proto_walk_c(ctx, o->proto, (int32_t)ctx->sym_to_primitive_key, NULL) == -1)) {
+                                    int32_t sp = (o->count > 0) ? jit_own_prop_fast(ctx, oid, (int32_t)ctx->a_to_string) : -1;
+                                    if (sp == -1 && o->proto >= 0) sp = jit_proto_walk_c(ctx, o->proto, (int32_t)ctx->a_to_string, NULL);
+                                    if (sp >= 0 && (ctx->props[sp].flags & (PF_ACCESSOR | PF_DELETED)) == 0) {
+                                        uint64_t fn_pv = ctx->props[sp].v;
+                                        if (fn_pv >= PV_TAG && pv_k(fn_pv) == VK_OBJ && ctx->objs[pv_r(fn_pv)].cls == OC_FUNC) {
+                                            ctx->call_fwd_depth++;
+                                            uint64_t r = jit_h_call(ctx, NULL, fn_pv, a0, NULL, 0, site_pc);
+                                            ctx->call_fwd_depth--;
+                                            if (r == JIT_EXC) return JIT_EXC;
+                                            if (r >= PV_TAG && pv_k(r) == VK_OBJ) {
+                                                /* OrdinaryToPrimitive fallback to valueOf without double-calling toString */
+                                                uint64_t vfn = jit_yield(ctx, JIT_REQ_GET_PROP, (int64_t)a0, ctx->a_value_of, site_pc, 0, 0, 0, NULL, NULL);
+                                                if (vfn == JIT_EXC) return JIT_EXC;
+                                                if (vfn >= PV_TAG && pv_k(vfn) == VK_OBJ && ctx->objs[pv_r(vfn)].callable) {
+                                                    ctx->call_fwd_depth++;
+                                                    r = jit_h_call(ctx, NULL, vfn, a0, NULL, 0, site_pc);
+                                                    ctx->call_fwd_depth--;
+                                                    if (r == JIT_EXC) return JIT_EXC;
+                                                }
+                                                if (r >= PV_TAG && pv_k(r) == VK_OBJ) {
+                                                    return jit_yield(ctx, JIT_REQ_THROW_ERR, 4, 0, 0, 0, 0, 0, NULL, NULL);
+                                                }
+                                            }
+                                            if (r >= PV_TAG) {
+                                                int32_t rk = pv_k(r);
+                                                if (rk == VK_STR) return r;
+                                                if (rk == VK_BOOL) return pv_tag(VK_STR, pv_r(r) ? (int32_t)ctx->a_true : (int32_t)ctx->a_false);
+                                                if (rk == VK_UNDEF) return pv_tag(VK_STR, (int32_t)ctx->a_undefined);
+                                                if (rk == VK_NULL) return pv_tag(VK_STR, (int32_t)ctx->a_null);
+                                            }
+                                            return jit_yield(ctx, JIT_REQ_TO_STR, (int64_t)r, 0, 0, 0, 0, 0, NULL, NULL);
+                                        }
+                                    }
                                 }
-                                ctx->str_num_cache[slot].base_sid = -2;
-                                ctx->str_num_cache[slot].num = iv;
-                                ctx->str_num_cache[slot].res_sid = pv_r(res);
                             }
-                            return res;
+                        }
+                    } else {
+                        double dv = pv_f64(a0);
+                        if (dv >= -2147483648.0 && dv <= 2147483647.0) {
+                            int32_t iv = (int32_t)dv;
+                            if ((double)iv == dv) {
+                                uint32_t slot = 0;
+                                if (iv >= 0) {
+                                    slot = (0x9E3779B9u ^ ((uint32_t)iv * 40503u)) & 1023u;
+                                    if (ctx->str_num_gen && ctx->str_num_cache[slot].base_sid == -2 &&
+                                        ctx->str_num_cache[slot].num == iv && ctx->str_num_cache[slot].res_sid >= 0) {
+                                        return pv_tag(VK_STR, ctx->str_num_cache[slot].res_sid);
+                                    }
+                                }
+                                char buf[16];
+                                int nlen = 0;
+                                if (iv == 0) { buf[0] = '0'; nlen = 1; }
+                                else {
+                                    uint32_t u = (iv < 0) ? (uint32_t)(-(int64_t)iv) : (uint32_t)iv;
+                                    char rev[16]; int r = 0;
+                                    while (u > 0) { rev[r++] = (char)('0' + (u % 10u)); u /= 10u; }
+                                    if (iv < 0) buf[nlen++] = '-';
+                                    while (r > 0) buf[nlen++] = rev[--r];
+                                }
+                                jit_str_room(ctx);
+                                if (ctx->lens[6] + nlen > ctx->units_cap) jit_refill(ctx, 6, nlen);
+                                int64_t ustart = ctx->lens[6];
+                                ctx->lens[6] = ustart + nlen;
+                                uint16_t *dst = ctx->units + ustart;
+                                for (int i = 0; i < nlen; i++) dst[i] = (uint16_t)(uint8_t)buf[i];
+                                int32_t sid = jit_take_str(ctx);
+                                GsStr *ns = &ctx->strs[sid];
+                                ns->start = ustart; ns->len = nlen; jit_init_str(ctx, ns);
+                                if (iv >= 0) {
+                                    if (!ctx->str_num_gen) {
+                                        for (int k = 0; k < 1024; k++) ctx->str_num_cache[k].base_sid = -1;
+                                        ctx->str_num_gen = 1;
+                                    }
+                                    ctx->str_num_cache[slot].base_sid = -2;
+                                    ctx->str_num_cache[slot].num = iv;
+                                    ctx->str_num_cache[slot].res_sid = sid;
+                                }
+                                return pv_tag(VK_STR, sid);
+                            }
                         }
                         return jit_yield(ctx, JIT_REQ_TO_STR, (int64_t)a0, 0, 0, 0, 0, 0, NULL, NULL);
                     }
@@ -5319,6 +6154,69 @@ static uint64_t jit_h_call(JitCtx *ctx, JitCallIC *ic, uint64_t callee_pv,
                         }
                         break;
                     }
+                    case 423: { /* String.prototype.trim() zero-copy ASCII whitespace fast path */
+                        const GsStr *ts = &ctx->strs[tsid];
+                        int64_t tlen = ts->len;
+                        if (tlen == 0) return this_pv;
+                        const uint16_t *u = ctx->units + ts->start;
+                        int64_t lo = 0, hi = tlen;
+                        int ascii_ok = 1;
+                        while (lo < hi) {
+                            uint16_t c = u[lo];
+                            if (c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f') lo++;
+                            else { if (c >= 128) ascii_ok = 0; break; }
+                        }
+                        if (ascii_ok) {
+                            while (hi > lo) {
+                                uint16_t c = u[hi - 1];
+                                if (c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f') hi--;
+                                else { if (c >= 128) ascii_ok = 0; break; }
+                            }
+                            if (ascii_ok) {
+                                if (lo == hi) return pv_tag(VK_STR, (int32_t)ctx->a_empty);
+                                if (lo == 0 && hi == tlen) return this_pv;
+                                if (hi - lo == 1) return pv_tag(VK_STR, jit_char(ctx, ts->start + lo));
+                                jit_str_room(ctx);
+                                int32_t sid = jit_take_str(ctx);
+                                GsStr *ns = &ctx->strs[sid];
+                                ns->start = ctx->strs[tsid].start + lo;
+                                ns->len = hi - lo; jit_init_str(ctx, ns);
+                                return pv_tag(VK_STR, sid);
+                            }
+                        }
+                        break;
+                    }
+                    case 435: { /* String.prototype.concat(...strArgs) fast path */
+                        if (argc == 0) return this_pv;
+                        if (argc <= 8) {
+                            int64_t total = ctx->strs[tsid].len;
+                            int all_str = 1;
+                            for (int64_t i = 0; i < argc; i++) {
+                                if (args[i] >= PV_TAG && pv_k(args[i]) == VK_STR) total += ctx->strs[pv_r(args[i])].len;
+                                else { all_str = 0; break; }
+                            }
+                            if (all_str) {
+                                if (total == ctx->strs[tsid].len) return this_pv;
+                                jit_str_room(ctx);
+                                if (ctx->lens[6] + total > ctx->units_cap) jit_refill(ctx, 6, total);
+                                int64_t ustart = ctx->lens[6];
+                                ctx->lens[6] = ustart + total;
+                                uint16_t *dst = ctx->units + ustart;
+                                int64_t pos = 0;
+                                const GsStr *s0 = &ctx->strs[tsid];
+                                if (s0->len > 0) { memcpy(dst, ctx->units + s0->start, (size_t)s0->len * 2u); pos += s0->len; }
+                                for (int64_t i = 0; i < argc; i++) {
+                                    const GsStr *si = &ctx->strs[pv_r(args[i])];
+                                    if (si->len > 0) { memcpy(dst + pos, ctx->units + si->start, (size_t)si->len * 2u); pos += si->len; }
+                                }
+                                int32_t sid = jit_take_str(ctx);
+                                GsStr *ns = &ctx->strs[sid];
+                                ns->start = ustart; ns->len = total; jit_init_str(ctx, ns);
+                                return pv_tag(VK_STR, sid);
+                            }
+                        }
+                        break;
+                    }
                     case 445: { /* String.prototype.toWellFormed() zero-alloc fast path */
                         int64_t tstart = ctx->strs[tsid].start;
                         int64_t tlen = ctx->strs[tsid].len;
@@ -5344,20 +6242,68 @@ static uint64_t jit_h_call(JitCtx *ctx, JitCallIC *ic, uint64_t callee_pv,
                 break;
             }
             case 5: {
-                if (nid == 510 && this_pv < PV_TAG) {
+                if (nid == 500) { /* Number(x) non-constructor fast path */
+                    if (argc == 0) return pv_from_f64(0.0);
+                    uint64_t a0 = args[0];
+                    if (a0 < PV_TAG) return a0;
+                    int32_t k0 = pv_k(a0);
+                    if (k0 == VK_UNDEF) return PV_NAN;
+                    if (k0 == VK_NULL) return pv_from_f64(0.0);
+                    if (k0 == VK_BOOL) return pv_from_f64(pv_r(a0) ? 1.0 : 0.0);
+                    if (k0 == VK_STR) {
+                        const GsStr *s = &ctx->strs[pv_r(a0)];
+                        const uint16_t *u = ctx->units + s->start;
+                        int64_t i = 0, n = s->len;
+                        int ascii_ok = 1;
+                        while (i < n) {
+                            uint16_t c = u[i];
+                            if (c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f') i++;
+                            else { if (c >= 128) ascii_ok = 0; break; }
+                        }
+                        if (ascii_ok) {
+                            if (i == n) return pv_from_f64(0.0);
+                            int neg = 0;
+                            if (u[i] == '-') { neg = 1; i++; }
+                            else if (u[i] == '+') i++;
+                            int64_t d0 = i;
+                            uint64_t acc = 0;
+                            int ndig = 0;
+                            while (i < n && u[i] >= '0' && u[i] <= '9') {
+                                if (++ndig > 15) break;
+                                acc = acc * 10u + (uint64_t)(u[i] - '0');
+                                i++;
+                            }
+                            if (ndig > 0 && ndig <= 15) {
+                                while (i < n) {
+                                    uint16_t c = u[i];
+                                    if (c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f') i++;
+                                    else break;
+                                }
+                                if (i == n) {
+                                    if (neg) return pv_from_f64(acc == 0 ? -0.0 : -(double)acc);
+                                    return pv_from_f64((double)acc);
+                                }
+                            }
+                            (void)d0;
+                        }
+                    }
+                } else if (nid == 510 && this_pv < PV_TAG) {
                     /* Number.prototype.toString(radix 2..36) integer fast path */
                     int radix = 0;
                     if (argc == 0 || args[0] == PV_UNDEF) {
                         radix = 10;
                     } else if (args[0] < PV_TAG) {
                         double rd = pv_f64(args[0]);
-                        int ri = (int)rd;
-                        if (isfinite(rd) && (double)ri == rd && ri >= 2 && ri <= 36) radix = ri;
+                        if (rd >= 2.0 && rd <= 36.0) {
+                            int ri = (int)rd;
+                            if ((double)ri == rd) radix = ri;
+                        }
                     }
                     if (radix != 0) {
                         double d = pv_f64(this_pv);
-                        int64_t iv = (int64_t)d;
-                        if (isfinite(d) && (double)iv == d && iv >= -2147483648LL && iv <= 2147483647LL) {
+                        if (d >= -2147483648.0 && d <= 2147483647.0) {
+                            int64_t iv = (int64_t)d;
+                            if ((double)iv == d) {
                             static const char digits[37] = "0123456789abcdefghijklmnopqrstuvwxyz";
                             uint16_t tmp[40]; int n = 0;
                             uint64_t v = (iv < 0) ? (uint64_t)(-iv) : (uint64_t)iv;
@@ -5374,6 +6320,7 @@ static uint64_t jit_h_call(JitCtx *ctx, JitCallIC *ic, uint64_t callee_pv,
                             GsStr *ns = &ctx->strs[sid];
                             ns->start = ustart; ns->len = n; jit_init_str(ctx, ns);
                             return pv_tag(VK_STR, sid);
+                            }
                         }
                     }
                 } else if (nid == 520) { /* Boolean(x) */
@@ -5425,6 +6372,65 @@ static uint64_t jit_h_call(JitCtx *ctx, JitCallIC *ic, uint64_t callee_pv,
                 }
                 break;
             }
+            case 7: {
+                if (nid == 700) { /* parseInt(s, radix) fast path */
+                    if (argc == 0) return PV_NAN;
+                    int32_t radix = 0;
+                    int rad_ok = 1;
+                    if (argc >= 2 && args[1] != PV_UNDEF) {
+                        if (args[1] < PV_TAG) radix = (int32_t)jit_to_uint32_slow(pv_f64(args[1]));
+                        else rad_ok = 0;
+                    }
+                    if (rad_ok) {
+                        uint64_t a0 = args[0];
+                        if (a0 < PV_TAG) {
+                            if (radix == 0 || radix == 10) {
+                                double d = pv_f64(a0);
+                                if (d == 0.0) return pv_from_f64(0.0);
+                                if (isfinite(d) && fabs(d) >= 1.0 && fabs(d) < 1e15) return pv_from_f64(trunc(d));
+                            }
+                        } else if (pv_k(a0) == VK_STR) {
+                            const GsStr *s = &ctx->strs[pv_r(a0)];
+                            const uint16_t *u = ctx->units + s->start;
+                            int64_t i = 0, n = s->len;
+                            int ascii_ok = 1;
+                            while (i < n) {
+                                uint16_t c = u[i];
+                                if (c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f') i++;
+                                else { if (c >= 128) ascii_ok = 0; break; }
+                            }
+                            if (ascii_ok) {
+                                int neg = 0;
+                                if (i < n && (u[i] == '-' || u[i] == '+')) { neg = (u[i] == '-'); i++; }
+                                int32_t rdx = radix;
+                                if (rdx == 0) {
+                                    rdx = 10;
+                                    if (i + 1 < n && u[i] == '0' && (u[i + 1] == 'x' || u[i + 1] == 'X')) { rdx = 16; i += 2; }
+                                } else if (rdx == 16) {
+                                    if (i + 1 < n && u[i] == '0' && (u[i + 1] == 'x' || u[i + 1] == 'X')) i += 2;
+                                }
+                                if (rdx < 2 || rdx > 36) return PV_NAN;
+                                double acc = 0.0;
+                                int any = 0;
+                                while (i < n) {
+                                    uint16_t c = u[i];
+                                    int32_t d = -1;
+                                    if (c >= '0' && c <= '9') d = (int32_t)(c - '0');
+                                    else if (c >= 'a' && c <= 'z') d = (int32_t)(c - 'a' + 10);
+                                    else if (c >= 'A' && c <= 'Z') d = (int32_t)(c - 'A' + 10);
+                                    if (d < 0 || d >= rdx) break;
+                                    acc = acc * (double)rdx + (double)d;
+                                    any = 1;
+                                    i++;
+                                }
+                                if (!any) return PV_NAN;
+                                return pv_from_f64(neg ? -acc : acc);
+                            }
+                        }
+                    }
+                }
+                break;
+            }
             case 8: {
                 if (nid == 801) { /* Map.prototype.get */
                     uint64_t r = jit_h_map_get(ctx, this_pv, argc > 0 ? args[0] : PV_UNDEF);
@@ -5454,6 +6460,42 @@ static uint64_t jit_h_call(JitCtx *ctx, JitCallIC *ic, uint64_t callee_pv,
                         }
                         return PV_FALSE;
                     }
+                } else if ((nid == 804 || nid == 823) && this_pv >= PV_TAG && pv_k(this_pv) == VK_OBJ) {
+                    /* Map.prototype.delete (804) / Set.prototype.delete (823) */
+                    int32_t co = pv_r(this_pv);
+                    int8_t expect = (nid == 804) ? OC_MAP : OC_SET;
+                    if (ctx->objs[co].cls == expect) {
+                        int64_t tab = ctx->objs[co].a;
+                        if (ctx->map_buckets_len == 0 || ctx->maptabs[tab].size == 0) return PV_FALSE;
+                        uint64_t pk = argc > 0 ? args[0] : PV_UNDEF;
+                        if (pk < PV_TAG && (pk << 1) == 0) pk = 0;
+                        uint64_t h = jit_map_key_hash(ctx, pk) ^ ((uint64_t)tab * 0xC2B2AE3D27D4EB4FULL);
+                        uint64_t slot = h & (uint64_t)(ctx->map_buckets_len - 1);
+                        int32_t cur = ctx->map_buckets[slot];
+                        int32_t prev = -1;
+                        GsMapEnt *ents = ctx->mapents;
+                        while (cur >= 0) {
+                            if (ents[cur].tab == (int32_t)tab && ents[cur].live && jit_same_value_zero(ctx, ents[cur].key, pk)) {
+                                if (prev < 0) ctx->map_buckets[slot] = ents[cur].chain;
+                                else ents[prev].chain = ents[cur].chain;
+                                ents[cur].live = 0;
+                                ents[cur].key = PV_UNDEF;
+                                ents[cur].v = PV_UNDEF;
+                                ctx->maptabs[tab].size -= 1;
+                                if (ctx->maptabs[tab].size == 0) ctx->maptabs[tab].first = -1;
+                                ctx->lens[11] -= 1;
+                                return PV_TRUE;
+                            }
+                            prev = cur;
+                            cur = ents[cur].chain;
+                        }
+                        return PV_FALSE;
+                    }
+                } else if ((nid == 805 || nid == 824) && this_pv >= PV_TAG && pv_k(this_pv) == VK_OBJ) {
+                    /* Map.prototype.clear (805) / Set.prototype.clear (824) empty fast path */
+                    int32_t co = pv_r(this_pv);
+                    int8_t expect = (nid == 805) ? OC_MAP : OC_SET;
+                    if (ctx->objs[co].cls == expect && ctx->maptabs[ctx->objs[co].a].size == 0) return PV_UNDEF;
                 } else if (nid == 821 && this_pv >= PV_TAG && pv_k(this_pv) == VK_OBJ) {
                     /* Set.prototype.add (821) */
                     int32_t so = pv_r(this_pv);
@@ -5480,6 +6522,67 @@ static uint64_t jit_h_call(JitCtx *ctx, JitCallIC *ic, uint64_t callee_pv,
                             ctx->map_buckets[slot] = id;
                             GsMapEnt *me = &ctx->mapents[id];
                             me->key = pk; me->v = pk; me->tab = (int32_t)tab;
+                            me->next = -1; me->chain = chain; me->live = 1;
+                            GsMapTab *mt = &ctx->maptabs[tab];
+                            int32_t last = mt->last;
+                            if (last >= 0) ctx->mapents[last].next = id;
+                            if (mt->first < 0) mt->first = id;
+                            mt->last = id; mt->size += 1;
+                            return this_pv;
+                        }
+                    }
+                } else if ((nid == 841 || nid == 843 || nid == 852) && this_pv >= PV_TAG && pv_k(this_pv) == VK_OBJ) {
+                    /* WeakMap.prototype.get (841) / has (843) / WeakSet.prototype.has (852) */
+                    int32_t co = pv_r(this_pv);
+                    int8_t expect = (nid == 852) ? OC_WEAKSET : OC_WEAKMAP;
+                    if (ctx->objs[co].cls == expect) {
+                        uint64_t pk = argc > 0 ? args[0] : PV_UNDEF;
+                        if (pk < PV_TAG || (pv_k(pk) != VK_OBJ && pv_k(pk) != VK_SYM)) {
+                            return (nid == 841) ? PV_UNDEF : PV_FALSE;
+                        }
+                        int64_t tab = ctx->objs[co].a;
+                        if (ctx->map_buckets_len == 0 || ctx->maptabs[tab].size == 0) {
+                            return (nid == 841) ? PV_UNDEF : PV_FALSE;
+                        }
+                        uint64_t h = jit_map_key_hash(ctx, pk) ^ ((uint64_t)tab * 0xC2B2AE3D27D4EB4FULL);
+                        int32_t cur = ctx->map_buckets[h & (uint64_t)(ctx->map_buckets_len - 1)];
+                        const GsMapEnt *ents = ctx->mapents;
+                        while (cur >= 0) {
+                            if (ents[cur].tab == (int32_t)tab && ents[cur].live && ents[cur].key == pk) {
+                                return (nid == 841) ? ents[cur].v : PV_TRUE;
+                            }
+                            cur = ents[cur].chain;
+                        }
+                        return (nid == 841) ? PV_UNDEF : PV_FALSE;
+                    }
+                } else if ((nid == 842 || nid == 851) && this_pv >= PV_TAG && pv_k(this_pv) == VK_OBJ) {
+                    /* WeakMap.prototype.set (842) / WeakSet.prototype.add (851) for VK_OBJ keys */
+                    int32_t co = pv_r(this_pv);
+                    int8_t expect = (nid == 842) ? OC_WEAKMAP : OC_WEAKSET;
+                    uint64_t pk = argc > 0 ? args[0] : PV_UNDEF;
+                    if (ctx->objs[co].cls == expect && pk >= PV_TAG && pv_k(pk) == VK_OBJ && ctx->map_buckets_len > 0) {
+                        int64_t tab = ctx->objs[co].a;
+                        uint64_t pv_val = (nid == 842) ? (argc > 1 ? args[1] : PV_UNDEF) : pk;
+                        uint64_t h = jit_map_key_hash(ctx, pk) ^ ((uint64_t)tab * 0xC2B2AE3D27D4EB4FULL);
+                        uint64_t slot = h & (uint64_t)(ctx->map_buckets_len - 1);
+                        int32_t cur = ctx->map_buckets[slot];
+                        GsMapEnt *ents = ctx->mapents;
+                        while (cur >= 0) {
+                            if (ents[cur].tab == (int32_t)tab && ents[cur].live && ents[cur].key == pk) {
+                                if (nid == 842) ents[cur].v = pv_val;
+                                return this_pv;
+                            }
+                            cur = ents[cur].chain;
+                        }
+                        if (ctx->lens[11] < ctx->map_buckets_len && (ctx->meta_flags & 128) != 0) {
+                            if (ctx->lens[10] >= ctx->mapents_len) jit_refill(ctx, 7, 1);
+                            int32_t id = (int32_t)ctx->lens[10];
+                            ctx->lens[10] = id + 1;
+                            ctx->lens[11] += 1;
+                            int32_t chain = ctx->map_buckets[slot];
+                            ctx->map_buckets[slot] = id;
+                            GsMapEnt *me = &ctx->mapents[id];
+                            me->key = pk; me->v = pv_val; me->tab = (int32_t)tab;
                             me->next = -1; me->chain = chain; me->live = 1;
                             GsMapTab *mt = &ctx->maptabs[tab];
                             int32_t last = mt->last;
@@ -5523,7 +6626,22 @@ static uint64_t jit_h_new(JitCtx *ctx, uint64_t callee_pv, const uint64_t *args,
     if (callee_pv >= PV_TAG && pv_k(callee_pv) == VK_OBJ && argc <= 64) {
         int32_t fobj = pv_r(callee_pv);
         const GsObj *fo = &ctx->objs[fobj];
-        if (fo->cls == OC_FUNC && fo->ctor != 0 && fo->seed_idx < 0 && fo->count > 0 && fn_world(fo->pv) == ctx->world) {
+        if (fo->cls == OC_NATIVE && fo->a == 1150 && argc >= 2 &&
+            args[0] >= PV_TAG && pv_k(args[0]) == VK_OBJ && args[1] >= PV_TAG && pv_k(args[1]) == VK_OBJ) {
+            /* new Proxy(target, handler) fast path */
+            int32_t tid = pv_r(args[0]), hid = pv_r(args[1]);
+            const GsObj *to = &ctx->objs[tid];
+            const GsObj *ho = &ctx->objs[hid];
+            if (!(to->cls == OC_PROXY && to->b < 0) && !(ho->cls == OC_PROXY && ho->b < 0)) {
+                int8_t t_call = to->callable, t_ctor = to->ctor;
+                int32_t pid = jit_alloc_obj(ctx, -1, OC_PROXY);
+                GsObj *po = &ctx->objs[pid];
+                po->a = tid; po->b = hid; po->c = -1; po->d = -1;
+                po->callable = t_call; po->ctor = t_ctor;
+                return pv_tag(VK_OBJ, pid);
+            }
+        }
+        if (fo->cls == OC_FUNC && fo->ctor != 0 && fo->d < 0 && fo->seed_idx < 0 && fo->count > 0 && fn_world(fo->pv) == ctx->world) {
             int64_t tmpl = fo->a;
             const GsTmpl *tm = &ctx->tmpls[tmpl];
             uint16_t tf = tm->flags;
@@ -5613,41 +6731,86 @@ static uint64_t jit_h_new(JitCtx *ctx, uint64_t callee_pv, const uint64_t *args,
 
 static uint64_t jit_h_add_slow(JitCtx *ctx, uint64_t a, uint64_t b, int32_t site_pc) {
     ctx->cur_pc = site_pc;
+    int64_t str_lim = (ctx->gc_floor == 0) ? 4096 : ((ctx->meta_flags & 16) ? 128 : 511);
     /* Browser-safe GC-cleared cache for repeated (str + non-negative int32) and (str + str) concats */
     if (ctx->gc_floor != 0 && a >= PV_TAG && pv_k(a) == VK_STR) {
         int32_t sa_id = pv_r(a);
         if (b < PV_TAG) {
             double db = pv_f64(b);
-            int32_t iv = (int32_t)db;
-            if ((double)iv == db && iv >= 0) {
+            if (db >= 0.0 && db <= 2147483647.0) {
+                int32_t iv = (int32_t)db;
+                if ((double)iv == db && !(iv == 0 && signbit(db))) {
                 uint32_t slot = (((uint32_t)sa_id * 2654435761u) ^ ((uint32_t)iv * 40503u)) & 1023u;
                 if (ctx->str_num_gen && ctx->str_num_cache[slot].base_sid == sa_id &&
                     ctx->str_num_cache[slot].num == iv && ctx->str_num_cache[slot].res_sid >= 0) {
                     return pv_tag(VK_STR, ctx->str_num_cache[slot].res_sid);
                 }
-                uint64_t res = jit_yield(ctx, JIT_REQ_ADD, (int64_t)a, (int64_t)b, 0, 0, 0, 0, NULL, NULL);
+                char buf[16];
+                int nlen = 0;
+                if (iv == 0) { buf[0] = '0'; nlen = 1; }
+                else {
+                    uint32_t u = (uint32_t)iv;
+                    char rev[16]; int r = 0;
+                    while (u > 0) { rev[r++] = (char)('0' + (u % 10u)); u /= 10u; }
+                    while (r > 0) buf[nlen++] = rev[--r];
+                }
+                int64_t slen = ctx->strs[sa_id].len;
+                int64_t tot = slen + nlen;
+                uint64_t res;
+                if (tot <= str_lim) {
+                    jit_str_room(ctx);
+                    if (ctx->lens[6] + tot > ctx->units_cap) jit_refill(ctx, 6, tot);
+                    int64_t ustart = ctx->lens[6];
+                    ctx->lens[6] = ustart + tot;
+                    uint16_t *dst = ctx->units + ustart;
+                    memcpy(dst, ctx->units + ctx->strs[sa_id].start, (size_t)slen * 2u);
+                    for (int i = 0; i < nlen; i++) dst[slen + i] = (uint16_t)(uint8_t)buf[i];
+                    int32_t sid = jit_take_str(ctx);
+                    GsStr *ns = &ctx->strs[sid];
+                    ns->start = ustart; ns->len = tot; jit_init_str(ctx, ns);
+                    res = pv_tag(VK_STR, sid);
+                } else {
+                    res = jit_yield(ctx, JIT_REQ_ADD, (int64_t)a, (int64_t)b, 0, 0, 0, 0, NULL, NULL);
+                }
                 if (res != JIT_EXC && res >= PV_TAG && pv_k(res) == VK_STR) {
                     if (!ctx->str_num_gen) {
                         for (int k = 0; k < 1024; k++) ctx->str_num_cache[k].base_sid = -1;
                         ctx->str_num_gen = 1;
                     }
-                    ctx->str_num_cache[slot].base_sid = sa_id;
-                    ctx->str_num_cache[slot].num = iv;
-                    ctx->str_num_cache[slot].res_sid = pv_r(res);
+                ctx->str_num_cache[slot].base_sid = sa_id;
+                ctx->str_num_cache[slot].num = iv;
+                ctx->str_num_cache[slot].res_sid = pv_r(res);
                 }
                 return res;
+                }
             }
         } else if (pv_k(b) == VK_STR) {
             int32_t sb_id = pv_r(b);
-            if (ctx->strs[sa_id].len == 0) return b;
-            if (ctx->strs[sb_id].len == 0) return a;
+            int64_t la = ctx->strs[sa_id].len, lb = ctx->strs[sb_id].len;
+            if (la == 0) return b;
+            if (lb == 0) return a;
             int32_t neg_b = -sb_id - 1;
             uint32_t slot = (((uint32_t)sa_id * 2654435761u) ^ ((uint32_t)sb_id * 2246822519u)) & 1023u;
             if (ctx->str_num_gen && ctx->str_num_cache[slot].base_sid == sa_id &&
                 ctx->str_num_cache[slot].num == neg_b && ctx->str_num_cache[slot].res_sid >= 0) {
                 return pv_tag(VK_STR, ctx->str_num_cache[slot].res_sid);
             }
-            uint64_t res = jit_yield(ctx, JIT_REQ_ADD, (int64_t)a, (int64_t)b, 0, 0, 0, 0, NULL, NULL);
+            int64_t tot = la + lb;
+            uint64_t res;
+            if (tot <= str_lim) {
+                jit_str_room(ctx);
+                if (ctx->lens[6] + tot > ctx->units_cap) jit_refill(ctx, 6, tot);
+                int64_t ustart = ctx->lens[6];
+                ctx->lens[6] = ustart + tot;
+                memcpy(ctx->units + ustart, ctx->units + ctx->strs[sa_id].start, (size_t)la * 2u);
+                memcpy(ctx->units + ustart + la, ctx->units + ctx->strs[sb_id].start, (size_t)lb * 2u);
+                int32_t sid = jit_take_str(ctx);
+                GsStr *ns = &ctx->strs[sid];
+                ns->start = ustart; ns->len = tot; jit_init_str(ctx, ns);
+                res = pv_tag(VK_STR, sid);
+            } else {
+                res = jit_yield(ctx, JIT_REQ_ADD, (int64_t)a, (int64_t)b, 0, 0, 0, 0, NULL, NULL);
+            }
             if (res != JIT_EXC && res >= PV_TAG && pv_k(res) == VK_STR) {
                 if (!ctx->str_num_gen) {
                     for (int k = 0; k < 1024; k++) ctx->str_num_cache[k].base_sid = -1;
@@ -5664,7 +6827,6 @@ static uint64_t jit_h_add_slow(JitCtx *ctx, uint64_t a, uint64_t b, int32_t site
      * standalone allows <= 4096; browser allows < 512 (engine) / <= 128 (host)
      * matching js_text() unmanaged threshold so GC text accounting stays exact. */
     {
-        int64_t str_lim = (ctx->gc_floor == 0) ? 4096 : ((ctx->meta_flags & 16) ? 128 : 511);
         int32_t ka = pv_k(a), kb = pv_k(b);
         if (ka == VK_STR && kb == VK_STR) {
             int32_t sa_id = pv_r(a), sb_id = pv_r(b);
@@ -5686,8 +6848,8 @@ static uint64_t jit_h_add_slow(JitCtx *ctx, uint64_t a, uint64_t b, int32_t site
             }
         } else if ((ka == VK_STR && kb == VK_NUM) || (ka == VK_NUM && kb == VK_STR)) {
             double d = pv_f64(ka == VK_NUM ? a : b);
-            int32_t iv = (int32_t)d;
-            if ((double)iv == d && !(iv == 0 && signbit(d))) {
+            int32_t iv = (d >= -2147483648.0 && d <= 2147483647.0) ? (int32_t)d : 0;
+            if (d >= -2147483648.0 && d <= 2147483647.0 && (double)iv == d && !(iv == 0 && signbit(d))) {
                 char buf[16];
                 int nlen = 0;
                 if (iv == 0) { buf[0] = '0'; nlen = 1; }
@@ -5833,8 +6995,8 @@ static uint64_t jit_h_concat(JitCtx *ctx, const uint64_t *vals, int64_t count, i
                 if (l > 0) { non_empty++; single_idx = (int32_t)i; }
             } else if (v < PV_TAG) {
                 double d = pv_f64(v);
-                int32_t iv = (int32_t)d;
-                if ((double)iv == d && !(iv == 0 && signbit(d))) {
+                int32_t iv = (d >= -2147483648.0 && d <= 2147483647.0) ? (int32_t)d : 0;
+                if (d >= -2147483648.0 && d <= 2147483647.0 && (double)iv == d && !(iv == 0 && signbit(d))) {
                     int nl = 0;
                     if (iv == 0) { nbuf[i][0] = '0'; nl = 1; }
                     else {
@@ -6000,6 +7162,56 @@ static uint64_t jit_h_yield_6(JitCtx *ctx, int64_t req, int64_t a1, int64_t a2, 
 }
 
 static uint64_t jit_h_make_args(JitCtx *ctx, int32_t fobj, const uint64_t *args, int64_t argc) {
+    if ((ctx->meta_flags & 2) == 0 && argc >= 0 && argc <= 64 &&
+        ctx->p_object >= 0 && ctx->sym_iterator_key < 0 && ctx->a_callee >= 0 &&
+        ctx->p_array_values >= 0 && ctx->p_throw_type_error >= 0) {
+        uint16_t flags = ctx->tmpls[ctx->objs[fobj].a].flags;
+        int sloppy_callee = ((flags & (TF_STRICT | TF_SIMPLE_PARAMS)) == TF_SIMPLE_PARAMS);
+        int32_t a = jit_alloc_obj(ctx, (int32_t)ctx->p_object, OC_ARGUMENTS);
+        if (argc > 0) {
+            if (ctx->lens[2] + argc > ctx->els_cap) jit_refill(ctx, 2, argc);
+            int64_t st = ctx->lens[2];
+            ctx->lens[2] = st + argc;
+            memcpy(ctx->els + st, args, (size_t)argc * 8u);
+            GsObj *ao = &ctx->objs[a];
+            ao->el_start = (uint32_t)st;
+            ao->el_len = (uint32_t)argc;
+            ao->el_cap = (uint32_t)argc;
+        }
+        int32_t aid = -1;
+        if (!sloppy_callee) {
+            if (ctx->lens[24] >= ctx->accessors_len) jit_refill(ctx, 10, 1);
+            aid = (int32_t)ctx->lens[24];
+            ctx->lens[24] = aid + 1;
+            ctx->accessors[aid].getter = (int32_t)ctx->p_throw_type_error;
+            ctx->accessors[aid].setter = (int32_t)ctx->p_throw_type_error;
+        }
+        if (ctx->lens[1] + 3 > ctx->props_cap) jit_refill(ctx, 1, 3);
+        int32_t p0 = (int32_t)ctx->lens[1];
+        ctx->lens[1] = p0 + 3;
+        ctx->props[p0].key = (int32_t)ctx->a_length;
+        ctx->props[p0].v = pv_from_f64((double)argc);
+        ctx->props[p0].flags = PF_HIDDEN;
+        ctx->props[p0].next = p0 + 1;
+        ctx->props[p0 + 1].key = (int32_t)ctx->sym_iterator_key;
+        ctx->props[p0 + 1].v = pv_tag(VK_OBJ, (int32_t)ctx->p_array_values);
+        ctx->props[p0 + 1].flags = PF_HIDDEN;
+        ctx->props[p0 + 1].next = p0 + 2;
+        ctx->props[p0 + 2].key = (int32_t)ctx->a_callee;
+        if (sloppy_callee) {
+            ctx->props[p0 + 2].v = pv_tag(VK_OBJ, fobj);
+            ctx->props[p0 + 2].flags = PF_HIDDEN;
+        } else {
+            ctx->props[p0 + 2].v = pv_tag(VK_UNDEF, aid);
+            ctx->props[p0 + 2].flags = PF_ACCESSOR;
+        }
+        ctx->props[p0 + 2].next = -1;
+        GsObj *ao = &ctx->objs[a];
+        ao->first = p0;
+        ao->last = p0 + 2;
+        ao->count = 3;
+        return pv_tag(VK_OBJ, a);
+    }
     JitFiber *f = &ctx->fibers[ctx->fiber_depth - 1];
     for (int64_t i = 0; i < argc && i < 64; i++) f->args_out[i] = args[i];
     return jit_yield(ctx, JIT_REQ_MAKE_ARGS, fobj, argc, 0, 0, 0, 0, NULL, NULL);
@@ -6026,26 +7238,52 @@ static uint64_t jit_h_rest_args(JitCtx *ctx, int64_t start_i, const uint64_t *ar
 }
 
 static uint64_t jit_h_in(JitCtx *ctx, uint64_t key_pv, uint64_t obj_pv, int32_t site_pc) {
-    if (obj_pv >= PV_TAG && pv_k(obj_pv) == VK_OBJ && key_pv >= PV_TAG) {
-        int32_t kk = pv_k(key_pv);
-        int32_t key = -1;
-        if (kk == VK_STR) {
-            int32_t sid = pv_r(key_pv);
-            if (sid >= 0 && sid < ctx->strs_cap) key = ctx->strs[sid].atom;
-        } else if (kk == VK_SYM) {
-            key = -1 - pv_r(key_pv);
-        }
-        if (key != -1 || kk == VK_SYM) {
-            int32_t oid = pv_r(obj_pv);
-            for (int hops = 0; oid >= 0 && hops < 16; hops++) {
-                const GsObj *o = &ctx->objs[oid];
-                if (o->cls != OC_PLAIN || o->seed_idx >= 0 || o->indexed) goto slow;
-                int32_t p = jit_own_prop_fast(ctx, oid, key);
-                if (p == -2) goto slow;
-                if (p >= 0) return PV_TRUE;
-                oid = o->proto;
+    if (obj_pv >= PV_TAG && pv_k(obj_pv) == VK_OBJ) {
+        int32_t oid = pv_r(obj_pv);
+        if (key_pv < PV_TAG) {
+            const GsObj *o = &ctx->objs[oid];
+            if (o->cls == OC_ARRAY && o->seed_idx < 0 && o->count == 0) {
+                int64_t idx = jit_f64_to_index(pv_f64(key_pv));
+                if (idx >= 0) {
+                    if (idx < (int64_t)o->el_len && o->el_len <= o->el_cap && ctx->els[o->el_start + idx] != PV_HOLE) {
+                        return PV_TRUE;
+                    }
+                    if ((o->proto < 0 || (o->proto == ctx->p_array && (ctx->meta_flags & 4))) &&
+                        (idx >= (int64_t)o->el_len || (o->el_len <= o->el_cap && ctx->els[o->el_start + idx] == PV_HOLE))) {
+                        return PV_FALSE;
+                    }
+                }
             }
-            if (oid < 0) return PV_FALSE;
+        } else {
+            int32_t kk = pv_k(key_pv);
+            int32_t key = -1;
+            if (kk == VK_STR) {
+                int32_t sid = pv_r(key_pv);
+                if (sid >= 0 && sid < ctx->strs_cap) key = ctx->strs[sid].atom;
+            } else if (kk == VK_SYM) {
+                key = -1 - pv_r(key_pv);
+            }
+            if (key != -1 || kk == VK_SYM) {
+                for (int hops = 0; oid >= 0 && hops < 16; hops++) {
+                    const GsObj *o = &ctx->objs[oid];
+                    if (o->seed_idx >= 0) goto slow;
+                    if (o->cls == OC_PLAIN || (o->cls == OC_NODE && o->b <= 0 && (ctx->world & 255) == 0)) {
+                        int32_t p = (o->count > 0) ? jit_own_prop_fast(ctx, oid, key) : -1;
+                        if (p == -2) goto slow;
+                        if (p >= 0) return PV_TRUE;
+                    } else if (o->cls == OC_ARRAY && (kk == VK_SYM || (key != ctx->a_length && jit_str_index_c(ctx, key) < 0))) {
+                        int32_t p = (o->count > 0) ? jit_own_prop_fast(ctx, oid, key) : -1;
+                        if (p == -2) goto slow;
+                        if (p >= 0) return PV_TRUE;
+                    } else if (o->cls == OC_ARRAY && kk == VK_STR && key == ctx->a_length) {
+                        return PV_TRUE;
+                    } else {
+                        goto slow;
+                    }
+                    oid = o->proto;
+                }
+                if (oid < 0) return PV_FALSE;
+            }
         }
     }
 slow:
@@ -6696,6 +7934,7 @@ static uint64_t jit_h_for_in_next(JitCtx *ctx, int32_t en_id, int32_t site_pc) {
 /* Loop- and prelude/host-aware compilation gate so cold one-shot functions stay in interpreter */
 static int jit_should_compile(JitCtx *ctx, int64_t tmpl, JitFunc *jf) {
     if (tmpl < 0 || tmpl >= ctx->tmpls_len) return 0;
+    if (tmpl < ctx->tmpl_tier_len && ctx->tmpl_tier[tmpl] < -1) return 0;
     int32_t clen = ctx->tmpls[tmpl].code_len;
     if (clen <= 0 || clen > 16384) return 0;
     int is_host = (ctx->meta_flags & 16) != 0;
@@ -6707,9 +7946,10 @@ static int jit_should_compile(JitCtx *ctx, int64_t tmpl, JitFunc *jf) {
         return jf->hits >= 16;
     }
     if (is_prelude) {
-        if (has_loop) return (clen <= 4096) ? (jf->hits >= 16) : (jf->hits >= 32);
-        if (clen <= 512) return jf->hits >= 128;
-        return 0;
+        if (has_loop) return (clen <= 4096) ? (jf->hits >= 8) : (jf->hits >= 16);
+        if (clen <= 512) return jf->hits >= 24;
+        if (clen <= 4096) return jf->hits >= 32;
+        return jf->hits >= 64;
     }
     if (ctx->quiet_tmpls > 0) {
         if (has_loop >= 2) return 1;
@@ -6734,7 +7974,7 @@ static int op_is_supported(uint16_t op) {
         case OP_DEFAULT_SUPER: case OP_GET_ASYNC_ITER: case OP_ASYNC_ITER_STEP:
         case OP_ASYNC_CLOSE: case OP_WITH_HAS: case OP_HAS_PRIVATE:
         case OP_CLASS: case OP_CLASS_METHOD: case OP_CLASS_FIELD: case OP_CLASS_STATIC_BLOCK:
-        case OP_INIT_FIELDS: case OP_DEBUGGER: case OP_DELEGATE_YIELD:
+        case OP_DEBUGGER: case OP_DELEGATE_YIELD:
         case OP_TYPEOF_VAR_DONE: case OP_CHECK_TDZ_THIS: case OP_PROLOGUE_DONE:
         case OP_SET_HOME: case OP_NEW_TARGET_CHECK: case OP_PRIVATE_NAME:
         case OP_DIRECT_EVAL: case OP_USING_ADD: case OP_DISPOSE_SYNC:
@@ -6833,7 +8073,7 @@ static int analyze_vsp(JitCtx *ctx, DecInsn *insns, int32_t clen, int32_t *out_m
                 ENQ(next, sp - 1); break;
             case OP_SET_PROP_POP: case OP_SET_ELEM: case OP_DEFINE_ELEM:
             case OP_DEFINE_ACCESSOR: case OP_ITER_CLOSE: case OP_GET_SUPER:
-            case OP_CALL_SPREAD:
+            case OP_CALL_SPREAD: case OP_INIT_FIELDS:
                 ENQ(next, sp - 2); break;
             case OP_NEW_SPREAD:
                 ENQ(next, sp - 1); break;
@@ -15402,7 +16642,7 @@ static int jit_compile_body(JitCtx *ctx, int64_t tmpl, int32_t osr_head,
                 x_mov_ri64(a, RAX, pv_tag(VK_STR, in->a));
                 x_mov_mr(a, RBP, c_stk_off(&comp, sp), RAX);
                 break;
-            case OP_POP: break;
+            case OP_POP: case OP_INIT_FIELDS: break;
             case OP_DUP:
                 x_mov_rm(a, RAX, RBP, c_stk_off(&comp, sp - 1));
                 x_mov_mr(a, RBP, c_stk_off(&comp, sp), RAX);
@@ -17912,6 +19152,19 @@ void es_jit_set_meta(SliceI64 meta, SliceI64 lens) {
         g_jit.a_configurable = (meta.len > 69) ? m[69] : -1;
         g_jit.a_get = (meta.len > 70) ? m[70] : -1;
         g_jit.a_set = (meta.len > 71) ? m[71] : -1;
+        g_jit.sym_iterator_key = (meta.len > 76) ? m[76] : 0;
+        g_jit.a_callee = (meta.len > 77) ? m[77] : -1;
+        g_jit.p_array_values = (meta.len > 78) ? m[78] : -1;
+        g_jit.p_throw_type_error = (meta.len > 79) ? m[79] : -1;
+        g_jit.sym_to_primitive_key = (meta.len > 80) ? m[80] : 0;
+        g_jit.a_to_string = (meta.len > 81) ? m[81] : -1;
+        g_jit.a_value_of = (meta.len > 82) ? m[82] : -1;
+        g_jit.sym_is_concat_spreadable_key = (meta.len > 83) ? m[83] : 0;
+        if (meta.len >= 100) {
+            for (int bi = 0; bi < 16; bi++) g_jit.names_bits[bi] = (uint64_t)m[84 + bi];
+        } else {
+            memset(g_jit.names_bits, 0xFF, sizeof(g_jit.names_bits));
+        }
         if (m[34] >= 0) {
             g_jit.dom_doc_prop = m[35];
             g_jit.dom_doc_getter = m[36];
@@ -18029,10 +19282,7 @@ int64_t es_jit_run(int64_t cmd, SliceI64 req, SliceU64 args, SliceI64 lens) {
             req.data[1] = 0;
             return JIT_DONE_OK;
         }
-        /* For prelude templates, enter from interpreter only if pre-compiled (no on-demand child compile) */
-        if ((ctx->meta_flags & 16) == 0 && ctx->quiet_tmpls > 0 && tmpl < ctx->quiet_tmpls) {
-            return JIT_DONE_BAIL;
-        }
+        if (tmpl < ctx->tmpl_tier_len && ctx->tmpl_tier[tmpl] < -1) return JIT_DONE_BAIL;
         if (!ctx->tmpls || tmpl >= ctx->tmpls_len) {
             req.data[1] = 0;
             return JIT_DONE_OK;
@@ -18200,9 +19450,9 @@ void es_jit_invalidate(int64_t kind) {
  * Other code stays valid. Its space comes back once half a pool is used. */
 void es_jit_drop_from(int64_t cut) {
     JitCtx *ctx = &g_jit;
-    if (cut < ctx->quiet_tmpls || ctx->code_used > ctx->code_cap / 2 ||
-        ctx->prop_ic_used > MAX_PROP_ICS / 2 || ctx->global_ic_used > MAX_GLOBAL_ICS / 2 ||
-        ctx->call_ic_used > MAX_CALL_ICS / 2 || ctx->math_ic_used > MAX_MATH_ICS / 2) {
+    if (cut < ctx->quiet_tmpls || ctx->code_used > (ctx->code_cap * 3u) / 4u ||
+        ctx->prop_ic_used > (MAX_PROP_ICS * 3u) / 4u || ctx->global_ic_used > (MAX_GLOBAL_ICS * 3u) / 4u ||
+        ctx->call_ic_used > (MAX_CALL_ICS * 3u) / 4u || ctx->math_ic_used > (MAX_MATH_ICS * 3u) / 4u) {
         es_jit_invalidate(1);
         return;
     }

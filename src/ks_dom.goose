@@ -981,6 +981,10 @@ const MANY_HOLDERS: i64 = -2;   // too many had it to keep them all
 const MOST_HOLDERS: i64 = 16;
 fn name_note(es: Es&, n: i64, name: i64, val: i64) {
     let k = intern(es, val);
+    let b1 = k & 1023;
+    let b2 = (((k as u64) * 2654435761) >> 22) & 1023;
+    es.names_bits[b1 >> 6] = es.names_bits[b1 >> 6] | ((1 as u64) << ((b1 & 63) as u64));
+    es.names_bits[(b2 >> 6) as! i64] = es.names_bits[(b2 >> 6) as! i64] | ((1 as u64) << (b2 & 63));
     let first = dict_or(es.names_used, k, -3);
     if name != A_ID {
         if first == -3 { es.names_used.insert(k, NO_HOLDER); }

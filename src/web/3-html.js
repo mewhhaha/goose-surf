@@ -446,7 +446,7 @@ class Document extends Node {
     const [uri, prefix, local] = extract(ns, n, true);
     const k = nsIndex(uri);
     const e = k === 0 ? makeElement(this, local, o) : own2($.create(1, local, k), this);
-    if (prefix !== null) { treeState.prefixes = true; hide(e, PREFIX, prefix); }
+    if (prefix !== null) { treeState.prefixes = domWatch[6] = true; hide(e, PREFIX, prefix); }
     return e;
   }
   createDocumentFragment() { const w = documentRealm(this); if (w) return w.Document.prototype.createDocumentFragment.apply(this, arguments); return fragmentIn(this); }
@@ -455,7 +455,7 @@ class Document extends Node {
   createComment(d) { const w = documentRealm(this); if (w) return w.Document.prototype.createComment.apply(this, arguments); need(1, arguments, "'createComment' on 'Document'"); const t = own2($.create(8), this); $.setData(t, str(d)); return t; }
   createProcessingInstruction(t, d) { const w = documentRealm(this); if (w) return w.Document.prototype.createProcessingInstruction.apply(this, arguments); need(2, arguments, "'createProcessingInstruction' on 'Document'"); t = str(t); d = str(d); if (!XMLNAME.test(t)) badChar(`Failed to execute 'createProcessingInstruction' on 'Document': The target provided ('${t}') is not a valid name.`); if (d.includes('?>')) badChar(`Failed to execute 'createProcessingInstruction' on 'Document': The data provided ('${d}') contains '?>'.`); const n = own2($.create(7, t), this); $.setData(n, d); return n; }
   importNode(n, deep = false) { checkDocumentReceiver(this); need(1, arguments, "'importNode' on 'Document'"); isNode(n, 'importNode'); if ($.kind(n) === 9 || isRoot(n)) fail('NotSupportedError', "Failed to execute 'importNode' on 'Document': The node provided is a document, which may not be imported."); return cloneNode(n, typeof deep === 'object' && deep ? !deep.selfOnly : !!deep, this); }
-  adoptNode(n) { checkDocumentReceiver(this); need(1, arguments, "'adoptNode' on 'Document'"); isNode(n, 'adoptNode'); if ($.kind(n) === 9) fail('NotSupportedError', "Failed to execute 'adoptNode' on 'Document': The node provided is of type '#document', which may not be adopted."); if (isRoot(n)) hierarchy('The node provided is a shadow root, which may not be adopted.'); const from = K.docs ? docOf(n) : this; if ($.kind(n) === 2 && n[AOWNER]) dropAttr(n[AOWNER], findAttrNS(n[AOWNER], n.namespaceURI, n.localName)); removeNode(n); clearForeignSheets(n,this); if (from !== this) { K.docs = domWatch[4] = true; hide(n, OWNER, this); if (customs.size) for (const e of customTree(n)) ceCallback(e, 'adoptedCallback', from, this); } return n; }
+  adoptNode(n) { checkDocumentReceiver(this); need(1, arguments, "'adoptNode' on 'Document'"); isNode(n, 'adoptNode'); if ($.kind(n) === 9) fail('NotSupportedError', "Failed to execute 'adoptNode' on 'Document': The node provided is of type '#document', which may not be adopted."); if (isRoot(n)) hierarchy('The node provided is a shadow root, which may not be adopted.'); const from = K.docs ? docOf(n) : this; if ($.kind(n) === 2 && n[AOWNER]) dropAttr(n[AOWNER], findAttrNS(n[AOWNER], n.namespaceURI, n.localName)); removeNode(n); clearForeignSheets(n,this); if (from !== this) { K.docs = domWatch[4] = true; hide(n, OWNER, this); if (isXML(from) !== isXML(this)) { markXML(n, this); for (const c of $.query(n, '*', true)) markXML(c, this); } if (customs.size) for (const e of customTree(n)) ceCallback(e, 'adoptedCallback', from, this); } return n; }
   createAttribute(n) { const w = documentRealm(this); if (w) return w.Document.prototype.createAttribute.apply(this, arguments); need(1, arguments, "'createAttribute' on 'Document'"); n = str(n); if (!okAttrName(n)) badChar(`Failed to execute 'createAttribute' on 'Document': The localName provided ('${n}') contains an invalid character.`); if (plainDoc(this)) n = lc(n); return newAttr(n, n, 0, '', this); }
   createAttributeNS(ns, n) { const w = documentRealm(this); if (w) return w.Document.prototype.createAttributeNS.apply(this, arguments); need(2, arguments, "'createAttributeNS' on 'Document'"); const [uri, , local] = extract(ns, n, false); return newAttr(str(n), local, attrNs(uri), '', this); }
   createEvent(t) { const w = documentRealm(this); if (w) return w.Document.prototype.createEvent.apply(this, arguments); need(1, arguments, "'createEvent' on 'Document'"); const C = CREATABLE[lc(t)]; if (!C || !Object.hasOwn(CREATABLE, lc(t)) || (lc(t) === 'touchevent' && !K.touchPoints)) fail('NotSupportedError', `Failed to execute 'createEvent' on 'Document': The provided event type ('${t}') is invalid.`); const e = C === TextEvent ? K.newTextEvent('') : new C(''); e[EV].ready = false; return e; }
@@ -1061,8 +1061,8 @@ class Range extends AbstractRange {
   }
 }
 const rangeBounds = rects => {
-  const l = rects.map(r => new DOMRect(r[0], r[1], r[2], r[3]));
-  if (!l.length) return new DOMRect();
+  const l = rects.map(r => makeRect(r[0], r[1], r[2], r[3]));
+  if (!l.length) return makeRect(0, 0, 0, 0);
   const full = l.filter(r => r.width > 0 && r.height > 0);
   if (!full.length) return l[0];
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
@@ -1072,7 +1072,7 @@ const rangeBounds = rects => {
     x1 = Math.max(x1, r.right);
     y1 = Math.max(y1, r.bottom);
   }
-  return new DOMRect(x0, y0, x1 - x0, y1 - y0);
+  return makeRect(x0, y0, x1 - x0, y1 - y0);
 };
 
 const rangeRects = r => { const out = []; for (const [n, s, e] of rangeTexts(r, true)) out.push(...(e < 0 ? $.rects(n) : $.rangeRect(n, s, e))); return out; };

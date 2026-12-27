@@ -27,7 +27,7 @@ const mappedArea = (img, ref, x, y) => {
   }
 };
 K.hitTest = (x, y, pseudo = false) => {
-  const size = $.viewport(true);
+  const size = $.viewport(true, 0);
   if (x < 0 || y < 0 || x >= size[0] || y >= size[1]) return null;
   const hit = $.hit(+x,+y,pseudo);
   if (hit && !Array.isArray(hit) && $.name(hit) === 'img') return mappedArea(hit,$.attr(hit,'usemap'),x,y) || hit;
@@ -35,7 +35,7 @@ K.hitTest = (x, y, pseudo = false) => {
 };
 // All the elements at a place, from the top down. The root always takes part.
 K.hitAll = (x, y) => {
-  const size = $.viewport(true), root = document.documentElement;
+  const size = $.viewport(true, 0), root = document.documentElement;
   if (x < 0 || y < 0 || x >= size[0] || y >= size[1]) return [];
   // An inline element can be hit by itself and by what is in it.
   // The list has the number of the box's own node after each: a
@@ -2516,7 +2516,7 @@ const scrollFrom = (t, dx, dy, gesture, part, way = SNAP_TO, by = true) => {
       continue;
     }
     if (root && visual.scale > 1) {
-      const [vw, vh] = $.viewport(true);
+      const [vw, vh] = $.viewport(true, 0);
       const maxX = Math.max(0, vw - vw / visual.scale), maxY = Math.max(0, vh - vh / visual.scale);
       const nx = Math.max(0, Math.min(maxX, visual.x + dx));
       const ny = Math.max(0, Math.min(maxY, visual.y + dy));

@@ -207,6 +207,7 @@ fn gc_pack_scripts(es: Es&) {
         }
     }
     if count == es.scripts.len { return; }
+    if !es.gc_finish && es.scripts.len - count < 32 && dead.code < 65536 { return; }
     for i in es.objs.len {
         if es.gc_live[i] && es.objs[i].cls == OC_FUNC && es.objs[i].a >= base {
             es.objs[i].a -= slides[es.gc_index[es.objs[i].a - base]].tmpl;

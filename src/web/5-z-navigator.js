@@ -584,8 +584,8 @@ class VisualViewport extends EventTarget {
   get offsetTop() { if (this !== visualViewportObj) illegal(); return visual.y; }
   get pageLeft() { if (this !== visualViewportObj) illegal(); return vp()[2] + visual.x; }
   get pageTop() { if (this !== visualViewportObj) illegal(); return vp()[3] + visual.y; }
-  get width() { if (this !== visualViewportObj) illegal(); return $.viewport(true)[0] / visual.scale; }
-  get height() { if (this !== visualViewportObj) illegal(); return $.viewport(true)[1] / visual.scale; }
+  get width() { if (this !== visualViewportObj) illegal(); return $.viewport(true, 0)[0] / visual.scale; }
+  get height() { if (this !== visualViewportObj) illegal(); return $.viewport(true, 0)[1] / visual.scale; }
   get scale() { if (this !== visualViewportObj) illegal(); return visual.scale; }
 }
 tag(VisualViewport, 'VisualViewport');

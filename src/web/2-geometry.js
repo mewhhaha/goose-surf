@@ -28,12 +28,15 @@ const nanMin = (a, b) => (a !== a || b !== b ? NaN : a < b ? a : b);
 const nanMax = (a, b) => (a !== a || b !== b ? NaN : a > b ? a : b);
 shaped(DOMRectReadOnly.prototype, ['x', 'y', 'width', 'height'], false);
 geometry(DOMRectReadOnly, 'DOMRectReadOnly');
-class DOMRect extends DOMRectReadOnly {
-  constructor(x = 0, y = 0, width = 0, height = 0) { super(x, y, width, height); }
+class DOMRect {
+  constructor(x = 0, y = 0, width = 0, height = 0) { hide(this, SHAPE, { x: toDouble(x, 0), y: toDouble(y, 0), width: toDouble(width, 0), height: toDouble(height, 0) }); }
   static fromRect(other = undefined) { const r = dictionary(other, "Failed to execute 'fromRect'"); return new this(r.x, r.y, r.width, r.height); }
 }
+Object.setPrototypeOf(DOMRect, DOMRectReadOnly);
+Object.setPrototypeOf(DOMRect.prototype, DOMRectReadOnly.prototype);
 shaped(DOMRect.prototype, ['x', 'y', 'width', 'height'], true);
 geometry(DOMRect, 'DOMRect');
+const makeRect = (x, y, width, height) => { const o = Object.create(DOMRect.prototype); hide(o, SHAPE, { x, y, width, height }); return o; };
 
 class DOMPointReadOnly {
   constructor(x = 0, y = 0, z = 0, w = 1) { hide(this, SHAPE, { x: toDouble(x, 0), y: toDouble(y, 0), z: toDouble(z, 0), w: toDouble(w, 1) }); }
@@ -57,7 +60,7 @@ class DOMQuad {
   getBounds() {
     const s = shapeOf(this, 'p1'), l = [s.p1, s.p2, s.p3, s.p4], x = l.map(p => p.x), y = l.map(p => p.y);
     const left = x.reduce(nanMin), top = y.reduce(nanMin);
-    return new DOMRect(left, top, x.reduce(nanMax) - left, y.reduce(nanMax) - top);
+    return makeRect(left, top, x.reduce(nanMax) - left, y.reduce(nanMax) - top);
   }
   toJSON() { shapeOf(this, 'p1'); const { p1, p2, p3, p4 } = this; return { p1, p2, p3, p4 }; }
 }
