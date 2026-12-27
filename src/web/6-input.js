@@ -2752,11 +2752,15 @@ K.touch = p => {
       const q = {t,x:pt.x,y:pt.y,moved:false,panX:true,panY:true,
         contact:contact(id,t,pt),primary:!g.multi,pointerId:g.next++};
       g.points.set(id,q);
+      // What scrolls along an axis settles that axis for what is in it.
+      let openX = true, openY = true;
       for (const n of chain(t)) {
         const action = getComputedStyle(n).touchAction;
-        if (action === 'none' || action === 'pan-y') q.panX = false;
-        if (action === 'none' || action === 'pan-x') q.panY = false;
-        if (/auto|scroll/.test($.style(n,'overflow-y') + $.style(n,'overflow-x'))) break;
+        if (openX && (action === 'none' || action === 'pan-y')) q.panX = false;
+        if (openY && (action === 'none' || action === 'pan-x')) q.panY = false;
+        if (/auto|scroll/.test($.style(n,'overflow-x'))) openX = false;
+        if (/auto|scroll/.test($.style(n,'overflow-y'))) openY = false;
+        if (!openX && !openY) break;
       }
       touchPointer(q,'pointerdown');
       if (q.primary) lightDown(pointers.get(q.pointerId)?.next || t,pt);
