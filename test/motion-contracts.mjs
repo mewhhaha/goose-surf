@@ -63,6 +63,14 @@ export const allAtPoint = async ({ page }) => {
   assert.equal(await at(5, 205), 'q,r,v,html');
   assert.equal(await page.evaluate(() => document.elementFromPoint(5, 15).id), 'o');
   assert.equal(await page.evaluate(() => document.elementsFromPoint(-1, 5).length), 0);
+  // A slot has no box, but is hit where it shows its own text. Other elements
+  // without a box are not, nor is a slot that shows what the page gave it.
+  assert.deepEqual(await page.evaluate(() => {
+    document.body.innerHTML = '<p id=h></p><p id=g>text</p><p id=n><b style="display:contents">text</b></p>';
+    const from = (root, n) => { const r = n.getBoundingClientRect(); return root.elementsFromPoint(r.x + 5, r.y + 5).map(e => e.id || e.localName).join(); };
+    const inside = n => { const s = n.attachShadow({ mode: 'open' }); s.innerHTML = '<div><slot>other</slot></div>'; return from(s, n); };
+    return [inside(h), from(document, h), inside(g), from(document, n)];
+  }), ['slot,div,h,body,html', 'h,body,html', 'div,g,body,html', 'n,body,html']);
 };
 // Empty boxes at a trimmed end sit right after the last one with a height, on
 // whatever level they are.
