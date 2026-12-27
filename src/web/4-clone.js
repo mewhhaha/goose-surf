@@ -18,7 +18,7 @@ const CLONES = {
   File: [v => [v[BLOB_BYTES], v.name, v.type, v.lastModified], ([d, name, type, at]) => makeFile(d, name, type, at)],
   Blob: [v => [v[BLOB_BYTES], v.type], ([d, type]) => makeBlob(d, type)],
 };
-for (const [name, cls] of CLONED) CLONES[name] = [v => { const s = v[SHAPE]; return s.m ? [s.m.map(wireNumber), s.is2D] : s.p1 ? [s.p1, s.p2, s.p3, s.p4].map(p => ['x', 'y', 'z', 'w'].map(k => wireNumber(p[k]))) : Object.keys(s).map(k => wireNumber(s[k])); },
+for (const [name, cls] of CLONED) CLONES[name] = [v => { const s = v[SHAPE]; return s.m ? [s.m.map((x, i) => wireNumber(s.is2D && x === 0 && ![0, 1, 4, 5, 12, 13].includes(i) ? 0 : x)), s.is2D] : s.p1 ? [s.p1, s.p2, s.p3, s.p4].map(p => ['x', 'y', 'z', 'w'].map(k => wireNumber(p[k]))) : Object.keys(s).map(k => wireNumber(s[k])); },
   l => {
     if (Array.isArray(l[0]) && l[0].length === 16) return newMatrix(cls, { m: l[0].map(Number), is2D: l[1] });
     if (name === 'DOMQuad') return new cls(...l.map(p => { const [x, y, z, w] = p.map(Number); return { x, y, z, w }; }));

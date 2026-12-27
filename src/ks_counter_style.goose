@@ -194,6 +194,8 @@ fn cs_descriptor(es: Es&, c: CounterStyle&, i: i64, z: i64, m: i64) {
                 var a = es.vt[k]; var b = es.vt[k + 1];
                 var num, w = cs_whole(es, a);
                 if !num { let x = a; a = b; b = x; let num2, w2 = cs_whole(es, a); num = num2; w = w2; }
+                // A sum can't leave the range of a weight.
+                if a.t == VT_FUNC { w = max(0, w); }
                 var s = cs_symbol(es, b);
                 s.weight = w;
                 good = num && w >= 0 && w < last && s.lo >= 0 && (k + 2 == m + n || es.vt[k + 2].t == VT_CHAR && es.vt[k + 2].s == ',' && k + 3 < m + n);

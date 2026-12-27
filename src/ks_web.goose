@@ -112,15 +112,7 @@ fn show_realm(es: Es&, r: i64) {
 // A parent can resize its iframe and synchronously read the child's
 // layout in the same task, before the next host frameSize message. Only
 // lay out embedding documents that changed since the preceding read.
-// Does frame element n ask for a dark document? One that says nothing leaves
-// it to the user.
-fn frame_dark(es: Es&, n: i64) -> bool {
-    let st = es.nodes[n].style;
-    if st < 0 { return es.dark; }
-    let v = sv(es, st, X_COLOR_SCHEME);
-    if v.k == CV_KW && v.s == W_NORMAL && es.page_night == 0 { return es.dark; }
-    return s_night(es, st);
-}
+fn frame_dark(es: Es&, n: i64) -> bool { return picture_night(es, es.nodes[n].style); }
 recursive fn sync_frame_layout(es: Es&, r: i64) {
     if r <= 0 || es.realms[r].gone || es.realms[r].retired || es.realms[r].layout_off { return; }
     let n = es.realms[r].frame_owner;

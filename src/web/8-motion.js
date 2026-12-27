@@ -1143,7 +1143,7 @@ const computedPaint = (el, pe, prop, text) => {
   if ((prop === 'filter' || prop === 'backdrop-filter') && /drop-shadow\(|\([^()]*\(|\d(?!deg|px)[a-z]+/i.test(text) && !/url\(/i.test(text))
     return withShadowColor(el, pe, COMPUTED.computeFor(el, pe, prop, text) || text);
   if (text && (prop === 'color' || prop.endsWith('-color') || prop === 'fill' || prop === 'stroke') &&
-      (prop === 'accent-color' || /^(?:currentcolor|color-mix\(|(?:color|rgba?|hsla?|hwb|lch|lab|oklch|oklab)\(from\s)/i.test(text)))
+      (prop === 'accent-color' || (prop === 'fill' || prop === 'stroke') && /^[a-z]+$/i.test(text) || /^(?:currentcolor|color-mix\(|(?:color|rgba?|hsla?|hwb|lch|lab|oklch|oklab)\(from\s)/i.test(text)))
     return COMPUTED.computeFor(el, pe, prop, text) || text;
   // Whatever still depends on a font or the view was kept as text.
   if (/\d(?:r?(?:em|ex|ch|cap|ic|lh)|[sld]?v(?:h|w|min|max|b|i))\b/i.test(text)) {
@@ -1218,7 +1218,7 @@ const shadowPlan = (k, from, to) => {
     return result;
   };
 };
-const NONNEG_PROP = /^(?:(?:min-|max-)?(?:width|height|inline-size|block-size)|padding-[a-z-]+|border-(?:top|right|bottom|left)-width|border-.*-radius|border-image-(?:width|outset|slice)|mask-border-(?:width|outset|slice)|row-gap|column-gap|outline-width|column-width|column-height|flex-basis|flex-grow|flex-shrink|interest-delay-(?:start|end)|font-size|font-size-adjust|font-width|line-height|tab-size|border-spacing)$/;
+const NONNEG_PROP = /^(?:text-size-adjust|(?:min-|max-)?(?:width|height|inline-size|block-size)|padding-[a-z-]+|border-(?:top|right|bottom|left)-width|border-.*-radius|border-image-(?:width|outset|slice)|mask-border-(?:width|outset|slice)|row-gap|column-gap|outline-width|column-width|column-height|flex-basis|flex-grow|flex-shrink|interest-delay-(?:start|end)|font-size|font-size-adjust|font-width|line-height|tab-size|border-spacing)$/;
 const box4Expand = parts => {
   const [a, b = a, c = a, d = b] = parts;
   return [a, b, c, d];
@@ -1591,6 +1591,7 @@ const mixed = (prop, a, b, p) => {
     }
     return out.join(' ');
   }
+  if (prop === 'dynamic-range-limit') return CSSP.mixRange(a, b, p);
   if (prop === 'zoom' && Number.isFinite(+a) && Number.isFinite(+b)) { const v = round(lerp(+a, +b, p), 6); return v > 0 ? String(v) : '1'; }
   if (prop === 'perspective' && a.endsWith('px') && b.endsWith('px')) return Math.max(0, round(lerp(parseFloat(a), parseFloat(b), p), 6)) + 'px';
   if (prop === 'visibility' || prop === 'content-visibility' && a !== 'auto' && b !== 'auto') return a === 'visible' || b === 'visible' ? (p <= 0 ? a : p >= 1 ? b : 'visible') : null;

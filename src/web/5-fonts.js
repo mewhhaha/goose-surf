@@ -11,6 +11,13 @@ const FONT_SIZES = { 'xx-small': 9, 'x-small': 10, small: 13, medium: 16, large:
 const GENERIC_FAMILIES = new Set(['serif', 'sans-serif', 'cursive', 'fantasy', 'monospace', 'system-ui', 'math', 'ui-serif', 'ui-sans-serif', 'ui-monospace', 'ui-rounded']);
 const isGenericFamily = n => { const l = lc(n); return GENERIC_FAMILIES.has(l) || /^generic\(\s*[a-z_][\w-]*\s*\)$/.test(l); };
 const CANVAS_GENERIC_FAMILIES = new Set(['serif', 'sans-serif', 'monospace', 'cursive', 'fantasy', 'system-ui', 'ui-serif', 'ui-sans-serif', 'ui-monospace', 'ui-rounded', 'math', 'fangsong', 'emoji']);
+// The name of a family as a script sees it: one that can't be written without
+// quotes, or that means something else then, gets them.
+const familyShown = s => {
+  if (/^(["']).*\1$/s.test(s)) return unquote(s);
+  const words = s.split(' '), plain = words.every(w => /^(?:--|-?(?:[_a-z\x80-\uffff]|\\[^\n]))(?:[-\w\x80-\uffff]|\\[^\n])*$/i.test(w));
+  return plain && !(words.length === 1 && (CANVAS_GENERIC_FAMILIES.has(lc(s)) || /^(inherit|initial|unset|default|revert|revert-layer|revert-rule)$/i.test(s))) ? s : JSON.stringify(s);
+};
 const parseFont = text => {
   const f = { style: 'normal', caps: 'normal', weight: 400, stretch: 'normal', size: null, line: 'normal', families: [], quoted: [] };
   let t = text.trim(), m;
@@ -112,7 +119,7 @@ class FontFace {
     const feats = Object.create(FontFaceFeatures.prototype);
     const vars = Object.create(FontFaceVariations.prototype); hide(vars, FACE, new Set());
     const pals = Object.create(FontFacePalettes.prototype); hide(pals, FACE, []);
-    const f = hide(this, FACE, { family: unquote(str(family)), status: 'unloaded', data: null, sources: [], id: null, sets: new Set(), rule: false, features: feats, variations: vars, palettes: pals });
+    const f = hide(this, FACE, { family: unquote(str(family)), shown: familyShown(str(family)), status: 'unloaded', data: null, sources: [], id: null, sets: new Set(), rule: false, features: feats, variations: vars, palettes: pals });
     let bad = false;
     for (const k in FONT_DESCRIPTORS) {
       f[k] = FONT_DESCRIPTORS[k][1];
@@ -128,8 +135,8 @@ class FontFace {
     else f.sources = fontSources(str(source), K.baseURL());
     if (typeof source === 'string' && !f.sources.length) fontFailed(this, makeError('SyntaxError', 'The source provided could not be parsed as a value list.'));
   }
-  get family() { if (!this || !this[FACE]) throw new TypeError('Illegal invocation'); return this[FACE].family; }
-  set family(v) { if (!this || !this[FACE]) throw new TypeError('Illegal invocation'); this[FACE].family = unquote(str(v)); fontRenewed(this); }
+  get family() { if (!this || !this[FACE]) throw new TypeError('Illegal invocation'); return this[FACE].shown ?? this[FACE].family; }
+  set family(v) { if (!this || !this[FACE]) throw new TypeError('Illegal invocation'); this[FACE].family = unquote(str(v)); this[FACE].shown = familyShown(str(v)); fontRenewed(this); }
   get width() { if (!this || !this[FACE]) throw new TypeError('Illegal invocation'); return this[FACE].stretch; }
   set width(v) { if (!this || !this[FACE]) throw new TypeError('Illegal invocation'); this.stretch = v; }
   get status() { if (!this || !this[FACE]) throw new TypeError('Illegal invocation'); return this[FACE].status; }
@@ -317,7 +324,7 @@ class FontFaceSet extends EventTarget {
   constructor() { if (arguments[0] !== FONT_SET_OK) illegal(); super(); hide(this, FACE, { list: new Set(), ready: null, wake: null, busy: false, pending: null, finishing: false }); readySet(this[FACE], this, true); }
   get size() { if (!this || !this[FACE]) throw new TypeError('Illegal invocation'); return fontList(this).size; }
   get status() { if (!this || !this[FACE]) throw new TypeError('Illegal invocation'); return this[FACE].busy ? 'loading' : 'loaded'; }
-  get ready() { if (!this || !this[FACE]) return Promise.reject(new TypeError('Illegal invocation')); if (!this[FACE].busy) K.fontsNow(true); return this[FACE].ready; }
+  get ready() { if (!this || !this[FACE]) return Promise.reject(new TypeError('Illegal invocation')); if (!this[FACE].busy) K.fontsNow(true); if (this === K.fonts && K.readyState === 'loading' && !this[FACE].open) readySet(this[FACE], this); return this[FACE].ready; }
   has(f) { if (!this || !this[FACE]) throw new TypeError('Illegal invocation'); return fontList(this).has(f); }
   add(face) {
     if (!this || !this[FACE]) throw new TypeError('Illegal invocation');
@@ -353,7 +360,9 @@ class FontFaceSetLoadEvent extends Event {
   get fontfaces() { if (!this || !this[FACE]) throw new TypeError('Illegal invocation'); return this[FACE]; }
 }
 tag(FontFaceSetLoadEvent, 'FontFaceSetLoadEvent');
-const readySet = (s, set, now) => { s.ready = new Promise(r => { s.wake = r; }); if (now) s.wake(set); };
+const readySet = (s, set, now) => { s.ready = new Promise(r => { s.wake = v => { s.open = false; r(v); }; }); s.open = true; if (now) s.wake(set); };
+// A page whose text is still being read may come to need more fonts.
+K.fontsParsed = () => { const s = K.fonts && K.fonts[FACE]; if (s && s.open) K.fontsNow(true); if (s && s.open && !s.busy) s.wake(K.fonts); };
 const removeFont = (set, face) => { const f = face[FACE]; set[FACE].list.delete(face); f.sets.delete(set); if (f.id !== null && !f.sets.size) { $.dropFont(f.id); if (waitingFonts.delete(f.id) || f.status !== 'loaded') f.id = null; $.touch(); } fontsChanged(set); };
 // Match the family and face first. Its unicode-range can split it into
 // several downloads. An empty string needs none, even for an unrestricted face.
@@ -398,7 +407,7 @@ const fontsChanged = set => {
     if (!s.busy) {
       s.busy = true;
       s.pending = new Set();
-      readySet(s, set);
+      if (!s.open) readySet(s, set);
       setTimeout(() => fire(set, new FontFaceSetLoadEvent('loading')), 0);
     }
     for (const f of loading) s.pending.add(f);

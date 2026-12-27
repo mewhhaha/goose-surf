@@ -2044,6 +2044,8 @@ root struct Es {
     node_svg: dictionary<i64, i64> = dictionary<i64, i64> {}, // the SVG an <img> shows
     node_svg_frag: dictionary<i64, i64> = dictionary<i64, i64> {},
     svg_view_node: i64 = -1,
+    svg_target: i64 = -1,                                     // what `:target` is in the SVG image being drawn
+    svg_looks: dictionary<i64, i64> = dictionary<i64, i64> {}, // SVG images styled for a target or another colour scheme
     border_shaped: bool = false, // has any style had a border-shape?
     svg_patterns: i64[>..] = [],
     svg_context: i64 = -1,

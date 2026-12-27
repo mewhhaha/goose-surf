@@ -561,6 +561,14 @@ fn chan_at(es: const Es&, name: i64) -> f64 {
     return es.chan.al;
 }
 // Is a dark page what an element asked for?
+// Does what is in a frame or a picture there see a dark page? One that says
+// nothing leaves it to the user.
+fn picture_night(es: const Es&, st: i64) -> bool {
+    if st < 0 { return es.dark; }
+    let v = es.cvals[es.styles[st].values + X_COLOR_SCHEME];
+    if v.k == CV_KW && v.s == W_NORMAL && es.page_night == 0 { return es.dark; }
+    return s_night(es, st);
+}
 fn s_night(es: const Es&, st: i64) -> bool {
     if st < 0 { return false; }
     let v = es.cvals[es.styles[st].values + X_COLOR_SCHEME];

@@ -1947,6 +1947,7 @@ fn sel_pseudo(es: Es&, n: i64, id: i64, scope: i64) -> bool {
         PS_TOOL => { return (es.nodes[n].state & 128) != 0; },
         PS_TARGET => {
             if es.forced_pseudo.count > 0 && (dict_or(es.forced_pseudo, n, 0) & 64) != 0 { return true; }
+            if es.svg_target >= 0 { return n == es.svg_target; }
             let t = dict_or(es.targets, node_realm(es, n), -1);
             if t == -1 { return false; }
             // A document without a window has no target.
