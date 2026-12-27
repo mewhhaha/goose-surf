@@ -4972,8 +4972,12 @@ recursive fn hit_range(es: Es&, vx: f64, vy: f64, start: i64) -> i64, i64 {
         }
         if s_kw(es, q.st, X_VISIBILITY) == W_HIDDEN || s_kw(es, q.st, X_VISIBILITY) == W_COLLAPSE || s_kw(es, q.st, X_POINTER_EVENTS) == W_NONE { continue; }
         if es.hit_list >= 0 {
-            // Text only counts as a hit of the inline element it is in.
-            if q.kind == BX_TEXT && p >= 0 && es.boxes[p].kind != BX_INLINE { continue; }
+            // Text only counts as a hit of the inline element it is in, or
+            // of a slot without a box that shows its own text, as in Chromium.
+            if q.kind == BX_TEXT && p >= 0 && es.boxes[p].kind != BX_INLINE {
+                let e = if n >= 0 && is_text(es.nodes[n].kind) { style_parent(es, n) } else { -1 };
+                if e < 0 || !is_el(es, e, A_SLOT) || es.nodes[e].box >= 0 { continue; }
+            }
         }
         var at: i64 = b;
         while (n < 0 || es.nodes[n].kind != NK_ELEMENT) && p >= 0 {
