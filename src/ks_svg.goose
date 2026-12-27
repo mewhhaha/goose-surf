@@ -334,13 +334,15 @@ fn svg_named(es: Es&, n: i64, lo0: i64, hi0: i64) -> i64 {
     }
     return -1;
 }
+// Is the part of an SVG image that is asked for a <view>?
+fn on_view(es: Es&) -> bool { return es.svg_view_node >= 0 && svg_is(es, es.svg_view_node, "view"); }
+// The element that the end of an SVG image's address names, or -1.
 fn svg_view_el(es: Es&, root: i64, frag: i64) -> i64 {
     if root < 0 || frag < 0 || es.strs[frag].len == 0 { return -1; }
     let aid = atom(es, "id");
-    let aview = atom(es, "view");
     var c = node_next(es, root, root);
     while c >= 0 {
-        if es.nodes[c].kind == NK_ELEMENT && es.nodes[c].name == aview {
+        if es.nodes[c].kind == NK_ELEMENT {
             let v = attr_get(es, c, aid);
             if v >= 0 && str_eq(es, v, frag) { return c; }
         }
@@ -1447,7 +1449,7 @@ recursive fn svg_image_in(es: Es&, n: i64, into: Rect, depth: i64) {
 fn svg_fit(es: Es&, n: i64, w: f64, h: f64, bw: f64, bh: f64) -> f64, f64, f64, f64 {
     var sx = bw / w; var sy = bh / h;
     var fx = 0.5; var fy = 0.5;
-    var a = if es.svg_view_node >= 0 { attr_get(es, es.svg_view_node, atom(es, "preserveAspectRatio")) } else { -1 };
+    var a = if on_view(es) { attr_get(es, es.svg_view_node, atom(es, "preserveAspectRatio")) } else { -1 };
     if a < 0 { a = attr_get(es, n, atom(es, "preserveAspectRatio")); }
     var slice = false;
     if a >= 0 {
@@ -1473,7 +1475,7 @@ fn svg_view_in(es: Es&, n: i64, w: f64, h: f64) -> bool {
     }
     var v: f64[4] = [0.0; 4];
     var k: i64 = 0;
-    if es.svg_view_node >= 0 {
+    if on_view(es) {
         k = svg_four(es, es.svg_view_node, "viewBox", v[..]);
         if k != 4 || v[2] < 0.0 || v[3] < 0.0 { k = 0; }
     }
@@ -1902,7 +1904,21 @@ fn svg_box_draw(es: Es&, b: i64) {
 }
 // An SVG image over w x h pixels of their own, into es.lay. (tw, th) is how
 // big it is to be, (ow, oh) its own size, if it has one.
-recursive fn svg_tile(es: Es&, node: i64, w: i64, h: i64, tw: f64, th: f64, zoom: f64, part: i64 = -1, nw: f64 = 0.0, nh: f64 = 0.0) {
+recursive fn svg_tile(es: Es&, node: i64, w: i64, h: i64, tw: f64, th: f64, zoom: f64, part: i64 = -1, nw: f64 = 0.0, nh: f64 = 0.0, st: i64 = -1) {
+    // It sees the colour scheme of the element that shows it.
+    let dark = es.dark; let page_night = es.page_night; let target = es.svg_target;
+    if st >= 0 && node_root(es, node) != es.doc {
+        let night = picture_night(es, st);
+        es.svg_target = if part >= 0 { part } else { es.svg_view_node };
+        let other: i64 = if night != dark { 1 } else { 0 };
+        let look = (es.svg_target + 1) * 2 + other;
+        if look != dict_or(es.svg_looks, node, 0) {
+            es.nodes[node].style = -1;
+            if look != 0 { es.svg_looks.insert(node, look); } else { es.svg_looks.remove(node); }
+        }
+        es.dark = night;
+        es.page_night = 0;
+    }
     let old_zoom = es.svg_image_zoom;
     let old_view = es.svg_view_node;
     if part >= 0 { es.svg_view_node = part; }
@@ -1927,6 +1943,9 @@ recursive fn svg_tile(es: Es&, node: i64, w: i64, h: i64, tw: f64, th: f64, zoom
     svg_view(es, node, tw / sx, th / sy, 0);
     es.svg_image_zoom = old_zoom;
     es.svg_view_node = old_view;
+    es.dark = dark;
+    es.page_night = page_night;
+    es.svg_target = target;
     layer_back(es, v);
 }
 

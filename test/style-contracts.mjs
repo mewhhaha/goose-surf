@@ -139,7 +139,7 @@ export const pixelatedPictures = async ({ page }) => {
 // The first line of a block shows what moves in it as well.
 export const movingFirstLine = async ({ page }) => {
   await page.setContent(`${RESET}<style>p{margin:0}p::first-line{color:orange}span{background:#000;transition:background-color 1000s steps(2,start)}.l{background:#0f0}</style><p><span id=s>&nbsp;&nbsp;<br>&nbsp;&nbsp;</span></p>`);
-  await page.evaluate(() => { s.offsetTop; s.className = 'l'; });
+  await page.evaluate(() => { s.offsetTop; s.className = 'l'; s.offsetTop; for (const a of document.getAnimations()) { a.pause(); a.currentTime = 1000; } });
   const [one, two] = await seen(page, [[4, 5], [4, 15]]);
   assert.equal(one, two);
   assert.match(one, /^#00(7f|80)00$/);
@@ -237,4 +237,51 @@ export const hugeLetters = async ({ page }) => {
   for (let i = 0; i < shot.length; i += 3) if (shot[i] < 40) dark++;
   assert.ok(dark > 20000, String(dark));
   assert.equal(await page.evaluate(() => a.textContent), 'x');
+};
+// The part of a drawing that an address asks for, and the scheme of what shows it.
+export const picturedSchemes = async ({ page }) => {
+  await page.setContent(`${RESET}<style>i{display:block;width:40px;height:20px}img{display:block}</style><body>`);
+  await page.evaluate(async () => {
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><style>g{display:none}g:target{display:inline}rect{fill:red}@media (prefers-color-scheme:dark){rect{fill:lime}}</style><g id="a"><rect width="20" height="20"/></g><g id="b"><rect x="20" width="20" height="20"/></g></svg>`;
+    const url = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }));
+    for (const [scheme, part] of [['light', 'a'], ['dark', 'b']]) {
+      document.body.insertAdjacentHTML('beforeend', `<img style="color-scheme:${scheme}" src="${url}#${part}"><i style="color-scheme:${scheme};background:url(${url}#${part})"></i><i style="background:#00f;mask-image:url(${url}#${part})"></i>`);
+    }
+    await Promise.all([...document.images].map(x => x.decode()));
+  });
+  await page.waitForTimeout(100);
+  assert.deepEqual(await seen(page, [10, 30, 50, 70, 90, 110].flatMap(y => [[10, y], [30, y]])),
+    ['#ff0000', '#ffffff', '#ff0000', '#ffffff', '#0000ff', '#ffffff', '#ffffff', '#00ff00', '#ffffff', '#00ff00', '#ffffff', '#0000ff']);
+};
+// Attributes with a namespace, and an anchor's name in the tree of the rule that asks for it.
+export const treesAndNames = async ({ page }) => {
+  await page.setContent(`${RESET}<style>@namespace x url(http://www.w3.org/1999/xlink);b[x|href]{color:green}b[href]{outline-width:3px}
+    #a{position:absolute;left:30px;top:10px;width:20px;height:10px;anchor-name:--a}x-p::part(p){position:absolute;left:anchor(--a right)}</style>
+    <b></b><b></b><div id=a></div><x-p id=h></x-p>`);
+  assert.deepEqual(await page.evaluate(() => {
+    const [one, two] = document.querySelectorAll('b');
+    one.setAttributeNS('http://www.w3.org/1999/xlink', 'xlink:href', '#'); two.setAttribute('href', '#');
+    h.attachShadow({ mode: 'open' }).innerHTML = '<i part=p>x</i>';
+    return [one, two].map(x => getComputedStyle(x).color).concat(h.shadowRoot.querySelector('i').getBoundingClientRect().x);
+  }), [GREEN, 'rgb(0, 0, 0)', 50]);
+};
+// Values as they are computed where nothing is laid out, and what ends a sheet.
+export const computedForms = async ({ page }) => {
+  await page.setContent(`${RESET}<div id=n style="display:none;width:min(2em,50%);margin-left:max(1px,5%);--t:b;--u:a/* x */var(--t);--v:var(--t)'q'"></div>`);
+  assert.deepEqual(await page.evaluate(() => {
+    const c = getComputedStyle(n), sheet = document.head.appendChild(document.createElement('style'));
+    sheet.textContent = '.a{}--x:hover{}.b{--y:foo\\';
+    const m = new DOMMatrix([1, -.5, .5, 2, 10, 20]);
+    return [c.width, c.marginLeft, c.getPropertyValue('--u'), sheet.sheet.cssRules.length, sheet.sheet.cssRules[1].style.getPropertyValue('--y'),
+      m.multiply(m.inverse()).isIdentity, new FontFace('a, b', 'url(x)').family, new FontFace('a b', 'url(x)').family];
+  }), ['min(20px, 50%)', 'max(1px, 5%)', 'a/**/b', 2, 'foo\ufffd', true, '"a, b"', '"a b"']);
+};
+export const namedPaint = async ({ page }) => {
+  await page.setContent(`${RESET}<svg><rect id=r fill=red width=10 height=10 /></svg>`);
+  assert.equal(await page.evaluate(() => { const a = r.animate({ fill: ['red', 'blue'] }, 100); a.pause(); a.currentTime = 50; return getComputedStyle(r).fill; }), 'rgb(128, 0, 128)');
+};
+// A page that asks early waits for the fonts that what comes later needs.
+export const earlyFontsReady = async ({ page }) => {
+  await page.setContent(`${RESET}<script>window.said=[];document.fonts.ready.then(()=>said.push(!!document.getElementById('z')))</script><p>x</p><b id=z>y</b>`);
+  assert.deepEqual(await page.evaluate(() => document.fonts.ready.then(() => said)), [true]);
 };

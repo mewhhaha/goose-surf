@@ -285,7 +285,7 @@ fn gap_width(r: const GapRules&, vals: const f64[:], i: i64, n: i64, scale: f64)
 // ------------------------------------------------------------------- paint
 // A gap to draw a line in: where it is across, and its stretches between the
 // gaps that cross it.
-struct GapLine { cols: bool, a0: f64, a1: f64, index: i64, count: i64, at: i64, n: i64 }
+struct GapLine { cols: bool, a0: f64, a1: f64, index: i64, count: i64, at: i64, n: i64, run: i64 = -1 } // run: the line of flex items it is in
 struct GapPart {
     b0: f64, b1: f64,
     shown: bool,
@@ -369,7 +369,7 @@ fn flex_lines(es: const Es&, g: const GapBox&, r: const GapRules&, o: const GapR
                     parts.push(GapPart { b0: edge, b1: edge, shown: false });
                 }
                 lines.push(GapLine { cols: r.cols, a0: if g.back { es.gap_edges[e + 3] } else { es.gap_edges[e + 1] }, a1: if g.back { es.gap_edges[e] } else { es.gap_edges[e + 2] },
-                    index: index, count: total, at: from, n: parts.len - from });
+                    index: index, count: total, at: from, n: parts.len - from, run: s });
                 index += 1;
             }
         }
@@ -602,28 +602,57 @@ fn draw_all_gaps(es: Es&, g: GapBox, b: i64, cols: const GapRules&, rows: const 
         var some: GapPart[>..] = [];
         for i in pieces {
             let s = es.slices[lb_sl(es, q) + i];
-            let end = if i + 1 < pieces { es.slices[lb_sl(es, q) + i + 1].off } else { 1.0e18 };
+            let end = if i + 1 < pieces { let next = es.slices[lb_sl(es, q) + i + 1]; next.off + next.past } else { 1.0e18 };
             var own = g;
             own.x += s.x;
             for l in lines {
                 some.clear();
-                let line = gap_in_piece(l, parts[..], s.off - g.y, end - g.y, s.y - g.y, if g.kind == GAP_GRID { s.h } else { 0.0 }, some);
+                var lo = s.off + s.past - g.y;
+                var hi = end - g.y;
+                if g.kind == GAP_COLUMN && l.run >= 0 && i > 0 {
+                    // Each line of items goes on by itself after a break.
+                    let late = run_start(es, q, l.run, i, g.y) - lo;
+                    lo += late;
+                    hi += late;
+                }
+                let line = gap_in_piece(l, parts[..], lo, hi, s.y - g.y, if g.kind == GAP_GRID { s.h } else { 0.0 }, g.kind == GAP_COLUMN, i > 0 && g.kind != GAP_ROW, some);
                 if line.n > 0 { draw_gap(es, own, st, r, vals, line, some[..], ax, ay, bw, bh); }
             }
         }
     }
 }
+// Where piece i of a flex container of columns starts in one of its lines of
+// items: a gap at a break goes away there.
+fn run_start(es: const Es&, q: Box&, run: i64, i: i64, top: f64) -> f64 {
+    let at = lb_sl(es, q);
+    var lo = 0.0 - top;
+    for k in i {
+        lo += es.slices[at + k + 1].off + es.slices[at + k + 1].past - es.slices[at + k].off - es.slices[at + k].past;
+        let n = es.gap_edges[run + 2] as! i64;
+        var before = false;
+        var next = 1.0e18;
+        for j in n {
+            let a = es.gap_edges[run + 3 + j * 2];
+            let b = es.gap_edges[run + 4 + j * 2];
+            if a < lo - 0.01 && b > lo + 0.01 { next = 1.0e18; break; }
+            if b <= lo + 0.01 { before = true; }
+            if a >= lo - 0.01 { next = min(next, a); }
+        }
+        if before && next < 1.0e17 { lo = next; }
+    }
+    return lo;
+}
 // The part of a line that is in one piece of a box that is cut across, which
 // has what lies from lo up to hi in it, starts at y and
 // is h high. The columns' lines in a grid go on to its end.
-fn gap_in_piece(l: GapLine, parts: const GapPart[:], lo: f64, hi: f64, y: f64, h: f64, some: GapPart[>..]&) -> GapLine {
+fn gap_in_piece(l: GapLine, parts: const GapPart[:], lo: f64, hi: f64, y: f64, h: f64, stack: bool, on: bool, some: GapPart[>..]&) -> GapLine {
     var line = l;
     line.at = 0;
     line.n = 0;
     let by = y - lo;
     if !l.cols {
         // A gap at a break goes away.
-        if l.a0 < lo - 0.01 || l.a1 > hi - 0.01 && l.a1 > l.a0 || l.a0 >= hi { return line; }
+        if l.a0 < lo - 0.01 || on && l.a1 > l.a0 && l.a0 < lo + 0.01 || l.a1 > hi - 0.01 && l.a1 > l.a0 || l.a0 >= hi { return line; }
         line.a0 += by;
         line.a1 += by;
         for i in l.at..l.at + l.n { some.push(parts[i]); }
@@ -634,8 +663,9 @@ fn gap_in_piece(l: GapLine, parts: const GapPart[:], lo: f64, hi: f64, y: f64, h
         var p = parts[i];
         if p.b1 <= lo + 0.01 || p.b0 >= hi - 0.01 { continue; }
         let to_break = h > 0.0 && p.shown && i + 1 < l.at + l.n && p.b1 < hi - 0.01 && parts[i + 1].b0 >= hi - 0.01;
-        p.b0 = max(p.b0, lo) + by;
-        p.b1 = if to_break { max(p.b1 + by, y + h) } else { min(p.b1, hi) + by };
+        p.b0 = (if on && some.len == 0 && i > l.at { lo } else { max(p.b0, lo) }) + by;
+        let into = stack && i + 1 < l.at + l.n && parts[i + 1].b0 >= hi - 0.01; // a gap that ends the piece
+        p.b1 = if to_break { max(p.b1 + by, y + h) } else if into { hi + by } else { min(p.b1, hi) + by };
         some.push(p);
     }
     line.n = some.len;

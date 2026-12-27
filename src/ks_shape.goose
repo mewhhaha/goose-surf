@@ -307,7 +307,13 @@ fn half_kind(es: Es&, face: i64, c: i64, upright: bool, centred: bool, chinese: 
     if c < 0x3001 { return 0; }
     // A font can have its stops in the corner or in the middle.
     if c == 0x3001 || c == 0x3002 || c == 0xFF0C || c == 0xFF0E { return if centred { HK_MIDDLE } else { ink_half(es, face, c) }; }
-    if c == 0xFF1A || c == 0xFF1B { return if upright { 0 } else { ink_half(es, face, c) }; }
+    if c == 0xFF1A || c == 0xFF1B {
+        if !upright { return ink_half(es, face, c); }
+        // One that lies on its side in a vertical line has its ink in the middle.
+        let g = glyph_swap(es, face, face_gid(es, face, c));
+        let turned, _own = vertical_glyph(es, face, g, c, 0);
+        return if !chinese && turned != g { HK_MIDDLE } else { 0 };
+    }
     return wide_kind(c);
 }
 fn ink_half(es: Es&, face: i64, c: i64) -> i64 {

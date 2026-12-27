@@ -112,15 +112,7 @@ fn show_realm(es: Es&, r: i64) {
 // A parent can resize its iframe and synchronously read the child's
 // layout in the same task, before the next host frameSize message. Only
 // lay out embedding documents that changed since the preceding read.
-// Does frame element n ask for a dark document? One that says nothing leaves
-// it to the user.
-fn frame_dark(es: Es&, n: i64) -> bool {
-    let st = es.nodes[n].style;
-    if st < 0 { return es.dark; }
-    let v = sv(es, st, X_COLOR_SCHEME);
-    if v.k == CV_KW && v.s == W_NORMAL && es.page_night == 0 { return es.dark; }
-    return s_night(es, st);
-}
+fn frame_dark(es: Es&, n: i64) -> bool { return picture_night(es, es.nodes[n].style); }
 recursive fn sync_frame_layout(es: Es&, r: i64) {
     if r <= 0 || es.realms[r].gone || es.realms[r].retired || es.realms[r].layout_off { return; }
     let n = es.realms[r].frame_owner;
@@ -308,7 +300,7 @@ fn font_from(es: Es&, t: i64) -> i64 {
 }
 // Whether what a native answers depends on the document shown.
 fn about_document(id: i64) -> bool {
-    return (id >= 1684 && id <= 1695 || id == 1674 || id == 1675 || id == 1677 || id == 1678 || id >= 1656 && id <= 1668) || (id >= 1450 && id <= 1461) || (id >= 1475 && id <= 1479) || (id >= 1423 && id <= 1425) || id == 1435 || id == 1436 || (id >= 1444 && id <= 1448) || id == 1485 || id == 1495 || id == 1525 || id == 1526 || id == 1527 || id == 1529 || id == 1515 || id == 1565 || id == 1567 || id == 1572 || id == 1575 || id == 1603 || id == 1609 || id == 1618 || id == 1619 || id == 1620 || id == 1622 || id == 1656;
+    return (id >= 1684 && id <= 1695 || id == 1674 || id == 1675 || id == 1677 || id == 1678 || id >= 1656 && id <= 1668) || (id >= 1450 && id <= 1461) || (id >= 1475 && id <= 1479) || (id >= 1423 && id <= 1425) || id == 1435 || id == 1436 || (id >= 1444 && id <= 1448) || id == 1485 || id == 1495 || id == 1525 || id == 1526 || id == 1527 || id == 1529 || id == 1515 || id == 1565 || id == 1567 || id == 1572 || id == 1575 || id == 1603 || id == 1609 || id == 1618 || id == 1619 || id == 1620 || id == 1622 || id == 1656 || id == 1702;
 }
 var html_proto_gen: i64 = 0;
 var html_proto_count: i64 = -1;
@@ -801,6 +793,7 @@ fn web_init(es: Es&) {
     web_fn(es, o, "runPicture", 1699);
     web_fn(es, o, "scrollStates", 1700);
     web_fn(es, o, "scrolled", 1701);
+    web_fn(es, o, "anchorShift", 1702);
     web_fn(es, o, "byId", 1689);
     web_fn(es, o, "media", 1457);
     web_fn(es, o, "motion", 1476);
@@ -2881,6 +2874,11 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         es.node_ext[x].mark = mark as! i8;
         touch_shown(es);
         return v_bool(true), true;
+    }
+    if id == 1702 { 
+        let n = node_of(es, a0);
+        if n >= 0 { return anchor_px_last(es, n, a1), true; }
+        return anchor_shift(es, a0.k != VK_UNDEF), true;
     }
     if id >= 1690 && id <= 1693 || id == 1700 || id == 1701 { return native_snap(es, id, a0, a1, arg(es, ab, argc, 2), arg(es, ab, argc, 3), arg(es, ab, argc, 4)), true; }
     if id == 1695 { // mediaLook(element, time, length, flags)

@@ -568,7 +568,7 @@ text-orientation ~ mixed | upright | sideways | sideways-right ~ mixed ~ i
 text-overflow ~ [ clip | ellipsis | <string> ]{1,2} ~ clip
 text-rendering ~ auto | optimizeSpeed | optimizeLegibility | geometricPrecision ~ auto ~ i
 text-shadow ~ none | <text-shadow-one># ~ none ~ i
-text-size-adjust ~ none | auto | <percentage [0,∞]> ~ auto ~ i
+text-size-adjust ~ <size-adjust> ~ auto ~ i
 text-spacing-trim ~ normal | space-all | space-first | trim-start | trim-both | trim-all | auto ~ normal ~ i
 text-transform ~ none | [ capitalize | uppercase | lowercase ] || full-width || full-size-kana | math-auto ~ none ~ i
 text-underline-offset ~ auto | <lp> ~ auto ~ i
@@ -768,6 +768,41 @@ SERIAL.palette = ps => {
   return [`palette-mix(${parts[0].trim()}, ${a} ${CSSV.numText(p1)}%, ${b} ${CSSV.numText(p2)}%)`];
 };
 SYNTAX['dynamic-range'] = 'standard | no-limit | constrained | dynamic-range-limit-mix( [ <dynamic-range> && <percentage [0,100]> ]#{1,} )';
+// How much of each limit a mix holds, in their order, or null.
+const RANGE_LIMITS = ['standard', 'constrained', 'no-limit'];
+const rangeShares = text => {
+  text = text.trim();
+  if (RANGE_LIMITS.includes(text)) return RANGE_LIMITS.map(k => (k === text ? 1 : 0));
+  if (!text.startsWith('dynamic-range-limit-mix(')) return null;
+  const sum = [0, 0, 0];
+  let total = 0;
+  for (const part of splitList(text.slice(24, -1))) {
+    const words = splitTop(part.trim()), share = words.find(x => x.endsWith('%')), of = words.find(x => !x.endsWith('%'));
+    const inner = of && rangeShares(of), w = parseFloat(share);
+    if (!inner || !(w >= 0)) return null;
+    total += w;
+    inner.forEach((x, i) => { sum[i] += x * w; });
+  }
+  return total > 0 ? sum.map(x => x / total) : null;
+};
+const rangeText = shares => {
+  const l = shares.map((x, i) => [RANGE_LIMITS[i], Math.round(x * 1e8) / 1e6]).filter(x => x[1] > 0);
+  return l.length === 1 ? l[0][0] : `dynamic-range-limit-mix(${l.map(([k, x]) => `${k} ${CSSV.numText(x)}%`).join(', ')})`;
+};
+SERIAL['dynamic-range'] = ps => {
+  const s = texts(ps);
+  if (!CSSV.computed()) return s;
+  const shares = rangeShares(s.join(' '));
+  return shares ? [rangeText(shares)] : s;
+};
+const mixRange = (a, b, p) => {
+  const x = rangeShares(a), y = rangeShares(b);
+  if (!x || !y) return null;
+  p = Math.max(0, Math.min(1, p));
+  return rangeText(x.map((v, i) => v + (y[i] - v) * p));
+};
+SYNTAX['size-adjust'] = 'none | auto | <percentage [0,∞]>';
+SERIAL['size-adjust'] = ps => { const s = texts(ps); return CSSV.computed() && s[0] === 'none' ? ['100%'] : s; };
 SYNTAX['transform-origin-value'] = '[ [ left | center | right ] && [ top | center | bottom ] ] <length>? | [ left | center | right | <lp> ] [ top | center | bottom | <lp> ] <length>? | left | center | right | top | bottom | <lp>';
 SYNTAX['display-value'] = '[ block | inline | run-in ] || [ flow | flow-root | table | flex | grid | ruby | math | grid-lanes ] | [ block | inline | run-in ]? && [ flow | flow-root ]? && list-item | table-row-group | table-header-group | table-footer-group | table-row | table-cell | table-column-group | table-column | table-caption | ruby-base | ruby-text | ruby-base-container | ruby-text-container | contents | none | inline-block | inline-table | inline-flex | inline-grid | inline-grid-lanes | -webkit-box | -webkit-inline-box | -webkit-flex | -webkit-inline-flex';
 SERIAL['display-value'] = ps => {
@@ -2265,5 +2300,5 @@ const parseNow = (p, text) => {
 const customText = text => { const s = text.trim(); let d = [], q = ''; for (let i = 0; i < s.length; i++) { const c = s[i]; if (c === '\\') { i++; continue; } if (q) { if (c === q) q = ''; continue; } if (c === '"' || c === "'") q = c; else if (c === '/' && s[i + 1] === '*') { const e = s.indexOf('*/', i + 2); if (e < 0) return s + '*/'; i = e + 1; } else if (c === '(') d.push(')'); else if (c === '[') d.push(']'); else if (c === '{') d.push('}'); else if (c === ')' || c === ']' || c === '}') d.pop(); } return s + q + d.reverse().join(''); };
 const bad = T => T.some(t => t.t === '!' || (t.t === 'c' && (t.v === ';' || t.v === '!'))) || some(T, t => t.t === '!');
 
-return { PROPS, SHORTS, ALIAS, parse, parseLonghand, peekComputed, baseURL, resolveName, isProperty, initial, splitTop, splitList, splitTypedList, four, customText, substitutes, value, pathData, pathValue };
+return { PROPS, SHORTS, ALIAS, parse, parseLonghand, peekComputed, baseURL, resolveName, isProperty, initial, splitTop, splitList, splitTypedList, four, customText, substitutes, value, pathData, pathValue, mixRange };
 })();

@@ -1250,6 +1250,7 @@ const get = (el, name, pe, plain) => {
     if (p === 'border' || p === 'border-block' || p === 'border-inline') { const l = (p === 'border' ? ['top', 'right', 'bottom', 'left'] : ['start', 'end']).map(x => get(el, p === 'border' ? `border-${x}` : `${p}-${x}`, pe)); return l.every(x => x === l[0]) ? l[0] : ''; }
     const v = {};
     if (p === 'text-decoration' && get(el, 'text-decoration-color', pe, true) === 'currentcolor') v['text-decoration-color'] = 'currentcolor';
+    if (p === '-webkit-text-stroke') return `${get(el, '-webkit-text-stroke-width', pe)} ${get(el, '-webkit-text-stroke-color', pe)}`;
     if (p === 'text-emphasis') return `${get(el, 'text-emphasis-style', pe)} ${get(el, 'text-emphasis-color', pe)}`;
     return sh.text(l => (l in v ? v[l] : (v[l] = get(el, l, pe))), true);
   }

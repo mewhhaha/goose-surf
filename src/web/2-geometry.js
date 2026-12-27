@@ -90,6 +90,21 @@ const rotation = (x, y, z, degrees) => {
 const skewing = (x, y) => { const m = IDENTITY.slice(); m[4] = Math.tan(x * Math.PI / 180); m[1] = Math.tan(y * Math.PI / 180); return m; };
 
 const inverse = m => {
+  // By cofactors, which are exact for simple numbers. Elimination is for what
+  // has too large or too small a determinant.
+  const [a00, a01, a02, a03, a10, a11, a12, a13, a20, a21, a22, a23, a30, a31, a32, a33] = m;
+  const b0 = a00 * a11 - a01 * a10, b1 = a00 * a12 - a02 * a10, b2 = a00 * a13 - a03 * a10, b3 = a01 * a12 - a02 * a11, b4 = a01 * a13 - a03 * a11, b5 = a02 * a13 - a03 * a12;
+  const c0 = a20 * a31 - a21 * a30, c1 = a20 * a32 - a22 * a30, c2 = a20 * a33 - a23 * a30, c3 = a21 * a32 - a22 * a31, c4 = a21 * a33 - a23 * a31, c5 = a22 * a33 - a23 * a32;
+  const det = b0 * c5 - b1 * c4 + b2 * c3 + b3 * c2 - b4 * c1 + b5 * c0;
+  if (Math.abs(det) > 1e-30) {
+    const exact = [
+      a11 * c5 - a12 * c4 + a13 * c3, a02 * c4 - a01 * c5 - a03 * c3, a31 * b5 - a32 * b4 + a33 * b3, a22 * b4 - a21 * b5 - a23 * b3,
+      a12 * c2 - a10 * c5 - a13 * c1, a00 * c5 - a02 * c2 + a03 * c1, a32 * b2 - a30 * b5 - a33 * b1, a20 * b5 - a22 * b2 + a23 * b1,
+      a10 * c4 - a11 * c2 + a13 * c0, a01 * c2 - a00 * c4 - a03 * c0, a30 * b4 - a31 * b2 + a33 * b0, a21 * b2 - a20 * b4 - a23 * b0,
+      a11 * c1 - a10 * c3 - a12 * c0, a00 * c3 - a01 * c1 + a02 * c0, a31 * b1 - a30 * b3 - a32 * b0, a20 * b3 - a21 * b1 + a22 * b0,
+    ].map(x => x / det + 0);
+    if (exact.every(Number.isFinite)) return exact;
+  }
   const a = [], n = 4;
   for (let r = 0; r < n; r++) a.push([m[r], m[4 + r], m[8 + r], m[12 + r], r === 0 ? 1 : 0, r === 1 ? 1 : 0, r === 2 ? 1 : 0, r === 3 ? 1 : 0]);
   for (let c = 0; c < n; c++) {

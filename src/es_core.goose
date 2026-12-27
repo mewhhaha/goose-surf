@@ -894,6 +894,7 @@ struct ColUnit {
     avoid_before: bool = false, avoid_after: bool = false, column_top: bool = false, column_bottom: bool = false,
     forced: bool, row_start: bool = false, soft: bool, collapsed: bool = false, whole: bool = false,
     independent: bool = false, // counts toward balancing but does not advance following flex items
+    bridge: bool = false, // a row of a grid with an item that goes through the gap before it
     monolith: bool = false, fit_end: f32 = 0.0, table: i32 = -1, clip_end: f32 = -1.0, widow_line: i32 = -1, before: i32 = 0, after: i32 = 0,
     lines: i32 = 0, first_line: i32 = -1 // lines that are only kept together if nothing worse comes of it
 }
@@ -904,6 +905,8 @@ struct ColCut {
     before_clip: i32 = -1, // no clipping fragment of this ancestor in this column
     forced: bool = false,
     at: f64, start: f64, trim: f64 = 0.0, whole_end: f64 = 0.0,
+    pull: f64 = 0.0, // the rest of a gap between rows, that the first row here takes
+    held: i32 = -1, // the grid in that one for which the gap goes away as usual
     head: f64 = 0.0, foot: f64 = 0.0, // repeated sections reserved in this column
     clone_head: f64 = 0.0, clone_foot: f64 = 0.0 // the part of those that boxes with cloned decorations take
 }
@@ -916,7 +919,7 @@ struct ColRun {
     in_rows: bool = false,  // its rows end where the outer columns do
 }
 // A piece of a box, from its corner: what is `off` down of the `all` there is.
-struct Slice { x: f64 = 0.0, y: f64 = 0.0, w: f64 = 0.0, h: f64 = 0.0, off: f64 = 0.0, all: f64 = 0.0, columns: i32 = -1, before_clip: i32 = -1, whole: bool = false } // whole: with borders and padding of its own
+struct Slice { x: f64 = 0.0, y: f64 = 0.0, w: f64 = 0.0, h: f64 = 0.0, off: f64 = 0.0, all: f64 = 0.0, columns: i32 = -1, before_clip: i32 = -1, whole: bool = false, past: f64 = 0.0 } // past: how far its contents start after off, in a box that ended before // whole: with borders and padding of its own
 // A box that repeats its borders and padding in each column.
 struct ColClone { unit: i64, up: i64, y0: f64, y1: f64, before: f64, after: f64, sum_before: f64 = 0.0, sum_after: f64 = 0.0 }
 struct RubyLine {
@@ -1041,6 +1044,7 @@ struct Anchoring {
 }
 // What an anchor gave box c while boxes were being placed: a rectangle, or
 // with a clip whether it is out of sight.
+struct AnchorPx { key: i64, now: f64, was: f64 = 0.0, known: bool = false, pass: i64 }
 struct AnchorUse { ab: i64, c: i64, cb: i64 = -1, tf: i64 = -1, clip: i64 = -1, gone: bool = false, live: Rect = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, x: f64 = 0.0, y: f64 = 0.0 }
 // A transformed box: its matrix (page coordinates to its parent's), the clip
 // it is seen through, and the transformed box around it.
@@ -1681,6 +1685,10 @@ root struct Es {
     anchor_last: dictionary<i64, i64> = dictionary<i64, i64> {}, // name -> its last entry
     anchor_names_kept: bool = false,  // boxes are being placed, so the list stays right
     anchor_names_listed: bool = false,
+    anchor_px: AnchorPx[>..] = [],    // what anchors gave the properties of elements that may have transitions
+    anchor_px_at: dictionary<i64, i64> = dictionary<i64, i64> {}, // node * 4096 + property -> its place there
+    anchor_pass: i64 = 0,
+    anchor_root: i64 = -1,    // the tree that the anchor() being worked out was written for
     doc_sy: f64 = 0.0,
     anchors: ScrollAnchor[>..] = [],
     snaps: SnapState[>..] = [],
@@ -2036,6 +2044,8 @@ root struct Es {
     node_svg: dictionary<i64, i64> = dictionary<i64, i64> {}, // the SVG an <img> shows
     node_svg_frag: dictionary<i64, i64> = dictionary<i64, i64> {},
     svg_view_node: i64 = -1,
+    svg_target: i64 = -1,                                     // what `:target` is in the SVG image being drawn
+    svg_looks: dictionary<i64, i64> = dictionary<i64, i64> {}, // SVG images styled for a target or another colour scheme
     border_shaped: bool = false, // has any style had a border-shape?
     svg_patterns: i64[>..] = [],
     svg_context: i64 = -1,

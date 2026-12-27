@@ -2408,6 +2408,7 @@ const parse = () => {
         settleParsed();
         K.times.domInteractive = K.now();
         setReady('interactive');
+        K.fontsParsed();
       }
       while (parser.deferred.length) {
         if (!parser.deferred[0].run || K.sheets > 0) return;

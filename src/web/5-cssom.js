@@ -517,6 +517,14 @@ const statements = (text, each) => {
     if (each(head, body, s, Math.min(i, n)) === false) return;
   }
 };
+// A backslash that ends a sheet stands for a character, but not in a string.
+const escapedEnd = text => {
+  if (!/(?:^|[^\\])(?:\\\\)*\\$/.test(text)) return text;
+  const rest = text.replace(/\/\*[^]*?\*\/|"(?:[^"\\\n]|\\[^])*"|'(?:[^'\\\n]|\\[^])*'/g, ' ');
+  if (/["']/.test(rest)) return text.slice(0, -1);
+  if (rest.includes('/*')) return text;
+  return text.slice(0, -1) + '\ufffd' + (/url\([^()"'\s]*$/i.test(rest) ? ')' : '');
+};
 const rulesFrom = (text, parent, sheet) => { const out = []; statements(text, (head, body) => { const r = makeRule(head, body, parent, sheet, out); if (r) out.push(r); }); return out; };
 // One rule of the text, or null.
 const oneRule = (text, parent, sheet) => {
@@ -873,7 +881,10 @@ const makeRule = (head, body, parent, sheet, before) => {
   const base = { parent: parent || null, sheet };
   if (head[0] !== '@') {
     if (body === null || parent instanceof CSSPageRule || (parent && inFunction(parent))) return null;
-    const styled = parent && inStyle(parent), sel = SELECT.text(head, { nested: !!styled, under: under(parent), ns: namespaces(sheet || parent) });
+    const styled = parent && inStyle(parent);
+    // What starts like the custom property `--x:` is no rule.
+    if (!styled && /^--(?:[-\w\x80-\uffff]|\\[^\n])*\s*:/.test(head)) return null;
+    const sel = SELECT.text(head, { nested: !!styled, under: under(parent), ns: namespaces(sheet || parent) });
     if (sel === null) return null;
     const r = newRule(CSSStyleRule, { ...base, type: 1, sel, text() { return this.sel + styleText2(this); } });
     nestedBody(r, body, true);
@@ -1298,7 +1309,7 @@ const sheetRules = s => {
   const d = s[SH];
   if (d.disabled && d.rules) return d.rules;
   const src = sheetSource(s);
-  if (d.rules === null || src !== d.src) { d.src = src; d.rules = []; statements(src, (head, body) => { const r = makeRule(head, body, null, s, d.rules); if (r) d.rules.push(r); }); }
+  if (d.rules === null || src !== d.src) { d.src = src; d.rules = []; statements(src.endsWith('\\') ? escapedEnd(src) : src, (head, body) => { const r = makeRule(head, body, null, s, d.rules); if (r) d.rules.push(r); }); }
   return d.rules;
 };
 const writeSheet = (s, text) => {

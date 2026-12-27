@@ -342,7 +342,7 @@ fn svg_glyphs(es: Es&, n: i64, lines: i64) {
         var pen = 0.0;
         while i < hi {
             let shown, orig, used, code = next_glyph(es, face, at, end, orient <= 0 && gap == 0.0);
-            let g, upright = vertical_glyph(es, shown, orig, code, orient);
+            let g, upright = vertical_glyph(es, shown, orig, code, orient, at);
             let ending = min(at + used, end);
             var c = es.schars[i];
             let sx, sy = mark_shift(es, spot, if upright { -1 } else { shown }, g, code, pen, size / es.faces[shown].upem);

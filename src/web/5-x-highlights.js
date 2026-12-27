@@ -28,8 +28,10 @@
     set priority(p) { this[INFO].priority = +p | 0; }
     get type() { return this[INFO].type; }
     set type(t) {
+      const info = this[INFO];
+      if (!info) throw new TypeError('Illegal invocation');
       t = str(t);
-      if (t === 'highlight' || t === 'spelling-error' || t === 'grammar-error') this[INFO].type = t;
+      if (t === 'highlight' || t === 'spelling-error' || t === 'grammar-error') info.type = t;
     }
     get size() { return sets.size(this[ITEMS]); }
     has(r) { return sets.has(this[ITEMS], asRange(r)); }

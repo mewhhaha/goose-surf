@@ -1003,8 +1003,9 @@ K.enterWorker = o => {
   delete G.CSSNumericValue.parse;
   delete G.CSSStyleValue.parse;
   delete G.CSSStyleValue.parseAll;
+  if (G.FontFaceSet) Object.defineProperty(G, 'fonts', Object.getOwnPropertyDescriptor({ get fonts() { return pageFonts(); } }, 'fonts'));
   delete G.FetchLaterResult; delete G.fetchLater;
-  delete G.DOMRectList; delete G.WebKitCSSMatrix; if (G.DOMMatrix) delete G.DOMMatrix.prototype.setMatrixValue;
+  delete G.DOMRectList; delete G.WebKitCSSMatrix; if (G.DOMMatrix) { delete G.DOMMatrix.prototype.setMatrixValue; delete G.DOMMatrixReadOnly.prototype.toString; }
   for (const k of Object.getOwnPropertyNames(G)) {
     if (k === 'CSSStyleValue') continue;
     if (/^(HTML|SVG|MathML|CSSStyle|CSS[A-Z].*Rule$|TextTrack)|^(Element|Document|DocumentFragment|Node|Text|Comment|Attr|ShadowRoot|NodeList|MutationObserver|DOMParser|XMLSerializer|Range|Selection)$/.test(k)) delete G[k];

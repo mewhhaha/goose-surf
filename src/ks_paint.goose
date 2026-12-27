@@ -1171,7 +1171,7 @@ fn draw_emphasis(es: Es&, st: i64, box: i64, lo: i64, n: i64, x: f64, y: f64, co
         var start = pen;
         while i < stop {
             let shown, orig, used, c = next_glyph(es, face, i, end, false);
-            let g, upright = vertical_glyph(es, shown, orig, c, orient);
+            let g, upright = vertical_glyph(es, shown, orig, c, orient, i);
             if !upright && prev >= 0 && pf == shown { pen += pair_px(es, shown, prev, g, fs); }
             pf = shown;
             prev = if upright { -1 } else { g };
@@ -1443,8 +1443,8 @@ recursive fn draw_glyph_run(es: Es&, st: i64, lo: i64, n: i64, x: f64, y: f64, c
     var i: i64 = 0;
     while i < n {
         let shown, orig, used, c = next_glyph(es, face, lo + i, lo + n, orient <= 0 && sp == 0.0);
+        let g, upright = vertical_glyph(es, shown, orig, c, orient, lo + i);
         i += used;
-        let g, upright = vertical_glyph(es, shown, orig, c, orient);
         if !upright && prev >= 0 && pf == shown { pen += pair_px(es, shown, prev, g, fs); }
         if !is_unseen(c) { prev = if upright { -1 } else { g }; pf = shown; }
         var by = base;
@@ -5211,7 +5211,7 @@ fn draw_drawing(es: Es&, b: i64, n: i64) {
     let y0 = max(es.cy0, r0(dev_y(es, y - edge[0])) as! i64);
     let x1 = min(es.cx1, r0(dev_x(es, x + cw + edge[1])) as! i64);
     let y1 = min(es.cy1, r0(dev_y(es, y + ch + edge[2])) as! i64);
-    svg_tile(es, n, pw, ph, tw * es.p_s, th * es.p_s, st_zoom(es, q.st));
+    svg_tile(es, n, pw, ph, tw * es.p_s, th * es.p_s, st_zoom(es, q.st), -1, 0.0, 0.0, q.st);
     let z = es.p_s;
     let outer = box_shape(es, b, q.ax, q.ay, q.w, q.h);
     let cut = shape_inset(outer, 0.0, r0((lb_bt(es, q) + lb_pt(es, q) - edge[0]) * z), r0((lb_br(es, q) + lb_pr(es, q) - edge[1]) * z), r0((lb_bb(es, q) + lb_pb(es, q) - edge[2]) * z), r0((lb_bl(es, q) + lb_pl(es, q) - edge[3]) * z));

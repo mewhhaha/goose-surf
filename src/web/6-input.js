@@ -2505,7 +2505,16 @@ const scrollFrom = (t, dx, dy, gesture, part, way = SNAP_TO, by = true) => {
   const group = part && ($.partInfo(part)[3] || part), beside = group && $.parent(group);
   for (const n of group ? [group, ...(flatUp(beside) ? chain(flatUp(beside)) : [beside])] : openPickers.size ? pickerChain(t) : chain(t)) {
     const root = n === document.documentElement, m = $.metrics(n);
-    if (!root && (n === document.body && !ownScroll(n) || !/auto|scroll/.test($.style(n, 'overflow-y') + $.style(n, 'overflow-x')))) continue;
+    if (!root && (n === document.body && !ownScroll(n) || !/auto|scroll/.test($.style(n, 'overflow-y') + $.style(n, 'overflow-x')))) {
+      // A hidden overflow can't be scrolled this way, but can still end it.
+      if (!root && n !== document.body && $.style(n, 'overflow-x') === 'hidden' && $.style(n, 'overflow-y') === 'hidden') {
+        const css = getComputedStyle(n);
+        if (/^(none|contain)$/.test(css.overscrollBehaviorX)) dx = 0;
+        if (/^(none|contain)$/.test(css.overscrollBehaviorY)) dy = 0;
+        if (!dx && !dy) return;
+      }
+      continue;
+    }
     if (root && visual.scale > 1) {
       const [vw, vh] = $.viewport(true);
       const maxX = Math.max(0, vw - vw / visual.scale), maxY = Math.max(0, vh - vh / visual.scale);
@@ -2524,10 +2533,12 @@ const scrollFrom = (t, dx, dy, gesture, part, way = SNAP_TO, by = true) => {
     const down = root ? vp()[3] : m[6], right = root ? vp()[2] : m[7], tall = root ? vp()[1] : m[1], wide = root ? vp()[0] : m[0];
     const x0 = m[10] || 0, y0 = m[11] || 0;
     const y = dy > 0 ? down - y0 + tall < m[5] - 1 : dy < 0 && down > y0, x = dx > 0 ? right - x0 + wide < m[4] - 1 : dx < 0 && right > x0;
-    if (!x && !y && !(root && !K.inFrame)) {
+    const handX = root || !/hidden|clip/.test($.style(n, 'overflow-x')), handY = root || !/hidden|clip/.test($.style(n, 'overflow-y'));
+    if (!(x && handX) && !(y && handY) && !(root && !K.inFrame)) {
       const css = getComputedStyle(n);
-      if (/^(none|contain)$/.test(css.overscrollBehaviorX)) dx = 0;
-      if (/^(none|contain)$/.test(css.overscrollBehaviorY)) dy = 0;
+      // An axis that can't be scrolled by hand has no end to reach.
+      if (handX && /^(none|contain)$/.test(css.overscrollBehaviorX)) dx = 0;
+      if (handY && /^(none|contain)$/.test(css.overscrollBehaviorY)) dy = 0;
       if (!dx && !dy) return;
       continue;
     }
@@ -2536,7 +2547,7 @@ const scrollFrom = (t, dx, dy, gesture, part, way = SNAP_TO, by = true) => {
     const how = way === SNAP_STEP && $.hasScrollSnap() && $.style(n, 'scroll-snap-type') !== 'none' ? 'smooth' : 'instant';
     if (root) K.scroll(document, vp()[2] + dx, vp()[3] + dy,gesture,how,way,axes,by);
     else {
-      K.scroll(n, m[7] + dx, m[6] + dy,gesture,how,way,axes,by);
+      K.scroll(n, m[7] + (handX ? dx : 0), m[6] + (handY ? dy : 0),gesture,how,way,axes,by);
       // It did move, though it snaps back to where it was.
       if (!gesture && !scrollMotions.has(n)) scrollNotice(n);
     }
@@ -2741,11 +2752,15 @@ K.touch = p => {
       const q = {t,x:pt.x,y:pt.y,moved:false,panX:true,panY:true,
         contact:contact(id,t,pt),primary:!g.multi,pointerId:g.next++};
       g.points.set(id,q);
+      // What scrolls along an axis settles that axis for what is in it.
+      let openX = true, openY = true;
       for (const n of chain(t)) {
         const action = getComputedStyle(n).touchAction;
-        if (action === 'none' || action === 'pan-y') q.panX = false;
-        if (action === 'none' || action === 'pan-x') q.panY = false;
-        if (/auto|scroll/.test($.style(n,'overflow-y') + $.style(n,'overflow-x'))) break;
+        if (openX && (action === 'none' || action === 'pan-y')) q.panX = false;
+        if (openY && (action === 'none' || action === 'pan-x')) q.panY = false;
+        if (/auto|scroll/.test($.style(n,'overflow-x'))) openX = false;
+        if (/auto|scroll/.test($.style(n,'overflow-y'))) openY = false;
+        if (!openX && !openY) break;
       }
       touchPointer(q,'pointerdown');
       if (q.primary) lightDown(pointers.get(q.pointerId)?.next || t,pt);

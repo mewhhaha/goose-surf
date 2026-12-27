@@ -3522,6 +3522,41 @@ fn css_at_name(es: const Es&, p: i64, hi: i64) -> bool {
     if c0 == '-' { return c1 == '-' || is_css_ident_start(c1); }
     return is_css_ident_start(c0) && !(c0 == '\\' && is_css_nl(c1));
 }
+// Does a rule in [p, hi) start like the custom property `--x:`? Then it isn't one.
+fn css_like_custom(es: const Es&, p: i64, hi: i64) -> bool {
+    if p + 1 >= hi || es.units[p] as i64 != '-' || es.units[p + 1] as i64 != '-' { return false; }
+    var i = p + 2;
+    while i < hi && is_css_ident(es.units[i] as i64) { i += if es.units[i] as i64 == 92 { 2 } else { 1 }; }
+    i = css_skip(es, i, hi);
+    return i < hi && es.units[i] as i64 == ':';
+}
+// Where the text up to `at` ends without a comment that closes there.
+fn css_comment_end(es: const Es&, lo: i64, at: i64) -> i64 {
+    var end = at;
+    loop {
+        if end - lo < 4 || es.units[end - 1] as i64 != '/' || es.units[end - 2] as i64 != '*' { return end; }
+        var i = lo;
+        var from = end;
+        while i < end {
+            let c = es.units[i] as i64;
+            if c == 92 { i += 2; continue; }
+            if c == '"' || c == 39 { i = css_string_end(es, i, end); continue; }
+            if c == '/' && i + 1 < end && es.units[i + 1] as i64 == '*' {
+                from = i;
+                i += 2;
+                while i + 1 < end && !(es.units[i] as i64 == '*' && es.units[i + 1] as i64 == '/') { i += 1; }
+                i += 2;
+                if i < end { from = end; }
+                continue;
+            }
+            i += 1;
+        }
+        // The one that keeps two substituted tokens apart stays.
+        if from == end || end - from == 4 { return end; }
+        end = from;
+    }
+    return end;
+}
 // media: string of the enclosing conditions, or -1; parent: -1 for a whole
 // sheet, where a stray `;` or `}` belongs to the next rule, -2 for a block.
 recursive fn css_rules(es: Es&, lo: i64, hi: i64, media: i64, layer: i64, parent: i64) {
@@ -3542,8 +3577,9 @@ recursive fn css_rules(es: Es&, lo: i64, hi: i64, media: i64, layer: i64, parent
         let e = css_scan(es, b + 1, hi, '}', -1, -1);
         // what ends an imported sheet that is part of this one
         if c == ';' && b == p + 1 { p = e + 1; continue; }
-        let sel = traced_atom(es, es.units[p..b]);
         es.sel_ns_open = false;
+        if css_like_custom(es, p, b) { p = e + 1; continue; }
+        let sel = traced_atom(es, es.units[p..b]);
         css_style_rule(es, sel, b + 1, e, media, layer, -1);
         p = e + 1;
     }
@@ -3582,6 +3618,9 @@ fn css_namespace(es: Es&, lo: i64, hi: i64) {
     else if str_eq_ascii(es, uri, "http://www.w3.org/2000/svg") { ns = 1; }
     else if str_eq_ascii(es, uri, "http://www.w3.org/1998/Math/MathML") { ns = 2; }
     else if es.strs[uri].len == 0 { ns = 3; }
+    else if str_eq_ascii(es, uri, "http://www.w3.org/1999/xlink") { ns = 4; }
+    else if str_eq_ascii(es, uri, "http://www.w3.org/XML/1998/namespace") { ns = 5; }
+    else if str_eq_ascii(es, uri, "http://www.w3.org/2000/xmlns/") { ns = 6; }
     else { ns = ns_index(es, uri); }
     if prefix < 0 { es.sel_ns_any = ns; }
     else { es.sel_ns.push(prefix); es.sel_ns.push(ns); }
@@ -10402,8 +10441,8 @@ fn style_longhand(es: Es&, st: i64, d0: i64, d: CssDecl) {
         es.col_any = true;
         return;
     }
-    if p == X_ANIMATION_NAME && es.cur_root >= 0 {
-        // the name means the @keyframes that the tree of this rule sees
+    if es.cur_root >= 0 && (p == X_ANIMATION_NAME || d.v.k == CV_ANCHOR) {
+        // the name means the @keyframes or anchors that the tree of this rule sees
         var v = d.v;
         v.a = es.cur_root as f64 + 1.0;
         style_set(es, st, p, v);
@@ -11692,14 +11731,18 @@ recursive fn css_subst(es: Es&, text: i64, vars: i64, known: bool) -> i64 {
         let u0 = es.units.len;
         for k in st.start..at { es.units.push(es.units[k]); }
         // tokens must not run together
-        if at > st.start && is_css_ident(es.units[at - 1] as i64) { units_ascii(es, "/**/"); }
+        let before = css_comment_end(es, st.start, at);
+        if before < at { es.units.resize(es.units.len - (at - before)); }
+        if before > st.start && is_css_ident(es.units[before - 1] as i64) { units_ascii(es, "/**/"); }
         let n0 = es.units.len - u0;
         if val >= 0 { units_add(es, val); from = es.units.len - u0; }
         else if sp.pos < close && es.units[sp.pos] as i64 == ',' { for k in css_skip(es, sp.pos + 1, close)..close { es.units.push(es.units[k]); } from = n0; }
         else { es.units.resize(u0); return -1; }
         if close + 1 < hi {
             let c = es.units[close + 1] as i64;
-            if is_css_ident(c) || c == '%' || c == '.' { units_ascii(es, "/**/"); }
+            let last = es.units[es.units.len - 1] as i64;
+            let quoted = es.units.len - u0 > 1 && (last == '"' || last == 39) && es.units[es.units.len - 2] as i64 != 92;
+            if !quoted && (is_css_ident(c) || c == '%' || c == '.') { units_ascii(es, "/**/"); }
             for k in (close + 1)..hi { es.units.push(es.units[k]); }
         }
         cur = str_from_tail(es, u0);
