@@ -269,6 +269,7 @@ const frameMargins = n => [wholeAttr(n, 'marginwidth'), wholeAttr(n, 'marginheig
 const ownSandbox = n => { const t = $.name(n) === 'iframe' ? $.attr(n, 'sandbox') : null; return t === null ? null : lc(t).split(/[ \t\n\f\r]+/).filter(w => w.startsWith('allow-')); };
 const sandboxed = n => { const own = ownSandbox(n); return own && K.sandbox ? own.filter(w => K.sandbox.includes(w)) : own || K.sandbox; };
 K.sandboxChanged = n => { const key = K.frameKey(n); if (key) $.post('frameSandbox', JSON.stringify({ key, sandbox: ownSandbox(n) })); };
+K.cspChanged = n => { const key = K.frameKey(n); if (key) $.post('frameCSP', JSON.stringify({ key, csp: $.attr(n, 'csp') })); };
 K.allowChanged = n => { const key = K.frameKey(n); if (key) $.post('frameAllow', JSON.stringify({ key, allow: $.attr(n, 'allow') })); };
 K.findFrameWindow = id => {
   if (!id) return null;
@@ -329,7 +330,7 @@ const loadFrame = (n, url, html, o, quiet) => {
   const blank = first && !o?.object && f.place && html === null && isBlank(url);
   if (blank) f.blank = url;
   if (!blank && !f.loading && !quiet) { f.loading = true; K.pending++; }
-  $.post('frame', JSON.stringify({ sandbox: ownSandbox(n), allow: $.attr(n, 'allow'), allowfullscreen: $.attr(n, 'allowfullscreen') !== null, key, url, html, place: f.place, first, policy: elementPolicy(n), ...o, elementPolicy: elementPolicy(n), name: frameName(n), width, height, zoom, hidden, margins: f.margins = frameMargins(n) }));
+  $.post('frame', JSON.stringify({ sandbox: ownSandbox(n), csp: $.name(n) === 'iframe' ? $.attr(n, 'csp') ?? undefined : undefined, allow: $.attr(n, 'allow'), allowfullscreen: $.attr(n, 'allowfullscreen') !== null, key, url, html, place: f.place, first, policy: elementPolicy(n), ...o, elementPolicy: elementPolicy(n), name: frameName(n), width, height, zoom, hidden, margins: f.margins = frameMargins(n) }));
   if (blank && !quiet) fireSimple(n, 'load');
 };
 // Frames with loading=lazy, which load once they are near what is shown.
@@ -721,7 +722,7 @@ K.hasFrames = () => frames.size > 0;
 K.hasSightFrames = () => sightWanted.size > 0;
 const forHost = {
   // May the frame show the URL, or the form's answer come from there?
-  frameAllowed: ({ key, url, asked }) => !policies.length || mayLoad('frame', url, K.frameElement(key), { asked }),
+  frameAllowed: ({ key, url, asked, object }) => !policies.length || mayLoad(object ? 'object' : 'frame', url, K.frameElement(key), { asked }),
   formAllowed: ({ url, asked }) => !policies.length || mayLoad('form-action', url, null, { asked }),
   pageSwap: data => K.swap(data),
   moveHistory: ({delta,...options}) => K.traverse(delta,options),

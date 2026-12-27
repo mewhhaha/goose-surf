@@ -6,7 +6,7 @@ import { displayable, isMedia, refererFor } from './network.mjs';
 import { Worker, SharedWorkers } from './worker.mjs';
 import { ServiceWorkers } from './service-worker.mjs';
 import { answer, decodeAs, documentEncoding, streamDecoder } from './encoding.mjs';
-import { ancestorsAllowed } from './policy.mjs';
+import { ancestorsRefuse, ancestorReport, policyCovers, requiredPolicy, letsBeHeld } from './policy.mjs';
 import { Sockets } from './socket.mjs';
 import { basename } from 'node:path';
 import { isBlank, newId, now, safeDecode } from './common.mjs';
@@ -446,7 +446,7 @@ export class Frame {
         page.emit('Page', 'Page.frameRequestedNavigation', { frameId: this.id, reason: 'reload', url: this.url, disposition: 'currentTab' });
         this.#soon(() => this.reload(false, true));
         break;
-      case 'policies': this.policies = data.list; this.framePolicy = data.frames; this.formPolicy = data.forms; break;
+      case 'policies': this.policies = data.list; this.framePolicy = data.frames; this.formPolicy = data.forms; this.objectPolicy = data.objects; break;
       case 'watchSwap': this.watchSwap = true; break;
       case 'swapped': this.#swapped?.(data.text); break;
       case 'windowName': this.windowName = data.name; break;
@@ -506,6 +506,7 @@ export class Frame {
         }
         break;
       }
+      case 'frameCSP': { const c = this.children.get(data.key); if (c) c.cspAttr = data.csp; break; }
       case 'frameSandbox': { const c = this.children.get(data.key); if (c) { c.ownSandbox = data.sandbox; c.flags = bothAllow(this.sandbox, data.sandbox); } break; }
       case 'frameAllow': { const c = this.children.get(data.key); if (c) c.allowAttr = data.allow; break; }
       case 'frameIntrinsic':
@@ -701,7 +702,7 @@ export class Frame {
     if (other.main && (this.allows('top-navigation') || (userActivation && this.allows('top-navigation-by-user-activation')))) return true;
     return false;
   }
-  #frame({ elementPolicy, key, url, html, place, first, uncommitted, fromInitial, replace, object, name, width, height, zoom, hidden, margins, sandbox, allow, allowfullscreen, mime, method, body, contentType, from, policy, byScript, refused, form }) {
+  #frame({ elementPolicy, key, url, html, csp, place, first, uncommitted, fromInitial, replace, object, name, width, height, zoom, hidden, margins, sandbox, allow, allowfullscreen, mime, method, body, contentType, from, policy, byScript, refused, form }) {
     let child = this.children.get(key), old;
     if (!child) {
       child = new Frame(this.page, { parent: this, key, name, place });
@@ -717,6 +718,7 @@ export class Frame {
     }
     if (object) child.object = true;
     child.elementPolicy = elementPolicy;
+    child.cspAttr = csp;
     replace ||= !!child.history[child.at]?.initial;
     if (width !== undefined) child.size = { width, height, zoom, hidden, margins };
     if (sandbox !== undefined) { child.ownSandbox = sandbox; child.flags = bothAllow(this.sandbox, sandbox); }
@@ -760,8 +762,12 @@ export class Frame {
     // a URL of its own knows what one of another origin would.
     const {site, referrerPolicy, policies} = this.parent;
     referrer ??= keep ? site : /^https?:/.test(site) ? refererFor(referrerPolicy, site, new URL(url)) : null;
-    this.commit({ url, html, mime, loaderId: newId(), replace: replace || !this.base, referrer, policy: referrerPolicy, keep, uncommitted, csp: policies });
+    this.commit({ url, html, mime, loaderId: newId(), replace: replace || !this.base, referrer, policy: referrerPolicy, keep, uncommitted, ...this.#held(policies) });
   }
+  // What the page around it holds the frame's documents to, and the policies
+  // that makes for one without an address of its own.
+  #required() { return this.parent ? requiredPolicy(this.cspAttr, this.parent.required, this.parent.site) : null; }
+  #held(csp, required = this.#required()) { return { csp: required ? [...csp, { text: required, report: false }] : csp, required }; }
   resize({ width, height, zoom, hidden, margins }) {
     this.size = { width, height, zoom, hidden, margins };
     this.lastFramePng = null;
@@ -902,23 +908,28 @@ export class Frame {
       const ready = performance.now();
       this.#pendingNavigation = null;
       committed(loaderId);
-      this.commit({ url: final, html, _rawHtml: rawHtml, mime, charset, loaderId, replace, history, referrer: referer ?? (source && /^https?:/.test(source) ? refererFor(askedPolicy, source, new URL(final)) : null), csp, links, policy, refresh, lastModified, lang, permPolicy, streaming, crossed, crossOriginIsolated, originAgentCluster, gesture, status, endpoints });
+      this.commit({ url: final, html, _rawHtml: rawHtml, mime, charset, loaderId, replace, history, referrer: referer ?? (source && /^https?:/.test(source) ? refererFor(askedPolicy, source, new URL(final)) : null), csp, links, policy, refresh, lastModified, lang, permPolicy, streaming, crossed, crossOriginIsolated, originAgentCluster, gesture, status, endpoints, required });
       this.#navigationStart = start;
       this.navigationPhases = {responseMs:ready - start, commitMs:performance.now() - ready};
     };
     // The policies of the page around a frame say what it may show, and those of
     // the page that sent a form where that may go.
-    const framing = this.parent?.framePolicy && !object ? this.parent : null;
-    const refused = async (target, asked) => framing && !await framing.hook('frameAllowed', {key:this.key, url:target, asked}).catch(() => true);
-    if (framing && u.protocol !== 'about:') {
+    const framing = (object ? this.parent?.objectPolicy : this.parent?.framePolicy) ? this.parent : null;
+    const refused = async (target, asked) => framing && !await framing.hook('frameAllowed', {key:this.key, url:target, asked, object}).catch(() => true);
+    if (framing && !object && u.protocol !== 'about:') {
       this.#pendingNavigation = {id:n, browserInitiated};
       const no = await refused(u.href);
       if (n !== this.#navigation || this.#closed) return {loaderId,errorText:'net::ERR_ABORTED'};
       if (no) return stop('net::ERR_BLOCKED_BY_CSP');
     }
+    const required = this.#required(), hops = framing || form && initiator?.formPolicy ? [] : undefined;
+    let told = false;
     const formed = form && initiator?.formPolicy ? initiator : null;
     // A document without an address of its own gets the policies of who made it.
-    if (!/^(?:https?|file):$/.test(u.protocol)) csp = history !== null ? this.history[history]?.csp ?? [] : initiator?.policies ?? [];
+    if (!/^(?:https?|file):$/.test(u.protocol)) {
+      if (history !== null) csp = this.history[history]?.csp ?? [];
+      else ({csp} = this.#held(initiator?.policies ?? [], required));
+    }
     if (u.protocol === 'about:') html = '';
     else {
       this.navigationSource = source;
@@ -929,6 +940,15 @@ export class Frame {
       };
       const prepare = (r, report = false) => {
         const header = name => r.headers.filter(([k]) => k.toLowerCase() === name).map(([, v]) => v);
+        csp = /^(?:data|blob):/.test(r.url) ? csp : [...header('content-security-policy').map(text => ({text, report:false})), ...header('content-security-policy-report-only').map(text => ({text, report:true}))];
+        endpoints = header('reporting-endpoints').join();
+        const broken = this.main || page.bypassCSP ? [] : ancestorsRefuse(csp, r.url, this);
+        if (broken.length && !told) {
+          told = true;
+          // Not even the frame's own cookies go along when it isn't its site that is told.
+          for (const p of broken) for (const {to, type, body} of ancestorReport(p, r.url, r.status, endpoints))
+            page.network.load(this, { kind:'cspreport', url:to, method:'POST', headers:[['content-type', type]], body:Buffer.from(JSON.stringify(body)), mode:'no-cors', credentials:new URL(to).origin === new URL(r.url).origin ? 'include' : 'omit', keepalive:true, referrer:'' }).catch(() => {});
+        }
         const frames = header('x-frame-options').join().trim().toLowerCase();
         const framed = r.headers.some(([k, v]) => k.toLowerCase() === 'content-security-policy' && /(?:^|[;,])\s*frame-ancestors(?:\s|;|,|$)/i.test(v));
         if (!this.main && !framed && (frames === 'deny' || (frames === 'sameorigin' && new URL(r.url).origin !== this.parent.origin))) {
@@ -940,11 +960,16 @@ export class Frame {
         final = r.url;
         crossed = r.crossed;
         status = r.status;
-        csp = /^(?:data|blob):/.test(r.url) ? csp : [...header('content-security-policy').map(text => ({text, report:false})), ...header('content-security-policy-report-only').map(text => ({text, report:true}))];
-        endpoints = header('reporting-endpoints').join();
-        if (!this.main && !page.bypassCSP && !ancestorsAllowed(csp, r.url, this)) {
+        if (broken.some(p => !p.report)) {
           if (report) this.parent.console('error', `Refused to frame '${new URL(r.url).origin}' because an ancestor violates the following Content Security Policy directive: "frame-ancestors".`);
           return false;
+        }
+        if (required && !page.bypassCSP && /^https?:/.test(r.url)) {
+          if (letsBeHeld(header('allow-csp-from').join(), this.parent.origin)) ({csp} = this.#held(csp, required));
+          else if (!policyCovers(required, csp, r.url)) {
+            if (report) this.parent.console('error', `Refused to display '${new URL(r.url).origin}' in a frame. The embedder requires it to enforce the following Content Security Policy: '${required}'. However, the frame neither accepts that policy using the Allow-CSP-From header nor delivers a Content Security Policy which is at least as strong as that one.`);
+            return false;
+          }
         }
         links = header('link').join();
         policy = header('referrer-policy').join().split(',').pop().trim();
@@ -1038,7 +1063,7 @@ export class Frame {
       this.#pendingNavigation = {id:n, browserInitiated};
       const r = await page.network.load(this, { kind:'document', url, method, headers, body: body && Buffer.from(body, 'latin1'),
         navigation: history === null ? '' : history === this.at && !this.#restored ? 'reload' : 'history',
-        referer, policy:askedPolicy, loaderId, requestId:loaderId, cache, progress:object || framing || formed ? undefined : progress });
+        referer, policy:askedPolicy, loaderId, requestId:loaderId, cache, hops, required, progress:object || framing || formed ? undefined : progress });
       if (swapping) await swapping;
       clearTimeout(timer);
       if (n !== this.#navigation || this.#closed) return { loaderId, errorText: 'net::ERR_ABORTED' };
@@ -1048,12 +1073,12 @@ export class Frame {
         return { loaderId };
       }
       if (r.repeated) return this.#skipEmbedding(loaderId);
-      if (r.error) return stop(r.error);
-      if (r.redirected && r.url !== u.href && (framing || formed)) {
-        const no = await refused(r.url, u.href) || formed && !await formed.hook('formAllowed', {url:r.url, asked:u.href}).catch(() => true);
+      for (const hop of hops ?? []) {
+        const no = await refused(hop, u.href) || formed && !await formed.hook('formAllowed', {url:hop, asked:u.href}).catch(() => true);
         if (n !== this.#navigation || this.#closed) return {loaderId,errorText:'net::ERR_ABORTED'};
         if (no) return stop(formed ? 'net::ERR_ABORTED' : 'net::ERR_BLOCKED_BY_CSP');
       }
+      if (r.error) return stop(r.error);
       if (object && r.status >= 400) return stop('net::ERR_FAILED');
       if (object && (!displayable(r) || isMedia(r.mime))) return this.#skipEmbedding(loaderId);
       if (r.status === 204 || r.status === 205) return stop('net::ERR_ABORTED');
@@ -1155,12 +1180,14 @@ export class Frame {
     return engine === this.engine && text || null;
   }
   // Replaces the document.
-  commit({ url, html, _rawHtml = null, mime, charset = 'UTF-8', loaderId, replace = false, history = null, referrer = null, csp = [], links = '', policy = '', keep = false, uncommitted = false, refresh, lastModified, lang = '', permPolicy = [], streaming = false, crossed = false, crossOriginIsolated = false, originAgentCluster, gesture = false, lazy = false, status = 0, endpoints = '' }) {
+  commit({ url, html, _rawHtml = null, mime, charset = 'UTF-8', loaderId, replace = false, history = null, referrer = null, csp = [], links = '', policy = '', keep = false, uncommitted = false, refresh, lastModified, lang = '', permPolicy = [], streaming = false, crossed = false, crossOriginIsolated = false, originAgentCluster, gesture = false, lazy = false, status = 0, endpoints = '', required = null }) {
     this.policies = csp;
-    this.framePolicy = this.formPolicy = false;
+    this.required = required;
+    this.framePolicy = this.formPolicy = this.objectPolicy = false;
     for (const p of this.page.bypassCSP ? [] : csp) {
       if (/(?:^|[;,])\s*(?:frame-src|child-src|default-src)(?:\s|;|,|$)/i.test(p.text)) this.framePolicy = true;
       if (/(?:^|[;,])\s*form-action(?:\s|;|,|$)/i.test(p.text)) this.formPolicy = true;
+      if (/(?:^|[;,])\s*(?:object-src|default-src)(?:\s|;|,|$)/i.test(p.text)) this.objectPolicy = true;
     }
     const wasInitial = !!this.history[this.at]?.initial;
     const { page } = this;

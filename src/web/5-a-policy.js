@@ -30,7 +30,7 @@ const FRAMING = ['frame-src', 'child-src', 'default-src'];
 const policiesChanged = () => {
   guardAttributes();
   guardStrings();
-  if (!K.isWorker) $.post('policies', JSON.stringify({ list: K.policyList(), frames: policies.some(p => FRAMING.some(x => p.said.has(x))), forms: policies.some(p => p.said.has('form-action')) }));
+  if (!K.isWorker) $.post('policies', JSON.stringify({ list: K.policyList(), frames: policies.some(p => FRAMING.some(x => p.said.has(x))), forms: policies.some(p => p.said.has('form-action')), objects: policies.some(p => p.said.has('object-src') || p.said.has('default-src')) }));
 };
 K.setPolicies = (list, endpoints) => {
   policies = [];
@@ -229,7 +229,7 @@ const mayLoad = (kind, url, n = null, o = {}) => {
     if (!p.report) ok = false;
     if (o.silent) continue;
     sayRefused(`load the ${REFUSED[kind] || kind} '${o.asked || url}'`, p, name, list);
-    violated(p, kind === 'prefetch' ? 'default-src' : chains[kind][0], shortURL(o.asked || url, kind === 'prefetch' ? 'default-src' : chains[kind][0]), { n, by: name, place: o.place });
+    violated(p, kind === 'prefetch' ? 'default-src' : chains[kind][0], shortURL(kind === 'frame' ? url : o.asked || url, kind === 'prefetch' ? 'default-src' : chains[kind][0]), { n, by: name, place: o.place });
   }
   return ok;
 };
@@ -302,13 +302,13 @@ const policed = (o, cb) => {
   const kind = o.rule || REQUESTED[o.kind];
   if (!kind) return cb;
   const { by = null, checked, parsed, nonce, integrity } = o, more = { parsed, nonce, integrity };
-  if (o.outside) return r => { if (r.redirected && r.url !== o.url && !outsideAllows(r.url, o.url)) cb({ error: 'net::ERR_BLOCKED_BY_CSP' }); else cb(r); };
+  if (o.outside) return r => { if (r.hops && r.hops.some(url => !outsideAllows(url, o.url))) cb({ error: 'net::ERR_BLOCKED_BY_CSP' }); else cb(r); };
   if (!checked && !mayLoad(kind, o.url, by, more)) return null;
   let first = true, refused = false;
   return r => {
     if (refused) return;
-    if (first && r.url && r.url !== o.url && r.redirected && policies.length && !mayLoad(kind, r.url, by, { ...more, asked: o.url })) { refused = true; cb({ error: 'net::ERR_BLOCKED_BY_CSP' }); return; }
-    if (r.status) first = false;
+    if (first && r.hops && r.hops.some(url => !mayLoad(kind, url, by, { ...more, asked: o.url }))) { refused = true; cb({ error: 'net::ERR_BLOCKED_BY_CSP' }); return; }
+    if (r.status || r.opaque) first = false;
     cb(r);
   };
 };
@@ -443,7 +443,7 @@ const wrapTrusted = (C, v) => {
   return o;
 };
 const trustedText = o => o[TYPE_HELD][1];
-const isTyped = (C, v) => typeof v === 'object' && v !== null && !$.isProxy(v) && v[TYPE_HELD]?.[0] === C;
+const isTyped = (C, v) => typeof v === 'object' && v !== null && !$.isProxy(v) && _hasOwn.call(v, TYPE_HELD) && v[TYPE_HELD][0] === C;
 const isTrustedScript = v => isTyped('TrustedScript', v);
 // The type of another window's value counts too.
 let defaultTypePolicy = null;

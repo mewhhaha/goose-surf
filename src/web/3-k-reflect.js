@@ -100,3 +100,4 @@ Object.defineProperties(HTMLElement.prototype, {
     join(before);
   } },
 });
+for (const C of [SVGElement, MathMLElement]) Object.defineProperty(C.prototype, 'nonce', Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'nonce'));

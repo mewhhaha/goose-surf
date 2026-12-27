@@ -191,11 +191,13 @@ class Navigator {
   get mimeTypes() { return []; }
   get clipboard() { return { writeText(t) { K.clip = str(t); return Promise.resolve(); }, readText() { return Promise.resolve(K.clip || ''); } }; }
   get permissions() { return { query() { return Promise.resolve({ state: 'prompt', addEventListener() {} }); } }; }
-  sendBeacon(u, b) { const url = resolveURL(usv(str(u))); if (!url || !/^https?$/.test(url.scheme)) throw new TypeError("Failed to execute 'sendBeacon' on 'Navigator': Beacons are only supported over HTTP(S)."); G.fetch(hrefOf(url), { method: 'POST', body: b }).catch(() => {}); return true; }
+  sendBeacon(u, b) { const url = resolveURL(usv(str(u))); if (!url || !/^https?$/.test(url.scheme)) throw new TypeError("Failed to execute 'sendBeacon' on 'Navigator': Beacons are only supported over HTTP(S)."); windowFetch(hrefOf(url), { method: 'POST', body: b, credentials: 'include', keepalive: true, ...(plainBeacon(b) ? { mode: 'no-cors' } : {}) }).catch(() => {}); return true; }
   vibrate() { return false; }
   javaEnabled() { return false; }
 }
 tag(Navigator, 'Navigator');
+// Another site has to agree first to a type that no form could send.
+const plainBeacon = b => !(b instanceof Blob) || !b.type || /^(?:text\/plain|multipart\/form-data|application\/x-www-form-urlencoded)(?:;|$)/i.test(b.type);
 const navigatorObj = Object.create(Navigator.prototype);
 roGetter('navigator', () => navigatorObj);
 getter('clientInformation', () => navigatorObj);

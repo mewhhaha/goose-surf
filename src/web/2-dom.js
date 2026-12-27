@@ -1407,6 +1407,7 @@ const attrChanged = (el, n, old, v, ns, own = false) => {
     else if (t === 'iframe' && n === 'loading') K.frameDue(el);
     else if (t === 'iframe' && n === 'sandbox') K.sandboxChanged(el);
     else if (t === 'iframe' && n === 'allow') K.allowChanged(el);
+    else if (t === 'iframe' && n === 'csp') K.cspChanged(el);
     else if (t === 'form' && (n === 'toolname' || n === 'tooldescription')) K.formToolTouched?.();
     else if (t === 'meta' && (n === 'content' || n === 'http-equiv' || n === 'name')) K.meta(el);
     else if (t === 'canvas' && (n === 'width' || n === 'height')) K.canvasSized(el);

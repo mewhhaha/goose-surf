@@ -697,7 +697,7 @@ export class PageNetwork {
   }
 
   // Loads a URL for a frame. Resolves to {error} or {status, statusText, headers, url, bytes, type}.
-  async load(frame, { kind, url, navigation, method = 'GET', headers = [], body = null, redirect = 'follow', credentials = 'same-origin', mode = kind === 'stylesheet' ? 'no-cors' : 'cors', cache = 'default', integrity = '', referer, referrer, policy, loaderId, requestId, control = new AbortController(), part, progress, stream = false, bypassWorkers = false, sourceSite, keepalive = false, bodySourceNull = false, freshFont = false, dest }) {
+  async load(frame, { kind, url, navigation, method = 'GET', headers = [], body = null, redirect = 'follow', credentials = 'same-origin', mode = kind === 'stylesheet' ? 'no-cors' : 'cors', cache = 'default', integrity = '', referer, referrer, policy, loaderId, requestId, control = new AbortController(), part, progress, stream = false, bypassWorkers = false, sourceSite, keepalive = false, bodySourceNull = false, freshFont = false, dest, hops, required }) {
     const page = this.#page;
     const id = requestId ?? `${page.id}.${++this.#nextId}`;
     const critical = ['document','stylesheet','image','script','module','font'].includes(kind);
@@ -829,6 +829,7 @@ export class PageNetwork {
         const cookie = !cookies ? '' : page.context.cookies.header(target.href, from && /^https?:/.test(from) ? from : null, kind === 'document');
         if (login && cookies && !(script && tainted) && !h.has('authorization')) h.set('authorization', login);
         if (cookie) h.set('cookie', cookie);
+        if (required) h.set('sec-required-csp', required);
         let request = { url: hop, method, headers: [...h], body };
         // A canvas draw may use an already available face synchronously.
         // Never wait on interception, revalidation or I/O on this path.
@@ -1275,6 +1276,7 @@ export class PageNetwork {
           if (kind === 'document' && frame.repeatsAncestor(next.href))
             return { ...fail('net::ERR_ABORTED'), repeated:true };
           hop = next.href;
+          hops?.push(next.origin);
           if (!next.hash && target.hash) hop += target.hash;
           // Redirect the effective upload, including a CDP method or byte
           // replacement. A 307/308 must never resurrect the original body.
@@ -1352,10 +1354,10 @@ export class PageNetwork {
         const beginResponse = first => {
           emitReceived();
           if (!streams) return;
-          if (opaqueFetch) return part({more:true, opaque:true});
+          if (opaqueFetch) return part({more:true, opaque:true, hops});
           part({ more:true, status:last.status, statusText:last.statusText,
             headers:kind === 'eventsource' ? response.headers : last.headers, url:hop,
-            redirected:last.redirected, crossed, cors:last.cors, opaque:last.opaque,
+            redirected:last.redirected, crossed, hops, cors:last.cors, opaque:last.opaque,
             cookies:page.context.cookies.forScript(frame.site) });
           if (stream && first?.length) part({ more:true, chunk:first.toString('latin1') });
         };
@@ -1466,14 +1468,16 @@ export class PageNetwork {
     if (o.url.startsWith('blob:')) return this.#page.context.readBlob(frame.origin,o);
     const abort = new AbortController();
     control(abort);
-    const r = response || await this.load(frame, { ...o, control: abort, part, sourceSite,
+    // Where redirects led, for a page whose policies may have a say in it.
+    const hops = o.policed ? [] : undefined;
+    const r = response || await this.load(frame, { ...o, control: abort, part, sourceSite, hops, required:undefined,
       navigation:undefined, loaderId:undefined, requestId:undefined, referer:undefined, bypassWorkers:undefined, // the host's own
       body: o.body && Buffer.from(o.body, 'latin1') });
-    if (r.error) return { error: r.error };
+    if (r.error) return { error: r.error, hops };
     if (frame.serviceWorker && o.kind === 'worker' && !javascriptMime(r.mime)) return {error:'Unsupported script MIME type'};
     if (o.stream) return { end: true };
-    const out = { status: r.status, statusText: r.statusText, decodedLength:r.bytes.length, headers: r.headers, url: r.url, redirected: r.redirected, cors: r.cors, muted: r.muted, body: '', cookies: this.#page.context.cookies.forScript(frame.site) };
-    if (r.opaque) return { opaque: true };
+    const out = { status: r.status, statusText: r.statusText, decodedLength:r.bytes.length, headers: r.headers, url: r.url, redirected: r.redirected, hops, cors: r.cors, muted: r.muted, body: '', cookies: this.#page.context.cookies.forScript(frame.site) };
+    if (r.opaque) return { opaque: true, hops };
     if (o.kind === 'prefetch') return { ...out, headers: [] }; // only fills the cache
     if (o.kind === 'image') {
       out.mime = r.mime;

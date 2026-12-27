@@ -969,7 +969,7 @@ const askAhead = (o, sent = o, by = o.kind) => {
   let entry = ahead.get(way);
   if (entry) return entry;
   entry = { id: 0, result: null, then: null, told: null, link: null };
-  entry.id = hostFetch(sent, r => {
+  entry.id = hostFetch({ ...sent, policed: true }, r => {
     entry.result = r;
     entry.told?.(r);
     if (entry.then) entry.then(r);
@@ -1051,6 +1051,7 @@ const loadURL = (o, cb) => {
     const then = policed(o, cb);
     if (!then) { const id = ++fetchSeq; inflight.set(id, cb); K.resourceRefused(o.kind, o.url); queueTask(() => { if (inflight.delete(id)) cb({ error: 'net::ERR_BLOCKED_BY_CSP' }); }, 'fetch'); return id; }
     cb = then;
+    o = { ...o, policed: true };
   }
   if (o.by) o = { ...o, by: undefined };
   if (/^data:/.test(o.url)) r = dataURL(o.url, o.kind === 'image') || { error: 'bad data URL' };
@@ -1137,6 +1138,7 @@ Object.defineProperty(G, 'fetch', { value: function fetch(input, init = undefine
     else start(r.body ? r.body.bytes : null);
   });
 }, writable: true, configurable: true, enumerable: true });
+const windowFetch = G.fetch;
 const FLR = $.symbol('fetchLater');
 let deferredBytes = 0;
 class FetchLaterResult {
@@ -1308,7 +1310,10 @@ class XMLHttpRequest extends XMLHttpRequestEventTarget {
       let r;
       if (policies.length && !mayLoad('connect', s.target)) r = { error: 'net::ERR_BLOCKED_BY_CSP' };
       else if (/^(data|blob):/.test(s.target)) r = (/^data:/.test(s.target) ? dataURL(s.target) : blobResponse(s.target, s.method, undefined, s.blob)) || { error: 'bad' };
-      else r = K.ask('load', { ...ask, timeout: s.timeout });
+      else {
+        r = K.ask('load', { ...ask, timeout: s.timeout, policed: policies.length > 0 });
+        if (r.hops && r.hops.some(url => !mayLoad('connect', url, null, { asked: s.target }))) r = { error: 'net::ERR_BLOCKED_BY_CSP' };
+      }
       if (r.cookies) K.cookiesNow(r.cookies);
       if (r.error) { s.sending = false; s.state = 4; noResponse(s); if (r.error === 'timeout') xhrFailed(x, 'timeout', ['TimeoutError', `Failed to execute 'send' on 'XMLHttpRequest': Failed to load '${s.target}'.`]); xhrFailed(x, 'error', ['NetworkError', `Failed to execute 'send' on 'XMLHttpRequest': Failed to load '${s.target}'.`]); }
       head(r);
@@ -1437,6 +1442,7 @@ class EventSource extends EventTarget {
         fireSimple(this, 'open');
         return;
       }
+      if (r.error === 'net::ERR_BLOCKED_BY_CSP') { s.state = 2; $.post('cancel', JSON.stringify({ id: s.id })); fireSimple(this, 'error'); return; }
       if (r.chunk === undefined) { again(); return; }
       bytes += r.chunk;
       // whole lines only, so no character is cut in half

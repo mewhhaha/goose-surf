@@ -255,6 +255,8 @@ adds(G.Math, {
   // Check the original receiver before converting a handler to a string.
   for (const [name, raw] of [['setTimeout',st],['setInterval',si]]) {
     replace(name, { [name](handler, timeout = 0, ...args) {
+      // Another window's timers follow that window's policies.
+      if (typeof this === 'object' && this && this !== G && !isGlobal(this)) { const other = keeperOf(this)?.timers; if (other) return other[name](handler, timeout, ...args); }
       checkGlobal(this);
       need(1, arguments, "'" + name + "'");
       if (typeof handler === 'function') return raw(handler, timeout, ...args);
@@ -262,6 +264,7 @@ adds(G.Math, {
       if (code === null) return 0;
       return raw(() => { if (!K.scriptsDisabled) { $.scriptHost(script); (0, G.eval)(code); } }, timeout);
     } }[name]);
+    (K.timers ??= {})[name] = G[name];
   }
   replace('clearTimeout', function clearTimeout(id) { checkGlobal(this); return ct(id); });
   replace('clearInterval', function clearInterval(id) { checkGlobal(this); return ci(id); });
