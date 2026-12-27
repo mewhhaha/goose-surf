@@ -934,7 +934,7 @@ class Worker extends EventTarget {
     if (K.typesNeeded) u = K.compliant('TrustedScriptURL', u, 'Worker constructor');
     const url = new URL(str(u), K.baseURL()), id = ++workerSeq;
     if (url.protocol === 'blob:' && !blobs.has(url.href)) fail('SecurityError', `Script at '${url.href}' cannot be accessed.`);
-    if (!/^(blob|data):$/.test(url.protocol) && url.origin !== G.location.origin) fail('SecurityError', `Failed to construct 'Worker': Script at '${url.href}' cannot be accessed from origin '${G.location.origin}'.`);
+    if (!/^(blob|data):$/.test(url.protocol) && url.origin !== K.originHere()) fail('SecurityError', `Failed to construct 'Worker': Script at '${url.href}' cannot be accessed from origin '${K.originHere()}'.`);
     hide(this, '_id', id);
     workers.set(id, this);
     if (policies.length && !mayLoad('worker', url.href)) { refuseWorker(this, id); return; }

@@ -1317,7 +1317,7 @@ K.link = (n, parsed) => {
     hide(n, LINKED, h);
     let url;
     try { url = new URL(h, K.baseURL()).href; } catch { return; }
-    if (!allowed(n, 'style', url)) { setTimeout(() => fireSimple(n, 'error'), 0); return; }
+    if (!allowed(n, 'style', url)) { giveText(n, ''); setTimeout(() => fireSimple(n, 'error'), 0); return; }
     K.pending++;
     if (parsed && $.attr(n, 'media') && !$.media($.attr(n, 'media'))) parsed = false;
     if (parsed) K.sheets++;
@@ -1760,6 +1760,7 @@ const clearImage = (n, failed = false) => {
   if ($.name(n) === 'img' && $.ns(n) === 0) $.natural(n, null, failed);
   else if ($.name(n) === 'video') $.natural(n, null);
 };
+const ASKED_AT = $.symbol('where a script asked for it');
 const runImageUpdate = (n, force) => {
   const { url: s, d: density } = imageSourceInfo(n);
   const options = imageOptions(n);
@@ -1780,7 +1781,7 @@ const runImageUpdate = (n, force) => {
   const key = imageLoadKey(url, options);
   if (!force && prev && prev.key === key && prev.density === density) return;
   // What an image document shows is what its policy came with.
-  if (policies.length && !(K.contentType.startsWith('image/') && url === K.url) && !allowed(n, imageRule(n), url)) {
+  if (policies.length && !(K.contentType.startsWith('image/') && url === K.url) && !allowed(n, imageRule(n), url, true, { place: n[ASKED_AT] })) {
     if ($.ns(n) === 1 || $.name(n) === 'img') clearImage(n, true);
     hide(n, imageInfo, { done: true, ok: false, w: 0, h: 0, src: s, currentSrc: url, key, density });
     if ($.name(n) !== 'video') setTimeout(() => fireSimple(n, 'error'), 0);
@@ -1839,7 +1840,11 @@ const runImageUpdate = (n, force) => {
   loadImage(url, r => { K.settle(); show(r); told(); }, options, n);
 };
 K.image = (n, force = false) => {
-  if (policies.length && $.name(n) === 'embed' && !$.attr(n, 'src')) emptyPlugin(n);
+  if (policies.length) {
+    if ($.name(n) === 'embed' && !$.attr(n, 'src')) emptyPlugin(n);
+    const place = $.thrownAt(null, true);
+    hide(n, ASKED_AT, place[0] ? place : undefined);
+  }
   // SVG images have a DOM load lifecycle. Don't also fetch them as CSS URLs.
   if ($.ns(n) === 1) {
     const state = $.state(n);
@@ -1961,7 +1966,7 @@ const scriptJob = (n, job) => {
 const moduleScript = (n, run, parsed, text) => {
   const src = scriptSource(n);
   const url = src === null ? undefined : scriptURL(n);
-  if (url === undefined ? !inlineRuns(n, text) : !allowed(n, 'script', url, parsed)) { run(scriptJob(n, () => fireSimple(n, 'error'))); return; }
+  if (url === undefined ? !inlineRuns(n, text, parsed) : !allowed(n, 'script', url, parsed)) { run(scriptJob(n, () => fireSimple(n, 'error'))); return; }
   K.pending++;
   const m = src === null ? inlineModule(text, n[LINE] || 1, scriptOptions(n, parsed)) : fetchModule(url, undefined, scriptOptions(n, parsed), $.attr(n, 'integrity') ?? undefined, true);
   const ran = () => { $.checkpoint(); if (src !== null) fireSimple(n, 'load'); };
@@ -2004,7 +2009,7 @@ K.script = n => {
   // A default policy sees the text first, and may change the element too.
   const text = src === null ? scriptText(n) : '';
   if (src === null && !text || $.state(n) & 16) return;
-  if (isImportMap(n)) { $.setState(n, st | 16); if (inlineRuns(n, text)) K.importMap(text); return; }
+  if (isImportMap(n)) { $.setState(n, st | 16); if (inlineRuns(n, text, false)) K.importMap(text); return; }
   if (!isClassic(n) && !isModule(n)) return;
   hide(n, FORCE_ASYNC, forcedAsync(n));
   const ordered = $.name(n) === 'script' && !$.ns(n) && !n.async;
@@ -2012,7 +2017,7 @@ K.script = n => {
   if (!isModule(n) && ($.attr(n, 'nomodule') !== null || forLater(n))) return;
   if (src !== null && scriptURL(n) === null) { queueTask(() => fireSimple(n, 'error')); return; }
   if (isModule(n)) { moduleScript(n, ordered ? inOrder() : go => go(), false, text); return; }
-  if (src === null) { if (inlineRuns(n, text)) runScript(n, text); return; }
+  if (src === null) { if (inlineRuns(n, text, false)) runScript(n, text); return; }
   const owner = document;
   const turn = ordered ? inOrder() : go => go(), options = scriptOptions(n, false);
   fetchScript(n, options, (t, r) => turn(() => {

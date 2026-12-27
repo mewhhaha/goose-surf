@@ -1099,7 +1099,7 @@ export class Frame {
         }
       } else imageResponse = r;
     }
-    if (mime.startsWith('image/') && !isXML(mime)) html = `<!doctype html><html><body style="margin:0"><img src="${escapeHTML(final)}"></body></html>`;
+    if (mime.startsWith('image/') && !isXML(mime)) html = `<!doctype html><html><body ${csp?.length ? 'marginwidth="0" marginheight="0"' : 'style="margin:0"'}><img src="${escapeHTML(final)}"></body></html>`;
     else if (isMedia(mime)) html = `<!doctype html><html><head><meta name="viewport" content="width=device-width"></head><body><video controls autoplay name="media"><source src="${escapeHTML(final)}" type="${mime}"></video></body></html>`;
     else if (!/html/.test(mime) && !isXML(mime)) html = `<html><head></head><body><pre style="word-wrap: break-word; white-space: pre-wrap;">${escapeHTML(html)}</pre></body></html>`;
     if (this.watchSwap && this.engine && !await swap()) return { loaderId, errorText: 'net::ERR_ABORTED' };

@@ -256,7 +256,7 @@ adds(G.Math, {
   for (const [name, raw] of [['setTimeout',st],['setInterval',si]]) {
     replace(name, { [name](handler, timeout = 0, ...args) {
       // Another window's timers follow that window's policies.
-      if (typeof this === 'object' && this && this !== G && !isGlobal(this)) { const other = keeperOf(this)?.timers; if (other) return other[name](handler, timeout, ...args); }
+      if (K.realms && typeof this === 'object' && this && this !== G) { const other = keeperOf(this)?.timers; if (other && other !== K.timers) { const run = other[name]; return run(handler, timeout, ...args); } }
       checkGlobal(this);
       need(1, arguments, "'" + name + "'");
       if (typeof handler === 'function') return raw(handler, timeout, ...args);

@@ -95,7 +95,7 @@ const shortFile = url => {
   u.hash = u.search = u.username = u.password = '';
   return u.href;
 };
-const SecurityPolicyViolationEvent = subEvent('SecurityPolicyViolationEvent', Event, { documentURI: '', referrer: '', blockedURI: '', effectiveDirective: '', violatedDirective: '', originalPolicy: '', sourceFile: '', sample: '', disposition: 'enforce', statusCode: 0, lineNumber: 0, columnNumber: 0 });
+const SecurityPolicyViolationEvent = subEvent('SecurityPolicyViolationEvent', Event, { documentURI: '', referrer: '', blockedURI: '', effectiveDirective: '', violatedDirective: '', originalPolicy: '', sourceFile: '', sample: '', disposition: 'enforce', statusCode: 0, lineNumber: 0, columnNumber: 0, evalHash: '', urlHash: '' });
 let reportEndpoints = new Map();
 const readEndpoints = text => {
   reportEndpoints = new Map();
@@ -127,6 +127,7 @@ const reportViolation = (p, v) => {
     'document-uri': v.documentURI, referrer: v.referrer, 'violated-directive': v.effectiveDirective, 'effective-directive': v.effectiveDirective,
     'original-policy': v.originalPolicy, disposition: v.disposition, 'blocked-uri': v.blockedURI,
     ...(v.lineNumber ? { 'line-number': v.lineNumber, 'column-number': v.columnNumber } : {}), ...(v.sourceFile ? { 'source-file': v.sourceFile } : {}),
+    ...(v.evalHash ? { 'eval-hash': v.evalHash } : {}), ...(v.urlHash ? { 'url-hash': v.urlHash } : {}),
     'status-code': v.statusCode, 'script-sample': v.sample } });
   for (const uri of uris) {
     let url;
@@ -146,6 +147,8 @@ const violated = (p, directive, blocked, o = {}) => {
     documentURI: shortURL(K.url), referrer: K.referrer || '', blockedURI: blocked, effectiveDirective: directive, violatedDirective: directive, originalPolicy: p.text,
     sourceFile: file ? shortFile(file) : '', sample: o.whole ?? (o.sample !== undefined && list.some(s => lc(s) === "'report-sample'") ? clipped(o.sample) : ''),
     disposition: p.report ? 'report' : 'enforce', statusCode: K.statusCode || 0, lineNumber: file ? line : 0, columnNumber: file ? column : 0,
+    evalHash: blocked === 'eval' ? 'eval-sha256-' + textHash(str(o.sample), 256, {}) : '',
+    urlHash: o.script ? 'url-sha256-' + textHash(o.script, 256, {}) : '',
   };
   const n = o.inline ? o.n : null;
   queueTask(() => {
@@ -231,7 +234,7 @@ const mayLoad = (kind, url, n = null, o = {}) => {
     if (!p.report) ok = false;
     if (o.silent) continue;
     sayRefused(`load the ${REFUSED[kind] || kind} '${o.asked || url}'`, p, name, list);
-    violated(p, kind === 'prefetch' ? 'default-src' : chains[kind][0], shortURL(kind === 'frame' ? url : o.asked || url, kind === 'prefetch' ? 'default-src' : chains[kind][0]), { n, by: name, place: o.place });
+    violated(p, kind === 'prefetch' ? 'default-src' : chains[kind][0], shortURL(kind === 'frame' ? url : o.asked || url, kind === 'prefetch' ? 'default-src' : chains[kind][0]), { n, by: name, place: o.place, script: kind === 'script' || kind === 'worker' ? o.asked || url : '' });
   }
   return ok;
 };
@@ -245,6 +248,8 @@ const mayInline = (how, text, n = null, o = {}) => {
     const list = p.said.get(name);
     const hashes = sourceHashes(list), strict = hashes.length || hasNonceSource(list) || script && hasKeyword(list, "'strict-dynamic'");
     if (!strict && hasKeyword(list, "'unsafe-inline'")) continue;
+    // What a script that may run has put in may run too.
+    if (o.made && (hasKeyword(list, "'strict-dynamic'") || hasKeyword(list, "'strict-dynamic-url'"))) continue;
     if (!attr && !o.url && nonceFits(list, usableNonce(n))) continue;
     if (hashes.length && (!attr && !o.url || hasKeyword(list, "'unsafe-hashes'")) && hashFits(hashes, text, known)) continue;
     if (!p.report) ok = false;
@@ -261,7 +266,7 @@ const allowed = (n, kind, url, parsed = true, more) => {
   return url === undefined ? mayInline(kind, kind === 'script' ? childText(n) : $.text(n), n) : mayLoad(kind, url, n, { ...more, parsed });
 };
 // May the script run this text, which a policy may have made of its own?
-const inlineRuns = (n, text) => K.may('scripts') && (!policies.length || mayInline('script', text, n));
+const inlineRuns = (n, text, parsed = true) => K.may('scripts') && (!policies.length || mayInline('script', text, n, { made: !parsed }));
 // May the code of a javascript: URL run?
 K.inlineAllowed = (url = '', n = null) => K.may('scripts') && (!policies.length || mayInline('script', url, n, { url: url || ' ' }));
 // An on… attribute whose policies were told of it when it was set.
@@ -575,7 +580,7 @@ const attributeType = (t, a, elementNs, attrNs) => {
   if (elementNs === NS[1] && t === 'script' && a === 'href' && (attrNs === null || attrNs === NS[4])) return ['TrustedScriptURL', 'SVGScriptElement href'];
   return null;
 };
-const isHandlerName = a => a === 'onbegin' || a === 'onend' || a === 'onrepeat' || a in HTMLElement.prototype || a in G.SVGElement.prototype || a in G || a in G.HTMLBodyElement.prototype;
+const isHandlerName = a => a === 'onbegin' || a === 'onend' || a === 'onrepeat' || a === 'onencrypted' || a === 'onwaitingforkey' || a in HTMLElement.prototype || a in G.SVGElement.prototype || a in G || a in G.HTMLBodyElement.prototype;
 const REFUSED_TYPE = /^This document requires 'Trusted/;
 // The text to give an attribute.
 const attrText = (el, local, ns, v) => {
