@@ -238,9 +238,10 @@ const activationState = () => {
 K.recordActivation = () => { const a = activationState(); a.ever = true; a.at = a.input = Date.now(); };
 // Only what the user did themselves lets a page hold on to a dialog that
 // they close, not code that a controller ran for them.
+K.freshInput = () => { const at = activationState().input; return !!at && Date.now() - at < 5000; };
 K.consumeInput = () => {
-  const a = activationState(), at = a.input;
-  if (!at || Date.now() - at >= 5000) return false;
+  if (!K.freshInput()) return false;
+  const a = activationState();
   a.at = a.input = 0;
   return true;
 };

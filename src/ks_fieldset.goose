@@ -10,7 +10,8 @@ fn legend_box(es: const Es&, b: i64) -> bool {
 // first that is neither afloat nor placed.
 fn legend_of(es: const Es&, b: i64) -> i64 {
     let node = es.boxes[b].node;
-    if es.boxes[b].anon || node < 0 || !is_el(es, node, A_FIELDSET) { return -1; }
+    if es.boxes[b].anon || node < 0 || !is_el(es, node, A_FIELDSET) ||
+        s_kw(es, es.boxes[b].st, X_CONTENT_VISIBILITY) == W_HIDDEN { return -1; }
     // While the caption is out of the list, no other legend takes its place.
     let ext = es.boxes[b].ext;
     if ext >= 0 && es.b_ext[ext].legend_detached { return -1; }

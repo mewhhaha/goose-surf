@@ -200,6 +200,11 @@ fn font_scan_wanted(es: Es&, r: i64) {
                 let line = style_face(es, es.nodes[q.parent].style);
                 if face_has_pending_font(es, line, r) { let _shown = face_for(es, line, 32); }
             }
+            // So has an empty inline box that shows its own edges.
+            if show == W_INLINE && q.ns == 0 && q.first < 0 && face_has_pending_font(es, style_face(es, st), r) &&
+                (s_kw(es, st, X_BORDER_TOP_STYLE) != W_NONE || s_kw(es, st, X_BORDER_LEFT_STYLE) != W_NONE || s_kw(es, st, X_BORDER_RIGHT_STYLE) != W_NONE) {
+                let _shown = face_for(es, style_face(es, st), 32);
+            }
             if !need_fallback {
                 if q.ns == 0 && (q.name == A_INPUT_TAG || q.name == A_TEXTAREA || q.name == A_SELECT || q.name == A_OPTGROUP || q.name == A_OPTION) {
                     if face_has_pending_font(es, style_face(es, st), r) { need_fallback = true; }
@@ -2376,7 +2381,11 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
     }
     if id == 1515 { // imageWants(): images the styles newly mention, [number, text, filter?, source?]
         if a0.k == VK_OBJ { pdf_wants(es, a0); }
-        else { style_now(es); }
+        else {
+            style_now(es);
+            // First letters get their styles with their boxes.
+            if es.any_letter { layout_update(es); }
+        }
         return pending_images(es, es.doc), true;
     }
     if id == 1516 { // imageGot(number, image or -1, root of an svg, width, height)

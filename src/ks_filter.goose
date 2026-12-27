@@ -246,9 +246,9 @@ fn svg_viewport_of(es: Es&, n: i64) -> f64, f64 {
 recursive fn fx_image(es: Es&, e: i64, p: FxR, sub: Rect, w: i64, h: i64) -> i64 {
     let n = w * h;
     let b = es.flt;
-    let target = svg_href(es, e);
+    let target = svg_href_named(es, e);
     let drawing = target >= 0;
-    if drawing && (es.nodes[target].ns != 1 || es.nodes[target].style < 0 || !svg_drawn(es, target) || es.svg_using.contains(target)) ||
+    if drawing && (svg_locked(es, target, e) || es.nodes[target].ns != 1 || es.nodes[target].style < 0 || !svg_drawn(es, target) || hides_inside(es, target, false) || es.svg_using.contains(target)) ||
         !(sub.w > 0.0 && sub.h > 0.0) || p.x1 <= p.x0 || p.y1 <= p.y0 { let none = fx_new(es, n); return none; }
     // What is shown may have filters of its own.
     let held = es.fx_held.len;

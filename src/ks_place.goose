@@ -767,6 +767,12 @@ fn flow_cb(es: const Es&, b: i64) -> i64 {
     return c;
 }
 // Is b's height known before its contents'?
+// Whether a box of automatic height gets it from its width.
+fn ratio_height(es: Es&, b: i64) -> bool {
+    if s_kw(es, es.boxes[b].st, X_HEIGHT) != W_AUTO { return false; }
+    let ar, _border = preferred_ratio(es, b);
+    return ar > 0.0;
+}
 fn definite_height(es: Es&, b: i64) -> bool {
     let x = es.boxes[b];
     if x.known != 0 { return x.known == 1; }
@@ -1191,8 +1197,9 @@ recursive fn place_in(es: Es&, b: i64, ox: f64, oy: f64, clip_: i64, aclip: i64,
                     let rtl = s_kw(es, es.boxes[c].st, X_DIRECTION) == W_RTL;
                     from_right = if axis == 0 { rtl } else { axis < 0 };
                     from_bottom = axis != 0 && rtl != (axis == 2);
-                    if definite_height(es, c) { bh = max(0.0, piece.all - vedge(es, c)); }
+                    if definite_height(es, c) || es.boxes[c].kind == BX_BLOCK && !es.boxes[c].anon && ratio_height(es, c) { bh = max(0.0, piece.all - vedge(es, c)); }
                 }
+                else if parent < 0 || parent == es.root_box { bh = es.vh; }
                 let area = lb_garea(es, es.boxes[b]);
                 if area >= 0 && es.gabs[area].box == c {
                     bw = es.gabs[area].r;
@@ -1372,7 +1379,9 @@ recursive fn place_in(es: Es&, b: i64, ox: f64, oy: f64, clip_: i64, aclip: i64,
     }
     bbl += gutters.l as f64; bbr += gutters.r as f64;
     bbt += gutters.t as f64; bbb += gutters.b as f64;
-    let bcdy = bx_cdy(es, b);
+    var bcdy = bx_cdy(es, b);
+    // Contents that go on in the next column stay at the start.
+    if bcdy != 0.0 && kind == BX_BLOCK && lb_sl_n(es, es.boxes[b]) > 1 && s_kw(es, st, X_ALIGN_CONTENT) != W_NORMAL && s_kw(es, st, X_DISPLAY) != W_TABLE_CELL { bcdy = 0.0; }
     let esc = es.escaped_extents.len;
     let bf0 = es.boxes[b].f0;
     let bfn = es.boxes[b].fn_;
@@ -2625,7 +2634,7 @@ fn abs_coords(es: Es&, c: i64, x0: f64, y0: f64, cw: f64, ch: f64, ox: f64, oy: 
     let mba = ma[2];
     if !la && !ra {
         let room = cw - l - r - w - m;
-        if mla && mra { nx = x0 + l; if room >= 0.0 { nx += room / 2.0; } else if ax.back { nx += room; } }
+        if mla && mra { nx = x0 + l; if room >= 0.0 || ax.block_axis { nx += room / 2.0; } else if ax.back { nx += room; } }
         else if mla { nx = x0 + cw - r - lb_mr(es, x) - w; }
         else if mra { nx = x0 + l + lb_ml(es, x); }
         else if j_fills { nx = x0 + l + lb_ml(es, x); if ax.back { nx += room; } }
@@ -2641,7 +2650,7 @@ fn abs_coords(es: Es&, c: i64, x0: f64, y0: f64, cw: f64, ch: f64, ox: f64, oy: 
     if !ta && !ba {
         let room = ch - t - d - h - lb_mt(es, x) - lb_mb(es, x);
         ny = y0 + t + lb_mt(es, x);
-        if mta && mba { ny += room / 2.0; }
+        if mta && mba { if room >= 0.0 || ay.block_axis { ny += room / 2.0; } else if ay.back { ny += room; } }
         else if mta { ny += room; }
         else if !mba {
             if !a_fills { ny += abs_aligned(ay, room, t, d); }
@@ -3309,6 +3318,10 @@ recursive fn position_box(es: Es&, c: i64, kcb: i64, cst: i64, base_anchor: i64,
             ay.scroll = own.out != 4 || root.h > outer.h;
         }
     }
+    // Of insets that leave less than nothing the one at the end gives way.
+    let given_l = l; let given_r = r; let given_t = t; let given_d = d;
+    if !la && !ra && l + r > cw { if ax.back { l = cw - r; } else { r = cw - l; } }
+    if !ta && !ba && t + d > ch { if ay.back { t = ch - d; } else { d = ch - t; } }
     let js = ax.how;
     let al = ay.how;
     let center_x = def_ab >= 0 && str_eq_ascii(es, js, "anchor-center");
@@ -3378,14 +3391,14 @@ recursive fn position_box(es: Es&, c: i64, kcb: i64, cst: i64, base_anchor: i64,
     var h = height_prop(es, c, X_HEIGHT, ch);
     let auto_h = h < 0.0;
     if !auto_h { h = clamp_h(es, c, h, ch); }
-    else if !ta && !ba && !whole && (x.kind != BX_TABLE || al == W_STRETCH) && a_fills && !fits_height(es, st) && !(ratio && (!auto_w || !la && !ra && j_fills)) { h = clamp_h(es, c, ch - t - d - lb_mt(es, x) - lb_mb(es, x), ch); }
+    else if !ta && !ba && (!whole || al == W_STRETCH) && (x.kind != BX_TABLE || al == W_STRETCH) && a_fills && !fits_height(es, st) && !(ratio && al != W_STRETCH && (!auto_w || !la && !ra && j_fills)) { h = clamp_h(es, c, ch - t - d - lb_mt(es, x) - lb_mb(es, x), ch); }
     var lay_ch = ch;
     if center_y && auto_h && vertical_context(es, c) {
         lay_ch = max(0.0, ch - t - d);
     } else if ta && ba && !arow && vertical_context(es, c) {
         lay_ch = static_room_y(es, c, oy, y0, ch);
     }
-    if auto_w && !la && !ra && !whole && (x.kind != BX_TABLE || js == W_STRETCH) && j_fills && (!ratio || auto_h || js == W_STRETCH) { w = clamp_w(es, c, cw - l - r - m, cw); }
+    if auto_w && !la && !ra && (!whole || js == W_STRETCH) && (x.kind != BX_TABLE || js == W_STRETCH) && j_fills && (!ratio || auto_h || js == W_STRETCH) { w = clamp_w(es, c, cw - l - r - m, cw); }
     else if auto_w && ratio && h >= 0.0 {
         w = ratio_inline(es, c, h, ar, border);
         if s_kw(es, st, X_MIN_WIDTH) == W_AUTO && s_kw(es, st, X_OVERFLOW_X) == W_VISIBLE {
@@ -3483,7 +3496,7 @@ recursive fn position_box(es: Es&, c: i64, kcb: i64, cst: i64, base_anchor: i64,
         let orig_mr = if mra { 0.0 } else { lb_mr(es, x) };
         let room_x = cw - l - r - w - orig_ml - orig_mr;
         if mla && mra {
-            if room_x >= 0.0 { bx_set_ml(es, c, room_x / 2.0); bx_set_mr(es, c, room_x / 2.0); }
+            if room_x >= 0.0 || ax.block_axis { bx_set_ml(es, c, room_x / 2.0); bx_set_mr(es, c, room_x / 2.0); }
             else if ax.back { bx_set_ml(es, c, room_x); bx_set_mr(es, c, 0.0); }
             else { bx_set_ml(es, c, 0.0); bx_set_mr(es, c, room_x); }
         } else if mla { bx_set_ml(es, c, room_x); }
@@ -3496,7 +3509,11 @@ recursive fn position_box(es: Es&, c: i64, kcb: i64, cst: i64, base_anchor: i64,
         let orig_mt = if mta { 0.0 } else { lb_mt(es, x) };
         let orig_mb = if mba { 0.0 } else { lb_mb(es, x) };
         let room_y = ch - t - d - h - orig_mt - orig_mb;
-        if mta && mba { bx_set_mt(es, c, max(0.0, room_y / 2.0)); bx_set_mb(es, c, max(0.0, room_y / 2.0)); }
+        if mta && mba {
+            if room_y >= 0.0 || ay.block_axis { bx_set_mt(es, c, room_y / 2.0); bx_set_mb(es, c, room_y / 2.0); }
+            else if ay.back { bx_set_mt(es, c, room_y); bx_set_mb(es, c, 0.0); }
+            else { bx_set_mt(es, c, 0.0); bx_set_mb(es, c, room_y); }
+        }
         else if mta { bx_set_mt(es, c, room_y); }
         else if mba { bx_set_mb(es, c, room_y); }
     }
@@ -3533,14 +3550,14 @@ recursive fn position_box(es: Es&, c: i64, kcb: i64, cst: i64, base_anchor: i64,
         for i in 6 { es.cvals[at + X_WIDTH + i] = saved[i]; }
         if row < style_row_cache.len { style_row_cache[row].lgen = style_row_gen - 1; }
     }
-    es.gabs[area].left = if la { if zero_x { 0.0 } else { nx - x0 - lb_ml(es, x) } } else { l };
-    es.gabs[area].right = if ra { if zero_x { 0.0 } else { x0 + cw - nx - w - lb_mr(es, x) } } else { r };
-    es.gabs[area].top = if ta { if zero_y { 0.0 } else { ny - y0 - lb_mt(es, x) } } else { t };
-    es.gabs[area].bottom = if ba { if zero_y { 0.0 } else { y0 + ch - ny - h - lb_mb(es, x) } } else { d };
+    es.gabs[area].left = if la { if zero_x { 0.0 } else { nx - x0 - lb_ml(es, x) } } else { given_l };
+    es.gabs[area].right = if ra { if zero_x { 0.0 } else { x0 + cw - nx - w - lb_mr(es, x) } } else { given_r };
+    es.gabs[area].top = if ta { if zero_y { 0.0 } else { ny - y0 - lb_mt(es, x) } } else { given_t };
+    es.gabs[area].bottom = if ba { if zero_y { 0.0 } else { y0 + ch - ny - h - lb_mb(es, x) } } else { given_d };
     // Alignment safety can shift an overflowing box back into view.
     // The option still has to fit between the specified insets.
-    let fit = (la || ra || w + lb_ml(es, x) + lb_mr(es, x) <= cw - l - r + 0.01) &&
-        (ta || ba || h + lb_mt(es, x) + lb_mb(es, x) <= ch - t - d + 0.01) &&
+    let fit = (la || ra || w + lb_ml(es, x) + lb_mr(es, x) <= cw - given_l - given_r + 0.01) &&
+        (ta || ba || h + lb_mt(es, x) + lb_mb(es, x) <= ch - given_t - given_d + 0.01) &&
         place_abs_check_fit(nx - lb_ml(es, x), ny - lb_mt(es, x), w + lb_ml(es, x) + lb_mr(es, x), h + lb_mt(es, x) + lb_mb(es, x), x0, y0, cw, ch);
     es.anchoring.over = !fit;
     if values.anchor >= 0 {
@@ -4225,6 +4242,44 @@ recursive fn paint_line_contents(es: Es&, root: i64, scope: i64) {
         for j in start..end { if es.frags[j].k == 1 { es.dl.push(DItem { k: 2, box: root as i32, f: j as i32 }); } }
         return;
     }
+    if lines_overlap(es, root, start, end) {
+        // Each line goes over the ones before it.
+        var from = start;
+        while from < end {
+            var to = from + 1;
+            while to < end && es.frags[to].odd == es.frags[from].odd { to += 1; }
+            paint_line_part(es, root, scope, from, to);
+            from = to;
+        }
+        return;
+    }
+    paint_line_part(es, root, scope, start, end);
+}
+// Whether an inline box reaches from one line over what is in the line before.
+fn lines_overlap(es: const Es&, root: i64, start: i64, end: i64) -> bool {
+    if end - start < 3 || es.boxes[root].vertical_stack || es.frags[start].odd { return false; }
+    var over = false;
+    var low = -1.0e9; var was = -1.0e9;
+    for i in start..end {
+        let f = es.frags[i];
+        if i > start && f.odd != es.frags[i - 1].odd { was = max(was, low); low = -1.0e9; }
+        if f.k == 1 { low = max(low, f.y + f.h); }
+        else if f.k == 2 && f.box != root && f.y < was - 0.5 && f.w > 0.0 { over = true; }
+    }
+    if !over { return false; }
+    // Boxes in the lines are painted with what holds them.
+    return !holds_atom(es, root);
+}
+recursive fn holds_atom(es: const Es&, b: i64) -> bool {
+    var c = es.boxes[b].first;
+    while c >= 0 {
+        let k = es.boxes[c].kind;
+        if es.boxes[c].out == 0 && k != BX_TEXT && k != BX_BR && (k != BX_INLINE || holds_atom(es, c)) { return true; }
+        c = es.boxes[c].next;
+    }
+    return false;
+}
+recursive fn paint_line_part(es: Es&, root: i64, scope: i64, start: i64, end: i64) {
     let mark = es.paint_next.len;
     if end > start {
         var i = end;
@@ -4339,11 +4394,11 @@ fn inert_at(es: Es&, b: i64) -> bool {
         if n >= 0 && es.nodes[n].kind == NK_ELEMENT && es.nodes[n].ns == 0 && attr_has(es, n, name) { return true; }
         // what is in the top layer has its box elsewhere
         if bx_top(es, i) > 0 && n >= 0 {
-            var c: i64 = es.nodes[n].parent;
+            var c = flat_up(es, n);
             while c >= 0 {
                 if c == modal { return false; }
                 if es.nodes[c].kind == NK_ELEMENT && es.nodes[c].ns == 0 && attr_has(es, c, name) { return true; }
-                if es.nodes[c].kind == NK_ELEMENT || es.nodes[c].parent >= 0 { c = es.nodes[c].parent; } else { c = nd_host(es, c); }
+                c = flat_up(es, c);
             }
             break;
         }
@@ -4834,11 +4889,15 @@ fn box_rects(es: Es&, b: i64, n: i64) {
         while part >= 0 {
             inline_part_rects(es, part);
             if x.kind != BX_INLINE { break; }
-            let parent = es.boxes[part].parent;
+            // The block is beside the lines of the outermost inline around it.
+            var top = part;
+            while es.boxes[top].parent >= 0 && es.boxes[es.boxes[top].parent].kind == BX_INLINE { top = es.boxes[top].parent; }
+            let parent = es.boxes[top].parent;
+            let owner = es.boxes[top].node;
             part = bx_part(es, part);
             if part >= 0 && parent >= 0 {
                 let mid = es.boxes[parent].next;
-                if mid >= 0 && es.boxes[mid].anon && es.boxes[mid].node == n {
+                if mid >= 0 && es.boxes[mid].anon && (es.boxes[mid].node == n || es.boxes[mid].node == owner && owner >= 0) {
                     let r = es.boxes[mid];
                     let mark = es.rect_out.len;
                     es.rect_out.push(r.ax - es.doc_sx); es.rect_out.push(r.ay - es.doc_sy);

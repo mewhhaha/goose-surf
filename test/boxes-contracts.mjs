@@ -118,3 +118,33 @@ export const mixedCalc = async ({ page }) => {
   }), '11110000');
   assert.equal(await page.evaluate(() => { const n = document.querySelector('div'); n.style.width = 'calc(1px * pow(50% / 1px, 1))'; return n.offsetWidth; }), 100);
 };
+// The width and height of the source a picture takes count for its image, also when another picture before it has none.
+export const pictureSourceSizes = async ({ page }) => {
+  await page.setContent(`<!doctype html><style>img{width:100px;height:auto}</style><picture><source srcset="none.png"><img></picture><picture><source srcset="none.png" width=100 height=50><img></picture>
+    <picture><source srcset="none.png" width=100 height=25><img></picture>`);
+  assert.deepEqual(await page.evaluate(() => [...document.images].map(i => getComputedStyle(i).aspectRatio)), ['auto', 'auto 100 / 50', 'auto 100 / 25']);
+};
+// What is in something hidden by content-visibility isn't used from outside, except by <use>. Tables show their contents anyway.
+export const hiddenResources = async ({ page }) => {
+  await page.setContent(`<!doctype html><style>body{margin:0;background:#fff}</style><div style="content-visibility:hidden;height:0"><svg width=0 height=0><linearGradient id=g><stop stop-color="#f00"/></linearGradient><rect id=u width=50 height=50 fill="#0a0"/><mask id=m><rect width=99 height=99 fill="#fff"/></mask></svg></div>
+    <svg width=100 height=50 style="display:block"><rect width=50 height=50 fill="url(#g)"/><use href="#u" x=50 /></svg><div style="width:50px;height:50px;background:#00f;mask-image:url(#m)"></div>
+    <table style="content-visibility:hidden;border-spacing:0"><td style="padding:0"><div style="width:50px;height:50px;background:#aa0"></div></table>`);
+  assert.deepEqual(await pixels(page, 110, 150, [[25, 25], [75, 25], [25, 75], [25, 125]]), ['255,255,255', '0,170,0', '255,255,255', '170,170,0']);
+};
+// A contained button or cell has its bottom as its baseline, and a contained field still shows its text.
+export const containedBaselines = async ({ page }) => {
+  await page.setContent(`<!doctype html><style>body{margin:0;background:#fff;font:20px/40px monospace}button{contain:layout;width:40px;height:30px;padding:0;border:5px solid}i{display:inline-block;width:1px;height:1px}input{contain:layout;display:block;font:20px monospace;color:#f00}</style><i></i><button></button><input value=MMMM>`);
+  const [line, button] = await sizes(page, 'i,button').then(all => all.map(s => { const [, y, , h] = s.split(',').map(Number); return y + h; }));
+  assert.equal(button - line, 5);
+  const shot = colors(await page.screenshot({ clip: { x: 0, y: 0, width: 200, height: 100 } }), 200, 100);
+  let red = 0;
+  for (let i = 0; i < shot.length; i += 3) if (shot[i] > 200 && shot[i + 1] < 80) red++;
+  assert.ok(red > 50, `red ${red}`);
+};
+// A body that keeps its overflow is scrolled to what is asked for, and items stand in the middle of a least height that is worked out.
+export const bodyAndLeastSizes = async ({ page }) => {
+  await page.setContent(`<!doctype html><style>html,body{margin:0;width:200px;height:200px}body{overflow:hidden;contain:paint}div{height:200px}</style><div></div><p id=t style="margin:0;height:200px">x</p>`);
+  assert.equal(await page.evaluate(() => { t.scrollIntoView(); return document.body.scrollTop; }), 200);
+  await page.setContent(`<!doctype html><style>body{margin:0}section{display:flex;align-items:center;min-height:calc-size(auto,max(size,60px))}i{width:10px;height:20px}</style><section><i></i></section>`);
+  assert.deepEqual(await sizes(page, 'section,i'), [`0,0,${await page.evaluate(() => innerWidth)},60`, '0,20,10,20']);
+};

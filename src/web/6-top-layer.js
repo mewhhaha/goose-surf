@@ -66,7 +66,7 @@ const popCheck = (n, showing, loud, doc) => {
   if (!$.connected(n)) return no('InvalidStateError', 'Invalid on disconnected popover elements.');
   if (doc && docOf(n) !== doc) return no('InvalidStateError', 'Invalid when the document changes while showing or hiding a popover element.');
   if (!docOf(n).defaultView) return no('InvalidStateError', 'Invalid for popovers within documents that are not fully active.');
-  if (isDialog(n) && !showing && opened(n)) return no('InvalidStateError', 'The dialog is already open as a dialog, and therefore cannot be opened as a popover.');
+  if (isDialog(n) && !showing && isModal(n)) return no('InvalidStateError', 'The dialog is already open as a dialog, and therefore cannot be opened as a popover.');
   return true;
 };
 const innerOpen = (n, l) => { for (; n; n = flatUp(n)) if ($.kind(n) === 1 && popShows(n) && l.includes(n)) return n; return null; };
@@ -245,13 +245,19 @@ const closeDialog = (n, value, source) => {
   tellToggle(n, 'open', 'closed', source, TOLDOPEN);
 };
 const requestClose = (n, value, source, cancelable = true) => {
-  if (!opened(n)) return;
+  if (!opened(n) || !$.connected(n) || !docOf(n).defaultView) return false;
   const s = dlgOf(n);
-  if (s.busy) return;
+  if (s.busy) return false;
   s.busy = true;
-  try { if (fireSimple(n, 'cancel', false, cancelable) && opened(n)) closeDialog(n, value, source); } finally { s.busy = false; }
+  try {
+    if (!fireSimple(n, 'cancel', false, cancelable)) return true;
+    if (opened(n)) closeDialog(n, value, source);
+    return false;
+  } finally { s.busy = false; }
 };
-K.dialogChanged = (n, v) => { if (v === null) dialogDown(n); else if (!openDialogs.includes(n) && $.connected(n)) dialogUp(n); };
+// Dialogs that the parser made open didn't tell.
+const parsedDialogs = but => { for (const n of $.query(document, 'dialog[open]', true)) if (n !== but && !openDialogs.includes(n)) dialogUp(n); };
+K.dialogChanged = (n, v) => { if (v === null) dialogDown(n); else if (!openDialogs.includes(n) && $.connected(n)) { parsedDialogs(n); dialogUp(n); } };
 // Whether an element is out of reach: inert, or not in the dialog that is modal.
 const blocked = n => {
   if (!n) return false;
@@ -283,10 +289,12 @@ K.topLeft = n => { if (popShows(n) || isModal(n) || openDialogs.includes(n)) lea
 
 // ------------------------------------------------------------ closing by hand
 K.escape = () => {
+  parsedDialogs();
   const n = closeable[closeable.length - 1];
   if (!n) return false;
   if (popShows(n)) hidePop(n, true, true, false, null);
-  else if (closedBy(n) !== 'none') requestClose(n, '', null, K.consumeInput());
+  // Only a page that keeps it open uses up what the user did.
+  else if (closedBy(n) !== 'none' && requestClose(n, '', null, K.freshInput())) K.consumeInput();
   return true;
 };
 let pressedPop = null, pressedDialog = null;
@@ -296,13 +304,13 @@ const clickedDialog = (t, p) => {
   for (; t; t = flatUp(t)) if ($.kind(t) === 1 && openDialogs.includes(t)) return t;
   return null;
 };
-const lightDown = (t, p) => { if (popAuto.length || popHint.length) pressedPop = clickedPop(t); if (openDialogs.length) pressedDialog = clickedDialog(t, p); };
+const lightDown = (t, p) => { parsedDialogs(); if (popAuto.length || popHint.length) pressedPop = clickedPop(t); if (openDialogs.length) pressedDialog = clickedDialog(t, p); };
 const lightUp = (t, p) => {
   if (popAuto.length || popHint.length) { const was = pressedPop; pressedPop = null; const n = clickedPop(t); if (n === was) hidePopsTo(n, false, true); }
   if (openDialogs.length) {
     const was = pressedDialog, n = clickedDialog(t, p), top = openDialogs[openDialogs.length - 1];
     pressedDialog = null;
-    if (n === was && n !== top && closedBy(top) === 'any') requestClose(top);
+    if (n === was && n !== top && closedBy(top) === 'any') { requestClose(top); return !opened(top); }
   }
 };
 

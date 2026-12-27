@@ -616,7 +616,13 @@ recursive fn cut_box(es: Es&, c: i64, oy: f64, fixed: bool, positioned: bool = f
             es.clone_foot += lb_pb(es, x) + lb_bb(es, x);
             es.clone_edge += lb_pt(es, x) + lb_bt(es, x) + lb_pb(es, x) + lb_bb(es, x);
         }
+        let asked = es.cut_next;
         cut_inside(es, c, top, fixed);
+        if !x.anon && x.st >= 0 && contained(es, x.st) & HOLD_LAYOUT != 0 {
+            // Breaks at the edges of what it holds stay inside.
+            if es.cut_units.len > m && !asked { es.cut_units[m].forced = false; }
+            es.cut_next = es.cut_units.len == m && asked;
+        }
         es.clone_up = outer_clone;
         // The boxes in it can have become shorter, and it with them.
         if clones { es.cut_clones[clone].y1 = top + es.boxes[c].h; }
@@ -1122,6 +1128,20 @@ fn flex_stack_cuts(es: Es&, b: i64, height: f64, inset: f64) -> f64 {
     es.cut_next = forced;
     return total;
 }
+recursive fn ends_clearing(es: const Es&, b: i64) -> bool {
+    var last: i64 = -1;
+    var c = es.boxes[b].first as i64;
+    while c >= 0 {
+        let x = es.boxes[c];
+        var blank = x.kind == BX_TEXT && x.txt >= 0;
+        if blank { let s = es.strs[x.txt]; for i in s.start..s.start + s.len { if es.units[i] > 32 { blank = false; break; } } }
+        if x.out == 0 && !blank { last = c; }
+        c = x.next;
+    }
+    if last < 0 { return false; }
+    if es.boxes[last].kind == BX_INLINE { return ends_clearing(es, last); }
+    return es.boxes[last].kind == BX_BR && s_kw(es, es.boxes[last].st, X_CLEAR) != W_NONE;
+}
 recursive fn cut_inside(es: Es&, b: i64, top: f64, fixed: bool) {
     let x = es.boxes[b];
     // An empty editing host still has a caret line. Like a text line
@@ -1299,6 +1319,9 @@ recursive fn cut_inside(es: Es&, b: i64, top: f64, fixed: bool) {
             if trim_bottom && z.baseline >= 0.0 { es.cut_units[k].column_bottom = column_bottom; es.cut_units[k].trim_end = (z.y1 - z.baseline - below) as f32; }
             i = e;
         }
+        // What a last break clears isn't part of its line.
+        let low = x.h - lb_pb(es, x) - lb_bb(es, x);
+        if grows && low > es.col_lines[lb_ln(es, x) + n - 1].y1 + 0.5 && ends_clearing(es, b) { cut_unit(es, top + low, top + low, false); }
     }
     var c = x.first;
     // Cells are side by side. What breaks after one of them breaks after the row.

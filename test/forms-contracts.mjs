@@ -150,3 +150,39 @@ export const sliderMarks = async ({ page }) => {
   assert.deepEqual(await marks(), [8, 64]);
   assert.equal(await page.evaluate(() => { r.removeAttribute('list'); return r.offsetHeight; }), 16);
 };
+// The button of a file field can be styled. The field grows with it, and its line stands on the same baseline as the text around it.
+export const fileFieldButtons = async ({ page }) => {
+  await page.setContent(`<!doctype html><style>body{margin:0;background:#fff}div{height:50px}#b::file-selector-button{padding:8px 16px;margin-right:16px;border:0;background:#0a0}#c::file-selector-button{display:none}#d{height:12px;padding:0}#d::file-selector-button{height:40px;background:#a00;border:0}</style>
+    <div><input id=a type=file></div><div><input id=b type=file></div><div><input id=c type=file></div><div><input id=d type=file></div>`);
+  const [a, b, c, d] = await page.evaluate(() => [...document.querySelectorAll('input')].map(n => n.getBoundingClientRect().height));
+  assert.deepEqual([b - a, a - c, d], [10, 6, 12]);
+  assert.deepEqual(await page.evaluate(() => { const s = getComputedStyle(document.querySelector('#a'), '::file-selector-button'); return [s.padding, s.marginRight, s.borderTopWidth, s.boxSizing]; }), ['1px 6px', '4px', '2px', 'border-box']);
+  const seen = await palette(page, ...await page.evaluate(() => [innerWidth, innerHeight]));
+  assert.ok(seen['0,170,0'] > 1500, `green ${seen['0,170,0']}`);
+  // A field that is not tall enough cuts its button off.
+  assert.ok(seen['170,0,0'] > 200 && seen['170,0,0'] < 1200, `red ${seen['170,0,0']}`);
+};
+// A colour that only an animation brings leaves a field its own look. A page's own colour doesn't.
+export const animatedFieldLook = async ({ page }) => {
+  await page.setContent(`<!doctype html><style>body{margin:0;background:#fff}input{display:block;width:90px}@keyframes k{to{background-color:#f00}}#a{animation:1e9s steps(2,start) k}#b{background-color:#00f}</style><input id=a><input id=b>`);
+  const seen = await palette(page, ...await page.evaluate(() => [innerWidth, innerHeight]));
+  assert.equal(seen['255,128,128'] ?? 0, 0);
+  assert.ok(seen['0,0,255'] > 1000);
+};
+// Pressing Escape closes the last dialog if that may be closed so, also one that was open in the page's source, and a page can refuse once.
+export const dialogEscape = async ({ page }) => {
+  await page.setContent(`<!doctype html><dialog open id=a closedby=closerequest>a</dialog><dialog id=b closedby=none>b</dialog><button id=k>k</button>`);
+  const open = () => page.evaluate(() => [a.open, b.open]);
+  await page.keyboard.press('Escape');
+  assert.deepEqual(await open(), [false, false]);
+  await page.evaluate(() => { a.show(); b.show(); });
+  await page.keyboard.press('Escape');
+  assert.deepEqual(await open(), [true, true]);
+  await page.setContent('<!doctype html><dialog id=c>c</dialog>');
+  await page.evaluate(() => { c.showModal(); window.asked = []; c.oncancel = e => { asked.push(e.cancelable); e.preventDefault(); }; });
+  await page.mouse.click(5, 5);
+  await page.keyboard.press('Escape');
+  assert.equal(await page.evaluate(() => c.open), true);
+  await page.keyboard.press('Escape');
+  assert.deepEqual(await page.evaluate(() => [c.open, ...asked]), [false, true, false]);
+};

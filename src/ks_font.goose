@@ -95,7 +95,7 @@ fn face_parse(es: Es&, i: i64, at: i64, dir: i64) {
                 f.intrinsic_bold = true;
             }
         }
-        else if tag == 0x68686561 { f.asc = fi16(es, off + 4) as f64; f.desc = -(fi16(es, off + 6) as f64); f.gap = fi16(es, off + 8) as f64; f.nhm = fu16(es, off + 34); } // hhea
+        else if tag == 0x68686561 { f.asc = fi16(es, off + 4) as f64; f.desc = abs(fi16(es, off + 6) as f64); f.gap = fi16(es, off + 8) as f64; f.nhm = fu16(es, off + 34); } // hhea
         else if tag == 0x6e616d65 { f.names = off; f.names_len = fu32(es, e + 12); }
         else if tag == 0x706f7374 {  // post
             let tlen = fu32(es, e + 12);

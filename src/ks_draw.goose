@@ -2687,7 +2687,7 @@ fn mask_ref(es: Es&, node: i64, st: i64, k: i64) -> i64 {
     let mark = es.vt.len;
     css_tokens(es, lo, hi);
     var r: i64 = -1;
-    if es.vt.len > mark { let t = es.vt[mark]; if t.t == VT_FUNC && str_eq_ascii(es, t.s, "url") && node >= 0 { r = svg_ref(es, node, t.lo, t.hi); } }
+    if es.vt.len > mark { let t = es.vt[mark]; if t.t == VT_FUNC && str_eq_ascii(es, t.s, "url") && node >= 0 { r = svg_named(es, node, t.lo, t.hi); } }
     es.vt.resize(mark);
     if !svg_mask_available(es, r) { return -1; }
     return r;

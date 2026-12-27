@@ -281,7 +281,17 @@ recursive fn svg_transform(es: Es&, n: i64, st: i64) {
     pm_mul(es, 1.0, 0.0, 0.0, 1.0, 0.0 - ox, 0.0 - oy);
 }
 // The element of n's tree with the id that es.units[lo..hi] has after a '#'.
-fn svg_ref(es: Es&, n: i64, lo0: i64, hi0: i64) -> i64 {
+fn svg_ref(es: Es&, n: i64, lo: i64, hi: i64) -> i64 {
+    let c = svg_named(es, n, lo, hi);
+    return if svg_locked(es, c, n) { -1 } else { c };
+}
+// Is c in something that hides its contents, where `from` isn't? What is there
+// has no layout, so only a <use>, which copies it, can still show it.
+fn svg_locked(es: Es&, c: i64, from: i64) -> bool {
+    let by = if c >= 0 { locked_by(es, c, false) } else { -1 };
+    return by >= 0 && locked_by(es, from, false) != by;
+}
+fn svg_named(es: Es&, n: i64, lo0: i64, hi0: i64) -> i64 {
     var lo = lo0;
     var hi = hi0;
     while lo < hi && (is_css_space(es.units[lo] as i64) || es.units[lo] as i64 == '"' || es.units[lo] as i64 == '\'') { lo += 1; }
@@ -315,15 +325,19 @@ fn svg_view_el(es: Es&, root: i64, frag: i64) -> i64 {
     return -1;
 }
 fn svg_href(es: Es&, n: i64) -> i64 {
+    let c = svg_href_named(es, n);
+    return if svg_locked(es, c, n) { -1 } else { c };
+}
+fn svg_href_named(es: Es&, n: i64) -> i64 {
     var a = attr_get(es, n, atom(es, "href"));
     if a < 0 { a = attr_get(es, n, atom(es, "xlink:href")); }
     if a < 0 { return -1; }
     let s = es.strs[a];
-    return svg_ref(es, n, s.start, s.start + s.len);
+    return svg_named(es, n, s.start, s.start + s.len);
 }
 // What a <use> shows, unless it is in that itself.
 fn svg_used(es: Es&, n: i64) -> i64 {
-    let t = svg_href(es, n);
+    let t = svg_href_named(es, n);
     return if t < 0 || es.svg_using.contains(t) || node_contains(es, t, n) { -1 } else { t };
 }
 
@@ -1782,7 +1796,7 @@ recursive fn svg_mask_cover(es: Es&, m: i64, box: Rect, w: i64, h: i64, depth: i
     }
     let cu = attr_get(es, m, atom(es, "maskContentUnits"));
     if cu >= 0 && str_eq_ascii(es, cu, "objectBoundingBox") { pm_mul(es, box.w, 0.0, 0.0, box.h, box.x, box.y); }
-    svg_kids(es, m, depth + 1);
+    if locked_by(es, m, false) < 0 { svg_kids(es, m, depth + 1); }
     es.pm = was;
     layer_close(es, v);
     es.cx0 = 0; es.cy0 = 0; es.cx1 = w; es.cy1 = h;

@@ -157,6 +157,9 @@ fn ua_css(b: u8[>..]&) {
     b.append("input[type=checkbox i],input[type=radio i]{margin:3px 3px 3px 4px;padding:0;border:0;box-sizing:border-box;background-color:transparent;cursor:default}\n");
     b.append("input[type=radio i]{margin:3px 3px 0 5px}\n");
     b.append("input[type=file i],input[type=image i]{border:0;padding:0;background-color:transparent}\n");
+    b.append("::file-selector-button{font-family:sans-serif;font-style:normal;font-weight:400;font-variant:normal;line-height:normal;letter-spacing:normal;word-spacing:normal;text-transform:none;text-indent:0;text-shadow:none;text-align:center;white-space:nowrap;cursor:default;");
+    b.append("display:inline-block;appearance:auto;box-sizing:border-box;margin-inline-end:4px;padding-block:1px;padding-inline:6px;border:2px outset buttonborder;background-color:buttonface;color:buttontext}\n");
+    b.append("input:disabled::file-selector-button{color:rgba(16,16,16,.3);border-color:rgba(118,118,118,.3);background-color:rgba(239,239,239,.3)}\n");
     b.append("input[type=color i]{inline-size:50px;block-size:27px;box-sizing:border-box;border:1px solid buttonborder;background-color:buttonface;padding-block:1px;padding-inline:2px}\n");
     b.append("input[type=range i]{border:0;padding:0;margin:2px;background-color:transparent}\n");
     b.append("input:is([type=button i],[type=submit i],[type=reset i],[type=color i]){overflow-clip-margin:0px!important}input[type=image i]{overflow-clip-margin:content-box!important}\n");
@@ -175,9 +178,9 @@ fn ua_css(b: u8[>..]&) {
     b.append("details::-internal-summary{display:list-item;counter-increment:list-item 0;list-style:disclosure-closed inside}details[open]::-internal-summary{list-style-type:disclosure-open}details::-internal-summary:focus-visible{outline:2px auto #101010}\n");
     b.append("dialog{position:absolute;inset-inline:0;width:fit-content;height:fit-content;margin:auto;border:3px solid;padding:1em;background-color:canvas;color:canvastext}\n");
     b.append("dialog:not([open]):not(:popover-open){display:none}\n");
-    b.append("dialog:modal{position:fixed;visibility:visible;inset-block:0;max-width:calc(100% - 2em - 6px);max-height:calc(100% - 2em - 6px);overflow:auto}\n");
+    b.append("dialog:-ks-top{position:fixed;visibility:visible;inset-block:0;max-width:calc(100% - 2em - 6px);max-height:calc(100% - 2em - 6px);overflow:auto}\n");
     b.append("::backdrop{display:block;position:fixed;inset:0}\n");
-    b.append("dialog::backdrop{background-color:rgba(0,0,0,.1)}\n");
+    b.append("dialog:-ks-top::backdrop{background-color:rgba(0,0,0,.1)}\n");
     b.append("[popover]{position:fixed;inset:0;width:fit-content;height:fit-content;margin:auto;border:solid;padding:.25em;overflow:auto;color:canvastext;background-color:canvas}\n");
     b.append("[popover]:not(:popover-open):not(dialog[open]){display:none}\n");
     b.append("[popover]:popover-open::backdrop{pointer-events:none}\n");
@@ -1089,7 +1092,7 @@ fn css_push(es: Es&, prop: i64, v: CVal, imp: bool) {
     if (v.k == CV_DIM || v.k == CV_NUM) && v.a < css_least(prop) && prop != X_OPACITY { return; }
     if v.k == CV_NUM && css_whole(prop) && floor(v.a) != v.a { return; }
     if prop == X_FONT_WEIGHT && v.k == CV_NUM && v.a > 1000.0 { return; }
-    if (prop == X_ORDER || prop == X_Z_INDEX) && v.k == CV_DIM { return; }
+    if (prop == X_ORDER || prop == X_Z_INDEX) && (v.k == CV_DIM || v.k == CV_LEN) { return; }
     es.decls.push(CssDecl { prop: prop as i16, name: -1, v: v, imp: imp, flow: es.css_flow });
 }
 fn css_text(es: Es&, lo: i64, hi: i64) -> i64 {
@@ -1878,6 +1881,8 @@ fn css_longhand(es: Es&, id: i64, m: i64, n: i64, lo: i64, hi: i64, imp: bool) {
     if id == X_OBJECT_VIEW_BOX && (n != 1 || !css_view_box_ok(es, t)) { return; }
     if id == X_IMAGE_ORIENTATION && (n != 1 || t.t != VT_IDENT || t.s != W_NONE && !str_eq_ascii(es, t.s, "from-image")) { return; }
     if id == X_OUTLINE_COLOR && n == 1 && t.t == VT_IDENT && t.s == W_AUTO { css_push(es, id, cv_kw(W_AUTO), imp); return; }
+    // Only what is a share of something can be a percentage.
+    if n == 1 && t.t == VT_DIM && t.s == U_PCT && (id == X_Z_INDEX || id == X_ORDER || id == X_FLEX_GROW || id == X_FLEX_SHRINK || id == X_COLUMN_COUNT || id == X_MAX_LINES || id == X_FONT_WEIGHT) { return; }
     let ty = es.css_types[id];
     if id == X_TEXT_DECORATION_LINE {
         var line: i64 = 0;
@@ -6275,7 +6280,7 @@ fn styles_anim_self_only(es: const Es&, old: i64, nst: i64) -> bool {
     let any_inh = (es.inh_used0 | es.inh_used1 | es.inh_used2 | es.inh_used3) != 0;
     for p in NX {
         if !es.css_inh[p] && p != X_DISPLAY && p != X_ZOOM && p != X_POSITION && p != X_FLOAT &&
-           p != X_OVERFLOW_X && p != X_OVERFLOW_Y && p != X_CONTENT_VISIBILITY && p != X_CONTAIN &&
+           p != X_OVERFLOW_X && p != X_OVERFLOW_Y && p != X_CONTENT_VISIBILITY && p != X_CONTAIN && p != X_JUSTIFY_ITEMS &&
            p != X_CONTAINER_TYPE && p != X_CONTAINER_NAME &&
            p != X_TEXT_DECORATION_LINE && p != X_TEXT_DECORATION_COLOR && p != X_TEXT_DECORATION_STYLE &&
            (!any_inh || !prop_explicitly_inherited(es, p)) { continue; }
@@ -6799,7 +6804,8 @@ fn psig_intern(es: const Es&, psig: i64, tag: i64, cls: i64, vals: i64, vars: i6
     return 0;
 }
 fn psig_for_node(es: Es&, parent_sig: i64, n: i64, cls_known: bool, cls_atom0: i64) -> i64 {
-    if parent_sig <= 0 || !el_sh_active || es.nodes[n].ns != 0 || es.nodes[n].state != 0 || nd_shadow(es, n) >= 0 { return 0; }
+    if parent_sig <= 0 || !el_sh_active || es.nodes[n].ns != 0 || es.nodes[n].state != 0 || nd_shadow(es, n) >= 0 ||
+        es.nodes[n].name == A_IMG && in_picture(es, n) { return 0; }
     if holds_focus(es, n) { return 0; }
     let nm = es.nodes[n].name;
     let st = es.nodes[n].style;
@@ -6842,7 +6848,7 @@ recursive fn style_tree_sig(es: Es&, n: i64, parent_sig: i64) {
             var c_cls_atom: i64 = -1;
             let csh = nd_shadow(es, c);
             if c == qbody {}
-            else if el_sh_active && parent_sig > 0 && !is_details(es, c) && es.nodes[c].ns == 0 && es.nodes[c].state == 0 && csh < 0 &&
+            else if el_sh_active && parent_sig > 0 && !is_details(es, c) && !(es.nodes[c].name == A_IMG && in_picture(es, c)) && es.nodes[c].ns == 0 && es.nodes[c].state == 0 && csh < 0 &&
                     c != es.focus && (es.css_over.count == 0 || !es.css_over.contains(c)) && !is_disableable(es, c) {
                 let nm = es.nodes[c].name;
                 var ok_attr = false;
@@ -8541,6 +8547,9 @@ recursive fn style_under(es: Es&, n: i64, parent: i64) {
             let g = style_pseudo(es, st, n, glyph_name(es, n), false);
             if g >= 0 { let x = st_ext_at(es, st); es.style_ext[x].glyph = g as i32; }
         }
+        if nm == A_INPUT_TAG && es.nodes[n].ns == 0 && input_type_is(es, n, "file") {
+            let _button = cached_pseudo_style(es, st, n, atom(es, "file-selector-button"));
+        }
         // Layout asks for it when a field is as big as what is in it.
         if es.any_placeholder && es.nodes[n].ns == 0 && (nm == A_TEXTAREA || es.has_field_sizing && nm == A_INPUT_TAG) {
             let ph = style_pseudo(es, st, n, A_PLACEHOLDER, true);
@@ -8632,6 +8641,13 @@ fn style_pseudo(es: Es&, st: i64, n: i64, pe: i64, all: bool) -> i64 {
         font_cache_gen += 1;
         es.rand_pe = saved_pe;
         return -1;
+    }
+    if back {
+        // It is in the top layer, whatever a page asks for.
+        let at = es.styles[ps].values;
+        let p = s_kw(es, ps, X_POSITION);
+        if p != W_ABSOLUTE && p != W_FIXED { es.cvals[at + X_POSITION] = cv_kw(W_ABSOLUTE); }
+        if s_kw(es, ps, X_DISPLAY) == W_CONTENTS { es.cvals[at + X_DISPLAY] = cv_kw(W_BLOCK); }
     }
     style_fix(es, ps, n);
     es.rand_pe = saved_pe;
@@ -10326,7 +10342,7 @@ recursive fn css_attr(es: Es&, text: i64, vars: i64, known: bool, falls: bool) -
     let end = s.start + s.len;
     var sp = SelP { pos: s.start, end: end };
     sp_ws(es, sp);
-    let name = sp_ident(es, sp, es.nodes[es.sub_node].ns == 0);
+    let name = sp_ident(es, sp, tag_folds(es, es.sub_node));
     if name < 0 { return -1; }
     let gap = sp.pos;
     sp_ws(es, sp);
@@ -11588,7 +11604,15 @@ recursive fn style_put(es: Es&, st: i64, p: i64, v: CVal) {
             }
             if p >= X_MARGIN_TOP && p <= X_MAX_HEIGHT { es.box_inherited = true; }
             var k = style_grown(es, st);
-            if parent >= 0 { es.cvals[at] = es.cvals[es.styles[parent].values + p]; } else { es.cvals[at] = es.css_init[p]; k = st_zoom(es, st); }
+            if parent >= 0 {
+                let up = es.styles[parent].values;
+                es.cvals[at] = es.cvals[up + p];
+                if p >= X_BORDER_TOP_WIDTH && p <= X_BORDER_LEFT_WIDTH {
+                    // A side without a line is 0 wide, but passes on what it was given.
+                    let line = es.cvals[up + p - X_BORDER_TOP_WIDTH + X_BORDER_TOP_STYLE];
+                    if line.s == W_NONE || line.s == W_HIDDEN { es.cvals[at] = cv_px(line.a); }
+                }
+            } else { es.cvals[at] = es.css_init[p]; k = st_zoom(es, st); }
             if es.cvals[at].k == CV_LEN { es.cvals[at].a *= k; }
             return;
         }

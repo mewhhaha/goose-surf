@@ -711,8 +711,19 @@ fn rows_height(es: const Es&, rt: i64, g: const GItem&, vs: f64) -> f64 {
 // Whether a cell is aligned by its baseline, as with every value a cell doesn't know.
 fn cell_on_line(es: const Es&, q: const LBox&) -> bool {
     if q.anon { return true; }
-    let va = s_kw(es, q.st, X_VERTICAL_ALIGN);
+    let va, _free = cell_align(es, q.st);
     return va != W_TOP && va != W_MIDDLE && va != W_BOTTOM;
+}
+// The vertical-align that a cell's align-content is as good as, if it has one,
+// and whether what is too high goes over the top too.
+fn cell_align(es: const Es&, st: i64) -> i64, bool {
+    let ac = s_kw(es, st, X_ALIGN_CONTENT);
+    if ac == W_NORMAL { return s_kw(es, st, X_VERTICAL_ALIGN), false; }
+    let free = sv(es, st, X_ALIGN_CONTENT).a == 2.0;
+    if ac == W_BASELINE { return W_BASELINE, false; }
+    if ac == W_CENTER || ac == W_SPACE_AROUND || ac == W_SPACE_EVENLY { return W_MIDDLE, free; }
+    if ac == W_END || ac == W_FLEX_END || ac == W_LAST_BASELINE { return W_BOTTOM, free; }
+    return W_TOP, false;
 }
 // Lays out a cell and says how high it is to be at least. Shares of its height
 // aren't known yet: they count as auto, or as nothing for what scrolls.
@@ -981,12 +992,14 @@ recursive fn lay_table(es: Es&, b: i64, cw: f64, ch0: f64) -> f64 {
         let q = es.boxes[g.box];
         let tall = lb_cont(es, q) + vedge(es, g.box);
         var shift = 0.0;
+        var least = 0.0;
         if turned { }
         else if q.anon {
             let line = cell_baseline(es, g.box);
             if lines_up && line >= 0.0 { shift = es.gt[k].minv - line; }
         } else {
-            let va = s_kw(es, q.st, X_VERTICAL_ALIGN);
+            let va, free = cell_align(es, q.st);
+            if free { least = -1.0e9; }
             if va == W_MIDDLE { shift = (h - tall) / 2.0; }
             else if va == W_BOTTOM { shift = h - tall; }
             else if va != W_TOP {
@@ -994,7 +1007,7 @@ recursive fn lay_table(es: Es&, b: i64, cw: f64, ch0: f64) -> f64 {
                 if lines_up && line >= 0.0 { shift = es.gt[k].minv - line; }
             }
         }
-        shift = max(0.0, shift);
+        shift = max(least, shift);
         bx_set_cdy(es, g.box, shift);
         if lb_b0(es, q) >= 0.0 {
             bx_set_b0(es, g.box, lb_b0(es, q) + shift);

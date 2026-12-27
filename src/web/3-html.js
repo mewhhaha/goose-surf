@@ -1724,7 +1724,7 @@ class Selection {
       if (lc0[SELR].start < lc0[SELR].end) return (K.rawValue ? K.rawValue(lc0) : lc0.value).slice(lc0[SELR].start, lc0[SELR].end);
     }
     if (!r || r.collapsed) return '';
-    if ($.root(r.startContainer) !== document || K.inFrame) return r.toString();
+    if ($.root(r.startContainer) !== document || K.inFrame) return rangeTexts(r).filter(([n]) => !blocked(n)).map(([n, s, e]) => $.data(n).slice(s, e)).join('');
     if (K.shadows) {
       // Keep the shadow/slot path when the selection involves a host.
       // An unrelated root must not turn hidden or unselectable text

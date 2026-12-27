@@ -53,7 +53,14 @@ fn auto_relevant(es: Es&, i: i64) -> bool {
     }
     return false;
 }
+// Tables and their parts can't be size-contained, so content-visibility says
+// nothing of them.
+fn can_skip(es: const Es&, st: i64) -> bool {
+    let d = s_kw(es, st, X_DISPLAY);
+    return d != W_TABLE && d != W_INLINE_TABLE && d != W_TABLE_ROW && d != W_TABLE_ROW_GROUP && d != W_TABLE_HEADER_GROUP && d != W_TABLE_FOOTER_GROUP;
+}
 fn skips_size_contents(es: Es&, st: i64, n: i64) -> bool {
+    if !can_skip(es, st) { return false; }
     let cv = s_kw(es, st, X_CONTENT_VISIBILITY);
     if cv == W_HIDDEN { return true; }
     if cv != W_AUTO { return false; }
@@ -108,7 +115,8 @@ fn hides_inside(es: Es&, n: i64, soft: bool) -> bool {
     let st = es.nodes[n].style as i64;
     let cv = s_kw(es, st, X_CONTENT_VISIBILITY);
     if cv == W_VISIBLE || cv == W_AUTO && !soft { return false; }
-    return skips_size_contents(es, st, n) && contained(es, st) & HOLD_PAINT != 0 && s_kw(es, st, X_DISPLAY) != W_INLINE;
+    return skips_size_contents(es, st, n) && contained(es, st) & HOLD_PAINT != 0 &&
+        (s_kw(es, st, X_DISPLAY) != W_INLINE || es.nodes[n].ns == 1 && es.nodes[n].box >= 0);
 }
 // Can the box of `n` be the anchor of the box of `by`? Not when it is hidden
 // by something that doesn't hide both.
