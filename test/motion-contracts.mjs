@@ -126,3 +126,14 @@ export const strokeNumbers = async ({ page }) => {
   await page.setContent('<!doctype html><svg><path id=p style="stroke-miterlimit:8;stroke-dashoffset:calc(3px + 4px);stroke-opacity:3;fill-opacity:-1;stop-opacity:2"/></svg>');
   assert.deepEqual(await page.evaluate(() => { const s = getComputedStyle(p); return [s.strokeMiterlimit, s.strokeDashoffset, s.strokeOpacity, s.fillOpacity, s.stopOpacity]; }), ['8', '7px', '1', '0', '1']);
 };
+// From one anchor to another, and to a third before it's there.
+export const movingAnchors = async ({ page }) => {
+  await page.setContent(`<!doctype html><style>body{margin:0}.a{position:absolute;width:10px;height:10px;top:0}#p{position:absolute;left:anchor(left);top:20px;width:10px;height:10px;position-anchor:--a;transition:left 1000s linear}</style>
+    <div class=a style="left:0;anchor-name:--a"></div><div class=a style="left:100px;anchor-name:--b"></div><div class=a style="left:300px;anchor-name:--c"></div><div id=p></div>`);
+  assert.deepEqual(await page.evaluate(() => {
+    const at = () => Math.round(p.getBoundingClientRect().x), half = () => { const [a] = p.getAnimations(); a.pause(); a.currentTime = 5e5; return at(); }, said = [at()];
+    p.style.positionAnchor = '--b'; said.push(at(), half());
+    p.style.positionAnchor = '--c'; said.push(at(), half());
+    return said;
+  }), [0, 0, 50, 50, 175]);
+};

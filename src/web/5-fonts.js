@@ -16,7 +16,7 @@ const CANVAS_GENERIC_FAMILIES = new Set(['serif', 'sans-serif', 'monospace', 'cu
 const familyShown = s => {
   if (/^(["']).*\1$/s.test(s)) return unquote(s);
   const words = s.split(' '), plain = words.every(w => /^(?:--|-?(?:[_a-z\x80-\uffff]|\\[^\n]))(?:[-\w\x80-\uffff]|\\[^\n])*$/i.test(w));
-  return plain && !(words.length === 1 && (CANVAS_GENERIC_FAMILIES.has(lc(s)) || /^(inherit|initial|unset|default|revert|revert-layer|revert-rule)$/i.test(s))) ? s : JSON.stringify(s);
+  return plain && words.length === 1 && !((CANVAS_GENERIC_FAMILIES.has(lc(s)) || /^(inherit|initial|unset|default|revert|revert-layer|revert-rule)$/i.test(s))) ? s : JSON.stringify(s);
 };
 const parseFont = text => {
   const f = { style: 'normal', caps: 'normal', weight: 400, stretch: 'normal', size: null, line: 'normal', families: [], quoted: [] };

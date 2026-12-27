@@ -1281,12 +1281,13 @@ recursive fn cut_inside(es: Es&, b: i64, top: f64, fixed: bool) {
                 // A vertical stack taller than a column can make
                 // progress without moving every lane to the next one.
                 var split = g.fill_y && fixed && es.lane_h > 0.0 && es.gsz[at + 1] > es.lane_h;
-                // Nothing keeps a row together that no item is in, or only empty ones.
+                // Nothing keeps a row together that no item is in, or only empty
+                // ones. One that starts further down takes it to the next column.
                 if !split && es.gsz[at + 1] > 0.0 {
                     var held = x.first;
                     while held >= 0 {
                         let q = es.boxes[held];
-                        if q.out == 0 && !(empty_item(es, held) && (es.gsz[at + 2] as! i64) & ROW_MONOLITH == 0) && q.y < es.gsz[at] + es.gsz[at + 1] - 0.01 && q.y + q.h > es.gsz[at] + 0.01 { break; }
+                        if q.out == 0 && !(empty_item(es, held) && q.y <= es.gsz[at] + 0.01 && (es.gsz[at + 2] as! i64) & ROW_MONOLITH == 0) && q.y < es.gsz[at] + es.gsz[at + 1] - 0.01 && q.y + q.h > es.gsz[at] + 0.01 { break; }
                         held = q.next;
                     }
                     split = held < 0;

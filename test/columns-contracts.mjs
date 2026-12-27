@@ -78,3 +78,11 @@ export const columnContainment = async ({ page }) => {
   await page.setContent(`${base}p{margin:0;height:20px}</style><div class=c><p></p><div id=a style="contain:layout"><p style="break-before:column"></p></div><p></p></div><div class=c><p></p><div><p style="break-before:column"></p></div><p></p></div>`);
   assert.deepEqual(await pieces(page, 'p'), ['0,0,100,20', '0,20,100,20', '0,40,100,20', '0,100,100,20', '100,100,100,20', '100,120,100,20']);
 };
+// Rows cut by a column break: an item through the gap takes the rest of it, and
+// the line beside it goes on in the next column.
+export const cutGaps = async ({ page }) => {
+  await page.setContent(`<!doctype html><style>body{margin:0}.m{columns:2;column-fill:auto;width:200px;height:50px;column-gap:0}.g{display:grid;grid-template-rows:40px 40px;gap:20px 10px;grid-template-columns:20px 20px;column-rule:10px solid #0f0}
+    .g i{background:#00f}</style><div class=m><div class=g><i></i><i id=s style="grid-row:1/3;grid-column:2"></i><i id=t></i></div></div>`);
+  const { width, height, data } = await page.evaluate(() => { const r = t.getClientRects()[0]; return { width: r.x, height: r.y, data: s.getClientRects().length }; });
+  assert.deepEqual([width >= 100, height, data], [true, 0, 2]);
+};
