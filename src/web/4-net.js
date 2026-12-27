@@ -1047,6 +1047,12 @@ const blobResponse = (url, method, range, b = blobs.get(url.split('#')[0])) => {
 };
 const loadURL = (o, cb) => {
   let r;
+  if (policies.length) {
+    const then = policed(o, cb);
+    if (!then) { const id = ++fetchSeq; inflight.set(id, cb); K.resourceRefused(o.kind, o.url); queueTask(() => { if (inflight.delete(id)) cb({ error: 'net::ERR_BLOCKED_BY_CSP' }); }, 'fetch'); return id; }
+    cb = then;
+  }
+  if (o.by) o = { ...o, by: undefined };
   if (/^data:/.test(o.url)) r = dataURL(o.url, o.kind === 'image') || { error: 'bad data URL' };
   else if (/^blob:/.test(o.url) && (o.blob || blobs.has(o.url.split('#')[0]))) {
     const ranges = (o.headers || []).filter(h => lc(h[0]) === 'range').map(h => h[1]);
@@ -1300,7 +1306,8 @@ class XMLHttpRequest extends XMLHttpRequestEventTarget {
     const total = () => { const n = s.headers.some(h => h[0] === 'content-encoding') ? 0 : +(headerGet({ list: s.headers }, 'content-length') || 0); return Number.isFinite(n) ? n : 0; };
     if (s.sync) {
       let r;
-      if (/^(data|blob):/.test(s.target)) r = (/^data:/.test(s.target) ? dataURL(s.target) : blobResponse(s.target, s.method, undefined, s.blob)) || { error: 'bad' };
+      if (policies.length && !mayLoad('connect', s.target)) r = { error: 'net::ERR_BLOCKED_BY_CSP' };
+      else if (/^(data|blob):/.test(s.target)) r = (/^data:/.test(s.target) ? dataURL(s.target) : blobResponse(s.target, s.method, undefined, s.blob)) || { error: 'bad' };
       else r = K.ask('load', { ...ask, timeout: s.timeout });
       if (r.cookies) K.cookiesNow(r.cookies);
       if (r.error) { s.sending = false; s.state = 4; noResponse(s); if (r.error === 'timeout') xhrFailed(x, 'timeout', ['TimeoutError', `Failed to execute 'send' on 'XMLHttpRequest': Failed to load '${s.target}'.`]); xhrFailed(x, 'error', ['NetworkError', `Failed to execute 'send' on 'XMLHttpRequest': Failed to load '${s.target}'.`]); }
@@ -1475,6 +1482,7 @@ class WebSocket extends EventTarget {
       else if (r.failed !== undefined) { s.state = 3; fireSimple(this, 'error'); }
       else if (r.closed) { s.state = 3; fire(this, new CloseEvent('close', { code: r.closed.code, reason: r.closed.reason, wasClean: r.closed.clean })); }
     });
+    if (policies.length && !mayLoad('connect', s.url)) { queueTask(() => { if (!inflight.delete(s.id)) return; s.state = 3; fireSimple(this, 'error'); fire(this, new CloseEvent('close', { code: 1006, reason: '', wasClean: false })); }); return; }
     $.post('socket', JSON.stringify({ id: s.id, url: s.url, protocols: list }));
   }
   get url() { return wsOf(this).url; }

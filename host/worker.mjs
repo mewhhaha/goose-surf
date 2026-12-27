@@ -43,7 +43,7 @@ export class Worker {
   #asyncDepth = 0;
   #debugMask;
 
-  constructor(frame, { id, url, text, name, module, service, shared, parent = null }) {
+  constructor(frame, { id, url, text, name, module, service, shared, parent = null, csp, endpoints = '' }) {
     this.#shared = shared;
     this.#service = service;
     this.#parent = parent;
@@ -74,6 +74,10 @@ export class Worker {
         if (matchesTargetFilter(sub.filter, this.info.type)) page.browser.attach(this, sub.wait, session, true);
       }
     }
+    // Code that has no address of its own keeps the policies of who made it.
+    this.policies = csp ?? [];
+    this.outside = service ? [] : this.policies;
+    this.endpoints = endpoints;
     this.#load(text, module);
   }
   get engine() { return this.#engine; }
@@ -91,9 +95,12 @@ export class Worker {
       const r = await this.#frame.page.network.load(this.#frame, { kind: 'worker', url: this.url });
       if (r.error || r.status >= 400) { this.#tell({ type: 'error', plain: true }); return; }
       if (r.url) this.url = r.url;
+      const header = name => r.headers.filter(([k]) => k.toLowerCase() === name).map(([, v]) => v);
+      this.policies = [...header('content-security-policy').map(text => ({text, report:false})), ...header('content-security-policy-report-only').map(text => ({text, report:true}))];
+      this.endpoints = header('reporting-endpoints').join();
       text = this.#frame.page.network.text(this.#frame, r, 'worker');
     }
-    this.#script = { text, module, url: this.url };
+    this.#script = { text, module, url: this.url, ...(module && this.outside.length && !this.page.bypassCSP ? { outside: this.outside } : {}), ...(this.policies.length && !this.page.bypassCSP ? { csp: this.policies, endpoints: this.endpoints } : {}) };
     this.#run();
   }
   #run() {
@@ -138,6 +145,7 @@ export class Worker {
     else if (m.post === 'blobURL') this.context.blobURL(this.#engine,this.#origin,m.data);
     else if (m.post === 'port') this.context.ports.post(m.data, this.#engine);
     else if (m.post === 'broadcast') this.#frame.page.browser.broadcast(this, this.#engine, m.data);
+    else if (m.post === 'workerPolicy') this.#tell({ type: 'policy', ...m.data });
     else if (m.post === 'workerFailed') this.#tell({ type: 'error', plain: true });
     else if (m.post === 'close') {
       // The guest drops future tasks at close(), but the current task can

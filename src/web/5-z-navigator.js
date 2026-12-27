@@ -864,50 +864,6 @@ onHandlers(CookieStore.prototype, ['change']);
 const cookieStore_ = navMade(CookieStore, {}, Object.setPrototypeOf(new EventTarget(), CookieStore.prototype));
 Object.defineProperty(G, 'cookieStore', Object.getOwnPropertyDescriptor({ get cookieStore() { if (this !== undefined && this !== null && this !== G) throw new TypeError('Illegal invocation'); return cookieStore_; } }, 'cookieStore'));
 
-// -- trusted types: policies make the strings they say they make
-const TT = new WeakMap();
-const trusted = C => {
-  class T {
-    constructor() { illegal(); }
-    toString() { const v = TT.get(this); if (v === undefined) throw new TypeError('Illegal invocation'); return v; }
-    toJSON() { return this.toString(); }
-    static fromLiteral(s) { const o = Object.create(T.prototype); TT.set(o, str(s && s.raw ? s.raw[0] : s)); return o; }
-  }
-  Object.defineProperty(T, 'name', { value: C });
-  return tag(T, C);
-};
-const TrustedHTML = trusted('TrustedHTML'), TrustedScript = trusted('TrustedScript'), TrustedScriptURL = trusted('TrustedScriptURL');
-const wrapTrusted = (C, v) => { const o = Object.create(C.prototype); TT.set(o, str(v)); return o; };
-class TrustedTypePolicy {
-  constructor() { illegal(); }
-  get name() { return navOwn(this, TrustedTypePolicy).name; }
-  createHTML(s, ...a) { return this._make('createHTML', TrustedHTML, s, a); }
-  createScript(s, ...a) { return this._make('createScript', TrustedScript, s, a); }
-  createScriptURL(s, ...a) { return this._make('createScriptURL', TrustedScriptURL, s, a); }
-  _make(k, C, s, a) {
-    const p = navOwn(this, TrustedTypePolicy).rules;
-    if (typeof p[k] !== 'function') throw new TypeError(`Failed to execute '${k}' on 'TrustedTypePolicy': Policy ${this.name}'s TrustedTypePolicyOptions did not specify a '${k}' member.`);
-    const v = p[k](str(s), ...a);
-    return wrapTrusted(C, v == null ? '' : v);
-  }
-}
-tag(TrustedTypePolicy, 'TrustedTypePolicy');
-class TrustedTypePolicyFactory extends EventTarget {
-  constructor() { illegal(); }
-  createPolicy(name, rules) { const s = navOwn(this, TrustedTypePolicyFactory); const p = navMade(TrustedTypePolicy, { name: str(name), rules: { ...(rules || {}) } }); if (str(name) === 'default') s.default = p; return p; }
-  isHTML(v) { return v instanceof TrustedHTML && TT.has(v); }
-  isScript(v) { return v instanceof TrustedScript && TT.has(v); }
-  isScriptURL(v) { return v instanceof TrustedScriptURL && TT.has(v); }
-  get emptyHTML() { return wrapTrusted(TrustedHTML, ''); }
-  get emptyScript() { return wrapTrusted(TrustedScript, ''); }
-  get defaultPolicy() { return navOwn(this, TrustedTypePolicyFactory).default || null; }
-  getAttributeType(tagName, attr) { const a = lc(str(attr)); if (/^on/.test(a)) return 'TrustedScript'; if (lc(str(tagName)) === 'script' && a === 'src' || lc(str(tagName)) === 'iframe' && a === 'srcdoc') return a === 'src' ? 'TrustedScriptURL' : 'TrustedHTML'; return null; }
-  getPropertyType(tagName, prop) { const p = str(prop); if (p === 'innerHTML' || p === 'outerHTML' || p === 'srcdoc') return 'TrustedHTML'; if (lc(str(tagName)) === 'script') return p === 'src' ? 'TrustedScriptURL' : p === 'text' || p === 'textContent' || p === 'innerText' ? 'TrustedScript' : null; return null; }
-}
-tag(TrustedTypePolicyFactory, 'TrustedTypePolicyFactory');
-const trustedTypes_ = navMade(TrustedTypePolicyFactory, {}, Object.setPrototypeOf(new EventTarget(), TrustedTypePolicyFactory.prototype));
-getter('trustedTypes', () => trustedTypes_);
-
 // -- speech: no voices to speak with
 class SpeechSynthesis extends EventTarget {
   constructor() { illegal(); }

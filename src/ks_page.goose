@@ -118,6 +118,19 @@ recursive fn hook_call(es: Es&, f: Val, a: Val, b: Val) -> Val, bool {
     if !ok { let e = es.exc; page_error(es, e); return v_undef(), false; }
     return r, true;
 }
+// What a page's policies make of a string that is to become code. For a
+// function's text, `parts` are the arguments that it was made of.
+recursive fn host_eval(es: Es&, realm: i64, code: Val, parts: Val) -> Val, bool {
+    let f = hook_at(es, realm, "evalGuard");
+    if !is_callable(es, f) { return code, true; }
+    return call2(es, f, v_undef(), code, parts);
+}
+// The text of an argument that is trusted script.
+recursive fn host_code(es: Es&, realm: i64, part: Val) -> Val, bool {
+    let f = hook_at(es, realm, "codeOf");
+    if !is_callable(es, f) { return part, true; }
+    return call2(es, f, v_undef(), part, v_undef());
+}
 // An exception nothing caught: window.onerror first, then Runtime.exceptionThrown.
 recursive fn host_report(es: Es&, e: Val) {
     let f = hook_fn(es, "report");

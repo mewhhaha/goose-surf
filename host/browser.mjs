@@ -359,7 +359,7 @@ export class Browser {
   openPopup(frame, { url, noopener, place, size, method, body, contentType, gesture, features, ...data }, sandboxFlags = null) {
     const {page} = frame;
     const opening = {tabs:page.tabs, windowName:data.name, opener:page.id, openerNumber:frame.number, openerFrameId:frame.id,
-      openerReachable:!noopener, sandboxFlags, request:{method, body, contentType, gesture, ...frame.askedBy(data)}};
+      openerReachable:!noopener, sandboxFlags, request:{method, body, contentType, gesture, form:data.form, ...frame.askedBy(data)}};
     if (size) opening.metrics = opening.windowMetrics = {width:size[0], height:size[1], deviceScaleFactor:1, mobile:false};
     if (!noopener) {
       opening.clusterGroup = page.clusterGroup ?? page.id;

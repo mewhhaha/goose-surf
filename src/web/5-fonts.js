@@ -182,7 +182,7 @@ const loadFace = (face, canvas) => {
       f.data = r.body || '';
       if (!takeFont(face, list.length > 0)) next();
     };
-    if (canvas && /^https?:/.test(s.url)) {
+    if (canvas && /^https?:/.test(s.url) && !policies.length) {
       const r = K.ask('cachedFont', request);
       if (!r.error) { K.timeResource('font',s.url,finish)(r); return; }
     }

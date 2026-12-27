@@ -660,7 +660,7 @@ const inlineBlock = el => cached(el, 'inlineBlock', () => {
     return resolved;
   };
   const load = () => {
-    const a = $.attr(el, 'style') || '';
+    const a = K.attrGuard && $.muteStyle(el) ? '' : $.attr(el, 'style') || '';
     if (a !== src) {
       src = a;
       map = DECLS.read(a,undefined,el);
@@ -684,12 +684,16 @@ const inlineBlock = el => cached(el, 'inlineBlock', () => {
     } else {
       const old = $.attr(el, 'style');
       $.setAttr(el, 'style', t, rt);
-      attrChanged(el, 'style', old, t, null);
+      attrChanged(el, 'style', old, t, null, true);
     }
   };
   const putPlain = t => {
     if (!treeState.editLog && !observers.length && !el[ATTRS] && !el[UP] && el.setAttribute === Element.prototype.setAttribute) {
       $.setAttr(el, 'style', t);
+    } else if (K.attrGuard) {
+      const old = $.attr(el, 'style');
+      $.setAttr(el, 'style', t);
+      attrChanged(el, 'style', old, t, null, true);
     } else {
       el.setAttribute('style', t);
     }

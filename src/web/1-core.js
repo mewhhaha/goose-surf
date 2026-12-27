@@ -460,7 +460,6 @@ class TextEvent extends UIEvent {
 Object.defineProperty(TextEvent, 'length', { value: 0, configurable: true });
 tag(TextEvent, 'TextEvent');
 K.newTextEvent = (type, init) => new TextEvent(TEXT_EVENT_KEY, type, init);
-subEvent('SecurityPolicyViolationEvent', Event, {});
 // document.createEvent's names for them.
 const CREATABLE = { beforeunloadevent: BeforeUnloadEvent, compositionevent: CompositionEvent, customevent: CustomEvent, devicemotionevent: DeviceMotionEvent, deviceorientationevent: DeviceOrientationEvent, dragevent: DragEvent, event: Event, events: Event, focusevent: FocusEvent, hashchangeevent: HashChangeEvent, htmlevents: Event, keyboardevent: KeyboardEvent, messageevent: MessageEvent, mouseevent: MouseEvent, mouseevents: MouseEvent, storageevent: StorageEvent, svgevents: Event, textevent: TextEvent, touchevent: TouchEvent, uievent: UIEvent, uievents: UIEvent };
 
@@ -505,12 +504,12 @@ const inlineHandler = (node, type) => {
   if (!$.isNode(node) || $.kind(node) !== 1) return null;
   const timing = (type === 'beginEvent' || type === 'repeatEvent' || type === 'endEvent') && $.ns(node) === 1;
   const src = $.attr(node, 'on' + (timing ? type.slice(0,-5) : lc(type)));
-  if (src === null || docInfo(node.ownerDocument) || !K.inlineAllowed()) return null;
+  if (src === null || docInfo(node.ownerDocument) || !K.may('scripts')) return null;
   const cache = node[HAND] || hide(node, HAND, {});
   const key = '@' + type;
   if (!cache[key] || cache[key].src !== src) {
     let fn = null;
-    try { fn = inlineFunction(node, type, src); } catch (e) { report(e); }
+    if (K.handlerAllowed(node, src)) try { fn = inlineFunction(node, type, src); } catch (e) { report(e); }
     cache[key] = { src, fn };
   }
   return cache[key].fn;

@@ -78,7 +78,7 @@ const drainResourceOverflow = () => {
   }
 };
 const initiators = new Map([['stylesheet','link'],['link','link'],['image','img'],['xhr','xmlhttprequest'],
-  ['font','css'],['script','script'],['module','script'],['fetch','fetch']]);
+  ['font','css'],['prefetch','link'],['script','script'],['module','script'],['fetch','fetch']]);
 const publishResource = (name, initiatorType, startTime, responseStart, responseEnd, local, responseStatus, decodedBodySize) => {
   const deferred = overflowPending || resourceCount >= resourceLimit;
   const scheduleDrain = deferred && !overflowPending;
@@ -97,7 +97,7 @@ const publishResource = (name, initiatorType, startTime, responseStart, response
     workerMatchedRouterSource:'', workerFinalRouterSource:'',
     responseStatus, decodedBodySize, deliveryType:'', nextHopProtocol:'', serverTiming:[],
     renderBlockingStatus:'non-blocking', contentType:'', contentEncoding:'',
-    transferSize:0, encodedBodySize:0, requestStart:0,
+    transferSize:0, encodedBodySize:0, requestStart:local ? startTime : 0,
     workerStart:0, redirectStart:0, redirectEnd:0, domainLookupStart:0, domainLookupEnd:0,
     connectStart:0, connectEnd:0, secureConnectionStart:0,
   }, deferred);
@@ -115,6 +115,8 @@ K.recordResource = (initiatorType, name, startTime, r) => {
   const local = !r?.opaque && !r?.redirected && origin !== 'null' && name.startsWith(origin + '/');
   publishResource(name, initiatorType, startTime, responseEnd, responseEnd, local, local ? (r?.status || 0) : 0, local ? (r?.decodedLength || r?.body?.length || 0) : 0);
 };
+// A request that a policy held back.
+K.resourceRefused = (kind, name) => { if (initiators.has(kind) && /^https?:/i.test(name)) publishResource(name, initiators.get(kind), K.now(), 0, K.now(), false, 0, 0); };
 K.timeResource = (kind, name, done) => {
   if (!initiators.has(kind) || !/^https?:/i.test(name)) return done;
   const startTime = K.now(), initiatorType = initiators.get(kind);

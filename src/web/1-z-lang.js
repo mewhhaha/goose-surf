@@ -258,8 +258,9 @@ adds(G.Math, {
       checkGlobal(this);
       need(1, arguments, "'" + name + "'");
       if (typeof handler === 'function') return raw(handler, timeout, ...args);
-      const code = str(handler), script = $.scriptHost();
-      return raw(() => { if (!K.scriptsDisabled && (!K.evalAllowed || K.evalAllowed())) { $.scriptHost(script); (0, G.eval)(code); } }, timeout);
+      const code = K.timerCode(handler, name), script = $.scriptHost();
+      if (code === null) return 0;
+      return raw(() => { if (!K.scriptsDisabled) { $.scriptHost(script); (0, G.eval)(code); } }, timeout);
     } }[name]);
   }
   replace('clearTimeout', function clearTimeout(id) { checkGlobal(this); return ct(id); });

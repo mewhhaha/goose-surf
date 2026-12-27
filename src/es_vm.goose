@@ -3045,8 +3045,16 @@ recursive fn exec_cold_op(es: Es&, op: i64, fi: i64, pc_in: i64, env: i64, code_
                     es.sp = argbase - 2;
                     push(es, v_undef());
                 } else {
-                    let a0 = es.stack[argbase];
-                    if a0.k != VK_STR {
+                    var a0 = es.stack[argbase];
+                    let own = world_realm(es.frames[fi].world);
+                    if es.realms[own].eval_guard && !is_prelude(es, es.frames[fi].tmpl) {
+                        let code, may = host_eval(es, own, a0, v_undef());
+                        ok = may;
+                        a0 = code;
+                        es.stack[es.sp - argc] = code;
+                    }
+                    if !ok {
+                    } else if a0.k != VK_STR {
                         es.sp = argbase - 2;
                         push(es, a0);
                     } else {

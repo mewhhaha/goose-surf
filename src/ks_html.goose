@@ -509,6 +509,14 @@ fn h_new(es: Es&, name: i64, ns: i64) -> i64 {
     if ns == 2 { math_seen(es); }
     return n;
 }
+// Notes where the text of a script or a style starts.
+fn h_place(es: Es&, n: i64, c: i64) {
+    if es.h.frag || (c != HT_SCRIPT && c != HT_STYLE) { return; }
+    es.hp_places.push(n);
+    es.hp_places.push(es.h.pos); // its line, once the feed is over
+    es.hp_places.push(0);
+    es.hp_places.push(if es.hp_twice { 1 } else { 0 });
+}
 // The element for the start tag at hand.
 fn h_create(es: Es&, name: i64) -> i64 {
     var n = es.hp_prebuilt;
@@ -524,6 +532,7 @@ fn h_create(es: Es&, name: i64) -> i64 {
     if c == HT_INPUT && attr_has(es, n, A_CHECKED) { es.nodes[n].state = es.nodes[n].state | (NS_CHECKED as u16); }
     if c == HT_OPTION && attr_has(es, n, A_SELECTED) { es.nodes[n].state = es.nodes[n].state | (NS_SELECTED as u16); }
     if name == A_DETAILS && attr_has(es, n, A_OPEN) { es.parser_opened.push(n); }
+    h_place(es, n, c);
     if es.h.frag && !es.h.runs && c == HT_SCRIPT { es.nodes[n].state = es.nodes[n].state | (NS_SCRIPT_DONE as u16); }
     h_seen(es, n, c, name);
     return n;
@@ -539,6 +548,21 @@ fn h_input_seen(es: Es&, n: i64) -> bool {
     }
     return kind >= 0 && str_is_nocase(es, kind, "image");
 }
+// Does it have an attribute that a policy may hold back: style, or on and more?
+fn attrs_guarded(es: const Es&, n: i64) -> bool {
+    var a = es.nodes[n].attr as i64;
+    while a >= 0 {
+        let at = es.attrs[a];
+        if at.ns == 0 {
+            if at.name as i64 == A_STYLE { return true; }
+            if str_eq_ascii(es, at.name as i64, "nonce") { return true; }
+            let s = es.strs[at.name];
+            if s.len > 2 && es.units[s.start] == 'o' && es.units[s.start + 1] == 'n' { return true; }
+        }
+        a = at.next as i64;
+    }
+    return false;
+}
 // Elements the prelude has work to do for once they are in the document.
 fn h_seen(es: Es&, n: i64, c: i64, name: i64) {
     if es.h.frag && !es.h.live { return; }
@@ -546,7 +570,7 @@ fn h_seen(es: Es&, n: i64, c: i64, name: i64) {
     if c == 0 { let s = es.strs[name]; for i in s.len { if es.units[s.start + i] == '-' { dash = true; } } }
     if dash || c == HT_LINK || c == HT_IMG || c == HT_IFRAME || c == HT_FRAME || c == HT_STYLE || c == HT_META || c == HT_OBJECT || c == HT_EMBED || c == HT_CANVAS ||
        permission_control(name) || name == A_VIDEO || name == A_SOURCE || str_eq_ascii(es, name, "audio") || str_eq_ascii(es, name, "track") || attr_has(es, n, es.hp_is) || attr_has(es, n, es.hp_autofocus) ||
-       (c == HT_INPUT && h_input_seen(es, n)) { es.hp_seen.push(n); }
+       (c == HT_INPUT && h_input_seen(es, n)) || (es.realms[es.realm].attr_guard && attrs_guarded(es, n)) { es.hp_seen.push(n); }
 }
 // The last option of a select that is marked as selected wins. At most one
 // before it still is, so the walk back never goes over the same options twice.
@@ -989,6 +1013,8 @@ fn h_foreign_el(es: Es&, name: i64, ns: i64) {
         attr_set(es, n, an, es.hp_av[i]);
         h_attr_ns(es, n, an);
     }
+    h_place(es, n, tag_code(es, name));
+    if es.realms[es.realm].attr_guard && !(es.h.frag && !es.h.live) && attrs_guarded(es, n) && (es.hp_seen.len == 0 || es.hp_seen[es.hp_seen.len - 1] != n) { es.hp_seen.push(n); }
     h_put(es, n);
     es.hp_stack.push(n);
     if es.h.frag && !es.h.runs && tag_code(es, name) == HT_SCRIPT { es.nodes[n].state = es.nodes[n].state | (NS_SCRIPT_DONE as u16); }
@@ -2114,6 +2140,7 @@ const QUIRKY_DOCTYPES: const u8[:] = "+//Silmaril//dtd html Pro v0r11 19970101//
 fn h_tag(es: Es&) -> i64 {
     es.hp_an.clear();
     es.hp_av.clear();
+    es.hp_twice = false;
     es.h.selfclose = false;
     let end = es.h.end;
     var p = es.h.pos;
@@ -2199,7 +2226,7 @@ fn h_tag(es: Es&) -> i64 {
         }
         var dup = false;
         for i in es.hp_an.len { if es.hp_an[i] == an { dup = true; } }
-        if dup { continue; }
+        if dup { es.hp_twice = true; continue; }
         var val: i64 = 0;
         if direct_val {
             val = if an == A_CLASS { traced_atom(es, es.units[v0..v1]) } else { atom_units(es, es.units[v0..v1]) };
@@ -2672,10 +2699,22 @@ fn html_feed(es: Es&, src: i64, final: bool) -> i64 {
     es.h.pos = s.start;
     es.h.end = s.start + s.len;
     es.h.final = final;
+    es.hp_places.clear();
     let r = h_run(es);
     h_fmt_keep(es);
     es.hp_lines = 0;
-    for i in s.start..es.h.pos { if es.units[i] == 10 { es.hp_lines += 1; } }
+    var place: i64 = 0;
+    var col: i64 = 0;
+    for i in s.start..es.h.pos + 1 {
+        while place < es.hp_places.len && es.hp_places[place + 1] == i {
+            es.hp_places[place + 1] = es.hp_lines;
+            es.hp_places[place + 2] = col;
+            place += 4;
+        }
+        if i == es.h.pos { break; }
+        if es.units[i] == 10 { es.hp_lines += 1; col = 0; } else { col += 1; }
+    }
+    if place < es.hp_places.len { es.hp_places.resize(place); }
     return r;
 }
 fn h_close(es: Es&) {

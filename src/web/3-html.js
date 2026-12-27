@@ -219,9 +219,18 @@ el('HTMLDialogElement', 'dialog', 'open:b');
 el('HTMLIFrameElement', 'iframe', 'src:u srcdoc name width height allow loading', { get contentDocument() { return K.frameDocument(this); }, get contentWindow() { return K.frameWindow(this); }, getSVGDocument() { return this.contentDocument; } });
 el('HTMLStyleElement', 'style', 'media type', { get sheet() { return sheetOf(this); }, get disabled() { const s = sheetOf(this); return !!s && s.disabled; }, set disabled(v) { const s = sheetOf(this); if (s) s.disabled = v; } });
 el('HTMLLinkElement', 'link', 'href:u rel type media as crossOrigin:s:crossorigin integrity hreflang', { get sheet() { return sheetOf(this); }, get disabled() { return this.hasAttribute('disabled'); }, set disabled(v) { if (!v && this.hasAttribute('disabled')) hide(this, K.ENABLED, true); this.toggleAttribute('disabled', !!v); } });
-el('HTMLScriptElement', 'script', 'src:u type defer:b charset crossOrigin:s:crossorigin integrity noModule:b', { get text() { return childText(this); }, set text(v) { this.textContent = str(v); }, get async() { return $.attr(this, 'async') !== null || forcedAsync(this); }, set async(v) { hide(this, FORCE_ASYNC, false); this.toggleAttribute('async', !!v); } });
+el('HTMLScriptElement', 'script', 'src:u type defer:b charset crossOrigin:s:crossorigin integrity noModule:b', { get text() { return childText(this); }, set text(v) { giveScript(this, v, 'text'); }, get textContent() { return $.text(this); }, set textContent(v) { giveScript(this, v, 'textContent'); }, get innerText() { return $.connected(this) ? $.innerText(this) : $.text(this); }, set innerText(v) { giveScript(this, v, 'innerText'); }, get async() { return $.attr(this, 'async') !== null || forcedAsync(this); }, set async(v) { hide(this, FORCE_ASYNC, false); this.toggleAttribute('async', !!v); } });
 Object.defineProperty(G.HTMLScriptElement, 'supports', { value: { supports(type) { need(1, arguments, "'supports' on 'HTMLScriptElement'"); return ['classic', 'module', 'importmap'].includes(str(type)); } }.supports, writable: true, enumerable: true, configurable: true });
 // The text right inside an element, which is all that a script runs.
+// The text that a script element gets, once the page's policies have seen it.
+const giveScript = (n, v, prop) => {
+  const s = v === null || v === undefined && prop !== 'text' ? K.compliant('TrustedScript', '', `HTMLScriptElement ${prop}`) : K.compliant('TrustedScript', v, `HTMLScriptElement ${prop}`);
+  hide(n, SCRIPT_TEXT, s);
+  replaceAll(n, prop === 'innerText' ? innerFragment(s) : s === '' ? null : textIn(docOf(n), s));
+};
+const typedAttr = (C, attr, type, sink) => { const was = Object.getOwnPropertyDescriptor(C.prototype, attr); Object.defineProperty(C.prototype, attr, { ...was, set: { set(v) { this.setAttribute(attr, K.typesNeeded ? v : type === 'TrustedScriptURL' ? usv(v) : str(v)); } }.set }); };
+typedAttr(G.HTMLIFrameElement, 'srcdoc', 'TrustedHTML');
+typedAttr(G.HTMLScriptElement, 'src', 'TrustedScriptURL');
 const childText = n => {
   let text = '';
   for (const k of $.kids(n, false)) if ($.kind(k) === 3 || $.kind(k) === 4) text += $.data(k);
@@ -562,11 +571,11 @@ class Document extends Node {
   get fonts() { if (!$.isNode(this) || $.kind(this) !== 9) throw new TypeError('Illegal invocation'); return docInfo(this) ? null : pageFonts(); }
   hasFocus() { return !docInfo(this) && K.hasWindowFocus(); }
   getElementById(id) { checkDocumentReceiver(this); need(1, arguments, "'getElementById' on 'Document'"); id = str(id); if (!id) return null; return $.byId(this, id); }
-  write(...a) { noXML(this); K.write(this, a.map(str).join('')); }
-  writeln(...a) { noXML(this); K.write(this, a.map(str).join('') + '\n'); }
+  write(...a) { const s = writtenText(a, 'Document write'); noXML(this); K.write(this, s); }
+  writeln(...a) { const s = writtenText(a, 'Document writeln'); noXML(this); K.write(this, s + '\n'); }
   open(...a) { if (a.length > 2) return G.open(...a); noXML(this); K.open(this); return this; }
   close() { noXML(this); K.close(this); }
-  execCommand(c, ui = false, v = '') { c = lc(c); v = str(v); noXML(this); return this === document && !!K.execCommand(c, v); } queryCommandSupported(c) { return edits(this, 'Supported', c, false); } queryCommandEnabled(c) { return edits(this, 'Enabled', c, false); } queryCommandState(c) { return edits(this, 'State', c, false); } queryCommandIndeterm(c) { return edits(this, 'Indeterm', c, false); } queryCommandValue(c) { return edits(this, 'Value', c, ''); } startViewTransition(cb) { const p = Promise.resolve().then(cb); return { finished: p, ready: p, updateCallbackDone: p, skipTransition() {} }; }
+  execCommand(c, ui = false, v = '') { c = lc(c); v = K.typesNeeded && c === 'inserthtml' ? K.compliant('TrustedHTML', v, 'Document execCommand') : str(v); noXML(this); return this === document && !!K.execCommand(c, v); } queryCommandSupported(c) { return edits(this, 'Supported', c, false); } queryCommandEnabled(c) { return edits(this, 'Enabled', c, false); } queryCommandState(c) { return edits(this, 'State', c, false); } queryCommandIndeterm(c) { return edits(this, 'Indeterm', c, false); } queryCommandValue(c) { return edits(this, 'Value', c, ''); } startViewTransition(cb) { const p = Promise.resolve().then(cb); return { finished: p, ready: p, updateCallbackDone: p, skipTransition() {} }; }
   get designMode() { return this[DESIGN] || 'off'; }
   set designMode(v) { v = lc(v); if (v === 'on' || v === 'off') hide(this, DESIGN, v); }
   get bgColor() { return bodyAttr(this, 'bgcolor'); } set bgColor(v) { bodyAttr(this, 'bgcolor', nullStr(v)); }
@@ -1039,7 +1048,7 @@ class Range extends AbstractRange {
     let c = this[R].sc;
     if ($.kind(c) !== 1) c = $.kind(c) === 9 || $.kind(c) === 11 ? null : $.parent(c);
     if (!c || $.kind(c) !== 1 || ($.name(c) === 'html' && htmlNames(c))) c = own2($.create(1, 'body'), docOf(this[R].sc));
-    h = str(h);
+    h = K.typesNeeded ? K.compliant('TrustedHTML', h, 'Range createContextualFragment') : str(h);
     // A script without an end tag never runs.
     if (/<script/i.test(h) && !isXML(docOf(c))) return markupInto(fragmentIn(docOf(c)), c, h, null, true);
     return fragmentFrom(c, h);

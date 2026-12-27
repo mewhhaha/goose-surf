@@ -829,6 +829,7 @@ K.submitForm = (form, btn, user = false, asked = false) => {
     const to = lc(target), url = hrefOf(u), source = btn || form;
     const self = !to || to === '_self' || !K.inFrame && (to === '_top' || to === '_parent');
     const key = self ? G : to === '_blank' ? o : target;
+    if (policies.length) { if (!mayLoad('form-action', url)) return; o.form = true; }
     if (self && !user && !K.loadComplete && !plannedForms.has(key)) o.replace = true;
     // What submit() planned while the page heard of the click or the submission never comes.
     if (asked) for (const [k, was] of plannedForms) if (was === form[PLANNED]) plannedForms.delete(k);

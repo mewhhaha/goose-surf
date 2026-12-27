@@ -76,15 +76,15 @@ const rememberScript = (text, url, line, isModule = false) => {
 // each script, twice its place here, plus one if its errors are muted.
 const scriptHosts = [null];
 const hostNumbers = new Map(); // the same, of classic scripts, by its text
-const scriptHost = (url, { credentials, policy }, muted = false) => {
-  const key = `${credentials} ${policy || ''} ${url}`;
+const scriptHost = (url, { credentials, policy, nonce }, muted = false) => {
+  const key = `${credentials} ${policy || ''} ${nonce || ''} ${url}`;
   let at = hostNumbers.get(key);
-  if (at === undefined) hostNumbers.set(key, at = scriptHosts.push({ url, credentials, policy }) - 1);
+  if (at === undefined) hostNumbers.set(key, at = scriptHosts.push({ url, credentials, policy, nonce }) - 1);
   return 2 * at + (muted ? 1 : 0);
 };
 const PLAIN = { credentials: 'same-origin', policy: undefined };
 const runningScript = () => scriptHosts[$.scriptHost() >> 1] || { url: K.baseURL(), ...PLAIN };
-const newModule = (url, { credentials, policy } = PLAIN) => ({ url, credentials, policy, ready: false, threw: null, ns: Object.create(null, { [Symbol.toStringTag]: { value: 'Module' } }), reqs: [], deps: [], imports: [], exports: [], body: null, async: false, linked: false, ran: false, failure: null, waiting: undefined, loaded: undefined });
+const newModule = (url, { credentials, policy, nonce, parsed } = PLAIN) => ({ url, credentials, policy, nonce, parsed, ready: false, threw: null, ns: Object.create(null, { [Symbol.toStringTag]: { value: 'Module' } }), reqs: [], deps: [], imports: [], exports: [], body: null, async: false, linked: false, ran: false, failure: null, waiting: undefined, loaded: undefined });
 const isJsMime = e => /^(?:(?:text|application)\/(?:x-)?(?:java|ecma)script|text\/(?:javascript1\.[0-5]|jscript|livescript))$/.test(e);
 const mimeEssence = headers => mimeOf({ list: lowerHeaders(headers || []) })?.essence || '';
 const moduleMimeOk = (headers, type) => {
@@ -169,16 +169,17 @@ const policyOf = headers => {
 const moduleRequest = (url, type, by, integrity) => ({ kind: 'module', url, method: 'GET', headers: MODULE_ACCEPT[type] ? [['accept', MODULE_ACCEPT[type]]] : [], body: null, mode: 'cors', credentials: by.credentials, policy: by.policy, referrer: by.url && /^https?:/.test(by.url) ? by.url : undefined, integrity: integrity || '', dest: MODULE_DEST[type] || 'script' });
 // `by` is the module or script that asks for it, or for one that a script
 // element names, the options of that. Only those have an integrity of their own.
-const fetchModule = (url, type, by = PLAIN, integrity = importMap.integrity.get(url)) => {
+const fetchModule = (url, type, by = PLAIN, integrity = importMap.integrity.get(url), checked = false) => {
   type = type ?? undefined;
   if (type !== undefined && type !== '%source' && type !== 'json' && type !== 'text' && (type !== 'css' || !G.CSSStyleSheet)) throw new TypeError(`'${type}' is not a valid module type.`);
   const key = (type || '') + ' ' + url;
   let m = moduleMap.get(key);
   if (m) return m;
   const failure = () => ({ e: new TypeError(`Failed to fetch dynamically imported module: ${url}`), fetch: true });
-  if (!allowed(null, 'script', url)) { m = newModule(url); m.failure = failure(); return m; }
+  const early = outside, rule = type === 'css' ? 'style' : type === 'json' || type === 'text' ? 'connect' : 'script';
+  if (!checked && !(early ? outsideAllows(url) : allowed(null, rule, url, by.parsed, { nonce: by.nonce || '', integrity: integrity || '' }))) { m = newModule(url); m.failure = failure(); return m; }
   moduleMap.set(key, m = newModule(url, by));
-  m.loaded = new Promise(done => loadURL(moduleRequest(url, type, by, integrity), r => {
+  m.loaded = new Promise(done => loadURL({ ...moduleRequest(url, type, by, integrity), checked: true, rule, outside: !!early, nonce: by.nonce || '', parsed: by.parsed }, r => {
     const essence = mimeEssence(r.headers);
     if (r.error || r.status >= 400 || !moduleMimeOk(r.headers, type)) { m.failure = failure(); moduleMap.delete(key); }
     else {
@@ -375,7 +376,7 @@ const importer = script => async (spec, o) => {
   }
   // Coercion and attribute access precede the host check. Never start a load.
   if (K.inServiceWorker) throw new TypeError('Dynamic import is disallowed in service workers');
-  const m = fetchModule(resolveModule(spec, by.url), type, by);
+  const m = fetchModule(resolveModule(spec, by.url), type, policies.length ? { ...by, parsed: false } : by);
   await loadGraph(m).catch(rethrowModuleFailure);
   await runModule(m);
   return m.ns;
@@ -384,7 +385,7 @@ const sourceImporter = script => async spec => {
   const by = script();
   if (K.inServiceWorker) throw new TypeError('Dynamic import is disallowed in service workers');
   spec = str(spec);
-  const m = fetchModule(resolveModule(spec, by.url), '%source', by);
+  const m = fetchModule(resolveModule(spec, by.url), '%source', policies.length ? { ...by, parsed: false } : by);
   await loadGraph(m).catch(rethrowModuleFailure);
   return m.ns;
 };
