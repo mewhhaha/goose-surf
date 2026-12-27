@@ -17,6 +17,7 @@ fn w2_base128(es: const Es&, r: W2Read&) -> i64 {
     var v: i64 = 0;
     for i in 5 {
         let b = w2_byte(es, r);
+        if i == 0 && b == 128 { break; } // zeros in front
         v = v * 128 + (b & 127);
         if b < 128 { return v; }
     }
@@ -33,6 +34,18 @@ fn w2_255(es: const Es&, r: W2Read&) -> i64 {
 fn fd16(es: Es&, v: i64) { es.fdata.push(((v >> 8) & 255) as! u8); es.fdata.push((v & 255) as! u8); }
 fn fd32(es: Es&, v: i64) { fd16(es, v >> 16); fd16(es, v); }
 fn fd_set16(es: Es&, at: i64, v: i64) { es.fdata[at] = ((v >> 8) & 255) as! u8; es.fdata[at + 1] = (v & 255) as! u8; }
+// Nothing is between the parts of the file, or after them, but what fills up
+// the last word of each.
+fn w2_whole(es: const Es&, from: i64) -> bool {
+    var at = (from + be32(es, 20) + 3) & ~3;
+    for part in 2 {
+        let start = be32(es, if part == 0 { 28 } else { 40 });
+        if start == 0 { continue; }
+        if start != at { return false; }
+        at = (start + be32(es, if part == 0 { 32 } else { 44 }) + 3) & ~3;
+    }
+    return be32(es, 8) == es.isrc.len && at == (es.isrc.len + 3) & ~3;
+}
 struct W2Table { tag: i64, size: i64, from: i64, len: i64, packed: bool, at: i64 = 0 }
 // Append the reconstructed OpenType font to es.fdata.
 fn font_woff2(es: Es&) -> bool {
@@ -54,6 +67,8 @@ fn font_woff2(es: Es&) -> bool {
         let outline = tag == 0x676c7966 || tag == 0x6c6f6361;
         let packed = if outline { kind != 3 } else { kind != 0 };
         if packed { len = w2_base128(es, r); }
+        // Only outlines and advances have another form, and all of loca is in glyf's.
+        if outline && (kind == 1 || kind == 2) || packed && !outline && tag != 0x686d7478 || packed && tag == 0x6c6f6361 && len != 0 { return false; }
         if size > 40000000 || len > 40000000 { return false; }
         tables[i] = W2Table { tag: tag, size: size, from: 0, len: len, packed: packed };
         if tag == 0x676c7966 { glyf = i; } else if tag == 0x6c6f6361 { loca = i; } else if tag == 0x68686561 { hhea = i; }
@@ -63,8 +78,10 @@ fn font_woff2(es: Es&) -> bool {
     var from = r.at;
     for i in n { tables[i].from = from; from += tables[i].len; }
     if head < 0 || from - r.at > 40000000 { return false; }
+    if glyf >= 0 && loca >= 0 && tables[glyf].packed != tables[loca].packed { return false; }
     if ks_has_brotli() != 0 {
         let size = be32(es, 20);
+        if !w2_whole(es, r.at) { return false; }
         if size == 0 || r.at + size > es.isrc.len || from <= r.at { return false; }
         var compressed: u8[>..] = [];
         compressed.append(es.isrc[r.at..r.at + size]);
@@ -88,13 +105,16 @@ fn font_woff2(es: Es&) -> bool {
             if i == glyf && t.packed {
                 if loca < 0 || !w2_glyphs(es, t.from, t.len, ends, sides) { return false; }
             }
-            else if i == loca && t.packed { if ends.len == 0 { return false; } fd32(es, 0); for x in ends { fd32(es, x); } }
+            else if i == loca && t.packed { 
+                if ends.len == 0 || t.size != (ends.len + 1) * (if be16(es, tables[glyf].from + 6) == 0 { 2 } else { 4 }) { return false; }
+                fd32(es, 0); for x in ends { fd32(es, x); } }
             else if i == hmtx && t.packed {
                 if hhea < 0 || maxp < 0 { return false; }
                 let nh = be16(es, tables[hhea].from + 34);
                 let ng = be16(es, tables[maxp].from + 4);
                 var q = W2Read { at: t.from };
                 let f = w2_byte(es, q);
+                if f == 0 || f > 3 { return false; }
                 var lsb = W2Read { at: q.at + nh * 2 };
                 for k in ng {
                     if k < nh { fd16(es, w2_short(es, q)); }
@@ -139,6 +159,7 @@ fn w2_glyphs(es: Es&, from: i64, len: i64, ends: i64[>..]&, sides: i64[>..]&) ->
         if bits + (g >> 3) >= es.isrc.len { return false; }
         let boxed = (((es.isrc[bits + (g >> 3)] as i64) >> (7 - (g & 7))) & 1) != 0;
         var side: i64 = 0;
+        if nc == 0 && boxed { return false; }
         if nc < 0 {
             if !boxed { return false; }
             fd16(es, 0xFFFF);

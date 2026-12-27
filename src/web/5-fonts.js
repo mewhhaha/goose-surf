@@ -242,7 +242,16 @@ const letOut = s => {
     num();
     if (tag === 10 || tag === 11 ? kind !== 3 : kind !== 0) num();
   }
-  const size = ((b(20) * 256 + b(21)) * 256 + b(22)) * 256 + b(23);
+  const long = i => ((b(i) * 256 + b(i + 1)) * 256 + b(i + 2)) * 256 + b(i + 3), word = i => Math.ceil(i / 4) * 4;
+  const size = long(20);
+  // Nothing is between the parts of the file, or after them (as in w2_whole).
+  let end = word(at + size);
+  for (const [from, length] of [[long(28), long(32)], [long(40), long(44)]]) {
+    if (!from) continue;
+    if (from !== end) return '';
+    end = word(from + length);
+  }
+  if (long(8) !== s.length || end !== word(s.length)) return '';
   const r = K.ask('decompress', { format: 'brotli', bytes: s.slice(at, at + size), last: true });
   return r && r.bytes ? s.slice(0, at) + r.bytes : '';
 };
