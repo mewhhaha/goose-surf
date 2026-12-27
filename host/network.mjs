@@ -12,7 +12,7 @@ const MAX_BODY = 64 * 1024 * 1024;
 const KEEP_BODIES = 200;
 export const javascriptMime = mime =>
   /^(?:(?:text|application)\/(?:x-)?(?:java|ecma)script|text\/(?:javascript1\.[0-5]|jscript|livescript))$/i.test(mime);
-const TYPES = { document: 'Document', stylesheet: 'Stylesheet', image: 'Image', script: 'Script', module: 'Script', font: 'Font', fetch: 'Fetch', xhr: 'XHR', eventsource: 'EventSource', worker: 'Script', prefetch: 'Other', media: 'Media' };
+const TYPES = { document: 'Document', stylesheet: 'Stylesheet', image: 'Image', script: 'Script', module: 'Script', font: 'Font', fetch: 'Fetch', xhr: 'XHR', eventsource: 'EventSource', worker: 'Script', prefetch: 'Other', media: 'Media', cspreport: 'CSPViolationReport' };
 const ACCEPT = {
   document: 'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8',
   stylesheet: 'text/css,*/*;q=0.1', image: 'image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8',
@@ -184,6 +184,7 @@ export const imageSize = (bytes, type) => {
   return [0, 0];
 };
 
+const originOfURL = url => { try { return new URL(url).origin; } catch { return 'null'; } };
 // The response that a data: URL is.
 const fromData = url => {
   const m = /^data:([^,]*?)(;base64)?,([^#]*)/s.exec(url);
@@ -697,7 +698,7 @@ export class PageNetwork {
   }
 
   // Loads a URL for a frame. Resolves to {error} or {status, statusText, headers, url, bytes, type}.
-  async load(frame, { kind, url, navigation, method = 'GET', headers = [], body = null, redirect = 'follow', credentials = 'same-origin', mode = kind === 'stylesheet' ? 'no-cors' : 'cors', cache = 'default', integrity = '', referer, referrer, policy, loaderId, requestId, control = new AbortController(), part, progress, stream = false, bypassWorkers = false, sourceSite, keepalive = false, bodySourceNull = false, freshFont = false, dest }) {
+  async load(frame, { kind, url, navigation, method = 'GET', headers = [], body = null, redirect = 'follow', credentials = 'same-origin', mode = kind === 'stylesheet' ? 'no-cors' : 'cors', cache = 'default', integrity = '', referer, referrer, policy, loaderId, requestId, control = new AbortController(), part, progress, stream = false, bypassWorkers = false, sourceSite, keepalive = false, bodySourceNull = false, freshFont = false, dest, hops, follow, required }) {
     const page = this.#page;
     const id = requestId ?? `${page.id}.${++this.#nextId}`;
     const critical = ['document','stylesheet','image','script','module','font'].includes(kind);
@@ -825,10 +826,11 @@ export class PageNetwork {
           h.set('sec-fetch-mode', kind === 'document' ? 'navigate' : (script || kind === 'font') ? mode : kind === 'worker' ? 'same-origin' : 'no-cors');
           h.set('sec-fetch-site', fetchSite);
         }
-        const cookies = !script || (credentials !== 'omit' && (credentials === 'include' || !tainted));
+        const cookies = !script && kind !== 'cspreport' || (credentials !== 'omit' && (credentials === 'include' || !tainted));
         const cookie = !cookies ? '' : page.context.cookies.header(target.href, from && /^https?:/.test(from) ? from : null, kind === 'document');
         if (login && cookies && !(script && tainted) && !h.has('authorization')) h.set('authorization', login);
         if (cookie) h.set('cookie', cookie);
+        if (required) h.set('sec-required-csp', required);
         let request = { url: hop, method, headers: [...h], body };
         // A canvas draw may use an already available face synchronously.
         // Never wait on interception, revalidation or I/O on this path.
@@ -881,6 +883,11 @@ export class PageNetwork {
         if (kind === 'document' && target.protocol === 'data:') {
           response = fromData(hop);
           if (!response) return fail('net::ERR_INVALID_URL');
+        } else if (kind === 'document' && target.protocol === 'blob:') {
+          // Only pages of the origin that made it may go there.
+          const blob = await page.context.readBlob(frame.navigationSource ? originOfURL(frame.navigationSource) : target.origin, { url: hop });
+          if (blob.error) return fail('net::ERR_FILE_NOT_FOUND');
+          response = { ...blob, bytes: Buffer.from(blob.body, 'latin1') };
         } else {
           if (!fontHit && page.context.services && !this.bypass.size && !bypassWorkers &&
               !frame.serviceWorker && !tainted) {
@@ -1275,6 +1282,8 @@ export class PageNetwork {
           if (kind === 'document' && frame.repeatsAncestor(next.href))
             return { ...fail('net::ERR_ABORTED'), repeated:true };
           hop = next.href;
+          hops?.push(next.origin);
+          if (follow && !await follow(next.origin).catch(() => true)) return fail('net::ERR_BLOCKED_BY_CSP');
           if (!next.hash && target.hash) hop += target.hash;
           // Redirect the effective upload, including a CDP method or byte
           // replacement. A 307/308 must never resurrect the original body.
@@ -1352,10 +1361,10 @@ export class PageNetwork {
         const beginResponse = first => {
           emitReceived();
           if (!streams) return;
-          if (opaqueFetch) return part({more:true, opaque:true});
+          if (opaqueFetch) return part({more:true, opaque:true, hops});
           part({ more:true, status:last.status, statusText:last.statusText,
             headers:kind === 'eventsource' ? response.headers : last.headers, url:hop,
-            redirected:last.redirected, crossed, cors:last.cors, opaque:last.opaque,
+            redirected:last.redirected, crossed, hops, cors:last.cors, opaque:last.opaque,
             cookies:page.context.cookies.forScript(frame.site) });
           if (stream && first?.length) part({ more:true, chunk:first.toString('latin1') });
         };
@@ -1460,20 +1469,22 @@ export class PageNetwork {
   // which are always text.
   // `part` gets the pieces of a response that streams, and `control` the
   // means to abort it.
-  async loadForPage(frame, o, { control, part, response, allowCachedBody = false, sourceSite }) {
+  async loadForPage(frame, o, { control, part, response, allowCachedBody = false, sourceSite, follow }) {
     // Documents are for the host to load. Their text goes to their own site.
     if (o.kind === 'document' || !Object.hasOwn(TYPES,o.kind)) return {error:'net::ERR_ABORTED'};
     if (o.url.startsWith('blob:')) return this.#page.context.readBlob(frame.origin,o);
     const abort = new AbortController();
     control(abort);
-    const r = response || await this.load(frame, { ...o, control: abort, part, sourceSite,
+    // Where redirects led, for a page whose policies may have a say in it.
+    const hops = o.policed ? [] : undefined;
+    const r = response || await this.load(frame, { ...o, control: abort, part, sourceSite, hops, follow:hops && follow, required:undefined,
       navigation:undefined, loaderId:undefined, requestId:undefined, referer:undefined, bypassWorkers:undefined, // the host's own
       body: o.body && Buffer.from(o.body, 'latin1') });
-    if (r.error) return { error: r.error };
+    if (r.error) return { error: r.error, hops };
     if (frame.serviceWorker && o.kind === 'worker' && !javascriptMime(r.mime)) return {error:'Unsupported script MIME type'};
     if (o.stream) return { end: true };
-    const out = { status: r.status, statusText: r.statusText, decodedLength:r.bytes.length, headers: r.headers, url: r.url, redirected: r.redirected, cors: r.cors, muted: r.muted, body: '', cookies: this.#page.context.cookies.forScript(frame.site) };
-    if (r.opaque) return { opaque: true };
+    const out = { status: r.status, statusText: r.statusText, decodedLength:r.bytes.length, headers: r.headers, url: r.url, redirected: r.redirected, hops, cors: r.cors, muted: r.muted, body: '', cookies: this.#page.context.cookies.forScript(frame.site) };
+    if (r.opaque) return { opaque: true, hops };
     if (o.kind === 'prefetch') return { ...out, headers: [] }; // only fills the cache
     if (o.kind === 'image') {
       out.mime = r.mime;

@@ -1529,12 +1529,20 @@ recursive fn native_function(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc:
         200, 208, 209, 210 => {
             // Dynamic function bodies execute against the constructor's global.
             let mark = es.ktmp.len;
+            let own = world_realm(pv_r(es.objs[f].pv));
+            let guarded = es.realms[own].eval_guard && !es.eval_free && !(es.fp > 0 && is_prelude(es, es.frames[es.fp - 1].tmpl));
             for i in argc {
-                let s, ok = to_string(es, arg(es, ab, argc, i));
+                var part = arg(es, ab, argc, i);
+                if guarded && part.k == VK_OBJ {
+                    let code, may = host_code(es, own, part);
+                    if !may { es.ktmp.resize(mark); return v_undef(), false; }
+                    part = code;
+                }
+                let s, ok = to_string(es, part);
                 if !ok { es.ktmp.resize(mark); return v_undef(), false; }
                 es.ktmp.push(s);
             }
-            let start = es.src.len;
+            var start = es.src.len;
             var fallback = P_FUNCTION;
             if id == 208 { fallback = P_GENERATOR_FUNCTION; es.src.append("(function* anonymous("); }
             else if id == 209 { fallback = P_ASYNC_FUNCTION; es.src.append("(async function anonymous("); }
@@ -1549,6 +1557,23 @@ recursive fn native_function(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc:
             if argc > 0 { let s = es.ktmp[mark + argc - 1]; append_str_utf8_src(es, s); }
             es.src.append("\n})");
             es.ktmp.resize(mark);
+            if guarded {
+                // The page's policies look at the whole function first. What
+                // they run can compile code of its own.
+                let whole = js_new(es, es.src[start + 1..es.src.len - 1]);
+                es.src.resize(start);
+                push(es, v_str(whole));
+                let parts = array_new(es);
+                push(es, v_obj(parts));
+                for i in argc { el_push(es, parts, arg(es, ab, argc, i)); }
+                let _code, may = host_eval(es, own, v_str(whole), v_obj(parts));
+                es.sp -= 2;
+                if !may { return v_undef(), false; }
+                start = es.src.len;
+                es.src.push('(');
+                append_str_utf8_src(es, whole);
+                es.src.push(')');
+            }
             es.src_host = HOST_FUNCTION;
             let file = es.srcs.len;
             let script, world = compile_global_in(es, start, es.src.len, pv_r(es.objs[f].pv));

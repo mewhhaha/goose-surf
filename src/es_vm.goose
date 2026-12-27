@@ -2079,6 +2079,12 @@ recursive fn run_microtasks(es: Es&) {
         }
         let j = es.jobs[es.job_head];
         es.job_head += 1;
+        // A last job waits until no other is left.
+        if j.kind == JOB_CALLBACK && j.d == 1 {
+            var others = false;
+            for i in es.job_head..es.jobs.len { if es.jobs[i].kind != JOB_CALLBACK || es.jobs[i].d != 1 { others = true; break; } }
+            if others { es.jobs.push(j); continue; }
+        }
         es.async_current = j.trace;
         run_job(es, j);
         if es.job_head == es.jobs.len { es.jobs.clear(); es.job_head = 0; }
@@ -3039,8 +3045,16 @@ recursive fn exec_cold_op(es: Es&, op: i64, fi: i64, pc_in: i64, env: i64, code_
                     es.sp = argbase - 2;
                     push(es, v_undef());
                 } else {
-                    let a0 = es.stack[argbase];
-                    if a0.k != VK_STR {
+                    var a0 = es.stack[argbase];
+                    let own = world_realm(es.frames[fi].world);
+                    if es.realms[own].eval_guard && !es.eval_free && !is_prelude(es, es.frames[fi].tmpl) {
+                        let code, may = host_eval(es, own, a0, v_undef());
+                        ok = may;
+                        a0 = code;
+                        es.stack[es.sp - argc] = code;
+                    }
+                    if !ok {
+                    } else if a0.k != VK_STR {
                         es.sp = argbase - 2;
                         push(es, a0);
                     } else {
@@ -5515,7 +5529,9 @@ recursive fn run_loop(es: Es&, floor: i64, can_pause: bool) -> i64 {
                     }
                     if ok {
                         es.frames[fi].pc = pc;
+                        es.set_failed = false;
                         ok = set_on(es, global, name, v, v_obj(global));
+                        if ok && es.set_failed { ok = set_failure(es, fi); }
                     }
                 }
             },

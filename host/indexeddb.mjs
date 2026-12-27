@@ -4,7 +4,7 @@
 export class IndexedDatabases {
   #origins = new Map();
   #serial = 0;
-  ask(engine, origin, {op, name, revision, token, update}) {
+  ask(engine, origin, {op, name, revision, token, update, keep}) {
     if (!origin || origin === 'null') return {error:'SecurityError'};
     let databases = this.#origins.get(origin);
     if (op === 'list') {
@@ -41,6 +41,8 @@ export class IndexedDatabases {
       db.revision = ++this.#serial;
     }
     const result = {revision:db.revision};
+    // Other transactions of the page go on under the same lease.
+    if (keep) return result;
     db.owner = null;
     this.#next(db);
     if (!db.version && !db.owner) databases.delete(name);

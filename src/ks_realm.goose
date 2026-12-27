@@ -29,6 +29,7 @@ fn seed_links(es: Es&, r: i64) -> bool {
     es.seed_refs.push(seed_link(es, watches, "observers"));
     es.seed_refs.push(seed_link(es, watches, "pending"));
     es.seed_refs.push(seed_link(es, watches, "slots"));
+    es.seed_refs.push(seed_link(es, h, "IDB"));
     if es.seed_refs.len != SEED_LINKS { return false; }
     for id in es.seed_refs { if id < 0 { return false; } }
     return true;

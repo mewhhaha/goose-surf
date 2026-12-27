@@ -159,6 +159,7 @@ const resolveBuiltins = (id, opts, what) => {
   return { builtins, constants };
 };
 const wasmModule = (l, what) => {
+  K.wasmAllowed();
   const m = l[2] === 0 ? 'BufferSource argument is empty' : $.wasmModule(...l);
   if (typeof m === 'string') throw new CompileError(`${what}: ${m}`);
   return m;

@@ -724,7 +724,7 @@ class URL {
     const url = `blob:${G.origin}/${blobId()}`;
     blobs.set(url,b);
     if (embedder) (ownedURLs ??= new Set()).add(url);
-    $.post('blobURL',JSON.stringify({url}));
+    $.post('blobURL',JSON.stringify({url,...(policies.length ? {csp:K.policyList()} : {})}));
     return url;
   }
   static revokeObjectURL(id) {

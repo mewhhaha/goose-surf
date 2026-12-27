@@ -176,8 +176,9 @@ const insertInto = (parent, node, before, quiet, moving = false) => {
     }
   }
   if (OPTION_PLACES.has(name) || list.some(c => holdsOptions(parent, c))) K.optionsChanged(parent, list);
-  if (name === 'script' && $.connected(parent)) K.script(parent);
+  if (name === 'script' && $.connected(parent)) { K.scriptFilled(parent); K.script(parent); }
   else if (name === 'style' && $.connected(parent)) K.style(parent);
+  if (K.attrGuard && $.connected(parent) && docOf(parent) === document) K.hideNonces(list);
   if ($.connected(parent)) inserted(list,batch,moving);
   else if (name && $.closest(parent, 'form')) {
     const radios = list.flatMap(c => $.kind(c) === 1 ? [c, ...$.first(c) ? $.query(c, 'input:checked', true) : []] : []).filter(c => $.state(c) & 1 && isRadio(c));
@@ -480,7 +481,7 @@ const cloneNode = (n, deep, d) => {
     return c;
   }
   const c = own2($.clone(n, deep),d);
-  if (treeState.prefixes || treeState.cloneShadows) copyNodeState(n, c, deep, d);
+  if (treeState.prefixes || treeState.cloneShadows || treeState.nonces) copyNodeState(n, c, deep, d);
   if (customs.size && d === G.document) upgradeTree(c);
   return c;
 };
@@ -488,6 +489,7 @@ const cloneNode = (n, deep, d) => {
 // separately, and always take their entire tree, even on a shallow clone.
 const copyNodeState = (source, copy, deep, d) => {
   if (source[PREFIX]) hide(copy, PREFIX, source[PREFIX]);
+  if (source[NONCE]) hide(copy, NONCE, source[NONCE]);
   if ($.kind(source) === 1) {
     const shadow = $.shadow(source, false);
     if (shadow && shadow[SROOT]?.clonable) {
@@ -819,7 +821,7 @@ class ShadowRoot extends DocumentFragment {
   get referenceTarget() { return this[SROOT]?.referenceTarget ?? null; }
   set referenceTarget(v) { if (this[SROOT]) this[SROOT].referenceTarget = v === null ? null : str(v); }
   get innerHTML() { return $.html(this, false, htmlScripting(this)); }
-  set innerHTML(v) { setHTML(this, this, v); }
+  set innerHTML(v) { setHTML(this, this, v, 'ShadowRoot innerHTML'); }
   getHTML(options) { return htmlWith(this, options); }
   get activeElement() { let a = $.focus(); while (a) { const r = $.root(a); if (r === this) return a; a = $.kind(r) === 11 ? $.hostOf(r) : null; } return null; }
 }
@@ -860,8 +862,8 @@ const htmlWith = (node, options) => {
   };
   return inside(node);
 };
-const setHTML = (target, ctxEl, html) => {
-  html = html === null ? '' : str(html);
+const setHTML = (target, ctxEl, html, sink) => {
+  html = K.typesNeeded || typeof html === 'object' ? K.compliant('TrustedHTML', html === null ? '' : html, sink) : str(html);
   // In the HTML root context even EOF inserts a head and body. Other
   // contexts, including an XHTML document, can still skip an empty parse.
   const parseRoot = html === '' && $.kind(ctxEl) === 1 && $.ns(ctxEl) === 0 &&
@@ -886,6 +888,7 @@ const fragmentFrom = (ctxEl, html, asHTML = false) => {
     K.openParsed();
     K.showChoices(f);
   }
+  if (K.attrGuard) guardParsed($.guarded(f), !!docInfo(d) || inTemplate(f) || !!el && (inTemplate(el) || $.name(el) === 'template' && !$.ns(el)));
   if (ctxEl && K.scoped) {
     const registry = registryFor(ctxEl);
     if (registry !== d.customElementRegistry) for (const n of $.query(f, '*', true)) setRegistry(n, registry);
@@ -935,7 +938,7 @@ class Attr extends Node {
   get localName() { return this[AINFO].local; }
   get name() { return this[AINFO].name; }
   get value() { const el = this[AOWNER]; if (!el) return $.data(this) || ''; const x = findAttrNS(el, this.namespaceURI, this[AINFO].local); return x ? x.value : ''; }
-  set value(v) { if (!$.isNode(this) || $.kind(this) !== 2) throw new TypeError('Illegal invocation'); const el = this[AOWNER]; v = str(v); if (!el) $.setData(this, v); else { const x = findAttrNS(el, this.namespaceURI, this[AINFO].local); if (x) putAttr(el, x, v); } }
+  set value(v) { if (!$.isNode(this) || $.kind(this) !== 2) throw new TypeError('Illegal invocation'); let el = this[AOWNER]; v = str(v); if (el) v = K.attrText(el, this[AINFO].local, this.namespaceURI, v); el = this[AOWNER]; if (!el) $.setData(this, v); else { const x = findAttrNS(el, this.namespaceURI, this[AINFO].local); if (x) putAttr(el, x, v); } }
   get ownerElement() { return this[AOWNER]; }
   get specified() { return true; }
 }
@@ -943,9 +946,10 @@ tag(Attr, 'Attr');
 const isAttr = (a, m) => { if (!$.isNode(a) || $.kind(a) !== 2) throw new TypeError(`Failed to execute '${m}' on 'Element': parameter 1 is not of type 'Attr'.`); };
 const setAttrNode = (el, a) => {
   isAttr(a, 'setAttributeNode');
+  const { name, local, i } = a[AINFO], ns = a.namespaceURI;
+  const value = K.attrText(el, local, ns, a.value);
   if (a[AOWNER] === el) return a;
   if (a[AOWNER]) fail('InUseAttributeError', "Failed to execute 'setAttributeNode' on 'Element': The node provided is an attribute node that is already an attribute of another Element; attribute nodes must be explicitly cloned.");
-  const { name, local, i } = a[AINFO], value = $.data(a) || '', ns = a.namespaceURI;
   const x = findAttrNS(el, ns, local);
   let was = null;
   if (x) { was = attrNode(el, x); loseAttr(el, i, local, x.value); if (x.name !== name) $.dropAttr(el, i, local); }
@@ -1094,7 +1098,7 @@ const setStringAttribute = (el, n, v) => {
   // These names have no element-specific insertion steps. Preserve
   // attribute node identity, observer records and upgrade callbacks.
   const watchedId = faceReactions && n === 'id' && $.root(el)[CE_FORM_IDS]?.size;
-  if ((n === 'class' || n === 'id' || n === 'style') && !watchedId &&
+  if ((n === 'class' || n === 'id' || n === 'style' && !K.attrGuard) && !watchedId &&
       !treeState.editLog && !observers.length && !el[ATTRS] && !el[UP]) {
     $.setAttr(el, n, v);
     return;
@@ -1132,9 +1136,11 @@ class Element extends Node {
     checkElementReceiver(this);
     if (v === undefined) needCount(2, $.argumentCount(), "'setAttribute' on 'Element'");
     n = str(n);
-    v = str(v);
+    v = K.typesNeeded || K.realms ? K.typeOrText(v) : str(v);
     if (!okAttrName(n)) badChar(`Failed to execute 'setAttribute' on 'Element': '${n}' is not a valid attribute name.`);
     if (htmlNames(this)) n = lc(n);
+    if (K.typesNeeded || K.typedName(n)) v = K.attrText(this, n, null, v);
+    else if (K.realms) v = str(v);
     setStringAttribute(this, n, v);
   }
   setAttributeNS(ns, n, v) {
@@ -1142,8 +1148,9 @@ class Element extends Node {
     need(3, arguments, "'setAttributeNS' on 'Element'");
     ns = nsArg(ns);
     n = str(n);
-    v = str(v);
+    v = K.typesNeeded || K.realms ? K.typeOrText(v) : str(v);
     const [uri, , local] = extract(ns, n, false);
+    if (K.typesNeeded || K.realms) v = K.attrText(this, local, uri, v);
     const x = findAttrNS(this, uri, local);
     putAttr(this, x || { name: n, local, i: attrNs(uri), ns: uri }, v);
   }
@@ -1156,7 +1163,8 @@ class Element extends Node {
     if (!okAttrName(n)) badChar(`Failed to execute 'toggleAttribute' on 'Element': '${n}' is not a valid attribute name.`);
     if (this.hasAttribute(n)) { if (force !== undefined && force) return true; this.removeAttribute(n); return false; }
     if (force !== undefined && !force) return false;
-    this.setAttribute(n, '');
+    if (K.typesNeeded) setStringAttribute(this, htmlNames(this) ? lc(n) : n, '');
+    else this.setAttribute(n, '');
     return true;
   }
   hasAttribute(n) { checkElementReceiver(this); need(1, arguments, "'hasAttribute' on 'Element'"); return $.attr(this, htmlNames(this) ? lc(n) : str(n)) !== null; }
@@ -1198,22 +1206,25 @@ class Element extends Node {
   insertAdjacentText(where, t) { need(2, arguments, "'insertAdjacentText' on 'Element'"); adjacent(this, where, textIn(docOf(this), str(t)), 'insertAdjacentText'); }
   insertAdjacentHTML(where, html) {
     need(2, arguments, "'insertAdjacentHTML' on 'Element'");
+    where = str(where);
+    html = K.typesNeeded ? K.compliant('TrustedHTML', html, 'Element insertAdjacentHTML') : str(html);
     const w = lc(where), outside = w === 'beforebegin' || w === 'afterend';
     if (!outside && w !== 'afterbegin' && w !== 'beforeend') adjacent(this, where, null, 'insertAdjacentHTML');
     let ctx = outside ? $.parent(this) : this;
 
     if (outside && (!ctx || $.kind(ctx) === 9)) fail('NoModificationAllowedError', "Failed to execute 'insertAdjacentHTML' on 'Element': The element has no parent.");
     if ($.kind(ctx) === 1 && $.name(ctx) === 'html' && $.ns(ctx) === 0) ctx = own2($.create(1, 'body'), docOf(this));
-    adjacent(this, w, fragmentFrom($.kind(ctx) === 1 ? ctx : null, str(html)), 'insertAdjacentHTML');
+    adjacent(this, w, fragmentFrom($.kind(ctx) === 1 ? ctx : null, html), 'insertAdjacentHTML');
   }
   get innerHTML() { return K.xmlDocs && isXML(docOf(this)) ? K.xmlOf(this, false) : $.html(this, false, htmlScripting(this)); }
-  set innerHTML(v) { setHTML(this, this, v); }
+  set innerHTML(v) { setHTML(this, this, v, 'Element innerHTML'); }
   get outerHTML() { return K.xmlDocs && isXML(docOf(this)) ? K.xmlOf(this, true) : $.html(this, true, htmlScripting(this)); }
   set outerHTML(v) {
+    v = K.typesNeeded ? K.compliant('TrustedHTML', v === null ? '' : v, 'Element outerHTML') : v === null ? '' : str(v);
     const p = $.parent(this);
     if (!p) return;
     if ($.kind(p) === 9) fail('NoModificationAllowedError', "Failed to set the 'outerHTML' property on 'Element': This element's parent is of type '#document', which is not an element node.");
-    const f = fragmentFrom($.kind(p) === 1 ? p : own2($.create(1, 'body'), docOf(this)), nullStr(v));
+    const f = fragmentFrom($.kind(p) === 1 ? p : own2($.create(1, 'body'), docOf(this)), v);
     replaceNode(p, f, this);
   }
   getHTML(options) { return htmlWith(this, options); }
@@ -1350,7 +1361,8 @@ mixin(Element, ChildNode);
 mixin(Element, Siblings);
 tag(Element, 'Element');
 unscopable(Element, ...CHILD, ...PARENT, 'slot');
-const attrChanged = (el, n, old, v, ns) => {
+const attrChanged = (el, n, old, v, ns, own = false) => {
+  if (K.attrGuard && !ns && !own && v !== null && (n === 'style' || n.startsWith('on'))) K.attrGuard(el, n, v);
   if (!ns && n.startsWith('aria-') && el[ARIA_REFS]) delete el[ARIA_REFS][n];
   if (!ns && (n === 'popovertarget' || n === 'commandfor') && el[AIM]) delete el[AIM][n];
   if (treeState.editLog && !ns && old !== v && inEdit(el)) treeState.editLog.changes.push({ target: el, name: n, old, value: v });
@@ -1395,6 +1407,7 @@ const attrChanged = (el, n, old, v, ns) => {
     else if (t === 'iframe' && n === 'loading') K.frameDue(el);
     else if (t === 'iframe' && n === 'sandbox') K.sandboxChanged(el);
     else if (t === 'iframe' && n === 'allow') K.allowChanged(el);
+    else if (t === 'iframe' && n === 'csp') K.cspChanged(el);
     else if (t === 'form' && (n === 'toolname' || n === 'tooldescription')) K.formToolTouched?.();
     else if (t === 'meta' && (n === 'content' || n === 'http-equiv' || n === 'name')) K.meta(el);
     else if (t === 'canvas' && (n === 'width' || n === 'height')) K.canvasSized(el);

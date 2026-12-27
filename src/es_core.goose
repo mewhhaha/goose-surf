@@ -462,6 +462,7 @@ const NS_FORM_ASSOC: i64 = 64;
 const NS_DOM_IMAGE: i64 = 16384; // SVG image loaded by the DOM rather than the CSS image cache
 const NS_XML_DOC: i64 = 32768; // document or detached subtree owned by an XML document
 // ns: 0 none, else as a node's. local: the name without its prefix, -1 the same.
+// A style attribute that a policy holds back has -2 for its resolved text.
 struct DAttr { name: i32, val: i32, resolved: i32 = -1, next: i32 = -1, ns: i32 = 0, local: i32 = -1 }
 struct ParseChange { parent: i64, node: i64, prev: i64, next: i64, added: bool }
 // An element that was given an id. It can have lost it since.
@@ -521,6 +522,8 @@ struct Realm {
     trace_nodes: i32 = 0,
     dom_inspect: bool = false,
     async_depth: i32 = 0, debug_mask: i32 = 0,
+    eval_guard: bool = false, // its policies ask to see strings before they run
+    attr_guard: bool = false, // and attributes with script or style
     task_limit: f64 = -1.0,
     layout_limit: f64 = -1.0,
     timer_limit: f64 = -1.0,
@@ -1563,6 +1566,9 @@ root struct Es {
     hp_prebuilt: i64 = -1,
     hp_changes: ParseChange[>..] = [],
     hp_lines: i64 = 0,
+    hp_places: i64[>..] = [],       // for each script and style of the last feed: node, line and column of its text, was an attribute given twice?
+    hp_twice: bool = false,
+    eval_free: bool = false,        // a debugger's own code may use eval(), whatever the page's policies say
     hp_nb: u16[>..] = [],
     hp_vb: u16[>..] = [],
     hp_an: i64[>..] = [],
@@ -3696,7 +3702,7 @@ fn seed_map_put_pv(es: Es&, tab: i64, pk_in: u64, pv: u64) {
     es.maptabs[tab].size += 1;
 }
 
-const SEED_LINKS: i64 = 11;
+const SEED_LINKS: i64 = 12;
 const SEED_CHUNK: i64 = 64;
 
 fn seed_map_alloc(es: Es&, r: i64) {

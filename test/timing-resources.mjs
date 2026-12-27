@@ -66,10 +66,10 @@ async function exerciseTimeline() {
   observer.disconnect();
   const end = p.now();
   const ordered = live.every(e => start <= e.startTime && e.startTime <= e.fetchStart &&
-    e.fetchStart <= e.responseStart && e.responseStart <= e.responseEnd && e.responseEnd <= end &&
+    e.fetchStart <= e.requestStart && e.requestStart <= e.responseStart && e.responseStart <= e.responseEnd && e.responseEnd <= end &&
     e.duration >= 0 && e.responseStatus === 200 && e.decodedBodySize === 'body{color:navy}'.length);
   const zero = ['domainLookupStart','domainLookupEnd','connectStart','connectEnd',
-    'secureConnectionStart','requestStart','transferSize','encodedBodySize'];
+    'secureConnectionStart','transferSize','encodedBodySize'];
   const unavailable = [...nav,...live].every(e => {
     const json = e.toJSON();
     return zero.every(key => e[key] === 0 && json[key] === 0);
@@ -101,7 +101,7 @@ export async function timingAcrossGlobals({page}, base, reference) {
       live:['?Sample1','?Sample2','?Sample3'], saved:['?Sample3'],
       navigation:scope === 'window' ? 1 : 0, legacy:scope === 'window', clock:true,
     }, scope);
-    // The Goose broker supplies no DNS, connection, request or wire-size observations.
+    // The Goose broker supplies no DNS, connection or wire-size observations.
     if (!reference) assert.equal(unavailable, true, scope + ' transport placeholders');
   }
 }

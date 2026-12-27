@@ -82,24 +82,29 @@ class Context {
   // Keep the bytes in the creating document or worker. Only reads from a
   // different engine need a trip through the host.
   #urls;
-  blobURL(engine,origin,{url,revoke}) {
+  blobURL(engine,origin,{url,revoke,csp}) {
     if (!origin || origin === 'null' || !url.startsWith('blob:'+origin+'/')) return;
     if (revoke) {
       const owner = this.#urls?.get(url);
       if (!owner) return;
       this.#urls.delete(url);
       owner.blobURLs.delete(url);
+      this.#blobPolicies.delete(url);
       if (engine !== owner) owner.fetched(-1,{revokeBlob:url});
     } else {
       (this.#urls ??= new Map()).set(url,engine);
       (engine.blobURLs ??= new Set()).add(url);
+      if (csp) this.#blobPolicies.set(url,csp);
     }
   }
   releaseURLs(engine) {
     if (!engine.blobURLs) return;
-    for (const url of engine.blobURLs) this.#urls.delete(url);
+    for (const url of engine.blobURLs) { this.#urls.delete(url); this.#blobPolicies.delete(url); }
     engine.blobURLs.clear();
   }
+  // A document from such an address has the policies of the page that made it.
+  #blobPolicies = new Map();
+  blobPolicies(url) { url = url.split('#')[0]; return this.#urls?.has(url) ? this.#blobPolicies.get(url) ?? [] : null; }
   async readBlob(origin,request) {
     const url = request.url.split('#')[0];
     const owner = this.#urls?.get(url);
@@ -359,7 +364,7 @@ export class Browser {
   openPopup(frame, { url, noopener, place, size, method, body, contentType, gesture, features, ...data }, sandboxFlags = null) {
     const {page} = frame;
     const opening = {tabs:page.tabs, windowName:data.name, opener:page.id, openerNumber:frame.number, openerFrameId:frame.id,
-      openerReachable:!noopener, sandboxFlags, request:{method, body, contentType, gesture, ...frame.askedBy(data)}};
+      openerReachable:!noopener, sandboxFlags, request:{method, body, contentType, gesture, form:data.form, ...frame.askedBy(data)}};
     if (size) opening.metrics = opening.windowMetrics = {width:size[0], height:size[1], deviceScaleFactor:1, mobile:false};
     if (!noopener) {
       opening.clusterGroup = page.clusterGroup ?? page.id;

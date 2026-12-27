@@ -118,6 +118,19 @@ recursive fn hook_call(es: Es&, f: Val, a: Val, b: Val) -> Val, bool {
     if !ok { let e = es.exc; page_error(es, e); return v_undef(), false; }
     return r, true;
 }
+// What a page's policies make of a string that is to become code. For a
+// function's text, `parts` are the arguments that it was made of.
+recursive fn host_eval(es: Es&, realm: i64, code: Val, parts: Val) -> Val, bool {
+    let f = hook_at(es, realm, "evalGuard");
+    if !is_callable(es, f) { return code, true; }
+    return call2(es, f, v_undef(), code, parts);
+}
+// The text of an argument that is trusted script.
+recursive fn host_code(es: Es&, realm: i64, part: Val) -> Val, bool {
+    let f = hook_at(es, realm, "codeOf");
+    if !is_callable(es, f) { return part, true; }
+    return call2(es, f, v_undef(), part, v_undef());
+}
 // An exception nothing caught: window.onerror first, then Runtime.exceptionThrown.
 recursive fn host_report(es: Es&, e: Val) {
     let f = hook_fn(es, "report");
@@ -1788,6 +1801,8 @@ recursive fn cdp_evaluate(es: Es&, id: i64, p: Val) {
             add_prop(es, target, key, picks[i], PF_HIDDEN);
         }
     }
+    let strict = param(es, p, "allowUnsafeEvalBlockedByCSP");
+    es.eval_free = !(strict.k == VK_BOOL && strict.r == 0);
     // An object literal expression is tried as an expression first, as DevTools does.
     let st = es.strs[src];
     var k: i64 = 0;
@@ -1796,6 +1811,7 @@ recursive fn cdp_evaluate(es: Es&, id: i64, p: Val) {
         v, ok = eval_command(es, request, src, "(", ")");
         if !ok { v, ok = eval_command(es, request, src, "", ""); }
     } else { v, ok = eval_command(es, request, src, "", ""); }
+    es.eval_free = false;
     for i in keys.len {
         if keys[i] < 0 { continue; }
         let slot = own_prop(es, target, keys[i]);
@@ -1843,7 +1859,9 @@ recursive fn cdp_call_function(es: Es&, id: i64, p: Val) {
             el_push(es, arr, a);
         }
     }
+    es.eval_free = true;
     let v, ok = call_command(es, p, f, this, arr);
+    es.eval_free = false;
     reply_value(es, id, v, ok, param_true(es, p, "returnByValue"), param_true(es, p, "awaitPromise"), group, param_true(es, p, "generatePreview"));
 }
 recursive fn cdp_get_properties(es: Es&, id: i64, p: Val) {

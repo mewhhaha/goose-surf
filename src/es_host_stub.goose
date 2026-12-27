@@ -8,6 +8,8 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
     let _x = id;
     return v_undef(), true;
 }
+recursive fn host_eval(es: Es&, realm: i64, code: Val, parts: Val) -> Val, bool { return code, true; }
+recursive fn host_code(es: Es&, realm: i64, part: Val) -> Val, bool { return part, true; }
 fn console_call(es: Es&, id: i64, ab: i64, argc: i64) { let _i = id; }
 recursive fn host_report(es: Es&, e: Val) { report_uncaught(es, e); }
 recursive fn host_pause(es: Es&, exception: bool, rejection: bool, handled: i64, bp_pc: i64) {}

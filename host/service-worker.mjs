@@ -146,7 +146,9 @@ export class ServiceWorkers {
       this.#notify(r);
       return describe(r);
     }
-    const v = {reg:r,id:newId(),url,module,state:'installing',requests:new Map(),streams:new Set(),starting:0,sequence:0,release,
+    const header = name => result.headers.filter(([k])=>k.toLowerCase()===name).map(([,v])=>v);
+    const csp = [...header('content-security-policy').map(text=>({text,report:false})),...header('content-security-policy-report-only').map(text=>({text,report:true}))];
+    const v = {reg:r,csp,endpoints:header('reporting-endpoints').join(),id:newId(),url,module,state:'installing',requests:new Map(),streams:new Set(),starting:0,sequence:0,release,
       text,expires:expires(result)};
     this.#versions.set(v.id,v);
     const registration = {...describe(r),installing:version(v),updateViaCache};
@@ -171,14 +173,14 @@ export class ServiceWorkers {
       return v.running;
     }
     const r = v.reg;
-    const {url,module,text} = v;
+    const {url,module,text,csp,endpoints} = v;
     v.source = {page:frame.page,origin:r.origin,storageSite:r.storageSite,site:url,url,charset:'UTF-8',id:frame.id,
       loaderId:frame.loaderId,serviceWorker:true,networkChanged() {},console(...args) { this.page.main.console(...args); }};
     const started = new Promise(resolve=>{ v.start = resolve; });
     const timer = setTimeout(()=>this.#failed(v),15000);
     v.running = started.then(ok=>{ clearTimeout(timer); return ok; });
     try {
-      v.worker = new Worker(v.source,{url,text,module,service:{
+      v.worker = new Worker(v.source,{url,text,module,csp,endpoints,service:{
         registration:{...registration,selfId:v.id},event:m=>this.#event(v,m),closed:()=>{ if (v.worker) this.#failed(v); },
         request:data=>this.request(v.source,data),
         importScript:async (url,load)=>{

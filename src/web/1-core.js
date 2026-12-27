@@ -460,7 +460,6 @@ class TextEvent extends UIEvent {
 Object.defineProperty(TextEvent, 'length', { value: 0, configurable: true });
 tag(TextEvent, 'TextEvent');
 K.newTextEvent = (type, init) => new TextEvent(TEXT_EVENT_KEY, type, init);
-subEvent('SecurityPolicyViolationEvent', Event, {});
 // document.createEvent's names for them.
 const CREATABLE = { beforeunloadevent: BeforeUnloadEvent, compositionevent: CompositionEvent, customevent: CustomEvent, devicemotionevent: DeviceMotionEvent, deviceorientationevent: DeviceOrientationEvent, dragevent: DragEvent, event: Event, events: Event, focusevent: FocusEvent, hashchangeevent: HashChangeEvent, htmlevents: Event, keyboardevent: KeyboardEvent, messageevent: MessageEvent, mouseevent: MouseEvent, mouseevents: MouseEvent, storageevent: StorageEvent, svgevents: Event, textevent: TextEvent, touchevent: TouchEvent, uievent: UIEvent, uievents: UIEvent };
 
@@ -505,12 +504,12 @@ const inlineHandler = (node, type) => {
   if (!$.isNode(node) || $.kind(node) !== 1) return null;
   const timing = (type === 'beginEvent' || type === 'repeatEvent' || type === 'endEvent') && $.ns(node) === 1;
   const src = $.attr(node, 'on' + (timing ? type.slice(0,-5) : lc(type)));
-  if (src === null || docInfo(node.ownerDocument) || !K.inlineAllowed()) return null;
+  if (src === null || docInfo(node.ownerDocument) || !K.may('scripts')) return null;
   const cache = node[HAND] || hide(node, HAND, {});
   const key = '@' + type;
   if (!cache[key] || cache[key].src !== src) {
     let fn = null;
-    try { fn = inlineFunction(node, type, src); } catch (e) { report(e); }
+    if (K.handlerAllowed(node, src)) try { fn = inlineFunction(node, type, src); } catch (e) { report(e); }
     cache[key] = { src, fn };
   }
   return cache[key].fn;
@@ -544,7 +543,7 @@ const callHandler = (t, ev, fn) => {
       if (r !== undefined && r !== null && Object.prototype.toString.call(ev) === '[object BeforeUnloadEvent]') { e.prevented = true; if (!e.returns) e.returns = str(r); }
     }
     else if (r === false) ev.preventDefault();
-  } catch (x) { report(x); }
+  } catch (x) { e.threw = true; report(x); }
 };
 // The first argument gives incumbent() a fallback at this callback
 // boundary. It is independent of the realm used for exception reporting.
@@ -561,7 +560,7 @@ K.invokeListener = (registrant, t, ev, cb, isHandler, inShadow) => {
           if (typeof f !== 'function') throw new TypeError("Failed to execute 'handleEvent' on 'EventListener': The object is not callable.");
           f.call(cb, ev);
         }
-      } catch (x) { report(x); }
+      } catch (x) { ev[EV].threw = true; report(x); }
     }
   } finally {
     // Finish a standalone listener's queued jobs while its event is

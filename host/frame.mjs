@@ -6,6 +6,7 @@ import { displayable, isMedia, refererFor } from './network.mjs';
 import { Worker, SharedWorkers } from './worker.mjs';
 import { ServiceWorkers } from './service-worker.mjs';
 import { answer, decodeAs, documentEncoding, streamDecoder } from './encoding.mjs';
+import { ancestorsRefuse, ancestorReport, policyCovers, requiredPolicy, letsBeHeld } from './policy.mjs';
 import { Sockets } from './socket.mjs';
 import { basename } from 'node:path';
 import { isBlank, newId, now, safeDecode } from './common.mjs';
@@ -445,6 +446,7 @@ export class Frame {
         page.emit('Page', 'Page.frameRequestedNavigation', { frameId: this.id, reason: 'reload', url: this.url, disposition: 'currentTab' });
         this.#soon(() => this.reload(false, true));
         break;
+      case 'policies': this.policies = data.list; this.framePolicy = data.frames; this.formPolicy = data.forms; this.objectPolicy = data.objects; break;
       case 'watchSwap': this.watchSwap = true; break;
       case 'swapped': this.#swapped?.(data.text); break;
       case 'windowName': this.windowName = data.name; break;
@@ -504,6 +506,7 @@ export class Frame {
         }
         break;
       }
+      case 'frameCSP': { const c = this.children.get(data.key); if (c) c.cspAttr = data.csp; break; }
       case 'frameSandbox': { const c = this.children.get(data.key); if (c) { c.ownSandbox = data.sandbox; c.flags = bothAllow(this.sandbox, data.sandbox); } break; }
       case 'frameAllow': { const c = this.children.get(data.key); if (c) c.allowAttr = data.allow; break; }
       case 'frameIntrinsic':
@@ -544,9 +547,9 @@ export class Frame {
     }
   }
   // Runs after the answer to the call that asked for it has been sent.
-  #soon(f, source = this.engine) {
-    const { engine, base } = this;
-    source.owner.afterTurn(() => { if (!this.#closed && base === this.base && engine === this.engine) f(); });
+  #soon(f, by = this) {
+    const { engine, base } = by;
+    engine.owner.afterTurn(() => { if (!this.#closed && base === by.base && engine === by.engine) f(); });
   }
   async #answer(o) {
     const { engine } = this;
@@ -589,7 +592,7 @@ export class Frame {
     const response = data.kind === 'image' && data.url === this.url && this.#imageResponse;
     if (response) this.#imageResponse = null;
     tell(await this.page.network.loadForPage(this, data, {
-      response, allowCachedBody: true,
+      response, allowCachedBody: true, follow: url => this.hook('mayFollow', { id: data.id, url }),
       control: c => { controller = c; this.#streams.set(data.id, c); },
       part: tell,
     }));
@@ -667,7 +670,7 @@ export class Frame {
   askedBy({ from, policy }) {
     const other = from && from !== this.id ? this.page.browser.frame(from) : null;
     const frame = other && !other.closed && (other.engine?.owner ?? other.engine) === (this.engine?.owner ?? this.engine) ? other : this;
-    return { source: frame.site, policy: policy || frame.referrerPolicy };
+    return { source: frame.site, policy: policy || frame.referrerPolicy, initiator: frame };
   }
   #toWindow({ to, type, ...data }) {
     const other = this.#windowAt(to);
@@ -675,7 +678,7 @@ export class Frame {
     if (type === 'navigate' && !this.#mayNavigate(other, !!data.userActivation)) return;
     if (type === 'navigate') this.#soon(() => {
       if (!other.#fragment(data.url, data.replace))
-        other.navigate(data.url, { ...this.askedBy(data), replace:data.replace || !other.base }).catch(() => {});
+        other.navigate(data.url, { ...this.askedBy(data), replace:data.replace || !other.base, method:data.method, body:data.body, contentType:data.contentType, form:data.form }).catch(() => {});
     });
     else if (type === 'reload') this.#soon(() => other.reload());
     else if (type === 'close') { if (other.page.opener && other.main) this.#soon(() => other.unloadTree().finally(() => this.page.browser.closePage(other.page))); }
@@ -699,7 +702,7 @@ export class Frame {
     if (other.main && (this.allows('top-navigation') || (userActivation && this.allows('top-navigation-by-user-activation')))) return true;
     return false;
   }
-  #frame({ elementPolicy, key, url, html, place, first, uncommitted, fromInitial, replace, object, name, width, height, zoom, hidden, margins, sandbox, allow, allowfullscreen, mime, method, body, contentType, from, policy, byScript }) {
+  #frame({ elementPolicy, key, url, html, csp, place, first, uncommitted, fromInitial, replace, object, name, width, height, zoom, hidden, margins, sandbox, allow, allowfullscreen, mime, method, body, contentType, from, policy, byScript, refused, form }) {
     let child = this.children.get(key), old;
     if (!child) {
       child = new Frame(this.page, { parent: this, key, name, place });
@@ -715,6 +718,7 @@ export class Frame {
     }
     if (object) child.object = true;
     child.elementPolicy = elementPolicy;
+    child.cspAttr = csp;
     replace ||= !!child.history[child.at]?.initial;
     if (width !== undefined) child.size = { width, height, zoom, hidden, margins };
     if (sandbox !== undefined) { child.ownSandbox = sandbox; child.flags = bothAllow(this.sandbox, sandbox); }
@@ -722,14 +726,15 @@ export class Frame {
     if (allowfullscreen !== undefined) child.allowFullscreenAttr = !!allowfullscreen;
     child.srcAttr = url;
     if (old && child.#restore(old, url)) return;
-    if (html !== null && html !== undefined) child.load({ url, html, mime, replace, referrer: byScript ? child.history[child.at]?.referrer ?? '' : undefined });
+    if (refused) child.refuse();
+    else if (html !== null && html !== undefined) child.load({ url, html, mime, replace, referrer: byScript ? child.history[child.at]?.referrer ?? '' : undefined, policies: byScript ? child.policies : undefined });
     else if (isBlank(url)) child.load({ url, html: '', uncommitted, keep: first && !object && !!place, replace });
     else if (!first && !object && !fromInitial && method !== 'POST' && child.#fragment(url,replace))
       this.engine?.fetched(-1, {frameLoaded:key, stopped:true});
     else {
       const asked = this.askedBy({ from, policy });
-      const go = () => child.navigate(url, { ...asked, replace: first || fromInitial || replace, object, method, body, contentType }).catch(() => {});
-      if (first || fromInitial) go(); else child.#soon(go, this.engine); // in turn with what the frame asked for itself
+      const go = () => child.navigate(url, { ...asked, replace: first || fromInitial || replace, object, method, body, contentType, form }).catch(() => {});
+      if (first || fromInitial) go(); else child.#soon(go, this); // in turn with what the frame asked for itself
     }
   }
   // Takes the history of the frame that this place had. True if that
@@ -746,17 +751,25 @@ export class Frame {
     this.navigate(entry.url, { history:this.at }).catch(() => {});
     return true;
   }
-  load({ url, html, mime = 'text/html', keep, replace, uncommitted, referrer }) {
+  // Its parent's policies keep it from showing what it was to show.
+  refuse() { this.#swapped?.(''); this.#navigation++; this.commit({ url:'chrome-error://chromewebdata/', html:'', mime:'text/html', loaderId:newId(), replace:true }); }
+  load({ url, html, mime = 'text/html', keep, replace, uncommitted, referrer, policies }) {
     this.#swapped?.('');
     this.#navigation++;
+    if (/^about:srcdoc/.test(url)) this.#srcdoc = html;
     this.page.emit('Page', 'Page.frameStartedLoading', { frameId: this.id });
     if (this.repeatsAncestor(url)) return this.#skipEmbedding(newId());
     // The empty document a frame starts with knows its parent. Another without
     // a URL of its own knows what one of another origin would.
     const {site, referrerPolicy} = this.parent;
+    policies ??= this.parent.policies; // what a script made keeps its own
     referrer ??= keep ? site : /^https?:/.test(site) ? refererFor(referrerPolicy, site, new URL(url)) : null;
-    this.commit({ url, html, mime, loaderId: newId(), replace: replace || !this.base, referrer, policy: referrerPolicy, keep, uncommitted });
+    this.commit({ url, html, mime, loaderId: newId(), replace: replace || !this.base, referrer, policy: referrerPolicy, keep, uncommitted, ...this.#held(policies) });
   }
+  // What the page around it holds the frame's documents to, and the policies
+  // that makes for one without an address of its own.
+  #required() { return this.parent ? requiredPolicy(this.cspAttr, this.parent.required, this.parent.site) : null; }
+  #held(csp, required = this.#required()) { return { csp: required ? [...csp, { text: required, report: false }] : csp, required }; }
   resize({ width, height, zoom, hidden, margins }) {
     this.size = { width, height, zoom, hidden, margins };
     this.lastFramePng = null;
@@ -808,7 +821,7 @@ export class Frame {
     this.page.emit('Page', 'Page.frameRequestedNavigation', { frameId: this.id, reason: o.reason || (o.method === 'POST' ? 'formSubmissionPost' : 'scriptInitiated'), url, disposition: 'currentTab' });
     const asked = this.askedBy(o), stops = this.#stops;
     this.#soon(() => {
-      if (stops === this.#stops) this.navigate(url, { method: o.method, body: o.body, contentType: o.contentType, replace: o.replace, ...asked }).catch(() => {});
+      if (stops === this.#stops) this.navigate(url, { method: o.method, body: o.body, contentType: o.contentType, replace: o.replace, form: o.form, ...asked }).catch(() => {});
     });
   }
   stopLoading() {
@@ -853,7 +866,7 @@ export class Frame {
   }
   // Loads a URL into the frame. Resolves once it commits (or turns out not
   // to) with {loaderId} and perhaps {errorText}; `committed` runs just before.
-  async navigate(url, { browserInitiated = false, object = false, method = 'GET', body = null, contentType, replace = false, source = null, policy: askedPolicy = '', referer, history = null, cache = 'default', gesture = false, committed = () => {} } = {}) {
+  async navigate(url, { browserInitiated = false, initiator = null, form = false, object = false, method = 'GET', body = null, contentType, replace = false, source = null, policy: askedPolicy = '', referer, history = null, cache = 'default', gesture = false, committed = () => {} } = {}) {
     if (!URL.canParse(url)) throw Object.assign(new Error('Cannot navigate to invalid URL'), { code: -32000 });
     const { page } = this;
     const n = ++this.#navigation;
@@ -880,7 +893,7 @@ export class Frame {
       else { this.#stopped(); if (this.parent) this.parent.engine?.fetched(-1, { frameLoaded: this.key }); }
       return { loaderId, errorText };
     };
-    let crossed = false, imageResponse, html = '', rawHtml = null, mime = 'text/html', charset = this.parent?.charset ?? 'UTF-8', final = url, csp = [], links = '', policy = '', refresh, lastModified, lang = '', permPolicy = [], crossOriginIsolated = false, originAgentCluster;
+    let crossed = false, imageResponse, html = '', status = 200, endpoints = '', rawHtml = null, mime = 'text/html', charset = this.parent?.charset ?? 'UTF-8', final = url, csp = [], links = '', policy = '', refresh, lastModified, lang = '', permPolicy = [], crossOriginIsolated = false, originAgentCluster;
     const u = new URL(url);
     if (this.repeatsAncestor(u.href)) return this.#skipEmbedding(loaderId);
     const swap = async () => {
@@ -897,11 +910,29 @@ export class Frame {
       const ready = performance.now();
       this.#pendingNavigation = null;
       committed(loaderId);
-      this.commit({ url: final, html, _rawHtml: rawHtml, mime, charset, loaderId, replace, history, referrer: referer ?? (source && /^https?:/.test(source) ? refererFor(askedPolicy, source, new URL(final)) : null), csp, links, policy, refresh, lastModified, lang, permPolicy, streaming, crossed, crossOriginIsolated, originAgentCluster, gesture });
+      this.commit({ url: final, html, _rawHtml: rawHtml, mime, charset, loaderId, replace, history, referrer: referer ?? (source && /^https?:/.test(source) ? refererFor(askedPolicy, source, new URL(final)) : null), csp, links, policy, refresh, lastModified, lang, permPolicy, streaming, crossed, crossOriginIsolated, originAgentCluster, gesture, status, endpoints, required });
       this.#navigationStart = start;
       this.navigationPhases = {responseMs:ready - start, commitMs:performance.now() - ready};
     };
-    if (u.protocol === 'about:') html = '';
+    // The policies of the page around a frame say what it may show, and those of
+    // the page that sent a form where that may go.
+    const framing = (object ? this.parent?.objectPolicy : this.parent?.framePolicy) ? this.parent : null;
+    const refused = async (target, asked) => framing && !await framing.hook('frameAllowed', {key:this.key, url:target, asked, object}).catch(() => true);
+    if (framing && !object && u.protocol !== 'about:') {
+      this.#pendingNavigation = {id:n, browserInitiated};
+      const no = await refused(u.href);
+      if (n !== this.#navigation || this.#closed) return {loaderId,errorText:'net::ERR_ABORTED'};
+      if (no) return stop('net::ERR_BLOCKED_BY_CSP');
+    }
+    const required = this.#required(), hops = framing || form && initiator?.formPolicy ? [] : undefined;
+    let told = false;
+    const formed = form && initiator?.formPolicy ? initiator : null;
+    // A document without an address of its own gets the policies of who made it.
+    if (!/^(?:https?|file):$/.test(u.protocol)) {
+      if (history !== null) csp = this.history[history]?.csp ?? [];
+      else ({csp} = this.#held((u.protocol === 'blob:' ? page.context.blobPolicies(u.href) : null) ?? initiator?.policies ?? [], required));
+    }
+    if (u.protocol === 'about:') { if (history !== null && u.pathname === 'srcdoc') this.#srcdoc = html = this.history[history]?.html ?? ''; }
     else {
       this.navigationSource = source;
       const headers = contentType ? [['content-type', contentType]] : [];
@@ -911,8 +942,18 @@ export class Frame {
       };
       const prepare = (r, report = false) => {
         const header = name => r.headers.filter(([k]) => k.toLowerCase() === name).map(([, v]) => v);
+        csp = /^(?:data|blob):/.test(r.url) ? csp : [...header('content-security-policy').map(text => ({text, report:false})), ...header('content-security-policy-report-only').map(text => ({text, report:true}))];
+        endpoints = header('reporting-endpoints').join();
+        const broken = this.main || page.bypassCSP ? [] : ancestorsRefuse(csp, r.url, this);
+        if (broken.length && !told) {
+          told = true;
+          // Not even the frame's own cookies go along when it isn't its site that is told.
+          for (const p of broken) for (const {to, type, body} of ancestorReport(p, r.url, r.status, endpoints))
+            page.network.load(this, { kind:'cspreport', url:to, method:'POST', headers:[['content-type', type]], body:Buffer.from(JSON.stringify(body)), mode:'no-cors', credentials:new URL(to).origin === new URL(r.url).origin ? 'include' : 'omit', keepalive:true, referrer:'' }).catch(() => {});
+        }
         const frames = header('x-frame-options').join().trim().toLowerCase();
-        if (!this.main && (frames === 'deny' || (frames === 'sameorigin' && new URL(r.url).origin !== this.parent.origin))) {
+        const framed = r.headers.some(([k, v]) => k.toLowerCase() === 'content-security-policy' && /(?:^|[;,])\s*frame-ancestors(?:\s|;|,|$)/i.test(v));
+        if (!this.main && !framed && (frames === 'deny' || (frames === 'sameorigin' && new URL(r.url).origin !== this.parent.origin))) {
           // Streaming may probe the headers before the final response.
           // Report once, on the embedding document's live context.
           if (report) this.parent.console('error', `Refused to display '${new URL(r.url).origin}' in a frame because it set 'X-Frame-Options' to '${frames}'.`);
@@ -920,7 +961,18 @@ export class Frame {
         }
         final = r.url;
         crossed = r.crossed;
-        csp = header('content-security-policy');
+        status = r.status;
+        if (broken.some(p => !p.report)) {
+          if (report) this.parent.console('error', `Refused to frame '${new URL(r.url).origin}' because an ancestor violates the following Content Security Policy directive: "frame-ancestors".`);
+          return false;
+        }
+        if (required && !page.bypassCSP && /^https?:/.test(r.url)) {
+          if (letsBeHeld(header('allow-csp-from').join(), this.parent.origin)) ({csp} = this.#held(csp, required));
+          else if (!policyCovers(required, csp, r.url)) {
+            if (report) this.parent.console('error', `Refused to display '${new URL(r.url).origin}' in a frame. The embedder requires it to enforce the following Content Security Policy: '${required}'. However, the frame neither accepts that policy using the Allow-CSP-From header nor delivers a Content Security Policy which is at least as strong as that one.`);
+            return false;
+          }
+        }
         links = header('link').join();
         policy = header('referrer-policy').join().split(',').pop().trim();
         refresh = header('refresh')[0];
@@ -1013,7 +1065,7 @@ export class Frame {
       this.#pendingNavigation = {id:n, browserInitiated};
       const r = await page.network.load(this, { kind:'document', url, method, headers, body: body && Buffer.from(body, 'latin1'),
         navigation: history === null ? '' : history === this.at && !this.#restored ? 'reload' : 'history',
-        referer, policy:askedPolicy, loaderId, requestId:loaderId, cache, progress:object ? undefined : progress });
+        referer, policy:askedPolicy, loaderId, requestId:loaderId, cache, hops, required, progress:object || framing || formed ? undefined : progress });
       if (swapping) await swapping;
       clearTimeout(timer);
       if (n !== this.#navigation || this.#closed) return { loaderId, errorText: 'net::ERR_ABORTED' };
@@ -1023,6 +1075,11 @@ export class Frame {
         return { loaderId };
       }
       if (r.repeated) return this.#skipEmbedding(loaderId);
+      for (const hop of hops ?? []) {
+        const no = await refused(hop, u.href) || formed && !await formed.hook('formAllowed', {url:hop, asked:u.href}).catch(() => true);
+        if (n !== this.#navigation || this.#closed) return {loaderId,errorText:'net::ERR_ABORTED'};
+        if (no) return stop(formed ? 'net::ERR_ABORTED' : 'net::ERR_BLOCKED_BY_CSP');
+      }
       if (r.error) return stop(r.error);
       if (object && r.status >= 400) return stop('net::ERR_FAILED');
       if (object && (!displayable(r) || isMedia(r.mime))) return this.#skipEmbedding(loaderId);
@@ -1042,7 +1099,7 @@ export class Frame {
         }
       } else imageResponse = r;
     }
-    if (mime.startsWith('image/') && !isXML(mime)) html = `<!doctype html><html><body style="margin:0"><img src="${escapeHTML(final)}"></body></html>`;
+    if (mime.startsWith('image/') && !isXML(mime)) html = `<!doctype html><html><body ${csp?.length ? 'marginwidth="0" marginheight="0"' : 'style="margin:0"'}><img src="${escapeHTML(final)}"></body></html>`;
     else if (isMedia(mime)) html = `<!doctype html><html><head><meta name="viewport" content="width=device-width"></head><body><video controls autoplay name="media"><source src="${escapeHTML(final)}" type="${mime}"></video></body></html>`;
     else if (!/html/.test(mime) && !isXML(mime)) html = `<html><head></head><body><pre style="word-wrap: break-word; white-space: pre-wrap;">${escapeHTML(html)}</pre></body></html>`;
     if (this.watchSwap && this.engine && !await swap()) return { loaderId, errorText: 'net::ERR_ABORTED' };
@@ -1068,7 +1125,7 @@ export class Frame {
     else if (before && replace) step = before.step;
     else { this.page.tabHistory.push(this,id,false); step = id; }
     const sameOrigin = e => e && !e.initial && origin !== 'null' && e.origin === origin;
-    const current = {id, step, url, referrer, title:'', doc:this.#doc, origin, initial:isBlank(url) && (!before || (this.#restored && !!before.initial))};
+    const current = {id, step, url, referrer, title:'', ...(this.policies.length && !/^https?:/.test(url) ? {csp:this.policies} : {}), ...(/^about:srcdoc/.test(url) ? {html:this.#srcdoc} : {}), doc:this.#doc, origin, initial:isBlank(url) && (!before || (this.#restored && !!before.initial))};
     if (sameOrigin(target)) {
       // A restored document owns the adjacent hash and pushState entries
       // made in its previous incarnation.
@@ -1104,9 +1161,10 @@ export class Frame {
   }
   // The sandbox of a document with these policies in this frame.
   #sandboxWith(csp) {
-    return csp.flatMap(p => p.split(/[;,]/)).map(d => /^\s*sandbox(?:\s+(.*))?$/is.exec(d)).filter(Boolean).reduce((s, m) => bothAllow(s, sandboxWords(m[1] ?? '')), this.flags);
+    return csp.filter(p => !p.report && !p.meta).flatMap(p => p.text.split(/[;,]/)).map(d => /^\s*sandbox(?:\s+(.*))?$/is.exec(d)).filter(Boolean).reduce((s, m) => bothAllow(s, sandboxWords(m[1] ?? '')), this.flags);
   }
   #swapped = null;
+  #srcdoc = ''; // the text of a frame that has it in an attribute
   #handover = null;
   // Tells the document that another takes its place, and waits for it to take
   // the pictures of a view transition, if there is one between the two.
@@ -1125,10 +1183,18 @@ export class Frame {
     return engine === this.engine && text || null;
   }
   // Replaces the document.
-  commit({ url, html, _rawHtml = null, mime, charset = 'UTF-8', loaderId, replace = false, history = null, referrer = null, csp = [], links = '', policy = '', keep = false, uncommitted = false, refresh, lastModified, lang = '', permPolicy = [], streaming = false, crossed = false, crossOriginIsolated = false, originAgentCluster, gesture = false, lazy = false }) {
+  commit({ url, html, _rawHtml = null, mime, charset = 'UTF-8', loaderId, replace = false, history = null, referrer = null, csp = [], links = '', policy = '', keep = false, uncommitted = false, refresh, lastModified, lang = '', permPolicy = [], streaming = false, crossed = false, crossOriginIsolated = false, originAgentCluster, gesture = false, lazy = false, status = 0, endpoints = '', required = null }) {
+    this.policies = csp;
+    this.required = required;
+    this.framePolicy = this.formPolicy = this.objectPolicy = false;
+    for (const p of this.page.bypassCSP ? [] : csp) {
+      if (/(?:^|[;,])\s*(?:frame-src|child-src|default-src)(?:\s|;|,|$)/i.test(p.text)) this.framePolicy = true;
+      if (/(?:^|[;,])\s*form-action(?:\s|;|,|$)/i.test(p.text)) this.formPolicy = true;
+      if (/(?:^|[;,])\s*(?:object-src|default-src)(?:\s|;|,|$)/i.test(p.text)) this.objectPolicy = true;
+    }
     const wasInitial = !!this.history[this.at]?.initial;
     const { page } = this;
-    this.cspSandboxed = csp.some(p => p.split(/[;,]/).some(d => /^\s*sandbox(?:\s|$)/i.test(d)));
+    this.cspSandboxed = csp.some(p => !p.report && !p.meta && p.text.split(/[;,]/).some(d => /^\s*sandbox(?:\s|$)/i.test(d)));
     const sandbox = this.#sandboxWith(csp);
     // Its pictures go to the next document of the same origin. A response may
     // still fail after they are taken, so they are only for that navigation.
@@ -1223,7 +1289,7 @@ export class Frame {
         ...(page.violationLimits ? { violationLimits: page.violationLimits } : {}),
         hidden: page.hidden, tabBlurred: page.tabBlurred, scriptsDisabled: page.scriptsDisabled, cacheDisabled: page.network.cacheDisabled, offline: page.network.offline, crossOriginIsolated: !!this.crossOriginIsolated, fullscreenAllowed: !!this.fullscreenAllowed,
         type: mime, charset, originAgentCluster, mediaCluster: this.mediaCluster,
-        referrer: referrer && /^https?:/.test(referrer) ? referrer : '', userAgent: page.userAgent, touch: page.touch, csp, ...(links ? { links } : {}), bypassCSP: page.bypassCSP, opener: this.main && page.openerFrame ? 'about:blank' : null, gesture,
+        referrer: referrer && /^https?:/.test(referrer) ? referrer : '', userAgent: page.userAgent, touch: page.touch, csp, ...(status ? { status } : {}), ...(endpoints ? { endpoints } : {}), ...(links ? { links } : {}), bypassCSP: page.bypassCSP, opener: this.main && page.openerFrame ? 'about:blank' : null, gesture,
         // The window of an initial empty document stays for the next one.
         ...(this.windowName !== undefined ? { windowName: this.windowName } : {}),
         initialWindow:(this.main ? wasInitial && this.#doc === 2 : this.#doc === 1) && !this.object && this.engine instanceof Seat &&

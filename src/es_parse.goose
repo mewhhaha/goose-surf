@@ -359,6 +359,7 @@ fn id_part(c: i64) -> bool { return id_start(c) || (c >= '0' && c <= '9'); }
 fn lex_skip(p: Ps&) -> bool {
     var nl = false;
     let slen = p.s.len;
+    let first = p.pos == 0;
     loop {
         while p.pos < slen {
             let cl = LEX_CLS[p.s[p.pos] as i64];
@@ -394,8 +395,9 @@ fn lex_skip(p: Ps&) -> bool {
                 continue;
             }
         }
-        // HTML-like comment at line start: <!-- and -->
-        if c == '<' && p.pos + 3 < slen && p.s[p.pos + 1] == '!' && p.s[p.pos + 2] == '-' && p.s[p.pos + 3] == '-' {
+        // HTML-like comments: <!-- anywhere, and --> where a line starts.
+        if !p.module && ((c == '<' && p.pos + 3 < slen && p.s[p.pos + 1] == '!' && p.s[p.pos + 2] == '-' && p.s[p.pos + 3] == '-') ||
+            (c == '-' && (nl || first) && p.pos + 2 < slen && p.s[p.pos + 1] == '-' && p.s[p.pos + 2] == '>')) {
             while p.pos < slen && p.s[p.pos] != '\n' { p.pos += 1; }
             continue;
         }

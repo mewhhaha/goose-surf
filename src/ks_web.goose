@@ -719,6 +719,7 @@ fn web_init(es: Es&) {
     web_fn(es, o, "caretAt", 1567);
     web_fn(es, o, "thrownAt", 1569);
     web_fn(es, o, "feedLines", 1570);
+    web_fn(es, o, "places", 1709);
     web_fn(es, o, "codec", 1580);
     web_fn(es, o, "codecOpen", 1623);
     web_fn(es, o, "codecStep", 1624);
@@ -794,6 +795,12 @@ fn web_init(es: Es&) {
     web_fn(es, o, "scrollStates", 1700);
     web_fn(es, o, "scrolled", 1701);
     web_fn(es, o, "anchorShift", 1702);
+    web_fn(es, o, "lastJob", 1703);
+    web_fn(es, o, "isProxy", 1704);
+    web_fn(es, o, "guardEval", 1705);
+    web_fn(es, o, "guardAttrs", 1706);
+    web_fn(es, o, "guarded", 1707);
+    web_fn(es, o, "muteStyle", 1708);
     web_fn(es, o, "byId", 1689);
     web_fn(es, o, "media", 1457);
     web_fn(es, o, "motion", 1476);
@@ -1261,7 +1268,9 @@ fn can_append(es: Es&, parent: i64, child: i64) -> bool {
                 let tag = es.nodes[n].name;
                 if es.nodes[n].ns != 0 || (es.nodes[n].state & (NS_CHECKED as u16)) != 0 || permission_control(tag) || tag == A_SCRIPT || tag == A_STYLE || tag == A_LINK ||
                     tag == A_IMG || tag == A_IFRAME || tag == A_FRAME || tag == A_OBJECT || tag == A_META ||
-                    tag == A_DETAILS && attr_has(es, n, A_OPEN) && attr_has(es, n, A_NAME_ATTR) || attr_has(es, n, es.hp_autofocus) { return false; }
+                    tag == A_DETAILS && attr_has(es, n, A_OPEN) && attr_has(es, n, A_NAME_ATTR) || attr_has(es, n, es.hp_autofocus) ||
+                    // The prelude hides nonces.
+                    es.realms[es.realm].attr_guard && attrs_guarded(es, n) { return false; }
             }
             n = node_next(es, n, child);
         }
@@ -2875,7 +2884,35 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         touch_shown(es);
         return v_bool(true), true;
     }
-    if id == 1702 { 
+    if id == 1703 { // lastJob(f): calls f when no other microtask is left
+        enqueue(es, Job { kind: JOB_CALLBACK, trace: es.async_current, a: a0, b: v_undef(), c: v_undef(), d: 1 });
+        return v_undef(), true;
+    }
+    if id == 1705 { let r = realm_now(es); es.realms[r].eval_guard = truthy(es, a0); return v_undef(), true; }
+    if id == 1706 { let r = realm_now(es); es.realms[r].attr_guard = truthy(es, a0); return v_undef(), true; }
+    if id == 1707 { // guarded(root): the elements in it with attributes that a policy may hold back
+        let l = array_new(es);
+        let root = node_of(es, a0);
+        if root < 0 { return v_obj(l), true; }
+        var n = root;
+        while true {
+            if es.nodes[n].kind == NK_ELEMENT && attrs_guarded(es, n) { el_push(es, l, v_node(es, n)); }
+            if es.nodes[n].first >= 0 { n = es.nodes[n].first as i64; continue; }
+            while n != root && es.nodes[n].next < 0 { n = es.nodes[n].parent as i64; }
+            if n == root { break; }
+            n = es.nodes[n].next as i64;
+        }
+        return v_obj(l), true;
+    }
+    if id == 1708 { // muteStyle(element): is its style attribute held back? muteStyle(element, true) holds it back.
+        let n = node_of(es, a0);
+        let a = if n < 0 { -1 } else { attr_find(es, n, A_STYLE) };
+        if a < 0 { return v_bool(false), true; }
+        if a1.k == VK_BOOL { es.attrs[a].resolved = -2; dom_touch(es); }
+        return v_bool(es.attrs[a].resolved == -2), true;
+    }
+    if id == 1704 { return v_bool(a0.k == VK_OBJ && es.objs[a0.r].cls == OC_PROXY), true; }
+    if id == 1702 {
         let n = node_of(es, a0);
         if n >= 0 { return anchor_px_last(es, n, a1), true; }
         return anchor_shift(es, a0.k != VK_UNDEF), true;
@@ -3082,6 +3119,12 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
     if id == 1625 {
         codec_close(es, a0.n as! i64);
         return v_undef(), true;
+    }
+    if id == 1709 { // places(): node, line, column and 1 for a doubled attribute, of each script and style of the last feed
+        let l = array_new(es);
+        for i in es.hp_places.len { el_push(es, l, if i % 4 == 0 { v_node(es, es.hp_places[i]) } else { v_int(es.hp_places[i]) }); }
+        es.hp_places.clear();
+        return v_obj(l), true;
     }
     if id == 1570 { return v_int(es.hp_lines), true; } // feedLines(): the lines that the last feed went through
     if id == 1566 { let u = web_str(es, a0); return v_int(ns_index(es, u)), true; }

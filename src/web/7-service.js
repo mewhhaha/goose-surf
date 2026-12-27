@@ -113,12 +113,14 @@
     }
     async register(scriptURL,options = {}) {
       need(1,arguments,"'register' on 'ServiceWorkerContainer'");
+      if (K.typesNeeded) scriptURL = K.compliant('TrustedScriptURL', scriptURL, 'ServiceWorkerContainer register');
       const url = clean(scriptURL,K.baseURL());
       const scope = options?.scope === undefined ? clean('./',url) : clean(options.scope,K.baseURL());
       const type = options?.type ?? 'classic';
       if (type !== 'classic' && type !== 'module') throw new TypeError('Invalid worker type');
       const updateViaCache = options?.updateViaCache ?? 'imports';
       if (!['all','imports','none'].includes(updateViaCache)) throw new TypeError('Invalid updateViaCache');
+      if (policies.length && !mayLoad('worker', url)) fail('SecurityError', `Failed to register a ServiceWorker: The provided scriptURL ('${url}') violates the Content Security Policy.`);
       return remember(await host({action:'register',url,scope,module:type === 'module',updateViaCache}));
     }
     async getRegistration(url = '') {

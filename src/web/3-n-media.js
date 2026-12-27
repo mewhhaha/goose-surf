@@ -486,7 +486,7 @@ const fetchMedia = (n, s, url, bad, own = false) => {
     s.clean = mode === 'cors' || own || url.startsWith('data:') || (K.originHere() !== 'null' && new URL(url).origin === K.originHere());
     let size = 0, total = 0, known = false, tried = 0;
     const stop = () => { cancelLoad(s.request); s.request = 0; };
-    s.request = loadURL({ kind: 'media', url, method: 'GET', headers: [['Range', 'bytes=0-']], body: null, mode, credentials, stream: true }, r => {
+    s.request = loadURL({ kind: 'media', url, method: 'GET', headers: [['Range', 'bytes=0-']], body: null, mode, credentials, stream: true, by: n, checked: true }, r => {
       if (s.run !== run || !s.request && known) return;
       if (r.error || r.status >= 400) { known = true; stop(); bad(); return; }
       if ((mode !== 'cors' && r.crossed) || r.opaque) s.clean = false;

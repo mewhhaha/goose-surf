@@ -7165,7 +7165,7 @@ fn psig_for_node(es: Es&, parent_sig: i64, n: i64, cls_known: bool, cls_atom0: i
             else if cn == 1 { cls_atom = es.cls_pool[c0]; }
             else if cn <= 32 && es.strs[es.attrs[a0].val].len <= 256 { cls_atom = intern(es, es.attrs[a0].val); }
             else { return 0; }
-        } else if es.attrs[a0].next < 0 && es.attrs[a0].ns == 0 && es.attrs[a0].name == A_STYLE && es.attrs[a0].resolved < 0 && es.strs[es.attrs[a0].val].len <= 256 {
+        } else if es.attrs[a0].next < 0 && es.attrs[a0].ns == 0 && es.attrs[a0].name == A_STYLE && es.attrs[a0].resolved == -1 && es.strs[es.attrs[a0].val].len <= 256 {
             cls_atom = -1000000 - intern(es, es.attrs[a0].val);
         } else { return 0; }
     }
@@ -7211,7 +7211,7 @@ recursive fn style_tree_sig(es: Es&, n: i64, parent_sig: i64) {
                             c_cls_atom = intern(es, es.attrs[a0].val);
                             ok_attr = true;
                         }
-                    } else if an == A_STYLE && es.attrs[a0].resolved < 0 && es.strs[es.attrs[a0].val].len <= 256 {
+                    } else if an == A_STYLE && es.attrs[a0].resolved == -1 && es.strs[es.attrs[a0].val].len <= 256 {
                         c_cls_known = true;
                         c_cls_atom = -1000000 - intern(es, es.attrs[a0].val);
                         ok_attr = true;
@@ -8847,7 +8847,7 @@ recursive fn style_under(es: Es&, n: i64, parent: i64) {
         if es.attrs[a0].next < 0 {
             if es.attrs[a0].ns == 0 && es.attrs[a0].name == A_STYLE { sa = a0; }
         } else { sa = attr_find(es, n, A_STYLE); }
-        if sa >= 0 {
+        if sa >= 0 && es.attrs[sa].resolved != -2 {
             let attr = es.attrs[sa];
             inl = css_inline(es, if attr.resolved >= 0 { attr.resolved } else { attr.val });
         }

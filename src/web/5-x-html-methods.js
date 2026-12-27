@@ -198,7 +198,7 @@ const streamMarkup = (target, before, options, safe, what, replace = null) => {
     if (st.deferred.length) queueTask(runLate);
   };
   setupWritable(w, () => undefined, chunk => {
-    try { chunk = str(chunk); } catch (e) { stop(); return rejectedWith(e); }
+    try { chunk = !safe && K.typesNeeded ? K.compliant('TrustedHTML', chunk, name) : str(chunk); } catch (e) { stop(); return rejectedWith(e); }
     if (!error && before && $.parent(before) !== target) st.misplaced();
     if (error) return rejectedWith(error);
     // A line end can be split between two chunks.
@@ -231,7 +231,7 @@ for (const safe of [true, false]) {
   const end = safe ? 'HTML' : 'HTMLUnsafe', inside = {}, beside = {};
   const method = (on, name, count, f) => {
     name += end;
-    const m = count ? { [name](html, options = undefined) { need(1, arguments, `'${name}'`); if (!$.isNode(this)) throw new TypeError('Illegal invocation'); f(this, str(html), markupOptions(options, safe), name); } }
+    const m = count ? { [name](html, options = undefined) { need(1, arguments, `'${name}'`); if (!$.isNode(this)) throw new TypeError('Illegal invocation'); f(this, !safe && K.typesNeeded ? K.compliant('TrustedHTML', html, `${$.kind(this) === 11 ? 'ShadowRoot' : $.kind(this) === 1 ? 'Element' : 'CharacterData'} ${name}`) : str(html), markupOptions(options, safe), name); } }
       : { [name](options = undefined) { if (!$.isNode(this)) throw new TypeError('Illegal invocation'); return f(this, markupOptions(options, safe), name); } };
     on[name] = m[name];
   };
@@ -291,7 +291,7 @@ const parsedDocument = (html, options, safe) => {
   return d;
 };
 const parseMethod = (name, safe) => {
-  const m = { [name](html, options = undefined) { need(1, arguments, `'${name}' on 'Document'`); return parsedDocument(str(html), options, safe); } };
+  const m = { [name](html, options = undefined) { need(1, arguments, `'${name}' on 'Document'`); return parsedDocument(!safe && K.typesNeeded ? K.compliant('TrustedHTML', html, `Document ${name}`) : str(html), options, safe); } };
   Object.defineProperty(Document, name, { value: m[name], writable: true, enumerable: true, configurable: true });
 };
 parseMethod('parseHTML', true);

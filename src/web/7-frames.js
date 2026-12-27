@@ -269,6 +269,7 @@ const frameMargins = n => [wholeAttr(n, 'marginwidth'), wholeAttr(n, 'marginheig
 const ownSandbox = n => { const t = $.name(n) === 'iframe' ? $.attr(n, 'sandbox') : null; return t === null ? null : lc(t).split(/[ \t\n\f\r]+/).filter(w => w.startsWith('allow-')); };
 const sandboxed = n => { const own = ownSandbox(n); return own && K.sandbox ? own.filter(w => K.sandbox.includes(w)) : own || K.sandbox; };
 K.sandboxChanged = n => { const key = K.frameKey(n); if (key) $.post('frameSandbox', JSON.stringify({ key, sandbox: ownSandbox(n) })); };
+K.cspChanged = n => { const key = K.frameKey(n); if (key) $.post('frameCSP', JSON.stringify({ key, csp: $.attr(n, 'csp') })); };
 K.allowChanged = n => { const key = K.frameKey(n); if (key) $.post('frameAllow', JSON.stringify({ key, allow: $.attr(n, 'allow') })); };
 K.findFrameWindow = id => {
   if (!id) return null;
@@ -323,11 +324,13 @@ const loadFrame = (n, url, html, o, quiet) => {
   if (!o?.fromInitial && !byScript && f[INNER] && (!f[INNER].beforeUnload() || frameOf(n) !== f)) return;
   f.size = size;
   if (url.startsWith('blob:') && blobs.has(url.split('#')[0])) { const b = blobs.get(url.split('#')[0]); html = unutf8(b[BLOB_BYTES]); o = { ...o, mime: b.type }; }
+  // Its text comes with the frame, so what the policies say about it has to.
+  if (policies.length && url.startsWith('blob:') && !o?.object && !mayLoad('frame', url, n)) o = { ...o, refused: true };
   // the empty document a frame starts with is there at once
   const blank = first && !o?.object && f.place && html === null && isBlank(url);
   if (blank) f.blank = url;
   if (!blank && !f.loading && !quiet) { f.loading = true; K.pending++; }
-  $.post('frame', JSON.stringify({ sandbox: ownSandbox(n), allow: $.attr(n, 'allow'), allowfullscreen: $.attr(n, 'allowfullscreen') !== null, key, url, html, place: f.place, first, policy: elementPolicy(n), ...o, elementPolicy: elementPolicy(n), name: frameName(n), width, height, zoom, hidden, margins: f.margins = frameMargins(n) }));
+  $.post('frame', JSON.stringify({ sandbox: ownSandbox(n), csp: $.name(n) === 'iframe' ? $.attr(n, 'csp') ?? undefined : undefined, allow: $.attr(n, 'allow'), allowfullscreen: $.attr(n, 'allowfullscreen') !== null, key, url, html, place: f.place, first, policy: elementPolicy(n), ...o, elementPolicy: elementPolicy(n), name: frameName(n), width, height, zoom, hidden, margins: f.margins = frameMargins(n) }));
   if (blank && !quiet) fireSimple(n, 'load');
 };
 // Frames with loading=lazy, which load once they are near what is shown.
@@ -350,7 +353,8 @@ K.frameDue = n => {
 };
 const runJSFrame = (n, code, forceLoad = false) => {
   const initial = !K.frameKey(n);
-  const blocked = !K.inlineAllowed();
+  code = K.scriptURLAllowed(code, n);
+  const blocked = code === null;
   if (initial) loadFrame(n, 'about:blank', null, {uncommitted:blocked}, true);
   if (blocked) return;
   const f = frameOf(n);
@@ -358,6 +362,7 @@ const runJSFrame = (n, code, forceLoad = false) => {
     fillFrame(f);
     const fireLoad = initial || forceLoad;
     if (fireLoad) { f.loading = true; K.pending++; }
+    if (!f[INNER].inlineAllowed(code)) { if (fireLoad) finishFrame(f, false); return; }
     f[INNER].runURL(code, fireLoad);
   }
 };
@@ -444,7 +449,7 @@ const objectImage = (n, url) => {
       $.showImage(n, r.image[0]);
       fireSimple(n, 'load');
     } finally { K.settle(); }
-  });
+  }, undefined, n);
 };
 // Coalesce changes to type and data. A document being replaced stays
 // live until the task runs, including when display changes in between.
@@ -477,7 +482,7 @@ K.isEmbedFrame = n => {
 const embedResource = n => {
   if (underObject(n) || $.closest(n, 'audio,video')) return;
   const src = $.attr(n, 'src');
-  if (!src) { const f = frameOf(n); if (f) discardFrame(f); return; }
+  if (!src) { emptyPlugin(n); const f = frameOf(n); if (f) discardFrame(f); return; }
   let u;
   try { u = new URL(resolved(src, n)); } catch { return; }
   if (!/^(?:https?|about|blob|data):$/.test(u.protocol) || !allowed(n, 'object', u.href)) return;
@@ -489,7 +494,7 @@ const objectResource = n => {
   hiddenObjects.delete(n);
   if (underObject(n) || $.closest(n, 'audio,video')) return;
   const src = $.attr(n, 'data');
-  if (!src) { objectFallback(n, false); return; }
+  if (!src) { emptyPlugin(n); objectFallback(n, false); return; }
   let u;
   try { u = new URL(resolved(src, n)); } catch {}
   const type = lc(($.attr(n, 'type') || '').split(';')[0].trim());
@@ -716,6 +721,10 @@ K.syncFrameSights = () => {
 K.hasFrames = () => frames.size > 0;
 K.hasSightFrames = () => sightWanted.size > 0;
 const forHost = {
+  // May the frame show the URL, or the form's answer come from there?
+  frameAllowed: ({ key, url, asked, object }) => !policies.length || mayLoad(object ? 'object' : 'frame', url, K.frameElement(key), { asked }),
+  mayFollow: ({ id, url }) => follows.get(id)?.(url) ?? true,
+  formAllowed: ({ url, asked }) => !policies.length || mayLoad('form-action', url, null, { asked }),
   pageSwap: data => K.swap(data),
   moveHistory: ({delta,...options}) => K.traverse(delta,options),
   historyChanged: update => K.historyChanged(update),
@@ -918,16 +927,19 @@ K.enterFrame = f => {
 // ------------------------------------------------------------- workers
 const workers = new Map();
 let workerSeq = 0;
+const refuseWorker = (w, id) => queueTask(() => { if (workers.delete(id)) fire(w, new Event('error', { cancelable: true })); });
 class Worker extends EventTarget {
   constructor(u, o = {}) {
     super();
+    if (K.typesNeeded) u = K.compliant('TrustedScriptURL', u, 'Worker constructor');
     const url = new URL(str(u), K.baseURL()), id = ++workerSeq;
     if (url.protocol === 'blob:' && !blobs.has(url.href)) fail('SecurityError', `Script at '${url.href}' cannot be accessed.`);
-    if (!/^(blob|data):$/.test(url.protocol) && url.origin !== G.location.origin) fail('SecurityError', `Failed to construct 'Worker': Script at '${url.href}' cannot be accessed from origin '${G.location.origin}'.`);
+    if (!/^(blob|data):$/.test(url.protocol) && url.origin !== K.originHere()) fail('SecurityError', `Failed to construct 'Worker': Script at '${url.href}' cannot be accessed from origin '${K.originHere()}'.`);
     hide(this, '_id', id);
     workers.set(id, this);
+    if (policies.length && !mayLoad('worker', url.href)) { refuseWorker(this, id); return; }
     const data = url.protocol === 'data:' ? dataURL(url.href) : null;
-    $.post('worker', JSON.stringify({ id, url: url.href, text: data ? unutf8(data.body) : url.protocol === 'blob:' ? unutf8(blobs.get(url.href)[BLOB_BYTES]) : null, name: str(o.name || ''), module: o.type === 'module' }));
+    $.post('worker', JSON.stringify({ id, url: url.href, text: data ? unutf8(data.body) : url.protocol === 'blob:' ? unutf8(blobs.get(url.href)[BLOB_BYTES]) : null, name: str(o.name || ''), module: o.type === 'module', ...(policies.length ? { csp: K.policyList() } : {}) }));
   }
   postMessage(message, options) { need(1, arguments, "'postMessage' on 'Worker'"); const data = workerRecord(message, options); if (workers.has(this._id)) $.post('workerMessage', JSON.stringify({ id: this._id, data })); }
   terminate() { if (workers.delete(this._id)) $.post('workerGone', JSON.stringify({ id: this._id })); }
@@ -938,6 +950,7 @@ class SharedWorker extends EventTarget {
   constructor(input, options = {}) {
     super();
     need(1,arguments,"'SharedWorker'");
+    if (K.typesNeeded) input = K.compliant('TrustedScriptURL', input, 'SharedWorker constructor');
     const url = new URL(str(input),K.baseURL());
     if (url.protocol === 'blob:' && !blobs.has(url.href)) fail('SecurityError','Shared worker script is unavailable');
     if (!/^(blob|data):$/.test(url.protocol) && url.origin !== G.location.origin)
@@ -949,9 +962,10 @@ class SharedWorker extends EventTarget {
     const port = wire(serialize(null,[channel.port2],"'SharedWorker'"));
     hide(this,'_port',channel.port1);
     workers.set(id,this);
+    if (policies.length && !mayLoad('worker', url.href)) { refuseWorker(this, id); return; }
     const data = url.protocol === 'data:' ? dataURL(url.href) : null;
     const text = data ? unutf8(data.body) : url.protocol === 'blob:' ? unutf8(blobs.get(url.href)[BLOB_BYTES]) : null;
-    $.post('sharedWorker',JSON.stringify({id,url:url.href,text,name,module:type === 'module',port}));
+    $.post('sharedWorker',JSON.stringify({id,url:url.href,text,name,module:type === 'module',port,...(policies.length ? { csp: K.policyList() } : {})}));
   }
   get port() { return this._port; }
 }
@@ -960,13 +974,15 @@ tag(SharedWorker,'SharedWorker');
 K.workerEvent = m => {
   const w = workers.get(m.id);
   if (!w) return;
-  if (m.type === 'message') deliver(w, unwire(m.data));
+  if (m.type === 'policy') mayLoad('worker', m.url, null, { asked: m.asked });
+  else if (m.type === 'message') deliver(w, unwire(m.data));
   else if (m.plain) fire(w, new Event('error', { cancelable: true }));
   else if (fire(w, new ErrorEvent('error', { message: m.message, filename: m.filename, lineno: m.lineno, colno: m.colno, error: null, cancelable: true }))) fire(G, new ErrorEvent('error', { message: m.message, filename: m.filename, lineno: m.lineno, colno: m.colno, error: null, cancelable: true }));
 };
 // This global is a worker's.
 K.enterWorker = o => {
   const name = o.worker.name;
+  K.isWorker = true;
   delete G.SharedWorker;
   // Workers share the window prelude. Remove window-only interfaces
   // before worker code can observe the global, keeping CSS Typed OM values.
@@ -1031,7 +1047,7 @@ K.enterWorker = o => {
   tag(WorkerGlobalScope, 'WorkerGlobalScope'); tag(DedicatedWorkerGlobalScope, 'DedicatedWorkerGlobalScope');
   Object.defineProperty(WorkerGlobalScope.prototype, 'navigator', Object.getOwnPropertyDescriptor({ get navigator() { checkGlobal(this); return workerNav; } }, 'navigator'));
   delete G.indexedDB;
-  Object.defineProperty(WorkerGlobalScope.prototype, 'indexedDB', Object.getOwnPropertyDescriptor({ get indexedDB() { checkGlobal(this); return K.indexedDB; } }, 'indexedDB'));
+  Object.defineProperty(WorkerGlobalScope.prototype, 'indexedDB', Object.getOwnPropertyDescriptor({ get indexedDB() { checkGlobal(this); return K.indexedDB(); } }, 'indexedDB'));
   delete G.crypto;
   Object.defineProperty(WorkerGlobalScope.prototype, 'crypto', Object.getOwnPropertyDescriptor({ get crypto() { checkGlobal(this); return K.crypto; } }, 'crypto'));
   delete G.performance;
@@ -1077,13 +1093,16 @@ K.enterWorker = o => {
     expose('close', () => { K.workerClosing = true; $.dropTimers(); $.post('close', '{}'); });
   }
   expose('importScripts', (...list) => {
+    if (K.typesNeeded) list = list.map(u => K.compliant('TrustedScriptURL', u, 'WorkerGlobalScope importScripts'));
     const urls = list.map(u => { try { return new URL(str(u), K.baseURL()).href; } catch { fail('SyntaxError', `Failed to execute 'importScripts' on 'WorkerGlobalScope': The URL '${u}' is invalid.`); } });
     for (const url of urls) {
       const bad = () => fail('NetworkError', `Failed to execute 'importScripts' on 'WorkerGlobalScope': The script at '${url}' failed to load.`);
       const startTime = K.now();
       let r;
+      if (policies.length && !mayLoad('script', url, null, { parsed: false })) bad();
       if (url.startsWith('data:')) r = dataURL(url); else if (url.startsWith('blob:')) r = blobResponse(url, 'GET'); else r = K.ask('load', { kind: 'worker', url });
       if (!r || r.error || r.status >= 300) bad();
+      if (policies.length && r.redirected && r.url !== url && !mayLoad('script', r.url, null, { parsed: false, asked: url })) bad();
       if (/^https?:/i.test(url)) K.recordResource('other', url, startTime, r);
       $.run(/^(data|blob):/.test(url) ? unbom(r.body) : r.body, url, 1, rememberScript, scriptHost(r.redirected && r.url || url, PLAIN));
     }
@@ -1102,14 +1121,16 @@ K.workerMessage = data => {
   }
 };
 const listening = () => { const l = unheard; unheard = null; l.forEach(data => setTimeout(() => K.workerMessage(data), 0)); };
-K.workerRun = async ({ text, module, url }) => {
+K.workerRun = async ({ text, module, url, csp, endpoints, outside }) => {
   if (url && url !== K.url) { K.url = url; K.setWorkerLocation?.(url); }
+  if (csp?.length) K.setPolicies(csp, endpoints);
   let ran = false;
   try {
     if (module) {
-      const m = inlineModule(text);
+      K.outside(outside);
+      const m = inlineModule(text, undefined, { ...PLAIN, parsed: false });
       if (K.inServiceWorker && m.async) throw new TypeError('Top-level await is not available in a service worker');
-      await loadGraph(m);
+      try { await loadGraph(m); } finally { K.outside(null); }
       ran = true;
       await runModule(m);
     } else $.run(text, K.url, 1, rememberScript);

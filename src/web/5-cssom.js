@@ -1371,7 +1371,7 @@ tag(CSSStyleSheet, 'CSSStyleSheet');
 // A style element that is still being streamed.
 K.UNFINISHED = $.symbol('unfinished');
 const sheetOf = n => {
-  if (!$.connected(n) || n[K.UNFINISHED]) return null;
+  if (!$.connected(n) || n[K.UNFINISHED] || n[K.REFUSED_SHEET]) return null;
   if ($.name(n) === 'link' && (!lc($.attr(n, 'rel') || '').split(/\s+/).includes('stylesheet') || $.value(n) === null || $.attr(n, 'disabled') !== null)) return null;
   if ($.name(n) === 'style') { const t = lc(($.attr(n, 'type') || '').trim()); if (t !== '' && t !== 'text/css') return null; }
   let s = n[SHEETED];
@@ -1379,6 +1379,7 @@ const sheetOf = n => {
   return s;
 };
 const SHEETED = $.symbol('its sheet');
+K.REFUSED_SHEET = $.symbol('sheet refused');
 // Of the sheets with a title only those named like the first one apply, and
 // alternate ones only when a script turns them on.
 const PREFERRED = $.symbol('preferred style sheets');
