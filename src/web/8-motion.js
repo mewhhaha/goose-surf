@@ -4041,6 +4041,7 @@ const matchesTransitionProp = (p, prop) => {
   const sh = CSSP.SHORTS.get(p);
   return !!(sh && sh.longs.includes(prop));
 };
+const anchorLength = /^(?:top|right|bottom|left|(?:min-|max-)?(?:width|height)|margin-(?:top|right|bottom|left))$/;
 const startTransition = (box, prop, was, now, cachedProps, changed) => {
   const n = boxNode(box), pseudo = boxPseudo(box);
   if (nonTransitionable(prop)) return;
@@ -4539,6 +4540,8 @@ K.motion = fresh => {
     }
     if (found && !cssAnims.size && !transitions.size &&
         !found[0].length && !found[1].length && !found[2].length && !found[3].length) found = null;
+    // Changes from or to an anchor: [box, property, before, now, ...]
+    let anchored = null;
     if (found) {
       const f0 = found[0], f1 = found[1], f2 = found[2], f3 = found[3];
       if (f0.length) resolveBoxes(f0, 1);
@@ -4628,16 +4631,28 @@ K.motion = fresh => {
         const el = f1[i], prop = f1[i + 1];
         if (nonTransitionable(prop)) continue;
         if (el !== lastNode) { lastNode = el; lastProps = transitionProps(el); }
-        startTransition(el, prop, f1[i + 2], f1[i + 3], lastProps, changed);
+        const was = f1[i + 2], now = f1[i + 3];
+        if ((was + now).includes('anchor') && anchorLength.test(prop)) {
+          // It starts below, once a layout has said how long the new one is.
+          const from = was.includes('anchor') && !Array.isArray(el) ? $.anchorShift(el, prop) : null;
+          (anchored ??= []).push(el, prop, from ?? was, now);
+        } else startTransition(el, prop, was, now, lastProps, changed);
       }
     }
     // Lengths that come from anchors can be others with the same styles.
-    const moved = $.anchorShift();
-    if (moved) {
+    const moved = anchored ? $.anchorShift(true) : $.anchorShift();
+    if (moved || anchored) {
       transitionGeneration++;
-      for (let i = 0; i < moved.length; i += 4) {
-        if (!transitions.get(moved[i])?.has(moved[i + 1])) startTransition(moved[i], moved[i + 1], moved[i + 2], moved[i + 3], transitionProps(moved[i]), {});
+      const list = anchored || [];
+      for (let i = 0, own = list.length; i < own; i += 4) {
+        if (list[i + 3].includes('anchor') && !Array.isArray(list[i])) list[i + 3] = $.anchorShift(list[i], list[i + 1]) ?? list[i + 3];
       }
+      for (let i = 0; moved && i < moved.length; i += 4) {
+        let begun = false;
+        for (let k = 0; anchored && k < anchored.length; k += 4) begun ||= anchored[k] === moved[i] && anchored[k + 1] === moved[i + 1];
+        if (!begun) list.push(moved[i], moved[i + 1], moved[i + 2], moved[i + 3]);
+      }
+      for (let i = 0; i < list.length; i += 4) startTransition(list[i], list[i + 1], list[i + 2], list[i + 3], transitionProps(list[i]), {});
       found ||= moved;
     }
     // A style change can attach an animation during this very frame.

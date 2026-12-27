@@ -2400,26 +2400,47 @@ fn anchor_eval_len(es: Es&, c: i64, cb: i64, st: i64, prop: i64, v: CVal, base: 
 }
 fn anchor_px_note(es: Es&, c: i64, prop: i64, px: f64) {
     let n = es.boxes[c].node as i64;
-    if n < 0 { return; }
+    // What is made for ::before and the like has the node of its element.
+    if n < 0 || es.nodes[n].box != c { return; }
     let key = n * 4096 + prop;
     let at = dict_or(es.anchor_px_at, key, -1);
     if at >= 0 { es.anchor_px[at].now = px; es.anchor_px[at].pass = es.anchor_pass; return; }
     es.anchor_px_at.insert(key, es.anchor_px.len);
     es.anchor_px.push(AnchorPx { key: key, now: px, pass: es.anchor_pass });
 }
+fn anchor_px_name(es: Es&, prop: i64) -> i64 {
+    let names = ["top", "right", "bottom", "left"];
+    let margins = ["margin-top", "margin-right", "margin-bottom", "margin-left"];
+    let sizes = ["width", "height", "min-width", "min-height", "max-width", "max-height"];
+    if prop >= X_MARGIN_TOP && prop < X_MARGIN_TOP + 4 { return atom(es, margins[prop - X_MARGIN_TOP]); }
+    if prop >= X_TOP && prop < X_TOP + 4 { return atom(es, names[prop - X_TOP]); }
+    return atom(es, sizes[prop - X_WIDTH]);
+}
+// anchorShift(element, property): the length that the last layout got there
+// from an anchor, or null.
+fn anchor_px_last(es: Es&, n: i64, name: Val) -> Val {
+    if n < 0 || name.k != VK_STR { return v_null(); }
+    for i in es.anchor_px.len {
+        let x = es.anchor_px[i];
+        if x.key / 4096 != n || x.pass != es.anchor_pass { continue; }
+        let own = anchor_px_name(es, x.key & 4095);
+        if str_eq(es, own, name.r) {
+            let text = px_text(es, x.now);
+            return v_str(text);
+        }
+    }
+    return v_null();
+}
 // anchorShift(): what anchors give other values than when this was last asked,
 // as [element, property, before, now, ...], or null. A transition can start there.
-fn anchor_shift(es: Es&) -> Val {
-    if es.anchor_px.len == 0 { return v_null(); }
+fn anchor_shift(es: Es&, always: bool) -> Val {
+    if es.anchor_px.len == 0 && !always { return v_null(); }
     // What the last layout gave is what new ones start from.
     for i in es.anchor_px.len {
         let x = es.anchor_px[i];
         if !x.known && x.pass == es.anchor_pass { es.anchor_px[i].was = x.now; es.anchor_px[i].known = true; }
     }
     layout_update(es);
-    let names = ["top", "right", "bottom", "left"];
-    let margins = ["margin-top", "margin-right", "margin-bottom", "margin-left"];
-    let sizes = ["width", "height", "min-width", "min-height", "max-width", "max-height"];
     var out = v_null();
     var kept: i64 = 0;
     es.anchor_px_at.clear();
@@ -2430,8 +2451,7 @@ fn anchor_shift(es: Es&) -> Val {
         if x.known && abs(x.now - x.was) > 0.01 {
             if out.k != VK_OBJ { out = v_obj(array_new(es)); }
             let prop = x.key & 4095;
-            let name = if prop >= X_MARGIN_TOP && prop < X_MARGIN_TOP + 4 { atom(es, margins[prop - X_MARGIN_TOP]) }
-                else if prop >= X_TOP && prop < X_TOP + 4 { atom(es, names[prop - X_TOP]) } else { atom(es, sizes[prop - X_WIDTH]) };
+            let name = anchor_px_name(es, prop);
             el_push(es, out.r, v_node(es, x.key / 4096));
             el_push(es, out.r, v_str(name));
             let before = px_text(es, x.was);
@@ -2554,6 +2574,18 @@ fn position_values(es: Es&, st: i64, opt: PositionOption) -> PositionValues {
     es.decls.resize(mark);
     return values;
 }
+// What the styles give a property that an animation replaces.
+fn motion_below(es: const Es&, st: i64, prop: i64) -> CVal {
+    var out = CVal {};
+    let x = es.styles[st].extra;
+    var i: i64 = if x >= 0 { es.style_ext[x].underlying } else { -1 };
+    while i >= 0 {
+        let item = es.motion_values[i];
+        if item.prop == prop { out = item.value; }
+        i = item.previous;
+    }
+    return out;
+}
 fn place_inset(es: Es&, c: i64, cb: i64, st: i64, prop: i64, x0: f64, y0: f64, cw: f64, ch: f64, opt: PositionOption, values: PositionValues) -> f64, bool {
     let horizontal = prop == X_LEFT || prop == X_RIGHT;
     let base = if horizontal { cw } else { ch };
@@ -2562,6 +2594,14 @@ fn place_inset(es: Es&, c: i64, cb: i64, st: i64, prop: i64, x0: f64, y0: f64, c
     let v = if override.k != 0 { override } else { sv(es, st, source) };
     if v.k != CV_ANCHOR {
         if override.k != 0 { return anchor_resolve_cval(es, st, v, base); }
+        // An animation is over it. What the anchor gives below that can
+        // still change, and a running transition then turns to it.
+        let below = if es.css_motion && source == prop { motion_below(es, st, prop) } else { CVal {} };
+        if below.k == CV_ANCHOR {
+            let kept = es.anchoring;
+            let _v, _a, _s = anchor_eval_len(es, c, cb, st, prop, below, base, x0, y0, cw, ch);
+            es.anchoring = kept;
+        }
         return s_len(es, st, source, base), s_auto(es, st, source);
     }
     let side = if horizontal { opt.source[3] } else { opt.source[0] };

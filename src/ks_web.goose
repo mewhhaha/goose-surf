@@ -2883,7 +2883,11 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         touch_shown(es);
         return v_bool(true), true;
     }
-    if id == 1702 { return anchor_shift(es), true; }
+    if id == 1702 { 
+        let n = node_of(es, a0);
+        if n >= 0 { return anchor_px_last(es, n, a1), true; }
+        return anchor_shift(es, a0.k != VK_UNDEF), true;
+    }
     if id >= 1690 && id <= 1693 || id == 1700 || id == 1701 { return native_snap(es, id, a0, a1, arg(es, ab, argc, 2), arg(es, ab, argc, 3), arg(es, ab, argc, 4)), true; }
     if id == 1695 { // mediaLook(element, time, length, flags)
         let n = node_of(es, a0);
