@@ -224,7 +224,7 @@ Object.defineProperty(G.HTMLScriptElement, 'supports', { value: { supports(type)
 // The text right inside an element, which is all that a script runs.
 // The text that a script element gets, once the page's policies have seen it.
 const giveScript = (n, v, prop) => {
-  const s = v === null || v === undefined && prop !== 'text' ? K.compliant('TrustedScript', '', `HTMLScriptElement ${prop}`) : K.compliant('TrustedScript', v, `HTMLScriptElement ${prop}`);
+  const s = (v === null || v === undefined) && prop !== 'text' ? K.compliant('TrustedScript', '', `HTMLScriptElement ${prop}`) : K.compliant('TrustedScript', v, `HTMLScriptElement ${prop}`);
   hide(n, SCRIPT_TEXT, s);
   replaceAll(n, prop === 'innerText' ? innerFragment(s) : s === '' ? null : textIn(docOf(n), s));
 };
