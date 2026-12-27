@@ -1626,7 +1626,7 @@ short('font', ['font-style', 'font-variant-caps', 'font-weight', 'font-width', '
   return o;
 }, g => {
   for (const l of FONT_RESET) if (g(l) !== initial(l)) return '';
-  const wide = { '100%': 'normal', '50%': 'ultra-condensed', '62.5%': 'extra-condensed', '75%': 'condensed', '87.5%': 'semi-condensed', '112.5%': 'semi-expanded', '125%': 'expanded', '150%': 'extra-expanded', '200%': 'ultra-expanded' }[g('font-width')] || g('font-width');
+  const wide = { '100%': 'normal', '50%': 'ultra-condensed', '62.5%': 'extra-condensed', '75%': 'condensed', '87.5%': 'semi-condensed', '112.5%': 'semi-expanded', '125%': 'expanded', '150%': 'extra-expanded', '200%': 'ultra-expanded' }[g('font-width').replace(/^calc\((-?[\d.]+%)\)$/, '$1')] || g('font-width');
   if (!['normal', 'small-caps'].includes(g('font-variant-caps')) || wide.includes('%') || wide.includes('(')) return '';
   const v = ['font-style', 'font-variant-caps', 'font-weight', 'font-width'].map(l => [l, l === 'font-width' ? wide : g(l)]).filter(([l, x]) => x !== 'normal' && !(l === 'font-weight' && x === '400' && g('font-width').endsWith('%'))).map(x => x[1]);
   const lh = g('line-height');

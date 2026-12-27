@@ -193,6 +193,13 @@ fn font_scan_wanted(es: Es&, r: i64) {
                 continue;
             }
             if q.ns == 2 { math_want(es, style_face(es, st)); }
+            // A line has the height of its block's font without any text in it.
+            let show = s_kw(es, st, X_DISPLAY);
+            if (show == W_INLINE_BLOCK || show == W_INLINE_FLEX || show == W_INLINE_GRID || show == W_INLINE_TABLE || show == W_INLINE && q.ns == 0 && q.name == A_IMG) &&
+                q.parent >= 0 && es.nodes[q.parent].style >= 0 {
+                let line = style_face(es, es.nodes[q.parent].style);
+                if face_has_pending_font(es, line, r) { let _shown = face_for(es, line, 32); }
+            }
             if !need_fallback {
                 if q.ns == 0 && (q.name == A_INPUT_TAG || q.name == A_TEXTAREA || q.name == A_SELECT || q.name == A_OPTGROUP || q.name == A_OPTION) {
                     if face_has_pending_font(es, style_face(es, st), r) { need_fallback = true; }

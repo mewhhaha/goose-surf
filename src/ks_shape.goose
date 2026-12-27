@@ -146,6 +146,8 @@ fn next_glyph(es: Es&, face: i64, at: i64, end: i64, join: bool) -> i64, i64, i6
             if glyph != 0 { return shown, glyph, count, syllable; }
         }
     }
+    // Line and paragraph separators look like a space.
+    if c == 0x2028 || c == 0x2029 { let shown = face_for(es, face, 32); return shown, face_gid(es, shown, 32), 1, 32; }
     if visible_control(c) {
         let shown, glyph = control_glyph(es, face, c);
         return shown, glyph, 1, -1;
@@ -155,9 +157,38 @@ fn next_glyph(es: Es&, face: i64, at: i64, end: i64, join: bool) -> i64, i64, i6
         c = ((c - 0xD800) << 10) + ((es.ltext[at + 1] as i64) - 0xDC00) + 0x10000;
         used = 2;
     }
-    if es.hosted && (c >= 0x203C || at + used < end && (es.ltext[at + used] as i64 == 0xFE0F || es.ltext[at + used] as i64 == 0x20E3)) {
-        let n = emoji_span(es.ltext[at..end], 0);
-        if n > 0 {
+    let next = if at + used < end { es.ltext[at + used] as i64 } else { 0 };
+    let selected = next >= 0xFE00 && next <= 0xFE0F || next == 0xDB40;
+    let wish = es.faces[face].emoji;
+    if c >= 0x203C || selected || next == 0x20E3 || wish > 0 && c >= 0xA9 {
+        let n = emoji_span(es.ltext[at..end], 0, wish);
+        // A face of the list with a glyph for just this variation goes first,
+        // then the first that has the character.
+        if es.faces[face].chain >= 0 {
+            if selected || wish > 0 && (n > 0 || emoji_by_itself(c) || emoji_by_wish(c)) {
+                var v = if n > 0 { 0xFE0F } else { 0xFE0E };
+                var size: i64 = 0;
+                if selected { v, size = char_at(es.ltext[at..end], used); }
+                let own, g = varied_glyph(es, face, c, v);
+                if g > 0 { return own, g, used + size, -1; }
+            }
+            let own = if n > 0 { brought_face(es, face, c) } else { -1 };
+            if own >= 0 && (c >= 0x80 || face_gid(es, own, 0x20E3) != 0) {
+                var took = used;
+                if selected && next >= 0xFE00 { took += 1; }
+                let g = face_gid(es, own, c);
+                if n > took && es.faces[own].ligs_n > 0 {
+                    let to, all = emoji_glyph(es, own, at, n);
+                    if to > 0 && all > took { return own, to, all, -1; }
+                }
+                if es.faces[own].ligs_n > 0 {
+                    let to, more = ligature(es, own, g, face, at + used, end);
+                    if more > 0 { return own, to, used + more, -1; }
+                }
+                return own, g, took, if took == used { c } else { -1 };
+            }
+        }
+        if n > 0 && es.hosted {
             let e = emoji_face(es);
             if e >= 0 { let eg, en = emoji_glyph(es, e, at, n); if eg > 0 { return e, eg, en, -1; } }
         }
@@ -186,6 +217,27 @@ fn next_glyph(es: Es&, face: i64, at: i64, end: i64, join: bool) -> i64, i64, i6
         if n > 0 { return shown, to, used + n, -1; }
     }
     return shown, g, used, said;
+}
+// The first face of a list that a page brought and that has a character, or -1.
+fn brought_face(es: Es&, face: i64, cp: i64) -> i64 {
+    let f = es.faces[face];
+    for k in f.chain_n {
+        let x = es.links[f.chain + k];
+        if x.face >= BUILTIN_FACES && range_has(es, x, cp) && face_gid(es, x.face, cp) != 0 { return x.face; }
+    }
+    return -1;
+}
+// The first of them with a glyph for a character and a variation selector.
+fn varied_glyph(es: Es&, face: i64, cp: i64, selector: i64) -> i64, i64 {
+    let f = es.faces[face];
+    for k in f.chain_n {
+        let x = es.links[f.chain + k];
+        if !range_has(es, x, cp) { continue; }
+        if x.face < 0 { es.web_fonts[-2 - x.face].wanted = true; continue; }
+        let g = face_varied(es, x.face, cp, selector);
+        if g > 0 { return x.face, g; }
+    }
+    return -1, 0;
 }
 // Hebrew letters with a point that fonts have as one glyph, or -1.
 fn hebrew_pair(c: i64, mark: i64) -> i64 {
@@ -338,6 +390,7 @@ fn pair_em(es: Es&, face: i64, l: i64, r: i64) -> f64 {
 // With axes from es.var_coords[axes..], a feature can have other lookups there.
 // What a font does to its glyphs without being asked.
 const USUAL_FEATURES: const u8[:] = "ccmploclrligcaltcligligarcltkerncursmarkmkmkabvmblwm";
+const MANY_LOOKUPS: i64 = 8192;
 // The lookups of some features that do what's wanted, be it from further off.
 fn find_lookups(es: Es&, tab: i64, tags: const u8[:], want: i64, far: i64, axes: i64 = -1, picks: const u8[:] = "") {
     let from = es.looks.len;
@@ -372,12 +425,17 @@ fn find_lookups(es: Es&, tab: i64, tags: const u8[:], want: i64, far: i64, axes:
         if !hit { continue; }
         var f = feats + fu16(es, e + 4);
         if swaps > 0 { for j in fu16(es, swaps + 4) { if fu16(es, swaps + 6 + j * 6) == index { f = swaps + fu32(es, swaps + 8 + j * 6); break; } } }
-        for j in fu16(es, f + 2) { uses.push(fu16(es, f + 4 + j * 2) | (pick << 32)); }
+        // No real font has nearly as many. A damaged one may say so.
+        if uses.len > MANY_LOOKUPS { break; }
+        for j in min(fu16(es, f + 2), MANY_LOOKUPS) { uses.push(fu16(es, f + 4 + j * 2) | (pick << 32)); }
     }
     // in the order they're in, each once
-    for k in fu16(es, list) {
-        var pick: i64 = 0;
-        for u in uses { if u & 0xFFFF == k { pick = u >> 32; } }
+    let count = min(fu16(es, list), MANY_LOOKUPS);
+    var picks_of: i64[>..] = [];
+    picks_of.resize(count, 0);
+    for u in uses { if u & 0xFFFF < count { picks_of[u & 0xFFFF] = u >> 32; } }
+    for k in count {
+        let pick = picks_of[k];
         if pick == 0 { continue; }
         let at = list + fu16(es, list + 2 + k * 2);
         let kind = fu16(es, at);
@@ -392,24 +450,27 @@ fn find_lookups(es: Es&, tab: i64, tags: const u8[:], want: i64, far: i64, axes:
 fn find_marks(es: Es&, tab: i64, tag: const u8[:], want: i64) {
     let feats = tab + fu16(es, tab + 6);
     let list = tab + fu16(es, tab + 8);
-    let count = fu16(es, list);
-    let from = es.looks.len;
+    let count = min(fu16(es, list), MANY_LOOKUPS);
+    var seen: bool[>..] = [];
+    seen.resize(count, false);
+    var steps: i64 = 0;
     for i in fu16(es, feats) {
+        if steps > MANY_LOOKUPS * 16 { break; }
         let e = feats + 2 + i * 6;
         var same = true;
         for j in 4 { if fu8(es, e + j) != (tag[j] as i64) { same = false; } }
         if !same { continue; }
         let f = feats + fu16(es, e + 4);
         for j in fu16(es, f + 2) {
+            steps += 1;
             let k = fu16(es, f + 4 + j * 2);
-            if k >= count { continue; }
+            if k >= count || seen[k] { continue; }
             let at = list + fu16(es, list + 2 + k * 2);
             let kind = fu16(es, at);
             let means = if kind == 9 && fu16(es, at + 4) > 0 { fu16(es, at + fu16(es, at + 6) + 2) } else { kind };
             if means != want { continue; }
-            var seen = false;
-            for q in from..es.looks.len { if es.looks[q] == at { seen = true; } }
-            if !seen { es.looks.push(at); }
+            seen[k] = true;
+            es.looks.push(at);
         }
     }
 }
@@ -424,8 +485,17 @@ fn load_marks(es: Es&, face: i64) {
     es.faces[face].piled_at = piled;
     es.faces[face].piled_n = es.looks.len - piled;
 }
+// Where an anchor is along an axis: 0 across, 2 up. Axes of the font can move it.
+fn anchor_at(es: const Es&, f: const Face&, at: i64, axis: i64) -> f64 {
+    let v = fi16(es, at + 2 + axis) as f64;
+    if f.at_axes < 0 || f.gdef <= 0 || fu16(es, at) != 3 { return v; }
+    let off = fu16(es, at + 6 + axis);
+    if off == 0 || fu16(es, at + off + 4) != 0x8000 || fu32(es, f.gdef) < 0x10003 { return v; }
+    let store = fu32(es, f.gdef + 14);
+    return if store > 0 { v + store_delta(es, f.gdef + store, fu16(es, at + off), fu16(es, at + off + 2), f.at_axes) } else { v };
+}
 // How far from where another glyph starts a mark on it does, in font units.
-fn mark_place(es: const Es&, looks: i64, count: i64, under: i64, mark: i64) -> bool, f64, f64 {
+fn mark_place(es: const Es&, f: const Face&, looks: i64, count: i64, under: i64, mark: i64) -> bool, f64, f64 {
     for i in count {
         // the last one that knows both counts
         let look = es.looks[looks + count - 1 - i];
@@ -443,7 +513,7 @@ fn mark_place(es: const Es&, looks: i64, count: i64, under: i64, mark: i64) -> b
             if kind >= classes || off == 0 { continue; }
             let from = marks + fu16(es, marks + 4 + m * 4);
             let to = others + off;
-            return true, (fi16(es, to + 2) - fi16(es, from + 2)) as f64, (fi16(es, to + 4) - fi16(es, from + 4)) as f64;
+            return true, anchor_at(es, f, to, 0) - anchor_at(es, f, from, 0), anchor_at(es, f, to, 2) - anchor_at(es, f, from, 2);
         }
     }
     return false, 0.0, 0.0;
@@ -461,10 +531,10 @@ fn mark_shift(es: const Es&, spot: MarkSpot&, face: i64, g: i64, c: i64, x: f64,
         return 0.0, 0.0;
     }
     if spot.last >= 0 && f.piled_n > 0 {
-        let on, dx, dy = mark_place(es, f.piled_at, f.piled_n, spot.last, g);
+        let on, dx, dy = mark_place(es, f, f.piled_at, f.piled_n, spot.last, g);
         if on { spot.last = g; spot.lx += dx * k; spot.ly += dy * k; return spot.lx - x, spot.ly; }
     }
-    let on, dx, dy = mark_place(es, f.marks_at, f.marks_n, spot.base, g);
+    let on, dx, dy = mark_place(es, f, f.marks_at, f.marks_n, spot.base, g);
     if !on { spot.last = -1; return 0.0, 0.0; }
     spot.last = g; spot.lx = spot.x + dx * k; spot.ly = dy * k;
     return spot.lx - x, spot.ly;
@@ -608,7 +678,10 @@ fn web_face(es: Es&, web: i64, ask: FontAsk) -> i64 {
         // The angle of the axis goes the other way.
         if w.auto & 4 != 0 { let a, z, ok = axis_range(es, f.fvar, 0x736c6e74); if ok { llo = -z; lhi = -a; leans = lhi > 0.0; } }
     }
-    let bold = ask.synthesis & 1 != 0 && ask.weight >= 600.0 && hi < 600.0 && !(f.fvar <= 0 && f.intrinsic_bold);
+    // A font whose weight can be set is never made bolder than it goes.
+    var weighs = false;
+    if f.fvar > 0 && (w.lo < w.hi || w.auto & 1 != 0) { let _a, _z, ok = axis_range(es, f.fvar, 0x77676874); weighs = ok; }
+    let bold = ask.synthesis & 1 != 0 && ask.weight >= 600.0 && hi < 600.0 && !weighs && !(f.fvar <= 0 && f.intrinsic_bold);
     let slant = ask.synthesis & 2 != 0 && ask.slant != 0 && !leans;
     let id = face_inst(es, FaceInst { face: w.face, web: web, weight: max(lo, min(hi, ask.weight)),
         width: max(wlo, min(whi, ask.width)), lean: max(llo, min(lhi, ask.lean)), ital: ask.slant != 0 && ask.slant != 2, bold: bold, slant: slant });
@@ -757,7 +830,11 @@ fn face_aspect(es: Es&, face: i64, metric: i64) -> f64 {
     let f = es.faces[face];
     if f.upem <= 0.0 { return 0.0; }
     if metric == FM_CAP { return f.cap / f.upem; }
-    if metric == FM_IC_TALL { return if face_gid(es, face, 0x6C34) != 0 { (f.asc + f.desc) / f.upem } else { 1.0 }; }
+    if metric == FM_IC_TALL {
+        let g = face_gid(es, face, 0x6C34);
+        if g == 0 { return 1.0; }
+        return if f.vmtx > 0 && f.nvm > 0 { (fu16(es, f.vmtx + 4 * min(g, f.nvm - 1)) as f64) / f.upem } else { (f.asc + f.desc) / f.upem };
+    }
     return f.xh / f.upem;
 }
 // An avar table of the second version moves axes by where the others are.

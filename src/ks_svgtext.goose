@@ -121,38 +121,125 @@ fn svg_starts(es: const Es&, i: i64) -> bool {
     let c = es.schars[i];
     return c.path != es.schars[i - 1].path || c.path < 0 && (c.x != UNSET || c.y != UNSET);
 }
+// Arabic letters take the forms that their neighbours give them.
+fn svg_join(es: Es&, lo: i64, hi: i64, at: i64) {
+    var from = lo;
+    while from < hi {
+        var to = from + 1;
+        while to < hi && es.schars[to].st == es.schars[from].st { to += 1; }
+        let face = style_face(es, es.schars[from].st);
+        arab_join(es, face, at + from - lo, to - from);
+        from = to;
+    }
+}
+// Puts the letters lo..hi in the order of es.bd_v, which can also name what
+// is after them: marks that only say something of the order.
+fn svg_take_order(es: Es&, lo: i64, hi: i64, at: i64, all: const i64[:]) {
+    let first = es.schars[lo];
+    for i in lo..hi { let x = es.schars[i]; es.schars.push(x); }
+    let end = es.schars.len - (hi - lo);
+    var to = lo;
+    for v, i in es.bd_v {
+        let from = all[v];
+        if from < 0 || to >= hi { continue; }
+        var x = es.schars[end + from];
+        if x.u <= 0xFFFF { x.u = es.ltext[at + i] as i64; }
+        x.x = UNSET; x.y = UNSET;
+        if to == lo { x.x = first.x; x.y = first.y; }
+        x.back = es.bd_k[i] % 2 == 1;
+        es.schars[to] = x;
+        to += 1;
+    }
+    es.schars.resize(end, SChar {});
+}
+fn svg_reorder(es: Es&, lo: i64, hi: i64, at: i64) {
+    svg_join(es, lo, hi, at);
+    let _r = bidi_text(es, at, hi - lo, s_kw(es, es.schars[lo].st, X_DIRECTION) == W_RTL, false);
+    if es.bd_v.len != hi - lo { return; }
+    var all: i64[>..] = [];
+    for i in hi - lo { all.push(i); }
+    svg_take_order(es, lo, hi, at, all[..]);
+}
+// The marks that open and close what an element says of the order.
+fn svg_order_marks(es: const Es&, el: i64) -> i64, i64 {
+    let st = es.nodes[el].style;
+    if st < 0 { return 0, 0; }
+    let v = s_kw(es, st, X_UNICODE_BIDI);
+    let rtl = s_kw(es, st, X_DIRECTION) == W_RTL;
+    if v == W_BIDI_OVERRIDE || v == W_ISOLATE_OVERRIDE { return if rtl { 0x202E } else { 0x202D }, 0x202C; }
+    if v == W_EMBED { return if rtl { 0x202B } else { 0x202A }, 0x202C; }
+    if v == W_ISOLATE { return if rtl { 0x2067 } else { 0x2066 }, 0x2069; }
+    return if v == W_PLAINTEXT { 0x2068 } else { 0 }, 0x2069;
+}
+fn svg_says_order(es: const Es&, lo: i64, hi: i64) -> bool {
+    var el: i64 = -1;
+    for i in lo..hi {
+        if es.schars[i].el == el { continue; }
+        el = es.schars[i].el;
+        var p = el;
+        while p >= 0 && es.nodes[p].ns == 1 && es.nodes[p].kind == NK_ELEMENT {
+            let open, _close = svg_order_marks(es, p);
+            if open != 0 { return true; }
+            p = es.nodes[p].parent;
+        }
+    }
+    return false;
+}
+fn svg_bidi_marked(es: Es&, lo: i64, hi: i64) {
+    let at = es.ltext.len;
+    var plain: u16[>..] = [];
+    for i in lo..hi { let u = es.schars[i].u; es.ltext.push(if u > 0xFFFF { 0x41 as u16 } else { u as! u16 }); }
+    svg_join(es, lo, hi, at);
+    for i in hi - lo { plain.push(es.ltext[at + i]); }
+    es.ltext.resize(at);
+    var all: i64[>..] = [];
+    var up: i64[>..] = [];      // the elements that are open, the outermost first
+    var next: i64[>..] = [];
+    for i in lo..hi + 1 {
+        if i == hi || i == lo || es.schars[i].el != es.schars[i - 1].el {
+            next.clear();
+            var p = if i < hi { es.schars[i].el } else { -1 };
+            while p >= 0 && es.nodes[p].ns == 1 && es.nodes[p].kind == NK_ELEMENT && !svg_is(es, p, "svg") { next.push(p); p = es.nodes[p].parent; }
+            for k in next.len / 2 { let x = next[k]; next[k] = next[next.len - 1 - k]; next[next.len - 1 - k] = x; }
+            var same: i64 = 0;
+            while same < up.len && same < next.len && up[same] == next[same] { same += 1; }
+            while up.len > same {
+                let open, close = svg_order_marks(es, up[up.len - 1]);
+                if open != 0 { es.ltext.push(close as! u16); all.push(-1); }
+                up.resize(up.len - 1);
+            }
+            while up.len < next.len {
+                let e = next[up.len];
+                let open, _close = svg_order_marks(es, e);
+                if open != 0 { es.ltext.push(open as! u16); all.push(-1); }
+                up.push(e);
+            }
+        }
+        if i < hi { es.ltext.push(plain[i - lo]); all.push(i - lo); }
+    }
+    let _r = bidi_text(es, at, all.len, s_kw(es, es.schars[lo].st, X_DIRECTION) == W_RTL, false);
+    if es.bd_v.len == all.len { svg_take_order(es, lo, hi, at, all[..]); }
+}
 // Puts the letters lo..hi in the order they're drawn in.
 fn svg_bidi(es: Es&, lo: i64, hi: i64) {
     var any = s_kw(es, es.schars[lo].st, X_DIRECTION) == W_RTL;
     for i in lo..hi { if unit_is_bidi(min(es.schars[i].u, 0xFFFF)) { any = true; } }
-    if !any { return; }
+    let marked = svg_says_order(es, lo, hi);
+    if !any && !marked { return; }
     let at = es.ltext.len;
+    if marked { svg_bidi_marked(es, lo, hi); es.ltext.resize(at); return; }
     for i in lo..hi { let u = es.schars[i].u; es.ltext.push(if u > 0xFFFF { 0x41 as u16 } else { u as! u16 }); }
-    let _r = bidi_text(es, at, hi - lo, s_kw(es, es.schars[lo].st, X_DIRECTION) == W_RTL, false);
-    if es.bd_v.len == hi - lo {
-        let first = es.schars[lo];
-        for i in lo..hi { let x = es.schars[i]; es.schars.push(x); }
-        let end = es.schars.len - (hi - lo);
-        for i in hi - lo {
-            var x = es.schars[end + es.bd_v[i]];
-            if x.u <= 0xFFFF { x.u = es.ltext[at + i] as i64; }
-            x.x = UNSET; x.y = UNSET;
-            if i == 0 { x.x = first.x; x.y = first.y; }
-            es.schars[lo + i] = x;
-        }
-        es.schars.resize(end, SChar {});
-    }
+    svg_reorder(es, lo, hi, at);
     es.ltext.resize(at);
 }
 // How far under where a text is put its letters' baseline is, and how much of
 // that is for the baseline it goes by.
-fn svg_baseline(es: Es&, t: i64, el: i64) -> f64, f64 {
+fn svg_baseline(es: Es&, t: i64, el: i64, middle: bool) -> f64, f64 {
     let st = es.nodes[el].style;
     let face = style_face(es, st);
     let size = s_fs(es, st);
-    let asc = face_asc(es, face, size);
-    let desc = face_desc(es, face, size);
-    var d = 0.0;
+    let asc, desc = svg_metrics(es, face, size);
+    var d = if middle && text_orientation(es, st) >= 0 { (asc - desc) / 2.0 } else { 0.0 };
     var v, _w = kept_of(es, st, "dominant-baseline", "dominant-baseline", "dominant-baseline", true);
     if el != t {
         let a, _aw = kept_of(es, st, "alignment-baseline", "alignment-baseline", "alignment-baseline", false);
@@ -196,7 +283,115 @@ fn svg_collect_text(es: Es&, t: i64) -> i64 {
     svg_chars(es, t, -1, false);
     var n = es.schars.len;
     if n > 0 && es.schars[n - 1].u == 32 && !es.schars[n - 1].keep { n -= 1; es.schars.resize(n, SChar {}); }
+    // A mark goes where its letter does, whatever the lists say of it.
+    for i in 1..n {
+        if !wrap_mark(es.schars[i].u) || es.schars[i].path != es.schars[i - 1].path { continue; }
+        es.schars[i].x = UNSET; es.schars[i].y = UNSET;
+        es.schars[i].turn = es.schars[i - 1].turn;
+    }
     return n;
+}
+// Small text is laid out before it is scaled up, so the height of its letters
+// isn't rounded to whole units.
+fn svg_metrics(es: const Es&, face: i64, size: f64) -> f64, f64 {
+    let k = if size > 0.0 && size < 8.0 { 64.0 / size } else { 1.0 };
+    return face_asc(es, face, size * k) / k, face_desc(es, face, size * k) / k;
+}
+// How the lines of a <text> run: 0 across, 1 down, 2 down with every letter
+// on its side, 3 up.
+fn svg_lines(es: const Es&, t: i64) -> i64 {
+    let mode = s_kw(es, es.nodes[t].style, X_WRITING_MODE);
+    if mode == W_VERTICAL_RL || mode == W_VERTICAL_LR { return 1; }
+    return if mode == W_SIDEWAYS_RL { 2 } else if mode == W_SIDEWAYS_LR { 3 } else { 0 };
+}
+// Swaps what the attributes say of the letters into lines that run across.
+fn svg_turn_lists(es: Es&, n: i64, up: bool) {
+    for i in n {
+        let c = es.schars[i];
+        if c.path >= 0 { continue; }
+        es.schars[i].x = if up && c.y != UNSET { 0.0 - c.y } else { c.y };
+        es.schars[i].y = if !up && c.x != UNSET { 0.0 - c.x } else { c.x };
+        es.schars[i].dx = if up && c.dy != UNSET { 0.0 - c.dy } else { c.dy };
+        es.schars[i].dy = if !up && c.dx != UNSET { 0.0 - c.dx } else { c.dx };
+    }
+}
+// The glyphs of es.schars and how wide each is.
+fn svg_glyphs(es: Es&, n: i64, lines: i64) {
+    let mark = es.ltext.len;
+    var lo: i64 = 0;
+    while lo < n {
+        let first = es.schars[lo];
+        var hi = lo + 1;
+        while hi < n && es.schars[hi].st == first.st && es.schars[hi].node == first.node && !svg_starts(es, hi) { hi += 1; }
+        for i in lo..hi {
+            let u = es.schars[i].u;
+            if u > 0xFFFF { es.ltext.push((0xD800 + ((u - 0x10000) >> 10)) as! u16); es.ltext.push((0xDC00 + ((u - 0x10000) & 0x3FF)) as! u16); }
+            else { es.ltext.push(u as! u16); }
+        }
+        let end = es.ltext.len;
+        let st = first.st;
+        let face = style_face(es, st);
+        let size = s_fs(es, st);
+        let gap = s_len(es, st, X_LETTER_SPACING, 0.0);
+        let orient = if lines == 1 && first.path < 0 { text_orientation(es, st) } else { -1 };
+        var at = mark;
+        var i = lo;
+        var base: i64 = -1;
+        var pg: i64 = -1;
+        var spot = MarkSpot {};
+        var pen = 0.0;
+        while i < hi {
+            let shown, orig, used, code = next_glyph(es, face, at, end, orient <= 0 && gap == 0.0);
+            let g, upright = vertical_glyph(es, shown, orig, code, orient);
+            let ending = min(at + used, end);
+            var c = es.schars[i];
+            let sx, sy = mark_shift(es, spot, if upright { -1 } else { shown }, g, code, pen, size / es.faces[shown].upem);
+            var w = adv_px(es, shown, g, if g == orig { code } else { -1 }, size);
+            c.face = shown;
+            c.g = if is_unseen(c.u) { 0 } else { g };
+            if upright {
+                let cell, shift = upright_cell(es, shown, g, size);
+                c.upright = true;
+                c.ox = shift + upright_origin(es, shown, g, size);
+                c.oy = (w - face_asc(es, face, size) + face_desc(es, face, size)) / 2.0;
+                w = cell;
+            }
+            else if pg >= 0 && base >= 0 && es.schars[base].face == shown && code != -1 && !wrap_mark(c.u) {
+                let k = pair_px(es, shown, pg, g, size);
+                es.schars[base].adv += k;
+                pen += k;
+            }
+            w += letter_gap(es, mark, at, ending, end, gap);
+            if c.u == 32 { w += s_len(es, st, X_WORD_SPACING, 0.0); }
+            if base >= 0 && wrap_mark(c.u) && !upright {
+                c.on = base; c.mark = true; c.adv = 0.0;
+                c.ox = pen + sx - spot.x; c.oy = 0.0 - sy;
+                es.schars[base].adv += w;
+            } else {
+                c.adv = w;
+                base = i;
+                if spot.base < 0 { spot.x = pen; }
+                if !is_unseen(c.u) { pg = if upright { -1 } else { g }; }
+            }
+            pen += w;
+            es.schars[i] = c;
+            // the rest of what the glyph is for
+            at += if c.u > 0xFFFF { 2 } else { 1 };
+            i += 1;
+            while i < hi && at < ending {
+                let u = es.schars[i].u;
+                es.schars[i].on = base;
+                es.schars[i].mark = wrap_mark(u) || u == 0x200D || c.u >= 0x1100;
+                es.schars[i].adv = 0.0;
+                es.schars[i].face = shown;
+                es.schars[i].g = 0;
+                at += if u > 0xFFFF { 2 } else { 1 };
+                i += 1;
+            }
+        }
+        es.ltext.resize(mark);
+        lo = hi;
+    }
 }
 // HTML layout treats an SVG subtree as one replaced box. Resolve its
 // character ranges before document.fonts.ready, including text outlines
@@ -224,27 +419,12 @@ fn svg_text_fonts(es: Es&, root: i64) {
 fn svg_lay(es: Es&, t: i64) {
     let n = svg_collect_text(es, t);
     if n == 0 { return; }
+    let lines = svg_lines(es, t);
+    if lines > 0 { svg_turn_lists(es, n, lines == 3); }
     for i in n { es.schars[i].nth = i; }
     var a: i64 = 0;
     for i in 1..n + 1 { if i == n || svg_starts(es, i) { svg_bidi(es, a, i); a = i; } }
-    // how wide each is
-    var pg: i64 = -1;
-    for i in n {
-        let c = es.schars[i];
-        let face = style_face(es, c.st);
-        let size = s_fs(es, c.st);
-        let shown = face_for(es, face, c.u);
-        var g = face_gid(es, shown, c.u);
-        var said = c.u;
-        if es.faces[shown].subs_n > 0 { let to = glyph_swap(es, shown, g); if to != g { g = to; said = -1; } }
-        var w = adv_px(es, shown, g, said, size) + s_len(es, c.st, X_LETTER_SPACING, 0.0);
-        if c.u == 32 { w += s_len(es, c.st, X_WORD_SPACING, 0.0); }
-        es.schars[i].face = shown;
-        es.schars[i].g = g;
-        es.schars[i].adv = w;
-        if i > 0 && pg > 0 && es.schars[i - 1].st == c.st && es.schars[i - 1].node == c.node && es.schars[i - 1].face == shown && !svg_starts(es, i) { let k = pair_em(es, shown, pg, g) * size; es.schars[i - 1].adv += k; }
-        pg = g;
-    }
+    svg_glyphs(es, n, lines);
     // one after another
     var x = 0.0; var y = 0.0;
     var el: i64 = -1;
@@ -259,7 +439,7 @@ fn svg_lay(es: Es&, t: i64) {
         }
         if c.dx != UNSET { x += c.dx; }
         if c.dy != UNSET { y += c.dy; }
-        if c.el != el { el = c.el; down, held = svg_baseline(es, t, el); }
+        if c.el != el { el = c.el; down, held = svg_baseline(es, t, el, lines == 1 && c.path < 0); }
         es.schars[i].px = x;
         es.schars[i].py = y;
         es.schars[i].down = down;
@@ -277,23 +457,39 @@ fn svg_lay(es: Es&, t: i64) {
         if hi <= lo { continue; }
         let want = svg_len(es, e, "textLength", es.svg_w, 0.0);
         var len = 0.0;
-        for i in lo..hi { len += es.schars[i].adv; if i + 1 < hi { len += es.schars[i].gap; } }
+        var count: i64 = 0;
+        for i in lo..hi { if es.schars[i].on < 0 { count += 1; } }
+        for i in lo..hi {
+            len += es.schars[i].adv;
+            if i + 1 < hi { len += es.schars[i].gap; }
+            if i > lo && es.schars[i].dx != UNSET { len += es.schars[i].dx; }
+        }
         if want < 0.0 || len <= 0.0 { continue; }
         let how = attr_get(es, e, atom(es, "lengthAdjust"));
-        let x0 = es.schars[lo].px;
-        var trailing = 0.0;
-        if how >= 0 && str_eq_ascii(es, how, "spacingAndGlyphs") {
-            let f = want / len;
-            for i in lo..hi { es.schars[i].px = x0 + (es.schars[i].px - x0) * f; es.schars[i].adv *= f; if i + 1 < hi { es.schars[i].gap *= f; } es.schars[i].wide *= f; }
-        } else {
-            // Spacing moves glyph origins without resizing their character cells.
-            if hi - lo < 2 { continue; }
-            let d = (want - len) / ((hi - lo - 1) as f64);
-            for i in lo..hi { es.schars[i].px += d * ((i - lo) as f64); if i + 1 < hi { es.schars[i].gap += d; } }
+        let glyphs = how >= 0 && str_eq_ascii(es, how, "spacingAndGlyphs");
+        // Spacing moves glyph origins without resizing their character cells.
+        if !glyphs && count < 2 { continue; }
+        let f = if glyphs { want / len } else { 1.0 };
+        let d = if glyphs { 0.0 } else { (want - len) / ((count - 1) as f64) };
+        let end = es.schars[hi - 1].px + es.schars[hi - 1].adv;
+        // Letters that are given a place keep it, and the next go from there.
+        var x0 = es.schars[lo].px;
+        var past: i64 = -1;
+        for i in lo..hi {
+            let c = es.schars[i];
+            if i > lo && c.x != UNSET && c.path < 0 { x0 = c.px; past = -1; }
+            if c.on < 0 { past += 1; }
+            es.schars[i].px = x0 + (c.px - x0) * f + d * (max(past, 0) as f64);
+            es.schars[i].adv *= f; es.schars[i].wide *= f; es.schars[i].ox *= f;
+            if i + 1 < hi { es.schars[i].gap *= f; if es.schars[i + 1].on < 0 { es.schars[i].gap += d; } }
             // Following characters in the same chunk are one more gap away.
-            if hi < n && !svg_starts(es, hi) { trailing = d; es.schars[hi - 1].gap += d; }
+            else if i + 1 < n && !svg_starts(es, i + 1) { es.schars[i].gap += d; }
         }
-        for i in hi..n { if svg_starts(es, i) { break; } es.schars[i].px += want - len + trailing; }
+        let last = es.schars[hi - 1];
+        for i in hi..n {
+            if es.schars[i].path != last.path || es.schars[i].x != UNSET { break; }
+            es.schars[i].px += last.px + last.adv - end + d;
+        }
     }
     // each of those put somewhere by its start, middle or end
     a = 0;
@@ -319,16 +515,67 @@ fn svg_lay(es: Es&, t: i64) {
         es.schars[i].px -= m_sin(r) * c.down;
         es.schars[i].py += m_cos(r) * c.down;
     }
+    if lines > 0 {
+        for i in n {
+            let c = es.schars[i];
+            if c.path >= 0 { continue; }
+            es.schars[i].px = if lines == 3 { c.py } else { 0.0 - c.py };
+            es.schars[i].py = if lines == 3 { 0.0 - c.px } else { c.px };
+            es.schars[i].turn = c.turn + (if lines == 3 { -90.0 } else { 90.0 });
+        }
+    }
+    // Those that share a glyph go where it does.
+    var i: i64 = 0;
+    while i < n {
+        let on = es.schars[i].on;
+        if on < 0 { i += 1; continue; }
+        let c = es.schars[on];
+        var end = i;
+        var parts = 1.0;
+        while end < n && es.schars[end].on == on { if !es.schars[end].mark { parts += 1.0; } end += 1; }
+        let r = c.turn * D_PI / 180.0;
+        let part = c.adv / parts;
+        es.schars[on].adv = part;
+        var at = 0.0;
+        for k in i..end {
+            if !es.schars[k].mark { at += part; es.schars[k].adv = part; }
+            es.schars[k].px = c.px + m_cos(r) * at; es.schars[k].py = c.py + m_sin(r) * at;
+            es.schars[k].turn = c.turn; es.schars[k].down = c.down; es.schars[k].held = c.held; es.schars[k].hid = c.hid;
+            es.schars[k].upright = c.upright;
+        }
+        if end > on + 1 { let gap = c.gap; es.schars[on].gap = 0.0; es.schars[end - 1].gap += gap; }
+        i = end;
+    }
+}
+// Adds a path attribute's own shape to es.cv_num. Without any it is the one
+// of the element it refers to.
+fn svg_own_path(es: Es&, p: i64) -> bool {
+    let from = es.cv_num.len;
+    if es.svg_motion.count > 0 {
+        let lists = es.svg_motion.get(p);
+        if lists {
+            let v = el_get(es, lists, 11);
+            if v.k == VK_STR { let s = es.strs[v.r]; path_data(es, s.start, s.start + s.len); return es.cv_num.len > from; }
+        }
+    }
+    let a = attr_get(es, p, atom(es, "path"));
+    if a < 0 { return false; }
+    let s = es.strs[a];
+    path_data(es, s.start, s.start + s.len);
+    return es.cv_num.len > from;
 }
 // Puts the letters lo..hi on the path a <textPath> says.
 fn svg_on_path(es: Es&, p: i64, lo: i64, hi: i64) {
-    let to = svg_href(es, p);
-    if to < 0 || !svg_is_shape(es, to) { for i in lo..hi { es.schars[i].hid = true; } return; }
     let m = es.pm;
     let from = es.cv_num.len;
     es.pm = [16.0, 0.0, 0.0, 16.0, 0.0, 0.0];
-    if es.nodes[to].style >= 0 { let ts = es.nodes[to].style; svg_transform(es, to, ts); }
-    svg_outline(es, to);
+    var to: i64 = -1;
+    if !svg_own_path(es, p) {
+        to = svg_href(es, p);
+        if to < 0 || !svg_is_shape(es, to) { es.pm = m; for i in lo..hi { es.schars[i].hid = true; } return; }
+        if es.nodes[to].style >= 0 { let ts = es.nodes[to].style; svg_transform(es, to, ts); }
+        svg_outline(es, to);
+    }
     es.pm = m;
     cv_flatten(es, from, es.cv_num.len - from, false);
     es.cv_num.resize(from);
@@ -338,15 +585,17 @@ fn svg_on_path(es: Es&, p: i64, lo: i64, hi: i64) {
         let offset = svg_sampled_list(es, p, 4);
         if offset >= 0 { at = el_get(es, offset, 0).n; }
     }
-    let said = svg_len(es, to, "pathLength", 0.0, 0.0);
-    if said > 0.0 {
+    let said = if to < 0 { -1.0 } else { svg_len(es, to, "pathLength", 0.0, -1.0) };
+    if said >= 0.0 && at != 0.0 {
         let a = attr_get(es, p, atom(es, "startOffset"));
-        if a >= 0 && !str_holds(es, a, "%") { at *= l / said; }
+        // Of a path that is said to have no length, any part is all of it.
+        if a >= 0 && !str_holds(es, a, "%") { at *= if said > 0.0 { l / said } else { 1.0e9 }; }
     }
     let other = attr_get(es, p, atom(es, "side"));
     let back = other >= 0 && str_eq_ascii(es, other, "right");
     for i in lo..hi {
         let c = es.schars[i];
+        if c.on >= 0 { continue; }
         let mid = c.px + c.adv / 2.0 + at;
         if mid < 0.0 || mid > l { es.schars[i].hid = true; continue; }
         let d = if back { l - mid } else { mid };
@@ -365,13 +614,17 @@ fn svg_letter(es: Es&, c: const SChar&, m: f64[6]) {
     let size = s_fs(es, c.st);
     let f = es.faces[c.face];
     let k = size / f.upem;
-    let r = c.turn * D_PI / 180.0;
+    let cell = c.turn * D_PI / 180.0;
+    let x = c.px + m_cos(cell) * c.ox - m_sin(cell) * c.oy;
+    let y = c.py + m_sin(cell) * c.ox + m_cos(cell) * c.oy;
+    let r = if c.upright { cell - D_PI / 2.0 } else { cell };
     let co = m_cos(r); let si = m_sin(r);
+    let across = if c.upright { 1.0 } else { c.wide }; let high = if c.upright { c.wide } else { 1.0 };
     // along the line, and up from it
-    let ax = (m[0] * co + m[2] * si) * k * c.wide; let ay = (m[1] * co + m[3] * si) * k * c.wide;
-    let ux = (m[0] * si - m[2] * co) * k; let uy = (m[1] * si - m[3] * co) * k;
+    let ax = (m[0] * co + m[2] * si) * k * across; let ay = (m[1] * co + m[3] * si) * k * across;
+    let ux = (m[0] * si - m[2] * co) * k * high; let uy = (m[1] * si - m[3] * co) * k * high;
     let lean = if f.slant { 0.25 } else { 0.0 };
-    glyph_outline(es, c.face, c.g, ax, ay, ux + ax * lean, uy + ay * lean, m[0] * c.px + m[2] * c.py + m[4], m[1] * c.px + m[3] * c.py + m[5], 0);
+    glyph_outline(es, c.face, c.g, ax, ay, ux + ax * lean, uy + ay * lean, m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5], 0);
 }
 fn svg_seen(es: const Es&, c: const SChar&) -> bool { return !c.hid && c.g != 0 && c.u != 32 && s_kw(es, c.st, X_VISIBILITY) == W_VISIBLE; }
 // A horizontal decoration can cover several <tspan> paint runs. Keep
@@ -415,7 +668,23 @@ fn svg_text(es: Es&, t: i64) {
             if trim.end > a { trims[keep] = trim; keep += 1; }
         }
         trims.resize(keep);
-        svg_text_run(es, t, a, z, box, trims);
+        // Only the opacity of the <text> itself is already in its layer.
+        var op = 1.0;
+        var p = el;
+        while p >= 0 && p != t { if es.nodes[p].style >= 0 { op *= max(0.0, min(1.0, s_num(es, es.nodes[p].style, X_OPACITY, 1.0))); } p = es.nodes[p].parent; }
+        if op >= 1.0 { svg_text_run(es, t, a, z, box, trims); }
+        else if op > 0.0 && es.cx1 > es.cx0 && es.cy1 > es.cy0 {
+            let seen: i64[4] = [es.cx0, es.cy0, es.cx1, es.cy1];
+            let m = es.pm;
+            let v = layer_open(es, seen[0], seen[1], seen[2] - seen[0], seen[3] - seen[1]);
+            es.pm[4] -= seen[0] as f64;
+            es.pm[5] -= seen[1] as f64;
+            svg_text_run(es, t, a, z, box, trims);
+            layer_close(es, v);
+            es.cx0 = seen[0]; es.cy0 = seen[1]; es.cx1 = seen[2]; es.cy1 = seen[3];
+            layer_onto(es, seen[0], seen[1], seen[2] - seen[0], seen[3] - seen[1], op, blend_mode(es, W_NORMAL));
+            es.pm = m;
+        }
         a = z;
     }
 }
@@ -664,7 +933,8 @@ fn svg_cell(es: Es&, c: const SChar&) -> f64, f64 {
     let st = if cf >= 0 { cf } else { c.st };
     let face = style_face(es, st);
     let size = s_fs(es, st);
-    return face_asc(es, face, size), face_desc(es, face, size);
+    let a, d = svg_metrics(es, face, size);
+    return a, d;
 }
 // The cells of the letters in n, through es.pm, as a path.
 fn svg_cells(es: Es&, n: i64) {
@@ -674,7 +944,7 @@ fn svg_cells(es: Es&, n: i64) {
     let m = es.pm;
     for i in es.schars.len {
         let c = es.schars[i];
-        if c.hid || !svg_under(es, c.el, n) { continue; }
+        if c.hid || c.mark || !svg_under(es, c.el, n) { continue; }
         let a, d = svg_cell(es, c);
         let r = c.turn * D_PI / 180.0;
         pm_mul(es, m_cos(r), m_sin(r), 0.0 - m_sin(r), m_cos(r), c.px, c.py);
@@ -689,7 +959,7 @@ fn svg_text_at(es: Es&, n: i64, x: f64, y: f64) -> bool {
     svg_lay(es, t);
     for i in es.schars.len {
         let c = es.schars[i];
-        if c.hid || c.el != n { continue; }
+        if c.hid || c.mark || c.el != n { continue; }
         let a, d = svg_cell(es, c);
         let r = c.turn * D_PI / 180.0;
         let u = m_cos(r) * (x - c.px) + m_sin(r) * (y - c.py);
@@ -699,24 +969,66 @@ fn svg_text_at(es: Es&, n: i64, x: f64, y: f64) -> bool {
     return false;
 }
 // Where the letters in n are: for each its x, y, how far it takes the text,
-// how it's turned, how high and how low it goes, and how many units it is.
+// how it's turned, how high and how low it goes, how many units it is, how
+// much less its glyph is turned than its cell, how far under its place it is,
+// and if it is read from right to left.
 fn svg_chars_said(es: Es&, n: i64) -> Val {
     let o = array_new(es);
     let t = svg_text_of(es, n);
     if t < 0 { return v_obj(o); }
+    var p = n;
+    while p >= 0 && es.nodes[p].kind == NK_ELEMENT {
+        if es.nodes[p].style < 0 || s_kw(es, es.nodes[p].style, X_DISPLAY) == W_NONE { return v_obj(o); }
+        p = es.nodes[p].parent;
+    }
     svg_lay(es, t);
     let mark = es.ktmp.len;
     es.ktmp.resize(mark + es.schars.len, 0);
     for i in es.schars.len { es.ktmp[mark + es.schars[i].nth] = i; }
     for i in es.schars.len {
         let c = es.schars[es.ktmp[mark + i]];
-        if !svg_under(es, c.el, n) { continue; }
+        if c.mark || !svg_under(es, c.el, n) { continue; }
+        var units = c.units;
+        for k in i + 1..es.schars.len { let next = es.schars[es.ktmp[mark + k]]; if !next.mark { break; } units += next.units; }
         let a, d = svg_cell(es, c);
-        let r = c.turn * D_PI / 180.0;
-        for v in [c.px + m_sin(r) * c.held, c.py - m_cos(r) * c.held, c.adv, c.turn, a, d, c.units as f64] { el_push(es, o, v_num(v)); }
+        for v in [c.px, c.py, c.adv, c.turn, a, d, units as f64, if c.upright { 90.0 } else { 0.0 }, c.held, if c.back { 1.0 } else { 0.0 }] { el_push(es, o, v_num(v)); }
     }
     es.ktmp.resize(mark);
     return v_obj(o);
+}
+// The text node in text element n, and the place in it, nearest to a place on
+// the page.
+fn svg_caret(es: Es&, n: i64, x: f64, y: f64) -> i64, i64 {
+    let t = svg_text_of(es, n);
+    if t < 0 { return -1, 0; }
+    let m = es.pm; let sw = es.svg_w; let sh = es.svg_h;
+    var node: i64 = -1;
+    var at: i64 = 0;
+    if svg_place(es, t) >= 0 {
+        svg_lay(es, t);
+        let q = es.pm;
+        let det = q[0] * q[3] - q[1] * q[2];
+        var best = 1.0e300;
+        for c in es.schars {
+            if det == 0.0 { break; }
+            if c.hid || c.mark || !svg_under(es, c.el, n) { continue; }
+            let px = ((x - q[4]) * q[3] - (y - q[5]) * q[2]) / det - c.px;
+            let py = ((y - q[5]) * q[0] - (x - q[4]) * q[1]) / det - c.py;
+            let r = c.turn * D_PI / 180.0;
+            let u = m_cos(r) * px + m_sin(r) * py;
+            let v = m_cos(r) * py - m_sin(r) * px;
+            let a, d = svg_cell(es, c);
+            let du = max(0.0, max(0.0 - u, u - c.adv));
+            let dv = max(0.0, max(0.0 - a - v, v - d));
+            let far = du * du + dv * dv;
+            if far >= best { continue; }
+            best = far;
+            node = c.node;
+            at = c.off + (if (u * 2.0 > c.adv) != c.back { c.units } else { 0 });
+        }
+    }
+    es.pm = m; es.svg_w = sw; es.svg_h = sh;
+    return node, at;
 }
 // The rects on the page of the letters lo..hi of text n, on es.rect_out.
 fn svg_text_rects(es: Es&, n: i64, lo: i64, hi: i64) {
@@ -745,6 +1057,7 @@ fn svg_text_rects(es: Es&, n: i64, lo: i64, hi: i64) {
                 let u = p[0] * x + p[2] * y + p[4]; let v = p[1] * x + p[3] * y + p[5];
                 x0 = min(x0, u); x1 = max(x1, u); y0 = min(y0, v); y1 = max(y1, v);
             }
+            if c.mark { continue; }
             if y0 == last && abs_f(x0 - lx) < 0.01 && es.rect_out.len >= 4 { let o = es.rect_out.len - 4; es.rect_out[o + 2] += x1 - x0; }
             else { es.rect_out.push(x0 - es.doc_sx); es.rect_out.push(y0 - es.doc_sy); es.rect_out.push(x1 - x0); es.rect_out.push(y1 - y0); }
             last = y0;

@@ -29,6 +29,44 @@ fn document_flow_style(es: const Es&, r: i64) -> i64 {
     }
     return x.st;
 }
+// The root element's own lines read the way the body does, which its
+// computed style doesn't tell.
+fn root_reads(es: Es&, h: i64, r: i64) {
+    let st: i64 = es.nodes[h].style;
+    if es.nodes[h].name != A_HTML || flow_contained(es, st) { return; }
+    var c: i64 = es.nodes[h].first;
+    while c >= 0 && es.nodes[c].name != A_BODY { c = es.nodes[c].next; }
+    if c < 0 || es.nodes[c].style < 0 || flow_contained(es, es.nodes[c].style) { return; }
+    let way = s_kw(es, es.nodes[c].style, X_DIRECTION);
+    if way == s_kw(es, st, X_DIRECTION) { return; }
+    let own = style_reading(es, es.boxes[r].st, way);
+    es.boxes[r].st = own as i32;
+    var k: i64 = es.boxes[r].first;
+    while k >= 0 {
+        if es.boxes[k].anon {
+            let turned = style_reading(es, es.boxes[k].st, way);
+            es.boxes[k].st = turned as i32;
+        }
+        k = es.boxes[k].next;
+    }
+}
+// A style that differs only in its direction.
+fn style_reading(es: Es&, st: i64, way: i64) -> i64 {
+    if s_kw(es, st, X_DIRECTION) == way { return st; }
+    let key = -1 - ((st << 32) | 0xF0000000 | way);
+    let had = dict_or(es.caps_st, key, -1);
+    if had >= 0 { return had; }
+    let own = es.styles.len;
+    es.caps_st.insert(key, own);
+    var copy = es.styles[st];
+    let from = copy.values as i64;
+    let to = es.cvals.len;
+    copy.values = to as i32;
+    for k in NX { let v = es.cvals[from + k]; es.cvals.push(v); }
+    es.cvals[to + X_DIRECTION] = cv_kw(way);
+    es.styles.push(copy);
+    return own;
+}
 fn flow_contained(es: const Es&, st: i64) -> bool {
     let v = sv(es, st, X_CONTAIN);
     return v.k == CV_STR || v.k == CV_KW && v.s != W_NONE;
@@ -109,6 +147,74 @@ fn text_orientation(es: const Es&, st: i64) -> i64 {
     if v == W_UPRIGHT { return 1; }
     if v == W_SIDEWAYS { return -1; }
     return 0;
+}
+// Does text of a style stand side by side in one square of a vertical line?
+fn combines(es: Es&, st: i64) -> bool {
+    if st < 0 { return false; }
+    let mode = s_kw(es, st, X_WRITING_MODE);
+    if mode != W_VERTICAL_RL && mode != W_VERTICAL_LR { return false; }
+    let v, _which = kept_of(es, st, "text-combine-upright", "", "", true);
+    return v >= 0 && str_is_nocase(es, v, "all");
+}
+fn blank_string(es: const Es&, text: i64) -> bool {
+    let s = es.strs[text];
+    for i in s.len { if !is_css_space(es.units[s.start + i] as i64) { return false; } }
+    return true;
+}
+// The box of such a text. It is as wide as the text is, margins make it one
+// square, and what is more than a tenth wider than that is made narrower.
+fn combine_box(es: Es&, parent: i64, node: i64, st: i64, text: i64) {
+    let key = -1 - ((st << 32) | text);
+    var own = dict_or(es.caps_st, key, -1);
+    let fs = s_fs(es, st);
+    if own < 0 {
+        own = style_new(es, node, st);
+        es.caps_st.insert(key, own);
+        let at = es.styles[own].values as i64;
+        es.cvals[at + X_DISPLAY] = cv_kw(W_INLINE_BLOCK);
+        es.cvals[at + X_WRITING_MODE] = cv_kw(W_HORIZONTAL_TB);
+        es.cvals[at + X_UNICODE_BIDI] = es.cvals[es.styles[st].values + X_UNICODE_BIDI];
+        es.styles[own].combined = true;
+        es.cvals[at + X_LINE_HEIGHT] = cv_px(fs);
+        es.cvals[at + X_LETTER_SPACING] = cv_px(0.0);
+        es.cvals[at + X_TEXT_INDENT] = cv_px(0.0);
+        es.cvals[at + X_HEIGHT] = cv_px(fs);
+        for k in 4 { es.cvals[at + X_BORDER_TOP_WIDTH + k] = cv_px(0.0); }
+        let ws = s_kw(es, st, X_WHITE_SPACE);
+        es.cvals[at + X_WHITE_SPACE] = cv_kw(if ws == W_PRE || ws == W_PRE_WRAP || ws == W_BREAK_SPACES { W_PRE } else { W_NOWRAP });
+    }
+    // How wide it is as one line.
+    let lo = es.ltext.len;
+    let s = es.strs[text];
+    let kept = s_kw(es, own, X_WHITE_SPACE) == W_PRE;
+    for i in s.len {
+        var u = es.units[s.start + i];
+        if is_css_space(u as i64) { if !kept && (es.ltext.len == lo || es.ltext[es.ltext.len - 1] == 32) { continue; } u = 32; }
+        es.ltext.push(u);
+    }
+    if !kept && es.ltext.len > lo && es.ltext[es.ltext.len - 1] == 32 { es.ltext.pop(); }
+    let line = if es.ltext.len == lo { -1 } else if kept { atom_units(es, es.ltext[lo..]) } else { text };
+    let w = text_width(es, style_face(es, own), fs, 0.0, lo, es.ltext.len - lo);
+    es.ltext.resize(lo);
+    let at = es.styles[own].values as i64;
+    es.cvals[at + X_WIDTH] = cv_px(w);
+    es.cvals[at + X_MARGIN_LEFT] = cv_px((fs - w) * 0.5);
+    es.cvals[at + X_MARGIN_RIGHT] = cv_px((fs - w) * 0.5);
+    if w > fs * 1.1 {
+        var b: u16[>..] = [];
+        var scratch: u8[>..] = [];
+        for c in "scaleX(" { b.push(c as u16); }
+        num_to_units(b, floor(fs * 1.1 / w * 10000.0) / 10000.0, scratch);
+        b.push(')' as u16);
+        es.cvals[at + X_TRANSFORM] = CVal { k: CV_STR as u8, s: atom_units(es, b[..]) as i32 };
+    } else { es.cvals[at + X_TRANSFORM] = cv_kw(W_NONE); }
+    let b = box_new(es, parent, -1, own, BX_BLOCK);
+    es.boxes[b].inl = true;
+    es.boxes[b].ifc = true;
+    if line >= 0 {
+        let t = text_piece(es, b, node, own, line);
+        if node >= 0 { es.nodes[node].box = t as i32; }
+    } else if node >= 0 { es.nodes[node].box = b as i32; }
 }
 fn run_orientation(es: Es&, st: i64) -> i64 {
     let mode = s_kw(es, st, X_WRITING_MODE);
@@ -689,8 +795,10 @@ recursive fn orthogonal_metrics(es: Es&, b: i64, bw: f64, bh: f64, cbh: f64, siz
     if ratio > 0.0 && bw >= 0.0 && (h < 0.0 || size_intrinsic(s_kw(es, x.st, X_MIN_HEIGHT))) {
         h = max(h, ratio_block(es, b, bw, ratio, border));
     }
-    // Between two insets its block size is definite.
-    let pinned = x.out >= 3 && bw >= 0.0 && s_auto(es, x.st, X_WIDTH) && !s_auto(es, x.st, X_LEFT) && !s_auto(es, x.st, X_RIGHT);
+    // Between two insets its block size is definite, and as a share of
+    // the containing block it has been worked out already.
+    let pinned = x.out >= 3 && bw >= 0.0 && (s_pct(es, x.st, X_WIDTH) ||
+        s_auto(es, x.st, X_WIDTH) && !s_auto(es, x.st, X_LEFT) && !s_auto(es, x.st, X_RIGHT));
     let outer = es.axis_box;
     let previous_root = es.horizontal_root;
     if cross { es.horizontal_root = b; }
@@ -709,7 +817,7 @@ recursive fn orthogonal_metrics(es: Es&, b: i64, bw: f64, bh: f64, cbh: f64, siz
         let sb = es.stretch_box;
         let sh = es.stretch_h;
         if pinned { es.stretch_box = b; es.stretch_h = bw; }
-        h = fit_width(es, b, cbh, avail - bx_mt(es, b) - bx_mb(es, b));
+        h = fit_width(es, b, cbh, avail - bx_ml(es, b) - bx_mr(es, b));
         es.stretch_box = sb;
         es.stretch_h = sh;
     }

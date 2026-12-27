@@ -37,8 +37,9 @@ fn cff_item(es: const Es&, at: i64, i: i64) -> i64, i64 {
     let n = fu16(es, at);
     if i < 0 || i >= n { return -1, -1; }
     let size = fu8(es, at + 2);
+    if size > 4 { return -1, -1; }
     let base = at + 2 + (n + 1) * size;
-    return base + cff_off(es, at + 3 + i * size, size), base + cff_off(es, at + 3 + (i + 1) * size, size);
+    return base + cff_off(es, at + 3 + i * size, size), min(es.fdata.len, base + cff_off(es, at + 3 + (i + 1) * size, size));
 }
 fn cff_off(es: const Es&, at: i64, size: i64) -> i64 { var v: i64 = 0; for k in size { v = v * 256 + fu8(es, at + k); } return v; }
 fn cff_after(es: const Es&, at: i64) -> i64 {
@@ -52,8 +53,9 @@ fn cff_after(es: const Es&, at: i64) -> i64 {
 fn cff_dict(es: const Es&, lo: i64, hi: i64, op: i64, k: i64) -> f64 {
     var nums: f64[8] = [0.0; 8];
     var n: i64 = 0;
-    var p = lo;
-    while p < hi {
+    var p = max(lo, 0);
+    let end = min(hi, es.fdata.len);
+    while p < end {
         let c = fu8(es, p);
         p += 1;
         if c <= 21 {
@@ -66,7 +68,7 @@ fn cff_dict(es: const Es&, lo: i64, hi: i64, op: i64, k: i64) -> f64 {
         var v = 0.0;
         if c == 28 { v = fi16(es, p) as f64; p += 2; }
         else if c == 29 { v = (fi16(es, p) * 65536 + fu16(es, p + 2)) as f64; p += 4; }
-        else if c == 30 { while p < hi && (fu8(es, p) & 15) != 15 && (fu8(es, p) >> 4) != 15 { p += 1; } p += 1; }
+        else if c == 30 { while p < end && (fu8(es, p) & 15) != 15 && (fu8(es, p) >> 4) != 15 { p += 1; } p += 1; }
         else if c >= 32 && c <= 246 { v = (c - 139) as f64; }
         else if c >= 247 && c <= 250 { v = ((c - 247) * 256 + fu8(es, p) + 108) as f64; p += 1; }
         else if c >= 251 && c <= 254 { v = (-(c - 251) * 256 - fu8(es, p) - 108) as f64; p += 1; }

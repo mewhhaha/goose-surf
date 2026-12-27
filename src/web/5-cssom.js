@@ -652,6 +652,8 @@ const descriptor = (kind, k, v) => {
   if (kind === 'font-face' && k === 'src' && !CSSV.splitComma(T).some(fontEntry)) return null;
   if (/<any>/.test(syn)) return v.trim() === '' && k !== 'initial-value' ? null : CSSP.customText(v);
   if (!T.length) return null;
+  // Angles of a face have a unit and lean no further than flat.
+  if (kind === 'font-face' && k === 'font-style' && T.some(t => t.t === 'n' || (t.t === 'd' && CSSV.UNITS[t.u] && Math.abs(t.n * CSSV.UNITS[t.u][1]) > 90.0001))) return null;
   const p = CSSV.matchAll(CSSV.compile(syn), T);
   return p && (kind !== 'counter-style' || counterText(k, T)) ? CSSV.join(p) : null;
 };
@@ -672,7 +674,7 @@ const counterText = (k, T) => {
   return true;
 };
 K.fontDescriptor = (name, v) => { const k = 'font-' + name; return descriptor('font-face', FACE[k] ? k : name, v); };
-const descriptors = (kind, body) => { const map = new Map(); DECLS.split(body, (n, v, imp) => { if (imp) return; const s = descriptor(kind, n, v); if (s !== null) { map.delete(n); map.set(n, kind === 'font-face' && n === 'src' ? fontSource(s) : s); } }); return map; };
+const descriptors = (kind, body) => { const map = new Map(); DECLS.split(body, (n, v, imp) => { if (imp) return; if (kind === 'font-face' && n === 'font-width') n = 'font-stretch'; const s = descriptor(kind, n, v); if (s !== null) { map.delete(n); map.set(n, kind === 'font-face' && n === 'src' ? fontSource(s) : s); } }); return map; };
 const FORMATS = /^(?:collection|opentype|truetype|woff|woff2|svg|embedded-opentype)$/, TECHS = /^(?:features-(?:opentype|aat|graphite)|color-(?:colrv0|colrv1|svg|sbix|cbdt)|variations|palettes|incremental(?:-patch|-range|-auto)?)$/;
 // Is one entry of a font's sources something?
 const fontEntry = T => {
@@ -690,6 +692,7 @@ const fontEntry = T => {
 const fontSource = s => CSSV.splitComma(CSSV.tokenize(s)).map(T => T.map(t => {
   if (t.t === 'u' || (t.t === 'f' && t.l === 'url')) { const u = CSSV.parseUrlFn(t); return u ? CSSV.formatUrlFn(u, u.url) : CSSV.tokText(t); }
   if (t.t === 'f' && t.l === 'format' && t.a.length === 1 && t.a[0].t === 's') return `format(${CSSV.strText(t.a[0].v)})`;
+  if (t.t === 'f' && t.l === 'local') return `local(${CSSV.strText(t.a.length === 1 && t.a[0].t === 's' ? t.a[0].v : t.a.map(x => x.v).join(' '))})`;
   if (t.t === 'f' && t.l === 'tech') return `tech(${CSSV.splitComma(t.a).map(x => x[0].l).join(', ')})`;
   return CSSV.tokText(t);
 }).join(' ')).join(', ');

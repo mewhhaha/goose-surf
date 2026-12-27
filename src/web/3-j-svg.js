@@ -510,18 +510,20 @@ for (const [c, t] of [['SVGPolylineElement', 'polyline'], ['SVGPolygonElement', 
   lazily(G[c], 'points', n => pointList(n,'points'));
   lazily(G[c], 'animatedPoints', n => animatedList(pointList(n,'points')));
 }
-// The letters of a text: [x, y, how far it takes the text, how it's turned, up, down, units].
-const lettersOf = n => { svgReceiver(n, ['text', 'textPath', 'tspan']); const a = $.svgInfo(n, 5) || [], out = []; for (let i = 0; i < a.length; i += 7) { const l = a.slice(i, i + 7); for (let k = 0; k < l[6]; k++) out.push(l); } return out; };
+// The letters of a text: [x, y, how far it takes the text, how it's turned, up, down, units,
+// how much less its glyph is turned, how far under its place its baseline is, if it is read from right to left].
+const lettersOf = n => { svgReceiver(n, ['text', 'textPath', 'tspan']); const a = $.svgInfo(n, 5) || [], out = []; for (let i = 0; i < a.length; i += 10) { const l = a.slice(i, i + 10); for (let k = 0; k < l[6]; k++) out.push(l); } return out; };
 const letterAt = (n, i, what) => { need(1, [i].filter(x => x !== undefined), `'${what}' on 'SVGTextContentElement'`); i = i >>> 0; const l = lettersOf(n); if (i >= l.length) fail('IndexSizeError', `Failed to execute '${what}' on 'SVGTextContentElement': The charnum provided (${i}) is greater than or equal to the maximum bound (${l.length}).`); return l[i]; };
+const letterPoint = (c, end) => { const r = c[3] * Math.PI / 180, along = end !== !!c[9] ? c[2] : 0; return new DOMPoint(c[0] + Math.sin(r) * c[8] + Math.cos(r) * along, c[1] - Math.cos(r) * c[8] + Math.sin(r) * along); };
 const lettersLong = l => { let sum = 0; l.forEach((c, i) => { if (c !== l[i - 1]) sum += c[2]; }); return sum; };
 svgEl('SVGTextContentElement', '', GRA, {
   getNumberOfChars() { return lettersOf(this).length; },
   getComputedTextLength() { return lettersLong(lettersOf(this)); },
   getSubStringLength(i, n) { need(2, arguments, "'getSubStringLength' on 'SVGTextContentElement'"); i = i >>> 0; n = n >>> 0; const l = lettersOf(this); if (i >= l.length) fail('IndexSizeError', `Failed to execute 'getSubStringLength' on 'SVGTextContentElement': The charnum provided (${i}) is greater than or equal to the maximum bound (${l.length}).`); return lettersLong(l.slice(i, i + n)); },
-  getStartPositionOfChar(i) { const c = letterAt(this, i, 'getStartPositionOfChar'); return new DOMPoint(c[0], c[1]); },
-  getEndPositionOfChar(i) { const c = letterAt(this, i, 'getEndPositionOfChar'), r = c[3] * Math.PI / 180; return new DOMPoint(c[0] + Math.cos(r) * c[2], c[1] + Math.sin(r) * c[2]); },
+  getStartPositionOfChar(i) { return letterPoint(letterAt(this, i, 'getStartPositionOfChar'), false); },
+  getEndPositionOfChar(i) { return letterPoint(letterAt(this, i, 'getEndPositionOfChar'), true); },
   getExtentOfChar(i) { const c = letterAt(this, i, 'getExtentOfChar'), r = c[3] * Math.PI / 180, xs = [], ys = []; for (const [u, v] of [[0, -c[4]], [c[2], -c[4]], [0, c[5]], [c[2], c[5]]]) { xs.push(c[0] + Math.cos(r) * u - Math.sin(r) * v); ys.push(c[1] + Math.sin(r) * u + Math.cos(r) * v); } const x = Math.min(...xs), y = Math.min(...ys); return new DOMRect(x, y, Math.max(...xs) - x, Math.max(...ys) - y); },
-  getRotationOfChar(i) { return letterAt(this, i, 'getRotationOfChar')[3]; },
+  getRotationOfChar(i) { const c = letterAt(this, i, 'getRotationOfChar'); return c[3] - c[7]; },
   getCharNumAtPosition(p = {}) { const x = +p.x || 0, y = +p.y || 0; return lettersOf(this).findIndex(c => { const r = c[3] * Math.PI / 180, dx = x - c[0], dy = y - c[1], u = Math.cos(r) * dx + Math.sin(r) * dy, v = Math.cos(r) * dy - Math.sin(r) * dx; return u >= 0 && u < c[2] && v >= -c[4] && v < c[5]; }); },
   selectSubString(start, count) {
     need(2, arguments, 'selectSubString');
@@ -755,7 +757,7 @@ const svgTrackPlan = el => {
       TRANSFORMS.indexOf(transform) < 2)) return null;
   const filter = Object.hasOwn(convolveTypes,name);
   const vector = transform || filter || name === 'points' || name === 'viewBox';
-  if (!motion && !vector && !paint && name !== 'class' && name !== 'orient' && name !== 'd' && !svgLengthName.test(name)) return null;
+  if (!motion && !vector && !paint && name !== 'class' && name !== 'orient' && name !== 'd' && name !== 'path' && !svgLengthName.test(name)) return null;
   const type = $.attr(el, 'attributeType');
   if (type && type !== 'XML' && type !== 'CSS' && type !== 'auto') return null;
   const set = $.name(el) === 'set', values = !set && $.attr(el, 'values');
@@ -764,7 +766,7 @@ const svgTrackPlan = el => {
   const implicit = !set && values === null && from === null;
   const parts = set ? [to] : values !== null ? svgParts(values) : [from ?? (motion ? '0,0' : '0'), delta ? by : to];
   // The interval remains observable even if it supplies no value.
-  const hasEffect = motion || parts.every(s => s !== null && (s !== '' || name === 'class' || name === 'd'));
+  const hasEffect = motion || parts.every(s => s !== null && (s !== '' || name === 'class' || name === 'd' || name === 'path'));
   const mode = $.attr(el, 'calcMode') || (motion ? 'paced' : 'linear');
   if (!['linear','spline','paced','discrete'].includes(mode)) return null;
   const discrete = mode === 'discrete' || name === 'class';
@@ -819,7 +821,7 @@ const svgTrackPlan = el => {
   // precedence over values/from/to/by. Its endpoint count is dynamic.
   const path = motion && ($.attr(el,'path') !== null || parts[1] === null);
   const vectors = hasEffect && vector ? svgVectors(parts,transform,implicit,delta,name) : null;
-  const paths = hasEffect && name === 'd' ? svgPathValues(parts,implicit,delta) : null;
+  const paths = hasEffect && (name === 'd' || name === 'path') ? svgPathValues(parts,implicit,delta) : null;
   return { name, paint, transform, filter, vector, vectors, paths, hasEffect, sync, parts, mode, times, splines, discrete, duration, span,
     keyPoints, rotate, values:motion ? svgMotionValues(parts,delta,mode) : null,
     starts: svgTimes($.attr(el, 'begin') ?? '0'), ends: svgTimes($.attr(el, 'end') || ''),
@@ -1073,7 +1075,8 @@ const svgPathSample = (p,target,previous,time) => {
   if (!p.paths) return null;
   let base;
   if (p.underlying || p.sum) {
-    base = previous?.segments ?? CSSP.pathData($.computed(target,'d',true) ?? $.computed(target,'d'),true)?.segments ?? [];
+    base = previous?.segments ?? (p.name === 'path' ? svgPathValues([$.attr(target,'path') ?? ''],false,false)?.[0] :
+      CSSP.pathData($.computed(target,'d',true) ?? $.computed(target,'d'),true)?.segments) ?? [];
   }
   const [i,f] = svgSegment(p,time.progress);
   const a = !i && p.underlying ? base : p.paths[i], b = f ? p.paths[i+1] : a;
@@ -1087,6 +1090,7 @@ const svgPathSample = (p,target,previous,time) => {
     if (p.sum) x += base[k][1][j];
     return cmd === 'A' && (j === 3 || j === 4) ? +(x >= 0.5) : x;
   })]);
+  if (p.name === 'path') return {segments,data:segments.map(([cmd,args]) => cmd + args.join(' ')).join('')};
   return {segments,css:segments.length ? CSSP.pathValue({segments,fill:'',box:''}) : 'none'};
 };
 const svgSamplePaint = (p, target, previous, time) => {
@@ -1307,6 +1311,8 @@ const svgSample = seeking => {
     if (p.name === 'motion') sample = svgMotionSample(track,props.get(p.name),time);
     else if (p.name === 'd') {
       if (tag === 'path') sample = svgPathSample(p,target,props.get(p.name),time);
+    } else if (p.name === 'path') {
+      if (tag === 'textPath') sample = svgPathSample(p,target,props.get(p.name),time);
     } else if (p.vector) {
       if (!p.vectors || (p.filter && tag !== 'feConvolveMatrix') ||
           (p.name === 'viewBox' && !['svg','view','symbol','marker','pattern'].includes(tag)) ||
@@ -1346,7 +1352,8 @@ const svgSample = seeking => {
         lists ||= [];
         if (name === 'viewBox') lists[9] = v.numbers;
         else (lists[10] ||= []).push(name,v.numbers);
-      } else if (name === 'class' || name === 'motion' || name === 'points' || name === 'gradientTransform' || name === 'patternTransform') {
+      } else if (name === 'path') (lists ||= [])[11] = v.data;
+      else if (name === 'class' || name === 'motion' || name === 'points' || name === 'gradientTransform' || name === 'patternTransform') {
         lists ||= [];
         if (name === 'class') lists[5] = v.className;
         else if (name === 'motion') lists[6] = v;

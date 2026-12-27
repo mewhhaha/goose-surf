@@ -5353,6 +5353,10 @@ fn caret_in(es: Es&, st: i64, lo: i64, n: i64, x: f64) -> i64 {
 }
 fn caret_at(es: Es&, vx: f64, vy: f64, root: i64) -> i64, i64 {
     layout_update(es);
+    if es.nodes[root].ns == 1 && es.nodes[root].kind == NK_ELEMENT && svg_is_text(es, root) {
+        let node, at = svg_caret(es, root, vx + es.doc_sx, vy + es.doc_sy);
+        return node, at;
+    }
     let rb = es.nodes[root].box;
     if rb >= 0 && (es.boxes[rb].ctl == CT_TEXT || es.boxes[rb].ctl == CT_AREA) {
         let q = es.boxes[rb];
@@ -5453,7 +5457,7 @@ fn control_baseline(es: Es&, q: const LBox&, axis: i64) -> f64 {
 }
 fn field_axis(es: Es&, q: const LBox&) -> i64 {
     if q.ctl == CT_BUTTON { return writing_axis(s_kw(es, q.st, X_WRITING_MODE)); }
-    if q.ctl != CT_TEXT { return 0; }
+    if q.ctl != CT_TEXT && q.ctl != CT_AREA { return 0; }
     let axis = writing_axis(s_kw(es, q.st, X_WRITING_MODE));
     return if axis != 0 && date_kind(es, q.node) > 0 { 0 } else { axis };
 }
@@ -5466,12 +5470,24 @@ fn field_origin(es: const Es&, q: const LBox&, axis: i64) -> f64 {
     let first = if indent.k == CV_LEN && s_kw(es, q.st, X_DIRECTION) != W_RTL { indent.a } else { 0.0 };
     return q.ax + lb_bl(es, q) + lb_pl(es, q) - nd_sx(es, q.node) + first;
 }
+// Where the middle of a row of a turned textarea is, whose near edge is
+// `off` from where the rows begin.
+fn area_middle(es: const Es&, q: const LBox&, axis: i64, off: f64, lh: f64) -> f64 {
+    if axis < 0 { return q.ax + q.w - lb_br(es, q) - lb_pr(es, q) - nd_sx(es, q.node) - off - lh / 2.0; }
+    return q.ax + lb_bl(es, q) + lb_pl(es, q) - nd_sx(es, q.node) + off + lh / 2.0;
+}
+fn area_baseline(es: Es&, q: const LBox&, axis: i64, off: f64, lh: f64) -> f64 {
+    let f = style_face(es, q.st);
+    let fs = s_fs(es, q.st);
+    let rise = (face_asc(es, f, fs) - face_desc(es, f, fs)) / 2.0;
+    return area_middle(es, q, axis, off, lh) + (if axis == 2 { rise } else { -rise });
+}
 // Textarea rows bypass inline layout. Share the extra leading between
 // paint, scroll extents and caret hit tests. An over mark can occupy the
 // previous row's trailing leading, except at the top of the editor.
 fn area_emphasis(es: Es&, q: const LBox&, lh: f64) -> f64, f64, f64 {
     let st = q.st;
-    if !es.has_emphasis || q.ctl != CT_AREA || !has_emphasis_mark(es, st, false) { return 0.0, 0.0, 0.0; }
+    if !es.has_emphasis || q.ctl != CT_AREA || field_axis(es, q) != 0 || !has_emphasis_mark(es, st, false) { return 0.0, 0.0, 0.0; }
     let fs = s_fs(es, st);
     let face = style_face(es, st);
     let asc = face_asc(es, face, fs);
@@ -5503,7 +5519,10 @@ fn control_position(es: Es&, b: i64, x: f64, y: f64, offset: i64, limit: i64) ->
     let first, more, below = area_emphasis(es, q, lh);
     let h = face_asc(es, face, fs) + face_desc(es, face, fs);
     let mark = es.rect_out.len;
-    var top = q.ay + lb_bt(es, q) + lb_pt(es, q) - nd_sy(es, q.node);
+    let turned = axis != 0 && !single;
+    var top = if turned { 0.0 } else { q.ay + lb_bt(es, q) + lb_pt(es, q) - nd_sy(es, q.node) };
+    // How far a pointer is from where the rows of a turned one begin.
+    let across = if !turned { y } else { let m = area_middle(es, q, axis, 0.0, 0.0); if axis < 0 { m - x } else { x - m } };
     var s: i64 = 0;
     var out = offset;
     var para = ControlParagraph {};
@@ -5520,7 +5539,7 @@ fn control_position(es: Es&, b: i64, x: f64, y: f64, offset: i64, limit: i64) ->
         if e > s { top += if s == 0 { first } else { more }; }
         let bottom = top + lh + (if e > s { below } else { 0.0 });
         let hit = offset < 0;
-        let here = if hit { next > z.len || y < bottom }
+        let here = if hit { next > z.len || across < bottom }
             else { offset < next && (limit > s || limit == offset && offset >= s) };
         if here {
             let lo = start + s;
@@ -5571,7 +5590,7 @@ fn control_position(es: Es&, b: i64, x: f64, y: f64, offset: i64, limit: i64) ->
             let x1 = if limit == offset { x0 } else { text_upto(es,face,fs,spacing,lo,z1,n) + control_extra(es,gaps,lo,z1) };
             let extent = max(0.0, x1 - x0);
             if axis != 0 {
-                let base = control_baseline(es, q, axis);
+                let base = if turned { area_baseline(es, q, axis, top, lh) } else { control_baseline(es, q, axis) };
                 es.rect_out.push(base - (if axis == 2 { face_asc(es, face, fs) } else { face_desc(es, face, fs) }) - es.doc_sx);
                 es.rect_out.push((if axis == 2 { -at - x1 } else { at + x0 }) - es.doc_sy);
                 es.rect_out.push(h);
@@ -5748,14 +5767,19 @@ fn area_layout(es: Es&, b: i64) {
     let ph = attr_get(es,n,A_PLACEHOLDER);
     // The placeholder can be more than there is room for, too.
     if es.strs[v].len == 0 && ph >= 0 { v = placeholder_text(es,ph,true); q.st = placeholder_style(es,q.st) as i32; }
-    let wrap = area_wrap(es,q,q.w - hedge(es,b));
+    let axis = field_axis(es,q);
+    let along = if axis == 0 { cw } else { ch };
+    let across = if axis == 0 { ch } else { cw };
+    let wrap = area_wrap(es,q,if axis == 0 { q.w - hedge(es,b) } else { q.h - vedge(es,b) });
     let z = es.strs[v];
     let lo = control_text(es,q.st,v,false,n);
     let lh = line_height(es,q.st);
     let first, more, below = area_emphasis(es, q, lh);
     let rtl = s_kw(es,q.st,X_DIRECTION) == W_RTL;
-    let inset = if rtl { lb_pr(es,q) } else { lb_pl(es,q) };
-    var sw = cw; var sh = lb_pt(es,q);
+    let inset = if axis != 0 { if rtl != (axis == 2) { lb_pb(es,q) } else { lb_pt(es,q) } }
+        else if rtl { lb_pr(es,q) } else { lb_pl(es,q) };
+    var sw = along;
+    var sh = if axis == 0 { lb_pt(es,q) } else if axis < 0 { lb_pr(es,q) } else { lb_pl(es,q) };
     var last_text = 0.0;
     var start: i64 = 0;
     var row_at = area_rows(es,q.st,lo,z.len,wrap);
@@ -5776,7 +5800,7 @@ fn area_layout(es: Es&, b: i64) {
     }
     // Text may extend below a short line box into the bottom padding.
     // The empty row after a final newline contributes only its line box.
-    sh += lb_pb(es,q);
+    sh += if axis == 0 { lb_pb(es,q) } else if axis < 0 { lb_pl(es,q) } else { lb_pr(es,q) };
     if last_text > 0.0 {
         let face = style_face(es,q.st);
         let fs = s_fs(es,q.st);
@@ -5784,11 +5808,17 @@ fn area_layout(es: Es&, b: i64) {
         sh = max(sh,last_text + floor((h - lh) / 2.0));
     }
     es.ltext.resize(lo);
-    bx_set_sw(es,b,sw); bx_set_sh(es,b,max(sh,ch));
-    es.boxes[b].back = if rtl { 1 } else { 0 };
-    let x0, x1 = scroll_span(sw-cw,rtl);
+    sh = max(sh,across);
+    let width = if axis == 0 { sw } else { sh };
+    let height = if axis == 0 { sh } else { sw };
+    bx_set_sw(es,b,width); bx_set_sh(es,b,height);
+    let left = if axis == 0 { rtl } else { axis < 0 };
+    let up = axis != 0 && rtl != (axis == 2);
+    es.boxes[b].back = (if left { 1 } else { 0 }) + (if up { 2 } else { 0 });
+    let x0, x1 = scroll_span(width-cw,left);
+    let y0, y1 = scroll_span(height-ch,up);
     if nd_sx(es,n) < x0 || nd_sx(es,n) > x1 { nd_set_sx(es,n,max(x0,min(nd_sx(es,n),x1))); }
-    if nd_sy(es,n) > max(0.0,sh-ch) { nd_set_sy(es,n,max(0.0,sh-ch)); }
+    if nd_sy(es,n) < y0 || nd_sy(es,n) > y1 { nd_set_sy(es,n,max(y0,min(nd_sy(es,n),y1))); }
 }
 // Where the lines of a textarea begin that no newline of its text starts.
 fn area_wraps(es: Es&, n: i64) -> i64 {
@@ -5796,7 +5826,8 @@ fn area_wraps(es: Es&, n: i64) -> i64 {
     let b: i64 = es.nodes[n].box;
     if b < 0 || !is_el(es, n, A_TEXTAREA) { return out; }
     let q = es.boxes[b];
-    var room = q.w - hedge(es, b);
+    let axis = field_axis(es, q);
+    var room = if axis == 0 { q.w - hedge(es, b) } else { q.h - vedge(es, b) };
     let over = s_kw(es, q.st, X_OVERFLOW_Y);
     if over == W_HIDDEN || over == W_CLIP {
         // The room for a scrollbar that never comes isn't for characters.

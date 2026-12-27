@@ -2094,7 +2094,7 @@ fn element_lang(es: Es&, n: i64) -> i64 {
                 }
                 a = es.attrs[a].next;
             }
-            if v < 0 && es.nodes[c].ns == 0 {
+            if v < 0 && (es.nodes[c].ns == 0 || es.nodes[c].ns == 1) {
                 a = es.nodes[c].attr;
                 while a >= 0 {
                     if es.attrs[a].ns == 0 && es.attrs[a].name == a_lang { v = es.attrs[a].val; break; }

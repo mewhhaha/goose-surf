@@ -42,7 +42,7 @@ recursive fn glyph_outline(es: Es&, face: i64, g: i64, a: f64, b: f64, c: f64, d
     if g >= fc.nglyphs || depth > 5 { return; }
     if fc.halt_n > 0 && depth == 0 {
         let _w, _h, x, _y = single_adjust(es, fc.halt_at, fc.halt_n, g);
-        if x != 0 { glyph_outline(es, face, g, a, b, c, d, e + a * (x as f64), f + b * (x as f64), 1); return; }
+        if x != 0 { es.parts_left = 1024; glyph_outline(es, face, g, a, b, c, d, e + a * (x as f64), f + b * (x as f64), 1); return; }
     }
     if fc.cff > 0 { cff_outline(es, face, g, a, b, c, d, e, f); return; }
     if fc.glyf == 0 { return; }
@@ -55,8 +55,12 @@ recursive fn glyph_outline(es: Es&, face: i64, g: i64, a: f64, b: f64, c: f64, d
     let nc = fi16(es, at);
     var p = at + 10;
     if nc < 0 {
+        // A damaged font can have a glyph of itself, many times over.
+        if depth == 0 { es.parts_left = 1024; }
         var part: i64 = 0;
         loop {
+            es.parts_left -= 1;
+            if es.parts_left < 0 || p >= fc.glyf + o1 { break; }
             let fl = fu16(es, p);
             let sub = fu16(es, p + 2);
             p += 4;
@@ -113,8 +117,10 @@ recursive fn glyph_outline(es: Es&, face: i64, g: i64, a: f64, b: f64, c: f64, d
     var s: i64 = 0;
     for k in nc {
         let end = fu16(es, ends + k * 2);
+        // Outlines follow each other. In a damaged font they may not.
+        if end < s || end >= np { break; }
         let n = end - s + 1;
-        if n >= 2 && end < np {
+        if n >= 2 {
             // start on a point of the curve
             var x0 = es.gl_x[s];
             var y0 = es.gl_y[s];
@@ -226,8 +232,11 @@ fn segs_bolder(es: Es&, by: f64) {
         let m = e - s + 1;
         out.clear();
         for k in m {
-            let i = s + k;
-            let h = s + (k + m - 1) % m;
+            // Points that are said twice have no direction of their own.
+            var i = s + k;
+            for _j in m - 1 { if es.segs[i * 4] != es.segs[i * 4 + 2] || es.segs[i * 4 + 1] != es.segs[i * 4 + 3] { break; } i = if i == e { s } else { i + 1 }; }
+            var h = s + (k + m - 1) % m;
+            for _j in m - 1 { if es.segs[h * 4] != es.segs[h * 4 + 2] || es.segs[h * 4 + 1] != es.segs[h * 4 + 3] { break; } h = if h == s { e } else { h - 1 }; }
             let ax = es.segs[h * 4 + 2] - es.segs[h * 4]; let ay = es.segs[h * 4 + 3] - es.segs[h * 4 + 1];
             let bx = es.segs[i * 4 + 2] - es.segs[i * 4]; let by = es.segs[i * 4 + 3] - es.segs[i * 4 + 1];
             let al = max(0.0001, sqrt(ax * ax + ay * ay)); let bl = max(0.0001, sqrt(bx * bx + by * by));
@@ -1070,6 +1079,33 @@ fn emphasis_sesame(es: Es&, x: f64, y: f64, size: f64, color: i64, alpha: f64, o
     let side = size * es.p_s;
     fill_path(es, start, ink, cx - side * 0.5, cy - side * 0.5, side);
 }
+// Letters in one square of a vertical line have one mark together.
+fn draw_square_mark(es: Es&, text: i64, color: i64, alpha: f64) {
+    let q = es.boxes[es.boxes[text].parent];
+    let st: i64 = es.styles[es.boxes[text].st].parent;
+    if st < 0 || !es.styles[q.st].combined { return; }
+    let value = emphasis_value(es, st, "text-emphasis-style", "-webkit-text-emphasis-style");
+    if value < 0 || str_eq_ascii(es, value, "none") { return; }
+    let mark = es.ltext.len;
+    emphasis_mark(es, value, true);
+    let len = es.ltext.len - mark;
+    if len > 0 {
+        let ink = if es.text_shadow >= 0 { es.text_shadow } else { emphasis_color(es, st, color) };
+        let fs = s_fs(es, st);
+        let size = fs / 2.0;
+        let face = style_face(es, st);
+        let width = text_width(es, face, size, 0.0, mark, len);
+        let shown, _glyph, _used, _code = next_glyph(es, face, mark, mark + len, false);
+        let away = (if emphasis_below_or_left(es, st, true) { -0.75 } else { 0.75 }) * fs;
+        // The square may have been made narrower, but not how far off the mark is.
+        let narrow = max(1.0, q.w / (fs * 1.1));
+        // Measured from where the baseline of upright letters would be.
+        let rise = (face_asc(es, face, fs) - face_desc(es, face, fs)) / 2.0;
+        draw_glyph_run(es, st, mark, len, floor(q.ax + q.w / 2.0 - rise) + rise + away * narrow - width / 2.0,
+            q.ay + q.h / 2.0 + (face_asc(es, shown, size) - face_desc(es, shown, size)) / 2.0, ink, alpha, 0.0, false, size);
+    }
+    es.ltext.resize(mark);
+}
 fn draw_emphasis(es: Es&, st: i64, box: i64, lo: i64, n: i64, x: f64, y: f64, color: i64, alpha: f64, vertical: bool, source_end: i64 = -1) {
     let value = emphasis_value(es, st, "text-emphasis-style", "-webkit-text-emphasis-style");
     if value < 0 || str_eq_ascii(es, value, "none") { return; }
@@ -1181,6 +1217,10 @@ fn glyph_row(dst: u8[:], cov: const u8[:], r: i64, g: i64, b: i64) {
 fn draw_layers(es: Es&, face: i64, g: i64, size: f64, x: f64, y: f64, color: i64, a: f64) -> bool {
     let f = es.faces[face];
     if f.cpal <= 0 { return false; }
+    if fu16(es, f.colr) > 0 && glyph_graph(es, f, g) != 0 {
+        if es.record_spans { es.span_failed = true; return true; }
+        return draw_graph(es, face, g, size, x, y, color, a);
+    }
     let bases = f.colr + fu32(es, f.colr + 4);
     var lo: i64 = 0;
     var hi = fu16(es, f.colr + 2);
@@ -1309,7 +1349,23 @@ fn palette_colors_read(es: Es&, p: i64) {
         var n: i64 = 0;
         let lo = i;
         while i < s.len && es.units[s.start + i] >= '0' as u16 && es.units[s.start + i] <= '9' as u16 { n = min(n * 10 + (es.units[s.start + i] as i64) - '0', 65535); i += 1; }
-        if i == lo { break; }
+        if i == lo {
+            // A sum gives the number too.
+            var in_sum: i64 = 0;
+            while i < s.len {
+                let c = es.units[s.start + i] as i64;
+                if c == '(' { in_sum += 1; } else if c == ')' { in_sum -= 1; if in_sum <= 0 { i += 1; break; } } else if c == ',' && in_sum == 0 { break; }
+                i += 1;
+            }
+            let mark = es.vt.len;
+            css_tokens(es, s.start + lo, s.start + i);
+            if es.vt.len == mark || es.vt[mark].t != VT_FUNC || !css_is_math(es, es.vt[mark].s) { es.vt.resize(mark); break; }
+            let t = es.vt[mark];
+            es.vt.resize(mark);
+            let st = max(0, es.root_st);
+            es.cx_st = st; es.cx_lh = st; es.cx_node = es.styles[st].node;
+            n = min(65535.0, max(0.0, r0(css_calc_tok(es, t, s_fs(es, st), 1.0)))) as! i64;
+        }
         while i < s.len && is_css_space(es.units[s.start + i] as i64) { i += 1; }
         let from = i;
         var deep: i64 = 0;
@@ -2143,28 +2199,44 @@ fn draw_shadow(es: Es&, st: i64, s: const Shape&, within: bool) {
     }
 }
 // Background, border and shadow of box b drawn at a document rectangle.
+// Where a piece of an inline box goes on in another line, it has no border.
+// The ends are the left (1) and right (2) ones, or the top (4) and bottom (8)
+// ones if the lines run down or up.
+fn open_ends(es: const Es&, b: i64, lo: bool, ro: bool) -> i64 {
+    let axis = if es.boxes[b].vertical_stack { writing_axis(s_kw(es, es.boxes[b].st, X_WRITING_MODE)) } else { 0 };
+    if axis == 0 { return (if lo { 1 } else { 0 }) + (if ro { 2 } else { 0 }); }
+    let swap = axis == 2;
+    return (if lo { if swap { 8 } else { 4 } } else { 0 }) + (if ro { if swap { 4 } else { 8 } } else { 0 });
+}
+fn open_corners(s: Shape&, ends: i64) {
+    if ends & 5 != 0 { s.tl = 0.0; s.tlv = 0.0; }
+    if ends & 6 != 0 { s.tr = 0.0; s.trv = 0.0; }
+    if ends & 9 != 0 { s.bl = 0.0; s.blv = 0.0; }
+    if ends & 10 != 0 { s.br = 0.0; s.brv = 0.0; }
+}
 fn draw_decor(es: Es&, b: i64, x: f64, y: f64, w: f64, h: f64, left_open: bool, right_open: bool) {
     let leg = bx_leg(es, b);
     let off = bx_leg_off(es, b);
     let legend = legend_of(es, b);
-    if legend < 0 { decor(es, b, x, y, w, h, left_open, right_open, -1); return; }
+    let ends = open_ends(es, b, left_open, right_open);
+    if legend < 0 { decor(es, b, x, y, w, h, ends, -1); return; }
     // Layout reserves extra space at block start for the caption. Paint
     // the actual border centered on it, using the physical side after rotation.
     let axis = writing_axis(s_kw(es, es.boxes[b].st, X_WRITING_MODE));
     if axis == 0 {
         let start = bx_bt(es, b);
         bx_set_bt(es, b, start - leg);
-        decor(es, b, x, y + off, w, h - off, left_open, right_open, legend);
+        decor(es, b, x, y + off, w, h - off, ends, legend);
         bx_set_bt(es, b, start);
     } else if axis > 0 {
         let start = bx_bl(es, b);
         bx_set_bl(es, b, start - leg);
-        decor(es, b, x + off, y, w - off, h, left_open, right_open, legend);
+        decor(es, b, x + off, y, w - off, h, ends, legend);
         bx_set_bl(es, b, start);
     } else {
         let start = bx_br(es, b);
         bx_set_br(es, b, start - leg);
-        decor(es, b, x, y, w - off, h, left_open, right_open, legend);
+        decor(es, b, x, y, w - off, h, ends, legend);
         bx_set_br(es, b, start);
     }
 }
@@ -2194,7 +2266,7 @@ fn solid_round_box(es: Es&, b: i64, s: const Shape&) -> bool {
     return true;
 }
 // The same, with a legend on the border.
-fn decor(es: Es&, b: i64, x: f64, y: f64, w: f64, h: f64, left_open: bool, right_open: bool, legend: i64) {
+fn decor(es: Es&, b: i64, x: f64, y: f64, w: f64, h: f64, ends: i64, legend: i64) {
     let q = es.boxes[b];
     let st = q.st;
     // An empty box still has an outline around it.
@@ -2241,12 +2313,11 @@ fn decor(es: Es&, b: i64, x: f64, y: f64, w: f64, h: f64, left_open: bool, right
         }
     }
     var s = box_shape(es, b, x, y, w, h);
-    if left_open { s.tl = 0.0; s.bl = 0.0; s.tlv = 0.0; s.blv = 0.0; }
-    if right_open { s.tr = 0.0; s.br = 0.0; s.trv = 0.0; s.brv = 0.0; }
-    if es.record_spans { span_decor(es, b, s, left_open, right_open, legend); return; }
+    open_corners(s, ends);
+    if es.record_spans { span_decor(es, b, s, ends, legend); return; }
     draw_shadow(es, st, s, false);
     if native_look(es, b) { draw_native(es, b, s); draw_outline(es, st, s); return; }
-    if legend < 0 && !left_open && !right_open && is_round(s) && solid_round_box(es, b, s) {
+    if legend < 0 && ends == 0 && is_round(s) && solid_round_box(es, b, s) {
         if !late_outline(es, b) { draw_outline(es, st, s); }
         return;
     }
@@ -2258,8 +2329,10 @@ fn decor(es: Es&, b: i64, x: f64, y: f64, w: f64, h: f64, left_open: bool, right
     var dt = bt; var dr = br; var db = bb; var dl = bl;
     if dt > 0.0 { dt = max(1.0, floor(dt)); } if dr > 0.0 { dr = max(1.0, floor(dr)); }
     if db > 0.0 { db = max(1.0, floor(db)); } if dl > 0.0 { dl = max(1.0, floor(dl)); }
-    if left_open { dl = 0.0; }
-    if right_open { dr = 0.0; }
+    if ends & 1 != 0 { dl = 0.0; }
+    if ends & 2 != 0 { dr = 0.0; }
+    if ends & 4 != 0 { dt = 0.0; }
+    if ends & 8 != 0 { db = 0.0; }
     let ws: f64[4] = [dt, dr, db, dl];
     if draw_border_image(es, st, s, ws[..]) {}
     else if dt > 0.0 || dr > 0.0 || db > 0.0 || dl > 0.0 {
@@ -2973,6 +3046,14 @@ fn draw_control(es: Es&, b: i64) {
             es.boxes[b].st = q.st;
             return;
         }
+        let axis = field_axis(es, q);
+        if axis != 0 {
+            draw_turned_area(es, b, lo, z.len, axis, c);
+            es.ltext.resize(lo);
+            es.boxes[b].st = q.st;
+            draw_grip(es, b);
+            return;
+        }
         let face = style_face(es, st);
         let fs = s_fs(es, st);
         let lh = line_height(es, st);
@@ -3258,6 +3339,30 @@ fn draw_picker(es: Es&, b: i64, kind: i64, color: i64) {
     fill_rect(es, x, y + z, x + 3.0 * z, y + 4.0 * z, color, 1.0);
 }
 // The corner a textarea is resized by.
+// The rows of a textarea whose lines run down or up.
+fn draw_turned_area(es: Es&, b: i64, lo: i64, n: i64, axis: i64, c: i64) {
+    let q = es.boxes[b];
+    let lh = line_height(es, q.st);
+    let length = q.h - vedge(es, b);
+    let wrap = area_wrap(es, q, length);
+    let from = field_origin(es, q, axis);
+    var para = ControlParagraph {};
+    var off = 0.0;
+    var s: i64 = 0;
+    var row_at = area_rows(es, q.st, lo, n, wrap);
+    while s <= n {
+        let e, next = area_line(es, q.st, lo, s, n, wrap, row_at);
+        if row_at >= 0 { row_at += 1; }
+        let middle = area_middle(es, q, axis, off, lh);
+        if (if axis < 0 { middle + lh < q.ax } else { middle - lh > q.ax + q.w }) { break; }
+        if middle + lh > q.ax && middle - lh < q.ax + q.w {
+            draw_control_line(es, b, lo + s, e - s, s, from, length, area_baseline(es, q, axis, off, lh), c, e == next, n, para);
+        }
+        off += lh;
+        if next <= s { break; }
+        s = next;
+    }
+}
 fn draw_grip(es: Es&, b: i64) {
     let q = es.boxes[b];
     if q.ctl != CT_AREA || s_kw(es, q.st, X_RESIZE) == W_NONE { return; }
@@ -4577,6 +4682,7 @@ recursive fn paint_single_item(es: Es&, d: DItem) {
         draw_lines(es, d.f, x, false);
         draw_text(es, text_st, f.s, f.n, text_ink_x(es, f, text_st, x), q.ay + f.base, text_col, alpha, 0.0);
         if es.has_emphasis { draw_emphasis(es, text_st, f.box, f.s, f.n, text_ink_x(es, f, text_st, x), q.ay + f.base, mark_col, alpha, false, f.d0 + f.dn); }
+        if es.has_emphasis && es.styles[q.st].combined { draw_square_mark(es, f.box, mark_col, alpha); }
         draw_lines(es, d.f, x, true);
         return;
     }
@@ -4623,8 +4729,7 @@ recursive fn paint_single_item(es: Es&, d: DItem) {
     if d.k == DL_OUTLINE && d.f >= 0 {
         let f = es.frags[d.f];
         var s = box_shape(es, d.box, q.ax + f.x, q.ay + f.y, f.w, f.h);
-        if f.lo { s.tl = 0.0; s.bl = 0.0; s.tlv = 0.0; s.blv = 0.0; }
-        if f.ro { s.tr = 0.0; s.br = 0.0; s.trv = 0.0; s.brv = 0.0; }
+        open_corners(s, open_ends(es, d.box, f.lo, f.ro));
         draw_outline(es, q.st, s);
         return;
     }
@@ -7808,7 +7913,7 @@ fn span_pixels(es: Es&, image: i64, left: i64, right: i64, y0: i64, y1: i64, at:
         }
     }
 }
-fn span_decor(es: Es&, b: i64, s: const Shape&, left_open: bool, right_open: bool, legend: i64) {
+fn span_decor(es: Es&, b: i64, s: const Shape&, ends: i64, legend: i64) {
     let q = es.boxes[b];
     let st = q.st;
     if es.cm_on || sv(es, st, X_BOX_SHADOW).k == CV_STR || sv(es, st, X_BACKGROUND_IMAGE).k == CV_STR ||
@@ -7820,8 +7925,10 @@ fn span_decor(es: Es&, b: i64, s: const Shape&, left_open: bool, right_open: boo
     var db = lb_bb(es, q) * es.p_s; var dl = lb_bl(es, q) * es.p_s;
     if dt > 0.0 { dt = max(1.0, floor(dt)); } if dr > 0.0 { dr = max(1.0, floor(dr)); }
     if db > 0.0 { db = max(1.0, floor(db)); } if dl > 0.0 { dl = max(1.0, floor(dl)); }
-    if left_open { dl = 0.0; }
-    if right_open { dr = 0.0; }
+    if ends & 1 != 0 { dl = 0.0; }
+    if ends & 2 != 0 { dr = 0.0; }
+    if ends & 4 != 0 { dt = 0.0; }
+    if ends & 8 != 0 { db = 0.0; }
     let has_border = !q.bare && q.kind != BX_COL && (dt > 0.0 || dr > 0.0 || db > 0.0 || dl > 0.0);
     if has_border {
         if is_round(s) || legend >= 0 || native_look(es, b) ||

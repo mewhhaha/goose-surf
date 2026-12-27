@@ -28,9 +28,13 @@ const REGION_TAGS: i64[6] = [0, 0x5A485320, 0x5A485420, 0x5A484820, 0x4B4F5220, 
 // What a font has for a region, or -1.
 fn region_system(es: const Es&, gsub: i64, region: i64) -> i64 {
     let scripts = gsub + fu16(es, gsub + 4);
-    for i in fu16(es, scripts) {
+    // A damaged font may say it has thousands of each.
+    var steps: i64 = 0;
+    for i in min(fu16(es, scripts), 1024) {
         let script = scripts + fu16(es, scripts + 2 + i * 6 + 4);
         for j in fu16(es, script + 2) {
+            steps += 1;
+            if steps > 16384 { return -1; }
             let e = script + 4 + j * 6;
             if fu32(es, e) == REGION_TAGS[region] { return script + fu16(es, e + 4); }
         }
@@ -51,7 +55,8 @@ fn region_lookups(es: Es&, gsub: i64, region: i64) {
         let e = feats + 2 + fu16(es, sys + 6 + i * 2) * 6;
         if fu32(es, e) != 0x6C6F636C { continue; }
         let f = feats + fu16(es, e + 4);
-        for j in fu16(es, f + 2) {
+        if es.looks.len > MANY_LOOKUPS * 64 { return; }
+        for j in min(fu16(es, f + 2), MANY_LOOKUPS) {
             let look = list + fu16(es, list + 2 + fu16(es, f + 4 + j * 2) * 2);
             let kind = fu16(es, look);
             if kind == 1 || kind == 7 && fu16(es, look + 4) > 0 && fu16(es, look + fu16(es, look + 6) + 2) == 1 { es.looks.push(look); }
@@ -106,6 +111,16 @@ fn str_holds(es: const Es&, id: i64, w: const u8[:]) -> bool {
         for c, k in w { var u = es.units[s.start + i + k] as i64; if u >= 'A' && u <= 'Z' { u += 32; } if u != (c as i64) { ok = false; break; } }
         if ok { return true; }
         i += 1;
+    }
+    return false;
+}
+// The same, but capitals count.
+fn str_says(es: const Es&, id: i64, w: const u8[:]) -> bool {
+    let s = es.strs[id];
+    for i in max(0, s.len - w.len + 1) {
+        var ok = true;
+        for c, k in w { if es.units[s.start + i + k] != c as u16 { ok = false; break; } }
+        if ok { return true; }
     }
     return false;
 }
@@ -191,13 +206,21 @@ fn feat_spec(es: Es&, st_in: i64, face: i64) -> i64 {
     var out: u8[>..] = [];
     var v, w = kept_of(es, st, "font-kerning", "font", "font", true);
     if v >= 0 && w == 0 && str_holds(es, v, "none") { feat_put(out, "kern", false); }
-    if es.feats_lang && dotted_i_lang(es, element_lang(es, es.styles[st].node)) {
+    v, w = kept_of(es, st, "font-language-override", "", "font", true);
+    let named = v >= 0 && w == 0 && str_holds(es, v, "\"");
+    let dotted = named && (str_says(es, v, "TRK") || str_says(es, v, "AZE") || str_says(es, v, "CRT") || str_says(es, v, "TAT"));
+    if dotted || !named && es.feats_lang && dotted_i_lang(es, element_lang(es, es.styles[st].node)) {
         feat_put(out, "liga", false);
         feat_put(out, "clig", false);
     }
     if es.feats_lang && es.has_locl {
         let region = lang_region(es, element_lang(es, es.styles[st].node));
         if region > 0 { let tag = [REGION_TAG, 'l', 'o', 'c']; feat_pick(out, tag[..], region); }
+    }
+    v, w = kept_of(es, st, "font-variant-emoji", "font-variant", "font", true);
+    if v >= 0 && w < 2 {
+        let wish = if str_holds(es, v, "text") { 1 } else if str_holds(es, v, "emoji") { 2 } else if str_holds(es, v, "unicode") { 3 } else { 0 };
+        if wish > 0 { let tag = [EMOJI_TAG, 'e', 'm', 'o']; feat_pick(out, tag[..], wish); }
     }
     v, w = kept_of(es, st, "font-variant-ligatures", "font-variant", "font", true);
     if v >= 0 && w < 2 {
@@ -259,6 +282,7 @@ fn feat_spec(es: Es&, st_in: i64, face: i64) -> i64 {
 // The palette goes along with the features, as a tag no font has.
 const PALETTE_TAG: u8 = 1;
 const REGION_TAG: u8 = 2;    // and so does the region of its language
+const EMOJI_TAG: u8 = 3;     // and how it wants its emoji
 fn palette_put(out: u8[>..]&, p: i64) {
     let tag = [PALETTE_TAG, ('0' + ((p >> 8) & 15)) as! u8, ('0' + ((p >> 4) & 15)) as! u8, ('0' + (p & 15)) as! u8];
     feat_pick(out, tag[..], min(p >> 12, 15));
@@ -286,9 +310,14 @@ fn feats_named(es: Es&, v: i64, family: i64, out: u8[>..]&) {
         while i < end && es.units[i] != ')' as u16 {
             while i < end && (es.units[i] == ' ' as u16 || es.units[i] == ',' as u16) { i += 1; }
             let from = i;
-            while i < end && es.units[i] != ' ' as u16 && es.units[i] != ',' as u16 && es.units[i] != ')' as u16 { i += 1; }
+            while i < end && es.units[i] != ' ' as u16 && es.units[i] != ',' as u16 && es.units[i] != ')' as u16 {
+                // The space after an escape is of it.
+                if es.units[i] == '\\' as u16 { i += 2; while i < end && css_hex(es.units[i] as i64) >= 0 { i += 1; } if i < end && es.units[i] == ' ' as u16 { i += 1; } }
+                else { i += 1; }
+            }
+            i = min(i, end);
             if i == from { continue; }
-            let name = atom_units(es, es.units[from..i]);
+            let name = font_value_name(es, from, i);
             let found = dict_or(es.font_values, font_value_key(es, family, kind, name), -1);
             if found < 0 { continue; }
             let q = es.strs[found];
@@ -349,6 +378,8 @@ recursive fn face_variant(es: Es&, face: i64, spec: i64) -> i64 {
         f = es.faces[face];
         f.chain = at;
         f.back = back;
+        f.emoji = max(es.faces[back].emoji, 0);
+        f.no_rlig = es.faces[back].no_rlig;
     } else {
         if f.base < 0 { f.base = face; }
         var both: u8[>..] = [];
@@ -374,12 +405,14 @@ recursive fn face_variant(es: Es&, face: i64, spec: i64) -> i64 {
             let on = pick > 0;
             if tag[0] == PALETTE_TAG { f.palette = pick * 4096 + ((tag[1] as i64) - '0') * 256 + ((tag[2] as i64) - '0') * 16 + (tag[3] as i64) - '0'; continue; }
             if tag[0] == REGION_TAG { region = pick; continue; }
+            if tag[0] == EMOJI_TAG { f.emoji = pick; continue; }
             var known = false;
             for j in ligs.len / 4 {
                 var same = true;
                 for k in 4 { if ligs[j * 4 + k] != tag[k] { same = false; } }
                 if same { known = true; if !on { ligs[j * 4] = 0; } }
             }
+            if tag_is(tag[..], "rlig") { f.no_rlig = !on; }
             if tag[0] == 'k' && tag[1] == 'e' && tag[2] == 'r' && tag[3] == 'n' { f.nokern = !on; known = true; }
             // Asked for by the page, the widths of marks aren't changed further.
             if on && (tag_is(tag[..], "halt") || tag_is(tag[..], "palt") || tag_is(tag[..], "vhal") || tag_is(tag[..], "vpal") ||
@@ -498,7 +531,8 @@ fn caps_boxes(es: Es&, parent: i64, node: i64, st: i64, text: i64, caps: i64) {
         while i < s.len {
             let u = es.units[s.start + i] as i64;
             let starts = i == 0 || is_css_space(es.units[s.start + i - 1] as i64);
-            let k = caps_small(es, st, u, starts);
+            // Marks go with the letter before them.
+            let k = if i > from && u >= 0x300 && is_joined(u) { kind } else { caps_small(es, st, u, starts) };
             if i == from { kind = k; } else if k != kind { break; }
             i += 1;
         }

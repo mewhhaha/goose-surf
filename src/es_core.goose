@@ -645,7 +645,7 @@ struct StyleExtra { alignment: i32 = -1, line_source: i32 = 0, full: i32 = -1, u
 // Bits of Style.math_flags: math-style: compact, and math-shift: compact.
 const MATH_COMPACT: i64 = 1;
 const MATH_LOW: i64 = 2;
-struct Style { node: i32, parent: i32, values: i32 = -1, vars: i32 = -1, plain_vars: i32 = -2, extra: i32 = -1, feat_owner: i32 = -1, kept_mask: u64 = 0, parts: bool = false, cols: bool = false, broken: bool = false, deep: bool = false, fabs: bool = false, was_inline: bool = false, own_color: bool = false, ruby_flow: bool = false, has_intrinsic: bool = false, has_own_kept: bool = false, dressed: i32 = 0, math_depth: i16 = 0, math_flags: u8 = 0 }
+struct Style { node: i32, parent: i32, values: i32 = -1, vars: i32 = -1, plain_vars: i32 = -2, extra: i32 = -1, feat_owner: i32 = -1, combined: bool = false, kept_mask: u64 = 0, parts: bool = false, cols: bool = false, broken: bool = false, deep: bool = false, fabs: bool = false, was_inline: bool = false, own_color: bool = false, ruby_flow: bool = false, has_intrinsic: bool = false, has_own_kept: bool = false, dressed: i32 = 0, math_depth: i16 = 0, math_flags: u8 = 0 }
 struct MotionBase { style: i32 = -1, parent: i32 = -1, rule_gen: i32 = -1, imp_mask: u8 = 0, moving: bool = false, easing: bool = false }
 struct SharedStyle { tag: i32, inherited: i32, parent_feat: i32 = -1, start: i32, count: i32, inl: i64 = 0, template: Style }
 
@@ -679,7 +679,9 @@ struct Face {
     base: i64 = -1, bold: bool = false, slant: bool = false, // synthetic variants
     intrinsic_bold: bool = false,
     cblc: i64 = 0, cbdt: i64 = 0,     // pictures
-    colr: i64 = 0, cpal: i64 = 0, palette: i64 = -1, // coloured layers, and which of es.font_palettes they use
+    uvs: i64 = 0,                    // the glyphs of characters with a variation selector
+    emoji: i64 = 0,                  // font-variant-emoji: 1 text, 2 emoji, 3 unicode
+    gdef: i64 = 0, no_rlig: bool = false, colr: i64 = 0, cpal: i64 = 0, palette: i64 = -1, // coloured layers, and which of es.font_palettes they use
     whole: bool = false,              // takes the text on by whole pixels
     nokern: bool = false, varied: bool = false, subs_at: i64 = 0, subs_n: i64 = 0, // as the features a style asks for have it
     cmap12: i64 = -1, back: i64 = -1, // back: the face for characters this one lacks (web fonts)
@@ -716,6 +718,10 @@ struct SChar {
     u: i64 = 0, node: i64 = -1, off: i64 = 0, units: i64 = 1, el: i64 = -1, st: i64 = -1, path: i64 = -1, keep: bool = false, nth: i64 = 0,
     x: f64 = 1.0e300, y: f64 = 1.0e300, dx: f64 = 1.0e300, dy: f64 = 1.0e300, turn: f64 = 1.0e300, // as its elements say, or UNSET
     face: i64 = 0, g: i64 = 0, adv: f64 = 0.0, gap: f64 = 0.0, wide: f64 = 1.0, px: f64 = 0.0, py: f64 = 0.0, down: f64 = 0.0, held: f64 = 0.0, hid: bool = false,
+    // The letter it is drawn with, or -1. A mark shares that one's place, the
+    // rest of a ligature takes a part of its width.
+    on: i64 = -1, mark: bool = false, back: bool = false, // read from right to left
+    upright: bool = false, ox: f64 = 0.0, oy: f64 = 0.0, // stands in vertical text; where its glyph starts
 }
 // One box of the layout tree. x/y are relative to the parent box's border box
 // (inline-level boxes: to the block container of their lines).
@@ -1991,6 +1997,7 @@ root struct Es {
     falls: dictionary<i64, i64> = dictionary<i64, i64> {}, falls_asked: dictionary<i64, i64> = dictionary<i64, i64> {}, fall_list: FileFace[>..] = [], file_faces: FileFace[>..] = [], emojis: Emoji[>..] = [], emoji_at: dictionary<i64, i64> = dictionary<i64, i64> {}, feats_used: bool = false,
     feats_lang: bool = false,
     font_values: dictionary<i64, i64> = dictionary<i64, i64> {}, // @font-feature-values numbers and @font-palette-values palettes
+    cg: f64[>..] = [], cg_x: f64 = 0.0, cg_y: f64 = 0.0, cg_w: i64 = 0, cg_h: i64 = 0, cg_ink: i64 = 0, cg_left: i64 = 0, parts_left: i64 = 0, // the glyph draw_graph paints
     font_palettes: FontPalette[>..] = [], palette_colors: PaletteColor[>..] = [], layer_colors: dictionary<i64, i64> = dictionary<i64, i64> {},
     feat_of: dictionary<i64, i64> = dictionary<i64, i64> {}, feat_faces: dictionary<i64, i64> = dictionary<i64, i64> {}, caps_st: dictionary<i64, i64> = dictionary<i64, i64> {},
     group_caption_styles: dictionary<i64, i64> = dictionary<i64, i64> {},

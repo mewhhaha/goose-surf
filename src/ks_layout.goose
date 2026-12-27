@@ -501,6 +501,7 @@ fn layout_pass(es: Es&, size_only: bool) {
     if !es.flow_reuse { build_node(es, h, -1, es.nodes[h].style); }
     let r = es.nodes[h].box;
     if r < 0 { return; }
+    root_reads(es, h, r);
     if es.tops.len > 0 { build_tops(es, r); }
     if es.vts.len > 0 { build_transitions(es); }
     es.root_box = r;
@@ -757,6 +758,7 @@ fn box_new(es: Es&, parent: i64, node: i64, st: i64, kind: i64) -> i64 {
 }
 fn text_box(es: Es&, parent: i64, node: i64, st: i64, text: i64) {
     if es.strs[text].len == 0 { return; }
+    if combines(es, st) && (es.boxes[parent].kind == BX_INLINE || !blank_string(es, text)) { combine_box(es, parent, node, st, text); return; }
     let caps = caps_of(es, st);
     if caps > 0 { caps_boxes(es, parent, node, st, text, caps); return; }
     let b = text_piece(es, parent, node, st, text);
@@ -1130,7 +1132,8 @@ recursive fn build_box(es: Es&, c: i64, pb: i64, pst: i64) {
         let ch = d.first;
         if ch >= 0 && es.nodes[ch].next < 0 && is_text(es.nodes[ch].kind) {
             let td = es.nodes[ch].data;
-            if es.strs[td].len > 0 && caps_of(es, st) == 0 {
+            if es.strs[td].len > 0 && (caps_of(es, st) != 0 || combines(es, st)) { text_box(es, b, ch, st, td); }
+            else if es.strs[td].len > 0 {
                 let tb = box_new(es, b, ch, st, BX_TEXT);
                 es.boxes[tb].txt = td as i32;
                 es.boxes[tb].inl = true;
@@ -1511,6 +1514,7 @@ fn list_marker(es: Es&, n: i64, b: i64, st: i64, which: i64 = 0) {
         bx_set_mst(es, m, ms);
         let caps = caps_of(es, ms);
         if caps > 0 && es.strs[s].len > 0 { caps_boxes(es, m, -1, ms, s, caps); }
+        else if combines(es, ms) && !blank_string(es, s) { combine_box(es, m, -1, ms, s); }
         else { let _t = text_piece(es, m, -1, ms, s); }
         return;
     }
@@ -3339,7 +3343,7 @@ recursive fn intrinsic(es: Es&, b: i64) -> f64, f64 {
     else {
         if !es.boxes[b].anon {
             let h = height_prop(es, b, X_HEIGHT, ih);
-            if h >= 0.0 { es.ih = max(0.0, clamp_h(es, b, h, ih) - vedge(es, b)); } else if b == es.stretch_box { es.ih = max(0.0, es.stretch_h - vedge(es, b)); } else if !quirk_height(es, b) || es.boxes[b].parent < 0 || !es.boxes[b].inl && es.boxes[es.boxes[b].parent].kind != BX_BLOCK { es.ih = -1.0; }
+            if h >= 0.0 && b != es.stretch_box { es.ih = max(0.0, clamp_h(es, b, h, ih) - vedge(es, b)); } else if b == es.stretch_box { es.ih = max(0.0, es.stretch_h - vedge(es, b)); } else if !quirk_height(es, b) || es.boxes[b].parent < 0 || !es.boxes[b].inl && es.boxes[es.boxes[b].parent].kind != BX_BLOCK { es.ih = -1.0; }
         }
         var a = 0.0;
         var z = 0.0;
@@ -4580,6 +4584,12 @@ fn replaced_baseline(es: Es&, b: i64) {
         bx_set_b1(es, b, y);
         return;
     }
+    if text_control(es, b) && es.axis_box < 0 && writing_axis(s_kw(es, x.st, X_WRITING_MODE)) != 0 {
+        // Its own line crosses the one it is on.
+        let end = if x.ctl == CT_BUTTON { x.h - lb_bb(es, x) - lb_pb(es, x) } else { x.h };
+        bx_set_b0(es, b, end); bx_set_b1(es, b, end);
+        return;
+    }
     if text_control(es, b) {
         let f = style_face(es, x.st);
         let fs = s_fs(es, x.st);
@@ -5459,7 +5469,7 @@ fn join_back(es: Es&, mark: i64, at: i64, n: i64, st: i64, face: i64, fs: f64) -
         var to = shown;
         if base > 0 && shown >= base && shown < base + forms { to = base + ((shown - base) | 2); }
         else if base > 0 && shown == u { to = base + 2; }
-        if u == 0x644 && plain && k == 0 && q == it.n - 1 && f == face && s_fs(es, own) == fs {
+        if u == 0x644 && plain && !es.faces[f].no_rlig && k == 0 && q == it.n - 1 && f == face && s_fs(es, own) == fs {
             // Lam and alef are one shape in one font.
             let alef = if c == 0x622 { 0 } else if c == 0x623 { 1 } else if c == 0x625 { 2 } else if c == 0x627 { 3 } else { -1 };
             let both = 0xFEF5 + alef * 2 + ((to - base) & 1);

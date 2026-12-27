@@ -4,6 +4,7 @@ import ks_columns;
 // Emphasis inherits independently of the text color and direction. Keep
 // its glyph outside the shaped text so it never changes caret offsets.
 fn emphasis_value(es: Es&, st: i64, long: const u8[:], alias: const u8[:]) -> i64 {
+    if es.styles[st].combined { return -1; }
     let v, _owner = style_kept(es, es.cvars[..], es.styles[..], st,
         [atom(es, long), atom(es, alias), atom(es, "text-emphasis"), atom(es, "-webkit-text-emphasis")], true, false);
     return if v < 0 { -1 } else { es.cvars[v].val };
@@ -1304,6 +1305,8 @@ recursive fn box_edge(es: const Es&, b: i64, last: bool) -> i64 {
 fn item_edge(es: const Es&, it: LItem, last: bool) -> i64 {
     if it.k == IT_WORD && it.n > 0 { return es.ltext[if last { it.s + it.n - 1 } else { it.s }] as i64; }
     if it.k == IT_ATOM && es.boxes[it.box].ruby == 1 { return box_edge(es, it.box, last); }
+    // Letters in one square break from their neighbours as they would in a line.
+    if it.k == IT_ATOM && es.boxes[it.box].first >= 0 && es.styles[es.boxes[it.box].st].combined { return box_edge(es, es.boxes[it.box].first, last); }
     return 0;
 }
 // Sets whether a line can end before (1) or after (2) an atomic box.
