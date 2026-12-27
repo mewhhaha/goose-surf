@@ -3047,7 +3047,7 @@ recursive fn exec_cold_op(es: Es&, op: i64, fi: i64, pc_in: i64, env: i64, code_
                 } else {
                     var a0 = es.stack[argbase];
                     let own = world_realm(es.frames[fi].world);
-                    if es.realms[own].eval_guard && !is_prelude(es, es.frames[fi].tmpl) {
+                    if es.realms[own].eval_guard && !es.eval_free && !is_prelude(es, es.frames[fi].tmpl) {
                         let code, may = host_eval(es, own, a0, v_undef());
                         ok = may;
                         a0 = code;

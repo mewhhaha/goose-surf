@@ -1568,6 +1568,7 @@ root struct Es {
     hp_lines: i64 = 0,
     hp_places: i64[>..] = [],       // for each script and style of the last feed: node, line and column of its text, was an attribute given twice?
     hp_twice: bool = false,
+    eval_free: bool = false,        // a debugger's own code may use eval(), whatever the page's policies say
     hp_nb: u16[>..] = [],
     hp_vb: u16[>..] = [],
     hp_an: i64[>..] = [],

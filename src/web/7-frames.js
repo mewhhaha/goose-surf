@@ -723,6 +723,7 @@ K.hasSightFrames = () => sightWanted.size > 0;
 const forHost = {
   // May the frame show the URL, or the form's answer come from there?
   frameAllowed: ({ key, url, asked, object }) => !policies.length || mayLoad(object ? 'object' : 'frame', url, K.frameElement(key), { asked }),
+  mayFollow: ({ id, url }) => follows.get(id)?.(url) ?? true,
   formAllowed: ({ url, asked }) => !policies.length || mayLoad('form-action', url, null, { asked }),
   pageSwap: data => K.swap(data),
   moveHistory: ({delta,...options}) => K.traverse(delta,options),

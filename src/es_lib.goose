@@ -1530,7 +1530,7 @@ recursive fn native_function(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc:
             // Dynamic function bodies execute against the constructor's global.
             let mark = es.ktmp.len;
             let own = world_realm(pv_r(es.objs[f].pv));
-            let guarded = es.realms[own].eval_guard && !(es.fp > 0 && is_prelude(es, es.frames[es.fp - 1].tmpl));
+            let guarded = es.realms[own].eval_guard && !es.eval_free && !(es.fp > 0 && is_prelude(es, es.frames[es.fp - 1].tmpl));
             for i in argc {
                 var part = arg(es, ab, argc, i);
                 if guarded && part.k == VK_OBJ {

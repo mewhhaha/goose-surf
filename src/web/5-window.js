@@ -513,16 +513,22 @@ const named = new Map();
 expose('open', (u, t, f) => {
   let url;
   try { url = u === undefined || str(u) === '' ? 'about:blank' : new URL(str(u), entryBase()).href; } catch { fail('SyntaxError', `Failed to execute 'open' on 'Window': Unable to open a window with invalid URL '${u}'.`); }
-  t = t === undefined ? '_blank' : str(t);
-  const noopener = /\bno(opener|referrer)\b/.test(str(f === undefined ? '' : f));
-  const policy = f !== undefined && /\bnoreferrer\b/.test(str(f)) ? 'no-referrer' : undefined;
+  return openWindow(url, t === undefined ? '_blank' : str(t), f);
+});
+// The window that has the name, which this one opened.
+const openedAs = t => named.has(t) && !K.gone.has(named.get(t)) ? windows.get(named.get(t)) : null;
+// `by` is the link or form that asks for it, and `sent` what comes along.
+const openWindow = (url, t, f, by = null, sent = null, user = false, entries = null) => {
+  const noopener = by ? opensAlone(by, t) : /\bno(opener|referrer)\b/.test(str(f === undefined ? '' : f));
+  const policy = by ? linkPolicy(by) : f !== undefined && /\bnoreferrer\b/.test(str(f)) ? 'no-referrer' : undefined;
   if (t === '_self' || (!K.inFrame && (t === '_top' || t === '_parent'))) { goTo(url,false,null,false,true); return G; }
   if (K.inFrame && (t === '_top' || t === '_parent') && !K.may('top-navigation')) return null;
   if (t === '_top' || t === '_parent') { G[t.slice(1)].location = url; return G[t.slice(1)]; }
   const near = windowNear(t);
   if (near === K) { if (url !== 'about:blank') goTo(url,false,null,false,true); return G; }
   if (near) { if (url !== 'about:blank') near.navigateTarget(url, null, null, false, null); return near.window(); }
-  if (named.has(t) && !K.gone.has(named.get(t))) { const w = windows.get(named.get(t)); if (url !== 'about:blank') { const k = keeperOf(w); if (k) k.navigateTarget(url, null, null, false, null); else w.location = url; } return w; }
+  const known = openedAs(t);
+  if (known) { if (url !== 'about:blank' || by) { const k = keeperOf(known); if (k) k.navigateTarget(url, sent, by, user, entries); else if (sent?.method === 'POST') $.post('window', JSON.stringify({ to: named.get(t), type: 'navigate', url, ...sent, policy })); else known.location = url; } return known; }
   if (K.frameNamed(t, url)) return K.frameWindow(K.frameNamed(t));
   if (!K.may('popups')) return null;
   // Features with a size ask for a window apart, of that size.
@@ -533,7 +539,7 @@ expose('open', (u, t, f) => {
     if (w || h) size = [w || G.innerWidth, h || G.innerHeight];
   }
   const id = `popup:${++windowSeq}`;
-  if (t !== '_blank' && t !== '') named.set(t, id);
+  if (t !== '_blank' && t !== '' && !noopener) named.set(t, id);
   // A same-origin auxiliary window shares JavaScript objects with the
   // opener. Reserve a place before returning so even the initial blank
   // document is synchronously accessible. The host checks the final URL.
@@ -551,17 +557,18 @@ expose('open', (u, t, f) => {
     popupPlaces.set(slot,{id, gone:made.gone});
     K.realms = K.docs = true;
   }
-  $.post('open', JSON.stringify({ url: slot && !isBlank(url) && initialURL ? 'about:blank' : url, id: noopener ? 0 : windowSeq, noopener, place:slot, size, policy, gesture:K.userActive(), features:f === undefined ? '' : str(f), ...(lc(t) !== '_blank' && t !== '' ? { name:t } : {}), ...askedBy(true) }));
+  $.post('open', JSON.stringify({ url: slot && !isBlank(url) && initialURL ? 'about:blank' : url, id: noopener ? 0 : windowSeq, noopener, place:slot, size, ...sent, ...(by ? {link:true} : {}), policy, gesture:K.userActive(), features:f === undefined ? '' : str(f), ...(lc(t) !== '_blank' && t !== '' ? { name:t } : {}), ...askedBy(true) }));
   if (slot) {
     const inner = made.make(size?.[0], size?.[1]);
     inner.start(isBlank(url) ? url : 'about:blank','',{opener:K.url,csp:K.policyList(),...(lc(t) !== '_blank' ? { windowName:t } : {}),tabHistory:K.tabHistory,referrer:/^https?:/.test(K.url) ? K.url : ''});
     inner.boot();
     inner.readyState = 'complete';
-    if (url.startsWith('javascript:')) { const code = K.scriptURLAllowed(url); if (code !== null) inner.runURL(code, true); }
+    if (url.startsWith('javascript:')) { const code = K.scriptURLAllowed(url, by); if (code !== null) inner.runURL(code, true); }
     return win;
   }
   return noopener ? null : windowFor(id, url);
-});
+};
+const opensAlone = (n, t) => { const rel = $.attr(n, 'rel') || ''; return /\bno(?:opener|referrer)\b/i.test(rel) || lc(t) === '_blank' && !/\bopener\b/i.test(rel); };
 expose('moveTo', () => {});
 for (const [name, by] of [['scrollTo', false], ['scroll', false], ['scrollBy', true]]) exposeEnum(name, { [name](...a) { if (this != null && this !== G) return Promise.reject(new TypeError('Illegal invocation')); return K.scrolls(a, by); } }[name]);
 const MQL_LAST = $.symbol('mql last');
@@ -1109,7 +1116,7 @@ const changeFragment = (href, replace) => {
   if (href !== old) queueTask(() => fire(G, new HashChangeEvent('hashchange', { oldURL: old, newURL: href })));
 };
 let ancestorList = null;
-class Location { get href() { return K.url; } set href(v) { goTo(v); } assign(u) { goTo(u); } replace(u) { goTo(u, true); } reload() { if (K.inFrame && K.url === 'about:blank') return; if (K.navigate) K.navigate({url:K.url,type:'reload'}); else $.post('reload', '{}'); } toString() { return K.url; } get ancestorOrigins() {
+class Location { get href() { return K.url; } set href(v) { goTo(v); } assign(u) { goTo(u); } replace(u) { goTo(u, true); } reload() { if (K.initialBlank && K.frameParent) { K.frameParent.navigateInitialFrame(K.framePlace, K.url, {replace:true}); return; } if (K.navigate) K.navigate({url:K.url,type:'reload'}); else $.post('reload', '{}'); } toString() { return K.url; } get ancestorOrigins() {
   const list = K.left ? [] : K.ancestors || [];
   if (!ancestorList || ancestorList.of !== list && (list.length || ancestorList.of.length)) ancestorList = { of:list, names:domStrings(list) };
   return ancestorList.names;
@@ -1770,7 +1777,7 @@ const runImageUpdate = (n, force) => {
   const key = imageLoadKey(url, options);
   if (!force && prev && prev.key === key && prev.density === density) return;
   // What an image document shows is what its policy came with.
-  if (policies.length && (K.contentType === 'image/svg+xml' || !K.contentType.startsWith('image/')) && !allowed(n, imageRule(n), url)) {
+  if (policies.length && !(K.contentType.startsWith('image/') && url === K.url) && !allowed(n, imageRule(n), url)) {
     if ($.ns(n) === 1 || $.name(n) === 'img') clearImage(n, true);
     hide(n, imageInfo, { done: true, ok: false, w: 0, h: 0, src: s, currentSrc: url, key, density });
     if ($.name(n) !== 'video') setTimeout(() => fireSimple(n, 'error'), 0);

@@ -2032,7 +2032,7 @@ recursive fn native_global(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i
         718 => {
             var text = a0;
             let own = world_realm(pv_r(es.objs[f].pv));
-            if es.realms[own].eval_guard && !(es.fp > 0 && is_prelude(es, es.frames[es.fp - 1].tmpl)) {
+            if es.realms[own].eval_guard && !es.eval_free && !(es.fp > 0 && is_prelude(es, es.frames[es.fp - 1].tmpl)) {
                 let code, may = host_eval(es, own, a0, v_undef());
                 if !may { return v_undef(), false; }
                 text = code;

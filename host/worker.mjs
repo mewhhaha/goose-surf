@@ -188,7 +188,7 @@ export class Worker {
   }
   async #fetch(data) {
     const tell = r => { if (!this.#closed) this.#engine.fetched(data.id, r); };
-    tell(await this.#frame.page.network.loadForPage(this.#frame, data, { allowCachedBody: true, sourceSite: this.url, control: c => this.#streams.set(data.id, { control: c, keepalive: !!data.keepalive }), part: tell }));
+    tell(await this.#frame.page.network.loadForPage(this.#frame, data, { allowCachedBody: true, sourceSite: this.url, follow: url => this.#hook('mayFollow', { id: data.id, url }), control: c => this.#streams.set(data.id, { control: c, keepalive: !!data.keepalive }), part: tell }));
     this.#streams.delete(data.id);
   }
   close() {

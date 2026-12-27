@@ -692,7 +692,7 @@ const clickWorks = (a, target, ev, trusted) => {
         plannedForms.delete(!to || lc(to) === '_self' ? G : to);
       if (to === '_top' || to === '_parent') G.open(href, to);
       else if (to && lc(to) !== '_self' && lc(to) !== '_blank' && goNear(to, k => k.navigateTarget(href, null, a, trusted), k => k.frameNamed(to, href, null, a, trusted))) return true;
-      else if (to && lc(to) !== '_self') $.post('open', JSON.stringify({ url: href, link: true, noopener: !/\bopener\b/.test($.attr(a, 'rel') || ''), policy:linkPolicy(a) }));
+      else if (to && lc(to) !== '_self') openWindow(href, to, undefined, a, null, trusted);
       else goTo(href, false, a, trusted);
       return true;
     }
@@ -891,8 +891,7 @@ const formTo = (target, url, o, n, source, user, entries) => {
   if (to === '' || to === '_self') { K.navigateTarget(url,o,source,user,entries); return; }
   if (to === '_top' || to === '_parent') { if (!K.inFrame) K.navigateTarget(url,o,source,user,entries); else G.open(url, to); return; }
   if (to !== '_blank' && goNear(target, k => k.navigateTarget(url, o, source, user, entries), k => k.frameNamed(target, url, o, source, user, entries))) return;
-  if (url.startsWith('javascript:')) { G.open(url, target); return; }
-  $.post('open', JSON.stringify({ url, link: true, ...o, policy:linkPolicy(n), noopener: /\b(noopener|noreferrer)\b/.test($.attr(n, 'rel') || '') || (to === '_blank' && !/\bopener\b/.test($.attr(n, 'rel') || '')) }));
+  openWindow(url, target, undefined, n, o, user, entries);
 };
 K.requestSubmit = (form, btn, user = false) => {
   if (!$.connected(form) || form[SUBMITTING]) return;

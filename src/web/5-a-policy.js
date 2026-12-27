@@ -302,16 +302,24 @@ const policed = (o, cb) => {
   const kind = o.rule || REQUESTED[o.kind];
   if (!kind) return cb;
   const { by = null, checked, parsed, nonce, integrity } = o, more = { parsed, nonce, integrity };
-  if (o.outside) return r => { if (r.hops && r.hops.some(url => !outsideAllows(url, o.url))) cb({ error: 'net::ERR_BLOCKED_BY_CSP' }); else cb(r); };
+  // The host asks before it follows a redirect. What was loaded ahead of
+  // the element, or in one go, is only looked at when it is there.
+  let seen = 0;
+  const watched = (then, ok) => { then.follow = url => { seen++; return ok(url); }; return then; };
+  if (o.outside) return watched(r => { if (r.hops && r.hops.slice(seen).some(url => !outsideAllows(url, o.url))) cb({ error: 'net::ERR_BLOCKED_BY_CSP' }); else cb(r); }, url => outsideAllows(url, o.url));
   if (!checked && !mayLoad(kind, o.url, by, more)) return null;
   let first = true, refused = false;
-  return r => {
+  const ok = url => mayLoad(kind, url, by, { ...more, asked: o.url });
+  return watched(r => {
     if (refused) return;
-    if (first && r.hops && r.hops.some(url => !mayLoad(kind, url, by, { ...more, asked: o.url }))) { refused = true; cb({ error: 'net::ERR_BLOCKED_BY_CSP' }); return; }
+    if (first && r.hops && !r.hops.slice(seen).every(ok)) { refused = true; cb({ error: 'net::ERR_BLOCKED_BY_CSP' }); return; }
     if (r.status || r.opaque) first = false;
     cb(r);
-  };
+  }, ok);
 };
+// Loads that are under way, and what says if they may go where a redirect leads.
+const follows = new Map();
+const aheadFollows = o => { const kind = REQUESTED[o.kind]; return url => !kind || !policies.length || mayLoad(kind, url, null, { asked: o.url, silent: true, nonce: o.nonce || '', integrity: o.integrity || '', parsed: o.parsed }); };
 
 // What a module worker imports before it runs is up to the page that made it.
 let outside = null;

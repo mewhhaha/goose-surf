@@ -1801,6 +1801,8 @@ recursive fn cdp_evaluate(es: Es&, id: i64, p: Val) {
             add_prop(es, target, key, picks[i], PF_HIDDEN);
         }
     }
+    let strict = param(es, p, "allowUnsafeEvalBlockedByCSP");
+    es.eval_free = !(strict.k == VK_BOOL && strict.r == 0);
     // An object literal expression is tried as an expression first, as DevTools does.
     let st = es.strs[src];
     var k: i64 = 0;
@@ -1809,6 +1811,7 @@ recursive fn cdp_evaluate(es: Es&, id: i64, p: Val) {
         v, ok = eval_command(es, request, src, "(", ")");
         if !ok { v, ok = eval_command(es, request, src, "", ""); }
     } else { v, ok = eval_command(es, request, src, "", ""); }
+    es.eval_free = false;
     for i in keys.len {
         if keys[i] < 0 { continue; }
         let slot = own_prop(es, target, keys[i]);
@@ -1856,7 +1859,9 @@ recursive fn cdp_call_function(es: Es&, id: i64, p: Val) {
             el_push(es, arr, a);
         }
     }
+    es.eval_free = true;
     let v, ok = call_command(es, p, f, this, arr);
+    es.eval_free = false;
     reply_value(es, id, v, ok, param_true(es, p, "returnByValue"), param_true(es, p, "awaitPromise"), group, param_true(es, p, "generatePreview"));
 }
 recursive fn cdp_get_properties(es: Es&, id: i64, p: Val) {

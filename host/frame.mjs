@@ -547,9 +547,9 @@ export class Frame {
     }
   }
   // Runs after the answer to the call that asked for it has been sent.
-  #soon(f, source = this.engine) {
-    const { engine, base } = this;
-    source.owner.afterTurn(() => { if (!this.#closed && base === this.base && engine === this.engine) f(); });
+  #soon(f, by = this) {
+    const { engine, base } = by;
+    engine.owner.afterTurn(() => { if (!this.#closed && base === by.base && engine === by.engine) f(); });
   }
   async #answer(o) {
     const { engine } = this;
@@ -592,7 +592,7 @@ export class Frame {
     const response = data.kind === 'image' && data.url === this.url && this.#imageResponse;
     if (response) this.#imageResponse = null;
     tell(await this.page.network.loadForPage(this, data, {
-      response, allowCachedBody: true,
+      response, allowCachedBody: true, follow: url => this.hook('mayFollow', { id: data.id, url }),
       control: c => { controller = c; this.#streams.set(data.id, c); },
       part: tell,
     }));
@@ -678,7 +678,7 @@ export class Frame {
     if (type === 'navigate' && !this.#mayNavigate(other, !!data.userActivation)) return;
     if (type === 'navigate') this.#soon(() => {
       if (!other.#fragment(data.url, data.replace))
-        other.navigate(data.url, { ...this.askedBy(data), replace:data.replace || !other.base }).catch(() => {});
+        other.navigate(data.url, { ...this.askedBy(data), replace:data.replace || !other.base, method:data.method, body:data.body, contentType:data.contentType, form:data.form }).catch(() => {});
     });
     else if (type === 'reload') this.#soon(() => other.reload());
     else if (type === 'close') { if (other.page.opener && other.main) this.#soon(() => other.unloadTree().finally(() => this.page.browser.closePage(other.page))); }
@@ -734,7 +734,7 @@ export class Frame {
     else {
       const asked = this.askedBy({ from, policy });
       const go = () => child.navigate(url, { ...asked, replace: first || fromInitial || replace, object, method, body, contentType, form }).catch(() => {});
-      if (first || fromInitial) go(); else child.#soon(go, this.engine); // in turn with what the frame asked for itself
+      if (first || fromInitial) go(); else child.#soon(go, this); // in turn with what the frame asked for itself
     }
   }
   // Takes the history of the frame that this place had. True if that
@@ -756,6 +756,7 @@ export class Frame {
   load({ url, html, mime = 'text/html', keep, replace, uncommitted, referrer }) {
     this.#swapped?.('');
     this.#navigation++;
+    if (/^about:srcdoc/.test(url)) this.#srcdoc = html;
     this.page.emit('Page', 'Page.frameStartedLoading', { frameId: this.id });
     if (this.repeatsAncestor(url)) return this.#skipEmbedding(newId());
     // The empty document a frame starts with knows its parent. Another without
@@ -930,7 +931,7 @@ export class Frame {
       if (history !== null) csp = this.history[history]?.csp ?? [];
       else ({csp} = this.#held(initiator?.policies ?? [], required));
     }
-    if (u.protocol === 'about:') html = '';
+    if (u.protocol === 'about:') { if (history !== null && u.pathname === 'srcdoc') this.#srcdoc = html = this.history[history]?.html ?? ''; }
     else {
       this.navigationSource = source;
       const headers = contentType ? [['content-type', contentType]] : [];
@@ -1123,7 +1124,7 @@ export class Frame {
     else if (before && replace) step = before.step;
     else { this.page.tabHistory.push(this,id,false); step = id; }
     const sameOrigin = e => e && !e.initial && origin !== 'null' && e.origin === origin;
-    const current = {id, step, url, referrer, title:'', ...(this.policies.length && !/^https?:/.test(url) ? {csp:this.policies} : {}), doc:this.#doc, origin, initial:isBlank(url) && (!before || (this.#restored && !!before.initial))};
+    const current = {id, step, url, referrer, title:'', ...(this.policies.length && !/^https?:/.test(url) ? {csp:this.policies} : {}), ...(/^about:srcdoc/.test(url) ? {html:this.#srcdoc} : {}), doc:this.#doc, origin, initial:isBlank(url) && (!before || (this.#restored && !!before.initial))};
     if (sameOrigin(target)) {
       // A restored document owns the adjacent hash and pushState entries
       // made in its previous incarnation.
@@ -1162,6 +1163,7 @@ export class Frame {
     return csp.filter(p => !p.report && !p.meta).flatMap(p => p.text.split(/[;,]/)).map(d => /^\s*sandbox(?:\s+(.*))?$/is.exec(d)).filter(Boolean).reduce((s, m) => bothAllow(s, sandboxWords(m[1] ?? '')), this.flags);
   }
   #swapped = null;
+  #srcdoc = ''; // the text of a frame that has it in an attribute
   #handover = null;
   // Tells the document that another takes its place, and waits for it to take
   // the pictures of a view transition, if there is one between the two.
