@@ -202,8 +202,48 @@ passed 2,434 cases, including a timing-sensitive navigation test. See the latest
 [rendering](ROADMAP.md#rendering-and-javascript-after-alpha-2) and
 [editing results](ROADMAP.md#editing-ranges-and-selection).
 
-Start a persistent host with `./out/ks-serve --port 8787`. In your Playwright
-script, connect to the WebSocket URL it prints.
+With a [source build](#build-from-source), point your test tool at
+`out/ks-serve`. It starts and stops the browser for you. This was added
+after alpha 2.
+
+```js
+// playwright.config.js
+export default {
+  use: { launchOptions: { executablePath: '/path/to/goose-surf/out/ks-serve' } },
+};
+```
+
+For [Vitest browser mode](https://vitest.dev/guide/browser/), pass the same
+option to its Playwright provider.
+
+```js
+// vitest.config.js
+import { defineConfig } from 'vitest/config';
+import { playwright } from '@vitest/browser-playwright';
+
+export default defineConfig({
+  test: {
+    browser: {
+      enabled: true,
+      headless: true,
+      provider: playwright({
+        launchOptions: { executablePath: '/path/to/goose-surf/out/ks-serve' },
+      }),
+      instances: [{ browser: 'chromium' }],
+    },
+  },
+});
+```
+
+Use Istanbul for Vitest coverage. The V8 provider needs profiler commands
+that Goose Surf does not have yet. In Puppeteer, call
+`launch({ executablePath, pipe: true })`. See [launching from a test tool](docs/native.md#launching-from-a-test-tool)
+for the options that apply.
+
+#### Connect to a running browser
+
+Alpha 2 needs a persistent host. Start one with `./out/ks-serve --port 8787`.
+In your Playwright script, connect to the WebSocket URL it prints.
 
 ```js
 import { chromium } from 'playwright-core';

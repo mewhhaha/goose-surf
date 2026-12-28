@@ -312,12 +312,15 @@ K.reveal = (n, o, area) => {
     const x0 = vx + pad('left', w), x1 = vx + w - pad('right', w), y0 = vy + pad('top', h), y1 = vy + h - pad('bottom', h);
     // Focus brings what is out of sight to the middle. What shows in part is
     // completed up or down, but stays where it is sideways.
-    const offX = focus && (r[0] >= x1 || r[0] + r[2] <= x0), offY = focus && (r[1] >= y1 || r[1] + r[3] <= y0);
-    let dx = focus && !offX ? 0 : alignTo(offX ? 'center' : inline, r[0] - ml, r[0] + r[2] + mr, x0, x1);
-    let dy = alignTo(offY ? 'center' : block, r[1] - mt, r[1] + r[3] + mb, y0, y1);
-    if (area) {
+    // scrollIntoViewIfNeeded does the same, but completes it in both directions.
+    const seek = o.ifNeeded && !focus && o.block === 'center';
+    const offX = (focus || seek) && (r[0] >= x1 || r[0] + r[2] <= x0), offY = (focus || seek) && (r[1] >= y1 || r[1] + r[3] <= y0);
+    let dx = focus && !offX ? 0 : alignTo(offX ? 'center' : seek ? 'nearest' : inline, r[0] - ml, r[0] + r[2] + mr, x0, x1);
+    let dy = alignTo(offY ? 'center' : seek ? 'nearest' : block, r[1] - mt, r[1] + r[3] + mb, y0, y1);
+    if (area || seek) {
       const scale = G.devicePixelRatio || 1;
       dy = Math.round(dy * scale) / scale;
+      if (seek) dx = Math.round(dx * scale) / scale;
     }
     // A page that is zoomed in moves within what it shows first.
     if (pinched) {
