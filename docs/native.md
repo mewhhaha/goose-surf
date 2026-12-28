@@ -395,6 +395,7 @@ host, such as an array of 9 million objects. Large messages from different
 pages come in one at a time, and a page waits while its client is 64 MiB
 behind. When pages and clients still leave more than 2 GiB in the host,
 the one with the most traffic is closed. The others go on.
+The HTTP caches of all browser contexts share 96 MiB.
 These settings do not cap total page memory. Both hosts restart the
 60-second watchdog when the engine reports completion or a dialog is
 answered. Queuing another command leaves the current deadline intact.

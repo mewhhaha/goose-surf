@@ -13,6 +13,17 @@ import {fileURLToPath} from 'node:url';
 const {chromium} = createRequire(process.env.KITESURF_TEST_DEPS ? process.env.KITESURF_TEST_DEPS + '/' : new URL('../examples/', import.meta.url))('playwright-core');
 const native = process.env.KS_HOST;
 const server = createServer((req, res) => {
+  if (req.method === 'POST') {
+    let size = 0;
+    req.on('data', data => { size += data.length; });
+    req.on('end', () => res.end(String(size)));
+    return;
+  }
+  if (req.url.startsWith('/file')) {
+    res.setHeader('Cache-Control', 'max-age=600');
+    res.end(Buffer.alloc(8e6, 'file'));
+    return;
+  }
   res.setHeader('Content-Type', req.url === '/' ? 'text/html' : 'text/plain');
   res.end(req.url === '/' ? '<title>huge</title>' : Buffer.alloc(60e6, 'body'));
 });
@@ -32,6 +43,12 @@ try {
   await other.evaluate(() => { window.answer = 42; });
   const before = native ? memory() : 0;
 
+  // The host gives memory back within seconds.
+  async function settled(extra) {
+    const end = Date.now() + 15000;
+    while (memory() > before + extra && Date.now() < end) await new Promise(done => setTimeout(done, 250));
+    assert.ok(memory() <= before + extra, `the host keeps ${memory() | 0} MB, ${before | 0} MB before`);
+  }
   async function check(name, action, mayEnd = false) {
     const start = Date.now(), page = await context.newPage();
     await page.goto(url);
@@ -66,6 +83,27 @@ try {
   });
   await check('response body', async page => {
     assert.equal(await page.evaluate(() => fetch('/body').then(r => r.text()).then(t => t.length + t.slice(-4))), '60000000body');
+  });
+  await check('uploads', async page => {
+    const send = size => page.evaluate(size => fetch('/', {method: 'POST', body: new Uint8Array(size).fill(200)}).then(r => r.text()), size);
+    assert.equal(await send(14e6), '14000000');
+    assert.equal(await send(6e7), '60000000');
+  });
+  // Each context has a cache of its own, and all of them share one limit.
+  await check('many downloads', async () => {
+    const contexts = [];
+    for (let i = 0; i < 5; i++) {
+      contexts.push(await browser.newContext());
+      const page = await contexts[i].newPage();
+      await page.goto(url);
+      assert.equal(await page.evaluate(async () => {
+        let size = 0;
+        for (let i = 0; i < 12; i++) size += (await (await fetch('/file' + i)).arrayBuffer()).byteLength;
+        return size;
+      }), 96e6);
+    }
+    if (native) await settled(400);
+    await Promise.all(contexts.map(context => context.close()));
   });
   await check('history state', page => page.evaluate(() => {
     for (let i = 0; i < 6; i++) history.pushState('z'.repeat(3e7) + i, '', '#' + i);
@@ -112,9 +150,7 @@ try {
   });
 
   if (native) {
-    const end = Date.now() + 15000;
-    while (memory() > before + 100 && Date.now() < end) await new Promise(done => setTimeout(done, 250));
-    assert.ok(memory() <= before + 100, `the host keeps ${memory() | 0} MB, ${before | 0} MB before`);
+    await settled(100);
     console.log(`memory: ${before | 0} MB before, ${memory() | 0} MB after`);
   }
 } finally {

@@ -1939,8 +1939,8 @@ jobs:
         name: Check that a page's largest messages end only that page
         if: ${{ !cancelled() && steps.shell_setup.outcome == 'success' }}
         run: |
-          timeout 120s node test/huge-replies.mjs
-          KS_HOST=out/ks-serve timeout 120s node test/huge-replies.mjs
+          timeout 240s node test/huge-replies.mjs
+          KS_HOST=out/ks-serve timeout 240s node test/huge-replies.mjs
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:

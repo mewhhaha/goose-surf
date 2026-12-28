@@ -537,6 +537,7 @@ fn expr_cache_put_raw(json_str: const u8[:]) -> i64 {
     let slot = expr_cache_ring & (EXPR_CACHE_SLOTS - 1);
     expr_cache_ring += 1;
     pbuf_free(expr_cache[slot].buf);
+    if !pbuf_fits(expr_cache[slot].buf, json_str.len) { return 0; }
     pbuf_append(expr_cache[slot].buf, json_str);
     var seq = expr_cache_seq & 0x7FFFFFFF;
     expr_cache_seq += 1;
@@ -622,7 +623,7 @@ fn body_cache_put_ex(src0: const u8[:], mode: i64, pin: bool) -> i64 {
         }
         tries += 1;
     }
-    if body_cache_bytes + stored_len > BODY_CACHE_MAX_BYTES { return 0; }
+    if body_cache_bytes + stored_len > BODY_CACHE_MAX_BYTES || !pbuf_fits(body_cache[slot].buf, stored_len) { return 0; }
 
     if cmode == 2 { pbuf_append(body_cache[slot].buf, src); }
     else { pbuf_append(body_cache[slot].buf, encoded[..]); }
@@ -1476,6 +1477,7 @@ fn pace_page(client_idx: i64) {
 
 fn drop_page(idx: i64) {
     if !pages[idx].live { return; }
+    heap_kept = 0;
     unblock_page(idx);
     end_turn(idx);
     reply_taken(idx);
@@ -1504,7 +1506,6 @@ fn drop_page(idx: i64) {
 }
 
 fn page_ended(idx: i64) {
-    heap_kept = 0;
     let id = pages[idx].id;
     drop_page(idx);
     post_event(5, id, "");
