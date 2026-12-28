@@ -40,7 +40,7 @@ export const refererFor = (policy, from, target) => {
   let f;
   if (from === _lastRefFrom && _lastRefUrl) f = _lastRefUrl;
   else { f = new URL(from); _lastRefFrom = from; _lastRefUrl = f; }
-  const same = f.origin === target.origin, full = f.origin + f.pathname + f.search, down = f.protocol === 'https:' && target.protocol === 'http:';
+  const same = f.origin === target.origin, full = f.origin + f.pathname + (f.search || (/^[^#]*\?/.test(f.href) ? '?' : '')), down = f.protocol === 'https:' && target.protocol === 'http:';
   switch (policy) {
     case 'no-referrer': return null;
     case 'no-referrer-when-downgrade': return down ? null : full;

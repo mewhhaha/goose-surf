@@ -413,7 +413,7 @@ const focusShown = n => {
 const scrollFocusable = n => n !== document.documentElement && n !== document.body &&
   ((/auto|scroll/.test($.style(n, 'overflow-y')) && $.metrics(n)[5] > $.metrics(n)[1]) ||
    (/auto|scroll/.test($.style(n, 'overflow-x')) && $.metrics(n)[4] > $.metrics(n)[0]));
-const focusable = (n, allowScroll = false) => $.kind(n) === 1 && $.connected(n) && !$.disabled(n) && !blocked(n) && !$.locked(n, false) && (K.naturallyFocusable(n) || labelStop(n) || (isDialog(n) && (opened(n) || popShows(n))) || !Number.isNaN(parseInt($.attr(n, 'tabindex'))) || (allowScroll && scrollFocusable(n))) && focusShown(n) && $.style(n, 'visibility') === 'visible';
+const focusable = (n, allowScroll = false) => $.kind(n) === 1 && $.connected(n) && !$.disabled(n) && !blocked(n) && !$.locked(n, false) && (K.naturallyFocusable(n) || labelStop(n) || ($.ns(n) === 1 && $.name(n) === 'svg' && n === docOf(n).documentElement) || (isDialog(n) && (opened(n) || popShows(n))) || !Number.isNaN(parseInt($.attr(n, 'tabindex'))) || (allowScroll && scrollFocusable(n))) && focusShown(n) && $.style(n, 'visibility') === 'visible';
 const isEditable = n => ($.name(n) === 'input' && TYPED.includes(n.type)) || $.name(n) === 'textarea';
 const commitChange = n => { if (isEditable(n) && n[EDITED]) { syncControl(n, true); hide(n, EDITED, false); if (n.value !== n[FOCUSV]) { hide(n, FOCUSV, n.value); fireSimple(n, 'change', true); } } };
 const EDITED = $.symbol('edited by the user');
@@ -638,7 +638,7 @@ K.click = (target, ev, trusted, onLabel = false) => {
     if (ownSummary(target)) target.open = !target.open;
     return true;
   }
-  const path = [];
+  const path = trusted && $.kind(target) === 1 && $.name(target) === 'use' && $.ns(target) === 1 ? K.usedAt(target).filter(n => $.name(n) === 'a') : [];
   for (let n = $.kind(target) === 1 ? target : $.parent(target); n && $.kind(n) === 1; n = $.parent(n)) {
     if (n !== target && !ev.bubbles) break;
     if (ACTIVE_TAGS.has($.name(n)) || isPermissionTag($.name(n))) path.push(n);
@@ -2214,7 +2214,7 @@ const applyCapture = (id,p,end = false) => {
 const labeledBy = n => { const l = n && $.closest(n, 'label'); return l && $.ns(l) === 0 ? labelControl(l) : null; };
 const hover = (t, p) => {
   const inPicker = p?.[HIT_PICKER] || false;
-  if (over === t && overPicker !== inPicker) $.hover(t, inPicker, labeledBy(t));
+  if (over === t && (overPicker !== inPicker || t && $.name(t) === 'use')) $.hover(t, inPicker, labeledBy(t));
   overPicker = inPicker;
   // A removed target can be reinserted before the next layout. Keep the
   // old entry only if it still belongs to the last surviving ancestor.

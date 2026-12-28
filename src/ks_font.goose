@@ -394,17 +394,17 @@ const STRICT_ITALIC: i64 = 3;
 const NO_FACE: f64 = 1.0e18;
 // Puts the page's fonts of a family that are nearest to a weight and style on
 // es.links. Prefer stronger layers, then the last declaration within each.
-fn web_faces(es: Es&, family: i64, ask: FontAsk) {
+fn web_faces(es: Es&, family: i64, ask: FontAsk, realm: i64) {
     var cost = NO_FACE;
     for i in es.web_fonts.len {
         let w = es.web_fonts[i];
-        if w.live && w.priority >= 0 && w.family == family && w.realm == es.shown { cost = min(cost, web_cost(w, ask)); }
+        if w.live && w.priority >= 0 && w.family == family && w.realm == realm { cost = min(cost, web_cost(w, ask)); }
     }
     if cost >= NO_FACE { return; }
     let first = es.links.len;
     for k in es.web_fonts.len {
         let w = es.web_fonts[es.web_fonts.len - 1 - k];
-        if !w.live || w.priority < 0 || w.family != family || w.realm != es.shown || web_cost(w, ask) > cost { continue; }
+        if !w.live || w.priority < 0 || w.family != family || w.realm != realm || web_cost(w, ask) > cost { continue; }
         var face = -2 - (es.web_fonts.len - 1 - k); // one that's yet to be loaded
         if w.face >= 0 { face = web_face(es, es.web_fonts.len - 1 - k, ask); }
         let link = FaceLink { face: face, at: w.ranges_at, n: w.ranges_n, priority: w.priority };
@@ -662,6 +662,14 @@ fn face_of_list(es: Es&, list: i64, ask: FontAsk, kind: i64) -> i64 {
     var r: i64 = -1;
     let from = es.links.len;
     var i: i64 = 0;
+    var realm = es.shown;
+    if text.len > 0 && text[0] == 1 {
+        var doc: i64 = 0;
+        i = 1;
+        while i < text.len && text[i] != ';' { doc = doc * 10 + (text[i] as i64) - '0'; i += 1; }
+        i += 1;
+        realm = -2 - doc;
+    }
     // Families after the first of the system's own count too, if the page brings them.
     var ends = -1;
     var own = -1;
@@ -686,8 +694,8 @@ fn face_of_list(es: Es&, list: i64, ask: FontAsk, kind: i64) -> i64 {
             var brought = false;
             if !generic && es.web_fonts.len > 0 {
                 let name = atom(es, text[i..z]);
-                web_faces(es, name, ask);
-                for w in es.web_fonts { if w.family == name && w.realm == es.shown { brought = true; break; } }
+                web_faces(es, name, ask, realm);
+                for w in es.web_fonts { if w.family == name && w.realm == realm { brought = true; break; } }
             }
             if es.links.len > was { ends = es.links.len; }
             // One of the page's own takes the place of any other of its name.

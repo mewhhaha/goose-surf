@@ -1131,7 +1131,7 @@ fn gc_trace(es: Es&, request: Val, mark_text: bool = true) {
         nd_set_backend(es, i, 0);
     }
     if es.nodes.len > 0 { gc_node(es, es.doc); }
-    gc_node(es, es.focus); gc_node(es, es.hover); gc_node(es, es.pressed); gc_node(es, es.hover_also); gc_node(es, es.pressed_also);
+    gc_node(es, es.focus); gc_node(es, es.hover); gc_node(es, es.pressed); gc_node(es, es.hover_also); gc_node(es, es.pressed_also); for n in es.use_told { gc_node(es, n); } for n in es.use_roots { gc_node(es, n); }
     gc_node(es, es.focus_part); gc_node(es, es.hover_part); gc_node(es, es.press_part); gc_node(es, es.hit_part);
     // A script can detach an element that a paused parser still has open.
     // A finished parser's stacks are empty, and it must not keep its document.
@@ -1237,7 +1237,8 @@ fn gc_trace(es: Es&, request: Val, mark_text: bool = true) {
         if owner { if !es.realms[owner].marked { css_release_image(es, i); } }
     }
     for i in es.web_fonts.len {
-        if !es.realms[es.web_fonts[i].realm].marked { es.web_fonts[i].live = false; }
+        let realm = es.web_fonts[i].realm;
+        if realm >= 0 && !es.realms[realm].marked { es.web_fonts[i].live = false; }
     }
     for i in 1..es.realms.len {
         let r = es.realms[i];
@@ -1298,7 +1299,7 @@ fn gc_drain(es: Es&) {
             }
             gc_mark(es, d.wrap);
             gc_node(es, d.parent); gc_node(es, d.first); gc_node(es, d.next);
-            if d.ext >= 0 { let ex = es.node_ext[d.ext]; gc_node(es, ex.content); gc_node(es, ex.shadow); gc_node(es, ex.picker); gc_node(es, ex.parts); gc_node(es, ex.host); }
+            if d.ext >= 0 { let ex = es.node_ext[d.ext]; gc_node(es, ex.content); gc_node(es, ex.shadow); gc_node(es, ex.picker); gc_node(es, ex.parts); gc_node(es, ex.host); gc_node(es, ex.copy); }
             continue;
         }
         let id = es.gc_work[es.gc_work.len - 1];
@@ -2143,6 +2144,7 @@ fn gc_dom(es: Es&) {
                 else { f += 1; }
             }
         }
+        if es.nodes[i].kind == NK_DOCUMENT { for k in es.web_fonts.len { if es.web_fonts[k].realm == -2 - i { es.web_fonts[k].live = false; } } }
         es.nodes[i] = DNode { kind: 0, next: es.free_node as i32 };
         es.free_node = i;
         if d.sdirty != 0 { es.sd_full = true; }
@@ -2193,7 +2195,7 @@ fn gc_declarations(es: Es&) {
     for i in es.lazy_decls.len { if es.lazy_decls[i].d0 >= 0 { es.lazy_decls[i].d0 = es.gc_index[es.lazy_decls[i].d0] as i32; } }
     es.shared_styles.clear();
     es.shared_at.clear();
-    es.shared_rules.clear();
+    es.shared_rules.clear(); es.shared_hints.clear();
     es.sh_cache_gen += 1;
     es.inline_by_str.clear();
     es.inline_count = live.len / 2;

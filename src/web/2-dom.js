@@ -792,6 +792,7 @@ const DocumentOrShadow = {
     if (!$.isNode(this) || ($.kind(this) !== 9 && !isRoot(this))) illegal();
     need(2, arguments, "'elementFromPoint' on 'Document'");
     x = finiteArg(x, "'elementFromPoint' on 'Document'"); y = finiteArg(y, "'elementFromPoint' on 'Document'");
+    K.motionCheck();
     const e = viewless(this) ? null : K.hitTest(x, y);
     return e ? retarget(e, this) : null;
   },
@@ -799,6 +800,7 @@ const DocumentOrShadow = {
     if (!$.isNode(this) || ($.kind(this) !== 9 && !isRoot(this))) illegal();
     need(2, arguments, "'elementsFromPoint' on 'Document'");
     x = finiteArg(x, "'elementsFromPoint' on 'Document'"); y = finiteArg(y, "'elementsFromPoint' on 'Document'");
+    K.motionCheck();
     const out = [];
     if (viewless(this)) return out;
     for (const e of K.hitAll(x, y)) {
@@ -1449,6 +1451,8 @@ const attrChanged = (el, n, old, v, ns, own = false) => {
   if (observers.length) record('attributes', el, { name: n, ns, old });
   const t = $.name(el);
   if ((t === 'animate' || t === 'animateMotion' || t === 'animateTransform' || t === 'set') && $.ns(el) === 1 && $.connected(el)) svgMount(el);
+  if (t === 'style' && n === 'type' && !ns && $.ns(el) === 1 && $.connected(el)) K.style(el);
+  if (K.svgObject && t === 'svg' && !ns && (n === 'width' || n === 'height' || n === 'viewBox' || n === 'style') && el === document.documentElement) K.sendIntrinsic();
   if ((t === 'image' || t === 'feImage' || t === 'script') && $.ns(el) === 1) {
     const xlink = ns === NS[4] && n === 'href' || !ns && n === 'xlink:href';
     if ((!ns && n === 'href') || (xlink && !findAttrNS(el, null, 'href'))) {

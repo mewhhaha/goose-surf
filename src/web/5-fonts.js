@@ -442,6 +442,29 @@ const readFonts = (owner, text, base, preLowered = null) => {
   if (owner[RULED]) for (const f of owner[RULED]) removeFont(pageFonts(), f);
   hide(owner, RULED, null);
   if (!/@font-face/i.test(text)) return;
+  const all = fontRules(text, base, !!owner?.[K.SHEET_TAINTED], preLowered).map(([face, at]) => {
+    const f = face[FACE];
+    f.loaded = new Promise((yes, no) => { f.yes = yes; f.no = no; }); f.loaded.catch(() => {});
+    pageFonts()[FACE].list.add(face); f.sets.add(pageFonts());
+    f.rule = true;
+    if (f.sources.length) awaitFont(face, owner, at);
+    return face;
+  });
+  hide(owner, RULED, all);
+  if (all.length) ruledOwners.add(owner);
+};
+// The fonts that a picture brings along in its styles. It asks for no files.
+const drawingFonts = (doc, text) => {
+  for (const [face] of fontRules(text, 'about:blank', false)) {
+    const f = face[FACE];
+    for (const s of f.sources) {
+      const body = s.local ? null : dataOf(s.url)?.body;
+      if (body && $.addFont(letOut(body), ...fontFace(f), doc) !== null) break;
+    }
+  }
+};
+// The @font-face rules in a stylesheet, as [face, offset].
+const fontRules = (text, base, tainted, preLowered = null) => {
   const all = [];
   // Keep the native parser's offsets when skipping comments.
   const raw = preLowered !== null ? preLowered : lowered(text);
@@ -469,17 +492,12 @@ const readFonts = (owner, text, base, preLowered = null) => {
     if (d['font-width'] !== undefined) d['font-stretch'] = d['font-width'];
     for (const k in FONT_DESCRIPTORS) { const v = d['font-' + FONT_DESCRIPTORS[k][0]] ?? d[FONT_DESCRIPTORS[k][0]]; if (v !== undefined) o[k] = v; }
     const face = new FontFace(d['font-family'], new G.ArrayBuffer(0), o), f = face[FACE];
-    f.sources = fontSources(d.src, base, !!owner?.[K.SHEET_TAINTED]); f.status = 'unloaded'; f.loaded = new Promise((yes, no) => { f.yes = yes; f.no = no; }); f.loaded.catch(() => {});
-    pageFonts()[FACE].list.add(face); f.sets.add(pageFonts());
-    f.rule = true;
+    f.sources = fontSources(d.src, base, tainted); f.status = 'unloaded';
     // What a rule leaves out, a font file with axes decides.
     f.auto = (o.weight === undefined || lc(o.weight) === 'auto' ? 1 : 0) | (o.stretch === undefined || lc(o.stretch) === 'auto' ? 2 : 0) | (o.style === undefined || lc(o.style) === 'auto' ? 4 : 0);
-    all.push(face);
-    if (!f.sources.length) continue;
-    awaitFont(face, owner, m.index);
+    all.push([face, m.index]);
   }
-  hide(owner, RULED, all);
-  if (all.length) ruledOwners.add(owner);
+  return all;
 };
 // Puts together a stylesheet's text and what it imports.
 const RULES = /^@(?:media|supports|container|layer|scope|starting-style|(?:-webkit-)?keyframes|font-face|page|property|counter-style|font-feature-values|font-palette-values|view-transition|position-try|function)(?![-\w])/i;

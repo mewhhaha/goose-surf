@@ -414,6 +414,10 @@ struct DNodeExt {
     on: bool = false,    // is this part shown?
     after: bool = false, tabs: bool = false, // of a ::scroll-marker-group
     host: i32 = -1,      // for a shadow root fragment: its host element
+    copy: i32 = -1,      // for a <use>: the fragment with a copy of what it shows (ks_use.goose)
+    from: i32 = -1,      // for a node of such a copy: the node it is a copy of
+    use_at: i32 = -1,    // for a <use>: its place in es.use_nodes
+    said: i32 = -1,      // for a <use>: the file, in es.cssi, that it had its load or error event for
     slot_node: i32 = -1, // for a slottable child: manual <slot> element it is assigned to
     slot_start: i32 = 0, // for a manual <slot> element: start in es.slot_pool
     slot_len: i32 = 0,   // for a manual <slot> element: count in es.slot_pool
@@ -650,7 +654,7 @@ const MATH_COMPACT: i64 = 1;
 const MATH_LOW: i64 = 2;
 struct Style { node: i32, parent: i32, values: i32 = -1, vars: i32 = -1, plain_vars: i32 = -2, extra: i32 = -1, feat_owner: i32 = -1, combined: bool = false, kept_mask: u64 = 0, parts: bool = false, cols: bool = false, broken: bool = false, deep: bool = false, fabs: bool = false, was_inline: bool = false, own_color: bool = false, ruby_flow: bool = false, has_intrinsic: bool = false, has_own_kept: bool = false, dressed: i32 = 0, math_depth: i16 = 0, math_flags: u8 = 0 }
 struct MotionBase { style: i32 = -1, parent: i32 = -1, rule_gen: i32 = -1, imp_mask: u8 = 0, moving: bool = false, easing: bool = false }
-struct SharedStyle { tag: i32, inherited: i32, parent_feat: i32 = -1, start: i32, count: i32, inl: i64 = 0, template: Style }
+struct SharedStyle { hints_at: i32 = 0, hints_n: i32 = 0, tag: i32, inherited: i32, parent_feat: i32 = -1, start: i32, count: i32, inl: i64 = 0, template: Style }
 
 // Fonts and layout (ks_font, ks_layout).
 // OpenType BASE coordinates are signed 16-bit values. Zero is a
@@ -1111,6 +1115,8 @@ struct SnapState {
 struct Rect { x: f64, y: f64, w: f64, h: f64 }
 // The box an SVG transform goes by, found in a viewport of w by h.
 struct SvgBox { box: Rect = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, w: f64 = 0.0, h: f64 = 0.0, done: bool = false }
+// What #svgView() in an address says, or -1.
+struct SvgSpec { box: i64, fit: i64, form: i64 }
 struct SvgPan { x: f64, y: f64, scale: f64 }
 struct SvgContext { parent: i64, owner: i64, resource: i64, matrix: f64[6], bounds: Rect }
 // The bounds of what a box shows, empty at first.
@@ -1146,7 +1152,8 @@ struct FillMask { key: f64[31], at: i64, tag_at: i64 = -1 }
 // What the controls of an audio or video element show.
 struct MediaLook { time: f64 = 0.0, length: f64 = -1.0, flags: i64 = 0 }
 struct ImageSize { w: f64, h: f64, ratio: f64 = 0.0, flags: i64 = -1, failed: bool = false }
-struct CssImg { used: bool = true, filter: bool = false, affects_layout: bool = false, source: i32 = -1, next: i64 = -1, url: i64, doc: i64, how: i64 = 0, img: i64 = -1, node: i64 = -1, w: f64 = 0.0, h: f64 = 0.0, foreign: bool = false }
+const IMG_PLAIN: i64 = 0; const IMG_PART: i64 = 1; const IMG_USE: i64 = 2; const IMG_MASK: i64 = 3; const IMG_SERVER: i64 = 4; // what a file is asked for as: a picture, a filter in it, what a <use> shows, a mask or another picture its site must allow, a gradient or the like in it
+struct CssImg { used: bool = true, filter: i64 = 0, affects_layout: bool = false, source: i32 = -1, next: i64 = -1, url: i64, doc: i64, how: i64 = 0, img: i64 = -1, node: i64 = -1, w: f64 = 0.0, h: f64 = 0.0, foreign: bool = false }
 struct Anchored { owner: i64, axis: i64, by: f64 }
 // A box, for layout shifts: see ks_shown.goose. (x, y) is where it starts by
 // layout alone, (px, py) where that is seen.
@@ -1644,6 +1651,9 @@ root struct Es {
     jit_live_envs: i64 = -1, jit_live_env_vals: i64 = -1, jit_live_mapents: i64 = -1,
     jit_live_accessors: i64 = -1, jit_live_strs: i64 = -1,
     svg_boxes: dictionary<i64, SvgBox> = dictionary<i64, SvgBox> {}, svg_boxing: i64 = 0, // node * 2 + whether with strokes -> its box, while some are worked out
+    use_nodes: i32[>..] = [], use_told: i64[>..] = [], use_roots: i64[>..] = [], use_count: i64 = 0, hit_copy: i64 = -1,
+    use_files: dictionary<i64, i64> = dictionary<i64, i64> {}, use_base: dictionary<i64, i64> = dictionary<i64, i64> {}, use_moved: dictionary<i64, i64> = dictionary<i64, i64> {},
+    use_ver: i64 = 0, use_synced: i64 = -1, use_doc: i64 = -1, // counts changes that <use> elements may show, and what document's are up to date
     svg_using: dictionary<i64, i64> = dictionary<i64, i64> {}, // elements shown through <use> at the moment
     svg_motion: dictionary<i64, i64> = dictionary<i64, i64> {}, // node -> sampled x, y, dx, dy, startOffset, class, motion matrix, points, gradient transform, viewBox and filter values
     pseudo_prev: dictionary<i64,i64> = dictionary<i64,i64> {}, // previous values for generated boxes
@@ -1780,6 +1790,7 @@ root struct Es {
     named_roots: i64[>..] = [],    // tree root of each active named rule
     css_seq: i64 = 0,
     named_at: dictionary<i64, i64> = dictionary<i64, i64> {},    // strength of each active named rule
+    shared_hints: CssHint[>..] = [],
     hints: CssHint[>..] = [],      // presentational hints of the element being styled
     sel_ns: i64[>..] = [],      // the prefixes declared in the sheet being read, and their namespaces
     sel_anchor: i64 = -1, sel_ns_any: i64 = -1, sel_ns_open: bool = false,
@@ -1848,7 +1859,8 @@ root struct Es {
     generic_standard: i64 = 1, generic_cursive: i64 = 1, generic_fantasy: i64 = 1, generic_math: i64 = 1,
     generic_fixed: i64 = 2, generic_serif: i64 = 1, generic_sans: i64 = 0,
     face_of: dictionary<i64, i64> = dictionary<i64, i64> {}, // of a font-family list, weight and style
-    web_fonts: WebFont[>..] = [],
+    web_fonts: WebFont[>..] = [], // realm -2 - n: only for the picture whose document is n
+    font_doc: i64 = -1,           // the document of the picture whose styles are being made
     links: FaceLink[>..] = [],
     font_ranges: i64[>..] = [],
     shown_by: dictionary<i64, i64> = dictionary<i64, i64> {},
@@ -2080,10 +2092,12 @@ root struct Es {
     font_palettes: FontPalette[>..] = [], palette_colors: PaletteColor[>..] = [], layer_colors: dictionary<i64, i64> = dictionary<i64, i64> {},
     feat_of: dictionary<i64, i64> = dictionary<i64, i64> {}, feat_faces: dictionary<i64, i64> = dictionary<i64, i64> {}, caps_st: dictionary<i64, i64> = dictionary<i64, i64> {},
     group_caption_styles: dictionary<i64, i64> = dictionary<i64, i64> {},
-    svg_lent: i64[>..] = [], line_blank: bool = false, svg_w: f64 = 0.0, svg_h: f64 = 0.0, schars: SChar[>..] = [], slist: f64[>..] = [], sspans: i64[>..] = [], svg_sp: bool = false, svg_names: i64[>..] = [],
+    clip_in: i64[10] = [0; 10], // the clipPaths being worked out, by depth
+    line_blank: bool = false, svg_w: f64 = 0.0, svg_h: f64 = 0.0, schars: SChar[>..] = [], slist: f64[>..] = [], sspans: i64[>..] = [], svg_sp: bool = false, svg_names: i64[>..] = [],
     node_svg: dictionary<i64, i64> = dictionary<i64, i64> {}, // the SVG an <img> shows
     node_svg_frag: dictionary<i64, i64> = dictionary<i64, i64> {},
     svg_view_node: i64 = -1,
+    svg_specs: SvgSpec[>..] = [], svg_spec_of: dictionary<i64, i64> = dictionary<i64, i64> {}, // views spelled out in addresses
     svg_target: i64 = -1,                                     // what `:target` is in the SVG image being drawn
     svg_looks: dictionary<i64, i64> = dictionary<i64, i64> {}, // SVG images styled for a target or another colour scheme
     border_shaped: bool = false, // has any style had a border-shape?
@@ -4968,6 +4982,10 @@ fn nd_backend(es: const Es&, n: i64) -> i64 { let x = es.nodes[n].ext; if x < 0 
 fn nd_content(es: const Es&, n: i64) -> i64 { let x = es.nodes[n].ext; if x < 0 { return -1; } return es.node_ext[x].content; }
 fn nd_shadow(es: const Es&, n: i64) -> i64 { let x = es.nodes[n].ext; if x < 0 { return -1; } return es.node_ext[x].shadow; }
 fn nd_picker(es: const Es&, n: i64) -> i64 { let x = es.nodes[n].ext; if x < 0 { return -1; } return es.node_ext[x].picker; }
+fn nd_copy(es: const Es&, n: i64) -> i64 { let x = es.nodes[n].ext; if x < 0 { return -1; } return es.node_ext[x].copy; }
+fn nd_from(es: const Es&, n: i64) -> i64 { let x = es.nodes[n].ext; if x < 0 { return -1; } return es.node_ext[x].from; }
+fn nd_use_at(es: const Es&, n: i64) -> i64 { let x = es.nodes[n].ext; if x < 0 { return -1; } return es.node_ext[x].use_at; }
+fn nd_said(es: const Es&, n: i64) -> i64 { let x = es.nodes[n].ext; if x < 0 { return -1; } return es.node_ext[x].said; }
 fn nd_host(es: const Es&, n: i64) -> i64 { let x = es.nodes[n].ext; if x < 0 { return -1; } return es.node_ext[x].host; }
 fn nd_slot_node(es: const Es&, n: i64) -> i64 { let x = es.nodes[n].ext; if x < 0 { return -1; } return es.node_ext[x].slot_node; }
 fn nd_slot_start(es: const Es&, n: i64) -> i64 { let x = es.nodes[n].ext; if x < 0 { return 0; } return es.node_ext[x].slot_start; }
@@ -4989,6 +5007,10 @@ fn nd_sy(es: const Es&, n: i64) -> f64 { let x = es.nodes[n].ext; if x < 0 || es
 fn nd_set_backend(es: Es&, n: i64, v: i64) { if v == 0 && es.nodes[n].ext < 0 { return; } let at = nd_ext_at(es, n); es.node_ext[at].backend = v as! u32; }
 fn nd_set_content(es: Es&, n: i64, v: i64) { if v < 0 && es.nodes[n].ext < 0 { return; } let at = nd_ext_at(es, n); es.node_ext[at].content = v as i32; }
 fn nd_set_shadow(es: Es&, n: i64, v: i64) { if v < 0 && es.nodes[n].ext < 0 { return; } let at = nd_ext_at(es, n); es.node_ext[at].shadow = v as i32; }
+fn nd_set_copy(es: Es&, n: i64, v: i64) { let at = nd_ext_at(es, n); es.node_ext[at].copy = v as i32; }
+fn nd_set_from(es: Es&, n: i64, v: i64) { let at = nd_ext_at(es, n); es.node_ext[at].from = v as i32; }
+fn nd_set_use_at(es: Es&, n: i64, v: i64) { let at = nd_ext_at(es, n); es.node_ext[at].use_at = v as i32; }
+fn nd_set_said(es: Es&, n: i64, v: i64) { if v < 0 && es.nodes[n].ext < 0 { return; } let at = nd_ext_at(es, n); es.node_ext[at].said = v as i32; }
 fn nd_set_host(es: Es&, n: i64, v: i64) { if v < 0 && es.nodes[n].ext < 0 { return; } let at = nd_ext_at(es, n); es.node_ext[at].host = v as i32; }
 fn nd_set_slot_node(es: Es&, n: i64, v: i64) { if v < 0 && es.nodes[n].ext < 0 { return; } let at = nd_ext_at(es, n); es.node_ext[at].slot_node = v as i32; }
 fn nd_set_slot_span(es: Es&, n: i64, s0: i64, sn: i64) { let x = nd_ext_at(es, n); es.node_ext[x].slot_start = s0 as i32; es.node_ext[x].slot_len = sn as i32; }

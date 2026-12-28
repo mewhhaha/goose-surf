@@ -1143,7 +1143,7 @@ const computedPaint = (el, pe, prop, text) => {
   if ((prop === 'filter' || prop === 'backdrop-filter') && /drop-shadow\(|\([^()]*\(|\d(?!deg|px)[a-z]+/i.test(text) && !/url\(/i.test(text))
     return withShadowColor(el, pe, COMPUTED.computeFor(el, pe, prop, text) || text);
   if (text && (prop === 'color' || prop.endsWith('-color') || prop === 'fill' || prop === 'stroke') &&
-      (/^[a-z]+$/i.test(text) || prop === 'scrollbar-color' && /(?:^| )[a-z]+(?: |$)/i.test(text) || /^(?:currentcolor|color-mix\(|(?:color|rgba?|hsla?|hwb|lch|lab|oklch|oklab)\(from\s)/i.test(text)))
+      (/^[a-z]+$/i.test(text) || prop === 'scrollbar-color' && /(?:^| )[a-z]+(?: |$)/i.test(text) || /^(?:#|currentcolor|color-mix\(|(?:color|rgba?|hsla?|hwb|lch|lab|oklch|oklab)\(from\s)/i.test(text)))
     return COMPUTED.computeFor(el, pe, prop, text) || text;
   // Whatever still depends on a font or the view was kept as text.
   if (/\d(?:r?(?:em|ex|ch|cap|ic|lh)|[sld]?v(?:h|w|min|max|b|i))\b/i.test(text)) {
@@ -1218,7 +1218,7 @@ const shadowPlan = (k, from, to) => {
     return result;
   };
 };
-const NONNEG_PROP = /^(?:text-size-adjust|(?:min-|max-)?(?:width|height|inline-size|block-size)|padding-[a-z-]+|border-(?:top|right|bottom|left)-width|border-.*-radius|border-image-(?:width|outset|slice)|mask-border-(?:width|outset|slice)|row-gap|column-gap|outline-width|column-width|column-height|flex-basis|flex-grow|flex-shrink|interest-delay-(?:start|end)|font-size|font-size-adjust|font-width|line-height|tab-size|border-spacing)$/;
+const NONNEG_PROP = /^(?:text-size-adjust|(?:min-|max-)?(?:width|height|inline-size|block-size)|padding-[a-z-]+|border-(?:top|right|bottom|left)-width|border-.*-radius|border-image-(?:width|outset|slice)|mask-border-(?:width|outset|slice)|row-gap|column-gap|outline-width|column-width|column-height|flex-basis|flex-grow|flex-shrink|interest-delay-(?:start|end)|font-size|font-size-adjust|font-width|line-height|tab-size|border-spacing|stroke-width|stroke-dasharray)$/;
 const box4Expand = parts => {
   const [a, b = a, c = a, d = b] = parts;
   return [a, b, c, d];
@@ -1558,6 +1558,17 @@ const mixed = (prop, a, b, p) => {
       }
     }
     return `rect(${out.join(', ')})`;
+  }
+  if (prop === 'stroke-dasharray') {
+    const x = a.split(/[\s,]+/).filter(Boolean), y = b.split(/[\s,]+/).filter(Boolean), n = x.length * y.length / gcdInt(x.length, y.length);
+    if (!(n < 10000)) return null;
+    const out = [];
+    for (let i = 0; i < n; i++) {
+      const m = mixUnitToken(x[i % x.length], y[i % y.length], p, true);
+      if (m === null) return null;
+      out.push(m);
+    }
+    return out.join(', ');
   }
   if (repeatedList.test(prop)) {
     return mixRepeatableList(prop, a, b, p, prop.endsWith('-size'));

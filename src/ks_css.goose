@@ -5293,6 +5293,7 @@ fn page_schemes(es: Es&) -> i64 {
 fn style_all(es: Es&) {
     let prev_style_ver = es.style_ver;
     es.style_ver = es.dom_ver;
+    if es.use_nodes.len > 0 { uses_sync(es, es.doc); }
     // Image IDs stay stable for outstanding callbacks. Periodically
     // rediscover URLs in a full cascade, including pseudo elements and
     // SVG images. Partial walks alone cannot prove a resource is unused.
@@ -5369,6 +5370,8 @@ fn style_all(es: Es&) {
     if es.has_math { css_activate(es, es.ua_math, 0, -1); }
     if es.doc_quirks && es.ua_quirks >= 0 { css_activate(es, es.ua_quirks, 0, -1); }
     css_collect(es, es.doc);
+    // What a <use> shows of another file has the styles of that file.
+    for root in es.use_roots { css_collect(es, root); }
     if es.adopted >= 0 { let sh = css_sheet(es, es.adopted, es.doc); css_activate(es, sh, 1, es.doc); }
     if recycle {
         // Leave headroom for large documents with many live sheets.
@@ -5430,6 +5433,7 @@ fn style_all(es: Es&) {
     es.shared_at.clear();
     es.shared_styles.clear();
     es.shared_rules.clear();
+    es.shared_hints.clear();
     es.sh_cache_gen += 1;
     es.styles.clear();
     es.style_ext.clear();
@@ -6727,6 +6731,7 @@ fn style_partial(es: Es&, layout_synced: bool) {
                         if nd_shadow(es, up) >= 0 { targeted = false; break; }
                         up = es.nodes[up].parent;
                     }
+                    if !in_doc && nd_from(es, nd) >= 0 { targeted = false; }
                     if !targeted { break; }
                     if !in_doc { continue; }
                 }
@@ -6990,6 +6995,15 @@ fn style_motion_fast(es: Es&, c: i64) -> bool {
     }
     return true;
 }
+// Styles the copy that a <use> shows: all of it, or what changed.
+recursive fn copy_styles(es: Es&, n: i64, whole: bool, forced: bool) {
+    let tree = nd_copy(es, n);
+    if tree < 0 { return; }
+    let was = cur_style_root;
+    if was >= 0 { cur_style_root = tree; }
+    if whole { style_tree_sig(es, tree, 0); } else { style_walk(es, tree, forced); }
+    cur_style_root = was;
+}
 recursive fn style_branch(es: Es&, c: i64, forced: bool) {
     let orig_dirty = es.nodes[c].sdirty;
     let f = forced || orig_dirty != 0 || es.nodes[c].style < 0;
@@ -7108,6 +7122,7 @@ recursive fn style_branch(es: Es&, c: i64, forced: bool) {
         style_walk(es, csh, recurse_forced);
         cur_style_root = prev_root;
     }
+    if es.nodes[c].name == A_USE { copy_styles(es, c, false, recurse_forced); }
     if es.nodes[c].first >= 0 { style_walk(es, c, recurse_forced); }
 }
 struct PsigSlot { gen: i32 = 0, psig: i32 = 0, tag: i32 = 0, cls: i32 = 0, vals: i32 = 0, vars: i32 = 0, sig: i32 = 0 }
@@ -7300,6 +7315,7 @@ recursive fn style_tree_sig(es: Es&, n: i64, parent_sig: i64) {
                 style_tree_sig(es, csh, 0);
                 cur_style_root = prev_root;
             }
+            if es.nodes[c].name == A_USE { copy_styles(es, c, true, true); }
             let f = es.nodes[c].first;
             if f >= 0 && (es.nodes[f].kind == NK_ELEMENT || es.nodes[f].next >= 0) {
                 var csig: i64 = 0;
@@ -7915,7 +7931,8 @@ fn pseudo_content_rule_matches(es: Es&, n: i64, part: i64) -> bool {
     let pe = if part == 1 { W_BEFORE } else { W_AFTER };
     let cnt = if part == 1 { es.pe_b_c_act.len } else { es.pe_a_c_act.len };
     if cnt == 0 { return false; }
-    let root = if cur_style_root >= 0 { cur_style_root } else { node_root(es, n) };
+    let tree = if cur_style_root >= 0 { cur_style_root } else { node_root(es, n) };
+    let root = rule_tree(es, tree);
     let host = nd_shadow(es, n);
     let np = es.nodes[n].parent;
     let slot = if np >= 0 && es.nodes[np].kind == NK_ELEMENT && nd_shadow(es, np) >= 0 { slot_of(es, n) } else { -1 };
@@ -7958,7 +7975,7 @@ fn pseudo_content_rule_matches(es: Es&, n: i64, part: i64) -> bool {
             if scope_steps(es, n, r.sel, r.scope, ar.root, seen_as, ar.root >= 0 && ar.root == host && !slotted) < 0 { continue; }
             as_host = true;
         }
-        let match_scope = if is_part { ar.root as i64 } else { root };
+        let match_scope = if is_part { ar.root as i64 } else { tree };
         if as_host || sel_complex(es, n, r.sel, 0, match_scope) {
             if r.cont >= 0 {
                 if es.sh_track_impure { es.sh_impure_hit = true; }
@@ -8603,7 +8620,8 @@ fn css_match_collect(es: Es&, n: i64, pe: i64) {
         }
     }
     if es.rule_cand.len == 0 { return; }
-    let root = if cur_style_root >= 0 { cur_style_root } else { node_root(es, n) };
+    let tree = if cur_style_root >= 0 { cur_style_root } else { node_root(es, n) };
+    let root = rule_tree(es, tree);
     let host = nd_shadow(es, n);
     let np = es.nodes[n].parent;
     let slot = if np >= 0 && es.nodes[np].kind == NK_ELEMENT && nd_shadow(es, np) >= 0 { slot_of(es, n) } else { -1 };
@@ -8692,7 +8710,7 @@ fn css_match_collect(es: Es&, n: i64, pe: i64) {
             if steps < 0 { continue; }
             as_host = true;
         }
-        let match_scope = if part { ar.root as i64 } else { root };
+        let match_scope = if part { ar.root as i64 } else { tree };
         if as_host || sel_complex(es, n, r.sel, 0, match_scope) {
             if r.cont >= 0 {
                 if es.sh_track_impure { es.sh_impure_hit = true; }
@@ -8748,11 +8766,13 @@ fn style_element(es: Es&, n: i64) {
 // keys and any inline declaration span before reusing a row.
 fn shared_key(es: const Es&, n: i64, parent: i64, inl: i64) -> i64 {
     if es.motion_values.len > 0 && motion_destination(es, parent) >= 0 { return -1; }
-    if parent < 0 || es.cvd_on || es.hints.len > 0 || es.nodes[n].ns != 0 || es.scopes.len > es.ua_scopes ||
+    if parent < 0 || es.cvd_on || (if es.nodes[n].ns == 1 { es.svg_motion.count > 0 || es.hints.len > 16 } else { es.hints.len > 0 || es.nodes[n].ns != 0 }) || es.scopes.len > es.ua_scopes ||
         es.styles[parent].math_depth != 0 || es.styles[parent].math_flags != 0 || es.tops.len > 0 || es.forced_pseudo.count > 0 || (es.css_over.count > 0 && es.css_over.contains(n)) || es.mlist.len > 64 { return -1; }
     for r in es.mroots { if r >= 0 && r != es.doc { return -1; } }
     for h in es.mhosts { if h >= 0 { return -1; } }
     var key: i64 = (((es.styles[parent].values as i64) + 1) * 31 + (es.nodes[n].name as i64)) & 0x7FFFFFFF;
+    // What the attributes of a drawing say about its look.
+    for h in es.hints { key = (key * 257 + (h.prop + h.name) * 31 + h.v.s as i64 + (h.v.a * 64.0) as! i64) & 0x7FFFFFFF; }
     let pf = es.styles[parent].feat_owner as i64;
     if pf >= 0 { key = (key * 31 + pf + 1) & 0x7FFFFFFF; }
     if inl != 0 { key = (key * 131 + (inl >> 16) * 17 + (inl & 65535)) & 0x7FFFFFFF; }
@@ -8779,7 +8799,11 @@ fn shared_find(es: const Es&, key: i64, n: i64, parent: i64, inl: i64) -> i64 {
     }
     if slot < 0 { return -1; }
     let x = es.shared_styles[slot];
-    if x.tag != es.nodes[n].name || x.inherited != es.styles[parent].values || x.parent_feat != es.styles[parent].feat_owner || x.inl != inl || x.count != es.mlist.len { return -1; }
+    if x.hints_n != es.hints.len || x.tag != es.nodes[n].name || x.inherited != es.styles[parent].values || x.parent_feat != es.styles[parent].feat_owner || x.inl != inl || x.count != es.mlist.len { return -1; }
+    for i in es.hints.len {
+        let a = es.shared_hints[x.hints_at + i]; let b = es.hints[i];
+        if a.prop != b.prop || a.name != b.name || a.flow != b.flow || a.v.k != b.v.k || a.v.s != b.v.s || a.v.a != b.v.a || a.v.b != b.v.b || a.v.source != b.v.source { return -1; }
+    }
     for i in x.count {
         if es.shared_rules[x.start + 2 * i] != es.mlist[i] || es.shared_rules[x.start + 2 * i + 1] != es.mkeys[i] { return -1; }
     }
@@ -8797,9 +8821,10 @@ fn shared_save(es: Es&, key: i64, st: i64, inl: i64) {
     sh_cgen[bi] = es.sh_cache_gen;
     sh_ckey[bi] = key;
     sh_cslot[bi] = slot;
-    es.shared_styles.push(SharedStyle { tag: es.nodes[s.node].name, inherited: es.styles[s.parent].values,
+    es.shared_styles.push(SharedStyle { hints_at: es.shared_hints.len as i32, hints_n: es.hints.len as i32, tag: es.nodes[s.node].name, inherited: es.styles[s.parent].values,
         parent_feat: es.styles[s.parent].feat_owner, start: es.shared_rules.len as i32, count: es.mlist.len as i32, inl: inl, template: s });
     for i in es.mlist.len { es.shared_rules.push(es.mlist[i]); es.shared_rules.push(es.mkeys[i]); }
+    for i in es.hints.len { let h = es.hints[i]; es.shared_hints.push(h); }
 }
 // Element n's style, inheriting from style `parent`.
 // Include @starting-style rules in the normal specificity/layer sort for
@@ -9226,6 +9251,16 @@ fn style_moved(es: Es&, st: i64, n: i64) {
 }
 // Note what moves on element n: its animations, what changed under a
 // transition; then put the values of running animations over its style.
+// What moves on an element says this. A copy in a <use> without animations of
+// its own follows those that SVG elements give the original.
+fn motion_over(es: Es&, key: i64) -> i64 {
+    let own = dict_or(es.css_over, key, -1);
+    if own >= 0 || es.svg_motion.count == 0 || key < 0 || key >= es.nodes.len { return own; }
+    let from = nd_from(es, key);
+    let lists = if from >= 0 { es.svg_motion.get(from) } else { null };
+    if lists { let v = el_get(es, lists, 12); if v.k == VK_STR { return v.r; } }
+    return -1;
+}
 fn style_motion(es: Es&, st: i64, n: i64, inl: i64, key: i64, starting: i64) {
     // Relative keyframes follow the cascade for this element. Report a
     // target at most once until the page asks for its next motion update.
@@ -9279,7 +9314,7 @@ fn style_motion(es: Es&, st: i64, n: i64, inl: i64, key: i64, starting: i64) {
         }
     }
     var slot = dict_or(es.css_slot, key, -1);
-    let over = dict_or(es.css_over, key, -1);
+    let over = motion_over(es, key);
     // A transition with a zero *new* duration can still be running.
     // Report changes to its destination until the last overlay is gone.
     // Otherwise an interrupted sample becomes the next before-change style.
@@ -9535,7 +9570,7 @@ fn style_values(es: Es&, n: i64, text: i64, part: i64) -> i64 {
     es.rand_pe = if pe >= 0 { pe } else { 0 };
     // Functions are those of the tree with the keyframes.
     let said_by = sv(es, st, X_ANIMATION_NAME);
-    es.fn_scope = if said_by.k == CV_STR && said_by.a > 0.0 { said_by.a as! i64 - 1 } else { node_root(es, n) };
+    es.fn_scope = if said_by.k == CV_STR && said_by.a > 0.0 { said_by.a as! i64 - 1 } else { rule_root(es, n) };
     for i in saved_vars..es.cvars.len { css_var_resolve(es, i, head); }
     for i in m..es.decls.len {
         let d = es.decls[i];
@@ -9801,14 +9836,35 @@ fn style_hints(es: Es&, n: i64) {
     }
     if ns == 1 { svg_hints(es, n); }
     if nm != A_SVG || svg_nested_viewport(es, n) { return; }
+    // A drawing that is the whole document fills its window without them.
+    let up = es.nodes[n].parent;
+    let alone = up >= 0 && es.nodes[up].kind == NK_DOCUMENT;
+    if ns == 1 {
+        if alone && !svg_says_length(es, n, A_WIDTH) { style_hint(es, X_WIDTH, CVal { k: CV_LEN, b: 100.0 }); }
+        if alone && !svg_says_length(es, n, A_HEIGHT) { style_hint(es, X_HEIGHT, CVal { k: CV_LEN, b: 100.0 }); }
+        svg_hint(es, n, A_WIDTH);
+        svg_hint(es, n, A_HEIGHT);
+        return;
+    }
     style_hint_len(es, n, A_WIDTH, X_WIDTH);
     style_hint_len(es, n, A_HEIGHT, X_HEIGHT);
+}
+// Is an attribute a length, as far as its first token tells?
+fn svg_says_length(es: Es&, n: i64, name: i64) -> bool {
+    let a = attr_get(es, n, name);
+    if a < 0 { return false; }
+    let mark = es.vt.len;
+    let s = es.strs[a];
+    css_tokens(es, s.start, s.start + s.len);
+    let said = es.vt.len > mark && (es.vt[mark].t == VT_FUNC || (es.vt[mark].t == VT_NUM || es.vt[mark].t == VT_DIM) && es.vt[mark].a >= 0.0);
+    es.vt.resize(mark);
+    return said;
 }
 // The attributes of SVG that are properties too.
 const SVG_PROPS = "fill stroke stroke-width fill-opacity stroke-opacity fill-rule clip-rule stroke-linecap stroke-linejoin stroke-miterlimit stroke-dasharray stroke-dashoffset stop-color stop-opacity text-anchor opacity visibility display text-overflow color font-size font-family font-weight font-style clip clip-path mask filter letter-spacing overflow pointer-events cursor mask-type dominant-baseline alignment-baseline baseline-shift paint-order text-decoration word-spacing direction unicode-bidi font-variant font-stretch font-size-adjust writing-mode image-rendering shape-rendering text-rendering color-interpolation color-interpolation-filters flood-color flood-opacity lighting-color marker-start marker-mid marker-end vector-effect transform-origin";
 fn svg_nested_viewport(es: Es&, n: i64) -> bool {
     let p = es.nodes[n].parent;
-    return p >= 0 && es.nodes[p].kind == NK_ELEMENT && es.nodes[p].ns == 1 && !svg_is(es, p, "foreignObject");
+    return nd_from(es, n) >= 0 || p >= 0 && es.nodes[p].kind == NK_ELEMENT && es.nodes[p].ns == 1 && !svg_is(es, p, "foreignObject");
 }
 // Which of an SVG element's attributes are its geometry.
 fn svg_geometry(es: Es&, n: i64) -> const u8[:] {
@@ -9839,10 +9895,16 @@ fn svg_hint(es: Es&, n: i64, name: i64) {
         style_hint(es, id, cv_px(0.0));
         return;
     }
-    // A negative radius is an invalid presentation attribute. Leave
+    // A place is never a word, whatever the property would take.
+    if es.vt.len > mark && es.vt[mark].t == VT_IDENT && (str_eq_ascii(es, name, "x") || str_eq_ascii(es, name, "y") ||
+        str_eq_ascii(es, name, "cx") || str_eq_ascii(es, name, "cy") || str_eq_ascii(es, name, "r")) {
+        es.vt.resize(mark);
+        return;
+    }
+    // A negative size or radius is an invalid presentation attribute. Leave
     // the initial auto value so the other radius can supply it.
     if es.vt.len == mark + 1 && (es.vt[mark].t == VT_NUM || es.vt[mark].t == VT_DIM) &&
-        es.vt[mark].a < 0.0 && (str_eq_ascii(es, name, "r") || str_eq_ascii(es, name, "rx") || str_eq_ascii(es, name, "ry")) {
+        es.vt[mark].a < 0.0 && (id == X_WIDTH || id == X_HEIGHT || str_eq_ascii(es, name, "r") || str_eq_ascii(es, name, "rx") || str_eq_ascii(es, name, "ry")) {
         es.vt.resize(mark);
         return;
     }
@@ -9880,7 +9942,12 @@ fn svg_number(es: const Es&, start: i64, hi: i64) -> f64, i64 {
     if es.units[i] as i64 == '-' || es.units[i] as i64 == '+' { i += 1; }
     var digits: i64 = 0;
     while i < hi && is_digit_unit(es.units[i] as i64) { i += 1; digits += 1; }
-    if i < hi && es.units[i] as i64 == '.' { i += 1; while i < hi && is_digit_unit(es.units[i] as i64) { i += 1; digits += 1; } }
+    if i < hi && es.units[i] as i64 == '.' {
+        // A point needs a digit after it.
+        if i + 1 >= hi || !is_digit_unit(es.units[i + 1] as i64) { return 0.0, start; }
+        i += 1;
+        while i < hi && is_digit_unit(es.units[i] as i64) { i += 1; digits += 1; }
+    }
     if digits == 0 { return 0.0, start; }
     if i < hi && (es.units[i] as i64 | 32) == 'e' {
         var e = i + 1;
@@ -9964,7 +10031,8 @@ fn svg_hints(es: Es&, n: i64) {
     // Inside an SVG viewport the default origin is its top left. An
     // authored center (including 50% 50%) still uses the viewport center.
     let parent = es.nodes[n].parent;
-    if parent >= 0 && es.nodes[parent].ns == 1 && !str_eq_ascii(es, es.nodes[parent].name, "foreignObject") {
+    // The shapes a <use> shows have no parent, but only an <svg> goes by that.
+    if nd_from(es, n) >= 0 && (!svg_is(es, n, "svg") || es.nodes[parent].kind != NK_FRAGMENT) || parent >= 0 && es.nodes[parent].ns == 1 && !str_eq_ascii(es, es.nodes[parent].name, "foreignObject") {
         style_hint(es, X_TRANSFORM_ORIGIN, CVal { k: CV_STR, s: atom(es, "0 0") as i32 });
     }
     if es.nodes[n].attr < 0 { return; }
@@ -9996,7 +10064,7 @@ fn svg_hints(es: Es&, n: i64) {
     if (es.nodes[n].state & NS_DOM_IMAGE) == 0 && (svg_is(es, n, "image") || svg_is(es, n, "feImage")) {
         var a = attr_get(es, n, atom(es, "href"));
         if a < 0 { a = attr_get(es, n, atom(es, "xlink:href")); }
-        if a >= 0 { let s = es.strs[a]; css_img(es, s.start, s.start + s.len); }
+        if a >= 0 { let s = es.strs[a]; css_img(es, s.start, s.start + s.len, dict_or(es.use_base, rule_root(es, n), -1)); }
     }
 }
 fn style_hint_len(es: Es&, n: i64, at: i64, prop: i64) {
@@ -10183,12 +10251,18 @@ fn style_hinted(es: Es&, st: i64, pass: i64) {
             if pass == 0 { continue; }
             if !substitution_pass(es, h.name, pass) { continue; }
             es.sub_node = es.styles[st].node;
-            es.fn_scope = node_root(es, es.styles[st].node);
+            es.fn_scope = rule_root(es, es.styles[st].node);
             let text = css_subst_decl(es, CssDecl { prop: -3, name: h.name as i32, v: h.v, imp: false }, es.styles[st].vars);
             let m = es.decls.len;
             if text >= 0 {
                 let ts = es.strs[text];
-                css_decl(es, h.name, ts.start, ts.start + ts.len, false);
+                // A number in an attribute of a drawing is a length in old pages.
+                let id = if es.doc_quirks && es.nodes[es.sub_node].ns == 1 { dict_or(es.css_ids, h.name, -1) } else { -1 };
+                let mark = es.vt.len;
+                if id >= 0 && (es.css_types[id] == 'l' || es.css_types[id] == 'f') { css_tokens(es, ts.start, ts.start + ts.len); }
+                if es.vt.len == mark + 1 && es.vt[mark].t == VT_NUM { es.decls.push(CssDecl { prop: id as i16, name: h.name as i32, v: cv_px(es.vt[mark].a), imp: false }); }
+                else { css_decl(es, h.name, ts.start, ts.start + ts.len, false); }
+                es.vt.resize(mark);
             }
             for j in m..es.decls.len {
                 let e = es.decls[j];
@@ -10253,7 +10327,7 @@ recursive fn style_revert(es: Es&, st: i64, p: i64, kw: i64) {
                     let h = if i < es.mhosts.len { es.mhosts[i] as i64 } else { -1 };
                     es.sub_node = if h >= 0 { h } else { es.styles[st].node as i64 };
                     let r_root = if i < es.mroots.len { es.mroots[i] as i64 } else { -1 };
-                    es.fn_scope = if r_root >= 0 { r_root } else { node_root(es, es.styles[st].node) };
+                    es.fn_scope = if r_root >= 0 { r_root } else { rule_root(es, es.styles[st].node) };
                     let text = css_subst_decl(es, d, es.styles[st].vars);
                     if text < 0 { continue; }
                     let ts = es.strs[text];
@@ -10457,7 +10531,7 @@ fn style_longhand(es: Es&, st: i64, d0: i64, d: CssDecl) {
 fn keyframes_of(es: Es&, st: i64, name: i64) -> i64 {
     if st >= 0 {
         let v = sv(es, st, X_ANIMATION_NAME);
-        var root = if v.k == CV_STR && v.a > 0.0 { v.a as! i64 - 1 } else { node_root(es, es.styles[st].node) };
+        var root = if v.k == CV_STR && v.a > 0.0 { v.a as! i64 - 1 } else { rule_root(es, es.styles[st].node) };
         while root >= 0 && root < es.nodes.len {
             let body = dict_or(es.keyframes, (root + 1) * 0x100000000 + name, -1);
             if body >= 0 { return body; }
@@ -10501,7 +10575,7 @@ fn style_decls(es: Es&, st: i64, d0: i64, dn: i64, pass: i64, imp: bool) {
             if !substitution_pass(es, d.name, pass) { continue; }
             // substitute var() and parse now
             es.sub_node = if es.cur_host >= 0 { es.cur_host as i64 } else { es.styles[st].node as i64 };
-            es.fn_scope = if es.cur_root >= 0 { es.cur_root as i64 } else { node_root(es, es.styles[st].node) };
+            es.fn_scope = if es.cur_root >= 0 { es.cur_root as i64 } else { rule_root(es, es.styles[st].node) };
             var text = css_subst_decl(es, d, es.styles[st].vars);
             if text >= 0 && d.base >= 0 { text = css_resolve_urls(es, text, d.base); }
             let m = es.decls.len;
@@ -10532,7 +10606,8 @@ fn keep_pass(es: const Es&, name: i64) -> i64 { return if dict_or(es.keep_bits, 
 // Keep a declaration that layout doesn't use, beside the custom properties.
 fn style_keep(es: Es&, st: i64, name: i64, text: i64, source: i64 = -1) {
     // Layout reads the picture of a float's shape.
-    if text >= 0 && str_eq_ascii(es, name, "shape-outside") { css_want(es, text, source); }
+    if text >= 0 && str_eq_ascii(es, name, "shape-outside") { css_want(es, text, source, IMG_MASK); }
+    if text >= 0 && str_starts_ascii(es, name, "marker") { filter_want(es, text, source, IMG_SERVER); }
     es.cvars.push(CssVar { name: name as i32, val: text as i32, next: es.styles[st].vars, lev: es.cur_key, scope: es.cur_root });
     es.styles[st].vars = (es.cvars.len - 1) as i32;
     es.styles[st].has_own_kept = true;
@@ -11850,7 +11925,7 @@ recursive fn css_var_resolve(es: Es&, i: i64, vars: i64) {
     let was_frame = es.fn_frame;
     let was_scope = es.fn_scope;
     es.fn_frame = -1;
-    es.fn_scope = if v.scope >= 0 { v.scope as i64 } else if es.reg_st >= 0 { node_root(es, es.styles[es.reg_st].node) } else { es.doc };
+    es.fn_scope = if v.scope >= 0 { v.scope as i64 } else if es.reg_st >= 0 { rule_root(es, es.styles[es.reg_st].node) } else { es.doc };
     let was_image = es.sub_image;
     es.sub_image = false;
     let was_units = es.sub_units;
@@ -12254,9 +12329,25 @@ recursive fn style_put(es: Es&, st: i64, p: i64, v: CVal) {
     }
     es.cvals[at] = v;
     if v.k == CV_LEN { es.cvals[at].a = v.a * st_zoom(es, st); }
+    if v.k == CV_STR && p == X_FONT_FAMILY && es.font_doc >= 0 { let s = family_of_picture(es, v.s, es.font_doc); es.cvals[at].s = s as i32; }
     if v.k == CV_STR && p == X_TEXT_SHADOW { let s = shadow_lengths(es, v.s, fs); es.cvals[at].s = s as i32; }
-    if v.k == CV_STR && (p == X_BACKGROUND_IMAGE || p == X_MASK_IMAGE || p == X_BORDER_IMAGE_SOURCE || p == X_LIST_STYLE_IMAGE || p == X_CONTENT) { css_want(es, v.s, v.source); }
-    if v.k == CV_STR && (p == X_FILTER || p == X_BACKDROP_FILTER || p == X_CLIP_PATH) { filter_want(es, v.s, v.source); }
+    if v.k == CV_STR && (p == X_BACKGROUND_IMAGE || p == X_MASK_IMAGE || p == X_BORDER_IMAGE_SOURCE || p == X_LIST_STYLE_IMAGE || p == X_CONTENT) { css_want(es, v.s, v.source, if p == X_MASK_IMAGE { IMG_MASK } else { IMG_PLAIN }); }
+    if v.k == CV_STR && (p == X_FILTER || p == X_BACKDROP_FILTER || p == X_CLIP_PATH || p == X_FILL || p == X_STROKE) { filter_want(es, v.s, v.source, if p == X_FILTER || p == X_BACKDROP_FILTER { IMG_PART } else { IMG_SERVER }); }
+}
+// The families of a picture are looked for among its own fonts, never the
+// page's: they are kept with the number of its document, as a 1, the number
+// and a semicolon in front (see face_of_list).
+fn family_of_picture(es: Es&, s: i64, doc: i64) -> i64 {
+    if str_eq_ascii(es, s, "monospace") { return s; }
+    var u: u16[>..] = [1 as u16];
+    var digits: u16[>..] = [];
+    var n = doc;
+    while true { digits.push((48 + n % 10) as! u16); n /= 10; if n == 0 { break; } }
+    for i in digits.len { u.push(digits[digits.len - 1 - i]); }
+    u.push(';' as u16);
+    let q = es.strs[s];
+    for i in q.len { u.push(es.units[q.start + i]); }
+    return atom_units(es, u[..]);
 }
 // Is token i the third length of its shadow?
 fn shadow_blur(es: const Es&, mark: i64, i: i64) -> bool {

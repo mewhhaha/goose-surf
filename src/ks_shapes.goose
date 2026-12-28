@@ -89,7 +89,7 @@ fn draw_shape_pics(es: Es&) -> bool {
 // Where a picture stretched over r is more opaque than the threshold, as
 // the left and right end of each row of pixels. False until it has loaded.
 fn outside_picture(es: Es&, st: i64, tok: VTok, source: i64, r: Rect, threshold: f64, turn: const Turn&) -> bool {
-    let pic = pic_of(es, tok, true, st, source);
+    let pic = pic_of(es, tok, true, st, source, IMG_MASK);
     let w = r0(r.w) as! i64; let h = r0(r.h) as! i64;
     if pic.k == 0 || w <= 0 || h <= 0 || w * h > 16000000 { return false; }
     var g = Grad { k: 0, rep: false, x: 0.0, y: 0.0, dx: 0.0, dy: 0.0 };
@@ -176,7 +176,7 @@ fn float_shape(es: Es&, c: i64, cw: f64, f: FloatB&) {
         ok = word < 0 && (str_eq_ascii(es, t.s, "url") || is_gradient(es, t.s) || css_is_set(es, t));
         if ok {
             let threshold = shape_number(es, st, "shape-image-threshold", 1.0, 0.0);
-            let source = dict_or(es.css_img_seen, (es.doc << 32) | v.s as i64, -1);
+            let source = dict_or(es.css_img_seen, (es.doc << 32) | v.s as i64, -8) >> 3; // as css_want keeps it
             ok = outside_picture(es, st, t, source, box_part(es, c, r, 2), max(0.0, min(1.0, threshold)), turn);
         }
     } else if ok {

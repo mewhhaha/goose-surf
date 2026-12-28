@@ -1183,6 +1183,7 @@ const finish = (el, p, v, pe, keyframe = false) => {
       return [c === undefined || c === 'currentcolor' ? $.style(el, 'color', pe) : c, ...n, ...(inset ? ['inset'] : [])].join(' ');
     }).join(', ');
     case 'fill-opacity': case 'stroke-opacity': case 'stop-opacity': case 'flood-opacity': case 'shape-image-threshold': return /^-/.test(v) ? '0' : +v > 1 ? '1' : v;
+    case 'stroke-width': case 'stroke-dashoffset': case 'stroke-dasharray': return v.split(', ').map(x => /^[-+.\d][-+.\de]*$/.test(x) ? x + 'px' : x).join(', ');
     case 'font-width': return STRETCH[v] || v;
     case 'font-feature-settings': case 'font-variation-settings': {
       if (v === 'normal') return v;
