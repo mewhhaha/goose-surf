@@ -18,7 +18,16 @@ fn svg_under(es: const Es&, n: i64, up: i64) -> bool {
 // The lengths an attribute lists, as es.slist.
 fn svg_list(es: Es&, n: i64, name: const u8[:], base: f64) {
     es.slist.clear();
-    if es.svg_motion.count > 0 && name != "rotate" {
+    if es.svg_motion.count > 0 && name == "rotate" {
+        let mark = es.fxn.len;
+        let turned = fx_sampled(es, n, name);
+        if turned >= 0 {
+            es.slist.append(es.fxn[mark..]);
+            es.fxn.resize(mark);
+            return;
+        }
+    }
+    else if es.svg_motion.count > 0 {
         let slot = if name == "x" { 0 } else if name == "y" { 1 } else if name == "dx" { 2 } else { 3 };
         let list = svg_sampled_list(es, n, slot);
         if list >= 0 {
@@ -465,7 +474,7 @@ fn svg_lay(es: Es&, t: i64) {
             if i > lo && es.schars[i].dx != UNSET { len += es.schars[i].dx; }
         }
         if want < 0.0 || len <= 0.0 { continue; }
-        let how = attr_get(es, e, atom(es, "lengthAdjust"));
+        let how = svg_attr(es, e, atom(es, "lengthAdjust"));
         let glyphs = how >= 0 && str_eq_ascii(es, how, "spacingAndGlyphs");
         // Spacing moves glyph origins without resizing their character cells.
         if !glyphs && count < 2 { continue; }
@@ -552,7 +561,7 @@ fn svg_lay(es: Es&, t: i64) {
 fn svg_own_path(es: Es&, p: i64) -> bool {
     let from = es.cv_num.len;
     if es.svg_motion.count > 0 {
-        let lists = es.svg_motion.get(p);
+        let lists = es.svg_motion.get(original(es, p));
         if lists {
             let v = el_get(es, lists, 11);
             if v.k == VK_STR { let s = es.strs[v.r]; path_data(es, s.start, s.start + s.len); return es.cv_num.len > from; }
@@ -591,7 +600,7 @@ fn svg_on_path(es: Es&, p: i64, lo: i64, hi: i64) {
         // Of a path that is said to have no length, any part is all of it.
         if a >= 0 && !str_holds(es, a, "%") { at *= if said > 0.0 { l / said } else { 1.0e9 }; }
     }
-    let other = attr_get(es, p, atom(es, "side"));
+    let other = svg_attr(es, p, atom(es, "side"));
     let back = other >= 0 && str_eq_ascii(es, other, "right");
     for i in lo..hi {
         let c = es.schars[i];

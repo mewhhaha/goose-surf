@@ -63,7 +63,10 @@ def profile():
         'css_prev': 16, 'css_base': 8, 'css_base_was': 8,
         # All decoded pictures and layers, four bytes a pixel. A share holds
         # some twenty million pixels, which is less than two photos.
-        'ipix': 64, 'fb': 8, 'la': 2, 'itmp': 8, 'idat': 8, 'vpix': 4, 'jcoef': 8,
+        'ipix': 51, 'fb': 8, 'la': 2, 'lay': 8, 'itmp': 8,
+        # What clips and shapes cover, eight bytes a pixel for each level.
+        'cv_cov': 5,
+        'idat': 8, 'vpix': 4, 'jcoef': 8,
         # Every step of an SVG filter keeps four doubles a pixel.
         'fpx': 12,
     }

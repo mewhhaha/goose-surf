@@ -64,6 +64,7 @@ fn show_realm(es: Es&, r: i64) {
     let o = es.shown;
     if r == o { return; }
     es.shown = r;
+    es.use_ver += 1;
     if es.web_fonts.len > 0 { es.face_of.clear(); font_cache_gen += 1; }
     es.realms[o].doc = es.doc; es.realms[o].focus = es.focus; es.realms[o].hover = es.hover; es.realms[o].focus_part = es.focus_part; es.realms[o].adopted = es.adopted;
     es.realms[o].quirks = es.doc_quirks; es.realms[o].doc_lang = es.doc_lang; es.realms[o].limited = es.doc_limited; es.realms[o].vw = es.vw; es.realms[o].vh = es.vh; es.realms[o].dpr = es.dpr;
@@ -300,7 +301,7 @@ fn font_from(es: Es&, t: i64) -> i64 {
 }
 // Whether what a native answers depends on the document shown.
 fn about_document(id: i64) -> bool {
-    return (id >= 1684 && id <= 1695 || id == 1674 || id == 1675 || id == 1677 || id == 1678 || id >= 1656 && id <= 1668 || (id >= 1716 && id <= 1719 || id >= 1721 && id <= 1723)) || (id >= 1450 && id <= 1461) || (id >= 1475 && id <= 1479) || (id >= 1423 && id <= 1425) || id == 1435 || id == 1436 || (id >= 1444 && id <= 1448) || id == 1485 || id == 1495 || id == 1525 || id == 1526 || id == 1527 || id == 1529 || id == 1515 || id == 1565 || id == 1567 || id == 1572 || id == 1575 || id == 1603 || id == 1609 || id == 1618 || id == 1619 || id == 1620 || id == 1622 || id == 1656 || id == 1702;
+    return (id >= 1684 && id <= 1695 || id == 1674 || id == 1675 || id == 1677 || id == 1678 || id >= 1656 && id <= 1668 || (id >= 1716 && id <= 1719 || id >= 1721 && id <= 1723) || id == 1725) || (id >= 1450 && id <= 1461) || (id >= 1475 && id <= 1479) || (id >= 1423 && id <= 1425) || id == 1435 || id == 1436 || (id >= 1444 && id <= 1448) || id == 1485 || id == 1495 || id == 1525 || id == 1526 || id == 1527 || id == 1529 || id == 1515 || id == 1565 || id == 1567 || id == 1572 || id == 1575 || id == 1603 || id == 1609 || id == 1618 || id == 1619 || id == 1620 || id == 1622 || id == 1656 || id == 1702;
 }
 var html_proto_gen: i64 = 0;
 var html_proto_count: i64 = -1;
@@ -522,7 +523,7 @@ fn native_bytes_install(es: Es&, o: i64) {
     web_fn(es, o, "copyBitmap", 1538);
     web_fn(es, o, "filterBitmap", 1714); web_fn(es, o, "drawingBitmap", 1715);
     web_fn(es, o, "drawnList", 1716); web_fn(es, o, "drawnBox", 1717); web_fn(es, o, "drawnPaint", 1718); web_fn(es, o, "drawnPlace", 1719);
-    web_fn(es, o, "drawsContent", 1720); web_fn(es, o, "pagePaint", 1721); web_fn(es, o, "pageLive", 1722); web_fn(es, o, "freshHighlights", 1723);
+    web_fn(es, o, "drawsContent", 1720); web_fn(es, o, "pagePaint", 1721); web_fn(es, o, "pageLive", 1722); web_fn(es, o, "freshHighlights", 1723); web_fn(es, o, "useHit", 1724); web_fn(es, o, "usesTold", 1725);
     web_fn(es, o, "triangles", 1589);
     web_fn(es, o, "graphics", 1610);
     web_fn(es, o, "colorName", 1523);
@@ -1671,7 +1672,7 @@ fn native_text_inputs(es: Es&, id: i64, ab: i64, argc: i64) {
         1477 => { return; }, // gc_text traces each active animation overlay
         1585, 1603, 1710 => { return; }, // asciiLower, hasName, cssSeek only read the input
         1462, 1463, 1474, 1531, 1594, 1595, 1597, 1598 => { return; }, // UTF-8 conversion, image decode, draw
-        1711, 1714, 1715, 1716, 1717, 1718, 1719, 1720, 1721, 1722, 1723 => { return; }, // where a function was written, filters on a bitmap, a drawing on one
+        1711, 1714, 1715, 1716, 1717, 1718, 1719, 1720, 1721, 1722, 1723, 1724, 1725 => { return; }, // where a function was written, filters on a bitmap, a drawing on one
         _ => {},
     }
     // The node accessors take an opaque node wrapper first.
@@ -1696,7 +1697,7 @@ fn pending_images(es: Es&, doc: i64) -> Val {
         let o = array_new(es);
         el_push(es, o, v_int(i));
         el_push(es, o, v_str(c.url));
-        if c.filter || c.source >= 0 { el_push(es, o, v_bool(c.filter)); }
+        if c.filter != IMG_PLAIN || c.source >= 0 { el_push(es, o, v_int(c.filter)); }
         if c.source >= 0 { el_push(es, o, v_str(c.source)); }
         el_push(es, l, v_obj(o));
     }
@@ -2346,7 +2347,9 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         }
         let owner = node_of(es, arg(es, ab, argc, 9));
         let offset = if owner < 0 { -1 } else { arg(es, ab, argc, 10).n as! i64 };
-        es.web_fonts.push(WebFont { family: name, lo: lo, hi: hi, slant: arg(es, ab, argc, 4).n as! i64, face: face, realm: realm_now(es), ranges_at: at, ranges_n: (es.font_ranges.len - at) / 2, owner: owner, offset: offset });
+        // The fonts of a picture belong to its document.
+        let own = owner >= 0 && es.nodes[owner].kind == NK_DOCUMENT;
+        es.web_fonts.push(WebFont { family: name, lo: lo, hi: hi, slant: arg(es, ab, argc, 4).n as! i64, face: face, realm: if own { -2 - owner } else { realm_now(es) }, ranges_at: at, ranges_n: (es.font_ranges.len - at) / 2, owner: if own { -1 } else { owner }, offset: offset });
         web_font_limits(es, arg(es, ab, argc, 6), arg(es, ab, argc, 7), arg(es, ab, argc, 8));
         fonts_changed(es);
         return v_int(es.web_fonts.len - 1), true;
@@ -2454,6 +2457,23 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         let y = arg(es, ab, argc, 3);
         let n = node_of(es, a0);
         let mode = arg(es, ab, argc, 1).n as! i64;
+        if mode == 13 {
+            // whether it is in the area between four places in its own units
+            if n < 0 || x.k != VK_OBJ || es.objs[x.r].el_len < 8 { return v_bool(false), true; }
+            var q: f64[8] = [0.0; 8];
+            for i in 8 { q[i] = el_get(es, x.r, i).n; }
+            layout_update(es);
+            svg_info_space(es, n);
+            return v_bool(svg_meets(es, n, q)), true;
+        }
+        if mode == 12 {
+            // the view that the address of a document names
+            if n >= 0 {
+                if x.k == VK_STR && es.strs[x.r].len > 0 { es.node_svg_frag.insert(n, x.r); } else { let _f = es.node_svg_frag.remove(n); }
+                es.layout_ver = -1; touch_shown(es);
+            }
+            return v_undef(), true;
+        }
         if mode == 9 {
             let scale = arg(es, ab, argc, 4).n;
             if n >= 0 && num_is_finite(x.n) && num_is_finite(y.n) && num_is_finite(scale) {
@@ -2463,6 +2483,32 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
             return v_undef(), true;
         }
         return svg_info(es, n, mode, x.n, y.n), true;
+    }
+    if id == 1724 { // useHit(use): the elements it shows copies of where the last hit on it was, from the inside, or null
+        let n = node_of(es, a0);
+        if n < 0 || es.hit_copy < 0 || nd_from(es, es.hit_copy) < 0 || use_around(es, es.hit_copy) != n { return v_null(), true; }
+        let o = array_new(es);
+        var c = es.hit_copy;
+        while c >= 0 && c != n {
+            if nd_from(es, c) >= 0 && es.nodes[c].kind == NK_ELEMENT { el_push(es, o, v_node(es, nd_from(es, c))); }
+            let p: i64 = es.nodes[c].parent;
+            c = if p >= 0 { p } else { nd_host(es, c) };
+        }
+        return v_obj(o), true;
+    }
+    if id == 1725 { // usesTold(): [<use> element, was its file there?, ...] since the last time
+        if truthy(es, a0) { return v_bool(es.use_told.len > 0), true; } // is there anything to tell?
+        style_now(es);
+        let o = array_new(es);
+        // Nothing is told to those that show something of their own page by now.
+        for i in es.use_told.len {
+            if i % 2 == 0 && nd_said(es, es.use_told[i]) >= 0 {
+                el_push(es, o, v_node(es, es.use_told[i]));
+                el_push(es, o, v_bool(es.use_told[i + 1] != 0));
+            }
+        }
+        es.use_told.clear();
+        return v_obj(o), true;
     }
     if id == 1515 { // imageWants(): images the styles newly mention, [number, text, filter?, source?]
         if a0.k == VK_OBJ { pdf_wants(es, a0); }
@@ -2478,6 +2524,7 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         let m = arg(es, ab, argc, 1);
         let n = node_of(es, arg(es, ab, argc, 2));
         es.raster_ver = -1;
+        if es.cssi[i].filter == IMG_USE { touch_shown(es); es.use_ver += 1; }
         // Markers and generated images can change intrinsic sizes
         // and even the kind of box used for a fallback marker.
         if es.cssi[i].affects_layout && (m.k == VK_NUM && m.n >= 0.0 || n >= 0) {
@@ -2496,7 +2543,11 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
             if previous { bytes += previous; }
             es.css_decode_bytes.insert(doc, bytes);
         }
-        else if n >= 0 { let w = arg(es, ab, argc, 3); let h = arg(es, ab, argc, 4); es.cssi[i].how = 2; es.cssi[i].node = n; es.cssi[i].w = w.n; es.cssi[i].h = h.n; }
+        else if n >= 0 {
+            // Where what is in the file is relative to.
+            let base = arg(es, ab, argc, 6);
+            if base.k == VK_STR { es.use_base.insert(node_root(es, n), intern(es, base.r)); }
+            let w = arg(es, ab, argc, 3); let h = arg(es, ab, argc, 4); es.cssi[i].how = 2; es.cssi[i].node = n; es.cssi[i].w = w.n; es.cssi[i].h = h.n; }
         return v_undef(), true;
     }
     if (id >= 1530 && id < 1565) || id == 1589 || id == 1610 || id == 1714 || id == 1715 { return cv_native(es, id, ab, argc); }
@@ -3364,7 +3415,7 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
     }
     if id == 1667 { // press(what a pointer went down on, the same, or null, what else is active)
         let h = node_of(es, a0);
-        es.pressed = h;
+        es.pressed = if h >= 0 && es.hit_copy >= 0 && es.nodes[h].name == A_USE && use_around(es, es.hit_copy) == h { es.hit_copy } else { h };
         es.pressed_also = node_of(es, arg(es, ab, argc, 2));
         es.pressed_end = if h < 0 { -1 } else if a1.k == VK_NUM { IN_DETAILS } else { pointer_end(es, h, truthy(es, a1)) };
         if es.uses_active { touch_shown(es); }
@@ -3504,9 +3555,10 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         return v_node(es, es.focus), true;
     }
     if id == 1436 { // hover(what the pointer is on, whether it's on the select's picker, what else is hovered)
-        let h = node_of(es, a0);
+        var h = node_of(es, a0);
         let end = if h < 0 { -1 } else if a1.k == VK_NUM { IN_DETAILS } else { pointer_end(es, h, truthy(es, a1)) };
         let also = node_of(es, arg(es, ab, argc, 2));
+        if h >= 0 && es.hit_copy >= 0 && es.nodes[h].name == A_USE && use_around(es, es.hit_copy) == h { h = es.hit_copy; }
         if h != es.hover || end != es.hover_end || also != es.hover_also { es.hover = h; es.hover_end = end; es.hover_also = also; touch_shown(es); }
         return v_undef(), true;
     }

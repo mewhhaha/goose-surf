@@ -1149,6 +1149,7 @@ const updateFragmentTarget = (href, restore = false) => {
     while (n && !$.contains(n, ec)) n = $.parent(n);
   } else n = indicated(raw) || (id !== raw && indicated(id));
   K.fragmentTarget = !!n;
+  if (K.contentType === 'image/svg+xml' && document.documentElement) $.svgInfo(document.documentElement, 12, id || '');
   $.target(n || null);
   if (n) K.tabStartsAt(n);
   return { n, id, range };
@@ -1722,13 +1723,19 @@ const loadImage = (url, cb, options, by, initiator = 'css') => {
   });
 };
 // Fragments select a view after decoding and are not part of the payload.
-const inlineImage = url => {
+const dataOf = url => {
   const m = /^data:([^,]*?)(;base64)?,([^]*)$/i.exec(url.split('#',1)[0]);
   if (!m) return null;
   let body;
   try { body = m[2] ? G.atob(decodeURIComponent(m[3]).replace(/\s+/g, '')) : decodeURIComponent(m[3]); } catch { return null; }
+  return { mime:m[1] || '', body };
+};
+const inlineImage = url => {
+  const data = dataOf(url);
+  if (!data) return null;
+  const { mime, body } = data;
   const image = moves($.decodeImage(body, -1), body, false);
-  return { status:200, mime:m[1] || '', width:image ? image[1] : 0, height:image ? image[2] : 0, image, body:image ? '' : body };
+  return { status:200, mime, width:image ? image[1] : 0, height:image ? image[2] : 0, image, body:image ? '' : body };
 };
 // The root of an SVG image.
 const drawingOf = (r, depth = 0) => {
@@ -1738,12 +1745,13 @@ const drawingOf = (r, depth = 0) => {
   if ((!('mime' in r) || /^image\/svg\+xml *(;|$)/i.test(r.mime)) && /<svg\b/.test(r.body || '')) {
     let text = r.body;
     try { text = new TextDecoder().decode(Uint8Array.from(text, c => c.charCodeAt(0) & 255)); } catch {}
-    try { const d = new DOMParser().parseFromString(text, 'image/svg+xml'); if ($.name(d.documentElement) === 'svg') root = d.documentElement; } catch {}
+    // The page must not get hold of it, so nothing here uses what it can replace in the DOM.
+    try { const top = nextElement($.first(xmlDocument(text, 'image/svg+xml'))); if ($.name(top) === 'svg') root = top; } catch {}
   }
   // An image document has no active page loader. Its subimages can
   // contain inline data, but must not start external requests or scripts.
   if (root && r.body.includes('<image')) {
-    for (const n of root.querySelectorAll('image')) {
+    for (const n of $.query(root, 'image', true)) {
       if ($.ns(n) !== 1) continue;
       $.setState(n, $.state(n) | 16384);
       if (depth >= 8) continue;
@@ -1760,15 +1768,72 @@ const drawingOf = (r, depth = 0) => {
       }
     }
   }
+  if (root && /@font-face/i.test(r.body)) for (const n of $.query(root, 'style', true)) drawingFonts($.root(root), $.text(n));
   r.drawing = root;
   return root;
+};
+// What styles take from other SVG files, and other files show.
+const PART_TAGS = new Set(['filter', 'clipPath', 'mask', 'marker', 'linearGradient', 'radialGradient', 'pattern']);
+// The file that a <use> shows something of. It can be any XML.
+const fileOf = r => {
+  if (r.file !== undefined) return r.file;
+  r.file = null;
+  if (!r.error && r.status < 400 && !r.opaque && /^(?:image\/svg\+xml|(?:text|application)\/xml|[^;]*\+xml) *(;|$)/i.test(r.mime || '')) {
+    let text = r.body || '';
+    try { text = new TextDecoder().decode(Uint8Array.from(text, c => c.charCodeAt(0) & 255)); } catch {}
+    try { const d = xmlDocument(text, 'image/svg+xml'); if (!$.query(d, 'parsererror', false)) r.file = d; } catch {}
+    // Its pictures load with the styles, once something shows them.
+    if (r.file) for (const n of $.query(r.file, 'image', true)) if ($.ns(n) === 1) $.setState(n, $.state(n) & ~16384);
+  }
+  return r.file;
+};
+const useFile = (i, raw, source) => {
+  let url, id;
+  try {
+    url = new URL(raw, source || K.baseURL());
+    id = fragmentId(url.hash.slice(1));
+    url.hash = '';
+  } catch {}
+  const got = (doc, base) => {
+    const node = doc && (id ? $.byId(doc, id) : nextElement($.first(doc)));
+    $.imageGot(i, -1, node && $.ns(node) === 1 ? node : null, 0, 0, false, base);
+    const user = node && doc !== document && $.query(document, 'use', true).find(n => ($.attr(n, 'href') ?? $.attr(n, 'xlink:href') ?? '').trim() === raw);
+    if (user) svgFileTracks(doc, user);
+    tellUses();
+  };
+  if (!url || url.protocol === 'data:') { got(null); return; }
+  if (url.href === K.url.split('#')[0]) { got(document); return; }
+  const options = { mode: 'same-origin', credentials: 'same-origin' };
+  if (source && /^https?:/.test(source)) options.referrer = source;
+  K.pending++;
+  K.cssPending++;
+  loadImage(url.href, r => {
+    got(fileOf(r), r.url || url.href);
+    K.cssPending--;
+    K.settle();
+  }, options, undefined, 'use');
+};
+// Other browsers look for the files with the next frame. A script can still
+// change a <use> until then.
+let tellingUses = false;
+const tellUses = () => {
+  if (tellingUses) return;
+  tellingUses = true;
+  setTimeout(() => {
+    tellingUses = false;
+    const told = $.usesTold();
+    for (let i = 0; i < told.length; i += 2) fireSimple(told[i], told[i + 1] ? 'load' : 'error');
+  }, 16);
 };
 // Fetches the images the styles ask for.
 K.cssPending = 0;
 K.cssPlaces = [];
 K.cssImages = (now, print) => {
   K.fontsNow(now);
+  if ($.usesTold(true)) tellUses();
   for (const [i, raw, filter, source] of $.imageWants(print)) {
+    if (filter === 2) { useFile(i, raw, source); continue; }
+    const part = filter === 1 || filter === 4;
     let u, options;
     if (/["']\s*(?:cross-origin|integrity|referrer-policy)\(/i.test(raw)) {
       const parsed = CSSV.parseUrlFn(CSSV.tokenize('url(' + raw + ')')[0]);
@@ -1783,7 +1848,9 @@ K.cssImages = (now, print) => {
       if (u && u[0] !== '#') {
         const target = new URL(u, source || K.baseURL());
         if (source && /^https?:/.test(source)) options = {...options, referrer:source};
-        if (filter) {
+        // The site of a mask, a gradient or the like must allow its use.
+        if (filter > 2 && options?.mode !== 'cors') options = {...options, mode:'cors', credentials:'same-origin'};
+        if (part) {
           // Share one inert document per request, but select each filter
           // independently. Explicit cross-origin modifiers require CORS.
           id = decodeURIComponent(target.hash.slice(1));
@@ -1800,10 +1867,10 @@ K.cssImages = (now, print) => {
     K.pending++;
     K.cssPending++;
     loadImage(url, r => {
-      if (filter) {
+      if (part) {
         const root = !r.error && r.status < 400 && !r.opaque && /^image\/svg\+xml *(;|$)/i.test(r.mime) ? drawingOf(r) : null;
-        const node = root?.ownerDocument.getElementById(id);
-        $.imageGot(i, -1, node && $.ns(node) === 1 && ['filter', 'clipPath'].includes($.name(node)) ? node : null);
+        const node = root && $.byId($.root(root), id);
+        $.imageGot(i, -1, node && $.ns(node) === 1 && PART_TAGS.has($.name(node)) ? node : null);
       } else {
         const image = !r.error && r.status < 400 ? r.image : null, drawing = image || r.error || r.status >= 400 ? null : drawingOf(r);
         $.imageGot(i, image ? image[0] : -1, drawing, undefined, undefined, r.opaque);
@@ -1866,7 +1933,7 @@ const runImageUpdate = (n, force) => {
           info.drawing = svg;
           svgImageTracks(svg,n);
         }
-        const style = svg.style;
+        const style = inlineStyle(svg);
         [info.w, info.h] = $.natural(n, svg, style.width, style.height, style.fontSize, frag, density);
       } else {
         const raw = image ? image.slice(1) : [r.width || 0, r.height || 0];
@@ -1950,7 +2017,7 @@ K.style = (n, parsed) => {
   if (n[K.REFUSED_SHEET]) hide(n, K.REFUSED_SHEET, false);
   if (n[IMPORTED] || $.value(n) !== null) { $.setValue(n, null); hide(n, IMPORTED, 0); }
   const type = $.attr(n, 'type');
-  if (type && lc(type) !== 'text/css') return;
+  if (type && lc(type) !== 'text/css') { if ($.ns(n) === 1) { K.detachSheet(n); $.setValue(n, ''); hide(n, IMPORTED, ++importSeq); } return; }
   K.detachSheet(n);
   const text = $.text(n);
   // Both parser-created and dynamically inserted sheets delay window load.

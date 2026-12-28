@@ -2,10 +2,10 @@
 // pixel (the colours multiplied by the alpha) in es.fpx.
 import ks_svg;
 
-fn fx_attr(es: Es&, n: i64, name: const u8[:]) -> i64 { return attr_get(es, n, atom(es, name)); }
+fn fx_attr(es: Es&, n: i64, name: const u8[:]) -> i64 { return svg_attr(es, n, atom(es, name)); }
 fn fx_says(es: Es&, n: i64, name: const u8[:], word: const u8[:]) -> bool { let a = fx_attr(es, n, name); return a >= 0 && str_eq_ascii(es, a, word); }
-// The numbers in an attribute, onto es.fxn; how many. A percentage counts as a part of one.
-fn fx_nums(es: Es&, n: i64, name: const u8[:]) -> i64 {
+// The numbers an animation gives an attribute now, onto es.fxn; how many, or -1.
+fn fx_sampled(es: Es&, n: i64, name: const u8[:]) -> i64 {
     if es.svg_motion.count > 0 {
         let attrs = svg_sampled_list(es, n, 10);
         if attrs >= 0 {
@@ -20,6 +20,12 @@ fn fx_nums(es: Es&, n: i64, name: const u8[:]) -> i64 {
             }
         }
     }
+    return -1;
+}
+// The numbers in an attribute, onto es.fxn; how many. A percentage counts as a part of one.
+fn fx_nums(es: Es&, n: i64, name: const u8[:]) -> i64 {
+    let now = fx_sampled(es, n, name);
+    if now >= 0 { return now; }
     let a = fx_attr(es, n, name);
     if a < 0 { return 0; }
     let s = es.strs[a];

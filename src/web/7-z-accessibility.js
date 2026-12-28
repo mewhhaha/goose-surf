@@ -23,6 +23,11 @@ const readAccessibility = ({method, frameId, base, offset, target, depth, role, 
   const text = (n, referenced = false) => {
     if ($.kind(n) === 3) return $.data(n);
     if ($.kind(n) !== 1 || (!referenced && hidden(n))) return '';
+    if ($.ns(n) === 1 && !attr(n, 'aria-label')) {
+      const title = svgTitle(n);
+      if (title && $.name(n) !== 'title') return $.text(title);
+      if ($.name(n) === 'a' && attr(n, 'xlink:title')) return attr(n, 'xlink:title');
+    }
     return attr(n, 'aria-label') || attr(n, 'alt') ||
       generated(n, 'before') + children(n).map(c => text(c, referenced)).join(' ') + generated(n, 'after');
   };
@@ -61,9 +66,10 @@ const readAccessibility = ({method, frameId, base, offset, target, depth, role, 
     if ((tag === 'section' || tag === 'form') &&
         (clean(attr(n, 'aria-label')) || refs(n, 'aria-labelledby') || clean(attr(n, 'title'))))
       return tag === 'section' ? 'region' : 'form';
-    if (tag === 'g' && svgTitle(n)) return 'group';
+    if (tag === 'g' && (svgTitle(n) || $.ns(n) === 1 && attr(n, 'aria-label') !== null)) return 'group';
+    if (tag === 'image' && $.ns(n) === 1) return 'image';
     if (/^h[1-6]$/.test(tag)) return 'heading';
-    if (tag === 'a' && attr(n, 'href') !== null) return 'link';
+    if (tag === 'a' && (attr(n, 'href') !== null || $.ns(n) === 1 && attr(n, 'xlink:href') !== null)) return 'link';
     if (tag === 'select') return n.multiple || n.size > 1 ? 'listbox' : 'combobox';
     if (tag === 'img' && attr(n, 'alt') === '' && !attr(n, 'aria-label')) return 'none';
     if (tag === 'input') {
@@ -82,9 +88,10 @@ const readAccessibility = ({method, frameId, base, offset, target, depth, role, 
     if (label) return label;
     if (isPermissionTag(tag) && $.ns(n) === 0)
       return tag === 'geolocation' ? 'Use location' : tag === 'usermedia' ? 'Use microphone and camera' : 'Install';
-    if (tag === 'g' || tag === 'svg') {
+    if ($.ns(n) === 1) {
       const title = svgTitle(n);
       if (title) return clean(text(title, true));
+      if (tag === 'a' && attr(n, 'xlink:title')) return clean(attr(n, 'xlink:title'));
     }
     const labels = labelsOf(n);
     if (labels?.length) return clean([...labels].map(e => text(e)).join(' '));

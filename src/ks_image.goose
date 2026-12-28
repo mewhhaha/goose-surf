@@ -987,11 +987,153 @@ fn icc_apply(es: Es&, id: i64) {
     }
 }
 fn icc_step(v: f64) -> i64 { return if v > 0.0 { (min(1.0, sqrt(v)) * 4096.0 + 0.5) as! i64 } else { 0 }; }
+// ------------------------------------------------------------- BMP and icons
+fn src32(es: const Es&, at: i64) -> i64 { return if at + 4 <= es.isrc.len { le16(es, at) + le16(es, at + 2) * 65536 } else { 0 }; }
+fn signed32(v: i64) -> i64 { return if v >= 2147483648 { v - 4294967296 } else { v }; }
+// The part of v under a mask, as 0 to 255.
+fn bmp_masked(v: i64, mask: i64) -> i64 {
+    if mask == 0 { return 0; }
+    var low: i64 = 1;
+    while mask & low == 0 { low *= 2; }
+    return (v & mask) / low * 255 / (mask / low);
+}
+// A picture whose header starts at `head` and whose pixels start at `body`, or
+// right after the palette when that is 0. An icon's says twice its height: a
+// mask of what is left out follows its colours.
+fn bmp_decode(es: Es&, reuse: i64, head: i64, body: i64, icon: bool) -> i64 {
+    let size = src32(es, head);
+    if size < 12 || head + size > es.isrc.len || size > 1000 { return -1; }
+    let old = size < 40;
+    let w = if old { le16(es, head + 4) } else { signed32(src32(es, head + 4)) };
+    var h = if old { le16(es, head + 6) } else { signed32(src32(es, head + 8)) };
+    let down = h < 0;
+    if down { h = -h; }
+    if icon { h = h / 2; }
+    let bits = if old { le16(es, head + 10) } else { le16(es, head + 14) };
+    let how = if old { 0 } else { src32(es, head + 16) };
+    if w < 1 || h < 1 || w > 65535 || h > 65535 || w * h > 100000000 { return -1; }
+    if !(bits == 1 || bits == 4 || bits == 8 || bits == 16 || bits == 24 || bits == 32) { return -1; }
+    if !(how == 0 || how == 1 && bits == 8 || how == 2 && bits == 4 || (how == 3 || how == 6) && (bits == 16 || bits == 32)) { return -1; }
+    if (how == 1 || how == 2) && down { return -1; }
+    var masks: i64[4] = if bits == 16 { [0x7C00, 0x3E0, 0x1F, 0] } else { [0xFF0000, 0xFF00, 0xFF, 0xFF000000] };
+    var at = head + size;
+    if how == 3 || how == 6 {
+        for i in 3 { masks[i] = src32(es, head + 40 + i * 4); }
+        masks[3] = if size >= 56 || how == 6 { src32(es, head + 52) } else { 0 };
+        if size == 40 { at += if how == 6 { 16 } else { 12 }; }
+    }
+    // Only an icon has opacity without saying where it is.
+    else if !icon { masks[3] = 0; }
+    let entry = if old { 3 } else { 4 };
+    let pal = at;
+    var colors: i64 = 0;
+    if bits <= 8 {
+        colors = if old { 0 } else { src32(es, head + 32) };
+        if colors == 0 || colors > 1 << bits { colors = 1 << bits; }
+        at += colors * entry;
+    }
+    if body > 0 { at = body; }
+    let id = img_new(es, w, h, reuse);
+    // Pixels past the end of the file leave the picture empty.
+    if at >= es.isrc.len { return id; }
+    let to = es.imgs[id].at;
+    let row = (w * bits + 31) / 32 * 4;
+    var seen = false;
+    if how == 1 || how == 2 {
+        var x: i64 = 0; var y: i64 = 0;
+        while at + 1 < es.isrc.len && y < h {
+            let n = es.isrc[at] as i64; let v = es.isrc[at + 1] as i64;
+            at += 2;
+            if n > 0 {
+                for i in n {
+                    let c = if how == 1 { v } else if i % 2 == 0 { v >> 4 } else { v & 15 };
+                    bmp_dot(es, to, w, h, x, y, pal, entry, colors, c);
+                    x += 1;
+                }
+            } else if v == 0 { x = 0; y += 1; }
+            else if v == 1 { break; }
+            else if v == 2 { if at + 1 >= es.isrc.len { break; } x += es.isrc[at] as i64; y += es.isrc[at + 1] as i64; at += 2; }
+            else {
+                let bytes = if how == 1 { v } else { (v + 1) / 2 };
+                if at + bytes > es.isrc.len { break; }
+                for i in v {
+                    let b = es.isrc[at + (if how == 1 { i } else { i / 2 })] as i64;
+                    bmp_dot(es, to, w, h, x, y, pal, entry, colors, if how == 1 { b } else if i % 2 == 0 { b >> 4 } else { b & 15 });
+                    x += 1;
+                }
+                at += bytes + bytes % 2;
+            }
+        }
+        return id;
+    }
+    for y in h {
+        let line = at + y * row;
+        if line + (w * bits + 7) / 8 > es.isrc.len { break; }
+        let out = to + (if down { y } else { h - 1 - y }) * w * 4;
+        for x in w {
+            let p = out + x * 4;
+            if bits <= 8 {
+                let per = 8 / bits;
+                let c = (es.isrc[line + x / per] as i64) >> (8 - bits - x % per * bits) & (1 << bits) - 1;
+                bmp_dot(es, to, w, h, x, if down { h - 1 - y } else { y }, pal, entry, colors, c);
+            } else if bits == 24 {
+                let s = line + x * 3;
+                es.ipix[p] = es.isrc[s + 2]; es.ipix[p + 1] = es.isrc[s + 1]; es.ipix[p + 2] = es.isrc[s]; es.ipix[p + 3] = 255;
+            } else {
+                let v = if bits == 16 { le16(es, line + x * 2) } else { src32(es, line + x * 4) };
+                let a = bmp_masked(v, masks[3]);
+                if a != 0 { seen = true; }
+                put_px(es, p, bmp_masked(v, masks[0]), bmp_masked(v, masks[1]), bmp_masked(v, masks[2]), a);
+            }
+        }
+    }
+    // No opacity anywhere means that nobody said it.
+    if (bits == 16 || bits == 32) && !seen { for i in w * h { es.ipix[to + i * 4 + 3] = 255; } }
+    if icon && !(bits == 32 && seen) {
+        let mask = at + row * h; let wide = (w + 31) / 32 * 4;
+        for y in h {
+            let line = mask + y * wide;
+            if line + wide > es.isrc.len { break; }
+            for x in w { if ((es.isrc[line + x / 8] as i64) >> (7 - x % 8) & 1) != 0 { put_px(es, to + ((h - 1 - y) * w + x) * 4, 0, 0, 0, 0); } }
+        }
+    }
+    return id;
+}
+// Pixel (x, y), counted from below, gets colour c of the palette.
+fn bmp_dot(es: Es&, to: i64, w: i64, h: i64, x: i64, y: i64, pal: i64, entry: i64, colors: i64, c: i64) {
+    if x >= w || y >= h { return; }
+    let s = pal + c * entry;
+    let known = c < colors && s + 3 <= es.isrc.len;
+    let r = if known { es.isrc[s + 2] as i64 } else { 0 }; let g = if known { es.isrc[s + 1] as i64 } else { 0 }; let b = if known { es.isrc[s] as i64 } else { 0 };
+    put_px(es, to + ((h - 1 - y) * w + x) * 4, r, g, b, 255);
+}
+// The largest picture of an icon, with the most colours.
+fn ico_decode(es: Es&, reuse: i64) -> i64 {
+    var best: i64 = -1; var score: i64 = -1;
+    for i in le16(es, 4) {
+        let e = 6 + i * 16;
+        if e + 16 > es.isrc.len { break; }
+        let w = es.isrc[e] as i64; let h = es.isrc[e + 1] as i64;
+        let s = (if w == 0 { 256 } else { w }) * (if h == 0 { 256 } else { h }) * 256 + le16(es, e + 6);
+        if s > score { score = s; best = e; }
+    }
+    if best < 0 { return -1; }
+    let at = src32(es, best + 12); let len = min(src32(es, best + 8), es.isrc.len - at);
+    if len < 16 { return -1; }
+    if src_is(es, at + 1, "PNG\r\n") {
+        for i in len { es.isrc[i] = es.isrc[at + i]; }
+        es.isrc.resize(len);
+        return png_decode(es, reuse, true);
+    }
+    return bmp_decode(es, reuse, at, 0, true);
+}
 fn image_decode_frame(es: Es&, reuse: i64, index: i64, planar: bool) -> i64 {
     if src_is(es, 1, "PNG\r\n") { return png_decode(es, reuse, !planar); }
     if src_is(es, 0, "GIF8") { return gif_decode(es, reuse, index); }
     if es.isrc.len > 4 && es.isrc[0] == 0xFF && es.isrc[1] == 0xD8 { return jpeg_decode(es, reuse, planar); }
     if src_is(es, 0, "RIFF") { return webp_decode(es, reuse, planar); }
+    if es.isrc.len > 26 && src_is(es, 0, "BM") { return bmp_decode(es, reuse, 14, src32(es, 10), false); }
+    if es.isrc.len > 22 && es.isrc[0] == 0 && es.isrc[1] == 0 && (es.isrc[2] == 1 || es.isrc[2] == 2) && es.isrc[3] == 0 { return ico_decode(es, reuse); }
     return -1;
 }
 

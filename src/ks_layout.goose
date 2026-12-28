@@ -2983,9 +2983,10 @@ fn svg_ratio_of(es: Es&, n: i64) -> f64 {
 }
 // Width over height of an svg element's viewBox, or 0.
 fn svg_ratio(es: Es&, n: i64) -> f64 {
-    if on_view(es) {
-        let vr = svg_ratio_of(es, es.svg_view_node);
-        if vr > 0.0 { return vr; }
+    let view = svg_view_of(es, n);
+    if view != -1 {
+        var v: f64[4] = [0.0; 4];
+        if view_box(es, view, v[..]) == 4 && v[2] > 0.0 && v[3] > 0.0 { return v[2] / v[3]; }
     }
     return svg_ratio_of(es, n);
 }

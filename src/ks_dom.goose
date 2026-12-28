@@ -12,7 +12,7 @@ fn permission_control(name: i64) -> bool {
     return name == A_GEOLOCATION || name == A_USERMEDIA || name == A_INSTALL;
 }
 var A_SELECT: i64 = -1; var A_BUTTON: i64 = -1; var A_A: i64 = -1; var A_HREF: i64 = -1;
-var A_SRC: i64 = -1; var A_IMG: i64 = -1; var A_SVG: i64 = -1; var A_TABLE: i64 = -1;
+var A_SRC: i64 = -1; var A_IMG: i64 = -1; var A_SVG: i64 = -1; var A_USE: i64 = -1; var A_TABLE: i64 = -1;
 var A_TBODY: i64 = -1; var A_TR: i64 = -1; var A_TD: i64 = -1; var A_TH: i64 = -1;
 var A_DATALIST: i64 = -1; var A_HIDDEN: i64 = -1; var A_DISABLED: i64 = -1; var A_CHECKED: i64 = -1; var A_SELECTED: i64 = -1;
 var A_DIV: i64 = -1; var A_SPAN: i64 = -1; var A_FORM: i64 = -1; var A_LABEL: i64 = -1;
@@ -53,7 +53,7 @@ fn dom_init(es: Es&) {
     A_ID = atom(es, "id"); A_CLASS = atom(es, "class"); A_TYPE = atom(es, "type"); A_OPTION = atom(es, "option");
     A_GEOLOCATION = atom(es, "geolocation"); A_USERMEDIA = atom(es, "usermedia"); A_INSTALL = atom(es, "install");
     A_SELECT = atom(es, "select"); A_BUTTON = atom(es, "button"); A_A = atom(es, "a"); A_HREF = atom(es, "href");
-    A_SRC = atom(es, "src"); A_IMG = atom(es, "img"); A_SVG = atom(es, "svg"); A_TABLE = atom(es, "table");
+    A_SRC = atom(es, "src"); A_IMG = atom(es, "img"); A_SVG = atom(es, "svg"); A_USE = atom(es, "use"); A_TABLE = atom(es, "table");
     A_TBODY = atom(es, "tbody"); A_TR = atom(es, "tr"); A_TD = atom(es, "td"); A_TH = atom(es, "th");
     A_HIDDEN = atom(es, "hidden"); A_DISABLED = atom(es, "disabled"); A_CHECKED = atom(es, "checked"); A_SELECTED = atom(es, "selected");
     A_DIV = atom(es, "div"); A_SPAN = atom(es, "span"); A_FORM = atom(es, "form"); A_LABEL = atom(es, "label");
@@ -137,6 +137,7 @@ fn node_new(es: Es&, kind: i64, name: i64) -> i64 {
             es.node_ext[ex].creation_trace = trace;
             es.node_ext[ex].trace_epoch = epoch;
         }
+        if name == A_USE { use_noted(es, n); }
         return n;
     }
     let id = es.nodes.len;
@@ -146,8 +147,10 @@ fn node_new(es: Es&, kind: i64, name: i64) -> i64 {
         es.node_ext[ex].creation_trace = trace;
         es.node_ext[ex].trace_epoch = epoch;
     }
+    if name == A_USE { use_noted(es, id); }
     return id;
 }
+fn use_noted(es: Es&, n: i64) { nd_set_use_at(es, n, es.use_nodes.len); es.use_nodes.push(n as i32); es.use_ver += 1; }
 fn text_new(es: Es&, data: i64) -> i64 {
     let id = node_new(es, NK_TEXT, A_TEXT);
     es.nodes[id].data = data as i32;
@@ -164,7 +167,7 @@ fn template_content(es: Es&, n: i64) -> i64 {
 }
 
 // Dirty the tree: anything cached about style or layout is stale.
-fn dom_touch(es: Es&) { es.dom_ver += 1; es.render_all = es.dom_ver; es.sd_full = true; es.layout_struct_dirty = true; }
+fn dom_touch(es: Es&) { es.dom_ver += 1; es.use_ver += 1; es.render_all = es.dom_ver; es.sd_full = true; es.layout_struct_dirty = true; }
 // Dirty only the currently shown document's tree without invalidating unrelated realms.
 fn touch_shown(es: Es&) {
     es.dom_ver += 1;
@@ -273,6 +276,7 @@ fn touch_node(es: Es&, n: i64) -> bool {
 }
 // A change whose effect may extend anywhere in the node's document.
 fn touch_document(es: Es&, n: i64) {
+    es.use_ver += 1;
     if touch_node(es, n) { es.sd_full = true; }
 }
 // Might what :has() says of anything change, for a class or id attribute's value?
@@ -321,6 +325,7 @@ fn has_state_attr(es: const Es&, n: i64, name: i64) -> bool {
 // An attribute (or state) of element n is changing from was to now (string ids or -1).
 fn touch_attr(es: Es&, n: i64, name: i64, was: i64, now: i64) {
     if name == A_FORM && was != now && es.parser_form_pairs.len > 0 { parsed_form_remove(es, n); }
+    if es.nodes[n].ns == 1 || name == A_ID { es.use_ver += 1; }
     // :has() invalidation may read and cache the old class list. Drop
     // it after invalidation, just before mutating the attribute.
     mark_attr_change(es, n, name, was, now);
@@ -623,6 +628,7 @@ fn noop_style_in_head(es: Es&, parent: i64, n: i64) -> bool {
 // Node n comes into or (gone) goes out of parent's children.
 fn touch_tree(es: Es&, parent: i64, n: i64, gone: bool) {
     if es.nodes[n].kind == NK_ELEMENT { es.element_ver += 1; }
+    if es.nodes[n].ns == 1 || es.nodes[parent].ns == 1 || es.nodes[n].first >= 0 || es.nodes[n].ext >= 0 || es.nodes[n].kind == NK_ELEMENT && attr_has(es, n, A_ID) { es.use_ver += 1; }
     if noop_style_in_head(es, parent, n) {
         advance_dom_ver_inert(es);
         return;
@@ -720,6 +726,7 @@ fn touch_tree(es: Es&, parent: i64, n: i64, gone: bool) {
 fn change_text(es: Es&, n: i64, data: i64) {
     let old = es.nodes[n].data;
     es.nodes[n].data = data as i32;
+    if es.nodes[n].parent >= 0 && es.nodes[es.nodes[n].parent as i64].ns == 1 { es.use_ver += 1; }
     if es.any_dom_inspect {
         let r = dom_mut_realm(es, n);
         if r >= 0 { dom_mut_push(es, r, 5, -1, n, -1, -1, data); }

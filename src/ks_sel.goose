@@ -1300,7 +1300,7 @@ fn node_classes_v(es: Es&, n: i64, v: i64) -> i64, i64 {
 // the authored text. Slot 5 is separate from the text positioning lists.
 fn svg_motion_class(es: const Es&, n: i64) -> i64 {
     if es.svg_motion.count > 0 && es.nodes[n].ns == 1 {
-        let data = es.svg_motion.get(n);
+        let data = es.svg_motion.get(original(es, n));
         if data {
             let v = el_get(es, data, 5);
             if v.k == VK_STR { return v.r; }
@@ -1692,7 +1692,9 @@ recursive fn pointed(es: const Es&, n: i64, at: i64, end: i64) -> bool {
         let sum = details_summary(es, owner);
         return sum < 0 || !node_contains(es, sum, at);
     }
-    return holds_shown(es, n, at) && !(end >= 0 && holds_shown(es, n, end));
+    if holds_shown(es, n, at) { return !(end >= 0 && holds_shown(es, n, end)); }
+    // What a <use> shows is in it, and in all that is around it.
+    return nd_from(es, at) >= 0 && pointed(es, n, nd_host(es, node_root(es, at)), end);
 }
 // Is a select shown as a list instead of a button with a picker?
 fn is_list(es: const Es&, n: i64) -> bool {
@@ -1935,7 +1937,7 @@ fn sel_pseudo(es: Es&, n: i64, id: i64, scope: i64) -> bool {
         PS_FOCUS_WITHIN => { return is_part(es, n) && part_pointed(es, n, es.focus_part) || holds_focus(es, n) || es.nodes[n].ns == NS_LABEL && label_focused(es, es.nodes[n].parent) || (es.forced_pseudo.count > 0 && (dict_or(es.forced_pseudo, n, 0) & 16) != 0); },
         PS_HOVER => { return is_part(es, n) && part_pointed(es, n, es.hover_part) || pointed(es, n, es.hover, es.hover_end) || n == es.hover_also || (es.forced_pseudo.count > 0 && (dict_or(es.forced_pseudo, n, 0) & 4) != 0); },
         PS_VISITED => { return es.forced_pseudo.count > 0 && (dict_or(es.forced_pseudo, n, 0) & 8) != 0; },
-        PS_LINK => { return (nm == A_A || str_eq_ascii(es, nm, "area")) && attr_has(es, n, A_HREF); },
+        PS_LINK => { return (nm == A_A || str_eq_ascii(es, nm, "area")) && (attr_has(es, n, A_HREF) || es.nodes[n].ns == 1 && attr_get(es, n, atom(es, "xlink:href")) >= 0); },
         PS_REQUIRED => { return can_require(es, n) && attr_has(es, n, A_REQUIRED); },
         PS_OPTIONAL => { return (nm == A_INPUT_TAG || nm == A_SELECT || nm == A_TEXTAREA) && !(can_require(es, n) && attr_has(es, n, A_REQUIRED)); },
         PS_READ_WRITE => { return sel_writable(es, n); },
@@ -1948,6 +1950,12 @@ fn sel_pseudo(es: Es&, n: i64, id: i64, scope: i64) -> bool {
         PS_TARGET => {
             if es.forced_pseudo.count > 0 && (dict_or(es.forced_pseudo, n, 0) & 64) != 0 { return true; }
             if es.svg_target >= 0 { return n == es.svg_target; }
+            let from = nd_from(es, n);
+            if from >= 0 {
+                // In another file it is what the address of the <use> names.
+                let up = es.nodes[n].parent;
+                return es.use_files.contains(node_root(es, from)) && up >= 0 && es.nodes[up].kind == NK_FRAGMENT;
+            }
             let t = dict_or(es.targets, node_realm(es, n), -1);
             if t == -1 { return false; }
             // A document without a window has no target.

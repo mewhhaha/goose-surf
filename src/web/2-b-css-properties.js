@@ -533,13 +533,13 @@ speak ~ none | normal | spell-out | digits | literal-punctuation | no-punctuatio
 stop-color ~ <color> ~ black
 stop-opacity ~ <alpha> ~ 1
 stroke ~ <paint-value> ~ none ~ i
-stroke-dasharray ~ none | [ <lp0> | <number [0,∞]> ]+# ~ none ~ i
-stroke-dashoffset ~ <lp> | <number> ~ 0 ~ i
+stroke-dasharray ~ none | [ <number [0,∞]> | <lp0> ]+# ~ none ~ i
+stroke-dashoffset ~ <number> | <lp> ~ 0 ~ i
 stroke-linecap ~ butt | round | square ~ butt ~ i
 stroke-linejoin ~ miter | miter-clip | round | bevel | arcs ~ miter ~ i
 stroke-miterlimit ~ <number [0,∞]> ~ 4 ~ i
 stroke-opacity ~ <alpha> ~ 1 ~ i
-stroke-width ~ <lp0> | <number [0,∞]> ~ 1px ~ i
+stroke-width ~ <number [0,∞]> | <lp0> ~ 1px ~ i
 tab-size ~ <number [0,∞]> | <length [0,∞]> ~ 8 ~ i
 table-layout ~ auto | fixed ~ auto
 text-align ~ start | end | left | right | center | justify | justify-all | match-parent | -webkit-left | -webkit-right | -webkit-center ~ start ~ i
@@ -566,7 +566,7 @@ text-indent ~ <lp> && hanging? && each-line? ~ 0px ~ i
 text-justify ~ auto | none | inter-word | inter-character | distribute ~ auto ~ i
 text-orientation ~ mixed | upright | sideways | sideways-right ~ mixed ~ i
 text-overflow ~ [ clip | ellipsis | <string> ]{1,2} ~ clip
-text-rendering ~ auto | optimizeSpeed | optimizeLegibility | geometricPrecision ~ auto ~ i
+text-rendering ~ auto | optimizespeed | optimizelegibility | geometricprecision ~ auto ~ i
 text-shadow ~ none | <text-shadow-one># ~ none ~ i
 text-size-adjust ~ <size-adjust> ~ auto ~ i
 text-spacing-trim ~ normal | space-all | space-first | trim-start | trim-both | trim-all | auto ~ normal ~ i
@@ -1301,6 +1301,7 @@ const value = (p, T) => {
       /^(?:(?:min-|max-)?(?:width|height|inline-size|block-size)|flex-basis)$/.test(p)) return calcSize(T[0], p);
   const r = CSSV.matchAll(CSSV.longhandMatch(p), T);
   if (!r) return null;
+  if (p === 'stroke-dasharray' && r.length > 1) return r.map(x => typeof x === 'string' ? x : x.s).filter(s => s !== '' && s !== ',').join(', ');
   return p === 'text-box-edge' ? textBoxEdge(join(r)) : join(r);
 };
 const short = (name, longs, parse, text) => { longs = Array.isArray(longs) ? longs : longs.split(' '); SHORTS.set(name, { name, longs, parse, text }); for (const l of longs) (PROPS.get(l).in = PROPS.get(l).in || []).push(name); };

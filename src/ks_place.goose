@@ -8166,6 +8166,7 @@ recursive fn native_layout(es: Es&, id: i64, a0: Val, a1: Val, a2: Val) -> Val, 
         let before = svg_motion_class(es, n);
         if a2.k == VK_OBJ && es.objs[a2.r].cls == OC_ARRAY { es.svg_motion.insert(n, a2.r); }
         else if key == n && es.svg_motion.count > 0 { es.svg_motion.remove(n); }
+        if key == n && es.nodes[n].ns == 1 && es.use_nodes.len > 0 { es.use_moved.insert(n, 1); }
         let after = svg_motion_class(es, n);
         if before != after {
             let base = attr_get(es, n, A_CLASS);

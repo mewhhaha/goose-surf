@@ -516,6 +516,7 @@ const BODY_EVENTS = new Set(['blur', 'error', 'focus', 'load', 'resize', 'scroll
 const inlineHandler = (node, type) => {
   if (!$.isNode(node) || $.kind(node) !== 1) return null;
   const timing = (type === 'beginEvent' || type === 'repeatEvent' || type === 'endEvent') && $.ns(node) === 1;
+  if ((type === 'begin' || type === 'end' || type === 'repeat') && $.ns(node) === 1) return null;
   const src = $.attr(node, 'on' + (timing ? type.slice(0,-5) : lc(type)));
   if (src === null || type === 'readystatechange' || type === 'visibilitychange' || docInfo(node.ownerDocument) || !K.may('scripts')) return null;
   const cache = node[HAND] || hide(node, HAND, {});
@@ -691,6 +692,16 @@ const dispatchStep = (ev, e, path, i, phase, capture, touches) => {
     finally { e.type = type; }
   }
 };
+// The elements that a <use> showed copies of where the pointer last was on it,
+// from the inside out.
+const lastUsed = new WeakMap();
+const usedAt = K.usedAt = n => {
+  const now = $.useHit(n);
+  if (now) lastUsed.set(n, now);
+  return now || lastUsed.get(n) || [];
+};
+// The events that begin or end an animation of a drawing, see 3-j-svg.js.
+let svgEvents = null;
 const dispatch = (target, ev, shown) => {
   const e = ev[EV], path = [];
   let clear = false, touches = null, completed = false;
@@ -712,6 +723,11 @@ const dispatch = (target, ev, shown) => {
     }
     if (hasEventPath(target, origin, related)) {
       let t = target, from = target, tgt = shown || target;
+      // What a <use> shows hears of what happens to its copies.
+      if (e.trusted && $.isNode(t) && $.kind(t) === 1 && $.name(t) === 'use' && $.ns(t) === 1 && TIMED.test(e.type)) {
+        const under = usedAt(t);
+        for (let i = 0; i < under.length; i++) path[i] = { at: under[i], target: !i || !e.bubbles ? under[i] : null, related, shadow: false, closed: i === under.length - 1, slotClosed: false };
+      }
       path[path.length] = { at: t, target: tgt, related, shadow: isRootShadow(t), closed: isClosed(t), slotClosed: false };
       for (;;) {
         const p = pathParent(t, e, target);
@@ -745,6 +761,7 @@ const dispatch = (target, ev, shown) => {
         if (path[i].target) dispatchStep(ev, e, path, i, 2, false, touches);
         else if (e.bubbles) dispatchStep(ev, e, path, i, 3, false, touches);
       }
+      if (svgEvents !== null && svgEvents.has(e.type)) svgHeard(ev, e, path);
       let j = path.length - 1;
       while (j > 0 && !path[j].target) j--;
       e.target = path[j].target;

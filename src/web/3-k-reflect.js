@@ -53,6 +53,7 @@ el('HTMLFontElement', 'font'); el('HTMLMarqueeElement', 'marquee', '', { start()
 el('HTMLFrameElement', 'frame', '', { get contentDocument() { return K.frameDocument(this); }, get contentWindow() { return K.frameWindow(this); } });
 for (const [n, s] of Object.entries({
   HTMLElement: 'dir e:dir; inputMode e:mode; enterKeyHint e:key',
+  SVGAElement: 'referrerPolicy e:policy',
   SVGImageElement: 'crossOrigin e:cors; referrerPolicy e:policy',
   SVGScriptElement: 'crossOrigin e:cors; referrerPolicy e:policy',
   HTMLScriptElement: 'crossOrigin e:cors; event; htmlFor s for; referrerPolicy e:policy; fetchPriority e:priority',

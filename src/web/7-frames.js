@@ -852,7 +852,9 @@ K.sendIntrinsic = () => {
   const size = $.natural(null, root, s.width, s.height, s.fontSize);
   if (!size || (lastIntrinsic && size.every((v,i) => v === lastIntrinsic[i]))) return;
   lastIntrinsic = size;
-  $.post('frameIntrinsic', JSON.stringify({size}));
+  const direct = !!K.frameParent && !K.frameParent.left;
+  $.post('frameIntrinsic', JSON.stringify({ size, direct }));
+  if (direct) K.frameParent.frameIntrinsic(K.frameParent.frameKey(K.frameParent.elementAt(K.framePlace)), size);
 };
 // A document can let some origins size the frame it is in by its contents.
 // What says so has to be there before the body.
