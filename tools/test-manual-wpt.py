@@ -6,7 +6,7 @@ import subprocess
 import unittest
 from unittest.mock import patch
 
-from manual_wpt import ROOT, FILES, audit, cards, digest, surf_source
+from manual_wpt import ROOT, FILES, TOTALS, audit, cards, digest, entries, report, summarize, surf_source
 
 
 class Receipt(unittest.TestCase):
@@ -202,6 +202,120 @@ class Receipt(unittest.TestCase):
         (self.folder / 'before.png').unlink()
         with self.assertRaises(FileNotFoundError):
             self.read()
+
+
+
+    def test_explicit_pending_attempt_cannot_award_any_verdict(self):
+        self.capture()
+        pending = dict(self.attempt, status='manual-required', verdict=None)
+        self.write('attempt', pending)
+        self.assertEqual(self.read()['state'], 'manual-required')
+        self.assertIsNone(self.read()['verdict'])
+        for change in (dict(status='reviewed'), dict(verdict='PASS'), dict(verdict='FAIL')):
+            self.write('attempt', dict(pending, **change))
+            with self.assertRaises(ValueError):
+                self.read()
+
+    def test_exact_response_observations(self):
+        expected = dict(status=200, mime='image/png', sha256='d'*64, blob='c'*40)
+        self.card['expectedResponses'] = {'/cat': expected}
+        self.capture()
+        self.assertEqual(self.read()['state'], 'manual-required')
+        for change in (dict(status=404), dict(mime='text/html'), dict(sha256='b'*64), dict(blob='f'*40)):
+            self.write('attempt', dict(self.attempt, responses={'/cat': dict(expected, **change)}))
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, 'resource'):
+                self.read()
+
+    def test_reject_ambiguous_json(self):
+        self.capture()
+        path = self.folder / 'review.json'
+        self.write('review', self.review)
+        path.write_text(path.read_text().replace('"PASS"', '"FAIL", "verdict":"PASS"'))
+        with self.assertRaisesRegex(ValueError, 'duplicate JSON key'):
+            self.read()
+        path.unlink()
+        path = self.folder / 'attempt.json'
+        path.write_text(path.read_text().replace('"scrollTop": 120', '"scrollTop":0,"scrollTop":120'))
+        with self.assertRaisesRegex(ValueError, 'duplicate JSON key'):
+            self.read()
+
+    def test_corrupt_png_even_with_updated_digest(self):
+        self.capture()
+        path = self.folder / 'before.png'
+        image = bytearray(path.read_bytes())
+        image[image.index(b'IDAT')+4] ^= 1
+        path.write_bytes(image)
+        self.attempt['captures']['before']['sha256'] = digest(image)
+        self.write('attempt', self.attempt)
+        with self.assertRaisesRegex(ValueError, 'damaged PNG'):
+            self.read()
+
+    def test_scroll_boundary_and_window_coordinates(self):
+        self.capture()
+        frames = self.attempt['captures']
+        frames['after']['scrollTop'] = 99
+        self.write('attempt', self.attempt)
+        self.assertEqual(self.read()['state'], 'manual-required')
+        for change in (dict(scrollTop=1), dict(scrollTop=False), dict(windowScroll=[0, 1]),
+                       dict(windowScroll=[False, 0])):
+            self.write('attempt', dict(self.attempt, captures=dict(frames, before=dict(frames['before'], **change))))
+            with self.assertRaises(ValueError):
+                self.read()
+
+    def test_summary_separates_human_decisions_and_pending_evidence(self):
+        self.card.update(wpt='a'*40, manifestSha256='b'*64)
+        self.capture()
+        rows = {'/synthetic': dict(source='/synthetic', kind='manual')}
+        def counts():
+            result = summarize(rows, {'node-local': self.read()})
+            return result['totals']['node']
+
+        self.assertEqual(counts()['manual-required'], 1)
+        self.assertEqual(counts()['humanVerdicts'], {'PASS': 0, 'FAIL': 0})
+        self.write('review', self.review)
+        self.assertEqual(counts()['reviewed'], 1)
+        self.assertEqual(counts()['humanVerdicts'], {'PASS': 1, 'FAIL': 0})
+        self.review['observations']['catScrolledOut']['met'] = False
+        self.write('review', dict(self.review, verdict='FAIL'))
+        self.assertEqual(counts()['humanVerdicts'], {'PASS': 0, 'FAIL': 1})
+
+    def test_unknown_receipt_is_not_silently_counted(self):
+        with patch('manual_wpt.cards', return_value={}):
+            with self.assertRaisesRegex(ValueError, 'unknown receipt'):
+                report(None, None, self.root)
+
+
+class Inventory(unittest.TestCase):
+    def setUp(self):
+        self.items = {kind: {kind: {'fixture.html': ['blob', *(
+            [f'{kind}/fixture.html?i={i}#ref', {}] for i in range(count))]}}
+                      for kind, count in TOTALS.items()}
+
+    def test_full_denominators_and_blocked(self):
+        rows = entries(self.items)
+        url = '/manual/fixture.html?i=0#ref'
+        card = dict(url=url, kind='manual', host='native', surf={}, wpt='a'*40, manifestSha256='b'*64)
+        with TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder/'attempt.json').write_text(json.dumps(dict(card=card, execution='blocked', reason='missing image')))
+            result = summarize(rows, {'native-local': audit(card, folder)})
+        self.assertEqual(result['denominators'], {'manual': 3047, 'visual': 2714})
+        self.assertEqual(len(result['rows']), 5761)
+        self.assertEqual([r['url'] for r in result['rows']], sorted(rows))
+        self.assertEqual(result['totals']['node']['no-result'], 5761)
+        self.assertEqual(result['totals']['native']['no-result'], 5760)
+        self.assertEqual(result['kinds']['manual']['native']['blocked'], 1)
+        self.assertEqual(result['kinds']['visual']['native']['no-result'], 2714)
+        self.assertTrue(all(h['verdict'] is None for r in result['rows'] for h in r['hosts'].values()))
+
+    def test_reject_duplicates_and_missing_urls(self):
+        leaf = self.items['visual']['visual']['fixture.html']
+        leaf[-1] = leaf[1]
+        with self.assertRaisesRegex(ValueError, 'ambiguous'):
+            entries(self.items)
+        leaf.pop()
+        with self.assertRaisesRegex(ValueError, 'inventory size'):
+            entries(self.items)
 
 
 if __name__ == '__main__':
