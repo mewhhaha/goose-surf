@@ -2298,8 +2298,8 @@ const parseNow = (p, text) => {
   if (!sh) { const v = CSSV.withRandProp(p, T, () => value(p, T)); return v === null ? null : { [p]: v }; }
   return CSSV.withRandProp(p, T, () => sh.parse(T, text));
 };
-const customText = text => { const s = text.trim(); let d = [], q = ''; for (let i = 0; i < s.length; i++) { const c = s[i]; if (c === '\\') { i++; continue; } if (q) { if (c === q) q = ''; continue; } if (c === '"' || c === "'") q = c; else if (c === '/' && s[i + 1] === '*') { const e = s.indexOf('*/', i + 2); if (e < 0) return s + '*/'; i = e + 1; } else if (c === '(') d.push(')'); else if (c === '[') d.push(']'); else if (c === '{') d.push('}'); else if (c === ')' || c === ']' || c === '}') d.pop(); } return s + q + d.reverse().join(''); };
+const customText = text => { const s = trimCSSWhitespace(text); let d = [], q = ''; for (let i = 0; i < s.length; i++) { const c = s[i]; if (c === '\\') { i++; continue; } if (q) { if (c === q) q = ''; continue; } if (c === '"' || c === "'") q = c; else if (c === '/' && s[i + 1] === '*') { const e = s.indexOf('*/', i + 2); if (e < 0) return s + '*/'; i = e + 1; } else if (c === '(') d.push(')'); else if (c === '[') d.push(']'); else if (c === '{') d.push('}'); else if (c === ')' || c === ']' || c === '}') d.pop(); } return s + q + d.reverse().join(''); };
 const bad = T => T.some(t => t.t === '!' || (t.t === 'c' && (t.v === ';' || t.v === '!'))) || some(T, t => t.t === '!');
 
-return { PROPS, SHORTS, ALIAS, parse, parseLonghand, peekComputed, baseURL, resolveName, isProperty, initial, splitTop, splitList, splitTypedList, four, customText, substitutes, value, pathData, pathValue, mixRange };
+return { PROPS, SHORTS, ALIAS, parse, parseLonghand, peekComputed, baseURL, resolveName, isProperty, initial, splitTop, splitList, splitTypedList, trimCSSWhitespace, four, customText, substitutes, value, pathData, pathValue, mixRange };
 })();

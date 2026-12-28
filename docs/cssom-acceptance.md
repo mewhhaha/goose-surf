@@ -6,6 +6,35 @@ used `20a091f6bdb3ba2a6a9358ae3457ce2e7cde0ada` with the engine from
 at `044fa0d5304c2fa382b880e8630d08efdaca76ce` measured inline and rule
 declarations separately. Chromium is the pinned 159.0.8154.6 shell.
 
+## Origin and declaration checks against Chromium 1259
+
+The [local cases](../test/cssom-typed-values.mjs) run as part of
+`cssomValues`. Both Surf hosts agreed on the results below. Each position
+was tested on an inline style and a stylesheet rule. On a 200 × 80 box,
+`transform-origin: top` declares `center top`, computes to `50% 0%` and
+resolves to `100px 0px` through `getComputedStyle()`. The typed map used
+to resolve the percentages too early.
+
+| Matches with Chromium 160.0.8195.19 | `e9398214` | With these changes |
+| --- | ---: | ---: |
+| Declared position strings | 76/76 | 76/76 |
+| Specified map strings | 44/76 | 44/76 |
+| Computed map strings, also after a typed write | 44/76 | 76/76 |
+| Resolved position strings | 76/76 | 76/76 |
+| Invalid typed position writes | 6/16 | 16/16 |
+| Invalid receivers throwing TypeError | 21/36 | 36/36 |
+| Unicode custom property round trips | 2/6 | 6/6 |
+| Math declaration and map reads | 1/6 | 6/6 |
+| Numeric parsing | 1/6 | 6/6 |
+| Stylesheet loads and retained sheet access | 1/5 | 5/5 |
+
+Chromium converts keywords and edge offsets into numeric coordinates for
+`object-position` and `perspective-origin` on a specified map read. Surf
+retains the declared spelling and follows the pinned historical interface
+check below. The stylesheet sequence changes one link between local,
+cross-origin, CORS-enabled and data URLs. Each replacement gets its own
+sheet. References to earlier sheets keep their original access rules.
+
 ## Conversion and declaration checks
 
 * `CSSKeywordValue.value` and `CSSUnitValue.value` shared an internal

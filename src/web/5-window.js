@@ -1390,9 +1390,15 @@ K.link = (n, parsed) => {
       return;
     }
     const h = $.attr(n, 'href'), type = $.attr(n, 'type');
-    if (!h || !$.connected(n) || n[LINKED] === h) return;
+    if (!h || !$.connected(n) || n[LINKED]?.href === h) return;
     if (type && lc(type.split(';')[0].trim()) !== 'text/css') return;
-    hide(n, LINKED, h);
+    // A replacement resource gets a new sheet and its own origin check.
+    // Previously returned sheets keep their original rules and access.
+    if (n[LINKED]) {
+      K.detachSheet(n);
+      $.setValue(n, null);
+    }
+    const request = hide(n, LINKED, { href:h });
     let url;
     try { url = new URL(h, K.baseURL()).href; } catch { return; }
     if (!allowed(n, 'style', url)) { giveText(n, ''); setTimeout(() => fireSimple(n, 'error'), 0); return; }
@@ -1402,13 +1408,15 @@ K.link = (n, parsed) => {
     if (parsed && $.attr(n, 'media') && !$.media($.attr(n, 'media'))) parsed = false;
     if (parsed) K.sheets++;
     const inline = /^data:text\/css(?:;charset=[^;,]*)?(;base64)?,(.*)$/is.exec(url);
+    const options = linkRequest('stylesheet', url, name => $.attr(n, name));
     const got = r => {
       const ok = !r.error && r.status >= 200 && r.status < 300 && (!!inline || sentAsSheet(r));
-      const end = () => { if ($.connected(n) && n[LINKED] === h) fireSimple(n, ok ? 'load' : 'error'); if (parsed) { K.sheets--; if (K.sheets === 0 && document.body) K.fontsNow(2); parse(); } K.settle(); };
+      const end = () => { if ($.connected(n) && n[LINKED] === request) fireSimple(n, ok ? 'load' : 'error'); if (parsed) { K.sheets--; if (K.sheets === 0 && document.body) K.fontsNow(2); parse(); } K.settle(); };
+      if (n[LINKED] !== request) { end(); return; }
       const isTainted = () => {
         if (inline) return false;
         if (!ok) return true;
-        if ($.attr(n, 'crossorigin') !== null) return false;
+        if (options.mode === 'cors') return false;
         const pageOrigin = location.origin;
         try {
           if (new URL(url).origin !== pageOrigin) return true;
@@ -1417,16 +1425,20 @@ K.link = (n, parsed) => {
         return false;
       };
       hide(n, K.SHEET_TAINTED, isTainted());
-      if (r.error) { hide(n, SHEETURL, url); if (n[LINKED] === h) giveText(n, ''); end(); return; }
       hide(n, SHEETURL, url);
-      if (n[LINKED] !== h) { end(); return; }
       if (!ok) { giveText(n, ''); end(); return; }
       const kept = hide(n, IMPORTS, new Map());
-      withImports(r.body || '', K.sheetFrom(url, r), [url], (t, chunks) => { const loweredText = giveText(n, t, /@import/i.test(r.body || '') ? absoluteURLs(r.body, r.url || url) : t, r.url || url, chunks); readFonts(n, t, K.baseURL(), loweredText); K.preferSheet(n); if (inline) setTimeout(end, 0); else end(); }, kept, held);
+      withImports(r.body || '', K.sheetFrom(url, r), [url], (t, chunks) => {
+        if (n[LINKED] !== request) { end(); return; }
+        const loweredText = giveText(n, t, /@import/i.test(r.body || '') ? absoluteURLs(r.body, r.url || url) : t, r.url || url, chunks);
+        readFonts(n, t, K.baseURL(), loweredText);
+        K.preferSheet(n);
+        if (inline) setTimeout(end, 0); else end();
+      }, kept, held);
     };
     // What the URL itself holds is there at once.
     if (inline) { let body = null; try { body = decodeURIComponent(inline[2]); if (inline[1]) body = G.atob(body); } catch {} if (body !== null) { got({ status: 200, body, url }); return; } }
-    loadURL({ ...linkRequest('stylesheet', url, name => $.attr(n, name)), by: n, checked: true }, got);
+    loadURL({ ...options, by: n, checked: true }, got);
     return;
   }
   if (docOf(n) !== document || !$.connected(n)) return;
