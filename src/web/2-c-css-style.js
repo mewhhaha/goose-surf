@@ -1544,9 +1544,20 @@ const longhands = () => list || (list = [...PROPS.keys()].filter(p => p !== 'bor
 const locked = p => { fail('NoModificationAllowedError', `Failed to execute 'setProperty' on 'CSSStyleDeclaration': These styles are computed, and therefore ${p ? `the '${p}' property is` : 'they are'} read-only.`); };
 let csRv = -1, csDv = -1;
 const csCache = new Map();
+// The names of the last style that was asked for them, and when.
+let namesEl = null, namesList = null, namesRv = -1, namesDv = -1;
 const computedDataProto = {
   name: DECLS.propName,
-  names() { return $.connected(this.el) ? longhands().concat(customs(this.el)) : []; },
+  names() {
+    const { el } = this;
+    if (!$.connected(el)) return [];
+    if (K.inFrame || K.hasFrames && K.hasFrames()) return longhands().concat(customs(el));
+    if (namesEl === el && namesRv === $.renderVersion(2) && namesDv === $.version()) return namesList;
+    namesList = longhands().concat(customs(el));
+    // Finding them can bring styles up to date, which counts as a change.
+    namesEl = el; namesRv = $.renderVersion(2); namesDv = $.version();
+    return namesList;
+  },
   get(p) {
     K.motionCheck(this.el);
     if (this.pe === '' && !K.inFrame && (!K.hasFrames || !K.hasFrames())) {
@@ -1558,21 +1569,18 @@ const computedDataProto = {
       } else {
         const row = csCache.get(this.el);
         if (row !== undefined) {
-          for (let i = 0, n = row.length; i < n; i += 2) {
-            if (row[i] === p) return row[i + 1];
-          }
+          const had = row.get(p);
+          if (had !== undefined) return had;
           if (!p.startsWith('--') && !CSSP.isProperty(p)) return '';
           const val = get(this.el, p, '');
-          const n = row.length;
-          row[n] = p;
-          row[n + 1] = val;
+          row.set(p, val);
           return val;
         }
       }
       if (!p.startsWith('--') && !CSSP.isProperty(p)) return '';
       const val = get(this.el, p, '');
       if (csCache.size >= 1024) csCache.clear();
-      csCache.set(this.el, [p, val]);
+      csCache.set(this.el, new Map([[p, val]]));
       return val;
     }
     if (!p.startsWith('--') && !CSSP.isProperty(p)) return '';
