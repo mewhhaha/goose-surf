@@ -17,6 +17,43 @@ class NetworkInformation extends EventTarget {
 tag(NetworkInformation, 'NetworkInformation');
 onHandlers(NetworkInformation.prototype, ['change']);
 
+// -- plugins: this browser has none
+class PluginArray {
+  constructor() { illegal(); }
+  get length() { navOwn(this, PluginArray); return 0; }
+  item(index) { navOwn(this, PluginArray); need(1, arguments, "'item' on 'PluginArray'"); toLong(index); return null; }
+  namedItem(name) { navOwn(this, PluginArray); need(1, arguments, "'namedItem' on 'PluginArray'"); str(name); return null; }
+  refresh() { navOwn(this, PluginArray); }
+}
+class MimeTypeArray {
+  constructor() { illegal(); }
+  get length() { navOwn(this, MimeTypeArray); return 0; }
+  item(index) { navOwn(this, MimeTypeArray); need(1, arguments, "'item' on 'MimeTypeArray'"); toLong(index); return null; }
+  namedItem(name) { navOwn(this, MimeTypeArray); need(1, arguments, "'namedItem' on 'MimeTypeArray'"); str(name); return null; }
+}
+class Plugin {
+  constructor() { illegal(); }
+  get name() { illegal(); } get filename() { illegal(); } get description() { illegal(); } get length() { illegal(); }
+  item(index) { illegal(); }
+  namedItem(name) { illegal(); }
+}
+class MimeType {
+  constructor() { illegal(); }
+  get type() { illegal(); } get suffixes() { illegal(); } get description() { illegal(); } get enabledPlugin() { illegal(); }
+}
+for (const [c, name] of [[PluginArray, 'PluginArray'], [MimeTypeArray, 'MimeTypeArray'], [Plugin, 'Plugin'], [MimeType, 'MimeType']]) {
+  tag(c, name);
+  if (c !== MimeType) Object.defineProperty(c.prototype, Symbol.iterator, { value: Array.prototype.values, writable: true, configurable: true });
+}
+// The bar at the top of an installed app's window, which pages never get here.
+class WindowControlsOverlay extends EventTarget {
+  constructor() { illegal(); }
+  get visible() { navOwn(this, WindowControlsOverlay); return false; }
+  getTitlebarAreaRect() { navOwn(this, WindowControlsOverlay); return new DOMRect(0, 0, 0, 0); }
+}
+tag(WindowControlsOverlay, 'WindowControlsOverlay');
+onHandlers(WindowControlsOverlay.prototype, ['geometrychange']);
+
 // -- the browser, as client hints have it
 class NavigatorUAData {
   constructor() { illegal(); }
@@ -412,6 +449,9 @@ getters(Navigator.prototype, {
   geolocation: navObject('geolocation', () => navMade(Geolocation)),
   userActivation: navObject('userActivation', () => navMade(UserActivation)),
   wakeLock: navObject('wakeLock', () => navMade(WakeLock)),
+  plugins: navObject('plugins', () => navMade(PluginArray)),
+  mimeTypes: navObject('mimeTypes', () => navMade(MimeTypeArray)),
+  windowControlsOverlay: navObject('windowControlsOverlay', () => navMade(WindowControlsOverlay, {}, Object.setPrototypeOf(new EventTarget(), WindowControlsOverlay.prototype))),
   mediaCapabilities: navObject('mediaCapabilities', () => navMade(MediaCapabilities)),
   mediaSession: navObject('mediaSession', () => navMade(MediaSession)),
   credentials: navObject('credentials', () => navMade(CredentialsContainer)),

@@ -1847,6 +1847,20 @@ const JOB_THENABLE: i32 = 1;  // a promise, b thenable, c then
 const JOB_AWAIT: i32 = 2;     // d susp id, a value, b ok flag (bool)
 const JOB_CALLBACK: i32 = 3;  // a fn, b arg
 
+// The realm that a callback's code belongs to, through bound functions and
+// proxies and without running anything. -1 for what isn't an object.
+fn callable_realm(es: const Es&, v: Val) -> i64 {
+    if v.k != VK_OBJ { return -1; }
+    var cur: i64 = v.r;
+    while cur >= 0 {
+        let o = es.objs[cur];
+        if o.cls == OC_FUNC { return world_realm(fn_world(o.pv)); }
+        if child_builtin(o) { return world_realm(pv_r(o.pv)); }
+        if o.cls == OC_BOUND || o.cls == OC_PROXY && o.b >= 0 && is_callable(es, v_obj(cur)) { cur = o.a; continue; }
+        return max(0, o.owner_realm);
+    }
+    return -1;
+}
 fn promise_new(es: Es&) -> i64 {
     let o = obj_new(es, js_intrinsic(es, P_PROMISE), OC_PROMISE);
     let of = realm_now(es) as! i32;
@@ -1931,7 +1945,7 @@ fn promise_settle(es: Es&, p: i64, st: i64, v: Val) {
     if es.promises[rec].state != PS_PENDING { return; }
     es.promises[rec].state = st;
     es.promises[rec].value = v;
-    if st == PS_REJECTED && !es.promises[rec].handled { es.rejects.push(p); }
+    if st == PS_REJECTED && !es.promises[rec].handled && !host_muted(es) { es.rejects.push(p); }
     trigger_reactions(es, p);
 }
 fn promise_reject(es: Es&, p: i64, v: Val) { promise_settle(es, p, PS_REJECTED, v); }
@@ -1967,10 +1981,19 @@ fn add_reaction(es: Es&, p: i64, kind: i64, cap: i64, handler: Val, trace: i32) 
     es.promises[rec].last = id;
 }
 
+// Something handles the promise from now on. A page that heard that nothing
+// did hears of that too, in a task.
+fn promise_handled(es: Es&, p: i64) {
+    let rec = es.objs[p].a;
+    if es.promises[rec].handled { return; }
+    es.promises[rec].handled = true;
+    if es.promises[rec].told && !host_muted(es) { es.page_tasks.push(PageTask { callback: p as! i32, realm: es.promises[rec].realm }); }
+}
+
 // promise.then(onF, onR) -> derived promise
 recursive fn promise_then(es: Es&, p: i64, onf: Val, onr: Val, derived: i64) {
     let rec = es.objs[p].a;
-    es.promises[rec].handled = true;
+    promise_handled(es, p);
     let st = es.promises[rec].state;
     let trace = async_schedule(es, TRACE_PROMISE);
     if st == PS_PENDING {
@@ -2048,8 +2071,8 @@ recursive fn run_job(es: Es&, j: Job) {
         return;
     }
     if j.kind == JOB_CALLBACK {
-        let r, ok = call1(es, j.a, v_undef(), j.b);
-        if !ok { let e = es.exc; host_report(es, e); }
+        let r, ok = if j.b.k == VK_UNDEF { call0(es, j.a, v_undef()) } else { call1(es, j.a, v_undef(), j.b) };
+        if !ok { let e = es.exc; host_report_of(es, j.a, e); }
         return;
     }
 }
@@ -2093,6 +2116,14 @@ recursive fn run_microtasks(es: Es&) {
     }
     es.async_current = parent;
     es.in_jobs = false;
+    // What nothing has handled by now, the page hears of in a task.
+    if es.hosted && es.rejects.len > 0 {
+        for p in es.rejects {
+            let rec = es.objs[p].a;
+            if !es.promises[rec].handled { es.page_tasks.push(PageTask { callback: p as! i32, realm: es.promises[rec].realm }); }
+        }
+        es.rejects.clear();
+    }
 }
 
 // Await: suspend the current async frame (top) on value v.
@@ -2100,7 +2131,7 @@ recursive fn async_await(es: Es&, v: Val) {
     let fi = es.fp - 1;
     let sid = es.frames[fi].gen;
     let p = to_promise(es, v);
-    es.promises[es.objs[p].a].handled = true;
+    promise_handled(es, p);
     let trace = async_schedule(es, TRACE_AWAIT);
     suspend_frame(es, sid);
     es.susp[sid].state = GEN_YIELD;

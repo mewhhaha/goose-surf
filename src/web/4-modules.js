@@ -183,7 +183,7 @@ const fetchModule = (url, type, by = PLAIN, integrity = importMap.integrity.get(
   const early = outside, rule = type === 'css' ? 'style' : type === 'json' || type === 'text' ? 'connect' : 'script';
   if (!checked && !(early ? outsideAllows(url) : allowed(null, rule, url, by.parsed, { nonce: by.nonce || '', integrity: integrity || '' }))) { m = newModule(url); m.failure = failure(); return m; }
   moduleMap.set(key, m = newModule(url, by));
-  m.loaded = new Promise(done => loadURL({ ...moduleRequest(url, type, by, integrity), checked: true, rule, outside: !!early, nonce: by.nonce || '', parsed: by.parsed }, r => {
+  m.loaded = new Promise(done => loadURL({ ...moduleRequest(url, type, by, integrity), checked: true, rule, outside: !!early, creator: K.importsAhead, nonce: by.nonce || '', parsed: by.parsed }, r => {
     const essence = mimeEssence(r.headers);
     if (r.error || r.status >= 400 || !moduleMimeOk(r.headers, type)) { m.failure = failure(); moduleMap.delete(key); }
     else {
@@ -344,14 +344,15 @@ const evalModule = m => {
       const w = evalModule(d);
       if (w) waits.push(w);
     }
-    if (waits.length) m.waiting = Promise.all(waits).then(() => writeless(m.body));
-    else { const r = writeless(m.body); if (m.async) m.waiting = r; }
+    if (waits.length) m.waiting = Promise.all(waits).then(() => m.body());
+    else { const r = m.body(); if (m.async) m.waiting = r; }
     if (m.waiting) m.waiting = m.waiting.then(() => { m.waiting = undefined; }, failed);
     return m.waiting;
   } catch (e) { failed(e); }
 };
 const runModule = m => { try { return evalModule(m); } catch (e) { return Promise.reject(e); } };
 // import() for the code of a script.
+// What a module script's element runs at once writes nothing.
 const writeless = f => { const q = K.quiet; K.quiet = true; try { return f(); } finally { K.quiet = q; } };
 // Cached evaluation failures wrap the original thrown value, even 0 or null.
 // A failed request is a different error for each import().

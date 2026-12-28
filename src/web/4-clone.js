@@ -35,7 +35,19 @@ const clonesAs = v => (
   wasmIs(v, 'Module') ? 'WasmModule' : null
 );
 // Whether an interface of the platform made an object.
-const isPlatform = v => { if (v === G) return true; for (let p = Object.getPrototypeOf(v); p; p = Object.getPrototypeOf(p)) if (PLATFORM.has(p)) return true; return false; };
+const isPlatform = v => {
+  if (v === G) return true;
+  for (let p = Object.getPrototypeOf(v); p; p = Object.getPrototypeOf(p)) if (PLATFORM.has(p) || foreignPlatform(p)) return true;
+  return false;
+};
+// The same of a prototype of another window, which that window knows.
+const OF_PLATFORM = $.symbol('of the platform');
+hide(report, OF_PLATFORM, p => PLATFORM.has(p));
+const foreignPlatform = p => {
+  const made = Object.getOwnPropertyDescriptor(p, 'constructor')?.value;
+  const hook = typeof made === 'function' ? $.callbackHook(made) : null;
+  return !!hook && hook !== report && !!hook[OF_PLATFORM]?.(p);
+};
 const cloneBuffer = source => {
   const n = $.bufferLength(source), max = $.bufferInfo(source, 2), copy = $.buffer(n, ArrayBuffer.prototype);
   $.bytesCopy(source, 0, copy, 0, n);
@@ -218,9 +230,11 @@ const deserialize = ({ root, list, ports }, copyBuffers = false) => {
   return { value: val(root), ports: there };
 };
 const structuredClone = (value, o) => deserialize(serialize(value, transferList(o && asObject(o, "Failed to execute 'structuredClone' on 'Window'").transfer), "'structuredClone' on 'Window'")).value;
+K.structuredClone = structuredClone;
 expose('structuredClone', function (value, options) {
   need(1, arguments, "'structuredClone' on 'Window'");
-  return structuredClone(value, options === null ? undefined : options);
+  const other = K.realms && this && this !== G && keeperOf(this);
+  return (other && other.structuredClone || structuredClone)(value, options === null ? undefined : options);
 });
 // A sequence<object>.
 const transferList = l => {
@@ -380,7 +394,6 @@ const closePort = state => {
 };
 const otherClosed = state => queueTask(() => {
   state.other = null;
-  if (state.obj) fire(state.obj, new Event('close'));
 });
 // The host brought something for a port.
 K.portEvent = ({ id, data, closed }) => {
@@ -400,7 +413,7 @@ class MessagePort extends EventTarget {
   start() { startPort(portOf(this)); }
   close() { closePort(portOf(this)); }
 }
-onHandlers(MessagePort.prototype, ['message', 'messageerror', 'close']);
+onHandlers(MessagePort.prototype, ['message', 'messageerror']);
 {
   const d = Object.getOwnPropertyDescriptor(MessagePort.prototype, 'onmessage');
   Object.defineProperty(MessagePort.prototype, 'onmessage', { get: d.get, set(f) { d.set.call(this, f); startPort(portOf(this)); }, enumerable: true, configurable: true });

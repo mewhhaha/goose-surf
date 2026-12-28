@@ -888,7 +888,8 @@ const fragmentFrom = (ctxEl, html, asHTML = false) => {
   const el = ctxEl && $.kind(ctxEl) === 1 ? ctxEl : ctxEl && $.kind(ctxEl) === 11 ? $.hostOf(ctxEl) || ctxEl[THOST] || null : null;
   if (K.xmlDocs && !asHTML && isXML(d)) K.parseXML(html, f, el);
   else {
-    const name = el ? $.name(el) : 'body', ns = el ? $.ns(el) : 0;
+    // 8 more says that a MathML annotation holds HTML.
+    const name = el ? $.name(el) : 'body', ns = !el ? 0 : name === 'annotation-xml' && $.ns(el) === 2 && /^(?:text\/html|application\/xhtml\+xml)$/i.test($.attr(el, 'encoding') || '') ? 10 : $.ns(el);
     const info = docInfo(d);
     const scripts = !(name === 'template' && ns === 0) && !info && K.may('scripts');
     $.parse(f, name, html, ns, scripts, info ? !!info.quirks : undefined);

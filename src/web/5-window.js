@@ -190,8 +190,6 @@ class Navigator {
   get appName() { return 'Netscape'; }
   get appCodeName() { return 'Mozilla'; }
   get doNotTrack() { return null; }
-  get plugins() { return []; }
-  get mimeTypes() { return []; }
   get clipboard() { return { writeText(t) { K.clip = str(t); return Promise.resolve(); }, readText() { return Promise.resolve(K.clip || ''); } }; }
   get permissions() { return { query() { return Promise.resolve({ state: 'prompt', addEventListener() {} }); } }; }
   sendBeacon(u, b) { const url = resolveURL(usv(str(u))); if (!url || !/^https?$/.test(url.scheme)) throw new TypeError("Failed to execute 'sendBeacon' on 'Navigator': Beacons are only supported over HTTP(S)."); fetchAs('beacon', hrefOf(url), { method: 'POST', body: b, credentials: 'include', keepalive: true, ...(plainBeacon(b) ? { mode: 'no-cors' } : {}) }).catch(() => {}); return true; }
@@ -317,7 +315,7 @@ const showFrame = () => {
     rafOff.clear();
     for (const [id, f] of l) {
       if (rafOff.has(id)) continue;
-      K.scriptTimed('user-callback', 'FrameRequestCallback', f, () => { try { f(t); } catch (e) { report(e); } });
+      K.scriptTimed('user-callback', 'FrameRequestCallback', f, () => { try { f(t); } catch (e) { reportOf(f, e); } });
       $.checkpoint();
     }
     K.frame();
@@ -335,6 +333,7 @@ const scheduleFrame = () => {
 };
 K.captureFlush = () => { for (let i = 0; i < 2 && K.rafOn; i++) showFrame(); $.scrollStates(); if (reels.length) runPictures(); };
 expose('requestAnimationFrame', cb => {
+  if (typeof cb !== 'function') throw new TypeError("Failed to execute 'requestAnimationFrame' on 'Window': parameter 1 is not of type 'Function'.");
   const id = ++rafSeq;
   raf.set(id, cb);
   scheduleFrame();
@@ -345,7 +344,7 @@ expose('requestIdleCallback', cb => setTimeout(() => cb({ didTimeout: false, tim
 expose('cancelIdleCallback', id => clearTimeout(id));
 expose('reportError', function reportError(e) {
   if (!arguments.length) throw new TypeError('reportError requires an argument');
-  report(e, true);
+  (this && this !== G && keeperOf(this)?.report || report)(e, true);
 });
 // What postMessage of a window was asked: [origin, objects to move].
 const postArgs = (args, what) => {
@@ -552,11 +551,13 @@ K.windowEvent = m => {
 };
 let windowSeq = 0;
 const named = new Map();
-expose('open', (u, t, f) => {
+const windowOpen = (u, t, f) => {
   let url;
   try { url = u === undefined || str(u) === '' ? 'about:blank' : new URL(str(u), entryBase()).href; } catch { fail('SyntaxError', `Failed to execute 'open' on 'Window': Unable to open a window with invalid URL '${u}'.`); }
   return openWindow(url, t === undefined ? '_blank' : str(t), f);
-});
+};
+expose('open', windowOpen);
+Object.defineProperty(windowOpen, 'name', { value: 'open', configurable: true });
 // The window that has the name, which this one opened.
 const openedAs = t => named.has(t) && !K.gone.has(named.get(t)) ? windows.get(named.get(t)) : null;
 // `by` is the link or form that asks for it, and `sent` what comes along.
@@ -893,6 +894,7 @@ const loadDocument = (url, o) => {
   if (K.initialBlank && K.frameParent?.navigateInitialFrame(K.framePlace, url, o)) return;
   if (K.frameParent) K.frameParent.frameNavigating(K.framePlace);
   K.lookForSwap();
+  K.navigating = true;
   $.post('navigate', JSON.stringify({ url, ...o }));
 };
 // Scroll offsets belong to individual entries. Coalesce movement until
@@ -1059,10 +1061,11 @@ K.runURL = (url, initial = false) => {
     let code = url.slice(11), v;
     if (K.may('scripts')) {
       const planned = plannedForms.get(G);
+      K.navigating = false;
       try { code = decodeURIComponent(code); } catch {}
       try { v = $.run(code); } catch (e) { report(e); }
-      // A form it submitted goes before the text it returned.
-      if (plannedForms.get(G) !== planned) v = undefined;
+      // A form it submitted or an address it went to goes before the text it returned.
+      if (plannedForms.get(G) !== planned || K.navigating) v = undefined;
     }
     if (typeof v === 'string') {
       if (K.frameParent && !initial) {
@@ -1704,7 +1707,7 @@ const loadImage = (url, cb, options, by, initiator = 'css') => {
     }
     else {
       const clean = u => u.startsWith('data:') || new URL(u).origin === K.originHere();
-      const opaque = options?.mode !== 'cors' && (!clean(url) || !clean(r.url || url));
+      const opaque = options?.mode !== 'cors' && (r.crossed || !clean(url) || !clean(r.url || url));
       const image = r.image || moves($.decodeImage(r.body || '', -1, false, opaque), r.body, false);
       r = load.result = { opaque, status: r.status, mime:r.mime || (!image && mimeOf({list:lowerHeaders(r.headers || [])})?.essence), width: r.width, height: r.height, image, body: image ? '' : r.body };
       if (current && K.cacheDisabled) imageLoads.delete(key);
@@ -1726,7 +1729,8 @@ const inlineImage = url => {
 const drawingOf = (r, depth = 0) => {
   if (r.drawing !== undefined) return r.drawing;
   let root = null;
-  if (/<svg\b/.test(r.body || '')) {
+  // Only its type makes a picture a drawing.
+  if ((!('mime' in r) || /^image\/svg\+xml *(;|$)/i.test(r.mime)) && /<svg\b/.test(r.body || '')) {
     let text = r.body;
     try { text = new TextDecoder().decode(Uint8Array.from(text, c => c.charCodeAt(0) & 255)); } catch {}
     try { const d = new DOMParser().parseFromString(text, 'image/svg+xml'); if ($.name(d.documentElement) === 'svg') root = d.documentElement; } catch {}
@@ -1792,7 +1796,7 @@ K.cssImages = (now, print) => {
     K.cssPending++;
     loadImage(url, r => {
       if (filter) {
-        const root = !r.error && r.status < 400 && !r.opaque && r.mime === 'image/svg+xml' ? drawingOf(r) : null;
+        const root = !r.error && r.status < 400 && !r.opaque && /^image\/svg\+xml *(;|$)/i.test(r.mime) ? drawingOf(r) : null;
         const node = root?.ownerDocument.getElementById(id);
         $.imageGot(i, -1, node && $.ns(node) === 1 && ['filter', 'clipPath'].includes($.name(node)) ? node : null);
       } else {
@@ -1832,7 +1836,7 @@ const runImageUpdate = (n, force) => {
   const key = imageLoadKey(url, options);
   if (!force && prev && prev.key === key && prev.density === density) return;
   // What an image document shows is what its policy came with.
-  if (policies.length && !(K.contentType.startsWith('image/') && url === K.url) && !allowed(n, imageRule(n), url, true, { place: n[ASKED_AT] })) {
+  if (/^http/.test(url) && dangles(s) || policies.length && !(K.contentType.startsWith('image/') && url === K.url) && !allowed(n, imageRule(n), url, true, { place: n[ASKED_AT] })) {
     if ($.ns(n) === 1 || $.name(n) === 'img') clearImage(n, true);
     hide(n, imageInfo, { done: true, ok: false, w: 0, h: 0, src: s, currentSrc: url, key, density });
     if ($.name(n) !== 'video') setTimeout(() => fireSimple(n, 'error'), 0);
@@ -1922,8 +1926,14 @@ K.image = (n, force = false) => {
   }
   if (imgPending.has(n)) return;
   imgPending.add(n);
-  Promise.resolve().then(() => { imgPending.delete(n); runImageUpdate(n, true); });
+  Promise.resolve().then(() => {
+    imgPending.delete(n);
+    // The window whose document it is in by now loads it.
+    const home = K.hasFrames?.() || K.frameParent ? homeOf(n) : K;
+    if (home && home !== K) home.updateImage(n); else runImageUpdate(n, true);
+  });
 };
+K.updateImage = n => runImageUpdate(n, true);
 K.style = (n, parsed) => {
   if (policies.length && !allowed(n, 'style')) {
     K.detachSheet(n);
@@ -1987,7 +1997,7 @@ const classicType = (type, lang, svg) => {
 const isModule = n => lc($.attr(n, 'type') || '') === 'module';
 const isImportMap = n => lc($.attr(n, 'type') || '') === 'importmap';
 // The URL of an external script, or null if what it says is not one.
-const scriptURL = n => { const src = scriptSource(n); if (src) try { return new URL(src, K.baseURL()).href; } catch {} return null; };
+const scriptURL = n => { const src = scriptSource(n); if (src && /[^ \t\n\f\r]/.test(src)) try { return new URL(src, K.baseURL()).href; } catch {} return null; };
 const scriptSource = n => $.ns(n) === 1 ? $.attr(n, 'href') ?? $.attr(n, 'xlink:href') : $.attr(n, 'src');
 // How a script element's request is made. What the script imports goes the
 // same way, except that it always needs the other site's leave.
@@ -2034,14 +2044,14 @@ const moduleScript = (n, run, parsed, text) => {
   const ready = job => queueTask(() => { run(scriptJob(n, job)); K.settle(); });
   loadGraph(m).then(() => ready(() => {
     // The load event does not wait for a top-level await.
-    try { evalModule(m)?.catch(e => report(e)); } catch (e) { failed(e); }
+    try { writeless(() => evalModule(m))?.catch(e => report(e)); } catch (e) { failed(e); }
     ran();
   }), f => ready(() => { if (f.fetch) fireSimple(n, 'error'); else { report(f.e, false, f.at); ran(); } }));
 };
 // Gives cb the text of a classic script and the response, or null.
 const fetchScript = (n, options, cb, parsed = true) => {
   const url = scriptURL(n);
-  if (!allowed(n, 'script', url, parsed)) { setTimeout(() => cb(null), 0); return; }
+  if (!allowed(n, 'script', url, parsed) || dangles(scriptSource(n) ?? '')) { setTimeout(() => cb(null), 0); return; }
   K.pending++;
   const done = r => { r.asked = url; if (!r.error && r.status < 400) cb(r.body || '', r); else cb(null); K.settle(); };
   const integrity = $.attr(n, 'integrity') || '', charset = $.attr(n, 'charset') || undefined;
@@ -2147,6 +2157,7 @@ const stopParsing = () => {
   setReady('complete');
 };
 K.stopLoading = () => {
+  K.navigating = false;
   plannedForms.delete(G);
   if (K.abortNavigation) K.abortNavigation();
   cancelRefresh();
@@ -2276,6 +2287,7 @@ const runParsed = f => {
   try { f(); }
   finally {
     parser.level--;
+    if (parser.closing && !parser.level) { parser.closing = false; parser.closed = true; }
     parser.written += outer;
     // Finish this script's jobs before the parser inserts more nodes.
     // The VM defers a nested checkpoint while author script is running.
@@ -2450,7 +2462,11 @@ const parse = () => {
         if (n === true) continue;
         if (Array.isArray(n)) { prepared = answerParsed(n, parser, false); continue; }
         if (n) {
-          $.checkpoint();
+          // No script runs yet, so what observers write now replaces the document.
+          const generation = loadGeneration;
+          parser.between = true;
+          try { $.checkpoint(); } finally { parser.between = false; }
+          if (generation !== loadGeneration) return;
           runParsed(() => parsedScript(n));
           takeWritten();
           continue;
@@ -2463,7 +2479,7 @@ const parse = () => {
         if (!parser.xml) parseHTML(null, true);
         parser.shadows.clear();
         settleParsed();
-        K.times.domInteractive = K.now();
+        K.times.domInteractive ??= K.now();
         setReady('interactive');
         K.fontsParsed();
       }
@@ -2473,9 +2489,9 @@ const parse = () => {
       }
       if (K.parsed) return;
       const generation = loadGeneration;
-      K.times.domContentLoadedEventStart = K.now(); $.lifecycle('DOMContentLoaded');
+      K.times.domContentLoadedEventStart ??= K.now(); $.lifecycle('DOMContentLoaded');
       if (document[LIST]?.get('DOMContentLoaded')?.length || G[LIST]?.get('DOMContentLoaded')?.length) fireSimple(document, 'DOMContentLoaded', true);
-      K.times.domContentLoadedEventEnd = K.now();
+      K.times.domContentLoadedEventEnd ??= K.now();
       if (K.inFrame) K.sizeFrame();
       if (generation !== loadGeneration) return;
       K.parsed = true;
@@ -2651,15 +2667,17 @@ const clearDocumentListeners = (d, keepWindow = false) => {
   }
 };
 K.open = (d, keepWindow = false) => {
+  // Its frame may be loading another document into its place.
+  const comingInstead = d === document && K.initialBlank && K.frameParent?.stopInitialFrame(K.framePlace);
   if (d === document && K.initialBlank && !parser.constructing && !unloading) {
     // What is written into it makes a document of its own.
     K.initialBlank = false;
     $.post('replaceInitial', '{}');
   }
   if (d === document && parser.constructing) fail('InvalidStateError', 'The parser is constructing a custom element');
-  const replacing = d === document && parser.network && !parser.busy;
+  const replacing = d === document && (parser.between && !parser.level || parser.network && !parser.busy);
   if (d === document && (unloading || parser.aborted || (parser.on && !replacing) || parser.level)) return;
-  if (replacing) {
+  if (replacing && parser.network) {
     $.post('cancelDocument', JSON.stringify({loaderId:parser.network}));
   }
   clearDocumentListeners(d, keepWindow);
@@ -2667,7 +2685,9 @@ K.open = (d, keepWindow = false) => {
   // document.open() from another same-origin window adopts the entry
   // document's URL without its fragment. The existing session-history
   // entry keeps its URL until a history operation replaces it.
-  const owner = $.incumbent();
+  let gone = false;
+  for (let k = K; k; k = k.frameParent) gone ||= !!k.left;
+  const owner = gone ? null : $.incumbent();
   if (owner && owner !== G && owner.document && owner.document !== d) {
     const url = owner.document.URL.split('#')[0];
     if (/^https?:/.test(url) && new URL(url).origin === K.originHere()) {
@@ -2675,19 +2695,21 @@ K.open = (d, keepWindow = false) => {
       K.base = null;
     }
   }
+  if (K.navigating || comingInstead) K.stopLoading();
+  if (comingInstead) K.stopRequests();
   cancelRefresh();
   forgetAhead(true);
   look = newLook();
   for (const c of $.kids(d, false)) removeNode(c);
   $.focus(null);
-  Object.assign(parser, { on: true, busy: false, cr: false, lines: 0, rest: '', later: [], written: '', closed: false, network: null, wait: null, style: null, deferred: [], shadows: new Set() });
+  Object.assign(parser, { on: true, busy: false, between: false, closing: false, cr: false, lines: 0, rest: '', later: [], written: '', closed: false, network: null, wait: null, style: null, deferred: [], shadows: new Set() });
   $.parseOpen(d, replacing, K.srcdoc);
   loadGeneration++;
   K.parsed = false; K.loadedSoon = false; K.loaded = K.loadComplete = false;
   K.readyState = 'loading';
   // The initial empty document reports no load of its own. The one that
   // replaces it does. The host reports the load of an <object>.
-  if (K.frameParent && !K.svgObject) K.localLoad = true;
+  if (K.frameParent && !K.svgObject) { K.localLoad = true; K.frameParent.frameReopened(K.framePlace, K); }
 };
 K.write = (d, h) => {
   if (d === document && parser.constructing) fail('InvalidStateError', 'The parser is constructing a custom element');
@@ -2698,10 +2720,11 @@ K.write = (d, h) => {
       const body = $.query(d, 'body', false);
       if (body) { adjacent(body, 'beforeend', fragmentFrom(body, h), 'write'); hide(d, WROTE, $.html(d, false, false)); return; }
     }
-    hide(d, WRITTEN, d[WRITTEN] + h); for (const c of $.kids(d, false)) removeNode(c); $.parse(d, null, d[WRITTEN]); if (docInfo(d)?.shadows) declareShadows(d); K.openParsed(); for (const s of $.query(d, 'script', true)) $.setState(s, $.state(s) | 16); K.showChoices(d); hide(d, WROTE, $.html(d, false, false)); return; }
+    if (!d[WRITTEN] && !h) return;
+    hide(d, WRITTEN, d[WRITTEN] + h); for (const c of $.kids(d, false)) removeNode(c); $.parse(d, null, d[WRITTEN]); if (ONLY_DOCTYPE.test(d[WRITTEN])) for (const c of $.kids(d, false)) if ($.kind(c) === 1) removeNode(c); if (docInfo(d)?.shadows) declareShadows(d); K.openParsed(); for (const s of $.query(d, 'script', true)) $.setState(s, $.state(s) | 16); K.showChoices(d); hide(d, WROTE, $.html(d, false, false)); return; }
   if (parser.aborted || K.quiet) return; // scripts that load on their own write nothing
   if (parser.level) { parseWritten(h); return; }
-  if (!parser.on || (parser.network && !parser.busy)) K.open(d);
+  if (!parser.on || parser.between || (parser.network && !parser.busy)) K.open(d);
   // A line end can be split between two calls.
   if (parser.cr && h[0] === '\n') h = h.slice(1);
   if (h) parser.cr = h.endsWith('\r');
@@ -2710,11 +2733,19 @@ K.write = (d, h) => {
 };
 K.close = d => {
   if (d === document && parser.constructing) fail('InvalidStateError', 'The parser is constructing a custom element');
-  if (d !== document) { hide(d, WRITTEN, undefined); return; }
-  if (K.quiet || !parser.on || parser.network || parser.closed || parser.level) return;
+  if (d !== document) {
+    if (d[WRITTEN] && ONLY_DOCTYPE.test(d[WRITTEN])) { for (const c of $.kids(d, false)) removeNode(c); $.parse(d, null, d[WRITTEN]); }
+    hide(d, WRITTEN, undefined);
+    return;
+  }
+  if (K.quiet || !parser.on || parser.network || parser.closed) return;
+  // A script that was written ends the document once it has run itself.
+  if (parser.level) { parser.closing = true; return; }
   parser.closed = true;
   parse();
 };
+// The root element comes with the first tag or text, or with the end.
+const ONLY_DOCTYPE = /^\s*<!doctype[^<>]*>\s*$/i;
 const WRITTEN = $.symbol('written'), WROTE = $.symbol('what was written');
 // Every outermost <svg> of the document hears that it has loaded.
 const svgLoaded = () => {
@@ -2740,10 +2771,10 @@ const finishLoad = () => {
   K.loaded = true;
   K.svgEpoch = K.now();
   if (svgTracks.size) svgSample();
-  K.times.domComplete = K.now(); setReady('complete');
-  K.times.loadEventStart = K.now();
+  K.times.domComplete ??= K.now(); setReady('complete');
+  K.times.loadEventStart ??= K.now();
   if (!still) svgLoaded();
-  if (!still && hasWinListener('load')) fireDocument(new Event('load')); K.times.loadEventEnd = K.now();
+  if (!still && hasWinListener('load')) fireDocument(new Event('load')); K.times.loadEventEnd ??= K.now();
   if (initialControls && !K.left) K.restoreControls(initialControls);
   initialControls = null;
   K.finishNavigationTiming();
@@ -2824,10 +2855,12 @@ K.start = (url, html, o) => {
   K.crossOriginIsolated = !!o.crossOriginIsolated;
   K.hidden = o.hidden === undefined && o.frame && embedder ? !!embedder.hidden : !!o.hidden;
   K.tabBlurred = o.tabBlurred === undefined && o.frame && embedder ? !!embedder.tabBlurred : !!o.tabBlurred;
-  originTicks = $.clockTicks();
-  hide(document, KEEPER, K); K.url = fragmentURL(url); K.origin = Date.now(); K.sandbox = o.sandbox || null;
+  // Time begins where the navigation did.
+  const ago = o.times?.ago ?? 0;
+  originTicks = $.clockTicks() - Math.round(ago * 10);
+  hide(document, KEEPER, K); K.url = fragmentURL(url); K.origin = Math.floor(Date.now() - ago); K.sandbox = o.sandbox || null;
   if (K.sandbox && embedder) (treeState.sandboxed ??= new WeakMap()).set(G, K);
-  K.base = o.base || (o.worker && !/^https?:/.test(K.url) ? o.origin : undefined);
+  K.base = o.base;
   // Blank and srcdoc documents inherit the creator's live origin.
   // Assigning document.domain must not change the network/storage origin.
   const inherited = embedder && /^about:/.test(K.url) && K.may('same-origin');
@@ -2849,6 +2882,7 @@ K.start = (url, html, o) => {
   }
   K.offline = !!o.offline; K.referrer = o.referrer || ''; K.userAgent = o.userAgent; K.touchPoints = o.touch | 0; if (K.touchPoints) touchHandlers(); K.opener = o.opener; K.bypassCSP = !!o.bypassCSP; if (embedder) K.docs = true; if (embedder && /^about:/.test(url)) { if (!o.base) K.base = embedder.baseURL(); for (const [k, v] of embedder.cookies()) cookies.set(k, v); K.userAgent = embedder.userAgent; K.referrer = o.referrer || embedder.url; } if (o.frame) K.enterFrame(o.frame); if (o.worker) { K.enterWorker(o); return; } K.serviceClient(o.service); K.statusCode = o.status ?? (/^https?:/.test(url) ? 200 : 0); K.setPolicies(o.csp ?? (embedder && /^about:/.test(url) ? embedder.policyList() : []), o.endpoints); if (o.links) headerLinks(o.links); K.times.domLoading = 0;
   K.times.url = K.url;
+  if (o.times) K.navigationTimes(o.times);
   K.localLoad = o.frame?.localLoad;
   K.isSubframe = !!o.frame;
   if (o.frame?.sight) K.setFrameSight?.(o.frame.sight);

@@ -294,7 +294,7 @@ struct WeakEdge { value: u64, next: i64 }
 struct MapTab { first: i32 = -1, last: i32 = -1, size: i32 = 0 }
 
 // Promise records.
-struct PromiseRec { state: i64 = 0, value: Val = Val {}, first: i64 = -1, last: i64 = -1, handled: bool = false, realm: i32 = 0 }
+struct PromiseRec { state: i64 = 0, value: Val = Val {}, first: i64 = -1, last: i64 = -1, handled: bool = false, told: bool = false, realm: i32 = 0 } // `told`: the page heard that nothing handles it
 // Keep a bounded history for debuggers. A job retains a sequence number,
 // never a closure, lexical environment or whole chain of parent traces.
 struct AsyncTrace { id: i32, parent: i32, realm: i64, kind: i64, text: i64 }
@@ -1371,6 +1371,7 @@ root struct Es {
     next_place: i64 = 1, slots: i64[>..] = [],
     place_realm: dictionary<i64, i64> = dictionary<i64, i64> {},
     free_realms: i64[>..] = [],
+    out_said: i64 = 0,        // messages this worker has posted since its task began
     out_slot: i64 = 0,        // the place that the last line of output was about
     doc_realm: dictionary<i64, i64> = dictionary<i64, i64> {}, // document node -> its realm
     number_map_key: i64 = 0, // private key for dense number formatting
@@ -1387,7 +1388,6 @@ root struct Es {
     handle_worlds: i64[>..] = [],
     mod_out: i64[>..] = [],   // see compile_module_source
     rejects: i64[>..] = [],   // promises rejected with nothing handling them yet
-    rejects_noted: i64 = 0,   // so many of them were there a turn ago
     job_head: i64 = 0,
     // VM
     stack: Val[>..] = [],

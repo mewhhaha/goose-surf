@@ -34,6 +34,8 @@ fn host_timer_base(es: Es&) -> i64 { return monotonic_ms() + 1; }
 fn host_now_ms(es: Es&) -> f64 { return (time_ns() as f64) / 1000000.0; }
 fn console_call(es: Es&, id: i64, ab: i64, argc: i64) {}
 recursive fn host_report(es: Es&, e: Val) { report_uncaught(es, e); }
+recursive fn host_report_of(es: Es&, callback: Val, e: Val) { report_uncaught(es, e); }
+fn host_muted(es: Es&) -> bool { return false; }
 recursive fn host_eval(es: Es&, realm: i64, code: Val, parts: Val) -> Val, bool { return code, true; }
 recursive fn host_code(es: Es&, realm: i64, part: Val) -> Val, bool { return part, true; }
 

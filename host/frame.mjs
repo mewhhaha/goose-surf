@@ -2,7 +2,7 @@
 // document asks of the host. Frames inside it are engines of their own.
 import { Engine, Seat } from './engine.mjs';
 import { site } from './cookies.mjs';
-import { displayable, isMedia, refererFor } from './network.mjs';
+import { displayable, isMedia, refererFor, referrerPolicyOf } from './network.mjs';
 import { Worker, SharedWorkers } from './worker.mjs';
 import { ServiceWorkers } from './service-worker.mjs';
 import { answer, decodeAs, documentEncoding, streamDecoder } from './encoding.mjs';
@@ -48,6 +48,7 @@ export class Frame {
   #navigation = 0;
   #pendingNavigation = null;
   #stops = 0;
+  rewritten = false; // document.open() took the place of the empty document it starts with
   #idleTimer = null;
   #windows = new Map(); // window number -> page the document opened
   #sockets = new Sockets();
@@ -451,7 +452,7 @@ export class Frame {
       case 'swapped': this.#swapped?.(data.text); break;
       case 'windowName': this.windowName = data.name; break;
       case 'referrerPolicy': this.referrerPolicy = data.policy; break;
-      case 'replaceInitial': if (this.history[this.at]) this.history[this.at].initial = false; break;
+      case 'replaceInitial': this.rewritten = true; if (this.history[this.at]) this.history[this.at].initial = false; break;
       case 'history': {
         const {tabHistory} = page;
         if (!data.request) {
@@ -507,6 +508,7 @@ export class Frame {
         break;
       }
       case 'frameCSP': { const c = this.children.get(data.key); if (c) c.cspAttr = data.csp; break; }
+      case 'frameStop': { const c = this.children.get(data.key); if (c) { c.rewritten = true; c.stop(false, true); } break; }
       case 'frameSandbox': { const c = this.children.get(data.key); if (c) { c.ownSandbox = data.sandbox; c.flags = bothAllow(this.sandbox, data.sandbox); } break; }
       case 'frameAllow': { const c = this.children.get(data.key); if (c) c.allowAttr = data.allow; break; }
       case 'frameIntrinsic':
@@ -527,7 +529,7 @@ export class Frame {
       }
       case 'focus': page.focusFrame(this); break;
       case 'scrollOn': this.parent?.hook('frameScroll', { key: this.key, ...data }).catch(() => {}); break;
-      case 'blobURL': page.context.blobURL(this.engine,this.origin,data); break;
+      case 'blobURL': page.context.blobURL(this.engine,this.origin,data,this.originKey); break;
       case 'port': page.context.ports.post(data, this.engine); break;
       case 'broadcast': page.browser.broadcast(this, this.engine, data); break;
       case 'socket': case 'socketSend': case 'socketClose': {
@@ -906,11 +908,12 @@ export class Frame {
       }
       return false;
     };
+    let times; // of the request, for the document
     const begin = streaming => {
       const ready = performance.now();
       this.#pendingNavigation = null;
       committed(loaderId);
-      this.commit({ url: final, html, _rawHtml: rawHtml, mime, charset, loaderId, replace, history, referrer: referer ?? (source && /^https?:/.test(source) ? refererFor(askedPolicy, source, new URL(final)) : null), csp, links, policy, refresh, lastModified, lang, permPolicy, streaming, crossed, crossOriginIsolated, originAgentCluster, gesture, status, endpoints, required });
+      this.commit({ url: final, html, _rawHtml: rawHtml, mime, charset, loaderId, replace, history, times:times && {...times, begun:start}, referrer: referer ?? (source && /^https?:/.test(source) ? refererFor(askedPolicy, source, new URL(final)) : null), csp, links, policy, refresh, lastModified, lang, permPolicy, streaming, crossed, crossOriginIsolated, originAgentCluster, gesture, status, endpoints, required });
       this.#navigationStart = start;
       this.navigationPhases = {responseMs:ready - start, commitMs:performance.now() - ready};
     };
@@ -941,6 +944,7 @@ export class Frame {
         return documentEncoding(bytes, r.type, r.mime || 'text/html', inherit ? this.parent?.charset : null, partial);
       };
       const prepare = (r, report = false) => {
+        times = r.times;
         const header = name => r.headers.filter(([k]) => k.toLowerCase() === name).map(([, v]) => v);
         csp = /^(?:data|blob):/.test(r.url) ? csp : [...header('content-security-policy').map(text => ({text, report:false})), ...header('content-security-policy-report-only').map(text => ({text, report:true}))];
         endpoints = header('reporting-endpoints').join();
@@ -974,7 +978,7 @@ export class Frame {
           }
         }
         links = header('link').join();
-        policy = header('referrer-policy').join().split(',').pop().trim();
+        policy = referrerPolicyOf(header('referrer-policy').join());
         refresh = header('refresh')[0];
         lastModified = header('last-modified')[0];
         lang = header('content-language')[0] || '';
@@ -1073,6 +1077,7 @@ export class Frame {
       if (n !== this.#navigation || this.#closed) return { loaderId, errorText: 'net::ERR_ABORTED' };
       if (!(decoder || rawUtf8)) this.#pendingNavigation = null;
       if (decoder || rawUtf8) {
+        if (r.times) this.engine?.fetched(-1, {navigationTimes:r.times, stream:loaderId});
         flush(r, true);
         return { loaderId };
       }
@@ -1185,7 +1190,7 @@ export class Frame {
     return engine === this.engine && text || null;
   }
   // Replaces the document.
-  commit({ url, html, _rawHtml = null, mime, charset = 'UTF-8', loaderId, replace = false, history = null, referrer = null, csp = [], links = '', policy = '', keep = false, uncommitted = false, refresh, lastModified, lang = '', permPolicy = [], streaming = false, crossed = false, crossOriginIsolated = false, originAgentCluster, gesture = false, lazy = false, status = 0, endpoints = '', required = null }) {
+  commit({ url, html, _rawHtml = null, mime, charset = 'UTF-8', loaderId, replace = false, history = null, referrer = null, csp = [], links = '', policy = '', keep = false, uncommitted = false, refresh, lastModified, lang = '', permPolicy = [], times, streaming = false, crossed = false, crossOriginIsolated = false, originAgentCluster, gesture = false, lazy = false, status = 0, endpoints = '', required = null }) {
     this.policies = csp;
     this.required = required;
     this.framePolicy = this.formPolicy = this.objectPolicy = false;
@@ -1214,7 +1219,9 @@ export class Frame {
     this.navigationPhases = this.memoryBaseline = null;
     page.dropDialog(this);
     page.clearTools(this);
+    const leaving = performance.now();
     this.#leave('navigated', streaming ? loaderId : undefined);
+    const leftAt = performance.now();
     // Window proxies belong to the document, but a popup can still
     // post back to its opener after the opener navigates. Keep those
     // routes separate from the new document's positive window numbers.
@@ -1279,6 +1286,8 @@ export class Frame {
     this.engine.commit({
       url, html, ...(_rawHtml ? { _rawHtml } : {}), ctx: this.base, ...(keep ? { keep } : {}),
       opts: {
+        ...(times ? {times:{...times, begun:undefined, start:times.start - times.begun,
+          ...(times.same && !wasInitial && left && before === this.origin && before !== 'null' ? {unload:[leaving - times.begun, leftAt - times.begun]} : {}), ago:performance.now() - times.begun}} : {}),
         ...(refresh ? { refresh } : {}),
         ...(transition ? { transition } : {}),
         ...(lastModified ? { lastModified } : {}),
@@ -1294,7 +1303,7 @@ export class Frame {
         referrer: referrer && /^https?:/.test(referrer) ? referrer : '', userAgent: page.userAgent, touch: page.touch, csp, ...(status ? { status } : {}), ...(endpoints ? { endpoints } : {}), ...(links ? { links } : {}), bypassCSP: page.bypassCSP, opener: this.main && page.openerFrame ? 'about:blank' : null, gesture,
         // The window of an initial empty document stays for the next one.
         ...(this.windowName !== undefined ? { windowName: this.windowName } : {}),
-        initialWindow:(this.main ? wasInitial && this.#doc === 2 : this.#doc === 1) && !this.object && this.engine instanceof Seat &&
+        initialWindow:!this.rewritten && (this.main ? wasInitial && this.#doc === 2 : this.#doc === 1) && !this.object && this.engine instanceof Seat &&
           this.origin !== 'null' && this.origin === (this.main ? page.popup?.origin : this.parent.origin),
         tabHistory:true, histLen:page.tabHistory.steps.length, histIndex:page.tabHistory.at, session,
         sandbox: this.sandbox, cookies: this.opaque ? [] : page.context.cookies.forScript(this.site),

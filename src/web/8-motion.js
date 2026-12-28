@@ -1143,7 +1143,7 @@ const computedPaint = (el, pe, prop, text) => {
   if ((prop === 'filter' || prop === 'backdrop-filter') && /drop-shadow\(|\([^()]*\(|\d(?!deg|px)[a-z]+/i.test(text) && !/url\(/i.test(text))
     return withShadowColor(el, pe, COMPUTED.computeFor(el, pe, prop, text) || text);
   if (text && (prop === 'color' || prop.endsWith('-color') || prop === 'fill' || prop === 'stroke') &&
-      (prop === 'accent-color' || (prop === 'fill' || prop === 'stroke') && /^[a-z]+$/i.test(text) || /^(?:currentcolor|color-mix\(|(?:color|rgba?|hsla?|hwb|lch|lab|oklch|oklab)\(from\s)/i.test(text)))
+      (/^[a-z]+$/i.test(text) || prop === 'scrollbar-color' && /(?:^| )[a-z]+(?: |$)/i.test(text) || /^(?:currentcolor|color-mix\(|(?:color|rgba?|hsla?|hwb|lch|lab|oklch|oklab)\(from\s)/i.test(text)))
     return COMPUTED.computeFor(el, pe, prop, text) || text;
   // Whatever still depends on a font or the view was kept as text.
   if (/\d(?:r?(?:em|ex|ch|cap|ic|lh)|[sld]?v(?:h|w|min|max|b|i))\b/i.test(text)) {

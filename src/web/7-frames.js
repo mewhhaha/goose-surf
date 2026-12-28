@@ -346,6 +346,13 @@ K.navigateInitialFrame = (place, url, options) => {
   loadFrame(n, url, null, {...options, fromInitial:true});
   return true;
 };
+K.stopInitialFrame = place => {
+  const f = frameOf(K.elementAt(place));
+  if (!f?.loading) return false;
+  $.post('frameStop', JSON.stringify({ key: K.frameKey(f.el) }));
+  finishFrame(f, true);
+  return true;
+};
 K.frameNavigating = place => {
   const n = K.elementAt(place);
   if (n && lazyFrames.delete(n)) lazyWatch.unobserve(n);
@@ -585,7 +592,8 @@ const finishFrame = (f, stopped) => {
   const was = f.loading, told = f.timed?.end;
   f.loading = false;
   if (told) { f.timed = null; told(); }
-  if (!stopped) fireSimple(f.el, 'load');
+  f.telling = true;
+  try { if (!stopped) fireSimple(f.el, 'load'); } finally { f.telling = false; }
   if (was) K.settle(false, stopped);
 };
 K.frameTimed = (key, timed) => {
@@ -608,6 +616,12 @@ K.frameLoaded = (key, stopped, failed) => {
 K.localFrameLoaded = (place, child, stopped = false) => {
   const f = frameOf(K.elementAt(place));
   if (f?.[INNER] === child) finishFrame(f, stopped);
+};
+// What is written into a frame's document holds up the load of the one around
+// it, until the frame has loaded. What the listeners of its load write doesn't.
+K.frameReopened = (place, child) => {
+  const f = frameOf(K.elementAt(place));
+  if (f?.[INNER] === child && !f.loading && !f.telling && !K.loadedSoon) { f.loading = true; K.pending++; }
 };
 K.initialFrameLoaded = place => {
   const f = frameOf(K.elementAt(place));
@@ -941,19 +955,46 @@ K.enterFrame = f => {
 const workers = new Map();
 let workerSeq = 0;
 const refuseWorker = (w, id) => queueTask(() => { if (workers.delete(id)) fire(w, new Event('error', { cancelable: true })); });
+// What a worker is asked to be, from the second argument of its constructor.
+const CREDENTIALS = ['omit', 'same-origin', 'include'];
+const workerOptions = (o, what) => {
+  if (o === undefined || o === null) o = {};
+  else if (typeof o !== 'object' && typeof o !== 'function') throw new TypeError(`Failed to construct '${what}': The provided value is not of type 'WorkerOptions'.`);
+  const one = (key, words) => {
+    const v = o[key];
+    if (v === undefined) return words[0];
+    const s = str(v);
+    if (!words.includes(s)) throw new TypeError(`Failed to construct '${what}': Failed to read the '${key}' property from 'WorkerOptions': The provided value '${s}' is not a valid enum value.`);
+    return s;
+  };
+  const credentials = one('credentials', ['same-origin', 'omit', 'include']);
+  const name = o.name === undefined ? '' : str(o.name);
+  return { credentials, name, module: one('type', ['classic', 'module']) === 'module' };
+};
+// The script's address, and its text where only the page has that. A blob that
+// is gone has none.
+const workerScript = (u, what) => {
+  const found = resolveURL(str(u));
+  if (!found) fail('SyntaxError', `Failed to construct '${what}': '${u}' is not a valid URL.`);
+  const url = hrefOf(found), scheme = found.scheme;
+  const origin = scheme === 'data' ? null : scheme === 'blob' ? new URL(url).origin : scheme === 'http' || scheme === 'https' ? new URL(url).origin : '';
+  if (origin !== null && origin !== K.originHere() && !(scheme === 'blob' && blobs.has(url)))
+    fail('SecurityError', `Failed to construct '${what}': Script at '${url}' cannot be accessed from origin '${K.originHere()}'.`);
+  if (scheme === 'data') { const data = dataURL(url); return { url, text: data ? unutf8(data.body) : null, gone: !data }; }
+  if (scheme === 'blob') { const blob = blobs.get(url); return { url, text: blob ? unutf8(blob[BLOB_BYTES]) : null, gone: !blob }; }
+  return { url, text: null, gone: false };
+};
 class Worker extends EventTarget {
-  constructor(u, o = {}) {
+  constructor(u, o) {
     super();
+    need(1, arguments, "'Worker'");
     if (K.typesNeeded) u = K.compliant('TrustedScriptURL', u, 'Worker constructor');
-    const url = new URL(str(u), K.baseURL()), id = ++workerSeq;
-    if (url.protocol === 'blob:' && !blobs.has(url.href)) fail('SecurityError', `Script at '${url.href}' cannot be accessed.`);
-    if (!/^(blob|data):$/.test(url.protocol) && url.origin !== K.originHere()) fail('SecurityError', `Failed to construct 'Worker': Script at '${url.href}' cannot be accessed from origin '${K.originHere()}'.`);
+    const options = workerOptions(o, 'Worker'), { url, text, gone } = workerScript(u, 'Worker'), id = ++workerSeq;
     hide(this, '_id', id);
     workers.set(id, this);
     hide(this, '_from', K.now());
-    if (policies.length && !mayLoad('worker', url.href)) { refuseWorker(this, id); return; }
-    const data = url.protocol === 'data:' ? dataURL(url.href) : null;
-    $.post('worker', JSON.stringify({ id, url: url.href, text: data ? unutf8(data.body) : url.protocol === 'blob:' ? unutf8(blobs.get(url.href)[BLOB_BYTES]) : null, name: str(o.name || ''), module: o.type === 'module', ...(policies.length ? { csp: K.policyList() } : {}) }));
+    if (gone || policies.length && !mayLoad('worker', url)) { refuseWorker(this, id); return; }
+    $.post('worker', JSON.stringify({ id, url, text, ...options, ...(policies.length ? { csp: K.policyList() } : {}) }));
   }
   postMessage(message, options) { need(1, arguments, "'postMessage' on 'Worker'"); const data = workerRecord(message, options); if (workers.has(this._id)) $.post('workerMessage', JSON.stringify({ id: this._id, data })); }
   terminate() { if (workers.delete(this._id)) $.post('workerGone', JSON.stringify({ id: this._id })); }
@@ -961,25 +1002,19 @@ class Worker extends EventTarget {
 onHandlers(Worker.prototype, ['message', 'messageerror', 'error']);
 tag(Worker, 'Worker');
 class SharedWorker extends EventTarget {
-  constructor(input, options = {}) {
+  constructor(input, o) {
     super();
     need(1,arguments,"'SharedWorker'");
     if (K.typesNeeded) input = K.compliant('TrustedScriptURL', input, 'SharedWorker constructor');
-    const url = new URL(str(input),K.baseURL());
-    if (url.protocol === 'blob:' && !blobs.has(url.href)) fail('SecurityError','Shared worker script is unavailable');
-    if (!/^(blob|data):$/.test(url.protocol) && url.origin !== G.location.origin)
-      fail('SecurityError','Shared worker script must be same-origin');
-    const name = typeof options === 'string' ? options : str(options?.name ?? '');
-    const type = options?.type ?? 'classic';
-    if (!['classic','module'].includes(type)) throw new TypeError('Invalid shared worker type');
+    const isName = o !== undefined && o !== null && typeof o !== 'object' && typeof o !== 'function';
+    const options = workerOptions(isName ? { name: o } : o, 'SharedWorker'), extended = !isName && !!o?.extendedLifetime;
+    const { url, text, gone } = workerScript(input, 'SharedWorker');
     const channel = new MessageChannel(), id = ++workerSeq;
     const port = wire(serialize(null,[channel.port2],"'SharedWorker'"));
     hide(this,'_port',channel.port1);
     workers.set(id,this);
-    if (policies.length && !mayLoad('worker', url.href)) { refuseWorker(this, id); return; }
-    const data = url.protocol === 'data:' ? dataURL(url.href) : null;
-    const text = data ? unutf8(data.body) : url.protocol === 'blob:' ? unutf8(blobs.get(url.href)[BLOB_BYTES]) : null;
-    $.post('sharedWorker',JSON.stringify({id,url:url.href,text,name,module:type === 'module',port,...(policies.length ? { csp: K.policyList() } : {})}));
+    if (policies.length && !mayLoad('worker', url)) { refuseWorker(this, id); return; }
+    $.post('sharedWorker',JSON.stringify({id,url,text,gone,...options,extended,port,...(policies.length ? { csp: K.policyList() } : {})}));
   }
   get port() { return this._port; }
 }
@@ -994,10 +1029,19 @@ K.workerEvent = m => {
   else if (m.plain) fire(w, new Event('error', { cancelable: true }));
   else if (fire(w, new ErrorEvent('error', { message: m.message, filename: m.filename, lineno: m.lineno, colno: m.colno, error: null, cancelable: true }))) fire(G, new ErrorEvent('error', { message: m.message, filename: m.filename, lineno: m.lineno, colno: m.colno, error: null, cancelable: true }));
 };
+// Errors of scripts that importScripts could not read, and where those are.
+const unread = new WeakMap();
+const unreadPlace = e => { const from = e !== null && typeof e === 'object' && unread.get(e); return from ? [from, 1, 1] : null; };
+const SCRIPT_TYPE = /^(?:(?:text|application)\/(?:x-)?(?:java|ecma)script|text\/(?:javascript1\.[0-5]|jscript|livescript))$/i;
 // This global is a worker's.
 K.enterWorker = o => {
   const name = o.worker.name;
   K.isWorker = true;
+  K.unreadPlace = unreadPlace;
+  if (!o.worker.service) K.tellCreator = (e, place, said = ['Uncaught ' + (e && e.message !== undefined ? (e.name || 'Error') + ': ' + e.message : String(e)), place || errorPlace(e)]) => {
+    const [message, at] = said;
+    $.post('workerError', JSON.stringify({ message, filename: at[0] || K.url || '', lineno: at[1], colno: at[2] }));
+  };
   delete G.SharedWorker;
   delete Performance.prototype.eventCounts;
   delete Performance.prototype.interactionCount;
@@ -1030,6 +1074,18 @@ K.enterWorker = o => {
     'CanvasRenderingContext2D', 'Location', 'History', 'Storage', 'Navigation', 'NavigationTransition',
     'NavigationHistoryEntry', 'NavigationActivation', 'NavigateEvent', 'NavigationPrecommitController',
     'NavigationDestination', 'NavigationCurrentEntryChangeEvent', 'PageSwapEvent', 'PageRevealEvent',
+    'Animation', 'AnimationEffect', 'AnimationNodeList', 'AnimationPlaybackEvent', 'AnimationTimeline', 'CSSAnimation', 'CSSColor', 'CSSColorValue',
+    'CSSFontFaceDescriptors', 'CSSFontFeatureValuesMap', 'CSSFunctionDeclarations', 'CSSFunctionDescriptors', 'CSSNestedDeclarations', 'CSSPageDescriptors',
+    'CSSPositionTryDescriptors', 'CSSPseudoElement', 'CSSRuleList', 'CSSTransition', 'CaretPosition', 'CloseWatcher', 'DeviceMotionEvent', 'DeviceOrientationEvent',
+    'DocumentTimeline', 'FontFaceSetLoadEvent', 'FragmentDirective', 'GamepadEvent', 'GroupEffect', 'Highlight', 'HighlightRegistry', 'IdleDeadline',
+    'KeyframeEffect', 'MediaError', 'MediaQueryList', 'MediaQueryListEvent', 'ModelContext', 'OpaqueRange', 'Sanitizer', 'ScrollTimeline', 'SequenceEffect',
+    'ShadowAnimation', 'SnapEvent', 'TextEvent', 'TimeEvent', 'TimeRanges', 'Tool', 'ToolActivatedEvent', 'ToolCancelEvent', 'Touch', 'TouchList',
+    'ViewTimeline', 'ViewTransition', 'ViewTransitionTypeSet',
+    'blur', 'cancelIdleCallback', 'captureEvents', 'closed', 'credentialless', 'customElements', 'devicePixelRatio', 'event', 'external', 'focus',
+    'getSelection', 'innerHeight', 'innerWidth', 'length', 'locationbar', 'menubar', 'moveBy', 'moveTo', 'navigation', 'offscreenBuffering',
+    'originAgentCluster', 'outerHeight', 'outerWidth', 'pageXOffset', 'pageYOffset', 'personalbar', 'print', 'releaseEvents', 'requestIdleCallback',
+    'requestResize', 'resizeBy', 'resizeTo', 'screenLeft', 'screenTop', 'screenX', 'screenY', 'scroll', 'scrollX', 'scrollY', 'scrollbars', 'status',
+    'statusbar', 'stop', 'toolbar',
   ]) delete G[k];
   if (G.Performance) { delete G.Performance.prototype.timing; delete G.Performance.prototype.navigation; }
   if (G.XMLHttpRequest) delete G.XMLHttpRequest.prototype.responseXML;
@@ -1042,6 +1098,7 @@ K.enterWorker = o => {
   delete G.FetchLaterResult; delete G.fetchLater;
   delete G.DOMRectList; delete G.WebKitCSSMatrix; if (G.DOMMatrix) { delete G.DOMMatrix.prototype.setMatrixValue; delete G.DOMMatrixReadOnly.prototype.toString; }
   for (const k of Object.getOwnPropertyNames(G)) {
+    if (/^on[a-z]/.test(k)) { delete G[k]; continue; }
     if (k === 'CSSStyleValue') continue;
     if (/^(HTML|SVG|MathML|CSSStyle|CSS[A-Z].*Rule$|TextTrack)|^(Element|Document|DocumentFragment|Node|Text|Comment|Attr|ShadowRoot|NodeList|MutationObserver|DOMParser|XMLSerializer|Range|Selection)$/.test(k)) delete G[k];
   }
@@ -1077,23 +1134,44 @@ K.enterWorker = o => {
   const fetchFn = G.fetch;
   delete G.fetch;
   Object.defineProperty(WorkerGlobalScope.prototype, 'fetch', { value: fetchFn, writable: true, configurable: true, enumerable: true });
-  onHandlers(WorkerGlobalScope.prototype, ['error', 'unhandledrejection', 'rejectionhandled', 'online', 'offline']);
+  onHandlers(WorkerGlobalScope.prototype, ['error', 'languagechange', 'unhandledrejection', 'rejectionhandled', 'online', 'offline']);
+  // What every worker has is its class's, not its own.
+  for (const k of ['atob', 'btoa', 'caches', 'clearInterval', 'clearTimeout', 'createImageBitmap', 'crossOriginIsolated', 'fonts', 'isSecureContext',
+    'queueMicrotask', 'reportError', 'scheduler', 'setInterval', 'setTimeout', 'structuredClone', 'trustedTypes']) {
+    const d = Object.getOwnPropertyDescriptor(G, k);
+    if (d && delete G[k]) Object.defineProperty(WorkerGlobalScope.prototype, k, { ...d, enumerable: true });
+  }
+  delete G.self;
+  Object.defineProperty(WorkerGlobalScope.prototype, 'self', Object.getOwnPropertyDescriptor({ get self() { checkGlobal(this); return G; } }, 'self'));
   onHandlers(DedicatedWorkerGlobalScope.prototype, ['message', 'messageerror']);
   Object.setPrototypeOf(G, DedicatedWorkerGlobalScope.prototype);
-  let workerLocation;
+  let workerLocation, locationParts;
+  class WorkerLocation { constructor() { illegal(); } toString() { return this.href; } }
+  const isLocation = o => { if (o !== workerLocation) throw new TypeError('Illegal invocation'); return locationParts; };
+  const PARTS = ['href', 'origin', 'protocol', 'host', 'hostname', 'port', 'pathname', 'search', 'hash'];
+  getters(WorkerLocation.prototype, Object.fromEntries(PARTS.map(k => [k, function() { return isLocation(this)[k]; }])));
+  Object.defineProperty(WorkerLocation.prototype, 'toString', { enumerable: true });
+  tag(WorkerLocation, 'WorkerLocation');
+  workerLocation = Object.create(WorkerLocation.prototype);
   const setWorkerLocation = url => {
-    const here = {}, parsed = new URL(url);
-    for (const k of ['href', 'origin', 'protocol', 'host', 'hostname', 'port', 'pathname', 'search', 'hash']) here[k] = k === 'origin' ? o.origin : parsed[k];
-    workerLocation = Object.freeze(Object.assign(here, { toString() { return url; } }));
-    if (!/^https?:/.test(url)) K.base = o.origin;
+    const parsed = new URL(url);
+    locationParts = {};
+    for (const k of PARTS) locationParts[k] = k === 'origin' ? o.origin : parsed[k];
   };
   Object.defineProperty(WorkerGlobalScope.prototype, 'location', Object.getOwnPropertyDescriptor({ get location() { checkGlobal(this); return workerLocation; } }, 'location'));
   delete G.location;
   K.setWorkerLocation = setWorkerLocation;
   setWorkerLocation(K.url);
-  Object.defineProperty(G, 'origin', {
+  delete G.origin;
+  Object.defineProperty(WorkerGlobalScope.prototype, 'origin', {
     get() { checkGlobal(this); return o.origin; },
     set(v) { checkGlobal(this); Object.defineProperty(G, 'origin', { value: v, writable: true, enumerable: true, configurable: true }); },
+    enumerable: true, configurable: true,
+  });
+  // A worker's name can be replaced, which `var name` does.
+  const own = (key, value, call) => Object.defineProperty(G, key, call ? { value, writable: true, configurable: true, enumerable: true } : {
+    get() { checkGlobal(this); return value; },
+    set(v) { checkGlobal(this); Object.defineProperty(G, key, { value: v, writable: true, enumerable: true, configurable: true }); },
     enumerable: true, configurable: true,
   });
   if (o.worker.shared) {
@@ -1103,15 +1181,15 @@ K.enterWorker = o => {
     Object.setPrototypeOf(G,SharedWorkerGlobalScope.prototype);
     delete G.DedicatedWorkerGlobalScope;
     K.inSharedWorker = true;
-    expose('name',name);
-    expose('close',()=>{ K.workerClosing = true; $.dropTimers(); $.post('close','{}'); });
+    own('name', name);
+    own('close', function close() { K.workerClosing = true; $.dropTimers(); $.post('close', '{}'); }, true);
   } else if (o.worker.service) K.serviceGlobal(o.worker.service,WorkerGlobalScope);
   else {
-    expose('name', name);
-    expose('postMessage', function postMessage(message, options) { need(1, arguments, "'postMessage' on 'DedicatedWorkerGlobalScope'"); $.post('workerSays', JSON.stringify({ data: workerRecord(message, options) })); });
-    expose('close', () => { K.workerClosing = true; $.dropTimers(); $.post('close', '{}'); });
+    own('name', name);
+    own('postMessage', function postMessage(message, options) { need(1, arguments, "'postMessage' on 'DedicatedWorkerGlobalScope'"); $.post('workerSays', JSON.stringify({ data: workerRecord(message, options) })); }, true);
+    own('close', function close() { K.workerClosing = true; $.dropTimers(); $.post('close', '{}'); }, true);
   }
-  expose('importScripts', (...list) => {
+  const importScripts = (...list) => {
     if (K.typesNeeded) list = list.map(u => K.compliant('TrustedScriptURL', u, 'WorkerGlobalScope importScripts'));
     const urls = list.map(u => { try { return new URL(str(u), K.baseURL()).href; } catch { fail('SyntaxError', `Failed to execute 'importScripts' on 'WorkerGlobalScope': The URL '${u}' is invalid.`); } });
     for (const url of urls) {
@@ -1121,11 +1199,18 @@ K.enterWorker = o => {
       if (policies.length && !mayLoad('script', url, null, { parsed: false })) bad();
       if (url.startsWith('data:')) r = dataURL(url); else if (url.startsWith('blob:')) r = blobResponse(url, 'GET'); else r = K.ask('load', { kind: 'worker', url });
       if (!r || r.error || r.status >= 300) bad();
+      if (/^https?:/i.test(url)) {
+        const type = (r.headers ?? []).filter(([k]) => lc(k) === 'content-type').pop()?.[1] ?? '';
+        if (!SCRIPT_TYPE.test(type.split(';')[0].trim())) bad();
+      }
       if (policies.length && r.redirected && r.url !== url && !mayLoad('script', r.url, null, { parsed: false, asked: url })) bad();
       if (/^https?:/i.test(url)) K.recordResource('other', url, startTime, r);
-      $.run(/^(data|blob):/.test(url) ? unbom(r.body) : r.body, url, 1, rememberScript, scriptHost(r.redirected && r.url || url, PLAIN));
+      let started = false;
+      try { $.run(/^(data|blob):/.test(url) ? unbom(r.body) : r.body, url, 1, (...a) => { started = true; return rememberScript(...a); }, scriptHost(r.redirected && r.url || url, PLAIN)); }
+      catch (e) { if (!started && e instanceof SyntaxError) unread.set(e, url); throw e; }
     }
-  });
+  };
+  Object.defineProperty(WorkerGlobalScope.prototype, 'importScripts', { value: importScripts, writable: true, configurable: true, enumerable: true });
   $.immutableProto(G);
 };
 // What arrives before the script has run waits for it.
@@ -1140,16 +1225,17 @@ K.workerMessage = data => {
   }
 };
 const listening = () => { const l = unheard; unheard = null; l.forEach(data => setTimeout(() => K.workerMessage(data), 0)); };
-K.workerRun = async ({ text, module, url, csp, endpoints, outside }) => {
+K.workerRun = async ({ text, module, credentials, url, csp, endpoints, outside }) => {
   if (url && url !== K.url) { K.url = url; K.setWorkerLocation?.(url); }
   if (csp?.length) K.setPolicies(csp, endpoints);
   let ran = false;
   try {
     if (module) {
       K.outside(outside);
-      const m = inlineModule(text, undefined, { ...PLAIN, parsed: false });
+      K.importsAhead = true;
+      const m = inlineModule(text, undefined, { ...PLAIN, credentials: credentials ?? 'same-origin', parsed: false });
       if (K.inServiceWorker && m.async) throw new TypeError('Top-level await is not available in a service worker');
-      try { await loadGraph(m); } finally { K.outside(null); }
+      try { await loadGraph(m); } finally { K.outside(null); K.importsAhead = undefined; }
       ran = true;
       await runModule(m);
     } else $.run(text, K.url, 1, rememberScript);
@@ -1157,7 +1243,7 @@ K.workerRun = async ({ text, module, url, csp, endpoints, outside }) => {
     if (K.inServiceWorker) { $.post('service', '{"type":"failed"}'); return; }
     const e = f && f.e ? f.e : f;
     // a script that can't be parsed or loaded fails the worker itself
-    if (f && f.fetch || (!ran && e instanceof SyntaxError && !/:\d+:\d+\)?$/m.test(e.stack))) $.post('workerFailed', '{}'); else report(e);
+    if (!K.unreadPlace(e) && (f && f.fetch || !ran && e instanceof SyntaxError && !/:\d+:\d+\)?$/m.test(e.stack))) $.post('workerFailed', '{}'); else report(e);
   }
   if (K.inServiceWorker) $.post('service', '{"type":"loaded"}');
   listening();

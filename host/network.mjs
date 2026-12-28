@@ -92,6 +92,8 @@ const keptFrom = (policy, origin, url) => {
 };
 // Header names as browsers write them.
 const CASES = new Map(['Accept', 'Accept-Encoding', 'Accept-Language', 'Authorization', 'Cache-Control', 'Content-Type', 'Cookie', 'Origin', 'Pragma', 'Referer', 'Sec-Fetch-Dest', 'Sec-Fetch-Mode', 'Sec-Fetch-Site', 'Sec-Fetch-User', 'User-Agent'].map(n => [n.toLowerCase(), n]));
+// The last policy a Referrer-Policy header names that is one.
+export const referrerPolicyOf = header => header.split(',').map(t => t.trim().toLowerCase()).findLast(t => VALID_RP.has(t)) ?? '';
 const VALID_RP = new Set(['no-referrer', 'no-referrer-when-downgrade', 'same-origin', 'origin', 'strict-origin', 'origin-when-cross-origin', 'strict-origin-when-cross-origin', 'unsafe-url']);
 const isTrustworthy = u => u.protocol === 'https:' || u.hostname === 'localhost' || u.hostname.endsWith('.localhost') || u.hostname === '127.0.0.1' || u.hostname === '[::1]';
 const sameSiteOrigin = (fromOrigin, targetUrl) => {
@@ -189,7 +191,13 @@ const originOfURL = url => { try { return new URL(url).origin; } catch { return 
 const fromData = url => {
   const m = /^data:([^,]*?)(;base64)?,([^#]*)/s.exec(url);
   if (!m) return null;
-  const bytes = m[2] ? Buffer.from(decodeURIComponent(m[3].replace(/%(?![\da-f]{2})/gi, '%25')), 'base64') : Buffer.from(unescape(m[3]), 'latin1');
+  let body = unescape(m[3]);
+  if (m[2]) {
+    body = body.replace(/[\t\n\f\r ]+/g, '');
+    if (body.length % 4 === 0) body = body.replace(/={1,2}$/, '');
+    if (body.length % 4 === 1 || /[^A-Za-z0-9+/]/.test(body)) return null;
+  }
+  const bytes = Buffer.from(body, m[2] ? 'base64' : 'latin1');
   return { status: 200, statusText: 'OK', headers: [['content-type', m[1] || 'text/plain;charset=US-ASCII']], bytes };
 };
 
@@ -437,6 +445,36 @@ const sliceForRange = (entry, range) => {
   return null;
 };
 
+// Names and passwords that servers took, by origin and realm, as the header
+// that carries them. A path in a folder where one was asked for gets it unasked.
+export class Logins {
+  #origins = new Map(); // origin -> [{realm, value, folders}]
+  of(url, realm) { return this.#origins.get(url.origin)?.find(l => l.realm === realm)?.value ?? null; }
+  near(url) {
+    let best = null, length = 0;
+    for (const l of this.#origins.get(url.origin) ?? [])
+      for (const folder of l.folders)
+        if (folder.length > length && url.pathname.startsWith(folder)) { best = l.value; length = folder.length; }
+    return best;
+  }
+  keep(url, realm, value) {
+    let list = this.#origins.get(url.origin);
+    if (!list) this.#origins.set(url.origin, list = []);
+    let l = list.find(x => x.realm === realm);
+    if (!l) list.push(l = {realm, value, folders:[]});
+    l.value = value;
+    const folder = url.pathname.slice(0, url.pathname.lastIndexOf('/') + 1);
+    if (l.folders.some(x => folder.startsWith(x))) return;
+    l.folders = [...l.folders.filter(x => !x.startsWith(folder)).slice(-9), folder];
+  }
+  drop(url, realm, value) {
+    const list = this.#origins.get(url.origin);
+    if (list) this.#origins.set(url.origin, list.filter(l => l.realm !== realm || l.value !== value));
+  }
+  clearOrigin(origin) { this.#origins.delete(origin); }
+  clear() { this.#origins.clear(); }
+}
+
 export class HttpCache {
   #entries = new Map(); // url -> entry[] (variants by Vary/cred)
   #byBase = new Map(); // base url -> Set<url> for No-Vary-Search entries
@@ -635,7 +673,7 @@ const ORB_NEVER_SNIFFED = new Set([
 ]);
 const isOrbNeverSniffed = mime => mime.startsWith('font/') || ORB_NEVER_SNIFFED.has(mime);
 const isOrbBlocklisted = mime => mime === 'text/html' || mime === 'text/xml' || mime === 'application/xml' ||
-  (mime.endsWith('+xml') && mime !== 'image/svg+xml') || mime === 'application/json' || mime === 'text/json' ||
+  (mime.endsWith('+xml') && mime !== 'image/svg+xml' && mime !== 'application/dash+xml') || mime === 'application/json' || mime === 'text/json' ||
   mime.endsWith('+json') || mime === 'text/plain';
 const hasMediaMagic = b => {
   if (b.length < 4) return false;
@@ -647,10 +685,10 @@ const hasMediaMagic = b => {
 };
 // A prefix that is neither recognizable data nor a complete script is
 // inconclusive (null). Only true permits use of the response bytes.
-const orbAllowsSniffedBody = (bytes, contentType) => {
+const orbAllowsSniffedBody = (bytes, contentType, hint) => {
   if (!bytes.length) return false;
   if (hasMediaMagic(bytes)) return true;
-  const enc = sniffBom(bytes) ?? inHeader(contentType);
+  const enc = sniffBom(bytes) ?? inHeader(contentType) ?? hint;
   let text;
   if (enc) {
     text = decodeAs(bytes, enc);
@@ -698,7 +736,7 @@ export class PageNetwork {
   }
 
   // Loads a URL for a frame. Resolves to {error} or {status, statusText, headers, url, bytes, type}.
-  async load(frame, { kind, url, navigation, method = 'GET', headers = [], body = null, redirect = 'follow', credentials = 'same-origin', mode = kind === 'stylesheet' ? 'no-cors' : 'cors', cache = 'default', integrity = '', referer, referrer, policy, loaderId, requestId, control = new AbortController(), part, progress, stream = false, bypassWorkers = false, sourceSite, keepalive = false, bodySourceNull = false, freshFont = false, dest, hops, follow, required }) {
+  async load(frame, { kind, url, navigation, method = 'GET', headers = [], body = null, redirect = 'follow', upload = false, charset: hint, credentials = 'same-origin', mode = kind === 'stylesheet' ? 'no-cors' : 'cors', cache = 'default', integrity = '', referer, referrer, policy, loaderId, requestId, control = new AbortController(), part, progress, stream = false, bypassWorkers = false, sourceSite, keepalive = false, bodySourceNull = false, freshFont = false, dest, hops, follow, required, asker }) {
     const page = this.#page;
     const id = requestId ?? `${page.id}.${++this.#nextId}`;
     const critical = ['document','stylesheet','image','script','module','font'].includes(kind);
@@ -740,7 +778,8 @@ export class PageNetwork {
     const failed = (e, beforeHeaders = false) => fail(control.signal.aborted ? 'net::ERR_ABORTED' : errorText(e, beforeHeaders));
     const script = kind === 'fetch' || kind === 'xhr' || kind === 'eventsource' || kind === 'module' ||
       ((kind === 'script' || kind === 'media' || kind === 'image' || kind === 'font' || kind === 'stylesheet') && mode === 'cors');
-    const origin = frame.origin;
+    // Code from a data: URL has an origin of its own, not that of its frame.
+    const origin = asker ?? frame.origin;
     const refuse = (hop, why) => {
       frame.console('error', `Access to ${kind === 'xhr' ? 'XMLHttpRequest' : kind} at '${hop}' from origin '${origin}' has been blocked by CORS policy: ${why}`);
       return fail('net::ERR_FAILED');
@@ -784,7 +823,15 @@ export class PageNetwork {
           if (!asker || asker === 'null') fetchSite = 'cross-site';
           else if (target.origin !== asker) fetchSite = fetchSite !== 'cross-site' && sameSiteOrigin(asker, target) ? 'same-site' : 'cross-site';
         }
-        if ((script || kind === 'image') && mode === 'same-origin' && crossOrigin) return refuse(hop, 'the request\'s mode is "same-origin".');
+        if ((script || kind === 'image' || kind === 'worker') && mode === 'same-origin' && crossOrigin) return refuse(hop, 'the request\'s mode is "same-origin".');
+        // Names and passwords in the addresses of a page's parts are a way to try
+        // some out. Only those the page itself was opened with may be there.
+        if ((target.username || target.password) && !redirected && !/^(?:document|xhr|fetch|worker|cspreport)$/.test(kind)) {
+          let own = null;
+          try { own = new URL(frame.url); } catch {}
+          if (own?.origin !== target.origin || own.username !== target.username || own.password !== target.password)
+            return refuse(hop, 'the address of a page\'s part has a name and password in it.');
+        }
         const login = target.username ? 'Basic ' + Buffer.from(`${decodeURIComponent(target.username)}:${decodeURIComponent(target.password)}`).toString('base64') : null;
         if (target.username || target.password) { target.username = ''; target.password = ''; }
         const bare = target.href;
@@ -828,9 +875,15 @@ export class PageNetwork {
           h.set('sec-fetch-mode', kind === 'document' ? 'navigate' : (script || kind === 'font') ? mode : kind === 'worker' ? 'same-origin' : 'no-cors');
           h.set('sec-fetch-site', fetchSite);
         }
-        const cookies = !script && kind !== 'cspreport' || (credentials !== 'omit' && (credentials === 'include' || !tainted));
+        const cookies = !script && kind !== 'cspreport' && credentials !== 'omit' || (credentials !== 'omit' && (credentials === 'include' || !tainted));
         const cookie = !cookies ? '' : page.context.cookies.header(target.href, from && /^https?:/.test(from) ? from : null, kind === 'document');
-        if (login && cookies && !(script && tainted) && !h.has('authorization')) h.set('authorization', login);
+        // The names and passwords a server may be given: the URL's own once it
+        // asks, and those it took before right away.
+        const signs = cookies && /^https?:$/.test(target.protocol) && !h.has('authorization');
+        const own = signs && !(script && tainted) ? login : null;
+        let given = signs ? page.context.logins.near(target) : null;
+        if (given && own) given = own;
+        if (given) h.set('authorization', given);
         if (cookie) h.set('cookie', cookie);
         if (required) h.set('sec-required-csp', required);
         let request = { url: hop, method, headers: [...h], body };
@@ -923,7 +976,7 @@ export class PageNetwork {
               request = { ...request, ...verdict.request };
               // Always refresh cookies from the browser cookie store on continue.
               const finalUrl = request.url === hop ? target : new URL(request.url);
-              const sendCookies = !script || (credentials !== 'omit' && (credentials === 'include' || (!tainted && finalUrl.origin === origin)));
+              const sendCookies = !script && credentials !== 'omit' || (credentials !== 'omit' && (credentials === 'include' || (!tainted && finalUrl.origin === origin)));
               const freshCookie = !sendCookies ? '' : page.context.cookies.header(finalUrl.href, from && /^https?:/.test(from) ? from : null, kind === 'document');
               request.headers = request.headers.filter(([k]) => k.toLowerCase() !== 'cookie');
               if (freshCookie) request.headers.push(['cookie', freshCookie]);
@@ -1032,7 +1085,8 @@ export class PageNetwork {
             // An event stream's headers are the browser's own.
             const unsafe = kind === 'eventsource' ? [] : unsafeHeaders(request.headers.filter(([k]) => headers.some(([x]) => x.toLowerCase() === k.toLowerCase())));
             const plain = /^(GET|HEAD|POST)$/.test(request.method), open = credentials !== 'include', key = `${!open} ${sent} ${bare}`;
-            const known = (plain || isAllowed(key, 'method', request.method) || (open && isAllowed(key, 'method', '*'))) && unsafe.every(k => isAllowed(key, 'header', k) || (open && k !== 'authorization' && isAllowed(key, 'header', '*')));
+            // Upload events tell a page about the other site, so it is asked first.
+            const known = (plain && !upload || isAllowed(key, 'method', request.method) || (open && isAllowed(key, 'method', '*'))) && unsafe.every(k => isAllowed(key, 'header', k) || (open && k !== 'authorization' && isAllowed(key, 'header', '*')));
             if (!known || (redirected && !plain)) {
               const preflightUrl = request.url === hop ? bare : request.url;
               const preflightTarget = new URL(preflightUrl);
@@ -1066,7 +1120,7 @@ export class PageNetwork {
               const maxAgeRaw = say('max-age').trim();
               const age = /^-?\d+$/.test(maxAgeRaw) ? Math.max(0, Math.min(Number(maxAgeRaw), 7200)) : 5;
               if (age > 0) {
-                for (const m of plain ? methods : [...methods, request.method]) allowed.set(`${key} method ${m}`, Date.now() + age * 1000);
+                for (const m of plain && !upload ? methods : [...methods, request.method]) allowed.set(`${key} method ${m}`, Date.now() + age * 1000);
                 for (const k of names) allowed.set(`${key} header ${k}`, Date.now() + age * 1000);
               }
             }
@@ -1075,11 +1129,13 @@ export class PageNetwork {
           let r;
           const destination = request.url === hop ? bare : request.url;
           let outbound = request.headers.map(([k, v]) => [cased(k, overrideHeaders), v]);
-          for (let attempt = 0; ; attempt++) {
+          let contextId = page.context.id, fresh = false, challenged = false, givenRealm = null;
+          const offered = new Set([given]);
+          for (;;) {
             try {
               timed.asked = sinceStart();
               r = await transportFetch(destination, {
-                contextId: page.context.id, bodySourceNull,
+                contextId, fresh, bodySourceNull,
                 method: request.method, headers: outbound, signal: control.signal,
                 body: request.method === 'GET' || request.method === 'HEAD' ? undefined : request.body ?? undefined,
               });
@@ -1091,13 +1147,41 @@ export class PageNetwork {
               await r.body?.cancel();
               return fail('net::ERR_ABORTED');
             }
-            if (r.status !== 401 || !client?.auth || attempt || !cookies || tainted ||
-                this.#intercepts.get(client.session) !== client) break;
+            // This server isn't the one for the request on this connection:
+            // once more on another.
+            if (r.status === 421 && !fresh && !bodySourceNull) {
+              await r.body?.cancel();
+              fresh = true;
+              contextId += ' 421';
+              continue;
+            }
+            if (r.status !== 401) {
+              if (givenRealm !== null) page.context.logins.keep(target, givenRealm, given);
+              break;
+            }
             const challenge = r.headers.get('www-authenticate') || '';
             if (!/^Basic(?:\s|$)/i.test(challenge)) break;
             const realm = /\brealm\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^,\s]+))/i.exec(challenge);
-            const authChallenge = {source:'Server', origin:new URL(destination).origin, scheme:'basic',
-              realm:realm?.[1]?.replace(/\\(.)/g,'$1') ?? realm?.[2] ?? ''};
+            const realmName = realm?.[1]?.replace(/\\(.)/g,'$1') ?? realm?.[2] ?? '';
+            if (signs && request.url === hop && !bodySourceNull) {
+              if (given) page.context.logins.drop(target, realmName, given);
+              const next = [own, page.context.logins.of(target, realmName)].find(l => l && !offered.has(l));
+              if (next) {
+                await r.body?.cancel();
+                given = next;
+                givenRealm = realmName;
+                offered.add(next);
+                const other = list => [...list.filter(([k]) => k.toLowerCase() !== 'authorization'), ['Authorization', next]];
+                outbound = other(outbound);
+                request.headers = other(request.headers);
+                continue;
+              }
+              givenRealm = null;
+            }
+            if (!client?.auth || challenged || !cookies || tainted ||
+                this.#intercepts.get(client.session) !== client) break;
+            challenged = true;
+            const authChallenge = {source:'Server', origin:new URL(destination).origin, scheme:'basic', realm:realmName};
             const verdict = await this.#pause(client, interceptionId, request, type, control.signal, frame, {authChallenge});
             if (verdict.action !== 'authorize' && !control.signal.aborted) break;
             await r.body?.cancel();
@@ -1252,6 +1336,7 @@ export class PageNetwork {
         };
         if (kind !== 'document' && mode === 'no-cors' && crossOrigin && keptFrom(get('cross-origin-resource-policy'), origin, hop)) return barred('the response\'s Cross-Origin-Resource-Policy keeps it.');
         if ((kind === 'script' || kind === 'worker' || kind === 'stylesheet') && response.status < 400 && !(response.status >= 300 && get('location')) && nosniff && !(kind === 'stylesheet' ? mime === 'text/css' : javascriptMime(mime))) return barred('its MIME type isn\'t one for that, and sniffing is off.');
+        if ((kind === 'script' || kind === 'worker' || kind === 'module') && response.status < 400 && /^(?:(?:audio|image|video)\/|text\/csv$)/.test(mime) && !mime.endsWith('+json')) return barred('its MIME type (' + mime + ') isn\'t a script\'s.');
         // A cross-origin response is readable only with the server's leave.
         if (script && tainted && mode !== 'no-cors') {
           const allow = get('access-control-allow-origin').replace(/^[\t ]+|[\t ]+$/g, ''), include = credentials === 'include';
@@ -1281,11 +1366,7 @@ export class PageNetwork {
           redirectHasExtraInfo = hasExtraInfo;
           prevInterceptionId = interceptionId ?? prevInterceptionId;
           const rp = get('referrer-policy');
-          if (rp) {
-            let nextPolicy = null;
-            for (const tok of rp.split(',')) { const t = tok.trim().toLowerCase(); if (VALID_RP.has(t)) nextPolicy = t; }
-            if (nextPolicy) policy = nextPolicy;
-          }
+          if (rp) policy = referrerPolicyOf(rp) || policy;
           if (next.origin !== target.origin) crossed = true;
           if ((tainted || navTainted) && next.origin !== target.origin) sent = 'null';
           if (next.origin !== target.origin) headers = headers.filter(([k]) => !/^(authorization|proxy-authorization|cookie|host)$/i.test(k));
@@ -1293,6 +1374,7 @@ export class PageNetwork {
             return { ...fail('net::ERR_ABORTED'), repeated:true };
           hop = next.href;
           hops?.push(next.origin);
+          if (kind === 'document') (timed.chain ??= []).push([target.origin, get('timing-allow-origin').split(',').map(v => v.trim())]);
           timed.hops++;
           timed.from = sinceStart();
           if (follow && !await follow(next.origin).catch(() => true)) return fail('net::ERR_BLOCKED_BY_CSP');
@@ -1324,12 +1406,12 @@ export class PageNetwork {
             if (!range || range.start !== 0 || !Number.isSafeInteger(range.end) ||
                 (range.total !== null && (!Number.isSafeInteger(range.total) || range.end >= range.total)))
               return barred('ORB blocked invalid opaque initial range.');
-          } else if (response.status < 200 || response.status >= 300) {
+          } else if ((response.status < 200 || response.status >= 300) && (mime || kind !== 'fetch')) {
             return barred('ORB blocked opaque non-ok response.');
           }
           if (isOrbNeverSniffed(mime)) return barred('ORB blocked opaque response MIME type.');
-          if (nosniff && (!mime || isOrbBlocklisted(mime))) return barred('ORB blocked opaque response with nosniff.');
-          if (isOrbBlocklisted(mime)) orbSniff = true;
+          if (nosniff && (!mime && kind !== 'image' || isOrbBlocklisted(mime))) return barred('ORB blocked opaque response with nosniff.');
+          if (isOrbBlocklisted(mime) || nosniff && !mime) orbSniff = true;
         }
         // A 204 resolves fetch at the headers. Finish its empty read before
         // delivering them so a following fetch sees the fresh cache entry.
@@ -1360,7 +1442,15 @@ export class PageNetwork {
           const readable = kind === 'document' ? !navTainted : !tainted || shared;
           return { pass:timed.pass, readable, hops:timed.hops, from:timed.from, asked:Math.max(timed.from, timed.asked), headers:timed.headers, end:sinceStart(),
             ...(timed.pass || readable ? { encoded, decoded, kept:response.fromDiskCache ? 1 : response.revalidated ? 2 : 0,
-              protocol:wire?.protocol ?? response.protocol ?? 'http/1.1', status:response.status, mime, encoding:get('content-encoding'), secure:target.protocol === 'https:' } : {}) };
+              protocol:wire?.protocol ?? response.protocol ?? 'http/1.1', status:response.status, mime, encoding:get('content-encoding'), server:get('server-timing'), secure:target.protocol === 'https:' } : {}) };
+        };
+        // What a document hears of its own request. Of the redirects it hears if all
+        // were its own site's, or each lets it.
+        const ownTimes = end => {
+          const chain = timed.chain ?? [], same = chain.every(([from]) => from === target.origin);
+          return { start:started * 1000, hops:same || policy !== 'no-referrer' && chain.every(([, names]) => names.includes('*') || names.includes(target.origin)) ? timed.hops : 0,
+            same, from:timed.from, asked:Math.max(timed.from, timed.asked), headers:timed.headers, status:response.status, protocol:wire?.protocol ?? response.protocol ?? 'http/1.1',
+            secure:target.protocol === 'https:', mime, encoding:get('content-encoding'), server:get('server-timing'), kept:response.fromDiskCache ? 1 : response.revalidated ? 2 : 0, ...end };
         };
         let bytes = response.bytes;
         const cleanHeaders = response._entry ? response.headers : response.headers.filter(([k]) => !/^set-cookie/i.test(k));
@@ -1371,6 +1461,7 @@ export class PageNetwork {
           await response.stream?.body?.cancel();
           return fail('net::ERR_ABORTED');
         }
+        if (kind === 'document') last.times = ownTimes();
         const partial = progress && kind === 'document' && mime === 'text/html' && displayable(last);
         const streams = kind === 'eventsource' || stream;
         // The script engine only needs to know that the opaque response
@@ -1401,7 +1492,7 @@ export class PageNetwork {
                 orbSize += chunk.length;
                 if (orbSize >= 1024) {
                   const sniffBuf = Buffer.concat(orbChunks);
-                  const allowed = orbAllowsSniffedBody(sniffBuf, get('content-type'));
+                  const allowed = orbAllowsSniffedBody(sniffBuf, get('content-type'), hint);
                   // A text stream may never reach EOF. Resolve only the
                   // opaque shell at the sniff limit and keep its abort
                   // signal live. No bytes go to the renderer or caches.
@@ -1432,17 +1523,19 @@ export class PageNetwork {
           if (orbBlocked) return barred('ORB blocked opaque response body.');
           if (orbPending) {
             const sniffBuf = Buffer.concat(orbChunks);
-            if (!orbAllowsSniffedBody(sniffBuf, get('content-type'))) return barred('ORB blocked opaque response body.');
+            if (!orbAllowsSniffedBody(sniffBuf, get('content-type'), hint)) return barred('ORB blocked opaque response body.');
             orbPending = false;
             if (!bufferBeforeStream) beginResponse(sniffBuf);
             if (sniffBuf.length) parts.push(sniffBuf);
           }
           bytes = Buffer.concat(parts);
         } else if (orbPending) {
-          if (!orbAllowsSniffedBody(bytes, get('content-type'))) return barred('ORB blocked opaque response body.');
+          if (!orbAllowsSniffedBody(bytes, get('content-type'), hint)) return barred('ORB blocked opaque response body.');
           orbPending = false;
           if (!bufferBeforeStream) beginResponse(bytes);
         }
+        // What starts like this is data kept from being run, whatever it is called.
+        if (kind === 'script' && orbOpaque && /^\s*(?:\)\]\}'|\{\} ?&&)/.test(bytes.toString('latin1', 0, 64))) return barred('ORB blocked opaque response body.');
         if (sri.length && !verifyIntegrity(sri, bytes)) {
           emitReceived();
           return fail('net::ERR_FAILED');
@@ -1469,6 +1562,7 @@ export class PageNetwork {
         emitDataReceived(streams && !response.bytes ? 0 : bytes.length, bodyBytes);
         last.bytes = bytes;
         last.timed = howLong(wire && !revalidated ? wire.bytes : response._entry?.wireBytes ?? bytes.length, kind === 'eventsource' && wire ? wire.bytes : bytes.length);
+        if (kind === 'document') last.times = ownTimes({ end:last.timed.end, encoded:wire && !revalidated ? wire.bytes : response._entry?.wireBytes ?? bytes.length, decoded:bytes.length });
         if (stored && wire && !revalidated) stored.wireBytes ??= wire.bytes;
         // a document that will not be shown ends as a canceled load
         if (kind === 'document' && !displayable(last)) fail('net::ERR_ABORTED');
@@ -1490,21 +1584,21 @@ export class PageNetwork {
   // which are always text.
   // `part` gets the pieces of a response that streams, and `control` the
   // means to abort it.
-  async loadForPage(frame, o, { control, part, response, allowCachedBody = false, sourceSite, follow }) {
+  async loadForPage(frame, o, { control, part, response, allowCachedBody = false, sourceSite, follow, asker }) {
     // Documents are for the host to load. Their text goes to their own site.
     if (o.kind === 'document' || !Object.hasOwn(TYPES,o.kind)) return {error:'net::ERR_ABORTED'};
-    if (o.url.startsWith('blob:')) return this.#page.context.readBlob(frame.origin,o);
+    if (o.url.startsWith('blob:')) return this.#page.context.readBlob(asker ?? frame.origin,o,asker === undefined ? frame.originKey : undefined);
     const abort = new AbortController();
     control(abort);
     // Where redirects led, for a page whose policies may have a say in it.
     const hops = o.policed ? [] : undefined;
-    const r = response || await this.load(frame, { ...o, control: abort, part, sourceSite, hops, follow:hops && follow, required:undefined,
+    const r = response || await this.load(frame, { ...o, control: abort, part, sourceSite, asker, hops, follow:hops && follow, required:undefined,
       navigation:undefined, loaderId:undefined, requestId:undefined, referer:undefined, bypassWorkers:undefined, // the host's own
       body: o.body && Buffer.from(o.body, 'latin1') });
     if (r.error) return { error: r.error, hops, timed: r.timed };
     if (frame.serviceWorker && o.kind === 'worker' && !javascriptMime(r.mime)) return {error:'Unsupported script MIME type'};
     if (o.stream) return { end: true, timed: r.timed };
-    const out = { status: r.status, statusText: r.statusText, timed: r.timed, headers: r.headers, url: r.url, redirected: r.redirected, hops, cors: r.cors, muted: r.muted, body: '', cookies: this.#page.context.cookies.forScript(frame.site) };
+    const out = { status: r.status, statusText: r.statusText, timed: r.timed, headers: r.headers, url: r.url, redirected: r.redirected, crossed: r.crossed, hops, cors: r.cors, muted: r.muted, body: '', cookies: this.#page.context.cookies.forScript(frame.site) };
     if (r.opaque) return { opaque: true, hops, timed: r.timed };
     if (o.kind === 'prefetch') return { ...out, headers: [] }; // only fills the cache
     if (o.kind === 'image') {
