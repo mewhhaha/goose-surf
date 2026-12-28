@@ -1827,6 +1827,35 @@ T.snapGestures = async ({page}) => {
   assert.deepEqual((await rest())[0], 1000, 'end key');
 };
 
+// Outlines that come and go on a page that is already drawn are painted.
+T.lateOutlines = async ({page}) => {
+  await page.setContent(`<!DOCTYPE html><style>body{margin:10px}*{outline:none;caret-color:transparent}
+    .item:focus{outline:2px solid red}.wide{outline:0 solid red}.wide:focus{outline-width:3px}.item::before,.marked::before{content:"b"}
+    #under:focus-within .marked::before{outline:2px solid blue}.item:hover{outline:2px dashed green}</style>
+    <div class="item" tabindex="0">block</div><p>text <a class="item" href="#z">inline</a> text</p><button class="item">button</button>
+    <input class="item"><div class="wide" tabindex="0">wide</div><div id="under"><i tabindex="0" id="in">in</i><b class="marked">marked</b></div>`);
+  const plain = await page.screenshot();
+  const fresh = async () => {
+    await page.evaluate(() => { for (const x of [' ', '']) { document.head.append(Object.assign(document.createElement('style'), {id: 'again', textContent: 'none{color:red}' + x})); document.body.offsetWidth; document.getElementById('again').remove(); } });
+    return page.screenshot();
+  };
+  for (const place of ['div.item', 'a', 'button', 'input', '.wide', '#in']) {
+    await page.focus(place);
+    const shown = await page.screenshot();
+    assert(!shown.equals(plain), place + ' shows an outline');
+    assert(shown.equals(await fresh()), place + ' is as when drawn anew');
+    await page.evaluate(() => document.activeElement.blur());
+    assert((await page.screenshot()).equals(plain), place + ' is as before');
+  }
+  for (const place of ['div.item', 'a', 'button']) {
+    await page.hover(place);
+    const shown = await page.screenshot();
+    assert(!shown.equals(plain) && shown.equals(await fresh()), 'the mouse on ' + place);
+    await page.mouse.move(700, 500);
+    assert((await page.screenshot()).equals(plain), 'the mouse gone from ' + place);
+  }
+};
+
 // What gets the focus, or is asked for, comes into view.
 T.revealedPlaces = async ({page}) => {
   const box = (style, target) => `<!DOCTYPE html><style>#s{width:200px;height:200px;overflow:auto;scrollbar-width:none;position:relative}#s::after{content:"";display:block;height:2000px}#t{position:relative;height:40px;width:40px;${style}}</style><div id=s>${target}</div>`;
