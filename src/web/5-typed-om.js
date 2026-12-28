@@ -3,7 +3,7 @@ const { declaredMap, computedMap, CSSFACTORIES } = (() => {
 const V = $.symbol('style value');
 const { tokenize, UNITS, numText, splitComma } = CSSV;
 const make = (C, d) => { const o = Object.create(C.prototype); hide(o, V, d); return o; };
-const ofKind = (o, C) => o instanceof C && o[V];
+const ofKind = (o, C) => o instanceof C && Object.hasOwn(o, V) && o[V];
 // Keyword and unit values both store a scalar in v. Check the interface
 // before converting a setter argument or reading the shared slot.
 const valueData = (o, C) => {
@@ -232,7 +232,10 @@ class CSSMathClamp extends CSSMathValue { constructor(a, b, c) { need(3, argumen
 tag(CSSMathClamp, 'CSSMathClamp');
 const mathTexts = (x, nested, bare) => {
   const d = x[V], open = bare ? '' : nested ? '(' : 'calc(', close = bare ? '' : ')';
-  if (x instanceof CSSUnitValue) return textOf(x);
+  if (x instanceof CSSUnitValue) {
+    if (!Number.isFinite(d.v) && d.u !== 'number') return numText(d.v) + ' * ' + textOf(unit(1, d.u));
+    return textOf(x);
+  }
   const sub = y => mathTexts(y, true, false);
   if (x instanceof CSSMathMin || x instanceof CSSMathMax) return `${d.op}(${d.list.map(y => mathTexts(y, true, true)).join(', ')})`;
   if (x instanceof CSSMathClamp) return `clamp(${partsOf(x).map(y => mathTexts(y, true, true)).join(', ')})`;
@@ -249,40 +252,13 @@ const numericFrom = t => {
   if (t.t === 'p') return unit(t.n, 'percent');
   if (t.t === 'd') { const u = unitName(t.u); return u ? unit(t.n, u) : null; }
   if (t.t !== 'f' || !CSSV.MATH.has(t.l)) return null;
-  const tree = CSSV.mathTree(t);
+  const tree = CSSV.typedMath(t);
   if (!tree) return null;
-  try { const x = fromTree(tree); if (!x) return null; return t.l === 'calc' && x instanceof CSSUnitValue ? new CSSMathSum(x) : x; } catch { return null; }
-};
-const absolute = (a, b) => { const x = UNITS[a[V].u], y = UNITS[b[V].u]; return !!x && !!y && x[0] === y[0] && !!x[1] && !!y[1]; };
-const fromTree = x => {
-  switch (x.k) {
-    case 'n': return unit(x.v, x.u === '' ? 'number' : x.u === '%' ? 'percent' : unitName(x.u));
-    case '+': {
-      const l = [];
-      for (const c of x.a) {
-        const y = fromTree(c);
-        if (!y) return null;
-        for (const z of y instanceof CSSMathSum ? y[V].list : [y]) {
-          if (z instanceof CSSUnitValue) {
-            const j = l.findIndex(o => o instanceof CSSUnitValue && (o[V].u === z[V].u || absolute(o, z)));
-            if (j >= 0) { const o = l[j], [p] = sumOf(o), [q] = sumOf(z); l[j] = o[V].u === z[V].u ? unit(o[V].v + z[V].v, o[V].u) : unit(p.v + q.v, Object.keys(p.m)[0]); continue; }
-          }
-          l.push(z);
-        }
-      }
-      return new CSSMathSum(...l);
-    }
-    case '*': {
-      const l = x.a.map(fromTree);
-      if (l.includes(null)) return null;
-      if (l.every(y => y instanceof CSSUnitValue) && l.filter(y => y[V].u !== 'number').length <= 1) return l[0].mul(...l.slice(1));
-      return new CSSMathProduct(...l);
-    }
-    case '-': { const y = fromTree(x.a[0]); return y && new CSSMathNegate(y); }
-    case '/': { const y = fromTree(x.a[0]); return y && new CSSMathInvert(y); }
-    case 'f': { const l = x.a.map(fromTree); if (l.includes(null)) return null; if (x.name === 'min') return new CSSMathMin(...l); if (x.name === 'max') return new CSSMathMax(...l); if (x.name === 'clamp') return new CSSMathClamp(...l); return null; }
-  }
-  return null;
+  try {
+    const value = readTyped(tree, true);
+    if (t.l === 'calc' && value instanceof CSSUnitValue) return new CSSMathSum(value);
+    return value;
+  } catch { return null; }
 };
 
 // A typed declaration keeps the operands of a calculation. Converting
@@ -301,11 +277,22 @@ const mathTree = (x, canonical = true) => {
 };
 const mathClass = { '+':CSSMathSum, '*':CSSMathProduct, '-':CSSMathNegate, '/':CSSMathInvert,
   min:CSSMathMin, max:CSSMathMax, clamp:CSSMathClamp };
-const readTyped = x => {
+const readTyped = (x, parsed = false) => {
   if (x.k === 'keyword') return keyword(x.v);
-  if (x.k === 'n') return fromTree(x);
+  if (x.k === 'n') {
+    if (!x.u) return unit(x.v, 'number');
+    if (x.u === '%') return unit(x.v, 'percent');
+    return unit(x.v, x.u);
+  }
   const ctor = mathClass[x.name || x.k];
-  return new ctor(...x.a.map(readTyped));
+  const args = x.a.map((child, i) => {
+    // Simplification folds subtraction into signed terms. Restore the
+    // operator only for parsed sums, never for a saved author object.
+    if (parsed && x.k === '+' && i && child.k === 'n' && child.v < 0)
+      return new CSSMathNegate(readTyped({ ...child, v:-child.v }));
+    return readTyped(child, parsed);
+  });
+  return new ctor(...args);
 };
 const mathCSS = tree => {
   const text = CSSV.mathTextOf(tree);
@@ -500,7 +487,7 @@ const reifyRegistered = (p, text) => {
     if (!CSSV.matchAll(CSSV.compile(way.trim()), T)) continue;
     const m = /^(?:<([a-z-]+)>|.*?)([+#]?)$/.exec(way.trim()), kind = m[1];
     if (kind === 'transform-list') return [reifyOne('transform', text, true)];
-    return (m[2] === '#' ? CSSP.splitList(text) : m[2] ? CSSP.splitTop(text) : [text]).map(t =>
+    return (m[2] === '#' ? CSSP.splitTypedList(text) : m[2] ? CSSP.splitTop(text) : [text]).map(t =>
       kind === 'image' ? reifyOne('background-image', t, true) : /^(?:color|url|string|transform-function)$/.test(kind) ? opaque(p, t) : reifyOne('--', t, true));
   }
   return null;
@@ -515,7 +502,7 @@ const reify = (p, text, computed) => {
 const propArg = (p, what) => { const n = p.startsWith('--') ? p : lc(p); if (n.startsWith('--') ? n.length > 2 : CSSP.isProperty(n)) return n; throw new TypeError(`Failed to execute ${what}: Invalid propertyName: ${p}`); };
 const parseValue = (p, text, what) => {
   const n = propArg(p, what), r = CSSP.parse(n, text);
-  if (!r || (n.startsWith('--') && text.trim() === '')) throw new TypeError(`Failed to execute ${what}: The value provided ('${text}') could not be parsed as a '${p}'.`);
+  if (!r || (n.startsWith('--') && CSSP.trimCSSWhitespace(text) === '')) throw new TypeError(`Failed to execute ${what}: The value provided ('${text}') could not be parsed as a '${p}'.`);
   const q = n.startsWith('--') ? n : CSSP.resolveName(n), sh = CSSP.SHORTS.get(q);
   return reify(q, n.startsWith('--') ? text : r.raw !== undefined ? r.raw : sh ? sh.longs.every(l => r[l] === r[sh.longs[0]] && CSSV.WIDE.has(r[l])) ? r[sh.longs[0]] : sh.text(l => r[l]) : r[q]);
 };
@@ -523,7 +510,9 @@ const parseValue = (p, text, what) => {
 const given = (p, v, what) => {
   const bad = () => { throw new TypeError(`Failed to execute ${what}: Invalid type for property`); };
   if (!(v instanceof CSSStyleValue)) { v = str(v); const r = CSSP.parse(p, v); if (!r) bad(); return r.raw !== undefined ? r.raw : p.startsWith('--') ? v : p in r ? r[p] : v; }
-  const d = v[V], text = textOf(v);
+  // A Typed OM unary minus can precede a group or a function. The CSS
+  // grammar needs a product by -1 there, just as in the saved declaration.
+  const d = v[V], text = componentText(v);
   if (v instanceof CSSUnparsedValue) return text;
   if (d.prop && d.prop !== p) bad();
   if (p.startsWith('--')) { if ($.registered(p) !== null) bad(); return text; }
@@ -567,16 +556,22 @@ class StylePropertyMapReadOnly {
 const sortedNames = o => o[M].names().slice().sort((a, b) => { const x = a.startsWith('--') ? 2 : a[0] === '-' ? 1 : 0, y = b.startsWith('--') ? 2 : b[0] === '-' ? 1 : 0; return x - y || (a < b ? -1 : a > b ? 1 : 0); });
 hide(StylePropertyMapReadOnly.prototype, Symbol.iterator, StylePropertyMapReadOnly.prototype.entries);
 tag(StylePropertyMapReadOnly, 'StylePropertyMapReadOnly');
+const writableMap = map => {
+  if (!map || !Object.hasOwn(map, M) || !map[M].set) throw new TypeError('Illegal invocation');
+  return map[M];
+};
 class StylePropertyMap extends StylePropertyMapReadOnly {
   set(p, ...vs) {
+    const source = writableMap(this);
     need(1, arguments, "'set' on 'StylePropertyMap'");
     const what = "'set' on 'StylePropertyMap'", n = propArg(str(p), what), q = n.startsWith('--') ? n : CSSP.resolveName(n);
     if (!vs.length || (vs.length > 1 && !isList(q))) throw new TypeError(`Failed to execute ${what}: Invalid type for property`);
     if (vs.length > 1 && vs.some(v => v instanceof CSSUnparsedValue || (typeof v === 'string' && hasVar(v)) || (v instanceof CSSKeywordValue && CSSV.WIDE.has(lc(v.value))))) throw new TypeError(`Failed to execute ${what}: Invalid type for property`);
     const text = vs.map(v => given(q, v, what)).join(', ');
-    this[M].set(q, text, what, vs.length === 1 ? vs[0] : null);
+    source.set(q, text, what, vs.length === 1 ? vs[0] : null);
   }
   append(p, ...vs) {
+    const source = writableMap(this);
     need(1, arguments, "'append' on 'StylePropertyMap'");
     const what = "'append' on 'StylePropertyMap'", n = propArg(str(p), what), q = n.startsWith('--') ? n : CSSP.resolveName(n);
     // A filter chain is one typed value on read. Append its functions
@@ -584,13 +579,18 @@ class StylePropertyMap extends StylePropertyMapReadOnly {
     const filters = q === 'filter' || q === 'backdrop-filter';
     if (!filters && !isList(q)) throw new TypeError(`Failed to execute ${what}: Property does not support multiple values`);
     if (!vs.length) return;
-    if (vs.some(v => v instanceof CSSUnparsedValue || (typeof v === 'string' && (hasVar(v) || CSSV.WIDE.has(lc(v.trim())))) || (v instanceof CSSKeywordValue && CSSV.WIDE.has(lc(v.value))))) throw new TypeError(`Failed to execute ${what}: Invalid type for property`);
-    const now = this[M].get(q), add = vs.map(v => given(q, v, what));
-    if (now ? hasVar(now) : this[M].names().includes(q)) throw new TypeError(`Failed to execute ${what}: Cannot append to a list containing a variable reference`);
-    this[M].set(q, [...(now ? [now] : []), ...add].join(filters ? ' ' : ', '), what);
+    if (vs.some(v => v instanceof CSSUnparsedValue || (typeof v === 'string' && (hasVar(v) || CSSV.WIDE.has(lc(CSSP.trimCSSWhitespace(v))))) || (v instanceof CSSKeywordValue && CSSV.WIDE.has(lc(v.value))))) throw new TypeError(`Failed to execute ${what}: Invalid type for property`);
+    const now = source.get(q), add = vs.map(v => given(q, v, what));
+    if (now ? hasVar(now) : source.names().includes(q)) throw new TypeError(`Failed to execute ${what}: Cannot append to a list containing a variable reference`);
+    source.set(q, [...(now ? [now] : []), ...add].join(filters ? ' ' : ', '), what);
   }
-  delete(p) { need(1, arguments, "'delete' on 'StylePropertyMap'"); const n = propArg(str(p), "'delete' on 'StylePropertyMap'"); this[M].remove(n); }
-  clear() { this[M].clear(); }
+  delete(p) {
+    const source = writableMap(this);
+    const what = "'delete' on 'StylePropertyMap'";
+    need(1, arguments, what);
+    source.remove(propArg(str(p), what));
+  }
+  clear() { writableMap(this).clear(); }
 }
 tag(StylePropertyMap, 'StylePropertyMap');
 const declaredMap = (load, save) => {

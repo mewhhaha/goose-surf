@@ -6,6 +6,49 @@ used `20a091f6bdb3ba2a6a9358ae3457ce2e7cde0ada` with the engine from
 at `044fa0d5304c2fa382b880e8630d08efdaca76ce` measured inline and rule
 declarations separately. Chromium is the pinned 159.0.8154.6 shell.
 
+## Surf acceptance on the issue branch
+
+Against `e9398214`, Node and native each passed **48/48** browser checks,
+including all 33 exports of [style-contracts](../test/style-contracts.mjs).
+The three contract modules only export tests. Use the Playwright runner
+below to execute their assertions. The offline engine and the standalone
+[splitter test](../test/css-list-split.mjs) also passed. Chromium 159
+passed `cssomValues`, `numericStages` and `typedStyleValues`.
+
+The expanded selection combines the [72 CSSOM files](css-style-maps.tsv),
+all 19 pinned numeric-object files (one overlaps), and the upstream
+[math serialization test](https://github.com/web-platform-tests/wpt/blob/ed5a113c628a2fe255aad1861b2b6e6c230b1817/css/css-typed-om/stylevalue-serialization/cssMathValue.tentative.html).
+Each Surf host passed **87/91** files, with 2,192 passing assertions,
+including 312/312 numeric and 25/25 math serialization checks. All 91
+results matched the Node baseline, including the four misses below.
+Chromium passed 76/91. The completed runs verified the manifest, had
+full coverage, and recorded zero retries and zero lost contexts. A local
+runner copy used ports 18000–18002 and 18443–18445 because a different
+server on port 8000 lacked the CSSOM fixtures. The pinned files were
+unchanged.
+
+### Identifiers and calculations
+
+* The baseline already contains the two list fixes from #262. The ordinary
+  splitter still calls JavaScript `trim()` and ignores extra callback
+  arguments. Typed lists preserve U+1680 and U+FEFF, including in
+  registered custom properties. An escaped comma, parenthesis or space
+  belongs to its identifier. The tests compare the parsed list, inline
+  declaration and computed entries, including initial values from
+  `@property` and `CSS.registerProperty`.
+* [numericStages](../test/numeric-stages.mjs) exercises all seven math
+  constructors. The [Typed OM stringifier](https://drafts.css-houdini.org/css-typed-om-1/#calc-serialization)
+  writes a negated sum as `calc(-(1px + 2px))`. That string is invalid as
+  a CSS declaration. Surf now validates and writes the equivalent
+  `calc(-1 * (1px + 2px))`. Both inline and rule maps retain the operands.
+  The computed map and a copy made via `cssText` each return `-3px`.
+  Chromium folds some operands earlier.
+* Parsing uses the CSS calculation simplifier. For example,
+  `calc((1px + 2px) / 3)` simplifies to `calc(1px)` and `toSum()` agrees.
+  A comparison such as `min(10%, 20%)` stays unresolved without a
+  percentage basis. Unknown unit names, including `constructor`, cause
+  `SyntaxError` in both Window and Worker.
+
 ## Conversion and declaration checks
 
 * `CSSKeywordValue.value` and `CSSUnitValue.value` shared an internal
@@ -13,6 +56,8 @@ declarations separately. Chromium is the pinned 159.0.8154.6 shell.
   read and overwrote unrelated values. The `unit` getter also returned
   `undefined` for a keyword. All five accesses must throw `TypeError`,
   preserve `auto` and `7px`, and still accept writes on valid receivers.
+  Three more checks reject receivers inheriting from real instances.
+  Borrowing map writers on a computed map throws before argument conversion.
 * With `color: currentcolor`, the typed inline map kept the keyword, but
   the computed map for a rule returned the parent's RGB value. The engine
   now retains the [computed keyword](https://drafts.csswg.org/css-color-4/#resolving-other-colors)
@@ -34,7 +79,12 @@ declarations separately. Chromium is the pinned 159.0.8154.6 shell.
 * The pinned sheet test checks permitted reads, insertion and deletion on
   same-origin and data sheets. It requires `SecurityError` for cross-origin
   sheets, redirects in either direction, a load error and the copy before
-  and after a media change. No loading or access policy changed.
+  and after a media change. A separate local test changes one link from
+  same-origin to cross-origin and back. Previously all three loads shared
+  one accessible sheet. Each replacement now has its own origin flag.
+  Saved references keep the original rules and access permissions.
+  The test uses successful loopback loads on both hosts. It makes no claim
+  about native support for WPT subdomains or HTTPS.
 
 ## Resolution units in Window and Worker
 
@@ -147,11 +197,32 @@ separating comma. It then reads element zero of `undefined`.
 The independent identifier check samples 58 characters, including U+D800
 which becomes U+FFFD. Chromium also accepts the other 22 gap samples.
 The remaining serialization assertion expects `outline-color: invert`.
-Both engines reject that declaration. The pinned files are unchanged.
-Closing the file-count requirement needs corrected upstream fixtures and
-a new comparison against an agreed pin.
+Both engines reject that declaration. [CSS UI 4](https://drafts.csswg.org/css-ui-4/#outline-color)
+retired the value, and the same pin's [outline parser test](https://github.com/web-platform-tests/wpt/blob/ed5a113c628a2fe255aad1861b2b6e6c230b1817/css/css-ui/parsing/outline-color-invalid.html)
+explicitly rejects it. A direct invalid write preserves the previous color
+in the source and computed maps. These four files remain three errors
+and one failure. Only an updated upstream pin can change the fixture
+accounting without changing the tested behavior.
 
 ## Reproduce
+
+For the 48 browser checks, set `KITESURF_TEST_DEPS` to the directory
+containing the installed Playwright dependencies and run from the root.
+
+```bash
+set -e
+bash build.sh --browser
+styles=$(awk '/^export const / {print $3}' test/style-contracts.mjs)
+for host in '' out/ks-serve; do
+  export KS_HOST="$host"
+  node test/css-list-split.mjs
+  python3 test-engine-offline.py
+  node test/playwright-features.mjs cssomValues numericStages typedStyleValues \
+    typedPositions identifierBoundaries styleSheetLifetime styleChanges styleWriteText \
+    importedImageURLs inlineStyleLifetime cssConditions cssKeyframes styleSources \
+    matchedStyles variableRestyles $styles
+done
+```
 
 [Both CI modes](../.github/workflows/browser-regressions.yml) run the ten
 files and `cssomValues`. With the [pinned checkouts](../test/scorecard-manifest.json)
@@ -169,7 +240,7 @@ for host in node native chromium; do
   export KS_HOST= WPT_LOOPBACK_SITES=0
   if [ "$host" = native ]; then export KS_HOST=out/ks-serve WPT_LOOPBACK_SITES=1; fi
   if [ "$host" = chromium ]; then flags=(--chromium); fi
-  node test/playwright-features.mjs "${flags[@]}" cssomValues
+  node test/playwright-features.mjs "${flags[@]}" cssomValues numericStages typedStyleValues
   code=0
   RESULTS="$PWD/out/cssom-$host.json" SUMMARY="$PWD/out/cssom-$host-summary.json" \
     node test/wpt-suite.mjs --list "${flags[@]}" || code=$?
@@ -180,3 +251,17 @@ done
 The suite returns 1 for conformance misses. Compare the individual JSON
 results and coverage with the table above. CI gates the six full passes
 and preserves the assertion counts and diagnostics for the other four.
+
+To expand `TESTS` to the 91-file selection, run this after setting the
+environment above, in place of the ten-file selection command.
+
+```bash
+node --input-type=module <<'JS'
+import { readFileSync, writeFileSync } from 'node:fs';
+const paths = readFileSync('docs/css-style-maps.tsv','utf8').trim().split('\n').slice(1).map(row => row.split('\t')[0]);
+const listed = JSON.parse(readFileSync(process.env.KITESURF_SRC + '/tests/wpt-tests.json'));
+paths.push(...listed.filter(path => path.includes('/numeric-objects/')));
+paths.push('/css/css-typed-om/stylevalue-serialization/cssMathValue.tentative.html');
+writeFileSync(process.env.TESTS, JSON.stringify([...new Set(paths)]));
+JS
+```

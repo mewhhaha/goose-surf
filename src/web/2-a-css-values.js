@@ -208,7 +208,7 @@ let C = null;
 let ctxUsed = false, urlUsed = false, lastPure = 0;
 const LENGTHS = { px: 1, cm: 96 / 2.54, mm: 9.6 / 2.54, q: 2.4 / 2.54, in: 96, pt: 4 / 3, pc: 16 };
 const RELATIVE = new Set('em rem ex rex cap rcap ch rch ic ric lh rlh vw vh vi vb vmin vmax svw svh svi svb svmin svmax lvw lvh lvi lvb lvmin lvmax dvw dvh dvi dvb dvmin dvmax cqw cqh cqi cqb cqmin cqmax'.split(' '));
-const UNITS = { deg: ['angle', 1], grad: ['angle', 0.9], rad: ['angle', 180 / Math.PI], turn: ['angle', 360], s: ['time', 1], ms: ['time', 0.001], hz: ['frequency', 1], khz: ['frequency', 1000], dppx: ['resolution', 1], x: ['resolution', 1], dpi: ['resolution', 1 / 96], dpcm: ['resolution', 2.54 / 96], fr: ['flex', 1] };
+const UNITS = { __proto__: null, deg: ['angle', 1], grad: ['angle', 0.9], rad: ['angle', 180 / Math.PI], turn: ['angle', 360], s: ['time', 1], ms: ['time', 0.001], hz: ['frequency', 1], khz: ['frequency', 1000], dppx: ['resolution', 1], x: ['resolution', 1], dpi: ['resolution', 1 / 96], dpcm: ['resolution', 2.54 / 96], fr: ['flex', 1] };
 for (const u in LENGTHS) UNITS[u] = ['length', LENGTHS[u]];
 for (const u of RELATIVE) UNITS[u] = ['length', 0];
 const CANON = { length: 'px', angle: 'deg', time: 's', frequency: 'hz', resolution: 'dppx', flex: 'fr' };
@@ -650,6 +650,17 @@ const mathTextOf = x => {
 };
 const bare = c => (c.k === '+' ? '(' + mathTextOf(c) + ')' : isN(c) && !Number.isFinite(c.v) && c.u ? '(' + mathTextOf(c) + ')' : c.k === '*' ? '(' + mathTextOf(c) + ')' : mathTextOf(c));
 const wrap = c => (c.k === '+' || c.k === '*' || c.k === '-' || c.k === '/' || (isN(c) && c.u && !Number.isFinite(c.v)) ? '(' + mathTextOf(c) + ')' : mathTextOf(c));
+// Typed OM has no property context. Keep percentage comparisons pending,
+// and reject unsupported functions before simplification can erase them.
+const typedMath = t => {
+  if (some([t], x => x.t === 'f' && !/^(?:calc|min|max|clamp)$/.test(x.l))) return null;
+  const tree = mathFn(t);
+  if (!tree) return null;
+  const old = pctBase;
+  pctBase = null;
+  try { return simplify(tree); }
+  finally { pctBase = old; }
+};
 // The parsed and simplified calculation of a math function, or null when it
 // doesn't make a `want` ('length', 'length-percentage', 'number' …).
 const calculation = (t, want, pctHint = null) => {
@@ -1374,7 +1385,7 @@ const matchAll = (m, T) => m(T, 0, (j, p) => (j === T.length ? p : null));
 const PROPS = new Map();
 
 return {
-  tokenize, some, low, join, rawText, tokText, numText, strText, idText, urlText, parseUrlFn, formatUrlFn, SYNTAX, SERIAL, LEAF, PROPS, WIDE, MATH, UNITS, production, compile, longhandMatch, matchAll, numeric, splitComma, mathTree: mathFn, calculation, readColor, blend, colText, colorText, colorBytes, bytesOf, rgbText, mathTextOf, readMethod, methodText, convert,
+  tokenize, some, low, join, rawText, tokText, numText, strText, idText, urlText, parseUrlFn, formatUrlFn, SYNTAX, SERIAL, LEAF, PROPS, WIDE, MATH, UNITS, production, compile, longhandMatch, matchAll, numeric, splitComma, typedMath, calculation, readColor, blend, colText, colorText, colorBytes, bytesOf, rgbText, mathTextOf, readMethod, methodText, convert,
   sizeMath, withRandProp, stampRandom, joinsName,
   // Runs f while values mean what `c` says.
   computing(c, f) { const old = C; C = c; try { return f(); } finally { C = old; } },

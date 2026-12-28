@@ -31,11 +31,19 @@ export async function cssomValues({page,reference,base}) {
           return 'accepted';
         } catch (e) { return e.name; }
       });
+      const writable = StylePropertyMap.prototype;
+      for (const name of ['set','append','delete','clear']) {
+        const prop = {toString() { calls++; return 'animation-name'; }};
+        try {
+          writable[name].call(direct.computedStyleMap(), prop, 'abc');
+          borrowed.push('accepted');
+        } catch (e) { borrowed.push(e.name); }
+      }
       return [before, after, calls, String(map.getAll('width')[0]), borrowed];
     });
   });
   for (const row of lookups)
-    assert.deepEqual(row, [[10,true,false], [20,true,false], 0, '20px', Array(3).fill('TypeError')]);
+    assert.deepEqual(row, [[10,true,false], [20,true,false], 0, '20px', Array(7).fill('TypeError')]);
 
   await page.setContent(`<!doctype html><style>body { color: rgb(12, 34, 56) } #rule {}</style>
     <div id="inline"></div><div id="rule"></div>`);
@@ -95,6 +103,11 @@ export async function cssomValues({page,reference,base}) {
       map.set('width',CSS.in(1));
       const width = read('width');
       const bad = [outcome(() => map.get('unknown-attribute')),outcome(() => map.set('width',CSS.deg(7))),read('width')];
+      // The pinned serialization fixture still lists the retired invert
+      // value. Both write paths must preserve the prior valid declaration.
+      style.outlineColor = 'rgb(7, 8, 9)';
+      style.outlineColor = 'invert';
+      const outline = [outcome(() => map.set('outline-color','invert')),read('outline-color')];
       const receivers = [outcome(() => map.get.call({},'width')),outcome(() => map.set.call({},'width','1px')),
         outcome(() => map.append.call({},'background-position','top')),outcome(() => map.delete.call(computed,'width'))];
       style.cssText = 'margin-left: 1px; margin-inline-start: 2px; margin-top: 3px; margin-right: 4px; margin-bottom: 5px;';
@@ -132,7 +145,7 @@ export async function cssomValues({page,reference,base}) {
         rows.push(size());
         dimensions.push({axis,flow,rows});
       }
-      checks.push({dimensions,rewrites,padding,id,positions,appended,layers,color,override,restored,width,bad,receivers,logical});
+      checks.push({outline,dimensions,rewrites,padding,id,positions,appended,layers,color,override,restored,width,bad,receivers,logical});
     }
     const keyword = new CSSKeywordValue('auto'), length = CSS.px(7);
     const k = Object.getOwnPropertyDescriptor(CSSKeywordValue.prototype,'value');
@@ -140,7 +153,9 @@ export async function cssomValues({page,reference,base}) {
     const u = Object.getOwnPropertyDescriptor(CSSUnitValue.prototype,'unit');
     const props = [outcome(() => k.get.call(length)),outcome(() => n.get.call(keyword)),
       outcome(() => u.get.call(keyword)),outcome(() => k.set.call(length,'auto')),
-      outcome(() => n.set.call(keyword,9)),keyword.value,length.value];
+      outcome(() => n.set.call(keyword,9)),outcome(() => k.set.call(Object.create(keyword),'none')),
+      outcome(() => n.set.call(Object.create(length),8)),outcome(() => u.get.call(Object.create(length))),
+      keyword.value,length.value];
     keyword.value = 'none';
     length.value = 8;
     const valid = [k.get.call(keyword),n.get.call(length),u.get.call(length)];
@@ -151,11 +166,12 @@ export async function cssomValues({page,reference,base}) {
   await sizeLimitOrder(page);
   await identifierMaps(page,reference);
   await escapedIdentifiers(page);
+  await identifierLists(page);
   await unparsedIdentifiers(page);
   await backgroundPositions(page,reference);
   await backgroundLayers(page,reference);
   const errors = n => Array(n).fill('TypeError');
-  assert.deepEqual(result.props,[...errors(5),'auto',7]);
+  assert.deepEqual(result.props,[...errors(8),'auto',7]);
   assert.deepEqual(result.valid,['none',8,'px']);
   assert.deepEqual(result.conversions,['96px','TypeError','SyntaxError']);
   for (const check of result.checks) {
@@ -186,6 +202,8 @@ export async function cssomValues({page,reference,base}) {
     assert.deepEqual(width,['1in',[['CSSUnitValue','1in']],[['CSSUnitValue','96px']],'96px']);
     assert.deepEqual(bad,[...errors(2),width]);
     assert.deepEqual(receivers,errors(4));
+    const ink = 'rgb(7, 8, 9)', typedInk = [['CSSStyleValue',ink]];
+    assert.deepEqual(check.outline,['TypeError',[ink,typedInk,typedInk,ink]],id);
     const text = reference ? 'margin: 3px 4px 5px 1px; margin-inline-start: 2px;' :
       'margin-left: 1px; margin-inline-start: 2px; margin-top: 3px; margin-right: 4px; margin-bottom: 5px;';
     assert.deepEqual(logical,[text,'2px','1px','4px']);
@@ -204,6 +222,7 @@ export async function cssomValues({page,reference,base}) {
   }
   await page.goto(base + '/local-worker/');
   await numericConversions(page,reference);
+  await sheetAccess(page,base);
 }
 
 async function liveStyleReads(page) {
@@ -322,7 +341,7 @@ function resolutionUnits() {
     canonical:Array.from(sum.toSum().values,pair),
     requested:Array.from(sum.toSum('x','dpi').values,pair),
     ratio:pair(alias.div(dpi).to('number')),
-    errors:[error('px'),error('bogus')],
+    errors:[error('px'),error('bogus'),error('constructor')],
     factory:typeof CSS === 'undefined' ? null : pair(CSS.x(2)),
     parsers:[typeof CSSNumericValue.parse,typeof CSSStyleValue.parse,typeof CSSStyleValue.parseAll]
   };
@@ -332,7 +351,7 @@ async function numericConversions(page,reference) {
   const expected = {
     source:[2,'x'], resolution:1, dpi:[192,'dpi'], inverse:[1,'x'],
     canonical:[[3,'dppx']], requested:[[3,'x'],[0,'dpi']], ratio:[2,'number'],
-    errors:['TypeError','SyntaxError'], factory:[2,'x']
+    errors:['TypeError','SyntaxError','SyntaxError'], factory:[2,'x']
   };
   assert.deepEqual(await page.evaluate(resolutionUnits),{...expected,parsers:Array(3).fill('function')});
   assert.equal(await page.evaluate(() => CSSNumericValue.parse('2x').to('dpi').value),192);
@@ -451,6 +470,42 @@ async function escapedIdentifiers(page) {
     'tea\u1680', ['tea\u1680','\ufefftea'], ['1s','2s'], [2,'infinite',3],
     ['steps(3, start)'], ['"a,bx"'], 'TypeError', 'TypeError',
   ]);
+}
+
+// JS whitespace at either edge can be part of a CSS identifier. A comma
+// or a space consumed by an escape cannot delimit the next list item.
+async function identifierLists(page) {
+  const cases = [
+    ['\u1680tea','tea\ufeff'], ['tea\u1680','\ufefftea'],
+    ['a\\,b','c'], ['a\\(b','c'], ['a\\ ','b'], ['b','a\\ '],
+  ];
+  const result = await page.evaluate(cases => {
+    const sheet = document.head.appendChild(document.createElement('style'));
+    sheet.textContent = '@property --word { syntax: "<custom-ident>"; inherits: false; initial-value: \u1680tea\ufeff; }';
+    const el = document.body.appendChild(document.createElement('div'));
+    const map = el.attributeStyleMap, computed = el.computedStyleMap();
+    const name = '--names', p = 'animation-name';
+    CSS.registerProperty({name, syntax:'<custom-ident>#', inherits:false, initialValue:cases[0].join(', ')});
+    const initial = computed.getAll(name).map(String);
+    CSS.registerProperty({name:'--trailing', syntax:'<custom-ident>#', inherits:false, initialValue:'b, a\\   '});
+    const trailing = computed.getAll('--trailing').map(String);
+    const rows = cases.map(parts => {
+      const text = parts.join(', ');
+      map.set(p,text);
+      el.style.setProperty(name,text);
+      return [CSSStyleValue.parseAll(p,text).map(String),map.getAll(p).map(String),
+        computed.getAll(p).map(String),String(map.get(name)),computed.getAll(name).map(String)];
+    });
+    map.set(p,'first');
+    map.append(p,'\u1680initial');
+    return {initial,trailing,rows,word:String(computed.get('--word')),appended:map.getAll(p).map(String),single:String(CSSStyleValue.parse(name,'\u1680'))};
+  },cases);
+  assert.deepEqual(result.initial,cases[0]);
+  assert.deepEqual(result.trailing,['b','a\\ ']);
+  assert.equal(result.word,'\u1680tea\ufeff');
+  assert.deepEqual(result.appended,['first','\u1680initial']);
+  assert.equal(result.single,'\u1680');
+  assert.deepEqual(result.rows,cases.map(parts => [parts,parts,parts,parts.join(', '),parts]));
 }
 
 // Sample the endpoints and midpoint of each CSS Syntax identifier range,
@@ -620,4 +675,34 @@ async function backgroundLayers(page,reference) {
       assert.equal(rgb,at<0 ? 0xffffff : parseInt(ink[at],16),id+' at '+x+','+y);
     }
   }
+}
+
+async function sheetAccess(page,base) {
+  const links = await page.evaluate(async base => {
+    const link = document.createElement('link');
+    link.rel = 'stylesheet';
+    document.head.append(link);
+    const load = url => new Promise((resolve,reject) => {
+      link.onload = () => resolve(link.sheet);
+      link.onerror = () => reject(new Error('stylesheet failed to load'));
+      link.href = url + '/timed.css';
+    });
+    function outcome(f) {
+      try { return f(); } catch (e) { return e.name; }
+    }
+    const check = s => [
+      outcome(() => s.cssRules.length),
+      outcome(() => s.insertRule('div { width: 10px }',1)),
+      outcome(() => { s.deleteRule(1); return s.rules.length; }),
+    ];
+    const same = await load(base);
+    const first = check(same);
+    const url = same.href;
+    const cross = await load(base.replace('127.0.0.1','localhost'));
+    const second = check(cross);
+    const back = await load(base);
+    return [first,second,check(back),check(same),check(cross),same !== cross,cross !== back,same.href === url];
+  },base);
+  const allow = [1,1,1], deny = Array(3).fill('SecurityError');
+  assert.deepEqual(links,[allow,deny,allow,allow,deny,true,true,true]);
 }
