@@ -531,7 +531,7 @@
       proto[op] = function(...args) {
         const s = this[STATE];
         send(s,op,args.map(Number));
-        if (!s.fb) pending.add(s);
+        if (!s.fb) { pending.add(s); drawnOn(s.canvas); }
       };
     }
     for (const [name,value] of Object.entries(C)) {

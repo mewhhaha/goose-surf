@@ -106,6 +106,7 @@ export class Page {
   #diagnosticUnits = 0;
   #bindings = new Map(); // session -> name -> registration
   #fontOverrides = new Map();
+  get fontFamilies() { return this.#fontFamilies; }
   get #fontFamilies() {
     if (!this.#fontOverrides.size) return undefined;
     return Object.assign(Object.create(null), ...this.#fontOverrides.values());

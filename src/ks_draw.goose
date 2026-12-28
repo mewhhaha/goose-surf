@@ -2874,7 +2874,7 @@ fn filter_px(es: Es&, st: i64, t: VTok) -> f64 {
     let mark = es.vt.len;
     css_tokens(es, t.lo, t.hi);
     var r = 0.0;
-    if es.vt.len > mark { let q = es.vt[mark]; r = css_calc_tok(es, q, fs_for(es, st), 0.0); }
+    if es.vt.len > mark { let q = es.vt[mark]; r = css_calc_tok(es, q, if st < 0 { 16.0 } else { fs_for(es, st) }, 0.0); }
     es.vt.resize(mark);
     return r;
 }
@@ -2883,12 +2883,12 @@ fn shadow_of(es: Es&, st: i64, t: VTok) -> f64, f64, f64, i64 {
     css_tokens(es, t.lo, t.hi);
     var l: f64[3] = [0.0; 3];
     var n: i64 = 0;
-    var c = s_color_own(es, st);
+    var c = if st < 0 { 255 } else { s_color_own(es, st) };
     for i in mark..es.vt.len {
         let q = es.vt[i];
         let d = stop_color(es, st, q);
         if d >= 0 { c = d; continue; }
-        if n < 3 { l[n] = css_calc_tok(es, q, fs_for(es, st), 0.0); n += 1; }
+        if n < 3 { l[n] = css_calc_tok(es, q, if st < 0 { 16.0 } else { fs_for(es, st) }, 0.0); n += 1; }
     }
     es.vt.resize(mark);
     return l[0], l[1], l[2], c;
@@ -2896,17 +2896,20 @@ fn shadow_of(es: Es&, st: i64, t: VTok) -> f64, f64, f64, i64 {
 // Applies a filter property to the w x h pixels being painted.
 recursive fn filter_layer(es: Es&, st: i64, prop: i64, w: i64, h: i64) {
     let v = sv(es, st, prop);
-    if v.k != CV_STR { return; }
+    if v.k == CV_STR { filter_run(es, st, v.s, v.source, w, h); }
+}
+// The same for a list of filters in a string. (st < 0: no element's.)
+recursive fn filter_run(es: Es&, st: i64, list: i64, source: i64, w: i64, h: i64) {
     let mark = es.vt.len;
-    let q = es.strs[v.s];
+    let q = es.strs[list];
     css_tokens(es, q.start, q.start + q.len);
     let end = es.vt.len;
     for i in mark..end {
         let t = es.vt[i];
         if t.t != VT_FUNC { continue; }
-        if str_eq_ascii(es, t.s, "url") { if es.flt.n >= 0 { let f = filter_ref(es, t, v.source); if f >= 0 && svg_is(es, f, "filter") { svg_filter(es, f, w, h); } } }
+        if str_eq_ascii(es, t.s, "url") { if es.flt.n >= 0 { let f = filter_ref(es, t, source); if f >= 0 && svg_is(es, f, "filter") { svg_filter(es, f, w, h); } } }
         else if str_eq_ascii(es, t.s, "blur") { let d = filter_px(es, st, t) * es.p_s; if d > 0.0 { blur_layer(es, w, h, d); } }
-        else if str_eq_ascii(es, t.s, "drop-shadow") { let x, y, d, c = shadow_of(es, st, t); if s_says_current(es, sv(es, st, prop).s) { es.flt.hot = true; } drop_layer(es, w, h, x * es.p_s, y * es.p_s, d * es.p_s, c); }
+        else if str_eq_ascii(es, t.s, "drop-shadow") { let x, y, d, c = shadow_of(es, st, t); if s_says_current(es, list) { es.flt.hot = true; } drop_layer(es, w, h, x * es.p_s, y * es.p_s, d * es.p_s, c); }
         else if str_eq_ascii(es, t.s, "opacity") { let a = max(0.0, min(1.0, filter_amount(es, t, 1.0))); for k in w * h { let o = es.la[es.la_at + k] as f64; es.la[es.la_at + k] = (o * a + 0.5) as! u8; } }
         else if str_eq_ascii(es, t.s, "brightness") { let a = filter_amount(es, t, 1.0); tone_layer(es, w * h, a, 0.0); }
         else if str_eq_ascii(es, t.s, "contrast") { let a = filter_amount(es, t, 1.0); tone_layer(es, w * h, a, 127.5 - 127.5 * a); }

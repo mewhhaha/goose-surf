@@ -185,9 +185,22 @@ fn acc_line(es: Es&, w: i64, h: i64, x0: f64, y0: f64, x1: f64, y1: f64) {
         let dy = min(y + 1.0, by) - max(y, ay);
         if dy <= 0.0 { continue; }
         let xn = x + dxdy * dy;
-        let d = dy * dir;
-        let xa = max(0.0, min(min(x, xn), (w - 2) as f64));
-        let xb = max(0.0, min(max(x, xn), (w - 2) as f64));
+        var d = dy * dir;
+        var xa = min(x, xn);
+        var xb = max(x, xn);
+        // What passes the left edge counts from there on, and what passes the
+        // right one doesn't: the rest of the line keeps its own slope.
+        let last = (w - 2) as f64;
+        if xa < 0.0 {
+            if xb <= 0.0 { xb = 0.0; }
+            else { let out = d * xa / (xa - xb); es.acc[row] += out; d -= out; }
+            xa = 0.0;
+        }
+        if xb > last {
+            if xa >= last { xa = last; }
+            else { d -= d * (xb - last) / (xb - xa); }
+            xb = last;
+        }
         let x0f = floor(xa);
         let x0i = x0f as! i64;
         let x1c = ceil_f(xb);

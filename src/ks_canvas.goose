@@ -165,7 +165,8 @@ fn cv_paint(es: const Es&, q: i64, stops: i64, n_stops: i64, dx: f64, dy: f64, s
             let u = x + ox * es.cv_num[q + 4] + oy * es.cv_num[q + 6];
             let v = y + ox * es.cv_num[q + 5] + oy * es.cv_num[q + 7];
             let soft = smooth && grid == 1;
-            var fu = floor(u); var fv = floor(v);
+            // Right between two pixels the first one counts.
+            var fu = floor(u - 0.00001); var fv = floor(v - 0.00001);
             if soft { fu = floor(u - 0.5); fv = floor(v - 0.5); }
             if abs_f(fu) > 1.0e9 || abs_f(fv) > 1.0e9 { continue; }
             let pts: i64 = if soft { 4 } else { 1 };
@@ -410,7 +411,17 @@ fn cv_float_surface(es: const Es&, buf: Val, img: i64) -> i64 {
     if es.objs[buf.r].b != m.w * m.h * 16 { return -1; }
     return es.objs[buf.r].a;
 }
-fn cv_draw(es: Es&, img: i64, path: Val, paint: Val, stop_list: Val, clips: Val, shadow: Val, dst_buf: Val, src_buf: Val) {
+// An sRGB colour in Display P3 (1), linear sRGB (2) or linear Display P3 (3).
+fn cv_to_space(r0: f64, g0: f64, b0: f64, space: i64) -> f64, f64, f64 {
+    let r = to_linear(max(0.0, r0)); let g = to_linear(max(0.0, g0)); let b = to_linear(max(0.0, b0));
+    if space == 2 { return r, g, b; }
+    let x = 0.8224619687 * r + 0.1775380313 * g;
+    let y = 0.0331941989 * r + 0.9668058011 * g;
+    let z = 0.0170826307 * r + 0.0723974407 * g + 0.9105199286 * b;
+    if space == 3 { return x, y, z; }
+    return to_gamma(x), to_gamma(y), to_gamma(z);
+}
+fn cv_draw(es: Es&, img: i64, path: Val, paint: Val, stop_list: Val, clips: Val, shadow: Val, dst_buf: Val, src_buf: Val, space: i64) {
     es.cv_num.clear();
     es.cv_cov.clear();
     let m = es.imgs[img];
@@ -593,6 +604,8 @@ fn cv_draw(es: Es&, img: i64, path: Val, paint: Val, stop_list: Val, clips: Val,
     }
     if hn > 0 {
         let sr = es.cv_num[hf + 3]; let sg = es.cv_num[hf + 4]; let sb = es.cv_num[hf + 5]; let sa = es.cv_num[hf + 6] * alpha;
+        // the shadow's colour in the canvas's own colour space
+        let wr = if hn > 9 { es.cv_num[hf + 7] } else { sr }; let wg = if hn > 9 { es.cv_num[hf + 8] } else { sg }; let wb = if hn > 9 { es.cv_num[hf + 9] } else { sb };
         for y in h { for x in w {
             let a = es.cv_cov[sh + y * w + x] * sa;
             if a <= 0.0 && !wide { continue; }
@@ -600,7 +613,7 @@ fn cv_draw(es: Es&, img: i64, path: Val, paint: Val, stop_list: Val, clips: Val,
             if clipped { c = es.cv_cov[clip + y * w + x]; }
             let pixel = (y0 + y) * m.w + x0 + x;
             cv_mix(es, m.at + pixel * 4, -1, op, sr * a, sg * a, sb * a, a, c);
-            if hdr >= 0 { cv_mix(es, 0, hdr + pixel * 16, op, sr * a, sg * a, sb * a, a, c); }
+            if hdr >= 0 { cv_mix(es, 0, hdr + pixel * 16, op, wr * a, wg * a, wb * a, a, c); }
         } }
     }
     for y in h { for x in w {
@@ -618,6 +631,9 @@ fn cv_draw(es: Es&, img: i64, path: Val, paint: Val, stop_list: Val, clips: Val,
             } else if source >= 0 && k > 0.0 {
                 let pr, pg, pb, pa = cv_paint(es, q, sf, sn, fx + (x as f64) + 0.5, fy + (y as f64) + 0.5, source);
                 r = pr; g = pg; b = pb; a = pa;
+            } else if space > 0 && a > 0.0 {
+                let pr, pg, pb = cv_to_space(r / a, g / a, b / a, space);
+                r = pr * a; g = pg * a; b = pb * a;
             }
             cv_mix(es, 0, hdr + pixel * 16, op, r * k, g * k, b * k, a * k, c);
         }
@@ -961,7 +977,7 @@ fn cv_text(es: Es&, text: i64, families: i64, font: Val, matrix: Val, images: Va
         pf = shown;
         es.segs.clear();
         let mark_x, mark_y = mark_shift(es, spot, shown, g, c, pen, k);
-        if !measure && g != 0 && c != 32 {
+        if !measure && g != 0 && c != 32 && !is_unseen(c) {
             if es.faces[shown].cblc > 0 {
                 // Bitmap strikes have no outline. Use the same decoded
                 // strike and pen origin as the DOM for metrics and paint.
@@ -1170,7 +1186,7 @@ fn cv_native(es: Es&, id: i64, ab: i64, argc: i64) -> Val, bool {
         return v_int(n), true;
     }
     if id == 1531 { // draw(bitmap, path, paint, stops, clips, shadow)
-        cv_draw(es, a0.n as! i64, a1, a2, a3, arg(es, ab, argc, 4), arg(es, ab, argc, 5), arg(es, ab, argc, 6), arg(es, ab, argc, 7));
+        cv_draw(es, a0.n as! i64, a1, a2, a3, arg(es, ab, argc, 4), arg(es, ab, argc, 5), arg(es, ab, argc, 6), arg(es, ab, argc, 7), if arg(es, ab, argc, 8).k == VK_NUM { arg(es, ab, argc, 8).n as! i64 } else { 0 });
         return v_undef(), true;
     }
     if id == 1532 { // strokePath(path, pen, dashes)
@@ -1239,6 +1255,55 @@ fn cv_native(es: Es&, id: i64, ab: i64, argc: i64) -> Val, bool {
         }
         es.fa.clear();
         return fresh_text_result(es, str_from_tail(es, u0)), true;
+    }
+    if id == 1714 { // filterBitmap(bitmap, element or null, filters, [x, y, width, height] of the canvas in it, then 1 if pictures of other sites are involved): whether it now tells of the page's colours
+        let img = a0.n as! i64;
+        let m = es.imgs[img];
+        let n = if a1.k == VK_OBJ && es.objs[a1.r].cls == OC_NODE { es.objs[a1.r].a } else { -1 };
+        es.cv_num.clear();
+        let f, cn = cv_read(es, a3);
+        if cn < 4 || m.w < 1 || m.h < 1 { return v_bool(false), true; }
+        let cw = es.cv_num[f + 2]; let ch = es.cv_num[f + 3];
+        let flt = es.flt; let partial = es.frame_partial; let scale = es.p_s;
+        es.frame_partial = false;
+        es.p_s = 1.0;
+        let v = layer_open(es, 0, 0, m.w, m.h);
+        for i in m.w * m.h {
+            let at = m.at + i * 4;
+            for c in 3 { let x = es.ipix[at + c]; es.fb[es.fb_at + i * 3 + c] = x; }
+            let x = es.ipix[at + 3]; es.la[es.la_at + i] = x;
+        }
+        es.flt = Flt { n: n, kx: 1.0, ky: 1.0, tx: es.cv_num[f], ty: es.cv_num[f + 1], bx: 0.0, by: 0.0, bw: cw, bh: ch, vw: cw, vh: ch, hot: cn > 4 && es.cv_num[f + 4] != 0.0 };
+        filter_run(es, if n >= 0 { es.nodes[n].style } else { -1 }, a2.r, -1, m.w, m.h);
+        let hot = es.flt.hot;
+        bitmap_written(es, img, 0, m.h);
+        for i in m.w * m.h {
+            let at = m.at + i * 4;
+            for c in 3 { let x = es.fb[es.fb_at + i * 3 + c]; es.ipix[at + c] = x; }
+            let x = es.la[es.la_at + i]; es.ipix[at + 3] = x;
+        }
+        layer_restore(es, v);
+        es.p_s = scale;
+        es.frame_partial = partial;
+        es.flt = flt;
+        return v_bool(hot), true;
+    }
+    if id == 1715 { // drawingBitmap(bitmap, svg element, its width, its height, fragment or null): draws it over all of the bitmap
+        let img = a0.n as! i64;
+        let m = es.imgs[img];
+        if a1.k != VK_OBJ || es.objs[a1.r].cls != OC_NODE || m.w < 1 || m.h < 1 { return v_undef(), true; }
+        let n = es.objs[a1.r].a;
+        let frag = arg(es, ab, argc, 4);
+        let part = if frag.k == VK_STR { svg_view_el(es, n, frag.r) } else { -1 };
+        let scale = es.p_s; let px = es.p_x; let py = es.p_y; let pm = es.pm; let partial = es.frame_partial;
+        let st0 = es.cx_st; let lh0 = es.cx_lh; let zoom0 = es.cx_zoom; let node0 = es.cx_node;
+        es.p_s = 1.0; es.p_x = 0.0; es.p_y = 0.0; es.frame_partial = false;
+        svg_tile(es, n, m.w, m.h, m.w as f64, m.h as f64, 1.0, part, a2.n, a3.n);
+        es.p_s = scale; es.p_x = px; es.p_y = py; es.pm = pm; es.frame_partial = partial;
+        es.cx_st = st0; es.cx_lh = lh0; es.cx_zoom = zoom0; es.cx_node = node0;
+        bitmap_written(es, img, 0, m.h);
+        for i in min(m.w * m.h * 4, es.lay.len) { let x = es.lay[i]; es.ipix[m.at + i] = x; }
+        return v_undef(), true;
     }
     if id == 1538 { // copyBitmap(bitmap): another just like it
         let m = es.imgs[a0.n as! i64];

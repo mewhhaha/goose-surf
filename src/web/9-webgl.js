@@ -180,7 +180,7 @@
       if (i>=2 && (mode !== C.TRIANGLES || i%3 === 2))
         clip(points[mode === C.TRIANGLE_FAN ? 0 : i-2],points[i-1],v,s.viewport,data);
     }
-    $.triangles(s.canvas.id,data);
+    $.triangles(s.canvas.id,data); drawnOn(s.canvas);
     if (s.canvas.el) $.showImage(s.canvas.el,s.canvas.id);
   };
   class WebGLRenderingContext {
@@ -224,7 +224,7 @@
       if (c.id < 0 || !(mask & C.COLOR_BUFFER_BIT)) return;
       const v = s.clear.slice();
       if (!s.alpha) v[3] = 1;
-      $.triangles(c.id,v);
+      $.triangles(c.id,v); drawnOn(c);
       if (c.el) $.showImage(c.el,c.id);
     }
     createShader(type){

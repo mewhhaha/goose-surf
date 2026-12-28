@@ -612,7 +612,7 @@ fn s_color_tok(es: Es&, st: i64, t: VTok) -> i64 {
     if t.t != VT_IDENT && t.t != VT_HASH && t.t != VT_FUNC { return -1; }
     let v = css_color(es, t);
     if v >= 0 { return v; }
-    es.col_cur = s_color_own(es, st);
+    es.col_cur = if st < 0 { 255 } else { s_color_own(es, st) };
     es.col_night = s_night(es, st);
     es.col_st = st;
     let c = col_token(es, t);

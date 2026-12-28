@@ -65,9 +65,9 @@ static int frame_size(int w, int h) {
     return w*h + 2*((w+1)/2)*((h+1)/2);
 }
 
-void video_rgba420(Bytes output, int width, int height, uint8_t **plane, int *stride);
+void video_rgba420(Bytes output, int width, int height, uint8_t **plane, int *stride, int bt709);
 
-static int pack(Bytes out, int64_t *args, int w, int h, uint8_t **planes, int *stride) {
+static int pack(Bytes out, int64_t *args, int w, int h, uint8_t **planes, int *stride, int bt709) {
     if (args[MODE]) {
         if (!valid(w,h)) return 0;
         // Decoded only because later pictures need it.
@@ -81,7 +81,7 @@ static int pack(Bytes out, int64_t *args, int w, int h, uint8_t **planes, int *s
         if (out.len != 4*w*h) return 0;
         for (int i = 0; i < 3; i++)
             if (!planes[i] || stride[i] < (i ? (w+1)/2 : w)) return 0;
-        video_rgba420(out,w,h,planes,stride);
+        video_rgba420(out,w,h,planes,stride,bt709);
         return out.len;
     }
     if (!valid(w,h) || out.len < frame_size(w,h)) return 0;
@@ -205,7 +205,7 @@ static int avc_decode(Session *s, int64_t *a, Bytes in, Bytes out) {
     SSysMEMBuffer *pic = &info.UsrData.sSystemBuffer;
     if (info.iBufferStatus != 1 || pic->iFormat != videoFormatI420) return 0;
     int stride[] = {pic->iStride[0],pic->iStride[1],pic->iStride[1]};
-    return pack(out, a, pic->iWidth, pic->iHeight, planes, stride);
+    return pack(out, a, pic->iWidth, pic->iHeight, planes, stride,0);
 }
 
 #ifdef KS_VPX
@@ -280,7 +280,7 @@ static int vp_decode(Session *s, int64_t *a, Bytes in, Bytes out) {
         if (!img) return 1;
     }
     if (!img || img->fmt != VPX_IMG_FMT_I420 || vpx_codec_get_frame(&s->ctx,&iter)) return 0;
-    return pack(out,a,img->d_w,img->d_h,img->planes,img->stride);
+    return pack(out,a,img->d_w,img->d_h,img->planes,img->stride,img->cs == VPX_CS_BT_709);
 }
 #endif
 
@@ -376,7 +376,7 @@ static int av1_decode(Session *s, int64_t *a, Bytes in, Bytes out) {
         return 4*w*h;
     }
     if (img->fmt != AOM_IMG_FMT_I420) return 0;
-    return pack(out,a,img->d_w,img->d_h,img->planes,img->stride);
+    return pack(out,a,img->d_w,img->d_h,img->planes,img->stride,img->mc == AOM_CICP_MC_BT_709);
 }
 #endif
 
