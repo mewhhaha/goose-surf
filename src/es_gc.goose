@@ -1196,13 +1196,15 @@ fn gc_trace(es: Es&, request: Val, mark_text: bool = true) {
     for n in es.hp_options { gc_node(es, n); }
     for n in es.hp_fmt { gc_node(es, n); }
     for e in es.hp_into { gc_node(es, e.node); gc_node(es, e.parent); gc_node(es, e.start); gc_node(es, e.end); }
-    if es.hp_stack.len > 0 { gc_node(es, es.h.form); gc_node(es, es.h.head); gc_node(es, es.h.pending); }
+    // Constructors can run before the changes of a feed are told.
+    for c in es.hp_changes { gc_node(es, c.parent); gc_node(es, c.next); if c.node >= 0 { gc_node(es, c.node); gc_node(es, c.prev); } }
+    if es.hp_stack.len > 0 { gc_node(es, es.h.root); gc_node(es, es.h.form); gc_node(es, es.h.head); gc_node(es, es.h.pending); }
     for r, i in es.realms {
         if i == es.shown || r.gone || r.h_stack == 0 { continue; }
         for k in r.h_stack + r.h_fmt + r.h_options { gc_node(es, es.parsers[r.h_at + k]); }
         let into = r.h_at + r.h_stack + r.h_fmt + r.h_options + r.h_tmodes;
         for i in r.h_into { for k in 4 { gc_node(es, es.parsers[into + i * 6 + k]); } }
-        gc_node(es, r.h.form); gc_node(es, r.h.head);
+        gc_node(es, r.h.root); gc_node(es, r.h.form); gc_node(es, r.h.head);
     }
     for m in es.dom_muts {
         if m.realm >= 0 && m.realm < es.realms.len && !es.realms[m.realm].gone {
@@ -2090,6 +2092,7 @@ fn gc_scripts(es: Es&) {
 fn gc_dom(es: Es&) {
     es.fp_node = -1; es.fp_ver = -1;
     es.hit_c_ver = -1; es.hit_c_node = -1;
+    es.hp_marked = -1;
     // Scroll anchors are weak. Drop references before reusing a DOM slot.
     var live = 0;
     for i in es.anchors.len {
@@ -2146,13 +2149,13 @@ fn gc_dom(es: Es&) {
         es.gimgs.clear();
         es.gcov.clear();
     }
+    var roots = false; // did a shadow root go?
     for i in es.nodes.len {
         if classes { es.nodes[i].csrc = -1; }
         if es.gc_nodes[i] { continue; }
         if es.svg_motion.count > 0 { es.svg_motion.remove(i); }
         let d = es.nodes[i];
-        if d.kind != NK_ELEMENT && d.kind != NK_TEXT && d.kind != NK_DOCUMENT && d.kind != NK_DOCTYPE { continue; }
-        if d.style >= 0 || d.box >= 0 || nd_shadow(es, i) >= 0 || nd_content(es, i) >= 0 { continue; }
+        if d.kind == 0 || d.style >= 0 || d.box >= 0 { continue; }
         // Evict lingering animation/transition state on unreachable detached nodes.
         if d.parent < 0 {
             let slot = es.css_slot.get(i);
@@ -2204,6 +2207,14 @@ fn gc_dom(es: Es&) {
         if es.try_last.count > 0 {
             for part in 0..MOTION_PARTS { es.try_last.remove(motion_key(i, part)); }
         }
+        if es.forced_pseudo.count > 0 { es.forced_pseudo.remove(i); }
+        if es.use_base.count > 0 { es.use_base.remove(i); }
+        if d.kind == NK_FRAGMENT { es.shadow_sheets.remove(i); roots = true; }
+        // The nodes that were given to a slot by hand know its number.
+        for k in nd_slot_len(es, i) {
+            let c = es.slot_pool[nd_slot_start(es, i) + k];
+            if nd_slot_node(es, c) == i { nd_set_slot_node(es, c, -1); }
+        }
         if d.ext >= 0 { nd_ext_free(es, d.ext); }
         if es.parser_form_pairs.len > 0 && d.kind == NK_ELEMENT {
             parsed_form_remove(es, i);
@@ -2218,6 +2229,13 @@ fn gc_dom(es: Es&) {
         es.nodes[i] = DNode { kind: 0, next: es.free_node as i32 };
         es.free_node = i;
         if d.sdirty != 0 { es.sd_full = true; }
+    }
+    // The rules of a shadow tree that is gone are not for the next one that
+    // gets the number of its root.
+    if roots {
+        for a in es.act { if a.root >= 0 && es.nodes[a.root].kind == 0 { es.sd_full = true; break; } }
+        for a in es.named_roots { if a >= 0 && es.nodes[a].kind == 0 { es.sd_full = true; break; } }
+        for a in es.func_roots { if a >= 0 && es.nodes[a].kind == 0 { es.sd_full = true; break; } }
     }
     // The number of a node that is gone can be given to another one.
     for i in es.standing.len { if es.standing[i].node >= 0 && es.nodes[es.standing[i].node].kind == 0 { es.standing[i].node = -1; } }
