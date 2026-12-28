@@ -1285,7 +1285,124 @@ fn pdf_frame(es: Es&, o: u8[>..]&, images: PdfImages&, page: const PrintSheet&, 
     }
 }
 
-fn pdf_contents(es: Es&, c: u8[>..]&, images: PdfImages&, page: const PrintSheet&, canvas: i64, bg: bool, strip_width: f64, strip_x: f64) {
+// Which items each sheet shows, in paint order: at[i]..at[i + 1] for sheet
+// i. This only needs to be close. Painting clips an item to the sheet, but
+// an item left out here is lost.
+root struct PdfSheets { at: i64[>..] = [], items: i64[>..] = [] }
+// Where a run of text with this baseline can have ink.
+fn pdf_text_span(es: Es&, st: i64, base: f64, y: f64[2]&) {
+    let fs = s_fs(es, st);
+    let face = style_face(es, st);
+    y[0] = min(y[0], base - max(0.0, face_asc(es, face, fs)));
+    y[1] = max(y[1], base + max(face_desc(es, face, fs), fs * 0.11 + 1.0));
+}
+fn pdf_span(es: Es&, d: DItem) -> f64[2] {
+    if d.k == 2 {
+        // Letters fitted to their line have another size while they are painted.
+        if es.has_fit && es.frags[d.f].fit > 0.0 { return [-1.0e300, 1.0e300]; }
+        let f = visible_fragment(es, d.f);
+        let q = es.boxes[f.box];
+        if f.k == 2 || q.vertical_stack {
+            var y = [q.ay + f.y, q.ay + f.y + f.h];
+            if f.k == 2 { y = [min(y[0], y[1] - lb_bb(es, q)), max(y[1], y[0] + lb_bt(es, q))]; }
+            return y;
+        }
+        var y = [q.ay + f.base, q.ay + f.base];
+        pdf_text_span(es, q.st, q.ay + f.base, y);
+        return y;
+    }
+    let q = es.boxes[d.box];
+    var y = [min(q.ay, q.ay + q.h - lb_bb(es, q)), max(q.ay + q.h, q.ay + lb_bt(es, q))];
+    if q.kind == BX_INLINE { let r = own_rect(es, d.box); y = [min(y[0], r.y), max(y[1], r.y + r.h)]; }
+    for j in lb_sl(es, q)..lb_sl(es, q) + lb_sl_n(es, q) {
+        y = [min(y[0], q.ay + es.slices[j].y), max(y[1], q.ay + es.slices[j].y + es.slices[j].h)];
+    }
+    if lb_mkind(es, q) == MARK_IMAGE {
+        let r, _pic, _tok = marker_image_rect(es, d.box);
+        y = [min(y[0], r.y), max(y[1], r.y + r.h)];
+    }
+    if q.kind == BX_REPL || lb_marker(es, q) >= 0 {
+        let base = lb_b0(es, q);
+        pdf_text_span(es, q.st, q.ay + q.h, y);
+        pdf_text_span(es, q.st, q.ay + (if base < 0.0 { lb_bt(es, q) + lb_pt(es, q) + face_asc(es, style_face(es, q.st), s_fs(es, q.st)) } else { base }), y);
+    }
+    return y;
+}
+// The part of the source that each sheet from `first` on shows. Sheets of
+// different sizes can go back within a table with repeated headings, so
+// low and high bound all that comes after and before.
+root struct PdfView { first: i64 = 0, low: f64[>..] = [], high: f64[>..] = [] }
+fn pdf_view_close(v: PdfView&) {
+    for i in 1..v.high.len { let x = v.high[i - 1]; v.high[i] = max(v.high[i], x); }
+    for i in 1..v.low.len { let k = v.low.len - 1 - i; let x = v.low[k + 1]; v.low[k] = min(v.low[k], x); }
+}
+// The first and the past-the-last sheet that show some of y0 to y1, with a
+// pixel to spare for rounding.
+fn pdf_view_find(v: const PdfView&, y0: f64, y1: f64) -> i64, i64 {
+    var a: i64 = 0; var z = v.high.len;
+    while a < z { let m = (a + z) / 2; if v.high[m] < y0 - 1.0 { a = m + 1; } else { z = m; } }
+    let first = a;
+    z = v.low.len;
+    while a < z { let m = (a + z) / 2; if v.low[m] <= y1 + 1.0 { a = m + 1; } else { z = m; } }
+    return v.first + first, v.first + a;
+}
+// The rows of a table with a repeated heading or footer, as pdf_fragment
+// moves them.
+fn pdf_band_view(es: const Es&, v: PdfView&, band: const PageBand&, first: i64, end: i64) {
+    let ay = es.boxes[band.box].ay;
+    v.first = first;
+    v.low.clear(); v.high.clear();
+    for i in first..end {
+        let page = es.page_sheets[i];
+        let shift = ceil((page.top - ay) / page.h) * (band.before + band.after);
+        v.low.push(page.top - shift);
+        v.high.push(page.top + page.h - shift + band.before);
+    }
+    pdf_view_close(v);
+}
+fn pdf_sheets(es: Es&, pages: i64, out: PdfSheets&) {
+    var plain = PdfView {};
+    for i in pages { let page = es.page_sheets[i]; plain.low.push(page.top); plain.high.push(page.top + page.h); }
+    pdf_view_close(plain);
+    out.at.resize(pages + 2, 0);
+    var ranges: i64[>..] = [];
+    var rows = PdfView {};
+    var last: i64 = -1;
+    for d in es.dl {
+        var from: i64 = 0; var to = pages;
+        let b = if d.k == 2 { es.frags[d.f].box as i64 } else { d.box as i64 };
+        let known = b >= 0 && b < es.page_boxes.len;
+        if d.k >= 3 { to = 0; }
+        else if known && es.page_boxes[b].fixed { }
+        else if known && es.page_boxes[b].band >= 0 {
+            let info = es.page_boxes[b];
+            let band = es.page_bands[info.band];
+            if band.first_top >= 0.0 { from, to = pdf_view_find(plain, band.first_top, band.last_top); }
+            else {
+                let box = es.boxes[band.box];
+                from, to = pdf_view_find(plain, box.ay, box.ay + box.h);
+                if b != band.box && info.group != band.head && info.group != band.foot {
+                    if info.band != last { last = info.band; pdf_band_view(es, rows, band, from, to); }
+                    let y = pdf_span(es, d);
+                    from, to = pdf_view_find(rows, y[0], y[1]);
+                }
+            }
+        } else {
+            let y = pdf_span(es, d);
+            from, to = pdf_view_find(plain, y[0], y[1]);
+        }
+        ranges.push(from); ranges.push(to);
+        for i in from..to { out.at[i + 2] += 1; }
+    }
+    for i in 2..pages + 2 { let x = out.at[i - 1]; out.at[i] += x; }
+    let total = out.at[pages + 1];
+    out.items.resize(total, 0);
+    for k in es.dl.len {
+        for i in ranges[k * 2]..ranges[k * 2 + 1] { let at = out.at[i + 1]; out.items[at] = k; out.at[i + 1] = at + 1; }
+    }
+}
+
+fn pdf_contents(es: Es&, c: u8[>..]&, images: PdfImages&, items: const i64[:], page: const PrintSheet&, canvas: i64, bg: bool, strip_width: f64, strip_x: f64) {
     let w = page.w; let h = page.h; let ph = page.ph; let k = page.k;
     let ml = page.ml; let mt = page.mt; let mb = page.mb;
     let top = page.top;
@@ -1297,8 +1414,8 @@ fn pdf_contents(es: Es&, c: u8[>..]&, images: PdfImages&, page: const PrintSheet
         pdf_num(es, c, w * k); pdf_num(es, c, h * k);
         c.append("re W n\n");
     }
-    for item in es.dl {
-        if item.k >= 3 { continue; }
+    for i in items {
+        let item = es.dl[i];
         let b = if item.k == 2 { es.frags[item.f].box as i64 } else { item.box as i64 };
         var clip = g;
         if b >= 0 && b < es.page_boxes.len && es.page_boxes[b].fixed {
@@ -1389,6 +1506,8 @@ fn pdf_document(es: Es&, id: i64, pages: i64, images: PdfImages&, bg: bool) {
     var strip_width = 0.0;
     for sheet in es.page_sheets { strip_width += sheet.w; }
     var strip_x = 0.0;
+    var sheets = PdfSheets {};
+    pdf_sheets(es, pages, sheets);
     for i in pages {
         let page = es.page_sheets[i];
         let pw = page.pw; let ph = page.ph;
@@ -1408,7 +1527,7 @@ fn pdf_document(es: Es&, id: i64, pages: i64, images: PdfImages&, bg: bool) {
         pdf_margin_advance(es, margins, page, pages);
         let generated = pdf_margin_layout(es, margins, page, i, boxes);
         if generated { c.append("q\n"); }
-        pdf_contents(es, c, images, page, canvas, bg, strip_width, strip_x);
+        pdf_contents(es, c, images, sheets.items[sheets.at[i]..sheets.at[i + 1]], page, canvas, bg, strip_width, strip_x);
         if generated {
             c.append("Q\n");
             pdf_margin_paint(es, c, images, page, boxes, bg);
@@ -1505,7 +1624,9 @@ fn pdf_export(es: Es&, id: i64, images: PdfImages&, bg: bool) {
     var c: u8[>..] = [];
     let page = es.page_sheets[0];
     let canvas = if bg && es.root_box >= 0 { canvas_source(es) } else { -1 };
-    pdf_contents(es, c, images, page, canvas, bg, page.w, 0.0);
+    var sheets = PdfSheets {};
+    pdf_sheets(es, 1, sheets);
+    pdf_contents(es, c, images, sheets.items[..], page, canvas, bg, page.w, 0.0);
     reply_open(es, id);
     out(es, "{\"items\":[");
     for im in images.items {
