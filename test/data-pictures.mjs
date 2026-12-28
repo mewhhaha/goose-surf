@@ -1,6 +1,6 @@
 // Pictures in data URLs are decoded once while something shows them, and their
-// long addresses read as the URL parser writes them.
-// KS_HOST names a native host; without it the Node host runs.
+// long addresses read as the URL parser writes them. Quotes ask the page's
+// language once. KS_HOST names a native host; without it the Node host runs.
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
@@ -111,6 +111,39 @@ try {
   assert(reading < 1000, `20 reads of a long address took ${reading} ms`);
   console.log('ok long data URLs read as parsed');
 
+  await open();
+  const languages = await page.evaluate(() => {
+    document.head.innerHTML = '<style>p{width:120px;margin:0}</style>';
+    for (let i = 0; i < 3; i++) document.body.append(Object.assign(document.createElement('p'), {textContent: '\u201cmore\u201d text\u2019s'}));
+    const p = document.querySelectorAll('p'), out = [];
+    const say = () => { p[0].offsetHeight; out.push([...p].map(e => ['zh', 'fr', 'en'].find(l => e.matches(`:lang(${l})`)) ?? '').join()); };
+    const meta = content => { const m = document.createElement('meta'); m.httpEquiv = 'Content-Language'; m.content = content; return m; };
+    say();
+    const zh = meta('zh'), fr = meta(' fr ');
+    document.head.append(zh); say();
+    document.head.prepend(fr); say();
+    fr.content = 'fr, en'; say();
+    fr.content = 'en'; say();
+    fr.httpEquiv = 'refresher'; say();
+    p[1].lang = 'fr'; say();
+    zh.remove(); say();
+    return out;
+  });
+  assert.deepEqual(languages, [',,', 'zh,zh,zh', 'fr,fr,fr', 'zh,zh,zh', 'en,en,en', 'zh,zh,zh', 'zh,fr,zh', ',fr,']);
+  // The same page with a language is the measure: it was 10 times as fast, and is as fast now.
+  const [without, given] = await page.evaluate(() => ['', 'en'].map(lang => {
+    if (lang) document.documentElement.lang = lang;
+    document.body.innerHTML = '<p>some \u201cmore\u201d text\u2019s to break</p>'.repeat(8000);
+    document.body.offsetHeight;
+    return Math.min(...[1, 2, 3].map(k => {
+      const start = performance.now();
+      document.body.style.paddingLeft = k + 'px';
+      document.body.offsetHeight;
+      return performance.now() - start;
+    }));
+  }));
+  assert(without < 4 * given + 20, `layout without a language took ${without} ms, with one ${given} ms`);
+  console.log('ok quotes without a language');
 } finally {
   host.kill();
   await Promise.race([exited, delay(2000)]);
