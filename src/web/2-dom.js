@@ -2131,6 +2131,7 @@ class HTMLElement extends Element {
     let fixed = $.style(this, 'position') === 'fixed';
     let foundFixedCB = !fixed;
     for (let p = flatUp(this); p && $.kind(p) === 1; p = flatUp(p)) {
+      p = $.offsetSkip(p, this);
       const pos = $.style(p, 'position');
       if (fixed) {
         if (!foundFixedCB) {
