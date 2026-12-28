@@ -446,6 +446,12 @@ the host and painting. Use process tree PSS for physical memory.
 
 `Kitesurf.getMemoryStats` reports the same sizes plus DOM node counts,
 text and pixel bytes, collections and peak logical bytes.
+`internedTextBytes` sums UTF-16 lengths of canonical strings in bytes.
+Strings can share storage, so this logical sum can exceed `textBytes`.
+`bytecodeBytes` counts compact instructions and wide operands, excluding
+source text, constants and indexes. These measures overlap other totals.
+`wasmInstanceSlots` and `wasmMemorySlots` count allocated records,
+including reusable slots. `wasmBytes` counts linear memory separately.
 `liveRealms` counts live page realms. `realmSlots` includes reusable
 slots in the same engine.
 `imageSlots` and `cssImageSlots` count allocated records, including

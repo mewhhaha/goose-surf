@@ -62,7 +62,7 @@ fn prelude_encode_heap(es: Es&, base: PreludeBase, sec3: u8[>..]&) -> bool {
         if env_gkey(es, e) >= 0 { return prelude_error("env global_key"); }
     }
     for pin in es.gc_owned {
-        if pin.realm != 0 || pin.cdp { return prelude_error("gc_owned"); }
+        if pin.realm != 0 { return prelude_error("gc_owned"); }
     }
     var live_props: i64 = 0;
     var live_acc: i64 = 1;

@@ -1,5 +1,5 @@
 // Run from the project root on Linux. Only generated, local content is loaded.
-// node tools/bench-browser.mjs goose [static|script|startup|dom|app|compute|wasmValidation|wasmDecode|typedArrays|typedInputs|collation|array|collections|resize|motion|stream|paint|canvas|mixed|cards|sparse|separated|layers|children|masks|backdrop|lifetime|churn|resources|frames|live|http|scene]
+// node tools/bench-browser.mjs goose [static|script|startup|dom|app|compute|wasmValidation|wasmDecode|typedArrays|typedInputs|collation|array|collections|resize|motion|stream|paint|canvas|mixed|cards|sparse|separated|layers|children|masks|backdrop|lifetime|churn|resources|frames|live|http|session|scene]
 // For matched local navigation and PNG checks see docs/navigation.md (stock navigation).
 // CHROMIUM=/path/to/chrome-headless-shell node tools/bench-browser.mjs chromium
 // KITESURF_WS=ws://127.0.0.1:8787/devtools/browser KITESURF_PID=... node tools/bench-browser.mjs kitesurf
@@ -12,6 +12,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { colors } from './reference-png.mjs';
 
 const env = process.env;
@@ -25,7 +26,7 @@ assert(Number.isInteger(runs) && runs >= 1);
 const workload = process.argv[3] ?? 'static';
 const assetsPath = env.KS_ASSETS ?? 'out/assets';
 const surfAssets = workload === 'navigation' ? realpathSync(assetsPath) : assetsPath;
-assert(['static', 'script', 'startup', 'dom', 'app', 'compute', 'wasmValidation', 'wasmDecode', 'typedArrays', 'typedInputs', 'collation', 'array', 'collections', 'resize', 'motion', 'stream', 'paint', 'canvas', 'mixed', 'cards', 'sparse', 'separated', 'layers', 'children', 'masks', 'backdrop', 'effects', 'lifetime', 'churn', 'resources', 'frames', 'live', 'http', 'scene', 'navigation'].includes(workload));
+assert(['static', 'script', 'startup', 'dom', 'app', 'compute', 'wasmValidation', 'wasmDecode', 'typedArrays', 'typedInputs', 'collation', 'array', 'collections', 'resize', 'motion', 'stream', 'paint', 'canvas', 'mixed', 'cards', 'sparse', 'separated', 'layers', 'children', 'masks', 'backdrop', 'effects', 'lifetime', 'churn', 'resources', 'frames', 'live', 'http', 'session', 'scene', 'navigation'].includes(workload));
 const rows = 500;
 const vars = Array.from({length: 250}, (_, i) => '--v' + i + ':' + (i + 1) + 'px;').join('');
 const style = `<!doctype html><style>
@@ -66,7 +67,10 @@ function treeSample(pid, cpu, seen = new Set(), breakdown) {
   const dir = '/proc/' + pid;
   let sum = 0;
   try {
-    if (!cpu) sum = processKiB(dir);
+    if (!cpu) {
+      sum = processKiB(dir);
+      breakdown?.set(pid, sum);
+    }
     for (const tid of readdirSync(dir + '/task')) {
       let children;
       try {
@@ -946,11 +950,33 @@ async function measure(lane, i) {
   } finally { clearInterval(sampler); await session?.detach(); }
 }
 
-// Use a fresh loopback URL for each same-origin document. Measure retained
-// process-tree memory after each batch, without forcing a collection.
-// Record process memory first, then collect and inspect the page VM in
-// diagnostic runs. Keep normal measurements free of extra CDP traffic.
-async function heapSampler(context, page, mode = env.HEAP_STATS === '1' ? 'forced' : 'off') {
+// A fresh Goose host owns one engine factory. Its children are the page
+// and (in the worker stage) dedicated workers. Record the page PID before
+// creating workers so the attribution does not depend on sibling order.
+function memory(pid, kind, pagePid, processes = new Map()) {
+  const pss = treeSample(pid, null, new Set(), processes);
+  const host = processes.get(pid);
+  assert(host > 0 && pss >= host);
+  if (kind !== 'goose') return {pss, host};
+  const [, factory, ...engines] = processes.keys();
+  if (pagePid) assert(processes.has(pagePid), 'page engine disappeared');
+  const sample = {pss, host, factory:processes.get(factory) ?? 0, page:0, workers:0, workerCount:0};
+  for (const id of engines) {
+    if (!pagePid || id === pagePid) sample.page += processes.get(id);
+    else {
+      sample.workers += processes.get(id);
+      sample.workerCount++;
+    }
+  }
+  return sample;
+}
+
+// Read PSS before optional CDP diagnostics. Forced runs collect only
+// at the checkpoints and are labelled separately in the JSON.
+let mode = env.HEAP_MODE ?? 'off';
+if (env.HEAP_STATS === '1') mode = 'forced';
+if (workload === 'frames' && env.FRAME_HEAP_MODE) mode = env.FRAME_HEAP_MODE;
+async function heapSampler(context, page) {
   assert(['off', 'normal', 'forced'].includes(mode));
   if (mode === 'off') return null;
   assert.equal(target, 'goose', 'Heap profiling requires the Goose target');
@@ -958,8 +984,13 @@ async function heapSampler(context, page, mode = env.HEAP_STATS === '1' ? 'force
   const {targetInfo:{targetId}} = await session.send('Target.getTargetInfo');
   return {
     async read() {
-      if (mode === 'forced') await session.send('Kitesurf.boaForceCollect',{targetId});
-      return session.send('Kitesurf.getMemoryStats',{targetId});
+      if (mode === 'forced') {
+        const result = await session.send('Kitesurf.boaForceCollect',{targetId});
+        assert(!result.error, result.error);
+      }
+      const stats = await session.send('Kitesurf.getMemoryStats',{targetId});
+      assert(!stats.error, stats.error);
+      return stats;
     },
     close: () => session.detach()
   };
@@ -1034,17 +1065,18 @@ async function measureLiveFrames({kind, context, pid}) {
           assert.deepEqual([...rgb.subarray(p-3,p+3)], [17,id%211,119,255,255,255]);
         }
       }
-      const sample = {replaced:batch*4,ms,pss:treeKiB(pid),host:processKiB('/proc/' + pid)};
-      assert(sample.pss > 0);
+      const sample = {replaced:batch*4,ms,...memory(pid,kind)};
       if (heap && (batch%interval === 0 || batch === batches)) {
         sample.heap = await heap.read();
-        assert.equal(sample.heap.liveRealms, 9, 'parent plus eight current documents');
+        if (mode === 'forced') {
+          assert.equal(sample.heap.liveRealms, 9, 'parent plus eight current documents at batch ' + batch);
+        }
       }
       data.push(sample);
     }
     const cpuMs = cpu ? treeSample(pid, cpu) : undefined;
     if (heap) await heap.close();
-    console.log(JSON.stringify({kind,workload:'live',unit:'KiB',cpuMs,data}));
+    console.log(JSON.stringify({kind,workload:'live',unit:'KiB', mode,cpuMs,data}));
   } finally {
     server.close();
     await page.close();
@@ -1086,10 +1118,10 @@ async function measureFrames({kind, context, pid}) {
     server.listen(0, '127.0.0.1');
     await once(server, 'listening');
     await page.goto('http://127.0.0.1:' + server.address().port + '/');
-    const heap = await heapSampler(context, page, env.FRAME_HEAP_MODE);
+    const heap = await heapSampler(context, page);
     const heapEvery = Number(env.FRAME_HEAP_EVERY ?? 1);
     assert(Number.isSafeInteger(heapEvery) && heapEvery > 0);
-    if (heap) data.push({removed:0,pss:treeKiB(pid),host:processKiB('/proc/' + pid),heap:await heap.read()});
+    if (heap) data.push({removed:0,...memory(pid,kind),heap:await heap.read()});
     for (let batch=0;batch<batches;batch++) {
       const start = performance.now();
       const names = await page.evaluate(([batch, varied]) => Promise.all(Array.from({length:6},(_,i) =>
@@ -1108,9 +1140,7 @@ async function measureFrames({kind, context, pid}) {
       const ms = performance.now()-start;
       if (varied) assert.deepEqual(names,Array.from({length:6},(_,i) => [20+(batch*6+i)%50+'px','frame '+(batch*6+i)]));
       else assert.deepEqual(names,Array(6).fill('UTF-8'));
-      const pss = treeKiB(pid);
-      assert(pss > 0);
-      const sample = {removed:(batch+1)*6,ms,pss,host:processKiB('/proc/' + pid)};
+      const sample = {removed:(batch+1)*6,ms,...memory(pid,kind)};
       if (heap && ((batch + 1) % heapEvery === 0 || batch + 1 === batches))
         sample.heap = await heap.read();
       data.push(sample);
@@ -1118,10 +1148,10 @@ async function measureFrames({kind, context, pid}) {
     if (heap) await heap.close();
     await page.close();
     // Give tab/process teardown time to settle without forcing collection.
-    await new Promise(resolve => setTimeout(resolve,250));
+    await delay(250);
     const afterClosePss = treeKiB(pid);
     assert(beforeOpenPss > 0 && afterClosePss > 0);
-    console.log(JSON.stringify({kind,workload:varied?'variedFrames':'frames',unit:'KiB',beforeOpenPss,afterClosePss,data}));
+    console.log(JSON.stringify({kind,workload:varied?'variedFrames':'frames',unit:'KiB', mode,beforeOpenPss,afterClosePss,data}));
   } finally {
     server.close();
     if (!page.isClosed()) await page.close();
@@ -1142,17 +1172,20 @@ async function measureHTTP({kind, context, pid}) {
     server.listen(0, '127.0.0.1');
     await once(server, 'listening');
     const base = 'http://127.0.0.1:' + server.address().port + '/';
-    for (let count = 1; count <= 80; ++count) {
+    const navigations = Number(env.NAVIGATIONS ?? 80);
+    assert(Number.isSafeInteger(navigations) && navigations > 0);
+    const heap = await heapSampler(context, page);
+    for (let count = 1; count <= navigations; ++count) {
       await page.goto(base + count);
       assert.equal(await page.evaluate(() => document.getElementById('x').textContent), String(count));
-      if (count % 10 === 0) {
-        const host = processKiB('/proc/' + pid);
-        const pss = treeKiB(pid);
-        assert(host > 0 && pss > 0);
-        data.push({count, host, pss});
+      if (count % 10 === 0 || count === navigations) {
+        const sample = {count, ...memory(pid, kind)};
+        if (heap) sample.heap = await heap.read();
+        data.push(sample);
       }
     }
-    console.log(JSON.stringify({kind, workload:'http', unit:'KiB', data}));
+    if (heap) await heap.close();
+    console.log(JSON.stringify({kind, workload:'http', unit:'KiB', mode, data}));
   } finally {
     server.close();
     await page.close();
@@ -1316,15 +1349,13 @@ async function measureChurn({kind, context, pid}) {
           if (stage === 'pixels') assert.equal(corner,expected);
         }
         if (!i || (i+1)%10 === 0 || i+1 === batches) {
-          const pss = treeKiB(pid);
-          assert(pss > 0);
-          const sample = {batch:i+1,pss};
+          const sample = {batch:i+1,...memory(pid,kind)};
           if (heap) sample.heap = await heap.read();
           data.push(sample);
         }
       }
       if (heap) await heap.close();
-      console.log(JSON.stringify({kind, workload, stage, unit:'KiB', data}));
+      console.log(JSON.stringify({kind, workload, stage, unit:'KiB', mode, data}));
     }
   } finally { await page.close(); }
 }
@@ -1333,10 +1364,11 @@ async function measureLifetime({kind, context, pid}) {
   assert(pid, 'Lifetime measurements require a browser PID');
   const page = await context.newPage();
   const data = [];
-  const sample = (stage, count) => {
-    const pss = treeKiB(pid);
-    assert(pss > 0);
-    data.push({stage, count, pss});
+  const heap = await heapSampler(context, page);
+  const sample = async (stage, count) => {
+    const point = {stage, count, ...memory(pid, kind)};
+    if (heap) point.heap = await heap.read();
+    data.push(point);
   };
   try {
     await page.setContent('<main></main>');
@@ -1349,18 +1381,98 @@ async function measureLifetime({kind, context, pid}) {
     });
     for (let i=0; i<100; i++) {
       assert.equal(await page.evaluate(start => window.spin(start), i*5000), 2560000);
-      if (i%20 === 19) sample('paddedStrings', (i+1)*5000);
+      if (i%20 === 19) await sample('paddedStrings', (i+1)*5000);
     }
     const navigations = Number(env.NAVIGATIONS ?? 100);
     assert(Number.isSafeInteger(navigations) && navigations > 0);
-    const interval = Math.ceil(navigations / 5);
+    const interval = Math.ceil(navigations / 20);
     for (let i=1; i<=navigations; i++) {
       await page.goto('data:text/html,' + encodeURIComponent('<p id="step">' + i + '</p>'));
       assert.equal(await page.evaluate(() => document.getElementById('step').textContent), String(i));
-      if (i%interval === 0 || i === navigations) sample('navigations', i);
+      if (i%interval === 0 || i === navigations) await sample('navigations', i);
     }
-    console.log(JSON.stringify({kind, workload:'lifetime', unit:'KiB', data}));
+    if (heap) await heap.close();
+    console.log(JSON.stringify({kind, workload:'lifetime', unit:'KiB', mode, data}));
   } finally { await page.close(); }
+}
+
+// Keep a detached node through a whole command and through the next
+// batch, then release the old CDP handle. Close tabs with a worker alive.
+async function measureSession({kind, context, pid}) {
+  const batches = Number(env.BATCHES ?? 100);
+  assert(Number.isSafeInteger(batches) && batches > 0);
+  const data = [], closed = [];
+  const before = memory(pid, kind);
+  for (let tab = 0; tab < 3; tab++) {
+    const page = await context.newPage();
+    try {
+      await page.goto('data:text/html,<body></body>');
+      const heap = await heapSampler(context, page);
+      let pagePid;
+      if (kind === 'goose') {
+        const processes = new Map();
+        memory(pid, kind, undefined, processes);
+        assert.equal(processes.size, 3);
+        pagePid = [...processes.keys()].at(-1);
+      }
+      let saved;
+      for (let i = 1; i <= batches; i++) {
+        const handle = await page.evaluateHandle(i => {
+          const node = document.createElement('span');
+          node.textContent = 'saved ' + i;
+          document.body.append(node);
+          node.remove();
+          return node;
+        }, i);
+        const result = await page.evaluate(() => {
+          let count = 0;
+          for (let j = 0; j < 96; j++) {
+            const frame = document.body.appendChild(document.createElement('iframe'));
+            const w = frame.contentWindow;
+            if (w.document.body && w.document.defaultView === w) count++;
+            frame.remove();
+          }
+          return [count, document.body.children.length];
+        });
+        assert.deepEqual(result, [96, 0]);
+        if (saved) {
+          assert.equal(await saved.textContent(), 'saved ' + (i-1));
+          await saved.dispose();
+        }
+        saved = handle;
+        const reply = await page.evaluate(i => new Promise((resolve, reject) => {
+          const url = URL.createObjectURL(new Blob(['onmessage=e=>postMessage(e.data+1)'], {type:'text/javascript'}));
+          const worker = window.currentWorker = new Worker(url);
+          worker.onmessage = e => { URL.revokeObjectURL(url); resolve(e.data); };
+          worker.onerror = e => reject(new Error(e.message));
+          worker.postMessage(i);
+        }), i);
+        assert.equal(reply, i+1);
+        const point = {tab, count:i, ...memory(pid, kind, pagePid)};
+        if (pagePid) assert.equal(point.workerCount, 1);
+        if (heap) point.heap = await heap.read();
+        data.push(point);
+        if (i < batches) {
+          await page.evaluate(() => currentWorker.terminate());
+          if (pagePid) {
+            for (let n = 0; n < 100 && memory(pid, kind, pagePid).workerCount; n++) await delay(10);
+            assert.equal(memory(pid, kind, pagePid).workerCount, 0);
+          }
+        }
+      }
+      assert.equal(await saved.textContent(), 'saved ' + batches);
+      await saved.dispose();
+      if (heap) await heap.close();
+    } finally { await page.close(); }
+    await delay(250);
+    const after = memory(pid, kind);
+    if (kind === 'goose') {
+      assert.equal(after.page, 0);
+      assert(after.pss < data.at(-1).pss);
+    }
+    closed.push(after);
+  }
+  console.log(JSON.stringify({kind, workload, unit:'KiB', mode, before, data, closed}));
 }
 
 function report({kind, data, peak}) {
@@ -1415,7 +1527,9 @@ try {
 async function runWarm(kinds) {
   const lanes = [];
   for (const kind of kinds) lanes.push(await launch(kind));
-  if (workload === 'http') {
+  if (workload === 'session') {
+    for (const lane of lanes) await measureSession(lane);
+  } else if (workload === 'http') {
     for (const lane of lanes) await measureHTTP(lane);
   } else if (workload === 'live') {
     for (const lane of lanes) await measureLiveFrames(lane);

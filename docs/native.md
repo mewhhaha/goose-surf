@@ -794,12 +794,28 @@ cycles, recycle plain objects, arrays, functions and iterators, and compact
 property, collection, array and lexical environment storage. They recycle
 unreachable promises and release settled reactions after queueing jobs.
 Live map and set iterators retain their entries. A bounded cache reuses short strings
-and their UTF-16 data across page updates. `WeakMap` and `WeakSet` trace entries as
-ephemerons and release unreachable keys and values; `WeakRef` and `FinalizationRegistry`
-clear targets and schedule cleanup when targets die. Live closures, suspended generators
-and async functions keep their scopes. Large temporary strings from
+and their UTF-16 data across page updates. Live closures, suspended
+generators and async functions keep their scopes. Large temporary strings from
 operations such as repeat, padding, case conversion and JSON serialization
 can release UTF-16 storage.
+
+At a command boundary, a reachable `WeakMap` keeps a value alive only
+when its object key is otherwise reachable. This conditional link is an
+*ephemeron*. A value that points back to its own key cannot keep the
+pair alive by itself. A `WeakSet` does not keep its object members alive
+either. The [collector](../src/es_gc.goose) finishes tracing newly
+reachable values before dropping dead entries. It defers weak processing
+while a script is paused or the heap is pinned. Symbol keys use a separate
+arena and are outside this object-key sweep. The collector also clears
+dead `WeakRef` targets and queues `FinalizationRegistry` cleanup as a
+page task.
+
+In [the collection test](../test-engine-gc.py), each of nine batches
+adds 4,096 such pairs to the same map and each value to a weak set.
+Script holds the last key. After each explicit collection, exactly two
+of the batch’s 8,192 weak references still resolve. The held key still
+returns its value, and the set still contains that value. The other
+4,095 cycles are gone.
 
 The collector follows typed views, standalone Wasm memories and their
 buffers. At idle it compacts live ranges in 256-byte blocks. It follows DOM
@@ -808,6 +824,13 @@ siblings and parent alive. It reuses unreachable element, text and attribute
 records outside active layout and animation state. Numeric CDP node IDs
 keep their nodes alive until that document goes away. A new node using
 the same storage receives a fresh ID.
+
+Remote object IDs are separate from those numeric node IDs. The engine
+packs released handle slots between commands while keeping live IDs
+stable. `Runtime.callFunctionOn` uses the ordinary script compiler, which
+can reuse recent matching bytecode. The command no longer roots every
+declaration and closure for the lifetime of the document. See the
+[long-session workloads](benchmarks.md#long-sessions).
 
 When a same-origin frame navigates, its window identity stays stable.
 An old callback can still read the old document and global variables.
@@ -835,7 +858,18 @@ The collector can share identical long UTF-16 ranges while retaining
 distinct string IDs. Numeric Wasm instances retain their imported
 functions, memories and globals through the JS wrapper graph. Shared
 views retain their original lengths and follow relocated memory on growth.
-Tables, reference types and tags still require conservative retention.
+When an isolated instance dies, the next instance of that module can
+reuse its record and link slots if the module defines no functions.
+The collector recycles dead, unpinned, non-shared memory records
+independently. A surviving exported memory or current buffer keeps its
+record. Defined functions and older shared views can still hold indices,
+so their records are outside this reuse scheme. Tables, reference types
+and tags still require conservative retention.
+
+CSS declarations, current and previous computed styles and transition
+snapshots keep the text they use. Replacing a background and reading
+its computed color no longer makes every old serialization permanent.
+
 After 4 MiB of new raster decodes the next style update checks the entire
 document for CSS references. The page recycles slots for completed raster
 loads and keeps pending indices stable for their callbacks. Reusing an
