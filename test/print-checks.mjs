@@ -333,6 +333,25 @@ async function generatedMargins(browser, engine) {
       assert.equal(isolated.sheets.length,2);
       assertSamePages(literal.sheets,isolated.sheets,'isolated margin counters');
 
+      // Compare border-box geometry, text offsets and zero-content sharing
+      // against independent flex/grid layouts, including repeat/screen checks.
+      for (const id of ['001','002','010']) {
+        const key = 'dimensions-'+id+'-print';
+        const source = await readFile(join(dirname(file),key+'.html'),'utf8');
+        assert(source.includes('<link rel="match" href="'+key+'-ref.html">'));
+        const result = await capture(key,source,true);
+        const reference = await capture(key+'-ref',await readFile(join(dirname(file),key+'-ref.html'),'utf8'));
+        assert.equal(result.sheets.length,1,key);
+        assertSamePages(reference.sheets,result.sheets,key);
+      }
+      const visible = await capture('visibility',`<!doctype html><style>
+        @page {size:400px; margin:100px; color:blue; visibility:hidden; background:red;
+          @top-left {content:""; background:red; border:solid 4px; width:92px}
+          @top-right {content:""; visibility:visible; border:solid 4px; background:yellow}}
+        </style>`,true);
+      assert.deepEqual(bands(visible.sheets[0],150)[2],[[0,'ffffff']]);
+      assert.deepEqual(bands(visible.sheets[0],250)[2],[[0,'0000ff'],[4,'ffff00'],[96,'0000ff'],[100,'ffffff']]);
+
       // An out-of-range increment is ignored before applying the next step.
       // Repeat the job to detect accidental retention of its root seed.
       await numbers('namedHigh',`html{counter-reset:folio 2147483647}
