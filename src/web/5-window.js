@@ -1797,7 +1797,7 @@ K.cssImages = (now, print) => {
         $.imageGot(i, -1, node && $.ns(node) === 1 && ['filter', 'clipPath'].includes($.name(node)) ? node : null);
       } else {
         const image = !r.error && r.status < 400 ? r.image : null, drawing = image || r.error || r.status >= 400 ? null : drawingOf(r);
-        $.imageGot(i, image ? image[0] : -1, drawing);
+        $.imageGot(i, image ? image[0] : -1, drawing, undefined, undefined, r.opaque);
         K.lookAgain?.();
       }
       K.cssPending--;
@@ -1868,7 +1868,7 @@ const runImageUpdate = (n, force) => {
       info.pixels = image;
       info.svg = svg; info.frag = frag; info.opaque = r.opaque;
       info.image = image ? image[0] : -1;
-      if (image) $.showImage(n, image[0]); else if (svg) $.showImage(n, svg, frag);
+      if (image || svg) $.showImage(n, image ? image[0] : svg, image ? '' : frag, r.opaque && !info.cors);
       if (!info.w && !image && !svg) info.ok = false;
       K.lookAgain?.();
     }

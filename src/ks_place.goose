@@ -33,9 +33,21 @@ fn transition_named(es: const Es&, st: i64) -> bool {
 }
 // Is b the box of an element that a transition has captured?
 fn captured_box(es: const Es&, b: i64) -> bool {
-    if es.vt_caps.count == 0 { return false; }
+    if es.vt_caps.count == 0 { return drawn_apart(es, b); }
     let q = es.boxes[b];
-    return !q.anon && q.node >= 0 && q.kind != BX_TEXT && es.nodes[q.node].box == b && es.vt_caps.contains(q.node as i64);
+    return !q.anon && q.node >= 0 && q.kind != BX_TEXT && es.nodes[q.node].box == b && es.vt_caps.contains(q.node as i64) || drawn_apart(es, b);
+}
+// Is b the box of an element that a canvas shows where the page draws it?
+fn drawn_apart(es: const Es&, b: i64) -> bool {
+    if es.cvd_of.count == 0 { return false; }
+    let q = es.boxes[b];
+    return !q.anon && q.node >= 0 && q.kind != BX_TEXT && es.nodes[q.node].box == b && es.cvd_of.contains(q.node as i64);
+}
+// Does canvas n lay out what it contains?
+fn draws_content(es: Es&, n: i64) -> bool {
+    if es.nodes[n].ns != 0 || es.nodes[n].name != A_CANVAS { return false; }
+    let v = attr_get(es, n, atom(es, "content"));
+    return v >= 0 && str_is_nocase(es, v, "drawable");
 }
 // ::view-transition contains what is positioned in it, however it is itself.
 fn transition_root(es: const Es&, n: i64) -> bool {
@@ -798,6 +810,8 @@ recursive fn place(es: Es&, b: i64, ox: f64, oy: f64, inherited_clip: i64, aclip
     }
     // A captured element is painted in coordinates of its own, cut by nothing around it.
     if es.vt_caps.count > 0 && captured_box(es, b) { turned = true; }
+    let apart = drawn_apart(es, b);
+    if apart { turned = true; }
     bx_set_m3(es, b, -1);
     let was = es.cur_tf;
     var base = was;
@@ -811,6 +825,7 @@ recursive fn place(es: Es&, b: i64, ox: f64, oy: f64, inherited_clip: i64, aclip
         // What is painted on its own is a plane of the space it's in.
         if up >= 0 && !deep { deep = (style_flags(es, es.boxes[b].st) & (SF_POS | SF_FIX_BLK | SF_FILTER | SF_EFFECTS)) != 0; }
     }
+    if apart { let c = es.cvd[es.cvd.len - 1]; up = -1; base = c.tf; bclip = c.clip; }
     if deep {
         bx_set_m3(es, b, es.form3.len);
         es.form3.push(Form3 { up: up, base: base, clip: bclip, box: b, m: mat_one() });
@@ -824,6 +839,7 @@ recursive fn place(es: Es&, b: i64, ox: f64, oy: f64, inherited_clip: i64, aclip
     let open = es.clips.len - 1;
     let r, d = place_in(es, b, ox, oy, open, open, cb, alpha);
     es.cur_tf = was;
+    if apart { drawable_settle(es, b, i); return r, min(d, bottom); }
     if up >= 0 || es.paginating { return r, min(d, bottom); }
     if es.col_runs.len > 0 && transformed(es, b) { cut_form(es, b, i); }
     let x = es.boxes[b];
@@ -4223,7 +4239,7 @@ recursive fn paint_scene(es: Es&, b: i64, context: bool) {
         let by = es.dl.len - a;
         for q in a..es.plane_at[at + k + 1] {
             var d = es.dl2[q - from];
-            if d.k == 3 || d.k == 4 || d.k == DL_CAPTURED { d.f = (d.f + by) as i32; }
+            if d.k == 3 || d.k == 4 || d.k == DL_CAPTURED || d.k == DL_APART { d.f = (d.f + by) as i32; }
             es.dl.push(d);
         }
     }
@@ -4283,7 +4299,7 @@ recursive fn paint_flat(es: Es&, b: i64, context: bool) {
     }
     let end = es.zl.len;
     var held: i64 = -1;
-    if es.vt_caps.count > 0 && captured_box(es, b) { held = es.dl.len; es.dl.push(DItem { k: DL_CAPTURED, box: b as i32 }); }
+    if (es.vt_caps.count > 0 || es.cvd_of.count > 0) && captured_box(es, b) { held = es.dl.len; es.dl.push(DItem { k: DL_CAPTURED, box: b as i32 }); }
     let group = es.dl.len;
     let m3 = bx_m3(es, b);
     var turned = false;
@@ -4552,6 +4568,7 @@ fn display_list(es: Es&) {
     dl_has_float = any_float;
     dl_has_outline = any_outline;
     if es.root_box >= 0 { paint_context(es, es.root_box, true); }
+    if es.cvd.len > 0 { drawables_list(es); }
     dl_has_layer = true;
     dl_has_float = true;
     dl_has_outline = true;
@@ -4807,26 +4824,35 @@ fn outside_corners(es: Es&, clip: i64, tf: i64, vx: f64, vy: f64) -> bool {
         at = es.tforms[at].parent;
     }
 }
-recursive fn hit_range(es: Es&, vx: f64, vy: f64, start: i64) -> i64, i64 {
+recursive fn hit_range(es: Es&, vx: f64, vy: f64, start: i64, stop: i64 = -1) -> i64, i64 {
     var x = vx + es.doc_sx;
     var y = vy + es.doc_sy;
     var tf: i64 = -1;
     var seen = true;
-    var i = es.dl.len - 1;
+    let end = if stop >= 0 { stop } else { es.dl.len };
+    var i = end - 1;
     // Pointers don't reach what a transition has captured.
     var held: i64 = -1;
-    if es.vt_caps.count > 0 { for j in start..es.dl.len { if es.dl[j].k == DL_CAPTURED { held = j; } } }
+    if es.vt_caps.count > 0 || es.cvd.len > 0 {
+        var j = start;
+        while j < end { if es.dl[j].k == DL_CAPTURED || es.dl[j].k == DL_APART { held = j; j = es.dl[j].f; } else { j += 1; } }
+    }
     while i >= start {
         if held >= 0 && i < es.dl[held].f && i >= held {
             i = held - 1;
-            var j = i;
-            while j >= start && es.dl[j].k != DL_CAPTURED { j -= 1; }
-            held = if j >= start { j } else { -1 };
+            // the one before, that isn't inside of another
+            held = -1;
+            var j = start;
+            while j <= i { if es.dl[j].k == DL_CAPTURED || es.dl[j].k == DL_APART { held = j; j = es.dl[j].f; } else { j += 1; } }
             continue;
         }
         let d = es.dl[i];
         i -= 1;
         let kind = es.boxes[d.box].kind;
+        if kind == BX_REPL && d.k == 1 && es.cvd_drawn.len > 0 && es.cvd.len > 0 {
+            let hit, part = hit_drawn(es, d.box as i64, vx, vy);
+            if hit >= 0 { return hit, part; }
+        }
         // The pointer goes past rows and groups of them to the table, unless
         // what is there is a cell that no element made.
         if d.k >= 3 || d.k == 1 && kind == BX_COL || d.k != 2 && (kind == BX_ROW || kind == BX_GROUP) && !bare_cells(es, d.box) { continue; }
@@ -6538,7 +6564,7 @@ recursive fn inner_walk(es: Es&, n: i64, st: i64, t: InnerT&) {
         if d.ns == 0 {
             if d.name == A_BR && es.inner_sel { t.nl += 1; t.space = false; return; }
             if d.name == A_BR { inner_flush(es, t); es.units.push(10); t.space = false; t.any = true; return; }
-            if inner_ignored(es, n) {
+            if inner_ignored(es, n) && !draws_content(es, n) {
                 let inline_like = disp == W_INLINE || disp == W_INLINE_BLOCK || disp == W_INLINE_FLEX || disp == W_INLINE_GRID || disp == W_INLINE_TABLE || disp == W_CONTENTS || disp == W_TABLE_CELL || disp == W_RUBY || disp == W_RUBY_TEXT;
                 if !inline_like { inner_block(t, 1); }
                 else if !es.inner_sel && s_kw(es, kst, X_VISIBILITY) == W_VISIBLE && !str_eq_ascii(es, d.name, "noscript") {
@@ -6633,7 +6659,7 @@ fn inner_text(es: Es&, n: i64) -> i64 {
     if is_el(es, n, A_AUDIO) { return str_from_tail(es, es.units.len as i64); }
     if st < 0 || s_kw(es, st, X_DISPLAY) == W_NONE { return text_content(es, n); }
     let u0 = es.units.len;
-    if inner_ignored(es, n) || hides_inside(es, n, true) || locked_by(es, n, true) >= 0 { return str_from_tail(es, u0); }
+    if inner_ignored(es, n) && !draws_content(es, n) || hides_inside(es, n, true) || locked_by(es, n, true) >= 0 { return str_from_tail(es, u0); }
     var t = InnerT { u0: u0 };
     if es.nodes[n].kind == NK_ELEMENT && es.nodes[n].ns == 0 {
         if es.nodes[n].name == A_SELECT { t.in_select = 1; }

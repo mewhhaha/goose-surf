@@ -5466,7 +5466,7 @@ fn style_all(es: Es&) {
     let sh_base = !sweep_images && !tag_rf_over && !cls_rf_over &&
         !es.doc_quirks && es.hover < 0 && !pressing(es) && es.forced_pseudo.count == 0 &&
         es.tops.len == 0 && !es.pseudo_motion && !es.cq_used && es.funcs.count == 0 &&
-        es.ua_sheet >= 0 && es.act.len > 0 && !es.any_parts;
+        es.ua_sheet >= 0 && es.act.len > 0 && !es.any_parts && !es.cvd_on;
     el_sh_active = sh_base;
     el_sh_mode = if sh_base { 2 } else { 0 };
     psig_next = 2;
@@ -6468,7 +6468,7 @@ recursive fn po_sub_extent(es: const Es&, b: i64, cnt: i64&, max_x: f64&, max_y:
 // Incremental placement for paint-only opacity/transform updates (avoids full-tree layout_place!).
 fn po_place_incremental(es: Es&, np: i64) -> bool {
     if es.clips.len == 0 || es.placement_pending || es.paginating || (es.anchors.len > 0 || es.snaps.len > 0 || es.starts.len > 0) ||
-       es.root_box < 0 || es.svg_has_foreign || np <= 0 || np > 32 { return false; }
+       es.root_box < 0 || es.svg_has_foreign || es.cvd_on || np <= 0 || np > 32 { return false; }
     var changed: i64 = 0;
     for k in np { if po_flags[k] != 0 { changed += 1; } }
     if changed == 0 { return true; }
@@ -6692,7 +6692,7 @@ fn style_partial(es: Es&, layout_synced: bool) {
     let e0 = es.css_easing.len;
     es.sd_inc = true;
     po_track = layout_synced && !es.layout_struct_dirty && es.layout_ver >= 0 && es.root_box >= 0 &&
-        !es.any_letter && es.tops.len == 0 && es.vts.len == 0 && es.vt_caps.count == 0 &&
+        !es.any_letter && es.tops.len == 0 && es.vts.len == 0 && es.vt_caps.count == 0 && !es.cvd_on &&
         !es.realms[es.shown].layout_off && !es.paginating && !es.print;
     po_ok = po_track;
     po_need_place = false;
@@ -8748,7 +8748,7 @@ fn style_element(es: Es&, n: i64) {
 // keys and any inline declaration span before reusing a row.
 fn shared_key(es: const Es&, n: i64, parent: i64, inl: i64) -> i64 {
     if es.motion_values.len > 0 && motion_destination(es, parent) >= 0 { return -1; }
-    if parent < 0 || es.hints.len > 0 || es.nodes[n].ns != 0 || es.scopes.len > es.ua_scopes ||
+    if parent < 0 || es.cvd_on || es.hints.len > 0 || es.nodes[n].ns != 0 || es.scopes.len > es.ua_scopes ||
         es.styles[parent].math_depth != 0 || es.styles[parent].math_flags != 0 || es.tops.len > 0 || es.forced_pseudo.count > 0 || (es.css_over.count > 0 && es.css_over.contains(n)) || es.mlist.len > 64 { return -1; }
     for r in es.mroots { if r >= 0 && r != es.doc { return -1; } }
     for h in es.mhosts { if h >= 0 { return -1; } }
@@ -12637,6 +12637,22 @@ fn anchor_drop(es: Es&, st: i64) {
         es.cx_flow = -1;
     }
 }
+// In a canvas that lays out its content, what is directly in it is not
+// positioned, and what can be drawn alone is a group.
+fn drawable_style(es: Es&, n: i64, st: i64) {
+    var up = flat_up(es, n);
+    var direct = true;
+    while up >= 0 {
+        if draws_content(es, up) { break; }
+        if es.nodes[up].kind == NK_ELEMENT && es.nodes[up].style >= 0 && s_kw(es, es.nodes[up].style, X_DISPLAY) != W_CONTENTS { direct = false; }
+        up = flat_up(es, up);
+    }
+    if up < 0 { return; }
+    let at = es.styles[st].values;
+    if direct { for t in es.tops { if t == n { direct = false; } } }
+    if direct { es.cvals[at + X_POSITION] = cv_kw(W_STATIC); }
+    if attr_has(es, n, atom(es, "drawable")) { es.cvals[at + X_ISOLATION] = cv_kw(W_ISOLATE); }
+}
 fn style_fix(es: Es&, st: i64, n: i64) {
     if es.nodes[n].ns == 0 && permission_control(es.nodes[n].name) { permission_style(es, st); }
     let at = es.styles[st].values;
@@ -12706,6 +12722,12 @@ fn style_fix(es: Es&, st: i64, n: i64) {
         if p != W_ABSOLUTE && p != W_FIXED { es.cvals[at + X_POSITION] = cv_kw(W_ABSOLUTE); }
         if s_kw(es, st, X_DISPLAY) == W_CONTENTS { es.cvals[at + X_DISPLAY] = cv_kw(W_BLOCK); }
     } } }
+    if es.nodes[n].ns == 0 && es.nodes[n].name == A_CANVAS && draws_content(es, n) {
+        // What it contains can differ from elements with the same rules.
+        es.cvd_on = true; el_sh_active = false; el_sh_mode = 0; es.node_dependent = true;
+        if s_kw(es, st, X_ISOLATION) == W_AUTO { es.cvals[at + X_ISOLATION] = cv_kw(W_ISOLATE); }
+    }
+    if es.cvd_on && es.nodes[n].style == st { drawable_style(es, n, st); }
     if es.nodes[n].ns == 0 && es.nodes[n].name == A_INPUT_TAG && s_kw(es, st, X_DISPLAY) == W_CONTENTS {
         es.cvals[at + X_DISPLAY] = cv_kw(W_NONE);
     }

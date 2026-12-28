@@ -51,12 +51,12 @@ const serialize = (value, transfer = [], what = '', forStorage = false) => {
   const list = [], seen = new Map(), moving = [];
   for (const t of transfer) {
     const kind = $.classOf(t) === CLS.buffer && !$.bufferInfo(t, 1) ? 'Y' :
-      t[PORT] ? 'P' : t[BITMAP] ? 'B' : t[OFFSCREEN] ? 'C' :
+      t[PORT] ? 'P' : t[BITMAP] ? 'B' : t[OFFSCREEN] ? 'C' : t[PICTURE] ? 'E' :
       t[MEDIA_DATA]?.name === 'AudioData' ? 'AD' : t[MEDIA_DATA]?.name === 'VideoFrame' ? 'VF' :
       isA(t, 'readable') || isA(t, 'writable') || isA(t, 'transform') ? 'Z' : null;
     if (!kind) notCloned('Value at index 0 does not have a transferable type.');
     if (seen.has(t)) {
-      const type = { Y:'ArrayBuffer', P:'Message port', B:'ImageBitmap', C:'OffscreenCanvas', AD:'AudioData', VF:'VideoFrame', Z:'Stream' }[kind];
+      const type = { Y:'ArrayBuffer', P:'Message port', B:'ImageBitmap', C:'OffscreenCanvas', E:'ElementImage', AD:'AudioData', VF:'VideoFrame', Z:'Stream' }[kind];
       const earlier = kind === 'P' ? 'port' : kind === 'Z' ? 'stream' : type;
       notCloned(`${type} at index ${list.length} is a duplicate of an earlier ${earlier}.`);
     }
@@ -161,6 +161,9 @@ const serialize = (value, transfer = [], what = '', forStorage = false) => {
       const data = CLONES.ImageBitmap[0](t, true);
       t.close();
       list[i] = ['B', ...data];
+    } else if (kind === 'E') {
+      list[i] = ['X', 'ElementImage', CLONES.ElementImage[0](t)];
+      t.close();
     } else if (kind === 'C') {
       const c = t[CV];
       if (c.detached) notCloned('An OffscreenCanvas is detached and could not be transferred.');
@@ -269,7 +272,7 @@ const wireEntry = e => {
     case 'X': return wirePlatform(e, btoa);
     case 'B': return ['B', e[1], e[2], btoa(e[3])];
     case 'P': return ['P', ship(e[1])];
-    case 'C': return e[3] ? ['C', e[1], e[2], ship(e[3]), e[4], e[5]] : e;
+    case 'C': return e[3] ? ['C', e[1], e[2], ship(e[3]), ...e.slice(4)] : e;
     case 'Z': return ['Z', ...e.slice(1).map(x => (typeof x === 'object' ? ship(x) : x))];
     case 'D': return ['D', Number.isNaN(e[1]) ? null : e[1]];
     default: return e;
@@ -283,7 +286,7 @@ const unwire = text => {
       case 'X': return wirePlatform(e, atob);
       case 'B': return ['B', e[1], e[2], atob(e[3])];
       case 'P': return ['P', land(e[1])];
-      case 'C': return e[3] ? ['C', e[1], e[2], land(e[3]), e[4], e[5]] : e;
+      case 'C': return e[3] ? ['C', e[1], e[2], land(e[3]), ...e.slice(4)] : e;
       case 'Z': return ['Z', ...e.slice(1).map(x => (typeof x === 'object' ? land(x) : x))];
       default: return e;
     }

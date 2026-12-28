@@ -373,7 +373,7 @@ fn flow_replace(es: Es&, n: i64, b: i64) -> bool {
 }
 fn flow_prepare(es: Es&) -> bool {
     if es.flow_ver != es.dom_ver || es.flow_edit < 0 || es.flow_base != es.layout_ver || es.layout_ver < 0 ||
-        es.cq_used || es.root_box < 0 || es.tops.len > 0 || es.vts.len > 0 || es.vt_caps.count > 0 || es.quirks || es.any_letter { return false; }
+        es.cq_used || es.root_box < 0 || es.tops.len > 0 || es.vts.len > 0 || es.vt_caps.count > 0 || es.cvd_on || es.quirks || es.any_letter { return false; }
     // Fragments in changed branches are appended. Rebuild to reclaim old runs.
     if es.frags.len > es.flow_frags * 2 + 256 || es.ltext.len > es.flow_text * 2 + 4096 { return false; }
     let n = es.flow_node;
@@ -689,14 +689,15 @@ fn layout_place(es: Es&) {
     es.anchor_names_kept = false;
     es.anchor_names_listed = false;
     if es.vts.len > 0 { place_transitions(es); }
+    if es.cvd_on { drawables_layout(es); }
     if es.svg_has_foreign { svg_layout_foreign(es); }
 }
 
 // ---------------------------------------------------------------- box tree
 // The top layer's elements, each above a backdrop of its own, under the root.
 fn build_tops(es: Es&, r: i64) {
-    if es.svg_has_foreign {
-        // The boxes in a foreignObject are made after the layout, but those
+    if es.svg_has_foreign || es.cvd_on {
+        // The boxes in a foreignObject or canvas are made after the layout, but those
         // of the top layer don't wait for them.
         for t in es.tops {
             if es.nodes[t].style < 0 || s_kw(es, es.nodes[t].style, X_DISPLAY) == W_NONE { continue; }
@@ -705,7 +706,7 @@ fn build_tops(es: Es&, r: i64) {
             var inside = false;
             while up >= 0 && es.nodes[up].kind == NK_ELEMENT {
                 if es.nodes[up].style < 0 || s_kw(es, es.nodes[up].style, X_DISPLAY) == W_NONE { inside = false; break; }
-                if svg_is(es, up, "foreignObject") { inside = true; }
+                if svg_is(es, up, "foreignObject") || draws_content(es, up) { inside = true; }
                 up = flat_up(es, up);
             }
             if inside && st >= 0 { es.tops_shown.insert(t, st); }
@@ -1600,6 +1601,8 @@ fn split_inline(es: Es&, b: i64) -> bool {
     let parent = q.parent;
     if q.anon || q.node < 0 || es.boxes[parent].last != b || q.ruby != 0 ||
         s_kw(es, q.st, X_TRANSFORM) != W_NONE { return false; }
+    // An element to draw into a canvas is one box.
+    if es.cvd_on && attr_has(es, q.node, es.a_drawable) { return false; }
     let position = s_kw(es, q.st, X_POSITION);
     if position != W_STATIC && position != W_RELATIVE { return false; }
     var c = q.first;
@@ -3870,6 +3873,7 @@ fn is_bfc(es: const Es&, b: i64, inside: bool = false) -> bool {
     let st = es.boxes[b].st;
     let fl = layout_flags(es, st);
     if es.vt_types.count > 0 && transition_scope(es, node) { return true; }
+    if es.cvd_on && node >= 0 && s_kw(es, st, X_ISOLATION) != W_AUTO && attr_has(es, node, es.a_drawable) { return true; }
     if (fl & LF_NON_BFC_STYLE) != 0 && !es.styles[st].cols { return false; }
     if vertical_context(es, b) || (fl & LF_NO_LINE_CLAMP) == 0 && line_clamp(es, st) != 0 { return true; }
     let body_prop = node >= 0 && first_body(es, node) && es.boxes[parent].st >= 0 && s_kw(es, es.boxes[parent].st, X_OVERFLOW_Y) == W_VISIBLE && !root_contained(es, es.boxes[parent].st, st);
