@@ -219,6 +219,7 @@ const prepareMappedWrite = (map, p) => {
     if (key === p) seen = true;
     else if (seen && others.includes(key)) {
       map.delete(p); // The following set appends only this longhand.
+      map._own = null;
       return;
     }
   }
@@ -312,6 +313,40 @@ const declare = (map, name, text, imp, append, source) => {
     }
     put(l, e);
   }
+  return true;
+};
+// Sets one property in a block. When each declaration has a line of its own
+// before and after, only that of the property is written again, so that many
+// writes to a large block do not write out all of it each time. A small one
+// is as quick to write out.
+const write = (map, name, text, imp, source) => {
+  const size = map.size;
+  if (size < 8) return declare(map, name, text, imp, false, source);
+  const { _lines: spec, _clines: full } = map;
+  const listed = spec && full && map._size === size && spec.length === size && full.length === size;
+  if (listed && (!map._own || map._own.spec !== spec || map._own.full !== full)) {
+    const at = new Map();
+    for (const [k, e] of map) { if (e.from || k === 'all') break; at.set(k, at.size); }
+    map._own = at.size === size ? { at, spec, full, copied: false } : null;
+  }
+  if (!declare(map, name, text, imp, false, source)) return false;
+  const own = map._own, p = name.startsWith('--') ? name : CSSP.resolveName(name), e = map.get(p);
+  if (!listed || !own || !e || e.from || p === 'all' || SHORTS.has(p)) return true;
+  if (!p.startsWith('--') && (map.size > 300 || oneLong.has(p) || !standsAlone(map, p))) return true;
+  let i = own.at.get(p);
+  if (i === undefined) own.at.set(p, i = size);
+  if (!own.copied) {
+    // Other blocks may use the same list.
+    own.full = full === spec ? null : full.slice();
+    own.spec = spec.slice();
+    own.copied = true;
+  } else if (full === spec) own.full = null;
+  const start = declaredName(p) + ': ', end = e.imp ? ' !important;' : ';';
+  if (e.exact && !own.full) own.full = own.spec.slice();
+  own.spec[i] = start + e.v + end;
+  if (own.full) own.full[i] = start + (e.exact || e.v) + end;
+  else own.full = own.spec;
+  map._size = map.size; map._lines = own.spec; map._clines = own.full;
   return true;
 };
 const read = (text, map = new Map(), source) => { invalidateLines(map); split(text, (n, v, imp) => declare(map, n, v, imp, true, source)); return map; };
@@ -570,7 +605,7 @@ const lines = (map, cascade) => {
   }
   return map[cacheKey] = out;
 };
-return { legacyUnits, propName, split, strip, blockEnd, seek, whole, declare, read, get, priority, remove, lines, oneLine, shortText, oneLong };
+return { legacyUnits, propName, split, strip, blockEnd, seek, whole, declare, write, read, get, priority, remove, lines, oneLine, shortText, oneLong };
 })();
 
 const SD = $.symbol('style data');
@@ -669,7 +704,7 @@ const blockData = (load, save, extra) => ({
     if (extra?.takes && !extra.takes(p)) return;
     const map = load();
     if (v === '') { if (DECLS.remove(map, p)) save(map); return; }
-    if (DECLS.declare(map, p, v, imp, false, extra?.element || !!extra?.rule)) save(map, p);
+    if (DECLS.write(map, p, v, imp, extra?.element || !!extra?.rule)) save(map, p);
   },
   setText(v) { const map = load(); map.clear(); DECLS.read(v,map,extra?.element || !!extra?.rule); save(map); },
   ...extra,
@@ -790,9 +825,9 @@ const inlineBlock = el => cached(el, 'inlineBlock', () => {
       return;
     }
     const arr = DECLS.lines(m, true), t = arr.join(' ');
-    const specArr = DECLS.lines(m, false), specT = specArr.join(' ');
+    const specArr = DECLS.lines(m, false), specT = specArr === arr ? t : specArr.join(' ');
     src = specT; map = m;
-    const expandForEngine = /border-(?:top|right|bottom|left|block-start|block-end|inline-start|inline-end)-radius:|background:[^;]*border-area/.test(t);
+    const expandForEngine = (t.includes('-radius:') || t.includes('border-area')) && /border-(?:top|right|bottom|left|block-start|block-end|inline-start|inline-end)-radius:|background:[^;]*border-area/.test(t);
     if ((expandForEngine || t !== specT) && !t.includes('url(')) {
       if (expandForEngine) {
         const longArr = [];
