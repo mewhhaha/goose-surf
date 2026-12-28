@@ -6914,6 +6914,36 @@ T.websocket = async ({ page }) => {
   }));
   assert.equal(reply, 'hello 世界!');
 };
+T.temporalNow = async ({ page }) => {
+  await page.goto(base + '/');
+  const [before, now, after, types] = await page.evaluate(() => {
+    const at = Date.now(), i = Temporal.Now.instant();
+    return [at, i.epochMilliseconds, Date.now(), [i instanceof Temporal.Instant, Temporal.Now.zonedDateTimeISO('Europe/Paris').timeZoneId,
+      Temporal.Now.timeZoneId() === Intl.DateTimeFormat().resolvedOptions().timeZone, Object.prototype.toString.call(Temporal.Now)]];
+  });
+  assert(before <= now && now <= after);
+  assert.deepEqual(types, [true, 'Europe/Paris', true, '[object Temporal.Now]']);
+};
+T.temporalArithmetic = async ({ page }) => {
+  assert.deepEqual(await page.evaluate(() => {
+    const date = Temporal.PlainDate.from('2024-01-31'), paris = Temporal.ZonedDateTime.from('2024-06-01T12:30[Europe/Paris]');
+    const noon = Temporal.ZonedDateTime.from('2024-03-09T12:00[America/New_York]');
+    const fails = f => { try { f(); } catch (e) { return e.name; } };
+    return [
+      `${date.add({ months: 1 })}`, `${date.until('2024-03-31', { largestUnit: 'month' })}`, Temporal.PlainDate.compare(date, '2024-02-01'),
+      [date.dayOfWeek, date.dayOfYear, date.inLeapYear, `${date.with({ day: 1 })}`],
+      `${Temporal.Instant.from('2024-01-01T00:00Z').add({ hours: 1 })}`, `${Temporal.PlainTime.from('23:00').add({ hours: 2 })}`,
+      Temporal.Duration.from('PT90M').total('hour'), `${Temporal.Duration.from({ hours: 25 }).round({ largestUnit: 'day' })}`,
+      [paris.hour, paris.offset, paris.epochMilliseconds],
+      // A day across the start of summer time has 23 hours.
+      noon.until(noon.add({ days: 1 }), { largestUnit: 'hour' }).hours,
+      `${Temporal.PlainYearMonth.from('2024-02').subtract({ months: 1 })}`, `${Temporal.PlainMonthDay.from('02-29').toPlainDate({ year: 2023 })}`,
+      fails(() => date.add({ months: 1.5 })), fails(() => date.with({ day: 40 }, { overflow: 'reject' })), fails(() => +date),
+      fails(() => Temporal.Instant.from('2024-01-01')),
+    ];
+  }), ['2024-02-29', 'P2M', -1, [3, 31, true, '2024-01-01'], '2024-01-01T01:00:00Z', '01:00:00', 1.5, 'P1DT1H', [12, '+02:00', 1717237800000], 23,
+    '2024-01', '2023-02-28', 'RangeError', 'RangeError', 'TypeError', 'RangeError']);
+};
 // The WPT port controls require a PAC proxy. Exercise a real local echo
 // and a prohibited destination in both globals with no proxy installed.
 T.socketPorts = async ({page}) => {
