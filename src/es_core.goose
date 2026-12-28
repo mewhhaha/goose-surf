@@ -1528,6 +1528,7 @@ root struct Es {
     doc_attrs_bloom: u64 = 0,
     any_on_attr: bool = false,
     element_ver: i64 = 0, // element inserted or removed, including moves between parents
+    form_ver: i64 = 0,    // what may change a control's form, name or kind; not its value
     render_all: i64 = 0,   // last change that may affect any document
     scroll_seq: i64 = 0,   // how often anything was scrolled
     render_tree: i64 = 0,  // last mutation in any connected document
@@ -5182,6 +5183,7 @@ fn parsed_form_get(es: const Es&, control: i64) -> i64 {
     return es.parser_form_pairs[at].owner;
 }
 fn parsed_form_remove_at(es: Es&, at: i64) {
+    es.form_ver += 1;
     let end = es.parser_form_pairs.len - 1;
     es.parser_form.remove(es.parser_form_pairs[at].control);
     if at < end {
@@ -5196,6 +5198,7 @@ fn parsed_form_remove(es: Es&, control: i64) {
     if at >= 0 { parsed_form_remove_at(es, at); }
 }
 fn parsed_form_insert(es: Es&, control: i64, owner: i64) {
+    es.form_ver += 1;
     let at = dict_or(es.parser_form, control, -1);
     if at >= 0 { es.parser_form_pairs[at].owner = owner; }
     else {
