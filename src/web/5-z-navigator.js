@@ -145,7 +145,7 @@ class StorageManager {
   estimate() { navOwn(this, StorageManager); return Promise.resolve({ quota: 299977904946, usage: 0, usageDetails: {} }); }
   persisted() { navOwn(this, StorageManager); return Promise.resolve(false); }
   persist() { navOwn(this, StorageManager); return Promise.resolve(false); }
-  getDirectory() { navOwn(this, StorageManager); return Promise.reject(new DOMException('The request is not allowed by the user agent or the platform in the current context.', 'SecurityError')); }
+  getDirectory() { return K.privateDirectory(this, StorageManager); }
 }
 tag(StorageManager, 'StorageManager');
 
@@ -961,7 +961,7 @@ expose('webkitCancelAnimationFrame', G.cancelAnimationFrame);
 // What only a secure context has.
 const navInsecure = () => {
   for (const k of ['clipboard', 'credentials', 'storage', 'locks', 'mediaDevices', 'userAgentData', 'wakeLock', 'getInstalledRelatedApps', 'registerProtocolHandler', 'unregisterProtocolHandler', 'setAppBadge', 'clearAppBadge', 'requestMediaKeySystemAccess']) delete Navigator.prototype[k];
-  for (const k of ['caches', 'cookieStore', 'CacheStorage', 'Cache', 'Clipboard', 'ClipboardItem', 'GeolocationPosition', 'GeolocationCoordinates', 'LockManager', 'Lock', 'StorageManager', 'NavigatorUAData', 'CookieStore', 'CookieStoreManager', 'CookieChangeEvent', 'MediaDevices', 'WakeLock', 'CredentialsContainer']) delete G[k];
+  for (const k of ['caches', 'cookieStore', 'CacheStorage', 'Cache', 'Clipboard', 'ClipboardItem', 'GeolocationPosition', 'GeolocationCoordinates', 'LockManager', 'Lock', 'StorageManager', 'NavigatorUAData', 'CookieStore', 'CookieStoreManager', 'CookieChangeEvent', 'MediaDevices', 'WakeLock', 'CredentialsContainer', 'FileSystemHandle', 'FileSystemFileHandle', 'FileSystemDirectoryHandle', 'FileSystemWritableFileStream']) delete G[k];
 };
 
 // WorkerNavigator omits Window-only navigator members such as vendor, productSub and geolocation.

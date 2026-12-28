@@ -1202,6 +1202,7 @@ export class PageNetwork {
                 page.context.services?.clear(site.origin);
                 page.context.indexedDB.clear(site.origin);
                 page.context.cacheStorage.clear(site.origin);
+                page.context.opfs.clear(site.origin);
                 page.browser.changeStorage(page.context,null,site.origin,{});
               }
               if (wild || parts.includes('"cookies"')) {
