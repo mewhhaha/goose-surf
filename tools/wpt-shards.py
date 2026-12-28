@@ -131,9 +131,15 @@ def load_cases(inventory, selection, pin):
                     feature = '/'.join(directories[:4])
                 flags = set(parts.path.split('/')[-1].split('.')[1:-1])
                 flags.update(parse_qs(parts.query).get('wpt_flags', []))
-                if flags & {'serviceworker', 'serviceworker-module'}:
-                    flags.add('https')
-                protocol = next((p for p in ('h2', 'h3', 'websocket-h3', 'https') if p in flags), 'http')
+                protocol = 'http'
+                if 'websocket-h3' in flags:
+                    protocol = 'websocket-h3-https'
+                elif 'h2' in flags:
+                    protocol = 'h2'
+                elif 'h3' in flags:
+                    protocol = 'h3'
+                elif flags & {'https', 'serviceworker', 'serviceworker-module'}:
+                    protocol = 'https'
                 cases[url] = {'type': kind, 'url': url, 'source': source, 'feature': feature,
                               'global': global_for(source, url), 'protocol': protocol,
                               'subdomain': 'www' in flags, 'metadata': variant[1:]}

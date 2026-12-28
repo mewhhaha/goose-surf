@@ -1,7 +1,7 @@
 """Offline CLI tests for WPT shard planning and independent replay."""
 
-from hashlib import sha256
 from collections import Counter
+from hashlib import sha256
 import json
 from pathlib import Path
 import shutil
@@ -127,6 +127,7 @@ class Shards(unittest.TestCase):
             case('/html/semantics/shape.any.html?wpt_flags=h2'),
             case('/html/semantics/shape.any.html?wpt_flags=https'),
             case('/html/semantics/shape.any.html?x=.https.'),
+            case('/html/semantics/shape.any.html?wpt_flags=websocket-h3'),
         ])
         self.inputs()
         (self.root / 'selection').unlink()
@@ -135,10 +136,11 @@ class Shards(unittest.TestCase):
             self.cli('verify', output=scope, selection=scope)
             plan = json.loads((self.root / scope / 'plan.json').read_bytes())
             cases = {c['url']: c for c in plan['cases']}
-            self.assertEqual(len(cases), 17 + (scope == 'all'))
+            self.assertEqual(len(cases), 18 + (scope == 'all'))
             self.assertEqual(cases[self.cases[13]['url']]['global'], 'dedicatedworker-module')
             self.assertEqual(cases[self.cases[15]['url']]['protocol'], 'h2')
             self.assertEqual(cases[self.cases[16]['url']]['protocol'], 'https')
+            self.assertEqual(cases[self.cases[18]['url']]['protocol'], 'websocket-h3-https')
             for entry in plan['hosts'].values():
                 urls = list(entry['deferred'])
                 for shard in entry['shards']:
@@ -148,7 +150,7 @@ class Shards(unittest.TestCase):
                             self.assertEqual(shard[field], cases[url][field])
                     urls.extend(batch)
                 self.assertCountEqual(urls, list(cases))
-                for i in [8, 9, 11, 14, 15, 16, 17]:
+                for i in [8, 9, 11, 14, 15, 16, 17, 18]:
                     self.assertIn(self.cases[i]['url'], entry['deferred'])
                 for i in [10, 13]:
                     self.assertNotIn(self.cases[i]['url'], entry['deferred'])
@@ -235,6 +237,23 @@ class Shards(unittest.TestCase):
         report = self.report('incomplete execution')
         self.assertIn('node-0000.json', report['errors'])
         self.assertEqual((dest / 'runner.log').read_text(), 'failed to start')
+
+    def test_partial_run_and_setup_errors(self):
+        dest = self.receipts()
+        path = dest.parent / 'run.json'
+        run = json.loads(path.read_bytes())
+        run['shards'].append('native-0000.json')
+        path.write_text(json.dumps(run))
+        other = dest.parent / 'native-0000'
+        other.mkdir()
+        (other / 'setup-error').write_text('host failed to start')
+        report = self.report('host failed to start')
+        self.assertEqual(report['hosts']['node']['tested'], 1)
+        self.assertEqual(report['hosts']['native']['unrun'], 10)
+        self.assertEqual(report['errors'], {'native-0000.json': 'host failed to start'})
+        (dest.parent / 'setup-error').write_text('missing checkout')
+        report = self.report('missing checkout')
+        self.assertEqual(report['hosts']['node']['unrun'], 10)
 
     def test_duplicate_shards_never_launch(self):
         self.cli()
