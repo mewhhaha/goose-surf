@@ -82,6 +82,81 @@ class PrintLedger(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'incomplete'):
             ledger.verify_pairs(row, [1, 2], pairs[:1])
 
+    def test_classification(self):
+        row = dict(url='/a', refs=[['/b', '==']], meta={})
+        self.assertEqual(ledger.capability(row), ('supported', None))
+        for change in (dict(refs=[]), dict(refs=[['', '==']]), dict(refs=[['/b', '?']]),
+                       dict(meta={'page_ranges': {'/c': [[1]]}}),
+                       dict(meta={'page_ranges': {'/a': [[3, 2]]}}),
+                       dict(meta={'page_ranges': {'/a': [[0]]}}),
+                       dict(meta={'fuzzy': [[None, [[0, 256], [0, 1]]]]})):
+            with self.subTest(change=change):
+                self.assertEqual(ledger.capability(row | change)[0], 'malformed')
+        for meta in ({'testdriver': True}, {'unknown': 1}, {'fuzzy': [['/b', [[0, 1], [0, 5]]]]}):
+            self.assertEqual(ledger.capability(row | dict(meta=meta))[0], 'unsupported')
+
+    @staticmethod
+    def sheets(*colors):
+        return [dict(number=i, width=len(data)//3, height=1, data=data, rgb=sha256(data).hexdigest())
+                for i, data in enumerate(colors, 1)]
+
+    def test_physical_order_blank_and_missing_pages(self):
+        row = dict(url='/a', meta={'page_ranges': {'/a': [[3], [1]], '/b': [[1, 2]]}})
+        a = self.sheets(b'red', b'\xff'*3, b'ink')
+        b = self.sheets(b'red', b'ink')
+        match = ['/b', '==']
+        mismatch = ['/b', '!=']
+        result = ledger.comparison(row, a, b, match)
+        self.assertEqual(result['status'], 'PASS')
+        self.assertEqual([p['testPage'] for p in result['pairs']], [1, 3])
+        self.assertEqual(ledger.comparison(row, a, b[::-1], match)['status'], 'FAIL')
+        for missing in ([], a[:2]):
+            self.assertEqual(ledger.comparison(row, missing, b, mismatch)['status'], 'FAIL')
+        row['meta'] = {}
+        self.assertEqual(ledger.comparison(row, a, a, mismatch)['status'], 'FAIL')
+        diff = ledger.comparison(row, a, b, mismatch)
+        self.assertEqual(diff['status'], 'PASS')
+        self.assertEqual([p['difference'] for p in diff['pairs']], [None, 'pixels', 'count'])
+        self.assertEqual(ledger.compare_pages(a[0], a[0] | dict(width=2), None)['difference'], 'geometry')
+
+    def test_fuzzy_per_page(self):
+        row = dict(url='/a', meta={'fuzzy': [[None, [[0, 2], [0, 1]]]]})
+        a = self.sheets(b'abcdef', b'abcdef')
+        b = self.sheets(b'abedef', b'abcdeg')
+        result = ledger.comparison(row, a, b, ['/b', '=='])
+        self.assertEqual(result['status'], 'PASS')
+        self.assertEqual([(p['maxDifference'], p['totalPixels']) for p in result['pairs']], [(2, 1), (1, 1)])
+        for rgb in (b'abfdef', b'acedeg'):
+            b = self.sheets(b'abcdef', rgb)
+            self.assertEqual(ledger.comparison(row, a, b, ['/b', '=='])['status'], 'FAIL')
+
+    def test_multiple_links(self):
+        links = [['/a', '=='], ['/b', '=='], ['/c', '!=']]
+        ok = dict(status='PASS', pairs=[dict(testPage=1, refPage=1)])
+        bad = ok | dict(status='FAIL')
+        self.assertEqual(ledger.verdict(links, [ok, bad, ok]), 'PASS')
+        self.assertEqual(ledger.verdict(links, [bad, bad, ok]), 'FAIL')
+        self.assertEqual(ledger.verdict(links, [ok, ok, bad]), 'FAIL')
+        self.assertEqual(ledger.verdict(links, [ok, bad | dict(pairs=[]), ok]), 'FAIL')
+
+    def test_local_replay_rejects_stale_results(self):
+        with patch.object(ledger, 'EXTRA_CHECKS', set()):
+            report = ledger.current(self.raw)
+        row = report['rows'][0]
+        build = dict(hostMode='node', gitCommit='c'*40, ksEngineSha256='a'*64, hostSha256='b'*64)
+        run = {k: report[k] for k in ('pin', 'manifestSha256', 'version', 'dpi', 'paper')}
+        result = {k: row[k] for k in ('url', 'refs', 'meta', 'feature')}
+        run.update(build=build, commit=build['gitCommit'], tree='d'*40, mode='node', run='test',
+                   selection=[row['url']], results=[result | dict(status='PASS')])
+        path = ledger.ROOT / 'receipt.json'
+        path.write_text(json.dumps(run))
+        digest = sha256(path.read_bytes()).hexdigest()
+        with self.assertRaisesRegex(ValueError, 'changed local receipt'):
+            ledger.audit(report, path, '0'*64)
+        with patch.object(ledger, 'measure', return_value=dict(status='FAIL')):
+            with self.assertRaisesRegex(ValueError, 'changed PDF'):
+                ledger.audit(report, path, digest)
+
 
 if __name__ == '__main__':
     unittest.main()

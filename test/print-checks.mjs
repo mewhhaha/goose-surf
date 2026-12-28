@@ -240,7 +240,12 @@ async function fixedMargins(browser, engine) {
       if (rows.some(([,rgb])=>rgb!=='ffffff')) outside.push([x,rows]);
     }
     console.log(engine,mode,'fixed ink in left margin',JSON.stringify(outside));
-    if (engine==='goose') assert.deepEqual(outside,[],mode+' left margin');
+    if (engine==='goose') {
+      assert.deepEqual(outside,[],mode+' left margin');
+      const clipped = source.replace('left:-16px; width:48px','left:0; width:32px');
+      const control = await print(browser,engine,mode,engine+'-clipped-'+mode,clipped,paper);
+      assertSamePages(control,[sheet],mode+' clipped fixed fills');
+    }
     for (const x of [48,79,80,175,176,239,240]) {
       const ink = x>=48 && x<80 ? '0000ff' : x>=176 && x<240 ? '008000' : null;
       assert.deepEqual(bands(sheet,x),[480,288,ink ? [...white,[80,ink],[144,'ffffff']] : white],mode+' x='+x);
@@ -274,6 +279,31 @@ async function generatedMargins(browser, engine) {
     return {screen, sheets};
   }
   try {
+    // Use distinct page markers around an intentionally blank sheet.
+    // Cross-check forced breaks on opposite sides of each boundary.
+    const book = breaks => `<!doctype html><style>
+      @page {size:320px 240px; margin:40px}
+      body {margin:0; print-color-adjust:exact}
+      div {height:24px; width:80px}
+      ${breaks}
+      header {background:blue; height:24px}
+      footer {background:green; height:24px}
+    </style><div><header></header></div><div></div><div><footer></footer></div>`;
+    const actual = await capture('blank',book('div+div{break-before:page}'),true);
+    const expected = await capture('blank-ref',book('div:not(:last-child){break-after:page}'));
+    const pages = actual.sheets;
+    assert.equal(pages.length,3);
+    assertSamePages(expected.sheets,pages,'margins and blank sheet');
+    assert(pages[1].subarray(-320*240*3).every(c=>c===255),'middle sheet must be blank');
+    for (const [i,color] of [[0,'0000ff'],[2,'008000']]) {
+      const white = [[0,'ffffff']];
+      const stripe = [...white,[40,color],[64,'ffffff']];
+      for (const x of [40,119]) assert.deepEqual(bands(pages[i],x),[320,240,stripe]);
+      for (const x of [39,120]) assert.deepEqual(bands(pages[i],x),[320,240,white]);
+    }
+    assert.throws(()=>assertSamePages(pages,pages.toReversed(),'reordered'),/sheet 1 has/);
+    assert.throws(()=>assertSamePages(pages,[pages[0],pages[2]],'missing blank'),/sheet count/);
+
     // Distinct in-flow page markers test order and detect accidental
     // reservation of extra space by otherwise ungenerated boxes.
     const markers = rules => `<!doctype html><style>

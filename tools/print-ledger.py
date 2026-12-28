@@ -228,13 +228,16 @@ def comparison(row, test, ref, link):
         if not pages or any(s[-1] > len(pages) for s in spans):
             return dict(status='FAIL', reason='missing selected page', pairs=[])
         selected.append([p for p in pages if any(s[0] <= p['number'] <= s[-1] for s in spans)])
-    limits = row['meta'].get('fuzzy', [[None, None]])[0][1]
+    limits = None
+    if 'fuzzy' in row['meta']:
+        limits = row['meta']['fuzzy'][0][1]
     pairs = [compare_pages(a, b, limits) for a, b in zip_longest(*selected)]
     equal = all(p['difference'] is None for p in pairs)
     return dict(status='PASS' if equal == (relation == '==') else 'FAIL', pairs=pairs)
 
 
 def verdict(links, comparisons):
+    require(links, 'missing reference')
     matches = []
     for (_, relation), result in zip(links, comparisons, strict=True):
         if not result['pairs']:
@@ -363,6 +366,7 @@ def current(manifest, local=()):
             row['gates'].append('print-checks')
         if row['historical']:
             row['gates'].append('page-rules')
+    require(EXTRA_CHECKS <= rows.keys(), 'review changed print checks')
     output = dict(version=2, pin=pin, manifestSha256=sha256(manifest).hexdigest(), dpi=96, paper=PAPER,
                   totals=Counter(row['support'] for row in rows.values()), snapshot=dict(hosts={}),
                   rows=[rows[url] for url in sorted(rows)])

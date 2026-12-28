@@ -22,6 +22,7 @@ if (requested.length !== 1 || requested[0] !== '--all') {
   assert(selected.length && selected.length === requested.length, 'Pass --all or distinct pinned print URLs');
 }
 const {chromium} = createRequire(resolve(process.env.KITESURF_TEST_DEPS || 'examples') + '/')('playwright-core');
+if (process.env.KS_HOST) assert.equal(resolve(process.env.KS_HOST), resolve('out/ks-serve'));
 const build = buildIds({hostPath:process.env.KS_HOST || null});
 const git = (...args) => execFileSync('git', args, {encoding:'utf8'}).trim();
 const tree = git('rev-parse', 'HEAD^{tree}');
@@ -63,6 +64,12 @@ const server = createServer((req, res) => {
 async function print(browser, url, path, timeout) {
   const page = await browser.newPage();
   const failures = [];
+  // page.evaluate and PDF streaming do not use Playwright's default timeout.
+  let expired = false;
+  const deadline = setTimeout(() => {
+    expired = true;
+    page.close().catch(() => {});
+  }, timeout);
   try {
     page.setDefaultTimeout(timeout);
     page.on('response', r => {
@@ -73,21 +80,40 @@ async function print(browser, url, path, timeout) {
     const response = await page.goto(target);
     if (url !== 'about:blank') assert.equal(response?.status(), 200);
     assert.equal(page.url(), target);
-    await page.waitForFunction(() => !document.documentElement.classList.contains('reftest-wait'));
-    await page.evaluate(() => document.fonts.ready.then(() => true));
+    // Match WPT's test-wait.js. Some fixtures cannot finish until they
+    // receive TestRendered, others remove reftest-wait during font loading.
+    const pending = await page.evaluate(async () => {
+      await document.fonts.ready;
+      await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+      const root = document.documentElement;
+      if (!root.classList.contains('reftest-wait')) return false;
+      root.dispatchEvent(new Event('TestRendered', {bubbles:true}));
+      return true;
+    });
+    if (pending) {
+      await page.waitForFunction(() => !document.documentElement.classList.contains('reftest-wait'));
+      await page.evaluate(() => new Promise(done =>
+        requestAnimationFrame(() => requestAnimationFrame(done))));
+    }
     // Playwright streams Page.printToPDF using the host's normal CDP connection.
     const pdf = await page.pdf(paper);
     assert.equal(failures.length, 0, failures.join(', '));
     writeFileSync(path, pdf, {flag:'wx'});
-  } finally { await page.close(); }
+  } catch (error) {
+    if (expired) throw Object.assign(Error('Print deadline exceeded for ' + url), {name:'TimeoutError'});
+    throw error;
+  } finally {
+    clearTimeout(deadline);
+    await page.close();
+  }
 }
 
 const errors = {};
 let host, browser;
 try {
   await new Promise((ok, fail) => server.once('error', fail).listen(0, '127.0.0.1', ok));
-  const command = [process.env.KS_HOST];
-  if (!command[0]) command.splice(0, 1, process.execPath, 'host/ks-serve.mjs');
+  let command = [process.execPath, 'host/ks-serve.mjs'];
+  if (process.env.KS_HOST) command = [process.env.KS_HOST];
   host = spawn(command[0], [...command.slice(1), '--port', '0'], {stdio:['ignore', 'pipe', 'inherit']});
   const lines = createInterface({input:host.stdout});
   const first = await lines[Symbol.asyncIterator]().next();
