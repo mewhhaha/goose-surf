@@ -1056,6 +1056,7 @@ const notify = (type, target, added, removed, prev, next, name, ns, oldVal) => {
       if (type === 'attributes' ? p.attributeOldValue : p.characterDataOldValue) old = true;
     }
     if (!wanted) continue;
+    if (state.touched) { state.touched(target); continue; }
     state.queue.push({
       type, target,
       addedNodes: added || nodeList([]),
@@ -1087,7 +1088,9 @@ if (K._prejit) K._prejit.push(record);
 const watchRemoved = (node, parent) => {
   let addedRemoved = false;
   for (const o of observers) {
-    for (const r of watches.state.get(o).regs) {
+    const {regs, keeps} = watches.state.get(o);
+    if (keeps && !keeps()) continue;
+    for (const r of regs) {
       if (!watchesSubtree(r, parent)) continue;
       if (!r.removed) r.removed = new Set();
       r.removed.add(node);
@@ -1136,6 +1139,14 @@ class MutationObserver {
   }
 }
 tag(MutationObserver, 'MutationObserver');
+// Hears which nodes change, and when, but keeps no records of it. While
+// keeps() is true, removed subtrees are followed as an observer would.
+const watchTree = (node, touched, keeps) => {
+  const o = new MutationObserver(() => {});
+  Object.assign(watches.state.get(o), {touched, keeps});
+  o.observe(node, { subtree: true, childList: true, attributes: true });
+  return o;
+};
 class MutationRecord { constructor() { illegal(); } }
 tag(MutationRecord, 'MutationRecord');
 

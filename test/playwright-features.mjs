@@ -6914,6 +6914,40 @@ T.websocket = async ({ page }) => {
   }));
   assert.equal(reply, 'hello 世界!');
 };
+T.watchedChanges = async ({page,context}) => {
+  const c = await context.newCDPSession(page);
+  const run = watch => page.evaluate(async watch => {
+    const style = document.createElement('style'), kept = document.createElement('p');
+    document.body.append(style, kept);
+    const seen = [], o = new MutationObserver(l => seen.push(...l));
+    if (watch) o.observe(document, {subtree:true,childList:true,attributes:true});
+    for (let i = 0; i < 9000; i++) {
+      style.textContent = 'p{order:' + i + '}';
+      kept.setAttribute('title', i);
+    }
+    // A removed subtree is watched until the observers have been told.
+    kept.remove();
+    kept.setAttribute('lang', 'en');
+    await null;
+    kept.setAttribute('lang', 'fr');
+    await null;
+    o.disconnect();
+    return [seen.length, seen.at(-1)?.attributeName, getComputedStyle(document.body).display];
+  }, watch);
+  try {
+    await c.send('WebMCP.enable');
+    await page.goto(base + '/two');
+    assert.deepEqual(await run(false), [0, undefined, 'block']);
+    assert.deepEqual(await run(true), [18002, 'lang', 'block']);
+    // What a script replaces can be freed before the script ends.
+    assert.equal(await page.evaluate(() => {
+      const p = document.createElement('p'), text = 'x'.repeat(1 << 14);
+      document.body.append(p);
+      for (let i = 0; i < 40000; i++) p.textContent = i + text;
+      return p.textContent.length;
+    }), (1 << 14) + 5);
+  } finally { await c.detach(); }
+};
 // The WPT port controls require a PAC proxy. Exercise a real local echo
 // and a prohibited destination in both globals with no proxy installed.
 T.socketPorts = async ({page}) => {
