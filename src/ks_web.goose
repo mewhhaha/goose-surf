@@ -1285,11 +1285,11 @@ fn can_append(es: Es&, parent: i64, child: i64) -> bool {
         while n >= 0 {
             if es.nodes[n].kind == NK_ELEMENT {
                 let tag = es.nodes[n].name;
-                if es.nodes[n].ns != 0 || (es.nodes[n].state & (NS_CHECKED as u16)) != 0 || permission_control(tag) || tag == A_SCRIPT || tag == A_STYLE || tag == A_LINK ||
+                if es.nodes[n].ns != 0 || nd_shadow(es, n) >= 0 || (es.nodes[n].state & (NS_CHECKED as u16)) != 0 || permission_control(tag) || tag == A_SCRIPT || tag == A_STYLE || tag == A_LINK ||
                     tag == A_IMG || tag == A_IFRAME || tag == A_FRAME || tag == A_OBJECT || tag == A_EMBED || tag == A_META ||
                     tag == A_DETAILS && attr_has(es, n, A_OPEN) && attr_has(es, n, A_NAME_ATTR) || attr_has(es, n, es.hp_autofocus) ||
                     // The prelude hides nonces.
-                    es.realms[es.realm].attr_guard && attrs_guarded(es, n) { return false; }
+                    es.realms[node_realm(es, parent)].attr_guard && attrs_guarded(es, n) { return false; }
             }
             n = node_next(es, n, child);
         }

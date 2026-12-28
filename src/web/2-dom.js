@@ -122,12 +122,15 @@ const mayInsert = (parent, node, child, replacing) => {
 const inEdit = node => $.contains(treeState.editLog.host, node) ||
   (treeState.editLog.removed.size && treeState.editLog.removed.has($.root(node)));
 // Insert with DOM semantics: adoption, fragments, records and insertion steps.
-const simpleTree = () => !treeState.editLog && !K.shadows && !K.docs && !K.realms && !K.scoped &&
-  !ranges.length && !iterators.length && !customs.size;
+const plainTree = () => !treeState.editLog && !K.shadows && !K.scoped && !ranges.length && !iterators.length && !customs.size;
+const simpleTree = () => plainTree() && !K.docs && !K.realms;
+// With other documents around, are both of this window's own, and has nothing
+// come from another one that could have brought shadow trees or custom elements?
+const bothHere = (a, b) => !K.docs && !K.realms || !treeState.adopted && docOf(a) === document && docOf(b) === document;
 // Can an observer hear of children that come to this node?
 const childrenWatched = node => observers.length > 0 && ((watches.flags & 16) !== 0 || $.connected(node));
 const simpleAppend = (parent, node) => {
-  if (!simpleTree() || $.name(node) === 'audio' || $.name(node) === 'video') return false;
+  if (!plainTree() || $.name(node) === 'audio' || $.name(node) === 'video' || !bothHere(parent, node)) return false;
   const watched = childrenWatched(parent);
   // A fragment has a record of its own, before it is empty.
   if (watched && $.kind(node) === 11) return false;
@@ -171,6 +174,7 @@ const insertInto = (parent, node, before, quiet, moving = false) => {
   for (const c of list) rawInsert(parent, c, before);
   if (observers.length && !quiet) record('childList', parent, { added: list, prev, next: before });
   if (K.shadows) slotsAfterInsert(parent, list);
+  if (from && from !== docOf(parent)) treeState.adopted = true;
   if (from && from !== docOf(parent)) for (const c of list) {
     clearForeignSheets(c,docOf(parent));
     if (!keepRegistries) adoptRegistries(c, docOf(parent));
