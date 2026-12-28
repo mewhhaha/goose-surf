@@ -1,6 +1,6 @@
 // Text put into an editor at once must end up as if it had been typed, and
-// must not cost more for every character before it.
-// KS_HOST names a native host; without it the Node host runs.
+// neither that nor the text of a long range may cost more for every character
+// or node before it. KS_HOST names a native host; without it the Node host runs.
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
@@ -83,6 +83,51 @@ try {
   });
   assert.ok(changes < 50, `${changes} changes for one long text`);
   console.log('ok a long text takes few changes');
+
+  // Every pair of points in a small tree, against a walk that asks for each
+  // text where it is.
+  const ranges = await page.evaluate(() => {
+    document.body.innerHTML = '<p>ab<b>c</b></p><!--n--><p></p>d<div><i></i><span>e<br>fg</span> </div><hr>';
+    const points = [];
+    const collect = n => {
+      for (let i = 0; i <= (n.data ?? n.childNodes).length; i++) points.push([n, i]);
+      n.childNodes.forEach(collect);
+    };
+    collect(document.body);
+    const wrong = [], range = document.createRange();
+    for (const start of points) for (const end of points) {
+      range.setStart(...start);
+      range.setEnd(...start);
+      if (range.comparePoint(...end) < 0) continue;
+      range.setEnd(...end);
+      const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+      let want = '';
+      while (walk.nextNode()) {
+        const n = walk.currentNode;
+        for (let i = 0; i < n.length; i++) if (range.isPointInRange(n, i) && range.isPointInRange(n, i + 1)) want += n.data[i];
+      }
+      const got = [range.toString(), range.cloneContents().textContent];
+      // Only the elements that hold an end or lie between the two are copied.
+      const parts = [...document.body.querySelectorAll('*')].filter(e => range.commonAncestorContainer !== e
+        && range.commonAncestorContainer.contains(e) && range.intersectsNode(e)
+        && (e.contains(start[0]) || e.contains(end[0]) || range.comparePoint(e.parentNode, [].indexOf.call(e.parentNode.childNodes, e)) === 0));
+      if (got[0] !== want || got[1] !== want || range.cloneContents().querySelectorAll('*').length !== parts.length)
+        wrong.push([start[0].nodeName, start[1], end[0].nodeName, end[1], want, ...got, parts.length]);
+    }
+    return wrong;
+  });
+  assert.deepEqual(ranges, []);
+  console.log('ok text and copy of every range in a tree');
+
+  // This took over a minute while every node was compared with the end.
+  const long = page.evaluate(() => {
+    document.body.innerHTML = '<p>row <b>x</b></p>'.repeat(8000);
+    getSelection().selectAllChildren(document.body);
+    const range = getSelection().getRangeAt(0);
+    return [range.toString().length, getSelection().toString().length > 40000, range.cloneContents().childNodes.length];
+  });
+  assert.deepEqual(await Promise.race([long, delay(20000, 'too slow', {ref: false})]), [40000, true, 8000]);
+  console.log('ok the text of a long range');
 } finally {
   host.kill();
   await Promise.race([exited, delay(2000)]);
