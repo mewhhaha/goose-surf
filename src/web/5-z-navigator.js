@@ -104,7 +104,6 @@ class Permissions {
 tag(Permissions, 'Permissions');
 
 // -- the clipboard
-const clipboardItems = [];
 class ClipboardItem {
   constructor(items, options) {
     if (items === null || typeof items !== 'object') throw new TypeError("Failed to construct 'ClipboardItem': The provided value is not of type '(record<DOMString, (Blob or DOMString or Promise<Blob or DOMString>)>)'.");
@@ -124,16 +123,14 @@ class ClipboardItem {
 tag(ClipboardItem, 'ClipboardItem');
 class Clipboard extends EventTarget {
   constructor() { illegal(); }
-  readText() { navOwn(this, Clipboard); return Promise.resolve(K.clip || ''); }
-  writeText(t) { navOwn(this, Clipboard); if (arguments.length < 1) return Promise.reject(new TypeError("Failed to execute 'writeText' on 'Clipboard': 1 argument required, but only 0 present.")); K.clip = str(t); clipboardItems.length = 0; return Promise.resolve(); }
-  read() { navOwn(this, Clipboard); return Promise.resolve(clipboardItems.length ? [...clipboardItems] : K.clip ? [new ClipboardItem({ 'text/plain': new Blob([K.clip], { type: 'text/plain' }) })] : []); }
+  readText() { navOwn(this, Clipboard); return Promise.resolve(K.clipText()); }
+  writeText(t) { navOwn(this, Clipboard); if (arguments.length < 1) return Promise.reject(new TypeError("Failed to execute 'writeText' on 'Clipboard': 1 argument required, but only 0 present.")); K.copied([['text/plain', str(t)]]); return Promise.resolve(); }
+  read() { navOwn(this, Clipboard); return Promise.resolve(K.clipItems ? [...K.clipItems] : K.clip.length ? [new ClipboardItem(Object.fromEntries(K.clip.map(([type, text]) => [type, new Blob([text], { type })])))] : []); }
   write(items) {
     navOwn(this, Clipboard);
     const list = [...items];
-    return Promise.all(list.map(i => (i.types.includes('text/plain') ? i.getType('text/plain').then(b => b.text()) : null))).then(texts => {
-      clipboardItems.length = 0; clipboardItems.push(...list);
-      const t = texts.find(x => x != null); if (t != null) K.clip = t;
-    });
+    const texts = list.flatMap(i => ['text/plain', 'text/html'].filter(t => i.types.includes(t)).map(t => i.getType(t).then(b => b.text()).then(x => [t, x])));
+    return Promise.all(texts).then(pairs => { K.copied(pairs); K.clipItems = list; });
   }
 }
 tag(Clipboard, 'Clipboard');

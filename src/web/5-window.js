@@ -190,7 +190,7 @@ class Navigator {
   get appName() { return 'Netscape'; }
   get appCodeName() { return 'Mozilla'; }
   get doNotTrack() { return null; }
-  get clipboard() { return { writeText(t) { K.clip = str(t); return Promise.resolve(); }, readText() { return Promise.resolve(K.clip || ''); } }; }
+  get clipboard() { return { writeText(t) { K.copied([['text/plain', str(t)]]); return Promise.resolve(); }, readText() { return Promise.resolve(K.clipText()); } }; }
   get permissions() { return { query() { return Promise.resolve({ state: 'prompt', addEventListener() {} }); } }; }
   sendBeacon(u, b) { const url = resolveURL(usv(str(u))); if (!url || !/^https?$/.test(url.scheme)) throw new TypeError("Failed to execute 'sendBeacon' on 'Navigator': Beacons are only supported over HTTP(S)."); fetchAs('beacon', hrefOf(url), { method: 'POST', body: b, credentials: 'include', keepalive: true, ...(plainBeacon(b) ? { mode: 'no-cors' } : {}) }).catch(() => {}); return true; }
   vibrate() { return false; }
