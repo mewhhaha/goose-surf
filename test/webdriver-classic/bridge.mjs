@@ -89,14 +89,68 @@ async function newSession(browser, origin, caps) {
       }
     });
     await cdp.send('Fetch.enable');
-    return { sessionId: randomUUID(), context, page, cdp, limits: caps.timeouts };
+    const elements = new Map();
+    await cdp.send('Page.enable');
+    cdp.on('Page.frameNavigated', ({ frame }) => {
+      if (!frame.parentId) elements.clear();
+    });
+    return { sessionId: randomUUID(), context, page, cdp, elements, limits: caps.timeouts };
   } catch (error) {
     await context?.close();
     throw new CommandError(500, 'session not created', error.message);
   }
 }
 
-async function command(session, method, name, body, origin) {
+// Hold the actual element for the life of this document. Resolving the CSS
+// selector again could silently switch to a replacement with the same id.
+const elementKey = 'element-6066-11e4-a52e-4f735466cecf';
+
+async function find({ cdp, elements, limits }, { using, value }, all) {
+  requireArgument(using === 'css selector' && typeof value === 'string', 'Expected a CSS selector');
+  if (limits.implicit !== 0) throw new CommandError(500, 'unsupported operation', 'Only immediate lookup is supported');
+  const { root } = await cdp.send('DOM.getDocument', { depth: 0 });
+  let matches;
+  try {
+    matches = await cdp.send('DOM.querySelectorAll', { nodeId: root.nodeId, selector: value });
+  } catch (error) {
+    if (!error.message.includes('DOM Error while querying')) throw error;
+    throw new CommandError(400, 'invalid selector', 'Invalid CSS selector');
+  }
+  const refs = [];
+  const known = new Map();
+  for (const [id, entry] of elements) known.set(entry.backendNodeId, id);
+  for (const nodeId of matches.nodeIds) {
+    const { node } = await cdp.send('DOM.describeNode', { nodeId, depth: 0 });
+    let id = known.get(node.backendNodeId);
+    if (!id) {
+      const { object } = await cdp.send('DOM.resolveNode', { nodeId });
+      id = randomUUID();
+      elements.set(id, { objectId: object.objectId, backendNodeId: node.backendNodeId });
+    }
+    const ref = { [elementKey]: id };
+    if (!all) return ref;
+    refs.push(ref);
+  }
+  if (!all) throw new CommandError(404, 'no such element', 'No match');
+  return refs;
+}
+
+async function computed({ cdp, elements }, id, name) {
+  const entry = elements.get(id);
+  if (!entry) throw new CommandError(404, 'no such element', 'Unknown element in this document');
+  const { objectId } = entry;
+  const { result } = await cdp.send('Runtime.callFunctionOn', {
+    objectId, functionDeclaration: 'function() { return this.isConnected && this.ownerDocument === document; }',
+  });
+  if (result.value !== true) throw new CommandError(404, 'stale element reference', 'Element detached');
+  const { nodes } = await cdp.send('Accessibility.getPartialAXTree', { objectId, fetchRelatives: false });
+  const node = nodes.find(n => n.backendDOMNodeId === entry.backendNodeId);
+  if (!node || node.ignored) throw new CommandError(500, 'unsupported operation', 'Expected an exposed node');
+  if (name === 'computedrole') return node.role.value;
+  return node.name?.value ?? '';
+}
+
+async function command(session, method, name, body, origin, elementId) {
   const { page, cdp, limits } = session;
   if (name === 'timeouts') {
     if (method === 'GET') return limits;
@@ -104,6 +158,8 @@ async function command(session, method, name, body, origin) {
     return null;
   }
   if (page.isClosed()) throw new CommandError(404, 'no such window', 'The tab is closed');
+  if (name === 'element' || name === 'elements') return find(session, body, name === 'elements');
+  if (elementId) return computed(session, elementId, name);
   if (name === 'title') return page.title();
   if (method === 'GET') {
     const { frameTree: { frame } } = await cdp.send('Page.getFrameTree');
@@ -146,6 +202,7 @@ async function parameters(request) {
 }
 
 const methods = {
+  element: ['POST'], elements: ['POST'], computedrole: ['GET'], computedlabel: ['GET'],
   status: ['GET'], session: ['POST'], delete: ['DELETE'], timeouts: ['GET', 'POST'],
   url: ['GET', 'POST'], title: ['GET'], back: ['POST'], forward: ['POST'], refresh: ['POST'],
 };
@@ -164,11 +221,11 @@ export async function startClassic(browser, origin) {
     requireArgument(headers.origin === undefined && headers.host === '127.0.0.1:' + server.address().port,
       'Local test clients only');
     const path = request.url.split('?')[0];
-    const match = /^\/session\/([^/]+)(?:\/(timeouts|url|title|back|forward|refresh))?$/.exec(path);
+    const match = /^\/session\/([^/]+)(?:\/(timeouts|url|title|back|forward|refresh|elements?)|\/element\/([^/]+)\/(computedrole|computedlabel))?$/.exec(path);
     let name;
     if (path === '/status') name = 'status';
     else if (path === '/session') name = 'session';
-    else if (match) name = match[2] ?? 'delete';
+    else if (match) name = match[2] ?? match[4] ?? 'delete';
     else throw new CommandError(404, 'unknown command', 'No matching path');
     if (!methods[name].includes(method)) throw new CommandError(405, 'unknown method', 'Wrong HTTP method');
     if (match && match[1] !== session?.sessionId) {
@@ -187,7 +244,7 @@ export async function startClassic(browser, origin) {
       await dispose();
       return null;
     }
-    return command(session, method, name, body, origin);
+    return command(session, method, name, body, origin, match[3]);
   }
 
   // Serialize session creation, navigation and deletion across HTTP connections.
