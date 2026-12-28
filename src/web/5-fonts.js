@@ -28,9 +28,9 @@ const parseFont = text => {
     if (/^\d/.test(w)) { if (+w < 1 || +w > 1000) return null; f.weight = +w; } else if (w === 'bold' || w === 'bolder') f.weight = 700; else if (w === 'lighter') f.weight = 100; else if (w === 'small-caps') f.caps = w; else if (/^(italic|oblique)/.test(w)) f.style = w; else if (w !== 'normal') f.stretch = w;
     t = t.slice(m[0].length);
   }
-  m = /^(?:((?:x?x-)?small|medium|(?:x?x?x-)?large|smaller|larger)|(\+?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)(px|pt|pc|in|cm|mm|q|r?em|r?ex|r?ch|r?ic|r?cap|r?lh|v[whib]|vmin|vmax|[sld]v[whib]|%))(?:\s*\/\s*([^\s,]+))?\s+([^]+)$/i.exec(t);
+  m = /^(?:((?:x?x-)?small|medium|(?:x?x?x-)?large|smaller|larger|math)|(\+?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)(px|pt|pc|in|cm|mm|q|r?em|r?ex|r?ch|r?ic|r?cap|r?lh|v[whib]|vmin|vmax|[sld]v[whib]|%))(?:\s*\/\s*([^\s,]+))?\s+([^]+)$/i.exec(t);
   if (!m) return null;
-  f.size = m[1] ? (FONT_SIZES[lc(m[1])] ? [FONT_SIZES[lc(m[1])], 'px'] : [lc(m[1]) === 'larger' ? 1.2 : 1 / 1.2, 'em']) : [+m[2], lc(m[3])];
+  f.size = m[1] ? (lc(m[1]) === 'math' ? [1, 'math'] : FONT_SIZES[lc(m[1])] ? [FONT_SIZES[lc(m[1])], 'px'] : [lc(m[1]) === 'larger' ? 1.2 : 1 / 1.2, 'em']) : [+m[2], lc(m[3])];
   if (m[4]) f.line = m[4];
   const parts = typeof CSSV !== 'undefined' ? CSSV.splitComma(CSSV.tokenize(m[5])) : commas(m[5]).map(s => [{ t: 'raw', v: s }]);
   if (!parts.length) return null;

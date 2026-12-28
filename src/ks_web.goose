@@ -520,6 +520,7 @@ fn native_bytes_install(es: Es&, o: i64) {
     web_fn(es, o, "putPixels", 1536);
     web_fn(es, o, "encodeImage", 1537);
     web_fn(es, o, "copyBitmap", 1538);
+    web_fn(es, o, "filterBitmap", 1714); web_fn(es, o, "drawingBitmap", 1715);
     web_fn(es, o, "triangles", 1589);
     web_fn(es, o, "graphics", 1610);
     web_fn(es, o, "colorName", 1523);
@@ -1668,7 +1669,7 @@ fn native_text_inputs(es: Es&, id: i64, ab: i64, argc: i64) {
         1477 => { return; }, // gc_text traces each active animation overlay
         1585, 1603, 1710 => { return; }, // asciiLower, hasName, cssSeek only read the input
         1462, 1463, 1474, 1531, 1594, 1595, 1597, 1598 => { return; }, // UTF-8 conversion, image decode, draw
-        1711 => { return; }, // where a function was written
+        1711, 1714, 1715 => { return; }, // where a function was written, filters on a bitmap, a drawing on one
         _ => {},
     }
     // The node accessors take an opaque node wrapper first.
@@ -2136,12 +2137,13 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
     if id == 1638 {
         let n = node_of(es, a0);
         let mask = arg(es, ab, argc, 1).n as! i64;
+        let was = if n >= 0 { dict_or(es.forced_pseudo, n, 0) } else { 0 };
         if n >= 0 {
             if mask == 0 { es.forced_pseudo.remove(n); }
             else { es.forced_pseudo.insert(n, mask); }
             touch_document(es, n);
         }
-        return v_undef(), true;
+        return v_int(was), true;
     }
     if id == 1593 {
         // Only the prelude can attach a snapshot. The proxy already
@@ -2509,7 +2511,7 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         else if n >= 0 { let w = arg(es, ab, argc, 3); let h = arg(es, ab, argc, 4); es.cssi[i].how = 2; es.cssi[i].node = n; es.cssi[i].w = w.n; es.cssi[i].h = h.n; }
         return v_undef(), true;
     }
-    if (id >= 1530 && id < 1565) || id == 1589 || id == 1610 { return cv_native(es, id, ab, argc); }
+    if (id >= 1530 && id < 1565) || id == 1589 || id == 1610 || id == 1714 || id == 1715 { return cv_native(es, id, ab, argc); }
     if id >= 1507 && id < 1565 { return native_realm(es, id, a0, arg(es, ab, argc, 1), arg(es, ab, argc, 2)); }
     let a1 = arg(es, ab, argc, 1);
     let a2 = arg(es, ab, argc, 2);

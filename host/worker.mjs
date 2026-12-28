@@ -65,7 +65,7 @@ export class Worker {
     this.#engine.onexit = () => this.close();
     this.#engine.commit({
       url, html: '', ctx: CONTEXT, opts: { mediaCluster: this.mediaCluster, hostIDB: !!this.#origin && this.#origin !== 'null', offline: page.network.offline, crossOriginIsolated: this.crossOriginIsolated, worker: { name, shared:!!shared, service:service?.registration }, userAgent: page.userAgent, origin: this.#origin },
-      metrics: {}, media: {}, bindings: [], scripts: [], worldScripts: [],
+      metrics: {}, media: {}, fontFamilies: page.fontFamilies, bindings: [], scripts: [], worldScripts: [],
     });
     if (!service && !shared) {
       page.browser.registerWorker(this);

@@ -527,8 +527,8 @@ recursive fn fx_part(es: Es&, e: i64, p: FxR, sub: Rect, w: i64, h: i64, frac: b
     if svg_is(es, e, "feDisplacementMap") {
         let from = fx_input(es, e, "in", n, lin);
         let mk = fx_which(es, e, "in2");
-        // which way the page's colours would go isn't told
-        if es.fxr[mk].hot { let at = fx_copy(es, from, n); return at; }
+        // which way the page's colours would go isn't told, nor those of another site
+        if es.fxr[mk].hot || es.flt.hot { let at = fx_copy(es, from, n); return at; }
         let map = fx_take(es, mk, n, lin);
         let scale = fx_num(es, e, "scale", 0.0);
         let cx = fx_channel(es, e, "xChannelSelector"); let cy = fx_channel(es, e, "yChannelSelector");

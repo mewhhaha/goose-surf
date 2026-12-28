@@ -1866,6 +1866,7 @@ const runImageUpdate = (n, force) => {
         $.natural(n, info.w, info.h);
       }
       info.pixels = image;
+      info.svg = svg; info.frag = frag; info.opaque = r.opaque;
       info.image = image ? image[0] : -1;
       if (image) $.showImage(n, image[0]); else if (svg) $.showImage(n, svg, frag);
       if (!info.w && !image && !svg) info.ok = false;
