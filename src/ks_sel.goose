@@ -181,6 +181,7 @@ fn sp_simple(es: Es&, kind: i64, a: i64, b: i64, c: i64, d: i64) {
     else if kind == SK_HAS { es.sx_has += 1; }
     else if kind == SK_PSEUDO && a == PS_ACTIVE { if es.ua_sheet >= 0 { es.uses_active = true; } }
     else if kind == SK_PSEUDO && a >= PS_MARK_CURRENT && a <= PS_MARK_AFTER { es.any_parts = true; }
+    else if kind == SK_PSEUDO && a == PS_DEFINED { es.asks_defined = true; }
     else if kind == SK_PSEUDO && a == PS_EMPTY { es.sx_struct += 1; es.sx_empty = true; }
     else if kind == SK_ATTR && a == A_STYLE { es.sx_style_attr = true; }
     es.ktmp.push(kind); es.ktmp.push(a); es.ktmp.push(b); es.ktmp.push(c); es.ktmp.push(d);
@@ -2016,7 +2017,7 @@ fn sel_pseudo(es: Es&, n: i64, id: i64, scope: i64) -> bool {
             let v = attr_get_ns0(es, n, A_ID);
             return v >= 0 && str_eq(es, v, t);
         },
-        PS_DEFINED => { return es.nodes[n].ns != 0 || !has_dash(es, nm) || es.protos.contains(nm); },
+        PS_DEFINED => { return es.nodes[n].ns != 0 || has_dash(es, nm) == ((es.nodes[n].state & NS_CUSTOM) != 0) || is_reserved_dash(es, nm); },
         PS_POPOVER => { return (es.nodes[n].state & 768) == 256; },
         PS_MODAL => { return (es.nodes[n].state & 512) != 0; },
         // Shown as a popover and modal at once, which nothing else can be.
@@ -2125,6 +2126,13 @@ fn sel_range(es: Es&, n: i64) -> i64 {
     let v, has = str_number(es, control_value(es, n));
     if has && ((has_lo && v < lo) || (has_hi && v > hi)) { return 2; }
     return 1;
+}
+// Names with a dash that no custom element can have.
+fn is_reserved_dash(es: const Es&, id: i64) -> bool {
+    for t in ["annotation-xml", "color-profile", "font-face", "font-face-src", "font-face-uri", "font-face-format", "font-face-name", "missing-glyph"] {
+        if str_eq_ascii(es, id, t) { return true; }
+    }
+    return false;
 }
 fn has_dash(es: const Es&, id: i64) -> bool { for c in str_units(es, id) { if c == '-' { return true; } } return false; }
 // Extract a single pragma/header Content-Language tag (HTML §4.2.5.3).

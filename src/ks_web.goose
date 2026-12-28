@@ -523,7 +523,7 @@ fn native_bytes_install(es: Es&, o: i64) {
     web_fn(es, o, "copyBitmap", 1538);
     web_fn(es, o, "filterBitmap", 1714); web_fn(es, o, "drawingBitmap", 1715);
     web_fn(es, o, "drawnList", 1716); web_fn(es, o, "drawnBox", 1717); web_fn(es, o, "drawnPaint", 1718); web_fn(es, o, "drawnPlace", 1719);
-    web_fn(es, o, "drawsContent", 1720); web_fn(es, o, "pagePaint", 1721); web_fn(es, o, "pageLive", 1722); web_fn(es, o, "freshHighlights", 1723); web_fn(es, o, "useHit", 1724); web_fn(es, o, "usesTold", 1725); web_fn(es, o, "pageGet", 1726); web_fn(es, o, "pageCall", 1727);
+    web_fn(es, o, "drawsContent", 1720); web_fn(es, o, "pagePaint", 1721); web_fn(es, o, "pageLive", 1722); web_fn(es, o, "freshHighlights", 1723); web_fn(es, o, "useHit", 1724); web_fn(es, o, "usesTold", 1725); web_fn(es, o, "pageGet", 1726); web_fn(es, o, "pageCall", 1727); web_fn(es, o, "noRegistry", 1728); web_fn(es, o, "isName", 1729);
     web_fn(es, o, "triangles", 1589);
     web_fn(es, o, "graphics", 1610);
     web_fn(es, o, "colorName", 1523);
@@ -1673,7 +1673,7 @@ fn native_text_inputs(es: Es&, id: i64, ab: i64, argc: i64) {
         1477 => { return; }, // gc_text traces each active animation overlay
         1585, 1603, 1710 => { return; }, // asciiLower, hasName, cssSeek only read the input
         1462, 1463, 1474, 1531, 1594, 1595, 1597, 1598 => { return; }, // UTF-8 conversion, image decode, draw
-        1711, 1714, 1715, 1716, 1717, 1718, 1719, 1720, 1721, 1722, 1723, 1724, 1725, 1726, 1727 => { return; }, // where a function was written, filters on a bitmap, a drawing on one
+        1711, 1714, 1715, 1716, 1717, 1718, 1719, 1720, 1721, 1722, 1723, 1724, 1725, 1726, 1727, 1728, 1729 => { return; }, // where a function was written, filters on a bitmap, a drawing on one
         _ => {},
     }
     // The node accessors take an opaque node wrapper first.
@@ -2502,6 +2502,22 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
             c = if p >= 0 { p } else { nd_host(es, c) };
         }
         return v_obj(o), true;
+    }
+    // noRegistry(n, set): does this node have no custom element registry (2: for good)?
+    // Without a node: is there any such node?
+    if id == 1728 {
+        if argc == 0 { return v_bool(es.no_registries), true; }
+        let n = node_of(es, arg(es, ab, argc, 0));
+        if n < 0 { return v_int(0), true; }
+        if argc > 1 { nd_set_no_registry(es, n, arg(es, ab, argc, 1).n as! i64); }
+        return v_int(nd_no_registry(es, n)), true;
+    }
+    if id == 1729 { // isName(n, set): the `is` that this element was made with
+        let n = node_of(es, arg(es, ab, argc, 0));
+        if n < 0 { return v_null(), true; }
+        if argc > 1 { nd_set_is_name(es, n, arg(es, ab, argc, 1).r); }
+        let name = nd_is_name(es, n);
+        return if name < 0 { v_null() } else { v_str(name) }, true;
     }
     if id == 1727 { // pageCall(f, value, self): if f is a built-in, it looks things up as if the page had called it
         let was = es.page_view;
@@ -3559,9 +3575,6 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         es.gc_owned.push(RealmRoot { realm: realm_now(es), key: key, obj: a1.r });
         if es.protos.contains(key) { es.protos.update(key, a1.r) { it = a1.r; }; } else { es.protos.insert(key, a1.r); }
         proto_cache_gen += 1;
-        // Its elements are :defined now.
-        let name = key & 0xffffffffff;
-        if name < es.strs.len && has_dash(es, name) { es.sd_full = true; es.dom_ver += 1; }
         return v_undef(), true;
     }
     if id == 1401 {
@@ -3809,7 +3822,9 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         },
         1433 => { return v_int(es.nodes[n].state), true; },
         1434 => {
+            let was = es.nodes[n].state;
             es.nodes[n].state = a1.n as! u16;
+            if es.asks_defined && ((was ^ es.nodes[n].state) & (NS_CUSTOM as u16)) != 0 { es.sd_full = true; es.dom_ver += 1; }
             if (es.nodes[n].state & (NS_XML_DOC as u16)) != 0 { es.has_xml_docs = true; }
             touch_document(es, n);
             return v_undef(), true;

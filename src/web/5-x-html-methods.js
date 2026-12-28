@@ -16,6 +16,7 @@ const openMarkup = (target, before, ctx, config, runs, live) => {
     config, rules, implied: rules ? rules.length : 0, places: new Map(),
     // The definitions of a registry that isn't the page's own are for later.
     defined: registry === defaultRegistry && customs.size > 0, scoped: registry && registry !== defaultRegistry ? registry : null,
+    before: registry && registry !== defaultRegistry ? new Set($.query(target, '*', true)) : null, // what the page had there
     text: '', later: [], more: true, final: false, over: false, cr: false, busy: false, gone: false,
     constructing: false, shadows: new Set(), wait: null, deferred: [], sheets: () => false, go: null, closing: null, styles: new Set(),
   };
@@ -34,7 +35,7 @@ const judgeMarkup = (st, tag) => {
 const settleMarkup = st => {
   let seen = $.seen();
   if (st.scoped) {
-    for (const n of $.query(st.target, '*', true)) if (n[CE_REG] === undefined && registryFor(n) !== st.scoped) setRegistry(n, st.scoped);
+    for (const n of $.query(st.target, '*', true)) if (!st.before.has(n) && !n[CE_REG] && !$.noRegistry(n)) setRegistry(n, st.scoped);
     for (const n of seen) if (n[UP] === undefined && $.contains(st.target, n) && st.scoped[CE_DATA].defs.has(customName(n))) upgrade(n, $.connected(n), st.scoped);
   }
   // A style element counts once all of it is there.
@@ -104,14 +105,13 @@ const feedMarkup = st => {
 // Parses markup in one go, into a fragment that is put in the page later.
 const markupInto = (f, ctx, html, config, runs, target = ctx) => {
   const st = openMarkup(f, null, ctx, config, runs, false), d = docOf(ctx);
+  const registry = !isTemplate(target) && ($.kind(target) === 1 || isRoot(target)) && mixedRegistries() ? registryFor(target) : undefined;
+  if (registry !== undefined) registryBefore(f, registry, d);
   st.text = html;
   st.final = true;
   feedMarkup(st);
   K.showChoices(f);
-  if (K.scoped) {
-    const registry = registryFor(target);
-    if (registry !== d.customElementRegistry) for (const n of $.query(f, '*', true)) setRegistry(n, registry);
-  }
+  if (registry) registryAfter(f, registry, d);
   return f;
 };
 const markupFragment = (target, html, options, safe) => {
@@ -153,8 +153,7 @@ const putMarkup = (parent, before, html, options, safe) => {
 // the document.
 const upgradeMarkup = (parent, list) => {
   if ($.connected(parent) || docOf(parent) !== document) return;
-  const registry = registryFor(parent);
-  if (registry) for (const n of list) if ($.kind(n) === 1) upgradeTree(n, registry);
+  for (const n of list) if ($.kind(n) === 1) upgradeTree(n);
 };
 const streamMarkup = (target, before, options, safe, what, replace = null) => {
   const ctx = $.kind(target) === 1 ? target : hostElement(target);

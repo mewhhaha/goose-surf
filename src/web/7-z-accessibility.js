@@ -2,7 +2,8 @@
 // Rebuild on demand so script changes to text, labels and form state are visible.
 const readAccessibility = ({method, frameId, base, offset, target, depth, role, accessibleName, fetchRelatives, rootOnly}) => {
   const clean = s => (s || '').replace(/\s+/g, ' ').trim();
-  const attr = (n, k) => $.attr(n, k);
+  const internal = (n, k) => n[ATTACHED_INTERNALS]?.[INTERNALS_TARGET].aria[k] ?? null;
+  const attr = (n, k) => $.attr(n, k) ?? internal(n, k);
   const hidden = n => attr(n, 'aria-hidden') === 'true' || attr(n, 'inert') !== null ||
     $.style(n, 'display') === 'none' || $.style(n, 'visibility') === 'hidden';
   const children = n => {
@@ -32,7 +33,7 @@ const readAccessibility = ({method, frameId, base, offset, target, depth, role, 
       generated(n, 'before') + children(n).map(c => text(c, referenced)).join(' ') + generated(n, 'after');
   };
   const refs = (n, key) => {
-    const targets = ariaTargets(n, key);
+    const targets = ariaTargets(n, key) || internal(n, key);
     return targets ? clean(targets.map(e => text(e, true)).join(' ')) : '';
   };
   const tags = {html:'none', body:'none', main:'main', nav:'navigation', aside:'complementary',
@@ -43,7 +44,7 @@ const readAccessibility = ({method, frameId, base, offset, target, depth, role, 
   const svgTitle = n => children(n).find(e => $.kind(e) === 1 && $.name(e) === 'title');
   const roleOf = (n, tag) => {
     const explicit = clean(attr(n, 'role')).split(' ')[0];
-    if (explicit) return explicit === 'presentation' ? 'none' : explicit;
+    if (explicit) return {__proto__:null, presentation:'none', img:'image', directory:'list'}[explicit] || explicit;
     const own = ownRole(n, tag);
     // A focus group gives its element and its items a role if they have none.
     if (own === 'generic') { const made = groupMade(n); if (made && made !== NO_GROUP) return made.role; }

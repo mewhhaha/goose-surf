@@ -1330,6 +1330,8 @@ recursive fn node_clone(es: Es&, n: i64, deep: bool) -> i64 {
     es.nodes[id].data = src.data;
     nd_set_value(es, id, nd_value(es, n));
     es.nodes[id].state = src.state & 255;
+    if src.kind == NK_ELEMENT && nd_is_name(es, n) >= 0 { nd_set_is_name(es, id, nd_is_name(es, n)); }
+    if es.no_registries { nd_set_no_registry(es, id, nd_no_registry(es, n)); }
     var a: i64 = src.attr;
     while a >= 0 {
         attr_set(es, id, es.attrs[a].name, es.attrs[a].val);
@@ -1408,6 +1410,14 @@ fn units_attr_name(es: Es&, ns: i64, name: i64) {
     }
     for j in lo..s.len { es.units.push(es.units[s.start + j]); }
 }
+// Notes the `is` that an element was made with. It isn't :defined until there
+// is a definition for it.
+fn nd_set_is_name(es: Es&, n: i64, name: i64) {
+    let key = intern(es, name);
+    let at = nd_ext_at(es, n);
+    es.node_ext[at].is_name = key as i32;
+    if es.nodes[n].ns == 0 && !has_dash(es, es.nodes[n].name) { es.nodes[n].state = es.nodes[n].state | (NS_CUSTOM as u16); }
+}
 // Append the HTML of node n to the unit arena.
 recursive fn serialize_node(es: Es&, n: i64, scripting: bool) {
     let d = es.nodes[n];
@@ -1426,6 +1436,11 @@ recursive fn serialize_node(es: Es&, n: i64, scripting: bool) {
     if d.kind != NK_ELEMENT { serialize_children(es, n, scripting); return; }
     units_ascii(es, "<");
     units_add(es, d.name);
+    if nd_is_name(es, n) >= 0 && !attr_has(es, n, atom(es, "is")) {
+        units_ascii(es, " is=\"");
+        units_escaped(es, nd_is_name(es, n), true);
+        units_ascii(es, "\"");
+    }
     var a = d.attr;
     while a >= 0 {
         units_ascii(es, " ");

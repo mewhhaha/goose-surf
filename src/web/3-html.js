@@ -288,26 +288,29 @@ const namedChild = (d, t) => { const h = d.documentElement; if (!h || $.name(h) 
 const plainDoc = d => (d === G.document ? !K.mainXML : !isXML(d));
 const makeElement = (d, n, o, parsed = false) => {
   const explicit = o && typeof o === 'object' ? o.customElementRegistry : undefined;
-  if (explicit !== undefined) checkRegistry(explicit);
-  const registry = explicit === undefined ? d.customElementRegistry : explicit;
+  const is = o && typeof o === 'object' && o.is !== undefined ? str(o.is) : null;
+  if (explicit !== undefined) checkRegistry(explicit, d);
+  if (is !== null && explicit !== undefined) fail('NotSupportedError', "Failed to execute 'createElement' on 'Document': The custom element registry and \"is\" option can't be set at the same time.");
+  const own = globalRegistry(d), registry = explicit === undefined ? d[CE_REG] || own : explicit;
   const create = () => {
     const el = own2($.create(1,n), d);
-    if (explicit !== undefined) setRegistry(el, registry);
+    if (registry !== own) setRegistry(el, registry);
     return el;
   };
   if (registry?.[CE_DATA].defs.size) {
-    const is = n.includes('-') ? null : o && typeof o === 'object' && o.is !== undefined ? str(o.is) : typeof o === 'string' ? o : null;
-    const def = registry[CE_DATA].defs.get(is || n);
+    const def = registry[CE_DATA].defs.get(n.includes('-') ? n : is || n);
     if (def && def.tag === n) {
-      if (is) { const e = create(); $.setAttr(e, 'is', is); upgrade(e, false, registry); return e; }
+      if (def.is) { const e = create(); $.isName(e, is); upgrade(e, false, registry); return e; }
       try {
-        const e = new def.ctor();
+        const e = construct(def);
+        if (is !== null) $.isName(e, is);
         if (parsed) $.checkpoint();
         if (!$.isNode(e) || $.kind(e) !== 1 || !(e instanceof HTMLElement)) throw new TypeError('The result must implement HTMLElement interface');
         for (const why of [$.attrNames(e).length && 'attributes', $.first(e) && 'children', $.parent(e) && 'a parent']) {
           if (why) fail('NotSupportedError', `Failed to execute 'createElement' on 'Document': The result must not have ${why}`);
         }
         if ($.name(e) !== n) fail('NotSupportedError', 'The result must have the same localName');
+        if (docOf(e) !== d && docOf(e) !== def.home) fail('NotSupportedError', 'The result must be in the same document');
         return own2(e, d);
       } catch (x) {
         def.report(x);
@@ -316,15 +319,20 @@ const makeElement = (d, n, o, parsed = false) => {
         return Object.setPrototypeOf(e, G.HTMLUnknownElement.prototype);
       }
     }
-    const e = create();
-    if (is) $.setAttr(e, 'is', is);
-    return e;
   }
   const e = create();
-  if (o && typeof o === 'object' && o.is !== undefined) hide(e, IS, str(o.is));
+  if (is !== null) $.isName(e, is);
   return e;
 };
-const IS = $.symbol('is');
+// An element that no definition is for: SVG and others.
+const plainElement = (d, n, ns, o) => {
+  const e = own2($.create(1, n, ns), d), explicit = o && typeof o === 'object' ? o.customElementRegistry : undefined;
+  if (explicit !== undefined) checkRegistry(explicit, d);
+  const registry = explicit === undefined ? documentRegistry(d) : explicit;
+  if (registry !== globalRegistry(d)) setRegistry(e, registry);
+  if (o && typeof o === 'object' && o.is !== undefined) $.isName(e, str(o.is));
+  return e;
+};
 const XMLNAME = /^[:A-Z_a-z\xc0-\xd6\xd8-\xf6\xf8-˿Ͱ-ͽͿ-῿‌-‍⁰-↏Ⰰ-⿯、-퟿豈-﷏ﷰ-�\u{10000}-\u{effff}][\-.0-9\xb7\u0300-\u036f\u203f-\u2040:A-Z_a-z\xc0-\xd6\xd8-\xf6\xf8-˿Ͱ-ͽͿ-῿‌-‍⁰-↏Ⰰ-⿯、-퟿豈-﷏ﷰ-�\u{10000}-\u{effff}]*$/u;
 const CARET_POSITION = $.symbol('caret position');
 const caretData = position => {
@@ -356,7 +364,7 @@ const implementationDocument = impl => {
 };
 class Document extends Node {
   get [LEFT_DOC]() { return K.left && !docInfo(this); }
-  get customElementRegistry() { return this === G.document ? defaultRegistry : this[CE_REG] || null; }
+  get customElementRegistry() { return documentRegistry(this); }
   caretRangeFromPoint(x = 0, y = 0) {
     if (!$.isNode(this) || $.kind(this) !== 9) illegal();
     const at = this.caretPositionFromPoint(x, y);
@@ -429,14 +437,14 @@ class Document extends Node {
     if (!/^[a-z][a-z0-9-]*$/.test(n)) { if (!okElementName(n)) badChar(`Failed to execute 'createElement' on 'Document': The tag name provided ('${n}') is not a valid name.`); }
     if (plainDoc(this)) return makeElement(this, lc(n), o);
     const html = this.contentType === 'application/xhtml+xml';
-    return html ? makeElement(this, n, o) : own2($.create(1, n, 3), this);
+    return html ? makeElement(this, n, o) : plainElement(this, n, 3, o);
   }
   createElementNS(ns, n, o = undefined) {
     const w = documentRealm(this); if (w) return w.Document.prototype.createElementNS.apply(this, arguments);
     need(2, arguments, "'createElementNS' on 'Document'");
     const [uri, prefix, local] = extract(ns, n, true);
     const k = nsIndex(uri);
-    const e = k === 0 ? makeElement(this, local, o) : own2($.create(1, local, k), this);
+    const e = k === 0 ? makeElement(this, local, o) : plainElement(this, local, k, o);
     if (prefix !== null) { treeState.prefixes = domWatch[6] = true; hide(e, PREFIX, prefix); }
     return e;
   }
@@ -445,8 +453,8 @@ class Document extends Node {
   createCDATASection(d) { const w = documentRealm(this); if (w) return w.Document.prototype.createCDATASection.apply(this, arguments); need(1, arguments, "'createCDATASection' on 'Document'"); if (!isXML(this)) fail('NotSupportedError', "Failed to execute 'createCDATASection' on 'Document': This operation is not supported for HTML documents."); d = str(d); if (d.includes(']]>')) badChar("Failed to execute 'createCDATASection' on 'Document': String cannot contain ']]>' since that is the end delimiter of a CData section."); const t = own2($.create(4, '#cdata-section'), this); $.setData(t, d); return t; }
   createComment(d) { const w = documentRealm(this); if (w) return w.Document.prototype.createComment.apply(this, arguments); need(1, arguments, "'createComment' on 'Document'"); const t = own2($.create(8), this); $.setData(t, str(d)); return t; }
   createProcessingInstruction(t, d) { const w = documentRealm(this); if (w) return w.Document.prototype.createProcessingInstruction.apply(this, arguments); need(2, arguments, "'createProcessingInstruction' on 'Document'"); t = str(t); d = str(d); if (!XMLNAME.test(t)) badChar(`Failed to execute 'createProcessingInstruction' on 'Document': The target provided ('${t}') is not a valid name.`); if (d.includes('?>')) badChar(`Failed to execute 'createProcessingInstruction' on 'Document': The data provided ('${d}') contains '?>'.`); const n = own2($.create(7, t), this); $.setData(n, d); return n; }
-  importNode(n, deep = false) { checkDocumentReceiver(this); need(1, arguments, "'importNode' on 'Document'"); isNode(n, 'importNode'); if ($.kind(n) === 9 || isRoot(n)) fail('NotSupportedError', "Failed to execute 'importNode' on 'Document': The node provided is a document, which may not be imported."); return cloneNode(n, typeof deep === 'object' && deep ? !deep.selfOnly : !!deep, this); }
-  adoptNode(n) { checkDocumentReceiver(this); need(1, arguments, "'adoptNode' on 'Document'"); isNode(n, 'adoptNode'); if ($.kind(n) === 9) fail('NotSupportedError', "Failed to execute 'adoptNode' on 'Document': The node provided is of type '#document', which may not be adopted."); if (isRoot(n)) hierarchy('The node provided is a shadow root, which may not be adopted.'); const from = K.docs ? docOf(n) : this; if ($.kind(n) === 2 && n[AOWNER]) dropAttr(n[AOWNER], findAttrNS(n[AOWNER], n.namespaceURI, n.localName)); removeNode(n); clearForeignSheets(n,this); if (from !== this) { K.docs = domWatch[4] = true; hide(n, OWNER, this); if (isXML(from) !== isXML(this)) { markXML(n, this); for (const c of $.query(n, '*', true)) markXML(c, this); } if (customs.size) for (const e of customTree(n)) ceCallback(e, 'adoptedCallback', from, this); K.imagesAdopted(n); } return n; }
+  importNode(n, deep = false) { checkDocumentReceiver(this); need(1, arguments, "'importNode' on 'Document'"); isNode(n, 'importNode'); if ($.kind(n) === 9 || isRoot(n)) fail('NotSupportedError', "Failed to execute 'importNode' on 'Document': The node provided is a document, which may not be imported."); const options = deep && typeof deep === 'object' ? deep : null, registry = options?.customElementRegistry; if (registry === null) checkRegistry(undefined); if (registry !== undefined) checkRegistry(registry, this); return cloneNode(n, options ? !options.selfOnly : !!deep, this, registry || documentRegistry(this)); }
+  adoptNode(n) { checkDocumentReceiver(this); need(1, arguments, "'adoptNode' on 'Document'"); isNode(n, 'adoptNode'); if ($.kind(n) === 9) fail('NotSupportedError', "Failed to execute 'adoptNode' on 'Document': The node provided is of type '#document', which may not be adopted."); if (isRoot(n)) hierarchy('The node provided is a shadow root, which may not be adopted.'); const from = K.docs ? docOf(n) : this; if ($.kind(n) === 2 && n[AOWNER]) dropAttr(n[AOWNER], findAttrNS(n[AOWNER], n.namespaceURI, n.localName)); removeNode(n); clearForeignSheets(n,this); if (from !== this) { K.docs = domWatch[4] = true; hide(n, OWNER, this); adoptRegistries(n, this); if (isXML(from) !== isXML(this)) { markXML(n, this); for (const c of $.query(n, '*', true)) markXML(c, this); } if (watchCustom()) { const batch = []; for (const e of customTree(n)) ceQueue(batch, e, 'adoptedCallback', [from, this]); ceFlush(batch); } K.imagesAdopted(n); } return n; }
   createAttribute(n) { const w = documentRealm(this); if (w) return w.Document.prototype.createAttribute.apply(this, arguments); need(1, arguments, "'createAttribute' on 'Document'"); n = str(n); if (!okAttrName(n)) badChar(`Failed to execute 'createAttribute' on 'Document': The localName provided ('${n}') contains an invalid character.`); if (plainDoc(this)) n = lc(n); return newAttr(n, n, 0, '', this); }
   createAttributeNS(ns, n) { const w = documentRealm(this); if (w) return w.Document.prototype.createAttributeNS.apply(this, arguments); need(2, arguments, "'createAttributeNS' on 'Document'"); const [uri, , local] = extract(ns, n, false); return newAttr(str(n), local, attrNs(uri), '', this); }
   createEvent(t) { const w = documentRealm(this); if (w) return w.Document.prototype.createEvent.apply(this, arguments); need(1, arguments, "'createEvent' on 'Document'"); const C = CREATABLE[lc(t)]; if (!C || !Object.hasOwn(CREATABLE, lc(t)) || (lc(t) === 'touchevent' && !K.touchPoints)) fail('NotSupportedError', `Failed to execute 'createEvent' on 'Document': The provided event type ('${t}') is invalid.`); const e = C === TextEvent ? K.newTextEvent('') : new C(''); e[EV].ready = false; return e; }
@@ -1038,11 +1046,15 @@ class Range extends AbstractRange {
     need(1, arguments, "'createContextualFragment' on 'Range'");
     let c = this[R].sc;
     if ($.kind(c) !== 1) c = $.kind(c) === 9 || $.kind(c) === 11 ? null : $.parent(c);
-    if (!c || $.kind(c) !== 1 || ($.name(c) === 'html' && htmlNames(c))) c = own2($.create(1, 'body'), docOf(this[R].sc));
+    if (!c || $.kind(c) !== 1 || ($.name(c) === 'html' && htmlNames(c))) c = bodyFor(c || this[R].sc);
     h = K.typesNeeded ? K.compliant('TrustedHTML', h, 'Range createContextualFragment') : str(h);
     // A script without an end tag never runs.
     if (/<script/i.test(h) && !isXML(docOf(c))) return markupInto(fragmentIn(docOf(c)), c, h, null, true);
-    return fragmentFrom(c, h);
+    const f = fragmentFrom(c, h);
+    // The document of a template's content has no registry.
+    if (isTemplate(c) && globalRegistry(docOf(c))) for (const n of $.query(f, '*', true)) if (!$.noRegistry(n)) $.noRegistry(n, 1);
+    if (watchCustom()) upgradeTree(f);
+    return f;
   }
   getClientRects() { return rectList(rangeRects(this)); }
   getBoundingClientRect() {

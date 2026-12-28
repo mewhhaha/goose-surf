@@ -62,6 +62,7 @@ fn tags_init(es: Es&) {
     es.hp_color = atom(es, "color");
     es.hp_face = atom(es, "face");
     es.hp_is = atom(es, "is");
+    es.hp_registry = atom(es, "customelementregistry");
     es.hp_autofocus = atom(es, "autofocus");
     es.hp_shadowmode = atom(es, "shadowrootmode");
     es.hp_for = atom(es, "for");
@@ -507,7 +508,14 @@ fn h_new(es: Es&, name: i64, ns: i64) -> i64 {
     let n = node_new(es, NK_ELEMENT, name);
     es.nodes[n].ns = ns as i32;
     if ns == 2 { math_seen(es); }
+    if es.no_registries && h_no_registry(es) != 0 { nd_set_no_registry(es, n, if h_no_registry(es) == 3 { 3 } else { 1 }); }
     return n;
+}
+// Is what comes next put in something without a custom element registry, or
+// with one that a page made (3)?
+fn h_no_registry(es: Es&) -> i64 {
+    let p, b = h_place_in(es, h_top(es));
+    return if p >= 0 { nd_no_registry(es, p) } else { 0 };
 }
 // Notes where the text of a script or a style starts.
 fn h_place(es: Es&, n: i64, c: i64) {
@@ -522,11 +530,18 @@ fn h_create(es: Es&, name: i64) -> i64 {
     var n = es.hp_prebuilt;
     if n < 0 || es.nodes[n].name != name {
         n = h_new(es, name, 0);
-        for i in es.hp_an.len { if h_keeps(es, i) { attr_set(es, n, es.hp_an[i], es.hp_av[i]); } }
+        for i in es.hp_an.len {
+            if !h_keeps(es, i) { continue; }
+            let a = es.hp_an[i];
+            attr_set(es, n, a, es.hp_av[i]);
+            if a == es.hp_registry { nd_set_no_registry(es, n, 2); }
+            else if a == es.hp_is { nd_set_is_name(es, n, es.hp_av[i]); }
+        }
         if es.hp_keep.len > 0 { h_take(es, n); }
     } else {
         // The constructor and attribute reactions already ran on this node.
         es.hp_prebuilt = -1;
+        if name == A_P { es.h.saw_p = true; }
     }
     let c = tag_code(es, name);
     if c == HT_INPUT && attr_has(es, n, A_CHECKED) { es.nodes[n].state = es.nodes[n].state | (NS_CHECKED as u16); }
@@ -569,7 +584,7 @@ fn h_seen(es: Es&, n: i64, c: i64, name: i64) {
     var dash = false;
     if c == 0 { let s = es.strs[name]; for i in s.len { if es.units[s.start + i] == '-' { dash = true; } } }
     if dash || c == HT_LINK || c == HT_IMG || c == HT_IFRAME || c == HT_FRAME || c == HT_STYLE || c == HT_META || c == HT_OBJECT || c == HT_EMBED || c == HT_CANVAS ||
-       permission_control(name) || name == A_VIDEO || name == A_SOURCE || str_eq_ascii(es, name, "audio") || str_eq_ascii(es, name, "track") || attr_has(es, n, es.hp_is) || attr_has(es, n, es.hp_autofocus) ||
+       (es.no_registries && nd_no_registry(es, n) == 3) || permission_control(name) || name == A_VIDEO || name == A_SOURCE || str_eq_ascii(es, name, "audio") || str_eq_ascii(es, name, "track") || attr_has(es, n, es.hp_is) || attr_has(es, n, es.hp_autofocus) ||
        (c == HT_INPUT && h_input_seen(es, n)) || (es.realms[es.realm].attr_guard && attrs_guarded(es, n)) { es.hp_seen.push(n); }
 }
 // The last option of a select that is marked as selected wins. At most one
@@ -717,7 +732,11 @@ fn h_fmt_tag(es: const Es&, c: i64) -> i64 {
 fn h_copy(es: Es&, src: i64) -> i64 {
     let n = h_new(es, es.nodes[src].name, 0);
     var a = es.nodes[h_fmt_token(es, src)].attr;
-    while a >= 0 { attr_set(es, n, es.attrs[a].name, es.attrs[a].val); a = es.attrs[a].next; }
+    while a >= 0 {
+        attr_set(es, n, es.attrs[a].name, es.attrs[a].val);
+        if es.attrs[a].name == es.hp_is { nd_set_is_name(es, n, es.attrs[a].val); }
+        a = es.attrs[a].next;
+    }
     if es.hp_rules >= 0 {
         let taken = h_taken(es, src);
         if taken != 0 { es.hp_into.push(Into { node: n, parent: -1, kind: TAKEN, ns: taken }); }
@@ -1392,6 +1411,23 @@ fn h_start(es: Es&, name: i64) {
     let c = tag_code(es, name);
     if h_foreign(es, 0, c) { if !h_foreign_start(es, name, c) { return; } }
     loop { if !h_start_in(es, es.h.mode, name, c) { return; } }
+}
+// A constructor sees the page as it is just before its element is inserted:
+// what the start tag brings by itself (a body, formatting elements that go on)
+// has to be there.
+fn h_make_way(es: Es&, name: i64) {
+    let c = tag_code(es, name);
+    if tag_has(c, TB_HEADY) || c == HT_HTML || c == HT_HEAD || c == HT_BODY || c == HT_FRAMESET { return; }
+    let m = es.h.mode;
+    if m == IM_INITIAL || m == IM_BEFORE_HTML || m == IM_BEFORE_HEAD || m == IM_HEAD || m == IM_HEAD_NOSCRIPT || m == IM_AFTER_HEAD {
+        while es.h.mode != IM_BODY && h_start_in(es, es.h.mode, name, c) {}
+    }
+    if c != 0 || h_len(es) == 0 { return; }
+    match es.h.mode {
+        IM_BODY, IM_CAPTION, IM_CELL => { h_reconstruct(es); },
+        IM_TABLE, IM_TBODY, IM_ROW => { es.h.foster = true; h_reconstruct(es); es.h.foster = false; },
+        _ => {},
+    }
 }
 // One start tag in insertion mode m; true to try again in the new mode.
 fn h_start_in(es: Es&, m: i64, name: i64, c: i64) -> bool {
@@ -2479,6 +2515,8 @@ fn h_unjudged(es: Es&, name: i64) -> bool {
 fn h_defined(es: Es&, name: i64) -> bool {
     let c = tag_code(es, name);
     if h_foreign(es, 0, c) || h_inert(es) || (es.hp_rules >= 0 && h_rule(es, h_tag_name(es, name, 0), 0) > 0) { return false; }
+    if es.no_registries && h_no_registry(es) != 0 { return false; }
+    for i in es.hp_an.len { if es.hp_an[i] == es.hp_registry && h_keeps(es, i) { return false; } }
     let base = realm_now(es) << 40;
     if c == 0 && has_dash(es, name) { return es.protos.contains(name + base); }
     var is_name: i64 = -1;
@@ -2583,6 +2621,7 @@ fn h_run(es: Es&) -> i64 {
                         es.hp_keep.clear();
                         return HP_INSERTED;
                     } else if es.hp_custom && h_defined(es, name) {
+                        h_make_way(es, name);
                         es.hp_tag = name;
                         es.h.pos = p;
                         return HP_CONSTRUCT;

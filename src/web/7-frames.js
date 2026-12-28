@@ -935,6 +935,7 @@ K.enterFrame = f => {
     // to the first tree that created a frame.
     K.shareCrypto(embedder.cryptoReceivers, embedder.subtleReceivers);
     focusOwner = K.focusOwner = embedder.focusOwner;
+    K.constructing = embedder.constructing;
     K.frameParent = embedder;
     K.framePlace = $.embedder()[1];
   } else {
