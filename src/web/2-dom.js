@@ -843,7 +843,7 @@ class ShadowRoot extends DocumentFragment {
   get clonable() { return !!(this[SROOT] && this[SROOT].clonable); }
   get serializable() { return !!(this[SROOT] && this[SROOT].serializable); }
   get referenceTarget() { return this[SROOT]?.referenceTarget ?? null; }
-  set referenceTarget(v) { if (this[SROOT]) this[SROOT].referenceTarget = v === null ? null : str(v); }
+  set referenceTarget(v) { if (this[SROOT]) { this[SROOT].referenceTarget = v === null ? null : str(v); K.retargets = true; } }
   get innerHTML() { return $.html(this, false, htmlScripting(this)); }
   set innerHTML(v) { setHTML(this, this, v, 'ShadowRoot innerHTML'); }
   getHTML(options) { return htmlWith(this, options); }
@@ -1589,6 +1589,7 @@ const makeShadow = (host, mode, options) => {
   hide(host, SMODE, mode);
   const s = $.shadow(host, true, mode === 'closed');
   hide(s, SROOT, options);
+  if (options.referenceTarget != null) K.retargets = true;
   if (options.slotAssignment === 'manual') $.setSlotMode(s, true);
   const d = docOf(host), registry = options.registry === undefined ? documentRegistry(d) : options.registry;
   if (registry !== globalRegistry(d)) setRegistry(s, registry);

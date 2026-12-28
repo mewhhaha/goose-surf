@@ -175,6 +175,13 @@ try {
     for (let i = 0; i < 3000; i++) { if (f['n' + i].value !== String(i) || f.elements[i].name !== 'n' + i) return i; f.elements['n' + i].value = 'x' + i; }
     return f.elements.n2999.value === 'x2999';
   });
+  const questions = n => { document.body.innerHTML = '<form>' + Array.from({length: n}, (_, i) => [1, 2, 3, 4].map(v => `<input type=radio name=q${i} value=${v} required>`).join('')).join('') + '</form>'; };
+  if (!failed) await quick('many radio groups, checked and validated by script', '', `(${questions})(3000), (() => {
+    const f = document.forms[0], some = f.querySelectorAll('[value="3"]');
+    if (f.checkValidity()) return 'valid';
+    for (const r of some) r.checked = true;
+    return f.checkValidity();
+  })()`);
   check('no page errors', errors, []);
 } catch (e) { failed++; console.log(e); } finally { host?.kill('SIGKILL'); if (reference) await browser?.close(); }
 console.log(`form lookups: ${passed} passed, ${failed} failed`);

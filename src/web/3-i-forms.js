@@ -218,6 +218,8 @@ const oneOfEach = came => {
 const radioGroup = n => {
   const name = $.attr(n, 'name');
   if (!name) return [n];
+  // Only formOf follows reference targets.
+  if (!K.retargets) return $.radioGroup(n);
   const f = formOf(n), r = $.root(n), all = $.first(r) ? $.query(r, `input[type="radio" i][name="${CSS.escape(name)}"]`, true) : [];
   // A radio button can be the root of a tree itself.
   if (isRadio(r) && $.attr(r, 'name') === name) all.unshift(r);
