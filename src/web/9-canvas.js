@@ -876,6 +876,7 @@ const sourceOf = (image, what, canvas) => {
 };
 const nextTask = () => new Promise(done => setTimeout(done, 0));
 expose('createImageBitmap', async function createImageBitmap(image, ...l) {
+  checkWindow(this);
   need(1, arguments, "'createImageBitmap' on 'Window'");
   let part = null, opts = l.length === 1 || l.length === 5 ? l[l.length - 1] : undefined;
   // What can be told at once is told at once, a bitmap comes in a task of its own.

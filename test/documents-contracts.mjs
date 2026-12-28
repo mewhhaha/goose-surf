@@ -225,3 +225,25 @@ export const navigationTimes = ({ page }) => served({
   });
   assert.deepEqual(got, [1, 'navigate', true, true, 5, '/end']);
 });
+
+// Functions of a window or worker refuse to be called on another object, but
+// take none at all, and the window of a frame.
+export const foreignReceivers = async ({ page }) => {
+  await page.setContent('<!doctype html><body><iframe></iframe>');
+  const got = await page.evaluate(async () => {
+    const run = (self, names) => {
+      const args = { alert: [], cancelAnimationFrame: [1], cancelIdleCallback: [1], getComputedStyle: [self.document?.body], requestAnimationFrame: [() => {}], requestIdleCallback: [() => {}], structuredClone: [1] };
+      return names.filter(name => {
+        try { self[name].apply({}, args[name] ?? [true]); return true; } catch (e) { return !(e instanceof TypeError); }
+      });
+    };
+    const shared = ['cancelAnimationFrame', 'reportError', 'requestAnimationFrame', 'structuredClone'];
+    const worker = new Worker(URL.createObjectURL(new Blob([`postMessage((${run})(self, ${JSON.stringify([...shared, 'close', 'importScripts'])}))`])));
+    const inWorker = await new Promise((done, failed) => { worker.onmessage = e => done(e.data); worker.onerror = e => failed(new Error(e.message)); });
+    const bitmap = await createImageBitmap.call({}, new ImageData(1, 1)).then(() => 'made', e => e.name);
+    const { structuredClone: copy, requestAnimationFrame: next } = window;
+    return [run(window, [...shared, 'alert', 'cancelIdleCallback', 'confirm', 'getComputedStyle', 'prompt', 'requestIdleCallback']), inWorker, bitmap,
+      copy(5), copy.call(frames[0], 6), typeof next(() => {})];
+  });
+  assert.deepEqual(got, [[], [], 'TypeError', 5, 6, 'number']);
+};

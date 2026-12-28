@@ -1182,14 +1182,15 @@ K.enterWorker = o => {
     delete G.DedicatedWorkerGlobalScope;
     K.inSharedWorker = true;
     own('name', name);
-    own('close', function close() { K.workerClosing = true; $.dropTimers(); $.post('close', '{}'); }, true);
+    own('close', function close() { checkGlobal(this); K.workerClosing = true; $.dropTimers(); $.post('close', '{}'); }, true);
   } else if (o.worker.service) K.serviceGlobal(o.worker.service,WorkerGlobalScope);
   else {
     own('name', name);
     own('postMessage', function postMessage(message, options) { need(1, arguments, "'postMessage' on 'DedicatedWorkerGlobalScope'"); $.post('workerSays', JSON.stringify({ data: workerRecord(message, options) })); }, true);
-    own('close', function close() { K.workerClosing = true; $.dropTimers(); $.post('close', '{}'); }, true);
+    own('close', function close() { checkGlobal(this); K.workerClosing = true; $.dropTimers(); $.post('close', '{}'); }, true);
   }
-  const importScripts = (...list) => {
+  const importScripts = { importScripts(...list) {
+    checkGlobal(this);
     if (K.typesNeeded) list = list.map(u => K.compliant('TrustedScriptURL', u, 'WorkerGlobalScope importScripts'));
     const urls = list.map(u => { try { return new URL(str(u), K.baseURL()).href; } catch { fail('SyntaxError', `Failed to execute 'importScripts' on 'WorkerGlobalScope': The URL '${u}' is invalid.`); } });
     for (const url of urls) {
@@ -1209,7 +1210,7 @@ K.enterWorker = o => {
       try { $.run(/^(data|blob):/.test(url) ? unbom(r.body) : r.body, url, 1, (...a) => { started = true; return rememberScript(...a); }, scriptHost(r.redirected && r.url || url, PLAIN)); }
       catch (e) { if (!started && e instanceof SyntaxError) unread.set(e, url); throw e; }
     }
-  };
+  } }.importScripts;
   Object.defineProperty(WorkerGlobalScope.prototype, 'importScripts', { value: importScripts, writable: true, configurable: true, enumerable: true });
   $.immutableProto(G);
 };
