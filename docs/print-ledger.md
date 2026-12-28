@@ -1,4 +1,153 @@
-# Offline print evidence for #204
+# Print reftests for #204
+
+## Pinned inventory and execution
+
+The [pinned WPT manifest](wpt-shards.md) contains **456** print URLs.
+The version 2 inventory distinguishes a fixture's existing coverage
+(`gates`) from runner support (`support`, `reason`) and observed
+`receipts`. Each row includes the exact URL, feature directory, links
+and metadata. The inventory alone supplies no verdicts.
+
+| Coverage at this change | Distinct URLs |
+| --- | ---: |
+| `page-rules.mjs` only | 237 |
+| `print-checks.mjs` only | 27 |
+| Both | 13 |
+| Additional runnable URLs | 178 |
+| Requires testdriver support | 1 |
+
+The two older tools now exercise 277 distinct inputs, including three
+new dimension checks. Their existing comparison policies differ. For
+example, `page-rules` checks exact hashes even for four fuzzy cases.
+The general runner supports **455** URLs, including all 14 page-range
+tests, eight fuzzy tests, two long timeouts and the mixed match/mismatch
+case. The remaining `/infrastructure/reftest/testdriver-print.html`
+needs an automation channel to perform its scripted action. It stays
+in the report as UNSUPPORTED.
+
+### Reproduce
+
+Use a clean Surf commit, the pinned WPT checkout in `WPT_SRC`,
+Playwright Core in `KITESURF_TEST_DEPS` (defaults to `examples`),
+Python 3.11+, qpdf and Poppler. Keep generated inputs under `out/`
+or outside the checkout. Generate the original manifest as described
+in [the shard guide](wpt-shards.md), with `-p "$WPT_MANIFEST"`.
+The harness checks the manifest digest and reads resources from Git
+at the pinned revision, including the two loopback origins for frame tests.
+
+```sh
+bash build.sh --browser
+export WPT_MANIFEST="$PWD/out/MANIFEST.json"
+(cd "$WPT_SRC" && python3 wpt manifest --no-download -p "$WPT_MANIFEST" \
+  --tests-root "$PWD" --cache-root "$(dirname "$WPT_MANIFEST")/cache")
+python3 -B tools/print-ledger.py "$WPT_MANIFEST" --inventory >out/print-inventory.json
+
+# Run each independently. Any non-PASS makes that invocation exit nonzero.
+KS_HOST= node test/print-wpt.mjs --all
+KS_HOST=out/ks-serve node test/print-wpt.mjs --all
+```
+
+For a smaller selection replace `--all` with one or more exact URLs,
+for example `/css/css-page/margin-boxes/dimensions-001-print.html`.
+The last line of each completed run supplies a `--local` argument pair.
+Keep each new directory with its PDFs, exclusive-write JSON and the
+separately recorded digest. To verify both runs offline, use the same
+manifest and the two printed paths and hashes.
+
+```sh
+python3 -B tools/print-ledger.py "$WPT_MANIFEST" \
+  --local "$NODE_RESULTS" "$NODE_SHA256" \
+  --local "$NATIVE_RESULTS" "$NATIVE_SHA256" >out/print-replay.json
+```
+
+Replay checks the host identities, shared engine, commit, tree, paper
+settings and identical URL selection. It regenerates every scored page
+from the PDFs, verifies page and PDF hashes and recomputes each verdict.
+Unselected rows retain empty receipts. Error and timeout rows carry
+their original reasons and never count as comparisons.
+
+### Comparison contract
+
+The runner uses fresh pages over ordinary protected CDP, waits for fonts
+and pending paints, and dispatches `TestRendered` for `reftest-wait`.
+Playwright streams `Page.printToPDF` with backgrounds, a 5 × 3 inch
+default sheet, half-inch margins and preferred CSS paper size. The
+pinned manifest supplies the parsed link relations, `reftest-pages`
+and `fuzzy` declarations.
+
+qpdf validates the document and physical page count. Poppler renders
+ordered RGB sheets at 96 dpi including the margins. The report retains
+physical counts, dimensions, blank flags, hashes and selected page
+pairs. Selections on either side filter physical order. Missing requested
+pages fail even for mismatch references. A count difference keeps the
+unpaired sheets. Geometry and pixel differences are distinct. Fuzzy
+limits apply independently per page to maximum channel difference and
+changed pixel count. At least one match must succeed when present and
+every mismatch must differ. Invalid links, ranges or tolerances are
+MALFORMED. Unsupported metadata, capture errors, timeouts and completed
+comparison failures have separate statuses.
+
+### Local pinned run
+
+Both hosts on `bfb698ef4a8a1a48c4b1f928ff40f4a199640079` returned
+identical per-URL results, including the PDF and raster hashes. Each
+printed 911 documents with 2,169 physical pages and recorded 1,135
+ordered pairs including unmatched pages. These are local results using
+the official pinned inputs, separate from hosted WPT receipts.
+
+| Per host | PASS | FAIL | UNSUPPORTED |
+| --- | ---: | ---: | ---: |
+| Ordinary | 389 | 59 | 0 |
+| Infrastructure | 5 | 2 | 1 |
+| Total | 394 | 61 | 1 |
+
+There were no malformed fixtures, timeouts or harness errors.
+[All non-passes by feature and URL](print-reftest-differences.tsv)
+include both deliberate infrastructure failures. The comparison column
+lists the physical page pairs in order. The table records observations
+only and never supplies expectations to the runner.
+
+Offline replay verified both sets of PDFs and rejected a substituted
+PDF in a separate negative check. The SHA-256 values identify the run
+(Node 26.7.0, Playwright Core 1.66.0-alpha-2026-12-07, qpdf 12.4.3,
+Poppler 26.12.0). Run directories are unique, so new JSON digests
+will differ. Raw PDFs and JSON are temporary build outputs.
+
+| Receipt | SHA-256 |
+| --- | --- |
+| Node | `f25cca79bd8076c2a7bfc2878d61c4b42b9cfa4fdbdb84576bf12859081e83c1` |
+| Native | `53acf41d7bb60c2f8dff52cf9e3dbb10db8828c946c3f2ca1908df2ef52b0287` |
+
+### Independent controls
+
+```sh
+python3 -B tools/test-print-ledger.py -v
+bash tools/test-print-margins.sh
+node test/print-checks.mjs --node --check-pdf
+KS_HOST=out/ks-serve node test/print-checks.mjs --check-pdf
+```
+
+These include local checks for forced breaks around a blank sheet,
+page order, fixed fills clipped at the margin, label counters, solid
+borders, and visible margin boxes on hidden pages. They check ink
+independently, compare inline and streamed delivery and verify screen
+restoration. For the extended gates run `node test/page-rules.mjs --all`
+and `node test/page-rules.mjs --breaks`, adding `--node` for the Node
+host. Pass each output directory to `node test/print-content.mjs`
+and append `--breaks` for the fragmentation set.
+
+The native baseline at `f278c0e5` differed by 7,013 and 11,896 pixels
+on `dimensions-001` and `002` here. Solid edges now participate in
+sizing and text placement. The separate zero-content sharing control
+`dimensions-010` differed by 12,500 pixels. All three now match exactly
+on both hosts. The 180-case CSS Page comparison report was byte-identical
+to baseline (177 passes). Fixed iframe, dotted page border and named
+absolute-position cases still differ. A separate local overflow probe
+also reproduced a baseline limitation. A 96 × 24 fill offset 16px left
+inside an 80px wide overflow-hidden block painted 384 extra pixels on
+the first sheet. Fixed-position clipping is covered separately.
+
+## Historical evidence
 
 Run `python3 -B tools/test-print-ledger.py -v` for the synthetic tests.
 They use temporary lists and in-memory page data. No browser, WPT checkout
@@ -18,7 +167,7 @@ python3 tools/print-ledger.py MANIFEST.json --archive "$ZIP" > run.json
 sha256sum inventory.json run.json
 ```
 
-## What the 456 URLs represent
+### What the historical lists represent
 
 The lists were checked against Surf `61076e1967bfb62da7be20c2d02d9b2507d4786e`.
 They describe historical selections. Only a verified per-URL receipt
@@ -40,7 +189,7 @@ and old basename or page-hash summaries alone cannot establish a result
 bound to a full URL, host, run attempt and source tree. These sources
 cannot prove a URL has never run elsewhere.
 
-## Snapshot contract
+### Snapshot contract
 
 Version 1 records the manifest pin and digest, exact URLs, references,
 metadata and membership flags. A supplied ZIP must match a reviewed
@@ -76,7 +225,7 @@ including the trailing newline.
 | Run 50858992006 | `7528b33c18b390d9257a36475dbfdc45493d5ec4d0ec47dbd52a650f2dff9901` |
 
 
-## Later historical samples
+### Later historical samples
 
 For the same pinned 456-URL inventory, five reviewed first-attempt
 archives cover 47 distinct URLs: 41 ordinary cases and six
@@ -108,3 +257,12 @@ Keep the later acceptance checks separate from the historical failures:
 These later checks do not add reviewed URLs or replace the original
 receipts. The version 1 tool still audits one snapshot at a time; it
 does not ingest this table.
+
+The [later margin-counter sample](https://github.com/mewhhaha/goose-surf/actions/runs/50974625287)
+added `content-010` through `013`, bringing the reviewed historical
+union to **51** URLs (45 ordinary and six infrastructure). The other
+405 had no receipt in these batches. Both hosts originally failed
+those four. [PR #244](https://github.com/mewhhaha/goose-surf/pull/244)
+fixed them and the [later gate](https://github.com/mewhhaha/goose-surf/actions/runs/50976649123)
+rechecked the same URLs. The offline solid-border checkpoint added no
+hosted receipts.

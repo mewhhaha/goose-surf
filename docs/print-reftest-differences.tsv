@@ -1,0 +1,63 @@
+feature	url	node	native	relation	testPages	refPages	test:ref comparison
+/css/CSS2/pagination	/css/CSS2/pagination/block-page-break-inside-avoid-15-print.html	FAIL	FAIL	==	4	5	1:1 pixels, 2:2 pixels, 3:3 pixels, 4:4 pixels, -:5 count
+/css/CSS2/pagination	/css/CSS2/pagination/float-page-break-inside-avoid-1-print.html	FAIL	FAIL	==	2	3	1:1 pixels, 2:2 pixels, -:3 count
+/css/CSS2/pagination	/css/CSS2/pagination/float-page-break-inside-avoid-6-print.html	FAIL	FAIL	==	2	2	1:1 pixels, 2:2 pixels
+/css/CSS2/pagination	/css/CSS2/pagination/float-page-break-inside-avoid-8-print.html	FAIL	FAIL	==	2	2	1:1 pixels, 2:2 pixels
+/css/CSS2/pagination	/css/CSS2/pagination/rowgroup-page-break-inside-avoid-1-print.html	FAIL	FAIL	==	2	3	1:1 pixels, 2:2 pixels, -:3 count
+/css/CSS2/pagination	/css/CSS2/pagination/rowgroup-page-break-inside-avoid-2-print.html	FAIL	FAIL	==	3	3	1:1 equal, 2:2 pixels, 3:3 pixels
+/css/CSS2/pagination	/css/CSS2/pagination/rowgroup-page-break-inside-avoid-3-print.html	FAIL	FAIL	==	2	3	1:1 pixels, 2:2 pixels, -:3 count
+/css/CSS2/pagination	/css/CSS2/pagination/rowgroup-page-break-inside-avoid-7-print.html	FAIL	FAIL	==	3	3	1:1 pixels, 2:2 pixels, 3:3 pixels
+/css/CSS2/pagination	/css/CSS2/pagination/rowgroup-page-break-inside-avoid-8-print.html	FAIL	FAIL	==	4	3	1:1 pixels, 2:2 pixels, 3:3 pixels, 4:- count
+/css/CSS2/pagination	/css/CSS2/pagination/table-page-break-inside-avoid-1-print.html	FAIL	FAIL	==	2	3	1:1 pixels, 2:2 pixels, -:3 count
+/css/CSS2/pagination	/css/CSS2/pagination/table-page-break-inside-avoid-4-print.html	FAIL	FAIL	==	3	3	1:1 pixels, 2:2 pixels, 3:3 pixels
+/css/CSS2/pagination	/css/CSS2/pagination/table-page-break-inside-avoid-5-print.html	FAIL	FAIL	==	1	4	1:1 pixels, -:2 count, -:3 count, -:4 count
+/css/CSS2/pagination	/css/CSS2/pagination/table-page-break-inside-avoid-7-print.html	FAIL	FAIL	==	2	3	1:1 pixels, 2:2 pixels, -:3 count
+/css/css-color-adjust/rendering/dark-color-scheme	/css/css-color-adjust/rendering/dark-color-scheme/prefers-color-scheme-meta-only-dark-print.tentative.html	FAIL	FAIL	!=	1	1	1:1 equal
+/css/css-page	/css/css-page/fixedpos-with-iframe-print.html	FAIL	FAIL	==	2	2	1:1 equal, 2:2 pixels
+/css/css-page/margin-boxes	/css/css-page/margin-boxes/alignment-001-print.html	FAIL	FAIL	==	1	1	1:1 pixels
+/css/css-page/margin-boxes	/css/css-page/margin-boxes/auto-margins-001-print.html	FAIL	FAIL	==	1	1	1:1 pixels
+/css/css-page/margin-boxes	/css/css-page/margin-boxes/auto-margins-002-print.html	FAIL	FAIL	==	1	1	1:1 pixels
+/css/css-page/margin-boxes	/css/css-page/margin-boxes/auto-margins-003-print.html	FAIL	FAIL	==	1	1	1:1 pixels
+/css/css-page/margin-boxes	/css/css-page/margin-boxes/background-001-print.html	FAIL	FAIL	==	1	1	1:1 pixels
+/css/css-page/margin-boxes	/css/css-page/margin-boxes/content-002-print.html	FAIL	FAIL	==	1	1	1:1 pixels
+/css/css-page/margin-boxes	/css/css-page/margin-boxes/content-003-print.html	FAIL	FAIL	==	1	1	1:1 pixels
+/css/css-page/margin-boxes	/css/css-page/margin-boxes/dimensions-003-print.html	FAIL	FAIL	==	1	1	1:1 pixels
+/css/css-page/margin-boxes	/css/css-page/margin-boxes/dimensions-004-print.html	FAIL	FAIL	==	1	1	1:1 pixels
+/css/css-page/margin-boxes	/css/css-page/margin-boxes/dimensions-005-print.html	FAIL	FAIL	==	1	1	1:1 pixels
+/css/css-page/margin-boxes	/css/css-page/margin-boxes/dimensions-006-print.html	FAIL	FAIL	==	1	1	1:1 pixels
+/css/css-page/margin-boxes	/css/css-page/margin-boxes/dimensions-007-print.html	FAIL	FAIL	==	1	1	1:1 pixels
+/css/css-page/margin-boxes	/css/css-page/margin-boxes/dimensions-008-print.html	FAIL	FAIL	==	1	1	1:1 pixels
+/css/css-page/margin-boxes	/css/css-page/margin-boxes/dimensions-009-print.html	FAIL	FAIL	==	1	1	1:1 pixels
+/css/css-page/margin-boxes	/css/css-page/margin-boxes/dimensions-011-print.html	FAIL	FAIL	==	1	1	1:1 pixels
+/css/css-page/margin-boxes	/css/css-page/margin-boxes/dimensions-012-print.html	FAIL	FAIL	==	1	1	1:1 pixels
+/css/css-page/margin-boxes	/css/css-page/margin-boxes/dimensions-013-print.html	FAIL	FAIL	==	1	1	1:1 pixels
+/css/css-page/margin-boxes	/css/css-page/margin-boxes/dimensions-014-print.html	FAIL	FAIL	==	1	1	1:1 pixels
+/css/css-page/margin-boxes	/css/css-page/margin-boxes/dimensions-015-print.tentative.html	FAIL	FAIL	==	1	1	1:1 geometry
+/css/css-page/margin-boxes	/css/css-page/margin-boxes/inapplicable-properties-print.html	FAIL	FAIL	==	1	1	1:1 pixels
+/css/css-page/margin-boxes	/css/css-page/margin-boxes/overconstrained-001-print.html	FAIL	FAIL	==	1	1	1:1 pixels
+/css/css-page/margin-boxes	/css/css-page/margin-boxes/paint-order-001-print.html	FAIL	FAIL	==	1	1	1:1 pixels
+/css/css-page/margin-boxes	/css/css-page/margin-boxes/paint-order-002-print.html	FAIL	FAIL	==	1	1	1:1 pixels
+/css/css-page/margin-boxes	/css/css-page/margin-boxes/paint-order-003-print.html	FAIL	FAIL	==	1	1	1:1 pixels
+/css/css-page	/css/css-page/monolithic-overflow-032-print.tentative.html	FAIL	FAIL	==	7	7	1:1 pixels, 2:2 pixels, 3:3 pixels, 4:4 pixels, 5:5 pixels, 6:6 equal, 7:7 pixels
+/css/css-page	/css/css-page/page-box-005-print.html	FAIL	FAIL	==	3	3	1:1 pixels, 2:2 equal, 3:3 equal
+/css/css-page	/css/css-page/page-margin-auto-negative-print.tentative.html	FAIL	FAIL	==	1	1	1:1 geometry
+/css/css-page	/css/css-page/page-name-abspos-002-print.html	FAIL	FAIL	==	2	1	1:1 pixels, 2:- count
+/css/css-page	/css/css-page/page-size-015-print.tentative.html	FAIL	FAIL	==	1	1	1:1 geometry
+/css/css-page	/css/css-page/page-size-016-print.tentative.html	FAIL	FAIL	==	1	1	1:1 geometry
+/css/css-page	/css/css-page/page-size-017-print.tentative.html	FAIL	FAIL	==	1	1	1:1 geometry
+/css/css-page/tentative	/css/css-page/tentative/safe-printable-inset-001-print.html	FAIL	FAIL	==	1	1	1:1 pixels
+/css/css-page/tentative	/css/css-page/tentative/safe-printable-inset-002-print.html	FAIL	FAIL	==	1	1	1:1 pixels
+/css/css-page/tentative	/css/css-page/tentative/safe-printable-inset-003-print.html	FAIL	FAIL	==	1	1	1:1 pixels
+/css/css-position/sticky	/css/css-position/sticky/position-sticky-offset-print.html	FAIL	FAIL	==	1	1	1:1 pixels
+/css/printing	/css/printing/existing-transition-in-media-print.tentative.html	FAIL	FAIL	==	1	1	1:1 pixels
+/css/printing	/css/printing/page-overflow-crash-print.html	FAIL	FAIL	!=	1	1	1:1 equal
+/html/rendering/the-details-element	/html/rendering/the-details-element/details-page-break-after-1-print.html	FAIL	FAIL	==	2	2	1:1 equal, 2:2 pixels
+/html/rendering/the-details-element	/html/rendering/the-details-element/details-page-break-before-1-print.html	FAIL	FAIL	==	2	2	1:1 equal, 2:2 pixels
+/html/semantics/embedded-content/the-img-element	/html/semantics/embedded-content/the-img-element/image-srcdoc-relative-uri-print.html	FAIL	FAIL	==	1	1	1:1 pixels
+/html/semantics/embedded-content/the-object-element	/html/semantics/embedded-content/the-object-element/object-image-only-for-print.html	FAIL	FAIL	==	1	1	1:1 pixels
+/html/semantics/embedded-content/the-object-element	/html/semantics/embedded-content/the-object-element/object-svg-only-for-print.html	FAIL	FAIL	==	1	1	1:1 pixels
+/infrastructure/reftest	/infrastructure/reftest/reftest_match_fail-print.html	FAIL	FAIL	==	2	2	1:1 equal, 2:2 pixels
+/infrastructure/reftest	/infrastructure/reftest/reftest_mismatch_fail-print.html	FAIL	FAIL	!=	2	2	1:1 equal, 2:2 equal
+/infrastructure/reftest	/infrastructure/reftest/testdriver-print.html	UNSUPPORTED	UNSUPPORTED	==	-	-	testdriver
+/scroll-animations/css/printing	/scroll-animations/css/printing/animation-timeline-none-with-progress-print.tentative.html	FAIL	FAIL	==	1	1	1:1 pixels
+/scroll-animations/css/printing	/scroll-animations/css/printing/scroll-timeline-default-print.tentative.html	FAIL	FAIL	==	2	2	1:1 pixels, 2:2 equal
