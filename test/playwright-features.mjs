@@ -7036,6 +7036,36 @@ T.privateFileSystemWorker = async ({ page, context }) => {
   assert.equal(await other.evaluate(async () => (await navigator.storage.getDirectory()).getFileHandle('sync').then(() => 'kept', e => e.name)), 'NotFoundError');
   await other.close();
 };
+T.webAudioGraph = async ({ page }) => {
+  await page.goto(base + '/');
+  assert.deepEqual(await page.evaluate(async () => {
+    const c = new AudioContext(), o = c.createOscillator(), g = c.createGain(), fails = f => { try { f(); } catch (e) { return e.name; } };
+    const buffer = c.createBuffer(2, 100, 8000);
+    const got = [[o.type, o.frequency.value, g.gain.value], o.connect(g) === g, g.connect(c.destination) === c.destination,
+      [buffer.numberOfChannels, buffer.length, buffer.sampleRate, buffer.duration, buffer.getChannelData(1)[99]],
+      fails(() => o.stop()), fails(() => c.createGain().connect(new OfflineAudioContext(1, 1, 8000).destination)), fails(() => c.createBuffer(0, 1, 8000))];
+    o.start(); o.stop(c.currentTime + 1);
+    got.push(fails(() => o.start()));
+    await c.close();
+    return [...got, c.state];
+  }), [['sine', 440, 1], true, true, [2, 100, 8000, 0.0125, 0], 'InvalidStateError', 'InvalidAccessError', 'NotSupportedError', 'InvalidStateError', 'closed']);
+};
+T.webAudioOffline = async ({ page }) => {
+  await page.goto(base + '/');
+  assert.deepEqual(await page.evaluate(async () => {
+    const render = async (length, make) => {
+      const c = new OfflineAudioContext(1, length, 8192);
+      make(c, values => { const b = c.createBuffer(1, values.length, 8192), s = c.createBufferSource(); b.copyToChannel(Float32Array.from(values), 0); s.buffer = b; s.start(); return s; });
+      return Array.from((await c.startRendering()).getChannelData(0), v => Math.round(v * 1000) / 1000);
+    };
+    return [
+      await render(6, (c, play) => { const g = c.createGain(); g.gain.value = .5; play([.5, .5, -.5, .25]).connect(g).connect(c.destination); }),
+      await render(5, c => { const s = c.createConstantSource(); s.offset.setValueAtTime(0, 0); s.offset.linearRampToValueAtTime(1, 4 / 8192); s.connect(c.destination); s.start(); }),
+      await render(5, (c, play) => { const d = c.createDelay(); d.delayTime.value = 2 / 8192; play([1, .5]).connect(d).connect(c.destination); }),
+      (await render(9, c => { const o = c.createOscillator(); o.frequency.value = 1024; o.connect(c.destination); o.start(); })).map(v => Math.abs(v)),
+    ];
+  }), [[.25, .25, -.25, .125, 0, 0], [0, .25, .5, .75, 1], [0, 0, 1, .5, 0], [0, .707, 1, .707, 0, .707, 1, .707, 0]]);
+};
 // The WPT port controls require a PAC proxy. Exercise a real local echo
 // and a prohibited destination in both globals with no proxy installed.
 T.socketPorts = async ({page}) => {
