@@ -1,18 +1,34 @@
 """Linux engine factory budgets, measured by an independent parent."""
+import argparse
 from contextlib import ExitStack
-import select
+import ctypes
+import errno
 import json
 import os
 from pathlib import Path
 import resource
+import select
 import socket
+import struct
 import subprocess
 import tempfile
 import time
 
+if not __debug__:
+    raise SystemExit('Process checks require Python assertions')
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument('--report', type=Path, help='write process measurements as JSON after all checks pass')
+args = parser.parse_args()
 engine = os.environ.get('KS_ENGINE', 'out/ks-engine')
 
+
+def process_status(pid):
+    return dict(line.split(':', 1) for line in Path(f'/proc/{pid}/status').read_text().splitlines())
+
+
 def check(kind, busy=False):
+    observed = {}
     with tempfile.TemporaryDirectory() as root:
         path = str(Path(root) / 'page')
         env = {kind: '1'}
@@ -31,9 +47,17 @@ def check(kind, busy=False):
                                 html='<p>ready</p>', metrics=dict(width=160, height=100))) + '\n').encode())
                             while 'idle' not in json.loads(lines.readline()):
                                 pass
-                            status = dict(line.split(':', 1) for line in Path(f'/proc/{pid}/status').read_text().splitlines())
+                            status = process_status(pid)
                             assert int(status['NoNewPrivs']) == 1 and int(status['Seccomp']) == 2
-                            assert resource.prlimit(pid, resource.RLIMIT_CPU) == (1, 1)
+                            inherited = int(process_status(factory.pid)['Seccomp_filters'])
+                            assert int(status['Seccomp_filters']) == inherited + 1
+                            cpu = resource.prlimit(pid, resource.RLIMIT_CPU)
+                            assert cpu == (1, 1)
+                            observed.update(no_new_privs=int(status['NoNewPrivs']),
+                                            seccomp_mode=int(status['Seccomp']),
+                                            additional_filters=int(status['Seccomp_filters']) - inherited,
+                                            cpu_limit=cpu)
+                            print('Page has NoNewPrivs and one additional seccomp filter')
                             page.sendall((json.dumps(dict(t='cdp', id=1, method='Runtime.evaluate',
                                 params=dict(expression='let n=0; for(let i=0;i<1000000000;i++) n += Math.sqrt(i)'))) + '\n').encode())
                         while lines.readline():
@@ -43,13 +67,12 @@ def check(kind, busy=False):
                         assert .85 < elapsed < 5
                     assert factory.poll() is None
                     print(kind, 'page exited after %.2f seconds, factory alive' % elapsed)
+                    observed['elapsed_ms'] = int(elapsed * 1000)
+                    return observed
             finally:
                 factory.stdin.close()
                 factory.wait(timeout=5)
 
-check('KS_PAGE_RSS_MIB')
-check('KS_PAGE_WALL_SECONDS')
-check('KS_PAGE_CPU_SECONDS', True)
 
 def check_group():
     # Keep adding idle engines until only their combined RSS is over budget.
@@ -86,21 +109,46 @@ def check_group():
         assert not select.select([replacement], [], [], .35)[0]
         assert factory.poll() is None
         print(f'Factory RSS stopped one of {count + 1} pages and accepted a replacement')
+        return dict(pages=count + 1, stopped=len(stopped), replacement_accepted=True)
 
-check_group()
 
-# Build the engine entry point with headers that lack Landlock. It must
-# terminate before calling main. The production binary has no test toggle.
-with tempfile.TemporaryDirectory() as root:
-    probe = str(Path(root) / 'no-landlock')
-    source = '''#define _GNU_SOURCE
-#include <sys/syscall.h>
-#undef __NR_landlock_create_ruleset
-#include "src/native/sandbox.c"
-int main(void) { return 0; }
-'''
-    subprocess.run([os.environ.get('CC', 'cc'), '-x', 'c', '-', '-o', probe],
-                   check=True, input=source, text=True)
-    result = subprocess.run([probe, 'out/assets'], capture_output=True, text=True)
-    assert result.returncode == 70 and 'Landlock required' in result.stderr, result
-    print('Engine refused startup with no Landlock support')
+# Simulate unavailable kernel features on the unmodified Linux x86-64 engine.
+# Install an additional deny-only filter in the child immediately before exec.
+def check_refusal(syscall, diagnostic, option=None):
+    rules = [(0x20, 0, 0, 0)]  # load seccomp_data.nr
+    if option is None:
+        rules.append((0x15, 0, 1, syscall))
+    else:
+        rules.extend([(0x15, 0, 3, syscall), (0x20, 0, 0, 16),  # args[0]
+                      (0x15, 0, 1, option)])
+    rules.extend([(6, 0, 0, 0x50000 | errno.ENOSYS), (6, 0, 0, 0x7fff0000)])
+    code = ctypes.create_string_buffer(b''.join(struct.pack('HBBI', *r) for r in rules))
+    program = struct.pack('@HP', len(rules), ctypes.addressof(code))
+    prctl = ctypes.CDLL(None).prctl
+    no_new_privs, set_seccomp, filter_mode = 38, 22, 2
+
+    def restrict():
+        if prctl(no_new_privs, 1, 0, 0, 0) or prctl(set_seccomp, filter_mode, program, 0, 0):
+            raise RuntimeError('Cannot install test filter')
+
+    result = subprocess.run([engine, 'out/assets'], preexec_fn=restrict, env={},
+                            input='', capture_output=True, text=True, timeout=10)
+    assert result.returncode == 70 and result.stderr.strip() == 'ks-engine: ' + diagnostic, result
+    assert not result.stdout, result
+    print(f'Engine refused startup (exit 70): {diagnostic} (syscall {syscall})')
+    return result.returncode
+
+
+pages = {
+    'KS_PAGE_RSS_MIB': check('KS_PAGE_RSS_MIB'),
+    'KS_PAGE_WALL_SECONDS': check('KS_PAGE_WALL_SECONDS'),
+    'KS_PAGE_CPU_SECONDS': check('KS_PAGE_CPU_SECONDS', True),
+}
+group = check_group()
+refusals = {
+    'landlock_create_ruleset': check_refusal(444, 'Landlock required'),
+    'landlock_restrict_self': check_refusal(446, 'Landlock required'),
+    'PR_SET_SECCOMP': check_refusal(157, 'seccomp', 22),
+}
+if args.report:
+    args.report.write_text(json.dumps(dict(pages=pages, factory_rss=group, startup_exit_codes=refusals)) + '\n')
