@@ -6230,13 +6230,22 @@ inline fn is_paint_only_prop(p: i64) -> bool {
         p == X_CURSOR || p == X_BACKGROUND_IMAGE || p == X_BOX_SHADOW ||
         p == X_OUTLINE_COLOR || p == X_OUTLINE_WIDTH || p == X_OUTLINE_STYLE || p == X_OUTLINE_OFFSET ||
         p == X_USER_SELECT || p == X_POINTER_EVENTS ||
-        p == X_TEXT_DECORATION_LINE || p == X_TEXT_DECORATION_COLOR || p == X_TEXT_DECORATION_STYLE ||
+        p == X_TEXT_DECORATION_LINE || p == X_TEXT_DECORATION_COLOR || p == X_TEXT_DECORATION_STYLE || p == X_TEXT_DECORATION_THICKNESS ||
         p == X_TEXT_SHADOW || (p >= X_TRANSITION_BEHAVIOR && p <= X_TRANSITION_PROPERTY) ||
         (p >= X_BACKGROUND_POSITION && p <= X_BACKGROUND_REPEAT) ||
         p == X_FILL || p == X_STROKE || p == X_ACCENT_COLOR || p == X_BACKGROUND_CLIP ||
         (p >= X_ANIMATION_DELAY && p <= X_TRANSITION_TIMING_FUNCTION) ||
         (p >= X_BACKGROUND_ORIGIN && p <= X_BACKGROUND_BLEND_MODE) ||
         (p >= X_FILL_OPACITY && p <= X_STOP_OPACITY);
+}
+// Does text kept under this name say nothing to layout? The parts of a
+// shorthand are compared one by one.
+fn is_paint_only_kept(es: const Es&, name: i64) -> bool {
+    let s = es.strs[name];
+    if s.len < 6 || es.units[s.start] as i64 == '-' { return false; }
+    return str_eq_ascii(es, name, "caret-color") || str_eq_ascii(es, name, "animation") ||
+        str_eq_ascii(es, name, "background") || str_starts_ascii(es, name, "background-position") ||
+        str_eq_ascii(es, name, "border") || str_eq_ascii(es, name, "text-decoration");
 }
 fn node_touches_scroll_anchor(es: const Es&, node: i64) -> bool {
     if es.anchors.len == 0 { return false; }
@@ -6369,7 +6378,7 @@ recursive fn styles_paint_only_check(es: const Es&, node: i64, old: i64, nst: i6
     while left != right {
         while left >= 0 && es.cvars[left].name >= 0 {
             let nm = es.cvars[left].name;
-            if str_eq_ascii(es, nm, "caret-color") || str_eq_ascii(es, nm, "animation") { left = es.cvars[left].next; continue; }
+            if is_paint_only_kept(es, nm) { left = es.cvars[left].next; continue; }
             if can_toggle && (str_eq_ascii(es, nm, "translate") || str_eq_ascii(es, nm, "rotate") || str_eq_ascii(es, nm, "scale")) {
                 if !xform_checked { xform_checked = true; xform_ok = box_no_oob_desc(es, node); }
                 if xform_ok { po_need_place = true; po_cur_flags = po_cur_flags | 2; left = es.cvars[left].next; continue; }
@@ -6378,7 +6387,7 @@ recursive fn styles_paint_only_check(es: const Es&, node: i64, old: i64, nst: i6
         }
         while right >= 0 && es.cvars[right].name >= 0 {
             let nm = es.cvars[right].name;
-            if str_eq_ascii(es, nm, "caret-color") || str_eq_ascii(es, nm, "animation") { right = es.cvars[right].next; continue; }
+            if is_paint_only_kept(es, nm) { right = es.cvars[right].next; continue; }
             if can_toggle && (str_eq_ascii(es, nm, "translate") || str_eq_ascii(es, nm, "rotate") || str_eq_ascii(es, nm, "scale")) {
                 if !xform_checked { xform_checked = true; xform_ok = box_no_oob_desc(es, node); }
                 if xform_ok { po_need_place = true; po_cur_flags = po_cur_flags | 2; right = es.cvars[right].next; continue; }
