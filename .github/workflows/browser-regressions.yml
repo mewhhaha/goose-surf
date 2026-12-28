@@ -2145,6 +2145,7 @@ jobs:
       - *shell_setup
       - *api
       - *timing
+      - *data_pictures
       - *layout
       - *paper
       - *html_parser
@@ -2175,7 +2176,6 @@ jobs:
       - *runner_deps
       - *select_tests
       - *gc
-      - *data_pictures
       - *node_regressions
       - *native_regressions
       - *scene_stream
