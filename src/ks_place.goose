@@ -2461,11 +2461,17 @@ fn anchor_px_last(es: Es&, n: i64, name: Val) -> Val {
 fn anchor_shift(es: Es&, always: bool) -> Val {
     if es.anchor_px.len == 0 && !always { return v_null(); }
     // What the last layout gave is what new ones start from.
+    let pass0 = es.anchor_pass;
+    var all_known = true;
     for i in es.anchor_px.len {
         let x = es.anchor_px[i];
-        if !x.known && x.pass == es.anchor_pass { es.anchor_px[i].was = x.now; es.anchor_px[i].known = true; }
+        if !x.known {
+            if x.pass == pass0 { es.anchor_px[i].was = x.now; es.anchor_px[i].known = true; }
+            all_known = false;
+        }
     }
     layout_update(es);
+    if all_known && es.anchor_pass == pass0 && es.anchor_px_clean_pass == pass0 { return v_null(); }
     var out = v_null();
     var kept: i64 = 0;
     es.anchor_px_at.clear();
@@ -2490,6 +2496,7 @@ fn anchor_shift(es: Es&, always: bool) -> Val {
         kept += 1;
     }
     es.anchor_px.resize(kept, AnchorPx { key: 0, now: 0.0, pass: 0 });
+    es.anchor_px_clean_pass = es.anchor_pass;
     return out;
 }
 // A tactic permutes physical edges. Keep its inverse so an inset, its
@@ -6949,7 +6956,7 @@ fn join_three(es: Es&, n: i64, st: i64, p0: i64, p1: i64, p2: i64, ps: bool) -> 
 fn computed(es: Es&, n: i64, name: i64, pe: i64) -> i64 {
     // Non-box CSS properties only depend on computed style (never layout boxes).
     // style_of still settles container queries if active.
-    if (pe < 0 || es.strs[pe].len == 0) && !es.css_discrete && es.ua_sheet >= 0 {
+    if (pe < 0 || es.strs[pe].len == 0) && (!es.css_discrete || es.layout_ver == es.dom_ver) && es.ua_sheet >= 0 {
         let a_fast = intern(es, name);
         let id_fast = dict_or(es.css_ids, a_fast, -1);
         if id_fast >= 0 && (id_fast < X_MARGIN_TOP || (id_fast > X_LEFT && id_fast != X_TRANSFORM && id_fast != X_GRID_TEMPLATE_COLUMNS && id_fast != X_GRID_TEMPLATE_ROWS)) {

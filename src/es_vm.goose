@@ -83,13 +83,18 @@ fn source_place(es: Es&, pos: i64) -> i64, i64, i64 {
 // The page's number for the script that a place in es.src belongs to. The
 // page keeps what an import() there needs to know, see scriptHost in
 // 4-modules.js. 0 is a script with nothing special to it.
-fn host_at(es: const Es&, pos: i64) -> i64 {
-    if pos < 0 { return 0; }
+fn src_index_at(es: const Es&, pos: i64) -> i64 {
+    if pos < 0 { return -1; }
     var lo: i64 = 0;
     var hi = es.srcs.len;
     while lo < hi { let m = (lo + hi) / 2; if es.srcs[m].start <= pos { lo = m + 1; } else { hi = m; } }
-    if lo == 0 || pos > es.srcs[lo - 1].end { return 0; }
-    return es.srcs[lo - 1].host;
+    if lo == 0 || pos > es.srcs[lo - 1].end { return -1; }
+    return lo - 1;
+}
+fn host_at(es: const Es&, pos: i64) -> i64 {
+    let idx = src_index_at(es, pos);
+    if idx < 0 { return 0; }
+    return es.srcs[idx].host;
 }
 // The number of the script that is running, past the page's own natives.
 // Each realm has its own numbers.
@@ -99,7 +104,13 @@ fn running_host(es: const Es&, world: i64) -> i64 {
         let f = es.frames[i];
         if !is_prelude(es, f.tmpl) {
             if world_realm(f.world) != world_realm(world) { return 0; }
-            return host_at(es, code_pos(es, f.tmpl, f.pc));
+            let idx = src_index_at(es, code_pos(es, f.tmpl, f.pc));
+            if idx < 0 { return 0; }
+            if es.mod_realm_hosts.count > 0 {
+                let hit = es.mod_realm_hosts.get((world_realm(world) << 32) | idx);
+                if hit { return hit; }
+            }
+            return es.srcs[idx].host;
         }
         i -= 1;
     }
@@ -2117,6 +2128,8 @@ recursive fn run_microtasks(es: Es&) {
             es.jobs.resize(left);
             es.job_head = 0;
             limit = gc_task(es, before);
+        } else if es.gc_tight {
+            es.gc_tight = false;
         }
         let j = es.jobs[es.job_head];
         es.job_head += 1;
@@ -2356,6 +2369,52 @@ fn array_iter_pristine(es: Es&, a: i64) -> bool {
     if (es.objs[a].count > 0 || es.objs[a].seed_idx >= 0) && own_prop(es, a, key_sym(SYM_ITERATOR)) >= 0 { return false; }
     let p = own_prop(es, P_ARRAY, key_sym(SYM_ITERATOR));
     return p >= 0 && es.props[p].v == pv_tag(VK_OBJ, ARRAY_VALUES_FN as i32);
+}
+fn string_iter_pristine(es: Es&) -> bool {
+    if es.realms.len != 1 || P_STRING < 0 || P_STRING_ITER < 0 || NATIVE_ITER_NEXT_OBJ < 0 { return false; }
+    let ip = own_prop(es, P_STRING, key_sym(SYM_ITERATOR));
+    if ip < 0 || (es.props[ip].flags & PF_ACCESSOR) != 0 { return false; }
+    let fv = es.props[ip].v;
+    if fv < PV_TAG || pv_k(fv) != VK_OBJ || es.objs[pv_r(fv)].cls != OC_NATIVE || es.objs[pv_r(fv)].a != 439 { return false; }
+    let np = own_prop(es, P_STRING_ITER, A_NEXT);
+    return np >= 0 && (es.props[np].flags & PF_ACCESSOR) == 0 && es.props[np].v == pv_tag(VK_OBJ, NATIVE_ITER_NEXT_OBJ as i32);
+}
+fn array_spread_string(es: Es&, a: i64, s: i64) {
+    let slen = es.strs[s].len;
+    if slen <= 0 { return; }
+    let cur = es.objs[a].el_len as i64;
+    let fast = pv_k(es.objs[a].pv) != VK_BOOL && es.objs[a].el_len <= es.objs[a].el_cap;
+    if fast { el_reserve(es, a, cur + slen); }
+    var ascii: i32[128] = [-1; 128];
+    var w = cur;
+    var i: i64 = 0;
+    while i < slen {
+        let start = es.strs[s].start;
+        let u = es.units[start + i] as i64;
+        var sid: i64 = -1;
+        var step: i64 = 1;
+        if u < 128 {
+            if ascii[u] >= 0 { sid = ascii[u] as i64; }
+            else {
+                sid = str_slice(es, s, i, i + 1);
+                ascii[u] = sid as! i32;
+            }
+        } else {
+            if u >= 0xD800 && u < 0xDC00 && i + 1 < slen {
+                let u2 = es.units[start + i + 1] as i64;
+                if u2 >= 0xDC00 && u2 < 0xE000 { step = 2; }
+            }
+            sid = str_slice(es, s, i, i + step);
+        }
+        if fast {
+            es.els[(es.objs[a].el_start as i64) + w] = pv_tag(VK_STR, sid as! i32);
+            w += 1;
+        } else {
+            el_push(es, a, v_str(sid));
+        }
+        i += step;
+    }
+    if fast { es.objs[a].el_len = w as! u32; }
 }
 
 recursive fn get_async_iterator(es: Es&, v: Val) -> Val, Val, bool {
@@ -2962,6 +3021,8 @@ recursive fn exec_cold_op(es: Es&, op: i64, fi: i64, pc_in: i64, env: i64, code_
                     if x.k == VK_HOLE { x = v_undef(); }
                     el_push(es, a, x);
                 }
+            } else if v.k == VK_STR && string_iter_pristine(es) {
+                array_spread_string(es, a, v.r);
             } else {
                 let it, nx, ok2 = get_iterator(es, v);
                 if !ok2 { ok = false; }

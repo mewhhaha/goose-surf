@@ -24,7 +24,7 @@
 #define REQ_TIMEOUT_MS 60000
 #define MAX_IDLE 64
 #define MAX_ACTIVE 256
-#define PER_ORIGIN 6
+#define PER_ORIGIN 24
 
 static Http1Callbacks hcb;
 

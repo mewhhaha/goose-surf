@@ -631,7 +631,7 @@ fn gc_scope(es: Es&, env: i64) {
     }
 }
 fn gc_realm(es: Es&, r: Realm) {
-    gc_mark(es, r.global); gc_mark(es, r.window_proxy); gc_mark(es, r.alone); gc_mark(es, r.hooks);
+    gc_mark(es, r.global); gc_mark(es, r.window_proxy); gc_mark(es, r.alone); gc_mark(es, r.hooks); gc_mark(es, r.dom_watch);
     gc_node(es, r.doc); gc_node(es, r.focus); gc_node(es, r.focus_part); gc_node(es, r.hover);
     gc_mark(es, es.realms[r.parent].global);
     for id in r.w_hooks { gc_mark(es, id); }
@@ -1080,7 +1080,9 @@ fn gc_compact_maps(es: Es&) {
 // Everything older than the running script counts as used, see gc_task.
 fn gc_pin_roots(es: Es&) {
     let pin = es.gc_pin;
-    for i in min(pin.objs, es.objs.len) { gc_mark(es, i); }
+    for i in min(pin.objs, es.objs.len) {
+        if es.objs[i].cls != -1 && es.objs[i].gc_epoch < pin.epoch { gc_mark(es, i); }
+    }
     for i in min(pin.envs, es.envs.len) { gc_scope(es, i); }
     for i in min(pin.nodes, es.nodes.len) { if es.nodes[i].kind != 0 { gc_node(es, i); } }
     // A frame that is still on the stack knows its own number.
@@ -1714,8 +1716,9 @@ fn gc_sweep(es: Es&) {
             if i >= end { continue; }
             // Never place pre-fork object slots on gc_free so runtime
             // allocations stay in private post-fork pages without COW.
-            // What is put before a pin counts as used at the next collection.
-            if i < es.gc_base_objs || i < es.gc_pin.objs {
+            // Post-fork dead slots (even below gc_pin.objs) are safe to reuse
+            // immediately because new allocations receive a newer gc_epoch.
+            if i < es.gc_base_objs {
                 if cls != -1 { es.objs[i] = Obj { cls: -1, a: -1 }; }
                 continue;
             }
@@ -2278,11 +2281,13 @@ fn gc_paused(es: Es&, request: Val) {
     es.gc_finish = true;
     es.collections += 1;
 }
-fn heap_mark(es: const Es&) -> HeapMark {
+fn heap_mark(es: Es&) -> HeapMark {
+    es.gc_epoch += 1;
     return HeapMark {
         objs: objs_len(es), props: props_len(es), accessors: accessors_len(es), els: els_len(es),
         envs: envs_len(es), env_vals: env_vals_len(es), maptabs: es.maptabs.len, mapents: mapents_len(es),
-        strs: strs_len(es), units: es.units.len, bytes: es.bytes.len, pixels: es.ipix.len, nodes: es.nodes.len
+        strs: strs_len(es), units: es.units.len, bytes: es.bytes.len, pixels: es.ipix.len, nodes: es.nodes.len,
+        epoch: es.gc_epoch
     };
 }
 // Free memory in the middle of a script. What the script holds is on the
@@ -2363,6 +2368,7 @@ fn gc_task(es: Es&, since: HeapMark) -> i64 {
     let weight = gc_weight(es);
     let budget = if es.free_realms.len == ended { gc_skip_budget(es, since, weight) } else { 0 };
     if budget > 0 {
+        es.gc_tight = false;
         gc_unpin(es, base);
         return weight + budget;
     }
@@ -2380,6 +2386,7 @@ fn gc_task(es: Es&, since: HeapMark) -> i64 {
     gc_dom(es);
     jit_on_gc();
     gc_unpin(es, base);
+    es.gc_tight = false;
     es.gc_finish = true;
     es.collections += 1;
     // New objects and strings use free places first, so these are room as well.
@@ -2405,14 +2412,13 @@ fn heap_behind(es: Es&) {
     }
     es.gc_text_later.append(es.gc_text_free[..]);
     es.gc_text_free.clear();
-    es.gc_free = -1;
 }
 fn pace_check(es: Es&, pace: CallPace&) {
     let weight = gc_weight(es);
     if pace.limit == 0 {
         // A short native shouldn't cost the page all those places.
         if pace.start == 0 { pace.start = weight; }
-        if weight - pace.start >= 1048576 || objs_len(es) - pace.objs >= 16384 {
+        if weight - pace.start >= 4194304 || objs_len(es) - pace.objs >= 32768 {
             heap_behind(es);
             pace.before = heap_mark(es);
             pace.limit = weight + task_slack(weight);

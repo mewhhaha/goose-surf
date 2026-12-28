@@ -4,7 +4,8 @@ const GEOMETRY = $.symbol('geometry'); // names the interface, for cloning
 const SHAPE = $.symbol('shape'); // the numbers of a geometry object
 const toDouble = (v, dflt) => (v === undefined ? dflt : +v);
 const dictionary = (v, what) => { if (v === undefined || v === null) return {}; if (typeof v !== 'object' && typeof v !== 'function') throw new TypeError(`${what}: The provided value is not of type 'object'.`); return v; };
-const shapeOf = (o, k) => { const s = o !== null && typeof o === 'object' ? o[SHAPE] : undefined; if (!s || !(k in s)) throw new TypeError('Illegal invocation'); return s; };
+const shapeOf = (o, k) => { const s = o !== null && typeof o === 'object' ? o[SHAPE] : undefined; if (!s || s[k] === undefined) throw new TypeError('Illegal invocation'); return s; };
+const rectOf = o => { const s = o !== null && typeof o === 'object' ? o[SHAPE] : undefined; if (!s || s.width === undefined) throw new TypeError('Illegal invocation'); return s; };
 const shaped = (proto, keys, writable) => {
   for (const k of keys) {
     const d = { get() { return shapeOf(this, k)[k]; }, enumerable: true, configurable: true };
@@ -17,16 +18,21 @@ const geometry = (cls, name) => { hide(cls.prototype, GEOMETRY, name); CLONED.pu
 
 class DOMRectReadOnly {
   constructor(x = 0, y = 0, width = 0, height = 0) { hide(this, SHAPE, { x: toDouble(x, 0), y: toDouble(y, 0), width: toDouble(width, 0), height: toDouble(height, 0) }); }
-  get top() { const s = shapeOf(this, 'width'); return nanMin(s.y, s.y + s.height); }
-  get right() { const s = shapeOf(this, 'width'); return nanMax(s.x, s.x + s.width); }
-  get bottom() { const s = shapeOf(this, 'width'); return nanMax(s.y, s.y + s.height); }
-  get left() { const s = shapeOf(this, 'width'); return nanMin(s.x, s.x + s.width); }
+  get top() { const s = rectOf(this), a = s.y, b = a + s.height; return a !== a || b !== b ? NaN : a < b ? a : b; }
+  get right() { const s = rectOf(this), a = s.x, b = a + s.width; return a !== a || b !== b ? NaN : a > b ? a : b; }
+  get bottom() { const s = rectOf(this), a = s.y, b = a + s.height; return a !== a || b !== b ? NaN : a > b ? a : b; }
+  get left() { const s = rectOf(this), a = s.x, b = a + s.width; return a !== a || b !== b ? NaN : a < b ? a : b; }
   static fromRect(other = undefined) { const r = dictionary(other, "Failed to execute 'fromRect'"); return new this(r.x, r.y, r.width, r.height); }
-  toJSON() { shapeOf(this, 'width'); const { x, y, width, height, top, right, bottom, left } = this; return { x, y, width, height, top, right, bottom, left }; }
+  toJSON() { rectOf(this); const { x, y, width, height, top, right, bottom, left } = this; return { x, y, width, height, top, right, bottom, left }; }
 }
 const nanMin = (a, b) => (a !== a || b !== b ? NaN : a < b ? a : b);
 const nanMax = (a, b) => (a !== a || b !== b ? NaN : a > b ? a : b);
-shaped(DOMRectReadOnly.prototype, ['x', 'y', 'width', 'height'], false);
+Object.defineProperties(DOMRectReadOnly.prototype, {
+  x: { get() { return rectOf(this).x; }, enumerable: true, configurable: true },
+  y: { get() { return rectOf(this).y; }, enumerable: true, configurable: true },
+  width: { get() { return rectOf(this).width; }, enumerable: true, configurable: true },
+  height: { get() { return rectOf(this).height; }, enumerable: true, configurable: true },
+});
 geometry(DOMRectReadOnly, 'DOMRectReadOnly');
 class DOMRect {
   constructor(x = 0, y = 0, width = 0, height = 0) { hide(this, SHAPE, { x: toDouble(x, 0), y: toDouble(y, 0), width: toDouble(width, 0), height: toDouble(height, 0) }); }
@@ -34,7 +40,12 @@ class DOMRect {
 }
 Object.setPrototypeOf(DOMRect, DOMRectReadOnly);
 Object.setPrototypeOf(DOMRect.prototype, DOMRectReadOnly.prototype);
-shaped(DOMRect.prototype, ['x', 'y', 'width', 'height'], true);
+Object.defineProperties(DOMRect.prototype, {
+  x: { get() { return rectOf(this).x; }, set(v) { rectOf(this).x = Number(v); }, enumerable: true, configurable: true },
+  y: { get() { return rectOf(this).y; }, set(v) { rectOf(this).y = Number(v); }, enumerable: true, configurable: true },
+  width: { get() { return rectOf(this).width; }, set(v) { rectOf(this).width = Number(v); }, enumerable: true, configurable: true },
+  height: { get() { return rectOf(this).height; }, set(v) { rectOf(this).height = Number(v); }, enumerable: true, configurable: true },
+});
 geometry(DOMRect, 'DOMRect');
 const makeRect = (x, y, width, height) => { const o = Object.create(DOMRect.prototype); hide(o, SHAPE, { x, y, width, height }); return o; };
 

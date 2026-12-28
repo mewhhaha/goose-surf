@@ -175,6 +175,119 @@ fn touch_shown(es: Es&) {
     es.render_tree = es.dom_ver;
     es.sd_full = true;
 }
+fn touch_shown_inc(es: Es&) {
+    es.dom_ver += 1;
+    es.realms[es.shown].render_ver = es.dom_ver;
+    es.render_tree = es.dom_ver;
+}
+fn collect_shown_chain(es: const Es&, start: i64, out: i32[:]) -> i64 {
+    if start < 0 { return 0; }
+    var len: i64 = 0;
+    var x = start;
+    while x >= 0 {
+        if x == es.doc { return len; }
+        let d = es.nodes[x];
+        if d.ns != 0 || nd_shadow(es, x) >= 0 || nd_host(es, x) >= 0 || is_details(es, x) { return -1; }
+        if d.kind == NK_ELEMENT {
+            if len >= out.len { return -1; }
+            out[len] = x as i32;
+            len += 1;
+            var hit_top = false;
+            for t in es.tops { if t == x { hit_top = true; break; } }
+            if hit_top { return len; }
+        }
+        x = d.parent;
+    }
+    return -1;
+}
+fn mark_pseudo_node(es: Es&, x: i64, which: i64, anc_bit: i64, sib_bit: i64) {
+    if x < 0 || x >= es.nodes.len || es.nodes[x].kind != NK_ELEMENT { return; }
+    if (sx_pseudo_dep & anc_bit) != 0 && node_hits_pseudo_anc(es, x, which) {
+        style_mark(es, x);
+    } else {
+        style_mark_anim(es, x);
+    }
+    if (sx_pseudo_dep & sib_bit) != 0 { style_siblings(es, x); }
+}
+fn mark_pointer_change(es: Es&, is_hover: bool, old_at: i64, old_end: i64, old_also: i64, new_at: i64, new_end: i64, new_also: i64) {
+    let use_bit = if is_hover { 2 } else { 4 };
+    let anc_bit = if is_hover { 16 } else { 32 };
+    let sib_bit = if is_hover { 128 } else { 256 };
+    let has_bit = if is_hover { 2048 } else { 4096 };
+    let gate_bit = if is_hover { 2 } else { 4 };
+    let which = if is_hover { 1 } else { 2 };
+    if !es.rule_stale && (sx_pseudo_dep & use_bit) == 0 && (es.has_gate_mask & gate_bit) == 0 &&
+       (sx_pseudo_dep & has_bit) == 0 && es.forced_pseudo.count == 0 { return; }
+    if es.sd_full || es.rule_stale || (es.has_gate_mask & gate_bit) != 0 || (sx_pseudo_dep & has_bit) != 0 ||
+       es.forced_pseudo.count > 0 || es.any_parts || es.vts.len > 0 || old_end != -1 || new_end != -1 || es.doc_quirks {
+        touch_shown(es);
+        return;
+    }
+    var oc: i32[128] = [0; 128];
+    var nc: i32[128] = [0; 128];
+    let olen = collect_shown_chain(es, old_at, oc[..]);
+    let nlen = if olen >= 0 { collect_shown_chain(es, new_at, nc[..]) } else { -1 };
+    if olen < 0 || nlen < 0 { touch_shown(es); return; }
+    var oi = olen;
+    var ni = nlen;
+    while oi > 0 && ni > 0 && oc[oi - 1] == nc[ni - 1] {
+        oi -= 1;
+        ni -= 1;
+    }
+    let also_diff = old_also != new_also;
+    if oi == 0 && ni == 0 && !also_diff { return; }
+    touch_shown_inc(es);
+    for i in oi { mark_pseudo_node(es, oc[i] as i64, which, anc_bit, sib_bit); }
+    for i in ni { mark_pseudo_node(es, nc[i] as i64, which, anc_bit, sib_bit); }
+    if also_diff {
+        if old_also >= 0 { mark_pseudo_node(es, old_also, which, anc_bit, sib_bit); }
+        if new_also >= 0 { mark_pseudo_node(es, new_also, which, anc_bit, sib_bit); }
+    }
+}
+fn mark_focus_change(es: Es&, old_f: i64, old_seen: bool, had_part: i64, new_f: i64, new_seen: bool) {
+    if old_f == new_f && had_part < 0 && (old_f < 0 || old_seen == new_seen) { return; }
+    if !es.rule_stale && (sx_pseudo_dep & 1) == 0 && (es.has_gate_mask & 1) == 0 &&
+       (sx_pseudo_dep & 1024) == 0 && es.forced_pseudo.count == 0 { return; }
+    if es.sd_full || es.rule_stale || (es.has_gate_mask & 1) != 0 || (sx_pseudo_dep & 1024) != 0 ||
+       es.forced_pseudo.count > 0 || es.any_parts || es.vts.len > 0 || had_part >= 0 || es.doc_quirks {
+        touch_shown(es);
+        return;
+    }
+    if old_f == new_f {
+        if old_f >= 0 && (es.nodes[old_f].ns != 0 || nd_shadow(es, old_f) >= 0 || nd_host(es, old_f) >= 0 || is_details(es, old_f)) {
+            touch_shown(es);
+            return;
+        }
+        touch_shown_inc(es);
+        if old_f >= 0 { mark_pseudo_node(es, old_f, 0, 8, 64); }
+        return;
+    }
+    if (sx_pseudo_dep & 512) != 0 {
+        var oc: i32[128] = [0; 128];
+        var nc: i32[128] = [0; 128];
+        let olen = collect_shown_chain(es, old_f, oc[..]);
+        let nlen = if olen >= 0 { collect_shown_chain(es, new_f, nc[..]) } else { -1 };
+        if olen < 0 || nlen < 0 { touch_shown(es); return; }
+        var oi = olen;
+        var ni = nlen;
+        while oi > 0 && ni > 0 && oc[oi - 1] == nc[ni - 1] {
+            oi -= 1;
+            ni -= 1;
+        }
+        touch_shown_inc(es);
+        for i in oi { mark_pseudo_node(es, oc[i] as i64, 0, 8, 64); }
+        for i in ni { mark_pseudo_node(es, nc[i] as i64, 0, 8, 64); }
+        return;
+    }
+    if (old_f >= 0 && (es.nodes[old_f].ns != 0 || nd_shadow(es, old_f) >= 0 || nd_host(es, old_f) >= 0 || is_details(es, old_f) || node_root(es, old_f) != es.doc)) ||
+       (new_f >= 0 && (es.nodes[new_f].ns != 0 || nd_shadow(es, new_f) >= 0 || nd_host(es, new_f) >= 0 || is_details(es, new_f) || node_root(es, new_f) != es.doc)) {
+        touch_shown(es);
+        return;
+    }
+    touch_shown_inc(es);
+    if old_f >= 0 { mark_pseudo_node(es, old_f, 0, 8, 64); }
+    if new_f >= 0 { mark_pseudo_node(es, new_f, 0, 8, 64); }
+}
 // -- what styles a change to the document can change
 fn style_mark(es: Es&, n: i64) {
     if es.motion_base.count > 0 { es.motion_base.remove(n); }
@@ -316,11 +429,30 @@ recursive fn has_sees_under(es: Es&, n: i64) -> bool {
 // Is something :active?
 fn pressing(es: const Es&) -> bool { return es.pressed >= 0 || es.pressed_also >= 0; }
 // Does an attribute make a state that :has() asks about?
-fn has_state_attr(es: const Es&, n: i64, name: i64) -> bool {
-    if !es.has_state || name == A_CLASS || name == A_ID || name == A_STYLE { return false; }
+fn has_state_attr_name(es: const Es&, n: i64, name: i64) -> bool {
+    if name == A_CLASS || name == A_ID || name == A_STYLE { return false; }
     if es.nodes[n].ns != 0 { return str_eq_ascii(es, name, "href"); }
     for plain in ["src", "width", "height", "alt", "title", "role", "tabindex", "name"] { if str_eq_ascii(es, name, plain) { return false; } }
     return !str_starts_ascii(es, name, "data-") && !str_starts_ascii(es, name, "aria-");
+}
+fn has_state_attr(es: const Es&, n: i64, name: i64) -> bool {
+    if !es.has_state { return false; }
+    return has_state_attr_name(es, n, name);
+}
+fn has_gate_words(es: Es&, v: i64) -> bool {
+    if v < 0 || es.has_gate_feat.count == 0 { return false; }
+    let s = es.strs[v];
+    var i: i64 = 0;
+    while i < s.len {
+        while i < s.len && is_css_space(es.units[s.start + i] as i64) { i += 1; }
+        let at = i;
+        while i < s.len && !is_css_space(es.units[s.start + i] as i64) { i += 1; }
+        if i == at { break; }
+        let word = es.units[s.start + at..s.start + i];
+        let a = existing_atom(es, word, str_hash_units(word));
+        if a >= 0 && es.has_gate_feat.contains(a) { return true; }
+    }
+    return false;
 }
 // An attribute (or state) of element n is changing from was to now (string ids or -1).
 fn touch_attr(es: Es&, n: i64, name: i64, was: i64, now: i64) {
@@ -341,10 +473,13 @@ fn touch_attr(es: Es&, n: i64, name: i64, was: i64, now: i64) {
 fn has_gate_active(es: const Es&) -> bool {
     let m = es.has_gate_mask;
     if m == 0 { return false; }
-    if es.forced_pseudo.count > 0 || pressing(es) { return true; }
+    if es.forced_pseudo.count > 0 { return true; }
     if (m & 1) != 0 && es.focus >= 0 { return true; }
     if (m & 2) != 0 && es.hover >= 0 { return true; }
-    if (m & 8) != 0 && es.tops.len > 0 { return true; }
+    if (m & 4) != 0 && pressing(es) { return true; }
+    if (m & 8) != 0 {
+        for t in es.tops { if (es.nodes[t].state & 512) != 0 { return true; } }
+    }
     if (m & 16) != 0 && es.targets.count > 0 { return true; }
     return false;
 }
@@ -362,7 +497,7 @@ fn has_subj_sees(es: Es&, n: i64) -> bool {
     return false;
 }
 fn has_invalidate(es: Es&, start: i64) {
-    if es.has_rel_sib || es.has_wide || es.has_subj_any || has_gate_active(es) {
+    if es.has_rel_sib || es.has_wide || es.has_subj_any {
         es.sd_full = true;
         es.layout_struct_dirty = true;
         return;
@@ -466,7 +601,12 @@ fn mark_attr_change(es: Es&, n: i64, name: i64, was: i64, now: i64) {
     let k = es.nodes[n].name;
     let p = es.nodes[n].parent;
     if es.sx_has > 0 {
-        if has_gate_active(es) || has_state_attr(es, n, name) { es.sd_full = true; es.layout_struct_dirty = true; return; }
+        if has_state_attr(es, n, name) { es.sd_full = true; es.layout_struct_dirty = true; return; }
+        if has_gate_active(es) && (es.has_gate_any || (es.has_gate_state && has_state_attr_name(es, n, name)) ||
+            es.has_gate_attr.contains(name) ||
+            ((name == A_CLASS || name == A_ID) && (has_gate_words(es, was) || has_gate_words(es, now)))) {
+            es.sd_full = true; es.layout_struct_dirty = true; return;
+        }
         if es.has_any || es.has_attr.contains(name) || ((name == A_CLASS || name == A_ID) && (has_words(es, was) || has_words(es, now) || has_sees(es, n))) {
             has_invalidate(es, p);
             if es.sd_full { return; }
@@ -475,7 +615,8 @@ fn mark_attr_change(es: Es&, n: i64, name: i64, was: i64, now: i64) {
     if name == A_SLOT || (ever_parsed_context && name != A_STYLE) || k == A_STYLE || k == A_LINK || k == A_SLOT || k == A_HTML || k == A_BODY || nd_shadow(es, n) >= 0 || (p >= 0 && nd_shadow(es, p) >= 0) || (es.nodes[n].ns == 0 && (k == A_META || k == A_BASE)) { es.sd_full = true; es.layout_struct_dirty = true; return; }
     let css_only = name == A_CLASS || name == A_ID || name == A_STYLE ||
         (name >= 0 && (str_starts_ascii(es, name, "data-") || str_starts_ascii(es, name, "aria-") ||
-        str_eq_ascii(es, name, "role") || str_eq_ascii(es, name, "title") || str_eq_ascii(es, name, "tabindex")));
+        str_eq_ascii(es, name, "role") || str_eq_ascii(es, name, "title") || str_eq_ascii(es, name, "tabindex") ||
+        (str_eq_ascii(es, name, "name") && (k == A_INPUT_TAG || k == A_BUTTON || k == A_SELECT || k == A_TEXTAREA || k == A_FORM))));
     if !css_only {
         es.layout_struct_dirty = true;
     }
@@ -736,7 +877,7 @@ fn change_text(es: Es&, n: i64, data: i64) {
     es.layout_struct_dirty = true;
     if es.sx_auto_dir { touch_direction(es, p); }
     let empty_flip = (es.strs[old].len == 0) != (es.strs[data].len == 0);
-    if (empty_flip && es.sx_has > 0 && (es.has_struct || es.has_any || has_gate_active(es))) || es.nodes[p].kind != NK_ELEMENT || es.nodes[p].name == A_STYLE || es.nodes[p].name == A_TEXTAREA { es.sd_full = true; return; }
+    if (empty_flip && es.sx_has > 0 && (es.has_struct || es.has_any || (has_gate_active(es) && (es.has_gate_struct || es.has_gate_any)))) || es.nodes[p].kind != NK_ELEMENT || es.nodes[p].name == A_STYLE || es.nodes[p].name == A_TEXTAREA { es.sd_full = true; return; }
     if empty_flip { touch_empty(es, p); }
     if es.layout_ver == es.dom_ver - 1 && es.nodes[n].kind == NK_TEXT && es.nodes[n].prev < 0 && es.nodes[n].next < 0 {
         es.flow_ver = es.dom_ver;
@@ -1213,6 +1354,11 @@ recursive fn node_clone(es: Es&, n: i64, deep: bool) -> i64 {
 fn is_void_tag(es: const Es&, name: i64) -> bool {
     let u = str_units(es, name);
     if u.len < 2 || u.len > 8 { return false; }
+    let c0 = u[0];
+    if c0 == 'd' || c0 == 'p' && u.len != 5 || c0 == 's' && u.len != 6 || c0 == 'a' && u.len != 4 ||
+       c0 == 'g' || c0 == 'n' || c0 == 'o' || c0 == 'q' || c0 == 'r' || c0 == 'u' || c0 == 'v' || c0 == 'x' || c0 == 'y' || c0 == 'z' {
+        return false;
+    }
     return str_eq_ascii(es, name, "br") || str_eq_ascii(es, name, "img") || str_eq_ascii(es, name, "input") || str_eq_ascii(es, name, "hr")
         || name == A_META || name == A_LINK || str_eq_ascii(es, name, "area") || name == A_BASE
         || str_eq_ascii(es, name, "basefont") || str_eq_ascii(es, name, "bgsound") || str_eq_ascii(es, name, "keygen")
@@ -1224,6 +1370,12 @@ fn is_raw_tag(es: const Es&, name: i64, scripting: bool) -> bool {
 }
 fn units_escaped(es: Es&, id: i64, attr: bool) {
     let s = es.strs[id];
+    var clean = true;
+    for j in s.len {
+        let c: i64 = es.units[s.start + j];
+        if c == '&' || c == 0xA0 || c == '<' || c == '>' || (attr && c == '"') { clean = false; break; }
+    }
+    if clean { units_add(es, id); return; }
     for j in s.len {
         let c: i64 = es.units[s.start + j];
         if c == '&' { units_ascii(es, "&amp;"); }

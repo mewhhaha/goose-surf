@@ -959,6 +959,7 @@ const syncMoSummary = () => {
   let fl = 0;
   let names = null;
   const doc = K.document;
+  const multiRealm = !!K.realms || !!K.frameParent;
   for (let i = 0; i < observers.length; i++) {
     const state = watches.state.get(observers[i]);
     if (!state) continue;
@@ -978,7 +979,7 @@ const syncMoSummary = () => {
       if (p.childList) fl |= 4;
       if (p.characterData) fl |= 8;
       const rn = r.node;
-      if (r.removed && r.removed.size > 0) fl |= 16;
+      if (multiRealm || (r.removed && r.removed.size > 0)) fl |= 16;
       else if (rn !== doc && (!doc || $.parent(rn) !== doc || $.kind(rn) !== 1)) fl |= 16;
     }
   }
@@ -1183,7 +1184,7 @@ const liveList = (proto, compute, names, owner) => {
     if (v !== seen) {
       items = compute();
       seen = v;
-      if (proto === NodeList.prototype || proto === HTMLCollection.prototype || proto === HTMLAllCollection.prototype || proto === K.NamedNodeMapProto)
+      if (proto === NodeList.prototype || proto === HTMLCollection.prototype || proto === HTMLAllCollection.prototype || proto === K.NamedNodeMapProto || proto === K.DOMTokenListProto)
         $.listSnapshot(t[SELF_LIST], items, t, liveHandler, v, owner || null);
     }
     return items;

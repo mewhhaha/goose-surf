@@ -143,6 +143,7 @@ struct Obj {
     c: i64 = -1,
     d: i64 = -1,
     pv: u64 = PV_UNDEF,
+    gc_epoch: u32 = 0,
 }
 
 // A bytecode site can see the same object or many consecutive records.
@@ -318,6 +319,19 @@ struct EvalSite { start: i32, count: i32, max_hops: i32, strict: bool }
 // A script's text in Es.src, starting on `line` of its URL. l0 and ln
 // index the line breaks in Es.src_nl, populated on demand.
 struct Src { start: i64, end: i64, script_id: i64 = 0, host: i64 = 0, url: i64 = -1, line: i64 = 1, l0: i64 = -1, ln: i64 = 0 }
+struct ModCacheEntry {
+    hash: i64 = 0,
+    src_start: i64 = 0,
+    src_end: i64 = 0,
+    url: i64 = -1,
+    line: i64 = 1,
+    tmpl: i64 = -1,
+    file: i64 = -1,
+    orig_realm: i64 = 0,
+    out_start: i64 = 0,
+    out_len: i64 = 0,
+    next: i64 = -1,
+}
 // Interpreter frames grow on demand. Leave room for JS serializers
 // which use multiple calls per level before CDP applies its wire limit.
 const MAX_JS_FRAMES: i64 = 4096;
@@ -545,6 +559,7 @@ struct Realm {
     w_hooks: i64[4] = [-1; 4], // JS factories for Wasm traps, functions, exceptions and result lists
     alone: i64 = -1,       // globals of the isolated world, in front of the page's own
     hooks: i64 = -1,       // prelude hook object
+    dom_watch: i64 = -1,   // per-realm domWatch array (lazy lookup from hooks)
     seed_dir: i32 = -1,    // base offset in es.seed_dirs for lazy realm materialization, or -1
     seed_slots: i32 = 0,   // slots lazily materialized for this realm
     seed_links: i32[SEED_LINKS] = [-1; SEED_LINKS], // shared parent data, see seed_links
@@ -612,7 +627,7 @@ struct CssCont { text: i64, up: i64 }
 struct CssScope { start: i32, end: i32, up: i32, owner: i32 }
 // How far each store reached when a script began to run. The native code that
 // waits for it can only know what was there before. See gc_task.
-struct HeapMark { objs: i64 = 0, props: i64 = 0, accessors: i64 = 0, els: i64 = 0, envs: i64 = 0, env_vals: i64 = 0, maptabs: i64 = 0, mapents: i64 = 0, strs: i64 = 0, units: i64 = 0, bytes: i64 = 0, pixels: i64 = 0, nodes: i64 = 0 }
+struct HeapMark { objs: i64 = 0, props: i64 = 0, accessors: i64 = 0, els: i64 = 0, envs: i64 = 0, env_vals: i64 = 0, maptabs: i64 = 0, mapents: i64 = 0, strs: i64 = 0, units: i64 = 0, bytes: i64 = 0, pixels: i64 = 0, nodes: i64 = 0, epoch: u32 = 0 }
 // A native function that calls a script over and over takes one of these when it
 // has what it needs, and asks between the calls (between_calls). Anything newer
 // that it still holds then has to be on the stack. Where the older data ends is
@@ -1240,7 +1255,8 @@ root struct Es {
     gc_byte_next: i64 = 0, gc_floor: i64 = 0, gc_base_objs: i64 = 0,
     gc_base_props: i64 = 0, gc_base_accessors: i64 = 1, gc_base_els: i64 = 0, gc_base_envs: i64 = 0, gc_base_env_vals: i64 = 0,
     gc_base_maptabs: i64 = 0, gc_base_mapents: i64 = 0, map_rehashed: bool = false,
-    gc_free: i64 = -1, gc_holes: i64 = 0, gc_next: i64 = 0, gc_bytes_min: i64 = 0, gc_started: bool = false,
+    gc_free: i64 = -1, gc_holes: i64 = 0, gc_epoch: u32 = 1,
+    gc_next: i64 = 0, gc_bytes_min: i64 = 0, gc_started: bool = false,
     gc_strings: bool[>..] = [], gc_str_min: i64 = 1, gc_str_max: i64 = 0, gc_text_size: i64 = 0,
     gc_units_at: i64 = 0, gc_left: TextRange[>..] = [], gc_spans: TextRange[>..] = [], gc_roomy: bool = false,
     gc_spare: i64 = 0, gc_pin: HeapMark = HeapMark {}, gc_seen: HeapMark = HeapMark {}, gc_pinned: bool = false, gc_inside: bool = false, gc_tight: bool = false,
@@ -1295,6 +1311,7 @@ root struct Es {
     scan_proto_tier: i32 = 0,
     dom_map_size_ver: i64 = -1,
     jit_dom_atoms_done: bool = false,
+    jit_int_atoms_gen: i64 = -1,
     node_proto_mutated: bool = false,
     dom_doc_ver: i64 = -1,
     dom_doc_prop: i32 = -1,
@@ -1387,7 +1404,7 @@ root struct Es {
     hidden_syms: dictionary<i64, i64> = dictionary<i64, i64> {}, // symbols of the prelude
     web_methods: i64 = -1,    // private stateless bindings shared by all page realms
     // Bound once by the trusted prelude before the first page command.
-    dom_watch: i64 = -1, dom_document: i64 = -1,
+    dom_watch: i64 = -1, dom_document: i64 = -1, dom_watch_atom: i64 = -1,
     has_xml_docs: bool = false,
     prelude: i64 = -1,        // template of the prelude
     parsers: i64[>..] = [],   // stacks of the parsers of documents not shown
@@ -1395,6 +1412,10 @@ root struct Es {
     world: i64 = 0,           // world of the CDP call under way
     handle_worlds: i64[>..] = [],
     mod_out: i64[>..] = [],   // see compile_module_source
+    mod_cache: ModCacheEntry[>..] = [],
+    mod_cache_at: dictionary<i64, i64> = dictionary<i64, i64> {},
+    mod_cache_out: i64[>..] = [],
+    mod_realm_hosts: dictionary<i64, i64> = dictionary<i64, i64> {},
     rejects: i64[>..] = [],   // promises rejected with nothing handling them yet
     job_head: i64 = 0,
     // VM
@@ -1532,6 +1553,11 @@ root struct Es {
     has_state: bool = false,       // states that attributes other than classes and ids make
     has_wide: bool = false,        // what is around the element :has() is said of
     has_gate_mask: i64 = 0,        // dynamic pseudo-state gates inside :has()
+    has_gate_feat: dictionary<i64, bool> = dictionary<i64, bool> {}, // class/id inside gated :has()
+    has_gate_attr: dictionary<i64, bool> = dictionary<i64, bool> {}, // attrs inside gated :has()
+    has_gate_any: bool = false,    // gated :has() has untrackable non-gate selector
+    has_gate_struct: bool = false, // :nth-* / :empty inside gated :has()
+    has_gate_state: bool = false,  // non-gate stateful pseudo inside gated :has()
     has_rel_sib: bool = false,     // any :has() uses + or ~ relative combinator
     has_subj_feat: dictionary<i64, bool> = dictionary<i64, bool> {}, // tag/class/id on ungated :has() subject
     has_subj_attr: dictionary<i64, bool> = dictionary<i64, bool> {}, // attr on ungated :has() subject
@@ -1647,7 +1673,7 @@ root struct Es {
     layout_struct_dirty: bool = true, // DOM tree or layout-relevant HTML attr changed since layout_pass
     css_over: dictionary<i64, i64> = dictionary<i64, i64> {},    // motion key -> declarations of its running animations
     motion_base: dictionary<i64, MotionBase> = dictionary<i64, MotionBase> {}, // node -> pre-overlay base style for fast visual motion ticks
-    jit_fl_pver: i64 = -1, jit_fl_realms: i64 = -1, jit_fl_bits: i64 = 0,
+    jit_fl_pver: i64 = -1, jit_fl_realms: i64 = -1, jit_fl_realm: i64 = -1, jit_fl_bits: i64 = 0,
     jit_meta_gen: i64 = -1, jit_meta_world: i64 = -1, jit_meta_pver: i64 = -1, jit_meta_apver: i64 = -1,
     jit_meta_realms: i64 = -1, jit_meta_code: i64 = -1, jit_meta_tmpls: i64 = -1, jit_meta_names: i64 = -1,
     jit_meta_doc_wrap: i64 = -2, jit_meta_doc_prop: i64 = -2, jit_meta_doc_ver: i64 = -1, jit_meta_map_ver: i64 = -1,
@@ -1725,7 +1751,7 @@ root struct Es {
     anchor_names_listed: bool = false,
     anchor_px: AnchorPx[>..] = [],    // what anchors gave the properties of elements that may have transitions
     anchor_px_at: dictionary<i64, i64> = dictionary<i64, i64> {}, // node * 4096 + property -> its place there
-    anchor_pass: i64 = 0,
+    anchor_pass: i64 = 0, anchor_px_clean_pass: i64 = -1,
     anchor_root: i64 = -1,    // the tree that the anchor() being worked out was written for
     doc_sy: f64 = 0.0,
     anchors: ScrollAnchor[>..] = [],
@@ -2082,7 +2108,7 @@ root struct Es {
     cstyles: dictionary<i64, i64> = dictionary<i64, i64> {},     // bodies of @counter-style rules by (root, name)
     cst: CounterStyle[>..] = [], cst_at: dictionary<i64, i64> = dictionary<i64, i64> {}, cst_syms: CounterSym[>..] = [], cst_ranges: CounterRange[>..] = [], cst_text: u16[>..] = [],
     cnt_root: i64 = -1, cnt_st: i64 = -1,
-    any_marker: bool = false, any_placeholder: bool = false, a_list: i64 = -1, marker_st: i64 = -1, has_intrinsic_sizes: bool = false, has_position_tries: bool = false, has_reading_flow: bool = false, any_letter: bool = false, kept_fast_mask: i64 = 0, inh_used0: u64 = 0, inh_used1: u64 = 0, inh_used2: u64 = 0, inh_used3: u64 = 0, sh_track_impure: bool = false, sh_impure_hit: bool = false, hosted: bool = false, fallen: bool = false, emoji_is: i64 = -2,
+    any_marker: bool = false, any_placeholder: bool = false, a_list: i64 = -1, marker_st: i64 = -1, has_intrinsic_sizes: bool = false, has_position_tries: bool = false, has_reading_flow: bool = false, any_letter: bool = false, has_zoom: bool = false, kept_fast_mask: i64 = 0, inh_used0: u64 = 0, inh_used1: u64 = 0, inh_used2: u64 = 0, inh_used3: u64 = 0, sh_track_impure: bool = false, sh_impure_hit: bool = false, hosted: bool = false, fallen: bool = false, emoji_is: i64 = -2,
     ascii1_atom: i32[128] = [-1; 128], kw_atom: i32[52] = [-1; 52],
     parse_id_gen: u32 = 0,
     parse_id_g: u32[1024] = [0; 1024],
@@ -3431,20 +3457,20 @@ fn obj_new(es: Es&, proto: i64, cls: i64) -> i64 {
     if es.gc_free >= 0 {
         let id = es.gc_free;
         es.gc_free = es.objs[id].a;
-        es.objs[id] = Obj { proto: proto as i32, cls: cls as! i8, owner_realm: owner };
+        es.objs[id] = Obj { proto: proto as i32, cls: cls as! i8, owner_realm: owner, gc_epoch: es.gc_epoch };
         return id;
     }
     if es.jit_live_objs >= 0 {
         let id = es.jit_live_objs;
         if id < es.objs.len {
             es.jit_live_objs = id + 1;
-            es.objs[id] = Obj { proto: proto as i32, cls: cls as! i8, owner_realm: owner };
+            es.objs[id] = Obj { proto: proto as i32, cls: cls as! i8, owner_realm: owner, gc_epoch: es.gc_epoch };
             return id;
         }
         es.jit_live_objs = -1;
     }
     let id = es.objs.len;
-    es.objs.push(Obj { proto: proto as i32, cls: cls as! i8, owner_realm: owner });
+    es.objs.push(Obj { proto: proto as i32, cls: cls as! i8, owner_realm: owner, gc_epoch: es.gc_epoch });
     return id;
 }
 fn plain_obj(es: Es&) -> i64 { return obj_new(es, js_intrinsic(es, P_OBJECT), OC_PLAIN); }
@@ -4636,6 +4662,7 @@ fn el_grow_sparse(es: Es&, obj: i64, n: i64) -> bool {
     return true;
 }
 fn el_set(es: Es&, obj: i64, i: i64, v: Val) {
+    proto_touch(es, obj);
     let el_len: i64 = es.objs[obj].el_len;
     let el_cap: i64 = es.objs[obj].el_cap;
     if i < el_len {
@@ -4703,6 +4730,7 @@ fn el_move_patches(es: Es&, obj: i64, n: i64, shift: i64, reverse: bool) {
 fn el_truncate(es: Es&, obj: i64, n: i64) {
     let o = es.objs[obj];
     if n >= o.el_len { return; }
+    proto_touch(es, obj);
     if o.el_len > o.el_cap && o.el_cap > 1 {
         if n == 0 { es.objs[obj].el_cap = 1; }
         else if n <= o.el_cap { el_expand(es, obj, n); }
@@ -5059,7 +5087,7 @@ fn st_backdrop(es: const Es&, st: i64) -> i64 { let x = es.styles[st].extra; if 
 fn st_bare_before(es: const Es&, st: i64) -> i64 { let x = es.styles[st].extra; if x < 0 { return -1; } return es.style_ext[x].bare_before; }
 fn st_bare_after(es: const Es&, st: i64) -> i64 { let x = es.styles[st].extra; if x < 0 { return -1; } return es.style_ext[x].bare_after; }
 fn st_set_full(es: Es&, st: i64, v: i64) { if v < 0 && es.styles[st].extra < 0 { return; } let at = st_ext_at(es, st); es.style_ext[at].full = v as i32; }
-fn st_set_zoom(es: Es&, st: i64, v: f64) { if v == 1.0 && es.styles[st].extra < 0 { return; } let at = st_ext_at(es, st); es.style_ext[at].zoom = v; }
+fn st_set_zoom(es: Es&, st: i64, v: f64) { if v == 1.0 && es.styles[st].extra < 0 { return; } if v != 1.0 { es.has_zoom = true; } let at = st_ext_at(es, st); es.style_ext[at].zoom = v; }
 fn st_set_before(es: Es&, st: i64, v: i64) { if v < 0 && es.styles[st].extra < 0 { return; } let at = st_ext_at(es, st); es.style_ext[at].before = v as i32; }
 fn st_set_after(es: Es&, st: i64, v: i64) { if v < 0 && es.styles[st].extra < 0 { return; } let at = st_ext_at(es, st); es.style_ext[at].after = v as i32; }
 fn st_set_marker(es: Es&, st: i64, v: i64) { if v < 0 && es.styles[st].extra < 0 { return; } let at = st_ext_at(es, st); es.style_ext[at].marker = v as i32; }

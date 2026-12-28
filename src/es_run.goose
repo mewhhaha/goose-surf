@@ -78,14 +78,55 @@ fn compile_repeated(es: Es&, start: i64, end: i64) -> i64 {
 //   count, (name, request, imported)...  its exports (request -1: a getter,
 //                                in order; name -1: export *)
 //   1 when it awaits at its top level
+fn mod_cache_hash(es: Es&, bytes: const u8[:], url: i64, line: i64) -> i64 {
+    var h: u64 = 14695981039346656037;
+    h = (h ^ (bytes.len as u64)) * 1099511628211;
+    h = (h ^ (line as! u64)) * 1099511628211;
+    if url >= 0 { h = (h ^ str_hash(es, url)) * 1099511628211; }
+    for b in bytes {
+        h = (h ^ (b as u64)) * 1099511628211;
+    }
+    return h as! i64;
+}
 fn compile_module_source(es: Es&, start: i64, end: i64) -> i64 {
     // Module records hold template IDs outside the ordinary closure graph.
     pin_scripts(es);
+    let url = source_url(es, start, end);
+    let line = es.src_line;
+    let orig_realm = world_realm(es.compile_world);
+    let can_cache = es.hosted && end == es.src.len && (es.realms[orig_realm].debug_mask & 8) == 0;
+    var chash: i64 = 0;
+    if can_cache {
+        chash = mod_cache_hash(es, es.src[start..end], url, line);
+        let head = es.mod_cache_at.get(chash);
+        if head {
+            var idx: i64 = head;
+            while idx >= 0 {
+                let e = es.mod_cache[idx];
+                if e.src_end - e.src_start == end - start && e.line == line &&
+                   (e.url == url || (e.url >= 0 && url >= 0 && str_eq(es, e.url, url))) &&
+                   es.src[e.src_start..e.src_end] == es.src[start..end] {
+                    let host = script_host(es, es.compile_world);
+                    if orig_realm != e.orig_realm || host != es.srcs[e.file].host {
+                        es.mod_realm_hosts.insert((orig_realm << 32) | e.file, host);
+                    }
+                    es.mod_out.clear();
+                    es.mod_out.append(es.mod_cache_out[e.out_start..e.out_start + e.out_len]);
+                    es.src.resize(start);
+                    es.src_url = -1;
+                    es.src_line = 1;
+                    return e.tmpl;
+                }
+                idx = e.next;
+            }
+        }
+    }
     var p = Ps {};
     p.base = start;
     p.s.append(es.src[start..end]);
     let fi = parse_script(p, es, FN_ASYNC | FN_MODULE | FN_STRICT);
-    es.srcs.push(Src { start: start, end: end, host: script_host(es, es.compile_world), url: source_url(es, start, end), line: es.src_line });
+    let file_idx = es.srcs.len;
+    es.srcs.push(Src { start: start, end: end, host: script_host(es, es.compile_world), url: url, line: line });
     es.src_url = -1;
     es.src_line = 1;
     if p.err {
@@ -111,12 +152,29 @@ fn compile_module_source(es: Es&, start: i64, end: i64) -> i64 {
     }
     es.mod_out.clear();
     es.mod_out.push(p.reqs.len / 2);
-    for r in p.reqs { es.mod_out.push(r); }
+    for r in p.reqs { es.mod_out.push(if r >= 0 { intern(es, r) } else { r }); }
     es.mod_out.push(p.imps.len);
-    for m in p.imps { es.mod_out.push(m.dep); es.mod_out.push(m.name); }
+    for m in p.imps { es.mod_out.push(m.dep); es.mod_out.push(if m.name >= 0 { intern(es, m.name) } else { m.name }); }
     es.mod_out.push(p.exps.len);
-    for x in p.exps { es.mod_out.push(x.name); es.mod_out.push(x.dep); es.mod_out.push(x.imported); }
+    for x in p.exps {
+        es.mod_out.push(if x.name >= 0 { intern(es, x.name) } else { x.name });
+        es.mod_out.push(x.dep);
+        es.mod_out.push(if x.imported >= 0 { intern(es, x.imported) } else { x.imported });
+    }
     if p.tla { es.mod_out.push(1); } else { es.mod_out.push(0); }
+    if can_cache && !c.has_template_site && es.mod_cache.len < 4096 {
+        let out_start = es.mod_cache_out.len;
+        es.mod_cache_out.append(es.mod_out[..]);
+        let prev = dict_or(es.mod_cache_at, chash, -1);
+        let eid = es.mod_cache.len;
+        let eurl = if url >= 0 { intern(es, url) } else { -1 };
+        es.mod_cache.push(ModCacheEntry {
+            hash: chash, src_start: start, src_end: end, url: eurl, line: line,
+            tmpl: t, file: file_idx, orig_realm: orig_realm,
+            out_start: out_start, out_len: es.mod_out.len, next: prev,
+        });
+        es.mod_cache_at.insert(chash, eid);
+    }
     return t;
 }
 

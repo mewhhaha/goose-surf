@@ -5411,6 +5411,7 @@ fn style_all(es: Es&) {
     es.flow_ver = -1;
     es.sd_inc = false;
     es.sd_full = false;
+    es.has_zoom = false;
     es.kept_fast_mask = 0;
     for n in es.sd_nodes { es.nodes[n].sdirty = 0; }
     es.sd_nodes.resize(0);
@@ -5481,8 +5482,8 @@ fn style_all(es: Es&) {
     cls_cache_gen += 1;
     cur_style_root = es.doc;
     let sh_base = !sweep_images && !tag_rf_over && !cls_rf_over &&
-        !es.doc_quirks && es.hover < 0 && !pressing(es) && es.forced_pseudo.count == 0 &&
-        es.tops.len == 0 && !es.pseudo_motion && !es.cq_used && es.funcs.count == 0 &&
+        !es.doc_quirks && es.hover_end == -1 && es.pressed_end == -1 && es.forced_pseudo.count == 0 &&
+        !es.pseudo_motion && !es.cq_used && es.funcs.count == 0 &&
         es.ua_sheet >= 0 && es.act.len > 0 && !es.any_parts && !es.cvd_on;
     el_sh_active = sh_base;
     el_sh_mode = if sh_base { 2 } else { 0 };
@@ -6201,7 +6202,8 @@ inline fn is_paint_only_prop(p: i64) -> bool {
     return p == X_COLOR || p == X_BACKGROUND_COLOR ||
         (p >= X_BORDER_TOP_COLOR && p <= X_BORDER_LEFT_COLOR) ||
         p == X_CURSOR || p == X_BACKGROUND_IMAGE || p == X_BOX_SHADOW ||
-        p == X_OUTLINE_COLOR || p == X_USER_SELECT || p == X_POINTER_EVENTS ||
+        p == X_OUTLINE_COLOR || p == X_OUTLINE_WIDTH || p == X_OUTLINE_STYLE || p == X_OUTLINE_OFFSET ||
+        p == X_USER_SELECT || p == X_POINTER_EVENTS ||
         p == X_TEXT_DECORATION_LINE || p == X_TEXT_DECORATION_COLOR || p == X_TEXT_DECORATION_STYLE ||
         p == X_TEXT_SHADOW || (p >= X_TRANSITION_BEHAVIOR && p <= X_TRANSITION_PROPERTY) ||
         (p >= X_BACKGROUND_POSITION && p <= X_BACKGROUND_REPEAT) ||
@@ -6209,6 +6211,28 @@ inline fn is_paint_only_prop(p: i64) -> bool {
         (p >= X_ANIMATION_DELAY && p <= X_TRANSITION_TIMING_FUNCTION) ||
         (p >= X_BACKGROUND_ORIGIN && p <= X_BACKGROUND_BLEND_MODE) ||
         (p >= X_FILL_OPACITY && p <= X_STOP_OPACITY);
+}
+fn node_touches_scroll_anchor(es: const Es&, node: i64) -> bool {
+    if es.anchors.len == 0 { return false; }
+    if node < 0 { return true; }
+    for i in es.anchors.len {
+        let a = es.anchors[i];
+        if a.doc != es.doc { continue; }
+        if a.owner == node || a.node == node { return true; }
+        if a.node >= 0 && a.node < es.nodes.len && node_contains(es, node, a.node) { return true; }
+    }
+    return false;
+}
+fn box_is_css_anchor(es: const Es&, b: i64) -> bool {
+    if es.anchor_uses.len == 0 || b < 0 { return false; }
+    for i in es.anchor_uses.len {
+        var ab = es.anchor_uses[i].ab;
+        while ab >= 0 {
+            if ab == b { return true; }
+            ab = es.boxes[ab].parent;
+        }
+    }
+    return false;
 }
 var po_track: bool = false;
 var po_ok: bool = false;
@@ -6264,8 +6288,10 @@ recursive fn styles_paint_only_check(es: const Es&, node: i64, old: i64, nst: i6
     if a.fabs != b.fabs || a.cols != b.cols || a.broken != b.broken || a.deep != b.deep { return false; }
     var xform_checked = false;
     var xform_ok = false;
+    let anchor_free = node >= 0 && !node_touches_scroll_anchor(es, node) &&
+        (es.nodes[node].box < 0 || !box_is_css_anchor(es, es.nodes[node].box as i64));
     if a.parts != b.parts {
-        if depth > 0 || node < 0 || (es.anchors.len > 0 || es.snaps.len > 0 || es.starts.len > 0) { return false; }
+        if depth > 0 || !anchor_free || es.snaps.len > 0 || es.starts.len > 0 { return false; }
         xform_checked = true;
         xform_ok = box_no_oob_desc(es, node);
         if !xform_ok { return false; }
@@ -6275,20 +6301,25 @@ recursive fn styles_paint_only_check(es: const Es&, node: i64, old: i64, nst: i6
     if a.extra >= 0 || b.extra >= 0 {
         let ea = if a.extra >= 0 { es.style_ext[a.extra] } else { StyleExtra {} };
         let eb = if b.extra >= 0 { es.style_ext[b.extra] } else { StyleExtra {} };
-        if ea.alignment != eb.alignment || ea.line_source != eb.line_source || ea.full != eb.full || ea.try_priority != eb.try_priority ||
-           ea.zoom != eb.zoom || ea.first_line != eb.first_line || ea.marker != eb.marker ||
-           ea.backdrop != eb.backdrop || ea.glyph != eb.glyph { return false; }
-        if (ea.before < 0) != (eb.before < 0) || (ea.after < 0) != (eb.after < 0) { return false; }
+        if ea.zoom != eb.zoom || ea.first_line != eb.first_line || ea.marker != eb.marker ||
+           ea.glyph != eb.glyph ||
+           ea.alignment != eb.alignment || ea.line_source != eb.line_source ||
+           ea.full != eb.full || ea.try_priority != eb.try_priority { return false; }
+        if (ea.before < 0) != (eb.before < 0) || (ea.after < 0) != (eb.after < 0) ||
+           (ea.backdrop < 0) != (eb.backdrop < 0) { return false; }
         if ea.before >= 0 && ea.before != eb.before {
             if depth > 0 || !styles_paint_only_check(es, -1, ea.before, eb.before, 1) { return false; }
         }
         if ea.after >= 0 && ea.after != eb.after {
             if depth > 0 || !styles_paint_only_check(es, -1, ea.after, eb.after, 1) { return false; }
         }
+        if ea.backdrop >= 0 && ea.backdrop != eb.backdrop {
+            if depth > 0 || !styles_paint_only_check(es, -1, ea.backdrop, eb.backdrop, 1) { return false; }
+        }
     }
     var left = a.vars;
     var right = b.vars;
-    let can_toggle = depth == 0 && node >= 0 && es.anchors.len == 0 && es.snaps.len == 0 && es.starts.len == 0;
+    let can_toggle = depth == 0 && anchor_free && es.snaps.len == 0 && es.starts.len == 0;
     while left != right {
         while left >= 0 && es.cvars[left].name >= 0 {
             let nm = es.cvars[left].name;
@@ -6314,7 +6345,7 @@ recursive fn styles_paint_only_check(es: const Es&, node: i64, old: i64, nst: i6
         let y = es.cvars[right];
         if x.name != y.name || x.how != y.how || x.lev != y.lev || x.taint != y.taint || x.unit_deps != y.unit_deps || x.image_taint != y.image_taint { return false; }
         if x.val != y.val && (x.val < 0 || y.val < 0 || !str_eq(es, x.val, y.val)) {
-            if (str_eq_ascii(es, x.name, "translate") || str_eq_ascii(es, x.name, "rotate") || str_eq_ascii(es, x.name, "scale")) && es.anchors.len == 0 && es.snaps.len == 0 &&
+            if (str_eq_ascii(es, x.name, "translate") || str_eq_ascii(es, x.name, "rotate") || str_eq_ascii(es, x.name, "scale")) && anchor_free && es.snaps.len == 0 &&
                x.val >= 0 && y.val >= 0 && !str_eq_ascii(es, x.val, "none") && !str_eq_ascii(es, y.val, "none") {
                 po_need_place = true;
                 po_cur_flags = po_cur_flags | 2;
@@ -6335,7 +6366,7 @@ recursive fn styles_paint_only_check(es: const Es&, node: i64, old: i64, nst: i6
             if (x.a == 1.0) != (y.a == 1.0) || (x.a > 0.0) != (y.a > 0.0) { po_need_place = true; po_cur_flags = po_cur_flags | 1; }
             continue;
         }
-        if p == X_TRANSFORM && es.anchors.len == 0 && es.snaps.len == 0 {
+        if p == X_TRANSFORM && anchor_free && es.snaps.len == 0 {
             if x.k == y.k && x.a == y.a && x.b == y.b && x.s == y.s { continue; }
             if x.k == CV_STR && y.k == CV_STR && x.s >= 0 && y.s >= 0 &&
                !str_eq_ascii(es, x.s, "none") && !str_eq_ascii(es, y.s, "none") {
@@ -6484,7 +6515,7 @@ recursive fn po_sub_extent(es: const Es&, b: i64, cnt: i64&, max_x: f64&, max_y:
 }
 // Incremental placement for paint-only opacity/transform updates (avoids full-tree layout_place!).
 fn po_place_incremental(es: Es&, np: i64) -> bool {
-    if es.clips.len == 0 || es.placement_pending || es.paginating || (es.anchors.len > 0 || es.snaps.len > 0 || es.starts.len > 0) ||
+    if es.clips.len == 0 || es.placement_pending || es.paginating || es.snaps.len > 0 || es.starts.len > 0 ||
        es.root_box < 0 || es.svg_has_foreign || es.cvd_on || np <= 0 || np > 32 { return false; }
     var changed: i64 = 0;
     for k in np { if po_flags[k] != 0 { changed += 1; } }
@@ -6500,7 +6531,14 @@ fn po_place_incremental(es: Es&, np: i64) -> bool {
         if nd < 0 || nd >= es.nodes.len { return false; }
         let b = es.nodes[nd].box as i64;
         if b < 0 || b >= es.boxes.len || es.boxes[b].node != nd || es.boxes[b].anon ||
-           es.boxes[b].kind == BX_INLINE || es.boxes[b].out != 0 || es.boxes[b].parent < 0 { return false; }
+           es.boxes[b].kind == BX_INLINE || es.boxes[b].parent < 0 { return false; }
+        let out = es.boxes[b].out;
+        let moves = (po_flags[k] & 2) != 0;
+        if out != 0 {
+            if out != 3 && out != 4 { return false; }
+            if moves && ((bx_top(es, b) == 0 && es.boxes[b].parent != es.root_box) || es.boxes[b].clip != 0) { return false; }
+        }
+        if moves && (node_touches_scroll_anchor(es, nd) || box_is_css_anchor(es, b)) { return false; }
         if es.boxes[b].st != po_new[k] { return false; }
         boxes[nc] = b as i32;
         idxs[nc] = k as i32;
@@ -6615,7 +6653,7 @@ fn cvar_skippable_for_children(es: const Es&, nm: i64) -> bool {
 fn styles_anim_self_only(es: const Es&, old: i64, nst: i64) -> bool {
     if old == nst { return true; }
     if old < 0 || nst < 0 { return false; }
-    if (es.anchors.len > 0 || es.snaps.len > 0 || es.starts.len > 0) || es.funcs.count > 0 { return false; }
+    if es.snaps.len > 0 || es.starts.len > 0 || es.funcs.count > 0 { return false; }
     let a = es.styles[old];
     let b = es.styles[nst];
     if a.fabs != b.fabs || a.cols != b.cols || a.broken != b.broken || a.deep != b.deep || a.own_color != b.own_color { return false; }
@@ -6709,7 +6747,7 @@ fn style_partial(es: Es&, layout_synced: bool) {
     let e0 = es.css_easing.len;
     es.sd_inc = true;
     po_track = layout_synced && !es.layout_struct_dirty && es.layout_ver >= 0 && es.root_box >= 0 &&
-        !es.any_letter && es.tops.len == 0 && es.vts.len == 0 && es.vt_caps.count == 0 && !es.cvd_on &&
+        !es.any_letter && !es.has_intrinsic_sizes && es.vts.len == 0 && es.vt_caps.count == 0 && !es.cvd_on &&
         !es.realms[es.shown].layout_off && !es.paginating && !es.print;
     po_ok = po_track;
     po_need_place = false;
@@ -6928,7 +6966,7 @@ fn node_has_pseudo_over(es: const Es&, n: i64) -> bool {
 }
 fn style_motion_fast(es: Es&, c: i64) -> bool {
     if !es.css_motion || es.rule_stale ||
-       es.tops.len > 0 || es.forced_pseudo.count > 0 || (es.anchors.len > 0 || es.snaps.len > 0 || es.starts.len > 0) || es.funcs.count > 0 ||
+       es.forced_pseudo.count > 0 || es.snaps.len > 0 || es.starts.len > 0 || es.funcs.count > 0 ||
        es.nodes[c].ns != 0 || es.motion_base.count == 0 || node_has_pseudo_over(es, c) { return false; }
     let hit = es.motion_base.get(c);
     if !hit { return false; }
@@ -7067,7 +7105,7 @@ recursive fn style_branch(es: Es&, c: i64, forced: bool) {
             if old < 0 || nst < 0 || !styles_paint_only_equal(es, c, old, nst) {
                 po_ok = false;
             } else if old != nst {
-                if po_len + 3 > 512 { po_ok = false; }
+                if po_len + 4 > 512 { po_ok = false; }
                 else {
                     po_old[po_len] = old as i32; po_new[po_len] = nst as i32; po_node[po_len] = c as i32; po_flags[po_len] = po_cur_flags; po_len += 1;
                     let ob = st_before(es, old);
@@ -7076,6 +7114,9 @@ recursive fn style_branch(es: Es&, c: i64, forced: bool) {
                     let oa = st_after(es, old);
                     let na = st_after(es, nst);
                     if oa >= 0 && oa != na { po_old[po_len] = oa as i32; po_new[po_len] = na as i32; po_node[po_len] = -1; po_flags[po_len] = 0; po_len += 1; }
+                    let obk = st_backdrop(es, old);
+                    let nbk = st_backdrop(es, nst);
+                    if obk >= 0 && obk != nbk { po_old[po_len] = obk as i32; po_new[po_len] = nbk as i32; po_node[po_len] = -1; po_flags[po_len] = 0; po_len += 1; }
                 }
             }
         }
@@ -7181,6 +7222,9 @@ fn psig_for_node(es: Es&, parent_sig: i64, n: i64, cls_known: bool, cls_atom0: i
     if parent_sig <= 0 || !el_sh_active || es.nodes[n].ns != 0 || es.nodes[n].state != 0 || nd_shadow(es, n) >= 0 ||
         es.nodes[n].name == A_IMG && in_picture(es, n) { return 0; }
     if holds_focus(es, n) { return 0; }
+    if es.hover >= 0 && (pointed(es, n, es.hover, es.hover_end) || n == es.hover_also) { return 0; }
+    if pressing(es) && (pointed(es, n, es.pressed, es.pressed_end) || n == es.pressed_also) { return 0; }
+    for t in es.tops { if t == n { return 0; } }
     let nm = es.nodes[n].name;
     let st = es.nodes[n].style;
     if st < 0 { return 0; }
@@ -7221,9 +7265,13 @@ recursive fn style_tree_sig(es: Es&, n: i64, parent_sig: i64) {
             var c_cls_known = false;
             var c_cls_atom: i64 = -1;
             let csh = nd_shadow(es, c);
+            var sh_cand = el_sh_active && parent_sig > 0 && !is_details(es, c) && !(es.nodes[c].name == A_IMG && in_picture(es, c)) && es.nodes[c].ns == 0 && es.nodes[c].state == 0 && csh < 0 &&
+                    c != es.focus && (es.css_over.count == 0 || !es.css_over.contains(c)) && !is_disableable(es, c);
+            if sh_cand && es.hover >= 0 && (c == es.hover || c == es.hover_also || pointed(es, c, es.hover, es.hover_end)) { sh_cand = false; }
+            if sh_cand && pressing(es) && (c == es.pressed || c == es.pressed_also || pointed(es, c, es.pressed, es.pressed_end)) { sh_cand = false; }
+            if sh_cand && es.tops.len > 0 { for t in es.tops { if t == c { sh_cand = false; break; } } }
             if c == qbody {}
-            else if el_sh_active && parent_sig > 0 && !is_details(es, c) && !(es.nodes[c].name == A_IMG && in_picture(es, c)) && es.nodes[c].ns == 0 && es.nodes[c].state == 0 && csh < 0 &&
-                    c != es.focus && (es.css_over.count == 0 || !es.css_over.contains(c)) && !is_disableable(es, c) {
+            else if sh_cand {
                 let nm = es.nodes[c].name;
                 var ok_attr = false;
                 let a0 = es.nodes[c].attr;
@@ -7734,6 +7782,87 @@ var sib_anc_cls: u64[4] = [0; 4];
 var sib_anc_attr: u64[4] = [0; 4];
 var sx_has_in_anc: bool = false;
 var sx_empty_in_anc: bool = false;
+var sx_pseudo_dep: i64 = 0;
+var p_anc_any: bool[3] = [false; 3];
+var p_anc_has_tag: bool[3] = [false; 3];
+var p_anc_has_cls: bool[3] = [false; 3];
+var p_anc_has_attr: bool[3] = [false; 3];
+var p_anc_tag0: u64[4] = [0; 4]; var p_anc_cls0: u64[4] = [0; 4]; var p_anc_attr0: u64[4] = [0; 4];
+var p_anc_tag1: u64[4] = [0; 4]; var p_anc_cls1: u64[4] = [0; 4]; var p_anc_attr1: u64[4] = [0; 4];
+var p_anc_tag2: u64[4] = [0; 4]; var p_anc_cls2: u64[4] = [0; 4]; var p_anc_attr2: u64[4] = [0; 4];
+
+recursive fn sel_compound_pseudo_mask(es: const Es&, simples: i64, nsim: i64, depth: i64) -> i64 {
+    if depth > 6 { return 7; }
+    var mask: i64 = 0;
+    for k in nsim {
+        let sat = simples + k * 5;
+        let sk = es.sel[sat];
+        if sk == SK_PSEUDO {
+            let ps = es.sel[sat + 1];
+            if ps == PS_FOCUS || ps == PS_FOCUS_VISIBLE || ps == PS_FOCUS_WITHIN { mask = mask | 1; }
+            else if ps == PS_HOVER { mask = mask | 2; }
+            else if ps == PS_ACTIVE { mask = mask | 4; }
+        } else if sk == SK_IS || sk == SK_NOT {
+            let l = es.sel[sat + 1];
+            let cnt = es.sel[l];
+            for i in cnt {
+                let c = es.sel[l + 1 + i];
+                let nc = es.sel[c + 2];
+                for j in nc {
+                    mask = mask | sel_compound_pseudo_mask(es, es.sel[c + 4 + j * 3], es.sel[c + 5 + j * 3], depth + 1);
+                }
+            }
+        }
+    }
+    return mask;
+}
+fn sel_record_pseudo_anc(es: const Es&, simples: i64, nsim: i64, which: i64) {
+    if p_anc_any[which] { return; }
+    var ht = p_anc_has_tag[which];
+    var hc = p_anc_has_cls[which];
+    var ha = p_anc_has_attr[which];
+    let ok = if which == 0 {
+        pe_index_compound(es, simples, nsim, true, ht, hc, ha, p_anc_tag0[..], p_anc_cls0[..], p_anc_attr0[..], 0)
+    } else if which == 1 {
+        pe_index_compound(es, simples, nsim, true, ht, hc, ha, p_anc_tag1[..], p_anc_cls1[..], p_anc_attr1[..], 0)
+    } else {
+        pe_index_compound(es, simples, nsim, true, ht, hc, ha, p_anc_tag2[..], p_anc_cls2[..], p_anc_attr2[..], 0)
+    };
+    p_anc_has_tag[which] = ht;
+    p_anc_has_cls[which] = hc;
+    p_anc_has_attr[which] = ha;
+    if !ok { p_anc_any[which] = true; }
+}
+fn node_hits_pseudo_anc(es: Es&, s: i64, which: i64) -> bool {
+    if p_anc_any[which] || es.rule_stale || es.doc_quirks { return true; }
+    if es.nodes[s].kind != NK_ELEMENT { return false; }
+    if p_anc_has_tag[which] {
+        let nm = es.nodes[s].name;
+        if which == 0 && bloom256_has(p_anc_tag0[..], nm) { return true; }
+        if which == 1 && bloom256_has(p_anc_tag1[..], nm) { return true; }
+        if which == 2 && bloom256_has(p_anc_tag2[..], nm) { return true; }
+    }
+    if p_anc_has_cls[which] {
+        let c0, cn = node_classes(es, s);
+        for k in cn {
+            let ca = es.cls_pool[c0 + k];
+            if which == 0 && bloom256_has(p_anc_cls0[..], ca) { return true; }
+            if which == 1 && bloom256_has(p_anc_cls1[..], ca) { return true; }
+            if which == 2 && bloom256_has(p_anc_cls2[..], ca) { return true; }
+        }
+    }
+    if p_anc_has_attr[which] {
+        var a = es.nodes[s].attr;
+        while a >= 0 {
+            let an = es.attrs[a].name;
+            if which == 0 && bloom256_has(p_anc_attr0[..], an) { return true; }
+            if which == 1 && bloom256_has(p_anc_attr1[..], an) { return true; }
+            if which == 2 && bloom256_has(p_anc_attr2[..], an) { return true; }
+            a = es.attrs[a].next;
+        }
+    }
+    return false;
+}
 
 inline fn bloom256_set(b: u64[:], atom_id: i64) {
     let w = (atom_id >> 6) & 3;
@@ -7802,11 +7931,37 @@ recursive fn sel_record_dep_ex(es: Es&, c: i64, in_anc: bool, in_sib: bool, el_g
         if comp_sib_anc {
             sel_record_sib_anc(es, simples, nsim);
         }
+        if anc && !in_has {
+            let pmask = sel_compound_pseudo_mask(es, simples, nsim, 0);
+            if (pmask & 1) != 0 { sel_record_pseudo_anc(es, simples, nsim, 0); }
+            if (pmask & 2) != 0 { sel_record_pseudo_anc(es, simples, nsim, 1); }
+            if (pmask & 4) != 0 { sel_record_pseudo_anc(es, simples, nsim, 2); }
+        }
         for k in nsim {
             let sat = simples + k * 5;
             let sk = es.sel[sat];
             if anc && sk == SK_HAS { sx_has_in_anc = true; }
-            if anc && sk == SK_PSEUDO && es.sel[sat + 1] == PS_EMPTY { sx_empty_in_anc = true; }
+            if sk == SK_PSEUDO {
+                let ps = es.sel[sat + 1];
+                if anc && ps == PS_EMPTY { sx_empty_in_anc = true; }
+                if ps == PS_FOCUS || ps == PS_FOCUS_VISIBLE || ps == PS_FOCUS_WITHIN {
+                    sx_pseudo_dep = sx_pseudo_dep | 1;
+                    if ps == PS_FOCUS_WITHIN { sx_pseudo_dep = sx_pseudo_dep | 512; }
+                    if anc { sx_pseudo_dep = sx_pseudo_dep | 8; }
+                    if sib { sx_pseudo_dep = sx_pseudo_dep | 64; }
+                    if in_has { sx_pseudo_dep = sx_pseudo_dep | 1024; }
+                } else if ps == PS_HOVER {
+                    sx_pseudo_dep = sx_pseudo_dep | 2;
+                    if anc { sx_pseudo_dep = sx_pseudo_dep | 16; }
+                    if sib { sx_pseudo_dep = sx_pseudo_dep | 128; }
+                    if in_has { sx_pseudo_dep = sx_pseudo_dep | 2048; }
+                } else if ps == PS_ACTIVE {
+                    sx_pseudo_dep = sx_pseudo_dep | 4;
+                    if anc { sx_pseudo_dep = sx_pseudo_dep | 32; }
+                    if sib { sx_pseudo_dep = sx_pseudo_dep | 256; }
+                    if in_has { sx_pseudo_dep = sx_pseudo_dep | 4096; }
+                }
+            }
             if anc || sib {
                 if sk == SK_ID {
                     let aid = intern(es, es.sel[sat + 1]);
@@ -8075,6 +8230,18 @@ fn css_index(es: Es&) {
     sib_anc_has_attr = false;
     sx_has_in_anc = false;
     sx_empty_in_anc = false;
+    sx_pseudo_dep = 0;
+    for pi in 3 {
+        p_anc_any[pi] = false;
+        p_anc_has_tag[pi] = false;
+        p_anc_has_cls[pi] = false;
+        p_anc_has_attr[pi] = false;
+    }
+    for wi in 4 {
+        p_anc_tag0[wi] = 0; p_anc_cls0[wi] = 0; p_anc_attr0[wi] = 0;
+        p_anc_tag1[wi] = 0; p_anc_cls1[wi] = 0; p_anc_attr1[wi] = 0;
+        p_anc_tag2[wi] = 0; p_anc_cls2[wi] = 0; p_anc_attr2[wi] = 0;
+    }
     es.pe_b_c_act.clear();
     es.pe_a_c_act.clear();
     pe_a_content_atom = atom(es, "content");
@@ -8780,7 +8947,8 @@ fn style_element(es: Es&, n: i64) {
 fn shared_key(es: const Es&, n: i64, parent: i64, inl: i64) -> i64 {
     if es.motion_values.len > 0 && motion_destination(es, parent) >= 0 { return -1; }
     if parent < 0 || es.cvd_on || (if es.nodes[n].ns == 1 { es.svg_motion.count > 0 || es.hints.len > 16 } else { es.hints.len > 0 || es.nodes[n].ns != 0 }) || es.scopes.len > es.ua_scopes ||
-        es.styles[parent].math_depth != 0 || es.styles[parent].math_flags != 0 || es.tops.len > 0 || es.forced_pseudo.count > 0 || (es.css_over.count > 0 && es.css_over.contains(n)) || es.mlist.len > 64 { return -1; }
+        es.styles[parent].math_depth != 0 || es.styles[parent].math_flags != 0 || es.forced_pseudo.count > 0 || (es.css_over.count > 0 && es.css_over.contains(n)) || es.mlist.len > 64 { return -1; }
+    for t in es.tops { if t == n { return -1; } }
     for r in es.mroots { if r >= 0 && r != es.doc { return -1; } }
     for h in es.mhosts { if h >= 0 { return -1; } }
     var key: i64 = (((es.styles[parent].values as i64) + 1) * 31 + (es.nodes[n].name as i64)) & 0x7FFFFFFF;
@@ -8937,7 +9105,7 @@ recursive fn style_under(es: Es&, n: i64, parent: i64) {
     if es.css_motion {
         let ease0 = es.css_easing.len;
         if parent >= 0 && es.nodes[n].ns == 0 && !es.matched_starting && !node_has_pseudo_over(es, n) &&
-           es.tops.len == 0 && es.forced_pseudo.count == 0 && es.anchors.len == 0 && es.snaps.len == 0 && es.funcs.count == 0 &&
+           es.forced_pseudo.count == 0 && es.snaps.len == 0 && es.funcs.count == 0 &&
            es.css_over.count > 0 && es.css_over.contains(n) &&
            !(es.motion_values.len > 0 && motion_destination(es, parent) >= 0) {
             mb_base = style_clone_for_motion(es, st, n);
@@ -9008,6 +9176,10 @@ recursive fn style_under(es: Es&, n: i64, parent: i64) {
             let sa = st_after(es, st); if sa >= 0 { st_set_after(es, mb_base, sa); }
             let sl = st_first_line(es, st); if sl >= 0 { st_set_first_line(es, mb_base, sl); }
             let sm = st_marker(es, st); if sm >= 0 { st_set_marker(es, mb_base, sm); }
+            if es.styles[st].extra >= 0 && es.style_ext[es.styles[st].extra].backdrop >= 0 {
+                let x = st_ext_at(es, mb_base);
+                es.style_ext[x].backdrop = es.style_ext[es.styles[st].extra].backdrop;
+            }
             es.motion_base.insert(n, MotionBase { style: mb_base as i32, parent: parent as i32, rule_gen: rule_idx_gen as! i32, imp_mask: mb_imp as! u8, moving: mb_moving, easing: mb_easing });
         }
     }
@@ -10626,7 +10798,7 @@ fn style_keep(es: Es&, st: i64, name: i64, text: i64, source: i64 = -1) {
     es.styles[st].has_own_kept = true;
     es.styles[st].kept_mask = es.styles[st].kept_mask | ((1 as u64) << ((name & 63) as u64));
     let knm = es.strs[name];
-    if knm.len == 3 && str_eq_ascii(es, name, "all") { es.kept_fast_mask = es.kept_fast_mask | 31; }
+    if knm.len == 3 && str_eq_ascii(es, name, "all") { es.kept_fast_mask = es.kept_fast_mask | 32; }
     else if knm.len == 4 && str_eq_ascii(es, name, "clip") { es.kept_fast_mask = es.kept_fast_mask | 1; }
     else if knm.len == 7 && str_eq_ascii(es, name, "display") { es.kept_fast_mask = es.kept_fast_mask | 8; }
     else if str_starts_ascii(es, name, "mask-border") || str_starts_ascii(es, name, "-webkit-mask-border") { es.kept_fast_mask = es.kept_fast_mask | 2; }

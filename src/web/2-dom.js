@@ -1020,7 +1020,25 @@ const attributeMap = el => {
 // ------------------------------------------------------------ token lists
 const TL = $.symbol('tokens'), WS = /[ \t\n\f\r]+/;
 LIST_HIDDEN.add(TL);
-const tokensOf = v => (v === null ? [] : [...new Set(v.split(WS))].filter(Boolean));
+const tokensOf = v => {
+  if (v === null || v === '') return [];
+  const out = [], n = v.length;
+  let i = 0;
+  while (i < n) {
+    let c = v.charCodeAt(i);
+    if (c === 32 || c === 9 || c === 10 || c === 12 || c === 13) { i++; continue; }
+    let j = i + 1;
+    while (j < n) {
+      c = v.charCodeAt(j);
+      if (c === 32 || c === 9 || c === 10 || c === 12 || c === 13) break;
+      j++;
+    }
+    const tok = v.slice(i, j);
+    if (!out.includes(tok)) out.push(tok);
+    i = j;
+  }
+  return out;
+};
 const checkTokenList = list => {
   if (treeState.liveBrands.get(list) !== 'DOMTokenList') throw new TypeError('Illegal invocation');
 };
@@ -1073,8 +1091,15 @@ const saveTokens = (t, l) => { const { el, attr } = t[TL]; if ($.attr(el, attr) 
 for (const m of ['entries', 'keys', 'values', 'forEach']) Object.defineProperty(DOMTokenList.prototype, m, { value: Array.prototype[m], writable: true, configurable: true, enumerable: true });
 hide(DOMTokenList.prototype, Symbol.iterator, Array.prototype[Symbol.iterator]);
 tag(DOMTokenList, 'DOMTokenList');
+K.DOMTokenListProto = DOMTokenList.prototype;
 const tokenList = (el, attr, known) => {
-  const list = liveList(DOMTokenList.prototype, () => tokensOf($.attr(el, attr)));
+  let lastRaw = undefined, lastList = null;
+  const list = liveList(DOMTokenList.prototype, () => {
+    const raw = $.attr(el, attr);
+    if (raw === lastRaw) return lastList;
+    lastRaw = raw;
+    return (lastList = tokensOf(raw));
+  });
   Reflect.defineProperty(list, TL, { value: { el, attr, known }, configurable: true });
   treeState.liveBrands.set(list, 'DOMTokenList');
   return list;
@@ -1084,6 +1109,7 @@ const tokens = (C, prop, attr, known) => Object.defineProperty(C.prototype, prop
 
 // --------------------------------------------------------------- Element
 const CACHE = $.symbol('cache');
+K.domCacheSym = CACHE;
 const cached = (el, key, make) => { const c = el[CACHE] || hide(el, CACHE, {}); return c[key] || (c[key] = make()); };
 const byTag = (root, qn) => {
   qn = str(qn);
@@ -1170,7 +1196,7 @@ const cachedMetrics = el => {
     metricsVer = rv2;
     metricsDocVer = dv2;
   }
-  if (metricsCache.size >= 512) metricsCache.clear();
+  if (metricsCache.size >= 4096) metricsCache.clear();
   metricsCache.set(el, entry);
   return entry;
 };
@@ -1193,7 +1219,7 @@ const cachedRect = el => {
     rectVer = rv2;
     rectDocVer = dv2;
   }
-  if (rectCache.size >= 512) rectCache.clear();
+  if (rectCache.size >= 4096) rectCache.clear();
   rectCache.set(el, r);
   return r;
 };
@@ -1540,7 +1566,7 @@ const attrChanged = (el, n, old, v, ns, own = false) => {
 // --------------------------------------------------------------- shadows
 const ASSIGNED = $.symbol('assigned'), MANUAL = $.symbol('manual');
 const makeShadow = (host, mode, options) => {
-  domWatch[4] = true; K.shadows = true;
+  domWatch[4] = domWatch[20] = true; K.shadows = true;
   if (options.clonable) treeState.cloneShadows = true;
   hide(host, SMODE, mode);
   const s = $.shadow(host, true, mode === 'closed');

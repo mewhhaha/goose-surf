@@ -27,9 +27,9 @@ onHandlers(G.HTMLBodyElement.prototype, WINDOW_EVENTS);
 // whether any element has an XML namespace prefix.
 const domWatch = K.domWatch = [
   observers, ranges, iterators, customs, false, false, false,
-  0, null, -1,
+  watches.flags, watches.names && watches.names.size > 0 ? [...watches.names] : null, -1,
   K.cssStylePropsProto, K.cssStyleProxy, K.cssCsElSym, CSSStyleDeclaration.prototype.getPropertyValue,
-  NodeList.prototype, HTMLCollection.prototype, K.cssCsPeSym, 'before', 'after',
+  NodeList.prototype, HTMLCollection.prototype, K.cssCsPeSym, 'before', 'after', K.domCacheSym, false,
 ];
 if (!embedder) watches.dom = domWatch;
 let document = $.document();
@@ -254,7 +254,12 @@ $.lowerDOM(domWatch, Document.prototype.createElement, Node.prototype.appendChil
   Object.getOwnPropertyDescriptor(Document.prototype, 'documentElement').get,
   Object.getOwnPropertyDescriptor(Document.prototype, 'body').get,
   G.getComputedStyle,
-  CSSStyleDeclaration.prototype.getPropertyValue);
+  CSSStyleDeclaration.prototype.getPropertyValue,
+  Object.getOwnPropertyDescriptor(Node.prototype, 'childNodes').get,
+  Object.getOwnPropertyDescriptor(Node.prototype, 'ownerDocument').get,
+  Object.getOwnPropertyDescriptor(Element.prototype, 'attributes').get,
+  Object.getOwnPropertyDescriptor(NamedNodeMap.prototype, 'length').get,
+  Object.getOwnPropertyDescriptor(DOMTokenList.prototype, 'length').get);
 const raf = new Map(), rafOff = new Set();
 let rafSeq = 0, presented = 1;
 // A positive number identifies a completed frame with a successor due.
@@ -1389,7 +1394,7 @@ K.link = (n, parsed) => {
     const inline = /^data:text\/css(?:;charset=[^;,]*)?(;base64)?,(.*)$/is.exec(url);
     const got = r => {
       const ok = !r.error && r.status >= 200 && r.status < 300 && (!!inline || sentAsSheet(r));
-      const end = () => { if ($.connected(n) && n[LINKED] === h) fireSimple(n, ok ? 'load' : 'error'); if (parsed) { K.sheets--; parse(); } K.settle(); };
+      const end = () => { if ($.connected(n) && n[LINKED] === h) fireSimple(n, ok ? 'load' : 'error'); if (parsed) { K.sheets--; if (K.sheets === 0 && document.body) K.fontsNow(2); parse(); } K.settle(); };
       const isTainted = () => {
         if (inline) return false;
         if (!ok) return true;
@@ -2790,6 +2795,7 @@ const parse = () => {
         K.times.domInteractive ??= K.now();
         setReady('interactive');
         K.fontsParsed();
+        if (K.sheets === 0) K.fontsNow(2);
       }
       while (parser.deferred.length) {
         if (!parser.deferred[0].run || K.sheets > 0) return;
@@ -3115,7 +3121,7 @@ K.settle = (first, immediate = false) => {
       finishLoad();
     };
     if (initialScript || immediate) complete();
-    else setTimeout(complete, 0);
+    else queueTask(complete);
   }
 };
 // A sandbox that makes an origin of its own for the document keeps it from

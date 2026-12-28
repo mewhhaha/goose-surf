@@ -25,11 +25,18 @@ extern fn es_jit_set_arenas_d(
 extern fn es_jit_set_arenas_style(
     styles: const Style[:], cvals: const CVal[:], css_init: const CVal[:]
 );
+extern fn es_jit_set_arenas_re(
+    re_progs: const i32[:], re_code: const i32[:]
+);
+extern fn es_jit_set_arenas_atoms(
+    base_atoms: const i32[:], atom_buckets: const i32[:]
+);
 extern fn es_jit_give_strs(ids: i64[:]);
 extern fn es_jit_free_strs() -> i64;
 extern fn es_jit_sync_str(strs: Str[:], units: u16[:]);
 extern fn es_jit_sync_dom(objs: Obj[:], strs: Str[:], units: u16[:], nodes: DNode[:], attrs: DAttr[:]);
 extern fn es_jit_set_meta(meta: i64[:], lens: i64[:]);
+extern fn es_jit_set_int_atoms(atoms: const i32[:]);
 extern fn es_jit_run(cmd: i64, req: i64[:], args: u64[:], lens: i64[:]) -> i64;
 extern fn es_jit_invalidate(kind: i64);
 extern fn es_jit_drop_from(cut: i64);
@@ -136,7 +143,7 @@ fn jit_precompile_prelude(es: Es&) {
     let n = es.objs[arr].el_len;
     if n <= 0 { return; }
     var req: i64[16] = [0; 16];
-    var lens: i64[32] = [0; 32];
+    var lens: i64[34] = [0; 34];
     var args_pv: u64[64] = [PV_UNDEF; 64];
     jit_sync_arenas(es, 0, lens[..]);
     let s0 = es.objs[arr].el_start;
@@ -156,7 +163,18 @@ fn jit_precompile_prelude(es: Es&) {
     let _seal = es_jit_run(3, req[..], args_pv[..], lens[..]);
 }
 
-fn jit_load_dom_lens(es: Es&, lens: i64[:]) {
+fn realm_dom_watch(es: const Es&, r: i64) -> i64 {
+    if r == 0 { return es.dom_watch; }
+    if r < 0 || r >= es.realms.len { return -1; }
+    return es.realms[r].dom_watch;
+}
+fn realm_doc(es: const Es&, r: i64) -> i64 {
+    if r == es.shown { return es.doc; }
+    if r >= 0 && r < es.realms.len { return es.realms[r].doc; }
+    return -1;
+}
+
+fn jit_load_dom_lens(es: Es&, r: i64, lens: i64[:]) {
     lens[12] = es.dom_ver;
     lens[14] = es.nodes.len;
     lens[15] = es.attrs.len;
@@ -166,22 +184,24 @@ fn jit_load_dom_lens(es: Es&, lens: i64[:]) {
     lens[19] = es.doc_tags_bloom as! i64;
     lens[20] = es.doc_attrs_bloom as! i64;
     lens[21] = -1;
+    let dw = realm_dom_watch(es, r);
     var df: i64 = 0;
-    if es.realms.len == 1 && !es.any_dom_inspect && es.realms[0].trace_nodes == 0 &&
+    if r == es.shown && !es.any_dom_inspect && r >= 0 && r < es.realms.len && es.realms[r].trace_nodes == 0 &&
        !es.hp_observe && !es.hp_slots && es.parser_form_pairs.len == 0 &&
-       es.dom_watch >= 0 && es.dom_watch < es.objs.len &&
-       es.objs[es.dom_watch].el_len >= 6 && es.objs[es.dom_watch].el_cap >= 6 &&
+       dw >= 0 && dw < es.objs.len &&
+       es.objs[dw].el_len >= 6 && es.objs[dw].el_cap >= 6 &&
        es.doc >= 0 {
         df = df | 1;
         if es.sd_full { df = df | 2; }
-        if es.dom_doc_ver == es.proto_ver && es.dom_doc_prop >= 0 && (es.dom_doc_prop as i64) < es.props.len { df = df | 4; }
+        if es.realms.len == 1 && r == 0 && es.dom_doc_ver == es.proto_ver && es.dom_doc_prop >= 0 && (es.dom_doc_prop as i64) < es.props.len { df = df | 4; }
         // A <selectedcontent> copies what goes into options, in the prelude.
         if es.dom_map_size_ver == es.proto_ver && !es.any_content { df = df | 8; }
-        if es.ua_sheet >= 0 && (!es.cq_used || es.layout_ver == es.dom_ver) && !es.css_discrete && !es.sd_full &&
+        if es.ua_sheet >= 0 && (!es.cq_used || es.layout_ver == es.dom_ver) && (!es.css_discrete || es.layout_ver == es.dom_ver) && !es.sd_full &&
            es.sd_nodes.len == 0 && es.styles.len > 0 && es.css_init.len >= 238 {
             df = df | 16;
         }
         if es.css_motion { df = df | 32; }
+        if es.has_zoom { df = df | 64; }
     }
     lens[22] = df;
     var mv = es.style_ver;
@@ -192,7 +212,7 @@ fn jit_load_dom_lens(es: Es&, lens: i64[:]) {
     lens[23] = mv;
     lens[26] = es.render_all;
     lens[27] = es.render_tree;
-    lens[28] = if es.realms.len > 0 { es.realms[0].render_ver } else { 0 };
+    lens[28] = if r >= 0 && r < es.realms.len { es.realms[r].render_ver } else { 0 };
     lens[29] = es.scroll_seq;
     lens[30] = es.style_ver;
     lens[31] = es.kept_fast_mask;
@@ -211,12 +231,54 @@ fn jit_flush_dom(es: Es&, lens: i64[:]) {
     if cv >= 0 {
         if cv > es.render_all { es.render_all = cv; }
         if cv > es.render_tree { es.render_tree = cv; }
-        if es.realms.len > 0 && cv > es.realms[0].render_ver { es.realms[0].render_ver = cv; }
+        if es.shown >= 0 && es.shown < es.realms.len && cv > es.realms[es.shown].render_ver { es.realms[es.shown].render_ver = cv; }
         lens[21] = -1;
     }
 }
 
+fn jit_sync_int_atoms(es: Es&) {
+    if es.jit_int_atoms_gen == jit_sync_gen || es.loading_prelude { return; }
+    var ia: i32[288] = [-1; 288];
+    var buf: u8[8] = [0; 8];
+    for i in 288 {
+        let v = i - 32;
+        var n: i64 = 0;
+        if v < 0 {
+            buf[0] = '-';
+            let av = -v;
+            if av >= 10 { buf[1] = ('0' + av / 10) as! u8; buf[2] = ('0' + av % 10) as! u8; n = 3; }
+            else { buf[1] = ('0' + av) as! u8; n = 2; }
+        } else if v >= 100 {
+            buf[0] = ('0' + v / 100) as! u8;
+            buf[1] = ('0' + (v / 10) % 10) as! u8;
+            buf[2] = ('0' + v % 10) as! u8;
+            n = 3;
+        } else if v >= 10 {
+            buf[0] = ('0' + v / 10) as! u8;
+            buf[1] = ('0' + v % 10) as! u8;
+            n = 2;
+        } else {
+            buf[0] = ('0' + v) as! u8;
+            n = 1;
+        }
+        ia[i] = atom(es, buf[0..n]) as! i32;
+    }
+    es_jit_set_int_atoms(ia[..]);
+    es.jit_int_atoms_gen = jit_sync_gen;
+}
+
 fn jit_sync_arenas(es: Es&, world: i64, lens: i64[:], init_mask: i64 = 0) {
+    jit_sync_int_atoms(es);
+    let r = world_realm(world);
+    if r > 0 && r < es.realms.len && es.realms[r].dom_watch < 0 && es.realms[r].hooks >= 0 && es.dom_watch_atom >= 0 && !es.loading_prelude {
+        let p = own_prop(es, es.realms[r].hooks, es.dom_watch_atom);
+        if p >= 0 && (es.props[p].flags & (PF_DELETED | PF_ACCESSOR)) == 0 {
+            let v = es.props[p].v;
+            if v >= PV_TAG && pv_k(v) == VK_OBJ && es.objs[pv_r(v)].cls == OC_ARRAY {
+                es.realms[r].dom_watch = pv_r(v);
+            }
+        }
+    }
     lens[0] = objs_len(es);
     lens[1] = props_len(es);
     lens[2] = els_len(es);
@@ -232,23 +294,34 @@ fn jit_sync_arenas(es: Es&, world: i64, lens: i64[:], init_mask: i64 = 0) {
     lens[13] = 0;
     lens[24] = accessors_len(es);
     lens[25] = if es.hosted { es.start_ticks } else { -1 };
+    lens[32] = es.pmap_count;
+    lens[33] = es.gc_epoch as i64;
     if init_mask != 0 {
-        if (init_mask & 1) != 0 && es.objs.len <= lens[0] { es.objs.resize(lens[0] + 256, Obj { cls: -1 }); es.jit_live_objs = lens[0]; }
-        if (init_mask & 2) != 0 && es.props.len <= lens[1] { es.props.resize(lens[1] + 1024, Prop { key: -1, v: PV_UNDEF }); es.jit_live_props = lens[1]; }
-        if (init_mask & 4) != 0 && es.els.len <= lens[2] { es.els.resize(lens[2] + 1024, PV_HOLE); es.jit_live_els = lens[2]; }
-        if (init_mask & 8) != 0 && es.envs.len <= lens[3] { es.envs.resize(lens[3] + 256, Env { parent: -1, start: 0, len: 0 }); es.jit_live_envs = lens[3]; }
-        if (init_mask & 16) != 0 && es.env_vals.len <= lens[4] { es.env_vals.resize(lens[4] + 1024, PV_UNDEF); es.jit_live_env_vals = lens[4]; }
-        if (init_mask & 32) != 0 && es.strs.len <= lens[5] { es.strs.resize(lens[5] + 256, Str { start: 0, len: 0 }); es.jit_live_strs = lens[5]; }
-        if (init_mask & 64) != 0 { es.units.resize(lens[6] + 512, 0); }
-        if (init_mask & 128) != 0 && es.mapents.len <= lens[10] { es.mapents.resize(lens[10] + 128, MapEnt { key: PV_UNDEF, v: PV_UNDEF, tab: -1, next: -1, chain: -1, live: false }); es.jit_live_mapents = lens[10]; }
+        let big_pg = es.gc_floor == 0 || lens[0] >= 4096;
+        let q_o = if big_pg { 2048 } else { 256 };
+        let q_p = if big_pg { 8192 } else { 1024 };
+        let q_u = if big_pg { 4096 } else { 512 };
+        if (init_mask & 1) != 0 && es.objs.len <= lens[0] { es.objs.resize(lens[0] + q_o, Obj { cls: -1 }); es.jit_live_objs = lens[0]; }
+        if (init_mask & 2) != 0 && es.props.len <= lens[1] { es.props.resize(lens[1] + q_p, Prop { key: -1, v: PV_UNDEF }); es.jit_live_props = lens[1]; }
+        if (init_mask & 4) != 0 && es.els.len <= lens[2] { es.els.resize(lens[2] + q_p, PV_HOLE); es.jit_live_els = lens[2]; }
+        if (init_mask & 8) != 0 && es.envs.len <= lens[3] { es.envs.resize(lens[3] + q_o, Env { parent: -1, start: 0, len: 0 }); es.jit_live_envs = lens[3]; }
+        if (init_mask & 16) != 0 && es.env_vals.len <= lens[4] { es.env_vals.resize(lens[4] + q_p, PV_UNDEF); es.jit_live_env_vals = lens[4]; }
+        if (init_mask & 32) != 0 && es.strs.len <= lens[5] { es.strs.resize(lens[5] + q_o, Str { start: 0, len: 0 }); es.jit_live_strs = lens[5]; }
+        if (init_mask & 64) != 0 { es.units.resize(lens[6] + q_u, 0); }
+        if (init_mask & 128) != 0 && es.mapents.len <= lens[10] { es.mapents.resize(lens[10] + 256, MapEnt { key: PV_UNDEF, v: PV_UNDEF, tab: -1, next: -1, chain: -1, live: false }); es.jit_live_mapents = lens[10]; }
         lens[13] = init_mask & 64;
     }
-    jit_load_dom_lens(es, lens);
+    let need_pb = (lens[0] >> 6) + 16;
+    if es.proto_bits.len < need_pb { es.proto_bits.resize(need_pb, 0); }
+    jit_load_dom_lens(es, r, lens);
     es_jit_set_arenas_a(es.objs[..], es.props[..], es.els[..], es.envs[..], es.env_vals[..], es.accessors[..]);
     es_jit_set_arenas_c(es.strs[..], es.units[..], es.bytes[..], es.maptabs[..], es.mapents[..], es.map_buckets[..]);
     es_jit_set_arenas_d(es.tmpl_tier[..], es.proto_bits[..], es.pmap_slots[..], es.base_pmap[..], es.nodes[..], es.attrs[..]);
     es_jit_set_arenas_style(es.styles[..], es.cvals[..], es.css_init[..]);
-    let r = world_realm(world);
+    es_jit_set_arenas_re(es.re_progs[..], es.re_code[..]);
+    es_jit_set_arenas_atoms(es.base_atoms[..], es.atom_buckets[..]);
+    let rdoc = realm_doc(es, r);
+    let dw = realm_dom_watch(es, r);
     let doc_wrap = if es.realms.len == 1 && es.doc >= 0 && es.doc < es.nodes.len { es.nodes[es.doc].wrap as i64 } else { -1 };
     let dbg_on = es.debug_bps.count > 0 || es.debug_step != 0 || (es.realms[r].debug_mask & 7) != 0;
     if !dbg_on && !es.loading_prelude && !es.gc_host && es.jit_dom_atoms_done &&
@@ -258,14 +331,14 @@ fn jit_sync_arenas(es: Es&, world: i64, lens: i64[:], init_mask: i64 = 0) {
        es.jit_meta_tmpls == es.tmpls.len && es.jit_meta_names == es.names_used.count &&
        es.jit_meta_doc_wrap == doc_wrap && es.jit_meta_doc_prop == (es.dom_doc_prop as i64) &&
        es.jit_meta_doc_ver == es.dom_doc_ver && es.jit_meta_map_ver == es.dom_map_size_ver &&
-       es.jit_meta_protos == es.protos.count && es.jit_meta_doc == es.doc &&
-       es.jit_meta_watch == es.dom_watch && es.jit_meta_quiet == es.quiet_tmpls &&
+       es.jit_meta_protos == es.protos.count && es.jit_meta_doc == rdoc &&
+       es.jit_meta_watch == dw && es.jit_meta_quiet == es.quiet_tmpls &&
        es.jit_meta_floor == es.gc_floor && es.jit_meta_dmg == es.damage_samples.len &&
        es.jit_meta_auto == es.hp_autofocus && es.jit_meta_node_mut == es.node_proto_mutated {
         return;
     }
     es_jit_set_arenas_b(es.code[..], es.wide_code[..], es.wide_base[..], es.consts[..], es.tmpls[..], es.reductions[..]);
-    var meta: i64[108] = [0; 108];
+    var meta: i64[122] = [0; 122];
     meta[0] = es.proto_ver;
     meta[1] = world;
     meta[2] = realm_global(es, world);
@@ -299,7 +372,12 @@ fn jit_sync_arenas(es: Es&, world: i64, lens: i64[:], init_mask: i64 = 0) {
     meta[30] = doc_wrap;
     if es.jit_fl_pver != es.proto_ver || es.jit_fl_realms != es.realms.len {
         var pfl: i64 = 0;
-        if plain_array_prototypes(es) { pfl = pfl | 4; }
+        let pb_start = es.proto_bits.len;
+        if plain_array_prototypes(es) {
+            if P_OBJECT >= 0 { mark_proto(es, P_OBJECT); }
+            if P_ARRAY >= 0 { mark_proto(es, P_ARRAY); }
+            pfl = pfl | 4;
+        }
         if es.realms.len == 1 && C_ARRAY >= 0 && P_ARRAY >= 0 {
             let cp = own(es, P_ARRAY, A_CONSTRUCTOR);
             if cp >= 0 && (es.props[cp].flags & PF_ACCESSOR) == 0 && es.props[cp].v == val_pack(v_obj(C_ARRAY)) {
@@ -307,16 +385,22 @@ fn jit_sync_arenas(es: Es&, world: i64, lens: i64[:], init_mask: i64 = 0) {
                 if ap >= 0 && (es.props[ap].flags & PF_ACCESSOR) != 0 {
                     let g = es.accessors[prop_access(es.props[ap])].getter;
                     if g >= 0 && es.objs[g].cls == OC_NATIVE && es.objs[g].a == 870 {
+                        mark_proto(es, P_ARRAY);
+                        mark_proto(es, C_ARRAY);
                         pfl = pfl | 64;
                     }
                 }
             }
         }
-        if es.realms.len == 1 && (pfl & 4) != 0 && P_ARRAY >= 0 && P_ARRAY_ITER >= 0 && ARRAY_VALUES_FN >= 0 && NATIVE_ITER_NEXT_OBJ >= 0 {
+        if es.realms.len == 1 && (pfl & 4) != 0 && P_ARRAY >= 0 && P_ARRAY_ITER >= 0 && P_SET_ITER >= 0 && ARRAY_VALUES_FN >= 0 && NATIVE_ITER_NEXT_OBJ >= 0 {
             let ip = own_prop(es, P_ARRAY, key_sym(SYM_ITERATOR));
             let np = own_prop(es, P_ARRAY_ITER, A_NEXT);
+            let snp = own_prop(es, P_SET_ITER, A_NEXT);
             if ip >= 0 && es.props[ip].v == pv_tag(VK_OBJ, ARRAY_VALUES_FN as i32) &&
-               np >= 0 && es.props[np].v == pv_tag(VK_OBJ, NATIVE_ITER_NEXT_OBJ as i32) {
+               np >= 0 && es.props[np].v == pv_tag(VK_OBJ, NATIVE_ITER_NEXT_OBJ as i32) &&
+               snp >= 0 && es.props[snp].v == pv_tag(VK_OBJ, NATIVE_ITER_NEXT_OBJ as i32) {
+                mark_proto(es, P_ARRAY_ITER);
+                mark_proto(es, P_SET_ITER);
                 pfl = pfl | 256;
             }
         }
@@ -324,8 +408,69 @@ fn jit_sync_arenas(es: Es&, world: i64, lens: i64[:], init_mask: i64 = 0) {
             let hp = own_prop(es, P_FUNCTION, key_sym(SYM_HAS_INSTANCE));
             if hp >= 0 && (es.props[hp].flags & PF_ACCESSOR) == 0 &&
                es.props[hp].v == pv_tag(VK_OBJ, FN_HAS_INSTANCE_OBJ as i32) {
+                mark_proto(es, P_FUNCTION);
                 pfl = pfl | 512;
             }
+        }
+        if es.realms.len == 1 && P_REGEXP >= 0 && C_REGEXP >= 0 && A_FLAGS >= 0 && A_GLOBAL >= 0 {
+            let cp = own(es, P_REGEXP, A_CONSTRUCTOR);
+            let ep = own(es, P_REGEXP, atom(es, "exec"));
+            let mp = own(es, P_REGEXP, key_sym(SYM_MATCH));
+            let rp = own(es, P_REGEXP, key_sym(SYM_REPLACE));
+            let sp = own(es, P_REGEXP, key_sym(SYM_SEARCH));
+            let spp = own(es, P_REGEXP, key_sym(SYM_SPLIT));
+            let sc = own(es, C_REGEXP, key_sym(SYM_SPECIES));
+            if cp >= 0 && ep >= 0 && mp >= 0 && rp >= 0 && sp >= 0 && spp >= 0 && sc >= 0 &&
+               ((es.props[cp].flags | es.props[ep].flags | es.props[mp].flags | es.props[rp].flags | es.props[sp].flags | es.props[spp].flags) & PF_ACCESSOR) == 0 &&
+               es.props[cp].v == val_pack(v_obj(C_REGEXP)) &&
+               es.props[ep].v >= PV_TAG && pv_k(es.props[ep].v) == VK_OBJ && es.objs[pv_r(es.props[ep].v)].cls == OC_NATIVE && es.objs[pv_r(es.props[ep].v)].a == 951 &&
+               es.props[mp].v >= PV_TAG && pv_k(es.props[mp].v) == VK_OBJ && es.objs[pv_r(es.props[mp].v)].cls == OC_NATIVE && es.objs[pv_r(es.props[mp].v)].a == 963 &&
+               es.props[rp].v >= PV_TAG && pv_k(es.props[rp].v) == VK_OBJ && es.objs[pv_r(es.props[rp].v)].cls == OC_NATIVE && es.objs[pv_r(es.props[rp].v)].a == 964 &&
+               es.props[sp].v >= PV_TAG && pv_k(es.props[sp].v) == VK_OBJ && es.objs[pv_r(es.props[sp].v)].cls == OC_NATIVE && es.objs[pv_r(es.props[sp].v)].a == 965 &&
+               es.props[spp].v >= PV_TAG && pv_k(es.props[spp].v) == VK_OBJ && es.objs[pv_r(es.props[spp].v)].cls == OC_NATIVE && es.objs[pv_r(es.props[spp].v)].a == 966 &&
+               (es.props[sc].flags & PF_ACCESSOR) != 0 && es.accessors[prop_access(es.props[sc])].getter >= 0 &&
+               es.objs[es.accessors[prop_access(es.props[sc])].getter].cls == OC_NATIVE &&
+               es.objs[es.accessors[prop_access(es.props[sc])].getter].a == 870 {
+                let f1 = own(es, P_REGEXP, A_FLAGS);
+                let f2 = own(es, P_REGEXP, A_GLOBAL);
+                let f3 = own(es, P_REGEXP, atom(es, "ignoreCase"));
+                let f4 = own(es, P_REGEXP, atom(es, "multiline"));
+                let f5 = own(es, P_REGEXP, atom(es, "sticky"));
+                let f6 = own(es, P_REGEXP, atom(es, "unicode"));
+                let f7 = own(es, P_REGEXP, atom(es, "dotAll"));
+                let f8 = own(es, P_REGEXP, atom(es, "hasIndices"));
+                let f9 = own(es, P_REGEXP, atom(es, "unicodeSets"));
+                if f1 >= 0 && f2 >= 0 && f3 >= 0 && f4 >= 0 && f5 >= 0 && f6 >= 0 && f7 >= 0 && f8 >= 0 && f9 >= 0 &&
+                   ((es.props[f1].flags & es.props[f2].flags & es.props[f3].flags & es.props[f4].flags &
+                     es.props[f5].flags & es.props[f6].flags & es.props[f7].flags & es.props[f8].flags &
+                     es.props[f9].flags) & PF_ACCESSOR) != 0 {
+                    let g1 = es.accessors[prop_access(es.props[f1])].getter;
+                    let g2 = es.accessors[prop_access(es.props[f2])].getter;
+                    let g3 = es.accessors[prop_access(es.props[f3])].getter;
+                    let g4 = es.accessors[prop_access(es.props[f4])].getter;
+                    let g5 = es.accessors[prop_access(es.props[f5])].getter;
+                    let g6 = es.accessors[prop_access(es.props[f6])].getter;
+                    let g7 = es.accessors[prop_access(es.props[f7])].getter;
+                    let g8 = es.accessors[prop_access(es.props[f8])].getter;
+                    let g9 = es.accessors[prop_access(es.props[f9])].getter;
+                    if g1 >= 0 && es.objs[g1].cls == OC_NATIVE && es.objs[g1].a == 955 &&
+                       g2 >= 0 && es.objs[g2].cls == OC_NATIVE && es.objs[g2].a == 956 &&
+                       g3 >= 0 && es.objs[g3].cls == OC_NATIVE && es.objs[g3].a == 957 &&
+                       g4 >= 0 && es.objs[g4].cls == OC_NATIVE && es.objs[g4].a == 958 &&
+                       g5 >= 0 && es.objs[g5].cls == OC_NATIVE && es.objs[g5].a == 959 &&
+                       g6 >= 0 && es.objs[g6].cls == OC_NATIVE && es.objs[g6].a == 960 &&
+                       g7 >= 0 && es.objs[g7].cls == OC_NATIVE && es.objs[g7].a == 961 &&
+                       g8 >= 0 && es.objs[g8].cls == OC_NATIVE && es.objs[g8].a == 962 &&
+                       g9 >= 0 && es.objs[g9].cls == OC_NATIVE && es.objs[g9].a == 970 {
+                        mark_proto(es, P_REGEXP);
+                        mark_proto(es, C_REGEXP);
+                        pfl = pfl | 4096;
+                    }
+                }
+            }
+        }
+        if es.proto_bits.len != pb_start {
+            es_jit_set_arenas_d(es.tmpl_tier[..], es.proto_bits[..], es.pmap_slots[..], es.base_pmap[..], es.nodes[..], es.attrs[..]);
         }
         es.jit_fl_pver = es.proto_ver;
         es.jit_fl_realms = es.realms.len;
@@ -342,8 +487,8 @@ fn jit_sync_arenas(es: Es&, world: i64, lens: i64[:], init_mask: i64 = 0) {
     if es.kept_any { fl = fl | 2048; }
     meta[31] = fl;
     meta[32] = es.quiet_tmpls;
-    meta[33] = es.doc;
-    meta[34] = es.dom_watch;
+    meta[33] = rdoc;
+    meta[34] = dw;
     meta[61] = A_NAME;
     meta[62] = A_LAST_INDEX;
     meta[63] = intrinsic_in(es, r, P_ARRAY_ITER);
@@ -363,8 +508,17 @@ fn jit_sync_arenas(es: Es&, world: i64, lens: i64[:], init_mask: i64 = 0) {
     meta[81] = A_TO_STRING;
     meta[82] = A_VALUE_OF;
     meta[83] = if SYM_IS_CONCAT_SPREADABLE >= 0 { key_sym(SYM_IS_CONCAT_SPREADABLE) } else { 0 };
+    meta[109] = A_DONE;
+    meta[114] = intrinsic_in(es, r, P_REGEXP);
+    meta[115] = A_INDEX;
+    meta[116] = A_INPUT;
+    meta[117] = A_GROUPS;
+    meta[118] = A_NEXT;
+    meta[119] = if SYM_TO_STRING_TAG >= 0 { key_sym(SYM_TO_STRING_TAG) } else { 0 };
+    meta[120] = intrinsic_in(es, r, P_MAP);
+    meta[121] = intrinsic_in(es, r, P_SET);
     for bi in 16 { meta[84 + bi] = es.names_bits[bi] as! i64; }
-    if es.dom_watch >= 0 {
+    if dw >= 0 {
         meta[35] = es.dom_doc_prop as i64;
         meta[36] = es.dom_doc_getter as i64;
         meta[37] = es.dom_document;
@@ -403,6 +557,11 @@ fn jit_sync_arenas(es: Es&, world: i64, lens: i64[:], init_mask: i64 = 0) {
             meta[105] = atom(es, "1");
             meta[106] = atom(es, "currentcolor");
             meta[107] = atom(es, "none");
+            meta[108] = atom(es, "childNodes");
+            meta[110] = atom(es, "all");
+            meta[111] = atom(es, "display");
+            meta[112] = atom(es, "clip");
+            meta[113] = atom(es, "attributes");
         } else {
             meta[41] = -1;
         }
@@ -424,8 +583,8 @@ fn jit_sync_arenas(es: Es&, world: i64, lens: i64[:], init_mask: i64 = 0) {
         es.jit_meta_doc_ver = es.dom_doc_ver;
         es.jit_meta_map_ver = es.dom_map_size_ver;
         es.jit_meta_protos = es.protos.count;
-        es.jit_meta_doc = es.doc;
-        es.jit_meta_watch = es.dom_watch;
+        es.jit_meta_doc = rdoc;
+        es.jit_meta_watch = dw;
         es.jit_meta_quiet = es.quiet_tmpls;
         es.jit_meta_floor = es.gc_floor;
         es.jit_meta_dmg = es.damage_samples.len;
@@ -438,7 +597,7 @@ fn jit_sync_arenas(es: Es&, world: i64, lens: i64[:], init_mask: i64 = 0) {
 
 // Fast post-yield sync when world, prototypes, realms, and bytecode did not change.
 // Keeps persistent headroom in the 6 main JS arenas and only tops up if exhausted.
-fn jit_sync_light(es: Es&, lens: i64[:], hot_mask: i64) {
+fn jit_sync_light(es: Es&, r: i64, lens: i64[:], hot_mask: i64) {
     lens[0] = objs_len(es);
     lens[1] = props_len(es);
     lens[2] = els_len(es);
@@ -454,22 +613,32 @@ fn jit_sync_light(es: Es&, lens: i64[:], hot_mask: i64) {
     lens[13] = 0;
     lens[24] = accessors_len(es);
     lens[25] = if es.hosted { es.start_ticks } else { -1 };
+    lens[32] = es.pmap_count;
+    lens[33] = es.gc_epoch as i64;
     if hot_mask != 0 {
-        if (hot_mask & 1) != 0 && es.objs.len <= lens[0] { es.objs.resize(lens[0] + 256, Obj { cls: -1 }); es.jit_live_objs = lens[0]; }
-        if (hot_mask & 2) != 0 && es.props.len <= lens[1] { es.props.resize(lens[1] + 1024, Prop { key: -1, v: PV_UNDEF }); es.jit_live_props = lens[1]; }
-        if (hot_mask & 4) != 0 && es.els.len <= lens[2] { es.els.resize(lens[2] + 1024, PV_HOLE); es.jit_live_els = lens[2]; }
-        if (hot_mask & 8) != 0 && es.envs.len <= lens[3] { es.envs.resize(lens[3] + 256, Env { parent: -1, start: 0, len: 0 }); es.jit_live_envs = lens[3]; }
-        if (hot_mask & 16) != 0 && es.env_vals.len <= lens[4] { es.env_vals.resize(lens[4] + 1024, PV_UNDEF); es.jit_live_env_vals = lens[4]; }
-        if (hot_mask & 32) != 0 && es.strs.len <= lens[5] { es.strs.resize(lens[5] + 256, Str { start: 0, len: 0 }); es.jit_live_strs = lens[5]; }
-        if (hot_mask & 64) != 0 { es.units.resize(lens[6] + 512, 0); }
-        if (hot_mask & 128) != 0 && es.mapents.len <= lens[10] { es.mapents.resize(lens[10] + 128, MapEnt { key: PV_UNDEF, v: PV_UNDEF, tab: -1, next: -1, chain: -1, live: false }); es.jit_live_mapents = lens[10]; }
+        let big_pg = es.gc_floor == 0 || lens[0] >= 4096;
+        let q_o = if big_pg { 2048 } else { 256 };
+        let q_p = if big_pg { 8192 } else { 1024 };
+        let q_u = if big_pg { 4096 } else { 512 };
+        if (hot_mask & 1) != 0 && es.objs.len <= lens[0] { es.objs.resize(lens[0] + q_o, Obj { cls: -1 }); es.jit_live_objs = lens[0]; }
+        if (hot_mask & 2) != 0 && es.props.len <= lens[1] { es.props.resize(lens[1] + q_p, Prop { key: -1, v: PV_UNDEF }); es.jit_live_props = lens[1]; }
+        if (hot_mask & 4) != 0 && es.els.len <= lens[2] { es.els.resize(lens[2] + q_p, PV_HOLE); es.jit_live_els = lens[2]; }
+        if (hot_mask & 8) != 0 && es.envs.len <= lens[3] { es.envs.resize(lens[3] + q_o, Env { parent: -1, start: 0, len: 0 }); es.jit_live_envs = lens[3]; }
+        if (hot_mask & 16) != 0 && es.env_vals.len <= lens[4] { es.env_vals.resize(lens[4] + q_p, PV_UNDEF); es.jit_live_env_vals = lens[4]; }
+        if (hot_mask & 32) != 0 && es.strs.len <= lens[5] { es.strs.resize(lens[5] + q_o, Str { start: 0, len: 0 }); es.jit_live_strs = lens[5]; }
+        if (hot_mask & 64) != 0 { es.units.resize(lens[6] + q_u, 0); }
+        if (hot_mask & 128) != 0 && es.mapents.len <= lens[10] { es.mapents.resize(lens[10] + 256, MapEnt { key: PV_UNDEF, v: PV_UNDEF, tab: -1, next: -1, chain: -1, live: false }); es.jit_live_mapents = lens[10]; }
         lens[13] = hot_mask & 64;
     }
-    jit_load_dom_lens(es, lens);
+    let need_pb = (lens[0] >> 6) + 16;
+    if es.proto_bits.len < need_pb { es.proto_bits.resize(need_pb, 0); }
+    jit_load_dom_lens(es, r, lens);
     es_jit_set_arenas_a(es.objs[..], es.props[..], es.els[..], es.envs[..], es.env_vals[..], es.accessors[..]);
     es_jit_set_arenas_c(es.strs[..], es.units[..], es.bytes[..], es.maptabs[..], es.mapents[..], es.map_buckets[..]);
     es_jit_set_arenas_d(es.tmpl_tier[..], es.proto_bits[..], es.pmap_slots[..], es.base_pmap[..], es.nodes[..], es.attrs[..]);
     es_jit_set_arenas_style(es.styles[..], es.cvals[..], es.css_init[..]);
+    es_jit_set_arenas_re(es.re_progs[..], es.re_code[..]);
+    es_jit_set_arenas_atoms(es.base_atoms[..], es.atom_buckets[..]);
 }
 
 // Record exact live lengths for the 6 persistent-headroom arenas without shrinking,
@@ -491,16 +660,18 @@ fn jit_trim_arenas(es: Es&, lens: i64[:]) {
     es.proto_ver = lens[7];
     es.gc_free = lens[8];
     es.map_live = lens[11];
+    es.pmap_count = lens[32];
     jit_flush_dom(es, lens);
 }
 
 // Refill requested arena with persistent headroom (pairing coupled arenas) so JIT bump allocation avoids double-trapping.
 fn jit_refill_arena(es: Es&, kind: i64, need: i64, scale: i64, lens: i64[:]) -> i64 {
     let n = max(need, 1);
-    let q_obj = min(2048, 256 * scale);
-    let q_big = min(4096, 1024 * scale);
-    let q_small = min(1024, 256 * scale);
-    let q_large = min(4096, 256 * scale);
+    let big_pg = es.gc_floor == 0 || lens[0] >= 4096;
+    let q_obj = if big_pg { min(8192, 1024 * scale) } else { min(2048, 256 * scale) };
+    let q_big = if big_pg { min(16384, 4096 * scale) } else { min(4096, 1024 * scale) };
+    let q_small = if big_pg { min(4096, 1024 * scale) } else { min(1024, 256 * scale) };
+    let q_large = if big_pg { min(32768, 8192 * scale) } else { min(4096, 256 * scale) };
     if kind == 10 {
         let cur = lens[24];
         let add = max(n, min(1024, 256 * scale));
@@ -527,7 +698,7 @@ fn jit_refill_arena(es: Es&, kind: i64, need: i64, scale: i64, lens: i64[:]) -> 
         return 256;
     } else if kind == 9 {
         let cur = lens[15];
-        let add = max(n, q_large);
+        let add = max(n, min(256, 32 * scale));
         es.attrs.resize(cur + add, DAttr { name: -1, val: -1 });
         lens[13] = lens[13] | 512;
         es_jit_sync_dom(es.objs[..], es.strs[..], es.units[..], es.nodes[..], es.attrs[..]);
@@ -636,7 +807,7 @@ recursive fn jit_try_call(es: Es&, f: i64, argbase: i64, argc: i64) -> bool, boo
         }
     }
     var req: i64[16] = [0; 16];
-    var lens: i64[32] = [0; 32];
+    var lens: i64[34] = [0; 34];
     var none: u64[1] = [0];
 
     // Zero-sync fast probe: reject unsupported or cold templates BEFORE jit_sync_arenas!
@@ -791,7 +962,7 @@ recursive fn jit_run(es: Es&, f: i64, argbase: i64, argc: i64, thisv: Val, alrea
     let tmpl_id = es.objs[f].a;
     let world = fn_world(es.objs[f].pv);
     var req: i64[16] = [0; 16];
-    var lens: i64[32] = [0; 32];
+    var lens: i64[34] = [0; 34];
     var args_pv: u64[64] = [PV_UNDEF; 64];
     for i in argc { args_pv[i] = val_pack(es.stack[argbase + i]); }
 
@@ -1067,6 +1238,7 @@ recursive fn jit_run(es: Es&, f: i64, argbase: i64, argc: i64, thisv: Val, alrea
                           (req[3] == 2 || args_pv[2] == PV_UNDEF ||
                            (args_pv[2] >= PV_TAG && pv_k(args_pv[2]) == VK_STR && es.strs[pv_r(args_pv[2])].len == 0)) {
                     let old_strs_cap = es.strs.len;
+                    let old_ab_len = es.atom_buckets.len;
                     let str_trimmed = lens[6] < es.units.len;
                     es.jit_live_strs = if lens[5] < es.strs.len { lens[5] } else { -1 };
                     if lens[6] < es.units.len { es.units.resize(lens[6]); }
@@ -1081,7 +1253,14 @@ recursive fn jit_run(es: Es&, f: i64, argbase: i64, argc: i64, thisv: Val, alrea
                     lens[5] = strs_len(es);
                     if str_trimmed || es.strs.len != old_strs_cap || es.units.len != lens[6] {
                         lens[6] = es.units.len;
+                        if str_trimmed && (es.gc_floor == 0 || lens[0] >= 4096) {
+                            es.units.resize(lens[6] + 4096, 0);
+                            lens[13] = lens[13] | 64;
+                        }
                         es_jit_sync_str(es.strs[..], es.units[..]);
+                    }
+                    if es.atom_buckets.len != old_ab_len {
+                        es_jit_set_arenas_atoms(es.base_atoms[..], es.atom_buckets[..]);
                     }
                     if rok {
                         req[0] = val_pack(rv) as! i64;
@@ -1098,6 +1277,7 @@ recursive fn jit_run(es: Es&, f: i64, argbase: i64, argc: i64, thisv: Val, alrea
                 let old_cap0 = es.objs.len;
                 let old_cap2 = es.els.len;
                 let old_strs_cap = es.strs.len;
+                let old_ab_len = es.atom_buckets.len;
                 let str_trimmed = lens[6] < es.units.len;
                 es.jit_live_objs = if lens[0] < es.objs.len { lens[0] } else { -1 };
                 es.jit_live_els = if lens[2] < es.els.len { lens[2] } else { -1 };
@@ -1121,7 +1301,14 @@ recursive fn jit_run(es: Es&, f: i64, argbase: i64, argc: i64, thisv: Val, alrea
                 }
                 if str_trimmed || es.strs.len != old_strs_cap || es.units.len != lens[6] {
                     lens[6] = es.units.len;
+                    if str_trimmed && (es.gc_floor == 0 || lens[0] >= 4096) {
+                        es.units.resize(lens[6] + 4096, 0);
+                        lens[13] = lens[13] | 64;
+                    }
                     es_jit_sync_str(es.strs[..], es.units[..]);
+                }
+                if es.atom_buckets.len != old_ab_len {
+                    es_jit_set_arenas_atoms(es.base_atoms[..], es.atom_buckets[..]);
                 }
                 if rok {
                     req[0] = val_pack(rv) as! i64;
@@ -1193,6 +1380,10 @@ recursive fn jit_run(es: Es&, f: i64, argbase: i64, argc: i64, thisv: Val, alrea
                                 }
                                 if str_trimmed || es.strs.len != old_cap5 || es.units.len != lens[6] {
                                     lens[6] = es.units.len;
+                                    if str_trimmed && (es.gc_floor == 0 || lens[0] >= 4096) {
+                                        es.units.resize(lens[6] + 4096, 0);
+                                        lens[13] = lens[13] | 64;
+                                    }
                                     es_jit_sync_str(es.strs[..], es.units[..]);
                                 }
                                 if rok {
@@ -1254,10 +1445,11 @@ recursive fn jit_run(es: Es&, f: i64, argbase: i64, argc: i64, thisv: Val, alrea
                             lens[17] = es.free_attr;
                             es_jit_sync_dom(es.objs[..], es.strs[..], es.units[..], es.nodes[..], es.attrs[..]);
                         }
-                        var df: i64 = lens[22] & (~(2 | 16));
+                        var df: i64 = lens[22] & (~(2 | 16 | 64));
                         if es.sd_full { df = df | 2; }
-                        if es.ua_sheet >= 0 && (!es.cq_used || es.layout_ver == es.dom_ver) && !es.css_discrete && !es.sd_full &&
+                        if es.ua_sheet >= 0 && (!es.cq_used || es.layout_ver == es.dom_ver) && (!es.css_discrete || es.layout_ver == es.dom_ver) && !es.sd_full &&
                            es.sd_nodes.len == 0 && es.styles.len > 0 && es.css_init.len >= 238 { df = df | 16; }
+                        if es.has_zoom { df = df | 64; }
                         lens[22] = df;
                         var mv = es.style_ver;
                         if es.layout_ver > mv { mv = es.layout_ver; }
@@ -1331,7 +1523,7 @@ recursive fn jit_run(es: Es&, f: i64, argbase: i64, argc: i64, thisv: Val, alrea
                     lens[8] = es.gc_free;
                     let nodes_chg = es.nodes.len != lens[14];
                     let attrs_chg = es.attrs.len != lens[15];
-                    jit_load_dom_lens(es, lens[..]);
+                    jit_load_dom_lens(es, world_realm(req[15]), lens[..]);
                     if dom_trimmed || es.objs.len != old_objs_cap || es.strs.len != old_strs_cap ||
                        es.units.len != lens[6] || nodes_chg || attrs_chg {
                         lens[6] = es.units.len;
@@ -1387,6 +1579,10 @@ recursive fn jit_run(es: Es&, f: i64, argbase: i64, argc: i64, thisv: Val, alrea
                 lens[5] = strs_len(es);
                 if str_trimmed || es.strs.len != old_strs_cap || es.units.len != lens[6] {
                     lens[6] = es.units.len;
+                    if str_trimmed && (es.gc_floor == 0 || lens[0] >= 4096) {
+                        es.units.resize(lens[6] + 4096, 0);
+                        lens[13] = lens[13] | 64;
+                    }
                     es_jit_sync_str(es.strs[..], es.units[..]);
                 }
                 req[0] = pv_tag(VK_STR, sid as i32) as! i64;
@@ -1417,12 +1613,14 @@ recursive fn jit_run(es: Es&, f: i64, argbase: i64, argc: i64, thisv: Val, alrea
                 let cf = pv_r(cv);
                 if es.objs[cf].cls == OC_NATIVE && !child_builtin(es.objs[cf]) {
                     let nid = es.objs[cf].a;
-                    if nid == 800 || nid == 820 {
+                    if nid == 800 || nid == 820 || nid == 840 || nid == 850 {
                         let old_cap0 = es.objs.len;
                         let old_cap9 = es.maptabs.len;
                         es.jit_live_objs = if lens[0] < es.objs.len { lens[0] } else { -1 };
                         es.gc_free = lens[8];
-                        let o = obj_new(es, if nid == 800 { P_MAP } else { P_SET }, if nid == 800 { OC_MAP } else { OC_SET });
+                        let proto = if nid == 800 { P_MAP } else if nid == 820 { P_SET } else if nid == 840 { P_WEAKMAP } else { P_WEAKSET };
+                        let cls = if nid == 800 { OC_MAP } else if nid == 820 { OC_SET } else if nid == 840 { OC_WEAKMAP } else { OC_WEAKSET };
+                        let o = obj_new(es, proto, cls);
                         es.objs[o].a = map_new_tab(es);
                         lens[0] = objs_len(es);
                         lens[8] = es.gc_free;
@@ -1453,6 +1651,10 @@ recursive fn jit_run(es: Es&, f: i64, argbase: i64, argc: i64, thisv: Val, alrea
                 lens[5] = strs_len(es);
                 if str_trimmed || es.strs.len != old_strs_cap || es.units.len != lens[6] {
                     lens[6] = es.units.len;
+                    if str_trimmed && (es.gc_floor == 0 || lens[0] >= 4096) {
+                        es.units.resize(lens[6] + 4096, 0);
+                        lens[13] = lens[13] | 64;
+                    }
                     es_jit_sync_str(es.strs[..], es.units[..]);
                 }
                 req[0] = pv_tag(VK_STR, sid as i32) as! i64;
@@ -1510,9 +1712,11 @@ recursive fn jit_run(es: Es&, f: i64, argbase: i64, argc: i64, thisv: Val, alrea
             es.jit_live_props = if lens[1] < es.props.len { lens[1] } else { -1 };
             es.jit_live_accessors = if lens[24] < es.accessors.len { lens[24] } else { -1 };
             es.proto_ver = lens[7];
+            es.pmap_count = lens[32];
             let p = add_prop(es, req[1], req[2], val_unpack(req[3] as! u64), req[4]);
             lens[1] = props_len(es);
             lens[7] = es.proto_ver;
+            lens[32] = es.pmap_count;
             if es.props.len != old_cap1 {
                 es_jit_set_arenas_a(es.objs[..], es.props[..], es.els[..], es.envs[..], es.env_vals[..], es.accessors[..]);
             }
@@ -2130,6 +2334,8 @@ recursive fn jit_run(es: Es&, f: i64, argbase: i64, argc: i64, thisv: Val, alrea
                 let gl_slot = dict_or(es.global_lex, lk, -1);
                 var v = v_undef();
                 var found = false;
+                var ic_kind: i64 = 0;
+                var ic_idx: i64 = -1;
                 if world_off(w) != 0 {
                     let wp = world_prop(es, w, name);
                     if wp >= 0 {
@@ -2141,7 +2347,85 @@ recursive fn jit_run(es: Es&, f: i64, argbase: i64, argc: i64, thisv: Val, alrea
                     if gl_slot >= 0 {
                         let u = es.env_vals[gl_slot];
                         if u == PV_TDZ { ok = throw_tdz(es, name); }
-                        else { v = val_unpack(u); }
+                        else {
+                            v = val_unpack(u);
+                            if world_off(w) == 0 { ic_kind = 1; ic_idx = gl_slot; }
+                        }
+                    } else if world_off(w) == 0 {
+                        let p = own_prop(es, global, name);
+                        if p >= 0 {
+                            let pr = es.props[p];
+                            if (pr.flags & PF_ACCESSOR) == 0 {
+                                v = val_unpack(pr.v);
+                                mark_proto(es, global);
+                                ic_kind = 2;
+                                ic_idx = p;
+                            } else {
+                                let v2, ok3 = get_from(es, global, name, v_obj(realm_this(es, w)));
+                                ok = ok3; v = v2;
+                                if ok {
+                                    mark_proto(es, global);
+                                    if es.realms.len == 1 && es.doc >= 0 && es.doc < es.nodes.len && es.nodes[es.doc].wrap >= 0 &&
+                                       v.k == VK_OBJ && v.r == es.nodes[es.doc].wrap && str_eq_ascii(es, name, "document") {
+                                        ic_kind = 3; ic_idx = p;
+                                    } else if es.realms.len == 1 && v.k == VK_OBJ && v.r == realm_this(es, w) &&
+                                       (str_eq_ascii(es, name, "window") || str_eq_ascii(es, name, "self") || str_eq_ascii(es, name, "globalThis")) {
+                                        ic_kind = 4; ic_idx = p;
+                                    } else {
+                                        ic_kind = 5; ic_idx = p;
+                                    }
+                                }
+                            }
+                        } else {
+                            let has, ok2 = has_property(es, global, name);
+                            if !ok2 { ok = false; }
+                            else if has {
+                                let v2, ok3 = get_from(es, global, name, v_obj(realm_this(es, w)));
+                                ok = ok3; v = v2;
+                            } else if es.realms.len == 1 && es.objs[global].seed_idx < 0 && name >= 0 {
+                                // Confirmed absent on global + proto chain; mark plain protos so proto_ver guards additions.
+                                var cur = es.objs[global].proto;
+                                var prev = global;
+                                var depth: i64 = 1;
+                                var can_cache = true;
+                                var saw_wp = false;
+                                var chain: i64[18] = [-1; 18];
+                                chain[0] = global;
+                                var clen: i64 = 1;
+                                while cur >= 0 && depth < 16 {
+                                    if es.objs[cur].seed_idx >= 0 { can_cache = false; break; }
+                                    if es.objs[cur].cls != OC_PLAIN {
+                                        if depth == 2 && !saw_wp && es.objs[cur].cls == OC_PROXY &&
+                                           es.objs[global].immutable_proto && es.objs[prev].immutable_proto {
+                                            let wt = es.objs[cur].a;
+                                            let wh = es.objs[cur].b;
+                                            if wt >= 0 && wh >= 0 && es.objs[wt].cls == OC_PLAIN && es.objs[wt].seed_idx < 0 &&
+                                               own_prop(es, wt, name) < 0 && es.objs[wt].proto >= 0 &&
+                                               es.objs[es.objs[wt].proto].immutable_proto &&
+                                               es.objs[wh].cls == OC_PLAIN && es.objs[wh].seed_idx < 0 && es.objs[wh].proto < 0 {
+                                                saw_wp = true;
+                                                chain[clen] = wt; clen += 1;
+                                                prev = wt;
+                                                cur = es.objs[wt].proto;
+                                                depth += 1;
+                                                continue;
+                                            }
+                                        }
+                                        can_cache = false; break;
+                                    }
+                                    if own_prop(es, cur, name) >= 0 { can_cache = false; break; }
+                                    chain[clen] = cur; clen += 1;
+                                    prev = cur;
+                                    cur = es.objs[cur].proto;
+                                    depth += 1;
+                                }
+                                if can_cache && cur < 0 {
+                                    for ci in clen { mark_proto(es, chain[ci]); }
+                                    ic_kind = if saw_wp { 7 } else { 6 };
+                                    ic_idx = 0;
+                                }
+                            }
+                        }
                     } else {
                         let has, ok2 = has_property(es, global, name);
                         if !ok2 { ok = false; }
@@ -2151,7 +2435,11 @@ recursive fn jit_run(es: Es&, f: i64, argbase: i64, argc: i64, thisv: Val, alrea
                         }
                     }
                 }
-                if ok { res_pv = pv_tag(VK_STR, typeof_atom(es, v) as i32); }
+                if ok {
+                    res_pv = pv_tag(VK_STR, typeof_atom(es, v) as i32);
+                    req[2] = ic_kind;
+                    req[3] = ic_idx;
+                }
             },
             JIT_REQ_PROTO_PROP => {
                 let start_proto = req[1];
@@ -2277,6 +2565,8 @@ recursive fn jit_run(es: Es&, f: i64, argbase: i64, argc: i64, thisv: Val, alrea
                             if x.k == VK_HOLE { x = v_undef(); }
                             el_push(es, a, x);
                         }
+                    } else if v.k == VK_STR && string_iter_pristine(es) {
+                        array_spread_string(es, a, v.r);
                     } else {
                         let it, nx, ok2 = get_iterator(es, v);
                         if !ok2 { ok = false; }
@@ -2478,7 +2768,7 @@ recursive fn jit_run(es: Es&, f: i64, argbase: i64, argc: i64, thisv: Val, alrea
                 // Stay due, so that the frames around it finish there as well.
                 // The one that makes most garbage may not even have a loop.
                 finished += 1;
-                if finished == 64 { finished = 0; finish_at = 0; }
+                if finished == 64 { finished = 0; finish_at = 0; es.gc_tight = false; }
             },
             JIT_REQ_BETWEEN_CALLS => {
                 push(es, val_unpack(req[3] as! u64));
@@ -2506,7 +2796,7 @@ recursive fn jit_run(es: Es&, f: i64, argbase: i64, argc: i64, thisv: Val, alrea
            es.dom_doc_ver == synced_doc_ver &&
            es.dom_map_size_ver == synced_map_ver &&
            es.protos.count == synced_protos {
-            jit_sync_light(es, lens[..], re_mask);
+            jit_sync_light(es, world_realm(y_world), lens[..], re_mask);
         } else {
             jit_sync_arenas(es, y_world, lens[..], re_mask);
             synced_pver = es.proto_ver;
@@ -2527,6 +2817,7 @@ recursive fn jit_run(es: Es&, f: i64, argbase: i64, argc: i64, thisv: Val, alrea
         req[0] = res_pv as! i64;
         req[1] = if ok { 1 } else { 0 };
         if !ok { req[4] = val_pack(es.exc) as! i64; }
+        lens[33] = es.gc_epoch as i64;
         status = es_jit_run(1, req[..], args_pv[..], lens[..]);
     }
 

@@ -224,6 +224,56 @@ recursive fn has_compound_gate(es: const Es&, soff: i64, ns: i64) -> i64 {
     }
     return gate;
 }
+recursive fn has_record_gated_compound(es: Es&, soff: i64, ns: i64) {
+    for i in ns {
+        let base = soff + i * 5;
+        let kind = es.sel[base] as i64;
+        let a = es.sel[base + 1] as i64;
+        let d = es.sel[base + 4] as i64;
+        if kind == SK_ID {
+            let id = intern(es, a);
+            es.has_gate_feat.insert(id, true);
+        } else if kind == SK_CLASS {
+            es.has_gate_feat.insert(a, true);
+        } else if kind == SK_ATTR {
+            es.has_gate_attr.insert(a, true);
+            if d >= 256 { es.has_gate_attr.insert(d / 256, true); }
+        } else if kind == SK_IS || kind == SK_NOT {
+            if a >= 0 { has_record_gated_list(es, a); }
+        } else if kind == SK_NTH {
+            es.has_gate_struct = true;
+            if d >= 0 { has_record_gated_list(es, d); }
+        } else if kind == SK_PSEUDO {
+            if a == PS_EMPTY { es.has_gate_struct = true; }
+            else if has_pseudo_gate(a) == 0 && a != PS_ROOT && a != PS_SCOPE && a != PS_NEVER && a != PS_ALWAYS {
+                es.has_gate_state = true;
+            }
+        } else if kind == SK_LANG || kind == SK_DIR || kind == SK_STATE {
+            es.has_gate_state = true;
+        } else if kind == SK_HOST || kind == SK_PICKER || kind == SK_WAY || kind == SK_VT {
+            es.has_gate_any = true;
+        }
+    }
+}
+recursive fn has_record_gated_list(es: Es&, l: i64) {
+    for j in es.sel[l] as i64 {
+        let c = es.sel[l + 1 + j] as i64;
+        let nc = es.sel[c + 2] as i64;
+        for k in nc {
+            let cs = es.sel[c + 3 + k * 3 + 1] as i64;
+            let cns = es.sel[c + 3 + k * 3 + 2] as i64;
+            has_record_gated_compound(es, cs, cns);
+        }
+    }
+}
+fn has_record_gated_complex(es: Es&, c: i64) {
+    let nc = es.sel[c + 2] as i64;
+    for k in nc {
+        let cs = es.sel[c + 3 + k * 3 + 1] as i64;
+        let cns = es.sel[c + 3 + k * 3 + 2] as i64;
+        has_record_gated_compound(es, cs, cns);
+    }
+}
 recursive fn has_collect_compound(es: Es&, soff: i64, ns: i64) -> bool {
     var rank: i64 = 0;
     var key: i64 = -1;
@@ -267,7 +317,7 @@ recursive fn has_collect_compound(es: Es&, soff: i64, ns: i64) -> bool {
                 let cns = es.sel[c + 3 + k * 3 + 2] as i64;
                 cg = cg | has_compound_gate(es, cs, cns);
             }
-            if cg != 0 { es.has_gate_mask = es.has_gate_mask | cg; continue; }
+            if cg != 0 { es.has_gate_mask = es.has_gate_mask | cg; has_record_gated_complex(es, c); continue; }
             for k in nc {
                 let cs = es.sel[c + 3 + k * 3 + 1] as i64;
                 let cns = es.sel[c + 3 + k * 3 + 2] as i64;
@@ -328,6 +378,7 @@ fn has_analyze_list(es: Es&, list_off: i64) -> bool {
         }
         if cg != 0 {
             es.has_gate_mask = es.has_gate_mask | cg;
+            has_record_gated_complex(es, c);
             continue;
         }
         any_ungated = true;

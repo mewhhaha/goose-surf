@@ -295,7 +295,7 @@ const awaitFont = (face, owner, offset) => {
 K.fontsNow = (now, canvas = false) => {
   let available = false;
   if (!waitingFonts.size) return;
-  for (const i of $.fontWants(!!now)) {
+  for (const i of $.fontWants(now === 2 ? 2 : !!now)) {
     const face = waitingFonts.get(i);
     waitingFonts.delete(i);
     if (!face || face[FACE].status !== 'unloaded') continue;

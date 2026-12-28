@@ -197,7 +197,7 @@ fn face_has_pending_font(es: const Es&, face: i64, r: i64) -> bool {
 // Mark unloaded web fonts referenced by rendered text without running a full
 // fallback-font layout pass. Falls back to layout_update only if shadow roots,
 // form controls, or pseudo-elements might still reference an unrequested font.
-fn font_scan_wanted(es: Es&, r: i64) {
+fn font_scan_wanted(es: Es&, r: i64, allow_layout: bool) {
     if !realm_has_pending_font(es, r) { return; }
     if es.layout_ver == es.dom_ver { return; }
     if r != es.shown { layout_update(es); return; }
@@ -289,7 +289,7 @@ fn font_scan_wanted(es: Es&, r: i64) {
         }
         n = node_next(es, n, root);
     }
-    if need_fallback && realm_has_pending_font(es, r) { layout_update(es); }
+    if allow_layout && need_fallback && realm_has_pending_font(es, r) { layout_update(es); }
 }
 fn font_from(es: Es&, t: i64) -> i64 {
     let s = es.strs[t];
@@ -564,9 +564,9 @@ fn native_bytes_install(es: Es&, o: i64) {
     web_fn(es, o, "place", 1513);
     web_fn(es, o, "embedder", 1514);
 }
-fn module_value(es: Es&, t: i64) -> i64 {
+fn module_value(es: Es&, t: i64, world: i64) -> i64 {
     let out = array_new(es);
-    let f = make_closure(es, t, -1);
+    let f = closure_in_world(es, t, -1, world);
     el_push(es, out, v_obj(f));
     var at: i64 = 0;
     for part in 3 {
@@ -1791,10 +1791,15 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
                 let v = el_get(es, a0.r, i);
                 if v.k == VK_OBJ && es.objs[v.r].cls == OC_ARRAY { es.objs[v.r].c = WEAK_RECORDS; }
             }
+            if !es.hosted {
+                let r = realm_now(es);
+                if r >= 0 && r < es.realms.len { es.realms[r].dom_watch = a0.r; }
+            }
         }
         if !es.hosted && es.dom_watch < 0 && argc >= 11 && a0.k == VK_OBJ && es.objs[a0.r].cls == OC_ARRAY {
             es.dom_watch = a0.r;
             es.dom_document = atom(es, "document");
+            es.dom_watch_atom = atom(es, "domWatch");
             for i in 10 {
                 let v = es.stack[ab + 1 + i];
                 if v.k == VK_OBJ && es.objs[v.r].cls == OC_FUNC { es.tmpl_tier[es.objs[v.r].a] = (-2 - i) as i16; }
@@ -1804,7 +1809,7 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
                 if dg.k == VK_OBJ && es.objs[dg.r].cls == OC_FUNC { es.dom_doc_getter = es.objs[dg.r].a as i32; }
             }
             if argc >= 13 {
-                for j in 0..min(26, argc - 12) {
+                for j in 0..min(32, argc - 12) {
                     let gv = es.stack[ab + 12 + j];
                     if gv.k == VK_OBJ && es.objs[gv.r].cls == OC_FUNC { es.tmpl_tier[es.objs[gv.r].a] = (-12 - j) as i16; }
                 }
@@ -2233,6 +2238,7 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         let s = web_str(es, a0);
         es.doc_lang = if es.strs[s].len > 0 { parse_lang_tag(es, s, false) } else { -1 };
         touch_shown(es);
+        es.layout_struct_dirty = true;
         return v_undef(), true;
     }
     if id == 1626 && a0.k == VK_OBJ {
@@ -2319,9 +2325,9 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         if n < 0 || es.nodes[n].style < 0 { return v_int(1), true; }
         return v_num(st_zoom(es, es.nodes[n].style)), true;
     }
-    if id == 1575 { // fontWants(whether to lay out first): the numbers of fonts without a file that text goes by
+    if id == 1575 { // fontWants(whether to lay out first; 2 = style-only scan): the numbers of fonts without a file that text goes by
         let r = realm_now(es);
-        if truthy(es, a0) { font_scan_wanted(es, r); }
+        if truthy(es, a0) { font_scan_wanted(es, r, !(a0.k == VK_NUM && a0.n == 2.0)); }
         let l = array_new(es);
         for i in es.web_fonts.len {
             let w = es.web_fonts[i];
@@ -2852,7 +2858,7 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
             if !ok { return v_undef(), false; }
             if serial.k == VK_NUM && es.srcs.len > file { es.srcs[file].script_id = -(serial.n as! i64); }
         }
-        return v_obj(module_value(es, t)), true;
+        return v_obj(module_value(es, t, world)), true;
     }
     if id == 1445 {
         // document.open can replace an unfinished network parser.
@@ -3314,6 +3320,7 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
             if source >= 0 { es.top_sources.insert(n, source); }
         }
         touch_shown(es);
+        es.layout_struct_dirty = true;
         return v_undef(), true;
     }
     if id == 1571 { es.no_timers = true; es.timer_seq = 0; for i in es.timers.len { es.timers[i].live = false; } return v_undef(), true; }
@@ -3350,6 +3357,7 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
             if n >= 0 { es.targets.insert(r, -2 - n); }
         }
         touch_shown(es);
+        es.layout_struct_dirty = true;
         return v_undef(), true;
     }
     if id == 1485 { if a0.k == VK_BOOL { es.doc_quirks = truthy(es, a0); touch_shown(es); } return v_bool(es.doc_quirks), true; }
@@ -3432,11 +3440,17 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         return v_node(es, parsed_form_get(es, n)), true;
     }
     if id == 1667 { // press(what a pointer went down on, the same, or null, what else is active)
-        let h = node_of(es, a0);
-        es.pressed = if h >= 0 && es.hit_copy >= 0 && es.nodes[h].name == A_USE && use_around(es, es.hit_copy) == h { es.hit_copy } else { h };
-        es.pressed_also = node_of(es, arg(es, ab, argc, 2));
-        es.pressed_end = if h < 0 { -1 } else if a1.k == VK_NUM { IN_DETAILS } else { pointer_end(es, h, truthy(es, a1)) };
-        if es.uses_active { touch_shown(es); }
+        let raw = node_of(es, a0);
+        let h = if raw >= 0 && es.hit_copy >= 0 && es.nodes[raw].name == A_USE && use_around(es, es.hit_copy) == raw { es.hit_copy } else { raw };
+        let also = node_of(es, arg(es, ab, argc, 2));
+        let end = if raw < 0 { -1 } else if a1.k == VK_NUM { IN_DETAILS } else { pointer_end(es, raw, truthy(es, a1)) };
+        if h != es.pressed || also != es.pressed_also || end != es.pressed_end {
+            let old_h = es.pressed; let old_end = es.pressed_end; let old_also = es.pressed_also;
+            es.pressed = h;
+            es.pressed_also = also;
+            es.pressed_end = end;
+            if es.uses_active { mark_pointer_change(es, false, old_h, old_end, old_also, h, end, also); }
+        }
         return v_undef(), true;
     }
     if id == 1668 { // picker(select): its ::picker(select) if that can show, or null
@@ -3565,11 +3579,14 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
     }
     if id == 1435 {
         let had = es.focus;
+        let had_seen = es.focus_seen;
+        let had_part = es.focus_part;
         if a1.k == VK_BOOL { es.focus_seen = truthy(es, a1); }
-        if a0.k == VK_NULL { es.focus = -1; touch_shown(es); }
-        else if a0.k == VK_OBJ { es.focus = node_of(es, a0); touch_shown(es); }
+        if a0.k == VK_NULL { es.focus = -1; }
+        else if a0.k == VK_OBJ { es.focus = node_of(es, a0); }
         if es.focus >= 0 && !node_connected(es, es.focus) { es.focus = -1; }
         if es.focus != had { es.focus_part = -1; }
+        mark_focus_change(es, had, had_seen, had_part, es.focus, es.focus_seen);
         return v_node(es, es.focus), true;
     }
     if id == 1436 { // hover(what the pointer is on, whether it's on the select's picker, what else is hovered)
@@ -3577,7 +3594,11 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         let end = if h < 0 { -1 } else if a1.k == VK_NUM { IN_DETAILS } else { pointer_end(es, h, truthy(es, a1)) };
         let also = node_of(es, arg(es, ab, argc, 2));
         if h >= 0 && es.hit_copy >= 0 && es.nodes[h].name == A_USE && use_around(es, es.hit_copy) == h { h = es.hit_copy; }
-        if h != es.hover || end != es.hover_end || also != es.hover_also { es.hover = h; es.hover_end = end; es.hover_also = also; touch_shown(es); }
+        if h != es.hover || end != es.hover_end || also != es.hover_also {
+            let old_h = es.hover; let old_end = es.hover_end; let old_also = es.hover_also;
+            es.hover = h; es.hover_end = end; es.hover_also = also;
+            mark_pointer_change(es, true, old_h, old_end, old_also, h, end, also);
+        }
         return v_undef(), true;
     }
     if id == 1437 {
