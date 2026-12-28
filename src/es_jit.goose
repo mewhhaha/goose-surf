@@ -16,7 +16,7 @@ const JIT_DONE_EXC: i64 = 1;
 const JIT_DONE_BAIL: i64 = 2;
 const JIT_DONE_MID: i64 = 3;
 
-const JIT_WARM: i64 = 4;
+const JIT_WARM: i64 = 8;
 const JIT_FN_BASE: i64 = 1000;
 const JIT_MAX_BC: i64 = 4096;
 const JIT_MAX_REGS: i64 = 240;
@@ -148,6 +148,7 @@ const JOP_MUL_I32_RI: u16 = 91;    // a = ToInt32(b * jit_f64s[aux])
 const JOP_ADD_INC_LT_RI_JMP: u16 = 92; // a += b; b += 1; if b < jit_f64s[f64_base+c] goto aux+1 else goto aux
 const JOP_CALL_GLOBAL1_SUB: u16 = 93;  // a = global[jit_ic[aux]](b - jit_f64s[f64_base+c])
 const JOP_RET_ADD_RR: u16 = 94;        // return b + c
+const JOP_SCAN_LOOP: u16 = 95;         // native slice scan: a=idx_reg, b=arr_reg, c=needle_reg(or 255=const), aux=meta
 
 fn jit_pack_op(op: u16, a: i64, b: i64, c: i64, aux: i64) -> u64 {
     return ((op as u64) & 255) |
@@ -421,9 +422,9 @@ fn jit_compile(es: Es&, t: i64) -> i64 {
     if es.jit_ops.len > JIT_MAX_CODE { return -1; }
 
     let cstart: i64 = tmpl.code_start;
-    var ins: BcIns[>..] = [];
-    var off_to_idx: i32[>..] = [];
-    off_to_idx.resize(clen + 1, -1);
+    var ins: BcIns[2048] = [BcIns {}; 2048];
+    var nins: i64 = 0;
+    var off_to_idx: i32[4097] = [-1; 4097];
     var uses_pseudo = tmpl.self_slot >= 0;
     let s_this: i32 = tmpl.this_slot as i32;
     let s_home: i32 = tmpl.home_slot as i32;
@@ -434,8 +435,8 @@ fn jit_compile(es: Es&, t: i64) -> i64 {
     while p < clen {
         let op = es.code[cstart + p] as i64;
         let ar = jit_bc_arity(op);
-        if ar < 0 || p + 1 + ar > clen { return -1; }
-        let idx = ins.len;
+        if ar < 0 || p + 1 + ar > clen || nins >= 2048 { return -1; }
+        let idx = nins;
         off_to_idx[p] = idx as i32;
         var bi = BcIns { op: op as i16, off: p as i32 };
         if ar >= 1 { bi.a0 = code_operand(es, cstart + p + 1) as i32; }
@@ -476,26 +477,23 @@ fn jit_compile(es: Es&, t: i64) -> i64 {
         }
         if (op == OP_GET_VAR || op == OP_SET_VAR || op == OP_GET_VAR_CHK) && (bi.a0 > 255 || bi.a1 > 255) { return -1; }
         if op == OP_REDUCE || op == OP_REDUCE_RESULT || op == OP_SCAN || op == OP_SCAN_RESULT { uses_pseudo = true; }
-        ins.push(bi);
+        ins[nins] = bi;
+        nins += 1;
         p += 1 + ar;
     }
-    let nins = ins.len;
     if nins == 0 { return -1; }
 
     // Pass 1b: Stack depth analysis & target discovery.
-    var depth: i32[>..] = [];
-    depth.resize(nins, -1);
-    var is_target: bool[>..] = [];
-    is_target.resize(nins, false);
-    var is_loop_head: bool[>..] = [];
-    is_loop_head.resize(nins, false);
-    var q: i32[>..] = [];
+    var depth: i32[2048] = [-1; 2048];
+    var is_target: bool[2048] = [false; 2048];
+    var is_loop_head: bool[2048] = [false; 2048];
+    var q: i32[2048] = [0; 2048];
     depth[0] = 0;
     is_target[0] = true;
-    q.push(0);
+    var qt: i64 = 1;
     var qh: i64 = 0;
     var max_depth: i64 = 0;
-    while qh < q.len {
+    while qh < qt {
         let i = q[qh] as i64;
         qh += 1;
         let d = depth[i] as i64;
@@ -532,14 +530,14 @@ fn jit_compile(es: Es&, t: i64) -> i64 {
             if ex_off < 0 || ex_off >= clen || off_to_idx[ex_off] < 0 { return -1; }
             let ex_i = off_to_idx[ex_off] as i64;
             is_target[ex_i] = true;
-            if depth[ex_i] < 0 { depth[ex_i] = d as i32; q.push(ex_i as i32); }
+            if depth[ex_i] < 0 { depth[ex_i] = d as i32; q[qt] = ex_i as i32; qt += 1; }
             else if (depth[ex_i] as i64) != d { return -1; }
-            if bi.a1 == SCAN_TRUTHY {
+            if bi.a1 != SCAN_FILL {
                 let bd_off: i64 = bi.a2;
                 if bd_off < 0 || bd_off >= clen || off_to_idx[bd_off] < 0 { return -1; }
                 let bd_i = off_to_idx[bd_off] as i64;
                 is_target[bd_i] = true;
-                if depth[bd_i] < 0 { depth[bd_i] = d as i32; q.push(bd_i as i32); }
+                if depth[bd_i] < 0 { depth[bd_i] = d as i32; q[qt] = bd_i as i32; qt += 1; }
                 else if (depth[bd_i] as i64) != d { return -1; }
             }
             fall = false;
@@ -559,12 +557,12 @@ fn jit_compile(es: Es&, t: i64) -> i64 {
             let ti = off_to_idx[tgt_off] as i64;
             is_target[ti] = true;
             if ti <= i { is_loop_head[ti] = true; }
-            if depth[ti] < 0 { depth[ti] = tgt_d as i32; q.push(ti as i32); }
+            if depth[ti] < 0 { depth[ti] = tgt_d as i32; q[qt] = ti as i32; qt += 1; }
             else if (depth[ti] as i64) != tgt_d { return -1; }
         }
         if fall {
             if i + 1 >= nins { return -1; }
-            if depth[i + 1] < 0 { depth[i + 1] = next_d as i32; q.push((i + 1) as i32); }
+            if depth[i + 1] < 0 { depth[i + 1] = next_d as i32; q[qt] = (i + 1) as i32; qt += 1; }
             else if (depth[i + 1] as i64) != next_d { return -1; }
         }
     }
@@ -578,17 +576,18 @@ fn jit_compile(es: Es&, t: i64) -> i64 {
     let ic_mark = es.jit_ic.len;
     let osr_mark = es.jit_osr.len;
 
-    var inst_to_jpc: i32[>..] = [];
-    inst_to_jpc.resize(nins + 1, -1);
-    var patch_jpc: i32[>..] = [];
-    var patch_tgt_idx: i32[>..] = [];
-    var scan_jpc: i32[>..] = [];
-    var scan_ins: i32[>..] = [];
-    var red_jpc: i32[>..] = [];
-    var red_ins: i32[>..] = [];
+    var inst_to_jpc: i32[2049] = [-1; 2049];
+    var patch_jpc: i32[1024] = [0; 1024];
+    var patch_tgt_idx: i32[1024] = [0; 1024];
+    var patch_n: i64 = 0;
+    var scan_jpc: i32[64] = [0; 64];
+    var scan_ins: i32[64] = [0; 64];
+    var scan_n: i64 = 0;
+    var red_jpc: i32[64] = [0; 64];
+    var red_ins: i32[64] = [0; 64];
+    var red_n: i64 = 0;
 
-    var st: JSlot[>..] = [];
-    st.resize(max_depth + 4, JSlot {});
+    var st: JSlot[256] = [JSlot {}; 256];
     var sp: i64 = 0;
     var prev_falls = false;
     let scratch_reg = nslots + max_depth + 1;
@@ -1024,8 +1023,10 @@ fn jit_compile(es: Es&, t: i64) -> i64 {
                     jit_flush_all(es, st[..], sp - 2, nslots, bc);
                     emitted_jpc = jit_emit(es, jit_cmp_rr_jf_op(op), ra, rb, 0, 0, bc);
                 }
-                patch_jpc.push(emitted_jpc as i32);
-                patch_tgt_idx.push(tgt_i as i32);
+                if patch_n >= 1024 { break; }
+                patch_jpc[patch_n] = emitted_jpc as i32;
+                patch_tgt_idx[patch_n] = tgt_i as i32;
+                patch_n += 1;
                 sp -= 2; i += 2; continue;
             }
             let ra = jit_read_slot(es, sa, nslots + sp - 2, bc);
@@ -1049,17 +1050,21 @@ fn jit_compile(es: Es&, t: i64) -> i64 {
                 jop = if op == OP_LT_IMM_JF { JOP_LT_RI_JF } else { JOP_GT_RI_JF };
                 b_val = fi;
             }
+            if patch_n >= 1024 { break; }
             let ej = jit_emit(es, jop, bi.a0, b_val, 0, 0, bc);
-            patch_jpc.push(ej as i32);
-            patch_tgt_idx.push(tgt_i as i32);
+            patch_jpc[patch_n] = ej as i32;
+            patch_tgt_idx[patch_n] = tgt_i as i32;
+            patch_n += 1;
             i += 1; continue;
         }
         if op == OP_JMP {
             jit_flush_all(es, st[..], sp, nslots, bc);
             let tgt_i = off_to_idx[bi.a0] as i64;
+            if patch_n >= 1024 { break; }
             let ej = jit_emit(es, JOP_JMP, 0, 0, 0, 0, bc);
-            patch_jpc.push(ej as i32);
-            patch_tgt_idx.push(tgt_i as i32);
+            patch_jpc[patch_n] = ej as i32;
+            patch_tgt_idx[patch_n] = tgt_i as i32;
+            patch_n += 1;
             prev_falls = false;
             i += 1; continue;
         }
@@ -1068,9 +1073,11 @@ fn jit_compile(es: Es&, t: i64) -> i64 {
             sp -= 1;
             jit_flush_all(es, st[..], sp, nslots, bc);
             let tgt_i = off_to_idx[bi.a0] as i64;
+            if patch_n >= 1024 { break; }
             let ej = jit_emit(es, if op == OP_JF { JOP_JF } else { JOP_JT }, cond_r, 0, 0, 0, bc);
-            patch_jpc.push(ej as i32);
-            patch_tgt_idx.push(tgt_i as i32);
+            patch_jpc[patch_n] = ej as i32;
+            patch_tgt_idx[patch_n] = tgt_i as i32;
+            patch_n += 1;
             i += 1; continue;
         }
         if op == OP_JF_KEEP || op == OP_JT_KEEP || op == OP_JNN_KEEP {
@@ -1078,10 +1085,12 @@ fn jit_compile(es: Es&, t: i64) -> i64 {
             let cond_r = nslots + sp - 1;
             let tgt_i = off_to_idx[bi.a0] as i64;
             let jop = if op == OP_JF_KEEP { JOP_JF } else if op == OP_JT_KEEP { JOP_JT } else { JOP_JNN };
+            if patch_n >= 1024 { break; }
             // Mark c=1 on JOP_JF from OP_JF_KEEP so Pass 3 never fuses away the write to cond_r!
             let ej = jit_emit(es, jop, cond_r, 0, if op == OP_JF_KEEP { 1 } else { 0 }, 0, bc);
-            patch_jpc.push(ej as i32);
-            patch_tgt_idx.push(tgt_i as i32);
+            patch_jpc[patch_n] = ej as i32;
+            patch_tgt_idx[patch_n] = tgt_i as i32;
+            patch_n += 1;
             sp -= 1;
             i += 1; continue;
         }
@@ -1095,9 +1104,11 @@ fn jit_compile(es: Es&, t: i64) -> i64 {
             if tgt_i < nins && ins[tgt_i].op == OP_JMP {
                 tgt_i = off_to_idx[ins[tgt_i].a0] as i64;
             }
+            if patch_n >= 1024 { break; }
             let ej = jit_emit(es, if skip >= 0 { JOP_STEP_INC } else { JOP_STEP_DEC }, loc, 0, 0, 0, bc);
-            patch_jpc.push(ej as i32);
-            patch_tgt_idx.push(tgt_i as i32);
+            patch_jpc[patch_n] = ej as i32;
+            patch_tgt_idx[patch_n] = tgt_i as i32;
+            patch_n += 1;
             i += 1; continue;
         }
         if op == OP_REDUCE || op == OP_REDUCE_RESULT {
@@ -1107,30 +1118,34 @@ fn jit_compile(es: Es&, t: i64) -> i64 {
             let ex_off = code_operand(es, cstart + plan.exit);
             let ex_i = if ex_off >= 0 && ex_off < clen { off_to_idx[ex_off] as i64 } else { -1 };
             prev_falls = false;
-            if top_i >= 0 && ex_i >= 0 && depth[ex_i] >= 0 {
+            if top_i >= 0 && ex_i >= 0 && depth[ex_i] >= 0 && red_n < 64 {
                 let ej = jit_emit(es, JOP_REDUCE, if op == OP_REDUCE_RESULT { 1 } else { 0 }, 0, 0, 0, bc);
-                red_jpc.push(ej as i32);
-                red_ins.push(i as i32);
+                red_jpc[red_n] = ej as i32;
+                red_ins[red_n] = i as i32;
+                red_n += 1;
                 i += 1; continue;
             }
+            if patch_n >= 1024 { break; }
             let ej = jit_emit(es, JOP_JMP, 0, 0, 0, 0, bc);
-            patch_jpc.push(ej as i32);
-            patch_tgt_idx.push(top_i as i32);
+            patch_jpc[patch_n] = ej as i32;
+            patch_tgt_idx[patch_n] = top_i as i32;
+            patch_n += 1;
             i += 1; continue;
         }
         if op == OP_SCAN || op == OP_SCAN_RESULT {
             jit_flush_all(es, st[..], sp, nslots, bc);
             let top_i = off_to_idx[bi.a0] as i64;
             prev_falls = false;
-            if bi.a1 == SCAN_TRUTHY || bi.a1 == SCAN_FILL {
+            if scan_n < 64 && (bi.a1 == SCAN_TRUTHY || bi.a1 == SCAN_FILL) {
                 let top_bc = ins[top_i];
                 let top_op: i64 = top_bc.op;
                 if top_op == OP_LT_LOCAL_JF || top_op == OP_LE_LOCAL_JF || top_op == OP_LT_LEN_JF || top_op == OP_LT_IMM_JF {
                     if bi.a1 == SCAN_TRUTHY && top_i + 1 < nins && ins[top_i + 1].op == OP_GET_LOCAL_ELEM && top_bc.a1 < 256 {
                         let arr_reg: i64 = ins[top_i + 1].a0;
                         let ej = jit_emit(es, JOP_SCAN_TRUTHY, top_bc.a0, top_bc.a1, arr_reg, 0, bc);
-                        scan_jpc.push(ej as i32);
-                        scan_ins.push(i as i32);
+                        scan_jpc[scan_n] = ej as i32;
+                        scan_ins[scan_n] = i as i32;
+                        scan_n += 1;
                         i += 1; continue;
                     }
                     if bi.a1 == SCAN_FILL {
@@ -1145,17 +1160,44 @@ fn jit_compile(es: Es&, t: i64) -> i64 {
                                 v_ins.op == OP_TRUE || v_ins.op == OP_FALSE || v_ins.op == OP_STR) {
                                 let step_reg: i64 = if u_ins.op == OP_ADD_LOCAL_LOCAL { u_ins.a1 as i64 } else { 255 };
                                 let ej = jit_emit(es, JOP_SCAN_FILL, top_bc.a0, step_reg, s_ins.a0, 0, bc);
-                                scan_jpc.push(ej as i32);
-                                scan_ins.push(i as i32);
+                                scan_jpc[scan_n] = ej as i32;
+                                scan_ins[scan_n] = i as i32;
+                                scan_n += 1;
                                 i += 1; continue;
                             }
                         }
                     }
                 }
+            } else if scan_n < 64 && bi.a1 >= 0 && bi.a1 < clen && off_to_idx[bi.a1] >= 0 {
+                // Native scan_loop (array + live NodeList proxy equality scan!)
+                let top_bc = ins[top_i];
+                var idx_reg: i64 = -1;
+                var arr_reg: i64 = -1;
+                if top_bc.op == OP_LT_LEN_JF {
+                    idx_reg = top_bc.a0 as i64;
+                    arr_reg = top_bc.a1 as i64;
+                } else if top_bc.op == OP_GET_LOCAL && top_i + 1 < nins &&
+                          (ins[top_i + 1].op == OP_GET_LOCAL || ins[top_i + 1].op == OP_GET_LOCAL_PROP) {
+                    idx_reg = top_bc.a0 as i64;
+                    arr_reg = ins[top_i + 1].a0 as i64;
+                }
+                let op_ins = ins[off_to_idx[bi.a1] as i64];
+                var needle_reg: i64 = -1;
+                if op_ins.op == OP_GET_LOCAL && op_ins.a0 < 255 { needle_reg = op_ins.a0 as i64; }
+                else if op_ins.op == OP_CONST { needle_reg = 255; }
+                if idx_reg >= 0 && arr_reg >= 0 && needle_reg >= 0 {
+                    let ej = jit_emit(es, JOP_SCAN_LOOP, idx_reg, arr_reg, needle_reg, 0, bc);
+                    scan_jpc[scan_n] = ej as i32;
+                    scan_ins[scan_n] = i as i32;
+                    scan_n += 1;
+                    i += 1; continue;
+                }
             }
+            if patch_n >= 1024 { break; }
             let ej = jit_emit(es, JOP_JMP, 0, 0, 0, 0, bc);
-            patch_jpc.push(ej as i32);
-            patch_tgt_idx.push(top_i as i32);
+            patch_jpc[patch_n] = ej as i32;
+            patch_tgt_idx[patch_n] = top_i as i32;
+            patch_n += 1;
             i += 1; continue;
         }
         if op == OP_CALL {
@@ -1248,7 +1290,7 @@ fn jit_compile(es: Es&, t: i64) -> i64 {
         return -1;
     }
 
-    for k in patch_jpc.len {
+    for k in patch_n {
         let j = patch_jpc[k] as i64;
         let ti = patch_tgt_idx[k] as i64;
         let target_jpc = inst_to_jpc[ti];
@@ -1263,7 +1305,7 @@ fn jit_compile(es: Es&, t: i64) -> i64 {
         es.jit_code[j].aux = target_jpc;
     }
 
-    for k in scan_jpc.len {
+    for k in scan_n {
         let j = scan_jpc[k] as i64;
         let si = scan_ins[k] as i64;
         let bi = ins[si];
@@ -1280,7 +1322,7 @@ fn jit_compile(es: Es&, t: i64) -> i64 {
             es.jit_consts.push(bd_jpc as! u64);
             es.jit_consts.push(ex_jpc as! u64);
             es.jit_consts.push((top_bc.op as i64) as! u64);
-        } else {
+        } else if bi.a1 == SCAN_FILL {
             let v_ins = ins[top_i + 1];
             var vu: u64 = PV_UNDEF;
             if v_ins.op == OP_CONST { vu = es.consts[v_ins.a0]; }
@@ -1293,11 +1335,21 @@ fn jit_compile(es: Es&, t: i64) -> i64 {
             es.jit_consts.push(vu);
             let hdr = (((top_bc.op as i64) as! u64) << 32) | (((top_bc.a1 as i64) as! u32) as u64);
             es.jit_consts.push(hdr);
+        } else {
+            let bd_i = off_to_idx[bi.a2] as i64;
+            let bd_jpc = inst_to_jpc[bd_i] as i64;
+            let op_ins = ins[off_to_idx[bi.a1] as i64];
+            let nu = if op_ins.op == OP_CONST { es.consts[op_ins.a0] } else { PV_UNDEF };
+            es.jit_consts.push(top_jpc as! u64);
+            es.jit_consts.push(bd_jpc as! u64);
+            es.jit_consts.push(ex_jpc as! u64);
+            es.jit_consts.push((if bi.op == OP_SCAN_RESULT { 1 } else { 0 }) as! u64);
+            es.jit_consts.push(nu);
         }
         es.jit_code[j].aux = meta as i32;
     }
 
-    for k in red_jpc.len {
+    for k in red_n {
         let j = red_jpc[k] as i64;
         let ri = red_ins[k] as i64;
         let bi = ins[ri];
@@ -1316,8 +1368,15 @@ fn jit_compile(es: Es&, t: i64) -> i64 {
     // Pass 3: Post-emit peephole fusion on JInst, then pack into es.jit_ops (8 bytes per op)!
     let code_end = es.jit_code.len;
     let flen = code_end - code_mark;
-    var jtgt: bool[>..] = [];
-    jtgt.resize(flen, false);
+    if flen > 4096 {
+        es.jit_code.resize(code_mark);
+        es.jit_consts.resize(const_mark);
+        es.jit_f64s.resize(f64_mark);
+        es.jit_ic.resize(ic_mark);
+        es.jit_osr.resize(osr_mark);
+        return -1;
+    }
+    var jtgt: bool[4096] = [false; 4096];
     for k in osr_mark..es.jit_osr.len {
         let rel = (es.jit_osr[k].jpc as i64) - code_mark;
         if rel >= 0 && rel < flen { jtgt[rel] = true; }
@@ -1327,13 +1386,13 @@ fn jit_compile(es: Es&, t: i64) -> i64 {
         if jop >= JOP_LT_RR_JF && jop <= JOP_STEP_DEC {
             let rel = (es.jit_code[j].aux as i64) - code_mark;
             if rel >= 0 && rel < flen { jtgt[rel] = true; }
-        } else if jop == JOP_SCAN_TRUTHY || jop == JOP_SCAN_FILL || jop == JOP_REDUCE {
+        } else if jop == JOP_SCAN_TRUTHY || jop == JOP_SCAN_FILL || jop == JOP_REDUCE || jop == JOP_SCAN_LOOP {
             let mi = es.jit_code[j].aux as i64;
             let r0 = (es.jit_consts[mi] as! i64) - code_mark;
             let r1 = (es.jit_consts[mi + 1] as! i64) - code_mark;
             if r0 >= 0 && r0 < flen { jtgt[r0] = true; }
             if r1 >= 0 && r1 < flen { jtgt[r1] = true; }
-            if jop == JOP_SCAN_TRUTHY {
+            if jop == JOP_SCAN_TRUTHY || jop == JOP_SCAN_LOOP {
                 let r2 = (es.jit_consts[mi + 2] as! i64) - code_mark;
                 if r2 >= 0 && r2 < flen { jtgt[r2] = true; }
             }
@@ -3752,7 +3811,10 @@ recursive fn jit_exec(
                     let idx = f64_to_index(binary::f64_of_bits(ku));
                     if idx >= 0 {
                         let o: i64 = pv_r(au);
-                        if es.objs[o].cls == OC_HOST {
+                        if es.objs[o].cls == OC_ARRAY && idx < (es.objs[o].el_len as i64) {
+                            let ev = el_get(es, o, idx);
+                            if ev.k != VK_HOLE { got_u = val_pack(ev); fast = true; }
+                        } else if es.objs[o].cls == OC_HOST {
                             got_u = val_pack(typed_get(es, o, idx)); fast = true;
                         } else if es.objs[o].cls == OC_PROXY {
                             let snap = live_snapshot(es, o);
@@ -3783,11 +3845,20 @@ recursive fn jit_exec(
                 let au = es.jit_regs[rbase + a];
                 let ku = es.jit_regs[rbase + b];
                 let vu = es.jit_regs[rbase + c];
-                if au >= PV_TAG && ((au >> 32) & 0xFFFF) == VK_OBJ && ku < PV_TAG && vu < PV_TAG {
+                if au >= PV_TAG && ((au >> 32) & 0xFFFF) == VK_OBJ && ku < PV_TAG {
                     let o: i64 = pv_r(au);
-                    if es.objs[o].cls == OC_HOST && es.objs[o].a != TK_I64 && es.objs[o].a != TK_U64 {
-                        let idx = f64_to_index(binary::f64_of_bits(ku));
-                        if idx >= 0 { typed_put(es, o, idx, binary::f64_of_bits(vu)); continue; }
+                    let idx = f64_to_index(binary::f64_of_bits(ku));
+                    if idx >= 0 {
+                        if es.objs[o].cls == OC_ARRAY && idx < (es.objs[o].el_len as i64) &&
+                           es.objs[o].extensible && es.objs[o].count == 0 && es.objs[o].seed_idx < 0 &&
+                           pv_k(es.objs[o].pv) != VK_BOOL && pv_r(es.objs[o].pv) == 0 &&
+                           es.objs[o].proto == P_ARRAY && plain_array_prototypes(es) {
+                            el_set(es, o, idx, val_unpack(vu));
+                            continue;
+                        }
+                        if vu < PV_TAG && es.objs[o].cls == OC_HOST && es.objs[o].a != TK_I64 && es.objs[o].a != TK_U64 {
+                            typed_put(es, o, idx, binary::f64_of_bits(vu)); continue;
+                        }
                     }
                 }
                 let sfp = jit_sync_frames(es, fn_id, cur_jpc, cur_fobj, cur_world, cur_outer_env, cur_this_u, cur_argc, cur_osr_env, rbase, rfp, base_jfp);
@@ -4446,6 +4517,80 @@ recursive fn jit_exec(
                 cur_this_u = fr.this_u; cur_argc = fr.argc as i64;
                 cur_osr_env = fr.osr_env as i64; cur_osr_base = fr.osr_base as i64;
                 es.jit_regs[rbase + (fr.dst_reg as i64)] = ret_u;
+            },
+            95 => { // JOP_SCAN_LOOP: native slice scan for OC_ARRAY and OC_PROXY (live NodeList)!
+                let meta_i = aux;
+                let top_jpc = es.jit_consts[meta_i] as! i64;
+                let bd_jpc = es.jit_consts[meta_i + 1] as! i64;
+                let ex_jpc = es.jit_consts[meta_i + 2] as! i64;
+                let keep = es.jit_consts[meta_i + 3] != 0;
+                let arr_u = es.jit_regs[rbase + b];
+                let iu = es.jit_regs[rbase + a];
+                if (!keep || cur_osr_env >= 0) && iu < PV_TAG && arr_u >= PV_TAG && ((arr_u >> 32) & 0xFFFF) == VK_OBJ {
+                    let ao: i64 = pv_r(arr_u);
+                    let items = if es.objs[ao].cls == OC_ARRAY { ao } else { scan_items(es, ao) };
+                    if items >= 0 {
+                        let start_i = f64_to_index(binary::f64_of_bits(iu));
+                        let len: i64 = es.objs[items].el_len;
+                        if start_i >= 0 {
+                            if start_i >= len { jpc = ex_jpc; continue; }
+                            if keep { es.stack[cur_osr_base] = v_undef(); }
+                            let needle_u = if c < 255 { es.jit_regs[rbase + c] } else { es.jit_consts[meta_i + 4] };
+                            let nk = pv_k(needle_u);
+                            if nk != VK_SEED {
+                                let lim = min(len, start_i + 4096);
+                                var i = start_i;
+                                if nk == VK_OBJ && len <= (es.objs[items].el_cap as i64) {
+                                    let base: i64 = es.objs[items].el_start;
+                                    let slice = es.els[base + i..base + lim];
+                                    var hit = false; var hole = false;
+                                    for item in slice {
+                                        if item == needle_u { hit = true; break; }
+                                        if item == PV_HOLE { hole = true; break; }
+                                        i += 1;
+                                    }
+                                    if i != start_i { es.jit_regs[rbase + a] = val_pack_num(i as f64); }
+                                    if hit { jpc = bd_jpc; continue; }
+                                    if hole { jpc = top_jpc; continue; }
+                                    if i == len { jpc = ex_jpc; continue; }
+                                    turns -= 1; jpc = top_jpc; continue;
+                                }
+                                if needle_u < PV_TAG && len <= (es.objs[items].el_cap as i64) {
+                                    let target = binary::f64_of_bits(needle_u);
+                                    if target == target {
+                                        let base: i64 = es.objs[items].el_start;
+                                        let slice = es.els[base + i..base + lim];
+                                        var hit = false; var hole = false;
+                                        for item in slice {
+                                            if item < PV_TAG && binary::f64_of_bits(item) == target { hit = true; break; }
+                                            if item == PV_HOLE { hole = true; break; }
+                                            i += 1;
+                                        }
+                                        if i != start_i { es.jit_regs[rbase + a] = val_pack_num(i as f64); }
+                                        if hit { jpc = bd_jpc; continue; }
+                                        if hole { jpc = top_jpc; continue; }
+                                        if i == len { jpc = ex_jpc; continue; }
+                                        turns -= 1; jpc = top_jpc; continue;
+                                    }
+                                }
+                                let needle = val_unpack(needle_u);
+                                var hit = false; var hole = false;
+                                while i < lim {
+                                    let v = el_get(es, items, i);
+                                    if v.k == VK_HOLE { hole = true; break; }
+                                    if strict_eq(es, v, needle) { hit = true; break; }
+                                    i += 1;
+                                }
+                                if i != start_i { es.jit_regs[rbase + a] = val_pack_num(i as f64); }
+                                if hit { jpc = bd_jpc; continue; }
+                                if hole { jpc = top_jpc; continue; }
+                                if i == len { jpc = ex_jpc; continue; }
+                                turns -= 1; jpc = top_jpc; continue;
+                            }
+                        }
+                    }
+                }
+                jpc = top_jpc;
             },
             _ => {
                 jit_unwind(es, base_jfp, base_jsp, init_top);
