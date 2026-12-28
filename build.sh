@@ -101,8 +101,9 @@ record_snapshot ks-engine web --record-prelude --embed
 # Build pure-Goose ks-serve native CDP host.
 if [[ "${KS_NATIVE_HOST:-auto}" != 0 ]]; then
   python3 tools/bundle-host.py > out/assets/host.js
+  # The limits in src/ks_host_io.goose and src/ks_host.goose count on 4G.
   build_phase "goose-to-wasm/ks-serve" "$goosew" src/ks_host.goose \
-    --target wasm-direct --wasm-memory64 --wasm-sparse-stacks --wasm-stack-reserve 256M \
+    --target wasm-direct --wasm-memory64 --wasm-sparse-stacks --wasm-stack-reserve 4G \
     --wasm-bundled-host -O2 -o out/ks-serve.wasm
   build_phase "wtime-aot/ks-serve" "$wtime/wtime-aot" out/ks-serve.wasm \
     --backend x64 --target-cpu x86-64-v3 --host out/ks-linux-host.wasm -o out/ks-serve.new

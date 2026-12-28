@@ -32,6 +32,14 @@ struct Span { start: i64, end: i64 }
 var pool: u8[>..] = [];
 var holes: Span[>..] = [];
 
+// The pool must not outgrow its 4 GiB data stack: that would end the process.
+// The last GiB is for queued events, which don't stay.
+const POOL_MAX: i64 = 3221225472;
+fn has_span(n: i64) -> bool {
+    if pool.len + n <= POOL_MAX { return true; }
+    for h in holes { if h.end - h.start >= n { return true; } }
+    return false;
+}
 fn extend_pool(end: i64) {
     while pool.len < end { pool.append(scratch[..min(end - pool.len, scratch.len)]); }
 }
@@ -66,6 +74,15 @@ fn recycle_span(start: i64, n: i64) {
     } else if i < holes.len && holes[i].start == end { holes[i].start = start; }
     else { insert_at(holes, i, Span { start, end }); }
 }
+// Give the memory back after large bodies.
+fn shrink_pool() {
+    if holes.len == 0 { return; }
+    for h in holes { ks_linux::discard(pool[h.start..h.end]); }
+    let last = holes[holes.len-1];
+    if last.end != pool.len || last.end - last.start < 1048576 { return; }
+    pool.resize(last.start);
+    holes.pop();
+}
 fn grow(b: Buf&, cap: i64) {
     if b.cap != 0 {
         if b.start + b.cap == pool.len {
@@ -91,10 +108,12 @@ fn hold_span(data: const u8[:]) -> i64 {
 struct Event { kind: i64, id: i64, start: i64, len: i64 }
 var queue: Event[>..] = [];
 var front: i64 = 0;
+var queued_bytes: i64 = 0;
 
 fn post(kind: i64, id: i64, data: const u8[:]) {
     let start = hold_span(data);
     queue.push(Event { kind, id, start, data.len });
+    queued_bytes += data.len;
 }
 
 fn pop_event(out_kind: i64&, out_id: i64&, out_data: u8[>..]&) -> bool {
@@ -106,6 +125,7 @@ fn pop_event(out_kind: i64&, out_id: i64&, out_data: u8[>..]&) -> bool {
     if ev.len > 0 {
         out_data.append(pool[ev.start..ev.start + ev.len]);
         recycle_span(ev.start, ev.len);
+        queued_bytes -= ev.len;
     }
     front += 1;
     if front == queue.len { queue.clear(); front = 0; }
@@ -125,9 +145,11 @@ fn add(b: Buf&, data: const u8[:]) {
     if data.len > 0 { pool[b.start + b.len..b.start + n].move_from(data); }
     b.len = n;
 }
+fn fits(b: Buf, extra: i64) -> bool { return b.len + extra <= b.cap || has_span(next_pow2(b.len + extra)); }
 fn consume(b: Buf&, n: i64) {
     b.len -= n;
     if b.len > 0 { pool[b.start..b.start + b.len].move_from(pool[b.start + n..b.start + n + b.len]); }
+    else if b.cap >= 1048576 { release(b); }
 }
 
 fn lower(s: const u8[:]) -> u8[>..] {
@@ -414,8 +436,10 @@ fn prepare(c: Conn&, data: const u8[:]) -> bool {
         c.head_only = method[..] == "HEAD";
     }
     req.append("\r\n");
+    if !fits(c.output, req.len + body.len) { return false; }
     add(c.output, req[..]);
     add(c.output, body[..]);
+    ks_linux::discard(body[..]);
     return true;
 }
 
@@ -883,6 +907,7 @@ fn decode_body(c: Conn&) -> i64 {
             if rc < 0 { return rc; }
         }
         release(c.payload);
+        if !fits(c.payload, z.idat.len) { return -1; }
         add(c.payload, z.idat[..]);
         c.coding >>= 3;
     }
@@ -1019,6 +1044,7 @@ fn parse_head(c: Conn&, head: const u8[:]) -> bool {
 
 var scratch: u8[65536] = [0; 65536];
 fn receive(c: Conn&) -> i64 {
+    if !fits(c.input, scratch.len) { return ks_linux::ENOBUFS; }
     let n = ks_linux::recv(c.sock.fd, scratch[..]);
     if n > 0 {
         add(c.input, scratch[..n]);
@@ -1117,7 +1143,10 @@ fn pull(c: Conn&) {
             c.wire += n;
             if c.wire > MAX_BODY { fail(c, ""); return; }
             let data = bytes(c.input)[c.offset..c.offset+n];
-            if compressed { add(c.payload, data); }
+            if compressed {
+                if !fits(c.payload, n) { fail(c, ""); return; }
+                add(c.payload, data);
+            }
             else { part.append(data); }
             c.offset += n;
             if !c.eof_mode { c.left -= n; }
@@ -1233,7 +1262,7 @@ fn close_code(code: i64) -> bool {
 }
 fn frame(c: Conn&, opcode: u8, data: const u8[:]) -> bool {
     var mask: u8[4] = [0; 4];
-    if data.len > MAX_BODY || ks_linux::getrandom(mask[..]) != 4 { return false; }
+    if data.len > MAX_BODY || !fits(c.output, data.len + 14) || ks_linux::getrandom(mask[..]) != 4 { return false; }
     var prefix: u8[>..] = [];
     prefix.push(128 | opcode);
     if data.len < 126 { prefix.push(128 | (data.len as! u8)); }
@@ -1251,6 +1280,12 @@ fn ws_send(id: i64, binary: bool, data: const u8[:]) -> i64 {
     let i = find_id(id, true);
     if i < 0 { return -1; }
     if active[i].state != OPEN { return 0; }
+    // The other end reads too slowly, and there's no room to keep more for it.
+    if !fits(active[i].output, data.len + 14) {
+        fail(active[i], "");
+        schedule();
+        return -1;
+    }
     if binary {
         var raw: u8[>..] = [];
         if !base64::decode(raw, data) || !frame(active[i], 2, raw[..]) { return -1; }
@@ -1303,7 +1338,7 @@ fn ws_frame(c: Conn&, op: u8, fin: bool, data: const u8[:]) -> bool {
         if op == 9 { return frame(c, 10, data); }
         return op == 10;
     }
-    if op > 2 || (op == 0) != (c.opcode != 0) || c.payload.len + data.len > MAX_BODY { return false; }
+    if op > 2 || (op == 0) != (c.opcode != 0) || c.payload.len + data.len > MAX_BODY || !fits(c.payload, data.len) { return false; }
     if op != 0 { c.opcode = op; }
     add(c.payload, data);
     if !fin { return true; }

@@ -6,6 +6,10 @@ import std;
 import binary;
 
 extern fn ksl_read(out: u8[:], fd: i64) -> i64;
+extern fn ksl_discard(data: u8[:]) -> i64;
+extern fn ksl_release_u16(last: u16[:], room: i64) -> i64;
+extern fn ksl_release_i64(last: i64[:], room: i64) -> i64;
+extern fn ksl_release_u64(last: u64[:], room: i64) -> i64;
 extern fn ksl_write(data: const u8[:], fd: i64) -> i64;
 extern fn ksl_close(fd: i64) -> i64;
 extern fn ksl_lseek(fd: i64, offset: i64, whence: i64) -> i64;
@@ -112,6 +116,7 @@ const ECHILD: i64 = -10;
 const ESRCH: i64 = -3;
 const EINPROGRESS: i64 = -115;
 const EPIPE: i64 = -32;
+const ENOBUFS: i64 = -105;
 
 const SIGKILL: i64 = 9;
 const SIGPIPE: i64 = 13;
@@ -138,6 +143,9 @@ const S_IFREG: i64 = 0x8000;
 
 const R_OK: i64 = 4;
 
+// os::trim_memory does nothing in programs built by wtime-aot. A large buffer
+// that is about to be cut or freed gives its memory back here instead.
+fn discard(data: u8[:]) { if data.len >= 4194304 { let _ = ksl_discard(data); } }
 fn read(fd: i64, out: u8[:]) -> i64 { return ksl_read(out, fd); }
 fn write(fd: i64, data: const u8[:]) -> i64 { return ksl_write(data, fd); }
 fn close(fd: i64) -> i64 { return ksl_close(fd); }

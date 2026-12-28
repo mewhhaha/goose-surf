@@ -390,6 +390,11 @@ The native host admits up to 128 simultaneous page engines by default.
 Set `KS_MAX_ENGINES` to change this. `KS_MAX_PAGE_BYTES` defaults to
 134217728 (128 MiB). It limits each reply line and the pending write
 buffer per engine. An overflow closes that engine and frees its slot.
+So does a message whose parsed values would take more than 1 GiB in the
+host, such as an array of 9 million objects. Large messages from different
+pages come in one at a time, and a page waits while its client is 64 MiB
+behind. When pages and clients still leave more than 2 GiB in the host,
+the one with the most traffic is closed. The others go on.
 These settings do not cap total page memory. Both hosts restart the
 60-second watchdog when the engine reports completion or a dialog is
 answered. Queuing another command leaves the current deadline intact.
@@ -926,6 +931,7 @@ node test-engine-resource.mjs       # offline XHR response and cancellation
 node test/playwright-features.mjs    # needs playwright-core
 KS_HOST=out/ks-serve node test/playwright-features.mjs
 node test/native-limits.mjs
+KS_HOST=out/ks-serve node test/huge-replies.mjs
 npm ci --prefix test/launchers && node test/launchers/run.mjs
 node test/native-origins.mjs
 node test/retained.mjs
