@@ -7124,8 +7124,10 @@ T.blockCopies = async ({page}) => {
     const b = new TextEncoder().encode(t);
     return [[...b], new TextDecoder().decode(b), new TextDecoder().decode(b.subarray(0, -1)), new TextDecoder('windows-1252').decode(b), JSON.stringify(t), JSON.stringify({t:[t]})];
   }), texts);
+  // Streaming avoids the Latin-1 shortcut in older Node 24 builds.
+  const windows1252 = new TextDecoder('windows-1252');
   texts.forEach((t, i) => assert.deepEqual(got[i], [bytes[i], new TextDecoder().decode(Uint8Array.from(bytes[i])),
-    new TextDecoder().decode(Uint8Array.from(bytes[i].slice(0, -1))), new TextDecoder('windows-1252').decode(Uint8Array.from(bytes[i])),
+    new TextDecoder().decode(Uint8Array.from(bytes[i].slice(0, -1))), windows1252.decode(Uint8Array.from(bytes[i]), {stream:true}),
     JSON.stringify(t), JSON.stringify({t:[t]})], JSON.stringify(t)));
   // Every filter on the first and on later rows, for each layout of eight bits.
   const u32 = n => { const b = Buffer.alloc(4); b.writeUInt32BE(n); return b; };
@@ -16542,9 +16544,11 @@ for (const [name, run] of Object.entries(T)) {
   const page = await context.newPage();
   page.setDefaultTimeout(5000);
   const at = performance.now();
-  let timer;
+  let timer, timeout = 15000;
+  // Replacing 625 MiB of text in one script can take longer on AOT builds.
+  if (name === 'watchedChanges') timeout = 45000;
   try {
-    await Promise.race([run({ page, context, browser, reference: real }), new Promise((_, f) => { timer = setTimeout(() => f(new Error('test timed out')), 15000); })]);
+    await Promise.race([run({ page, context, browser, reference: real }), new Promise((_, f) => { timer = setTimeout(() => f(new Error('test timed out')), timeout); })]);
     console.log(`ok   ${name} (${Math.round(performance.now() - at)} ms)`);
   } catch (e) {
     failed++;
