@@ -247,3 +247,124 @@ export const foreignReceivers = async ({ page }) => {
   });
   assert.deepEqual(got, [[], [], 'TypeError', 5, 6, 'number']);
 };
+
+// A page may change any built-in. The browser's own scripts keep using the
+// ones from before: what they handle, such as a picture of another site, may
+// not end up in the page's hands, and they have to go on working.
+export const changedBuiltIns = ({ page }) => served({
+  '/secret.svg': ['image/svg+xml', '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="30"><style>rect{fill:#0f0}</style><title>secret words</title><rect width="40" height="30"/></svg>'],
+  '/secret.css': ['text/css', '/* secret words */ p { width: 77px }'],
+}, other => served({ '/': ['text/html', '<!doctype html><body><iframe></iframe>'] }, async base => {
+  await page.goto(base);
+  const got = await page.evaluate(async other => {
+    const { apply, ownKeys, getOwnPropertyDescriptor: described, defineProperty: define } = Reflect, { indexOf } = String.prototype;
+    const seen = [], undo = [], wait = setTimeout, P = Promise;
+    let busy = false, used = 0;
+    const secret = (v, deep) => {
+      if (typeof v === 'string') return apply(indexOf, v, ['secret words']) >= 0;
+      if (!v || typeof v !== 'object' || deep > 1) return false;
+      const keys = ownKeys(v);
+      for (let i = 0; i < keys.length && i < 40; i++) {
+        const d = described(v, keys[i]);
+        if (d && 'value' in d && secret(d.value, deep + 1)) return true;
+      }
+      return false;
+    };
+    const note = (how, values) => {
+      if (busy) return;
+      busy = true; used++;
+      try { for (let i = 0; i < values.length; i++) if (secret(values[i], 0)) seen[seen.length] = how; } finally { busy = false; }
+    };
+    const change = (o, k, d) => { undo[undo.length] = [o, k, described(o, k)]; define(o, k, { __proto__: null, configurable: true, ...d }); };
+    for (const w of [window, frames[0]]) {
+      for (const name of ['Array', 'DOMParser', 'Map', 'Object', 'Promise', 'RegExp', 'Set', 'String', 'TextDecoder', 'Uint8Array', 'WeakMap']) {
+        const C = w[name];
+        for (const o of [C, C.prototype]) for (const k of ownKeys(o)) {
+          const d = described(o, k), f = d.value;
+          if (k === 'constructor' || !d.configurable || typeof f !== 'function') continue;
+          change(o, k, { writable: true, value(...a) { const r = apply(f, this, a); note(`${name} ${String(k)}`, [this, a[0], a[1], r]); return r; } });
+        }
+        if (name !== 'Object') change(w, name, { writable: true, value: new Proxy(C, { construct(t, a, n) { note(`new ${name}`, a); return Reflect.construct(t, a, n); } }) });
+      }
+      const next = Object.getPrototypeOf([][Symbol.iterator]()), step = next.next;
+      change(next, 'next', { value() { const r = apply(step, this, []); note('next', [r]); return r; } });
+      for (const k of ['then', 'body', 'text', 'drawing', 'type', 'url', 'opaque', 'data', 'name', 'error', '0', '1', '2'])
+        for (const o of [w.Object.prototype, w.Array.prototype, w.Function.prototype])
+          change(o, k, { get() { note(`get ${k}`, [this]); }, set(value) { note(`set ${k}`, [this, value]); define(this, k, { __proto__: null, value, writable: true, enumerable: true, configurable: true }); } });
+    }
+    used = 0;
+    const box = document.body.appendChild(document.createElement('div')), sheet = document.createElement('link'), picture = new Image();
+    box.innerHTML = `<div style="width:40px;height:30px;background:url(${other}secret.svg?1)"></div><p>a</p><svg><image href="${other}secret.svg?2" width="40" height="30"/></svg>`;
+    sheet.rel = 'stylesheet'; sheet.href = other + 'secret.css'; picture.src = other + 'secret.svg?3';
+    document.head.append(sheet); box.append(picture);
+    const inner = new frames[0].Image(); inner.src = other + 'secret.svg?4';
+    frames[0].document.body.append(inner);
+    const loaded = o => new P(r => { o.onload = () => r(true); o.onerror = () => r(false); });
+    const loads = [loaded(picture), loaded(sheet), loaded(inner)], came = [await loads[0], await loads[1], await loads[2]];
+    // Often enough that the browser's own functions get compiled.
+    for (let i = 0; i < 400; i++) { const c = document.createElement('b'); c.className = 'x y'; c.classList.add('z'); box.append(c); c.dataset.n = i; if (i % 2) c.remove(); }
+    const count = document.querySelectorAll('b.z[data-n]').length;
+    // The page itself gets what it put there.
+    'ab'.replace('a', 'c'); const mine = used > 0;
+    for (let i = undo.length; i--;) undo[i][2] ? define(undo[i][0], undo[i][1], undo[i][2]) : delete undo[i][0][undo[i][1]];
+    return { seen: [...new Set(seen)], came, size: [picture.naturalWidth, picture.naturalHeight, inner.naturalWidth], width: getComputedStyle(box.querySelector('p')).width, count, mine };
+  }, other);
+  assert.deepEqual(got, { seen: [], came: [true, true, true], size: [40, 30, 40], width: '77px', count: 200, mine: true });
+}));
+
+// Names that the browser's own scripts use can be anything on a page.
+export const replacedGlobals = async ({ page }) => {
+  await page.setContent('<!doctype html><body>');
+  // In a frame, since the test's own tools need these names in the page.
+  const got = await page.evaluate(() => new Promise(done => {
+    window.done = done;
+    document.body.append(Object.assign(document.createElement('iframe'), { srcdoc: `<!doctype html><body><p class="a b">text</p><script>
+      const finish = parent.done, Later = Promise;
+      let Map = 5; class URL {} ; function Set() { throw 1 } var WeakMap = null; window.Array = undefined; delete window.JSON; Symbol = 7;
+      Object.setPrototypeOf(String.prototype, new Proxy({}, { get(t, k) { throw new Error('asked for ' + String(k)); } }));
+      (async () => {
+        const out = [typeof Map, typeof Array, typeof JSON, Symbol, new URL() + ''];
+        const d = document.createElement('div');
+        d.innerHTML = '<a href="http://a/x?b=1#c" style="color:red">y</a><select><option>1<option selected>2</select>';
+        document.body.append(d);
+        out.push(d.firstChild.hash, d.firstChild.style.color, d.querySelector('select').value, document.querySelector('.a').classList.length);
+        out.push(await fetch('data:text/plain,hello').then(r => r.text()), new Headers({ a: 'b' }).get('a'), new FormData().has('x'));
+        return out;
+      })().then(finish, e => finish(String(e)));
+    <` + '/script>' }));
+  }));
+  assert.deepEqual(got, ['number', 'undefined', 'undefined', 7, '[object Object]', '#c', 'red', '2', 2, 'hello', 'b', false]);
+};
+
+// What a page adds to the prototypes of lists, styles and the like, it finds
+// there again. Their proxies look for it with the browser's own scripts.
+export const addedMembers = ({ page }) => served({ '/': ['text/html', '<!doctype html><body><p class="a" style="color:red" data-x="1">t</p><svg><text x="1 2">s</text></svg>'] }, async base => {
+  await page.goto(base);
+  const got = await page.evaluate(() => {
+    const p = document.querySelector('p'), sheet = document.head.appendChild(document.createElement('style'));
+    sheet.textContent = '@media print { p { color: red } }';
+    const all = [document.body.children, document.querySelectorAll('p'), p.classList, p.attributes, p.style, getComputedStyle(p), p.dataset, localStorage,
+      sheet.sheet.cssRules, sheet.sheet.cssRules[0].media, document.querySelector('text').x.baseVal, document.styleSheets, p.attributeStyleMap];
+    const out = [];
+    let now;
+    for (let round = 0; round < 60; round++) for (const o of all) {
+      const proto = Object.getPrototypeOf(o), name = (now = o, Object.prototype.toString.call(o).slice(8, -1));
+      if (!round) {
+        proto.extra = function () { return this === now; };
+        Object.defineProperty(proto, 'asked', { configurable: true, get() { return this === now ? 'got' : 'other'; } });
+        proto.item = () => 'changed';
+      }
+      const right = 'extra' in o && 'asked' in o && !('nothing' in o) && Reflect.has(o, 'extra') && o.extra() && o.asked && o.item() === 'changed' && (o.nothing ?? null) === null;
+      const inherited = Object.create(proto).item() === 'changed';
+      if (!(right && inherited)) { if (!out.includes(name)) out.push(name); }
+    }
+    // The browser's own scripts still use what they put there.
+    HTMLCollection.prototype.namedItem = NodeList.prototype.forEach = CSSStyleDeclaration.prototype.getPropertyValue = CSSStyleDeclaration.prototype.setProperty = () => { throw new Error('asked the page'); };
+    Object.defineProperty(NodeList.prototype, 'length', { get: () => 7, configurable: true });
+    p.style.width = '9px'; p.append('u'); p.normalize();
+    const range = document.createRange(); range.selectNodeContents(p);
+    const views = new Uint8Array(3); Array.prototype[1] = 5; views.set([1, , 3]); const made = new Uint16Array([1, , 3]); delete Array.prototype[1];
+    return { out, width: getComputedStyle(p).width, length: document.querySelectorAll('p').length, end: range.endOffset, text: p.outerHTML, views: [...views], made: [...made] };
+  });
+  assert.deepEqual(got, { out: [], width: '9px', length: 7, end: 1, text: '<p class="a" style="color: red; width: 9px;" data-x="1">tu</p>', views: [1, 5, 3], made: [1, 5, 3] });
+});

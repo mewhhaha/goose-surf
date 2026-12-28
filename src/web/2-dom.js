@@ -1918,7 +1918,7 @@ const datasetOf = el => cached(el, 'dataset', () => {
     putAttr(el, x || { name: n, local: n, i: 0, ns: null }, str(v));
   };
   return $.exoticDefine(new Proxy(Object.create(DOMStringMap.prototype), Object.assign(Object.create(null), {
-    get: (t, k) => { const v = at(k); return v === null ? t[k] : v; },
+    get: (t, k) => { const v = at(k); return v === null ? Reflect.get(t, k) : v; },
     set: (t, k, v) => { if (typeof k === 'symbol') { t[k] = v; return true; } put(k, v); return true; },
     defineProperty: (t, k, d) => { if (typeof k === 'symbol') return Reflect.defineProperty(t, k, d); if ('get' in d || 'set' in d) return false; put(k, d.value); return true; },
     has: (t, k) => at(k) !== null || k in t,

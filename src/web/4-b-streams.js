@@ -3,7 +3,9 @@ const ST = $.symbol('stream');
 // The state of a stream object, checked against its kind.
 const slot = (o, kind) => { const s = o !== null && (typeof o === 'object' || typeof o === 'function') ? o[ST] : undefined; if (!s || s.kind !== kind) throw new TypeError('Illegal invocation'); return s; };
 const isA = (o, kind) => o !== null && (typeof o === 'object' || typeof o === 'function') && !!o[ST] && o[ST].kind === kind;
-const pledge = () => { const d = {}; d.promise = new Promise((a, b) => { d.resolve = v => { d.state = d.state || 'resolved'; a(v); }; d.reject = e => { d.state = d.state || 'rejected'; b(e); }; }); return d; };
+// With `forPage` it is settled with something the page may see, such as a chunk
+// that it reads, so a `then` that the page gave all objects counts.
+const pledge = (forPage = false) => { const d = {}; d.promise = new Promise((a, b) => { d.resolve = v => { d.state = d.state || 'resolved'; if (forPage) $.pageCall(a, v); else a(v); }; d.reject = e => { d.state = d.state || 'rejected'; b(e); }; }); return d; };
 const quietly = p => { then(p, undefined, () => {}); return p; };
 const promiseThen = Promise.prototype.then;
 const stApply = Reflect.apply;
@@ -84,8 +86,8 @@ const readDefault = (reader, q) => {
   s.disturbed = true;
   if (s.state === 'closed') q.close(); else if (s.state === 'errored') q.error(s.error); else s.ctl[ST].pullSteps(q);
 };
-const readP = reader => {
-  const d = pledge(), result = reader[ST].result;
+const readP = (reader, forPage = false) => {
+  const d = pledge(forPage), result = reader[ST].result;
   readDefault(reader, { chunk: value => d.resolve(result(value, false)),
     close: () => d.resolve(result(undefined, true)), error: e => d.reject(e) });
   return d.promise;
@@ -349,7 +351,7 @@ class ReadableStreamDefaultReader {
     if (readableLocked(stream)) throw new TypeError("Failed to construct 'ReadableStreamDefaultReader': This stream has already been locked for exclusive reading by another reader");
     attachReader(this, stream, 'reader');
   }
-  read() { const s = readerOf(this, 'reader'); if (!s) return rejectedWith(new TypeError('Illegal invocation')); if (!s.stream) return rejectedWith(new TypeError('This readable stream reader has been released and cannot be used to read from its previous owner stream')); return readP(this); }
+  read() { const s = readerOf(this, 'reader'); if (!s) return rejectedWith(new TypeError('Illegal invocation')); if (!s.stream) return rejectedWith(new TypeError('This readable stream reader has been released and cannot be used to read from its previous owner stream')); return readP(this, true); }
 }
 readerMembers(ReadableStreamDefaultReader, 'reader');
 tag(ReadableStreamDefaultReader, 'ReadableStreamDefaultReader');
@@ -375,7 +377,7 @@ class ReadableStreamBYOBReader {
     if (min === 0) return no('options.min must be greater than 0');
     if (view instanceof DataView ? min > view.byteLength : min > view.length) return rejectedWith(new RangeError("options.min must be less than or equal to view's length"));
     if (!s.stream) return no('This readable stream reader has been released and cannot be used to read from its previous owner stream');
-    const d = pledge();
+    const d = pledge(true);
     const result = this[ST].result;
     readInto(this, view, min, { chunk: value => d.resolve(result(value, false)),
       close: value => d.resolve(result(value, true)), error: e => d.reject(e) });
@@ -465,7 +467,7 @@ const streamIterator = Object.create(asyncIteratorProto, {
     const s = this[ST];
     const go = () => {
       if (s.done) return resolvedWith({ value: undefined, done: true });
-      const d = pledge();
+      const d = pledge(true);
       readDefault(s.reader, {
         chunk: value => d.resolve({ value, done: false }),
         close: () => { s.done = true; releaseReader(s.reader); d.resolve({ value: undefined, done: true }); },

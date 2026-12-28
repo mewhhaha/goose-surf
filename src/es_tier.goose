@@ -1229,7 +1229,7 @@ recursive fn lower_leaf(es: Es&, t: i64) -> i64 {
 }
 // Own non-accessor field lookup for a plain object in a leaf. Returns prop index >= 0, or -2 on miss.
 fn leaf_field(es: Es&, o: i64, key: i64, site: i64) -> i64 {
-    if es.objs[o].cls != OC_PLAIN { return -2; }
+    if es.objs[o].cls != OC_PLAIN || es.objs[o].seed_idx < -1 || es.objs[o].seed_idx == SEED_KEPT { return -2; }
     let at = site & (FIELD_SITES - 1);
     if es.field_ic.len > 0 {
         let ic = es.field_ic[at];

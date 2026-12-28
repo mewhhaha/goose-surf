@@ -7,6 +7,7 @@ import dictionary;
 import binary;
 import math;
 import es_math;
+import es_kept;
 
 // Value kinds.
 const VK_UNDEF: i32 = 0;
@@ -135,7 +136,7 @@ struct Obj {
     shape: i32 = -1, // shared index of a contiguous set of built-in properties
     el_len: u32 = 0,
     el_cap: u32 = 0,
-    seed_idx: i32 = -1,
+    seed_idx: i32 = -1,        // or one of SEED_STOCK, SEED_GLOBAL and SEED_KEPT
     owner_realm: i32 = -1,     // seed owner or creation realm of an IDL callback object
     a: i64 = -1,
     b: i64 = -1,
@@ -1418,6 +1419,11 @@ root struct Es {
     iso_world_keys: i64[>..] = [],
     global_lex: dictionary<i64, i64> = dictionary<i64, i64> {},
     global_lex_env: i64 = -1,
+    kept_any: bool = false,   // some built-in has a copy, see es_kept.goose
+    kept_seeds: bool = false, // the objects of seed_objs are marked
+    kept_key: i64 = 0,        // the symbol under which a built-in has its copy
+    page_trap: i64 = -1,      // depth of the proxy trap that runs for the page, see trap_enter
+    page_view: i64 = -1,      // depth at which the prelude now looks things up for the page
     global_const: dictionary<i64, bool> = dictionary<i64, bool> {}, // the keys of consts in global_lex
     eval_code: bool = false, // the next script is the text of an indirect eval
     redeclare: bool = false, // a console can declare a lexical name again
@@ -3849,7 +3855,7 @@ recursive fn seed_obj_for(es: Es&, r: i64, ref: i64) -> i64 {
     o.el_start = 0;
     o.el_len = 0;
     o.el_cap = 0;
-    o.seed_idx = if so.count > 0 { j as i32 } else { -1 };
+    o.seed_idx = if so.count > 0 { j as i32 } else { so.seed_idx };
     o.owner_realm = r as i32;
     if o.cls == OC_FUNC {
         o.b = if so.b >= 0 { -2 - so.b } else { -1 };
@@ -4007,9 +4013,9 @@ fn seed_materialize_one_prop(es: Es&, obj: i64, key: i64) -> i64 {
 }
 fn seed_materialize_all_props(es: Es&, obj: i64) {
     let sidx: i64 = es.objs[obj].seed_idx;
-    if sidx < 0 { return; }
+    if sidx < 0 || sidx == SEED_KEPT { return; }
     let r: i64 = es.objs[obj].owner_realm;
-    es.objs[obj].seed_idx = -1;
+    es.objs[obj].seed_idx = es.seed_objs[sidx].seed_idx;
     proto_touch(es, obj);
 
     let so = es.seed_objs[sidx];
@@ -4149,7 +4155,7 @@ fn own_prop(es: Es&, obj: i64, key: i64) -> i64 {
         hit = pmap_get(es, pkey(obj, key));
         if hit >= 0 { return hit; }
     }
-    if es.objs[obj].seed_idx >= 0 { return seed_materialize_one_prop(es, obj, key); }
+    if es.objs[obj].seed_idx >= 0 && es.objs[obj].seed_idx != SEED_KEPT { return seed_materialize_one_prop(es, obj, key); }
     return -1;
 }
 // Only for ordinary objects. Props append in order, and removal leaves
@@ -4160,8 +4166,9 @@ fn cached_field_miss(es: Es&, at: i64, o: i64, key: i64) -> i64 {
     if p >= 0 { es.field_ic[at] = FieldCache { object: o as i32, prop: p as i32, offset: (p - es.objs[o].first) as i32 }; }
     return p;
 }
-fn cached_field(es: Es&, site: i64, o: i64, key: i64) -> i64 {
+fn cached_field(es: Es&, site: i64, obj: i64, key: i64) -> i64 {
     let at = site & (FIELD_SITES - 1);
+    let o = if es.kept_any { kept_view(es, obj) } else { obj };
     if es.field_ic.len > 0 {
         let ic = es.field_ic[at];
         if ic.object == o {
@@ -4203,12 +4210,13 @@ recursive fn cached_proto_walk(es: Es&, at: i64, start_proto: i64, key: i64) -> 
     var depth = 0;
     let non_index = key_is_sym(key) || (key != A_LENGTH && str_index(es, key) < 0);
     while o >= 0 {
+        if es.kept_any { o = kept_view(es, o); }
         let cls = es.objs[o].cls;
         if cls != OC_PLAIN && !(cls == OC_ARRAY && non_index) { return -2; }
         mark_proto(es, o);
         let p = own_prop(es, o, key);
         if p >= 0 {
-            es.proto_ic[at] = ProtoCache { ver: es.proto_ver as! i32, proto: start_proto as i32, holder: o as i32, key: key as i32, prop: p as i32 };
+            es.proto_ic[at] = ProtoCache { ver: lookup_ver(es), proto: start_proto as i32, holder: o as i32, key: key as i32, prop: p as i32 };
             return p;
         }
         o = es.objs[o].proto;
@@ -4221,7 +4229,7 @@ fn cached_proto_prop(es: Es&, site: i64, start_proto: i64, key: i64) -> i64 {
     if start_proto < 0 { return -2; }
     let at = site & (PROTO_SITES - 1);
     if es.proto_ic.len > 0 {
-        if es.proto_ic[at].ver == (es.proto_ver as! i32) && es.proto_ic[at].proto == start_proto && es.proto_ic[at].key == key {
+        if es.proto_ic[at].ver == lookup_ver(es) && es.proto_ic[at].proto == start_proto && es.proto_ic[at].key == key {
             let h: i64 = es.proto_ic[at].holder;
             let p: i64 = es.proto_ic[at].prop;
             if h >= 0 && es.objs[h].count > 0 && p >= es.objs[h].first && p <= es.objs[h].last {
@@ -4314,6 +4322,13 @@ fn remove_prop(es: Es&, obj: i64, p_in: i64) {
 }
 // Define or overwrite a data property (no checks).
 fn put_prop(es: Es&, obj: i64, key: i64, v: Val, flags: i64) {
+    if es.objs[obj].seed_idx != -1 {
+        let copy = kept_before_write(es, obj, key);
+        if copy >= 0 { put_own_prop(es, copy, key, v, flags); }
+    }
+    put_own_prop(es, obj, key, v, flags);
+}
+fn put_own_prop(es: Es&, obj: i64, key: i64, v: Val, flags: i64) {
     let p = own_prop(es, obj, key);
     if p >= 0 {
         proto_touch(es, obj);
@@ -4344,6 +4359,13 @@ fn set_access(es: Es&, p: i64, getter: i64, setter: i64) {
     }
 }
 fn put_accessor(es: Es&, obj: i64, key: i64, getter: i64, setter: i64, flags: i64) {
+    if es.objs[obj].seed_idx != -1 {
+        let copy = kept_before_write(es, obj, key);
+        if copy >= 0 { put_own_accessor(es, copy, key, getter, setter, flags); }
+    }
+    put_own_accessor(es, obj, key, getter, setter, flags);
+}
+fn put_own_accessor(es: Es&, obj: i64, key: i64, getter: i64, setter: i64, flags: i64) {
     proto_touch(es, obj);
     var p = own_prop(es, obj, key);
     if p < 0 { p = add_prop(es, obj, key, v_undef(), flags | PF_ACCESSOR); }

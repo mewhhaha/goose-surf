@@ -216,7 +216,7 @@ fn seed_restore(es: Es&, r: i64) -> bool {
     o.el_len = 0;
     o.el_cap = 0;
     o.pv = PV_UNDEF;
-    o.seed_idx = if so.count > 0 { 0 } else { -1 };
+    o.seed_idx = if so.count > 0 { 0 } else { so.seed_idx };
     o.owner_realm = r as i32;
     es.objs[g] = o;
     for i in INTRINSICS {

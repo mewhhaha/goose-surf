@@ -882,7 +882,9 @@ recursive fn apply_descriptor(es: Es&, o: i64, key: i64, d: Val[6]) -> bool, boo
         if !ok { return false, false; }
         if trap.k == VK_UNDEF { return apply_descriptor(es, target, key, d); }
         let copy = descriptor_object(es, d);
+        let was = trap_enter(es);
         let r, called = call3(es, trap, v_obj(handler), v_obj(target), key_to_val(es, key), v_obj(copy));
+        trap_leave(es, was);
         if !called || !truthy(es, r) { return false, called; }
         if es.objs[o].c == -2 { return true, true; }
         let current, got = from_property_descriptor(es, target, key);
@@ -891,6 +893,10 @@ recursive fn apply_descriptor(es: Es&, o: i64, key: i64, d: Val[6]) -> bool, boo
         if !checked { return false, false; }
         let valid = proxy_compatible(es, current, d, ext);
         return valid, valid;
+    }
+    if es.objs[o].seed_idx != -1 {
+        let copy = kept_before_write(es, o, key);
+        if copy >= 0 { let _done, ok = apply_descriptor(es, copy, key, d); if !ok { return false, false; } }
     }
     let has_e = d[0].k != VK_HOLE;
     let has_c = d[1].k != VK_HOLE;

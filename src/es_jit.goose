@@ -339,6 +339,7 @@ fn jit_sync_arenas(es: Es&, world: i64, lens: i64[:], init_mask: i64 = 0) {
     if es.gc_host { fl = fl | 16; }
     if es.loading_prelude { fl = fl | 32; }
     if es.realms.len == 1 && !es.node_proto_mutated { fl = fl | 1024; }
+    if es.kept_any { fl = fl | 2048; }
     meta[31] = fl;
     meta[32] = es.quiet_tmpls;
     meta[33] = es.doc;
@@ -870,7 +871,10 @@ recursive fn jit_run(es: Es&, f: i64, argbase: i64, argc: i64, thisv: Val, alrea
                 var fast_pv: u64 = PV_UNDEF;
                 let pb_len = es.proto_bits.len;
                 while o >= 0 {
-                    if es.objs[o].seed_idx >= 0 { break; }
+                    if es.objs[o].seed_idx >= 0 {
+                        if es.objs[o].seed_idx != SEED_KEPT { break; }
+                        if is_prelude(es, req[13]) { o = kept_copy(es, o) as i32; }
+                    }
                     let cls = es.objs[o].cls;
                     if cls != OC_PLAIN && !(cls == OC_ARRAY && non_index) &&
                        !(cls == OC_NATIVE && non_index && key != A_NAME && key != A_PROTOTYPE) &&
@@ -908,7 +912,7 @@ recursive fn jit_run(es: Es&, f: i64, argbase: i64, argc: i64, thisv: Val, alrea
         // Read-only global lookup: keep all JIT headroom intact when resolved without accessor!
         if status == JIT_REQ_GET_GLOBAL_IC {
             let w = req[2];
-            if world_off(w) == 0 {
+            if world_off(w) == 0 && !(es.kept_any && is_prelude(es, req[13])) {
                 let name = req[1];
                 let global = realm_global(es, w);
                 let lk = lex_key(w, name);
@@ -1001,7 +1005,10 @@ recursive fn jit_run(es: Es&, f: i64, argbase: i64, argc: i64, thisv: Val, alrea
             let non_index = key_is_sym(key) || (key != A_LENGTH && str_index(es, key) < 0);
             let pb_len = es.proto_bits.len;
             while o >= 0 {
-                if es.objs[o].seed_idx >= 0 { prop = -2; break; }
+                if es.objs[o].seed_idx >= 0 {
+                    if es.objs[o].seed_idx != SEED_KEPT { prop = -2; break; }
+                    if is_prelude(es, req[13]) { o = kept_copy(es, o); }
+                }
                 let cls = es.objs[o].cls;
                 if cls != OC_PLAIN && !(cls == OC_ARRAY && non_index) &&
                    !(cls == OC_NATIVE && non_index && key != A_NAME && key != A_PROTOTYPE) &&
@@ -1598,10 +1605,15 @@ recursive fn jit_run(es: Es&, f: i64, argbase: i64, argc: i64, thisv: Val, alrea
                 let w = req[2];
                 let global = realm_global(es, w);
                 let lk = lex_key(w, name);
-                let gl_slot = dict_or(es.global_lex, lk, -1);
+                let gl_slot = if prelude_runs(es) { -1 } else { dict_or(es.global_lex, lk, -1) };
+                let kept = kept_global(es, global, name);
                 var ic_kind: i64 = 0;
                 var ic_idx: i64 = -1;
-                if world_off(w) != 0 {
+                if kept >= 0 {
+                    let v, ok2 = get_from(es, kept, name, v_obj(realm_this(es, w)));
+                    ok = ok2;
+                    if ok { res_pv = val_pack(v); }
+                } else if world_off(w) != 0 {
                     let wp = world_prop(es, w, name);
                     if wp >= 0 {
                         let v, ok2 = get_from(es, world_iso(es, w), name, v_obj(world_iso(es, w)));
@@ -2076,7 +2088,9 @@ recursive fn jit_run(es: Es&, f: i64, argbase: i64, argc: i64, thisv: Val, alrea
                     let key, ok2 = to_key(es, k);
                     if !ok2 { ok = false; }
                     else {
+                        let was = page_view_on(es);
                         let r2, ok3 = has_property(es, b.r, key);
+                        page_view_off(es, was);
                         ok = ok3;
                         if ok { res_pv = if r2 { PV_TRUE } else { PV_FALSE }; }
                     }
