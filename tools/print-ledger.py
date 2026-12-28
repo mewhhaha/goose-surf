@@ -1,10 +1,14 @@
-"""Join a pinned WPT print inventory to one historical print run, entirely offline."""
+"""Inventory pinned print tests, score local PDFs or audit a historical archive."""
 import argparse
 from collections import Counter
 from hashlib import sha256
 from io import BytesIO
 from itertools import zip_longest
 import json
+import re
+import subprocess
+import sys
+import tempfile
 from pathlib import Path
 from zipfile import ZipFile
 
@@ -144,10 +148,189 @@ def report(manifest, archive=None):
                 totals=totals, rows=[rows[url] for url in sorted(rows)])
 
 
+# Version 2 keeps capability, equivalent existing gates and actual results
+# independent. The historical table and its byte-for-byte output stay frozen.
+MARGINS = '/css/css-page/margin-boxes/'
+EXTRA_CHECKS = {
+    '/css/css-multicol/column-balancing-paged-001-print.html',
+    *(MARGINS + f'content-{n:03}-print.html' for n in (1, *range(4, 14))),
+    *(MARGINS + f'dimensions-{n:03}-print.html' for n in (1, 2, 10)),
+    *(f'/css/CSS2/pagination/{kind}-page-break-inside-avoid-{n}-print.html'
+      for kind, ids in [('block', (6, 10, 11, 12, 13)), ('float', (2, 3, 4))] for n in ids),
+}
+PAPER = dict(width='5in', height='3in', printBackground=True, preferCSSPageSize=True,
+             margin=dict.fromkeys(('top', 'right', 'bottom', 'left'), '0.5in'))
+
+
+def capability(row):
+    refs, meta = row['refs'], row['meta']
+    if not refs or any(len(ref) != 2 or not ref[0] or ref[1] not in ('==', '!=') for ref in refs):
+        return 'malformed', 'invalid reference'
+    for url, spans in meta.get('page_ranges', {}).items():
+        if url not in [row['url'], *(ref[0] for ref in refs)] or not spans or any(
+                len(s) not in (1, 2) or any(type(n) is not int or n < 1 for n in s)
+                or s[0] > s[-1] for s in spans):
+            return 'malformed', 'invalid page range'
+    for key in ('fuzzy', 'testdriver'):
+        if key in meta:
+            return 'unsupported', key
+    if len(refs) != 1:
+        return 'unsupported', 'mixed references'
+    if meta.keys() - {'page_ranges', 'timeout'}:
+        return 'unsupported', 'unknown metadata'
+    return 'supported', None
+
+
+def comparison(row, test, ref):
+    # Select physical sheets independently. A missing requested sheet is
+    # never proof of a successful mismatch, even against a blank page.
+    (href, relation), = row['refs']
+    selected = []
+    for url, pages in ((row['url'], test), (href, ref)):
+        spans = row['meta'].get('page_ranges', {}).get(url, [[1, len(pages)]])
+        if any(s[-1] > len(pages) for s in spans):
+            return dict(status='FAIL', reason='missing selected page', pairs=[])
+        selected.append([p for p in pages if any(s[0] <= p['number'] <= s[-1] for s in spans)])
+    pairs = []
+    for a, b in zip_longest(*selected):
+        difference = None
+        if not a or not b:
+            difference = 'count'
+        elif (a['width'], a['height']) != (b['width'], b['height']):
+            difference = 'geometry'
+        elif a['rgb'] != b['rgb']:
+            difference = 'pixels'
+        pairs.append(dict(testPage=a and a['number'], refPage=b and b['number'], difference=difference))
+    equal = all(p['difference'] is None for p in pairs)
+    return dict(status='PASS' if equal == (relation == '==') else 'FAIL', pairs=pairs)
+
+
+def raster(pdf):
+    # Read the same bytes we hash. Regenerate on audit so a stale PPM
+    # alongside a changed PDF cannot establish a match.
+    data = pdf.read_bytes()
+    subprocess.run(['qpdf', '--check', pdf], check=True, stdout=subprocess.DEVNULL, timeout=30)
+    count = int(subprocess.check_output(['qpdf', '--show-npages', pdf], timeout=30))
+    require(0 < count <= 64, 'unexpected sheet count')
+    pages = []
+    with tempfile.TemporaryDirectory(dir=pdf.parent) as tmp:
+        subprocess.run(['pdftoppm', '-r', '96', '-', tmp + '/page'], input=data, timeout=60, check=True)
+        for number, path in enumerate(sorted(Path(tmp).glob('page-*.ppm')), 1):
+            require(path.name == f'page-{number:0{len(str(count))}}.ppm', 'page order')
+            header, size, maximum, rgb = path.read_bytes().split(b'\n', 3)
+            width, height = map(int, size.split())
+            require(header == b'P6' and maximum == b'255' and min(width, height) > 0 and
+                    len(rgb) == width * height * 3, 'invalid page raster')
+            pages.append(dict(number=number, width=width, height=height,
+                              blank=rgb.count(b'\xff') == len(rgb), rgb=sha256(rgb).hexdigest()))
+    require(count == len(pages), 'page count')
+    return dict(pdf=sha256(data).hexdigest(), count=count, pages=pages)
+
+
+def measure(directory, i, row):
+    test, ref = [raster(directory / f'{i}-{side}.pdf') for side in ('test', 'ref')]
+    return dict(test=test, ref=ref, **comparison(row, test['pages'], ref['pages']))
+
+
+def record(directory, output, capture):
+    rows = {r['url']: r for r in output['rows']}
+    results = []
+    for i, url in enumerate(capture['selection']):
+        row = rows[url]
+        if row['support'] != 'supported':
+            result = dict(status=row['support'].upper(), reason=row['reason'])
+        elif url in capture['errors']:
+            result = capture['errors'][url]
+        else:
+            try:
+                result = measure(directory, i, row)
+            except (OSError, ValueError, subprocess.SubprocessError) as e:
+                result = dict(status='ERROR', reason=str(e)[:500])
+        results.append(dict(url=url, refs=row['refs'], meta=row['meta'], **result))
+        print(result['status'], url, result.get('reason', ''), flush=True)
+    del capture['errors']
+    receipt = dict(**capture, results=results)
+    data = (json.dumps(receipt, sort_keys=True, indent=2) + '\n').encode()
+    path = directory / 'results.json'
+    with path.open('xb') as f:
+        f.write(data)
+    totals = Counter(r['status'] for r in results)
+    print(dict(totals))
+    print('--local', path, sha256(data).hexdigest())
+    return int(bool(totals.keys() - {'PASS'}))
+
+
+def audit(output, path, digest):
+    data = path.read_bytes()
+    require(sha256(data).hexdigest() == digest, 'changed local receipt')
+    run = json.loads(data)
+    host = run['mode']
+    snapshot = output['snapshot']
+    require(host in ('node', 'native') and host not in snapshot['hosts'], 'duplicate or invalid host')
+    for key in ('pin', 'manifestSha256', 'version', 'dpi', 'paper'):
+        require(run[key] == output[key], 'receipt identity mismatch')
+    for key in ('commit', 'tree', 'selection'):
+        require(snapshot.setdefault(key, run[key]) == run[key], 'mixed local runs')
+    build = run['build']
+    require(build['gitCommit'] == run['commit'] and build['hostMode'] == host and
+            all(re.fullmatch('[a-f0-9]{40}', run[k]) for k in ('commit', 'tree')) and
+            all(re.fullmatch('[a-f0-9]{64}', build[k]) for k in ('ksEngineSha256', 'hostSha256')),
+            'invalid build identity')
+    require(snapshot.setdefault('engine', build['ksEngineSha256']) == build['ksEngineSha256'], 'mixed engine')
+    rows = {r['url']: r for r in output['rows']}
+    urls = run['selection']
+    require(urls and len(set(urls)) == len(urls) and set(urls) <= rows.keys() and
+            [r['url'] for r in run['results']] == urls, 'incomplete or duplicate selection')
+    for i, result in enumerate(run['results']):
+        row = rows[result['url']]
+        require(all(row[k] == result[k] for k in ('refs', 'meta')), 'changed comparison')
+        status = result['status']
+        if row['support'] != 'supported':
+            expected = dict(status=row['support'].upper(), reason=row['reason'])
+        elif status in ('ERROR', 'TIMEOUT'):
+            require(result.get('reason'), 'missing error')
+            expected = dict(status=status, reason=result['reason'])
+        else:
+            expected = measure(path.parent, i, row)
+        require(result == dict(url=row['url'], refs=row['refs'], meta=row['meta'], **expected),
+                'changed PDF, raster or verdict: ' + row['url'])
+        row['receipts'][host] = expected
+    snapshot['hosts'][host] = dict(sha256=digest, build=build, run=run['run'],
+                                   totals=Counter(r['status'] for r in run['results']))
+
+
+def current(manifest, local=()):
+    pin, rows = inventory(manifest)
+    for url, row in rows.items():
+        row['support'], row['reason'] = capability(row)
+        row['feature'] = url.rsplit('/', 1)[0]
+        row['gates'] = []
+        if row['required'] or url in EXTRA_CHECKS:
+            row['gates'].append('print-checks')
+        if row['historical']:
+            row['gates'].append('page-rules')
+    output = dict(version=2, pin=pin, manifestSha256=sha256(manifest).hexdigest(), dpi=96, paper=PAPER,
+                  totals=Counter(row['support'] for row in rows.values()), snapshot=dict(hosts={}),
+                  rows=[rows[url] for url in sorted(rows)])
+    for path, digest in local:
+        audit(output, Path(path), digest)
+    return output
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('manifest', type=Path)
-    parser.add_argument('--archive', type=Path)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--archive', type=Path)
+    mode.add_argument('--inventory', action='store_true')
+    mode.add_argument('--record', type=Path, help='score fresh print-wpt captures from stdin')
+    mode.add_argument('--local', nargs=2, action='append', metavar=('RESULTS', 'SHA256'))
     args = parser.parse_args()
-    output = report(args.manifest.read_bytes(), args.archive.read_bytes() if args.archive else None)
+    manifest = args.manifest.read_bytes()
+    if args.inventory or args.local or args.record:
+        output = current(manifest, args.local or ())
+        if args.record:
+            sys.exit(record(args.record, output, json.load(sys.stdin)))
+    else:
+        output = report(manifest, args.archive.read_bytes() if args.archive else None)
     print(json.dumps(output, sort_keys=True, indent=2))

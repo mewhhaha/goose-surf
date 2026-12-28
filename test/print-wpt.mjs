@@ -1,0 +1,121 @@
+// Print via the ordinary CDP host. Use the same pinned selection, paper,
+// page filters and raster comparison for recording and offline re-audit.
+import assert from 'node:assert/strict';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { createRequire } from 'node:module';
+import { resolve } from 'node:path';
+import { createInterface } from 'node:readline';
+import { buildIds, gitRev } from './manifest.mjs';
+
+const repo = process.env.WPT_SRC;
+const ledger = ['-B', 'tools/print-ledger.py', process.env.WPT_MANIFEST || resolve(repo, 'MANIFEST.json')];
+const {rows, pin, version, manifestSha256, paper, dpi} = JSON.parse(
+  execFileSync('python3', [...ledger, '--inventory']));
+assert.equal(gitRev(repo), pin, 'Use the pinned WPT checkout');
+const requested = process.argv.slice(2);
+let selected = rows;
+if (requested.length !== 1 || requested[0] !== '--all') {
+  selected = rows.filter(r => requested.includes(r.url));
+  assert(selected.length && selected.length === requested.length, 'Pass --all or distinct pinned print URLs');
+}
+const {chromium} = createRequire(resolve(process.env.KITESURF_TEST_DEPS || 'examples') + '/')('playwright-core');
+const build = buildIds({hostPath:process.env.KS_HOST || null});
+const git = (...args) => execFileSync('git', args, {encoding:'utf8'}).trim();
+const tree = git('rev-parse', 'HEAD^{tree}');
+function checkSource() {
+  assert.equal(gitRev('.'), build.gitCommit);
+  assert.equal(git('status', '--porcelain', '--untracked-files=normal'), '', 'Commit changes before recording');
+  assert.deepEqual(buildIds({hostPath:process.env.KS_HOST || null}), build);
+}
+checkSource();
+const directory = mkdtempSync('out/print-wpt-' + build.hostMode + '-');
+console.log('Receipt directory', directory);
+
+// Serve only pinned Git blobs. No filesystem mount, proxy, host mapping
+// or changes to Surf loading policy. Use two distinct loopback origins for
+// the WPT host substitutions, as in page-rules.mjs.
+const types = {html:'text/html', xht:'application/xhtml+xml', xhtml:'application/xhtml+xml',
+  js:'text/javascript', css:'text/css', ttf:'font/ttf', png:'image/png', gif:'image/gif', svg:'image/svg+xml'};
+const cache = new Map();
+const server = createServer((req, res) => {
+  const path = req.url.split('?', 1)[0];
+  const type = types[path.split('.').pop()];
+  const port = server.address().port;
+  if (req.method !== 'GET' || !['localhost:' + port, '127.0.0.1:' + port].includes(req.headers.host)
+      || !/^\/[\w./-]+$/.test(path) || path.includes('..') || typeof type !== 'string')
+    return res.writeHead(404).end();
+  if (!cache.has(path)) {
+    try {
+      let bytes = execFileSync('git', ['show', pin + ':' + path.slice(1)], {cwd:repo, maxBuffer:16 << 20});
+      if (path.includes('.sub.')) {
+        bytes = bytes.toString().replaceAll('{{host}}', 'localhost').replaceAll('{{hosts[alt][www]}}', '127.0.0.1')
+          .replaceAll('{{ports[http][0]}}', String(port)).replaceAll('{{location[path]}}', path);
+      }
+      cache.set(path, bytes);
+    } catch { return res.writeHead(404).end(); }
+  }
+  res.writeHead(200, {'Content-Type':type}).end(cache.get(path));
+});
+
+async function print(browser, url, path, timeout) {
+  const page = await browser.newPage();
+  const failures = [];
+  try {
+    page.setDefaultTimeout(timeout);
+    page.on('response', r => {
+      if (r.status() >= 400) failures.push(r.status() + ' ' + r.url());
+    });
+    page.on('requestfailed', r => failures.push(r.url() + ' ' + r.failure()?.errorText));
+    const target = new URL(url, 'http://localhost:' + server.address().port).href;
+    const response = await page.goto(target);
+    if (url !== 'about:blank') assert.equal(response?.status(), 200);
+    assert.equal(page.url(), target);
+    await page.waitForFunction(() => !document.documentElement.classList.contains('reftest-wait'));
+    await page.evaluate(() => document.fonts.ready.then(() => true));
+    const pdf = await page.pdf(paper);
+    assert.equal(failures.length, 0, failures.join(', '));
+    writeFileSync(path, pdf, {flag:'wx'});
+  } finally { await page.close(); }
+}
+
+const errors = {};
+let host, browser;
+try {
+  await new Promise((ok, fail) => server.once('error', fail).listen(0, '127.0.0.1', ok));
+  const command = [process.env.KS_HOST];
+  if (!command[0]) command.splice(0, 1, process.execPath, 'host/ks-serve.mjs');
+  host = spawn(command[0], [...command.slice(1), '--port', '0'], {stdio:['ignore', 'pipe', 'inherit']});
+  const lines = createInterface({input:host.stdout});
+  const first = await lines[Symbol.asyncIterator]().next();
+  const endpoint = first.value?.match(/ws:\/\/\S+/)?.[0];
+  assert(endpoint, 'No CDP endpoint from Surf');
+  browser = await chromium.connectOverCDP(endpoint);
+  for (const [i, row] of selected.entries()) {
+    if (row.support !== 'supported') continue;
+    console.log('Printing', i + 1, row.url);
+    let timeout = 10000;
+    if (row.meta.timeout === 'long') timeout = 60000;
+    try {
+      await print(browser, row.url, directory + '/' + i + '-test.pdf', timeout);
+      await print(browser, row.refs[0][0], directory + '/' + i + '-ref.pdf', timeout);
+    } catch (e) {
+      let status = 'ERROR';
+      if (e.name === 'TimeoutError') status = 'TIMEOUT';
+      errors[row.url] = {status, reason:e.message.slice(0, 500)};
+      console.error(row.url, errors[row.url]);
+    }
+  }
+} finally {
+  await browser?.close();
+  host?.kill();
+  server.close();
+}
+checkSource();
+const capture = {version, pin, manifestSha256, paper, dpi, build, commit:build.gitCommit, tree,
+  mode:build.hostMode, run:directory, selection:selected.map(r => r.url), errors};
+const result = spawnSync('python3', [...ledger, '--record', directory],
+  {input:JSON.stringify(capture), stdio:['pipe', 'inherit', 'inherit']});
+if (result.error) throw result.error;
+process.exitCode = result.status ?? 1;
