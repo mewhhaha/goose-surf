@@ -5827,6 +5827,25 @@ inline fn outer_columns(u: f64, step: f64, inv_step: f64, size: i64, lo: i64, hi
     return fast_trunc(x), min(hi, fast_trunc(end) + 1);
 }
 
+// A bilinear footprint can reach half a source pixel past the ink.
+// Project the entire footprint before applying the destination clip.
+fn projected_ink(es: Es&, ti: i64, x: f64, y: f64, scale: f64, ink: i64[4], clip: InkRect) -> InkRect {
+    let tx = x + ((ink[0] as f64) - 0.501) / scale;
+    let ty = y + ((ink[1] as f64) - 0.501) / scale;
+    let tw = (((ink[2] - ink[0]) as f64) + 1.002) / scale;
+    let th = (((ink[3] - ink[1]) as f64) + 1.002) / scale;
+    let parent = es.tforms[ti].parent;
+    es.tforms[ti].parent = -1;
+    let tr = tf_bounds(es, ti, tx, ty, tw, th);
+    es.tforms[ti].parent = parent;
+    return InkRect {
+        x: max(clip.x, floor(dev_x(es, tr.x)) as! i64),
+        y: max(clip.y, floor(dev_y(es, tr.y)) as! i64),
+        end: min(clip.end, ceil_f(dev_x(es, tr.x + tr.w)) as! i64),
+        bottom: min(clip.bottom, ceil_f(dev_y(es, tr.y + tr.h)) as! i64),
+    };
+}
+
 // Every pixel in a solid span blends to the same RGB when no earlier
 // layer intersects this group. Record the tight transformed bounds and
 // return the blended RGB without touching an intermediate scanline buffer.
@@ -6102,6 +6121,41 @@ fn project_solid(fb: u8[:], src: const u8[:], tags: const u8[:],
             x += 1;
         }
     }
+}
+
+// A blended projection needs the unpremultiplied colour before applying
+// the mode. Keep the four weighted terms in sampling order even for equal
+// alpha: cancelling it can change which way a half-channel rounds.
+inline fn sample_group(src: const u8[:], alpha: const u8[256]&, w: i64, h: i64,
+                       x: i64, y: i64, u: f64, v: f64) -> f64, f64, f64, f64 {
+    if x >= 0 && y >= 0 && x + 1 < w && y + 1 < h {
+        let at = (y * w + x) * 4;
+        let below = at + w * 4;
+        let t = src[at..at + 8];
+        let b = src[below..below + 8];
+        let a00 = (alpha[t[3] as i64] as f64) * ((1.0 - u) * (1.0 - v));
+        let a10 = (alpha[t[7] as i64] as f64) * (u * (1.0 - v));
+        let a01 = (alpha[b[3] as i64] as f64) * ((1.0 - u) * v);
+        let a11 = (alpha[b[7] as i64] as f64) * (u * v);
+        let a = a00 + a10 + a01 + a11;
+        if a <= 0.0 { return 0.0, 0.0, 0.0, 0.0; }
+        let r = (t[0] as f64) * a00 + (t[4] as f64) * a10 + (b[0] as f64) * a01 + (b[4] as f64) * a11;
+        let g = (t[1] as f64) * a00 + (t[5] as f64) * a10 + (b[1] as f64) * a01 + (b[5] as f64) * a11;
+        let bl = (t[2] as f64) * a00 + (t[6] as f64) * a10 + (b[2] as f64) * a01 + (b[6] as f64) * a11;
+        return r, g, bl, a;
+    }
+    // Outside the layer each missing neighbour is transparent.
+    var r = 0.0; var g = 0.0; var bl = 0.0; var a = 0.0;
+    for c in 4 {
+        let cx = x + (c & 1); let cy = y + (c >> 1);
+        if cx < 0 || cy < 0 || cx >= w || cy >= h { continue; }
+        let ux = if (c & 1) == 0 { 1.0 - u } else { u };
+        let vy = if (c >> 1) == 0 { 1.0 - v } else { v };
+        let at = (cy * w + cx) * 4;
+        let al = (alpha[src[at + 3] as i64] as f64) * (ux * vy);
+        r += (src[at] as f64) * al; g += (src[at + 1] as f64) * al; bl += (src[at + 2] as f64) * al; a += al;
+    }
+    return r, g, bl, a;
 }
 
 // Project an RGBA layer onto the opaque canvas. Well inside a uniform region
@@ -7370,19 +7424,7 @@ recursive fn paint_group(es: Es&, b: i64, lo: i64, hi: i64) {
             end: min(kx1, ceil_f(dev_x(es, o.x + o.w)) as! i64), bottom: min(ky1, ceil_f(dev_y(es, o.y + o.h)) as! i64) };
         var pox0 = ox0; var poy0 = oy0; var pox1 = ox1; var poy1 = oy1;
         if spans {
-            let tx = x0 + ((ink[0] as f64) - 0.501) / k;
-            let ty = y0 + ((ink[1] as f64) - 0.501) / k;
-            let tw = (((ink[2] - ink[0]) as f64) + 1.002) / k;
-            let th = (((ink[3] - ink[1]) as f64) + 1.002) / k;
-            es.tforms[ti].parent = -1;
-            let tr = tf_bounds(es, ti, tx, ty, tw, th);
-            es.tforms[ti].parent = t.parent;
-            tight = InkRect {
-                x: max(kx0, floor(dev_x(es, tr.x)) as! i64),
-                y: max(ky0, floor(dev_y(es, tr.y)) as! i64),
-                end: min(kx1, ceil_f(dev_x(es, tr.x + tr.w)) as! i64),
-                bottom: min(ky1, ceil_f(dev_y(es, tr.y + tr.h)) as! i64),
-            };
+            tight = projected_ink(es, ti, x0, y0, k, ink, InkRect { x: kx0, y: ky0, end: kx1, bottom: ky1 });
             pox0 = max(ox0, tight.x); poy0 = max(oy0, tight.y);
             pox1 = min(ox1, tight.end); poy1 = min(oy1, tight.bottom);
         }
@@ -7490,6 +7532,7 @@ recursive fn paint_group(es: Es&, b: i64, lo: i64, hi: i64) {
     } else {
         let use_stored = layer_idx >= 0;
         let src_at = if use_stored { es.raster_layers[layer_idx].at } else { 0 };
+        let src = if use_stored { es.raster_rgba[src_at..src_at + bytes] } else { es.lay[..] };
         if use_stored && es.raster_layers[layer_idx].ink[2] <= es.raster_layers[layer_idx].ink[0] { return; }
         let cm_on = es.cm_on;
         let cm_x0 = es.cm_x0; let cm_y0 = es.cm_y0; let cm_w = es.cm_x1 - es.cm_x0;
@@ -7502,7 +7545,15 @@ recursive fn paint_group(es: Es&, b: i64, lo: i64, hi: i64) {
         let spans = flat && abs_f(x0 * k) < 1.0e8 && abs_f(y0 * k) < 1.0e8 &&
             step_max * (abs_f(dx0 * ps) + (es.pw as f64)) < 1.0e8;
         let max_ca = max(abs_f(t.c), abs_f(t.a));
-        let ink = if use_stored { es.raster_layers[layer_idx].ink } else { [0, 0, w, h] };
+        var ink = if use_stored { es.raster_layers[layer_idx].ink } else { [0, 0, w, h] };
+        // Filter padding is often transparent. Record the actual local
+        // coverage even on the first paint, before the layer is retained.
+        // Keep the full projection independent of this frame's damage clip.
+        if fl_idx >= 0 && mode != 0 && spans && !through && !t.cut && es.frame_ready {
+            if !use_stored { ink = layer_ink(src, w, h); }
+            if ink[2] <= ink[0] { return; }
+            es.frame_layers[fl_idx].tight = projected_ink(es, ti, x0, y0, k, ink, es.frame_layers[fl_idx].ink);
+        }
         let pw = es.pw;
         for y in oy0..oy1 {
             let py = ((y as f64) + 0.5) / ps + pdy;
@@ -7540,22 +7591,7 @@ recursive fn paint_group(es: Es&, b: i64, lo: i64, hi: i64) {
                 let iu = if u < 0.0 { -1 } else { fast_trunc(u) };
                 let iv = if v < 0.0 { -1 } else { fast_trunc(v) };
                 let fu = u - (iu as f64); let fv = v - (iv as f64);
-                var r = 0.0; var g = 0.0; var bl = 0.0; var a = 0.0;
-                for c in 4 {
-                    let cx = iu + (c & 1); let cy = iv + (c >> 1);
-                    if cx < 0 || cy < 0 || cx >= w || cy >= h { continue; }
-                    var m = fu;
-                    if (c & 1) == 0 { m = 1.0 - fu; }
-                    if (c >> 1) == 0 { m = m * (1.0 - fv); } else { m = m * fv; }
-                    let at = src_at + (cy * w + cx) * 4;
-                    if use_stored {
-                        let al = (alpha[es.raster_rgba[at + 3] as i64] as f64) * m;
-                        r += (es.raster_rgba[at] as f64) * al; g += (es.raster_rgba[at + 1] as f64) * al; bl += (es.raster_rgba[at + 2] as f64) * al; a += al;
-                    } else {
-                        let al = (alpha[es.lay[at + 3] as i64] as f64) * m;
-                        r += (es.lay[at] as f64) * al; g += (es.lay[at + 1] as f64) * al; bl += (es.lay[at + 2] as f64) * al; a += al;
-                    }
-                }
+                let r, g, bl, a = sample_group(src, alpha, w, h, iu, iv, fu, fv);
                 if a <= 0.0 { continue; }
                 let sr = fast_trunc(r / a + 0.5);
                 let sg = fast_trunc(g / a + 0.5);
@@ -7568,9 +7604,9 @@ recursive fn paint_group(es: Es&, b: i64, lo: i64, hi: i64) {
                         let dr = es.fb[pos] as i64;
                         let dg = es.fb[pos + 1] as i64;
                         let db = es.fb[pos + 2] as i64;
-                        let br = if mode == 11 { (2 * dr * sr + 255) / 510 } else { dr + sr - (2 * dr * sr + 255) / 510 };
-                        let bg = if mode == 11 { (2 * dg * sg + 255) / 510 } else { dg + sg - (2 * dg * sg + 255) / 510 };
-                        let bb = if mode == 11 { (2 * db * sb + 255) / 510 } else { db + sb - (2 * db * sb + 255) / 510 };
+                        let br = blend_int_chan(mode, dr, sr);
+                        let bg = blend_int_chan(mode, dg, sg);
+                        let bb = blend_int_chan(mode, db, sb);
                         es.fb[pos] = fast_trunc((dr as f64) + ((br - dr) as f64) * cov + 0.5) as! u8;
                         es.fb[pos + 1] = fast_trunc((dg as f64) + ((bg - dg) as f64) * cov + 0.5) as! u8;
                         es.fb[pos + 2] = fast_trunc((db as f64) + ((bb - db) as f64) * cov + 0.5) as! u8;
@@ -7925,17 +7961,7 @@ fn capture_regions(es: Es&, bg: i64) -> bool {
                 if found >= 0 {
                     let rl = es.raster_layers[found];
                     if rl.revision == revision && rl.x == fx0 && rl.y == fy0 && rl.scale == k && rl.w == gw && rl.h == gh && rl.ink[2] > rl.ink[0] {
-                        let tx = fx0 + ((rl.ink[0] as f64) - 0.501) / k;
-                        let ty = fy0 + ((rl.ink[1] as f64) - 0.501) / k;
-                        let tw = (((rl.ink[2] - rl.ink[0]) as f64) + 1.002) / k;
-                        let th = (((rl.ink[3] - rl.ink[1]) as f64) + 1.002) / k;
-                        let tr = tf_bounds(es, ti, tx, ty, tw, th);
-                        tight = InkRect {
-                            x: max(ink.x, floor(dev_x(es, tr.x)) as! i64),
-                            y: max(ink.y, floor(dev_y(es, tr.y)) as! i64),
-                            end: min(ink.end, ceil_f(dev_x(es, tr.x + tr.w)) as! i64),
-                            bottom: min(ink.bottom, ceil_f(dev_y(es, tr.y + tr.h)) as! i64),
-                        };
+                        tight = projected_ink(es, ti, fx0, fy0, k, rl.ink, ink);
                     }
                 }
             }
