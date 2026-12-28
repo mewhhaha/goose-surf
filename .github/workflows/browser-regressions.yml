@@ -2151,6 +2151,7 @@ jobs:
       - *layout
       - *paper
       - *html_parser
+      - *pdf_text
       - *dom
       - *forms
       - *listboxes
@@ -2183,7 +2184,6 @@ jobs:
       - *scene_stream
       - *attribute_places
       - *startup
-      - *pdf_text
       - *launchers
       - *lato
       - *counters
