@@ -6914,6 +6914,41 @@ T.websocket = async ({ page }) => {
   }));
   assert.equal(reply, 'hello 世界!');
 };
+T.websocketLargeMessages = async ({ page }) => {
+  await page.goto(base + '/');
+  // The default limit in libsoup is 128 KiB.
+  for (const size of [131071, 131072, 4 << 20]) {
+    const [same, close] = await page.evaluate(size => new Promise(resolve => {
+      const ws = new WebSocket(location.href.replace(/^http/, 'ws'));
+      const text = '世' + 'x'.repeat(size - 3);
+      ws.onopen = () => ws.send(text);
+      ws.onmessage = e => { resolve([e.data === text + '!', null]); ws.close(); };
+      ws.onclose = e => resolve([false, e.code]);
+    }), size);
+    assert.deepEqual([same, close], [true, null], `${size} byte message`);
+  }
+};
+// What is in view stays, what shows in part goes to the nearest edge, and
+// only what is out of sight goes to the middle. Each axis goes by itself.
+T.scrollIntoViewIfNeededPlaces = async ({ page, context }) => {
+  await page.setViewportSize({ width: 600, height: 400 });
+  const cdp = await context.newCDPSession(page);
+  for (const [width, height, from, to] of [
+    [50, 50, [900, 950], [900, 950]], [50, 50, [0, 0], [725, 825]], [50, 50, [300, 700], [725, 700]],
+    [50, 50, [700, 1350], [700, 825]], [50, 399, [300, 700], [725, 999]], [50, 399, [0, 0], [725, 1000]],
+    [1500, 900, [900, 950], [1000, 1000]], [1500, 900, [1000, 1300], [1000, 1300]],
+    [1500, 900, [1000, 1700], [1000, 1500]], [1500, 900, [2300, 1200], [1900, 1200]],
+  ]) for (const protocol of [false, true]) {
+    await page.setContent(`<body style="margin:0"><div style="width:4000px;height:5000px;position:relative">
+      <div id=t style="position:absolute;left:1000px;top:1000px;width:${width}px;height:${height}px">`);
+    await page.evaluate(([x, y]) => scrollTo(x, y), from);
+    if (protocol) {
+      const { result } = await cdp.send('Runtime.evaluate', { expression: 't' });
+      await cdp.send('DOM.scrollIntoViewIfNeeded', { objectId: result.objectId });
+    } else await page.evaluate(() => t.scrollIntoViewIfNeeded());
+    assert.deepEqual(await page.evaluate(() => [scrollX, scrollY]), to, `${width}x${height} from ${from}`);
+  }
+};
 // The WPT port controls require a PAC proxy. Exercise a real local echo
 // and a prohibited destination in both globals with no proxy installed.
 T.socketPorts = async ({page}) => {

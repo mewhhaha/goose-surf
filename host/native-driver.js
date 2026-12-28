@@ -31,6 +31,7 @@ globalThis.dispatch = (kind, id, text) => {
       };
       browser.onclose = () => bridge(4, id);
       clients.set(id, browser);
+      if (text) browser.openStartupPage();
       break;
     }
     case 2: clients.get(id)?.receive(text); break;

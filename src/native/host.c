@@ -904,6 +904,7 @@ typedef struct Client {
     int fd;
     int ws_open;
     int closing;
+    int pipe;
     Buf in;
     size_t in_off;
     Buf out;
@@ -914,6 +915,12 @@ typedef struct Client {
 
 #define CLI_BUCKETS 64
 static Client *clients_head, *clients_tail;
+
+/* Playwright and Puppeteer can launch the host themselves. They send CDP on
+   fd 3 and read it from fd 4, with a NUL after each message. This is the only
+   client in that mode, and the host exits with it. */
+enum { PIPE_IN = 3, PIPE_OUT = 4 };
+static struct { int enabled, startup_page, ended; } pipe_mode;
 static Client *cli_buckets[CLI_BUCKETS];
 static Client **cli_by_fd;
 static size_t cli_by_fd_cap;
@@ -961,6 +968,11 @@ static void drop_client(Client *c, int notify) {
     if (c->next) c->next->prev = c->prev;
     else clients_tail = c->prev;
     cli_hash_remove(c);
+    if (c->pipe) {
+        pipe_mode.ended = notify = 1;
+        cli_fd_set(PIPE_OUT, NULL);
+        close(PIPE_OUT);
+    }
     if (notify && c->ws_open && c->id > 0) post_event(3, c->id, NULL, 0);
     if (c->fd >= 0) {
         cli_fd_set(c->fd, NULL);
@@ -990,7 +1002,9 @@ static void client_queue_bytes(Client *c, const void *data, size_t len) {
 
 static void client_flush(Client *c) {
     while (c->out_off < c->out.len) {
-        ssize_t n = send(c->fd, c->out.data + c->out_off, c->out.len - c->out_off, MSG_NOSIGNAL);
+        const char *data = c->out.data + c->out_off;
+        size_t len = c->out.len - c->out_off;
+        ssize_t n = c->pipe ? write(PIPE_OUT, data, len) : send(c->fd, data, len, MSG_NOSIGNAL);
         if (n > 0) { c->out_off += (size_t)n; continue; }
         if (n < 0 && errno == EINTR) continue;
         if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) break;
@@ -1027,7 +1041,7 @@ static void ws_send_iov(Client *c, uint8_t opcode, const struct iovec *parts, in
     size_t total = 0;
     for (int i = 0; i < nparts; i++) total += parts[i].iov_len;
     uint8_t hdr[10];
-    size_t hlen = ws_make_hdr(hdr, (uint8_t)(0x80 | opcode), total);
+    size_t hlen = c->pipe ? 0 : ws_make_hdr(hdr, (uint8_t)(0x80 | opcode), total);
 
     struct iovec iov[8];
     iov[0].iov_base = hdr;
@@ -1036,10 +1050,14 @@ static void ws_send_iov(Client *c, uint8_t opcode, const struct iovec *parts, in
     for (int i = 0; i < nparts; i++) {
         if (parts[i].iov_len > 0) iov[niov++] = parts[i];
     }
+    if (c->pipe) {
+        iov[niov++] = (struct iovec){ .iov_base = "", .iov_len = 1 };
+        total++;
+    }
 
     size_t written = 0;
     if (c->out_off == c->out.len) {
-        ssize_t n = writev(c->fd, iov, niov);
+        ssize_t n = writev(c->pipe ? PIPE_OUT : c->fd, iov, niov);
         if (n > 0) written = (size_t)n;
         else if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
             c->closing = 1;
@@ -1069,9 +1087,10 @@ static void ws_queue_frame(Client *c, uint8_t opcode, const void *data, size_t l
         return;
     }
     uint8_t hdr[10];
-    size_t hlen = ws_make_hdr(hdr, (uint8_t)(0x80 | opcode), len);
+    size_t hlen = c->pipe ? 0 : ws_make_hdr(hdr, (uint8_t)(0x80 | opcode), len);
     buf_append(&c->out, (const char *)hdr, hlen);
     if (len > 0) buf_append(&c->out, (const char *)data, len);
+    if (c->pipe) buf_putc(&c->out, '\0');
     if (c->out.len - c->out_off >= 16384) client_flush(c);
 }
 
@@ -1316,6 +1335,57 @@ static void client_read(Client *c) {
             break;
         }
     }
+}
+
+/* A client that is gone, or that can't be understood, gets no more output. */
+static void pipe_stop(Client *c, const char *problem) {
+    if (problem) fprintf(stderr, "ks-serve: a CDP message %s\n", problem);
+    c->out_off = c->out.len;
+    c->closing = 1;
+}
+
+static void pipe_read(Client *c) {
+    char tmp[65536];
+    ssize_t n = read(PIPE_IN, tmp, sizeof tmp);
+    if (n < 0 && (errno == EAGAIN || errno == EINTR)) return;
+    if (n <= 0) { pipe_stop(c, NULL); return; }
+    for (char *at = tmp, *stop = tmp + n; at < stop;) {
+        char *end = memchr(at, 0, (size_t)(stop - at));
+        size_t len = (size_t)((end ? end : stop) - at);
+        if (c->in.len + len > MAX_WS_PAYLOAD) { pipe_stop(c, "is larger than 64 MiB"); return; }
+        buf_append(&c->in, at, len);
+        if (!end) return;
+        if (!utf8_valid(c->in.data, c->in.len)) { pipe_stop(c, "is not UTF-8"); return; }
+        if (c->in.len) post_ws_client_text(c->id, (const uint8_t *)c->in.data, c->in.len);
+        if (c->in.cap > 262144) buf_free(&c->in);
+        else c->in.len = 0;
+        at = end + 1;
+    }
+}
+
+static int check_pipe(void) {
+    for (int fd = PIPE_IN; fd <= PIPE_OUT; fd++) {
+        int flags = fcntl(fd, F_GETFL);
+        if (flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0 || fcntl(fd, F_SETFD, FD_CLOEXEC) < 0) {
+            fprintf(stderr, "ks-serve: --remote-debugging-pipe needs open file descriptors 3 and 4\n");
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static void open_pipe(void) {
+    Client *c = calloc(1, sizeof *c);
+    if (!c) _exit(70);
+    c->fd = PIPE_IN;
+    c->pipe = c->ws_open = 1;
+    c->id = ++serial;
+    clients_head = clients_tail = c;
+    cli_fd_set(PIPE_IN, c);
+    cli_fd_set(PIPE_OUT, c);
+    cli_hash_add(c);
+    const char *page = pipe_mode.startup_page ? "about:blank" : "";
+    post_event(1, c->id, page, strlen(page));
 }
 
 static void accept_clients(void) {
@@ -2074,6 +2144,7 @@ static int poll_event(int64_t due) {
     }
 
     while (!ev_head) {
+        if (pipe_mode.ended) return -1;
 #ifdef KS_PGO_TRAIN
         if (pgo_stop) return -1;
 #endif
@@ -2110,7 +2181,10 @@ static int poll_event(int64_t due) {
         int cli_start = idx;
         for (Client *c = clients_head; c; c = c->next) {
             short ev = POLLIN;
-            if (c->out_off < c->out.len) ev |= POLLOUT;
+            if (c->pipe) {
+                if (c->out_off < c->out.len || c->closing)
+                    pfds[idx++] = (struct pollfd){ .fd = PIPE_OUT, .events = POLLOUT, .revents = 0 };
+            } else if (c->out_off < c->out.len) ev |= POLLOUT;
             pfds[idx++] = (struct pollfd){ .fd = c->fd, .events = ev, .revents = 0 };
         }
         int cli_end = idx;
@@ -2158,7 +2232,10 @@ static int poll_event(int64_t due) {
             Client *c = (fd >= 0 && (size_t)fd < cli_by_fd_cap) ? cli_by_fd[fd] : NULL;
             if (!c) continue;
             if (rev & POLLOUT) client_flush(c);
-            if (!c->closing && (rev & (POLLIN | POLLHUP | POLLERR))) client_read(c);
+            if (c->pipe) {
+                if (fd == PIPE_IN && rev) pipe_read(c);
+                else if (rev & POLLERR) pipe_stop(c, NULL);
+            } else if (!c->closing && (rev & (POLLIN | POLLHUP | POLLERR))) client_read(c);
             if (c->closing) {
                 client_flush(c);
                 if (c->out_off == c->out.len || (rev & (POLLERR | POLLHUP)))
@@ -2369,7 +2446,74 @@ static void *watch_factory(void *arg) {
     _exit(70);
 }
 
+static char **options;
+static size_t options_len;
+
+static const char *beside_exe(const char *name) {
+    char exe[PATH_MAX];
+    ssize_t n = readlink("/proc/self/exe", exe, sizeof exe - 1);
+    if (n <= 0) return NULL;
+    exe[n] = '\0';
+    char *slash = strrchr(exe, '/');
+    if (!slash) return NULL;
+    size_t cap = (size_t)(slash - exe) + strlen(name) + 2;
+    char *path = malloc(cap);
+    if (!path) _exit(70);
+    *slash = '\0';
+    snprintf(path, cap, "%s/%s", exe, name);
+    return path;
+}
+
+static void read_options(void) {
+    for (size_t i = 0; i < options_len; i++) {
+        if (!strcmp(options[i], "--remote-debugging-pipe")) pipe_mode.enabled = 1;
+        /* Puppeteer and persistent Playwright contexts wait for this tab. */
+        if (!strcmp(options[i], "about:blank")) pipe_mode.startup_page = 1;
+    }
+    if (pipe_mode.enabled) {
+        /* The client starts us from its own directory. */
+        const char *path;
+        if ((path = beside_exe("ks-engine"))) program = path;
+        if ((path = beside_exe("assets"))) assets = path;
+    }
+    for (size_t i = 0; i + 1 < options_len; i++) {
+        const char *option = options[i], *arg = options[i + 1];
+        if (!strcmp(option, "--assets")) assets = arg;
+        else if (!strcmp(option, "--engine")) program = arg;
+        /* Clients also pass Chromium's own flags. The others do not apply here. */
+        else if (pipe_mode.enabled) continue;
+        else if (!strcmp(option, "--port")) listen_port = atoi(arg);
+        else if (strcmp(option, "--host") || strcmp(arg, "127.0.0.1")) {
+            fprintf(stderr, "ks-serve: invalid argument %s\n", option);
+            _exit(1);
+        }
+        i++;
+    }
+}
+
+static int start_listening(void) {
+    server_fd = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    if (server_fd < 0) { perror("ks-serve: socket"); return -1; }
+    int one = 1;
+    setsockopt(server_fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+    struct sockaddr_in addr = {0};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons((uint16_t)listen_port);
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (bind(server_fd, (struct sockaddr *)&addr, sizeof addr) < 0 ||
+        listen(server_fd, 64) < 0) {
+        perror("ks-serve: listen");
+        return -1;
+    }
+    socklen_t alen = sizeof addr;
+    if (getsockname(server_fd, (struct sockaddr *)&addr, &alen) == 0)
+        listen_port = ntohs(addr.sin_port);
+    return 0;
+}
+
 static int start_host(void) {
+    read_options();
+    if (pipe_mode.enabled && !check_pipe()) return -1;
     if (!load_origins()) {
         fprintf(stderr, "KS_FIXTURE_ORIGINS requires comma-separated loopback HTTP(S) origins\n");
         return -1;
@@ -2433,22 +2577,7 @@ static int start_host(void) {
     (void)factory_stdin;
     factory_stdout = out_pipe[0];
 
-    server_fd = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
-    if (server_fd < 0) { perror("ks-serve: socket"); return -1; }
-    int one = 1;
-    setsockopt(server_fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
-    struct sockaddr_in addr = {0};
-    addr.sin_family = AF_INET;
-    addr.sin_port = htons((uint16_t)listen_port);
-    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    if (bind(server_fd, (struct sockaddr *)&addr, sizeof addr) < 0 ||
-        listen(server_fd, 64) < 0) {
-        perror("ks-serve: listen");
-        return -1;
-    }
-    socklen_t alen = sizeof addr;
-    if (getsockname(server_fd, (struct sockaddr *)&addr, &alen) == 0)
-        listen_port = ntohs(addr.sin_port);
+    if (!pipe_mode.enabled && start_listening() < 0) return -1;
 
     Http1Callbacks cb = {
         .post = post_event,
@@ -2567,23 +2696,15 @@ typedef void *(*FontService)(int64_t, int, int, int);
 typedef void *(*DomainService)(const char *, size_t, int);
 
 int64_t transport(int64_t op, int64_t id, Slice data) {
-    static char *option;
     set_current_take(NULL, 0);
 
     if (op == -1) {
         char *arg = malloc((size_t)data.len + 1);
         memcpy(arg, data.data, (size_t)data.len);
         arg[data.len] = '\0';
-        if (!option) { option = arg; return 0; }
-        if (!strcmp(option, "--port")) { listen_port = atoi(arg); free(arg); }
-        else if (!strcmp(option, "--assets")) assets = arg;
-        else if (!strcmp(option, "--engine")) program = arg;
-        else if (strcmp(option, "--host") || strcmp(arg, "127.0.0.1")) {
-            fprintf(stderr, "ks-serve: invalid argument %s\n", option);
-            _exit(1);
-        } else free(arg);
-        free(option);
-        option = NULL;
+        options = realloc(options, (options_len + 1) * sizeof *options);
+        if (!options) _exit(70);
+        options[options_len++] = arg;
         return 0;
     }
     if (op == 0) return start_host();
@@ -2601,6 +2722,7 @@ int64_t transport(int64_t op, int64_t id, Slice data) {
             if (pthread_create(&tid, NULL, watch_factory, NULL) == 0)
                 pthread_detach(tid);
         }
+        if (pipe_mode.enabled) { open_pipe(); return 0; }
         printf("kitesurf-goose listening on ws://127.0.0.1:%d/devtools/browser\n", listen_port);
         fflush(stdout);
         return 0;
@@ -2623,7 +2745,7 @@ int64_t transport(int64_t op, int64_t id, Slice data) {
             if (op == 4) {
                 if (c->out_off < c->out.len) client_flush(c);
                 uint8_t code[2] = { 0x03, 0xE8 };
-                ws_send_frame(c, 0x8, code, 2);
+                if (!c->pipe) ws_send_frame(c, 0x8, code, 2);
                 c->closing = 1;
                 if (c->out_off == c->out.len) drop_client(c, 0);
             } else {

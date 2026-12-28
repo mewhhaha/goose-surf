@@ -356,6 +356,11 @@ static void ws_connected(GObject *s, GAsyncResult *result, gpointer p) {
         g_hash_table_remove(channels, KEY(c->id));
         return;
     }
+    /* libsoup closes a connection at 128 KiB by default. */
+    soup_websocket_connection_set_max_incoming_payload_size(c->ws, 64 << 20);
+#if SOUP_CHECK_VERSION(3,8,0)
+    soup_websocket_connection_set_max_total_message_size(c->ws, 64 << 20);
+#endif
     g_signal_connect(c->ws, "message", G_CALLBACK(ws_data), c);
     g_signal_connect(c->ws, "closed", G_CALLBACK(ws_closed), c);
     json_object *info = json_object_new_object(), *headers = json_object_new_array();

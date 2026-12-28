@@ -358,6 +358,8 @@ export class Browser {
     if (navigate) page.main.navigate(url, {replace:!!opening.opener, ...opening.request}).catch(() => {});
     return page;
   }
+  // A launched browser starts with a tab when its command line names one.
+  openStartupPage() { this.#create(this.#default, 'about:blank'); }
   page(id) { return this.#pages.get(id); }
   frame(id) {
     for (const page of this.#pages.values()) { const frame = page.frame(id); if (frame) return frame; }
