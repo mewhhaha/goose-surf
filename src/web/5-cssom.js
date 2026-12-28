@@ -532,7 +532,18 @@ const newRule = (C, data) => { const r = Object.create(C.prototype); hide(r, RU,
 // The declarations of a rule: read when wanted.
 const BARRED = [[() => CSSKeyframeRule, /^animation-(?!timing-function|composition)/], [() => CSSPageRule, /^(?:transform|animation-.*)$/]];
 const declared = (r, map, C, own) => { const d = r[RU]; d.decls = map; let s = null; d.style = () => s || (s = makeStyle(blockData(() => d.decls, m => { for (const [c, p] of BARRED) if (r instanceof c()) for (const n of [...m.keys()]) if (p.test(n)) m.delete(n); d.decls = m; ruleChanged(r); }, { rule: r, ...own }), C)); };
-const namespaces = r => { const s = r && (r instanceof CSSStyleSheet ? r : sheetOfRule(r)), set = new Map(); if (s) for (const x of s[SH].rules || []) if (x instanceof CSSNamespaceRule) set.set(x[RU].prefix, x[RU].uri); return set; };
+// The namespaces of a rule's sheet, by prefix: every selector asks for them, so
+// they are kept until a namespace rule comes or goes.
+const namespaces = r => {
+  const s = r && (r instanceof CSSStyleSheet ? r : sheetOfRule(r)), d = s && s[SH];
+  if (!d || !d.rules) return new Map();
+  if (!d.spaces || d.spaces.of !== d.rules) {
+    const map = new Map();
+    for (const x of d.rules) if (x instanceof CSSNamespaceRule) map.set(x[RU].prefix, x[RU].uri);
+    d.spaces = { of: d.rules, map };
+  }
+  return d.spaces.map;
+};
 // Splits text into statements: prelude, block or null, start and end of each,
 // until `each` returns false.
 const isAtIdent = (text, i) => {
@@ -1355,7 +1366,7 @@ const sheetRules = s => {
   const d = s[SH];
   if (d.disabled && d.rules) return d.rules;
   const src = sheetSource(s);
-  if (d.rules === null || src !== d.src) { d.src = src; d.rules = []; statements(src.endsWith('\\') ? escapedEnd(src) : src, (head, body) => { const r = makeRule(head, body, null, s, d.rules); if (r) d.rules.push(r); }); }
+  if (d.rules === null || src !== d.src) { d.src = src; d.rules = []; statements(src.endsWith('\\') ? escapedEnd(src) : src, (head, body) => { const r = makeRule(head, body, null, s, d.rules); if (r) d.rules.push(r); if (r instanceof CSSNamespaceRule) d.spaces = null; }); }
   return d.rules;
 };
 const writeSheet = (s, text) => {
@@ -1396,6 +1407,7 @@ class CSSStyleSheet extends StyleSheet {
       if (r instanceof CSSImportRule && l.slice(0, i).some(x => !early(x))) fail('HierarchyRequestError', "Failed to execute 'insertRule' on 'CSSStyleSheet': Failed to insert the rule.");
       if (!early(r) && l.slice(i).some(x => x instanceof CSSImportRule || (x instanceof CSSNamespaceRule && !(r instanceof CSSNamespaceRule)))) fail('HierarchyRequestError', "Failed to execute 'insertRule' on 'CSSStyleSheet': Failed to insert the rule.");
       if (r instanceof CSSNamespaceRule && l.some(x => !early(x) && !(x instanceof CSSNamespaceRule))) fail('InvalidStateError', "Failed to execute 'insertRule' on 'CSSStyleSheet': Failed to insert the rule.");
+      if (r instanceof CSSNamespaceRule) this[SH].spaces = null;
       return r;
     });
     sheetChanged(this);
@@ -1405,6 +1417,7 @@ class CSSStyleSheet extends StyleSheet {
     const l = sheetRules(this);
     i = toULong(i);
     if (l[i] instanceof CSSNamespaceRule && l.some(x => !(x instanceof CSSImportRule || x instanceof CSSNamespaceRule || x instanceof CSSLayerStatementRule))) fail('InvalidStateError', "Failed to execute 'deleteRule' on 'CSSStyleSheet': Failed to delete rule");
+    if (l[i] instanceof CSSNamespaceRule) this[SH].spaces = null;
     deleting(l, i); sheetChanged(this); }
   addRule(sel = 'undefined', style = 'undefined', i) { originClean(this, 'addRule'); const n = sheetRules(this).length; this.insertRule(`${sel} { ${style} }`, i === undefined ? n : i); return -1; }
   removeRule(i = 0) { this.deleteRule(i); }
