@@ -2671,13 +2671,10 @@ recursive fn native_array_impl(es: Es&, code: i64, f: i64, this: Val, ab: i64, a
                     return if first.k == VK_HOLE { v_undef() } else { first }, true;
                 }
                 if el_compact(es, o.r) && !el_uniform(es, o.r) { el_reserve(es, o.r, n); }
-                let s: i64 = es.objs[o.r].el_start;
-                var v = val_unpack(es.els[s]);
+                var v = val_unpack(es.els[es.objs[o.r].el_start]);
                 if v.k == VK_HOLE { v = v_undef(); }
-                if !el_uniform(es, o.r) {
-                    for i in 1..n { es.els[s + i - 1] = es.els[s + i]; }
-                }
-                el_truncate(es, o.r, n - 1);
+                if el_uniform(es, o.r) { el_truncate(es, o.r, n - 1); }
+                else { el_remove(es, o.r, 0, 1); }
                 return v, true;
             }
             let len, ok = len_of(es, o);

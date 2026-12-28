@@ -4792,6 +4792,23 @@ fn el_truncate(es: Es&, obj: i64, n: i64) {
     }
     es.objs[obj].el_len = n as u32;
 }
+// Take n elements from place `at` on out of a dense array. The shorter side
+// moves. When that is the front, the array begins later and leaves its first
+// slots to the collector. Short arrays stay where they are, so that a small
+// queue doesn't wander through the arena.
+fn el_remove(es: Es&, obj: i64, at: i64, n: i64) {
+    let o = es.objs[obj];
+    proto_touch(es, obj);
+    let s: i64 = o.el_start;
+    let end = s + (o.el_len as i64);
+    let next = s + at + n;
+    if at < end - next && end - next > 32 {
+        es.els[s + n..next].move_from(es.els[s..s + at]);
+        es.objs[obj].el_start = (s + n) as u32;
+        es.objs[obj].el_cap = ((o.el_cap as i64) - n) as u32;
+    } else { es.els[s + at..end - n].move_from(es.els[next..end]); }
+    es.objs[obj].el_len = (end - s - n) as u32;
+}
 fn array_new(es: Es&) -> i64 { return obj_new(es, js_intrinsic(es, P_ARRAY), OC_ARRAY); }
 fn array_from_vals(es: Es&, vals: const Val[:]) -> i64 {
     let a = array_new(es);
