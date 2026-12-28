@@ -435,6 +435,7 @@ export class Frame {
       case 'domMuts': page.domMuts(this,data); break;
       case 'sheet': page.sheetEvent(this,data); break;
       case 'script': page.parsed(this, data); break;
+      case 'modulePhase': page.emit('Debugger', 'Kitesurf.modulePhase', {...data, executionContextId:this.base}); break;
       case 'dynScript': page.dynScript(this, data); break;
       case 'scriptFailed': page.scriptFailed(this, data); break;
       case 'runtimeScript': page.runtimeScript(this, data); break;
