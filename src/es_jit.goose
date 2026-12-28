@@ -1410,6 +1410,7 @@ recursive fn jit_run(es: Es&, f: i64, argbase: i64, argc: i64, thisv: Val, alrea
                 es.proto_ver = lens[7];
                 es.dom_ver = lens[12];
                 es.element_ver = lens[18];
+                es.free_attr = lens[17];
                 let old_attrs = es.attrs.len;
                 let old_strs = es.strs.len;
                 let old_units = es.units.len;
@@ -1441,9 +1442,9 @@ recursive fn jit_run(es: Es&, f: i64, argbase: i64, argc: i64, thisv: Val, alrea
                        es.objs.len == old_objs && es.strs.len == old_strs && es.units.len == old_units {
                         lens[12] = es.dom_ver;
                         lens[18] = es.element_ver;
+                        lens[17] = es.free_attr;
                         if es.attrs.len != old_attrs {
                             lens[15] = es.attrs.len;
-                            lens[17] = es.free_attr;
                             es_jit_sync_dom(es.objs[..], es.strs[..], es.units[..], es.nodes[..], es.attrs[..]);
                         }
                         var df: i64 = lens[22] & (~(2 | 16 | 64));
@@ -1468,6 +1469,7 @@ recursive fn jit_run(es: Es&, f: i64, argbase: i64, argc: i64, thisv: Val, alrea
                         // Trimming writes these back, so keep what appending changed.
                         lens[7] = es.proto_ver;
                         lens[12] = es.dom_ver;
+                        lens[17] = es.free_attr;
                         lens[18] = es.element_ver;
                         jit_trim_arenas(es, lens[..]);
                         jit_sync_arenas(es, req[15], lens[..]);
