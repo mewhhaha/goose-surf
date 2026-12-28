@@ -161,13 +161,17 @@ recursive fn present_cast(es: Es&) {
     }
     es.cast_params = -1;
 }
+fn next_wakeup(es: const Es&) -> i64 {
+    var due: i64 = if es.page_tasks.len > 0 { 0 } else { -1 };
+    for t in es.timers { if t.live && (due < 0 || t.due < due) { due = t.due; } }
+    if es.cast_params >= 0 && (due < 0 || due > es.cast_due) { due = es.cast_due; }
+    return due;
+}
 // Collection may have queued FinalizationRegistry cleanup even when no
 // timers or other work remained at the end of the last task.
 fn report_idle(es: Es&) {
     clock_tick(es);
-    var due: i64 = if es.page_tasks.len > 0 { 0 } else { -1 };
-    for t in es.timers { if t.live && (due < 0 || t.due < due) { due = t.due; } }
-    if es.cast_params >= 0 && (due < 0 || due > es.cast_due) { due = es.cast_due; }
+    let due = next_wakeup(es);
     es.out_said = 0;
     out(es, "{\"idle\":");
     if due < 0 { out(es, "-1"); } else { out_int(es, max(0, due - es.now_ms)); }
@@ -708,8 +712,19 @@ fn main() {
         let armed = es.cast_params >= 0;
         let began = page_ticks(es);
         let queued = handle(es, line[..], raw_body[..]);
+        // A slow acknowledgement can arrive after the next page timer
+        // is due. Run that tick here instead of replying idle:0 and waiting
+        // for the host to send it straight back. Never advance an early frame.
+        var waiting = !armed && es.cast_params >= 0;
+        if waiting {
+            clock_tick(es);
+            if next_wakeup(es) <= es.now_ms {
+                hook0(es, "wake");
+                waiting = false;
+            }
+        }
         let took_by = es.realm;
-        if armed == (es.cast_params >= 0) {
+        if !waiting {
             run_microtasks(es);
             task_over(es, took_by, began);
         }
@@ -723,11 +738,9 @@ fn main() {
             out_flush(es);
         } else {
             batch = 0;
-            // Arming a capture ran no page code. Let the regular timer
-            // tick advance the timeline and settle its callbacks.
-            if armed || es.cast_params < 0 {
+            if !waiting {
                 settle(es);
-                if armed { present_cast(es); }
+                present_cast(es);
             }
             // Deliver completed CDP replies before idle GC so clients do not stall behind compaction.
             if es.out.len > 0 { out_flush(es); }
