@@ -1,0 +1,60 @@
+{
+  "card": {
+    "host": "node",
+    "surf": {
+      "gitCommit": "3a6fc343dcdcb39cc084de1e0094431545646ce7",
+      "gitTree": "d66abf30c86e58dbd9e6f7babdea089322329a79"
+    },
+    "wpt": "ed5a113c628a2fe255aad1861b2b6e6c230b1817",
+    "manifestSha256": "eafdc124a9e848c038ea79d281224b6189eb3ace8736a6077d58e754c482bfe4",
+    "url": "/css/CSS2/colors/color-applies-to-010.xht",
+    "kind": "visual",
+    "criterion": "Test passes if the \"Filler Text\" below is green and if there is a green marker bullet on its left-hand side.",
+    "checks": [
+      "greenText",
+      "greenBulletOnLeft"
+    ],
+    "frames": [
+      "view"
+    ],
+    "expectedResponses": {
+      "/css/CSS2/colors/color-applies-to-010.xht": {
+        "sha256": "3f2606594d67d8892412c35bb09f6951d136ce420897da437bb10dbf40298427",
+        "blob": "d3c122b5d9cb546590d669ace615249747857e8f",
+        "mime": "application/xhtml+xml",
+        "status": 200
+      }
+    }
+  },
+  "execution": "executed",
+  "status": "manual-required",
+  "verdict": null,
+  "producer": {
+    "gitCommit": "3a6fc343dcdcb39cc084de1e0094431545646ce7",
+    "hostMode": "node",
+    "ksEngineSha256": "6e3dca3e3cb0256e3483b1e07f4432b05ee285434ddf2fbed591f4fd0ff2af31",
+    "hostSha256": "60045f27ee214e6509921345db255109efd65cde2e88c15d6eefbea9a24804e9",
+    "gitTree": "d66abf30c86e58dbd9e6f7babdea089322329a79"
+  },
+  "responses": {
+    "/css/CSS2/colors/color-applies-to-010.xht": {
+      "status": 200,
+      "mime": "application/xhtml+xml",
+      "sha256": "3f2606594d67d8892412c35bb09f6951d136ce420897da437bb10dbf40298427",
+      "blob": "d3c122b5d9cb546590d669ace615249747857e8f"
+    }
+  },
+  "captures": {
+    "view": {
+      "viewport": [
+        800,
+        600
+      ],
+      "windowScroll": [
+        0,
+        0
+      ],
+      "sha256": "4f4c5a2cdf1bd3c69b242b3e733d3bcf3332aa657e7518e34d0c211e0d0bbaa7"
+    }
+  }
+}
