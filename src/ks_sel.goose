@@ -2417,6 +2417,15 @@ recursive fn sel_has(es: Es&, n: i64, l: i64, scope: i64) -> bool {
         var root = n;
         if lead == '+' || lead == '~' { root = es.nodes[n].parent; d = es.nodes[n].next; if root < 0 { continue; } }
         else { d = es.nodes[n].first; }
+        if lead == '+' {
+            // Only the next element can fit, or something in it, unless
+            // the rest of the selector goes on to its siblings.
+            d = next_el(es, d);
+            if d < 0 { continue; }
+            let then = if ncomp > 1 { es.sel[c + 3 + (ncomp - 2) * 3] as i64 } else { 0 };
+            if then == 0 { if sel_complex(es, d, c, 0, scope) { return true; } continue; }
+            if then == ' ' || then == '>' { root = d; d = es.nodes[d].first; }
+        }
         while d >= 0 {
             if es.nodes[d].kind == NK_ELEMENT && sel_complex(es, d, c, 0, scope) { return true; }
             d = node_next(es, d, root);
