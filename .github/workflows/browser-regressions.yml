@@ -169,13 +169,6 @@ jobs:
         run: |
           timeout 25s node test/target-start.mjs --node
           KS_HOST=out/ks-serve timeout 25s node test/target-start.mjs
-      - &lazy_patterns
-        name: Check lazy regular expressions and their growth on both hosts
-        env:
-          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
-        run: |
-          KS_HOST= timeout 30s node test/lazy-patterns.mjs
-          KS_HOST=out/ks-serve timeout 30s node test/lazy-patterns.mjs
 
       - &launchers
         name: Launch the native host from Playwright, Vitest and Puppeteer
@@ -211,6 +204,13 @@ jobs:
           KS_HOST= node test/playwright-features.mjs pinnedSelectionDecoration decorationSkipSpacesModes pinnedEmphasisRuby editingListCommandValues editingCommandArgumentComparison editingBlockFormatStateComparison textControlCommandHistory editingMixedCommandsComparison || rc=1
           KS_HOST=out/ks-serve node test/playwright-features.mjs pinnedSelectionDecoration decorationSkipSpacesModes pinnedEmphasisRuby editingListCommandValues editingCommandArgumentComparison editingBlockFormatStateComparison textControlCommandHistory editingMixedCommandsComparison || rc=1
           exit "$rc"
+      - &lazy_patterns
+        name: Check lazy regular expressions and their growth on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 30s node test/lazy-patterns.mjs
+          KS_HOST=out/ks-serve timeout 30s node test/lazy-patterns.mjs
       - &upstream
         name: Check out the pinned WPT runner
         id: wpt_runner
@@ -2179,9 +2179,9 @@ jobs:
       - *scene_stream
       - *attribute_places
       - *startup
-      - *lazy_patterns
       - *launchers
       - *lato
+      - *lazy_patterns
       - *counters
       - *decorations
       - *retained
