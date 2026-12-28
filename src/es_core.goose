@@ -300,9 +300,10 @@ struct PromiseRec { state: i64 = 0, value: Val = Val {}, first: i64 = -1, last: 
 // Keep a bounded history for debuggers. A job retains a sequence number,
 // never a closure, lexical environment or whole chain of parent traces.
 struct AsyncTrace { id: i32, parent: i32, realm: i64, kind: i64, text: i64 }
-struct Reaction { kind: i32, trace: i32 = 0, cap: i64, handler: Val, next: i64 = -1 }
+// `ctx` is the scheduling state (an object) that the code which follows runs in.
+struct Reaction { kind: i32, trace: i32 = 0, cap: i64, handler: Val, next: i32 = -1, ctx: i32 = -1 }
 // Microtasks / jobs.
-struct Job { kind: i32, trace: i32 = 0, a: Val, b: Val, c: Val, d: i64 = 0 }
+struct Job { kind: i32, trace: i32 = 0, a: Val, b: Val, c: Val, d: i32 = 0, ctx: i32 = -1 }
 
 // A script and its nested functions form one unit. All of its absolute
 // operands refer to templates, constants and reductions in that same unit.
@@ -437,6 +438,9 @@ struct DNodeExt {
     slot_start: i32 = 0, // for a manual <slot> element: start in es.slot_pool
     slot_len: i32 = 0,   // for a manual <slot> element: count in es.slot_pool
     slot_manual: bool = false, // for a shadow root fragment: slotAssignment === "manual"
+    is_name: i32 = -1,   // the `is` that a built-in element was made with, whatever its attribute says now
+    no_registry: u8 = 0, // 1: it has no custom element registry, 2: and keeps none wherever it goes,
+                         // 3: it has one that a page made
     shadow_closed: bool = false, // for a shadow root fragment: mode === "closed"
     scrolled: bool = false, // by the page or a person, so scroll-initial-target is over
     // A scroll container that temporarily loses overflow keeps its
@@ -478,6 +482,9 @@ const NS_SEL_DIRTY: i64 = 8;
 const NS_SCRIPT_DONE: i64 = 16;
 const NS_INDETERMINATE: i64 = 32;
 const NS_FORM_ASSOC: i64 = 64;
+// With a dash in the name: it is a custom element that has been set up.
+// Without: it has an `is` and hasn't been.
+const NS_CUSTOM: i64 = 8192;
 const NS_DOM_IMAGE: i64 = 16384; // SVG image loaded by the DOM rather than the CSS image cache
 const NS_XML_DOC: i64 = 32768; // document or detached subtree owned by an XML document
 // ns: 0 none, else as a node's. local: the name without its prefix, -1 the same.
@@ -1381,7 +1388,7 @@ root struct Es {
     paused_scope_handles: dictionary<i64, i64> = dictionary<i64, i64> {},
     in_pause_loop: bool = false,
     debug_dyn_seq: i64 = 1000000,
-    async_traces: AsyncTrace[>..] = [], async_serial: i32 = 0, async_current: i32 = 0,
+    async_traces: AsyncTrace[>..] = [], async_serial: i32 = 0, async_current: i32 = 0, ctx: i32 = -1,
     bytes: u8[>..] = [],      // contents of all array buffers
     zero_chunk: u8[>..] = [], // shared zero block for bulk buffer allocation
     loading_prelude: bool = false,
@@ -1632,7 +1639,10 @@ root struct Es {
     hp_an: i64[>..] = [],
     hp_av: i64[>..] = [],
     hp_scripting: bool = true,
-    hp_annotation: i64 = -1, hp_encoding: i64 = -1, hp_color: i64 = -1, hp_face: i64 = -1, hp_is: i64 = -1, hp_autofocus: i64 = -1,
+    hp_annotation: i64 = -1, hp_encoding: i64 = -1, hp_color: i64 = -1, hp_face: i64 = -1, hp_is: i64 = -1, hp_registry: i64 = -1,
+    no_registries: bool = false, // was there ever a node without a custom element registry?
+    asks_defined: bool = false,  // does any selector have :defined?
+    hp_autofocus: i64 = -1,
     doc_quirks: bool = true,
     doc_lang: i64 = -1,
     slot_pool: i64[>..] = [],
@@ -2629,6 +2639,23 @@ fn str_slice(es: Es&, id: i64, lo: i64, hi: i64) -> i64 {
     if es.gc_floor > 0 { return manage_result(es, nid); }
     return nid;
 }
+// Copy the 32-unit blocks of ASCII that text starts with and return their
+// length. The C compiler only vectorizes this over local arrays: it cannot
+// tell that two slices do not overlap.
+fn copy_ascii<D, S>(out: D[:], text: const S[:]) -> i64 {
+    var n: i64 = 0;
+    while n + 32 <= text.len {
+        let from: S[32] = text[n..n + 32];
+        var bits: S = 0;
+        for c in from { bits |= c; }
+        if bits >= 0x80 { break; }
+        var to: D[32] = [0; 32];
+        for i in 32 { to[i] = from[i] as! D; }
+        out[n..n + 32].copy_from(to[..]);
+        n += 32;
+    }
+    return n;
+}
 fn utf8_to_units(out: u16[>..]&, b: const u8[:]) {
     let blen = b.len;
     if blen == 0 { return; }
@@ -2643,6 +2670,9 @@ fn utf8_to_units(out: u16[>..]&, b: const u8[:]) {
     var i: i64 = 0;
     var w: i64 = 0;
     while i < blen {
+        let run = copy_ascii(dst[w..], b[i..]);
+        i += run;
+        w += run;
         while i + 8 <= blen {
             let b0 = b[i]; let b1 = b[i + 1]; let b2 = b[i + 2]; let b3 = b[i + 3];
             let b4 = b[i + 4]; let b5 = b[i + 5]; let b6 = b[i + 6]; let b7 = b[i + 7];
@@ -5078,6 +5108,14 @@ fn clear_sheet_sources(es: Es&, n: i64) {
 fn nd_value(es: const Es&, n: i64) -> i64 { let x = es.nodes[n].ext; if x < 0 { return -1; } return es.node_ext[x].value; }
 fn nd_sx(es: const Es&, n: i64) -> f64 { let x = es.nodes[n].ext; if x < 0 || es.node_ext[x].suspend_x { return 0.0; } return es.node_ext[x].sx; }
 fn nd_sy(es: const Es&, n: i64) -> f64 { let x = es.nodes[n].ext; if x < 0 || es.node_ext[x].suspend_y { return 0.0; } return es.node_ext[x].sy; }
+fn nd_is_name(es: const Es&, n: i64) -> i64 { let x = es.nodes[n].ext; if x < 0 { return -1; } return es.node_ext[x].is_name; }
+fn nd_no_registry(es: const Es&, n: i64) -> i64 { let x = es.nodes[n].ext; if x < 0 { return 0; } return es.node_ext[x].no_registry as i64; }
+fn nd_set_no_registry(es: Es&, n: i64, v: i64) {
+    if v == 0 && es.nodes[n].ext < 0 { return; }
+    let at = nd_ext_at(es, n);
+    es.node_ext[at].no_registry = v as! u8;
+    if v != 0 { es.no_registries = true; }
+}
 fn nd_set_backend(es: Es&, n: i64, v: i64) { if v == 0 && es.nodes[n].ext < 0 { return; } let at = nd_ext_at(es, n); es.node_ext[at].backend = v as! u32; }
 fn nd_set_content(es: Es&, n: i64, v: i64) { if v < 0 && es.nodes[n].ext < 0 { return; } let at = nd_ext_at(es, n); es.node_ext[at].content = v as i32; }
 fn nd_set_shadow(es: Es&, n: i64, v: i64) { if v < 0 && es.nodes[n].ext < 0 { return; } let at = nd_ext_at(es, n); es.node_ext[at].shadow = v as i32; }

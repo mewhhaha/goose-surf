@@ -59,11 +59,13 @@ def profile():
         'nodes': 2, 'boxes': 6, 'b_ext': 8, 'bytes': 5, 'fdata': 3,
         # A row of all the properties for every distinct style.
         'cvals': 16, 'styles': 2,
+        # Every declaration of a page's sheets, seventeen for each border.
+        'decls': 1,
         # The same rows once more, to see changes by.
         'css_prev': 16, 'css_base': 8, 'css_base_was': 8,
         # All decoded pictures and layers, four bytes a pixel. A share holds
         # some twenty million pixels, which is less than two photos.
-        'ipix': 51, 'fb': 8, 'la': 2, 'lay': 8, 'itmp': 8,
+        'ipix': 42, 'fb': 8, 'la': 2, 'lay': 8, 'itmp': 8,
         # What clips and shapes cover, eight bytes a pixel for each level.
         'cv_cov': 5,
         'idat': 8, 'vpix': 4, 'jcoef': 8,

@@ -1599,7 +1599,7 @@ recursive fn place_in(es: Es&, b: i64, ox: f64, oy: f64, clip_: i64, aclip: i64,
             if clips && es.boxes[b].vertical_stack && (back & 2) == 0 { mb = max(mb, by + f.y + f.h + bpb); }
             if clips && es.boxes[b].vertical_stack && (back & 2) != 0 { es.ext_t = min(es.ext_t, by + f.y - bpt); }
             if clips { es.ext_l = min(es.ext_l, bx + f.x - min(0.0, f.hang as f64) - bpl); }
-            if f.k == 1 { mb = max(mb, by + f.y + f.h); }
+            if f.k == 1 || f.k == 2 { mb = max(mb, by + f.y + f.h); }
         }
         if es.col_runs.len > 0 { mr = max(mr, column_right(es, b, bx)); }
         if !clips { break; }

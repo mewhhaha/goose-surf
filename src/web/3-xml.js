@@ -5,7 +5,7 @@ const XML_ENTITIES = { lt: '<', gt: '>', amp: '&', quot: '"', apos: "'" };
 // Reads XML into a document or fragment. Each call of the function returned
 // goes on to the next script element, or null at the end; a mistake throws.
 // seen(element) hears of every element made.
-const xmlReader = (src, root, { context = null, seen = () => {} } = {}) => {
+const xmlReader = (src, root, { context = null, seen = () => {}, construct = () => null } = {}) => {
   src = src.replace(/\r\n?/g, '\n').replace(/^﻿/, '');
   const isDoc = $.kind(root) === 9;
   const stack = [];
@@ -109,7 +109,9 @@ const xmlReader = (src, root, { context = null, seen = () => {} } = {}) => {
     if (list.some(x => x[0].startsWith('xmlns'))) { scope = new Map(scope); for (const [a, v] of list) if (a === 'xmlns') { if (v === XMLNS || v === NS[5]) bad('reserved namespace URI'); scope.set('', v || null); } else if (a.startsWith('xmlns:')) { const p = a.slice(6); if (p === 'xmlns' || v === '' || v === XMLNS || (p === 'xml') !== (v === NS[5])) bad('invalid namespace declaration'); scope.set(p, v); } }
     const [prefix, local] = split(q);
     if (prefix && !scope.has(prefix)) bad(`Namespace prefix ${prefix} on ${local} is not defined`);
-    const el = $.create(1, local, nsIndex(scope.get(prefix) || null));
+    const uri = scope.get(prefix) || null, is = list.find(x => x[0] === 'is')?.[1] ?? null;
+    const made = uri === NS[0] && !$.noRegistry(at) ? construct(local, is) : null;
+    const el = made || $.create(1, local, nsIndex(uri));
     if (prefix) { treeState.prefixes = domWatch[6] = true; hide(el, PREFIX, prefix); }
     const names = new Set();
     for (const [a, v] of list) {
@@ -119,8 +121,14 @@ const xmlReader = (src, root, { context = null, seen = () => {} } = {}) => {
       if (names.has(key)) bad(`Namespaced Attribute ${l} in '${ns}' redefined`);
       names.add(key);
       $.putAttr(el, a, v, attrNs(ns), l);
-      if (a === 'checked' || a === 'selected') attrChanged(el, a, null, v, null);
+      if (made || a === 'checked' || a === 'selected') attrChanged(el, a, null, v, null);
     }
+    if ($.ns(el) === 0) {
+      if ($.attr(el, 'customelementregistry') !== null) $.noRegistry(el, 2);
+      if (made === null && is !== null) $.isName(el, is);
+    }
+    if ($.noRegistry(at) && !$.noRegistry(el)) $.noRegistry(el, $.noRegistry(at) === 3 ? 3 : 1);
+    if (made && $.parent(el)) removeNode(el);
     put(el);
     seen(el);
     if (!empty) { stack.push([el, q, outer]); at = $.ns(el) === 0 && local === 'template' ? el.content : el; return null; }

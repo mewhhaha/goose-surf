@@ -190,13 +190,21 @@ class Navigator {
   get appName() { return 'Netscape'; }
   get appCodeName() { return 'Mozilla'; }
   get doNotTrack() { return null; }
-  get clipboard() { return { writeText(t) { K.clip = str(t); return Promise.resolve(); }, readText() { return Promise.resolve(K.clip || ''); } }; }
+  get clipboard() { return { writeText(t) { K.copied([['text/plain', str(t)]]); return Promise.resolve(); }, readText() { return Promise.resolve(K.clipText()); } }; }
   get permissions() { return { query() { return Promise.resolve({ state: 'prompt', addEventListener() {} }); } }; }
   sendBeacon(u, b) { const url = resolveURL(usv(str(u))); if (!url || !/^https?$/.test(url.scheme)) throw new TypeError("Failed to execute 'sendBeacon' on 'Navigator': Beacons are only supported over HTTP(S)."); fetchAs('beacon', hrefOf(url), { method: 'POST', body: b, credentials: 'include', keepalive: true, ...(plainBeacon(b) ? { mode: 'no-cors' } : {}) }).catch(() => {}); return true; }
   vibrate() { return false; }
   javaEnabled() { return false; }
+  get scheduling() { if (!(this instanceof Navigator)) throw new TypeError('Illegal invocation'); return inputScheduling; }
 }
 tag(Navigator, 'Navigator');
+// Input comes as a task of its own, and what waits outside can't be seen here.
+class Scheduling {
+  constructor() { illegal(); }
+  isInputPending(options = undefined) { if (!(this instanceof Scheduling)) throw new TypeError('Illegal invocation'); return false; }
+}
+tag(Scheduling, 'Scheduling');
+const inputScheduling = Object.create(Scheduling.prototype);
 // Another site has to agree first to a type that no form could send.
 const plainBeacon = b => !(b instanceof Blob) || !b.type || /^(?:text\/plain|multipart\/form-data|application\/x-www-form-urlencoded)(?:;|$)/i.test(b.type);
 const navigatorObj = Object.create(Navigator.prototype);
@@ -2416,7 +2424,7 @@ const setReady = s => { K.readyState = s; fireSimple(document, 'readystatechange
 // answers null if its host can't have one.
 const attachDeclared = (host, t) => {
   const mode = lc($.attr(t, 'shadowrootmode') || '');
-  if (!host || $.kind(host) !== 1 || $.shadow(host, false) || !/^(open|closed)$/.test(mode) || !canHost(host) || customs.get(customName(host))?.noShadow) return null;
+  if (!host || $.kind(host) !== 1 || $.shadow(host, false) || !/^(open|closed)$/.test(mode) || !canHost(host) || registryFor(host)?.[CE_DATA].defs.get(customName(host))?.noShadow) return null;
   const has = a => $.attr(t, a) !== null;
   const adoptedAttr = $.attr(t, 'shadowrootadoptedstylesheets');
   const s = makeShadow(host, mode, { declared: true, registry: has('shadowrootcustomelementregistry') ? null : undefined, delegatesFocus: has('shadowrootdelegatesfocus'), clonable: has('shadowrootclonable'), serializable: has('shadowrootserializable'), slotAssignment: lc($.attr(t, 'shadowrootslotassignment') || '') === 'manual' ? 'manual' : 'named', referenceTarget: $.attr(t, 'shadowrootreferencetarget'), adoptedStylesheetsAttr: adoptedAttr });
@@ -2447,7 +2455,11 @@ const declareShadow = t => {
   if (!s) { declareShadows(content); return; }
   removeNode(t);
   declareShadows(content);
-  insertNode(s, content, null);
+  const flag = $.noRegistry(s), none = flag === 1 || flag === 2, registry = none ? null : registryFor(s);
+  if (none) { for (const n of $.query(content, '*', true)) if (!$.noRegistry(n)) $.noRegistry(n, 1); }
+  else registryAfter(content, registry, docOf(s));
+  keepRegistries = none;
+  try { insertNode(s, content, null); } finally { keepRegistries = false; }
 };
 const declareShadows = root => { for (const x of $.query(root, 'template', true)) if ($.ns(x)) continue; else if ($.attr(x, 'shadowrootmode') !== null) { if ($.parent(x) !== root) declareShadow(x); } else declareShadows(x.content); };
 // The document's parser. It stops at each script, which may write more source
@@ -2490,6 +2502,7 @@ K.stopLoading = () => {
     if (local) K.frameParent.localFrameLoaded(K.framePlace, K, true);
   }
 };
+const mayHaveDef = n => !!registryFor(n)?.[CE_DATA].defs.has(customName(n));
 // What the parser's new elements need done. A stream's (`by`) don't hold up
 // the document's scripts.
 const settleParsed = (by = parser, list = by === parser && parser.xml ? parser.seen.splice(0) : $.seen()) => {
@@ -2527,7 +2540,7 @@ const settleParsed = (by = parser, list = by === parser && parser.xml ? parser.s
     }
     else if (name === 'template') { if ($.attr(n, 'shadowrootmode') !== null) declareShadow(n); else declareShadows(n.content); }
     else if (name === 'option' || name === 'selectedcontent') K.choiceParsed(n);
-    else if (customs.size && customs.has(customName(n))) {
+    else if ((customs.size || K.scoped) && mayHaveDef(n)) {
       upgrade(n, true);
       if (K.attrGuard) K.hideNonce(n);
       // What its constructor put in a shadow tree is in the document from now on.
@@ -2719,11 +2732,25 @@ const constructParsed = (tag, by, written, keep = null) => {
   by.constructing = parser.constructing = true;
   try {
     if (!written) $.checkpoint();
-    const el = makeElement(document, name, is, !written);
+    const el = makeElement(document, name, is === null ? undefined : { is }, !written);
     for (let i = 0; i < attrs.length; i += 2) $.setAttr(el, attrs[i], attrs[i + 1]);
     for (let i = 0; i < attrs.length; i += 2) attrChanged(el, attrs[i], null, attrs[i + 1]);
+    // The constructor may have put it somewhere.
+    if ($.parent(el)) removeNode(el);
     return el;
   } finally { by.constructing = false; parser.constructing = held; }
+};
+// The same for a document in XML, whose reader sets the attributes.
+const constructXML = (name, is) => {
+  const def = customs.size && customs.get(name.includes('-') ? name : is);
+  if (!def || def.tag !== name) return null;
+  const held = parser.constructing;
+  parser.constructing = true;
+  try {
+    settleParsed();
+    $.checkpoint();
+    return makeElement(document, name, is === null ? undefined : { is }, true);
+  } finally { parser.constructing = held; }
 };
 // Source a script writes: it comes before what is left.
 const parseWritten = h => {
@@ -3252,7 +3279,7 @@ K.start = (url, html, o) => {
     Object.setPrototypeOf(document, XMLDocument.prototype);
     parser.rest = '';
     $.quirks(false);
-    parser.xml = xmlReader(html, document, { seen: n => parser.seen.push(n) });
+    parser.xml = xmlReader(html, document, { seen: n => parser.seen.push(n), construct: constructXML });
     return;
   }
   parser.network = o.documentStream;

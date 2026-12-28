@@ -1517,6 +1517,21 @@ recursive fn json_revive(es: Es&, p: JsonP&, holder: Val, key: i64, reviver: Val
     return call3(es, reviver, holder, v_str(key), v, v_obj(context));
 }
 
+// Skip whole 64-unit blocks with nothing to escape. The local copy has a
+// known size, which lets the C compiler test many units at once.
+fn quote_blocks(units: const u16[:], from: i64) -> i64 {
+    var n = from;
+    while n + 64 <= units.len {
+        let lane: u16[64] = units[n..n + 64];
+        var stop: u16 = 0;
+        for c in lane {
+            stop |= (((c & 0xFFE0) == 0) as u16) | ((c == 34) as u16) | ((c == 92) as u16) | (((c & 0xF800) == 0xD800) as u16);
+        }
+        if stop != 0 { break; }
+        n += 64;
+    }
+    return n;
+}
 fn json_quote(es: Es&, s: i64) {
     let st = es.strs[s];
     es.jout.push(34);
@@ -1524,6 +1539,7 @@ fn json_quote(es: Es&, s: i64) {
     while i < st.len {
         // Most text stands for itself.
         let from_ = i;
+        if st.len - i >= 64 { i += quote_blocks(es.units[(st.start + i)..(st.start + st.len)], 0); }
         while i < st.len {
             let u = es.units[st.start + i];
             if u < 32 || u == 34 || u == 92 || u >= 0xD800 && u < 0xE000 { break; }
@@ -1595,7 +1611,7 @@ recursive fn json_ser(es: Es&, replacer: Val, allow: i64, gap: i64, holder: Val,
         let cls = es.objs[v.r].cls;
         if !protocol && cls == OC_RAW_JSON {
             let raw = es.strs[pv_r(es.objs[v.r].pv)];
-            for i in raw.len { es.jout.push(es.units[raw.start + i]); }
+            es.jout.append(es.units[raw.start..raw.start + raw.len]);
             return true, true;
         }
         if cls == OC_NUMBER && pv_k(es.objs[v.r].pv) == VK_BIG { v = val_unpack(es.objs[v.r].pv); }
@@ -1744,7 +1760,7 @@ recursive fn json_stringify(es: Es&, v: Val, replacer_in: Val, space: Val, proto
     var res = v_undef();
     if ok && wrote {
         let st = es.units.len;
-        for i in jo..es.jout.len { es.units.push(es.jout[i]); }
+        es.units.append(es.jout[jo..]);
         res = v_str(js_tail(es, st));
     }
     es.jout.resize(jo);
@@ -1983,7 +1999,7 @@ recursive fn native_global(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i
         710 => {
             if !is_callable(es, a0) { throw_type(es, "The callback provided as parameter 1 is not a function."); return v_undef(), false; }
             let tr = async_schedule(es, TRACE_MICROTASK);
-            enqueue(es, Job { kind: JOB_CALLBACK, trace: tr, a: a0, b: v_undef(), c: v_undef() });
+            enqueue(es, Job { kind: JOB_CALLBACK, trace: tr, a: a0, b: v_undef(), c: v_undef(), ctx: es.ctx });
             return v_undef(), true;
         },
         711, 713, 719, 720 => {

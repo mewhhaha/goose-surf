@@ -822,6 +822,8 @@ const forHost = {
     }
   },
   frameHover({key,leave,p}) { K.frameHover(leave ? null : K.frameElement(key), p); },
+  touchState() { return K.touchState(); },
+  roam(p) { K.roam(p); },
   frameBlur() {
     const old = focusOwner.current;
     focusOwner.current = null;
@@ -848,6 +850,8 @@ const forHost = {
     return point ? {key, x:point[0], y:point[1]} : null;
   },
   frameReveal({ key }) { const n = K.frameElement(key); if (n) K.reveal(n, { ifNeeded: true, block: 'center', inline: 'center' }); },
+  tabInto({ backward }) { K.keyed = true; K.advanceTab(null, backward, true); },
+  tabFrom({ key, backward }) { const n = K.frameElement(key); if (n) { K.keyed = true; K.advanceTab(n, backward); } },
   frameScroll({ key, dx, dy }) { const n = K.frameElement(key); if (n) scrollFrom(n, dx, dy); },
   leave(destroy) { K.leave(destroy); },
 };
@@ -936,6 +940,7 @@ K.enterFrame = f => {
     // to the first tree that created a frame.
     K.shareCrypto(embedder.cryptoReceivers, embedder.subtleReceivers);
     focusOwner = K.focusOwner = embedder.focusOwner;
+    K.constructing = embedder.constructing;
     K.frameParent = embedder;
     K.framePlace = $.embedder()[1];
   } else {
@@ -1092,7 +1097,7 @@ K.enterWorker = o => {
     'CSSFontFaceDescriptors', 'CSSFontFeatureValuesMap', 'CSSFunctionDeclarations', 'CSSFunctionDescriptors', 'CSSNestedDeclarations', 'CSSPageDescriptors',
     'CSSPositionTryDescriptors', 'CSSPseudoElement', 'CSSRuleList', 'CSSTransition', 'CaretPosition', 'CloseWatcher', 'DeviceMotionEvent', 'DeviceOrientationEvent',
     'DocumentTimeline', 'FontFaceSetLoadEvent', 'FragmentDirective', 'GamepadEvent', 'GroupEffect', 'Highlight', 'HighlightRegistry', 'IdleDeadline',
-    'KeyframeEffect', 'MediaError', 'MediaQueryList', 'MediaQueryListEvent', 'ModelContext', 'OpaqueRange', 'Sanitizer', 'ScrollTimeline', 'SequenceEffect',
+    'KeyframeEffect', 'MediaError', 'MediaQueryList', 'MediaQueryListEvent', 'ModelContext', 'OpaqueRange', 'Sanitizer', 'Scheduling', 'ScrollTimeline', 'SequenceEffect',
     'ShadowAnimation', 'SnapEvent', 'TextEvent', 'TimeEvent', 'TimeRanges', 'Tool', 'ToolActivatedEvent', 'ToolCancelEvent', 'Touch', 'TouchList',
     'ViewTimeline', 'ViewTransition', 'ViewTransitionTypeSet',
     'blur', 'cancelIdleCallback', 'captureEvents', 'closed', 'credentialless', 'customElements', 'devicePixelRatio', 'event', 'external', 'focus',
@@ -1116,6 +1121,7 @@ K.enterWorker = o => {
     if (k === 'CSSStyleValue') continue;
     if (/^(HTML|SVG|MathML|CSSStyle|CSS[A-Z].*Rule$|TextTrack)|^(Element|Document|DocumentFragment|Node|Text|Comment|Attr|ShadowRoot|NodeList|MutationObserver|DOMParser|XMLSerializer|Range|Selection)$/.test(k)) delete G[k];
   }
+  for (const k of K.audioInterfaces) delete G[k]; // Web Audio is for windows
   if (o.worker.service || o.worker.shared) {
     delete G.VideoColorSpace;
     for (const type of mediaTypes) {
@@ -1128,6 +1134,7 @@ K.enterWorker = o => {
     for (const k of ['CookieStore', 'cookieStore', 'CookieStoreManager', 'CookieChangeEvent']) delete G[k];
     if (G.ServiceWorkerRegistration) delete G.ServiceWorkerRegistration.prototype.cookies;
     Object.defineProperty(G, 'FileReaderSync', { value: K.FileReaderSync, writable: true, configurable: true });
+    if (!o.worker.shared && G.isSecureContext) K.exposeSyncAccess();
   }
   const workerNav = K.setupWorkerNavigator(o.worker.service ? true : G.isSecureContext);
   delete G.navigator;

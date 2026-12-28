@@ -104,7 +104,6 @@ class Permissions {
 tag(Permissions, 'Permissions');
 
 // -- the clipboard
-const clipboardItems = [];
 class ClipboardItem {
   constructor(items, options) {
     if (items === null || typeof items !== 'object') throw new TypeError("Failed to construct 'ClipboardItem': The provided value is not of type '(record<DOMString, (Blob or DOMString or Promise<Blob or DOMString>)>)'.");
@@ -124,16 +123,14 @@ class ClipboardItem {
 tag(ClipboardItem, 'ClipboardItem');
 class Clipboard extends EventTarget {
   constructor() { illegal(); }
-  readText() { navOwn(this, Clipboard); return Promise.resolve(K.clip || ''); }
-  writeText(t) { navOwn(this, Clipboard); if (arguments.length < 1) return Promise.reject(new TypeError("Failed to execute 'writeText' on 'Clipboard': 1 argument required, but only 0 present.")); K.clip = str(t); clipboardItems.length = 0; return Promise.resolve(); }
-  read() { navOwn(this, Clipboard); return Promise.resolve(clipboardItems.length ? [...clipboardItems] : K.clip ? [new ClipboardItem({ 'text/plain': new Blob([K.clip], { type: 'text/plain' }) })] : []); }
+  readText() { navOwn(this, Clipboard); return Promise.resolve(K.clipText()); }
+  writeText(t) { navOwn(this, Clipboard); if (arguments.length < 1) return Promise.reject(new TypeError("Failed to execute 'writeText' on 'Clipboard': 1 argument required, but only 0 present.")); K.copied([['text/plain', str(t)]]); return Promise.resolve(); }
+  read() { navOwn(this, Clipboard); return Promise.resolve(K.clipItems ? [...K.clipItems] : K.clip.length ? [new ClipboardItem(Object.fromEntries(K.clip.map(([type, text]) => [type, new Blob([text], { type })])))] : []); }
   write(items) {
     navOwn(this, Clipboard);
     const list = [...items];
-    return Promise.all(list.map(i => (i.types.includes('text/plain') ? i.getType('text/plain').then(b => b.text()) : null))).then(texts => {
-      clipboardItems.length = 0; clipboardItems.push(...list);
-      const t = texts.find(x => x != null); if (t != null) K.clip = t;
-    });
+    const texts = list.flatMap(i => ['text/plain', 'text/html'].filter(t => i.types.includes(t)).map(t => i.getType(t).then(b => b.text()).then(x => [t, x])));
+    return Promise.all(texts).then(pairs => { K.copied(pairs); K.clipItems = list; });
   }
 }
 tag(Clipboard, 'Clipboard');
@@ -145,7 +142,7 @@ class StorageManager {
   estimate() { navOwn(this, StorageManager); return Promise.resolve({ quota: 299977904946, usage: 0, usageDetails: {} }); }
   persisted() { navOwn(this, StorageManager); return Promise.resolve(false); }
   persist() { navOwn(this, StorageManager); return Promise.resolve(false); }
-  getDirectory() { navOwn(this, StorageManager); return Promise.reject(new DOMException('The request is not allowed by the user agent or the platform in the current context.', 'SecurityError')); }
+  getDirectory() { return K.privateDirectory(this, StorageManager); }
 }
 tag(StorageManager, 'StorageManager');
 
@@ -494,82 +491,236 @@ onHandlers(Notification.prototype, ['click', 'show', 'error', 'close']);
 
 // -- scheduling tasks by priority
 const PRIORITIES = ['user-blocking', 'user-visible', 'background'];
+const taskPriority = (v, member, dict, what) => {
+  v = str(v);
+  if (!PRIORITIES.includes(v)) throw new TypeError(`${what}: Failed to read the '${member}' property from '${dict}': The provided value '${v}' is not a valid enum value of type TaskPriority.`);
+  return v;
+};
+const dictOf = (v, name, what) => { if (v !== undefined && v !== null && typeof v !== 'object' && typeof v !== 'function') throw new TypeError(`${what}: The provided value is not of type '${name}'.`); return v ?? {}; };
+const TaskPriorityChangeEvent = subEvent('TaskPriorityChangeEvent', Event, { previousPriority: '' });
+expose('TaskPriorityChangeEvent', TaskPriorityChangeEvent);
+// What a TaskSignal knows of its priority. One made by TaskSignal.any can
+// follow another's: `from` is then the one that is in charge.
+const PRIORITY = $.symbol('priority');
+const ownPriority = priority => ({ priority, from: null, followers: [], moves: new Set(), changing: false });
+const priorityOf = s => (s && s[PRIORITY] ? s[PRIORITY].from || s[PRIORITY] : null);
+const asTaskSignal = (s, own) => { Object.setPrototypeOf(s, TaskSignal.prototype); hide(s, PRIORITY, own); return s; };
 class TaskSignal extends AbortSignal {
   constructor() { illegal(); }
-  get priority() { return navOwn(this, TaskSignal).priority; }
-  static any(signals, init) { const s = AbortSignal.any(signals); Object.setPrototypeOf(s, TaskSignal.prototype); NAV.set(s, { priority: (init && init.priority) || 'user-visible' }); return s; }
+  get priority() { const p = isAbortSignal(this) && priorityOf(this); if (!p) throw new TypeError('Illegal invocation'); return p.priority; }
+  static any(signals, init) {
+    need(1, arguments, "'any' on 'TaskSignal'");
+    const what = "Failed to execute 'any' on 'TaskSignal'", list = [...signals];
+    for (const s of list) if (!isAbortSignal(s)) throw new TypeError(what + ": Failed to convert value to 'AbortSignal'.");
+    const wish = dictOf(init, 'TaskSignalAnyInit', what).priority, from = typeof wish === 'object' && priorityOf(wish);
+    const own = ownPriority(from ? from.priority : wish === undefined ? 'user-visible' : taskPriority(wish, 'priority', 'TaskSignalAnyInit', what));
+    const s = asTaskSignal(anySignal(list), own);
+    if (from) { own.from = from; from.followers.push(s); }
+    return s;
+  }
 }
 tag(TaskSignal, 'TaskSignal');
+Object.defineProperty(TaskSignal, 'any', { enumerable: true });
 onHandlers(TaskSignal.prototype, ['prioritychange']);
 class TaskController extends AbortController {
   constructor(init) {
     super();
-    const priority = (init && init.priority) || 'user-visible';
-    if (!PRIORITIES.includes(priority)) throw new TypeError(`Failed to construct 'TaskController': Failed to read the 'priority' property from 'TaskControllerInit': The provided value '${priority}' is not a valid enum value of type TaskPriority.`);
-    Object.setPrototypeOf(this.signal, TaskSignal.prototype);
-    NAV.set(this.signal, { priority });
+    const what = "Failed to construct 'TaskController'", wish = dictOf(init, 'TaskControllerInit', what).priority;
+    asTaskSignal(this.signal, ownPriority(wish === undefined ? 'user-visible' : taskPriority(wish, 'priority', 'TaskControllerInit', what)));
   }
   setPriority(p) {
+    need(1, arguments, "'setPriority' on 'TaskController'");
+    const signal = this.signal, own = signal[PRIORITY];
+    p = str(p);
     if (!PRIORITIES.includes(p)) throw new TypeError(`Failed to execute 'setPriority' on 'TaskController': The provided value '${p}' is not a valid enum value of type TaskPriority.`);
-    const s = NAV.get(this.signal);
-    if (s.priority === p) return;
-    s.priority = p;
-    this.signal.dispatchEvent(new Event('prioritychange'));
+    if (own.changing) throw new DOMException("Failed to execute 'setPriority' on 'TaskController': Cannot change priority when a prioritychange event is in progress.", 'NotAllowedError');
+    const was = own.priority;
+    if (was === p) return;
+    own.changing = true;
+    own.priority = p;
+    own.moves.forEach(move => move());
+    for (const s of [signal, ...own.followers]) fire(s, new TaskPriorityChangeEvent('prioritychange', { previousPriority: was }));
+    own.changing = false;
   }
 }
 tag(TaskController, 'TaskController');
-const schedQueues = { 'user-blocking': [], 'user-visible': [], background: [] };
-let schedArmed = false;
-const schedRun = () => {
-  schedArmed = false;
-  for (const p of PRIORITIES) {
-    const q = schedQueues[p];
-    if (q.length) { const t = q.shift(); t(); break; }
-  }
-  if (PRIORITIES.some(p => schedQueues[p].length)) schedArm();
+// What waits, by rank: for each priority what goes on after a yield, then
+// what is new. A task leaves its place empty when it moves or is aborted.
+// The frames of a page wait in the same lines.
+// (Read from the page's state each time: the copy of a frame's scripts that
+// new frames start from can't hold objects of another window.)
+const waitingTasks = () => treeState.tasks ??= Object.assign(PRIORITIES.flatMap(() => [{ list: [], at: 0 }, { list: [], at: 0 }]), { seq: 0 });
+const BACKGROUND_RANK = 4;
+let soonArmed = false, lateArmed = false;
+const nextWaiting = rank => {
+  const q = waitingTasks()[rank];
+  while (q.at < q.list.length && !q.list[q.at].task?.waits()) q.at++;
+  if (q.at === q.list.length) { q.list = []; q.at = 0; return null; }
+  if (q.at > 256 && q.at * 2 > q.list.length) { q.list = q.list.slice(q.at); q.at = 0; }
+  return q.list[q.at];
 };
-const schedArm = () => { if (!schedArmed) { schedArmed = true; setTimeout(schedRun, 0); } };
+// Background tasks wait like a timer, behind what the page has to do.
+const armTasks = () => {
+  for (let rank = 0; rank < waitingTasks().length; rank++) {
+    if (!nextWaiting(rank)) continue;
+    if (rank < BACKGROUND_RANK) { if (!soonArmed) { soonArmed = true; queueTask(() => { soonArmed = false; runWaiting(); }); } }
+    else if (!lateArmed) { lateArmed = true; setTimeout(() => { lateArmed = false; runWaiting(); }, 0); }
+    return;
+  }
+};
+const runWaiting = () => {
+  for (let rank = 0; rank < waitingTasks().length; rank++) {
+    const place = nextWaiting(rank);
+    if (!place) continue;
+    const task = place.task;
+    waitingTasks()[rank].at++;
+    place.task = null;
+    armTasks();
+    task.run();
+    return;
+  }
+};
+// The state that a task runs in, which what it awaits keeps: whose scheduler
+// it is, its fixed priority or the signal's, and the signal that aborts it.
+const rankOf = task => PRIORITIES.indexOf(task.state.from ? task.state.from.priority : task.state.priority) * 2 + (task.goesOn ? 0 : 1);
+const placeTask = task => {
+  const { list, at } = waitingTasks()[rankOf(task)], place = { task, seq: task.seq };
+  let i = list.length;
+  while (i > at && list[i - 1].seq > task.seq) i--;
+  if (i === list.length) list.push(place); else list.splice(i, 0, place);
+  task.place = place;
+};
+const startTask = (state, goesOn, delay, work, resolve, reject) => {
+  // (A window that is gone runs nothing more.)
+  const { signal, from } = state, task = { state, goesOn, seq: 0, place: null, run: null, waits: () => $.taskState() !== false };
+  const move = () => { task.place.task = null; placeTask(task); armTasks(); };
+  const leave = () => { from?.moves.delete(move); if (task.place) task.place.task = null; };
+  const aborted = () => { task.run = null; leave(); reject(signal[AB].reason); };
+  task.run = () => {
+    leave();
+    work();
+    signal?.[ALGOS].delete(aborted);
+  };
+  signal?.[ALGOS].add(aborted);
+  const queue = () => {
+    if (!task.run) return;
+    task.seq = ++waitingTasks().seq;
+    from?.moves.add(move);
+    placeTask(task);
+    armTasks();
+  };
+  if (delay > 0) setTimeout(queue, delay); else queue();
+};
+const inTaskState = (state, run) => {
+  const was = $.taskState();
+  $.taskState(state);
+  try { return run(); } finally { $.taskState(was); }
+};
+const DETACHED_TASKS = 'The window is detached.';
 class Scheduler {
   constructor() { illegal(); }
-  postTask(cb, options) {
-    navOwn(this, Scheduler);
-    options = options || {};
-    const signal = options.signal;
-    const prio = () => options.priority || (signal && NAV.get(signal) && NAV.get(signal).priority) || 'user-visible';
-    if (options.priority && !PRIORITIES.includes(options.priority)) return Promise.reject(new TypeError(`Failed to execute 'postTask' on 'Scheduler': Failed to read the 'priority' property from 'SchedulerPostTaskOptions': The provided value '${options.priority}' is not a valid enum value of type TaskPriority.`));
-    if (signal && signal.aborted) return Promise.reject(signal.reason);
-    return new Promise((resolve, reject) => {
-      let done = false;
-      const run = () => { if (done) return; done = true; try { resolve(K.scriptTimed('user-callback', 'SchedulerPostTaskCallback', cb, () => cb())); } catch (e) { reject(e); } };
-      const queue = () => { schedQueues[prio()].push(run); schedArm(); };
-      if (signal) signal.addEventListener('abort', () => { if (!done) { done = true; reject(signal.reason); } });
-      const delay = Number(options.delay) || 0;
-      if (delay > 0) setTimeout(queue, delay); else queue();
-    });
+  postTask(callback, options) {
+    try {
+      const what = "Failed to execute 'postTask' on 'Scheduler'";
+      navOwn(this, Scheduler);
+      need(1, arguments, "'postTask' on 'Scheduler'");
+      if (typeof callback !== 'function') throw new TypeError(what + ": parameter 1 is not of type 'Function'.");
+      const wish = dictOf(options, 'SchedulerPostTaskOptions', what);
+      let { delay } = wish;
+      delay = delay === undefined ? 0 : Math.trunc(Number(delay));
+      if (!(delay >= 0 && delay <= Number.MAX_SAFE_INTEGER)) throw new TypeError(what + ": Failed to read the 'delay' property from 'SchedulerPostTaskOptions': Value is outside the 'unsigned long long' value range.");
+      let { priority } = wish;
+      if (priority !== undefined) priority = taskPriority(priority, 'priority', 'SchedulerPostTaskOptions', what);
+      const { signal } = wish;
+      if (signal !== undefined && !isAbortSignal(signal)) throw new TypeError(what + ": Failed to read the 'signal' property from 'SchedulerPostTaskOptions': Failed to convert value to 'AbortSignal'.");
+      if ($.taskState() === false) throw new DOMException(DETACHED_TASKS, 'NotSupportedError');
+      if (signal?.[AB].aborted) return Promise.reject(signal[AB].reason);
+      const state = { owner: this, signal, priority: priority || 'user-visible', from: priority ? null : priorityOf(signal) };
+      return new Promise((resolve, reject) => startTask(state, false, delay, () => inTaskState(state, () => {
+        try { resolve(K.scriptTimed('user-callback', 'SchedulerPostTaskCallback', callback, () => callback())); } catch (e) { reject(e); }
+      }), resolve, reject));
+    } catch (e) { return Promise.reject(e); }
   }
-  yield() { navOwn(this, Scheduler); return new Promise(resolve => { schedQueues['user-visible'].unshift(resolve); schedArm(); }); }
+  yield() {
+    try {
+      navOwn(this, Scheduler);
+      const now = $.taskState();
+      if (now === false) throw new DOMException(DETACHED_TASKS, 'NotSupportedError');
+      const state = now && now.owner === this ? now : { owner: this, signal: undefined, priority: 'user-visible', from: null };
+      if (state.signal?.[AB].aborted) return Promise.reject(state.signal[AB].reason);
+      return new Promise((resolve, reject) => startTask(state, true, 0, resolve, resolve, reject));
+    } catch (e) { return Promise.reject(e); }
+  }
 }
 tag(Scheduler, 'Scheduler');
-expose('scheduler', navMade(Scheduler));
+const windowScheduler = navMade(Scheduler);
+expose('scheduler', windowScheduler);
 
 // -- idle callbacks
+const IDLE = $.symbol('idle deadline');
+const idleOf = d => { const s = d === null || typeof d !== 'object' ? null : d[IDLE]; if (!s) throw new TypeError('Illegal invocation'); return s; };
+// The time until something else has to run: a frame, or the next timer.
+const idleRoom = () => Math.min(K.rafOn ? 16 : 50, $.idleFor());
 class IdleDeadline {
   constructor() { illegal(); }
-  timeRemaining() { const s = navOwn(this, IdleDeadline); return Math.max(0, s.end - performance.now()); }
-  get didTimeout() { return navOwn(this, IdleDeadline).timedOut; }
+  timeRemaining() { const s = idleOf(this); return s.timedOut ? 0 : Math.max(0, Math.min(s.end - performance.now(), idleRoom())); }
+  get didTimeout() { return idleOf(this).timedOut; }
 }
 tag(IdleDeadline, 'IdleDeadline');
-let idleNext = 1;
-const idleTimers = new Map();
-expose('requestIdleCallback', function requestIdleCallback(cb, options) {
-  checkWindow(this);
-  if (typeof cb !== 'function') throw new TypeError("Failed to execute 'requestIdleCallback' on 'Window': The callback provided as parameter 1 is not a function.");
-  const id = idleNext++;
-  const timeout = options && Number(options.timeout) > 0 ? Number(options.timeout) : 0;
-  idleTimers.set(id, setTimeout(() => { idleTimers.delete(id); const run = () => cb(navMade(IdleDeadline, { end: performance.now() + 50, timedOut: false })); K.scriptTimed('user-callback', 'IdleRequestCallback', cb, run); }, timeout ? Math.min(timeout, 1) : 1));
-  return id;
+// While the page draws frames, what an idle callback asks for waits for the
+// time after the next one, as in Chromium. (Without frames Chromium waits
+// 50 ms, which would only make pages that work in idle time slower.)
+let idleNext = 1, idleArmed = false, idleBusy = false, idleOver = 0;
+const idleWaiting = new Map(), IDLE_STATE = { owner: windowScheduler, signal: undefined, priority: 'background', from: null };
+// (Not while an idle callback runs: this timer would end its time.)
+const armIdle = () => {
+  if (idleArmed || idleBusy || !idleWaiting.size) return;
+  idleArmed = true;
+  let first = Infinity;
+  for (const wait of idleWaiting.values()) first = Math.min(first, wait.after);
+  setTimeout(runIdle, Math.max(1, Math.ceil(first - performance.now())));
+};
+const runIdle = () => {
+  idleArmed = false;
+  for (const [id, wait] of idleWaiting) {
+    if (wait.after > performance.now()) continue;
+    if (performance.now() >= wait.until) idleCall(id, true);
+    else if (idleRoom() > 0) idleCall(id, false);
+    break;
+  }
+  armIdle();
+};
+const idleCall = (id, timedOut) => {
+  const wait = idleWaiting.get(id);
+  if (!wait) return;
+  idleWaiting.delete(id);
+  clearTimeout(wait.timer);
+  const deadline = Object.create(IdleDeadline.prototype);
+  const now = performance.now();
+  hide(deadline, IDLE, { end: now + 50, timedOut });
+  idleOver = K.rafOn ? now + idleRoom() : 0;
+  idleBusy = true;
+  try { inTaskState(IDLE_STATE, () => K.scriptTimed('user-callback', 'IdleRequestCallback', wait.callback, () => wait.callback(deadline))); } finally { idleBusy = false; idleOver = 0; armIdle(); }
+};
+exposeMethods({
+  requestIdleCallback(callback, options = undefined) {
+    checkWindow(this);
+    need(1, arguments, "'requestIdleCallback' on 'Window'");
+    const what = "Failed to execute 'requestIdleCallback' on 'Window'";
+    if (typeof callback !== 'function') throw new TypeError(what + ': The callback provided as parameter 1 is not a function.');
+    const timeout = toULong(dictOf(options, 'IdleRequestOptions', what).timeout ?? 0), id = idleNext++;
+    idleWaiting.set(id, { callback, after: idleOver, until: timeout ? performance.now() + timeout : Infinity, timer: timeout ? setTimeout(() => idleCall(id, true), timeout) : 0 });
+    armIdle();
+    return id;
+  },
+  cancelIdleCallback(id) {
+    checkWindow(this);
+    need(1, arguments, "'cancelIdleCallback' on 'Window'");
+    const wait = idleWaiting.get(toULong(id));
+    if (wait) { clearTimeout(wait.timer); idleWaiting.delete(toULong(id)); }
+  },
 });
-expose('cancelIdleCallback', function cancelIdleCallback(id) { checkWindow(this); const t = idleTimers.get(id); if (t !== undefined) { clearTimeout(t); idleTimers.delete(id); } });
+for (const k of ['requestIdleCallback', 'cancelIdleCallback']) Object.defineProperty(G, k, { enumerable: true });
 
 // -- the window's bars, and what is outside it
 class BarProp { constructor() { illegal(); } get visible() { navOwn(this, BarProp); return true; } }
@@ -961,7 +1112,7 @@ expose('webkitCancelAnimationFrame', G.cancelAnimationFrame);
 // What only a secure context has.
 const navInsecure = () => {
   for (const k of ['clipboard', 'credentials', 'storage', 'locks', 'mediaDevices', 'userAgentData', 'wakeLock', 'getInstalledRelatedApps', 'registerProtocolHandler', 'unregisterProtocolHandler', 'setAppBadge', 'clearAppBadge', 'requestMediaKeySystemAccess']) delete Navigator.prototype[k];
-  for (const k of ['caches', 'cookieStore', 'CacheStorage', 'Cache', 'Clipboard', 'ClipboardItem', 'GeolocationPosition', 'GeolocationCoordinates', 'LockManager', 'Lock', 'StorageManager', 'NavigatorUAData', 'CookieStore', 'CookieStoreManager', 'CookieChangeEvent', 'MediaDevices', 'WakeLock', 'CredentialsContainer']) delete G[k];
+  for (const k of ['caches', 'cookieStore', 'CacheStorage', 'Cache', 'Clipboard', 'ClipboardItem', 'GeolocationPosition', 'GeolocationCoordinates', 'LockManager', 'Lock', 'StorageManager', 'NavigatorUAData', 'CookieStore', 'CookieStoreManager', 'CookieChangeEvent', 'MediaDevices', 'WakeLock', 'CredentialsContainer', 'FileSystemHandle', 'FileSystemFileHandle', 'FileSystemDirectoryHandle', 'FileSystemWritableFileStream']) delete G[k];
 };
 
 // WorkerNavigator omits Window-only navigator members such as vendor, productSub and geolocation.

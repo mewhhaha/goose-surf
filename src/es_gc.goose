@@ -847,11 +847,13 @@ fn gc_roots(es: Es&) {
         if extra { gc_mark(es, extra); }
     }
     gc_mark(es, es.cast_params);
+    gc_mark(es, es.ctx);
     for i in es.task_head..es.page_tasks.len { gc_mark(es, es.page_tasks[i].callback); }
     for p in es.rejects { gc_mark(es, p); }
     for i in es.jobs.len {
         let j = es.jobs[i];
         gc_val(es, j.a); gc_val(es, j.b); gc_val(es, j.c);
+        gc_mark(es, j.ctx);
         if j.kind == JOB_AWAIT { gc_suspended(es, j.d); }
     }
 }
@@ -1466,6 +1468,7 @@ fn gc_drain(es: Es&) {
                     if item.kind == RK_AWAIT { gc_suspended(es, item.cap); }
                     else { gc_mark(es, item.cap); }
                     gc_val(es, item.handler);
+                    gc_mark(es, item.ctx);
                     r = item.next;
                 }
             }
@@ -1709,7 +1712,7 @@ fn gc_suspensions(es: Es&) {
             if es.reactions[i].kind == RK_AWAIT { es.reactions[i].cap = es.gc_susp[es.reactions[i].cap]; }
         }
         for i in es.jobs.len {
-            if es.jobs[i].kind == JOB_AWAIT { es.jobs[i].d = es.gc_susp[es.jobs[i].d]; }
+            if es.jobs[i].kind == JOB_AWAIT { es.jobs[i].d = es.gc_susp[es.jobs[i].d] as! i32; }
         }
     }
     // Fulfillment and rejection callbacks share one CDP request.

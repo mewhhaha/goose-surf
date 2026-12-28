@@ -229,6 +229,7 @@ export class Frame {
       this.page.context.indexedDB.release(engine);
       this.page.context.slowCrypto?.release(engine);
       this.page.context.cacheStorage.release(engine);
+      this.page.context.opfs.release(engine);
       if (this.#closed || engine !== this.engine) return;
       this.engine = null;
       this.page.crashed(this);
@@ -291,6 +292,7 @@ export class Frame {
       this.page.context.indexedDB.release(this.engine);
       this.page.context.slowCrypto?.release(this.engine);
       this.page.context.cacheStorage.release(this.engine);
+      this.page.context.opfs.release(this.engine);
       this.page.context.releaseURLs(this.engine);
     }
     this.page.network.cancel(this, except);
@@ -532,6 +534,7 @@ export class Frame {
         break;
       }
       case 'focus': page.focusFrame(this); break;
+      case 'tabOn': page.tabOn(this, data); break;
       case 'scrollOn': this.parent?.hook('frameScroll', { key: this.key, ...data }).catch(() => {}); break;
       case 'blobURL': page.context.blobURL(this.engine,this.origin,data,this.originKey); break;
       case 'port': page.context.ports.post(data, this.engine); break;
@@ -569,7 +572,8 @@ export class Frame {
       engine?.answerDialog(true, JSON.stringify(value));
       return;
     }
-    const r = await answer(this.page.network, this, o);
+    const r = o.what === 'opfs' ? this.page.context.opfs.ask(engine, this.origin, this.page.context.storageSite(this.page), o)
+      : await answer(this.page.network, this, o);
     if (engine === this.engine) engine?.answerDialog(true, JSON.stringify(r));
   }
   async #ask(data) {

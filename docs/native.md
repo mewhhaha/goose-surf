@@ -187,6 +187,26 @@ the URL printed by the host.
 const browser = await chromium.connectOverCDP('ws://127.0.0.1:8787/devtools/browser');
 ```
 
+### Launching from a test tool
+
+Playwright, Vitest and Puppeteer can start `out/ks-serve` through their
+`executablePath` option. They pass `--remote-debugging-pipe`, then send
+CDP on file descriptor 3 and read it from 4, with a NUL after each
+message. In this mode the host
+
+- opens no port, so several browsers can run at once
+- finds `ks-engine` and `assets` beside its own executable, unless
+  `--engine` or `--assets` names another path
+- opens a first tab if the arguments include `about:blank`
+- ignores every other argument, including Chromium flags such as
+  `--proxy-server` and `--user-data-dir`
+- exits when the client closes the browser or disconnects
+
+Puppeteer uses a WebSocket by default, so set `pipe: true`. A persistent
+context starts empty and saves nothing to its profile directory. Only the
+native host supports this mode. The [launcher checks](../test/launchers/run.mjs)
+cover all three tools.
+
 When the build finds both ICU and Node headers, it also builds
 `out/ks-intl.node`. This small adapter lets the development host use the
 same `ks-modules/intl.so` as the native browser. The packaged browser
@@ -905,6 +925,7 @@ node test-engine-resource.mjs       # offline XHR response and cancellation
 node test/playwright-features.mjs    # needs playwright-core
 KS_HOST=out/ks-serve node test/playwright-features.mjs
 node test/native-limits.mjs
+npm ci --prefix test/launchers && node test/launchers/run.mjs
 node test/native-origins.mjs
 node test/retained.mjs
 python3 test/process-budgets.py

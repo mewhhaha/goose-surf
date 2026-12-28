@@ -37,7 +37,7 @@ const labelControl = l => {
   if (f !== null) { const c = f ? $.byId(root, f) : null; return resolveRefTarget(c, labelable); }
   return $.query(l, any, true).find(labelable) || null;
 };
-const labelable = c => $.ns(c) === 0 && (LABELABLE.includes($.name(c)) ? $.name(c) !== 'input' || c.type !== 'hidden' : !!(customs.size && formAssociated(c)));
+const labelable = c => $.ns(c) === 0 && (LABELABLE.includes($.name(c)) ? $.name(c) !== 'input' || c.type !== 'hidden' : !!(watchCustom() && formAssociated(c)));
 const formAssociated = c => !!(c[UP] || c[CE_UPGRADING])?.formAssociated;
 const labelsOf = n => (labelable(n) ? cached(n, 'labels', () => liveList(NodeList.prototype, () => {
   if (!labelable(n)) return [];
@@ -175,11 +175,16 @@ const stepBy = (n, by, name) => {
   if (!STEP[t]) fail('InvalidStateError', `Failed to execute '${name}' on 'HTMLInputElement': This form element is not steppable.`);
   const step = stepOf(n);
   if (step === null) fail('InvalidStateError', `Failed to execute '${name}' on 'HTMLInputElement': This form element does not have an allowed value step.`);
-  const lo = minOf(n), hi = maxOf(n), base = stepBase(n);
-  if (lo > hi) return;
+  const v = steppedTo(n, by, step);
+  if (v !== null) n.value = v;
+};
+// What a control's value is some steps further, or null if it can't go there.
+const steppedTo = (n, by, step = stepOf(n) ?? 1) => {
+  const t = n.type, lo = minOf(n), hi = maxOf(n), base = stepBase(n);
+  if (lo > hi) return null;
   // is there any value to step to?
   const first = Number.isNaN(lo) ? NaN : atStep(base, step, Math.ceil((lo - base) / step - 1e-9)), last = Number.isNaN(hi) ? NaN : atStep(base, step, Math.floor((hi - base) / step + 1e-9));
-  if (first > hi || first > last) return;
+  if (first > hi || first > last) return null;
   let x = READ[t](n.value);
   if (Number.isNaN(x)) x = 0;
   const before = x, q = (x - base) / step;
@@ -187,8 +192,8 @@ const stepBy = (n, by, name) => {
   else x = atStep(base, step, Math.round(q) + by);
   if (x < lo) x = first;
   if (x > hi) x = last;
-  if (n.value !== '' && (by < 0 ? x > before : x < before)) return;
-  n.value = WRITE[t](x);
+  if (n.value !== '' && (by < 0 ? x > before : x < before)) return null;
+  return WRITE[t](x);
 };
 
 // -------------------------------------------------------------- validity
@@ -810,8 +815,8 @@ el('HTMLSelectElement', 'select', 'multiple:b required:b autocomplete', {
 for (const c of ['HTMLInputElement', 'HTMLTextAreaElement', 'HTMLSelectElement']) Object.defineProperty(G[c].prototype, 'autocomplete', { configurable: true, enumerable: true, get() { checkElementReceiver(this); return fillText(this); }, set(v) { this.setAttribute('autocomplete', v); } });
 
 // ---------------------------------------------------------------- others
-const listedIn = n => $.query(n, 'button,fieldset,input,object,output,select,textarea' + (customs.size ? ',*' : ''), true).filter(c => isListed(c));
-const isListed = c => $.ns(c) === 0 && (['button', 'fieldset', 'input', 'object', 'output', 'select', 'textarea'].includes($.name(c)) || !!(customs.size && formAssociated(c)));
+const listedIn = n => $.query(n, 'button,fieldset,input,object,output,select,textarea' + (watchCustom() ? ',*' : ''), true).filter(c => isListed(c));
+const isListed = c => $.ns(c) === 0 && (['button', 'fieldset', 'input', 'object', 'output', 'select', 'textarea'].includes($.name(c)) || !!(watchCustom() && c[UP]?.formAssociated));
 el('HTMLFieldSetElement', 'fieldset', '', { get elements() { return liveOf(this, 'elements', () => listedIn(this)); }, get type() { return 'fieldset'; } });
 el('HTMLLegendElement', 'legend', 'align', { get form() { const p = $.parent(this); return p && $.kind(p) === 1 && $.name(p) === 'fieldset' ? formOf(p) : null; } });
 const OUTV = $.symbol('default output');
@@ -820,7 +825,7 @@ el('HTMLOutputElement', 'output', '', {
   get defaultValue() { const d = this[OUTV]; return d !== undefined && d !== null ? d : $.text(this); }, set defaultValue(v) { v = str(v); if (this[OUTV] !== undefined && this[OUTV] !== null) hide(this, OUTV, v); else this.textContent = v; },
 });
 tokens(G.HTMLOutputElement, 'htmlFor', 'for');
-el('HTMLLabelElement', 'label', 'htmlFor:s:for', { get control() { return labelControl(this); }, get form() { const c = this.control; return c ? c.form : null; } });
+el('HTMLLabelElement', 'label', 'htmlFor:s:for', { get control() { return labelControl(this); }, get form() { const c = this.control; return c && (formAssociated(c) || isListed(c)) ? formOf(c) : null; } });
 const numberAttr = (n, k, other) => { const m = /^[\t\n\f\r ]*([-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[-+]?\d+)?)/i.exec($.attr(n, k) || ''); return m && Number.isFinite(+m[1]) ? +m[1] : other; };
 const putNumber = (n, k, v, C) => { v = +v; if (!Number.isFinite(v)) throw new TypeError(`Failed to set the '${k}' property on '${C}': The provided double value is non-finite.`); n.setAttribute(k, v); };
 const meter = { get min() { return numberAttr(this, 'min', 0); }, get max() { return Math.max(this.min, numberAttr(this, 'max', 1)); }, get value() { return Math.min(this.max, Math.max(this.min, numberAttr(this, 'value', 0))); }, get low() { return Math.min(this.max, Math.max(this.min, numberAttr(this, 'low', this.min))); }, get high() { return Math.min(this.max, Math.max(this.low, numberAttr(this, 'high', this.max))); }, get optimum() { return Math.min(this.max, Math.max(this.min, numberAttr(this, 'optimum', (this.min + this.max) / 2))); } };

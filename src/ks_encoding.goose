@@ -252,11 +252,41 @@ fn charset_step(es: const Es&, s: TextInput, i: i64, a: i64, kind: i64) -> i64, 
     if kind == ENC_LE || kind == ENC_BE { return charset_utf16(es, s, i, kind == ENC_LE); }
     return charset_pair(es, s, i, kind, a);
 }
+// How many leading elements of u are ASCII. Most runs between other characters
+// are short, so blocks, which the C compiler tests with vector instructions,
+// start after the first 16 elements.
+fn ascii_run<T>(u: const T[:]) -> i64 {
+    var n: i64 = 0;
+    while n < u.len && n < 16 { if u[n] >= 128 { return n; } n += 1; }
+    while n + 16 <= u.len {
+        var all: T = 0;
+        for c in u[n..n + 16] { all = all | c; }
+        if all >= 128 { break; }
+        n += 16;
+    }
+    while n < u.len && u[n] < 128 { n += 1; }
+    return n;
+}
+// Return the length of the ASCII run at input position i, appending it if it has
+// at least RUN_MIN characters: a shorter one is cheaper to push one at a time.
+const RUN_MIN: i64 = 8;
+// Units move when they grow, so make room before taking slices of them.
+fn charset_run(es: Es&, s: TextInput, i: i64) -> i64 {
+    let from = s.start + i;
+    let end = s.start + s.len;
+    let n = if s.buffer { ascii_run(es.bytes[from..end]) } else { ascii_run(es.units[from..end]) };
+    if n < RUN_MIN { return n; }
+    let at = es.units.len;
+    es.units.resize(at + n, 0);
+    let out = es.units[at..at + n];
+    if s.buffer { for c, j in es.bytes[from..from + n] { out[j] = c as u16; } }
+    else { out.copy_from(es.units[from..from + n]); }
+    return n;
+}
 fn charset_decode(es: Es&, kind: i64, bytes: i64, fatal: bool, stream: bool, state: i64) -> Val {
     if !stream && state == 0 && kind != ENC_LE && kind != ENC_BE && kind != ENC_ISO && kind != ENC_REPLACE && kind != -1 {
-        var ascii = true;
-        for c in str_units(es, bytes) { if c >= 128 { ascii = false; break; } }
-        if ascii { return v_str(bytes); }
+        let u = str_units(es, bytes);
+        if ascii_run(u) == u.len { return v_str(bytes); }
     }
     let input = es.strs[bytes];
     let s = TextInput { start: input.start, len: input.len, state: state };
@@ -271,9 +301,18 @@ fn charset_read(es: Es&, kind: i64, s: TextInput, fatal: bool, stream: bool) -> 
         es.units.push(0xFFFD);
         i = s.len;
     }
+    let ascii = kind != ENC_LE && kind != ENC_BE && kind != ENC_ISO;
+    // Where to look for a run next: never among carried bytes, and only RUN_MIN
+    // characters after another one, as most runs in accented text are short.
+    var run_at: i64 = 0;
     while i < s.len {
         let a = charset_byte(es, s, i);
-        if a < 0x80 && kind != ENC_LE && kind != ENC_BE && kind != ENC_ISO {
+        if a < 0x80 && ascii {
+            if i >= run_at {
+                let n = charset_run(es, s, i);
+                if n >= RUN_MIN { i += n; continue; }
+                run_at = i + n;
+            }
             es.units.push(a as! u16);
             i += 1;
             continue;
@@ -292,6 +331,7 @@ fn charset_read(es: Es&, kind: i64, s: TextInput, fatal: bool, stream: bool) -> 
             count = s.len - i;
         }
         i += count;
+        run_at = i + RUN_MIN;
         if cp == -2 { continue; }
         if cp == -1 {
             if fatal { es.units.resize(at); return v_null(); }

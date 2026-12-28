@@ -55,6 +55,10 @@ import * as drawnElementsContracts from './drawn-elements-contracts.mjs';
 import * as svgContracts from './svg-contracts.mjs';
 import * as documentsContracts from './documents-contracts.mjs';
 import * as embeddedContracts from './embedded-contracts.mjs';
+import * as editingContracts from './editing-contracts.mjs';
+import * as customElementContracts from './custom-element-contracts.mjs';
+import * as pointerContracts from './pointer-contracts.mjs';
+import * as taskContracts from './task-contracts.mjs';
 import { displayModes, displayReferences } from './display-modes.mjs';
 import { sceneStream } from './scene-stream.mjs';
 import { nestedActivation, nestedEventGlobals, eventTimeAndHandlers, shadowEventActivation } from './event-globals.mjs';
@@ -1824,6 +1828,97 @@ T.snapGestures = async ({page}) => {
   assert.deepEqual(await rest(), [450, 'changing d null,change d null'], 'page key');
   await page.keyboard.press('End');
   assert.deepEqual((await rest())[0], 1000, 'end key');
+};
+
+// Outlines that come and go on a page that is already drawn are painted.
+T.lateOutlines = async ({page}) => {
+  await page.setContent(`<!DOCTYPE html><style>body{margin:10px}*{outline:none;caret-color:transparent}
+    .item:focus{outline:2px solid red}.wide{outline:0 solid red}.wide:focus{outline-width:3px}.item::before,.marked::before{content:"b"}
+    #under:focus-within .marked::before{outline:2px solid blue}.item:hover{outline:2px dashed green}</style>
+    <div class="item" tabindex="0">block</div><p>text <a class="item" href="#z">inline</a> text</p><button class="item">button</button>
+    <input class="item"><div class="wide" tabindex="0">wide</div><div id="under"><i tabindex="0" id="in">in</i><b class="marked">marked</b></div>`);
+  const plain = await page.screenshot();
+  const fresh = async () => {
+    await page.evaluate(() => { for (const x of [' ', '']) { document.head.append(Object.assign(document.createElement('style'), {id: 'again', textContent: 'none{color:red}' + x})); document.body.offsetWidth; document.getElementById('again').remove(); } });
+    return page.screenshot();
+  };
+  for (const place of ['div.item', 'a', 'button', 'input', '.wide', '#in']) {
+    await page.focus(place);
+    const shown = await page.screenshot();
+    assert(!shown.equals(plain), place + ' shows an outline');
+    assert(shown.equals(await fresh()), place + ' is as when drawn anew');
+    await page.evaluate(() => document.activeElement.blur());
+    assert((await page.screenshot()).equals(plain), place + ' is as before');
+  }
+  for (const place of ['div.item', 'a', 'button']) {
+    await page.hover(place);
+    const shown = await page.screenshot();
+    assert(!shown.equals(plain) && shown.equals(await fresh()), 'the mouse on ' + place);
+    await page.mouse.move(700, 500);
+    assert((await page.screenshot()).equals(plain), 'the mouse gone from ' + place);
+  }
+};
+
+// What an open select offers takes its style from the picker, not from the
+// select, whose own children would all be blocks.
+T.openedPickerText = async ({page}) => {
+  await page.setContent(`<!DOCTYPE html><style>select,::picker(select){appearance:base-select}</style>
+    <select><span>Hello</span><button>Hello <selectedcontent></selectedcontent></button><option>one</option><option>two</option></select>`);
+  await page.mouse.click(30, 20);
+  assert.deepEqual(await page.evaluate(() => {
+    const text = document.querySelector('span'), button = document.querySelector('button');
+    return [getComputedStyle(text).display, button.getBoundingClientRect().left >= text.getBoundingClientRect().right];
+  }), ['inline', true]);
+};
+
+// A function that a page calls often is compiled. It still tells an argument
+// that is undefined from one that is missing.
+T.undefinedArguments = async ({page}) => {
+  await page.setContent('<!DOCTYPE html><body style="color:red">');
+  assert.deepEqual(await page.evaluate(() => {
+    const d = document.body, s = getComputedStyle(d), wrong = [];
+    const calls = {
+      computed: [() => s.getPropertyValue(undefined), () => s.getPropertyValue()],
+      inline: [() => d.style.getPropertyValue(undefined), () => d.style.getPropertyValue()],
+      getAttribute: [() => d.getAttribute(undefined), () => d.getAttribute()],
+      hasAttribute: [() => d.hasAttribute(undefined), () => d.hasAttribute()],
+      removeAttribute: [() => d.removeAttribute(undefined), () => d.removeAttribute()],
+      contains: [() => d.contains(undefined), () => d.contains()],
+      closest: [() => d.closest(undefined), () => d.closest()],
+      matches: [() => d.matches(undefined), () => d.matches()],
+      isSameNode: [() => d.isSameNode(undefined), () => d.isSameNode()],
+    };
+    const throws = f => { try { f(); return false; } catch (e) { return e instanceof TypeError; } };
+    for (const name in calls) for (let i = 0; i < 300; i++) {
+      if (throws(calls[name][0]) || !throws(calls[name][1])) { wrong.push(`${name}, call ${i}`); break; }
+    }
+    return wrong;
+  }), []);
+};
+
+// Focus alone, with no rule for it: what has it anchors the scroll position,
+// and an editor shows its text to the end.
+T.focusWithoutRules = async ({page}) => {
+  await page.setContent(`<!DOCTYPE html><style>body{height:4000px;margin:0}div{height:100px}</style>
+    <div></div><div></div><div></div><div></div><div id="growing"></div><div></div><div id="focused" contenteditable style="height:10px"></div>`);
+  assert.deepEqual(await page.evaluate(async () => {
+    const focused = document.getElementById('focused'), frame = () => new Promise(requestAnimationFrame);
+    document.scrollingElement.scrollTop = 150;
+    await frame(); await frame();
+    focused.focus();
+    const before = focused.getBoundingClientRect().top;
+    document.getElementById('growing').style.height = '3000px';
+    await frame(); await frame();
+    return [focused.getBoundingClientRect().top - before, document.scrollingElement.scrollTop];
+  }), [0, 3050]);
+  await page.setContent(`<!DOCTYPE html><style>#e{font:20px/1 monospace;width:100px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;outline:none;caret-color:transparent}</style>
+    <div id="e" contenteditable>This is a very long text</div>`);
+  const cut = await page.screenshot();
+  await page.focus('#e');
+  await page.evaluate(() => getSelection().collapse(document.getElementById('e').firstChild, 3));
+  assert(!(await page.screenshot()).equals(cut), 'the editor with the caret has no ellipsis');
+  await page.evaluate(() => document.activeElement.blur());
+  assert((await page.screenshot()).equals(cut), 'the ellipsis is back');
 };
 
 // What gets the focus, or is asked for, comes into view.
@@ -6915,6 +7010,283 @@ T.websocket = async ({ page }) => {
   }));
   assert.equal(reply, 'hello 世界!');
 };
+T.websocketLargeMessages = async ({ page }) => {
+  await page.goto(base + '/');
+  // The default limit in libsoup is 128 KiB.
+  for (const size of [131071, 131072, 4 << 20]) {
+    const [same, close] = await page.evaluate(size => new Promise(resolve => {
+      const ws = new WebSocket(location.href.replace(/^http/, 'ws'));
+      const text = '世' + 'x'.repeat(size - 3);
+      ws.onopen = () => ws.send(text);
+      ws.onmessage = e => { resolve([e.data === text + '!', null]); ws.close(); };
+      ws.onclose = e => resolve([false, e.code]);
+    }), size);
+    assert.deepEqual([same, close], [true, null], `${size} byte message`);
+  }
+};
+// What is in view stays, what shows in part goes to the nearest edge, and
+// only what is out of sight goes to the middle. Each axis goes by itself.
+T.scrollIntoViewIfNeededPlaces = async ({ page, context }) => {
+  await page.setViewportSize({ width: 600, height: 400 });
+  const cdp = await context.newCDPSession(page);
+  for (const [width, height, from, to] of [
+    [50, 50, [900, 950], [900, 950]], [50, 50, [0, 0], [725, 825]], [50, 50, [300, 700], [725, 700]],
+    [50, 50, [700, 1350], [700, 825]], [50, 399, [300, 700], [725, 999]], [50, 399, [0, 0], [725, 1000]],
+    [1500, 900, [900, 950], [1000, 1000]], [1500, 900, [1000, 1300], [1000, 1300]],
+    [1500, 900, [1000, 1700], [1000, 1500]], [1500, 900, [2300, 1200], [1900, 1200]],
+  ]) for (const protocol of [false, true]) {
+    await page.setContent(`<body style="margin:0"><div style="width:4000px;height:5000px;position:relative">
+      <div id=t style="position:absolute;left:1000px;top:1000px;width:${width}px;height:${height}px">`);
+    await page.evaluate(([x, y]) => scrollTo(x, y), from);
+    if (protocol) {
+      const { result } = await cdp.send('Runtime.evaluate', { expression: 't' });
+      await cdp.send('DOM.scrollIntoViewIfNeeded', { objectId: result.objectId });
+    } else await page.evaluate(() => t.scrollIntoViewIfNeeded());
+    assert.deepEqual(await page.evaluate(() => [scrollX, scrollY]), to, `${width}x${height} from ${from}`);
+  }
+};
+T.temporalNow = async ({ page }) => {
+  await page.goto(base + '/');
+  const [before, now, after, types] = await page.evaluate(() => {
+    const at = Date.now(), i = Temporal.Now.instant();
+    return [at, i.epochMilliseconds, Date.now(), [i instanceof Temporal.Instant, Temporal.Now.zonedDateTimeISO('Europe/Paris').timeZoneId,
+      Temporal.Now.timeZoneId() === Intl.DateTimeFormat().resolvedOptions().timeZone, Object.prototype.toString.call(Temporal.Now)]];
+  });
+  assert(before <= now && now <= after);
+  assert.deepEqual(types, [true, 'Europe/Paris', true, '[object Temporal.Now]']);
+};
+T.temporalArithmetic = async ({ page }) => {
+  assert.deepEqual(await page.evaluate(() => {
+    const date = Temporal.PlainDate.from('2024-01-31'), paris = Temporal.ZonedDateTime.from('2024-06-01T12:30[Europe/Paris]');
+    const noon = Temporal.ZonedDateTime.from('2024-03-09T12:00[America/New_York]');
+    const fails = f => { try { f(); } catch (e) { return e.name; } };
+    return [
+      `${date.add({ months: 1 })}`, `${date.until('2024-03-31', { largestUnit: 'month' })}`, Temporal.PlainDate.compare(date, '2024-02-01'),
+      [date.dayOfWeek, date.dayOfYear, date.inLeapYear, `${date.with({ day: 1 })}`],
+      `${Temporal.Instant.from('2024-01-01T00:00Z').add({ hours: 1 })}`, `${Temporal.PlainTime.from('23:00').add({ hours: 2 })}`,
+      Temporal.Duration.from('PT90M').total('hour'), `${Temporal.Duration.from({ hours: 25 }).round({ largestUnit: 'day' })}`,
+      [paris.hour, paris.offset, paris.epochMilliseconds],
+      // A day across the start of summer time has 23 hours.
+      noon.until(noon.add({ days: 1 }), { largestUnit: 'hour' }).hours,
+      `${Temporal.PlainYearMonth.from('2024-02').subtract({ months: 1 })}`, `${Temporal.PlainMonthDay.from('02-29').toPlainDate({ year: 2023 })}`,
+      fails(() => date.add({ months: 1.5 })), fails(() => date.with({ day: 40 }, { overflow: 'reject' })), fails(() => +date),
+      fails(() => Temporal.Instant.from('2024-01-01')),
+    ];
+  }), ['2024-02-29', 'P2M', -1, [3, 31, true, '2024-01-01'], '2024-01-01T01:00:00Z', '01:00:00', 1.5, 'P1DT1H', [12, '+02:00', 1717237800000], 23,
+    '2024-01', '2023-02-28', 'RangeError', 'RangeError', 'TypeError', 'RangeError']);
+};
+T.privateFileSystem = async ({ page }) => {
+  await page.goto(base + '/');
+  assert.deepEqual(await page.evaluate(async () => {
+    const root = await navigator.storage.getDirectory(), fails = p => p.then(() => 'no', e => e.name);
+    for await (const name of root.keys()) await root.removeEntry(name, { recursive: true });
+    const dir = await root.getDirectoryHandle('d', { create: true }), file = await dir.getFileHandle('f.txt', { create: true });
+    const w = await file.createWritable();
+    await w.write('hello'); await w.write({ type: 'write', position: 1, data: new Blob(['a']) }); await w.seek(5); await w.write(new Uint8Array([33, 0, 255]));
+    const before = (await file.getFile()).size; // Nothing shows until the stream closes.
+    await w.close();
+    const read = await file.getFile(), names = [];
+    for await (const [name, handle] of dir) names.push([name, handle.kind]);
+    return [before, read.type, [...new Uint8Array(await read.arrayBuffer())], names, await root.resolve(file), await file.isSameEntry(await dir.getFileHandle('f.txt')),
+      await fails(root.getFileHandle('none')), await fails(root.getFileHandle('d')), await fails(root.removeEntry('d')), await fails(root.getFileHandle('../x', { create: true })),
+      await dir.remove({ recursive: true }), await fails(file.getFile())];
+  }), [0, 'text/plain', [104, 97, 108, 108, 111, 33, 0, 255], [['f.txt', 'file']], ['d', 'f.txt'], true,
+    'NotFoundError', 'TypeMismatchError', 'InvalidModificationError', 'TypeError', undefined, 'NotFoundError']);
+};
+// Windows and workers of an origin see the same files. A synchronous handle
+// locks its file until it closes or its worker ends.
+T.privateFileSystemWorker = async ({ page, context }) => {
+  await page.goto(base + '/');
+  const result = await page.evaluate(async () => {
+    const worker = new Worker(URL.createObjectURL(new Blob([`(async () => {
+      const file = await (await navigator.storage.getDirectory()).getFileHandle('sync', { create: true });
+      const h = await file.createSyncAccessHandle(), out = new Uint8Array(8);
+      const wrote = h.write(new Uint8Array([1, 2, 3])), read = h.read(out, { at: 0 });
+      h.flush();
+      postMessage([wrote, read, h.getSize(), [...out.slice(0, 3)]]);
+    })().catch(e => postMessage(String(e)))`])));
+    const inside = await new Promise(r => worker.onmessage = e => r(e.data));
+    const file = await (await navigator.storage.getDirectory()).getFileHandle('sync');
+    // A handle can be sent and stored, and still finds the same file.
+    const { port1, port2 } = new MessageChannel(), copy = new Promise(r => port2.onmessage = e => r(e.data));
+    port1.postMessage({ file });
+    const same = await file.isSameEntry((await copy).file);
+    const db = await new Promise(r => { const q = indexedDB.open('handles'); q.onupgradeneeded = () => q.result.createObjectStore('s'); q.onsuccess = () => r(q.result); });
+    const stored = await new Promise(r => { const s = db.transaction('s', 'readwrite').objectStore('s'); s.put(file, 1); s.get(1).onsuccess = e => r(e.target.result); });
+    db.close();
+    await new Promise(r => { indexedDB.deleteDatabase('handles').onsuccess = r; });
+    const locked = await file.createWritable().then(() => 'open', e => e.name);
+    worker.terminate();
+    let after;
+    for (const end = performance.now() + 3000; performance.now() < end; await new Promise(r => setTimeout(r, 20)))
+      if ((after = await file.createWritable().then(w => w.abort().then(() => 'open'), e => e.name)) === 'open') break;
+    return [inside, same, stored instanceof FileSystemFileHandle && await stored.isSameEntry(file), locked, after, [...new Uint8Array(await (await file.getFile()).arrayBuffer())], 'createSyncAccessHandle' in FileSystemFileHandle.prototype];
+  });
+  assert.deepEqual(result, [[3, 3, 3, [1, 2, 3]], true, true, 'NoModificationAllowedError', 'open', [1, 2, 3], false]);
+  const other = await context.newPage();
+  await other.goto(base + '/');
+  assert.equal(await other.evaluate(async () => (await (await (await navigator.storage.getDirectory()).getFileHandle('sync')).getFile()).size), 3);
+  const cdp = await context.newCDPSession(other);
+  await cdp.send('Storage.clearDataForOrigin', { origin: base, storageTypes: 'file_systems' });
+  assert.equal(await other.evaluate(async () => (await navigator.storage.getDirectory()).getFileHandle('sync').then(() => 'kept', e => e.name)), 'NotFoundError');
+  await other.close();
+};
+T.webAudioGraph = async ({ page }) => {
+  await page.goto(base + '/');
+  assert.deepEqual(await page.evaluate(async () => {
+    const c = new AudioContext(), o = c.createOscillator(), g = c.createGain(), fails = f => { try { f(); } catch (e) { return e.name; } };
+    const buffer = c.createBuffer(2, 100, 8000);
+    const got = [[o.type, o.frequency.value, g.gain.value], o.connect(g) === g, g.connect(c.destination) === c.destination,
+      [buffer.numberOfChannels, buffer.length, buffer.sampleRate, buffer.duration, buffer.getChannelData(1)[99]],
+      fails(() => o.stop()), fails(() => c.createGain().connect(new OfflineAudioContext(1, 1, 8000).destination)), fails(() => c.createBuffer(0, 1, 8000))];
+    o.start(); o.stop(c.currentTime + 1);
+    got.push(fails(() => o.start()));
+    await c.close();
+    return [...got, c.state];
+  }), [['sine', 440, 1], true, true, [2, 100, 8000, 0.0125, 0], 'InvalidStateError', 'InvalidAccessError', 'NotSupportedError', 'InvalidStateError', 'closed']);
+};
+T.webAudioOffline = async ({ page }) => {
+  await page.goto(base + '/');
+  assert.deepEqual(await page.evaluate(async () => {
+    const render = async (length, make) => {
+      const c = new OfflineAudioContext(1, length, 8192);
+      make(c, values => { const b = c.createBuffer(1, values.length, 8192), s = c.createBufferSource(); b.copyToChannel(Float32Array.from(values), 0); s.buffer = b; s.start(); return s; });
+      return Array.from((await c.startRendering()).getChannelData(0), v => Math.round(v * 1000) / 1000);
+    };
+    return [
+      await render(6, (c, play) => { const g = c.createGain(); g.gain.value = .5; play([.5, .5, -.5, .25]).connect(g).connect(c.destination); }),
+      await render(5, c => { const s = c.createConstantSource(); s.offset.setValueAtTime(0, 0); s.offset.linearRampToValueAtTime(1, 4 / 8192); s.connect(c.destination); s.start(); }),
+      await render(5, (c, play) => { const d = c.createDelay(); d.delayTime.value = 2 / 8192; play([1, .5]).connect(d).connect(c.destination); }),
+      (await render(9, c => { const o = c.createOscillator(); o.frequency.value = 1024; o.connect(c.destination); o.start(); })).map(v => Math.abs(v)),
+    ];
+  }), [[.25, .25, -.25, .125, 0, 0], [0, .25, .5, .75, 1], [0, 0, 1, .5, 0], [0, .707, 1, .707, 0, .707, 1, .707, 0]]);
+};
+T.watchedChanges = async ({page,context}) => {
+  const c = await context.newCDPSession(page);
+  const run = watch => page.evaluate(async watch => {
+    const style = document.createElement('style'), kept = document.createElement('p');
+    document.body.append(style, kept);
+    const seen = [], o = new MutationObserver(l => seen.push(...l));
+    if (watch) o.observe(document, {subtree:true,childList:true,attributes:true});
+    for (let i = 0; i < 9000; i++) {
+      style.textContent = 'p{order:' + i + '}';
+      kept.setAttribute('title', i);
+    }
+    // A removed subtree is watched until the observers have been told.
+    kept.remove();
+    kept.setAttribute('lang', 'en');
+    await null;
+    kept.setAttribute('lang', 'fr');
+    await null;
+    o.disconnect();
+    return [seen.length, seen.at(-1)?.attributeName, getComputedStyle(document.body).display];
+  }, watch);
+  try {
+    await c.send('WebMCP.enable');
+    await page.goto(base + '/two');
+    assert.deepEqual(await run(false), [0, undefined, 'block']);
+    assert.deepEqual(await run(true), [18002, 'lang', 'block']);
+    // What a script replaces can be freed before the script ends.
+    assert.equal(await page.evaluate(() => {
+      const p = document.createElement('p'), text = 'x'.repeat(1 << 14);
+      document.body.append(p);
+      for (let i = 0; i < 40000; i++) p.textContent = i + text;
+      return p.textContent.length;
+    }), (1 << 14) + 5);
+    // A conflicting tool can be renamed even if the page shadows closest.
+    assert.deepEqual(await page.evaluate(async () => {
+      document.body.innerHTML = '<form toolname="a" tooldescription="first"></form><form toolname="a" tooldescription="second"></form>';
+      const names = async () => (await document.modelContext.getTools()).map(t => t.name).sort();
+      const before = await names();
+      const second = document.forms[1];
+      second.closest = null;
+      second.setAttribute('toolname', 'b');
+      return [before, await names()];
+    }), [['a'], ['a', 'b']]);
+  } finally { await c.detach(); }
+};
+// Text and picture rows are copied a block at a time; these sit on the edges.
+T.blockCopies = async ({page}) => {
+  const texts = [], odd = ['é', '€', '😀', '\ud800', '\udc00', '"', '\\', '\n', '\x01'];
+  for (const n of [0, 1, 7, 8, 9, 31, 32, 33, 39, 40, 63, 64, 65, 71, 72, 95, 96, 97, 127, 128, 129, 200]) {
+    const text = Array.from({length:n}, (_, i) => String.fromCharCode(97 + i % 26)).join('');
+    texts.push(text);
+    for (const c of odd) for (const at of new Set([0, 1, 31, 32, 63, 64, n >> 1, n - 1, n])) if (at >= 0 && at <= n)
+      texts.push(text.slice(0, at) + c + text.slice(at), text.slice(0, at) + c + c + text.slice(at));
+  }
+  const bytes = texts.map(t => [...Buffer.from(t)]);
+  const got = await page.evaluate(texts => texts.map(t => {
+    const b = new TextEncoder().encode(t);
+    return [[...b], new TextDecoder().decode(b), new TextDecoder().decode(b.subarray(0, -1)), new TextDecoder('windows-1252').decode(b), JSON.stringify(t), JSON.stringify({t:[t]})];
+  }), texts);
+  // Streaming avoids the Latin-1 shortcut in older Node 24 builds.
+  const windows1252 = new TextDecoder('windows-1252');
+  texts.forEach((t, i) => assert.deepEqual(got[i], [bytes[i], new TextDecoder().decode(Uint8Array.from(bytes[i])),
+    new TextDecoder().decode(Uint8Array.from(bytes[i].slice(0, -1))), windows1252.decode(Uint8Array.from(bytes[i]), {stream:true}),
+    JSON.stringify(t), JSON.stringify({t:[t]})], JSON.stringify(t)));
+  // Every filter on the first and on later rows, for each layout of eight bits.
+  const u32 = n => { const b = Buffer.alloc(4); b.writeUInt32BE(n); return b; };
+  const chunk = (type, data) => { const b = Buffer.concat([Buffer.from(type), data]); return Buffer.concat([u32(data.length), b, u32(crc32(b))]); };
+  const width = 13, height = 11;
+  let seed = 7;
+  const random = () => (seed = seed * 1103515245 + 12345 & 0x7fffffff) >> 16 & 255;
+  for (const [kind, bpp] of [[0, 1], [2, 3], [4, 2], [6, 4]]) for (let first = 0; first < 5; first++) {
+    const rows = [], want = [];
+    let up = Buffer.alloc(width * bpp);
+    for (let y = 0; y < height; y++) {
+      const f = (first + y) % 5, row = Buffer.alloc(width * bpp), out = Buffer.alloc(width * bpp);
+      for (let x = 0; x < width; x++) {
+        const clear = kind >= 4 && random() < 60, p = Array.from({length:bpp}, () => clear ? 0 : random());
+        if (kind >= 4) p[bpp - 1] = clear ? 0 : 255;
+        row.set(p, x * bpp);
+        want.push(...kind === 0 ? [p[0], p[0], p[0], 255] : kind === 2 ? [...p, 255] : kind === 4 ? [p[0], p[0], p[0], p[1]] : p);
+      }
+      for (let i = 0; i < row.length; i++) {
+        const a = i < bpp ? 0 : row[i - bpp], b = up[i], c = i < bpp ? 0 : up[i - bpp], q = a + b - c;
+        const pa = Math.abs(q - a), pb = Math.abs(q - b), pc = Math.abs(q - c);
+        out[i] = row[i] - [0, a, b, a + b >> 1, pa <= pb && pa <= pc ? a : pb <= pc ? b : c][f];
+      }
+      rows.push(Buffer.from([f]), out);
+      up = row;
+    }
+    const png = Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), chunk('IHDR', Buffer.concat([u32(width), u32(height), Buffer.from([8, kind, 0, 0, 0])])),
+      chunk('IDAT', deflateSync(Buffer.concat(rows))), chunk('IEND', Buffer.alloc(0))]);
+    const pixels = await page.evaluate(async src => {
+      const i = new Image(); i.src = src; await i.decode();
+      const c = document.createElement('canvas'); c.width = i.width; c.height = i.height;
+      const x = c.getContext('2d'); x.drawImage(i, 0, 0);
+      return [...x.getImageData(0, 0, c.width, c.height).data];
+    }, 'data:image/png;base64,' + png.toString('base64'));
+    assert.deepEqual(pixels, want, `kind ${kind}, first filter ${first}`);
+  }
+};
+// A write changes one line of the style's text, unless a shorthand takes part.
+T.styleWriteText = async ({page}) => {
+  await page.goto(base + '/');
+  assert.deepEqual(await page.evaluate(() => {
+    const [a, b] = [0, 1].map(() => document.body.appendChild(document.createElement('div'))), out = [];
+    const say = e => out.push(e.getAttribute('style'));
+    a.style.cssText = 'color: red; margin: 1px; --a: 1; width: 5px';
+    b.style.cssText = 'color: red; margin: 1px; --a: 1; width: 6px';
+    a.style.width = '7px'; say(a); say(b);
+    a.style.marginTop = '2px'; say(a);
+    a.style.setProperty('--a', '2'); say(a);
+    a.style.setProperty('width', '8px', 'important'); say(a);
+    b.style.cssText = 'top: 1px; left: 1px; right: 1px';
+    b.style.top = '2px'; say(b);
+    b.style.bottom = '2px'; say(b);
+    b.style.left = '3px'; say(b);
+    a.style.cssText = 'opacity: 1; transform: none';
+    a.style.transform = 'rotate(1.23456789deg)'; a.style.opacity = 0.25; say(a);
+    out.push(getComputedStyle(a).opacity, getComputedStyle(b).left);
+    return out;
+  }), [
+    'color: red; margin: 1px; --a: 1; width: 7px;', 'color: red; margin: 1px; --a: 1; width: 6px;',
+    'color: red; margin: 2px 1px 1px; --a: 1; width: 7px;', 'color: red; margin: 2px 1px 1px; --a: 2; width: 7px;',
+    'color: red; margin: 2px 1px 1px; --a: 2; width: 8px !important;',
+    'top: 2px; left: 1px; right: 1px;', 'inset: 2px 1px;', 'inset: 2px 1px 2px 3px;',
+    'opacity: 0.25; transform: rotate(1.23457deg);', '0.25', '3px']);
+};
 // The WPT port controls require a PAC proxy. Exercise a real local echo
 // and a prohibited destination in both globals with no proxy installed.
 T.socketPorts = async ({page}) => {
@@ -11051,7 +11423,7 @@ T.offscreenRelevance = async ({page}) => {
 };
 
 // A second test of the same name would take the place of the first.
-for (const more of [textContracts, pseudoContracts, formsContracts, boxesContracts, tablesContracts, columnsContracts, glyphsContracts, motionContracts, inlineContracts, mediaContracts, navigationContracts, loadingContracts, policyContracts, styleContracts, timingContracts, canvasContracts, drawnElementsContracts, documentsContracts, svgContracts, embeddedContracts])
+for (const more of [textContracts, pseudoContracts, formsContracts, boxesContracts, tablesContracts, columnsContracts, glyphsContracts, motionContracts, inlineContracts, mediaContracts, navigationContracts, loadingContracts, policyContracts, styleContracts, timingContracts, canvasContracts, drawnElementsContracts, documentsContracts, svgContracts, embeddedContracts, editingContracts, customElementContracts, pointerContracts, taskContracts])
   for (const name of Object.keys(more)) { assert.ok(!(name in T), `two tests are called ${name}`); T[name] = fixture => more[name](fixture, base); }
 T.scrollSnap = async ({page}) => {
   await page.setContent(`<style>
@@ -16267,9 +16639,11 @@ for (const [name, run] of Object.entries(T)) {
   const page = await context.newPage();
   page.setDefaultTimeout(5000);
   const at = performance.now();
-  let timer;
+  let timer, timeout = 15000;
+  // Replacing 625 MiB of text in one script can take longer on AOT builds.
+  if (name === 'watchedChanges') timeout = 45000;
   try {
-    await Promise.race([run({ page, context, browser, reference: real }), new Promise((_, f) => { timer = setTimeout(() => f(new Error('test timed out')), 15000); })]);
+    await Promise.race([run({ page, context, browser, reference: real }), new Promise((_, f) => { timer = setTimeout(() => f(new Error('test timed out')), timeout); })]);
     console.log(`ok   ${name} (${Math.round(performance.now() - at)} ms)`);
   } catch (e) {
     failed++;

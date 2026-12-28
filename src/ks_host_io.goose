@@ -17,6 +17,9 @@ const EP_CLIENT: i64 = 2;
 const EP_PAGE: i64 = 3;
 const EP_HTTP1: i64 = 4;
 const EP_WS: i64 = 5;
+const EP_PIPE_OUT: i64 = 6;
+const PIPE_IN: i64 = 3;
+const PIPE_OUT: i64 = 4;
 
 const MAX_WS_PAYLOAD: i64 = 67108864; // 64 MiB
 const BODY_CACHE_SLOTS: i64 = 2048;
@@ -273,8 +276,12 @@ fn ep_set(fd: i64, kind: i64, events: i64) {
 }
 
 // ------------------------------------------------------------ Global host config
-var opt_pending: u8[>..] = [];
-var has_opt_pending: bool = false;
+var raw_opts_buf: u8[>..] = [];
+var raw_opts_off: i64[>..] = [];
+var raw_opts_len: i64[>..] = [];
+var pipe_mode_enabled: bool = false;
+var pipe_startup_page: bool = false;
+var pipe_mode_ended: bool = false;
 var listen_port: i64 = 8787;
 var host_program: u8[>..] = [];
 var host_assets: u8[>..] = [];
@@ -583,6 +590,7 @@ struct WsClient {
     fd: i64 = -1,
     ws_open: bool = false,
     closing: bool = false,
+    is_pipe: bool = false,
     in_buf: PoolBuf = PoolBuf {},
     in_off: i64 = 0,
     out_buf: PoolBuf = PoolBuf {},
@@ -612,27 +620,45 @@ fn find_client_by_fd(fd: i64) -> i64 {
 fn client_ep_sync(idx: i64) {
     let fd = clients[idx].fd;
     if fd < 0 { return; }
+    if clients[idx].is_pipe {
+        ep_set(PIPE_IN, EP_CLIENT, ks_linux::EPOLLIN);
+        if clients[idx].out_off < clients[idx].out_buf.len || clients[idx].closing {
+            ep_set(PIPE_OUT, EP_PIPE_OUT, ks_linux::EPOLLOUT);
+        } else {
+            ep_set(PIPE_OUT, 0, 0);
+        }
+        return;
+    }
     var ev = ks_linux::EPOLLIN;
     if clients[idx].out_off < clients[idx].out_buf.len { ev |= ks_linux::EPOLLOUT; }
     ep_set(fd, EP_CLIENT, ev);
 }
 
-fn drop_client(idx: i64, notify: bool) {
+fn drop_client(idx: i64, notify0: bool) {
     if !clients[idx].live { return; }
     let cid = clients[idx].id;
     let was_open = clients[idx].ws_open;
     let fd = clients[idx].fd;
+    let was_pipe = clients[idx].is_pipe;
+    var notify = notify0;
     clients[idx].live = false;
     clients[idx].id = 0;
     clients[idx].fd = -1;
     clients[idx].ws_open = false;
     clients[idx].closing = false;
+    clients[idx].is_pipe = false;
     clients[idx].in_off = 0;
     clients[idx].out_off = 0;
     pbuf_free(clients[idx].in_buf);
     pbuf_free(clients[idx].out_buf);
     pbuf_free(clients[idx].frag);
     clients_active -= 1;
+    if was_pipe {
+        pipe_mode_ended = true;
+        notify = true;
+        ep_set(PIPE_OUT, 0, 0);
+        let _ = ks_linux::close(PIPE_OUT);
+    }
     if notify && was_open && cid > 0 { post_event(3, cid, ""); }
     if fd >= 0 {
         ep_set(fd, 0, 0);
@@ -644,7 +670,12 @@ fn drop_client(idx: i64, notify: bool) {
 fn client_flush(idx: i64) {
     while clients[idx].out_off < clients[idx].out_buf.len {
         let b = clients[idx].out_buf;
-        let n = ks_linux::send_nosig(clients[idx].fd, host_pool.items[b.off + clients[idx].out_off..b.off + b.len]);
+        let span = host_pool.items[b.off + clients[idx].out_off..b.off + b.len];
+        let n = if clients[idx].is_pipe {
+            ks_linux::write(PIPE_OUT, span)
+        } else {
+            ks_linux::send_nosig(clients[idx].fd, span)
+        };
         if n > 0 {
             clients[idx].out_off += n;
             continue;
@@ -697,6 +728,12 @@ fn ws_make_hdr(hdr: u8[10]&, first_byte: u8, payload_len: i64) -> i64 {
 
 fn ws_send_frame(idx: i64, opcode: u8, data: const u8[:]) {
     if !clients[idx].live || !clients[idx].ws_open || clients[idx].closing { return; }
+    if clients[idx].is_pipe {
+        if data.len > 0 { pbuf_append(clients[idx].out_buf, data); }
+        pbuf_push(clients[idx].out_buf, 0);
+        client_flush(idx);
+        return;
+    }
     var hdr: u8[10] = [0; 10];
     let hlen = ws_make_hdr(hdr, 0x80 | opcode, data.len);
     pbuf_append(clients[idx].out_buf, hdr[..hlen]);
@@ -706,6 +743,12 @@ fn ws_send_frame(idx: i64, opcode: u8, data: const u8[:]) {
 
 fn ws_queue_frame(idx: i64, opcode: u8, data: const u8[:]) {
     if !clients[idx].live || !clients[idx].ws_open || clients[idx].closing { return; }
+    if clients[idx].is_pipe {
+        if data.len > 0 { pbuf_append(clients[idx].out_buf, data); }
+        pbuf_push(clients[idx].out_buf, 0);
+        if clients[idx].out_buf.len - clients[idx].out_off >= 16384 { client_flush(idx); }
+        return;
+    }
     if data.len >= 65536 {
         if clients[idx].out_off < clients[idx].out_buf.len { client_flush(idx); }
         ws_send_frame(idx, opcode, data);
@@ -716,6 +759,77 @@ fn ws_queue_frame(idx: i64, opcode: u8, data: const u8[:]) {
     pbuf_append(clients[idx].out_buf, hdr[..hlen]);
     if data.len > 0 { pbuf_append(clients[idx].out_buf, data); }
     if clients[idx].out_buf.len - clients[idx].out_off >= 65536 { client_flush(idx); }
+}
+
+fn pipe_stop(idx: i64, problem: const u8[:]) {
+    if problem.len > 0 {
+        write_stderr("ks-serve: a CDP message ");
+        write_stderr(problem);
+        write_stderr("\n");
+    }
+    clients[idx].out_off = clients[idx].out_buf.len;
+    clients[idx].closing = true;
+}
+
+fn pipe_read(idx: i64) {
+    var tmp: u8[65536] = [0; 65536];
+    let n = ks_linux::read(PIPE_IN, tmp[..]);
+    if n == ks_linux::EAGAIN { return; }
+    if n <= 0 { pipe_stop(idx, ""); return; }
+    var at: i64 = 0;
+    while at < n {
+        var end = at;
+        while end < n && tmp[end] != 0 { end += 1; }
+        let len = end - at;
+        if clients[idx].in_buf.len + len > MAX_WS_PAYLOAD {
+            pipe_stop(idx, "is larger than 64 MiB");
+            return;
+        }
+        if len > 0 { pbuf_append(clients[idx].in_buf, tmp[at..end]); }
+        if end >= n { return; }
+        let b = clients[idx].in_buf;
+        if b.off >= 0 && b.len > 0 {
+            var msg: u8[>..] = [];
+            msg.append(host_pool.items[b.off..b.off + b.len]);
+            if !utf8_valid_strict(msg[..]) {
+                pipe_stop(idx, "is not UTF-8");
+                return;
+            }
+            post_ws_client_text(clients[idx].id, msg[..]);
+        }
+        if clients[idx].in_buf.cap > 262144 { pbuf_free(clients[idx].in_buf); }
+        else { clients[idx].in_buf.len = 0; }
+        at = end + 1;
+    }
+}
+
+fn check_pipe() -> bool {
+    for fd in 3..5 {
+        let fl = ks_linux::fcntl(fd, ks_linux::F_GETFL, 0);
+        if fl < 0 ||
+           ks_linux::fcntl(fd, ks_linux::F_SETFL, fl | ks_linux::O_NONBLOCK) < 0 ||
+           ks_linux::fcntl(fd, ks_linux::F_SETFD, ks_linux::FD_CLOEXEC) < 0 {
+            write_stderr("ks-serve: --remote-debugging-pipe needs open file descriptors 3 and 4\n");
+            return false;
+        }
+    }
+    return true;
+}
+
+fn open_pipe() {
+    host_serial += 1;
+    var slot: i64 = -1;
+    for i in clients.len {
+        if !clients[i].live { slot = i; break; }
+    }
+    if slot < 0 {
+        slot = clients.len;
+        clients.push(WsClient {});
+    }
+    clients[slot] = WsClient { live: true, id: host_serial, fd: PIPE_IN, ws_open: true, is_pipe: true };
+    clients_active += 1;
+    client_ep_sync(slot);
+    post_event(1, clients[slot].id, if pipe_startup_page { "about:blank" } else { "" });
 }
 
 fn ascii_eq_ci(a: const u8[:], b: const u8[:]) -> bool {
@@ -1369,6 +1483,7 @@ fn poll_event(due: i64) -> i64 {
     drain_http1_events();
     var evs: i64[128] = [0; 128];
     while ev_head >= ev_queue.len {
+        if pipe_mode_ended { return -1; }
         if watch_factory_rss && factory_pid > 0 {
             let w = ks_linux::wait4_nohang(factory_pid);
             if w == factory_pid || w == ks_linux::ECHILD { ks_linux::exit(70); }
@@ -1399,15 +1514,29 @@ fn poll_event(due: i64) -> i64 {
             } else if kind == EP_CLIENT {
                 let ci = find_client_by_fd(fd);
                 if ci < 0 { continue; }
-                if (ev & ks_linux::EPOLLOUT) != 0 { client_flush(ci); }
-                if clients[ci].live && !clients[ci].closing && (ev & (ks_linux::EPOLLIN | ks_linux::EPOLLHUP | ks_linux::EPOLLERR)) != 0 {
-                    client_read(ci);
+                if clients[ci].is_pipe {
+                    if fd == PIPE_IN && ev != 0 { pipe_read(ci); }
+                } else {
+                    if (ev & ks_linux::EPOLLOUT) != 0 { client_flush(ci); }
+                    if clients[ci].live && !clients[ci].closing && (ev & (ks_linux::EPOLLIN | ks_linux::EPOLLHUP | ks_linux::EPOLLERR)) != 0 {
+                        client_read(ci);
+                    }
                 }
                 if clients[ci].live && clients[ci].closing {
                     client_flush(ci);
                     if clients[ci].out_off >= clients[ci].out_buf.len || (ev & (ks_linux::EPOLLERR | ks_linux::EPOLLHUP)) != 0 {
                         drop_client(ci, true);
                     }
+                }
+            } else if kind == EP_PIPE_OUT {
+                let ci = find_client_by_fd(PIPE_IN);
+                if ci < 0 { continue; }
+                if (ev & ks_linux::EPOLLOUT) != 0 { client_flush(ci); }
+                if clients[ci].live && (ev & (ks_linux::EPOLLERR | ks_linux::EPOLLHUP)) != 0 {
+                    pipe_stop(ci, "");
+                }
+                if clients[ci].live && clients[ci].closing && clients[ci].out_off >= clients[ci].out_buf.len {
+                    drop_client(ci, true);
                 }
             } else if kind == EP_PAGE {
                 let pi = find_page_by_fd(fd);
@@ -1449,8 +1578,61 @@ fn parse_env_range(name: const u8[:], lo: i64, hi: i64, val: i64&) -> bool {
     return true;
 }
 
-fn start_host() -> i64 {
+fn beside_exe(name: const u8[:], out: u8[>..]&) -> bool {
+    var exe: u8[>..] = [];
+    if !ks_linux::readlink("/proc/self/exe", exe) { return false; }
+    let slash = rfind(exe[..], "/");
+    if slash < 0 { return false; }
+    out.clear();
+    out.append(exe[..slash + 1]);
+    out.append(name);
+    return true;
+}
+
+fn read_options() {
     ensure_default_paths();
+    let n = raw_opts_off.len;
+    for i in n {
+        let a = raw_opts_buf[raw_opts_off[i]..raw_opts_off[i] + raw_opts_len[i]];
+        if a == "--remote-debugging-pipe" { pipe_mode_enabled = true; }
+        if a == "about:blank" { pipe_startup_page = true; }
+    }
+    if pipe_mode_enabled {
+        let _ = beside_exe("ks-engine", host_program);
+        let _ = beside_exe("assets", host_assets);
+    }
+    var i: i64 = 0;
+    while i + 1 < n {
+        let opt = raw_opts_buf[raw_opts_off[i]..raw_opts_off[i] + raw_opts_len[i]];
+        let val = raw_opts_buf[raw_opts_off[i + 1]..raw_opts_off[i + 1] + raw_opts_len[i + 1]];
+        if opt == "--assets" {
+            host_assets.clear();
+            host_assets.append(val);
+            i += 2;
+        } else if opt == "--engine" {
+            host_program.clear();
+            host_program.append(val);
+            i += 2;
+        } else if pipe_mode_enabled {
+            i += 1;
+        } else if opt == "--port" {
+            let v, ok = parse_int(val);
+            if ok { listen_port = v; }
+            i += 2;
+        } else if opt == "--host" && val == "127.0.0.1" {
+            i += 2;
+        } else {
+            write_stderr("ks-serve: invalid argument ");
+            write_stderr(opt);
+            write_stderr("\n");
+            ks_linux::exit(1);
+        }
+    }
+}
+
+fn start_host() -> i64 {
+    read_options();
+    if pipe_mode_enabled && !check_pipe() { return -1; }
     ks_linux::ignore_sig(ks_linux::SIGPIPE);
     let _ = ks_linux::prctl(ks_linux::PR_SET_THP_DISABLE, 1);
 
@@ -1539,23 +1721,25 @@ fn start_host() -> i64 {
     factory_stdin = in_pipe[1] as i64;
     factory_stdout = out_pipe[0] as i64;
 
-    server_fd = ks_linux::socket(ks_linux::AF_INET, ks_linux::SOCK_STREAM | ks_linux::SOCK_NONBLOCK | ks_linux::SOCK_CLOEXEC);
-    if server_fd < 0 { write_stderr("ks-serve: socket failed\n"); return -1; }
-    let _ = ks_linux::setsockopt_i32(server_fd, ks_linux::SOL_SOCKET, ks_linux::SO_REUSEADDR, 1);
-    var addr: u8[16] = [0; 16];
-    ks_linux::sockaddr_in4(127, 0, 0, 1, listen_port, addr);
-    if ks_linux::bind(server_fd, addr[..]) < 0 || ks_linux::listen(server_fd, 64) < 0 {
-        write_stderr("ks-serve: listen failed\n");
-        return -1;
-    }
-    var bound: u8[16] = [0; 16];
-    if ks_linux::getsockname(server_fd, bound[..]) >= 4 {
-        listen_port = ((bound[2] as i64) << 8) | (bound[3] as i64);
+    if !pipe_mode_enabled {
+        server_fd = ks_linux::socket(ks_linux::AF_INET, ks_linux::SOCK_STREAM | ks_linux::SOCK_NONBLOCK | ks_linux::SOCK_CLOEXEC);
+        if server_fd < 0 { write_stderr("ks-serve: socket failed\n"); return -1; }
+        let _ = ks_linux::setsockopt_i32(server_fd, ks_linux::SOL_SOCKET, ks_linux::SO_REUSEADDR, 1);
+        var addr: u8[16] = [0; 16];
+        ks_linux::sockaddr_in4(127, 0, 0, 1, listen_port, addr);
+        if ks_linux::bind(server_fd, addr[..]) < 0 || ks_linux::listen(server_fd, 64) < 0 {
+            write_stderr("ks-serve: listen failed\n");
+            return -1;
+        }
+        var bound: u8[16] = [0; 16];
+        if ks_linux::getsockname(server_fd, bound[..]) >= 4 {
+            listen_port = ((bound[2] as i64) << 8) | (bound[3] as i64);
+        }
     }
 
     epoll_fd = ks_linux::epoll_create();
     if epoll_fd < 0 { write_stderr("ks-serve: epoll_create failed\n"); return -1; }
-    ep_set(server_fd, EP_SERVER, ks_linux::EPOLLIN);
+    if server_fd >= 0 { ep_set(server_fd, EP_SERVER, ks_linux::EPOLLIN); }
     ks_http1::init(epoll_fd, EP_HTTP1, EP_WS);
 
     set_current_bytes(host_assets[..]);
@@ -1740,29 +1924,9 @@ fn transport(op: i64, id: i64, data: const u8[:]) -> i64 {
     cur_payload.clear();
 
     if op == -1 {
-        ensure_default_paths();
-        if !has_opt_pending {
-            opt_pending.clear();
-            opt_pending.append(data);
-            has_opt_pending = true;
-            return 0;
-        }
-        has_opt_pending = false;
-        if opt_pending[..] == "--port" {
-            let v, ok = parse_int(data);
-            if ok { listen_port = v; }
-        } else if opt_pending[..] == "--assets" {
-            host_assets.clear();
-            host_assets.append(data);
-        } else if opt_pending[..] == "--engine" {
-            host_program.clear();
-            host_program.append(data);
-        } else if !(opt_pending[..] == "--host" && data == "127.0.0.1") {
-            write_stderr("ks-serve: invalid argument ");
-            write_stderr(opt_pending[..]);
-            write_stderr("\n");
-            ks_linux::exit(1);
-        }
+        raw_opts_off.push(raw_opts_buf.len);
+        raw_opts_len.push(data.len);
+        raw_opts_buf.append(data);
         return 0;
     }
     if op == 0 { return start_host(); }
@@ -1776,6 +1940,10 @@ fn transport(op: i64, id: i64, data: const u8[:]) -> i64 {
         }
         var env_tmp: u8[>..] = [];
         watch_factory_rss = ks_linux::getenv("KS_BROWSER_RSS_MIB", env_tmp);
+        if pipe_mode_enabled {
+            open_pipe();
+            return 0;
+        }
         var banner: u8[>..] = [];
         banner.append("kitesurf-goose listening on ws://127.0.0.1:");
         format_int(banner, listen_port);
@@ -1793,8 +1961,10 @@ fn transport(op: i64, id: i64, data: const u8[:]) -> i64 {
         if ci >= 0 && clients[ci].ws_open && !clients[ci].closing {
             if op == 4 {
                 if clients[ci].out_off < clients[ci].out_buf.len { client_flush(ci); }
-                let code: u8[2] = [0x03, 0xE8];
-                ws_send_frame(ci, 8, code[..]);
+                if !clients[ci].is_pipe {
+                    let code: u8[2] = [0x03, 0xE8];
+                    ws_send_frame(ci, 8, code[..]);
+                }
                 clients[ci].closing = true;
                 if clients[ci].out_off >= clients[ci].out_buf.len { drop_client(ci, false); }
             } else {

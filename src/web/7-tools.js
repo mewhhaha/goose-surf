@@ -268,14 +268,13 @@ const formSchema = f => {
   return JSON.stringify({ type: 'object', properties, required });
 };
 const refreshTools = c => {
-  for (const r of c.watch.takeRecords()) { const f = $.kind(r.target) === 1 ? r.target.closest('form') : null; if (f) c.refused.delete(f); }
   const forms = dropForms(c);
   if (!forms) return;
   for (const f of forms) {
     const name = $.attr(f, 'toolname'), rec = { name, title: $.attr(f, 'tooltitle') || '', description: $.attr(f, 'tooldescription'), input: formSchema(f), output: null, notes: null, execute: null, form: f, auto: $.attr(f, 'toolautosubmit') !== null, exposedTo: [] };
     const old = c.tools.get(name);
     if (old && old.form === f) { for (const k of ['title', 'description', 'input', 'auto']) if (old[k] !== rec[k]) { old[k] = rec[k]; c.moved = true; } }
-    else if (old) c.refused.add(f);
+    else if (old) { c.refused.add(f); c.refusing = true; }
     else if (!c.refused.has(f)) { c.tools.set(name, rec); c.moved = true; }
   }
 };
@@ -325,11 +324,15 @@ mixin(Document, { get modelContext() {
   let m = this[TOOLS];
   if (!m) {
     m = Object.create(ModelContext.prototype);
-    const c = { self: m, doc: this, tools: new Map(), refused: new WeakSet(), told: false, moved: false };
+    const c = { self: m, doc: this, tools: new Map(), refused: new WeakSet(), refusing: false, told: false, moved: false };
     hide(m, TOOLS, c);
     hide(this, TOOLS, m);
-    c.watch = new MutationObserver(list => { for (const r of list) { const f = $.kind(r.target) === 1 ? r.target.closest('form') : null; if (f) c.refused.delete(f); } lookLater(c); });
-    c.watch.observe(this, { subtree: true, childList: true, attributes: true });
+    // A client that asks for tools has every document watched. Records of
+    // each change would hold all removed nodes until the script ends.
+    c.watch = watchTree(this, n => {
+      if (c.refusing && $.kind(n) === 1) { const f = $.closest(n, 'form'); if (f) c.refused.delete(f); }
+      lookLater(c);
+    }, () => c.refusing);
     if (!docInfo(this)) lookLater(c);
   }
   return m;

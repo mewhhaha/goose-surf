@@ -26,12 +26,13 @@ for (const [name, cls] of CLONED) CLONES[name] = [v => { const s = v[SHAPE]; ret
   }];
 const ERR_CTORS = { Error, EvalError, RangeError, ReferenceError, SyntaxError, TypeError, URIError };
 const MEDIA_DATA = $.symbol('media data');
+const FS_ENTRY = $.symbol('file system entry'); // a FileSystemHandle
 const mediaTypes = new Set(['AudioData', 'EncodedAudioChunk', 'EncodedVideoChunk', 'VideoFrame']);
 const clonesAs = v => (
   v[QUOTA_ERR] ? 'QuotaExceededError' : v[DOMEX] ? 'DOMException' :
   hasOwn(v, BLOB_BYTES) ? (hasOwn(v, FILE_META) ? 'File' : 'Blob') :
   v[SHAPE] ? v[GEOMETRY] : v[PIXELS] ? 'ImageData' : v[BITMAP] ? 'ImageBitmap' :
-  v[KEY] ? 'CryptoKey' : v[MEDIA_DATA] ? v[MEDIA_DATA].name :
+  v[KEY] ? 'CryptoKey' : v[FS_ENTRY] ? 'FileSystemHandle' : v[MEDIA_DATA] ? v[MEDIA_DATA].name :
   wasmIs(v, 'Module') ? 'WasmModule' : null
 );
 // Whether an interface of the platform made an object.

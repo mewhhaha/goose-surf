@@ -168,6 +168,70 @@ fn png_put(es: Es&, wide: Wide&, at: i64, r_: i64, g_: i64, b_: i64, a: i64, ove
     put_px(es, at, (r * a * 255 + (es.ipix[at] as i64) * below + all / 2) / all, (g * a * 255 + (es.ipix[at + 1] as i64) * below + all / 2) / all,
         (b * a * 255 + (es.ipix[at + 2] as i64) * below + all / 2) / all, (all + 127) / 255);
 }
+// Undo filter f on the row of `stride` bytes at es.idat[cur], given the
+// finished row above it at `prev` (-1: none, its bytes count as 0). An
+// unknown filter leaves the row alone. A row holds at least bpp bytes.
+fn png_unfilter(es: Es&, f: i64, cur: i64, prev: i64, stride: i64, bpp: i64) {
+    let line = es.idat[cur..cur + stride];
+    if f == 1 {
+        for i in bpp..stride { line[i] = ((line[i] as i64) + (line[i - bpp] as i64)) as! u8; }
+        return;
+    }
+    if prev < 0 {
+        // without a row above, up adds nothing and Paeth always picks the left byte
+        if f == 3 { for i in bpp..stride { line[i] = ((line[i] as i64) + (line[i - bpp] as i64) / 2) as! u8; } }
+        else if f == 4 { for i in bpp..stride { line[i] = ((line[i] as i64) + (line[i - bpp] as i64)) as! u8; } }
+        return;
+    }
+    let up = es.idat[prev..prev + stride];
+    if f == 2 {
+        for i in stride { line[i] = ((line[i] as i64) + (up[i] as i64)) as! u8; }
+    } else if f == 3 {
+        for i in bpp { line[i] = ((line[i] as i64) + (up[i] as i64) / 2) as! u8; }
+        for i in bpp..stride { line[i] = ((line[i] as i64) + ((line[i - bpp] as i64) + (up[i] as i64)) / 2) as! u8; }
+    } else if f == 4 {
+        // with nothing to the left, Paeth always picks the byte above
+        for i in bpp { line[i] = ((line[i] as i64) + (up[i] as i64)) as! u8; }
+        for i in bpp..stride {
+            // paeth() with its choices made by masks: which byte wins is
+            // close to random in photos, and a wrong guess costs more than the sums
+            let a = line[i - bpp] as i64; let b = up[i] as i64; let c = up[i - bpp] as i64;
+            let da = b - c; let db = a - c; let dc = da + db;
+            let pa = (da ^ (da >> 63)) - (da >> 63);
+            let pb = (db ^ (db >> 63)) - (db >> 63);
+            let pc = (dc ^ (dc >> 63)) - (dc >> 63);
+            let not_a = ((pb - pa) | (pc - pa)) >> 63; // -1 when b or c is nearer than a
+            let not_b = (pc - pb) >> 63;               // -1 when c is nearer than b
+            let near = b ^ ((b ^ c) & not_b);
+            line[i] = ((line[i] as i64) + (a ^ ((a ^ near) & not_a))) as! u8;
+        }
+    }
+}
+// Store a finished row of w 8-bit gray, RGB, gray+alpha or RGBA pixels at
+// es.ipix[to]: what put_px writes for each, without its per-pixel choices.
+fn png_store_row(es: Es&, kind: i64, cur: i64, to: i64, w: i64) {
+    let dst = es.ipix[to..to + w * 4];
+    if kind == 6 { dst.copy_from(es.idat[cur..cur + w * 4]); }
+    else if kind == 2 {
+        let src = es.idat[cur..cur + w * 3];
+        for x in w {
+            let d = x * 4; let q = x * 3;
+            dst[d] = src[q]; dst[d + 1] = src[q + 1]; dst[d + 2] = src[q + 2]; dst[d + 3] = 255;
+        }
+    } else if kind == 4 {
+        let src = es.idat[cur..cur + w * 2];
+        for x in w {
+            let d = x * 4; let v = src[x * 2];
+            dst[d] = v; dst[d + 1] = v; dst[d + 2] = v; dst[d + 3] = src[x * 2 + 1];
+        }
+    } else {
+        let src = es.idat[cur..cur + w];
+        for x in w {
+            let d = x * 4; let v = src[x];
+            dst[d] = v; dst[d + 1] = v; dst[d + 2] = v; dst[d + 3] = 255;
+        }
+    }
+}
 // Writes the pixels whose compressed data is in es.isrc into a picture of cw x ch, at fx, fy.
 fn png_pixels(es: Es&, look: PngLook&, w: i64, h: i64, out_: i64, orientation: i64, cw: i64, ch_: i64, fx: i64, fy: i64, over: bool) {
     let depth = look.depth; let kind = look.kind; let lace = look.lace; let ch = look.ch;
@@ -185,6 +249,9 @@ fn png_pixels(es: Es&, look: PngLook&, w: i64, h: i64, out_: i64, orientation: i
     let dx: i64[7] = [8, 8, 4, 4, 2, 2, 1]; let dy: i64[7] = [8, 8, 8, 4, 4, 2, 2];
     var passes: i64 = 1;
     if lace == 1 { passes = 7; }
+    // rows whose bytes are the pixels' own, in order: no palette, colour key,
+    // interlacing, turning, wide colours or blending
+    let direct = lace != 1 && depth == 8 && kind != 3 && tr < 0 && orientation == 1 && !wide.on && !over;
     for p in passes {
         var x0: i64 = 0; var y0: i64 = 0; var xs: i64 = 1; var ys: i64 = 1;
         if lace == 1 { x0 = sx[p]; y0 = sy[p]; xs = dx[p]; ys = dy[p]; }
@@ -197,13 +264,12 @@ fn png_pixels(es: Es&, look: PngLook&, w: i64, h: i64, out_: i64, orientation: i
             if row + 1 + stride > es.idat.len { return; }
             let f = es.idat[row] as i64;
             let cur = row + 1;
-            for i in stride {
-                var a: i64 = 0; var b: i64 = 0; var c: i64 = 0;
-                if i >= bpp { a = es.idat[cur + i - bpp] as i64; }
-                if prev >= 0 { b = es.idat[prev + i] as i64; if i >= bpp { c = es.idat[prev + i - bpp] as i64; } }
-                var v = es.idat[cur + i] as i64;
-                if f == 1 { v += a; } else if f == 2 { v += b; } else if f == 3 { v += (a + b) / 2; } else if f == 4 { v += paeth(a, b, c); }
-                es.idat[cur + i] = (v & 255) as! u8;
+            png_unfilter(es, f, cur, prev, stride, bpp);
+            if direct {
+                png_store_row(es, kind, cur, out_ + ((fy + y) * cw + fx) * 4, w);
+                prev = cur;
+                row = cur + stride;
+                continue;
             }
             for x in pw {
                 let to = out_ + oriented_pixel(orientation, fx + x0 + x * xs, fy + y0 + y * ys, cw, ch_) * 4;
