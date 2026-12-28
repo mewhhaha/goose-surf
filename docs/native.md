@@ -507,7 +507,14 @@ The [loading policy](loading-policy.md) applies to workers as well as pages.
 
 ## Local video
 
-The build looks for `openh264` via pkg-config. Set `KS_VIDEO=1` to
+**No current build can decode pictures.** The engine is written in Goose
+only, and it has no video decoder in Goose yet. So `canPlayType()` is empty
+for every kind of video, and media sources take only sound. The rest of this
+section describes how films play once `ks_video` in
+[ks_sandbox.goose](../src/ks_sandbox.goose) decodes them, as the C module did
+before `fbc78a15`.
+
+That build looked for `openh264` via pkg-config. Set `KS_VIDEO=1` to
 require the development files or `KS_VIDEO=0` to omit the module.
 The engine resolves `ks-modules/video.so` beside its executable at startup.
 With OpenH264 present, the build also checks for `vpx` and `aom` using
@@ -535,6 +542,16 @@ Conversion assumes limited-range BT.601 for
 Playback is silent. The media element does not implement audio
 decoding, streaming or visible caption layout.
 
+[Media sources](../src/web/5-z-media-source.js) let a page or a dedicated
+worker append a film in parts: fragmented MP4, WebM, MP3 and AAC, which
+[incremental readers](../src/web/3-m-stream.js) take apart. How parts join,
+replace each other and make gaps follows Chromium. A buffer holds up to
+150 MB with video and 12 MB with only sound. What was played goes first
+when it is full. [The player](../src/web/3-n-z-stream-player.js) waits where
+nothing is buffered. Only sizes and times are kept of sound.
+Pictures that a worker appends move to the page that plays them.
+
+
 [Sound files](../src/web/3-m-sound.js) only give their length: WAV, MP3,
 Ogg, FLAC, and WebM or MP4 without a video track. The clock, the events and the
 cues of an `<audio>` element follow it. This part needs no decoder and is
@@ -546,7 +563,7 @@ second window and no other device.
 
 `navigator.mediaCapabilities.decodingInfo()` checks file video against
 the same installed decoders, codec labels and axis limits. Audio playback,
-encrypted media, recording, Media Source and WebRTC remain unavailable.
+encrypted media, recording and WebRTC remain unavailable.
 Malformed configurations reject with `TypeError`. The smoothness indicator
 is a support estimate. It does not measure playback speed or power use.
 
@@ -596,6 +613,8 @@ cancel it before presentation. The callback reports the displayed
 sample's media timestamp and dimensions. `new VideoFrame(video)` copies
 the current origin-clean picture. The playback check seeks to the green
 frame at 15 seconds and verifies it through both `copyTo()` and canvas.
+`getVideoPlaybackQuality()` counts the pictures that were shown. Pictures
+that come too late are skipped before decoding and not counted.
 
 Raw [video frames](video-frame-checks.tsv) also work without the video
 module. They support planar YUV, NV12 and packed RGB data. Converting

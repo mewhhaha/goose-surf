@@ -40,19 +40,9 @@ const showOrder = shown => {
   place.forEach((d,i) => { order[d] = i; });
   return {times:place.map(d => shown[d]), order, place};
 };
-const videoMP4 = (bytes, picture = false, timingOnly = false) => {
-  const {file,boxes,box,u16,u32,check} = mediaBoxes(bytes);
-  const media = boxes(file,'mdat');
-  check(media.length && media.length <= 64);
-  const tracks = boxes(box(file,'moov'),'trak');
-  const trak = tracks.find(t => u32(box(box(t,'mdia'),'hdlr',12).at+8) === (picture ? 0x70696374 : 0x76696465));
-  check(trak);
-  const mdia = box(trak,'mdia');
-  const mdhd = box(mdia,'mdhd',20);
-  check(bytes[mdhd.at] === 0);
-  const scale = u32(mdhd.at+12);
-  const table = box(box(mdia,'minf'),'stbl');
-  check(scale);
+// What a track's pictures are made with, from its sample table. H.264 has
+// parameter sets apart from the pictures, and lengths before each part.
+const videoEntry = (bytes, {box,u16,u32,check}, table, timingOnly = false) => {
   const desc = box(table,'stsd',8);
   check(u32(desc.at+4) === 1);
   const name = String.fromCharCode(...bytes.subarray(desc.at+12,desc.at+16));
@@ -84,6 +74,57 @@ const videoMP4 = (bytes, picture = false, timingOnly = false) => {
       }
     }
   }
+  return {codec,w,h,prefix,headers};
+};
+// Whether an H.264 sample starts anew: its first picture data says so.
+const startsAnew = (bytes, at, end, prefix) => {
+  while (at+prefix < end) {
+    let n = 0;
+    for (let j = 0; j < prefix; j++) n = n*256 + bytes[at++];
+    const kind = bytes[at] & 31;
+    if (kind && kind <= 5) return kind === 5;
+    at += n;
+  }
+  return false;
+};
+// A sample as Annex B, with the parameter sets where the decoder starts,
+// including after a backward seek.
+const annexB = (bytes, at, end, prefix, headers) => {
+  const parts = headers.slice();
+  const check = valid => { if (!valid) throw new TypeError('Invalid or unsupported MP4'); };
+  while (at < end) {
+    check(parts.length < 4096 && at+prefix <= end);
+    let n = 0;
+    for (let j = 0; j < prefix; j++) n = n*256 + bytes[at++];
+    check(n && at+n <= end);
+    parts.push(bytes.subarray(at,at+n));
+    at += n;
+  }
+  const size = parts.reduce((n,p) => n+p.length+4,0);
+  check(size <= 4194304);
+  const data = new Uint8Array(size);
+  at = 0;
+  for (const part of parts) {
+    data[at+3] = 1;
+    data.set(part,at+4);
+    at += 4+part.length;
+  }
+  return data.buffer;
+};
+const videoMP4 = (bytes, picture = false, timingOnly = false) => {
+  const reader = mediaBoxes(bytes), {file,boxes,box,u32,check} = reader;
+  const media = boxes(file,'mdat');
+  check(media.length && media.length <= 64);
+  const tracks = boxes(box(file,'moov'),'trak');
+  const trak = tracks.find(t => u32(box(box(t,'mdia'),'hdlr',12).at+8) === (picture ? 0x70696374 : 0x76696465));
+  check(trak);
+  const mdia = box(trak,'mdia');
+  const mdhd = box(mdia,'mdhd',20);
+  check(bytes[mdhd.at] === 0);
+  const scale = u32(mdhd.at+12);
+  const table = box(box(mdia,'minf'),'stbl');
+  check(scale);
+  const {codec,w,h,prefix,headers} = videoEntry(bytes,reader,table,timingOnly);
 
   const MOST = 36000;
   const offsets = [], sizes = [], shown = [], keys = [];
@@ -95,17 +136,6 @@ const videoMP4 = (bytes, picture = false, timingOnly = false) => {
     sizes.push(size);
     shown.push(time);
     keys.push(key);
-  };
-  // Whether an H.264 sample starts anew: its first picture data says so.
-  const isFresh = i => {
-    for (let at = offsets[i], end = at+sizes[i]; at+prefix < end;) {
-      let n = 0;
-      for (let j = 0; j < prefix; j++) n = n*256 + bytes[at++];
-      const kind = bytes[at] & 31;
-      if (kind && kind <= 5) return kind === 5;
-      at += n;
-    }
-    return false;
   };
   const inside = (at,end) => check(media.some(b => b.at <= at && end <= b.end));
   const i32 = at => u32(at) | 0;
@@ -227,33 +257,10 @@ const videoMP4 = (bytes, picture = false, timingOnly = false) => {
   const {times,order,place} = showOrder(shown.map(t => (t-early)/scale));
   // Pictures that go on without the ones before are marked as well, but
   // decoding can't start at them.
-  if (codec === 3) for (let i = 1; i < keys.length; i++) if (keys[i]) keys[i] = isFresh(i);
+  if (codec === 3) for (let i = 1; i < keys.length; i++) if (keys[i]) keys[i] = startsAnew(bytes,offsets[i],offsets[i]+sizes[i],prefix);
 
-  // Convert the selected length-prefixed NAL units to Annex B. Supply
-  // parameter sets on every restart, including after a backward seek.
-  const packet = (i,restart) => {
-    if (codec !== 3) return bytes.slice(offsets[i],offsets[i]+sizes[i]).buffer;
-    const parts = restart ? headers.slice() : [];
-    let at = offsets[i], end = at + sizes[i];
-    while (at < end) {
-      check(parts.length < 4096 && at+prefix <= end);
-      let n = 0;
-      for (let j = 0; j < prefix; j++) n = n*256 + bytes[at++];
-      check(n && at+n <= end);
-      parts.push(bytes.subarray(at,at+n));
-      at += n;
-    }
-    const size = parts.reduce((n,p) => n+p.length+4,0);
-    check(size <= 4194304);
-    const data = new Uint8Array(size);
-    at = 0;
-    for (const part of parts) {
-      data[at+3] = 1;
-      data.set(part,at+4);
-      at += 4+part.length;
-    }
-    return data.buffer;
-  };
+  const packet = (i,restart) => codec !== 3 ? bytes.slice(offsets[i],offsets[i]+sizes[i]).buffer :
+    annexB(bytes,offsets[i],offsets[i]+sizes[i],prefix,restart ? headers : []);
   return {w,h,times,order,place,keys,duration:until || ticks/scale,packet,codec};
 };
 
@@ -399,7 +406,7 @@ const videoCanPlay = type => {
     if (!codecs) return mask & 6 ? 'maybe' : '';
     const name = codecs.trim();
     if ((name === 'vp8' || name === 'vp8.0') && (mask & 2)) return 'probably';
-    if ((name === 'vp9' || name === 'vp9.0') && (mask & 4)) return 'probably';
+    if ((name === 'vp9' || name === 'vp9.0' || /^vp09\.00\.\d{2}\.08$/.test(name)) && (mask & 4)) return 'probably';
     return '';
   }
   if (mime.essence !== 'video/mp4') return '';
