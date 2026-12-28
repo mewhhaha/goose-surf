@@ -972,6 +972,8 @@ struct FloatB { left: bool, letter: bool = false, x0: f64, x1: f64, y0: f64, y1:
 // Sheet geometry is shared by the break pass and the vector PDF writer.
 // top, w and h are in layout pixels. The paper and offsets use PDF points.
 struct PrintFrame {
+    // Inherited margin-box values before fitting the sheet to the paper.
+    current: i64 = 0x000000ff, hidden: bool = false, fs: f64 = 16.0,
     layers: CVal[5] = [CVal {}; 5],
     // All distances in output points. The canvas extends over the padding.
     inset_x: f64 = 0.0, inset_y: f64 = 0.0, background: i64 = 0,

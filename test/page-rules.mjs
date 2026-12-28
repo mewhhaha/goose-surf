@@ -101,7 +101,8 @@ async function check(browser, engine) {
     if (engine === 'goose' && passed !== cases.length) process.exitCode = 1;
   } finally { await browser.close(); }
 }
-const host = spawn(process.env.KS_HOST || 'out/ks-serve', ['--port', '0'], { stdio: ['ignore', 'pipe', 'inherit'] });
+const command = process.argv.includes('--node') ? [process.execPath, 'host/ks-serve.mjs'] : [process.env.KS_HOST || 'out/ks-serve'];
+const host = spawn(command[0], [...command.slice(1), '--port', '0'], { stdio: ['ignore', 'pipe', 'inherit'] });
 try {
   if (all) await new Promise((resolve, reject) => {
     server.once('error', reject);
