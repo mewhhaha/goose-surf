@@ -12637,8 +12637,8 @@ fn anchor_drop(es: Es&, st: i64) {
         es.cx_flow = -1;
     }
 }
-// In a canvas that lays out its content, what is directly in it is not
-// positioned, and what can be drawn alone is a group.
+// In a canvas that lays out its content, what is directly in it is a block
+// that isn't positioned, and what can be drawn alone is a group.
 fn drawable_style(es: Es&, n: i64, st: i64) {
     var up = flat_up(es, n);
     var direct = true;
@@ -12647,10 +12647,11 @@ fn drawable_style(es: Es&, n: i64, st: i64) {
         if es.nodes[up].kind == NK_ELEMENT && es.nodes[up].style >= 0 && s_kw(es, es.nodes[up].style, X_DISPLAY) != W_CONTENTS { direct = false; }
         up = flat_up(es, up);
     }
-    if up < 0 { return; }
+    if up < 0 { es.cvd_kid.remove(n); return; }
     let at = es.styles[st].values;
     if direct { for t in es.tops { if t == n { direct = false; } } }
-    if direct { es.cvals[at + X_POSITION] = cv_kw(W_STATIC); }
+    if direct { es.cvals[at + X_POSITION] = cv_kw(W_STATIC); style_blockify(es, st); es.cvd_kid.insert(n, true); }
+    else { es.cvd_kid.remove(n); }
     if attr_has(es, n, atom(es, "drawable")) { es.cvals[at + X_ISOLATION] = cv_kw(W_ISOLATE); }
 }
 fn style_fix(es: Es&, st: i64, n: i64) {

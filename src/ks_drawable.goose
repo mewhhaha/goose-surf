@@ -32,7 +32,15 @@ fn drawables_in(es: Es&, n: i64, owner: i64) {
     es.boxes[b].inl = true;
     build_children(es, n, b, q.st);
     let name = atom(es, "drawable");
-    box_fixup(es, b);
+    // Text that is directly in the canvas shows nowhere. What else is there
+    // has a layout of its own.
+    var c = es.boxes[b].first;
+    es.boxes[b].first = -1; es.boxes[b].last = -1;
+    while c >= 0 {
+        let next = es.boxes[c].next;
+        if es.boxes[c].node >= 0 && !es.boxes[c].anon && es.cvd_kid.contains(es.boxes[c].node as i64) { es.boxes[c].out = 0; es.boxes[c].inl = false; box_append(es, b, c); }
+        c = next;
+    }
     for i in from..es.boxes.len {
         let x = es.boxes[i];
         if x.anon || x.node < 0 || x.kind == BX_TEXT || es.nodes[x.node].box != i || es.nodes[x.node].kind != NK_ELEMENT || !attr_has(es, x.node, name) { continue; }
@@ -49,7 +57,15 @@ fn drawables_in(es: Es&, n: i64, owner: i64) {
     if iw > 0.0 && ih > 0.0 && cw > 0.0 && ch > 0.0 { area = object_area(es, q.st, cw, ch, iw, ih, true); }
     es.cvd.push(Drawn { canvas: n as i32, box: b as i32, owner: owner as i32, w: area.w, h: area.h });
     let at = es.cvd.len - 1;
-    lay(es, b, cw, ch, ch);
+    es.boxes[b].w = cw; es.boxes[b].h = ch;
+    c = es.boxes[b].first;
+    while c >= 0 {
+        box_edges(es, c, cw);
+        let w = fit_width(es, c, cw, max(0.0, cw - bx_ml(es, c) - bx_mr(es, c)));
+        lay(es, c, w, -1.0, ch);
+        es.boxes[c].x = 0.0; es.boxes[c].y = 0.0;
+        c = es.boxes[c].next;
+    }
     let was = es.cur_tf; let fixed = es.fcb; let fclip = es.fclip; let stx = es.stx; let sty = es.sty;
     let x = q.ax + lb_bl(es, q) + lb_pl(es, q); let y = q.ay + lb_bt(es, q) + lb_pt(es, q);
     let cut = clip_with(es, q.iclip, x, y, x + cw, y + ch);

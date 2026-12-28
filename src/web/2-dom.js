@@ -1993,6 +1993,7 @@ class HTMLElement extends Element {
       const ps = $.style(e, 'perspective'); if (ps && ps !== 'none') return true;
       const ct = $.style(e, 'contain'); if (ct && /\b(?:paint|layout|strict|content)\b/.test(ct)) return true;
       const wc = $.style(e, 'will-change'); if (wc && /\b(?:transform|filter|backdrop-filter|perspective)\b/.test(wc)) return true;
+      if ($.drawsContent() !== false && $.style(e, 'display') !== 'contents') { let p = flatUp(e); while (p && $.kind(p) === 1 && $.style(p, 'display') === 'contents') p = flatUp(p); if (p && isDrawing(p)) return true; }
       return getComputedStyle(e).transformStyle === 'preserve-3d';
     };
     const flatUp = n => {

@@ -59,6 +59,7 @@ fn style_flags(es: const Es&, st: i64) -> i64 {
     var fl = style_row_flags(es, st);
     if es.vts.len > 0 && st >= 0 && transition_root(es, es.styles[st].node as i64) { fl = fl | SF_POS; }
     if es.vt_types.count > 0 && st >= 0 && transition_scope(es, es.styles[st].node as i64) { fl = fl | SF_FIX_BLK; }
+    if es.cvd_kid.count > 0 && st >= 0 && es.cvd_kid.contains(es.styles[st].node as i64) { fl = fl | SF_FIX_BLK; }
     if st < 0 || !es.styles[st].deep { return fl; }
     let more = if transition_named(es, st) { fl | SF_EFFECTS } else { fl };
     return if str_eq_ascii(es, perspective_value(es, st), "none") { more } else { more | SF_FIX_BLK };
@@ -995,6 +996,14 @@ fn box_offset(es: Es&, b: i64, p: i64) -> f64, f64 {
     var x, y = offset_origin(es, b);
     var to: i64 = -1;
     if p >= 0 { to = es.nodes[p].box; }
+    if es.cvd.len > 0 {
+        // What is in a canvas has its places from the corner of that.
+        var up = b;
+        while up >= 0 && up != to {
+            if es.boxes[up].anon { for d in es.cvd { if d.box as i64 == up { x += es.boxes[d.owner].ax; y += es.boxes[d.owner].ay; } } }
+            up = es.boxes[up].parent;
+        }
+    }
     var c = b;
     while c >= 0 && c != to {
         let q = es.boxes[c];

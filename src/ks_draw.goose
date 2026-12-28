@@ -2893,6 +2893,14 @@ fn shadow_of(es: Es&, st: i64, t: VTok) -> f64, f64, f64, i64 {
     es.vt.resize(mark);
     return l[0], l[1], l[2], c;
 }
+// Does filter element f have a picture of another site, for a canvas? The
+// filter is left out then, but a <g> shows nothing, as in Chromium's tests.
+fn filter_private(es: Es&, f: i64) -> bool {
+    if !es.apart || es.foreign_at.count == 0 || svg_is(es, es.flt.n, "g") { return false; }
+    var e = es.nodes[f].first;
+    while e >= 0 { if es.foreign_at.contains(e) { return true; } e = es.nodes[e].next; }
+    return false;
+}
 // Applies a filter property to the w x h pixels being painted.
 recursive fn filter_layer(es: Es&, st: i64, prop: i64, w: i64, h: i64) {
     let v = sv(es, st, prop);
@@ -2907,7 +2915,7 @@ recursive fn filter_run(es: Es&, st: i64, list: i64, source: i64, w: i64, h: i64
     for i in mark..end {
         let t = es.vt[i];
         if t.t != VT_FUNC { continue; }
-        if str_eq_ascii(es, t.s, "url") { if es.flt.n >= 0 { let f = filter_ref(es, t, source); if f >= 0 && svg_is(es, f, "filter") { svg_filter(es, f, w, h); } } }
+        if str_eq_ascii(es, t.s, "url") { if es.flt.n >= 0 { let f = filter_ref(es, t, source); if f >= 0 && svg_is(es, f, "filter") && !filter_private(es, f) { svg_filter(es, f, w, h); } } }
         else if str_eq_ascii(es, t.s, "blur") { let d = filter_px(es, st, t) * es.p_s; if d > 0.0 { blur_layer(es, w, h, d); } }
         else if str_eq_ascii(es, t.s, "drop-shadow") { let x, y, d, c = shadow_of(es, st, t); if s_says_current(es, list) { es.flt.hot = true; } drop_layer(es, w, h, x * es.p_s, y * es.p_s, d * es.p_s, c); }
         else if str_eq_ascii(es, t.s, "opacity") { let a = max(0.0, min(1.0, filter_amount(es, t, 1.0))); for k in w * h { let o = es.la[es.la_at + k] as f64; es.la[es.la_at + k] = (o * a + 0.5) as! u8; } }

@@ -1798,7 +1798,8 @@ recursive fn svg_mask_layer(es: Es&, n: i64, st: i64, box: Rect, w: i64, h: i64,
             css_tokens(es, lo, hi);
             var picture = false;
             var missing = false;
-            if es.vt.len > mark { let t = es.vt[mark]; missing = t.t == VT_FUNC && str_eq_ascii(es, t.s, "url") && !url_is_local(es, t); picture = pic_of(es, t, false, -1, sv(es, st, X_MASK_IMAGE).source).k != 0; }
+            var outside = false; // of the canvas that n is in, whose page isn't told
+            if es.vt.len > mark { let t = es.vt[mark]; missing = t.t == VT_FUNC && str_eq_ascii(es, t.s, "url") && !url_is_local(es, t); outside = es.apart && t.t == VT_FUNC && !missing && svg_named(es, n, t.lo, t.hi, true) >= 0; picture = pic_of(es, t, false, -1, sv(es, st, X_MASK_IMAGE).source).k != 0; }
             es.vt.resize(mark);
             if picture {
                 var area = box;
@@ -1809,7 +1810,7 @@ recursive fn svg_mask_layer(es: Es&, n: i64, st: i64, box: Rect, w: i64, h: i64,
                 es.pm = matrix;
                 svg_picture_mask(es, st, k, area, w, h, base, op);
                 any = true;
-            } else if missing && count > 1 {
+            } else if missing && count > 1 || outside {
                 // A picture that isn't there is one with nothing in it.
                 for i in w * h { es.cv_cov[base + i] = mask_combine(0.0, es.cv_cov[base + i], op); }
                 any = true;

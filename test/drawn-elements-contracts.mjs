@@ -37,6 +37,17 @@ export const drawnElements = async ({ page }) => {
   assert(errors.every(Boolean), `other nodes are refused: ${errors}`);
 };
 
+// What is directly in the canvas is a block as wide as its contents, at the
+// corner of the canvas, and holds what is positioned in it.
+export const drawnElementSizes = async ({ page }) => {
+  await page.setContent(`${HEAD}<canvas id=c width=300 height=150 content=drawable style="font: 20px monospace">text<div id=a drawable style="position: absolute; left: 10px; width: auto"><i style="display: block; width: 50px; height: 10px"></i><b id=in style="position: absolute; right: 0; top: 0; width: 5px; height: 5px"></b></div><span id=s drawable style="float: right; height: 50%"><i style="display: inline-block; width: 30px"></i></span></canvas>`);
+  const got = await page.evaluate(() => {
+    const of = id => { const e = document.getElementById(id), g = getComputedStyle(e); return [e.offsetLeft, e.offsetTop, e.offsetWidth, e.offsetHeight, e.offsetParent.id, g.display, g.position].join(); };
+    return [of('a'), of('s'), of('in')];
+  });
+  assert.deepEqual(got, ['0,0,50,10,,block,static', '0,0,30,75,,block,static', '45,0,5,5,a,block,absolute']);
+};
+
 // A paint event comes when an element looks different, names it, and doesn't
 // come again when nothing changed.
 export const drawnElementEvents = async ({ page }) => {
@@ -92,15 +103,22 @@ export const drawnElementSecrets = async ({ page }) => {
   try {
     await page.goto(near + '/');
     const got = await page.evaluate(async ([far, near]) => {
+      const filter = (site, property) => `<svg width=0 height=0 style="position: absolute"><filter id=f><feImage href="${site}/a.svg"/></filter></svg><div style="width: 40px; height: 40px; ${property === 'filter' ? 'background: blue; ' : ''}${property}: url(#f)"></div>`;
       const kinds = {
         own: `<img src="${near}/a.svg">`, open: `<img crossorigin src="${far}/open.svg">`, ownFrame: `<iframe src="${near}/frame"></iframe>`,
         img: `<img src="${far}/a.svg">`, background: `<div style="width: 40px; height: 40px; background: url(${far}/a.svg)"></div>`,
         mask: `<div style="width: 40px; height: 40px; background: green; mask-image: url(${far}/a.svg)"></div>`,
         inSvg: `<svg width=40 height=40><image width=40 height=40 href="${far}/a.svg"/></svg>`, poster: `<video width=40 height=40 poster="${far}/a.svg"></video>`,
         frame: `<iframe src="${far}/frame"></iframe>`, inFrame: `<iframe srcdoc="<img src='${far}/a.svg'>"></iframe>`, object: `<object data="${far}/a.svg"></object>`,
+        imageSet: `<div style="width: 40px; height: 40px; background: image-set('${far}/a.svg' 1x)"></div>`, cover: `<div style="width: 40px; height: 40px; background: cross-fade(url(${far}/a.svg) 100%, url(${far}/a.svg))"></div>`,
+        ownFilter: filter(near, 'filter'), filter: filter(far, 'filter'), ownBackdrop: filter(near, 'backdrop-filter'), backdrop: filter(far, 'backdrop-filter'), canvas: '<canvas id=inner width=40 height=40></canvas>',
       }, out = {};
       for (const [name, html] of Object.entries(kinds)) {
         c.innerHTML = `<div drawable style="width: 100px; height: 100px">${html}</div>`;
+        if (name === 'canvas') {
+          const i = new Image(); i.src = far + '/a.svg'; await i.decode();
+          inner.getContext('2d').drawImage(i, 0, 0);
+        }
         await new Promise(r => setTimeout(r, 200));
         const wait = painted(); c.requestPaint(); await wait;
         x.reset(); x.drawElementImage(c.firstChild, 0, 0);
@@ -111,7 +129,7 @@ export const drawnElementSecrets = async ({ page }) => {
       }
       return out;
     }, [far, near]);
-    assert.deepEqual(got, { own: true, open: true, ownFrame: true, img: 0, background: 0, mask: 0, inSvg: 0, poster: 0, frame: 0, inFrame: 0, object: 0 });
+    assert.deepEqual(got, { own: true, open: true, ownFrame: true, img: 0, background: 0, mask: 0, inSvg: 0, poster: 0, frame: 0, inFrame: 0, object: 0, imageSet: 0, cover: 0, ownFilter: true, filter: 0, ownBackdrop: true, backdrop: 0, canvas: 0 });
   } finally { server.closeAllConnections(); server.close(); }
 };
 

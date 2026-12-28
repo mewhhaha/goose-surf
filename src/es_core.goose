@@ -2037,8 +2037,10 @@ root struct Es {
     // Elements drawn in canvases: whether there may be any, the canvases, which
     // one an element is of, its own transform (with the number of that in
     // es.tforms), where the page put it, and in what order they were drawn.
+    // cvd_kid has what is directly in such a canvas, each of which has a
+    // layout of its own.
     cvd_on: bool = false, cvd: Drawn[>..] = [], cvd_of: dictionary<i64, i64> = dictionary<i64, i64> {},
-    cvd_own: dictionary<i64, i64> = dictionary<i64, i64> {}, cvd_geo: f64[>..] = [],
+    cvd_own: dictionary<i64, i64> = dictionary<i64, i64> {}, cvd_kid: dictionary<i64, bool> = dictionary<i64, bool> {}, cvd_geo: f64[>..] = [],
     cvd_set: dictionary<i64, DrawnSet> = dictionary<i64, DrawnSet> {}, cvd_cut: dictionary<i64, Clip> = dictionary<i64, Clip> {}, cvd_drawn: DrawnTurn[>..] = [],
     // elements with pictures of other sites, which no canvas gets
     foreign: i64[>..] = [], foreign_at: dictionary<i64, i64> = dictionary<i64, i64> {},

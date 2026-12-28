@@ -3873,6 +3873,7 @@ fn is_bfc(es: const Es&, b: i64, inside: bool = false) -> bool {
     let st = es.boxes[b].st;
     let fl = layout_flags(es, st);
     if es.vt_types.count > 0 && transition_scope(es, node) { return true; }
+    if es.cvd_kid.count > 0 && node >= 0 && es.cvd_kid.contains(node as i64) { return true; }
     if es.cvd_on && node >= 0 && s_kw(es, st, X_ISOLATION) != W_AUTO && attr_has(es, node, es.a_drawable) { return true; }
     if (fl & LF_NON_BFC_STYLE) != 0 && !es.styles[st].cols { return false; }
     if vertical_context(es, b) || (fl & LF_NO_LINE_CLAMP) == 0 && line_clamp(es, st) != 0 { return true; }

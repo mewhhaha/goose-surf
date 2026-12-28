@@ -2124,7 +2124,7 @@ fn gc_dom(es: Es&) {
             if shot >= 0 { vt_forget(es, shot); }
         }
         if es.vt_caps.count > 0 { es.vt_caps.remove(i); }
-        if es.cvd_on { es.cvd_set.remove(i); es.cvd_cut.remove(i); es.cvd_of.remove(i); es.cvd_own.remove(i); }
+        if es.cvd_on { es.cvd_kid.remove(i); es.cvd_set.remove(i); es.cvd_cut.remove(i); es.cvd_of.remove(i); es.cvd_own.remove(i); }
         if es.vt_types.count > 0 { es.vt_types.remove(i); }
         if es.vt_sized.count > 0 { es.vt_sized.remove(i); }
         if es.cq_tried.count > 0 { es.cq_tried.remove(i); }
