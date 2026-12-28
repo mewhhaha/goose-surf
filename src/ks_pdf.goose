@@ -1,7 +1,9 @@
 // Page.printToPDF: the display list as vector pages. The Liberation fonts
-// share their metrics with the PDF base fonts, so none are embedded.
+// share their metrics with the PDF base fonts, so none are embedded. The
+// letters of other fonts that are used become Type 3 fonts.
 import ks_paint;
 import ks_page_margins;
+import dictionary;
 
 struct PdfPage { clip_sides: bool = false, clip_left: f64 = 0.0, width: f64 = 0.0, canvas: i64 = -1, x: f64, y: f64, k: f64, top: f64, bottom: f64 }
 
@@ -61,9 +63,179 @@ fn win_ansi(c: i64) -> i64 {
     if c == 0x2022 { return 0x95; } if c == 0x2013 { return 0x96; } if c == 0x2014 { return 0x97; } if c == 0x2026 { return 0x85; } if c == 0x20AC { return 0x80; }
     return 63;
 }
-// Downloaded faces have no entry in the PDF base font dictionary. Reuse
-// the screen shaper and draw their contours in page coordinates.
-fn pdf_outlines(es: Es&, o: u8[>..]&, g: const PdfPage&, st: i64, face: i64, lo: i64, n: i64, x: f64, y: f64) {
+// Downloaded faces have no entry in the PDF base font dictionary. Write
+// each letter's outline once, as a glyph of a Type 3 font. Readers fill it
+// like any other path, whichever way the face stores or varies its glyphs.
+struct PdfLetter { width: f64, start: i64, text: i64, end: i64, unit: i64 = -1, next: i64 = -1 }
+// Codes are one byte, so a face can need several fonts. The last code is
+// for a name without a glyph, see pdf_font_objects.
+const PDF_CODES: i64 = 255;
+struct PdfFont { id: i64, n: i64 = 0, letters: i64[256] = [0; 256] }
+// Advances rounded to pixels differ between sizes in proportion to the em.
+// Such a face has fonts of its own at each size. font: the one that takes
+// new letters, or -1 for a face that may not be embedded.
+struct PdfFace { face: i64, size: f64, font: i64 = -1 }
+const PDF_EM: f64 = 10000.0;
+
+// The license bits of the font file: no embedding at all, no subsets, or
+// bitmaps only. A file without them has no such limits.
+fn pdf_embeds(es: const Es&, face: i64) -> bool {
+    let f = es.faces[face];
+    let many = fu32(es, f.at) == 0x74746366;
+    for i in if many { min(fu32(es, f.at + 8), 4096) } else { 1 } {
+        let dir = if many { f.at + fu32(es, f.at + 12 + i * 4) } else { f.at };
+        var own = !many;
+        var bits: i64 = 0;
+        for k in fu16(es, dir + 4) {
+            let e = dir + 12 + k * 16;
+            let tag = fu32(es, e);
+            let off = f.at + fu32(es, e + 8);
+            if tag == 0x686d7478 && off == f.hmtx { own = true; }
+            if tag == 0x4f532f32 && fu32(es, e + 12) >= 10 { bits = fu16(es, off + 8); }
+        }
+        // Old files can have several of the usage bits. The most liberal counts.
+        if own { return (bits & 15) != 2 && (bits & 0x300) == 0; }
+    }
+    return true;
+}
+fn pdf_face(es: Es&, images: PdfImages&, face: i64, fs: f64) -> i64 {
+    let size = if es.faces[face].whole { fs } else { 0.0 };
+    let key = (face << 32) | floor(size * 64.0) as! i64;
+    let hit = images.face_at.get(key);
+    if hit { return hit; }
+    let at = images.faces.len;
+    images.faces.push(PdfFace { face: face, size: size });
+    if pdf_embeds(es, face) { images.faces[at].font = pdf_font_open(images); }
+    images.face_at.insert(key, at);
+    return at;
+}
+fn pdf_font_open(images: PdfImages&) -> i64 {
+    images.fonts.push(PdfFont { id: images.font_base + images.fonts.len });
+    return images.fonts.len - 1;
+}
+fn pdf_hex(o: u8[>..]&, v: i64, digits: i64) {
+    for i in digits { let d = (v >> ((digits - 1 - i) * 4)) & 15; o.push((if d < 10 { 48 + d } else { 55 + d }) as! u8); }
+}
+// The characters a glyph stands for, as UTF-16 in hexadecimal. Undo the
+// joined forms that shaping gave to Arabic letters.
+fn pdf_unicode(es: const Es&, o: u8[>..]&, lo: i64, n: i64) {
+    for i in lo..lo + n {
+        let c = es.ltext[i] as i64;
+        if (c >= 0xFB50 && c < 0xFE00) || (c >= 0xFE70 && c < 0xFEFF) {
+            var plain: u32[>..] = [];
+            norm_expand(plain, c, true);
+            norm_compose(plain);
+            for u in plain { pdf_hex(o, (u >> 8) as i64, 4); }
+        } else if c >= 0xD800 && c < 0xE000 && !(c < 0xDC00 && inside_pair(es, i, 1, lo + n - i) || c >= 0xDC00 && i > lo && inside_pair(es, lo, i - lo, n)) {
+            pdf_hex(o, 0xFFFD, 4);
+        } else { pdf_hex(o, c, 4); }
+    }
+}
+// The font and code of a glyph that stands for the text es.ltext[lo..lo+n].
+// The same glyph for other text has another code, so that both copy right.
+fn pdf_letter(es: Es&, images: PdfImages&, set: i64, shown: i64, glyph: i64, em: f64, lo: i64, n: i64) -> i64 {
+    let key = (set << 16) | glyph;
+    let unit = if n == 1 { es.ltext[lo] as i64 } else { -1 };
+    let start = images.shapes.len;
+    if unit < 0 { pdf_unicode(es, images.shapes, lo, n); }
+    var last: i64 = -1;
+    let first = images.letter_at.get(key);
+    if first {
+        last = first;
+        loop {
+            let x = images.letters[images.fonts[last >> 8].letters[last & 255]];
+            if x.unit == unit && (unit >= 0 || images.shapes[x.text..x.end] == images.shapes[start..]) { images.shapes.resize(start); return last; }
+            if x.next < 0 { break; }
+            last = x.next;
+        }
+    }
+    images.shapes.resize(start);
+    let k = PDF_EM / es.faces[shown].upem;
+    let mark = es.segs.len;
+    glyph_outline(es, shown, glyph, k, 0.0, if es.faces[shown].slant { k * 0.25 } else { 0.0 }, k, 0.0, 0.0, 0);
+    for i in mark..es.segs.len { let v = es.segs[i]; es.segs[i] = floor(v + 0.5); }
+    pdf_contours(es, images.shapes, mark);
+    let text = images.shapes.len;
+    pdf_unicode(es, images.shapes, lo, n);
+    if images.fonts[images.faces[set].font].n == PDF_CODES { images.faces[set].font = pdf_font_open(images); }
+    let font = images.faces[set].font;
+    let code = images.fonts[font].n;
+    images.fonts[font].letters[code] = images.letters.len;
+    images.fonts[font].n += 1;
+    // Some readers keep widths in whole thousandths of the em, and would
+    // drift along a line. pdf_show makes up for the rest.
+    images.letters.push(PdfLetter { width: floor(em * 1000.0 + 0.5) * PDF_EM / 1000.0, start: start, text: text, end: images.shapes.len, unit: unit });
+    let to = font * 256 + code;
+    if last >= 0 { images.letters[images.fonts[last >> 8].letters[last & 255]].next = to; }
+    else { images.letter_at.insert(key, to); }
+    return to;
+}
+fn pdf_contours(es: Es&, o: u8[>..]&, mark: i64) {
+    // Close each contour explicitly. Degenerate edges and
+    // duplicate endpoints can turn a straight pixel edge into
+    // an antialiased seam in a PDF reader.
+    var start = mark;
+    var j = mark;
+    while j < es.segs.len {
+        let x0 = es.segs[j]; let y0 = es.segs[j + 1];
+        let x1 = es.segs[j + 2]; let y1 = es.segs[j + 3];
+        if j == start || x0 != es.segs[j - 2] || y0 != es.segs[j - 1] {
+            start = j;
+            pdf_num(es, o, x0); pdf_num(es, o, y0); o.append("m\n");
+        }
+        if x0 != x1 || y0 != y1 {
+            if x1 == es.segs[start] && y1 == es.segs[start + 1] {
+                o.append("h\n");
+                start = j + 4;
+            } else { pdf_num(es, o, x1); pdf_num(es, o, y1); o.append("l\n"); }
+        }
+        j += 4;
+    }
+    if j > mark { o.append("f\n"); es.segs.resize(mark, 0.0); }
+}
+// A text object being written: its font, whether a line and a string are
+// open, and where the reader's pen is after what is written so far.
+struct PdfPen { open: bool = false, line: bool = false, word: bool = false, font: i64 = -1, size: f64, gap: f64, x: f64 = 0.0, y: f64 = 0.0 }
+fn pdf_pen_line(o: u8[>..]&, pen: PdfPen&) {
+    if pen.word { o.push(')'); }
+    if pen.line { o.append("] TJ\n"); }
+    pen.word = false; pen.line = false;
+}
+fn pdf_pen_close(o: u8[>..]&, pen: PdfPen&) {
+    pdf_pen_line(o, pen);
+    if pen.open { o.append("ET\n"); }
+    pen.open = false; pen.font = -1;
+}
+fn pdf_show(es: Es&, o: u8[>..]&, images: const PdfImages&, pen: PdfPen&, letter: i64, x: f64, y: f64) {
+    if pen.size <= 0.0 { return; }
+    if !pen.open { o.append("BT "); pdf_num(es, o, pen.gap); o.append("Tc\n"); pen.open = true; }
+    let font = letter >> 8;
+    if pen.font != font {
+        pdf_pen_line(o, pen);
+        o.append("/T"); push_int(o, images.fonts[font].id); o.push(' '); pdf_num(es, o, pen.size); o.append("Tf ");
+        pen.font = font;
+    }
+    if pen.line && y != pen.y { pdf_pen_line(o, pen); }
+    if !pen.line {
+        o.append("1 0 0 1 "); pdf_num(es, o, x); pdf_num(es, o, y); o.append("Tm [");
+        pen.x = floor(x * 100.0 + 0.5) / 100.0; pen.y = y;
+        pen.line = true;
+    }
+    if abs_f(x - pen.x) > 0.005 {
+        if pen.word { o.push(')'); pen.word = false; }
+        let by = floor((pen.x - x) * 100000.0 / pen.size + 0.5) / 100.0;
+        pdf_num(es, o, by);
+        pen.x -= by * pen.size / 1000.0;
+    }
+    if !pen.word { o.push('('); pen.word = true; }
+    let code = letter & 255;
+    if code == '(' || code == ')' || code == '\\' { o.push('\\'); }
+    // A bare CR in a string reads as LF.
+    if code == 13 { o.append("\\r"); } else { o.push(code as! u8); }
+    pen.x += images.letters[images.fonts[font].letters[code]].width * pen.size / PDF_EM + pen.gap;
+}
+// Reuse the screen shaper to place the letters in page coordinates.
+fn pdf_letters(es: Es&, o: u8[>..]&, images: PdfImages&, g: const PdfPage&, st: i64, face: i64, lo: i64, n: i64, x: f64, y: f64) {
     let fs = s_fs(es, st);
     let spacing = s_len(es, st, X_LETTER_SPACING, 0.0);
     var pen = x;
@@ -71,6 +243,14 @@ fn pdf_outlines(es: Es&, o: u8[>..]&, g: const PdfPage&, st: i64, face: i64, lo:
     var pf: i64 = -1;
     var spot = MarkSpot {};
     var i = lo;
+    var set: i64 = -1;
+    // A line over the edge of a sheet is drawn on both, but stands for text
+    // only on the one with its baseline. Copies would have it twice otherwise.
+    let here = y >= g.top && y < g.bottom;
+    let from = o.len;
+    if !here { o.append("/Span<</ActualText()>>BDC\n"); }
+    let start = o.len;
+    var out = PdfPen { size: floor(fs * g.k * 100.0 + 0.5) / 100.0, gap: floor(spacing * g.k * 100.0 + 0.5) / 100.0 };
     let mark = es.segs.len;
     while i < lo + n {
         let shown, glyph, used, cp = next_glyph(es, face, i, lo + n, spacing == 0.0);
@@ -78,36 +258,32 @@ fn pdf_outlines(es: Es&, o: u8[>..]&, g: const PdfPage&, st: i64, face: i64, lo:
         if pf == shown && prev >= 0 { pen += pair_px(es, shown, prev, glyph, fs); }
         if !is_unseen(cp) { pf = shown; prev = glyph; }
         let mark_x, mark_y = mark_shift(es, spot, shown, glyph, cp, pen, fs / es.faces[shown].upem);
+        let adv = adv_px(es, shown, glyph, cp, fs);
         if !is_unseen(cp) {
-            let k = fs * g.k / es.faces[shown].upem;
-            glyph_outline(es, shown, glyph, k, 0.0, if es.faces[shown].slant { k * 0.25 } else { 0.0 }, k,
-                g.x + (pen + mark_x) * g.k, g.y - (y - mark_y - g.top) * g.k, 0);
-            // Close each contour explicitly. Degenerate edges and
-            // duplicate endpoints can turn a straight pixel edge into
-            // an antialiased seam in a PDF reader.
-            var start = mark;
-            var j = mark;
-            while j < es.segs.len {
-                let x0 = es.segs[j]; let y0 = es.segs[j + 1];
-                let x1 = es.segs[j + 2]; let y1 = es.segs[j + 3];
-                if j == start || x0 != es.segs[j - 2] || y0 != es.segs[j - 1] {
-                    start = j;
-                    pdf_num(es, o, x0); pdf_num(es, o, y0); o.append("m\n");
-                }
-                if x0 != x1 || y0 != y1 {
-                    if x1 == es.segs[start] && y1 == es.segs[start + 1] {
-                        o.append("h\n");
-                        start = j + 4;
-                    } else { pdf_num(es, o, x1); pdf_num(es, o, y1); o.append("l\n"); }
-                }
-                j += 4;
+            if set < 0 || images.faces[set].face != shown { set = pdf_face(es, images, shown, fs); }
+            let left = g.x + (pen + mark_x) * g.k; let base = g.y - (y - mark_y - g.top) * g.k;
+            if images.faces[set].font >= 0 {
+                let letter = pdf_letter(es, images, set, shown, glyph, if fs > 0.0 { adv / fs } else { 0.0 }, i - used, used);
+                pdf_show(es, o, images, out, letter, left, base);
+            } else {
+                pdf_pen_close(o, out);
+                let k = fs * g.k / es.faces[shown].upem;
+                glyph_outline(es, shown, glyph, k, 0.0, if es.faces[shown].slant { k * 0.25 } else { 0.0 }, k, left, base, 0);
+                pdf_contours(es, o, mark);
             }
-            if j > mark { o.append("f\n"); es.segs.resize(mark, 0.0); }
         }
-        pen += adv_px(es, shown, glyph, cp, fs) + letter_gap(es, lo, i - used, i, lo + n, spacing);
+        else if (cp == 0x200C || cp == 0x200D) && set >= 0 && images.faces[set].font >= 0 {
+            // Joiners belong to the spelling of a word. No glyph has this number.
+            let letter = pdf_letter(es, images, set, images.faces[set].face, 0xFFFF, 0.0, i - used, used);
+            pdf_show(es, o, images, out, letter, g.x + pen * g.k, g.y - (y - g.top) * g.k);
+        }
+        pen += adv + letter_gap(es, lo, i - used, i, lo + n, spacing);
     }
+    pdf_pen_close(o, out);
+    if o.len == start { o.resize(from); }
+    else if !here { o.append("EMC\n"); }
 }
-fn pdf_text(es: Es&, o: u8[>..]&, g: const PdfPage&, st: i64, lo: i64, n: i64, x: f64, y: f64, c: i64, alpha: f64) {
+fn pdf_text(es: Es&, o: u8[>..]&, images: PdfImages&, g: const PdfPage&, st: i64, lo: i64, n: i64, x: f64, y: f64, c: i64, alpha: f64) {
     if n == 0 || (c & 255) == 0 { return; }
     let face = style_face(es, st);
     // An oversized line may put a glyph on two sheets. Its baseline
@@ -128,7 +304,7 @@ fn pdf_text(es: Es&, o: u8[>..]&, g: const PdfPage&, st: i64, lo: i64, n: i64, x
     } else if y < g.top || y >= g.bottom { return; }
     let saved = pdf_color(es, o, c, alpha, false);
     if face >= BUILTIN_FACES {
-        pdf_outlines(es, o, g, st, face, lo, n, x, y);
+        pdf_letters(es, o, images, g, st, face, lo, n, x, y);
         if saved { o.append("Q\n"); }
         if clip { o.append("Q\n"); }
         return;
@@ -145,7 +321,7 @@ fn pdf_text(es: Es&, o: u8[>..]&, g: const PdfPage&, st: i64, lo: i64, n: i64, x
             pdf_base_text(es, o, g, st, face, start, i - start, pen, y);
             pen += text_width(es, face, fs, spacing, start, i - start);
         }
-        pdf_outlines(es, o, g, st, face, i, 1, pen, y);
+        pdf_letters(es, o, images, g, st, face, i, 1, pen, y);
         pen += text_width(es, face, fs, spacing, i, 1);
         start = i + 1;
     }
@@ -183,11 +359,11 @@ fn pdf_base_text(es: Es&, o: u8[>..]&, g: const PdfPage&, st: i64, face: i64, lo
     }
     o.append(") Tj ET\n");
 }
-fn pdf_string(es: Es&, o: u8[>..]&, g: const PdfPage&, st: i64, s: i64, x: f64, y: f64, c: i64, alpha: f64) {
+fn pdf_string(es: Es&, o: u8[>..]&, images: PdfImages&, g: const PdfPage&, st: i64, s: i64, x: f64, y: f64, c: i64, alpha: f64) {
     let lo = es.ltext.len;
     let q = es.strs[s];
     for i in q.len { es.ltext.push(es.units[q.start + i]); }
-    pdf_text(es, o, g, st, lo, q.len, x, y, c, alpha);
+    pdf_text(es, o, images, g, st, lo, q.len, x, y, c, alpha);
     es.ltext.resize(lo);
 }
 // A zero-length dash with a round cap paints a circle. Distribute the
@@ -221,8 +397,64 @@ struct PdfChild { node: i64, index: i64 }
 root struct PdfImages {
     items: PdfImage[>..] = [], bytes: u8[>..] = [],
     children: PdfChild[>..] = [], offset: i64 = 0,
+    // Letters by font and code, their outlines and text, and which of
+    // them a face and glyph have (font * 256 + code).
+    fonts: PdfFont[>..] = [], letters: PdfLetter[>..] = [], shapes: u8[>..] = [],
+    faces: PdfFace[>..] = [], font_base: i64 = 0,
+    face_at: dictionary<i64, i64> = dictionary<i64, i64> {}, letter_at: dictionary<i64, i64> = dictionary<i64, i64> {},
 }
 
+// The resources of all pages, with the fonts they name. A map to Unicode
+// lets readers search and copy the text.
+fn pdf_font_objects(es: Es&, o: u8[>..]&, at: i64[>..]&, images: const PdfImages&) {
+    for font in images.fonts {
+        let id = at.len + 1;
+        pdf_obj(o, at);
+        // An empty box: readers must not clip to it. Poppler takes the size
+        // of Type 3 text from the width of "m", and would otherwise find
+        // another size, and so another line, for each font of a word.
+        o.append("<</Type/Font/Subtype/Type3/FontBBox[0 0 0 0]/FontMatrix[.0001 0 0 .0001 0 0]/Resources<<>>/FirstChar 0/LastChar ");
+        push_int(o, font.n);
+        o.append("/Widths[");
+        for i in font.n { pdf_num(es, o, images.letters[font.letters[i]].width); }
+        o.append("6000]/Encoding<</Differences[0");
+        for i in font.n { o.append("/g"); push_int(o, i); }
+        o.append("/m]>>/CharProcs<<");
+        for i in font.n { o.append("/g"); push_int(o, i); o.push(' '); push_int(o, id + 2 + i); o.append(" 0 R"); }
+        o.append(">>/ToUnicode "); push_int(o, id + 1); o.append(" 0 R>>\nendobj\n");
+        var c: u8[>..] = [];
+        c.append("/CIDInit/ProcSet findresource begin\n12 dict begin\nbegincmap\n/CMapName/T");
+        push_int(c, font.id);
+        c.append(" def\n/CMapType 2 def\n1 begincodespacerange\n<00><FF>\nendcodespacerange\n");
+        for i in font.n {
+            if i % 100 == 0 { push_int(c, min(100, font.n - i)); c.append(" beginbfchar\n"); }
+            let x = images.letters[font.letters[i]];
+            c.push('<'); pdf_hex(c, i, 2); c.append("><"); c.append(images.shapes[x.text..x.end]); c.append(">\n");
+            if i % 100 == 99 || i == font.n - 1 { c.append("endbfchar\n"); }
+        }
+        c.append("endcmap\nCMapName currentdict/CMap defineresource pop\nend\nend");
+        pdf_stream(es, o, at, c[..]);
+        for i in font.n {
+            let x = images.letters[font.letters[i]];
+            c.clear();
+            pdf_num(es, c, x.width);
+            // Without ink, as for a bitmap emoji, a glyph needs a box for
+            // some readers to select its text. No other gets one, because
+            // readers may then cache its picture and move it by whole pixels.
+            if x.start == x.text { c.append("0 0 0 "); pdf_num(es, c, x.width); c.append("8000 d1"); }
+            else { c.append("0 d0\n"); c.append(images.shapes[x.start..x.text]); }
+            pdf_stream(es, o, at, c[..]);
+        }
+    }
+}
+fn pdf_stream(es: Es&, o: u8[>..]&, at: i64[>..]&, data: const u8[:]) {
+    es.zin.clear();
+    es.zin.append(data);
+    zlib(es);
+    pdf_obj(o, at);
+    o.append("<</Filter/FlateDecode/Length "); push_int(o, es.zout.len); o.append(">>\nstream\n");
+    o.append(es.zout[..]); o.append("\nendstream\nendobj\n");
+}
 fn pdf_image_objects(o: u8[>..]&, at: i64[>..]&, images: const PdfImages&) {
     pdf_obj(o, at);
     o.append("<<");
@@ -416,11 +648,11 @@ recursive fn pdf_item(es: Es&, o: u8[>..]&, images: PdfImages&, g: const PdfPage
             pdf_num(es, o, g.y - (y - g.top + (if up { f.h } else { 0.0 })) * g.k);
             o.append("cm\n");
             let run = PdfPage { x: 0.0, y: 0.0, top: 0.0, bottom: 1.0, k: g.k };
-            pdf_text(es, o, run, q.st, f.s, f.n, 0.0, 0.0, text_ink(es, q.st), lb_alpha(es, q));
+            pdf_text(es, o, images, run, q.st, f.s, f.n, 0.0, 0.0, text_ink(es, q.st), lb_alpha(es, q));
             o.append("Q\n");
             return;
         }
-        pdf_text(es, o, g, q.st, f.s, f.n, text_ink_x(es, f, q.st, q.ax + f.x), q.ay + f.base, text_ink(es, q.st), lb_alpha(es, q));
+        pdf_text(es, o, images, g, q.st, f.s, f.n, text_ink_x(es, f, q.st, q.ax + f.x), q.ay + f.base, text_ink(es, q.st), lb_alpha(es, q));
         // underlines of links
         if (sv(es, q.st, X_TEXT_DECORATION_LINE).a as! i64) % 2 == 1 { let y = q.ay + f.base + s_fs(es, q.st) * 0.11; pdf_rect(es, o, g, q.ax + f.x, y, q.ax + f.x + f.w, y + 1.0, s_color_own(es, q.st), lb_alpha(es, q)); }
         return;
@@ -439,7 +671,7 @@ recursive fn pdf_item(es: Es&, o: u8[>..]&, images: PdfImages&, g: const PdfPage
     if q.kind == BX_REPL && q.ctl == CT_MARK && !is_hidden(es, q.st) {
         let u0 = es.units.len;
         es.units.push(0x2022 as u16);
-        pdf_string(es, o, g, q.st, str_from_tail(es, u0), q.ax, q.ay + q.h, s_color_own(es, q.st), lb_alpha(es, q));
+        pdf_string(es, o, images, g, q.st, str_from_tail(es, u0), q.ax, q.ay + q.h, s_color_own(es, q.st), lb_alpha(es, q));
         return;
     }
     if q.anon || is_hidden(es, q.st) { return; }
@@ -493,7 +725,7 @@ recursive fn pdf_item(es: Es&, o: u8[>..]&, images: PdfImages&, g: const PdfPage
         if q.ctl == CT_TEXT && !input_type_is(es, q.node, "password") { s = control_value(es, q.node); }
         else if q.ctl == CT_BUTTON { s = button_label(es, q.node); }
         else if q.ctl == CT_SELECT { let op = select_shown(es, q.node); if op >= 0 { s = option_text(es, op); } }
-        if s >= 0 { pdf_string(es, o, g, q.st, s, x, q.ay + lb_b0(es, q), s_color_own(es, q.st), lb_alpha(es, q)); }
+        if s >= 0 { pdf_string(es, o, images, g, q.st, s, x, q.ay + lb_b0(es, q), s_color_own(es, q.st), lb_alpha(es, q)); }
     }
     if lb_marker(es, q) >= 0 && lb_mkind(es, q) != MARK_IMAGE {
         var base = lb_b0(es, q);
@@ -505,7 +737,7 @@ recursive fn pdf_item(es: Es&, o: u8[>..]&, images: PdfImages&, g: const PdfPage
         let w = text_advance(es, q.st, s);
         var off = 0.0;
         if lb_mkind(es, q) > 0 { off = fs * 0.45; }
-        pdf_string(es, o, g, q.st, s, q.ax - w - off, q.ay + base, s_color_own(es, q.st), lb_alpha(es, q));
+        pdf_string(es, o, images, g, q.st, s, q.ax - w - off, q.ay + base, s_color_own(es, q.st), lb_alpha(es, q));
     }
 }
 // Map the page clip back to source coordinates. Repeated groups are
@@ -1148,13 +1380,8 @@ fn pdf_document(es: Es&, id: i64, pages: i64, images: PdfImages&, bg: bool) {
     o.append("/Kids[");
     for i in pages { push_int(o, 4 + i * 2); o.append(" 0 R "); }
     o.append("]>>\nendobj\n");
-    pdf_obj(o, at);
-    o.append("<</Font<<");
-    for i in 12 { o.append("/F"); push_int(o, i + 1); o.append("<</Type/Font/Subtype/Type1/Encoding/WinAnsiEncoding/BaseFont/"); pdf_font(o, i); o.append(">>"); }
-    o.append(">>/ExtGState ");
-    push_int(o, 4 + 2 * pages);
-    o.append(" 0 R/XObject "); push_int(o, 5 + 2 * pages);
-    o.append(" 0 R>>\nendobj\n");
+    // The resources name the fonts of all pages, so they are written last.
+    at.push(0);
     let canvas = if bg && es.root_box >= 0 { canvas_source(es) } else { -1 };
     var margins = PdfMargins {};
     pdf_margin_rules(es, margins);
@@ -1184,15 +1411,10 @@ fn pdf_document(es: Es&, id: i64, pages: i64, images: PdfImages&, bg: bool) {
         pdf_contents(es, c, images, page, canvas, bg, strip_width, strip_x);
         if generated {
             c.append("Q\n");
-            pdf_margin_paint(es, c, page, boxes, bg);
+            pdf_margin_paint(es, c, images, page, boxes, bg);
         }
         strip_x += page.w;
-        pdf_obj(o, at);
-        o.append("<</Length ");
-        push_int(o, c.len);
-        o.append(">>\nstream\n");
-        o.append(c[..]);
-        o.append("\nendstream\nendobj\n");
+        pdf_stream(es, o, at, c[..]);
     }
     pdf_obj(o, at);
     o.append("<<");
@@ -1205,6 +1427,17 @@ fn pdf_document(es: Es&, id: i64, pages: i64, images: PdfImages&, bg: bool) {
     }
     o.append(">>\nendobj\n");
     pdf_image_objects(o, at, images);
+    let fonts = at.len;
+    pdf_font_objects(es, o, at, images);
+    at[2] = o.len;
+    o.append("3 0 obj\n<</Font<<");
+    for i in 12 { o.append("/F"); push_int(o, i + 1); o.append("<</Type/Font/Subtype/Type1/Encoding/WinAnsiEncoding/BaseFont/"); pdf_font(o, i); o.append(">>"); }
+    var next = fonts + 1;
+    for font in images.fonts { o.append("/T"); push_int(o, font.id); o.push(' '); push_int(o, next); o.append(" 0 R"); next += 2 + font.n; }
+    o.append(">>/ExtGState ");
+    push_int(o, 4 + 2 * pages);
+    o.append(" 0 R/XObject "); push_int(o, 5 + 2 * pages);
+    o.append(" 0 R>>\nendobj\n");
     let xref = o.len;
     o.append("xref\n0 ");
     push_int(o, at.len + 1);
@@ -1285,8 +1518,20 @@ fn pdf_export(es: Es&, id: i64, images: PdfImages&, bg: bool) {
     }
     out(es, "{\"form\":true,\"w\":"); out_num(es, page.w); out(es, ",\"h\":"); out_num(es, page.h);
     out(es, ",\"data\":\""); out_base64(es, c[..]);
-    out(es, "\"}],\"alpha\":[");
+    out(es, "\",\"letters\":[");
     var comma = false;
+    for font in images.fonts {
+        for i in font.n {
+            let x = images.letters[font.letters[i]];
+            if comma { out(es, ","); }
+            comma = true;
+            out(es, "{\"font\":"); out_int(es, font.id); out(es, ",\"width\":"); out_num(es, x.width);
+            out(es, ",\"shape\":\""); out_base64(es, images.shapes[x.start..x.text]);
+            out(es, "\",\"text\":\""); out_base64(es, images.shapes[x.text..x.end]); out(es, "\"}");
+        }
+    }
+    out(es, "]}],\"alpha\":[");
+    comma = false;
     for i in 256 {
         if !es.pdf_alpha[i] { continue; }
         if comma { out(es, ","); }
@@ -1296,8 +1541,33 @@ fn pdf_export(es: Es&, id: i64, images: PdfImages&, bg: bool) {
     reply_close(es);
 }
 
+// The letters of a font follow each other in the order of their codes.
+recursive fn pdf_import_letters(es: Es&, list: Val, images: PdfImages&) {
+    if list.k != VK_OBJ { return; }
+    for i in es.objs[list.r].el_len {
+        let v = el_get(es, list.r, i);
+        let id = param_num(es, v, "font", 0.0) as! i64;
+        let shape = param_str(es, v, "shape"); let text = param_str(es, v, "text");
+        var font = images.fonts.len - 1;
+        if font < 0 || images.fonts[font].id != id { font += 1; images.fonts.push(PdfFont { id: id }); }
+        let code = images.fonts[font].n;
+        if code == PDF_CODES { continue; }
+        let start = images.shapes.len;
+        es.isrc.clear();
+        if shape >= 0 { image_base64(es, shape); }
+        let mid = start + es.isrc.len;
+        if text >= 0 { image_base64(es, text); }
+        images.shapes.append(es.isrc[..]);
+        es.isrc.clear();
+        images.fonts[font].letters[code] = images.letters.len;
+        images.fonts[font].n = code + 1;
+        images.letters.push(PdfLetter { width: param_num(es, v, "width", 0.0), start: start, text: mid, end: images.shapes.len });
+    }
+}
+
 recursive fn pdf_import(es: Es&, job: Val, images: PdfImages&) {
     images.offset = param_num(es, job, "offset", 0.0) as! i64;
+    images.font_base = images.offset << 16;
     let states = param(es, job, "alpha");
     if states.k == VK_OBJ {
         for i in es.objs[states.r].el_len {
@@ -1319,7 +1589,10 @@ recursive fn pdf_import(es: Es&, job: Val, images: PdfImages&) {
         es.isrc.clear();
         images.items.push(PdfImage { w: r0(param_num(es, v, "w", 0.0)) as! i64, h: r0(param_num(es, v, "h", 0.0)) as! i64,
             start: start, alpha: alpha, end: images.bytes.len, form: param_true(es, v, "form") });
+        pdf_import_letters(es, param(es, v, "letters"), images);
     }
+    // Every frame's form is an asset, so no two frames number fonts alike.
+    images.font_base = images.items.len << 16;
 }
 
 recursive fn cdp_pdf(es: Es&, id: i64, p: Val, job: Val) {
