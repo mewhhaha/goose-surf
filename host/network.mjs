@@ -1845,6 +1845,13 @@ export class PageNetwork {
         let bytes = response.bytes;
         const cleanHeaders = response._entry ? response.headers : response.headers.filter(([k]) => !/^set-cookie/i.test(k));
         const last = { status: response.status, statusText: response.statusText, headers: cleanHeaders, url: hop, bytes, type: meta ? meta.contentType : get('content-type'), mime, disposition: meta ? meta.disposition : get('content-disposition'), redirected: hop !== url, crossed, cors: script && tainted && mode !== 'no-cors', opaque: script && tainted && mode === 'no-cors', muted: kind === 'script' && tainted && mode === 'no-cors' };
+        // A sandboxed frame cannot instantiate a PDF viewer. Check the
+        // incoming frame flags even on its first load, before any download.
+        if (kind === 'document' && frame.parent && frame.flags && mime === 'application/pdf' &&
+            !/^attachment/i.test(last.disposition)) {
+          await response.stream?.body?.cancel();
+          return { ...fail('net::ERR_BLOCKED_BY_RESPONSE'), sandboxedPDF:true };
+        }
         // Once the response is a download, enforce the active sandbox
         // before consuming any of the attachment body or caching it.
         if (kind === 'document' && !displayable(last) && !frame.allows('downloads')) {

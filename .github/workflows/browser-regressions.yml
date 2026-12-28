@@ -1917,6 +1917,8 @@ jobs:
           CHROMIUM: /opt/goose-surf-ci-chromium/chrome-headless-shell
         run: |
           timeout 180s node test/playwright-frames.mjs
+          timeout 60s node test/iframe-policy.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/iframe-policy.mjs
           timeout 60s node test/responsive-frames.mjs
           KS_HOST=out/ks-serve timeout 60s node test/responsive-frames.mjs
           timeout 60s node test/many-frames.mjs
