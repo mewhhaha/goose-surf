@@ -1,4 +1,5 @@
-// What a canvas skips must not show: work outside a clip.
+// What a canvas skips must not show: work outside a clip, and the general path for
+// images that need no scaling.
 // KS_HOST names a native host; without it the Node host runs.
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
@@ -65,6 +66,19 @@ const checks = {
     x.beginPath(); x.clip(); x.fillRect(0, 0, 9, 9); x.globalCompositeOperation = 'copy'; x.fillRect(0, 0, 9, 9);
     return differs(x, y);
   },
+  // With a clip around everything the general path draws.
+  images() {
+    for (let round = 0; round < 300; round++) {
+      const x = noisy(any(1, 40), any(1, 40)), y = copyOf(x), image = noisy(any(1, 40), any(1, 40)).canvas;
+      const itself = any(0, 3) === 0, w = any(1, 30), h = any(1, 30), args = pick([[any(-45, 45), any(-45, 45)], [any(-9, 30), any(-9, 30), w, h, any(-20, 30), any(-20, 30), w, h]]);
+      const op = pick(['source-over', 'source-over', 'copy']), alpha = pick([1, 1, .5, .003, 0]), smooth = any(0, 1) === 1, move = [any(-3, 3), any(-3, 3)];
+      y.rect(-9, -9, 99, 99); y.clip();
+      for (const c of [x, y]) { c.globalCompositeOperation = op; c.globalAlpha = alpha; c.imageSmoothingEnabled = smooth; c.translate(...move); c.drawImage(itself ? c.canvas : image, ...args); }
+      const found = differs(x, y);
+      if (found) return `round ${round}, ${op}, alpha ${alpha}, ${args}: ${found}`;
+    }
+    return null;
+  },
   // Each is far more than twice as fast as what it is compared with, and was not.
   clipTime() {
     const x = noisy(600, 400), draw = () => x.fillRect(.5, .5, 590, 390);
@@ -72,6 +86,10 @@ const checks = {
     const quick = fastest(draw);
     x.restore(); x.rect(0, 0, 1, 1); x.rect(599, 399, 1, 1); x.clip();
     return [quick, fastest(draw)];
+  },
+  imageTime() {
+    const x = noisy(600, 400), image = noisy(600, 400).canvas;
+    return [fastest(() => x.drawImage(image, 0, 0)), fastest(() => x.drawImage(image, .5, .5))];
   },
 };
 

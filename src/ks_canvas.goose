@@ -414,6 +414,97 @@ fn cv_clip_box(es: const Es&, from: i64, n: i64, l: i64, t: i64, r: i64, b: i64)
     if bx < ax { return l, t, l, t; }
     return max(l, (floor(ax) as! i64) - 1), max(t, (floor(ay) as! i64) - 1), min(r, (floor(bx) as! i64) + 2), min(b, (floor(by) as! i64) + 2);
 }
+// Are the segments a rectangle of whole pixels? With its sides, which can lie
+// outside the canvas.
+fn cv_whole_rect(es: const Es&) -> bool, i64, i64, i64, i64 {
+    if es.segs.len != 16 { return false, 0, 0, 0, 0; }
+    let s = es.segs[0..16];
+    let closed = s[2] == s[4] && s[3] == s[5] && s[6] == s[8] && s[7] == s[9] &&
+                 s[10] == s[12] && s[11] == s[13] && s[14] == s[0] && s[15] == s[1];
+    let rect_hv = (s[1] == s[3] && s[0] != s[2] && s[4] == s[6] && s[5] != s[7] &&
+                   s[9] == s[11] && s[8] != s[10] && s[12] == s[14] && s[13] != s[15]) ||
+                  (s[0] == s[2] && s[1] != s[3] && s[5] == s[7] && s[4] != s[6] &&
+                   s[8] == s[10] && s[9] != s[11] && s[13] == s[15] && s[12] != s[14]);
+    if !closed || !rect_hv { return false, 0, 0, 0, 0; }
+    let x0 = min(s[0], s[8]); let x1 = max(s[0], s[8]);
+    let y0 = min(s[1], s[9]); let y1 = max(s[1], s[9]);
+    let whole = x1 > x0 && y1 > y0 &&
+                x0 == floor(x0) && x1 == floor(x1) && y0 == floor(y0) && y1 == floor(y1) &&
+                abs_f(x0) < 1.0e8 && abs_f(x1) < 1.0e8 && abs_f(y0) < 1.0e8 && abs_f(y1) < 1.0e8;
+    if !whole { return false, 0, 0, 0, 0; }
+    return true, x0 as! i64, y0 as! i64, x1 as! i64, y1 as! i64;
+}
+// Draws an image whose pixels fall on those of the canvas, without shadow or
+// clip, over what is there or (op 9) in place of it. The path is in es.segs, the
+// paint at Es.cv_num[q]. False when it is something else, and nothing is done.
+fn cv_draw_pixels(es: Es&, img: i64, q: i64, op: i64, alpha: f64) -> bool {
+    let o = q + 10;
+    if es.cv_num[q + 4] != 1.0 || es.cv_num[q + 5] != 0.0 || es.cv_num[q + 6] != 0.0 || es.cv_num[q + 7] != 1.0 || es.cv_num[o + 8] == 0.0 { return false; }
+    let mx = es.cv_num[q + 8]; let my = es.cv_num[q + 9];
+    if mx != floor(mx) || my != floor(my) || abs_f(mx) >= 1.0e8 || abs_f(my) >= 1.0e8 { return false; }
+    let whole, rx0, ry0, rx1, ry1 = cv_whole_rect(es);
+    let from = es.cv_num[o] as! i64;
+    if !whole || from == img { return false; }
+    let m = es.imgs[img]; let f = es.imgs[from];
+    // the part on the canvas, which can be empty
+    let x0 = max(0, min(m.w, rx0)); let y0 = max(0, min(m.h, ry0));
+    let x1 = max(x0, min(m.w, rx1)); let y1 = max(y0, min(m.h, ry1));
+    // from the image's pixel to the canvas's
+    let dx = mx as! i64; let dy = my as! i64;
+    let px = es.cv_num[o + 4]; let py = es.cv_num[o + 5];
+    let any = x1 > x0 && y1 > y0;
+    if any && (x0 + dx < max(0, px as! i64) || y0 + dy < max(0, py as! i64) ||
+       x1 + dx > min(f.w, (px + es.cv_num[o + 6]) as! i64) || y1 + dy > min(f.h, (py + es.cv_num[o + 7]) as! i64)) { return false; }
+    let place = op == 9;
+    if place {
+        bitmap_written(es, img, 0, m.h);
+        for y in m.h {
+            let row = m.at + y * m.w * 4;
+            if y < y0 || y >= y1 { es.ipix[row..row + m.w * 4].fill(0); continue; }
+            es.ipix[row..row + x0 * 4].fill(0);
+            es.ipix[row + x1 * 4..row + m.w * 4].fill(0);
+        }
+    } else if any { bitmap_written(es, img, y0, y1); }
+    if !any { return true; }
+    let n = (x1 - x0) * 4;
+    for y in y0..y1 {
+        let to = m.at + (y * m.w + x0) * 4;
+        let at = f.at + ((y + dy) * f.w + x0 + dx) * 4;
+        let dst = es.ipix[to..to + n];
+        let src = es.ipix[at..at + n];
+        var i: i64 = 0;
+        while i < n {
+            let a8 = src[i + 3];
+            if alpha == 1.0 && a8 == 255 {
+                let start = i;
+                while i < n && src[i + 3] == 255 { i += 4; }
+                dst[start..i].copy_from(src[start..i]);
+                continue;
+            }
+            if a8 == 0 {
+                if place || dst[i + 3] == 0 { dst[i] = 0; dst[i + 1] = 0; dst[i + 2] = 0; dst[i + 3] = 0; }
+                i += 4;
+                continue;
+            }
+            // as cv_mix does it, to the last bit
+            let k = (a8 as f64) / 255.0;
+            let a = k * alpha;
+            let da = (dst[i + 3] as f64) / 255.0;
+            let fb = if place { 0.0 } else { 1.0 - a };
+            let na = min(1.0, a + da * fb);
+            if na < 0.001 { dst[i] = 0; dst[i + 1] = 0; dst[i + 2] = 0; dst[i + 3] = 0; }
+            else {
+                const for <C> in [0, 1, 2] {
+                    let v = k * (src[i + C] as f64) / 255.0 * alpha + (dst[i + C] as f64) / 255.0 * da * fb;
+                    dst[i + C] = clamp8(min(na, v) / na * 255.0) as! u8;
+                }
+                dst[i + 3] = clamp8(na * 255.0) as! u8;
+            }
+            i += 4;
+        }
+    }
+    return true;
+}
 // draw(image, path, paint, stops, clips, shadow): fills a path. clips: one
 // list for each, [rule, path...]. shadow: [x, y, blur, r, g, b, a] or none.
 fn bitmap_written(es: Es&, img: i64, first: i64, end: i64) {
@@ -469,112 +560,102 @@ fn cv_draw(es: Es&, img: i64, path: Val, paint: Val, stop_list: Val, clips: Val,
     // Fast path for integer axis-aligned solid fillRect / clearRect without shadow or active clip.
     let no_clip = clips.k != VK_OBJ || es.objs[clips.r].el_len == 0;
     if hdr < 0 && hn == 0 && no_clip && qn >= 14 && (es.cv_num[q] as! i64) == CV_SOLID &&
-       (op == 0 || (op == 6 && alpha == 1.0 && es.cv_num[q + 13] == 1.0)) && es.segs.len == 16 {
-        let s = es.segs[0..16];
-        let closed = s[2] == s[4] && s[3] == s[5] && s[6] == s[8] && s[7] == s[9] &&
-                     s[10] == s[12] && s[11] == s[13] && s[14] == s[0] && s[15] == s[1];
-        let rect_hv = (s[1] == s[3] && s[0] != s[2] && s[4] == s[6] && s[5] != s[7] &&
-                       s[9] == s[11] && s[8] != s[10] && s[12] == s[14] && s[13] != s[15]) ||
-                      (s[0] == s[2] && s[1] != s[3] && s[5] == s[7] && s[4] != s[6] &&
-                       s[8] == s[10] && s[9] != s[11] && s[13] == s[15] && s[12] != s[14]);
-        if closed && rect_hv {
-            let rx0 = min(s[0], s[8]); let rx1 = max(s[0], s[8]);
-            let ry0 = min(s[1], s[9]); let ry1 = max(s[1], s[9]);
-            if rx1 > rx0 && ry1 > ry0 &&
-               rx0 == floor(rx0) && rx1 == floor(rx1) && ry0 == floor(ry0) && ry1 == floor(ry1) &&
-               abs_f(rx0) < 1.0e8 && abs_f(rx1) < 1.0e8 && abs_f(ry0) < 1.0e8 && abs_f(ry1) < 1.0e8 {
-                let ix0 = max(0, rx0 as! i64); let ix1 = min(m.w, rx1 as! i64);
-                let iy0 = max(0, ry0 as! i64); let iy1 = min(m.h, ry1 as! i64);
-                if ix1 <= ix0 || iy1 <= iy0 { return; }
-                let eff_a = alpha * es.cv_num[q + 13];
-                if op == 0 && eff_a <= 0.0 { return; }
-                bitmap_written(es, img, iy0, iy1);
-                let sr_f = min(1.0, es.cv_num[q + 10]);
-                let sg_f = min(1.0, es.cv_num[q + 11]);
-                let sb_f = min(1.0, es.cv_num[q + 12]);
-                let rw = ix1 - ix0;
-                let row_bytes = rw * 4;
-                if op == 6 || eff_a >= 1.0 {
-                    let r8 = if op == 6 { 0 as u8 } else { clamp8(sr_f * 255.0) as! u8 };
-                    let g8 = if op == 6 { 0 as u8 } else { clamp8(sg_f * 255.0) as! u8 };
-                    let b8 = if op == 6 { 0 as u8 } else { clamp8(sb_f * 255.0) as! u8 };
-                    let a8 = if op == 6 { 0 as u8 } else { 255 as u8 };
-                    for y in iy0..iy1 {
-                        let base = m.at + (y * m.w + ix0) * 4;
-                        let dst = es.ipix[base..base + row_bytes];
-                        var off: i64 = 0;
-                        if op == 6 {
-                            while off + 16 <= row_bytes {
-                                let d = dst[off..off + 16];
-                                const for <J> in [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15] { d[J] = 0; }
-                                off += 16;
-                            }
-                            while off < row_bytes { dst[off] = 0; off += 1; }
-                        } else {
-                            while off + 16 <= row_bytes {
-                                let d = dst[off..off + 16];
-                                const for <J> in [0, 4, 8, 12] {
-                                    d[J] = r8; d[J + 1] = g8; d[J + 2] = b8; d[J + 3] = a8;
-                                }
-                                off += 16;
-                            }
-                            while off < row_bytes {
-                                dst[off] = r8; dst[off + 1] = g8; dst[off + 2] = b8; dst[off + 3] = a8;
-                                off += 4;
-                            }
+       (op == 0 || (op == 6 && alpha == 1.0 && es.cv_num[q + 13] == 1.0)) {
+        let whole, rx0, ry0, rx1, ry1 = cv_whole_rect(es);
+        if whole {
+            let ix0 = max(0, rx0); let ix1 = min(m.w, rx1);
+            let iy0 = max(0, ry0); let iy1 = min(m.h, ry1);
+            if ix1 <= ix0 || iy1 <= iy0 { return; }
+            let eff_a = alpha * es.cv_num[q + 13];
+            if op == 0 && eff_a <= 0.0 { return; }
+            bitmap_written(es, img, iy0, iy1);
+            let sr_f = min(1.0, es.cv_num[q + 10]);
+            let sg_f = min(1.0, es.cv_num[q + 11]);
+            let sb_f = min(1.0, es.cv_num[q + 12]);
+            let rw = ix1 - ix0;
+            let row_bytes = rw * 4;
+            if op == 6 || eff_a >= 1.0 {
+                let r8 = if op == 6 { 0 as u8 } else { clamp8(sr_f * 255.0) as! u8 };
+                let g8 = if op == 6 { 0 as u8 } else { clamp8(sg_f * 255.0) as! u8 };
+                let b8 = if op == 6 { 0 as u8 } else { clamp8(sb_f * 255.0) as! u8 };
+                let a8 = if op == 6 { 0 as u8 } else { 255 as u8 };
+                for y in iy0..iy1 {
+                    let base = m.at + (y * m.w + ix0) * 4;
+                    let dst = es.ipix[base..base + row_bytes];
+                    var off: i64 = 0;
+                    if op == 6 {
+                        while off + 16 <= row_bytes {
+                            let d = dst[off..off + 16];
+                            const for <J> in [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15] { d[J] = 0; }
+                            off += 16;
                         }
-                    }
-                } else {
-                    let pr = sr_f * eff_a;
-                    let pg = sg_f * eff_a;
-                    let pb = sb_f * eff_a;
-                    let inv_a = 1.0 - eff_a;
-                    let r8_0 = clamp8(sr_f * 255.0) as! u8;
-                    let g8_0 = clamp8(sg_f * 255.0) as! u8;
-                    let b8_0 = clamp8(sb_f * 255.0) as! u8;
-                    let a8_0 = clamp8(eff_a * 255.0) as! u8;
-                    for y in iy0..iy1 {
-                        let base = m.at + (y * m.w + ix0) * 4;
-                        let dst = es.ipix[base..base + row_bytes];
-                        var off: i64 = 0;
-                        while off < row_bytes {
-                            let da8 = dst[off + 3];
-                            if da8 == 0 {
-                                if eff_a >= 0.001 {
-                                    dst[off] = r8_0; dst[off + 1] = g8_0; dst[off + 2] = b8_0; dst[off + 3] = a8_0;
-                                }
-                            } else if da8 == 255 {
-                                let nr = pr + ((dst[off] as f64) / 255.0) * inv_a;
-                                let ng = pg + ((dst[off + 1] as f64) / 255.0) * inv_a;
-                                let nb = pb + ((dst[off + 2] as f64) / 255.0) * inv_a;
-                                dst[off] = clamp8(min(1.0, nr) * 255.0) as! u8;
-                                dst[off + 1] = clamp8(min(1.0, ng) * 255.0) as! u8;
-                                dst[off + 2] = clamp8(min(1.0, nb) * 255.0) as! u8;
-                                dst[off + 3] = 255;
-                            } else {
-                                let da = (da8 as f64) / 255.0;
-                                let na = min(1.0, eff_a + da * inv_a);
-                                if na < 0.001 {
-                                    dst[off] = 0; dst[off + 1] = 0; dst[off + 2] = 0; dst[off + 3] = 0;
-                                } else {
-                                    let daf = da * inv_a;
-                                    let nr = min(na, pr + ((dst[off] as f64) / 255.0) * daf);
-                                    let ng = min(na, pg + ((dst[off + 1] as f64) / 255.0) * daf);
-                                    let nb = min(na, pb + ((dst[off + 2] as f64) / 255.0) * daf);
-                                    dst[off] = clamp8(nr / na * 255.0) as! u8;
-                                    dst[off + 1] = clamp8(ng / na * 255.0) as! u8;
-                                    dst[off + 2] = clamp8(nb / na * 255.0) as! u8;
-                                    dst[off + 3] = clamp8(na * 255.0) as! u8;
-                                }
+                        while off < row_bytes { dst[off] = 0; off += 1; }
+                    } else {
+                        while off + 16 <= row_bytes {
+                            let d = dst[off..off + 16];
+                            const for <J> in [0, 4, 8, 12] {
+                                d[J] = r8; d[J + 1] = g8; d[J + 2] = b8; d[J + 3] = a8;
                             }
+                            off += 16;
+                        }
+                        while off < row_bytes {
+                            dst[off] = r8; dst[off + 1] = g8; dst[off + 2] = b8; dst[off + 3] = a8;
                             off += 4;
                         }
                     }
                 }
-                return;
+            } else {
+                let pr = sr_f * eff_a;
+                let pg = sg_f * eff_a;
+                let pb = sb_f * eff_a;
+                let inv_a = 1.0 - eff_a;
+                let r8_0 = clamp8(sr_f * 255.0) as! u8;
+                let g8_0 = clamp8(sg_f * 255.0) as! u8;
+                let b8_0 = clamp8(sb_f * 255.0) as! u8;
+                let a8_0 = clamp8(eff_a * 255.0) as! u8;
+                for y in iy0..iy1 {
+                    let base = m.at + (y * m.w + ix0) * 4;
+                    let dst = es.ipix[base..base + row_bytes];
+                    var off: i64 = 0;
+                    while off < row_bytes {
+                        let da8 = dst[off + 3];
+                        if da8 == 0 {
+                            if eff_a >= 0.001 {
+                                dst[off] = r8_0; dst[off + 1] = g8_0; dst[off + 2] = b8_0; dst[off + 3] = a8_0;
+                            }
+                        } else if da8 == 255 {
+                            let nr = pr + ((dst[off] as f64) / 255.0) * inv_a;
+                            let ng = pg + ((dst[off + 1] as f64) / 255.0) * inv_a;
+                            let nb = pb + ((dst[off + 2] as f64) / 255.0) * inv_a;
+                            dst[off] = clamp8(min(1.0, nr) * 255.0) as! u8;
+                            dst[off + 1] = clamp8(min(1.0, ng) * 255.0) as! u8;
+                            dst[off + 2] = clamp8(min(1.0, nb) * 255.0) as! u8;
+                            dst[off + 3] = 255;
+                        } else {
+                            let da = (da8 as f64) / 255.0;
+                            let na = min(1.0, eff_a + da * inv_a);
+                            if na < 0.001 {
+                                dst[off] = 0; dst[off + 1] = 0; dst[off + 2] = 0; dst[off + 3] = 0;
+                            } else {
+                                let daf = da * inv_a;
+                                let nr = min(na, pr + ((dst[off] as f64) / 255.0) * daf);
+                                let ng = min(na, pg + ((dst[off + 1] as f64) / 255.0) * daf);
+                                let nb = min(na, pb + ((dst[off + 2] as f64) / 255.0) * daf);
+                                dst[off] = clamp8(nr / na * 255.0) as! u8;
+                                dst[off + 1] = clamp8(ng / na * 255.0) as! u8;
+                                dst[off + 2] = clamp8(nb / na * 255.0) as! u8;
+                                dst[off + 3] = clamp8(na * 255.0) as! u8;
+                            }
+                        }
+                        off += 4;
+                    }
+                }
             }
+            return;
         }
     }
+    if hdr < 0 && hn == 0 && no_clip && qn >= 19 && (es.cv_num[q] as! i64) == CV_IMAGE && (op == 0 || op == 9) && alpha > 0.0 &&
+       cv_draw_pixels(es, img, q, op, alpha) { return; }
     // the part of the image that can change
     var x0: i64 = 0; var y0: i64 = 0; var x1 = m.w; var y1 = m.h;
     let wide = op == 1 || op == 2 || op == 5 || op == 7 || op == 9;
@@ -1356,7 +1437,8 @@ fn cv_native(es: Es&, id: i64, ab: i64, argc: i64) -> Val, bool {
         let n = img_new(es, m.w, m.h, -1);
         if a1.k == VK_OBJ { es.imgs[n].owner = a1.r; }
         let to = es.imgs[n].at;
-        for i in m.w * m.h * 4 { let v = es.ipix[m.at + i]; es.ipix[to + i] = v; }
+        let size = m.w * m.h * 4;
+        es.ipix[to..to + size].copy_from(es.ipix[m.at..m.at + size]);
         return v_int(n), true;
     }
     return v_undef(), true;
