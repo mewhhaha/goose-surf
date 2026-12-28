@@ -105,7 +105,7 @@ export async function typedValues(page, reference) {
     }
   }
   await declarations(page);
-  await mathDeclarations(page);
+  await mathDeclarations(page, reference);
   await sheetAccess(page);
 }
 
@@ -165,7 +165,7 @@ async function declarations(page) {
   assert.deepEqual(result.outline,[false,'red','red','rgb(255, 0, 0)','rgb(255, 0, 0)']);
 }
 
-async function mathDeclarations(page) {
+async function mathDeclarations(page, reference) {
   const values = await page.evaluate(() => {
     const el = document.getElementById('inline'), map = el.attributeStyleMap;
     const sum = new CSSMathSum(CSS.px(1),CSS.px(2));
@@ -182,10 +182,14 @@ async function mathDeclarations(page) {
       .map(text => String(CSSNumericValue.parse(text)));
     return {rows,parsed};
   });
+  // Surf retains the unary operator in the typed map. CSS declarations
+  // serialize it as multiplication, as also covered by numericStages.
+  let negation = ['calc(-1 * (1px + 2px))','calc(-(1px + 2px))','-3px'];
+  if (reference) negation = ['calc(-3px)','calc(-3px)','-3px'];
   assert.deepEqual(values.rows,[
     ['calc(1px + 2px + 2px)','calc(1px + 2px + 2px)','5px'],
     ['calc(2 * 3 * (1px + 2px))','calc((1px + 2px) * 2 * 3)','18px'],
-    ['calc(-3px)','calc(-3px)','-3px'],
+    negation,
     ['calc(0.5 * 1px)','calc(0.5 * 1px)','0.5px'],
     ['calc(96px + 96px)','calc(96px + 96px)','192px'],
     ['min(2 * (1px + 2px), 4px)','min((1px + 2px) * 2, 4px)','4px'],

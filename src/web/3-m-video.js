@@ -40,7 +40,7 @@ const showOrder = shown => {
   place.forEach((d,i) => { order[d] = i; });
   return {times:place.map(d => shown[d]), order, place};
 };
-const videoMP4 = (bytes, picture = false) => {
+const videoMP4 = (bytes, picture = false, timingOnly = false) => {
   const {file,boxes,box,u16,u32,check} = mediaBoxes(bytes);
   const media = boxes(file,'mdat');
   check(media.length && media.length <= 64);
@@ -57,7 +57,7 @@ const videoMP4 = (bytes, picture = false) => {
   check(u32(desc.at+4) === 1);
   const name = String.fromCharCode(...bytes.subarray(desc.at+12,desc.at+16));
   const codec = name === 'vp09' ? 2 : name === 'av01' ? 4 : name === 'avc1' ? 3 : 0;
-  check(codec && $.videoCodec() & (1<<codec));
+  check(codec && (timingOnly || $.videoCodec() & (1<<codec)));
   const sample = box(desc,name,78,8);
   const w = u16(sample.at+24), h = u16(sample.at+26);
   check(w && h && w <= 2048 && h <= 2048);
@@ -218,6 +218,12 @@ const videoMP4 = (bytes, picture = false) => {
     }
   }
   if (last) until = Math.max(until,(last-early)/scale);
+  // Non-rendered media can run its clock without decoding pixels.
+  // Validate the container, sample ranges and times before accepting it.
+  if (timingOnly) {
+    check(shown.length && (until || ticks) > 0);
+    return {w,h,times:null,duration:until || ticks/scale};
+  }
   const {times,order,place} = showOrder(shown.map(t => (t-early)/scale));
   // Pictures that go on without the ones before are marked as well, but
   // decoding can't start at them.

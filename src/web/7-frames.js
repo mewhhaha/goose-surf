@@ -49,7 +49,7 @@ const fillFrame = f => {
   f[INNER] = $.realm(f.place, f.size);
   const srcAttr = $.attr(f.el, 'src');
   const initialPending = srcAttr !== null && srcAttr.trim() !== '' && !/^about:blank(?:[?#]|$)/i.test(srcAttr.trim());
-  f[INNER].start(f.blank || 'about:blank', '', { tabHistory:K.tabHistory, frame: { name: frameName(f.el), ancestors: ancestorsIn(f.el, K.originHere()) }, sandbox: sandboxed(f.el), allow: $.attr(f.el, 'allow'), allowfullscreen: $.attr(f.el, 'allowfullscreen') !== null, initialPending });
+  f[INNER].start(f.blank || 'about:blank', '', { tabHistory:K.tabHistory, frame: { name: frameName(f.el), ancestors: ancestorsIn(f.el, K.originHere()) }, ...f.initial, initialPending });
   f[INNER].boot();
   f[INNER].readyState = 'complete';
 };
@@ -141,6 +141,7 @@ K.frameRealm = (place, hooks) => {
   for (const f of frames.values()) if (f.place === place) {
     if (!focusOwner.current && f[INNER]?.leftFocused) focusOwner.current = hooks;
     if (f.remote) windows.delete('frame:' + K.frameKey(f.el));
+    f.initial = null;
     f[INNER] = hooks;
     f.remote = false;
   }
@@ -268,11 +269,19 @@ const frameSize = (n, previous) => {
 // The margins that the attributes of a frame ask of the page in it, -1 for none.
 const wholeAttr = (n, name) => { const m = /^[ \t\n\f\r]*\+?(\d+)/.exec($.attr(n, name) ?? ''); return m ? +m[1] : -1; };
 const frameMargins = n => [wholeAttr(n, 'marginwidth'), wholeAttr(n, 'marginheight')];
-const ownSandbox = n => { const t = $.name(n) === 'iframe' ? $.attr(n, 'sandbox') : null; return t === null ? null : lc(t).split(/[ \t\n\f\r]+/).filter(w => w.startsWith('allow-')); };
+const ownSandbox = n => {
+  if ($.name(n) !== 'iframe') return null;
+  const text = $.attr(n, 'sandbox');
+  if (text === null) return null;
+  const words = lc(text).split(/[ \t\n\f\r]+/).filter(w => w.startsWith('allow-'));
+  // Like CSP sandbox, this also grants navigation with activation.
+  if (words.includes('allow-top-navigation')) words.push('allow-top-navigation-by-user-activation');
+  return words;
+};
 const sandboxed = n => { const own = ownSandbox(n); return own && K.sandbox ? own.filter(w => K.sandbox.includes(w)) : own || K.sandbox; };
 K.sandboxChanged = n => { const key = K.frameKey(n); if (key) $.post('frameSandbox', JSON.stringify({ key, sandbox: ownSandbox(n) })); };
 K.cspChanged = n => { const key = K.frameKey(n); if (key) $.post('frameCSP', JSON.stringify({ key, csp: $.attr(n, 'csp') })); };
-K.allowChanged = n => { const key = K.frameKey(n); if (key) $.post('frameAllow', JSON.stringify({ key, allow: $.attr(n, 'allow') })); };
+K.allowChanged = n => { const key = K.frameKey(n); if (key) $.post('frameAllow', JSON.stringify({ key, allow: $.attr(n, 'allow'), allowfullscreen: $.attr(n, 'allowfullscreen') !== null })); };
 K.findFrameWindow = id => {
   if (!id) return null;
   let root = K;
@@ -311,12 +320,23 @@ const loadFrame = (n, url, html, o, quiet) => {
   let key = K.frameKey(n), first = !key;
   if (first) {
     key = hide(n, FRAME, ++frameSeq);
-    frames.set(key, { el: n, place: 0, win: null, [INNER]: null, remote: false, loading: false, size: null });
+    // The initial document is materialized lazily, but its policy is
+    // fixed at insertion. Attribute edits apply on the next navigation.
+    const initial = { sandbox: sandboxed(n), allow: $.attr(n, 'allow') };
+    frames.set(key, { el: n, initial, place: 0, win: null, [INNER]: null, remote: false, loading: false, size: null });
     syncFrameIndices();
-    const own = ownSandbox(n);
-    if (own === null || own.includes('allow-same-origin')) { const f = frames.get(key); [f.place, f.win] = $.place(true, n); K.realms = K.docs = true; }
   }
   const f = frames.get(key), size = frameSize(n, f.size), [width, height, zoom, hidden] = size;
+  if (!f.place) {
+    const flags = sandboxed(n);
+    if (!flags || flags.includes('allow-same-origin')) {
+      // Removing sandbox can make the next document local. The current
+      // opaque document stays remote until the host commits its successor.
+      f.remote = !first;
+      [f.place, f.win] = $.place(true, n);
+      K.realms = K.docs = true;
+    }
+  }
   const byScript = o?.byScript;
   if (!o && f[INNER] && !f[INNER].initialBlank && !f[INNER].left) {
     const replace = url === f[INNER].url || !f[INNER].loadComplete;
@@ -336,7 +356,7 @@ const loadFrame = (n, url, html, o, quiet) => {
   if (!blank && !f.loading && !quiet) { f.loading = true; K.pending++; }
   // What the element asks for is timed here, what the page in it goes on to isn't.
   f.timed = !byScript && !blank && html === null && /^https?:/i.test(url) ? { url, at: K.now() } : null;
-  $.post('frame', JSON.stringify({ timed: !!f.timed || undefined, sandbox: ownSandbox(n), csp: $.name(n) === 'iframe' ? $.attr(n, 'csp') ?? undefined : undefined, allow: $.attr(n, 'allow'), allowfullscreen: $.attr(n, 'allowfullscreen') !== null, key, url, html, place: f.place, first, policy, ...o, elementPolicy: elementPolicy(n), name: frameName(n), width, height, zoom, hidden, margins: f.margins = frameMargins(n) }));
+  $.post('frame', JSON.stringify({ container: $.name(n), timed: !!f.timed || undefined, sandbox: ownSandbox(n), csp: $.name(n) === 'iframe' ? $.attr(n, 'csp') ?? undefined : undefined, allow: $.attr(n, 'allow'), allowfullscreen: $.attr(n, 'allowfullscreen') !== null, key, url, html, place: f.place, first, policy, ...o, elementPolicy: elementPolicy(n), name: frameName(n), width, height, zoom, hidden, margins: f.margins = frameMargins(n) }));
   if (blank && !quiet) fireSimple(n, 'load');
 };
 // Frames with loading=lazy, which load once they are near what is shown.
@@ -843,6 +863,7 @@ const forHost = {
     if (!focusOwner.current && frames.get(key) === f) focusOwner.current = remote;
   },
   outerWindow,
+  beforeUnload: () => !K.left && K.beforeUnload(),
   controlsToKeep: () => K.left || !K.loadComplete ? undefined : K.controlsToKeep(),
   frameAt({ x, y }) {
     const n = K.hitTest(x, y), key = K.frameKey(n);

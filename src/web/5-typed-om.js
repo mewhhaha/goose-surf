@@ -234,7 +234,10 @@ class CSSMathClamp extends CSSMathValue { constructor(a, b, c) { need(3, argumen
 tag(CSSMathClamp, 'CSSMathClamp');
 const mathTexts = (x, nested, bare) => {
   const d = x[V], open = bare ? '' : nested ? '(' : 'calc(', close = bare ? '' : ')';
-  if (x instanceof CSSUnitValue) return textOf(x);
+  if (x instanceof CSSUnitValue) {
+    if (!Number.isFinite(d.v) && d.u !== 'number') return numText(d.v) + ' * ' + textOf(unit(1, d.u));
+    return textOf(x);
+  }
   const sub = y => mathTexts(y, true, false);
   if (x instanceof CSSMathMin || x instanceof CSSMathMax) return `${d.op}(${d.list.map(y => mathTexts(y, true, true)).join(', ')})`;
   if (x instanceof CSSMathClamp) return `clamp(${partsOf(x).map(y => mathTexts(y, true, true)).join(', ')})`;
@@ -251,76 +254,13 @@ const numericFrom = t => {
   if (t.t === 'p') return unit(t.n, 'percent');
   if (t.t === 'd') { const u = unitName(t.u); return u ? unit(t.n, u) : null; }
   if (t.t !== 'f' || !CSSV.MATH.has(t.l)) return null;
-  const tree = CSSV.mathTree(t);
+  const tree = CSSV.typedMath(t);
   if (!tree) return null;
-  try { const x = fromTree(tree); if (!x) return null; return t.l === 'calc' && x instanceof CSSUnitValue ? new CSSMathSum(x) : x; } catch { return null; }
-};
-const absoluteType = x => {
-  const d = UNITS[x[V].u];
-  if (d && d[1]) return d[0];
-};
-const fromTree = x => {
-  switch (x.k) {
-    case 'n': return unit(x.v, x.u === '' ? 'number' : x.u === '%' ? 'percent' : unitName(x.u));
-    case '+': {
-      const l = [];
-      for (const c of x.a) {
-        const y = fromTree(c);
-        if (!y) return null;
-        for (const z of y instanceof CSSMathSum ? y[V].list : [y]) {
-          // Keep the subtraction node unless a compatible term absorbs it.
-          let term = z;
-          if (z instanceof CSSMathNegate) term = negated(z[V].value);
-          if (term instanceof CSSUnitValue) {
-            const type = absoluteType(term);
-            const j = l.findIndex(o => o instanceof CSSUnitValue &&
-              (o[V].u === term[V].u || type && absoluteType(o) === type));
-            if (j >= 0) {
-              const o = l[j];
-              if (o[V].u === term[V].u) l[j] = unit(o[V].v + term[V].v, o[V].u);
-              else {
-                const [p] = sumOf(o), [q] = sumOf(term);
-                l[j] = unit(p.v + q.v, Object.keys(p.m)[0]);
-              }
-              continue;
-            }
-          }
-          l.push(z);
-        }
-      }
-      return new CSSMathSum(...l);
-    }
-    case '*': {
-      const l = x.a.map(fromTree);
-      if (l.includes(null)) return null;
-      const terms = l.filter(y => !(y instanceof CSSUnitValue && y[V].u === 'number'));
-      if (terms.length === 1 && terms[0] instanceof CSSMathSum && terms[0][V].list.every(y => y instanceof CSSUnitValue)) {
-        const factor = l.reduce((v, y) => y === terms[0] ? v : v * y[V].v, 1);
-        return new CSSMathSum(...terms[0][V].list.map(y => unit(y[V].v * factor, y[V].u)));
-      }
-      if (terms.length <= 1 && l.every(y => y instanceof CSSUnitValue)) return l[0].mul(...l.slice(1));
-      return new CSSMathProduct(...l);
-    }
-    case '-': { const y = fromTree(x.a[0]); return y && new CSSMathNegate(y); }
-    case '/': {
-      const y = fromTree(x.a[0]);
-      if (y instanceof CSSUnitValue && y[V].u === 'number') return unit(1 / y[V].v, 'number');
-      return y && new CSSMathInvert(y);
-    }
-    case 'f': {
-      const ctor = mathClass[x.name];
-      if (!ctor) return null;
-      const l = x.a.map(fromTree);
-      if (l.includes(null)) return null;
-      const value = new ctor(...l);
-      if (l.every(y => y instanceof CSSUnitValue && (y[V].u === 'number' || absoluteType(y)))) {
-        const [result] = sumOf(value);
-        return unit(result.v, Object.keys(result.m)[0] || 'number');
-      }
-      return value;
-    }
-  }
-  return null;
+  try {
+    const value = readTyped(tree, true);
+    if (t.l === 'calc' && value instanceof CSSUnitValue) return new CSSMathSum(value);
+    return value;
+  } catch { return null; }
 };
 
 // A typed declaration keeps the operands of a calculation. Converting
@@ -353,21 +293,26 @@ const mathTree = x => {
   }
   const child = a[0];
   if (k === '/' && child.k === 'n' && !child.u) return { k:'n', v:1 / child.v, u:'' };
-  if (k === '-') {
-    if (child.k === 'n') return { ...child, v:-child.v };
-    if (child.k === '+' && child.a.every(n => n.k === 'n' && n.u === child.a[0].u))
-      return { k:'+', a:[{ k:'n', v:-child.a.reduce((v,n) => v + n.v, 0), u:child.a[0].u }] };
-    return { k:'*', a:[{ k:'n', v:-1, u:'' }, child] };
-  }
   return { k, a };
 };
 const mathClass = { '+':CSSMathSum, '*':CSSMathProduct, '-':CSSMathNegate, '/':CSSMathInvert,
   min:CSSMathMin, max:CSSMathMax, clamp:CSSMathClamp };
-const readTyped = x => {
+const readTyped = (x, parsed = false) => {
   if (x.k === 'keyword') return keyword(x.v);
-  if (x.k === 'n') return fromTree(x);
+  if (x.k === 'n') {
+    if (!x.u) return unit(x.v, 'number');
+    if (x.u === '%') return unit(x.v, 'percent');
+    return unit(x.v, x.u);
+  }
   const ctor = mathClass[x.name || x.k];
-  return new ctor(...x.a.map(readTyped));
+  const args = x.a.map((child, i) => {
+    // Simplification folds subtraction into signed terms. Restore the
+    // operator only for parsed sums, never for a saved author object.
+    if (parsed && x.k === '+' && i && child.k === 'n' && child.v < 0)
+      return new CSSMathNegate(readTyped({ ...child, v:-child.v }));
+    return readTyped(child, parsed);
+  });
+  return new ctor(...args);
 };
 const mathCSS = tree => {
   const text = CSSV.mathTextOf(tree);
@@ -563,7 +508,7 @@ const reifyRegistered = (p, text) => {
     if (!CSSV.matchAll(CSSV.compile(way.trim()), T)) continue;
     const m = /^(?:<([a-z-]+)>|.*?)([+#]?)$/.exec(way.trim()), kind = m[1];
     if (kind === 'transform-list') return [reifyOne('transform', text, true)];
-    return (m[2] === '#' ? CSSP.splitList(text) : m[2] ? CSSP.splitTop(text) : [text]).map(t =>
+    return (m[2] === '#' ? CSSP.splitTypedList(text) : m[2] ? CSSP.splitTop(text) : [text]).map(t =>
       kind === 'image' ? reifyOne('background-image', t, true) : /^(?:color|url|string|transform-function)$/.test(kind) ? opaque(p, t) : reifyOne('--', t, true));
   }
   return null;
@@ -672,7 +617,7 @@ class StylePropertyMap extends StylePropertyMapReadOnly {
     const filters = q === 'filter' || q === 'backdrop-filter';
     if (!filters && !isList(q)) throw new TypeError(`Failed to execute ${what}: Property does not support multiple values`);
     if (!vs.length) return;
-    if (vs.some(v => v instanceof CSSUnparsedValue || (typeof v === 'string' && (hasVar(v) || CSSV.WIDE.has(lc(v.trim())))) || (v instanceof CSSKeywordValue && CSSV.WIDE.has(lc(v.value))))) throw new TypeError(`Failed to execute ${what}: Invalid type for property`);
+    if (vs.some(v => v instanceof CSSUnparsedValue || (typeof v === 'string' && (hasVar(v) || CSSV.WIDE.has(lc(CSSP.trimCSSWhitespace(v))))) || (v instanceof CSSKeywordValue && CSSV.WIDE.has(lc(v.value))))) throw new TypeError(`Failed to execute ${what}: Invalid type for property`);
     const now = source.get(q), add = vs.map(v => given(q, v, what));
     if (now ? hasVar(now) : source.names().includes(q)) throw new TypeError(`Failed to execute ${what}: Cannot append to a list containing a variable reference`);
     source.set(q, [...(now ? [now] : []), ...add].join(filters ? ' ' : ', '), what);

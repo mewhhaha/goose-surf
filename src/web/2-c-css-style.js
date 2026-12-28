@@ -49,28 +49,10 @@ const split = (text, each, nested) => {
       let name = strip(text.slice(s, colon)), v = text.slice(colon + 1, i), imp = false;
       const m = /!\s*(?:\/\*[^]*?\*\/\s*)?important\s*(?:\/\*[^]*?\*\/\s*)?$/i.exec(v);
       if (m) { v = v.slice(0, m.index); imp = true; }
-      if (/^-?-?[a-zA-Z_\\\x80-￿][-\w\\\x80-￿]*$/.test(name) || /^--/.test(name)) { if (name.includes('\\')) { const t = CSSV.tokenize(name); if (t.length === 1 && t[0].t === 'i') name = t[0].v; } { const custom = name.startsWith('--'), trimmed = stripOuterDecl(v); each(custom ? name : lc(name), custom ? (trimmed === '' ? ' ' : trimmed) : trimmed, imp); } }
+      if (/^-?-?[a-zA-Z_\\\x80-￿][-\w\\\x80-￿]*$/.test(name) || /^--/.test(name)) { if (name.includes('\\')) { const t = CSSV.tokenize(name); if (t.length === 1 && t[0].t === 'i') name = t[0].v; } { const custom = name.startsWith('--'), trimmed = CSSP.stripOuter(v); each(custom ? name : lc(name), custom ? (trimmed === '' ? ' ' : trimmed) : trimmed, imp); } }
     } else if (nested && text[s] === '@') nested(text.slice(s, i), null);
     i++;
   }
-};
-const stripOuterDecl = s => {
-  let a = 0, b = s.length;
-  const ws = c => c === 32 || c === 9 || c === 10 || c === 12 || c === 13;
-  while (a < b) {
-    if (ws(s.charCodeAt(a))) { a++; continue; }
-    if (s.charCodeAt(a) === 47 && s.charCodeAt(a + 1) === 42) { const e = s.indexOf('*/', a + 2); a = e < 0 ? b : e + 2; continue; }
-    break;
-  }
-  while (b > a) {
-    if (ws(s.charCodeAt(b - 1))) { b--; continue; }
-    if (b - a >= 4 && s.charCodeAt(b - 2) === 42 && s.charCodeAt(b - 1) === 47) {
-      const k = s.lastIndexOf('/*', b - 4);
-      if (k >= a && s.indexOf('*/', k + 2) === b - 2) { b = k; continue; }
-    }
-    break;
-  }
-  return s.slice(a, b);
 };
 const strip = s => CSSP.trimCSSWhitespace(s.includes('/*') ? s.replace(/\/\*[^]*?(?:\*\/|$)/g, ' ') : s);
 // The first of the characters `stops` in text[i..n] that is outside of strings,
