@@ -9,6 +9,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import zlib from 'node:zlib';
 import { decoderFor } from './decoders.mjs';
+import { guessEncoding } from './guess-encoding.mjs';
 import { encodingLabels } from './encoding-names.mjs';
 
 const NAMES = new Map();
@@ -198,7 +199,7 @@ export const documentEncoding = (bytes, type, mime, parent = null, partial = fal
   // A well-formed UTF-8 byte sequence is not an encoding declaration.
   const meta = /html/.test(mime) ? inMeta(bytes.toString('latin1', 0, 65536), partial && bytes.length < 65536) : null;
   if (meta === undefined) return null;
-  return meta ?? parent ?? (/html/.test(mime) || mime === 'text/plain' ? 'windows-1252' : 'UTF-8');
+  return meta ?? parent ?? (/html/.test(mime) || mime === 'text/plain' ? guessEncoding(bytes) ?? 'windows-1252' : 'UTF-8');
 };
 // The text of something a document in `fallback` loaded.
 export const textOf = (bytes, { type, kind, label, fallback = 'UTF-8' }) =>

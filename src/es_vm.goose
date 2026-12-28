@@ -1942,7 +1942,7 @@ fn release_reactions(es: Es&, rec: i64) {
     var r = es.promises[rec].first;
     while r >= 0 {
         let next = es.reactions[r].next;
-        es.reactions[r] = Reaction { kind: -1, cap: -1, handler: v_undef(), next: es.free_reaction };
+        es.reactions[r] = Reaction { kind: -1, cap: -1, handler: v_undef(), next: es.free_reaction as! i32 };
         es.free_reaction = r;
         r = next;
     }
@@ -1958,11 +1958,11 @@ fn trigger_reactions(es: Es&, p: i64) {
         let re = es.reactions[r];
         if re.kind == RK_AWAIT {
             var okv = v_bool(st == PS_FULFILLED);
-            enqueue(es, Job { kind: JOB_AWAIT, trace: re.trace, a: v, b: okv, c: v_undef(), d: re.cap });
+            enqueue(es, Job { kind: JOB_AWAIT, trace: re.trace, a: v, b: okv, c: v_undef(), d: re.cap as! i32, ctx: re.ctx });
         } else if (re.kind == RK_FULFILL && st == PS_FULFILLED) || (re.kind == RK_REJECT && st == PS_REJECTED) {
-            var kind: i64 = 0;
+            var kind: i32 = 0;
             if st == PS_REJECTED { kind = 1; }
-            enqueue(es, Job { kind: JOB_REACTION, trace: re.trace, a: re.handler, b: v, c: v_obj(re.cap), d: kind });
+            enqueue(es, Job { kind: JOB_REACTION, trace: re.trace, a: re.handler, b: v, c: v_obj(re.cap), d: kind, ctx: re.ctx });
         }
         r = re.next;
     }
@@ -1990,12 +1990,12 @@ recursive fn promise_resolve_val(es: Es&, p: i64, v: Val) {
     let then, ok = get(es, v, A_THEN);
     if !ok { let e = es.exc; promise_reject(es, p, e); return; }
     if !is_callable(es, then) { promise_fulfill(es, p, v); return; }
-    enqueue(es, Job { kind: JOB_THENABLE, trace: es.async_current, a: v_obj(p), b: v, c: then });
+    enqueue(es, Job { kind: JOB_THENABLE, trace: es.async_current, a: v_obj(p), b: v, c: then, ctx: es.ctx });
 }
 
 fn add_reaction(es: Es&, p: i64, kind: i64, cap: i64, handler: Val, trace: i32) {
     let rec = es.objs[p].a;
-    let reaction = Reaction { kind: kind as i32, trace: trace, cap: cap, handler: handler };
+    let reaction = Reaction { kind: kind as i32, trace: trace, cap: cap, handler: handler, ctx: es.ctx };
     var id = es.free_reaction;
     if id >= 0 {
         es.free_reaction = es.reactions[id].next;
@@ -2005,7 +2005,7 @@ fn add_reaction(es: Es&, p: i64, kind: i64, cap: i64, handler: Val, trace: i32) 
         es.reactions.push(reaction);
     }
     let last = es.promises[rec].last;
-    if last >= 0 { es.reactions[last].next = id; } else { es.promises[rec].first = id; }
+    if last >= 0 { es.reactions[last].next = id as! i32; } else { es.promises[rec].first = id; }
     es.promises[rec].last = id;
 }
 
@@ -2031,9 +2031,9 @@ recursive fn promise_then(es: Es&, p: i64, onf: Val, onr: Val, derived: i64) {
     }
     let v = es.promises[rec].value;
     if st == PS_FULFILLED {
-        enqueue(es, Job { kind: JOB_REACTION, trace: trace, a: onf, b: v, c: v_obj(derived), d: 0 });
+        enqueue(es, Job { kind: JOB_REACTION, trace: trace, a: onf, b: v, c: v_obj(derived), d: 0, ctx: es.ctx });
     } else {
-        enqueue(es, Job { kind: JOB_REACTION, trace: trace, a: onr, b: v, c: v_obj(derived), d: 1 });
+        enqueue(es, Job { kind: JOB_REACTION, trace: trace, a: onr, b: v, c: v_obj(derived), d: 1, ctx: es.ctx });
     }
 }
 
@@ -2118,6 +2118,7 @@ recursive fn run_microtasks(es: Es&) {
     if es.in_jobs { return; }
     es.in_jobs = true;
     let parent = es.async_current;
+    let ctx = es.ctx;
     let before = heap_mark(es);
     var limit = task_limit(es);
     var began = host_job_start(es);
@@ -2140,11 +2141,13 @@ recursive fn run_microtasks(es: Es&) {
             if others { es.jobs.push(j); continue; }
         }
         es.async_current = j.trace;
+        es.ctx = j.ctx;
         run_job(es, j);
         began = host_job_done(es, began, j.kind == JOB_REACTION && j.d == 1 || j.kind == JOB_AWAIT && j.b.r == 0);
         if es.job_head == es.jobs.len { es.jobs.clear(); es.job_head = 0; }
     }
     es.async_current = parent;
+    es.ctx = ctx;
     es.in_jobs = false;
     // What nothing has handled by now, the page hears of in a task.
     if es.hosted && es.rejects.len > 0 {
@@ -2171,7 +2174,7 @@ fn add_reaction_await(es: Es&, p: i64, sid: i64, trace: i32) {
     let rec = es.objs[p].a;
     let st = es.promises[rec].state;
     if st == PS_PENDING { add_reaction(es, p, RK_AWAIT, sid, v_undef(), trace); return; }
-    enqueue(es, Job { kind: JOB_AWAIT, trace: trace, a: es.promises[rec].value, b: v_bool(st == PS_FULFILLED), c: v_undef(), d: sid });
+    enqueue(es, Job { kind: JOB_AWAIT, trace: trace, a: es.promises[rec].value, b: v_bool(st == PS_FULFILLED), c: v_undef(), d: sid as! i32, ctx: es.ctx });
 }
 recursive fn debug_pause_rejection(es: Es&, p: i64, reason: Val) {
     if es.debug_silent || es.in_pause_loop || es.fp <= 0 || is_prelude(es, es.frames[es.fp - 1].tmpl) { return; }

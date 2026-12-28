@@ -300,9 +300,10 @@ struct PromiseRec { state: i64 = 0, value: Val = Val {}, first: i64 = -1, last: 
 // Keep a bounded history for debuggers. A job retains a sequence number,
 // never a closure, lexical environment or whole chain of parent traces.
 struct AsyncTrace { id: i32, parent: i32, realm: i64, kind: i64, text: i64 }
-struct Reaction { kind: i32, trace: i32 = 0, cap: i64, handler: Val, next: i64 = -1 }
+// `ctx` is the scheduling state (an object) that the code which follows runs in.
+struct Reaction { kind: i32, trace: i32 = 0, cap: i64, handler: Val, next: i32 = -1, ctx: i32 = -1 }
 // Microtasks / jobs.
-struct Job { kind: i32, trace: i32 = 0, a: Val, b: Val, c: Val, d: i64 = 0 }
+struct Job { kind: i32, trace: i32 = 0, a: Val, b: Val, c: Val, d: i32 = 0, ctx: i32 = -1 }
 
 // A script and its nested functions form one unit. All of its absolute
 // operands refer to templates, constants and reductions in that same unit.
@@ -1387,7 +1388,7 @@ root struct Es {
     paused_scope_handles: dictionary<i64, i64> = dictionary<i64, i64> {},
     in_pause_loop: bool = false,
     debug_dyn_seq: i64 = 1000000,
-    async_traces: AsyncTrace[>..] = [], async_serial: i32 = 0, async_current: i32 = 0,
+    async_traces: AsyncTrace[>..] = [], async_serial: i32 = 0, async_current: i32 = 0, ctx: i32 = -1,
     bytes: u8[>..] = [],      // contents of all array buffers
     zero_chunk: u8[>..] = [], // shared zero block for bulk buffer allocation
     loading_prelude: bool = false,

@@ -14,6 +14,8 @@ print((root / 'native-crypto.js').read_text())
 url = (root.parent / 'src/web/4-a-url.js').read_text()
 print(url[:url.index('// A URL as the document reads it:')])
 print((root / 'encoding-names.mjs').read_text().replace('export ', ''))
+guess = (root / 'guess-encoding.mjs').read_text()
+print(re.sub(r'^import .*$', '', guess, flags=re.M).replace('export ', ''))
 encoding = (root / 'encoding.mjs').read_text()
 print(encoding[encoding.index('const NAMES'):encoding.index('// ------')].replace('export ', ''))
 for name in ['duration', 'cookies', 'indexeddb', 'cache-store', 'storage-state', 'url-filter', 'network', 'socket', 'engine', 'worker', 'service-worker', 'policy', 'frame', 'history', 'style-updates', 'scene', 'dom-inspector', 'page', 'browser']:

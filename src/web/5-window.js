@@ -195,8 +195,16 @@ class Navigator {
   sendBeacon(u, b) { const url = resolveURL(usv(str(u))); if (!url || !/^https?$/.test(url.scheme)) throw new TypeError("Failed to execute 'sendBeacon' on 'Navigator': Beacons are only supported over HTTP(S)."); fetchAs('beacon', hrefOf(url), { method: 'POST', body: b, credentials: 'include', keepalive: true, ...(plainBeacon(b) ? { mode: 'no-cors' } : {}) }).catch(() => {}); return true; }
   vibrate() { return false; }
   javaEnabled() { return false; }
+  get scheduling() { if (!(this instanceof Navigator)) throw new TypeError('Illegal invocation'); return inputScheduling; }
 }
 tag(Navigator, 'Navigator');
+// Input comes as a task of its own, and what waits outside can't be seen here.
+class Scheduling {
+  constructor() { illegal(); }
+  isInputPending(options = undefined) { if (!(this instanceof Scheduling)) throw new TypeError('Illegal invocation'); return false; }
+}
+tag(Scheduling, 'Scheduling');
+const inputScheduling = Object.create(Scheduling.prototype);
 // Another site has to agree first to a type that no form could send.
 const plainBeacon = b => !(b instanceof Blob) || !b.type || /^(?:text\/plain|multipart\/form-data|application\/x-www-form-urlencoded)(?:;|$)/i.test(b.type);
 const navigatorObj = Object.create(Navigator.prototype);

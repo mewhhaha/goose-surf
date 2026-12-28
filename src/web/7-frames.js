@@ -849,6 +849,8 @@ const forHost = {
     return point ? {key, x:point[0], y:point[1]} : null;
   },
   frameReveal({ key }) { const n = K.frameElement(key); if (n) K.reveal(n, { ifNeeded: true, block: 'center', inline: 'center' }); },
+  tabInto({ backward }) { K.keyed = true; K.advanceTab(null, backward, true); },
+  tabFrom({ key, backward }) { const n = K.frameElement(key); if (n) { K.keyed = true; K.advanceTab(n, backward); } },
   frameScroll({ key, dx, dy }) { const n = K.frameElement(key); if (n) scrollFrom(n, dx, dy); },
   leave(destroy) { K.leave(destroy); },
 };
@@ -1094,7 +1096,7 @@ K.enterWorker = o => {
     'CSSFontFaceDescriptors', 'CSSFontFeatureValuesMap', 'CSSFunctionDeclarations', 'CSSFunctionDescriptors', 'CSSNestedDeclarations', 'CSSPageDescriptors',
     'CSSPositionTryDescriptors', 'CSSPseudoElement', 'CSSRuleList', 'CSSTransition', 'CaretPosition', 'CloseWatcher', 'DeviceMotionEvent', 'DeviceOrientationEvent',
     'DocumentTimeline', 'FontFaceSetLoadEvent', 'FragmentDirective', 'GamepadEvent', 'GroupEffect', 'Highlight', 'HighlightRegistry', 'IdleDeadline',
-    'KeyframeEffect', 'MediaError', 'MediaQueryList', 'MediaQueryListEvent', 'ModelContext', 'OpaqueRange', 'Sanitizer', 'ScrollTimeline', 'SequenceEffect',
+    'KeyframeEffect', 'MediaError', 'MediaQueryList', 'MediaQueryListEvent', 'ModelContext', 'OpaqueRange', 'Sanitizer', 'Scheduling', 'ScrollTimeline', 'SequenceEffect',
     'ShadowAnimation', 'SnapEvent', 'TextEvent', 'TimeEvent', 'TimeRanges', 'Tool', 'ToolActivatedEvent', 'ToolCancelEvent', 'Touch', 'TouchList',
     'ViewTimeline', 'ViewTransition', 'ViewTransitionTypeSet',
     'blur', 'cancelIdleCallback', 'captureEvents', 'closed', 'credentialless', 'customElements', 'devicePixelRatio', 'event', 'external', 'focus',
