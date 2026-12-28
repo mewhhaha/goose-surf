@@ -1,5 +1,6 @@
-// Bodies of XMLHttpRequest that arrive in many pieces and walks through Headers:
-// what they give, and that their cost doesn't grow with the square of the size or worse.
+// Bodies of XMLHttpRequest that arrive in many pieces, walks through Headers and
+// Cache Storage with many entries: what they give, and that their cost doesn't grow
+// with the square of the size or worse.
 // KS_HOST names a native host; without it the Node host runs. --chromium compares.
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
@@ -8,7 +9,36 @@ import {createServer} from 'node:http';
 import {createRequire} from 'node:module';
 import {resolve} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
+import {CacheStore} from '../host/cache-store.mjs';
 
+// ---------------------------------------------------------- the store by itself
+{
+  const store = new CacheStore();
+  let reads = 0;
+  const ask = (op, args) => store.ask(1, 'http://h', 'http://h', {op, ...args});
+  const cacheId = ask('open', {name:'c'}).value;
+  const request = (path, headers = []) => ({get url() { reads++; return 'http://h' + path; }, method:'GET', headers});
+  for (let i = 0; i < 1000; i++) ask('put', {cacheId, entries:[{request:request('/' + i), response:{i, body:null}, vary:[]}]});
+  const few = (op, query, options) => {
+    reads = 0;
+    const {value} = ask(op, {cacheId, query, options});
+    assert(reads < 20, `${op} looked at ${reads} addresses`);
+    return value;
+  };
+  assert.equal(few('match', request('/900#part')).i, 900);
+  assert.equal(few('match', request('/none')), undefined);
+  assert.equal(few('find', request('/901')).i, 901);
+  assert.equal(few('keys', request('/902')).length, 1);
+  assert.equal(few('delete', request('/900')), true);
+  assert.equal(few('delete', request('/900')), false);
+  reads = 0;
+  ask('put', {cacheId, entries:[{request:request('/0'), response:{i:'new', body:null}, vary:[]}]});
+  assert(reads < 20, `put looked at ${reads} addresses`);
+  const left = ask('all', {cacheId}).value.map(r => r.i);
+  assert.deepEqual([left.length, left[0], left[899], left.at(-1)], [999, 1, 901, 'new']);
+}
+
+// ------------------------------------------------------------------- in a page
 const server = createServer(async (req, res) => {
   const {pathname, searchParams} = new URL(req.url, 'http://x');
   res.setHeader('Cache-Control', 'no-store');
@@ -137,6 +167,36 @@ try {
     'a=2,b=1, 3,c=5,set-cookie=x=1,set-cookie=y=2',
     'a,2', 'a,b,c,set-cookie,set-cookie', 'a,b,d', 'accept,x', 'accept,x, y',
   ]);
+
+  // Entries keep their order, variants and options.
+  const cached = await run('cache', async () => {
+    const c = await caches.open('one'), other = await caches.open('two'), at = location.origin.length;
+    const put = (url, body, headers = {}, vary) => c.put(new Request(url, {headers}), new Response(body, {headers:vary ? {Vary:vary} : {}}));
+    const keys = async (...a) => (await c.keys(...a)).map(r => r.url.slice(at)).join();
+    const all = async (...a) => (await Promise.all((await c.matchAll(...a)).map(r => r.text()))).join();
+    const match = async (...a) => (await (await c.match(...a))?.text()) ?? null;
+    await put('/a?1', '1');
+    await put('/b#x', '2');
+    await put('/a?2', '3');
+    await other.put('/a?1', new Response('other'));
+    const out = [await keys(), await all('/a', {ignoreSearch:true}), await match('/a'), await match('/a?2#y'), await match('/b'),
+      await match(new Request('/b', {method:'HEAD'})), await match(new Request('/b', {method:'HEAD'}), {ignoreMethod:true})];
+    await put('/a?1#again', '6');
+    out.push(await keys(), await (await caches.match('/a?1')).text(), await c.delete('/a', {ignoreSearch:true}), await keys());
+    await put('/a?1', '8');
+    out.push(await all(), await (await other.match('/a?1')).text());
+    const variants = [];
+    await put('/v', '4', {'X-Key':'p'}, 'X-Key');
+    await put('/v', '5', {'X-Key':'q'}, 'X-Key');
+    variants.push(await match('/v'), await match('/v', {ignoreVary:true}), await match(new Request('/v', {headers:{'X-Key':'q'}})));
+    await put('/v', '6', {'X-Key':'p'}, 'X-Key');
+    variants.push(await all('/v', {ignoreVary:true}), await c.delete('/v'), await c.delete('/v', {ignoreVary:true}), await keys());
+    return [out, variants];
+  });
+  assert.deepEqual(cached[0], ['/a?1,/b#x,/a?2', '1,3', null, '3', '2', null, '2',
+    '/b#x,/a?2,/a?1#again', '6', true, '/b#x', '2,8', 'other']);
+  // Chromium keeps one entry for each address, whatever Vary says.
+  if (host) assert.deepEqual(cached[1], [null, '4', '5', '5,6', false, true, '/b#x,/a?1']);
 
   // Many of each. The limits leave room for a slow machine.
   const [names, headerTime] = await run('many headers', () => {
