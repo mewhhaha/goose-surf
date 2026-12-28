@@ -6805,7 +6805,7 @@ fn style_partial(es: Es&, layout_synced: bool) {
     let e0 = es.css_easing.len;
     es.sd_inc = true;
     po_track = layout_synced && !es.layout_struct_dirty && es.layout_ver >= 0 && es.root_box >= 0 &&
-        !es.any_letter && !es.has_intrinsic_sizes && es.vts.len == 0 && es.vt_caps.count == 0 && !es.cvd_on &&
+        !es.any_letter && es.remembered_sizes.len == 0 && es.vts.len == 0 && es.vt_caps.count == 0 && !es.cvd_on &&
         !es.realms[es.shown].layout_off && !es.paginating && !es.print;
     po_ok = po_track;
     po_need_place = false;
