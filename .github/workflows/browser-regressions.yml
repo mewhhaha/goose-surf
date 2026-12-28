@@ -164,6 +164,13 @@ jobs:
         run: |
           KS_HOST= timeout 30s node test/attribute-places.mjs
           KS_HOST=out/ks-serve timeout 30s node test/attribute-places.mjs
+      - &control_watchers
+        name: Check that user input does not go through a page's accessors
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 30s node test/control-watchers.mjs
+          KS_HOST=out/ks-serve timeout 30s node test/control-watchers.mjs
       - &startup
         name: Compare debugger target startup on both Goose hosts
         run: |
@@ -2171,6 +2178,7 @@ jobs:
       - *native_regressions
       - *scene_stream
       - *attribute_places
+      - *control_watchers
       - *startup
       - *launchers
       - *lato
