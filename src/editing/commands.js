@@ -9389,8 +9389,38 @@ commands.inserttext = {
         if (value.length > 1) {
             // "For each element el in value, take the action for the
             // insertText command, with value equal to el."
+            //
+            // Whitespace between two words does not depend on what comes
+            // later, so words can go in at once after their first character.
+            // The last one, with the space before it, settles what is around.
+            var breaks = /[^\S \xa0]/g, space = /[ \xa0]/;
             for (var i = 0; i < value.length; i++) {
                 commands.inserttext.action(value[i]);
+                if (i + 2 >= value.length || /\s/.test(value[i]) || hasOverrides()) continue;
+                range = getActiveRange();
+                target = range.startContainer;
+                at = range.startOffset;
+                if (!range.collapsed || target.nodeType != Node.TEXT_NODE || !isEditable(target)
+                || !at || target.data[at - 1] != value[i]) continue;
+                breaks.lastIndex = i + 1;
+                var found = breaks.exec(value);
+                var last = (found ? found.index : value.length) - 1;
+                while (last > i && space.test(value[last])) last--;
+                while (last > i && space.test(value[last - 1])) last--;
+                if (last < i + 2) continue;
+                var run = value.slice(i + 1, last), whiteSpace = whiteSpaceOf(target);
+                // Typing here removes the spaces before the newline.
+                if (whiteSpace == "pre-line" && target.data[at] == "\n") continue;
+                if (["pre", "pre-wrap", "break-spaces"].indexOf(whiteSpace) == -1) {
+                    run = run.replace(/[ \xa0]+/g, function(spaces) {
+                        return canonicalSpaceSequence(spaces.length, false, false);
+                    });
+                }
+                target.insertData(at, run);
+                getSelection().collapse(target, at + run.length);
+                range.setStart(target, at + run.length);
+                range.collapse(true);
+                i = last - 1;
             }
 
             // "Return true."
