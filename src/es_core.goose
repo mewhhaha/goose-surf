@@ -2173,7 +2173,7 @@ root struct Es {
     isrc: u8[>..] = [], idat: u8[>..] = [], itmp: u8[>..] = [], icc: u8[>..] = [], lit: u16[>..] = [], lit_any: bool = false, ipal: i64[>..] = [],
     huf: i64[>..] = [], hlen: i64[>..] = [], hlen2: i64[>..] = [],
     lz_pre: i64[>..] = [], lz_byte: i64[>..] = [], lz_stack: i64[>..] = [],
-    jcoef: i16[>..] = [], jcodes: i64[>..] = [], icos: f64[>..] = [],
+    jcoef: i16[>..] = [], jcodes: i64[>..] = [],
     vpix: i64[>..] = [], vtok: i64[>..] = [], vcount: i64[>..] = [], vcode: i64[>..] = [], vweight: i64[>..] = [], vparent: i64[>..] = [],
     under: i64 = 255,         // 0 or 255: the grey under a page without a background
     clear_back: bool = false, // screenshots keep the page's transparency

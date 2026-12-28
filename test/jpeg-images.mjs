@@ -1,5 +1,6 @@
 // JPEG decoding must give the pixels that Chromium gives, whatever the kind of
-// file, and must come through damaged files.
+// file, and must come through damaged files. JPEG encoding must keep to the size
+// and the error that a plain transform gives, at every quality.
 // The pictures in fixtures/jpeg-images.json are generated. Each comes with the
 // size and an FNV-1a hash of the RGBA pixels that Chromium draws.
 // KS_HOST names a native host; without it the Node host runs.
@@ -30,6 +31,30 @@ const helpers = () => {
     const context = canvas.getContext('2d');
     context.drawImage(image, 0, 0);
     return context.getImageData(0, 0, canvas.width, canvas.height);
+  };
+  // Waves, noise, a flat part, a grey part and hard edges.
+  globalThis.drawing = (width, height) => {
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const context = canvas.getContext('2d'), image = context.createImageData(width, height);
+    for (let y = 0, seed = 1; y < height; y++) for (let x = 0; x < width; x++) {
+      seed = Math.imul(seed, 1103515245) + 12345 >>> 0;
+      const noise = seed >>> 24, wave = (x * 5 + y * 3) & 255, part = (x >> 5) + (y >> 5) * 3;
+      const colour = part === 0 ? [wave, 255 - wave, (x * y) & 255] : part === 1 ? [noise, seed >>> 16 & 255, wave]
+        : part === 2 ? [40, 90, 200] : part === 3 ? [noise, noise, noise] : (x + y) & 4 ? [255, 0, 0] : [255, 255, 255];
+      image.data.set([...colour, 255], (y * width + x) * 4);
+    }
+    context.putImageData(image, 0, 0);
+    return canvas;
+  };
+  // The squared error of a file, summed over the pixels.
+  globalThis.error = async (canvas, source) => {
+    const a = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data, b = (await pixels(source)).data;
+    if (a.length !== b.length) throw Error('another size');
+    let sum = 0;
+    for (let i = 0; i < a.length; i++) sum += (a[i] - b[i]) ** 2;
+    return sum;
   };
 };
 const checks = {
@@ -85,6 +110,57 @@ const checks = {
       return tried;
     }, pictures.map(p => p.file));
     assert.equal(tried, pictures.length * 12);
+  },
+  // Bytes and squared error of the drawing at quality 0, 10, ... 100.
+  async 'size and error of written files'(page) {
+    const before = [
+      [1062, 34512322], [1348, 22482211], [1786, 17791781], [2152, 12751429], [2524, 8666243], [2792, 6549319],
+      [3154, 4451269], [3565, 2738038], [4175, 1357134], [5418, 365241], [11439, 4200],
+    ];
+    const found = await page.evaluate(async () => {
+      const canvas = drawing(75, 53), found = [];
+      for (let quality = 0; quality <= 100; quality += 10) {
+        const url = canvas.toDataURL('image/jpeg', quality / 100);
+        found.push([atob(url.split(',')[1]).length, await error(canvas, url)]);
+      }
+      return found;
+    });
+    found.forEach(([size, error], i) => {
+      assert.ok(size <= before[i][0] * 1.005, `quality ${i * 10}: ${size} bytes, ${before[i][0]} before`);
+      assert.ok(error <= before[i][1] * 1.005, `quality ${i * 10}: error ${error}, ${before[i][1]} before`);
+    });
+  },
+  // The edges of a picture repeat into its last blocks.
+  async 'small sizes'(page) {
+    const errors = await page.evaluate(async () => {
+      const errors = [];
+      for (const [width, height] of [[1, 1], [1, 9], [7, 3], [8, 8], [9, 17], [16, 15], [70, 2]]) {
+        const canvas = drawing(width, height);
+        errors.push(await error(canvas, canvas.toDataURL('image/jpeg', 1)) / (width * height * 3));
+      }
+      return errors;
+    });
+    assert.ok(errors.every(e => e < 1.5), 'mean squared errors ' + errors);
+  },
+  async 'canvas and screenshot at every quality'(page) {
+    const urls = await page.evaluate(async () => {
+      const canvas = drawing(75, 53), urls = [];
+      document.body.style.margin = 0;
+      canvas.style.display = 'block';
+      document.body.append(canvas);
+      for (let quality = 0; quality <= 100; quality++) {
+        const url = canvas.toDataURL('image/jpeg', quality / 100);
+        const blob = await new Promise(done => canvas.toBlob(done, 'image/jpeg', quality / 100));
+        const bytes = new Uint8Array(await blob.arrayBuffer());
+        if (btoa(String.fromCharCode(...bytes)) !== url.split(',')[1]) throw Error('toBlob differs at quality ' + quality);
+        urls.push(url);
+      }
+      return urls;
+    });
+    for (let quality = 0; quality <= 100; quality++) {
+      const shot = await page.screenshot({type: 'jpeg', quality, clip: {x: 0, y: 0, width: 75, height: 53}});
+      assert.equal(shot.toString('base64'), urls[quality].split(',')[1], 'screenshot at quality ' + quality);
+    }
   },
 };
 try {
