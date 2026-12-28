@@ -1,4 +1,4 @@
-# Local WebDriver Classic navigation smoke
+# Local WebDriver Classic navigation and accessibility smoke
 
 Run from the repository root with Node 24 or later on Linux.
 
@@ -6,6 +6,7 @@ Run from the repository root with Node 24 or later on Linux.
 bash build.sh --browser
 npm ci --prefix examples
 export KITESURF_TEST_DEPS="$PWD/examples"
+CHROMIUM=/path/to/chrome-headless-shell node test/webdriver-classic.mjs --chromium
 KS_HOST= node test/webdriver-classic.mjs
 KS_HOST=out/ks-serve node test/webdriver-classic.mjs
 ```
@@ -26,6 +27,10 @@ HTTP(S) origin. CDP Fetch checks redirects as well. The test sets
 the native origin filter. Loopback does not isolate other local users.
 Neither host gains a production endpoint or any new loading permissions.
 
+The optional Chromium control runs the same bridge over a local Chromium
+browser. It checks the bridge against a second CDP implementation and
+keeps the same test capabilities. It does not invoke ChromeDriver.
+
 ## Classic commands
 
 | HTTP request | Result in `value` |
@@ -37,6 +42,17 @@ Neither host gains a production endpoint or any new loading permissions.
 | `GET`, `POST /session/{id}/url` | Current top-level URL string on read, `null` after navigation |
 | `GET /session/{id}/title` | Document title string |
 | `POST /session/{id}/back`, `forward`, `refresh` | `null` |
+| `POST /session/{id}/element`, `elements` | First matching element reference or array of references |
+| `GET /session/{id}/element/{eid}/computedrole` | CDP role string |
+| `GET /session/{id}/element/{eid}/computedlabel` | Accessible name string |
+
+Use `{"using":"css selector","value":"#save"}` with zero implicit timeout
+for immediate lookup in the top document. References use the W3C element
+key and stay bound to the same node. A detached element returns
+`stale element reference`. A new document or session forgets old IDs.
+Only exposed ordinary nodes are supported. Ignored nodes and nonzero
+implicit waits return `unsupported operation`. CDP role strings can differ
+from WebDriver semantics outside the [measured cases](wpt-accessibility-mappings.md).
 
 Send JSON objects for POST, including `{}` for commands without arguments.
 Use `{"capabilities":{"alwaysMatch":{}}}` to start a session. The bridge
@@ -46,7 +62,7 @@ certificate exceptions, no window resizing and optional timeouts.
 
 Timeouts follow the [pinned Set Timeouts cases](https://github.com/web-platform-tests/wpt/blob/ed5a113c628a2fe255aad1861b2b6e6c230b1817/webdriver/tests/classic/set_timeouts/set.py).
 Each setting accepts `null` or integer milliseconds from 0 through
-2⁵³ − 1. Only `pageLoad` drives a command in this subset. Navigation
+2⁵³ − 1. Only `pageLoad` runs a timer in this subset. Navigation
 waits for load, with `null` disabling the deadline and zero expiring
 immediately. The bridge preserves large values on read and caps the
 underlying Node timer at 2³¹ − 1 ms. The smoke client allows 15 seconds

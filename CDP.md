@@ -139,6 +139,10 @@ stacks can be omitted.
 
 ## Accessibility snapshots
 
+The [WPT mapping inventory and local pilot](docs/wpt-accessibility-mappings.md)
+compare browser roles, names and descriptions with Chromium and explain
+which assertions require a separate operating system accessibility tree.
+
 The [accessibility check](test/playwright-features.mjs) compares all six
 tree queries with Chromium. Reads reflect the current DOM, including
 labels, descriptions, form values and checked states. Use a frame ID for
