@@ -1,5 +1,5 @@
-// What a canvas skips must not show: work outside a clip, and the general path for
-// images that need no scaling.
+// What a canvas skips must not show: work outside a clip, the general path for
+// images that need no scaling, and reading the same colour again.
 // KS_HOST names a native host; without it the Node host runs.
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
@@ -79,6 +79,22 @@ const checks = {
     }
     return null;
   },
+  colours() {
+    const e = document.createElement('canvas'), x = e.getContext('2d'), out = [];
+    const set = v => { x.fillStyle = v; return x.fillStyle; };
+    document.body.append(e);
+    // twice each: read, then remembered
+    for (const v of ['rgba(1,2,3,.5)', 'rgba(1,2,3,.5)', 'hsla(120, 100%, .5%, .25)', 'steelblue', 'steelblue', 'nonsense', 'nonsense', 'rgb(1 2 3 / .5)', 'color(srgb 1 .5 0)', 'color(srgb 1 .5 0)', 'rgb(1,2,.)', '#12']) out.push(set(v));
+    for (const color of ['rgb(9, 8, 7)', 'rgb(6, 5, 4)']) {
+      e.style.color = color;
+      for (const v of ['currentColor', 'rgb(from currentColor r g 0)', 'color-mix(in srgb, currentColor, currentColor)']) { set(v); x.fillRect(0, 0, 1, 1); out.push([...x.getImageData(0, 0, 1, 1).data].join()); }
+    }
+    for (const size of ['10px', '20px']) { e.style.fontSize = size; set('rgb(calc(1em / 1px), 0, 0)'); out.push(x.fillStyle); x.font = '2em serif'; out.push(x.font); }
+    x.shadowColor = 'steelblue'; out.push(x.shadowColor);
+    for (let i = 0; i < 1000; i++) set(`hwb(${i % 360} ${i % 7}% ${i % 11}%)`);
+    out.push(set('steelblue'), set('rgba(1,2,3,.5)'));
+    return out;
+  },
   // Each is far more than twice as fast as what it is compared with, and was not.
   clipTime() {
     const x = noisy(600, 400), draw = () => x.fillRect(.5, .5, 590, 390);
@@ -91,6 +107,12 @@ const checks = {
     const x = noisy(600, 400), image = noisy(600, 400).canvas;
     return [fastest(() => x.drawImage(image, 0, 0)), fastest(() => x.drawImage(image, .5, .5))];
   },
+  colourTime() {
+    const x = noisy(1, 1), colour = i => `color-mix(in oklab, rgb(${i} 0 0), blue)`;
+    let n = 0;
+    const fresh = fastest(() => { for (let i = 0; i < 100; i++) x.fillStyle = colour(n++); });
+    return [fastest(() => { for (let i = 0; i < 100; i++) x.fillStyle = colour(-1); }), fresh];
+  },
 };
 
 let failed = 0;
@@ -102,7 +124,10 @@ try {
   await page.evaluate(tools);
   const run = async name => {
     const got = await Promise.race([page.evaluate(checks[name]), delay(25000, 'the page never answered', {ref: false})]);
-    if (name.endsWith('Time')) assert(got[0] < got[1] / 2, `${got[0]} ms, next to ${got[1]} ms`);
+    if (name === 'colours') {
+      assert.deepEqual(got, ['rgba(1, 2, 3, 0.5)', 'rgba(1, 2, 3, 0.5)', 'rgba(0, 3, 0, 0.25)', '#4682b4', '#4682b4', '#4682b4', '#4682b4', 'rgba(1, 2, 3, 0.5)', 'color(srgb 1 0.5 0)', 'color(srgb 1 0.5 0)', 'color(srgb 1 0.5 0)', 'color(srgb 1 0.5 0)',
+        '9,8,7,255', '9,8,0,255', '9,8,7,255', '6,5,4,255', '6,5,0,255', '6,5,4,255', '#0a0000', '20px serif', '#140000', '40px serif', '#4682b4', '#4682b4', 'rgba(1, 2, 3, 0.5)']);
+    } else if (name.endsWith('Time')) assert(got[0] < got[1] / 2, `${got[0]} ms, next to ${got[1]} ms`);
     else assert.equal(got, null);
   };
   for (const name of Object.keys(checks)) {
