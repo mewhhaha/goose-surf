@@ -1,5 +1,5 @@
-// Bodies of XMLHttpRequest that arrive in many pieces: what they give, and that
-// their cost doesn't grow with the square of the size.
+// Bodies of XMLHttpRequest that arrive in many pieces and walks through Headers:
+// what they give, and that their cost doesn't grow with the square of the size or worse.
 // KS_HOST names a native host; without it the Node host runs. --chromium compares.
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
@@ -110,6 +110,43 @@ try {
     [0, ''], [0, '', true], [5, 'short', true],
   ]);
 
+  // A walk through Headers sees what changes on the way.
+  const walks = await run('headers', () => {
+    const make = () => new Headers([['b', '1'], ['Set-Cookie', 'x=1'], ['a', '2'], ['set-cookie', 'y=2'], ['B', '3'], ['d', '4']]);
+    const walk = change => { const h = make(), seen = []; for (const [k, v] of h) { seen.push(k + '=' + v); if (seen.length === 2) change(h); } return seen.join(); };
+    const h = make(), first = [...h][0];
+    first[1] = 'mine';
+    const each = [];
+    h.forEach((v, k) => { each.push(k + '=' + v); if (k === 'a') h.append('c', '5'); if (k === 'c') h.delete('d'); });
+    const response = new Response(null, {headers:make()}), request = new Request('/', {mode:'no-cors', headers:{Accept:'x'}});
+    const before = [...request.headers].join();
+    request.headers.append('accept', 'y');
+    request.headers.set('x-other', '1');
+    return [walk(() => {}), walk(h => h.append('c', '5')), walk(h => h.append('a', '5')), walk(h => h.delete('b')), walk(h => h.set('d', '6')),
+      walk(h => h.append('set-cookie', 'z=3')), walk(h => h.delete('set-cookie')), each.join(), [...h][0].join(), [...h.keys()].join(),
+      [...response.headers.keys()].join(), before, [...request.headers].join()];
+  });
+  assert.deepEqual(walks, [
+    'a=2,b=1, 3,d=4,set-cookie=x=1,set-cookie=y=2',
+    'a=2,b=1, 3,c=5,d=4,set-cookie=x=1,set-cookie=y=2',
+    'a=2,b=1, 3,d=4,set-cookie=x=1,set-cookie=y=2',
+    'a=2,b=1, 3,set-cookie=x=1,set-cookie=y=2',
+    'a=2,b=1, 3,d=6,set-cookie=x=1,set-cookie=y=2',
+    'a=2,b=1, 3,d=4,set-cookie=x=1,set-cookie=y=2,set-cookie=z=3',
+    'a=2,b=1, 3,d=4',
+    'a=2,b=1, 3,c=5,set-cookie=x=1,set-cookie=y=2',
+    'a,2', 'a,b,c,set-cookie,set-cookie', 'a,b,d', 'accept,x', 'accept,x, y',
+  ]);
+
+  // Many of each. The limits leave room for a slow machine.
+  const [names, headerTime] = await run('many headers', () => {
+    const h = new Headers(Array.from({length:400}, (_, i) => ['x-' + i, 'v'])), start = performance.now();
+    let n = 0;
+    for (const [,] of h) n++;
+    return [n, performance.now() - start];
+  });
+  assert.equal(names, 400);
+  assert(headerTime < 2000, `a walk through 400 headers took ${headerTime} ms`);
   const [length, bodyTime] = await run('many pieces', () => new Promise(done => {
     const x = new XMLHttpRequest(), start = performance.now();
     x.responseType = 'arraybuffer';
@@ -118,7 +155,7 @@ try {
     x.send();
   }));
   assert.equal(length, 8 << 20);
-  console.log(`ok network lists (8192 pieces ${bodyTime.toFixed(0)} ms)`);
+  console.log(`ok network lists (400 headers ${headerTime.toFixed(1)} ms, 8192 pieces ${bodyTime.toFixed(0)} ms)`);
 } finally {
   if (host) {
     host.kill();

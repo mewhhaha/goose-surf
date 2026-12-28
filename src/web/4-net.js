@@ -100,19 +100,23 @@ const headerAppend = (h, k, v) => {
   const n = lc(k);
   if (h.guard === 'request-no-cors') { const was = headerGet(h, n); if (!safelisted(n, was === null ? v : was + ', ' + v)) return; }
   h.list.push([n, v, k]);
+  h.sorted = null;
   dropNoCors(h);
 };
 const fillHeaders = (headers, init) => { for (const e of init !== null && typeof init === 'object' && headersSet.has(init) && init[Symbol.iterator] === Headers.prototype[Symbol.iterator] ? init[HL].list.slice() : pairsOf(init, "Failed to construct 'Headers'", byteString)) headerAppend(headers[HL], e[2] || e[0], e[1]); };
+// Each step of an iterator asks for this list: it is kept until the headers change.
 const sortedHeaders = h => {
-  const names = [...new Set(h.list.map(e => e[0]))].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)), out = [];
-  for (const n of names) if (n === 'set-cookie') { for (const e of h.list) if (e[0] === n) out.push([n, e[1]]); } else out.push([n, headerGet(h, n)]);
-  return out;
+  if (h.sorted) return h.sorted;
+  const values = new Map(), out = [];
+  for (const e of h.list) { const l = values.get(e[0]); if (l) l.push(e[1]); else values.set(e[0], [e[1]]); }
+  for (const n of [...values.keys()].sort()) { const l = values.get(n); if (n === 'set-cookie') for (const v of l) out.push([n, v]); else out.push([n, l.join(', ')]); }
+  return h.sorted = out;
 };
 const headersOf = o => { if (!o || !o[HL]) throw new TypeError('Illegal invocation'); return o[HL]; };
-const newHeaders = (guard, list = []) => { const h = Object.create(Headers.prototype); hide(h, HL, { guard, list }); headersSet.add(h); return h; };
+const newHeaders = (guard, list = []) => { const h = Object.create(Headers.prototype); hide(h, HL, { guard, list, sorted: null }); headersSet.add(h); return h; };
 class Headers {
   constructor(init = undefined) {
-    hide(this, HL, { guard: 'none', list: [] });
+    hide(this, HL, { guard: 'none', list: [], sorted: null });
     headersSet.add(this);
     if (init === undefined) return;
     if (init === null || (typeof init !== 'object' && typeof init !== 'function')) throw new TypeError("Failed to construct 'Headers': The provided value is not of type '(record<ByteString, ByteString> or sequence<sequence<ByteString>>)'.");
@@ -127,6 +131,7 @@ class Headers {
     const n = lc(name);
     if (h.guard === 'request-no-cors' && !/^(accept|accept-language|content-language|content-type|range)$/.test(n)) return;
     h.list = h.list.filter(e => e[0] !== n);
+    h.sorted = null;
     dropNoCors(h);
   }
   get(name) { const h = headersOf(this); need(1, arguments, "'get' on 'Headers'"); name = byteString(name); if (!TOKEN.test(name)) throw new TypeError("Failed to execute 'get' on 'Headers': Invalid name"); return headerGet(h, lc(name)); }
@@ -142,6 +147,7 @@ class Headers {
     if (h.guard === 'request-no-cors' && !safelisted(n, value)) return;
     const i = h.list.findIndex(e => e[0] === n);
     if (i < 0) h.list.push([n, value, name]); else { h.list[i] = [n, value, h.list[i][2] || name]; h.list = h.list.filter((e, j) => j <= i || e[0] !== n); }
+    h.sorted = null;
     dropNoCors(h);
   }
 }
