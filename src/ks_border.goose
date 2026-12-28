@@ -5,20 +5,31 @@ import ks_draw;
 // The four sides of a border, from the top clockwise: how wide, of what style, what colour.
 struct Sides { w: f64[4] = [0.0; 4], k: i64[4] = [-1; 4], c: i64[4] = [0; 4] }
 
+// Each part of a colour as many times as light, or as dark.
+fn times_ink(c: i64, k: f64) -> i64 {
+    var o = c & 255;
+    for i in 3 {
+        let v = ((c >> (24 - i * 8)) & 255) as f64 / 255.0;
+        o |= min(255, floor(v * k * 255.99998) as! i64) << (24 - i * 8);
+    }
+    return o;
+}
+fn brightest(c: i64) -> f64 { return max((c >> 24) & 255, max((c >> 16) & 255, (c >> 8) & 255)) as f64 / 255.0; }
 fn darker(c: i64) -> i64 {
-    let r = ((c >> 24) & 255) as f64; let g = ((c >> 16) & 255) as f64; let b = ((c >> 8) & 255) as f64;
-    if r >= 255.0 && g >= 255.0 && b >= 255.0 { return 0xABABAB00 | (c & 255); }
-    let v = max(r, max(g, b)) / 255.0;
-    if v <= 0.0 { return 0x54545400 | (c & 255); }
-    let k = max(0.0, (v - 0.33) / v);
-    return (clamp8(r * k) << 24) | (clamp8(g * k) << 16) | (clamp8(b * k) << 8) | (c & 255);
+    let v = brightest(c);
+    if v <= 0.0 { return c; }
+    return times_ink(c, max(0.0, (v - 0.33) / v));
 }
 fn lighter(c: i64) -> i64 {
+    let v = brightest(c);
+    if v <= 0.0 { return 0x54545400 | (c & 255); }
+    return times_ink(c, min(1.0, v + 0.33) / v);
+}
+// Very dark colours get lighter on both sides, or no shade would show, and
+// very light ones only darker.
+fn ink_light(c: i64) -> f64 {
     let r = ((c >> 24) & 255) as f64; let g = ((c >> 16) & 255) as f64; let b = ((c >> 8) & 255) as f64;
-    let v = max(r, max(g, b)) / 255.0;
-    if v <= 0.0 { return 0xA8A8A800 | (c & 255); }
-    let k = min(1.0, v + 0.33) / v;
-    return (clamp8(floor(r * k)) << 24) | (clamp8(floor(g * k)) << 16) | (clamp8(floor(b * k)) << 8) | (c & 255);
+    return 0.2126 * to_linear(r / 255.0) + 0.7152 * to_linear(g / 255.0) + 0.0722 * to_linear(b / 255.0);
 }
 // The colour of side i at a depth of 0 (out) to 1 (in). 0 where there is none.
 fn side_tone(es: const Es&, k: i64, c: i64, i: i64, depth: f64) -> i64 {
@@ -32,7 +43,10 @@ fn side_tone(es: const Es&, k: i64, c: i64, i: i64, depth: f64) -> i64 {
     else if str_eq_ascii(es, k, "groove") { dark = under != (depth < 0.5); }
     else if str_eq_ascii(es, k, "ridge") { dark = under == (depth < 0.5); }
     else { return c; }
+    let light = ink_light(c);
+    if light < 0.0148 { if dark { return lighter(c); } return lighter(lighter(c)); }
     if dark { return darker(c); }
+    if light > 0.832 { return c; }
     return lighter(c);
 }
 // The gap between dashes that has a whole number of them.
@@ -229,7 +243,13 @@ fn draw_mitred(es: Es&, f: const Sides&, o: const Shape&, j: i64) {
     if lw <= 0 || lh <= 0 { return; }
     let fx = lx as f64; let fy = ly as f64;
     let v = layer_open(es, lx, ly, lw, lh);
-    draw_side(es, x0 - fx, y0 - fy, x1 - fx, y1 - fy, f.k[j], f.c[j], 1.0, j % 2 == 0);
+    // The light falls the other way on the sides at the end.
+    var k = f.k[j];
+    if j == 1 || j == 2 {
+        if k == W_INSET { k = W_OUTSET; } else if k == W_OUTSET { k = W_INSET; }
+        else if str_eq_ascii(es, k, "groove") { k = atom(es, "ridge"); } else if str_eq_ascii(es, k, "ridge") { k = atom(es, "groove"); }
+    }
+    draw_side(es, x0 - fx, y0 - fy, x1 - fx, y1 - fy, k, f.c[j], 1.0, j % 2 == 0);
     for y in lh { for x in lw {
         let px = fx + (x as f64) + 0.5; let py = fy + (y as f64) + 0.5;
         var ds: f64[4] = [py - o.y0, o.x1 - px, o.y1 - py, px - o.x0];
@@ -258,16 +278,16 @@ fn draw_sides(es: Es&, f: const Sides&, o: const Shape&) {
     }
     let round = is_round(o);
     if one && f.w[0] > 0.0 && is_gappy(f.k[0]) && round { draw_dashes_around(es, o, f.w[0], f.k[0], f.c[0]); return; }
-    if !round && all_flat {
+    if !round && (all_flat || gaps) {
         let adj = (f.w[0] > 0.0 && (f.w[1] > 0.0 || f.w[3] > 0.0)) ||
                   (f.w[2] > 0.0 && (f.w[1] > 0.0 || f.w[3] > 0.0));
-        var plain = true; // no colours to keep apart
+        var plain = all_flat; // no colours to keep apart
         for j in 4 { if f.w[j] > 0.0 && (f.c[j] & 255) < 255 { plain = false; } for i in j { if f.w[j] > 0.0 && f.w[i] > 0.0 && f.c[i] != f.c[j] { plain = false; } } }
-        if !adj || plain || gaps {
+        if !adj && all_flat || plain || gaps {
             for j in 4 {
                 let w = f.w[j];
                 if w <= 0.0 { continue; }
-                if adj && gaps && !plain { draw_mitred(es, f, o, j); continue; }
+                if (adj || !all_flat) && gaps && !plain { draw_mitred(es, f, o, j); continue; }
                 let own = is_gappy(f.k[j]);
                 // a solid side goes between the others
                 let a = if own || !adj { 0.0 } else { f.w[0] };

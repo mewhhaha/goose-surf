@@ -874,9 +874,11 @@ tag(URLSearchParams, 'URLSearchParams');
 // A URL as the document reads it: its record, or null; and as text.
 let baseText = null, baseRecord = null, resolvedCacheBase = null, resolvedCacheEnc = null;
 const resolvedCache = new Map();
+// Documents that no window shows have addresses of their own.
+const apartFrom = n => !!n && (K.docs || K.realms) && docOf(n) !== document;
 const resolveURL = (s, n) => {
-  const enc = n && n.ownerDocument !== document ? 'UTF-8' : outEncoding();
-  const b = K.baseURL();
+  const apart = apartFrom(n), enc = apart ? 'UTF-8' : outEncoding();
+  const b = apart ? n.baseURI : K.baseURL();
   if (enc === 'UTF-8') {
     const r = parseWithBaseRaw(s, b);
     return r === undefined ? null : r;
@@ -885,8 +887,8 @@ const resolveURL = (s, n) => {
   return parseURL(usv(s), baseRecord, enc);
 };
 const resolved = (s, n) => {
-  const b = K.baseURL();
-  const enc = n && n.ownerDocument !== document ? 'UTF-8' : outEncoding();
+  const apart = apartFrom(n), enc = apart ? 'UTF-8' : outEncoding();
+  const b = apart ? n.baseURI : K.baseURL();
   if (typeof s === 'string' && s.length <= 512 && b === resolvedCacheBase && enc === resolvedCacheEnc) {
     const hit = resolvedCache.get(s);
     if (hit !== undefined) return hit;

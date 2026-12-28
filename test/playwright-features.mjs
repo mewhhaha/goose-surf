@@ -54,6 +54,7 @@ import * as canvasContracts from './canvas-contracts.mjs';
 import * as drawnElementsContracts from './drawn-elements-contracts.mjs';
 import * as svgContracts from './svg-contracts.mjs';
 import * as documentsContracts from './documents-contracts.mjs';
+import * as embeddedContracts from './embedded-contracts.mjs';
 import { displayModes, displayReferences } from './display-modes.mjs';
 import { sceneStream } from './scene-stream.mjs';
 import { nestedActivation, nestedEventGlobals, eventTimeAndHandlers, shadowEventActivation } from './event-globals.mjs';
@@ -11050,7 +11051,7 @@ T.offscreenRelevance = async ({page}) => {
 };
 
 // A second test of the same name would take the place of the first.
-for (const more of [textContracts, pseudoContracts, formsContracts, boxesContracts, tablesContracts, columnsContracts, glyphsContracts, motionContracts, inlineContracts, mediaContracts, navigationContracts, loadingContracts, policyContracts, styleContracts, timingContracts, canvasContracts, drawnElementsContracts, documentsContracts, svgContracts])
+for (const more of [textContracts, pseudoContracts, formsContracts, boxesContracts, tablesContracts, columnsContracts, glyphsContracts, motionContracts, inlineContracts, mediaContracts, navigationContracts, loadingContracts, policyContracts, styleContracts, timingContracts, canvasContracts, drawnElementsContracts, documentsContracts, svgContracts, embeddedContracts])
   for (const name of Object.keys(more)) { assert.ok(!(name in T), `two tests are called ${name}`); T[name] = fixture => more[name](fixture, base); }
 T.scrollSnap = async ({page}) => {
   await page.setContent(`<style>

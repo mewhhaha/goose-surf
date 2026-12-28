@@ -2317,10 +2317,10 @@ fn solid_round_box(es: Es&, b: i64, s: const Shape&) -> bool {
         sv(es, st, X_BOX_SHADOW).k == CV_STR || sv(es, st, X_BORDER_IMAGE_SOURCE).k == CV_STR ||
         sv(es, st, X_BACKGROUND_IMAGE).k == CV_STR || named_box(es, st, X_BACKGROUND_CLIP, 0) != 0 { return false; }
     let fill = s_color(es, st, X_BACKGROUND_COLOR);
-    let edge = s_color(es, st, X_BORDER_TOP_COLOR);
+    let edge = edge_color(es, st, 0);
     if (fill & 255) != 255 || (edge & 255) != 255 { return false; }
     for j in 4 {
-        if s_kw(es, st, X_BORDER_TOP_STYLE + j) != W_SOLID || s_color(es, st, X_BORDER_TOP_COLOR + j) != edge { return false; }
+        if s_kw(es, st, X_BORDER_TOP_STYLE + j) != W_SOLID || edge_color(es, st, j) != edge { return false; }
     }
     let d = max(1.0, floor(w * es.p_s));
     fill_shape(es, s, edge, 1.0);
@@ -2369,7 +2369,7 @@ fn decor(es: Es&, b: i64, x: f64, y: f64, w: f64, h: f64, ends: i64, legend: i64
             if b != es.canvas_box && hole.x0 < hole.x1 && hole.y0 < hole.y1 { draw_backgrounds(es, b, edge, r); }
             if sv(es, st, X_BOX_SHADOW).k == CV_STR { draw_shadow(es, st, hole, true); }
             if !q.bare && q.kind != BX_COL {
-                fill_ring(es, edge, hole, s_color(es, st, X_BORDER_TOP_COLOR + side), 1.0);
+                fill_ring(es, edge, hole, edge_color(es, st, side), 1.0);
                 draw_outline(es, st, edge);
             }
             return;
@@ -2406,7 +2406,7 @@ fn decor(es: Es&, b: i64, x: f64, y: f64, w: f64, h: f64, ends: i64, legend: i64
     if draw_border_image(es, st, s, ws[..]) {}
     else if dt > 0.0 || dr > 0.0 || db > 0.0 || dl > 0.0 {
         var f = Sides { w: [dt, dr, db, dl] };
-        for j in 4 { f.k[j] = s_kw(es, st, X_BORDER_TOP_STYLE + j); f.c[j] = s_color(es, st, X_BORDER_TOP_COLOR + j); }
+        for j in 4 { f.k[j] = s_kw(es, st, X_BORDER_TOP_STYLE + j); f.c[j] = edge_color(es, st, j); }
         if legend >= 0 {
             let x0, y0, x1, y1 = gap_rect(es, legend, s, f);
             let held = gap_keep(es, x0, y0, x1, y1);
@@ -2482,7 +2482,7 @@ fn native_look(es: Es&, b: i64) -> bool {
     if one && style != W_SOLID || !one && btn && style != W_OUTSET || !one && !btn && style != W_INSET { return false; }
     for i in 4 {
         if s_kw(es, q.st, X_BORDER_TOP_STYLE + i) != style { return false; }
-        let c = s_color(es, q.st, X_BORDER_TOP_COLOR + i);
+        let c = edge_color(es, q.st, i);
         if !moved && c != GREY && c != 0x858585FF && !(btn && (c == 0x000000FF || c == 0xFFFFFFFF && s_night(es, q.st))) && c / 256 != 0x767676 && c / 256 != 0xC3C3C3 { return false; }
         let r = sv(es, q.st, X_BORDER_TOP_LEFT_RADIUS + i);
         if r.k != CV_LEN || r.a != 0.0 || r.b != 0.0 { return false; }
@@ -3608,11 +3608,41 @@ fn marker_image_rect(es: Es&, b: i64) -> Rect, Pic, VTok {
 }
 // A small landscape with a slash. Draw it in the marker's own box
 // so it follows the text under clipping, zoom and transforms.
+// The frame of a picture that isn't there but has its size.
+fn draw_image_frame(es: Es&, b: i64) {
+    let q = es.boxes[b];
+    if q.node < 0 { return; }
+    let state = image_state(es, q.node);
+    if state == IMAGE_FINE { return; }
+    let zoom = st_zoom(es, q.st);
+    if state == IMAGE_FAILED {
+        // Too small a one shows nothing.
+        for p in [X_WIDTH, X_HEIGHT] { let v = sv(es, q.st, p); if v.k == CV_LEN && v.b == 0.0 && v.a < 18.0 * zoom { return; } }
+    }
+    let x0 = r0(dev_x(es, q.ax + lb_bl(es, q) + lb_pl(es, q))); let y0 = r0(dev_y(es, q.ay + lb_bt(es, q) + lb_pt(es, q)));
+    let x1 = r0(dev_x(es, q.ax + q.w - lb_br(es, q) - lb_pr(es, q))); let y1 = r0(dev_y(es, q.ay + lb_bt(es, q) + lb_pt(es, q) + image_frame_high(es, b)));
+    let t = max(1.0, floor(zoom * es.p_s));
+    if x1 <= x0 || y1 <= y0 { return; }
+    es.cy1 = min(es.cy1, y1 as! i64);
+    // Round corners cut it.
+    let shape = box_shape(es, b, q.ax, q.ay, q.w, q.h);
+    let outer = shape_inset(shape, 0.0, r0((lb_bt(es, q) + lb_pt(es, q)) * es.p_s), r0((lb_br(es, q) + lb_pr(es, q)) * es.p_s), r0((lb_bb(es, q) + lb_pb(es, q)) * es.p_s), r0((lb_bl(es, q) + lb_pl(es, q)) * es.p_s));
+    let inner = Shape { x0: x0 + t, y0: y0 + t, x1: max(x0 + t, x1 - t), y1: max(y0 + t, y1 - t) };
+    fill_ring(es, outer, inner, 0xC0C0C0FF, 1.0);
+    if state != IMAGE_FAILED { set_clip(es, q.clip); return; }
+    es.cx0 = max(es.cx0, (x0 + t) as! i64); es.cy0 = max(es.cy0, (y0 + t) as! i64);
+    es.cx1 = min(es.cx1, (x1 - t) as! i64); es.cy1 = min(es.cy1, (y1 - t) as! i64);
+    if es.cx1 > es.cx0 && es.cy1 > es.cy0 {
+        let rtl = s_kw(es, q.st, X_DIRECTION) == W_RTL;
+        draw_broken_sign(es, if rtl { x1 - 2.0 * t - 16.0 * zoom * es.p_s } else { x0 + 2.0 * t }, y0 + 2.0 * t, zoom * es.p_s);
+    }
+    set_clip(es, q.clip);
+}
 fn draw_failed_image(es: Es&, b: i64) {
     let q = es.boxes[b];
-    let left = dev_x(es, q.ax);
-    let top = dev_y(es, q.ay);
-    let z = es.p_s * q.w / 16.0;
+    draw_broken_sign(es, dev_x(es, q.ax), dev_y(es, q.ay), es.p_s * q.w / 16.0);
+}
+fn draw_broken_sign(es: Es&, left: f64, top: f64, z: f64) {
     fill_rect(es, left, top, left + 16.0 * z, top + 16.0 * z, 0x82919BFF, 1.0);
     fill_rect(es, left + z, top + z, left + 15.0 * z, top + 15.0 * z, 0xE2EFF7FF, 1.0);
     fill_circle(es, left + 5.0 * z, top + 5.0 * z, 2.0 * z, 0xF5AE42FF, 1.0);
@@ -4977,7 +5007,7 @@ recursive fn paint_single_item(es: Es&, d: DItem) {
     if lb_marks(es, q) > 0 { draw_math(es, d.box, q.ax, q.ay); }
     if q.kind == BX_REPL {
         if !skipped_inside(es, d.box) {
-            if !draw_replaced_image(es, d.box) { draw_control(es, d.box); }
+            if !draw_replaced_image(es, d.box) { if q.ctl == CT_IMG { draw_image_frame(es, d.box); } else { draw_control(es, d.box); } }
             if q.ctl == CT_OTHER { draw_media_controls(es, d.box); }
         }
         if es.sel_lo.len > 0 && q.ctl == CT_IMG && dict_or(es.sel_at, q.node, -1) >= 0 && s_kw(es, q.st, X_USER_SELECT) != W_NONE {
@@ -8168,7 +8198,7 @@ fn span_decor(es: Es&, b: i64, s: const Shape&, ends: i64, legend: i64) {
         for j in 4 {
             if ws[j] <= 0.0 { continue; }
             if s_kw(es, st, X_BORDER_TOP_STYLE + j) != W_SOLID { es.span_failed = true; return; }
-            let col = s_color(es, st, X_BORDER_TOP_COLOR + j);
+            let col = edge_color(es, st, j);
             if (col & 255) != 255 { es.span_failed = true; return; }
             cs[j] = col;
         }
@@ -8194,7 +8224,7 @@ fn span_decor(es: Es&, b: i64, s: const Shape&, ends: i64, legend: i64) {
     if has_border {
         let x0 = r0(s.x0); let y0 = r0(s.y0); let x1 = r0(s.x1); let y1 = r0(s.y1);
         if dt > 0.0 {
-            let col = s_color(es, st, X_BORDER_TOP_COLOR);
+            let col = edge_color(es, st, 0);
             span_add(es, InkRect { x: max(es.cx0, floor(x0) as! i64), y: max(es.cy0, floor(y0) as! i64),
                 end: min(es.cx1, ceil_f(x1) as! i64), bottom: min(es.cy1, ceil_f(r0(s.y0 + dt)) as! i64) }, col, -1, 0);
         }
@@ -8554,7 +8584,7 @@ fn band_prepare(es: Es&, bg: i64, can_reuse: bool) -> bool {
             if bw0 > 0.0 || bw1 > 0.0 || bw2 > 0.0 || bw3 > 0.0 {
                 for j in 4 {
                     h = bh_mix(h, s_kw(es, st, X_BORDER_TOP_STYLE + j) as! u64);
-                    h = bh_mix(h, s_color(es, st, X_BORDER_TOP_COLOR + j) as! u64);
+                    h = bh_mix(h, edge_color(es, st, j) as! u64);
                 }
             }
             for j in 4 {

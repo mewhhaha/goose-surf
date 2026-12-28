@@ -1251,8 +1251,8 @@ fn can_append(es: Es&, parent: i64, child: i64) -> bool {
     let ck = es.nodes[child].kind;
     if pk != NK_ELEMENT && pk != NK_FRAGMENT { return false; }
     if ck != NK_ELEMENT && ck != NK_TEXT && ck != NK_COMMENT && ck != NK_FRAGMENT { return false; }
-    // Media element children update a live TextTrackList even when detached.
-    if pk == NK_ELEMENT && (es.nodes[parent].name == A_VIDEO || str_eq_ascii(es, es.nodes[parent].name, "audio")) { return false; }
+    // Media element children update a live TextTrackList, and those of a <picture> its image, even when detached.
+    if pk == NK_ELEMENT && (es.nodes[parent].name == A_VIDEO || str_eq_ascii(es, es.nodes[parent].name, "audio") || str_eq_ascii(es, es.nodes[parent].name, "picture")) { return false; }
     // An option that is selected takes the choice from the others.
     if ck == NK_ELEMENT && es.nodes[child].name == A_OPTION && (es.nodes[child].state & (NS_SELECTED as u16)) != 0 { return false; }
     if pk == NK_ELEMENT && (es.nodes[parent].name == A_SELECT || es.nodes[parent].name == A_OPTGROUP) &&
@@ -1275,7 +1275,7 @@ fn can_append(es: Es&, parent: i64, child: i64) -> bool {
             if es.nodes[n].kind == NK_ELEMENT {
                 let tag = es.nodes[n].name;
                 if es.nodes[n].ns != 0 || (es.nodes[n].state & (NS_CHECKED as u16)) != 0 || permission_control(tag) || tag == A_SCRIPT || tag == A_STYLE || tag == A_LINK ||
-                    tag == A_IMG || tag == A_IFRAME || tag == A_FRAME || tag == A_OBJECT || tag == A_META ||
+                    tag == A_IMG || tag == A_IFRAME || tag == A_FRAME || tag == A_OBJECT || tag == A_EMBED || tag == A_META ||
                     tag == A_DETAILS && attr_has(es, n, A_OPEN) && attr_has(es, n, A_NAME_ATTR) || attr_has(es, n, es.hp_autofocus) ||
                     // The prelude hides nonces.
                     es.realms[es.realm].attr_guard && attrs_guarded(es, n) { return false; }

@@ -382,7 +382,7 @@ fn pdf_decor(es: Es&, o: u8[>..]&, images: PdfImages&, g: const PdfPage&, b: i64
             pdf_art(es, o, images, g, PDF_BACKGROUND, b, r, [r; 3], q.st, lb_alpha(es, q));
         } else { pdf_rect(es, o, g, x, y, x + w, y + h, s_color(es, q.st, X_BACKGROUND_COLOR), lb_alpha(es, q)); }
     }
-    pdf_edge(es, o, g, x, y, x + w, y + lb_bt(es, q), s_color(es, q.st, X_BORDER_TOP_COLOR), lb_alpha(es, q), s_kw(es, q.st, X_BORDER_TOP_STYLE) == W_DOTTED);
+    pdf_edge(es, o, g, x, y, x + w, y + lb_bt(es, q), edge_color(es, q.st, 0), lb_alpha(es, q), s_kw(es, q.st, X_BORDER_TOP_STYLE) == W_DOTTED);
     pdf_edge(es, o, g, x, y + h - lb_bb(es, q), x + w, y + h, s_color(es, q.st, X_BORDER_BOTTOM_COLOR), lb_alpha(es, q), s_kw(es, q.st, X_BORDER_BOTTOM_STYLE) == W_DOTTED);
     pdf_edge(es, o, g, x, y, x + lb_bl(es, q), y + h, s_color(es, q.st, X_BORDER_LEFT_COLOR), lb_alpha(es, q), s_kw(es, q.st, X_BORDER_LEFT_STYLE) == W_DOTTED);
     pdf_edge(es, o, g, x + w - lb_br(es, q), y, x + w, y + h, s_color(es, q.st, X_BORDER_RIGHT_COLOR), lb_alpha(es, q), s_kw(es, q.st, X_BORDER_RIGHT_STYLE) == W_DOTTED);

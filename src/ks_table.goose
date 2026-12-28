@@ -148,9 +148,8 @@ fn edge_rank(es: const Es&, k: i64) -> i64 {
     if k == W_SOLID { return 7; }
     if k == W_DASHED { return 6; }
     if k == W_DOTTED { return 5; }
-    if k == W_OUTSET { return 3; }
-    if k == W_INSET { return 1; }
-    if str_eq_ascii(es, k, "ridge") { return 4; }
+    // Sunken sides are drawn as a ridge, raised ones as a groove.
+    if k == W_INSET || str_eq_ascii(es, k, "ridge") { return 4; }
     return 2;
 }
 // What style st has on a side vies for the border at `at`.
@@ -163,7 +162,7 @@ fn edge_put(es: Es&, at: i64, st: i64, side: i64) {
     let w = s_px(es, st, X_BORDER_TOP_WIDTH + side);
     let rank = edge_rank(es, k);
     if w < e.w || w == e.w && rank <= e.rank { return; }
-    let color = s_color(es, st, X_BORDER_TOP_COLOR + side);
+    let color = edge_color(es, st, side);
     es.tedge[at] = TEdge { w: w, kind: k, color: color, rank: rank };
 }
 // A rectangle of a table vies for the borders around it.

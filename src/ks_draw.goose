@@ -2425,7 +2425,7 @@ fn vector_border_hit(es: Es&, st: i64, paths: const BorderPaths&, x: f64, y: f64
 }
 fn draw_vector_border(es: Es&, st: i64, paths: const BorderPaths&, mask: bool = false) {
     let bg = if mask || named_box(es, st, X_BACKGROUND_CLIP, list_len(es, st, X_BACKGROUND_IMAGE) - 1) >= 4 { 0 } else { s_color(es, st, X_BACKGROUND_COLOR) };
-    let color = if mask { 255 } else { s_color(es, st, X_BORDER_TOP_COLOR + paths.side) };
+    let color = if mask { 255 } else { edge_color(es, st, paths.side) };
     let odd = border_segments(es, st, paths, 0, false, false);
     if paths.count == 1 {
         if (bg & 255) != 0 { segs_fill(es, odd, Paint { k: 1, c: bg }, 1.0); }

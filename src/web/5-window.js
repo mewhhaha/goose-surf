@@ -435,7 +435,13 @@ const otherWindow = (id, url, w) => {
   });
   Object.defineProperties(w, {
     location: { get: () => loc, set: go, configurable: true }, closed: { get: () => K.gone.has(id), configurable: true }, opener: { value: id === 'top' && K.topHasOpener ? windowFor('top-opener', '') : inside || nested || sibling || /^(opener|parent|top|top-opener)$/.test(id) ? null : G, writable: true, configurable: true },
-    close: { value() { K.gone.add(id); tell('close'); } }, focus: { value() {} }, blur: { value() {} },
+    close: { value() {
+      // A sandbox decides about the page around it as for its navigation.
+      const around = id === 'top' || id === 'parent';
+      if (around && (K.sandbox && !K.may('top-navigation') || !K.topHasOpener || id === 'parent' && !K.frameParentIsTop)) return;
+      K.gone.add(id);
+      tell('close');
+    } }, focus: { value() {} }, blur: { value() {} },
     length: { get: () => K.remoteLength(id), configurable: true },
     postMessage: { value(message, options) {
       const [target, transfer] = postArgs(arguments);
@@ -541,7 +547,10 @@ K.windowEvent = m => {
     windowFor(m.from, m.url || '', w);
     delete popupOwners[m.place]; delete popupWindows[m.place];
   }
-  if (m.type === 'closed') { if (m.from) { K.gone.add(m.from); windows.delete(m.from); } }
+  if (m.type === 'closing') {
+    const k = m.from && keeperOf(windows.get(m.from));
+    if (k) k.closing = true; else K.gone.add(m.from);
+  } else if (m.type === 'closed') { if (m.from) { K.gone.add(m.from); windows.delete(m.from); } }
   else if (m.type === 'fragment' && m.url.split('#')[0] === K.url.split('#')[0]) hashTo(m.url,m.replace,null,false,true);
   else if (m.type === 'message' && (m.targetOrigin === '*' || m.targetOrigin === K.originHere())) {
     const ev = { origin: m.origin, source: m.from ? windowNamed(m.from) : null };
@@ -627,6 +636,7 @@ let mediaBorn = 0;
 const mediaLists = new Set();
 K.checkMedia = () => {
   if (K.left) return;
+  imagesFit();
   for (const mql of [...mediaLists].sort((a, b) => a[MQL_BORN] - b[MQL_BORN])) {
     if (!listOf(mql, 'change').length) { mediaLists.delete(mql); continue; }
     const now = $.media(mql.media);
@@ -1528,9 +1538,10 @@ const parseSrcset = input => {
   }
   return candidates;
 };
-const evalSizeLen = (text, el) => {
-  const s = text.trim();
+const evalSizeLen = text => {
+  const s = text.trim().replace(/\\(?:([0-9a-f]{1,6})\s?|([^\n]))/gi, (_, x, c) => (x ? String.fromCodePoint(parseInt(x, 16) % 0x110000) : c));
   if (!s) return null;
+  if (/^[-+]?(?:0+\.?0*|\.0+)(?:e[+-]?\d+)?$/i.test(s)) return 0;
   const c = COMPUTED.contextOf(document.documentElement, '');
   const m = /^([-+]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)(px|em|rem|vw|vh|vmin|vmax|vi|vb|cm|mm|q|in|pt|pc|ch|ex|lh|rlh|cap|ic)$/i.exec(s);
   if (m) {
@@ -1545,43 +1556,57 @@ const evalSizeLen = (text, el) => {
     return r && r.endsWith('px') ? Math.max(0, parseFloat(r)) : null;
   }
   if (/^(?:calc|min|max|clamp)\(/i.test(s)) {
+    // What has no result, like a division by zero, is no size.
+    if (CSSV.computing(c, () => CSSP.parseLonghand('width', `calc(${s} * 0 + 1px)`)) !== '1px') return null;
     const r = CSSV.computing(c, () => CSSP.parseLonghand('width', s));
     return r && r.endsWith('px') ? Math.max(0, parseFloat(r)) : null;
   }
   return null;
 };
+// The entries of a list of sizes: what the last value of each is, and the
+// condition before it. An entry with a bracket too many is none.
+const sizeEntries = text => {
+  const list = [], open = [];
+  let from = 0, last = 0, inside = false, bad = false;
+  const end = i => { list.push(bad ? null : [text.slice(from, last).trim(), text.slice(last, i).trim() + open.reverse().join('')]); from = last = i + 1; inside = bad = false; open.length = 0; };
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === ',' && !open.length) { end(i); continue; }
+    if (!open.length && isAsciiWS(c)) { inside = false; continue; }
+    if (!inside && !open.length) { last = i; inside = true; }
+    if (c === '\\') i++;
+    else if (c === '"' || c === "'") { while (++i < text.length && text[i] !== c) if (text[i] === '\\') i++; }
+    else if (c === '(' || c === '[' || c === '{') open.push(c === '(' ? ')' : c === '[' ? ']' : '}');
+    else if (c === ')' || c === ']' || c === '}') {
+      if (open[open.length - 1] !== c) bad = true;
+      else { open.pop(); if (!open.length) inside = false; }
+    }
+  }
+  end(text.length);
+  return list;
+};
+// Only conditions are allowed here, no types of media.
+const sizeCondition = text => {
+  let rest = text, was;
+  do { was = rest; rest = rest.replace(/[-\w]*\([^()]*\)/g, ' '); } while (rest !== was);
+  return rest.trim().split(WS).every(w => /^(?:not|and|or|)$/i.test(w)) && $.media(text);
+};
+const AUTO_WIDTH = $.symbol('width that sizes=auto stands for');
 const parseSizesAttr = (sizesAttr, img) => {
   const vw = G.innerWidth || 800;
-  const raw = (sizesAttr || '').trim();
+  const raw = (sizesAttr || '').replace(/\/\*[^]*?(?:\*\/|$)/g, ' ').trim();
   if (!raw) return vw;
-  const parts = CSSP.splitList(raw);
+  const parts = sizeEntries(raw);
   // Check sizes="auto" (first entry case-insensitive "auto" when img allows auto-sizes: loading="lazy").
-  if (img && parts.length && lc(parts[0].trim()) === 'auto' && lc($.attr(img, 'loading') || '') === 'lazy') {
-    if ($.connected(img) && $.rects(img).length) {
-      const r = $.rect(img), m = $.metrics(img);
-      const b1 = m[3] || 0, b2 = parseFloat($.style(img, 'border-right-width')) || 0;
-      const p1 = parseFloat($.style(img, 'padding-left')) || 0, p2 = parseFloat($.style(img, 'padding-right')) || 0;
-      const cw = r[2] - b1 - b2 - p1 - p2;
-      if (cw > 0) return cw;
-    }
-    const wa = $.attr(img, 'width');
-    if (wa !== null && /^\s*\d+/.test(wa)) return Math.max(0, parseInt(wa, 10));
-    return 300;
+  if (img && parts[0] && !parts[0][0] && lc(parts[0][1]) === 'auto' && lc($.attr(img, 'loading') || '') === 'lazy') {
+    // While it isn't rendered the width it had last counts, until it leaves the document.
+    if (!$.connected(img)) hide(img, AUTO_WIDTH, undefined);
+    else if ($.rects(img).length) hide(img, AUTO_WIDTH, $.metrics(img, 1)[2]);
+    if (img[AUTO_WIDTH] !== undefined) return img[AUTO_WIDTH];
   }
-  for (let i = 0; i < parts.length; i++) {
-    const p = parts[i].trim();
-    if (!p || lc(p) === 'auto') continue;
-    // Split media condition (if any) from trailing <source-size-value>.
-    const toks = CSSV.tokenize(p);
-    if (!toks.length) continue;
-    const last = toks[toks.length - 1];
-    const lenStr = p.slice(last.s, last.e);
-    const condStr = p.slice(0, last.s).trim();
-    if (condStr) {
-      if (i === parts.length - 1) continue; // last entry cannot have media condition without fallback? Actually it can; if it doesn't match, falls back to 100vw
-      if (!$.media(condStr)) continue;
-    }
-    const px = evalSizeLen(lenStr, img);
+  for (const part of parts) {
+    if (!part || !part[1] || part[0] && !sizeCondition(part[0])) continue;
+    const px = evalSizeLen(part[1]);
     if (px !== null) return px;
   }
   return vw;
@@ -1592,17 +1617,32 @@ const pickCandidate = (candidates, img, sizesAttr, fallbackSrc) => {
   const list = [];
   const seenD = new Set();
   for (const c of candidates) {
-    const d = c.w !== null ? c.w / Math.max(1e-6, sizePx) : (c.d === null ? 1 : c.d);
+    // With a size of 0 every density is infinite, and the first one stays.
+    const d = c.w !== null ? c.w / sizePx : (c.d === null ? 1 : c.d);
     if (seenD.has(d)) continue;
     seenD.add(d);
     list.push({ url: c.url, d });
   }
   if (!hasWidth && fallbackSrc && !seenD.has(1)) list.push({ url: fallbackSrc, d: 1 });
   if (!list.length) return null;
-  const dpr = vp()[4] || 1;
+  const dpr = vpDim()[4] || 1;
   list.sort((a, b) => a.d - b.d);
-  for (const c of list) if (c.d >= dpr) return c;
-  return list[list.length - 1];
+  const at = list.findIndex(c => c.d >= dpr);
+  if (at < 0) return list[list.length - 1];
+  // A sharper picture that is already here saves a request.
+  if (list.length > at + 1 && img && $.name(img) === 'img') {
+    const options = imageOptions(img), here = c => {
+      if (/^\s*data:/i.test(c.url)) return true;
+      const url = resolved(c.url, img);
+      if (!url) return false;
+      const load = imageLoads.get(imageLoadKey(url, options));
+      if (load && !load.result) return true;
+      const r = load?.result || ahead.get(linkFor(imageRequest(url, options)))?.result;
+      return !!r && !r.error && r.status < 400;
+    };
+    if (!here(list[at])) return list.slice(at + 1).find(here) || list[at];
+  }
+  return list[at];
 };
 const SUPPORTED_IMG_MIME = /^image\/(png|jpeg|jpg|gif|webp|svg\+xml|bmp|x-icon|vnd\.microsoft\.icon|apng)(?:\s*;|$)/i;
 const imageSourceInfo = n => {
@@ -1708,7 +1748,7 @@ const loadImage = (url, cb, options, by, initiator = 'css') => {
     // Clearing the cache during a request must neither silence its
     // callbacks nor let its completion replace a newer entry.
     const current = imageLoads.get(key) === load;
-    if (r.error || r.status >= 400) {
+    if (r.error) {
       if (current) imageLoads.delete(key);
     }
     else {
@@ -1716,7 +1756,8 @@ const loadImage = (url, cb, options, by, initiator = 'css') => {
       const opaque = options?.mode !== 'cors' && (r.crossed || !clean(url) || !clean(r.url || url));
       const image = r.image || moves($.decodeImage(r.body || '', -1, false, opaque), r.body, false);
       r = load.result = { opaque, url: r.url, status: r.status, mime:r.mime || (!image && mimeOf({list:lowerHeaders(r.headers || [])})?.essence), width: r.width, height: r.height, image, body: image ? '' : r.body };
-      if (current && K.cacheDisabled) imageLoads.delete(key);
+      // An <img> shows what comes with an error, too, but the next one asks again.
+      if (current && (K.cacheDisabled || r.status >= 400)) imageLoads.delete(key);
       else if (current) accountImage(url, key, load);
     }
     for (const f of waiting) f(r);
@@ -1884,37 +1925,181 @@ K.cssImages = (now, print) => {
 const imgPending = new WeakSet();
 const clearImage = (n, failed = false) => {
   $.showImage(n, -1);
-  if ($.name(n) === 'img' && $.ns(n) === 0) $.natural(n, null, failed);
+  if (($.name(n) === 'img' || $.name(n) === 'input') && $.ns(n) === 0) $.natural(n, null, failed);
   else if ($.name(n) === 'video') $.natural(n, null);
 };
 const ASKED_AT = $.symbol('where a script asked for it');
-const runImageUpdate = (n, force) => {
+// What an <img> has size for: its picture's size, less its density.
+const sizeImage = (n, info, r, density) => {
+  info.density = density;
+  if (info.svg) {
+    const style = inlineStyle(info.svg);
+    [info.w, info.h] = $.natural(n, info.svg, style.width, style.height, style.fontSize, info.frag, density);
+    return;
+  }
+  const raw = r.image ? r.image.slice(1) : [r.width || 0, r.height || 0];
+  info.w = density !== 1 ? Math.floor(raw[0] / density) : raw[0];
+  info.h = density !== 1 ? Math.floor(raw[1] / density) : raw[1];
+  $.natural(n, info.w, info.h);
+};
+// The page's load event waits for a request that holds it, as long as the
+// image still wants what it asked for.
+const letGoImage = info => { if (info?.holds) { info.holds = false; info.home.settle(); } };
+const imageGone = (n, prev) => { hide(n, imageInfo, null); clearImage(n); letGoImage(prev); };
+// Images with loading=lazy, which load once they are near what is shown.
+let imageWatch = null, lazySwept = 0;
+const lazyImages = new Set(), lazyBusy = new Set();
+const imageLazy = n => $.name(n) === 'img' && $.ns(n) === 0 && lc($.attr(n, 'loading') || '') === 'lazy' && K.may('scripts');
+const imageAwake = n => { lazyImages.delete(n); imageWatch.unobserve(n); };
+const imageLater = n => {
+  imageWatch ??= new IntersectionObserver(l => {
+    for (const e of l) if (e.isIntersecting && lazyImages.has(e.target)) imageNow(e.target);
+  }, { rootMargin: '1250px', scrollMargin: '1250px' });
+  // Those that left their document come back here when they return.
+  if (lazyImages.size > 2 * lazySwept + 64) {
+    for (const o of [...lazyImages]) if (!$.connected(o)) imageAwake(o);
+    lazySwept = lazyImages.size;
+  }
+  if (!$.connected(n)) return;
+  lazyImages.add(n);
+  imageWatch.observe(n);
+};
+const imageNow = n => {
+  imageAwake(n);
+  const info = n[imageInfo];
+  if (info?.later) { lazyBusy.add(n); info.later(); }
+};
+// The loading attribute changed. What waited loads what it chose back then.
+K.imageDue = n => {
+  const info = n[imageInfo];
+  if (!info?.later || lc($.attr(n, 'loading') || '') === 'lazy') return;
+  info.home.imageAwake(n);
+  info.later();
+};
+K.imageAwake = n => { if (lazyImages.has(n)) imageAwake(n); };
+// A capture shows what is in view, also when it comes before the next frame.
+K.lazyImagesShown = () => {
+  if (!K.loaded) return;
+  const w = G.innerWidth, h = G.innerHeight;
+  for (const n of [...lazyImages, ...lazyBusy]) {
+    if (!$.connected(n) || !$.rects(n).length) continue;
+    const r = $.rect(n);
+    if (r[0] > w || r[1] > h || r[0] + r[2] < 0 || r[1] + r[3] < 0) continue;
+    const info = n[imageInfo];
+    if (lazyImages.has(n)) imageNow(n);
+    if (!info || info.done || info.shown) continue;
+    K.cssPending++;
+    info.shown = () => { K.cssPending--; };
+  }
+};
+// Images that chose among several pictures choose again when the window
+// changes, and those with sizes=auto when their own size does.
+let fitting = [], fitSwept = 0, fitFor = '';
+const FITS = $.symbol('chooses again'), fitSize = { watch: null };
+const imageFits = n => {
+  if (n[FITS] === K) return;
+  hide(n, FITS, K);
+  const ref = new Weak(n);
+  hide(ref, 'deref', derefOf);
+  if (fitting.length > 2 * fitSwept + 64) { fitting = fitting.filter(r => r.deref()); fitSwept = fitting.length; }
+  fitting.push(ref);
+};
+const environment = () => G.innerWidth + ' ' + G.innerHeight + ' ' + vpDim()[4];
+K.imagesFitSoon = () => { if (fitting.length) K.scheduleMediaCheck(); };
+let mediaTurn = 0;
+const imagesFit = () => {
+  if (!fitting.length) return;
+  const now = environment() + ' ' + mediaTurn;
+  if (now === fitFor) return;
+  fitFor = now;
+  for (const r of [...fitting]) {
+    const n = r.deref();
+    if (n && n[FITS] === K && n[imageInfo]?.home === K) runImageUpdate(n, false, true);
+  }
+};
+K.mediaTurned = () => { mediaTurn++; for (const k of K.childFrames()) k.mediaTurned(); };
+const imageSizeWatch = n => {
+  fitSize.watch ??= new ResizeObserver(l => {
+    for (const { target: n } of l) {
+      if (!$.connected(n)) { fitSize.watch.unobserve(n); hide(n, AUTO_WIDTH, undefined); }
+      else if (n[imageInfo]?.home === K && $.rects(n).length) runImageUpdate(n, false, true);
+    }
+  });
+  fitSize.watch[WATCH].own = true;
+  fitSize.watch.observe(n);
+};
+const autoSized = n => {
+  if (!imageLazy(n)) return false;
+  const auto = e => /^\s*auto\s*(?:,|$)/i.test($.attr(e, 'sizes') || '');
+  if (auto(n)) return true;
+  const p = $.parent(n);
+  return !!p && $.kind(p) === 1 && $.name(p) === 'picture' && $.kids(p, true).some(s => $.name(s) === 'source' && auto(s));
+};
+// Its document's window. A document that no window shows has none.
+const imageHome = n => (K.docs || K.realms || K.hasFrames?.() ? homeOf(n) : K);
+// `refit` is when only what surrounds the image changed: the same picture
+// tells no events then, and one that fails changes nothing.
+const runImageUpdate = (n, force, refit = false) => {
+  const isImg = $.name(n) === 'img' && $.ns(n) === 0;
   const { url: s, d: density } = imageSourceInfo(n);
   const options = imageOptions(n);
   const prev = n[imageInfo];
+  if (isImg) {
+    const p = $.parent(n);
+    if ($.attr(n, 'srcset') !== null || p && $.kind(p) === 1 && $.name(p) === 'picture') {
+      if (!fitting.length) fitFor = environment() + ' ' + mediaTurn;
+      imageFits(n);
+      if ($.connected(n) && autoSized(n)) imageSizeWatch(n);
+    }
+  }
   if (!s) {
-    if (prev) { hide(n, imageInfo, null); clearImage(n); }
-    const rawSrc = $.attr(n, 'src');
-    if (rawSrc === '' && force) setTimeout(() => { if (!imageSource(n)) fireSimple(n, 'error'); }, 0);
+    if (refit) return;
+    if (isImg && $.attr(n, 'src') === '' && (force || !prev)) {
+      // It is a broken image without an address.
+      if (prev) clearImage(n);
+      hide(n, imageInfo, { done: true, ok: false, w: 0, h: 0, src: s, currentSrc: '', density, home: K });
+      letGoImage(prev);
+      setTimeout(() => { if (!imageSource(n)) fireSimple(n, 'error'); }, 0);
+    } else if (prev && !(isImg && prev.done && prev.src === '' && $.attr(n, 'src') === '')) imageGone(n, prev);
+    decodesOver(n, false);
     return;
   }
-  let url;
-  try { url = new URL(s, K.baseURL()).href; } catch {
-    if ($.ns(n) === 1 || $.name(n) === 'img') clearImage(n, true);
-    hide(n, imageInfo, { done: true, ok: false, w: 0, h: 0, src: s, currentSrc: '', density });
+  const url = resolved(s, n);
+  if (url === null) {
+    if (refit) return;
+    if ($.ns(n) === 1 || $.name(n) === 'img' || $.name(n) === 'input') clearImage(n, true);
+    hide(n, imageInfo, { done: true, ok: false, w: 0, h: 0, src: s, currentSrc: s, density, home: K });
+    letGoImage(prev);
+    decodesOver(n, false);
     setTimeout(() => fireSimple(n, 'error'), 0);
     return;
   }
   const key = imageLoadKey(url, options);
-  if (!force && prev && prev.key === key && prev.density === density) return;
+  if (!force && prev && prev.key === key) {
+    if (prev.later && prev.home !== K) prev.home.imageAwake(n);
+    else if (prev.later) { prev.density = density; imageLater(n); return; }
+    else {
+      if (prev.density === density) return;
+      if (refit || !prev.done) { if (prev.ok && prev.from) sizeImage(n, prev, prev.from, density); else prev.density = density; return; }
+    }
+  }
+  // Coming into a document is no reason to look its address up again.
+  if (!force && !refit && prev && prev.home === K && prev.src === s && prev.density === density && prev.key === imageLoadKey(prev.url, options)) {
+    if (prev.later) imageLater(n);
+    return;
+  }
+  if (prev?.later) prev.home.imageAwake(n);
   // What an image document shows is what its policy came with.
   if (/^http/.test(url) && dangles(s) || policies.length && !(K.contentType.startsWith('image/') && url === K.url) && !allowed(n, imageRule(n), url, true, { place: n[ASKED_AT] })) {
-    if ($.ns(n) === 1 || $.name(n) === 'img') clearImage(n, true);
-    hide(n, imageInfo, { done: true, ok: false, w: 0, h: 0, src: s, currentSrc: url, key, density });
+    if (refit) return;
+    if ($.ns(n) === 1 || $.name(n) === 'img' || $.name(n) === 'input') clearImage(n, true);
+    hide(n, imageInfo, { done: true, ok: false, w: 0, h: 0, src: s, currentSrc: url, key, density, url, home: K });
+    letGoImage(prev);
+    decodesOver(n, false);
     if ($.name(n) !== 'video') setTimeout(() => fireSimple(n, 'error'), 0);
     return;
   }
-  const info = hide(n, imageInfo, { done: false, ok: false, w: 0, h: 0, url, src: s, currentSrc: url, key, density });
+  const info = hide(n, imageInfo, { done: false, ok: false, w: 0, h: 0, url, src: s, currentSrc: url, key, density, refit, home: K });
   const here = imageLoads.get(key)?.result;
   let frag = '';
   try { frag = fragmentId(new URL(url).hash.slice(1)); } catch {}
@@ -1923,52 +2108,96 @@ const runImageUpdate = (n, force) => {
     info.done = true;
     // One that was there before its element shows is loaded once that shows.
     info.at = r !== here && $.connected(n) ? K.now() : 0;
-    info.ok = !r.error && r.status < 400;
+    info.ok = !r.error && (r.status < 400 || isImg);
     info.cors = options?.mode === 'cors';
     if (info.ok) {
       const image = r.image;
       const svg = image ? null : drawingOf(r);
-      if (svg) {
-        if (/<(?:animate|set)\b/.test(r.body)) {
-          info.drawing = svg;
-          svgImageTracks(svg,n);
-        }
-        const style = inlineStyle(svg);
-        [info.w, info.h] = $.natural(n, svg, style.width, style.height, style.fontSize, frag, density);
-      } else {
-        const raw = image ? image.slice(1) : [r.width || 0, r.height || 0];
-        info.w = density !== 1 ? Math.floor(raw[0] / density) : raw[0];
-        info.h = density !== 1 ? Math.floor(raw[1] / density) : raw[1];
-        $.natural(n, info.w, info.h);
+      if (svg && /<(?:animate|set)\b/.test(r.body)) {
+        info.drawing = svg;
+        svgImageTracks(svg,n);
       }
+      info.from = { image, width: r.width, height: r.height };
       info.pixels = image;
       info.svg = svg; info.frag = frag; info.opaque = r.opaque;
+      sizeImage(n, info, r, info.density);
       info.image = image ? image[0] : -1;
       if (image || svg) $.showImage(n, image ? image[0] : svg, image ? '' : frag, r.opaque && !info.cors);
-      if (!info.w && !image && !svg) info.ok = false;
+      if (!image && !svg && (!info.w || r.status >= 400)) info.ok = false;
       K.lookAgain?.();
     }
-    if (!info.ok && ($.ns(n) === 1 || $.name(n) === 'img')) clearImage(n, true);
+    if (!info.ok && ($.ns(n) === 1 || $.name(n) === 'img' || $.name(n) === 'input')) clearImage(n, true);
     if (!info.ok && $.name(n) === 'video') K.posterGone(n);
   };
-  const told = () => { for (const w of (info.waiting || []).splice(0)) w(); if (n[imageInfo] === info && $.name(n) !== 'video') fireSimple(n, info.ok ? 'load' : 'error'); };
-  if (here && here.status < 400) { show(here); setTimeout(told, 0); return; }
-  if (url.startsWith('data:')) {
-    const r = inlineImage(url);
-    if (r) {
-      // A pending CSS load with this key still owns its waiting callbacks.
-      if (!K.cacheDisabled && !imageLoads.has(key)) {
-        const load = { result: r, waiting: null };
-        imageLoads.set(key, load);
-        accountImage(url, key, load);
+  const told = () => {
+    lazyBusy.delete(n);
+    if (info.shown) { info.shown(); info.shown = null; }
+    if (n[imageInfo] !== info) return;
+    if (refit && !info.ok && prev?.done) { hide(n, imageInfo, prev); if (prev.ok) { sizeImage(n, prev, prev.from, prev.density); $.showImage(n, prev.svg || prev.image, prev.svg ? prev.frag : '', prev.opaque && !prev.cors); } return; }
+    decodesOver(n, info.ok);
+    if ($.name(n) !== 'video') fireSimple(n, info.ok ? 'load' : 'error');
+  };
+  if (here && here.status < 400) { letGoImage(prev); show(here); setTimeout(told, 0); return; }
+  const start = () => {
+    info.later = null;
+    if (url.startsWith('data:')) {
+      const r = inlineImage(url);
+      if (r) {
+        // A pending CSS load with this key still owns its waiting callbacks.
+        if (!K.cacheDisabled && !imageLoads.has(key)) {
+          const load = { result: r, waiting: null };
+          imageLoads.set(key, load);
+          accountImage(url, key, load);
+        }
+        show(r);
+        setTimeout(told, 0);
+        return;
       }
-      show(r);
-      setTimeout(told, 0);
-      return;
     }
+    loadImage(url, r => { letGoImage(info); show(r); told(); }, options, n, $.name(n));
+  };
+  if (isImg && imageLazy(n)) {
+    info.later = start;
+    letGoImage(prev);
+    imageLater(n);
+    return;
   }
+  info.holds = true;
   K.pending++;
-  loadImage(url, r => { K.settle(); show(r); told(); }, options, n, $.name(n));
+  letGoImage(prev);
+  start();
+  if (info.done) letGoImage(info);
+};
+// Promises of decode() for the picture an element is about to show.
+const DECODES = $.symbol('decodes');
+const cannotDecode = () => new DOMException('The source image cannot be decoded.', 'EncodingError');
+const decodesOver = (n, ok) => {
+  const l = n[DECODES];
+  if (!l) return;
+  hide(n, DECODES, undefined);
+  for (const d of l) ok ? d.resolve() : d.reject(cannotDecode());
+};
+K.decodeImage = n => {
+  const d = pledge(true), asked = n[imageInfo];
+  if (asked && !asked.done) { if (!n[DECODES]) hide(n, DECODES, []); n[DECODES].push(d); return d.promise; }
+  // It may change to another picture before this turn of the page ends.
+  const look = () => {
+    const i = n[imageInfo];
+    if (!i || asked && i.url && i.url !== asked.url) d.reject(cannotDecode());
+    else if (i.done) i.ok ? d.resolve() : d.reject(cannotDecode());
+    else { if (!n[DECODES]) hide(n, DECODES, []); n[DECODES].push(d); }
+  };
+  const turn = () => { if (imgPending.has(n)) Promise.resolve().then(turn); else look(); };
+  Promise.resolve().then(turn);
+  return d.promise;
+};
+// Pictures of a document that nothing shows don't load. They do once
+// their elements come to one that is shown.
+K.imagesAdopted = top => {
+  if ($.kind(top) !== 1 && $.kind(top) !== 11) return;
+  const l = $.first(top) ? $.query(top, 'img', true) : [];
+  if ($.kind(top) === 1 && $.name(top) === 'img') l.push(top);
+  for (const n of l) if (!n[imageInfo]) K.image(n);
 };
 K.image = (n, force = false) => {
   if (policies.length) {
@@ -1981,31 +2210,38 @@ K.image = (n, force = false) => {
     const state = $.state(n);
     if (!(state & 16384)) $.setState(n, state | 16384); // NS_DOM_IMAGE
   }
-  if (!force) { runImageUpdate(n, false); return; }
-  const s = imageSource(n);
-  const options = imageOptions(n);
+  const update = () => {
+    const home = imageHome(n);
+    if (home) home.updateImage(n, force);
+    else if (n[imageInfo]) { decodesOver(n, false); imageGone(n, n[imageInfo]); }
+  };
+  if (!force) { if (!imgPending.has(n)) update(); return; }
+  const s = imageSource(n), prev = n[imageInfo];
   if (!s) {
-    if (n[imageInfo]) { hide(n, imageInfo, null); clearImage(n); }
+    decodesOver(n, false);
+    if (prev) imageGone(n, prev);
   } else {
-    let url = '';
-    try { url = new URL(s, K.baseURL()).href; } catch {}
+    const url = resolved(s, n);
     const p = $.parent(n);
     const simple = $.attr(n, 'srcset') === null && !(p && $.kind(p) === 1 && $.name(p) === 'picture');
-    const here = simple && url ? imageLoads.get(imageLoadKey(url, options))?.result : null;
-    if (here && here.status < 400) { runImageUpdate(n, true); return; }
-    const prev = n[imageInfo];
-    hide(n, imageInfo, { done: false, ok: false, w: 0, h: 0, url: '', src: '', currentSrc: prev?.currentSrc || '' });
+    // What is here, or on its way already, needs no wait.
+    const load = url && (simple || prev?.url === url) ? imageLoads.get(imageLoadKey(url, imageOptions(n))) : null;
+    if (load && (!load.result || load.result.status < 400)) {
+      if (prev?.url !== url) decodesOver(n, false);
+      update();
+      return;
+    }
+    decodesOver(n, false);
+    if (prev?.later) prev.home.imageAwake(n);
+    // The request before this one holds the load event until the new one does.
+    hide(n, imageInfo, { done: false, ok: false, w: 0, h: 0, url: '', src: '', currentSrc: prev?.currentSrc || '', home: prev?.holds ? prev.home : K, holds: prev?.holds });
+    if (prev) prev.holds = false;
   }
   if (imgPending.has(n)) return;
   imgPending.add(n);
-  Promise.resolve().then(() => {
-    imgPending.delete(n);
-    // The window whose document it is in by now loads it.
-    const home = K.hasFrames?.() || K.frameParent ? homeOf(n) : K;
-    if (home && home !== K) home.updateImage(n); else runImageUpdate(n, true);
-  });
+  Promise.resolve().then(() => { imgPending.delete(n); update(); });
 };
-K.updateImage = n => runImageUpdate(n, true);
+K.updateImage = (n, force = true) => runImageUpdate(n, force);
 K.style = (n, parsed) => {
   if (policies.length && !allowed(n, 'style')) {
     K.detachSheet(n);

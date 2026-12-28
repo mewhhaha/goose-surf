@@ -304,6 +304,8 @@ const syncFrameIndices = () => {
 };
 const loadFrame = (n, url, html, o, quiet) => {
   // A targeted link or form submission supersedes any deferred src.
+  // A deferred load keeps the referrer policy of when it was asked for.
+  const deferred = lazyFrames.get(n), policy = !o && deferred ? deferred.policy : elementPolicy(n);
   if (lazyFrames.delete(n)) lazyWatch.unobserve(n);
   let key = K.frameKey(n), first = !key;
   if (first) {
@@ -333,7 +335,7 @@ const loadFrame = (n, url, html, o, quiet) => {
   if (!blank && !f.loading && !quiet) { f.loading = true; K.pending++; }
   // What the element asks for is timed here, what the page in it goes on to isn't.
   f.timed = !byScript && !blank && html === null && /^https?:/i.test(url) ? { url, at: K.now() } : null;
-  $.post('frame', JSON.stringify({ timed: !!f.timed || undefined, sandbox: ownSandbox(n), csp: $.name(n) === 'iframe' ? $.attr(n, 'csp') ?? undefined : undefined, allow: $.attr(n, 'allow'), allowfullscreen: $.attr(n, 'allowfullscreen') !== null, key, url, html, place: f.place, first, policy: elementPolicy(n), ...o, elementPolicy: elementPolicy(n), name: frameName(n), width, height, zoom, hidden, margins: f.margins = frameMargins(n) }));
+  $.post('frame', JSON.stringify({ timed: !!f.timed || undefined, sandbox: ownSandbox(n), csp: $.name(n) === 'iframe' ? $.attr(n, 'csp') ?? undefined : undefined, allow: $.attr(n, 'allow'), allowfullscreen: $.attr(n, 'allowfullscreen') !== null, key, url, html, place: f.place, first, policy, ...o, elementPolicy: elementPolicy(n), name: frameName(n), width, height, zoom, hidden, margins: f.margins = frameMargins(n) }));
   if (blank && !quiet) fireSimple(n, 'load');
 };
 // Frames with loading=lazy, which load once they are near what is shown.
@@ -390,7 +392,7 @@ const frameNow = n => {
 const frameLater = (n, url, html) => {
   // Resolve the source when it is assigned. A later change of the
   // document's base URL cannot change a queued navigation.
-  lazyFrames.set(n, {url, html});
+  lazyFrames.set(n, {url, html, policy: elementPolicy(n)});
   lazyWatch ??= new IntersectionObserver(l => { for (const e of l) if (e.isIntersecting && lazyFrames.has(e.target)) frameNow(e.target); }, { rootMargin: '1250px', scrollMargin: '1250px' });
   lazyWatch.observe(n);
 };
@@ -410,7 +412,7 @@ const underObject = n => {
 };
 const clearObject = n => {
   const f = frameOf(n);
-  if (f) discardFrame(f);
+  if (f) discardFrame(f, true);
   if (objectImages.delete(n) || f?.image !== undefined) $.showImage(n, -1);
   objectState(n, 0);
 };
@@ -418,7 +420,7 @@ const clearObject = n => {
 // embedded document in that subtree must stop when it becomes inactive.
 const hideFallback = n => {
   if (($.state(n) & OBJECT_ACTIVE) || !$.first(n)) return;
-  for (const child of $.query(n, 'object,iframe,frame', true)) {
+  for (const child of $.query(n, 'object,iframe,frame,embed', true)) {
     if ($.name(child) === 'object') {
       hiddenObjects.delete(child);
       pendingObjects.delete(child);
@@ -433,7 +435,7 @@ const objectFallback = (n, error) => {
   const active = $.state(n) & OBJECT_ACTIVE;
   clearObject(n);
   if (active) {
-    for (const child of $.query(n, 'object,iframe,frame', true)) K.frameChanged(child);
+    for (const child of $.query(n, 'object,iframe,frame,embed', true)) if ($.name(child) !== 'embed' || K.isEmbedFrame(child)) K.frameChanged(child); else K.image(child);
   }
   if (error) fireSimple(n, 'error');
 };
@@ -464,7 +466,7 @@ const objectImage = (n, url) => {
 // Coalesce changes to type and data. A document being replaced stays
 // live until the task runs, including when display changes in between.
 K.objectChanged = n => {
-  if ($.connected(n)) queueObject(n, objectResource);
+  if ($.connected(n)) queueObject(n, $.name(n) === 'embed' ? embedResource : objectResource);
 };
 const queueObject = (n, callback) => {
   const last = pendingObjects.get(n);
@@ -483,20 +485,27 @@ const queueObject = (n, callback) => {
 K.isEmbedFrame = n => {
   const src = $.attr(n, 'src');
   if (!src) return false;
-  const type = lc(($.attr(n, 'type') || '').split(';')[0].trim());
-  if (type) return /^(?:text\/|image\/svg\+xml$|application\/(?:xml|xhtml\+xml)$)/.test(type);
-  let u;
-  try { u = new URL(resolved(src, n)); } catch { return false; }
-  return /\.(?:html?|xhtml|svg|xml)$/i.test(u.pathname);
+  let type = lc(($.attr(n, 'type') || '').split(';')[0].trim());
+  const url = resolved(src, n);
+  if (!type && url?.startsWith('data:')) type = lc(url.slice(5).split(/[,;]/, 1)[0].trim()) || 'text/plain';
+  if (type) return /^(?:text\/|audio\/|video\/|image\/svg\+xml$|application\/(?:xml|xhtml\+xml|json)$)/.test(type);
+  return url !== null && !/\.(?:png|apng|jpe?g|jfif|gif|webp|bmp|ico|avif)$/i.test(new URL(url).pathname);
 };
 const embedResource = n => {
   if (underObject(n) || $.closest(n, 'audio,video')) return;
   const src = $.attr(n, 'src');
-  if (!src) { emptyPlugin(n); const f = frameOf(n); if (f) discardFrame(f); return; }
+  if (!src || !K.isEmbedFrame(n)) {
+    const f = frameOf(n);
+    if (!src) emptyPlugin(n); else K.image(n, true);
+    if (f) discardFrame(f, true);
+    return;
+  }
   let u;
   try { u = new URL(resolved(src, n)); } catch { return; }
   if (!/^(?:https?|about|blob|data):$/.test(u.protocol) || !allowed(n, 'object', u.href)) return;
-  loadFrame(n, u.href, null, { object: true });
+  // It loads once it is rendered.
+  if (!frameOf(n) && !$.rects(n).length) { hiddenObjects.add(n); return; }
+  loadFrame(n, u.href, null, { object: 'embed' });
 };
 const objectResource = n => {
   K.hasObjects = true;
@@ -510,7 +519,7 @@ const objectResource = n => {
   const type = lc(($.attr(n, 'type') || '').split(';')[0].trim());
   const hint = type || (u?.protocol === 'data:' ? lc(u.pathname.split(/[,;]/,1)[0]) : '');
   const image = hint ? /^image\/(png|apng|jpeg|gif|webp|bmp|x-icon|avif)$/.test(hint) : /\.(png|jpe?g|gif|webp|bmp|ico|avif)$/i.test(u?.pathname);
-  if (image && !$.rects(n).length) { hiddenObjects.add(n); return; }
+  if (!$.rects(n).length && (image || !frameOf(n))) { hiddenObjects.add(n); return; }
   hideFallback(n);
   if (!u || !/^(?:https?|about|blob|data):$/.test(u.protocol) || (u.protocol === 'about:' && u.pathname !== 'blank') ||
       (!image && hint && !/^(?:text\/|image\/svg\+xml$|application\/(?:xml|xhtml\+xml|json|javascript)$)/.test(hint)) ||
@@ -547,7 +556,8 @@ K.frameChanged = n => {
   }
   loadFrame(n, url, html, null);
 };
-const discardFrame = f => {
+// `told` is when its page hears that it goes, which removing the frame doesn't tell.
+const discardFrame = (f, told = false) => {
   const key = K.frameKey(f.el);
   if (!key) return;
   if (f.svgSize || f.natural) $.natural(f.el, null);
@@ -556,7 +566,7 @@ const discardFrame = f => {
   frames.delete(key);
   syncFrameIndices();
   // No script runs while a frame is removed, except for an update from the parser.
-  if (f[INNER]) f[INNER].leave(!parser.updating);
+  if (f[INNER]) f[INNER].leave(!told && !parser.updating);
   if (f.place) $.realmGone(f.place, true);
   $.post('frameGone', JSON.stringify({ key }));
   if (f.loading) K.settle();
@@ -719,6 +729,7 @@ K.settled = () => {
   K.motion(true);
   if (K.loaded) K.cssImages();
   K.syncFrameSights();
+  if (frames.size) K.stillFrames();
   for (const [key, f] of frames) {
     const size = frameSize(f.el, f.size), [width, height, zoom, hidden] = size;
     if (!f.size || f.untold || width !== f.size[0] || height !== f.size[1] || zoom !== f.size[2] || hidden !== f.size[3] ||
@@ -784,7 +795,7 @@ const forHost = {
   heldMove(p) { return K.mouse(p,true); },
   endDrag: K.endDrag,
   viewportZoom: K.viewportZoom,
-  mediaChanged() { K.scheduleMediaCheck?.(); },
+  mediaChanged() { K.mediaTurned?.(); K.scheduleMediaCheck?.(); },
   clearImageCache: K.clearImageCache,
   images(print) { K.cssImages(true, print); return K.cssPending; },
   frameImage({ key, data }) { const f = frames.get(key); if (!f) return; const i = $.decodeImage(atob(data), f.image === undefined ? -1 : f.image); if (i) { f.image = i[0]; $.showImage(f.el, i[0]); } },
@@ -840,7 +851,7 @@ const forHost = {
   leave(destroy) { K.leave(destroy); },
 };
 K.docUrls = () => [K.url || 'about:blank', K.baseURL ? K.baseURL() : (K.url || 'about:blank')];
-K.captureImages = forHost.images;
+K.captureImages = () => { K.lazyImagesShown(); return forHost.images(); };
 K.hostCall = ({ name, argument }) => JSON.stringify(forHost[name](argument) ?? null);
 // A standalone SVG document provides its own intrinsic dimensions.
 // Only the dimensions travel between the two documents.

@@ -47,7 +47,12 @@ el('HTMLPictureElement', 'picture');
 el('HTMLSourceElement', 'source', 'src:u srcset:v sizes media type width:n height:n');
 el('HTMLTrackElement', 'track', 'src:u kind label srclang');
 el('HTMLMapElement', 'map', 'name');
-el('HTMLAreaElement', 'area', 'alt href:u target');
+const linkText = (n, name) => {
+  if (!$.isNode(n) || $.kind(n) !== 1 || $.name(n) !== name) throw new TypeError('Illegal invocation');
+  const v = $.attr(n, 'href');
+  return v === null ? '' : resolved(v, n) ?? v.toWellFormed();
+};
+el('HTMLAreaElement', 'area', 'alt href:u target', { toString() { return linkText(this, 'area'); } });
 el('HTMLObjectElement', 'object', 'data:u type', {
   get contentDocument() { return K.frameDocument(this); },
   get contentWindow() { return K.frameWindow(this); },
@@ -242,14 +247,8 @@ const FORCE_ASYNC = $.symbol('force async');
 const forcedAsync = n => n[FORCE_ASYNC] ?? !($.state(n) & 16);
 const imageInfo = $.symbol('image');
 const imgBoxDim = (el, horiz) => {
-  if ($.connected(el) && $.rects(el).length) {
-    const r = $.rect(el), m = $.metrics(el);
-    const b1 = horiz ? (m[3] || 0) : (m[2] || 0);
-    const b2 = parseFloat($.style(el, horiz ? 'border-right-width' : 'border-bottom-width')) || 0;
-    const p1 = parseFloat($.style(el, horiz ? 'padding-left' : 'padding-top')) || 0;
-    const p2 = parseFloat($.style(el, horiz ? 'padding-right' : 'padding-bottom')) || 0;
-    return Math.max(0, Math.round((horiz ? r[2] : r[3]) - b1 - b2 - p1 - p2));
-  }
+  // Transforms don't count.
+  if ($.connected(el) && $.rects(el).length) return Math.max(0, Math.round($.metrics(el, 1)[horiz ? 2 : 3]));
   const attr = $.attr(el, horiz ? 'width' : 'height');
   if (attr !== null) {
     const m = /^[ \t\n\f\r]*([+]?\d+|-0+(?!\d))/.exec(attr);
@@ -264,21 +263,13 @@ el('HTMLImageElement', 'img', 'alt src:u srcset:v sizes useMap:s:usemap crossOri
   get height() { return imgBoxDim(this, false); }, set height(v) { v = toULong(v); this.setAttribute('height', v > 2147483647 ? 0 : v); },
   get x() { if (!$.isNode(this) || $.kind(this) !== 1) illegal(); K.motionCheck(); return Math.round($.offset(this, null)[0]); },
   get y() { if (!$.isNode(this) || $.kind(this) !== 1) illegal(); K.motionCheck(); return Math.round($.offset(this, null)[1]); },
-  get currentSrc() { const i = this[imageInfo]; return (i && i.currentSrc) || ''; },
-  decode() {
-    const bad = () => new DOMException('The source image cannot be decoded.', 'EncodingError');
-    return Promise.resolve().then(() => {
-      const i = this[imageInfo];
-      if (!i) throw bad();
-      if (i.done) { if (i.ok) return; throw bad(); }
-      return new Promise((yes, no) => { (i.waiting ??= []).push(() => (i.ok ? yes() : no(bad()))); });
-    });
-  },
+  get currentSrc() { const i = this[imageInfo]; return (i && (i.done || !i.refit) && i.currentSrc) || ''; },
+  decode() { return K.decodeImage(this); },
 });
 tokens(G.HTMLIFrameElement, 'sandbox', 'sandbox', ['allow-downloads', 'allow-forms', 'allow-modals', 'allow-orientation-lock', 'allow-pointer-lock', 'allow-popups', 'allow-popups-to-escape-sandbox', 'allow-presentation', 'allow-same-origin', 'allow-scripts', 'allow-top-navigation', 'allow-top-navigation-by-user-activation', 'allow-top-navigation-to-custom-protocols']);
 tokens(G.HTMLLinkElement, 'relList', 'rel', ['alternate', 'dns-prefetch', 'icon', 'manifest', 'modulepreload', 'preconnect', 'prefetch', 'preload', 'stylesheet']);
 tokens(G.HTMLLinkElement, 'sizes', 'sizes');
-const A = el('HTMLAnchorElement', 'a', 'href:u target download rel hreflang type ping:v', { get text() { return $.text(this); }, set text(v) { this.textContent = v; }, toString() { return this.href; }});
+const A = el('HTMLAnchorElement', 'a', 'href:u target download rel hreflang type ping:v', { get text() { return $.text(this); }, set text(v) { this.textContent = v; }, toString() { return linkText(this, 'a'); }});
 tokens(A, 'relList', 'rel', ['noreferrer', 'noopener', 'opener']);
 Object.defineProperty(MathMLElement.prototype, 'relList', { get() { return $.name(this) === 'a' ? cached(this, 'relList', () => tokenList(this, 'rel', ['noreferrer', 'noopener', 'opener'])) : undefined; }, set(v) { this.setAttribute('rel', str(v)); }, configurable: true, enumerable: true });
 tokens(G.HTMLAreaElement, 'relList', 'rel', ['noreferrer', 'noopener', 'opener']);
@@ -455,7 +446,7 @@ class Document extends Node {
   createComment(d) { const w = documentRealm(this); if (w) return w.Document.prototype.createComment.apply(this, arguments); need(1, arguments, "'createComment' on 'Document'"); const t = own2($.create(8), this); $.setData(t, str(d)); return t; }
   createProcessingInstruction(t, d) { const w = documentRealm(this); if (w) return w.Document.prototype.createProcessingInstruction.apply(this, arguments); need(2, arguments, "'createProcessingInstruction' on 'Document'"); t = str(t); d = str(d); if (!XMLNAME.test(t)) badChar(`Failed to execute 'createProcessingInstruction' on 'Document': The target provided ('${t}') is not a valid name.`); if (d.includes('?>')) badChar(`Failed to execute 'createProcessingInstruction' on 'Document': The data provided ('${d}') contains '?>'.`); const n = own2($.create(7, t), this); $.setData(n, d); return n; }
   importNode(n, deep = false) { checkDocumentReceiver(this); need(1, arguments, "'importNode' on 'Document'"); isNode(n, 'importNode'); if ($.kind(n) === 9 || isRoot(n)) fail('NotSupportedError', "Failed to execute 'importNode' on 'Document': The node provided is a document, which may not be imported."); return cloneNode(n, typeof deep === 'object' && deep ? !deep.selfOnly : !!deep, this); }
-  adoptNode(n) { checkDocumentReceiver(this); need(1, arguments, "'adoptNode' on 'Document'"); isNode(n, 'adoptNode'); if ($.kind(n) === 9) fail('NotSupportedError', "Failed to execute 'adoptNode' on 'Document': The node provided is of type '#document', which may not be adopted."); if (isRoot(n)) hierarchy('The node provided is a shadow root, which may not be adopted.'); const from = K.docs ? docOf(n) : this; if ($.kind(n) === 2 && n[AOWNER]) dropAttr(n[AOWNER], findAttrNS(n[AOWNER], n.namespaceURI, n.localName)); removeNode(n); clearForeignSheets(n,this); if (from !== this) { K.docs = domWatch[4] = true; hide(n, OWNER, this); if (isXML(from) !== isXML(this)) { markXML(n, this); for (const c of $.query(n, '*', true)) markXML(c, this); } if (customs.size) for (const e of customTree(n)) ceCallback(e, 'adoptedCallback', from, this); } return n; }
+  adoptNode(n) { checkDocumentReceiver(this); need(1, arguments, "'adoptNode' on 'Document'"); isNode(n, 'adoptNode'); if ($.kind(n) === 9) fail('NotSupportedError', "Failed to execute 'adoptNode' on 'Document': The node provided is of type '#document', which may not be adopted."); if (isRoot(n)) hierarchy('The node provided is a shadow root, which may not be adopted.'); const from = K.docs ? docOf(n) : this; if ($.kind(n) === 2 && n[AOWNER]) dropAttr(n[AOWNER], findAttrNS(n[AOWNER], n.namespaceURI, n.localName)); removeNode(n); clearForeignSheets(n,this); if (from !== this) { K.docs = domWatch[4] = true; hide(n, OWNER, this); if (isXML(from) !== isXML(this)) { markXML(n, this); for (const c of $.query(n, '*', true)) markXML(c, this); } if (customs.size) for (const e of customTree(n)) ceCallback(e, 'adoptedCallback', from, this); K.imagesAdopted(n); } return n; }
   createAttribute(n) { const w = documentRealm(this); if (w) return w.Document.prototype.createAttribute.apply(this, arguments); need(1, arguments, "'createAttribute' on 'Document'"); n = str(n); if (!okAttrName(n)) badChar(`Failed to execute 'createAttribute' on 'Document': The localName provided ('${n}') contains an invalid character.`); if (plainDoc(this)) n = lc(n); return newAttr(n, n, 0, '', this); }
   createAttributeNS(ns, n) { const w = documentRealm(this); if (w) return w.Document.prototype.createAttributeNS.apply(this, arguments); need(2, arguments, "'createAttributeNS' on 'Document'"); const [uri, , local] = extract(ns, n, false); return newAttr(str(n), local, attrNs(uri), '', this); }
   createEvent(t) { const w = documentRealm(this); if (w) return w.Document.prototype.createEvent.apply(this, arguments); need(1, arguments, "'createEvent' on 'Document'"); const C = CREATABLE[lc(t)]; if (!C || !Object.hasOwn(CREATABLE, lc(t)) || (lc(t) === 'touchevent' && !K.touchPoints)) fail('NotSupportedError', `Failed to execute 'createEvent' on 'Document': The provided event type ('${t}') is invalid.`); const e = C === TextEvent ? K.newTextEvent('') : new C(''); e[EV].ready = false; return e; }

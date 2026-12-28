@@ -960,7 +960,7 @@ el('HTMLFormElement', 'form', 'name target acceptCharset:s:accept-charset noVali
     });
   },
   get length() { return this.elements.length; },
-  get action() { const v = $.attr(this, 'action'); if (!v) return docOf(this).URL; return resolved(v) ?? v; }, set action(v) { this.setAttribute('action', v); },
+  get action() { const v = $.attr(this, 'action'), url = docOf(this).URL; if (!v) return url === 'about:blank' && docOf(this) !== document ? '' : url; return resolved(v, this) ?? v; }, set action(v) { this.setAttribute('action', v); },
   submit() { K.submitForm(this, null); },
   requestSubmit(b) {
     if (b !== undefined && b !== null) {

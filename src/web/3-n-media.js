@@ -264,6 +264,27 @@ const notePlaying = (n, s) => {
   });
   runMedia(n, s);
 };
+// A frame's allow attribute can say that nothing plays in it while it isn't
+// rendered. That counts for the frames in it as well.
+K.playsHidden = () => {
+  if (K.stillHidden === undefined) {
+    const el = K.frameParent && K.frameParent.elementAt(K.framePlace), allow = el && $.attr(el, 'allow');
+    K.stillHidden = !!K.frameParent && (!K.frameParent.playsHidden() || /(?:^|;)\s*media-playback-while-not-visible\s+'none'\s*(?:;|$)/i.test(allow || ''));
+  }
+  return !K.stillHidden;
+};
+K.frameRendered = () => {
+  const p = K.frameParent, el = p && p.elementAt(K.framePlace);
+  if (!el) return true;
+  const size = $.rects(el).length ? $.metrics(el, 1) : null;
+  return !!size && size[2] > 0 && size[3] > 0 && $.style(el, 'visibility') === 'visible' && p.frameRendered();
+};
+K.stillFrames = () => {
+  for (const k of K.childFrames()) { k.stillMedia?.(); k.stillFrames?.(); }
+};
+K.stillMedia = () => {
+  if (playingMedia.size && !K.playsHidden() && !K.frameRendered()) for (const n of [...playingMedia]) K.pauseMedia(n);
+};
 const startPlaying = (n, s) => {
   s.paused = false;
   mediaEvent(n, s, 'play');
@@ -273,6 +294,7 @@ const startPlaying = (n, s) => {
 K.playMedia = n => {
   const s = mediaState(n);
   if (s.error?.code === 4) return Promise.reject(new DOMException(s.error.message, 'NotSupportedError'));
+  if (K.frameParent && !K.playsHidden() && !K.frameRendered()) return Promise.reject(new DOMException('The frame that this is in does not play while it is hidden.', 'NotAllowedError'));
   const promise = new Promise((resolve, reject) => s.pending.push({ resolve, reject }));
   if (s.network === 0) selectMedia(n);
   s.go?.();
@@ -556,7 +578,7 @@ const gotMedia = (n, s, movie, bad) => {
       markMedia(n, s);
       mediaEvent(n, s, 'canplay');
       if (!s.paused) notePlaying(n, s);
-      else if (s.auto && $.attr(n, 'autoplay') !== null) startPlaying(n, s);
+      else if (s.auto && $.attr(n, 'autoplay') !== null && (!K.frameParent || K.playsHidden() || K.frameRendered())) startPlaying(n, s);
       mediaEvent(n, s, 'canplaythrough');
     });
   });

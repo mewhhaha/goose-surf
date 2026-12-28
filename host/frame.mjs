@@ -683,8 +683,12 @@ export class Frame {
         other.navigate(data.url, { ...this.askedBy(data), replace:data.replace || !other.base, method:data.method, body:data.body, contentType:data.contentType, form:data.form }).catch(() => {});
     });
     else if (type === 'reload') this.#soon(() => other.reload());
-    else if (type === 'close') { if (other.page.opener && other.main) this.#soon(() => other.unloadTree().finally(() => this.page.browser.closePage(other.page))); }
-    else if (type === 'message') other.windowEvent(this, {
+    else if (type === 'close') {
+      if (!other.page.opener || !other.main || other.page === this.page && !this.#mayNavigate(other)) return;
+      // Its opener sees that at once, before what is told it next.
+      other.page.openerFrame?.windowEvent(other, { type: 'closing' });
+      this.#soon(() => other.unloadTree().finally(() => this.page.browser.closePage(other.page)));
+    } else if (type === 'message') other.windowEvent(this, {
       type, ...data, differentCluster: this.#agentCluster !== other.#agentCluster,
     });
   }
@@ -827,7 +831,12 @@ export class Frame {
     });
   }
   stopLoading() {
-    if (!this.engine || !this.base) return this.stop(true);
+    if (!this.engine || !this.base) {
+      this.stop(true);
+      // The empty document it began with stays, and shows what scripts put there.
+      if (this.parent && !this.base && !this.#closed) this.commit({url:'about:blank', html:'', mime:'text/html', loaderId:newId(), keep:true});
+      return;
+    }
     return this.hook('stopLoading');
   }
   stop(loading = false, local = false) {
@@ -888,7 +897,8 @@ export class Frame {
     page.emit('Page', 'Page.frameStartedNavigating', { frameId: this.id, url, loaderId, navigationType: history ? 'historyDifferentDocument' : 'differentDocument' });
     page.emit('Page', 'Page.frameStartedLoading', { frameId: this.id });
     const stop = errorText => {
-      if (object) {
+      // An embed shows the error page, an object what is inside it.
+      if (object && object !== 'embed') {
         this.#stopped();
         this.parent.engine?.fetched(-1, {frameLoaded:this.key, failed:true});
       } else if ((!this.main || this.opening) && errorText !== 'net::ERR_ABORTED') this.commit({ url: 'chrome-error://chromewebdata/', html: '', mime: 'text/html', loaderId, replace: true });
@@ -1089,7 +1099,7 @@ export class Frame {
       }
       if (r.error) return stop(r.error);
       if (object && r.status >= 400) return stop('net::ERR_FAILED');
-      if (object && (!displayable(r) || isMedia(r.mime))) return this.#skipEmbedding(loaderId);
+      if (object && !displayable(r)) return this.#skipEmbedding(loaderId);
       if (r.status === 204 || r.status === 205) return stop('net::ERR_ABORTED');
       if (!displayable(r)) {
         this.#download({ url: r.url, name: /filename="?([^";]+)/i.exec(r.disposition)?.[1], bytes: r.bytes });
