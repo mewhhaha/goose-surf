@@ -5246,7 +5246,9 @@ fn discard_author_sheets(es: Es&) {
 fn style_update(es: Es&) {
     if es.style_ver == es.dom_ver { return; }
     es.has_pass = es.sx_has > 0;
+    let from = page_ticks(es);
     style_all(es);
+    es.style_spent += page_ticks(es) - from;
     es.has_pass = false;
     if es.has_told.count > 0 { es.has_told.clear(); }
 }
@@ -6313,7 +6315,7 @@ recursive fn styles_paint_only_check(es: const Es&, node: i64, old: i64, nst: i6
         let y = es.cvals[b.values + p];
         if p == X_OPACITY {
             if x.k != y.k { return false; }
-            if (x.a == 1.0) != (y.a == 1.0) { po_need_place = true; po_cur_flags = po_cur_flags | 1; }
+            if (x.a == 1.0) != (y.a == 1.0) || (x.a > 0.0) != (y.a > 0.0) { po_need_place = true; po_cur_flags = po_cur_flags | 1; }
             continue;
         }
         if p == X_TRANSFORM && es.anchors.len == 0 && es.snaps.len == 0 {

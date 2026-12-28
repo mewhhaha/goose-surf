@@ -15,8 +15,10 @@ recursive fn host_report(es: Es&, e: Val) { report_uncaught(es, e); }
 recursive fn host_pause(es: Es&, exception: bool, rejection: bool, handled: i64, bp_pc: i64) {}
 fn host_script_event(es: Es&, file: i64, world: i64, failed: bool) {}
 fn host_timer_ran(es: Es&) {}
-fn host_timer_start(es: const Es&) -> i64 { return -1; }
-fn host_timer_done(es: Es&, start: i64, repeat: bool) {}
+fn host_timer_start(es: Es&) -> i64 { return -1; }
+recursive fn host_timer_done(es: Es&, start: i64, repeat: bool, handler: Val) {}
+fn host_job_start(es: const Es&) -> i64 { return -1; }
+recursive fn host_job_done(es: Es&, start: i64, rejected: bool) -> i64 { return -1; }
 fn host_clock(es: Es&) {}
 fn host_timer_base(es: Es&) -> i64 { return es.now_ms; }
 fn host_now_ms(es: Es&) -> f64 { return 1767225600000.0 + (es.now_ms as f64); }

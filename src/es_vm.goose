@@ -2069,6 +2069,7 @@ recursive fn run_microtasks(es: Es&) {
     let parent = es.async_current;
     let before = heap_mark(es);
     var limit = task_limit(es);
+    var began = host_job_start(es);
     while es.job_head < es.jobs.len {
         if gc_weight(es) >= limit && !es.gc_host && !es.loading_prelude && es.gc_floor > 0 {
             let left = es.jobs.len - es.job_head;
@@ -2087,6 +2088,7 @@ recursive fn run_microtasks(es: Es&) {
         }
         es.async_current = j.trace;
         run_job(es, j);
+        began = host_job_done(es, began, j.kind == JOB_REACTION && j.d == 1 || j.kind == JOB_AWAIT && j.b.r == 0);
         if es.job_head == es.jobs.len { es.jobs.clear(); es.job_head = 0; }
     }
     es.async_current = parent;

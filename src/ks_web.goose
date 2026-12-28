@@ -720,6 +720,8 @@ fn web_init(es: Es&) {
     web_fn(es, o, "thrownAt", 1569);
     web_fn(es, o, "feedLines", 1570);
     web_fn(es, o, "places", 1709);
+    web_fn(es, o, "shown", 1713);
+    web_fn(es, o, "madeAt", 1711); web_fn(es, o, "spent", 1712);
     web_fn(es, o, "codec", 1580);
     web_fn(es, o, "codecOpen", 1623);
     web_fn(es, o, "codecStep", 1624);
@@ -1666,6 +1668,7 @@ fn native_text_inputs(es: Es&, id: i64, ab: i64, argc: i64) {
         1477 => { return; }, // gc_text traces each active animation overlay
         1585, 1603, 1710 => { return; }, // asciiLower, hasName, cssSeek only read the input
         1462, 1463, 1474, 1531, 1594, 1595, 1597, 1598 => { return; }, // UTF-8 conversion, image decode, draw
+        1711 => { return; }, // where a function was written
         _ => {},
     }
     // The node accessors take an opaque node wrapper first.
@@ -1765,7 +1768,7 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         for i in 8 { el_push(es, o, v_str(css_value_text(es, st, MOTION_PROPS[i]))); }
         return v_obj(o), true;
     }
-    if (id >= 1490 && id < 1500) || id == 1601 || id == 1602 || id == 1606 || id == 1607 || id == 1608 { return native_page(es, id, f, this, ab, argc); }
+    if (id >= 1490 && id < 1500) || id == 1601 || id == 1602 || id == 1606 || id == 1607 || id == 1608 || (id >= 1711 && id <= 1713) { return native_page(es, id, f, this, ab, argc); }
     if id == 1574 { // fontGot(number, bytes): the file of a font that had none yet; false if it can't be read
         let t = web_str(es, arg(es, ab, argc, 1));
         let face = font_from(es, t);

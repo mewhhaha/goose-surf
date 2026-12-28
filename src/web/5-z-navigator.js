@@ -500,7 +500,7 @@ class Scheduler {
     if (signal && signal.aborted) return Promise.reject(signal.reason);
     return new Promise((resolve, reject) => {
       let done = false;
-      const run = () => { if (done) return; done = true; try { resolve(cb()); } catch (e) { reject(e); } };
+      const run = () => { if (done) return; done = true; try { resolve(K.scriptTimed('user-callback', 'SchedulerPostTaskCallback', cb, () => cb())); } catch (e) { reject(e); } };
       const queue = () => { schedQueues[prio()].push(run); schedArm(); };
       if (signal) signal.addEventListener('abort', () => { if (!done) { done = true; reject(signal.reason); } });
       const delay = Number(options.delay) || 0;
@@ -525,7 +525,7 @@ expose('requestIdleCallback', function requestIdleCallback(cb, options) {
   if (typeof cb !== 'function') throw new TypeError("Failed to execute 'requestIdleCallback' on 'Window': The callback provided as parameter 1 is not a function.");
   const id = idleNext++;
   const timeout = options && Number(options.timeout) > 0 ? Number(options.timeout) : 0;
-  idleTimers.set(id, setTimeout(() => { idleTimers.delete(id); cb(navMade(IdleDeadline, { end: performance.now() + 50, timedOut: false })); }, timeout ? Math.min(timeout, 1) : 1));
+  idleTimers.set(id, setTimeout(() => { idleTimers.delete(id); const run = () => cb(navMade(IdleDeadline, { end: performance.now() + 50, timedOut: false })); K.scriptTimed('user-callback', 'IdleRequestCallback', cb, run); }, timeout ? Math.min(timeout, 1) : 1));
   return id;
 });
 expose('cancelIdleCallback', function cancelIdleCallback(id) { const t = idleTimers.get(id); if (t !== undefined) { clearTimeout(t); idleTimers.delete(id); } });

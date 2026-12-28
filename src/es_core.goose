@@ -1147,6 +1147,14 @@ struct FillMask { key: f64[31], at: i64, tag_at: i64 = -1 }
 struct MediaLook { time: f64 = 0.0, length: f64 = -1.0, flags: i64 = 0 }
 struct ImageSize { w: f64, h: f64, ratio: f64 = 0.0, flags: i64 = -1, failed: bool = false }
 struct CssImg { used: bool = true, filter: bool = false, affects_layout: bool = false, source: i32 = -1, next: i64 = -1, url: i64, doc: i64, how: i64 = 0, img: i64 = -1, node: i64 = -1, w: f64 = 0.0, h: f64 = 0.0 }
+struct Anchored { owner: i64, axis: i64, by: f64 }
+// A box, for layout shifts: see ks_shown.goose. (x, y) is where it starts by
+// layout alone, (px, py) where that is seen.
+struct Stood {
+    realm: i32, node: i32, part: u8, flags: u8,
+    x: f64, y: f64, tx: f64, ty: f64, sx: f64, sy: f64, ax: f64, ay: f64,
+    px: f64, py: f64, whole: Rect, seen: Rect, clip: Rect
+}
 struct DItem { k: u8, box: i32, f: i32 = -1 }
 // A tree of ::view-transition pseudo-elements, over the element it is in.
 struct VtTree { root: i32, scope: i32, doc: i64, ghost: bool = false }
@@ -1217,7 +1225,7 @@ root struct Es {
     gc_byte_next: i64 = 0, gc_floor: i64 = 0, gc_base_objs: i64 = 0,
     gc_base_props: i64 = 0, gc_base_accessors: i64 = 1, gc_base_els: i64 = 0, gc_base_envs: i64 = 0, gc_base_env_vals: i64 = 0,
     gc_base_maptabs: i64 = 0, gc_base_mapents: i64 = 0, map_rehashed: bool = false,
-    gc_free: i64 = -1, gc_next: i64 = 0, gc_bytes_min: i64 = 0, gc_started: bool = false,
+    gc_free: i64 = -1, gc_holes: i64 = 0, gc_next: i64 = 0, gc_bytes_min: i64 = 0, gc_started: bool = false,
     gc_strings: bool[>..] = [], gc_str_min: i64 = 1, gc_str_max: i64 = 0, gc_text_size: i64 = 0,
     gc_units_at: i64 = 0, gc_left: TextRange[>..] = [], gc_spans: TextRange[>..] = [], gc_roomy: bool = false,
     gc_spare: i64 = 0, gc_pin: HeapMark = HeapMark {}, gc_seen: HeapMark = HeapMark {}, gc_pinned: bool = false, gc_inside: bool = false, gc_tight: bool = false,
@@ -1698,6 +1706,12 @@ root struct Es {
     anchor_root: i64 = -1,    // the tree that the anchor() being worked out was written for
     doc_sy: f64 = 0.0,
     anchors: ScrollAnchor[>..] = [],
+    // Where boxes were when a page watching layout shifts was last told, and
+    // what scroll anchoring did since.
+    // What styles and layout took so far, and both when a timer began.
+    style_spent: i64 = 0, layout_spent: i64 = 0, spent_before: i64 = 0,
+    script_from: i64 = 0, script_spent: i64 = 0, // when the script that runs began
+    standing: Stood[>..] = [], stand_ends: f64[>..] = [], anchored: Anchored[>..] = [],
     snaps: SnapState[>..] = [],
     snap_ports: SnapPort[>..] = [], snap_areas: SnapArea[>..] = [], snap_ties: SnapTie[>..] = [], snap_last: i64 = 0, starts: SnapStart[>..] = [], has_scroll_start: bool = false,
     snap_ver: i64 = -1, snap_doc: i64 = -1,

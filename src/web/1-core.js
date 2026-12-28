@@ -589,7 +589,9 @@ const runListeners = (ev, t, capture, type, inShadow) => {
       const cb = l.handler ? handlerOf(t, type) : l.cb;
       if (!l.handler || typeof cb === 'function') {
         const invoke = $.eventListenerHook(cb);
-        if (invoke) invoke(l.handler ? null : l.registrant, t, ev, cb, !!l.handler, inShadow);
+        const outermost = invoke && K.scriptBegins();
+        try { if (invoke) invoke(l.handler ? null : l.registrant, t, ev, cb, !!l.handler, inShadow); }
+        finally { if (outermost) K.scriptEnds('event-listener', t, cb, type); }
       }
       if (timed) {
         const duration = K.now() - begin;
@@ -746,7 +748,9 @@ const isClosedRoot = n => $.isNode(n) && isShadow(n) && n.mode === 'closed';
 const isClosed = n => !!K.shadows && isClosedRoot(n);
 K.PARENT = $.symbol('event parent');
 // Dispatch a browser-generated event.
-const fire = (target, ev) => { ev[EV].trusted = true; return dispatch(target, ev); };
+// Events whose time is measured, see 8-q-inputs.js.
+const TIMED = /^(?:auxclick|click|contextmenu|dblclick|mouse(?:down|enter|leave|out|over|up)|pointer(?:over|enter|down|up|cancel|out|leave)|(?:got|lost)pointercapture|touch(?:start|end|cancel)|key(?:down|press|up)|beforeinput|input|composition(?:start|update|end)|drag(?:start|end|enter|leave|over)|drop)$/;
+const fire = (target, ev) => { ev[EV].trusted = true; return K.timeEvent && TIMED.test(ev[EV].type) ? K.timeEvent(target, ev) : dispatch(target, ev); };
 // Events about the life of a document reach its window alone, but name the
 // document as their target.
 const fireDocument = ev => { ev[EV].trusted = true; return dispatch(G, ev, document); };
@@ -901,10 +905,13 @@ const mutationList = queue => {
 };
 const deliverMutations = K.deliverMutations = (cb, observer, queue) => {
   if (K.left) return;
-  try { Reflect.apply(cb, observer, [mutationList(queue), observer]); } catch (e) { report(e); }
+  const call = () => Reflect.apply(cb, observer, [mutationList(queue), observer]);
+  try { K.scriptTimed('user-callback', 'MutationCallback', cb, call); } catch (e) { report(e); }
 };
-let moFlags = 0;
-let moAttrFilterSet = null;
+// What the observers ask for, in short. It is shared as they are: a method of
+// one realm must know of what was watched through another.
+watches.flags ??= 0;
+watches.names ??= null;
 const syncMoSummary = () => {
   let fl = 0;
   let names = null;
@@ -932,19 +939,22 @@ const syncMoSummary = () => {
       else if (rn !== doc && (!doc || $.parent(rn) !== doc || $.kind(rn) !== 1)) fl |= 16;
     }
   }
-  moFlags = fl;
-  moAttrFilterSet = (fl & 1) ? null : names;
-  if (K.domWatch) {
-    K.domWatch[7] = fl;
-    K.domWatch[8] = moAttrFilterSet && moAttrFilterSet.size > 0 ? [...moAttrFilterSet] : null;
-  }
+  watches.flags = fl;
+  watches.names = (fl & 1) ? null : names;
+  tellWatched();
+};
+// Native code looks at these. It only does so while a page has no frames, so
+// besides this realm the page's own is enough.
+const tellWatched = () => {
+  const names = watches.names && watches.names.size > 0 ? [...watches.names] : null;
+  for (const w of [K.domWatch, watches.dom]) if (w) { w[7] = watches.flags; w[8] = names; }
 };
 K.syncMoSummary = syncMoSummary;
 const mayObserveAttr = (el, n, ns) => {
   if (observers.length === 0) return false;
-  if ((moFlags & 3) === 0) return false;
-  if ((moFlags & 16) === 0 && !$.connected(el)) return false;
-  if ((moFlags & 1) === 0 && (ns !== null || !moAttrFilterSet || !moAttrFilterSet.has(n))) return false;
+  if ((watches.flags & 3) === 0) return false;
+  if ((watches.flags & 16) === 0 && !$.connected(el)) return false;
+  if ((watches.flags & 1) === 0 && (ns !== null || !watches.names || !watches.names.has(n))) return false;
   return true;
 };
 const queueObservers = () => {
@@ -1021,11 +1031,11 @@ const record = (type, target, x) => {
     const ns = x.ns === undefined ? null : x.ns;
     if (!mayObserveAttr(target, x.name || null, ns)) return;
   } else if (type === 'childList') {
-    if ((moFlags & 4) === 0) return;
-    if ((moFlags & 16) === 0 && !$.connected(target)) return;
+    if ((watches.flags & 4) === 0) return;
+    if ((watches.flags & 16) === 0 && !$.connected(target)) return;
   } else if (type === 'characterData') {
-    if ((moFlags & 8) === 0) return;
-    if ((moFlags & 16) === 0 && !$.connected(target)) return;
+    if ((watches.flags & 8) === 0) return;
+    if ((watches.flags & 16) === 0 && !$.connected(target)) return;
   }
   notify(type, target, x.added || null, x.removed || null, x.prev || null, x.next || null, x.name || null, x.ns === undefined ? null : x.ns, x.old === undefined ? null : x.old);
 };
@@ -1043,9 +1053,9 @@ const watchRemoved = (node, parent) => {
       queueObservers();
     }
   }
-  if (addedRemoved && (moFlags & 16) === 0) {
-    moFlags |= 16;
-    if (K.domWatch) K.domWatch[7] = moFlags;
+  if (addedRemoved && (watches.flags & 16) === 0) {
+    watches.flags |= 16;
+    tellWatched();
   }
 };
 class MutationObserver {

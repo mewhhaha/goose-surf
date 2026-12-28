@@ -197,7 +197,9 @@ function fetched(kind, id, text) {
   if (kind === 17) return resolve({done:false, value:new Buffer(text)});
   if (kind === 14) return resolve({done:false, value:Buffer.from(text, 'base64')});
   if (kind === 15) {
-    pending.wire.bytes = Number(text);
+    const [bytes, framing] = text.split(' ');
+    pending.wire.bytes = Number(bytes);
+    pending.wire.framing = Number(framing ?? 0);
     return resolve({done:true});
   }
   const {headers, requestHeaders, status, statusText, noBody, protocol, headerBytes, connectionId, connectionReused} = JSON.parse(text);

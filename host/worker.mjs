@@ -93,6 +93,7 @@ export class Worker {
   async #load(text, module) {
     if (typeof text !== 'string') {
       const r = await this.#frame.page.network.load(this.#frame, { kind: 'worker', url: this.url });
+      this.#tell({ type: 'timed', url: this.url, timed: r.timed });
       if (r.error || r.status >= 400) { this.#tell({ type: 'error', plain: true }); return; }
       if (r.url) this.url = r.url;
       const header = name => r.headers.filter(([k]) => k.toLowerCase() === name).map(([, v]) => v);

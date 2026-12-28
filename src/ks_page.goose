@@ -6,6 +6,7 @@ import ks_canvas;
 import ks_svg;
 import ks_layout;
 import ks_paint;
+import ks_shown;
 import ks_pdf;
 import es_lib;
 import es_lib2;
@@ -241,14 +242,40 @@ recursive fn console_call(es: Es&, id: i64, ab: i64, argc: i64) {
 fn host_timer_ran(es: Es&) { if es.vt_wanted { vt_take(es); } }
 // Raw monotonic ticks are tenths of a millisecond. Do not advance
 // document time to measure a callback, even when it throws.
-fn host_timer_start(es: const Es&) -> i64 {
-    let r = es.realm;
-    if es.realms[r].timer_limit < 0.0 && es.realms[r].task_limit < 0.0 { return -1; }
+fn host_timer_start(es: Es&) -> i64 {
+    es.spent_before = spent_now(es);
     return page_ticks(es);
 }
-fn host_timer_done(es: Es&, start: i64, repeat: bool) {
+// What styles (in the upper bits) and layout took so far.
+fn spent_now(es: const Es&) -> i64 { return (es.style_spent << 26) + es.layout_spent; }
+fn host_job_start(es: const Es&) -> i64 { return page_ticks(es); }
+// Returns when the next one begins: one look at the clock serves both.
+recursive fn host_job_done(es: Es&, start: i64, rejected: bool) -> i64 {
+    let now = page_ticks(es);
+    if now - start < 50 || es.loading_prelude { return now; }
+    hook2(es, "jobOver", v_num(((now - start) as f64) / 10.0), v_bool(rejected));
+    return page_ticks(es);
+}
+// A task of realm r that began at `start` is over.
+recursive fn task_over(es: Es&, r: i64, start: i64) {
+    let took = page_ticks(es) - start;
+    if took < 5 || es.realms[r].gone { return; }
+    es.realm = r;
+    hook1(es, "taskOver", v_num((took as f64) / 10.0));
+}
+recursive fn host_timer_done(es: Es&, start: i64, repeat: bool, handler: Val) {
     let elapsed = ((page_ticks(es) - start) as f64) / 10.0;
     let r = es.realm;
+    if elapsed >= 0.5 || es.job_head < es.jobs.len {
+        let e = es.exc;
+        run_microtasks(es);
+        let took = ((page_ticks(es) - start) as f64) / 10.0;
+        es.realm = r;
+        if took >= 5.0 { hook2(es, "timerOver", v_num(if repeat { -took } else { took }), handler); }
+        task_over(es, r, start);
+        es.exc = e;
+        es.realm = r;
+    }
     if repeat { violation(es, "recurringHandler", "setInterval", es.realms[r].timer_limit, elapsed); }
     else { violation(es, "recurringHandler", "setTimeout", es.realms[r].timer_limit, elapsed); }
     violation(es, "longTask", "", es.realms[r].task_limit, elapsed);
@@ -287,6 +314,38 @@ recursive fn native_page(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
             es.realms[r].layout_limit = param_num(es, a0, "longLayout", -1.0);
             es.realms[r].timer_limit = param_num(es, a0, "recurringHandler", -1.0);
             return v_undef(), true;
+        },
+        1711 => { // madeAt(function): [keeper, name, address, place, line, column] of one that a page wrote
+            var f: i64 = if a0.k == VK_OBJ { a0.r } else { -1 };
+            while f >= 0 && (es.objs[f].cls == OC_BOUND || es.objs[f].cls == OC_PROXY) { f = es.objs[f].a; }
+            if f < 0 || es.objs[f].cls != OC_FUNC { // no place to tell of
+                let l = array_new(es);
+                el_push(es, l, v_null()); el_push(es, l, v_str(A_EMPTY)); el_push(es, l, v_str(A_EMPTY));
+                for _ in 3 { el_push(es, l, v_int(-1)); }
+                return v_obj(l), true;
+            }
+            let t = es.objs[f].a;
+            if is_prelude(es, t) { return v_null(), true; }
+            let r = world_realm(fn_world(es.objs[f].pv));
+            let k, line, col = source_place(es, es.tmpls[t].src_start);
+            let l = array_new(es);
+            el_push(es, l, if es.realms[r].hooks >= 0 { v_obj(es.realms[r].hooks) } else { v_null() });
+            el_push(es, l, v_str(if es.tmpls[t].name >= 0 { es.tmpls[t].name as i64 } else { A_EMPTY }));
+            el_push(es, l, v_str(if k >= 0 && es.srcs[k].url >= 0 { es.srcs[k].url } else { A_EMPTY }));
+            el_push(es, l, v_int(if k >= 0 { es.tmpls[t].src_start - es.srcs[k].start } else { -1 }));
+            el_push(es, l, v_int(line)); el_push(es, l, v_int(col));
+            return v_obj(l), true;
+        },
+        1712 => { // spent(0 now, 1 when the timer began, 4 when the script did): or 2 as a script begins, 3 for how long that is ago
+            let which = if a0.k == VK_NUM { a0.n as! i64 } else { 0 };
+            if which == 2 { es.script_from = page_ticks(es); es.script_spent = spent_now(es); return v_undef(), true; }
+            if which == 3 { return v_num((page_ticks(es) - es.script_from) as f64), true; }
+            return v_num((if which == 1 { es.spent_before } else if which == 4 { es.script_spent } else { spent_now(es) }) as f64), true;
+        },
+        1713 => { // shown(1 or 2 for the boxes that moved, 1 the first time, otherwise what can be counted as content)
+            show_realm(es, realm_now(es));
+            layout_update(es);
+            return if truthy(es, a0) { moved_list(es, a0.n == 1.0) } else { contentful_list(es) }, true;
         },
         1490 => { page_error(es, a0); return v_undef(), true; },
         1491 => { return page_dialog(es, web_str(es, a0), web_str(es, a1), web_str(es, a2)); },

@@ -306,6 +306,26 @@ with subprocess.Popen([engine, root / 'out/assets'], stdin=subprocess.PIPE,
     print('80,000 temporary closures, RSS (KiB) every ten batches', scopes)
     if len(sys.argv) == 1:
         assert max(scopes) - min(scopes) < 8 * 1024, 'closure environments kept growing'
+    # One small object that each task keeps must not hold the places of all the
+    # garbage before it.
+    kept = []
+    for i in range(400):
+        result = exchange(page, t='cdp', id=1000+i, method='Runtime.evaluate',
+                          params={'expression':'''(() => {
+                            let s=0;
+                            for (let i=0; i<2000; i++) {
+                              const f = (x => () => x)({x:i});
+                              s += f().x;
+                            }
+                            window.last = [];
+                            return s;
+                          })()''', 'returnByValue':True})
+        assert result['value'] == 1999000, result
+        if i % 100 == 99:
+            kept.append(rss_kib(page))
+    print('800,000 closures beside one kept array, RSS (KiB) every hundred batches', kept)
+    if len(sys.argv) == 1:
+        assert max(kept) - min(kept) < 8 * 1024, 'one kept array held the object store'
     check = exchange(page, t='cdp', id=62, method='Runtime.evaluate',
                      params={'expression':'check()', 'returnByValue':True})
     assert check['value'] == [42, False, 2, 'value,a,b,c,e,f,g,self', 'mapped', 25, 38, 'preserved'], check

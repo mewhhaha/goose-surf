@@ -1473,15 +1473,16 @@ K.transitionRule = () => {
     }
     return at;
   };
+  const inside = r => { const d = r[RU]; if (d.lazy) ensureRule(d); return d.rules; };
   const walk = (l, at) => {
     for (const r of l) {
       if (r instanceof CSSViewTransitionRule) found.push([at, r]);
       else if (r instanceof CSSLayerStatementRule) for (const n of r[RU].names) layerIn(at, n);
-      else if (r instanceof CSSLayerBlockRule) walk(r[RU].rules, layerIn(at, r[RU].name));
+      else if (r instanceof CSSLayerBlockRule) walk(inside(r), layerIn(at, r[RU].name));
       else if (r instanceof CSSImportRule) {
         const s = r.styleSheet, m = r[RU].media.mediaText, name = r[RU].layer;
         if (s && (!m || $.media(m))) walk(sheetRules(s), name === null || name === undefined ? at : layerIn(at, name));
-      } else if ((r instanceof CSSMediaRule || r instanceof CSSSupportsRule) && r.matches) walk(r[RU].rules, at);
+      } else if ((r instanceof CSSMediaRule || r instanceof CSSSupportsRule) && r.matches) walk(inside(r), at);
     }
   };
   for (const s of [...styleSheetsOf(document), ...(document[ADOPTED] || [])]) {

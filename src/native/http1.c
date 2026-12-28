@@ -111,6 +111,7 @@ typedef struct Http1Conn {
     int raw_done;
     uint64_t chunk_left;
     uint64_t wire_received;
+    uint64_t framing;  /* chunk sizes and separators, beside those */
     size_t decoded_received;
 
     /* Optional Content-Encoding decoder from lazy net.so. */
@@ -261,8 +262,8 @@ static void finish_conn(Http1Conn *c, int ok, const char *err_code) {
         if (ok) park_conn(c);
     }
     if (ok) {
-        char num[32];
-        int n = snprintf(num, sizeof num, "%llu", (unsigned long long)c->wire_received);
+        char num[48];
+        int n = snprintf(num, sizeof num, "%llu %llu", (unsigned long long)c->wire_received, (unsigned long long)c->framing);
         hcb.post(15, c->id, num, (size_t)n);
     } else {
         hcb.post(7, c->id, err_code, err_code ? strlen(err_code) : 0);
@@ -757,7 +758,7 @@ static ssize_t pull_raw_body(Http1Conn *c, uint8_t *out, size_t cap) {
                 if (sz > 0) {
                     c->chunk_sep = 1;
                     c->chunk_left = sz;
-                    c->wire_received += (uint64_t)(MAX_HEAD - budget);
+                    c->framing += (uint64_t)(MAX_HEAD - budget);
                 } else {
                     /* Consume trailer lines until empty line. */
                     for (;;) {
@@ -772,7 +773,7 @@ static ssize_t pull_raw_body(Http1Conn *c, uint8_t *out, size_t cap) {
                     c->chunk_sep = 1;
                     c->chunked = 0;
                     c->raw_done = 1;
-                    c->wire_received += (uint64_t)(MAX_HEAD - budget);
+                    c->framing += (uint64_t)(MAX_HEAD - budget);
                     compact_in(c);
                     return 0;
                 }

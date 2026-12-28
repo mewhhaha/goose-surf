@@ -5948,7 +5948,9 @@ static uint64_t jit_h_call(JitCtx *ctx, JitCallIC *ic, uint64_t callee_pv,
                                     if (idx >= o->el_len) {
                                         if (o->count == 0) return PV_FALSE;
                                     } else if (o->el_len <= o->el_cap) {
-                                        return ctx->els[o->el_start + idx] != PV_HOLE ? PV_TRUE : PV_FALSE;
+                                        /* an element with attributes of its own is among the properties */
+                                        if (ctx->els[o->el_start + idx] != PV_HOLE) return PV_TRUE;
+                                        if (o->count == 0) return PV_FALSE;
                                     }
                                 } else if (o->cls == OC_PLAIN || (o->cls == OC_NODE && o->b <= 0)) {
                                     if (o->count == 0) return PV_FALSE;
@@ -5984,9 +5986,12 @@ static uint64_t jit_h_call(JitCtx *ctx, JitCallIC *ic, uint64_t callee_pv,
                                         if (key == ctx->a_length) return PV_TRUE;
                                         int64_t idx = jit_str_index_c(ctx, ksid);
                                         if (idx >= 0) {
-                                            if (idx >= o->el_len) return PV_FALSE;
-                                            if (o->el_len <= o->el_cap) {
-                                                return ctx->els[o->el_start + idx] != PV_HOLE ? PV_TRUE : PV_FALSE;
+                                            if (idx >= o->el_len) {
+                                                if (o->count == 0) return PV_FALSE;
+                                            } else if (o->el_len <= o->el_cap) {
+                                                /* an element with attributes of its own is among the properties */
+                                        if (ctx->els[o->el_start + idx] != PV_HOLE) return PV_TRUE;
+                                        if (o->count == 0) return PV_FALSE;
                                             }
                                         } else if (o->count == 0) {
                                             return PV_FALSE;
@@ -19991,6 +19996,9 @@ void es_jit_set_arenas_a(SliceObj objs, SliceProp props, SliceU64 els,
     g_jit.envs = envs.data; g_jit.envs_cap = envs.len;
     g_jit.env_vals = env_vals.data; g_jit.env_vals_cap = env_vals.len;
     g_jit.accessors = accessors.data; g_jit.accessors_len = accessors.len;
+    /* A gap in an array shows what a page put on Array.prototype, also when it
+     * did that since the flags were made: an element there bumps no version. */
+    if (g_jit.p_array >= 0 && g_jit.p_array < objs.len && g_jit.objs[g_jit.p_array].el_len != 0) g_jit.meta_flags &= ~(int64_t)(4 | 256);
 }
 
 void es_jit_set_arenas_b(SliceCU16 code, SliceCI32 wide_code, SliceCI32 wide_base,

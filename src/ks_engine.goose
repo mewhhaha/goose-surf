@@ -42,7 +42,7 @@ recursive fn dispatch_tasks(es: Es&) {
         es.realm = m.realm;
         es.realms[m.realm].calm = -1;
         let limit = es.realms[m.realm].task_limit;
-        let start = if limit >= 0.0 { page_ticks(es) } else { -1 };
+        let start = page_ticks(es);
         let prev_trace = es.async_current;
         es.async_current = m.trace;
         if es.objs[m.callback].cls == OC_FINALIZATION {
@@ -53,7 +53,8 @@ recursive fn dispatch_tasks(es: Es&) {
         }
         es.async_current = prev_trace;
         run_microtasks(es);
-        if start >= 0 { violation(es, "longTask", "", limit, ((page_ticks(es) - start) as f64) / 10.0); }
+        if limit >= 0.0 { violation(es, "longTask", "", limit, ((page_ticks(es) - start) as f64) / 10.0); }
+        task_over(es, m.realm, start);
     }
     if es.task_head == es.page_tasks.len {
         es.page_tasks.resize(0);
@@ -89,6 +90,7 @@ recursive fn settle(es: Es&) {
             let any = max(own, es.render_tree + es.scroll_seq);
             if es.realms[r].calm == (if es.realms[r].calm_alone { own } else { any }) { continue; }
             es.realm = r;
+            let start = page_ticks(es);
             let calm, ok = hook0(es, "settled");
             es.realms[r].calm_alone = ok && calm.k == VK_NUM && calm.n == 1.0;
             es.realms[r].calm = if !ok || !truthy(es, calm) { -1 } else if es.realms[r].calm_alone { own } else { any };
@@ -97,6 +99,7 @@ recursive fn settle(es: Es&) {
                 es.realms[r].calm = -1;
                 again = true;
             }
+            task_over(es, r, start);
         }
     }
 }
@@ -624,7 +627,13 @@ fn main() {
     loop {
         clock_tick(es);
         let armed = es.cast_params >= 0;
+        let began = page_ticks(es);
         let queued = handle(es, line[..]);
+        let took_by = es.realm;
+        if armed == (es.cast_params >= 0) {
+            run_microtasks(es);
+            task_over(es, took_by, began);
+        }
         if queued && batch < 7 {
             // Complete each task's microtasks separately. A zero-delay
             // tick lets the host end a short burst without another reply.

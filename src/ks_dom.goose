@@ -1056,7 +1056,8 @@ fn attr_set(es: Es&, n: i64, name: i64, val: i64) {
         return;
     }
     let was = attr_get(es, n, name);
-    if was >= 0 && str_eq(es, was, val) && !es.any_dom_inspect { return; }
+    // The same style can mean another picture once the base address changed.
+    if was >= 0 && name != A_STYLE && str_eq(es, was, val) && !es.any_dom_inspect { return; }
     touch_attr(es, n, name, was, val);
     if name == A_STYLE && !es.css_motion { es.css_motion = says_motion(es, val); }
     if name == A_ID || name == A_NAME { name_note(es, n, name, val); }

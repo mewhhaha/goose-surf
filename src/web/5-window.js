@@ -31,6 +31,7 @@ const domWatch = K.domWatch = [
   K.cssStylePropsProto, K.cssStyleProxy, K.cssCsElSym, CSSStyleDeclaration.prototype.getPropertyValue,
   NodeList.prototype, HTMLCollection.prototype, K.cssCsPeSym, 'before', 'after',
 ];
+if (!embedder) watches.dom = domWatch;
 let document = $.document();
 K.document = document;
 const roGetter = (n, get) => {
@@ -193,7 +194,7 @@ class Navigator {
   get mimeTypes() { return []; }
   get clipboard() { return { writeText(t) { K.clip = str(t); return Promise.resolve(); }, readText() { return Promise.resolve(K.clip || ''); } }; }
   get permissions() { return { query() { return Promise.resolve({ state: 'prompt', addEventListener() {} }); } }; }
-  sendBeacon(u, b) { const url = resolveURL(usv(str(u))); if (!url || !/^https?$/.test(url.scheme)) throw new TypeError("Failed to execute 'sendBeacon' on 'Navigator': Beacons are only supported over HTTP(S)."); windowFetch(hrefOf(url), { method: 'POST', body: b, credentials: 'include', keepalive: true, ...(plainBeacon(b) ? { mode: 'no-cors' } : {}) }).catch(() => {}); return true; }
+  sendBeacon(u, b) { const url = resolveURL(usv(str(u))); if (!url || !/^https?$/.test(url.scheme)) throw new TypeError("Failed to execute 'sendBeacon' on 'Navigator': Beacons are only supported over HTTP(S)."); fetchAs('beacon', hrefOf(url), { method: 'POST', body: b, credentials: 'include', keepalive: true, ...(plainBeacon(b) ? { mode: 'no-cors' } : {}) }).catch(() => {}); return true; }
   vibrate() { return false; }
   javaEnabled() { return false; }
 }
@@ -300,6 +301,7 @@ const showFrame = () => {
   // While a view transition waits for the page, no frame is shown.
   if (K.renderHeld) return;
   K.rafOn = false;
+  K.renderBegins?.();
   K.motionFrame();
   const t = motionNow();
   inFrame = true;
@@ -315,13 +317,13 @@ const showFrame = () => {
     rafOff.clear();
     for (const [id, f] of l) {
       if (rafOff.has(id)) continue;
-      try { f(t); } catch (e) { report(e); }
+      K.scriptTimed('user-callback', 'FrameRequestCallback', f, () => { try { f(t); } catch (e) { report(e); } });
       $.checkpoint();
     }
     K.frame();
     if (vtRunning.size) K.transitionFrame();
     presented++;
-  } finally { inFrame = false; }
+  } finally { inFrame = false; K.renderEnds?.(); }
 };
 const scheduleFrame = () => {
   if (!K.rafOn) {
@@ -364,9 +366,10 @@ expose('postMessage', function postMessage(message, options) {
     if (!K.left && (target === '*' || target === K.originHere())) deliver(G, record, { origin, source });
   }, 'postMessage');
 });
-expose('alert', m => { if (K.may('modals')) $.dialog('alert', m === undefined ? '' : str(m), ''); });
-expose('confirm', m => K.may('modals') && $.dialog('confirm', m === undefined ? '' : str(m), '') !== null);
-expose('prompt', (m, d) => (K.may('modals') ? $.dialog('prompt', m === undefined ? '' : str(m), d === undefined ? '' : str(d)) : null));
+const dialog = (kind, m, d) => { K.inputHeld?.(); const from = K.now(), v = $.dialog(kind, m, d); K.paused?.(K.now() - from); return v; };
+expose('alert', m => { if (K.may('modals')) dialog('alert', m === undefined ? '' : str(m), ''); });
+expose('confirm', m => K.may('modals') && dialog('confirm', m === undefined ? '' : str(m), '') !== null);
+expose('prompt', (m, d) => (K.may('modals') ? dialog('prompt', m === undefined ? '' : str(m), d === undefined ? '' : str(d)) : null));
 expose('print', function print() { checkGlobal(this); });
 expose('stop', function stop() { checkGlobal(this); K.stopLoading(); });
 expose('focus', function focus() { checkGlobal(this); K.focusWindow(); });
@@ -1158,7 +1161,7 @@ const changeFragment = (href, replace) => {
   if (href !== old) queueTask(() => fire(G, new HashChangeEvent('hashchange', { oldURL: old, newURL: href })));
 };
 let ancestorList = null;
-class Location { get href() { return K.url; } set href(v) { goTo(v); } assign(u) { goTo(u); } replace(u) { goTo(u, true); } reload() { if (K.initialBlank && K.frameParent) { K.frameParent.navigateInitialFrame(K.framePlace, K.url, {replace:true}); return; } if (K.navigate) K.navigate({url:K.url,type:'reload'}); else $.post('reload', '{}'); } toString() { return K.url; } get ancestorOrigins() {
+class Location { get href() { return K.url; } set href(v) { goTo(v); } assign(u) { goTo(u); } replace(u) { goTo(u, true); } reload() { if (K.initialBlank && K.frameParent) { if (!K.frameParent.lazyFrame(K.framePlace)) K.frameParent.navigateInitialFrame(K.framePlace, K.url, {replace:true}); return; } if (K.navigate) K.navigate({url:K.url,type:'reload'}); else $.post('reload', '{}'); } toString() { return K.url; } get ancestorOrigins() {
   const list = K.left ? [] : K.ancestors || [];
   if (!ancestorList || ancestorList.of !== list && (list.length || ancestorList.of.length)) ancestorList = { of:list, names:domStrings(list) };
   return ancestorList.names;
@@ -1321,6 +1324,8 @@ const linkRequest = (kind, url, attr) => {
     policy: referrerPolicy(attr('referrerpolicy')), integrity: attr('integrity') || '',
     charset: kind === 'stylesheet' && attr('charset') || undefined };
 };
+// Does drawing wait for what this link, style or script loads?
+const holdsDrawing = (n, parsed) => (parsed || /(?:^|\s)render(?:\s|$)/i.test($.attr(n, 'blocking') || '')) && !!$.closest(n, 'head') && mediaFits($.attr(n, 'media'));
 // Was a style sheet sent as one? Old pages may say anything about their own.
 const sentAsSheet = r => {
   const type = mimeEssence(r.headers);
@@ -1358,6 +1363,8 @@ K.link = (n, parsed) => {
     try { url = new URL(h, K.baseURL()).href; } catch { return; }
     if (!allowed(n, 'style', url)) { giveText(n, ''); setTimeout(() => fireSimple(n, 'error'), 0); return; }
     K.pending++;
+    const held = !rels.includes('alternate') && holdsDrawing(n, parsed);
+    if (held) K.holdsRender(url);
     if (parsed && $.attr(n, 'media') && !$.media($.attr(n, 'media'))) parsed = false;
     if (parsed) K.sheets++;
     const inline = /^data:text\/css(?:;charset=[^;,]*)?(;base64)?,(.*)$/is.exec(url);
@@ -1381,7 +1388,7 @@ K.link = (n, parsed) => {
       if (n[LINKED] !== h) { end(); return; }
       if (!ok) { giveText(n, ''); end(); return; }
       const kept = hide(n, IMPORTS, new Map());
-      withImports(r.body || '', r.url || url, [url], (t, chunks) => { const loweredText = giveText(n, t, /@import/i.test(r.body || '') ? absoluteURLs(r.body, r.url || url) : t, r.url || url, chunks); readFonts(n, t, K.baseURL(), loweredText); K.preferSheet(n); if (inline) setTimeout(end, 0); else end(); }, kept);
+      withImports(r.body || '', K.sheetFrom(url, r), [url], (t, chunks) => { const loweredText = giveText(n, t, /@import/i.test(r.body || '') ? absoluteURLs(r.body, r.url || url) : t, r.url || url, chunks); readFonts(n, t, K.baseURL(), loweredText); K.preferSheet(n); if (inline) setTimeout(end, 0); else end(); }, kept, held);
     };
     // What the URL itself holds is there at once.
     if (inline) { let body = null; try { body = decodeURIComponent(inline[2]); if (inline[1]) body = G.atob(body); } catch {} if (body !== null) { got({ status: 200, body, url }); return; } }
@@ -1679,14 +1686,14 @@ const runPictures = () => {
 const REEL = $.symbol('reel');
 const imageRequest = (url, options) => ({ kind: 'image', url, method: 'GET', headers: [], body: null, mode: 'no-cors', ...options });
 const imageRule = n => $.name(n) === 'embed' || $.name(n) === 'object' ? 'object' : 'img';
-const loadImage = (url, cb, options, by) => {
+const loadImage = (url, cb, options, by, initiator = 'css') => {
   const key = imageLoadKey(url, options);
   const l = imageLoads.get(key);
   if (l && l.result) { Promise.resolve().then(() => cb(l.result)); return; }
   if (l) { l.waiting.push(cb); return; }
   const load = { result: null, waiting: [cb] };
   imageLoads.set(key, load);
-  loadURL(by ? { ...imageRequest(url, options), by, rule: imageRule(by), checked: true } : imageRequest(url, options), r => {
+  loadURL(by ? { ...imageRequest(url, options), by, rule: imageRule(by), checked: true, initiator } : { ...imageRequest(url, options), initiator, veiled: K.veiledSheets.has(options?.referrer) }, r => {
     const waiting = load.waiting;
     load.waiting = null;
     // Clearing the cache during a request must neither silence its
@@ -1749,6 +1756,7 @@ const drawingOf = (r, depth = 0) => {
 };
 // Fetches the images the styles ask for.
 K.cssPending = 0;
+K.cssPlaces = [];
 K.cssImages = (now, print) => {
   K.fontsNow(now);
   for (const [i, raw, filter, source] of $.imageWants(print)) {
@@ -1777,6 +1785,9 @@ K.cssImages = (now, print) => {
       }
     } catch {}
     if (!url) { $.imageGot(i, -1); continue; }
+    K.cssPlaces[i] = url;
+    // An old attribute can ask for it too.
+    const wall = document.body && $.attr(document.body, 'background'), initiator = wall && wall === u ? 'body' : 'css';
     K.pending++;
     K.cssPending++;
     loadImage(url, r => {
@@ -1787,10 +1798,11 @@ K.cssImages = (now, print) => {
       } else {
         const image = !r.error && r.status < 400 ? r.image : null, drawing = image || r.error || r.status >= 400 ? null : drawingOf(r);
         $.imageGot(i, image ? image[0] : -1, drawing);
+        K.lookAgain?.();
       }
       K.cssPending--;
       K.settle();
-    }, options);
+    }, options, undefined, initiator);
   }
 };
 const imgPending = new WeakSet();
@@ -1833,6 +1845,8 @@ const runImageUpdate = (n, force) => {
   const show = r => {
     if (n[imageInfo] !== info || ($.name(n) === 'video' && n[MOVIE]?.pixels && !n[MOVIE].poster)) return;
     info.done = true;
+    // One that was there before its element shows is loaded once that shows.
+    info.at = r !== here && $.connected(n) ? K.now() : 0;
     info.ok = !r.error && r.status < 400;
     info.cors = options?.mode === 'cors';
     if (info.ok) {
@@ -1855,6 +1869,7 @@ const runImageUpdate = (n, force) => {
       info.image = image ? image[0] : -1;
       if (image) $.showImage(n, image[0]); else if (svg) $.showImage(n, svg, frag);
       if (!info.w && !image && !svg) info.ok = false;
+      K.lookAgain?.();
     }
     if (!info.ok && ($.ns(n) === 1 || $.name(n) === 'img')) clearImage(n, true);
     if (!info.ok && $.name(n) === 'video') K.posterGone(n);
@@ -1876,7 +1891,7 @@ const runImageUpdate = (n, force) => {
     }
   }
   K.pending++;
-  loadImage(url, r => { K.settle(); show(r); told(); }, options, n);
+  loadImage(url, r => { K.settle(); show(r); told(); }, options, n, $.name(n));
 };
 K.image = (n, force = false) => {
   if (policies.length) {
@@ -1937,13 +1952,14 @@ K.style = (n, parsed) => {
     return;
   }
   const turn = hide(n, IMPORTED, ++importSeq);
+  const held = (parsed || holdsDrawing(n, false)) && mediaFits($.attr(n, 'media'));
   if (parsed && $.attr(n, 'media') && !$.media($.attr(n, 'media'))) parsed = false;
   if (parsed) K.sheets++;
   withImports(text, K.baseURL(), [], (t, chunks) => {
     if (n[IMPORTED] === turn) { const loweredText = giveText(n, t, text, K.baseURL(), chunks); readFonts(n, t, K.baseURL(), loweredText); K.preferSheet(n); }
     if (parsed) { K.sheets--; parse(); }
     loaded();
-  }, hide(n, IMPORTS, new Map()));
+  }, hide(n, IMPORTS, new Map()), held);
 };
 const IMPORTED = $.symbol('imported');
 let importSeq = 0;
@@ -1989,8 +2005,9 @@ const runScript = (n, text, quiet, r, options) => {
   K.quiet = quiet;
   if (r?.muted) mutedURLs.add(url);
   else if (mutedURLs.size) mutedURLs.delete(url);
-  try { $.run(text, url, line, rememberScript, scriptHost(r ? r.redirected && r.url || url : base, options || scriptOptions(n), !!r?.muted)); }
-  catch (e) { report(e); }
+  // What it throws is told before the jobs that it queued run.
+  const run = () => { try { $.run(text, url, line, rememberScript, scriptHost(r ? r.redirected && r.url || url : base, options || scriptOptions(n), !!r?.muted)); } catch (e) { report(e); } };
+  try { K.scriptTimed('classic-script', url, [K, '', url, 0, line, 1], run); }
   finally { K.currentScript = prev; K.quiet = q; }
   if (r) $.checkpoint(); // its load event comes after the jobs it queued
 };
@@ -2007,6 +2024,7 @@ const moduleScript = (n, run, parsed, text) => {
   const url = src === null ? undefined : scriptURL(n);
   if (url === undefined ? !inlineRuns(n, text, parsed) : !allowed(n, 'script', url, parsed)) { run(scriptJob(n, () => fireSimple(n, 'error'))); return; }
   K.pending++;
+  if (src !== null && holdsDrawing(n, false)) K.holdsRender(url);
   const m = src === null ? inlineModule(text, n[LINE] || 1, scriptOptions(n, parsed)) : fetchModule(url, undefined, scriptOptions(n, parsed), $.attr(n, 'integrity') ?? undefined, true);
   const ran = () => { $.checkpoint(); if (src !== null) fireSimple(n, 'load'); };
   // The jobs it queued before it failed come first.
@@ -2026,6 +2044,7 @@ const fetchScript = (n, options, cb, parsed = true) => {
   K.pending++;
   const done = r => { r.asked = url; if (!r.error && r.status < 400) cb(r.body || '', r); else cb(null); K.settle(); };
   const integrity = $.attr(n, 'integrity') || '', charset = $.attr(n, 'charset') || undefined;
+  if (holdsDrawing(n, parsed && $.attr(n, 'async') === null && $.attr(n, 'defer') === null)) K.holdsRender(url);
   loadURL({ kind: 'script', url, method: 'GET', headers: [], body: null, ...options, integrity, charset, by: n, checked: true, parsed }, done);
 };
 // Scripts a page adds with async set to false run in the order it added them.
@@ -2539,11 +2558,11 @@ const wantAhead = (text, state) => {
     askedFor.add(way);
     askAhead(o, look.referrer && !o.policy ? { ...o, policy: look.referrer } : o);
   };
-  const image = (v, a) => {
+  const image = (v, a, name = 'img') => {
     const url = address(v);
     if (!url) return;
     const options = imageOptionsOf(a.crossorigin ?? null, a.referrerpolicy ?? null);
-    if (!imageLoads.has(imageLoadKey(url, options))) pictures.push([a.nonce, imageRequest(url, options)]);
+    if (!imageLoads.has(imageLoadKey(url, options))) pictures.push([a.nonce, { ...imageRequest(url, options), initiator: name }]);
   };
   const candidate = (a, src) => {
     if (!a.srcset || /^\s*auto\b/i.test(a.sizes || '')) return null;
@@ -2603,11 +2622,11 @@ const wantAhead = (text, state) => {
       }
       case 'img':
       case 'image':
-        if (svg) image(a.href ?? a['xlink:href'], a);
+        if (svg) image(a.href ?? a['xlink:href'], a, 'image');
         else if (lc(a.loading || '') !== 'lazy') image(look.picture?.url || candidate(a, a.src || null) || a.src, a);
         break;
-      case 'input': if (lc(a.type || '') === 'image') image(a.src, a); break;
-      case 'video': image(a.poster, a); break;
+      case 'input': if (lc(a.type || '') === 'image') image(a.src, a, 'input'); break;
+      case 'video': image(a.poster, a, 'video'); break;
     }
   }
   // What the page can't be shown without goes first.

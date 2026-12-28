@@ -232,6 +232,8 @@ fn layout_ensure(es: Es&, size_only: bool) {
     }
     es.shape_pics.clear();
     es.shape_alpha.clear();
+    let from = page_ticks(es);
+    let styled = es.style_spent;
     let limit = es.realms[es.shown].layout_limit;
     let start = if limit >= 0.0 && es.sp > 0 { page_ticks(es) } else { -1 };
     let watching = es.realms[es.shown].damage_mark > 0;
@@ -287,6 +289,8 @@ fn layout_ensure(es: Es&, size_only: bool) {
     }
     if start >= 0 { violation(es, "longLayout", "", limit, ((page_ticks(es) - start) as f64) / 10.0); }
     if watching { damage_sample(es, false); }
+    // Styles that depend on sizes are asked for in between.
+    es.layout_spent += page_ticks(es) - from - (es.style_spent - styled);
 }
 // Retain the box tree for a single change of block dimensions. Inherited
 // values, generated content and all box-building decisions must be unchanged.

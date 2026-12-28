@@ -324,3 +324,16 @@ export const hiddenInternals = ({ page }) => withSites(async near => {
     return [...seen];
   }), []);
 });
+
+// Reloading a lazy frame that has not loaded yet leaves its address waiting.
+export const lazyFrameReload = async ({ page }) => {
+  await page.route('**/*', r => r.fulfill({ contentType: 'text/html', body: new URL(r.request().url()).pathname === '/late' ? 'late' : '<!doctype html><iframe id=f hidden loading=lazy src=/late></iframe>' }));
+  await page.goto('http://lazy.test/');
+  assert.equal(await page.evaluate(async () => {
+    f.contentWindow.location.reload();
+    const loaded = new Promise(r => { f.onload = r; });
+    f.hidden = false;
+    await loaded;
+    return f.contentWindow.location.pathname;
+  }), '/late');
+};
