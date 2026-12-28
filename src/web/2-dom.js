@@ -122,9 +122,20 @@ const mayInsert = (parent, node, child, replacing) => {
 const inEdit = node => $.contains(treeState.editLog.host, node) ||
   (treeState.editLog.removed.size && treeState.editLog.removed.has($.root(node)));
 // Insert with DOM semantics: adoption, fragments, records and insertion steps.
-const simpleTree = (node = null) => !treeState.editLog && (!observers.length || (node !== null && (watches.flags & 16) === 0 && !$.connected(node))) && !K.shadows && !K.docs && !K.realms && !K.scoped &&
+const simpleTree = () => !treeState.editLog && !K.shadows && !K.docs && !K.realms && !K.scoped &&
   !ranges.length && !iterators.length && !customs.size;
-const simpleAppend = (parent, node) => simpleTree(parent) && $.name(node) !== 'audio' && $.name(node) !== 'video' && $.tryAppend(parent, node);
+// Can an observer hear of children that come to this node?
+const childrenWatched = node => observers.length > 0 && ((watches.flags & 16) !== 0 || $.connected(node));
+const simpleAppend = (parent, node) => {
+  if (!simpleTree() || $.name(node) === 'audio' || $.name(node) === 'video') return false;
+  const watched = childrenWatched(parent);
+  // A fragment has a record of its own, before it is empty.
+  if (watched && $.kind(node) === 11) return false;
+  const prev = watched ? $.last(parent) : null;
+  if (!$.tryAppend(parent, node)) return false;
+  if (watched) record('childList', parent, { added: [node], prev });
+  return true;
+};
 const hasElementChild = n => { for (let c = $.first(n); c; c = $.next(c)) if ($.kind(c) === 1) return true; return false; };
 const OPTION_PLACES = new Set(['select', 'optgroup', 'option']);
 // Options can also come and go in a wrapper that is inside a select.
@@ -381,7 +392,7 @@ class Node extends EventTarget {
   set textContent(v) {
     const k = $.kind(this);
     v = v === null || v === undefined ? '' : str(v);
-    if (k === 1 && simpleTree(this) && $.name(this) !== 'style' && $.name(this) !== 'script' && $.tryInitialText(this, v)) return;
+    if (k === 1 && simpleTree() && !childrenWatched(this) && $.name(this) !== 'style' && $.name(this) !== 'script' && $.tryInitialText(this, v)) return;
     if (k === 1 || k === 11) replaceAll(this, v === '' ? null : textIn(docOf(this), v));
     else this.nodeValue = v;
   }
@@ -678,7 +689,10 @@ const mixParentNode = (C, kind) => {
 const ParentNode = {
   prepend(...a) { insertNode(this, toFragment(this, a), $.first(this)); },
   append(...a) {
-    if (simpleTree() && $.tryAppendMany(this, a)) return;
+    if (simpleTree()) {
+      const watched = childrenWatched(this), prev = watched ? $.last(this) : null;
+      if ($.tryAppendMany(this, a)) { if (watched) record('childList', this, { added: a, prev }); return; }
+    }
     insertNode(this, toFragment(this, a), null);
   },
   replaceChildren(...a) {

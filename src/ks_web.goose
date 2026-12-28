@@ -1293,6 +1293,15 @@ fn can_append(es: Es&, parent: i64, child: i64) -> bool {
             }
             n = node_next(es, n, child);
         }
+    } else {
+        // A checked radio button unchecks the others of a form, detached or not.
+        var form = parent;
+        while form >= 0 && (es.nodes[form].kind != NK_ELEMENT || es.nodes[form].name != A_FORM) { form = es.nodes[form].parent; }
+        var n = if form >= 0 { child } else { -1 };
+        while n >= 0 {
+            if es.nodes[n].kind == NK_ELEMENT && (es.nodes[n].state & (NS_CHECKED as u16)) != 0 { return false; }
+            n = node_next(es, n, child);
+        }
     }
     return ck != NK_FRAGMENT || nd_host(es, child) < 0;
 }
