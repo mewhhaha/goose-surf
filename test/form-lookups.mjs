@@ -182,6 +182,14 @@ try {
     for (const r of some) r.checked = true;
     return f.checkValidity();
   })()`);
+  if (!failed) await quick('many radio groups in styles', '', `(${questions})(6000), (() => {
+    const s = document.createElement('style'), f = document.forms[0];
+    s.textContent = 'input:invalid{margin-left:50px}';
+    document.head.append(s);
+    const before = f.offsetHeight > 0 && getComputedStyle(f[1]).marginLeft;
+    f[2].checked = true;
+    return before === '50px' && getComputedStyle(f[1]).marginLeft !== '50px';
+  })()`);
   check('no page errors', errors, []);
 } catch (e) { failed++; console.log(e); } finally { host?.kill('SIGKILL'); if (reference) await browser?.close(); }
 console.log(`form lookups: ${passed} passed, ${failed} failed`);

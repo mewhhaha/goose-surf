@@ -1899,21 +1899,13 @@ fn radio_group(es: Es&, n: i64) -> i64 {
 // control, changing a form owner). Resolve the group at selector time.
 fn sel_radio_missing(es: Es&, n: i64) -> bool {
     if (es.nodes[n].state & NS_CHECKED) != 0 { return false; }
-    let name = attr_get(es, n, A_NAME_ATTR);
-    var required = attr_has(es, n, A_REQUIRED);
-    if name < 0 || es.strs[name].len == 0 { return false; }
-    let root = node_root(es, n);
-    let form = sel_form_owner(es, n);
-    var c = node_next(es, root, root);
-    while c >= 0 {
-        if c != n && is_el(es, c, A_INPUT_TAG) && input_type_is(es, c, "radio") {
-            let other = attr_get(es, c, A_NAME_ATTR);
-            if other >= 0 && str_eq(es, other, name) && sel_form_owner(es, c) == form {
-                if (es.nodes[c].state & NS_CHECKED) != 0 { return false; }
-                if attr_has(es, c, A_REQUIRED) { required = true; }
-            }
-        }
-        c = node_next(es, c, root);
+    var required = false;
+    var at = radio_group(es, n);
+    while at >= 0 {
+        let c = es.radios[at].node;
+        if (es.nodes[c].state & NS_CHECKED) != 0 { return false; }
+        if attr_has(es, c, A_REQUIRED) { required = true; }
+        at = es.radios[at].next;
     }
     return required;
 }
