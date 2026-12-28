@@ -523,7 +523,7 @@ fn native_bytes_install(es: Es&, o: i64) {
     web_fn(es, o, "copyBitmap", 1538);
     web_fn(es, o, "filterBitmap", 1714); web_fn(es, o, "drawingBitmap", 1715);
     web_fn(es, o, "drawnList", 1716); web_fn(es, o, "drawnBox", 1717); web_fn(es, o, "drawnPaint", 1718); web_fn(es, o, "drawnPlace", 1719);
-    web_fn(es, o, "drawsContent", 1720); web_fn(es, o, "pagePaint", 1721); web_fn(es, o, "pageLive", 1722); web_fn(es, o, "freshHighlights", 1723); web_fn(es, o, "useHit", 1724); web_fn(es, o, "usesTold", 1725);
+    web_fn(es, o, "drawsContent", 1720); web_fn(es, o, "pagePaint", 1721); web_fn(es, o, "pageLive", 1722); web_fn(es, o, "freshHighlights", 1723); web_fn(es, o, "useHit", 1724); web_fn(es, o, "usesTold", 1725); web_fn(es, o, "pageGet", 1726); web_fn(es, o, "pageCall", 1727);
     web_fn(es, o, "triangles", 1589);
     web_fn(es, o, "graphics", 1610);
     web_fn(es, o, "colorName", 1523);
@@ -1130,7 +1130,7 @@ recursive fn realm_new(es: Es&, slot: i64) -> i64 {
     es.loading_prelude = prior;
     if record {
         es.gc_free = free;
-        if ok && !es.seed_custom { seed_record(es, r, base, env, pins); }
+        if ok && !es.seed_custom { seed_record(es, r, base, env, pins); stock_mark_seeds(es); }
     }
     if !ok { let e = es.exc; page_error(es, e); }
     if record && es.seed_valid {
@@ -1145,6 +1145,7 @@ recursive fn realm_new(es: Es&, slot: i64) -> i64 {
         es.realms[r].hooks = -1;
         if seed_restore(es, r) { return r; }
     }
+    stock_mark(es, r);
     world_init(es, r, 1);
     return r;
 }
@@ -1672,7 +1673,7 @@ fn native_text_inputs(es: Es&, id: i64, ab: i64, argc: i64) {
         1477 => { return; }, // gc_text traces each active animation overlay
         1585, 1603, 1710 => { return; }, // asciiLower, hasName, cssSeek only read the input
         1462, 1463, 1474, 1531, 1594, 1595, 1597, 1598 => { return; }, // UTF-8 conversion, image decode, draw
-        1711, 1714, 1715, 1716, 1717, 1718, 1719, 1720, 1721, 1722, 1723, 1724, 1725 => { return; }, // where a function was written, filters on a bitmap, a drawing on one
+        1711, 1714, 1715, 1716, 1717, 1718, 1719, 1720, 1721, 1722, 1723, 1724, 1725, 1726, 1727 => { return; }, // where a function was written, filters on a bitmap, a drawing on one
         _ => {},
     }
     // The node accessors take an opaque node wrapper first.
@@ -2495,6 +2496,23 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
             c = if p >= 0 { p } else { nd_host(es, c) };
         }
         return v_obj(o), true;
+    }
+    if id == 1727 { // pageCall(f, value, self): if f is a built-in, it looks things up as if the page had called it
+        let was = es.page_view;
+        es.page_view = es.fp;
+        let v, ok = call1(es, arg(es, ab, argc, 0), arg(es, ab, argc, 2), arg(es, ab, argc, 1));
+        es.page_view = was;
+        return v, ok;
+    }
+    if id == 1726 { // pageGet(o, key): what the page finds there, also when it changed a built-in prototype
+        let key, ok = to_key(es, arg(es, ab, argc, 1));
+        let o = arg(es, ab, argc, 0);
+        if !ok || o.k != VK_OBJ { return v_undef(), ok; }
+        let was = es.page_view;
+        es.page_view = es.fp;
+        let v, ok2 = get_from(es, o.r, key, o);
+        es.page_view = was;
+        return v, ok2;
     }
     if id == 1725 { // usesTold(): [<use> element, was its file there?, ...] since the last time
         if truthy(es, a0) { return v_bool(es.use_told.len > 0), true; } // is there anything to tell?

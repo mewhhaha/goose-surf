@@ -49,7 +49,7 @@ typedef struct {
     int32_t shape;          /* +26 */
     uint32_t el_len;        /* +30 */
     uint32_t el_cap;        /* +34 */
-    int32_t seed_idx;       /* +38 */
+    int32_t seed_idx;       /* +38; what the values mean is in es_kept.goose */
     int32_t owner_realm;    /* +42 */
     int64_t a;              /* +46 */
     int64_t b;              /* +54 */
@@ -609,7 +609,7 @@ struct JitCtx {
     int64_t a_length;       /* +136 */
     int64_t native_iter_next;/* +144 */
     int64_t doc_wrap;       /* +152 */
-    int64_t meta_flags;     /* +160: bit0=debug, bit1=multi_realm, bit2=plain_arr_proto, bit3=names_used, bit4=gc_host, bit5=prelude */
+    int64_t meta_flags;     /* +160: bit0=debug, bit1=multi_realm, bit2=plain_arr_proto, bit3=names_used, bit4=gc_host, bit5=prelude, bit11=built-ins have copies */
     uint64_t exc_pv;        /* +168: packed es.exc when unwinding */
     int64_t cur_fobj;       /* +176: updated before yields for frame context */
     int64_t cur_tmpl;       /* +184 */
@@ -1441,7 +1441,7 @@ static int32_t jit_alloc_prop(JitCtx *ctx, int32_t obj_id, int32_t key, uint64_t
 static uint64_t jit_h_define_field(JitCtx *ctx, uint64_t obj_pv, int32_t key, uint64_t val_pv) {
     int32_t obj_id = pv_r(obj_pv);
     GsObj *o = &ctx->objs[obj_id];
-    if (o->cls == OC_PLAIN && o->seed_idx < 0 && !o->indexed && o->shape == -1) {
+    if (o->cls == OC_PLAIN && o->seed_idx == -1 && !o->indexed && o->shape == -1) {
         int32_t p = o->first;
         while (p >= 0) {
             if (ctx->props[p].key == key) {
@@ -3074,7 +3074,9 @@ static inline int32_t jit_proto_cache_lookup(JitCtx *ctx, int32_t proto, int32_t
     return -2;
 }
 
+/* Pages and the prelude share this cache, so nothing goes in that they see differently. */
 static inline void jit_proto_cache_put(JitCtx *ctx, int32_t proto, int32_t key, int32_t prop) {
+    for (int32_t o = proto; o >= 0; o = ctx->objs[o].proto) if (ctx->objs[o].seed_idx >= 0) return;
     if (ctx->proto_cache_ver != ctx->proto_ver) {
         for (int i = 0; i < 256; i++) ctx->proto_cache[i].proto = -1;
         ctx->proto_cache_ver = ctx->proto_ver;
@@ -3160,7 +3162,7 @@ static uint64_t jit_h_call(JitCtx *ctx, JitCallIC *ic, uint64_t callee_pv,
  * Returns 1 if handled (*out_res set, possibly JIT_EXC), 0 to fall back before invoking trap. */
 static int jit_proxy_get_fast(JitCtx *ctx, int32_t oid, int32_t key, uint64_t key_pv,
                               uint64_t receiver_pv, int32_t site_pc, uint64_t *out_res) {
-    if (ctx->call_fwd_depth >= 16 || ctx->a_get < 0) return 0;
+    if (ctx->call_fwd_depth >= 16 || ctx->a_get < 0 || (ctx->meta_flags & 2048) != 0) return 0;
     const GsObj *o = &ctx->objs[oid];
     int32_t target = (int32_t)o->a;
     int32_t handler = (int32_t)o->b;
@@ -3786,13 +3788,18 @@ slow:
     return jit_yield(ctx, JIT_REQ_GET_PROP, (int64_t)base_pv, key, site_pc, 0, 0, 0, NULL, NULL);
 }
 
+/* plain_write in es_kept.goose, for a property with the value `old` */
+#define SEED_GLOBAL (-3)
+static inline int jit_plain_write(const GsObj *o, uint64_t old) {
+    return o->seed_idx == -1 || (o->seed_idx == SEED_GLOBAL && (old < PV_TAG || pv_k(old) != VK_OBJ));
+}
 static uint64_t jit_h_set_prop(JitCtx *ctx, JitPropIC *ic, uint64_t base_pv,
                                int32_t key, uint64_t val_pv, int32_t strict, int32_t site_pc) {
     ctx->cur_pc = site_pc;
     if (base_pv >= PV_TAG && pv_k(base_pv) == VK_OBJ && key >= 0) {
         int32_t oid = pv_r(base_pv);
         GsObj *o = &ctx->objs[oid];
-        if (o->cls == OC_PLAIN && o->seed_idx < 0) {
+        if (o->cls == OC_PLAIN && (o->seed_idx == -1 || o->seed_idx == SEED_GLOBAL)) {
             int32_t first = o->first;
             int32_t last = o->last;
             if (first >= 0 && last - first + 1 == o->count) {
@@ -3801,7 +3808,7 @@ static uint64_t jit_h_set_prop(JitCtx *ctx, JitPropIC *ic, uint64_t base_pv,
                     int32_t off = ic->off[i];
                     if (off < 0) break;
                     int32_t p = first + off;
-                    if (p <= last && props[p].key == key && (props[p].flags & (PF_WRITE | PF_ACCESSOR | PF_DELETED)) == PF_WRITE) {
+                    if (p <= last && props[p].key == key && (props[p].flags & (PF_WRITE | PF_ACCESSOR | PF_DELETED)) == PF_WRITE && jit_plain_write(o, props[p].v)) {
                         props[p].v = val_pv;
                         return val_pv;
                     }
@@ -3809,7 +3816,7 @@ static uint64_t jit_h_set_prop(JitCtx *ctx, JitPropIC *ic, uint64_t base_pv,
             }
             int32_t p = jit_own_prop_fast(ctx, oid, key);
             if (p >= 0) {
-                if ((ctx->props[p].flags & (PF_WRITE | PF_ACCESSOR)) == PF_WRITE) {
+                if ((ctx->props[p].flags & (PF_WRITE | PF_ACCESSOR)) == PF_WRITE && jit_plain_write(o, ctx->props[p].v)) {
                     if (first >= 0 && last - first + 1 == o->count) {
                         int32_t off = p - first;
                         int dup = 0;
@@ -3947,7 +3954,7 @@ static uint64_t jit_h_add_prop_pop(JitCtx *ctx, JitPropIC *ic, uint64_t base_pv,
     if (ic && rhs_pv < PV_TAG && base_pv >= PV_TAG && pv_k(base_pv) == VK_OBJ && key >= 0) {
         int32_t oid = pv_r(base_pv);
         GsObj *o = &ctx->objs[oid];
-        if (o->cls == OC_PLAIN && o->seed_idx < 0) {
+        if (o->cls == OC_PLAIN && o->seed_idx == -1) {
             int32_t first = o->first, last = o->last;
             if (first >= 0 && last - first + 1 == o->count) {
                 GsProp *props = ctx->props;
@@ -4362,7 +4369,7 @@ static uint64_t jit_h_set_elem(JitCtx *ctx, uint64_t base_pv, uint64_t key_pv,
                     return val_pv;
                 }
             }
-        } else if ((cls == OC_PLAIN || (cls == OC_NODE && o->b <= 0 && (ctx->world & 255) == 0)) && o->seed_idx < 0) {
+        } else if ((cls == OC_PLAIN || (cls == OC_NODE && o->b <= 0 && (ctx->world & 255) == 0)) && o->seed_idx == -1) {
             int32_t kk = pv_k(key_pv);
             if (kk == VK_STR || kk == VK_SYM) {
                 int32_t key = (kk == VK_SYM) ? (-pv_r(key_pv) - 1) : ctx->strs[pv_r(key_pv)].atom;
@@ -4444,7 +4451,7 @@ static uint64_t jit_h_del_elem(JitCtx *ctx, uint64_t base_pv, uint64_t key_pv,
                 return PV_TRUE;
             }
         }
-        if (o->cls == OC_PLAIN && o->seed_idx < 0 && !o->indexed && o->shape == -1 && key_pv >= PV_TAG) {
+        if (o->cls == OC_PLAIN && o->seed_idx == -1 && !o->indexed && o->shape == -1 && key_pv >= PV_TAG) {
             int32_t kk = pv_k(key_pv);
             if (kk == VK_STR || kk == VK_SYM) {
                 int32_t key = (kk == VK_SYM) ? (-pv_r(key_pv) - 1) : ctx->strs[pv_r(key_pv)].atom;
@@ -6084,7 +6091,7 @@ static uint64_t jit_h_call(JitCtx *ctx, JitCallIC *ic, uint64_t callee_pv,
                             }
                         }
                     }
-                    if (key_ok && to->cls == OC_PLAIN && to->seed_idx < 0 && to->extensible && to->shape == -1 &&
+                    if (key_ok && to->cls == OC_PLAIN && to->seed_idx == -1 && to->extensible && to->shape == -1 &&
                         dobj->cls == OC_PLAIN && dobj->seed_idx < 0 && dobj->proto == ctx->p_object &&
                         !dobj->indexed && dobj->shape == -1 && dobj->count <= 8) {
                         int pclean = (ctx->obj_proto_desc_clean_ver == ctx->proto_ver);
@@ -6173,7 +6180,7 @@ static uint64_t jit_h_call(JitCtx *ctx, JitCallIC *ic, uint64_t callee_pv,
                 break;
             }
             case 11: {
-                if (nid == 1104 && argc >= 2 && args[0] >= PV_TAG && pv_k(args[0]) == VK_OBJ) {
+                if (nid == 1104 && (ctx->meta_flags & 2048) == 0 && argc >= 2 && args[0] >= PV_TAG && pv_k(args[0]) == VK_OBJ) {
                     /* Reflect.get(target, key, receiver) fast path for OC_PLAIN targets */
                     int32_t tid = pv_r(args[0]);
                     const GsObj *to = &ctx->objs[tid];
@@ -8246,7 +8253,7 @@ static uint64_t jit_h_spread_obj(JitCtx *ctx, int32_t dst_id, uint64_t src_pv, i
         const GsObj *src = &ctx->objs[src_id];
         const GsObj *dst = &ctx->objs[dst_id];
         if (src->cls == OC_PLAIN && src->seed_idx < 0 && !src->indexed &&
-            dst->cls == OC_PLAIN && dst->seed_idx < 0 && !dst->indexed && dst->shape == -1 &&
+            dst->cls == OC_PLAIN && dst->seed_idx == -1 && !dst->indexed && dst->shape == -1 &&
             dst->count + src->count < SMALL_PROPS) {
             int32_t keys[SMALL_PROPS];
             uint64_t vals[SMALL_PROPS];
@@ -9542,8 +9549,8 @@ static void c_emit_set_prop(Comp *c, int base_reg, int val_reg, int32_t key, int
         x_cmp32_ri(a, R10, OC_PLAIN);
         size_t j_s2 = x_jcc_rel32(a, CC_NE);
         x_movsxd_rm_sib(a, R10, R12, R11, 0, (int32_t)offsetof(GsObj, seed_idx));
-        x_test_rr(a, R10, R10);
-        size_t j_s3 = x_jcc_rel32(a, CC_NS);
+        x_cmp32_ri(a, R10, -1);
+        size_t j_s3 = x_jcc_rel32(a, CC_NE);
         x_movsxd_rm_sib(a, RSI, R12, R11, 0, (int32_t)offsetof(GsObj, first));
         x_test_rr(a, RSI, RSI);
         size_t j_s5 = x_jcc_rel32(a, CC_S);
@@ -9627,8 +9634,8 @@ static void c_emit_add_prop_pop(Comp *c, int base_reg, int rhs_reg, int32_t key,
         x_cmp32_ri(a, R10, OC_PLAIN);
         size_t j_s2 = x_jcc_rel32(a, CC_NE);
         x_movsxd_rm_sib(a, R10, R12, R11, 0, (int32_t)offsetof(GsObj, seed_idx));
-        x_test_rr(a, R10, R10);
-        size_t j_s3 = x_jcc_rel32(a, CC_NS);
+        x_cmp32_ri(a, R10, -1);
+        size_t j_s3 = x_jcc_rel32(a, CC_NE);
         x_movsxd_rm_sib(a, RSI, R12, R11, 0, (int32_t)offsetof(GsObj, first));
         x_test_rr(a, RSI, RSI);
         size_t j_s4 = x_jcc_rel32(a, CC_S);
@@ -12034,7 +12041,7 @@ static size_t try_emit_self1_fast_entry(Comp *c, int32_t *out_self_global_name, 
         x_movsx8_rm_sib(a, RAX, R12, R11, 0, (int32_t)offsetof(GsObj, cls));
         x_cmp32_ri(a, RAX, OC_PLAIN); S1_BAIL(CC_NE);
         x_movsxd_rm_sib(a, RAX, R12, R11, 0, (int32_t)offsetof(GsObj, seed_idx));
-        x_test_rr(a, RAX, RAX); S1_BAIL(CC_NS);
+        x_cmp32_ri(a, RAX, -1); S1_BAIL(CC_NE);
         x_movsxd_rm_sib(a, R9, R12, R11, 0, (int32_t)offsetof(GsObj, first));
         x_test_rr(a, R9, R9); S1_BAIL(CC_S);
         x_movsxd_rm_sib(a, RCX, R12, R11, 0, (int32_t)offsetof(GsObj, last));
@@ -12084,7 +12091,7 @@ static size_t try_emit_self1_fast_entry(Comp *c, int32_t *out_self_global_name, 
                     x_movsx8_rm_sib(a, RAX, R12, R11, 0, (int32_t)offsetof(GsObj, cls));
                     x_cmp32_ri(a, RAX, OC_PLAIN); S1_BAIL(CC_NE);
                     x_movsxd_rm_sib(a, RAX, R12, R11, 0, (int32_t)offsetof(GsObj, seed_idx));
-                    x_test_rr(a, RAX, RAX); S1_BAIL(CC_NS);
+                    x_cmp32_ri(a, RAX, -1); S1_BAIL(CC_NE);
                     x_movsxd_rm_sib(a, R9, R12, R11, 0, (int32_t)offsetof(GsObj, first));
                     x_test_rr(a, R9, R9); S1_BAIL(CC_S);
                     x_movsxd_rm_sib(a, RCX, R12, R11, 0, (int32_t)offsetof(GsObj, last));
@@ -12343,7 +12350,7 @@ static int64_t jit_h_uloop_hoist_prop(JitCtx *ctx, uint64_t obj_pv, int32_t key,
     if (obj_pv < PV_TAG || pv_k(obj_pv) != VK_OBJ) return -1;
     int32_t oid = pv_r(obj_pv);
     const GsObj *o = &ctx->objs[oid];
-    if (o->cls != OC_PLAIN || o->seed_idx >= 0 || o->first < 0 || o->last - o->first + 1 != o->count) return -1;
+    if (o->cls != OC_PLAIN || o->seed_idx != -1 || o->first < 0 || o->last - o->first + 1 != o->count) return -1;
     const GsProp *props = ctx->props;
     for (int32_t p = o->first; p <= o->last; p++) {
         if (props[p].key == key) {
@@ -14457,7 +14464,7 @@ static GsProp *jit_h_oloop_prop_rmw_miss(JitCtx *ctx, JitPropIC *ic, uint64_t ob
     if (obj_pv < PV_TAG || pv_k(obj_pv) != VK_OBJ) return NULL;
     int32_t oid = pv_r(obj_pv);
     const GsObj *o = &ctx->objs[oid];
-    if (o->cls != OC_PLAIN || o->seed_idx >= 0 || o->first < 0 || o->last - o->first + 1 != o->count) return NULL;
+    if (o->cls != OC_PLAIN || o->seed_idx != -1 || o->first < 0 || o->last - o->first + 1 != o->count) return NULL;
     GsProp *props = ctx->props;
     for (int32_t p = o->first; p <= o->last; p++) {
         if (props[p].key == key) {
@@ -14473,7 +14480,7 @@ static int64_t jit_h_oloop_prop_set_miss(JitCtx *ctx, JitPropIC *ic, uint64_t ob
     if (obj_pv < PV_TAG || pv_k(obj_pv) != VK_OBJ) return 0;
     int32_t oid = pv_r(obj_pv);
     const GsObj *o = &ctx->objs[oid];
-    if (o->cls != OC_PLAIN || o->seed_idx >= 0 || o->first < 0 || o->last - o->first + 1 != o->count) return 0;
+    if (o->cls != OC_PLAIN || o->seed_idx != -1 || o->first < 0 || o->last - o->first + 1 != o->count) return 0;
     GsProp *props = ctx->props;
     for (int32_t p = o->first; p <= o->last; p++) {
         if (props[p].key == key) {
@@ -14490,7 +14497,7 @@ static GsProp *jit_h_oloop_hoist_ptr(JitCtx *ctx, JitPropIC *ic, uint64_t obj_pv
     if (obj_pv < PV_TAG || pv_k(obj_pv) != VK_OBJ) return NULL;
     int32_t oid = pv_r(obj_pv);
     const GsObj *o = &ctx->objs[oid];
-    if (o->cls != OC_PLAIN || o->seed_idx >= 0 || o->first < 0 || o->last - o->first + 1 != o->count) return NULL;
+    if (o->cls != OC_PLAIN || o->seed_idx != -1 || o->first < 0 || o->last - o->first + 1 != o->count) return NULL;
     GsProp *props = ctx->props;
     for (int32_t p = o->first; p <= o->last; p++) {
         if (props[p].key == key) {
@@ -15254,8 +15261,8 @@ static void oloop_emit_validate_obj(AsmBuf *a, OLoopBail *bails, size_t *nbails,
     x_cmp32_ri(a, RAX, OC_PLAIN);
     OV_FAIL(x_jcc_rel32(a, CC_NE));
     x_movsxd_rm_sib(a, RAX, R12, R11, 0, (int32_t)offsetof(GsObj, seed_idx));
-    x_test_rr(a, RAX, RAX);
-    OV_FAIL(x_jcc_rel32(a, CC_NS));
+    x_cmp32_ri(a, RAX, -1);
+    OV_FAIL(x_jcc_rel32(a, CC_NE));
     x_movsxd_rm_sib(a, R10, R12, R11, 0, (int32_t)offsetof(GsObj, first));
     x_test_rr(a, R10, R10);
     OV_FAIL(x_jcc_rel32(a, CC_S));
@@ -18259,8 +18266,8 @@ static int jit_compile_body(JitCtx *ctx, int64_t tmpl, int32_t osr_head,
                 x_cmp32_ri(a, RAX, -1);
                 size_t j_df_s4 = x_jcc_rel32(a, CC_NE);
                 x_movsxd_rm_sib(a, RAX, R12, R11, 0, (int32_t)offsetof(GsObj, seed_idx));
-                x_test_rr(a, RAX, RAX);
-                size_t j_df_s5 = x_jcc_rel32(a, CC_NS);
+                x_cmp32_ri(a, RAX, -1);
+                size_t j_df_s5 = x_jcc_rel32(a, CC_NE);
                 /* Check props headroom */
                 x_mov_rm(a, RDI, RBX, (int32_t)offsetof(JitCtx, lens));
                 x_mov_rm(a, R9, RDI, 8); /* np = lens[1] */

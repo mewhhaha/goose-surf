@@ -549,6 +549,8 @@ fn main() {
         }
     }
     web_bytes.clear();
+    stock_mark(es, 0);
+    stock_mark_seeds(es);
     // CSSOM, media and @supports can run before the first layout. Share
     // the property tables and UA sheet with each fork of this engine.
     if es.ua_sheet < 0 { css_init(es); }

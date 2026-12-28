@@ -690,6 +690,7 @@ recursive fn get_from(es: Es&, obj: i64, key: i64, receiver: Val) -> Val, bool {
     var o = obj;
     var depth = 0;
     while o >= 0 {
+        if es.kept_any { o = kept_view(es, o); }
         let cls = es.objs[o].cls;
         if cls == OC_ARRAY || cls == OC_ARGUMENTS {
             if !key_is_sym(key) {
@@ -945,6 +946,15 @@ fn string_own_index(es: const Es&, o: i64, key: i64) -> bool {
 }
 // [[Set]]; returns false on exception.
 recursive fn set_on(es: Es&, obj: i64, key: i64, v: Val, receiver: Val) -> bool {
+    if receiver.k == VK_OBJ && es.objs[receiver.r].seed_idx != -1 {
+        let copy = kept_before_write(es, receiver.r, key);
+        if copy >= 0 {
+            let p = own_prop(es, copy, key);
+            if p < 0 || (es.props[p].flags & (PF_ACCESSOR | PF_WRITE)) == PF_WRITE {
+                put_own_prop(es, copy, key, v, if p < 0 { PF_DEFAULT } else { es.props[p].flags as i64 });
+            }
+        }
+    }
     let cls = es.objs[obj].cls;
     if (cls == OC_ARRAY || cls == OC_ARGUMENTS) && !key_is_sym(key) && receiver.k == VK_OBJ && receiver.r == obj {
         let idx = str_index(es, key);
@@ -973,6 +983,7 @@ recursive fn set_on(es: Es&, obj: i64, key: i64, v: Val, receiver: Val) -> bool 
     var o = obj;
     var depth = 0;
     while o >= 0 {
+        if es.kept_any && o != obj { o = kept_view(es, o); }
         if o != obj && es.objs[o].cls == OC_PROXY { return proxy_set(es, o, key, v, receiver); }
         if es.objs[o].cls == OC_STRING && string_own_index(es, o, key) { es.set_failed = true; return true; }
         if o != obj && has_elements(es, o) && !key_is_sym(key) {
@@ -1097,6 +1108,7 @@ recursive fn set_index(es: Es&, base: Val, n: f64, v: Val) -> bool {
     if i >= 0 && base.k == VK_OBJ {
         let o = base.r;
         let cls = es.objs[o].cls;
+        if cls == OC_ARRAY && es.objs[o].seed_idx != -1 { let _copy = kept_before_write(es, o, A_LENGTH); }
         if cls == OC_ARRAY && direct_array_write(es, o, i) {
             if i <= (es.objs[o].el_len as i64) + 1000000 { el_set(es, o, i, v); return true; }
         } else if cls == OC_HOST && es.objs[o].a != TK_I64 && es.objs[o].a != TK_U64 {
@@ -1113,6 +1125,7 @@ recursive fn set_index(es: Es&, base: Val, n: f64, v: Val) -> bool {
 recursive fn has_property(es: Es&, obj: i64, key: i64) -> bool, bool {
     var o = obj;
     while o >= 0 {
+        if es.kept_any { o = kept_view(es, o); }
         if es.objs[o].cls == OC_HOST {
             let i = view_index(es, key);
             if i >= 0 { return i < typed_len(es, o), true; }
@@ -1171,6 +1184,10 @@ recursive fn delete_prop(es: Es&, obj: i64, key: i64) -> bool {
     if cls == OC_NODE && es.objs[obj].b > 0 {
         let _v, h, _ok = node_named(es, obj, key);
         if h { return false; }
+    }
+    if es.objs[obj].seed_idx != -1 {
+        let copy = kept_before_write(es, obj, key);
+        if copy >= 0 { let p = own_prop(es, copy, key); if p >= 0 { remove_prop(es, copy, p); } }
     }
     let p = own(es, obj, key);
     if p >= 0 && (es.props[p].flags & PF_CONF) == 0 { return false; }
@@ -2789,6 +2806,7 @@ recursive fn for_in_keys(es: Es&, v: Val) -> i64, bool {
             if !ok2 { es.ktmp.resize(mark); return -1, false; }
             if pv.k == VK_OBJ { o = pv.r; }
         } else { o = es.objs[o].proto; }
+        if es.kept_any && o >= 0 { o = kept_view(es, o); }
     }
     es.ktmp.resize(mark);
     return a, true;
@@ -2819,7 +2837,7 @@ fn global_ic_fill(es: Es&, at: i64, world: i64, global: i64, name: i64, kind: i6
     if es.global_ic.len == 0 { es.global_ic.resize(GLOBAL_SITES, GlobalCache {}); }
     if kind == 2 { mark_proto(es, global); }
     es.global_ic[at] = GlobalCache {
-        ver: es.proto_ver as! i32, world: world as i32, obj: global as i32,
+        ver: lookup_ver(es), world: world as i32, obj: global as i32,
         key: name as i32, kind: kind as i32, idx: idx as i32,
     };
 }
@@ -3609,13 +3627,14 @@ recursive fn exec_cold_op(es: Es&, op: i64, fi: i64, pc_in: i64, env: i64, code_
                 let v, read = get(es, v_obj(world_iso(es, world)), name);
                 if read { push(es, v_str(typeof_atom(es, v))); } else { ok = false; }
             }
-            else if gl {
+            else if gl && !prelude_runs(es) {
                 let v = val_unpack(es.env_vals[gl]);
                 if v.k == VK_TDZ { ok = throw_tdz(es, name); }
                 else { push(es, v_str(typeof_atom(es, v))); }
             } else {
                 es.frames[fi].pc = pc;
-                let v, ok2 = get_from(es, global, name, v_obj(global));
+                let kept = kept_global(es, global, name);
+                let v, ok2 = get_from(es, if kept >= 0 { kept } else { global }, name, v_obj(global));
                 if ok2 { push(es, v_str(typeof_atom(es, v))); } else { ok = false; }
             }
         },
@@ -3664,6 +3683,7 @@ recursive fn exec_cold_op(es: Es&, op: i64, fi: i64, pc_in: i64, env: i64, code_
                 }
                 es.global_lex.insert(lk, slot);
                 es.proto_ver += 1;
+                if own_prop(es, realm_global(es, world), name) >= 0 { es.kept_any = true; } // a page's `let Map`
             }
         },
         OP_DEL_VAR => {
@@ -3719,7 +3739,9 @@ recursive fn exec_cold_op(es: Es&, op: i64, fi: i64, pc_in: i64, env: i64, code_
                 let key, ok2 = to_key(es, a);
                 if !ok2 { ok = false; }
                 else {
+                    let was = page_view_on(es);
                     let r, ok3 = has_property(es, b.r, key);
+                    page_view_off(es, was);
                     if ok3 { es.stack[es.sp - 1] = v_bool(r); } else { ok = false; }
                 }
             }
@@ -3923,8 +3945,16 @@ recursive fn slow_get_global(es: Es&, world: i64, global: i64, name: i64, at: i6
         if for_call { push(es, v_undef()); }
         return true;
     }
+    let kept = kept_global(es, global, name);
+    if kept >= 0 {
+        let v, read = get_from(es, kept, name, v_obj(global));
+        if !read { return false; }
+        push(es, v);
+        if for_call { push(es, v_undef()); }
+        return true;
+    }
     var gl_slot: i64 = -1;
-    if es.global_lex.count > 0 {
+    if es.global_lex.count > 0 && !prelude_runs(es) {
         let gl = es.global_lex.get(lex_key(world, name));
         if gl { gl_slot = gl; }
     }
@@ -4547,7 +4577,7 @@ recursive fn run_loop(es: Es&, floor: i64, can_pause: bool) -> i64 {
                     let o: i64 = pv_r(u);
                     if es.objs[o].cls == OC_PLAIN {
                         let p = cached_field(es, pc, o, key);
-                        if p >= 0 && (es.props[p].flags & (PF_WRITE | PF_ACCESSOR)) == PF_WRITE {
+                        if p >= 0 && plain_write(es, o, p) && (es.props[p].flags & (PF_WRITE | PF_ACCESSOR)) == PF_WRITE {
                             let cur = es.props[p].v;
                             if cur < PV_TAG {
                                 es.props[p].v = val_pack_num(f64_from(cur) + rhs.n);
@@ -4695,7 +4725,7 @@ recursive fn run_loop(es: Es&, floor: i64, can_pause: bool) -> i64 {
                 var got_u = false;
                 let at = pc & (GLOBAL_SITES - 1);
                 if world_off(world) == 0 && es.global_ic.len > 0 {
-                    if es.global_ic[at].ver == (es.proto_ver as! i32) && es.global_ic[at].world == world &&
+                    if es.global_ic[at].ver == lookup_ver(es) && es.global_ic[at].world == world &&
                        es.global_ic[at].obj == global && es.global_ic[at].key == name {
                         let idx: i64 = es.global_ic[at].idx;
                         if es.global_ic[at].kind == 1 {
@@ -4769,7 +4799,7 @@ recursive fn run_loop(es: Es&, floor: i64, can_pause: bool) -> i64 {
                 var got_u = false;
                 let at = pc & (GLOBAL_SITES - 1);
                 if world_off(world) == 0 && es.global_ic.len > 0 {
-                    if es.global_ic[at].ver == (es.proto_ver as! i32) && es.global_ic[at].world == world &&
+                    if es.global_ic[at].ver == lookup_ver(es) && es.global_ic[at].world == world &&
                        es.global_ic[at].obj == global && es.global_ic[at].key == name {
                         let idx: i64 = es.global_ic[at].idx;
                         if es.global_ic[at].kind == 1 {
@@ -4894,7 +4924,7 @@ recursive fn run_loop(es: Es&, floor: i64, can_pause: bool) -> i64 {
                 var done = false;
                 if b.k == VK_OBJ && es.objs[b.r].cls == OC_PLAIN {
                     let p = cached_field(es, pc, b.r, key);
-                    if p >= 0 && (es.props[p].flags & (PF_WRITE | PF_ACCESSOR)) == PF_WRITE {
+                    if p >= 0 && plain_write(es, b.r as i64, p) && (es.props[p].flags & (PF_WRITE | PF_ACCESSOR)) == PF_WRITE {
                         es.props[p].v = val_pack(v);
                         done = true;
                     }
@@ -4914,7 +4944,7 @@ recursive fn run_loop(es: Es&, floor: i64, can_pause: bool) -> i64 {
                     let cls = es.objs[o].cls;
                     if cls == OC_PLAIN {
                         let p = cached_field(es, pc, o, key);
-                        if p >= 0 && (es.props[p].flags & (PF_WRITE | PF_ACCESSOR)) == PF_WRITE {
+                        if p >= 0 && plain_write(es, o, p) && (es.props[p].flags & (PF_WRITE | PF_ACCESSOR)) == PF_WRITE {
                             es.props[p].v = val_pack(v);
                             done = true;
                         }

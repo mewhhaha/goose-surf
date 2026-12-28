@@ -897,6 +897,15 @@ recursive fn native_reflect(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: 
         return v_undef(), true;
     }
     if a0.k != VK_OBJ && id != 1100 { throw_type(es, "Reflect method called on non-object"); return v_undef(), false; }
+    if es.page_trap == es.fp && id >= 1102 && id <= 1111 {
+        let was = page_view_on(es);
+        let v, ok = reflect_call(es, id, a0, a1, a2, ab, argc);
+        page_view_off(es, was);
+        return v, ok;
+    }
+    return reflect_call(es, id, a0, a1, a2, ab, argc);
+}
+recursive fn reflect_call(es: Es&, id: i64, a0: Val, a1: Val, a2: Val, ab: i64, argc: i64) -> Val, bool {
     match id {
         1100 => {
             let base = es.sp;
@@ -1041,7 +1050,9 @@ recursive fn proxy_get(es: Es&, p: i64, key: i64, receiver: Val) -> Val, bool {
     let base = es.sp;
     push(es, t); push(es, v_obj(handler));
     push(es, v_obj(target)); push(es, key_to_val(es, key)); push(es, receiver);
+    let was = trap_enter(es);
     let r, done = call_at(es, base + 2, 3);
+    trap_leave(es, was);
     if !done { return v_undef(), false; }
     return r, proxy_check_value(es, target, key, r, false);
 }
@@ -1054,7 +1065,9 @@ recursive fn proxy_set(es: Es&, p: i64, key: i64, v: Val, receiver: Val) -> bool
     let base = es.sp;
     push(es, t); push(es, v_obj(handler));
     push(es, v_obj(target)); push(es, key_to_val(es, key)); push(es, v); push(es, receiver);
+    let was = trap_enter(es);
     let r, ok2 = call_at(es, base + 2, 4);
+    trap_leave(es, was);
     if !ok2 { return false; }
     es.set_failed = !truthy(es, r);
     if es.set_failed { return true; }
@@ -1066,7 +1079,9 @@ recursive fn proxy_has(es: Es&, p: i64, key: i64) -> bool, bool {
     if !ok { return false, false; }
     let target = es.objs[p].a;
     if t.k == VK_UNDEF { return has_property(es, target, key); }
+    let was = trap_enter(es);
     let r, ok2 = call2(es, t, v_obj(handler), v_obj(target), key_to_val(es, key));
+    trap_leave(es, was);
     if !ok2 { return false, false; }
     if truthy(es, r) { return true, true; }
     let current, read = from_property_descriptor(es, target, key);
@@ -1082,7 +1097,9 @@ recursive fn delete_result(es: Es&, p: i64, key: i64) -> bool, bool {
     let t, ok = proxy_key_trap(es, p, atom(es, "deleteProperty"), key);
     if !ok { return false, false; }
     if t.k == VK_UNDEF { return delete_result(es, target, key); }
+    let was = trap_enter(es);
     let r, called = call2(es, t, v_obj(handler), v_obj(target), key_to_val(es, key));
+    trap_leave(es, was);
     if !called || !truthy(es, r) { return false, called; }
     let current, read = from_property_descriptor(es, target, key);
     if !read { return false, false; }
@@ -1213,7 +1230,9 @@ recursive fn proxy_get_own_descriptor(es: Es&, p: i64, key: i64) -> Val, bool {
     let t, ok = proxy_key_trap(es, p, atom(es, "getOwnPropertyDescriptor"), key);
     if !ok { return v_undef(), false; }
     if t.k == VK_UNDEF { return from_property_descriptor(es, target, key); }
+    let was = trap_enter(es);
     let r, called = call2(es, t, v_obj(handler), v_obj(target), key_to_val(es, key));
+    trap_leave(es, was);
     if !called { return v_undef(), false; }
     if r.k != VK_OBJ && r.k != VK_UNDEF { return v_undef(), throw_type(es, "Proxy property description must be an object or undefined"); }
     let current, read = from_property_descriptor(es, target, key);
@@ -1326,6 +1345,10 @@ recursive fn set_prototype(es: Es&, o: i64, v: Val) -> bool, bool {
         if p == o { return false, true; }
         if es.objs[p].cls == OC_PROXY { break; }
         p = es.objs[p].proto;
+    }
+    if es.objs[o].seed_idx != -1 {
+        let copy = kept_before_write(es, o, A_CONSTRUCTOR);
+        if copy >= 0 { es.objs[copy].proto = next as i32; }
     }
     proto_touch(es, o);
     if es.objs[o].cls == OC_NODE { es.node_proto_mutated = true; }

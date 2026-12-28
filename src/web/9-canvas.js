@@ -1282,11 +1282,11 @@ const methods = {
     need(1, arguments, "'setLineDash' on 'CanvasRenderingContext2D'");
     const c = ctxOf(this);
     if (segments === null || (typeof segments !== 'object' && typeof segments !== 'function')) throw new TypeError("Failed to execute 'setLineDash' on 'CanvasRenderingContext2D': The provided value cannot be converted to a sequence.");
-    const itFn = segments[Symbol.iterator];
+    const itFn = $.pageGet(segments, Symbol.iterator);
     if (typeof itFn !== 'function') throw new TypeError("Failed to execute 'setLineDash' on 'CanvasRenderingContext2D': The provided value cannot be converted to a sequence.");
-    const iter = itFn.call(segments), next = iter.next, l = [];
+    const iter = itFn.call(segments), next = $.pageGet(iter, 'next'), l = [];
     for (;;) {
-      const step = next.call(iter);
+      const step = $.pageCall(next, undefined, iter);
       if (step.done) break;
       Object.defineProperty(l, l.length, { value: Number(step.value), writable: true, enumerable: true, configurable: true });
     }

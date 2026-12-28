@@ -128,11 +128,13 @@ const viewFromLength = (C, n) => {
   return out;
 };
 const listFrom = Array.from;
+const arrayValues = Array.prototype[Symbol.iterator], isArray = Array.isArray;
 const viewInput = src => {
   const iter = src[Symbol.iterator];
   if (iter == null) return src;
   if (typeof iter !== 'function') throw new TypeError('Expected an iterator method');
   // Consume the iterable before converting any values to elements.
+  if (iter === arrayValues && isArray(src)) { const out = []; for (let i = 0; i < src.length; i++) out[i] = $.pageGet(src, i); return out; }
   return listFrom({[Symbol.iterator]() { return applyViewCallback(iter, src, []); }});
 };
 const intrinsicView = view => MAKERS[$.typedInfo(view, 0)];
@@ -177,7 +179,7 @@ class TypedArray {
       if (src == null) throw new TypeError('Cannot convert undefined or null to object');
       const s = Object(src), n = Math.max(0, Math.trunc(+s.length) || 0);
       if (at + n > len) throw new RangeError('offset is out of bounds');
-      if (!$.typedCopyFrom(this, s, at, n)) for (let i = 0; i < n; i++) this[at + i] = s[i];
+      if (!$.typedCopyFrom(this, s, at, n)) for (let i = 0; i < n; i++) this[at + i] = $.pageGet(s, i);
       return;
     }
     // A view's public properties and iterator can be overridden. Read
@@ -381,7 +383,7 @@ KINDS.forEach(([name, size], kind) => {
       if (n * size > 2147483647) throw new RangeError('Invalid typed array length');
       const out = $.typed(kind, $.buffer(n * size, ArrayBuffer.prototype), 0, n, proto);
       if (sourceKind >= 0) applyViewCallback(setView, out, [input]);
-      else for (let i = 0; i < n; i++) out[i] = input[i];
+      else for (let i = 0; i < n; i++) out[i] = $.pageGet(input, i);
       return out;
     }
   };

@@ -290,7 +290,7 @@
       const state = readers.get(id);
       if (!state) return {error:true};
       if (!state.bytes) {
-        const {value,done} = await state.reader.read();
+        const {value,done} = await readP(state.reader);
         if (done) { readers.delete(id); return {done:true}; }
         if (!(value instanceof Uint8Array)) throw new TypeError('Expected a byte stream');
         state.bytes = value;
