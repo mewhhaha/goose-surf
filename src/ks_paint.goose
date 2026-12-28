@@ -2328,6 +2328,29 @@ fn solid_round_box(es: Es&, b: i64, s: const Shape&) -> bool {
     if inner.x1 > inner.x0 && inner.y1 > inner.y0 { fill_shape(es, inner, fill, 1.0); }
     return true;
 }
+// The background ends at the stroke centre of one shape or the inner path
+// of two. Keep the original rectangle for positioning background images.
+fn shaped_background(es: Es&, b: i64, r: Rect, paths: const BorderPaths&, edge: const Shape&, hole: const Shape&) {
+    if b == es.canvas_box { return; }
+    let st = es.boxes[b].st;
+    let images = sv(es, st, X_BACKGROUND_IMAGE).k == CV_STR;
+    let color = s_color(es, st, X_BACKGROUND_COLOR);
+    if !images && (color & 255) == 0 { return; }
+    let how = named_box(es, st, X_BACKGROUND_CLIP, list_len(es, st, X_BACKGROUND_IMAGE) - 1);
+    if how >= 4 { draw_backgrounds(es, b, edge, r); return; }
+    var clip = hole;
+    if paths.count == 1 && paths.width > 0.0 { clip = cell_shape(es, b, r, edge); }
+    if clip.x0 >= clip.x1 || clip.y0 >= clip.y1 { return; }
+    // The path replaces the box clip. Don't inset it a second time for
+    // padding-box or content-box. Keep masks and blends on the layer path.
+    if (how == 1 || how == 2) && list_len(es, st, X_BACKGROUND_CLIP) == 1 &&
+       !background_blends(es, st) && !background_local(es, b, 0) {
+        fill_shape(es, clip, color, 1.0);
+        if images { draw_layers(es, b, b, clip, r, true); }
+        return;
+    }
+    draw_backgrounds(es, b, clip, r);
+}
 // The same, with a legend on the border.
 fn decor(es: Es&, b: i64, x: f64, y: f64, w: f64, h: f64, ends: i64, legend: i64) {
     let q = es.boxes[b];
@@ -2365,8 +2388,9 @@ fn decor(es: Es&, b: i64, x: f64, y: f64, w: f64, h: f64, ends: i64, legend: i64
             let edge = device_contour(es, outer);
             let hole = device_contour(es, inner);
             if es.record_spans { es.span_failed = true; return; }
-            draw_shadow(es, st, edge, false);
-            if b != es.canvas_box && hole.x0 < hole.x1 && hole.y0 < hole.y1 { draw_backgrounds(es, b, edge, r); }
+            // Only extend the shadow under a fill that reaches the outer edge.
+            draw_shadow(es, st, edge, false, paths.count == 2 || paths.width > 0.0);
+            shaped_background(es, b, r, paths, edge, hole);
             if sv(es, st, X_BOX_SHADOW).k == CV_STR { draw_shadow(es, st, hole, true); }
             if !q.bare && q.kind != BX_COL {
                 fill_ring(es, edge, hole, edge_color(es, st, side), 1.0);
@@ -2952,11 +2976,16 @@ fn highlight_tints(es: Es&, fi: i64, last: i64, x: f64, turn: i64, tints: Decora
         var parts: HighlightPart[>..] = [];
         if b > a || first >= 0 { highlight_parts(es, part, first, a, b, parts); }
         if parts.len == 0 { whole = false; continue; }
+        // Selection paints existing decorations in the selected text
+        // color even when currentColor leaves the glyphs unchanged.
+        let st = es.boxes[part.box].st;
+        let selected = b > a && s_kw(es, st, X_USER_SELECT) != W_NONE;
+        let ink = if part.st >= 0 { first_line_color(es, part.box, part.st) } else { text_ink(es, st) };
         var from: i64 = 0;
         while from < part.n {
             let to = highlight_edge(parts[..], 0, from, part.n as i64);
-            let color, changed = highlight_ink(es, parts[..], 0, from, 0);
-            if !changed { whole = false; }
+            let color, changed = highlight_ink(es, parts[..], 0, from, ink);
+            if !changed && !(selected && from >= a && from < b) { whole = false; }
             else {
                 if one < 0 { one = color; } else if one != color { whole = false; }
                 let l, r = part_bounds(es, part, from, to);

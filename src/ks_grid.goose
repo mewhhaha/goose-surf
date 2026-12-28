@@ -3094,7 +3094,7 @@ recursive fn lay_grid(es: Es&, b: i64, cw: f64, ch: f64) -> f64 {
             s_pct(es, st_item, X_MAX_WIDTH) || s_pct(es, st_item, X_MIN_WIDTH)) {
             let width = grid_item_width(es, b, g.box, cw, s.stack_cols);
             if width != es.boxes[g.box].w { lay(es, g.box, width, -1.0, ah); }
-        } else if stack_x && js == W_STRETCH {
+        } else if s.stack_cols && js == W_STRETCH {
             let width = grid_item_width(es, b, g.box, aw);
             if width != es.boxes[g.box].w { lay(es, g.box, width, -1.0, ah); }
         }

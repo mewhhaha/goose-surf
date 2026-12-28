@@ -1196,6 +1196,9 @@ fn cv_native(es: Es&, id: i64, ab: i64, argc: i64) -> Val, bool {
         return v_bool(cv_hit(es, a0, truthy(es, a1), a2.n, a3.n)), true;
     }
     if id == 1534 { // textPath(string, families, font, matrix)
+        // A geometry read in another frame may have selected its document.
+        // Shape with the canvas context's font set, as fontWants does.
+        if es.realms.len > 1 { show_realm(es, realm_now(es)); }
         return v_obj(cv_text(es, a0.r, a1.r, a2, a3, arg(es, ab, argc, 4))), true;
     }
     if id == 1535 || id == 1536 { // getPixels or putPixels(bitmap, buffer, width of it, [x, y, from x, from y, width, height])

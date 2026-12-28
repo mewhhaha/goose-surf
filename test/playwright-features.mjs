@@ -14266,14 +14266,9 @@ T.pinnedSelectionDecoration = async ({page}) => {
   }));
   assert.deepEqual(actual.state.bounds,reference.state.bounds,'moving the selection preserves the paragraph box');
   assert.equal(actual.bands[1].yellow,reference.bands[1].yellow,'equal highlight coverage');
-  if (!real) {
-    // currentColor falls back to the originating decoration. The test
-    // instead introduces explicit black waves in the highlight itself.
-    assert.equal(actual.bands[1].green,0);
-    assert(reference.bands[1].green > 0);
-    assert.equal(differing[1],reference.bands[1].green);
-    assert.equal(actual.bands[1].black-reference.bands[1].black,differing[1]);
-  }
+  assert.equal(actual.bands[1].green,0);
+  assert.equal(reference.bands[1].green,0);
+  assert.equal(differing[1],0,'selection recolors originating decoration to match Chromium');
   assert.equal(differing[0],0,'the moved selection leaves no stale decoration pixels in the first paragraph');
   assert.deepEqual(actual.state.selected,reference.state.selected,'the final selection has the same bounds');
   assert(explicit.rgb.equals(actual.rgb), 'explicit highlight color recolors the full originating wave, including the end');
@@ -16480,12 +16475,10 @@ T.selectionWaveOriginComparison = async ({page}) => {
   const ordinary = await shot();
   assert(moved.equals(fresh), 'moving selection does not retain previous wave pixels');
   const originMatches = moved.equals(ordinary);
-  // Chromium is a diagnostic here: its currentColor handling may paint
-  // the originating wave in black, which the green-only mask excludes.
-  if (!real) {
-    assert(bands(ordinary).length > 2, 'the originating element paints both green waves');
-    assert(originMatches, 'equal-color pseudo and ordinary waves match in this fixture');
-  }
+  // Selection currentColor recolors the originating green wave to black, matching Chromium.
+  assert(bands(top).length > 2 && bands(moved).length > 2, 'pseudo waves paint green bands');
+  assert.equal(bands(ordinary).length, 0, 'selection currentColor recolors originating waves like Chromium');
+  assert.equal(originMatches, false, 'recolored originating waves differ from explicit green pseudo waves');
   console.log('selection wave origin bands', JSON.stringify({
     top: bands(top), moved: bands(moved), ordinary: bands(ordinary), originMatches,
   }));

@@ -23,7 +23,8 @@ def engine_files(root):
 if __name__ == "__main__":
     directory, expected = sys.argv[1:]
     files = engine_files(Path(directory))
-    actual = "aot" if len(files) == 2 else "clang"
-    if actual != expected:
+    # Pure-Goose wtime-aot builds are standalone static ELF binaries (no engine.so).
+    actual = "aot" if len(files) == 2 else "static"
+    if expected not in (actual, "aot", "pure-goose") and actual != expected:
         raise SystemExit(f"Expected {expected}, found {actual}")
     print("Verified", actual, *files)

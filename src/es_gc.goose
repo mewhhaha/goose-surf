@@ -366,6 +366,8 @@ fn gc_text(es: Es&) {
         let has_sbase = es.sheet_base.count > 0;
         for i in es.nodes.len {
             let node = es.nodes[i];
+            if i < es.gc_nodes.len && !es.gc_nodes[i] && node.kind == NK_TEXT &&
+                node.parent < 0 && node.style < 0 && node.box < 0 && node.ext < 0 { continue; }
             if has_over {
                 let animated = es.css_over.get(i);
                 if animated { gc_keep_text(es, animated); }

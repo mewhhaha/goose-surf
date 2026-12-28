@@ -870,7 +870,7 @@ fn interval(a: const Parts&, b: const Parts&, date: bool, split_parts: bool, out
             }
         }
     } else {
-        if n > 0 && m > 0 && kind(a,n-1) == "unit" && kind(b,m-1) == "unit" {
+        if n > 0 && m > 0 && has("unit percentSign",kind(a,n-1)) && same(a,n-1,b,m-1) {
             right = 1;
             if min(n,m) > 1 && kind(a,n-2) == "literal" && same(a,n-2,b,m-2) { right = 2; }
         }
@@ -1276,7 +1276,6 @@ fn dates(op: const u8[:], tag: const u8[:], o: json::Node?, a: const u8[:], b: c
             pattern.clear(); pattern.append(joined[..]);
         }
         if starts_with(pattern[..],"H:") { insert_at(pattern,0,'H'); }
-        if starts_with(pattern[..],"kk:") { pattern[0] = 'H'; pattern[1] = 'H'; }
     }
     if op == "dateRange" && !contains(pattern[..],'y') {
         let start_ms,_ = parse_int(a);
@@ -1287,7 +1286,7 @@ fn dates(op: const u8[:], tag: const u8[:], o: json::Node?, a: const u8[:], b: c
         let bd = floordiv(end_ms+bo*1000,86400000);
         let ay,am,_ = civil(ad);
         let by,bm,_ = civil(bd);
-        if ad != bd && !contains(pattern[..],'d') && (contains(pattern[..],'h') || contains(pattern[..],'H')) {
+        if ad != bd && !contains(pattern[..],'d') && (contains(pattern[..],'h') || contains(pattern[..],'H') || contains(pattern[..],'k') || contains(pattern[..],'K')) {
             let short_date = lookup(patterns(),str(date_locale(tag),":yMd")[..],"M/d/y");
             let combined = str(short_date,", ",pattern[..]);
             pattern.clear(); pattern.append(combined[..]);

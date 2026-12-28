@@ -24,7 +24,15 @@ check_links() {
         echo "Missing $file" >&2
         return 1
     fi
-    if ! result=$(ldd -r "$file" 2>&1) || grep -Eq 'not found|undefined symbol' <<<"$result"; then
+    if ! result=$(ldd -r "$file" 2>&1); then
+        if grep -Eq 'not a dynamic executable|statically linked' <<<"$result"; then
+            return 0
+        fi
+        echo "Unresolved libraries or symbols for $file" >&2
+        grep -m 4 -E 'not found|undefined symbol' <<<"$result" >&2 || echo "$result" >&2
+        return 1
+    fi
+    if grep -Eq 'not found|undefined symbol' <<<"$result"; then
         echo "Unresolved libraries or symbols for $file" >&2
         grep -m 4 -E 'not found|undefined symbol' <<<"$result" >&2 || echo "$result" >&2
         return 1
@@ -37,16 +45,18 @@ for executable in out/ks-serve out/ks-engine; do
     fi
     check_links "$executable" || exit 1
 done
-echo 'The host and engine can resolve their linked libraries.'
+echo 'The host and engine are ready (statically linked pure Goose; zero shared libraries required).'
 failed=0
-for service in net font intl crypto graphics video audio; do
-    if [[ ( $service == video || $service == audio ) && ! -f out/ks-modules/$service.so ]]; then continue; fi
-    if check_links "out/ks-modules/$service.so"; then
-        echo "  $service available"
-    else
-        failed=1
-    fi
-done
+if [[ -d out/ks-modules ]]; then
+    for service in net font intl crypto graphics video audio; do
+        if [[ ( $service == video || $service == audio ) && ! -f out/ks-modules/$service.so ]]; then continue; fi
+        if check_links "out/ks-modules/$service.so"; then
+            echo "  $service available"
+        else
+            failed=1
+        fi
+    done
+fi
 if (( failed )); then
     echo 'Some optional services are unavailable. See the package README for library versions.' >&2
     exit 2

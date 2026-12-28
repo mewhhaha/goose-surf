@@ -18,6 +18,7 @@ const EP_PAGE: i64 = 3;
 const EP_HTTP1: i64 = 4;
 const EP_WS: i64 = 5;
 const EP_PIPE_OUT: i64 = 6;
+const EP_CRYPTO: i64 = 7;
 const PIPE_IN: i64 = 3;
 const PIPE_OUT: i64 = 4;
 
@@ -1474,6 +1475,114 @@ fn drain_http1_events() {
     }
 }
 
+// ------------------------------------------------------------ Async WebCrypto jobs
+struct CryptoPending { id: i64 = 0, buf: PoolBuf = PoolBuf {} }
+struct ActiveCrypto { id: i64 = 0, fd: i64 = -1 }
+var crypto_queue: CryptoPending[>..] = [];
+var crypto_qhead: i64 = 0;
+var crypto_active: ActiveCrypto[>..] = [];
+
+fn crypto_clear_ep(jid: i64) {
+    for i in crypto_active.len {
+        if crypto_active[i].id == jid {
+            let fd = crypto_active[i].fd;
+            if fd >= 0 && fd < ep_mask.len {
+                ep_mask[fd] = 0;
+                ep_kind[fd] = 0;
+            }
+            let last = crypto_active.len - 1;
+            if i != last { crypto_active[i] = crypto_active[last]; }
+            crypto_active.pop();
+            return;
+        }
+    }
+}
+
+fn crypto_start_queued() {
+    while crypto_qhead < crypto_queue.len && ks_sha::jobs.len < 16 {
+        let jid = crypto_queue[crypto_qhead].id;
+        var buf = crypto_queue[crypto_qhead].buf;
+        crypto_queue[crypto_qhead] = CryptoPending {};
+        crypto_qhead += 1;
+        if jid <= 0 {
+            pbuf_free(buf);
+            continue;
+        }
+        var payload: u8[>..] = [];
+        if buf.off >= 0 && buf.len > 0 {
+            payload.append(host_pool.items[buf.off..buf.off + buf.len]);
+        }
+        pbuf_free(buf);
+        if ks_sha::start_job(jid, payload[..]) == 0 {
+            let jfd = ks_sha::jobs[ks_sha::jobs.len - 1].fd;
+            crypto_active.push(ActiveCrypto { id: jid, fd: jfd });
+            ep_set(jfd, EP_CRYPTO, ks_linux::EPOLLIN);
+        } else {
+            post_event(18, jid, "");
+        }
+    }
+    if crypto_qhead >= crypto_queue.len {
+        crypto_queue.clear();
+        crypto_qhead = 0;
+    } else if crypto_qhead >= 32 {
+        let rem = crypto_queue.len - crypto_qhead;
+        for i in rem { crypto_queue[i] = crypto_queue[crypto_qhead + i]; }
+        crypto_queue.resize(rem);
+        crypto_qhead = 0;
+    }
+}
+
+fn drain_crypto_jobs() {
+    loop {
+        var out: u8[>..] = [];
+        let jid = ks_sha::poll_jobs(out);
+        if jid <= 0 { break; }
+        crypto_clear_ep(jid);
+        post_event(18, jid, out[..]);
+        crypto_start_queued();
+    }
+}
+
+fn crypto_queue_job(id: i64, data: const u8[:]) -> i64 {
+    if crypto_qhead >= crypto_queue.len && ks_sha::jobs.len < 16 {
+        if ks_sha::start_job(id, data) < 0 { return -1; }
+        let jfd = ks_sha::jobs[ks_sha::jobs.len - 1].fd;
+        crypto_active.push(ActiveCrypto { id: id, fd: jfd });
+        ep_set(jfd, EP_CRYPTO, ks_linux::EPOLLIN);
+        return 0;
+    }
+    var buf = PoolBuf {};
+    pbuf_append(buf, data);
+    crypto_queue.push(CryptoPending { id: id, buf: buf });
+    return 0;
+}
+
+fn crypto_cancel_job(id: i64) {
+    var i = crypto_qhead;
+    while i < crypto_queue.len {
+        if crypto_queue[i].id == id {
+            pbuf_free(crypto_queue[i].buf);
+            crypto_queue[i] = CryptoPending {};
+            post_event(18, id, "");
+            return;
+        }
+        i += 1;
+    }
+    for k in crypto_active.len {
+        if crypto_active[k].id == id {
+            let fd = crypto_active[k].fd;
+            if fd >= 0 { ep_set(fd, 0, 0); }
+            let last = crypto_active.len - 1;
+            if k != last { crypto_active[k] = crypto_active[last]; }
+            crypto_active.pop();
+            ks_sha::cancel_job(id);
+            post_event(18, id, "");
+            crypto_start_queued();
+            return;
+        }
+    }
+}
+
 fn poll_event(due: i64) -> i64 {
     for i in clients.len {
         if clients[i].live && clients[i].out_off < clients[i].out_buf.len {
@@ -1481,6 +1590,7 @@ fn poll_event(due: i64) -> i64 {
         }
     }
     drain_http1_events();
+    drain_crypto_jobs();
     var evs: i64[128] = [0; 128];
     while ev_head >= ev_queue.len {
         if pipe_mode_ended { return -1; }
@@ -1500,6 +1610,7 @@ fn poll_event(due: i64) -> i64 {
             timeout_ms = h1_wait;
         }
         drain_http1_events();
+        drain_crypto_jobs();
         if ev_head < ev_queue.len { break; }
         if watch_factory_rss && (timeout_ms < 0 || timeout_ms > 250) { timeout_ms = 250; }
         let rc = ks_linux::epoll_wait(epoll_fd, evs[..], timeout_ms);
@@ -1549,6 +1660,8 @@ fn poll_event(due: i64) -> i64 {
                 ks_http1::handle_fd(fd, ev);
             } else if kind == EP_WS {
                 ks_http1::ws_handle_fd(fd, ev);
+            } else if kind == EP_CRYPTO {
+                drain_crypto_jobs();
             }
         }
         for i in clients.len {
@@ -1562,6 +1675,7 @@ fn poll_event(due: i64) -> i64 {
             last_h1_tick = after;
         }
         drain_http1_events();
+        drain_crypto_jobs();
         if due >= 0 && ev_head >= ev_queue.len && after >= due { return 0; }
     }
     return pop_host_event();
@@ -1954,6 +2068,7 @@ fn transport(op: i64, id: i64, data: const u8[:]) -> i64 {
     if op == 2 { return poll_event(id); }
     if op == 31 {
         drain_http1_events();
+        drain_crypto_jobs();
         return pop_host_event();
     }
     if op == 3 || op == 4 {
@@ -2182,13 +2297,8 @@ fn transport(op: i64, id: i64, data: const u8[:]) -> i64 {
         if ks_sha::crypto_op(data, out) { set_current_bytes(out[..]); }
         return -2;
     }
-    if op == 41 {
-        var out: u8[>..] = [];
-        let _ = ks_sha::crypto_op(data, out);
-        post_event(18, id, out[..]);
-        return 0;
-    }
-    if op == 42 { return 0; }
+    if op == 41 { return crypto_queue_job(id, data); }
+    if op == 42 { crypto_cancel_job(id); return 0; }
     if op == 25 {
         var out: u8[>..] = [];
         if ks_intl::dispatch(data, out) { set_current_bytes(out[..]); }

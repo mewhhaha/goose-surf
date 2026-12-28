@@ -1,16 +1,21 @@
 // Linux x86-64 page sandbox and preloaded engine factory.
 import ks_linux;
+import ks_codecs_bridge;
 import os;
 import std;
 
 fn ks_clock_ticks() -> i64 { return ks_linux::clock_ticks_100us(); }
 
-// Same capability probes and failure results as an engine without native modules.
-fn ks_has_brotli() -> i64 { return 0; }
-fn ks_brotli(input: const u8[:], output: u8[:]) -> i64 { return 0; }
-fn ks_has_br_stream() -> i64 { return 0; }
-fn ks_br_close(handle: i64, decode: i64) {}
-fn ks_br_step(state: i64[:], input: const u8[:], output: u8[:]) -> i64 { return -1; }
+fn ks_has_brotli() -> i64 { return 1; }
+fn ks_brotli(input: const u8[:], output: u8[:]) -> i64 {
+    return ks_codecs::font_br(input, output);
+}
+fn ks_has_br_stream() -> i64 { return 1; }
+fn ks_br_close(handle: i64, decode: i64) { ks_codecs::close(handle, decode != 0); }
+fn ks_br_step(state: i64[:], input: const u8[:], output: u8[:]) -> i64 {
+    return ks_codecs::step(state, input, output);
+}
+
 fn ks_graphics(ctx: i64, op: const u8[:], args: const f64[:], data: const u8[:], dst: u8[:], sync: i64) -> i64 {
     return -1;
 }

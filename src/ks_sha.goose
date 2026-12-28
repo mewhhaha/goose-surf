@@ -5,6 +5,7 @@ import binary;
 import base64;
 import json;
 import ks_linux;
+import ks_asym_crypto;
 
 fn b64_encode(src: const u8[:], out: u8[>..]&) { base64::encode(out, src); }
 fn b64_decode(src: const u8[:], out: u8[>..]&) -> bool { return base64::decode(out, src); }
@@ -267,17 +268,21 @@ fn derive(obj: json::Node?, bits: i64, key: const u8[:], dst: u8[>..]&) -> bool 
     return field(obj, "info", info) && hkdf(bits, key, salt[..], info[..], bytes, dst);
 }
 
+fn random_bytes(dst: u8[:]) -> bool {
+    var pos = 0;
+    while pos < dst.len {
+        let n = ks_linux::getrandom(dst[pos..]);
+        if n <= 0 { return false; }
+        pos += n;
+    }
+    return true;
+}
+
 fn generate(obj: json::Node?, dst: u8[>..]&) -> bool {
     let bytes, ok = json::as_i64(json::member(obj, "bytes"));
     if !ok || bytes <= 0 || bytes > 65536 { return false; }
     dst.resize(bytes, 0);
-    var at = 0;
-    while at < bytes {
-        let n = ks_linux::getrandom(dst[at..]);
-        if n <= 0 { return false; }
-        at += n;
-    }
-    return true;
+    return random_bytes(dst[..]);
 }
 
 // AES. Compute the S-box on eight bytes in parallel, with no lookup
@@ -545,7 +550,7 @@ fn key_wrap(aes: Aes&, decrypt: bool, obj: json::Node?, dst: u8[>..]&) -> bool {
     }
     if decrypt {
         if !equal_tag(pair[..8], iv[..]) { return false; }
-        dst[..dst.len-8].copy_from(dst[8..]);
+        dst[..dst.len-8].move_from(dst[8..]);
         dst.resize(dst.len-8);
     } else { dst[..8].copy_from(pair[..8]); }
     return true;
@@ -602,7 +607,8 @@ fn crypto_op(req_json: const u8[:], out: u8[>..]&) -> bool {
     let obj, err = json::parse(req_json, doc, decoded);
     if err.len != 0 { return false; }
     let method, ok = json::as_string(json::member(obj, "method"));
-    if !ok || method == "asymmetric" { return false; }
+    if !ok { return false; }
+    if method == "asymmetric" { return ks_asym_crypto::run(obj, out); }
     var key: u8[>..] = [];
     var dst: u8[>..] = [];
     var success = field(obj, "key", key) && dispatch(obj, method, key[..], dst);
@@ -620,4 +626,86 @@ fn crypto_op(req_json: const u8[:], out: u8[>..]&) -> bool {
     key[..].fill(0);
     dst[..].fill(0);
     return success;
+}
+
+// Slow operations run in separate processes so closing a page can stop even
+// a multi-billion-round PBKDF2. Only the parent touches the event queue.
+struct Job {
+    id: i64,
+    pid: i64,
+    fd: i64,
+}
+var jobs: Job[>..] = [];
+
+fn start_job(id: i64, data: const u8[:]) -> i64 {
+    if jobs.len >= 16 { return -1; }
+    var pipe: i32[2] = [0; 2];
+    if ks_linux::pipe2(pipe) < 0 { return -1; }
+    let parent = ks_linux::getpid();
+    let pid = ks_linux::fork();
+    if pid == 0 {
+        if ks_linux::prctl(ks_linux::PR_SET_PDEATHSIG, ks_linux::SIGKILL) < 0 ||
+            ks_linux::getppid() != parent { ks_linux::exit(1); }
+        let _ = ks_linux::close_range(0, pipe[1]-1);
+        let _ = ks_linux::close_range(pipe[1]+1, 0xffffffff);
+        var out: u8[>..] = [];
+        let _ = crypto_op(data, out);
+        var size: u8[8] = [0; 8];
+        put64(size[..], 0, out.len as u64);
+        if ks_linux::write_all(pipe[1], size[..]) { let _ = ks_linux::write_all(pipe[1], out[..]); }
+        ks_linux::exit(0);
+    }
+    let _ = ks_linux::close(pipe[1]);
+    if pid < 0 || ks_linux::set_nonblocking(pipe[0]) < 0 {
+        let _ = ks_linux::close(pipe[0]);
+        if pid > 0 {
+            let _ = ks_linux::kill(pid, ks_linux::SIGKILL);
+            let _ = ks_linux::wait4_block(pid);
+        }
+        return -1;
+    }
+    jobs.push(Job { id:id, pid:pid, fd:pipe[0], .. });
+    return 0;
+}
+
+fn finish_job(i: i64) {
+    let _ = ks_linux::close(jobs[i].fd);
+    let _ = ks_linux::wait4_block(jobs[i].pid);
+    let _ = swap_remove(jobs, i);
+}
+
+fn cancel_job(id: i64) {
+    for i in jobs.len {
+        if jobs[i].id == id {
+            let _ = ks_linux::kill(jobs[i].pid, ks_linux::SIGKILL);
+            finish_job(i);
+            return;
+        }
+    }
+}
+
+// Positive = completed id, zero = pending, negative = no active jobs.
+fn poll_jobs(out: u8[>..]&) -> i64 {
+    if jobs.len == 0 { return -1; }
+    var size: u8[8] = [0; 8];
+    for i in jobs.len {
+        let job = jobs[i];
+        let n = ks_linux::read(job.fd, size[..]);
+        if n == ks_linux::EAGAIN || n == -4 { continue; }
+        out.clear();
+        // The atomic size header is sent only once computation has ended.
+        if n == 8 && ks_linux::fcntl(job.fd, ks_linux::F_SETFL, 0) >= 0 {
+            out.resize(binary::u64be(size[..], 0) as i64, 0);
+            var pos = 0;
+            while pos < out.len {
+                let got = ks_linux::read(job.fd, out[pos..]);
+                if got == -4 { continue; }
+                if got <= 0 { out.clear(); break; }
+                pos += got;
+            }
+        }
+        finish_job(i);
+        return job.id;
+    }
+    return 0;
 }

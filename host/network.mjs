@@ -1785,8 +1785,14 @@ export class PageNetwork {
         const sri = parseIntegrity(integrity);
         const orbOpaque = kind !== 'document' && kind !== 'prefetch' && tainted && !shared && !response.worker;
         if (sri.length && orbOpaque) return barred('integrity check requires a non-opaque response.');
+        // HTTP errors still resolve no-cors fetches, and hyperlink pings
+        // only need delivery. Finish both with an opaque response, keeping
+        // the body out of the renderer and the caches.
+        let discardBody = orbOpaque && kind === 'fetch' && stream && (
+          response.status >= 400 || keepalive && request.method === 'POST' &&
+          headerLookup(request.headers, 'content-type') === 'text/ping' && headerLookup(request.headers, 'ping-to') !== null);
         let orbSniff = false;
-        if (orbOpaque) {
+        if (orbOpaque && !discardBody) {
           if (response.status === 206) {
             // An untyped initial range can produce a filtered fetch response.
             // Other consumers need a known type. Keep nosniff in force below.
@@ -1862,7 +1868,6 @@ export class PageNetwork {
           if (stream && first?.length) part({ more:true, chunk:first.toString('latin1') });
         };
         if (!bufferBeforeStream && !orbPending) beginResponse(bytes);
-        let discardBody = false;
         if (!bytes && !streams && !partial && !orbPending && response.stream?.body?.takeWhole) {
           bytes = response.stream.body.takeWhole();
         }

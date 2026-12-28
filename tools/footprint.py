@@ -9,9 +9,14 @@ import subprocess
 
 
 def linked(program):
-    output = subprocess.check_output(
-        ["ldd", program], text=True, env={**os.environ, "LC_ALL": "C"}
+    proc = subprocess.run(
+        ["ldd", program], text=True, capture_output=True, env={**os.environ, "LC_ALL": "C"}
     )
+    output = (proc.stdout or "") + (proc.stderr or "")
+    if proc.returncode != 0:
+        if "not a dynamic executable" in output or "statically linked" in output:
+            return set()
+        raise SystemExit(f"ldd failed for {program}\n{output}")
     if "not found" in output:
         raise SystemExit(f"Unresolved dependencies for {program}\n{output}")
     paths = (line.rsplit(" => ", 1)[-1].rsplit(" (0x", 1)[0].strip()

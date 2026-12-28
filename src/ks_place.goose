@@ -1784,17 +1784,6 @@ fn fits_height(es: Es&, st: i64) -> bool {
     let k = s_kw(es, st, X_HEIGHT);
     return k == W_MIN_CONTENT || k == W_MAX_CONTENT || k == W_FIT_CONTENT;
 }
-// Whether an anchor defined in anchor_root is tree-scoped visible from query_root.
-fn anchor_scope_visible(es: const Es&, anchor_root: i64, query_root: i64) -> bool {
-    var r = query_root;
-    while r >= 0 {
-        if r == anchor_root { return true; }
-        let host = nd_host(es, r);
-        if host < 0 { break; }
-        r = node_root(es, host);
-    }
-    return anchor_root < 0;
-}
 fn anchor_scope_matches(es: Es&, val: i64, name: i64) -> bool {
     if val < 0 || name < 0 { return false; }
     let s = es.strs[val];
@@ -1943,7 +1932,6 @@ fn anchor_find_box(es: Es&, c: i64, name: i64, query_root: i64, cb: i64) -> i64 
         }
         return b;
     }
-    let aname = atom(es, "anchor-name");
     let qscope = if es.boxes[c].node >= 0 { anchor_scope_owner(es, es.boxes[c].node, name, query_root) } else { -1 };
     var best: i64 = -1;
     // Last acceptable anchor in tree order wins.
@@ -1954,7 +1942,9 @@ fn anchor_find_box(es: Es&, c: i64, name: i64, query_root: i64, cb: i64) -> i64 
         at = a.before;
         let node = es.boxes[a.b].node as i64;
         let aroot = if a.scope >= 0 { a.scope } else { node_root(es, node) };
-        if !anchor_scope_visible(es, aroot, query_root) || anchor_scope_owner(es, node, name, aroot) != qscope { continue; }
+        // Match the trees of the declarations. :host, ::part and ::slotted
+        // can name boxes across a boundary without exporting other names.
+        if aroot != query_root || anchor_scope_owner(es, node, name, aroot) != qscope { continue; }
         if !anchor_acceptable(es, a.b, c, cb) { continue; }
         if es.has_intrinsic_sizes && anchor_hidden(es, node, es.boxes[c].node) { continue; }
         best = a.b;
@@ -3486,7 +3476,8 @@ recursive fn position_box(es: Es&, c: i64, kcb: i64, cst: i64, base_anchor: i64,
         ay = area_axis(ay, pa.y);
     }
     // Margins and padding use the containing block's inline axis.
-    let inline_size = if cst >= 0 && writing_axis(s_kw(es, cst, X_WRITING_MODE)) != 0 { ch } else { cw };
+    let vertical_cb = cst >= 0 && writing_axis(s_kw(es, cst, X_WRITING_MODE)) != 0;
+    let inline_size = if vertical_cb { ch } else { cw };
     var l, la = place_inset(es, c, kcb, st, X_LEFT, x0, y0, cw, ch, opt, values);
     var r, ra = place_inset(es, c, kcb, st, X_RIGHT, x0, y0, cw, ch, opt, values);
     var t, ta = place_inset(es, c, kcb, st, X_TOP, x0, y0, cw, ch, opt, values);
@@ -3745,14 +3736,28 @@ recursive fn position_box(es: Es&, c: i64, kcb: i64, cst: i64, base_anchor: i64,
     if own.node >= 0 && es.nodes[own.node].style != st { es.pseudo_boxes.insert(st, c); }
     es.gabs[area].tried = used_try;
     es.gabs[area].explicit_insets = explicit_insets as u8;
-    if used_try {
-        // Only boxes that actually try a fallback need a CSSOM snapshot.
-        // Reuse it across rejected trials and clear it with the box tree.
-        if es.gabs[area].trial < 0 {
-            es.gabs[area].trial = es.try_values.len as i32;
-            es.try_values.resize(es.try_values.len + X_LEFT - X_WIDTH + 1, CVal {});
+    // Layout uses the selected area. Chromium reports percentage padding
+    // against the original containing block, including for content sizes.
+    let basis = if vertical_cb { outer.h } else { outer.w };
+    let padding = pa.active && basis != inline_size && (s_pct(es, st, X_PADDING_TOP) ||
+        s_pct(es, st, X_PADDING_RIGHT) || s_pct(es, st, X_PADDING_BOTTOM) || s_pct(es, st, X_PADDING_LEFT));
+    if es.gabs[area].trial < 0 && (used_try || padding) {
+        es.gabs[area].trial = es.try_values.len as i32;
+        es.try_values.resize(es.try_values.len + X_LEFT - X_PADDING_TOP + 1, CVal {});
+    }
+    let trial = es.gabs[area].trial;
+    if trial >= 0 {
+        // A rejected option may have used a different area.
+        for i in 4 {
+            es.try_values[trial + i] = CVal {};
+            if padding && s_pct(es, st, X_PADDING_TOP + i) {
+                let px = s_len(es, st, X_PADDING_TOP + i, basis);
+                es.try_values[trial + i] = cv_px(max(0.0, px));
+            }
         }
-        let start = es.gabs[area].trial;
+    }
+    if used_try {
+        let start = trial + X_WIDTH - X_PADDING_TOP;
         for i in 6 {
             es.try_values[start + i] = sv(es, st, X_WIDTH + i);
         }
@@ -6703,7 +6708,7 @@ fn position_value(es: Es&, n: i64, st: i64, id: i64) -> i64 {
     if b < 0 || es.boxes[b].out < 3 { return -1; }
     let area = lb_garea(es, es.boxes[b]);
     if area < 0 || !es.gabs[area].tried { return -1; }
-    let v = es.try_values[es.gabs[area].trial + id - X_WIDTH];
+    let v = es.try_values[es.gabs[area].trial + id - X_PADDING_TOP];
     if v.k == CV_ANCHOR || v.k == CV_DIM && v.s != U_PCT {
         return resolved(es, n, st, id, false);
     }
@@ -6740,20 +6745,31 @@ fn resolved(es: Es&, n: i64, st: i64, p: i64, pseudo: bool) -> i64 {
     }
     if b >= 0 && (!pseudo || p == X_WIDTH || p == X_HEIGHT) {
         let x = es.boxes[b];
-        if p >= X_MIN_WIDTH && p <= X_MAX_HEIGHT && x.out >= 3 {
-            let area = lb_garea(es, x);
-            if area >= 0 && es.gabs[area].tried {
-                return css_longhand_text(es, st, p, es.try_values[es.gabs[area].trial + p - X_WIDTH]);
-            }
+        let area = if x.out >= 3 { lb_garea(es, x) } else { -1 };
+        let trial = if area >= 0 { es.gabs[area].trial as i64 } else { -1 };
+        if p >= X_MIN_WIDTH && p <= X_MAX_HEIGHT && trial >= 0 && es.gabs[area].tried {
+            return css_longhand_text(es, st, p, es.try_values[trial + p - X_PADDING_TOP]);
         }
-        if x.kind != BX_INLINE {
-            let inner = s_kw(es, st, X_BOX_SIZING) != W_BORDER_BOX;
-            if p == X_WIDTH || p == X_HEIGHT {
-                let w, h = unfragmented_size(es, es.boxes[b]);
-                let whole = if p == X_WIDTH { w } else { h };
-                let edges = if !inner { 0.0 } else if p == X_WIDTH { hedge(es, b) } else { vedge(es, b) };
-                return px_text(es, snap(whole - edges) / z);
+        if p >= X_PADDING_TOP && p <= X_PADDING_LEFT && trial >= 0 {
+            let v = es.try_values[trial + p - X_PADDING_TOP];
+            if v.k == CV_LEN { return px_text(es, v.a / z); }
+        }
+        if x.kind != BX_INLINE && (p == X_WIDTH || p == X_HEIGHT) {
+            let w, h = unfragmented_size(es, x);
+            let horizontal = p == X_WIDTH;
+            var size = if horizontal { w } else { h };
+            if !border_sized(es, b) {
+                size -= if horizontal { hedge(es, b) } else { vedge(es, b) };
+                if trial >= 0 {
+                    let first = if horizontal { 1 } else { 0 };
+                    let a = es.try_values[trial + first];
+                    let d = es.try_values[trial + first + 2];
+                    if a.k == CV_LEN { size += (if horizontal { lb_pr(es, x) } else { lb_pt(es, x) }) - a.a; }
+                    if d.k == CV_LEN { size += (if horizontal { lb_pl(es, x) } else { lb_pb(es, x) }) - d.a; }
+                    size = max(0.0, size);
+                }
             }
+            return px_text(es, snap(size) / z);
         }
         // Fixed margins and padding serialize at computed precision.
         // Percentages and automatic margins need the used layout value.

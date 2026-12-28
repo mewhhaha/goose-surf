@@ -62,7 +62,7 @@ fi
 
 # Build pure-Goose ks-engine (Wasm64 sparse stacks + pure-Goose Linux syscall host).
 build_phase "goose-to-wasm/ks-engine" "$goosew" src/ks_engine.goose \
-  --target wasm-direct --wasm-memory64 --wasm-sparse-stacks --wasm-stack-reserve 512M \
+  --target wasm-direct --wasm-memory64 --wasm-sparse-stacks --wasm-stack-reserve 2G \
   --wasm-bundled-host -O2 -o out/ks-engine.wasm
 build_phase "wtime-aot/ks-engine" "$wtime/wtime-aot" out/ks-engine.wasm \
   --backend x64 --target-cpu x86-64-v3 --host out/ks-linux-host.wasm -o out/ks-engine.new

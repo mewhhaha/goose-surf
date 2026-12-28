@@ -451,11 +451,20 @@ fn column_last_margin(es: const Es&, q: const LBox&) -> f64 {
     let space = q.h - child.y - child.h;
     return if abs_f(space - lb_mb(es, child)) < 0.01 { space } else { 0.0 };
 }
+// A single level of column lanes ends like an auto-height flex row.
+// A static position at that boundary still belongs to the ending row.
+fn column_auto_row(es: Es&, b: i64) -> bool {
+    let q = es.boxes[b];
+    if q.kind == BX_FLEX { return s_auto(es, q.st, X_HEIGHT) && flex_is_row(es, b); }
+    if q.kind != BX_GRID || bx_grid(es, b) < 0 { return false; }
+    let grid = es.ginfo[bx_grid(es, b)];
+    return grid.fill_y && grid.nr == 1 && s_auto(es, q.st, X_HEIGHT);
+}
 // An auto-sized row includes the last item's bottom margin in its
 // height. The margin alone cannot create a continuation.
 fn column_row_trailing_margin(es: Es&, b: i64, edge: f64) -> bool {
     let q = es.boxes[b];
-    if q.kind != BX_FLEX || !flex_is_row(es, b) || !s_auto(es, q.st, X_HEIGHT) { return false; }
+    if !column_auto_row(es, b) { return false; }
     var c = q.first;
     while c >= 0 {
         let x = es.boxes[c];
@@ -3584,7 +3593,10 @@ fn positioned_holder(es: const Es&, c: i64) -> i64 {
 fn block_column_inset(es: Es&, c: i64, cb: i64) -> bool {
     let holder = es.boxes[cb];
     let x = es.boxes[c];
-    return holder.kind == BX_BLOCK && !holder.anon && !holder.vertical_stack && lb_sl_n(es, holder) > 1 &&
+    // A nested positioned descendant of a lane grid uses the whole
+    // grid's padding box, even when its static parent starts later.
+    let grid = holder.kind == BX_GRID && x.parent != cb && bx_grid(es, cb) >= 0 && es.ginfo[bx_grid(es, cb)].lane_breaks;
+    return (holder.kind == BX_BLOCK || grid) && !holder.anon && !holder.vertical_stack && lb_sl_n(es, holder) > 1 &&
         x.out >= 3 && positioned_holder(es, c) == cb &&
         s_auto(es, x.st, X_LEFT) && s_auto(es, x.st, X_RIGHT) &&
         (!s_auto(es, x.st, X_TOP) || !s_auto(es, x.st, X_BOTTOM)) && positioned_column_root(es, cb) >= 0;
@@ -4573,7 +4585,7 @@ recursive fn lay_columns(es: Es&, b: i64, cw: f64, own_height: f64, cbh: f64) ->
                     if x.out == 0 {
                         flex_start = if x.kind == BX_FLEX && !s_auto(es, x.st, X_HEIGHT) { before } else { -1.0 };
                         flex_end = before + x.h;
-                        auto_row = x.kind == BX_FLEX && flex_start < 0.0 && flex_is_row(es, k);
+                        auto_row = column_auto_row(es, k);
                     }
                     let anchor = if x.out >= 3 && lb_suy(es, x) == flex_end { flex_start } else { -1.0 };
                     cut_move(es, k, edge, 0.0, 0.0, 0.0, false, false, anchor, auto_row && x.out >= 3 && lb_suy(es, x) == flex_end);

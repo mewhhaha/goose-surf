@@ -2,6 +2,7 @@
 namespace ks_http1;
 
 import ks_linux;
+import ks_codecs_bridge;
 import std;
 import binary;
 import json;
@@ -9,7 +10,7 @@ import base64;
 
 const MAX_HEAD: i64 = 65536;
 const MAX_BODY: i64 = 67108864;
-const IDLE_MS: i64 = 10000;
+const IDLE_MS: i64 = 2000;
 const REQ_TIMEOUT_MS: i64 = 60000;
 const MAX_IDLE: i64 = 256;
 const MAX_ACTIVE: i64 = 384;
@@ -403,7 +404,7 @@ fn prepare(c: Conn&, data: const u8[:]) -> bool {
             req.append("Sec-WebSocket-Protocol: "); req.append(protocols[..]); req.append("\r\n");
         }
     } else {
-        if !enc { header(req, pairs, "Accept-Encoding", "gzip, deflate"); }
+        if !enc { header(req, pairs, "Accept-Encoding", "gzip, deflate, br, zstd"); }
         if has_body || method[..] == "POST" || method[..] == "PUT" {
             header(req, pairs, "Content-Length", str(body.len));
         }
@@ -860,18 +861,33 @@ fn deflate(z: Inflater&) -> bool {
     // Check a complete Adler-32 at the stream boundary, ignoring later bytes.
     return end + 4 > s.len || adler32(z.idat[..]) == binary::u32be(s, end);
 }
-fn decode_body(c: Conn&) -> bool {
+
+// Pack three bits per coding so the outermost layer is popped first.
+const GZIP: i64 = 1;
+const DEFLATE: i64 = 2;
+const BR: i64 = 3;
+const ZSTD: i64 = 4;
+
+fn decode_body(c: Conn&) -> i64 {
     while c.coding > 0 && c.payload.len > 0 {
         var z = Inflater { isrc: c.payload };
-        if c.coding & 3 == 1 {
-            if !gunzip(z) { return false; }
-        } else if !deflate(z) { return false; }
+        let coding = c.coding & 7;
+        if coding == GZIP {
+            if !gunzip(z) { return -1; }
+        } else if coding == DEFLATE {
+            if !deflate(z) { return -1; }
+        } else if coding == BR {
+            if ks_codecs::http_br(bytes(c.payload), z.idat, MAX_BODY) < 0 { return -1; }
+        } else {
+            let rc = ks_codecs::http_zstd(bytes(c.payload), z.idat, MAX_BODY);
+            if rc < 0 { return rc; }
+        }
         release(c.payload);
         add(c.payload, z.idat[..]);
-        c.coding = c.coding >> 2;
+        c.coding >>= 3;
     }
     c.decoded = true;
-    return true;
+    return 0;
 }
 
 // Response heads. No body bytes are dispatched until read_more grants
@@ -949,9 +965,13 @@ fn parse_head(c: Conn&, head: const u8[:]) -> bool {
             for item in split(value, ',') {
                 let coding = lower(trim(item));
                 if c.coding < 0 || coding[..] == "identity" { continue; }
-                if c.coding >= 1 << 58 { return false; }
-                if coding[..] == "gzip" || coding[..] == "x-gzip" { c.coding = c.coding * 4 + 1; }
-                else if coding[..] == "deflate" { c.coding = c.coding * 4 + 2; }
+                // The network layer rejects chains longer than ten before reading.
+                if c.coding >= 1 << (3 * 9) { c.coding = -1; continue; }
+                c.coding <<= 3;
+                if coding[..] == "gzip" || coding[..] == "x-gzip" { c.coding |= GZIP; }
+                else if coding[..] == "deflate" { c.coding |= DEFLATE; }
+                else if coding[..] == "br" { c.coding |= BR; }
+                else if coding[..] == "zstd" { c.coding |= ZSTD; }
                 else { c.coding = -1; }
             }
         }
@@ -1121,7 +1141,9 @@ fn pull(c: Conn&) {
     consume(c.input, c.offset);
     c.offset = 0;
     if compressed {
-        if !decode_body(c) { fail(c, "CONTENT_DECODING_FAILED"); return; }
+        let rc = decode_body(c);
+        if rc == ks_codecs::WINDOW_TOO_BIG { fail(c, "ZSTD_WINDOW_SIZE_TOO_BIG"); return; }
+        if rc < 0 { fail(c, "CONTENT_DECODING_FAILED"); return; }
         decoded_part(c);
         return;
     }

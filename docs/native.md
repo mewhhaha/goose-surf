@@ -333,18 +333,18 @@ KS_HOST=out/ks-serve node test/playwright-features.mjs fileInputPaths files
 
 ## Networking and platform APIs
 
-For plain HTTP the [native adapter](../src/native/http1.c) can reuse
-a GIO connection for the same browser context and origin after a fully
-consumed, unambiguous HTTP/1.1 response. The pool holds up to 16 idle
+For plain HTTP the [native adapter](../src/ks_http1.goose) can reuse
+a TCP connection for the same browser context and origin after a fully
+consumed, unambiguous HTTP/1.1 response. The pool holds up to 256 idle
 sockets for at most two seconds each. It discards sockets on cancel,
 truncation, unexpected input or peer close. A failed write never
 triggers a replay. See the [paired measurements](issue-review.md#http-connection-reuse).
 
 The adapter preserves
 header bytes, handles interim responses and bounds each header block
-to 64 KiB. It schedules up to six active exchanges per origin and
-64 in total. HTTPS and WebSockets use libsoup. Negotiated HTTP/2
-responses have an empty status text. See the [transport checks](issue-review.md#native-http-headers-and-framing)
+to 64 KiB. It schedules up to 24 active exchanges per origin and
+384 in total, and handles outbound WebSockets directly in pure Goose.
+See the [transport checks](issue-review.md#native-http-headers-and-framing)
 for the current limits and the HTTP/2 fixture.
 
 The native adapter delivers headers before reading the body and
@@ -357,9 +357,10 @@ bytes and evict independently. Disabling Network or detaching clears that
 session’s cache. A new top-level document commit keeps only its own
 response. Durable messages are unsupported.
 
-Both adapters decode gzip, deflate, Brotli and Zstandard as the body is
-read. The [native adapter](../src/native/http-decoder.c) wraps the HTTP body
-stream in GIO filters. The [Node adapter](../host/content-decoding.mjs)
+Both adapters decode gzip, deflate, Brotli and Zstandard. The
+[native adapter](../src/ks_http1.goose) decodes all four encodings in pure
+Goose via [src/ks_codecs_bridge.goose](../src/ks_codecs_bridge.goose) and
+[src/codecs/](../src/codecs/). The [Node adapter](../host/content-decoding.mjs)
 uses Node's HTTP streams and zlib. Use Node 24 for Zstandard support.
 A response with more than ten content codings fails before Fetch returns
 headers. A malformed body or Zstandard frame requiring more than 8 MiB
