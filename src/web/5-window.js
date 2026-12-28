@@ -2116,8 +2116,7 @@ const runImageUpdate = (n, force, refit = false) => {
   }
   const info = hide(n, imageInfo, { done: false, ok: false, w: 0, h: 0, url, src: s, currentSrc: url, key, density, refit, home: K });
   const here = imageLoads.get(key)?.result;
-  let frag = '';
-  try { frag = fragmentId(new URL(url).hash.slice(1)); } catch {}
+  const hash = url.indexOf('#'), frag = hash < 0 ? '' : fragmentId(url.slice(hash + 1));
   const show = r => {
     if (n[imageInfo] !== info || ($.name(n) === 'video' && n[MOVIE]?.pixels && !n[MOVIE].poster)) return;
     info.done = true;

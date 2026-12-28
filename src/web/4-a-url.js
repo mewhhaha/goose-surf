@@ -357,25 +357,7 @@ const parseURL = (input, base = null, encoding = 'UTF-8', url = null, state = nu
     while (hi > lo && input.charCodeAt(hi - 1) <= 32) hi--;
     if (lo !== 0 || hi !== input.length) input = input.slice(lo, hi);
   }
-  {
-    let hasTab = false;
-    for (let k = 0; k < input.length; k++) {
-      const ch = input.charCodeAt(k);
-      if (ch === 9 || ch === 10 || ch === 13) { hasTab = true; break; }
-    }
-    if (hasTab) {
-      let clean = '', s0 = 0;
-      for (let k = 0; k < input.length; k++) {
-        const ch = input.charCodeAt(k);
-        if (ch === 9 || ch === 10 || ch === 13) {
-          if (k > s0) clean += input.slice(s0, k);
-          s0 = k + 1;
-        }
-      }
-      if (s0 < input.length) clean += input.slice(s0);
-      input = clean;
-    }
-  }
+  if (/[\t\n\r]/.test(input)) input = input.replace(/[\t\n\r]+/g, '');
   state = state || 'scheme start';
   let i = 0, buf = '', at = false, inside = false, pwSeen = false;
   for (;; i++) {
@@ -893,6 +875,8 @@ const resolved = (s, n) => {
     const hit = resolvedCache.get(s);
     if (hit !== undefined) return hit;
   }
+  // The parser leaves such an address as it is: no host, path, query, fragment or space at the end.
+  if (typeof s === 'string' && s.length > 512 && s.startsWith('data:') && s[5] !== '/' && !/[^ -"$->@-~]/.test(s) && !s.endsWith(' ')) return s;
   const raw = usv(s);
   if (raw.length <= 512) {
     if (b !== resolvedCacheBase || enc !== resolvedCacheEnc) {
