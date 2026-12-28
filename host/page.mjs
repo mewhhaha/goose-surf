@@ -1189,8 +1189,19 @@ export class Page {
   }
   // A listener may remove the frame that the input was for.
   #frameWent(frame, error) { return !frame.main && frame.closed && error.message === 'Cannot find context with specified id'; }
+  // The Tab key went out of a frame or into one of its frames, in another
+  // engine. The next key waits until the focus is there.
+  #tabbing = null;
+  tabOn(frame, { key, backward }) {
+    const to = key ? frame.children.get(key) : frame.parent;
+    if (to?.engine) this.#tabbing = to.hook(key ? 'tabInto' : 'tabFrom', { key: frame.key, backward }).catch(() => {});
+  }
   async #input(frame, method, p) {
-    try { return await frame.call(method, p); } catch (error) { if (this.#frameWent(frame, error)) return {}; throw error; }
+    try {
+      const result = await frame.call(method, p);
+      for (let tab; (tab = this.#tabbing);) { this.#tabbing = null; await tab; }
+      return result;
+    } catch (error) { if (this.#frameWent(frame, error)) return {}; throw error; }
   }
   // Fingers that touch a page with frames: the pointer of each, whether no
   // element has captured it, the frame it is over and the ones around that.

@@ -578,6 +578,7 @@ K.advanceTab = (current, backward, entering = false) => {
   if (next) {
     const child = K.frameInner(next);
     if (child) return child.advanceTab(null, backward, true);
+    if (frameOf(next)?.remote) { $.post('tabOn', JSON.stringify({ key: K.frameKey(next), backward })); return; }
     focusStop(next);
     return;
   }
@@ -585,6 +586,7 @@ K.advanceTab = (current, backward, entering = false) => {
     const frame = K.frameParent.elementAt(K.framePlace);
     if (frame) return K.frameParent.advanceTab(frame, backward);
   }
+  if (!entering && !K.frameParent && K.inFrame) { $.post('tabOn', JSON.stringify({ backward })); return; }
   tabStartsAt(null);
   if (K.focusOwner.current !== K) K.focusWindow();
   else K.focus(null);

@@ -530,6 +530,7 @@ export class Frame {
         break;
       }
       case 'focus': page.focusFrame(this); break;
+      case 'tabOn': page.tabOn(this, data); break;
       case 'scrollOn': this.parent?.hook('frameScroll', { key: this.key, ...data }).catch(() => {}); break;
       case 'blobURL': page.context.blobURL(this.engine,this.origin,data,this.originKey); break;
       case 'port': page.context.ports.post(data, this.engine); break;

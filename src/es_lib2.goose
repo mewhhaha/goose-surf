@@ -1962,7 +1962,7 @@ recursive fn native_global(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i
         710 => {
             if !is_callable(es, a0) { throw_type(es, "The callback provided as parameter 1 is not a function."); return v_undef(), false; }
             let tr = async_schedule(es, TRACE_MICROTASK);
-            enqueue(es, Job { kind: JOB_CALLBACK, trace: tr, a: a0, b: v_undef(), c: v_undef() });
+            enqueue(es, Job { kind: JOB_CALLBACK, trace: tr, a: a0, b: v_undef(), c: v_undef(), ctx: es.ctx });
             return v_undef(), true;
         },
         711, 713, 719, 720 => {
