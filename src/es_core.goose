@@ -1153,6 +1153,9 @@ struct Clip { x0: f64, y0: f64, x1: f64, y1: f64, r: i64 = -1, box: i64 = -1, up
     // First x where a positioned continuation has no matching parent slice.
     unclipped_from: f64 = 1.0e9,
     own: Rect = Rect { x: -1.0e9, y: -1.0e9, w: 2.0e9, h: 2.0e9 } }
+// A box fixed to the viewport, with the clips and transforms in it: what moves
+// along when the page scrolls. `apart` when something else bears on its place.
+struct FixedBox { b: i64, clip0: i64, clip1: i64, tf0: i64, tf1: i64, form0: i64, form1: i64, apart: bool }
 // A colour in its space. `none` has a bit for each component given as that,
 // 8 for the alpha.
 struct Col { ok: bool, sp: i64 = 0, a: f64 = 0.0, b: f64 = 0.0, c: f64 = 0.0, al: f64 = 1.0, none: i64 = 0 }
@@ -1925,6 +1928,7 @@ root struct Es {
     flow_reuse: bool = false, flow_checked: bool = false,
     placement_pending: bool = false,
     placed_absolute: bool = false,
+    placed_fixed: FixedBox[>..] = [],
     anchor_frags: i64[>..] = [],
     flow_frags: i64 = 0, flow_text: i64 = 0,
     layout_seq: i64 = 0,        // counts layouts

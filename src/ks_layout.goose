@@ -427,6 +427,7 @@ fn layout_pass(es: Es&, size_only: bool) {
     es.layout_ver = es.dom_ver;
     es.layout_seq += 1;
     es.placed_absolute = false;
+    es.placed_fixed.clear();
     es.anchor_frags.clear();
     feats_look(es);
     if !es.flow_reuse {
@@ -582,17 +583,62 @@ fn inline_origin(es: const Es&, b: i64) -> f64 {
     return lb_bl(es, x) + lb_pl(es, x) + (box_gutters(es, x).l as f64);
 }
 // Scrolling changes where boxes are painted, not how their text wraps.
-// Absolute descendants can run lay() during placement and append fragments.
-// Keep the full pass for those trees and for already invalid geometry.
-fn reposition_scroll(es: Es&, doc: bool) -> bool {
-    if es.placed_absolute || es.root_box < 0 || es.layout_ver != es.dom_ver ||
+// Keep the full pass for already invalid geometry, and for positioned boxes
+// whose place depends on more than how far that is.
+fn reposition_scroll(es: Es&, doc: bool, dx: f64 = 0.0, dy: f64 = 0.0) -> bool {
+    if es.root_box < 0 || es.layout_ver != es.dom_ver ||
         es.placement_pending || es.print || es.realms[es.shown].layout_off { return false; }
-    if doc && !es.saw_sticky && es.icb.w == es.vw && es.icb.h == es.vh { return true; }
+    let whole = doc && !es.saw_sticky && es.icb.w == es.vw && es.icb.h == es.vh;
+    if es.placed_absolute {
+        if es.try_pending.len > 0 || es.remembered_sizes.len > 0 || es.anchor_uses.len > 0 || es.vts.len > 0 || es.svg_has_foreign || es.cvd_on { return false; }
+        if whole && move_fixed(es, dx, dy) { return true; }
+        // Placing these lays them out again and appends fragments. Columns
+        // are cut while they are laid out, and only once.
+        if es.col_runs.len > 0 || es.frags.len > es.flow_frags * 2 + 256 || es.ltext.len > es.flow_text * 2 + 4096 { return false; }
+    } else if whole { return true; }
     es.layout_seq += 1;
     es.clips.clear(); es.tforms.clear(); es.form3.clear(); es.cut_forms = false;
     es.cur_tf = -1;
     layout_place(es);
     return true;
+}
+// Boxes that are fixed to the viewport go where that goes. All the others stay.
+fn move_fixed(es: Es&, dx: f64, dy: f64) -> bool {
+    for f in es.placed_fixed { if f.apart { return false; } }
+    for f in es.placed_fixed {
+        move_boxes(es, f.b, dx, dy);
+        for i in f.clip0..f.clip1 {
+            let c = es.clips[i];
+            // An edge that is open has no place.
+            if abs_f(c.x0) < 1.0e8 { es.clips[i].x0 += dx; }
+            if abs_f(c.x1) < 1.0e8 { es.clips[i].x1 += dx; }
+            if abs_f(c.y0) < 1.0e8 { es.clips[i].y0 += dy; }
+            if abs_f(c.y1) < 1.0e8 { es.clips[i].y1 += dy; }
+            if abs_f(c.own.x) < 1.0e8 { es.clips[i].own.x += dx; }
+            if abs_f(c.own.y) < 1.0e8 { es.clips[i].own.y += dy; }
+        }
+        // The same transforms around an origin that has moved.
+        let there = mat_move(dx, dy, 0.0); let back = mat_move(0.0 - dx, 0.0 - dy, 0.0);
+        for i in f.form0..f.form1 { es.form3[i].m = mat_times(mat_times(there, es.form3[i].m), back); }
+        for i in f.tf0..f.tf1 {
+            let t = es.tforms[i];
+            var m = mat_one();
+            m[0] = t.a; m[1] = t.b; m[3] = t.g;
+            m[4] = t.c; m[5] = t.d; m[7] = t.h;
+            m[12] = t.e; m[13] = t.f; m[15] = t.w;
+            m = mat_times(mat_times(there, m), back);
+            es.tforms[i].a = m[0]; es.tforms[i].b = m[1];
+            es.tforms[i].c = m[4]; es.tforms[i].d = m[5];
+            es.tforms[i].e = m[12]; es.tforms[i].f = m[13]; es.tforms[i].w = m[15];
+        }
+    }
+    return true;
+}
+recursive fn move_boxes(es: Es&, b: i64, dx: f64, dy: f64) {
+    es.boxes[b].ax += dx;
+    es.boxes[b].ay += dy;
+    var c = es.boxes[b].first as i64;
+    while c >= 0 { move_boxes(es, c, dx, dy); c = es.boxes[c].next; }
 }
 fn layout_place(es: Es&) {
     es.realms[es.shown].placings += 1;
@@ -657,6 +703,7 @@ fn layout_place(es: Es&) {
     es.ext_l = view.x; es.ext_t = view.y; es.ext_tf = -1;
     es.reach_odd = false; es.reach_back = es.doc_back || es.doc_up;
     es.reach_x = view.x; es.reach_y = view.y;
+    es.placed_fixed.clear();
     var mr, mb = place(es, r, left, mt, 0, 0, -1, 1.0);
     es.unstuck = 0;
     if es.reach_odd && !es.paginating {
@@ -683,6 +730,7 @@ fn layout_place(es: Es&) {
         if !again { break; }
         es.try_pending.clear();
         es.anchor_uses.clear();
+        es.placed_fixed.clear();
         let _r, _d = place(es, r, left, mt, 0, 0, -1, 1.0);
         again = es.anchor_uses.len > 0 && anchors_moved(es);
     }
