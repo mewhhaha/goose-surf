@@ -26,6 +26,9 @@ const extract = (ns, qn, element) => {
 // Keep the cross-realm brands on the existing treeState link. Additional
 // direct references to parent objects would prevent frame seed reuse.
 const treeState = K.treeState = embedder?.treeState || {
+  // How much of the render version comes from animation samples that differ
+  // only because time went by.
+  clockSteps: 0,
   ranges: [], iterators: [], editLog: null, liveBrands: new WeakMap(), implementations: new WeakMap(),
 };
 const PREFIX = $.symbol('prefix');
