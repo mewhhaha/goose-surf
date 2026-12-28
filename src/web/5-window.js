@@ -31,7 +31,7 @@ const domWatch = K.domWatch = [
   K.cssStylePropsProto, K.cssStyleProxy, K.cssCsElSym, CSSStyleDeclaration.prototype.getPropertyValue,
   NodeList.prototype, HTMLCollection.prototype, K.cssCsPeSym, 'before', 'after', K.domCacheSym, false,
 ];
-if (!embedder) watches.dom = domWatch;
+watches.doms.add(domWatch);
 let document = $.document();
 K.document = document;
 const roGetter = (n, get) => {
@@ -195,8 +195,16 @@ class Navigator {
   sendBeacon(u, b) { const url = resolveURL(usv(str(u))); if (!url || !/^https?$/.test(url.scheme)) throw new TypeError("Failed to execute 'sendBeacon' on 'Navigator': Beacons are only supported over HTTP(S)."); fetchAs('beacon', hrefOf(url), { method: 'POST', body: b, credentials: 'include', keepalive: true, ...(plainBeacon(b) ? { mode: 'no-cors' } : {}) }).catch(() => {}); return true; }
   vibrate() { return false; }
   javaEnabled() { return false; }
+  get scheduling() { if (!(this instanceof Navigator)) throw new TypeError('Illegal invocation'); return inputScheduling; }
 }
 tag(Navigator, 'Navigator');
+// Input comes as a task of its own, and what waits outside can't be seen here.
+class Scheduling {
+  constructor() { illegal(); }
+  isInputPending(options = undefined) { if (!(this instanceof Scheduling)) throw new TypeError('Illegal invocation'); return false; }
+}
+tag(Scheduling, 'Scheduling');
+const inputScheduling = Object.create(Scheduling.prototype);
 // Another site has to agree first to a type that no form could send.
 const plainBeacon = b => !(b instanceof Blob) || !b.type || /^(?:text\/plain|multipart\/form-data|application\/x-www-form-urlencoded)(?:;|$)/i.test(b.type);
 const navigatorObj = Object.create(Navigator.prototype);
@@ -333,7 +341,9 @@ const scheduleFrame = () => {
   if (!K.rafOn) {
     K.rafOn = true;
     const now = K.now(), step = 1000 / 60;
-    rafDue = inFrame && rafDue > 0 ? Math.max(now + 1, rafDue + step) : now + step;
+    if (inFrame && rafDue > 0) rafDue = Math.max(now + 1, rafDue + step);
+    else if (rafDue > 0 && now < rafDue + step) rafDue = Math.max(now + 1, rafDue + step);
+    else rafDue = now + 1;
     setTimeout(showFrame, Math.max(1, Math.round(rafDue - now)));
   }
 };

@@ -1,15 +1,14 @@
-// Elements made after others were collected take their places for attributes.
-// Compiled code and the engine must agree on which places are free: otherwise
-// an element's attributes link to themselves and looking one up never ends.
+// After collection, class and id must reuse distinct attribute slots.
+// Reusing one slot twice can link it to itself and hang a missing-attribute lookup.
 // KS_HOST names a native host; without it the Node host runs.
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
 import {createRequire} from 'node:module';
-import {join} from 'node:path';
+import {resolve} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 
-const {chromium} = createRequire(join(process.env.KITESURF_TEST_DEPS || 'examples', 'package.json'))('playwright-core');
+const {chromium} = createRequire(resolve(process.env.KITESURF_TEST_DEPS || 'examples', 'package.json'))('playwright-core');
 const native = process.env.KS_HOST;
 const host = spawn(native || process.execPath, [...(native ? [] : ['host/ks-serve.mjs']), '--port', '0'],
   {stdio: ['ignore', 'pipe', 'inherit']});
@@ -31,7 +30,8 @@ try {
     });
     for (let round = 0; round < 300; round++) {
       document.body.textContent = '';
-      const wrong = fill().findIndex((e, i) => e.className !== 'item' || e.id !== ids[i] || e.attributes.length !== 2);
+      const wrong = fill().findIndex((e, i) =>
+        e.getAttribute('missing') !== null || e.className !== 'item' || e.id !== ids[i] || e.attributes.length !== 2);
       if (wrong >= 0) return `round ${round}, element ${wrong}`;
       await new Promise(done => setTimeout(done)); // lets the old elements be collected
     }

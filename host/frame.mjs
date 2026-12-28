@@ -2,7 +2,7 @@
 // document asks of the host. Frames inside it are engines of their own.
 import { Engine, Seat } from './engine.mjs';
 import { site } from './cookies.mjs';
-import { displayable, isMedia, refererFor, referrerPolicyOf } from './network.mjs';
+import { displayable, isMedia, refererFor, referrerPolicyOf, tryFastCacheFetch } from './network.mjs';
 import { Worker, SharedWorkers } from './worker.mjs';
 import { ServiceWorkers } from './service-worker.mjs';
 import { answer, decodeAs, documentEncoding, streamDecoder } from './encoding.mjs';
@@ -401,19 +401,23 @@ export class Frame {
   }
   // networkIdle follows half a second without requests after load.
   networkChanged() {
-    clearTimeout(this.#idleTimer);
-    if (this.#closed || this.opening || this.page.network.busy(this) || !this.#lifecycle.includes('load') || this.#lifecycle.includes('networkIdle')) return;
-    this.#idleTimer = setTimeout(() => { this.#mark('networkAlmostIdle'); this.#mark('networkIdle'); }, 500);
+    if (this.#idleTimer) { clearTimeout(this.#idleTimer); this.#idleTimer = null; }
+    if (this.#closed || this.opening || !this.#lifecycle.includes('load') || this.#lifecycle.includes('networkIdle') || this.page.network.busy(this)) return;
+    this.#idleTimer = setTimeout(() => { this.#idleTimer = null; this.#mark('networkAlmostIdle'); this.#mark('networkIdle'); }, 500);
   }
+  #titlePending = false;
   async refreshTitle() {
-    if (!this.main) return;
+    if (!this.main || this.#titlePending) return;
+    this.#titlePending = true;
     try {
       const { result } = await this.call('Runtime.evaluate', { expression: 'document.title', returnByValue: true });
       if (result.value === this.title) return;
       this.title = result.value;
       if (this.at >= 0) this.history[this.at].title = this.title;
       this.page.infoChanged();
-    } catch {}
+    } catch {} finally {
+      this.#titlePending = false;
+    }
   }
   #post(type, data) {
     const { page } = this;
@@ -530,6 +534,7 @@ export class Frame {
         break;
       }
       case 'focus': page.focusFrame(this); break;
+      case 'tabOn': page.tabOn(this, data); break;
       case 'scrollOn': this.parent?.hook('frameScroll', { key: this.key, ...data }).catch(() => {}); break;
       case 'blobURL': page.context.blobURL(this.engine,this.origin,data,this.originKey); break;
       case 'port': page.context.ports.post(data, this.engine); break;
@@ -586,7 +591,15 @@ export class Frame {
     } else r = await answer(this.page.network, this, data);
     if (!this.#closed && base === this.base && engine === this.engine) engine?.fetched(data.id, { answer: r });
   }
-  async #fetch(data) {
+  #fetch(data) {
+    const fast = tryFastCacheFetch(this.page.network, this.page, this, data);
+    if (fast !== null) {
+      this.engine?.fetched(data.id, fast);
+      return;
+    }
+    return this.#fetchSlow(data);
+  }
+  async #fetchSlow(data) {
     const { engine, base } = this, navigation = this.#navigation;
     let controller;
     // A document can still ask while its replacement is on the way. Its

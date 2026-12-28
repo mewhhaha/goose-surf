@@ -6,6 +6,7 @@
 import ks_paint;
 import ks_svg;
 import ks_bidi;
+import ks_sandbox;
 
 const CV_SOLID: i64 = 0;
 const CV_LINEAR: i64 = 1;
@@ -1088,7 +1089,6 @@ fn cv_triangles(es: Es&, img: i64, data: Val) {
 // A page issues WebGL 2 commands on its dedicated renderer stream. The
 // native interface is private to the prelude. Handles never leave their
 // context and bulk transfers use the caller's existing backing stores.
-extern fn ks_graphics(ctx: i64, op: const u8[:], args: const f64[:], data: const u8[:], dst: u8[:], sync: i64) -> i64;
 fn graphics_release(es: Es&) {
     for i in es.gl_release.len {
         let _released = ks_graphics(es.gl_release[i], "release", es.cv_num[..0], es.bytes[..0], es.ipix[..0], 1);

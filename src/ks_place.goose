@@ -7925,6 +7925,31 @@ recursive fn native_layout(es: Es&, id: i64, a0: Val, a1: Val, a2: Val) -> Val, 
     }
     if id == 1451 {
         let n, pseudo = hit_test(es, a0.n, a1.n);
+        if es.shown == 0 && pseudo == 0 && n >= 0 && (a2.k != VK_BOOL || !truthy(es, a2)) {
+            es.hit_c_ver = max(es.render_all, es.realms[0].render_ver) + es.scroll_seq;
+            es.hit_c_node = n;
+            es.hit_c_x = a0.n; es.hit_c_y = a1.n;
+            es.hit_c_x0 = 0.0; es.hit_c_y0 = 0.0; es.hit_c_x1 = 0.0; es.hit_c_y1 = 0.0;
+            let b = es.nodes[n].box;
+            if es.nodes[n].name == A_IFRAME && es.nodes[n].ns == 0 && b >= 0 && bx_tf(es, b) < 0 && es.boxes.len <= 16 {
+                var simple = true;
+                for bi in es.boxes.len {
+                    let bx = es.boxes[bi];
+                    if bx_tf(es, bi) >= 0 { simple = false; break; }
+                    if bi > b && bx.w > 0.0 && bx.h > 0.0 { simple = false; break; }
+                    if bi != b && bx.st >= 0 && (s_kw(es, bx.st, X_POSITION) != W_STATIC || s_kw(es, bx.st, X_Z_INDEX) != W_AUTO) {
+                        simple = false; break;
+                    }
+                }
+                if simple {
+                    let box = es.boxes[b];
+                    es.hit_c_x0 = box.ax + lb_bl(es, box) - es.doc_sx;
+                    es.hit_c_y0 = box.ay + lb_bt(es, box) - es.doc_sy;
+                    es.hit_c_x1 = box.ax + box.w - lb_br(es, box) - es.doc_sx;
+                    es.hit_c_y1 = box.ay + box.h - lb_bb(es, box) - es.doc_sy;
+                }
+            }
+        }
         if a2.k == VK_BOOL && truthy(es, a2) && pseudo != 0 {
             let pair = array_new(es);
             el_push(es, pair, v_node(es, n));
@@ -8089,6 +8114,11 @@ recursive fn native_layout(es: Es&, id: i64, a0: Val, a1: Val, a2: Val) -> Val, 
         let oy = box.ay + lb_bt(es, box) + lb_pt(es, box) + area.y;
         let z = st_zoom(es, box.st);
         let tf = bx_tf(es, b);
+        if es.shown == 0 && tf < 0 && !embedded && z > 0.0 {
+            es.fp_node = n;
+            es.fp_ver = max(es.render_all, es.realms[0].render_ver) + es.scroll_seq;
+            es.fp_ox = ox; es.fp_oy = oy; es.fp_z = z;
+        }
         let result = array_new(es);
         var i: i64 = 0;
         while i + 1 < es.objs[a1.r].el_len {

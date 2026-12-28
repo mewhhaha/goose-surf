@@ -1990,14 +1990,14 @@ recursive fn join_array(es: Es&, o: Val, sep: i64, len: i64, locale: bool, local
     var pos = st;
     for i in len {
         if i > 0 && sep_len > 0 {
-            es.units[pos..pos + sep_len].copy_from(es.units[sep_start..sep_start + sep_len]);
+            jit_memmove_u16(es.units[pos..pos + sep_len], es.units[sep_start..sep_start + sep_len]);
             pos += sep_len;
         }
         let sid = es.ktmp[mark + i];
         let plen = es.strs[sid].len;
         if plen > 0 {
             let pstart = es.strs[sid].start;
-            es.units[pos..pos + plen].copy_from(es.units[pstart..pstart + plen]);
+            jit_memmove_u16(es.units[pos..pos + plen], es.units[pstart..pstart + plen]);
             pos += plen;
         }
     }

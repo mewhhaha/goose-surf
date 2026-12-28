@@ -6,6 +6,7 @@ import { Process } from './process.mjs';
 // A page that does not answer for this long is stuck.
 const STUCK_MS = 60_000;
 const IDLE_NEG1 = Object.freeze({ idle: -1 });
+const IDLE_0 = Object.freeze({ idle: 0 });
 const COMMITTED_TRUE = Object.freeze({ committed: true });
 const EXPR_HANDLES = new Map();
 
@@ -227,11 +228,15 @@ export class Engine {
       const r = message.r;
       if (r._bodyHandle && this.#process.writeFetchedCached) {
         const handle = r._bodyHandle;
-        const { body, _bodyHandle, _getBody, _onEvict, ...rest } = r;
+        const { body, _bodyHandle, _getBody, _recache, _onEvict, _afterSend, ...rest } = r;
         const env = { t: 'fetched', id: message.id, ...(message.place !== undefined ? { place: message.place } : {}), ...(message.burst ? { burst: true } : {}), r: rest };
-        if (this.#process.writeFetchedCached(handle, JSON.stringify(env))) return;
+        const envJson = JSON.stringify(env);
+        if (this.#process.writeFetchedCached(handle, envJson)) { if (_afterSend) _afterSend(); return; }
         if (_onEvict) _onEvict();
+        const h2 = _recache ? _recache() : 0;
+        if (h2 > 0 && this.#process.writeFetchedCached(h2, envJson)) { if (_afterSend) _afterSend(); return; }
         const mat = _getBody ? _getBody() : body;
+        if (_afterSend) _afterSend();
         this.#process.writeLine(JSON.stringify({ ...env, r: { ...rest, body: mat } }));
         return;
       }
@@ -292,6 +297,7 @@ export class Engine {
     if (chunk?.result) { this.#line(chunk); return; }
     if (typeof chunk === 'string') {
       if (chunk === '{"idle":-1}') { this.#line(IDLE_NEG1); return; }
+      if (chunk === '{"idle":0}') { this.#line(IDLE_0); return; }
       if (chunk === '{"committed":true}') { this.#line(COMMITTED_TRUE); return; }
       this.#line(JSON.parse(chunk));
       return;

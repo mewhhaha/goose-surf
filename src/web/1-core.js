@@ -964,8 +964,9 @@ const onHandlers = (proto, names, types = handlerTypes) => {
 // A same-process frame tree shares the delivery queue. A method from any
 // of its realms can edit a watched node, including during HTML parsing.
 const watches = K.watches = embedder?.watches || {
-  observers: [], state: new WeakMap(), pending: new Set(), slots: new Set(), scheduled: false
+  observers: [], state: new WeakMap(), pending: new Set(), slots: new Set(), scheduled: false, doms: new Set()
 };
+watches.doms ??= new Set();
 const {observers, pending:pendingObservers, slots:slotsSignalled} = watches;
 const ownObservers = new Set();
 // Records are exposed in the callback realm, or in the method's realm
@@ -1024,7 +1025,7 @@ const syncMoSummary = () => {
 // besides this realm the page's own is enough.
 const tellWatched = () => {
   const names = watches.names && watches.names.size > 0 ? [...watches.names] : null;
-  for (const w of [K.domWatch, watches.dom]) if (w) { w[7] = watches.flags; w[8] = names; }
+  for (const w of watches.doms) { w[7] = watches.flags; w[8] = names; }
 };
 K.syncMoSummary = syncMoSummary;
 const mayObserveAttr = (el, n, ns) => {

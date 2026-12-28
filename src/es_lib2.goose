@@ -1297,9 +1297,47 @@ fn wire_string(es: Es&, text: const u16[:]) -> i64 {
     return id;
 }
 fn json_string_esc(es: Es&, p: JsonP&, start: i64) -> i64, bool {
-    var out: u16[>..] = [];
     let s = p.s;
+    let len = p.len;
     let base = if s >= 0 { es.strs[s].start } else { 0 };
+    var st: i64[2] = [0, 0];
+    let rc = if s >= 0 {
+        jit_json_str_measure(es.units[base..base + len], start, p.pos, st[..])
+    } else {
+        jit_json_str_measure(es.wire_text[0..len], start, p.pos, st[..])
+    };
+    if rc == 0 {
+        p.pos = st[0];
+        json_err(es, p);
+        return A_EMPTY, false;
+    }
+    if rc == 1 {
+        let after_q = st[0];
+        let out_len = st[1];
+        p.pos = after_q;
+        let ustart = es.units.len;
+        es.units.resize(ustart + out_len, 0);
+        if s >= 0 {
+            jit_json_str_decode(es.units[base..base + len], start, after_q - 1, es.units[ustart..ustart + out_len]);
+        } else {
+            jit_json_str_decode(es.wire_text[0..len], start, after_q - 1, es.units[ustart..ustart + out_len]);
+        }
+        if s < 0 && out_len > 128 && !es.gc_host {
+            if es.wire_ids.len == 0 { es.wire_ids.resize(256, -1); }
+            let slot = (out_len ^ (str_hash_units(es.units[ustart..ustart + 32]) as! i64)) & 255;
+            let old = es.wire_ids[slot];
+            if old >= 0 && str_units(es, old) == es.units[ustart..ustart + out_len] {
+                es.units.resize(ustart);
+                return old, true;
+            }
+            let id = manage_result(es, str_from_tail(es, ustart));
+            es.wire_ids[slot] = id;
+            return id, true;
+        }
+        if es.gc_host || es.gc_floor > 0 { return js_tail(es, ustart), true; }
+        return str_from_tail(es, ustart), true;
+    }
+    var out: u16[>..] = [];
     if p.pos > start {
         if s >= 0 {
             out.append(es.units[base + start..base + p.pos]);
@@ -1307,7 +1345,6 @@ fn json_string_esc(es: Es&, p: JsonP&, start: i64) -> i64, bool {
             out.append(es.wire_text[start..p.pos]);
         }
     }
-    let len = p.len;
     while p.pos < len {
         let run0 = p.pos;
         var c: i64 = 0;
@@ -1962,7 +1999,7 @@ recursive fn native_global(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i
         710 => {
             if !is_callable(es, a0) { throw_type(es, "The callback provided as parameter 1 is not a function."); return v_undef(), false; }
             let tr = async_schedule(es, TRACE_MICROTASK);
-            enqueue(es, Job { kind: JOB_CALLBACK, trace: tr, a: a0, b: v_undef(), c: v_undef() });
+            enqueue(es, Job { kind: JOB_CALLBACK, trace: tr, a: a0, b: v_undef(), c: v_undef(), ctx: es.ctx });
             return v_undef(), true;
         },
         711, 713, 719, 720 => {

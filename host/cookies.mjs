@@ -12,16 +12,19 @@ const isSecure = url => url.protocol === 'https:' || url.hostname === 'localhost
 
 export class CookieJar {
   #cookies = [];
+  empty = true;
 
   #live() {
     const now = Date.now() / 1000;
     this.#cookies = this.#cookies.filter(c => c.expires === -1 || c.expires > now);
+    this.empty = this.#cookies.length === 0;
     return this.#cookies;
   }
 
   #put(cookie) {
     this.#cookies = this.#cookies.filter(c => !(c.name === cookie.name && c.domain === cookie.domain && c.path === cookie.path));
     if (cookie.expires === -1 || cookie.expires > Date.now() / 1000) this.#cookies.push(cookie);
+    this.empty = this.#cookies.length === 0;
   }
 
   // Applies a Set-Cookie header, or an assignment to document.cookie.
@@ -102,6 +105,7 @@ export class CookieJar {
   remove({ name, url, domain, path }) {
     const host = domain ? domain.replace(/^\./, '') : url ? new URL(url).hostname : null;
     this.#cookies = this.#cookies.filter(c => !(c.name === name && (!host || c.domain === host || host.endsWith('.' + c.domain)) && (!path || c.path === path)));
+    this.empty = this.#cookies.length === 0;
   }
   clearOrigin(origin) {
     if (!origin || origin === '*') { this.clear(); return; }
@@ -110,8 +114,9 @@ export class CookieJar {
     const host = url.hostname;
     const secure = isSecure(url);
     this.#cookies = this.#cookies.filter(c => !(domainMatches(host, c) && (!c.secure || secure)));
+    this.empty = this.#cookies.length === 0;
   }
-  clear() { this.#cookies = []; }
+  clear() { this.#cookies = []; this.empty = true; }
 }
 
 // Registrable domain, approximately: the last two labels (three with trailing dot).

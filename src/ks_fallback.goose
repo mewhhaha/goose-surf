@@ -3,6 +3,7 @@
 import ks_shape;
 import ks_page;
 import ks_image;
+import ks_linux;
 import dictionary;
 import es_regex;
 import ks_conjuncts;
@@ -64,7 +65,7 @@ fn face_file(es: Es&, name: i64, index: i64) -> i64 {
     str_utf8(es, name, path);
     while es.faces.len < BUILTIN_FACES { es.faces.push(Face {}); }
     let at = es.fdata.len;
-    if !read_file(path[..], es.fdata) { return -1; }
+    if !ks_linux::read_file_raw(path[..], es.fdata) { return -1; }
     return font_take(es, at, index);
 }
 // Is a face bold (1), or leaning (2)?

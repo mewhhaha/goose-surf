@@ -157,7 +157,8 @@ jobs:
             grep -Eq '^ok +sceneStream ' "out/scene-$mode.log"
             timeout 120s node test/scene-strips.mjs
           done
-      - name: Check attributes of elements made after a collection on both hosts
+      - &attribute_places
+        name: Check attribute reuse after collection on both hosts
         env:
           KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
         run: |
@@ -2169,6 +2170,7 @@ jobs:
       - *node_regressions
       - *native_regressions
       - *scene_stream
+      - *attribute_places
       - *startup
       - *launchers
       - *lato

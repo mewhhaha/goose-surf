@@ -195,7 +195,7 @@ export class Browser {
     this.#remoteTimer = null;
     this.#remoteLocations = [];
     this.#remoteTargets.clear();
-    for (const c of this.#contexts.values()) { c.shared?.close(); c.services?.close(); }
+    for (const c of this.#contexts.values()) { c.shared?.close(); c.services?.close(); c.httpCache.clear(); }
     for (const p of this.#pages.values()) p.close();
     this.#pages.clear();
   }
@@ -811,6 +811,7 @@ export class Browser {
         for (const q of [...this.#pages.values()]) if (q.context === c) this.closePage(q);
         c.shared?.close();
         c.services?.close();
+        c.httpCache.clear();
         this.#contexts.delete(c.id);
         return {};
       }

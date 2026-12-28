@@ -31,14 +31,7 @@ def embed(raw, dest, seal, host):
         sections.append(pack(raw[pos:pos + size]))
         pos += size
     blob = struct.pack(fmt, magic, *map(len, sections)) + b"".join(sections)
-    with dest.open("w", encoding="ascii") as out:
-        for name, data in [("ks_keys", raw[:32] + seal), ("ks_blob", blob)]:
-            if name == "ks_blob":
-                out.write("_Alignas(4096) ")
-            out.write(f"static const uint8_t {name}[] =\n")
-            for pos in range(0, len(data), 64):
-                out.write('"' + ''.join(f'\\x{x:02x}' for x in data[pos:pos + 64]) + '"\n')
-            out.write(";\n")
+    dest.write_bytes(raw[:32] + seal + blob)
 
 
 def pack_pages(raw1_path, raw2_path, dest):
@@ -160,8 +153,10 @@ dest.mkdir()
 for name in ("web", "host"):
     source = src / f"{name}.js"
     seal = src / f"{name}.seal"
-    if seal.is_file() and seal.read_bytes() == sha256(source.read_bytes()).digest():
+    snap = src / f"{name}.snapshot"
+    if seal.is_file() and snap.is_file() and seal.read_bytes() == sha256(source.read_bytes()).digest():
         shutil.copyfile(seal, dest / seal.name)
+        shutil.copyfile(snap, dest / snap.name)
     elif name == "host":
         shutil.copyfile(source, dest / source.name)
     else:

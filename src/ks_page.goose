@@ -1,6 +1,7 @@
 // The page side of the engine: output lines, prelude hooks, remote objects
 // and the CDP domains that act on a document.
 import ks_web;
+import ks_linux;
 import es_gc;
 import ks_canvas;
 import ks_svg;
@@ -726,7 +727,14 @@ recursive fn debug_emit_scopes(es: Es&, fi: i64, pause_group: i64) {
 }
 fn read_pause_line(es: Es&) -> i64 {
     var line: u8[>..] = [];
-    if !read_line(line) { return 0; }
+    if !ks_linux::stdin_read_line(line) { return 0; }
+    if bytes_start(line[..], "#B ") {
+        es.inq.append(line[..]);
+        es.inq.push('\n');
+        let blen = parse_raw_prefix_len(line[..]);
+        if blen > 0 { let _ok = ks_linux::stdin_read_exact(es.inq, blen); }
+        return 3;
+    }
     if bytes_start(line[..], "{\"t\":\"dialog\",\"accept\":true") {
         let text = str_new(es, line[..]);
         es.dialog_text = text;
@@ -1220,7 +1228,14 @@ recursive fn parse_text(es: Es&, s: i64) -> Val {
 // 0 end of input, 1 accepted (text in es.dialog_text), 2 dismissed, 3 something else.
 fn read_dialog_line(es: Es&) -> i64 {
     var line: u8[>..] = [];
-    if !read_line(line) { return 0; }
+    if !ks_linux::stdin_read_line(line) { return 0; }
+    if bytes_start(line[..], "#B ") {
+        es.inq.append(line[..]);
+        es.inq.push('\n');
+        let blen = parse_raw_prefix_len(line[..]);
+        if blen > 0 { let _ok = ks_linux::stdin_read_exact(es.inq, blen); }
+        return 3;
+    }
     if bytes_start(line[..], "{\"t\":\"dialog\",\"accept\":true") {
         let text = str_new(es, line[..]);
         es.dialog_text = text;
@@ -1235,6 +1250,17 @@ fn bytes_start(b: const u8[:], p: const u8[:]) -> bool {
     if b.len < p.len { return false; }
     for c, i in p { if b[i] != c { return false; } }
     return true;
+}
+fn parse_raw_prefix_len(b: const u8[:]) -> i64 {
+    var i: i64 = 3;
+    var n: i64 = 0;
+    while i < b.len {
+        let c = b[i] as i64;
+        if c < '0' || c > '9' { break; }
+        n = n * 10 + (c - '0');
+        i += 1;
+    }
+    return n;
 }
 
 // ----------------------------------------------------------- remote objects

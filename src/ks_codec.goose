@@ -1,6 +1,7 @@
 // CompressionStream uses the same DEFLATE codec as PNG. The prelude owns
 // the stream buffers. These calls are synchronous and cannot reenter JS.
 import ks_paint;
+import ks_sandbox;
 
 fn gzip_start(es: const Es&) -> i64 {
     let len = es.isrc.len;
@@ -536,9 +537,6 @@ fn codec_dec_step(es: Es&, slot: i64, data: i64, last: bool) -> Val {
     put_named(es, obj, "extra", v_bool(extra));
     return v_obj(obj);
 }
-extern fn ks_has_br_stream() -> i64;
-extern fn ks_br_close(handle: i64, decode: i64);
-extern fn ks_br_step(state: i64[:], input: const u8[:], output: u8[:]) -> i64;
 
 // Process new input once. A pending output span does not require the caller
 // to resend input, even when the last write expands to several buffers.

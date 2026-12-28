@@ -83,9 +83,7 @@ fn mod_cache_hash(es: Es&, bytes: const u8[:], url: i64, line: i64) -> i64 {
     h = (h ^ (bytes.len as u64)) * 1099511628211;
     h = (h ^ (line as! u64)) * 1099511628211;
     if url >= 0 { h = (h ^ str_hash(es, url)) * 1099511628211; }
-    for b in bytes {
-        h = (h ^ (b as u64)) * 1099511628211;
-    }
+    h = jit_hash_u8_fast(bytes, h);
     return h as! i64;
 }
 fn compile_module_source(es: Es&, start: i64, end: i64) -> i64 {
@@ -162,7 +160,7 @@ fn compile_module_source(es: Es&, start: i64, end: i64) -> i64 {
         es.mod_out.push(if x.imported >= 0 { intern(es, x.imported) } else { x.imported });
     }
     if p.tla { es.mod_out.push(1); } else { es.mod_out.push(0); }
-    if can_cache && !c.has_template_site && es.mod_cache.len < 4096 {
+    if can_cache && (!c.has_template_site || url >= 0) && es.mod_cache.len < 4096 {
         let out_start = es.mod_cache_out.len;
         es.mod_cache_out.append(es.mod_out[..]);
         let prev = dict_or(es.mod_cache_at, chash, -1);

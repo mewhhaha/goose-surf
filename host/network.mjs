@@ -104,6 +104,7 @@ const sameSiteOrigin = (fromOrigin, targetUrl) => {
   } catch { return false; }
 };
 const isValidUtf8 = buf => {
+  if (buf._rawHandle > 0 && buf._bytes === null) return true;
   const s = buf.bytes, n = buf.length;
   let i = 0;
   while (i < n) {
@@ -202,9 +203,9 @@ const fromData = url => {
 };
 
 // Bounded in-memory HTTP cache per browser context (RFC 9111 subset).
-const CACHE_MAX_ENTRIES = 256;
-const CACHE_MAX_BYTES = 32 * 1024 * 1024;
-const CACHE_MAX_ITEM = 4 * 1024 * 1024;
+const CACHE_MAX_ENTRIES = 2048;
+const CACHE_MAX_BYTES = 96 * 1024 * 1024;
+const CACHE_MAX_ITEM = 12 * 1024 * 1024;
 const CACHEABLE_STATUS = new Set([200, 203, 204, 206, 300, 301, 404, 405, 410, 414, 501]);
 
 const parseCC = header => {
@@ -244,26 +245,48 @@ const headerLookupAll = (list, low) => {
   const v = headerIdx(list)[low];
   return v === undefined ? null : (typeof v === 'string' ? [v] : v.slice());
 };
+let _tsMs = -1, _tsStr = '', _nowStr = '';
+const tsStrOf = ms => {
+  if (ms !== _tsMs) { _tsMs = ms; _nowStr = String(ms); _tsStr = String(ms / 1000); }
+  return _tsStr;
+};
+const nowStrOf = ms => {
+  if (ms !== _tsMs) { _tsMs = ms; _nowStr = String(ms); _tsStr = String(ms / 1000); }
+  return _nowStr;
+};
+const perfTsStr = p => (Math.floor(p) === p ? tsStrOf(p) : String(p / 1000));
+
 const entryMeta = (entry) => {
   let m = entry._meta;
   if (m) return m;
   const headers = entry.headers;
   const ctVals = headerLookupAll(headers, 'content-type');
   const extracted = ctVals ? extractMime(ctVals) : null;
+  const mime = extracted?.essence ?? '';
+  const charset = extracted?.params.get('charset') ?? '';
   let hb = 17 + entry.statusText.length;
   for (let i = 0; i < headers.length; i++) hb += headers[i][0].length + headers[i][1].length + 4;
+  const blen = entry.bytes.length;
   m = {
     extracted,
-    mime: extracted?.essence ?? '',
-    charset: extracted?.params.get('charset') ?? '',
+    mime,
+    charset,
+    isJs: javascriptMime(mime),
+    isBadScriptMime: /^(?:(?:audio|image|video)\/|text\/csv$)/.test(mime) && !mime.endsWith('+json'),
     contentType: ctVals ? ctVals.join(', ') : '',
     disposition: headerLookup(headers, 'content-disposition') ?? '',
     cacheControl: headerLookup(headers, 'cache-control') ?? '',
     varyRaw: headerLookup(headers, 'vary') ?? '',
+    contentEncoding: headerLookup(headers, 'content-encoding') ?? '',
+    serverTiming: headerLookup(headers, 'server-timing') ?? '',
     nosniff: isNoSniff(headers),
     headerBytes: hb,
+    blenStr: String(blen),
+    encLenStr: String(hb + blen),
     headersObj: headerObject(headers, null),
     headersJson: null,
+    urlJson: null,
+    diskRespPrefix: null,
     rawHeadersObj: null,
     rawHeadersJson: null,
     headersText: null,
@@ -272,6 +295,257 @@ const entryMeta = (entry) => {
   entry._meta = m;
   return m;
 };
+
+let _lastOrig = '';
+let _lastOrigInfo = null;
+const fastOriginInfo = origin => {
+  if (origin === _lastOrig && _lastOrigInfo !== null) return _lastOrigInfo;
+  let isHttps = false;
+  let off = 0;
+  if (origin.startsWith('http://')) { off = 7; }
+  else if (origin.startsWith('https://')) { isHttps = true; off = 8; }
+  else {
+    _lastOrig = origin;
+    _lastOrigInfo = { ok: false, isHttps: false, trustworthy: false };
+    return _lastOrigInfo;
+  }
+  const hostPort = origin.slice(off);
+  let host = hostPort;
+  let portStr = '';
+  if (hostPort.charCodeAt(0) === 91) {
+    const rb = hostPort.indexOf(']');
+    if (rb > 0) {
+      host = hostPort.slice(0, rb + 1);
+      if (rb + 1 < hostPort.length && hostPort.charCodeAt(rb + 1) === 58) portStr = hostPort.slice(rb + 2);
+    }
+  } else {
+    const col = hostPort.indexOf(':');
+    if (col >= 0) {
+      host = hostPort.slice(0, col);
+      portStr = hostPort.slice(col + 1);
+    }
+  }
+  if (portStr !== '' && BAD_PORTS.has(Number(portStr))) {
+    _lastOrig = origin;
+    _lastOrigInfo = { ok: false, isHttps, trustworthy: false };
+    return _lastOrigInfo;
+  }
+  const trustworthy = isHttps || host === 'localhost' || host.endsWith('.localhost') || host === '127.0.0.1' || host === '[::1]';
+  _lastOrig = origin;
+  _lastOrigInfo = { ok: true, isHttps, trustworthy };
+  return _lastOrigInfo;
+};
+
+const fastSameOriginRef = (refArg, origin, rp, defaultRef) => {
+  if (refArg === undefined || refArg === 'about:client') return defaultRef;
+  if (refArg === '') return null;
+  if (typeof refArg !== 'string') return undefined;
+  if (refArg.length <= origin.length || refArg.charCodeAt(origin.length) !== 47 || !refArg.startsWith(origin)) return undefined;
+  if (refArg.indexOf('#') >= 0 || refArg.indexOf('/./') >= 0 || refArg.indexOf('/../') >= 0 || refArg.endsWith('/.') || refArg.endsWith('/..')) return undefined;
+  if (rp === 'no-referrer') return null;
+  if (rp === 'origin' || rp === 'strict-origin') return origin + '/';
+  return refArg;
+};
+
+const fastReqProfile = (frame, page, origin, oInfo, kind, mode, dest) => {
+  const siteUrl = frame.site;
+  const rp = frame.referrerPolicy;
+  const ua = page.userAgent;
+  let cache = frame._fastReqCache;
+  if (!cache || frame._fastReqSite !== siteUrl || frame._fastReqRp !== rp || frame._fastReqUa !== ua || frame._fastReqOrig !== origin) {
+    let ref = null;
+    if (siteUrl && (siteUrl.startsWith('http://') || siteUrl.startsWith('https://'))) {
+      ref = refererFor(rp, siteUrl, { origin, protocol: oInfo.isHttps ? 'https:' : 'http:' });
+    }
+    cache = Object.create(null);
+    frame._fastReqCache = cache;
+    frame._fastReqSite = siteUrl;
+    frame._fastReqRp = rp;
+    frame._fastReqUa = ua;
+    frame._fastReqOrig = origin;
+    frame._fastReqRef = ref;
+  }
+  const key = kind + '|' + mode + '|' + (dest || '');
+  let prof = cache[key];
+  if (prof !== undefined) return prof;
+  const acceptVal = ACCEPT[kind] ?? '*/*';
+  const ref = frame._fastReqRef;
+  const basePairs = [
+    ['accept', acceptVal],
+    ['accept-language', 'en-US,en;q=0.9'],
+    ['user-agent', ua],
+  ];
+  const baseOut = [
+    ['Accept', acceptVal],
+    ['Accept-Language', 'en-US,en;q=0.9'],
+    ['User-Agent', ua],
+  ];
+  const secPairs = [];
+  const secOut = [];
+  let jsonTail = '}';
+  if (oInfo.trustworthy) {
+    const script = kind === 'fetch' || kind === 'xhr' || kind === 'eventsource' || kind === 'module' ||
+      ((kind === 'script' || kind === 'media' || kind === 'image' || kind === 'font' || kind === 'stylesheet') && mode === 'cors');
+    const sfd = kind === 'stylesheet' ? 'style' : kind === 'media' ? 'video' : kind === 'module' ? (dest || 'script') :
+      (kind === 'fetch' || kind === 'xhr' || kind === 'eventsource') ? 'empty' : kind;
+    const sfm = (script || kind === 'font') ? mode : kind === 'worker' ? 'same-origin' : 'no-cors';
+    secPairs.push(['sec-fetch-dest', sfd], ['sec-fetch-mode', sfm], ['sec-fetch-site', 'same-origin']);
+    secOut.push(['Sec-Fetch-Dest', sfd], ['Sec-Fetch-Mode', sfm], ['Sec-Fetch-Site', 'same-origin']);
+    jsonTail = ',"sec-fetch-dest":' + JSON.stringify(sfd) + ',"sec-fetch-mode":' + JSON.stringify(sfm) + ',"sec-fetch-site":"same-origin"}';
+  }
+  const jsonHead = '{"accept":' + JSON.stringify(acceptVal) + ',"accept-language":"en-US,en;q=0.9","user-agent":' + JSON.stringify(ua);
+  const pairs = ref ? basePairs.concat([['referer', ref]], secPairs) : basePairs.concat(secPairs);
+  const outbound = ref ? baseOut.concat([['Referer', ref]], secOut) : baseOut.concat(secOut);
+  Object.defineProperty(outbound, '_json', { value: JSON.stringify(outbound) });
+  const json = ref ? (jsonHead + ',"referer":' + JSON.stringify(ref) + jsonTail) : (jsonHead + jsonTail);
+  prof = { basePairs, baseOut, secPairs, secOut, jsonHead, jsonTail, pairs, outbound, json, ref: ref || '', hasSiteRef: !!(siteUrl && (siteUrl.startsWith('http://') || siteUrl.startsWith('https://'))) };
+  cache[key] = prof;
+  return prof;
+};
+
+const EMPTY_COOKIES = [];
+
+export const tryFastCacheFetch = (net, page, frame, data) => {
+  const kind = data.kind;
+  if (kind !== 'module' && kind !== 'script' && kind !== 'stylesheet' && kind !== 'font') return null;
+  if (data.method !== undefined && data.method !== 'GET') return null;
+  if (data.stream || data.body || data.integrity || data.policed || data.freshFont) return null;
+  if (data.asker !== undefined || data.policy !== undefined || data.sourceSite !== undefined) return null;
+  if (data.headers && data.headers.length > 0) return null;
+  if (data.cache !== undefined && data.cache !== 'default') return null;
+  if (net.offline || net.cacheDisabled || net.blocked.length !== 0 || net._extraKeys.length !== 0 || net._hasIntercepts) return null;
+  const ctx = page.context;
+  if (ctx.services || frame.serviceWorker || frame.opaque || page.browser.blockRequest || !ctx.cookies.empty || !ctx.logins.empty) return null;
+  const httpCache = ctx.httpCache;
+  if (!httpCache) return null;
+  const origin = frame.origin;
+  const url = data.url;
+  if (!origin || origin === 'null' || url.length <= origin.length || url.charCodeAt(origin.length) !== 47 || !url.startsWith(origin)) return null;
+  if (url.indexOf('#') >= 0) return null;
+  const oInfo = fastOriginInfo(origin);
+  if (!oInfo.ok) return null;
+  if ((kind === 'script' || kind === 'stylesheet') && (data.charset || (frame.charset && frame.charset !== 'UTF-8'))) return null;
+  const mode = data.mode !== undefined ? data.mode : (kind === 'stylesheet' ? 'no-cors' : 'cors');
+  const dest = data.dest;
+  const prof = fastReqProfile(frame, page, origin, oInfo, kind, mode, dest);
+  const resolvedRef = prof.hasSiteRef ? fastSameOriginRef(data.referrer, origin, frame.referrerPolicy, frame._fastReqRef) : null;
+  if (resolvedRef === undefined) return null;
+  const cookies = data.credentials !== 'omit';
+  const nowMs = Date.now();
+  const entry = httpCache.lookupFast(url, cookies, nowMs);
+  if (!entry) return null;
+  const meta = entryMeta(entry);
+  if ((kind === 'script' || kind === 'stylesheet') && meta.nosniff && !(kind === 'stylesheet' ? meta.mime === 'text/css' : meta.isJs)) return null;
+  if ((kind === 'script' || (kind === 'module' && (dest === undefined || dest === 'script'))) && meta.isBadScriptMime) return null;
+  const netState = page._netState;
+  if (netState === null) return null;
+  const bytes = entry.bytes;
+  const isBin = kind === 'font' || (kind === 'module' && meta.mime === 'application/wasm');
+  let bodyHandle = 0;
+  let bodyText = '';
+  if (bytes.length >= 256 && typeof Process !== 'undefined' && Process.cacheBody) {
+    if (isBin) {
+      let h = bytes._binHandle;
+      if (h === undefined) {
+        h = Process.cacheBody(bytes.bytes, true) || -1;
+        bytes._binHandle = h;
+      }
+      if (h <= 0) return null;
+      bodyHandle = h;
+    } else {
+      let h = bytes._textHandle;
+      if (h === undefined && bytes._rawHandle > 0 && (kind === 'module' || kind === 'worker' || kind === 'eventsource')) {
+        h = bytes._rawHandle;
+        bytes._textHandle = h;
+      }
+      if (h === undefined) return null;
+      if (h <= 0) return null;
+      bodyHandle = h;
+    }
+  } else if (isBin) {
+    bodyText = bytes.toString('latin1');
+  } else if (kind === 'module') {
+    let s = bytes._smallModText;
+    if (s === undefined) {
+      s = textOf(bytes, { type: meta.contentType, kind: 'module', label: undefined, fallback: frame.charset });
+      bytes._smallModText = s;
+    }
+    bodyText = s;
+  } else {
+    bodyText = textOf(bytes, { type: meta.contentType, kind, label: undefined, fallback: frame.charset });
+  }
+  const id = page.id + '.' + (++net._nextId);
+  if (netState !== '') {
+    const reqHdrsJson = resolvedRef === frame._fastReqRef
+      ? prof.json
+      : (resolvedRef ? (prof.jsonHead + ',"referer":' + JSON.stringify(resolvedRef) + prof.jsonTail) : (prof.jsonHead + prof.jsonTail));
+    const tsStr = perfTsStr(performance.now());
+    const nowStr = nowStrOf(nowMs);
+    const type = TYPES[kind];
+    if (frame._fastLoaderVal !== frame.loaderId) {
+      frame._fastLoaderVal = frame.loaderId;
+      frame._fastLoaderJson = JSON.stringify(frame.loaderId);
+    }
+    if (frame._fastDocUrlVal !== frame.url) {
+      frame._fastDocUrlVal = frame.url;
+      frame._fastDocUrlJson = JSON.stringify(frame.url);
+    }
+    const urlJson = meta.urlJson ?? (meta.urlJson = JSON.stringify(entry.url));
+    let rp = meta.diskRespPrefix;
+    if (rp === null) {
+      const mh = meta.headersJson ?? (meta.headersJson = JSON.stringify(meta.headersObj));
+      rp = '{"url":' + urlJson + ',"status":200,"statusText":' + JSON.stringify(entry.statusText) + ',"headers":' + mh + ',"mimeType":' + JSON.stringify(meta.mime) + ',"charset":' + JSON.stringify(meta.charset) + ',"connectionReused":false,"connectionId":0,"fromDiskCache":true,"fromServiceWorker":false,"fromPrefetchCache":false,"encodedDataLength":' + meta.headerBytes + ',"timing":{"requestTime":';
+      meta.diskRespPrefix = rp;
+    }
+    const proto = entry.protocol || 'http/1.1';
+    const sec = oInfo.isHttps ? 'secure' : 'insecure';
+    const br = page.browser;
+    if (br.writeFastCacheNet) {
+      br.writeFastCacheNet(netState, id, frame._fastLoaderJson, frame._fastDocUrlJson, urlJson, reqHdrsJson, type, frame.id, rp, tsStr, nowStr, proto, sec, meta.blenStr, meta.encLenStr);
+    } else {
+      const wtStr = tsStrOf(nowMs);
+      const blen = bytes.length;
+      br.write('{"sessionId":"' + netState + '","method":"Network.requestWillBeSent","params":{"requestId":"' + id + '","loaderId":' + frame._fastLoaderJson + ',"documentURL":' + frame._fastDocUrlJson + ',"request":{"url":' + urlJson + ',"method":"GET","headers":' + reqHdrsJson + ',"mixedContentType":"none","initialPriority":"High","referrerPolicy":"strict-origin-when-cross-origin","isSameSite":true},"timestamp":' + tsStr + ',"wallTime":' + wtStr + ',"initiator":{"type":"parser"},"redirectHasExtraInfo":false,"type":"' + type + '","frameId":"' + frame.id + '","hasUserGesture":false}}');
+      br.write('{"sessionId":"' + netState + '","method":"Network.requestServedFromCache","params":{"requestId":"' + id + '"}}');
+      br.write('{"sessionId":"' + netState + '","method":"Network.responseReceived","params":{"requestId":"' + id + '","loaderId":' + frame._fastLoaderJson + ',"timestamp":' + tsStr + ',"type":"' + type + '","response":' + rp + tsStr + ',"proxyStart":-1,"proxyEnd":-1,"dnsStart":-1,"dnsEnd":-1,"connectStart":-1,"connectEnd":-1,"sslStart":-1,"sslEnd":-1,"workerStart":-1,"workerReady":-1,"workerFetchStart":-1,"workerRespondWithSettled":-1,"sendStart":0,"sendEnd":0,"pushStart":0,"pushEnd":0,"receiveHeadersStart":0,"receiveHeadersEnd":0},"responseTime":' + nowStr + ',"protocol":"' + proto + '","alternateProtocolUsage":"unspecifiedReason","securityState":"' + sec + '"},"hasExtraInfo":false,"frameId":"' + frame.id + '"}}');
+      br.write('{"sessionId":"' + netState + '","method":"Network.dataReceived","params":{"requestId":"' + id + '","timestamp":' + tsStr + ',"dataLength":' + blen + ',"encodedDataLength":' + blen + '}}');
+      br.write('{"sessionId":"' + netState + '","method":"Network.loadingFinished","params":{"requestId":"' + id + '","timestamp":' + tsStr + ',"encodedDataLength":' + (meta.headerBytes + blen) + '}}');
+    }
+  }
+  if (net._hasBodies) net.rememberBody(id, bytes, meta.mime);
+  frame.networkChanged();
+  const proto = entry.protocol || 'http/1.1';
+  const encLen = entry.wireBytes !== undefined ? entry.wireBytes : bytes.length;
+  const timed = {
+    pass: true, readable: true, hops: 0, from: 0, asked: 0, headers: 0, end: 0,
+    encoded: encLen, decoded: bytes.length, kept: 1, protocol: proto, status: 200,
+    mime: meta.mime, encoding: meta.contentEncoding, server: meta.serverTiming, secure: oInfo.isHttps,
+  };
+  const out = {
+    status: 200, statusText: entry.statusText, timed, headers: entry.headers, url,
+    redirected: false, crossed: false, hops: undefined, cors: false, muted: false,
+    body: bodyText, cookies: EMPTY_COOKIES,
+  };
+  if (bodyHandle > 0) {
+    out._bodyHandle = bodyHandle;
+    if (isBin) {
+      out._getBody = () => bytes.toString('latin1');
+      out._recache = () => { const nh = Process.cacheBody(bytes.bytes, true) || -1; bytes._binHandle = nh; return nh; };
+      out._onEvict = () => { bytes._binHandle = undefined; };
+    } else {
+      out._getBody = () => textOf(bytes, { type: meta.contentType, kind, label: undefined, fallback: frame.charset });
+      out._recache = () => {
+        if (bytes._rawHandle > 0) return bytes._rawHandle;
+        if (typeof bytes.bytes !== 'string') return 0;
+        const nh = Process.cacheBody(bytes.bytes, 2) || 0;
+        if (nh > 0) bytes._textHandle = nh;
+        return nh;
+      };
+      out._onEvict = () => { bytes._textHandle = undefined; };
+    }
+  }
+  return out;
+}
 
 const parseNvs = raw => {
   if (!raw || typeof raw !== 'string') return null;
@@ -449,8 +723,10 @@ const sliceForRange = (entry, range) => {
 // that carries them. A path in a folder where one was asked for gets it unasked.
 export class Logins {
   #origins = new Map(); // origin -> [{realm, value, folders}]
+  empty = true;
   of(url, realm) { return this.#origins.get(url.origin)?.find(l => l.realm === realm)?.value ?? null; }
   near(url) {
+    if (this.empty) return null;
     let best = null, length = 0;
     for (const l of this.#origins.get(url.origin) ?? [])
       for (const folder of l.folders)
@@ -463,68 +739,103 @@ export class Logins {
     let l = list.find(x => x.realm === realm);
     if (!l) list.push(l = {realm, value, folders:[]});
     l.value = value;
+    this.empty = false;
     const folder = url.pathname.slice(0, url.pathname.lastIndexOf('/') + 1);
     if (l.folders.some(x => folder.startsWith(x))) return;
     l.folders = [...l.folders.filter(x => !x.startsWith(folder)).slice(-9), folder];
   }
   drop(url, realm, value) {
     const list = this.#origins.get(url.origin);
-    if (list) this.#origins.set(url.origin, list.filter(l => l.realm !== realm || l.value !== value));
+    if (list) {
+      const next = list.filter(l => l.realm !== realm || l.value !== value);
+      if (next.length) this.#origins.set(url.origin, next);
+      else this.#origins.delete(url.origin);
+      this.empty = this.#origins.size === 0;
+    }
   }
-  clearOrigin(origin) { this.#origins.delete(origin); }
-  clear() { this.#origins.clear(); }
+  clearOrigin(origin) { this.#origins.delete(origin); this.empty = this.#origins.size === 0; }
+  clear() { this.#origins.clear(); this.empty = true; }
 }
 
 export class HttpCache {
-  #entries = new Map(); // url -> entry[] (variants by Vary/cred)
-  #byBase = new Map(); // base url -> Set<url> for No-Vary-Search entries
-  #bytes = 0;
-  #count = 0;
+  _entries = new Map(); // url -> entry[] (variants by Vary/cred)
+  _byBase = new Map(); // base url -> Set<url> for No-Vary-Search entries
+  _bytes = 0;
+  _count = 0;
   pending = new Map(); // key -> Promise for cold subresource coalescing
 
-  #dropUrl(key) {
-    const list = this.#entries.get(key);
+  _dropUrl(key) {
+    const list = this._entries.get(key);
     if (!list) return;
-    for (const e of list) { this.#bytes -= e.bytes.length; this.#count--; }
-    this.#entries.delete(key);
+    for (const e of list) {
+      e.bytes?.releaseRaw?.();
+      this._bytes -= e.bytes.length;
+      this._count--;
+    }
+    this._entries.delete(key);
     const b = nvsBase(key);
-    const set = this.#byBase.get(b);
-    if (set) { set.delete(key); if (!set.size) this.#byBase.delete(b); }
+    const set = this._byBase.get(b);
+    if (set) { set.delete(key); if (!set.size) this._byBase.delete(b); }
   }
-  clear() { this.#entries.clear(); this.#byBase.clear(); this.#bytes = 0; this.#count = 0; }
+  clear() {
+    for (const list of this._entries.values()) {
+      for (const e of list) e.bytes?.releaseRaw?.();
+    }
+    this._entries.clear(); this._byBase.clear(); this._bytes = 0; this._count = 0;
+  }
   clearOrigin(origin) {
-    for (const [k] of [...this.#entries]) {
-      try { if (new URL(k).origin === origin) this.#dropUrl(k); } catch {}
+    for (const [k] of [...this._entries]) {
+      try { if (new URL(k).origin === origin) this._dropUrl(k); } catch {}
     }
   }
-  invalidate(url) { this.#dropUrl(url); }
-  lookup(url, reqHeaders, cred = true) {
-    const matchList = list => {
-      for (let i = list.length - 1; i >= 0; i--) {
-        const entry = list[i];
-        if (entry.cred !== cred) continue;
-        if (entry.vary.every(([name, expected]) => (headerLookup(reqHeaders, name) ?? '') === expected))
-          return entry;
-      }
-      return null;
-    };
-    const exact = this.#entries.get(url);
-    if (exact) {
-      const hit = matchList(exact);
-      if (hit) return hit;
+  invalidate(url) { this._dropUrl(url); }
+  lookupFast(url, cred, now) {
+    const list = this._entries.get(url);
+    if (!list) return null;
+    for (let i = list.length - 1; i >= 0; i--) {
+      const entry = list[i];
+      if (entry.cred !== cred || !entry.simpleVary) continue;
+      if (entry.status !== 200 || entry.noCache) return null;
+      const life = entry.maxAge !== null ? entry.maxAge : (entry.expiresLifetime !== null ? entry.expiresLifetime : entry.heuristicLifetime);
+      if (life === null) return null;
+      const dt = now - entry.storedAt;
+      const elapsed = (dt > 0 ? dt / 1000 : 0) + entry.age;
+      return elapsed < life ? entry : null;
     }
-    const candidates = this.#byBase.get(nvsBase(url));
-    if (candidates) {
-      for (const u of candidates) {
-        if (u === url) continue;
-        const list = this.#entries.get(u);
-        if (!list) continue;
-        for (let i = list.length - 1; i >= 0; i--) {
-          const entry = list[i];
-          if (entry.cred !== cred || !entry.nvs) continue;
-          if (!nvsMatches(entry.url, url, entry.nvs)) continue;
-          if (entry.vary.every(([name, expected]) => (headerLookup(reqHeaders, name) ?? '') === expected))
-            return entry;
+    return null;
+  }
+  lookup(url, reqHeaders, cred = true) {
+    const exact = this._entries.get(url);
+    if (exact) {
+      for (let i = exact.length - 1; i >= 0; i--) {
+        const entry = exact[i];
+        if (entry.cred !== cred) continue;
+        let ok = true;
+        const vary = entry.vary;
+        for (let j = 0; j < vary.length; j++) {
+          if ((headerLookup(reqHeaders, vary[j][0]) ?? '') !== vary[j][1]) { ok = false; break; }
+        }
+        if (ok) return entry;
+      }
+    }
+    if (this._byBase.size > 0) {
+      const candidates = this._byBase.get(nvsBase(url));
+      if (candidates) {
+        for (const u of candidates) {
+          if (u === url) continue;
+          const list = this._entries.get(u);
+          if (!list) continue;
+          for (let i = list.length - 1; i >= 0; i--) {
+            const entry = list[i];
+            if (entry.cred !== cred || !entry.nvs) continue;
+            if (!nvsMatches(entry.url, url, entry.nvs)) continue;
+            let ok = true;
+            const vary = entry.vary;
+            for (let j = 0; j < vary.length; j++) {
+              if ((headerLookup(reqHeaders, vary[j][0]) ?? '') !== vary[j][1]) { ok = false; break; }
+            }
+            if (ok) return entry;
+          }
         }
       }
     }
@@ -565,10 +876,10 @@ export class HttpCache {
   store(url, status, statusText, resHeaders, reqHeaders, bytes, cred = true, method = 'GET', protocol) {
     if (status === 304 || !bytes || bytes.length > CACHE_MAX_ITEM) return;
     const cc = parseCC(headerLookup(resHeaders, 'cache-control') || '');
-    if (cc['no-store']) { this.#dropUrl(url); return; }
+    if (cc['no-store']) { this._dropUrl(url); return; }
     const varyRaw = headerLookup(resHeaders, 'vary') || '';
     const varyNames = varyRaw.split(',').map(x => x.trim().toLowerCase()).filter(Boolean);
-    if (varyNames.includes('*')) { this.#dropUrl(url); return; }
+    if (varyNames.includes('*')) { this._dropUrl(url); return; }
     if (headerLookup(reqHeaders, 'authorization') !== null && !cc.public && !cc['must-revalidate'] && cc['s-maxage'] === undefined)
       return;
     const maxAgeRaw = cc['max-age'];
@@ -601,6 +912,14 @@ export class HttpCache {
     const nvs = parseNvs(headerLookup(resHeaders, 'no-vary-search'));
     const contentRange = status === 206 ? parseContentRange(headerLookup(resHeaders, 'content-range')) : null;
     const vary = varyNames.map(name => [name, headerLookup(reqHeaders, name) ?? '']);
+    let simpleVary = true;
+    for (let i = 0; i < vary.length; i++) {
+      const vn = vary[i][0], vv = vary[i][1];
+      if (vv !== '' || (vn !== 'origin' && vn !== 'accept-encoding' && vn !== 'cookie' && vn !== 'authorization' && vn !== 'range')) {
+        simpleVary = false;
+        break;
+      }
+    }
     const sig = vary.length === 0 ? (cred ? '1' : '0') : vary.length === 1 ? ((cred ? '1\0' : '0\0') + vary[0][0] + '\0' + vary[0][1]) : JSON.stringify([cred, vary]);
     const cleanHeaders = [];
     for (let i = 0; i < resHeaders.length; i++) {
@@ -610,30 +929,32 @@ export class HttpCache {
     const entry = {
       url, status, statusText, protocol, headers: cleanHeaders, bytes,
       storedAt: now, age, maxAge, expiresLifetime, heuristicLifetime, swr, noCache,
-      mustRevalidate: !!cc['must-revalidate'], etag, lastModified, vary, cred, nvs, contentRange, sig, _meta: null,
+      mustRevalidate: !!cc['must-revalidate'], etag, lastModified, vary, simpleVary, cred, nvs, contentRange, sig, _meta: null,
     };
-    const list = this.#entries.get(url) ?? [];
-    // Replace only an existing variant with the same Vary + cred signature.
+    const list = this._entries.get(url) ?? [];
+    // Retain before releasing any replaced variant in case bytes is reused (e.g. 304 merge).
+    bytes.retainRaw?.();
     const prevIdx = list.findIndex(e => e.sig === sig);
     if (prevIdx >= 0) {
-      this.#bytes -= list[prevIdx].bytes.length;
-      this.#count--;
+      list[prevIdx].bytes?.releaseRaw?.();
+      this._bytes -= list[prevIdx].bytes.length;
+      this._count--;
       list.splice(prevIdx, 1);
     }
     list.push(entry);
-    this.#entries.delete(url);
-    this.#entries.set(url, list);
+    this._entries.delete(url);
+    this._entries.set(url, list);
     if (nvs) {
       const b = nvsBase(url);
-      let set = this.#byBase.get(b);
-      if (!set) { set = new Set(); this.#byBase.set(b, set); }
+      let set = this._byBase.get(b);
+      if (!set) { set = new Set(); this._byBase.set(b, set); }
       set.add(url);
     }
-    this.#bytes += bytes.length;
-    this.#count++;
-    while (this.#count > CACHE_MAX_ENTRIES || this.#bytes > CACHE_MAX_BYTES) {
-      const oldest = this.#entries.keys().next().value;
-      this.#dropUrl(oldest);
+    this._bytes += bytes.length;
+    this._count++;
+    while (this._count > CACHE_MAX_ENTRIES || this._bytes > CACHE_MAX_BYTES) {
+      const oldest = this._entries.keys().next().value;
+      this._dropUrl(oldest);
     }
     return entry;
   }
@@ -708,24 +1029,38 @@ const orbAllowsSniffedBody = (bytes, contentType, hint) => {
 
 export class PageNetwork {
   #page;
-  #nextId = 0;
+  _nextId = 0;
   #bodies = new Map();
+  _hasBodies = false;
   #paused = new Map();
   #inflight = new Map();
   bypass = new Set();
   #intercepts = new Map();
-  extraHeaders = {};
+  _hasIntercepts = false;
+  #extraHeaders = {};
+  _extraKeys = [];
+  get extraHeaders() { return this.#extraHeaders; }
+  set extraHeaders(v) { this.#extraHeaders = v || {}; this._extraKeys = Object.keys(this.#extraHeaders); }
   blocked = [];
   offline = false;
   cacheDisabled = false;
-  get critical() { return [...this.#inflight.values()].some(r => r.critical); }
+  get critical() {
+    for (const r of this.#inflight.values()) if (r.critical) return true;
+    return false;
+  }
 
   constructor(page) { this.#page = page; }
   // Whether the emulated conditions keep requests from a URL.
   unreachable(url) { return this.offline || isBadPort(url) || this.blocked.some(p => globToRegExp('*' + p + '*').test(url)); }
 
   // Does the frame's document have requests under way?
-  busy(frame) { return [...this.#inflight.values()].some(r => r.frame === frame && !r.quiet); }
+  busy(frame) {
+    for (const r of this.#inflight.values()) if (r.frame === frame && !r.quiet) return true;
+    return false;
+  }
+  rememberBody(id, bytes, mime) {
+    if (this._hasBodies) this.#remember(id, bytes, mime);
+  }
   // Abandons every request of the frame's document.
   cancelDocument(frame, id) {
     const current = this.#inflight.get(id);
@@ -738,67 +1073,97 @@ export class PageNetwork {
   // Loads a URL for a frame. Resolves to {error} or {status, statusText, headers, url, bytes, type}.
   async load(frame, { kind, url, navigation, method = 'GET', headers = [], body = null, redirect = 'follow', upload = false, charset: hint, credentials = 'same-origin', mode = kind === 'stylesheet' ? 'no-cors' : 'cors', cache = 'default', integrity = '', referer, referrer, policy, loaderId, requestId, control = new AbortController(), part, progress, stream = false, bypassWorkers = false, sourceSite, keepalive = false, bodySourceNull = false, freshFont = false, dest, hops, follow, required, asker }) {
     const page = this.#page;
-    const id = requestId ?? `${page.id}.${++this.#nextId}`;
-    const critical = ['document','stylesheet','image','script','module','font'].includes(kind);
+    const id = requestId ?? `${page.id}.${++this._nextId}`;
+    const critical = kind === 'document' || kind === 'stylesheet' || kind === 'image' || kind === 'script' || kind === 'module' || kind === 'font';
     this.#inflight.set(id, { control, frame, critical, quiet: kind === 'eventsource', keepalive: !!keepalive });
     const type = TYPES[kind] ?? 'Other';
-    const started = performance.now() / 1000;
-    // What the page may know of how this went, see publishResource.
-    const timed = { pass:true, hops:0, from:0, asked:0, headers:0 }, sinceStart = () => Math.round((performance.now() - started * 1000) * 10) / 10;
+    const startedMs = performance.now();
+    const started = startedMs / 1000;
     const quietSW = !!(frame.serviceWorker || bypassWorkers);
-    const emitNet = (method, params) => { if (!quietSW) page.emit('Network', method, params); };
-    const emitServedFromCache = () => {
-      if (quietSW) return;
-      const sid = page.singleNetSession();
-      if (sid) page.browser.write(`{"sessionId":"${sid}","method":"Network.requestServedFromCache","params":{"requestId":"${id}"}}`);
-      else page.emit('Network', 'Network.requestServedFromCache', { requestId: id });
-    };
-    const emitDataReceived = (dataLength, encodedDataLength) => {
-      if (quietSW) return;
-      const ts = performance.now() / 1000;
-      const sid = page.singleNetSession();
-      if (sid) page.browser.write(`{"sessionId":"${sid}","method":"Network.dataReceived","params":{"requestId":"${id}","timestamp":${ts},"dataLength":${dataLength},"encodedDataLength":${encodedDataLength}}}`);
-      else page.emit('Network', 'Network.dataReceived', { requestId: id, timestamp: ts, dataLength, encodedDataLength });
-    };
-    const emitLoadingFinished = encodedDataLength => {
-      if (quietSW) return;
-      const ts = performance.now() / 1000;
-      const sid = page.singleNetSession();
-      if (sid) page.browser.write(`{"sessionId":"${sid}","method":"Network.loadingFinished","params":{"requestId":"${id}","timestamp":${ts},"encodedDataLength":${encodedDataLength}}}`);
-      else page.emit('Network', 'Network.loadingFinished', { requestId: id, timestamp: ts, encodedDataLength });
-    };
-    const fail = (text, blockedReason) => {
-      const msg = text || blockedReason || 'net::ERR_FAILED';
-      if (!quietSW && text !== 'net::ERR_ABORTED') page.resourceError(url,id,msg);
-      emitNet('Network.loadingFailed', { requestId: id, timestamp: performance.now() / 1000, type, errorText: text, canceled: text === 'net::ERR_ABORTED', ...(blockedReason ? { blockedReason } : {}) });
-      return { error: msg };
-    };
-    // Both adapters track cancellation here, including when a native
-    // transport reports only that the connection closed.
-    const failed = (e, beforeHeaders = false) => fail(control.signal.aborted ? 'net::ERR_ABORTED' : errorText(e, beforeHeaders));
-    const script = kind === 'fetch' || kind === 'xhr' || kind === 'eventsource' || kind === 'module' ||
-      ((kind === 'script' || kind === 'media' || kind === 'image' || kind === 'font' || kind === 'stylesheet') && mode === 'cors');
-    // Code from a data: URL has an origin of its own, not that of its frame.
-    const origin = asker ?? frame.origin;
-    const refuse = (hop, why) => {
-      frame.console('error', `Access to ${kind === 'xhr' ? 'XMLHttpRequest' : kind} at '${hop}' from origin '${origin}' has been blocked by CORS policy: ${why}`);
-      return fail('net::ERR_FAILED');
-    };
-    // Without a check that the other site shares it, only what a page can't
-    // read out may come from there. This doesn't trust what the page's
-    // process says about its request.
-    const shared = script && mode !== 'no-cors';
-    let tainted = false; // some hop left the page's origin
-    let navTainted = false; // some navigation hop left its originating origin
-    const reqOrigin = kind === 'document'
-      ? (frame.navigationSource && /^https?:/.test(frame.navigationSource) ? new URL(frame.navigationSource).origin : origin)
-      : (frame.opaque ? 'null' : origin);
-    let sent = reqOrigin; // the Origin header's value
-    let pass = null; // the preflight that let this request through
-    const forget = () => { for (const k of pass ? [...allowed.keys()] : []) if (k.startsWith(pass)) allowed.delete(k); };
-    if (script && isBadPort(url)) return fail('net::ERR_UNSAFE_PORT');
+    let fastResumed = null;
     try {
-      const extraKeys = Object.keys(this.extraHeaders);
+      const fastPrep = !quietSW && method === 'GET' && !body && headers.length === 0 && !stream && !integrity && !referer && !required && !policy && !freshFont && !sourceSite && !bodySourceNull && asker === undefined && cache === 'default'
+        ? this.#tryFastPrep(page, frame, id, loaderId, type, url, kind, mode, dest, credentials, referrer, startedMs)
+        : null;
+      if (fastPrep) {
+        try {
+          let r;
+          try {
+            fastPrep.asked = Math.round((performance.now() - startedMs) * 10) / 10;
+            r = await transportFetch(url, {
+              contextId: page.context.id, fresh: false, bodySourceNull: false,
+              method: 'GET', headers: fastPrep.outbound, signal: control.signal, body: undefined,
+            });
+          } catch (e) {
+            return this.#emitLoadFail(page, url, id, type, quietSW, control.signal.aborted ? 'net::ERR_ABORTED' : errorText(e, true));
+          }
+          const done = this.#tryFastComplete(page, frame, fastPrep, r);
+          if (done) return done;
+          fastResumed = { prep: fastPrep, r, coalesceSlot: fastPrep.coalesceSlot, coalesceDone: fastPrep.coalesceDone };
+          fastPrep.coalesceDone = null;
+        } finally {
+          if (fastPrep.coalesceDone) { const d = fastPrep.coalesceDone; fastPrep.coalesceDone = null; d(); }
+        }
+      }
+      // What the page may know of how this went, see publishResource.
+      const timed = { pass:true, hops:0, from:0, asked:0, headers:0 }, sinceStart = () => Math.round((performance.now() - startedMs) * 10) / 10;
+      const emitNet = (method, params) => { if (!quietSW && page._netState !== '') page.emit('Network', method, params); };
+      const emitServedFromCache = () => {
+        if (quietSW || page._netState === '') return;
+        const sid = page.singleNetSession();
+        if (sid) page.browser.write(`{"sessionId":"${sid}","method":"Network.requestServedFromCache","params":{"requestId":"${id}"}}`);
+        else page.emit('Network', 'Network.requestServedFromCache', { requestId: id });
+      };
+      const emitDataReceived = (dataLength, encodedDataLength) => {
+        if (quietSW || page._netState === '') return;
+        const sid = page.singleNetSession();
+        if (sid) {
+          const tsStr = perfTsStr(performance.now());
+          page.browser.write(`{"sessionId":"${sid}","method":"Network.dataReceived","params":{"requestId":"${id}","timestamp":${tsStr},"dataLength":${dataLength},"encodedDataLength":${encodedDataLength}}}`);
+        } else {
+          page.emit('Network', 'Network.dataReceived', { requestId: id, timestamp: performance.now() / 1000, dataLength, encodedDataLength });
+        }
+      };
+      const emitLoadingFinished = encodedDataLength => {
+        if (quietSW || page._netState === '') return;
+        const sid = page.singleNetSession();
+        if (sid) {
+          const tsStr = perfTsStr(performance.now());
+          page.browser.write(`{"sessionId":"${sid}","method":"Network.loadingFinished","params":{"requestId":"${id}","timestamp":${tsStr},"encodedDataLength":${encodedDataLength}}}`);
+        } else {
+          page.emit('Network', 'Network.loadingFinished', { requestId: id, timestamp: performance.now() / 1000, encodedDataLength });
+        }
+      };
+      const fail = (text, blockedReason) => {
+        const msg = text || blockedReason || 'net::ERR_FAILED';
+        if (!quietSW && text !== 'net::ERR_ABORTED') page.resourceError(url,id,msg);
+        emitNet('Network.loadingFailed', { requestId: id, timestamp: performance.now() / 1000, type, errorText: text, canceled: text === 'net::ERR_ABORTED', ...(blockedReason ? { blockedReason } : {}) });
+        return { error: msg };
+      };
+      // Both adapters track cancellation here, including when a native
+      // transport reports only that the connection closed.
+      const failed = (e, beforeHeaders = false) => fail(control.signal.aborted ? 'net::ERR_ABORTED' : errorText(e, beforeHeaders));
+      const script = kind === 'fetch' || kind === 'xhr' || kind === 'eventsource' || kind === 'module' ||
+        ((kind === 'script' || kind === 'media' || kind === 'image' || kind === 'font' || kind === 'stylesheet') && mode === 'cors');
+      // Code from a data: URL has an origin of its own, not that of its frame.
+      const origin = asker ?? frame.origin;
+      const refuse = (hop, why) => {
+        frame.console('error', `Access to ${kind === 'xhr' ? 'XMLHttpRequest' : kind} at '${hop}' from origin '${origin}' has been blocked by CORS policy: ${why}`);
+        return fail('net::ERR_FAILED');
+      };
+      // Without a check that the other site shares it, only what a page can't
+      // read out may come from there. This doesn't trust what the page's
+      // process says about its request.
+      const shared = script && mode !== 'no-cors';
+      let tainted = false; // some hop left the page's origin
+      let navTainted = false; // some navigation hop left its originating origin
+      const reqOrigin = kind === 'document'
+        ? (frame.navigationSource && /^https?:/.test(frame.navigationSource) ? new URL(frame.navigationSource).origin : origin)
+        : (frame.opaque ? 'null' : origin);
+      let sent = reqOrigin; // the Origin header's value
+      let pass = null; // the preflight that let this request through
+      const forget = () => { for (const k of pass ? [...allowed.keys()] : []) if (k.startsWith(pass)) allowed.delete(k); };
+      const extraKeys = this._extraKeys;
       const fastCase = headers.length === 0 && extraKeys.length === 0;
       const cased = (k, overrides) => {
         if (fastCase && !overrides) return CASES.get(k) ?? k;
@@ -810,15 +1175,16 @@ export class PageNetwork {
       };
       let hop = url, redirected = null, redirectHasExtraInfo = false, crossed = false, droppedBody = false, prevInterceptionId = null;
       const firstFrom = kind === 'document' ? frame.navigationSource : (sourceSite || frame.site);
-      let fetchSite = kind === 'document' && (!firstFrom || !/^https?:/.test(firstFrom)) ? 'none' : 'same-origin';
+      let fetchSite = kind === 'document' && (!firstFrom || !(firstFrom.startsWith('http:') || firstFrom.startsWith('https:'))) ? 'none' : 'same-origin';
       for (let n = 0; n <= MAX_REDIRECTS; n++) {
         const target = new URL(hop);
         if (script && isBadPortObj(target)) return fail('net::ERR_UNSAFE_PORT');
+        const isHttp = target.protocol === 'http:' || target.protocol === 'https:';
         const from = kind === 'document' ? frame.navigationSource : (sourceSite || frame.site);
-        const crossOrigin = kind !== 'document' && /^https?:$/.test(target.protocol) && target.origin !== origin;
+        const crossOrigin = kind !== 'document' && isHttp && target.origin !== origin;
         if (crossOrigin) tainted = true;
-        if (/^https?:$/.test(target.protocol) && reqOrigin && reqOrigin !== 'null' && target.origin !== reqOrigin) navTainted = true;
-        if (fetchSite !== 'none' && /^https?:$/.test(target.protocol)) {
+        if (isHttp && reqOrigin && reqOrigin !== 'null' && target.origin !== reqOrigin) navTainted = true;
+        if (fetchSite !== 'none' && isHttp) {
           const asker = kind === 'document' ? reqOrigin : origin;
           if (!asker || asker === 'null') fetchSite = 'cross-site';
           else if (target.origin !== asker) fetchSite = fetchSite !== 'cross-site' && sameSiteOrigin(asker, target) ? 'same-site' : 'cross-site';
@@ -835,58 +1201,89 @@ export class PageNetwork {
         const login = target.username ? 'Basic ' + Buffer.from(`${decodeURIComponent(target.username)}:${decodeURIComponent(target.password)}`).toString('base64') : null;
         if (target.username || target.password) { target.username = ''; target.password = ''; }
         const bare = target.href;
-        const h = new Headers({ accept: ACCEPT[kind] ?? '*/*', 'accept-language': 'en-US,en;q=0.9', 'user-agent': page.userAgent });
-        const seenHeaders = new Set();
-        for (const [k, v] of headers) {
-          if (FORBIDDEN.test(k)) continue;
-          const low = k.toLowerCase();
-          if (seenHeaders.has(low)) h.append(k, v);
-          else { seenHeaders.add(low); h.set(k, v); }
-        }
-        for (const [k, v] of Object.entries(this.extraHeaders)) h.set(k, v);
-        if (h.has('range') && !h.has('accept-encoding')) h.set('accept-encoding', 'identity');
         if (this.cacheDisabled && cache === 'default') cache = 'reload';
-        if (cache === 'default' && ['if-modified-since', 'if-none-match', 'if-unmodified-since', 'if-match', 'if-range'].some(k => h.has(k))) cache = 'no-store';
-        if (cache === 'no-cache' && !h.has('cache-control')) h.set('cache-control', 'max-age=0');
-        if (cache === 'no-store' || cache === 'reload') { if (!h.has('pragma')) h.set('pragma', 'no-cache'); if (!h.has('cache-control')) h.set('cache-control', 'no-cache'); }
-        if (from && /^https?:/.test(from)) {
-          // A navigation goes by the document that asked for it.
-          const rp = policy || (kind === 'document' ? '' : frame.referrerPolicy);
-          const r = referrer === '' ? null : refererFor(rp, referrer && referrer !== 'about:client' ? referrer : from, target);
-          if (r) h.set('referer', r);
-          if (script) referrer = r ?? '';
-          if (method !== 'GET' && method !== 'HEAD') {
-            let origVal = sent;
-            const nonCors = kind === 'document' || mode !== 'cors';
-            if (nonCors) {
-              const downgrade = /^https:/.test(from) && target.protocol !== 'https:';
-              if (rp === 'no-referrer' || (rp === 'same-origin' && target.origin !== reqOrigin) ||
-                  ((rp === 'no-referrer-when-downgrade' || rp === 'strict-origin' || rp === 'strict-origin-when-cross-origin') && downgrade)) {
-                origVal = 'null';
-              }
+        const cookies = !script && kind !== 'cspreport' && credentials !== 'omit' || (credentials !== 'omit' && (credentials === 'include' || !tainted));
+        const cookie = !cookies || page.context.cookies.empty ? '' : page.context.cookies.header(target.href, from && (from.startsWith('http:') || from.startsWith('https:')) ? from : null, kind === 'document');
+        const signs = cookies && isHttp;
+        let given = signs && !page.context.logins.empty ? page.context.logins.near(target) : null;
+        const own = signs && !(script && tainted) ? login : null;
+        if (given && own) given = own;
+        const canFastHdrs = fastCase && kind !== 'document' && method === 'GET' && !tainted && isHttp &&
+          cache === 'default' && !referer && !required && !given && !cookie && !policy &&
+          (!sourceSite || sourceSite === frame.site);
+        let h = null, fastProf = null, fastReqJson = null, fastOutbound = null, fastRefStr = '', request;
+        if (fastResumed) {
+          fastProf = fastResumed.prep.fastProf;
+          fastRefStr = fastResumed.prep.fastRefStr;
+          if (script) referrer = fastRefStr;
+          request = fastResumed.prep.request;
+          fastReqJson = fastResumed.prep.fastReqJson;
+          fastOutbound = fastResumed.prep.outbound;
+        } else if (canFastHdrs) {
+          const oInfo = fastOriginInfo(target.origin);
+          const prof = fastReqProfile(frame, page, target.origin, oInfo, kind, mode, dest);
+          const resolvedRef = prof.hasSiteRef ? fastSameOriginRef(referrer, target.origin, frame.referrerPolicy, frame._fastReqRef) : null;
+          if (resolvedRef !== undefined) {
+            fastProf = prof;
+            fastRefStr = resolvedRef || '';
+            if (script) referrer = fastRefStr;
+            if (resolvedRef === frame._fastReqRef) {
+              request = { url: hop, method, headers: prof.pairs.slice(), body };
+              fastReqJson = prof.json;
+              fastOutbound = prof.outbound;
+            } else {
+              request = { url: hop, method, headers: resolvedRef ? prof.basePairs.concat([['referer', resolvedRef]], prof.secPairs) : prof.basePairs.concat(prof.secPairs), body };
+              fastReqJson = resolvedRef ? (prof.jsonHead + ',"referer":' + JSON.stringify(resolvedRef) + prof.jsonTail) : (prof.jsonHead + prof.jsonTail);
+              fastOutbound = resolvedRef ? prof.baseOut.concat([['Referer', resolvedRef]], prof.secOut) : prof.baseOut.concat(prof.secOut);
             }
-            h.set('origin', origVal);
           }
         }
-        if ((script || kind === 'font') && tainted && mode !== 'no-cors' && !h.has('origin')) h.set('origin', sent);
-        if (referer) h.set('referer', referer);
-        if (/^https?:$/.test(target.protocol) && isTrustworthy(target)) {
-          h.set('sec-fetch-dest', kind === 'document' ? (frame.main ? 'document' : 'iframe') : kind === 'stylesheet' ? 'style' : kind === 'media' ? 'video' : kind === 'module' ? dest ?? 'script' : ['fetch','xhr','eventsource'].includes(kind) ? 'empty' : kind);
-          h.set('sec-fetch-mode', kind === 'document' ? 'navigate' : (script || kind === 'font') ? mode : kind === 'worker' ? 'same-origin' : 'no-cors');
-          h.set('sec-fetch-site', fetchSite);
+        if (!fastProf) {
+          h = new Headers({ accept: ACCEPT[kind] ?? '*/*', 'accept-language': 'en-US,en;q=0.9', 'user-agent': page.userAgent });
+          const seenHeaders = new Set();
+          for (const [k, v] of headers) {
+            if (FORBIDDEN.test(k)) continue;
+            const low = k.toLowerCase();
+            if (seenHeaders.has(low)) h.append(k, v);
+            else { seenHeaders.add(low); h.set(k, v); }
+          }
+          for (const [k, v] of Object.entries(this.extraHeaders)) h.set(k, v);
+          if (h.has('range') && !h.has('accept-encoding')) h.set('accept-encoding', 'identity');
+          if (cache === 'default' && ['if-modified-since', 'if-none-match', 'if-unmodified-since', 'if-match', 'if-range'].some(k => h.has(k))) cache = 'no-store';
+          if (cache === 'no-cache' && !h.has('cache-control')) h.set('cache-control', 'max-age=0');
+          if (cache === 'no-store' || cache === 'reload') { if (!h.has('pragma')) h.set('pragma', 'no-cache'); if (!h.has('cache-control')) h.set('cache-control', 'no-cache'); }
+          if (from && (from.startsWith('http:') || from.startsWith('https:'))) {
+            // A navigation goes by the document that asked for it.
+            const rp = policy || (kind === 'document' ? '' : frame.referrerPolicy);
+            const r = referrer === '' ? null : refererFor(rp, referrer && referrer !== 'about:client' ? referrer : from, target);
+            if (r) h.set('referer', r);
+            if (script) referrer = r ?? '';
+            if (method !== 'GET' && method !== 'HEAD') {
+              let origVal = sent;
+              const nonCors = kind === 'document' || mode !== 'cors';
+              if (nonCors) {
+                const downgrade = from.startsWith('https:') && target.protocol !== 'https:';
+                if (rp === 'no-referrer' || (rp === 'same-origin' && target.origin !== reqOrigin) ||
+                    ((rp === 'no-referrer-when-downgrade' || rp === 'strict-origin' || rp === 'strict-origin-when-cross-origin') && downgrade)) {
+                  origVal = 'null';
+                }
+              }
+              h.set('origin', origVal);
+            }
+          }
+          if ((script || kind === 'font') && tainted && mode !== 'no-cors' && !h.has('origin')) h.set('origin', sent);
+          if (referer) h.set('referer', referer);
+          if (isHttp && isTrustworthy(target)) {
+            h.set('sec-fetch-dest', kind === 'document' ? (frame.main ? 'document' : 'iframe') : kind === 'stylesheet' ? 'style' : kind === 'media' ? 'video' : kind === 'module' ? dest ?? 'script' : ['fetch','xhr','eventsource'].includes(kind) ? 'empty' : kind);
+            h.set('sec-fetch-mode', kind === 'document' ? 'navigate' : (script || kind === 'font') ? mode : kind === 'worker' ? 'same-origin' : 'no-cors');
+            h.set('sec-fetch-site', fetchSite);
+          }
+          if (given && !h.has('authorization')) h.set('authorization', given);
+          else if (h.has('authorization')) given = null;
+          if (cookie) h.set('cookie', cookie);
+          if (required) h.set('sec-required-csp', required);
+          request = { url: hop, method, headers: [...h], body };
         }
-        const cookies = !script && kind !== 'cspreport' && credentials !== 'omit' || (credentials !== 'omit' && (credentials === 'include' || !tainted));
-        const cookie = !cookies ? '' : page.context.cookies.header(target.href, from && /^https?:/.test(from) ? from : null, kind === 'document');
-        // The names and passwords a server may be given: the URL's own once it
-        // asks, and those it took before right away.
-        const signs = cookies && /^https?:$/.test(target.protocol) && !h.has('authorization');
-        const own = signs && !(script && tainted) ? login : null;
-        let given = signs ? page.context.logins.near(target) : null;
-        if (given && own) given = own;
-        if (given) h.set('authorization', given);
-        if (cookie) h.set('cookie', cookie);
-        if (required) h.set('sec-required-csp', required);
-        let request = { url: hop, method, headers: [...h], body };
         // A canvas draw may use an already available face synchronously.
         // Never wait on interception, revalidation or I/O on this path.
         // Check the final request headers (including Vary) before emitting
@@ -895,26 +1292,20 @@ export class PageNetwork {
         if (freshFont) {
           const store = page.context.httpCache;
           if (kind !== 'font' || method !== 'GET' || cache !== 'default' || frame.opaque ||
-              frame.controller || target.origin !== origin || !/^https?:$/.test(target.protocol) ||
+              frame.controller || target.origin !== origin || !isHttp ||
               !store || this.offline || this.cacheDisabled || this.#intercepts.size ||
-              h.has('range') || h.has('cache-control') || h.has('pragma'))
+              (h && (h.has('range') || h.has('cache-control') || h.has('pragma'))))
             return {error:'net::ERR_CACHE_MISS'};
           fontHit = store.lookup(bare, request.headers, cookies);
           if (!fontHit || fontHit.status !== 200 || !store.isFresh(fontHit))
             return {error:'net::ERR_CACHE_MISS'};
         }
-        if (!quietSW) {
-          const sid0 = !redirected && !request.body ? page.singleNetSession() : null;
-          if (sid0) {
-            const reqHdrs = JSON.stringify(headerObject(request.headers, /^cookie2?$/i));
-            const hash = target.hash;
-            const rUrl = hash ? bare.slice(0, bare.length - hash.length) : bare;
-            const fragPart = hash ? `,"urlFragment":${JSON.stringify(hash)}` : '';
-            const docUrl = kind === 'document' ? hop : frame.url;
-            const initType = kind === 'document' ? 'other' : kind === 'fetch' || kind === 'xhr' ? 'script' : 'parser';
-            const ts = performance.now() / 1000;
-            const wt = Date.now() / 1000;
-            page.browser.write(`{"sessionId":"${sid0}","method":"Network.requestWillBeSent","params":{"requestId":"${id}","loaderId":${JSON.stringify(loaderId ?? frame.loaderId)},"documentURL":${JSON.stringify(docUrl)},"request":{"url":${JSON.stringify(rUrl)}${fragPart},"method":"${request.method}","headers":${reqHdrs},"mixedContentType":"none","initialPriority":"High","referrerPolicy":"strict-origin-when-cross-origin","isSameSite":true},"timestamp":${ts},"wallTime":${wt},"initiator":{"type":"${initType}"},"redirectHasExtraInfo":${redirectHasExtraInfo ? 'true' : 'false'},"type":"${type}","frameId":"${frame.id}","hasUserGesture":false}}`);
+        if (!quietSW && !fastResumed) {
+          const netSt0 = page._netState;
+          if (netSt0 === '') {
+            // No session has Network domain enabled.
+          } else if (netSt0 && !redirected && !request.body) {
+            this.#emitReqWillBeSentFast(page, frame, netSt0, id, loaderId, kind, hop, bare, target, request, fastReqJson, redirectHasExtraInfo, type);
           } else {
             emitNet('Network.requestWillBeSent', {
               requestId: id, loaderId: loaderId ?? frame.loaderId, documentURL: kind === 'document' ? hop : frame.url,
@@ -929,9 +1320,9 @@ export class PageNetwork {
             /^https:/i.test(frame.site || frame.url) &&
             ['font','script','module','stylesheet','worker','xhr','fetch','eventsource'].includes(kind))
           return fail('', 'mixed-content');
-        if (/^https?:$/.test(target.protocol) && page.browser.blockRequest?.(hop,type))
+        if (isHttp && page.browser.blockRequest?.(hop,type))
           return fail('net::ERR_BLOCKED_BY_CLIENT');
-        if (this.blocked.some(p => globToRegExp('*' + p + '*').test(hop))) return fail('net::ERR_BLOCKED_BY_CLIENT');
+        if (this.blocked.length > 0 && this.blocked.some(p => globToRegExp('*' + p + '*').test(hop))) return fail('net::ERR_BLOCKED_BY_CLIENT');
         let response = null, wire = null, overrideHeaders = null, revalidated = null;
         const client = !quietSW && this.#intercepts.size ? this.#intercept(hop,type) : null;
         let interceptionId;
@@ -950,7 +1341,7 @@ export class PageNetwork {
             if (response?.error) return fail(control.signal.aborted ? 'net::ERR_ABORTED' : 'net::ERR_FAILED');
           }
           if (!response && client) {
-            interceptionId = `interception-${id}-${++this.#nextId}`;
+            interceptionId = `interception-${id}-${++this._nextId}`;
             const verdict = await this.#pause(client, interceptionId, request, type, control.signal, frame, {networkId:id, ...(prevInterceptionId ? {redirectedRequestId:prevInterceptionId} : {})});
             if (verdict.action === 'fail') return fail(verdict.reason === 'Aborted' ? 'net::ERR_ABORTED' : 'net::ERR_' + verdict.reason.replace(/([a-z])([A-Z])/g, '$1_$2').toUpperCase().replace(/^FAILED$/, 'FAILED'));
             if (verdict.action === 'fulfill') response = verdict.response;
@@ -962,7 +1353,8 @@ export class PageNetwork {
                 // is separate request state, even when omitted from that list.
                 const supplied = headerLookup(vh, 'referer');
                 if (supplied === null) {
-                  if (h.has('referer')) vh.push(['Referer', h.get('referer')]);
+                  const prevRef = fastProf ? fastRefStr : (h?.get('referer') || '');
+                  if (prevRef) vh.push(['Referer', prevRef]);
                 } else if (supplied === '' || (/^https?:\/\//i.test(supplied) && URL.canParse(supplied))) {
                   // A debugger-supplied URL survives a redirect unless an
                   // explicit policy restricts it. Never send it on downgrade.
@@ -977,7 +1369,7 @@ export class PageNetwork {
               // Always refresh cookies from the browser cookie store on continue.
               const finalUrl = request.url === hop ? target : new URL(request.url);
               const sendCookies = !script && credentials !== 'omit' || (credentials !== 'omit' && (credentials === 'include' || (!tainted && finalUrl.origin === origin)));
-              const freshCookie = !sendCookies ? '' : page.context.cookies.header(finalUrl.href, from && /^https?:/.test(from) ? from : null, kind === 'document');
+              const freshCookie = !sendCookies ? '' : page.context.cookies.header(finalUrl.href, from && (from.startsWith('http:') || from.startsWith('https:')) ? from : null, kind === 'document');
               request.headers = request.headers.filter(([k]) => k.toLowerCase() !== 'cookie');
               if (freshCookie) request.headers.push(['cookie', freshCookie]);
             }
@@ -985,22 +1377,23 @@ export class PageNetwork {
         }
         const httpCache = page.context.httpCache;
         const useMapH = !client;
-        const reqCCRaw = useMapH ? (h.get('cache-control') || '') : (headerLookup(request.headers, 'cache-control') || '');
+        const reqCCRaw = fastProf && useMapH ? '' : (useMapH ? (h.get('cache-control') || '') : (headerLookup(request.headers, 'cache-control') || ''));
         const reqCC = reqCCRaw ? parseCC(reqCCRaw) : {};
         const reqNoStore = !!reqCC['no-store'];
         const reqNoCache = !!reqCC['no-cache'] || reqCC['max-age'] === '0';
         const reqOnlyIfCached = !!reqCC['only-if-cached'];
-        const reqRangeRaw = useMapH ? (h.get('range') ?? null) : headerLookup(request.headers, 'range');
+        const reqRangeRaw = fastProf && useMapH ? null : (useMapH ? (h.get('range') ?? null) : headerLookup(request.headers, 'range'));
         const reqRange = reqRangeRaw ? parseByteRange(reqRangeRaw) : null;
-        const canUseCache = !response && httpCache && /^https?:$/.test(target.protocol) &&
+        const canUseCache = !response && httpCache && isHttp &&
           request.method === 'GET' && !this.cacheDisabled && !this.#intercepts.size && cache !== 'no-store' && cache !== 'reload' && !reqNoStore;
-        const callerConditional = useMapH
+        const callerConditional = fastProf && useMapH ? false : (useMapH
           ? (h.has('if-modified-since') || h.has('if-none-match') || h.has('if-match') || h.has('if-unmodified-since') || h.has('if-range'))
-          : request.headers.some(([k]) => /^if-(modified-since|none-match|match|unmodified-since|range)$/i.test(k));
-        let coalesceDone = null;
-        let coalesceSlot = null;
+          : request.headers.some(([k]) => /^if-(modified-since|none-match|match|unmodified-since|range)$/i.test(k)));
+        let coalesceDone = fastResumed ? fastResumed.coalesceDone : null;
+        let coalesceSlot = fastResumed ? fastResumed.coalesceSlot : null;
+        if (fastResumed) fastResumed.coalesceDone = null;
         try {
-        if (canUseCache) {
+        if (canUseCache && !fastResumed) {
           const cacheUrl = request.url === hop ? bare : request.url;
           let cached = fontHit || httpCache.lookup(cacheUrl, request.headers, cookies);
           const serveCached = entry => {
@@ -1016,7 +1409,7 @@ export class PageNetwork {
             return { status: entry.status, statusText: entry.statusText, protocol: entry.protocol, headers: entry.headers, bytes: entry.bytes, fromDiskCache: true, _entry: entry };
           };
           const canCoalesce = !fontHit && !callerConditional && !reqRange && !reqNoCache && cache === 'default' && !client && !stream &&
-              !page.context.services && (useMapH ? !h.has('authorization') : headerLookup(request.headers, 'authorization') === null) &&
+              !page.context.services && (fastProf && useMapH ? true : (useMapH ? !h.has('authorization') : headerLookup(request.headers, 'authorization') === null)) &&
               (kind === 'module' || kind === 'script' || kind === 'stylesheet' || kind === 'font');
           const needsNetwork = !cached || (!httpCache.isFresh(cached, reqCC) && !httpCache.canSwr(cached));
           if (canCoalesce && needsNetwork) {
@@ -1128,18 +1521,24 @@ export class PageNetwork {
           }
           let r;
           const destination = request.url === hop ? bare : request.url;
-          let outbound = request.headers.map(([k, v]) => [cased(k, overrideHeaders), v]);
+          let outbound = fastOutbound && !overrideHeaders && !revalidated ? fastOutbound : request.headers.map(([k, v]) => [cased(k, overrideHeaders), v]);
           let contextId = page.context.id, fresh = false, challenged = false, givenRealm = null;
           const offered = new Set([given]);
           for (;;) {
-            try {
-              timed.asked = sinceStart();
-              r = await transportFetch(destination, {
-                contextId, fresh, bodySourceNull,
-                method: request.method, headers: outbound, signal: control.signal,
-                body: request.method === 'GET' || request.method === 'HEAD' ? undefined : request.body ?? undefined,
-              });
-            } catch (e) { forget(); return failed(e, true); }
+            if (fastResumed) {
+              r = fastResumed.r;
+              timed.asked = fastResumed.prep.asked;
+              fastResumed = null;
+            } else {
+              try {
+                timed.asked = sinceStart();
+                r = await transportFetch(destination, {
+                  contextId, fresh, bodySourceNull,
+                  method: request.method, headers: outbound, signal: control.signal,
+                  body: request.method === 'GET' || request.method === 'HEAD' ? undefined : request.body ?? undefined,
+                });
+              } catch (e) { forget(); return failed(e, true); }
+            }
             // Match Chromium's limit before exposing a response or reading
             // any body data. Unknown codings count toward the same limit.
             const encoding = r.headers.get('content-encoding');
@@ -1267,9 +1666,9 @@ export class PageNetwork {
         const get = k => headerLookup(response.headers, k) ?? '';
         timed.headers = sinceStart();
         // https://fetch.spec.whatwg.org/#concept-tao-check
-        if (timed.pass) {
+        if (timed.pass && (kind === 'document' ? navTainted : tainted)) {
           const names = (headerLookupAll(response.headers, 'timing-allow-origin') ?? []).flatMap(v => v.split(',')).map(v => v.trim());
-          timed.pass = names.includes('*') || names.includes(sent || 'null') || !(kind === 'document' ? navTainted : tainted);
+          timed.pass = names.includes('*') || names.includes(sent || 'null');
         }
         const meta = response._entry ? entryMeta(response._entry) : null;
         let extracted, mime, charset, nosniff, headerBytes, descHeaders;
@@ -1288,26 +1687,15 @@ export class PageNetwork {
           nosniff = isNoSniff(response.headers);
           headerBytes = wire?.headerBytes ?? (17 + response.statusText.length +
             response.headers.reduce((n, [k, v]) => n + k.length + v.length + 4, 0));
-          descHeaders = headerObject(response.headers, response.extraInfo ? /^set-cookie2?$/i : null);
+          descHeaders = null;
         }
+        const getDescHeaders = () => descHeaders ?? (descHeaders = headerObject(response.headers, response.extraInfo ? /^set-cookie2?$/i : null));
         const hasExtraInfo = !!response.extraInfo;
-        if (hasExtraInfo && !quietSW) {
+        if (hasExtraInfo && !quietSW && page._netState !== '') {
           const sidE = page.singleNetSession();
           if (sidE) {
-            const reqRawJ = JSON.stringify(rawHeaderObject(wire?.rawRequestHeaders ?? request.headers));
-            page.browser.write(`{"sessionId":"${sidE}","method":"Network.requestWillBeSentExtraInfo","params":{"requestId":"${id}","associatedCookies":[],"headers":${reqRawJ}}}`);
-            if (meta && wire?.rawResponseHeaders === response.headers && wire?.protocol !== 'h2') {
-              const rj = meta.rawHeadersJson ?? (meta.rawHeadersJson = JSON.stringify(meta.rawHeadersObj ?? (meta.rawHeadersObj = rawHeaderObject(response.headers))));
-              const htj = meta.headersTextJson ?? (meta.headersTextJson = JSON.stringify(wire.headersText));
-              page.browser.write(`{"sessionId":"${sidE}","method":"Network.responseReceivedExtraInfo","params":{"requestId":"${id}","blockedCookies":[],"headers":${rj},"headersText":${htj},"resourceIPAddressSpace":"Local","statusCode":${response.status}}}`);
-            } else {
-              emitNet('Network.responseReceivedExtraInfo', {
-                requestId: id, blockedCookies: [],
-                headers: meta && wire?.rawResponseHeaders === response.headers ? (meta.rawHeadersObj ?? (meta.rawHeadersObj = rawHeaderObject(response.headers))) : rawHeaderObject(wire?.rawResponseHeaders ?? response.headers),
-                headersText: wire?.protocol === 'h2' ? undefined : wire?.headersText ?? (`HTTP/1.1 ${response.status} ${response.statusText}\r\n` + response.headers.map(([k, v]) => `${k}: ${v}\r\n`).join('') + '\r\n'),
-                resourceIPAddressSpace: 'Local', statusCode: response.status,
-              });
-            }
+            const cachedReqProf = fastProf && fastOutbound === fastProf.outbound && !overrideHeaders && !revalidated && request.url === hop ? fastProf : null;
+            this.#emitExtraInfoFast(page, sidE, id, wire, request, response, meta, cachedReqProf);
           } else {
             emitNet('Network.requestWillBeSentExtraInfo', {
               requestId: id, associatedCookies: [],
@@ -1323,7 +1711,7 @@ export class PageNetwork {
         }
         const makeDescribed = () => ({
           url: hop, status: response.status, statusText: response.statusText,
-          headers: descHeaders,
+          headers: getDescHeaders(),
           mimeType: mime, charset,
           connectionReused: wire?.connectionReused ?? false, connectionId: wire?.connectionId ?? 0, fromDiskCache: !!response.fromDiskCache, fromServiceWorker: !!response.worker, fromPrefetchCache: false, encodedDataLength: headerBytes,
           timing: { requestTime: started, proxyStart: -1, proxyEnd: -1, dnsStart: -1, dnsEnd: -1, connectStart: -1, connectEnd: -1, sslStart: -1, sslEnd: -1, workerStart: -1, workerReady: -1, workerFetchStart: -1, workerRespondWithSettled: -1, sendStart: 0, sendEnd: 0, pushStart: 0, pushEnd: 0, receiveHeadersStart: 0, receiveHeadersEnd: (performance.now() / 1000 - started) * 1000 },
@@ -1423,16 +1811,10 @@ export class PageNetwork {
         const emitReceived = () => {
           if (orbSent) return;
           orbSent = true;
-          if (quietSW) return;
+          if (quietSW || page._netState === '') return;
           const sidR = page.singleNetSession();
           if (sidR) {
-            const mh = meta ? (meta.headersJson ?? (meta.headersJson = JSON.stringify(meta.headersObj))) : JSON.stringify(descHeaders);
-            const ts = performance.now() / 1000;
-            const recvEnd = (ts - started) * 1000;
-            const nowMs = Date.now();
-            const proto = wire?.protocol ?? response.protocol ?? 'http/1.1';
-            const sec = target.protocol === 'https:' ? 'secure' : 'insecure';
-            page.browser.write(`{"sessionId":"${sidR}","method":"Network.responseReceived","params":{"requestId":"${id}","loaderId":${JSON.stringify(loaderId ?? frame.loaderId)},"timestamp":${ts},"type":"${type}","response":{"url":${JSON.stringify(hop)},"status":${response.status},"statusText":${JSON.stringify(response.statusText)},"headers":${mh},"mimeType":${JSON.stringify(mime)},"charset":${JSON.stringify(charset)},"connectionReused":${wire?.connectionReused ? 'true' : 'false'},"connectionId":${wire?.connectionId ?? 0},"fromDiskCache":${response.fromDiskCache ? 'true' : 'false'},"fromServiceWorker":${response.worker ? 'true' : 'false'},"fromPrefetchCache":false,"encodedDataLength":${headerBytes},"timing":{"requestTime":${started},"proxyStart":-1,"proxyEnd":-1,"dnsStart":-1,"dnsEnd":-1,"connectStart":-1,"connectEnd":-1,"sslStart":-1,"sslEnd":-1,"workerStart":-1,"workerReady":-1,"workerFetchStart":-1,"workerRespondWithSettled":-1,"sendStart":0,"sendEnd":0,"pushStart":0,"pushEnd":0,"receiveHeadersStart":0,"receiveHeadersEnd":${recvEnd}},"responseTime":${nowMs},"protocol":"${proto}","alternateProtocolUsage":"unspecifiedReason","securityState":"${sec}"},"hasExtraInfo":${hasExtraInfo ? 'true' : 'false'},"frameId":"${frame.id}"}}`);
+            this.#emitRespReceivedFast(page, frame, sidR, id, loaderId, type, hop, target, response, wire, meta, getDescHeaders, mime, charset, headerBytes, startedMs, hasExtraInfo);
           } else {
             emitNet('Network.responseReceived', { requestId: id, loaderId: loaderId ?? frame.loaderId, timestamp: performance.now() / 1000, type, response: makeDescribed(), hasExtraInfo, frameId: frame.id });
           }
@@ -1481,6 +1863,9 @@ export class PageNetwork {
         };
         if (!bufferBeforeStream && !orbPending) beginResponse(bytes);
         let discardBody = false;
+        if (!bytes && !streams && !partial && !orbPending && response.stream?.body?.takeWhole) {
+          bytes = response.stream.body.takeWhole();
+        }
         if (!bytes) {
           const parts = [];
           let size = 0;
@@ -1569,6 +1954,14 @@ export class PageNetwork {
         // a document that will not be shown ends as a canceled load
         if (kind === 'document' && !displayable(last)) fail('net::ERR_ABORTED');
         else emitLoadingFinished(headerBytes + bodyBytes);
+        if (bytes && bytes._initialRaw) {
+          if (stored) {
+            bytes.dropInitialRaw();
+          } else if (kind !== 'module' && kind !== 'worker' && kind !== 'eventsource') {
+            if (bytes._bytes === null) void bytes.bytes;
+            bytes.dropInitialRaw();
+          }
+        }
         return last;
         } finally {
           if (coalesceDone) { const done = coalesceDone; coalesceDone = null; done(); }
@@ -1576,9 +1969,275 @@ export class PageNetwork {
       }
       return fail('net::ERR_TOO_MANY_REDIRECTS');
     } finally {
+      if (fastResumed?.coalesceDone) { const d = fastResumed.coalesceDone; fastResumed.coalesceDone = null; d(); }
       this.#inflight.delete(id);
       frame.networkChanged();
     }
+  }
+
+  // JIT-compiled synchronous helpers called from async PageNetwork.load / loadForPage.
+  #emitLoadFail(page, url, id, type, quietSW, text, blockedReason) {
+    const msg = text || blockedReason || 'net::ERR_FAILED';
+    if (!quietSW && text !== 'net::ERR_ABORTED') page.resourceError(url, id, msg);
+    if (!quietSW && page._netState !== '') {
+      page.emit('Network', 'Network.loadingFailed', { requestId: id, timestamp: performance.now() / 1000, type, errorText: text, canceled: text === 'net::ERR_ABORTED', ...(blockedReason ? { blockedReason } : {}) });
+    }
+    return { error: msg };
+  }
+  #tryFastPrep(page, frame, id, loaderId, type, url, kind, mode, dest, credentials, referrer, startedMs) {
+    if (kind !== 'module' && kind !== 'script' && kind !== 'stylesheet' && kind !== 'font' && kind !== 'image' && kind !== 'fetch' && kind !== 'xhr') return null;
+    if (this._extraKeys.length !== 0 || this.cacheDisabled || this.offline || this.blocked.length !== 0 || this._hasIntercepts) return null;
+    const ctx = page.context;
+    if (ctx.services || frame.serviceWorker || frame.opaque || page.browser.blockRequest || !ctx.cookies.empty || !ctx.logins.empty) return null;
+    const netSt0 = page._netState;
+    if (netSt0 === null) return null;
+    const origin = frame.origin;
+    if (!origin || origin === 'null' || url.length <= origin.length || url.charCodeAt(origin.length) !== 47 || !url.startsWith(origin)) return null;
+    if (url.indexOf('#') >= 0 || url.indexOf('\\') >= 0 || url.indexOf('/./') >= 0 || url.indexOf('/../') >= 0 || url.endsWith('/.') || url.endsWith('/..')) return null;
+    for (let i = origin.length; i < url.length; i++) {
+      const c = url.charCodeAt(i);
+      if (c <= 32 || c >= 127) return null;
+    }
+    const oInfo = fastOriginInfo(origin);
+    if (!oInfo.ok) return null;
+    const prof = fastReqProfile(frame, page, origin, oInfo, kind, mode, dest);
+    const resolvedRef = prof.hasSiteRef ? fastSameOriginRef(referrer, origin, frame.referrerPolicy, frame._fastReqRef) : null;
+    if (resolvedRef === undefined) return null;
+    const fastRefStr = resolvedRef || '';
+    let request, fastReqJson, outbound;
+    if (resolvedRef === frame._fastReqRef) {
+      request = { url, method: 'GET', headers: prof.pairs.slice(), body: null };
+      fastReqJson = prof.json;
+      outbound = prof.outbound;
+    } else {
+      request = { url, method: 'GET', headers: resolvedRef ? prof.basePairs.concat([['referer', resolvedRef]], prof.secPairs) : prof.basePairs.concat(prof.secPairs), body: null };
+      fastReqJson = resolvedRef ? (prof.jsonHead + ',"referer":' + JSON.stringify(resolvedRef) + prof.jsonTail) : (prof.jsonHead + prof.jsonTail);
+      outbound = resolvedRef ? prof.baseOut.concat([['Referer', resolvedRef]], prof.secOut) : prof.baseOut.concat(prof.secOut);
+    }
+    const cookies = credentials !== 'omit';
+    const httpCache = ctx.httpCache;
+    if (httpCache) {
+      if (httpCache.lookup(url, request.headers, cookies) !== null) return null;
+    }
+    const canCoalesce = !!httpCache && (kind === 'module' || kind === 'script' || kind === 'stylesheet' || kind === 'font');
+    let coalesceSlot = null, coalesceDone = null;
+    if (canCoalesce) {
+      const ck = url + '\0' + (cookies ? '1' : '0');
+      if (httpCache.pending.has(ck)) return null;
+      let finish;
+      const promise = new Promise(r => { finish = r; });
+      const slot = { promise, shared: null };
+      httpCache.pending.set(ck, slot);
+      coalesceSlot = slot;
+      coalesceDone = () => { if (httpCache.pending.get(ck) === slot) httpCache.pending.delete(ck); finish(); };
+    }
+    const startedStr = perfTsStr(startedMs);
+    const urlJson = JSON.stringify(url);
+    if (netSt0 !== '') {
+      const initType = kind === 'fetch' || kind === 'xhr' ? 'script' : 'parser';
+      const wtStr = tsStrOf(Date.now());
+      const ldr = loaderId ?? frame.loaderId;
+      let ldrJson;
+      if (ldr === frame._fastLoaderVal) ldrJson = frame._fastLoaderJson;
+      else { ldrJson = JSON.stringify(ldr); if (ldr === frame.loaderId) { frame._fastLoaderVal = ldr; frame._fastLoaderJson = ldrJson; } }
+      let docJson;
+      if (frame.url === frame._fastDocUrlVal) docJson = frame._fastDocUrlJson;
+      else { docJson = JSON.stringify(frame.url); frame._fastDocUrlVal = frame.url; frame._fastDocUrlJson = docJson; }
+      page.browser.write('{"sessionId":"' + netSt0 + '","method":"Network.requestWillBeSent","params":{"requestId":"' + id + '","loaderId":' + ldrJson + ',"documentURL":' + docJson + ',"request":{"url":' + urlJson + ',"method":"GET","headers":' + fastReqJson + ',"mixedContentType":"none","initialPriority":"High","referrerPolicy":"strict-origin-when-cross-origin","isSameSite":true},"timestamp":' + startedStr + ',"wallTime":' + wtStr + ',"initiator":{"type":"' + initType + '"},"redirectHasExtraInfo":false,"type":"' + type + '","frameId":"' + frame.id + '","hasUserGesture":false}}');
+    }
+    return {
+      id, loaderId, type, url, urlJson, kind, dest, cookies, oInfo, httpCache,
+      fastProf: prof, fastReqJson, fastRefStr, request, outbound,
+      coalesceSlot, coalesceDone, startedMs, startedStr, asked: 0,
+    };
+  }
+  #tryFastComplete(page, frame, prep, r) {
+    if (r.status !== 200 || !r.wire || !r.body || !r.body.takeWhole) return null;
+    const wire = r.wire;
+    const list = wire.rawResponseHeaders;
+    if (!list) return null;
+    let ct = '', ctCount = 0, cd = '', ce = '', st = '', xcto = '';
+    let dupKey = false;
+    const hdrObj = {};
+    for (let i = 0; i < list.length; i++) {
+      const k = list[i][0], v = list[i][1];
+      const lk = k.toLowerCase();
+      if (lk === 'set-cookie' || lk === 'clear-site-data') return null;
+      if (lk === 'content-type') { ct = v; ctCount++; }
+      else if (lk === 'content-disposition') cd = cd ? cd + ', ' + v : v;
+      else if (lk === 'content-encoding') ce = ce ? ce + ', ' + v : v;
+      else if (lk === 'server-timing') st = st ? st + ', ' + v : v;
+      else if (lk === 'x-content-type-options') xcto = xcto ? xcto + ', ' + v : v;
+      if (k in hdrObj) { dupKey = true; hdrObj[k] = hdrObj[k] + ', ' + v; }
+      else hdrObj[k] = v;
+    }
+    if (ctCount > 1) return null;
+    if (ce && ce.split(',', 11).length > 10) return null;
+    const nosniff = xcto !== '' && isNoSniff(xcto);
+    const extracted = ct ? extractMime([ct]) : null;
+    const mime = extracted?.essence ?? '';
+    const charset = extracted?.params.get('charset') ?? '';
+    const kind = prep.kind;
+    if ((kind === 'script' || kind === 'stylesheet') && nosniff && !(kind === 'stylesheet' ? mime === 'text/css' : javascriptMime(mime))) return null;
+    if ((kind === 'script' || (kind === 'module' && (prep.dest ?? 'script') === 'script')) && /^(?:(?:audio|image|video)\/|text\/csv$)/.test(mime) && !mime.endsWith('+json')) return null;
+    const bytes = r.body.takeWhole();
+    if (!bytes) return null;
+    const id = prep.id;
+    if (this._hasBodies) this.#remember(id, bytes, mime);
+    let stored = null;
+    if (prep.httpCache) {
+      stored = prep.httpCache.store(prep.url, 200, r.statusText, list, prep.request.headers, bytes, prep.cookies, 'GET', wire.protocol);
+      if (prep.coalesceSlot && stored && stored.status === 200) prep.coalesceSlot.shared = stored;
+    }
+    if (prep.coalesceDone) { const done = prep.coalesceDone; prep.coalesceDone = null; done(); }
+    const proto = wire.protocol ?? 'http/1.1';
+    const headerBytes = wire.headerBytes ?? 0;
+    const bodyBytes = wire.framing ? wire.bytes + wire.framing : wire.bytes;
+    const pNow = performance.now();
+    const endMs = Math.round((pNow - prep.startedMs) * 10) / 10;
+    const netSt = page._netState;
+    if (netSt !== '') {
+      const tsStr = perfTsStr(pNow);
+      const nowMs = Date.now();
+      const nowStr = nowStrOf(nowMs);
+      const sec = prep.oInfo.isHttps ? 'secure' : 'insecure';
+      if (netSt) {
+        let reqRawJ;
+        if (prep.outbound === prep.fastProf.outbound && wire.rawRequestHeaders && proto !== 'h2') {
+          reqRawJ = prep.fastProf._wireReqJson;
+          if (reqRawJ === undefined) {
+            reqRawJ = JSON.stringify(rawHeaderObject(wire.rawRequestHeaders));
+            prep.fastProf._wireReqJson = reqRawJ;
+          }
+        } else {
+          reqRawJ = JSON.stringify(rawHeaderObject(wire.rawRequestHeaders ?? prep.request.headers));
+        }
+        const hdrsJson = JSON.stringify(hdrObj);
+        const rawHdrsJson = dupKey ? JSON.stringify(rawHeaderObject(list)) : hdrsJson;
+        const ldr = prep.loaderId ?? frame.loaderId;
+        const ldrJson = ldr === frame._fastLoaderVal ? frame._fastLoaderJson : JSON.stringify(ldr);
+        const f1 = '{"sessionId":"' + netSt + '","method":"Network.requestWillBeSentExtraInfo","params":{"requestId":"' + id + '","associatedCookies":[],"headers":' + reqRawJ + '}}';
+        let f2;
+        if (proto === 'h2') {
+          f2 = '{"sessionId":"' + netSt + '","method":"Network.responseReceivedExtraInfo","params":{"requestId":"' + id + '","blockedCookies":[],"headers":' + rawHdrsJson + ',"resourceIPAddressSpace":"Local","statusCode":200}}';
+        } else {
+          let ht = (proto !== 'http/1.1' ? proto.toUpperCase() : 'HTTP/1.1') + ' 200 ' + r.statusText + '\r\n';
+          for (let i = 0; i < list.length; i++) ht += list[i][0] + ': ' + list[i][1] + '\r\n';
+          ht += '\r\n';
+          f2 = '{"sessionId":"' + netSt + '","method":"Network.responseReceivedExtraInfo","params":{"requestId":"' + id + '","blockedCookies":[],"headers":' + rawHdrsJson + ',"headersText":' + JSON.stringify(ht) + ',"resourceIPAddressSpace":"Local","statusCode":200}}';
+        }
+        const f3 = '{"sessionId":"' + netSt + '","method":"Network.responseReceived","params":{"requestId":"' + id + '","loaderId":' + ldrJson + ',"timestamp":' + tsStr + ',"type":"' + prep.type + '","response":{"url":' + prep.urlJson + ',"status":200,"statusText":' + JSON.stringify(r.statusText) + ',"headers":' + hdrsJson + ',"mimeType":' + JSON.stringify(mime) + ',"charset":' + JSON.stringify(charset) + ',"connectionReused":' + (wire.connectionReused ? 'true' : 'false') + ',"connectionId":' + (wire.connectionId ?? 0) + ',"fromDiskCache":false,"fromServiceWorker":false,"fromPrefetchCache":false,"encodedDataLength":' + headerBytes + ',"timing":{"requestTime":' + prep.startedStr + ',"proxyStart":-1,"proxyEnd":-1,"dnsStart":-1,"dnsEnd":-1,"connectStart":-1,"connectEnd":-1,"sslStart":-1,"sslEnd":-1,"workerStart":-1,"workerReady":-1,"workerFetchStart":-1,"workerRespondWithSettled":-1,"sendStart":0,"sendEnd":0,"pushStart":0,"pushEnd":0,"receiveHeadersStart":0,"receiveHeadersEnd":' + endMs + '},"responseTime":' + nowStr + ',"protocol":"' + proto + '","alternateProtocolUsage":"unspecifiedReason","securityState":"' + sec + '"},"hasExtraInfo":true,"frameId":"' + frame.id + '"}}';
+        const f4 = '{"sessionId":"' + netSt + '","method":"Network.dataReceived","params":{"requestId":"' + id + '","timestamp":' + tsStr + ',"dataLength":' + bytes.length + ',"encodedDataLength":' + bodyBytes + '}}';
+        const f5 = '{"sessionId":"' + netSt + '","method":"Network.loadingFinished","params":{"requestId":"' + id + '","timestamp":' + tsStr + ',"encodedDataLength":' + (headerBytes + bodyBytes) + '}}';
+        if (page.browser.writeBatch) {
+          page.browser.writeBatch(f1 + '\n' + f2 + '\n' + f3 + '\n' + f4 + '\n' + f5);
+        } else {
+          page.browser.write(f1);
+          page.browser.write(f2);
+          page.browser.write(f3);
+          page.browser.write(f4);
+          page.browser.write(f5);
+        }
+      } else {
+        page.emit('Network', 'Network.requestWillBeSentExtraInfo', { requestId: id, associatedCookies: [], headers: rawHeaderObject(wire.rawRequestHeaders ?? prep.request.headers) });
+        page.emit('Network', 'Network.responseReceivedExtraInfo', {
+          requestId: id, blockedCookies: [], headers: dupKey ? rawHeaderObject(list) : hdrObj,
+          headersText: proto === 'h2' ? undefined : wire.headersText,
+          resourceIPAddressSpace: 'Local', statusCode: 200,
+        });
+        page.emit('Network', 'Network.responseReceived', {
+          requestId: id, loaderId: prep.loaderId ?? frame.loaderId, timestamp: pNow / 1000, type: prep.type,
+          response: {
+            url: prep.url, status: 200, statusText: r.statusText, headers: hdrObj, mimeType: mime, charset,
+            connectionReused: wire.connectionReused ?? false, connectionId: wire.connectionId ?? 0,
+            fromDiskCache: false, fromServiceWorker: false, fromPrefetchCache: false, encodedDataLength: headerBytes,
+            timing: { requestTime: prep.startedMs / 1000, proxyStart: -1, proxyEnd: -1, dnsStart: -1, dnsEnd: -1, connectStart: -1, connectEnd: -1, sslStart: -1, sslEnd: -1, workerStart: -1, workerReady: -1, workerFetchStart: -1, workerRespondWithSettled: -1, sendStart: 0, sendEnd: 0, pushStart: 0, pushEnd: 0, receiveHeadersStart: 0, receiveHeadersEnd: endMs },
+            responseTime: nowMs, protocol: proto, alternateProtocolUsage: 'unspecifiedReason', securityState: sec,
+          },
+          hasExtraInfo: true, frameId: frame.id,
+        });
+        page.emit('Network', 'Network.dataReceived', { requestId: id, timestamp: pNow / 1000, dataLength: bytes.length, encodedDataLength: bodyBytes });
+        page.emit('Network', 'Network.loadingFinished', { requestId: id, timestamp: pNow / 1000, encodedDataLength: headerBytes + bodyBytes });
+      }
+    }
+    if (stored) stored.wireBytes ??= wire.bytes;
+    const timed = {
+      pass: true, readable: true, hops: 0, from: 0, asked: prep.asked, headers: endMs, end: endMs,
+      encoded: wire.bytes, decoded: bytes.length, kept: 0,
+      protocol: proto, status: 200, mime, encoding: ce, server: st, secure: prep.oInfo.isHttps,
+    };
+    const last = {
+      status: 200, statusText: r.statusText, headers: list, url: prep.url, bytes, type: ct,
+      mime, disposition: cd, redirected: false, crossed: false, cors: false, opaque: false, muted: false, timed,
+    };
+    if (bytes._initialRaw) {
+      if (stored) {
+        bytes.dropInitialRaw();
+      } else if (kind !== 'module') {
+        if (bytes._bytes === null) void bytes.bytes;
+        bytes.dropInitialRaw();
+      }
+    }
+    return last;
+  }
+  #emitReqWillBeSentFast(page, frame, netSt0, id, loaderId, kind, hop, bare, target, request, fastReqJson, redirectHasExtraInfo, type) {
+    const reqHdrs = fastReqJson ?? JSON.stringify(headerObject(request.headers, /^cookie2?$/i));
+    const hash = target.hash;
+    const rUrl = hash ? bare.slice(0, bare.length - hash.length) : bare;
+    const fragPart = hash ? ',"urlFragment":' + JSON.stringify(hash) : '';
+    const docUrl = kind === 'document' ? hop : frame.url;
+    const initType = kind === 'document' ? 'other' : kind === 'fetch' || kind === 'xhr' ? 'script' : 'parser';
+    const tsStr = perfTsStr(performance.now());
+    const wtStr = tsStrOf(Date.now());
+    const ldr = loaderId ?? frame.loaderId;
+    let ldrJson;
+    if (ldr === frame._fastLoaderVal) ldrJson = frame._fastLoaderJson;
+    else { ldrJson = JSON.stringify(ldr); if (ldr === frame.loaderId) { frame._fastLoaderVal = ldr; frame._fastLoaderJson = ldrJson; } }
+    let docJson;
+    if (docUrl === frame._fastDocUrlVal) docJson = frame._fastDocUrlJson;
+    else { docJson = JSON.stringify(docUrl); if (docUrl === frame.url) { frame._fastDocUrlVal = docUrl; frame._fastDocUrlJson = docJson; } }
+    page.browser.write('{"sessionId":"' + netSt0 + '","method":"Network.requestWillBeSent","params":{"requestId":"' + id + '","loaderId":' + ldrJson + ',"documentURL":' + docJson + ',"request":{"url":' + JSON.stringify(rUrl) + fragPart + ',"method":"' + request.method + '","headers":' + reqHdrs + ',"mixedContentType":"none","initialPriority":"High","referrerPolicy":"strict-origin-when-cross-origin","isSameSite":true},"timestamp":' + tsStr + ',"wallTime":' + wtStr + ',"initiator":{"type":"' + initType + '"},"redirectHasExtraInfo":' + (redirectHasExtraInfo ? 'true' : 'false') + ',"type":"' + type + '","frameId":"' + frame.id + '","hasUserGesture":false}}');
+  }
+  #emitExtraInfoFast(page, sidE, id, wire, request, response, meta, fastProf) {
+    let reqRawJ;
+    if (fastProf && wire?.rawRequestHeaders && wire.protocol !== 'h2') {
+      reqRawJ = fastProf._wireReqJson;
+      if (reqRawJ === undefined) {
+        reqRawJ = JSON.stringify(rawHeaderObject(wire.rawRequestHeaders));
+        fastProf._wireReqJson = reqRawJ;
+      }
+    } else {
+      reqRawJ = JSON.stringify(rawHeaderObject(wire?.rawRequestHeaders ?? request.headers));
+    }
+    const f1 = '{"sessionId":"' + sidE + '","method":"Network.requestWillBeSentExtraInfo","params":{"requestId":"' + id + '","associatedCookies":[],"headers":' + reqRawJ + '}}';
+    const sameRaw = meta && wire?.rawResponseHeaders === response.headers;
+    const rj = sameRaw
+      ? (meta.rawHeadersJson ?? (meta.rawHeadersJson = JSON.stringify(meta.rawHeadersObj ?? (meta.rawHeadersObj = rawHeaderObject(response.headers)))))
+      : JSON.stringify(rawHeaderObject(wire?.rawResponseHeaders ?? response.headers));
+    let f2;
+    if (wire?.protocol === 'h2') {
+      f2 = '{"sessionId":"' + sidE + '","method":"Network.responseReceivedExtraInfo","params":{"requestId":"' + id + '","blockedCookies":[],"headers":' + rj + ',"resourceIPAddressSpace":"Local","statusCode":' + response.status + '}}';
+    } else {
+      const htj = sameRaw
+        ? (meta.headersTextJson ?? (meta.headersTextJson = JSON.stringify(wire.headersText)))
+        : JSON.stringify(wire?.headersText ?? ('HTTP/1.1 ' + response.status + ' ' + response.statusText + '\r\n' + response.headers.map(([k, v]) => k + ': ' + v + '\r\n').join('') + '\r\n'));
+      f2 = '{"sessionId":"' + sidE + '","method":"Network.responseReceivedExtraInfo","params":{"requestId":"' + id + '","blockedCookies":[],"headers":' + rj + ',"headersText":' + htj + ',"resourceIPAddressSpace":"Local","statusCode":' + response.status + '}}';
+    }
+    if (page.browser.writeBatch) page.browser.writeBatch(f1 + '\n' + f2);
+    else { page.browser.write(f1); page.browser.write(f2); }
+  }
+  #emitRespReceivedFast(page, frame, sidR, id, loaderId, type, hop, target, response, wire, meta, getDescHeaders, mime, charset, headerBytes, startedMs, hasExtraInfo) {
+    const mh = meta ? (meta.headersJson ?? (meta.headersJson = JSON.stringify(meta.headersObj))) : JSON.stringify(getDescHeaders());
+    const pNow = performance.now();
+    const tsStr = perfTsStr(pNow);
+    const startedStr = perfTsStr(startedMs);
+    const recvEnd = Math.round((pNow - startedMs) * 10) / 10;
+    const nowStr = nowStrOf(Date.now());
+    const proto = wire?.protocol ?? response.protocol ?? 'http/1.1';
+    const sec = target.protocol === 'https:' ? 'secure' : 'insecure';
+    const ldr = loaderId ?? frame.loaderId;
+    const ldrJson = ldr === frame._fastLoaderVal ? frame._fastLoaderJson : JSON.stringify(ldr);
+    page.browser.write('{"sessionId":"' + sidR + '","method":"Network.responseReceived","params":{"requestId":"' + id + '","loaderId":' + ldrJson + ',"timestamp":' + tsStr + ',"type":"' + type + '","response":{"url":' + JSON.stringify(hop) + ',"status":' + response.status + ',"statusText":' + JSON.stringify(response.statusText) + ',"headers":' + mh + ',"mimeType":' + JSON.stringify(mime) + ',"charset":' + JSON.stringify(charset) + ',"connectionReused":' + (wire?.connectionReused ? 'true' : 'false') + ',"connectionId":' + (wire?.connectionId ?? 0) + ',"fromDiskCache":' + (response.fromDiskCache ? 'true' : 'false') + ',"fromServiceWorker":' + (response.worker ? 'true' : 'false') + ',"fromPrefetchCache":false,"encodedDataLength":' + headerBytes + ',"timing":{"requestTime":' + startedStr + ',"proxyStart":-1,"proxyEnd":-1,"dnsStart":-1,"dnsEnd":-1,"connectStart":-1,"connectEnd":-1,"sslStart":-1,"sslEnd":-1,"workerStart":-1,"workerReady":-1,"workerFetchStart":-1,"workerRespondWithSettled":-1,"sendStart":0,"sendEnd":0,"pushStart":0,"pushEnd":0,"receiveHeadersStart":0,"receiveHeadersEnd":' + recvEnd + '},"responseTime":' + nowStr + ',"protocol":"' + proto + '","alternateProtocolUsage":"unspecifiedReason","securityState":"' + sec + '"},"hasExtraInfo":' + (hasExtraInfo ? 'true' : 'false') + ',"frameId":"' + frame.id + '"}}');
   }
 
   // Loads for the page's scripts, in the form the engine expects: bodies are
@@ -1597,12 +2256,27 @@ export class PageNetwork {
     const r = response || await this.load(frame, { ...o, control: abort, part, sourceSite, asker, hops, follow:hops && follow, required:undefined,
       navigation:undefined, loaderId:undefined, requestId:undefined, referer:undefined, bypassWorkers:undefined, // the host's own
       body: o.body && Buffer.from(o.body, 'latin1') });
+    return this.#finishLoadForPage(frame, o, r, allowCachedBody, hops);
+  }
+  #finishLoadForPage(frame, o, r, allowCachedBody, hops) {
     if (r.error) return { error: r.error, hops, timed: r.timed };
-    if (frame.serviceWorker && o.kind === 'worker' && !javascriptMime(r.mime)) return {error:'Unsupported script MIME type'};
-    if (o.stream) return { end: true, timed: r.timed };
+    if (frame.serviceWorker && o.kind === 'worker' && !javascriptMime(r.mime)) {
+      if (r.bytes?._initialRaw) r.bytes.dropInitialRaw();
+      return {error:'Unsupported script MIME type'};
+    }
+    if (o.stream) {
+      if (r.bytes?._initialRaw) r.bytes.dropInitialRaw();
+      return { end: true, timed: r.timed };
+    }
     const out = { status: r.status, statusText: r.statusText, timed: r.timed, headers: r.headers, url: r.url, redirected: r.redirected, crossed: r.crossed, hops, cors: r.cors, muted: r.muted, body: '', cookies: this.#page.context.cookies.forScript(frame.site) };
-    if (r.opaque) return { opaque: true, hops, timed: r.timed };
-    if (o.kind === 'prefetch') return { ...out, headers: [] }; // only fills the cache
+    if (r.opaque) {
+      if (r.bytes?._initialRaw) r.bytes.dropInitialRaw();
+      return { opaque: true, hops, timed: r.timed };
+    }
+    if (o.kind === 'prefetch') {
+      if (r.bytes?._initialRaw) r.bytes.dropInitialRaw();
+      return { ...out, headers: [] }; // only fills the cache
+    }
     if (o.kind === 'image') {
       out.mime = r.mime;
       [out.width, out.height] = imageSize(r.bytes, r.mime);
@@ -1615,30 +2289,59 @@ export class PageNetwork {
           h = Process.cacheBody(r.bytes.bytes, true) || -1;
           r.bytes._binHandle = h;
         }
+        if (r.bytes._initialRaw) r.bytes.dropInitialRaw();
         if (h > 0) {
           out._bodyHandle = h;
           out._getBody = () => r.bytes.toString('latin1');
+          out._recache = () => { const nh = Process.cacheBody(r.bytes.bytes, true) || -1; r.bytes._binHandle = nh; return nh; };
           out._onEvict = () => { r.bytes._binHandle = undefined; };
           return out;
         }
       } else if (o.kind === 'module' || o.kind === 'worker' || o.kind === 'eventsource' ||
                  ((o.kind === 'script' || o.kind === 'stylesheet') && !o.charset && (!frame.charset || frame.charset === 'UTF-8'))) {
         let h = r.bytes._textHandle;
+        const alwaysUtf8 = o.kind === 'module' || o.kind === 'worker' || o.kind === 'eventsource';
+        const tryRaw = () => {
+          if (r.bytes._rawHandle > 0) {
+            if (!alwaysUtf8) {
+              if (o.kind !== 'script') return 0;
+              const ih = inHeader(r.type);
+              if (ih !== null && ih !== 'UTF-8') return 0;
+            }
+            return r.bytes._rawHandle;
+          }
+          if (typeof r.bytes.bytes !== 'string') return 0;
+          if (!alwaysUtf8) {
+            if (o.kind !== 'script') return 0;
+            const bm = sniffBom(r.bytes);
+            if (bm !== null && bm !== 'UTF-8') return 0;
+            const ih = inHeader(r.type);
+            if (ih !== null && ih !== 'UTF-8') return 0;
+          }
+          return Process.cacheBody(r.bytes.bytes, 2) || 0;
+        };
         if (h === undefined) {
-          const text = textOf(r.bytes, { type: r.type, kind: o.kind, label: o.charset, fallback: frame.charset });
-          h = Process.cacheBody(text, false) || -1;
+          h = tryRaw();
+          if (!h) {
+            const text = textOf(r.bytes, { type: r.type, kind: o.kind, label: o.charset, fallback: frame.charset });
+            if (r.bytes._initialRaw) r.bytes.dropInitialRaw();
+            h = Process.cacheBody(text, false) || -1;
+            if (h <= 0) { r.bytes._textHandle = h; out.body = text; return out; }
+          }
           r.bytes._textHandle = h;
-          if (h <= 0) { out.body = text; return out; }
         }
         if (h > 0) {
           out._bodyHandle = h;
+          if (r.bytes._initialRaw) out._afterSend = () => r.bytes.dropInitialRaw();
           out._getBody = () => textOf(r.bytes, { type: r.type, kind: o.kind, label: o.charset, fallback: frame.charset });
+          out._recache = () => { const nh = tryRaw(); if (nh > 0) r.bytes._textHandle = nh; return nh; };
           out._onEvict = () => { r.bytes._textHandle = undefined; };
           return out;
         }
       }
     }
     out.body = isBin ? r.bytes.toString('latin1') : textOf(r.bytes, { type: r.type, kind: o.kind, label: o.charset, fallback: frame.charset });
+    if (r.bytes?._initialRaw) r.bytes.dropInitialRaw();
     return out;
   }
   text(frame, r, kind) { return textOf(r.bytes, { type: r.type, kind, fallback: frame.charset }); }
@@ -1652,19 +2355,37 @@ export class PageNetwork {
     cache.limit = maxTotalBufferSize;
     cache.resource = Math.min(maxResourceBufferSize, maxTotalBufferSize);
     this.#bodies.set(session, cache);
+    this._hasBodies = true;
     for (const [id, entry] of cache.entries) {
       if (entry.bytes.length > cache.resource) {
+        entry.bytes?.releaseRaw?.();
         cache.size -= entry.bytes.length;
         cache.entries.delete(id);
       }
     }
     this.#trim(cache);
   }
-  disableBodies(session) { this.#bodies.delete(session); }
+  disableBodies(session) {
+    const cache = this.#bodies.get(session);
+    if (cache) {
+      for (const entry of cache.entries.values()) entry.bytes?.releaseRaw?.();
+      this.#bodies.delete(session);
+    }
+    this._hasBodies = this.#bodies.size > 0;
+  }
+  clearBodies() {
+    for (const cache of this.#bodies.values()) {
+      for (const entry of cache.entries.values()) entry.bytes?.releaseRaw?.();
+    }
+    this.#bodies.clear();
+    this._hasBodies = false;
+  }
   #trim(cache) {
     while (cache.entries.size > KEEP_BODIES || cache.size > cache.limit) {
       const oldest = cache.entries.keys().next().value;
-      cache.size -= cache.entries.get(oldest).bytes.length;
+      const e = cache.entries.get(oldest);
+      e.bytes?.releaseRaw?.();
+      cache.size -= e.bytes.length;
       cache.entries.delete(oldest);
     }
   }
@@ -1672,7 +2393,10 @@ export class PageNetwork {
     const entry = {bytes, mime};
     for (const cache of this.#bodies.values()) {
       if (bytes.length > cache.resource) continue;
-      cache.size += bytes.length - (cache.entries.get(id)?.bytes.length ?? 0);
+      bytes.retainRaw?.();
+      const prev = cache.entries.get(id);
+      if (prev) prev.bytes?.releaseRaw?.();
+      cache.size += bytes.length - (prev?.bytes.length ?? 0);
       cache.entries.set(id, entry);
       this.#trim(cache);
     }
@@ -1681,6 +2405,9 @@ export class PageNetwork {
   committed(loaderId) {
     for (const cache of this.#bodies.values()) {
       const current = cache.entries.get(loaderId);
+      for (const [k, e] of cache.entries) {
+        if (k !== loaderId) e.bytes?.releaseRaw?.();
+      }
       cache.entries.clear();
       cache.size = current?.bytes.length ?? 0;
       if (current) cache.entries.set(loaderId, current);
@@ -1709,6 +2436,7 @@ export class PageNetwork {
     const active = (patterns ?? [{}]).filter(p => !p.requestStage || p.requestStage === 'Request')
       .map(p => ({type:p.resourceType, url:globToRegExp(p.urlPattern ?? '*')}));
     this.#intercepts.set(session, {session, patterns:active, auth:!!handleAuthRequests});
+    this._hasIntercepts = true;
   }
   #intercept(url,type) {
     for (const client of this.#intercepts.values()) {
@@ -1762,6 +2490,7 @@ export class PageNetwork {
   failRequest(session,p) { return this.#resume(session,p.requestId, { action: 'fail', reason: p.errorReason }); }
   disableFetch(session) {
     if (!this.#intercepts.delete(session)) return;
+    this._hasIntercepts = this.#intercepts.size > 0;
     for (const p of [...this.#paused.values()]) if (p.session === session)
       p.done({action:'continue', request:{}});
   }

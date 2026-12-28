@@ -491,7 +491,11 @@ class Document extends Node {
     const h = this.documentElement;
     let t;
     if (h && $.ns(h) === 1 && $.name(h) === 'svg') t = $.kids(h, true).find(c => $.name(c) === 'title' && $.ns(c) === 1);
-    else t = $.query(this, '*|title', true).find(c => $.ns(c) === 0);
+    else {
+      for (let c = $.walkNext(this, this, 1); c; c = $.walkNext(c, this, 1)) {
+        if ($.ns(c) === 0 && $.name(c) === 'title') { t = c; break; }
+      }
+    }
     if (!t) return '';
     let s = '';
     for (const c of $.kids(t, false)) if (isText(c)) s += $.data(c);

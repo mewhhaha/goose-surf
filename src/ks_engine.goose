@@ -2,25 +2,44 @@
 // on stdout. A "commit" line brings the document; everything else acts on it.
 import ks_page;
 import ks_prelude;
+import ks_prelude_io;
+import ks_sandbox;
+import ks_linux;
 import es_gc;
 import es_jit;
 import ks_canvas;
 import ks_codec;
 import os;
 
-// Next input line into `line`; lines set aside during a dialog come first.
-fn next_line(es: Es&, line: u8[>..]&) -> bool {
+// Next input line into `line` (plus optional raw UTF-8 body into `raw_body`);
+// lines set aside during a dialog or debugger pause come first.
+fn next_line(es: Es&, line: u8[>..]&, raw_body: u8[>..]&) -> bool {
     line.clear();
+    raw_body.clear();
     if es.inq.len > 0 {
         var n: i64 = 0;
-        while es.inq[n] != '\n' { n += 1; }
+        while n < es.inq.len && es.inq[n] != '\n' { n += 1; }
         line.append(es.inq[0..n]);
+        var consume = min(es.inq.len, n + 1);
+        if bytes_start(line[..], "#B ") {
+            let blen = parse_raw_prefix_len(line[..]);
+            let end_b = min(es.inq.len, consume + blen);
+            if end_b > consume { raw_body.append(es.inq[consume..end_b]); }
+            consume = end_b;
+        }
         var w: i64 = 0;
-        for i in (n + 1)..es.inq.len { es.inq[w] = es.inq[i]; w += 1; }
+        for i in consume..es.inq.len { es.inq[w] = es.inq[i]; w += 1; }
         es.inq.resize(w);
         return true;
     }
-    return read_line(line);
+    if !ks_linux::stdin_read_line(line) { return false; }
+    if bytes_start(line[..], "#B ") {
+        let blen = parse_raw_prefix_len(line[..]);
+        if blen > 0 {
+            let _ok = ks_linux::stdin_read_exact(raw_body, blen);
+        }
+    }
+    return true;
 }
 
 fn host_clock(es: Es&) { clock_tick(es); }
@@ -354,12 +373,45 @@ recursive fn adopt_command(es: Es&, o: i64, r: i64) {
     }
 }
 
-recursive fn handle(es: Es&, line: const u8[:]) -> bool {
+recursive fn handle(es: Es&, line: const u8[:], raw_body: const u8[:]) -> bool {
     // The destination is inside the command. Do not assign new records
     // the prototypes of whichever document happened to run last.
     es.realm = 0;
     es.world = 0;
-    let msg = parse_line(es, line);
+    var j0: i64 = 0;
+    let is_raw = bytes_start(line, "#B ");
+    if is_raw {
+        j0 = 3;
+        while j0 < line.len && line[j0] != ' ' { j0 += 1; }
+        if j0 < line.len { j0 += 1; }
+    }
+    let msg = parse_line(es, line[j0..]);
+    if is_raw {
+        let rv = param(es, msg, "r");
+        if rv.k == VK_OBJ {
+            var body_id: i64 = A_EMPTY;
+            if raw_body.len > 0 {
+                let ustart = es.units.len;
+                utf8_to_units(es.units, raw_body);
+                let out_len = es.units.len - ustart;
+                if out_len > 128 && !es.gc_host {
+                    if es.wire_ids.len == 0 { es.wire_ids.resize(256, -1); }
+                    let slot = (out_len ^ (str_hash_units(es.units[ustart..ustart + 32]) as! i64)) & 255;
+                    let old = es.wire_ids[slot];
+                    if old >= 0 && str_units(es, old) == es.units[ustart..ustart + out_len] {
+                        es.units.resize(ustart);
+                        body_id = old;
+                    } else {
+                        body_id = manage_result(es, str_from_tail(es, ustart));
+                        es.wire_ids[slot] = body_id;
+                    }
+                } else {
+                    body_id = js_tail(es, ustart);
+                }
+            }
+            put_prop(es, rv.r, atom(es, "body"), v_str(body_id), PF_DEFAULT);
+        }
+    }
     let t = param_str(es, msg, "t");
     if t < 0 { return false; }
     // the document it is for
@@ -378,7 +430,17 @@ recursive fn handle(es: Es&, line: const u8[:]) -> bool {
     let cdp = str_eq_ascii(es, t, "cdp");
     let m = if cdp { param_str(es, msg, "method") } else { -1 };
     if !es.realms[es.realm].gone {
-        show_realm(es, es.realm);
+        let keep_shown = es.realms.len > 1 && es.realm == 0 && es.shown > 0 && cdp && m >= 0 && (
+            str_eq_ascii(es, m, "Host.call") ||
+            str_eq_ascii(es, m, "Runtime.evaluate") ||
+            str_eq_ascii(es, m, "Runtime.callFunctionOn") ||
+            str_eq_ascii(es, m, "Runtime.releaseObject") ||
+            str_eq_ascii(es, m, "Runtime.releaseObjectGroup") ||
+            str_eq_ascii(es, m, "Runtime.getProperties") ||
+            str_eq_ascii(es, m, "DOM.getFrameOwner") ||
+            str_eq_ascii(es, m, "DOM.resolveNode")
+        );
+        if !keep_shown { show_realm(es, es.realm); }
         if m >= 0 && str_eq_ascii(es, m, "Page.captureScreenshot") &&
            arm_cast(es, param_num(es, msg, "id", 0.0) as! i64, param(es, msg, "params")) { return false; }
         hook0(es, "wake");
@@ -454,6 +516,7 @@ fn boot_record(es: const Es&, first: i64) {
 // comes up to there is shared by every engine that comes of this process.
 fn main() {
     var line: u8[>..] = [];
+    var raw_body: u8[>..] = [];
     sum_wide = HAS_VECTORS;
     var es = Es {};
     es_init(es);
@@ -466,11 +529,20 @@ fn main() {
     let start = es.src.len;
     let files = es.srcs.len;
     var path: u8[>..] = [];
+    var sock_path: u8[>..] = [];
+    var factory_mode = false;
     var re_buf = false;
     var record = false;
     var record_prelude = false;
     var record_pages = false;
-    if arg_count() == 3 {
+    if arg_count() == 4 {
+        arg(1, path);
+        if path[..] == "--from" {
+            factory_mode = true;
+            arg(2, sock_path);
+        }
+        path.clear();
+    } else if arg_count() == 3 {
         arg(1, path);
         re_buf = path[..] == "--regexp-buffer-boundaries";
         record = path[..] == "--record-startup";
@@ -479,13 +551,20 @@ fn main() {
         path.clear();
     }
     re_buffer_boundaries = re_buf;
-    arg(arg_count() - 1, path);
+    if arg_count() > 1 { arg(arg_count() - 1, path); }
+    else { path.append("."); }
+    if factory_mode {
+        ks_factory_listen(sock_path[..], path[..]);
+    } else {
+        ks_confine(path[..]);
+    }
     var web_bytes: u8[>..] = [];
     let dir = path.len;
     path.append("/web.js");
     let found = read_asset(path[..], web_bytes);
     path.resize(dir);
     var used_snapshot = false;
+    if !record && !record_prelude { ks_prelude_init(path[..], "web.snapshot"); }
     if !record && !record_prelude && use_snapshot(path[..], web_bytes[..], found, "/web.seal") {
         // Loading writes arena state in place. Never compile on a partial VM.
         if !prelude_load(es, base) {
@@ -498,7 +577,7 @@ fn main() {
         if !record {
             path.append("/web.slots");
             var data: u8[>..] = [];
-            if read_file(path[..], data) { boot_order(es, roots, data[..]); }
+            if ks_linux::read_file_raw(path[..], data) { boot_order(es, roots, data[..]); }
             path.resize(dir);
         }
         es.src.append("(() => {\n");
@@ -618,7 +697,8 @@ fn main() {
     }
     if used_snapshot { ks_prelude_release(-1, 0); }
     else { ks_prelude_release(-3, 0); }
-    if !read_line(line) { return; }
+    if factory_mode { ks_factory_accept_loop(); }
+    if !next_line(es, line, raw_body) { return; }
     es.start_ticks = ks_clock_ticks();
     es.random_state = random_seed() | 1;
     es.hosted = true;
@@ -627,13 +707,13 @@ fn main() {
         clock_tick(es);
         let armed = es.cast_params >= 0;
         let began = page_ticks(es);
-        let queued = handle(es, line[..]);
+        let queued = handle(es, line[..], raw_body[..]);
         let took_by = es.realm;
         if armed == (es.cast_params >= 0) {
             run_microtasks(es);
             task_over(es, took_by, began);
         }
-        if queued && batch < 7 {
+        if queued && batch < 32 {
             // Complete each task's microtasks separately. A zero-delay
             // tick lets the host end a short burst without another reply.
             run_microtasks(es);
@@ -653,11 +733,11 @@ fn main() {
             if es.out.len > 0 { out_flush(es); }
         }
         es.heap_peak = max(es.heap_peak, heap_slots(es));
-        gc_idle(es);
+        if batch == 0 || (batch & 15) == 0 { gc_idle(es); }
         for id in es.collected_awaits { reply_error(es, id, "Promise was collected"); }
         es.collected_awaits.clear();
         if batch == 0 { report_idle(es); }
         if es.gl_release.len > 0 { graphics_release(es); }
-        if !next_line(es, line) { return; }
+        if !next_line(es, line, raw_body) { return; }
     }
 }
