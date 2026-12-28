@@ -6967,6 +6967,33 @@ T.blockCopies = async ({page}) => {
     assert.deepEqual(pixels, want, `kind ${kind}, first filter ${first}`);
   }
 };
+// A write changes one line of the style's text, unless a shorthand takes part.
+T.styleWriteText = async ({page}) => {
+  await page.goto(base + '/');
+  assert.deepEqual(await page.evaluate(() => {
+    const [a, b] = [0, 1].map(() => document.body.appendChild(document.createElement('div'))), out = [];
+    const say = e => out.push(e.getAttribute('style'));
+    a.style.cssText = 'color: red; margin: 1px; --a: 1; width: 5px';
+    b.style.cssText = 'color: red; margin: 1px; --a: 1; width: 6px';
+    a.style.width = '7px'; say(a); say(b);
+    a.style.marginTop = '2px'; say(a);
+    a.style.setProperty('--a', '2'); say(a);
+    a.style.setProperty('width', '8px', 'important'); say(a);
+    b.style.cssText = 'top: 1px; left: 1px; right: 1px';
+    b.style.top = '2px'; say(b);
+    b.style.bottom = '2px'; say(b);
+    b.style.left = '3px'; say(b);
+    a.style.cssText = 'opacity: 1; transform: none';
+    a.style.transform = 'rotate(1.23456789deg)'; a.style.opacity = 0.25; say(a);
+    out.push(getComputedStyle(a).opacity, getComputedStyle(b).left);
+    return out;
+  }), [
+    'color: red; margin: 1px; --a: 1; width: 7px;', 'color: red; margin: 1px; --a: 1; width: 6px;',
+    'color: red; margin: 2px 1px 1px; --a: 1; width: 7px;', 'color: red; margin: 2px 1px 1px; --a: 2; width: 7px;',
+    'color: red; margin: 2px 1px 1px; --a: 2; width: 8px !important;',
+    'top: 2px; left: 1px; right: 1px;', 'inset: 2px 1px;', 'inset: 2px 1px 2px 3px;',
+    'opacity: 0.25; transform: rotate(1.23457deg);', '0.25', '3px']);
+};
 // The WPT port controls require a PAC proxy. Exercise a real local echo
 // and a prohibited destination in both globals with no proxy installed.
 T.socketPorts = async ({page}) => {
