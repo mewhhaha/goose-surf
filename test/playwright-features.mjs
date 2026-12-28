@@ -11569,6 +11569,28 @@ T.screencast = async ({ page, context }) => {
   await page.evaluate(() => motion.currentTime = 500);
   await pause(100);
   assert.equal(frames.length, count);
+  if (!real) {
+    // Each boundary changes just one input to the opacity blend. Compare
+    // every channel, including after a fractional translation and clipping.
+    await page.setViewportSize({width:160,height:100});
+    await page.setContent(`<!doctype html><style>
+      body {margin:0}
+      div {height:30px;background:black}
+      section {position:absolute;top:10px;width:120px;opacity:.5;transform:translateX(-4.25px)}
+      i {display:block;height:20px;background:red}
+      i:first-child {height:40px}
+      i:last-child {background:blue}
+      i:nth-child(2) {background:rgba(255,0,0,.5)}
+    </style><div></div><section><i></i><i></i><i></i></section>`);
+    const expected = colors(await page.screenshot(),160,100);
+    await cdp.send('Page.startScreencast', {format:'png'});
+    const live = await waitForFrame(f => f.sessionId > frames[count-1].sessionId);
+    assert.ok(live.equals(expected));
+    const at = y => live.readUIntBE(3 * (y * 160 + 50), 3);
+    assert.deepEqual([9,10,29,30,49,50,69,70,89,90].map(at),
+      [0,0x800000,0x800000,0xff8080,0xff8080,0xffbfbf,0xffbfbf,0x8080ff,0x8080ff,0xffffff]);
+    await cdp.send('Page.stopScreencast');
+  }
   await cdp.detach();
 };
 if (!real) T.castLifecycle = async ({page, context, browser}) => {
@@ -11600,16 +11622,34 @@ if (!real) T.castLifecycle = async ({page, context, browser}) => {
     await paint('lime');
     const beforeNav = await next(1);
     assert.equal(pixel(beforeNav), 0x00ff00);
+    // Hold the frame while the page advances. The next picture must be
+    // the latest state, even when another session sends the right number.
+    const other = await context.newCDPSession(page);
+    try {
+      await other.send('Page.screencastFrameAck', {sessionId:beforeNav.sessionId});
+      await page.evaluate(async () => {
+        for (const color of ['black','red','green','purple','orange']) {
+          await new Promise(resolve => requestAnimationFrame(resolve));
+          document.documentElement.style.background = color;
+        }
+      });
+      assert.equal(frames.length, 2);
+      assert.equal((await cdp.send('Kitesurf.getScreencastStatus')).inFlight, 1);
+    } finally { await other.detach(); }
+    await ack(beforeNav);
+    const latest = await next(2);
+    assert.equal(pixel(latest), 0xffa500);
+
     await page.goto(base + '/fixture.html');
     await paint('blue');
-    await ack(first);
-    await delay(100);
-    assert.equal(frames.length, 2, 'a stale acknowledgment must not unlock capture after navigation');
-
     await ack(beforeNav);
-    const afterNav = await next(2);
+    await delay(100);
+    assert.equal(frames.length, 3, 'a stale acknowledgment must not unlock capture after navigation');
+
+    await ack(latest);
+    const afterNav = await next(3);
     assert.equal(pixel(afterNav), 0x0000ff);
-    assert(afterNav.sessionId > beforeNav.sessionId);
+    assert(afterNav.sessionId > latest.sessionId);
     assert.equal((await root.send('Kitesurf.getScreencastStatus', {targetId})).active, true);
     await page.close();
     const {targetInfos} = await root.send('Target.getTargets');
