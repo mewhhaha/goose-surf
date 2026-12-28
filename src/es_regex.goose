@@ -1623,6 +1623,23 @@ recursive fn re_rep(es: Es&, nd: i64, count: i64, pos: i64, k: i64) -> bool {
     let greedy = es.re_code[nd + 3] != 0;
     let child = es.re_code[nd + 4];
     if count == 0 && re_is_single(es, child) {
+        if !greedy {
+            // Read on only after the rest has failed: the text may go on far past a short match.
+            var p = pos;
+            var n: i64 = 0;
+            loop {
+                if n >= min {
+                    if re_k(es, k, p) { return true; }
+                    if es.re_steps > RE_STEP_LIMIT { return false; }
+                    es.re_steps += 1;
+                    if n == max { return false; }
+                }
+                let w = re_single(es, child, p);
+                if w < 0 { return false; }
+                if es.re_back { p -= w; } else { p += w; }
+                n += 1;
+            }
+        }
         if !es.re_back && (es.re_flags & (RE_UNICODE | RE_VSETS)) == 0 {
             // Fixed-width UTF-16 fast path: avoid pushing every position onto es.re_ends.
             var p = pos;
@@ -1634,23 +1651,13 @@ recursive fn re_rep(es: Es&, nd: i64, count: i64, pos: i64, k: i64) -> bool {
                 n += 1;
             }
             if n < min { return false; }
-            if greedy {
-                if k < 0 { es.re_end = p; return true; }
-                var i = n;
-                while i >= min {
-                    if re_k(es, k, pos + i) { return true; }
-                    if es.re_steps > RE_STEP_LIMIT { return false; }
-                    es.re_steps += 1;
-                    i -= 1;
-                }
-                return false;
-            }
-            var i = min;
-            while i <= n {
+            if k < 0 { es.re_end = p; return true; }
+            var i = n;
+            while i >= min {
                 if re_k(es, k, pos + i) { return true; }
                 if es.re_steps > RE_STEP_LIMIT { return false; }
                 es.re_steps += 1;
-                i += 1;
+                i -= 1;
             }
             return false;
         }
@@ -1666,23 +1673,12 @@ recursive fn re_rep(es: Es&, nd: i64, count: i64, pos: i64, k: i64) -> bool {
         }
         let n = es.re_ends.len - eb - 1;
         if n < min { es.re_ends.resize(eb); return false; }
-        if greedy {
-            var i = n;
-            while i >= min {
-                if re_k(es, k, es.re_ends[eb + i]) { es.re_ends.resize(eb); return true; }
-                if es.re_steps > RE_STEP_LIMIT { es.re_ends.resize(eb); return false; }
-                es.re_steps += 1;
-                i -= 1;
-            }
-            es.re_ends.resize(eb);
-            return false;
-        }
-        var i = min;
-        while i <= n {
+        var i = n;
+        while i >= min {
             if re_k(es, k, es.re_ends[eb + i]) { es.re_ends.resize(eb); return true; }
             if es.re_steps > RE_STEP_LIMIT { es.re_ends.resize(eb); return false; }
             es.re_steps += 1;
-            i += 1;
+            i -= 1;
         }
         es.re_ends.resize(eb);
         return false;
