@@ -6830,6 +6830,12 @@ fn style_partial(es: Es&, layout_synced: bool) {
     if po_track && po_ok && !same && es.layout_ver >= 0 {
         let np = po_len;
         if np > 0 {
+            // The boxes of pseudo-elements are found by their style.
+            for k in np {
+                if po_old[k] == po_new[k] { continue; }
+                let pb = dict_or(es.pseudo_boxes, po_old[k] as i64, -1);
+                if pb >= 0 { es.pseudo_boxes.insert(po_new[k] as i64, pb); }
+            }
             var local_ok = np <= 8;
             if local_ok {
                 for k in np {

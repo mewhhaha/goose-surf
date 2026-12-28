@@ -246,6 +246,12 @@ fn mark_pointer_change(es: Es&, is_hover: bool, old_at: i64, old_end: i64, old_a
 }
 fn mark_focus_change(es: Es&, old_f: i64, old_seen: bool, had_part: i64, new_f: i64, new_seen: bool) {
     if old_f == new_f && had_part < 0 && (old_f < 0 || old_seen == new_seen) { return; }
+    // Scroll anchors, snapping and cut-off text in editors go by the focus too.
+    if old_f != new_f && (es.anchors.len > 0 || es.snaps.len > 0 ||
+       (old_f >= 0 && sel_writable(es, old_f)) || (new_f >= 0 && sel_writable(es, new_f))) {
+        touch_shown(es);
+        return;
+    }
     if !es.rule_stale && (sx_pseudo_dep & 1) == 0 && (es.has_gate_mask & 1) == 0 &&
        (sx_pseudo_dep & 1024) == 0 && es.forced_pseudo.count == 0 { return; }
     if es.sd_full || es.rule_stale || (es.has_gate_mask & 1) != 0 || (sx_pseudo_dep & 1024) != 0 ||

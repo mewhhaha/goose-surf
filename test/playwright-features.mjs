@@ -1868,6 +1868,56 @@ T.openedPickerText = async ({page}) => {
   }), ['inline', true]);
 };
 
+// A function that a page calls often is compiled. It still tells an argument
+// that is undefined from one that is missing.
+T.undefinedArguments = async ({page}) => {
+  await page.setContent('<!DOCTYPE html><body style="color:red">');
+  assert.deepEqual(await page.evaluate(() => {
+    const d = document.body, s = getComputedStyle(d), wrong = [];
+    const calls = {
+      computed: [() => s.getPropertyValue(undefined), () => s.getPropertyValue()],
+      inline: [() => d.style.getPropertyValue(undefined), () => d.style.getPropertyValue()],
+      getAttribute: [() => d.getAttribute(undefined), () => d.getAttribute()],
+      hasAttribute: [() => d.hasAttribute(undefined), () => d.hasAttribute()],
+      removeAttribute: [() => d.removeAttribute(undefined), () => d.removeAttribute()],
+      contains: [() => d.contains(undefined), () => d.contains()],
+      closest: [() => d.closest(undefined), () => d.closest()],
+      matches: [() => d.matches(undefined), () => d.matches()],
+      isSameNode: [() => d.isSameNode(undefined), () => d.isSameNode()],
+    };
+    const throws = f => { try { f(); return false; } catch (e) { return e instanceof TypeError; } };
+    for (const name in calls) for (let i = 0; i < 300; i++) {
+      if (throws(calls[name][0]) || !throws(calls[name][1])) { wrong.push(`${name}, call ${i}`); break; }
+    }
+    return wrong;
+  }), []);
+};
+
+// Focus alone, with no rule for it: what has it anchors the scroll position,
+// and an editor shows its text to the end.
+T.focusWithoutRules = async ({page}) => {
+  await page.setContent(`<!DOCTYPE html><style>body{height:4000px;margin:0}div{height:100px}</style>
+    <div></div><div></div><div></div><div></div><div id="growing"></div><div></div><div id="focused" contenteditable style="height:10px"></div>`);
+  assert.deepEqual(await page.evaluate(async () => {
+    const focused = document.getElementById('focused'), frame = () => new Promise(requestAnimationFrame);
+    document.scrollingElement.scrollTop = 150;
+    await frame(); await frame();
+    focused.focus();
+    const before = focused.getBoundingClientRect().top;
+    document.getElementById('growing').style.height = '3000px';
+    await frame(); await frame();
+    return [focused.getBoundingClientRect().top - before, document.scrollingElement.scrollTop];
+  }), [0, 3050]);
+  await page.setContent(`<!DOCTYPE html><style>#e{font:20px/1 monospace;width:100px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;outline:none;caret-color:transparent}</style>
+    <div id="e" contenteditable>This is a very long text</div>`);
+  const cut = await page.screenshot();
+  await page.focus('#e');
+  await page.evaluate(() => getSelection().collapse(document.getElementById('e').firstChild, 3));
+  assert(!(await page.screenshot()).equals(cut), 'the editor with the caret has no ellipsis');
+  await page.evaluate(() => document.activeElement.blur());
+  assert((await page.screenshot()).equals(cut), 'the ellipsis is back');
+};
+
 // What gets the focus, or is asked for, comes into view.
 T.revealedPlaces = async ({page}) => {
   const box = (style, target) => `<!DOCTYPE html><style>#s{width:200px;height:200px;overflow:auto;scrollbar-width:none;position:relative}#s::after{content:"";display:block;height:2000px}#t{position:relative;height:40px;width:40px;${style}}</style><div id=s>${target}</div>`;
