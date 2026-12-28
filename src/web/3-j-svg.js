@@ -693,7 +693,7 @@ svgLengths(G.SVGSVGElement, 'x:x y:y width:x=100% height:y=100%'); fitsBox(G.SVG
 svgEl('SVGGElement', 'g', GRA); svgEl('SVGDefsElement', 'defs', GRA); svgEl('SVGSwitchElement', 'switch', GRA); svgEl('SVGDescElement', 'desc'); svgEl('SVGTitleElement', 'title'); svgEl('SVGMetadataElement', 'metadata');
 svgEl('SVGSymbolElement', 'symbol', GRA); fitsBox(G.SVGSymbolElement);
 svgEl('SVGUseElement', 'use', GRA); svgLengths(G.SVGUseElement, 'x:x y:y width:x height:y'); svgStrings(G.SVGUseElement, 'href');
-svgEl('SVGImageElement', 'image', GRA, { decode() { return Promise.resolve(); } }); svgLengths(G.SVGImageElement, 'x:x y:y width:x height:y'); svgStrings(G.SVGImageElement, 'href'); aspect(G.SVGImageElement);
+svgEl('SVGImageElement', 'image', GRA, { decode() { return K.decodeImage(this); } }); svgLengths(G.SVGImageElement, 'x:x y:y width:x height:y'); svgStrings(G.SVGImageElement, 'href'); aspect(G.SVGImageElement);
 svgEl('SVGPathElement', 'path', GEO);
 svgEl('SVGRectElement', 'rect', GEO); svgLengths(G.SVGRectElement, 'x:x y:y width:x height:y rx:x ry:y');
 svgEl('SVGCircleElement', 'circle', GEO); svgLengths(G.SVGCircleElement, 'cx:x cy:y r');

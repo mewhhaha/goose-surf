@@ -649,6 +649,8 @@ const contextOf = (owner, c, kind, options) => {
   const gl = kind === 'webgl' || kind === 'experimental-webgl';
   if (!gl && kind !== '2d' && kind !== 'webgl2' && kind !== 'bitmaprenderer') return null;
   if (c.context) {
+    // What a second call says is read, though it changes nothing.
+    if (kind === '2d' && options !== undefined) contextOptions(options);
     if (c.shows || kind === 'bitmaprenderer') return c.shows && kind === 'bitmaprenderer' ? c.context : null;
     if (c.gl) return gl ? c.context : null;
     return kind === (c.gl2 ? 'webgl2' : '2d') ? c.context : null;
@@ -711,7 +713,7 @@ mixIn(G.HTMLCanvasElement, {
     const c = canvasOf(this);
     mustBeClean(c, "'toBlob' on 'HTMLCanvasElement'");
     const r = c.w && c.h ? encoded(c, lc(type === undefined ? '' : type), quality) : null;
-    setTimeout(() => callback(r && makeBlob(r[1], r[0])), 0);
+    setTimeout(() => { try { callback(r && makeBlob(r[1], r[0])); } catch (e) { reportOf(callback, e); } }, 0);
   },
 });
 // A canvas element whose drawing was handed to a worker shows the pictures
@@ -1092,6 +1094,8 @@ const styleValue = (x, v, old) => {
 };
 const styledOwner = c => (c.owner instanceof HTMLElement && $.connected(c.owner) ? c.owner : null);
 const ownColor = x => { const o = ctxOf(x).owner; if (!(o instanceof HTMLElement) || !$.connected(o)) return [0, 0, 0, 1]; return parseColor($.style(o, 'color')) || [0, 0, 0, 1]; };
+// A pattern of what another site drew taints the canvas as soon as it is its style.
+const taintedBy = (x, v) => { if (!Array.isArray(v) && v[PAINT].tainted) ctxOf(x).canvas.clean = false; };
 const styleText = v => (Array.isArray(v) ? (v.cssText || colorText(v)) : v);
 const UNITS = { px: 1, pt: 4 / 3, pc: 16, in: 96, cm: 96 / 2.54, mm: 96 / 25.4, q: 96 / 101.6, rem: 16, rlh: 19.2, ric: 16, rcap: 11.2, rex: 8, rch: 8 };
 const inPixels = ([n, u], em, lh = em * 1.2) => (u === 'em' || u === 'ic' ? n * em : u === 'lh' ? n * lh : u === '%' ? n * em / 100 : u === 'ex' || u === 'ch' ? n * em / 2 : u === 'cap' ? n * em * 0.7 : u === 'vw' || u === 'svw' || u === 'lvw' || u === 'dvw' || u === 'vi' ? n * vp()[0] / 100 : u === 'vh' || u === 'svh' || u === 'lvh' || u === 'dvh' || u === 'vb' ? n * vp()[1] / 100 : u === 'vmin' ? n * Math.min(vp()[0], vp()[1]) / 100 : u === 'vmax' ? n * Math.max(vp()[0], vp()[1]) / 100 : n * (UNITS[u] || 1));
@@ -1188,8 +1192,8 @@ const attributes = {
   lineCap: choice('cap', ['butt', 'round', 'square']), lineJoin: choice('join', ['miter', 'round', 'bevel']),
   shadowBlur: numeric('blur', v => v >= 0), shadowOffsetX: numeric('sx', () => true), shadowOffsetY: numeric('sy', () => true),
   shadowColor: { get() { return styleText(ctxOf(this).s.shadow); }, set(v) { const c = parseCanvasColor(v, ownColor(this), false, styledOwner(ctxOf(this))); if (c) ctxOf(this).s.shadow = c; } },
-  fillStyle: { get() { return styleText(ctxOf(this).s.fill); }, set(v) { const s = ctxOf(this).s; s.fill = styleValue(this, v, s.fill); } },
-  strokeStyle: { get() { return styleText(ctxOf(this).s.stroke); }, set(v) { const s = ctxOf(this).s; s.stroke = styleValue(this, v, s.stroke); } },
+  fillStyle: { get() { return styleText(ctxOf(this).s.fill); }, set(v) { const s = ctxOf(this).s; s.fill = styleValue(this, v, s.fill); taintedBy(this, s.fill); } },
+  strokeStyle: { get() { return styleText(ctxOf(this).s.stroke); }, set(v) { const s = ctxOf(this).s; s.stroke = styleValue(this, v, s.stroke); taintedBy(this, s.stroke); } },
   imageSmoothingEnabled: { get() { return ctxOf(this).s.smooth; }, set(v) { ctxOf(this).s.smooth = !!v; } },
   imageSmoothingQuality: choice('quality', ['low', 'medium', 'high']),
   textAlign: choice('align', ['start', 'end', 'left', 'right', 'center']),

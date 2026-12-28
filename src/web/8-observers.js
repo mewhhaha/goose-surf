@@ -75,7 +75,7 @@ class ResizeObserver {
 tag(ResizeObserver, 'ResizeObserver');
 const depthIn = n => { let d = 0; for (let p = n; p; p = p.parentNode || p.host) d++; return d; };
 const tellSizes = () => {
-  let depth = 0;
+  let depth = 0, own = 0;
   for (;;) {
     let next = Infinity, held = false;
     const turns = [];
@@ -87,8 +87,10 @@ const tellSizes = () => {
         const inline = s[at.offset + (s[8] ? 1 : 0)], block = s[at.offset + (s[8] ? 0 : 1)];
         if (inline === at.inline && block === at.block) continue;
         const d = depthIn(n);
-        if (d <= depth) { held = true; continue; }
-        next = Math.min(next, d);
+        // What only this file watches is no part of the page's rounds.
+        if (w.own) { if (own > 2) continue; }
+        else if (d <= depth) { held = true; continue; }
+        else next = Math.min(next, d);
         at.inline = inline;
         at.block = block;
         const e = Object.create(ResizeObserverEntry.prototype);
@@ -108,7 +110,8 @@ const tellSizes = () => {
       }
       return;
     }
-    depth = next;
+    if (next !== Infinity) depth = next;
+    own++;
     for (const [o, list] of turns) { const call = () => o[WATCH].call.call(o, list, o); try { K.scriptTimed('user-callback', 'ResizeObserverCallback', o[WATCH].call, call); } catch (e) { (K.realms && $.callbackHook(o[WATCH].call) || report)(e); } $.checkpoint(); }
     $.scrollStates();
   }

@@ -1151,6 +1151,8 @@ recursive fn build_box(es: Es&, c: i64, pb: i64, pst: i64) {
     let disp = s_kw(es, st, X_DISPLAY);
     let _p = pst;
     if disp == W_NONE { return; }
+    // One that names neither an address nor a type shows nothing.
+    if d.name == A_EMBED && d.ns == 0 && !attr_has(es, c, A_SRC) && !attr_has(es, c, A_TYPE) { return; }
     if disp == W_INLINE && d.ns == 0 && (d.name == A_SPAN || d.name == A_A) &&
        !lay_has_ruby && es.styles[st].extra < 0 &&
        nd_shadow(es, c) < 0 && s_kw(es, st, X_POSITION) != W_ABSOLUTE && s_kw(es, st, X_POSITION) != W_FIXED &&
@@ -1242,28 +1244,41 @@ recursive fn build_box(es: Es&, c: i64, pb: i64, pst: i64) {
     var ctl = control_kind(es, c);
     // Without its look, a box to tick is as any other, that a page can put things in.
     if (ctl == CT_CHECK || ctl == CT_RADIO) && s_kw(es, st, X_APPEARANCE) == W_NONE { ctl = 0; }
-    if ctl == CT_IMG && d.name == A_IMG {
-        // Once loading has failed, nonempty alternative text participates
-        // in the line instead of inheriting the image's preferred ratio.
-        let hit = es.img_size.get(c);
-        let nothing = !hit && !attr_has(es, c, A_SRC) && !attr_has(es, c, atom(es, "srcset")) && hint_img_source(es, c) == c;
-        if hit || nothing {
-            let size: ImageSize = if hit { hit } else { ImageSize { w: 0.0, h: 0.0, failed: true } };
-            if size.failed {
-                let alt = attr_get(es, c, atom(es, "alt"));
-                if alt >= 0 && es.strs[alt].len > 0 {
-                    // Inline fallback occupies a line box including its
-                    // leading and ignores the replaced dimensions.
-                    if es.boxes[b].kind == BX_INLINE {
-                        es.boxes[b].kind = BX_BLOCK as u8;
-                        es.boxes[b].inl = true;
-                        es.boxes[b].ctl = CT_ALT_INLINE as u8;
-                    }
-                    mark_box(es, b, st, MARK_FALLBACK);
-                    text_box(es, b, -1, st, alt);
-                    box_fixup(es, b);
-                    return;
+    if ctl == CT_IMG && d.ns == 0 {
+        // Once loading has failed, what stands for the picture is laid out as
+        // any other content: a sign and the text. A picture with no text that
+        // has both its sizes keeps them, and gets a frame.
+        let state = image_state(es, c);
+        let alt = attr_get(es, c, atom(es, "alt"));
+        let empty = alt < 0 || es.strs[alt].len == 0;
+        if state != IMAGE_FINE && !(empty && both_sized(es, st)) {
+            var text = alt;
+            if alt < 0 && (state == IMAGE_FAILED || d.name != A_IMG) {
+                text = attr_get(es, c, atom(es, "title"));
+                if d.name != A_IMG {
+                    if text < 0 { text = attr_get(es, c, A_VALUE); }
+                    if text < 0 { text = atom(es, "Submit"); }
                 }
+            }
+            let says = text >= 0 && es.strs[text].len > 0;
+            if says || state == IMAGE_FAILED {
+                // Inline fallback occupies a line box including its
+                // leading and ignores the replaced dimensions.
+                if es.boxes[b].kind == BX_INLINE {
+                    es.boxes[b].kind = BX_BLOCK as u8;
+                    es.boxes[b].inl = true;
+                    es.boxes[b].ctl = CT_ALT_INLINE as u8;
+                }
+                if says || alt < 0 {
+                    // The text flows around the sign.
+                    mark_box(es, b, st, MARK_FALLBACK);
+                    let sign = es.boxes[b].last;
+                    es.boxes[sign].inl = false;
+                    es.boxes[sign].out = if s_kw(es, st, X_DIRECTION) == W_RTL { 2 } else { 1 };
+                }
+                if says { text_box(es, b, -1, st, text); }
+                box_fixup(es, b);
+                return;
             }
         }
     }
@@ -1319,6 +1334,34 @@ recursive fn build_box(es: Es&, c: i64, pb: i64, pst: i64) {
         }
     }
     box_fixup(es, b);
+}
+const IMAGE_FINE: i64 = 0; const IMAGE_FAILED: i64 = 1; const IMAGE_NONE: i64 = 2;
+// Is the picture of an image here or on its way, broken, or not even named?
+fn image_state(es: Es&, n: i64) -> i64 {
+    if es.nodes[n].name != A_IMG && es.nodes[n].name != A_INPUT_TAG { return IMAGE_FINE; }
+    let hit = es.img_size.get(n);
+    if hit { let size: ImageSize = hit; return if size.failed { IMAGE_FAILED } else { IMAGE_FINE }; }
+    if es.nodes[n].name == A_IMG && (attr_has(es, n, atom(es, "srcset")) || hint_img_source(es, n) != n) { return IMAGE_FINE; }
+    let src = attr_get(es, n, A_SRC);
+    if src < 0 { return IMAGE_NONE; }
+    return if es.strs[src].len == 0 { IMAGE_FAILED } else { IMAGE_FINE };
+}
+// How high the frame of a missing picture is.
+fn image_frame_high(es: Es&, b: i64) -> f64 {
+    let q = es.boxes[b];
+    let all = q.h - lb_bt(es, q) - lb_pt(es, q) - lb_bb(es, q) - lb_pb(es, q);
+    let h = sv(es, q.st, X_HEIGHT);
+    if h.k != CV_KW || h.s != W_AUTO { return all; }
+    // Where only a ratio gives the height, it is as high as the sign in it.
+    return st_zoom(es, q.st) * (if image_state(es, q.node) == IMAGE_FAILED { 20.0 } else { 4.0 });
+}
+fn both_sized(es: const Es&, st: i64) -> bool {
+    let w = sv(es, st, X_WIDTH); let h = sv(es, st, X_HEIGHT);
+    let no_w = w.k == CV_KW && w.s == W_AUTO; let no_h = h.k == CV_KW && h.s == W_AUTO;
+    if !no_w && !no_h { return true; }
+    if no_w && no_h { return false; }
+    let ratio = sv(es, st, X_ASPECT_RATIO);
+    return ratio.k != CV_KW || ratio.s != W_AUTO;
 }
 fn attr_int(es: Es&, n: i64, a: i64, d: i64) -> i64 {
     let v = attr_get(es, n, a);
@@ -2068,7 +2111,7 @@ recursive fn sized_width(es: Es&, b: i64, p: i64, v: CVal, cbw: f64) -> f64 {
 }
 // A width property as a border-box width; -1 when auto.
 recursive fn width_prop(es: Es&, b: i64, p: i64, cbw: f64) -> f64 {
-    if es.boxes[b].anon || es.boxes[b].ctl == CT_ALT_INLINE { return -1.0; }
+    if es.boxes[b].anon || es.boxes[b].ctl == CT_ALT_INLINE && p == X_WIDTH { return -1.0; }
     let st = es.boxes[b].st;
     let v = sv(es, st, p);
     if es.boxes[b].ctl == CT_PERMISSION && (p == X_MIN_WIDTH || p == X_MAX_WIDTH) {
@@ -2170,7 +2213,7 @@ fn shows_scroll(es: const Es&, st: i64) -> bool {
     return v == W_AUTO || v == W_SCROLL;
 }
 recursive fn height_prop(es: Es&, b: i64, p: i64, cbh: f64) -> f64 {
-    if es.boxes[b].anon || es.boxes[b].ctl == CT_ALT_INLINE || (p == X_MIN_HEIGHT || p == X_MAX_HEIGHT) && is_cell(es, b) { return -1.0; }
+    if es.boxes[b].anon || es.boxes[b].ctl == CT_ALT_INLINE && p == X_HEIGHT || (p == X_MIN_HEIGHT || p == X_MAX_HEIGHT) && is_cell(es, b) { return -1.0; }
     let st = es.boxes[b].st;
     let v = sv(es, st, p);
     if v.k == CV_SIZE {
@@ -2812,7 +2855,6 @@ fn natural_own(es: Es&, b: i64) -> f64, f64 {
         if hit {
             let size: ImageSize = hit;
             // One that is broken shows a little picture, unless its text is empty.
-            if size.failed && es.nodes[n].name == A_IMG && !attr_has(es, n, atom(es, "alt")) { return 16.0, 16.0; }
             return natural_image(es, n, x.st, size);
         }
         let alt = attr_get(es, n, atom(es, "alt"));
@@ -3866,7 +3908,7 @@ fn is_bfc(es: const Es&, b: i64, inside: bool = false) -> bool {
     if es.axis_box == b || es.horizontal_root == b || es.boxes[b].out != 0 || es.boxes[b].inl || parent < 0 ||
         es.boxes[b].ext >= 0 && es.b_ext[es.boxes[b].ext].spans { return true; }
     let node = es.boxes[b].node;
-    if node >= 0 && (control_container(es, b) || is_legend(es, b)) { return true; }
+    if node >= 0 && (control_container(es, b) || is_legend(es, b) || is_el(es, node, A_IMG)) { return true; }
     let pk = es.boxes[parent].kind;
     if pk == BX_FLEX || pk == BX_GRID || pk == BX_ROW { return true; }
     // Seen from a box inside it, the axes may be the ones of that box.
@@ -8754,6 +8796,10 @@ fn atom_extent(es: Es&, b: i64, xh: f64, asc: f64, desc: f64) -> f64, f64, f64, 
     // A ruby column borrows its parent's style, not its overflow clip.
     let scrolls = source == 0 && (fl & LF_OVF_VISIBLE) == 0 && es.boxes[b].ctl != CT_ALT_INLINE && es.boxes[b].ruby != 1 && s_kw(es, st, X_OVERFLOW_Y) != W_VISIBLE && s_kw(es, st, X_OVERFLOW_Y) != W_CLIP &&
         kind != BX_FLEX && kind != BX_GRID && kind != BX_TABLE && !(is_el(es, es.boxes[b].node, A_BUTTON) && es.nodes[es.boxes[b].node].style == st);
+    if kind == BX_REPL && es.boxes[b].ctl == CT_IMG && both_sized(es, st) && image_state(es, es.boxes[b].node) != IMAGE_FINE {
+        // The frame of a missing picture sits on the line.
+        up = mt + bx_bt(es, b) + bx_pt(es, b) + image_frame_high(es, b);
+    }
     if b1 < 0.0 && es.boxes[b].ctl == CT_SELECT { up = mt + es.boxes[b].h - bx_bb(es, b) - bx_pb(es, b); }
     if b1 >= 0.0 && (!scrolls || kind == BX_REPL) { up = mt + (if firsts { bx_b0(es, b) } else { b1 }); }
     if es.axis_box >= 0 {

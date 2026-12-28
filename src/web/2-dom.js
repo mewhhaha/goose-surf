@@ -161,6 +161,7 @@ const insertInto = (parent, node, before, quiet, moving = false) => {
   if (K.shadows) slotsAfterInsert(parent, list);
   if (from && from !== docOf(parent)) for (const c of list) {
     clearForeignSheets(c,docOf(parent));
+    K.imagesAdopted(c);
     if (batch) for (const el of customTree(c)) ceQueue(batch, el, 'adoptedCallback', [from, docOf(parent)]);
   }
   const name = $.kind(parent) === 1 ? $.name(parent) : '';
@@ -345,7 +346,7 @@ class Node extends EventTarget {
   get baseURI() {
     const d = docOf(this);
     if (d === G.document) return K.baseURL();
-    const own = d.URL === 'about:blank' && !docInfo(d)?.ownBase ? K.baseURL() : d.URL;
+    const own = d.URL;
     const b = $.query(d, '*|base[href]', true).find(e => $.ns(e) === 0);
     if (b) try { return new URL($.attr(b, 'href'), own).href; } catch {}
     return own;
@@ -1469,15 +1470,15 @@ const attrChanged = (el, n, old, v, ns, own = false) => {
     else if (t === 'option' && n === 'selected') { const s = $.state(el); if (!(s & 8) && (v === null) === !!(s & 4)) { $.setState(el, s ^ 4); K.optionMarked(el); } }
     else if ((t === 'option' || t === 'optgroup') && n === 'disabled') K.optionEnabled(el);
     else if (t === 'select' && (n === 'multiple' || n === 'size')) { if (n === 'multiple' && old === null && v !== null) K.selectWidened(el); K.selectChanged(el, n === 'multiple' && v === null); }
-    else if (t === 'img' && (n === 'src' || n === 'srcset' || n === 'sizes' || n === 'crossorigin' || n === 'loading' || n === 'referrerpolicy' || n === 'width' || n === 'height')) {
+    else if (t === 'img' && (n === 'src' || n === 'srcset' || n === 'sizes' || n === 'crossorigin' || n === 'referrerpolicy')) {
       const coState = x => x === null ? 0 : lc(x) === 'use-credentials' ? 2 : 1;
       const rpState = x => x !== null && /^(no-referrer|no-referrer-when-downgrade|same-origin|origin|strict-origin|origin-when-cross-origin|strict-origin-when-cross-origin|unsafe-url)$/i.test(x) ? lc(x) : '';
-      const relevant = n === 'src' || n === 'srcset' || n === 'sizes' || n === 'loading'
+      const relevant = n === 'src' || n === 'srcset' || n === 'sizes'
         || (n === 'crossorigin' && coState(old) !== coState(v))
-        || (n === 'referrerpolicy' && rpState(old) !== rpState(v))
-        || ((n === 'width' || n === 'height') && lc($.attr(el, 'sizes') || '').trim() === 'auto');
+        || (n === 'referrerpolicy' && rpState(old) !== rpState(v));
       if (relevant) K.image(el, true);
     }
+    else if (t === 'img' && n === 'loading') K.imageDue(el);
     else if (t === 'source' && (n === 'srcset' || n === 'sizes' || n === 'media' || n === 'type')) { const p = $.parent(el); if (p && $.kind(p) === 1 && $.name(p) === 'picture') for (let c = $.next(el); c; c = $.next(c)) if ($.kind(c) === 1 && $.name(c) === 'img') K.image(c, true); }
     else if (t === 'track' && n === 'src') loadTrackElement(el, true);
     else if ((t === 'audio' || t === 'video') && n === 'src') { if (v !== null) K.loadMedia(el); }
@@ -1488,7 +1489,7 @@ const attrChanged = (el, n, old, v, ns, own = false) => {
     else if (t === 'video' && n === 'disablepictureinpicture' && v !== null) K.pipLeaves(el);
     else if ((t === 'iframe' || t === 'frame') && (n === 'src' || n === 'srcdoc')) K.frameChanged(el);
     else if (t === 'object' && (n === 'data' || n === 'type')) K.objectChanged(el);
-    else if (t === 'embed' && (n === 'src' || n === 'type')) { if (K.isEmbedFrame(el)) K.frameChanged(el); else K.image(el, true); }
+    else if (t === 'embed' && (n === 'src' || n === 'type')) { $.touch(); if (K.isEmbedFrame(el) || K.frameKey(el)) K.frameChanged(el); else K.image(el, true); }
     else if (t === 'iframe' && n === 'loading') K.frameDue(el);
     else if (t === 'iframe' && n === 'sandbox') K.sandboxChanged(el);
     else if (t === 'iframe' && n === 'allow') K.allowChanged(el);

@@ -5201,6 +5201,19 @@ fn s_color(es: Es&, st: i64, p: i64) -> i64 {
     if v.k == CV_KW && v.s == W_CURRENTCOLOR && p != X_COLOR { return s_color_own(es, st); }
     return 0;
 }
+// The colour of a side of the border. Where a style draws light and shade,
+// a colour that comes from the text counts as light grey, but in tables.
+fn edge_color(es: Es&, st: i64, side: i64) -> i64 {
+    let v = es.cvals[es.styles[st].values + X_BORDER_TOP_COLOR + side];
+    if v.k == CV_COLOR { return cv_rgba(v); }
+    let k = s_kw(es, st, X_BORDER_TOP_STYLE + side);
+    if k != W_INSET && k != W_OUTSET && !str_eq_ascii(es, k, "groove") && !str_eq_ascii(es, k, "ridge") { return s_color(es, st, X_BORDER_TOP_COLOR + side); }
+    let d = s_kw(es, st, X_DISPLAY);
+    if d == W_TABLE || d == W_INLINE_TABLE || d == W_TABLE_CELL || d == W_TABLE_CAPTION { return s_color(es, st, X_BORDER_TOP_COLOR + side); }
+    if v.k == CV_STR { return col_text(es, v.s, 0xEEEEEEFF, st); }
+    if v.k == CV_KW && v.s == W_CURRENTCOLOR { return 0xEEEEEEFF; }
+    return 0;
+}
 fn s_color_own(es: Es&, st: i64) -> i64 { let v = es.cvals[es.styles[st].values + X_COLOR]; if v.k == CV_COLOR { return cv_rgba(v); } if v.k == CV_STR { return col_text(es, v.s, 255, st); } return 255; }
 
 // Style parent in the flat tree: shadow children hang off the host.

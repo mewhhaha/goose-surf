@@ -1,9 +1,20 @@
 // -------------------------------------------------------------- scrolling
 // Coordinates in a client-side image map are relative to the image's
 // content box. A shared map can be rendered by more than one image.
+// What comes after the # in a usemap attribute, whatever is before it.
+const mapNamed = ref => (ref && ref.includes('#') ? ref.slice(ref.indexOf('#') + 1) : '');
+// The numbers of an area. What isn't one is skipped, up to a digit in it.
+const areaNumbers = text => {
+  const list = [];
+  for (const part of text.split(/[\t\n\f\r ,;]+/)) {
+    const m = /[-.\d].*$/s.exec(part);
+    if (m) list.push(parseFloat(m[0]) || 0);
+  }
+  return list;
+};
 const mappedArea = (img, ref, x, y) => {
-  if (!ref || ref[0] !== '#' || ref.length < 2) return;
-  const name = ref.slice(1);
+  const name = mapNamed(ref);
+  if (!name) return;
   const map = $.query($.root(img), 'map', true).find(n => $.attr(n,'name') === name || $.attr(n,'id') === name);
   if (!map) return;
   const point = $.framePoints(img, [x,y], true);
@@ -12,13 +23,14 @@ const mappedArea = (img, ref, x, y) => {
   for (const area of $.query(map, 'area', true)) {
     const shape = lc($.attr(area,'shape') || 'rect');
     if (shape === 'default') return area;
-    const c = ($.attr(area,'coords') || '').trim().split(/[,\s]+/).map(Number);
-    if (!c.every(Number.isFinite)) continue;
+    const c = areaNumbers($.attr(area,'coords') || '');
     if (shape === 'circle' || shape === 'circ') {
       if (c.length >= 3 && c[2] > 0 && (u-c[0])**2 + (v-c[1])**2 <= c[2]**2) return area;
     } else if (shape === 'poly' || shape === 'polygon') {
       let inside = false;
       for (let i=0, j=c.length-(c.length%2)-2; i+1<c.length; j=i,i+=2) {
+        // Its edges are part of it.
+        if ((c[j]-c[i])*(v-c[i+1]) === (c[j+1]-c[i+1])*(u-c[i]) && (u-c[i])*(u-c[j]) <= 0 && (v-c[i+1])*(v-c[j+1]) <= 0) { inside = true; break; }
         if ((c[i+1]>v) !== (c[j+1]>v) && u < (c[j]-c[i])*(v-c[i+1])/(c[j+1]-c[i+1])+c[i]) inside = !inside;
       }
       if (inside) return area;
@@ -224,6 +236,9 @@ const ownScroll = body => {
   return !/visible/.test($.style(root, 'overflow-y')) || [root, body].some(e => $.style(e, 'contain') !== 'none' || $.style(e, 'content-visibility') !== 'visible');
 };
 K.reveal = (n, o, area) => {
+  // An element scrolls the window it is in, not the one that made it.
+  const home = K.realms ? homeOf(n) : K;
+  if (home && home !== K) return home.reveal(n, o, area);
   if (o === false) o = { block: 'end' };
   o = typeof o === 'object' && o ? o : {};
   $.revealContents(n);
@@ -400,7 +415,7 @@ const focusShown = n => {
   if ($.name(n)==='area') {
     const map=$.closest(n,'map'), name=map && ($.attr(map,'name') || $.attr(map,'id'));
     return !!name && $.query(docOf(n),'img[usemap],object[usemap]',true).some(img =>
-      $.attr(img,'usemap')==='#'+name && $.rects(img).length>0 && $.style(img,'visibility')==='visible');
+      mapNamed($.attr(img,'usemap'))===name && $.rects(img).length>0 && $.style(img,'visibility')==='visible');
   }
   while ($.style(n, 'display') === 'contents') { const p = $.parent(n); if (!p) return true; n = $.kind(p) === 11 ? $.hostOf(p) : p; if (!n || $.kind(n) !== 1) return true; }
   if ($.rects(n).length > 0) return true;
@@ -816,7 +831,8 @@ const homeOf = n => {
   if (d === G.document) return K;
   let top = K;
   while (top.frameParent && !top.frameParent.left) top = top.frameParent;
-  return top.homeOf(d);
+  // Or a window that this one opened.
+  return top.homeOf(d) || keeperOf(d.defaultView) || null;
 };
 // Only the latest planned submission to a given browsing context runs.
 const plannedForms = new Map(), PLANNED = $.symbol('planned submission');
@@ -2915,4 +2931,4 @@ K.viewportZoom = ({x=0, y=0, factor, absolute, touch, read}) => {
   if (moved) fireSimple(G.visualViewport,'scroll');
   return visual;
 };
-K.resized = () => { fireSimple(G, 'resize'); K.frame(); };
+K.resized = () => { fireSimple(G, 'resize'); K.frame(); K.imagesFitSoon(); };
