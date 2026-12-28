@@ -1141,6 +1141,9 @@ struct SvgBox { box: Rect = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, w: f64 = 0.
 // What #svgView() in an address says, or -1.
 struct SvgSpec { box: i64, fit: i64, form: i64 }
 struct SvgPan { x: f64, y: f64, scale: f64 }
+// Where a drawing would paint, in device pixels, while nothing is painted: it
+// is seen from (x, y) on. `all`: anywhere. `left`: how much more to look at.
+struct Ink { on: bool = false, all: bool = false, left: i64 = 65536, x: i64 = 0, y: i64 = 0, x0: f64 = 1.0e9, y0: f64 = 1.0e9, x1: f64 = -1.0e9, y1: f64 = -1.0e9 }
 struct SvgContext { parent: i64, owner: i64, resource: i64, matrix: f64[6], bounds: Rect }
 // The bounds of what a box shows, empty at first.
 struct Reach { l: f64 = 1.0e9, t: f64 = 1.0e9, r: f64 = -1.0e9, b: f64 = -1.0e9 }
@@ -2151,6 +2154,8 @@ root struct Es {
     svg_context: i64 = -1,
     svg_image_zoom: f64 = 1.0,
     svg_contexts: SvgContext[>..] = [],
+    ink: Ink = Ink {},
+    win_x: i64 = 0, win_y: i64 = 0, // where the pixels start that a layer has, see layer_window
     svg_pan: dictionary<i64, SvgPan> = dictionary<i64, SvgPan> {},
     svg_has_foreign: bool = false,
     svg_has_blend: bool = false,
