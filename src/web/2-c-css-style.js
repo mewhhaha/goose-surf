@@ -400,7 +400,14 @@ const oneLine = (map, cascade, hint) => {
 // Repeated inline edits often build the same block on different elements.
 // Keep one small snapshot per block size. Entries are mutable, so compare
 // the ordered names, values and priorities.
-const recentLines = new Map();
+const recentLines = new Map(), recentCascade = new Map();
+// Whether a property has a line of its own whatever its value: no shorthand
+// has all of its longhands in the block.
+const standsAlone = (map, name) => {
+  const d = PROPS.get(name);
+  if (d && d.inSh) for (const sh of d.inSh) if (sh.longs.every(l => map.has(l))) return false;
+  return true;
+};
 const lines = (map, cascade) => {
   const size = map.size;
   if (size === 0) return [];
@@ -427,29 +434,36 @@ const lines = (map, cascade) => {
       return map[cacheKey] = out;
     }
   }
-  let snapshot;
-  if (cascade) {
-    let previous;
-    if (!all && size >= 4 && size <= 48) {
-      snapshot = [];
-      previous = recentLines.get(size);
-    }
-    let hasPartialFrom = false;
+  // Script and layout see the same text unless a value has more precision.
+  const recent = cascade ? recentCascade : recentLines;
+  let snapshot, previous, changed = null, hasPartialFrom = false, same = true;
+  if (!all && size >= 2 && size <= 48) {
+    snapshot = [];
+    previous = recent.get(size);
+  }
+  if (cascade || snapshot) {
     for (const [name, e] of map) {
-      if (e.from) { hasPartialFrom = true; break; }
+      if (e.from) { hasPartialFrom = true; snapshot = null; break; }
       if (snapshot) {
-        if (e.exact !== undefined || name.length + e.v.length > 128) {
+        const v = cascade && e.exact || e.v;
+        if (e.exact) same = false;
+        if (name.length + v.length > 128) {
           snapshot = null;
+          if (!cascade) break;
           continue;
         }
         if (previous) {
           const i = snapshot.length, old = previous.snapshot;
-          if (old[i] !== name || old[i+1] !== e.v || old[i+2] !== e.imp) previous = null;
+          if (old[i] !== name || old[i+2] !== e.imp) previous = null;
+          else if (old[i+1] !== v) {
+            if (standsAlone(map, name)) (changed || (changed = [])).push(i);
+            else previous = null;
+          }
         }
-        snapshot.push(name, e.v, e.imp);
+        snapshot.push(name, v, e.imp);
       }
     }
-    if (hasPartialFrom) {
+    if (hasPartialFrom && cascade) {
       const seenFrom = new Set(), items = [];
       for (const [l, e] of map) {
         if (all && resettable.has(l)) continue;
@@ -476,8 +490,18 @@ const lines = (map, cascade) => {
       return map[cacheKey] = out;
     }
     if (snapshot && previous) {
+      let out = previous.lines;
+      if (changed) {
+        out = out.slice();
+        for (const i of changed) {
+          const start = declaredName(snapshot[i]) + ': ', end = snapshot[i+2] ? ' !important;' : ';';
+          out[out.indexOf(start + previous.snapshot[i+1] + end)] = start + snapshot[i+1] + end;
+        }
+        recent.set(size, {snapshot, lines: out});
+      }
       map._size = size;
-      return map._lines = map._clines = previous.lines;
+      if (same) map._lines = map._clines = out;
+      return map[cacheKey] = out;
     }
   }
   let done = null, failed = null;
@@ -538,11 +562,9 @@ const lines = (map, cascade) => {
     out.push(`${declaredName(l)}: ${cascade && e.exact || e.v}${e.imp ? ' !important' : ''};`);
   }
   map._size = size;
-  // Without deferred shorthands or higher precision values, inline style
-  // writes use the same declaration text for CSSOM and layout.
   if (snapshot) {
-    recentLines.set(size, {snapshot, lines: out});
-    map._lines = out;
+    recent.set(size, {snapshot, lines: out});
+    if (same) map._lines = map._clines = out;
   }
   return map[cacheKey] = out;
 };
