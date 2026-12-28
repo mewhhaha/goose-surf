@@ -776,10 +776,9 @@ const adopt = (root, list) => {
       if (k === 'length' && Number(v) > t.length) return false;
       t[k] = v;
     }
-    syncAdopted();
+    syncAdopted(root);
     return true;
   };
-  K.adopters.add(root);
   hide(root, ADOPTED_LIST, sheets);
   return hide(root, ADOPTED, new Proxy(sheets, Object.assign(Object.create(null), {
     set: update,
@@ -794,7 +793,7 @@ const adopt = (root, list) => {
       if (i < 0) return Reflect.deleteProperty(t,k);
       if (i !== t.length - 1) return false;
       t.length = i;
-      syncAdopted();
+      syncAdopted(root);
       return true;
     }
   })));
@@ -827,7 +826,7 @@ const DocumentOrShadow = {
   },
   getSelection() { if (!$.isNode(this)) throw new TypeError('Illegal invocation'); return $.kind(this) === 9 && !this.defaultView ? null : G.getSelection(); },
   get adoptedStyleSheets() { if (!$.isNode(this) || ($.kind(this) !== 9 && !($.kind(this) === 11 && $.hostOf(this)))) throw new TypeError('Illegal invocation'); return this[ADOPTED] || adopt(this, []); },
-  set adoptedStyleSheets(v) { if (!$.isNode(this) || ($.kind(this) !== 9 && !($.kind(this) === 11 && $.hostOf(this)))) throw new TypeError('Illegal invocation'); adopt(this, v); syncAdopted(); },
+  set adoptedStyleSheets(v) { if (!$.isNode(this) || ($.kind(this) !== 9 && !($.kind(this) === 11 && $.hostOf(this)))) throw new TypeError('Illegal invocation'); adopt(this, v); syncAdopted(this); },
   get styleSheets() { if (!$.isNode(this) || ($.kind(this) !== 9 && !($.kind(this) === 11 && $.hostOf(this)))) throw new TypeError('Illegal invocation'); return styleSheetsOf(this); },
   get pictureInPictureElement() { return inPip(this); },
   getAnimations() { return K.animationsIn ? K.animationsIn(this) : []; },
