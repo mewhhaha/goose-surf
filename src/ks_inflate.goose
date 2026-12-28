@@ -183,11 +183,4 @@ fn src_is<T>(es: const T&, at: i64, s: const u8[:]) -> bool {
     for i in s.len { if es.isrc[at + i] != s[i] { return false; } }
     return true;
 }
-fn paeth(a: i64, b: i64, c: i64) -> i64 {
-    let p = a + b - c;
-    let pa = abs_i(p - a); let pb = abs_i(p - b); let pc = abs_i(p - c);
-    if pa <= pb && pa <= pc { return a; }
-    if pb <= pc { return b; }
-    return c;
-}
 fn abs_i(v: i64) -> i64 { if v < 0 { return -v; } return v; }

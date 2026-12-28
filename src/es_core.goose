@@ -2598,6 +2598,23 @@ fn str_slice(es: Es&, id: i64, lo: i64, hi: i64) -> i64 {
     if es.gc_floor > 0 { return manage_result(es, nid); }
     return nid;
 }
+// Copy the 32-unit blocks of ASCII that text starts with and return their
+// length. The C compiler only vectorizes this over local arrays: it cannot
+// tell that two slices do not overlap.
+fn copy_ascii<D, S>(out: D[:], text: const S[:]) -> i64 {
+    var n: i64 = 0;
+    while n + 32 <= text.len {
+        let from: S[32] = text[n..n + 32];
+        var bits: S = 0;
+        for c in from { bits |= c; }
+        if bits >= 0x80 { break; }
+        var to: D[32] = [0; 32];
+        for i in 32 { to[i] = from[i] as! D; }
+        out[n..n + 32].copy_from(to[..]);
+        n += 32;
+    }
+    return n;
+}
 fn utf8_to_units(out: u16[>..]&, b: const u8[:]) {
     let blen = b.len;
     if blen == 0 { return; }
@@ -2607,6 +2624,9 @@ fn utf8_to_units(out: u16[>..]&, b: const u8[:]) {
     var i: i64 = 0;
     var w: i64 = 0;
     while i < blen {
+        let run = copy_ascii(dst[w..], b[i..]);
+        i += run;
+        w += run;
         while i + 8 <= blen {
             let b0 = b[i]; let b1 = b[i + 1]; let b2 = b[i + 2]; let b3 = b[i + 3];
             let b4 = b[i + 4]; let b5 = b[i + 5]; let b6 = b[i + 6]; let b7 = b[i + 7];
@@ -2677,7 +2697,7 @@ fn units_to_utf8(out: u8[>..]&, u: const u16[:]) {
     let base = out.len;
     out.resize(base + ulen, 0);
     let dst = out[base..base + ulen];
-    var i: i64 = 0;
+    var i: i64 = copy_ascii(dst, u);
     while i + 8 <= ulen {
         let u0 = u[i]; let u1 = u[i + 1]; let u2 = u[i + 2]; let u3 = u[i + 3];
         let u4 = u[i + 4]; let u5 = u[i + 5]; let u6 = u[i + 6]; let u7 = u[i + 7];

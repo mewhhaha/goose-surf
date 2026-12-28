@@ -6914,6 +6914,59 @@ T.websocket = async ({ page }) => {
   }));
   assert.equal(reply, 'hello 世界!');
 };
+// Text and picture rows are copied a block at a time; these sit on the edges.
+T.blockCopies = async ({page}) => {
+  const texts = [], odd = ['é', '€', '😀', '\ud800', '\udc00', '"', '\\', '\n', '\x01'];
+  for (const n of [0, 1, 7, 8, 9, 31, 32, 33, 39, 40, 63, 64, 65, 71, 72, 95, 96, 97, 127, 128, 129, 200]) {
+    const text = Array.from({length:n}, (_, i) => String.fromCharCode(97 + i % 26)).join('');
+    texts.push(text);
+    for (const c of odd) for (const at of new Set([0, 1, 31, 32, 63, 64, n >> 1, n - 1, n])) if (at >= 0 && at <= n)
+      texts.push(text.slice(0, at) + c + text.slice(at), text.slice(0, at) + c + c + text.slice(at));
+  }
+  const bytes = texts.map(t => [...Buffer.from(t)]);
+  const got = await page.evaluate(texts => texts.map(t => {
+    const b = new TextEncoder().encode(t);
+    return [[...b], new TextDecoder().decode(b), new TextDecoder().decode(b.subarray(0, -1)), new TextDecoder('windows-1252').decode(b), JSON.stringify(t), JSON.stringify({t:[t]})];
+  }), texts);
+  texts.forEach((t, i) => assert.deepEqual(got[i], [bytes[i], new TextDecoder().decode(Uint8Array.from(bytes[i])),
+    new TextDecoder().decode(Uint8Array.from(bytes[i].slice(0, -1))), new TextDecoder('windows-1252').decode(Uint8Array.from(bytes[i])),
+    JSON.stringify(t), JSON.stringify({t:[t]})], JSON.stringify(t)));
+  // Every filter on the first and on later rows, for each layout of eight bits.
+  const u32 = n => { const b = Buffer.alloc(4); b.writeUInt32BE(n); return b; };
+  const chunk = (type, data) => { const b = Buffer.concat([Buffer.from(type), data]); return Buffer.concat([u32(data.length), b, u32(crc32(b))]); };
+  const width = 13, height = 11;
+  let seed = 7;
+  const random = () => (seed = seed * 1103515245 + 12345 & 0x7fffffff) >> 16 & 255;
+  for (const [kind, bpp] of [[0, 1], [2, 3], [4, 2], [6, 4]]) for (let first = 0; first < 5; first++) {
+    const rows = [], want = [];
+    let up = Buffer.alloc(width * bpp);
+    for (let y = 0; y < height; y++) {
+      const f = (first + y) % 5, row = Buffer.alloc(width * bpp), out = Buffer.alloc(width * bpp);
+      for (let x = 0; x < width; x++) {
+        const clear = kind >= 4 && random() < 60, p = Array.from({length:bpp}, () => clear ? 0 : random());
+        if (kind >= 4) p[bpp - 1] = clear ? 0 : 255;
+        row.set(p, x * bpp);
+        want.push(...kind === 0 ? [p[0], p[0], p[0], 255] : kind === 2 ? [...p, 255] : kind === 4 ? [p[0], p[0], p[0], p[1]] : p);
+      }
+      for (let i = 0; i < row.length; i++) {
+        const a = i < bpp ? 0 : row[i - bpp], b = up[i], c = i < bpp ? 0 : up[i - bpp], q = a + b - c;
+        const pa = Math.abs(q - a), pb = Math.abs(q - b), pc = Math.abs(q - c);
+        out[i] = row[i] - [0, a, b, a + b >> 1, pa <= pb && pa <= pc ? a : pb <= pc ? b : c][f];
+      }
+      rows.push(Buffer.from([f]), out);
+      up = row;
+    }
+    const png = Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), chunk('IHDR', Buffer.concat([u32(width), u32(height), Buffer.from([8, kind, 0, 0, 0])])),
+      chunk('IDAT', deflateSync(Buffer.concat(rows))), chunk('IEND', Buffer.alloc(0))]);
+    const pixels = await page.evaluate(async src => {
+      const i = new Image(); i.src = src; await i.decode();
+      const c = document.createElement('canvas'); c.width = i.width; c.height = i.height;
+      const x = c.getContext('2d'); x.drawImage(i, 0, 0);
+      return [...x.getImageData(0, 0, c.width, c.height).data];
+    }, 'data:image/png;base64,' + png.toString('base64'));
+    assert.deepEqual(pixels, want, `kind ${kind}, first filter ${first}`);
+  }
+};
 // The WPT port controls require a PAC proxy. Exercise a real local echo
 // and a prohibited destination in both globals with no proxy installed.
 T.socketPorts = async ({page}) => {
