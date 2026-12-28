@@ -189,6 +189,10 @@ the current window’s `log.entryAdded` test hook. It supports the console
 fixtures’ subscriptions and text formatting. The browser does not expose
 a WebDriver BiDi endpoint.
 
+The [local WebDriver Classic smoke](docs/webdriver-classic.md) starts a
+separate test-only HTTP listener for navigation over Surf CDP. Neither
+host exposes Classic routes by default.
+
 The [replay check](test/playwright-features.mjs) verifies messages before,
 during and after a subscription against Chromium.
 

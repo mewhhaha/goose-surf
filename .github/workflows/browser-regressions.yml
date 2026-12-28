@@ -119,7 +119,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends clang binutils pkg-config libsoup-3.0-dev libjson-c-dev libfontconfig1-dev libicu-dev libssl-dev libbrotli-dev zlib1g-dev libzstd-dev liblz4-1
           npm ci --prefix examples
       - &compile_browser
-        name: Build from source
+        name: Build from source and check Classic navigation on both hosts
         id: build
         env:
           KS_BUILD_TIMINGS: '1'
@@ -127,6 +127,9 @@ jobs:
           KS_SPLIT_BROWSER: ${{ (env.KS_ENGINE_BACKEND == 'aot' || github.event_name == 'pull_request' || (inputs.cold_pr_baseline && !inputs.runtime_benchmarks && !inputs.frame_retention && !inputs.cold_canvas && !inputs.repaint_ab && !inputs.animation_ab)) && '1' || '0' }}
         run: |
           time bash build.sh --browser
+          export KITESURF_TEST_DEPS="$GITHUB_WORKSPACE/examples"
+          KS_HOST= node test/webdriver-classic.mjs
+          KS_HOST=out/ks-serve node test/webdriver-classic.mjs
           python3 -B tools/engine_layout.py out "$KS_ENGINE_BACKEND"
       - &gc
         name: Exercise engine collection and weak references
