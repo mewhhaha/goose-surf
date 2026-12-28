@@ -5332,6 +5332,7 @@ fn page_schemes(es: Es&) -> i64 {
 fn style_all(es: Es&) {
     let prev_style_ver = es.style_ver;
     es.style_ver = es.dom_ver;
+    if es.sheet_parts.len > 0 { sheet_parts_join(es); }
     if es.use_nodes.len > 0 { uses_sync(es, es.doc); }
     // Image IDs stay stable for outstanding callbacks. Periodically
     // rediscover URLs in a full cascade, including pseudo elements and

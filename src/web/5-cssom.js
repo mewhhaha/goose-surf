@@ -357,7 +357,13 @@ const TYPES = { STYLE_RULE: 1, CHARSET_RULE: 2, IMPORT_RULE: 3, MEDIA_RULE: 4, F
 for (const k in TYPES) for (const o of [CSSRule, CSSRule.prototype]) Object.defineProperty(o, k, { value: TYPES[k], enumerable: true });
 tag(CSSRule, 'CSSRule');
 const sheetOfRule = r => { let u = r; while (u[RU].parent) u = u[RU].parent; return u[RU].gone ? null : u[RU].sheet; };
-const ruleChanged = r => { const s = sheetOfRule(r); if (s) sheetChanged(s); };
+const ruleChanged = r => {
+  const s = sheetOfRule(r);
+  if (!s) return;
+  while (r[RU].parent) r = r[RU].parent;
+  const at = s[SH].rules.indexOf(r);
+  if (at < 0) sheetChanged(s); else sheetChanged(s, at, 1, 1);
+};
 const block = (head, lines) => (lines.length ? `${head} {\n${lines.map(l => '  ' + l).join('\n')}\n}` : `${head} {\n}`);
 const inserting = (rules, text, i, make) => {
   if (i > rules.length) fail('IndexSizeError', `Failed to execute 'insertRule': The index provided (${i}) is larger than the maximum index (${rules.length}).`);
@@ -1338,6 +1344,7 @@ const giveText = (n, text, written = text, base = undefined, chunks = undefined)
     }
     l = pieces.join('');
   } else l = lowered(DECLS.whole(text));
+  if (n[SHEETED]) settle(n[SHEETED]);
   $.setValue(n, l, base, sources);
   hide(n, WRITTEN, [l, written]);
   return l;
@@ -1360,11 +1367,11 @@ class StyleSheet {
 }
 tag(StyleSheet, 'StyleSheet');
 const ownerOf = s => { while (s && s[SH].rule) s = sheetOfRule(s[SH].rule); return s && s[SH].owner; };
-const sheetSource = s => { const n = s[SH].owner; if (!n && s[SH].rule) { const o = ownerOf(s), m = o && o[IMPORTS]; return (m && m.get(s[SH].href)) || ''; } if (!n) return s[SH].text; const v = $.value(n), w = n[WRITTEN]; return w && w[0] === v ? w[1] : v !== null ? v : $.name(n) === 'link' ? '' : $.text(n); };
+const sheetSource = s => { const n = s[SH].owner; if (!n && s[SH].rule) { const o = ownerOf(s), m = o && o[IMPORTS]; return (m && m.get(s[SH].href)) || ''; } if (!n) return s[SH].text; settle(s); const v = $.value(n), w = n[WRITTEN]; return w && w[0] === v ? w[1] : v !== null ? v : $.name(n) === 'link' ? '' : $.text(n); };
 K.stylesMention = (root, word) => [...styleSheetsOf(root), ...(root[ADOPTED] || [])].some(s => !s.disabled && sheetSource(s).includes(word));
 const sheetRules = s => {
   const d = s[SH];
-  if (d.disabled && d.rules) return d.rules;
+  if ((d.late || d.disabled) && d.rules) return d.rules;
   const src = sheetSource(s);
   if (d.rules === null || src !== d.src) { d.src = src; d.rules = []; statements(src.endsWith('\\') ? escapedEnd(src) : src, (head, body) => { const r = makeRule(head, body, null, s, d.rules); if (r) d.rules.push(r); if (r instanceof CSSNamespaceRule) d.spaces = null; }); }
   return d.rules;
@@ -1377,7 +1384,48 @@ const writeSheet = (s, text) => {
   readFonts(n || s, text, d.base || K.baseURL(), loweredText);
   $.touch();
 };
-const sheetChanged = s => { const d = s[SH]; if (d.locked) return; d.revision = (d.revision || 0) + 1; d.src = d.rules.map(r => r.cssText).join('\n'); if (!d.disabled) writeSheet(s, d.src); };
+// Rules whose text says something about the whole sheet, which then has to be
+// written at once, and those whose text can change without a word.
+const ODD_RULE = /@(?:import|namespace|font-face)/i, LOOSE_RULE = /@font-feature-values/i;
+// In the rules, `gone` of them at `at` have made way for `come` others. The
+// texts of the rest are kept, and the engine joins them all when it next needs
+// the sheet: a page may insert thousands of rules before that.
+const sheetChanged = (s, at = 0, gone = 0, come = 0) => {
+  const d = s[SH], n = d.owner, { rules } = d;
+  if (d.locked) return;
+  d.revision = (d.revision || 0) + 1;
+  let t = d.texts;
+  if (!t || t.of !== rules) { t = d.texts = { of: rules, said: [], given: [], odd: 0, loose: new Set() }; at = gone = 0; come = rules.length; }
+  for (const x of t.said.splice(at, gone)) if (ODD_RULE.test(x)) t.odd--;
+  t.given.splice(at, gone);
+  for (let i = at; i < at + come; i++) {
+    const x = rules[i].cssText;
+    t.said.splice(i, 0, x);
+    t.given.splice(i, 0, lowered(x));
+    if (ODD_RULE.test(x)) t.odd++;
+    if (LOOSE_RULE.test(x)) t.loose.add(rules[i]);
+  }
+  for (const r of t.loose) { const i = rules.indexOf(r); if (i < 0) t.loose.delete(r); else t.given[i] = lowered(t.said[i] = r.cssText); }
+  if (n && d.written && !d.disabled && !d.rule && !t.odd && !n[RULED]) {
+    hide(n, IMPORTED, ++importSeq);
+    d.late = true;
+    $.setValue(n, t.given);
+    $.touch();
+    return;
+  }
+  d.late = false;
+  d.src = t.said.join('\n');
+  if (!d.disabled) { writeSheet(s, d.src); d.written = true; }
+};
+// Takes note of what the engine has made of the rules it was given.
+const settle = s => {
+  const d = s[SH];
+  if (!d.late) return;
+  d.late = false;
+  d.src = d.texts.said.join('\n');
+  const v = $.value(d.owner);
+  if (v !== null) hide(d.owner, WRITTEN, [v, d.src]);
+};
 const mutable = (s, m) => { if (s[SH].replacing) fail('NotAllowedError', `Failed to execute '${m}' on 'CSSStyleSheet': Can't modify a stylesheet while it's being replaced.`); };
 class CSSStyleSheet extends StyleSheet {
   constructor(o = undefined) {
@@ -1405,12 +1453,13 @@ class CSSStyleSheet extends StyleSheet {
       if (r instanceof CSSImportRule && this[SH].made) fail('SyntaxError', "Failed to execute 'insertRule' on 'CSSStyleSheet': Can't insert @import rules into a constructed stylesheet.");
       const early = x => x instanceof CSSImportRule || x instanceof CSSLayerStatementRule;
       if (r instanceof CSSImportRule && l.slice(0, i).some(x => !early(x))) fail('HierarchyRequestError', "Failed to execute 'insertRule' on 'CSSStyleSheet': Failed to insert the rule.");
-      if (!early(r) && l.slice(i).some(x => x instanceof CSSImportRule || (x instanceof CSSNamespaceRule && !(r instanceof CSSNamespaceRule)))) fail('HierarchyRequestError', "Failed to execute 'insertRule' on 'CSSStyleSheet': Failed to insert the rule.");
+      const { texts } = this[SH], plain = texts && texts.of === l && !texts.odd;
+      if (!early(r) && !plain && l.slice(i).some(x => x instanceof CSSImportRule || (x instanceof CSSNamespaceRule && !(r instanceof CSSNamespaceRule)))) fail('HierarchyRequestError', "Failed to execute 'insertRule' on 'CSSStyleSheet': Failed to insert the rule.");
       if (r instanceof CSSNamespaceRule && l.some(x => !early(x) && !(x instanceof CSSNamespaceRule))) fail('InvalidStateError', "Failed to execute 'insertRule' on 'CSSStyleSheet': Failed to insert the rule.");
       if (r instanceof CSSNamespaceRule) this[SH].spaces = null;
       return r;
     });
-    sheetChanged(this);
+    sheetChanged(this, i, 0, 1);
     return i;
   }
   deleteRule(i) { need(1, arguments, "'deleteRule' on 'CSSStyleSheet'"); originClean(this, 'deleteRule'); mutable(this, 'deleteRule');
@@ -1418,7 +1467,7 @@ class CSSStyleSheet extends StyleSheet {
     i = toULong(i);
     if (l[i] instanceof CSSNamespaceRule && l.some(x => !(x instanceof CSSImportRule || x instanceof CSSNamespaceRule || x instanceof CSSLayerStatementRule))) fail('InvalidStateError', "Failed to execute 'deleteRule' on 'CSSStyleSheet': Failed to delete rule");
     if (l[i] instanceof CSSNamespaceRule) this[SH].spaces = null;
-    deleting(l, i); sheetChanged(this); }
+    deleting(l, i); sheetChanged(this, i, 1, 0); }
   addRule(sel = 'undefined', style = 'undefined', i) { originClean(this, 'addRule'); const n = sheetRules(this).length; this.insertRule(`${sel} { ${style} }`, i === undefined ? n : i); return -1; }
   removeRule(i = 0) { this.deleteRule(i); }
   replaceSync(t) { need(1, arguments, "'replaceSync' on 'CSSStyleSheet'"); const d = shBrand(this); if (!d.made) fail('NotAllowedError', "Failed to execute 'replaceSync' on 'CSSStyleSheet': Can't call replaceSync on non-constructed CSSStyleSheets."); mutable(this, 'replaceSync'); this._replace(str(t)); }

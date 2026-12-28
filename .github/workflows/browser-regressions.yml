@@ -1406,6 +1406,14 @@ jobs:
           done
           timeout 100s node test-engine-editing.mjs examples/node_modules/playwright-core "$CHROMIUM" || rc=1
           exit "$rc"
+      - &sheet_rules
+        name: Check rules that scripts add to style sheets on both hosts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/sheet-rules.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/sheet-rules.mjs
       - &forms
         name: Verify validation, submission and control geometry against pinned Chromium
         if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.shell_setup.outcome == 'success' }}
@@ -2176,6 +2184,7 @@ jobs:
       - *lato
       - *counters
       - *decorations
+      - *sheet_rules
       - *retained
       - *shell_setup
       - *playwright_source

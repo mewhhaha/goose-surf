@@ -3850,8 +3850,19 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         1428 => { return v_node(es, nd_host(es, n)), true; },
         1429 => { return v_bool(node_connected(es, n)), true; },
         1430 => { return v_node(es, node_root(es, n)), true; },
-        1431 => { return v_str_or_null(nd_value(es, n)), true; },
+        1431 => {
+            if es.sheet_parts.len > 0 { sheet_parts_join(es); }
+            return v_str_or_null(nd_value(es, n)), true;
+        },
         1432 => {
+            // An array is the texts of a style sheet's rules.
+            if a1.k == VK_OBJ && es.objs[a1.r].cls == OC_ARRAY {
+                sheet_parts_drop(es, n);
+                es.sheet_parts.push(SheetParts { owner: n, texts: a1.r });
+                if es.sheet_base.contains(n) { clear_sheet_sources(es, n); }
+                return v_undef(), true;
+            }
+            sheet_parts_drop(es, n);
             if is_nullish(a1) { nd_set_value(es, n, -1); } else { let vs = web_str(es, a1); nd_set_value(es, n, vs); }
             if es.has_field_sizing && es.nodes[n].kind == NK_ELEMENT && touch_node(es, n) {
                 // A control may be as big as its value.
