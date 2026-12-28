@@ -1,11 +1,16 @@
-"""Plan and audit WPT TESTS files offline. Never invoke a browser or edit a ledger."""
+"""Plan, audit and run pinned WPT shards separately from the required browser checks."""
 
 import argparse
 from collections import Counter, defaultdict
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import re
+import shutil
+import subprocess
+import tempfile
+from urllib.parse import parse_qs, urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 HOSTS = {
@@ -30,8 +35,8 @@ def setup():
         'wpt': manifest['revisions']['wpt'], 'upstream': manifest['revisions']['upstream'],
         'scorecardSha256': digest(scorecard.read_bytes()),
         'runnerSha256': digest((ROOT / 'test/wpt-suite.mjs').read_bytes()),
-        'platform': 'ubuntu-24.04-x64', 'hosts': HOSTS,
-        'env': {'KS_ENGINE_BACKEND': 'clang', 'ONCE': '1', 'VERIFY_MANIFEST': '1',
+        'platform': 'linux-x64', 'backend': 'pure-goose', 'hosts': HOSTS,
+        'env': {'ONCE': '1', 'VERIFY_MANIFEST': '1',
                 'WORKERS': str(suite['defaultWorkers']), 'TIMEOUT': str(suite['defaultTimeoutMs'])},
     }
 
@@ -49,7 +54,7 @@ def leaves(tree, path=''):
 
 def global_for(source, url):
     # WPT v9 emits one wrapper URL per global. The source may declare several.
-    path = re.split('[?#]', url, 1)[0]
+    path = urlsplit(url).path
     if source.endswith('.any.js'):
         if path.endswith('.any.html'):
             return 'window'
@@ -89,10 +94,12 @@ def load_cases(inventory, selection, pin):
     data = json.loads(raw)
     if data['version'] != 9 or data['url_base'] != '/':
         raise ValueError('expected root-relative WPT manifest v9')
-    urls = json.loads(selection.read_bytes())
-    if not isinstance(urls, list) or not urls or len(set(urls)) != len(urls):
-        raise ValueError('expected a nonempty coverage list with unique URLs')
-    wanted = set(urls)
+    wanted = None
+    if selection not in ('all', 'runner'):
+        urls = json.loads(Path(selection).read_bytes())
+        if not isinstance(urls, list) or not urls or len(set(urls)) != len(urls):
+            raise ValueError('expected a nonempty coverage list with unique URLs')
+        wanted = set(urls)
     seen, runner, cases, counts, areas = set(), set(), {}, {}, Counter()
     for kind, tree in data['items'].items():
         sources = entries = 0
@@ -110,27 +117,51 @@ def load_cases(inventory, selection, pin):
                     runner.add(url)
                 area = '/'.join(url.split('/')[1:3 if url.startswith('/css/') else 2])
                 areas[area] += 1
-                if url not in wanted:
+                if selection == 'runner' and kind not in RUNNER:
                     continue
-                if not url.startswith(('/html/', '/css/', '/svg/')):
-                    raise ValueError(f'outside the ordinary pilot: {url}')
-                path = re.split('[?#]', url, 1)[0]
-                protocol = next((p for p in ('h2', 'h3', 'https') if f'.{p}.' in path), 'http')
-                cases[url] = {'type': kind, 'url': url, 'source': source, 'feature': area,
-                              'global': global_for(source, url), 'protocol': protocol}
+                if wanted is not None and url not in wanted:
+                    continue
+                parts = urlsplit(url)
+                directories = source.strip('/').split('/')[:-1]
+                feature = '/'.join(directories[:2]) or area
+                if feature == 'html/browsers':
+                    feature = '/'.join(directories[:4])
+                flags = set(parts.path.split('/')[-1].split('.')[1:-1])
+                flags.update(parse_qs(parts.query).get('wpt_flags', []))
+                if flags & {'serviceworker', 'serviceworker-module'}:
+                    flags.add('https')
+                protocol = next((p for p in ('h2', 'h3', 'websocket-h3', 'https') if p in flags), 'http')
+                cases[url] = {'type': kind, 'url': url, 'source': source, 'feature': feature,
+                              'global': global_for(source, url), 'protocol': protocol,
+                              'subdomain': 'www' in flags, 'metadata': variant[1:]}
         counts[kind] = (sources, entries, entries)  # Duplicate URLs already rejected.
-    missing = wanted - cases.keys()
-    if missing:
-        raise ValueError(f'absent from inventory: {sorted(missing)}')
+    if wanted is None:
+        wanted = seen
+        if selection == 'runner':
+            wanted = runner
+    if wanted != cases.keys():
+        raise ValueError(f'absent from inventory: {sorted(wanted ^ cases.keys())}')
     check_totals(baseline, counts, areas, runner)
     return [cases[url] for url in sorted(cases)], baseline
 
 
 def defer(case, host):
-    if case['type'] not in ('testharness', 'reftest'):
+    kind, url = case['type'], case['url']
+    if kind == 'print-reftest':
+        return 'print comparison unavailable'
+    if kind not in RUNNER:
         return 'other test type'
-    if case['global'] != 'window':
-        return 'other global'
+    if case['global'] == 'jsshell':
+        return 'requires JS shell'
+    if case['subdomain'] or case['metadata'][-1].get('pac'):
+        return 'subdomain or proxy setup unavailable'
+    # Match the pinned executor's classification, including the suffix check
+    # on the complete variant. A harness timeout is not a crash comparison.
+    crash = '/crashtests/' in url or bool(re.search(r'-crash(?:\.[\w-]+)*\.x?html?$', url, re.ASCII))
+    if crash != (kind == 'crashtest'):
+        return 'crashtest routing mismatch'
+    if url.startswith('/css/printing/') or re.search(r'-print(?:-ref)?(?:\.tentative)?\.html$', url):
+        return 'print media routing'
     # Match the actual routing decision in test/wpt-suite.mjs. Never rewrite a URL.
     route = 'https' if '.https.' in case['url'] else 'http'
     if case['protocol'] != route:
@@ -144,7 +175,7 @@ def generate(inventory, selection, size):
     config = setup()
     cases, baseline = load_cases(inventory, selection, config['wpt'])
     files = {}
-    plan = {'version': 1, 'setup': config, 'size': size, 'baseline': baseline,
+    plan = {'version': 2, 'setup': config, 'size': size, 'baseline': baseline,
             'coverageSha256': digest(encode(cases)), 'cases': cases, 'hosts': {}}
     for host in HOSTS:
         groups = defaultdict(list)
@@ -192,14 +223,177 @@ def audit(directory, plan, files):
             raise ValueError(f'{host}: gaps, duplicate URLs or out-of-scope URLs')
 
 
+def unique(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError('duplicate JSON key')
+    return result
+
+
+def read(path):
+    return json.loads(path.read_bytes(), object_pairs_hook=unique)
+
+
+def check(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def execute(directory, dest, host, shard, config):
+    # The suite puts the original executor report in its own temporary tree.
+    # Retain it even if the suite rejects a partial run. Do not copy its symlinks.
+    dest.mkdir()
+    with tempfile.TemporaryDirectory(dir=dest) as tmp, (dest / 'runner.log').open('wb') as log:
+        env = dict(os.environ, **config['env'], TMPDIR=tmp, SAMPLE='1',
+                   KS_HOST=HOSTS[host]['KS_HOST'], WPT_HOST=HOSTS[host]['origin'],
+                   WPT_LOOPBACK_SITES=HOSTS[host]['WPT_LOOPBACK_SITES'],
+                   TESTS=str(directory / shard['tests']), RESULTS=str(dest / 'results.json'),
+                   SUMMARY=str(dest / 'summary.json'))
+        for key in ('SAVE_DIFF', 'TSV'):
+            env.pop(key, None)
+        try:
+            process = subprocess.run(['node', 'test/wpt-suite.mjs', '--list'], cwd=ROOT, env=env,
+                                     stdout=log, stderr=subprocess.STDOUT)
+            (dest / 'exit-code').write_text(str(process.returncode) + '\n')
+        finally:
+            for path in Path(tmp).glob('ks-wpt-*/*-report.json'):
+                shutil.copyfile(path, dest / path.name)
+
+
+def reconcile(dest, host, shard, urls, config, build):
+    rows = read(dest / 'results.json')
+    summary = read(dest / 'summary.json')
+    raw = read(dest / (shard['protocol'] + '-report.json'))
+    code = (dest / 'exit-code').read_text().strip()
+    env = config['env']
+    check(summary['suite'] == 'wpt' and summary['manifest']['ok'] is True
+          and summary['once'] is True and summary['retries'] == 0
+          and summary['workers'] == int(env['WORKERS']) and summary['timeoutMs'] == int(env['TIMEOUT'])
+          and summary['freshContext'] is False and not summary.get('serialWorkers')
+          and summary['wptHost'] == HOSTS[host]['origin'] and summary['build'] == build,
+          'wrong setup, build or first attempt')
+    if host == 'native':
+        limits = summary['nativeLimitations']
+        check(limits['loadingPolicyPreserved'] is True and limits['skippedHttpsCount'] == 0
+              and summary['alternateHost'] == '127.0.0.1', 'wrong native routing')
+    check(summary['coverage'] == dict(ok=True, missing=[], duplicates=[], unexpected=[])
+          and rows.keys() == set(urls) and summary['total'] == len(urls)
+          and raw['truncated'] is False and raw['requested'] == len(urls)
+          and Counter(row['test'] for row in raw['results']) == Counter(urls), 'incomplete or duplicate coverage')
+    counts = Counter()
+    for row in raw['results']:
+        url, actual = row['test'], row['actual']
+        check(actual in ('PASS', 'FAIL', 'TIMEOUT', 'CRASH', 'ERROR', 'NOTRUN', 'SKIP')
+              and not any(row.get(k) for k in ('rerun', 'retried', 'originalActual', 'synthetic'))
+              and row.get('attempts', 1) == 1, f'{url}: invalid first attempt')
+        counts[actual] += 1
+        result = rows[url]
+        subtests = row.get('subtests') or []
+        failed = [[s['name'], s['status'], s.get('message')] for s in subtests if s['status'] != 'PASS']
+        harness = row.get('harness') or {}
+        reason = row.get('reason')
+        if reason is None:
+            reason = harness.get('message')
+        check(result['actual'] == actual and result['reason'] == reason and result['failed'] == failed
+              and result['pass'] == len(subtests) - len(failed), f'{url}: conflicting per-test output')
+    check(counts == summary['actual'] == raw['summary']['byOutcome']
+          and raw['summary']['total'] == len(urls), 'conflicting totals')
+    missed = any(r['actual'] != 'PASS' and r['theirs'] in ('PASS', 'UNLISTED') for r in rows.values())
+    check(code == str(int(missed)), 'unexpected suite exit')
+    return rows
+
+
+def totals(cases, results, deferred):
+    counts = Counter()
+    unsupported = 0
+    for case in cases:
+        url = case['url']
+        if url in results:
+            counts[results[url]['actual']] += 1
+        if url in deferred:
+            unsupported += 1
+    tested = sum(counts[k] for k in ('PASS', 'FAIL', 'TIMEOUT', 'CRASH'))
+    return dict(denominator=len(cases), tested=tested, unrun=len(cases) - tested,
+                unsupported=unsupported, firstAttempt=counts)
+
+
+def measure(args, plan, files):
+    root = args.receipts.resolve()
+    index = {s['tests']: (host, s) for host, entry in plan['hosts'].items() for s in entry['shards']}
+    plan_hash = digest(files['plan.json'])
+    if args.action == 'run':
+        names = args.shards or list(index)
+        check(len(names) == len(set(names)) and set(names) <= index.keys(), 'duplicate or unknown shard')
+        root.mkdir()
+        run = dict(planSha256=plan_hash, shards=names, builds={})
+        commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
+        for host, path in [('node', 'host/ks-serve.mjs'), ('native', 'out/ks-serve')]:
+            if (ROOT / 'out/ks-engine').is_file() and (ROOT / path).is_file():
+                run['builds'][host] = dict(gitCommit=commit, hostMode=host,
+                                           ksEngineSha256=digest((ROOT / 'out/ks-engine').read_bytes()),
+                                           hostSha256=digest((ROOT / path).read_bytes()))
+        (root / 'run.json').write_bytes(encode(run))
+        for name in names:
+            host, shard = index[name]
+            print('running', name, shard['feature'], shard['type'], flush=True)
+            dest = root / Path(name).stem
+            try:
+                check(host in run['builds'], 'missing engine or host')
+                execute(args.directory.resolve(), dest, host, shard, plan['setup'])
+            except (OSError, ValueError) as error:
+                dest.mkdir(exist_ok=True)
+                (dest / 'setup-error').write_text(str(error))
+    run = read(root / 'run.json')
+    names = run['shards']
+    check(run['planSha256'] == plan_hash and len(names) == len(set(names)) and set(names) <= index.keys(),
+          'wrong plan, duplicate or unknown shard')
+    check({d.name for d in root.iterdir() if d.is_dir()} <= {Path(n).stem for n in names}, 'unexpected receipt')
+    report = dict(run=run, hosts={}, errors={})
+    modes = defaultdict(list)
+    for case in plan['cases']:
+        modes[case['type'], case['global'], case['protocol']].append(case)
+    for host, entry in plan['hosts'].items():
+        results = {}
+        for name in names:
+            owner, shard = index[name]
+            if owner != host:
+                continue
+            try:
+                dest = root / Path(name).stem
+                if (dest / 'setup-error').exists():
+                    raise ValueError((dest / 'setup-error').read_text())
+                results.update(reconcile(dest, host, shard, json.loads(files[name]),
+                                         plan['setup'], run['builds'][host]))
+            except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+                report['errors'][name] = str(error)
+        def count(cases):
+            return totals(cases, results, entry['deferred'])
+        report['hosts'][host] = dict(
+            **count(plan['cases']), runner=count([c for c in plan['cases'] if c['type'] in RUNNER]),
+            modes=[{'type': t, 'global': g, 'protocol': p, **count(batch)}
+                   for (t, g, p), batch in sorted(modes.items())],
+            results=results)
+        print(host, count(plan['cases']))
+    (root / 'report.json').write_bytes(encode(report))
+    check(not report['errors'], f"incomplete execution: {report['errors']}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=['plan', 'verify'])
+    parser.add_argument('action', choices=['plan', 'verify', 'run', 'report'])
     parser.add_argument('inventory', type=Path, help='pinned WPT v9 MANIFEST.json')
-    parser.add_argument('selection', type=Path)
+    parser.add_argument('selection', help='all, runner or a JSON array file of exact URLs')
     parser.add_argument('directory', type=Path)
     parser.add_argument('--size', type=int, default=25)
+    parser.add_argument('--receipts', type=Path)
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument('--shards', nargs='+', help='exact TESTS filenames from plan.json')
+    group.add_argument('--all-shards', action='store_true')
     args = parser.parse_args()
+    if (args.action in ('run', 'report')) != bool(args.receipts):
+        parser.error('run and report require --receipts')
+    if (args.action == 'run') != bool(args.shards or args.all_shards):
+        parser.error('run requires --shards or --all-shards')
     if args.size < 1:
         parser.error('size must be positive')
     try:
@@ -209,6 +403,9 @@ def main():
             for name, data in files.items():
                 (args.directory / name).write_bytes(data)
         audit(args.directory, plan, files)
+        if args.receipts:
+            measure(args, plan, files)
+            return
     except (ValueError, TypeError, KeyError, OSError) as error:
         parser.error(str(error))
     print('plan sha256', digest(files['plan.json']))

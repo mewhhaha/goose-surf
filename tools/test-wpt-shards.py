@@ -1,6 +1,7 @@
 """Offline CLI tests for WPT shard planning and independent replay."""
 
 from hashlib import sha256
+from collections import Counter
 import json
 from pathlib import Path
 import shutil
@@ -64,9 +65,9 @@ class Shards(unittest.TestCase):
             'historicalRun': 1, 'missingReceipts': {'node': 6, 'native': 8, 'either': 5},
         }))
 
-    def cli(self, action='plan', output='out', error=None):
+    def cli(self, action='plan', output='out', error=None, selection='selection', extra=()):
         result = subprocess.run([sys.executable, self.root / 'tools/wpt-shards.py', action, 'inventory',
-                                 'selection', output, '--size', '2'], cwd=self.root,
+                                 selection, output, '--size', '2', *extra], cwd=self.root,
                                 capture_output=True, text=True)
         if error:
             self.assertEqual(result.returncode, 2)
@@ -78,7 +79,7 @@ class Shards(unittest.TestCase):
         self.cli()
         self.cli('verify')
         plan = json.loads((self.root / 'out/plan.json').read_bytes())
-        self.assertEqual(plan['setup']['env'], {'KS_ENGINE_BACKEND': 'clang', 'ONCE': '1',
+        self.assertEqual(plan['setup']['env'], {'ONCE': '1',
                                                 'TIMEOUT': '31000', 'VERIFY_MANIFEST': '1', 'WORKERS': '5'})
         self.assertEqual(plan['baseline']['missingReceipts'], {'node': 6, 'native': 8, 'either': 5})
         self.assertEqual({c['global'] for c in plan['cases'] if c['source'].endswith('.any.js')},
@@ -92,7 +93,7 @@ class Shards(unittest.TestCase):
             self.assertCountEqual(planned + list(result['deferred']), self.urls)
             self.assertEqual(result['denominator'], len(self.urls))
             self.assertEqual(result['outcomes'], {'unrun': len(self.urls)})
-            self.assertCountEqual(planned, self.urls[:5] + (self.urls[7:8] if host == 'node' else []))
+            self.assertCountEqual(planned, self.urls[:7] + (self.urls[7:8] if host == 'node' else []))
 
     def test_selection_order_does_not_affect_bytes(self):
         self.cli()
