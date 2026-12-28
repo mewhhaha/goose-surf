@@ -21,6 +21,7 @@ const serve = async files => {
   const server = createServer((q, r) => {
     const f = files[q.url.split('?')[0]];
     if (!f) { r.writeHead(404, { 'content-type': 'text/plain' }); r.end(); return; }
+    if (f[0] === 'moved') { r.writeHead(302, { location: f[1] }); r.end(); return; }
     r.writeHead(200, { 'content-type': f[0], ...(q.url.includes('open') ? { 'access-control-allow-origin': '*' } : {}) });
     r.end(f[1]);
   });
@@ -280,6 +281,37 @@ export const svgOutlines = async ({ page }) => {
   assert.equal(await colours(page, [10, 60, 110, 160].flatMap(x => [[x - 2, 20], [x + 10, 20], [x + 22, 20], [x + 27, 20]])),
     Array(4).fill('0000ff 00ff00 0000ff ffffff').join(' '));
   assert.equal(await colours(page, [[1, 1]]), 'ffffff');
+};
+
+// They turn, lean and stretch with what they go around.
+export const svgTurnedOutlines = async ({ page }) => {
+  const at = (x, y, how, kind = 'solid') => `<g transform="translate(${x} ${y}) ${how}"><rect style="outline:4px ${kind} #00f;outline-offset:4px" width="40" height="20" fill="#0f0"/></g>`;
+  await page.setContent(`${HEAD}<svg width=400 height=200>${at(60, 20, 'rotate(90)')}${at(130, 20, 'scale(-1 1)')}${at(170, 20, 'scale(2 1)')}${at(320, 20, 'rotate(45)')}${at(40, 120, 'rotate(180)', 'dashed')}${at(100, 100, 'skewX(45)')}</svg>`);
+  assert.equal(await colours(page, [[50, 14], [50, 40], [50, 66], [34, 40], [66, 40], [110, 14], [84, 30], [136, 30], [210, 14], [158, 30], [262, 30], [280, 30],
+    [338, 30], [327, 41], [343, 25], [308, 22], [0, 126], [100, 94], [130, 126], [96, 126]]),
+  '0000ff 00ff00 0000ff 0000ff 0000ff 0000ff 0000ff 0000ff 0000ff 0000ff 0000ff ffffff 0000ff 00ff00 ffffff 0000ff ffffff 0000ff 0000ff ffffff');
+};
+
+// Links in a file count from where it was found in the end, and what one file
+// says about its shapes doesn't stay when a <use> goes on to another.
+export const useFilesChange = async ({ page }) => {
+  const files = {
+    '/old.svg': ['moved', '/sub/new.svg'],
+    '/sub/new.svg': ['image/svg+xml', `<svg ${SVG}><g id="g"><rect width="20" height="20" fill="red"/><image href="picture.svg" width="20" height="20"/></g></svg>`],
+    '/sub/picture.svg': ['image/svg+xml', `<svg ${SVG} width="20" height="20"><rect width="20" height="20" fill="#0a0"/></svg>`],
+    '/': ['text/html', `${HEAD}<svg width=100 height=30><use id=a href="/old.svg#g"/><use id=b x=40 href="/0.svg#g"/></svg>`],
+  };
+  for (let i = 0; i < 6; i++) files[`/${i}.svg`] = ['image/svg+xml', `<svg ${SVG}><style>rect { fill: #0${i}0 }</style><g id="g"><rect width="20" height="20"/></g></svg>`];
+  const near = await serve(files);
+  try {
+    await page.goto(near.at + '/');
+    const seen = [];
+    for (const i of [0, 1, 2, 3, 4, 5, 2, 0]) {
+      await page.evaluate(i => new Promise(r => { b.onload = r; b.setAttribute('href', `/${i}.svg#g`); setTimeout(r, 300); }), i);
+      seen.push(await colours(page, [[10, 10], [50, 10]]));
+    }
+    assert.deepEqual(seen, [0, 1, 2, 3, 4, 5, 2, 0].map(i => `00aa00 00${i}${i}00`));
+  } finally { near.close(); }
 };
 
 // A clipPath that clips itself, on a page with many pixels.

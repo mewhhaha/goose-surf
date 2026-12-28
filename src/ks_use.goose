@@ -165,15 +165,15 @@ fn use_target(es: Es&, n: i64) -> i64 {
         nd_set_said(es, n, i);
         if nd_from(es, n) < 0 { es.use_told.push(n); es.use_told.push(if t >= 0 { 1 } else { 0 }); }
     }
-    if t >= 0 {
-        let root = node_root(es, t);
-        if root != es.doc && !es.use_files.contains(root) { es.use_files.insert(root, 1); es.use_roots.push(root); es.sd_full = true; }
-    }
     return t;
 }
 fn use_sync(es: Es&, n: i64) {
     var t = use_target(es, n);
     if t >= 0 && (es.nodes[t].ns != 1 || es.use_count >= MOST_COPIED || use_loops(es, n, t)) { t = -1; }
+    if t >= 0 && node_outer_root(es, n) == es.doc && node_outer_root(es, t) != es.doc {
+        let root = node_root(es, t);
+        if !es.use_files.contains(root) { es.use_files.insert(root, 1); es.use_roots.push(root); es.sd_full = true; }
+    }
     let tree = nd_copy(es, n);
     let c = if tree >= 0 { es.nodes[tree].first as i64 } else { -1 };
     if t < 0 {
@@ -194,25 +194,40 @@ fn use_sync(es: Es&, n: i64) {
     es.flow_ver = -1;
     es.raster_ver = -1;
 }
+// Forgets the files that no <use> shows any more, and their styles.
+fn use_roots_prune(es: Es&) {
+    var shown = dictionary<i64, i64> {};
+    for n in es.use_nodes {
+        let tree = nd_copy(es, n);
+        if tree >= 0 && es.nodes[tree].first >= 0 { shown.insert(node_root(es, nd_from(es, es.nodes[tree].first)), 1); }
+    }
+    var keep: i64 = 0;
+    for i in es.use_roots.len {
+        let root = es.use_roots[i];
+        if !shown.contains(root) { es.use_files.remove(root); es.sd_full = true; continue; }
+        es.use_roots[keep] = root;
+        keep += 1;
+    }
+    es.use_roots.resize(keep);
+}
 // Makes and updates the copies below the <use> elements of a document. Those
 // inside of a copy come later in the list than what they are in.
 fn uses_sync(es: Es&, doc: i64) {
     if es.use_synced == es.use_ver && es.use_doc == doc && !es.sd_full && es.use_moved.count == 0 { return; }
     es.use_count = 0;
     var i: i64 = 0;
+    var keep: i64 = 0;
     while i < es.use_nodes.len {
         let n = es.use_nodes[i] as i64;
-        if es.nodes[n].kind != NK_ELEMENT || es.nodes[n].name != A_USE || nd_use_at(es, n) != i {
-            let last = es.use_nodes.len - 1;
-            let m = es.use_nodes[last] as i64;
-            es.use_nodes[i] = m as i32;
-            if m != n && nd_use_at(es, m) == last { nd_set_use_at(es, m, i); }
-            es.use_nodes.resize(last);
-            continue;
-        }
-        if es.nodes[n].ns == 1 && node_outer_root(es, n) == doc { use_sync(es, n); }
+        let there = es.nodes[n].kind == NK_ELEMENT && es.nodes[n].name == A_USE && nd_use_at(es, n) == i;
         i += 1;
+        if !there { continue; }
+        if keep != i - 1 { es.use_nodes[keep] = n as i32; nd_set_use_at(es, n, keep); }
+        keep += 1;
+        if es.nodes[n].ns == 1 && node_outer_root(es, n) == doc { use_sync(es, n); }
     }
+    es.use_nodes.resize(keep);
+    if es.use_roots.len > 0 { use_roots_prune(es); }
     es.use_moved.clear();
     es.use_synced = es.use_ver; es.use_doc = doc;
 }
