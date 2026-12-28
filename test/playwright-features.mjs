@@ -7098,6 +7098,16 @@ T.watchedChanges = async ({page,context}) => {
       for (let i = 0; i < 40000; i++) p.textContent = i + text;
       return p.textContent.length;
     }), (1 << 14) + 5);
+    // A conflicting tool can be renamed even if the page shadows closest.
+    assert.deepEqual(await page.evaluate(async () => {
+      document.body.innerHTML = '<form toolname="a" tooldescription="first"></form><form toolname="a" tooldescription="second"></form>';
+      const names = async () => (await document.modelContext.getTools()).map(t => t.name).sort();
+      const before = await names();
+      const second = document.forms[1];
+      second.closest = null;
+      second.setAttribute('toolname', 'b');
+      return [before, await names()];
+    }), [['a'], ['a', 'b']]);
   } finally { await c.detach(); }
 };
 // Text and picture rows are copied a block at a time; these sit on the edges.

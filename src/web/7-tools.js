@@ -330,7 +330,7 @@ mixin(Document, { get modelContext() {
     // A client that asks for tools has every document watched. Records of
     // each change would hold all removed nodes until the script ends.
     c.watch = watchTree(this, n => {
-      if (c.refusing && $.kind(n) === 1) { const f = n.closest('form'); if (f) c.refused.delete(f); }
+      if (c.refusing && $.kind(n) === 1) { const f = $.closest(n, 'form'); if (f) c.refused.delete(f); }
       lookLater(c);
     }, () => c.refusing);
     if (!docInfo(this)) lookLater(c);
