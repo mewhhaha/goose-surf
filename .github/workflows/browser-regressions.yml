@@ -157,13 +157,6 @@ jobs:
             grep -Eq '^ok +sceneStream ' "out/scene-$mode.log"
             timeout 120s node test/scene-strips.mjs
           done
-      - &attribute_places
-        name: Check attribute reuse after collection on both hosts
-        env:
-          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
-        run: |
-          KS_HOST= timeout 30s node test/attribute-places.mjs
-          KS_HOST=out/ks-serve timeout 30s node test/attribute-places.mjs
       - &svg_layers
         name: Check the layers of effects in drawings on both hosts
         env:
@@ -171,6 +164,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/svg-layers.mjs
           KS_HOST=out/ks-serve timeout 60s node test/svg-layers.mjs
+      - &attribute_places
+        name: Check attribute reuse after collection on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 30s node test/attribute-places.mjs
+          KS_HOST=out/ks-serve timeout 30s node test/attribute-places.mjs
       - &startup
         name: Compare debugger target startup on both Goose hosts
         run: |
@@ -2177,8 +2177,8 @@ jobs:
       - *node_regressions
       - *native_regressions
       - *scene_stream
-      - *attribute_places
       - *svg_layers
+      - *attribute_places
       - *startup
       - *launchers
       - *lato
