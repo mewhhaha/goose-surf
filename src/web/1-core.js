@@ -32,6 +32,9 @@ const isGlobal = t => t === G || (typeof t === 'object' && t !== null && $.class
   (_getProto(t) === G && _hasOwn.call(t, 'globalThis') && t.globalThis === t)
 ));
 const checkGlobal = t => { if (t === G || t === undefined || t === null || isGlobal(t)) return G; throw new TypeError('Illegal invocation'); };
+// The same for what may be called on the window of another frame too.
+const checkWindow = t => { if (t !== undefined && t !== null && !isGlobal(t) && !keeperOf(t)) throw new TypeError('Illegal invocation'); };
+const exposeMethods = methods => { for (const name of Object.keys(methods)) expose(name, methods[name]); };
 const checkET = t => {
   if (t === undefined || t === null || isGlobal(t)) return G;
   if (typeof t !== 'object') throw new TypeError('Illegal invocation');

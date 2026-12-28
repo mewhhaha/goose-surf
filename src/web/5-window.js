@@ -206,6 +206,7 @@ getter('trustedTypes', () => trustedTypes_);
 Object.defineProperty(G, 'getSelection', { value: { getSelection() { if (this !== undefined && this !== null && this !== G && !(this instanceof Window)) throw new TypeError('Illegal invocation'); return theSelection; } }.getSelection, writable: true, configurable: true, enumerable: true });
 const ANY_PSEUDO = /^(?:before|after|first-l(?:ine|etter)|marker|selection|target-text|search-text|spelling-error|grammar-error|placeholder|backdrop|file-selector-button|details-content|checkmark|picker-icon|column|scroll-marker(?:-group)?|scroll-button\([^()]*\)?|picker\(\s*select\s*\)?|highlight\(\s*-?(?:-|[a-z_]|\\[^\n]|[^\0-\x7f])(?:[-\w]|\\[^\n]|[^\0-\x7f])*\s*\)?|view-transition(?:-[a-z-]+\(\s*-?(?:-|[a-z_]|\\[^\n]|[^\0-\x7f])(?:[-\w]|\\[^\n]|[^\0-\x7f])*\s*\)?)?|cue(?:\(.*)?|-.*)$/i;
 expose('getComputedStyle', function getComputedStyle(el, pseudo = null) {
+  checkWindow(this);
   if (!$.isNode(el) || $.kind(el) !== 1) throw new TypeError("Failed to execute 'getComputedStyle' on 'Window': parameter 1 is not of type 'Element'.");
   if (!pseudo) return COMPUTED.style(el, '');
   const ps = str(pseudo);
@@ -332,17 +333,19 @@ const scheduleFrame = () => {
   }
 };
 K.captureFlush = () => { for (let i = 0; i < 2 && K.rafOn; i++) showFrame(); $.scrollStates(); if (reels.length) runPictures(); };
-expose('requestAnimationFrame', cb => {
-  if (typeof cb !== 'function') throw new TypeError("Failed to execute 'requestAnimationFrame' on 'Window': parameter 1 is not of type 'Function'.");
-  const id = ++rafSeq;
-  raf.set(id, cb);
-  scheduleFrame();
-  return id;
+exposeMethods({
+  requestAnimationFrame(cb) {
+    checkWindow(this);
+    if (typeof cb !== 'function') throw new TypeError("Failed to execute 'requestAnimationFrame' on 'Window': parameter 1 is not of type 'Function'.");
+    const id = ++rafSeq;
+    raf.set(id, cb);
+    scheduleFrame();
+    return id;
+  },
+  cancelAnimationFrame(id) { checkWindow(this); raf.delete(id); rafOff.add(id); },
 });
-expose('cancelAnimationFrame', id => { raf.delete(id); rafOff.add(id); });
-expose('requestIdleCallback', cb => setTimeout(() => cb({ didTimeout: false, timeRemaining: () => 50 }), 1));
-expose('cancelIdleCallback', id => clearTimeout(id));
 expose('reportError', function reportError(e) {
+  checkWindow(this);
   if (!arguments.length) throw new TypeError('reportError requires an argument');
   (this && this !== G && keeperOf(this)?.report || report)(e, true);
 });
@@ -366,9 +369,11 @@ expose('postMessage', function postMessage(message, options) {
   }, 'postMessage');
 });
 const dialog = (kind, m, d) => { K.inputHeld?.(); const from = K.now(), v = $.dialog(kind, m, d); K.paused?.(K.now() - from); return v; };
-expose('alert', m => { if (K.may('modals')) dialog('alert', m === undefined ? '' : str(m), ''); });
-expose('confirm', m => K.may('modals') && dialog('confirm', m === undefined ? '' : str(m), '') !== null);
-expose('prompt', (m, d) => (K.may('modals') ? dialog('prompt', m === undefined ? '' : str(m), d === undefined ? '' : str(d)) : null));
+exposeMethods({
+  alert(m) { checkWindow(this); if (K.may('modals')) dialog('alert', m === undefined ? '' : str(m), ''); },
+  confirm(m) { checkWindow(this); return K.may('modals') && dialog('confirm', m === undefined ? '' : str(m), '') !== null; },
+  prompt(m, d) { checkWindow(this); return K.may('modals') ? dialog('prompt', m === undefined ? '' : str(m), d === undefined ? '' : str(d)) : null; },
+});
 expose('print', function print() { checkGlobal(this); });
 expose('stop', function stop() { checkGlobal(this); K.stopLoading(); });
 expose('focus', function focus() { checkGlobal(this); K.focusWindow(); });

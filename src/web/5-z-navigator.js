@@ -562,13 +562,14 @@ tag(IdleDeadline, 'IdleDeadline');
 let idleNext = 1;
 const idleTimers = new Map();
 expose('requestIdleCallback', function requestIdleCallback(cb, options) {
+  checkWindow(this);
   if (typeof cb !== 'function') throw new TypeError("Failed to execute 'requestIdleCallback' on 'Window': The callback provided as parameter 1 is not a function.");
   const id = idleNext++;
   const timeout = options && Number(options.timeout) > 0 ? Number(options.timeout) : 0;
   idleTimers.set(id, setTimeout(() => { idleTimers.delete(id); const run = () => cb(navMade(IdleDeadline, { end: performance.now() + 50, timedOut: false })); K.scriptTimed('user-callback', 'IdleRequestCallback', cb, run); }, timeout ? Math.min(timeout, 1) : 1));
   return id;
 });
-expose('cancelIdleCallback', function cancelIdleCallback(id) { const t = idleTimers.get(id); if (t !== undefined) { clearTimeout(t); idleTimers.delete(id); } });
+expose('cancelIdleCallback', function cancelIdleCallback(id) { checkWindow(this); const t = idleTimers.get(id); if (t !== undefined) { clearTimeout(t); idleTimers.delete(id); } });
 
 // -- the window's bars, and what is outside it
 class BarProp { constructor() { illegal(); } get visible() { navOwn(this, BarProp); return true; } }

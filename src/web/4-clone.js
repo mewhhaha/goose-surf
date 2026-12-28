@@ -232,6 +232,7 @@ const deserialize = ({ root, list, ports }, copyBuffers = false) => {
 const structuredClone = (value, o) => deserialize(serialize(value, transferList(o && asObject(o, "Failed to execute 'structuredClone' on 'Window'").transfer), "'structuredClone' on 'Window'")).value;
 K.structuredClone = structuredClone;
 expose('structuredClone', function (value, options) {
+  checkWindow(this);
   need(1, arguments, "'structuredClone' on 'Window'");
   const other = K.realms && this && this !== G && keeperOf(this);
   return (other && other.structuredClone || structuredClone)(value, options === null ? undefined : options);
