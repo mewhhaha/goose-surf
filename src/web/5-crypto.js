@@ -402,4 +402,4 @@ Object.defineProperty(G, 'crypto', Object.getOwnPropertyDescriptor({
 }, 'crypto'));
 // Only documents from a safe origin have all of it.
 let cryptoKeyExposed = true;
-K.insecure = () => { cryptoKeyExposed = false; for (const k of ['CryptoKey', 'SubtleCrypto', 'FetchLaterResult', 'fetchLater']) delete G[k]; for (const k of ['subtle', 'randomUUID']) delete Crypto.prototype[k]; };
+K.insecure = () => { cryptoKeyExposed = false; for (const k of ['CryptoKey', 'SubtleCrypto', 'FetchLaterResult', 'fetchLater']) delete G[k]; for (const k of ['subtle', 'randomUUID']) delete Crypto.prototype[k]; delete PointerEvent.prototype.getCoalescedEvents; for (const o of [G, Document.prototype, G.HTMLElement?.prototype, G.SVGElement?.prototype, G.MathMLElement?.prototype]) if (o) delete o.onpointerrawupdate; };

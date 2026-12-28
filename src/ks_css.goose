@@ -2122,6 +2122,11 @@ fn css_longhand(es: Es&, id: i64, m: i64, n: i64, lo: i64, hi: i64, imp: bool) {
         if kinds.k != 0 { css_push(es, id, kinds, imp); }
         return;
     }
+    if id == X_TOUCH_ACTION && n > 1 {
+        let ways = touch_ways(es, m, n);
+        if ways.k != 0 { css_push(es, id, ways, imp); }
+        return;
+    }
     if css_aligns(id) {
         let v, used = css_align(es, id, m, m + n);
         if used == n { css_push(es, id, v, imp); }
@@ -2139,6 +2144,27 @@ fn css_longhand(es: Es&, id: i64, m: i64, n: i64, lo: i64, hi: i64, imp: bool) {
         css_push(es, X_BORDER_SPACING_Y, v, imp);
     }
     css_push(es, id, css_value(es, es.vt[k], ty), imp);
+}
+// A touch-action of several words: one for each axis and one for the pinch,
+// kept in that order.
+fn touch_ways(es: Es&, m: i64, n: i64) -> CVal {
+    let words = ["pan-x"[..], "pan-left"[..], "pan-right"[..], "pan-y"[..], "pan-up"[..], "pan-down"[..], "pinch-zoom"[..]];
+    var has: i64[3] = [-1; 3];
+    for i in m..m + n {
+        if es.vt[i].t != VT_IDENT { return CVal {}; }
+        var known: i64 = -1;
+        for w, k in words { if str_eq_ascii(es, es.vt[i].s, w) { known = k; } }
+        if known < 0 || has[known / 3] >= 0 { return CVal {}; }
+        has[known / 3] = known;
+    }
+    if has[0] == 0 && has[1] == 3 && has[2] == 6 { return cv_kw(W_MANIPULATION); }
+    let mark = es.units.len;
+    for k in has {
+        if k < 0 { continue; }
+        if es.units.len > mark { es.units.push(32); }
+        units_ascii(es, words[k]);
+    }
+    return cv_kw(intern(es, str_from_tail(es, mark)));
 }
 fn list_display(d: i64) -> bool {
     return d == W_LIST_ITEM || d == W_INLINE_LIST || d == W_INLINE_ROOT_LIST || d == W_ROOT_LIST;

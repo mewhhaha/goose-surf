@@ -303,6 +303,7 @@ K.topLeft = n => { if (popShows(n) || isModal(n) || openDialogs.includes(n)) lea
 
 // ------------------------------------------------------------ closing by hand
 K.escape = () => {
+  if (locked) unlockPointer();
   if (K.leaveFull()) return true;
   parsedDialogs();
   countInput();

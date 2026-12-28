@@ -1350,6 +1350,7 @@ class StyleSheet {
 tag(StyleSheet, 'StyleSheet');
 const ownerOf = s => { while (s && s[SH].rule) s = sheetOfRule(s[SH].rule); return s && s[SH].owner; };
 const sheetSource = s => { const n = s[SH].owner; if (!n && s[SH].rule) { const o = ownerOf(s), m = o && o[IMPORTS]; return (m && m.get(s[SH].href)) || ''; } if (!n) return s[SH].text; const v = $.value(n), w = n[WRITTEN]; return w && w[0] === v ? w[1] : v !== null ? v : $.name(n) === 'link' ? '' : $.text(n); };
+K.stylesMention = (root, word) => [...styleSheetsOf(root), ...(root[ADOPTED] || [])].some(s => !s.disabled && sheetSource(s).includes(word));
 const sheetRules = s => {
   const d = s[SH];
   if (d.disabled && d.rules) return d.rules;

@@ -252,12 +252,25 @@ const subEvent = (name, Base, fields, extra) => {
         this[EV].mouse = true;
       }
       if (init && init[HIT_PSEUDO]) this[EV].pseudo = init[HIT_PSEUDO];
+      if (name === 'PointerEvent' && init) {
+        const tilts = init.tiltX !== undefined || init.tiltY !== undefined, angles = init.azimuthAngle !== undefined || init.altitudeAngle !== undefined;
+        if (tilts !== angles) Object.assign(d, tilts ? penAngles(d.tiltX, d.tiltY) : penTilts(d.azimuthAngle, d.altitudeAngle));
+        if (init.coalescedEvents !== undefined || init.predictedEvents !== undefined) hide(this, SAME_MOVE, ['coalescedEvents', 'predictedEvents'].map(k => {
+          const l = init[k] === undefined ? [] : Array.from(init[k]);
+          for (const e of l) if (!(e instanceof PointerEvent) || !e[DATA]) throw new TypeError(`Failed to construct 'PointerEvent': Failed to read the '${k}' property from 'PointerEventInit': Failed to convert value to 'PointerEvent'.`);
+          return l;
+        }));
+      }
       if (name === 'InputEvent') {
         const tr = [];
         if (init && init.targetRanges !== undefined) {
           for (const r of init.targetRanges) {
             if (!r || !(r instanceof G.StaticRange)) throw new TypeError("Failed to construct 'InputEvent': Failed to read the 'targetRanges' property from 'InputEventInit': Failed to convert value to 'StaticRange'.");
-            tr.push(r);
+            // Kept as live ranges, which follow what happens in the document.
+            const live = new Range();
+            live.setStart(r.startContainer, r.startOffset);
+            live.setEnd(r.endContainer, r.endOffset);
+            tr.push(live);
           }
         }
         hide(this, TARGET_RANGES, tr);
@@ -316,10 +329,30 @@ const MouseEvent = subEvent('MouseEvent', UIEvent, { screenX: 0, screenY: 0, cli
   get fromElement() { const t = /out|leave/.test(this.type) ? this.target : this.relatedTarget; return t; }, get toElement() { return /out|leave/.test(this.type) ? this.relatedTarget : this.target; },
   initMouseEvent: initMethod('initMouseEvent', ['view', 'detail', 'screenX', 'screenY', 'clientX', 'clientY', 'ctrlKey', 'altKey', 'shiftKey', 'metaKey', 'button', 'relatedTarget']),
 });
+const SAME_MOVE = $.symbol('events of one move');
 const PointerEvent = subEvent('PointerEvent', MouseEvent, { pointerId: 0, width: 1, height: 1, pressure: 0, tangentialPressure: 0, tiltX: 0, tiltY: 0, twist: 0, altitudeAngle: Math.PI / 2, azimuthAngle: 0, persistentDeviceId: 0, pointerType: '', isPrimary: false }, {
-  getCoalescedEvents() { if (!this?.[DATA]) throw new TypeError('Illegal invocation'); return []; },
-  getPredictedEvents() { if (!this?.[DATA]) throw new TypeError('Illegal invocation'); return []; }
+  getCoalescedEvents() { if (!this?.[DATA]) throw new TypeError('Illegal invocation'); return [...this[SAME_MOVE]?.[0] || []]; },
+  getPredictedEvents() { if (!this?.[DATA]) throw new TypeError('Illegal invocation'); return [...this[SAME_MOVE]?.[1] || []]; }
 });
+// A pen's direction as tilts in degrees, or as angles: one from the other.
+const penAngles = (x, y) => {
+  const steep = Math.abs(x) === 90 || Math.abs(y) === 90, r = Math.PI / 180, tx = Math.tan(x * r), ty = Math.tan(y * r);
+  const azimuthAngle = !x ? y > 0 ? Math.PI / 2 : y < 0 ? 3 * Math.PI / 2 : 0 : !y ? x < 0 ? Math.PI : 0 : steep ? 0 : (Math.atan2(ty, tx) + 2 * Math.PI) % (2 * Math.PI);
+  const altitudeAngle = steep ? 0 : !x ? Math.PI / 2 - Math.abs(y * r) : !y ? Math.PI / 2 - Math.abs(x * r) : Math.atan(1 / Math.sqrt(tx * tx + ty * ty));
+  return { azimuthAngle, altitudeAngle };
+};
+const penTilts = (azimuth, altitude) => {
+  const r = 180 / Math.PI, near = (a, b) => Math.abs(a - b) < 1e-9, full = 2 * Math.PI;
+  if (altitude === 0) {
+    const east = near(azimuth, 0) || near(azimuth, full), north = near(azimuth, Math.PI / 2), west = near(azimuth, Math.PI), south = near(azimuth, 3 * Math.PI / 2);
+    return {
+      tiltX: north || south ? 0 : east || azimuth < Math.PI / 2 || azimuth > 3 * Math.PI / 2 ? 90 : -90,
+      tiltY: east || west ? 0 : azimuth < Math.PI ? 90 : -90,
+    };
+  }
+  const t = Math.tan(altitude);
+  return { tiltX: Math.round(Math.atan(Math.cos(azimuth) / t) * r) || 0, tiltY: Math.round(Math.atan(Math.sin(azimuth) / t) * r) || 0 };
+};
 const WheelEvent = subEvent('WheelEvent', MouseEvent, { deltaX: 0, deltaY: 0, deltaZ: 0, deltaMode: 0, momentum:false });
 for (const [k, v] of [['DOM_DELTA_PIXEL', 0], ['DOM_DELTA_LINE', 1], ['DOM_DELTA_PAGE', 2]]) for (const o of [WheelEvent, WheelEvent.prototype]) Object.defineProperty(o, k, { value: v, enumerable: true });
 const DragEvent = subEvent('DragEvent', MouseEvent, { dataTransfer: null });
@@ -360,7 +393,7 @@ const InputEvent = subEvent('InputEvent', UIEvent, { data: null, inputType: '', 
         }
       }
     }
-    return list.slice();
+    return list.map(r => new G.StaticRange(r));
   },
 });
 for (const o of [KeyboardEvent, KeyboardEvent.prototype]) for (const k of Object.keys(KEY_PLACES)) Object.defineProperty(o, k, { value: KEY_PLACES[k], enumerable: true });
