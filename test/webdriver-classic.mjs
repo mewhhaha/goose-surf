@@ -1,19 +1,11 @@
-// Adapted wire checks for the pinned Classic Get Current URL case. No WPT checkout needed.
+// Local Classic navigation and accessibility wire checks. No WPT checkout needed.
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { once } from 'node:events';
 import { createServer } from 'node:http';
-import { createRequire } from 'node:module';
-import { join } from 'node:path';
-import { setTimeout as delay } from 'node:timers/promises';
-import { startClassic } from './webdriver-classic/bridge.mjs';
+import { listen, withClassic } from './webdriver-classic/local.mjs';
 
-const deps = process.env.KITESURF_TEST_DEPS ?? join(process.env.HOME, '.cache/kitesurf-goose-deps');
-const { chromium } = createRequire(deps + '/')('playwright-core');
-const native = process.env.KS_HOST;
 const inline = '/webdriver/tests/support/inline.py?doc=%3C%21doctype+html%3E%0A%3Cmeta+charset%3DUTF-8%3E%0A%3Cp%3Eframe' +
   '&mime=text%2Fhtml&charset=UTF-8';
-let requests = 0, forbidden = 0, slow = 0, checks = 0;
+let requests = 0, forbidden = 0, slow = 0;
 const other = createServer((req, res) => {
   forbidden++;
   res.end('unexpected');
@@ -27,41 +19,12 @@ const fixture = createServer((req, res) => {
   if (req.url === '/away') return res.writeHead(302, { location: blocked + '/away' }).end();
   res.writeHead(200, { 'content-type': 'text/html', 'cache-control': 'no-store' });
   if (req.url === '/pending') return res.end('<!doctype html><iframe src="/slow"></iframe>');
+  if (req.url === '/button') return res.end('<!doctype html><button id="save">Save</button><button>Other</button><input hidden>');
   if (req.url === inline) return res.end('<!doctype html>\n<meta charset=UTF-8>\n<p>frame');
   res.end('<!doctype html><title>Visit ' + ++requests + '</title>');
 });
 
-async function listen(server) {
-  server.listen(0, '127.0.0.1');
-  await once(server, 'listening');
-  return 'http://127.0.0.1:' + server.address().port;
-}
-
-async function check(browser, server) {
-  assert.equal(server.address().address, '127.0.0.1');
-  const base = 'http://127.0.0.1:' + server.address().port;
-  async function send(method, path, data, status = 200, error, headers = {}) {
-    let body;
-    if (typeof data === 'string') body = data;
-    else body = JSON.stringify(data);
-    const response = await fetch(base + path, {
-      method, body, headers: { 'content-type': 'application/json', ...headers }, signal: AbortSignal.timeout(15000),
-    });
-    const envelope = await response.json();
-    assert.equal(response.status, status, method + ' ' + path + ' ' + JSON.stringify(envelope));
-    assert.equal(response.headers.get('content-type'), 'application/json; charset=utf-8');
-    assert.equal(response.headers.get('cache-control'), 'no-cache');
-    assert.deepEqual(Object.keys(envelope), ['value']);
-    const { value } = envelope;
-    if (error) {
-      assert.equal(value.error, error);
-      assert.equal(typeof value.message, 'string');
-      assert.equal(typeof value.stacktrace, 'string');
-    }
-    checks++;
-    return value;
-  }
-
+async function check(browser, send) {
   assert.equal((await send('GET', '/status')).ready, true);
   await send('GET', '/status', undefined, 400, 'invalid argument', { origin });
   await send('POST', '/status', {}, 405, 'unknown method');
@@ -103,7 +66,7 @@ async function check(browser, server) {
   };
   await current('about:blank');
   await send('GET', path + '/back', undefined, 405, 'unknown method');
-  await send('GET', path + '/element', undefined, 404, 'unknown command');
+  await send('GET', path + '/element', undefined, 405, 'unknown method');
   await send('GET', path + '0/url', undefined, 404, 'invalid session id');
   const defaults = { script: 30000, pageLoad: 300000, implicit: 0 };
   assert.deepEqual(await get('/timeouts'), defaults);
@@ -172,8 +135,44 @@ async function check(browser, server) {
   await post('/url', { url: doc });
   await current(doc);
 
+  await post('/url', { url: origin + '/button' });
+  const find = (value, ...args) => send('POST', path + '/element', { using: 'css selector', value }, ...args);
+  await find('[', 400, 'invalid selector');
+  await find('#unknown', 404, 'no such element');
+  await send('POST', path + '/element', { using: 'css selector', value: 42 }, 400, 'invalid argument');
+  await post('/timeouts', { implicit: 5 });
+  await find('button', 500, 'unsupported operation');
+  await post('/timeouts', { implicit: 0 });
+  const key = 'element-6066-11e4-a52e-4f735466cecf';
+  const ref = await find('#save');
+  assert.match(ref[key], /^[0-9a-f-]{36}$/);
+  assert.deepEqual(await find('button'), ref);
+  const all = value => send('POST', path + '/elements', { using: 'css selector', value });
+  assert.deepEqual(await all('.missing'), []);
+  const buttons = await all('button');
+  assert.equal(buttons.length, 2);
+  assert.deepEqual(buttons[0], ref);
+  assert.equal(await get('/element/' + buttons[1][key] + '/computedlabel'), 'Other');
+  const hidden = (await find('input'))[key];
+  await send('GET', path + '/element/' + hidden + '/computedlabel', undefined, 500, 'unsupported operation');
+  const target = '/element/' + ref[key];
+  await send('GET', path + '/element/unknown/computedrole', undefined, 404, 'no such element');
+  await send('POST', path + target + '/computedlabel', {}, 405, 'unknown method');
+  assert.equal(await get(target + '/computedrole'), 'button');
+  assert.equal(await get(target + '/computedlabel'), 'Save');
+  const page = browser.contexts().at(-1).pages()[0];
+  await page.evaluate(() => document.querySelector('button').ariaLabel = 'Store');
+  assert.equal(await get(target + '/computedlabel'), 'Store');
+  await page.evaluate(() => document.body.innerHTML = '<button id="save">Replace</button>');
+  await send('GET', path + target + '/computedlabel', undefined, 404, 'stale element reference');
+  const replacement = (await find('#save'))[key];
+  assert.notEqual(replacement, ref[key]);
+  await post('/refresh');
+  await send('GET', path + '/element/' + replacement + '/computedrole', undefined, 404, 'no such element');
+
   // Close the tab out of band to distinguish a lost window from a deleted session.
-  await browser.contexts().at(-1).pages()[0].close();
+  await page.close();
+  await send('GET', path + target + '/computedrole', undefined, 404, 'no such window');
   await send('GET', path + '/url', undefined, 404, 'no such window');
   assert.equal(await send('DELETE', path), null);
   assert.equal(browser.contexts().length, contexts);
@@ -181,6 +180,7 @@ async function check(browser, server) {
   await send('DELETE', path, undefined, 404, 'invalid session id');
   const fresh = await send('POST', '/session', { capabilities: { alwaysMatch: { timeouts: { script: 5 } } } });
   assert.notEqual(fresh.sessionId, sessionId);
+  await send('GET', '/session/' + fresh.sessionId + target + '/computedlabel', undefined, 404, 'no such element');
   assert.deepEqual(await send('GET', '/session/' + fresh.sessionId + '/timeouts'), { ...defaults, script: 5 });
   assert.equal(await send('GET', '/session/' + fresh.sessionId + '/url'), 'about:blank');
   assert.equal(await send('DELETE', '/session/' + fresh.sessionId), null);
@@ -190,46 +190,14 @@ async function check(browser, server) {
 
 const origin = await listen(fixture);
 const blocked = await listen(other);
-const args = ['--host', '127.0.0.1', '--port', '0'];
-if (!native) args.unshift('host/ks-serve.mjs');
-const host = spawn(native || process.execPath, args, {
-  stdio: ['ignore', 'pipe', 'inherit'], detached: true,
-  env: { ...process.env, KS_FIXTURE_ORIGINS: origin },
-});
-const exited = new Promise(resolve => host.once('close', resolve));
-let browser, classic;
 try {
-  const [line] = await Promise.race([
-    once(host.stdout, 'data', { signal: AbortSignal.timeout(10000) }),
-    once(host, 'exit').then(() => { throw new Error('Host exited before startup'); }),
-  ]);
-  const [ws] = /ws:\/\/127\.0\.0\.1:\d+\/devtools\/browser/.exec(line);
-  browser = await chromium.connectOverCDP(ws);
-  classic = await startClassic(browser, origin);
-  await check(browser, classic.server);
+  const reference = process.argv.includes('--chromium');
+  const checks = await withClassic(origin, check, reference);
+  if (reference) console.log('ok Classic bridge with Chromium control', checks, 'HTTP responses');
+  else console.log('ok WebDriver Classic', process.env.KS_HOST || 'Node', checks, 'HTTP responses, process group exited');
 } finally {
-  try {
-    await classic?.close();
-    await browser?.close();
-  } finally {
-    host.kill();
-    await exited;
-    for (const server of [fixture, other]) {
-      server.closeAllConnections();
-      server.close();
-    }
-    // The host and its engines share a dedicated process group.
-    for (let i = 0; host.pid; i++) {
-      try { process.kill(-host.pid, 0); } catch (error) {
-        if (error.code === 'ESRCH') break;
-        throw error;
-      }
-      if (i === 100) {
-        process.kill(-host.pid, 'SIGKILL');
-        assert.fail('Leaked host process group');
-      }
-      await delay(10);
-    }
+  for (const server of [fixture, other]) {
+    server.closeAllConnections();
+    server.close();
   }
 }
-console.log('ok WebDriver Classic', native || 'Node', checks, 'HTTP responses, process group exited');

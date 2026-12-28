@@ -404,6 +404,8 @@ expose('close', function () {
 });
 // Another page's window, as far as a page in another process can see it.
 const CROSS_SAFE = new Set(['window', 'self', 'frames', 'parent', 'top', 'location', 'closed', 'opener', 'close', 'focus', 'blur', 'postMessage', 'length', 'then', Symbol.toStringTag, Symbol.hasInstance]);
+const mayNavigateTop = k => k.may('top-navigation') ||
+  (k.may('top-navigation-by-user-activation') && k.userActive());
 const otherWindow = (id, url, w) => {
   const existing = !!w;
   const inside = id.startsWith('frame:'), nested = id.startsWith('nested:'), sibling = id.startsWith('sibling:');
@@ -412,12 +414,20 @@ const otherWindow = (id, url, w) => {
   const tell = (type, data) => $.post('window', JSON.stringify({ to: id, type, ...data }));
   const go = (u, replace = false) => {
     if (id.startsWith('popup:')) checkPopupNavigation(G);
+    const caller = treeState.sandboxed && treeState.sandboxed.get($.incumbent(K.invokeListener));
+    if (caller && caller !== K) {
+      if (id === 'top' || id === 'parent' && K.frameParentIsTop) {
+        if (!mayNavigateTop(caller)) fail('SecurityError', 'This sandboxed document cannot navigate the top window.');
+      } else if (id === 'parent' || sibling || id === 'opener') {
+        fail('SecurityError', 'This sandboxed document cannot navigate the target window.');
+      }
+    }
     if (K.sandbox) {
       if (id === 'top' || (id === 'parent' && K.top() === windowFor('parent', ''))) {
-        if (!K.may('top-navigation') && !(K.may('top-navigation-by-user-activation') && K.userActive())) {
+        if (!mayNavigateTop(K)) {
           fail('SecurityError', 'The frame attempting navigation of the top-level window is sandboxed without allow-top-navigation.');
         }
-      } else if (id === 'parent' || id === 'opener') {
+      } else if (id === 'parent' || id === 'opener' || sibling) {
         fail('SecurityError', 'The frame attempting navigation is sandboxed.');
       }
     }
@@ -429,8 +439,7 @@ const otherWindow = (id, url, w) => {
   };
   const deny = () => fail('SecurityError', `Blocked a frame with origin "${K.originHere()}" from accessing a cross-origin frame.`);
   // Whether it is known to be of another origin.
-  const foreign = () => inside || sibling || nested ||
-    (id === 'parent' ? K.embedderOrigin : id === 'top' && K.ancestors?.length ? K.ancestors.at(-1) : K.originHere()) !== K.originHere();
+  const foreign = () => inside || sibling || nested || id === 'parent' || id === 'top';
   const loc = new Proxy({
     get href() {
       if (foreign()) fail('SecurityError', 'Cannot read the location of a cross-origin frame');
@@ -467,9 +476,34 @@ const otherWindow = (id, url, w) => {
       else queueTask(send, 'postMessage');
     } },
   });
+  // A sibling behind a remote parent has no local DOM owner. Resolve
+  // its relation on each access, including after either frame navigates.
+  let owner;
+  const siblingOwner = () => {
+    const tag = K.ask('siblingOwner', {id});
+    if (tag === null) return null;
+    if (tag !== 'iframe' && tag !== 'frame') deny();
+    if (!owner) {
+      let cls = G.HTMLIFrameElement;
+      if (tag === 'frame') cls = G.HTMLFrameElement;
+      const name = tag.toUpperCase();
+      owner = new Proxy(Object.create(cls.prototype), {
+        get(t, key) {
+          if (key === 'constructor') return cls;
+          if (key === 'localName') return tag;
+          if (key === 'tagName' || key === 'nodeName') return name;
+          if (key === 'contentWindow') return proxy;
+          deny();
+        },
+        set: deny, defineProperty: deny, deleteProperty: deny,
+      });
+    }
+    return owner;
+  };
   const proxy = existing ? w : new Proxy(w, {
     get(t, k) {
       if (typeof k === 'string' && /^\d+$/.test(k)) return K.remoteIndex(id, Number(k));
+      if (k === 'frameElement' && sibling) return siblingOwner();
       if (CROSS_SAFE.has(k)) return Reflect.get(t, k, t);
       deny();
     },
@@ -594,7 +628,8 @@ const openWindow = (url, t, f, by = null, sent = null, user = false, entries = n
   const noopener = by ? opensAlone(by, t) : /\bno(opener|referrer)\b/.test(str(f === undefined ? '' : f));
   const policy = by ? linkPolicy(by) : f !== undefined && /\bnoreferrer\b/.test(str(f)) ? 'no-referrer' : undefined;
   if (t === '_self' || (!K.inFrame && (t === '_top' || t === '_parent'))) { goTo(url,false,null,false,true); return G; }
-  if (K.inFrame && (t === '_top' || t === '_parent') && !K.may('top-navigation')) return null;
+  if (K.inFrame && K.sandbox && (t === '_top' || t === '_parent') &&
+      (!mayNavigateTop(K) || t === '_parent' && G.parent !== G.top)) return null;
   if (t === '_top' || t === '_parent') { G[t.slice(1)].location = url; return G[t.slice(1)]; }
   const near = windowNear(t);
   if (near === K) { if (url !== 'about:blank') goTo(url,false,null,false,true); return G; }
@@ -1135,11 +1170,23 @@ const checkPopupNavigation = opener => {
   const caller = $.incumbent();
   if (caller === G || caller === opener) return;
   const frame = treeState.sandboxed.get(caller);
-  if (!frame || (localPopup && frame.may('top-navigation') && frame.top() === G)) return;
+  if (!frame || (localPopup && mayNavigateTop(frame) && frame.top() === G)) return;
   fail('SecurityError', 'This sandboxed document did not open the popup.');
 };
-const goTo = (u, replace, source = null, user = false, explicit = false) => {
+const checkLocationNavigation = () => {
+  // A local Location setter runs in the target realm. Check the source
+  // document before changing even a fragment or dispatching beforeunload.
+  const caller = treeState.sandboxed && treeState.sandboxed.get($.incumbent(K.invokeListener));
+  if (caller && caller !== K) {
+    let owner = K.frameParent;
+    while (owner && owner !== caller) owner = owner.frameParent;
+    if (!owner && caller.top() === K.top() && (K.inFrame || !mayNavigateTop(caller)))
+      fail('SecurityError', 'This sandboxed document cannot navigate the target window.');
+  }
   if (localPopup) checkPopupNavigation(popupOwner.window());
+};
+const goTo = (u, replace, source = null, user = false, explicit = false) => {
+  checkLocationNavigation();
   let t;
   try { t = new URL(str(u), source ? K.baseURL() : entryBase()); } catch { fail('SyntaxError', `'${u}' is not a valid URL.`); }
   if (t.protocol === 'javascript:') {
@@ -1195,7 +1242,7 @@ const changeFragment = (href, replace) => {
   if (href !== old) queueTask(() => fire(G, new HashChangeEvent('hashchange', { oldURL: old, newURL: href })));
 };
 let ancestorList = null;
-class Location { get href() { return K.url; } set href(v) { goTo(v); } assign(u) { goTo(u); } replace(u) { goTo(u, true); } reload() { if (K.initialBlank && K.frameParent) { if (!K.frameParent.lazyFrame(K.framePlace)) K.frameParent.navigateInitialFrame(K.framePlace, K.url, {replace:true}); return; } if (K.navigate) K.navigate({url:K.url,type:'reload'}); else $.post('reload', '{}'); } toString() { return K.url; } get ancestorOrigins() {
+class Location { get href() { return K.url; } set href(v) { goTo(v); } assign(u) { goTo(u); } replace(u) { goTo(u, true); } reload() { checkLocationNavigation(); if (K.initialBlank && K.frameParent) { if (!K.frameParent.lazyFrame(K.framePlace)) K.frameParent.navigateInitialFrame(K.framePlace, K.url, {replace:true}); return; } if (K.navigate) K.navigate({url:K.url,type:'reload'}); else $.post('reload', '{}'); } toString() { return K.url; } get ancestorOrigins() {
   const list = K.left ? [] : K.ancestors || [];
   if (!ancestorList || ancestorList.of !== list && (list.length || ancestorList.of.length)) ancestorList = { of:list, names:domStrings(list) };
   return ancestorList.names;
@@ -1210,7 +1257,7 @@ const locState = () => {
   const defLoc = (p, get) => {
     Object.defineProperty(Location.prototype, p, {
       get,
-      set(v) { const u = new URL(K.url); const was = u.hash; u[p] = v; if (p !== 'hash') goTo(u.href); else if (u.hash !== was) hashTo(u.href); },
+      set(v) { const u = new URL(K.url); const was = u.hash; u[p] = v; if (p !== 'hash') goTo(u.href); else if (u.hash !== was) { checkLocationNavigation(); hashTo(u.href); } },
       configurable: true,
       enumerable: true,
     });
@@ -1390,9 +1437,15 @@ K.link = (n, parsed) => {
       return;
     }
     const h = $.attr(n, 'href'), type = $.attr(n, 'type');
-    if (!h || !$.connected(n) || n[LINKED] === h) return;
+    if (!h || !$.connected(n) || n[LINKED]?.href === h) return;
     if (type && lc(type.split(';')[0].trim()) !== 'text/css') return;
-    hide(n, LINKED, h);
+    // A replacement resource gets a new sheet and its own origin check.
+    // Previously returned sheets keep their original rules and access.
+    if (n[LINKED]) {
+      K.detachSheet(n);
+      $.setValue(n, null);
+    }
+    const request = hide(n, LINKED, { href:h });
     let url;
     try { url = new URL(h, K.baseURL()).href; } catch { return; }
     if (!allowed(n, 'style', url)) { giveText(n, ''); setTimeout(() => fireSimple(n, 'error'), 0); return; }
@@ -1402,13 +1455,15 @@ K.link = (n, parsed) => {
     if (parsed && $.attr(n, 'media') && !$.media($.attr(n, 'media'))) parsed = false;
     if (parsed) K.sheets++;
     const inline = /^data:text\/css(?:;charset=[^;,]*)?(;base64)?,(.*)$/is.exec(url);
+    const options = linkRequest('stylesheet', url, name => $.attr(n, name));
     const got = r => {
       const ok = !r.error && r.status >= 200 && r.status < 300 && (!!inline || sentAsSheet(r));
-      const end = () => { if ($.connected(n) && n[LINKED] === h) fireSimple(n, ok ? 'load' : 'error'); if (parsed) { K.sheets--; if (K.sheets === 0 && document.body) K.fontsNow(2); parse(); } K.settle(); };
+      const end = () => { if ($.connected(n) && n[LINKED] === request) fireSimple(n, ok ? 'load' : 'error'); if (parsed) { K.sheets--; if (K.sheets === 0 && document.body) K.fontsNow(2); parse(); } K.settle(); };
+      if (n[LINKED] !== request) { end(); return; }
       const isTainted = () => {
         if (inline) return false;
         if (!ok) return true;
-        if ($.attr(n, 'crossorigin') !== null) return false;
+        if (options.mode === 'cors') return false;
         const pageOrigin = location.origin;
         try {
           if (new URL(url).origin !== pageOrigin) return true;
@@ -1416,28 +1471,21 @@ K.link = (n, parsed) => {
         } catch { return true; }
         return false;
       };
-      if (n[LINKED] !== h) { end(); return; }
-      // A replacement resource gets its own CSSStyleSheet and origin flag.
-      // Keep references to the previous sheet bound to its original rules.
-      const install = (text, chunks) => {
-        if (n[LINKED] !== h) { end(); return; }
-        K.detachSheet(n);
-        hide(n, K.SHEET_TAINTED, isTainted());
-        hide(n, SHEETURL, url);
-        if (!ok) { giveText(n, ''); end(); return; }
-        const written = /@import/i.test(r.body || '') ? absoluteURLs(r.body, r.url || url) : text;
-        const loweredText = giveText(n, text, written, r.url || url, chunks);
-        readFonts(n, text, K.baseURL(), loweredText);
+      hide(n, K.SHEET_TAINTED, isTainted());
+      hide(n, SHEETURL, url);
+      if (!ok) { giveText(n, ''); end(); return; }
+      const kept = hide(n, IMPORTS, new Map());
+      withImports(r.body || '', K.sheetFrom(url, r), [url], (t, chunks) => {
+        if (n[LINKED] !== request) { end(); return; }
+        const loweredText = giveText(n, t, /@import/i.test(r.body || '') ? absoluteURLs(r.body, r.url || url) : t, r.url || url, chunks);
+        readFonts(n, t, K.baseURL(), loweredText);
         K.preferSheet(n);
         if (inline) setTimeout(end, 0); else end();
-      };
-      if (!ok) { install(''); return; }
-      const kept = hide(n, IMPORTS, new Map());
-      withImports(r.body || '', K.sheetFrom(url, r), [url], install, kept, held);
+      }, kept, held);
     };
     // What the URL itself holds is there at once.
     if (inline) { let body = null; try { body = decodeURIComponent(inline[2]); if (inline[1]) body = G.atob(body); } catch {} if (body !== null) { got({ status: 200, body, url }); return; } }
-    loadURL({ ...linkRequest('stylesheet', url, name => $.attr(n, name)), by: n, checked: true }, got);
+    loadURL({ ...options, by: n, checked: true }, got);
     return;
   }
   if (docOf(n) !== document || !$.connected(n)) return;
@@ -3262,7 +3310,18 @@ K.start = (url, html, o) => {
     hide(s, STORE_LOCAL, kind);
     Object.defineProperty(Object.getPrototypeOf(s), STORE_LOCAL, { value: '', writable: true, configurable: true });
   }
-  K.fullscreenAllowed = o.fullscreenAllowed !== undefined ? !!o.fullscreenAllowed : (!embedder ? true : embedder.fullscreenAllowed !== false && (typeof o.allow === 'string' ? !/\bfullscreen\s+'none'/i.test(o.allow) : true));
+  K.stillHidden = o.blockHiddenPlayback;
+  K.fullscreenAllowed = o.fullscreenAllowed ?? embedder?.fullscreenAllowed ?? true;
+  if (o.fullscreenAllowed === undefined && K.fullscreenAllowed && o.allow) {
+    // A synchronous initial blank document shares its creator's origin.
+    for (const item of o.allow.split(';')) {
+      const [feature, ...tokens] = item.trim().split(/\s+/);
+      if (lc(feature) !== 'fullscreen') continue;
+      K.fullscreenAllowed = !tokens.length || tokens.some(t =>
+        t === '*' || lc(t) === "'self'" || lc(t) === "'src'" || t === K.originHere());
+      break;
+    }
+  }
   if (o.toolsMeta) K.setToolMeta?.(o.toolsMeta);
   else if (embedder && !localPopup) {
     let allowOk = embedder.toolsAllowed !== false;

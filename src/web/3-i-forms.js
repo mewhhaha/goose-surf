@@ -20,7 +20,8 @@ const resolveRefFinal = el => {
     seen.add(cur);
     const s = K.shadows && $.kind(cur) === 1 ? $.shadow(cur, false) : null;
     const rt = s?.referenceTarget;
-    if (!rt) break;
+    if (rt == null) break;
+    if (rt === '') return null;
     cur = $.byId(s, rt);
   }
   return cur;

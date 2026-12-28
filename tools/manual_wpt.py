@@ -1,4 +1,4 @@
-"""Offline cards for two human WPT checks. Nothing here renders or judges pixels."""
+"""Inventory manual and visual WPT and audit two review cards without judging pixels."""
 import argparse
 from hashlib import sha256
 import json
@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import struct
 import subprocess
+from zlib import crc32
 
 ROOT = Path(__file__).resolve().parents[1]
 COLOR = '/css/CSS2/colors/color-applies-to-010.xht'
@@ -16,6 +17,8 @@ FILES = {
     LOCAL: ('manual', 'text/html', '3bb4bfef6833af2310890e781b05bf35107d34230101ae95231f1dd2ceb7d103'),
     CAT: ('support', 'image/png', '18ca1a3f23c106c4b31f0faec34a24cb17d4f2cb31abd1a51df814ba3f58ed7d'),
 }
+TOTALS = {'visual': 2714, 'manual': 3047}
+HOSTS = ('node', 'native')
 CASES = {
     'color': (COLOR, ('greenText', 'greenBulletOnLeft'), ('view',)),
     'local': (LOCAL, ('catVisibleBefore', 'catScrolledOut'), ('before', 'after')),
@@ -54,13 +57,48 @@ def producer(root, host):
     return record
 
 
-def inventory(wpt, manifest):
+def unique(pairs):
+    result = {}
+    for key, value in pairs:
+        require(key not in result, 'duplicate JSON key: ' + key)
+        result[key] = value
+    return result
+
+
+def entries(items):
+    def leaves(tree, prefix=''):
+        for name, child in tree.items():
+            path = prefix + '/' + name
+            if isinstance(child, dict):
+                yield from leaves(child, path)
+            else:
+                for variant in child[1:]:
+                    yield path, variant[0]
+
+    rows = {}
+    for kind, total in TOTALS.items():
+        start = len(rows)
+        for source, variant in leaves(items[kind]):
+            url = source
+            if variant:
+                url = '/' + variant
+            require(url not in rows, 'ambiguous manual or visual URL: ' + url)
+            rows[url] = dict(source=source, kind=kind)
+        require(len(rows) - start == total, 'unexpected inventory size: ' + kind)
+    return rows
+
+
+def inventory(wpt, manifest, rows=None):
     baseline = json.loads((ROOT / 'tools/wpt-shards-baseline.json').read_bytes())
     pin = json.loads((ROOT / 'test/scorecard-manifest.json').read_bytes())['revisions']['wpt']
     head = subprocess.check_output(['git', '-C', wpt, 'rev-parse', 'HEAD'], text=True).strip()
     raw = manifest.read_bytes()
     require(pin == head == baseline['wpt'] and digest(raw) == baseline['manifestSha256'], 'WPT identity')
-    items = json.loads(raw)['items']
+    data = json.loads(raw, object_pairs_hook=unique)
+    require(data['version'] == 9 and data['url_base'] == '/', 'expected root-relative WPT v9')
+    items = data['items']
+    if rows is not None:
+        rows.update(entries(items))
     files, criteria = {}, {}
     for url, (kind, mime, expected) in FILES.items():
         leaf = items[kind]
@@ -76,11 +114,11 @@ def inventory(wpt, manifest):
     return pin, baseline['manifestSha256'], files, criteria
 
 
-def cards(wpt, manifest, surf=ROOT):
+def cards(wpt, manifest, surf=ROOT, rows=None):
     source = surf_source(surf)
-    pin, manifest_sha, files, criteria = inventory(wpt, manifest)
+    pin, manifest_sha, files, criteria = inventory(wpt, manifest, rows)
     result = {}
-    for host in ('node', 'native'):
+    for host in HOSTS:
         for name, (url, checks, frames) in CASES.items():
             urls = [url, CAT] if url == LOCAL else [url]
             result[host + '-' + name] = dict(
@@ -99,12 +137,30 @@ def text(value):
     return isinstance(value, str) and bool(value.strip())
 
 
+def png_size(image):
+    require(image.startswith(b'\x89PNG\r\n\x1a\n\0\0\0\rIHDR'), 'missing PNG header')
+    offset = 8
+    has_data = False
+    while offset + 12 <= len(image):
+        length, kind = struct.unpack_from('>I4s', image, offset)
+        end = offset + 8 + length
+        require(end + 4 <= len(image) and
+                crc32(image[offset+4:end]) == struct.unpack_from('>I', image, end)[0], 'damaged PNG')
+        offset = end + 4
+        if kind == b'IDAT' and length:
+            has_data = True
+        if kind == b'IEND':
+            require(length == 0 and offset == len(image) and has_data, 'incomplete PNG')
+            return list(struct.unpack_from('>II', image, 16))
+    raise ValueError('incomplete PNG')
+
+
 def audit(card, folder, surf=ROOT):
     result = dict(card=card, execution='no-result', state='no-result', verdict=None)
     if not folder.exists():
         return result
     raw = (folder / 'attempt.json').read_bytes()
-    attempt = json.loads(raw)
+    attempt = json.loads(raw, object_pairs_hook=unique)
     require(attempt['card'] == card, 'changed source, fixture, criteria or host')
     review = folder / 'review.json'
     if attempt['execution'] == 'blocked':
@@ -112,6 +168,11 @@ def audit(card, folder, surf=ROOT):
         require(text(attempt['reason']) and not review.exists(), 'invalid blocked record')
         return dict(result, execution='blocked', state='blocked', reason=attempt['reason'])
 
+    # Original cards omit both fields. A recorder may only declare a
+    # pending review, never a judgement, even if a review later exists.
+    if 'status' in attempt or 'verdict' in attempt:
+        require(attempt.pop('status', None) == 'manual-required' and
+                attempt.pop('verdict', False) is None, 'attempt cannot supply a verdict')
     fields(attempt, ['card', 'execution', 'producer', 'responses', 'captures'])
     require(attempt['execution'] == 'executed', 'unknown execution')
     build = producer(surf, card['host'])
@@ -125,10 +186,10 @@ def audit(card, folder, surf=ROOT):
         f = frames[name]
         fields(f, ['sha256', 'viewport', 'windowScroll'] + (['target', 'scrollTop'] if manual else []))
         image = (folder / (name + '.png')).read_bytes()
-        require(digest(image) == f['sha256'] and image.startswith(b'\x89PNG\r\n\x1a\n\0\0\0\rIHDR')
-                and image.endswith(b'IEND\xaeB`\x82') and b'IDAT' in image, 'missing or changed PNG')
-        sizes = list(struct.unpack('>II', image[16:24]))
-        require(min(sizes) > 0 and sizes == f['viewport'] and f['windowScroll'] == [0, 0], 'viewport')
+        require(digest(image) == f['sha256'], 'changed PNG')
+        sizes = png_size(image)
+        require(min(sizes) > 0 and sizes == f['viewport'] and f['windowScroll'] == [0, 0] and
+                all(type(n) is int for n in f['viewport'] + f['windowScroll']), 'viewport')
         if manual:
             require(f['target'] == '#test-container' and type(f['scrollTop']) is int, 'scroll target')
     if manual:
@@ -139,7 +200,7 @@ def audit(card, folder, surf=ROOT):
     if not review.exists():
         return result
     evidence = review.read_bytes()
-    r = json.loads(evidence)
+    r = json.loads(evidence, object_pairs_hook=unique)
     fields(r, ['attemptSha256', 'reviewer', 'observations', 'verdict', 'kind'])
     require(r['kind'] == 'human' and r['attemptSha256'] == digest(raw) and text(r['reviewer']),
             'missing or stale human review')
@@ -157,13 +218,62 @@ def audit(card, folder, surf=ROOT):
                 verdict=r['verdict'])
 
 
+def summarize(rows, reports):
+    # Only the reviewed card definitions can describe execution evidence.
+    # An unplanned case still has one explicit no-result per host.
+    pilots = {}
+    first = next(iter(reports.values()))['card']
+    for report in reports.values():
+        card = report['card']
+        key = card['url'], card['host']
+        require(key not in pilots and rows[card['url']]['kind'] == card['kind'], 'ambiguous receipt')
+        pilots[key] = {k: v for k, v in report.items() if k != 'card'}
+
+    def counts():
+        return {host: {'no-result': 0, 'blocked': 0, 'manual-required': 0, 'reviewed': 0,
+                       'humanVerdicts': {'PASS': 0, 'FAIL': 0}} for host in HOSTS}
+
+    totals = counts()
+    kinds = {kind: counts() for kind in TOTALS}
+    inventory = []
+    for url, info in sorted(rows.items()):
+        hosts = {}
+        for host in HOSTS:
+            record = pilots.get((url, host))
+            if record is None:
+                record = dict(execution='no-result', state='no-result', verdict=None)
+            hosts[host] = record
+            for group in (totals[host], kinds[info['kind']][host]):
+                group[record['state']] += 1
+                if record['state'] == 'reviewed':
+                    group['humanVerdicts'][record['verdict']] += 1
+        inventory.append(dict(info, url=url, hosts=hosts))
+    return dict(wpt=first['wpt'], manifestSha256=first['manifestSha256'], surf=first['surf'],
+                total=len(rows), denominators=TOTALS, totals=totals, kinds=kinds, rows=inventory)
+
+
+def report(wpt, manifest, receipts, surf=ROOT, summary=False):
+    rows = None
+    if summary:
+        rows = {}
+    expected = cards(wpt, manifest, surf, rows)
+    if receipts.exists():
+        require(all(f.name in expected for f in receipts.iterdir()), 'unknown receipt')
+    reports = {key: audit(card, receipts / key, surf) for key, card in expected.items()}
+    if summary:
+        return summarize(rows, reports)
+    return reports
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ('wpt', 'manifest', 'receipts'):
         parser.add_argument(name, type=Path)
     parser.add_argument('--surf', type=Path, default=ROOT, help='clean Surf source and build checkout')
+    parser.add_argument('--summary', action='store_true', help='include all manual and visual URLs')
     args = parser.parse_args()
-    expected = cards(args.wpt, args.manifest, args.surf)
-    if args.receipts.exists():
-        require(all(f.name in expected for f in args.receipts.iterdir()), 'unknown receipt')
-    print(json.dumps({key: audit(card, args.receipts / key, args.surf) for key, card in expected.items()}, indent=2))
+    try:
+        data = report(args.wpt, args.manifest, args.receipts, args.surf, args.summary)
+    except (OSError, KeyError, ValueError, TypeError, subprocess.CalledProcessError) as error:
+        parser.error(str(error))
+    print(json.dumps(data, indent=2))

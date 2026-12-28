@@ -22,6 +22,7 @@ class PrintLedger(unittest.TestCase):
         for sub in ('tools', 'test', 'docs'):
             (root / sub).mkdir()
         self.enterContext(patch.object(ledger, 'ROOT', root))
+        self.enterContext(patch.object(ledger, 'EXTRA_CHECKS', set()))
         urls = sorted(ledger.CONTROLS) + [f'/sample-{i}.html' for i in range(448)]
         items = {u[1:]: ['blob', [None, [['/ref.html', '==']], {}]] for u in urls}
         self.raw = json.dumps(dict(version=9, url_base='/', items={'print-reftest': items})).encode()
@@ -82,6 +83,78 @@ class PrintLedger(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'incomplete'):
             ledger.verify_pairs(row, [1, 2], pairs[:1])
 
+    def test_support_is_separate_from_gate_membership(self):
+        report = ledger.current(self.raw)
+        self.assertEqual(report['totals'], {'supported':456})
+        self.assertTrue(all(not r['receipts'] for r in report['rows']))
+        self.assertIn('print-checks', report['rows'][0]['gates'])
+        row = dict(url='/a', refs=[['/b', '==']], meta={})
+        for key in ('fuzzy', 'testdriver'):
+            self.assertEqual(ledger.capability(row | dict(meta={key:True}), version=2), ('unsupported', key))
+        mixed = row | dict(refs=[['/b', '=='], ['/c', '!=']])
+        self.assertEqual(ledger.capability(mixed, version=2), ('unsupported', 'mixed references'))
+        for refs in ([], [['/b', '?']], [['', '==']]):
+            self.assertEqual(ledger.capability(row | dict(refs=refs))[0], 'malformed')
+        for ranges in ({'/c':[[1]]}, {'/a':[]}, {'/a':[[2, 1]]}, {'/b':[[0]]}, {'/a':[[True]]}):
+            self.assertEqual(ledger.capability(row | dict(meta=dict(page_ranges=ranges)))[0], 'malformed')
+
+    def test_physical_order_blank_geometry_and_mismatch(self):
+        def pages(*colors):
+            return [dict(number=i, width=480, height=288, rgb=c, blank=c == 'white')
+                    for i, c in enumerate(colors, 1)]
+        row = dict(url='/a', refs=[['/b', '==']], meta={})
+        test = pages('red', 'white', 'blue')
+        ref = pages('red', 'blue')
+        result = ledger.comparison(row, test, ref, row['refs'][0])
+        self.assertEqual(result['status'], 'FAIL')
+        self.assertEqual([p['difference'] for p in result['pairs']], [None, 'pixels', 'count'])
+        row['meta'] = dict(page_ranges={'/a':[[3], [1], [3]], '/b':[[1, 2]]})
+        self.assertEqual(ledger.comparison(row, test, ref, row['refs'][0])['status'], 'PASS')
+        reversed_pages = pages('blue', 'red')
+        self.assertEqual(ledger.comparison(row, test, reversed_pages, row['refs'][0])['status'], 'FAIL')
+        row['refs'][0][1] = '!='
+        self.assertEqual(ledger.comparison(row, test, ref, row['refs'][0])['status'], 'FAIL')
+        self.assertEqual(ledger.comparison(row, test[:2], ref, row['refs'][0])['reason'], 'missing selected page')
+        ref[1]['width'] = 481
+        result = ledger.comparison(row, test, ref, row['refs'][0])
+        self.assertEqual(result['status'], 'PASS')
+        self.assertEqual(result['pairs'][1]['difference'], 'geometry')
+
+    def test_v2_local_audit(self):
+        row = ledger.current(self.raw)['rows'][0]
+        commit = 'a' * 40
+        result = dict(status='PASS', pairs=[dict(testPage=1, refPage=1, difference=None)])
+        def receipt(host):
+            build = dict(hostMode=host, gitCommit=commit, hostSha256='1'*64, ksEngineSha256='2'*64)
+            return dict(version=2, pin='synthetic', manifestSha256=sha256(self.raw).hexdigest(),
+                        tree='b'*40, commit=commit, mode=host, build=build, run='local', dpi=96,
+                        paper=ledger.PAPER, selection=[row['url']], results=[
+                            dict(url=row['url'], refs=row['refs'], meta=row['meta'], **result)])
+        def save(run):
+            path = ledger.ROOT / (run['mode'] + '.json')
+            data = json.dumps(run).encode()
+            path.write_bytes(data)
+            return path, sha256(data).hexdigest()
+        node = save(receipt('node'))
+        with patch.object(ledger, 'measure', return_value=result):
+            report = ledger.current(self.raw, [node, save(receipt('native'))])
+            self.assertEqual(report['version'], 2)
+            self.assertEqual(set(report['rows'][0]['receipts']), {'node', 'native'})
+            self.assertFalse(report['rows'][1]['receipts'])
+            with self.assertRaisesRegex(ValueError, 'changed local receipt'):
+                ledger.current(self.raw, [(node[0], '0'*64)])
+            with self.assertRaisesRegex(ValueError, 'duplicate'):
+                ledger.current(self.raw, [node, node])
+            for edit in (dict(version=3), dict(tree='c'*40), dict(pin='other'), dict(dpi=72), dict(results=[]),
+                         dict(selection=[row['url']]*2)):
+                with self.subTest(edit=edit), self.assertRaises(ValueError):
+                    ledger.current(self.raw, [node, save(receipt('native') | edit)])
+            for edit in (dict(status='FAIL'), dict(pairs=[]), dict(meta={'testdriver':True})):
+                run = receipt('native')
+                run['results'][0].update(edit)
+                with self.subTest(edit=edit), self.assertRaises(ValueError):
+                    ledger.current(self.raw, [save(run)])
+
     def test_classification(self):
         row = dict(url='/a', refs=[['/b', '==']], meta={})
         self.assertEqual(ledger.capability(row), ('supported', None))
@@ -140,8 +213,7 @@ class PrintLedger(unittest.TestCase):
         self.assertEqual(ledger.verdict(links, [ok, bad | dict(pairs=[]), ok]), 'FAIL')
 
     def test_local_replay_rejects_stale_results(self):
-        with patch.object(ledger, 'EXTRA_CHECKS', set()):
-            report = ledger.current(self.raw)
+        report = ledger.current(self.raw)
         row = report['rows'][0]
         build = dict(hostMode='node', gitCommit='c'*40, ksEngineSha256='a'*64, hostSha256='b'*64)
         run = {k: report[k] for k in ('pin', 'manifestSha256', 'version', 'dpi', 'paper')}
@@ -152,10 +224,10 @@ class PrintLedger(unittest.TestCase):
         path.write_text(json.dumps(run))
         digest = sha256(path.read_bytes()).hexdigest()
         with self.assertRaisesRegex(ValueError, 'changed local receipt'):
-            ledger.audit(report, path, '0'*64)
+            ledger.current(self.raw, [(path, '0'*64)])
         with patch.object(ledger, 'measure', return_value=dict(status='FAIL')):
             with self.assertRaisesRegex(ValueError, 'changed PDF'):
-                ledger.audit(report, path, digest)
+                ledger.current(self.raw, [(path, digest)])
 
 
 if __name__ == '__main__':

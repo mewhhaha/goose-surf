@@ -3,7 +3,7 @@
 ## Pinned inventory and execution
 
 The [pinned WPT manifest](wpt-shards.md) contains **456** print URLs.
-The version 2 inventory distinguishes a fixture's existing coverage
+The version 3 inventory distinguishes a fixture's existing coverage
 (`gates`) from runner support (`support`, `reason`) and observed
 `receipts`. Each row includes the exact URL, feature directory, links
 and metadata. The inventory alone supplies no verdicts.
@@ -65,6 +65,12 @@ settings and identical URL selection. It regenerates every scored page
 from the PDFs, verifies page and PDF hashes and recomputes each verdict.
 Unselected rows retain empty receipts. Error and timeout rows carry
 their original reasons and never count as comparisons.
+
+New local receipts use version 3, with one numbered reference PDF per
+link and a list of comparisons. The same audit command accepts version 2
+receipts from #394. It uses their original single-reference filenames,
+comparison format and capability classifications. Audit different versions
+separately. The version 1 historical archive format remains unchanged.
 
 ### Comparison contract
 
@@ -146,6 +152,59 @@ absolute-position cases still differ. A separate local overflow probe
 also reproduced a baseline limitation. A 96 × 24 fill offset 16px left
 inside an 80px wide overflow-hidden block painted 384 extra pixels on
 the first sheet. Fixed-position clipping is covered separately.
+
+### Earlier single-reference run
+
+This snapshot used Surf `fb1c97f1fe148678f30e59374c04d506036e636c`
+(tree `0bd1bfea14d3800a651a74db3d441335c0da3d33`), WPT
+`ed5a113c628a2fe255aad1861b2b6e6c230b1817`, qpdf 12.4.3 and
+Poppler 26.12.0. Both hosts produced the same per-URL results. Each
+printed 892 PDFs (2,126 sheets, 151 blank) across 446 comparisons. The
+inventory includes ten additional unsupported URLs. There were no
+timeouts, malformed
+comparisons or runner errors in this snapshot.
+
+| Per host | Pass | Fail | Unsupported |
+| --- | ---: | ---: | ---: |
+| Feature tests | 380 | 59 | 9 |
+| Infrastructure controls | 5 | 2 | 1 |
+| Total | 385 | 61 | 10 |
+
+The [mismatch list](print-mismatches.tsv) records each failing URL under
+its WPT feature with physical page counts and affected pairs. A dash in
+a pair indicates a missing sheet. The two infrastructure failures,
+`reftest_match_fail` and `reftest_mismatch_fail`, deliberately invert
+the expected result. The unequal-page-count and margin controls pass.
+All 12 feature tests with page ranges pass. The other two range selections
+are infrastructure controls with opposite expected outcomes.
+`ink-overflow-001` matches a single blank page. The second page in
+`zero-height-page-break-001` is blank and remains in the comparison.
+
+The three targeted margin-box pairs (`dimensions-001`, `002`, `010`)
+match on both hosts. A separate native comparison of the 38 margin-box
+cases against base `e9398214` found 11 unchanged passes, three new passes
+and 24 continuing mismatches. Solid edges now occupy space and inset the
+text. Page color and visibility inherit into margin boxes. An explicitly
+visible box can paint on a hidden page. Empty generated boxes share a
+zero-content edge equally. This work leaves other layout features such
+as margin-local typography, wrapping and stacking for separate fixes.
+
+The independent page-rules reports for 180 CSS Page and 70 CSS Break
+pairs have identical hashes on both hosts and the native base build.
+CSS Break passed 70/70. CSS Page passed 177/180. The same three failures
+remain in `fixedpos-with-iframe`, `page-box-005` and
+`page-name-abspos-002`. The latter also fails in the 80-case subset.
+The 11 content and eight fragmentation probes passed on both hosts,
+as did all three sheets of the #254 column-gutter control.
+
+| Local evidence | SHA-256 |
+| --- | --- |
+| Node results | `5d23e8acf80da90a9392087c492c866c618004dafa577f194a9189f5e1fb02fb` |
+| Native results | `bac358556607b7cc399a652a2c9689e6ea19bfbf74c8e69a3b2c554ca6f175e0` |
+| Joined audit | `fbf31229e1bfc5025554d5865f949041ab585a6a079eae437dee875b784511b8` |
+
+These hashes identify one local run. Fresh directories have distinct
+run IDs and receipt hashes. PDFs stay in the local receipt directories.
 
 ## Historical evidence
 

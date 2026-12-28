@@ -162,7 +162,7 @@ PAPER = dict(width='5in', height='3in', printBackground=True, preferCSSPageSize=
              margin=dict.fromkeys(('top', 'right', 'bottom', 'left'), '0.5in'))
 
 
-def capability(row):
+def capability(row, version=3):
     refs, meta = row['refs'], row['meta']
     if not isinstance(refs, list) or not refs or any(
             not isinstance(ref, list) or len(ref) != 2 or not isinstance(ref[0], str)
@@ -175,6 +175,11 @@ def capability(row):
                 not isinstance(s, list) or len(s) not in (1, 2) or any(type(n) is not int or n < 1 for n in s)
                 or s[0] > s[-1] for s in spans):
             return 'malformed', 'invalid page range'
+    if version == 2:
+        if 'fuzzy' in meta:
+            return 'unsupported', 'fuzzy'
+        if len(refs) != 1:
+            return 'unsupported', 'mixed references'
     if 'fuzzy' in meta:
         # All eight pinned fuzzy declarations are unqualified. Never
         # silently apply a reference-specific tolerance to other links.
@@ -275,9 +280,13 @@ def raster(pdf, fuzzy):
     return dict(pdf=sha256(data).hexdigest(), count=count, pages=pages)
 
 
-def measure(directory, i, row):
+def measure(directory, i, row, version=3):
     fuzzy = 'fuzzy' in row['meta']
     test = raster(directory / f'{i}-test.pdf', fuzzy)
+    # Original single-reference receipts use an unnumbered PDF and flat result.
+    if version == 2:
+        ref = raster(directory / f'{i}-ref.pdf', False)
+        return dict(test=test, ref=ref, **comparison(row, test['pages'], ref['pages'], row['refs'][0]))
     comparisons = []
     for j, link in enumerate(row['refs']):
         ref = raster(directory / f'{i}-ref{j}.pdf', fuzzy)
@@ -317,10 +326,13 @@ def record(directory, output, capture):
     return int(bool(totals.keys() - {'PASS'}))
 
 
-def audit(output, path, digest):
+def read_run(path, digest):
     data = path.read_bytes()
     require(sha256(data).hexdigest() == digest, 'changed local receipt')
-    run = json.loads(data)
+    return json.loads(data)
+
+
+def audit(output, path, digest, run):
     host = run['mode']
     snapshot = output['snapshot']
     require(host in ('node', 'native') and host not in snapshot['hosts'], 'duplicate or invalid host')
@@ -348,8 +360,11 @@ def audit(output, path, digest):
             require(result.get('reason'), 'missing error')
             expected = dict(status=status, reason=result['reason'])
         else:
-            expected = measure(path.parent, i, row)
-        require(result == dict(url=row['url'], feature=row['feature'], refs=row['refs'], meta=row['meta'], **expected),
+            expected = measure(path.parent, i, row, output['version'])
+        fields = dict(url=row['url'], refs=row['refs'], meta=row['meta'])
+        if output['version'] >= 3:
+            fields['feature'] = row['feature']
+        require(result == dict(**fields, **expected),
                 'changed PDF, raster or verdict: ' + row['url'])
         row['receipts'][host] = expected
     snapshot['hosts'][host] = dict(sha256=digest, build=build, run=run['run'],
@@ -358,8 +373,13 @@ def audit(output, path, digest):
 
 def current(manifest, local=()):
     pin, rows = inventory(manifest)
+    version = 3
+    runs = [(Path(p), h, read_run(Path(p), h)) for p, h in local]
+    if runs:
+        version = runs[0][2]['version']
+        require(type(version) is int and version in (2, 3), 'unknown receipt version')
     for url, row in rows.items():
-        row['support'], row['reason'] = capability(row)
+        row['support'], row['reason'] = capability(row, version)
         row['feature'] = url.rsplit('/', 1)[0]
         row['gates'] = []
         if row['required'] or url in EXTRA_CHECKS:
@@ -367,11 +387,11 @@ def current(manifest, local=()):
         if row['historical']:
             row['gates'].append('page-rules')
     require(EXTRA_CHECKS <= rows.keys(), 'review changed print checks')
-    output = dict(version=2, pin=pin, manifestSha256=sha256(manifest).hexdigest(), dpi=96, paper=PAPER,
+    output = dict(version=version, pin=pin, manifestSha256=sha256(manifest).hexdigest(), dpi=96, paper=PAPER,
                   totals=Counter(row['support'] for row in rows.values()), snapshot=dict(hosts={}),
                   rows=[rows[url] for url in sorted(rows)])
-    for path, digest in local:
-        audit(output, Path(path), digest)
+    for path, digest, run in runs:
+        audit(output, path, digest, run)
     return output
 
 

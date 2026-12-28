@@ -40,12 +40,14 @@ console.log('Receipt directory', directory);
 // the WPT host substitutions, as in page-rules.mjs.
 const types = {html:'text/html', xht:'application/xhtml+xml', xhtml:'application/xhtml+xml',
   js:'text/javascript', css:'text/css', ttf:'font/ttf', png:'image/png', gif:'image/gif', svg:'image/svg+xml'};
+const documents = new Set(selected.flatMap(r => [r.url, ...r.refs.map(([url]) => url)]));
 const cache = new Map();
 const server = createServer((req, res) => {
   const path = req.url.split('?', 1)[0];
   const type = types[path.split('.').pop()];
   const port = server.address().port;
-  if (req.method !== 'GET' || !['localhost:' + port, '127.0.0.1:' + port].includes(req.headers.host)
+  const resource = /^\/(?:fonts|images|common|web-animations)\/|\/(?:support|resources)\//.test(path);
+  if ((!documents.has(path) && !resource) || req.method !== 'GET' || !['localhost:' + port, '127.0.0.1:' + port].includes(req.headers.host)
       || !/^\/[\w./-]+$/.test(path) || path.includes('..') || typeof type !== 'string')
     return res.writeHead(404).end();
   if (!cache.has(path)) {
