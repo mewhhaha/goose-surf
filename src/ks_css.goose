@@ -9527,9 +9527,8 @@ fn style_motion(es: Es&, st: i64, n: i64, inl: i64, key: i64, starting: i64) {
     // A discrete exit can keep the old box visible until the transition
     // finishes. The animation layer checks the per-property behavior list.
     let hidden = s_kw(es, st, X_DISPLAY) == W_NONE;
-    let behavior = sv(es, st, X_TRANSITION_BEHAVIOR);
     let rendered = d.k == CV_STR && style_rendered(es, es.styles[st].parent);
-    let discrete = (behavior.k == CV_STR || behavior.k == CV_KW) && !str_eq_ascii(es, behavior.s, "normal");
+    let discrete = s_says(es, st, X_TRANSITION_BEHAVIOR, "allow-discrete");
     if rendered && (!hidden || discrete) {
         let s = es.strs[d.s];
         for i in s.len { let c = es.units[s.start + i] as i64; if c >= '1' && c <= '9' { on = true; } }
