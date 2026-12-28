@@ -10892,21 +10892,40 @@ fn png_deflate(es: Es&) {
     if b.n > 0 { put_bits(es, b, 0, 8 - b.n); }
     put32(es, sum);
 }
+// The first edit after a shift has no previous compressed bands or
+// span damage. Bound the crop directly against the acknowledged RGB rows.
+fn scene_changed_ink(es: Es&, start: i64, y: i64, stride: i64, left: i64) {
+    let src = (y - start) * stride + 1;
+    let old = y * stride + 1;
+    var right = stride - 2;
+    while right > left && es.zin[src + right] == es.scene_rows[old + right] { right -= 1; }
+    es.scene_ink.x = min(es.scene_ink.x, left / 3);
+    es.scene_ink.end = max(es.scene_ink.end, right / 3 + 1);
+    es.scene_ink.y = min(es.scene_ink.y, y);
+    es.scene_ink.bottom = y + 1;
+    if es.scene_ink.end - es.scene_ink.x > 384 || es.scene_ink.bottom - es.scene_ink.y > 24 {
+        es.scene_ink.x = -1;
+    }
+}
 // Store the same filter-zero RGB rows used by the image encoder. Work in
 // band-sized scratch space. On reverse scroll visit the bottom band first
 // so overwriting a destination never destroys a later comparison source.
-fn scene_scroll_rows(es: Es&, dy: i64, compare_bands: bool) -> bool, i64, i64 {
+fn scene_scroll_rows(es: Es&, dy: i64, compare_bands: bool, repair: bool) -> bool, i64, i64 {
     let stride = es.pw * 3 + 1;
     let n = stride * es.ph;
     if n > 4194304 { es.scene_rows.clear(); return false, -1, 0; }
     let shift = max(dy, -dy);
     let rows = band_rows(stride - 1);
     let count = (es.ph + rows - 1) / rows;
-    var same = shift > 0 && shift <= 96 && shift < es.ph && es.scene_rows.len == n;
+    var eligible = shift > 0 && shift <= 96 && shift < es.ph && es.scene_rows.len == n;
     // After a strip the raw rows are current but no full PNG bands exist.
     // Locate changes against those rows for the first stationary edit.
     var first = if compare_bands && es.scene_rows.len == n { count } else { -1 };
     var last: i64 = 0;
+    // Stationary changes use band indices. A shift needs the exact row
+    // range in destination coordinates, including on reverse traversal.
+    if eligible { first = es.ph; }
+    if compare_bands && es.scene_ink.x >= 0 { es.scene_ink = InkRect { x: es.pw, y: es.ph }; }
     if es.span_ready { prepare_span_row(es); }
     es.scene_rows.resize(n, 0);
     for i in count {
@@ -10920,20 +10939,32 @@ fn scene_scroll_rows(es: Es&, dy: i64, compare_bands: bool) -> bool, i64, i64 {
                 es.zin.append(es.fb[y * (stride-1)..(y+1) * (stride-1)]);
             }
         }
-        let lo = max(start, -dy);
+        var y = max(start, -dy);
         let hi = min(end, es.ph - dy);
-        if (same || first >= 0) && lo < hi {
-            let bytes = (hi - lo) * stride;
-            if match_length(es.zin[..], es.scene_rows[..], (lo-start)*stride, (lo+dy)*stride, bytes, 0) != bytes {
-                same = false;
-                if first >= 0 { first = min(first, i); last = i + 1; }
+        // Skip equal runs. The first different byte identifies a row
+        // we must replace in full, so resume at the following row.
+        while y < hi && (eligible || (compare_bands && first >= 0)) {
+            let matched = match_length(es.zin[..], es.scene_rows[..], (y-start)*stride, (y+dy)*stride, (hi-y)*stride, 0);
+            y += matched / stride;
+            if y == hi { break; }
+            if compare_bands {
+                first = min(first, i);
+                last = i + 1;
+                if es.scene_ink.x < 0 { break; }
+                // The filter byte is always zero. Convert to an RGB offset.
+                scene_changed_ink(es, start, y, stride, matched % stride - 1);
+            } else {
+                first = min(first, y);
+                last = max(last, y + 1);
+                eligible = repair && last - first <= 128;
             }
+            y += 1;
         }
         es.scene_rows[start*stride..end*stride].copy_from(es.zin[..]);
     }
-    return same, first, last;
+    return eligible, first, last;
 }
-fn scene_encode_strip(es: Es&, dy: i64) -> bool {
+fn scene_encode_strip(es: Es&, dy: i64, first: i64, last: i64) -> bool {
     let stride = es.pw * 3 + 1;
     let n = es.scene_rows.len;
     let shift = max(dy, -dy);
@@ -10943,14 +10974,24 @@ fn scene_encode_strip(es: Es&, dy: i64) -> bool {
     es.zout.push(0x78);
     es.zout.push(0x01);
     band_dictionary(es, strip.len + 1);
-    encode_band_fast(es, strip, es.zhash_base, stride, true);
+    encode_band_fast(es, strip, es.zhash_base, stride, last == 0);
     es.zhash_base += strip.len + 1;
-    put32(es, adler32(strip));
+    var sum = adler32(strip);
+    // Append the repair as a second Deflate block in the same image.
+    // The retained RGB rows stay in viewport order for the next frame.
+    if last > 0 {
+        let patch = es.scene_rows[first*stride..last*stride];
+        band_dictionary(es, patch.len + 1);
+        encode_band_fast(es, patch, es.zhash_base, stride, true);
+        es.zhash_base += patch.len + 1;
+        sum = png_sum(sum, adler32(patch), patch.len);
+    }
+    put32(es, sum);
     // png_bands uses stored or fixed Huffman blocks. A match covers at
     // most 258 bytes and costs at least 7 length + 5 distance bits. Thus
-    // a full stream needs at least n / 172 bytes. Reserve 12 bytes for
+    // a full stream needs at least n / 172 bytes. Reserve space for
     // the longer envelope and base64 rounding. Otherwise build the full PNG.
-    if es.zout.len + 12 >= n / 172 { return false; }
+    if es.zout.len + (if last > 0 { 16 } else { 12 }) >= n / 172 { return false; }
     clear_png_bands(es);
     es.idat_crc = -1;
     return true;
@@ -10999,11 +11040,11 @@ fn scene_band_range(es: Es&, first_hint: i64, last_hint: i64) -> i64, i64 {
 // Repaint the changed ink, including backgrounds and overlapping spans,
 // from the same opaque span list that produced this frame's saved bands.
 // Neither the retained bands nor the viewport dimensions change.
-fn scene_ink_patch(es: Es&, top: i64, height: i64) -> bool {
+fn scene_ink_patch(es: Es&, top: i64, height: i64, first: i64, last: i64) -> bool {
     let r = es.scene_ink;
     let w = r.end - r.x;
     let h = r.bottom - r.y;
-    if !es.span_ready || !es.frame_partial || es.span_images.len != 0 || height >= es.ph ||
+    if !es.span_ready || (first < 0 && !es.frame_partial) || es.span_images.len != 0 || height >= es.ph ||
         r.x < 0 || r.end > es.pw || r.y < top || r.bottom > top + height ||
         w < 1 || w > 384 || w >= es.pw || h < 1 || h > 24 { return false; }
     let stride = es.pw * 3 + 1;
@@ -11024,7 +11065,7 @@ fn scene_ink_patch(es: Es&, top: i64, height: i64) -> bool {
     put32(es, adler32(pixels[..]));
     if es.zout.len >= budget {
         // Restore exactly the original band stream, including its CRC.
-        let _top, _h = scene_band_range(es, -1, 0);
+        let _top, _h = scene_band_range(es, first, last);
         return false;
     }
     es.idat_crc = -1;
@@ -11431,6 +11472,7 @@ recursive fn cdp_screenshot(es: Es&, id: i64, p: Val, caret: Val) {
     var top: i64 = 0;
     var height = es.ph;
     var shifted = false;
+    var repair_top: i64 = -1;
     if strip_done { }
     else if jpeg { jpeg_encode(es, param_num(es, p, "quality", 80.0) as! i64); }
     else if webp {
@@ -11448,14 +11490,18 @@ recursive fn cdp_screenshot(es: Es&, id: i64, p: Val, caret: Val) {
         var first: i64 = -1;
         var last: i64 = 0;
         if region && retain && (dy != 0 || rebuild) {
-            let same, lo, hi = scene_scroll_rows(es, dy, rebuild);
+            let eligible, lo, hi = scene_scroll_rows(es, dy, rebuild, param_true(es, p, "sceneRepair"));
             first = lo;
             last = hi;
-            shifted = same && scene_encode_strip(es, dy);
+            shifted = eligible && scene_encode_strip(es, dy, first, last);
         }
         if shifted {
             top = if dy > 0 { es.ph - dy } else { 0 };
             height = max(dy, -dy);
+            if last > 0 {
+                repair_top = first;
+                height += last - first;
+            }
         } else {
             if es.band_ready && es.fa.len == 0 && png_band_size(es.pw, es.ph) {
                 es.scene_capture = -1;
@@ -11469,14 +11515,14 @@ recursive fn cdp_screenshot(es: Es&, id: i64, p: Val, caret: Val) {
                 let t, h1 = scene_band_range(es, first, last);
                 top = t;
                 height = h1;
-                if ink && !rebuild && height > 0 && scene_ink_patch(es, top, height) {
+                if ink && height > 0 && scene_ink_patch(es, top, height, first, last) {
                     width = es.scene_ink.end - es.scene_ink.x;
                     top = es.scene_ink.y;
                     height = es.scene_ink.bottom - top;
                 }
             }
             if retain && (!region || (dy == 0 && !rebuild)) && height > 0 {
-                let _same, _lo, _hi = scene_scroll_rows(es, 0, false);
+                let _same, _lo, _hi = scene_scroll_rows(es, 0, false, false);
             }
         }
         if cacheable { es.scene_capture = ticket; }
@@ -11540,6 +11586,7 @@ recursive fn cdp_screenshot(es: Es&, id: i64, p: Val, caret: Val) {
                 out(es, ",\"sceneWidth\":"); out_int(es, width);
             }
             if shifted { out(es, ",\"sceneShifted\":true"); }
+            if repair_top >= 0 { out(es, ",\"sceneRepairTop\":"); out_int(es, repair_top); }
         }
         out(es, ",\"size\":\""); out_int(es, es.pw); out(es, "x"); out_int(es, es.ph);
         out(es, "\"}\n");

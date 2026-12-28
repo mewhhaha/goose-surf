@@ -5620,7 +5620,7 @@ stale acknowledgments, loss of a base frame, navigation and detach.
 
 Clients can get the [Goose player](src/scene_host.goose) through
 `Kitesurf.getSceneHostManifest` and `Kitesurf.readSceneHost`.
-The build compiles it directly to WebAssembly. The 67,349-byte module
+The build compiles it directly to WebAssembly. The 39,677-byte module
 has no runtime imports. It decodes the image batches Goose emits, keeps
 one image and one retained frame, and returns PNG, premultiplied RGBA or
 a terminal preview using colored half blocks. The test fetches the player
@@ -5633,8 +5633,11 @@ Moving a 48 × 26 box on an 800 × 520 page reduced the image batch from
 decoded the patch and the replacement full scene to the same RGB pixels as
 a fresh screenshot. The wire version is 18. The recorder sends the
 composited pixels in a single image fill. See [vertical scroll strips](docs/scene-strips.md)
-for the opt-in stream extension and recovery checks. Vector paths,
-separate glyph runs and terminal-specific layout remain unsupported.
+for opt-in shifts and recovery checks. A client that also negotiates
+`scrollRepairs: 1` can replace up to 128 changed rows inside the shifted
+area in the same frame. This covers small fixed and sticky headers.
+The manifest advertises `representations: ["image"]`. Requests for
+vector paths, separate glyph runs or terminal layout fall back to images.
 
 When a label changes length, the painter now compares the unchanged
 glyphs at both ends of the paint list. The [nine-run comparison](docs/scene-capture.json)
