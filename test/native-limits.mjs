@@ -9,9 +9,10 @@ import { join } from 'node:path';
 const deps = process.env.KITESURF_TEST_DEPS ?? join(process.env.HOME, '.cache/kitesurf-goose-deps');
 const { chromium } = createRequire(deps + '/')('playwright-core');
 
-// Hold six response bodies open. Cancel a queued request, then release a
+// Fill every HTTP/1 slot for the origin. Cancel a queued request, then release a
 // slot by aborting an active read. Only the surviving request should arrive.
 async function checkConnections(page) {
+  const perOrigin = 24; // PER_ORIGIN in src/native/http1.c
   const seen = [];
   const server = createServer((req, res) => {
     seen.push(req.url);
@@ -24,23 +25,23 @@ async function checkConnections(page) {
   const deadline = setTimeout(() => server.closeAllConnections(), 10000);
   try {
     await page.goto('http://127.0.0.1:' + server.address().port + '/');
-    await page.evaluate(async () => {
-      window.controllers = Array.from({length:7}, () => new AbortController());
-      await Promise.all(controllers.slice(0, 6).map(async ({signal}, i) => {
+    await page.evaluate(async limit => {
+      window.controllers = Array.from({length:limit + 1}, () => new AbortController());
+      await Promise.all(controllers.slice(0, limit).map(async ({signal}, i) => {
         const reader = (await fetch('/hold' + i, {signal})).body.getReader();
         await reader.read();
         reader.read().catch(() => {});
       }));
-    });
+    }, perOrigin);
     const queued = page.waitForRequest('**/next', {timeout:5000});
     await page.evaluate(() => {
-      window.cancelled = fetch('/cancel', {signal:controllers[6].signal}).catch(e => e.name);
+      window.cancelled = fetch('/cancel', {signal:controllers.at(-1).signal}).catch(e => e.name);
       window.nextBody = fetch('/next').then(r => r.text());
     });
     await queued;
-    assert.equal(await page.evaluate(() => { controllers[6].abort(); return cancelled; }), 'AbortError');
+    assert.equal(await page.evaluate(() => { controllers.at(-1).abort(); return cancelled; }), 'AbortError');
     assert.equal(await page.evaluate(() => { controllers[0].abort(); return nextBody; }), 'start-end');
-    assert.equal(seen.filter(path => path.startsWith('/hold')).length, 6);
+    assert.equal(seen.filter(path => path.startsWith('/hold')).length, perOrigin);
     assert.deepEqual(seen.filter(path => !path.startsWith('/hold')), ['/', '/next']);
     await page.evaluate(() => controllers.forEach(c => c.abort()));
     console.log('Queued and active HTTP cancellations released connection slots');
