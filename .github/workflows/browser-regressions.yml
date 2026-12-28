@@ -1846,6 +1846,12 @@ jobs:
           CHROMIUM= timeout 80s node test/video-playback.mjs --webm --node
           timeout 100s node test/video-playback.mjs --webm
           timeout 100s node test/video-codecs.mjs
+      - &huge_replies
+        name: Check that a page's largest messages end only that page
+        if: ${{ !cancelled() && steps.shell_setup.outcome == 'success' }}
+        run: |
+          timeout 240s node test/huge-replies.mjs
+          KS_HOST=out/ks-serve timeout 240s node test/huge-replies.mjs
       - &webgl
         name: Compare WebGL interfaces and software scenes with and without Mesa
         if: ${{ !cancelled() && steps.wpt_deps.outcome == 'success' && steps.shell_setup.outcome == 'success' }}
@@ -1935,12 +1941,6 @@ jobs:
           timeout 60s node test/containment.mjs
           KS_HOST=out/ks-serve timeout 60s node test/containment.mjs
           timeout 150s node test/playwright-refusal.mjs
-      - &huge_replies
-        name: Check that a page's largest messages end only that page
-        if: ${{ !cancelled() && steps.shell_setup.outcome == 'success' }}
-        run: |
-          timeout 240s node test/huge-replies.mjs
-          KS_HOST=out/ks-serve timeout 240s node test/huge-replies.mjs
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
@@ -2151,6 +2151,7 @@ jobs:
       - *listboxes
       - *modules
       - *media
+      - *huge_replies
       - *webgl
       - *report_attempt
       - *send_report
@@ -2187,7 +2188,6 @@ jobs:
       - *playwright_source
       - *playwright_fill
       - *playwright_frames
-      - *huge_replies
       - *report_attempt
       - *send_report
 
