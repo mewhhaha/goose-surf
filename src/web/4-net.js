@@ -1216,7 +1216,9 @@ tag(XMLHttpRequestEventTarget, 'XMLHttpRequestEventTarget');
 class XMLHttpRequestUpload extends XMLHttpRequestEventTarget { constructor() { illegal(); } }
 tag(XMLHttpRequestUpload, 'XMLHttpRequestUpload');
 const XR = $.symbol('xhr');
-const noResponse = s => Object.assign(s, { status: 0, statusText: '', url: '', headers: [], body: '', failed: true, cache: undefined });
+const noResponse = s => Object.assign(s, { status: 0, statusText: '', url: '', headers: [], body: '', pieces: [], failed: true, cache: undefined });
+// Pieces of a body wait in a list until something reads it.
+const xhrBody = s => { if (s.pieces.length) { s.body += s.pieces.join(''); s.pieces = []; } return s.body; };
 const xhrProgress = (t, type, loaded, total) => fire(t, new ProgressEvent(type, { lengthComputable: total !== 0, loaded, total }));
 const xhrState = (x, n) => { x[XR].state = n; fireSimple(x, 'readystatechange'); };
 // The request ended without a response.
@@ -1240,20 +1242,20 @@ const xhrCharset = (s, m) => {
 const xhrText = s => {
   const m = xhrMime(s);
   let name = xhrCharset(s, m);
-  const mark = markOf(s.body);
-  if (mark) return decodeAll(s.body.slice(mark[1]), mark[0]);
-  if (!name && s.type === '' && /^(text|application)\/xml$|\+xml$/.test(m.essence)) { const d = /^<\?xml\s[^>]*?encoding\s*=\s*["']([^"']+)/.exec(s.body); if (d) name = encodingNamed(d[1]); }
-  return decodeAll(s.body, name || 'UTF-8');
+  const body = xhrBody(s), mark = markOf(body);
+  if (mark) return decodeAll(body.slice(mark[1]), mark[0]);
+  if (!name && s.type === '' && /^(text|application)\/xml$|\+xml$/.test(m.essence)) { const d = /^<\?xml\s[^>]*?encoding\s*=\s*["']([^"']+)/.exec(body); if (d) name = encodingNamed(d[1]); }
+  return decodeAll(body, name || 'UTF-8');
 };
 const xhrDocument = s => {
   if (s.doc !== undefined) return s.doc;
   s.doc = null;
   const m = xhrMime(s), xml = /^(text|application)\/xml$|\+xml$/.test(m.essence);
   if (s.failed || !G.document || (!xml && m.essence !== 'text/html') || (s.type === '' && m.essence === 'text/html') ||
-      s.method === 'HEAD' || [204, 205, 304].includes(s.status) || (xml && s.body === '')) return null;
+      s.method === 'HEAD' || [204, 205, 304].includes(s.status) || (xml && xhrBody(s) === '')) return null;
   let name = xhrCharset(s, m);
-  const mark = markOf(s.body);
-  let body = s.body;
+  let body = xhrBody(s);
+  const mark = markOf(body);
   if (mark) { name = mark[0]; body = body.slice(mark[1]); }
   if (!name && xml) { const d = /^<\?xml\s[^>]*?encoding\s*=\s*["']([^"']+)/.exec(body); if (d) name = encodingNamed(d[1]); }
   else if (!name) name = K.ask('declared', { text: body.slice(0, 65536) });
@@ -1380,7 +1382,7 @@ class XMLHttpRequest extends XMLHttpRequestEventTarget {
     const finish = () => {
       clearTimeout(s.timer);
       s.sending = false;
-      const n = s.body.length, t = total();
+      const n = loaded, t = total();
       s.state = 4;
       s.request = null;
       if (n === 0 || shown !== n) xhrProgress(x, 'progress', n, t);
@@ -1388,16 +1390,17 @@ class XMLHttpRequest extends XMLHttpRequestEventTarget {
       if (s.state === 4) xhrProgress(x, 'load', n, t);
       if (s.state === 4) xhrProgress(x, 'loadend', n, t);
     };
-    let told = 0, shown = 0;
+    let told = 0, shown = 0, loaded = 0;
     s.id = loadURL({ ...ask, blob:s.blob, stream: true }, r => {
       if (s.request !== request) return;
       if (r.error) { s.request = null; xhrFailed(x, r.stopped ? 'abort' : 'error', []); return; }
       if (r.chunk !== undefined) {
-        s.body += r.chunk;
+        s.pieces.push(r.chunk);
+        loaded += r.chunk.length;
         s.cache = undefined;
         if (s.state === 2) s.state = 3;
         fireSimple(x, 'readystatechange');
-        if (s.request === request && Date.now() - told >= 50) { told = Date.now(); shown = s.body.length; xhrProgress(x, 'progress', shown, total()); }
+        if (s.request === request && Date.now() - told >= 50) { told = Date.now(); shown = loaded; xhrProgress(x, 'progress', shown, total()); }
         return;
       }
       if (r.end) { finish(); return; }
@@ -1406,7 +1409,7 @@ class XMLHttpRequest extends XMLHttpRequestEventTarget {
       head(r);
       xhrState(x, 2);
       if (s.request !== request || s.state !== 2 || r.more !== undefined) return;
-      if (r.body && s.method !== 'HEAD') { s.body = r.body; xhrState(x, 3); if (s.request !== request || s.state !== 3) return; }
+      if (r.body && s.method !== 'HEAD') { s.body = r.body; loaded = r.body.length; xhrState(x, 3); if (s.request !== request || s.state !== 3) return; }
       finish();
     });
   }
@@ -1448,9 +1451,9 @@ class XMLHttpRequest extends XMLHttpRequestEventTarget {
     if (s.state !== 4 || s.failed) return null;
     if (s.type === 'document') return xhrDocument(s);
     if (s.cache !== undefined) return s.cache;
-    if (s.type === 'arraybuffer') return s.cache = unpack(s.body).buffer;
-    if (s.type === 'blob') return s.cache = makeBlob(s.body, mimeText(xhrMime(s)));
-    try { s.cache = JSON.parse(unbom(s.body)); } catch { s.cache = null; }
+    if (s.type === 'arraybuffer') return s.cache = unpack(xhrBody(s)).buffer;
+    if (s.type === 'blob') return s.cache = makeBlob(xhrBody(s), mimeText(xhrMime(s)));
+    try { s.cache = JSON.parse(unbom(xhrBody(s))); } catch { s.cache = null; }
     return s.cache;
   }
   get responseText() { const s = this[XR]; if (s.type !== '' && s.type !== 'text') fail('InvalidStateError', "Failed to read the 'responseText' property from 'XMLHttpRequest': The value is only accessible if the object's 'responseType' is '' or 'text'."); return s.state !== 3 && s.state !== 4 ? '' : (s.cache ??= xhrText(s)); }
