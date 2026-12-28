@@ -477,7 +477,7 @@ async function escapedIdentifiers(page) {
 async function identifierLists(page) {
   const cases = [
     ['\u1680tea','tea\ufeff'], ['tea\u1680','\ufefftea'],
-    ['a\\,b','c'], ['a\\(b','c'], ['a\\ ','b'],
+    ['a\\,b','c'], ['a\\(b','c'], ['a\\ ','b'], ['b','a\\ '],
   ];
   const result = await page.evaluate(cases => {
     const sheet = document.head.appendChild(document.createElement('style'));
@@ -487,6 +487,8 @@ async function identifierLists(page) {
     const name = '--names', p = 'animation-name';
     CSS.registerProperty({name, syntax:'<custom-ident>#', inherits:false, initialValue:cases[0].join(', ')});
     const initial = computed.getAll(name).map(String);
+    CSS.registerProperty({name:'--trailing', syntax:'<custom-ident>#', inherits:false, initialValue:'b, a\\   '});
+    const trailing = computed.getAll('--trailing').map(String);
     const rows = cases.map(parts => {
       const text = parts.join(', ');
       map.set(p,text);
@@ -496,9 +498,10 @@ async function identifierLists(page) {
     });
     map.set(p,'first');
     map.append(p,'\u1680initial');
-    return {initial,rows,word:String(computed.get('--word')),appended:map.getAll(p).map(String),single:String(CSSStyleValue.parse(name,'\u1680'))};
+    return {initial,trailing,rows,word:String(computed.get('--word')),appended:map.getAll(p).map(String),single:String(CSSStyleValue.parse(name,'\u1680'))};
   },cases);
   assert.deepEqual(result.initial,cases[0]);
+  assert.deepEqual(result.trailing,['b','a\\ ']);
   assert.equal(result.word,'\u1680tea\ufeff');
   assert.deepEqual(result.appended,['first','\u1680initial']);
   assert.equal(result.single,'\u1680');

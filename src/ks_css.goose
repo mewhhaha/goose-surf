@@ -1421,9 +1421,8 @@ fn css_tokens_ok(es: const Es&, lo: i64, hi: i64) -> bool {
 fn css_decl(es: Es&, said: i64, lo0: i64, hi0: i64, imp: bool) {
     let name = dict_or(es.css_same, said, said);
     var lo = lo0;
-    var hi = hi0;
+    var hi = css_value_end(es, lo, hi0);
     while lo < hi && is_css_space(es.units[lo] as i64) { lo += 1; }
-    while hi > lo && is_css_space(es.units[hi - 1] as i64) { hi -= 1; }
     let nm = es.strs[name];
     // Documents share what was parsed, so these count for all of them.
     if (nm.len >= 22 && str_starts_ascii(es, name, "contain-intrinsic-")) ||
@@ -5986,10 +5985,18 @@ fn syntax_ident(es: Es&, s: i64) -> i64 {
     let w = sp_ident(es, sp, false);
     return if w >= 0 && sp.pos == sp.end { w } else { s };
 }
+// An odd run of backslashes escapes the first space after it.
+fn css_value_end(es: const Es&, lo: i64, hi: i64) -> i64 {
+    let end = css_tail(es, lo, hi);
+    if end == hi { return end; }
+    var i = end;
+    while i > lo && es.units[i - 1] == '\\' { i -= 1; }
+    return end + (end - i) % 2;
+}
 // JavaScript trim also removes valid identifier characters such as U+1680.
 fn css_trim_value(es: Es&, text: i64) -> i64 {
     let s = es.strs[text];
-    let end = css_tail(es, s.start, s.start + s.len);
+    let end = css_value_end(es, s.start, s.start + s.len);
     var start = s.start;
     while start < end && is_css_space(es.units[start] as i64) { start += 1; }
     return str_slice(es, text, start - s.start, end - s.start);
