@@ -1004,6 +1004,59 @@ recursive fn svg_shape(es: Es&, n: i64, st: i64, depth: i64) {
     es.cv_num.resize(from);
     svg_outlined(es, n, st, depth);
 }
+// One rectangle of an outline, as it is on the canvas.
+fn svg_turned_box(es: Es&, x0: f64, y0: f64, x1: f64, y1: f64) {
+    let m = es.pm;
+    let x: f64[5] = [x0, x1, x1, x0, x0];
+    let y: f64[5] = [y0, y0, y1, y1, y0];
+    for i in 4 {
+        cv_seg(es, m[0] * x[i] + m[2] * y[i] + m[4], m[1] * x[i] + m[3] * y[i] + m[5],
+            m[0] * x[i + 1] + m[2] * y[i + 1] + m[4], m[1] * x[i + 1] + m[3] * y[i + 1] + m[5]);
+    }
+}
+fn svg_turned_ring(es: Es&, r: Rect, w: f64) {
+    let x1 = r.x + r.w; let y1 = r.y + r.h;
+    svg_turned_box(es, r.x, r.y, x1, r.y + w);
+    svg_turned_box(es, r.x, y1 - w, x1, y1);
+    svg_turned_box(es, r.x, r.y, r.x + w, y1);
+    svg_turned_box(es, x1 - w, r.y, x1, y1);
+}
+// The outline around r where the drawing is turned, mirrored or stretched.
+fn svg_turned_outline(es: Es&, st: i64, r: Rect) {
+    var w = s_px(es, st, X_OUTLINE_WIDTH);
+    if w <= 0.0 { return; }
+    w = max(1.0, floor(w));
+    let kind = s_kw(es, st, X_OUTLINE_STYLE);
+    let off = s_px(es, st, X_OUTLINE_OFFSET);
+    // Pulled in, it is at least as wide and as tall as its two sides.
+    let dx = max(off, -r.w / 2.0) + w; let dy = max(off, -r.h / 2.0) + w;
+    let o = Rect { x: r.x - dx, y: r.y - dy, w: r.w + dx * 2.0, h: r.h + dy * 2.0 };
+    es.segs.clear();
+    if kind == W_DOUBLE && w >= 3.0 {
+        let thin = r0(w / 3.0);
+        svg_turned_ring(es, o, thin);
+        let by = w - thin;
+        svg_turned_ring(es, Rect { x: o.x + by, y: o.y + by, w: o.w - by * 2.0, h: o.h - by * 2.0 }, thin);
+    } else if kind == W_DASHED || kind == W_DOTTED {
+        for across in 2 {
+            let len = if across == 0 { o.w } else { o.h };
+            let on, gap = dash_of(kind, w, len, false);
+            var p = 0.0;
+            while p < len - 0.01 && es.segs.len < 200000 {
+                let e = min(p + on, len);
+                if across == 0 {
+                    svg_turned_box(es, o.x + p, o.y, o.x + e, o.y + w);
+                    svg_turned_box(es, o.x + p, o.y + o.h - w, o.x + e, o.y + o.h);
+                } else {
+                    svg_turned_box(es, o.x, o.y + p, o.x + w, o.y + e);
+                    svg_turned_box(es, o.x + o.w - w, o.y + p, o.x + o.w, o.y + e);
+                }
+                p += max(on + gap, 0.5);
+            }
+        }
+    } else { svg_turned_ring(es, o, w); }
+    segs_fill(es, false, Paint { k: 1, c: s_color(es, st, X_OUTLINE_COLOR) }, 1.0);
+}
 // The CSS outline of something drawn goes around all that it draws.
 fn svg_outlined(es: Es&, n: i64, st: i64, depth: i64) {
     if s_kw(es, st, X_OUTLINE_STYLE) == W_NONE { return; }
@@ -1011,7 +1064,9 @@ fn svg_outlined(es: Es&, n: i64, st: i64, depth: i64) {
     let r = svg_bbox_with_stroke(es, n, depth, true);
     es.pm = m;
     if r.w <= 0.0 && r.h <= 0.0 { return; }
-    let k = es.p_s; es.p_s = sqrt(abs_f(m[0] * m[3] - m[1] * m[2]));
+    let even = m[1] == 0.0 && m[2] == 0.0 && m[0] == m[3] && m[0] > 0.0;
+    if !even { svg_turned_outline(es, st, r); return; }
+    let k = es.p_s; es.p_s = m[0];
     let around = Shape { x0: m[0] * r.x + m[4], y0: m[3] * r.y + m[5], x1: m[0] * (r.x + r.w) + m[4], y1: m[3] * (r.y + r.h) + m[5] };
     draw_outline(es, st, around);
     es.p_s = k;

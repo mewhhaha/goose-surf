@@ -1715,7 +1715,7 @@ const loadImage = (url, cb, options, by, initiator = 'css') => {
       const clean = u => u.startsWith('data:') || new URL(u).origin === K.originHere();
       const opaque = options?.mode !== 'cors' && (r.crossed || !clean(url) || !clean(r.url || url));
       const image = r.image || moves($.decodeImage(r.body || '', -1, false, opaque), r.body, false);
-      r = load.result = { opaque, status: r.status, mime:r.mime || (!image && mimeOf({list:lowerHeaders(r.headers || [])})?.essence), width: r.width, height: r.height, image, body: image ? '' : r.body };
+      r = load.result = { opaque, url: r.url, status: r.status, mime:r.mime || (!image && mimeOf({list:lowerHeaders(r.headers || [])})?.essence), width: r.width, height: r.height, image, body: image ? '' : r.body };
       if (current && K.cacheDisabled) imageLoads.delete(key);
       else if (current) accountImage(url, key, load);
     }
