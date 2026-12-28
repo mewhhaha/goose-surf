@@ -55,6 +55,7 @@ import * as drawnElementsContracts from './drawn-elements-contracts.mjs';
 import * as svgContracts from './svg-contracts.mjs';
 import * as documentsContracts from './documents-contracts.mjs';
 import * as embeddedContracts from './embedded-contracts.mjs';
+import * as editingContracts from './editing-contracts.mjs';
 import { displayModes, displayReferences } from './display-modes.mjs';
 import { sceneStream } from './scene-stream.mjs';
 import { nestedActivation, nestedEventGlobals, eventTimeAndHandlers, shadowEventActivation } from './event-globals.mjs';
@@ -1824,6 +1825,97 @@ T.snapGestures = async ({page}) => {
   assert.deepEqual(await rest(), [450, 'changing d null,change d null'], 'page key');
   await page.keyboard.press('End');
   assert.deepEqual((await rest())[0], 1000, 'end key');
+};
+
+// Outlines that come and go on a page that is already drawn are painted.
+T.lateOutlines = async ({page}) => {
+  await page.setContent(`<!DOCTYPE html><style>body{margin:10px}*{outline:none;caret-color:transparent}
+    .item:focus{outline:2px solid red}.wide{outline:0 solid red}.wide:focus{outline-width:3px}.item::before,.marked::before{content:"b"}
+    #under:focus-within .marked::before{outline:2px solid blue}.item:hover{outline:2px dashed green}</style>
+    <div class="item" tabindex="0">block</div><p>text <a class="item" href="#z">inline</a> text</p><button class="item">button</button>
+    <input class="item"><div class="wide" tabindex="0">wide</div><div id="under"><i tabindex="0" id="in">in</i><b class="marked">marked</b></div>`);
+  const plain = await page.screenshot();
+  const fresh = async () => {
+    await page.evaluate(() => { for (const x of [' ', '']) { document.head.append(Object.assign(document.createElement('style'), {id: 'again', textContent: 'none{color:red}' + x})); document.body.offsetWidth; document.getElementById('again').remove(); } });
+    return page.screenshot();
+  };
+  for (const place of ['div.item', 'a', 'button', 'input', '.wide', '#in']) {
+    await page.focus(place);
+    const shown = await page.screenshot();
+    assert(!shown.equals(plain), place + ' shows an outline');
+    assert(shown.equals(await fresh()), place + ' is as when drawn anew');
+    await page.evaluate(() => document.activeElement.blur());
+    assert((await page.screenshot()).equals(plain), place + ' is as before');
+  }
+  for (const place of ['div.item', 'a', 'button']) {
+    await page.hover(place);
+    const shown = await page.screenshot();
+    assert(!shown.equals(plain) && shown.equals(await fresh()), 'the mouse on ' + place);
+    await page.mouse.move(700, 500);
+    assert((await page.screenshot()).equals(plain), 'the mouse gone from ' + place);
+  }
+};
+
+// What an open select offers takes its style from the picker, not from the
+// select, whose own children would all be blocks.
+T.openedPickerText = async ({page}) => {
+  await page.setContent(`<!DOCTYPE html><style>select,::picker(select){appearance:base-select}</style>
+    <select><span>Hello</span><button>Hello <selectedcontent></selectedcontent></button><option>one</option><option>two</option></select>`);
+  await page.mouse.click(30, 20);
+  assert.deepEqual(await page.evaluate(() => {
+    const text = document.querySelector('span'), button = document.querySelector('button');
+    return [getComputedStyle(text).display, button.getBoundingClientRect().left >= text.getBoundingClientRect().right];
+  }), ['inline', true]);
+};
+
+// A function that a page calls often is compiled. It still tells an argument
+// that is undefined from one that is missing.
+T.undefinedArguments = async ({page}) => {
+  await page.setContent('<!DOCTYPE html><body style="color:red">');
+  assert.deepEqual(await page.evaluate(() => {
+    const d = document.body, s = getComputedStyle(d), wrong = [];
+    const calls = {
+      computed: [() => s.getPropertyValue(undefined), () => s.getPropertyValue()],
+      inline: [() => d.style.getPropertyValue(undefined), () => d.style.getPropertyValue()],
+      getAttribute: [() => d.getAttribute(undefined), () => d.getAttribute()],
+      hasAttribute: [() => d.hasAttribute(undefined), () => d.hasAttribute()],
+      removeAttribute: [() => d.removeAttribute(undefined), () => d.removeAttribute()],
+      contains: [() => d.contains(undefined), () => d.contains()],
+      closest: [() => d.closest(undefined), () => d.closest()],
+      matches: [() => d.matches(undefined), () => d.matches()],
+      isSameNode: [() => d.isSameNode(undefined), () => d.isSameNode()],
+    };
+    const throws = f => { try { f(); return false; } catch (e) { return e instanceof TypeError; } };
+    for (const name in calls) for (let i = 0; i < 300; i++) {
+      if (throws(calls[name][0]) || !throws(calls[name][1])) { wrong.push(`${name}, call ${i}`); break; }
+    }
+    return wrong;
+  }), []);
+};
+
+// Focus alone, with no rule for it: what has it anchors the scroll position,
+// and an editor shows its text to the end.
+T.focusWithoutRules = async ({page}) => {
+  await page.setContent(`<!DOCTYPE html><style>body{height:4000px;margin:0}div{height:100px}</style>
+    <div></div><div></div><div></div><div></div><div id="growing"></div><div></div><div id="focused" contenteditable style="height:10px"></div>`);
+  assert.deepEqual(await page.evaluate(async () => {
+    const focused = document.getElementById('focused'), frame = () => new Promise(requestAnimationFrame);
+    document.scrollingElement.scrollTop = 150;
+    await frame(); await frame();
+    focused.focus();
+    const before = focused.getBoundingClientRect().top;
+    document.getElementById('growing').style.height = '3000px';
+    await frame(); await frame();
+    return [focused.getBoundingClientRect().top - before, document.scrollingElement.scrollTop];
+  }), [0, 3050]);
+  await page.setContent(`<!DOCTYPE html><style>#e{font:20px/1 monospace;width:100px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;outline:none;caret-color:transparent}</style>
+    <div id="e" contenteditable>This is a very long text</div>`);
+  const cut = await page.screenshot();
+  await page.focus('#e');
+  await page.evaluate(() => getSelection().collapse(document.getElementById('e').firstChild, 3));
+  assert(!(await page.screenshot()).equals(cut), 'the editor with the caret has no ellipsis');
+  await page.evaluate(() => document.activeElement.blur());
+  assert((await page.screenshot()).equals(cut), 'the ellipsis is back');
 };
 
 // What gets the focus, or is asked for, comes into view.
@@ -11328,7 +11420,7 @@ T.offscreenRelevance = async ({page}) => {
 };
 
 // A second test of the same name would take the place of the first.
-for (const more of [textContracts, pseudoContracts, formsContracts, boxesContracts, tablesContracts, columnsContracts, glyphsContracts, motionContracts, inlineContracts, mediaContracts, navigationContracts, loadingContracts, policyContracts, styleContracts, timingContracts, canvasContracts, drawnElementsContracts, documentsContracts, svgContracts, embeddedContracts])
+for (const more of [textContracts, pseudoContracts, formsContracts, boxesContracts, tablesContracts, columnsContracts, glyphsContracts, motionContracts, inlineContracts, mediaContracts, navigationContracts, loadingContracts, policyContracts, styleContracts, timingContracts, canvasContracts, drawnElementsContracts, documentsContracts, svgContracts, embeddedContracts, editingContracts])
   for (const name of Object.keys(more)) { assert.ok(!(name in T), `two tests are called ${name}`); T[name] = fixture => more[name](fixture, base); }
 T.scrollSnap = async ({page}) => {
   await page.setContent(`<style>

@@ -1261,9 +1261,12 @@ const selAnchor = s => { const { c, back } = s[SEL]; return back ? [c.ec, c.eo] 
 const UNSEEN = ['script', 'style', 'head', 'template', 'title', 'textarea', 'select', 'option'];
 // Caret movement and editing commands must agree on which subtrees
 // have editable contents. An object can switch to its fallback children.
-const isAtomicEditChild = n => {
+const isAtomicEditChild = (n, reading = false) => {
   if (!n || $.kind(n) !== 1) return false;
-  if (lc($.attr(n, 'contenteditable') || '') === 'false') return true;
+  // A caret moves past what it can't edit, and one in plain
+  // content past what can be edited.
+  const editing = $.attr(n, 'contenteditable');
+  if (editing !== null && (lc(editing) === 'false') !== reading) return true;
   switch ($.name(n)) {
     case 'object': return !!($.state(n) & OBJECT_ACTIVE);
     case 'audio': return $.attr(n, 'controls') !== null;
@@ -1284,7 +1287,7 @@ const textRun = (root = document, visible = false, editing = false) => {
     if (k === 3 && visible && $.style($.parent(n), 'visibility') !== 'visible') return;
     if (k === 3) { starts.set(n, text.length); list.push({ n, at: text.length, len: $.data(n).length, text: true }); text += $.data(n); return; }
     if (k !== 1) return;
-    const atom = editing && isAtomicEditChild(n);
+    const atom = editing && isAtomicEditChild(n, editing === 'reading');
     if (!atom && UNSEEN.includes($.name(n))) return;
     const d = $.style(n, 'display');
     if (d === 'none' || visible && $.style(n, 'content-visibility') === 'hidden' && !(visible === 'found' && isUntilFound(n))) return;
@@ -1298,11 +1301,15 @@ const textRun = (root = document, visible = false, editing = false) => {
     const line = !/^(inline|ruby|contents|none)/.test(d);
     if (line) breaks.add(text.length);
     const from = text.length;
+    // A caret stops on both sides of a table and of a rule.
+    const beside = editing && (d === 'table' || $.name(n) === 'hr');
+    if (beside) list.push({ n, at: from, len: 0, text: false, side: 0 });
     // Do not join the words on either side of replaced content, and
     // never expose a descendant of a nested shadow tree as an endpoint.
     if ($.shadow(n, false) || /^(audio|video|img|canvas|iframe|input)$/.test($.name(n))) breaks.add(from);
     else for (let c = $.first(n); c; c = $.next(c)) visit(c);
     if (line) breaks.add(text.length);
+    if (beside) list.push({ n, at: text.length, len: 0, text: false, side: 1 });
     extents.set(n, [from, text.length]);
   };
   if ($.kind(root) === 9) {
@@ -1507,16 +1514,22 @@ const skipCollapsed = (run, p, step) => {
   while (!run.breaks.has(p) && collapses(p - 1) && collapses(p)) p += step;
   return p;
 };
-const editBoundary = (e, end) => e.text ? [e.n, end ? e.len : 0] :
+const collapsing = n => /^(normal|nowrap)$/.test($.style($.parent(n), 'white-space'));
+const editBoundary = (e, end) => e.side !== undefined ? [$.parent(e.n), indexOf(e.n) + e.side] : e.text ? [e.n, end ? e.len : 0] :
   [$.parent(e.n), indexOf(e.n) + (end && !($.kind(e.n) === 1 && $.name(e.n) === 'br') ? 1 : 0)];
 // Cross block edges separately from stepping over a character. A
 // non-editable subtree occupies one position in the editing host.
-const editStep = (run, n, offset, p, forward) => {
+const editStep = (run, n, offset, p, forward, move) => {
   if ($.kind(n) === 3 && (forward ? offset < $.data(n).length : offset > 0) && !caretIndent(n)) return;
   for (let i = 0; i < run.list.length; i++) {
     const e = run.list[forward ? i : run.list.length - 1 - i];
     const edge = forward ? e.at : e.at + e.len;
     if (forward ? edge < p : edge > p) continue;
+    if (e.side !== undefined) {
+      const dest = editBoundary(e, false);
+      if (cmpPoint(n, offset, dest[0], dest[1]) === (forward ? -1 : 1)) return dest;
+      continue;
+    }
     if (e.n === n || (e.text && caretIndent(e.n))) continue;
     // Cross a hard break in one step. Use a text endpoint on the other
     // side if present, retaining a DOM boundary for empty lines.
@@ -1524,7 +1537,17 @@ const editStep = (run, n, offset, p, forward) => {
       const next = run.list[forward ? i + 1 : run.list.length - 2 - i];
       if (next?.text && !caretIndent(next.n)) return editBoundary(next, !forward);
     }
-    const dest = editBoundary(e, !forward);
+    let dest = editBoundary(e, !forward);
+    if (move && e.text && run.breaks.has(edge) && collapsing(e.n)) {
+      // A line has no place for the caret before its first word or after
+      // its last one, only for the blanks that show.
+      const blank = (forward ? /^[\t\n\f\r ]+/ : /[\t\n\f\r ]+$/).exec($.data(e.n));
+      if (blank && blank[0].length < e.len) dest = [e.n, forward ? blank[0].length : e.len - blank[0].length];
+    } else if (forward && edge === p && !e.text && !e.atom && $.next(e.n)) {
+      // Before a break the caret is still at the end of the line it ends.
+      const here = caretPlace(n, offset), line = $.rects(e.n)[0];
+      if (here && line && Math.abs(here[1] - line[1]) < 1) dest = [$.parent(e.n), indexOf(e.n) + 1];
+    }
     if ((edge !== p || run.breaks.has(p)) && (dest[0] !== n || dest[1] !== offset)) return dest;
     if (e.atom) {
       const after = forward ? $.next(e.n) : $.prev(e.n);
@@ -1650,7 +1673,8 @@ class Selection {
     const fn = this.focusNode, fo = this.focusOffset;
     const rtl = directionAt(fn) === 'rtl', forward = direction === 'forward' || direction === (rtl ? 'left' : 'right');
     const host = K.richHost(fn);
-    const run = textRun(host || $.root(fn), true, !!host);
+    const steps = host ? true : by === 'character' && 'reading';
+    const run = textRun(host || $.root(fn), true, steps);
     let p = runPlace(run, fn, fo), point = null, inlinePosition = null;
     if (p < 0) return;
     if (alter === 'move' && !now.collapsed && by === 'character') { point = forward ? [now.endContainer, now.endOffset] : [now.startContainer, now.startOffset]; }
@@ -1673,11 +1697,13 @@ class Selection {
       if (!point) p = forward ? run.text.length : 0;
     } else if (by === 'documentboundary') p = forward ? run.text.length : 0;
     else if (by === 'character') {
-      if (host) point = editStep(run, fn, fo, p, forward);
+      point = editStep(run, fn, fo, p, forward, alter === 'move');
       if (!point) {
-        if (host && forward) p = skipCollapsed(run, p, 1);
+        if (forward) p = skipCollapsed(run, p, 1);
+        const from = p;
         p = characterEdge(run.text, p, forward);
-        if (host && !forward) p = skipCollapsed(run, p, -1);
+        if (!forward) p = skipCollapsed(run, p, -1);
+        if (p === from && $.kind(fn) === 1) point = [fn, fo];
       }
     }
     else if (by === 'word') p = runWord(run, p, forward);

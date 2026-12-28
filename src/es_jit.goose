@@ -338,7 +338,7 @@ fn jit_sync_arenas(es: Es&, world: i64, lens: i64[:], init_mask: i64 = 0) {
         return;
     }
     es_jit_set_arenas_b(es.code[..], es.wide_code[..], es.wide_base[..], es.consts[..], es.tmpls[..], es.reductions[..]);
-    var meta: i64[122] = [0; 122];
+    var meta: i64[123] = [0; 123];
     meta[0] = es.proto_ver;
     meta[1] = world;
     meta[2] = realm_global(es, world);
@@ -502,6 +502,7 @@ fn jit_sync_arenas(es: Es&, world: i64, lens: i64[:], init_mask: i64 = 0) {
     meta[71] = A_SET;
     meta[76] = key_sym(SYM_ITERATOR);
     meta[77] = A_CALLEE;
+    meta[122] = atom(es, "argumentCount");
     meta[78] = intrinsic_in(es, r, P_ARRAY_VALUES);
     meta[79] = intrinsic_in(es, r, P_THROW_TYPE_ERROR);
     meta[80] = if SYM_TO_PRIMITIVE >= 0 { key_sym(SYM_TO_PRIMITIVE) } else { 0 };

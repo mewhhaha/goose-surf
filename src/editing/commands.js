@@ -1250,6 +1250,12 @@ var hasOverrides, overrideStates, getStateOverride, setStateOverride, unsetState
 
     function resetOverrides() {
         var active = getActiveRange();
+        if (!active) {
+            stateOverrides = {};
+            valueOverrides = {};
+            storedRange = null;
+            return;
+        }
         if (!storedRange
         || storedRange.startContainer != active.startContainer
         || storedRange.endContainer != active.endContainer
@@ -7036,8 +7042,94 @@ function trimParagraphGap(range) {
     return false;
 }
 
+// The leaf beside a node on its line, looking through formatting alone.
+function leafBeside(node, back) {
+    var host = getEditingHostOf(node), next;
+    while (!(next = back ? node.previousSibling : node.nextSibling)) {
+        node = node.parentNode;
+        if (!node || node == host || !isInlineNode(node)) return null;
+    }
+    while (isInlineNode(next) && next.nodeType == Node.ELEMENT_NODE && next.firstChild && !isAtomicEditChild(next)) {
+        next = back ? next.lastChild : next.firstChild;
+    }
+    return next;
+}
+
+function endsWithNewline(node) {
+    return !!node && node.nodeType == Node.TEXT_NODE && /\n$/.test(node.data) && preservesNewlines(node.parentNode);
+}
+
+// A break right before a block shows nothing after it. Finds the one that
+// deleting between the two takes away, and whether the line it ends is empty.
+function breakBeforeBlock(range, back) {
+    if (!range.collapsed) return null;
+    var node = range.startContainer, offset = range.startOffset, line, block;
+    if (back) {
+        if (offset) return null;
+        for (block = node; !isBlockNode(block); block = block.parentNode) {
+            if (block.previousSibling) return null;
+        }
+        if (isEditingHost(block) || !isEditable(block)) return null;
+        line = leafBeside(block, true);
+    } else {
+        if (node.nodeType != Node.TEXT_NODE) line = node.childNodes[offset];
+        else if (offset == node.length) line = leafBeside(node, false);
+        else line = offset == node.length - 1 ? node : null;
+        if (!line || !isEditable(line)) return null;
+        block = leafBeside(line, false);
+    }
+    if (!line || !isEditable(line) || !block || !isBlockNode(block) || !isEditable(block)
+    || isHtmlElement(block, ["table", "hr", "li", "dt", "dd"]) || isAtomicEditChild(block)) return null;
+    var br = isHtmlElement(line, "br");
+    if (!br && !endsWithNewline(line)) return null;
+    var before = !br && line.length > 1 ? null : leafBeside(line, true);
+    var empty = !br && line.length > 1 ? line.data[line.length - 2] == "\n"
+        : !before || isBlockNode(before) || isHtmlElement(before, "br") || endsWithNewline(before);
+    if (br && (!empty || isBlockNode(line.parentNode))) return null;
+    return {line: line, block: block, empty: empty};
+}
+
+// What deleting an empty line before a block takes away.
+function emptyLineRange(range, back) {
+    var found = breakBeforeBlock(range, back);
+    if (!found || !found.empty) return null;
+    var line = found.line;
+    if (line.length > 1) return {startContainer: line, startOffset: line.length - 1, endContainer: line, endOffset: line.length};
+    while (isInlineNode(line.parentNode) && isEditable(line.parentNode) && line.parentNode.childNodes.length == 1) line = line.parentNode;
+    var index = getNodeIndex(line);
+    return {startContainer: line.parentNode, startOffset: index, endContainer: line.parentNode, endOffset: index + 1};
+}
+
+// An empty line goes by itself and leaves the block alone. A linefeed after
+// text goes as well, and the block joins the line.
+function deleteLineBeforeBlock(range, back) {
+    var found = breakBeforeBlock(range, back);
+    if (!found) return false;
+    var line = found.line, block = found.block, empty = found.empty;
+    if (line.length > 1) line.deleteData(line.length - 1, 1);
+    else {
+        var parent = line.parentNode;
+        line.remove();
+        while (!parent.firstChild && isInlineNode(parent) && isEditable(parent)) {
+            line = parent;
+            parent = line.parentNode;
+            line.remove();
+        }
+    }
+    if (!empty && back) return false;
+    var text = block;
+    while (text.firstChild && !isAtomicEditChild(text.firstChild)) text = text.firstChild;
+    if (isHtmlElement(text, "br")) placeParagraphCaret(text.parentNode, getNodeIndex(text));
+    else placeParagraphCaret(text);
+    if (empty) return true;
+    // Joining works from the start of the block.
+    commands["delete"].action();
+    return true;
+}
+
 function deleteAcrossBlocks(back) {
     var range = getActiveRange();
+    if (deleteLineBeforeBlock(range, back)) return true;
     if (deleteLineBreakAt(range, back) || deletePlaceholder(range, back)) return true;
     if (back && deleteAfterWidget(range)) return true;
     if (atCollapsedEdge(range, back)) return true;
@@ -7372,9 +7464,22 @@ commands["delete"] = {
             }
         }
 
+        // A quotation joins what is before it, and stays when it comes first.
+        var quote = node;
+        while (!offset && quote && isEditable(quote) && !isHtmlElement(quote, "blockquote")
+        && !quote.previousSibling) quote = quote.parentNode;
+        if (!offset && isHtmlElement(quote, "blockquote") && isEditable(quote)) {
+            var above = quote;
+            while (isEditable(above) && !above.previousSibling) above = above.parentNode;
+            if (!isEditable(above)) return true;
+            above = above.previousSibling;
+            while (isCollapsedWhitespaceNode(above) && above.previousSibling) above = above.previousSibling;
+            quote = isEditable(above) && isBlockNode(above) && !isHtmlElement(above, "table") && !isAtomicEditChild(above);
+        } else quote = false;
+
         // "If offset is zero, and node has an editable ancestor container in
         // the same editing host that's an indentation element:"
-        if (offset == 0
+        if (offset == 0 && !quote
         && getAncestors(node).concat(node).filter(function(ancestor) {
             return isEditable(ancestor)
                 && inSameEditingHost(ancestor, node)
@@ -8245,6 +8350,34 @@ commands.inserthorizontalrule = {
 //@}
 ///// The insertHTML command /////
 //@{
+// Blanks beside an element inserted between them would collapse at the
+// edges of its line. Those before it are written anew, ending in one that
+// can't. After it only the first counts.
+function insertBetweenBlanks(first, last) {
+    var range = getActiveRange(), node = range.startContainer, offset = range.startOffset;
+    if (!range.collapsed || node.nodeType != Node.TEXT_NODE || !isEditable(node)) return false;
+    if (/^(normal|nowrap)$/.test(getComputedStyle(node.parentNode).whiteSpace)) {
+        var after = node.data.slice(offset);
+        if (/[ \t\n]/.test(node.data[offset - 1])) after = after.replace(/^[ \t\n]+/, "");
+        else if (last) after = after.replace(/^[ \t\n]+(?=[^ \t\n])/, "\xa0");
+        if (after.length != node.length - offset || after != node.data.slice(offset)) {
+            node.replaceData(offset, node.length - offset, after);
+        }
+        var blanks = first && /[ \xa0]+$/.exec(node.data.slice(0, offset));
+        if (blanks && blanks[0].length < offset) {
+            var length = blanks[0].length;
+            node.replaceData(offset - length, length, blanks[0].replace(/[^]/g, function(_, i) {
+                return i % 2 && i < length - 1 ? " " : "\xa0";
+            }));
+        }
+    }
+    if (!offset) range.setStartBefore(node);
+    else if (offset == node.length) range.setStartAfter(node);
+    else range.setStart(node, offset);
+    range.collapse(true);
+    return true;
+}
+
 // A list pasted into an empty item supplies siblings in the destination
 // list. Keep the destination list type and the pasted items' attributes.
 function replaceEmptyListItem(frag, range) {
@@ -8328,7 +8461,9 @@ commands.inserthtml = {
     preservesOverrides: true,
     action: function(value) {
         // "Delete the selection."
-        deleteSelection();
+        var between = getActiveRange().collapsed && getActiveRange().createContextualFragment(value);
+        if (!between || !insertBetweenBlanks(between.firstChild == between.firstElementChild,
+            between.lastChild == between.lastElementChild)) deleteSelection();
 
         // "If the active range's start node is neither editable nor an editing
         // host, return true."
@@ -8339,7 +8474,7 @@ commands.inserthtml = {
 
         // "Let frag be the result of calling createContextualFragment(value)
         // on the active range."
-        var frag = getActiveRange().createContextualFragment(value);
+        var frag = between || getActiveRange().createContextualFragment(value);
 
         // "Let last child be the lastChild of frag."
         var lastChild = frag.lastChild;
@@ -8450,7 +8585,7 @@ commands.insertimage = {
         }
 
         // "Delete the selection, with strip wrappers false."
-        deleteSelection({stripWrappers: false});
+        if (!insertBetweenBlanks(true, true)) deleteSelection({stripWrappers: false});
 
         // "Let range be the active range."
         var range = getActiveRange();
@@ -8612,8 +8747,10 @@ commands.insertlinebreak = {
         var container = range.startContainer;
         var styleEl = container.nodeType == Node.ELEMENT_NODE ? container : container.parentNode;
         var host = getEditingHostOf(container);
+        var holder = container;
+        while (holder != host && isInlineNode(holder)) holder = holder.parentNode;
         var literal = preservesNewlines(styleEl)
-            && !isHtmlElement(getBlockNodeOf(container), ["pre", "listing", "xmp"]);
+            && !isHtmlElement(holder, ["pre", "listing", "xmp"]);
         var line = literal ? document.createTextNode("\n") : document.createElement("br");
         range.insertNode(line);
         var next = firstRunAfterBreak(line, host);
@@ -8626,7 +8763,8 @@ commands.insertlinebreak = {
             }
             next = host.contentEditable == "plaintext-only" ? document.createElement("br") : document.createTextNode("\n");
             line.parentNode.insertBefore(next, line.nextSibling);
-        } else if (!literal && isCollapsedLineBreak(line)) {
+        } else if (!literal && (!next || isCollapsedLineBreak(line))) {
+            // What follows an inline host doesn't show the new line in it.
             next = document.createElement("br");
             line.parentNode.insertBefore(next, line.nextSibling);
         }
@@ -8659,11 +8797,19 @@ commands.insertorderedlist = {
 //@}
 ///// The insertParagraph command /////
 //@{
+// Elements that can't hold a <div>, whatever their display is.
+function isPhrasingOnly(el) {
+    return isHtmlElement(el, ["a", "abbr", "b", "bdi", "bdo", "button", "cite", "code", "data", "del",
+        "dfn", "em", "i", "ins", "kbd", "label", "map", "mark", "output", "q", "ruby", "s", "samp",
+        "slot", "small", "span", "strong", "sub", "sup", "time", "u", "var"]);
+}
+
 // An in-flow child of a flex or grid container establishes its
 // own block. Split the item and keep its siblings in the same layout.
 function isParagraphContainer(el) {
     if (isSingleLineContainer(el)) return true;
     if (!el.parentElement || !isBlockNode(el) || !isAllowedChild(el, "p")) return false;
+    if (isPhrasingOnly(el) && getComputedStyle(el).display == "block") return true;
     var display = getComputedStyle(el.parentElement).display;
     if (!/^(inline-)?(flex|grid)$/.test(display)) return false;
     var pos = getComputedStyle(el).getPropertyValue("position");
@@ -8723,6 +8869,14 @@ function splitHostLine(host, offset, nodes, tag, byKey) {
 commands.insertparagraph = {
     preservesOverrides: true,
     action: function(value, byKey) {
+        var phrasingHost = getEditingHostOf(getActiveRange().startContainer);
+        if (phrasingHost && isPhrasingOnly(phrasingHost)) {
+            // A block that is in there all the same is split.
+            var inner = getActiveRange().startContainer;
+            while (inner != phrasingHost && !(isBlockNode(inner) && isSingleLineContainer(inner))) inner = inner.parentNode;
+            if (inner == phrasingHost) return commands.insertlinebreak.action();
+        }
+
         // "Delete the selection."
         var replacingSelection = !getActiveRange().collapsed;
         // A position inside the break itself requests a split before
@@ -8790,7 +8944,7 @@ commands.insertparagraph = {
         if (isEditable(container)
         && isSingleLineContainer(container)
         && inSameEditingHost(node, container.parentNode)
-        && (container.tagName == "P" || container.tagName == "DIV")) {
+        && (container.tagName == "P" || container.tagName == "DIV" || isPhrasingOnly(container))) {
             // "Let outer container equal container."
             var outerContainer = container;
 
@@ -8903,7 +9057,7 @@ commands.insertparagraph = {
             }
 
             if (node == editHost && nodeList[0].parentNode == node
-            && isAllowedChild(tag, node) && splitHostLine(node, offset, nodeList, tag, byKey && !replacingSelection)) {
+            && (isAllowedChild(tag, node) || byKey && isHtmlElement(node, "p")) && splitHostLine(node, offset, nodeList, tag, byKey && !replacingSelection)) {
                 return true;
             }
 
@@ -9981,4 +10135,4 @@ commandNames.forEach(function(command) {
 //@}
 
 
-return { blockDeleteRange: blockDeleteRange, execCommand: myExecCommand, queryCommandEnabled: myQueryCommandEnabled, queryCommandIndeterm: myQueryCommandIndeterm, queryCommandState: myQueryCommandState, queryCommandSupported: myQueryCommandSupported, queryCommandValue: myQueryCommandValue };
+return { blockDeleteRange: blockDeleteRange, emptyLineRange: emptyLineRange, execCommand: myExecCommand, queryCommandEnabled: myQueryCommandEnabled, queryCommandIndeterm: myQueryCommandIndeterm, queryCommandState: myQueryCommandState, queryCommandSupported: myQueryCommandSupported, queryCommandValue: myQueryCommandValue };

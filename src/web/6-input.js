@@ -1534,6 +1534,8 @@ const computeDeleteTargetRange = (host, r, back, word) => {
   if (!r.collapsed) return new G.StaticRange(deletionSelection(r));
   const c = r.startContainer, o = r.startOffset;
   if (!word) {
+    const line = commands().emptyLineRange(r, back);
+    if (line) return new G.StaticRange(line);
     const join = emptyInlineJoin(host, c, back);
     if (join) {
       const {block, other} = join, text = back ? $.last(other) : $.first(other);
@@ -1604,10 +1606,19 @@ const computeDeleteTargetRange = (host, r, back, word) => {
   return new G.StaticRange({ startContainer: c, startOffset: o, endContainer: c, endOffset: o });
 };
 // Replace [s, e) of a control with text, with beforeinput and input events.
-const editControl = (n, s, e, text, inputType, data, fromExec = false) => {
-  if ($.attr(n, 'readonly') !== null || $.disabled(n)) return false;
+// Nothing can be typed into an editor that isn't shown.
+const takesEdits = n => {
+  if ($.style(n, 'visibility') !== 'visible' || $.style(n, 'content-visibility') === 'hidden' || $.locked(n, false)) return false;
+  for (let e = n; e; e = flatUp(e)) if ($.kind(e) === 1 && $.style(e, 'display') === 'none') return false;
+  return true;
+};
+const editControl = (n, s, e, text, inputType, data, fromExec = false, still = null) => {
+  if ($.attr(n, 'readonly') !== null || $.disabled(n) || !takesEdits(n)) return false;
   if (!fromExec && !fire(n, new InputEvent('beforeinput', { bubbles: true, cancelable: true, composed: true, data, inputType }))) return false;
-  if (!fromExec && (inputType === 'insertText' || inputType === 'insertLineBreak') && !fire(n, K.newTextEvent('textInput', { bubbles: true, cancelable: true, composed: true, view: G, data: data ?? '\n' }))) return false;
+  if (still && !still()) return false;
+  if (!fromExec && (inputType === 'insertText' || inputType === 'insertLineBreak' || inputType === 'insertFromPaste') && !fire(n, K.newTextEvent('textInput', { bubbles: true, cancelable: true, composed: true, view: G, data: data ?? (inputType === 'insertFromPaste' ? '' : '\n') }))) return false;
+  if (!takesEdits(n) || still && !still()) return false;
+  if (inputType === 'insertFromPaste' && $.name(n) === 'input') { text = text.replace(/\r\n|[\r\n]/g, ' '); if (data !== null) data = text; }
   const v = rawValue(n);
   if ($.name(n) === 'input' && n.type === 'number' && text) {
     text = numberChars(v.slice(0, s), text, v.slice(e));
@@ -1635,13 +1646,16 @@ const editControl = (n, s, e, text, inputType, data, fromExec = false) => {
   return true;
 };
 const plainHost = h => lc($.attr(h, 'contenteditable')) === 'plaintext-only';
-const editRich = (host, act, inputType, data, targetRanges = null, fromExec = false) => {
+const editRich = (host, act, inputType, data, targetRanges = null, fromExec = false, dataTransfer = null, still = null) => {
+  if (!takesEdits(host)) return;
   let r = selRange0();
   if (!r || !$.contains(host, r.startContainer)) r = placeCaretStart(host);
   const ranges = targetRanges ?? editTargets(r);
-  if (!fire(host, new InputEvent('beforeinput', { bubbles: true, cancelable: true, composed: true, data, inputType, targetRanges: ranges }))) return;
-  const typed = inputType === 'insertText' ? data : inputType === 'insertParagraph' || inputType === 'insertLineBreak' ? '\n' : null;
+  if (!fire(host, new InputEvent('beforeinput', { bubbles: true, cancelable: true, composed: true, data, inputType, dataTransfer, targetRanges: ranges }))) return;
+  if (still && !still()) return;
+  const typed = inputType === 'insertText' ? data : inputType === 'insertFromPaste' ? data ?? dataTransfer.getData('text/plain') : inputType === 'insertParagraph' || inputType === 'insertLineBreak' ? '\n' : null;
   if (!fromExec && typed !== null && !fire(host, K.newTextEvent('textInput', { bubbles: true, cancelable: true, composed: true, view: G, data: typed }))) return;
+  if (!takesEdits(host) || still && !still()) return;
   // beforeinput describes the original range. A listener can move the
   // selection to another editor before the edit, history entry and input.
   r = selRange0();
@@ -1657,7 +1671,7 @@ const editRich = (host, act, inputType, data, targetRanges = null, fromExec = fa
   // A caret at the edge of existing content only receives beforeinput.
   if (result === unchangedDeletion && ($.first(host) || plainHost(host))) return;
   revealCaret(host);
-  fire(host, new InputEvent('input', { bubbles: true, composed: true, data, inputType }));
+  fire(host, new InputEvent('input', { bubbles: true, composed: true, data, inputType, dataTransfer }));
 };
 // Take one sample for the whole capture, including transparent backgrounds.
 // The client can hide the caret through the ordinary CSS cascade.
@@ -1912,29 +1926,169 @@ const fastEditStyle = e => {
 const commands = () => editCommands ??= new Function('document', 'getSelection', 'getComputedStyle', 'Node',
   'isAtomicEditChild', 'richDeleteRange', K.ask('editing', {}).text)(
     document, () => theSelection, fastEditStyle, Node, isAtomicEditChild, richDeleteRange);
+// ------------------------------------------------------------- clipboard
+// What was copied last, as pairs of a type and its text. The number tells
+// a paste whether a listener copied something else in the meantime.
+K.clip = [];
+let clipNumber = 0;
+K.copied = pairs => { K.clip = pairs; clipNumber++; K.clipItems = null; };
+K.clipText = () => K.clip.find(x => x[0] === 'text/plain')?.[1] ?? '';
+const clipOf = type => K.clip.find(x => x[0] === type)?.[1];
+// Clipboard events go to the focused field, or to where the selection starts.
+const clipTarget = n => {
+  if (n && isEditable(n)) return n;
+  const r = selRange0();
+  if (!r) return n || document.body || document.documentElement;
+  let c = r.startContainer;
+  for (let o = r.startOffset; $.kind(c) === 1 && $.kids(c, false)[o]; o = 0) c = $.kids(c, false)[o];
+  return ($.kind(c) !== 1 || ['img', 'br', 'hr', 'input'].includes($.name(c))) && $.parent(c) || c;
+};
+const clipStore = (pairs, closed) => {
+  const dt = new DataTransfer();
+  dt.effectAllowed = 'uninitialized';
+  for (const [type, data] of pairs) dt.setData(type, data);
+  if (closed) hide(dt, '_external', true);
+  return dt;
+};
+const emptyStore = dt => { dt.items._reset([]); hide(dt, '_external', true); };
+// Whether the default action is still to happen. What a page puts into the
+// event of a copy it prevents is copied instead.
+const clipEvent = (type, target, pairs = null) => {
+  const dt = clipStore(pairs || [], !!pairs);
+  const go = fire(target, new ClipboardEvent(type, { bubbles: true, cancelable: true, composed: true, clipboardData: dt }));
+  const own = dt.items._l.filter(i => i.kind === 'string').map(i => [i.type, i._v]);
+  emptyStore(dt);
+  if (!go && !pairs && own.length && !type.startsWith('before')) K.copied(own);
+  return go;
+};
+const CLIP_WRAP = ['a', 'b', 'strong', 'i', 'em', 'u', 's', 'del', 'ins', 'strike', 'code', 'kbd', 'samp', 'var', 'mark', 'small', 'sub', 'sup', 'font', 'pre', 'ul', 'ol', 'table', 'tbody', 'thead', 'tfoot', 'tr', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6'];
+const CLIP_LINKS = ['href', 'src', 'action', 'formaction', 'poster', 'data', 'xlink:href'];
+const eachElement = (root, f) => { for (const n of [...root.querySelectorAll('*')]) f(n); };
+// The markup of the selection, with the formatting around it and with links
+// that work elsewhere.
+const selectionMarkup = r => {
+  const box = document.createElement('div');
+  let top = r.cloneContents();
+  let n = r.commonAncestorContainer;
+  for (n = $.kind(n) === 1 ? n : $.parent(n); n && $.kind(n) === 1 && richHost(n) !== n; n = $.parent(n)) {
+    if (!CLIP_WRAP.includes($.name(n))) continue;
+    const c = n.cloneNode(false);
+    c.append(top);
+    top = c;
+  }
+  box.append(top);
+  eachElement(box, e => {
+    if (['script', 'noscript', 'template'].includes($.name(e))) { e.remove(); return; }
+    for (const a of CLIP_LINKS) if ($.attr(e, a) !== null) try { e.setAttribute(a, new URL($.attr(e, a), document.baseURI).href); } catch {}
+  });
+  return box.innerHTML;
+};
+// Pasted markup brings no code with it.
+const pasteMarkup = html => {
+  const box = document.implementation.createHTMLDocument('').createElement('div');
+  box.append(fragmentFrom(box, html));
+  eachElement(box, e => {
+    if (['script', 'noscript', 'template', 'style', 'link', 'meta', 'title', 'base', 'object', 'embed', 'iframe', 'frame'].includes($.name(e))) { e.remove(); return; }
+    for (const a of [...e.getAttributeNames()]) {
+      if (/^on/i.test(a) || a === 'srcdoc' || CLIP_LINKS.includes(a) && isJavascriptURL($.attr(e, a))) e.removeAttribute(a);
+    }
+  });
+  return box.innerHTML;
+};
+const isPassword = n => !!n && isEditable(n) && n.type === 'password';
+// Whether there was something to copy.
+const copySelection = n => {
+  if (n && isEditable(n)) {
+    const r = editRange(n);
+    if (r.start === r.end || isPassword(n)) return false;
+    K.copied([['text/plain', rawValue(n).slice(r.start, r.end)]]);
+    return true;
+  }
+  const r = selRange0();
+  if (!r || r.collapsed) return false;
+  K.copied([['text/plain', theSelection.toString()], ['text/html', selectionMarkup(r)]]);
+  return true;
+};
+let copying = false;
+const copyOrCut = (cut, fromExec) => {
+  if (copying) return false;
+  copying = true;
+  try {
+    let n = $.focus();
+    // A password stays in its field, and the page hears nothing.
+    if (isPassword(n)) return true;
+    if (!cut) {
+      clipEvent('beforecopy', clipTarget(n));
+      return !clipEvent('copy', clipTarget($.focus())) || copySelection($.focus());
+    }
+    if (!fromExec) clipEvent('beforecut', clipTarget(n));
+    if (!clipEvent('cut', clipTarget($.focus()))) return true;
+    n = $.focus();
+    if (n && isEditable(n)) {
+      const r = editRange(n);
+      if (r.start === r.end || $.attr(n, 'readonly') !== null || $.disabled(n) || isPassword(n) || !takesEdits(n)) return false;
+      copySelection(n);
+      editControl(n, r.start, r.end, '', 'deleteByCut', null, fromExec);
+      return true;
+    }
+    const r = selRange0(), host = r && !r.collapsed && K.richHost(r.startContainer);
+    if (!host || !takesEdits(host)) return false;
+    copySelection(n);
+    if (!fromExec) editRich(host, () => { editCommand('delete', ''); }, 'deleteByCut', null);
+    else if (recordEdit(host, 'deleteByCut', () => editCommand('delete', '')) !== false) fire(host, new InputEvent('input', { bubbles: true, composed: true, inputType: 'deleteByCut', data: null }));
+    return true;
+  } finally { copying = false; }
+};
+const pasteInto = (plain, fromExec = false) => {
+  const pairs = plain ? K.clip.filter(x => x[0] === 'text/plain') : K.clip;
+  const number = clipNumber;
+  const still = () => number === clipNumber;
+  if (!clipEvent('paste', clipTarget($.focus()), pairs)) return true;
+  const n = $.focus(), text = clipOf('text/plain') ?? null;
+  if (n && isEditable(n) && (pairs.length || fromExec)) { const r = editRange(n); return editControl(n, r.start, r.end, text ?? '', 'insertFromPaste', text ?? (fromExec ? '' : null), fromExec, still); }
+  const h = n && richHost(n);
+  if (!h || !pairs.length) return false;
+  const html = plain ? undefined : clipOf('text/html');
+  const simple = plainHost(h);
+  if (text === null && (simple || html === undefined)) return false;
+  editRich(h, (r, host) => {
+    if (plainHost(host)) insertRich(r, text ?? '');
+    else if (html !== undefined) return editCommand('inserthtml', pasteMarkup(html));
+    else editCommand('inserttext', text);
+  }, 'insertFromPaste', simple ? text : null, null, false, simple ? null : clipStore(pairs, true), still);
+  return true;
+};
 const CONTROL_EXTRA = new Set(['cut', 'copy', 'paste', 'undo', 'redo', 'selectall']);
 // A question about a command: an unknown one, or one that fails, answers `or`.
 K.editing = (ask, c, or) => {
   if (ask === 'Supported' && CONTROL_EXTRA.has(c)) return true;
   const n = $.focus();
   if (ask === 'Enabled' && n && isEditable(n)) {
-    const writable = $.attr(n, 'readonly') === null && !$.disabled(n);
+    const writable = $.attr(n, 'readonly') === null && !$.disabled(n) && takesEdits(n);
     const r = editRange(n);
     switch (c) {
       case 'selectall': return true;
-      case 'copy': return r.start !== r.end;
-      case 'cut': return writable && r.start !== r.end;
+      case 'copy': return r.start !== r.end && !isPassword(n);
+      case 'cut': return writable && r.start !== r.end && !isPassword(n);
       case 'paste': case 'delete': case 'forwarddelete': case 'inserttext': case 'inserthtml': return writable;
       case 'insertparagraph': case 'insertlinebreak': return writable && $.name(n) === 'textarea';
       case 'undo': return writable && historyOf(n).undo.length > 0;
       case 'redo': return writable && historyOf(n).redo.length > 0;
-      case 'stylewithcss': case 'defaultparagraphseparator': return !!richHost(n);
+      case 'stylewithcss': case 'defaultparagraphseparator': return true;
       default: return false;
     }
+  }
+  if (ask === 'Enabled' && ['copy', 'cut', 'paste'].includes(c)) {
+    const r = selRange0();
+    return !!r && (c === 'paste' || !r.collapsed) && (c === 'copy' || !!K.richHost(r.startContainer));
   }
   if (ask === 'Enabled' && (c === 'undo' || c === 'redo')) {
     const host = n && richHost(n);
     return !!host && !!undoStacks.get(host)?.[c].length;
+  }
+  if (ask === 'Enabled' && !['selectall', 'stylewithcss', 'usecss', 'defaultparagraphseparator'].includes(c)) {
+    const r = selRange0(), host = r && K.richHost(r.startContainer);
+    if (host && !takesEdits(host)) return false;
   }
   try { return commands()['queryCommand' + ask](c); } catch { return or; }
 };
@@ -1942,38 +2096,33 @@ const COMMAND_INPUT = { inserttext: 'insertText', insertparagraph: 'insertParagr
 const editCommand = (c, v, byKey = false) => { try { return commands().execCommand(c, false, v, undefined, byKey); } catch { return false; } };
 let executing = false;
 K.execCommand = (c, v) => {
+  if (c === 'copy' || c === 'cut') return copyOrCut(c === 'cut', true);
+  // The clipboard only holds what this document copied, so that a page can
+  // paste without being asked for a permission.
+  if (c === 'paste') return pasteInto(false, true);
+  if (c === 'stylewithcss' || c === 'defaultparagraphseparator') return editCommand(c, v);
   const n = $.focus();
   if (n && isEditable(n)) {
     if (c === 'selectall') { selectAll(n); return true; }
+    if (!takesEdits(n)) return false;
     if (c === 'undo') return runHistory(n, false, true);
     if (c === 'redo') return runHistory(n, true, true);
     if (executing) return false;
     executing = true;
     try {
-      const writable = $.attr(n, 'readonly') === null && !$.disabled(n);
       const r = editRange(n);
       switch (c) {
-        case 'copy': if (r.start === r.end) return false; K.clip = rawValue(n).slice(r.start, r.end); return true;
-        case 'cut': if (!writable || r.start === r.end) return false; K.clip = rawValue(n).slice(r.start, r.end); return editControl(n, r.start, r.end, '', 'deleteByCut', null, true);
-        case 'paste': if (!writable) return false; return editControl(n, r.start, r.end, K.clip || '', 'insertFromPaste', K.clip || '', true);
         case 'inserttext': return editControl(n, r.start, r.end, v, 'insertText', v, true);
         case 'inserthtml': { const frag = fragmentFrom(document.body || document.documentElement, v); const txt = $.text(frag); return editControl(n, r.start, r.end, txt, 'insertText', txt, true); }
         case 'insertparagraph': return $.name(n) === 'textarea' ? editControl(n, r.start, r.end, '\n', 'insertParagraph', null, true) : false;
         case 'insertlinebreak': return $.name(n) === 'textarea' ? editControl(n, r.start, r.end, '\n', 'insertLineBreak', null, true) : false;
         case 'delete': case 'forwarddelete': return deleteText(n, c === 'delete', false, true);
-        case 'stylewithcss': case 'defaultparagraphseparator': return richHost(n) ? editCommand(c, v) : false;
         default: return false;
       }
     } finally { executing = false; }
   }
   switch (c) {
     case 'selectall': selectAll(n); return true;
-    case 'copy': case 'cut': {
-      if (c === 'cut' && !(theSelection.anchorNode && richHost(theSelection.anchorNode))) return false;
-      defaultKey({ key: c === 'cut' ? 'x' : 'c', modifiers: 2 });
-      return true;
-    }
-    case 'paste': if (K.clip) K.insertText(K.clip); return true;
     case 'undo': return !!n && runHistory(n, false, true);
     case 'redo': return !!n && runHistory(n, true, true);
   }
@@ -1982,6 +2131,7 @@ K.execCommand = (c, v) => {
   try {
     const was = theSelection.rangeCount ? theSelection.getRangeAt(0).startContainer : null;
     const host = was && $.kind(was) !== 1 ? richHost($.parent(was)) : was && richHost(was);
+    if (host && !takesEdits(host)) return false;
     const result = recordEdit(host, COMMAND_INPUT[c] || c, () => editCommand(c, v));
     if (!result) return false;
     if (result === unchangedDeletion) return true;
@@ -2027,8 +2177,8 @@ const defaultKey = p => {
     editRich(richHost(n), () => { editCommand(cmd, ''); }, it, null, null, true);
     return;
   }
-  if (mod && (lc(k) === 'c' || lc(k) === 'x') && n) { if (isEditable(n)) { const r = editRange(n); K.clip = rawValue(n).slice(r.start, r.end); if (lc(k) === 'x') editControl(n, r.start, r.end, '', 'deleteByCut', null); } else { K.clip = theSelection.toString(); if (lc(k) === 'x' && richHost(n)) editRich(richHost(n), () => { editCommand('delete', ''); }, 'deleteByCut', null); } return; }
-  if (mod && lc(k) === 'v') { if (K.clip) K.insertText(K.clip); return; }
+  if (mod && !(p.modifiers & 9) && (lc(k) === 'c' || lc(k) === 'x' || k === 'Insert') || k === 'Delete' && p.modifiers === 8) { copyOrCut(k === 'Delete' || lc(k) === 'x', false); return; }
+  if (mod && !(p.modifiers & 1) && lc(k) === 'v' || k === 'Insert' && p.modifiers === 8) { pasteInto(!!mod && !!(p.modifiers & 8)); return; }
   if (k === 'Tab') return K.advanceTab(n, !!(p.modifiers & 8));
   if (groupArrow(n, p)) return;
   if (n && (k === 'Backspace' || k === 'Delete')) {

@@ -6237,6 +6237,8 @@ fn box_is_css_anchor(es: const Es&, b: i64) -> bool {
 var po_track: bool = false;
 var po_ok: bool = false;
 var po_need_place: bool = false;
+// Does what is painted, or its order, change?
+var po_need_list: bool = false;
 var po_cur_flags: u8 = 0;
 var po_len: i64 = 0;
 var po_old: i32[512] = [0; 512];
@@ -6280,6 +6282,9 @@ fn box_no_oob_desc(es: const Es&, node: i64) -> bool {
     return true;
 }
 
+fn shows_outline(es: const Es&, st: i64) -> bool {
+    return s_kw(es, st, X_OUTLINE_STYLE) != W_NONE && s_px(es, st, X_OUTLINE_WIDTH) > 0.0;
+}
 recursive fn styles_paint_only_check(es: const Es&, node: i64, old: i64, nst: i64, depth: i64) -> bool {
     if old == nst { return true; }
     if old < 0 || nst < 0 { return false; }
@@ -6357,6 +6362,8 @@ recursive fn styles_paint_only_check(es: const Es&, node: i64, old: i64, nst: i6
         right = y.next;
     }
     if a.values == b.values { return true; }
+    // An outline has a place of its own in the list of what to paint.
+    if shows_outline(es, old) != shows_outline(es, nst) { po_need_list = true; }
     for p in NX {
         if is_paint_only_prop(p) { continue; }
         let x = es.cvals[a.values + p];
@@ -6751,6 +6758,7 @@ fn style_partial(es: Es&, layout_synced: bool) {
         !es.realms[es.shown].layout_off && !es.paginating && !es.print;
     po_ok = po_track;
     po_need_place = false;
+    po_need_list = false;
     po_len = 0;
     // A sole text edit can leave every computed style intact.
     let same = es.flow_ver == es.dom_ver && es.flow_edit > 0 && es.sd_nodes.len == 0;
@@ -6822,6 +6830,12 @@ fn style_partial(es: Es&, layout_synced: bool) {
     if po_track && po_ok && !same && es.layout_ver >= 0 {
         let np = po_len;
         if np > 0 {
+            // The boxes of pseudo-elements are found by their style.
+            for k in np {
+                if po_old[k] == po_new[k] { continue; }
+                let pb = dict_or(es.pseudo_boxes, po_old[k] as i64, -1);
+                if pb >= 0 { es.pseudo_boxes.insert(po_new[k] as i64, pb); }
+            }
             var local_ok = np <= 8;
             if local_ok {
                 for k in np {
@@ -6879,13 +6893,14 @@ fn style_partial(es: Es&, layout_synced: bool) {
                 es.layout_seq += 1;
                 es.placement_pending = true;
             }
-        }
+        } else if po_need_list { es.layout_seq += 1; }
         es.layout_ver = es.dom_ver;
         es.flow_ver = -1;
     }
     po_track = false;
     po_ok = false;
     po_need_place = false;
+    po_need_list = false;
     po_len = 0;
     // what was moving and has been styled again says so again
     var w: i64 = 0;
@@ -7380,7 +7395,8 @@ recursive fn style_tree_sig(es: Es&, n: i64, parent_sig: i64) {
             let f = es.nodes[c].first;
             if f >= 0 && (es.nodes[f].kind == NK_ELEMENT || es.nodes[f].next >= 0) {
                 var csig: i64 = 0;
-                if el_sh_active && csh < 0 && !is_details(es, c) {
+                // What a select offers inherits from its picker, not from it.
+                if el_sh_active && csh < 0 && !is_details(es, c) && es.nodes[c].name != A_SELECT {
                     if hit_csig > 0 { csig = hit_csig; }
                     else {
                         let base_sig = if parent_sig > 0 { parent_sig } else if es.nodes[n].kind == NK_DOCUMENT { 1 } else { 0 };

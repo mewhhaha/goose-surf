@@ -693,7 +693,7 @@ struct JitCtx {
     int64_t a_index, a_input, a_groups, a_next;
     int64_t obj_proto_desc_clean_ver;
     int64_t sym_has_instance_key, fn_has_instance_obj;
-    int64_t sym_iterator_key, a_callee, p_array_values, p_throw_type_error;
+    int64_t sym_iterator_key, a_callee, a_argument_count, p_array_values, p_throw_type_error;
     int64_t sym_to_primitive_key, a_to_string, a_value_of;
     int64_t sym_is_concat_spreadable_key, sym_to_string_tag_key;
     uint64_t new_target_pv;
@@ -14598,6 +14598,17 @@ static void c_emit_not_val(Comp *c, int val_reg, int dst_slot) {
     x_mov_mr(a, RBP, c_stk_off(c, dst_slot), RAX);
 }
 
+/* Is the call at `pc` the prelude's $.argumentCount()? A native can't answer it: the frame it
+ * sees for compiled code is made up and has no arguments. */
+static int is_argument_count_call(JitCtx *ctx, int64_t tmpl, const DecInsn *insns, int32_t pc) {
+    if (tmpl >= ctx->quiet_tmpls || ctx->a_argument_count < 0 || insns[pc].a != 0) return 0;
+    for (int32_t len = 1; len <= 4 && len <= pc; len++) {
+        const DecInsn *before = &insns[pc - len];
+        if (before->reachable && before->len == len) return before->op == OP_GET_METHOD && before->a == ctx->a_argument_count;
+    }
+    return 0;
+}
+
 /* Emit guarded inline expansion of `ctmpl` at caller OP_CALL(argc), falling back to c_emit_call on guard miss */
 static int c_emit_inlined_call(Comp *c, int64_t ctmpl, int32_t sp, int32_t argc, int32_t abs_pc, int32_t rel_pc) {
     if (c->inlining || argc > 3) return 0;
@@ -15318,6 +15329,11 @@ static int c_emit_inlined_call(Comp *c, int64_t ctmpl, int32_t sp, int32_t argc,
                 break;
             }
             case OP_CALL:
+                if (is_argument_count_call(c->ctx, ctmpl, ci.insns, pc)) {
+                    x_mov_ri64(a, RAX, pv_from_f64((double)argc));
+                    x_mov_mr(a, RBP, c_stk_off(c, csp - 2), RAX);
+                    break;
+                }
                 c_emit_call(c, csp, in->a, capc, -1);
                 break;
             case OP_RETURN:
@@ -22539,6 +22555,14 @@ static int jit_compile_body(JitCtx *ctx, int64_t tmpl, int32_t osr_head,
                 int inlined = 0;
                 int32_t fn_slot = sp - in->a - 2;
                 int64_t cand_tmpl = -1;
+                if (is_argument_count_call(ctx, tmpl, insns, pc)) {
+                    x_mov_rm(a, RAX, RBP, OFF_ARGC);
+                    x_cvtsi2sd64(a, XMM0, RAX);
+                    x_movq_rx(a, RAX, XMM0);
+                    x_mov_mr(a, RBP, c_stk_off(&comp, fn_slot), RAX);
+                    if (fn_slot >= 0 && fn_slot < 64) gcall_stack[fn_slot] = -1;
+                    break;
+                }
                 /* Priority 1: Tier-2 live CallIC feedback */
                 if (is_tier2 && comp.fb_call_pcs) {
                     for (int32_t k = 0; k < comp.n_fb_calls; k++) {
@@ -23956,6 +23980,7 @@ void es_jit_set_meta(SliceI64 meta, SliceI64 lens) {
         g_jit.a_set = (meta.len > 71) ? m[71] : -1;
         g_jit.sym_iterator_key = (meta.len > 76) ? m[76] : 0;
         g_jit.a_callee = (meta.len > 77) ? m[77] : -1;
+        g_jit.a_argument_count = (meta.len > 122) ? m[122] : -1;
         g_jit.p_array_values = (meta.len > 78) ? m[78] : -1;
         g_jit.p_throw_type_error = (meta.len > 79) ? m[79] : -1;
         g_jit.sym_to_primitive_key = (meta.len > 80) ? m[80] : 0;
