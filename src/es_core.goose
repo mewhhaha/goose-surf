@@ -1225,7 +1225,7 @@ root struct Es {
     gc_byte_next: i64 = 0, gc_floor: i64 = 0, gc_base_objs: i64 = 0,
     gc_base_props: i64 = 0, gc_base_accessors: i64 = 1, gc_base_els: i64 = 0, gc_base_envs: i64 = 0, gc_base_env_vals: i64 = 0,
     gc_base_maptabs: i64 = 0, gc_base_mapents: i64 = 0, map_rehashed: bool = false,
-    gc_free: i64 = -1, gc_next: i64 = 0, gc_bytes_min: i64 = 0, gc_started: bool = false,
+    gc_free: i64 = -1, gc_holes: i64 = 0, gc_next: i64 = 0, gc_bytes_min: i64 = 0, gc_started: bool = false,
     gc_strings: bool[>..] = [], gc_str_min: i64 = 1, gc_str_max: i64 = 0, gc_text_size: i64 = 0,
     gc_units_at: i64 = 0, gc_left: TextRange[>..] = [], gc_spans: TextRange[>..] = [], gc_roomy: bool = false,
     gc_spare: i64 = 0, gc_pin: HeapMark = HeapMark {}, gc_seen: HeapMark = HeapMark {}, gc_pinned: bool = false, gc_inside: bool = false, gc_tight: bool = false,

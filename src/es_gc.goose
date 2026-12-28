@@ -19,8 +19,11 @@ fn gc_budget(es: Es&) {
     es.gc_retired = 0;
     es.gc_tight = false;
     let used = gc_slots(es);
-    let slack = if es.gc_host { max(262144, used * 2) } else { max(65536, used) };
-    es.gc_next = used + slack;
+    // New objects take free places first, and those are no reason to let the
+    // store grow: with them counted as used it would double again and again.
+    let kept = max(0, used - es.gc_holes);
+    let slack = if es.gc_host { max(262144, kept * 2) } else { max(65536, kept) };
+    es.gc_next = used + max(16384, slack - es.gc_holes);
     // Large pages can reuse object slots while allocating many small
     // properties and values. Avoid tracing the entire live graph on every
     // such burst. Bound additional headroom and keep independent limits
@@ -28,7 +31,8 @@ fn gc_budget(es: Es&) {
     es.gc_bytes_min = 0;
     if !es.gc_host && used >= 131072 {
         let bytes = gc_slot_bytes(es);
-        es.gc_bytes_min = bytes + min(33554432, bytes);
+        let holes = es.gc_holes * 85;
+        es.gc_bytes_min = bytes + max(1048576, min(33554432, bytes - holes) - holes);
     }
     es.gc_node_next = es.nodes.len + max(8192, es.nodes.len);
     es.gc_script_next = es.scripts.len + max(4096, es.scripts.len);
@@ -1674,6 +1678,8 @@ fn gc_sweep(es: Es&) {
     es.gc_index.resize(0);
     es.gc_index.resize(post_p, -1);
     es.gc_free = -1;
+    var free_end: i64 = -1;
+    es.gc_holes = 0;
     es.gc_spare = es.gc_text_free.len * 30;
     // An older array at the end of the store can have grown in place.
     var base_el = min(es.gc_base_els, es.els.len);
@@ -1712,11 +1718,14 @@ fn gc_sweep(es: Es&) {
                 if cls != -1 { es.objs[i] = Obj { cls: -1, a: -1 }; }
                 continue;
             }
-            if cls != -1 || es.objs[i].a != es.gc_free {
-                es.objs[i] = Obj { cls: -1, a: es.gc_free };
-            }
-            es.gc_free = i;
+            // The lowest place is used first. From the top, one small object
+            // that a page keeps after each task would hold the whole store.
+            if cls != -1 { es.objs[i] = Obj { cls: -1, a: -1 }; }
+            if free_end < 0 { es.gc_free = i; }
+            else if es.objs[free_end].a != i { es.objs[free_end].a = i; }
+            free_end = i;
             es.gc_spare += 85;
+            es.gc_holes += 1;
             continue;
         }
         if (es.objs[i].el_start as i64) < pin { base_el = max(base_el, (es.objs[i].el_start as i64) + (es.objs[i].el_cap as i64)); }
@@ -1748,6 +1757,7 @@ fn gc_sweep(es: Es&) {
             }
         }
     }
+    if free_end >= 0 { es.objs[free_end].a = -1; }
     es.objs.resize(end);
     var n: i64 = base_p;
     var first = es.props.len;
