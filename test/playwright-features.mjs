@@ -6980,6 +6980,62 @@ T.temporalArithmetic = async ({ page }) => {
   }), ['2024-02-29', 'P2M', -1, [3, 31, true, '2024-01-01'], '2024-01-01T01:00:00Z', '01:00:00', 1.5, 'P1DT1H', [12, '+02:00', 1717237800000], 23,
     '2024-01', '2023-02-28', 'RangeError', 'RangeError', 'TypeError', 'RangeError']);
 };
+T.privateFileSystem = async ({ page }) => {
+  await page.goto(base + '/');
+  assert.deepEqual(await page.evaluate(async () => {
+    const root = await navigator.storage.getDirectory(), fails = p => p.then(() => 'no', e => e.name);
+    for await (const name of root.keys()) await root.removeEntry(name, { recursive: true });
+    const dir = await root.getDirectoryHandle('d', { create: true }), file = await dir.getFileHandle('f.txt', { create: true });
+    const w = await file.createWritable();
+    await w.write('hello'); await w.write({ type: 'write', position: 1, data: new Blob(['a']) }); await w.seek(5); await w.write(new Uint8Array([33, 0, 255]));
+    const before = (await file.getFile()).size; // Nothing shows until the stream closes.
+    await w.close();
+    const read = await file.getFile(), names = [];
+    for await (const [name, handle] of dir) names.push([name, handle.kind]);
+    return [before, read.type, [...new Uint8Array(await read.arrayBuffer())], names, await root.resolve(file), await file.isSameEntry(await dir.getFileHandle('f.txt')),
+      await fails(root.getFileHandle('none')), await fails(root.getFileHandle('d')), await fails(root.removeEntry('d')), await fails(root.getFileHandle('../x', { create: true })),
+      await dir.remove({ recursive: true }), await fails(file.getFile())];
+  }), [0, 'text/plain', [104, 97, 108, 108, 111, 33, 0, 255], [['f.txt', 'file']], ['d', 'f.txt'], true,
+    'NotFoundError', 'TypeMismatchError', 'InvalidModificationError', 'TypeError', undefined, 'NotFoundError']);
+};
+// Windows and workers of an origin see the same files. A synchronous handle
+// locks its file until it closes or its worker ends.
+T.privateFileSystemWorker = async ({ page, context }) => {
+  await page.goto(base + '/');
+  const result = await page.evaluate(async () => {
+    const worker = new Worker(URL.createObjectURL(new Blob([`(async () => {
+      const file = await (await navigator.storage.getDirectory()).getFileHandle('sync', { create: true });
+      const h = await file.createSyncAccessHandle(), out = new Uint8Array(8);
+      const wrote = h.write(new Uint8Array([1, 2, 3])), read = h.read(out, { at: 0 });
+      h.flush();
+      postMessage([wrote, read, h.getSize(), [...out.slice(0, 3)]]);
+    })().catch(e => postMessage(String(e)))`])));
+    const inside = await new Promise(r => worker.onmessage = e => r(e.data));
+    const file = await (await navigator.storage.getDirectory()).getFileHandle('sync');
+    // A handle can be sent and stored, and still finds the same file.
+    const { port1, port2 } = new MessageChannel(), copy = new Promise(r => port2.onmessage = e => r(e.data));
+    port1.postMessage({ file });
+    const same = await file.isSameEntry((await copy).file);
+    const db = await new Promise(r => { const q = indexedDB.open('handles'); q.onupgradeneeded = () => q.result.createObjectStore('s'); q.onsuccess = () => r(q.result); });
+    const stored = await new Promise(r => { const s = db.transaction('s', 'readwrite').objectStore('s'); s.put(file, 1); s.get(1).onsuccess = e => r(e.target.result); });
+    db.close();
+    await new Promise(r => { indexedDB.deleteDatabase('handles').onsuccess = r; });
+    const locked = await file.createWritable().then(() => 'open', e => e.name);
+    worker.terminate();
+    let after;
+    for (const end = performance.now() + 3000; performance.now() < end; await new Promise(r => setTimeout(r, 20)))
+      if ((after = await file.createWritable().then(w => w.abort().then(() => 'open'), e => e.name)) === 'open') break;
+    return [inside, same, stored instanceof FileSystemFileHandle && await stored.isSameEntry(file), locked, after, [...new Uint8Array(await (await file.getFile()).arrayBuffer())], 'createSyncAccessHandle' in FileSystemFileHandle.prototype];
+  });
+  assert.deepEqual(result, [[3, 3, 3, [1, 2, 3]], true, true, 'NoModificationAllowedError', 'open', [1, 2, 3], false]);
+  const other = await context.newPage();
+  await other.goto(base + '/');
+  assert.equal(await other.evaluate(async () => (await (await (await navigator.storage.getDirectory()).getFileHandle('sync')).getFile()).size), 3);
+  const cdp = await context.newCDPSession(other);
+  await cdp.send('Storage.clearDataForOrigin', { origin: base, storageTypes: 'file_systems' });
+  assert.equal(await other.evaluate(async () => (await navigator.storage.getDirectory()).getFileHandle('sync').then(() => 'kept', e => e.name)), 'NotFoundError');
+  await other.close();
+};
 // The WPT port controls require a PAC proxy. Exercise a real local echo
 // and a prohibited destination in both globals with no proxy installed.
 T.socketPorts = async ({page}) => {
