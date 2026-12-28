@@ -96,25 +96,29 @@ fn cv_flatten(es: Es&, from: i64, n: i64, close: bool) {
 }
 // How much of each pixel of the w x h region at (x0, y0) the segments' inside
 // covers, pushed onto Es.cv_cov (or multiplied with its last part).
-fn cv_cover(es: Es&, x0: f64, y0: f64, w: i64, h: i64, evenodd: bool, also: bool) {
+fn cv_cover(es: Es&, x0: f64, y0: f64, w: i64, h: i64, evenodd: bool, also: bool) { cv_cover_part(es, x0, y0, w, 0, 0, w, h, evenodd, also); }
+// The same for the columns l..r and rows t..b of a region w wide, with the
+// numbers that the whole region would have there.
+fn cv_cover_part(es: Es&, x0: f64, y0: f64, w: i64, l: i64, t: i64, r: i64, b: i64, evenodd: bool, also: bool) {
     let row = w + 2;
     es.acc.clear();
-    es.acc.resize(row * h, 0.0);
+    es.acc.resize(row * (b - t), 0.0);
     var i: i64 = 0;
     while i < es.segs.len {
-        acc_line(es, row, h, es.segs[i] - x0, es.segs[i + 1] - y0, es.segs[i + 2] - x0, es.segs[i + 3] - y0);
+        acc_rows(es, row, t, b, es.segs[i] - x0, es.segs[i + 1] - y0, es.segs[i + 2] - x0, es.segs[i + 3] - y0);
         i += 4;
     }
-    let at = es.cv_cov.len - w * h;
-    for y in h {
+    let at = es.cv_cov.len - (r - l) * (b - t);
+    for y in b - t {
         var sum = 0.0;
-        for x in w {
-            sum += es.acc[y * row + x];
+        for x in l { sum += es.acc[y * row + x]; }
+        for x in r - l {
+            sum += es.acc[y * row + l + x];
             var c = abs_f(sum);
             if evenodd { c = c - 2.0 * floor(c / 2.0); if c > 1.0 { c = 2.0 - c; } }
             else { c = min(c, 1.0); }
             if c < 0.0005 { c = 0.0; }
-            if also { es.cv_cov[at + y * w + x] = es.cv_cov[at + y * w + x] * c; } else { es.cv_cov.push(c); }
+            if also { es.cv_cov[at + y * (r - l) + x] = es.cv_cov[at + y * (r - l) + x] * c; } else { es.cv_cov.push(c); }
         }
     }
 }
@@ -389,6 +393,27 @@ fn cv_blur(es: Es&, w: i64, h: i64, sigma: f64) {
         }
     }
 }
+// The part of l, t, r, b that the clip path at Es.cv_num[from..from + n] can
+// let through. Its control points hold all of it. Far away ones may round to
+// other pixels, so those don't count.
+fn cv_clip_box(es: const Es&, from: i64, n: i64, l: i64, t: i64, r: i64, b: i64) -> i64, i64, i64, i64 {
+    var ax = 1.0e9; var ay = 1.0e9; var bx = -1.0e9; var by = -1.0e9;
+    var i = from;
+    while i < from + n {
+        let k = cv_args(es.cv_num[i]);
+        if i + k >= from + n { break; }
+        var j = i + 1;
+        while j < i + k {
+            let x = es.cv_num[j]; let y = es.cv_num[j + 1];
+            if !(abs_f(x) < 1.0e8 && abs_f(y) < 1.0e8) { return l, t, r, b; }
+            ax = min(ax, x); bx = max(bx, x); ay = min(ay, y); by = max(by, y);
+            j += 2;
+        }
+        i += k + 1;
+    }
+    if bx < ax { return l, t, l, t; }
+    return max(l, (floor(ax) as! i64) - 1), max(t, (floor(ay) as! i64) - 1), min(r, (floor(bx) as! i64) + 2), min(b, (floor(by) as! i64) + 2);
+}
 // draw(image, path, paint, stops, clips, shadow): fills a path. clips: one
 // list for each, [rule, path...]. shadow: [x, y, blur, r, g, b, a] or none.
 fn bitmap_written(es: Es&, img: i64, first: i64, end: i64) {
@@ -567,9 +592,25 @@ fn cv_draw(es: Es&, img: i64, path: Val, paint: Val, stop_list: Val, clips: Val,
         x1 = min(m.w, (floor(min(bx, 1.0e8)) as! i64) + 1); y1 = min(m.h, (floor(min(by, 1.0e8)) as! i64) + 1);
         if x1 <= x0 || y1 <= y0 { return; }
     }
-    bitmap_written(es, img, y0, y1);
-    let w = x1 - x0; let h = y1 - y0;
+    // Only what the clips let through is worked on: the columns l..r and rows
+    // t..b of that part. What is there still counts from the part's corner.
+    let w0 = x1 - x0;
     let fx = x0 as f64; let fy = y0 as f64;
+    var l: i64 = 0; var t: i64 = 0; var r_ = w0; var b_ = y1 - y0;
+    let clip_from = es.cv_num.len;
+    if !no_clip {
+        for i in es.objs[clips.r].el_len {
+            let one = el_get(es, clips.r, i);
+            let cf, cn = cv_read(es, one);
+            if cn < 1 { continue; }
+            let cl, ct, cr, cb = cv_clip_box(es, cf + 1, cn - 1, l + x0, t + y0, r_ + x0, b_ + y0);
+            l = cl - x0; t = ct - y0; r_ = cr - x0; b_ = cb - y0;
+            if r_ <= l || b_ <= t { return; }
+        }
+    }
+    x0 += l; y0 += t;
+    let w = r_ - l; let h = b_ - t;
+    bitmap_written(es, img, y0, y0 + h);
     // the shadow's strength at each pixel, then the shape's, then the clip's
     let sh = es.cv_cov.len;
     if hn > 0 {
@@ -577,11 +618,11 @@ fn cv_draw(es: Es&, img: i64, path: Val, paint: Val, stop_list: Val, clips: Val,
         let edge = if sigma > 0.0 { ceil_f(sigma * 3.0) as! i64 } else { 0 };
         let W_ = w + edge * 2; let H_ = h + edge * 2;
         let ox = fx - es.cv_num[hf] - (edge as f64); let oy = fy - es.cv_num[hf + 1] - (edge as f64);
-        cv_cover(es, ox, oy, W_, H_, evenodd, false);
+        cv_cover_part(es, ox, oy, w0 + edge * 2, l, t, l + W_, t + H_, evenodd, false);
         for y in H_ { for x in W_ {
             let c = es.cv_cov[sh + y * W_ + x];
             if c > 0.0 {
-                let r, g, b, a = cv_paint(es, q, sf, sn, ox + (x as f64) + 0.5, oy + (y as f64) + 0.5, -1);
+                let r, g, b, a = cv_paint(es, q, sf, sn, ox + ((l + x) as f64) + 0.5, oy + ((t + y) as f64) + 0.5, -1);
                 es.cv_cov[sh + y * W_ + x] = c * a;
             }
         } }
@@ -590,17 +631,19 @@ fn cv_draw(es: Es&, img: i64, path: Val, paint: Val, stop_list: Val, clips: Val,
         es.cv_cov.resize(sh + w * h, 0.0);
     }
     let body = es.cv_cov.len;
-    cv_cover(es, fx, fy, w, h, evenodd, false);
+    cv_cover_part(es, fx, fy, w0, l, t, r_, b_, evenodd, false);
     let clip = es.cv_cov.len;
     var clipped = false;
-    if clips.k == VK_OBJ {
+    if !no_clip {
+        var cf = clip_from;
         for i in es.objs[clips.r].el_len {
             let one = el_get(es, clips.r, i);
-            let cf, cn = cv_read(es, one);
+            let cn = if one.k == VK_OBJ { es.objs[one.r].el_len } else { 0 };
             if cn < 1 { continue; }
             cv_flatten(es, cf + 1, cn - 1, true);
-            cv_cover(es, fx, fy, w, h, es.cv_num[cf] != 0.0, clipped);
+            cv_cover_part(es, fx, fy, w0, l, t, r_, b_, es.cv_num[cf] != 0.0, clipped);
             clipped = true;
+            cf += cn;
         }
     }
     if hn > 0 {
@@ -623,14 +666,14 @@ fn cv_draw(es: Es&, img: i64, path: Val, paint: Val, stop_list: Val, clips: Val,
         var c = 1.0;
         if clipped { c = es.cv_cov[clip + y * w + x]; if c <= 0.0 { continue; } }
         var r = 0.0; var g = 0.0; var b = 0.0; var a = 0.0;
-        if k > 0.0 { let pr, pg, pb, pa = cv_paint(es, q, sf, sn, fx + (x as f64) + 0.5, fy + (y as f64) + 0.5, -1); r = pr; g = pg; b = pb; a = pa; }
+        if k > 0.0 { let pr, pg, pb, pa = cv_paint(es, q, sf, sn, ((x0 + x) as f64) + 0.5, ((y0 + y) as f64) + 0.5, -1); r = pr; g = pg; b = pb; a = pa; }
         let pixel = (y0 + y) * m.w + x0 + x;
         cv_mix(es, m.at + pixel * 4, -1, op, r * k, g * k, b * k, a * k, c);
         if hdr >= 0 {
             if solid {
                 r = es.cv_num[q + 14] * a; g = es.cv_num[q + 15] * a; b = es.cv_num[q + 16] * a;
             } else if source >= 0 && k > 0.0 {
-                let pr, pg, pb, pa = cv_paint(es, q, sf, sn, fx + (x as f64) + 0.5, fy + (y as f64) + 0.5, source);
+                let pr, pg, pb, pa = cv_paint(es, q, sf, sn, ((x0 + x) as f64) + 0.5, ((y0 + y) as f64) + 0.5, source);
                 r = pr; g = pg; b = pb; a = pa;
             } else if space > 0 && a > 0.0 {
                 let pr, pg, pb = cv_to_space(r / a, g / a, b / a, space);

@@ -1883,6 +1883,14 @@ jobs:
             done
           done
           KS_HOST= timeout 60s node test/playwright-features.mjs --chromium webgl webgl2 webglBufferTransfer webglPixelTransfer
+      - &canvas_shortcuts
+        name: Check what canvases skip for clips, images and colours on both hosts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 90s node test/canvas-shortcuts.mjs
+          KS_HOST=out/ks-serve timeout 90s node test/canvas-shortcuts.mjs
       - &playwright_source
         name: Check out the scorecard Playwright tests
         if: ${{ !cancelled() && steps.wpt_runner.outcome == 'success' && steps.build.outcome == 'success' }}
@@ -2181,6 +2189,7 @@ jobs:
       - *playwright_source
       - *playwright_fill
       - *playwright_frames
+      - *canvas_shortcuts
       - *report_attempt
       - *send_report
 
