@@ -38,12 +38,14 @@ console.log('Receipt directory', directory);
 // the WPT host substitutions, as in page-rules.mjs.
 const types = {html:'text/html', xht:'application/xhtml+xml', xhtml:'application/xhtml+xml',
   js:'text/javascript', css:'text/css', ttf:'font/ttf', png:'image/png', gif:'image/gif', svg:'image/svg+xml'};
+const documents = new Set(selected.flatMap(r => [r.url, ...r.refs.map(([url]) => url)]));
 const cache = new Map();
 const server = createServer((req, res) => {
   const path = req.url.split('?', 1)[0];
   const type = types[path.split('.').pop()];
   const port = server.address().port;
-  if (req.method !== 'GET' || !['localhost:' + port, '127.0.0.1:' + port].includes(req.headers.host)
+  const resource = /^\/(?:fonts|images|common|web-animations)\/|\/(?:support|resources)\//.test(path);
+  if ((!documents.has(path) && !resource) || req.method !== 'GET' || !['localhost:' + port, '127.0.0.1:' + port].includes(req.headers.host)
       || !/^\/[\w./-]+$/.test(path) || path.includes('..') || typeof type !== 'string')
     return res.writeHead(404).end();
   if (!cache.has(path)) {
@@ -72,8 +74,16 @@ async function print(browser, url, path, timeout) {
     const response = await page.goto(target);
     if (url !== 'about:blank') assert.equal(response?.status(), 200);
     assert.equal(page.url(), target);
+    // Match wptrunner's test-wait.js. Some tests start their work only
+    // when the harness dispatches TestRendered after the first paints.
+    await page.evaluate(async () => {
+      await document.fonts.ready;
+      await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done(true))));
+      const root = document.documentElement;
+      if (root.classList.contains('reftest-wait'))
+        root.dispatchEvent(new Event('TestRendered', {bubbles:true}));
+    });
     await page.waitForFunction(() => !document.documentElement.classList.contains('reftest-wait'));
-    await page.evaluate(() => document.fonts.ready.then(() => true));
     const pdf = await page.pdf(paper);
     assert.equal(failures.length, 0, failures.join(', '));
     writeFileSync(path, pdf, {flag:'wx'});
@@ -84,8 +94,8 @@ const errors = {};
 let host, browser;
 try {
   await new Promise((ok, fail) => server.once('error', fail).listen(0, '127.0.0.1', ok));
-  const command = [process.env.KS_HOST];
-  if (!command[0]) command.splice(0, 1, process.execPath, 'host/ks-serve.mjs');
+  let command = [process.execPath, 'host/ks-serve.mjs'];
+  if (process.env.KS_HOST) command = [process.env.KS_HOST];
   host = spawn(command[0], [...command.slice(1), '--port', '0'], {stdio:['ignore', 'pipe', 'inherit']});
   const lines = createInterface({input:host.stdout});
   const first = await lines[Symbol.asyncIterator]().next();

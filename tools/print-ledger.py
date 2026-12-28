@@ -164,11 +164,15 @@ PAPER = dict(width='5in', height='3in', printBackground=True, preferCSSPageSize=
 
 def capability(row):
     refs, meta = row['refs'], row['meta']
-    if not refs or any(len(ref) != 2 or not ref[0] or ref[1] not in ('==', '!=') for ref in refs):
+    if not isinstance(refs, list) or not refs or any(
+            not isinstance(ref, list) or len(ref) != 2 or not isinstance(ref[0], str) or not ref[0]
+            or ref[1] not in ('==', '!=') for ref in refs):
         return 'malformed', 'invalid reference'
+    if not isinstance(meta.get('page_ranges', {}), dict):
+        return 'malformed', 'invalid page range'
     for url, spans in meta.get('page_ranges', {}).items():
-        if url not in [row['url'], *(ref[0] for ref in refs)] or not spans or any(
-                len(s) not in (1, 2) or any(type(n) is not int or n < 1 for n in s)
+        if url not in [row['url'], *(ref[0] for ref in refs)] or not isinstance(spans, list) or not spans or any(
+                not isinstance(s, list) or len(s) not in (1, 2) or any(type(n) is not int or n < 1 for n in s)
                 or s[0] > s[-1] for s in spans):
             return 'malformed', 'invalid page range'
     for key in ('fuzzy', 'testdriver'):
@@ -209,11 +213,11 @@ def raster(pdf):
     # Read the same bytes we hash. Regenerate on audit so a stale PPM
     # alongside a changed PDF cannot establish a match.
     data = pdf.read_bytes()
-    subprocess.run(['qpdf', '--check', pdf], check=True, stdout=subprocess.DEVNULL, timeout=30)
-    count = int(subprocess.check_output(['qpdf', '--show-npages', pdf], timeout=30))
+    checked = subprocess.check_output(['qpdf', '--check', '--show-npages', pdf], timeout=30)
+    count = int(checked.splitlines()[-1])
     require(0 < count <= 64, 'unexpected sheet count')
     pages = []
-    with tempfile.TemporaryDirectory(dir=pdf.parent) as tmp:
+    with tempfile.TemporaryDirectory() as tmp:
         subprocess.run(['pdftoppm', '-r', '96', '-', tmp + '/page'], input=data, timeout=60, check=True)
         for number, path in enumerate(sorted(Path(tmp).glob('page-*.ppm')), 1):
             require(path.name == f'page-{number:0{len(str(count))}}.ppm', 'page order')
