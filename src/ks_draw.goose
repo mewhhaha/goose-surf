@@ -3031,6 +3031,24 @@ fn box_blur_vert4(src: const f32[:], src_base: i64, src_stride: i64, dst: f32[:]
         for i in tw4 { vsum[i] += src[s + i] as f64; }
     }
     for y in h {
+        // Interior rows add, emit and remove in one pass over the
+        // running sums. Preserve the f64 sum and round only the output.
+        if y >= lo && y + hi < h {
+            let enter = src_base + (y + hi) * src_stride;
+            let leave = src_base + (y - lo) * src_stride;
+            let out = dst_base + y * dst_stride;
+            let add = src[enter..enter + tw4];
+            let sub = src[leave..leave + tw4];
+            let row = dst[out..out + tw4];
+            for i in tw4 {
+                let sum = vsum[i] + (add[i] as f64);
+                var value = sum * inv;
+                if clamp0 { value = max(0.0, value); }
+                row[i] = value as f32;
+                vsum[i] = sum - (sub[i] as f64);
+            }
+            continue;
+        }
         if y + hi < h {
             let s = src_base + (y + hi) * src_stride;
             for i in tw4 { vsum[i] += src[s + i] as f64; }
