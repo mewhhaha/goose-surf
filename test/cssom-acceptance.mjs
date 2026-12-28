@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { typedValues } from './cssom-typed-values.mjs';
 import { colors } from '../tools/reference-png.mjs';
 
 export async function cssomValues({page,reference,base}) {
@@ -223,6 +224,7 @@ export async function cssomValues({page,reference,base}) {
   await page.goto(base + '/local-worker/');
   await numericConversions(page,reference);
   await sheetAccess(page,base);
+  await typedValues(page,reference);
 }
 
 async function liveStyleReads(page) {
@@ -331,12 +333,20 @@ function resolutionUnits() {
   const pair = v => [v.value,v.unit];
   const alias = new CSSUnitValue(2,'x'), dpi = new CSSUnitValue(96,'dpi');
   const sum = new CSSMathSum(alias,dpi);
+  const px = v => new CSSUnitValue(v,'px');
+  const addition = new CSSMathSum(px(1),px(2));
+  const product = new CSSMathProduct(addition,2);
+  const min = new CSSMathMin(product,px(4));
+  const max = new CSSMathMax(min,px(5));
+  const clamp = new CSSMathClamp(px(1),max,px(3));
+  const nested = [addition,product,min,max,clamp].map(v =>
+    [String(v),v.to('px').value,Array.from(v.toSum('px','cm').values,pair)]);
   function error(unit) {
     try { alias.to(unit); } catch (e) { return e.name; }
     return 'accepted';
   }
   return {
-    source:pair(alias), resolution:alias.type().resolution,
+    nested, source:pair(alias), resolution:alias.type().resolution,
     dpi:pair(alias.to('dpi')), inverse:pair(dpi.to('x')),
     canonical:Array.from(sum.toSum().values,pair),
     requested:Array.from(sum.toSum('x','dpi').values,pair),
@@ -348,7 +358,10 @@ function resolutionUnits() {
 }
 
 async function numericConversions(page,reference) {
+  const min = 'min((1px + 2px) * 2, 4px)', max = 'max('+min+', 5px)';
   const expected = {
+    nested:[['calc(1px + 2px)',3],['calc((1px + 2px) * 2)',6],[min,4],[max,5],['clamp(1px, '+max+', 3px)',3]]
+      .map(([text,n]) => [text,n,[[n,'px'],[0,'cm']]]),
     source:[2,'x'], resolution:1, dpi:[192,'dpi'], inverse:[1,'x'],
     canonical:[[3,'dppx']], requested:[[3,'x'],[0,'dpi']], ratio:[2,'number'],
     errors:['TypeError','SyntaxError','SyntaxError'], factory:[2,'x']

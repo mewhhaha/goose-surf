@@ -54,7 +54,7 @@ const split = (text, each, nested) => {
     i++;
   }
 };
-const strip = s => (s.includes('/*') ? s.replace(/\/\*[^]*?(?:\*\/|$)/g, ' ') : s).trim();
+const strip = s => CSSP.trimCSSWhitespace(s.includes('/*') ? s.replace(/\/\*[^]*?(?:\*\/|$)/g, ' ') : s);
 // The first of the characters `stops` in text[i..n] that is outside of strings,
 // comments and brackets, or n. Without stops, the end of the bracket at i.
 // `open` gets what is still to be closed.
@@ -568,30 +568,44 @@ const dataOfTarget = (t, p) => {
   return d;
 };
 // Reading through a proxy hands its target to the getters here.
-const styleData = o => STYLE_DATA.get(o) ?? o[SD] ?? dataOfTarget(o);
+const styleData = o => {
+  const d = STYLE_DATA.get(o) ?? o[SD] ?? dataOfTarget(o);
+  if (!d) throw new TypeError('Illegal invocation');
+  return d;
+};
 const blockText = map => DECLS.lines(map).join(' ');
 class CSSStyleDeclaration {
   constructor() { illegal(); }
   getPropertyValue(p) {
+    const d = styleData(this);
     if (p === undefined) needCount(1, $.argumentCount(), "'getPropertyValue' on 'CSSStyleDeclaration'");
     p = typeof p === 'string' ? p : str(p);
-    return styleData(this).get(p.charCodeAt(0) === 45 && p.charCodeAt(1) === 45 ? p : $.asciiLower(p));
+    return d.get(p.charCodeAt(0) === 45 && p.charCodeAt(1) === 45 ? p : $.asciiLower(p));
   }
   getPropertyPriority(p) {
+    const d = styleData(this);
     if (p === undefined) needCount(1, $.argumentCount(), "'getPropertyPriority' on 'CSSStyleDeclaration'");
     p = typeof p === 'string' ? p : str(p);
-    return styleData(this).priority(p.charCodeAt(0) === 45 && p.charCodeAt(1) === 45 ? p : $.asciiLower(p));
+    return d.priority(p.charCodeAt(0) === 45 && p.charCodeAt(1) === 45 ? p : $.asciiLower(p));
   }
   setProperty(p, v, imp = undefined) {
+    const d = styleData(this);
     need(2, arguments, "'setProperty' on 'CSSStyleDeclaration'");
     p = typeof p === 'string' ? p : str(p);
-    if (p.startsWith('--')) { if (!/^--[^\s]+$/.test(p)) return; }
-    else p = $.asciiLower(p);
+    if (!p.startsWith('--')) p = $.asciiLower(p);
     imp = imp === undefined || imp === null ? '' : lc(imp);
     if (imp !== '' && imp !== 'important') return;
-    styleData(this).set(p, v === null ? '' : str(v), imp !== '');
+    d.set(p, v === null ? '' : str(v), imp !== '');
   }
-  removeProperty(p) { if (p === undefined) needCount(1, $.argumentCount(), "'removeProperty' on 'CSSStyleDeclaration'"); p = str(p); if (!p.startsWith('--')) p = lc(p); const d = styleData(this), old = d.get(p); d.set(p, '', false); return old; }
+  removeProperty(p) {
+    const d = styleData(this);
+    if (p === undefined) needCount(1, $.argumentCount(), "'removeProperty' on 'CSSStyleDeclaration'");
+    p = str(p);
+    if (!p.startsWith('--')) p = $.asciiLower(p);
+    const old = d.get(p);
+    d.set(p, '', false);
+    return old;
+  }
   item(i) { if (i === undefined) needCount(1, $.argumentCount(), "'item' on 'CSSStyleDeclaration'"); return styleData(this).names()[toULong(i)] || ''; }
   get length() { return styleData(this).names().length; }
   get cssText() { return styleData(this).text(); }
@@ -610,7 +624,10 @@ let propList = null;
 const propNames = () => propList || (propList = [...new Set([...CSSP.PROPS.keys(), ...CSSP.SHORTS.keys(), ...Object.keys(CSSP.ALIAS)].flatMap(p => { const c = p.replace(/^-webkit-/, 'webkit-').replace(/-([a-z])/g, (_, x) => x.toUpperCase()); return p === 'float' ? ['cssFloat', 'float'] : [c, p]; }))]);
 const styleProxy = {
   get(t, k, r) {
-    if (k === SD) return dataOfTarget(t, r);
+    if (k === SD) {
+      if (Object.getPrototypeOf(r) !== Object.getPrototypeOf(t)) throw new TypeError('Illegal invocation');
+      return dataOfTarget(t, r);
+    }
     if (typeof k === 'symbol' || k in t) return Reflect.get(t, k, t);
     const d = dataOfTarget(t, r);
     const p = d.name(k);
@@ -1064,7 +1081,7 @@ const kept = (el, p, pe, plain) => {
   if (p === 'text-combine-upright' && text && /\(/.test(text)) return 'none';
   if (hit && hit[0] === 'all' && /^revert/.test(text)) text = 'unset';
   if (text === 'unset' || text === 'revert' || text === 'revert-layer' || text === 'revert-rule') text = d.inherited ? 'inherit' : 'initial';
-  if (text === 'inherit') { const up = pe ? el : from.parentElement; return up ? get(up, p, '') : initial(el, p, pe); }
+  if (text === 'inherit') { const up = pe ? el : from.parentElement; return up ? get(up, p, '', plain) : initial(el, p, pe); }
   if (text === null || text === 'initial') return initial(el, p, pe);
   if (plain && lc(text) === 'currentcolor') return 'currentcolor';
   const useExact = !pe && !plain && hit?.[0] === p && (p === 'perspective-origin' || hit[1].includes('.') && dimensional.test(hit[1]));
@@ -1410,6 +1427,9 @@ const get = (el, name, pe, plain) => {
     const value = finish(el, p, kept(el, p, pe, plain), pe);
     return value.startsWith('auto ') ? value : 'auto ' + value;
   }
+  // The typed origin is relative to the box. Only getComputedStyle
+  // resolves these percentages against its current dimensions.
+  if (plain && p === 'perspective-origin') return kept(el, p, pe, true);
   if (!native(p)) return finish(el, p, kept(el, p, pe, plain), pe);
   if (p === 'letter-spacing' && $.style(el, p, pe) === '0px') return 'normal';
   if (p === 'text-align' && $.style(el, p, pe) === 'match-parent') { const up = el.parentElement, a = up ? get(up, p, '') : 'start', rtl = up && $.style(up, 'direction') === 'rtl'; return a === 'start' ? (rtl ? 'right' : 'left') : a === 'end' ? (rtl ? 'left' : 'right') : a; }
@@ -1499,6 +1519,7 @@ const get = (el, name, pe, plain) => {
   if (plain && raw === 'currentcolor') return raw;
   if (!(TEXTUAL.has(p) || (raw.includes('%') && MATHY.test(raw)) || ((p === 'grid-template-columns' || p === 'grid-template-rows') && /\(|\d(?!px)[a-z]/.test(raw)) || (p.endsWith('color') && raw.includes('(') && !/^rgba?\([\d., ]*\)$/.test(raw)) || (plain && p.startsWith('grid-'))) || raw === '') return raw;
   const v = computeFor(el, pe, p, raw);
+  if (plain && p === 'transform-origin') return v ?? raw;
   return finish(el, p, v === null ? (p.startsWith('transition-') || p.startsWith('animation-') || p === 'background-image' || p === 'mask-image' ? PROPS.get(p).initial : raw) : v, pe);
 };
 // Fast computed read for native animation/transition timing properties on connected elements.
