@@ -29,6 +29,9 @@ globalThis.dispatch = (kind, id, text) => {
           bridge(14, result.page, id + JSON.stringify(header));
         } else send(message);
       };
+      browser.writeBatch = msg => bridge(44, id, msg);
+      browser.writeFastCacheNet = (sid, reqId, ldr, doc, url, reqh, type, fid, rp, ts, now, proto, sec, blen, enc) =>
+        bridge(44, id, sid, reqId, ldr, doc, url, reqh, type, fid, rp, ts, now, proto, sec, blen, enc);
       browser.onclose = () => bridge(4, id);
       clients.set(id, browser);
       break;
@@ -39,7 +42,7 @@ globalThis.dispatch = (kind, id, text) => {
     case 8: engines.get(id)?.data({id:Number(text), result:new ImageReply(id)}); break;
     case 16: engines.get(id)?.data({id:Number(text), result:new StringReply(id)}); break;
     case 5: engines.get(id)?.exit(); engines.delete(id); break;
-    case 6: case 7: case 14: case 15: case 17: fetched(kind, id, text); break;
+    case 6: case 7: case 14: case 15: case 17: case 19: case 20: fetched(kind, id, text); break;
     case 18: slowCryptoDone(id, text); break;
     case 9: case 10: case 11: case 12: case 13: channels.get(id)?.dispatch(kind, text); break;
   }

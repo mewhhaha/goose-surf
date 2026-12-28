@@ -31,7 +31,7 @@ const domWatch = K.domWatch = [
   K.cssStylePropsProto, K.cssStyleProxy, K.cssCsElSym, CSSStyleDeclaration.prototype.getPropertyValue,
   NodeList.prototype, HTMLCollection.prototype, K.cssCsPeSym, 'before', 'after', K.domCacheSym, false,
 ];
-if (!embedder) watches.dom = domWatch;
+watches.doms.add(domWatch);
 let document = $.document();
 K.document = document;
 const roGetter = (n, get) => {
@@ -333,7 +333,9 @@ const scheduleFrame = () => {
   if (!K.rafOn) {
     K.rafOn = true;
     const now = K.now(), step = 1000 / 60;
-    rafDue = inFrame && rafDue > 0 ? Math.max(now + 1, rafDue + step) : now + step;
+    if (inFrame && rafDue > 0) rafDue = Math.max(now + 1, rafDue + step);
+    else if (rafDue > 0 && now < rafDue + step) rafDue = Math.max(now + 1, rafDue + step);
+    else rafDue = now + 1;
     setTimeout(showFrame, Math.max(1, Math.round(rafDue - now)));
   }
 };

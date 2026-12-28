@@ -357,6 +357,12 @@ fn id_start(c: i64) -> bool {
 fn id_part(c: i64) -> bool { return id_start(c) || (c >= '0' && c <= '9'); }
 
 fn lex_skip(p: Ps&) -> bool {
+    var st: i64[1] = [0];
+    let rc = jit_lex_skip(p.s[..], p.pos, if p.module { 1 } else { 0 }, st[..]);
+    if rc >= 0 {
+        p.pos = st[0];
+        return rc != 0;
+    }
     var nl = false;
     let slen = p.s.len;
     let first = p.pos == 0;

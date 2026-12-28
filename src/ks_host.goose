@@ -9,13 +9,10 @@ import es_gc;
 import es_jit;
 import ks_encoding;
 import ks_prelude;
+import ks_prelude_io;
+import ks_host_io;
+import ks_linux;
 import os;
-
-extern fn transport(op: i64, id: i64, data: const u8[:]) -> i64;
-extern fn copy_payload(dst: u8[:]);
-extern fn payload_size() -> i64;
-extern fn event_id() -> i64;
-extern fn monotonic_ms() -> i64;
 
 fn host_leaf(es: Es&, op: i64, base: i64, argc: i64) -> bool { return false; }
 fn host_init(es: Es&) {
@@ -288,12 +285,9 @@ fn incoming(es: Es&) -> Val {
 fn incoming_latin1(es: Es&) -> Val {
     let n = payload_size();
     if n == 0 { return v_str(A_EMPTY); }
-    host_in_buf.resize(n, 0);
-    copy_payload(host_in_buf[..]);
     let start = es.units.len;
     es.units.resize(start + n, 0);
-    for i in n { es.units[start + i] = host_in_buf[i] as u16; }
-    if n > 262144 { host_in_buf.clear(); }
+    copy_payload_u16(es.units[start..start + n]);
     return v_str(js_tail(es, start));
 }
 recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64, construct: bool, nt: Val) -> Val, bool {
@@ -314,13 +308,78 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         let state = if argc > 4 { arg(es, ab, argc, 4).n as! i64 } else { 0 };
         return charset_decode(es, kind, bytes.r, (channel & 1) != 0, (channel & 2) != 0, state), true;
     }
+    if op == 44 && argc >= 17 {
+        // Zero-UTF16-allocation emission of the 5 fast disk-cache Network.* CDP frames.
+        host_out_buf.clear();
+        let v_sid = arg(es, ab, argc, 2);
+        let v_id = arg(es, ab, argc, 3);
+        let v_ldr = arg(es, ab, argc, 4);
+        let v_doc = arg(es, ab, argc, 5);
+        let v_url = arg(es, ab, argc, 6);
+        let v_reqh = arg(es, ab, argc, 7);
+        let v_type = arg(es, ab, argc, 8);
+        let v_fid = arg(es, ab, argc, 9);
+        let v_rp = arg(es, ab, argc, 10);
+        let v_ts = arg(es, ab, argc, 11);
+        let v_now = arg(es, ab, argc, 12);
+        let v_proto = arg(es, ab, argc, 13);
+        let v_sec = arg(es, ab, argc, 14);
+        let v_blen = arg(es, ab, argc, 15);
+        let v_enc = arg(es, ab, argc, 16);
+        // Frame 1: Network.requestWillBeSent
+        host_out_buf.append("{\"sessionId\":\""); str_utf8(es, v_sid.r, host_out_buf);
+        host_out_buf.append("\",\"method\":\"Network.requestWillBeSent\",\"params\":{\"requestId\":\""); str_utf8(es, v_id.r, host_out_buf);
+        host_out_buf.append("\",\"loaderId\":"); str_utf8(es, v_ldr.r, host_out_buf);
+        host_out_buf.append(",\"documentURL\":"); str_utf8(es, v_doc.r, host_out_buf);
+        host_out_buf.append(",\"request\":{\"url\":"); str_utf8(es, v_url.r, host_out_buf);
+        host_out_buf.append(",\"method\":\"GET\",\"headers\":"); str_utf8(es, v_reqh.r, host_out_buf);
+        host_out_buf.append(",\"mixedContentType\":\"none\",\"initialPriority\":\"High\",\"referrerPolicy\":\"strict-origin-when-cross-origin\",\"isSameSite\":true},\"timestamp\":"); str_utf8(es, v_ts.r, host_out_buf);
+        host_out_buf.append(",\"wallTime\":"); str_utf8(es, v_ts.r, host_out_buf);
+        host_out_buf.append(",\"initiator\":{\"type\":\"parser\"},\"redirectHasExtraInfo\":false,\"type\":\""); str_utf8(es, v_type.r, host_out_buf);
+        host_out_buf.append("\",\"frameId\":\""); str_utf8(es, v_fid.r, host_out_buf);
+        host_out_buf.append("\",\"hasUserGesture\":false}}\n");
+        // Frame 2: Network.requestServedFromCache
+        host_out_buf.append("{\"sessionId\":\""); str_utf8(es, v_sid.r, host_out_buf);
+        host_out_buf.append("\",\"method\":\"Network.requestServedFromCache\",\"params\":{\"requestId\":\""); str_utf8(es, v_id.r, host_out_buf);
+        host_out_buf.append("\"}}\n");
+        // Frame 3: Network.responseReceived
+        host_out_buf.append("{\"sessionId\":\""); str_utf8(es, v_sid.r, host_out_buf);
+        host_out_buf.append("\",\"method\":\"Network.responseReceived\",\"params\":{\"requestId\":\""); str_utf8(es, v_id.r, host_out_buf);
+        host_out_buf.append("\",\"loaderId\":"); str_utf8(es, v_ldr.r, host_out_buf);
+        host_out_buf.append(",\"timestamp\":"); str_utf8(es, v_ts.r, host_out_buf);
+        host_out_buf.append(",\"type\":\""); str_utf8(es, v_type.r, host_out_buf);
+        host_out_buf.append("\",\"response\":"); str_utf8(es, v_rp.r, host_out_buf);
+        str_utf8(es, v_ts.r, host_out_buf);
+        host_out_buf.append(",\"proxyStart\":-1,\"proxyEnd\":-1,\"dnsStart\":-1,\"dnsEnd\":-1,\"connectStart\":-1,\"connectEnd\":-1,\"sslStart\":-1,\"sslEnd\":-1,\"workerStart\":-1,\"workerReady\":-1,\"workerFetchStart\":-1,\"workerRespondWithSettled\":-1,\"sendStart\":0,\"sendEnd\":0,\"pushStart\":0,\"pushEnd\":0,\"receiveHeadersStart\":0,\"receiveHeadersEnd\":0},\"responseTime\":"); str_utf8(es, v_now.r, host_out_buf);
+        host_out_buf.append(",\"protocol\":\""); str_utf8(es, v_proto.r, host_out_buf);
+        host_out_buf.append("\",\"alternateProtocolUsage\":\"unspecifiedReason\",\"securityState\":\""); str_utf8(es, v_sec.r, host_out_buf);
+        host_out_buf.append("\"},\"hasExtraInfo\":false,\"frameId\":\""); str_utf8(es, v_fid.r, host_out_buf);
+        host_out_buf.append("\"}}\n");
+        // Frame 4: Network.dataReceived
+        host_out_buf.append("{\"sessionId\":\""); str_utf8(es, v_sid.r, host_out_buf);
+        host_out_buf.append("\",\"method\":\"Network.dataReceived\",\"params\":{\"requestId\":\""); str_utf8(es, v_id.r, host_out_buf);
+        host_out_buf.append("\",\"timestamp\":"); str_utf8(es, v_ts.r, host_out_buf);
+        host_out_buf.append(",\"dataLength\":"); str_utf8(es, v_blen.r, host_out_buf);
+        host_out_buf.append(",\"encodedDataLength\":"); str_utf8(es, v_blen.r, host_out_buf);
+        host_out_buf.append("}}\n");
+        // Frame 5: Network.loadingFinished
+        host_out_buf.append("{\"sessionId\":\""); str_utf8(es, v_sid.r, host_out_buf);
+        host_out_buf.append("\",\"method\":\"Network.loadingFinished\",\"params\":{\"requestId\":\""); str_utf8(es, v_id.r, host_out_buf);
+        host_out_buf.append("\",\"timestamp\":"); str_utf8(es, v_ts.r, host_out_buf);
+        host_out_buf.append(",\"encodedDataLength\":"); str_utf8(es, v_enc.r, host_out_buf);
+        host_out_buf.append("}}");
+        let r44 = transport(44, channel, host_out_buf[..]);
+        if host_out_buf.len > 262144 { host_out_buf.clear(); }
+        return v_int(r44), true;
+    }
+    if op == 34 && (channel == 1 || channel == 2) {
+        if data.k != VK_STR { return v_int(0), true; }
+        let s = es.strs[data.r];
+        return v_int(cache_body_u16(channel, es.units[s.start..s.start + s.len])), true;
+    }
     host_out_buf.clear();
     if data.k == VK_STR {
-        if op == 34 && channel == 1 {
-            let s = es.strs[data.r];
-            host_out_buf.resize(s.len, 0);
-            for i in s.len { host_out_buf[i] = es.units[s.start + i] as u8; }
-        } else if (op == 37 && (channel & 2) != 0) || op == 39 {
+        if (op == 37 && (channel & 2) != 0) || op == 39 {
             str_utf8(es, data.r, host_out_buf);
             host_out_buf.push(10);
             let raw = arg(es, ab, argc, 3);
@@ -337,6 +396,7 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
     let result = transport(op, channel, host_out_buf[..]);
     if host_out_buf.len > 262144 { host_out_buf.clear(); }
     if result == -2 { return incoming(es), true; }
+    if result == -3 { return incoming_latin1(es), true; }
     return v_int(result), true;
 }
 fn flush_logs(es: Es&) {
@@ -370,7 +430,8 @@ recursive fn start_host(es: Es&, directory: const u8[:], recording: bool, used_s
     path.append(directory);
     path.append("/host.js");
     var src: u8[>..] = [];
-    let found = read_file(path[..], src);
+    let found = ks_linux::read_file_raw(path[..], src);
+    if !recording { ks_prelude_init(directory, "host.snapshot"); }
     if !recording && use_snapshot(directory, src[..], found, "/host.seal") {
         let base = prelude_base(es);
         if !prelude_load(es, base) {
@@ -439,7 +500,7 @@ fn main() {
         host_clock(es);
         var burst: i64 = 0;
         while kind > 0 {
-            let msg = if kind == 17 { incoming_latin1(es) } else { incoming(es) };
+            let msg = if kind == 17 || kind == 19 { incoming_latin1(es) } else { incoming(es) };
             let result, success = call3(es, dispatch, v_undef(), v_int(kind), v_int(event_id()), msg);
             if !success { let e = es.exc; host_report(es, e); }
             run_microtasks(es);

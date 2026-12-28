@@ -226,6 +226,7 @@ K.askFrames = () => { for (const f of [...frames.values()]) if (f[INNER] && !f[I
 K.leave = (destroy = false) => {
   if (K.left || K.leaving) return;
   K.leaving = true;
+  if (K.domWatch) watches.doms.delete(K.domWatch);
   K.cancelTraversals?.();
   if (ownedURLs) for (const url of ownedURLs) blobs.delete(url);
   cancelRefresh();

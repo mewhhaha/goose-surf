@@ -1,0 +1,1349 @@
+// Nonblocking loopback transports for the Linux host.
+namespace ks_http1;
+
+import ks_linux;
+import std;
+import binary;
+import json;
+import base64;
+
+const MAX_HEAD: i64 = 65536;
+const MAX_BODY: i64 = 67108864;
+const IDLE_MS: i64 = 10000;
+const REQ_TIMEOUT_MS: i64 = 60000;
+const MAX_IDLE: i64 = 256;
+const MAX_ACTIVE: i64 = 384;
+const PER_ORIGIN: i64 = 24;
+
+var poll_fd: i64 = -1;
+var http_tag: i64 = 0;
+var ws_tag: i64 = 0;
+
+fn init(epfd: i64, tag_http1: i64, tag_ws: i64) {
+    poll_fd = epfd;
+    http_tag = tag_http1;
+    ws_tag = tag_ws;
+}
+
+// Goose's reusable[] lowering disables sparse data stacks. Keep ordinary
+// growable storage and recycle contiguous spans, merging adjacent holes.
+struct Span { start: i64, end: i64 }
+var pool: u8[>..] = [];
+var holes: Span[>..] = [];
+
+fn extend_pool(end: i64) {
+    while pool.len < end { pool.append(scratch[..min(end - pool.len, scratch.len)]); }
+}
+fn reserve_span(n: i64) -> i64 {
+    if n == 0 { return 0; }
+    for i in holes.len {
+        let start = holes[i].start;
+        if holes[i].end - start < n { continue; }
+        holes[i].start += n;
+        if holes[i].start == holes[i].end { remove_at(holes, i); }
+        return start;
+    }
+    var start = pool.len;
+    if holes.len > 0 && holes[holes.len-1].end == start {
+        start = holes[holes.len-1].start;
+        holes.pop();
+    }
+    extend_pool(start + n);
+    return start;
+}
+fn recycle_span(start: i64, n: i64) {
+    if n <= 0 { return; }
+    let end = start + n;
+    var i = 0;
+    while i < holes.len && holes[i].start < start { i += 1; }
+    if i > 0 && holes[i-1].end == start {
+        holes[i-1].end = end;
+        if i < holes.len && holes[i].start == end {
+            holes[i-1].end = holes[i].end;
+            remove_at(holes, i);
+        }
+    } else if i < holes.len && holes[i].start == end { holes[i].start = start; }
+    else { insert_at(holes, i, Span { start, end }); }
+}
+fn grow(b: Buf&, cap: i64) {
+    if b.cap != 0 {
+        if b.start + b.cap == pool.len {
+            extend_pool(b.start + cap);
+            b.cap = cap;
+            return;
+        }
+    }
+    let dst = reserve_span(cap);
+    if b.len > 0 { pool[dst..dst + b.len].move_from(pool[b.start..b.start + b.len]); }
+    recycle_span(b.start, b.cap);
+    b.start = dst;
+    b.cap = cap;
+}
+
+fn hold_span(data: const u8[:]) -> i64 {
+    if data.len == 0 { return 0; }
+    let dst = reserve_span(data.len);
+    pool[dst..dst + data.len].move_from(data);
+    return dst;
+}
+
+struct Event { kind: i64, id: i64, start: i64, len: i64 }
+var queue: Event[>..] = [];
+var front: i64 = 0;
+
+fn post(kind: i64, id: i64, data: const u8[:]) {
+    let start = hold_span(data);
+    queue.push(Event { kind, id, start, data.len });
+}
+
+fn pop_event(out_kind: i64&, out_id: i64&, out_data: u8[>..]&) -> bool {
+    if front == queue.len { return false; }
+    let ev = queue[front];
+    out_kind = ev.kind;
+    out_id = ev.id;
+    out_data.clear();
+    if ev.len > 0 {
+        out_data.append(pool[ev.start..ev.start + ev.len]);
+        recycle_span(ev.start, ev.len);
+    }
+    front += 1;
+    if front == queue.len { queue.clear(); front = 0; }
+    return true;
+}
+
+// Sockets and queued events own disjoint spans of the reusable byte pool.
+struct Buf { start: i64 = 0, cap: i64 = 0, len: i64 = 0 }
+fn bytes(b: Buf) -> u8[:] { return pool[b.start..b.start + b.len]; }
+fn release(b: Buf&) {
+    if b.cap > 0 { recycle_span(b.start, b.cap); }
+    b = Buf {};
+}
+fn add(b: Buf&, data: const u8[:]) {
+    let n = b.len + data.len;
+    if n > b.cap { grow(b, next_pow2(n)); }
+    if data.len > 0 { pool[b.start + b.len..b.start + n].move_from(data); }
+    b.len = n;
+}
+fn consume(b: Buf&, n: i64) {
+    b.len -= n;
+    if b.len > 0 { pool[b.start..b.start + b.len].move_from(pool[b.start + n..b.start + n + b.len]); }
+}
+
+fn lower(s: const u8[:]) -> u8[>..] {
+    var tmp: u8[>..] = [];
+    tmp.append(s);
+    to_lower(tmp[..]);
+    return tmp;
+}
+fn token(s: const u8[:]) -> bool {
+    for ch in s {
+        if !ascii::is_alnum(ch) && ch != 96 && !contains("!#$%&'*+-.^_|~", ch) { return false; }
+    }
+    return s.len > 0;
+}
+fn number(s: const u8[:], radix: i64) -> i64 {
+    if s.len == 0 { return -1; }
+    var n: i64 = 0;
+    for ch in s {
+        let d = ascii::hex_value(ch);
+        if d < 0 || d >= radix || n > (9223372036854775807 - d) / radix { return -1; }
+        n = n * radix + d;
+    }
+    return n;
+}
+fn quoted_latin(out: u8[>..]&, s: const u8[:]) {
+    var utf: u8[>..] = [];
+    for b in s { push_utf8(utf, b); }
+    json::format_string(out, utf[..]);
+}
+fn header_pair(out: u8[>..]&, key: const u8[:], value: const u8[:]) {
+    if out.len > 1 { out.push(','); }
+    out.append("[\"");
+    out.append(key);
+    out.append("\",");
+    quoted_latin(out, value);
+    out.push(']');
+}
+
+const IPV4: i64 = 1;
+const IPV6: i64 = 2;
+const LOCAL: i64 = 3;
+struct Origin { host: i64 = 0, port: i64 = 80 }
+var allowed: Origin[>..] = [];
+var filtered = false;
+fn same(a: Origin, b: Origin) -> bool { return a.host == b.host && a.port == b.port; }
+fn permitted(origin: Origin) -> bool {
+    if !filtered { return true; }
+    for a in allowed { if same(a, origin) { return true; } }
+    return false;
+}
+fn parse_url(url: const u8[:], ws: bool, setting: bool, dest: Origin&, target: u8[>..]&) -> bool {
+    for b in url { if b <= 32 || b == 127 { return false; } }
+    let scheme, rest, ok = split_once(url, "://");
+    if !ok { return false; }
+    let proto = lower(scheme);
+    if ws {
+        if proto[..] != "ws" { return false; }
+    } else if proto[..] != "http" && !(setting && proto[..] == "https") { return false; }
+    var end = 0;
+    while end < rest.len && !contains("/?#", rest[end]) { end += 1; }
+    let auth = lower(rest[..end]);
+    var i = 0;
+    if starts_with(auth[..], "[::1]") { dest.host = IPV6; i = 5; }
+    else if starts_with(auth[..], "127.0.0.1") { dest.host = IPV4; i = 9; }
+    else if starts_with(auth[..], "localhost") { dest.host = LOCAL; i = 9; }
+    else { return false; }
+    if i < auth.len {
+        if auth[i] != ':' { return false; }
+        dest.port = number(auth[i + 1..], 10);
+        if dest.port < 1 || dest.port > 65535 { return false; }
+    }
+    let path, _, fragment = split_once(rest[end..], '#');
+    if setting && (fragment || (path.len > 0 && path != "/")) { return false; }
+    if path.len == 0 || path[0] == '?' { target.push('/'); }
+    target.append(path);
+    // Secure origins never authorize the plain transports.
+    if proto[..] == "https" { dest.host = 0; }
+    return true;
+}
+
+// Called only for a present environment variable. An invalid setting
+// fails startup in ks_host_io and cannot silently disable the filter.
+fn set_allowed_origins(env_val: const u8[:]) -> bool {
+    allowed.clear();
+    filtered = true;
+    for group in split(env_val, ',') {
+        if trim(group).len == 0 { allowed.clear(); return false; }
+        for entry in words(group) {
+            var a = Origin {};
+            var path: u8[>..] = [];
+            if !parse_url(entry, false, true, a, path) { allowed.clear(); return false; }
+            if a.host != 0 { allowed.push(a); }
+        }
+    }
+    return true;
+}
+
+const QUEUED: i64 = 0;
+const CONNECTING: i64 = 1;
+const WRITING: i64 = 2;
+const HEAD: i64 = 3;
+const PAUSED: i64 = 4;
+const READING: i64 = 5;
+const OPEN: i64 = 6;
+const CLOSING: i64 = 7;
+const DEAD: i64 = 8;
+
+struct Socket {
+    fd: i64 = -1, watch: i64 = 0, serial: i64 = 0, v6: bool = false,
+    origin: Origin = Origin {}, context: Buf = Buf {},
+}
+struct Idle { sock: Socket, expires: i64 }
+struct Conn {
+    id: i64 = 0, sock: Socket = Socket {}, state: i64 = QUEUED,
+    deadline: i64 = 0, reused: bool = false, keep: bool = false,
+    output: Buf = Buf {}, sent: i64 = 0, input: Buf = Buf {}, scanned: i64 = 0,
+    request_headers: Buf = Buf {}, head_only: bool = false, interim: i64 = 0,
+    left: i64 = 0, chunked: bool = false, separator: bool = false,
+    trailers: bool = false, budget: i64 = MAX_HEAD, eof_mode: bool = false,
+    wire: i64 = 0, framing: i64 = 0, coding: i64 = 0, decoded: bool = false,
+    payload: Buf = Buf {}, offset: i64 = 0,
+    ws: bool = false, accept: Buf = Buf {}, protocols: Buf = Buf {},
+    opcode: i64 = 0, peer_closed: bool = false,
+}
+var active: Conn[>..] = [];
+var waiting: Conn[>..] = [];
+var idle: Idle[>..] = [];
+var serial: i64 = 0;
+var next_socket: i64 = 0;
+var running: i64 = 0;
+
+fn find_id(id: i64, ws: bool) -> i64 {
+    for c, i in active { if c.id == id && c.ws == ws { return i; } }
+    return -1;
+}
+fn queued(id: i64) -> i64 {
+    for c, i in waiting { if c.id == id { return i; } }
+    return -1;
+}
+fn has(id: i64) -> bool { return find_id(id, false) >= 0 || queued(id) >= 0; }
+
+// SHA-1 over exactly 24 bytes of base64 nonce plus the 36-byte WS GUID.
+// The 60-byte message and its padding always occupy two blocks.
+fn ws_sha1(key: const u8[:], out: u8[>..]&) {
+    var msg: u8[128] = [0; 128];
+    msg[..24].move_from(key);
+    msg[24..60].move_from("258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
+    msg[60] = 128;
+    msg[126] = 1;
+    msg[127] = 224;
+    var h: u32[5] = [0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0];
+    for part in 2 {
+        var w: u32[80] = [0; 80];
+        for i in 16 { w[i] = binary::u32be(msg[..], 64 * part + 4 * i); }
+        for i in 16..80 { w[i] = rotl(w[i-3] ^ w[i-8] ^ w[i-14] ^ w[i-16], 1); }
+        var a = h[0]; var b = h[1]; var c = h[2]; var d = h[3]; var e = h[4];
+        for i in 80 {
+            var f = b ^ c ^ d;
+            var k: u32 = 0xca62c1d6;
+            if i < 20 { f = d ^ (b & (c ^ d)); k = 0x5a827999; }
+            else if i < 40 { k = 0x6ed9eba1; }
+            else if i < 60 { f = (b & c) | ((b | c) & d); k = 0x8f1bbcdc; }
+            let t = rotl(a, 5) + f + e + k + w[i];
+            e = d; d = c; c = rotl(b, 30); b = a; a = t;
+        }
+        h[0] += a; h[1] += b; h[2] += c; h[3] += d; h[4] += e;
+    }
+    var digest: u8[>..] = [];
+    for v in h { binary::write_u32be(digest, v); }
+    base64::encode(out, digest[..]);
+}
+
+fn header(req: u8[>..]&, pairs: u8[>..]&, key: const u8[:], val: const u8[:]) {
+    req.append(key); req.append(": "); req.append(val); req.append("\r\n");
+    header_pair(pairs, key, val);
+}
+fn user_header(r: json::Reader&, key: const u8[:], ws: bool, req: u8[>..]&, pairs: u8[>..]&, enc: bool&) {
+    var tmp: u8[>..] = [];
+    let value = json::read_string(r, tmp);
+    if !token(key) { json::fail(r, "bad header name"); return; }
+    var raw: u8[>..] = [];
+    each_utf8(value) { cp =>
+        if (cp < 32 && cp != 9) || cp == 127 || cp > 255 { json::fail(r, "bad header value"); }
+        else { raw.push(cp as! u8); }
+    }
+    let name = lower(key);
+    if name[..] == "host" || name[..] == "connection" || name[..] == "content-length" ||
+       name[..] == "transfer-encoding" { return; }
+    if ws && (name[..] == "upgrade" || starts_with(name[..], "sec-websocket-")) { return; }
+    if name[..] == "accept-encoding" { enc = true; }
+    header(req, pairs, key, raw[..]);
+}
+fn read_headers(r: json::Reader&, ws: bool, req: u8[>..]&, pairs: u8[>..]&, enc: bool&) {
+    if json::peek(r) == '{' {
+        json::each_member(r) { name => user_header(r, name, ws, req, pairs, enc); }
+        return;
+    }
+    json::each_element(r) {
+        var key: u8[>..] = [];
+        var count = 0;
+        json::each_element(r) {
+            if count == 0 {
+                var tmp: u8[>..] = [];
+                key.append(json::read_string(r, tmp));
+            } else { user_header(r, key[..], ws, req, pairs, enc); }
+            count += 1;
+        }
+        if count != 2 { json::fail(r, "expected header pair"); }
+    }
+}
+
+fn prepare(c: Conn&, data: const u8[:]) -> bool {
+    var r = json::reader(data);
+    var method: u8[>..] = [];
+    var url: u8[>..] = [];
+    var context: u8[>..] = [];
+    var body: u8[>..] = [];
+    var protocols: u8[>..] = [];
+    var fields: u8[>..] = [];
+    var extra = str("[");
+    var enc = false;
+    var has_body = false;
+    json::each_member(r) { key =>
+        var tmp: u8[>..] = [];
+        if key == "id" {
+            c.id = json::read_int(r);
+            if c.id <= 0 { json::fail(r, "bad id"); }
+        } else if key == "url" { url.append(json::read_string(r, tmp)); }
+        else if key == "method" && !c.ws { method.append(json::read_string(r, tmp)); }
+        else if (key == "context" || key == "contextId") && json::peek(r) == '"' {
+            context.append(json::read_string(r, tmp));
+        } else if key == "body" && !c.ws && json::peek(r) != 'n' {
+            has_body = true;
+            if !base64::decode(body, json::read_string(r, tmp)) { json::fail(r, "bad body"); }
+        } else if key == "headers" && json::peek(r) != 'n' {
+            read_headers(r, c.ws, fields, extra, enc);
+        } else if key == "protocols" && c.ws && json::peek(r) != 'n' {
+            json::each_element(r) {
+                let name = json::read_string(r, tmp);
+                if !token(name) { json::fail(r, "bad protocol"); }
+                if protocols.len > 0 { protocols.append(", "); }
+                protocols.append(name);
+            }
+        } else { json::skip(r); }
+    }
+    if !json::finish(r) { return false; }
+    if c.ws { method.append("GET"); }
+    if !token(method[..]) { return false; }
+    var target: u8[>..] = [];
+    if !parse_url(url[..], c.ws, false, c.sock.origin, target) || !permitted(c.sock.origin) { return false; }
+    let a = c.sock.origin;
+    var authority: u8[>..] = [];
+    if a.host == IPV6 { authority.append("[::1]"); }
+    else if a.host == LOCAL { authority.append("localhost"); }
+    else { authority.append("127.0.0.1"); }
+    if a.port != 80 { authority.push(':'); format(authority, a.port); }
+    var req = str(method[..], " ", target[..], " HTTP/1.1\r\n");
+    var pairs = str("[");
+    header(req, pairs, "Host", authority[..]);
+    req.append(fields[..]);
+    if extra.len > 1 { pairs.push(','); pairs.append(extra[1..]); }
+    if c.ws {
+        var nonce: u8[16] = [0; 16];
+        if ks_linux::getrandom(nonce[..]) != 16 { return false; }
+        var key: u8[>..] = [];
+        base64::encode(key, nonce[..]);
+        var expected: u8[>..] = [];
+        ws_sha1(key[..], expected);
+        add(c.accept, expected[..]);
+        add(c.protocols, protocols[..]);
+        req.append("Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: ");
+        req.append(key[..]); req.append("\r\n");
+        if protocols.len > 0 {
+            req.append("Sec-WebSocket-Protocol: "); req.append(protocols[..]); req.append("\r\n");
+        }
+    } else {
+        if !enc { header(req, pairs, "Accept-Encoding", "gzip, deflate"); }
+        if has_body || method[..] == "POST" || method[..] == "PUT" {
+            header(req, pairs, "Content-Length", str(body.len));
+        }
+        pairs.push(']');
+        add(c.request_headers, pairs[..]);
+        add(c.sock.context, context[..]);
+        c.head_only = method[..] == "HEAD";
+    }
+    req.append("\r\n");
+    add(c.output, req[..]);
+    add(c.output, body[..]);
+    return true;
+}
+
+fn watch(s: Socket&, events: i64, ws: bool) -> bool {
+    if events == s.watch { return true; }
+    var op = ks_linux::EPOLL_CTL_ADD;
+    if s.watch != 0 { op = ks_linux::EPOLL_CTL_MOD; }
+    if events == 0 { op = ks_linux::EPOLL_CTL_DEL; }
+    var tag = http_tag;
+    if ws { tag = ws_tag; }
+    let data = (tag << 32) | s.fd;
+    var rc = ks_linux::epoll_ctl(poll_fd, op, s.fd, events, data);
+    if op == ks_linux::EPOLL_CTL_MOD && rc == ks_linux::ENOENT {
+        rc = ks_linux::epoll_ctl(poll_fd, ks_linux::EPOLL_CTL_ADD, s.fd, events, data);
+    } else if op == ks_linux::EPOLL_CTL_ADD && rc == ks_linux::EEXIST {
+        rc = ks_linux::epoll_ctl(poll_fd, ks_linux::EPOLL_CTL_MOD, s.fd, events, data);
+    }
+    if rc < 0 && !(events == 0 && rc == ks_linux::ENOENT) { return false; }
+    s.watch = events;
+    return true;
+}
+fn disconnect(s: Socket&, ws: bool) {
+    if s.fd >= 0 {
+        let _ = watch(s, 0, ws);
+        let _ = ks_linux::close(s.fd);
+        s.fd = -1;
+        s.watch = 0;
+    }
+}
+fn quiet(fd: i64) -> bool {
+    var p: i32[2] = [fd as! i32, 1];
+    return ks_linux::ppoll_ms(p[..], 0) == 0;
+}
+fn discard(i: i64) {
+    disconnect(idle[i].sock, false);
+    release(idle[i].sock.context);
+    remove_at(idle, i);
+}
+fn retire(c: Conn&) {
+    disconnect(c.sock, c.ws);
+    release(c.sock.context);
+    release(c.output);
+    release(c.request_headers);
+    release(c.input);
+    release(c.payload);
+    release(c.accept);
+    release(c.protocols);
+    c.state = DEAD;
+}
+fn fail(c: Conn&, error: const u8[:]) {
+    if !c.ws { post(7, c.id, error); }
+    else if c.state < OPEN { post(13, c.id, ""); }
+    else if !c.peer_closed { post(12, c.id, "{\"code\":1006,\"reason\":\"\",\"wasClean\":false}"); }
+    retire(c);
+}
+fn complete(c: Conn&, final_data: bool) {
+    if !final_data {
+        if c.framing == 0 { post(15, c.id, str(c.wire)); }
+        else { post(15, c.id, str(c.wire, " ", c.framing)); }
+    }
+    if c.keep && !c.eof_mode && !c.chunked && c.left == 0 && c.input.len == 0 &&
+       quiet(c.sock.fd) && watch(c.sock, ks_linux::EPOLLIN, false) {
+        if idle.len == MAX_IDLE { discard(0); }
+        idle.push(Idle { c.sock, ks_linux::monotonic_ms() + IDLE_MS });
+        c.sock = Socket {};
+    }
+    retire(c);
+}
+fn interest(c: Conn&, mask: i64) {
+    if !watch(c.sock, mask, c.ws) { fail(c, "ECONNRESET"); }
+}
+fn refresh(c: Conn&) { c.deadline = ks_linux::monotonic_ms() + REQ_TIMEOUT_MS; }
+
+fn flush(c: Conn&) {
+    while c.sent < c.output.len {
+        let n = ks_linux::send_nosig(c.sock.fd, bytes(c.output)[c.sent..]);
+        if n == ks_linux::EAGAIN {
+            var mask = ks_linux::EPOLLOUT;
+            if c.state >= OPEN && !c.peer_closed { mask |= ks_linux::EPOLLIN; }
+            interest(c, mask);
+            return;
+        }
+        if n <= 0 { fail(c, "EMPTY_RESPONSE"); return; }
+        c.sent += n;
+        if c.state == WRITING { refresh(c); }
+    }
+    release(c.output);
+    c.sent = 0;
+    if c.peer_closed { retire(c); return; }
+    if c.state == WRITING { c.state = HEAD; }
+    interest(c, ks_linux::EPOLLIN);
+}
+
+fn dial(c: Conn&, v6: bool) -> i64 {
+    var family = ks_linux::AF_INET;
+    if v6 { family = ks_linux::AF_INET6; }
+    let fd = ks_linux::socket(family, ks_linux::SOCK_STREAM | ks_linux::SOCK_NONBLOCK | ks_linux::SOCK_CLOEXEC);
+    if fd < 0 { return -fd; }
+    c.sock.fd = fd;
+    c.sock.v6 = v6;
+    let _ = ks_linux::setsockopt_i32(fd, ks_linux::IPPROTO_TCP, ks_linux::TCP_NODELAY, 1);
+    var rc = 0;
+    if v6 {
+        var addr: u8[28] = [0; 28];
+        ks_linux::sockaddr_in6_loopback(c.sock.origin.port, addr);
+        rc = ks_linux::connect(fd, addr[..]);
+    } else {
+        var addr: u8[16] = [0; 16];
+        ks_linux::sockaddr_in4(127, 0, 0, 1, c.sock.origin.port, addr);
+        rc = ks_linux::connect(fd, addr[..]);
+    }
+    if rc < 0 && rc != ks_linux::EINPROGRESS { return -rc; }
+    next_socket += 1;
+    c.sock.serial = next_socket;
+    if rc == 0 { c.state = WRITING; flush(c); }
+    else { c.state = CONNECTING; interest(c, ks_linux::EPOLLOUT); }
+    return 0;
+}
+fn connect_error(c: Conn&, err: i64) {
+    var code = err;
+    if c.sock.origin.host == LOCAL && !c.sock.v6 && (code == 111 || code == 101) {
+        disconnect(c.sock, c.ws);
+        code = dial(c, true);
+        if code == 0 { return; }
+    }
+    if code == 110 { fail(c, "ETIMEDOUT"); }
+    else if code == 104 || code == 32 { fail(c, "EMPTY_RESPONSE"); }
+    else { fail(c, "ECONNREFUSED"); }
+}
+fn start(c: Conn&) {
+    refresh(c);
+    if !c.ws {
+        var i = idle.len;
+        while i > 0 {
+            i -= 1;
+            let s = idle[i].sock;
+            if !same(s.origin, c.sock.origin) || bytes(s.context) != bytes(c.sock.context) { continue; }
+            if idle[i].expires <= ks_linux::monotonic_ms() || !quiet(s.fd) { discard(i); continue; }
+            release(c.sock.context);
+            c.sock = s;
+            remove_at(idle, i);
+            c.reused = true;
+            c.state = WRITING;
+            flush(c);
+            return;
+        }
+        if idle.len + running > MAX_ACTIVE { discard(0); }
+    }
+    let err = dial(c, c.sock.origin.host == IPV6);
+    if err != 0 { connect_error(c, err); }
+}
+
+fn room(origin: Origin) -> bool {
+    if running >= MAX_ACTIVE { return false; }
+    if running < PER_ORIGIN { return true; }
+    var n = 0;
+    for c in active {
+        if !c.ws && same(c.sock.origin, origin) { n += 1; }
+    }
+    return n < PER_ORIGIN;
+}
+// Defer removal until the current callback releases its connection reference.
+fn schedule() {
+    // Only released HTTP slots can admit previously blocked requests.
+    let previous = running;
+    var j = active.len;
+    while j > 0 {
+        j -= 1;
+        if active[j].state == DEAD {
+            if !active[j].ws { running -= 1; }
+            swap_remove(active, j);
+        }
+    }
+    var i = 0;
+    while i < waiting.len && running < previous {
+        if !room(waiting[i].sock.origin) { i += 1; continue; }
+        active.push(remove_at(waiting, i));
+        running += 1;
+        start(active[active.len - 1]);
+        if active[active.len - 1].state == DEAD { active.pop(); running -= 1; }
+    }
+}
+fn submit(data: const u8[:], ws: bool) -> i64 {
+    var c = Conn { ws: ws };
+    if !prepare(c, data) { retire(c); return -1; }
+    var result = 0;
+    // The JS bridge omits id and expects the host-assigned handle back.
+    if c.id == 0 {
+        serial += 1;
+        while has(serial) || find_id(serial, true) >= 0 { serial += 1; }
+        c.id = serial;
+        result = serial;
+    } else if has(c.id) || find_id(c.id, true) >= 0 { retire(c); return -1; }
+    if !ws && !room(c.sock.origin) {
+        waiting.push(c);
+        return result;
+    }
+    if !ws { running += 1; }
+    let i = active.len;
+    active.push(c);
+    start(active[i]);
+    if active[i].state == DEAD { schedule(); }
+    return result;
+}
+fn send_request_json(req_json: const u8[:]) -> i64 { return submit(req_json, false); }
+fn ws_open_json(req_json: const u8[:]) -> i64 { return submit(req_json, true); }
+fn cancel(id: i64) -> i64 {
+    let i = find_id(id, false);
+    if i >= 0 { fail(active[i], ""); schedule(); return 0; }
+    let j = queued(id);
+    if j < 0 { return -1; }
+    fail(waiting[j], "");
+    remove_at(waiting, j);
+    return 0;
+}
+
+// Bounded RFC 1951 decoder adapted from ks_inflate.goose. Keep the
+// input borrowed so decoding a large response needs only one output.
+root struct Inflater {
+    isrc: Buf, idat: u8[>..] = [],
+    huf: i64[>..] = [], hlen: i64[>..] = [],
+}
+struct BitIn { pos: i64, acc: i64 = 0, n: i64 = 0, eof: bool = false }
+// A canonical Huffman table takes HUF numbers of es.huf: how many codes there
+// are of each length, then the symbols in order.
+const HUF: i64 = 16 + 288;
+
+// Build table t from the code lengths in es.hlen.
+fn huf_build(es: Inflater&, t: i64, lengths: const i64[:]) {
+    let base = t * HUF;
+    for i in 16 { es.huf[base + i] = 0; }
+    for l in lengths { let q = base + l; es.huf[q] = es.huf[q] + 1; }
+    es.huf[base] = 0;
+    var next: i64[17] = [0; 17];
+    for i in 1..16 { next[i + 1] = next[i] + es.huf[base + i]; }
+    for s in lengths.len {
+        let l = lengths[s];
+        if l > 0 { es.huf[base + 16 + next[l]] = s; next[l] = next[l] + 1; }
+    }
+}
+
+// ----------------------------------------------------------------- inflate
+fn bi_bits(es: const Inflater&, b: BitIn&, k: i64) -> i64 {
+    while b.n < k {
+        if b.pos == es.isrc.len { b.eof = true; return 0; }
+        b.acc = b.acc | ((pool[es.isrc.start + b.pos] as i64) << b.n);
+        b.pos += 1;
+        b.n += 8;
+    }
+    let v = b.acc & ((1 << k) - 1);
+    b.acc = b.acc >> k;
+    b.n -= k;
+    return v;
+}
+fn bi_code(es: const Inflater&, b: BitIn&, t: i64) -> i64 {
+    let base = t * HUF;
+    var code: i64 = 0; var first: i64 = 0; var index: i64 = 0;
+    for l in 1..16 {
+        if b.n == 0 {
+            code = code | bi_bits(es, b, 1);
+            if b.eof { return -1; }
+        } else { code = code | (b.acc & 1); b.acc = b.acc >> 1; b.n -= 1; }
+        let count = es.huf[base + l];
+        if code - count < first { return es.huf[base + 16 + index + (code - first)]; }
+        index += count;
+        first = (first + count) << 1;
+        code = code << 1;
+    }
+    return -1;
+}
+// Return the first byte after the final block, or -1 for malformed data.
+// Like the native HTTP decoder, keep completed output if input runs out.
+fn inflate_until(es: Inflater&, from: i64) -> i64 {
+    let len_base: i64[29] = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258];
+    let len_bits: i64[29] = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0];
+    let dist_base: i64[30] = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577];
+    let order: i64[19] = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
+    es.huf.resize(HUF * 3, 0);
+    var b = BitIn { pos: from };
+    let src = bytes(es.isrc);
+    loop {
+        let last = bi_bits(es, b, 1);
+        let kind = bi_bits(es, b, 2);
+        if b.eof { return src.len; }
+        if kind == 3 { return -1; }
+        if kind == 0 {
+            b.acc = 0;
+            b.n = 0;
+            if b.pos + 4 > src.len { return src.len; }
+            let n = binary::u16le(src, b.pos) as i64;
+            if n + (binary::u16le(src, b.pos + 2) as i64) != 65535 { return -1; }
+            b.pos += 4;
+            let available = min(n, src.len - b.pos);
+            if es.idat.len + available > MAX_BODY { return -1; }
+            es.idat.append(src[b.pos..b.pos + available]);
+            b.pos += available;
+        } else {
+            es.hlen.clear();
+            if kind == 1 {
+                for i in 288 { if i < 144 { es.hlen.push(8); } else if i < 256 { es.hlen.push(9); } else if i < 280 { es.hlen.push(7); } else { es.hlen.push(8); } }
+                huf_build(es, 0, es.hlen[..]);
+                es.hlen.clear();
+                for i in 32 { es.hlen.push(5); }
+                huf_build(es, 1, es.hlen[..]);
+            } else {
+                let nl = bi_bits(es, b, 5) + 257;
+                let nd = bi_bits(es, b, 5) + 1;
+                let nc = bi_bits(es, b, 4) + 4;
+                if b.eof { return src.len; }
+                if nl > 286 || nd > 30 { return -1; }
+                for i in 19 { es.hlen.push(0); }
+                for i in nc { let v = bi_bits(es, b, 3); es.hlen[order[i]] = v; }
+                if b.eof { return src.len; }
+                huf_build(es, 2, es.hlen[..]);
+                if !valid_lengths(es, 2) { return -1; }
+                es.hlen.clear();
+                while es.hlen.len < nl + nd {
+                    let s = bi_code(es, b, 2);
+                    if b.eof { return src.len; }
+                    if s < 0 { return -1; }
+                    if s < 16 { es.hlen.push(s); continue; }
+                    var rep: i64 = 0;
+                    var v: i64 = 0;
+                    if s == 16 {
+                        if es.hlen.len == 0 { return -1; }
+                        v = es.hlen[es.hlen.len - 1];
+                        rep = 3 + bi_bits(es, b, 2);
+                    } else if s == 17 { rep = 3 + bi_bits(es, b, 3); } else { rep = 11 + bi_bits(es, b, 7); }
+                    if b.eof { return src.len; }
+                    for i in rep { es.hlen.push(v); }
+                }
+                if es.hlen[256] == 0 || es.hlen.len > nl + nd { return -1; }
+                huf_build(es, 0, es.hlen[..nl]);
+                huf_build(es, 1, es.hlen[nl..]);
+                if !valid_lengths(es, 0) || !valid_lengths(es, 1) { return -1; }
+            }
+            loop {
+                let s = bi_code(es, b, 0);
+                if b.eof { return src.len; }
+                if s < 0 { return -1; }
+                if s < 256 { if es.idat.len >= MAX_BODY { return -1; } es.idat.push(s as! u8); continue; }
+                if s == 256 { break; }
+                if s > 285 { return -1; }
+                let n = len_base[s - 257] + bi_bits(es, b, len_bits[s - 257]);
+                let ds = bi_code(es, b, 1);
+                if b.eof { return src.len; }
+                if ds < 0 || ds > 29 { return -1; }
+                let d = dist_base[ds] + bi_bits(es, b, max(0, ds / 2 - 1));
+                if b.eof { return src.len; }
+                if d > es.idat.len || es.idat.len + n > MAX_BODY { return -1; }
+                // With overlapping matches, bytes already copied extend the
+                // repeating pattern. Double the available prefix each time.
+                let at = es.idat.len;
+                if n < 12 {
+                    for i in n { let v = es.idat[at - d + i]; es.idat.push(v); }
+                } else if d == 1 {
+                    let v = es.idat[at - 1];
+                    es.idat.resize(at + n, v);
+                } else {
+                    var written: i64 = 0;
+                    while written < n {
+                        let amount = min(n - written, d + written);
+                        es.idat.append(es.idat[at - d..at - d + amount]);
+                        written += amount;
+                    }
+                }
+            }
+        }
+        if last == 1 { return b.pos; }
+    }
+    return -1;
+}
+
+
+fn valid_lengths(es: const Inflater&, t: i64) -> bool {
+    var left: i64 = 1;
+    var count: i64 = 0;
+    for i in 1..16 {
+        let n = es.huf[t * HUF + i];
+        count += n;
+        left = left * 2 - n;
+        if left < 0 { return false; }
+    }
+    return left == 0 || (t == 1 && count == 0) || (t != 2 && count == 1 && es.huf[t * HUF + 1] == 1);
+}
+
+fn crc32(data: const u8[:]) -> u32 {
+    var table: u32[256] = [0; 256];
+    for i in 256 {
+        var v = i as! u32;
+        for j in 8 {
+            let bit = v & 1;
+            v = v >> 1;
+            if bit != 0 { v ^= 0xedb88320; }
+        }
+        table[i] = v;
+    }
+    var crc: u32 = 0xffffffff;
+    for ch in data { crc = (crc >> 8) ^ table[(crc ^ ch) & 255]; }
+    return crc ^ 0xffffffff;
+}
+fn adler32(data: const u8[:]) -> u32 {
+    var a: u32 = 1;
+    var b: u32 = 0;
+    for ch in data { a = (a + ch) % 65521; b = (b + a) % 65521; }
+    return (b << 16) | a;
+}
+fn gunzip(z: Inflater&) -> bool {
+    let src = bytes(z.isrc);
+    if src[0] != 31 || (src.len >= 2 && src[1] != 139) { return false; }
+    if src.len < 4 { return true; }
+    let flags = src[3];
+    if src[2] != 8 || flags >= 32 { return false; }
+    var pos = 10;
+    if pos >= src.len { return true; }
+    if flags & 4 != 0 {
+        if pos + 2 > src.len { return true; }
+        pos += 2 + (binary::u16le(src, pos) as i64);
+        if pos >= src.len { return true; }
+    }
+    for bit in 3..5 {
+        if flags & (1 << bit) != 0 {
+            while pos < src.len && src[pos] != 0 { pos += 1; }
+            if pos == src.len { return true; }
+            pos += 1;
+        }
+    }
+    if flags & 2 != 0 {
+        if pos + 2 > src.len { return true; }
+        if (crc32(src[..pos]) & 65535) != binary::u16le(src, pos) { return false; }
+        pos += 2;
+    }
+    // Chromium stops before the gzip trailer, even for multiple members.
+    return inflate_until(z, pos) >= 0;
+}
+fn deflate(z: Inflater&) -> bool {
+    let s = bytes(z.isrc);
+    if s[0] & 15 != 8 { return inflate_until(z, 0) >= 0; }
+    if s.len < 2 { return true; }
+    if s[0] >= 128 || binary::u16be(s, 0) % 31 != 0 || s[1] & 32 != 0 { return false; }
+    let end = inflate_until(z, 2);
+    if end < 0 { return false; }
+    // Check a complete Adler-32 at the stream boundary, ignoring later bytes.
+    return end + 4 > s.len || adler32(z.idat[..]) == binary::u32be(s, end);
+}
+fn decode_body(c: Conn&) -> bool {
+    while c.coding > 0 && c.payload.len > 0 {
+        var z = Inflater { isrc: c.payload };
+        if c.coding & 3 == 1 {
+            if !gunzip(z) { return false; }
+        } else if !deflate(z) { return false; }
+        release(c.payload);
+        add(c.payload, z.idat[..]);
+        c.coding = c.coding >> 2;
+    }
+    c.decoded = true;
+    return true;
+}
+
+// Response heads. No body bytes are dispatched until read_more grants
+// one read, even when the head and the first body bytes arrived together.
+fn contains_token(list: const u8[:], name: const u8[:]) -> bool {
+    for item in split(list, ',') { if trim(item) == name { return true; } }
+    return false;
+}
+fn parse_head(c: Conn&, head: const u8[:]) -> bool {
+    if contains(head, 0) { return false; }
+    let lines = split(head, '\n');
+    if lines.len == 0 { return false; }
+    let status_line = trim_end(lines[0]);
+    let http10 = starts_with(status_line, "HTTP/1.0 ");
+    if !http10 && !starts_with(status_line, "HTTP/1.1 ") { return false; }
+    let status_text = trim_start(status_line[9..]);
+    if status_text.len < 3 || (status_text.len > 3 && !contains(" \t", status_text[3])) { return false; }
+    let status = number(status_text[..3], 10);
+    if status < 100 { return false; }
+    let reason = trim(status_text[3..]);
+    if contains(reason, '\r') { return false; }
+    if status < 200 && status != 101 {
+        c.interim += 1;
+        return c.interim <= 16;
+    }
+    var keep = !http10 && c.interim == 0 && status >= 200 && status <= 599 && ends_with(head, "\r\n\r\n");
+    var pairs = str("[");
+    var length: const u8[:] = "";
+    var has_length = false;
+    var upgrade = false;
+    var connection = false;
+    var accepted = false;
+    var protocol: const u8[:] = "";
+    for line, i in lines {
+        if line.len == 0 { continue; }
+        var end = line.len;
+        if line[end-1] == '\r' { end -= 1; } else { keep = false; }
+        let row = line[..end];
+        if contains(row, '\r') { return false; }
+        if i == 0 || row.len == 0 { continue; }
+        let key, raw, found = split_once(row, ':');
+        if !found || !token(key) { return false; }
+        let value = trim(raw);
+        header_pair(pairs, key, value);
+        let name = lower(key);
+        if name[..] == "connection" {
+            let v = lower(value);
+            if v[..] != "keep-alive" { keep = false; }
+            if contains_token(v[..], "upgrade") { connection = true; }
+        } else if name[..] == "upgrade" {
+            keep = false;
+            upgrade = lower(value)[..] == "websocket";
+        } else if c.ws {
+            if name[..] == "sec-websocket-accept" {
+                if accepted || value != bytes(c.accept) { return false; }
+                accepted = true;
+            } else if name[..] == "sec-websocket-protocol" {
+                if protocol.len != 0 || !token(value) || !contains_token(bytes(c.protocols), value) { return false; }
+                protocol = value;
+            } else if name[..] == "sec-websocket-extensions" { return false; }
+        } else if name[..] == "content-length" {
+            for part in split(value, ',') {
+                let v = trim(part);
+                if has_length {
+                    keep = false;
+                    if length != v { return false; }
+                }
+                length = v;
+                has_length = true;
+            }
+        } else if name[..] == "transfer-encoding" {
+            if c.chunked || lower(value)[..] != "chunked" { return false; }
+            c.chunked = true;
+        } else if name[..] == "content-encoding" {
+            for item in split(value, ',') {
+                let coding = lower(trim(item));
+                if c.coding < 0 || coding[..] == "identity" { continue; }
+                if c.coding >= 1 << 58 { return false; }
+                if coding[..] == "gzip" || coding[..] == "x-gzip" { c.coding = c.coding * 4 + 1; }
+                else if coding[..] == "deflate" { c.coding = c.coding * 4 + 2; }
+                else { c.coding = -1; }
+            }
+        }
+    }
+    pairs.push(']');
+    if c.ws {
+        if status != 101 || http10 || !accepted || !upgrade || !connection { return false; }
+        var info = str("{\"protocol\":");
+        json::format_string(info, protocol);
+        info.append(",\"headers\":"); info.append(pairs[..]); info.push('}');
+        post(9, c.id, info[..]);
+        c.state = OPEN;
+        release(c.accept); release(c.protocols);
+        return true;
+    }
+    if has_length && c.chunked { return false; }
+    let empty = c.head_only || status == 101 || status == 204 || status == 205 || status == 304;
+    if empty { c.chunked = false; }
+    else if !c.chunked {
+        if has_length {
+            c.left = number(length, 10);
+            if c.left < 0 { return false; }
+        } else { c.eof_mode = true; }
+    }
+    c.keep = keep;
+    var info = str("{\"status\":", status, ",\"statusText\":");
+    quoted_latin(info, reason);
+    info.append(",\"headers\":"); info.append(pairs[..]);
+    info.append(",\"requestHeaders\":"); info.append(bytes(c.request_headers));
+    info.append(",\"protocol\":");
+    if http10 { info.append("\"http/1.0\""); } else { info.append("\"http/1.1\""); }
+    info.append(",\"remoteIPAddress\":");
+    if c.sock.v6 { info.append("\"::1\""); } else { info.append("\"127.0.0.1\""); }
+    info.append(str(",\"remotePort\":", c.sock.origin.port, ",\"connectionId\":", c.sock.serial,
+                    ",\"headerBytes\":", head.len, ",\"connectionReused\":"));
+    json::format_bool(info, c.reused);
+    if empty { info.append(",\"noBody\":true"); }
+    info.push('}');
+    post(6, c.id, info[..]);
+    release(c.request_headers);
+    c.head_only = empty;
+    c.state = PAUSED;
+    return true;
+}
+
+var scratch: u8[65536] = [0; 65536];
+fn receive(c: Conn&) -> i64 {
+    let n = ks_linux::recv(c.sock.fd, scratch[..]);
+    if n > 0 {
+        add(c.input, scratch[..n]);
+        if c.state < OPEN { refresh(c); }
+    }
+    return n;
+}
+fn read_head(c: Conn&) {
+    let n = receive(c);
+    if n == ks_linux::EAGAIN { return; }
+    if n < 0 { fail(c, "EMPTY_RESPONSE"); return; }
+    while c.state == HEAD {
+        let data = bytes(c.input);
+        var end = 0;
+        for i in c.scanned..min(data.len, MAX_HEAD) {
+            if data[i] == '\n' && ((i > 0 && data[i-1] == '\n') || (i >= 3 && data[i-3..i+1] == "\r\n\r\n")) {
+                end = i + 1;
+                break;
+            }
+        }
+        if end == 0 && n == 0 && data.len > 0 && data[data.len-1] == '\n' { end = data.len; }
+        if end == 0 {
+            if n == 0 || data.len >= MAX_HEAD { fail(c, "EMPTY_RESPONSE"); }
+            else { c.scanned = data.len; }
+            return;
+        }
+        if !parse_head(c, data[..end]) { fail(c, "EMPTY_RESPONSE"); return; }
+        consume(c.input, end);
+        c.scanned = 0;
+    }
+    if c.ws { return; }
+    if c.head_only { complete(c, false); }
+    else { interest(c, 0); }
+}
+
+// Consume one chunk delimiter, size line or trailer. Preserve partial
+// lines across readiness notifications, including a split CRLF.
+fn chunk_line(c: Conn&) -> i64 {
+    let buf = bytes(c.input)[c.offset..];
+    let nl = position(buf[c.scanned..], '\n');
+    if nl < 0 {
+        if buf.len >= c.budget { return -1; }
+        c.scanned = buf.len;
+        return 0;
+    }
+    let count = c.scanned + nl + 1;
+    if count > c.budget || count < 2 || buf[count-2] != '\r' { return -1; }
+    let line = buf[..count-2];
+    if contains(line, 0) || contains(line, '\r') { return -1; }
+    c.scanned = 0;
+    c.offset += count;
+    c.framing += count;
+    c.budget -= count;
+    if c.trailers {
+        if line.len == 0 { c.chunked = false; }
+    } else if c.separator {
+        if line.len != 0 { return -1; }
+        c.separator = false;
+    } else {
+        let size, _, _ = split_once(line, ';');
+        c.left = number(size, 16);
+        if c.left < 0 { return -1; }
+        if c.left == 0 { c.trailers = true; }
+        else { c.separator = true; c.budget = MAX_HEAD; }
+    }
+    return 1;
+}
+fn pause_body(c: Conn&, part: const u8[:]) {
+    post(17, c.id, part);
+    c.state = PAUSED;
+    interest(c, 0);
+}
+fn decoded_part(c: Conn&) {
+    if c.offset == c.payload.len { complete(c, false); return; }
+    let end = min(c.payload.len, c.offset + 262144);
+    pause_body(c, bytes(c.payload)[c.offset..end]);
+    c.offset = end;
+}
+fn pull(c: Conn&) {
+    if c.decoded { decoded_part(c); return; }
+    let compressed = c.coding > 0;
+    var limit = 262144;
+    if c.wire == 0 && !c.chunked && c.left > limit && c.left <= 2097152 { limit = c.left; }
+    var part: u8[>..] = [];
+    var reads = 0;
+    loop {
+        if c.chunked && c.left == 0 {
+            let rc = chunk_line(c);
+            if rc < 0 { fail(c, "ECONNRESET"); return; }
+            if rc > 0 { continue; }
+        } else if !c.eof_mode && c.left == 0 { break; }
+        else if c.offset < c.input.len {
+            var n = c.input.len - c.offset;
+            if !c.eof_mode { n = min(n, c.left); }
+            if !compressed { n = min(n, limit - part.len); }
+            c.wire += n;
+            if c.wire > MAX_BODY { fail(c, ""); return; }
+            let data = bytes(c.input)[c.offset..c.offset+n];
+            if compressed { add(c.payload, data); }
+            else { part.append(data); }
+            c.offset += n;
+            if !c.eof_mode { c.left -= n; }
+            if !compressed && (c.chunked || part.len == limit) && (c.chunked || c.eof_mode || c.left > 0) {
+                pause_body(c, part[..]);
+                return;
+            }
+            continue;
+        }
+        consume(c.input, c.offset);
+        c.offset = 0;
+        var n = ks_linux::EAGAIN;
+        if reads < 32 { n = receive(c); reads += 1; }
+        if n > 0 { continue; }
+        if part.len > 0 { pause_body(c, part[..]); return; }
+        if n == ks_linux::EAGAIN { interest(c, ks_linux::EPOLLIN); return; }
+        if n == 0 && c.eof_mode { break; }
+        fail(c, "ECONNRESET");
+        return;
+    }
+    consume(c.input, c.offset);
+    c.offset = 0;
+    if compressed {
+        if !decode_body(c) { fail(c, "CONTENT_DECODING_FAILED"); return; }
+        decoded_part(c);
+        return;
+    }
+    if part.len > 0 { post(19, c.id, part[..]); }
+    complete(c, part.len > 0);
+}
+fn read_more(id: i64) -> i64 {
+    let i = find_id(id, false);
+    if i < 0 || active[i].state != PAUSED { return -1; }
+    active[i].state = READING;
+    refresh(active[i]);
+    pull(active[i]);
+    if active[i].state == DEAD { schedule(); }
+    return 0;
+}
+
+fn tick(now_ms: i64) -> i64 {
+    var next: i64 = -1;
+    var i = idle.len;
+    while i > 0 {
+        i -= 1;
+        if idle[i].expires <= now_ms { discard(i); }
+        else if next < 0 || idle[i].expires < next { next = idle[i].expires; }
+    }
+    var expired = false;
+    for j in active.len {
+        let c = active[j];
+        if c.state != PAUSED && c.state != OPEN && c.deadline <= now_ms {
+            fail(active[j], "ETIMEDOUT");
+            expired = true;
+        }
+    }
+    if expired { schedule(); }
+    for c in active {
+        if c.state == PAUSED || c.state == OPEN { continue; }
+        if next < 0 || c.deadline < next { next = c.deadline; }
+    }
+    if next < 0 { return -1; }
+    return max(0, next - now_ms);
+}
+fn ready(c: Conn&) {
+    if c.state == CONNECTING {
+        let err = ks_linux::getsockopt_i32(c.sock.fd, ks_linux::SOL_SOCKET, ks_linux::SO_ERROR);
+        if err != 0 { connect_error(c, abs(err)); return; }
+        c.state = WRITING;
+    }
+    if c.state == WRITING { flush(c); }
+    else if c.state == HEAD { read_head(c); }
+    else if c.state == READING { pull(c); }
+}
+fn handle_fd(fd: i64, events: i64) {
+    if events == 0 { return; }
+    for i in idle.len {
+        if idle[i].sock.fd == fd { discard(i); return; }
+    }
+    for i in active.len {
+        if !active[i].ws && active[i].sock.fd == fd {
+            ready(active[i]);
+            if active[i].state == DEAD { schedule(); }
+            return;
+        }
+    }
+}
+
+// RFC 6455. The JS bridge uses base64 only for binary messages.
+fn valid_utf8(s: const u8[:]) -> bool {
+    var i = 0;
+    while i < s.len {
+        let b = s[i];
+        i += 1;
+        if b < 128 { continue; }
+        if b < 194 || b > 244 || i == s.len { return false; }
+        let next = s[i];
+        if (b == 224 && next < 160) || (b == 237 && next > 159) ||
+           (b == 240 && next < 144) || (b == 244 && next > 143) { return false; }
+        var n = 1;
+        if b >= 240 { n = 3; } else if b >= 224 { n = 2; }
+        if i + n > s.len { return false; }
+        for j in n { if s[i+j] & 192 != 128 { return false; } }
+        i += n;
+    }
+    return true;
+}
+fn close_code(code: i64) -> bool {
+    return (code >= 1000 && code <= 1014 && code != 1004 && code != 1005 && code != 1006) ||
+           (code >= 3000 && code <= 4999);
+}
+fn frame(c: Conn&, opcode: u8, data: const u8[:]) -> bool {
+    var mask: u8[4] = [0; 4];
+    if data.len > MAX_BODY || ks_linux::getrandom(mask[..]) != 4 { return false; }
+    var prefix: u8[>..] = [];
+    prefix.push(128 | opcode);
+    if data.len < 126 { prefix.push(128 | (data.len as! u8)); }
+    else if data.len <= 65535 { prefix.push(254); binary::write_u16be(prefix, data.len as! u16); }
+    else { prefix.push(255); binary::write_u64be(prefix, data.len as! u64); }
+    prefix.append(mask[..]);
+    if c.sent > 0 { consume(c.output, c.sent); c.sent = 0; }
+    add(c.output, prefix[..]);
+    let at = c.output.len;
+    add(c.output, data);
+    for i in data.len { pool[c.output.start + at + i] ^= mask[i & 3]; }
+    return true;
+}
+fn ws_send(id: i64, binary: bool, data: const u8[:]) -> i64 {
+    let i = find_id(id, true);
+    if i < 0 { return -1; }
+    if active[i].state != OPEN { return 0; }
+    if binary {
+        var raw: u8[>..] = [];
+        if !base64::decode(raw, data) || !frame(active[i], 2, raw[..]) { return -1; }
+    } else if !valid_utf8(data) || !frame(active[i], 1, data) { return -1; }
+    flush(active[i]);
+    if active[i].state == DEAD { schedule(); }
+    return 0;
+}
+fn ws_close(id: i64, code: i64, reason: const u8[:]) -> i64 {
+    let i = find_id(id, true);
+    if i < 0 { return -1; }
+    if active[i].state == CLOSING { return 0; }
+    if active[i].state < OPEN { fail(active[i], ""); }
+    else {
+        if !close_code(code) || reason.len > 123 || !valid_utf8(reason) { return -1; }
+        var buf: u8[>..] = [];
+        binary::write_u16be(buf, code as! u16);
+        buf.append(reason);
+        if !frame(active[i], 8, buf[..]) { return -1; }
+        active[i].state = CLOSING;
+        refresh(active[i]);
+        flush(active[i]);
+    }
+    if active[i].state == DEAD { schedule(); }
+    return 0;
+}
+fn peer_close(c: Conn&, data: const u8[:]) -> bool {
+    if data.len == 1 { return false; }
+    var code = 1006;
+    var reason: const u8[:] = "";
+    if data.len >= 2 {
+        code = binary::u16be(data, 0) as i64;
+        reason = data[2..];
+        if !close_code(code) || !valid_utf8(reason) { return false; }
+    }
+    if c.state == OPEN && !frame(c, 8, data) { return false; }
+    var info = str("{\"code\":", code, ",\"reason\":");
+    json::format_string(info, reason);
+    info.append(",\"wasClean\":"); json::format_bool(info, code != 1006); info.push('}');
+    post(12, c.id, info[..]);
+    c.state = CLOSING;
+    c.peer_closed = true;
+    refresh(c);
+    return true;
+}
+fn ws_frame(c: Conn&, op: u8, fin: bool, data: const u8[:]) -> bool {
+    if op >= 8 {
+        if !fin || data.len > 125 { return false; }
+        if op == 8 { return peer_close(c, data); }
+        if op == 9 { return frame(c, 10, data); }
+        return op == 10;
+    }
+    if op > 2 || (op == 0) != (c.opcode != 0) || c.payload.len + data.len > MAX_BODY { return false; }
+    if op != 0 { c.opcode = op; }
+    add(c.payload, data);
+    if !fin { return true; }
+    if c.opcode == 1 {
+        if !valid_utf8(bytes(c.payload)) { return false; }
+        post(10, c.id, bytes(c.payload));
+    } else {
+        var out: u8[>..] = [];
+        base64::encode(out, bytes(c.payload));
+        post(11, c.id, out[..]);
+    }
+    c.opcode = 0;
+    release(c.payload);
+    return true;
+}
+fn frames(c: Conn&) -> bool {
+    let data = bytes(c.input);
+    var pos = 0;
+    while pos + 2 <= data.len {
+        let first = data[pos];
+        let second = data[pos+1];
+        if first & 112 != 0 || second >= 128 { return false; }
+        var n = second as i64;
+        var start = pos + 2;
+        if n == 126 {
+            if start + 2 > data.len { break; }
+            n = binary::u16be(data, start) as i64;
+            if n < 126 { return false; }
+            start += 2;
+        } else if n == 127 {
+            if start + 8 > data.len { break; }
+            n = binary::u64be(data, start) as! i64;
+            if n < 65536 { return false; }
+            start += 8;
+        }
+        if n > MAX_BODY || (first & 8 != 0 && n > 125) { return false; }
+        if start + n > data.len { break; }
+        pos = start + n;
+        if !ws_frame(c, first & 15, first >= 128, data[start..pos]) { return false; }
+        if c.peer_closed { break; }
+    }
+    if pos > 0 { consume(c.input, pos); }
+    return true;
+}
+fn ws_ready(c: Conn&, events: i64) {
+    if c.state < OPEN {
+        ready(c);
+        if c.state != OPEN { return; }
+    } else if !c.peer_closed && events & (ks_linux::EPOLLIN | ks_linux::EPOLLERR | ks_linux::EPOLLHUP) != 0 {
+        let n = receive(c);
+        if n <= 0 && n != ks_linux::EAGAIN { fail(c, ""); return; }
+    }
+    if !c.peer_closed && !frames(c) { fail(c, ""); return; }
+    if c.output.len > 0 || c.peer_closed { flush(c); }
+}
+fn ws_handle_fd(fd: i64, events: i64) {
+    if events == 0 { return; }
+    for i in active.len {
+        if active[i].ws && active[i].sock.fd == fd {
+            ws_ready(active[i], events);
+            if active[i].state == DEAD { schedule(); }
+            return;
+        }
+    }
+}

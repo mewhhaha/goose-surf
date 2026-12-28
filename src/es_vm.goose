@@ -3099,11 +3099,14 @@ recursive fn exec_cold_op(es: Es&, op: i64, fi: i64, pc_in: i64, env: i64, code_
             if ok2 { push(es, v_obj(r)); } else { ok = false; }
         },
         OP_TEMPLATE_OBJ => {
-            // The instruction itself is unique across compiled scripts.
+            // The instruction itself is unique across compiled scripts,
+            // and per-realm when a cached module is shared across realms.
             let site = pc - 1;
+            let tr = world_realm(es.frames[fi].world);
+            let tkey = (tr << 36) + site + 7000000000000;
             let raw = pop(es);
             let cooked = es.stack[es.sp - 1];
-            let cached = es.host_obj_cache.get(site + 7000000000000);
+            let cached = es.host_obj_cache.get(tkey);
             if cached {
                 es.stack[es.sp - 1] = v_obj(cached);
             } else {
@@ -3112,8 +3115,8 @@ recursive fn exec_cold_op(es: Es&, op: i64, fi: i64, pc_in: i64, env: i64, code_
                 es.objs[raw.r].pv = pv_tag(VK_BOOL, 0);
                 es.objs[cooked.r].extensible = false;
                 es.objs[cooked.r].pv = pv_tag(VK_BOOL, 0);
-                es.gc_templates.push(TemplateSite { pc: site, obj: cooked.r });
-                es.host_obj_cache.insert(site + 7000000000000, cooked.r);
+                es.gc_templates.push(TemplateSite { pc: site, obj: cooked.r, realm: tr });
+                es.host_obj_cache.insert(tkey, cooked.r);
             }
         },
         OP_WITH_HAS => {

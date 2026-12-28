@@ -9,12 +9,9 @@ import ks_html;
 import ks_sel;
 import ks_snap;
 import es_wasm_run;
+import ks_sandbox;
 import os;
 
-extern fn ks_audio(args: i64[:], data: const u8[:], description: const u8[:], out: u8[:]) -> i64;
-extern fn ks_codec(args: i64[:], data: const u8[:], out: u8[:]) -> i64;
-extern fn ks_video(id: i64, data: const u8[:], out: u8[:], w: i64, h: i64) -> i64; // is there a decoder?
-extern fn ks_clock_ticks() -> i64;
 // runPicture([id], file, base64, time, state): shows the frame of an animated picture for a time since its start, in milliseconds.
 // Gives the time of its next frame, or -1. The state is a list that this alone reads and writes.
 fn native_run_picture(es: Es&, picture: Val, file: Val, coded: bool, time: i64, state: Val) -> Val {
@@ -1749,6 +1746,61 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         }
     }
     if es.realms.len > 1 && about_document(id) {
+        // Serve read-only main-frame viewport/hit/framePoints queries from cached geometry
+        // without switching es.shown away from an active child iframe (which wipes its styles/layout).
+        if es.shown != 0 && realm_now(es) == 0 {
+            if id == 1456 && argc >= 2 {
+                let a1 = arg(es, ab, argc, 1);
+                if (a1.k == VK_NUM && a1.n == 0.0) || (a1.k == VK_BOOL && !truthy(es, a1) && es.realms[0].sx == 0.0 && es.realms[0].sy == 0.0) {
+                    let o = array_new(es);
+                    var vw = es.realms[0].vw;
+                    var vh = es.realms[0].vh;
+                    if a0.k == VK_BOOL && truthy(es, a0) {
+                        let z = es.realms[0].frame_zoom;
+                        let bias = if z > 1.0 { 0.5 } else { 0.0 };
+                        vw = floor((vw * z + bias) / z + 1e-7);
+                        vh = floor((vh * z + bias) / z + 1e-7);
+                    }
+                    el_push(es, o, v_num(vw)); el_push(es, o, v_num(vh));
+                    el_push(es, o, v_num(es.realms[0].sx)); el_push(es, o, v_num(es.realms[0].sy));
+                    el_push(es, o, v_num(es.realms[0].dpr));
+                    return v_obj(o), true;
+                }
+            } else if id == 1451 && (argc < 3 || !truthy(es, arg(es, ab, argc, 2))) {
+                let ver = max(es.render_all, es.realms[0].render_ver) + es.scroll_seq;
+                if ver == es.hit_c_ver && es.hit_c_node >= 0 && es.hit_c_node < es.nodes.len && es.nodes[es.hit_c_node].kind != 0 {
+                    let hx = a0.n; let hy = arg(es, ab, argc, 1).n;
+                    if (hx == es.hit_c_x && hy == es.hit_c_y) ||
+                       (es.hit_c_x1 > es.hit_c_x0 && hx >= es.hit_c_x0 && hx < es.hit_c_x1 && hy >= es.hit_c_y0 && hy < es.hit_c_y1) {
+                        return v_node(es, es.hit_c_node), true;
+                    }
+                }
+            } else if id == 1622 {
+                let n = node_of(es, a0);
+                let a1 = arg(es, ab, argc, 1);
+                let ver = max(es.render_all, es.realms[0].render_ver) + es.scroll_seq;
+                if n >= 0 && n == es.fp_node && ver == es.fp_ver && es.fp_z > 0.0 && a1.k == VK_OBJ && es.objs[a1.r].cls == OC_ARRAY {
+                    let result = array_new(es);
+                    let inv = truthy(es, arg(es, ab, argc, 2));
+                    let sx = es.realms[0].sx; let sy = es.realms[0].sy;
+                    let ox = es.fp_ox; let oy = es.fp_oy; let z = es.fp_z;
+                    var i: i64 = 0;
+                    while i + 1 < es.objs[a1.r].el_len {
+                        let x = el_get(es, a1.r, i).n;
+                        let y = el_get(es, a1.r, i + 1).n;
+                        if inv {
+                            el_push(es, result, v_num((x + sx - ox) / z));
+                            el_push(es, result, v_num((y + sy - oy) / z));
+                        } else {
+                            el_push(es, result, v_num(ox + x * z - sx));
+                            el_push(es, result, v_num(oy + y * z - sy));
+                        }
+                        i += 2;
+                    }
+                    return v_obj(result), true;
+                }
+            }
+        }
         // the document of the node asked about, if it is in one
         let k = node_of(es, if id == 1495 { arg(es, ab, argc, 1) } else { a0 });
         let r = if k >= 0 { node_realm(es, k) } else { realm_now(es) };
@@ -1791,10 +1843,8 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
                 let v = el_get(es, a0.r, i);
                 if v.k == VK_OBJ && es.objs[v.r].cls == OC_ARRAY { es.objs[v.r].c = WEAK_RECORDS; }
             }
-            if !es.hosted {
-                let r = realm_now(es);
-                if r >= 0 && r < es.realms.len { es.realms[r].dom_watch = a0.r; }
-            }
+            let r = realm_now(es);
+            if r >= 0 && r < es.realms.len { es.realms[r].dom_watch = a0.r; }
         }
         if !es.hosted && es.dom_watch < 0 && argc >= 11 && a0.k == VK_OBJ && es.objs[a0.r].cls == OC_ARRAY {
             es.dom_watch = a0.r;

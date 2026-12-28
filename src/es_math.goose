@@ -352,3 +352,16 @@ fn m_pow(x: f64, y: f64) -> f64 {
     if p < -745.2 { return sign * 0.0; }
     return sign * m_exp(p);
 }
+
+// IEEE C round() (ties away from zero), pure Goose so wtime-aot needs no libm import.
+fn ks_round(x: f64) -> f64 {
+    if x != x { return x; }
+    let ax = if x < 0.0 { -x } else { x };
+    if ax == 0.0 || ax >= 4503599627370496.0 { return x; }
+    let t = (x as! i64) as f64;
+    let rem = x - t;
+    if rem >= 0.5 { return t + 1.0; }
+    if rem <= -0.5 { return t - 1.0; }
+    if t == 0.0 && x < 0.0 { return -0.0; }
+    return t;
+}

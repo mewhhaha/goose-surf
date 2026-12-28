@@ -8946,7 +8946,7 @@ fn flex_line_count(es: Es&, st: i64) -> i64 {
         if t.t == VT_NUM { n = t.a; } else if t.t == VT_FUNC { n = css_calc_tok(es, t, 1.0, 0.0); }
     }
     es.vt.resize(mark);
-    return if n >= 1.0 { min(round(n), 1.0e9) as! i64 } else { 1 };
+    return if n >= 1.0 { min(ks_round(n), 1.0e9) as! i64 } else { 1 };
 }
 // Give the items from mark their lines so that these are of similar length:
 // no more lines than are needed, or `least`, with the smallest sum of the
@@ -9286,7 +9286,7 @@ recursive fn lay_flex(es: Es&, b: i64, cw: f64, ch: f64, cbh: f64) -> f64 {
         var step = cstep;
         if distribute {
             let ideal = if stretch_lines { extra / (lines as f64) } else { cstep };
-            let through = round(((ln + 1) as f64) * ideal * 64.0) / 64.0;
+            let through = ks_round(((ln + 1) as f64) * ideal * 64.0) / 64.0;
             if stretch_lines { lc += through - assigned; }
             else { step = through - assigned; }
             assigned = through;
@@ -9734,7 +9734,7 @@ fn flex_resolve(es: Es&, mark: i64, end: i64, l: i64, avail: f64, gap: f64) -> f
         // min/max constraints even when the limit is fractional.
         if !growing && avail >= 0.0 && es.col_deep > 0 && es.fx[k].main < es.fx[k].base {
             let item = es.fx[k];
-            es.fx[k].main = max(item.lo, min(item.hi, round(item.main * 64.0) / 64.0));
+            es.fx[k].main = max(item.lo, min(item.hi, ks_round(item.main * 64.0) / 64.0));
         }
         total += es.fx[k].main + es.fx[k].mm;
     }
@@ -10000,7 +10000,7 @@ recursive fn flex_position(es: Es&, b: i64, mark: i64, end: i64, l: i64, way: Fl
         }
         if distribute {
             placed += 1;
-            let through = round((placed as f64) * step * 64.0) / 64.0;
+            let through = ks_round((placed as f64) * step * 64.0) / 64.0;
             pos += gap + through - assigned;
             assigned = through;
         } else { pos += gap + step; }

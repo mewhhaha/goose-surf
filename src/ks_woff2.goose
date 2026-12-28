@@ -1,8 +1,7 @@
 // WOFF2 fonts: the tables come in one Brotli stream, with outlines and
 // advances packed in ways of their own. Builds without the native decoder
 // can receive expanded data from the development host.
-extern fn ks_has_brotli() -> i64;
-extern fn ks_brotli(input: const u8[:], output: u8[:]) -> i64;
+import ks_sandbox;
 const WOFF2_TAGS: const u8[:] = "cmapheadhheahmtxmaxpnameOS/2postcvt fpgmglyflocaprepCFF VORGEBDTEBLCgasphdmxkernLTSHPCLTVDMXvheavmtxBASEGDEFGPOSGSUBEBSCJSTFMATHCBDTCBLCCOLRCPALSVG sbixacntavarbdatblocbslncvarfdscfeatfmtxfvargvarhstyjustlcarmortmorxopbdproptrakZapfSilfGlatGlocFeatSill";
 // Where reading has come to in es.isrc.
 struct W2Read { at: i64, ok: bool = true }

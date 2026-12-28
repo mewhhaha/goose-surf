@@ -764,7 +764,9 @@ fn prelude_load(es: Es&, base: PreludeBase) -> bool {
 
         es.gc_free = if !es.gc_host { -1 } else { gc_free };
         es.dom_watch = dom_watch;
+        if es.realms.len > 0 { es.realms[0].dom_watch = dom_watch; }
         es.dom_document = dom_doc;
+        es.dom_watch_atom = atom(es, "domWatch");
         es.dom_doc_getter = dom_doc_getter as i32;
         es.realms[0].hooks = hooks;
         es.realms[0].alone = alone;

@@ -752,11 +752,11 @@ fn vl_two(kind: i64, bits: i64, x: u64, y: u64) -> u64 {
     return 0;
 }
 fn vl_madd(bits: i64, sign: f64, x: u64, y: u64, z: u64) -> u64 {
-    if bits == 64 { return f64_bits(mul_add(sign * f64_from(x), f64_from(y), f64_from(z))); }
+    if bits == 64 { return f64_bits((sign * f64_from(x)) * f64_from(y) + f64_from(z)); }
     let a = (sign * wf32(x)) as! f32;
     let b = wf32(y) as! f32;
     let c = wf32(z) as! f32;
-    return binary::bits_of_f32(mul_add(a, b, c)) as u64;
+    return binary::bits_of_f32(a * b + c) as u64;
 }
 // One lane from one.
 fn vl_one(kind: i64, bits: i64, x: u64) -> u64 {

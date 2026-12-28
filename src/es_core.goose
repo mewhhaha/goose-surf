@@ -313,7 +313,7 @@ struct ScriptMark {
     literals: i64, tmpl: i64, code: i64, wide: i64, constants: i64,
     reductions: i64, marks: i64, src: i64, files: i64, refs: i64, entry: i64 = -1,
 }
-struct TemplateSite { pc: i64, obj: i64 }
+struct TemplateSite { pc: i64, obj: i64, realm: i64 = 0 }
 struct EvalBind { name: i32, hops: i32, slot: i32, kind: i32, imported: i32, tdz: bool = false, arg: i32 = -1, arg_slot: i32 = -1, arg_load: bool = false, never: bool = false }
 struct EvalSite { start: i32, count: i32, max_hops: i32, strict: bool }
 // A script's text in Es.src, starting on `line` of its URL. l0 and ln
@@ -1405,6 +1405,10 @@ root struct Es {
     web_methods: i64 = -1,    // private stateless bindings shared by all page realms
     // Bound once by the trusted prelude before the first page command.
     dom_watch: i64 = -1, dom_document: i64 = -1, dom_watch_atom: i64 = -1,
+    // Read-only main-frame geometry caches so iframe hit/framePoints avoid show_realm(0) thrashing.
+    fp_node: i64 = -1, fp_ver: i64 = -1, fp_ox: f64 = 0.0, fp_oy: f64 = 0.0, fp_z: f64 = 0.0,
+    hit_c_ver: i64 = -1, hit_c_node: i64 = -1, hit_c_x: f64 = 0.0, hit_c_y: f64 = 0.0,
+    hit_c_x0: f64 = 0.0, hit_c_y0: f64 = 0.0, hit_c_x1: f64 = 0.0, hit_c_y1: f64 = 0.0,
     has_xml_docs: bool = false,
     prelude: i64 = -1,        // template of the prelude
     parsers: i64[>..] = [],   // stacks of the parsers of documents not shown
@@ -1673,8 +1677,8 @@ root struct Es {
     layout_struct_dirty: bool = true, // DOM tree or layout-relevant HTML attr changed since layout_pass
     css_over: dictionary<i64, i64> = dictionary<i64, i64> {},    // motion key -> declarations of its running animations
     motion_base: dictionary<i64, MotionBase> = dictionary<i64, MotionBase> {}, // node -> pre-overlay base style for fast visual motion ticks
-    jit_fl_pver: i64 = -1, jit_fl_realms: i64 = -1, jit_fl_realm: i64 = -1, jit_fl_bits: i64 = 0,
-    jit_meta_gen: i64 = -1, jit_meta_world: i64 = -1, jit_meta_pver: i64 = -1, jit_meta_apver: i64 = -1,
+    jit_fl_pver: i64 = -1, jit_fl_realms: i64 = -1, jit_fl_realm: i64 = -1, jit_fl_arr: i64 = -1, jit_fl_bits: i64 = 0, jit_fl_itnext: i64 = -1, jit_fl_doc_prop: i64 = -1,
+    jit_meta_gen: i64 = -1, jit_meta_world: i64 = -1, jit_meta_arr: i64 = -1, jit_meta_pver: i64 = -1, jit_meta_apver: i64 = -1,
     jit_meta_realms: i64 = -1, jit_meta_code: i64 = -1, jit_meta_tmpls: i64 = -1, jit_meta_names: i64 = -1,
     jit_meta_doc_wrap: i64 = -2, jit_meta_doc_prop: i64 = -2, jit_meta_doc_ver: i64 = -1, jit_meta_map_ver: i64 = -1,
     jit_meta_protos: i64 = -1, jit_meta_doc: i64 = -2, jit_meta_watch: i64 = -2, jit_meta_quiet: i64 = -1,
@@ -2450,12 +2454,7 @@ fn str_units(es: const Es&, id: i64) -> const u16[:] {
 fn str_len(es: const Es&, id: i64) -> i64 { return es.strs[id].len; }
 
 fn str_hash_units(u: const u16[:]) -> u64 {
-    var h: u64 = 14695981039346656037;
-    for c in u {
-        h = h ^ (c as u64);
-        h = h * 1099511628211;
-    }
-    return h;
+    return jit_fnv_u16(u);
 }
 fn str_hash32(h: u64) -> u32 { return (h ^ (h >> 32)) as! u32; }
 fn str_hash(es: Es&, id: i64) -> u64 {
@@ -2635,6 +2634,11 @@ fn utf8_to_units(out: u16[>..]&, b: const u8[:]) {
     if blen == 0 { return; }
     let base = out.len;
     out.resize(base + blen, 0);
+    let cw = jit_utf8_to_u16(out[base..base + blen], b);
+    if cw >= 0 {
+        if cw < blen { out.resize(base + cw); }
+        return;
+    }
     let dst = out[base..base + blen];
     var i: i64 = 0;
     var w: i64 = 0;
@@ -2709,20 +2713,33 @@ fn units_to_utf8(out: u8[>..]&, u: const u16[:]) {
     let base = out.len;
     out.resize(base + ulen, 0);
     let dst = out[base..base + ulen];
-    var i: i64 = 0;
-    while i + 8 <= ulen {
-        let u0 = u[i]; let u1 = u[i + 1]; let u2 = u[i + 2]; let u3 = u[i + 3];
-        let u4 = u[i + 4]; let u5 = u[i + 5]; let u6 = u[i + 6]; let u7 = u[i + 7];
-        if ((u0 | u1 | u2 | u3 | u4 | u5 | u6 | u7) & 0xFF80) != 0 { break; }
-        dst[i] = u0 as! u8; dst[i + 1] = u1 as! u8; dst[i + 2] = u2 as! u8; dst[i + 3] = u3 as! u8;
-        dst[i + 4] = u4 as! u8; dst[i + 5] = u5 as! u8; dst[i + 6] = u6 as! u8; dst[i + 7] = u7 as! u8;
-        i += 8;
-    }
-    while i < ulen && u[i] < 0x80 {
-        dst[i] = u[i] as! u8;
-        i += 1;
-    }
+    var i: i64 = jit_u16_to_utf8_ascii(dst, u);
     if i >= ulen { return; }
+    if i < 0 {
+        i = 0;
+        while i + 8 <= ulen {
+            let u0 = u[i]; let u1 = u[i + 1]; let u2 = u[i + 2]; let u3 = u[i + 3];
+            let u4 = u[i + 4]; let u5 = u[i + 5]; let u6 = u[i + 6]; let u7 = u[i + 7];
+            if ((u0 | u1 | u2 | u3 | u4 | u5 | u6 | u7) & 0xFF80) != 0 { break; }
+            dst[i] = u0 as! u8; dst[i + 1] = u1 as! u8; dst[i + 2] = u2 as! u8; dst[i + 3] = u3 as! u8;
+            dst[i + 4] = u4 as! u8; dst[i + 5] = u5 as! u8; dst[i + 6] = u6 as! u8; dst[i + 7] = u7 as! u8;
+            i += 8;
+        }
+        while i < ulen && u[i] < 0x80 {
+            dst[i] = u[i] as! u8;
+            i += 1;
+        }
+        if i >= ulen { return; }
+    }
+    // Non-ASCII tail: convert directly in C when available.
+    if HAS_JIT {
+        out.resize(base + i + (ulen - i) * 3, 0);
+        let written = jit_u16_to_utf8_tail(out[base..], u, i);
+        if written >= 0 {
+            out.resize(base + written);
+            return;
+        }
+    }
     // Count the bytes of the rest, so that they can be put in place.
     var size = i;
     for k in i..ulen { let c = u[k]; size += if c < 0x80 { 1 } else if c < 0x800 { 2 } else { 3 }; }
@@ -2775,8 +2792,7 @@ fn str_eq(es: Es&, a: i64, b: i64) -> bool {
 fn str_eq_ascii(es: const Es&, a: i64, b: const u8[:]) -> bool {
     let s = es.strs[a];
     if s.len != b.len { return false; }
-    for i in b.len { if es.units[s.start + i] != (b[i] as u16) { return false; } }
-    return true;
+    return jit_str_eq_ascii(es.units[s.start..s.start + s.len], b) != 0;
 }
 fn str_cmp(es: const Es&, a: i64, b: i64) -> i64 {
     let sa = es.strs[a];
@@ -2863,7 +2879,7 @@ fn concat_units(es: Es&, a: i64, b: i64) -> i64 {
     if astart + alen == es.units.len && blen <= max(alen, 64) {
         let old_len = es.units.len;
         es.units.resize(old_len + blen, 0);
-        es.units[old_len..old_len + blen].copy_from(es.units[bstart..bstart + blen]);
+        jit_memmove_u16(es.units[old_len..old_len + blen], es.units[bstart..bstart + blen]);
         let id = str_appended(es, astart, old_len, true);
         // The last room can end here, and still have some in front.
         let last = es.rooms.len - 1;
@@ -2877,8 +2893,8 @@ fn concat_units(es: Es&, a: i64, b: i64) -> i64 {
     if n < 64 {
         let start = es.units.len;
         es.units.resize(start + n, 0);
-        es.units[start..start + alen].copy_from(es.units[astart..astart + alen]);
-        es.units[start + alen..start + n].copy_from(es.units[bstart..bstart + blen]);
+        jit_memmove_u16(es.units[start..start + alen], es.units[astart..astart + alen]);
+        jit_memmove_u16(es.units[start + alen..start + n], es.units[bstart..bstart + blen]);
         return str_appended(es, start, start, true);
     }
     // One that keeps being added to has room on that side for as much again,
@@ -2888,7 +2904,7 @@ fn concat_units(es: Es&, a: i64, b: i64) -> i64 {
         if ra >= 0 {
             let r = es.rooms[ra];
             if r.hi == astart + alen && astart >= r.lo && r.hi + blen <= r.hi0 {
-                es.units[r.hi..r.hi + blen].copy_from(es.units[bstart..bstart + blen]);
+                jit_memmove_u16(es.units[r.hi..r.hi + blen], es.units[bstart..bstart + blen]);
                 es.rooms[ra].hi = (r.hi + blen) as i32;
                 return str_push(es, Str { start: astart, len: n });
             }
@@ -2897,7 +2913,7 @@ fn concat_units(es: Es&, a: i64, b: i64) -> i64 {
         if rb >= 0 {
             let r = es.rooms[rb];
             if r.lo == bstart && bstart + blen <= r.hi && r.lo - alen >= r.lo0 {
-                es.units[r.lo - alen..r.lo].copy_from(es.units[astart..astart + alen]);
+                jit_memmove_u16(es.units[r.lo - alen..r.lo], es.units[astart..astart + alen]);
                 es.rooms[rb].lo = (r.lo - alen) as i32;
                 return str_push(es, Str { start: r.lo - alen, len: n });
             }
@@ -2916,8 +2932,8 @@ fn concat_units(es: Es&, a: i64, b: i64) -> i64 {
     let after = if blen > alen && !grown { 0 } else { n };
     let lo = lo0 + before;
     es.units.resize(lo + n + after, 0);
-    es.units[lo..lo + alen].copy_from(es.units[astart..astart + alen]);
-    es.units[lo + alen..lo + n].copy_from(es.units[bstart..bstart + blen]);
+    jit_memmove_u16(es.units[lo..lo + alen], es.units[astart..astart + alen]);
+    jit_memmove_u16(es.units[lo + alen..lo + n], es.units[bstart..bstart + blen]);
     es.rooms.push(Room { lo0: lo0 as i32, lo: lo as i32, hi: (lo + n) as i32, hi0: (lo + n + after) as i32 });
     return str_push(es, Str { start: lo, len: n });
 }
@@ -3006,14 +3022,13 @@ fn intern(es: Es&, id: i64) -> i64 {
 }
 fn atom(es: Es&, b: const u8[:]) -> i64 {
     // Fast path: look up without allocating when ASCII.
-    var h64: u64 = 14695981039346656037;
-    var ascii = true;
-    for c in b {
-        if c >= 0x80 { ascii = false; }
-        h64 = h64 ^ (c as u64);
-        h64 = h64 * 1099511628211;
-    }
-    if ascii {
+    var out_h: i64[2] = [0, 0];
+    let hit = jit_find_atom_ascii(b, es.strs[..], es.units[..], es.base_atoms[..], es.atom_buckets[..], out_h[..]);
+    if hit >= 0 { return permanent_atom(es, hit); }
+    if hit == -1 || hit == -2 { return intern(es, str_new(es, b)); }
+    var st: i64[1] = [0];
+    let h64 = jit_fnv_u8_ascii(b, st[..]);
+    if st[0] != 0 {
         let h = str_hash32(h64);
         if es.base_atoms.len > 0 {
             var cur: i64 = es.base_atoms[atom_base_slot(h, es.base_atoms.len)];
@@ -3084,30 +3099,39 @@ fn traced_atom(es: Es&, u: const u16[:]) -> i64 {
     return id;
 }
 fn traced_atom_ascii(es: Es&, b: const u8[:]) -> i64 {
-    var h64: u64 = 14695981039346656037;
-    for c in b {
-        h64 = (h64 ^ (c as u64)) * 1099511628211;
-    }
-    let h = str_hash32(h64);
     let traced = es.gc_floor > 0 && !es.gc_host && !es.loading_prelude;
-    if es.base_atoms.len > 0 {
-        var cur: i64 = es.base_atoms[atom_base_slot(h, es.base_atoms.len)];
-        while cur >= 0 {
-            if es.strs[cur].hash == h && str_eq_ascii(es, cur, b) {
-                if traced { return cur; }
-                return permanent_atom(es, cur);
-            }
-            cur = es.strs[cur].chain;
-        }
+    var out_h: i64[2] = [0, 0];
+    let hit = jit_find_atom_ascii(b, es.strs[..], es.units[..], es.base_atoms[..], es.atom_buckets[..], out_h[..]);
+    if hit >= 0 {
+        if traced { return hit; }
+        return permanent_atom(es, hit);
     }
-    if es.atom_buckets.len > 0 {
-        var cur: i64 = es.atom_buckets[(h & ((es.atom_buckets.len - 1) as u32)) as! i64];
-        while cur >= 0 {
-            if es.strs[cur].hash == h && str_eq_ascii(es, cur, b) {
-                if traced { return cur; }
-                return permanent_atom(es, cur);
+    var h: u32 = 0;
+    if hit == -1 {
+        h = out_h[1] as! u32;
+    } else {
+        var st: i64[1] = [0];
+        let h64 = jit_fnv_u8_ascii(b, st[..]);
+        h = str_hash32(h64);
+        if es.base_atoms.len > 0 {
+            var cur: i64 = es.base_atoms[atom_base_slot(h, es.base_atoms.len)];
+            while cur >= 0 {
+                if es.strs[cur].hash == h && str_eq_ascii(es, cur, b) {
+                    if traced { return cur; }
+                    return permanent_atom(es, cur);
+                }
+                cur = es.strs[cur].chain;
             }
-            cur = es.strs[cur].chain;
+        }
+        if es.atom_buckets.len > 0 {
+            var cur: i64 = es.atom_buckets[(h & ((es.atom_buckets.len - 1) as u32)) as! i64];
+            while cur >= 0 {
+                if es.strs[cur].hash == h && str_eq_ascii(es, cur, b) {
+                    if traced { return cur; }
+                    return permanent_atom(es, cur);
+                }
+                cur = es.strs[cur].chain;
+            }
         }
     }
     let at = es.units.len;

@@ -1,6 +1,7 @@
 // Optional distribution format for trusted built-in assets only. Each file
 // has a little-endian length and one LZ4 block. Decode into the final buffer
 // so a second copy of the prelude or the expanded font is never needed.
+import ks_linux;
 import os;
 import binary;
 
@@ -48,12 +49,12 @@ fn asset_block(src: const u8[:], dst: u8[:]) -> bool {
 }
 
 fn read_asset(path: const u8[:], out: u8[>..]&) -> bool {
-    if read_file(path, out) { return true; }
+    if ks_linux::read_file_raw(path, out) { return true; }
     var name: u8[>..] = [];
     name.append(path);
     name.append(".lz4");
     var data: u8[>..] = [];
-    if !read_file(name[..], data) || data.len < 5 { return false; }
+    if !ks_linux::read_file_raw(name[..], data) || data.len < 5 { return false; }
     let n = binary::u32le(data[..], 0) as i64;
     if n > 16777216 { return false; }
     let at = out.len;

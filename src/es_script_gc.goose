@@ -9,7 +9,7 @@ struct ScriptSlide { tmpl: i64, code: i64 }
 fn gc_move_sites(es: Es&, slides: const ScriptSlide[:]) {
     let base = es.scripts[0].code;
     for site in es.gc_templates {
-        if site.pc >= base { es.host_obj_cache.remove(site.pc + 7000000000000); }
+        if site.pc >= base { es.host_obj_cache.remove((site.realm << 36) + site.pc + 7000000000000); }
     }
     var n: i64 = 0;
     for i in es.gc_templates.len {
@@ -23,7 +23,7 @@ fn gc_move_sites(es: Es&, slides: const ScriptSlide[:]) {
             }
             if slides[lo].code < 0 { continue; }
             site.pc -= slides[lo].code;
-            es.host_obj_cache.insert(site.pc + 7000000000000, site.obj);
+            es.host_obj_cache.insert((site.realm << 36) + site.pc + 7000000000000, site.obj);
         }
         es.gc_templates[n] = site;
         n += 1;

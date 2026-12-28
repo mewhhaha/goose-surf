@@ -1947,7 +1947,7 @@ fn column_row_advance(es: Es&, b: i64, height: f64, start: f64) -> f64 {
             column_monolith(es, b) || clips_content(es, b) { return 0.0; }
     let y = if row != b { box.h - track.h } else { es.boxes[track.last].y };
     let extent = box.h - y;
-    if extent <= height || abs_f(start + y - round((start + y) / height) * height) > 0.01 { return 0.0; }
+    if extent <= height || abs_f(start + y - ks_round((start + y) / height) * height) > 0.01 { return 0.0; }
     var longest = 0.0;
     var excess = 0.0;
     var cells: i64 = 0;
@@ -1977,7 +1977,7 @@ fn column_row_advance(es: Es&, b: i64, height: f64, start: f64) -> f64 {
                     if fills { es.boxes[d].h = longest; }
                 }
                 if whole && child.h > height {
-                    if pass == 0 && abs_f(consumed - round(consumed / height) * height) > 0.01 { return 0.0; }
+                    if pass == 0 && abs_f(consumed - ks_round(consumed / height) * height) > 0.01 { return 0.0; }
                     over += child.h - height;
                     if child.next < 0 { last_overflow = max(last_overflow, consumed + height); }
                 }
@@ -2724,7 +2724,7 @@ fn place_nested_siblings(es: Es&, b: i64) {
             let inset = max(0.0, at - offset - col * piece.h);
             if inset >= piece.h { break; }
             let size = if whole { x.h } else { min(x.h - used, piece.h - inset) };
-            let dx = x.x + piece.x + row.x + round(col * row.pitch * 64.0) / 64.0;
+            let dx = x.x + piece.x + row.x + ks_round(col * row.pitch * 64.0) / 64.0;
             let dy = piece.y + inset;
             es.slices.push(Slice { x: dx, y: dy, w: x.w, h: size, off: used, all: x.h });
             es.slices[group].columns = max(es.slices[group].columns, (col as! i32) + 1);
@@ -2929,7 +2929,7 @@ fn nested_block(es: Es&, b: i64) -> bool {
             if h - at < 0.0001 || es.slices.len - base >= 2001 { break; }
             let height = if last && clipped_end { h - at } else { min(h - at, size) };
             let advance = (j as f64) * row.pitch;
-            let dx = x + piece.x + (if row.nested_flow > 0.0 { row.x + round(advance * 64.0) / 64.0 } else { advance });
+            let dx = x + piece.x + (if row.nested_flow > 0.0 { row.x + ks_round(advance * 64.0) / 64.0 } else { advance });
             es.slices.push(Slice { x: dx, y: piece.y, w: w, h: height, off: at, all: h, before_clip: piece.before_clip });
             es.slices[i].columns += 1;
             left = min(left, dx);

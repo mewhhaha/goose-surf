@@ -31,7 +31,7 @@ const engines = new Map();
 class Process {
   static reserve() { return bridge(32) >= 0; }
   static releaseReserve() { bridge(33); }
-  static cacheBody(body, isLatin1 = false) { return bridge(34, isLatin1 ? 1 : 0, body); }
+  static cacheBody(body, mode = 0) { return bridge(34, mode === true ? 1 : mode === false ? 0 : mode, body); }
   static readCachedExpr(handle) { const raw = bridge(38, handle); return typeof raw === 'string' ? JSON.parse(raw) : null; }
   constructor(program, assets, fromReserved = false) {
     this.id = bridge(5, fromReserved ? 1 : 0);
@@ -125,9 +125,51 @@ class Headers extends Map {
 }
 
 class Buffer {
-  constructor(bytes) {
-    this.bytes = bytes;
-    this.length = bytes.length;
+  constructor(bytes, rawHandle = 0, rawLen = 0) {
+    if (rawHandle > 0) {
+      this._bytes = null;
+      this._rawHandle = rawHandle;
+      this._pinCount = 1;
+      this._initialRaw = true;
+      this.length = rawLen;
+    } else {
+      this._bytes = bytes;
+      this._rawHandle = 0;
+      this._pinCount = 0;
+      this._initialRaw = false;
+      this.length = bytes.length;
+    }
+  }
+  get bytes() {
+    if (this._bytes === null) {
+      const h = this._rawHandle;
+      this._bytes = h > 0 ? bridge(43, h) : '';
+    }
+    return this._bytes;
+  }
+  set bytes(v) { this._bytes = v; }
+  retainRaw() {
+    if (this._rawHandle > 0) {
+      this._pinCount++;
+      bridge(45, this._rawHandle);
+    }
+  }
+  releaseRaw() {
+    if (this._rawHandle > 0) {
+      const h = this._rawHandle;
+      this._pinCount--;
+      if (this._pinCount <= 0) {
+        this._rawHandle = 0;
+        this._pinCount = 0;
+      }
+      bridge(46, h);
+    }
+  }
+  dropInitialRaw() {
+    if (this._initialRaw) {
+      this._initialRaw = false;
+      this.releaseRaw();
+    }
   }
   static byteLength(text) { return $.utf8(text).length; }
   static alloc(size) { return size === 0 ? EMPTY_BUF : new Buffer('\0'.repeat(size)); }
@@ -136,11 +178,13 @@ class Buffer {
     return new Buffer(encoding === 'base64' ? atob(text) : encoding === 'latin1' ? text : $.utf8(text));
   }
   static concat(parts) {
-    if (parts.length === 1) return parts[0];
-    if (parts.length === 0) return EMPTY_BUF;
-    let s = '';
-    for (let i = 0; i < parts.length; i++) s += parts[i].bytes;
-    return new Buffer(s);
+    const n = parts.length;
+    if (n === 1) return parts[0];
+    if (n === 0) return EMPTY_BUF;
+    if (n === 2) return new Buffer(parts[0].bytes + parts[1].bytes);
+    const arr = new Array(n);
+    for (let i = 0; i < n; i++) arr[i] = parts[i].bytes;
+    return new Buffer(arr.join(''));
   }
   // The host stores immutable bytes as Latin-1, one code unit per byte.
   subarray(start, end) { return new Buffer(this.bytes.slice(start, end)); }
@@ -181,8 +225,25 @@ const requests = new Map();
 function fetch(url, {method, headers, signal, body, contextId, bodySourceNull}) {
   return new Promise((resolve, reject) => {
     if (signal.aborted) return reject(new Error('Aborted'));
-    const pairs = Array.isArray(headers) ? headers.map(([k, v]) => [String(k), String(v)]) : Object.entries(headers || {}).map(([k, v]) => [String(k), String(v)]);
-    const id = bridge(8, 0, JSON.stringify({url, method, contextId, bodySourceNull, headers: pairs, body: body?.toString('base64')}));
+    let reqJson;
+    if (headers && headers._json && !body && !bodySourceNull && typeof contextId === 'string') {
+      reqJson = '{"url":' + JSON.stringify(url) + ',"method":"' + method + '","contextId":' + JSON.stringify(contextId) + ',"headers":' + headers._json + '}';
+    } else {
+      let pairs;
+      if (Array.isArray(headers)) {
+        pairs = headers;
+        for (let i = 0; i < headers.length; i++) {
+          if (typeof headers[i][0] !== 'string' || typeof headers[i][1] !== 'string') {
+            pairs = headers.map(([k, v]) => [String(k), String(v)]);
+            break;
+          }
+        }
+      } else {
+        pairs = Object.entries(headers || {}).map(([k, v]) => [String(k), String(v)]);
+      }
+      reqJson = JSON.stringify({url, method, contextId, bodySourceNull, headers: pairs, body: body?.toString('base64')});
+    }
+    const id = bridge(8, 0, reqJson);
     if (id < 0) return reject(new Error('Only loopback fixtures are supported'));
     signal.addEventListener('abort', () => bridge(9, id));
     requests.set(id, {resolve, reject});
@@ -194,7 +255,22 @@ function fetched(kind, id, text) {
   const {resolve, reject} = pending;
   requests.delete(id);
   if (kind === 7) return reject(Object.assign(new Error('HTTP request failed'), {code:text || 'ECONNREFUSED'}));
-  if (kind === 17) return resolve({done:false, value:new Buffer(text)});
+  if (kind === 17) {
+    pending.wire.bytes += text.length;
+    return resolve({done:false, value:new Buffer(text)});
+  }
+  if (kind === 19) {
+    pending.wire.bytes += text.length;
+    pending.body._eof = true;
+    return resolve({done:false, value:new Buffer(text)});
+  }
+  if (kind === 20) {
+    const parts = text.split(' ');
+    pending.wire.bytes = Number(parts[2]);
+    pending.wire.framing = Number(parts[3] ?? 0);
+    pending.body._eof = true;
+    return resolve({done:false, value:new Buffer(null, Number(parts[0]), Number(parts[1]))});
+  }
   if (kind === 14) return resolve({done:false, value:Buffer.from(text, 'base64')});
   if (kind === 15) {
     const [bytes, framing] = text.split(' ');
@@ -202,9 +278,26 @@ function fetched(kind, id, text) {
     pending.wire.framing = Number(framing ?? 0);
     return resolve({done:true});
   }
-  const {headers, requestHeaders, status, statusText, noBody, protocol, headerBytes, connectionId, connectionReused} = JSON.parse(text);
-  const headersText = protocol === 'h2' ? undefined : `${protocol?.toUpperCase() ?? 'HTTP/1.1'} ${status} ${statusText}\r\n` + headers.map(([k, v]) => `${k}: ${v}\r\n`).join('') + '\r\n';
-  const wire = {protocol, connectionId, connectionReused, headerBytes:headerBytes ?? headersText?.length ?? 0, headersText, rawRequestHeaders:requestHeaders, rawResponseHeaders:headers, bytes:0, framing:0};
+  const {headers, requestHeaders, status, statusText, noBody, protocol, headerBytes, connectionId, connectionReused, rawHandle, rawLen} = JSON.parse(text);
+  let _ht;
+  let _htReady = false;
+  const wholeBody = rawHandle > 0 ? new Buffer(null, rawHandle, rawLen) : null;
+  const wire = {
+    protocol, connectionId, connectionReused,
+    headerBytes: headerBytes ?? 0,
+    get headersText() {
+      if (_htReady) return _ht;
+      _htReady = true;
+      if (protocol !== 'h2') {
+        let ht = (protocol ? protocol.toUpperCase() : 'HTTP/1.1') + ' ' + status + ' ' + statusText + '\r\n';
+        for (let i = 0; i < headers.length; i++) ht += headers[i][0] + ': ' + headers[i][1] + '\r\n';
+        _ht = ht + '\r\n';
+      }
+      return _ht;
+    },
+    set headersText(v) { _htReady = true; _ht = v; },
+    rawRequestHeaders:requestHeaders, rawResponseHeaders:headers, bytes: wholeBody ? rawLen : 0, framing:0,
+  };
   headers.get = k => {
     const low = k.toLowerCase();
     let out = null;
@@ -220,20 +313,33 @@ function fetched(kind, id, text) {
     }
     return out;
   };
-  const body = noBody ? {
+  let _whole = wholeBody;
+  const body = _whole ? {
+    _eof: false,
+    takeWhole() { const w = _whole; _whole = null; this._eof = true; return w; },
+    [Symbol.asyncIterator]() { return this; },
+    next() {
+      if (_whole) { const w = _whole; _whole = null; this._eof = true; return Promise.resolve({done:false, value:w}); }
+      return Promise.resolve({done:true});
+    },
+    async cancel() { if (_whole) { _whole.dropInitialRaw(); _whole = null; } this._eof = true; },
+    async return() { await this.cancel(); return {done:true}; },
+  } : noBody ? {
     [Symbol.asyncIterator]() { return this; },
     next() { return Promise.resolve({done:true}); },
     async cancel() {},
     async return() { return {done:true}; },
   } : {
+    _eof: false,
     [Symbol.asyncIterator]() { return this; },
     next() {
+      if (this._eof) return Promise.resolve({done:true});
       return new Promise((resolve, reject) => {
         if (bridge(22, id) < 0) return reject(new Error('HTTP stream closed'));
-        requests.set(id, {resolve, reject, wire});
+        requests.set(id, {resolve, reject, wire, body: this});
       });
     },
-    async cancel() { bridge(9, id); },
+    async cancel() { if (!this._eof) bridge(9, id); },
     async return() { this.cancel(); return {done:true}; },
   };
   resolve({status, statusText, headers, body, wire, ok:status >= 200 && status < 300});

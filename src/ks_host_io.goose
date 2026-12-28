@@ -1,0 +1,2090 @@
+// Pure-Goose Linux POSIX I/O, CDP WebSocket server, engine factory manager,
+// body/expression cache, and transport() bridge for ks-serve.
+// Replaces src/native/host.c with zero C code.
+import ks_linux;
+import ks_sha;
+import ks_http1;
+import ks_intl;
+import os;
+import std;
+import binary;
+import json;
+import slice_pool;
+
+// Epoll tag kinds stored in upper 32 bits of epoll_event.data.
+const EP_SERVER: i64 = 1;
+const EP_CLIENT: i64 = 2;
+const EP_PAGE: i64 = 3;
+const EP_HTTP1: i64 = 4;
+const EP_WS: i64 = 5;
+
+const MAX_WS_PAYLOAD: i64 = 67108864; // 64 MiB
+const BODY_CACHE_SLOTS: i64 = 2048;
+const BODY_CACHE_HASH_SIZE: i64 = 4096;
+const BODY_CACHE_MAX_BYTES: i64 = 100663296; // 96 MiB
+const BODY_CACHE_MAX_ITEM: i64 = 12582912;   // 12 MiB
+const EXPR_CACHE_SLOTS: i64 = 16;
+
+// Reusable coalescing byte pool for dynamic client/page/cache buffers.
+struct PoolBuf { off: i64 = -1, len: i64 = 0, cap: i64 = 0 }
+
+var host_pool = slice_pool<u8> {};
+
+fn pbuf_free(b: PoolBuf&) {
+    if b.off >= 0 && b.cap > 0 {
+        free_slice(host_pool, host_pool.items[b.off..b.off + b.cap]);
+    }
+    b.off = -1;
+    b.len = 0;
+    b.cap = 0;
+}
+
+fn pbuf_reserve(b: PoolBuf&, extra: i64) {
+    if extra <= 0 { return; }
+    let need = b.len + extra;
+    if b.off >= 0 && need <= b.cap { return; }
+    var nc = if b.cap > 0 { b.cap * 2 } else { 256 };
+    while nc < need { nc = nc * 2; }
+    if b.off < 0 {
+        let s = alloc_slice(host_pool, nc);
+        b.off = host_pool.items.range_index(s, "pbuf_alloc");
+        b.cap = nc;
+    } else {
+        let s = realloc_slice(host_pool, host_pool.items[b.off..b.off + b.cap], nc);
+        b.off = host_pool.items.range_index(s, "pbuf_realloc");
+        b.cap = nc;
+    }
+}
+
+fn pbuf_append(b: PoolBuf&, src: const u8[:]) {
+    if src.len <= 0 { return; }
+    pbuf_reserve(b, src.len);
+    host_pool.items[b.off + b.len..b.off + b.len + src.len].copy_from(src);
+    b.len += src.len;
+}
+
+fn pbuf_push(b: PoolBuf&, c: u8) {
+    pbuf_reserve(b, 1);
+    host_pool.items[b.off + b.len] = c;
+    b.len += 1;
+}
+
+fn pbuf_consume(b: PoolBuf&, n: i64) {
+    if n <= 0 { return; }
+    if n >= b.len {
+        if b.cap > 262144 { pbuf_free(b); }
+        else { b.len = 0; }
+        return;
+    }
+    let rem = b.len - n;
+    for i in rem { host_pool.items[b.off + i] = host_pool.items[b.off + n + i]; }
+    b.len = rem;
+}
+
+// ------------------------------------------------------------ Event queue
+struct HostEvent {
+    kind: i64 = 0,
+    id: i64 = 0,
+    off: i64 = 0,
+    len: i64 = 0,
+}
+
+var ev_queue: HostEvent[>..] = [];
+var ev_bytes: u8[>..] = [];
+var ev_head: i64 = 0;
+
+var cur_ev_id: i64 = 0;
+var cur_payload: u8[>..] = [];
+
+fn post_event(kind: i64, id: i64, data: const u8[:]) {
+    let off = ev_bytes.len;
+    if data.len > 0 { ev_bytes.append(data); }
+    ev_queue.push(HostEvent { kind: kind, id: id, off: off, len: data.len });
+}
+
+fn set_current_bytes(data: const u8[:]) {
+    cur_payload.clear();
+    if data.len > 0 { cur_payload.append(data); }
+}
+
+fn pop_host_event() -> i64 {
+    if ev_head >= ev_queue.len { return 0; }
+    let e = ev_queue[ev_head];
+    ev_head += 1;
+    cur_ev_id = e.id;
+    cur_payload.clear();
+    if e.len > 0 { cur_payload.append(ev_bytes[e.off..e.off + e.len]); }
+    if ev_head >= ev_queue.len {
+        ev_queue.clear();
+        ev_bytes.clear();
+        ev_head = 0;
+    }
+    return e.kind;
+}
+
+fn monotonic_ms() -> i64 { return ks_linux::monotonic_ms(); }
+fn event_id() -> i64 { return cur_ev_id; }
+fn payload_size() -> i64 { return cur_payload.len; }
+
+fn copy_payload(dst: u8[:]) {
+    if dst.len > 0 && dst.len == cur_payload.len {
+        dst.copy_from(cur_payload[..]);
+    }
+}
+
+fn copy_payload_u16(dst: u16[:]) {
+    if dst.len > 0 && dst.len == cur_payload.len {
+        for i in dst.len { dst[i] = cur_payload[i] as u16; }
+    }
+}
+
+// ------------------------------------------------------------ JSON & UTF-8 helpers
+fn append_json_escaped(out: u8[>..]&, s: const u8[:], latin1: bool) {
+    out.push('"');
+    let hex: const u8[:] = "0123456789abcdef";
+    var i: i64 = 0;
+    let n = s.len;
+    while i < n {
+        let run = i;
+        if latin1 {
+            while i < n {
+                let c = s[i];
+                if c < 0x20 || c >= 0x80 || c == '"' || c == '\\' { break; }
+                i += 1;
+            }
+        } else {
+            while i < n {
+                let c = s[i];
+                if c < 0x20 || c == '"' || c == '\\' { break; }
+                i += 1;
+            }
+        }
+        if i > run { out.append(s[run..i]); }
+        if i >= n { break; }
+        let c = s[i];
+        i += 1;
+        if c == '\n' { out.append("\\n"); }
+        else if c == '"' { out.append("\\\""); }
+        else if c == '\\' { out.append("\\\\"); }
+        else if c == '\r' { out.append("\\r"); }
+        else if c == '\t' { out.append("\\t"); }
+        else if c == 8 { out.append("\\b"); }
+        else if c == 12 { out.append("\\f"); }
+        else if c < 0x20 {
+            out.append("\\u00");
+            out.push(hex[(c >> 4) as i64]);
+            out.push(hex[(c & 15) as i64]);
+        } else {
+            out.push((0xC0 | (c >> 6)) as! u8);
+            out.push((0x80 | (c & 0x3F)) as! u8);
+        }
+    }
+    out.push('"');
+}
+
+fn utf8_valid_strict(s: const u8[:]) -> bool {
+    var i: i64 = 0;
+    let n = s.len;
+    while i < n {
+        let c = s[i] as i64;
+        if c < 0x80 { i += 1; continue; }
+        if c >= 0xC2 && c <= 0xDF {
+            if i + 1 >= n || (s[i + 1] & 0xC0) != 0x80 { return false; }
+            i += 2;
+        } else if c >= 0xE0 && c <= 0xEF {
+            if i + 2 >= n || (s[i + 1] & 0xC0) != 0x80 || (s[i + 2] & 0xC0) != 0x80 { return false; }
+            if c == 0xE0 && s[i + 1] < 0xA0 { return false; }
+            if c == 0xED && s[i + 1] >= 0xA0 { return false; }
+            i += 3;
+        } else if c >= 0xF0 && c <= 0xF4 {
+            if i + 3 >= n || (s[i + 1] & 0xC0) != 0x80 || (s[i + 2] & 0xC0) != 0x80 || (s[i + 3] & 0xC0) != 0x80 { return false; }
+            if c == 0xF0 && s[i + 1] < 0x90 { return false; }
+            if c == 0xF4 && s[i + 1] >= 0x90 { return false; }
+            i += 4;
+        } else {
+            return false;
+        }
+    }
+    return true;
+}
+
+fn utf8_has_surrogate(s: const u8[:]) -> bool {
+    var i: i64 = 0;
+    while i + 2 < s.len {
+        if s[i] == 0xED && (s[i + 1] & 0xE0) == 0xA0 { return true; }
+        i += 1;
+    }
+    return false;
+}
+
+fn plain_text_ok(s: const u8[:]) -> bool {
+    for b in s {
+        if b < 32 || b == '"' || b == '\\' { return false; }
+    }
+    return utf8_valid_strict(s);
+}
+
+fn b64_valid_fast(s: const u8[:]) -> bool {
+    for b in s {
+        let ok = (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') ||
+                 (b >= '0' && b <= '9') || b == '+' || b == '/' || b == '=';
+        if !ok { return false; }
+    }
+    return true;
+}
+
+// ------------------------------------------------------------ Epoll table
+var epoll_fd: i64 = -1;
+var ep_mask: i64[>..] = [];
+var ep_kind: i64[>..] = [];
+
+fn ep_ensure(fd: i64) {
+    if fd < ep_mask.len { return; }
+    let need = max(fd + 1, if ep_mask.len > 0 { ep_mask.len * 2 } else { 256 });
+    ep_mask.resize(need, 0);
+    ep_kind.resize(need, 0);
+}
+
+fn ep_set(fd: i64, kind: i64, events: i64) {
+    if epoll_fd < 0 || fd < 0 { return; }
+    ep_ensure(fd);
+    let old_m = ep_mask[fd];
+    if events == 0 {
+        if old_m != 0 {
+            let _ = ks_linux::epoll_ctl(epoll_fd, ks_linux::EPOLL_CTL_DEL, fd, 0, 0);
+            ep_mask[fd] = 0;
+            ep_kind[fd] = 0;
+        }
+        return;
+    }
+    ep_kind[fd] = kind;
+    if old_m == events { return; }
+    let op = if old_m != 0 { ks_linux::EPOLL_CTL_MOD } else { ks_linux::EPOLL_CTL_ADD };
+    let data = (kind << 32) | fd;
+    let rc = ks_linux::epoll_ctl(epoll_fd, op, fd, events, data);
+    if rc < 0 {
+        if op == ks_linux::EPOLL_CTL_MOD && rc == ks_linux::ENOENT {
+            let _ = ks_linux::epoll_ctl(epoll_fd, ks_linux::EPOLL_CTL_ADD, fd, events, data);
+        } else if op == ks_linux::EPOLL_CTL_ADD && rc == ks_linux::EEXIST {
+            let _ = ks_linux::epoll_ctl(epoll_fd, ks_linux::EPOLL_CTL_MOD, fd, events, data);
+        }
+    }
+    ep_mask[fd] = events;
+}
+
+// ------------------------------------------------------------ Global host config
+var opt_pending: u8[>..] = [];
+var has_opt_pending: bool = false;
+var listen_port: i64 = 8787;
+var host_program: u8[>..] = [];
+var host_assets: u8[>..] = [];
+var host_socket_path: u8[>..] = [];
+var host_inited_paths: bool = false;
+var max_engines: i64 = 128;
+var max_page_bytes: i64 = 134217728;
+var host_serial: i64 = 0;
+var server_fd: i64 = -1;
+var factory_pid: i64 = -1;
+var factory_stdin: i64 = -1;
+var factory_stdout: i64 = -1;
+var watch_factory_rss: bool = false;
+var last_h1_tick: i64 = 0;
+
+fn ensure_default_paths() {
+    if host_inited_paths { return; }
+    host_inited_paths = true;
+    if host_program.len == 0 { host_program.append("out/ks-engine"); }
+    if host_assets.len == 0 { host_assets.append("out/assets"); }
+}
+
+// ------------------------------------------------------------ Body & Expr caches
+struct CachedBody {
+    id: i64 = 0,
+    buf: PoolBuf = PoolBuf {},
+    raw_hash: u64 = 0,
+    raw_len: i64 = 0,
+    refs: i64 = 0,
+    mode: i64 = 0, // 0=utf8 json, 1=latin1 json, 2=raw utf8 bytes
+}
+
+var body_cache: CachedBody[2048] = [CachedBody {}; 2048];
+var body_hash_tab: i32[4096] = [-1; 4096];
+var body_hash_ready: bool = false;
+var body_hash_used: i64 = 0;
+var body_cache_next_id: i64 = 1;
+var body_cache_evict: i64 = 0;
+var body_cache_bytes: i64 = 0;
+
+struct ExprSlot {
+    id: i64 = 0,
+    buf: PoolBuf = PoolBuf {},
+    hash: u64 = 0,
+}
+
+var expr_cache: ExprSlot[16] = [ExprSlot {}; 16];
+var expr_cache_ring: i64 = 0;
+var expr_cache_seq: i64 = 1;
+
+fn body_hash_rebuild() {
+    for i in BODY_CACHE_HASH_SIZE { body_hash_tab[i] = -1; }
+    body_hash_used = 0;
+    body_hash_ready = true;
+    for s in BODY_CACHE_SLOTS {
+        if body_cache[s].buf.off < 0 { continue; }
+        let rh = body_cache[s].raw_hash;
+        var h = ((rh ^ (rh >> 32)) as! i64) & (BODY_CACHE_HASH_SIZE - 1);
+        while body_hash_tab[h] >= 0 { h = (h + 1) & (BODY_CACHE_HASH_SIZE - 1); }
+        body_hash_tab[h] = s as! i32;
+        body_hash_used += 1;
+    }
+}
+
+fn body_hash_remove_slot(slot: i64) {
+    if !body_hash_ready || body_cache[slot].buf.off < 0 { return; }
+    let rh = body_cache[slot].raw_hash;
+    var h = ((rh ^ (rh >> 32)) as! i64) & (BODY_CACHE_HASH_SIZE - 1);
+    for _ in BODY_CACHE_HASH_SIZE {
+        let v = body_hash_tab[h] as i64;
+        if v == -1 { return; }
+        if v == slot { body_hash_tab[h] = -2; return; }
+        h = (h + 1) & (BODY_CACHE_HASH_SIZE - 1);
+    }
+}
+
+fn body_cache_evict_slot(slot: i64) {
+    if body_cache[slot].buf.off < 0 { return; }
+    body_hash_remove_slot(slot);
+    body_cache_bytes -= body_cache[slot].buf.len;
+    pbuf_free(body_cache[slot].buf);
+    body_cache[slot].id = 0;
+    body_cache[slot].refs = 0;
+}
+
+fn body_cache_clear_unpinned() {
+    for i in BODY_CACHE_SLOTS {
+        if body_cache[i].buf.off < 0 || body_cache[i].refs > 0 { continue; }
+        body_cache_bytes -= body_cache[i].buf.len;
+        pbuf_free(body_cache[i].buf);
+        body_cache[i].id = 0;
+        body_cache[i].refs = 0;
+    }
+    body_hash_rebuild();
+    body_cache_evict = 0;
+}
+
+fn body_cache_clear_all() {
+    for i in BODY_CACHE_SLOTS {
+        if body_cache[i].buf.off >= 0 { pbuf_free(body_cache[i].buf); }
+        body_cache[i].id = 0;
+        body_cache[i].refs = 0;
+    }
+    for i in BODY_CACHE_HASH_SIZE { body_hash_tab[i] = -1; }
+    body_hash_ready = true;
+    body_hash_used = 0;
+    body_cache_bytes = 0;
+    body_cache_evict = 0;
+}
+
+fn body_raw_hash(s: const u8[:], cmode: i64) -> u64 {
+    var h: u64 = 14695981039346656037 ^ ((s.len as! u64) << 1) ^ (cmode as! u64);
+    var i: i64 = 0;
+    while i + 8 <= s.len {
+        let w = binary::u64le(s, i);
+        h = (h ^ w) * 0x9E3779B185EBCA87;
+        h ^= h >> 31;
+        i += 8;
+    }
+    while i < s.len {
+        h = (h ^ (s[i] as u64)) * 1099511628211;
+        i += 1;
+    }
+    h ^= h >> 33;
+    h *= 0xFF51AFD7ED558CCD;
+    h ^= h >> 33;
+    return h;
+}
+
+fn json_matches_raw(json_s: const u8[:], s: const u8[:], latin1: bool) -> bool {
+    let jlen = json_s.len;
+    if jlen < 2 || json_s[0] != '"' || json_s[jlen - 1] != '"' { return false; }
+    if jlen == s.len + 2 { return json_s[1..jlen - 1] == s; }
+    var tmp: u8[>..] = [];
+    append_json_escaped(tmp, s, latin1);
+    return tmp[..] == json_s;
+}
+
+fn body_cache_slot(id: i64) -> i64 {
+    if id <= 0 || (id & 0x80000000) != 0 { return -1; }
+    let slot = id & (BODY_CACHE_SLOTS - 1);
+    if body_cache[slot].id == id && body_cache[slot].buf.off >= 0 { return slot; }
+    return -1;
+}
+
+fn expr_cache_slot(id: i64) -> i64 {
+    if (id & 0x80000000) == 0 { return -1; }
+    for i in EXPR_CACHE_SLOTS {
+        if expr_cache[i].id == id && expr_cache[i].buf.off >= 0 { return i; }
+    }
+    return -1;
+}
+
+fn expr_cache_put_raw(json_str: const u8[:]) -> i64 {
+    let n = json_str.len;
+    if n < 2 || n > BODY_CACHE_MAX_ITEM * 2 { return 0; }
+    var h: u64 = 14695981039346656037;
+    for b in json_str { h = (h ^ (b as u64)) * 1099511628211; }
+    for i in EXPR_CACHE_SLOTS {
+        let b = expr_cache[i].buf;
+        if b.off >= 0 && expr_cache[i].hash == h && b.len == n &&
+           host_pool.items[b.off..b.off + b.len] == json_str {
+            return expr_cache[i].id;
+        }
+    }
+    let slot = expr_cache_ring & (EXPR_CACHE_SLOTS - 1);
+    expr_cache_ring += 1;
+    pbuf_free(expr_cache[slot].buf);
+    pbuf_append(expr_cache[slot].buf, json_str);
+    var seq = expr_cache_seq & 0x7FFFFFFF;
+    expr_cache_seq += 1;
+    if seq == 0 { seq = expr_cache_seq & 0x7FFFFFFF; expr_cache_seq += 1; }
+    let id = 0x80000000 | seq;
+    expr_cache[slot].id = id;
+    expr_cache[slot].hash = h;
+    return id;
+}
+
+fn body_cache_put_ex(src0: const u8[:], mode: i64, pin: bool) -> i64 {
+    var src = src0;
+    if src.len <= 0 || src.len > BODY_CACHE_MAX_ITEM { return 0; }
+    if mode == 2 {
+        if src.len >= 3 && src[0] == 0xEF && src[1] == 0xBB && src[2] == 0xBF {
+            if pin { return 0; }
+            src = src[3..];
+        }
+        if src.len <= 0 { return 0; }
+    }
+    let cmode = if mode == 1 { 1 } else if mode == 2 { 2 } else { 0 };
+    if !body_hash_ready { body_hash_rebuild(); }
+    let rh = body_raw_hash(src, cmode);
+    var h = ((rh ^ (rh >> 32)) as! i64) & (BODY_CACHE_HASH_SIZE - 1);
+    var first_tomb: i64 = -1;
+    for _ in BODY_CACHE_HASH_SIZE {
+        let s = body_hash_tab[h] as i64;
+        if s == -1 { break; }
+        if s == -2 {
+            if first_tomb < 0 { first_tomb = h; }
+        } else {
+            let cb = body_cache[s];
+            if cb.buf.off >= 0 && cb.raw_hash == rh && cb.raw_len == src.len && cb.mode == cmode {
+                let stored = host_pool.items[cb.buf.off..cb.buf.off + cb.buf.len];
+                let matched = if cmode == 2 {
+                    stored == src
+                } else {
+                    json_matches_raw(stored, src, cmode == 1)
+                };
+                if matched {
+                    if pin { body_cache[s].refs += 1; }
+                    return cb.id;
+                }
+            }
+        }
+        h = (h + 1) & (BODY_CACHE_HASH_SIZE - 1);
+    }
+    if mode == 2 {
+        if !utf8_valid_strict(src) { return 0; }
+    } else if mode == 0 && utf8_has_surrogate(src) {
+        return 0;
+    }
+
+    var id: i64 = 0;
+    var slot: i64 = 0;
+    var found = false;
+    for _ in BODY_CACHE_SLOTS {
+        id = body_cache_next_id & 0x7FFFFFFF;
+        body_cache_next_id += 1;
+        if id == 0 { id = body_cache_next_id & 0x7FFFFFFF; body_cache_next_id += 1; }
+        slot = id & (BODY_CACHE_SLOTS - 1);
+        if body_cache[slot].buf.off < 0 || body_cache[slot].refs == 0 {
+            found = true;
+            break;
+        }
+    }
+    if !found { return 0; }
+
+    var encoded: u8[>..] = [];
+    if cmode != 2 {
+        append_json_escaped(encoded, src, cmode == 1);
+        if encoded.len > BODY_CACHE_MAX_ITEM * 2 { return 0; }
+    }
+    let stored_len = if cmode == 2 { src.len } else { encoded.len };
+
+    body_cache_evict_slot(slot);
+    var tries: i64 = 0;
+    while body_cache_bytes + stored_len > BODY_CACHE_MAX_BYTES && tries < BODY_CACHE_SLOTS {
+        let eslot = body_cache_evict & (BODY_CACHE_SLOTS - 1);
+        body_cache_evict += 1;
+        if body_cache[eslot].buf.off >= 0 && body_cache[eslot].refs == 0 {
+            body_cache_evict_slot(eslot);
+        }
+        tries += 1;
+    }
+    if body_cache_bytes + stored_len > BODY_CACHE_MAX_BYTES { return 0; }
+
+    if cmode == 2 { pbuf_append(body_cache[slot].buf, src); }
+    else { pbuf_append(body_cache[slot].buf, encoded[..]); }
+    body_cache[slot].id = id;
+    body_cache[slot].raw_hash = rh;
+    body_cache[slot].raw_len = src.len;
+    body_cache[slot].refs = if pin { 1 } else { 0 };
+    body_cache[slot].mode = cmode;
+    body_cache_bytes += stored_len;
+
+    if body_hash_used >= (BODY_CACHE_HASH_SIZE * 3) / 4 {
+        body_hash_rebuild();
+    } else if first_tomb >= 0 {
+        body_hash_tab[first_tomb] = slot as! i32;
+    } else {
+        var ih = ((rh ^ (rh >> 32)) as! i64) & (BODY_CACHE_HASH_SIZE - 1);
+        while body_hash_tab[ih] >= 0 { ih = (ih + 1) & (BODY_CACHE_HASH_SIZE - 1); }
+        if body_hash_tab[ih] == -1 { body_hash_used += 1; }
+        body_hash_tab[ih] = slot as! i32;
+    }
+    return id;
+}
+
+var cache_u16_tmp: u8[>..] = [];
+fn cache_body_u16(mode: i64, data: const u16[:]) -> i64 {
+    if data.len <= 0 || data.len > BODY_CACHE_MAX_ITEM { return 0; }
+    cache_u16_tmp.resize(data.len, 0);
+    for i in data.len { cache_u16_tmp[i] = (data[i] & 255) as! u8; }
+    let res = body_cache_put_ex(cache_u16_tmp[..], mode, false);
+    if cache_u16_tmp.len > 262144 { cache_u16_tmp.clear(); }
+    return res;
+}
+
+fn body_cache_retain(id: i64) {
+    let slot = body_cache_slot(id);
+    if slot >= 0 { body_cache[slot].refs += 1; }
+}
+
+fn body_cache_release(id: i64) {
+    let slot = body_cache_slot(id);
+    if slot < 0 { return; }
+    if body_cache[slot].refs > 0 { body_cache[slot].refs -= 1; }
+    if body_cache[slot].refs == 0 && (pages_active == 0 || body_cache_bytes > (BODY_CACHE_MAX_BYTES / 2)) {
+        body_cache_evict_slot(slot);
+    }
+}
+
+// ------------------------------------------------------------ CDP WS Clients
+struct WsClient {
+    live: bool = false,
+    id: i64 = 0,
+    fd: i64 = -1,
+    ws_open: bool = false,
+    closing: bool = false,
+    in_buf: PoolBuf = PoolBuf {},
+    in_off: i64 = 0,
+    out_buf: PoolBuf = PoolBuf {},
+    out_off: i64 = 0,
+    frag: PoolBuf = PoolBuf {},
+    frag_op: i64 = 0,
+}
+
+var clients: WsClient[>..] = [];
+var clients_active: i64 = 0;
+
+fn find_client_idx(id: i64) -> i64 {
+    if id <= 0 { return -1; }
+    for i in clients.len {
+        if clients[i].live && clients[i].id == id { return i; }
+    }
+    return -1;
+}
+
+fn find_client_by_fd(fd: i64) -> i64 {
+    for i in clients.len {
+        if clients[i].live && clients[i].fd == fd { return i; }
+    }
+    return -1;
+}
+
+fn client_ep_sync(idx: i64) {
+    let fd = clients[idx].fd;
+    if fd < 0 { return; }
+    var ev = ks_linux::EPOLLIN;
+    if clients[idx].out_off < clients[idx].out_buf.len { ev |= ks_linux::EPOLLOUT; }
+    ep_set(fd, EP_CLIENT, ev);
+}
+
+fn drop_client(idx: i64, notify: bool) {
+    if !clients[idx].live { return; }
+    let cid = clients[idx].id;
+    let was_open = clients[idx].ws_open;
+    let fd = clients[idx].fd;
+    clients[idx].live = false;
+    clients[idx].id = 0;
+    clients[idx].fd = -1;
+    clients[idx].ws_open = false;
+    clients[idx].closing = false;
+    clients[idx].in_off = 0;
+    clients[idx].out_off = 0;
+    pbuf_free(clients[idx].in_buf);
+    pbuf_free(clients[idx].out_buf);
+    pbuf_free(clients[idx].frag);
+    clients_active -= 1;
+    if notify && was_open && cid > 0 { post_event(3, cid, ""); }
+    if fd >= 0 {
+        ep_set(fd, 0, 0);
+        let _ = ks_linux::close(fd);
+    }
+    if clients_active == 0 && pages_active == 0 { body_cache_clear_all(); }
+}
+
+fn client_flush(idx: i64) {
+    while clients[idx].out_off < clients[idx].out_buf.len {
+        let b = clients[idx].out_buf;
+        let n = ks_linux::send_nosig(clients[idx].fd, host_pool.items[b.off + clients[idx].out_off..b.off + b.len]);
+        if n > 0 {
+            clients[idx].out_off += n;
+            continue;
+        }
+        if n == ks_linux::EAGAIN { break; }
+        clients[idx].closing = true;
+        break;
+    }
+    if clients[idx].out_off >= clients[idx].out_buf.len {
+        if clients[idx].out_buf.cap > 262144 { pbuf_free(clients[idx].out_buf); }
+        else { clients[idx].out_buf.len = 0; }
+        clients[idx].out_off = 0;
+    }
+    client_ep_sync(idx);
+}
+
+fn client_queue_bytes(idx: i64, data: const u8[:]) {
+    if data.len <= 0 { return; }
+    var off: i64 = 0;
+    if clients[idx].out_off == clients[idx].out_buf.len {
+        let n = ks_linux::send_nosig(clients[idx].fd, data);
+        if n > 0 {
+            if n == data.len { return; }
+            off = n;
+        } else if n < 0 && n != ks_linux::EAGAIN {
+            clients[idx].closing = true;
+            return;
+        }
+    }
+    pbuf_append(clients[idx].out_buf, data[off..]);
+    client_ep_sync(idx);
+}
+
+fn ws_make_hdr(hdr: u8[10]&, first_byte: u8, payload_len: i64) -> i64 {
+    hdr[0] = first_byte;
+    if payload_len < 126 {
+        hdr[1] = payload_len as! u8;
+        return 2;
+    }
+    if payload_len <= 65535 {
+        hdr[1] = 126;
+        hdr[2] = ((payload_len >> 8) & 255) as! u8;
+        hdr[3] = (payload_len & 255) as! u8;
+        return 4;
+    }
+    hdr[1] = 127;
+    for i in 8 { hdr[9 - i] = ((payload_len >> (i * 8)) & 255) as! u8; }
+    return 10;
+}
+
+fn ws_send_frame(idx: i64, opcode: u8, data: const u8[:]) {
+    if !clients[idx].live || !clients[idx].ws_open || clients[idx].closing { return; }
+    var hdr: u8[10] = [0; 10];
+    let hlen = ws_make_hdr(hdr, 0x80 | opcode, data.len);
+    pbuf_append(clients[idx].out_buf, hdr[..hlen]);
+    if data.len > 0 { pbuf_append(clients[idx].out_buf, data); }
+    client_flush(idx);
+}
+
+fn ws_queue_frame(idx: i64, opcode: u8, data: const u8[:]) {
+    if !clients[idx].live || !clients[idx].ws_open || clients[idx].closing { return; }
+    if data.len >= 65536 {
+        if clients[idx].out_off < clients[idx].out_buf.len { client_flush(idx); }
+        ws_send_frame(idx, opcode, data);
+        return;
+    }
+    var hdr: u8[10] = [0; 10];
+    let hlen = ws_make_hdr(hdr, 0x80 | opcode, data.len);
+    pbuf_append(clients[idx].out_buf, hdr[..hlen]);
+    if data.len > 0 { pbuf_append(clients[idx].out_buf, data); }
+    if clients[idx].out_buf.len - clients[idx].out_off >= 65536 { client_flush(idx); }
+}
+
+fn ascii_eq_ci(a: const u8[:], b: const u8[:]) -> bool {
+    if a.len != b.len { return false; }
+    for i in a.len {
+        var ca = a[i];
+        var cb = b[i];
+        if ca >= 'A' && ca <= 'Z' { ca += 32; }
+        if cb >= 'A' && cb <= 'Z' { cb += 32; }
+        if ca != cb { return false; }
+    }
+    return true;
+}
+
+fn is_browser_ws_path(path: const u8[:]) -> bool {
+    if !starts_with(path, "/devtools/browser") { return false; }
+    if path.len == 17 { return true; }
+    if path[17] != '/' { return false; }
+    for i in 18..path.len {
+        let c = path[i];
+        let ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                 (c >= '0' && c <= '9') || c == '_' || c == '-';
+        if !ok { return false; }
+    }
+    return true;
+}
+
+fn send_http_reply(idx: i64, code: i64, reason: const u8[:], body: const u8[:]) {
+    var hdr: u8[>..] = [];
+    hdr.append("HTTP/1.1 ");
+    format_int(hdr, code);
+    hdr.push(' ');
+    hdr.append(reason);
+    hdr.append("\r\n");
+    if body.len > 0 { hdr.append("Content-Type: application/json\r\n"); }
+    hdr.append("Content-Length: ");
+    format_int(hdr, body.len);
+    hdr.append("\r\nConnection: close\r\n\r\n");
+    client_queue_bytes(idx, hdr[..]);
+    if body.len > 0 { client_queue_bytes(idx, body); }
+    clients[idx].closing = true;
+}
+
+// Fast JSON scanner to intercept large Runtime.evaluate expressions.
+fn jscan_ws(s: const u8[:], p0: i64) -> i64 {
+    var p = p0;
+    while p < s.len && (s[p] == ' ' || s[p] == '\t' || s[p] == '\r' || s[p] == '\n') { p += 1; }
+    return p;
+}
+
+fn jscan_str(s: const u8[:], p0: i64) -> i64 {
+    if p0 >= s.len || s[p0] != '"' { return s.len + 1; }
+    var p = p0 + 1;
+    while p < s.len {
+        let c = s[p];
+        p += 1;
+        if c == '"' { return p; }
+        if c == '\\' {
+            if p >= s.len { return s.len + 1; }
+            p += 1;
+        }
+    }
+    return s.len + 1;
+}
+
+recursive fn jscan_val(s: const u8[:], p0: i64, depth: i64) -> i64 {
+    if depth > 32 { return s.len + 1; }
+    var p = jscan_ws(s, p0);
+    if p >= s.len { return s.len + 1; }
+    let c = s[p];
+    if c == '"' { return jscan_str(s, p); }
+    if c == '{' || c == '[' {
+        let close: u8 = if c == '{' { '}' } else { ']' };
+        p = jscan_ws(s, p + 1);
+        if p < s.len && s[p] == close { return p + 1; }
+        loop {
+            if c == '{' {
+                p = jscan_str(s, p);
+                if p > s.len { return s.len + 1; }
+                p = jscan_ws(s, p);
+                if p >= s.len || s[p] != ':' { return s.len + 1; }
+                p += 1;
+            }
+            p = jscan_val(s, p, depth + 1);
+            if p > s.len { return s.len + 1; }
+            p = jscan_ws(s, p);
+            if p >= s.len { return s.len + 1; }
+            if s[p] == close { return p + 1; }
+            if s[p] != ',' { return s.len + 1; }
+            p = jscan_ws(s, p + 1);
+        }
+    }
+    while p < s.len && s[p] != ',' && s[p] != '}' && s[p] != ']' &&
+          s[p] != ' ' && s[p] != '\t' && s[p] != '\r' && s[p] != '\n' { p += 1; }
+    return p;
+}
+
+fn post_ws_client_text(client_id: i64, payload: const u8[:]) {
+    let plen = payload.len;
+    if plen < 4096 || plen > BODY_CACHE_MAX_ITEM * 2 {
+        post_event(2, client_id, payload);
+        return;
+    }
+    var pos = jscan_ws(payload, 0);
+    if pos >= plen || payload[pos] != '{' {
+        post_event(2, client_id, payload);
+        return;
+    }
+    pos = jscan_ws(payload, pos + 1);
+    var is_eval = false;
+    var key_start: i64 = 0;
+    var val_start: i64 = 0;
+    var val_end: i64 = 0;
+    var has_expr = false;
+    var has_ks_expr = false;
+    while pos < plen && payload[pos] != '}' {
+        let ks = pos;
+        let ke = jscan_str(payload, ks);
+        if ke > plen { has_expr = false; break; }
+        let key = payload[ks..ke];
+        pos = jscan_ws(payload, ke);
+        if pos >= plen || payload[pos] != ':' { has_expr = false; break; }
+        pos = jscan_ws(payload, pos + 1);
+        if key == "\"method\"" {
+            let ve = jscan_str(payload, pos);
+            if ve > plen { has_expr = false; break; }
+            if payload[pos..ve] == "\"Runtime.evaluate\"" { is_eval = true; }
+            pos = ve;
+        } else if key == "\"params\"" && pos < plen && payload[pos] == '{' {
+            pos = jscan_ws(payload, pos + 1);
+            while pos < plen && payload[pos] != '}' {
+                let pks = pos;
+                let pke = jscan_str(payload, pks);
+                if pke > plen { has_expr = false; pos = plen + 1; break; }
+                let pkey = payload[pks..pke];
+                pos = jscan_ws(payload, pke);
+                if pos >= plen || payload[pos] != ':' { has_expr = false; pos = plen + 1; break; }
+                pos = jscan_ws(payload, pos + 1);
+                if pkey == "\"expression\"" && pos < plen && payload[pos] == '"' {
+                    let ve = jscan_str(payload, pos);
+                    if ve > plen { has_expr = false; pos = plen + 1; break; }
+                    if ve - pos >= 4096 {
+                        key_start = pks;
+                        val_start = pos;
+                        val_end = ve;
+                        has_expr = true;
+                    }
+                    pos = ve;
+                } else {
+                    if pkey == "\"_ksExpr\"" { has_ks_expr = true; }
+                    pos = jscan_val(payload, pos, 1);
+                    if pos > plen { has_expr = false; break; }
+                }
+                pos = jscan_ws(payload, pos);
+                if pos < plen && payload[pos] == ',' { pos = jscan_ws(payload, pos + 1); continue; }
+                break;
+            }
+            if pos >= plen || payload[pos] != '}' { has_expr = false; break; }
+            pos += 1;
+        } else {
+            pos = jscan_val(payload, pos, 0);
+            if pos > plen { has_expr = false; break; }
+        }
+        pos = jscan_ws(payload, pos);
+        if pos < plen && payload[pos] == ',' { pos = jscan_ws(payload, pos + 1); continue; }
+        break;
+    }
+    if is_eval && has_expr && !has_ks_expr && pos < plen && payload[pos] == '}' {
+        let handle = expr_cache_put_raw(payload[val_start..val_end]);
+        if handle != 0 {
+            var out: u8[>..] = [];
+            out.append(payload[..key_start]);
+            out.append("\"_ksExpr\":");
+            format_int(out, handle);
+            out.append(payload[val_end..]);
+            post_event(2, client_id, out[..]);
+            return;
+        }
+    }
+    post_event(2, client_id, payload);
+}
+
+fn handle_client_http(idx: i64) {
+    let b = clients[idx].in_buf;
+    if b.off < 0 || b.len < 4 { return; }
+    let data = host_pool.items[b.off..b.off + b.len];
+    var hlen: i64 = -1;
+    for i in 3..data.len {
+        if data[i] == '\n' && data[i - 1] == '\r' && data[i - 2] == '\n' && data[i - 3] == '\r' {
+            hlen = i + 1;
+            break;
+        }
+    }
+    if hlen < 0 {
+        if data.len > 65536 { clients[idx].closing = true; }
+        return;
+    }
+    var req: u8[>..] = [];
+    req.append(data[..hlen]);
+
+    let le = find(req[..], "\r\n");
+    if le < 0 { send_http_reply(idx, 400, "Bad Request", ""); return; }
+    let line0 = req[..le];
+    let sp1 = position(line0, ' ');
+    if sp1 < 0 { send_http_reply(idx, 400, "Bad Request", ""); return; }
+    let rest0 = line0[sp1 + 1..];
+    let sp2 = position(rest0, ' ');
+    if sp2 < 0 { send_http_reply(idx, 400, "Bad Request", ""); return; }
+    var path = rest0[..sp2];
+    let qm = position(path, '?');
+    if qm >= 0 { path = path[..qm]; }
+
+    var has_upgrade = false;
+    var has_origin = false;
+    var ws_key: u8[>..] = [];
+    var p = le + 2;
+    while p + 1 < req.len && !(req[p] == '\r' && req[p + 1] == '\n') {
+        let nxt = find(req[p..], "\r\n");
+        if nxt < 0 { break; }
+        let hline = req[p..p + nxt];
+        let col = position(hline, ':');
+        if col > 0 {
+            let hk = hline[..col];
+            let hv = trim(hline[col + 1..]);
+            if ascii_eq_ci(hk, "Upgrade") { has_upgrade = true; }
+            else if ascii_eq_ci(hk, "Origin") { has_origin = true; }
+            else if ascii_eq_ci(hk, "Sec-WebSocket-Key") && hv.len < 128 {
+                ws_key.clear();
+                ws_key.append(hv);
+            }
+        }
+        p += nxt + 2;
+    }
+
+    if has_upgrade {
+        if has_origin {
+            send_http_reply(idx, 403, "Forbidden", "");
+        } else if !is_browser_ws_path(path) {
+            send_http_reply(idx, 404, "Not Found", "");
+        } else if ws_key.len == 0 {
+            send_http_reply(idx, 400, "Bad Request", "");
+        } else {
+            var concat: u8[>..] = [];
+            concat.append(ws_key[..]);
+            concat.append("258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
+            var digest: u8[20] = [0; 20];
+            ks_sha::sha1(concat[..], digest);
+            var acc: u8[>..] = [];
+            ks_sha::b64_encode(digest[..], acc);
+            var resp: u8[>..] = [];
+            resp.append("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ");
+            resp.append(acc[..]);
+            resp.append("\r\n\r\n");
+            client_queue_bytes(idx, resp[..]);
+            pbuf_consume(clients[idx].in_buf, hlen);
+            clients[idx].in_off = 0;
+            clients[idx].ws_open = true;
+            host_serial += 1;
+            clients[idx].id = host_serial;
+            post_event(1, clients[idx].id, "");
+        }
+        return;
+    }
+
+    if path == "/json/version" || path == "/json/version/" {
+        var ver: u8[>..] = [];
+        ver.append("{\"Browser\":\"Chrome/151.0.0.0\",\"Protocol-Version\":\"1.3\",\"User-Agent\":\"Kitesurf-Goose\",\"webSocketDebuggerUrl\":\"ws://127.0.0.1:");
+        format_int(ver, listen_port);
+        ver.append("/devtools/browser\"}");
+        send_http_reply(idx, 200, "OK", ver[..]);
+    } else if path == "/health" || path == "/" {
+        send_http_reply(idx, 200, "OK", "{\"ok\":true}");
+    } else if path == "/json" || path == "/json/" || path == "/json/list" || path == "/json/list/" {
+        send_http_reply(idx, 200, "OK", "[]");
+    } else {
+        send_http_reply(idx, 404, "Not Found", "");
+    }
+}
+
+fn handle_client_ws(idx: i64) {
+    loop {
+        let b = clients[idx].in_buf;
+        if b.off < 0 { break; }
+        let avail = b.len - clients[idx].in_off;
+        if avail < 2 { break; }
+        let base = b.off + clients[idx].in_off;
+        let b0 = host_pool.items[base];
+        let b1 = host_pool.items[base + 1];
+        let fin = (b0 & 0x80) != 0;
+        let op = (b0 & 0x0F) as i64;
+        let masked = (b1 & 0x80) != 0;
+        var plen = (b1 & 0x7F) as i64;
+        var pos: i64 = 2;
+        if plen == 126 {
+            if avail < 4 { break; }
+            plen = ((host_pool.items[base + 2] as i64) << 8) | (host_pool.items[base + 3] as i64);
+            pos = 4;
+        } else if plen == 127 {
+            if avail < 10 { break; }
+            plen = 0;
+            for i in 8 { plen = (plen << 8) | (host_pool.items[base + 2 + i] as i64); }
+            pos = 10;
+        }
+        if plen < 0 || plen > MAX_WS_PAYLOAD { clients[idx].closing = true; break; }
+        let mlen = if masked { 4 } else { 0 };
+        if avail < pos + mlen + plen { break; }
+        var mask: u8[4] = [0; 4];
+        if masked {
+            for i in 4 { mask[i] = host_pool.items[base + pos + i]; }
+            pos += 4;
+        }
+        let pay_at = base + pos;
+        if masked {
+            for i in plen { host_pool.items[pay_at + i] ^= mask[i & 3]; }
+        }
+        clients[idx].in_off += pos + plen;
+
+        if op == 8 {
+            let code: u8[2] = [0x03, 0xE8];
+            ws_send_frame(idx, 8, code[..]);
+            clients[idx].closing = true;
+            break;
+        } else if op == 9 {
+            var pong: u8[>..] = [];
+            if plen > 0 { pong.append(host_pool.items[pay_at..pay_at + plen]); }
+            ws_send_frame(idx, 10, pong[..]);
+        } else if op == 10 {
+            // Pong ignored.
+        } else if op == 1 || op == 2 || op == 0 {
+            if op != 0 {
+                clients[idx].frag.len = 0;
+                clients[idx].frag_op = op;
+            }
+            if clients[idx].frag.len + plen > MAX_WS_PAYLOAD { clients[idx].closing = true; break; }
+            if fin && clients[idx].frag.len == 0 {
+                if clients[idx].frag_op == 1 {
+                    var msg: u8[>..] = [];
+                    if plen > 0 { msg.append(host_pool.items[pay_at..pay_at + plen]); }
+                    post_ws_client_text(clients[idx].id, msg[..]);
+                }
+            } else {
+                var chunk: u8[>..] = [];
+                if plen > 0 { chunk.append(host_pool.items[pay_at..pay_at + plen]); }
+                pbuf_append(clients[idx].frag, chunk[..]);
+                if fin {
+                    if clients[idx].frag_op == 1 {
+                        let fb = clients[idx].frag;
+                        var msg: u8[>..] = [];
+                        if fb.off >= 0 && fb.len > 0 { msg.append(host_pool.items[fb.off..fb.off + fb.len]); }
+                        post_ws_client_text(clients[idx].id, msg[..]);
+                    }
+                    if clients[idx].frag.cap > 262144 { pbuf_free(clients[idx].frag); }
+                    else { clients[idx].frag.len = 0; }
+                }
+            }
+        }
+    }
+    if clients[idx].in_off >= clients[idx].in_buf.len {
+        if clients[idx].in_buf.cap > 262144 { pbuf_free(clients[idx].in_buf); }
+        else { clients[idx].in_buf.len = 0; }
+        clients[idx].in_off = 0;
+    } else if clients[idx].in_off > 65536 {
+        pbuf_consume(clients[idx].in_buf, clients[idx].in_off);
+        clients[idx].in_off = 0;
+    }
+}
+
+fn client_read(idx: i64) {
+    var tmp: u8[32768] = [0; 32768];
+    loop {
+        let n = ks_linux::recv(clients[idx].fd, tmp[..]);
+        if n > 0 {
+            pbuf_append(clients[idx].in_buf, tmp[..n]);
+            if !clients[idx].ws_open { handle_client_http(idx); }
+            if clients[idx].ws_open && !clients[idx].closing { handle_client_ws(idx); }
+            if clients[idx].closing { break; }
+            if n < 32768 { break; }
+        } else if n == 0 {
+            clients[idx].closing = true;
+            break;
+        } else if n == ks_linux::EAGAIN {
+            break;
+        } else {
+            clients[idx].closing = true;
+            break;
+        }
+    }
+}
+
+fn accept_clients() {
+    loop {
+        let fd = ks_linux::accept4(server_fd);
+        if fd < 0 { break; }
+        let _ = ks_linux::setsockopt_i32(fd, ks_linux::IPPROTO_TCP, ks_linux::TCP_NODELAY, 1);
+        let _ = ks_linux::setsockopt_i32(fd, ks_linux::SOL_SOCKET, ks_linux::SO_SNDBUF, 1048576);
+        let _ = ks_linux::setsockopt_i32(fd, ks_linux::SOL_SOCKET, ks_linux::SO_RCVBUF, 1048576);
+        var slot: i64 = -1;
+        for i in clients.len {
+            if !clients[i].live { slot = i; break; }
+        }
+        if slot < 0 {
+            slot = clients.len;
+            clients.push(WsClient {});
+        }
+        clients[slot] = WsClient { live: true, fd: fd };
+        clients_active += 1;
+        ep_set(fd, EP_CLIENT, ks_linux::EPOLLIN);
+    }
+}
+
+// ------------------------------------------------------------ Engine Pages
+struct HostPage {
+    live: bool = false,
+    id: i64 = 0,
+    fd: i64 = -1,
+    pid: i64 = -1,
+    started: bool = false,
+    in_buf: PoolBuf = PoolBuf {},
+    out_buf: PoolBuf = PoolBuf {},
+    out_off: i64 = 0,
+    reply: PoolBuf = PoolBuf {},
+    string_reply: bool = false,
+}
+
+var pages: HostPage[>..] = [];
+var pages_active: i64 = 0;
+var reserved_pages: i64 = 0;
+
+fn find_page_idx(id: i64) -> i64 {
+    if id <= 0 { return -1; }
+    for i in pages.len {
+        if pages[i].live && pages[i].id == id { return i; }
+    }
+    return -1;
+}
+
+fn find_page_by_fd(fd: i64) -> i64 {
+    for i in pages.len {
+        if pages[i].live && pages[i].fd == fd { return i; }
+    }
+    return -1;
+}
+
+fn page_ep_sync(idx: i64) {
+    let fd = pages[idx].fd;
+    if fd < 0 { return; }
+    var ev = ks_linux::EPOLLIN;
+    if pages[idx].out_off < pages[idx].out_buf.len { ev |= ks_linux::EPOLLOUT; }
+    ep_set(fd, EP_PAGE, ev);
+}
+
+fn drop_page(idx: i64) {
+    if !pages[idx].live { return; }
+    let fd = pages[idx].fd;
+    let pid = pages[idx].pid;
+    pages[idx].live = false;
+    pages[idx].id = 0;
+    pages[idx].fd = -1;
+    pages[idx].pid = -1;
+    pages[idx].started = false;
+    pages[idx].out_off = 0;
+    pages[idx].string_reply = false;
+    pbuf_free(pages[idx].in_buf);
+    pbuf_free(pages[idx].out_buf);
+    pbuf_free(pages[idx].reply);
+    pages_active -= 1;
+    if pid > 1 { let _ = ks_linux::kill(pid, ks_linux::SIGKILL); }
+    if fd >= 0 {
+        ep_set(fd, 0, 0);
+        let _ = ks_linux::close(fd);
+    }
+    if pages_active == 0 {
+        body_cache_clear_unpinned();
+        if clients_active == 0 { body_cache_clear_all(); }
+    }
+}
+
+fn page_ended(idx: i64) {
+    let id = pages[idx].id;
+    drop_page(idx);
+    post_event(5, id, "");
+}
+
+fn page_flush(idx: i64) {
+    while pages[idx].out_off < pages[idx].out_buf.len {
+        let b = pages[idx].out_buf;
+        let n = ks_linux::send_nosig(pages[idx].fd, host_pool.items[b.off + pages[idx].out_off..b.off + b.len]);
+        if n > 0 {
+            pages[idx].out_off += n;
+            continue;
+        }
+        if n == ks_linux::EAGAIN {
+            page_ep_sync(idx);
+            return;
+        }
+        let _ = ks_linux::shutdown(pages[idx].fd, ks_linux::SHUT_RDWR);
+        page_ep_sync(idx);
+        return;
+    }
+    if pages[idx].out_buf.cap > 262144 { pbuf_free(pages[idx].out_buf); }
+    else { pages[idx].out_buf.len = 0; }
+    pages[idx].out_off = 0;
+    page_ep_sync(idx);
+}
+
+fn page_send_bytes(idx: i64, data: const u8[:]) -> bool {
+    let queued = pages[idx].out_buf.len - pages[idx].out_off;
+    if data.len >= max_page_bytes - queued {
+        page_ended(idx);
+        return false;
+    }
+    var off: i64 = 0;
+    if queued == 0 {
+        let w = ks_linux::send_nosig(pages[idx].fd, data);
+        if w == data.len { return true; }
+        if w > 0 { off = w; }
+        else if w < 0 && w != ks_linux::EAGAIN {
+            let _ = ks_linux::shutdown(pages[idx].fd, ks_linux::SHUT_RDWR);
+            return true;
+        }
+    }
+    pbuf_append(pages[idx].out_buf, data[off..]);
+    page_flush(idx);
+    return true;
+}
+
+const IMAGE_PREFIX: const u8[:] = ",\"result\":{\"data\":\"";
+const STRING_PREFIX: const u8[:] = ",\"result\":{\"result\":{\"type\":\"string\",\"value\":\"";
+
+fn page_message(idx: i64, line: const u8[:]) {
+    if line.len >= 4096 && pages[idx].reply.len == 0 && starts_with(line, "{\"id\":") {
+        var sep: i64 = 6;
+        while sep < line.len && line[sep] >= '0' && line[sep] <= '9' { sep += 1; }
+        if sep > 6 && sep - 6 < 16 {
+            let rem = line[sep..];
+            let is_str = starts_with(rem, STRING_PREFIX);
+            let is_img = !is_str && starts_with(rem, IMAGE_PREFIX);
+            if is_str || is_img {
+                let pfx_len = if is_str { STRING_PREFIX.len } else { IMAGE_PREFIX.len };
+                let sfx: const u8[:] = if is_str { "\"}}}" } else { "\"}}" };
+                if rem.len >= pfx_len + sfx.len && ends_with(rem, sfx) {
+                    let payload = rem[pfx_len..rem.len - sfx.len];
+                    let ok = if is_str { plain_text_ok(payload) } else { b64_valid_fast(payload) };
+                    if ok {
+                        pbuf_free(pages[idx].reply);
+                        pbuf_append(pages[idx].reply, payload);
+                        pages[idx].string_reply = is_str;
+                        post_event(if is_str { 16 } else { 8 }, pages[idx].id, line[6..sep]);
+                        return;
+                    }
+                }
+            }
+        }
+    }
+    post_event(4, pages[idx].id, line);
+}
+
+fn page_read(idx: i64) {
+    var tmp: u8[65536] = [0; 65536];
+    loop {
+        if !pages[idx].live { return; }
+        let n = ks_linux::read(pages[idx].fd, tmp[..]);
+        if n == ks_linux::EAGAIN { return; }
+        if n <= 0 { page_ended(idx); return; }
+        let start_scan = pages[idx].in_buf.len;
+        pbuf_append(pages[idx].in_buf, tmp[..n]);
+        var scan = start_scan;
+        loop {
+            let b = pages[idx].in_buf;
+            if b.off < 0 || scan >= b.len { break; }
+            var nl: i64 = -1;
+            for i in scan..b.len {
+                if host_pool.items[b.off + i] == '\n' { nl = i; break; }
+            }
+            if nl < 0 { break; }
+            if nl > max_page_bytes { page_ended(idx); return; }
+            var line: u8[>..] = [];
+            if nl > 0 { line.append(host_pool.items[b.off..b.off + nl]); }
+            pbuf_consume(pages[idx].in_buf, nl + 1);
+            if !pages[idx].started {
+                pages[idx].started = true;
+                if starts_with(line[..], "{\"pid\":") {
+                    var p: i64 = 7;
+                    var pid: i64 = 0;
+                    while p < line.len && line[p] >= '0' && line[p] <= '9' {
+                        pid = pid * 10 + ((line[p] - '0') as i64);
+                        p += 1;
+                    }
+                    if pid > 1 { pages[idx].pid = pid; }
+                }
+            } else if line.len > 0 {
+                page_message(idx, line[..]);
+            }
+            scan = 0;
+        }
+        if pages[idx].in_buf.len > max_page_bytes { page_ended(idx); return; }
+        if n < 65536 { return; }
+    }
+}
+
+fn open_page(from_reserved: bool) -> i64 {
+    if from_reserved {
+        if reserved_pages == 0 || pages_active >= max_engines { return -1; }
+    } else if pages_active + reserved_pages >= max_engines {
+        return -1;
+    }
+    var addr: u8[110] = [0; 110];
+    let alen = ks_linux::sockaddr_un(host_socket_path[..], addr);
+    if alen < 0 { return -1; }
+    let fd = ks_linux::socket(ks_linux::AF_UNIX, ks_linux::SOCK_STREAM | ks_linux::SOCK_CLOEXEC);
+    if fd < 0 { return -1; }
+    if ks_linux::connect(fd, addr[..alen]) < 0 || ks_linux::set_nonblocking(fd) < 0 {
+        let _ = ks_linux::close(fd);
+        return -1;
+    }
+    let _ = ks_linux::setsockopt_i32(fd, ks_linux::SOL_SOCKET, ks_linux::SO_RCVBUF, 1048576);
+    let _ = ks_linux::setsockopt_i32(fd, ks_linux::SOL_SOCKET, ks_linux::SO_SNDBUF, 1048576);
+    if from_reserved { reserved_pages -= 1; }
+    host_serial += 1;
+    var slot: i64 = -1;
+    for i in pages.len {
+        if !pages[i].live { slot = i; break; }
+    }
+    if slot < 0 {
+        slot = pages.len;
+        pages.push(HostPage {});
+    }
+    pages[slot] = HostPage { live: true, id: host_serial, fd: fd, pid: -1 };
+    pages_active += 1;
+    ep_set(fd, EP_PAGE, ks_linux::EPOLLIN);
+    return pages[slot].id;
+}
+
+// ------------------------------------------------------------ Event loop
+fn drain_http1_events() {
+    var k: i64 = 0;
+    var id: i64 = 0;
+    var data: u8[>..] = [];
+    while ks_http1::pop_event(k, id, data) {
+        post_event(k, id, data[..]);
+        data.clear();
+    }
+}
+
+fn poll_event(due: i64) -> i64 {
+    for i in clients.len {
+        if clients[i].live && clients[i].out_off < clients[i].out_buf.len {
+            client_flush(i);
+        }
+    }
+    drain_http1_events();
+    var evs: i64[128] = [0; 128];
+    while ev_head >= ev_queue.len {
+        if watch_factory_rss && factory_pid > 0 {
+            let w = ks_linux::wait4_nohang(factory_pid);
+            if w == factory_pid || w == ks_linux::ECHILD { ks_linux::exit(70); }
+        }
+        let now = monotonic_ms();
+        var timeout_ms: i64 = -1;
+        if due >= 0 {
+            let rem = due - now;
+            if rem <= 0 { return 0; }
+            timeout_ms = if rem > 2147483647 { 2147483647 } else { rem };
+        }
+        let h1_wait = ks_http1::tick(now);
+        if h1_wait >= 0 && (timeout_ms < 0 || h1_wait < timeout_ms) {
+            timeout_ms = h1_wait;
+        }
+        drain_http1_events();
+        if ev_head < ev_queue.len { break; }
+        if watch_factory_rss && (timeout_ms < 0 || timeout_ms > 250) { timeout_ms = 250; }
+        let rc = ks_linux::epoll_wait(epoll_fd, evs[..], timeout_ms);
+        if rc < 0 { ks_linux::exit(70); }
+        for i in rc {
+            let ev = evs[i * 2];
+            let udata = evs[i * 2 + 1];
+            let kind = udata >> 32;
+            let fd = udata & 0xffffffff;
+            if kind == EP_SERVER {
+                if (ev & ks_linux::EPOLLIN) != 0 { accept_clients(); }
+            } else if kind == EP_CLIENT {
+                let ci = find_client_by_fd(fd);
+                if ci < 0 { continue; }
+                if (ev & ks_linux::EPOLLOUT) != 0 { client_flush(ci); }
+                if clients[ci].live && !clients[ci].closing && (ev & (ks_linux::EPOLLIN | ks_linux::EPOLLHUP | ks_linux::EPOLLERR)) != 0 {
+                    client_read(ci);
+                }
+                if clients[ci].live && clients[ci].closing {
+                    client_flush(ci);
+                    if clients[ci].out_off >= clients[ci].out_buf.len || (ev & (ks_linux::EPOLLERR | ks_linux::EPOLLHUP)) != 0 {
+                        drop_client(ci, true);
+                    }
+                }
+            } else if kind == EP_PAGE {
+                let pi = find_page_by_fd(fd);
+                if pi < 0 { continue; }
+                if (ev & ks_linux::EPOLLOUT) != 0 { page_flush(pi); }
+                if pages[pi].live && pages[pi].fd == fd && (ev & (ks_linux::EPOLLIN | ks_linux::EPOLLHUP | ks_linux::EPOLLERR)) != 0 {
+                    page_read(pi);
+                }
+            } else if kind == EP_HTTP1 {
+                ks_http1::handle_fd(fd, ev);
+            } else if kind == EP_WS {
+                ks_http1::ws_handle_fd(fd, ev);
+            }
+        }
+        for i in clients.len {
+            if clients[i].live && clients[i].closing && clients[i].out_off >= clients[i].out_buf.len {
+                drop_client(i, true);
+            }
+        }
+        let after = monotonic_ms();
+        if rc == 0 || after - last_h1_tick >= 500 {
+            let _ = ks_http1::tick(after);
+            last_h1_tick = after;
+        }
+        drain_http1_events();
+        if due >= 0 && ev_head >= ev_queue.len && after >= due { return 0; }
+    }
+    return pop_host_event();
+}
+
+// ------------------------------------------------------------ Startup & factory launch
+fn parse_env_range(name: const u8[:], lo: i64, hi: i64, val: i64&) -> bool {
+    var s: u8[>..] = [];
+    if !ks_linux::getenv(name, s) { return true; }
+    if s.len == 0 || s[0] < '0' || s[0] > '9' { return false; }
+    let v, ok = parse_int(s[..]);
+    if !ok || v < lo || v > hi { return false; }
+    val = v;
+    return true;
+}
+
+fn start_host() -> i64 {
+    ensure_default_paths();
+    ks_linux::ignore_sig(ks_linux::SIGPIPE);
+    let _ = ks_linux::prctl(ks_linux::PR_SET_THP_DISABLE, 1);
+
+    var origins: u8[>..] = [];
+    if ks_linux::getenv("KS_FIXTURE_ORIGINS", origins) {
+        if !ks_http1::set_allowed_origins(origins[..]) {
+            write_stderr("KS_FIXTURE_ORIGINS requires comma-separated loopback HTTP(S) origins\n");
+            return -1;
+        }
+    }
+    if !parse_env_range("KS_MAX_ENGINES", 1, 2147483647, max_engines) ||
+       !parse_env_range("KS_MAX_PAGE_BYTES", 1024, 2147483647, max_page_bytes) {
+        write_stderr("Invalid native engine limit\n");
+        return -1;
+    }
+
+    var tmpdir: u8[>..] = [];
+    if !ks_linux::getenv("TMPDIR", tmpdir) || tmpdir.len == 0 {
+        tmpdir.clear();
+        tmpdir.append("/tmp");
+    }
+    var dir: u8[>..] = [];
+    var made = false;
+    var rnd: u8[4] = [0; 4];
+    for attempt in 32 {
+        let _ = ks_linux::getrandom(rnd[..]);
+        dir.clear();
+        dir.append(tmpdir[..]);
+        dir.append("/ks-engine-");
+        format_int(dir, ks_linux::getpid());
+        dir.push('-');
+        let tag = ((rnd[0] as i64) << 16) | ((rnd[1] as i64) << 8) | (rnd[2] as i64) | attempt;
+        format_int(dir, tag);
+        if ks_linux::mkdir(dir[..], 448) == 0 { made = true; break; }
+    }
+    if !made {
+        write_stderr("ks-serve: cannot create temp socket dir\n");
+        return -1;
+    }
+    host_socket_path.clear();
+    host_socket_path.append(dir[..]);
+    host_socket_path.append("/engine");
+
+    var in_pipe: i32[2] = [-1, -1];
+    var out_pipe: i32[2] = [-1, -1];
+    if ks_linux::pipe2(in_pipe, ks_linux::O_CLOEXEC) < 0 || ks_linux::pipe2(out_pipe, ks_linux::O_CLOEXEC) < 0 {
+        write_stderr("ks-serve: pipe failed\n");
+        return -1;
+    }
+
+    var child_env: u8[>..] = [];
+    let limit_names: const u8[:][5] = [
+        "KS_PAGE_RSS_MIB", "KS_FACTORY_RSS_MIB", "KS_BROWSER_RSS_MIB",
+        "KS_PAGE_CPU_SECONDS", "KS_PAGE_WALL_SECONDS"
+    ];
+    for name in limit_names {
+        var val: u8[>..] = [];
+        if ks_linux::getenv(name, val) {
+            child_env.append(name);
+            child_env.push('=');
+            child_env.append(val[..]);
+            child_env.push(0);
+        }
+    }
+    var abuf: u8[>..] = [];
+    abuf.append(host_program[..]); abuf.push(0);
+    abuf.append("--from"); abuf.push(0);
+    abuf.append(host_socket_path[..]); abuf.push(0);
+    abuf.append(host_assets[..]); abuf.push(0);
+
+    let pid = ks_linux::fork();
+    if pid < 0 {
+        write_stderr("ks-serve: fork failed\n");
+        return -1;
+    }
+    if pid == 0 {
+        let _ = ks_linux::dup2(in_pipe[0] as i64, 0);
+        let _ = ks_linux::dup2(out_pipe[1] as i64, 1);
+        let _ = ks_linux::ksl_execve(host_program[..], abuf[..], child_env[..]);
+        write_stderr("ks-serve: execve failed\n");
+        ks_linux::exit(127);
+    }
+    let _ = ks_linux::close(in_pipe[0] as i64);
+    let _ = ks_linux::close(out_pipe[1] as i64);
+    factory_pid = pid;
+    factory_stdin = in_pipe[1] as i64;
+    factory_stdout = out_pipe[0] as i64;
+
+    server_fd = ks_linux::socket(ks_linux::AF_INET, ks_linux::SOCK_STREAM | ks_linux::SOCK_NONBLOCK | ks_linux::SOCK_CLOEXEC);
+    if server_fd < 0 { write_stderr("ks-serve: socket failed\n"); return -1; }
+    let _ = ks_linux::setsockopt_i32(server_fd, ks_linux::SOL_SOCKET, ks_linux::SO_REUSEADDR, 1);
+    var addr: u8[16] = [0; 16];
+    ks_linux::sockaddr_in4(127, 0, 0, 1, listen_port, addr);
+    if ks_linux::bind(server_fd, addr[..]) < 0 || ks_linux::listen(server_fd, 64) < 0 {
+        write_stderr("ks-serve: listen failed\n");
+        return -1;
+    }
+    var bound: u8[16] = [0; 16];
+    if ks_linux::getsockname(server_fd, bound[..]) >= 4 {
+        listen_port = ((bound[2] as i64) << 8) | (bound[3] as i64);
+    }
+
+    epoll_fd = ks_linux::epoll_create();
+    if epoll_fd < 0 { write_stderr("ks-serve: epoll_create failed\n"); return -1; }
+    ep_set(server_fd, EP_SERVER, ks_linux::EPOLLIN);
+    ks_http1::init(epoll_fd, EP_HTTP1, EP_WS);
+
+    set_current_bytes(host_assets[..]);
+    return 0;
+}
+
+// ------------------------------------------------------------ File & Utility Ops
+fn mkdir_p(path: const u8[:], mode: i64) -> bool {
+    if path.len == 0 || path.len >= 4096 { return false; }
+    for i in 1..path.len {
+        if path[i] == '/' {
+            let rc = ks_linux::mkdir(path[..i], mode);
+            if rc < 0 && rc != ks_linux::EEXIST { return false; }
+        }
+    }
+    let rc = ks_linux::mkdir(path, mode);
+    return rc == 0 || rc == ks_linux::EEXIST;
+}
+
+fn handle_download(data: const u8[:]) -> i64 {
+    var doc: json::Node[>..] = [];
+    var dec: u8[>..] = [];
+    let root, err = json::parse(data, doc, dec);
+    if err.len > 0 || !root { return -1; }
+    let dn = json::member(root, "dir");
+    if !dn { return -1; }
+    let fn_n = json::member(root, "file");
+    if !fn_n { return -1; }
+    let bn = json::member(root, "body");
+    if !bn { return -1; }
+    let dir, ok1 = json::as_string(dn);
+    let file, ok2 = json::as_string(fn_n);
+    let body, ok3 = json::as_string(bn);
+    if !ok1 || !ok2 || !ok3 || file.len == 0 || file == "." || file == ".." { return -1; }
+    if position(file, '/') >= 0 { return -1; }
+    if !mkdir_p(dir, 448) { return -1; }
+    var path: u8[>..] = [];
+    path.append(dir);
+    path.push('/');
+    path.append(file);
+    var raw: u8[>..] = [];
+    if !ks_sha::b64_decode(body, raw) { return -1; }
+    let fd = ks_linux::open_create(path[..], 384);
+    if fd < 0 { return -1; }
+    let ok = ks_linux::write_all(fd, raw[..]);
+    let rc = ks_linux::close(fd);
+    return if ok && rc == 0 { 0 } else { -1 };
+}
+
+fn handle_list_dir(path: const u8[:]) -> i64 {
+    let fd = ks_linux::open_dir(path);
+    if fd < 0 { return -1; }
+    var out: u8[>..] = [];
+    out.push('[');
+    var first = true;
+    var buf: u8[8192] = [0; 8192];
+    loop {
+        let n = ks_linux::getdents64(fd, buf[..]);
+        if n <= 0 { break; }
+        var pos: i64 = 0;
+        while pos + 19 <= n {
+            let reclen = binary::u16le(buf[..], pos + 16) as i64;
+            if reclen <= 19 || pos + reclen > n { break; }
+            var end = pos + 19;
+            while end < pos + reclen && buf[end] != 0 { end += 1; }
+            let name = buf[pos + 19..end];
+            pos += reclen;
+            if name.len == 0 || name == "." || name == ".." { continue; }
+            if !utf8_valid_strict(name) { continue; }
+            var child: u8[>..] = [];
+            child.append(path);
+            child.push('/');
+            child.append(name);
+            let mode, _sz, ok = ks_linux::lstat_info(child[..]);
+            if !ok { continue; }
+            let ft = mode & ks_linux::S_IFMT;
+            if ft != ks_linux::S_IFDIR && ft != ks_linux::S_IFREG { continue; }
+            if !first { out.push(','); }
+            first = false;
+            out.push('[');
+            append_json_escaped(out, name, false);
+            if ft == ks_linux::S_IFDIR { out.append(",true]"); }
+            else { out.append(",false]"); }
+        }
+    }
+    let _ = ks_linux::close(fd);
+    out.push(']');
+    set_current_bytes(out[..]);
+    return -2;
+}
+
+// System font lookup via fc-match subprocess (mirrors host/fonts.mjs, zero C fontconfig).
+fn lookup_system_font(cp: i64, bold: bool, emoji: bool, mono: bool, out: u8[>..]&) -> bool {
+    if cp < 0 || cp > 0x10ffff { return false; }
+    var p: i32[2] = [-1, -1];
+    if ks_linux::pipe2(p, ks_linux::O_CLOEXEC) < 0 { return false; }
+    var pat: u8[>..] = [];
+    if mono { pat.append(if bold { "monospace:bold" } else { "monospace" }); }
+    else if emoji { pat.append("emoji"); }
+    else { pat.append(if bold { ":scalable=true:bold" } else { ":scalable=true" }); }
+    pat.append(":charset=");
+    let hex: const u8[:] = "0123456789abcdef";
+    var started = false;
+    var sh: i64 = 20;
+    while sh >= 0 {
+        let d = (cp >> sh) & 15;
+        if d != 0 || started || sh == 0 {
+            pat.push(hex[d]);
+            started = true;
+        }
+        sh -= 4;
+    }
+    var abuf: u8[>..] = [];
+    abuf.append("/usr/bin/fc-match"); abuf.push(0);
+    abuf.append("-f"); abuf.push(0);
+    abuf.append("%{weight}|%{index}|%{file}\n"); abuf.push(0);
+    abuf.append(pat[..]); abuf.push(0);
+
+    let pid = ks_linux::fork();
+    if pid < 0 {
+        let _ = ks_linux::close(p[0] as i64);
+        let _ = ks_linux::close(p[1] as i64);
+        return false;
+    }
+    if pid == 0 {
+        let _ = ks_linux::close(p[0] as i64);
+        let _ = ks_linux::dup2(p[1] as i64, 1);
+        let nullfd = ks_linux::open_rw("/dev/null");
+        if nullfd >= 0 {
+            let _ = ks_linux::dup2(nullfd, 0);
+            let _ = ks_linux::dup2(nullfd, 2);
+            let _ = ks_linux::close(nullfd);
+        }
+        let _ = ks_linux::execve_inherit("/usr/bin/fc-match", abuf[..]);
+        ks_linux::exit(127);
+    }
+    let _ = ks_linux::close(p[1] as i64);
+    var res: u8[>..] = [];
+    var tmp: u8[1024] = [0; 1024];
+    loop {
+        let n = ks_linux::read(p[0] as i64, tmp[..]);
+        if n <= 0 { break; }
+        res.append(tmp[..n]);
+        if res.len > 4096 { break; }
+    }
+    let _ = ks_linux::close(p[0] as i64);
+    let _ = ks_linux::wait4_block(pid);
+    let nl = position(res[..], '\n');
+    let line = if nl >= 0 { res[..nl] } else { res[..] };
+    let bar1 = position(line, '|');
+    if bar1 <= 0 { return false; }
+    let rest1 = line[bar1 + 1..];
+    let bar2 = position(rest1, '|');
+    if bar2 <= 0 { return false; }
+    let weight, okw = parse_int(line[..bar1]);
+    let index, oki = parse_int(rest1[..bar2]);
+    let fpath = rest1[bar2 + 1..];
+    if !okw || !oki { return false; }
+    if !starts_with(fpath, "/usr/share/fonts/") && !starts_with(fpath, "/usr/local/share/fonts/") {
+        return false;
+    }
+    out.push(if weight >= 180 { '1' } else { '0' });
+    out.push('|');
+    format_int(out, index & 0xffff);
+    out.push('|');
+    out.append(fpath);
+    return true;
+}
+
+// ------------------------------------------------------------ transport(op, id, data)
+fn parse_leading_u32(s: const u8[:]) -> i64, i64 {
+    var pos: i64 = 0;
+    var val: i64 = 0;
+    while pos < s.len && s[pos] >= '0' && s[pos] <= '9' {
+        val = val * 10 + ((s[pos] - '0') as i64);
+        pos += 1;
+    }
+    return val, pos;
+}
+
+fn transport(op: i64, id: i64, data: const u8[:]) -> i64 {
+    cur_payload.clear();
+
+    if op == -1 {
+        ensure_default_paths();
+        if !has_opt_pending {
+            opt_pending.clear();
+            opt_pending.append(data);
+            has_opt_pending = true;
+            return 0;
+        }
+        has_opt_pending = false;
+        if opt_pending[..] == "--port" {
+            let v, ok = parse_int(data);
+            if ok { listen_port = v; }
+        } else if opt_pending[..] == "--assets" {
+            host_assets.clear();
+            host_assets.append(data);
+        } else if opt_pending[..] == "--engine" {
+            host_program.clear();
+            host_program.append(data);
+        } else if !(opt_pending[..] == "--host" && data == "127.0.0.1") {
+            write_stderr("ks-serve: invalid argument ");
+            write_stderr(opt_pending[..]);
+            write_stderr("\n");
+            ks_linux::exit(1);
+        }
+        return 0;
+    }
+    if op == 0 { return start_host(); }
+    if op == 1 {
+        var ready: u8[1] = [0];
+        let n = ks_linux::read(factory_stdout, ready[..]);
+        if factory_stdout >= 0 { let _ = ks_linux::close(factory_stdout); factory_stdout = -1; }
+        if n != 1 {
+            write_stderr("ks-serve: engine did not start\n");
+            return -1;
+        }
+        var env_tmp: u8[>..] = [];
+        watch_factory_rss = ks_linux::getenv("KS_BROWSER_RSS_MIB", env_tmp);
+        var banner: u8[>..] = [];
+        banner.append("kitesurf-goose listening on ws://127.0.0.1:");
+        format_int(banner, listen_port);
+        banner.append("/devtools/browser\n");
+        let _ = ks_linux::write_all(1, banner[..]);
+        return 0;
+    }
+    if op == 2 { return poll_event(id); }
+    if op == 31 {
+        drain_http1_events();
+        return pop_host_event();
+    }
+    if op == 3 || op == 4 {
+        let ci = find_client_idx(id);
+        if ci >= 0 && clients[ci].ws_open && !clients[ci].closing {
+            if op == 4 {
+                if clients[ci].out_off < clients[ci].out_buf.len { client_flush(ci); }
+                let code: u8[2] = [0x03, 0xE8];
+                ws_send_frame(ci, 8, code[..]);
+                clients[ci].closing = true;
+                if clients[ci].out_off >= clients[ci].out_buf.len { drop_client(ci, false); }
+            } else {
+                ws_queue_frame(ci, 1, data);
+            }
+        }
+        return 0;
+    }
+    if op == 5 { return open_page(id != 0); }
+    if op == 32 {
+        if pages_active + reserved_pages >= max_engines { return -1; }
+        reserved_pages += 1;
+        return 0;
+    }
+    if op == 33 {
+        if reserved_pages > 0 { reserved_pages -= 1; }
+        return 0;
+    }
+    if op == 6 {
+        let pi = find_page_idx(id);
+        if pi >= 0 {
+            var line: u8[>..] = [];
+            line.append(data);
+            line.push('\n');
+            if !page_send_bytes(pi, line[..]) { return -1; }
+        }
+        return 0;
+    }
+    if op == 34 { return body_cache_put_ex(data, id, false); }
+    if op == 35 {
+        let pi = find_page_idx(id);
+        if pi < 0 { return 0; }
+        let handle, pos = parse_leading_u32(data);
+        if pos == 0 || pos + 2 > data.len || data[pos] != '{' { return -1; }
+        let hdr = data[pos..];
+        if hdr.len < 2 || hdr[hdr.len - 2] != '}' || hdr[hdr.len - 1] != '}' { return -1; }
+        var is_raw = false;
+        var b = PoolBuf {};
+        if (handle & 0x80000000) != 0 {
+            let es = expr_cache_slot(handle);
+            if es < 0 { return -1; }
+            b = expr_cache[es].buf;
+        } else {
+            let bs = body_cache_slot(handle);
+            if bs < 0 { return -1; }
+            b = body_cache[bs].buf;
+            is_raw = body_cache[bs].mode == 2;
+        }
+        var wire: u8[>..] = [];
+        if is_raw {
+            wire.append("#B ");
+            format_int(wire, b.len);
+            wire.push(' ');
+            wire.append(hdr);
+            wire.push('\n');
+            wire.append(host_pool.items[b.off..b.off + b.len]);
+        } else {
+            wire.append(hdr[..hdr.len - 2]);
+            wire.append(",\"body\":");
+            wire.append(host_pool.items[b.off..b.off + b.len]);
+            wire.append("}}\n");
+        }
+        return if page_send_bytes(pi, wire[..]) { 0 } else { -1 };
+    }
+    if op == 36 {
+        let pi = find_page_idx(id);
+        if pi < 0 { return 0; }
+        let handle, pos = parse_leading_u32(data);
+        if pos == 0 || pos + 2 > data.len || data[pos] != '{' { return -1; }
+        let hdr = data[pos..];
+        if hdr.len < 3 || hdr[hdr.len - 2] != '}' || hdr[hdr.len - 1] != '}' { return -1; }
+        var b = PoolBuf {};
+        if (handle & 0x80000000) != 0 {
+            let es = expr_cache_slot(handle);
+            if es < 0 { return -1; }
+            b = expr_cache[es].buf;
+        } else {
+            let bs = body_cache_slot(handle);
+            if bs < 0 || body_cache[bs].mode == 2 { return -1; }
+            b = body_cache[bs].buf;
+        }
+        var wire: u8[>..] = [];
+        wire.append(hdr[..hdr.len - 2]);
+        if hdr[hdr.len - 3] == '{' { wire.append("\"expression\":"); }
+        else { wire.append(",\"expression\":"); }
+        wire.append(host_pool.items[b.off..b.off + b.len]);
+        wire.append("}}\n");
+        return if page_send_bytes(pi, wire[..]) { 0 } else { -1 };
+    }
+    if op == 38 {
+        var b = PoolBuf {};
+        if (id & 0x80000000) != 0 {
+            let es = expr_cache_slot(id);
+            if es < 0 { return -1; }
+            b = expr_cache[es].buf;
+        } else {
+            let bs = body_cache_slot(id);
+            if bs < 0 || body_cache[bs].mode == 2 { return -1; }
+            b = body_cache[bs].buf;
+        }
+        set_current_bytes(host_pool.items[b.off..b.off + b.len]);
+        return -2;
+    }
+    if op == 45 { body_cache_retain(id); return 0; }
+    if op == 46 { body_cache_release(id); return 0; }
+    if op == 43 {
+        let bs = body_cache_slot(id);
+        if bs < 0 || body_cache[bs].mode != 2 { return -1; }
+        let b = body_cache[bs].buf;
+        set_current_bytes(host_pool.items[b.off..b.off + b.len]);
+        return -3;
+    }
+    if op == 44 {
+        let ci = find_client_idx(id);
+        if ci >= 0 && clients[ci].ws_open && !clients[ci].closing && data.len > 0 {
+            var p: i64 = 0;
+            while p < data.len {
+                let nl = position(data[p..], '\n');
+                let flen = if nl >= 0 { nl } else { data.len - p };
+                if flen > 0 { ws_queue_frame(ci, 1, data[p..p + flen]); }
+                if nl < 0 { break; }
+                p += nl + 1;
+            }
+        }
+        return 0;
+    }
+    if op == 39 {
+        let page_id = id >> 1;
+        let streaming = (id & 1) != 0;
+        let pi = find_page_idx(page_id);
+        if pi < 0 { return 0; }
+        let nl = position(data, '\n');
+        if nl <= 0 { return -1; }
+        let hdr = data[..nl];
+        if hdr.len < 2 || hdr[0] != '{' || hdr[hdr.len - 1] != '}' { return -1; }
+        var raw = data[nl + 1..];
+        if raw.len >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF { raw = raw[3..]; }
+        if streaming && raw.len > 0 && raw[raw.len - 1] == '\r' { return -1; }
+        if !utf8_valid_strict(raw) { return -1; }
+        var wire: u8[>..] = [];
+        wire.append(hdr[..hdr.len - 1]);
+        wire.append(",\"html\":");
+        append_json_escaped(wire, raw, false);
+        wire.append("}\n");
+        return if page_send_bytes(pi, wire[..]) { 0 } else { -1 };
+    }
+    if op == 37 {
+        let page_id = id >> 2;
+        let is_end = (id & 1) != 0;
+        let is_raw = (id & 2) != 0;
+        let pi = find_page_idx(page_id);
+        if pi < 0 { return 0; }
+        let nl = position(data, '\n');
+        if nl <= 0 { return -1; }
+        let loader = data[..nl];
+        let txt = data[nl + 1..];
+        if is_raw {
+            if !is_end && txt.len > 0 && txt[txt.len - 1] == '\r' { return -1; }
+            if !utf8_valid_strict(txt) { return -1; }
+        } else if utf8_has_surrogate(txt) { return -1; }
+        var wire: u8[>..] = [];
+        wire.append("{\"t\":\"fetched\",\"id\":-1,\"r\":{\"documentStream\":");
+        append_json_escaped(wire, loader, false);
+        wire.append(",\"text\":");
+        append_json_escaped(wire, txt, false);
+        wire.append(if is_end { ",\"end\":true}}\n" } else { ",\"end\":false}}\n" });
+        return if page_send_bytes(pi, wire[..]) { 0 } else { -1 };
+    }
+    if op == 7 {
+        let pi = find_page_idx(id);
+        if pi >= 0 { drop_page(pi); }
+        return 0;
+    }
+    if op == 8 { return ks_http1::send_request_json(data); }
+    if op == 9 { return ks_http1::cancel(id); }
+    if op == 22 { return ks_http1::read_more(id); }
+    if op == 16 { return ks_http1::ws_open_json(data); }
+    if op == 17 || op == 18 { return ks_http1::ws_send(id, op == 18, data); }
+    if op == 19 {
+        let sp = position(data, ' ');
+        let code_str = if sp >= 0 { data[..sp] } else { data };
+        let reason = if sp >= 0 { data[sp + 1..] } else { "" };
+        let code, ok = parse_int(code_str);
+        return ks_http1::ws_close(id, if ok { code } else { 1000 }, reason);
+    }
+    if op == 21 {
+        var r: u8[16] = [0; 16];
+        let _ = ks_linux::getrandom(r[..]);
+        r[6] = (r[6] & 0x0F) | 0x40;
+        r[8] = (r[8] & 0x3F) | 0x80;
+        let hex: const u8[:] = "0123456789ABCDEF";
+        var uuid: u8[32] = [0; 32];
+        for i in 16 {
+            uuid[i * 2] = hex[(r[i] >> 4) as i64];
+            uuid[i * 2 + 1] = hex[(r[i] & 15) as i64];
+        }
+        set_current_bytes(uuid[..]);
+        return -2;
+    }
+    if op == 20 {
+        var touch: u8[>..] = [];
+        if !ks_linux::getenv("KS_TOUCH", touch) { return 0; }
+        let v, ok = parse_int(touch[..]);
+        return if ok { v } else { 0 };
+    }
+    if op == 24 {
+        var out: u8[>..] = [];
+        if !ks_sha::digest_b64(id, data, out) { return -1; }
+        set_current_bytes(out[..]);
+        return -2;
+    }
+    if op == 26 {
+        if data.len == 0 { return 1; }
+        var out: u8[>..] = [];
+        if ks_sha::crypto_op(data, out) { set_current_bytes(out[..]); }
+        return -2;
+    }
+    if op == 41 {
+        var out: u8[>..] = [];
+        let _ = ks_sha::crypto_op(data, out);
+        post_event(18, id, out[..]);
+        return 0;
+    }
+    if op == 42 { return 0; }
+    if op == 25 {
+        var out: u8[>..] = [];
+        if ks_intl::dispatch(data, out) { set_current_bytes(out[..]); }
+        return -2;
+    }
+    if op == 23 {
+        var out: u8[>..] = [];
+        if lookup_system_font(id >> 3, (id & 1) != 0, (id & 2) != 0, (id & 4) != 0, out) {
+            set_current_bytes(out[..]);
+        }
+        return -2;
+    }
+    if op == 30 { return handle_list_dir(data); }
+    if op == 10 || op == 11 || op == 27 {
+        var path: u8[>..] = [];
+        if op == 11 {
+            path.append(data);
+        } else {
+            ensure_default_paths();
+            path.append(host_assets[..]);
+            path.append(if op == 10 { "/editing.js" } else { "/scene_host.wasm" });
+        }
+        var raw: u8[>..] = [];
+        if !ks_linux::read_file_raw(path[..], raw) { return -1; }
+        if op == 10 {
+            set_current_bytes(raw[..]);
+        } else {
+            var b64: u8[>..] = [];
+            ks_sha::b64_encode(raw[..], b64);
+            set_current_bytes(b64[..]);
+        }
+        return -2;
+    }
+    if op == 14 || op == 15 {
+        let pi = find_page_idx(id);
+        if pi < 0 || pages[pi].reply.len == 0 { return -1; }
+        let b = pages[pi].reply;
+        let is_str = pages[pi].string_reply;
+        var payload: u8[>..] = [];
+        payload.append(host_pool.items[b.off..b.off + b.len]);
+        pbuf_free(pages[pi].reply);
+        pages[pi].string_reply = false;
+        if op == 15 {
+            set_current_bytes(payload[..]);
+            return -2;
+        }
+        let cid, pos = parse_leading_u32(data);
+        let ci = find_client_idx(cid);
+        if ci >= 0 && clients[ci].ws_open && !clients[ci].closing && pos < data.len && data[pos] == '{' {
+            let hdr = data[pos..];
+            if hdr.len > 0 {
+                var frame: u8[>..] = [];
+                frame.append(hdr[..hdr.len - 1]);
+                frame.append(if is_str { STRING_PREFIX } else { IMAGE_PREFIX });
+                frame.append(payload[..]);
+                frame.append(if is_str { "\"}}}" } else { "\"}}" });
+                ws_send_frame(ci, 1, frame[..]);
+            }
+        }
+        return 0;
+    }
+    if op == 13 { return handle_download(data); }
+    if op == 12 {
+        var out: u8[>..] = [];
+        if ks_intl::domain_ascii(data, id != 0, out) { set_current_bytes(out[..]); }
+        return -2;
+    }
+    return 0;
+}

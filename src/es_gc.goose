@@ -22,7 +22,7 @@ fn gc_budget(es: Es&) {
     // New objects take free places first, and those are no reason to let the
     // store grow: with them counted as used it would double again and again.
     let kept = max(0, used - es.gc_holes);
-    let slack = if es.gc_host { max(262144, kept * 2) } else { max(65536, kept) };
+    let slack = if es.gc_host { max(1048576, kept * 2) } else if kept >= 196608 { kept * 2 } else { max(65536, kept) };
     es.gc_next = used + max(16384, slack - es.gc_holes);
     // Large pages can reuse object slots while allocating many small
     // properties and values. Avoid tracing the entire live graph on every
@@ -32,7 +32,8 @@ fn gc_budget(es: Es&) {
     if !es.gc_host && used >= 131072 {
         let bytes = gc_slot_bytes(es);
         let holes = es.gc_holes * 85;
-        es.gc_bytes_min = bytes + max(1048576, min(33554432, bytes - holes) - holes);
+        let byte_cap = if kept >= 196608 { 67108864 } else { 33554432 };
+        es.gc_bytes_min = bytes + max(1048576, min(byte_cap, bytes - holes) - holes);
     }
     es.gc_node_next = es.nodes.len + max(8192, es.nodes.len);
     es.gc_script_next = es.scripts.len + max(4096, es.scripts.len);
@@ -148,6 +149,8 @@ fn gc_init(es: Es&, roots: i64) {
     es.dom_map_size_ver = -1;
     es.dom_doc_ver = -1;
     es.dom_doc_prop = -1;
+    es.jit_fl_pver = -1;
+    es.jit_fl_doc_prop = -1;
     es.recent_text.clear();
     if es.sp == 0 && es.fp == 0 && es.hp == 0 {
         es.stack.clear();
@@ -425,6 +428,64 @@ fn gc_text(es: Es&) {
             if v >= es.gc_str_min && v <= es.gc_str_max && es.gc_strings[v] { es.wire_ids[i] = -1; }
         }
     }
+    if !share && !es.gc_finish && es.gc_host && es.gc_left.len < 65536 {
+        var dead_units: i64 = 0;
+        for r in es.gc_left { dead_units += r.hi - r.lo; }
+        for r in es.rooms { dead_units += ((r.lo - r.lo0) + (r.hi0 - r.hi)) as i64; }
+        for id in es.gc_candidates {
+            if es.gc_strings[id] {
+                let s = es.strs[id];
+                if es.inline_by_str.contains(id) || es.sheet_by_str.contains(id) { continue; }
+                if es.have_quirks_css {
+                    let key = id | (1 << 31);
+                    if es.inline_by_str.contains(key) || es.sheet_by_str.contains(key) { continue; }
+                }
+                dead_units += s.len;
+            }
+        }
+        if dead_units < max(262144, es.units.len / 2) && es.units.len < 268435456 {
+            for id in es.gc_candidates {
+                if es.gc_strings[id] {
+                    let s = es.strs[id];
+                    if es.inline_by_str.contains(id) || es.sheet_by_str.contains(id) { continue; }
+                    if es.have_quirks_css {
+                        let key = id | (1 << 31);
+                        if es.inline_by_str.contains(key) || es.sheet_by_str.contains(key) { continue; }
+                    }
+                    if s.len <= 128 && es.recent_text.len > 0 {
+                        let at = (s.hash & 8191) as! i64;
+                        if es.recent_text[at] == id { es.recent_text[at] = -1; }
+                    }
+                    if s.atom == id { gc_unlink_atom(es, id); }
+                    if s.len > 0 {
+                        let lo = s.start;
+                        let hi = s.start + s.len;
+                        let ln = es.gc_left.len;
+                        if ln > 0 && es.gc_left[ln - 1].hi >= lo && es.gc_left[ln - 1].lo <= hi {
+                            if lo < es.gc_left[ln - 1].lo { es.gc_left[ln - 1].lo = lo; }
+                            if hi > es.gc_left[ln - 1].hi { es.gc_left[ln - 1].hi = hi; }
+                        } else {
+                            es.gc_left.push(TextRange { lo: lo, hi: hi });
+                        }
+                    }
+                    es.strs[id] = Str { start: 0, len: 0, chain: TEXT_FREE };
+                    es.gc_text_free.push(id);
+                }
+            }
+            gc_cut_strs(es);
+            var keep: i64 = 0;
+            for i in es.gc_candidates.len {
+                let id = es.gc_candidates[i];
+                if id < es.strs.len && es.strs[id].managed {
+                    es.gc_candidates[keep] = id;
+                    keep += 1;
+                }
+            }
+            es.gc_candidates.resize(keep);
+            es.gc_text_size = 0;
+            return;
+        }
+    }
     es.gc_drop.clear();
     es.gc_drop.resize((es.units.len + 63) / 64, 0);
     // Concatenation can leave a series of overlapping prefixes. The
@@ -551,19 +612,7 @@ fn gc_text(es: Es&) {
                     b += 1;
                 }
                 let total = n - n0;
-                let gap = start0 - n0;
-                if gap >= total {
-                    es.units[n0..n0 + total].copy_from(es.units[start0..start0 + total]);
-                } else if gap >= 32 {
-                    var off: i64 = 0;
-                    while off < total {
-                        let step = min(gap, total - off);
-                        es.units[n0 + off..n0 + off + step].copy_from(es.units[start0 + off..start0 + off + step]);
-                        off += step;
-                    }
-                } else {
-                    for k in total { es.units[n0 + k] = es.units[start0 + k]; }
-                }
+                jit_memmove_u16(es.units[n0..n0 + total], es.units[start0..start0 + total]);
                 continue;
             }
             if mask == ~(0 as u64) { b += 1; continue; }
@@ -684,6 +733,7 @@ fn gc_realm_roots(es: Es&) {
         gc_node(es, c.node);
     }
     for pin in es.gc_owned { if es.realms[pin.realm].marked { gc_mark(es, pin.obj); } }
+    for site in es.gc_templates { if es.realms[site.realm].marked { gc_mark(es, site.obj); } }
 }
 // A suspended frame is owned by a generator, a pending promise reaction
 // or a queued job. Its ID is an index in susp, never a JS object number.
@@ -737,7 +787,6 @@ fn gc_roots(es: Es&) {
         gc_mark(es, i);
     }
     for id in es.seed_pins { gc_mark(es, id); }
-    for site in es.gc_templates { gc_mark(es, site.obj); }
     // Wasm tables, globals and stack slots use indices into the host
     // value pool. Keep the pool and wrappers stable for the page lifetime
     // while allowing unrelated JavaScript garbage to be collected.
@@ -1222,6 +1271,13 @@ fn gc_trace(es: Es&, request: Val, mark_text: bool = true) {
         else { es.protos.remove(pin.key); removed_proto = true; }
     }
     es.gc_owned.resize(at);
+    var tat: i64 = 0;
+    for i in es.gc_templates.len {
+        let site = es.gc_templates[i];
+        if es.realms[site.realm].marked { es.gc_templates[tat] = site; tat += 1; }
+        else { es.host_obj_cache.remove((site.realm << 36) + site.pc + 7000000000000); }
+    }
+    es.gc_templates.resize(tat);
     if removed_proto {
         es.protos.clear();
         for i in es.gc_owned.len {
@@ -1782,6 +1838,8 @@ fn gc_sweep(es: Es&) {
     es.dom_map_size_ver = -1;
     es.dom_doc_ver = -1;
     es.dom_doc_prop = -1;
+    es.jit_fl_pver = -1;
+    es.jit_fl_doc_prop = -1;
     es.proto_ver += 1;
     es.proto_bits.clear();
     if first < n {
@@ -2013,7 +2071,7 @@ fn gc_scripts(es: Es&) {
     var keep: i64 = 0;
     for i in es.gc_templates.len {
         let site = es.gc_templates[i];
-        if site.pc >= cut.code { es.host_obj_cache.remove(site.pc + 7000000000000); }
+        if site.pc >= cut.code { es.host_obj_cache.remove((site.realm << 36) + site.pc + 7000000000000); }
         else { es.gc_templates[keep] = site; keep += 1; }
     }
     es.gc_templates.resize(keep);
@@ -2023,6 +2081,8 @@ fn gc_scripts(es: Es&) {
 // Do not recycle IDs referenced by the previous layout or animation state.
 // Free slots have kind zero and use next as a free list link.
 fn gc_dom(es: Es&) {
+    es.fp_node = -1; es.fp_ver = -1;
+    es.hit_c_ver = -1; es.hit_c_node = -1;
     // Scroll anchors are weak. Drop references before reusing a DOM slot.
     var live = 0;
     for i in es.anchors.len {
@@ -2220,8 +2280,9 @@ fn gc_frames_due(es: const Es&) -> bool {
 }
 fn gc_idle(es: Es&) {
     let used = gc_slots(es);
-    let text_limit = if es.gc_host { 33554432 } else { 4194304 };
-    let within = !es.gc_finish && es.inline_next > 0 && !gc_frames_due(es) && text_pending(es) < text_limit && (es.gc_host || es.units.len < es.gc_units_at + 4194304) &&
+    let text_limit = if es.gc_host { max(33554432, min(134217728, es.units.len / 2)) } else if es.gc_units_at >= 3145728 { max(8388608, min(16777216, es.gc_units_at * 2)) } else { 4194304 };
+    let unit_slack = if es.units.len >= 4194304 { 8388608 } else { 4194304 };
+    let within = !es.gc_finish && es.inline_next > 0 && !gc_frames_due(es) && text_pending(es) < text_limit && (es.gc_host || es.units.len < es.gc_units_at + unit_slack) &&
         es.bytes.len < es.gc_byte_next &&
         es.ipix.len < es.gc_pixel_next && es.scripts.len < es.gc_script_next && es.nodes.len < es.gc_node_next;
     if within && (used < es.gc_next || es.gc_bytes_min > 0 && gc_slot_bytes(es) < es.gc_bytes_min) { return; }
@@ -2250,7 +2311,7 @@ fn gc_collect(es: Es&) -> bool {
     if !gc_reclaim(es) { return false; }
     // Keep scratch resident for small allocations. Give whole pages back
     // after a large document, script, frame group or host burst has gone away.
-    let trim_at = 4194304;
+    let trim_at = if before >= 33554432 { max(16777216, before / 4) } else { 4194304 };
     if es.gc_finish || before - gc_weight(es) >= trim_at {
         es.gc_finish = false;
         gc_scratch(es);
@@ -2440,9 +2501,9 @@ fn gc_reclaim(es: Es&) -> bool {
     // At a command boundary there is no unwinding call. Caught values
     // are already in their actual owners (bindings, promises, handles).
     es.exc = v_undef();
-    let text_limit = if es.gc_host { 33554432 } else { 4194304 };
+    let text_limit = if es.gc_host { max(33554432, min(134217728, es.units.len / 2)) } else if es.gc_units_at >= 3145728 { max(8388608, min(16777216, es.gc_units_at * 2)) } else { 4194304 };
     let do_text = es.gc_finish || text_pending(es) >= text_limit / 2 ||
-        (!es.gc_host && es.units.len >= es.gc_units_at + 1048576);
+        (!es.gc_host && es.units.len >= es.gc_units_at + 2097152);
     gc_trace(es, v_undef(), do_text);
     gc_suspensions(es);
     gc_scripts(es);

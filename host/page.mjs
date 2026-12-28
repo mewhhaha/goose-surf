@@ -229,6 +229,7 @@ export class Page {
     this.#scenes?.stop();
     for (const state of this.#styleUpdates.values()) state.stop(true);
     this.#styleUpdates.clear();
+    this.network.clearBodies();
     this.main.close('page closed');
   }
 
@@ -338,10 +339,19 @@ export class Page {
       return result;
     });
   }
+  _netState = '';
+  syncNetState() {
+    let found = '';
+    for (const [id, domains] of this.sessions) {
+      if (domains.has('Network')) {
+        if (found) { this._netState = null; return; }
+        found = id;
+      }
+    }
+    this._netState = found;
+  }
   singleNetSession() {
-    if (this.sessions.size !== 1) return null;
-    for (const [id, domains] of this.sessions) return domains.has('Network') ? id : null;
-    return null;
+    return this._netState || null;
   }
   // Sends an event to the sessions that enabled `domain` ('' for all).
   emit(domain, method, params) {
@@ -1477,7 +1487,7 @@ export class Page {
     net.cacheDisabled = [...this.#cacheOverrides].some(id => this.sessions.get(id)?.has('Network'));
     if (net.cacheDisabled !== before) await this.clearImageCache();
   }
-  detached(sessionId) { this.#setDepth(sessionId, 0); this.#watchViolations(sessionId); this.#stopAX(sessionId); if (this.#focusClients.has(sessionId)) this.#emulateFocus(sessionId, false); if (this.#fontOverrides.delete(sessionId)) this.#applyFonts().catch(() => {}); if (this.#mediaOverrides.delete(sessionId)) this.#applyMedia().catch(() => {}); this.#resumeStart(sessionId); this.#stopDom(sessionId).catch(()=>{}); this.#inspected.delete(sessionId); this.#stopStyles(sessionId); this.#styleUpdates.delete(sessionId); this.#stopDebugger(sessionId); this.cacheOverride(sessionId, false); this.#ignoreInput.delete(sessionId); this.#interceptDrags.delete(sessionId); this.#bindings.delete(sessionId); this.#dropTools(sessionId); this.network.disableBodies(sessionId); this.network.disableFetch(sessionId); this.network.bypass.delete(sessionId); this.#compiled.delete(sessionId); this.#formatters.delete(sessionId); this.#stopCast(sessionId); }
+  detached(sessionId) { this.syncNetState(); this.#setDepth(sessionId, 0); this.#watchViolations(sessionId); this.#stopAX(sessionId); if (this.#focusClients.has(sessionId)) this.#emulateFocus(sessionId, false); if (this.#fontOverrides.delete(sessionId)) this.#applyFonts().catch(() => {}); if (this.#mediaOverrides.delete(sessionId)) this.#applyMedia().catch(() => {}); this.#resumeStart(sessionId); this.#stopDom(sessionId).catch(()=>{}); this.#inspected.delete(sessionId); this.#stopStyles(sessionId); this.#styleUpdates.delete(sessionId); this.#stopDebugger(sessionId); this.cacheOverride(sessionId, false); this.#ignoreInput.delete(sessionId); this.#interceptDrags.delete(sessionId); this.#bindings.delete(sessionId); this.#dropTools(sessionId); this.network.disableBodies(sessionId); this.network.disableFetch(sessionId); this.network.bypass.delete(sessionId); this.#compiled.delete(sessionId); this.#formatters.delete(sessionId); this.#stopCast(sessionId); }
   resetScene() { this.#scenes?.navigation(); }
   detachScene(owner) { this.#scenes?.stop(owner); }
   sceneCommand(method,p,owner) {
@@ -1568,6 +1578,7 @@ export class Page {
       if (domain === 'Network') this.network.enableBodies(sessionId, p);
       const watched = domain === 'WebMCP' && this.#watchingTools();
       domains.add(domain);
+      if (domain === 'Network') this.syncNetState();
       if (domain === 'Network' && this.#cacheOverrides.has(sessionId)) await this.cacheOverride(sessionId,true);
       if (domain === 'Accessibility') this.#axClients.add(sessionId);
       if (domain === 'WebMCP' && fresh) {
@@ -1612,6 +1623,7 @@ export class Page {
     }
     if (name === 'disable') {
       domains.delete(domain);
+      if (domain === 'Network') this.syncNetState();
       if (domain === 'Accessibility') this.#stopAX(sessionId);
       if (domain === 'WebMCP') this.#dropTools(sessionId);
       if (domain === 'Network') {
@@ -2391,7 +2403,7 @@ export class Page {
           if (this.#dragSource) { await this.#finishDrag(true); return {}; }
         }
         break;
-      case 'Input.dispatchMouseEvent': { const r = await this.#mouse(p); this.main.refreshTitle(); return r; }
+      case 'Input.dispatchMouseEvent': { const r = await this.#mouse(p); if (p.type === 'mouseReleased') this.main.refreshTitle(); return r; }
       case 'Page.captureScreenshot': return this.#capture({...p,sceneTicket:undefined,sceneBase:undefined},sessionId);
       case 'Page.startScreencast': {
         this.#stopCast();
@@ -2439,12 +2451,12 @@ export class Page {
       // change the offset used by input mapping, metrics and capture.
       if (frame.main && p.type === 'touchMove' && (this.#visual || this.#touchActive > 1))
         await this.#setZoom({read:true});
-      this.main.refreshTitle();
+      if (p.type === 'touchEnd') this.main.refreshTitle();
       return result;
     }
     if (domain === 'Input') {
       const result = await (this.focused.engine ? this.focused : this.main).call(method, p);
-      this.main.refreshTitle(); // scripts may have changed the title
+      if (method !== 'Input.dispatchKeyEvent' || p.type === 'keyUp') this.main.refreshTitle(); // scripts may have changed the title
       return result;
     }
     return domain === 'Page' || domain === 'Emulation' ? this.#frameOf(p.frameId ? { frameId: p.frameId } : {}).call(method, p) : this.#call(this.#frameOf(p), method, p);

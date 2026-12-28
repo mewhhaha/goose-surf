@@ -3,13 +3,10 @@
 // All blocks are linked into the executable that recorded the program.
 import es_run;
 import ks_assets;
+import ks_linux;
+import ks_prelude_io;
 import os;
 import binary;
-
-extern fn ks_prelude_size() -> i64;
-extern fn ks_prelude_slice(off: i64, dst: u8[:]);
-extern fn ks_prelude_digest(dst: u8[:]);
-extern fn ks_prelude_release(off: i64, len: i64);
 
 const HOST_MAGIC: i64 = 0x3448534B; // "KSH4"
 const PRELUDE_MAGIC: i64 = 0x3650534B; // "KSP6"
@@ -303,10 +300,7 @@ fn record_program(es: const Es&, base: PreludeBase, entry: i64, source: const u8
     return write_program(es.gc_host, source, sec0[..], sec1[..], sec2[..], heap);
 }
 
-// Read compressed bytes directly from this executable. Only byte and
-// word arrays cross this boundary, never the VM's record layouts.
-extern fn ks_prelude_expand(off: i64, size: i64, dst: u8[:]) -> i64;
-extern fn ks_prelude_words(src: const u8[:], dst: u16[:]) -> i64;
+// Read compressed bytes from the loaded snapshot image.
 fn load_section(off: i64, comp_len: i64, raw: u8[>..]&) -> bool {
     if comp_len < 5 { return false; }
     var hdr: u8[4] = [0; 4];
@@ -515,5 +509,5 @@ fn use_snapshot(dir: const u8[:], source: const u8[:], found: bool, seal_name: c
     path.append(dir);
     path.append(seal_name);
     var seal: u8[>..] = [];
-    return read_file(path[..], seal) && seal[..] == keys[32..];
+    return ks_linux::read_file_raw(path[..], seal) && seal[..] == keys[32..];
 }

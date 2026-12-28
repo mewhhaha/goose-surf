@@ -2,6 +2,7 @@
 // https://encoding.spec.whatwg.org/  See tools/encoding-indexes.py.
 import ks_encoding_data;
 import ks_inflate;
+import ks_linux;
 import os;
 
 const ENC_UTF8: i64 = -2;
@@ -53,7 +54,7 @@ fn charset_ready(es: Es&, kind: i64) -> bool {
     } else { arg(arg_count() - 1, path); }
     path.append("/encoding-indexes.bin");
     var data = CharsetInput {};
-    if !read_file(path[..], data.isrc) { return false; }
+    if !ks_linux::read_file_raw(path[..], data.isrc) { return false; }
     let n = INDEX_SIZE;
     if inflate_until(data, 0, data.isrc.len, 3 * n) != data.isrc.len || data.idat.len != 3 * n { return false; }
     var v: i64 = 0;
