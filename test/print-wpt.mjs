@@ -10,6 +10,7 @@ import { createInterface } from 'node:readline';
 import { buildIds, gitRev } from './manifest.mjs';
 
 const repo = process.env.WPT_SRC;
+assert(repo, 'Set WPT_SRC to the pinned WPT checkout');
 const ledger = ['-B', 'tools/print-ledger.py', process.env.WPT_MANIFEST || resolve(repo, 'MANIFEST.json')];
 const {rows, pin, version, manifestSha256, paper, dpi} = JSON.parse(
   execFileSync('python3', [...ledger, '--inventory']));
@@ -74,6 +75,7 @@ async function print(browser, url, path, timeout) {
     assert.equal(page.url(), target);
     await page.waitForFunction(() => !document.documentElement.classList.contains('reftest-wait'));
     await page.evaluate(() => document.fonts.ready.then(() => true));
+    // Playwright streams Page.printToPDF using the host's normal CDP connection.
     const pdf = await page.pdf(paper);
     assert.equal(failures.length, 0, failures.join(', '));
     writeFileSync(path, pdf, {flag:'wx'});
@@ -99,7 +101,9 @@ try {
     if (row.meta.timeout === 'long') timeout = 60000;
     try {
       await print(browser, row.url, directory + '/' + i + '-test.pdf', timeout);
-      await print(browser, row.refs[0][0], directory + '/' + i + '-ref.pdf', timeout);
+      for (const [j, [ref]] of row.refs.entries()) {
+        await print(browser, ref, directory + '/' + i + '-ref' + j + '.pdf', timeout);
+      }
     } catch (e) {
       let status = 'ERROR';
       if (e.name === 'TimeoutError') status = 'TIMEOUT';
