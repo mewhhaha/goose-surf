@@ -8234,6 +8234,8 @@ fn css_index(es: Es&) {
     es.rule_first.clear();
     es.rule_next.clear();
     es.rule_pes.clear();
+    es.tree_keys.clear();
+    es.tree_first.clear();
     es.rule_next.resize(es.act.len, -1);
     rule_idx_gen += 1;
     let rgen = rule_idx_gen as! i32;
@@ -8417,7 +8419,17 @@ fn css_index(es: Es&) {
             }
         }
         var stored = false;
-        if r.pe < 0 {
+        if ar.root >= 0 && ar.root != es.doc {
+            // The rules of a shadow tree are kept apart from those of others.
+            let key = css_rule_key(r.pe, kind, what);
+            var id = dict_or(es.tree_keys, key, 0);
+            if id == 0 { id = es.tree_keys.count as i64 + 1; es.tree_keys.insert(key, id); }
+            let at = (ar.root as i64) << 32;
+            es.tree_first.insert(at, 1);
+            es.rule_next[i] = dict_or(es.tree_first, at | id, -1);
+            es.tree_first.insert(at | id, i);
+            stored = true;
+        } else if r.pe < 0 {
             if kind == 1 && what >= 0 {
                 let prev = rf_put_tag(rgen, what, i, subj_impure);
                 if prev != -2 { es.rule_next[i] = prev; stored = true; }
@@ -8730,6 +8742,39 @@ fn css_pseudo_cand(es: Es&, pe: i64, ps: i64) {
         if head >= 0 { css_push_chain(es, head); }
     } else { css_candidates(es, css_rule_key(pe, 5, ps)); }
 }
+// The same for the rules of one shadow tree. Any that this takes too many of
+// are left out where they are matched.
+fn css_tree_chain(es: Es&, tree: i64, key: i64) {
+    let id = dict_or(es.tree_keys, key, 0);
+    if id > 0 { css_push_chain(es, dict_or(es.tree_first, (tree << 32) | id, -1)); }
+}
+fn css_tree_cand(es: Es&, n: i64, pe: i64, mask: i64, tree: i64) {
+    if tree < 0 || !es.tree_first.contains(tree << 32) { return; }
+    if (mask & 1) != 0 { css_tree_chain(es, tree, css_rule_key(pe, 0, 0)); }
+    if (mask & 2) != 0 { css_tree_chain(es, tree, css_rule_key(pe, 1, es.nodes[n].name)); }
+    if (mask & 4) != 0 {
+        let c0, cn = node_classes(es, n);
+        for k in cn { css_tree_chain(es, tree, css_rule_key(pe, 2, es.cls_pool[c0 + k])); }
+    }
+    if (mask & 8) != 0 {
+        let id = attr_get_ns0(es, n, A_ID);
+        if id >= 0 { let a = intern(es, id); css_tree_chain(es, tree, css_rule_key(pe, 3, a)); }
+    }
+    if (mask & 16) != 0 {
+        var a = es.nodes[n].attr;
+        while a >= 0 {
+            if es.attrs[a].ns == 0 { css_tree_chain(es, tree, css_rule_key(pe, 4, es.attrs[a].name)); }
+            a = es.attrs[a].next;
+        }
+    }
+    if (mask & 32) != 0 {
+        for ps in 32 { if (mask & (1 << (8 + ps))) != 0 { css_tree_chain(es, tree, css_rule_key(pe, 5, ps)); } }
+    }
+    if (mask & 64) != 0 {
+        let p = es.nodes[n].parent;
+        if p >= 0 && es.nodes[p].kind == NK_ELEMENT { css_tree_chain(es, tree, css_rule_key(pe, 6, es.nodes[p].name)); }
+    }
+}
 fn css_match_collect(es: Es&, n: i64, pe: i64) {
     if es.rule_stale { css_index(es); }
     let mask = if pe < 0 { pe_el_mask } else if pe == W_BEFORE { pe_before_mask } else if pe == W_AFTER { pe_after_mask } else { dict_or(es.rule_pes, pe, 0) };
@@ -8843,12 +8888,23 @@ fn css_match_collect(es: Es&, n: i64, pe: i64) {
             }
         }
     }
-    if es.rule_cand.len == 0 { return; }
+    if es.rule_cand.len == 0 && es.tree_first.count == 0 { return; }
     let tree = if cur_style_root >= 0 { cur_style_root } else { node_root(es, n) };
     let root = rule_tree(es, tree);
     let host = nd_shadow(es, n);
     let np = es.nodes[n].parent;
     let slot = if np >= 0 && es.nodes[np].kind == NK_ELEMENT && nd_shadow(es, np) >= 0 { slot_of(es, n) } else { -1 };
+    if es.tree_first.count > 0 {
+        // Its own tree, the one it hosts, those of its slots, and those that
+        // may name it as a part.
+        css_tree_cand(es, n, pe, mask, root);
+        css_tree_cand(es, n, pe, mask, host);
+        var at = slot;
+        while at >= 0 { css_tree_cand(es, n, pe, mask, node_root(es, at)); at = slot_of(es, at); }
+        var outer = nd_host(es, root);
+        while outer >= 0 { let above = node_root(es, outer); css_tree_cand(es, n, pe, mask, above); outer = nd_host(es, above); }
+        if es.rule_cand.len == 0 { return; }
+    }
     let filtered = es.rule_cand.len > 1 && bl_ready(es, n);
     let no_fp = es.forced_pseudo.count == 0 && !pressing(es);
     let no_hover = no_fp && es.hover < 0;

@@ -1822,6 +1822,9 @@ root struct Es {
     // the rules in es.act by what they ask of an element: the first with a
     // key, and for each rule the next
     rule_first: dictionary<i64, i64> = dictionary<i64, i64> {}, rule_next: i64[>..] = [], rule_pes: dictionary<i64, i64> = dictionary<i64, i64> {},
+    // Those of shadow trees: a number from 1 for each key, and by tree and number
+    // the first rule. Under number 0: the tree has any.
+    tree_keys: dictionary<i64, i64> = dictionary<i64, i64> {}, tree_first: dictionary<i64, i64> = dictionary<i64, i64> {},
     rule_stale: bool = true,
     // container queries: the one being read, the sizes of containers (node,
     // width, height) at the last layout, and the one being asked
