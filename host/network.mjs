@@ -1336,7 +1336,8 @@ export class PageNetwork {
         };
         if (kind !== 'document' && mode === 'no-cors' && crossOrigin && keptFrom(get('cross-origin-resource-policy'), origin, hop)) return barred('the response\'s Cross-Origin-Resource-Policy keeps it.');
         if ((kind === 'script' || kind === 'worker' || kind === 'stylesheet') && response.status < 400 && !(response.status >= 300 && get('location')) && nosniff && !(kind === 'stylesheet' ? mime === 'text/css' : javascriptMime(mime))) return barred('its MIME type isn\'t one for that, and sniffing is off.');
-        if ((kind === 'script' || kind === 'worker' || kind === 'module') && response.status < 400 && /^(?:(?:audio|image|video)\/|text\/csv$)/.test(mime) && !mime.endsWith('+json')) return barred('its MIME type (' + mime + ') isn\'t a script\'s.');
+        // Text, JSON and style modules have rules of their own, which the page applies.
+        if ((kind === 'script' || kind === 'worker' || kind === 'module' && (dest ?? 'script') === 'script') && response.status < 400 && /^(?:(?:audio|image|video)\/|text\/csv$)/.test(mime) && !mime.endsWith('+json')) return barred('its MIME type (' + mime + ') isn\'t a script\'s.');
         // A cross-origin response is readable only with the server's leave.
         if (script && tainted && mode !== 'no-cors') {
           const allow = get('access-control-allow-origin').replace(/^[\t ]+|[\t ]+$/g, ''), include = credentials === 'include';

@@ -143,8 +143,12 @@ export const workerRules = ({ page }) => served({
     postMessage([self.name, tries, performance.timeOrigin > 0, location.pathname]);
   }`],
   '/lib.js': ['text/javascript', 'lib = 5'], '/text.csv': ['text/csv', 'lib = 6'],
+  '/picture': ['image/json', 'lib = 7'],
 }, async base => {
   await page.goto(base);
+  // Any type will do for a text module, but not for one with code.
+  assert.deepEqual(await page.evaluate(async () => [(await import('/picture', { with: { type: 'text' } })).default,
+    await import('/picture').catch(e => e.name)]), ['lib = 7', 'TypeError']);
   assert.deepEqual(await page.evaluate(async () => {
     const w = new Worker('/w.js', { name: 'one' });
     const next = (o, type) => new Promise(r => o.addEventListener(type, r, { once: true }));
