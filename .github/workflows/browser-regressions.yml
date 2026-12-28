@@ -164,13 +164,6 @@ jobs:
         run: |
           KS_HOST= timeout 30s node test/attribute-places.mjs
           KS_HOST=out/ks-serve timeout 30s node test/attribute-places.mjs
-      - &control_watchers
-        name: Check that user input does not go through a page's accessors
-        env:
-          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
-        run: |
-          KS_HOST= timeout 30s node test/control-watchers.mjs
-          KS_HOST=out/ks-serve timeout 30s node test/control-watchers.mjs
       - &startup
         name: Compare debugger target startup on both Goose hosts
         run: |
@@ -1478,6 +1471,13 @@ jobs:
           print(host, 'list-counter cases passed:', len(results))
           PY
           done
+      - &control_watchers
+        name: Check that user input does not go through a page's accessors
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 30s node test/control-watchers.mjs
+          KS_HOST=out/ks-serve timeout 30s node test/control-watchers.mjs
       - &modules
         name: Check module scripts and worker variants against pinned Chromium
         if: ${{ !cancelled() && steps.wpt_deps.outcome == 'success' }}
@@ -2178,11 +2178,11 @@ jobs:
       - *native_regressions
       - *scene_stream
       - *attribute_places
-      - *control_watchers
       - *startup
       - *launchers
       - *lato
       - *counters
+      - *control_watchers
       - *decorations
       - *retained
       - *shell_setup
