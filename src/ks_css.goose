@@ -6265,6 +6265,7 @@ var po_ok: bool = false;
 var po_need_place: bool = false;
 // Does what is painted, or its order, change?
 var po_need_list: bool = false;
+// 1 opacity, 2 moved, 4 a transform came or went
 var po_cur_flags: u8 = 0;
 var po_len: i64 = 0;
 var po_old: i32[512] = [0; 512];
@@ -6272,11 +6273,12 @@ var po_new: i32[512] = [0; 512];
 var po_node: i32[512] = [0; 512];
 var po_flags: u8[512] = [0; 512];
 
-// True when `node` has a single non-inline box and no descendant whose containing
+// True when `node` has a single non-inline box and no box in it whose containing
 // block can change when toggling transform/parts between none and a value.
 fn box_no_oob_desc(es: const Es&, node: i64) -> bool {
     if node < 0 || node >= es.nodes.len || es.nodes[node].kind != NK_ELEMENT { return false; }
-    if nd_shadow(es, node) >= 0 { return false; }
+    // Columns are cut around what is transformed, and only once per layout.
+    if nd_shadow(es, node) >= 0 || es.col_runs.len > 0 { return false; }
     let b = es.nodes[node].box;
     if b < 0 || b >= es.boxes.len { return false; }
     let bx = es.boxes[b];
@@ -6284,26 +6286,23 @@ fn box_no_oob_desc(es: const Es&, node: i64) -> bool {
     if bx.out == 1 || bx.out == 2 { return false; }
     if bx.ext >= 0 && (es.b_ext[bx.ext].part >= 0 || es.b_ext[bx.ext].sl_n > 1) { return false; }
     let my_st = es.nodes[node].style;
-    let already_abs_cb = my_st >= 0 && my_st < es.styles.len && s_kw(es, my_st, X_POSITION) != W_STATIC;
-    var d: i64 = es.nodes[node].first;
+    if my_st < 0 || my_st >= es.styles.len { return false; }
+    // A transform decides if a block in an inline box splits it.
+    if s_kw(es, my_st, X_DISPLAY) == W_INLINE { return false; }
+    let already_abs_cb = s_kw(es, my_st, X_POSITION) != W_STATIC;
+    // Look at boxes, because ::before, ::after and what is in a slot are no
+    // descendants of the node.
+    var d = bx.first as i64;
     var seen: i64 = 0;
-    while d >= 0 && d != node {
+    while d >= 0 {
         seen += 1;
         if seen > 512 { return false; }
-        if nd_shadow(es, d) >= 0 { return false; }
-        if es.nodes[d].kind == NK_ELEMENT {
-            let db = es.nodes[d].box;
-            if db >= 0 && db < es.boxes.len {
-                let dout = es.boxes[db].out;
-                if dout == 4 || (!already_abs_cb && dout == 3) { return false; }
-            }
-            let dst = es.nodes[d].style;
-            if dst >= 0 && dst < es.styles.len {
-                let pos = s_kw(es, dst, X_POSITION);
-                if pos == W_FIXED || (!already_abs_cb && pos == W_ABSOLUTE) { return false; }
-            }
-        }
-        d = node_next(es, d, node);
+        let out = es.boxes[d].out;
+        if out == 4 || (!already_abs_cb && out == 3) { return false; }
+        if es.boxes[d].first >= 0 { d = es.boxes[d].first; continue; }
+        while d != b && es.boxes[d].next < 0 { d = es.boxes[d].parent; }
+        if d == b { break; }
+        d = es.boxes[d].next;
     }
     return true;
 }
@@ -6407,10 +6406,10 @@ recursive fn styles_paint_only_check(es: const Es&, node: i64, old: i64, nst: i6
                 po_cur_flags = po_cur_flags | 2;
                 continue;
             }
-            if can_toggle && (x.k == CV_STR || (x.k == CV_KW && x.a == (W_NONE as f64))) &&
-               (y.k == CV_STR || (y.k == CV_KW && y.a == (W_NONE as f64))) {
+            if can_toggle && (x.k == CV_STR || (x.k == CV_KW && x.s == W_NONE)) &&
+               (y.k == CV_STR || (y.k == CV_KW && y.s == W_NONE)) {
                 if !xform_checked { xform_checked = true; xform_ok = box_no_oob_desc(es, node); }
-                if xform_ok { po_need_place = true; po_cur_flags = po_cur_flags | 2; continue; }
+                if xform_ok { po_need_place = true; po_cur_flags = po_cur_flags | 6; continue; }
             }
             return false;
         }
@@ -6546,6 +6545,19 @@ recursive fn po_sub_extent(es: const Es&, b: i64, cnt: i64&, max_x: f64&, max_y:
     }
     return true;
 }
+// Is all that can be scrolled to as large with box b moved by (dx, dy)? Only
+// placing everything works out these sizes again.
+fn po_keeps_extents(es: Es&, b: i64, dx: f64, dy: f64) -> bool {
+    if es.doc_back || es.doc_up { return false; }
+    var p = es.boxes[b].parent as i64;
+    while p >= 0 { if clips_content(es, p) { return false; } p = es.boxes[p].parent; }
+    es.loose_reach.clear();
+    let own = reach_of(es, b, -1);
+    es.loose_reach.clear();
+    let right = es.icb.x + es.doc_w; let bottom = es.icb.y + es.doc_h;
+    if own.r + max(dx, 0.0) > right || own.b + max(dy, 0.0) > bottom { return false; }
+    return (es.doc_w <= es.icb.w || own.r < right - 1.0) && (es.doc_h <= es.icb.h || own.b < bottom - 1.0);
+}
 // Incremental placement for paint-only opacity/transform updates (avoids full-tree layout_place!).
 fn po_place_incremental(es: Es&, np: i64) -> bool {
     if es.clips.len == 0 || es.placement_pending || es.paginating || es.snaps.len > 0 || es.starts.len > 0 ||
@@ -6608,6 +6620,7 @@ fn po_place_incremental(es: Es&, np: i64) -> bool {
         let m3 = bx_m3(es, b);
         if m3 >= 0 {
             // Subcase A: turned -> turned (box already owns a TForm; subtree stays in untransformed coords!)
+            if (fl & 4) != 0 { return false; }
             let tf = es.form3[m3].tf;
             if tf < 0 || es.form3[m3].up >= 0 || es.tforms[tf].parent >= 0 || es.tforms[tf].pieces_n > 0 || bx_tf(es, b) != tf { return false; }
             if !transformed(es, b) { return false; }
@@ -6656,6 +6669,7 @@ fn po_place_incremental(es: Es&, np: i64) -> bool {
         if max_x >= min_x {
             if min_x + dx < view.x || min_y + dy < view.y || max_x + dx > doc_r || max_y + dy > doc_b { return false; }
         }
+        if (fl & 4) != 0 && !po_keeps_extents(es, b, dx, dy) { return false; }
         if dx != 0.0 || dy != 0.0 {
             po_apply_shift_sub(es, b, dx, dy);
         }

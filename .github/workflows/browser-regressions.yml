@@ -171,6 +171,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/transition-lists.mjs
           KS_HOST=out/ks-serve timeout 60s node test/transition-lists.mjs
+      - &transform_toggles
+        name: Compare first and removed transforms with a full layout on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/transform-toggles.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/transform-toggles.mjs
       - &startup
         name: Compare debugger target startup on both Goose hosts
         run: |
@@ -2179,6 +2186,7 @@ jobs:
       - *scene_stream
       - *attribute_places
       - *transition_lists
+      - *transform_toggles
       - *startup
       - *launchers
       - *lato
