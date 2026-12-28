@@ -1,4 +1,5 @@
-// Long data URLs read as the URL parser writes them.
+// Pictures in data URLs are decoded once while something shows them, and their
+// long addresses read as the URL parser writes them.
 // KS_HOST names a native host; without it the Node host runs.
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
@@ -6,6 +7,22 @@ import {once} from 'node:events';
 import {createRequire} from 'node:module';
 import {resolve} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
+import {deflateSync, crc32} from 'node:zlib';
+
+const chunk = (type, data) => {
+  const b = Buffer.alloc(12 + data.length);
+  b.writeUInt32BE(data.length); b.write(type, 4, 'latin1'); data.copy(b, 8);
+  b.writeUInt32BE(crc32(b.subarray(4, 8 + data.length)), 8 + data.length);
+  return b;
+};
+const png = (w, h, color) => {
+  const head = Buffer.alloc(13), row = Buffer.concat([Buffer.alloc(1), Buffer.alloc(w * 3, Buffer.from(color))]);
+  head.writeUInt32BE(w); head.writeUInt32BE(h, 4); head[8] = 8; head[9] = 2;
+  return 'data:image/png;base64,' + Buffer.concat([Buffer.from('\x89PNG\r\n\x1a\n', 'latin1'), chunk('IHDR', head),
+    chunk('IDAT', deflateSync(Buffer.alloc(row.length * h, row))), chunk('IEND', Buffer.alloc(0))]).toString('base64');
+};
+// More pixels than the page keeps of pictures that nothing shows.
+const red = png(700, 600, [255, 0, 0]), blue = png(700, 600, [0, 0, 255]);
 
 const {chromium} = createRequire(resolve(process.env.KITESURF_TEST_DEPS || 'examples', 'package.json'))('playwright-core');
 const native = process.env.KS_HOST;
@@ -20,6 +37,41 @@ try {
     await page.goto('about:blank');
     await page.setContent('<!doctype html><body>');
   };
+
+  await open();
+  assert.deepEqual(await page.evaluate(async ([red, blue]) => {
+    const canvas = document.createElement('canvas'), context = canvas.getContext('2d');
+    canvas.width = canvas.height = 1;
+    const color = i => { context.drawImage(i, 0, 0, 1, 1); return [...context.getImageData(0, 0, 1, 1).data.slice(0, 3)].join(); };
+    const events = [], show = (name, src) => {
+      const i = new Image();
+      i.onload = () => events.push(name);
+      i.src = src;
+      document.body.append(i);
+      return i;
+    };
+    const first = show('first', red);
+    await first.decode();
+    // What is here already shows at once, but still tells its event later.
+    const second = show('second', red), at = [second.complete, second.naturalWidth, events.includes('second')];
+    // The first picture stays known while others come and go.
+    const settled = () => new Promise(done => setTimeout(done, 50));
+    const third = show('third', blue);
+    await third.decode();
+    for (let k = 0; k < 20; k++) third.src = k % 2 ? blue : red;
+    const last = show('last', red), then = [last.complete, color(last)];
+    await Promise.all([second.decode(), third.decode(), last.decode()]);
+    await settled();
+    const colors = [first, second, third, last].map(color);
+    first.src = blue;
+    await first.decode();
+    await settled();
+    return {at, then, colors, changed: [first, second].map(color), events: ['first', 'second', 'last'].map(n => events.filter(e => e === n).length)};
+  }, [red, blue]), {
+    at: [true, 700, false], then: [true, '255,0,0'], colors: ['255,0,0', '255,0,0', '0,0,255', '255,0,0'],
+    changed: ['0,0,255', '255,0,0'], events: [2, 1, 1],
+  });
+  console.log('ok one picture for equal data URLs');
 
   await open();
   const long = 'A'.repeat(600);

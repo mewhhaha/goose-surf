@@ -1650,7 +1650,7 @@ const pickCandidate = (candidates, img, sizesAttr, fallbackSrc) => {
       if (/^\s*data:/i.test(c.url)) return true;
       const url = resolved(c.url, img);
       if (!url) return false;
-      const load = imageLoads.get(imageLoadKey(url, options));
+      const load = imageLoadOf(imageLoadKey(url, options));
       if (load && !load.result) return true;
       const r = load?.result || ahead.get(linkFor(imageRequest(url, options)))?.result;
       return !!r && !r.error && r.status < 400;
@@ -1708,6 +1708,7 @@ const inlineCache = {queue:[], bytes:0, limit:1048576};
 K.clearImageCache = disabled => {
   K.cacheDisabled = disabled;
   imageLoads.clear();
+  shownLength = 0;
   for (const cache of [imageCache, inlineCache]) cache.queue.length = cache.bytes = 0;
 };
 // Keep pending requests and completed images separate when their
@@ -1722,17 +1723,37 @@ const imageOptionsOf = (co, policy) => {
     credentials: co === null || lc(co) === 'use-credentials' ? 'include' : 'same-origin',
     policy: policy ? lc(policy) : undefined};
 };
+// A picture of an element outlives its entry for as long as something shows it.
+// One that moves doesn't: setting it again starts it from the beginning.
+// Its address is kept with it, so what is gone is dropped by total length.
+let shownLength = 0, shownLimit = 1048576;
+const keepShown = (key, image) => {
+  const shown = new Weak(image);
+  hide(shown, 'deref', derefOf);
+  imageLoads.set(key, { shown });
+  if ((shownLength += key.length + 256) <= shownLimit) return;
+  shownLength = 0;
+  for (const [k, l] of imageLoads) if (l.shown) { if (l.shown.deref()) shownLength += k.length + 256; else imageLoads.delete(k); }
+  shownLimit = 2 * shownLength + 1048576;
+};
+const imageLoadOf = key => {
+  const load = imageLoads.get(key);
+  if (!load?.shown) return load;
+  const image = load.shown.deref();
+  if (image) return { result: { status: 200, width: image[1], height: image[2], image, body: '' } };
+  imageLoads.delete(key);
+};
 // Both synchronous data URLs and completed requests own a cache entry.
 // Eviction drops only that entry. Live elements keep their own descriptors.
-const accountImage = (url, key, load) => {
+const accountImage = (url, key, load, keep = false) => {
   const {image, body} = load.result;
   const bytes = 2 * url.length + (image ? 4 * image[1] * image[2] : 2 * (body || '').length);
   const cache = url.startsWith('data:') ? inlineCache : imageCache;
-  cache.queue.push({key, load, bytes});
+  cache.queue.push({key, load, bytes, keep: keep && !image?.[4] && image});
   cache.bytes += bytes;
   while (cache.queue.length > 64 || cache.bytes > cache.limit) {
     const old = cache.queue.shift();
-    if (imageLoads.get(old.key) === old.load) imageLoads.delete(old.key);
+    if (imageLoads.get(old.key) === old.load) { if (old.keep) keepShown(old.key, old.keep); else imageLoads.delete(old.key); }
     cache.bytes -= old.bytes;
   }
 };
@@ -1752,7 +1773,7 @@ const imageRequest = (url, options) => ({ kind: 'image', url, method: 'GET', hea
 const imageRule = n => $.name(n) === 'embed' || $.name(n) === 'object' ? 'object' : 'img';
 const loadImage = (url, cb, options, by, initiator = 'css') => {
   const key = imageLoadKey(url, options);
-  const l = imageLoads.get(key);
+  const l = imageLoadOf(key);
   if (l && l.result) { Promise.resolve().then(() => cb(l.result)); return; }
   if (l) { l.waiting.push(cb); return; }
   const load = { result: null, waiting: [cb] };
@@ -2115,7 +2136,7 @@ const runImageUpdate = (n, force, refit = false) => {
     return;
   }
   const info = hide(n, imageInfo, { done: false, ok: false, w: 0, h: 0, url, src: s, currentSrc: url, key, density, refit, home: K });
-  const here = imageLoads.get(key)?.result;
+  const here = imageLoadOf(key)?.result;
   const hash = url.indexOf('#'), frag = hash < 0 ? '' : fragmentId(url.slice(hash + 1));
   const show = r => {
     if (n[imageInfo] !== info || ($.name(n) === 'video' && n[MOVIE]?.pixels && !n[MOVIE].poster)) return;
@@ -2155,13 +2176,13 @@ const runImageUpdate = (n, force, refit = false) => {
   const start = () => {
     info.later = null;
     if (url.startsWith('data:')) {
-      const r = inlineImage(url);
+      const known = imageLoadOf(key), r = known?.result || inlineImage(url);
       if (r) {
         // A pending CSS load with this key still owns its waiting callbacks.
-        if (!K.cacheDisabled && !imageLoads.has(key)) {
+        if (!K.cacheDisabled && !known) {
           const load = { result: r, waiting: null };
           imageLoads.set(key, load);
-          accountImage(url, key, load);
+          accountImage(url, key, load, true);
         }
         show(r);
         setTimeout(told, 0);
@@ -2239,7 +2260,7 @@ K.image = (n, force = false) => {
     const p = $.parent(n);
     const simple = $.attr(n, 'srcset') === null && !(p && $.kind(p) === 1 && $.name(p) === 'picture');
     // What is here, or on its way already, needs no wait.
-    const load = url && (simple || prev?.url === url) ? imageLoads.get(imageLoadKey(url, imageOptions(n))) : null;
+    const load = url && (simple || prev?.url === url) ? imageLoadOf(imageLoadKey(url, imageOptions(n))) : null;
     if (load && (!load.result || load.result.status < 400)) {
       if (prev?.url !== url) decodesOver(n, false);
       update();
@@ -2921,7 +2942,7 @@ const wantAhead = (text, state) => {
     const url = address(v);
     if (!url) return;
     const options = imageOptionsOf(a.crossorigin ?? null, a.referrerpolicy ?? null);
-    if (!imageLoads.has(imageLoadKey(url, options))) pictures.push([a.nonce, { ...imageRequest(url, options), initiator: name }]);
+    if (!imageLoadOf(imageLoadKey(url, options))) pictures.push([a.nonce, { ...imageRequest(url, options), initiator: name }]);
   };
   const candidate = (a, src) => {
     if (!a.srcset || /^\s*auto\b/i.test(a.sizes || '')) return null;

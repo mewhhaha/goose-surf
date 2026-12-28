@@ -68,7 +68,7 @@ export async function inlineImageLifetime({page, context, reference}) {
     await client.send('Network.clearBrowserCache');
     await check();
     assert.equal(cached,true,'same URL should be an immediate hit');
-    assert.equal(reloaded,false,'the first inline bitmap should have been evicted');
+    assert.equal(reloaded,true,'a picture that is still shown is not decoded again');
     // Allow ordinary collection lag without retaining the entire series.
     assert.ok(stats.imageBytes < 48*320*200*4, 'retained image bytes '+stats.imageBytes);
   } finally { await client.detach(); }

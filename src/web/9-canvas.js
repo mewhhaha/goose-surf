@@ -869,7 +869,7 @@ const sourceOf = (image, what, canvas) => {
   }
   const url = K.cssImageURL?.(image);
   if (url) {
-    const r = imageLoads.get('no-cors\0' + url)?.result;
+    const r = imageLoadOf('no-cors\0' + url)?.result;
     if (!r?.image) return null;
     const [id, w, h] = r.image;
     return rasterSource(canvas, id, r.image, w, h, !r.opaque);
