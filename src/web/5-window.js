@@ -709,7 +709,7 @@ CSS.registerProperty = function registerProperty(o) {
   if (syntax === null) fail('SyntaxError', F + 'The syntax provided is not a valid custom property syntax.');
   if (init !== null && !initialFits(syntax, init)) fail('SyntaxError', F + 'The initial value provided does not parse for the given syntax, or is not computationally independent.');
   registeredHere.add(name);
-  $.registered(name, syntax, o.inherits === undefined || !!o.inherits, init === null ? null : init.trim());
+  $.registered(name, syntax, o.inherits === undefined || !!o.inherits, init === null ? null : CSSP.trimCSSWhitespace(init));
 };
 const registeredHere = new Set();
 Object.defineProperty(CSS, Symbol.toStringTag, { value: 'CSS', configurable: true });
@@ -1416,13 +1416,24 @@ K.link = (n, parsed) => {
         } catch { return true; }
         return false;
       };
-      hide(n, K.SHEET_TAINTED, isTainted());
-      if (r.error) { hide(n, SHEETURL, url); if (n[LINKED] === h) giveText(n, ''); end(); return; }
-      hide(n, SHEETURL, url);
       if (n[LINKED] !== h) { end(); return; }
-      if (!ok) { giveText(n, ''); end(); return; }
+      // A replacement resource gets its own CSSStyleSheet and origin flag.
+      // Keep references to the previous sheet bound to its original rules.
+      const install = (text, chunks) => {
+        if (n[LINKED] !== h) { end(); return; }
+        K.detachSheet(n);
+        hide(n, K.SHEET_TAINTED, isTainted());
+        hide(n, SHEETURL, url);
+        if (!ok) { giveText(n, ''); end(); return; }
+        const written = /@import/i.test(r.body || '') ? absoluteURLs(r.body, r.url || url) : text;
+        const loweredText = giveText(n, text, written, r.url || url, chunks);
+        readFonts(n, text, K.baseURL(), loweredText);
+        K.preferSheet(n);
+        if (inline) setTimeout(end, 0); else end();
+      };
+      if (!ok) { install(''); return; }
       const kept = hide(n, IMPORTS, new Map());
-      withImports(r.body || '', K.sheetFrom(url, r), [url], (t, chunks) => { const loweredText = giveText(n, t, /@import/i.test(r.body || '') ? absoluteURLs(r.body, r.url || url) : t, r.url || url, chunks); readFonts(n, t, K.baseURL(), loweredText); K.preferSheet(n); if (inline) setTimeout(end, 0); else end(); }, kept, held);
+      withImports(r.body || '', K.sheetFrom(url, r), [url], install, kept, held);
     };
     // What the URL itself holds is there at once.
     if (inline) { let body = null; try { body = decodeURIComponent(inline[2]); if (inline[1]) body = G.atob(body); } catch {} if (body !== null) { got({ status: 200, body, url }); return; } }

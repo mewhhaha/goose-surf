@@ -1442,6 +1442,7 @@ K.detachSheet = n => {
   if (!sheet) return;
   const d = sheet[SH];
   d.text = d.disabled ? d.src : sheetSource(sheet);
+  d.href = sheet.href;
   d.owner = null;
   hide(n, SHEETED, null);
 };
