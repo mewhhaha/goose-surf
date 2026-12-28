@@ -821,6 +821,8 @@ const forHost = {
     }
   },
   frameHover({key,leave,p}) { K.frameHover(leave ? null : K.frameElement(key), p); },
+  touchState() { return K.touchState(); },
+  roam(p) { K.roam(p); },
   frameBlur() {
     const old = focusOwner.current;
     focusOwner.current = null;

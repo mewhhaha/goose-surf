@@ -175,11 +175,16 @@ const stepBy = (n, by, name) => {
   if (!STEP[t]) fail('InvalidStateError', `Failed to execute '${name}' on 'HTMLInputElement': This form element is not steppable.`);
   const step = stepOf(n);
   if (step === null) fail('InvalidStateError', `Failed to execute '${name}' on 'HTMLInputElement': This form element does not have an allowed value step.`);
-  const lo = minOf(n), hi = maxOf(n), base = stepBase(n);
-  if (lo > hi) return;
+  const v = steppedTo(n, by, step);
+  if (v !== null) n.value = v;
+};
+// What a control's value is some steps further, or null if it can't go there.
+const steppedTo = (n, by, step = stepOf(n) ?? 1) => {
+  const t = n.type, lo = minOf(n), hi = maxOf(n), base = stepBase(n);
+  if (lo > hi) return null;
   // is there any value to step to?
   const first = Number.isNaN(lo) ? NaN : atStep(base, step, Math.ceil((lo - base) / step - 1e-9)), last = Number.isNaN(hi) ? NaN : atStep(base, step, Math.floor((hi - base) / step + 1e-9));
-  if (first > hi || first > last) return;
+  if (first > hi || first > last) return null;
   let x = READ[t](n.value);
   if (Number.isNaN(x)) x = 0;
   const before = x, q = (x - base) / step;
@@ -187,8 +192,8 @@ const stepBy = (n, by, name) => {
   else x = atStep(base, step, Math.round(q) + by);
   if (x < lo) x = first;
   if (x > hi) x = last;
-  if (n.value !== '' && (by < 0 ? x > before : x < before)) return;
-  n.value = WRITE[t](x);
+  if (n.value !== '' && (by < 0 ? x > before : x < before)) return null;
+  return WRITE[t](x);
 };
 
 // -------------------------------------------------------------- validity

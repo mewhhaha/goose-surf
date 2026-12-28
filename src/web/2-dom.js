@@ -206,7 +206,7 @@ const removeNode = (node, quiet, batch, moving = false) => {
   const act = wasConnected ? $.focus() : null;
   if (act && $.contains(node, act)) $.focus(null);
   if (wasConnected) K.keepTabPlace(node, moving);
-  if (K.wheelActive) K.wheelNodeRemoved(node);
+  if (K.pointing && !moving) K.pointedRemoved(node);
   if (ranges.length || iterators.length) rangesRemove(node, parent);
   const slot = K.shadows ? slotOf(node) : null;
   if (treeState.editLog && inEdit(parent)) {
@@ -829,7 +829,6 @@ const DocumentOrShadow = {
   get adoptedStyleSheets() { if (!$.isNode(this) || ($.kind(this) !== 9 && !($.kind(this) === 11 && $.hostOf(this)))) throw new TypeError('Illegal invocation'); return this[ADOPTED] || adopt(this, []); },
   set adoptedStyleSheets(v) { if (!$.isNode(this) || ($.kind(this) !== 9 && !($.kind(this) === 11 && $.hostOf(this)))) throw new TypeError('Illegal invocation'); adopt(this, v); syncAdopted(); },
   get styleSheets() { if (!$.isNode(this) || ($.kind(this) !== 9 && !($.kind(this) === 11 && $.hostOf(this)))) throw new TypeError('Illegal invocation'); return styleSheetsOf(this); },
-  get pointerLockElement() { return null; },
   get pictureInPictureElement() { return inPip(this); },
   getAnimations() { return K.animationsIn ? K.animationsIn(this) : []; },
 };

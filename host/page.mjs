@@ -136,6 +136,7 @@ export class Page {
   }
   #dragFrame = null;
   #dragSource = null;
+  #fingers = new Map();
   #touchFrame = null;
   #touchActive = 0;
   #interceptDrags = new Set();
@@ -1182,11 +1183,73 @@ export class Page {
       if (p.type === 'mouseWheel' && this.#visual) await this.#setZoom({read:true});
       return result;
     } catch (error) {
-      // The click listener may have removed its own iframe during release.
-      if (p.type === 'mouseReleased' && !frame.main && frame.closed &&
-          error.message === 'Cannot find context with specified id') return {};
+      if (this.#frameWent(frame, error)) return {};
       throw error;
     }
+  }
+  // A listener may remove the frame that the input was for.
+  #frameWent(frame, error) { return !frame.main && frame.closed && error.message === 'Cannot find context with specified id'; }
+  async #input(frame, method, p) {
+    try { return await frame.call(method, p); } catch (error) { if (this.#frameWent(frame, error)) return {}; throw error; }
+  }
+  // Fingers that touch a page with frames: the pointer of each, whether no
+  // element has captured it, the frame it is over and the ones around that.
+  async #fingersOf(frame, p) {
+    const states = await frame.hook('touchState').catch(() => null);
+    for (const { id, who, free } of states || []) {
+      const old = this.#fingers.get(id);
+      if (old) { old.free = free; continue; }
+      const i = p.touchPoints.findIndex((pt, i) => (pt.id ?? i) === id);
+      if (i < 0) continue;
+      const { x, y } = p.touchPoints[i], finger = { who, free, x, y, by:[0,0], home:frame, over:frame, told:new Set() };
+      this.#fingers.set(id, finger);
+      await this.#tellFinger(finger, 'move');
+    }
+  }
+  // Tells the frames a finger is over, other than its own, and those it left.
+  async #tellFinger(finger, type) {
+    const path = [];
+    for (let f = finger.over; f; f = f.parent) path.unshift(f);
+    const say = async (f, how, key) => {
+      if (!f.engine || f.closed) return;
+      const [x, y] = f.main ? [finger.x, finger.y] : await f.mapPoints([finger.x, finger.y], true).catch(() => [finger.x, finger.y]);
+      await f.hook('roam', { who:finger.who, key, x, y, type:how, by:finger.by }).catch(() => {});
+    };
+    for (const f of [...finger.told].reverse()) if (type === 'leave' || !path.includes(f)) { finger.told.delete(f); await say(f, 'leave'); }
+    if (type === 'leave') return;
+    for (const [i, f] of path.entries()) {
+      if (f === finger.home) continue;
+      finger.told.add(f);
+      if (i + 1 < path.length) await say(f, 'move', path[i + 1].key);
+      else await say(f, type);
+    }
+  }
+  // Before a touch event goes to the frame that the touch began in: which
+  // fingers are elsewhere (`away`), and what to tell the other frames after.
+  async #roam(home, p) {
+    const pts = p.touchPoints || [], away = {}, tell = [];
+    for (const [id, finger] of this.#fingers) {
+      const pt = pts.find((q, i) => (q.id ?? i) === id);
+      if (p.type === 'touchMove' && pt) {
+        Object.assign(finger, { x:pt.x, y:pt.y, by:[Math.floor(pt.x) - Math.floor(finger.x), Math.floor(pt.y) - Math.floor(finger.y)] });
+        if (!finger.free && home) continue;
+        const was = finger.over;
+        finger.over = (await this.main.hit(pt.x, pt.y)).frame;
+        if (finger.over !== finger.home || was !== finger.over) tell.push(() => this.#tellFinger(finger, 'move'));
+      } else if (p.type === 'touchCancel' || p.type === 'touchEnd' && (pt || !pts.length)) {
+        this.#fingers.delete(id);
+        tell.push(async () => {
+          if (finger.over !== finger.home && p.type === 'touchEnd') await this.#tellFinger(finger, 'up');
+          await this.#tellFinger(finger, 'leave');
+        });
+      }
+      if (finger.over !== finger.home) {
+        let f = finger.over;
+        while (f && f.parent !== finger.home) f = f.parent;
+        away[id] = f ? f.key : null;
+      }
+    }
+    return { away:Object.keys(away).length ? away : null, tell:async () => { for (const f of tell) await f(); } };
   }
   async #offset(frame, result) {
     if (frame.main) return result;
@@ -2421,6 +2484,8 @@ export class Page {
         const hit = await this.main.hit(pts[0].x, pts[0].y);
         frame = this.#touchFrame = hit.frame;
       }
+      if (p.type === 'touchStart' && !this.#touchActive) this.#fingers.clear();
+      const roaming = this.#fingers.size ? await this.#roam(frame, p) : null;
       if (!frame) frame = this.focused.engine ? this.focused : this.main;
       if (p.type === 'touchStart') this.#touchActive += pts.length;
       else if (p.type === 'touchCancel') { this.#touchActive = 0; this.#touchFrame = null; }
@@ -2434,7 +2499,10 @@ export class Page {
         const local = await frame.mapPoints(flat, true);
         mapped = { ...p, touchPoints: pts.map((pt, i) => ({ ...pt, x: local[i * 2], y: local[i * 2 + 1] })) };
       }
-      const result = await frame.call(method, mapped);
+      if (roaming?.away) mapped = { ...mapped, away: roaming.away };
+      const result = await this.#input(frame, method, mapped);
+      await roaming?.tell();
+      if (this.main.children.size && this.#touchFrame && p.type !== 'touchEnd') await this.#fingersOf(this.#touchFrame, p);
       // A two-contact pinch can start zoom even at scale 1. Later pans
       // change the offset used by input mapping, metrics and capture.
       if (frame.main && p.type === 'touchMove' && (this.#visual || this.#touchActive > 1))
@@ -2443,7 +2511,7 @@ export class Page {
       return result;
     }
     if (domain === 'Input') {
-      const result = await (this.focused.engine ? this.focused : this.main).call(method, p);
+      const result = await this.#input(this.focused.engine ? this.focused : this.main, method, p);
       this.main.refreshTitle(); // scripts may have changed the title
       return result;
     }
