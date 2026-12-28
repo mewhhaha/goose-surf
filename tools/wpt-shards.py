@@ -101,6 +101,7 @@ def load_cases(inventory, selection, pin):
             raise ValueError('expected a nonempty coverage list with unique URLs')
         wanted = set(urls)
     seen, runner, cases, counts, areas = set(), set(), {}, {}, Counter()
+    reftests = set()
     for kind, tree in data['items'].items():
         sources = entries = 0
         for source, variants in leaves(tree):
@@ -115,6 +116,8 @@ def load_cases(inventory, selection, pin):
                 entries += 1
                 if kind in RUNNER:
                     runner.add(url)
+                if kind == 'reftest':
+                    reftests.add(url)
                 area = '/'.join(url.split('/')[1:3 if url.startswith('/css/') else 2])
                 areas[area] += 1
                 if selection == 'runner' and kind not in RUNNER:
@@ -141,6 +144,11 @@ def load_cases(inventory, selection, pin):
             wanted = runner
     if wanted != cases.keys():
         raise ValueError(f'absent from inventory: {sorted(wanted ^ cases.keys())}')
+    # The patched executor compares alternatives on one page only. Check
+    # targets in the full inventory even for an explicit single-URL selection.
+    for case in cases.values():
+        if case['type'] == 'reftest':
+            case['nested'] = any(ref in reftests for ref, _ in case['metadata'][0])
     check_totals(baseline, counts, areas, runner)
     return [cases[url] for url in sorted(cases)], baseline
 
@@ -151,6 +159,8 @@ def defer(case, host):
         return 'print comparison unavailable'
     if kind not in RUNNER:
         return 'other test type'
+    if case.get('nested'):
+        return 'nested reference chain'
     if case['global'] == 'jsshell':
         return 'requires JS shell'
     if case['subdomain'] or case['metadata'][-1].get('pac'):
@@ -163,7 +173,9 @@ def defer(case, host):
     if url.startswith('/css/printing/') or re.search(r'-print(?:-ref)?(?:\.tentative)?\.html$', url):
         return 'print media routing'
     # Match the actual routing decision in test/wpt-suite.mjs. Never rewrite a URL.
-    route = 'https' if '.https.' in case['url'] else 'http'
+    route = 'http'
+    if '.https.' in url:
+        route = 'https'
     if case['protocol'] != route:
         return 'other protocol or routing'
     if route == 'https' and host == 'native':
@@ -266,7 +278,10 @@ def reconcile(dest, host, shard, urls, config, build):
     raw = read(dest / (shard['protocol'] + '-report.json'))
     code = (dest / 'exit-code').read_text().strip()
     env = config['env']
-    check(summary['suite'] == 'wpt' and summary['manifest']['ok'] is True
+    check(build['hostMode'] == host and re.fullmatch('[a-f0-9]{40}', build['gitCommit'])
+          and all(re.fullmatch('[a-f0-9]{64}', build[k]) for k in ('hostSha256', 'ksEngineSha256')),
+          'wrong build identity')
+    check(summary['suite'] == 'wpt' and summary['manifest']['ok'] is True and not summary['manifest']['issues']
           and summary['once'] is True and summary['retries'] == 0
           and summary['workers'] == int(env['WORKERS']) and summary['timeoutMs'] == int(env['TIMEOUT'])
           and summary['freshContext'] is False and not summary.get('serialWorkers')
@@ -284,6 +299,7 @@ def reconcile(dest, host, shard, urls, config, build):
     for row in raw['results']:
         url, actual = row['test'], row['actual']
         check(actual in ('PASS', 'FAIL', 'TIMEOUT', 'CRASH', 'ERROR', 'NOTRUN', 'SKIP')
+              and row['expected'] == 'PASS' and row['unexpected'] is (actual != 'PASS')
               and not any(row.get(k) for k in ('rerun', 'retried', 'originalActual', 'synthetic'))
               and row.get('attempts', 1) == 1, f'{url}: invalid first attempt')
         counts[actual] += 1
@@ -296,8 +312,18 @@ def reconcile(dest, host, shard, urls, config, build):
             reason = harness.get('message')
         check(result['actual'] == actual and result['reason'] == reason and result['failed'] == failed
               and result['pass'] == len(subtests) - len(failed), f'{url}: conflicting per-test output')
-    check(counts == summary['actual'] == raw['summary']['byOutcome']
-          and raw['summary']['total'] == len(urls), 'conflicting totals')
+        if actual in ('PASS', 'FAIL'):
+            if shard['type'] == 'reftest':
+                check(str(reason).startswith('reftest ['), f'{url}: missing screenshot comparison')
+            elif shard['type'] == 'crashtest':
+                check(str(reason).startswith('crashtest:'), f'{url}: missing crash check')
+            else:
+                check(harness.get('status') == 'OK' and (subtests or row.get('counts')),
+                      f'{url}: missing harness assertions')
+    check(dict(counts) == summary['actual'] == raw['summary']['byOutcome']
+          and raw['summary']['total'] == len(urls) and raw['summary']['expected'] == counts['PASS']
+          and raw['summary']['unexpectedFail'] == len(urls) - counts['PASS']
+          and raw['summary']['unexpectedPass'] == 0, 'conflicting totals')
     missed = any(r['actual'] != 'PASS' and r['theirs'] in ('PASS', 'UNLISTED') for r in rows.values())
     check(code == str(int(missed)), 'unexpected suite exit')
     return rows
@@ -317,33 +343,52 @@ def totals(cases, results, deferred):
                 unsupported=unsupported, firstAttempt=counts)
 
 
+def start_run(args, root, index, plan_hash, config):
+    names = args.shards or list(index)
+    check(len(names) == len(set(names)) and set(names) <= index.keys(), 'duplicate or unknown shard')
+    root.mkdir()
+    run = dict(planSha256=plan_hash, shards=names, builds={})
+    commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
+    for host, path in [('node', 'host/ks-serve.mjs'), ('native', 'out/ks-serve')]:
+        if (ROOT / 'out/ks-engine').is_file() and (ROOT / path).is_file():
+            run['builds'][host] = dict(gitCommit=commit, hostMode=host,
+                                       ksEngineSha256=digest((ROOT / 'out/ks-engine').read_bytes()),
+                                       hostSha256=digest((ROOT / path).read_bytes()))
+    (root / 'run.json').write_bytes(encode(run))
+    # The suite verifies the two checkout commits and the patches. Refuse
+    # local edits and sparse checkouts that can silently drop fixture files.
+    for key in ('WPT_SRC', 'KITESURF_SRC'):
+        path = os.environ.get(key)
+        try:
+            check(path and Path(path).is_dir(), f'set {key} to the pinned checkout')
+            dirty = subprocess.check_output(['git', 'status', '--porcelain'], cwd=path)
+            sparse = subprocess.check_output(['git', 'ls-files', '-t'], cwd=path)
+            check(not dirty and not any(line.startswith(b'S ') for line in sparse.splitlines()),
+                  f'{key} needs a clean, complete checkout')
+        except (OSError, ValueError, subprocess.CalledProcessError) as error:
+            (root / 'setup-error').write_text(str(error))
+            return
+    for name in names:
+        host, shard = index[name]
+        print('running', name, shard['feature'], shard['type'], flush=True)
+        dest = root / Path(name).stem
+        try:
+            check(host in run['builds'], 'missing engine or host')
+            execute(args.directory.resolve(), dest, host, shard, config)
+        except (OSError, ValueError) as error:
+            dest.mkdir(exist_ok=True)
+            (dest / 'setup-error').write_text(str(error))
+
+
 def measure(args, plan, files):
     root = args.receipts.resolve()
     index = {s['tests']: (host, s) for host, entry in plan['hosts'].items() for s in entry['shards']}
     plan_hash = digest(files['plan.json'])
     if args.action == 'run':
-        names = args.shards or list(index)
-        check(len(names) == len(set(names)) and set(names) <= index.keys(), 'duplicate or unknown shard')
-        root.mkdir()
-        run = dict(planSha256=plan_hash, shards=names, builds={})
-        commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
-        for host, path in [('node', 'host/ks-serve.mjs'), ('native', 'out/ks-serve')]:
-            if (ROOT / 'out/ks-engine').is_file() and (ROOT / path).is_file():
-                run['builds'][host] = dict(gitCommit=commit, hostMode=host,
-                                           ksEngineSha256=digest((ROOT / 'out/ks-engine').read_bytes()),
-                                           hostSha256=digest((ROOT / path).read_bytes()))
-        (root / 'run.json').write_bytes(encode(run))
-        for name in names:
-            host, shard = index[name]
-            print('running', name, shard['feature'], shard['type'], flush=True)
-            dest = root / Path(name).stem
-            try:
-                check(host in run['builds'], 'missing engine or host')
-                execute(args.directory.resolve(), dest, host, shard, plan['setup'])
-            except (OSError, ValueError) as error:
-                dest.mkdir(exist_ok=True)
-                (dest / 'setup-error').write_text(str(error))
+        start_run(args, root, index, plan_hash, plan['setup'])
     run = read(root / 'run.json')
+    builds = run['builds'].values()
+    check(len({(b['gitCommit'], b['ksEngineSha256']) for b in builds}) <= 1, 'mixed host builds')
     names = run['shards']
     check(run['planSha256'] == plan_hash and len(names) == len(set(names)) and set(names) <= index.keys(),
           'wrong plan, duplicate or unknown shard')
@@ -352,9 +397,13 @@ def measure(args, plan, files):
     modes = defaultdict(list)
     for case in plan['cases']:
         modes[case['type'], case['global'], case['protocol']].append(case)
+    if (root / 'setup-error').exists():
+        report['errors']['setup'] = (root / 'setup-error').read_text()
     for host, entry in plan['hosts'].items():
         results = {}
         for name in names:
+            if 'setup' in report['errors']:
+                break
             owner, shard = index[name]
             if owner != host:
                 continue
@@ -366,16 +415,20 @@ def measure(args, plan, files):
                                          plan['setup'], run['builds'][host]))
             except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
                 report['errors'][name] = str(error)
+
         def count(cases):
             return totals(cases, results, entry['deferred'])
+
         report['hosts'][host] = dict(
             **count(plan['cases']), runner=count([c for c in plan['cases'] if c['type'] in RUNNER]),
             modes=[{'type': t, 'global': g, 'protocol': p, **count(batch)}
                    for (t, g, p), batch in sorted(modes.items())],
             results=results)
-        print(host, count(plan['cases']))
+        print(host, json.dumps(count(plan['cases'])))
     (root / 'report.json').write_bytes(encode(report))
-    check(not report['errors'], f"incomplete execution: {report['errors']}")
+    if report['errors']:
+        name, reason = next(iter(report['errors'].items()))
+        raise ValueError(f'incomplete execution: {name}: {reason} (see report.json and runner.log)')
 
 
 def main():
