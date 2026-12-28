@@ -1388,7 +1388,7 @@ fn bl_push(es: Es&, n: i64) {
         if es.attrs[attr].ns == 0 {
             let an = es.attrs[attr].name;
             bl_set(es, at, an + 131071);
-            if an == A_ID { bl_set(es, at, intern(es, es.attrs[attr].val)); }
+            if an == A_ID { bl_set(es, at, atom_of(es, es.attrs[attr].val)); }
         }
         attr = es.attrs[attr].next;
     }
@@ -1842,7 +1842,7 @@ fn sel_form_owner(es: Es&, n: i64) -> i64 {
     if owner >= 0 && node_connected(es, n) {
         if es.strs[owner].len == 0 { return -1; }
         let root = node_root(es, n);
-        let one = id_holder(es, intern(es, owner), root);
+        let one = id_holder(es, atom_of(es, owner), root);
         if one >= -1 { return if one >= 0 && es.nodes[one].name == A_FORM { one } else { -1 }; }
         var item = node_next(es, root, root);
         while item >= 0 {
@@ -2153,12 +2153,13 @@ fn parse_lang_tag(es: Es&, id: i64, allow_comma: bool) -> i64 {
     return atom_units(es, b[..]);
 }
 var lang_cache_ver: i64 = -1;
+var lang_cache_gen: i64 = -1;   // a collection can free its text
 var lang_cache_node: i64 = -1;
 var lang_cache_val: i64 = -1;
 // The inherited content language used for :lang() and hyphenation.
 fn element_lang(es: Es&, n: i64) -> i64 {
     let a_lang = atom(es, "lang");
-    if es.dom_ver == lang_cache_ver && n == lang_cache_node { return lang_cache_val; }
+    if es.dom_ver == lang_cache_ver && es.sh_cache_gen == lang_cache_gen && n == lang_cache_node { return lang_cache_val; }
     var v: i64 = -1;
     var c = n;
     var doc: i64 = -1;
@@ -2208,6 +2209,7 @@ fn element_lang(es: Es&, n: i64) -> i64 {
         if v < 0 && doc == es.doc && es.doc_lang >= 0 { v = es.doc_lang; }
     }
     lang_cache_ver = es.dom_ver;
+    lang_cache_gen = es.sh_cache_gen;
     lang_cache_node = n;
     lang_cache_val = v;
     return v;

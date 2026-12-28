@@ -7279,10 +7279,10 @@ fn psig_for_node(es: Es&, parent_sig: i64, n: i64, cls_known: bool, cls_atom0: i
             let c0, cn = node_classes_v(es, n, es.attrs[a0].val);
             if cn == 0 { cls_atom = -2; }
             else if cn == 1 { cls_atom = es.cls_pool[c0]; }
-            else if cn <= 32 && es.strs[es.attrs[a0].val].len <= 256 { cls_atom = intern(es, es.attrs[a0].val); }
+            else if cn <= 32 && es.strs[es.attrs[a0].val].len <= 256 { cls_atom = atom_of(es, es.attrs[a0].val); }
             else { return 0; }
         } else if es.attrs[a0].next < 0 && es.attrs[a0].ns == 0 && es.attrs[a0].name == A_STYLE && es.attrs[a0].resolved == -1 && es.strs[es.attrs[a0].val].len <= 256 {
-            cls_atom = -1000000 - intern(es, es.attrs[a0].val);
+            cls_atom = -1000000 - atom_of(es, es.attrs[a0].val);
         } else { return 0; }
     }
     return psig_intern(es, parent_sig, nm, cls_atom, ss.values, ss.vars);
@@ -7328,12 +7328,12 @@ recursive fn style_tree_sig(es: Es&, n: i64, parent_sig: i64) {
                             ok_attr = true;
                         } else if cn <= 32 && es.strs[es.attrs[a0].val].len <= 256 {
                             c_cls_known = true;
-                            c_cls_atom = intern(es, es.attrs[a0].val);
+                            c_cls_atom = atom_of(es, es.attrs[a0].val);
                             ok_attr = true;
                         }
                     } else if an == A_STYLE && es.attrs[a0].resolved == -1 && es.strs[es.attrs[a0].val].len <= 256 {
                         c_cls_known = true;
-                        c_cls_atom = -1000000 - intern(es, es.attrs[a0].val);
+                        c_cls_atom = -1000000 - atom_of(es, es.attrs[a0].val);
                         ok_attr = true;
                     }
                 }
@@ -8768,7 +8768,7 @@ fn css_match_collect(es: Es&, n: i64, pe: i64) {
                 if (mask & (1 << 40)) != 0 { css_attr_cand(es, pe, rgen, A_CLASS); }
             } else if an == A_ID {
                 if !es.doc_quirks && (mask & 8) != 0 {
-                    let a = intern(es, es.attrs[a0].val);
+                    let a = atom_of(es, es.attrs[a0].val);
                     css_candidates(es, css_rule_key(pe, 3, a));
                 }
                 if (mask & (1 << 41)) != 0 { css_attr_cand(es, pe, rgen, A_ID); }
@@ -8781,7 +8781,7 @@ fn css_match_collect(es: Es&, n: i64, pe: i64) {
             if !es.doc_quirks {
                 if (mask & 8) != 0 {
                     let id = attr_get_ns0(es, n, A_ID);
-                    if id >= 0 { let a = intern(es, id); css_candidates(es, css_rule_key(pe, 3, a)); }
+                    if id >= 0 { let a = atom_of(es, id); css_candidates(es, css_rule_key(pe, 3, a)); }
                 }
                 if (mask & 4) != 0 {
                     let c0, cn = node_classes(es, n);
@@ -11189,7 +11189,7 @@ fn css_attr_as(es: Es&, val: i64, kind: i64, lo: i64, hi: i64) -> i64 {
     if kind == 3 {
         let close = css_scan(es, lo, hi, ')', -1, -1);
         let from = css_skip(es, lo, close);
-        if from + 1 == css_tail(es, from, close) && es.units[from] as i64 == '*' { return val; }
+        if from + 1 == css_tail(es, from, close) && es.units[from] as i64 == '*' { text_escape(es, v_str(val)); return val; }
         let pick = syntax_take(es, from, close, x.start, x.start + x.len);
         if pick >= 0 && css_has_random(es, pick) {
             let base_p = if es.rand_prop >= 0 { es.rand_prop } else { atom(es, "all") };

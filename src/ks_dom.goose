@@ -418,7 +418,7 @@ fn has_sees(es: Es&, n: i64) -> bool {
     if es.nodes[n].kind != NK_ELEMENT { return false; }
     if es.has_feat.contains(es.nodes[n].name) { return true; }
     let id = attr_get_ns0(es, n, A_ID);
-    if id >= 0 { let x = intern(es, id); if es.has_feat.contains(x) { return true; } }
+    if id >= 0 { let x = atom_of(es, id); if es.has_feat.contains(x) { return true; } }
     let c0, cn = node_classes(es, n);
     for k in cn { if es.has_feat.contains(es.cls_pool[c0 + k]) { return true; } }
     var a = es.nodes[n].attr;
@@ -492,7 +492,7 @@ fn has_subj_sees(es: Es&, n: i64) -> bool {
     if es.nodes[n].kind != NK_ELEMENT { return false; }
     if es.has_subj_feat.contains(es.nodes[n].name) { return true; }
     let id = attr_get_ns0(es, n, A_ID);
-    if id >= 0 { let x = intern(es, id); if es.has_subj_feat.contains(x) { return true; } }
+    if id >= 0 { let x = atom_of(es, id); if es.has_subj_feat.contains(x) { return true; } }
     let c0, cn = node_classes(es, n);
     for k in cn { if es.has_subj_feat.contains(es.cls_pool[c0 + k]) { return true; } }
     if es.has_subj_attr.count > 0 {
@@ -1133,7 +1133,7 @@ const NO_HOLDER: i64 = -1;
 const MANY_HOLDERS: i64 = -2;   // too many had it to keep them all
 const MOST_HOLDERS: i64 = 16;
 fn name_note(es: Es&, n: i64, name: i64, val: i64) {
-    let k = intern(es, val);
+    let k = atom_of(es, val);
     let b1 = k & 1023;
     let b2 = (((k as u64) * 2654435761) >> 22) & 1023;
     es.names_bits[b1 >> 6] = es.names_bits[b1 >> 6] | ((1 as u64) << ((b1 & 63) as u64));
@@ -1156,8 +1156,13 @@ fn name_note(es: Es&, n: i64, name: i64, val: i64) {
     }
     if stale >= 0 { es.id_holders[stale].node = n as i32; return; }
     if count >= MOST_HOLDERS { es.names_used.insert(k, MANY_HOLDERS); return; }
-    es.id_holders.push(IdHolder { node: n as i32, next: (if first >= 0 { first } else { -1 }) as i32 });
-    es.names_used.insert(k, es.id_holders.len - 1);
+    let holder = IdHolder { node: n as i32, next: (if first >= 0 { first } else { -1 }) as i32 };
+    if es.free_holder >= 0 {
+        h = es.free_holder;
+        es.free_holder = es.id_holders[h].next;
+        es.id_holders[h] = holder;
+    } else { h = es.id_holders.len; es.id_holders.push(holder); }
+    es.names_used.insert(k, h);
 }
 fn has_id(es: const Es&, n: i64, id: i64) -> bool {
     let v = attr_get_ns0(es, n, A_ID);

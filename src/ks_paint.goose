@@ -3387,7 +3387,7 @@ fn list_of(es: Es&, n: i64) -> i64 {
     let id = attr_get(es, n, es.a_list);
     if id < 0 || es.strs[id].len == 0 || !is_el(es, n, A_INPUT_TAG) { return -1; }
     let root = node_root(es, n);
-    var list = id_holder(es, intern(es, id), root);
+    var list = id_holder(es, atom_of(es, id), root);
     if list == -2 {
         list = node_next(es, root, root);
         while list >= 0 {

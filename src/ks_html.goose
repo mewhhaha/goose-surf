@@ -458,23 +458,19 @@ fn h_text(es: Es&, lo: i64, hi: i64) {
     if lo >= hi { return; }
     let p, b = h_place(es, h_top(es));
     if p < 0 || es.nodes[p].kind == NK_DOCUMENT { return; }
-    // The GC traces text nodes, JS readers and parsed stylesheet keys.
-    // The script compiler stores its own byte stream.
-    let code = node_code(es, p);
-    let managed = code == HT_SCRIPT || code == HT_STYLE;
     let start = es.units.len;
     var prev: i64 = es.nodes[p].last;
     if b >= 0 { prev = es.nodes[b].prev; }
     if prev >= 0 && es.nodes[prev].kind == NK_TEXT {
         units_add(es, es.nodes[prev].data);
         for i in lo..hi { es.units.push(es.hp_vb[i]); }
-        let joined = if managed { js_tail(es, start) } else { str_from_tail(es, start) };
+        let joined = js_tail(es, start);
         h_text_told(es, prev);
         change_text(es, prev, joined);
         return;
     }
     for i in lo..hi { es.units.push(es.hp_vb[i]); }
-    let t = text_new(es, if managed { js_tail(es, start) } else { str_from_tail(es, start) });
+    let t = text_new(es, js_tail(es, start));
     node_insert(es, p, t, b);
     es.hp_text = t;
 }
@@ -483,21 +479,19 @@ fn h_text_units(es: Es&, lo: i64, hi: i64) {
     if lo >= hi { return; }
     let p, b = h_place(es, h_top(es));
     if p < 0 || es.nodes[p].kind == NK_DOCUMENT { return; }
-    let code = node_code(es, p);
-    let managed = code == HT_SCRIPT || code == HT_STYLE;
     let start = es.units.len;
     var prev: i64 = es.nodes[p].last;
     if b >= 0 { prev = es.nodes[b].prev; }
     if prev >= 0 && es.nodes[prev].kind == NK_TEXT {
         units_add(es, es.nodes[prev].data);
         for i in lo..hi { let u = es.units[i]; es.units.push(u); }
-        let joined = if managed { js_tail(es, start) } else { str_from_tail(es, start) };
+        let joined = js_tail(es, start);
         h_text_told(es, prev);
         change_text(es, prev, joined);
         return;
     }
     for i in lo..hi { let u = es.units[i]; es.units.push(u); }
-    let t = text_new(es, if managed { js_tail(es, start) } else { str_from_tail(es, start) });
+    let t = text_new(es, js_tail(es, start));
     node_insert(es, p, t, b);
     es.hp_text = t;
 }
@@ -2265,9 +2259,9 @@ fn h_tag(es: Es&) -> i64 {
         if dup { es.hp_twice = true; continue; }
         var val: i64 = 0;
         if direct_val {
-            val = if an == A_CLASS { traced_atom(es, es.units[v0..v1]) } else { atom_units(es, es.units[v0..v1]) };
+            val = traced_atom(es, es.units[v0..v1]);
         } else {
-            val = if an == A_CLASS { traced_atom(es, es.hp_vb[..]) } else { atom_units(es, es.hp_vb[..]) };
+            val = traced_atom(es, es.hp_vb[..]);
         }
         es.hp_an.push(an);
         es.hp_av.push(val);
@@ -2320,7 +2314,7 @@ fn h_raw_end(es: const Es&) -> i64 {
 fn h_units_str(es: Es&, lo: i64, hi: i64) -> i64 {
     let start = es.units.len;
     for i in lo..hi { let c = es.units[i]; if c == 0 { es.units.push(0xFFFD); } else { es.units.push(c); } }
-    return str_from_tail(es, start);
+    return js_tail(es, start);
 }
 // Comments, doctypes, CDATA and bogus comments, at '<'. False when the source
 // ends inside one.

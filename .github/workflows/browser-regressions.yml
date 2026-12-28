@@ -1288,7 +1288,7 @@ jobs:
           KS_HOST= timeout 90s node test/kept-text.mjs
           KS_HOST=out/ks-serve timeout 90s node test/kept-text.mjs
       - &kept_nodes
-        name: Check that shadow trees, fragments and comments are kept while used and no longer on both hosts
+        name: Check that shadow trees, fragments, comments and parsed text are kept while used and no longer on both hosts
         env:
           KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
         run: |

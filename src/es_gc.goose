@@ -257,10 +257,24 @@ fn gc_share_ranges(es: Es&, reverse: bool) {
         }
     }
 }
+// The text of a name is gone, so no element has it.
+fn name_forget(es: Es&, k: i64) {
+    let first = es.names_used.get(k);
+    if !first { return; }
+    var h: i64 = first;
+    es.names_used.remove(k);
+    while h >= 0 {
+        let next: i64 = es.id_holders[h].next;
+        es.id_holders[h].next = es.free_holder as i32;
+        es.free_holder = h;
+        h = next;
+    }
+}
 // Unlink before the slot or its text range can be reused. Other names
 // with this hash may remain live, including an earlier colliding name.
 // Managed atoms are always allocated after gc_init and live in atom_buckets.
 fn gc_unlink_atom(es: Es&, id: i64) {
+    if es.names_used.count > 0 { name_forget(es, id); }
     if es.atom_buckets.len == 0 { return; }
     let h = es.strs[id].hash;
     let next = es.strs[id].chain;
@@ -422,8 +436,14 @@ fn gc_text(es: Es&) {
             for u in es.motion_values { gc_css_value(es, u.value); }
             for v in es.css_prev { gc_css_value(es, v); }
             for m in es.css_moves { gc_keep_text(es, m.was); gc_keep_text(es, m.now); }
-            // This memo uses string IDs. Rebuild it on demand after recycling.
+            for v in es.hp_av { gc_keep_text(es, v); }
+            for c in es.hp_changes { if c.node < 0 { gc_keep_text(es, c.prev); } }
+            // These memos use string IDs. Rebuild them on demand after recycling.
             es.css_img_seen.clear();
+            es.shared_styles.clear();
+            es.shared_at.clear();
+            es.shared_rules.clear(); es.shared_hints.clear();
+            es.sh_cache_gen += 1;
         }
         // The protocol string cache is weak. Drop entries before the
         // associated IDs can be reassigned to another value.
