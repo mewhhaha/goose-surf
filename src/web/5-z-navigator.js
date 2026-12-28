@@ -547,11 +547,13 @@ tag(TaskController, 'TaskController');
 // What waits, by rank: for each priority what goes on after a yield, then
 // what is new. A task leaves its place empty when it moves or is aborted.
 // The frames of a page wait in the same lines.
-const waitingTasks = treeState.tasks ??= Object.assign(PRIORITIES.flatMap(() => [{ list: [], at: 0 }, { list: [], at: 0 }]), { seq: 0 });
+// (Read from the page's state each time: the copy of a frame's scripts that
+// new frames start from can't hold objects of another window.)
+const waitingTasks = () => treeState.tasks ??= Object.assign(PRIORITIES.flatMap(() => [{ list: [], at: 0 }, { list: [], at: 0 }]), { seq: 0 });
 const BACKGROUND_RANK = 4;
 let soonArmed = false, lateArmed = false;
 const nextWaiting = rank => {
-  const q = waitingTasks[rank];
+  const q = waitingTasks()[rank];
   while (q.at < q.list.length && !q.list[q.at].task?.waits()) q.at++;
   if (q.at === q.list.length) { q.list = []; q.at = 0; return null; }
   if (q.at > 256 && q.at * 2 > q.list.length) { q.list = q.list.slice(q.at); q.at = 0; }
@@ -559,7 +561,7 @@ const nextWaiting = rank => {
 };
 // Background tasks wait like a timer, behind what the page has to do.
 const armTasks = () => {
-  for (let rank = 0; rank < waitingTasks.length; rank++) {
+  for (let rank = 0; rank < waitingTasks().length; rank++) {
     if (!nextWaiting(rank)) continue;
     if (rank < BACKGROUND_RANK) { if (!soonArmed) { soonArmed = true; queueTask(() => { soonArmed = false; runWaiting(); }); } }
     else if (!lateArmed) { lateArmed = true; setTimeout(() => { lateArmed = false; runWaiting(); }, 0); }
@@ -567,11 +569,11 @@ const armTasks = () => {
   }
 };
 const runWaiting = () => {
-  for (let rank = 0; rank < waitingTasks.length; rank++) {
+  for (let rank = 0; rank < waitingTasks().length; rank++) {
     const place = nextWaiting(rank);
     if (!place) continue;
     const task = place.task;
-    waitingTasks[rank].at++;
+    waitingTasks()[rank].at++;
     place.task = null;
     armTasks();
     task.run();
@@ -582,7 +584,7 @@ const runWaiting = () => {
 // it is, its fixed priority or the signal's, and the signal that aborts it.
 const rankOf = task => PRIORITIES.indexOf(task.state.from ? task.state.from.priority : task.state.priority) * 2 + (task.goesOn ? 0 : 1);
 const placeTask = task => {
-  const { list, at } = waitingTasks[rankOf(task)], place = { task, seq: task.seq };
+  const { list, at } = waitingTasks()[rankOf(task)], place = { task, seq: task.seq };
   let i = list.length;
   while (i > at && list[i - 1].seq > task.seq) i--;
   if (i === list.length) list.push(place); else list.splice(i, 0, place);
@@ -602,7 +604,7 @@ const startTask = (state, goesOn, delay, work, resolve, reject) => {
   signal?.[ALGOS].add(aborted);
   const queue = () => {
     if (!task.run) return;
-    task.seq = ++waitingTasks.seq;
+    task.seq = ++waitingTasks().seq;
     from?.moves.add(move);
     placeTask(task);
     armTasks();
