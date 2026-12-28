@@ -7389,7 +7389,8 @@ recursive fn style_tree_sig(es: Es&, n: i64, parent_sig: i64) {
             let f = es.nodes[c].first;
             if f >= 0 && (es.nodes[f].kind == NK_ELEMENT || es.nodes[f].next >= 0) {
                 var csig: i64 = 0;
-                if el_sh_active && csh < 0 && !is_details(es, c) {
+                // What a select offers inherits from its picker, not from it.
+                if el_sh_active && csh < 0 && !is_details(es, c) && es.nodes[c].name != A_SELECT {
                     if hit_csig > 0 { csig = hit_csig; }
                     else {
                         let base_sig = if parent_sig > 0 { parent_sig } else if es.nodes[n].kind == NK_DOCUMENT { 1 } else { 0 };

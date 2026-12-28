@@ -1856,6 +1856,18 @@ T.lateOutlines = async ({page}) => {
   }
 };
 
+// What an open select offers takes its style from the picker, not from the
+// select, whose own children would all be blocks.
+T.openedPickerText = async ({page}) => {
+  await page.setContent(`<!DOCTYPE html><style>select,::picker(select){appearance:base-select}</style>
+    <select><span>Hello</span><button>Hello <selectedcontent></selectedcontent></button><option>one</option><option>two</option></select>`);
+  await page.mouse.click(30, 20);
+  assert.deepEqual(await page.evaluate(() => {
+    const text = document.querySelector('span'), button = document.querySelector('button');
+    return [getComputedStyle(text).display, button.getBoundingClientRect().left >= text.getBoundingClientRect().right];
+  }), ['inline', true]);
+};
+
 // What gets the focus, or is asked for, comes into view.
 T.revealedPlaces = async ({page}) => {
   const box = (style, target) => `<!DOCTYPE html><style>#s{width:200px;height:200px;overflow:auto;scrollbar-width:none;position:relative}#s::after{content:"";display:block;height:2000px}#t{position:relative;height:40px;width:40px;${style}}</style><div id=s>${target}</div>`;
