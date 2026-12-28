@@ -313,6 +313,11 @@ fn heap_report(es: Es&, id: i64, details: bool, reset: bool) {
     if details {
         var count: i64 = 0;
         for node in es.nodes { if node.kind != 0 { count += 1; } }
+        // Count each canonical string once, excluding aliases and free slots.
+        var interned: i64 = 0;
+        for i in es.strs.len {
+            if es.strs[i].atom == i { interned += es.strs[i].len * 2; }
+        }
         var active: i64 = 0;
         for image in es.cssi { if image.how != 4 { active += 1; } }
         reply_open(es, id);
@@ -320,6 +325,8 @@ fn heap_report(es: Es&, id: i64, details: bool, reset: bool) {
         out(es, ",\"realmSlots\":"); out_int(es, es.realms.len);
         out(es, ",\"liveRealms\":"); out_int(es, es.realms.len - es.free_realms.len);
         out(es, ",\"collections\":"); out_int(es, es.collections);
+        out(es, ",\"internedTextBytes\":"); out_int(es, interned);
+        out(es, ",\"bytecodeBytes\":"); out_int(es, es.code.len * 2 + es.wide_code.len * 4);
         out(es, ",\"textBytes\":"); out_int(es, text);
         out(es, ",\"bufferBytes\":"); out_int(es, buffers);
         out(es, ",\"imageBytes\":"); out_int(es, es.ipix.len);
@@ -336,6 +343,8 @@ fn heap_report(es: Es&, id: i64, details: bool, reset: bool) {
         var wasm_bytes: i64 = 0;
         for m in es.w_mems { wasm_bytes += m.len; }
         out(es, ",\"wasmBytes\":"); out_int(es, wasm_bytes);
+        out(es, ",\"wasmInstanceSlots\":"); out_int(es, es.w_insts.len);
+        out(es, ",\"wasmMemorySlots\":"); out_int(es, es.w_mems.len);
         out(es, ",\"regexProgBytes\":"); out_int(es, es.re_progs.len * 4 + es.re_code.len * 8);
         out(es, ",\"glyphCacheBytes\":"); out_int(es, es.gcov.len);
         out(es, ",\"rasterCacheBytes\":"); out_int(es, es.raster_rgba.len + es.raster_tags.len + es.raster_patches.len);

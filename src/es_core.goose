@@ -519,7 +519,8 @@ struct Hs {
     patched: bool = false,        // a <template for> has old content that has to go
 }
 
-struct RealmRoot { realm: i64, key: i64, obj: i64, cdp: bool = false }
+struct RemoteHandle { id: i64, world: i64, group: i64, value: Val }
+struct RealmRoot { realm: i64, key: i64, obj: i64 }
 
 struct PngBand { at: i64, end: i64, sum: i64, crc: u32 = 0, b64_at: i32 = -1, b64_end: i32 = 0, b64_cap: i32 = 0 }
 struct BandTileRow { at: i32 = 0, nbits: i32 = -2, s1: i32 = 0, s2: i64 = 0 }
@@ -1421,7 +1422,6 @@ root struct Es {
     parsers: i64[>..] = [],   // stacks of the parsers of documents not shown
     compile_world: i64 = 0,
     world: i64 = 0,           // world of the CDP call under way
-    handle_worlds: i64[>..] = [],
     mod_out: i64[>..] = [],   // see compile_module_source
     mod_cache: ModCacheEntry[>..] = [],
     mod_cache_at: dictionary<i64, i64> = dictionary<i64, i64> {},
@@ -1658,12 +1658,12 @@ root struct Es {
     wire_ids: i64[>..] = [], // recent long command strings
     wire_text: u16[>..] = [], // transient input for the command parser
     inq: u8[>..] = [],          // input lines that arrived during a dialog
-    handles: Val[>..] = [],     // remote objects
-    handle_group: i64[>..] = [],
+    handles: RemoteHandle[>..] = [],
+    handle_slots: dictionary<i64, i64> = dictionary<i64, i64> {},
+    next_handle: i64 = 0,
     awaits: Await[>..] = [],
     collected_awaits: i64[>..] = [],
     cdp_scripts: dictionary<i64, i64> = dictionary<i64, i64> {}, // pending template -> execution context and world parity
-    fn_cache: dictionary<i64, i64> = dictionary<i64, i64> {},
     exc_seq: i64 = 0,
     dialog_text: i64 = -1,
     shadow_sheets: dictionary<i64, i64> = dictionary<i64, i64> {}, // the same, by shadow root
@@ -2250,6 +2250,7 @@ root struct Es {
     w_tabs: WTab[>..] = [],
     w_te: u64[>..] = [],
     w_mems: WMem[>..] = [],
+    w_free_mems: i64[>..] = [],
     w_shared_views: WSharedView[>..] = [],
     w_globs: WGlo[>..] = [],
     w_tags: i64[>..] = [],
@@ -2292,6 +2293,7 @@ struct WVS { kind: i32 = 0, reg: i32 = 0, slot: i32 = 0, pc: i32 = -1, val: u64 
 struct WFastCall { pc: i64 = -1, code: i32 = -1, ps: i16 = 0, ls: i16 = 0 }
 struct WTry { from: i64 = 0, to: i64 = 0, at: i64 = 0, n: i64 = 0 }
 struct WMod {
+    free_instance: i64 = -1,
     types: i64 = 0, ntypes: i64 = 0, imps: i64 = 0, nimps: i64 = 0, funcs: i64 = 0, nfuncs: i64 = 0, ifuncs: i64 = 0,
     tabs: i64 = 0, ntabs: i64 = 0, itabs: i64 = 0, mems: i64 = 0, nmems: i64 = 0, imems: i64 = 0, globs: i64 = 0, nglobs: i64 = 0, iglobs: i64 = 0,
     tags: i64 = 0, ntags: i64 = 0, itags: i64 = 0, exps: i64 = 0, nexps: i64 = 0, start: i64 = -1, elems: i64 = 0, nelems: i64 = 0,

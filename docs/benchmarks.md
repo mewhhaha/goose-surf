@@ -271,11 +271,11 @@ revisions and the reference container digest. The [12-run follow-up](edited-rows
 compares layout reuse across the `scene`, `script` and `resize` workloads.
 
 The `lifetime` workload records process tree PSS in KiB in one tab
-after every 100,000 padded values, then after every 20 navigations.
+after every 100,000 padded values, then at regular navigation intervals.
 It runs once per browser and checks each result along the way.
 Set `NAVIGATIONS=500` for the extended run. The default is 100.
-The benchmark samples navigation memory at five evenly spaced points
-when the count is divisible by five, and always includes the final page.
+The benchmark samples navigation memory at twenty evenly spaced points
+when the count is divisible by twenty, and always includes the final page.
 
 For upstream Kitesurf, supply the running local endpoint and the host PID
 of its `workerd` process. With `CHROMIUM`, `KITESURF_WS` and `KITESURF_PID`
@@ -637,6 +637,86 @@ and `cssImageLifetime` also exercise saved references and decoded pixels.
 The other samples in the [long session measurements](long-session.json)
 use `NAVIGATIONS=500` for `lifetime`, `BATCHES=50` for `frames` and the
 default 80 navigations for `http`. Run each workload in a fresh browser.
+
+## Long sessions
+
+Use Linux with the [Playwright dependencies](../ROADMAP.md#animation-checks)
+installed. Build with `bash build.sh --browser`. Run the following in Bash
+from the repository root with `CHROMIUM` set to the headless shell.
+Each command starts a fresh browser. Keep the fixture server and
+Playwright client outside the measured process tree.
+
+```bash
+set -eo pipefail
+measure() {
+  STAGE=pixels     BATCHES=1300 node tools/bench-browser.mjs "$1" resources
+  STAGE=background BATCHES=1300 node tools/bench-browser.mjs "$1" resources
+  STAGE=instance   BATCHES=1300 node tools/bench-browser.mjs "$1" resources
+  STAGE=code       BATCHES=1000 node tools/bench-browser.mjs "$1" churn
+  NAVIGATIONS=1000 node tools/bench-browser.mjs "$1" lifetime
+  NAVIGATIONS=1000 node tools/bench-browser.mjs "$1" http
+  KS_PAGE_CPU_SECONDS=2400 KS_PAGE_WALL_SECONDS=5400 \
+    VARIED_FRAMES=1 FRAME_HEAP_EVERY=100 BATCHES=8000 node tools/bench-browser.mjs "$1" frames
+  HEAP_EVERY=50 BATCHES=3000 node tools/bench-browser.mjs "$1" live
+  BATCHES=100 node tools/bench-browser.mjs "$1" session
+}
+unset KS_HOST HEAP_STATS FRAME_HEAP_MODE
+KS_HOST=out/ks-serve HEAP_MODE=normal measure goose >out/native.jsonl
+HEAP_MODE=normal measure goose >out/node.jsonl
+HEAP_MODE=off measure chromium >out/chromium.jsonl
+node tools/long-session.mjs <out/native.jsonl
+KS_HOST=out/ks-serve node test/native-limits.mjs
+```
+
+[The summary](../tools/long-session.mjs) accepts any of these JSONL
+files. For each stage or tab it reports the first sample at or after
+20% (warm), halfway, the last sample, the sampled maximum and the
+change from halfway to the end per 1,000 operations. A batch counts as
+four background replacements, six Wasm instances or 40 functions.
+Frames count individual removals or replacements. The `session` unit
+is one command creating and removing 96 frames, one retained DOM
+handle and one worker round trip. All peaks are checkpoint samples.
+They can miss spikes inside a command. Compare endpoints as well as
+slopes because collection and cache eviction are intermittent.
+
+`pss` is whole-tree proportional set size in KiB. It includes `host`
+and, on Goose, the engine factory, page engines and worker engines.
+The worker test identifies the page PID before starting a worker.
+Chromium can run workers in the renderer, so only its host and tree
+are reported. The page’s [logical counts and byte totals](../CDP.md)
+overlap PSS. They exclude workers and the host. Normal mode reads
+these counters without requesting collection. Off mode skips the
+additional protocol calls.
+
+The three-tab sequence reads each detached span after another command,
+disposes its handle, checks the worker’s reply and verifies that the
+worker process exits on termination. It closes each tab with its last
+worker running. After 250 ms both Goose engines must be gone and tree
+PSS must have fallen. The host and factory may retain warm caches.
+Playwright’s `textContent()` also requests a numeric backend node ID.
+Those nodes survive handle disposal until document teardown.
+
+The 48,000-frame run can exceed the default 600 CPU seconds per page.
+Only that command raises the CPU and elapsed time limits. Memory
+limits still apply. The limit and recovery test uses its own budgets.
+
+For a longer check of the Wasm bookkeeping, use
+`KS_HOST=out/ks-serve HEAP_MODE=normal STAGE=instance BATCHES=26000 node tools/bench-browser.mjs goose resources`.
+This retains the first instance across 155,999 subsequent instances.
+Compare `wasmInstanceSlots` and `wasmMemorySlots` with `wasmBytes`.
+The first two measure records that can outlast their byte buffers.
+Likewise, use `STAGE=pixels BATCHES=3900` for 15,600 distinct image
+replacements and `NAVIGATIONS=4600` with `http` for a run past the
+response cache limit.
+
+Keep forced collection in a **separate browser**. For example, the
+following checks for nine live documents after each sampled collection.
+A normal sample can include retired documents awaiting collection.
+
+```bash
+KS_HOST=out/ks-serve HEAP_MODE=forced HEAP_EVERY=50 BATCHES=3000 \
+  node tools/bench-browser.mjs goose live >out/forced-live.jsonl
+```
 
 ## Removing same-origin frames
 

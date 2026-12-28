@@ -1531,7 +1531,12 @@ fn css_decl(es: Es&, said: i64, lo0: i64, hi0: i64, imp: bool) {
                 !background_axis_ok(es, name, mark, n) { es.vt.resize(mark); return; }
             // what layout knows nothing of is kept for getComputedStyle
             if code <= 0 || code == SH_BACKGROUND || code == SH_FONT || code == SH_DECO || code == SH_BORDER || code == SH_ANIMATION || code == SH_ALL || code == SH_LIST || code == SH_MASK || code == SH_BIMAGE || code == SH_LINE_CLAMP || code == SH_TEXT_WRAP || code == SH_WRAP || code == SH_COLLAPSE {
-                es.decls.push(CssDecl { prop: -4, name: name as i32, v: CVal { k: CV_STR, s: css_text(es, lo, hi) as i32 }, imp: imp });
+                // Raw shorthand text is retained by the declaration and by
+                // computed style. Both owners are traced, including old styles.
+                let at = es.units.len;
+                for i in lo..hi { es.units.push(es.units[i]); }
+                let raw = js_tail(es, at);
+                es.decls.push(CssDecl { prop: -4, name: name as i32, v: CVal { k: CV_STR, s: raw as i32 }, imp: imp });
             }
         }
     }
@@ -13411,9 +13416,14 @@ fn css_longhand_text(es: Es&, st: i64, p: i64, value: CVal) -> i64 {
     }
     if v.k == CV_KW && !(v.s == W_CURRENTCOLOR) { return v.s; }
     let u0 = es.units.len;
-    if v.k == CV_COLOR { css_units_color(es, cv_rgba(v)); }
-    else if v.k == CV_KW { css_units_color(es, if p == X_COLOR { 0 } else { s_color_own(es, st) }); }
-    else if v.k == CV_NUM {
+    // Computed colors are fresh CSSOM results. Transition snapshots
+    // that outlive the read are traced through css_moves.
+    if v.k == CV_COLOR || v.k == CV_KW {
+        if v.k == CV_COLOR { css_units_color(es, cv_rgba(v)); }
+        else { css_units_color(es, if p == X_COLOR { 0 } else { s_color_own(es, st) }); }
+        return js_tail(es, u0);
+    }
+    if v.k == CV_NUM {
         if p == X_LINE_HEIGHT { units_num(es, v.a * s_fs(es, st) / z); units_ascii(es, "px"); }
         else if p == X_MAX_LINES && v.b == 1.0 { units_num(es, v.a); units_ascii(es, " auto"); }
         else if css_whole(p) { num_to_units(es.units, v.a, es.buf); }
