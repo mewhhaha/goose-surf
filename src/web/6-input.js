@@ -2480,8 +2480,9 @@ const press = (t, f, p, n) => {
   if (!richHost(e) && $.closest(e, 'a[href]')) return;
   K.lastSelControl = null;
   const host = f && richHost(f);
-  if (!host && /^(img|canvas|video|audio|iframe|object|embed|svg)$/.test($.name(e))) { if (selRange0()) selected(theSelection, null); return; }
-  const at = textAt(e, p.x, p.y, host), more = (p.modifiers & 8) && !$.closest(e, 'a[href]');
+  const within = isDrawing(e);
+  if (!host && !within && /^(img|canvas|video|audio|iframe|object|embed|svg)$/.test($.name(e))) { if (selRange0()) selected(theSelection, null); return; }
+  const at = textAt(e, p.x, p.y, within ? e : host), more = (p.modifiers & 8) && !$.closest(e, 'a[href]');
   if (!at) {
     if (host) { const r = new Range(); r.selectNodeContents(host); r.collapse(false); selected(theSelection, r); }
     else if (selRange0()) selected(theSelection, null);

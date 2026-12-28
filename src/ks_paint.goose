@@ -15,6 +15,7 @@ import ks_gaps;
 import ks_math;
 import ks_stroke;
 import ks_transition;
+import ks_drawable;
 import binary;
 
 // A rectangle with corners: across radii (tl...), down ones where they differ
@@ -5432,6 +5433,7 @@ recursive fn paint_range(es: Es&, lo: i64, hi: i64) {
         let d = es.dl[i];
         let next_i = if d.k == 3 || d.k == 4 || d.k == DL_CAPTURED { d.f as i64 } else { i + 1 };
         if d.k == DL_CAPTURED { i = if es.vt_whole { i + 1 } else { next_i }; continue; }
+        if d.k == DL_APART { i = d.f; continue; }
         if sc >= 0 {
             let rng = es.band_ranges[i];
             if rng == 0xFFFFFFFF { i = next_i; continue; }
@@ -5545,7 +5547,8 @@ fn some_bounds(es: Es&, lo: i64, hi: i64, ti: i64, b: i64) -> f64, f64, f64, f64
         if i < past { continue; }
         while sp_n > 0 && i >= sp_end[sp_n - 1] { sp_n -= 1; }
         let d = es.dl[i];
-        if d.k == DL_CAPTURED { if !es.vt_whole { past = d.f as i64; } continue; }
+        if d.k == DL_CAPTURED && !es.vt_whole || d.k == DL_APART { past = d.f as i64; continue; }
+        if d.k == DL_CAPTURED { continue; }
         if d.k == 3 { continue; }
         // What can't be seen at all doesn't make the picture larger.
         if d.k == 4 && b < 0 && s_num(es, es.boxes[d.box].st, X_OPACITY, 1.0) <= 0.0 { past = d.f as i64; continue; }

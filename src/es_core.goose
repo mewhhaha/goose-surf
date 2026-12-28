@@ -1146,7 +1146,7 @@ struct FillMask { key: f64[31], at: i64, tag_at: i64 = -1 }
 // What the controls of an audio or video element show.
 struct MediaLook { time: f64 = 0.0, length: f64 = -1.0, flags: i64 = 0 }
 struct ImageSize { w: f64, h: f64, ratio: f64 = 0.0, flags: i64 = -1, failed: bool = false }
-struct CssImg { used: bool = true, filter: bool = false, affects_layout: bool = false, source: i32 = -1, next: i64 = -1, url: i64, doc: i64, how: i64 = 0, img: i64 = -1, node: i64 = -1, w: f64 = 0.0, h: f64 = 0.0 }
+struct CssImg { used: bool = true, filter: bool = false, affects_layout: bool = false, source: i32 = -1, next: i64 = -1, url: i64, doc: i64, how: i64 = 0, img: i64 = -1, node: i64 = -1, w: f64 = 0.0, h: f64 = 0.0, foreign: bool = false }
 struct Anchored { owner: i64, axis: i64, by: f64 }
 // A box, for layout shifts: see ks_shown.goose. (x, y) is where it starts by
 // layout alone, (px, py) where that is seen.
@@ -1180,6 +1180,13 @@ const NS_MARKER: i32 = -13;
 const NS_COLUMN: i32 = -14;
 // Items up to f belong to an element that a transition captured.
 const DL_CAPTURED: u8 = 7;
+// Items up to f are in a canvas, and show only where the page draws them.
+const DL_APART: u8 = 9;
+// The content of a canvas with content=drawable: the box that holds it, that
+// of the canvas, the size to lay it out in, its transform and its items.
+struct Drawn { canvas: i32, box: i32, owner: i32, w: f64, h: f64, tf: i32 = -1, clip: i32 = 0, item: i32 = -1 }
+struct DrawnTurn { node: i32, turn: f64 }
+struct DrawnSet { m: f64[9] = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0] }
 struct ZEnt { z: f64, box: i64, order: i32, sc: bool }
 struct Img {
     orientation: i64 = 1, raw: i64 = -1,
@@ -2027,6 +2034,18 @@ root struct Es {
     top_memos: dictionary<i64, TopMemo> = dictionary<i64, TopMemo> {}, // by box * 2, and one more for whether they meet
     vts: VtTree[>..] = [], vt_shots: VtShot[>..] = [], vt_now: i64 = -1, vt_wanted: bool = false, vt_ghost: bool = false, vt_types: dictionary<i64, i64> = dictionary<i64, i64> {}, vt_sized: dictionary<i64, VtSize> = dictionary<i64, VtSize> {},
     vt_whole: bool = false, vt_tight: bool = false,
+    // Elements drawn in canvases: whether there may be any, the canvases, which
+    // one an element is of, its own transform (with the number of that in
+    // es.tforms), where the page put it, and in what order they were drawn.
+    // cvd_kid has what is directly in such a canvas, each of which has a
+    // layout of its own.
+    cvd_on: bool = false, cvd: Drawn[>..] = [], cvd_of: dictionary<i64, i64> = dictionary<i64, i64> {},
+    cvd_own: dictionary<i64, i64> = dictionary<i64, i64> {}, cvd_kid: dictionary<i64, bool> = dictionary<i64, bool> {}, cvd_geo: f64[>..] = [],
+    cvd_set: dictionary<i64, DrawnSet> = dictionary<i64, DrawnSet> {}, cvd_cut: dictionary<i64, Clip> = dictionary<i64, Clip> {}, cvd_drawn: DrawnTurn[>..] = [],
+    // elements with pictures of other sites, which no canvas gets
+    foreign: i64[>..] = [], foreign_at: dictionary<i64, i64> = dictionary<i64, i64> {},
+    cvd_shown: i64[>..] = [], cvd_writes: i64 = 0, a_drawable: i64 = -1,
+    apart: bool = false, apart_in: i64 = -1, // painting such an element, which shows nothing private
     vt_shot_at: dictionary<i64, i64> = dictionary<i64, i64> {}, vt_caps: dictionary<i64, i64> = dictionary<i64, i64> {},
     cmask: u8[>..] = [],      // what the rounded clips let through (tight bbox cm_x0..cm_x1 x cm_y0..cm_y1)
     clip_base: i64 = -1, p_exact: bool = false, cm_on: bool = false, cm_for: i64 = -1, clip_now: i64 = 0,
@@ -5048,5 +5067,19 @@ fn parsed_form_insert(es: Es&, control: i64, owner: i64) {
     else {
         es.parser_form.insert(control, es.parser_form_pairs.len);
         es.parser_form_pairs.push(ParserForm { control: control, owner: owner });
+    }
+}
+// Does element n show a picture of another site?
+fn foreign_set(es: Es&, n: i64, on: bool) {
+    if !on && es.foreign.len == 0 { return; }
+    let at = es.foreign_at.get(n);
+    if at {
+        if on { return; }
+        let i: i64 = at;
+        es.foreign[i] = -1;
+        es.foreign_at.remove(n);
+    } else if on {
+        es.foreign_at.insert(n, es.foreign.len);
+        es.foreign.push(n);
     }
 }

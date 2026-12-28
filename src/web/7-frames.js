@@ -69,6 +69,7 @@ K.homeOf = d => {
 };
 // The same for a document anywhere in this process's pages.
 K.keeperOf = d => { let k = K; while (k.frameParent?.homeOf) k = k.frameParent; return k.homeOf(d); };
+K.childFrames = () => [...frames.values()].map(f => f[INNER]).filter(Boolean);
 K.checkChildMedia = () => { for (const f of frames.values()) f[INNER]?.checkMedia?.(); };
 K.top = () => (K.remoteParent ? embedder.top() : K.frameParent ? K.frameParent.top() : K.inFrame ? windowFor('top', '') : G);
 // Child windows below a remote frame, in browsing context creation order.
@@ -448,7 +449,7 @@ const objectImage = (n, url) => {
       }
       if (!r.image || r.error || r.status >= 400) { objectFallback(n, true); return; }
       $.natural(n, r.image[1], r.image[2]);
-      $.showImage(n, r.image[0]);
+      $.showImage(n, r.image[0], undefined, r.opaque);
       fireSimple(n, 'load');
     } finally { K.settle(); }
   }, undefined, n, $.name(n));
@@ -1003,7 +1004,7 @@ K.enterWorker = o => {
   // Workers share the window prelude. Remove window-only interfaces
   // before worker code can observe the global, keeping CSS Typed OM values.
   for (const k of [
-    'document', 'window', 'parent', 'top', 'frames', 'alert', 'confirm', 'prompt', 'open', 'localStorage',
+    'CanvasPaintEvent', 'ElementGeometryUpdateEvent', 'document', 'window', 'parent', 'top', 'frames', 'alert', 'confirm', 'prompt', 'open', 'localStorage',
     'sessionStorage', 'history', 'Window', 'Image', 'Option', 'Audio', 'opener', 'frameElement',
     'getComputedStyle', 'matchMedia', 'scrollTo', 'scrollBy', 'visualViewport', 'screen', 'webkitURL',
     'WebKitMutationObserver', 'webkitRequestAnimationFrame', 'webkitCancelAnimationFrame',

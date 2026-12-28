@@ -28,11 +28,11 @@ K.settled = () => {
   if (scrollDirty) flushHistoryScroll();
   K.fixFocusSoon();
   if (K.syncGL) K.syncGL();
-  if ((!K.lastMouse && !K.anchoring && !permissionControls.size && !sizeWatchers.size && !sightWatchers.size && !(K.hasSightFrames && K.hasSightFrames()) && !$.skips() && !$.partInfo() && !$.hasScrollSnap() && !K.watchingPaints) || !G.document) return calm() && 1;
+  if ((!K.lastMouse && !K.anchoring && !permissionControls.size && !sizeWatchers.size && !sightWatchers.size && !(K.hasSightFrames && K.hasSightFrames()) && !$.skips() && !$.partInfo() && !$.hasScrollSnap() && !K.watchingPaints && $.drawsContent() === false) || !G.document) return calm() && 1;
   // Observations can cross frames, but parsing a detached tree cannot
   // change any target's geometry.
   const version = $.renderVersion(2);
-  if (version !== frameSeen) { frameSeen = version; K.frameSoon(); }
+  if (version !== frameSeen || K.drawnChanged()) { frameSeen = version; K.frameSoon(); }
   return calm() && 2;
 };
 const callFunction = (f, name) => { if (typeof f !== 'function') throw new TypeError(`Failed to construct '${name}': parameter 1 is not of type 'Function'.`); return f; };
@@ -857,6 +857,7 @@ const sightOf = (w, target, ancCache, docCache, targetDoc, targetDi, root, rootI
 // Is it all to be seen, with nothing over it and as it was drawn?
 const plainShift = t => t === 'none' || /^matrix\(([\d.e-]+), 0, 0, \1, /.test(t) && parseFloat(t.slice(7)) > 0 || /^matrix3d\(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, /.test(t);
 const shownWhole = target => {
+  if ($.drawsContent() !== false && inDrawing(target)) return false;
   if (!effectsClean(target)) return false;
   if (occluderRectsFor(target, false).length) return false;
   // Walk up same-origin frameElement chain for parent effects & occluders
@@ -979,6 +980,7 @@ K.frame = () => {
   K.syncFrameSights?.();
   if (permissionControls.size) K.checkPermissionControls();
   if (K.watchingPaints && (inFrame || !K.rafOn)) K.tellPaints();
+  if (inFrame || !K.rafOn) K.tellDrawn();
   if (K.framesToTime && (inFrame || !K.rafOn)) K.tellInputs();
   K.tellSnaps?.();
   K.updateParts();

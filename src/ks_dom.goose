@@ -59,7 +59,7 @@ fn dom_init(es: Es&) {
     A_DIV = atom(es, "div"); A_SPAN = atom(es, "span"); A_FORM = atom(es, "form"); A_LABEL = atom(es, "label");
     A_FIELDSET = atom(es, "fieldset"); A_LEGEND = atom(es, "legend"); A_OPTGROUP = atom(es, "optgroup"); A_SELECTEDCONTENT = atom(es, "selectedcontent"); A_DETAILS = atom(es, "details");
     A_SUMMARY = atom(es, "summary"); A_TABINDEX = atom(es, "tabindex"); A_EDITABLE = atom(es, "contenteditable"); A_OPEN = atom(es, "open"); A_READONLY = atom(es, "readonly"); A_REQUIRED = atom(es, "required");
-    es.a_list = atom(es, "list"); A_PLACEHOLDER = atom(es, "placeholder"); A_SLOT = atom(es, "slot"); A_IFRAME = atom(es, "iframe"); A_CANVAS = atom(es, "canvas");
+    es.a_list = atom(es, "list"); es.a_drawable = atom(es, "drawable"); A_PLACEHOLDER = atom(es, "placeholder"); A_SLOT = atom(es, "slot"); A_IFRAME = atom(es, "iframe"); A_CANVAS = atom(es, "canvas");
     A_META = atom(es, "meta"); A_BASE = atom(es, "base"); A_FRAME = atom(es, "frame");
     A_WIDTH = atom(es, "width"); A_HEIGHT = atom(es, "height"); A_LINK = atom(es, "link"); A_REL = atom(es, "rel");
     A_MEDIA = atom(es, "media"); A_VIDEO = atom(es, "video"); A_AUDIO = atom(es, "audio"); A_UL = atom(es, "ul"); A_OL = atom(es, "ol");
@@ -1035,6 +1035,7 @@ fn node_under(es: const Es&, n: i64, top: i64) -> bool {
     return false;
 }
 fn attr_new(es: Es&, attr: DAttr) -> i64 {
+    if attr.name == es.a_drawable { es.cvd_on = true; }
     attr_note_bloom(es, attr.name);
     attr_note_bloom(es, attr.local);
     if es.free_attr >= 0 {

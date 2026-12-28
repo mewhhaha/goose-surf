@@ -315,7 +315,14 @@ fn svg_locked(es: Es&, c: i64, from: i64) -> bool {
     let by = if c >= 0 { locked_by(es, c, false) } else { -1 };
     return by >= 0 && locked_by(es, from, false) != by;
 }
-fn svg_named(es: Es&, n: i64, lo0: i64, hi0: i64) -> i64 {
+// A picture of an element in a canvas uses nothing from outside of the canvas,
+// but for the contents of a <use>, which are its own.
+fn shown_inside(es: Es&, n: i64, top: i64) -> bool {
+    var c = n;
+    while c >= 0 { if c == top { return true; } c = flat_up(es, c); }
+    return false;
+}
+fn svg_named(es: Es&, n: i64, lo0: i64, hi0: i64, anywhere: bool = false) -> i64 {
     var lo = lo0;
     var hi = hi0;
     while lo < hi && (is_css_space(es.units[lo] as i64) || es.units[lo] as i64 == '"' || es.units[lo] as i64 == '\'') { lo += 1; }
@@ -328,7 +335,7 @@ fn svg_named(es: Es&, n: i64, lo0: i64, hi0: i64) -> i64 {
     while c >= 0 {
         if es.nodes[c].kind == NK_ELEMENT {
             let v = attr_get(es, c, aid);
-            if v >= 0 && str_eq(es, v, id) { return c; }
+            if v >= 0 && str_eq(es, v, id) { return if es.apart && !anywhere && !shown_inside(es, c, es.apart_in) { -1 } else { c }; }
         }
         c = node_next(es, c, root);
     }
@@ -359,7 +366,7 @@ fn svg_href_named(es: Es&, n: i64) -> i64 {
     if a < 0 { a = attr_get(es, n, atom(es, "xlink:href")); }
     if a < 0 { return -1; }
     let s = es.strs[a];
-    return svg_named(es, n, s.start, s.start + s.len);
+    return svg_named(es, n, s.start, s.start + s.len, svg_is(es, n, "use"));
 }
 // What a <use> shows, unless it is in that itself.
 fn svg_used(es: Es&, n: i64) -> i64 {
@@ -1791,7 +1798,8 @@ recursive fn svg_mask_layer(es: Es&, n: i64, st: i64, box: Rect, w: i64, h: i64,
             css_tokens(es, lo, hi);
             var picture = false;
             var missing = false;
-            if es.vt.len > mark { let t = es.vt[mark]; missing = t.t == VT_FUNC && str_eq_ascii(es, t.s, "url") && !url_is_local(es, t); picture = pic_of(es, t, false, -1, sv(es, st, X_MASK_IMAGE).source).k != 0; }
+            var outside = false; // of the canvas that n is in, whose page isn't told
+            if es.vt.len > mark { let t = es.vt[mark]; missing = t.t == VT_FUNC && str_eq_ascii(es, t.s, "url") && !url_is_local(es, t); outside = es.apart && t.t == VT_FUNC && !missing && svg_named(es, n, t.lo, t.hi, true) >= 0; picture = pic_of(es, t, false, -1, sv(es, st, X_MASK_IMAGE).source).k != 0; }
             es.vt.resize(mark);
             if picture {
                 var area = box;
@@ -1802,7 +1810,7 @@ recursive fn svg_mask_layer(es: Es&, n: i64, st: i64, box: Rect, w: i64, h: i64,
                 es.pm = matrix;
                 svg_picture_mask(es, st, k, area, w, h, base, op);
                 any = true;
-            } else if missing && count > 1 {
+            } else if missing && count > 1 || outside {
                 // A picture that isn't there is one with nothing in it.
                 for i in w * h { es.cv_cov[base + i] = mask_combine(0.0, es.cv_cov[base + i], op); }
                 any = true;

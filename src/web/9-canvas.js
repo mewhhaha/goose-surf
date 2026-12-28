@@ -1,7 +1,7 @@
 // -------------------------------------------------------------- canvas
 // The drawing itself is the engine's ($.draw, $.strokePath, ...). Paths are
 // lists of numbers (see ks_canvas.goose), matrices [a, b, c, d, e, f].
-const CV = $.symbol('canvas'), PEN = $.symbol('path'), PAINT = $.symbol('paint'), PIXELS = $.symbol('pixels'), BITMAP = $.symbol('bitmap'), OFFSCREEN = $.symbol('offscreen');
+const CV = $.symbol('canvas'), PEN = $.symbol('path'), PAINT = $.symbol('paint'), PIXELS = $.symbol('pixels'), BITMAP = $.symbol('bitmap'), OFFSCREEN = $.symbol('offscreen'), PICTURE = $.symbol('picture');
 const ops = ['source-over', 'source-in', 'source-out', 'source-atop', 'destination-over', 'destination-in', 'destination-out', 'destination-atop', 'lighter', 'copy', 'xor', 'multiply', 'screen', 'overlay', 'darken', 'lighten', 'color-dodge', 'color-burn', 'hard-light', 'soft-light', 'difference', 'exclusion', 'hue', 'saturation', 'color', 'luminosity', 'clear'];
 const times = (m, n) => [m[0] * n[0] + m[2] * n[1], m[1] * n[0] + m[3] * n[1], m[0] * n[2] + m[2] * n[3], m[1] * n[2] + m[3] * n[3], m[0] * n[4] + m[2] * n[5] + m[4], m[1] * n[4] + m[3] * n[5] + m[5]];
 const undo = m => { const d = m[0] * m[3] - m[1] * m[2]; if (!d || !Number.isFinite(d)) return null; return [m[3] / d, -m[1] / d, -m[2] / d, m[0] / d, (m[2] * m[5] - m[3] * m[4]) / d, (m[1] * m[4] - m[0] * m[5]) / d]; };
@@ -725,6 +725,7 @@ const sendCanvas = (offscreen, c) => {
       const state = undock(here);
       state.pump = pumpPort;
       state.inner = record => {
+        if (record.root[0] === 'moved') { K.canvasMoved(c, record.root[1]); return; }
         const [w, h, pixels] = record.root;
         const id = c.id = w && h ? $.bitmap(w, h, c.id >= 0 ? c.id : undefined, c.pixels = {}) : -1;
         c.w = w; c.h = h;
@@ -737,7 +738,7 @@ const sendCanvas = (offscreen, c) => {
       port = undock(there);
     } else port.inner = null;
     port.on = false;
-    out.push(port, ...inheritedText(c));
+    out.push(port, ...inheritedText(c), c.elements?.mark ?? elementsOf(c).mark);
   }
   hide(offscreen, CV, { id: -1, w: 0, h: 0, clean: true, context: null, el: null, detached: true });
   return out;
@@ -752,6 +753,7 @@ const landCanvas = e => {
   if (e[3]) {
     const c = o[CV], port = c.sink = e[3];
     c.inherits = [e[4], e[5]];
+    elementsOf(c).mark = e[6];
     port.pump = pumpPort;
     port.inner = () => { c.waiting = false; if (c.drawn) { c.drawn = false; drawnOn(c); } };
     port.obj ??= o;

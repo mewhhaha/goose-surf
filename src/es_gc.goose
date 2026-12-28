@@ -2117,13 +2117,14 @@ fn gc_dom(es: Es&) {
             es.free_attr = a;
             a = next;
         }
-        es.node_img.remove(i); if es.hp_fmt_tags.count > 0 { es.hp_fmt_tags.remove(i); } es.node_svg.remove(i); es.node_svg_frag.remove(i); if es.svg_looks.count > 0 { es.svg_looks.remove(i); } es.svg_pan.remove(i); if es.sheet_base.contains(i) { clear_sheet_sources(es, i); }
+        es.node_img.remove(i); if es.hp_fmt_tags.count > 0 { es.hp_fmt_tags.remove(i); } es.node_svg.remove(i); es.node_svg_frag.remove(i); foreign_set(es, i, false); if es.svg_looks.count > 0 { es.svg_looks.remove(i); } es.svg_pan.remove(i); if es.sheet_base.contains(i) { clear_sheet_sources(es, i); }
         es.img_size.remove(i); es.media_looks.remove(i); es.tops_shown.remove(i);
         if es.vt_shot_at.count > 0 {
             let shot = dict_or(es.vt_shot_at, i, -1);
             if shot >= 0 { vt_forget(es, shot); }
         }
         if es.vt_caps.count > 0 { es.vt_caps.remove(i); }
+        if es.cvd_on { es.cvd_kid.remove(i); es.cvd_set.remove(i); es.cvd_cut.remove(i); es.cvd_of.remove(i); es.cvd_own.remove(i); }
         if es.vt_types.count > 0 { es.vt_types.remove(i); }
         if es.vt_sized.count > 0 { es.vt_sized.remove(i); }
         if es.cq_tried.count > 0 { es.cq_tried.remove(i); }

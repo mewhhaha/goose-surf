@@ -300,7 +300,7 @@ fn font_from(es: Es&, t: i64) -> i64 {
 }
 // Whether what a native answers depends on the document shown.
 fn about_document(id: i64) -> bool {
-    return (id >= 1684 && id <= 1695 || id == 1674 || id == 1675 || id == 1677 || id == 1678 || id >= 1656 && id <= 1668) || (id >= 1450 && id <= 1461) || (id >= 1475 && id <= 1479) || (id >= 1423 && id <= 1425) || id == 1435 || id == 1436 || (id >= 1444 && id <= 1448) || id == 1485 || id == 1495 || id == 1525 || id == 1526 || id == 1527 || id == 1529 || id == 1515 || id == 1565 || id == 1567 || id == 1572 || id == 1575 || id == 1603 || id == 1609 || id == 1618 || id == 1619 || id == 1620 || id == 1622 || id == 1656 || id == 1702;
+    return (id >= 1684 && id <= 1695 || id == 1674 || id == 1675 || id == 1677 || id == 1678 || id >= 1656 && id <= 1668 || (id >= 1716 && id <= 1719 || id >= 1721 && id <= 1723)) || (id >= 1450 && id <= 1461) || (id >= 1475 && id <= 1479) || (id >= 1423 && id <= 1425) || id == 1435 || id == 1436 || (id >= 1444 && id <= 1448) || id == 1485 || id == 1495 || id == 1525 || id == 1526 || id == 1527 || id == 1529 || id == 1515 || id == 1565 || id == 1567 || id == 1572 || id == 1575 || id == 1603 || id == 1609 || id == 1618 || id == 1619 || id == 1620 || id == 1622 || id == 1656 || id == 1702;
 }
 var html_proto_gen: i64 = 0;
 var html_proto_count: i64 = -1;
@@ -521,6 +521,8 @@ fn native_bytes_install(es: Es&, o: i64) {
     web_fn(es, o, "encodeImage", 1537);
     web_fn(es, o, "copyBitmap", 1538);
     web_fn(es, o, "filterBitmap", 1714); web_fn(es, o, "drawingBitmap", 1715);
+    web_fn(es, o, "drawnList", 1716); web_fn(es, o, "drawnBox", 1717); web_fn(es, o, "drawnPaint", 1718); web_fn(es, o, "drawnPlace", 1719);
+    web_fn(es, o, "drawsContent", 1720); web_fn(es, o, "pagePaint", 1721); web_fn(es, o, "pageLive", 1722); web_fn(es, o, "freshHighlights", 1723);
     web_fn(es, o, "triangles", 1589);
     web_fn(es, o, "graphics", 1610);
     web_fn(es, o, "colorName", 1523);
@@ -1669,7 +1671,7 @@ fn native_text_inputs(es: Es&, id: i64, ab: i64, argc: i64) {
         1477 => { return; }, // gc_text traces each active animation overlay
         1585, 1603, 1710 => { return; }, // asciiLower, hasName, cssSeek only read the input
         1462, 1463, 1474, 1531, 1594, 1595, 1597, 1598 => { return; }, // UTF-8 conversion, image decode, draw
-        1711, 1714, 1715 => { return; }, // where a function was written, filters on a bitmap, a drawing on one
+        1711, 1714, 1715, 1716, 1717, 1718, 1719, 1720, 1721, 1722, 1723 => { return; }, // where a function was written, filters on a bitmap, a drawing on one
         _ => {},
     }
     // The node accessors take an opaque node wrapper first.
@@ -1748,7 +1750,7 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         // the document of the node asked about, if it is in one
         let k = node_of(es, if id == 1495 { arg(es, ab, argc, 1) } else { a0 });
         let r = if k >= 0 { node_realm(es, k) } else { realm_now(es) };
-        if (id >= 1450 && id <= 1458) || id == 1461 || id == 1526 || id == 1529 || id == 1609 || id == 1618 || id == 1619 || id == 1674 || id == 1677 || id == 1678 || id == 1684 || id == 1688 || id >= 1656 && id <= 1668 { sync_frame_layout(es, r); }
+        if (id >= 1450 && id <= 1458) || id == 1461 || id == 1526 || id == 1529 || id == 1609 || id == 1618 || id == 1619 || id == 1674 || id == 1677 || id == 1678 || id == 1684 || id == 1688 || id >= 1656 && id <= 1668 || (id >= 1716 && id <= 1719 || id >= 1721 && id <= 1723) { sync_frame_layout(es, r); }
         show_realm(es, r);
     }
     if id == 1620 {
@@ -2486,7 +2488,7 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         }
         return pending_images(es, es.doc), true;
     }
-    if id == 1516 { // imageGot(number, image or -1, root of an svg, width, height)
+    if id == 1516 { // imageGot(number, image or -1, root of an svg, width, height, of another site?)
         let i = a0.n as! i64;
         let m = arg(es, ab, argc, 1);
         let n = node_of(es, arg(es, ab, argc, 2));
@@ -2498,6 +2500,7 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
             es.dl_ver = -1;
         }
         es.cssi[i].how = 3;
+        es.cssi[i].foreign = truthy(es, arg(es, ab, argc, 5));
         if m.k == VK_NUM && m.n >= 0.0 {
             let img = m.n as! i64;
             es.cssi[i].how = 2;
@@ -2753,10 +2756,11 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         if es.img_moves { el_push(es, l, v_bool(true)); }
         return v_obj(l), true;
     }
-    if id == 1475 { // showImage(element, image, frag?)
+    if id == 1475 { // showImage(element, image, frag?, of another site?)
         es.raster_ver = -1;
         let n = node_of(es, a0);
         let g = node_of(es, a1);
+        if n >= 0 { foreign_set(es, n, argc >= 4 && truthy(es, arg(es, ab, argc, 3))); }
         if n >= 0 && g >= 0 {
             es.node_img.remove(n); es.node_svg.insert(n, g);
             if argc >= 3 && a2.k == VK_STR && es.strs[a2.r].len > 0 { es.node_svg_frag.insert(n, a2.r); }
@@ -3076,6 +3080,12 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         return v_undef(), true;
     }
     if id == 1699 { return native_run_picture(es, a0, a1, a2.k == VK_BOOL && a2.r != 0, arg(es, ab, argc, 3).n as! i64, arg(es, ab, argc, 4)), true; }
+    if id == 1720 { // drawsContent(without bitmaps, more): false, or a number that changes with what canvases could draw of the page
+        if !es.cvd_on { return v_bool(false), true; }
+        if a1.k == VK_NUM { es.cvd_writes += a1.n as! i64; } // of these, so many are its own pictures
+        return v_num((max(es.render_tree, es.render_all) + es.scroll_seq + (if truthy(es, a0) { 0 } else { es.paint_serial - es.cvd_writes })) as f64), true;
+    }
+    if (id >= 1716 && id <= 1719 || id >= 1721 && id <= 1723) { return drawable_native(es, id, a0, a1, ab, argc), true; }
     if id == 1698 { return native_hit_list(es, a0.n, a1.n), true; }
     if id == 1697 { // setStates(element, names between spaces)
         let n = node_of(es, a0);

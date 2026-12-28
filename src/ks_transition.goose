@@ -52,7 +52,7 @@ fn vt_matrix(es: Es&, b: i64, stop: i64) -> TForm {
     return m;
 }
 // Paint items lo..hi, over the page's own background or nothing, into es.lay.
-fn vt_paint(es: Es&, lo: i64, hi: i64, paper: bool, x0: f64, y0: f64, k: f64, w: i64, h: i64) {
+fn vt_paint(es: Es&, lo: i64, hi: i64, paper: bool, x0: f64, y0: f64, k: f64, w: i64, h: i64, over: i64 = -1) {
     let strip = es.strip_cur;
     es.strip_cur = -1;
     let clean = es.fb_clean_bg;
@@ -67,6 +67,13 @@ fn vt_paint(es: Es&, lo: i64, hi: i64, paper: bool, x0: f64, y0: f64, k: f64, w:
     }
     let view = layer_open(es, 0, 0, w, h);
     es.p_x = x0; es.p_y = y0; es.p_s = k;
+    if over >= 0 {
+        let at = es.imgs[over].at;
+        for i in w * h {
+            for c in 3 { es.fb[es.fb_at + i * 3 + c] = es.ipix[at + i * 4 + c]; }
+            es.la[es.la_at + i] = es.ipix[at + i * 4 + 3];
+        }
+    }
     // What is behind a frame shows through it.
     if paper && !es.realms[es.shown].framed { fill_rect(es, 0.0, 0.0, w as f64, h as f64, (es.under << 24) | (es.under << 16) | (es.under << 8) | 255, 1.0); }
     if paper && es.canvas_box >= 0 {
@@ -251,6 +258,7 @@ fn vt_named(es: Es&, scope: i64, out: i64) {
     let tree = node_root(es, scope);
     for i in es.dl.len {
         let d = es.dl[i];
+        if d.k == DL_APART { break; }
         if d.k == 3 || d.k == 4 || d.k == DL_CAPTURED { continue; }
         let b = if d.k == 2 { es.frags[d.f].box as i64 } else { d.box as i64 };
         let q = es.boxes[b];
