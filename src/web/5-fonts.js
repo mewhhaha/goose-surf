@@ -548,11 +548,22 @@ const absoluteURLs = (text, base) => {
   const deferred = [];
   if (hasCustomUrl) {
     const pending = [[0, text.length]];
+    // Only what an address is in matters. A name that starts with a dash
+    // or an escape can be a custom property, which may go on after a block.
+    const skip = i => {
+      let lo = 0, hi = offsets.length;
+      while (lo < hi) { const mid = (lo + hi) >> 1; if (offsets[mid] < i) lo = mid + 1; else hi = mid; }
+      if (lo === offsets.length) return text.length;
+      if (text[i] === '-' || text[i] === '\\') return i;
+      let end = DECLS.seek(text, i, text.length, ';{');
+      if (text[end] === '{') end = DECLS.blockEnd(text, end);
+      return end < offsets[lo] ? end + 1 : i;
+    };
     while (pending.length) {
       const [start, end] = pending.pop();
       scanBodyOffsets(text, start, end, (i, colon, last) => {
         if (text.startsWith('--', i)) deferred.push([colon, last]);
-      }, (i, head, body, last) => { if (body >= 0) pending.push([body, last]); });
+      }, (i, head, body, last) => { if (body >= 0) pending.push([body, last]); }, skip);
     }
     deferred.sort((a,b) => a[0] - b[0]);
   }

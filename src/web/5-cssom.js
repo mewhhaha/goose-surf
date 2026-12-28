@@ -1562,12 +1562,15 @@ const trimSpan = (text, a, b) => {
   return [a, b];
 };
 // Scan a declaration/nested-rule body with exact character offsets.
-const scanBodyOffsets = (text, start, end, onDecl, onRule) => {
+// `skip` can pass over what the caller has no use for: it is asked at the
+// start of each declaration and rule where to go on.
+const scanBodyOffsets = (text, start, end, onDecl, onRule, skip) => {
   let i = start;
   while (i < end) {
     i = skipWsComments(text, i, end);
     if (i >= end) break;
     if (text[i] === ';') { i++; continue; }
+    if (skip) { const to = skip(i); if (to > i) { i = to; continue; } }
     const s = i, at = text[i] === '@';
     let d = 0, colon = -1, sep = -1;
     for (; i < end; i++) {

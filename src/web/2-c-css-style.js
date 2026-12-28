@@ -126,6 +126,8 @@ const blockEnd = (text, i) => seek(text, i, text.length, '');
 // braces are missing after a `}` or a `;`, which matters if more follows.
 const whole = (text, followed) => {
   if (!followed && /(?:^|[};])\s*$/.test(text.slice(-200))) return text;
+  const closing = $.cssSeek(text, 0, '\0', true);
+  if (typeof closing === 'string') return text + closing;
   const open = [];
   seek(text, 0, text.length, '\0', open);
   return text + open.reverse().join('');
