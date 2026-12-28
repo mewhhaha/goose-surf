@@ -170,6 +170,13 @@ jobs:
           timeout 25s node test/target-start.mjs --node
           KS_HOST=out/ks-serve timeout 25s node test/target-start.mjs
 
+      - &input_labels
+        name: Check the labels of form controls on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/input-labels.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/input-labels.mjs
       - &launchers
         name: Launch the native host from Playwright, Vitest and Puppeteer
         run: |
@@ -2172,6 +2179,7 @@ jobs:
       - *scene_stream
       - *attribute_places
       - *startup
+      - *input_labels
       - *launchers
       - *lato
       - *counters

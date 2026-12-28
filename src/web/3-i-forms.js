@@ -39,12 +39,31 @@ const labelControl = l => {
 };
 const labelable = c => $.ns(c) === 0 && (LABELABLE.includes($.name(c)) ? $.name(c) !== 'input' || c.type !== 'hidden' : !!(watchCustom() && formAssociated(c)));
 const formAssociated = c => !!(c[UP] || c[CE_UPGRADING])?.formAssociated;
+// The labels below a root by their for attribute, each list in tree order.
+// Controls are not kept, since upgrades and reference targets can change what a
+// label's control is without a new version.
+const labelsFor = (root, id) => {
+  const kept = cached(root, 'labels for', () => ({ seen: -1 }));
+  if (kept.seen !== $.version()) {
+    kept.seen = $.version(); kept.ids = new Map();
+    const labels = $.query(root, 'label', true);
+    if ($.kind(root) === 1 && $.name(root) === 'label') labels.unshift(root);
+    for (const l of labels) {
+      const f = $.ns(l) === 0 ? $.attr(l, 'for') : null;
+      if (f === null) continue;
+      const same = kept.ids.get(f);
+      if (same) same.push(l); else kept.ids.set(f, [l]);
+    }
+  }
+  return kept.ids.get(id) || [];
+};
 const labelsOf = n => (labelable(n) ? cached(n, 'labels', () => liveList(NodeList.prototype, () => {
   if (!labelable(n)) return [];
-  const root = $.root(n);
-  const labels = $.query(root, 'label', true);
-  if ($.kind(root) === 1 && $.ns(root) === 0 && $.name(root) === 'label') labels.unshift(root);
-  const out = labels.filter(l => $.ns(l) === 0 && labelControl(l) === n);
+  // A label names its control by id, or holds it.
+  const id = $.attr(n, 'id', true), named = id ? labelsFor($.root(n), id) : [], around = [];
+  for (let l = $.closest(n, 'label'); l; l = $.parent(l) && $.closest($.parent(l), 'label')) if ($.ns(l) === 0 && $.attr(l, 'for') === null) around.push(l);
+  const out = [...named, ...around].filter(l => labelControl(l) === n);
+  if (around.length) out.sort($.order);
   if (K.shadows) {
     let cur = n;
     while (cur) {
