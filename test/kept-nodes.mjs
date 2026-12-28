@@ -1,5 +1,5 @@
-// Shadow roots, document fragments, comments and the text of parsed HTML
-// are collected once nothing can reach them, and never before.
+// Shadow roots, document fragments, comments, the text of parsed HTML and
+// compiled patterns are collected once nothing can reach them, and never before.
 // Random changes to a page are checked against a model that has only a number
 // for each text, so that the model itself keeps no text alive. KS_HOST names a
 // native host, without it the Node host runs, and with KS_REAL Chromium does.
@@ -228,6 +228,7 @@ const inPage = () => {
     fragments: from => { for (let i = from; i < from + 200; i++) { const f = document.createDocumentFragment(); f.append('x', document.createComment('y')); } },
     comments: from => { const e = el('div'); for (let i = from; i < from + 200; i++) e.innerHTML = `<!--${i}--><b></b><template><i></i></template>`; e.remove(); },
     texts: from => { const e = el('div'); for (let i = from; i < from + 200; i++) e.innerHTML = `<p title="${long(i)}">${long(i + 1e6)}</p>`; e.remove(); },
+    patterns: from => { for (let i = from; i < from + 2000; i++) new RegExp('(a|b)+[c-f]*' + i).test('abc'); },
   };
 };
 
@@ -263,8 +264,8 @@ try {
     const targetId = (await cdp.send('Target.getTargetInfo')).targetInfo.targetId;
     // The text of a node goes one collection after it.
     const used = async () => { await collect(); await collect(); return cdp.send('Kitesurf.getMemoryStats', {targetId}); };
-    // Everything kept would be 200 or more nodes or 240,000 characters each time.
-    for (const [what, kind, limit] of [['roots', 'domNodes', 100], ['fragments', 'domNodes', 100], ['comments', 'domNodes', 100], ['texts', 'textBytes', 5e5]]) {
+    // Everything kept would be 200 or more nodes, 240,000 characters or 2,000 patterns each time.
+    for (const [what, kind, limit] of [['roots', 'domNodes', 100], ['fragments', 'domNodes', 100], ['comments', 'domNodes', 100], ['texts', 'textBytes', 5e5], ['patterns', 'regexProgBytes', 1.5e6]]) {
       await page.evaluate(w => grow[w](0), what);
       const before = (await used())[kind];
       for (let i = 1; i < 6; i++) { await page.evaluate(([w, i]) => grow[w](i * 2000), [what, i]); await collect(); }

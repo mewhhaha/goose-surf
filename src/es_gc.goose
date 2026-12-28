@@ -2540,6 +2540,24 @@ fn pace_check(es: Es&, pace: CallPace&) {
     pace.objs = objs_len(es);
     pace.els = els_len(es);
 }
+const RE_ROOM: i64 = 65536;
+// A page can make a new pattern for every search. Drop all compiled patterns
+// when there are many. Those still in use are compiled again when they next
+// run (re_prog), and at the next collection their size sets the new limit.
+fn gc_regexps(es: Es&) {
+    // The snapshot of the prelude is made with its patterns compiled.
+    if es.gc_base_objs == 0 { return; }
+    let size = es.re_code.len;
+    if es.re_next == 0 { es.re_next = max(RE_ROOM, size * 2); }
+    if size < es.re_next { return; }
+    es.re_next = 0;
+    es.re_code.clear();
+    es.re_progs.clear();
+    es.re_prog_cache.clear();
+    for i in es.objs.len { if es.objs[i].cls == OC_REGEXP { es.objs[i].c = -1; } }
+    // New frames get copies of these.
+    for i in es.seed_objs.len { if es.seed_objs[i].cls == OC_REGEXP { es.seed_objs[i].c = -1; } }
+}
 fn gc_reclaim(es: Es&) -> bool {
     if es.fp != 0 || es.depth != 0 || es.sp != 0 || es.in_jobs || es.w_fp != 0 || es.w_sp != 0 { return false; }
     jit_flush_spares(es);
@@ -2564,6 +2582,7 @@ fn gc_reclaim(es: Es&) -> bool {
     gc_scopes(es);
     gc_sweep(es);
     gc_dom(es);
+    gc_regexps(es);
     jit_on_gc();
     return true;
 }
