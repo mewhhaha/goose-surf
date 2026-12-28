@@ -16,12 +16,23 @@ const propName = k => {
   names.set(k, n);
   return n;
 };
+// Most declarations have no quotes, comments, braces or nested brackets, and
+// one expression finds their name, value and priority.
+const SIMPLE = /\s*(--[-\w]*|-?[a-zA-Z_][-\w]*)\s*:([^\\"'(){}[\];!/]*(?:\([^\\"'(){}[\];!/]*\)[^\\"'(){}[\];!/]*)*)(!\s*important\s*)?(?:;|$)/iy;
 // Splits `name: value; …` into [name, value, important]. Blocks in braces (nested
 // rules) are passed to `nested`, in order.
 const split = (text, each, nested) => {
   const n = text.length;
   let i = 0;
   while (i < n) {
+    SIMPLE.lastIndex = i;
+    const m = SIMPLE.exec(text);
+    if (m) {
+      const name = m[1], custom = name.startsWith('--'), v = stripOuterDecl(m[2]);
+      i = SIMPLE.lastIndex;
+      each(custom ? name : lc(name), custom && v === '' ? ' ' : v, m[3] !== undefined);
+      continue;
+    }
     const s = i;
     let depth = 0, colon = -1, plain = true;
     for (; i < n; i++) {
@@ -251,8 +262,15 @@ const declare = (map, name, text, imp, append, source) => {
     for (const [k,e] of important) map.set(k,e);
     return true;
   }
-  if (!append && !custom && plain(p, text)) {
+  if (!custom && (!append || text.length <= 7) && plain(p, text)) {
     invalidateLines(map);
+    if (append) {
+      const o = entry(map, p);
+      if (o && o.imp && !imp) return true;
+      map.delete(p);
+      map.set(p, { v: text, imp, from: null, seq: ++fromSeq });
+      return true;
+    }
     prepareMappedWrite(map, p);
     // Keep the parsed value for layout even when the CSSOM rounds it.
     if ((text.length > 7 && text.includes('.')) || text.includes('e')) {
