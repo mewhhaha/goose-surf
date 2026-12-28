@@ -3730,6 +3730,15 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
     // Everything below takes a node first.
     let n = node_of(es, a0);
     if n < 0 { throw_type(es, "Illegal invocation"); return v_undef(), false; }
+    if id == 1432 {
+        // A value replaces these. An array is the texts of a style sheet's rules.
+        sheet_parts_drop(es, n);
+        if a1.k == VK_OBJ && es.objs[a1.r].cls == OC_ARRAY {
+            es.sheet_parts.push(SheetParts { owner: n, texts: a1.r });
+            if es.sheet_base.contains(n) { clear_sheet_sources(es, n); }
+            return v_undef(), true;
+        }
+    }
     match id {
         1402 => { return v_int(es.nodes[n].kind), true; },
         1403 => { return v_str(es.nodes[n].name), true; },
@@ -3855,14 +3864,6 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
             return v_str_or_null(nd_value(es, n)), true;
         },
         1432 => {
-            // An array is the texts of a style sheet's rules.
-            if a1.k == VK_OBJ && es.objs[a1.r].cls == OC_ARRAY {
-                sheet_parts_drop(es, n);
-                es.sheet_parts.push(SheetParts { owner: n, texts: a1.r });
-                if es.sheet_base.contains(n) { clear_sheet_sources(es, n); }
-                return v_undef(), true;
-            }
-            sheet_parts_drop(es, n);
             if is_nullish(a1) { nd_set_value(es, n, -1); } else { let vs = web_str(es, a1); nd_set_value(es, n, vs); }
             if es.has_field_sizing && es.nodes[n].kind == NK_ELEMENT && touch_node(es, n) {
                 // A control may be as big as its value.
