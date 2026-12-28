@@ -8,7 +8,7 @@ import { fixtureStores } from './storage-state.mjs';
 import { CacheStore } from './cache-store.mjs';
 import { IndexedDatabases } from './indexeddb.mjs';
 import { CookieJar, site } from './cookies.mjs';
-import { HttpCache } from './network.mjs';
+import { HttpCache, Logins } from './network.mjs';
 import { Page, USER_AGENT } from './page.mjs';
 import { isBlank, newId } from './common.mjs';
 
@@ -78,21 +78,23 @@ class Context {
   cacheStorage = new CacheStore();
   storageSite(page, url = page.main.site) { return new URL(url).protocol + site(url); }
   httpCache = new HttpCache();
+  logins = new Logins();
   localStorage = new Map(); // origin -> items
   // Keep the bytes in the creating document or worker. Only reads from a
   // different engine need a trip through the host.
   #urls;
-  blobURL(engine,origin,{url,revoke,csp}) {
-    if (!origin || origin === 'null' || !url.startsWith('blob:'+origin+'/')) return;
+  // `key` tells opaque origins apart, which all read "null".
+  blobURL(engine,origin,{url,revoke,csp},key) {
+    if (!origin || origin === 'null' && !key || !url.startsWith('blob:'+origin+'/')) return;
     if (revoke) {
-      const owner = this.#urls?.get(url);
+      const owner = this.#urls?.get(url)?.engine;
       if (!owner) return;
       this.#urls.delete(url);
       owner.blobURLs.delete(url);
       this.#blobPolicies.delete(url);
       if (engine !== owner) owner.fetched(-1,{revokeBlob:url});
     } else {
-      (this.#urls ??= new Map()).set(url,engine);
+      (this.#urls ??= new Map()).set(url,{engine,key:origin === 'null' ? key : undefined});
       (engine.blobURLs ??= new Set()).add(url);
       if (csp) this.#blobPolicies.set(url,csp);
     }
@@ -105,10 +107,10 @@ class Context {
   // A document from such an address has the policies of the page that made it.
   #blobPolicies = new Map();
   blobPolicies(url) { url = url.split('#')[0]; return this.#urls?.has(url) ? this.#blobPolicies.get(url) ?? [] : null; }
-  async readBlob(origin,request) {
+  async readBlob(origin,request,key) {
     const url = request.url.split('#')[0];
-    const owner = this.#urls?.get(url);
-    if (owner && url.startsWith('blob:'+origin+'/')) {
+    const made = this.#urls?.get(url), owner = made?.engine;
+    if (owner && url.startsWith('blob:'+origin+'/') && (origin !== 'null' || made.key === key)) {
       owner.blobReads = (owner.blobReads || 0) + 1;
       const ranges = (request.headers || []).filter(([k])=>k.toLowerCase()==='range').map(([,v])=>v);
       const range = ranges.length ? ranges.join(', ') : undefined;
@@ -839,8 +841,8 @@ export class Browser {
         if (types.includes('all') || types.includes('service_workers')) context.services?.clear(origin);
         if (types.includes('all') || types.includes('cache_storage')) context.cacheStorage.clear(origin);
         if (types.includes('all')) {
-          if (origin === '*') context.httpCache.clear();
-          else context.httpCache.clearOrigin(origin);
+          if (origin === '*') { context.httpCache.clear(); context.logins.clear(); }
+          else { context.httpCache.clearOrigin(origin); context.logins.clearOrigin(origin); }
         }
         return {};
       }

@@ -690,7 +690,7 @@ const parseMultipart = (t, boundary) => {
   for (;;) {
     if (!t.startsWith(mark, i)) bad();
     i += mark.length;
-    if (t.startsWith('--', i)) return out;
+    if (t.startsWith('--', i)) { if (i + 2 < t.length && !/^[\t ]*\r\n/.test(t.slice(i + 2, i + 80))) bad(); return out; }
     while (t[i] === ' ' || t[i] === '\t') i++;
     if (!t.startsWith('\r\n', i)) bad();
     i += 2;
@@ -807,6 +807,10 @@ const REFERRER_POLICIES = ['', 'no-referrer', 'no-referrer-when-downgrade', 'sam
 const referrerPolicy = v => v && REFERRER_POLICIES.includes(lc(v)) ? lc(v) : undefined;
 const fetchMethod = m => { m = byteString(m); if (!TOKEN.test(m)) throw new TypeError(`'${m}' is not a valid HTTP method.`); if (/^(connect|trace|track)$/i.test(m)) throw new TypeError(`'${m}' HTTP method is unsupported.`); return /^(delete|get|head|options|post|put)$/i.test(m) ? m.toUpperCase() : m; };
 const pageOrigin = () => (G.location ? K.originHere() : 'null');
+// Is this address likely to have swallowed markup after an unclosed quote?
+const dangles = s => /[\t\n\r]/.test(s = s.replace(/^[\0- ]+|[\0- ]+$/g, '')) && s.includes('<');
+// The bytes that requests meant to outlive the page have on their way.
+let keptBytes = 0;
 class Request {
   constructor(input, init = {}) {
     const what = "Failed to construct 'Request'";
@@ -819,7 +823,7 @@ class Request {
       const url = usvOrThrow(input).toWellFormed(), u = parseURL(url, parseURL(K.baseURL()));
       if (!u) throw new TypeError(`${what}: Failed to parse URL from ${url}`);
       if (u.username || u.password) throw new TypeError(`${what}: Request cannot be constructed from a URL that includes credentials: ${url}`);
-      r = { url: hrefOf(u), method: 'GET', destination: '', referrer: 'about:client', referrerPolicy: '', mode: 'cors', credentials: 'same-origin', cache: 'default', redirect: 'follow', integrity: '', keepalive: false, body: null };
+      r = { url: hrefOf(u), method: 'GET', destination: '', referrer: 'about:client', referrerPolicy: '', mode: 'cors', credentials: 'same-origin', cache: 'default', redirect: 'follow', integrity: '', keepalive: false, body: null, dangling: /^https?:/.test(u.scheme + ':') && dangles(url) };
     }
     // A request owns its reference even if the URL is later revoked.
     if (!from && r.url.startsWith('blob:')) r.blob = blobs.get(r.url.split('#')[0]);
@@ -1017,7 +1021,9 @@ const hostFetch = (o, cb, by = o.kind) => { const id = ++fetchSeq, trace = $.asy
 // Asks the host something, for a promise.
 K.hostAsk = (what, o) => new Promise((res, rej) => { const id = ++fetchSeq; inflight.set(id, r => res(r.answer)); $.post('ask', JSON.stringify({ id, what, ...o })); });
 const cancelLoad = id => { if (id && inflight.delete(id) | follows.delete(id)) $.post('cancel', JSON.stringify({ id })); };
-K.fetched = (id, r) => { if (r.documentStream) return K.documentChunk(r); if (r.revokeBlob) { blobs.delete(r.revokeBlob); ownedURLs?.delete(r.revokeBlob); } if (r.storage) K.storageNow(r.storage); if (r.cookies) K.cookiesNow(r.cookies); if (r.offline !== undefined) { const next = !!r.offline; if (next !== !!K.offline) { K.offline = next; fire(G, new Event(next ? 'offline' : 'online')); } } if (r.window) K.windowEvent(r.window); if (r.frameLoaded) K.frameLoaded(r.frameLoaded, r.stopped, r.failed); if (r.frameTimed) K.frameTimed(...r.frameTimed); if (r.frameRemote) K.frameRemote(r.frameRemote); if (r.frameIntrinsic) K.frameIntrinsic(r.frameIntrinsic, r.size); if (r.service) K.serviceEvent(r.service); if (r.worker) K.workerEvent(r.worker); if (r.port) K.portEvent(r.port); if (r.broadcast) K.broadcast(r.broadcast); if (r.message !== undefined) K.workerMessage(r.message); if (r.run) K.workerRun(r.run); const cb = inflight.get(id); if (cb) { if (r.more === undefined) { inflight.delete(id); follows.delete(id); } cb(r); } };
+K.fetched = (id, r) => { if (r.documentStream) return K.documentChunk(r); if (r.navigationTimes) K.navigationTimes(r.navigationTimes, r.stream); if (r.revokeBlob) { blobs.delete(r.revokeBlob); ownedURLs?.delete(r.revokeBlob); } if (r.storage) K.storageNow(r.storage); if (r.cookies) K.cookiesNow(r.cookies); if (r.offline !== undefined) { const next = !!r.offline; if (next !== !!K.offline) { K.offline = next; fire(G, new Event(next ? 'offline' : 'online')); } } if (r.window) K.windowEvent(r.window); if (r.frameLoaded) K.frameLoaded(r.frameLoaded, r.stopped, r.failed); if (r.frameTimed) K.frameTimed(...r.frameTimed); if (r.frameRemote) K.frameRemote(r.frameRemote); if (r.frameIntrinsic) K.frameIntrinsic(r.frameIntrinsic, r.size); if (r.service) K.serviceEvent(r.service); if (r.worker) K.workerEvent(r.worker); if (r.port) K.portEvent(r.port); if (r.broadcast) K.broadcast(r.broadcast); if (r.message !== undefined) K.workerMessage(r.message); if (r.run) K.workerRun(r.run); const cb = inflight.get(id); if (cb) { if (r.more === undefined) { inflight.delete(id); follows.delete(id); } cb(r); } };
+// The host knows nothing yet of what the first empty document of a frame asked for.
+K.stopRequests = () => { for (const id of [...inflight.keys()]) K.fetched(id, { error: 'net::ERR_ABORTED', stopped: true }); };
 // A data: URL as a response, or null.
 const dataURL = (u, raster = false) => {
   const m = /^data:([^,]*),([^#]*)/.exec(u);
@@ -1091,7 +1097,8 @@ Object.defineProperty(G, 'fetch', { value: function fetch(input, init = undefine
     if (sig[AB].aborted) { if (r.body && r.body.stream) quietly(cancelReadable(r.body.stream, sig[AB].reason)); rej(sig[AB].reason); return; }
     let id = 0, ctl = null, resBody = null, isOpaque = false, over = false;
     const reqReadRef = { reader: null };
-    const stop = () => { over = true; sig[ALGOS].delete(abort); };
+    let kept = 0;
+    const stop = () => { over = true; keptBytes -= kept; kept = 0; sig[ALGOS].delete(abort); };
     const abort = () => {
       if (over) return;
       stop();
@@ -1115,7 +1122,11 @@ Object.defineProperty(G, 'fetch', { value: function fetch(input, init = undefine
       if (over) return;
       const u = parseURL(r.url), same = originOf(u) === pageOrigin() || u.scheme === 'data' || u.scheme === 'blob';
       if (u.scheme !== 'http' && u.scheme !== 'https' && u.scheme !== 'data' && u.scheme !== 'blob') { queueTask(bad); return; }
-      if (r.mode === 'same-origin' && !same) { queueTask(bad); return; }
+      if (r.dangling || (r.mode === 'same-origin' && !same)) { queueTask(bad); return; }
+      if (r.keepalive && body) {
+        if (keptBytes + body.length > 65536) { queueTask(bad); return; }
+        keptBytes += kept = body.length;
+      }
       const list = r.headers[HL].list.map(e => [e[2] || e[0], e[1]]);
       id = loadURL({ kind: 'fetch', initiator, stream: true, url: r.url, blob: r.blob, method: r.method, headers: list, body, redirect: r.redirect, credentials: r.credentials, mode: r.mode, referrer: r.referrer, policy: r.referrerPolicy, cache: r.cache, integrity: r.integrity, keepalive: r.keepalive, bodySourceNull }, x => {
         if (over) return;
@@ -1221,9 +1232,14 @@ const xhrFailed = (x, type, error) => {
   xhrProgress(x, 'loadend', 0, 0);
 };
 const xhrMime = s => s.override || mimeOf({ list: s.headers }) || { essence: 'text/xml', params: new Map() };
+// The encoding asked for, else the response's own.
+const xhrCharset = (s, m) => {
+  const p = m.params.has('charset') ? m.params : s.override && mimeOf({ list: s.headers })?.params;
+  return p && p.has('charset') ? encodingNamed(p.get('charset')) : null;
+};
 const xhrText = s => {
   const m = xhrMime(s);
-  let name = m.params.has('charset') ? encodingNamed(m.params.get('charset')) : null;
+  let name = xhrCharset(s, m);
   const mark = markOf(s.body);
   if (mark) return decodeAll(s.body.slice(mark[1]), mark[0]);
   if (!name && s.type === '' && /^(text|application)\/xml$|\+xml$/.test(m.essence)) { const d = /^<\?xml\s[^>]*?encoding\s*=\s*["']([^"']+)/.exec(s.body); if (d) name = encodingNamed(d[1]); }
@@ -1235,7 +1251,7 @@ const xhrDocument = s => {
   const m = xhrMime(s), xml = /^(text|application)\/xml$|\+xml$/.test(m.essence);
   if (s.failed || !G.document || (!xml && m.essence !== 'text/html') || (s.type === '' && m.essence === 'text/html') ||
       s.method === 'HEAD' || [204, 205, 304].includes(s.status) || (xml && s.body === '')) return null;
-  let name = m.params.has('charset') ? encodingNamed(m.params.get('charset')) : null;
+  let name = xhrCharset(s, m);
   const mark = markOf(s.body);
   let body = s.body;
   if (mark) { name = mark[0]; body = body.slice(mark[1]); }
@@ -1263,10 +1279,14 @@ class XMLHttpRequest extends XMLHttpRequestEventTarget {
     if (!TOKEN.test(m)) fail('SyntaxError', `${what}: '${m}' is not a valid HTTP method.`);
     if (/^(connect|trace|track)$/i.test(m)) fail('SecurityError', `${what}: '${m}' HTTP method is unsupported.`);
     if (/^(delete|get|head|options|post|put)$/i.test(m)) m = m.toUpperCase();
-    const u = parseURL(usvOrThrow(url).toWellFormed(), parseURL(K.baseURL()), outEncoding());
+    let u = parseURL(usvOrThrow(url).toWellFormed(), parseURL(K.baseURL()), outEncoding());
     if (!u) fail('SyntaxError', `${what}: Invalid URL`);
     async = !!async;
-    if (u.host !== null) { if (username !== undefined && username !== null) u.username = pct(usvOrThrow(username).toWellFormed(), USERSET); if (password !== undefined && password !== null) u.password = pct(usvOrThrow(password).toWellFormed(), USERSET); }
+    if (u.host !== null && (username ?? password ?? null) !== null) {
+      // Parsed addresses are shared.
+      u = { ...u, _href: undefined, _ro: false };
+      if (username !== undefined && username !== null) u.username = pct(usvOrThrow(username).toWellFormed(), USERSET); if (password !== undefined && password !== null) u.password = pct(usvOrThrow(password).toWellFormed(), USERSET);
+    }
     if (!async && G.document && (s.timeout !== 0 || s.type !== '')) fail('InvalidAccessError', `${what}: Synchronous requests from a document must not set a timeout or response type.`);
     cancelLoad(s.id);
     clearTimeout(s.timer);
@@ -1303,8 +1323,10 @@ class XMLHttpRequest extends XMLHttpRequestEventTarget {
       const doc = $.isNode(body) && $.kind(body) === 9;
       if (doc) { const html = !isXML(body); bytes = utf8((html ? $.html(body, true) : xmlOf(body)).toWellFormed()); type = html ? 'text/html;charset=UTF-8' : 'application/xml;charset=UTF-8'; }
       else { const [b, t] = extractBody(body); bytes = b.bytes === null ? utf8(String(body)) : b.bytes; type = t; }
+      // Making the text ran the page's own code.
+      if (s.state !== 1 || s.sending) fail('InvalidStateError', "Failed to execute 'send' on 'XMLHttpRequest': The object's state must be OPENED.");
       const has = s.author.find(h => lc(h[0]) === 'content-type');
-      if (has) { if (doc || (!bytesOf(body) && bytesOf(body) !== '')) { const m = parseMime(has[1]); if (m && m.params.has('charset') && lc(m.params.get('charset')) !== 'utf-8') { m.params.set('charset', 'UTF-8'); has[1] = mimeText(m); } } }
+      if (has) { if (doc || !(bytesOf(body) !== null || body instanceof FormData)) { const m = parseMime(has[1]); if (m && m.params.has('charset') && lc(m.params.get('charset')) !== 'utf-8') { m.params.set('charset', 'UTF-8'); has[1] = mimeText(m); } } }
       else if (type !== null) s.author.push(['Content-Type', type]);
     }
     const up = s.upload;
@@ -1319,7 +1341,7 @@ class XMLHttpRequest extends XMLHttpRequestEventTarget {
     if (s.sync) {
       let r;
       if (policies.length && !mayLoad('connect', s.target)) r = { error: 'net::ERR_BLOCKED_BY_CSP' };
-      else if (/^(data|blob):/.test(s.target)) r = (/^data:/.test(s.target) ? dataURL(s.target) : blobResponse(s.target, s.method, undefined, s.blob)) || { error: 'bad' };
+      else if (/^(data|blob):/.test(s.target)) r = (/^data:/.test(s.target) ? dataURL(s.target) : blobResponse(s.target, s.method, s.author.find(h => lc(h[0]) === 'range')?.[1], s.blob)) || { error: 'bad' };
       else {
         const from = K.now();
         r = K.ask('load', { ...ask, timeout: s.timeout, policed: policies.length > 0 });
@@ -1330,7 +1352,7 @@ class XMLHttpRequest extends XMLHttpRequestEventTarget {
       if (r.cookies) K.cookiesNow(r.cookies);
       if (r.error) { s.sending = false; s.state = 4; noResponse(s); if (r.error === 'timeout') xhrFailed(x, 'timeout', ['TimeoutError', `Failed to execute 'send' on 'XMLHttpRequest': Failed to load '${s.target}'.`]); xhrFailed(x, 'error', ['NetworkError', `Failed to execute 'send' on 'XMLHttpRequest': Failed to load '${s.target}'.`]); }
       head(r);
-      s.body = r.body;
+      s.body = s.method === 'HEAD' ? '' : r.body;
       s.state = 4;
       s.sending = false;
       fireSimple(x, 'readystatechange');
@@ -1342,7 +1364,17 @@ class XMLHttpRequest extends XMLHttpRequestEventTarget {
     if (!s.uploaded && s.watched) xhrProgress(up, 'loadstart', 0, size);
     if (s.state !== 1 || !s.sending || s.request !== request) return;
     const began = Date.now();
-    s.arm = () => { clearTimeout(s.timer); if (s.timeout) s.timer = setTimeout(() => { if (s.request !== request || !s.sending) return; cancelLoad(s.id); s.request = null; xhrFailed(x, 'timeout', []); }, Math.max(0, s.timeout - (Date.now() - began))); };
+    let held = false;
+    const late = () => {
+      if (s.request !== request || !s.sending) return;
+      // A long task kept this waiting, and may have kept the request from
+      // leaving: it gets its time once more.
+      if (!held && Date.now() - began > s.timeout + 20) { held = true; s.timer = setTimeout(late, s.timeout); return; }
+      cancelLoad(s.id);
+      s.request = null;
+      xhrFailed(x, 'timeout', []);
+    };
+    s.arm = () => { clearTimeout(s.timer); if (s.timeout) s.timer = setTimeout(late, Math.max(0, s.timeout - (Date.now() - began))); };
     s.arm();
     const uploaded = () => { if (s.uploaded) return; s.uploaded = true; if (s.watched) for (const t of ['progress', 'load', 'loadend']) { xhrProgress(up, t, size, size); if (s.request !== request) return; } };
     const finish = () => {
@@ -1351,12 +1383,12 @@ class XMLHttpRequest extends XMLHttpRequestEventTarget {
       const n = s.body.length, t = total();
       s.state = 4;
       s.request = null;
-      xhrProgress(x, 'progress', n, t);
+      if (n === 0 || shown !== n) xhrProgress(x, 'progress', n, t);
       fireSimple(x, 'readystatechange');
       if (s.state === 4) xhrProgress(x, 'load', n, t);
       if (s.state === 4) xhrProgress(x, 'loadend', n, t);
     };
-    let told = 0;
+    let told = 0, shown = 0;
     s.id = loadURL({ ...ask, blob:s.blob, stream: true }, r => {
       if (s.request !== request) return;
       if (r.error) { s.request = null; xhrFailed(x, r.stopped ? 'abort' : 'error', []); return; }
@@ -1365,7 +1397,7 @@ class XMLHttpRequest extends XMLHttpRequestEventTarget {
         s.cache = undefined;
         if (s.state === 2) s.state = 3;
         fireSimple(x, 'readystatechange');
-        if (s.request === request && Date.now() - told >= 50) { told = Date.now(); xhrProgress(x, 'progress', s.body.length, total()); }
+        if (s.request === request && Date.now() - told >= 50) { told = Date.now(); shown = s.body.length; xhrProgress(x, 'progress', shown, total()); }
         return;
       }
       if (r.end) { finish(); return; }
@@ -1374,7 +1406,7 @@ class XMLHttpRequest extends XMLHttpRequestEventTarget {
       head(r);
       xhrState(x, 2);
       if (s.request !== request || s.state !== 2 || r.more !== undefined) return;
-      if (r.body) { s.body = r.body; xhrState(x, 3); if (s.request !== request || s.state !== 3) return; }
+      if (r.body && s.method !== 'HEAD') { s.body = r.body; xhrState(x, 3); if (s.request !== request || s.state !== 3) return; }
       finish();
     });
   }

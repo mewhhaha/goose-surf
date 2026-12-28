@@ -50,7 +50,7 @@ export async function transportFetch(url, options) {
 // Use pooled Node HTTP sockets and take delivery of compressed bytes. The
 // global fetch API decodes before the host can bound Zstandard history or
 // account for concatenated frames.
-function pooledFetch(u, { method, headers, body, signal }) {
+function pooledFetch(u, { method, headers, body, signal, fresh }) {
   return new Promise((resolve, reject) => {
     const client = u.protocol === 'https:' ? https : http;
     const outgoing = Object.fromEntries(headers);
@@ -61,7 +61,9 @@ function pooledFetch(u, { method, headers, body, signal }) {
       client === https ? 'gzip, deflate, br, zstd' : 'gzip, deflate';
     if (body != null) outgoing['Content-Length'] = Buffer.byteLength(body);
     else if (method === 'POST' || method === 'PUT') outgoing['Content-Length'] = 0;
-    const req = client.request(u, { method, headers: outgoing, signal });
+    const req = client.request(u, { method, headers: outgoing, signal, ...(fresh ? { agent: false } : {}),
+      // What the parser rejects is asked for again by hand, but a write can't be.
+      insecureHTTPParser: method !== 'GET' && method !== 'HEAD' });
     // Node uppercases extension methods and defaults some of them to an
     // empty upload. Fetch preserves their spelling and omits body framing.
     req.method = method;
@@ -108,6 +110,8 @@ function pooledFetch(u, { method, headers, body, signal }) {
         cancel() { res.destroy(); },
       };
       const noBody = method === 'HEAD' || [101, 204, 205, 304].includes(status);
+      // A server that sends a body all the same would spoil the next exchange.
+      if (method === 'HEAD') req.shouldKeepAlive = false;
       if (noBody) res.resume();
       resolve({ status, statusText, headers, wire, ok: status >= 200 && status < 300,
         body: noBody ? emptyBody() : decodedBody(source, headers.get('content-encoding')) });

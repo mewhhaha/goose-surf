@@ -560,9 +560,17 @@ fn init_promise(es: Es&) {
     put_accessor(es, c, key_sym(SYM_SPECIES), sg, -1, PF_CONF);
 }
 
+// A promise of another window's constructor is that window's, which hears of it
+// if nothing handles its rejection.
+fn promise_made_by(es: Es&, p: i64, maker: Val) {
+    if maker.k != VK_OBJ || !child_builtin(es.objs[maker.r]) && es.fp > 0 && world_realm(es.frames[es.fp - 1].world) == 0 { return; }
+    let r = callable_realm(es, maker);
+    if r >= 0 && !es.realms[r].gone { es.promises[es.objs[p].a].realm = r as! i32; }
+}
 // Create a promise whose prototype follows newTarget / this constructor.
 recursive fn promise_for_ctor(es: Es&, cv: Val) -> i64, bool {
     let p = promise_new(es);
+    promise_made_by(es, p, cv);
     if cv.k == VK_OBJ && cv.r != js_intrinsic(es, C_PROMISE) {
         let pv, ok = get(es, cv, A_PROTOTYPE);
         if !ok { return -1, false; }
@@ -611,6 +619,7 @@ recursive fn native_promise(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: 
             if !construct { throw_type(es, "Promise constructor cannot be invoked without 'new'"); return v_undef(), false; }
             if !is_callable(es, a0) { throw_type(es, "Promise resolver is not a function"); return v_undef(), false; }
             let p = promise_new(es);
+            promise_made_by(es, p, v_obj(f));
             if nt.k == VK_OBJ && nt.r != f {
                 let proto, ok = constructor_proto(es, nt, P_PROMISE);
                 if !ok { return v_undef(), false; }

@@ -249,7 +249,7 @@ adds(G.Math, {
 (() => {
   const { queueMicrotask: soon, atob, btoa, setTimeout: st, setInterval: si, clearTimeout: ct, clearInterval: ci } = G;
   const replace = (k, f) => Object.defineProperty(G, k, { value: f, writable: true, enumerable: true, configurable: true });
-  replace('queueMicrotask', function queueMicrotask(f) { checkGlobal(this); need(1, arguments, "'queueMicrotask' on 'Window'"); if (typeof f !== 'function') throw new TypeError("Failed to execute 'queueMicrotask' on 'Window': parameter 1 is not of type 'Function'."); soon(() => { f(); }); });
+  replace('queueMicrotask', function queueMicrotask(f) { checkGlobal(this); need(1, arguments, "'queueMicrotask' on 'Window'"); if (typeof f !== 'function') throw new TypeError("Failed to execute 'queueMicrotask' on 'Window': parameter 1 is not of type 'Function'."); soon(f); });
   replace('btoa', function (s) { checkGlobal(this); need(1, arguments, "'btoa' on 'Window'"); s = str(s); try { return btoa(s); } catch { fail('InvalidCharacterError', "Failed to execute 'btoa' on 'Window': The string to be encoded contains characters outside of the Latin1 range."); } });
   replace('atob', function (s) { checkGlobal(this); need(1, arguments, "'atob' on 'Window'"); s = str(s).replace(/[\t\n\f\r ]+/g, ''); if (s.length % 4 === 0) s = s.replace(/==?$/, ''); if (s.length % 4 === 1 || /[^A-Za-z0-9+\/]/.test(s)) fail('InvalidCharacterError', "Failed to execute 'atob' on 'Window': The string to be decoded is not correctly encoded."); try { return atob(s); } catch { fail('InvalidCharacterError', "Failed to execute 'atob' on 'Window': The string to be decoded is not correctly encoded."); } });
   // Check the original receiver before converting a handler to a string.
@@ -262,7 +262,7 @@ adds(G.Math, {
       if (typeof handler === 'function') return raw(handler, timeout, ...args);
       const code = K.timerCode(handler, name), script = $.scriptHost();
       if (code === null) return 0;
-      const run = () => { if (!K.scriptsDisabled) { $.scriptHost(script); (0, G.eval)(code); } };
+      const run = () => { if (!K.scriptsDisabled) { $.scriptHost(script & ~1); (0, G.eval)(code); } };
       return raw(() => K.scriptTimed('user-callback', 'TimerHandler:' + name, null, run), timeout);
     } }[name]);
     (K.timers ??= {})[name] = G[name];

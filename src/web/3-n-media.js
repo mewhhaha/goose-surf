@@ -154,7 +154,7 @@ const presentVideos = () => {
       processingDuration:s.processing};
     for (const [id,callback] of [...callbacks]) {
       if (!callbacks.delete(id)) continue;
-      try { callback(now,{...meta}); } catch (e) { report(e); }
+      try { callback(now,{...meta}); } catch (e) { reportOf(callback, e); }
       $.checkpoint();
     }
   }
@@ -442,6 +442,7 @@ const selectMedia = n => {
     const url = src === '' ? null : mediaURL(src, n);
     if (!url) { s.network = 3; none(); return; }
     s.url = url;
+    s.dangling = dangles(src);
     // Data that holds no media is known at once.
     if (/^data:(?:text\/|,|;)/i.test(url)) s.network = 3;
     fetchMedia(n, s, url, none);
@@ -464,6 +465,7 @@ const nextSource = (n, s) => {
   const url = src ? mediaURL(src, c) : null;
   if (!url || type && !mediaCanPlay(type) || media && !$.media(media)) { next(); return; }
   s.url = url;
+  s.dangling = dangles(src);
   fetchMedia(n, s, url, next);
 };
 // Where a URL's fragment says to start and stop.
@@ -482,7 +484,7 @@ const fetchMedia = (n, s, url, bad, own = false) => {
   const go = () => {
     s.go = null;
     s.network = 2;
-    if (!own && !allowed(n, 'media', url)) { bad(); return; }
+    if (!own && (!allowed(n, 'media', url) || s.dangling && /^http/.test(url))) { bad(); return; }
     const pictures = $.name(n) === 'video', decode = pictures && $.video(), parts = [];
     s.clean = mode === 'cors' || own || url.startsWith('data:') || (K.originHere() !== 'null' && new URL(url).origin === K.originHere());
     let size = 0, total = 0, known = false, tried = 0;

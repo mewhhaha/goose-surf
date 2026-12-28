@@ -9,7 +9,7 @@ let perfEntrySeq = 0;
 const perfNavId = 1;
 const madeEntry = (cls, fields) => {
   const e = Object.create(cls.prototype);
-  hide(e, PERF, { id: ++perfEntrySeq, navigationId: perfNavId, ...fields });
+  hide(e, PERF, { id: ++perfEntrySeq, navigationId: K.isWorker ? 0 : perfNavId, ...fields });
   return e;
 };
 const entryFields = (cls, own) => {
@@ -45,6 +45,39 @@ entryFields(PerformanceMark, ['detail']);
 tag(PerformanceMark, 'PerformanceMark');
 const entryClass = (name, fields, base = PerformanceEntry) => { const C = { [name]: class extends base { constructor() { illegal(); } } }[name]; entryFields(C, fields); tag(C, name); return C; };
 const PerformanceMeasure = entryClass('PerformanceMeasure', ['detail']);
+// What the server says about its own work, from its Server-Timing header.
+class PerformanceServerTiming { constructor() { illegal(); } }
+for (const k of ['name', 'duration', 'description']) Object.defineProperty(PerformanceServerTiming.prototype, k, { get: { [k]() { if (!this?.[PERF]) throw new TypeError('Illegal invocation'); return this[PERF][k]; } }[k], enumerable: true, configurable: true });
+Object.defineProperty(PerformanceServerTiming.prototype, 'toJSON', { value: { toJSON() { if (!this?.[PERF]) throw new TypeError('Illegal invocation'); return { name: this.name, duration: this.duration, description: this.description }; } }.toJSON, writable: true, enumerable: true, configurable: true });
+tag(PerformanceServerTiming, 'PerformanceServerTiming');
+const serverTimings = header => {
+  const list = [];
+  let at = 0;
+  const take = re => { re.lastIndex = at; const m = re.exec(header); if (!m) return null; at = re.lastIndex; return m[1]; };
+  const TOKEN = /[ \t]*([!#$%&'*+\-.^_`|~\w]+)[ \t]*/y, REST = /([^,;]*)/y, QUOTED = /[ \t]*"((?:[^"\\]|\\.)*)"/y;
+  for (;;) {
+    const name = header ? take(TOKEN) : null;
+    if (name === null) break;
+    const said = new Map();
+    take(REST);
+    while (take(/[ \t]*(;)/y)) {
+      const key = take(TOKEN);
+      if (key === null) continue;
+      let value = '';
+      if (take(/[ \t]*(=)/y)) {
+        const quoted = take(QUOTED);
+        value = quoted === null ? take(TOKEN) ?? '' : quoted.replace(/\\(.)/g, '$1');
+      }
+      take(REST);
+      if (!said.has(lc(key))) said.set(lc(key), value);
+    }
+    const e = Object.create(PerformanceServerTiming.prototype);
+    hide(e, PERF, { name, duration: parseFloat(said.get('dur')) || 0, description: said.get('desc') ?? '' });
+    list.push(e);
+    if (!take(/[ \t]*(,)/y)) break;
+  }
+  return Object.freeze(list);
+};
 const PerformanceResourceTiming = entryClass('PerformanceResourceTiming', ['initiatorType', 'deliveryType', 'nextHopProtocol', 'workerStart', 'redirectStart', 'redirectEnd', 'fetchStart', 'domainLookupStart', 'domainLookupEnd', 'connectStart', 'connectEnd', 'secureConnectionStart', 'requestStart', 'finalResponseHeadersStart', 'firstInterimResponseStart', 'responseStart', 'responseEnd', 'workerRouterEvaluationStart', 'workerCacheLookupStart', 'workerMatchedRouterSource', 'workerFinalRouterSource', 'transferSize', 'encodedBodySize', 'decodedBodySize', 'responseStatus', 'renderBlockingStatus', 'contentType', 'contentEncoding', 'serverTiming']);
 Object.defineProperty(PerformanceResourceTiming.prototype, 'toJSON', { value: entryToJSON(PerformanceResourceTiming), writable: true, enumerable: true, configurable: true });
 const PerformanceNavigationTiming = entryClass('PerformanceNavigationTiming', ['unloadEventStart', 'unloadEventEnd', 'domInteractive', 'domContentLoadedEventStart', 'domContentLoadedEventEnd', 'domComplete', 'loadEventStart', 'loadEventEnd', 'type', 'redirectCount', 'criticalCHRestart', 'notRestoredReasons', 'confidence'], PerformanceResourceTiming);
@@ -111,7 +144,7 @@ const publishResource = (name, initiatorType, startTime, t = OPAQUE) => {
     workerRouterEvaluationStart:0, workerCacheLookupStart:0,
     workerMatchedRouterSource:'', workerFinalRouterSource:'',
     transferSize:!pass || t.kept === 1 ? 0 : t.kept === 2 ? 300 : encoded + 300, encodedBodySize:encoded, decodedBodySize:known ? t.decoded : 0,
-    responseStatus:t.readable ? t.status : 0, deliveryType:pass && t.kept ? 'cache' : '', nextHopProtocol:pass ? t.protocol : '', serverTiming:[],
+    responseStatus:t.readable ? t.status : 0, deliveryType:pass && t.kept ? 'cache' : '', nextHopProtocol:pass ? t.protocol : '', serverTiming:serverTimings(pass && t.server),
     renderBlockingStatus:heldBy.has(name) ? 'blocking' : 'non-blocking', contentType:t.readable ? t.mime : '', contentEncoding:t.readable ? t.encoding : '',
   }, deferred);
   if (queued) resourceOverflow.push(entry);
@@ -237,12 +270,36 @@ class PerformanceTiming {
   constructor() { illegal(); }
   toJSON() { if (!this?.[PERF_TIMING]) throw new TypeError('Illegal invocation'); const o = {}; for (const k of TIMINGS) o[k] = this[k]; return o; }
 }
-for (const k of TIMINGS) Object.defineProperty(PerformanceTiming.prototype, k, { get() { if (!this?.[PERF_TIMING]) throw new TypeError('Illegal invocation'); return /^(unload|redirect|secure)/.test(k) ? 0 : /^dom(?!ain)|^load/.test(k) ? (k in K.times ? K.origin + Math.floor(K.times[k]) : k === 'domLoading' ? K.origin : 0) : K.origin; }, enumerable: true, configurable: true });
+// The host tells of the document's request in milliseconds after it began,
+// `start` after the navigation did. How it ended comes when it has.
+const REQUEST_TIMES = {
+  unloadEventStart:r => r.unload?.[0], unloadEventEnd:r => r.unload?.[1],
+  redirectStart:r => r.hops && Math.max(r.start, 0.1), redirectEnd:r => r.hops && r.start + r.from,
+  secureConnectionStart:r => r.secure && r.start + r.from, requestStart:r => r.start + r.asked,
+  responseStart:r => r.start + r.headers, responseEnd:r => r.end !== undefined && r.start + r.end,
+  finalResponseHeadersStart:r => r.start + r.headers,
+};
+for (const k of ['fetchStart', 'domainLookupStart', 'domainLookupEnd', 'connectStart', 'connectEnd']) REQUEST_TIMES[k] = r => r.start + r.from;
+// When the milestone of the document `times` is about was, or 0.
+const milestone = (times, k) => k in REQUEST_TIMES ? times.request ? Math.min(REQUEST_TIMES[k](times.request) || 0, times.request.now) : 0 : times[k] || 0;
+K.navigationTimes = (r, stream) => {
+  if (stream !== undefined && stream !== parser.network) return;
+  r.now = K.now();
+  K.times.request = { ...K.times.request, ...r, start:K.times.request?.start ?? r.start };
+};
+for (const k of TIMINGS) Object.defineProperty(PerformanceTiming.prototype, k, { get() {
+  if (!this?.[PERF_TIMING]) throw new TypeError('Illegal invocation');
+  if (k === 'navigationStart') return K.origin;
+  if (k === 'domLoading') return K.origin + Math.floor(K.times.request?.ago ?? 0);
+  if (!K.times.request && k in REQUEST_TIMES) return /^(unload|redirect|secure)/.test(k) ? 0 : K.origin;
+  const at = milestone(K.times, k);
+  return at ? K.origin + Math.floor(at) : 0;
+}, enumerable: true, configurable: true });
 tag(PerformanceTiming, 'PerformanceTiming');
 class PerformanceNavigation {
   constructor() { illegal(); }
   get type() { if (!this?.[PERF_NAV]) throw new TypeError('Illegal invocation'); return K.activationType === 'reload' ? 1 : K.activationType === 'traverse' ? 2 : 0; }
-  get redirectCount() { if (!this?.[PERF_NAV]) throw new TypeError('Illegal invocation'); return 0; }
+  get redirectCount() { if (!this?.[PERF_NAV]) throw new TypeError('Illegal invocation'); return K.times.request?.hops ?? 0; }
   toJSON() { if (!this?.[PERF_NAV]) throw new TypeError('Illegal invocation'); return { type: this.type, redirectCount: this.redirectCount }; }
 }
 for (const [k, v] of [['TYPE_NAVIGATE', 0], ['TYPE_RELOAD', 1], ['TYPE_BACK_FORWARD', 2], ['TYPE_RESERVED', 255]])
@@ -258,10 +315,18 @@ const navigationEntry = () => {
     name: times.url ?? K.url, entryType: 'navigation', startTime: 0, initiatorType: 'navigation', deliveryType: '', nextHopProtocol: 'http/1.1', type: K.activationType === 'reload' ? 'reload' : K.activationType === 'traverse' ? 'back_forward' : 'navigate', renderBlockingStatus: 'non-blocking', responseStatus: 200, redirectCount: 0, serverTiming: [],
     finalResponseHeadersStart: 0, firstInterimResponseStart: 0, workerRouterEvaluationStart: 0, workerCacheLookupStart: 0, workerMatchedRouterSource: '', workerFinalRouterSource: '', contentType: '', contentEncoding: '',
     criticalCHRestart: 0, notRestoredReasons: null, confidence: confidenceObject,
-    ...Object.fromEntries(['unloadEventStart', 'unloadEventEnd', 'workerStart', 'redirectStart', 'redirectEnd', 'fetchStart', 'domainLookupStart', 'domainLookupEnd', 'connectStart', 'connectEnd', 'secureConnectionStart', 'requestStart', 'responseStart', 'responseEnd', 'transferSize', 'encodedBodySize', 'decodedBodySize'].map(k => [k, 0])),
+    workerStart: 0,
   });
-  for (const key of TIMINGS) if (/^dom(?!ain)|^load/.test(key))
-    Object.defineProperty(entry[PERF], key, { get() { return times[key] || 0; } });
+  const live = (key, get) => Object.defineProperty(entry[PERF], key, { get, enumerable: true });
+  for (const key of [...TIMINGS, 'finalResponseHeadersStart']) if (key !== 'navigationStart' && key !== 'domLoading') live(key, () => milestone(times, key));
+  // Sizes, too, are only known once it has all come.
+  const said = (key, name, other) => live(key, () => times.request?.[name] ?? other);
+  said('encodedBodySize', 'encoded', 0); said('decodedBodySize', 'decoded', 0); said('redirectCount', 'hops', 0); said('responseStatus', 'status', 200);
+  said('nextHopProtocol', 'protocol', times.request ? '' : 'http/1.1'); said('contentType', 'mime', ''); said('contentEncoding', 'encoding', '');
+  live('transferSize', () => { const r = times.request; return !r || r.encoded === undefined || r.kept === 1 ? 0 : r.kept === 2 ? 300 : r.encoded + 300; });
+  let timings = null;
+  live('serverTiming', () => { const text = times.request?.server; return timings ??= text === undefined ? Object.freeze([]) : serverTimings(text); });
+  live('deliveryType', () => times.request?.kept ? 'cache' : '');
   Object.defineProperty(entry[PERF], 'duration', { get() { return times.loadEventEnd || 0; } });
   return times.navigation = entry;
 };

@@ -43,8 +43,16 @@ const xmlReader = (src, root, { context = null, seen = () => {} } = {}) => {
     return t === null ? bad(`Entity '${ref}' not defined`) : t;
   };
   const expand = (s, deep) => (s.includes('&') ? s.replace(/&([^;&<\s]*)(;?)/g, (m, ref, end) => { if (!end || !ref) bad('a reference is not finished'); return reference(ref, deep); }) : s);
-  const addText = s => { if (s === '') return; const last = $.last(at); if (last && $.kind(last) === 3) $.setData(last, $.data(last) + s); else rawInsert(at, textIn(G.document, s), null); };
-  const add = (kind, n, data) => { const x = $.create(kind, n); if (data !== undefined) $.setData(x, data); rawInsert(at, x, null); return x; };
+  // Observers of the page's own document hear of what its parser adds.
+  const put = n => {
+    // The scripts of a page run while it is read, and names keep their case.
+    if (root === document && K.mainXML) $.setState(n, $.state(n) | XML_OWNER);
+    const prev = root === document && observers.length ? $.last(at) : null;
+    rawInsert(at, n, null);
+    if (root === document && observers.length) record('childList', at, { added: [n], prev });
+  };
+  const addText = s => { if (s === '') return; const last = $.last(at); if (last && $.kind(last) === 3) $.setData(last, $.data(last) + s); else put(textIn(G.document, s)); };
+  const add = (kind, n, data) => { const x = $.create(kind, n); if (data !== undefined) $.setData(x, data); put(x); return x; };
   const doctype = () => {
     i += 9;
     if (!space()) bad('a space is expected');
@@ -113,7 +121,7 @@ const xmlReader = (src, root, { context = null, seen = () => {} } = {}) => {
       $.putAttr(el, a, v, attrNs(ns), l);
       if (a === 'checked' || a === 'selected') attrChanged(el, a, null, v, null);
     }
-    rawInsert(at, el, null);
+    put(el);
     seen(el);
     if (!empty) { stack.push([el, q, outer]); at = $.ns(el) === 0 && local === 'template' ? el.content : el; return null; }
     scope = outer;

@@ -2234,22 +2234,7 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         return v_undef(), true;
     }
     if id == 1626 && a0.k == VK_OBJ {
-        var cur: i64 = a0.r;
-        var r: i64 = -1;
-        while cur >= 0 {
-            let o = es.objs[cur];
-            if o.cls == OC_FUNC { r = world_realm(fn_world(o.pv)); break; }
-            if child_builtin(o) { r = world_realm(pv_r(o.pv)); break; }
-            if o.cls == OC_BOUND { cur = o.a; continue; }
-            if o.cls == OC_PROXY {
-                if o.b < 0 || !is_callable(es, v_obj(cur)) { r = max(0, o.owner_realm); break; }
-                cur = o.a;
-                continue;
-            }
-            r = max(0, o.owner_realm);
-            break;
-        }
-        if r < 0 { r = 0; }
+        let r = max(0, callable_realm(es, a0));
         if es.realms[r].gone { return v_undef(), true; }
         return hook_at(es, r, "invokeListener"), true;
     }

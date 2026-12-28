@@ -2536,10 +2536,10 @@ fn h_run(es: Es&) -> i64 {
                 if !es.h.final {
                     // A stream's text goes in as it comes, but for what can
                     // still be the start of the end tag or of a reference.
-                    if !es.h.live || (es.h.raw == RAW_SCRIPT && es.h.raw_name >= 0) { return -1; }
+                    if !es.h.live && es.h.raw != RAW_PLAIN || (es.h.raw == RAW_SCRIPT && es.h.raw_name >= 0) { return -1; }
                     var i = max(p, end - 40);
                     while i < end {
-                        if (es.units[i] == '<' && es.h.raw_name >= 0) || (es.units[i] == '&' && es.h.raw == RAW_RCDATA) { stop = i; break; }
+                        if (es.units[i] == '<' && es.h.raw_name >= 0 && es.h.raw != RAW_PLAIN) || (es.units[i] == '&' && es.h.raw == RAW_RCDATA) { stop = i; break; }
                         i += 1;
                     }
                     if stop == p { return -1; }
@@ -2768,7 +2768,8 @@ fn html_parse(es: Es&, src: i64, root: i64, ctx: i64, ns: i64, quirks: bool, scr
 }
 // Gets the parser ready for a fragment inside an element with this name.
 // Returns the element that stands for it.
-fn h_context(es: Es&, ctx: i64, ns: i64) -> i64 {
+fn h_context(es: Es&, ctx: i64, how: i64) -> i64 {
+    let ns = how & 7;
     es.h.ctx = ctx;
     es.h.ctx_ns = ns;
     let c = tag_code(es, ctx);
@@ -2782,6 +2783,7 @@ fn h_context(es: Es&, ctx: i64, ns: i64) -> i64 {
         if c == HT_TEMPLATE { es.hp_tmodes.push(IM_TEMPLATE); }
         if c == HT_FORM { es.h.form = top; }
     } else if ns == 1 { es.h.ctx_point = c == HT_FOREIGNOBJECT || c == HT_DESC || c == HT_TITLE; }
+    else if how > 7 { es.h.ctx_point = true; }
     else { es.h.ctx_math = c == HT_MI || c == HT_MO || c == HT_MN || c == HT_MS || c == HT_MTEXT; }
     h_reset_mode(es);
     if es.h.raw != RAW_NONE { es.h.mode = IM_BODY; }

@@ -136,11 +136,11 @@ export const extractMime = raw => {
   return type;
 };
 export const isNoSniff = headers => {
-  let raw = '';
+  let raw = null;
   if (Array.isArray(headers)) {
     for (let i = 0; i < headers.length; i++) {
       if (headers[i][0].toLowerCase() === 'x-content-type-options') {
-        raw = raw ? raw + ', ' + headers[i][1] : headers[i][1];
+        raw = raw !== null ? raw + ', ' + headers[i][1] : headers[i][1];
       }
     }
   } else raw = headers ?? '';
@@ -229,10 +229,10 @@ export const sceneAsset = assets => {
 export const shaBase64 = (bits, bytes) => createHash('sha' + bits).update(bytes).digest('base64');
 export const sceneKey = png => createHash('sha256').update(Buffer.from(png,'base64')).digest('latin1').slice(0,8);
 export const scriptHash = text => createHash('sha256').update(text).digest('hex');
-export const answer = async (network, frame, o) => {
+export const answer = async (network, frame, o, engine, asker) => {
   switch (o.what) {
     case 'cachedFont': return network.loadForPage(frame, { ...o, freshFont:true }, { control() {} });
-    case 'load': return network.loadForPage(frame, o, { control() {} });
+    case 'load': return network.loadForPage(frame, o, { control() {}, asker });
     case 'compress': return { bytes: pack(o.format, Buffer.from(o.bytes, 'latin1')) };
     case 'decompress': return unpack(o.format, Buffer.from(o.bytes, 'latin1'), o.last);
     case 'cryptoCapabilities': return cryptoCapabilities(o.name, o.query);

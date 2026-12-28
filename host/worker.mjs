@@ -4,6 +4,7 @@ import { Engine, matchesTargetFilter, DebugSupport } from './engine.mjs';
 import { newId } from './common.mjs';
 import { Sockets } from './socket.mjs';
 import { answer, scriptHash } from './encoding.mjs';
+import { referrerPolicyOf } from './network.mjs';
 
 const CONTEXT = 1;
 
@@ -42,8 +43,9 @@ export class Worker {
   #traceClients = new Map();
   #asyncDepth = 0;
   #debugMask;
+  #creatorOrigin;
 
-  constructor(frame, { id, url, text, name, module, service, shared, parent = null, csp, endpoints = '' }) {
+  constructor(frame, { id, url, text, name, module, credentials = 'same-origin', service, shared, parent = null, csp, endpoints = '' }) {
     this.#shared = shared;
     this.#service = service;
     this.#parent = parent;
@@ -56,6 +58,7 @@ export class Worker {
     // when a data URL gives the worker an opaque origin.
     this.mediaCluster = service || shared ? null : creator.mediaCluster;
     this.#origin = isData ? 'null' : creator.origin;
+    this.#creatorOrigin = shared ? frame.creatorOrigin : creator.origin;
     this.crossOriginIsolated = !isData && !!creator.crossOriginIsolated;
     this.#originKey = isData ? 'opaque:' + this.id : (creator.originKey ?? creator.origin);
     this.#number = id;
@@ -76,9 +79,10 @@ export class Worker {
     }
     // Code that has no address of its own keeps the policies of who made it.
     this.policies = csp ?? [];
+    this.referrerPolicy = creator.referrerPolicy || '';
     this.outside = service ? [] : this.policies;
     this.endpoints = endpoints;
-    this.#load(text, module);
+    this.#load(text, module, credentials);
   }
   get engine() { return this.#engine; }
   get isWaitingForStart() { return this.#waiting.size > 0; }
@@ -90,18 +94,19 @@ export class Worker {
     yield this;
     for (const child of this.workers.values()) yield* child.allWorkers();
   }
-  async #load(text, module) {
+  async #load(text, module, credentials) {
     if (typeof text !== 'string') {
-      const r = await this.#frame.page.network.load(this.#frame, { kind: 'worker', url: this.url });
+      const r = await this.#frame.page.network.load(this.#frame, { kind: 'worker', url: this.url, mode: 'same-origin', ...(module ? { credentials } : {}) });
       this.#tell({ type: 'timed', url: this.url, timed: r.timed });
       if (r.error || r.status >= 400) { this.#tell({ type: 'error', plain: true }); return; }
       if (r.url) this.url = r.url;
       const header = name => r.headers.filter(([k]) => k.toLowerCase() === name).map(([, v]) => v);
       this.policies = [...header('content-security-policy').map(text => ({text, report:false})), ...header('content-security-policy-report-only').map(text => ({text, report:true}))];
       this.endpoints = header('reporting-endpoints').join();
+      this.referrerPolicy = referrerPolicyOf(header('referrer-policy').join());
       text = this.#frame.page.network.text(this.#frame, r, 'worker');
     }
-    this.#script = { text, module, url: this.url, ...(module && this.outside.length && !this.page.bypassCSP ? { outside: this.outside } : {}), ...(this.policies.length && !this.page.bypassCSP ? { csp: this.policies, endpoints: this.endpoints } : {}) };
+    this.#script = { text, module, credentials, url: this.url, ...(module && this.outside.length && !this.page.bypassCSP ? { outside: this.outside } : {}), ...(this.policies.length && !this.page.bypassCSP ? { csp: this.policies, endpoints: this.endpoints } : {}) };
     this.#run();
   }
   #run() {
@@ -130,7 +135,6 @@ export class Worker {
       if (m.event === 'Runtime.consoleAPICalled' && m.params?.stackTrace) DebugSupport.fixStackTrace(m.params.stackTrace, CONTEXT);
       if (m.event === 'Runtime.exceptionThrown' && m.params?.exceptionDetails?.stackTrace) DebugSupport.fixStackTrace(m.params.exceptionDetails.stackTrace, CONTEXT);
       this.emit(m.event.split('.')[0], m.event, m.params);
-      if (m.event === 'Runtime.exceptionThrown') { const d = m.params.exceptionDetails; this.#tell({ type: 'error', message: 'Uncaught ' + (d.exception?.description ?? String(d.exception?.value ?? '')).split('\n')[0], filename: d.url, lineno: d.lineNumber + 1, colno: d.columnNumber + 1 }); }
     } else if (m.post === 'script') this.#parsed(m.data);
     else if (m.post === 'dynScript') this.#dynScript(m.data);
     else if (m.post === 'scriptFailed') this.#scriptFailed(m.data);
@@ -143,10 +147,11 @@ export class Worker {
     else if (m.post === 'workerMessage') this.workers.get(m.data.id)?.message(m.data.data);
     else if (m.post === 'workerGone') { this.workers.get(m.data.id)?.close(); this.workers.delete(m.data.id); }
     else if (m.post === 'workerSays') this.#tell({ type: 'message', data: m.data.data });
-    else if (m.post === 'blobURL') this.context.blobURL(this.#engine,this.#origin,m.data);
+    else if (m.post === 'blobURL') this.context.blobURL(this.#engine,this.#origin,m.data,this.#originKey);
     else if (m.post === 'port') this.context.ports.post(m.data, this.#engine);
     else if (m.post === 'broadcast') this.#frame.page.browser.broadcast(this, this.#engine, m.data);
     else if (m.post === 'workerPolicy') this.#tell({ type: 'policy', ...m.data });
+    else if (m.post === 'workerError') { if (!this.#shared) this.#tell({ type: 'error', ...m.data }); } // nobody is told about a shared worker's
     else if (m.post === 'workerFailed') this.#tell({ type: 'error', plain: true });
     else if (m.post === 'close') {
       // The guest drops future tasks at close(), but the current task can
@@ -175,21 +180,29 @@ export class Worker {
       sleep(Math.ceil(o.timeout));
       return;
     }
-    const load = () => answer(this.#frame.page.network, this.#frame, o);
+    this.#refers(o);
+    const load = () => answer(this.#frame.page.network, this.#frame, o, undefined, this.#asker(o));
     const r = this.#service && o.what === 'load' && o.kind === 'worker'
       ? await this.#service.importScript(o.url,load) : await load();
     if (!this.#closed) this.#engine.answerDialog(true, JSON.stringify(r));
   }
   async #ask(data) {
+    this.#refers(data);
     const r = data.what === 'cacheStorage' ? this.context.cacheStorage.ask(this.#engine, this.#origin, this.storageSite, data)
       : data.what === 'indexedDB' ? await this.context.indexedDB.ask(this.#engine, this.#origin, data)
       : this.#service && data.what === 'service' ? await this.#service.request(data)
-      : await answer(this.#frame.page.network, this.#frame, data, this.#engine);
+      : await answer(this.#frame.page.network, this.#frame, data, this.#engine, this.#asker(data));
     if (!this.#closed) this.#engine.fetched(data.id, { answer: r });
   }
+  // Whose request this is, where that isn't the frame's. What a module worker
+  // imports before it runs, its creator asks for.
+  #asker(o) { return this.#creatorOrigin === this.#origin ? undefined : o.creator ? this.#creatorOrigin : this.#origin; }
+  // The policy of a request that names none is the worker's, not the page's.
+  #refers(o) { if (!o.policy) o.policy = this.referrerPolicy || 'strict-origin-when-cross-origin'; }
   async #fetch(data) {
+    this.#refers(data);
     const tell = r => { if (!this.#closed) this.#engine.fetched(data.id, r); };
-    tell(await this.#frame.page.network.loadForPage(this.#frame, data, { allowCachedBody: true, sourceSite: this.url, follow: url => this.#hook('mayFollow', { id: data.id, url }), control: c => this.#streams.set(data.id, { control: c, keepalive: !!data.keepalive }), part: tell }));
+    tell(await this.#frame.page.network.loadForPage(this.#frame, data, { allowCachedBody: true, sourceSite: this.url, asker: this.#asker(data), follow: url => this.#hook('mayFollow', { id: data.id, url }), control: c => this.#streams.set(data.id, { control: c, keepalive: !!data.keepalive }), part: tell }));
     this.#streams.delete(data.id);
   }
   close() {
@@ -611,15 +624,16 @@ export class Worker {
 
 // A shared worker stays alive while at least one of its documents is live.
 // Its script and any subsequent fetches use the worker URL as the base.
+const EXTENDED = 5000;
 export class SharedWorkers {
   #entries = new Map();
   connect(frame,data) {
     const {url,name,id,port} = data;
     const storageSite = frame.page.context.storageSite(frame.page);
-    const key = JSON.stringify([storageSite,frame.originKey,name,name ? '' : url]);
+    const key = JSON.stringify([storageSite,frame.originKey,name,url]);
     const notify = (f,id,event) => f.engine?.fetched(-1,{worker:{id,...event}});
     let shared = this.#entries.get(key);
-    if (shared && (shared.source.url !== url || shared.module !== data.module)) {
+    if (shared ? ['module','credentials','extended'].some(k => shared[k] !== data[k]) : data.gone) {
       notify(frame,id,{type:'error',plain:true});
       return;
     }
@@ -629,11 +643,12 @@ export class SharedWorkers {
       const sourceId = newId();
       const origin = isData ? 'null' : frame.origin;
       const originKey = isData ? 'opaque:' + sourceId : frame.originKey;
-      const source = {page,origin,originKey,storageSite,url,site:url,id:sourceId,loaderId:newId(),charset:'UTF-8',
+      const source = {page,origin,creatorOrigin:frame.origin,originKey,storageSite,url,site:url,id:sourceId,loaderId:newId(),charset:'UTF-8',
         controller:page.context.services?.controllerFor(url,storageSite),networkChanged() {},console:(...args)=>source.page.main.console(...args)};
-      shared = {source,module:data.module,documents:new Map()};
+      shared = {source,module:data.module,credentials:data.credentials,extended:data.extended,documents:new Map(),timer:undefined};
       this.#entries.set(key,shared);
       const closed = () => {
+        clearTimeout(shared.timer);
         this.#entries.delete(key);
         page.context.services?.leave(source);
       };
@@ -643,6 +658,8 @@ export class SharedWorkers {
       };
       shared.worker = new Worker(source,{...data,shared:{closed,tell}});
     }
+    clearTimeout(shared.timer);
+    if (!shared.documents.size) shared.source.page = frame.page;
     if (!shared.documents.has(frame)) shared.documents.set(frame,[]);
     shared.documents.get(frame).push(id);
     shared.worker.message(port);
@@ -662,7 +679,9 @@ export class SharedWorkers {
   leave(frame) {
     for (const entry of [...this.#entries.values()]) {
       if (!entry.documents.delete(frame)) continue;
-      if (!entry.documents.size) entry.worker.close();
+      // One that asked for it outlives its last document for a while.
+      if (!entry.documents.size && entry.extended) (entry.timer = setTimeout(() => entry.worker.close(),EXTENDED)).unref?.();
+      else if (!entry.documents.size) entry.worker.close();
       else entry.source.page = entry.documents.keys().next().value.page;
     }
   }

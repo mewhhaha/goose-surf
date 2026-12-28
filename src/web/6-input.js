@@ -715,10 +715,9 @@ const clickWorks = (a, target, ev, trusted) => {
         const f = formOf(a);
         if (f) {
           if ($.connected(f)) {
-            // Only a direct pointing-device activation chooses a coordinate.
-            if (t === 'image' && trusted && a === target && ev.pointerId >= 0 && ev.detail > 0) {
-              hide(a, CLICKED, [ev.offsetX, ev.offsetY]);
-            }
+            // Only a click at a place chooses a coordinate: one of a pointing
+            // device or an event the page made, but no key and not click().
+            if (t === 'image') hide(a, CLICKED, a === target && !(ev.pointerId < 0) && (!trusted || ev.detail > 0) ? [ev.offsetX, ev.offsetY] : [0, 0]);
             K.requestSubmit(f, a, trusted);
           }
           return true;

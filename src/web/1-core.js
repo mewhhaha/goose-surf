@@ -221,8 +221,9 @@ const messagePorts = v => {
 };
 const memberIs = (name, k, kind, ok) => v => { if (v !== null && !ok(v)) throw new TypeError(`Failed to construct '${name}': Failed to read the '${k}' property from '${name}Init': Failed to convert value to '${kind}'.`); return v; };
 const MEMBERS = { submitter: memberIs('SubmitEvent', 'submitter', 'HTMLElement', v => $.isNode(v) && v instanceof G.HTMLElement), formData: memberIs('FormDataEvent', 'formData', 'FormData', v => v instanceof G.FormData), ports: messagePorts, origin: v => usv(v), view: v => { if (v !== null && v !== G && !(G.Window && v instanceof G.Window)) throw new TypeError("Failed to construct 'UIEvent': member view is not of type Window."); return v; }, relatedTarget: v => eventTarget(v, 'relatedTarget'), source: v => v, code: v => v };
-const INTS = new Set(['persistentDeviceId','detail', 'button', 'buttons', 'lineno', 'colno', 'location', 'keyCode', 'charCode', 'which', 'deltaMode', 'loaded', 'total', 'pointerId', 'tiltX', 'tiltY', 'twist']);
-const member = (k, v, was) => (v === undefined ? was : MEMBERS[k] && typeof was !== 'number' ? (k === 'code' ? str(v) : MEMBERS[k](v)) : typeof was === 'boolean' ? !!v : typeof was === 'string' ? str(v) : typeof was === 'number' ? (INTS.has(k) ? (k === 'button' ? (toLong(v) << 16) >> 16 : k === 'buttons' ? toULong(v) & 0xffff : k === 'loaded' || k === 'total' ? Math.trunc(Number(v)) || 0 : toLong(v)) : Number(v)) : v);
+const INTS = new Set(['persistentDeviceId','detail', 'button', 'buttons', 'lineno', 'colno', 'location', 'keyCode', 'charCode', 'which', 'deltaMode', 'pointerId', 'tiltX', 'tiltY', 'twist']);
+const finiteDouble = v => { v = Number(v); if (!Number.isFinite(v)) throw new TypeError('The provided double value is non-finite.'); return v; };
+const member = (k, v, was) => (v === undefined ? was : MEMBERS[k] && typeof was !== 'number' ? (k === 'code' ? str(v) : MEMBERS[k](v)) : typeof was === 'boolean' ? !!v : typeof was === 'string' ? str(v) : typeof was === 'number' ? (INTS.has(k) ? (k === 'button' ? (toLong(v) << 16) >> 16 : k === 'buttons' ? toULong(v) & 0xffff : toLong(v)) : k === 'loaded' || k === 'total' ? finiteDouble(v) : Number(v)) : v);
 const subEvent = (name, Base, fields, extra) => {
   const keys = Object.keys(fields).sort(), aimed = name === 'ToggleEvent' || name === 'CommandEvent' || name === 'InterestEvent';
   const cls = ({ [name]: class extends Base {
@@ -474,7 +475,9 @@ const errorPlace = e => {
 // Scripts of other sites that ran without their leave to read them.
 const mutedURLs = new Set();
 const report = (e, explicit = false, place = null) => {
-  if (K.reporting) return;
+  if (!explicit) place ??= K.unreadPlace?.(e) ?? null;
+  // An error handler that throws isn't asked about that.
+  if (K.reporting) { K.tellCreator?.(e, place); $.report(e); return; }
   K.reporting = true;
   try {
     // What went wrong in another site's script is not for the page to know.
@@ -487,7 +490,7 @@ const report = (e, explicit = false, place = null) => {
     ev[EV].trusted = true;
     ev[EV].deferCheckpoint = true;
     dispatch(G, ev);
-    if (!ev.defaultPrevented) $.report(e);
+    if (!ev.defaultPrevented) { K.tellCreator?.(e, place, [muted ? 'Script error.' : 'Uncaught ' + message, at]); $.report(e); }
   } finally { K.reporting = false; }
 };
 K.report = report;
@@ -497,6 +500,13 @@ K.rejected = (promise, reason) => {
   dispatch(G, ev);
   if (!ev.defaultPrevented) $.report(reason);
 };
+K.rejectionHandled = (promise, reason) => {
+  const ev = new PromiseRejectionEvent('rejectionhandled', { promise, reason });
+  ev[EV].trusted = true;
+  dispatch(G, ev);
+};
+// An exception that a callback let through is for the window that is from.
+const reportOf = (callback, e) => (K.realms && $.callbackHook(callback) || report)(e);
 
 // An inline on* attribute compiles on first use.
 const BODY_EVENTS = new Set(['blur', 'error', 'focus', 'load', 'resize', 'scroll', 'afterprint', 'beforeprint', 'beforeunload', 'hashchange', 'languagechange', 'message', 'messageerror', 'offline', 'online', 'pagehide', 'pagereveal', 'pageshow', 'pageswap', 'popstate', 'rejectionhandled', 'storage', 'unhandledrejection', 'unload']);
@@ -504,13 +514,15 @@ const inlineHandler = (node, type) => {
   if (!$.isNode(node) || $.kind(node) !== 1) return null;
   const timing = (type === 'beginEvent' || type === 'repeatEvent' || type === 'endEvent') && $.ns(node) === 1;
   const src = $.attr(node, 'on' + (timing ? type.slice(0,-5) : lc(type)));
-  if (src === null || docInfo(node.ownerDocument) || !K.may('scripts')) return null;
+  if (src === null || type === 'readystatechange' || type === 'visibilitychange' || docInfo(node.ownerDocument) || !K.may('scripts')) return null;
   const cache = node[HAND] || hide(node, HAND, {});
   const key = '@' + type;
   if (!cache[key] || cache[key].src !== src) {
     let fn = null;
+    // One that can't be compiled is none at all, for its own error too.
+    const made = cache[key] = { src, fn: null };
     if (K.handlerAllowed(node, src)) try { fn = inlineFunction(node, type, src); } catch (e) { report(e); }
-    cache[key] = { src, fn };
+    made.fn = fn;
   }
   return cache[key].fn;
 };
@@ -520,16 +532,21 @@ const inlineFunction = (node, type, src) => {
   const own = !(BODY_EVENTS.has(type) && /^(body|frameset)$/.test($.name(node)) && $.ns(node) === 0) && node !== G;
   $.scriptHost(-2); // it belongs to the document, and can't see its own name
   const f = (0, G.eval)(`(function ($d, $f, $e) { with ($d) { with ($f) { with ($e) { return function on${type}(${body ? 'event, source, lineno, colno, error' : 'event'}) {\n${src}\n}; } } } })`);
-  return f(own ? document : {}, own && formOf(node) || {}, own ? node : {});
+  return f(own ? document : {}, own && ($.state(node) & 64 || /^(?:button|fieldset|img|input|object|output|select|textarea)$/.test($.name(node))) && formOf(node) || {}, own ? node : {});
 };
 const handlerOf = (t, type) => {
   const h = t[HAND];
-  if (h && type in h) return h[type];
+  if (h && type in h) {
+    // A body that came after the page set the window's own replaced that.
+    const body = t === G && BODY_EVENTS.has(type) && h['#' + type] !== undefined ? G.document?.body : null, src = body ? $.attr(body, 'on' + type) : null;
+    if (src === null || src === h['#' + type][0]) return h[type];
+  }
   if (t === G) { if (!BODY_EVENTS.has(type)) return null; const b = G.document && G.document.body; return b ? inlineHandler(b, type) : null; }
   if (t === G.document) return null;
   if (BODY_EVENTS.has(type) && $.isNode(t) && t === (G.document && G.document.body)) return null;
   return inlineHandler(t, type);
 };
+K.handlerOf = handlerOf;
 const hasWinListener = type => !!(G[LIST]?.get(type)?.length || handlerOf(G, type));
 const LEGACY = { animationend: 'webkitAnimationEnd', animationiteration: 'webkitAnimationIteration', animationstart: 'webkitAnimationStart', transitionend: 'webkitTransitionEnd' };
 const callHandler = (t, ev, fn) => {
@@ -862,6 +879,11 @@ const onHandlers = (proto, names, types = handlerTypes) => {
           if (this !== undefined && this !== null && !isGlobal(this)) { if (lenient) return null; throw new TypeError('Illegal invocation'); }
           return handlerOf(G, type) || null;
         }
+        if (isNodeProto && K.realms && $.isNode(this)) {
+          // What an attribute says is a function of the window that shows it.
+          const other = docOf(this)[KEEPER];
+          if (other && other !== K && other.handlerOf) return other.handlerOf(this, type) || null;
+        }
         if ((owns && !owns.call(proto, this)) || (isNodeProto && !$.isNode(this))) { if (lenient) return null; throw new TypeError('Illegal invocation'); }
         return handlerOf(handlerTarget(this, n), type) || null;
       },
@@ -877,6 +899,7 @@ const onHandlers = (proto, names, types = handlerTypes) => {
         if (target !== G) anyNodeListeners = true;
         const h = target[HAND] || hide(target, HAND, {});
         h[type] = typeof v === 'function' || (v && typeof v === 'object') ? v : null;
+        if (target === G && BODY_EVENTS.has(type)) { const body = G.document?.body; h['#' + type] = [body ? $.attr(body, 'on' + type) : null]; }
         const arr = listOf(target, type), i = arr.findIndex(l => l.handler);
         if (h[type] === null) { if (i >= 0) arr[i].gone = true, arr.splice(i, 1); } else if (i < 0) arr[arr.length] = { handler: true, capture: false };
       },
@@ -906,7 +929,7 @@ const mutationList = queue => {
 const deliverMutations = K.deliverMutations = (cb, observer, queue) => {
   if (K.left) return;
   const call = () => Reflect.apply(cb, observer, [mutationList(queue), observer]);
-  try { K.scriptTimed('user-callback', 'MutationCallback', cb, call); } catch (e) { report(e); }
+  try { K.scriptTimed('user-callback', 'MutationCallback', cb, call); } catch (e) { reportOf(cb, e); }
 };
 // What the observers ask for, in short. It is shared as they are: a method of
 // one realm must know of what was watched through another.

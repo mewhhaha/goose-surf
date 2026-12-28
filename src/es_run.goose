@@ -204,7 +204,7 @@ recursive fn run_event_loop(es: Es&, budget_ms: i64) {
         let r, ok = call_at(es, base + 2, n);
         host_timer_ran(es);
         if started >= 0 { host_timer_done(es, started, tm.interval >= 0, tm.fn_v); }
-        if !ok { let e = es.exc; host_report(es, e); }
+        if !ok { let e = es.exc; host_report_of(es, tm.fn_v, e); }
         es.async_current = parent;
         es.sp = base;
     }

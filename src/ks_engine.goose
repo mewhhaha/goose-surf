@@ -45,7 +45,9 @@ recursive fn dispatch_tasks(es: Es&) {
         let start = page_ticks(es);
         let prev_trace = es.async_current;
         es.async_current = m.trace;
-        if es.objs[m.callback].cls == OC_FINALIZATION {
+        if es.objs[m.callback].cls == OC_PROMISE {
+            rejection_task(es, m.callback);
+        } else if es.objs[m.callback].cls == OC_FINALIZATION {
             if !registry_cleanup(es, m.callback) { let e = es.exc; host_report(es, e); }
         } else {
             let v, ok = call0(es, v_obj(m.callback), v_undef());
@@ -75,7 +77,6 @@ recursive fn settle(es: Es&) {
     run_microtasks(es);
     // Timers can dispatch load or another event that posts a message.
     if es.page_tasks.len > 0 { dispatch_tasks(es); }
-    report_rejections(es);
     // An animation can end while a document is asked. What it tells the page
     // is run here, as nothing else may come, and that can be news again.
     var again = true;
@@ -145,32 +146,28 @@ recursive fn present_cast(es: Es&) {
 // timers or other work remained at the end of the last task.
 fn report_idle(es: Es&) {
     clock_tick(es);
-    var due: i64 = if es.page_tasks.len > 0 || es.rejects.len > 0 { 0 } else { -1 };
+    var due: i64 = if es.page_tasks.len > 0 { 0 } else { -1 };
     for t in es.timers { if t.live && (due < 0 || t.due < due) { due = t.due; } }
     if es.cast_params >= 0 && (due < 0 || due > es.cast_due) { due = es.cast_due; }
+    es.out_said = 0;
     out(es, "{\"idle\":");
     if due < 0 { out(es, "-1"); } else { out_int(es, max(0, due - es.now_ms)); }
     out(es, "}\n");
     out_flush(es);
 }
-// Rejected promises that nothing has handled by now. The page is told in a task
-// after the one that rejected them, so what was queued before comes first.
-recursive fn report_rejections(es: Es&) {
-    let n = es.rejects_noted;
-    for i in n {
-        let p = es.rejects[i];
-        if es.promises[es.objs[p].a].handled { continue; }
-        let reason = es.promises[es.objs[p].a].value;
-        let r: i64 = es.promises[es.objs[p].a].realm;
-        if es.realms[r].gone { continue; }
-        es.realm = r;
-        hook2(es, "rejected", v_obj(p), reason);
-        run_microtasks(es);
+// A promise was rejected and nothing had handled it when the script was over,
+// or something handles now what the page has heard of.
+recursive fn rejection_task(es: Es&, p: i64) {
+    let rec = es.objs[p].a;
+    let reason = es.promises[rec].value;
+    if es.promises[rec].handled {
+        if !es.promises[rec].told { return; }
+        es.promises[rec].told = false;
+        hook2(es, "rejectionHandled", v_obj(p), reason);
+        return;
     }
-    let rest = es.rejects.len - n;
-    for i in rest { es.rejects[i] = es.rejects[n + i]; }
-    es.rejects.resize(rest);
-    es.rejects_noted = rest;
+    hook2(es, "rejected", v_obj(p), reason);
+    if !es.promises[rec].handled { es.promises[rec].told = true; }
 }
 recursive fn run_list(es: Es&, list: Val) {
     if list.k != VK_OBJ { return; }
@@ -638,8 +635,8 @@ fn main() {
             // Complete each task's microtasks separately. A zero-delay
             // tick lets the host end a short burst without another reply.
             run_microtasks(es);
-            report_rejections(es);
             batch += 1;
+            es.out_said = 0;
             out(es, "{\"idle\":0}\n");
             out_flush(es);
         } else {

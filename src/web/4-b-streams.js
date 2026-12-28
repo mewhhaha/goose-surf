@@ -552,9 +552,13 @@ const pipe = (source, dest, { preventAbort, preventCancel, preventClose, signal 
   if (t.state === 'errored') destErrored(t.error); else watch(t, writer[ST].closed.promise, undefined, destErrored);
   if (s.state === 'closed') sourceClosed(); else watch(s, reader[ST].closed.promise, sourceClosed, undefined);
   if (closeQueued(dest) || t.state === 'closed') { const e = new TypeError('the destination writable stream closed before all data could be piped to it'); if (!preventCancel) shutdown(() => cancelReadable(source, e), true, e); else shutdown(null, true, e); }
+  // Where the first chunk is wanted already, it is asked for right away.
+  let first = t.state === 'writable' && desired(t.ctl[ST]) > 0;
   const step = () => {
     if (closing) return resolvedWith(true);
-    return then(writer[ST].ready.promise, () => {
+    const now = first;
+    first = false;
+    return (now ? f => f() : f => then(writer[ST].ready.promise, f))(() => {
       if (closing) return true;
       const q = pledge();
       readDefault(reader, { chunk: c => { current = then(resolvedWith(undefined), () => then(writeTo(writer, c), undefined, () => {})); quietly(current); q.resolve(false); }, close: () => q.resolve(true), error: () => q.resolve(true) });

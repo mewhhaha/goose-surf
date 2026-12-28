@@ -95,7 +95,11 @@ fn host_post(es: Es&, kind: i64, json: i64) {
     out(es, "}\n");
     // Let the parent process consume a burst of worker messages while the
     // worker is still running. Flush only complete lines, in posting order.
-    if es.out.len >= 16384 && str_eq_ascii(es, kind, "workerSays") { out_flush(es); }
+    // The first ones of a task go at once: it may never end.
+    if str_eq_ascii(es, kind, "workerSays") {
+        es.out_said += 1;
+        if es.out_said <= 64 || es.out.len >= 16384 { out_flush(es); }
+    }
 }
 
 // ----------------------------------------------------------------- prelude
@@ -137,6 +141,17 @@ recursive fn host_report(es: Es&, e: Val) {
     let f = hook_fn(es, "report");
     if is_callable(es, f) { call1(es, f, v_undef(), e); } else { page_error(es, e); }
 }
+// One that a callback let through is for the window that callback is from.
+recursive fn host_report_of(es: Es&, callback: Val, e: Val) {
+    let r = callable_realm(es, callback);
+    if r < 0 || r == es.realm || es.realms[r].gone { host_report(es, e); return; }
+    let back = es.realm;
+    es.realm = r;
+    host_report(es, e);
+    es.realm = back;
+}
+// Does the running script come from another site, without leave to read it?
+fn host_muted(es: Es&) -> bool { return es.fp > 0 && (running_host(es, world_make(realm_now(es), 0)) & 1) == 1; }
 recursive fn page_error(es: Es&, e: Val) {
     event_open(es, "Runtime.exceptionThrown");
     out(es, "{\"timestamp\":");
