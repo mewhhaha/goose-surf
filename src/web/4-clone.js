@@ -232,11 +232,11 @@ const deserialize = ({ root, list, ports }, copyBuffers = false) => {
 };
 const structuredClone = (value, o) => deserialize(serialize(value, transferList(o && asObject(o, "Failed to execute 'structuredClone' on 'Window'").transfer), "'structuredClone' on 'Window'")).value;
 K.structuredClone = structuredClone;
-expose('structuredClone', function (value, options) {
+expose('structuredClone', function structuredClone(value, options = undefined) {
   checkWindow(this);
   need(1, arguments, "'structuredClone' on 'Window'");
   const other = K.realms && this && this !== G && keeperOf(this);
-  return (other && other.structuredClone || structuredClone)(value, options === null ? undefined : options);
+  return (other && other.structuredClone || K.structuredClone)(value, options === null ? undefined : options);
 });
 // A sequence<object>.
 const transferList = l => {
@@ -406,7 +406,7 @@ K.portEvent = ({ id, data, closed }) => {
 const portOf = p => { if (!p || !p[PORT]) throw new TypeError('Illegal invocation'); return p[PORT]; };
 class MessagePort extends EventTarget {
   constructor() { illegal(); }
-  postMessage(message, options) {
+  postMessage(message, options = undefined) {
     portOf(this);
     need(1, arguments, "'postMessage' on 'MessagePort'");
     const metadata = {};
@@ -432,34 +432,40 @@ tag(MessageChannel, 'MessageChannel');
 // Broadcast channels: those of this process hear each other directly in
 // creation order, others of the same origin through the host.
 const sharedCasts = () => treeState.casts ??= [];
+const CAST_NAME = treeState.castName ??= $.symbol('broadcast channel name');
+const castName = channel => {
+  if (!_hasOwn.call(channel, CAST_NAME)) throw new TypeError('Illegal invocation');
+  return channel[CAST_NAME];
+};
 class BroadcastChannel extends EventTarget {
   constructor(name) {
     need(1, arguments, "construct 'BroadcastChannel'");
     super();
-    hide(this, '_name', usv(str(name)));
+    hide(this, CAST_NAME, usv(str(name)));
     hide(this, '_owner', K);
     // A page that goes away may still tell others, on their own queues.
     hide(this, '_queue', f => queueTask(f));
     hide(this, '_deliver', (record, origin, copyBuffers) => { if (!K.left) deliver(this, record, { origin }, copyBuffers); });
     if (!K.left) sharedCasts().push(this);
   }
-  get name() { return this._name; }
+  get name() { return castName(this); }
   postMessage(message) {
+    const name = castName(this);
     need(1, arguments, "'postMessage' on 'BroadcastChannel'");
     if (this._owner?.left || this._owner?.workerClosing) return;
     const list = sharedCasts();
     if (!list.includes(this)) fail('InvalidStateError', "Failed to execute 'postMessage' on 'BroadcastChannel': Channel is closed");
     const record = serialize(message, [], "'postMessage' on 'BroadcastChannel'");
-    hearCast(this._name, record, this);
+    hearCast(name, record, this);
     let data = null;
     try { data = wire(record); } catch { return; }
-    $.post('broadcast', JSON.stringify({ name: this._name, data }));
+    $.post('broadcast', JSON.stringify({ name, data }));
   }
-  close() { const list = sharedCasts(), i = list.indexOf(this); if (i >= 0) list.splice(i, 1); }
+  close() { castName(this); const list = sharedCasts(), i = list.indexOf(this); if (i >= 0) list.splice(i, 1); }
 }
 const hearCast = (name, record, from) => {
   const list = sharedCasts(), origin = K.originHere();
-  const targets = list.filter(c => c !== from && c._name === name);
+  const targets = list.filter(c => c !== from && c[CAST_NAME] === name);
   // Each recipient gets its own ArrayBuffers. Within a single graph,
   // deserialize still reuses the buffer for every view and alias.
   const copyBuffers = targets.length > 1;

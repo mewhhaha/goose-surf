@@ -2512,6 +2512,122 @@ if (process.env.KS_WEBGL2 === '1' || only.some(n => n === 'webgl2' || n === 'web
     }),[0,255,255,255]);
   };
 }
+T.canvasBindings = async ({page}) => {
+  await page.goto(base + '/local-worker/');
+  const result = await page.evaluate(async () => {
+    const errors = [];
+    function rejectsReceiver(fn, value, ...args) {
+      try { fn.call(value, ...args); }
+      catch (error) { if (error instanceof TypeError) return; }
+      errors.push(fn.name);
+    }
+    const canvas = new OffscreenCanvas(2, 2);
+    const ctx = canvas.getContext('2d');
+    const image = new ImageData(2, 2);
+    const data = Object.getOwnPropertyDescriptor(ImageData.prototype, 'data');
+    if (!data || data.get.call(image) !== image.data) errors.push('data');
+    if (data) rejectsReceiver(data.get, {});
+    for (const proto of [CanvasRenderingContext2D.prototype, OffscreenCanvasRenderingContext2D.prototype]) {
+      for (const key of ['lineWidth', 'textAlign', 'letterSpacing']) {
+        const {set} = Object.getOwnPropertyDescriptor(proto, key);
+        rejectsReceiver(set, {}, undefined);
+      }
+      rejectsReceiver(proto.isContextLost, {});
+      rejectsReceiver(proto.createLinearGradient, null, 0, 0, 1, 1);
+      rejectsReceiver(proto.createRadialGradient, {}, 0, 0, -1, 0, 0, 1);
+      rejectsReceiver(proto.createConicGradient, {}, 0, 0, 0);
+    }
+    const gradient = ctx.createLinearGradient(0, 0, 1, 1);
+    const pattern = ctx.createPattern(canvas, 'repeat');
+    rejectsReceiver(gradient.addColorStop, pattern, 7, 'red');
+    rejectsReceiver(pattern.setTransform, gradient);
+    let promise;
+    try { promise = canvas.convertToBlob.call({}); } catch {}
+    if (!(promise instanceof Promise && await promise.then(() => false, e => e instanceof TypeError)))
+      errors.push('convertToBlob');
+    ctx.lineWidth = -1;
+    ctx.textAlign = 'invalid';
+    ctx.letterSpacing = 'invalid';
+    ctx.fillStyle = 'red';
+    ctx.fillRect(0, 0, 2, 2);
+    const copy = document.createElement('canvas').getContext('2d');
+    copy.drawImage(canvas, 0, 0);
+    const lengths = ['setTransform', 'fill', 'stroke', 'clip', 'isPointInPath', 'isPointInStroke',
+      'fillText', 'strokeText', 'drawImage', 'createImageData', 'getImageData', 'putImageData', 'roundRect'];
+    return {errors, state:[ctx.lineWidth, ctx.textAlign, ctx.letterSpacing],
+      pixel:[...copy.getImageData(1, 1, 1, 1).data],
+      arities:[ImageData.length, Path2D.length, Path2D.prototype.addPath.length, Path2D.prototype.roundRect.length,
+        pattern.setTransform.length, canvas.getContext.length, ...lengths.map(k => ctx[k].length)]};
+  });
+  assert.deepEqual(result, {errors:[], state:[1, 'start', '0px'], pixel:[255, 0, 0, 255],
+    arities:[2, 0, 1, 4, 0, 1, 0, 0, 0, 0, 2, 2, 3, 3, 3, 1, 4, 3, 4]});
+};
+
+T.messageBindings = async ({page}) => {
+  await page.goto(base + '/local-worker/');
+  const result = await page.evaluate(async () => {
+    const errors = [];
+    const channel = new BroadcastChannel('bindings');
+    const {get} = Object.getOwnPropertyDescriptor(BroadcastChannel.prototype, 'name');
+    for (const fn of [get, channel.close, channel.postMessage, Worker.prototype.postMessage, Worker.prototype.terminate]) {
+      try { fn.call({}, 'test'); errors.push(fn.name); }
+      catch (e) { if (!(e instanceof TypeError)) throw e; }
+    }
+    const frame = document.createElement('iframe');
+    document.body.append(frame);
+    const peer = new frame.contentWindow.BroadcastChannel(channel.name);
+    const received = new Promise(resolve => peer.onmessage = e => resolve(e.data));
+    channel.postMessage('ok');
+    const message = await received;
+    peer.close();
+    channel.close();
+    channel.close();
+    frame.remove();
+    try { channel.postMessage('closed'); errors.push('closed'); }
+    catch (e) { if (e.name !== 'InvalidStateError') throw e; }
+    return [errors, message, Worker.length, Worker.prototype.postMessage.length,
+      MessagePort.prototype.postMessage.length, PromiseRejectionEvent.length, structuredClone.name, structuredClone.length];
+  });
+  assert.deepEqual(result, [[], 'ok', 1, 1, 1, 2, 'structuredClone', 1]);
+};
+
+T.workerLocationBindings = async ({page}) => {
+  await page.goto(base + '/local-worker/');
+  const result = await page.evaluate(async () => {
+    const url = URL.createObjectURL(new Blob([`
+      const errors = [];
+      for (const C of [WorkerGlobalScope, DedicatedWorkerGlobalScope]) {
+        try { new C(); errors.push(C.name); } catch (e) { if (!(e instanceof TypeError)) throw e; }
+      }
+      for (const key of ['href', 'origin', 'protocol', 'host', 'hostname', 'port', 'pathname', 'search', 'hash']) {
+        const {get} = Object.getOwnPropertyDescriptor(WorkerLocation.prototype, key);
+        if (get.name !== 'get ' + key || get.call(location) !== location[key]) errors.push(key);
+      }
+      try { location.toString.call({href:'false'}); errors.push('toString'); }
+      catch (e) { if (!(e instanceof TypeError)) throw e; }
+      for (const key of ['Plugin', 'PluginArray', 'MimeType', 'MimeTypeArray']) {
+        if (key in self) errors.push(key);
+      }
+      for (const key of ['onmessage', 'onmessageerror', 'requestAnimationFrame', 'cancelAnimationFrame']) {
+        if (!Object.prototype.propertyIsEnumerable.call(self, key)) errors.push(key);
+      }
+      try { cancelAnimationFrame(); errors.push('cancelAnimationFrame'); }
+      catch (e) { if (!(e instanceof TypeError)) throw e; }
+      postMessage([errors, String(location) === location.href, postMessage.length,
+        Object.getOwnPropertyDescriptor(WorkerGlobalScope.prototype, 'origin').get.name,
+        Object.getOwnPropertyDescriptor(self, 'name').get.name]);
+    `], {type:'text/javascript'}));
+    const worker = new Worker(url);
+    try {
+      return await new Promise((resolve, reject) => {
+        worker.onmessage = e => resolve(e.data);
+        worker.onerror = e => reject(new Error(e.message));
+      });
+    } finally { worker.terminate(); URL.revokeObjectURL(url); }
+  });
+  assert.deepEqual(result, [[], true, 1, 'get origin', 'get name']);
+};
+
 T.canvasSize = async ({page}) => {
   await page.setContent('<!doctype html><canvas width=1000 height=640></canvas>');
   const sizes = await page.evaluate(() => {
