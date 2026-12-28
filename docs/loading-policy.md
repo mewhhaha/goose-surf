@@ -14,9 +14,11 @@ by the test. For example, from the project directory run
 KS_FIXTURE_ORIGINS=http://127.0.0.1:8080 tools/limited-browser --port 0
 ```
 
-With this setting the native broker admits loopback HTTP(S) destinations
-on the listed origins and the corresponding WebSocket endpoints. Redirect
-targets and worker loads must also qualify. Omitting the list permits
+With this setting the [native host](../src/ks_host_io.goose) restricts the
+[Goose transport](../src/ks_http1.goose) to listed loopback HTTP origins and
+corresponding WS endpoints. The current transport does not implement TLS.
+HTTPS entries do not authorize plain HTTP or WS. Redirect targets and
+worker loads must also qualify. Omitting the list permits
 other loopback ports. Do not rely on the Node adapter for enforcement.
 Keep other local services separate from the fixtures.
 
@@ -68,6 +70,10 @@ change. The local compatibility results and resource checks alone cannot
 establish that boundary.
 
 ## Local evidence for independent review
+
+The [isolation review packet](isolation-review-packet.md) records the current
+pure-Goose checks and how to repeat them on a local archive. The independent
+decision for [#95](https://github.com/mewhhaha/goose-surf/issues/95) is pending.
 
 The [v0.1.0-alpha.1 scorecard](releases/v0.1.0-alpha.1/README.md)
 records local checks on both Linux packages at `803a908`. The
