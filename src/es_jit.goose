@@ -332,6 +332,7 @@ fn jit_sync_arenas(es: Es&, world: i64, lens: i64[:], init_mask: i64 = 0) {
         es.jit_fl_bits = pfl;
     }
     var fl: i64 = es.jit_fl_bits | 128; // 128 signals mapents kind=7 refill & lens[10] trim are enabled
+    if es.objs[P_ARRAY].el_len != 0 { fl = fl & ~260; } // an element there bumps no version
     if dbg_on { fl = fl | 1; }
     if es.realms.len > 1 { fl = fl | 2; }
     if es.names_used.count > 0 { fl = fl | 8; }

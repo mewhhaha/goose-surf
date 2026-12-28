@@ -563,7 +563,8 @@ const dataOfTarget = (t, p) => {
   }
   return d;
 };
-const styleData = o => STYLE_DATA.get(o) ?? o[SD];
+// Reading through a proxy hands its target to the getters here.
+const styleData = o => STYLE_DATA.get(o) ?? o[SD] ?? dataOfTarget(o);
 const blockText = map => DECLS.lines(map).join(' ');
 class CSSStyleDeclaration {
   constructor() { illegal(); }

@@ -702,7 +702,7 @@ export class Frame {
     if (other.main && (this.allows('top-navigation') || (userActivation && this.allows('top-navigation-by-user-activation')))) return true;
     return false;
   }
-  #frame({ elementPolicy, key, url, html, csp, place, first, uncommitted, fromInitial, replace, object, name, width, height, zoom, hidden, margins, sandbox, allow, allowfullscreen, mime, method, body, contentType, from, policy, byScript, refused, form }) {
+  #frame({ elementPolicy, key, url, html, csp, place, first, uncommitted, fromInitial, replace, object, name, width, height, zoom, hidden, margins, sandbox, allow, allowfullscreen, mime, method, body, contentType, from, policy, byScript, refused, form, timed }) {
     let child = this.children.get(key), old;
     if (!child) {
       child = new Frame(this.page, { parent: this, key, name, place });
@@ -733,7 +733,7 @@ export class Frame {
       this.engine?.fetched(-1, {frameLoaded:key, stopped:true});
     else {
       const asked = this.askedBy({ from, policy });
-      const go = () => child.navigate(url, { ...asked, replace: first || fromInitial || replace, object, method, body, contentType, form }).catch(() => {});
+      const go = () => child.navigate(url, { ...asked, replace: first || fromInitial || replace, object, method, body, contentType, form, timed }).catch(() => {});
       if (first || fromInitial) go(); else child.#soon(go, this); // in turn with what the frame asked for itself
     }
   }
@@ -866,7 +866,7 @@ export class Frame {
   }
   // Loads a URL into the frame. Resolves once it commits (or turns out not
   // to) with {loaderId} and perhaps {errorText}; `committed` runs just before.
-  async navigate(url, { browserInitiated = false, initiator = null, form = false, object = false, method = 'GET', body = null, contentType, replace = false, source = null, policy: askedPolicy = '', referer, history = null, cache = 'default', gesture = false, committed = () => {} } = {}) {
+  async navigate(url, { timed = false, browserInitiated = false, initiator = null, form = false, object = false, method = 'GET', body = null, contentType, replace = false, source = null, policy: askedPolicy = '', referer, history = null, cache = 'default', gesture = false, committed = () => {} } = {}) {
     if (!URL.canParse(url)) throw Object.assign(new Error('Cannot navigate to invalid URL'), { code: -32000 });
     const { page } = this;
     const n = ++this.#navigation;
@@ -1066,6 +1066,8 @@ export class Frame {
       const r = await page.network.load(this, { kind:'document', url, method, headers, body: body && Buffer.from(body, 'latin1'),
         navigation: history === null ? '' : history === this.at && !this.#restored ? 'reload' : 'history',
         referer, policy:askedPolicy, loaderId, requestId:loaderId, cache, hops, required, progress:object || framing || formed ? undefined : progress });
+      const saved = !object && !r.error && !displayable(r); // a download isn't the frame's
+      if (timed && !saved && n === this.#navigation && !this.#closed) this.parent?.engine?.fetched(-1, {frameTimed:[this.key, r.timed ?? null]});
       if (swapping) await swapping;
       clearTimeout(timer);
       if (n !== this.#navigation || this.#closed) return { loaderId, errorText: 'net::ERR_ABORTED' };

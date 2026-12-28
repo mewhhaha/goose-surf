@@ -662,6 +662,17 @@ K.click = (target, ev, trusted, onLabel = false) => {
   for (const n of path) if (clickWorks(n, target, ev, trusted)) break;
   return true;
 };
+// https://html.spec.whatwg.org/multipage/links.html#hyperlink-auditing
+const tellPing = (a, href) => {
+  if (!/^https?:/.test(href)) return;
+  for (const word of $.attr(a, 'ping').split(/[ \t\n\f\r]+/)) {
+    const url = word && resolved(word);
+    if (!url || !/^https?:/.test(url)) continue;
+    const own = new URL(url).origin === K.originHere(), headers = [['ping-to', href], ['content-type', 'text/ping']];
+    if (own || !/^https:/.test(K.url)) headers.push(['ping-from', K.url]);
+    loadURL({ kind: 'fetch', initiator: 'ping', stream: true, url, method: 'POST', headers, body: 'PING', mode: 'no-cors', credentials: 'include', policy: 'no-referrer', keepalive: true }, () => {});
+  }
+};
 // What a click does at one of the elements it went through, now that all have heard
 // of it. False if it does nothing there, or leaves the click to what the element is in.
 const clickWorks = (a, target, ev, trusted) => {
@@ -677,6 +688,7 @@ const clickWorks = (a, target, ev, trusted) => {
       if (richHost(a)) return true;
       const href = resolved(link);
       if (href === null) return true;
+      if ($.attr(a, 'ping')) tellPing(a, href);
       const to = targetOf(a, $.attr(a, 'target'));
       const name = $.attr(a, 'download');
       if (name !== null) {
@@ -2171,7 +2183,7 @@ const pointer = (type, p, o) => {
     init.clientX = init.screenX = p.x;
     init.clientY = init.screenY = p.y;
   }
-  return new PointerEvent(type, { ...init, pointerId:1, pointerType:'mouse', isPrimary:true, pressure:p.buttons ? 0.5 : 0, ...o });
+  return new PointerEvent(type, { ...init, pointerId:1, pointerType:'mouse', isPrimary:true, pressure:p.buttons ? 0.5 : 0, ...(p.touched ? { pointerType:'touch', pointerId:p.pointerId } : null), ...o });
 };
 // A change of capture takes effect just before the next pointer event.
 // hasPointerCapture observes the pending target immediately.
@@ -2207,9 +2219,9 @@ const hover = (t, p) => {
   overPicker = inPicker;
   // A removed target can be reinserted before the next layout. Keep the
   // old entry only if it still belongs to the last surviving ancestor.
-  if (over === t && (!over || $.parent(over) === overChain[1])) return;
+  if (over === t && (!over || chain(over)[1] === overChain[1])) return;
   const parent = overChain.find((n,i) => i > 0 && $.connected(n));
-  const old = over && $.connected(over) && (!parent || $.contains(parent,over)) ? over : null;
+  const old = over && $.connected(over) && (!parent || chain(over).includes(parent)) ? over : null;
   if (old === t && over === t) return;
   p = {...p, button:'none', [HIT_PSEUDO]:null};
   const a = overChain.filter(n => (old || n !== over) && $.connected(n)), b = chain(t);
@@ -2593,6 +2605,7 @@ K.mouse = (p, hosted = false) => {
     const up = chain(t);
     hover(t, p);
     const at = up.find(n => $.connected(n)) || document.documentElement;
+    if (p.buttons & 1) K.inputNow?.(K.now());
     fire(at, pointer('pointermove', p)); if (!quiet) fire(at, new MouseEvent('mousemove', mouseInit(p)));
     if (downAt && (p.buttons & 1) && !downAt.tried && Math.abs(p.x-downAt.x) + Math.abs(p.y-downAt.y) > 3) {
       downAt.tried = true;
@@ -2618,8 +2631,9 @@ K.mouse = (p, hosted = false) => {
     keyPressed = false;
     $.press(t, p[HIT_PICKER] || false, labeledBy(t));
     $.partAt(2, p[HIT_PART] || null);
-    quiet = !fire(t, pointer('pointerdown', p));
-    lightDown(t, p);
+    // A tap has told of its own pointer already.
+    quiet = p.touched ? p.quiet : !fire(t, pointer('pointerdown', p));
+    if (!p.touched) lightDown(t, p);
     const ok = !quiet && fire(t, new MouseEvent('mousedown', mouseInit(p, { detail: n })));
     if (!ok) downAt.tried = true;
     if (p[HIT_PART] && partPressed(p[HIT_PART])) {
@@ -2648,7 +2662,7 @@ K.mouse = (p, hosted = false) => {
     hover(t, p);
     $.press(null);
     $.partAt(2, null);
-    fire(t, pointer('pointerup', p)); lightUp(t, p);
+    if (!p.touched) { fire(t, pointer('pointerup', p)); lightUp(t, p); }
     // What a page did to the press may have taken the ::before or ::after away.
     const part = p[HIT_PSEUDO]?.type;
     if ((part === '::before' || part === '::after') && /^(none|normal)$/.test(G.getComputedStyle(t, part).content)) p[HIT_PSEUDO] = null;
@@ -2723,7 +2737,7 @@ const touchPointer = (q,type) => {
   if (type === 'pointerdown') {
     pointers.set(id,{current:null,next:target,info:{...info,cancelable:false}});
   } else target = applyCapture(id,p) || target;
-  fire(target, pointer(type,p,info));
+  if (!fire(target, pointer(type,p,info)) && type === 'pointerdown') q.quiet = true;
   if (!p.buttons) applyCapture(id,p,true);
   return target;
 };
@@ -2795,7 +2809,7 @@ K.touch = p => {
       if (!g.multi) single = q;
     }
     let allAllowed = true;
-    for (const t of targets) if (!touchEvent(g,'touchmove',t,changed)) { allAllowed = false; if (single) single.allowed = false; }
+    for (const t of targets) if (!touchEvent(g,'touchmove',t,changed)) { allAllowed = false; K.inputNow?.(K.now()); if (single) single.allowed = false; }
     if (g.points.size === 2 && allAllowed && !p.noPinch) {
       const [a, b] = [...g.points.values()];
       const dist = Math.hypot(a.x - b.x, a.y - b.y);
@@ -2857,7 +2871,7 @@ K.touch = p => {
       const shut = q.primary && lightUp(caught || q.t,q);
       const ok = touchEvent(g,'touchend',q.t,[q.contact]);
       if (ok && !shut && q.allowed && !g.multi && !q.moved) {
-        const b = { x:q.x, y:q.y, button:'left', clickCount:1, touched:true };
+        const b = { x:q.x, y:q.y, button:'left', clickCount:1, touched:true, quiet:!!q.quiet, pointerId:q.pointerId };
         K.mouse({...b,type:'mousePressed',buttons:1});
         K.mouse({...b,type:'mouseReleased',buttons:0});
       }

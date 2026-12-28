@@ -1013,11 +1013,11 @@ const forgetAhead = links => {
     if (!entry.result && !entry.link) cancelLoad(entry.id);
   }
 };
-const hostFetch = (o, cb, by = o.kind) => { const id = ++fetchSeq, trace = $.asyncTrace('fetch'), wrapped = K.timeResource(by, o.url, cb); inflight.set(id, trace ? r => queueTask(() => wrapped(r), trace) : wrapped); $.post('fetch', JSON.stringify({ id, ...o })); return id; };
+const hostFetch = (o, cb, by = o.kind) => { const id = ++fetchSeq, trace = $.asyncTrace('fetch'), wrapped = K.timeResource(by, o.url, cb, o); inflight.set(id, trace ? r => queueTask(() => wrapped(r), trace) : wrapped); $.post('fetch', JSON.stringify({ id, ...o, initiator: undefined, veiled: undefined })); return id; };
 // Asks the host something, for a promise.
 K.hostAsk = (what, o) => new Promise((res, rej) => { const id = ++fetchSeq; inflight.set(id, r => res(r.answer)); $.post('ask', JSON.stringify({ id, what, ...o })); });
 const cancelLoad = id => { if (id && inflight.delete(id) | follows.delete(id)) $.post('cancel', JSON.stringify({ id })); };
-K.fetched = (id, r) => { if (r.documentStream) return K.documentChunk(r); if (r.revokeBlob) { blobs.delete(r.revokeBlob); ownedURLs?.delete(r.revokeBlob); } if (r.storage) K.storageNow(r.storage); if (r.cookies) K.cookiesNow(r.cookies); if (r.offline !== undefined) { const next = !!r.offline; if (next !== !!K.offline) { K.offline = next; fire(G, new Event(next ? 'offline' : 'online')); } } if (r.window) K.windowEvent(r.window); if (r.frameLoaded) K.frameLoaded(r.frameLoaded, r.stopped, r.failed); if (r.frameRemote) K.frameRemote(r.frameRemote); if (r.frameIntrinsic) K.frameIntrinsic(r.frameIntrinsic, r.size); if (r.service) K.serviceEvent(r.service); if (r.worker) K.workerEvent(r.worker); if (r.port) K.portEvent(r.port); if (r.broadcast) K.broadcast(r.broadcast); if (r.message !== undefined) K.workerMessage(r.message); if (r.run) K.workerRun(r.run); const cb = inflight.get(id); if (cb) { if (r.more === undefined) { inflight.delete(id); follows.delete(id); } cb(r); } };
+K.fetched = (id, r) => { if (r.documentStream) return K.documentChunk(r); if (r.revokeBlob) { blobs.delete(r.revokeBlob); ownedURLs?.delete(r.revokeBlob); } if (r.storage) K.storageNow(r.storage); if (r.cookies) K.cookiesNow(r.cookies); if (r.offline !== undefined) { const next = !!r.offline; if (next !== !!K.offline) { K.offline = next; fire(G, new Event(next ? 'offline' : 'online')); } } if (r.window) K.windowEvent(r.window); if (r.frameLoaded) K.frameLoaded(r.frameLoaded, r.stopped, r.failed); if (r.frameTimed) K.frameTimed(...r.frameTimed); if (r.frameRemote) K.frameRemote(r.frameRemote); if (r.frameIntrinsic) K.frameIntrinsic(r.frameIntrinsic, r.size); if (r.service) K.serviceEvent(r.service); if (r.worker) K.workerEvent(r.worker); if (r.port) K.portEvent(r.port); if (r.broadcast) K.broadcast(r.broadcast); if (r.message !== undefined) K.workerMessage(r.message); if (r.run) K.workerRun(r.run); const cb = inflight.get(id); if (cb) { if (r.more === undefined) { inflight.delete(id); follows.delete(id); } cb(r); } };
 // A data: URL as a response, or null.
 const dataURL = (u, raster = false) => {
   const m = /^data:([^,]*),([^#]*)/.exec(u);
@@ -1050,7 +1050,7 @@ const loadURL = (o, cb) => {
   let r, follow;
   if (policies.length || o.outside) {
     const then = policed(o, cb);
-    if (!then) { const id = ++fetchSeq; inflight.set(id, cb); K.resourceRefused(o.kind, o.url); queueTask(() => { if (inflight.delete(id)) cb({ error: 'net::ERR_BLOCKED_BY_CSP' }); }, 'fetch'); return id; }
+    if (!then) { const id = ++fetchSeq; inflight.set(id, cb); K.resourceRefused(o.kind, o.url, o); queueTask(() => { if (inflight.delete(id)) cb({ error: 'net::ERR_BLOCKED_BY_CSP' }); }, 'fetch'); return id; }
     cb = then;
     follow = then.follow;
     o = { ...o, policed: true };
@@ -1085,6 +1085,7 @@ const lowerHeaders = l => l.filter(([k]) => !/^set-cookie2?$/i.test(k)).map(([k,
 Object.defineProperty(G, 'fetch', { value: function fetch(input, init = undefined) {
   if (this !== undefined && this !== G) return rejectedWith(new TypeError("Illegal invocation"));
   if (arguments.length === 0) return rejectedWith(new TypeError("Failed to execute 'fetch' on 'Window': 1 argument required, but only 0 present."));
+  const initiator = fetchInitiator;
   return new Promise((res, rej) => {
     const req = new Request(input, init === undefined ? {} : init), r = req[BODY], sig = r.signal;
     if (sig[AB].aborted) { if (r.body && r.body.stream) quietly(cancelReadable(r.body.stream, sig[AB].reason)); rej(sig[AB].reason); return; }
@@ -1116,7 +1117,7 @@ Object.defineProperty(G, 'fetch', { value: function fetch(input, init = undefine
       if (u.scheme !== 'http' && u.scheme !== 'https' && u.scheme !== 'data' && u.scheme !== 'blob') { queueTask(bad); return; }
       if (r.mode === 'same-origin' && !same) { queueTask(bad); return; }
       const list = r.headers[HL].list.map(e => [e[2] || e[0], e[1]]);
-      id = loadURL({ kind: 'fetch', stream: true, url: r.url, blob: r.blob, method: r.method, headers: list, body, redirect: r.redirect, credentials: r.credentials, mode: r.mode, referrer: r.referrer, policy: r.referrerPolicy, cache: r.cache, integrity: r.integrity, keepalive: r.keepalive, bodySourceNull }, x => {
+      id = loadURL({ kind: 'fetch', initiator, stream: true, url: r.url, blob: r.blob, method: r.method, headers: list, body, redirect: r.redirect, credentials: r.credentials, mode: r.mode, referrer: r.referrer, policy: r.referrerPolicy, cache: r.cache, integrity: r.integrity, keepalive: r.keepalive, bodySourceNull }, x => {
         if (over) return;
         if (x.error) { if (isOpaque) { stop(); return; } if (ctl) { stop(); errorBytes(ctl, new TypeError('network error')); } else bad(); return; }
         if (x.chunk !== undefined) { if (!isOpaque) enqueueBytes(ctl, unpack(x.chunk)); return; }
@@ -1145,6 +1146,9 @@ Object.defineProperty(G, 'fetch', { value: function fetch(input, init = undefine
   });
 }, writable: true, configurable: true, enumerable: true });
 const windowFetch = G.fetch;
+// A fetch that isn't the page's own.
+let fetchInitiator;
+const fetchAs = (initiator, url, o) => { fetchInitiator = initiator; try { return windowFetch(url, o); } finally { fetchInitiator = undefined; } };
 const FLR = $.symbol('fetchLater');
 let deferredBytes = 0;
 class FetchLaterResult {
@@ -1317,7 +1321,10 @@ class XMLHttpRequest extends XMLHttpRequestEventTarget {
       if (policies.length && !mayLoad('connect', s.target)) r = { error: 'net::ERR_BLOCKED_BY_CSP' };
       else if (/^(data|blob):/.test(s.target)) r = (/^data:/.test(s.target) ? dataURL(s.target) : blobResponse(s.target, s.method, undefined, s.blob)) || { error: 'bad' };
       else {
+        const from = K.now();
         r = K.ask('load', { ...ask, timeout: s.timeout, policed: policies.length > 0 });
+        K.paused?.(K.now() - from);
+        K.recordResource('xmlhttprequest', s.target, from, r);
         if (r.hops && r.hops.some(url => !mayLoad('connect', url, null, { asked: s.target }))) r = { error: 'net::ERR_BLOCKED_BY_CSP' };
       }
       if (r.cookies) K.cookiesNow(r.cookies);
@@ -1423,37 +1430,45 @@ tag(XMLHttpRequest, 'XMLHttpRequest');
 class EventSource extends EventTarget {
   constructor(u, o = {}) {
     super();
-    hide(this, '_s', { url: new URL(str(u), K.baseURL()).href, state: 0, last: '', retry: 3000, id: 0, timer: 0, with: !!o.withCredentials });
+    need(1, arguments, "'EventSource'");
+    let url;
+    try { url = new URL(usv(str(u)), K.baseURL()).href; } catch { fail('SyntaxError', `Failed to construct 'EventSource': Cannot open an EventSource to '${u}'. The URL is invalid.`); }
+    hide(this, '_s', { url, state: 0, last: '', retry: 3000, id: 0, timer: 0, with: !!o.withCredentials });
     this._open();
   }
   get url() { return this._s.url; } get readyState() { return this._s.state; } get withCredentials() { return this._s.with; }
   _open() {
     const s = this._s;
-    let text = '', bytes = '', type = '', data = [];
+    let bytes = '', type = '', data = [], id = s.last, first = true, origin = new URL(s.url).origin;
+    // Nothing else can be asked for.
+    if (!/^https?:/.test(s.url)) { queueTask(() => { if (s.state !== 2) { s.state = 2; fireSimple(this, 'error'); } }); return; }
     const again = () => { if (s.state === 2) return; s.state = 0; fireSimple(this, 'error'); if (s.state === 0) s.timer = setTimeout(() => this._open(), s.retry); };
     const line = l => {
       if (l === '') {
-        if (data.length) fire(this, new MessageEvent(type || 'message', { data: data.join('\n'), origin: new URL(s.url).origin, lastEventId: s.last }));
+        s.last = id;
+        if (data.length) fire(this, new MessageEvent(type || 'message', { data: data.join('\n'), origin, lastEventId: s.last }));
         type = ''; data = [];
         return;
       }
       const m = /^([^:]*)(?:: ?([\s\S]*))?$/.exec(l), v = m[2] || '';
-      if (m[1] === 'data') data.push(v); else if (m[1] === 'event') type = v; else if (m[1] === 'id') s.last = v; else if (m[1] === 'retry' && /^\d+$/.test(v)) s.retry = +v;
+      if (m[1] === 'data') data.push(v); else if (m[1] === 'event') type = v; else if (m[1] === 'id') { if (!v.includes('\0')) id = v; } else if (m[1] === 'retry' && /^\d+$/.test(v)) s.retry = +v;
     };
-    s.id = loadURL({ kind: 'eventsource', url: s.url, method: 'GET', headers: [['cache-control', 'no-cache'], ...(s.last ? [['last-event-id', s.last]] : [])], body: null, credentials: s.with ? 'include' : 'same-origin' }, r => {
+    s.id = loadURL({ kind: 'eventsource', url: s.url, method: 'GET', headers: [['accept', 'text/event-stream'], ['cache-control', 'no-cache'], ...(s.last ? [['last-event-id', utf8(s.last)]] : [])], body: null, cache: 'no-store', credentials: s.with ? 'include' : 'same-origin' }, r => {
       if (s.state === 2) return;
-      if (r.status !== undefined) {
+      if (r.status !== undefined && r.more !== undefined) {
         if (r.status !== 200 || !/^text\/event-stream/i.test((r.headers.find(h => lc(h[0]) === 'content-type') || [])[1] || '')) { s.state = 2; $.post('cancel', JSON.stringify({ id: s.id })); inflight.delete(s.id); fireSimple(this, 'error'); return; }
         s.state = 1;
+        if (r.url) origin = new URL(r.url).origin;
         fireSimple(this, 'open');
         return;
       }
-      if (r.error === 'net::ERR_BLOCKED_BY_CSP') { s.state = 2; $.post('cancel', JSON.stringify({ id: s.id })); fireSimple(this, 'error'); return; }
+      if (['net::ERR_BLOCKED_BY_CSP', 'net::ERR_ABORTED', 'net::ERR_FAILED'].includes(r.error)) { s.state = 2; $.post('cancel', JSON.stringify({ id: s.id })); fireSimple(this, 'error'); return; }
       if (r.chunk === undefined) { again(); return; }
       bytes += r.chunk;
       // whole lines only, so no character is cut in half
-      const cut = Math.max(bytes.lastIndexOf('\n'), bytes.lastIndexOf('\r', bytes.length - 2));
+      let cut = Math.max(bytes.lastIndexOf('\n'), bytes.lastIndexOf('\r', bytes.length - 2));
       if (cut < 0) return;
+      if (first) { first = false; if (bytes.startsWith('\xef\xbb\xbf')) { bytes = bytes.slice(3); cut -= 3; } }
       const ready = unutf8(bytes.slice(0, cut + 1));
       bytes = bytes.slice(cut + 1);
       for (const l of ready.replace(/\r\n?/g, '\n').split('\n').slice(0, -1)) { line(l); if (s.state === 2) return; }

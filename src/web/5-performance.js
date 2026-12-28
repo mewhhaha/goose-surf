@@ -78,8 +78,18 @@ const drainResourceOverflow = () => {
   }
 };
 const initiators = new Map([['stylesheet','link'],['link','link'],['image','img'],['xhr','xmlhttprequest'],
-  ['font','css'],['prefetch','link'],['script','script'],['module','script'],['fetch','fetch']]);
-const publishResource = (name, initiatorType, startTime, responseStart, responseEnd, local, responseStatus, decodedBodySize) => {
+  ['font','css'],['prefetch','link'],['script','script'],['module','script'],['fetch','fetch'], ['eventsource','other'], ['media','video']]);
+// The addresses that drawing waits for. An element can ask for one that has
+// been loaded ahead of it.
+const heldBy = new Set();
+K.holdsRender = url => {
+  if (heldBy.has(url)) return;
+  heldBy.add(url);
+  for (const e of [...perfLog, ...resourceOverflow]) if (e.entryType === 'resource' && e.name === url) e[PERF].renderBlockingStatus = 'blocking';
+};
+const OPAQUE = { pass:false, readable:false };
+// `t` is what the host says of the request, in milliseconds after it began.
+const publishResource = (name, initiatorType, startTime, t = OPAQUE) => {
   const deferred = overflowPending || resourceCount >= resourceLimit;
   const scheduleDrain = deferred && !overflowPending;
   const queued = deferred && resourceOverflow.length < RESOURCE_OVERFLOW_LIMIT;
@@ -89,17 +99,20 @@ const publishResource = (name, initiatorType, startTime, responseStart, response
     dropped.resource++;
     if (!queued && !perfObservers.size) return;
   } else resourceCount++;
+  const now = Math.max(startTime, K.now()), at = ms => Math.min(now, startTime + ms), pass = t.pass, known = pass || t.readable;
+  const responseEnd = t.end === undefined ? now : at(t.end), fetchStart = pass ? at(t.from) : startTime, connected = pass ? fetchStart : 0, answered = pass ? at(t.headers) : 0;
+  const encoded = known ? t.encoded : 0;
   const entry = K.entry('PerformanceResourceTiming', {
     name, entryType:'resource', initiatorType, startTime, duration:responseEnd-startTime,
-    fetchStart:startTime, responseStart:local ? responseStart : 0, responseEnd,
-    finalResponseHeadersStart:0, firstInterimResponseStart:0,
+    workerStart:0, redirectStart:pass && t.hops ? startTime : 0, redirectEnd:pass && t.hops ? fetchStart : 0, fetchStart,
+    domainLookupStart:connected, domainLookupEnd:connected, connectStart:connected, connectEnd:connected,
+    secureConnectionStart:pass && t.secure ? connected : 0, requestStart:pass ? at(t.asked) : 0,
+    finalResponseHeadersStart:answered, firstInterimResponseStart:0, responseStart:answered, responseEnd,
     workerRouterEvaluationStart:0, workerCacheLookupStart:0,
     workerMatchedRouterSource:'', workerFinalRouterSource:'',
-    responseStatus, decodedBodySize, deliveryType:'', nextHopProtocol:'', serverTiming:[],
-    renderBlockingStatus:'non-blocking', contentType:'', contentEncoding:'',
-    transferSize:0, encodedBodySize:0, requestStart:local ? startTime : 0,
-    workerStart:0, redirectStart:0, redirectEnd:0, domainLookupStart:0, domainLookupEnd:0,
-    connectStart:0, connectEnd:0, secureConnectionStart:0,
+    transferSize:!pass || t.kept === 1 ? 0 : t.kept === 2 ? 300 : encoded + 300, encodedBodySize:encoded, decodedBodySize:known ? t.decoded : 0,
+    responseStatus:t.readable ? t.status : 0, deliveryType:pass && t.kept ? 'cache' : '', nextHopProtocol:pass ? t.protocol : '', serverTiming:[],
+    renderBlockingStatus:heldBy.has(name) ? 'blocking' : 'non-blocking', contentType:t.readable ? t.mime : '', contentEncoding:t.readable ? t.encoding : '',
   }, deferred);
   if (queued) resourceOverflow.push(entry);
   // Queue observer delivery before dispatching the full-buffer event.
@@ -108,37 +121,22 @@ const publishResource = (name, initiatorType, startTime, responseStart, response
     setTimeout(drainResourceOverflow, 0);
   }
 };
-K.recordResource = (initiatorType, name, startTime, r) => {
-  if (!/^https?:/i.test(name)) return;
-  const responseEnd = Math.max(startTime, K.now());
-  const origin = pageOrigin();
-  const local = !r?.opaque && !r?.redirected && origin !== 'null' && name.startsWith(origin + '/');
-  publishResource(name, initiatorType, startTime, responseEnd, responseEnd, local, local ? (r?.status || 0) : 0, local ? (r?.decodedLength || r?.body?.length || 0) : 0);
-};
+K.recordResource = (initiatorType, name, startTime, r) => { if (/^https?:/i.test(name)) publishResource(name, initiatorType, startTime, r?.timed); };
 // A request that a policy held back.
-K.resourceRefused = (kind, name) => { if (initiators.has(kind) && /^https?:/i.test(name)) publishResource(name, initiators.get(kind), K.now(), 0, K.now(), false, 0, 0); };
-K.timeResource = (kind, name, done) => {
-  if (!initiators.has(kind) || !/^https?:/i.test(name)) return done;
-  const startTime = K.now(), initiatorType = initiators.get(kind);
-  let responseStart = 0, responseStatus = 0, decodedBodySize = 0, local = false;
+K.resourceRefused = (kind, name, o) => { if ((o?.initiator || initiators.has(kind)) && /^https?:/i.test(name)) publishResource(name, o?.initiator || initiators.get(kind), K.now()); };
+K.timeResource = (kind, name, done, o) => {
+  const initiatorType = o?.initiator || initiators.get(kind);
+  if (!initiatorType || o?.veiled || !/^https?:/i.test(name)) return done;
+  const startTime = K.now();
   return r => {
-    if (r.status !== undefined) {
-      responseStart = Math.max(startTime,K.now());
-      const origin = pageOrigin();
-      local = !r.opaque && !r.redirected && origin !== 'null' && name.startsWith(origin + '/');
-      if (local) {
-        responseStatus = r.status;
-        decodedBodySize = r.decodedLength || 0;
-      }
-    }
-    if (local && r.chunk) decodedBodySize += r.chunk.length;
-    if (r.more === undefined && !r.stopped) {
-      const responseEnd = Math.max(startTime,responseStart,K.now());
-      publishResource(name, initiatorType, startTime, responseStart, responseEnd, local, responseStatus, decodedBodySize);
-    }
+    if (r.more === undefined && !r.stopped) publishResource(name, initiatorType, startTime, r.timed);
     done(r);
   };
 };
+// Style sheets from elsewhere that a page can't read. What they ask for isn't
+// the page's to know either.
+K.veiledSheets = new Set();
+K.sheetFrom = (url, r) => { const at = r.url || url; if (/^https?:/.test(at) && !r.cors && new URL(at).origin !== pageOrigin()) K.veiledSheets.add(at); return at; };
 const perfObservers = new Set();
 const byStart = l => l.map((e, i) => [e, i]).sort((a, b) => a[0].startTime - b[0].startTime || a[1] - b[1]).map(x => x[0]);
 let tellingDue = false;
@@ -152,12 +150,13 @@ const tellObservers = () => {
     hide(l, PERF, byStart(list));
     const opts = o._needsDropped ? { droppedEntriesCount: droppedFor(o) } : {};
     o._needsDropped = false;
-    try { o._cb.call(o, l, o, opts); } catch (x) { report(x); }
+    const call = () => o._cb.call(o, l, o, opts);
+    try { K.scriptTimed('user-callback', 'PerformanceObserverCallback', o._cb, call); } catch (x) { report(x); }
   }
 };
 const tellSoon = () => { if (!tellingDue) { tellingDue = true; setTimeout(tellObservers, 0); } };
 const queueForObservers = e => {
-  for (const o of perfObservers) if (o._types.has(e.entryType)) { o._q.push(e); tellSoon(); }
+  for (const o of perfObservers) if (o._types.has(e.entryType) && (e.entryType !== 'event' || e.duration >= o._least)) { o._q.push(e); tellSoon(); }
 };
 K.entry = (cls, fields, hidden) => {
   const e = cls === 'mark' ? fields : madeEntry(cls === 'PerformanceResourceTiming' ? PerformanceResourceTiming : G[cls], fields);
@@ -173,7 +172,7 @@ class PerformanceObserverEntryList {
   getEntriesByName(name, type = undefined) { if (!this?.[PERF]) throw new TypeError('Illegal invocation'); need(1, arguments, "'getEntriesByName' on 'PerformanceObserverEntryList'"); return picked(this[PERF], str(name), type === undefined ? type : str(type)); }
 }
 tag(PerformanceObserverEntryList, 'PerformanceObserverEntryList');
-const WINDOW_ENTRY_TYPES = Object.freeze(['mark', 'measure', 'navigation', 'resource']);
+const WINDOW_ENTRY_TYPES = Object.freeze(['element', 'event', 'first-input', 'largest-contentful-paint', 'layout-shift', 'long-animation-frame', 'longtask', 'mark', 'measure', 'navigation', 'paint', 'resource']);
 const WORKER_ENTRY_TYPES = Object.freeze(['mark', 'measure', 'resource']);
 const supportedTypes = () => (G.document ? WINDOW_ENTRY_TYPES : WORKER_ENTRY_TYPES);
 class PerformanceObserver {
@@ -181,7 +180,7 @@ class PerformanceObserver {
     need(1, arguments, "'PerformanceObserver'");
     if (typeof callback !== 'function') throw new TypeError("Failed to construct 'PerformanceObserver': parameter 1 is not of type 'Function'.");
     hide(this, '_cb', callback); hide(this, '_q', []); hide(this, '_types', new Set()); hide(this, '_mode', '');
-    hide(this, '_needsDropped', false);
+    hide(this, '_needsDropped', false); hide(this, '_least', 104);
   }
   observe(options = {}) {
     if (!this?._types) throw new TypeError('Illegal invocation');
@@ -193,7 +192,7 @@ class PerformanceObserver {
     }
     if (type !== undefined) type = str(type);
     if (list === undefined && type === undefined) throw new TypeError(`${what}: An observe() call must include either entryTypes or type arguments.`);
-    if (list !== undefined && (type !== undefined || buffered !== undefined || durationThreshold !== undefined)) throw new TypeError(`${what}: entryTypes must be used on its own.`);
+    if (list !== undefined && type !== undefined) throw new TypeError(`${what}: entryTypes must be used on its own.`);
     const mode = list ? 'multiple' : 'single';
     if (this._mode && this._mode !== mode) fail('InvalidModificationError', `${what}: This PerformanceObserver has performed observe({${list ? 'type' : 'entryTypes'}}), therefore it cannot perform observe({${list ? 'entryTypes' : 'type'}}).`);
     this._mode = mode;
@@ -203,11 +202,14 @@ class PerformanceObserver {
       list = list.filter(t => allowed.includes(t));
       if (!list.length) return;
       this._types = new Set(list);
+      for (const t of list) K.watchPaints?.(t);
     } else {
       if (!allowed.includes(type)) return;
       this._types.add(type);
+      if (type === 'event') this._least = durationThreshold === undefined ? 104 : Math.max(16, asDouble(durationThreshold, what));
+      K.watchPaints?.(type, buffered);
       if (buffered) {
-        const old = picked(allEntries(), undefined, type);
+        const old = K.paintBuffers?.[type]?.filter(e => type !== 'event' || e.duration >= this._least) || picked(allEntries(), undefined, type);
         if (old.length) { this._q.push(...old); tellSoon(); }
       }
     }
@@ -319,9 +321,9 @@ class Performance extends EventTarget {
     need(1, arguments, "'setResourceTimingBufferSize' on 'Performance'");
     resourceLimit = toULong(size);
   }
-  getEntries() { checkPerformance(this); return allEntries(); }
-  getEntriesByType(type) { checkPerformance(this); need(1, arguments, "'getEntriesByType' on 'Performance'"); return picked(allEntries(), undefined, str(type)); }
-  getEntriesByName(name, type = undefined) { checkPerformance(this); need(1, arguments, "'getEntriesByName' on 'Performance'"); return picked(allEntries(), str(name), type === undefined ? type : str(type)); }
+  getEntries() { checkPerformance(this); K.watchPaints?.('paint', true); return allEntries(); }
+  getEntriesByType(type) { checkPerformance(this); need(1, arguments, "'getEntriesByType' on 'Performance'"); type = str(type); if (type === 'paint') K.watchPaints?.(type, true); return picked(allEntries(), undefined, type); }
+  getEntriesByName(name, type = undefined) { checkPerformance(this); need(1, arguments, "'getEntriesByName' on 'Performance'"); name = str(name); if (name.startsWith('first-')) K.watchPaints?.('paint', true); return picked(allEntries(), name, type === undefined ? type : str(type)); }
   toJSON() { checkPerformance(this); return G.document ? { timeOrigin: this.timeOrigin, timing: this.timing, navigation: this.navigation } : { timeOrigin: this.timeOrigin }; }
 }
 onHandlers(Performance.prototype, ['resourcetimingbufferfull']);

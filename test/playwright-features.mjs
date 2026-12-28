@@ -49,6 +49,7 @@ import * as mediaContracts from './media-contracts.mjs';
 import * as navigationContracts from './navigation-contracts.mjs';
 import * as loadingContracts from './loading-contracts.mjs';
 import * as policyContracts from './policy-contracts.mjs';
+import * as timingContracts from './timing-contracts.mjs';
 import { displayModes, displayReferences } from './display-modes.mjs';
 import { sceneStream } from './scene-stream.mjs';
 import { nestedActivation, nestedEventGlobals, eventTimeAndHandlers, shadowEventActivation } from './event-globals.mjs';
@@ -9495,7 +9496,7 @@ T.frameClock = async ({page}) => {
   assert.deepEqual(values, [true,true,true,true,true,true]);
 };
 
-T.timingAcrossGlobals = fixture => timingAcrossGlobals(fixture, base, real);
+T.timingAcrossGlobals = fixture => timingAcrossGlobals(fixture, base);
 T.resourceTiming = async ({page}) => {
   await page.goto(base+'/two');
   const actual = await page.evaluate(async () => {
@@ -11045,7 +11046,7 @@ T.offscreenRelevance = async ({page}) => {
 };
 
 // A second test of the same name would take the place of the first.
-for (const more of [textContracts, pseudoContracts, formsContracts, boxesContracts, tablesContracts, columnsContracts, glyphsContracts, motionContracts, inlineContracts, mediaContracts, navigationContracts, loadingContracts, policyContracts, styleContracts])
+for (const more of [textContracts, pseudoContracts, formsContracts, boxesContracts, tablesContracts, columnsContracts, glyphsContracts, motionContracts, inlineContracts, mediaContracts, navigationContracts, loadingContracts, policyContracts, styleContracts, timingContracts])
   for (const name of Object.keys(more)) { assert.ok(!(name in T), `two tests are called ${name}`); T[name] = fixture => more[name](fixture, base); }
 T.scrollSnap = async ({page}) => {
   await page.setContent(`<style>

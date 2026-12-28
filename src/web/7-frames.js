@@ -330,7 +330,9 @@ const loadFrame = (n, url, html, o, quiet) => {
   const blank = first && !o?.object && f.place && html === null && isBlank(url);
   if (blank) f.blank = url;
   if (!blank && !f.loading && !quiet) { f.loading = true; K.pending++; }
-  $.post('frame', JSON.stringify({ sandbox: ownSandbox(n), csp: $.name(n) === 'iframe' ? $.attr(n, 'csp') ?? undefined : undefined, allow: $.attr(n, 'allow'), allowfullscreen: $.attr(n, 'allowfullscreen') !== null, key, url, html, place: f.place, first, policy: elementPolicy(n), ...o, elementPolicy: elementPolicy(n), name: frameName(n), width, height, zoom, hidden, margins: f.margins = frameMargins(n) }));
+  // What the element asks for is timed here, what the page in it goes on to isn't.
+  f.timed = !byScript && !blank && html === null && /^https?:/i.test(url) ? { url, at: K.now() } : null;
+  $.post('frame', JSON.stringify({ timed: !!f.timed || undefined, sandbox: ownSandbox(n), csp: $.name(n) === 'iframe' ? $.attr(n, 'csp') ?? undefined : undefined, allow: $.attr(n, 'allow'), allowfullscreen: $.attr(n, 'allowfullscreen') !== null, key, url, html, place: f.place, first, policy: elementPolicy(n), ...o, elementPolicy: elementPolicy(n), name: frameName(n), width, height, zoom, hidden, margins: f.margins = frameMargins(n) }));
   if (blank && !quiet) fireSimple(n, 'load');
 };
 // Frames with loading=lazy, which load once they are near what is shown.
@@ -449,7 +451,7 @@ const objectImage = (n, url) => {
       $.showImage(n, r.image[0]);
       fireSimple(n, 'load');
     } finally { K.settle(); }
-  }, undefined, n);
+  }, undefined, n, $.name(n));
 };
 // Coalesce changes to type and data. A document being replaced stays
 // live until the task runs, including when display changes in between.
@@ -579,15 +581,25 @@ K.stopFrameLoads = () => {
   return stopped;
 };
 const finishFrame = (f, stopped) => {
-  const was = f.loading;
+  const was = f.loading, told = f.timed?.end;
   f.loading = false;
+  if (told) { f.timed = null; told(); }
   if (!stopped) fireSimple(f.el, 'load');
   if (was) K.settle(false, stopped);
+};
+K.frameTimed = (key, timed) => {
+  const f = frames.get(key), asked = f?.timed;
+  if (!asked) return;
+  // One that may not tell of itself is timed by the load event of the frame,
+  // which any page can see.
+  if (!timed?.pass && f.loading) { asked.end = () => K.recordResource($.name(f.el), asked.url, asked.at, { timed: timed ? { ...timed, end: undefined } : undefined }); return; }
+  f.timed = null;
+  K.recordResource($.name(f.el), asked.url, asked.at, { timed: timed || undefined });
 };
 K.frameLoaded = (key, stopped, failed) => {
   const f = frames.get(key);
   if (!f) return;
-  if (failed) { objectFallback(f.el, true); return; }
+  if (failed) { const told = f.timed?.end; f.timed = null; told?.(); objectFallback(f.el, true); return; }
   finishFrame(f, stopped);
 };
 // Shared realms finish the iframe element's load in the same turn,
@@ -937,6 +949,7 @@ class Worker extends EventTarget {
     if (!/^(blob|data):$/.test(url.protocol) && url.origin !== K.originHere()) fail('SecurityError', `Failed to construct 'Worker': Script at '${url.href}' cannot be accessed from origin '${K.originHere()}'.`);
     hide(this, '_id', id);
     workers.set(id, this);
+    hide(this, '_from', K.now());
     if (policies.length && !mayLoad('worker', url.href)) { refuseWorker(this, id); return; }
     const data = url.protocol === 'data:' ? dataURL(url.href) : null;
     $.post('worker', JSON.stringify({ id, url: url.href, text: data ? unutf8(data.body) : url.protocol === 'blob:' ? unutf8(blobs.get(url.href)[BLOB_BYTES]) : null, name: str(o.name || ''), module: o.type === 'module', ...(policies.length ? { csp: K.policyList() } : {}) }));
@@ -975,6 +988,7 @@ K.workerEvent = m => {
   const w = workers.get(m.id);
   if (!w) return;
   if (m.type === 'policy') mayLoad('worker', m.url, null, { asked: m.asked });
+  else if (m.type === 'timed') { if (w._from !== undefined) K.recordResource('other', m.url, w._from, m); } // a shared worker isn't the page's
   else if (m.type === 'message') deliver(w, unwire(m.data));
   else if (m.plain) fire(w, new Event('error', { cancelable: true }));
   else if (fire(w, new ErrorEvent('error', { message: m.message, filename: m.filename, lineno: m.lineno, colno: m.colno, error: null, cancelable: true }))) fire(G, new ErrorEvent('error', { message: m.message, filename: m.filename, lineno: m.lineno, colno: m.colno, error: null, cancelable: true }));
@@ -984,6 +998,8 @@ K.enterWorker = o => {
   const name = o.worker.name;
   K.isWorker = true;
   delete G.SharedWorker;
+  delete Performance.prototype.eventCounts;
+  delete Performance.prototype.interactionCount;
   // Workers share the window prelude. Remove window-only interfaces
   // before worker code can observe the global, keeping CSS Typed OM values.
   for (const k of [
@@ -991,6 +1007,8 @@ K.enterWorker = o => {
     'sessionStorage', 'history', 'Window', 'Image', 'Option', 'Audio', 'opener', 'frameElement',
     'getComputedStyle', 'matchMedia', 'scrollTo', 'scrollBy', 'visualViewport', 'screen', 'webkitURL',
     'WebKitMutationObserver', 'webkitRequestAnimationFrame', 'webkitCancelAnimationFrame',
+    'PerformancePaintTiming', 'LargestContentfulPaint', 'PerformanceElementTiming', 'LayoutShift', 'LayoutShiftAttribution', 'PerformanceEventTiming', 'EventCounts', 'PerformanceLongTaskTiming', 'TaskAttributionTiming',
+    'PerformanceLongAnimationFrameTiming', 'PerformanceScriptTiming',
     'PerformanceNavigationTiming', 'PerformanceTiming', 'PerformanceNavigation',
     'PerformanceTimingConfidence', 'Navigator', 'clientInformation', 'Geolocation', 'GeolocationPosition',
     'GeolocationCoordinates', 'GeolocationPositionError', 'Clipboard', 'ClipboardItem', 'MediaDevices',

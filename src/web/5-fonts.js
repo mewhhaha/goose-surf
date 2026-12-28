@@ -173,7 +173,7 @@ const loadFace = (face, canvas) => {
     if (!s) { fontFailed(face, makeError('NetworkError', 'A network error occurred.')); return; }
     if (s.local) { next(); return; } // none of the system's fonts go by a name
     const request = {
-      kind: 'font', url: s.url, policy: s.policy, mode: 'cors',
+      kind: 'font', veiled: s.veiled, url: s.url, policy: s.policy, mode: 'cors',
       credentials: s.crossOrigin === 'use-credentials' ? 'include' : undefined,
       integrity: s.integrity || undefined, method: 'GET', headers: [], body: null
     };
@@ -184,7 +184,7 @@ const loadFace = (face, canvas) => {
     };
     if (canvas && /^https?:/.test(s.url) && !policies.length) {
       const r = K.ask('cachedFont', request);
-      if (!r.error) { K.timeResource('font',s.url,finish)(r); return; }
+      if (!r.error) { K.timeResource('font',s.url,finish,request)(r); return; }
     }
     loadURL(request, finish);
   };
@@ -201,7 +201,7 @@ for (const k in FONT_DESCRIPTORS) Object.defineProperty(FontFace.prototype, k, {
 tag(FontFace, 'FontFace');
 const makeError = (name, message) => { try { fail(name, message); } catch (e) { return e; } };
 const fontBytes = v => (isWebBlob(v) ? null : bytesOf(v));
-const fontSources = (src, base) => {
+const fontSources = (src, base, veiled = K.veiledSheets.has(base)) => {
   const out = [];
   for (const part of CSSV.splitComma(CSSV.tokenize(src))) {
     if (!part.length) continue;
@@ -223,6 +223,7 @@ const fontSources = (src, base) => {
         policy: parsed.referrerPolicy || undefined,
         crossOrigin: parsed.crossOrigin || undefined,
         integrity: parsed.integrity || undefined,
+        veiled,
       });
     } catch {}
   }
@@ -468,7 +469,7 @@ const readFonts = (owner, text, base, preLowered = null) => {
     if (d['font-width'] !== undefined) d['font-stretch'] = d['font-width'];
     for (const k in FONT_DESCRIPTORS) { const v = d['font-' + FONT_DESCRIPTORS[k][0]] ?? d[FONT_DESCRIPTORS[k][0]]; if (v !== undefined) o[k] = v; }
     const face = new FontFace(d['font-family'], new G.ArrayBuffer(0), o), f = face[FACE];
-    f.sources = fontSources(d.src, base); f.status = 'unloaded'; f.loaded = new Promise((yes, no) => { f.yes = yes; f.no = no; }); f.loaded.catch(() => {});
+    f.sources = fontSources(d.src, base, !!owner?.[K.SHEET_TAINTED]); f.status = 'unloaded'; f.loaded = new Promise((yes, no) => { f.yes = yes; f.no = no; }); f.loaded.catch(() => {});
     pageFonts()[FACE].list.add(face); f.sets.add(pageFonts());
     f.rule = true;
     // What a rule leaves out, a font file with axes decides.
@@ -580,7 +581,7 @@ const absoluteURLs = (text, base) => {
   return out.join('');
 };
 const IMPORTS = $.symbol('what a sheet imports'); // Map of URL to text
-const withImports = (text, base, seen, done, got) => {
+const withImports = (text, base, seen, done, got, held = false) => {
   if (!/@import/i.test(text)) { done(absoluteURLs(text, base)); return; }
   // Keep the source of each imported fragment through flattening.
   // A relative URL can appear later when a declaration substitutes var().
@@ -613,10 +614,11 @@ const withImports = (text, base, seen, done, got) => {
     // Innermost: a sheet that doesn't apply makes no layer.
     if (layer) open.push(`@layer ${layer[1] || ''}`);
     left++;
-    loadURL({ kind: 'stylesheet', url, method: 'GET', headers: [], body: null, ...options }, r => {
+    if (held) K.holdsRender(url);
+    loadURL({ kind: 'stylesheet', url, method: 'GET', headers: [], body: null, ...options, initiator: 'css', veiled: K.veiledSheets.has(base) }, r => {
       if (r.error || r.status >= 400 || !sentAsSheet(r)) { if (layer) imports.set(at, [[open.map(o => o + ' {').join('') + '}'.repeat(open.length), base]]); part(); return; }
       if (got) got.set(url, absoluteURLs(r.body || '', r.url || url));
-      const source = r.url || url;
+      const source = K.sheetFrom(url, r);
       withImports(r.body || '', source, [...seen, url], (t, chunks) => {
         const body = chunks || [[t, source]];
         if (open.length) body.unshift([open.map(o => o + ' {\n').join(''), base]);
@@ -625,7 +627,7 @@ const withImports = (text, base, seen, done, got) => {
         body.push([end + (done ? '' : ';{}') + '\n' + '}'.repeat(open.length), base]);
         imports.set(at, body);
         part();
-      }, got);
+      }, got, held);
     });
   }
   parts.push(absoluteURLs(text.slice(last), base));

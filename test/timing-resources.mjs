@@ -67,14 +67,11 @@ async function exerciseTimeline() {
   const end = p.now();
   const ordered = live.every(e => start <= e.startTime && e.startTime <= e.fetchStart &&
     e.fetchStart <= e.requestStart && e.requestStart <= e.responseStart && e.responseStart <= e.responseEnd && e.responseEnd <= end &&
-    e.duration >= 0 && e.responseStatus === 200 && e.decodedBodySize === 'body{color:navy}'.length);
-  const zero = ['domainLookupStart','domainLookupEnd','connectStart','connectEnd',
-    'secureConnectionStart','transferSize','encodedBodySize'];
-  const unavailable = [...nav,...live].every(e => {
-    const json = e.toJSON();
-    return zero.every(key => e[key] === 0 && json[key] === 0);
-  });
-  return {changes,counts,snapshots,cleared,markDrops,exactName,ordered,unavailable,
+    e.duration >= 0 && e.responseStatus === 200 && e.decodedBodySize === 'body{color:navy}'.length && e.encodedBodySize === e.decodedBodySize && e.transferSize === e.encodedBodySize + 300);
+  // A connection that is used again took no time.
+  const steps = ['fetchStart','domainLookupStart','domainLookupEnd','connectStart','connectEnd','requestStart'];
+  const connected = live.every(e => { const json = e.toJSON(); return steps.every((k, i) => json[k] === e[k] && (!i || e[steps[i-1]] <= e[k])); });
+  return {changes,counts,snapshots,cleared,markDrops,exactName,ordered,connected,
     live:names(live), saved:saved(), navigation:nav.length, legacy:'timing' in p,
     clock:Number.isFinite(origin) && origin > 0 && origin === p.timeOrigin &&
       origin === p.toJSON().timeOrigin && start >= 0 && start <= end};
@@ -83,7 +80,7 @@ async function exerciseTimeline() {
 export const timingWorker = `(${exerciseTimeline})().then(
   result => postMessage(result), error => postMessage({error:String(error)}));`;
 
-export async function timingAcrossGlobals({page}, base, reference) {
+export async function timingAcrossGlobals({page}, base) {
   await page.goto(base + '/two');
   const windowResult = await page.evaluate(exerciseTimeline);
   const workerResult = await page.evaluate(() => new Promise((resolve,reject) => {
@@ -92,16 +89,13 @@ export async function timingAcrossGlobals({page}, base, reference) {
     worker.onerror = e => { worker.terminate(); reject(new Error(e.message)); };
   }));
   for (const [scope, result] of [['window',windowResult],['worker',workerResult]]) {
-    const {unavailable,...common} = result;
     console.log(scope, JSON.stringify(result));
-    assert.deepEqual(common, {
+    assert.deepEqual(result, {
       changes:['live','full','live','full','live'], counts:[1,'unset','unset'],
       snapshots:[[['?Sample1'],1],[['?Sample1'],2],[['?Sample3'],2]],
-      cleared:[], markDrops:0, exactName:true, ordered:true,
+      cleared:[], markDrops:0, exactName:true, ordered:true, connected:true,
       live:['?Sample1','?Sample2','?Sample3'], saved:['?Sample3'],
       navigation:scope === 'window' ? 1 : 0, legacy:scope === 'window', clock:true,
     }, scope);
-    // The Goose broker supplies no DNS, connection or wire-size observations.
-    if (!reference) assert.equal(unavailable, true, scope + ' transport placeholders');
   }
 }

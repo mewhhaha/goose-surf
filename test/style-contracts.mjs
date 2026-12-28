@@ -285,3 +285,20 @@ export const earlyFontsReady = async ({ page }) => {
   await page.setContent(`${RESET}<script>window.said=[];document.fonts.ready.then(()=>said.push(!!document.getElementById('z')))</script><p>x</p><b id=z>y</b>`);
   assert.deepEqual(await page.evaluate(() => document.fonts.ready.then(() => said)), [true]);
 };
+// The quick routes for names, rules and elements give what the slow ones do.
+export const quickRoutes = async ({ page }) => {
+  await page.setContent(`${RESET}<style>@layer a{@view-transition{navigation:auto}}</style><p id=n style="color:red"></p>`);
+  assert.deepEqual(await page.evaluate(() => {
+    n.setAttribute('at', 'one'); n.setAttributeNS('urn:x', 'at', 'two');
+    const [style, plain, named] = [...n.attributes].slice(1);
+    const names = [style.value, plain.value, named.value];
+    const layer = document.styleSheets[document.styleSheets.length - 1].cssRules[0];
+    const wrong = [];
+    for (let i = 0; i < 300; i++) {
+      const o = [0, 1]; Object.defineProperty(o, '2', { enumerable: true, writable: false, value: 100 });
+      const got = [structuredClone(o).join(), o.hasOwnProperty('2'), Object.hasOwn(o, 2), Object.hasOwn(o, 3), [, 1].hasOwnProperty(0)].join(' ');
+      if (got !== '0,1,100 true true false false') wrong.push(got);
+    }
+    return [names, layer.cssRules[0].constructor.name, wrong];
+  }), [['color:red', 'one', 'two'], 'CSSViewTransitionRule', []]);
+};

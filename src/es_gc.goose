@@ -2136,6 +2136,8 @@ fn gc_dom(es: Es&) {
         es.free_node = i;
         if d.sdirty != 0 { es.sd_full = true; }
     }
+    // The number of a node that is gone can be given to another one.
+    for i in es.standing.len { if es.standing[i].node >= 0 && es.nodes[es.standing[i].node].kind == 0 { es.standing[i].node = -1; } }
 }
 // Inline declarations and permanent stylesheet rules share the same
 // arena. Trace ranges from rules and current attributes, including those

@@ -16,7 +16,7 @@ function runDispatchTests(source, assert) {
     extract('const removeListener = ', '// document.open() clears') +
     extract('const isShadow = ', 'K.PARENT = ') +
     '\nreturn {dispatch};');
-  const K = {PARENT: Symbol(), currentEvent: 'outer'};
+  const K = {PARENT: Symbol(), currentEvent: 'outer', scriptBegins: () => false};
   const names = ['event', 'listeners', 'data', 'touches', 'touch'].map(x => Symbol(x));
   const [EV, LIST] = names;
   const checkpointFailure = new Error('test checkpoint failure');

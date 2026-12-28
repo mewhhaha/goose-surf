@@ -705,6 +705,8 @@ export class PageNetwork {
     this.#inflight.set(id, { control, frame, critical, quiet: kind === 'eventsource', keepalive: !!keepalive });
     const type = TYPES[kind] ?? 'Other';
     const started = performance.now() / 1000;
+    // What the page may know of how this went, see publishResource.
+    const timed = { pass:true, hops:0, from:0, asked:0, headers:0 }, sinceStart = () => Math.round((performance.now() - started * 1000) * 10) / 10;
     const quietSW = !!(frame.serviceWorker || bypassWorkers);
     const emitNet = (method, params) => { if (!quietSW) page.emit('Network', method, params); };
     const emitServedFromCache = () => {
@@ -1027,7 +1029,8 @@ export class PageNetwork {
             return fail('net::ERR_BLOCKED_BY_CLIENT');
           if (!/^https?:$/.test(target.protocol)) return fail('net::ERR_UNKNOWN_URL_SCHEME');
           if (script && tainted && mode !== 'no-cors') {
-            const unsafe = unsafeHeaders(request.headers.filter(([k]) => headers.some(([x]) => x.toLowerCase() === k.toLowerCase())));
+            // An event stream's headers are the browser's own.
+            const unsafe = kind === 'eventsource' ? [] : unsafeHeaders(request.headers.filter(([k]) => headers.some(([x]) => x.toLowerCase() === k.toLowerCase())));
             const plain = /^(GET|HEAD|POST)$/.test(request.method), open = credentials !== 'include', key = `${!open} ${sent} ${bare}`;
             const known = (plain || isAllowed(key, 'method', request.method) || (open && isAllowed(key, 'method', '*'))) && unsafe.every(k => isAllowed(key, 'header', k) || (open && k !== 'authorization' && isAllowed(key, 'header', '*')));
             if (!known || (redirected && !plain)) {
@@ -1074,6 +1077,7 @@ export class PageNetwork {
           let outbound = request.headers.map(([k, v]) => [cased(k, overrideHeaders), v]);
           for (let attempt = 0; ; attempt++) {
             try {
+              timed.asked = sinceStart();
               r = await transportFetch(destination, {
                 contextId: page.context.id, bodySourceNull,
                 method: request.method, headers: outbound, signal: control.signal,
@@ -1176,6 +1180,12 @@ export class PageNetwork {
           }
         }
         const get = k => headerLookup(response.headers, k) ?? '';
+        timed.headers = sinceStart();
+        // https://fetch.spec.whatwg.org/#concept-tao-check
+        if (timed.pass) {
+          const names = (headerLookupAll(response.headers, 'timing-allow-origin') ?? []).flatMap(v => v.split(',')).map(v => v.trim());
+          timed.pass = names.includes('*') || names.includes(sent || 'null') || !(kind === 'document' ? navTainted : tainted);
+        }
         const meta = response._entry ? entryMeta(response._entry) : null;
         let extracted, mime, charset, nosniff, headerBytes, descHeaders;
         if (meta) {
@@ -1283,6 +1293,8 @@ export class PageNetwork {
             return { ...fail('net::ERR_ABORTED'), repeated:true };
           hop = next.href;
           hops?.push(next.origin);
+          timed.hops++;
+          timed.from = sinceStart();
           if (follow && !await follow(next.origin).catch(() => true)) return fail('net::ERR_BLOCKED_BY_CSP');
           if (!next.hash && target.hash) hop += target.hash;
           // Redirect the effective upload, including a CDP method or byte
@@ -1344,6 +1356,12 @@ export class PageNetwork {
         if (!bufferBeforeStream && !orbPending) emitReceived();
         if (!quietSW && response.status >= 400) page.resourceError(hop,id,
           'the server responded with a status of ' + response.status + ' (' + response.statusText + ')');
+        const howLong = (encoded, decoded) => {
+          const readable = kind === 'document' ? !navTainted : !tainted || shared;
+          return { pass:timed.pass, readable, hops:timed.hops, from:timed.from, asked:Math.max(timed.from, timed.asked), headers:timed.headers, end:sinceStart(),
+            ...(timed.pass || readable ? { encoded, decoded, kept:response.fromDiskCache ? 1 : response.revalidated ? 2 : 0,
+              protocol:wire?.protocol ?? response.protocol ?? 'http/1.1', status:response.status, mime, encoding:get('content-encoding'), secure:target.protocol === 'https:' } : {}) };
+        };
         let bytes = response.bytes;
         const cleanHeaders = response._entry ? response.headers : response.headers.filter(([k]) => !/^set-cookie/i.test(k));
         const last = { status: response.status, statusText: response.statusText, headers: cleanHeaders, url: hop, bytes, type: meta ? meta.contentType : get('content-type'), mime, disposition: meta ? meta.disposition : get('content-disposition'), redirected: hop !== url, crossed, cors: script && tainted && mode !== 'no-cors', opaque: script && tainted && mode === 'no-cors', muted: kind === 'script' && tainted && mode === 'no-cors' };
@@ -1410,7 +1428,7 @@ export class PageNetwork {
               if (partial) progress(last, chunk);
               if (!discardBody) parts.push(chunk);
             }
-          } catch (e) { return failed(e); }
+          } catch (e) { return { ...failed(e), timed:howLong(size, size) }; }
           if (orbBlocked) return barred('ORB blocked opaque response body.');
           if (orbPending) {
             const sniffBuf = Buffer.concat(orbChunks);
@@ -1437,8 +1455,9 @@ export class PageNetwork {
           if (!cl) return false;
           try { return new URL(cl, destUrl).href === destUrl; } catch { return false; }
         })();
+        let stored = null;
         if (!discardBody && httpCache && /^https?:$/.test(target.protocol) && (request.method === 'GET' || canStorePost) && !response.worker && !response.fromDiskCache && cache !== 'no-store' && !reqNoStore && !this.cacheDisabled && !client) {
-          const stored = response._entry ?? httpCache.store(destUrl, response.status, response.statusText, response.headers, request.headers, bytes, cookies, request.method, wire?.protocol);
+          stored = response._entry ?? httpCache.store(destUrl, response.status, response.statusText, response.headers, request.headers, bytes, cookies, request.method, wire?.protocol);
           if (coalesceSlot && stored && stored.status === 200 && !hadSetCookie) {
             coalesceSlot.shared = stored;
           }
@@ -1449,6 +1468,8 @@ export class PageNetwork {
         const bodyBytes = wire ? wire.bytes + (wire.framing && get('transfer-encoding') === 'chunked' ? wire.framing : 0) : bytes.length;
         emitDataReceived(streams && !response.bytes ? 0 : bytes.length, bodyBytes);
         last.bytes = bytes;
+        last.timed = howLong(wire && !revalidated ? wire.bytes : response._entry?.wireBytes ?? bytes.length, kind === 'eventsource' && wire ? wire.bytes : bytes.length);
+        if (stored && wire && !revalidated) stored.wireBytes ??= wire.bytes;
         // a document that will not be shown ends as a canceled load
         if (kind === 'document' && !displayable(last)) fail('net::ERR_ABORTED');
         else emitLoadingFinished(headerBytes + bodyBytes);
@@ -1480,11 +1501,11 @@ export class PageNetwork {
     const r = response || await this.load(frame, { ...o, control: abort, part, sourceSite, hops, follow:hops && follow, required:undefined,
       navigation:undefined, loaderId:undefined, requestId:undefined, referer:undefined, bypassWorkers:undefined, // the host's own
       body: o.body && Buffer.from(o.body, 'latin1') });
-    if (r.error) return { error: r.error, hops };
+    if (r.error) return { error: r.error, hops, timed: r.timed };
     if (frame.serviceWorker && o.kind === 'worker' && !javascriptMime(r.mime)) return {error:'Unsupported script MIME type'};
-    if (o.stream) return { end: true };
-    const out = { status: r.status, statusText: r.statusText, decodedLength:r.bytes.length, headers: r.headers, url: r.url, redirected: r.redirected, hops, cors: r.cors, muted: r.muted, body: '', cookies: this.#page.context.cookies.forScript(frame.site) };
-    if (r.opaque) return { opaque: true, hops };
+    if (o.stream) return { end: true, timed: r.timed };
+    const out = { status: r.status, statusText: r.statusText, timed: r.timed, headers: r.headers, url: r.url, redirected: r.redirected, hops, cors: r.cors, muted: r.muted, body: '', cookies: this.#page.context.cookies.forScript(frame.site) };
+    if (r.opaque) return { opaque: true, hops, timed: r.timed };
     if (o.kind === 'prefetch') return { ...out, headers: [] }; // only fills the cache
     if (o.kind === 'image') {
       out.mime = r.mime;

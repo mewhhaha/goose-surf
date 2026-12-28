@@ -122,7 +122,7 @@ const mayInsert = (parent, node, child, replacing) => {
 const inEdit = node => $.contains(treeState.editLog.host, node) ||
   (treeState.editLog.removed.size && treeState.editLog.removed.has($.root(node)));
 // Insert with DOM semantics: adoption, fragments, records and insertion steps.
-const simpleTree = (node = null) => !treeState.editLog && (!observers.length || (node !== null && (moFlags & 16) === 0 && !$.connected(node))) && !K.shadows && !K.docs && !K.realms && !K.scoped &&
+const simpleTree = (node = null) => !treeState.editLog && (!observers.length || (node !== null && (watches.flags & 16) === 0 && !$.connected(node))) && !K.shadows && !K.docs && !K.realms && !K.scoped &&
   !ranges.length && !iterators.length && !customs.size;
 const simpleAppend = (parent, node) => simpleTree(parent) && $.name(node) !== 'audio' && $.name(node) !== 'video' && $.tryAppend(parent, node);
 const hasElementChild = n => { for (let c = $.first(n); c; c = $.next(c)) if ($.kind(c) === 1) return true; return false; };
@@ -929,6 +929,7 @@ const loseAttr = (el, i, local, old) => { const map = el[ATTRS], key = i === 0 ?
 const putAttr = (el, x, value) => {
   const old = x.value === undefined ? null : x.value;
   if (!x.ns) holdChoice(el, x.local);
+  if (x.i) treeState.namesTwice = true;
   $.putAttr(el, x.name, value, x.i, x.local);
   attrChanged(el, x.local, old, value, x.ns);
 };
@@ -948,7 +949,8 @@ class Attr extends Node {
     const el = this[AOWNER];
     if (!el) return $.data(this) || '';
     const info = this[AINFO];
-    if (info.i === 0) return $.attr(el, info.name) ?? '';
+    // By name alone, unless one with a namespace may have the same name.
+    if (info.i === 0 && !treeState.namesTwice) return $.attr(el, info.name) ?? '';
     const x = findAttrNS(el, attrNsURI(info.i), info.local);
     return x ? x.value : '';
   }
@@ -1455,6 +1457,7 @@ const attrChanged = (el, n, old, v, ns, own = false) => {
   }
   if (!ns) {
     if (n !== 'class' && n !== 'id') {
+    if (t === 'input' && (n === 'src' || n === 'type') && lc($.attr(el, 'type') || '') === 'image') K.image(el, true);
     if (t === 'input' && n === 'type') K.typeChanged(el, old, v);
     else if (t === 'input' && n === 'multiple') K.multipleChanged(el);
     else if (t === 'input' && n === 'checked') { const s = $.state(el); if (!(s & 2)) $.setState(el, v === null ? s & ~1 : s | 1); }
@@ -2148,6 +2151,7 @@ const reflect = (C, props) => {
     Object.defineProperty(C.prototype, prop, { get, set, configurable: true, enumerable: true });
   }
 };
+reflect(Element, 'elementTiming');
 reflect(HTMLElement, 'title lang dir accessKey inert:b autofocus:b nonce inputMode enterKeyHint autocapitalize');
 for (const a of 'atomic autocomplete:AutoComplete braillelabel:BrailleLabel brailleroledescription:BrailleRoleDescription busy checked colcount:ColCount colindex:ColIndex colindextext:ColIndexText colspan:ColSpan current description disabled expanded haspopup:HasPopup hidden invalid keyshortcuts:KeyShortcuts label level live modal multiline:MultiLine multiselectable:MultiSelectable orientation placeholder posinset:PosInSet pressed readonly:ReadOnly relevant required roledescription:RoleDescription rowcount:RowCount rowindex:RowIndex rowindextext:RowIndexText rowspan:RowSpan selected setsize:SetSize sort valuemax:ValueMax valuemin:ValueMin valuenow:ValueNow valuetext:ValueText role'.split(' ')) {
   const [n, p = n[0].toUpperCase() + n.slice(1)] = a.split(':'), attr = n === 'role' ? n : 'aria-' + n;

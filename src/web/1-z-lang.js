@@ -262,7 +262,8 @@ adds(G.Math, {
       if (typeof handler === 'function') return raw(handler, timeout, ...args);
       const code = K.timerCode(handler, name), script = $.scriptHost();
       if (code === null) return 0;
-      return raw(() => { if (!K.scriptsDisabled) { $.scriptHost(script); (0, G.eval)(code); } }, timeout);
+      const run = () => { if (!K.scriptsDisabled) { $.scriptHost(script); (0, G.eval)(code); } };
+      return raw(() => K.scriptTimed('user-callback', 'TimerHandler:' + name, null, run), timeout);
     } }[name]);
     (K.timers ??= {})[name] = G[name];
   }

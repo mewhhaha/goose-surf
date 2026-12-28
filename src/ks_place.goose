@@ -5554,6 +5554,7 @@ fn anchor_adjust(es: Es&) -> bool {
                 let delta = floor(pos + 0.5) - floor(a.pos + 0.5);
                 if delta != 0.0 {
                     let goal = a.offset + delta;
+                    if es.standing.len > 0 && es.anchored.len < 64 { es.anchored.push(Anchored { owner: n, axis: a.axis, by: delta }); }
                     if scroll_offset(es,n,if a.axis == 0 { sx } else { goal },if a.axis == 0 { goal } else { sy },false) {
                         moved = true;
                         sx = if doc { es.doc_sx } else { nd_sx(es,n) };

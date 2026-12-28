@@ -339,7 +339,7 @@ const loadTrackElement = (el, again = false) => {
     if (!url || !allowed(media, 'media', url)) { over(3, 'error'); return; }
     const cross = $.attr(media, 'crossorigin');
     const request = st.request = new G.AbortController();
-    G.fetch(url, { mode: cross === null ? 'same-origin' : 'cors', credentials: cross !== null && lc(cross) === 'use-credentials' ? 'include' : 'same-origin', signal: request.signal })
+    fetchAs('track', url, { mode: cross === null ? 'same-origin' : 'cors', credentials: cross !== null && lc(cross) === 'use-credentials' ? 'include' : 'same-origin', signal: request.signal })
       .then(r => r.ok ? r.text() : Promise.reject(new Error('HTTP ' + r.status))).then(text => {
         if (st.run !== run) return;
         const cues = parseWebVTT(text);

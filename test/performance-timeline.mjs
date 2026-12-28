@@ -9,7 +9,7 @@ function runTimelineTests(source, assert) {
     let onFull = () => {}, time = 0;
     let fullEvents = 0;
     const G = document ? {document: {}} : {};
-    const K = {origin: document ? 10 : 20, now: () => ++time};
+    const K = {origin: document ? 10 : 20, now: () => ++time, scriptTimed: (kind, invoker, made, run) => run()};
     const hide = (obj, key, value) => Object.defineProperty(obj, key, {value, writable: true});
     const need = (n, args) => { if (args.length < n) throw new TypeError('Too few arguments'); };
     const fail = (name, message) => { throw Object.assign(new Error(message), {name}); };
@@ -87,7 +87,8 @@ function runTimelineTests(source, assert) {
     live.disconnect();
     checkThrows(() => live.observe({entryTypes: ['resource']}), 'InvalidModificationError');
     const invalid = new b.Observer(() => {});
-    checkThrows(() => invalid.observe({entryTypes: ['resource'], buffered: false}), 'TypeError');
+    checkThrows(() => invalid.observe({entryTypes: ['resource'], type: 'mark'}), 'TypeError');
+    checkThrows(() => invalid.observe({buffered: true}), 'TypeError');
     invalid.observe({type:'Resource'});
     checkThrows(() => invalid.observe({entryTypes:['resource']}), 'InvalidModificationError');
 

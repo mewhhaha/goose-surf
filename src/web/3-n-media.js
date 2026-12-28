@@ -196,7 +196,7 @@ const showVideoFrame = (n,s,time) => {
         return showVideoFrame(n,s,time);
       }
       s.pixels = result;
-      if (!s.poster) $.showImage(n,result[0]);
+      if (!s.poster) { $.showImage(n,result[0]); K.lookAgain?.(n); }
       s.presented = (s.presented || 0)+1;
       s.presentedAt = K.now();
       s.processing = (s.presentedAt-started)/1000;
@@ -252,6 +252,7 @@ K.posterGone = n => {
   if (!s?.poster) return;
   s.poster = false;
   $.showImage(n, s.pixels[0]);
+  K.lookAgain?.(n);
   $.natural(n, s.movie.w, s.movie.h);
 };
 // What play() asked for has begun.
@@ -486,7 +487,7 @@ const fetchMedia = (n, s, url, bad, own = false) => {
     s.clean = mode === 'cors' || own || url.startsWith('data:') || (K.originHere() !== 'null' && new URL(url).origin === K.originHere());
     let size = 0, total = 0, known = false, tried = 0;
     const stop = () => { cancelLoad(s.request); s.request = 0; };
-    s.request = loadURL({ kind: 'media', url, method: 'GET', headers: [['Range', 'bytes=0-']], body: null, mode, credentials, stream: true, by: n, checked: true }, r => {
+    s.request = loadURL({ kind: 'media', initiator: $.name(n), url, method: 'GET', headers: [['Range', 'bytes=0-']], body: null, mode, credentials, stream: true, by: n, checked: true }, r => {
       if (s.run !== run || !s.request && known) return;
       if (r.error || r.status >= 400) { known = true; stop(); bad(); return; }
       if ((mode !== 'cors' && r.crossed) || r.opaque) s.clean = false;

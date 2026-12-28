@@ -4,11 +4,16 @@
 const WATCH = $.symbol('watch');
 const sizeWatchers = new Set(), sightWatchers = new Set();
 let frameSeen = -1, frameTimer = false;
-K.frameSoon = () => {
+// A frame that is only there to time what came before, not to draw.
+let idleFrame = false;
+K.frameSoon = (idle = false) => {
+  if (!idle) idleFrame = false;
   if (frameTimer || K.rafOn) return;
+  idleFrame = idle;
   frameTimer = true;
-  setTimeout(() => { frameTimer = false; if (!K.rafOn) K.frame(); }, 0);
+  setTimeout(() => { frameTimer = false; if (K.rafOn) return; if (idleFrame) K.frame(); else { K.renderBegins?.(); K.frame(); K.renderEnds?.(); } }, 0);
 };
+K.frameComing = () => frameTimer && !idleFrame;
 // A command can change layout after wake, with no further host input.
 const settledFrames = K.settled;
 // Whether asking again tells nothing new until the page runs or changes:
@@ -23,7 +28,7 @@ K.settled = () => {
   if (scrollDirty) flushHistoryScroll();
   K.fixFocusSoon();
   if (K.syncGL) K.syncGL();
-  if ((!K.lastMouse && !K.anchoring && !permissionControls.size && !sizeWatchers.size && !sightWatchers.size && !(K.hasSightFrames && K.hasSightFrames()) && !$.skips() && !$.partInfo() && !$.hasScrollSnap()) || !G.document) return calm() && 1;
+  if ((!K.lastMouse && !K.anchoring && !permissionControls.size && !sizeWatchers.size && !sightWatchers.size && !(K.hasSightFrames && K.hasSightFrames()) && !$.skips() && !$.partInfo() && !$.hasScrollSnap() && !K.watchingPaints) || !G.document) return calm() && 1;
   // Observations can cross frames, but parsing a detached tree cannot
   // change any target's geometry.
   const version = $.renderVersion(2);
@@ -104,7 +109,7 @@ const tellSizes = () => {
       return;
     }
     depth = next;
-    for (const [o, list] of turns) { try { o[WATCH].call.call(o, list, o); } catch (e) { (K.realms && $.callbackHook(o[WATCH].call) || report)(e); } $.checkpoint(); }
+    for (const [o, list] of turns) { const call = () => o[WATCH].call.call(o, list, o); try { K.scriptTimed('user-callback', 'ResizeObserverCallback', o[WATCH].call, call); } catch (e) { (K.realms && $.callbackHook(o[WATCH].call) || report)(e); } $.checkpoint(); }
     $.scrollStates();
   }
 };
@@ -943,13 +948,14 @@ const lookAtSight = () => {
   lastSightParent = parentSight;
   if (wait < Infinity && !sightTimer) { sightTimer = true; setTimeout(() => { sightTimer = false; K.frame(); }, Math.ceil(wait)); }
   if (told) setTimeout(() => {
-    for (const o of sightWatchers) { const w = o[WATCH], q = w.queue; if (!q.length) continue; w.queue = []; try { w.call.call(o, q, o); } catch (e) { (K.realms && $.callbackHook(w.call) || report)(e); } $.checkpoint(); }
+    for (const o of sightWatchers) { const w = o[WATCH], q = w.queue; if (!q.length) continue; w.queue = []; const call = () => w.call.call(o, q, o); try { K.scriptTimed('user-callback', 'IntersectionObserverCallback', w.call, call); } catch (e) { (K.realms && $.callbackHook(w.call) || report)(e); } $.checkpoint(); }
   }, 0);
 };
 K.lookAtSight = () => { if (sightWatchers.size) lookAtSight(); K.syncFrameSights?.(); };
 let sightTimer = false;
 K.frame = () => {
   if (!G.document) return;
+  K.layoutBegins?.();
   // Geometry reads during callbacks are provisional until this frame.
   const deliverSizes = sizeWatchers.size && (inFrame || !K.rafOn);
   if (inFrame || deliverSizes || (!K.rafOn && $.skips())) {
@@ -972,6 +978,8 @@ K.frame = () => {
   if (sightWatchers.size) lookAtSight();
   K.syncFrameSights?.();
   if (permissionControls.size) K.checkPermissionControls();
+  if (K.watchingPaints && (inFrame || !K.rafOn)) K.tellPaints();
+  if (K.framesToTime && (inFrame || !K.rafOn)) K.tellInputs();
   K.tellSnaps?.();
   K.updateParts();
   if (K.lastMouse) K.rehit();
