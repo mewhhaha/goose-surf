@@ -1110,6 +1110,7 @@ fn group_caption_style(es: Es&, n: i64, base: i64) -> i64 {
     // a new index and a full cascade clears this map with the styles.
     let hit = es.group_caption_styles.get(base);
     if hit { return hit; }
+    es.styles[base].copied = true;
     let st = style_new(es, n, base);
     let at = es.styles[st].values;
     let z = st_zoom(es, st);
@@ -6618,6 +6619,7 @@ recursive fn first_line_children(es: Es&, root: i64, parent: i64) {
             style_moved(es, ps, n);
             let ext = bx_ext_at(es, b);
             es.b_ext[ext].fl_st = ps as i32;
+            es.styles[q.st].copied = true;
             first_line_children(es, b, ps);
         } else if q.out == 0 && q.kind == BX_BLOCK && !q.inl {
             if first_line_style(es, b) == parent { first_line_children(es, b, parent); }

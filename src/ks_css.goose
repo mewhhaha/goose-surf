@@ -6311,12 +6311,27 @@ fn box_no_oob_desc(es: const Es&, node: i64) -> bool {
 fn shows_outline(es: const Es&, st: i64) -> bool {
     return s_kw(es, st, X_OUTLINE_STYLE) != W_NONE && s_px(es, st, X_OUTLINE_WIDTH) > 0.0;
 }
+// Tables with shared borders keep the colours of these from their layout.
+fn shared_borders_differ(es: const Es&, old: i64, nst: i64) -> bool {
+    if s_kw(es, nst, X_BORDER_COLLAPSE) != W_COLLAPSE { return false; }
+    let own = !cv_same(es, sv(es, old, X_COLOR), sv(es, nst, X_COLOR));
+    for i in 4 {
+        if s_kw(es, nst, X_BORDER_TOP_STYLE + i) == W_NONE { continue; }
+        let c = sv(es, nst, X_BORDER_TOP_COLOR + i);
+        if own && c.k != CV_COLOR || !cv_same(es, sv(es, old, X_BORDER_TOP_COLOR + i), c) { return true; }
+    }
+    return false;
+}
 recursive fn styles_paint_only_check(es: const Es&, node: i64, old: i64, nst: i64, depth: i64) -> bool {
     if old == nst { return true; }
     if old < 0 || nst < 0 { return false; }
     let a = es.styles[old];
     let b = es.styles[nst];
     if a.fabs != b.fabs || a.cols != b.cols || a.broken != b.broken || a.deep != b.deep { return false; }
+    // A control that loses its native look has other lines, too.
+    if (a.dressed != 0) != (b.dressed != 0) && s_kw(es, nst, X_APPEARANCE) != W_NONE { return false; }
+    // Layout has made styles out of this one, for some of its text.
+    if a.copied { return false; }
     var xform_checked = false;
     var xform_ok = false;
     let anchor_free = node >= 0 && !node_touches_scroll_anchor(es, node) &&
@@ -6388,6 +6403,7 @@ recursive fn styles_paint_only_check(es: const Es&, node: i64, old: i64, nst: i6
         right = y.next;
     }
     if a.values == b.values { return true; }
+    if shared_borders_differ(es, old, nst) { return false; }
     // An outline has a place of its own in the list of what to paint.
     if shows_outline(es, old) != shows_outline(es, nst) { po_need_list = true; }
     for p in NX {
@@ -6886,6 +6902,11 @@ fn style_partial(es: Es&, layout_synced: bool) {
                     let bst = es.boxes[b].st;
                     for k in np { if bst == po_old[k] { es.boxes[b].st = po_new[k]; break; } }
                 }
+                // The mark of a list item has a style of its own.
+                for x in es.b_ext.len {
+                    let mst = es.b_ext[x].mst;
+                    if mst >= 0 { for k in np { if mst == po_old[k] { es.b_ext[x].mst = po_new[k]; break; } } }
+                }
                 for f in es.frags.len {
                     let fst = es.frags[f].st;
                     if fst >= 0 {
@@ -6898,6 +6919,10 @@ fn style_partial(es: Es&, layout_synced: bool) {
                 for b in es.boxes.len {
                     let hit = remap.get(es.boxes[b].st as i64);
                     if hit { es.boxes[b].st = hit as! i32; }
+                }
+                for x in es.b_ext.len {
+                    let hit = remap.get(es.b_ext[x].mst as i64);
+                    if hit { es.b_ext[x].mst = hit as! i32; }
                 }
                 for f in es.frags.len {
                     let fst = es.frags[f].st;
@@ -6951,6 +6976,8 @@ recursive fn style_walk(es: Es&, n: i64, forced: bool) {
 }
 recursive fn po_remap_box_sub(es: Es&, b: i64, nd: i64, old_st: i32, new_st: i32) {
     if es.boxes[b].st == old_st { es.boxes[b].st = new_st; }
+    let ext = es.boxes[b].ext;
+    if ext >= 0 && es.b_ext[ext].mst == old_st { es.b_ext[ext].mst = new_st; }
     let fn_ = es.boxes[b].fn_ as i64;
     if fn_ > 0 {
         let f0 = es.boxes[b].f0 as i64;
