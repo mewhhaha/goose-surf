@@ -1233,10 +1233,23 @@ fn gc_trace(es: Es&, request: Val, mark_text: bool = true) {
         }
         for i in es.hp { gc_scope(es, es.handlers[i].env); }
     }
+    if es.jit_fp > 0 || es.jit_sp > 0 {
+        for i in es.jit_sp { gc_pv(es, es.jit_regs[i]); }
+        for i in es.jit_fp {
+            let jf = es.jit_frames[i];
+            if jf.fobj >= 0 { gc_mark(es, jf.fobj); }
+            let jw: i64 = jf.world;
+            gc_mark(es, es.realms[world_realm(jw)].global);
+            if world_off(jw) > 0 { gc_mark(es, world_iso(es, jw)); }
+            if jf.outer_env >= 0 { gc_scope(es, jf.outer_env); }
+            if jf.osr_env >= 0 { gc_scope(es, jf.osr_env); }
+            gc_pv(es, jf.this_u);
+        }
+    }
     if es.gc_pinned { gc_pin_roots(es); }
     // A paused script may dereference a weak reference again in the
     // same job. Only a command boundary can end that keep-alive period.
-    es.gc_weak = es.fp == 0 && !es.gc_pinned;
+    es.gc_weak = es.fp == 0 && es.jit_fp == 0 && !es.gc_pinned;
     gc_drain(es);
     // A window, DOM tree, callback or remote handle can keep a removed
     // frame live. Retain all its globals and prototypes together. Following
@@ -1659,6 +1672,11 @@ fn gc_scopes(es: Es&) {
         let f = es.frames[i];
         if f.env >= 0 { es.frames[i].env = es.gc_env[f.env]; }
         if f.entry_env >= 0 { es.frames[i].entry_env = es.gc_env[f.entry_env]; }
+    }
+    for i in es.jit_fp {
+        let jf = es.jit_frames[i];
+        if jf.outer_env >= 0 { es.jit_frames[i].outer_env = es.gc_env[jf.outer_env] as i32; }
+        if jf.osr_env >= 0 { es.jit_frames[i].osr_env = es.gc_env[jf.osr_env] as i32; }
     }
     for i in es.hp {
         let env = es.handlers[i].env;
@@ -2501,7 +2519,7 @@ fn pace_check(es: Es&, pace: CallPace&) {
     pace.els = els_len(es);
 }
 fn gc_reclaim(es: Es&) -> bool {
-    if es.fp != 0 || es.depth != 0 || es.sp != 0 || es.in_jobs || es.w_fp != 0 || es.w_sp != 0 { return false; }
+    if es.fp != 0 || es.jit_fp != 0 || es.depth != 0 || es.sp != 0 || es.in_jobs || es.w_fp != 0 || es.w_sp != 0 { return false; }
     jit_flush_spares(es);
     // At a command boundary there is no unwinding call. Caught values
     // are already in their actual owners (bindings, promises, handles).

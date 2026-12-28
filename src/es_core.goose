@@ -1247,6 +1247,59 @@ struct Reel {
     clear: i64 = -1,
 }
 
+// Pure-Goose Tier-2 Register-IR JIT structs (runtime-only, not snapshotted).
+struct JInst {
+    op: u16 = 0,
+    a: i16 = 0,
+    b: i16 = 0,
+    c: i16 = 0,
+    aux: i32 = 0,
+    bc: i32 = 0,
+}
+struct JFn {
+    tmpl: i32 = -1,
+    code_start: i32 = 0,
+    code_len: i32 = 0,
+    nregs: i16 = 0,
+    nslots: i16 = 0,
+    nparams: i16 = 0,
+    param_start: i16 = -1,
+    this_slot: i16 = -1,
+    self_slot: i16 = -1,
+    flags: u16 = 0,
+    osr_start: i32 = 0,
+    osr_len: i32 = 0,
+    ic_start: i32 = 0,
+    ic_len: i32 = 0,
+}
+struct JOsr {
+    bc_off: i32 = 0,
+    jpc: i32 = 0,
+    depth: i16 = 0,
+}
+struct JIC {
+    key: i32 = -1,
+    obj: i32 = -1,
+    prop: i32 = -1,
+    off: i32 = -1,
+    ver: i32 = -1,
+    gc_gen: i32 = 0,
+    kind: i32 = 0,
+}
+struct JFrame {
+    fn_id: i32 = -1,
+    jpc: i32 = 0,
+    rbase: i32 = 0,
+    dst_reg: i16 = -1,
+    argc: i16 = 0,
+    fobj: i32 = -1,
+    world: i32 = 0,
+    outer_env: i32 = -1,
+    osr_env: i32 = -1,
+    osr_base: i32 = 0,
+    this_u: u64 = PV_UNDEF,
+}
+
 root struct Es {
     // Whether the last picture that was read is animated.
     img_moves: bool = false,
@@ -2273,6 +2326,23 @@ root struct Es {
     w_susp_st: u64[>..] = [],
     w_susp_fr: WFrame[>..] = [],
     scene_ink: InkRect = InkRect { x: -1 }, // optional bounds of changed spans for a scene patch
+    // Pure-Goose Tier-2 Register-IR JIT runtime arenas (kept at the end so Es region indices stay unchanged).
+    jit_gc_gen: i64 = 0,
+    jit_script_gen: i64 = 0,
+    jit_tmpl_state: i32[>..] = [],
+    jit_fns: JFn[>..] = [],
+    jit_code: JInst[>..] = [],
+    jit_ops: u64[>..] = [],
+    jit_bc: i32[>..] = [],
+    jit_consts: u64[>..] = [],
+    jit_f64s: f64[>..] = [],
+    jit_ic: JIC[>..] = [],
+    jit_osr: JOsr[>..] = [],
+    jit_regs: u64[>..] = [],
+    jit_ret_stack: u64[>..] = [],
+    jit_sp: i64 = 0,
+    jit_frames: JFrame[>..] = [],
+    jit_fp: i64 = 0,
 }
 // WebAssembly, see es_wasm. Types of values are numbers: 1 i32, 2 i64, 3 f32,
 // 4 f64, 5 v128, 6 and 7 the packed i8 and i16, and 16 + 2 * heap type + (1

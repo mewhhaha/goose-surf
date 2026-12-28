@@ -2192,6 +2192,23 @@ fn typed_map_num_leaf(es: Es&, src_base: i64, dst_base: i64, src_kind: i64, dst_
                 return;
             },
             TK_I16 => {
+                if nl.right_assoc && nl.combine == OP_ADD && nl.first == OP_MUL && nl.sa == 1 &&
+                    ((nl.sb == 2 && nl.sc == 0) || (nl.sb == 0 && nl.sc == 2)) {
+                    let kf = if nl.sb == 0 { nl.vb } else { nl.vc };
+                    if kf == floor(kf) && kf >= -1048576.0 && kf <= 1048576.0 && bound <= 16777216 {
+                        let k = kf as! i64;
+                        var delta = i * k;
+                        while i < bound {
+                            let rv = (bytes[sat] as i64) | ((bytes[sat + 1] as i64) << 8);
+                            let x = if rv >= 32768 { rv - 65536 } else { rv };
+                            let u = x + delta;
+                            bytes[dat] = (u & 255) as! u8;
+                            bytes[dat + 1] = ((u >> 8) & 255) as! u8;
+                            sat += 2; dat += 2; delta += k; i += 1;
+                        }
+                        return;
+                    }
+                }
                 while i < bound {
                     let rv = (bytes[sat] as i64) | ((bytes[sat + 1] as i64) << 8);
                     let x = (if rv >= 32768 { rv - 65536 } else { rv }) as f64;
@@ -2203,6 +2220,49 @@ fn typed_map_num_leaf(es: Es&, src_base: i64, dst_base: i64, src_kind: i64, dst_
                 return;
             },
             TK_U32, TK_I32 => {
+                if !nl.right_assoc && nl.second == 0 && nl.combine == OP_ADD && nl.first == OP_MUL &&
+                    ((nl.sa == 1 && nl.sb == 0) || (nl.sa == 0 && nl.sb == 1)) && nl.sc == 0 {
+                    let af = if nl.sa == 0 { nl.va } else { nl.vb };
+                    let bf = nl.vc;
+                    if af == floor(af) && bf == floor(bf) && af >= -1048576.0 && af <= 1048576.0 && bf >= -2147483648.0 && bf <= 2147483647.0 {
+                        let a = af as! i64;
+                        let b = bf as! i64;
+                        let is_signed = src_kind == TK_I32;
+                        while i < bound {
+                            let raw = (bytes[sat] as u64) | ((bytes[sat + 1] as u64) << 8) |
+                                ((bytes[sat + 2] as u64) << 16) | ((bytes[sat + 3] as u64) << 24);
+                            let xi = if is_signed { (raw as! i32) as i64 } else { raw as! i64 };
+                            let u = xi * a + b;
+                            bytes[dat] = (u & 255) as! u8;
+                            bytes[dat + 1] = ((u >> 8) & 255) as! u8;
+                            bytes[dat + 2] = ((u >> 16) & 255) as! u8;
+                            bytes[dat + 3] = ((u >> 24) & 255) as! u8;
+                            sat += 4; dat += 4; i += 1;
+                        }
+                        return;
+                    }
+                }
+                if nl.right_assoc && nl.combine == OP_ADD && nl.first == OP_MUL && nl.sa == 1 &&
+                    ((nl.sb == 2 && nl.sc == 0) || (nl.sb == 0 && nl.sc == 2)) {
+                    let kf = if nl.sb == 0 { nl.vb } else { nl.vc };
+                    if kf == floor(kf) && kf >= -1048576.0 && kf <= 1048576.0 && bound <= 16777216 {
+                        let k = kf as! i64;
+                        var delta = i * k;
+                        let is_signed = src_kind == TK_I32;
+                        while i < bound {
+                            let raw = (bytes[sat] as u64) | ((bytes[sat + 1] as u64) << 8) |
+                                ((bytes[sat + 2] as u64) << 16) | ((bytes[sat + 3] as u64) << 24);
+                            let xi = if is_signed { (raw as! i32) as i64 } else { raw as! i64 };
+                            let u = xi + delta;
+                            bytes[dat] = (u & 255) as! u8;
+                            bytes[dat + 1] = ((u >> 8) & 255) as! u8;
+                            bytes[dat + 2] = ((u >> 16) & 255) as! u8;
+                            bytes[dat + 3] = ((u >> 24) & 255) as! u8;
+                            sat += 4; dat += 4; delta += k; i += 1;
+                        }
+                        return;
+                    }
+                }
                 while i < bound {
                     let raw = (bytes[sat] as u64) | ((bytes[sat + 1] as u64) << 8) |
                         ((bytes[sat + 2] as u64) << 16) | ((bytes[sat + 3] as u64) << 24);
@@ -2316,6 +2376,32 @@ fn typed_filter_chunk(es: Es&, src_base: i64, buf_start: i64, src_kind: i64, src
             i += 1;
         }
     } else if raw_int && src_size == 4 {
+        if !nl.right_assoc && nl.second == 0 && nl.first == OP_BAND &&
+            (nl.combine == OP_SEQ || nl.combine == OP_SNE || nl.combine == OP_EQ || nl.combine == OP_NE) &&
+            ((nl.sa == 1 && nl.sb == 0) || (nl.sa == 0 && nl.sb == 1)) && nl.sc == 0 &&
+            nl.vc == floor(nl.vc) && nl.vc >= -2147483648.0 && nl.vc <= 2147483647.0 {
+            let mask = to_int32(if nl.sa == 0 { nl.va } else { nl.vb }) as! i32;
+            let cmp = nl.vc as! i32;
+            let want = nl.combine == OP_SEQ || nl.combine == OP_EQ;
+            while i < chunk_end {
+                let b0 = bytes[sat];
+                let b1 = bytes[sat + 1];
+                let b2 = bytes[sat + 2];
+                let b3 = bytes[sat + 3];
+                let xi = ((b0 as u32) | ((b1 as u32) << 8) | ((b2 as u32) << 16) | ((b3 as u32) << 24)) as! i32;
+                if ((xi & mask) == cmp) == want {
+                    bytes[dat] = b0;
+                    bytes[dat + 1] = b1;
+                    bytes[dat + 2] = b2;
+                    bytes[dat + 3] = b3;
+                    dat += 4;
+                    kept += 1;
+                }
+                sat += 4;
+                i += 1;
+            }
+            return kept;
+        }
         while i < chunk_end {
             let b0 = bytes[sat];
             let b1 = bytes[sat + 1];
@@ -2375,12 +2461,40 @@ fn typed_reduce_num_leaf(es: const Es&, src_base: i64, src_kind: i64, src_size: 
     }
     if !rev && (src_kind == TK_U8 || src_kind == TK_U8C) {
         var sat = src_base + k;
+        if nl.combine == 0 && nl.first == OP_ADD &&
+            ((nl.sa == 1 && nl.sb == 2) || (nl.sa == 2 && nl.sb == 1)) &&
+            acc_n == floor(acc_n) && acc_n >= -1000000000000.0 && acc_n <= 1000000000000.0 && (bound - k) <= 100000000 {
+            var sum_i: i64 = acc_n as! i64;
+            while k < bound {
+                sum_i += bytes[sat] as i64;
+                sat += 1;
+                k += 1;
+            }
+            return sum_i as f64;
+        }
         while k < bound {
             acc_n = eval_num_leaf_f64(nl, acc_n, bytes[sat] as f64, k as f64);
             sat += 1;
             k += 1;
         }
         return acc_n;
+    }
+    if !rev && (src_kind == TK_I32 || src_kind == TK_U32) {
+        var sat = src_base + k * 4;
+        if nl.combine == 0 && nl.first == OP_ADD &&
+            ((nl.sa == 1 && nl.sb == 2) || (nl.sa == 2 && nl.sb == 1)) &&
+            acc_n == floor(acc_n) && acc_n >= -1000000000000.0 && acc_n <= 1000000000000.0 && (bound - k) <= 2000000 {
+            var sum_i: i64 = acc_n as! i64;
+            let is_signed = src_kind == TK_I32;
+            while k < bound {
+                let raw = (bytes[sat] as u64) | ((bytes[sat + 1] as u64) << 8) |
+                    ((bytes[sat + 2] as u64) << 16) | ((bytes[sat + 3] as u64) << 24);
+                sum_i += if is_signed { (raw as! i32) as i64 } else { raw as! i64 };
+                sat += 4;
+                k += 1;
+            }
+            return sum_i as f64;
+        }
     }
     while k < bound {
         let idx = if rev { len - 1 - k } else { k };
