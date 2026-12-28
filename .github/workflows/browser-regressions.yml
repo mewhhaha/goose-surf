@@ -2151,6 +2151,7 @@ jobs:
       - *forms
       - *listboxes
       - *modules
+      - *paint_only_changes
       - *media
       - *webgl
       - *report_attempt
@@ -2180,7 +2181,6 @@ jobs:
       - *attribute_places
       - *startup
       - *launchers
-      - *paint_only_changes
       - *lato
       - *counters
       - *decorations
