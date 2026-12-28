@@ -5285,11 +5285,13 @@ fn discard_author_sheets(es: Es&) {
 fn style_update(es: Es&) {
     if es.style_ver == es.dom_ver { return; }
     es.has_pass = es.sx_has > 0;
+    es.nth_keep = es.sx_nth_of;
     let from = page_ticks(es);
     style_all(es);
     es.style_spent += page_ticks(es) - from;
     es.has_pass = false;
     if es.has_told.count > 0 { es.has_told.clear(); }
+    nth_forget(es);
 }
 // What <meta name=color-scheme> says of the page: 1 light, 2 dark.
 fn page_schemes(es: Es&) -> i64 {
