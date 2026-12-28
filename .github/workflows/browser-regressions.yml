@@ -164,6 +164,13 @@ jobs:
         run: |
           KS_HOST= timeout 30s node test/attribute-places.mjs
           KS_HOST=out/ks-serve timeout 30s node test/attribute-places.mjs
+      - &kept_text
+        name: Check that markup and field values are kept while used and no longer on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 90s node test/kept-text.mjs
+          KS_HOST=out/ks-serve timeout 90s node test/kept-text.mjs
       - &startup
         name: Compare debugger target startup on both Goose hosts
         run: |
@@ -2171,6 +2178,7 @@ jobs:
       - *native_regressions
       - *scene_stream
       - *attribute_places
+      - *kept_text
       - *startup
       - *launchers
       - *lato

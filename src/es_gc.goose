@@ -414,6 +414,8 @@ fn gc_text(es: Es&) {
             for d in es.decls { gc_keep_text(es, d.base); gc_css_value(es, d.v); }
             for b in es.lazy_decls { if b.d0 < 0 { gc_keep_text(es, b.text); gc_keep_text(es, b.base); } }
             for v in es.cvals { gc_css_value(es, v); }
+            for v in es.cvars { gc_keep_text(es, v.base); }
+            for v in es.told_vars { gc_keep_text(es, v.base); }
             for v in es.css_base { gc_css_value(es, v); }
             for v in es.css_base_was { gc_css_value(es, v); }
             for v in es.anim_base { gc_css_value(es, v); }
