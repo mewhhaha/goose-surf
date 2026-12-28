@@ -164,6 +164,13 @@ jobs:
         run: |
           KS_HOST= timeout 30s node test/attribute-places.mjs
           KS_HOST=out/ks-serve timeout 30s node test/attribute-places.mjs
+      - &jpeg_images
+        name: Compare JPEG pictures with Chromium's pixels on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 90s node test/jpeg-images.mjs
+          KS_HOST=out/ks-serve timeout 90s node test/jpeg-images.mjs
       - &startup
         name: Compare debugger target startup on both Goose hosts
         run: |
@@ -2171,6 +2178,7 @@ jobs:
       - *native_regressions
       - *scene_stream
       - *attribute_places
+      - *jpeg_images
       - *startup
       - *launchers
       - *lato
