@@ -86,6 +86,10 @@ export const idlePeriods = async ({ page }) => {
     const out = {}, busy = ms => { const from = performance.now(); while (performance.now() - from < ms); };
     const [timedOut, left] = await idle();
     out.idle = !timedOut && left > 0 && left <= 50;
+    // Others that wait take nothing from it.
+    const two = idle(undefined, d => { requestIdleCallback(() => {}); return d.timeRemaining() > 20; });
+    idle();
+    out.shared = await two;
     // A timer that is due soon ends it early.
     out.timer = await idle(undefined, d => { const before = d.timeRemaining(); setTimeout(() => {}, 10); const after = d.timeRemaining(); return after <= 10 && after <= before; });
     // Nothing is idle while timers follow each other, but a timeout comes anyway.
@@ -100,7 +104,7 @@ export const idlePeriods = async ({ page }) => {
     cancelIdleCallback(id);
     await idle();
     return out;
-  }), { idle: true, timer: true, forced: 'true 0 true', waited: 8 });
+  }), { idle: true, timer: true, shared: true, forced: 'true 0 true', waited: 8 });
 };
 
 // The Tab key goes into frames of other sites and out of them again.

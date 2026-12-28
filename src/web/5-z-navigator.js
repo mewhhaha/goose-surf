@@ -667,12 +667,23 @@ class IdleDeadline {
   get didTimeout() { return idleOf(this).timedOut; }
 }
 tag(IdleDeadline, 'IdleDeadline');
-let idleNext = 1, idleArmed = false;
+// While the page draws frames, what an idle callback asks for waits for the
+// time after the next one, as in Chromium. (Without frames Chromium waits
+// 50 ms, which would only make pages that work in idle time slower.)
+let idleNext = 1, idleArmed = false, idleBusy = false, idleOver = 0;
 const idleWaiting = new Map(), IDLE_STATE = { owner: windowScheduler, signal: undefined, priority: 'background', from: null };
-const armIdle = () => { if (!idleArmed && idleWaiting.size) { idleArmed = true; setTimeout(runIdle, 1); } };
+// (Not while an idle callback runs: this timer would end its time.)
+const armIdle = () => {
+  if (idleArmed || idleBusy || !idleWaiting.size) return;
+  idleArmed = true;
+  let first = Infinity;
+  for (const wait of idleWaiting.values()) first = Math.min(first, wait.after);
+  setTimeout(runIdle, Math.max(1, Math.ceil(first - performance.now())));
+};
 const runIdle = () => {
   idleArmed = false;
   for (const [id, wait] of idleWaiting) {
+    if (wait.after > performance.now()) continue;
     if (performance.now() >= wait.until) idleCall(id, true);
     else if (idleRoom() > 0) idleCall(id, false);
     break;
@@ -684,10 +695,12 @@ const idleCall = (id, timedOut) => {
   if (!wait) return;
   idleWaiting.delete(id);
   clearTimeout(wait.timer);
-  armIdle();
   const deadline = Object.create(IdleDeadline.prototype);
-  hide(deadline, IDLE, { end: performance.now() + 50, timedOut });
-  inTaskState(IDLE_STATE, () => K.scriptTimed('user-callback', 'IdleRequestCallback', wait.callback, () => wait.callback(deadline)));
+  const now = performance.now();
+  hide(deadline, IDLE, { end: now + 50, timedOut });
+  idleOver = K.rafOn ? now + idleRoom() : 0;
+  idleBusy = true;
+  try { inTaskState(IDLE_STATE, () => K.scriptTimed('user-callback', 'IdleRequestCallback', wait.callback, () => wait.callback(deadline))); } finally { idleBusy = false; idleOver = 0; armIdle(); }
 };
 exposeMethods({
   requestIdleCallback(callback, options = undefined) {
@@ -696,7 +709,7 @@ exposeMethods({
     const what = "Failed to execute 'requestIdleCallback' on 'Window'";
     if (typeof callback !== 'function') throw new TypeError(what + ': The callback provided as parameter 1 is not a function.');
     const timeout = toULong(dictOf(options, 'IdleRequestOptions', what).timeout ?? 0), id = idleNext++;
-    idleWaiting.set(id, { callback, until: timeout ? performance.now() + timeout : Infinity, timer: timeout ? setTimeout(() => idleCall(id, true), timeout) : 0 });
+    idleWaiting.set(id, { callback, after: idleOver, until: timeout ? performance.now() + timeout : Infinity, timer: timeout ? setTimeout(() => idleCall(id, true), timeout) : 0 });
     armIdle();
     return id;
   },
