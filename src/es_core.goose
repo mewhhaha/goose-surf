@@ -1272,10 +1272,14 @@ struct Img {
     w: i64, h: i64, at: i64, room: i64, owner: i64 = -1,
     serial: i64 = 0, written: i64 = 0, dirty_start: i64 = 0, dirty_end: i64 = 0,
     previous_write: i64 = 0, write_y0: i64 = 0, write_y1: i64 = 0,
+    file: JpegFile = JpegFile {},
 }
 // An SVG image as it was painted, all that its pixels depend on, and whether
 // it was used since the last time that room was made. next is another of its node.
 struct KeptDrawing { node: i64, key: f64[13], at: i64, bytes: i64, next: i64, used: bool = false }
+// The JPEG that a picture was decoded from: where it is in Es.jpegs or -1,
+// its length, its channels, and how it is turned to be shown.
+struct JpegFile { at: i64 = -1, len: i64 = 0, channels: i64 = 0, turn: i64 = 1 }
 struct GImg { at: i64, w: i64, h: i64, left: i64, top: i64 }
 struct GStop { p: f64, c: i64, color: i64 = -1, power: f64 = 1.0 }
 struct OpenI { box: i64, x: f64, shift: f64, cont: bool = false }
@@ -2254,6 +2258,8 @@ root struct Es {
     case_alpha: i64[>..] = [], case_cased: i64[>..] = [], case_ignorable: i64[>..] = [], case_digits: i64[>..] = [], letter_marks: i64[>..] = [], letter_dashes: i64[>..] = [], letter_opens: i64[>..] = [], letter_joints: i64[>..] = [],
     // painting
     segs: f64[>..] = [],
+    // Keep the curves of outlines, and where they are in segs, see seg_curve.
+    keep_curves: bool = false, curve_at: i64[>..] = [],
     gl_flag: i64[>..] = [],
     gl_x: f64[>..] = [],
     gl_y: f64[>..] = [],
@@ -2407,6 +2413,10 @@ root struct Es {
     // Pixel allocation order is independent of reusable descriptor IDs.
     img_order: i64[>..] = [], img_free: i64[>..] = [],
     ipix: u8[>..] = [],       // RGBA pixels of all of them
+    jpegs: u8[>..] = [],      // files of some of them, in the same order, see jpeg_keep
+    // Of the file decoded last: its channels if any reader shows the same
+    // colours, else 0, and are they YCbCr?
+    jpeg_channels: i64 = 0, jpeg_ycc: bool = false,
     node_img: dictionary<i64, i64> = dictionary<i64, i64> {}, // image shown by an element
     // Legacy text tables are loaded only for pages that request them.
     charset_index: u32[>..] = [], charset_reverse: u16[>..] = [],

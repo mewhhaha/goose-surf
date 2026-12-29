@@ -1757,6 +1757,28 @@ jobs:
           command -v pdftotext >/dev/null || { sudo apt-get update; sudo apt-get install -y --no-install-recommends poppler-utils; }
           KS_HOST= timeout 100s node test/pdf-text.mjs | tee out/pr-wpt/pdf-text-node.log
           KS_HOST=out/ks-serve timeout 100s node test/pdf-text.mjs | tee out/pr-wpt/pdf-text-native.log
+      - &pdf_curves
+        name: Check curves of letters in PDFs on both Goose hosts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          set -o pipefail
+          mkdir -p out/pr-wpt
+          command -v pdftoppm >/dev/null || { sudo apt-get update; sudo apt-get install -y --no-install-recommends poppler-utils; }
+          KS_HOST= timeout 60s node test/pdf-curves.mjs | tee out/pr-wpt/pdf-curves-node.log
+          KS_HOST=out/ks-serve timeout 60s node test/pdf-curves.mjs | tee out/pr-wpt/pdf-curves-native.log
+      - &pdf_photos
+        name: Check JPEG photos in PDFs on both Goose hosts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          set -o pipefail
+          mkdir -p out/pr-wpt
+          { command -v pdftoppm && command -v qpdf; } >/dev/null || { sudo apt-get update; sudo apt-get install -y --no-install-recommends poppler-utils qpdf; }
+          KS_HOST= timeout 60s node test/pdf-photos.mjs | tee out/pr-wpt/pdf-photos-node.log
+          KS_HOST=out/ks-serve timeout 60s node test/pdf-photos.mjs | tee out/pr-wpt/pdf-photos-native.log
       - &dom
         name: Verify DOM receiver, editing and frame contracts
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -2783,6 +2805,8 @@ jobs:
       - *paper
       - *html_parser
       - *pdf_text
+      - *pdf_curves
+      - *pdf_photos
       - *dom
       - *xml_names
       - *cross_frame_face_svg_text
