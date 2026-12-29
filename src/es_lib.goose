@@ -1183,7 +1183,9 @@ recursive fn native_dispatch(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc:
         if n < 0.0 || n > 9007199254740991.0 { throw_range(es, "Invalid value: not (convertible to) a safe integer"); return v_undef(), false; }
         let b, ok2 = to_bigint(es, arg(es, ab, argc, 1));
         if !ok2 { return v_undef(), false; }
-        return big_wrap(es, b, n as! i64, id == 1305), true;
+        let r, ok3 = big_wrap(es, b, n as! i64, id == 1305);
+        if !ok3 { throw_range(es, BIG_SIZE_ERROR); }
+        return r, ok3;
     }
     return native_host(es, id, f, this, ab, argc, construct, nt);
 }
