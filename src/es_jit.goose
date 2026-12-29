@@ -3081,27 +3081,33 @@ fn jit_set_node_prop(es: Es&, obj_u: u64, val_at: i64, ic_idx: i64, world: i64) 
     return done;
 }
 
+// What the cache of a global answers. Runs no script and needs no frame.
+fn jit_cached_global(es: const Es&, ic_idx: i64, world: i64) -> u64, bool {
+    if world_off(world) != 0 || es.kept_any { return PV_UNDEF, false; }
+    let global = es.realms[world_realm(world)].global;
+    let ic = es.jit_ic[ic_idx];
+    if ic.ver != lookup_ver(es) || ic.obj != global { return PV_UNDEF, false; }
+    let idx: i64 = ic.prop;
+    if ic.kind == 1 {
+        let u = es.env_vals[idx];
+        if u != PV_TDZ { return u, true; }
+    } else if ic.kind == 2 {
+        if idx >= (es.objs[global].first as i64) && idx <= (es.objs[global].last as i64) &&
+           es.props[idx].key == (ic.key as i64) && (es.props[idx].flags & (PF_ACCESSOR | PF_DELETED)) == 0 {
+            return es.props[idx].v, true;
+        }
+    } else if ic.kind == 3 && es.realms.len == 1 && es.doc >= 0 && es.doc < es.nodes.len && es.nodes[es.doc].wrap >= 0 {
+        return pv_tag(VK_OBJ, es.nodes[es.doc].wrap), true;
+    }
+    return PV_UNDEF, false;
+}
+
 recursive fn jit_get_global(es: Es&, ic_idx: i64, world: i64, tmpl: i64) -> u64, bool {
+    let cached, hit = jit_cached_global(es, ic_idx, world);
+    if hit { return cached, true; }
     let name: i64 = es.jit_ic[ic_idx].key;
     let global = es.realms[world_realm(world)].global;
     let lver = lookup_ver(es);
-    if world_off(world) == 0 && !es.kept_any {
-        let ic = es.jit_ic[ic_idx];
-        if ic.ver == lver && ic.obj == global {
-            let idx: i64 = ic.prop;
-            if ic.kind == 1 {
-                let u = es.env_vals[idx];
-                if u != PV_TDZ { return u, true; }
-            } else if ic.kind == 2 {
-                if idx >= (es.objs[global].first as i64) && idx <= (es.objs[global].last as i64) &&
-                   es.props[idx].key == name && (es.props[idx].flags & (PF_ACCESSOR | PF_DELETED)) == 0 {
-                    return es.props[idx].v, true;
-                }
-            } else if ic.kind == 3 && es.realms.len == 1 && es.doc >= 0 && es.doc < es.nodes.len && es.nodes[es.doc].wrap >= 0 {
-                return pv_tag(VK_OBJ, es.nodes[es.doc].wrap), true;
-            }
-        }
-    }
     if str_eq_ascii(es, name, "%import") || str_eq_ascii(es, name, "%import_source") {
         let hooks = es.realms[world_realm(world)].hooks;
         if hooks >= 0 {
@@ -3907,6 +3913,8 @@ recursive fn jit_exec(
                 if !ok { jit_unwind(es, base_jfp, base_jsp, init_top); return JIT_DONE_EXC, PV_UNDEF, cur_bc; }
             },
             68 => { // JOP_GET_GLOBAL_IC
+                let cached, hit = jit_cached_global(es, aux, cur_world);
+                if hit { es.jit_regs[rbase + a] = cached; continue; }
                 let sfp = jit_sync_frames(es, fn_id, cur_jpc, cur_fobj, cur_world, cur_outer_env, cur_this_u, cur_argc, cur_osr_env, rbase, rfp, base_jfp);
                 let u, ok = jit_get_global(es, aux, cur_world, jf.tmpl as i64);
                 jit_unsync_frames(es, sfp, cur_outer_env, cur_osr_env);
