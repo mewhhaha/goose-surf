@@ -214,6 +214,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/selection-depth.mjs
           KS_HOST=out/ks-serve timeout 60s node test/selection-depth.mjs
+      - &isolated_members
+        name: Check how scripts of isolated worlds read nodes on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/isolated-members.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/isolated-members.mjs
       - &startup
         name: Compare debugger target startup on both Goose hosts
         run: |
@@ -2373,6 +2380,7 @@ jobs:
       - *attribute_places
       - *animation_frames
       - *selection_depth
+      - *isolated_members
       - *startup
       - *input_labels
       - *launchers

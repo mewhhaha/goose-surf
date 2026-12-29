@@ -4415,8 +4415,11 @@ recursive fn cached_proto_walk(es: Es&, at: i64, start_proto: i64, key: i64) -> 
         depth += 1;
         if depth > 64 { return -2; }
     }
-    return -2;
+    es.proto_ic[at] = ProtoCache { ver: lookup_ver(es), proto: start_proto as i32, key: key as i32 };
+    return -1;
 }
+// -1 when none of them has the property, -2 when that has to be found out
+// without the cache.
 fn cached_proto_prop(es: Es&, site: i64, start_proto: i64, key: i64) -> i64 {
     if start_proto < 0 { return -2; }
     let at = site & (PROTO_SITES - 1);
@@ -4424,7 +4427,8 @@ fn cached_proto_prop(es: Es&, site: i64, start_proto: i64, key: i64) -> i64 {
         if es.proto_ic[at].ver == lookup_ver(es) && es.proto_ic[at].proto == start_proto && es.proto_ic[at].key == key {
             let h: i64 = es.proto_ic[at].holder;
             let p: i64 = es.proto_ic[at].prop;
-            if h >= 0 && es.objs[h].count > 0 && p >= es.objs[h].first && p <= es.objs[h].last {
+            if h < 0 { return -1; }
+            if es.objs[h].count > 0 && p >= es.objs[h].first && p <= es.objs[h].last {
                 return p;
             }
         }
