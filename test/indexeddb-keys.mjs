@@ -96,6 +96,8 @@ try {
       'proxy of a date': w => new w.Proxy(new w.Date(1), {}), 'proxy of an array': w => new w.Proxy(new w.Array(1, 2), {}),
       'array with a hole': w => new w.Array(3), 'array with an object': w => w.eval('[{}]'),
       'detached buffer': w => { const b = new w.ArrayBuffer(2); w.structuredClone(b, {transfer: [b]}); return b; },
+      'detached view': w => { const v = new w.Uint8Array(2); w.structuredClone(v.buffer, {transfer: [v.buffer]}); return v; },
+      'detached DataView': w => { const v = new w.DataView(new w.ArrayBuffer(2)); w.structuredClone(v.buffer, {transfer: [v.buffer]}); return v; },
     };
     // Keys given out belong to the window that they were asked from.
     const local = (w, k) => typeof k !== 'object' || k instanceof w.Object && (!(k instanceof w.Array) || k.every(x => local(w, x)));

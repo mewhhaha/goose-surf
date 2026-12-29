@@ -21,13 +21,23 @@ const idbKeyType = k => {
   const cls = $.classOf(k); // -1 for what is no object
   return cls === CLS.date ? 2 : cls === CLS.buffer ? 4 : cls === CLS.array ? 5 : 0;
 };
+const [viewBuffer, viewOffset, viewBytes] = ['buffer', 'byteOffset', 'byteLength'].map(k =>
+  Function.prototype.call.bind(Object.getOwnPropertyDescriptor(DataView.prototype, k).get));
 // The bytes of a buffer or a view in a new buffer, or undefined when they were
 // given away.
 const idbBytes = v => {
-  const kind = $.typedInfo(v, 0), view = isDataView(v) ? v[VIEW] : null;
-  if (kind >= 0 ? $.typedInfo(v, 5) : view ? viewLength(view) < 0 : $.bufferInfo(v, 0)) return undefined;
-  const [from, at, n] = kind >= 0 ? [$.typedInfo(v, 1), $.typedInfo(v, 2), $.typedInfo(v, 3) * KINDS[kind][1]]
-    : view ? [view[0], view[1], viewLength(view)] : [v, 0, $.bufferLength(v)];
+  const kind = $.typedInfo(v, 0);
+  let from = v, at = 0, n;
+  if (kind >= 0) {
+    if ($.typedInfo(v, 5)) return undefined;
+    from = $.typedInfo(v, 1); at = $.typedInfo(v, 2); n = $.typedInfo(v, 3) * KINDS[kind][1];
+  } else if (isDataView(v)) {
+    // These throw when the bytes are gone.
+    try { from = viewBuffer(v); at = viewOffset(v); n = viewBytes(v); } catch { return undefined; }
+  } else {
+    if ($.bufferInfo(v, 0)) return undefined;
+    n = $.bufferLength(v);
+  }
   const copy = $.buffer(n, ArrayBuffer.prototype);
   $.bytesCopy(from, at, copy, 0, n);
   return copy;
