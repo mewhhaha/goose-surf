@@ -360,7 +360,7 @@ fn next_hearer(es: Es&, path: i64, from: i64, step: i64, listeners: i64, handler
 // Whether what a native answers depends on the document shown.
 fn about_document(id: i64) -> bool {
     return (id >= 1684 && id <= 1695 || id == 1674 || id == 1675 || id == 1677 || id == 1678 || id >= 1656 && id <= 1668 || (id >= 1716 && id <= 1719 || id >= 1721 && id <= 1723) || id == 1725) || (id >= 1450 && id <= 1461) || (id >= 1475 && id <= 1479) || (id >= 1423 && id <= 1425) || id == 1435 || id == 1436 || (id >= 1444 && id <= 1448) || id == 1485 || id == 1495 || id == 1525 || id == 1526 || id == 1527 || id == 1529 || id == 1515 || id == 1565 || id == 1567 || id == 1572 || id == 1575 || id == 1603 || id == 1609 || id == 1618 || id == 1619 || id == 1620 || id == 1622 || id == 1656 || id == 1702 ||
-        id == 1740;
+        id == 1740 || id == 1850;
 }
 var html_proto_gen: i64 = 0;
 var html_proto_count: i64 = -1;
@@ -790,6 +790,7 @@ fn web_init(es: Es&) {
     web_fn(es, o, "offset", 1529);
     web_fn(es, o, "hit", 1451);
     web_fn(es, o, "caretAt", 1567);
+    web_fn(es, o, "linesBeyond", 1850);
     web_fn(es, o, "thrownAt", 1569);
     web_fn(es, o, "feedLines", 1570);
     web_fn(es, o, "places", 1709);
@@ -2475,7 +2476,7 @@ fn native_text_inputs(es: Es&, id: i64, ab: i64, argc: i64) {
         1440, 1443, 1605 => { return; }, // synchronous post, traced hooks and queued callbacks
         1507 => { return; }, // realm reads only numeric dimensions, zoom and visibility
         1543, 1556, 1557, 1558 => { return; }, // Wasm instance and memory owners are traced objects, never raw strings
-        1450, 1451, 1454, 1455, 1458, 1529 => { return; }, // geometry and text reads
+        1450, 1451, 1454, 1455, 1458, 1529, 1850 => { return; }, // geometry and text reads
         1579, 1582, 1587, 1588, 1590, 1591, 1592, 1593, 1596, 1599, 1600, 1612, 1626, 1627, 1628, 1629, 1630, 1631, 1632, 1633, 1634, 1635, 1636, 1637, 1638, 1639, 1654 => { return; }, // append and prelude setup
         1740 => { return; }, // offsetSkip
         1741, 1742, 1743, 1744 => { return; }, // paths of events, watched nodes
@@ -2639,7 +2640,7 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         // the document of the node asked about, if it is in one
         let k = node_of(es, if id == 1495 { arg(es, ab, argc, 1) } else { a0 });
         let r = if k >= 0 { node_realm(es, k) } else { realm_now(es) };
-        if (id >= 1450 && id <= 1458) || id == 1461 || id == 1526 || id == 1529 || id == 1609 || id == 1618 || id == 1619 || id == 1674 || id == 1677 || id == 1678 || id == 1684 || id == 1688 || id >= 1656 && id <= 1668 || (id >= 1716 && id <= 1719 || id >= 1721 && id <= 1723) { sync_frame_layout(es, r); }
+        if (id >= 1450 && id <= 1458) || id == 1461 || id == 1850 || id == 1526 || id == 1529 || id == 1609 || id == 1618 || id == 1619 || id == 1674 || id == 1677 || id == 1678 || id == 1684 || id == 1688 || id >= 1656 && id <= 1668 || (id >= 1716 && id <= 1719 || id >= 1721 && id <= 1723) { sync_frame_layout(es, r); }
         show_realm(es, r);
     }
     if id == 1620 {
@@ -3360,6 +3361,7 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
     if id == 1517 { return native_unit_px(es, a0, arg(es, ab, argc, 1), arg(es, ab, argc, 2)); }
     if id == 1526 { return native_computed(es, a0, arg(es, ab, argc, 1), arg(es, ab, argc, 2)); }
     if id == 1529 { return native_layout(es, id, a0, arg(es, ab, argc, 1), arg(es, ab, argc, 2)); }
+    if id == 1850 { return lines_beyond(es, node_of(es, a0), truthy(es, arg(es, ab, argc, 1)), arg(es, ab, argc, 2).n, arg(es, ab, argc, 3).n, arg(es, ab, argc, 4).n, arg(es, ab, argc, 5).n as! i64), true; }
     if id == 1528 { return v_num(es.dom_ver as f64), true; }
     if id == 1527 { return native_customs(es, a0); }
     if id == 1525 {
