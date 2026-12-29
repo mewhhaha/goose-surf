@@ -58,6 +58,21 @@ try {
     wrong.push(...bad.map(s => `${name}, ${s}`));
     if (few > all * 0.2) wrong.push(`${name}: a text takes ${few.toFixed(1)} ms, the whole page ${all.toFixed(1)} ms`);
   }
+  // A size that a positioned box had before: its lines are those of that size too.
+  for (const style of ['position: absolute', 'position: absolute; right: 0; display: flex', 'position: fixed; width: 50%']) {
+    await page.setContent(`<!doctype html><style>body { margin: 0; font: 14px/18px Arial }</style><div style="position: relative; transform: scale(1)"><div style="left: 0; ${style}"><p style="margin: 0">one two three four five six seven eight nine ten</p></div></div>`);
+    const lines = await page.evaluate(() => {
+      const around = document.querySelector('div'), range = document.createRange();
+      range.selectNodeContents(around.querySelector('p').firstChild);
+      return [100, 300, 100, 300, 60, 100, 300].map(w => { around.style.width = w + 'px'; around.offsetHeight; return range.getClientRects().length; });
+    });
+    const once = {100: lines[0], 300: lines[1]};
+    [100, 300, 100, 300, 60, 100, 300].forEach((w, i) => { if (w in once && lines[i] !== once[w]) wrong.push(`${style}: ${lines[i]} lines at ${w}px, ${once[w]} the first time`); });
+  }
+  // An item that is measured once more, after the grid it is in has its size, keeps what it has.
+  await page.setContent('<!doctype html><body><div><div style="display: grid; position: absolute; width: max-content; height: 40px"><div style="height: 50%"><div id=t style="height: 50%">some words of text</div></div></div><div style="position: sticky"></div></div>');
+  const high = await page.evaluate(() => document.getElementById('t').offsetHeight);
+  if (high !== 10) wrong.push(`half of 50% of 40px is ${high}px`);
   assert.deepEqual(wrong, [], wrong.join('\n'));
   await browser.close();
   console.log('ok');
