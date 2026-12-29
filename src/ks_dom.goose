@@ -138,6 +138,7 @@ fn node_new(es: Es&, kind: i64, name: i64) -> i64 {
             es.node_ext[ex].trace_epoch = epoch;
         }
         if name == A_USE { use_noted(es, n); }
+        keep_listed(es, n);
         return n;
     }
     let id = es.nodes.len;
@@ -148,6 +149,7 @@ fn node_new(es: Es&, kind: i64, name: i64) -> i64 {
         es.node_ext[ex].trace_epoch = epoch;
     }
     if name == A_USE { use_noted(es, id); }
+    keep_listed(es, id);
     return id;
 }
 fn use_noted(es: Es&, n: i64) { nd_set_use_at(es, n, es.use_nodes.len); es.use_nodes.push(n as i32); es.use_ver += 1; }

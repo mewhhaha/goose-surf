@@ -146,6 +146,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/structured-clones.mjs
           KS_HOST=out/ks-serve timeout 60s node test/structured-clones.mjs
+      - &worker_bytes
+        name: Check messages to workers and the cost of their buffers on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/worker-bytes.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/worker-bytes.mjs
       - &class_static_order
         name: Check the order of static class members on both hosts
         env:
@@ -434,6 +441,20 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/fragment-ranges.mjs
           KS_HOST=out/ks-serve timeout 60s node test/fragment-ranges.mjs
+      - &animation_effect_changes
+        name: Check animations whose effect or target changes on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/animation-effect-changes.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/animation-effect-changes.mjs
+      - &theme_transitions
+        name: Check many equal transitions at once on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/theme-transitions.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/theme-transitions.mjs
       - &startup
         name: Compare debugger target startup on both Goose hosts
         run: |
@@ -473,6 +494,20 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/network-lists.mjs
           KS_HOST=out/ks-serve timeout 60s node test/network-lists.mjs
+      - &http_cache_size
+        name: Check what the HTTP cache keeps during a crawl on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 90s node test/http-cache-size.mjs
+          KS_HOST=out/ks-serve timeout 90s node test/http-cache-size.mjs
+      - &legacy_encodings
+        name: Check text in older encodings from another folder on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/legacy-encodings.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/legacy-encodings.mjs
 
       - &wpt
         name: Check out pinned Web Platform Tests
@@ -1929,6 +1964,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/form-lookups.mjs
           KS_HOST=out/ks-serve timeout 60s node test/form-lookups.mjs
+      - &radio_groups
+        name: Check one of many radio buttons
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/radio-groups.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/radio-groups.mjs
       - &values_from_parts
         name: Look up values that are put together from parts on both hosts
         if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.shell_setup.outcome == 'success' }}
@@ -2048,6 +2090,13 @@ jobs:
         run: |
           KS_HOST= timeout 120s node test/paint-only-changes.mjs
           KS_HOST=out/ks-serve timeout 120s node test/paint-only-changes.mjs
+      - &kept_scrolled
+        name: Check that scrolled pages keep boxes and their place on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/kept-scrolled.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/kept-scrolled.mjs
       - &kept_layout
         name: Compare kept boxes with a layout from scratch on both hosts
         env:
@@ -2055,6 +2104,20 @@ jobs:
         run: |
           KS_HOST= timeout 120s node test/kept-layout.mjs
           KS_HOST=out/ks-serve timeout 120s node test/kept-layout.mjs
+      - &sticky_scrolling
+        name: Check sticky boxes while something scrolls on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/sticky-scrolling.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/sticky-scrolling.mjs
+      - &skipped_sections
+        name: Skip sections that are far off
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/skipped-sections.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/skipped-sections.mjs
       - &percent_margins
         name: Check margins in percent of a box further up on both hosts
         env:
@@ -2076,6 +2139,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/kept-fill.mjs
           KS_HOST=out/ks-serve timeout 60s node test/kept-fill.mjs
+      - &kept_styles
+        name: Check the styles that stay when rows come and go on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/kept-styles.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/kept-styles.mjs
       - &quirks_flow
         name: Check layout without a doctype on both hosts
         env:
@@ -2097,6 +2167,20 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/letter-paint.mjs
           KS_HOST=out/ks-serve timeout 60s node test/letter-paint.mjs
+      - &measured_edges
+        name: Check percentages in what a grid measures twice on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/measured-edges.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/measured-edges.mjs
+      - &kept_positioned
+        name: Check that boxes stay in and beside positioned ones on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/kept-positioned.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/kept-positioned.mjs
       - &decorations
         name: Compare the full decoration selection with the recorded baseline
         env:
@@ -2255,6 +2339,20 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/compiled-frames.mjs
           KS_HOST=out/ks-serve timeout 60s node test/compiled-frames.mjs
+      - &compiled_new
+        name: Check traces from compiled constructors on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/compiled-new.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/compiled-new.mjs
+      - &compiled_remainder
+        name: Check remainders in compiled loops on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/compiled-remainder.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/compiled-remainder.mjs
       - &compiled_dom_calls
         name: Check DOM calls from compiled loops on both hosts
         env:
@@ -2562,6 +2660,12 @@ jobs:
           timeout 100s node test/video-playback.mjs --vp8 --webm
           timeout 100s node test/video-codecs.mjs --vp8
           timeout 30s node test/audio-codecs.mjs --no-audio
+      - &page_replies
+        name: Check pictures and strings from a page that is not to be trusted
+        if: ${{ !cancelled() && steps.shell_setup.outcome == 'success' }}
+        run: |
+          timeout 60s node test/page-replies.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/page-replies.mjs
       - &private_file_bytes
         name: Check JSON quoting and the bytes of private files on both hosts
         if: ${{ !cancelled() && steps.shell_setup.outcome == 'success' }}
@@ -2574,6 +2678,30 @@ jobs:
         run: |
           timeout 240s node test/huge-replies.mjs
           KS_HOST=out/ks-serve timeout 240s node test/huge-replies.mjs
+      - &unheard_messages
+        name: Check that only listening clients pay for large WebSocket messages
+        if: ${{ !cancelled() && steps.shell_setup.outcome == 'success' }}
+        run: |
+          timeout 60s node test/unheard-messages.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/unheard-messages.mjs
+      - &download_bytes
+        name: Check that downloads arrive whole, in little memory
+        if: ${{ !cancelled() && steps.shell_setup.outcome == 'success' }}
+        run: |
+          timeout 60s node test/download-bytes.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/download-bytes.mjs
+      - &raw_bodies
+        name: Check that bodies reach the page as raw bytes
+        if: ${{ !cancelled() && steps.shell_setup.outcome == 'success' }}
+        run: |
+          timeout 60s node test/raw-bodies.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/raw-bodies.mjs
+      - &raw_uploads
+        name: Check that uploads leave the page as raw bytes
+        if: ${{ !cancelled() && steps.shell_setup.outcome == 'success' }}
+        run: |
+          timeout 120s node test/raw-uploads.mjs
+          KS_HOST=out/ks-serve timeout 120s node test/raw-uploads.mjs
       - &host_survives
         name: Check that a page's bad lines, dates and long texts leave the other pages alone on both hosts
         if: ${{ !cancelled() && steps.shell_setup.outcome == 'success' }}
@@ -2947,22 +3075,35 @@ jobs:
       - *sibling_places
       - *compiled_results
       - *compiled_frames
+      - *compiled_new
+      - *compiled_remainder
       - *compiled_dom_calls
       - *forms
       - *listboxes
       - *modules
       - *module_exports
       - *paint_only_changes
+      - *kept_scrolled
       - *kept_layout
+      - *sticky_scrolling
+      - *skipped_sections
       - *percent_margins
       - *kept_margins
       - *kept_fill
+      - *kept_styles
       - *quirks_flow
       - *quirks_keep
       - *letter_paint
+      - *measured_edges
+      - *kept_positioned
       - *media
+      - *page_replies
       - *private_file_bytes
       - *huge_replies
+      - *unheard_messages
+      - *download_bytes
+      - *raw_bodies
+      - *raw_uploads
       - *host_survives
       - *webgl
       - *kept_nodes
@@ -2991,6 +3132,7 @@ jobs:
       - *gc
       - *queue_operations
       - *structured_clones
+      - *worker_bytes
       - *class_static_order
       - *many_properties
       - *node_regressions
@@ -3032,12 +3174,16 @@ jobs:
       - *isolated_members
       - *hover_leaves
       - *fragment_ranges
+      - *animation_effect_changes
+      - *theme_transitions
       - *startup
       - *input_labels
       - *launchers
       - *indexeddb_changes
       - *indexeddb_keys
       - *network_lists
+      - *http_cache_size
+      - *legacy_encodings
       - *lato
       - *lazy_patterns
       - *pattern_starts
@@ -3063,6 +3209,7 @@ jobs:
       - *jpeg_images
       - *playwright_fill
       - *form_lookups
+      - *radio_groups
       - *frame_switch
       - *values_from_parts
       - *playwright_frames

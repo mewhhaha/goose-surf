@@ -438,7 +438,7 @@ fn layout_pass(es: Es&, size_only: bool) -> bool {
     es.layout_ver = es.dom_ver;
     es.layout_seq += 1;
     es.placed_absolute = false;
-    es.placed_fixed.clear();
+    es.placed_fixed.clear(); es.placed_moved.clear();
     es.anchor_frags.clear();
     feats_look(es);
     if !es.flow_reuse {
@@ -516,17 +516,7 @@ fn layout_pass(es: Es&, size_only: bool) -> bool {
     es.cnt_mark = 0;
     es.cnt_wall = 0;
     es.quote_at = 0;
-    if !es.flow_reuse {
-        es.svg_has_foreign = false; es.svg_has_blend = false;
-        for i in es.nodes.len {
-            if !keep { es.nodes[i].box = -1; }
-            if es.nodes[i].ns == 1 && es.nodes[i].kind == NK_ELEMENT {
-                if svg_is(es, i, "foreignObject") { es.svg_has_foreign = true; }
-                let st = es.nodes[i].style;
-                if st >= 0 && st < es.styles.len && s_kw(es, st, X_MIX_BLEND_MODE) != W_NORMAL { es.svg_has_blend = true; }
-            }
-        }
-    }
+    if !es.flow_reuse && !keep { keep_fresh(es); }
     let h = doc_element(es);
     es.quirks = es.doc_quirks;
     es.doc_w = es.vw;
@@ -536,6 +526,7 @@ fn layout_pass(es: Es&, size_only: bool) -> bool {
     // A non-rendered frame keeps its document and style, but has no boxes.
     if es.realms[es.shown].frame_hidden || h < 0 || es.nodes[h].style < 0 || s_kw(es, es.nodes[h].style, X_DISPLAY) == W_NONE { return !keep; }
     es.tops_shown.clear();
+    es.storing = !es.flow_reuse && keep_worth(es);
     if !es.flow_reuse { build_node(es, h, -1, es.nodes[h].style); }
     let r = es.nodes[h].box;
     if r < 0 { return !keep; }
@@ -545,7 +536,7 @@ fn layout_pass(es: Es&, size_only: bool) -> bool {
     es.root_box = r;
     let axis = document_axis(es, r);
     if keep && (!keep_sweep(es) || axis != 0) { keep_not(es); return false; }
-    es.storing = !es.flow_reuse && axis == 0 && keep_worth(es);
+    es.storing = es.storing && axis == 0 && keep_worth(es);
     es.keep_rest = max(0, es.keep_rest - 1);
     // The viewport still defines vw and vh. A stable gutter only reduces
     // the initial containing block, including for fixed descendants.
@@ -567,10 +558,11 @@ fn layout_pass(es: Es&, size_only: bool) -> bool {
     lay(es, r, bw, -1.0, es.icb.h);
     if keep && keep_left_out(es, false) { keep_not(es); return false; }
     let was_reuse = es.flow_reuse;
-    if !was_reuse && !keep { es.flow_frags = es.frags.len; es.flow_text = es.ltext.len; }
     es.flow_reuse = false;
     if defer_place { es.placement_pending = true; return true; }
     layout_place(es);
+    // with the lines of positioned boxes, which are laid out as they are placed
+    if !was_reuse && !keep { es.flow_frags = es.frags.len; es.flow_text = es.ltext.len; }
     es.layout_struct_dirty = false;
     if keep && keep_left_out(es, true) { keep_not(es); return false; }
     if !was_reuse { keep_end(es); }
@@ -615,19 +607,20 @@ fn inline_origin(es: const Es&, b: i64) -> f64 {
 // Scrolling changes where boxes are painted, not how their text wraps.
 // Keep the full pass for already invalid geometry, and for positioned boxes
 // whose place depends on more than how far that is.
-fn reposition_scroll(es: Es&, doc: bool, dx: f64 = 0.0, dy: f64 = 0.0) -> bool {
+fn reposition_scroll(es: Es&, doc: bool, dx: f64 = 0.0, dy: f64 = 0.0, b: i64 = -1) -> bool {
     if es.root_box < 0 || es.layout_ver != es.dom_ver ||
         es.placement_pending || es.print || es.realms[es.shown].layout_off { return false; }
-    let whole = doc && !es.saw_sticky && es.icb.w == es.vw && es.icb.h == es.vh;
+    let whole = doc && es.icb.w == es.vw && es.icb.h == es.vh;
     if es.placed_absolute {
         if es.try_pending.len > 0 || es.remembered_sizes.len > 0 || es.anchor_uses.len > 0 || es.vts.len > 0 || es.svg_has_foreign || es.cvd_on { return false; }
         // A transform split across columns has a separate clip for each
         // piece. Only layout rebuilds those clips at the new origin.
         if es.col_runs.len > 0 { return false; }
-        if whole && move_fixed(es, dx, dy) { return true; }
+        if whole && move_fixed(es, dx, dy) && move_sticky(es, -1) { return true; }
+        if b >= 0 && move_contents(es, b, 0.0 - dx, 0.0 - dy) { return true; }
         // Placing positioned boxes again appends fragments.
         if es.frags.len > es.flow_frags * 2 + 256 || es.ltext.len > es.flow_text * 2 + 4096 { return false; }
-    } else if whole { return true; }
+    } else if whole && move_sticky(es, -1) || b >= 0 && move_contents(es, b, 0.0 - dx, 0.0 - dy) { return true; }
     es.layout_seq += 1;
     es.clips.clear(); es.tforms.clear(); es.form3.clear(); es.cut_forms = false;
     es.cur_tf = -1;
@@ -639,32 +632,101 @@ fn move_fixed(es: Es&, dx: f64, dy: f64) -> bool {
     for f in es.placed_fixed { if f.apart { return false; } }
     for f in es.placed_fixed {
         move_boxes(es, f.b, dx, dy);
-        for i in f.clip0..f.clip1 {
-            let c = es.clips[i];
-            // An edge that is open has no place.
-            if abs_f(c.x0) < 1.0e8 { es.clips[i].x0 += dx; }
-            if abs_f(c.x1) < 1.0e8 { es.clips[i].x1 += dx; }
-            if abs_f(c.y0) < 1.0e8 { es.clips[i].y0 += dy; }
-            if abs_f(c.y1) < 1.0e8 { es.clips[i].y1 += dy; }
-            if abs_f(c.own.x) < 1.0e8 { es.clips[i].own.x += dx; }
-            if abs_f(c.own.y) < 1.0e8 { es.clips[i].own.y += dy; }
-        }
-        // The same transforms around an origin that has moved.
-        let there = mat_move(dx, dy, 0.0); let back = mat_move(0.0 - dx, 0.0 - dy, 0.0);
-        for i in f.form0..f.form1 { es.form3[i].m = mat_times(mat_times(there, es.form3[i].m), back); }
-        for i in f.tf0..f.tf1 {
-            let t = es.tforms[i];
-            var m = mat_one();
-            m[0] = t.a; m[1] = t.b; m[3] = t.g;
-            m[4] = t.c; m[5] = t.d; m[7] = t.h;
-            m[12] = t.e; m[13] = t.f; m[15] = t.w;
-            m = mat_times(mat_times(there, m), back);
-            es.tforms[i].a = m[0]; es.tforms[i].b = m[1];
-            es.tforms[i].c = m[4]; es.tforms[i].d = m[5];
-            es.tforms[i].e = m[12]; es.tforms[i].f = m[13]; es.tforms[i].w = m[15];
-        }
+        move_forms(es, f.clip0, f.clip1, f.tf0, f.tf1, f.form0, f.form1, dx, dy);
     }
     return true;
+}
+// Move what was made for boxes that move: their clips and transforms.
+fn move_forms(es: Es&, clip0: i64, clip1: i64, tf0: i64, tf1: i64, form0: i64, form1: i64, dx: f64, dy: f64) {
+    for i in clip0..clip1 {
+        let c = es.clips[i];
+        // An edge that is open has no place.
+        if abs_f(c.own.x) < 1.0e8 { es.clips[i].own.x += dx; } else if abs_f(c.own.x + c.own.w) < 1.0e8 { es.clips[i].own.w += dx; }
+        if abs_f(c.own.y) < 1.0e8 { es.clips[i].own.y += dy; } else if abs_f(c.own.y + c.own.h) < 1.0e8 { es.clips[i].own.h += dy; }
+        if c.in_ >= 0 {
+            let p = es.clips[c.in_]; let own = es.clips[i].own;
+            es.clips[i].x0 = max(p.x0, own.x); es.clips[i].x1 = min(p.x1, own.x + own.w);
+            es.clips[i].y0 = max(p.y0, own.y); es.clips[i].y1 = min(p.y1, own.y + own.h);
+            continue;
+        }
+        if abs_f(c.x0) < 1.0e8 { es.clips[i].x0 += dx; }
+        if abs_f(c.x1) < 1.0e8 { es.clips[i].x1 += dx; }
+        if abs_f(c.y0) < 1.0e8 { es.clips[i].y0 += dy; }
+        if abs_f(c.y1) < 1.0e8 { es.clips[i].y1 += dy; }
+    }
+    if form0 == form1 && tf0 == tf1 { return; }
+    // The same transforms around an origin that has moved.
+    let there = mat_move(dx, dy, 0.0); let back = mat_move(0.0 - dx, 0.0 - dy, 0.0);
+    for i in form0..form1 { es.form3[i].m = mat_times(mat_times(there, es.form3[i].m), back); }
+    for i in tf0..tf1 {
+        let t = es.tforms[i];
+        var m = mat_one();
+        m[0] = t.a; m[1] = t.b; m[3] = t.g;
+        m[4] = t.c; m[5] = t.d; m[7] = t.h;
+        m[12] = t.e; m[13] = t.f; m[15] = t.w;
+        m = mat_times(mat_times(there, m), back);
+        es.tforms[i].a = m[0]; es.tforms[i].b = m[1];
+        es.tforms[i].c = m[4]; es.tforms[i].d = m[5];
+        es.tforms[i].e = m[12]; es.tforms[i].f = m[13]; es.tforms[i].w = m[15];
+    }
+}
+// Does something else bear on where boxes are than what they are in?
+fn moves_plainly(es: const Es&) -> bool {
+    return es.col_runs.len == 0 && es.try_pending.len == 0 && es.anchor_uses.len == 0 && es.vts.len == 0 && !es.svg_has_foreign && !es.cvd_on;
+}
+// Transforms are from the page. Of what is in a transform itself they would have
+// to move along its own axes.
+fn moves_forms(es: const Es&, m: const MovedBox&) -> bool {
+    if m.apart { return false; }
+    if m.tf0 == m.tf1 && m.form0 == m.form1 { return true; }
+    for i in m.form0..m.form1 { if es.form3[i].up >= 0 && es.form3[i].up < m.form0 || es.form3[i].base >= 0 && es.form3[i].base < m.tf0 { return false; } }
+    return true;
+}
+// Sticky boxes in the box that is scrolled (-1: the page) go where they stick now.
+// The outer ones come first, as they take those in them along.
+fn move_sticky(es: Es&, scroller: i64) -> bool {
+    if !es.saw_sticky { return true; }
+    if !moves_plainly(es) { return false; }
+    let stx = es.stx; let sty = es.sty;
+    var good = true;
+    for m in es.placed_moved {
+        let b = m.b;
+        if m.scrolls || lb_ostx(es, es.boxes[b]) != scroller && lb_osty(es, es.boxes[b]) != scroller { continue; }
+        if es.boxes[b].kind == BX_INLINE { good = false; break; }
+        var tx = 0.0; var ty = 0.0;
+        if transformed(es, b) { transform_matrix(es, b); if only_moves(es, b) { tx = es.tm[4]; ty = es.tm[5]; } }
+        // How far it moves is from its place in the flow.
+        let ax = es.boxes[b].ax; let ay = es.boxes[b].ay;
+        es.boxes[b].ax = ax - tx - bx_sdx(es, b);
+        es.boxes[b].ay = ay - ty - bx_sdy(es, b);
+        es.stx = lb_ostx(es, es.boxes[b]); es.sty = lb_osty(es, es.boxes[b]);
+        let sx = sticky_shift(es, b, false); let sy = sticky_shift(es, b, true);
+        es.boxes[b].ax = ax; es.boxes[b].ay = ay;
+        let dx = sx - bx_sdx(es, b); let dy = sy - bx_sdy(es, b);
+        if dx == 0.0 && dy == 0.0 { continue; }
+        if !moves_forms(es, m) { good = false; break; }
+        bx_set_sdx(es, b, sx); bx_set_sdy(es, b, sy);
+        es.b_ext[es.boxes[b].ext].moved += dy;
+        move_boxes(es, b, dx, dy);
+        move_forms(es, m.clip0, m.clip1, m.tf0, m.tf1, m.form0, m.form1, dx, dy);
+    }
+    es.stx = stx; es.sty = sty;
+    return good;
+}
+// All that is in the scrolled box b moves, and what sticks in it goes back.
+fn move_contents(es: Es&, b: i64, dx: f64, dy: f64) -> bool {
+    if !moves_plainly(es) || legend_of(es, b) >= 0 { return false; }
+    let st = es.boxes[b].st;
+    if dx != 0.0 && !scroll_axis(es, st, X_OVERFLOW_X) || dy != 0.0 && !scroll_axis(es, st, X_OVERFLOW_Y) { return false; }
+    var at = es.placed_moved.len - 1;
+    while at >= 0 && !(es.placed_moved[at].b == b && es.placed_moved[at].scrolls) { at -= 1; }
+    if at < 0 { return false; }
+    let m = es.placed_moved[at];
+    if !moves_forms(es, m) { return false; }
+    var c: i64 = es.boxes[b].first;
+    while c >= 0 { move_boxes(es, c, dx, dy); c = es.boxes[c].next; }
+    move_forms(es, m.clip0, m.clip1, m.tf0, m.tf1, m.form0, m.form1, dx, dy);
+    return move_sticky(es, b);
 }
 recursive fn move_boxes(es: Es&, b: i64, dx: f64, dy: f64) {
     es.boxes[b].ax += dx;
@@ -735,7 +797,7 @@ fn layout_place(es: Es&) {
     es.ext_l = view.x; es.ext_t = view.y; es.ext_tf = -1;
     es.reach_odd = false; es.reach_back = es.doc_back || es.doc_up;
     es.reach_x = view.x; es.reach_y = view.y;
-    es.placed_fixed.clear();
+    es.placed_fixed.clear(); es.placed_moved.clear();
     var mr, mb = place(es, r, left, mt, 0, 0, -1, 1.0);
     es.unstuck = 0;
     if es.reach_odd && !es.paginating {
@@ -762,7 +824,7 @@ fn layout_place(es: Es&) {
         if !again { break; }
         es.try_pending.clear();
         es.anchor_uses.clear();
-        es.placed_fixed.clear();
+        es.placed_fixed.clear(); es.placed_moved.clear();
         let _r, _d = place(es, r, left, mt, 0, 0, -1, 1.0);
         again = es.anchor_uses.len > 0 && anchors_moved(es);
     }
@@ -1182,9 +1244,9 @@ recursive fn build_node(es: Es&, c: i64, pb: i64, pst: i64) {
         if deep { es.keep_deep += 1; }
         build_box(es, c, pb, pst);
         if deep { es.keep_deep -= 1; }
-        keep_tell(es, c, taint, items);
+        if es.storing || es.keeping { keep_tell(es, c, taint, items); }
     }
-    keep_told(es, c);
+    if es.storing || es.keeping { keep_told(es, c); }
     if alone { es.cnt_wall = wall; es.quote_at = quotes; }
     if held {
         es.cnts.resize(es.cnt_mark);
@@ -4473,12 +4535,17 @@ fn lay_put(es: Es&, b: i64, memo: i32) {
 fn lay_known(es: Es&, b: i64, want: const LayMemo&, again: bool, before: bool) -> bool {
     var at = es.lay_last[b] as i64;
     var tries: i64 = 0;
+    // What is in a box gets a height to go by when the box begins to skip it.
+    // That is all the same to a block that never asked for one.
+    let up: i64 = es.boxes[b].parent;
+    let heightless = before && es.keeping && want.bh == -1.0 && want.cbh >= 0.0 && es.boxes[b].kind == BX_BLOCK && b < es.lay_in.len && up >= 0 && skipped_inside(es, up);
     while at >= 0 && tries < 64 {
         let m = es.lay_memos[at];
-        if (if at >= es.lay_pass0 { again } else { before }) && m.bw == want.bw && m.bh == want.bh && m.cbh == want.cbh && m.ih == want.ih && m.known == want.known && m.around == want.around && m.turn == want.turn && m.zero == want.zero && same_edges(m.edges, want.edges) {
+        let same = m.cbh == want.cbh && m.ih == want.ih || heightless && !m.pct && m.cbh == -1.0 && m.ih == -1.0 && es.lay_in[b] == at;
+        if (if at >= es.lay_pass0 { again } else { before }) && m.bw == want.bw && m.bh == want.bh && same && m.known == want.known && m.around == want.around && m.turn == want.turn && m.zero == want.zero && same_edges(m.edges, want.edges) {
             es.boxes[b].w = m.bw; es.boxes[b].h = m.h;
             bx_set_b0(es, b, m.b0); bx_set_b1(es, b, m.b1); bx_set_mbos(es, b, m.mbo, m.mb_neg); bx_set_cdy(es, b, m.cdy); bx_set_cont(es, b, m.cont);
-            bx_set_lw(es, b, m.bw); bx_set_lh(es, b, m.bh); bx_set_lc(es, b, m.cbh);
+            bx_set_lw(es, b, m.bw); bx_set_lh(es, b, m.bh); bx_set_lc(es, b, want.cbh);
             es.boxes[b].pct = m.pct;
             if m.pct { es.pct_miss += 1; }
             es.boxes[b].laid = es.lay_gen;

@@ -245,8 +245,11 @@ const radioGroup = n => {
   if (isRadio(r) && $.attr(r, 'name') === name) all.unshift(r);
   return all.filter(x => formOf(x) === f);
 };
+// The checked ones among them: at most one or two, however large the group is.
+const chosenRadios = n => K.retargets ? radioGroup(n).filter(r => $.state(r) & 1) : $.radioGroup(n, true);
+const uncheckOthers = n => { for (const r of chosenRadios(n)) if (r !== n) $.setState(r, $.state(r) & ~1); };
 // A checked radio button came into another group, which only keeps that one.
-K.radioRegrouped = n => { if ($.state(n) & 1 && isRadio(n)) for (const r of radioGroup(n)) if (r !== n) $.setState(r, $.state(r) & ~1); };
+K.radioRegrouped = n => { if ($.state(n) & 1 && isRadio(n)) uncheckOthers(n); };
 const EMAIL = /^[a-zA-Z0-9.!#$%&'*+\/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$/;
 const FLAWS = ['valueMissing', 'typeMismatch', 'patternMismatch', 'tooLong', 'tooShort', 'rangeUnderflow', 'rangeOverflow', 'stepMismatch', 'badInput', 'customError'];
 // Is a control's validity looked at?
@@ -591,7 +594,7 @@ el('HTMLInputElement', 'input', 'accept alt autocomplete formTarget:s:formtarget
   set value(v) { checkInputReceiver(this); setInputValue(this, v); },
   get defaultValue() { return $.attr(this, 'value') || ''; }, set defaultValue(v) { this.setAttribute('value', v); },
   get checked() { return !!($.state(this) & 1); },
-  set checked(v) { if (!v && this.checked && this.type === 'radio') forgetRadios(this); let s = $.state(this) | 2; s = v ? s | 1 : s & ~1; $.setState(this, s); if (v && this.type === 'radio') for (const r of radioGroup(this)) if (r !== this) $.setState(r, $.state(r) & ~1); syncControl(this); },
+  set checked(v) { if (!v && this.checked && this.type === 'radio') forgetRadios(this); let s = $.state(this) | 2; s = v ? s | 1 : s & ~1; $.setState(this, s); if (v && this.type === 'radio') uncheckOthers(this); syncControl(this); },
   get indeterminate() { return !!($.state(this) & 32); }, set indeterminate(v) { const s = $.state(this); $.setState(this, v ? s | 32 : s & ~32); },
   get valueAsNumber() { const t = this.type; return READ[t] ? READ[t](this.value) : NaN; },
   set valueAsNumber(v) { const t = this.type; v = +v; if (v === Infinity || v === -Infinity) throw new TypeError("Failed to set the 'valueAsNumber' property on 'HTMLInputElement': The value provided is infinite."); if (!READ[t]) noState("set the 'valueAsNumber' property on 'HTMLInputElement'", 'Number values'); setInputValue(this, Number.isNaN(v) ? '' : WRITE[t](v)); },
