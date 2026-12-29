@@ -191,6 +191,25 @@ try {
   });
   console.log('ok cases');
 
+  // Each has 4,000 elements, of which one is there. With room for all, they
+  // would take 1.9 GB. An array that was longer doesn't have that room.
+  assert.equal(await page.evaluate(() => {
+    const one = new Array(5000), many = []; one[7] = 'here'; one.length = 4000;
+    for (let i = 0; i < 60000; i++) many.push(structuredClone(one));
+    return many.filter(a => a.length === 4000 && a[7] === 'here' && !(6 in a) && Object.keys(a).length === 1).length;
+  }), 60000);
+  // On both sides of the length from which they are kept in little room.
+  assert.deepEqual(await page.evaluate(() => {
+    const wrong = [];
+    for (const count of [0, 1, 7, 8, 9, 16, 17, 40]) for (const length of [40, 135, 136, 137, count * 32 + 135, count * 32 + 136, count * 32 + 137, 5000]) {
+      const a = new Array(20000); a.length = length; for (let i = 0; i < Math.min(count, length); i++) a[Math.floor(i * length / count)] = i;
+      const b = structuredClone(a); b.push('end');
+      if (b.length !== length + 1 || Object.keys(b).join() !== [...Object.keys(a), length].join() || Object.keys(a).some(i => a[i] !== b[i])) wrong.push([count, length]);
+    }
+    return wrong;
+  }), []);
+  console.log('ok arrays with holes');
+
   const {clone, json} = await page.evaluate(cost);
   console.log(`20000 records: ${clone.toFixed(1)} ms, as JSON ${json.toFixed(1)} ms`);
   if (!reference) assert.ok(clone < json * 6, 'a clone costs far more than JSON');

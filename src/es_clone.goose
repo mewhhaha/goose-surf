@@ -495,7 +495,9 @@ fn unpack_value(es: Es&, u: Unpacker&) -> Val {
             if len > 4294967295 || n > len { u.bad = true; }
             if u.bad { return v_undef(); }
             let o = array_new(es);
-            if len > 0 && !el_grow_sparse(es, o, len) {
+            // From here on el_patch has room for all of them.
+            if len >= n * 32 + 136 { el_repeat(es, o, len, v_hole()); }
+            else if len > 0 {
                 el_reserve(es, o, len);
                 es.objs[o].el_len = len as u32;
             }
