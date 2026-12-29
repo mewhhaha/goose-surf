@@ -273,7 +273,9 @@ $.lowerDOM(domWatch, Document.prototype.createElement, Node.prototype.appendChil
   Object.getOwnPropertyDescriptor(Element.prototype, 'attributes').get,
   Object.getOwnPropertyDescriptor(NamedNodeMap.prototype, 'length').get,
   Object.getOwnPropertyDescriptor(DOMTokenList.prototype, 'length').get,
-  Document.prototype.getElementById);
+  Document.prototype.getElementById,
+  Element.prototype.removeAttribute,
+  Element.prototype.setAttributeNS);
 const raf = new Map(), rafOff = new Set();
 let rafSeq = 0, presented = 1;
 // A positive number identifies a completed frame with a successor due.
