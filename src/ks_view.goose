@@ -61,7 +61,7 @@ fn view_leave(es: Es&, r: i64) {
     if es.left_view.realm >= 0 || es.style_ver < 0 || es.hover_also >= 0 || es.hover_part >= 0 || es.press_part >= 0 { return; }
     es.left_view = KeptView {
         realm: r, dom_ver: es.dom_ver, own_ver: own_ver(es, r), style_ver: es.style_ver, layout_ver: es.layout_ver, flow_ver: es.flow_ver,
-        sd_full: es.sd_full, struct_dirty: es.layout_struct_dirty, asks: view_asks(es, r),
+        sd_full: es.sd_full, sheets_dirty: es.sheets_dirty, struct_dirty: es.layout_struct_dirty, asks: view_asks(es, r),
     };
 }
 // The versions of what is there again. No other document's changes count.
@@ -70,6 +70,7 @@ fn view_versions(es: Es&, v: KeptView) {
     es.layout_ver = if v.layout_ver == v.dom_ver { es.dom_ver } else { v.layout_ver };
     es.flow_ver = if v.flow_ver == v.dom_ver { es.dom_ver } else { v.flow_ver };
     es.sd_full = v.sd_full;
+    es.sheets_dirty = v.sheets_dirty;
     es.layout_struct_dirty = v.struct_dirty;
 }
 // Realm r's document is shown, and es.style_ver and the like are reset.
@@ -94,6 +95,8 @@ fn view_change(es: Es&) -> bool {
     let back = view_holds(es, es.away_view, es.shown);
     let keep = view_plain(es) && view_holds(es, left, left.realm) && !left.asks.layout_off;
     if !back && !keep { return false; }
+    es.kept_ok = false; es.lay_in.clear(); es.wide_memos.clear(); es.wide_last.clear();
+    es.own_vars = -1;
     view_trade(es, back);
     let of = es.away_view;
     es.away_view = left;
@@ -146,7 +149,10 @@ fn view_trade(es: Es&, both: bool) {
     trade(es.css_easing, away.css_easing, both); trade(es.css_discrete, away.css_discrete, both); trade(es.root_fs, away.root_fs, both);
     trade(es.root_st, away.root_st, both); trade(es.font_unit_used, away.font_unit_used, both); trade(es.inh_used0, away.inh_used0, both);
     trade(es.inh_used1, away.inh_used1, both); trade(es.inh_used2, away.inh_used2, both); trade(es.inh_used3, away.inh_used3, both);
-    trade(es.has_zoom, away.has_zoom, both); trade(es.kept_fast_mask, away.kept_fast_mask, both); trade(es.has_vt_rule, away.has_vt_rule, both);
+    trade(es.has_zoom, away.has_zoom, both); trade(es.kept_fast_mask, away.kept_fast_mask, both); trade(es.has_vt_rule, away.has_vt_rule, both); trade(es.letter_boxes, away.letter_boxes, both);
+    trade(es.has_told, away.has_told, both); trade(es.has_keys, away.has_keys, both); trade(es.has_lists, away.has_lists, both);
+    trade(es.has_list_seen, away.has_list_seen, both); trade(es.has_due, away.has_due, both); trade(es.has_due_at, away.has_due_at, both);
+    trade(es.has_due_all, away.has_due_all, both); trade(es.has_bare, away.has_bare, both);
     trade(es.page_night, away.page_night, both); trade(es.sd_nodes, away.sd_nodes, both); trade(es.sd_styles, away.sd_styles, both);
     trade(es.sd_cvals, away.sd_cvals, both); trade(es.told_vars, away.told_vars, both); trade(es.told_styles, away.told_styles, both);
     trade(es.told_pseudo, away.told_pseudo, both); trade(es.css_told, away.css_told, both); trade(es.told_same_arena, away.told_same_arena, both);
@@ -162,7 +168,7 @@ fn view_trade(es: Es&, both: bool) {
     trade(es.ruby_lines, away.ruby_lines, both); trade(es.ruby_atoms, away.ruby_atoms, both); trade(es.overflow_cuts, away.overflow_cuts, both);
     trade(es.ltext, away.ltext, both); trade(es.tinfo, away.tinfo, both); trade(es.subs, away.subs, both); trade(es.sub_at, away.sub_at, both);
     trade(es.tcells, away.tcells, both); trade(es.trows, away.trows, both); trade(es.tcols, away.tcols, both); trade(es.tedge, away.tedge, both);
-    trade(es.tlines, away.tlines, both); trade(es.tc, away.tc, both); trade(es.col_lines, away.col_lines, both);
+    trade(es.tlines, away.tlines, both); trade(es.tc, away.tc, both); trade(es.tasked, away.tasked, both); trade(es.col_lines, away.col_lines, both);
     trade(es.col_atoms, away.col_atoms, both); trade(es.col_runs, away.col_runs, both); trade(es.slices, away.slices, both);
     trade(es.ginfo, away.ginfo, both); trade(es.gsz, away.gsz, both); trade(es.gabs, away.gabs, both); trade(es.gap_boxes, away.gap_boxes, both);
     trade(es.gap_edges, away.gap_edges, both); trade(es.gap_cells, away.gap_cells, both); trade(es.pseudo_boxes, away.pseudo_boxes, both);
