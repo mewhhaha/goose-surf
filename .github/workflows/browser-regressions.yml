@@ -385,6 +385,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/animation-frames.mjs
           KS_HOST=out/ks-serve timeout 60s node test/animation-frames.mjs
+      - &isolated_members
+        name: Check how scripts of isolated worlds read nodes on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/isolated-members.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/isolated-members.mjs
       - &hover_leaves
         name: Check what is hovered after the element under the pointer goes on both hosts
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -2959,6 +2966,7 @@ jobs:
       - *event_paths
       - *observed_building
       - *animation_frames
+      - *isolated_members
       - *hover_leaves
       - *fragment_ranges
       - *focus_scrolled
