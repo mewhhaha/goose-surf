@@ -1,0 +1,100 @@
+// Changes that concern few elements: they must not cost a new style for every
+// element, and must leave each with the style that it would get from scratch.
+// KS_HOST names a native host; without it the Node host runs.
+import assert from 'node:assert/strict';
+import {spawn} from 'node:child_process';
+import {once} from 'node:events';
+import {createRequire} from 'node:module';
+import {resolve} from 'node:path';
+
+const {chromium} = createRequire(resolve(process.env.KITESURF_TEST_DEPS || 'examples', 'package.json'))('playwright-core');
+const native = process.env.KS_HOST;
+const host = spawn(native || process.execPath, [...(native ? [] : ['host/ks-serve.mjs']), '--port', '0'],
+  {stdio: ['ignore', 'pipe', 'inherit']});
+const exited = once(host, 'exit');
+
+// Time is only compared with that of a new style for every element, which the
+// same page takes at the same moment.
+const cost = async page => {
+  const times = await page.evaluate(() => {
+    document.head.innerHTML = `<style>${Array.from({length: 400}, (_, i) => `.k${i} b, .t:nth-child(${i + 3}) i { color: rgb(${i % 256}, 0, 0) }`).join('')}</style>`;
+    document.body.innerHTML = Array.from({length: 2000}, (_, i) => `<div class="t k${i % 400}"><b>name</b><i>value</i></div>`).join('');
+    const last = document.body.lastElementChild.lastElementChild, tests = {};
+    const restyled = () => getComputedStyle(last).color;
+    const time = (what, change, undo = () => {}) => {
+      const all = [];
+      for (let i = 0; i < 9; i++) {
+        restyled();
+        const start = performance.now();
+        const made = change(i);
+        restyled();
+        all.push(performance.now() - start);
+        undo(made);
+      }
+      tests[what] = Math.min(...all);
+    };
+    const put = (parent, name) => () => parent.appendChild(document.createElement(name)), out = e => e.remove();
+    time('everything', i => document.documentElement.setAttribute('data-x', i));
+    time('child of <html>', put(document.documentElement, 'x-pane'), out);
+    return tests;
+  });
+  for (const [what, ms] of Object.entries(times)) if (what !== 'everything') {
+    assert.ok(ms < times.everything / 2, `${what}: ${ms} ms, and ${times.everything} ms for all styles`);
+  }
+  return Object.keys(times).length - 1;
+};
+
+// Every step changes a page made anew. What it comes to is compared with the
+// styles after a change that has them all worked out again.
+const PAGE = `<head><style>html { font-size: 16px } p { margin: 0 }</style></head>
+<body><div id=a class="a one"><p class=b>text <b class=c>bold</b></p><p class=d><i class=e>slanted</i></p></div>
+<ul id=l><li>1</li><li class=b>2</li><li>3</li></ul></body>`;
+const STEPS = {
+  'child of <html>': () => document.documentElement.appendChild(document.createElement('x-pane')),
+  'child of <html>, for a sibling rule': () => {
+    document.head.firstChild.textContent = 'body + x-pane { color: red } html:has(> x-pane) b { color: blue } body:last-child i { color: red }';
+    getComputedStyle(document.body).color;
+    document.documentElement.append(document.createElement('x-pane'));
+  },
+  'text in <html>': () => document.documentElement.append('text'),
+};
+const styles = async page => {
+  let count = 0;
+  for (const [what, step] of Object.entries(STEPS)) {
+    await page.goto('about:blank');
+    await page.setContent('<!doctype html>' + PAGE);
+    const {changed, wrong} = await page.evaluate(async source => {
+      const all = root => [...root.querySelectorAll('*')].flatMap(e => [e, ...(e.shadowRoot ? all(e.shadowRoot) : [])]);
+      const read = () => new Map(all(document).flatMap(e => [null, '::before', '::after', '::marker', '::first-line'].map(pseudo => {
+        const s = getComputedStyle(e, pseudo), size = e.getBoundingClientRect();
+        return [(e.id || e.localName) + (e.className && '.' + e.className) + (pseudo || ''),
+          ['color', 'background-color', 'font-size', 'width', 'display', 'content', '--x', '--y', 'translate', 'caret-color', 'animation-name', 'list-style-type', 'text-decoration-line', 'border-top-width'].map(p => p + ': ' + s.getPropertyValue(p)).join('; ') + `; ${size.width} x ${size.height}`];
+      })));
+      const before = read();
+      await eval(source)();
+      const after = read();
+      document.documentElement.setAttribute('data-x', '');
+      const anew = read();
+      return {changed: [...after].some(([k, v]) => before.get(k) !== v),
+        wrong: [...anew].filter(([k, v]) => after.get(k) !== v).map(([k, v]) => `${k}: ${after.get(k)}\n  should be ${v}`)};
+    }, String(step));
+    assert.ok(changed, `${what}: nothing changed`);
+    assert.deepEqual(wrong, [], what);
+    count++;
+  }
+  return count;
+};
+
+try {
+  const [line] = await once(host.stdout, 'data');
+  const browser = await chromium.connectOverCDP(/ws:\S+/.exec(String(line))[0]);
+  const page = await browser.newPage();
+  const right = await styles(page);
+  await page.goto('about:blank');
+  const cheap = await cost(page);
+  console.log(`${right} changes left the right styles, ${cheap} were cheap`);
+  await browser.close();
+} finally {
+  host.kill();
+  await exited;
+}

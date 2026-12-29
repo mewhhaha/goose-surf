@@ -906,7 +906,7 @@ fn touch_tree(es: Es&, parent: i64, n: i64, gone: bool) {
         }
         if seen { has_invalidate(es, parent); if es.sd_full { return; } }
     }
-    if es.nodes[parent].kind != NK_ELEMENT || nd_shadow(es, parent) >= 0 || styles_doc(es, n) || es.nodes[parent].name == A_STYLE || es.nodes[parent].name == A_TEXTAREA || es.nodes[parent].name == A_HTML { es.sd_full = true; return; }
+    if es.nodes[parent].kind != NK_ELEMENT || nd_shadow(es, parent) >= 0 || styles_doc(es, n) || es.nodes[parent].name == A_STYLE || es.nodes[parent].name == A_TEXTAREA || es.nodes[parent].name == A_HTML && es.nodes[n].kind != NK_ELEMENT { es.sd_full = true; return; }
     if es.nodes[n].name == A_SUMMARY && is_details(es, parent) { style_mark(es, parent); }
     if !gone { style_mark(es, n); }
     if es.nodes[n].kind != NK_ELEMENT {

@@ -173,6 +173,14 @@ jobs:
           KS_HOST= timeout 30s node test/adopted-sheets.mjs
           KS_HOST=out/ks-serve timeout 30s node test/adopted-sheets.mjs
 
+      - &restyle_less
+        name: Check that small changes restyle only what they concern on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/restyle-less.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/restyle-less.mjs
+
       - &scene_stream
         name: Verify scene streams, exact vertical strips and recovery on both hosts
         env:
@@ -2353,6 +2361,7 @@ jobs:
       - *transition_lists
       - *native_regressions
       - *adopted_sheets
+      - *restyle_less
       - *scene_stream
       - *svg_layers
       - *attribute_places
