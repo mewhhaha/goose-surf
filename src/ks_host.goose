@@ -555,6 +555,8 @@ fn main() {
             kind = transport(31, 0, "");
         }
         run_event_loop(es, 0);
+        // Deliver queued CDP replies before host GC or HTTP pool shrinking.
+        flush_clients();
         flush_logs(es);
         gc_spins += 1;
         if ev_taken >= EVENTS_COLLECT || gc_weight(es) >= heap_due || litter && kind == 0 && burst == 0 {

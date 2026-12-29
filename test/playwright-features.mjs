@@ -6265,6 +6265,171 @@ T.wasmCalls = async ({page}) => {
   });
   assert.deepEqual(values, [-21, -37, 3 * 65536, -15, 2 * 65536, 22]);
 };
+T.wasmDecodeFused = async ({page}) => {
+  const ok = await page.evaluate(() => {
+    const lebU32 = n => {
+      const out = [];
+      do { let b = n & 0x7f; n >>>= 7; if (n) b |= 0x80; out.push(b); } while (n);
+      return out;
+    };
+    const build = stOff => {
+      const offBytes = lebU32(stOff);
+      const body = [
+        1, 3, 127, 3, 64, 32, 1, 32, 2, 32, 1, 40, 2, 0, 106, 34, 2,
+        54, 2, ...offBytes,
+        32, 2, 32, 3, 115, 65, 147, 131, 128, 8, 108, 33, 3,
+        32, 1, 65, 4, 106, 34, 1, 32, 0, 73, 13, 0, 11, 32, 3, 11,
+      ];
+      return new Uint8Array([
+        0,97,115,109,1,0,0,0, 1,6,1,96,1,127,1,127, 3,2,1,0, 5,3,1,0,2,
+        7,19,2,6,109,101,109,111,114,121,2,0,6,100,101,99,111,100,101,0,0,
+        10, ...lebU32(body.length + 2), 1, ...lebU32(body.length), ...body,
+      ]);
+    };
+    const offsets = [0, 4, 8, 12, 16, 1024];
+    const counts = [1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 63, 64, 65, 513];
+    for (const stOff of offsets) {
+      const mod = new WebAssembly.Module(build(stOff));
+      for (const count of counts) {
+        const { memory, decode } = new WebAssembly.Instance(mod).exports;
+        const u8 = new Uint8Array(memory.buffer);
+        const dv = new DataView(memory.buffer);
+        const ref = new Uint8Array(memory.buffer.byteLength);
+        const rdv = new DataView(ref.buffer);
+        for (let i = 0; i < count; i++) {
+          const v = ((i * 2654435761) ^ (stOff * 17) ^ (count * 31)) | 0;
+          dv.setInt32(i * 4, v, true);
+          rdv.setInt32(i * 4, v, true);
+        }
+        let acc = 0, hash = 0;
+        for (let p = 0; p < count * 4; p += 4) {
+          acc = (acc + rdv.getInt32(p, true)) | 0;
+          rdv.setInt32(p + stOff, acc, true);
+          hash = Math.imul(hash ^ acc, 16777619);
+        }
+        const got = decode(count * 4);
+        if (got !== hash) throw new Error(`hash mismatch stOff=${stOff} count=${count}: ${got} != ${hash}`);
+        const checkEnd = count * 4 + stOff;
+        for (let i = 0; i < checkEnd; i += 4) {
+          if (dv.getInt32(i, true) !== rdv.getInt32(i, true)) {
+            throw new Error(`mem mismatch stOff=${stOff} count=${count} at ${i}`);
+          }
+        }
+      }
+    }
+    return true;
+  });
+  assert.equal(ok, true);
+};
+T.lazyBlankMaterialize = async ({context}) => {
+  // 1. Fresh lazy about:blank page materialized via evaluate() must not emit
+  // duplicate lifecycle events, must handle deleting and re-adding pinned
+  // pre-fork properties across GC, and must still style/animate dynamically
+  // added elements after skipping idle style passes on the bare blank DOM.
+  const page = await context.newPage();
+  await page.setViewportSize({ width: 640, height: 480 });
+  const cdp = await context.newCDPSession(page);
+  await cdp.send('Page.enable');
+  await cdp.send('Page.setLifecycleEventsEnabled', { enabled: true });
+  const lifecycle = [];
+  cdp.on('Page.domContentEventFired', () => lifecycle.push('dcl'));
+  cdp.on('Page.loadEventFired', () => lifecycle.push('load'));
+  await new Promise(r => setTimeout(r, 20));
+  const beforeCount = lifecycle.length;
+  const propState = await page.evaluate(() => {
+    delete window.CryptoKey;
+    delete window.AudioEncoder;
+    delete Navigator.prototype.clipboard;
+    const afterDelete = [
+      'CryptoKey' in window,
+      'AudioEncoder' in window,
+      'clipboard' in Navigator.prototype,
+      Object.prototype.hasOwnProperty.call(window, 'CryptoKey'),
+    ];
+    window.CryptoKey = 12345;
+    return { afterDelete, added: window.CryptoKey, hasOwn: Object.prototype.hasOwnProperty.call(window, 'CryptoKey') };
+  });
+  await cdp.send('HeapProfiler.collectGarbage');
+  const afterGc = await page.evaluate(() => {
+    const kept = window.CryptoKey;
+    delete window.CryptoKey;
+    const style = document.createElement('style');
+    style.textContent = '@keyframes k { from { opacity: 0.2; } to { opacity: 0.8; } } #b { color: rgb(12, 34, 56); animation: k 1s linear; }';
+    document.head.append(style);
+    const div = document.createElement('div');
+    div.id = 'b';
+    document.body.append(div);
+    return {
+      kept,
+      deletedAgain: 'CryptoKey' in window,
+      color: getComputedStyle(div).color,
+      anims: div.getAnimations().length,
+    };
+  });
+  assert.deepEqual(propState, { afterDelete: [false, false, false, false], added: 12345, hasOwn: true });
+  assert.deepEqual(afterGc, { kept: 12345, deletedAgain: false, color: 'rgb(12, 34, 56)', anims: 1 });
+  assert.equal(lifecycle.length, beforeCount);
+  await cdp.detach();
+  await page.close();
+
+  // 2. Fresh lazy page navigated immediately reuses the virgin process and
+  // enforces insecure-context deletions cleanly on non-localhost HTTP origins.
+  const navPage = await context.newPage();
+  await navPage.route('http://insecure.test/**', r => r.fulfill({ contentType: 'text/html', body: '<title>ok</title><p>hi</p>' }));
+  await navPage.goto('http://insecure.test/page');
+  assert.deepEqual(await navPage.evaluate(() => [
+    location.pathname,
+    document.title,
+    isSecureContext,
+    'CryptoKey' in window,
+    'AudioEncoder' in window,
+    'clipboard' in Navigator.prototype,
+  ]), ['/page', 'ok', false, false, false, false]);
+
+  // 3. Large cached Runtime.evaluate expressions (> 4 KiB) with JSON escapes,
+  // UTF-8/surrogate pairs, replMode object literals, and unpaired-surrogate
+  // fallback must produce exact results across both Node and native hosts.
+  const navCdp = await context.newCDPSession(navPage);
+  const pad = ' '.repeat(4500);
+  const escExpr = `(() => {${pad}return ["line1\\nline2\\t\\"q\\"\\\\s", "\\u00e9", "\\uD83D\\uDE00"]; })()`;
+  const r1 = await navCdp.send('Runtime.evaluate', { expression: escExpr, returnByValue: true });
+  const r2 = await navCdp.send('Runtime.evaluate', { expression: escExpr, returnByValue: true });
+  assert.deepEqual(r1.result.value, ['line1\nline2\t"q"\\s', '\u00e9', '\uD83D\uDE00']);
+  assert.deepEqual(r2.result.value, r1.result.value);
+  const replExpr = `${pad} { a: 40 + 2, b: "\\u00e9" }`;
+  const rRepl = await navCdp.send('Runtime.evaluate', { expression: replExpr, replMode: true, returnByValue: true });
+  assert.deepEqual(rRepl.result.value, { a: 42, b: '\u00e9' });
+  const loneExpr = `(() => {${pad}return "\\uD800".charCodeAt(0); })()`;
+  const rLone = await navCdp.send('Runtime.evaluate', { expression: loneExpr, returnByValue: true });
+  assert.equal(rLone.result.value, 0xd800);
+  await navCdp.detach();
+  await navPage.close();
+
+  // 4. Dynamically added scroll-snap styles after idle skip on bare blank DOM.
+  const snapPage = await context.newPage();
+  const snapRes = await snapPage.evaluate(() => {
+    const st = document.createElement('style');
+    st.textContent = '#sc { width: 100px; height: 100px; overflow: auto; scroll-snap-type: y mandatory; } #sc > div { height: 100px; scroll-snap-align: start; }';
+    document.head.append(st);
+    const sc = document.createElement('div');
+    sc.id = 'sc';
+    sc.innerHTML = '<div>a</div><div>b</div>';
+    document.body.append(sc);
+    return getComputedStyle(sc).scrollSnapType;
+  });
+  assert.equal(snapRes, 'y mandatory');
+  await snapPage.close();
+
+  // 5. Document readystatechange listener still receives transitions on navigation.
+  const rsPage = await context.newPage();
+  await rsPage.route('http://rs.test/**', r => r.fulfill({
+    contentType: 'text/html',
+    body: '<script>window.__rs=[];document.addEventListener("readystatechange",()=>window.__rs.push(document.readyState));</script><p>ok</p>',
+  }));
+  await rsPage.goto('http://rs.test/p');
+  assert.deepEqual(await rsPage.evaluate(() => window.__rs), ['interactive', 'complete']);
+  await rsPage.close();
+};
 T.wasmExceptions = async ({page}) => {
   const rows = await page.evaluate(async () => {
     const W = WebAssembly;

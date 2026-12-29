@@ -412,6 +412,7 @@ var body_cache_bytes: i64 = 0;
 struct ExprSlot {
     id: i64 = 0,
     buf: PoolBuf = PoolBuf {},
+    raw: PoolBuf = PoolBuf {},
     hash: u64 = 0,
 }
 
@@ -522,6 +523,92 @@ fn expr_cache_slot(id: i64) -> i64 {
     return -1;
 }
 
+fn hex4_digit(b: u8) -> i64 {
+    if b >= '0' && b <= '9' { return (b - '0') as i64; }
+    if b >= 'a' && b <= 'f' { return 10 + ((b - 'a') as i64); }
+    if b >= 'A' && b <= 'F' { return 10 + ((b - 'A') as i64); }
+    return -1;
+}
+
+fn decode_hex4(s: const u8[:], pos: i64) -> i64 {
+    if pos + 4 > s.len { return -1; }
+    let a = hex4_digit(s[pos]);
+    let b = hex4_digit(s[pos + 1]);
+    let c = hex4_digit(s[pos + 2]);
+    let d = hex4_digit(s[pos + 3]);
+    if a < 0 || b < 0 || c < 0 || d < 0 { return -1; }
+    return (a << 12) | (b << 8) | (c << 4) | d;
+}
+
+fn push_utf8_scalar(out: u8[>..]&, cp: i64) {
+    if cp < 0x80 {
+        out.push(cp as! u8);
+    } else if cp < 0x800 {
+        out.push((0xC0 | (cp >> 6)) as! u8);
+        out.push((0x80 | (cp & 0x3F)) as! u8);
+    } else if cp < 0x10000 {
+        out.push((0xE0 | (cp >> 12)) as! u8);
+        out.push((0x80 | ((cp >> 6) & 0x3F)) as! u8);
+        out.push((0x80 | (cp & 0x3F)) as! u8);
+    } else {
+        out.push((0xF0 | (cp >> 18)) as! u8);
+        out.push((0x80 | ((cp >> 12) & 0x3F)) as! u8);
+        out.push((0x80 | ((cp >> 6) & 0x3F)) as! u8);
+        out.push((0x80 | (cp & 0x3F)) as! u8);
+    }
+}
+
+fn decode_json_str_utf8(json_str: const u8[:], out: u8[>..]&) -> bool {
+    let n = json_str.len;
+    if n < 2 || json_str[0] != '"' || json_str[n - 1] != '"' { return false; }
+    out.clear();
+    var i: i64 = 1;
+    let end = n - 1;
+    while i < end {
+        let start = i;
+        while i < end {
+            let b = json_str[i];
+            if b == '\\' || b == '"' || b < 0x20 { break; }
+            i += 1;
+        }
+        if i > start { out.append(json_str[start..i]); }
+        if i >= end { break; }
+        let b = json_str[i];
+        if b != '\\' { return false; }
+        i += 1;
+        if i >= end { return false; }
+        let esc = json_str[i];
+        i += 1;
+        if esc == '"' { out.push('"'); }
+        else if esc == '\\' { out.push('\\'); }
+        else if esc == '/' { out.push('/'); }
+        else if esc == 'b' { out.push(8); }
+        else if esc == 'f' { out.push(12); }
+        else if esc == 'n' { out.push(10); }
+        else if esc == 'r' { out.push(13); }
+        else if esc == 't' { out.push(9); }
+        else if esc == 'u' {
+            let u = decode_hex4(json_str, i);
+            if u < 0 { return false; }
+            i += 4;
+            if u >= 0xD800 && u <= 0xDBFF {
+                if i + 6 > end || json_str[i] != '\\' || json_str[i + 1] != 'u' { return false; }
+                let lo = decode_hex4(json_str, i + 2);
+                if lo < 0xDC00 || lo > 0xDFFF { return false; }
+                i += 6;
+                push_utf8_scalar(out, 0x10000 + ((u - 0xD800) << 10) + (lo - 0xDC00));
+            } else if u >= 0xDC00 && u <= 0xDFFF {
+                return false;
+            } else {
+                push_utf8_scalar(out, u);
+            }
+        } else {
+            return false;
+        }
+    }
+    return true;
+}
+
 fn expr_cache_put_raw(json_str: const u8[:]) -> i64 {
     let n = json_str.len;
     if n < 2 || n > BODY_CACHE_MAX_ITEM * 2 { return 0; }
@@ -537,8 +624,13 @@ fn expr_cache_put_raw(json_str: const u8[:]) -> i64 {
     let slot = expr_cache_ring & (EXPR_CACHE_SLOTS - 1);
     expr_cache_ring += 1;
     pbuf_free(expr_cache[slot].buf);
+    pbuf_free(expr_cache[slot].raw);
     if !pbuf_fits(expr_cache[slot].buf, json_str.len) { return 0; }
     pbuf_append(expr_cache[slot].buf, json_str);
+    var decoded: u8[>..] = [];
+    if decode_json_str_utf8(json_str, decoded) && decoded.len > 0 && pbuf_fits(expr_cache[slot].raw, decoded.len) {
+        pbuf_append(expr_cache[slot].raw, decoded[..]);
+    }
     var seq = expr_cache_seq & 0x7FFFFFFF;
     expr_cache_seq += 1;
     if seq == 0 { seq = expr_cache_seq & 0x7FFFFFFF; expr_cache_seq += 1; }
@@ -1832,13 +1924,17 @@ fn crypto_cancel_job(id: i64) {
     }
 }
 
-fn poll_event(due: i64) -> i64 {
+fn flush_clients() {
     for i in clients.len {
         if clients[i].live && clients[i].out_off < clients[i].out_buf.len {
             client_flush(i);
         }
         if clients[i].live && clients[i].closing && clients[i].out_off >= clients[i].out_buf.len { drop_client(i, true); }
     }
+}
+
+fn poll_event(due: i64) -> i64 {
+    flush_clients();
     drain_http1_events();
     drain_crypto_jobs();
     var evs: i64[128] = [0; 128];
@@ -2405,16 +2501,27 @@ fn transport(op: i64, id: i64, data: const u8[:]) -> i64 {
         let hdr = data[pos..];
         if hdr.len < 3 || hdr[hdr.len - 2] != '}' || hdr[hdr.len - 1] != '}' { return -1; }
         var b = PoolBuf {};
+        var raw = PoolBuf {};
         if (handle & 0x80000000) != 0 {
             let es = expr_cache_slot(handle);
             if es < 0 { return -1; }
             b = expr_cache[es].buf;
+            raw = expr_cache[es].raw;
         } else {
             let bs = body_cache_slot(handle);
             if bs < 0 || body_cache[bs].mode == 2 { return -1; }
             b = body_cache[bs].buf;
         }
         var wire: u8[>..] = [];
+        if raw.off >= 0 && raw.len > 0 && hdr.len >= 16 && hdr[..16] == "{\"t\":\"cdp\",\"id\":" {
+            wire.append("#E ");
+            format_int(wire, raw.len);
+            wire.push(' ');
+            wire.append(hdr);
+            wire.push('\n');
+            wire.append(host_pool.items[raw.off..raw.off + raw.len]);
+            return if send_wire(pi, wire) { 0 } else { -1 };
+        }
         wire.append(hdr[..hdr.len - 2]);
         if hdr[hdr.len - 3] == '{' { wire.append("\"expression\":"); }
         else { wire.append(",\"expression\":"); }

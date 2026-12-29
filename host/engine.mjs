@@ -15,8 +15,10 @@ export class Engine {
   #process = null;
   #program;
   #assets;
-  #reserved = false;
+  #lazy = false;
   #lazyCommit = null;
+  #lazyLifecycleCtx = 0;
+  #suppressLifecycle = 0;
   #renew;
   #used = false; // has the process had a document?
   #after = null; // what comes after the document that is there now, from its commit on
@@ -41,36 +43,39 @@ export class Engine {
   constructor(program, assets, { lazy = false } = {}) {
     this.#program = program;
     this.#assets = assets;
-    this.#renew = (fromReserved = false) => {
+    this.#renew = () => {
       this.#process?.kill();
-      const child = new Process(this.#program, this.#assets, fromReserved);
-      if (fromReserved) this.#reserved = false;
+      const child = new Process(this.#program, this.#assets, false);
       this.#process = child;
       this.#used = false;
       this.#tail = [];
       this.#owed = this.#about = 0;
+      this.#suppressLifecycle = 0;
       child.on('data', chunk => { if (child === this.#process) this.#receive(chunk); });
       child.on('exit', () => { if (child === this.#process) this.#crashed(); });
     };
-    if (lazy) {
-      if (!Process.reserve()) throw Error('Cannot start page engine');
-      this.#reserved = true;
-    } else {
-      this.#renew(false);
-    }
+    this.#lazy = lazy;
+    // Fork and confine a virgin uncommitted engine immediately so sandbox
+    // setup overlaps target attachment, viewport config, and HTTP fetches,
+    // while still deferring the initial about:blank commit until needed.
+    this.#renew();
   }
-  get isLazy() { return this.#reserved && !this.#process; }
+  get isLazy() { return this.#lazy; }
   updateLazy(fn) { if (this.#lazyCommit) fn(this.#lazyCommit); }
   #materialize(flushBlank = true) {
-    if (this.#process) return;
-    this.#renew(this.#reserved);
+    if (!this.#lazy) return;
+    this.#lazy = false;
+    if (!this.#process) this.#renew();
     if (flushBlank && this.#lazyCommit) {
       const pending = this.#lazyCommit;
       this.#lazyCommit = null;
+      if (this.#lazyLifecycleCtx && this.#lazyLifecycleCtx === pending.ctx) this.#suppressLifecycle = 3;
+      this.#lazyLifecycleCtx = 0;
       this.#commits.push({ last: this.#nextId, slot: 0 });
       this.#send(pending);
     } else {
       this.#lazyCommit = null;
+      this.#lazyLifecycleCtx = 0;
     }
   }
   #crashed() {
@@ -83,8 +88,10 @@ export class Engine {
     this.#exited = true;
     clearTimeout(this.#timer);
     clearTimeout(this.#watchdog);
-    if (this.#reserved) { this.#reserved = false; Process.releaseReserve(); }
+    this.#lazy = false;
     this.#lazyCommit = null;
+    this.#lazyLifecycleCtx = 0;
+    this.#suppressLifecycle = 0;
     this.#process?.kill();
     for (const { reject } of this.#pending.values()) reject(new Error(why));
     this.#pending.clear();
@@ -129,6 +136,7 @@ export class Engine {
         const ctx = message.ctx;
         setImmediate(() => {
           if (this.#exited || !this.isLazy || this.#lazyCommit?.ctx !== ctx) return;
+          this.#lazyLifecycleCtx = ctx;
           this.onevent({ lifecycle: 'DOMContentLoaded', ctx });
           if (this.#exited || !this.isLazy || this.#lazyCommit?.ctx !== ctx) return;
           this.onevent({ lifecycle: 'load', ctx });
@@ -139,6 +147,7 @@ export class Engine {
       // without ever spawning and killing an initial about:blank process.
       this.#materialize(false);
     }
+    this.#suppressLifecycle = 0;
     this.#commits.push({ last: this.#nextId, slot: 0 });
     this.#send({ t: 'commit', ...message });
   }
@@ -371,6 +380,16 @@ export class Engine {
       // that it has moved to another process.
       else if (!this.#after && m.post === 'close') this.#moved.get(this.#about)?.onlateclose?.();
       return;
+    }
+    if (this.#suppressLifecycle && !this.#about && m.lifecycle) {
+      if (m.lifecycle === 'DOMContentLoaded' && (this.#suppressLifecycle & 1)) {
+        this.#suppressLifecycle &= ~1;
+        return;
+      }
+      if (m.lifecycle === 'load' && (this.#suppressLifecycle & 2)) {
+        this.#suppressLifecycle &= ~2;
+        return;
+      }
     }
     if (m.dialog) { this.#dialogOpen = true; this.#guard(); }
     target.onevent(m);
