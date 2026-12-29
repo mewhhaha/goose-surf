@@ -57,6 +57,13 @@ fn note_sites(es: Es&, t: i64) {
     es.host_obj_cache.insert((realm << 36) + pc + 7000000000000, -1);
 }
 
+// Code that was kept with no function of it alive is a new script to a debugger.
+fn use_script(es: Es&, i: i64) {
+    if es.scripts[i].idle == 0 { return; }
+    es.scripts[i].idle = 0;
+    es.srcs[es.scripts[i].files].script_id = 0;
+}
+
 // Automation installs the same setup scripts in every child document.
 // Reuse only code already retained by the VM. ScriptMark disappears with
 // its bytecode, so a lookup cannot resurrect a collected program. Each
@@ -79,6 +86,7 @@ fn compile_repeated(es: Es&, start: i64, end: i64) -> i64 {
             if file.url != url && (file.url < 0 || url < 0 || !str_eq(es, file.url, url)) { continue; }
             if es.redeclare || (es.eval_code && script_owns_names(es, unit.entry)) || !script_fits(es, unit.entry, es.compile_world) || sites_ran(es, unit.entry) { continue; }
             if (es.tmpls[unit.entry].flags & TF_SITES) != 0 { note_sites(es, unit.entry); }
+            use_script(es, i);
             es.src.resize(start);
             es.src_url = -1;
             es.src_line = 1;

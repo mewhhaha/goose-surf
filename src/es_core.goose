@@ -314,6 +314,7 @@ struct ScriptMark {
     debug_scopes: i64, debug_binds: i64,
     literals: i64, tmpl: i64, code: i64, wide: i64, constants: i64,
     reductions: i64, marks: i64, src: i64, files: i64, refs: i64, entry: i64 = -1,
+    idle: i64 = 0, // collections since a function of it was alive, see gc_scripts
 }
 struct TemplateSite { pc: i64, obj: i64, realm: i64 = 0 }
 struct EvalBind { name: i32, hops: i32, slot: i32, kind: i32, imported: i32, tdz: bool = false, arg: i32 = -1, arg_slot: i32 = -1, arg_load: bool = false, never: bool = false }
@@ -1330,7 +1331,7 @@ root struct Es {
     objs: Obj[>..] = [],
     gc_nodes: bool[>..] = [], gc_tree: i64[>..] = [], gc_pixel_next: i64 = 0,
     collections: i64 = 0, heap_peak: i64 = 0, heap_initial: i64 = 0,
-    gc_retired: i64 = 0, gc_finish: bool = false,
+    gc_retired: i64 = 0, gc_finish: bool = false, gc_all_code: bool = false,
     gc_byte_next: i64 = 0, gc_floor: i64 = 0, gc_base_objs: i64 = 0,
     gc_base_props: i64 = 0, gc_base_accessors: i64 = 1, gc_base_els: i64 = 0, gc_base_envs: i64 = 0, gc_base_env_vals: i64 = 0,
     gc_base_maptabs: i64 = 0, gc_base_mapents: i64 = 0, map_rehashed: bool = false,

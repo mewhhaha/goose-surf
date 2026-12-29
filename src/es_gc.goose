@@ -2101,33 +2101,79 @@ fn gc_images(es: Es&) {
     es.img_order.resize(live);
     es.ipix.resize(n);
 }
-// Most commands generate only transient code. Trim that suffix without
-// moving any live data. Pack older gaps only when enough scripts build up.
-fn gc_scripts(es: Es&) {
-    if es.scripts.len == 0 { return; }
-    var limit = es.quiet_tmpls;
+// Code that no function uses any more is kept for a while when it can run
+// again: the next frame often loads the same scripts. Most commands generate
+// only transient code, too short or without an address, and that goes at once.
+const KEEP_COLLECTIONS: i64 = 8;
+const KEEP_BYTES: i64 = 33554432;
+const KEEP_FROM: i64 = 1024;
+fn script_end(es: const Es&, i: i64) -> ScriptMark {
+    return if i + 1 < es.scripts.len { es.scripts[i + 1] } else { script_mark(es, es.src.len) };
+}
+fn script_bytes(a: ScriptMark, b: ScriptMark) -> i64 {
+    return b.src - a.src + (b.code - a.code) * 2 + (b.wide - a.wide) * 4 + (b.tmpl - a.tmpl) * 58 + (b.marks - a.marks) * 16 +
+        (b.constants - a.constants) * 8 + (b.debug_scopes - a.debug_scopes) * 36 + (b.debug_binds - a.debug_binds) * 16;
+}
+// Trim the suffix of unused scripts without moving any live data. Answers the
+// size of those before it, which gc_pack_scripts can remove. It finds in
+// gc_index which templates are in use.
+fn gc_scripts(es: Es&) -> i64 {
+    if es.scripts.len == 0 { return 0; }
+    let base = es.scripts[0].tmpl;
+    es.gc_index.clear();
+    es.gc_index.resize(es.tmpls.len - base, -1);
+    // A surviving function can still construct any child of its script.
     let func_start = min(es.gc_base_objs, es.objs.len);
     for i in func_start..es.objs.len {
-        if es.gc_live[i] && es.objs[i].cls == OC_FUNC { limit = max(limit, es.objs[i].a + 1); }
+        if es.gc_live[i] && es.objs[i].cls == OC_FUNC && es.objs[i].a >= base { es.gc_index[es.objs[i].a - base] = 0; }
     }
-    for i in es.susp.len {
-        if es.susp[i].state != GEN_DONE { limit = max(limit, es.susp[i].frame.tmpl + 1); }
+    for s in es.susp {
+        if s.state != GEN_DONE && s.frame.tmpl >= base { es.gc_index[s.frame.tmpl - base] = 0; }
+    }
+    var kept: i64 = 0;
+    for i in es.scripts.len {
+        let start = es.scripts[i];
+        let end = script_end(es, i);
+        var live = start.tmpl < es.quiet_tmpls;
+        for t in start.tmpl..end.tmpl { if es.gc_index[t - base] >= 0 { live = true; break; } }
+        if live { es.scripts[i].idle = 0; continue; }
+        let again = !es.gc_host && !es.gc_all_code && start.entry >= 0 && end.src - start.src >= KEEP_FROM && es.srcs[start.files].url >= 0;
+        es.scripts[i].idle = if again { min(start.idle, KEEP_COLLECTIONS) + 1 } else { KEEP_COLLECTIONS + 1 };
+        if again && start.idle < KEEP_COLLECTIONS { kept += script_bytes(start, end); }
+    }
+    es.gc_all_code = false;
+    // Too much: those used last stay.
+    if kept > KEEP_BYTES {
+        kept = 0;
+        for age in 1..KEEP_COLLECTIONS+1 {
+            var i = es.scripts.len;
+            while i > 0 {
+                i -= 1;
+                if es.scripts[i].idle != age { continue; }
+                kept += script_bytes(es.scripts[i], script_end(es, i));
+                if kept > KEEP_BYTES { es.scripts[i].idle = KEEP_COLLECTIONS + 1; }
+            }
+        }
     }
     var n = es.scripts.len;
-    while n > 0 && es.scripts[n - 1].tmpl >= limit { n -= 1; }
-    if n == es.scripts.len { return; }
-    let cut = es.scripts[n];
-    // A later script may occupy the same program counters. Its tagged
-    // literals must get new arrays, even if a previous array survives.
-    var keep: i64 = 0;
-    for i in es.gc_templates.len {
-        let site = es.gc_templates[i];
-        if site.pc >= cut.code { es.host_obj_cache.remove((site.realm << 36) + site.pc + 7000000000000); }
-        else { es.gc_templates[keep] = site; keep += 1; }
+    while n > 0 && es.scripts[n - 1].idle > KEEP_COLLECTIONS { n -= 1; }
+    if n < es.scripts.len {
+        let cut = es.scripts[n];
+        // A later script may occupy the same program counters. Its tagged
+        // literals must get new arrays, even if a previous array survives.
+        var keep: i64 = 0;
+        for i in es.gc_templates.len {
+            let site = es.gc_templates[i];
+            if site.pc >= cut.code { es.host_obj_cache.remove((site.realm << 36) + site.pc + 7000000000000); }
+            else { es.gc_templates[keep] = site; keep += 1; }
+        }
+        es.gc_templates.resize(keep);
+        truncate_scripts(es, n, cut);
+        jit_on_script_cut(cut.tmpl);
     }
-    es.gc_templates.resize(keep);
-    truncate_scripts(es, n, cut);
-    jit_on_script_cut(cut.tmpl);
+    var waste: i64 = 0;
+    for i in n { if es.scripts[i].idle > KEEP_COLLECTIONS { waste += script_bytes(es.scripts[i], script_end(es, i)); } }
+    return waste;
 }
 // Do not recycle IDs referenced by the previous layout or animation state.
 // Free slots have kind zero and use next as a free list link.
@@ -2608,9 +2654,9 @@ fn gc_reclaim(es: Es&) -> bool {
         es.handles.resize(kept);
     }
     gc_suspensions(es);
-    gc_scripts(es);
-    if !es.gc_host && es.gc_floor > 0 && es.scripts.len >= es.gc_pack_at {
-        gc_pack_scripts(es);
+    let waste = gc_scripts(es);
+    if !es.gc_host && es.gc_floor > 0 && (es.scripts.len >= es.gc_pack_at || waste >= PACK_BYTES) {
+        gc_pack_scripts(es, waste);
         es.gc_pack_at = es.scripts.len + 128;
     }
     gc_compact_maps(es);
