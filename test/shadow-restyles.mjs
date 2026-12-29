@@ -48,7 +48,7 @@ try {
     ':host in another tree': [tree('', `<span id=in><template shadowrootmode=open><style>:host(.on) b{color:red}</style><b id=x>x</b></template></span>`), '$("in").className = "on"', 'x', black, red],
     ':host as the first child': ['<section>' + tree(':host(:first-child) b{color:red}', '<b id=x>x</b>') + '</section>', '$("h").before(document.createElement("div"))', 'x', red, black],
     ':host with the focus inside': [tree(':host(:focus-within) b{color:red}', '<input id=t><b id=x>x</b>'), '$("t").focus()', 'x', black, red],
-    'the focus gone with a component': [tree(':host(:focus-within) b{color:red}', '<p id=t><span><template shadowrootmode=open><input id=f></template></span></p><b id=x>x</b>'),
+    'the focus gone with a component': [tree(':host(:focus-within) b{color:red}', '<b id=x>x</b><p id=t><span><template shadowrootmode=open><input id=f></template></span></p>'),
       '$("f").focus(); getComputedStyle($("x")).color; $("t").remove()', 'x', black, black],
     ':host that has a class': [tree(':host:has(.on) b{color:red}', '<b id=x>x</b><i id=t></i>'), '$("t").className = "on"', 'x', black, red],
     ':host-context': ['<div id=t>' + tree(':host-context(.on) b{color:red}', '<b id=x>x</b>') + '</div>', '$("t").className = "on"', 'x', black, red],
@@ -81,7 +81,7 @@ try {
     };
   });
   for (const [name, [html, work, id, before, after]] of Object.entries(cases)) {
-    await page.goto('about:blank');
+    await page.goto('data:text/html,<!doctype html>');
     const got = await page.evaluate(([html, work, id]) => {
       document.documentElement.innerHTML = '<head></head><body></body>';
       // Attach them here, for a hold on the closed ones.
@@ -98,7 +98,7 @@ try {
       all.innerHTML = html;
       attach(all);
       document.body.append(all);
-      const look = () => { document.body.offsetHeight; return getComputedStyle($(id)).color; };
+      const look = () => getComputedStyle($(id)).color;
       const seen = [look()];
       new Function(work)();
       seen.push(look());
@@ -124,7 +124,7 @@ try {
     }
     return best;
   }, count);
-  await page.goto('about:blank');
+  await page.goto('data:text/html,<!doctype html>');
   const few = await time(250), many = await time(4000);
   console.log(`40 changes: ${few.toFixed(1)} ms with 250 rows, ${many.toFixed(1)} ms with 4000`);
   assert.ok(many < 5 * Math.max(few, 1), `changes beside 4000 rows take ${many} ms, beside 250 ${few} ms`);
