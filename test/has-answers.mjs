@@ -123,6 +123,15 @@ try {
     }
     return wrong;
   }), []);
+  // The changed sheet asks the same :has() again, among other new rules.
+  await sheets.setContent('<!doctype html><style>div:has(.a) { color: rgb(1, 0, 0) }</style><div>x<i class="a"></i></div>');
+  assert.equal(await sheets.evaluate(() => {
+    const color = () => getComputedStyle(document.querySelector('div')).color;
+    const before = color();
+    document.querySelector('i').remove();
+    document.querySelector('style').textContent = 'u { top: 0 } div:has(.a) { color: rgb(1, 0, 0) } u { top: 1px }';
+    return before + ' ' + color();
+  }), 'rgb(1, 0, 0) rgb(0, 0, 0)');
   // Those of a media query that starts and stops to hold.
   await sheets.setContent('<!doctype html><style>@media (min-width: 700px) { .x:has(.on) b { z-index: 1 } }</style><div class="x"><b></b><i></i></div>');
   const wide = [];
