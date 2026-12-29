@@ -157,6 +157,7 @@ var cur_ev_kind: i64 = 0;
 var ev_taken: i64 = 0; // bytes of events since the last full collection
 var heap_kept: i64 = 0; // what a collection left once all was quiet, until a page ends
 var cur_payload: u8[>..] = [];
+var raw_payload: u8[>..] = []; // the bytes behind the line of an event 21, until it is done
 
 fn post_event(kind: i64, id: i64, data: const u8[:]) {
     let off = ev_bytes.len;
@@ -1799,6 +1800,17 @@ fn page_send_bytes(idx: i64, data: const u8[:]) -> bool {
     return true;
 }
 
+fn page_send_raw(idx: i64, line: const u8[:], raw: const u8[:]) -> i64 {
+    var head: u8[>..] = [];
+    head.append("#B ");
+    format_int(head, raw.len);
+    head.push(' ');
+    head.append(line);
+    // A few bytes go in one piece, so that the page wakes up once.
+    if raw.len <= 65536 { head.append(raw); return if page_send_bytes(idx, head[..]) { 0 } else { -1 }; }
+    return if page_send_bytes(idx, head[..]) && page_send_bytes(idx, raw) { 0 } else { -1 };
+}
+
 fn send_wire(idx: i64, wire: u8[>..]&) -> bool {
     let sent = page_send_bytes(idx, wire[..]);
     ks_linux::discard(wire[..]);
@@ -2684,17 +2696,17 @@ fn transport(op: i64, id: i64, data: const u8[:]) -> i64 {
         return 0;
     }
     if op == 34 { return body_cache_put_ex(data, id, false); }
+    if op == 60 { // the bytes of this event go on to a page, behind another line
+        let pi = find_page_idx(id);
+        return if pi < 0 { 0 } else { page_send_raw(pi, data, raw_payload[..]) };
+    }
+    if op == 61 { set_current_bytes(raw_payload[..]); return -3; }
     if op == 35 {
         let pi = find_page_idx(id);
         if pi < 0 { return 0; }
         if data.len > 0 && data[0] == '{' { // no handle: the bytes follow the header
             let nl = position(data, '\n');
-            if nl < 0 { return -1; }
-            var prefix: u8[>..] = [];
-            prefix.append("#B ");
-            format_int(prefix, data.len - nl - 1);
-            prefix.push(' ');
-            return if page_send_bytes(pi, prefix[..]) && page_send_bytes(pi, data) { 0 } else { -1 };
+            return if nl < 0 { -1 } else { page_send_raw(pi, data[..nl + 1], data[nl + 1..]) };
         }
         let handle, pos = parse_leading_u32(data);
         if pos == 0 || pos + 2 > data.len || data[pos] != '{' { return -1; }
