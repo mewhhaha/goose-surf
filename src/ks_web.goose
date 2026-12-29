@@ -1502,6 +1502,33 @@ fn element_before(es: const Es&, from: i64) -> i64 {
     while c >= 0 && es.nodes[c].kind != NK_ELEMENT { c = es.nodes[c].prev; }
     return c;
 }
+// The first element below root with exactly this id, or -1.
+fn node_by_id(es: Es&, root: i64, id: i64) -> i64 {
+    let u = str_units(es, id);
+    let k = existing_atom(es, u, str_hash_units(u));
+    if k < 0 || u.len == 0 { return -1; }
+    var one = id_holder(es, k, root);
+    if one == -2 {
+        one = node_next(es, root, root);
+        while one >= 0 && !(es.nodes[one].kind == NK_ELEMENT && has_id(es, one, k)) { one = node_next(es, one, root); }
+    }
+    return one;
+}
+// The list that the JS body made for this member the first time, or -1.
+fn kept_list(es: Es&, wrap: i64, name: const u8[:]) -> i64 {
+    let w = es.dom_watch;
+    if w < 0 || es.realms.len != 1 || es.objs[w].el_len < 20 || es.objs[w].el_cap < 20 { return -1; }
+    let sym = val_unpack(es.els[(es.objs[w].el_start as i64) + 19]);
+    if sym.k != VK_SYM { return -1; }
+    let c = own_prop(es, wrap, -(sym.r as i64) - 1);
+    if c < 0 { return -1; }
+    let cache = val_unpack(es.props[c].v);
+    if cache.k != VK_OBJ { return -1; }
+    let p = own_prop(es, cache.r, atom(es, name));
+    if p < 0 { return -1; }
+    let list = val_unpack(es.props[p].v);
+    return if list.k == VK_OBJ { list.r } else { -1 };
+}
 // Members that only read the tree. The numbers are the places in the list
 // that 5-window.js gives to lowerDOM. False leaves the call to the JS body,
 // which has the errors and everything that is not decided here.
@@ -1562,6 +1589,12 @@ fn node_leaf(es: Es&, op: i64, base: i64, argc: i64) -> bool {
             }
             r = v_node(es, e);
         },
+        36, 38 => { // childNodes, attributes
+            if op == 38 && kind != NK_ELEMENT { return false; }
+            let list = kept_list(es, es.stack[base - 1].r, if op == 36 { "childNodes" } else { "attributes" });
+            if list < 0 { return false; }
+            r = v_obj(list);
+        },
         37 => { // ownerDocument
             if kind == 2 { return false; } // an attribute asks its element
             if kind != NK_DOCUMENT {
@@ -1576,6 +1609,11 @@ fn node_leaf(es: Es&, op: i64, base: i64, argc: i64) -> bool {
                 }
                 r = v_node(es, root);
             }
+        },
+        41 => { // getElementById of a document
+            let v = arg(es, base, argc, 0);
+            if kind != NK_DOCUMENT || v.k != VK_STR { return false; }
+            r = v_node(es, node_by_id(es, n, v.r));
         },
         _ => { return false; },
     }
@@ -2040,17 +2078,9 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         return v_bool(a >= 0 && es.names_used.contains(a)), true;
     }
     if id == 1689 {
-        // byId(root, id): the first element below root with exactly this id, or null
         let n = node_of(es, a0);
-        let u = str_units(es, web_str(es, arg(es, ab, argc, 1)));
-        let k = existing_atom(es, u, str_hash_units(u));
-        if n < 0 || k < 0 || u.len == 0 { return v_null(), true; }
-        var one = id_holder(es, k, n);
-        if one == -2 {
-            one = node_next(es, n, n);
-            while one >= 0 && !(es.nodes[one].kind == NK_ELEMENT && has_id(es, one, k)) { one = node_next(es, one, n); }
-        }
-        return v_node(es, one), true;
+        let id = web_str(es, arg(es, ab, argc, 1));
+        return v_node(es, if n < 0 { -1 } else { node_by_id(es, n, id) }), true;
     }
     if id == 1599 && a0.k == VK_OBJ {
         // Only used on freshly constructed interface prototypes. Update
