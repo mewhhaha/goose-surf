@@ -14,8 +14,8 @@ const LINE_MAX = 536870888;
 const WEIGHT_MAX = 4e9;
 const EXPR_HANDLES = new Map();
 // What a page posts with bytes behind it, and the property that gets them.
-const RAW_POSTS = new Map([['fetch', 'body'], ['socketSend', 'bytes']]);
-const RAW_MAX = 2 ** 30;
+const RAW_POSTS = new Map([['workerMessage', 'bytes'], ['workerSays', 'bytes'], ['port', 'bytes'], ['broadcast', 'bytes'], ['fetch', 'body'], ['socketSend', 'bytes']]);
+const RAW_MAX = 2 ** 27; // the line and its bytes, as in src/ks_host_io.goose
 
 const tooHeavy = line => {
   // No byte adds more than 130.
@@ -234,6 +234,18 @@ export class Engine {
     }
     this.#send({ t: 'fetched', id, r });
   }
+  // A message for a script: {[name]: m}, whose bytes nobody reads on the way.
+  message(name, { bytes, ...m }) {
+    if (bytes instanceof Buffer) this.pass(`{${JSON.stringify(name)}:${JSON.stringify(m)},"raw":"bytes","buffer":true}`, bytes);
+    else this.fetched(-1, { [name]: m });
+  }
+  // Like fetched(-1, ...) with an answer that is JSON already, and bytes for
+  // the property that it names. There can be thousands of these.
+  pass(json, bytes, place = '') {
+    if (this.#exited) return;
+    if (this.isLazy) this.#materialize(true);
+    this.#send({ t: 'fetched', line: `{"t":"fetched",${place}"id":-1,"r":${json}}`, bytes });
+  }
   answerDialog(accept, text) {
     this.#dialogOpen = false;
     this.#write(accept ? { t: 'dialog', accept: true, text: text ?? '' } : { t: 'dialog', accept: false });
@@ -250,7 +262,7 @@ export class Engine {
   }
 
   #send(message) {
-    if (this.#after || message.t === 'commit' && this.#used) { (this.#after ??= []).push(message); this.#turn(); return; }
+    if (this.#after || message.t === 'commit' && this.#used) { message.bytes?.keep?.(); (this.#after ??= []).push(message); this.#turn(); return; }
     this.#used = true;
     // When responses are queued behind an earlier turn, let the page
     // service a bounded group before sampling timers and rendering.
@@ -265,6 +277,7 @@ export class Engine {
   }
   #write(message) {
     if (this.#exited) return;
+    if (message.line) { this.#process.writeFetchedRaw(message.line, message.bytes); return; }
     if ((message.t === 'commit' || message.t === 'enter') && message._rawHtml) {
       const { html: _h, _rawHtml, ...crest } = message;
       if (this.#process.writeCommitHtmlRaw &&
@@ -397,7 +410,7 @@ export class Engine {
         const head = this.#head, bytes = this.#tail.length === 1 ? part : Buffer.concat(this.#tail);
         this.#head = null;
         this.#tail = [];
-        this.#rawLine(head, bytes);
+        try { this.#rawLine(head, bytes); } catch (error) { console.error('Uncaught', error?.stack ?? error); }
         continue;
       }
       const at = chunk.indexOf(10, from);
@@ -410,7 +423,7 @@ export class Engine {
       if (tooHeavy(line)) { this.#crashed(); return; }
       if (line[0] === 35) { // "#B <length> <line>", then as many bytes
         const length = /^#B (\d{1,10}) /.exec(line.toString('latin1', 0, 16));
-        if (!length || +length[1] > RAW_MAX) { this.#crashed(); return; }
+        if (!length || line.length + 1 + +length[1] > RAW_MAX) { this.#crashed(); return; }
         this.#head = line.toString('utf8', length[0].length);
         this.#missing = +length[1];
         continue;
@@ -430,6 +443,8 @@ export class Engine {
     try { m = JSON.parse(head); } catch {}
     const name = RAW_POSTS.get(m?.post);
     if (!name || !m.data || typeof m.data !== 'object') { this.#crashed(); return; }
+    // An upload can take longer than this event.
+    if (m.post === 'fetch' || m.post === 'socketSend') bytes.keep?.();
     m.data[name] = bytes;
     this.#line(m);
   }
@@ -526,6 +541,8 @@ class Seat {
   callWhilePaused(method, params) { return this.#engine.callWhilePaused(method, params, this.#place); }
   commit(message) { this.#send({ t: 'enter', place: this.#place, ...message }); }
   fetched(id, r) { this.#send({ t: 'fetched', place: this.#place, id, r }); }
+  message = Engine.prototype.message;
+  pass(json, bytes) { this.#engine.pass(json, bytes, `"place":${this.#place},`); }
   answerDialog(accept, text) { this.#engine.answerDialog(accept, text); }
   seat(place) { return this.#engine.seat(place); }
   kill() { this.#send({ t: 'leave', place: this.#place }); }

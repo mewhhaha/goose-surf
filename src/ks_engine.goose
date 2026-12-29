@@ -411,10 +411,12 @@ recursive fn handle(es: Es&, line: const u8[:], raw_body: const u8[:]) -> bool {
         let rv = param(es, msg, "r");
         if rv.k == VK_OBJ {
             // `raw` names the property whose bytes these are, one unit each.
-            // Without it they are the text of the body.
+            // Without it they are the text of the body. With `buffer` it
+            // gets an ArrayBuffer.
             let field = param_str(es, rv, "raw");
+            let buffer = field >= 0 && param(es, rv, "buffer").k == VK_BOOL;
             var body_id: i64 = A_EMPTY;
-            if raw_body.len > 0 {
+            if raw_body.len > 0 && !buffer {
                 let ustart = es.units.len;
                 if field >= 0 {
                     es.units.resize(ustart + raw_body.len, 0);
@@ -438,7 +440,14 @@ recursive fn handle(es: Es&, line: const u8[:], raw_body: const u8[:]) -> bool {
                 }
             }
             let name = if field >= 0 { intern(es, field) } else { atom(es, "body") };
-            put_prop(es, rv.r, name, v_str(body_id), PF_DEFAULT);
+            var got = v_str(body_id);
+            if buffer {
+                let o = buffer_new(es, 0, js_intrinsic(es, P_OBJECT));
+                es.objs[o].b = raw_body.len;
+                es.bytes.append(raw_body);
+                got = v_obj(o);
+            }
+            put_prop(es, rv.r, name, got, PF_DEFAULT);
         }
     }
     let t = param_str(es, msg, "t");
