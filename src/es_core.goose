@@ -426,6 +426,8 @@ struct RememberedSize {
     anchored: bool = false, anchor_tick: i64 = -1,
     // What the page was last told: 1 skipped, 0 not, -1 nothing.
     told: i64 = -1, tell: bool = false,
+    // Whether the last layout took it to be far off (or -1), and with which size.
+    laid: i8 = -1, laid_inline: f64 = -1.0, laid_block: f64 = -1.0,
 }
 struct ParserForm { control: i64, owner: i64 }
 struct Radio { node: i64, first: i64, next: i64 = -1, last: i64 }

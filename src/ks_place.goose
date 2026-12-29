@@ -7546,7 +7546,7 @@ fn selection_overlap(es: Es&, sc: i64, so: i64, ec: i64, eo: i64) {
         es.remembered_sizes[i].selected = entry.next_selected;
         es.remembered_sizes[i].next_selected = false;
     }
-    if dirty { touch_shown(es); }
+    if dirty { touch_shown_inc(es); }
 }
 fn far_from_view(es: Es&, n: i64) -> bool {
     let r = placed_rect(es, n);
@@ -7631,7 +7631,7 @@ fn commit_intrinsic_sizes(es: Es&) -> bool {
         count += 1;
     }
     es.remembered_sizes.resize(count);
-    if dirty { touch_shown(es); }
+    if dirty { touch_shown_inc(es); }
     return dirty;
 }
 // Before a picture is taken: what has come near since the last frame shows.
@@ -8355,7 +8355,7 @@ recursive fn native_layout(es: Es&, id: i64, a0: Val, a1: Val, a2: Val) -> Val, 
                 changed = true;
             }
         }
-        if changed { touch_shown(es); }
+        if changed { touch_shown_inc(es); }
         return v_undef(), true;
     }
     if id == 1678 { return tab_stops(es, n, truthy(es, a1)); }

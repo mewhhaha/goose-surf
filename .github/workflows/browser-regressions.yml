@@ -2104,6 +2104,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/sticky-scrolling.mjs
           KS_HOST=out/ks-serve timeout 60s node test/sticky-scrolling.mjs
+      - &skipped_sections
+        name: Skip sections that are far off
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/skipped-sections.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/skipped-sections.mjs
       - &percent_margins
         name: Check margins in percent of a box further up on both hosts
         env:
@@ -3049,6 +3056,7 @@ jobs:
       - *kept_scrolled
       - *kept_layout
       - *sticky_scrolling
+      - *skipped_sections
       - *percent_margins
       - *kept_margins
       - *kept_fill
