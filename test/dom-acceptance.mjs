@@ -217,6 +217,15 @@ export function domAcceptance(base) {
         const opaque = document.createElement('input').createValueRange(0, 0);
         const start = Object.getOwnPropertyDescriptor(NodeRange.prototype, 'startContainer').get;
         throws('opaque', () => start.call(opaque));
+        for (const value of [range, fixed, opaque]) {
+          const inherited = Object.create(value);
+          for (const key of ['startOffset', 'endOffset', 'collapsed'])
+            throws(key, () => inherited[key]);
+          if (value !== opaque) {
+            throws('startContainer', () => inherited.startContainer);
+            throws('endContainer', () => inherited.endContainer);
+          }
+        }
         const xp = new XPathEvaluator();
         for (const key of ['createNSResolver', 'createExpression', 'evaluate']) {
           throws(key, () => xp[key].call(document, bad, document));

@@ -957,15 +957,19 @@ const writableRangePoints = r => {
 };
 const setBoundary = (r, sc, so, ec, eo) => { const p = writableRangePoints(r); p.sc = sc; p.so = so; p.ec = ec; p.eo = eo; if (theSelection[SEL].r === r) rangeMoved(0); };
 const contained = (p, n) => { const q = $.parent(n); if (!q) return false; const i = indexOf(n); return cmpPoint(n, 0, p.sc, p.so) > 0 && cmpPoint(n, nodeLen(n), p.ec, p.eo) < 0; };
+const abstractRangePoints = range => {
+  if (!_hasOwn.call(range, RANGE_CELL) && !_hasOwn.call(range, R)) throw new TypeError('Illegal invocation');
+  return range[R];
+};
 class AbstractRange {
   constructor() { illegal(); }
-  get startOffset() { return this[R].so; }
-  get endOffset() { return this[R].eo; }
-  get collapsed() { const p = this[R]; return p.sc === p.ec && p.so === p.eo; }
+  get startOffset() { return abstractRangePoints(this).so; }
+  get endOffset() { return abstractRangePoints(this).eo; }
+  get collapsed() { const p = abstractRangePoints(this); return p.sc === p.ec && p.so === p.eo; }
 }
 tag(AbstractRange, 'AbstractRange');
 const nodeRangePoints = range => {
-  const points = range[R];
+  const points = abstractRangePoints(range);
   if (!points || points.control !== undefined) throw new TypeError('Illegal invocation');
   return points;
 };
