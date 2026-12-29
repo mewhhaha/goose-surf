@@ -259,6 +259,27 @@ jobs:
             grep -Eq '^ok +sceneStream ' "out/scene-$mode.log"
             timeout 120s node test/scene-strips.mjs
           done
+      - &long_captures
+        name: Check long pictures painted in strips, and their memory, on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/long-captures.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/long-captures.mjs
+      - &unchanged_pictures
+        name: Check that every change gives a new picture on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/unchanged-pictures.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/unchanged-pictures.mjs
+      - &transparent_captures
+        name: Check transparent pictures of pages with and without a background
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/transparent-captures.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/transparent-captures.mjs
       - &svg_layers
         name: Check the layers of effects in drawings on both hosts
         env:
@@ -2873,6 +2894,9 @@ jobs:
       - *restyle_less
       - *adopter_lifetime
       - *scene_stream
+      - *long_captures
+      - *unchanged_pictures
+      - *transparent_captures
       - *svg_layers
       - *svg_file_text
       - *svg_file_names
