@@ -1583,6 +1583,14 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/timer-clock.mjs
           KS_HOST=out/ks-serve timeout 60s node test/timer-clock.mjs
+      - &idle_input
+        name: Check that idle callbacks wait behind input on both hosts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/idle-input.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/idle-input.mjs
       - &data_pictures
         name: Check pictures in data URLs and quotes without a language on both hosts
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -2677,6 +2685,7 @@ jobs:
       - *memory_given_back
       - *timing
       - *timer_clock
+      - *idle_input
       - *data_pictures
       - *layout
       - *grid_placement

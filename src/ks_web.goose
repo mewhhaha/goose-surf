@@ -870,7 +870,7 @@ fn web_init(es: Es&) {
     web_fn(es, o, "scrollStates", 1700);
     web_fn(es, o, "scrolled", 1701);
     web_fn(es, o, "anchorShift", 1702);
-    web_fn(es, o, "lastJob", 1703); web_fn(es, o, "taskState", 1730); web_fn(es, o, "idleFor", 1731);
+    web_fn(es, o, "lastJob", 1703); web_fn(es, o, "taskState", 1730); web_fn(es, o, "idleFor", 1731); web_fn(es, o, "inputAgo", 1851);
     web_fn(es, o, "formVersion", 1732);
     web_fn(es, o, "radioGroup", 1733);
     web_fn(es, o, "isProxy", 1704);
@@ -2483,7 +2483,7 @@ fn native_text_inputs(es: Es&, id: i64, ab: i64, argc: i64) {
         1477 => { return; }, // gc_text traces each active animation overlay
         1585, 1603, 1710 => { return; }, // asciiLower, hasName, cssSeek only read the input
         1462, 1463, 1474, 1531, 1594, 1595, 1597, 1598 => { return; }, // UTF-8 conversion, image decode, draw
-        1711, 1714, 1715, 1716, 1717, 1718, 1719, 1720, 1721, 1722, 1723, 1724, 1725, 1726, 1727, 1728, 1729, 1730, 1731, 1732, 1733 => { return; }, // where a function was written, filters on a bitmap, a drawing on one
+        1711, 1714, 1715, 1716, 1717, 1718, 1719, 1720, 1721, 1722, 1723, 1724, 1725, 1726, 1727, 1728, 1729, 1730, 1731, 1732, 1733, 1851 => { return; }, // where a function was written, filters on a bitmap, a drawing on one
         _ => {},
     }
     // The node accessors take an opaque node wrapper first.
@@ -3929,6 +3929,7 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         if es.realms[realm_now(es)].gone { return v_bool(false), true; }
         return if was < 0 { v_null() } else { v_obj(was) }, true;
     }
+    if id == 1851 { return v_num(((page_ticks(es) - es.input_ticks) as f64) / 10.0), true; } // inputAgo(): milliseconds since the last input
     if id == 1731 { // idleFor(): milliseconds until the next timer or task, 0 when one waits already
         if es.task_head < es.page_tasks.len { return v_int(0), true; }
         var due = es.now_ticks + 10000;
