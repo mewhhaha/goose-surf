@@ -3,7 +3,7 @@
 // context computes every sample, one render quantum at a time.
 (() => {
   const AUDIO = $.symbol('web audio'), TOKEN = {};
-  const F32 = Float32Array, DV = DataView, U8 = Uint8Array, dateNow = G.Date.now;
+  const F32 = Float32Array, F64 = Float64Array, I16 = Int16Array, I32 = Int32Array, DV = DataView, U8 = Uint8Array, dateNow = G.Date.now;
   const Q = 128, MAXF = 3.4028234663852886e38;
   const slot = (o, kind) => {
     const s = o === null || typeof o !== 'object' || !hasOwn(o, AUDIO) ? undefined : o[AUDIO];
@@ -1258,6 +1258,20 @@
     if (!(channels >= 1 && channels <= 32) || align < channels * width || !format.rate) return null;
     const frames = Math.floor(data.length / align);
     if (!frames) return null;
+    // Whole samples are elements of a typed array when the frames keep to its
+    // grid. A copy starts on it if the data in the file doesn't.
+    const Samples = kind === 3 ? (bits === 32 ? F32 : F64) : bits === 8 ? U8 : bits === 16 ? I16 : bits === 32 ? I32 : null;
+    let samples = null;
+    if (Samples && align % width === 0) {
+      let from = buffer, at = data.at;
+      if (at % width) {
+        from = $.buffer(frames * align, ArrayBuffer.prototype);
+        $.bytesCopy(buffer, at, from, 0, frames * align);
+        at = 0;
+      }
+      samples = new Samples(from, at, frames * align / width);
+    }
+    const step = align / width, zero = bits === 8 ? 128 : 0, full = kind === 3 ? 1 : 2 ** (bits - 1);
     const read = kind === 3 ? (bits === 32 ? p => view.getFloat32(p, true) : p => view.getFloat64(p, true))
       : bits === 8 ? p => (view.getUint8(p) - 128) / 128
       : bits === 16 ? p => view.getInt16(p, true) / 32768
@@ -1269,8 +1283,8 @@
       const to = out.getChannelData(c), sample = i => read(data.at + i * align + c * width);
       for (let i = 0; i < length; i++) {
         const p = i * ratio, k = Math.min(frames - 1, Math.floor(p)), x = p - k;
-        const a = sample(k);
-        to[i] = x && k + 1 < frames ? a + (sample(k + 1) - a) * x : a;
+        const a = samples ? (samples[k * step + c] - zero) / full : sample(k);
+        to[i] = x && k + 1 < frames ? a + ((samples ? (samples[(k + 1) * step + c] - zero) / full : sample(k + 1)) - a) * x : a;
       }
     }
     return out;

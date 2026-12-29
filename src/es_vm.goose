@@ -4516,7 +4516,7 @@ recursive fn run_loop(es: Es&, floor: i64, can_pause: bool) -> i64 {
                             let pp = cached_proto_prop(es, pc, es.objs[o].proto, key);
                             if pp >= 0 && (es.props[pp].flags & PF_ACCESSOR) == 0 { pu = es.props[pp].v; hit = true; }
                         }
-                    } else if ((cls == OC_ARRAY && key != A_LENGTH) || cls == OC_MAP || cls == OC_SET) && es.objs[o].count == 0 && es.objs[o].seed_idx < 0 {
+                    } else if ((cls == OC_ARRAY && key != A_LENGTH) || cls == OC_MAP || cls == OC_SET || cls == OC_DATAVIEW) && es.objs[o].count == 0 && es.objs[o].seed_idx < 0 {
                         let pp = cached_proto_prop(es, pc, es.objs[o].proto, key);
                         if pp >= 0 && (es.props[pp].flags & PF_ACCESSOR) == 0 { pu = es.props[pp].v; hit = true; }
                     } else if cls == OC_NODE && world_off(es.frames[fi].world) == 0 {
@@ -5018,7 +5018,7 @@ recursive fn run_loop(es: Es&, floor: i64, can_pause: bool) -> i64 {
                             let pp = cached_proto_prop(es, pc, es.objs[o].proto, key);
                             if pp >= 0 && (es.props[pp].flags & PF_ACCESSOR) == 0 { pu = es.props[pp].v; hit = true; }
                         }
-                    } else if ((cls == OC_ARRAY && key != A_LENGTH) || cls == OC_MAP || cls == OC_SET) && es.objs[o].count == 0 && es.objs[o].seed_idx < 0 {
+                    } else if ((cls == OC_ARRAY && key != A_LENGTH) || cls == OC_MAP || cls == OC_SET || cls == OC_DATAVIEW) && es.objs[o].count == 0 && es.objs[o].seed_idx < 0 {
                         let pp = cached_proto_prop(es, pc, es.objs[o].proto, key);
                         if pp >= 0 && (es.props[pp].flags & PF_ACCESSOR) == 0 { pu = es.props[pp].v; hit = true; }
                     } else if cls == OC_NODE && world_off(es.frames[fi].world) == 0 {
