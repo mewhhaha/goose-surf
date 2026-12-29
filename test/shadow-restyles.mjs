@@ -48,6 +48,8 @@ try {
     ':host in another tree': [tree('', `<span id=in><template shadowrootmode=open><style>:host(.on) b{color:red}</style><b id=x>x</b></template></span>`), '$("in").className = "on"', 'x', black, red],
     ':host as the first child': ['<section>' + tree(':host(:first-child) b{color:red}', '<b id=x>x</b>') + '</section>', '$("h").before(document.createElement("div"))', 'x', red, black],
     ':host with the focus inside': [tree(':host(:focus-within) b{color:red}', '<input id=t><b id=x>x</b>'), '$("t").focus()', 'x', black, red],
+    'the focus gone with a component': [tree(':host(:focus-within) b{color:red}', '<p id=t><span><template shadowrootmode=open><input id=f></template></span></p><b id=x>x</b>'),
+      '$("f").focus(); getComputedStyle($("x")).color; $("t").remove()', 'x', black, black],
     ':host that has a class': [tree(':host:has(.on) b{color:red}', '<b id=x>x</b><i id=t></i>'), '$("t").className = "on"', 'x', black, red],
     ':host-context': ['<div id=t>' + tree(':host-context(.on) b{color:red}', '<b id=x>x</b>') + '</div>', '$("t").className = "on"', 'x', black, red],
     '::part of a class of the host': ['<style>.on::part(p){color:red}</style>' + tree('', '<b id=x part=p>x</b>'), '$("h").className = "on"', 'x', black, red],
