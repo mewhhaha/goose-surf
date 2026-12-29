@@ -38,6 +38,8 @@ fn native_run_picture(es: Es&, picture: Val, file: Val, coded: bool, time: i64, 
     es.isrc.clear(); es.idat.clear(); es.itmp.clear();
     es.paint_serial += 1;
     es.imgs[reel.now].serial = es.paint_serial;
+    // From now on it isn't kept in a drawing, see svg_image_in.
+    if es.imgs[id].now < 0 { drawings_drop(es); }
     es.imgs[id].now = reel.now;
     es.raster_ver = -1; es.frame_ready = false; es.scene_capture = -1;
     return v_int(due);
@@ -170,6 +172,7 @@ fn web_font_limits(es: Es&, limits: Val, axes: Val, feats: Val) {
     if feats.k == VK_STR && es.strs[feats.r].len > 0 { es.web_fonts[i].feats = intern(es, feats.r); }
 }
 fn fonts_changed(es: Es&) {
+    drawings_drop(es);
     es.raster_ver = -1; es.face_of.clear(); font_cache_gen += 1; es.layout_ver = -1; es.dl_ver = -1; es.layout_struct_dirty = true;
     if es.font_unit_used || es.has_math { es.style_ver = -1; for i in es.realms.len { es.realms[i].styled_ver = -1; } }
 }
@@ -2686,6 +2689,7 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         let m = arg(es, ab, argc, 1);
         let n = node_of(es, arg(es, ab, argc, 2));
         es.raster_ver = -1;
+        drawings_drop(es);
         if es.cssi[i].filter == IMG_USE { touch_shown(es); es.use_ver += 1; }
         // Markers and generated images can change intrinsic sizes
         // and even the kind of box used for a fallback marker.
