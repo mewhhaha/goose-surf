@@ -35,6 +35,12 @@ const cases = {
   'positioned in a kept box': [`${flex}<div id=t style="position:relative;height:90px"><div><b style="position:absolute;bottom:0;right:10%">a</b></div></div>`, 't.style.height="50px"', 't.style.position="static"', 't.style.transform="translate(3px)"'],
   'baselines': ['<div style="display:flex;align-items:baseline"><p id=t>a</p><div><p style="margin:9px">b</p></div><div style="font-size:30px">c</div></div>', 't.style.fontSize="50px"', 't.style.paddingTop="30px"'],
   'table around kept boxes': [`<table><tr><td id=t>a<td><table><tr><td>${text}<td>b</table><tr><td><div>${text}</div><td>c</table>`, 't.textContent="supercalifragilistic"', 't.colSpan=2', 't.style.height="90px"'],
+  'cells of kept rows': [`${flex}<style>td{padding:3%;height:40px}</style><table style="width:300px"><tr><td id=t>a<td rowspan=2 style="vertical-align:bottom">${text}<tr><td>b<tr><td colspan=2><p>${text}</p></table>`,
+    't.textContent="supercalifragilistic"', 't.textContent="b"', 't.style.verticalAlign="top"', 't.parentNode.parentNode.append(t.parentNode)', 't.rowSpan=3', 't.style.width="70%"', 't.remove()'],
+  'borders that cells share': [`${flex}<table id=t style="border-collapse:collapse"><tr><td id=u>a<td>b<tbody><tr style="border:3px solid"><td>${text}<td>c</table>`,
+    'u.style.border="9px solid red"', 'u.textContent="ab"', 't.style.borderCollapse="separate"', 't.style.borderCollapse="collapse"', 'u.style.borderStyle="hidden"', 't.rows[1].style.border="0"'],
+  'columns and rows that are not there': [`${flex}<table><col><col id=t><tr><td>a<td>${text}<td id=u>c<tr><td colspan=2>d e f<td>g</table>`,
+    't.style.visibility="collapse"', 'u.textContent="longer"', 't.style.visibility=""', 'u.parentNode.style.visibility="collapse"', 'u.textContent="c"'],
   'shares of the height of a cell': [`${flex}<table id=t style="height:200px"><tr><td><div style="height:50%;overflow:auto">${text.repeat(9)}</div><td id=u>b<tr><td>c<td><img style="height:100%;width:9px"></table>`,
     'u.textContent="longer"', 't.style.height="90px"', 'u.style.height="80%"', 't.style.height=""', 'u.innerHTML="a<br>b<br>c"'],
   'a cell measured after it is laid out': [`${flex}<div style="display:flex;flex-direction:column;width:200px"><div style="display:flex"><table style="height:300px"><tr><td><p style="margin:0 10%;width:300px">a</p><td id=t>b</table></div></div>`, 't.textContent="longer"', 't.style.padding="5%"'],
@@ -208,8 +214,16 @@ try {
   }`);
   assert.ok(few < all / 3, `a text takes ${few.toFixed(1)} ms, the whole page ${all.toFixed(1)}`);
   assert.ok(sheet < all * 0.6, `a sheet takes ${sheet.toFixed(1)} ms, the whole page ${all.toFixed(1)}`);
+  // Nor are the other cells of a table laid out again.
+  const table = await open(`${flex}<table style="border-collapse:collapse">${'<tr><td>1</td><td>some words</td><td id=t>of a cell</td><td>that is not changed</td></tr>'.repeat(1500)}</table>`);
+  const [cell, cells] = await table.evaluate(`{
+    const t = document.getElementById('t'), time = f => { const list = []; for (let i = 0; i < 9; i++) { const from = performance.now(); f(i); document.body.offsetHeight; list.push(performance.now() - from); } return list.sort((a, b) => a - b)[4]; };
+    document.body.offsetHeight;
+    [time(i => t.textContent = 'text ' + i), time(i => document.body.style.zoom = 1 + i % 2 / 10)];
+  }`);
+  assert.ok(cell < cells * 0.4, `a cell takes ${cell.toFixed(1)} ms, the whole table ${cells.toFixed(1)}`);
   await browser.close();
-  console.log(`ok: ${Object.keys(cases).length} cases and ${opt.pages} random pages; a text takes ${few.toFixed(1)} ms, a sheet ${sheet.toFixed(1)}, the whole page ${all.toFixed(1)}`);
+  console.log(`ok: ${Object.keys(cases).length} cases and ${opt.pages} random pages; a text takes ${few.toFixed(1)} ms, a sheet ${sheet.toFixed(1)}, the whole page ${all.toFixed(1)}; a cell ${cell.toFixed(1)}, the whole table ${cells.toFixed(1)}`);
 } finally {
   if (host.exitCode === null && host.signalCode === null) host.kill('SIGTERM');
   await exited;

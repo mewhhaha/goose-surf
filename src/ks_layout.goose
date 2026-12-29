@@ -4356,7 +4356,7 @@ recursive fn lay(es: Es&, b: i64, bw: f64, bh: f64, cbh: f64) {
     es.boxes[b].owed = false;
     if es.keeping { keep_open(es, b); }
     es.boxes[b].laid = es.lay_gen;
-    if stored { lay_put(es, b, LAY_NOT); }
+    if stored || es.storing && b < es.lay_in.len && es.lay_in[b] >= 0 { lay_put(es, b, LAY_NOT); }
     let floats = es.floats.len;
     es.lay_depth += 1;
     let misses = es.pct_miss;
@@ -4416,7 +4416,7 @@ recursive fn lay(es: Es&, b: i64, bw: f64, bh: f64, cbh: f64) {
 // owes its contents until the outermost box is done.
 fn lay_kept(es: Es&, b: i64) -> bool {
     let x = es.boxes[b];
-    // A table moves what is in its cells, and columns lay out more than once.
+    // Cells are measured only once in a layout, and columns lay out more than once.
     if x.first < 0 || x.ifc || x.anon || is_cell(es, b) || in_columns(es, b) || x.kind != BX_FLEX && x.kind != BX_GRID && x.kind != BX_BLOCK { return false; }
     if es.paginating || es.flow_reuse || es.col_deep > 0 || es.subs.len > 0 || es.pad_shim_box >= 0 { return false; }
     while es.lay_last.len <= b { es.lay_last.push(-1); es.lay_debt.push(-1); }
@@ -4486,10 +4486,14 @@ recursive fn lay_owing(es: Es&, b: i64) {
         bx_set_lw(es, b, -1.0); bx_set_lh(es, b, -3.0);
         es.lay_paying = b;
         es.lay_depth += 1;
+        // A cell's contents have been moved to where its row has them.
+        let cdy = bx_cdy(es, b);
+        let b0 = bx_b0(es, b);
         let zero = es.zero_cell;
         es.zero_cell = if m.zero { cell_around(es, b) } else { -1 };
         lay(es, b, m.bw, m.bh, m.cbh);
         es.zero_cell = zero;
+        if is_cell(es, b) { bx_set_cdy(es, b, cdy); bx_set_b0(es, b, b0); }
         es.lay_depth -= 1;
         es.lay_paying = paying;
         es.pct_miss = misses;

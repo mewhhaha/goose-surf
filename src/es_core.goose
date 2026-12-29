@@ -1834,6 +1834,7 @@ root struct Es {
     sty: i64 = -1,
     unstuck: i64 = 0,
     edges_put: EdgePut[>..] = [], // of boxes that are measured again, see edges_hold
+    cells_move: bool = false, // of the table that is laid out, for columns that aren't shown
     zero_cell: i64 = -1,      // a cell that's measured, whose scrollers of a share of its height ask for none
     shared_hint: i64 = 0,       // the cell to look from for parts of a table whose borders are drawn
     own_table: i64 = -1,      // a table that's asked for its widths by its own layout

@@ -277,7 +277,8 @@ fn keep_box(es: Es&, n: i64, pb: i64) -> bool {
     }
     box_append(es, pb, b);
     keep_reset(es, b);
-    es.keep_tops.push(b as i32);
+    // The table says where rows are, without laying them out.
+    if x.kind != BX_ROW && x.kind != BX_GROUP { es.keep_tops.push(b as i32); }
     return true;
 }
 // Element n has been given its boxes. Tells whether they can stay another time,
@@ -296,8 +297,8 @@ fn keep_tell(es: Es&, n: i64, taint: i64, items: i64) {
     let b: i64 = es.nodes[n].box;
     if b >= 0 && es.boxes[b].node == n && es.boxes[b].made == es.lay_gen {
         let kind = es.boxes[b].kind;
-        let plain = (kind == BX_BLOCK || kind == BX_FLEX || kind == BX_GRID || kind == BX_TABLE || kind == BX_REPL) && !es.boxes[b].anon;
-        es.boxes[b].keep = if plain && es.keep_taint == taint && es.keep_items == items && bx_part(es, b) < 0 && table_part(es, b) == 0 &&
+        let plain = (kind == BX_BLOCK || kind == BX_FLEX || kind == BX_GRID || kind == BX_TABLE || kind == BX_REPL || kind == BX_ROW || kind == BX_GROUP) && !es.boxes[b].anon;
+        es.boxes[b].keep = if plain && es.keep_taint == taint && es.keep_items == items && bx_part(es, b) < 0 && table_part(es, b) <= 3 &&
             !is_el(es, n, A_LEGEND) && !is_el(es, n, A_OPTION) && !is_part(es, n) { KEEP_MAY } else { KEEP_NEVER };
     }
 }
@@ -427,7 +428,7 @@ fn lay_stored(es: Es&, b: i64, bfc: bool) -> bool {
     if !es.storing || es.flow_reuse || es.col_deep > 0 || es.axis_box >= 0 || es.fill_box == b || es.pad_shim_box >= 0 { return false; }
     let x = es.boxes[b];
     if x.anon || x.kind != BX_BLOCK && x.kind != BX_FLEX && x.kind != BX_GRID && x.kind != BX_TABLE { return false; }
-    if !bfc && (es.floats.len != es.fl_mark || es.clamp.root >= 0) || is_cell(es, b) || is_caption(es, b) { return false; }
+    if !bfc && (es.floats.len != es.fl_mark || es.clamp.root >= 0) || es.cells_move && is_cell(es, b) || is_caption(es, b) { return false; }
     while es.lay_last.len <= b { es.lay_last.push(-1); es.lay_debt.push(-1); }
     return true;
 }

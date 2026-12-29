@@ -116,6 +116,7 @@ fn table_info(es: Es&, b: i64) -> i64 {
     }
     es.gi.resize(gm);
     t.cells_n = es.tcells.len - t.cells;
+    if es.keeping { for i in t.cells..t.cells + t.cells_n { keep_reset(es, es.tcells[i].box); } }
     // the columns there are elements for
     t.cols = es.tcols.len;
     var n: i64 = 0;
@@ -235,8 +236,8 @@ fn table_box_edges(es: Es&, b: i64) {
 }
 fn cell_edges(es: Es&, b: i64, t: const TInfo&, g: const GItem&, cw: f64) {
     box_edges(es, g.box, cw);
-    if !table_collapsed(es, b) { return; }
-    es.boxes[g.box].bare = true;
+    es.boxes[g.box].bare = table_collapsed(es, b);
+    if !es.boxes[g.box].bare { return; }
     var w: f64[4] = [0.0; 4];
     for c in g.c..g.c + g.cs { w[0] = max(w[0], es.tedge[t.eh + g.r * t.nc + c].w); w[2] = max(w[2], es.tedge[t.eh + (g.r + g.rs) * t.nc + c].w); }
     for r in g.r..g.r + g.rs { w[3] = max(w[3], es.tedge[t.ev + r * (t.nc + 1) + g.c].w); w[1] = max(w[1], es.tedge[t.ev + r * (t.nc + 1) + g.c + g.cs].w); }
@@ -829,6 +830,8 @@ recursive fn lay_table(es: Es&, b: i64, cw: f64, ch0: f64) -> f64 {
         if !col_collapsed(es, t, i) { x += es.tc[m + i].w + sp; }
     }
     let known = ch0 > 0.0;
+    let move = es.cells_move;
+    es.cells_move = move || vis_cols < t.nc;
     // row heights, on es.gt, and after them those the cells ask for; mink: 1 one that is given, 2 a row that is not there
     let rt = es.gt.len;
     for r in t.nr {
@@ -1119,6 +1122,7 @@ recursive fn lay_table(es: Es&, b: i64, cw: f64, ch0: f64) -> f64 {
         for r in t.nr + 1 { es.tlines.push(py + (if r < t.nr { es.gt[rt + r].pos } else { y })); }
         es.tinfo[id] = t;
     }
+    es.cells_move = move;
     es.gt.resize(rt);
     es.tc.resize(m);
     let end = py + total + bx_pb(es, b) + bx_bb(es, b);
