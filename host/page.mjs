@@ -41,6 +41,8 @@ async function inputFiles(paths, directory) {
 const NODE_STEP = 2 ** 32;
 const HANDLE_STEP = 2 ** 24;
 
+const hasObjectId = arg => arg.objectId;
+
 export class Page {
   sessions = new Map(); // sessionId -> Set of enabled domains
   parents = new Map(); // sessionId -> session that asked for it
@@ -141,7 +143,10 @@ export class Page {
   #touchActive = 0;
   #interceptDrags = new Set();
   #hoverFrame = null;
-  #mouseQueue = Promise.resolve();
+  #mouseQueue = null;
+  #pendingMouse = 0;
+  #mouseDone = () => { if (--this.#pendingMouse === 0) this.#mouseQueue = null; };
+  #mouseReleased = () => { this.#mouseDone(); this.main.refreshTitle(); };
   #grab = null; // the frame the mouse button went down in
   #dialog = null;
   #streams = new Map();
@@ -328,9 +333,13 @@ export class Page {
     return frame.call(method, p);
   }
   #runtimeCall(sessionId,frame,method,p) {
+    if (!this.#paused.size && !this.#formatters.size) return frame.call(method, p);
     const state = this.#formatters.get(sessionId), base = frame.base;
     const request = this.#callMaybePaused(frame, method, p);
     if (!state) return request;
+    return this.#preview(request, state, frame, base, method, p);
+  }
+  #preview(request, state, frame, base, method, p) {
     return request.then(async result => {
       await state.pending;
       if (p.generatePreview && !p.returnByValue && !result.exceptionDetails && frame.base === base) {
@@ -354,6 +363,12 @@ export class Page {
   singleNetSession() {
     return this._netState || null;
   }
+  #bindingMatches(id, params) {
+    const list = this.#bindings.get(id)?.get(params.name);
+    if (!list?.length) return false;
+    const base = this.#frameOf(params).base;
+    return list.some(b => (b.contextId ?? (base + b.world)) === params.executionContextId);
+  }
   // Sends an event to the sessions that enabled `domain` ('' for all).
   emit(domain, method, params) {
     if (method === 'Runtime.consoleAPICalled' || method === 'Log.entryAdded') {
@@ -364,12 +379,7 @@ export class Page {
     }
     for (const [id, domains] of this.sessions) {
       if (domain && !domains.has(domain)) continue;
-      if (method === 'Runtime.bindingCalled') {
-        const list = this.#bindings.get(id)?.get(params.name);
-        if (!list?.length) continue;
-        const base = this.#frameOf(params).base;
-        if (!list.some(b => (b.contextId ?? (base + b.world)) === params.executionContextId)) continue;
-      }
+      if (method === 'Runtime.bindingCalled' && !this.#bindingMatches(id, params)) continue;
       this.#sendEvent(id,method,params);
     }
   }
@@ -959,9 +969,10 @@ export class Page {
   }
   // The frame a call is about, told by the ids among its parameters.
   #frameOf(p, requireObjectContext = false) {
-    const object = p.objectId ?? p.promiseObjectId ?? p.arguments?.find(a => a.objectId)?.objectId;
+    const object = p.objectId ?? p.promiseObjectId ?? p.arguments?.find(hasObjectId)?.objectId;
     const context = p.contextId ?? p.executionContextId ?? (p.uniqueContextId !== undefined ? parseInt(p.uniqueContextId, 10) : object !== undefined ? Math.floor(Number(object) / HANDLE_STEP) : undefined);
     if (context !== undefined) {
+      if (context >= this.main.base && context < this.main.base + 1000) return this.main;
       for (const f of this.#frames.values()) if (context >= f.base && context < f.base + 1000) return f;
       // A handle from a replaced document has no live context in
       // which to describe its node. Do not route it to the main frame.
@@ -993,18 +1004,36 @@ export class Page {
     return this.#call(frame, 'Kitesurf.setControlValue', {nodeId,value});
   }
   // Runs a method in a frame's engine, translating node ids both ways.
-  async #call(frame, method, p) {
-    const at = frame.number * NODE_STEP;
-    if (at) for (const k of ['nodeId', 'backendNodeId']) if (p[k] >= NODE_STEP) p = { ...p, [k]: p[k] % NODE_STEP };
-    const result = await frame.call(method, p);
-    if (at && (method.startsWith('DOM.') || method === 'Kitesurf.getPaintDamageSince')) this.#shiftNodes(result, at);
+  #call(frame, method, p) {
+    if (!frame.number) return frame.call(method, p);
+    if (p.nodeId >= NODE_STEP || p.backendNodeId >= NODE_STEP) {
+      p = {...p};
+      if (p.nodeId >= NODE_STEP) p.nodeId %= NODE_STEP;
+      if (p.backendNodeId >= NODE_STEP) p.backendNodeId %= NODE_STEP;
+    }
+    const pending = frame.call(method, p);
+    // Geometry is entirely numeric. There are no node ids in its coordinates.
+    if (method === 'DOM.getBoxModel' || method === 'DOM.getContentQuads') return pending;
+    if (method.startsWith('DOM.') || method === 'Kitesurf.getPaintDamageSince')
+      return this.#translateNodes(pending, frame.number * NODE_STEP);
+    return pending;
+  }
+  async #translateNodes(pending, at) {
+    const result = await pending;
+    this.#shiftNodes(result, at);
     return result;
   }
   #shiftNodes(value, at) {
     if (!value || typeof value !== 'object') return;
-    for (const k of Object.keys(value)) {
+    const keys = Object.keys(value);
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
       if ((k === 'nodeId' || k === 'backendNodeId' || k === 'parentId') && value[k] > 0) value[k] += at;
-      else if (k === 'nodeIds') value[k] = value[k].map(n => n > 0 ? n + at : n);
+      else if (k === 'nodeIds') {
+        const src = value[k], out = new Array(src.length);
+        for (let j = 0; j < src.length; j++) out[j] = src[j] > 0 ? src[j] + at : src[j];
+        value[k] = out;
+      }
       else this.#shiftNodes(value[k], at);
     }
   }
@@ -1112,10 +1141,16 @@ export class Page {
   // Clients pipeline move, down and up. A frame crossing may need more
   // round trips than the next event, which must not overtake it.
   #mouse(p) {
-    const next = this.#mouseQueue.then(() => this.#routeMouse(p));
-    this.#mouseQueue = next.then(() => {}, () => {});
+    let next;
+    if (this.#mouseQueue) next = this.#queueMouse(p);
+    else next = this.#routeMouse(p);
+    this.#pendingMouse++;
+    let completed = this.#mouseDone;
+    if (p.type === 'mouseReleased') completed = this.#mouseReleased;
+    this.#mouseQueue = next.then(completed, this.#mouseDone);
     return next;
   }
+  #queueMouse(p) { return this.#mouseQueue.then(() => this.#routeMouse(p)); }
   async #routeDrag(p) {
     const old = this.#dragFrame;
     if (p.type === 'dragCancel') {
@@ -1145,7 +1180,19 @@ export class Page {
       await d.frame.hook('endDrag',{x:sx,y:sy,modifiers,effect});
     }
   }
-  async #routeMouse(p) {
+  #routeMouse(p) {
+    const frame = this.main;
+    // With no frame boundary to cross, hit testing and coordinate mapping
+    // are identities. Held moves still need the renderer's drag decision.
+    if (frame.children.size || this.#dragSource || (this.#hoverFrame && this.#hoverFrame !== frame) ||
+        (this.#grab && (this.#grab !== frame || p.type === 'mouseMoved')) ||
+        (p.type === 'mouseWheel' && this.#visual)) return this.#routeAcrossFrames(p);
+    if (p.type !== 'mouseWheel') this.#hoverFrame = frame;
+    if (p.type === 'mousePressed') { this.#grab = frame; this.focusFrame(frame); }
+    if (p.type === 'mouseReleased') this.#grab = null;
+    return frame.call('Input.dispatchMouseEvent', p);
+  }
+  async #routeAcrossFrames(p) {
     const source = this.#dragSource;
     if (source && (p.type === 'mouseReleased' || source.engine !== source.frame.engine)) {
       await this.#finishDrag(false,p);
@@ -1153,7 +1200,9 @@ export class Page {
     }
     const grabbed = this.#grab?.engine && p.type !== 'mousePressed' ? this.#grab : null;
     let target;
-    if (grabbed) {
+    if (grabbed?.main) {
+      target = {frame:grabbed, x:p.x, y:p.y};
+    } else if (grabbed) {
       const [x,y] = await grabbed.mapPoints([p.x,p.y], true);
       target = { frame:grabbed, x, y };
     } else target = await this.main.hit(p.x, p.y);
@@ -1624,9 +1673,71 @@ export class Page {
   }
 
   // ------------------------------------------------------- CDP methods
+  // Forward common commands without wrapping their engine promises. Keep
+  // debugger, zoom and domain setup in the general handler.
+  handle(method, p, sessionId, reply) {
+    switch (method) {
+      case 'Input.setInterceptDrags':
+        if (p.enabled) this.#interceptDrags.add(sessionId);
+        else this.#interceptDrags.delete(sessionId);
+        return {};
+      case 'Input.dispatchMouseEvent':
+        if (!this.#ignoreInput.size && !this.#visual) return this.#mouse(p);
+        break;
+      case 'Runtime.evaluate':
+      case 'Runtime.callFunctionOn':
+        if (p.uniqueContextId || this.#debuggers.size ||
+            (method === 'Runtime.evaluate' && (p.includeCommandLineAPI || this.#paused.size))) break;
+        return this.#runtimeCall(sessionId, this.#frameOf(p), method, p);
+      case 'Runtime.getProperties':
+        return this.#runtimeCall(sessionId, this.#frameOf(p), method, p);
+      case 'Runtime.releaseObject':
+        return this.#callMaybePaused(this.#frameOf(p), method, p);
+      case 'DOM.resolveNode': {
+        // Backend node ids are shared within an engine. Resolve the
+        // wrapper in the requested world, even for a sibling frame.
+        const frame = this.#frameOf(p);
+        const source = this.#frameOf({backendNodeId:p.backendNodeId, nodeId:p.nodeId});
+        const world = p.executionContextId;
+        if (!frame.engine || frame.engine.owner !== source.engine?.owner ||
+            (world !== undefined && (world < frame.base || world > frame.base + this.#worlds.length)))
+          throw new Error('Could not find node with given id');
+        const key = p.backendNodeId !== undefined ? 'backendNodeId' : 'nodeId';
+        return this.#call(frame, method, {...p, [key]:p[key] % NODE_STEP});
+      }
+      case 'DOM.describeNode':
+        return this.#describeNode(this.#frameOf(p, true), p);
+      case 'DOM.getFrameOwner': {
+        const frame = this.frame(p.frameId);
+        if (!frame) throw new Error('Frame with the given id was not found.');
+        if (frame.main) throw new Error('Frame with the given id does not belong to the target.');
+        return this.#call(frame.parent, method, { key: frame.key });
+      }
+      case 'DOM.getContentQuads': case 'DOM.getBoxModel': case 'DOM.scrollIntoViewIfNeeded': {
+        const frame = this.#frameOf(p);
+        const pending = this.#call(frame, method, p);
+        if (frame.main) return pending;
+        return this.#childGeometry(frame, method, pending);
+      }
+    }
+    return this.#handleOther(method, p, sessionId, reply);
+  }
+  async #describeNode(frame, p) {
+    const {node} = await this.#call(frame, 'DOM.describeNode', p);
+    if (node.frameKey !== undefined || node.children || node.shadowRoots || node.templateContent)
+      await this.#attachContentDocs(frame, node, p.depth ?? 0, !!p.pierce);
+    if (!node.frameId && (node.nodeType === 9 || node.nodeName === 'HTML')) node.frameId = frame.id;
+    return {node};
+  }
+  async #childGeometry(frame, method, pending) {
+    const result = await pending;
+    if (method !== 'DOM.scrollIntoViewIfNeeded') return this.#offset(frame, result);
+    for (let f = frame; f.parent; f = f.parent) await f.parent.hook('frameReveal', { key: f.key }).catch(() => {});
+    return result;
+  }
   // Answers a method sent to one of the page's sessions; `reply` sends the
   // result early, when events must come after it.
-  async handle(method, p, sessionId, reply) {
+  async #handleOther(method, p, sessionId, reply) {
     const domains = this.sessions.get(sessionId);
     const [domain, name] = method.split('.');
     // A client waiting for a top-level evaluation would never get to resume
@@ -2038,7 +2149,7 @@ export class Page {
         if (!p.enabled) this.#formatters.delete(sessionId);
         else if (!this.#formatters.has(sessionId)) this.#formatters.set(sessionId,{pending:Promise.resolve()});
         return {};
-      case 'Runtime.getProperties': case 'Runtime.awaitPromise':
+      case 'Runtime.awaitPromise':
         return this.#runtimeCall(sessionId,this.#frameOf(p),method,p);
       case 'Runtime.compileScript': {
         const scripts = this.#compiled.get(sessionId);
@@ -2099,8 +2210,6 @@ export class Page {
         }
         return this.#runtimeCall(sessionId,frame,method,p);
       }
-      case 'Runtime.releaseObject':
-        return this.#callMaybePaused(this.#frameOf(p), method, p);
       case 'Runtime.releaseObjectGroup': for (const f of this.main.tree()) if (f.base) this.#callMaybePaused(f, method, p).catch(() => {}); return {};
       case 'Page.bringToFront': return this.tabs.activate(this);
       case 'Emulation.setFocusEmulationEnabled': return this.#emulateFocus(sessionId, p.enabled);
@@ -2137,10 +2246,10 @@ export class Page {
       case 'Page.close': this.browser.closePage(this); return {};
       case 'Host.print': throw new Error('Internal print command');
       case 'Page.printToPDF': {
-        const { data } = await this.#printPDF(p);
-        if (p.transferMode !== 'ReturnAsStream') return { data };
+        const result = await this.#printPDF(p);
+        if (p.transferMode !== 'ReturnAsStream') return result;
         const handle = newId();
-        this.#streams.set(handle, data);
+        this.#streams.set(handle, result.data);
         return { data: '', stream: handle };
       }
       case 'IO.read': {
@@ -2388,39 +2497,6 @@ export class Page {
         }
         return {nodeIds};
       }
-      case 'DOM.resolveNode': {
-        // Backend node ids are shared within an engine. Resolve the
-        // wrapper in the requested world, even for a sibling frame.
-        const frame = this.#frameOf(p);
-        const source = this.#frameOf({backendNodeId:p.backendNodeId, nodeId:p.nodeId});
-        const world = p.executionContextId;
-        if (!frame.engine || frame.engine.owner !== source.engine?.owner ||
-            (world !== undefined && (world < frame.base || world > frame.base + this.#worlds.length)))
-          throw new Error('Could not find node with given id');
-        const key = p.backendNodeId !== undefined ? 'backendNodeId' : 'nodeId';
-        return this.#call(frame, method, {...p, [key]:p[key] % NODE_STEP});
-      }
-      case 'DOM.describeNode': {
-        const frame = this.#frameOf(p, true), r = await this.#call(frame, method, p);
-        const node = await this.#attachContentDocs(frame, r.node, p.depth ?? 0, !!p.pierce);
-        if (!node.frameId && (node.nodeType === 9 || node.nodeName === 'HTML')) node.frameId = frame.id;
-        return { node };
-      }
-      case 'DOM.getFrameOwner': {
-        const frame = [...this.#frames.values()].find(f => f.id === p.frameId);
-        if (!frame) throw new Error('Frame with the given id was not found.');
-        if (frame.main) throw new Error('Frame with the given id does not belong to the target.');
-        return this.#call(frame.parent, method, { key: frame.key });
-      }
-      case 'DOM.getContentQuads': case 'DOM.getBoxModel': {
-        const frame = this.#frameOf(p);
-        return this.#offset(frame, await this.#call(frame, method, p));
-      }
-      case 'DOM.scrollIntoViewIfNeeded': {
-        const frame = this.#frameOf(p), result = await this.#call(frame, method, p);
-        for (let f = frame; f.parent; f = f.parent) await f.parent.hook('frameReveal', { key: f.key }).catch(() => {});
-        return result;
-      }
       case 'Input.setIgnoreInputEvents':
         if (typeof p.ignore !== 'boolean') throw Error('ignore required');
         if (p.ignore) this.#ignoreInput.add(sessionId);
@@ -2436,10 +2512,6 @@ export class Page {
       case 'Emulation.setPageScaleFactor':
         if (!Number.isFinite(p.pageScaleFactor) || p.pageScaleFactor <= 0) throw Error('Invalid page scale');
         return this.#setZoom({absolute:p.pageScaleFactor});
-      case 'Input.setInterceptDrags':
-        if (p.enabled) this.#interceptDrags.add(sessionId);
-        else this.#interceptDrags.delete(sessionId);
-        return {};
       case 'Input.dispatchDragEvent': {
         const { type, x, y, data } = p;
         if (!['dragEnter','dragOver','drop','dragCancel'].includes(type) ||
@@ -2477,7 +2549,7 @@ export class Page {
           if (this.#dragSource) { await this.#finishDrag(true); return {}; }
         }
         break;
-      case 'Input.dispatchMouseEvent': { const r = await this.#mouse(p); if (p.type === 'mouseReleased') this.main.refreshTitle(); return r; }
+      case 'Input.dispatchMouseEvent': return this.#mouse(p);
       case 'Page.captureScreenshot': return this.#capture({...p,sceneTicket:undefined,sceneBase:undefined},sessionId);
       case 'Page.startScreencast': {
         this.#stopCast();

@@ -72,8 +72,9 @@ export class Frame {
   }
   get main() { return !this.parent; }
   get closed() { return this.#closed; }
+  get navSeq() { return this.#navigation; }
   // The document whose origin this one has.
-  get site() { return /^about:/.test(this.url) ? this.parent?.site ?? this.page.popup?.site ?? this.url : this.url; }
+  get site() { return this.url.startsWith('about:') ? this.parent?.site ?? this.page.popup?.site ?? this.url : this.url; }
   allows(what) { return !this.sandbox || this.sandbox.includes('allow-' + what); }
   // Is its document of an origin of its own?
   get opaque() { return !this.allows('same-origin'); }
@@ -81,7 +82,7 @@ export class Frame {
   #originVal = 'null';
   get origin() {
     if (this.opaque) return 'null';
-    if (/^about:/.test(this.url)) {
+    if (this.url.startsWith('about:')) {
       if (this.parent && this.parent.origin === 'null') return 'null';
       if (this.main && this.page.popup?.origin === 'null') return 'null';
     }
@@ -445,6 +446,9 @@ export class Frame {
   #post(type, data) {
     const { page } = this;
     switch (type) {
+      case 'fetch': this.#fetch(data); break;
+      case 'cancel': this.#streams.get(data.id)?.abort(); break;
+      case 'ask': this.#ask(data); break;
       case 'axNodes': page.accessibilityChanged(this,data); break;
       case 'ariaNotify': page.ariaNotified(this,data); break;
       case 'styleUpdate': page.styleUpdate(this,data); break;
@@ -465,30 +469,38 @@ export class Frame {
       case 'pageCancelTool': page.pageCancelTool(this, data); break;
       case 'deferFetch': this.#deferred.set(data.id, data); break;
       case 'finishDeferred': this.#finishDeferred(data.id, data.activate); break;
-      case 'fetch': this.#fetch(data); break;
-      case 'ask': this.#ask(data); break;
-      case 'cancel': this.#streams.get(data.id)?.abort(); break;
       case 'cancelDocument':
         if (data.loaderId === this.loaderId) page.network.cancelDocument(this, data.loaderId);
         break;
       case 'stop': this.stop(data.loading, data.local); break;
       case 'navigate': this.#scripted(data.url, data); break;
+      case 'policies': this.policies = data.list; this.framePolicy = data.frames; this.formPolicy = data.forms; this.objectPolicy = data.objects; break;
+      case 'watchSwap': this.watchSwap = true; break;
+      case 'swapped': this.#swapped?.(data.text); break;
+      case 'windowName': this.windowName = data.name; break;
+      case 'referrerPolicy': this.referrerPolicy = data.policy; break;
+      case 'replaceInitial': this.rewritten = true; if (this.history[this.at]) this.history[this.at].initial = false; break;
+      case 'focus': page.focusFrame(this); break;
+      case 'tabOn': page.tabOn(this, data); break;
+      case 'blobURL': page.context.blobURL(this.engine,this.origin,data,this.originKey); break;
+      case 'port': page.context.ports.post(data, this.engine); break;
+      case 'broadcast': page.browser.broadcast(this, this.engine, data); break;
+      default: this.#postOther(type, data); break;
+    }
+  }
+  #postOther(type, data) {
+    const { page } = this;
+    switch (type) {
       case 'reload':
         page.emit('Page', 'Page.frameRequestedNavigation', { frameId: this.id, reason: 'reload', url: this.url, disposition: 'currentTab' });
         this.#soon(() => this.reload(false, true));
         break;
-      case 'policies': this.policies = data.list; this.framePolicy = data.frames; this.formPolicy = data.forms; this.objectPolicy = data.objects; break;
-      case 'watchSwap': this.watchSwap = true; break;
-      case 'swapped': this.#swapped?.(data.text); break;
       case 'documentDomain': {
         if (this.origin === 'null' || this.sandbox || this.page.originClusters?.get(this.origin)) break;
         const host = new URL(this.origin).hostname;
         if (host === data.domain || host.endsWith('.' + data.domain)) this.domain = data.domain;
         break;
       }
-      case 'windowName': this.windowName = data.name; break;
-      case 'referrerPolicy': this.referrerPolicy = data.policy; break;
-      case 'replaceInitial': this.rewritten = true; if (this.history[this.at]) this.history[this.at].initial = false; break;
       case 'history': {
         const {tabHistory} = page;
         if (!data.request) {
@@ -567,12 +579,7 @@ export class Frame {
         this.parent?.setChildSight(this.key, this.#sightOn || this.#sightChildren.size > 0);
         break;
       }
-      case 'focus': page.focusFrame(this); break;
-      case 'tabOn': page.tabOn(this, data); break;
       case 'scrollOn': this.parent?.hook('frameScroll', { key: this.key, ...data }).catch(() => {}); break;
-      case 'blobURL': page.context.blobURL(this.engine,this.origin,data,this.originKey); break;
-      case 'port': page.context.ports.post(data, this.engine); break;
-      case 'broadcast': page.browser.broadcast(this, this.engine, data); break;
       case 'socket': case 'socketSend': case 'socketClose': {
         const { engine, base } = this;
         this.#sockets.post(this, type, data, (id, r) => {
@@ -642,6 +649,10 @@ export class Frame {
     const fast = tryFastCacheFetch(this.page.network, this.page, this, data);
     if (fast !== null) {
       this.engine?.fetched(data.id, fast);
+      return;
+    }
+    if (!(data.kind === 'image' && data.url === this.url && this.#imageResponse) &&
+        this.page.network.tryFastFetch(this, data, this.#streams, this.engine, this.base, this.#navigation)) {
       return;
     }
     return this.#fetchSlow(data);
@@ -893,16 +904,21 @@ export class Frame {
   // of transforms used for hit testing, in opposite directions.
   async mapPoints(points, inverse = false) {
     if (this.main) return points;
-    const input = inverse ? await this.parent.mapPoints(points, true) : points;
+    let input = points;
+    if (inverse && !this.parent.main) input = await this.parent.mapPoints(points, true);
     const mapped = await this.parent.hook('framePoints', {key:this.key, points:input, inverse});
     if (!mapped) throw Error('Frame has no layout box');
-    return inverse ? mapped : this.parent.mapPoints(mapped);
+    if (inverse || this.parent.main) return mapped;
+    return this.parent.mapPoints(mapped);
   }
   async hit(x, y) {
     if (this.children.size) {
       const at = await this.hook('frameAt', { x, y });
       const child = at && this.children.get(at.key);
-      if (child?.engine) return child.hit(at.x, at.y);
+      if (child?.engine) {
+        if (!child.children.size) return {frame:child, x:at.x, y:at.y};
+        return child.hit(at.x, at.y);
+      }
     }
     return { frame:this, x, y };
   }
