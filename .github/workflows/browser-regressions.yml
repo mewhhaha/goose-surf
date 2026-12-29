@@ -146,6 +146,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/structured-clones.mjs
           KS_HOST=out/ks-serve timeout 60s node test/structured-clones.mjs
+      - &worker_bytes
+        name: Check messages to workers and the cost of their buffers on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/worker-bytes.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/worker-bytes.mjs
       - &class_static_order
         name: Check the order of static class members on both hosts
         env:
@@ -2961,6 +2968,7 @@ jobs:
       - *gc
       - *queue_operations
       - *structured_clones
+      - *worker_bytes
       - *class_static_order
       - *many_properties
       - *node_regressions

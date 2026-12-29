@@ -14,7 +14,7 @@ const LINE_MAX = 536870888;
 const WEIGHT_MAX = 4e9;
 const EXPR_HANDLES = new Map();
 // What a page posts with bytes behind it, and the property that gets them.
-const RAW_POSTS = new Map([['fetch', 'body'], ['socketSend', 'bytes']]);
+const RAW_POSTS = new Map([['workerMessage', 'bytes'], ['workerSays', 'bytes'], ['port', 'bytes'], ['broadcast', 'bytes'], ['fetch', 'body'], ['socketSend', 'bytes']]);
 const RAW_MAX = 2 ** 27; // the line and its bytes, as in src/ks_host_io.goose
 
 const tooHeavy = line => {
@@ -272,6 +272,18 @@ export class Engine {
     if (this._owed === 1) this._guard();
     return true;
   }
+  // A message for a script: {[name]: m}, whose bytes nobody reads on the way.
+  message(name, { bytes, ...m }) {
+    if (bytes instanceof Buffer) this.pass(`{${JSON.stringify(name)}:${JSON.stringify(m)},"raw":"bytes","buffer":true}`, bytes);
+    else this.fetched(-1, { [name]: m });
+  }
+  // Like fetched(-1, ...) with an answer that is JSON already, and bytes for
+  // the property that it names. There can be thousands of these.
+  pass(json, bytes, place = '') {
+    if (this._exited) return;
+    if (this._lazy) this._materialize(true);
+    this._send({ t: 'fetched', line: `{"t":"fetched",${place}"id":-1,"r":${json}}`, bytes });
+  }
   answerDialog(accept, text) {
     this._dialogOpen = false;
     this._write(accept ? { t: 'dialog', accept: true, text: text ?? '' } : { t: 'dialog', accept: false });
@@ -288,7 +300,7 @@ export class Engine {
   }
 
   _send(message) {
-    if (this._after || message.t === 'commit' && this._used) { (this._after ??= []).push(message); this._turn(); return; }
+    if (this._after || message.t === 'commit' && this._used) { message.bytes?.keep?.(); (this._after ??= []).push(message); this._turn(); return; }
     this._used = true;
     // When responses are queued behind an earlier turn, let the page
     // service a bounded group before sampling timers and rendering.
@@ -303,6 +315,7 @@ export class Engine {
   }
   _write(message) {
     if (this._exited) return;
+    if (message.line) { this._process.writeFetchedRaw(message.line, message.bytes); return; }
     if ((message.t === 'commit' || message.t === 'enter') && message._rawHtml) {
       const { html: _h, _rawHtml, ...crest } = message;
       if (this._process.writeCommitHtmlRaw &&
@@ -471,6 +484,8 @@ export class Engine {
     try { m = JSON.parse(head); } catch {}
     const name = RAW_POSTS.get(m?.post);
     if (!name || !m.data || typeof m.data !== 'object') { this._crashed(); return; }
+    // An upload can take longer than this event.
+    if (m.post === 'fetch' || m.post === 'socketSend') bytes.keep?.();
     m.data[name] = bytes;
     this._line(m);
   }
@@ -580,6 +595,8 @@ class Seat {
   fetchedFast200(id, handle, flags, statusText, asked, hdrMs, endMs, encoded, decoded, proto, mime, encoding, server, urlJson, headersList, body) {
     return this._engine._fetchedFast200Place(id, this._place, handle, flags, statusText, asked, hdrMs, endMs, encoded, decoded, proto, mime, encoding, server, urlJson, headersList, body);
   }
+  message = Engine.prototype.message;
+  pass(json, bytes) { this._engine.pass(json, bytes, `"place":${this._place},`); }
   answerDialog(accept, text) { this._engine.answerDialog(accept, text); }
   seat(place) { return this._engine.seat(place); }
   kill() { this._send({ t: 'leave', place: this._place }); }

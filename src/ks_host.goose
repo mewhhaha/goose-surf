@@ -915,18 +915,13 @@ fn incoming_latin1(es: Es&) -> Val {
     copy_payload_u16(es.units[start..start + n]);
     return v_str(js_tail(es, start));
 }
-// A line and the bytes behind it.
-fn incoming_raw(es: Es&) -> Val, Val {
+// The line of an event 21. The bytes behind it stay in raw_payload.
+fn incoming_line(es: Es&) -> Val {
     let nl = position(cur_payload[..], '\n');
-    var start = es.units.len;
+    let start = es.units.len;
     utf8_to_units(es.units, cur_payload[..nl]);
-    let line = v_str(js_tail(es, start));
-    let raw = cur_payload[nl + 1..];
-    start = es.units.len;
-    es.units.resize(start + raw.len, 0);
-    let to = es.units[start..start + raw.len];
-    for b, i in raw { to[i] = b as u16; }
-    return line, v_str(js_tail(es, start));
+    raw_payload.append(cur_payload[nl + 1..]);
+    return v_str(js_tail(es, start));
 }
 fn host_append_json_str(es: const Es&, sid: i64, out: u8[>..]&, quote: bool) -> bool {
     let s = es.strs[sid];
@@ -1650,15 +1645,12 @@ fn main() {
             // The heap check above predates this event. Finish large messages
             // separately so their temporary text is released before the next one.
             collect = payload_size() >= LARGE_MIN || (ev_taken >= EVENTS_COLLECT && litter);
-            var msg = v_undef();
-            var raw = v_undef();
-            if kind == 21 { msg, raw = incoming_raw(es); }
-            else {
-                msg = if kind == 11 || kind == 17 || kind == 19 { incoming_latin1(es) }
+            let msg = if kind == 21 { incoming_line(es) }
+                      else if kind == 11 || kind == 17 || kind == 19 { incoming_latin1(es) }
                       else if kind == 2 || kind == 4 || kind == 6 { incoming_json(es, kind) }
                       else { incoming(es) };
-            }
-            let result, success = call4(es, dispatch, v_undef(), v_int(kind), v_int(event_id()), msg, raw);
+            let result, success = call4(es, dispatch, v_undef(), v_int(kind), v_int(event_id()), msg, v_int(raw_payload.len));
+            if kind == 21 { ks_linux::discard(raw_payload[..]); raw_payload.clear(); }
             if !success { let e = es.exc; host_report(es, e); }
             run_microtasks(es);
             burst += 1;
