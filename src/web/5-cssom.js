@@ -1342,7 +1342,7 @@ class StyleSheet {
   get ownerNode() { const n = shBrand(this).owner; return n && n[SHEETED] === this && $.connected(n) ? n : null; }
   get parentStyleSheet() { const rule = shBrand(this).rule; return rule ? sheetOfRule(rule) : null; }
   get title() { const n = shBrand(this).owner; return (n && $.kind($.root(n)) !== 11 && $.attr(n, 'title')) || null; }
-  get media() { const d = shBrand(this); return d.media || (d.media = mediaList((d.owner && $.attr(d.owner, 'media')) || d.mediaText || '', () => { if (d.owner) d.owner.setAttribute('media', d.media.mediaText); else syncAdopted(); })); }
+  get media() { const d = shBrand(this); return d.media || (d.media = mediaList((d.owner && $.attr(d.owner, 'media')) || d.mediaText || '', () => { if (d.owner) d.owner.setAttribute('media', d.media.mediaText); else syncAdopted(null, this); })); }
   set media(v) { Reflect.set(this.media, 'mediaText', v); }
   get disabled() { return shBrand(this).disabled; }
   set disabled(v) { const d = shBrand(this); v = !!v; if (v === d.disabled) return; if (v) sheetRules(this); d.disabled = v; writeSheet(this, v ? '' : d.src); }
@@ -1362,7 +1362,7 @@ const writeSheet = (s, text) => {
   const d = s[SH], n = d.owner;
   if (d.rule) return;
   let loweredText = null;
-  if (n) { const turn = hide(n, IMPORTED, ++importSeq); loweredText = giveText(n, text); if (/@import/i.test(text)) { K.pending++; withImports(text, K.baseURL(), [], (t, chunks) => { if (n[IMPORTED] === turn) giveText(n, t, text, K.baseURL(), chunks); K.settle(); }, hide(n, IMPORTS, new Map())); } } else { d.text = text; syncAdopted(); }
+  if (n) { const turn = hide(n, IMPORTED, ++importSeq); loweredText = giveText(n, text); if (/@import/i.test(text)) { K.pending++; withImports(text, K.baseURL(), [], (t, chunks) => { if (n[IMPORTED] === turn) giveText(n, t, text, K.baseURL(), chunks); K.settle(); }, hide(n, IMPORTS, new Map())); } } else { d.text = text; syncAdopted(null, s); }
   readFonts(n || s, text, d.base || K.baseURL(), loweredText);
   $.touch();
 };
@@ -1410,7 +1410,7 @@ class CSSStyleSheet extends StyleSheet {
   removeRule(i = 0) { this.deleteRule(i); }
   replaceSync(t) { need(1, arguments, "'replaceSync' on 'CSSStyleSheet'"); const d = shBrand(this); if (!d.made) fail('NotAllowedError', "Failed to execute 'replaceSync' on 'CSSStyleSheet': Can't call replaceSync on non-constructed CSSStyleSheets."); mutable(this, 'replaceSync'); this._replace(str(t)); }
   replace(t) { try { need(1, arguments, "'replace' on 'CSSStyleSheet'"); t = str(t); const d = shBrand(this); if (!d.made) fail('NotAllowedError', "Failed to execute 'replace' on 'CSSStyleSheet': Can't call replace on non-constructed CSSStyleSheets."); mutable(this, 'replace'); d.replacing = true; const done = pledge(true); Promise.resolve().then(() => { d.replacing = false; this._replace(t); done.resolve(this); }).catch(done.reject); return done.promise; } catch (e) { return Promise.reject(e); } }
-  _replace(t) { const d = this[SH]; d.rules?.forEach(letGo); d.rules = null; d.text = t; d.revision = (d.revision || 0) + 1; const l = sheetRules(this); const k = l.filter(r => !(r instanceof CSSImportRule)); if (k.length !== l.length) { d.rules = k; sheetChanged(this); return; } syncAdopted(); readFonts(this, t, d.base); $.touch(); }
+  _replace(t) { const d = this[SH]; d.rules?.forEach(letGo); d.rules = null; d.text = t; d.revision = (d.revision || 0) + 1; const l = sheetRules(this); const k = l.filter(r => !(r instanceof CSSImportRule)); if (k.length !== l.length) { d.rules = k; sheetChanged(this); return; } syncAdopted(null, this); readFonts(this, t, d.base); $.touch(); }
 }
 hide(CSSStyleSheet.prototype, '_replace', CSSStyleSheet.prototype._replace);
 tag(CSSStyleSheet, 'CSSStyleSheet');
@@ -1506,12 +1506,38 @@ K.lookForSwap = known => {
   K.watchSwap = true;
   $.post('watchSwap', '{}');
 };
-const syncAdopted = () => {
-  const roots = new Set(K.adopters);
-  if (inspectorSheets.length) roots.add(document);
+// Hand the engine the text of the sheets that one root adopted, or that of
+// every root which adopted the given sheet.
+let adoptedBase = null;
+const syncAdopted = (root, sheet) => {
+  // URLs were made absolute only where the base of the sheet was not that of
+  // the document. When the latter has changed, no earlier text can be kept.
+  const base = K.baseURL(), all = base !== adoptedBase;
+  adoptedBase = base;
+  const texts = new Map();
+  const textOf = s => {
+    let t = texts.get(s);
+    if (t === undefined) {
+      const m = s.media.mediaText;
+      t = lowered(absoluteURLs(s[SH].text, s[SH].base));
+      if (m) t = `@media ${m} {\n${t}\n}`;
+      texts.set(s, t);
+    }
+    return t;
+  };
+  const roots = new Set(all || !root ? K.adopters : []);
+  if (root) roots.add(root);
+  if (inspectorSheets.length && (all || !root)) roots.add(document);
   for (const r of roots) {
-    const list = [...(r[ADOPTED] || []), ...(r === document ? inspectorSheets : [])];
-    $.adopted(list.filter(s => s && !s.disabled).map(s => { const m = s.media.mediaText; const t = lowered(absoluteURLs(s[SH].text, s[SH].base)); return m ? `@media ${m} {\n${t}\n}` : t; }).join('\n'), r);
+    // The page can shadow methods and the iterator on its observable array.
+    const own = r[ADOPTED_LIST] || [];
+    const extra = r === document && inspectorSheets;
+    if (!all && !root && !Array.prototype.includes.call(own, sheet) && !(extra && extra.includes(sheet))) continue;
+    const list = [];
+    for (let i = 0; i < own.length; i++) list.push(own[i]);
+    if (extra) list.push(...extra);
+    if (own.length) K.adopters.add(r); else K.adopters.delete(r);
+    $.adopted(list.filter(s => !s.disabled).map(textOf).join('\n'), r);
   }
 };
 // Inspect the authored text. A CSSOM edit can change the rule tree
@@ -1902,7 +1928,7 @@ const applySheetEditText = (sheet, entry, newText) => {
     writeSheet(sheet, newText);
   } else {
     d.text = newText;
-    syncAdopted();
+    syncAdopted(null, sheet);
     readFonts(sheet, newText, d.base || K.baseURL());
   }
   $.touch();
@@ -1986,7 +2012,7 @@ const inspectSheets = {
     if (action === 'createStyleSheet') {
       const s = new CSSStyleSheet();
       inspectorSheets.push(s);
-      syncAdopted();
+      syncAdopted(document);
       this.refresh();
       const entry = observed?.get(s);
       return { id: entry?.id || 0 };
