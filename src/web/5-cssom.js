@@ -1528,8 +1528,13 @@ const syncAdopted = (root, sheet) => {
   if (root) roots.add(root);
   if (inspectorSheets.length && (all || !root)) roots.add(document);
   for (const r of roots) {
-    const own = r[ADOPTED_LIST] || [], list = r === document ? [...own, ...inspectorSheets] : own;
-    if (!all && !root && !list.includes(sheet)) continue;
+    // The page can shadow methods and the iterator on its observable array.
+    const own = r[ADOPTED_LIST] || [];
+    const extra = r === document && inspectorSheets;
+    if (!all && !root && !Array.prototype.includes.call(own, sheet) && !(extra && extra.includes(sheet))) continue;
+    const list = [];
+    for (let i = 0; i < own.length; i++) list.push(own[i]);
+    if (extra) list.push(...extra);
     if (own.length) K.adopters.add(r); else K.adopters.delete(r);
     $.adopted(list.filter(s => !s.disabled).map(textOf).join('\n'), r);
   }

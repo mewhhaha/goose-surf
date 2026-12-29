@@ -82,6 +82,18 @@ try {
     'NotAllowedError', 'foreign 9 2 0', 'document 9 2 10',
   ]);
 
+  // Page properties on the observable array must not affect engine bookkeeping.
+  const changed = await page.evaluate(() => {
+    const root = document.body.appendChild(document.createElement('div')).attachShadow({mode: 'open'});
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync(':host { margin-left: 5px }');
+    root.adoptedStyleSheets = [sheet];
+    root.adoptedStyleSheets.includes = () => false;
+    sheet.replaceSync(':host { margin-left: 11px }');
+    return getComputedStyle(root.host).marginLeft;
+  });
+  assert.equal(changed, '11px');
+
   // The URLs in a sheet keep the base it was made with. When the document moves,
   // the next change has to correct the roots that adopted a sheet before.
   const moved = await page.evaluate(() => {
