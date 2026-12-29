@@ -139,6 +139,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/queue-operations.mjs
           KS_HOST=out/ks-serve timeout 60s node test/queue-operations.mjs
+      - &class_static_order
+        name: Check the order of static class members on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 30s node test/class-static-order.mjs
+          KS_HOST=out/ks-serve timeout 30s node test/class-static-order.mjs
       - &many_properties
         name: Check objects with few and many properties on both hosts
         env:
@@ -2456,6 +2463,7 @@ jobs:
       - *select_tests
       - *gc
       - *queue_operations
+      - *class_static_order
       - *many_properties
       - *node_regressions
       - *transform_toggles
