@@ -408,6 +408,13 @@ jobs:
         run: |
           KS_HOST= timeout 30s node test/lazy-patterns.mjs
           KS_HOST=out/ks-serve timeout 30s node test/lazy-patterns.mjs
+      - &bytes_as_text
+        name: Check the base64 and hex methods of byte arrays on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/bytes-as-text.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/bytes-as-text.mjs
       - &long_repeats
         name: Check repeated groups on long texts on both hosts
         env:
@@ -2264,6 +2271,12 @@ jobs:
           timeout 100s node test/video-playback.mjs --vp8 --webm
           timeout 100s node test/video-codecs.mjs --vp8
           timeout 30s node test/audio-codecs.mjs --no-audio
+      - &private_file_bytes
+        name: Check JSON quoting and the bytes of private files on both hosts
+        if: ${{ !cancelled() && steps.shell_setup.outcome == 'success' }}
+        run: |
+          timeout 60s node test/private-file-bytes.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/private-file-bytes.mjs
       - &page_replies
         name: Check pictures and strings from a page that is not to be trusted
         if: ${{ !cancelled() && steps.shell_setup.outcome == 'success' }}
@@ -2642,6 +2655,7 @@ jobs:
       - *module_exports
       - *paint_only_changes
       - *media
+      - *private_file_bytes
       - *page_replies
       - *huge_replies
       - *unheard_messages
@@ -2708,6 +2722,7 @@ jobs:
       - *legacy_encodings
       - *lato
       - *lazy_patterns
+      - *bytes_as_text
       - *long_repeats
       - *repeated_formats
       - *bigints
