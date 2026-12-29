@@ -186,6 +186,13 @@ jobs:
             grep -Eq '^ok +sceneStream ' "out/scene-$mode.log"
             timeout 120s node test/scene-strips.mjs
           done
+      - &long_captures
+        name: Check long pictures painted in strips, and their memory, on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/long-captures.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/long-captures.mjs
       - &svg_layers
         name: Check the layers of effects in drawings on both hosts
         env:
@@ -2354,6 +2361,7 @@ jobs:
       - *native_regressions
       - *adopted_sheets
       - *scene_stream
+      - *long_captures
       - *svg_layers
       - *attribute_places
       - *animation_frames
