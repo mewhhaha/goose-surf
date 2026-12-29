@@ -2723,7 +2723,6 @@ jobs:
       - *runner_deps
       - *select_tests
       - *shell_setup
-      - *smooth_steps
       - *reference_cases
       - *oracle_key
       - *oracle_cache
@@ -2984,6 +2983,7 @@ jobs:
       - *word_steps
       - *selection_steps
       - *shell_setup
+      - *smooth_steps
       - *crypto_many_bytes
       - *curve_keys
       - *style_writes
