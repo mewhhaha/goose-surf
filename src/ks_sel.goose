@@ -2898,10 +2898,10 @@ fn sel_list_possible(es: const Es&, l: i64) -> bool {
     return false;
 }
 // The id that a compound asks for, or -1.
-fn sel_id(es: const Es&, at: i64) -> i64 {
+fn sel_id(es: Es&, at: i64) -> i64 {
     for j in es.sel[at + 2] {
         let s = es.sel[at + 1] + j * 5;
-        if es.sel[s] == SK_ID { return es.sel[s + 1]; }
+        if es.sel[s] == SK_ID { return rule_name(es, es.sel[s + 1]); }
     }
     return -1;
 }
@@ -2910,8 +2910,9 @@ recursive fn sel_query(es: Es&, root: i64, l: i64, all: bool) {
     if !sel_list_possible(es, l) { return; }
     var top = root;
     // An id says where to look: `#a` is at most one element, and
-    // `#a .b` is under one.
-    if es.sel[l] == 1 && !es.doc_quirks {
+    // `#a .b` is under one. Where letter case doesn't count that takes ids
+    // that are all in lower case.
+    if es.sel[l] == 1 && (!es.doc_quirks || !es.ids_upper) {
         let c = es.sel[l + 1];
         let id = sel_id(es, c + 3);
         if id >= 0 {
