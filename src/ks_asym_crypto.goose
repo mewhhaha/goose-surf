@@ -7,15 +7,17 @@ import ks_sha;
 // Little-endian radix 2^32. Two spare words for RSA key construction.
 // The active width is fixed by the modulus throughout a field operation.
 struct Nat { w: u32[514] = [0; 514] }
-struct Field { m: Nat, n: i64, inv: u32, one: Nat, rr: Nat }
+// The same for curves, whose numbers have 521 bits at most.
+struct Short { w: u32[18] = [0; 18] }
+struct Field<T> { m: T, n: i64, inv: u32, one: T, rr: T }
 
-fn small(x: u32) -> Nat {
-    var a = Nat {};
+fn small<T>(x: u32) -> T {
+    var a = T {};
     a.w[0] = x;
     return a;
 }
-fn decode(b: const u8[:], little: bool = false) -> Nat {
-    var a = Nat {};
+fn decode<T>(b: const u8[:], little: bool = false) -> T {
+    var a = T {};
     for i in b.len {
         var j = b.len-1-i;
         if little { j = i; }
@@ -23,15 +25,15 @@ fn decode(b: const u8[:], little: bool = false) -> Nat {
     }
     return a;
 }
-fn encode(a: Nat, b: u8[:], little: bool = false) {
+fn encode<T>(a: T, b: u8[:], little: bool = false) {
     for i in b.len {
         var j = b.len-1-i;
         if little { j = i; }
         b[j] = (a.w[i/4] >> (8*(i%4))) as! u8;
     }
 }
-fn hex(s: const u8[:]) -> Nat {
-    var a = Nat {};
+fn hex(s: const u8[:]) -> Short {
+    var a = Short {};
     for i in s.len {
         let c = s[s.len-1-i];
         var v: u32 = c - '0';
@@ -40,23 +42,23 @@ fn hex(s: const u8[:]) -> Nat {
     }
     return a;
 }
-fn size(a: Nat) -> i64 {
+fn size<T>(a: T) -> i64 {
     var n = a.w.len;
     while n > 0 && a.w[n-1] == 0 { n -= 1; }
     return n;
 }
-fn bits(a: Nat) -> i64 {
+fn bits<T>(a: T) -> i64 {
     let n = size(a);
     if n == 0 { return 0; }
     return 32*(n-1) + 64 - clz(a.w[n-1]);
 }
-fn bit(a: const Nat&, i: i64) -> u32 { return (a.w[i/32] >> (i%32)) & 1; }
-fn eq(a: Nat, b: Nat, n: i64) -> bool {
+fn bit<T>(a: const T&, i: i64) -> u32 { return (a.w[i/32] >> (i%32)) & 1; }
+fn eq<T>(a: T, b: T, n: i64) -> bool {
     var diff: u32 = 0;
     for i in n { diff |= a.w[i] ^ b.w[i]; }
     return diff == 0;
 }
-fn lt(a: Nat, b: Nat) -> bool {
+fn lt<T>(a: T, b: T) -> bool {
     let n = max(size(a), size(b));
     for j in n {
         let i = n-1-j;
@@ -64,11 +66,11 @@ fn lt(a: Nat, b: Nat) -> bool {
     }
     return false;
 }
-fn choose(a: Nat&, b: const Nat&, flag: u32, n: i64) {
+fn choose<T>(a: T&, b: const T&, flag: u32, n: i64) {
     let mask: u32 = 0 - flag;
     for i in n { a.w[i] ^= (a.w[i] ^ b.w[i]) & mask; }
 }
-fn minus(a: Nat&, b: Nat, n: i64) -> u32 {
+fn minus<T>(a: T&, b: T, n: i64) -> u32 {
     var borrow: u64 = 0;
     for i in n {
         let v = (a.w[i] as u64) - b.w[i] - borrow;
@@ -77,7 +79,7 @@ fn minus(a: Nat&, b: Nat, n: i64) -> u32 {
     }
     return borrow as! u32;
 }
-fn plus(a: Nat&, b: Nat, n: i64, mask: u32 = 0xffffffff) -> u32 {
+fn plus<T>(a: T&, b: T, n: i64, mask: u32 = 0xffffffff) -> u32 {
     var carry: u64 = 0;
     for i in n {
         let v = carry + a.w[i] + (b.w[i] & mask);
@@ -86,23 +88,23 @@ fn plus(a: Nat&, b: Nat, n: i64, mask: u32 = 0xffffffff) -> u32 {
     }
     return carry as! u32;
 }
-fn reduce_once(a: Nat&, m: const Nat&, n: i64, hi: u32) {
+fn reduce_once<T>(a: T&, m: const T&, n: i64, hi: u32) {
     let borrow = minus(a,m,n);
     let _ = plus(a,m,n,hi-borrow);
 }
-fn add(f: const Field&, a: Nat, b: Nat) -> Nat {
+fn add<T>(f: const Field<T>&, a: T, b: T) -> T {
     var r = a;
     let carry = plus(r,b,f.n);
     reduce_once(r,f.m,f.n,carry);
     return r;
 }
-fn sub(f: const Field&, a: Nat, b: Nat) -> Nat {
+fn sub<T>(f: const Field<T>&, a: T, b: T) -> T {
     var r = a;
     let borrow = minus(r,b,f.n);
     let _ = plus(r,f.m,f.n,0-borrow);
     return r;
 }
-fn shift_in(a: Nat&, m: const Nat&, n: i64, low: u32) {
+fn shift_in<T>(a: T&, m: const T&, n: i64, low: u32) {
     var carry = low;
     for i in n {
         let word = a.w[i];
@@ -111,15 +113,15 @@ fn shift_in(a: Nat&, m: const Nat&, n: i64, low: u32) {
     }
     reduce_once(a,m,n,carry);
 }
-fn residue(a: Nat, m: Nat, width: i64 = 0) -> Nat {
-    var r = Nat {};
+fn residue<T>(a: T, m: T, width: i64 = 0) -> T {
+    var r = T {};
     let n = size(m);
     var len = width;
     if len == 0 { len = bits(a); }
     for j in len { shift_in(r,m,n,bit(a,len-1-j)); }
     return r;
 }
-fn right(a: Nat&, n: i64) {
+fn right<T>(a: T&, n: i64) {
     var carry: u32 = 0;
     for j in n {
         let i = n-1-j;
@@ -128,21 +130,21 @@ fn right(a: Nat&, n: i64) {
         carry = v << 31;
     }
 }
-fn field(m: Nat) -> Field {
+fn field<T>(m: T) -> Field<T> {
     var inv: u32 = 1;
     for _ in 5 { inv *= 2 - m.w[0]*inv; }
     let n = size(m);
-    var r = small(1);
+    var r = small<T>(1);
     for _ in n*32 { shift_in(r,m,n,0); }
     let one = r;
     for _ in n*32 { shift_in(r,m,n,0); }
-    return Field { m, n, 0-inv, one, r };
+    return Field<T> { m, n, 0-inv, one, r };
 }
 
 // Montgomery multiplication. Cancel one low word per pass, carrying
 // the product and the multiple of the modulus independently.
-fn mul(f: const Field&, a: Nat, b: Nat) -> Nat {
-    var t = Nat {};
+fn mul<T>(f: const Field<T>&, a: T, b: T) -> T {
+    var t = T {};
     var high: u64 = 0;
     let n = f.n;
     for i in n {
@@ -162,13 +164,13 @@ fn mul(f: const Field&, a: Nat, b: Nat) -> Nat {
     reduce_once(t,f.m,n,high as! u32);
     return t;
 }
-fn sq(f: const Field&, a: Nat) -> Nat { return mul(f,a,a); }
-fn enter(f: const Field&, a: Nat) -> Nat { return mul(f,a,f.rr); }
-fn leave(f: const Field&, a: Nat) -> Nat { return mul(f,a,small(1)); }
+fn sq<T>(f: const Field<T>&, a: T) -> T { return mul(f,a,a); }
+fn enter<T>(f: const Field<T>&, a: T) -> T { return mul(f,a,f.rr); }
+fn leave<T>(f: const Field<T>&, a: T) -> T { return mul(f,a,small<T>(1)); }
 
 // Four-bit windows. Private exponents scan the whole table at each step.
-fn power(f: const Field&, x: Nat, e: Nat, secret: bool = false) -> Nat {
-    var table: Nat[16] = [Nat {}; 16];
+fn power<T>(f: const Field<T>&, x: T, e: T, secret: bool = false) -> T {
+    var table: T[16] = [T {}; 16];
     table[0] = f.one;
     table[1] = x;
     for i in 2..16 { table[i] = mul(f,table[i-1],x); }
@@ -180,7 +182,7 @@ fn power(f: const Field&, x: Nat, e: Nat, secret: bool = false) -> Nat {
         for _ in 4 { r = sq(f,r); }
         let k = (e.w[i/8] >> (4*(i%8))) & 15;
         if secret {
-            var v = Nat {};
+            var v = T {};
             for l in 16 {
                 let diff = (l as u32) ^ k;
                 choose(v,table[l],(diff-1) >> 31,f.n);
@@ -190,19 +192,19 @@ fn power(f: const Field&, x: Nat, e: Nat, secret: bool = false) -> Nat {
     }
     return r;
 }
-fn inverse(f: const Field&, a: Nat) -> Nat {
+fn inverse<T>(f: const Field<T>&, a: T) -> T {
     var e = f.m;
-    let _ = minus(e,small(2),f.n);
+    let _ = minus(e,small<T>(2),f.n);
     return power(f,a,e);
 }
-fn random_scalar(m: Nat) -> Nat {
+fn random_scalar<T>(m: T) -> T {
     let k = bits(m);
     let n = (k+7)/8;
     var raw: u8[2048] = [0; 2048];
     loop {
-        if !ks_sha::random_bytes(raw[..n]) { return Nat {}; }
+        if !ks_sha::random_bytes(raw[..n]) { return T {}; }
         raw[0] &= 255 >> (8*n-k);
-        let x = decode(raw[..n]);
+        let x = decode<T>(raw[..n]);
         if size(x) > 0 && lt(x,m) { return x; }
     }
 }
@@ -227,9 +229,9 @@ fn mod_word(a: const Nat&, n: i64, v: u32) -> u32 {
     for i in n { r = ((r << 32) | a.w[n-1-i]) % v; }
     return r as! u32;
 }
-fn predecessor(a: Nat) -> Nat {
+fn predecessor<T>(a: T) -> T {
     var x = a;
-    let _ = minus(x,small(1),size(a));
+    let _ = minus(x,small<T>(1),size(a));
     return x;
 }
 
@@ -239,9 +241,9 @@ fn private_exponent(phi: Nat, e: u32) -> Nat {
     let v = mod_word(phi,size(phi),e);
     var k: u32 = 1;
     while ((k as u64)*v + 1) % e != 0 { k += 1; }
-    var d = product(phi,small(k));
+    var d = product(phi,small<Nat>(k));
     let n = size(d);
-    let _ = plus(d,small(1),n+1);
+    let _ = plus(d,small<Nat>(1),n+1);
     var r: u64 = 0;
     for i in n+1 {
         let w = (r << 32) | d.w[n-i];
@@ -260,10 +262,10 @@ fn probable_prime(x: Nat) -> bool {
     // Independent Miller-Rabin witnesses, excluding 0, 1 and -1.
     let bound = predecessor(x);
     for _ in 64 {
-        var base = random_scalar(bound);
+        var base = random_scalar<Nat>(bound);
         if size(base) == 0 { return false; }
-        while eq(base,small(1),f.n) {
-            base = random_scalar(bound);
+        while eq(base,small<Nat>(1),f.n) {
+            base = random_scalar<Nat>(bound);
             if size(base) == 0 { return false; }
         }
         var y = power(f,enter(f,base),odd);
@@ -288,7 +290,7 @@ fn prime(len: i64, e: u32, sieve: const u8[:]) -> Nat {
         buf[0] &= 255 >> (8*bytes-len);
         buf[0] |= 192 >> (8*bytes-len);
         buf[bytes-1] |= 1;
-        let start = decode(buf[..bytes]);
+        let start = decode<Nat>(buf[..bytes]);
         var composite: u8[8192] = [0; 8192];
         for p in 3..sieve.len {
             if (p & 1) == 0 || sieve[p] != 0 { continue; }
@@ -301,7 +303,7 @@ fn prime(len: i64, e: u32, sieve: const u8[:]) -> Nat {
         for i in composite.len {
             if composite[i] != 0 { continue; }
             var x = start;
-            let _ = plus(x,small((2*i) as u32),words+1);
+            let _ = plus(x,small<Nat>((2*i) as u32),words+1);
             if bits(x) != len { break; }
             if mod_word(x,words,e) != 1 && probable_prime(x) { return x; }
         }
@@ -326,18 +328,18 @@ fn generate_rsa(len: i64, e: u32, key: Rsa&) -> bool {
     let f = field(p);
     let qi = leave(f,power(f,enter(f,residue(q,p)),predecessor(pm),true));
     let d = private_exponent(product(pm,qm),e);
-    key.parts = [product(p,q),small(e),d,p,q,residue(d,pm),residue(d,qm),qi];
+    key.parts = [product(p,q),small<Nat>(e),d,p,q,residue(d,pm),residue(d,qm),qi];
     return true;
 }
 
 
 // NIST curves use Jacobian (X/Z²,Y/Z³) coordinates, with Z=0 at infinity.
-struct Point { x: Nat, y: Nat, z: Nat }
-struct Curve { f: Field, order: Field, b: Nat, g: Point, width: i64 }
+struct Point { x: Short, y: Short, z: Short }
+struct Curve { f: Field<Short>, order: Field<Short>, b: Short, g: Point, width: i64 }
 
 fn curve(id: i64) -> Curve {
-    var p = Nat {}; var b = Nat {}; var n = Nat {};
-    var x = Nat {}; var y = Nat {};
+    var p = Short {}; var b = Short {}; var n = Short {};
+    var x = Short {}; var y = Short {};
     if id == 256 {
         p = hex("ffffffff00000001000000000000000000000000ffffffffffffffffffffffff");
         b = hex("5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604b");
@@ -361,15 +363,15 @@ fn curve(id: i64) -> Curve {
     let g = Point { enter(f,x), enter(f,y), f.one };
     return Curve { f,field(n),enter(f,b),g,(id+7)/8 };
 }
-fn twice(f: const Field&, x: Nat) -> Nat { return add(f,x,x); }
-fn triple(f: const Field&, x: Nat) -> Nat { return add(f,twice(f,x),x); }
-fn affine(f: const Field&, p: Point) -> Point {
-    if eq(p.z,Nat {},f.n) { return p; }
+fn twice(f: const Field<Short>&, x: Short) -> Short { return add(f,x,x); }
+fn triple(f: const Field<Short>&, x: Short) -> Short { return add(f,twice(f,x),x); }
+fn affine(f: const Field<Short>&, p: Point) -> Point {
+    if eq(p.z,Short {},f.n) { return p; }
     let inv = inverse(f,p.z);
     let zz = sq(f,inv);
     return Point { mul(f,p.x,zz), mul(f,p.y,mul(f,zz,inv)), f.one };
 }
-fn dbl(f: const Field&, p: Point) -> Point {
+fn dbl(f: const Field<Short>&, p: Point) -> Point {
     let zz = sq(f,p.z);
     let yy = sq(f,p.y);
     let m = triple(f,mul(f,sub(f,p.x,zz),add(f,p.x,zz)));
@@ -381,29 +383,42 @@ fn dbl(f: const Field&, p: Point) -> Point {
 fn pick_point(p: Point&, q: const Point&, k: u32, n: i64) {
     choose(p.x,q.x,k,n); choose(p.y,q.y,k,n); choose(p.z,q.z,k,n);
 }
-fn mixed(f: const Field&, p: Point, q: Point) -> Point {
-    let zz = sq(f,p.z);
-    let h = sub(f,mul(f,q.x,zz),p.x);
-    let r = sub(f,mul(f,q.y,mul(f,zz,p.z)),p.y);
+fn sum(f: const Field<Short>&, p: Point, q: Point) -> Point {
+    let pp = sq(f,p.z);
+    let qq = sq(f,q.z);
+    let u = mul(f,p.x,qq);
+    let s = mul(f,p.y,mul(f,qq,q.z));
+    let h = sub(f,mul(f,q.x,pp),u);
+    let r = sub(f,mul(f,q.y,mul(f,pp,p.z)),s);
     let hh = sq(f,h);
     let hhh = mul(f,h,hh);
-    let v = mul(f,p.x,hh);
+    let v = mul(f,u,hh);
     let x = sub(f,sub(f,sq(f,r),hhh),twice(f,v));
-    let y = sub(f,mul(f,r,sub(f,v,x)),mul(f,p.y,hhh));
-    var sum = Point { x,y,mul(f,p.z,h) };
-    let same = (eq(h,Nat {},f.n) as u32) & (eq(r,Nat {},f.n) as u32);
+    let y = sub(f,mul(f,r,sub(f,v,x)),mul(f,s,hhh));
+    var out = Point { x,y,mul(f,mul(f,p.z,q.z),h) };
+    let same = (eq(h,Short {},f.n) as u32) & (eq(r,Short {},f.n) as u32);
     let doubled = dbl(f,p);
-    pick_point(sum,doubled,same,f.n);
-    pick_point(sum,q,eq(p.z,Nat {},f.n) as u32,f.n);
-    pick_point(sum,p,eq(q.z,Nat {},f.n) as u32,f.n);
-    return sum;
+    pick_point(out,doubled,same,f.n);
+    pick_point(out,q,eq(p.z,Short {},f.n) as u32,f.n);
+    pick_point(out,p,eq(q.z,Short {},f.n) as u32,f.n);
+    return out;
 }
-fn ec_mul(f: const Field&, p: Point, k: Nat) -> Point {
-    var r = Point { Nat {},Nat {},Nat {} };
-    for j in f.n*32 {
-        r = dbl(f,r);
-        let sum = mixed(f,r,p);
-        pick_point(r,sum,bit(k,f.n*32-1-j),f.n);
+// Four-bit windows. Every step doubles, reads the whole table and adds.
+fn ec_mul(f: const Field<Short>&, p: Point, k: Short) -> Point {
+    let zero = Point { Short {},Short {},Short {} };
+    var table: Point[16] = [zero; 16];
+    for i in 1..16 { table[i] = sum(f,table[i-1],p); }
+    var r = zero;
+    for j in f.n*8 {
+        let i = f.n*8-1-j;
+        for _ in 4 { r = dbl(f,r); }
+        let digit = (k.w[i/8] >> (4*(i%8))) & 15;
+        var q = zero;
+        for l in 16 {
+            let diff = (l as u32) ^ digit;
+            pick_point(q,table[l],(diff-1) >> 31,f.n);
+        }
+        r = sum(f,r,q);
     }
     return affine(f,r);
 }
@@ -412,22 +427,22 @@ fn read_point(c: const Curve&, raw: const u8[:], out: Point&) -> bool {
     let w = c.width;
     if raw.len < w+1 { return false; }
     let f = c.f;
-    let u = decode(raw[1..w+1]);
+    let u = decode<Short>(raw[1..w+1]);
     if !lt(u,f.m) { return false; }
     let x = enter(f,u);
     let rhs = add(f,sub(f,mul(f,sq(f,x),x),triple(f,x)),c.b);
-    var y = Nat {};
+    var y = Short {};
     if raw[0] == 4 && raw.len == 2*w+1 {
-        let v = decode(raw[w+1..]);
+        let v = decode<Short>(raw[w+1..]);
         if !lt(v,f.m) { return false; }
         y = enter(f,v);
     } else if (raw[0] == 2 || raw[0] == 3) && raw.len == w+1 {
         // p = 3 mod 4, so a square root is rhs^((p+1)/4).
         var e = f.m;
         right(e,f.n); right(e,f.n);
-        let _ = plus(e,small(1),f.n);
+        let _ = plus(e,small<Short>(1),f.n);
         y = power(f,rhs,e);
-        if (leave(f,y).w[0] & 1) != (raw[0] & 1) { y = sub(f,Nat {},y); }
+        if (leave(f,y).w[0] & 1) != (raw[0] & 1) { y = sub(f,Short {},y); }
     } else { return false; }
     if !eq(sq(f,y),rhs,f.n) { return false; }
     out = Point { x,y,f.one };
@@ -438,23 +453,23 @@ fn write_point(c: const Curve&, p: Point, dst: u8[:]) {
     encode(leave(c.f,p.x),dst[1..1+c.width]);
     encode(leave(c.f,p.y),dst[1+c.width..]);
 }
-fn scalar(x: Nat, m: Nat) -> bool { return size(x) > 0 && lt(x,m); }
-fn ecdsa(c: const Curve&, p: Point, d: Nat, digest: const u8[:], verify: bool, sig: u8[>..]&) -> bool {
+fn scalar<T>(x: T, m: T) -> bool { return size(x) > 0 && lt(x,m); }
+fn ecdsa(c: const Curve&, p: Point, d: Short, digest: const u8[:], verify: bool, sig: u8[>..]&) -> bool {
     let w = c.width;
     let f = c.order;
-    let h = enter(f,residue(decode(digest[..min(digest.len,w)]),f.m));
+    let h = enter(f,residue(decode<Short>(digest[..min(digest.len,w)]),f.m));
     if verify {
         if sig.len != 2*w { return false; }
-        let r = decode(sig[..w]); let s = decode(sig[w..]);
+        let r = decode<Short>(sig[..w]); let s = decode<Short>(sig[w..]);
         if !scalar(r,f.m) || !scalar(s,f.m) { return false; }
         let inv = inverse(f,enter(f,s));
         let a = ec_mul(c.f,c.g,leave(f,mul(f,h,inv)));
         let b = ec_mul(c.f,p,leave(f,mul(f,enter(f,r),inv)));
-        let sum = affine(c.f,mixed(c.f,a,b));
-        return size(sum.z) > 0 && eq(residue(leave(c.f,sum.x),f.m),r,f.n);
+        let q = affine(c.f,sum(c.f,a,b));
+        return size(q.z) > 0 && eq(residue(leave(c.f,q.x),f.m),r,f.n);
     }
     loop {
-        let k = random_scalar(f.m);
+        let k = random_scalar<Short>(f.m);
         if size(k) == 0 { return false; }
         let q = ec_mul(c.f,c.g,k);
         let r = residue(leave(c.f,q.x),f.m,w*8);
@@ -469,29 +484,29 @@ fn ecdsa(c: const Curve&, p: Point, d: Nat, digest: const u8[:], verify: bool, s
 
 
 // RFC 7748 and RFC 8032 use the same prime, but different point encodings.
-fn field25519() -> Field {
+fn field25519() -> Field<Short> {
     return field(hex("7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffed"));
 }
-fn clamp(a: Nat&) {
+fn clamp(a: Short&) {
     a.w[0] &= 0xfffffff8;
     a.w[7] = (a.w[7] & 0x7fffffff) | 0x40000000;
 }
-fn cswap(a: Nat&, b: Nat&, k: u32) {
+fn cswap(a: Short&, b: Short&, k: u32) {
     for i in 8 {
         let v = (a.w[i]^b.w[i]) & (0-k);
         a.w[i] ^= v; b.w[i] ^= v;
     }
 }
-fn x25519(d: const u8[:], peer: Nat, out: u8[:]) -> bool {
+fn x25519(d: const u8[:], peer: Short, out: u8[:]) -> bool {
     let f = field25519();
-    let a24 = enter(f,small(121665));
-    var k = decode(d,true);
+    let a24 = enter(f,small<Short>(121665));
+    var k = decode<Short>(d,true);
     clamp(k);
     var u = peer;
     u.w[7] &= 0x7fffffff;
     reduce_once(u,f.m,8,0);
     let x1 = enter(f,u);
-    var x2 = f.one; var z2 = Nat {};
+    var x2 = f.one; var z2 = Short {};
     var x3 = x1; var z3 = f.one;
     var prev: u32 = 0;
     for j in 255 {
@@ -511,11 +526,11 @@ fn x25519(d: const u8[:], peer: Nat, out: u8[:]) -> bool {
     cswap(x2,x3,prev); cswap(z2,z3,prev);
     let secret = leave(f,mul(f,x2,inverse(f,z2)));
     encode(secret,out,true);
-    return !eq(secret,Nat {},8);
+    return !eq(secret,Short {},8);
 }
 
-struct Edwards { f: Field, d: Nat, order: Field }
-struct Extended { x: Nat, y: Nat, z: Nat, t: Nat }
+struct Edwards { f: Field<Short>, d: Short, order: Field<Short> }
+struct Extended { x: Short, y: Short, z: Short, t: Short }
 
 fn edwards() -> Edwards {
     let f = field25519();
@@ -523,7 +538,7 @@ fn edwards() -> Edwards {
     let order = field(hex("1000000000000000000000000000000014def9dea2f79cd65812631a5cf5d3ed"));
     return Edwards { f,d,order };
 }
-fn ed_base(f: const Field&) -> Extended {
+fn ed_base(f: const Field<Short>&) -> Extended {
     let x = enter(f,hex("216936d3cd6e53fec0a4e231fdd6dc5c692cc7609525a7b2c9562d608f25d51a"));
     let y = enter(f,hex("6666666666666666666666666666666666666666666666666666666666666658"));
     return Extended { x,y,f.one,mul(f,x,y) };
@@ -538,8 +553,8 @@ fn ed_add(c: const Edwards&, p: Extended, q: Extended) -> Extended {
     let l = sub(f,w,v); let g = add(f,w,v);
     return Extended { mul(f,e,l),mul(f,g,h),mul(f,l,g),mul(f,e,h) };
 }
-fn ed_mul(c: const Edwards&, p: Extended, k: Nat) -> Extended {
-    var r = Extended { Nat {},c.f.one,c.f.one,Nat {} };
+fn ed_mul(c: const Edwards&, p: Extended, k: Short) -> Extended {
+    var r = Extended { Short {},c.f.one,c.f.one,Short {} };
     for j in 255 {
         r = ed_add(c,r,r);
         let s = ed_add(c,r,p);
@@ -549,14 +564,14 @@ fn ed_mul(c: const Edwards&, p: Extended, k: Nat) -> Extended {
     }
     return r;
 }
-fn ed_pack(f: const Field&, p: Extended, dst: u8[:]) {
+fn ed_pack(f: const Field<Short>&, p: Extended, dst: u8[:]) {
     let z = inverse(f,p.z);
     encode(leave(f,mul(f,p.y,z)),dst,true);
     dst[31] |= ((leave(f,mul(f,p.x,z)).w[0] & 1) << 7) as! u8;
 }
 fn ed_unpack(c: const Edwards&, raw: const u8[:], p: Extended&) -> bool {
     let f = c.f;
-    var v = decode(raw,true);
+    var v = decode<Short>(raw,true);
     let sign = v.w[7] >> 31;
     v.w[7] &= 0x7fffffff;
     if !lt(v,f.m) { return false; }
@@ -569,27 +584,27 @@ fn ed_unpack(c: const Edwards&, raw: const u8[:], p: Extended&) -> bool {
         x = mul(f,x,enter(f,root));
         if !eq(sq(f,x),xx,8) { return false; }
     }
-    if (leave(f,x).w[0] & 1) != sign { x = sub(f,Nat {},x); }
+    if (leave(f,x).w[0] & 1) != sign { x = sub(f,Short {},x); }
     p = Extended { x,y,f.one,mul(f,x,y) };
     var check = p;
     for _ in 3 { check = ed_add(c,check,check); }
     return !eq(check.y,check.z,8);
 }
-fn ed_secret(d: const u8[:], h: u8[64]&) -> Nat {
+fn ed_secret(d: const u8[:], h: u8[64]&) -> Short {
     ks_sha::sha512(d,h);
-    var a = decode(h[..32],true);
+    var a = decode<Short>(h[..32],true);
     clamp(a);
     return a;
 }
-fn ed_hash(c: const Edwards&, prefix: const u8[:], msg: const u8[:]) -> Nat {
+fn ed_hash(c: const Edwards&, prefix: const u8[:], msg: const u8[:]) -> Short {
     var buf: u8[>..] = [];
     buf.append(prefix); buf.append(msg);
     var h: u8[64] = [0;64];
     ks_sha::sha512(buf[..],h);
-    return residue(decode(h[..],true),c.order.m,512);
+    return residue(decode<Short>(h[..],true),c.order.m,512);
 }
 fn okp_public(id: i64, d: const u8[:], x: u8[:]) -> bool {
-    if id == X25519 { return x25519(d,small(9),x); }
+    if id == X25519 { return x25519(d,small<Short>(9),x); }
     let c = edwards();
     var h: u8[64] = [0;64];
     ed_pack(c.f,ed_mul(c,ed_base(c.f),ed_secret(d,h)),x);
@@ -603,7 +618,7 @@ fn ed_signature(d: const u8[:], x: const u8[:], msg: const u8[:], verify: bool, 
     prefix[32..].copy_from(x);
     if verify {
         if sig.len != 64 { return false; }
-        let s = decode(sig[32..],true);
+        let s = decode<Short>(sig[32..],true);
         var a = base; var r = base;
         if !lt(s,f.m) || !ed_unpack(c,x,a) || !ed_unpack(c,sig[..32],r) { return false; }
         prefix[..32].copy_from(sig[..32]);
@@ -801,7 +816,7 @@ fn read_der(src: const u8[:], secret: bool, k: Key&) -> bool {
             let b = take(seq,i,2);
             if b.len < 1 || b.len > 2049 || b[0] >= 128 { return false; }
             if b[0] == 0 && (b.len == 1 || b[1] < 128) { return false; }
-            k.rsa.parts[j] = decode(b);
+            k.rsa.parts[j] = decode<Nat>(b);
         }
         return i == seq.len;
     }
@@ -843,7 +858,7 @@ fn inverse_pair(a: Nat, b: Nat, m: Nat) -> bool {
             reduce_once(r,m,n,carry);
         }
     }
-    return eq(r,small(1),n);
+    return eq(r,small<Nat>(1),n);
 }
 fn rsa_valid(k: const Rsa&, secret: bool) -> bool {
     for i in part_count(secret) {
@@ -872,7 +887,7 @@ fn rsa_public(k: const Rsa&, v: Nat) -> Nat {
 // exponentiation. The inverse exponent p-2 is private here too.
 fn crt_exp(p: Nat, dp: Nat, e: Nat, x: Nat) -> Nat, bool {
     let f = field(p);
-    let r = random_scalar(p);
+    let r = random_scalar<Nat>(p);
     if size(r) == 0 { return Nat {},false; }
     let factor = enter(f,r);
     let blinded = mul(f,enter(f,residue(x,p)),power(f,factor,e));
@@ -881,7 +896,7 @@ fn crt_exp(p: Nat, dp: Nat, e: Nat, x: Nat) -> Nat, bool {
     return leave(f,mul(f,y,inv)),true;
 }
 fn rsa_apply(k: const Rsa&, encoded: u8[:], secret: bool) -> bool {
-    let v = decode(encoded);
+    let v = decode<Nat>(encoded);
     if !lt(v,k.parts[0]) { return false; }
     if !secret { encode(rsa_public(k,v),encoded); return true; }
     let p = k.parts[3]; let q = k.parts[4];
@@ -1029,7 +1044,7 @@ fn read_parts(obj: json::Node?, secret: bool, k: Key&) -> bool {
         for i in part_count(secret) {
             raw.clear();
             if !ks_sha::field(obj,rsa_name(i),raw) || raw.len == 0 || raw.len > 2048 { return false; }
-            k.rsa.parts[i] = decode(raw[..]);
+            k.rsa.parts[i] = decode<Nat>(raw[..]);
         }
         return true;
     }
@@ -1048,11 +1063,11 @@ fn generate(obj: json::Node?, k: Key&) -> bool {
         let len,ok = json::as_i64(json::member(obj,"bits"));
         var e: u8[>..] = [];
         if !ok || !ks_sha::field(obj,"e",e) || e.len > 4 { return false; }
-        return generate_rsa(len,decode(e[..]).w[0],k.rsa);
+        return generate_rsa(len,decode<Nat>(e[..]).w[0],k.rsa);
     }
     if k.id < 256 { return ks_sha::random_bytes(k.d[..32]); }
     let c = curve(k.id);
-    let d = random_scalar(c.order.m);
+    let d = random_scalar<Short>(c.order.m);
     if size(d) == 0 { return false; }
     encode(d,k.d[..k.width]);
     return true;
@@ -1078,7 +1093,7 @@ fn normalize(k: Key&, secret: bool, importing: bool) -> bool {
         k.len = n;
     }
     if !secret { return k.len == n; }
-    let d = decode(k.d[..c.width]);
+    let d = decode<Short>(k.d[..c.width]);
     if !scalar(d,c.order.m) { return false; }
     write_point(c,ec_mul(c.f,c.g,d),raw[..n]);
     if k.len != 0 && !ks_sha::equal_tag(k.point[..n],raw[..n]) { return false; }
@@ -1129,13 +1144,13 @@ fn agree(k: const Key&, obj: json::Node?, out: u8[>..]&) -> bool {
     if !ks_sha::field(obj,"peer",b) || !read_der(b[..],false,peer) || peer.id != k.id { return false; }
     if k.id == X25519 && peer.len == 32 {
         out.resize(32,0);
-        return x25519(k.d[..32],decode(peer.point[..32],true),out[..]);
+        return x25519(k.d[..32],decode<Short>(peer.point[..32],true),out[..]);
     }
     if k.id < 256 { return false; }
     let c = curve(k.id);
     var p = c.g;
     if !read_point(c,peer.point[..peer.len],p) { return false; }
-    let shared = ec_mul(c.f,p,decode(k.d[..k.width]));
+    let shared = ec_mul(c.f,p,decode<Short>(k.d[..k.width]));
     if size(shared.z) == 0 { return false; }
     out.resize(c.width,0);
     encode(leave(c.f,shared.x),out[..]);
@@ -1151,7 +1166,7 @@ fn signature(k: const Key&, obj: json::Node?, hash: i64, data: const u8[:], veri
     let c = curve(k.id);
     var p = c.g;
     if verify && !read_point(c,k.point[..k.len],p) { return false; }
-    return ecdsa(c,p,decode(k.d[..k.width]),buf[..h],verify,sig);
+    return ecdsa(c,p,decode<Short>(k.d[..k.width]),buf[..h],verify,sig);
 }
 fn run(obj: json::Node?, out: u8[>..]&) -> bool {
     let op = text(obj,"op");
