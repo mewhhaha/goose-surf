@@ -2938,6 +2938,7 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         let before = es.img_order.len;
         let pixels = es.ipix.len;
         let img = image_decode(es, reuse);
+        if img >= 0 && reuse < 0 { jpeg_keep(es, img, es.imgs[img].orientation); }
         es.isrc.clear(); es.idat.clear(); es.itmp.clear();
         if img < 0 {
             // Decoders can fail after reserving a recycled descriptor.
