@@ -208,8 +208,8 @@ fn keep_told(es: Es&, n: i64) {
     if !resets_items(es, st) && !(r.k == CV_KW && r.s == W_NONE) || !(i.k == CV_KW && i.s == W_NONE) || !(s.k == CV_KW && s.s == W_NONE) { es.keep_taint += 1; }
 }
 // Items that come after a list, but not in it, go on from its last number.
-fn keep_count(es: Es&, n: i64, scope: i64, same: bool) {
-    let at = if resets_items(es, es.nodes[n].style) { cnt_find(es, cnt_list_item(es), scope) } else { -1 };
+fn keep_count(es: Es&, n: i64, from: i64, same: bool) {
+    let at = if resets_items(es, es.nodes[n].style) { cnt_find(es, cnt_list_item(es), from) } else { -1 };
     if at < 0 { return; }
     if same { es.cnts[at].n = es.keep_counts[n]; return; }
     if n >= es.keep_counts.len { es.keep_counts.resize(es.nodes.len, 0); }

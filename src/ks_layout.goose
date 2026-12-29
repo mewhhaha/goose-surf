@@ -1176,7 +1176,7 @@ recursive fn build_node(es: Es&, c: i64, pb: i64, pst: i64) {
     if alone { es.cnt_wall = wall; es.quote_at = quotes; }
     if held {
         es.cnts.resize(es.cnt_mark);
-        if es.cnt_mark > scope { keep_count(es, c, scope, same); }
+        keep_count(es, c, mark, same);
         // Only the list-item reset is local to the nested list. Named
         // CSS counters can still affect following siblings.
         if es.cnt_mark > scope && cnt_nested_list(es, c) {

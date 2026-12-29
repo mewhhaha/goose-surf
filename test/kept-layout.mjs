@@ -24,7 +24,8 @@ const cases = {
   'margins that meet through a kept box': [`${flex}<div><p id=t style="margin:9px 0">a</p><div><p style="margin:20px 0">b</p></div><div style="margin:30px 0"></div><p>c</p></div>`, 't.style.marginBottom="40px"', 't.style.marginBottom="0"', 't.textContent=""'],
   'floats beside kept boxes': [`${flex}<div style="width:200px"><i id=t style="float:left;width:50px;height:20px"></i><p>${text}</p><p>${text}</p></div>`, 't.style.height="70px"', 't.style.width="90px"', 't.style.float="right"'],
   'items numbered after a kept one': [`${flex}<ol><li id=t>a</li><li>b<ol><li>c</ol></li><li style="list-style-position:inside">d</li><li>e</li></ol>`, 't.before(document.createElement("li"))', 't.value=98', 't.remove()'],
-  'items after a list that stays': [`${flex}<div><p id=t>a</p><ol><li>a<li>b<li>c</ol><section style="display:list-item;list-style:inside decimal;width:min-content"></section></div>`, 't.textContent="b"', 't.append("c")'],
+  'items after a list that stays': [`${flex}<div><p id=t>a</p><ol><li>a<li>b<li>c</ol><section style="display:list-item;list-style:inside upper-roman;width:min-content"></section></div>`, 't.textContent="b"', 't.append("c")'],
+  'items after two lists that stay': [`${flex}<div><p id=t>a</p><ol><li>a</ol><ol><li>a<li>b<li>c</ol><section style="display:list-item;list-style:inside upper-roman;width:min-content"></section></div>`, 't.textContent="b"', 't.append("c")'],
   'an item in an item that is no list': [`${flex}<ol style="list-style:inside decimal"><li>a<p id=t>a</p><b style="display:list-item">b</b></li><li>c</li><li id=u>d</li></ol>`, 't.textContent="b"', 'u.textContent="e"', 'u.previousSibling.before(document.createElement("li"))'],
   'counters and quotes': [`<style>b{counter-increment:n}b::after{content:counter(n)}q q::before{content:open-quote}</style>${flex}<p><b id=t>a</b></p><p><b>b</b></p><q>a<q>b</q></q>`, 't.after(document.createElement("b"))', 't.remove()'],
   'percent of a height': [`${flex}<div id=t style="height:100px;display:grid"><div><div style="height:50%">a</div></div></div>`, 't.style.height="60px"', 't.style.height="auto"'],
@@ -146,10 +147,11 @@ try {
     return page;
   };
   const wrong = [];
-  const picture = async (page, name) => {
+  const compare = async (page, name) => {
     const kept = await page.screenshot();
-    await page.evaluate('fresh()');
-    if (!kept.equals(await page.screenshot())) wrong.push(`${name}: another picture`);
+    const bad = await page.evaluate('differs()');
+    if (bad) wrong.push(`${name}:\n${bad}`);
+    else if (!kept.equals(await page.screenshot())) wrong.push(`${name}: another picture`);
   };
 
   for (const [name, [body, ...changes]] of Object.entries(cases)) {
@@ -161,9 +163,7 @@ try {
     // The same in a row, so that boxes stay for more than one layout.
     const again = await open(body);
     await again.evaluate(`{ const t = document.getElementById('t'), u = document.getElementById('u'); document.body.offsetHeight; ${changes.map(c => c + '; document.body.offsetHeight').join(';')} }`);
-    const bad = await again.evaluate('{ const kept = differs(); kept; }');
-    if (bad) wrong.push(`${name}, all:\n${bad}`);
-    await picture(again, name);
+    await compare(again, `${name}, all`);
     await page.close();
     await again.close();
   }
@@ -176,7 +176,7 @@ try {
     if (bad) wrong.push(`page ${seed}, ${bad}`);
     else if (seed % 6 === 0) {
       await page.evaluate('for (let i = 0; i < 4; i++) { change(); document.body.offsetHeight; }');
-      await picture(page, `page ${seed}`);
+      await compare(page, `page ${seed}`);
     }
     await page.close();
   }
