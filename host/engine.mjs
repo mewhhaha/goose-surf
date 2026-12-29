@@ -304,6 +304,13 @@ export class Engine {
         else this.#process.writeLine(JSON.stringify(env));
         return;
       }
+      if (r.raw) {
+        const bytes = r._rawBytes;
+        r._rawBytes = undefined;
+        if (bytes.length >= 256) { this.#process.writeFetchedRaw(JSON.stringify(message), bytes); return; }
+        r[r.raw] = bytes.toString('latin1');
+        r.raw = undefined;
+      }
       if (message.id === -1 && r.documentStream !== undefined && r._rawBytes) {
         if (message.place === undefined && !message.burst &&
             this.#process.writeDocumentStreamRaw &&

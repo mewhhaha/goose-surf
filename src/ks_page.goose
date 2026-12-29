@@ -1256,6 +1256,7 @@ fn bytes_start(b: const u8[:], p: const u8[:]) -> bool {
     for c, i in p { if b[i] != c { return false; } }
     return true;
 }
+// The length in "#B <len> <header>", or -1.
 fn parse_raw_prefix_len(b: const u8[:]) -> i64 {
     var i: i64 = 3;
     var n: i64 = 0;
