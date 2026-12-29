@@ -3801,6 +3801,7 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         if a1.k == VK_OBJ && es.objs[a1.r].cls == OC_ARRAY {
             es.sheet_parts.push(SheetParts { owner: n, texts: a1.r });
             if es.sheet_base.contains(n) { clear_sheet_sources(es, n); }
+            touch_sheets(es, n);
             return v_undef(), true;
         }
     }
@@ -3957,7 +3958,8 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
                 }
             }
             // Without a value it can be of another type.
-            if is_nullish(a1) { touch_document(es, n); } else { touch_control(es, n, 0, true); }
+            if es.nodes[n].name == A_STYLE || es.nodes[n].name == A_LINK { touch_sheets(es, n); }
+            else if is_nullish(a1) { touch_document(es, n); } else { touch_control(es, n, 0, true); }
             return v_undef(), true;
         },
         1433 => { return v_int(es.nodes[n].state), true; },

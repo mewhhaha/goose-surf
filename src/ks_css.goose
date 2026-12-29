@@ -4219,7 +4219,7 @@ fn css_media(es: Es&, text: i64) -> bool {
     }
     return true;
 }
-fn css_media_list(es: Es&, lo: i64, hi: i64) -> bool {
+recursive fn css_media_list(es: Es&, lo: i64, hi: i64) -> bool {
     var p = lo;
     var any = false;
     var n: i64 = 0;
@@ -5335,11 +5335,226 @@ fn page_schemes(es: Es&) -> i64 {
     }
     return 0;
 }
+// Finds the rules in effect: es.act, the layers, and the rules with a name.
+fn sheets_collect(es: Es&, recycle: bool) {
+    es.has_vt_rule = false;
+    es.act.clear();
+    es.rule_stale = true;
+    es.css_seq = 0;
+    for i in es.layers.len { es.layers[i].seq = -1; }
+    es.named_use.clear();
+    es.named_roots.clear();
+    // A CSS-connected face is unavailable until its sheet and media match.
+    for w, i in es.web_fonts {
+        if w.live && w.owner >= 0 && w.realm == es.shown { es.web_fonts[i].layer = -2; }
+    }
+    es.reg_use.clear();
+    es.func_use.clear();
+    es.func_roots.clear();
+    if es.ua_sheet < 0 { css_init(es); }
+    if recycle { discard_author_sheets(es); }
+    css_activate(es, es.ua_sheet, 0, -1);
+    if es.has_math { css_activate(es, es.ua_math, 0, -1); }
+    if es.doc_quirks && es.ua_quirks >= 0 { css_activate(es, es.ua_quirks, 0, -1); }
+    css_collect(es, es.doc);
+    // What a <use> shows of another file has the styles of that file.
+    for root in es.use_roots { css_collect(es, root); }
+    if es.adopted >= 0 { let sh = css_sheet(es, es.adopted, es.doc); css_activate(es, sh, 1, es.doc); }
+    if recycle {
+        // Leave headroom for large documents with many live sheets.
+        es.sheet_limit = es.sheets.len + max(256, es.sheets.len);
+        es.selector_limit = es.sel.len + max(65536, es.sel.len);
+        es.sheet_unit_limit = es.sheet_units + max(524288, es.sheet_units);
+    }
+    if es.layers.len > 0 { css_layer_order(es, -1, 0); }
+    for w, i in es.web_fonts {
+        if !w.live || w.owner < 0 || w.realm != es.shown { continue; }
+        let priority = if w.layer == -2 { -1 } else { css_layer_at(es, w.layer) };
+        if priority != w.priority { es.web_fonts[i].priority = priority; es.face_of.clear(); font_cache_gen += 1; }
+    }
+}
+fn sheets_full(es: const Es&) -> bool {
+    return es.sheets.len > es.sheet_limit || es.sheet_units > es.sheet_unit_limit || es.sel.len > es.selector_limit;
+}
+// Do two rules in effect say the same of the same elements?
+fn act_same(es: Es&, x: ActRule, y: ActRule) -> bool {
+    if x.root != y.root || x.origin != y.origin { return false; }
+    if x.rule == y.rule { return true; }
+    var a = es.rules[x.rule];
+    var b = es.rules[y.rule];
+    if a.sel != b.sel || a.pe != b.pe || a.spec != b.spec || a.layer != b.layer || a.cont >= 0 || b.cont >= 0 || a.scope >= 0 || b.scope >= 0 ||
+       es.starting_rules.contains(x.rule) || es.starting_rules.contains(y.rule) { return false; }
+    if a.d0 < 0 && b.d0 < 0 {
+        let v = es.lazy_decls[-1 - (a.d0 as i64)];
+        let w = es.lazy_decls[-1 - (b.d0 as i64)];
+        if v.d0 < 0 && w.d0 < 0 {
+            if v.base != w.base || v.quirks != w.quirks || v.hi - v.lo != w.hi - w.lo { return false; }
+            let i = es.strs[v.text].start + (v.lo as i64);
+            let j = es.strs[w.text].start + (w.lo as i64);
+            for k in (v.hi - v.lo) as i64 { if es.units[i + k] != es.units[j + k] { return false; } }
+            return true;
+        }
+    }
+    css_rule_ready(es, x.rule);
+    css_rule_ready(es, y.rule);
+    a = es.rules[x.rule];
+    b = es.rules[y.rule];
+    if a.dn != b.dn { return false; }
+    for k in a.dn {
+        let d = es.decls[a.d0 + k];
+        let e = es.decls[b.d0 + k];
+        if d.prop != e.prop || d.name != e.name || d.imp != e.imp || d.flow != e.flow || d.base != e.base ||
+           d.v.k != e.v.k || d.v.a != e.v.a || d.v.b != e.v.b { return false; }
+        if d.v.s != e.v.s && (d.v.k != CV_STR || d.v.s < 0 || e.v.s < 0 || !str_eq(es, d.v.s, e.v.s)) { return false; }
+        if d.v.source != e.v.source && (d.v.source < 0 || e.v.source < 0 || !str_eq(es, d.v.source, e.v.source)) { return false; }
+    }
+    return true;
+}
+// Marks element n if one of the rules in es.act, which came or went, is for it.
+fn sheet_mark(es: Es&, n: i64, pes: const i64[:]) {
+    if es.nodes[n].style < 0 { return; }
+    var hit = false;
+    var under = false;
+    for pe in pes {
+        es.mlist.clear();
+        es.mkeys.clear();
+        es.mhosts.clear();
+        css_match_collect(es, n, pe);
+        if es.mlist.len == 0 { continue; }
+        hit = true;
+        // What is under it can inherit what styles_anim_self_only doesn't
+        // compare, or has a style that only this element's rules make.
+        if pe >= 0 && pe != W_BEFORE && pe != W_AFTER { under = true; }
+        for m in es.mlist {
+            let ri = es.act[m].rule as i64;
+            css_rule_ready(es, ri);
+            let r = es.rules[ri];
+            for k in r.dn { if es.decls[r.d0 + k].prop < 0 { under = true; } }
+        }
+    }
+    if !hit { return; }
+    // Lengths and the page itself go by the root element.
+    let p = es.nodes[n].parent;
+    if p == es.doc || es.doc_quirks && es.nodes[n].name == A_BODY { es.sd_full = true; return; }
+    // What is in a slot inherits from it, and is outside of its tree.
+    var top: i64 = -1;
+    var host = nd_host(es, node_root(es, n));
+    while host >= 0 {
+        if es.nodes[host].first >= 0 { top = host; }
+        host = nd_host(es, node_root(es, host));
+    }
+    if top >= 0 { style_mark(es, top); }
+    if under { style_mark(es, n); } else { style_mark_anim(es, n); }
+}
+recursive fn sheet_marks(es: Es&, root: i64, pes: const i64[:]) {
+    let was = cur_style_root;
+    cur_style_root = root;
+    cls_cache_gen += 1;
+    var n = node_next(es, root, root);
+    while n >= 0 && !es.sd_full {
+        if es.nodes[n].kind == NK_ELEMENT {
+            sheet_mark(es, n, pes);
+            let shadow = nd_shadow(es, n);
+            if shadow >= 0 { sheet_marks(es, shadow, pes); }
+            if es.nodes[n].name == A_USE { let copy = nd_copy(es, n); if copy >= 0 { sheet_marks(es, copy, pes); } }
+        }
+        n = node_next(es, n, root);
+    }
+    cur_style_root = was;
+}
+// Only style sheets came, went or changed, besides what is marked already.
+// Finds the rules that are new or gone and marks the elements they are for, or
+// gives up and has everything styled again.
+//
+// A rule that is gone is looked for in the tree as it is now. Where a change to
+// the tree has made a difference to it, that has marked the element.
+fn style_sheets(es: Es&) {
+    es.sheets_dirty = false;
+    if es.sd_full { return; }
+    es.flow_ver = -1;
+    es.hi_measured = -1;
+    es.layout_struct_dirty = true;
+    es.sd_full = true;
+    if es.ua_sheet < 0 || es.root_st < 0 || es.rule_stale || es.cq_again || es.cq_used || es.any_parts || es.cvd_on ||
+       es.vts.len > 0 || es.forced_pseudo.count > 0 || sheets_full(es) { return; }
+    var act: ActRule[>..] = []; act.append(es.act[..]);
+    var named: i64[>..] = []; named.append(es.named_use[..]);
+    var named_roots: i64[>..] = []; named_roots.append(es.named_roots[..]);
+    var regs: i64[>..] = []; regs.append(es.reg_use[..]);
+    var funcs: i64[>..] = []; funcs.append(es.func_use[..]);
+    var func_roots: i64[>..] = []; func_roots.append(es.func_roots[..]);
+    var places: i64[>..] = [];
+    for l in es.layers { places.push(if l.seq < 0 { -1 } else { l.at }); }
+    let fonts = font_cache_gen;
+    sheets_collect(es, false);
+    if es.cq_used || es.any_parts || font_cache_gen != fonts ||
+       es.reg_use.len != regs.len || es.func_use.len != funcs.len { return; }
+    for i in regs.len { if regs[i] != es.reg_use[i] { return; } }
+    for i in funcs.len { if funcs[i] != es.func_use[i] || func_roots[i] != es.func_roots[i] { return; } }
+    // An @scope without a selector goes by where its sheet is, or was.
+    for c in es.scopes { if c.start < 0 && c.owner >= 0 { return; } }
+    for i in places.len { if places[i] >= 0 && es.layers[i].seq >= 0 && es.layers[i].at != places[i] { return; } }
+    // Keyframes concern what has an animation. The others with a name can
+    // be asked for anywhere.
+    var lo: i64 = 0;
+    while lo < named.len && lo < es.named_use.len && named[lo] == es.named_use[lo] && named_roots[lo] == es.named_roots[lo] { lo += 1; }
+    if lo < named.len || lo < es.named_use.len {
+        for i in lo..named.len { if !keyframes_or_page(es, named[i]) { return; } }
+        for i in lo..es.named_use.len { if !keyframes_or_page(es, es.named_use[i]) { return; } }
+        css_named_rules(es);
+        es.sd_full = false;
+        for x in es.css_moving { style_mark(es, motion_node(x)); }
+        if es.sd_full { return; }
+    }
+    // Rules that are still there, in the same order, change nothing.
+    var a = 0; var b = 0;
+    var a1 = act.len; var b1 = es.act.len;
+    while a < a1 && b < b1 && act_same(es, act[a], es.act[b]) { a += 1; b += 1; }
+    while a < a1 && b < b1 && act_same(es, act[a1 - 1], es.act[b1 - 1]) { a1 -= 1; b1 -= 1; }
+    es.sd_full = false;
+    var ids_same = act.len == es.act.len;
+    for i in act.len { if ids_same && act[i].rule != es.act[i].rule { ids_same = false; } }
+    if a == a1 && b == b1 && ids_same { es.act.clear(); es.act.append(act[..]); es.rule_stale = false; return; }
+    if a < a1 || b < b1 {
+        var now: ActRule[>..] = []; now.append(es.act[..]);
+        es.act.clear();
+        var place = dictionary<i64, i64> {};
+        for i in b..b1 { place.insert(((now[i].root as i64) + 1) << 32 | now[i].rule as i64, i); }
+        var from = b;
+        for i in a..a1 {
+            let at = dict_or(place, ((act[i].root as i64) + 1) << 32 | act[i].rule as i64, -1);
+            if at < from { es.act.push(act[i]); continue; }
+            for k in from..at { es.act.push(now[k]); }
+            from = at + 1;
+        }
+        for k in from..b1 { es.act.push(now[k]); }
+        var pes: i64[>..] = [];
+        for x in es.act {
+            let r = es.rules[x.rule];
+            if r.cont >= 0 { es.sd_full = true; }
+            var known = false;
+            for pe in pes { if pe == r.pe as i64 { known = true; } }
+            if !known { pes.push(r.pe as i64); }
+        }
+        if !es.sd_full {
+            css_index(es);
+            es.include_starting = true;
+            sheet_marks(es, es.doc, pes[..]);
+            es.include_starting = false;
+        }
+        if es.cq_used { es.sd_full = true; }
+        es.act.clear();
+        es.act.append(now[..]);
+    }
+    if !es.sd_full { css_index(es); }
+}
+fn keyframes_or_page(es: const Es&, i: i64) -> bool { let r = es.named_rules[i]; return r.page || !r.counter && !r.try_rule && r.font == 0; }
 fn style_all(es: Es&) {
     let prev_style_ver = es.style_ver;
     es.style_ver = es.dom_ver;
     if es.sheet_parts.len > 0 { sheet_parts_join(es); }
     if es.use_nodes.len > 0 { uses_sync(es, es.doc); }
+    if es.sheets_dirty { style_sheets(es); }
     // Image IDs stay stable for outstanding callbacks. Periodically
     // rediscover URLs in a full cascade, including pseudo elements and
     // SVG images. Partial walks alone cannot prove a resource is unused.
@@ -5392,45 +5607,10 @@ fn style_all(es: Es&) {
             return;
         }
     }
-    es.has_vt_rule = false;
     es.layout_struct_dirty = true;
     es.page_night = page_schemes(es);
-    es.act.clear();
-    es.rule_stale = true;
-    es.css_seq = 0;
-    for i in es.layers.len { es.layers[i].seq = -1; }
-    es.named_use.clear();
-    es.named_roots.clear();
-    // A CSS-connected face is unavailable until its sheet and media match.
-    for w, i in es.web_fonts {
-        if w.live && w.owner >= 0 && w.realm == es.shown { es.web_fonts[i].layer = -2; }
-    }
-    es.reg_use.clear();
-    es.func_use.clear();
-    es.func_roots.clear();
-    if es.ua_sheet < 0 { css_init(es); }
-    let recycle = !es.cq_again && (es.sheets.len > es.sheet_limit ||
-        es.sheet_units > es.sheet_unit_limit || es.sel.len > es.selector_limit);
-    if recycle { discard_author_sheets(es); }
-    css_activate(es, es.ua_sheet, 0, -1);
-    if es.has_math { css_activate(es, es.ua_math, 0, -1); }
-    if es.doc_quirks && es.ua_quirks >= 0 { css_activate(es, es.ua_quirks, 0, -1); }
-    css_collect(es, es.doc);
-    // What a <use> shows of another file has the styles of that file.
-    for root in es.use_roots { css_collect(es, root); }
-    if es.adopted >= 0 { let sh = css_sheet(es, es.adopted, es.doc); css_activate(es, sh, 1, es.doc); }
-    if recycle {
-        // Leave headroom for large documents with many live sheets.
-        es.sheet_limit = es.sheets.len + max(256, es.sheets.len);
-        es.selector_limit = es.sel.len + max(65536, es.sel.len);
-        es.sheet_unit_limit = es.sheet_units + max(524288, es.sheet_units);
-    }
-    if es.layers.len > 0 { css_layer_order(es, -1, 0); }
-    for w, i in es.web_fonts {
-        if !w.live || w.owner < 0 || w.realm != es.shown { continue; }
-        let priority = if w.layer == -2 { -1 } else { css_layer_at(es, w.layer) };
-        if priority != w.priority { es.web_fonts[i].priority = priority; es.face_of.clear(); font_cache_gen += 1; }
-    }
+    es.sheets_dirty = false;
+    sheets_collect(es, !es.cq_again && sheets_full(es));
     css_named_rules(es);
     // A partial pass appends to cvals, so its previous styles are still
     // there on the first container retry. Later retries reuse this copy.
@@ -6887,7 +7067,7 @@ fn style_partial(es: Es&, layout_synced: bool) {
                         if nd_shadow(es, up) >= 0 { targeted = false; break; }
                         up = es.nodes[up].parent;
                     }
-                    if !in_doc && nd_from(es, nd) >= 0 { targeted = false; }
+                    if !in_doc && (nd_from(es, nd) >= 0 || nd_host(es, node_root(es, nd)) >= 0) { targeted = false; }
                     if !targeted { break; }
                     if !in_doc { continue; }
                 }

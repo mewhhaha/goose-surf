@@ -36,6 +36,19 @@ const cost = async page => {
     const put = (parent, name) => () => parent.appendChild(document.createElement(name)), out = e => e.remove();
     time('everything', i => document.documentElement.setAttribute('data-x', i));
     time('child of <html>', put(document.documentElement, 'x-pane'), out);
+    const sheet = css => () => { const e = document.createElement('style'); e.textContent = css; document.head.append(e); return e; };
+    time('sheet for no element', sheet('.none { color: red }'), out);
+    time('sheet for one element', sheet('.k7:first-child, .t:nth-child(5) > i { color: red }'), out);
+    const own = sheet(Array.from({length: 50}, (_, i) => `.own${i} { color: red }`).join(''))().sheet;
+    time('insertRule', () => own.insertRule('.none { color: red }', 20), () => own.deleteRule(20));
+    const adopted = new CSSStyleSheet();
+    document.adoptedStyleSheets = [adopted];
+    time('replaceSync', i => adopted.replaceSync(`.none { width: ${i}px }`));
+    time('component with a sheet', () => {
+      const e = document.createElement('div');
+      e.attachShadow({mode: 'open'}).innerHTML = '<style>b { color: red }</style><b>name</b>';
+      return document.body.appendChild(e);
+    }, out);
     return tests;
   });
   for (const [what, ms] of Object.entries(times)) if (what !== 'everything') {
@@ -46,9 +59,11 @@ const cost = async page => {
 
 // Every step changes a page made anew. What it comes to is compared with the
 // styles after a change that has them all worked out again.
-const PAGE = `<head><style>html { font-size: 16px } p { margin: 0 }</style></head>
+const PAGE = `<head><style>html { font-size: 16px } p { margin: 0 } li { border-top: 3px solid }</style><style>@layer one, two; @layer two { .b { color: rgb(2, 0, 0) } } .c { color: rgb(3, 0, 0) }
+@keyframes move { to { width: 50px } } .d { animation: move 9s paused -3s } .e { translate: inherit; border-top: 1px solid } li { border-top: 1px solid }</style></head>
 <body><div id=a class="a one"><p class=b>text <b class=c>bold</b></p><p class=d><i class=e>slanted</i></p></div>
 <ul id=l><li>1</li><li class=b>2</li><li>3</li></ul></body>`;
+const add = (css, parent = 'document.head', before = 'null') => `() => { const e = document.createElement('style'); e.textContent = ${JSON.stringify(css)}; const p = ${parent}; p.insertBefore(e, ${before}); }`;
 const STEPS = {
   'child of <html>': () => document.documentElement.appendChild(document.createElement('x-pane')),
   'child of <html>, for a sibling rule': () => {
@@ -57,6 +72,77 @@ const STEPS = {
     document.documentElement.append(document.createElement('x-pane'));
   },
   'text in <html>': () => document.documentElement.append('text'),
+  'sheet': add('.b { color: rgb(9, 0, 0) } p:has(> .c) + .d { width: 40px } li:nth-child(2) { font-size: 20px }'),
+  'sheet before the others': add('.c { color: red; background-color: red }', 'document.head', 'p.firstChild'),
+  'sheet in <html>': add('.c { color: rgb(9, 0, 0) }', 'document.documentElement'),
+  'pseudo-elements': add('li::before { content: "x" } .b::marker { color: red } .b::first-line { color: blue } #l { list-style-type: square }'),
+  'inherited values': add('#a { --x: 1px; caret-color: red; text-decoration: underline } #l { font-size: 2em; color: red }'),
+  'values that a child asks for': add('.d { translate: 3px } #l { border-top: 5px solid } .b { width: 50% }'),
+  'all': add('#a { all: unset }'),
+  'root element': add('html { font-size: 20px } #a { width: 10rem }'),
+  'every element': add('* { --y: 1 }'),
+  'rule for a layer': add('@layer one { .b { color: red; font-size: 9px } } @layer two { .b { background-color: red } }'),
+  'layer in front of the others': add('@layer zero { .b { color: red } } @layer zero.x { .b { width: 9px } }', 'document.head', 'p.firstChild'),
+  '@media': add('@media (min-width: 1px) { .b { color: red } } @media print { .b { width: 1px } }'),
+  '@container': add('#a { container-type: inline-size } @container (min-width: 1px) { .c { color: red } }'),
+  '@scope': add('@scope (#a) to (.d) { :scope { color: red } .c { width: 9px } i { width: 9px } }'),
+  '@scope by the place of the sheet': () => {
+    const e = document.createElement('style');
+    e.textContent = '@scope { :scope { color: red } i, li { width: 9px; display: block } }';
+    document.querySelector('.d').append(e);
+    getComputedStyle(e).color;
+    document.querySelector('#l').append(e);
+  },
+  '@property': add('@property --x { syntax: "<length>"; inherits: false; initial-value: 7px }'),
+  '@keyframes': add('@keyframes move { to { width: 90px } }'),
+  '@counter-style': add('@counter-style mark { system: cyclic; symbols: "yyyyyy" } #l { list-style-type: mark; list-style-position: inside; width: min-content }'),
+  '@function': add('@function --f(--n) { result: calc(var(--n) * 2) } .b { width: --f(9px) }'),
+  '@import': add('@import url("data:text/css,.b{color:red}") layer(one); .c { color: blue }') ,
+  'container units': add('.b { width: 10cqw }'),
+  'sheet removed': () => document.head.lastChild.remove(),
+  'sheet moved': () => document.head.prepend(document.head.lastChild),
+  'text of a sheet': () => { document.head.lastChild.firstChild.data = '.c { color: rgb(3, 0, 0); width: 3px } .b { color: rgb(4, 0, 0) }'; },
+  'sheet disabled': () => { document.head.lastChild.sheet.disabled = true; },
+  'sheet for print': () => { document.head.lastChild.media = 'print'; },
+  'insertRule': () => document.head.lastChild.sheet.insertRule('.b { color: red; width: 7px }', 1),
+  'deleteRule': () => document.head.lastChild.sheet.deleteRule(4),
+  'style of a rule': () => document.head.lastChild.sheet.cssRules[2].style.setProperty('color', 'red'),
+  'selector of a rule': () => { document.head.lastChild.sheet.cssRules[2].selectorText = '.e'; },
+  'adopted sheets': () => {
+    const one = new CSSStyleSheet(), two = new CSSStyleSheet();
+    one.replaceSync('.b { width: 9px }'); two.replaceSync('.b { width: 8px }');
+    document.adoptedStyleSheets = [one, two];
+    getComputedStyle(document.querySelector('.b')).width;
+    document.adoptedStyleSheets = [two, one];
+    getComputedStyle(document.querySelector('.b')).width;
+    two.replaceSync('.e { color: red }');
+  },
+  'sheet and element at once': () => {
+    document.head.append(Object.assign(document.createElement('style'), {textContent: '.b + .new { color: red } .new + li { width: 9px } li:last-child { color: blue }'}));
+    document.querySelectorAll('li')[1].after(Object.assign(document.createElement('li'), {className: 'new'}));
+    document.querySelector('.b').className = 'f';
+  },
+  'component': () => {
+    const e = document.createElement('div'), p = document.querySelector('.d');
+    e.attachShadow({mode: 'open'}).innerHTML = '<style>:host { color: red } ::slotted(.d) { width: 9px } b { width: 3px } slot { font-size: 30px }</style><b part=in>x</b><slot></slot>';
+    p.replaceWith(e);
+    e.append(p);
+    getComputedStyle(p).width;
+    document.head.append(Object.assign(document.createElement('style'), {textContent: 'div::part(in) { background-color: red }'}));
+  },
+  'sheet that a slot inherits': () => {
+    const e = document.createElement('div'), p = document.querySelector('.d'), sheet = new CSSStyleSheet();
+    const root = e.attachShadow({mode: 'open'});
+    root.innerHTML = '<slot></slot>';
+    root.adoptedStyleSheets = [sheet];
+    p.replaceWith(e);
+    e.append(p);
+    getComputedStyle(p).width;
+    sheet.replaceSync('slot { font-size: 30px; --x: 1 }');
+  },
+  'transition': () => {
+    document.head.append(Object.assign(document.createElement('style'), {textContent: '.c { transition: color 1000s steps(2, start); color: rgb(103, 0, 0) }'}));
+  },
   // All styles are made anew for this one, so no box may keep an old number.
   'an element styled when asked for': () => {
     const e = document.createElement('style'), a = document.querySelector('#a');
@@ -80,6 +166,7 @@ const styles = async page => {
       })));
       const before = read();
       await eval(source)();
+      await new Promise(done => setTimeout(done));
       const after = read();
       document.documentElement.setAttribute('data-x', '');
       const anew = read();

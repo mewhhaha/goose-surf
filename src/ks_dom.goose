@@ -358,15 +358,17 @@ fn link_is_stylesheet(es: const Es&, n: i64) -> bool {
     return false;
 }
 // Does the element (or what's under it) say how the document is styled?
-recursive fn styles_doc(es: Es&, n: i64) -> bool {
-    if es.nodes[n].kind != NK_ELEMENT { return false; }
+// 1: with style sheets, its own or those in its shadow tree. 2: otherwise.
+recursive fn styles_doc(es: Es&, n: i64) -> i64 {
+    if es.nodes[n].kind != NK_ELEMENT { return 0; }
     let k = es.nodes[n].name;
-    if k == A_LINK { return link_is_stylesheet(es, n); }
-    if k == A_STYLE || k == A_SLOT || k == A_HTML || k == A_BODY || k == A_HEAD || nd_shadow(es, n) >= 0 { return true; }
-    if es.nodes[n].ns == 0 && (k == A_META || k == A_BASE) { return true; }
+    if k == A_LINK { return if link_is_stylesheet(es, n) { 1 } else { 0 }; }
+    if k == A_SLOT || k == A_HTML || k == A_BODY || k == A_HEAD { return 2; }
+    if es.nodes[n].ns == 0 && (k == A_META || k == A_BASE) { return 2; }
+    var says: i64 = if k == A_STYLE || nd_shadow(es, n) >= 0 { 1 } else { 0 };
     var c = es.nodes[n].first;
-    while c >= 0 { if styles_doc(es, c) { return true; } c = es.nodes[c].next; }
-    return false;
+    while c >= 0 && says < 2 { says = max(says, styles_doc(es, c)); c = es.nodes[c].next; }
+    return says;
 }
 fn advance_dom_ver_inert(es: Es&) {
     let prev_ver = es.dom_ver;
@@ -402,6 +404,11 @@ fn touch_node(es: Es&, n: i64) -> bool {
 fn touch_document(es: Es&, n: i64) {
     es.use_ver += 1;
     if touch_node(es, n) { es.sd_full = true; }
+}
+// The style sheet of element n changed, or those that the root n adopted.
+fn touch_sheets(es: Es&, n: i64) {
+    es.use_ver += 1;
+    if touch_node(es, n) { es.sheets_dirty = true; }
 }
 // Node n is to be painted again: styles and layout go by nothing that changed.
 fn touch_paint(es: Es&, n: i64) {
@@ -719,7 +726,8 @@ fn mark_attr_change(es: Es&, n: i64, name: i64, was: i64, now: i64) {
             if es.sd_full { return; }
         }
     }
-    if name == A_SLOT || (ever_parsed_context && name != A_STYLE) || k == A_STYLE || k == A_LINK || k == A_SLOT || k == A_HTML || k == A_BODY || nd_shadow(es, n) >= 0 || (p >= 0 && nd_shadow(es, p) >= 0) || (es.nodes[n].ns == 0 && (k == A_META || k == A_BASE)) { es.sd_full = true; es.layout_struct_dirty = true; return; }
+    if k == A_STYLE || k == A_LINK { es.sheets_dirty = true; }
+    if name == A_SLOT || (ever_parsed_context && name != A_STYLE) || k == A_SLOT || k == A_HTML || k == A_BODY || nd_shadow(es, n) >= 0 || (p >= 0 && nd_shadow(es, p) >= 0) || (es.nodes[n].ns == 0 && (k == A_META || k == A_BASE)) { es.sd_full = true; es.layout_struct_dirty = true; return; }
     if es.nodes[n].ns == 0 && (k == A_OPTION || k == A_OPTGROUP) && name == A_DISABLED { mark_select(es, p); }
     if (sx_pseudo_dep & 32768) != 0 && es.nodes[n].ns == 0 {
         let control = k == A_INPUT_TAG || k == A_SELECT || k == A_TEXTAREA;
@@ -906,7 +914,9 @@ fn touch_tree(es: Es&, parent: i64, n: i64, gone: bool) {
         }
         if seen { has_invalidate(es, parent); if es.sd_full { return; } }
     }
-    if es.nodes[parent].kind != NK_ELEMENT || nd_shadow(es, parent) >= 0 || styles_doc(es, n) || es.nodes[parent].name == A_STYLE || es.nodes[parent].name == A_TEXTAREA || es.nodes[parent].name == A_HTML && es.nodes[n].kind != NK_ELEMENT { es.sd_full = true; return; }
+    let says = styles_doc(es, n);
+    if says == 1 || es.nodes[parent].name == A_STYLE { es.sheets_dirty = true; }
+    if es.nodes[parent].kind != NK_ELEMENT || nd_shadow(es, parent) >= 0 || says == 2 || es.nodes[parent].name == A_TEXTAREA || es.nodes[parent].name == A_HTML && es.nodes[n].kind != NK_ELEMENT { es.sd_full = true; return; }
     if es.nodes[n].name == A_SUMMARY && is_details(es, parent) { style_mark(es, parent); }
     if !gone { style_mark(es, n); }
     if es.nodes[n].kind != NK_ELEMENT {
@@ -993,7 +1003,8 @@ fn change_text(es: Es&, n: i64, data: i64) {
     es.layout_struct_dirty = true;
     if es.sx_auto_dir { touch_direction(es, p); }
     let empty_flip = (es.strs[old].len == 0) != (es.strs[data].len == 0);
-    if (empty_flip && es.sx_has > 0 && (es.has_struct || es.has_any || (has_gate_active(es) && (es.has_gate_struct || es.has_gate_any)))) || es.nodes[p].kind != NK_ELEMENT || es.nodes[p].name == A_STYLE || es.nodes[p].name == A_TEXTAREA { es.sd_full = true; return; }
+    if (empty_flip && es.sx_has > 0 && (es.has_struct || es.has_any || (has_gate_active(es) && (es.has_gate_struct || es.has_gate_any)))) || es.nodes[p].kind != NK_ELEMENT || es.nodes[p].name == A_TEXTAREA { es.sd_full = true; return; }
+    if es.nodes[p].name == A_STYLE { es.sheets_dirty = true; }
     if empty_flip { touch_empty(es, p); }
     if es.layout_ver == es.dom_ver - 1 && es.nodes[n].kind == NK_TEXT && es.nodes[n].prev < 0 && es.nodes[n].next < 0 {
         es.flow_ver = es.dom_ver;
