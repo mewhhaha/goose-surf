@@ -1,5 +1,5 @@
-// Messages to dedicated workers and back, which cross the host as bytes: what
-// arrives, in which order, before the worker runs and after it has ended, and
+// Messages to dedicated workers and back, and through ports and channels to
+// them, which cross the host as bytes: what arrives, in which order, before the worker runs and after it has ended, and
 // that a large buffer doesn't cost far more than other work on its bytes.
 // KS_HOST names a native host; without it the Node host runs. --chromium
 // checks the expectations in the browser CHROMIUM names.
@@ -113,6 +113,39 @@ async function order() {
   return out;
 }
 
+// A port in a worker, and broadcasts to workers.
+async function channels() {
+  const out = {}, far = start('onmessage = e => { const port = e.data; port.onmessage = e => port.postMessage(e.data, e.data?.move ?? []); }');
+  const {port1, port2} = new MessageChannel(), buffer = filled(300000), check = sum(buffer);
+  // Some are in the queue of the port when it leaves, the others follow it.
+  const heard = [], done = new Promise(ok => { port1.onmessage = e => { heard.push(e.data); if (e.data === 'end') ok(); }; });
+  port1.postMessage({buffer, move: [buffer]}, [buffer]);
+  port1.postMessage({text: 'é'.repeat(300), at: new Date(3)});
+  far.postMessage(port2, [port2]);
+  const later = filled(70000), inner = new MessageChannel();
+  port1.postMessage({move: [later], blob: new Blob(['abc'])}, [later]);
+  port1.postMessage({move: [inner.port2]}, [inner.port2]);
+  port1.postMessage('end');
+  await done;
+  const through = next(inner.port1);
+  heard[3].move[0].postMessage(new Uint8Array([4, 5]));
+  out.port = [sum(heard[0].buffer) === check, heard[0].buffer === heard[0].move[0], heard[1].text.length, +heard[1].at, heard[2].move[0].byteLength, await heard[2].blob.text(), (await through).join(), heard.length];
+
+  const listen = 'const c = new BroadcastChannel("news"); c.onmessage = e => { const d = e.data; postMessage([d.bytes.length, d.bytes[1], d.map.get("k"), d.bytes.buffer === d.same].join()); }; postMessage("ready");';
+  const workers = [start(listen), start(listen), start(`new Worker(URL.createObjectURL(new Blob([${JSON.stringify(listen)}]))).onmessage = e => postMessage(e.data);`)];
+  await Promise.all(workers.map(next));
+  const near = new BroadcastChannel('news'), from = new BroadcastChannel('news'), bytes = new Uint8Array(filled(200000));
+  const all = Promise.all([...workers, near].map(next));
+  from.postMessage({bytes, same: bytes.buffer, map: new Map([['k', 'v']])});
+  const got = await all;
+  out.cast = [...got.slice(0, 3), got[3].bytes.length];
+  const speaker = start('new BroadcastChannel("news").postMessage({bytes: new Uint8Array(100000), map: new Map()})');
+  out.heard = (await next(near)).bytes.length;
+  for (const w of [far, speaker, ...workers]) w.terminate();
+  near.close(); from.close();
+  return out;
+}
+
 // Against work on the same bytes in the same page, as machines differ.
 async function cost() {
   const worker = start(echo), size = 4 << 20;
@@ -151,6 +184,11 @@ try {
     closed: '70000,4', terminated: [100000, 0], nested: true, module: 2, many: true,
   });
   console.log('ok order');
+
+  assert.deepEqual(await page.evaluate(channels), {
+    port: [true, true, 300, 3, 70000, 'abc', '4,5', 5], cast: ['200000,7,v,true', '200000,7,v,true', '200000,7,v,true', 200000], heard: 100000,
+  });
+  console.log('ok channels');
 
   const {there, encode, size} = await page.evaluate(cost);
   assert.equal(size, 4 << 20);

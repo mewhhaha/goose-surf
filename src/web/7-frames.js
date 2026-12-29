@@ -1078,7 +1078,7 @@ K.workerEvent = (m, bytes) => {
   if (!w) return;
   if (m.type === 'policy') mayLoad('worker', m.url, null, { asked: m.asked });
   else if (m.type === 'timed') { if (w._from !== undefined) K.recordResource('other', m.url, w._from, m); } // a shared worker isn't the page's
-  else if (m.type === 'message') deliver(w, workerRecordOf(m, bytes));
+  else if (m.type === 'message') deliver(w, receivedRecord(m, bytes));
   else if (m.plain) fire(w, new Event('error', { cancelable: true }));
   else if (fire(w, new ErrorEvent('error', { message: m.message, filename: m.filename, lineno: m.lineno, colno: m.colno, error: null, cancelable: true }))) fire(G, new ErrorEvent('error', { message: m.message, filename: m.filename, lineno: m.lineno, colno: m.colno, error: null, cancelable: true }));
 };
@@ -1293,7 +1293,7 @@ K.workerMessage = (m, bytes) => {
       const event = new MessageEvent('connect',{ports,source:ports[0],origin:G.origin,data:''});
       hide(event, MESSAGE_ORIGIN, K.comparisonOrigin());
       fire(G, event);
-    } else deliver(G,workerRecordOf(m, bytes));
+    } else deliver(G,receivedRecord(m, bytes));
   }
 };
 const listening = () => { const l = unheard; unheard = null; l.forEach(([m, bytes]) => setTimeout(() => K.workerMessage(m, bytes), 0)); };

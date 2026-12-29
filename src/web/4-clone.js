@@ -283,16 +283,20 @@ const transferOf = (o, metadata) => {
   if (metadata && o.includeUserActivation) metadata.activation = activationSnapshot();
   return transferList(o.transfer);
 };
-// A message for a worker or from one: what the host reads of it, and its bytes.
 const workerRecord = (message, options) => {
   const metadata = {}, transfer = transferOf(options, metadata);
   const record = serialize(message, transfer, "'postMessage' on 'Worker'", false, !metadata.activation && 'away');
   record.activation = metadata.activation;
+  return sentRecord(record);
+};
+// A record for another process as what the host reads of it and its bytes, or
+// as text if there is something in it that can't be packed.
+const sentRecord = record => {
   if (record.bytes) return [{ plain: true }, record.bytes];
   const payload = shipped(record), bytes = plainly(prototypes => $.packPlain(payload, prototypes, []));
   return bytes ? [{}, bytes] : [{ data: textOf(payload) }];
 };
-const workerRecordOf = ({ plain, data }, bytes) => {
+const receivedRecord = ({ plain, data }, bytes) => {
   if (data !== undefined) return unwire(data);
   if (!plain) try { return landed($.unpackPlain(bytes, [], [])); } catch {}
   return { list: [], ports: [], bytes, texts: [] };
@@ -438,11 +442,11 @@ const sendTo = (port, message, transfer, activation) => {
   const target = state.other ? sharedPorts().get(state.other) : null;
   // a port sent through itself is lost, and its channel with it
   const doomed = target && transfer.some(t => t[PORT] === target);
-  const record = serialize(message, transfer, "'postMessage' on 'MessagePort'", false, !!target);
+  const record = serialize(message, transfer, "'postMessage' on 'MessagePort'", false, target ? true : !activation && 'away');
   if (doomed || !state.other) return;
   if (activation) record.activation = activation;
   if (target) toPort(target, record);
-  else $.post('port', JSON.stringify({ to: state.other, data: wire(record) }));
+  else { const [head, bytes] = sentRecord(record); $.post('port', JSON.stringify({ to: state.other, ...head }), bytes); }
 };
 const closePort = state => {
   const { id, other } = state;
@@ -461,10 +465,10 @@ const otherClosed = state => queueTask(() => {
   state.other = null;
 });
 // The host brought something for a port.
-K.portEvent = ({ id, data, closed }) => {
-  const state = sharedPorts().get(id);
+K.portEvent = (m, bytes) => {
+  const state = sharedPorts().get(m.id);
   if (!state) return;
-  if (closed) (state.notifyClosed || otherClosed)(state); else toPort(state, unwire(data));
+  if (m.closed) (state.notifyClosed || otherClosed)(state); else toPort(state, receivedRecord(m, bytes));
 };
 const portOf = p => { if (!p || !p[PORT]) throw new TypeError('Illegal invocation'); return p[PORT]; };
 class MessagePort extends EventTarget {
@@ -520,9 +524,9 @@ class BroadcastChannel extends EventTarget {
     if (!list.includes(this)) fail('InvalidStateError', "Failed to execute 'postMessage' on 'BroadcastChannel': Channel is closed");
     const record = serialize(message, [], "'postMessage' on 'BroadcastChannel'");
     hearCast(name, record, this);
-    let data = null;
-    try { data = wire(record); } catch { return; }
-    $.post('broadcast', JSON.stringify({ name, data }));
+    let head, bytes;
+    try { [head, bytes] = sentRecord(record); } catch { return; }
+    $.post('broadcast', JSON.stringify({ name, ...head }), bytes);
   }
   close() { castName(this); const list = sharedCasts(), i = list.indexOf(this); if (i >= 0) list.splice(i, 1); }
 }
@@ -539,7 +543,7 @@ K.dropCasts = () => {
   const list = treeState.casts;
   for (let i = list.length - 1; i >= 0; i--) if (list[i]._owner === K) list.splice(i, 1);
 };
-K.broadcast = ({ name, data }) => hearCast(name, unwire(data), null);
+K.broadcast = (m, bytes) => hearCast(m.name, receivedRecord(m, bytes), null);
 // The documents that share a process are of one origin.
 K.originHere = () => (embedder ? embedder.originHere() : K.may('same-origin') ? G.location.origin : 'null');
 onHandlers(BroadcastChannel.prototype, ['message', 'messageerror']);

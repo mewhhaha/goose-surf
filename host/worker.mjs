@@ -688,7 +688,7 @@ export class SharedWorkers {
   }
   broadcast(originKey,from,broadcast,matches) {
     for (const {worker} of this.#entries.values()) if (worker.originKey === originKey && worker.engine !== from && matches(worker.page))
-      worker.engine.fetched(-1,{broadcast});
+      worker.engine.message('broadcast',broadcast);
   }
   leave(frame) {
     for (const entry of [...this.#entries.values()]) {

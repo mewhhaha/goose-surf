@@ -10,7 +10,7 @@ const IDLE_0 = Object.freeze({ idle: 0 });
 const COMMITTED_TRUE = Object.freeze({ committed: true });
 const EXPR_HANDLES = new Map();
 // What a page posts with bytes behind it, and the property that gets them.
-const RAW_POSTS = new Map([['workerMessage', 'bytes'], ['workerSays', 'bytes']]);
+const RAW_POSTS = new Map([['workerMessage', 'bytes'], ['workerSays', 'bytes'], ['port', 'bytes'], ['broadcast', 'bytes']]);
 const RAW_MAX = 2 ** 30;
 
 export class Engine {
@@ -190,6 +190,11 @@ export class Engine {
       this.#materialize(true);
     }
     this.#send({ t: 'fetched', id, r });
+  }
+  // A message for a script: {[name]: m}, whose bytes nobody reads on the way.
+  message(name, { bytes, ...m }) {
+    if (bytes instanceof Buffer) this.pass(`{${JSON.stringify(name)}:${JSON.stringify(m)},"raw":"bytes","buffer":true}`, bytes);
+    else this.fetched(-1, { [name]: m });
   }
   // Like fetched(-1, ...) with an answer that is JSON already, and bytes for
   // the property that it names. There can be thousands of these.
@@ -434,6 +439,7 @@ class Seat {
   callWhilePaused(method, params) { return this.#engine.callWhilePaused(method, params, this.#place); }
   commit(message) { this.#send({ t: 'enter', place: this.#place, ...message }); }
   fetched(id, r) { this.#send({ t: 'fetched', place: this.#place, id, r }); }
+  message = Engine.prototype.message;
   pass(json, bytes) { this.#engine.pass(json, bytes, `"place":${this.#place},`); }
   answerDialog(accept, text) { this.#engine.answerDialog(accept, text); }
   seat(place) { return this.#engine.seat(place); }
