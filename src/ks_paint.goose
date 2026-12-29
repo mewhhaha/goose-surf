@@ -155,7 +155,17 @@ recursive fn glyph_outline(es: Es&, face: i64, g: i64, a: f64, b: f64, c: f64, d
 }
 fn fi8(es: const Es&, at: i64) -> i64 { let v = fu8(es, at); if v >= 128 { return v - 256; } return v; }
 fn seg(es: Es&, x0: f64, y0: f64, x1: f64, y1: f64) { es.segs.push(x0); es.segs.push(y0); es.segs.push(x1); es.segs.push(y1); }
+// A curve as the three sides of what its control points span, for those who
+// take curves. es.curve_at has where each one is in es.segs.
+fn seg_curve(es: Es&, x0: f64, y0: f64, ax: f64, ay: f64, bx: f64, by: f64, x1: f64, y1: f64) {
+    es.curve_at.push(es.segs.len);
+    seg(es, x0, y0, ax, ay); seg(es, ax, ay, bx, by); seg(es, bx, by, x1, y1);
+}
 fn seg_quad(es: Es&, x0: f64, y0: f64, cx: f64, cy: f64, x1: f64, y1: f64) {
+    if es.keep_curves {
+        seg_curve(es, x0, y0, x0 + (cx - x0) * 2.0 / 3.0, y0 + (cy - y0) * 2.0 / 3.0, x1 + (cx - x1) * 2.0 / 3.0, y1 + (cy - y1) * 2.0 / 3.0, x1, y1);
+        return;
+    }
     let n: i64 = 6;
     var px = x0;
     var py = y0;
@@ -5239,10 +5249,16 @@ fn picture_reach(es: Es&, b: i64, r: Rect) -> Rect {
     return Rect { x: x, y: y, w: max(r.x + r.w, right) - x, h: max(r.y + r.h, bottom) - y };
 }
 fn draw_image(es: Es&, b: i64, img: i64) {
+    let shape, at, ok = picture_place(es, b, img);
+    if ok { draw_pixels(es, img, shape, at.x, at.y, at.x + at.w, at.y + at.h, 1.0, picture_near(es, es.boxes[b].st)); }
+}
+fn picture_near(es: Es&, st: i64) -> bool { return s_says(es, st, X_IMAGE_RENDERING, "pixelated") || s_says(es, st, X_IMAGE_RENDERING, "crisp-edges"); }
+// Where in the device replaced box b draws this picture, and what it is cut to.
+fn picture_place(es: Es&, b: i64, img: i64) -> Shape, Rect, bool {
     let q = es.boxes[b];
     let m = es.imgs[img];
     let cw = q.w - hedge(es, b); let ch = q.h - vedge(es, b);
-    if cw <= 0.0 || ch <= 0.0 || m.w < 1 || m.h < 1 { return; }
+    if cw <= 0.0 || ch <= 0.0 || m.w < 1 || m.h < 1 { return Shape { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 }, Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, false; }
     let z = es.p_s;
     let outer = box_shape(es, b, q.ax, q.ay, q.w, q.h);
     let edge = picture_edges(es, b);
@@ -5253,9 +5269,8 @@ fn draw_image(es: Es&, b: i64, img: i64) {
     let area = if embedded { fitted } else { object_area(es, q.st, cw, ch, m.w as f64, m.h as f64, true) };
     let ox = q.ax + lb_bl(es, q) + lb_pl(es, q) + area.x;
     let oy = q.ay + lb_bt(es, q) + lb_pt(es, q) + area.y;
-    let iw = area.w; let ih = area.h;
-    let near = s_says(es, q.st, X_IMAGE_RENDERING, "pixelated") || s_says(es, q.st, X_IMAGE_RENDERING, "crisp-edges");
-    draw_pixels(es, img, shape, r0(dev_x(es, ox)), r0(dev_y(es, oy)), r0(dev_x(es, ox + iw)), r0(dev_y(es, oy + ih)), 1.0, near);
+    let x = r0(dev_x(es, ox)); let y = r0(dev_y(es, oy));
+    return shape, Rect { x: x, y: y, w: r0(dev_x(es, ox + area.w)) - x, h: r0(dev_y(es, oy + area.h)) - y }, true;
 }
 // Draw an SVG image in a replaced element's content box.
 fn draw_drawing(es: Es&, b: i64, n: i64) {
