@@ -1176,7 +1176,7 @@ const textSetup = (c, text) => {
   return { text, families, font, l, left, up, rtl };
 };
 const paintText = (c, text, families, font, matrix, stroked) => {
-  const images = [], path = $.textPath(text, families, font, matrix, images);
+  const images = [], path = $.textPath(text, families, font, matrix, images, !stroked && !c.s.filters);
   if (path.length || !images.length) paintPath(c, stroked ? outline(c, path) : path, stroked ? c.s.stroke : c.s.fill, false);
   if (c.canvas.id < 0) return;
   // Draw color glyphs through the normal clipped image compositor, with

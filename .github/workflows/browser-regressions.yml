@@ -2047,7 +2047,7 @@ jobs:
           KS_HOST= timeout 90s node test/canvas-shortcuts.mjs
           KS_HOST=out/ks-serve timeout 90s node test/canvas-shortcuts.mjs
       - &canvas_drawing
-        name: Check circles and blurred shadows on canvases on both hosts
+        name: Check circles, blurred shadows and letters on canvases on both hosts
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         env:
           KITESURF_TEST_DEPS: ${{ github.workspace }}/examples

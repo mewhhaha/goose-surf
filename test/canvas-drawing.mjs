@@ -1,5 +1,5 @@
-// Circles and blurred shadows on a canvas are drawn by shortcuts. Here they
-// are held against the same shapes drawn the long way, and against the clock.
+// Circles, blurred shadows and letters on a canvas are drawn by shortcuts. Here
+// they are held against the same shapes drawn the long way, and against the clock.
 // KS_HOST names a native host; without it the Node host runs.
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
@@ -108,6 +108,76 @@ const checks = {
     const x = canvas(600, 400), draw = blur => fastest(() => { x.shadowColor = '#000'; x.shadowBlur = blur; x.beginPath(); x.ellipse(300, 200, 290, 190, 0, 0, 7); x.fill(); });
     const small = draw(20);
     return [draw(160), small * 3.5];
+  },
+  // A matrix that leans by next to nothing has letters drawn from their
+  // outlines. At whole and quarter pixels the glyph cache has the same ones.
+  letters() {
+    const operations = ['source-over', 'source-over', 'copy', 'xor', 'source-in', 'destination-over', 'destination-out', 'multiply'];
+    for (let round = 0; round < 200; round++) {
+      const x = canvas(), y = canvas(), size = pick([9, 14, 20, 33.5]), font = pick(['', 'bold ', 'italic ']) + size + 'px ' + pick(['Arial', 'serif', 'monospace']), scale = pick([1, 1, 2, .5]);
+      const letter = pick([...'agW@8é', 'ш', 'ש']), at = [Math.round(any(-3, 90) * 4) / 4 / scale, Math.round(any(5, 95)) / scale], op = pick(operations), clip = any(0, 1) < .3, paint = pick([0, 0, 1, 2]), alpha = pick([1, 1, .4]), shadow = any(0, 1) < .3;
+      for (const c of [x, y]) {
+        c.fillStyle = '#48c'; c.fillRect(20, 20, 50, 50);
+        if (clip) { c.beginPath(); c.arc(50, 45, 30, 0, 7); c.clip(); }
+        c.globalCompositeOperation = op; c.globalAlpha = alpha; c.fillStyle = '#a31'; c.font = font;
+        if (paint === 1) { c.fillStyle = c.createLinearGradient(0, 0, 120, 0); c.fillStyle.addColorStop(0, '#f00'); c.fillStyle.addColorStop(1, '#00f'); }
+        if (paint === 2) c.fillStyle = c.createPattern(c.canvas, 'repeat');
+        if (shadow) { c.shadowColor = '#070'; c.shadowBlur = 5; c.shadowOffsetX = 6.25; c.shadowOffsetY = -3; }
+        c.setTransform(scale, 0, c === y ? 1e-9 : 0, scale, 0, 0);
+        c.fillText(letter, ...at);
+      }
+      const far = apart(pixels(x), pixels(y));
+      if (far > 4) return `round ${round}, ${letter} in ${font} times ${scale} at ${at}, ${op}: ${far} levels apart`;
+    }
+    // Between the quarters it takes the nearest, and stays on its line.
+    const drawn = (text, l, t, set = {}) => { const x = canvas(200, 60); x.font = '20px Arial'; Object.assign(x, set); x.fillText(text, l, t); return x; };
+    const same = (a, b, what) => { if (apart(pixels(a), pixels(b))) throw new Error(what); };
+    same(drawn('a', 20.1, 40), drawn('a', 20, 40), 'across'); same(drawn('a', 20, 40.4), drawn('a', 20, 40), 'down');
+    if (!apart(pixels(drawn('a', 20.25, 40)), pixels(drawn('a', 20, 40)))) return 'no quarters';
+    // Each letter goes where the advances say, right to left too.
+    const wide = drawn('WAVE', 10, 40, {letterSpacing: '5px', fontKerning: 'none'}), x = canvas(200, 60);
+    x.font = '20px Arial';
+    let pen = 10;
+    for (const c of 'WAVE') { x.fillText(c, pen, 40); pen += x.measureText(c).width + 5; }
+    same(wide, x, 'letter spacing');
+    same(drawn('שלום', 150, 40, {direction: 'rtl', textAlign: 'start'}), drawn('שלום', 150, 40, {textAlign: 'right'}), 'right to left');
+    // Where letters lie on each other they still count once.
+    const pile = pixels(drawn('HHH', 10, 40, {letterSpacing: '-13px', globalAlpha: .5}));
+    if (pile.some((v, i) => i % 4 === 3 && v > 128)) return 'letters add up';
+    return null;
+  },
+  // The ink of a text is that of its letters, measured again or not.
+  ink() {
+    const x = canvas(200, 100);
+    for (const font of ['20px Arial', 'italic 31px serif', 'bold 12.5px monospace']) for (const text of ['fgj', 'W', ' .', 'שלom', 'e\u0301']) for (let again = 0; again < 2; again++) {
+      x.font = font;
+      const m = x.measureText(text);
+      x.clearRect(0, 0, 200, 100);
+      x.fillText(text, 50, 50);
+      const d = pixels(x), box = [200, 100, 0, 0];
+      for (let i = 3; i < d.length; i += 4) if (d[i]) { const l = (i >> 2) % 200, t = Math.floor(i / 800); box[0] = Math.min(box[0], l); box[1] = Math.min(box[1], t); box[2] = Math.max(box[2], l + 1); box[3] = Math.max(box[3], t + 1); }
+      const said = [50 - m.actualBoundingBoxLeft, 50 - m.actualBoundingBoxAscent, 50 + m.actualBoundingBoxRight, 50 + m.actualBoundingBoxDescent];
+      if (said.some((v, i) => Math.abs(v - box[i]) > 1.3)) return `${text} in ${font}: ${said}, drawn at ${box}`;
+    }
+    const m = x.measureText(' ');
+    return m.actualBoundingBoxRight + m.actualBoundingBoxAscent === 0 ? null : 'a space has ink';
+  },
+  letterTime() {
+    const x = canvas(400, 60), best = [Infinity, Infinity];
+    x.font = '14px Arial';
+    for (let round = 0; round < 10; round++) [0, 1e-9].forEach((lean, way) => {
+      x.setTransform(1, 0, lean, 1, 0, 0);
+      const t = performance.now();
+      for (let i = 0; i < 50; i++) x.fillText('A label with some letters in it', 5, 40);
+      best[way] = Math.min(best[way], performance.now() - t);
+    });
+    return [best[0], best[1] * .65];
+  },
+  // A letter more is only looked up.
+  measureTime() {
+    const x = canvas(), long = 'Measured '.repeat(12), each = text => fastest(() => { for (let i = 0; i < 300; i++) x.measureText(text); });
+    const short = each('M');
+    return [each(long), short * 3];
   },
 };
 

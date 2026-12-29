@@ -2,7 +2,8 @@
 // bytes a pixel, not multiplied by alpha). The interfaces are in
 // web/9-canvas.js; what they pass is lists of numbers, kept in Es.cv_num while
 // a call runs. A path is its commands one after the other: 0 x y moves, 1 x y
-// draws a line, 2 and 3 curves with one and two control points, 4 closes.
+// draws a line, 2 and 3 curves with one and two control points, 4 closes, and
+// 5 face glyph size x y draws a letter from the glyph cache at that pen.
 import ks_paint;
 import ks_svg;
 import ks_bidi;
@@ -32,6 +33,7 @@ fn cv_args(op: f64) -> i64 {
     if op == 2.0 { return 4; }
     if op == 3.0 { return 6; }
     if op == 4.0 { return 0; }
+    if op == 5.0 { return 5; }
     return 2;
 }
 // The path's edges as segments. (`close`: every subpath, as filling does;
@@ -63,6 +65,8 @@ fn cv_flatten(es: Es&, from: i64, n: i64, close: bool) {
             // what follows without a move starts here again
             open = false;
             if i + 1 < from + n && es.cv_num[i + 1] != 0.0 { open = true; }
+        } else if op == 5.0 {
+            // has no edges: cv_letters looks after it
         } else {
             let a = es.cv_num[i + 1]; let b = es.cv_num[i + 2]; let c = es.cv_num[i + 3]; let d = es.cv_num[i + 4];
             var e = c; var f = d;
@@ -121,6 +125,50 @@ fn cv_cover_part(es: Es&, x0: f64, y0: f64, w: i64, l: i64, t: i64, r: i64, b: i
             if c < 0.0005 { c = 0.0; }
             if also { es.cv_cov[at + y * (r - l) + x] = es.cv_cov[at + y * (r - l) + x] * c; } else { es.cv_cov.push(c); }
         }
+    }
+}
+// The pictures of the letters in the path at Es.cv_num[from..from + n], moved by
+// (dx, dy), as three numbers each at the end of Es.cv_num: which, and where its
+// corner goes. They are at quarters of a pixel across and at whole ones down, as
+// in Chromium. How many there are.
+fn cv_letters(es: Es&, from: i64, n: i64, dx: f64, dy: f64) -> i64 {
+    var many: i64 = 0;
+    var i = from;
+    while i < from + n {
+        let op = es.cv_num[i];
+        if op == 5.0 && i + 5 < from + n {
+            let x = es.cv_num[i + 4] + dx; let y = es.cv_num[i + 5] + dy;
+            if abs_f(x) < 1.0e8 && abs_f(y) < 1.0e8 {
+                let quarters = r0(x * 4.0);
+                let left = floor(quarters / 4.0);
+                let picture = glyph_image(es, es.cv_num[i + 1] as! i64, es.cv_num[i + 2] as! i64, es.cv_num[i + 3], (quarters - left * 4.0) as! i64);
+                let m = es.gimgs[picture];
+                if m.w > 0 {
+                    es.cv_num.push(picture as f64);
+                    es.cv_num.push(left + (m.left as f64));
+                    es.cv_num.push(r0(y) - (m.top as f64));
+                    many += 1;
+                }
+            }
+        }
+        i += cv_args(op) + 1;
+    }
+    return many;
+}
+// Adds letters from cv_letters to the w x h numbers at the end of Es.cv_cov,
+// whose corner is the pixel (x0, y0).
+fn cv_cover_letters(es: Es&, from: i64, many: i64, x0: i64, y0: i64, w: i64, h: i64) {
+    let at = es.cv_cov.len - w * h;
+    for i in many {
+        let m = es.gimgs[es.cv_num[from + i * 3] as! i64];
+        let x = (es.cv_num[from + i * 3 + 1] as! i64) - x0; let y = (es.cv_num[from + i * 3 + 2] as! i64) - y0;
+        for yy in max(0, -y)..min(m.h, h - y) { for xx in max(0, -x)..min(m.w, w - x) {
+            let ink = es.gcov[m.at + yy * m.w + xx];
+            if ink == 0 { continue; }
+            let k = at + (y + yy) * w + x + xx;
+            let there = es.cv_cov[k];
+            es.cv_cov[k] = there + (1.0 - there) * (ink as f64) / 255.0;
+        } }
     }
 }
 // The colour at paint position t: red, green, blue and alpha, not multiplied.
@@ -748,10 +796,15 @@ fn cv_draw(es: Es&, img: i64, path: Val, paint: Val, stop_list: Val, clips: Val,
     let alpha = es.cv_num[q + 1];
     let op = es.cv_num[q + 2] as! i64;
     let evenodd = es.cv_num[q + 3] != 0.0;
+    // Making a picture needs Es.segs and Es.acc, so the letters go first.
+    let letters = es.cv_num.len;
+    let letters_n = cv_letters(es, pf, pn, 0.0, 0.0);
+    let cast = es.cv_num.len;
+    let cast_n = if hn > 0 && letters_n > 0 { cv_letters(es, pf, pn, es.cv_num[hf], es.cv_num[hf + 1]) } else { 0 };
     cv_flatten(es, pf, pn, true);
     // Fast path for integer axis-aligned solid fillRect / clearRect without shadow or active clip.
     let no_clip = clips.k != VK_OBJ || es.objs[clips.r].el_len == 0;
-    if hdr < 0 && hn == 0 && no_clip && qn >= 14 && (es.cv_num[q] as! i64) == CV_SOLID &&
+    if letters_n == 0 && hdr < 0 && hn == 0 && no_clip && qn >= 14 && (es.cv_num[q] as! i64) == CV_SOLID &&
        (op == 0 || (op == 6 && alpha == 1.0 && es.cv_num[q + 13] == 1.0)) {
         let whole, rx0, ry0, rx1, ry1 = cv_whole_rect(es);
         if whole {
@@ -846,7 +899,7 @@ fn cv_draw(es: Es&, img: i64, path: Val, paint: Val, stop_list: Val, clips: Val,
             return;
         }
     }
-    if hdr < 0 && hn == 0 && no_clip && qn >= 19 && (es.cv_num[q] as! i64) == CV_IMAGE && (op == 0 || op == 9) && alpha > 0.0 &&
+    if letters_n == 0 && hdr < 0 && hn == 0 && no_clip && qn >= 19 && (es.cv_num[q] as! i64) == CV_IMAGE && (op == 0 || op == 9) && alpha > 0.0 &&
        cv_draw_pixels(es, img, q, op, alpha) { return; }
     // the part of the image that can change
     var x0: i64 = 0; var y0: i64 = 0; var x1 = m.w; var y1 = m.h;
@@ -855,6 +908,11 @@ fn cv_draw(es: Es&, img: i64, path: Val, paint: Val, stop_list: Val, clips: Val,
         var ax = 1.0e9; var ay = 1.0e9; var bx = -1.0e9; var by = -1.0e9;
         var i: i64 = 0;
         while i < es.segs.len { ax = min(ax, es.segs[i]); bx = max(bx, es.segs[i]); ay = min(ay, es.segs[i + 1]); by = max(by, es.segs[i + 1]); i += 2; }
+        for k in letters_n {
+            let m = es.gimgs[es.cv_num[letters + k * 3] as! i64];
+            let x = es.cv_num[letters + k * 3 + 1]; let y = es.cv_num[letters + k * 3 + 2];
+            ax = min(ax, x); bx = max(bx, x + (m.w as f64)); ay = min(ay, y); by = max(by, y + (m.h as f64));
+        }
         if hn > 0 {
             let edge = es.cv_num[hf + 2] * 3.0 + 1.0;
             let ox = es.cv_num[hf]; let oy = es.cv_num[hf + 1];
@@ -890,7 +948,7 @@ fn cv_draw(es: Es&, img: i64, path: Val, paint: Val, stop_list: Val, clips: Val,
     // which the averages of cv_blur differ from.
     let upright, rl, rt, rr, rb = cv_upright_rect(es);
     let soft = if hn > 0 { es.cv_num[hf + 2] } else { 0.0 };
-    if soft >= 2.0 && upright && es.cv_num[q] == 0.0 && min(rr - rl, rb - rt) > soft * 6.0 + 3.0 {
+    if soft >= 2.0 && letters_n == 0 && upright && es.cv_num[q] == 0.0 && min(rr - rl, rb - rt) > soft * 6.0 + 3.0 {
         cv_soft_rect(es, rl, rt, rr, rb, (x0 as f64) - es.cv_num[hf], (y0 as f64) - es.cv_num[hf + 1], w, h, soft, es.cv_num[q + 13]);
     } else if hn > 0 {
         let sigma = es.cv_num[hf + 2];
@@ -898,6 +956,7 @@ fn cv_draw(es: Es&, img: i64, path: Val, paint: Val, stop_list: Val, clips: Val,
         let W_ = w + edge * 2; let H_ = h + edge * 2;
         let ox = fx - es.cv_num[hf] - (edge as f64); let oy = fy - es.cv_num[hf + 1] - (edge as f64);
         cv_cover_part(es, ox, oy, w0 + edge * 2, l, t, l + W_, t + H_, evenodd, false);
+        if cast_n > 0 { cv_cover_letters(es, cast, cast_n, x0 - edge, y0 - edge, W_, H_); }
         for y in H_ { for x in W_ {
             let c = es.cv_cov[sh + y * W_ + x];
             if c > 0.0 {
@@ -911,6 +970,7 @@ fn cv_draw(es: Es&, img: i64, path: Val, paint: Val, stop_list: Val, clips: Val,
     }
     let body = es.cv_cov.len;
     cv_cover_part(es, fx, fy, w0, l, t, r_, b_, evenodd, false);
+    if letters_n > 0 { cv_cover_letters(es, letters, letters_n, x0, y0, w, h); }
     let clip = es.cv_cov.len;
     var clipped = false;
     if !no_clip {
@@ -1209,10 +1269,40 @@ fn cv_contains(es: const Es&, evenodd: bool, x: f64, y: f64) -> bool {
     return wind != 0;
 }
 // ------------------------------------------------------------------ text
+// The box around a glyph's outline in font units: left, bottom, right and top.
+// Without an outline the right is before the left.
+fn glyph_ink(es: Es&, face: i64, g: i64) -> f64[4] {
+    let key = face * 65536 + g;
+    let hit = es.ink_at.get(key);
+    if hit { return es.inks[hit]; }
+    es.segs.clear();
+    glyph_outline(es, face, g, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0);
+    var box: f64[4] = [1.0e9, 1.0e9, -1.0e9, -1.0e9];
+    var i: i64 = 0;
+    while i < es.segs.len {
+        box[0] = min(box[0], es.segs[i]); box[2] = max(box[2], es.segs[i]);
+        box[1] = min(box[1], es.segs[i + 1]); box[3] = max(box[3], es.segs[i + 1]);
+        i += 2;
+    }
+    es.ink_at.insert(key, es.inks.len);
+    es.inks.push(box);
+    return box;
+}
+// Can letters of a face at a size, through the matrix at Es.cv_num[m..], come
+// from the glyph cache? It tells sizes apart by a sixteenth of a pixel, too
+// coarse for tiny ones, and Chromium draws huge ones as paths. It also leans and
+// thickens letters whose face does not have that, which outlines here don't.
+fn cv_has_picture(es: const Es&, face: i64, size: f64, m: i64) -> bool {
+    let k = es.cv_num[m];
+    return es.cv_num[m + 1] == 0.0 && es.cv_num[m + 2] == 0.0 && es.cv_num[m + 3] == k && size * k >= 4.0 && size * k <= 256.0 &&
+        !es.faces[face].bold && !es.faces[face].slant;
+}
 // text(string, families, font, matrix or none): font is [size, weight,
 // slant, letter spacing, word spacing]. Returns [advance, ascent, descent,
 // left, top, right, bottom, x height], or with a matrix the outline as a path.
-fn cv_text(es: Es&, text: i64, families: i64, font: Val, matrix: Val, images: Val) -> i64 {
+// `pictures`: letters that the glyph cache has as they are go into the path as
+// such, which is for filling only.
+fn cv_text(es: Es&, text: i64, families: i64, font: Val, matrix: Val, images: Val, pictures: bool) -> i64 {
     es.cv_num.clear();
     let ff, fn_ = cv_read(es, font);
     let mf, mn = cv_read(es, matrix);
@@ -1322,6 +1412,10 @@ fn cv_text(es: Es&, text: i64, families: i64, font: Val, matrix: Val, images: Va
                         el_push(es, images.r, v_num(scale));
                     }
                 }
+            } else if pictures && cv_has_picture(es, shown, gsize, mf) {
+                let a = es.cv_num[mf];
+                let letter: f64[6] = [5.0, shown as f64, g as f64, gsize * a, a * (pen + mark_x) + es.cv_num[mf + 4], es.cv_num[mf + 5] - a * mark_y];
+                for v in letter { el_push(es, l, v_num(v)); }
             } else if mn == 6 {
                 let a = es.cv_num[mf]; let b = es.cv_num[mf + 1]; let cc = es.cv_num[mf + 2]; let d = es.cv_num[mf + 3];
                 glyph_outline(es, shown, g, a * k, b * k, -cc * k, -d * k, a * (pen + mark_x) - cc * mark_y + es.cv_num[mf + 4], b * (pen + mark_x) - d * mark_y + es.cv_num[mf + 5], 0);
@@ -1335,9 +1429,11 @@ fn cv_text(es: Es&, text: i64, families: i64, font: Val, matrix: Val, images: Va
                     j += 4;
                 }
             } else {
-                glyph_outline(es, shown, g, k, 0.0, 0.0, -k, pen + mark_x, -mark_y, 0);
-                var j: i64 = 0;
-                while j < es.segs.len { x0 = min(x0, es.segs[j]); x1 = max(x1, es.segs[j]); y0 = min(y0, es.segs[j + 1]); y1 = max(y1, es.segs[j + 1]); j += 2; }
+                let ink = glyph_ink(es, shown, g);
+                if ink[2] >= ink[0] {
+                    x0 = min(x0, pen + mark_x + ink[0] * k); x1 = max(x1, pen + mark_x + ink[2] * k);
+                    y0 = min(y0, -mark_y - ink[3] * k); y1 = max(y1, -mark_y - ink[1] * k);
+                }
             }
         }
         pen += adv_px(es, shown, g, c, gsize) + letter_gap(es, lo, lo + i - used, lo + i, lo + s.len, sp);
@@ -1519,11 +1615,11 @@ fn cv_native(es: Es&, id: i64, ab: i64, argc: i64) -> Val, bool {
     if id == 1533 { // inPath(path, even-odd, x, y)
         return v_bool(cv_hit(es, a0, truthy(es, a1), a2.n, a3.n)), true;
     }
-    if id == 1534 { // textPath(string, families, font, matrix)
+    if id == 1534 { // textPath(string, families, font, matrix, images, letters as pictures)
         // A geometry read in another frame may have selected its document.
         // Shape with the canvas context's font set, as fontWants does.
         if es.realms.len > 1 { show_realm(es, realm_now(es)); }
-        return v_obj(cv_text(es, a0.r, a1.r, a2, a3, arg(es, ab, argc, 4))), true;
+        return v_obj(cv_text(es, a0.r, a1.r, a2, a3, arg(es, ab, argc, 4), truthy(es, arg(es, ab, argc, 5)))), true;
     }
     if id == 1535 || id == 1536 { // getPixels or putPixels(bitmap, buffer, width of it, [x, y, from x, from y, width, height])
         let m = es.imgs[a0.n as! i64];
