@@ -1478,7 +1478,11 @@ class EventSource extends EventTarget {
     const line = l => {
       if (l === '') {
         s.last = id;
-        if (data.length) fire(this, new MessageEvent(type || 'message', { data: data.join('\n'), origin, lastEventId: s.last }));
+        if (data.length) {
+          const event = new MessageEvent(type || 'message', { data: data.join('\n'), origin, lastEventId: s.last });
+          hide(event, MESSAGE_ORIGIN, originRecord(origin));
+          fire(this, event);
+        }
         type = ''; data = [];
         return;
       }

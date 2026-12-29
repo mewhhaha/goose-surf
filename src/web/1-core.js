@@ -453,8 +453,10 @@ const MessageEvent = subEvent('MessageEvent', Event, { data: null, origin: '', l
     type = str(type); origin = usv(origin); lastEventId = str(lastEventId);
     // Convert before changing the old event. A bad port makes the entire call fail.
     const copy = messagePorts(ports);
-    if (initEvent(this, type, bubbles, cancelable))
+    if (initEvent(this, type, bubbles, cancelable)) {
+      delete this[MESSAGE_ORIGIN];
       Object.assign(this[DATA], { data, origin, lastEventId, source, ports: copy });
+    }
   }
 });
 const ProgressEvent = subEvent('ProgressEvent', Event, { lengthComputable: false, loaded: 0, total: 0 });
