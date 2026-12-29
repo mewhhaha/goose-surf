@@ -71,6 +71,7 @@ fn keep_begin(es: Es&) -> bool {
     es.kept.resize(es.nodes.len, KeptNode {});
     es.svg_has_foreign = false; es.svg_has_blend = false;
     let restyled = es.restyled;
+    var changed: i64 = 0;
     for i in es.kept_list.len {
         let n: i64 = es.kept_list[i];
         if !restyled && n < had && node_plain(es.nodes[n], es.kept[n]) { continue; }
@@ -80,9 +81,12 @@ fn keep_begin(es: Es&) -> bool {
         let same = n < had && (if es.restyled { style_same(es, k.style, st) } else { st == k.style });
         if same && es.nodes[n].data == k.data && es.nodes[n].child_ver == k.kids { if st != k.style { es.kept[n].style = st; } continue; }
         es.kept[n].style = st; es.kept[n].data = es.nodes[n].data; es.kept[n].kids = es.nodes[n].child_ver; es.kept[n].listed = true;
+        if es.nodes[n].kind != 0 { changed += 1; }
         if n >= had || es.nodes[n].kind == 0 { continue; }
         keep_mark(es, n, if same { DIRT_OWN } else { style_reach(es, k.style, st) });
     }
+    // With so much new, little stays, and the new boxes would only take more memory beside the old ones.
+    if changed > es.kept_boxes { es.keep_notes.clear(); old_styles_free(es); return false; }
     if es.restyled { boxes_restyle(es); old_styles_free(es); }
     for k in es.keep_notes { if k.node < es.nodes.len { keep_mark(es, k.node, if k.deep { DIRT_DEEP } else { DIRT_OWN }); } }
     es.keep_notes.clear();
