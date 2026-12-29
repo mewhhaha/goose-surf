@@ -197,6 +197,19 @@ fn inverse<T>(f: const Field<T>&, a: T) -> T {
     let _ = minus(e,small<T>(2),f.n);
     return power(f,a,e);
 }
+// Whether a secret is zero, and whether it is from 1 to m-1. Both look at every
+// word: size and lt stop at the first one that decides, and even a few known
+// bits of many nonces give away the key that signed with them.
+fn none<T>(a: T) -> bool {
+    var any: u32 = 0;
+    for v in a.w { any |= v; }
+    return any == 0;
+}
+fn scalar<T>(x: T, m: T) -> bool {
+    var rest = x;
+    let below = minus(rest,m,x.w.len);
+    return !none(x) && below != 0;
+}
 fn random_scalar<T>(m: T) -> T {
     let k = bits(m);
     let n = (k+7)/8;
@@ -205,14 +218,15 @@ fn random_scalar<T>(m: T) -> T {
         if !ks_sha::random_bytes(raw[..n]) { return T {}; }
         raw[0] &= 255 >> (8*n-k);
         let x = decode<T>(raw[..n]);
-        if size(x) > 0 && lt(x,m) { return x; }
+        if scalar(x,m) { return x; }
     }
 }
 
-fn product(a: Nat, b: Nat) -> Nat {
+// A secret b comes with the number of words to go through.
+fn product(a: Nat, b: Nat, words: i64 = 0) -> Nat {
     var r = Nat {};
     let na = size(a);
-    let nb = size(b);
+    let nb = if words == 0 { size(b) } else { words };
     for i in na {
         var carry: u64 = 0;
         for j in nb {
@@ -453,7 +467,6 @@ fn write_point(c: const Curve&, p: Point, dst: u8[:]) {
     encode(leave(c.f,p.x),dst[1..1+c.width]);
     encode(leave(c.f,p.y),dst[1+c.width..]);
 }
-fn scalar<T>(x: T, m: T) -> bool { return size(x) > 0 && lt(x,m); }
 fn ecdsa(c: const Curve&, p: Point, d: Short, digest: const u8[:], verify: bool, sig: u8[>..]&) -> bool {
     let w = c.width;
     let f = c.order;
@@ -470,7 +483,7 @@ fn ecdsa(c: const Curve&, p: Point, d: Short, digest: const u8[:], verify: bool,
     }
     loop {
         let k = random_scalar<Short>(f.m);
-        if size(k) == 0 { return false; }
+        if none(k) { return false; }
         let q = ec_mul(c.f,c.g,k);
         let r = residue(leave(c.f,q.x),f.m,w*8);
         let z = add(f,h,mul(f,enter(f,d),enter(f,r)));
@@ -888,7 +901,7 @@ fn rsa_public(k: const Rsa&, v: Nat) -> Nat {
 fn crt_exp(p: Nat, dp: Nat, e: Nat, x: Nat) -> Nat, bool {
     let f = field(p);
     let r = random_scalar<Nat>(p);
-    if size(r) == 0 { return Nat {},false; }
+    if none(r) { return Nat {},false; }
     let factor = enter(f,r);
     let blinded = mul(f,enter(f,residue(x,p)),power(f,factor,e));
     let y = power(f,blinded,dp,true);
@@ -905,8 +918,8 @@ fn rsa_apply(k: const Rsa&, encoded: u8[:], secret: bool) -> bool {
     if !ok || !ready { return false; }
     let f = field(p);
     let delta = sub(f,a,residue(b,p,size(q)*32));
-    let h = mul(f,delta,enter(f,residue(k.parts[7],p)));
-    var r = product(q,h);
+    let h = mul(f,delta,enter(f,residue(k.parts[7],p,max(size(k.parts[7]),f.n)*32)));
+    var r = product(q,h,f.n);
     let _ = plus(r,b,size(k.parts[0]));
     // Release a private result only after checking the public operation.
     if !eq(rsa_public(k,r),v,514) { return false; }
@@ -1068,7 +1081,7 @@ fn generate(obj: json::Node?, k: Key&) -> bool {
     if k.id < 256 { return ks_sha::random_bytes(k.d[..32]); }
     let c = curve(k.id);
     let d = random_scalar<Short>(c.order.m);
-    if size(d) == 0 { return false; }
+    if none(d) { return false; }
     encode(d,k.d[..k.width]);
     return true;
 }
