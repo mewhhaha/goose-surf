@@ -681,14 +681,18 @@ fn svg_text(es: Es&, t: i64) {
         var op = 1.0;
         var p = el;
         while p >= 0 && p != t { if es.nodes[p].style >= 0 { op *= max(0.0, min(1.0, s_num(es, es.nodes[p].style, X_OPACITY, 1.0))); } p = es.nodes[p].parent; }
-        if op >= 1.0 { svg_text_run(es, t, a, z, box, trims); }
+        if op < 1.0 && es.ink.on { ink_corner(es); }
+        if op >= 1.0 || es.ink.on { svg_text_run(es, t, a, z, box, trims); }
         else if op > 0.0 && es.cx1 > es.cx0 && es.cy1 > es.cy0 {
             let seen: i64[4] = [es.cx0, es.cy0, es.cx1, es.cy1];
             let m = es.pm;
-            let v = layer_open(es, seen[0], seen[1], seen[2] - seen[0], seen[3] - seen[1]);
-            es.pm[4] -= seen[0] as f64;
-            es.pm[5] -= seen[1] as f64;
+            let x0, y0 = svg_layer_start(es);
+            let v = layer_open(es, x0, y0, seen[2] - seen[0], seen[3] - seen[1]);
+            layer_window(es, seen[0] - x0, seen[1] - y0);
+            es.pm[4] -= x0 as f64;
+            es.pm[5] -= y0 as f64;
             svg_text_run(es, t, a, z, box, trims);
+            layer_painted(es);
             layer_close(es, v);
             es.cx0 = seen[0]; es.cy0 = seen[1]; es.cx1 = seen[2]; es.cy1 = seen[3];
             layer_onto(es, seen[0], seen[1], seen[2] - seen[0], seen[3] - seen[1], op, blend_mode(es, W_NORMAL));
