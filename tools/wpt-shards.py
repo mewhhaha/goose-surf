@@ -261,7 +261,9 @@ def execute(directory, dest, host, shard, config):
     # The suite puts the original executor report in its own temporary tree.
     # Retain it even if the suite rejects a partial run. Do not copy its symlinks.
     dest.mkdir()
-    with tempfile.TemporaryDirectory(dir=dest) as tmp, (dest / 'runner.log').open('wb') as log:
+    # Both hosts create Unix sockets below TMPDIR. Keep their paths independent
+    # of the length of the receipts directory and shard name.
+    with tempfile.TemporaryDirectory() as tmp, (dest / 'runner.log').open('wb') as log:
         env = dict(os.environ, **config['env'], TMPDIR=tmp, SAMPLE='1',
                    KS_HOST=HOSTS[host]['KS_HOST'], WPT_HOST=HOSTS[host]['origin'],
                    WPT_LOOPBACK_SITES=HOSTS[host]['WPT_LOOPBACK_SITES'],
@@ -324,8 +326,18 @@ def reconcile(dest, host, shard, urls, config, build):
             elif shard['type'] == 'crashtest':
                 check(str(reason).startswith('crashtest:'), f'{url}: missing crash check')
             else:
-                check(harness.get('status') == 'OK' and (subtests or row.get('counts')),
+                # The executor falls back to aggregate counts only when the
+                # harness did not render individual assertion rows.
+                outcomes = row.get('counts') or {}
+                check(harness.get('status') == 'OK' and (subtests or outcomes),
                       f'{url}: missing harness assertions')
+                check(isinstance(outcomes, dict) and not (subtests and outcomes)
+                      and all(type(n) is int and n > 0 for n in outcomes.values()),
+                      f'{url}: invalid harness counts')
+                if subtests:
+                    outcomes = Counter(s['status'] for s in subtests)
+                check((actual == 'PASS') == (set(outcomes) == {'PASS'}),
+                      f'{url}: conflicting harness verdict')
     check(dict(counts) == summary['actual'] == raw['summary']['byOutcome']
           and raw['summary']['total'] == len(urls) and raw['summary']['expected'] == counts['PASS']
           and raw['summary']['unexpectedFail'] == len(urls) - counts['PASS']

@@ -238,6 +238,31 @@ class Shards(unittest.TestCase):
         self.assertIn('node-0000.json', report['errors'])
         self.assertEqual((dest / 'runner.log').read_text(), 'failed to start')
 
+    def test_pass_requires_passing_assertions(self):
+        dest = self.receipts()
+        rows = json.loads((dest / 'results.json').read_bytes())
+        raw = json.loads((dest / 'http-report.json').read_bytes())
+        summary = json.loads((dest / 'summary.json').read_bytes())
+        result = raw['results'][0]
+        result.update(actual='PASS', unexpected=False)
+        row = rows[result['test']]
+        row['actual'] = 'PASS'
+        summary['actual'] = dict(PASS=1, ERROR=1)
+        raw['summary'].update(expected=1, unexpectedFail=1, byOutcome=summary['actual'])
+        (dest / 'summary.json').write_text(json.dumps(summary))
+
+        def replay(error=None):
+            (dest / 'results.json').write_text(json.dumps(rows))
+            (dest / 'http-report.json').write_text(json.dumps(raw))
+            return self.report(error)['hosts']['node']['tested']
+
+        self.assertEqual(replay('conflicting harness verdict'), 0)
+        row['failed'] = []
+        result.update(subtests=[], counts={'FAIL': 1})
+        self.assertEqual(replay('conflicting harness verdict'), 0)
+        result['counts'] = {'PASS': 2}
+        self.assertEqual(replay(), 1)
+
     def test_partial_run_and_setup_errors(self):
         dest = self.receipts()
         path = dest.parent / 'run.json'
