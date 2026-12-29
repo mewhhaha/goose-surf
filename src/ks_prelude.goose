@@ -12,7 +12,7 @@ fn valid_heap_class(cls: i64) -> bool {
         cls == OC_BOUND || cls == OC_ERROR || cls == OC_BOOLEAN || cls == OC_NUMBER ||
         cls == OC_STRING || cls == OC_SYMBOL || cls == OC_DATE || cls == OC_ARGUMENTS ||
         cls == OC_ITER || cls == OC_REGEXP || cls == OC_HOST || cls == OC_PROXY ||
-        cls == OC_BUFFER || cls == OC_NODE || gc_is_collection(cls);
+        cls == OC_BUFFER || cls == OC_DATAVIEW || cls == OC_NODE || gc_is_collection(cls);
 }
 
 // Most saved bindings point to an object or a string. Store the kind
