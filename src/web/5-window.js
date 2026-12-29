@@ -1890,12 +1890,13 @@ const loadImage = (url, cb, options, by, initiator = 'css') => {
     for (const f of waiting) f(r);
   });
 };
+// The type and the bytes of a data: URL.
 // Fragments select a view after decoding and are not part of the payload.
 const dataOf = url => {
   const m = /^data:([^,]*?)(;base64)?,([^]*)$/i.exec(url.split('#',1)[0]);
   if (!m) return null;
   let body;
-  try { body = m[2] ? G.atob(decodeURIComponent(m[3]).replace(/\s+/g, '')) : decodeURIComponent(m[3]); } catch { return null; }
+  try { body = m[2] ? G.atob(decodeURIComponent(m[3]).replace(/\s+/g, '')) : utf8(decodeURIComponent(m[3])); } catch { return null; }
   return { mime:m[1] || '', body };
 };
 const inlineImage = url => {
@@ -1910,16 +1911,15 @@ const drawingOf = (r, depth = 0) => {
   if (r.drawing !== undefined) return r.drawing;
   let root = null;
   // Only its type makes a picture a drawing.
-  if ((!('mime' in r) || /^image\/svg\+xml *(;|$)/i.test(r.mime)) && /<svg\b/.test(r.body || '')) {
+  if ((!('mime' in r) || /^image\/svg\+xml *(;|$)/i.test(r.mime)) && /[<:]svg\b/.test(r.body || '')) {
     let text = r.body;
-    // That of a data: URL is text already, and may hold characters of two units.
-    try { text = new TextDecoder().decode(/[\ud800-\udbff]/.test(text) ? Uint8Array.from(text, c => c.charCodeAt(0) & 255) : unpack(text)); } catch {}
+    try { text = new TextDecoder().decode(unpack(text)); } catch {}
     // The page must not get hold of it, so nothing here uses what it can replace in the DOM.
-    try { const top = nextElement($.first(xmlDocument(text, 'image/svg+xml'))); if ($.name(top) === 'svg') root = top; } catch {}
+    try { const top = nextElement($.first(xmlDocument(text, 'image/svg+xml'))); if ($.name(top) === 'svg' && $.ns(top) === 1) root = top; } catch {}
   }
   // An image document has no active page loader. Its subimages can
   // contain inline data, but must not start external requests or scripts.
-  if (root && r.body.includes('<image')) {
+  if (root) {
     for (const n of $.query(root, 'image', true)) {
       if ($.ns(n) !== 1) continue;
       $.setState(n, $.state(n) | 16384);
@@ -2240,7 +2240,7 @@ const runImageUpdate = (n, force, refit = false) => {
     if (info.ok) {
       const image = r.image;
       const svg = image ? null : drawingOf(r);
-      if (svg && /<(?:animate|set)\b/.test(r.body)) {
+      if (svg && $.query(svg, 'animate, set', false)) {
         info.drawing = svg;
         svgImageTracks(svg,n);
       }
