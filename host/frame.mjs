@@ -619,7 +619,7 @@ export class Frame {
       engine?.answerDialog(true, JSON.stringify(value));
       return;
     }
-    const r = o.what === 'opfs' ? this.page.context.opfs.ask(engine, this.origin, this.page.context.storageSite(this.page), o)
+    const r = o.what === 'opfs' ? this.page.context.opfs.askFor(engine, this.origin, this.page.context.storageSite(this.page), o)
       : await answer(this.page.network, this, o);
     if (engine === this.engine) engine?.answerDialog(true, JSON.stringify(r));
   }

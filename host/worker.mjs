@@ -196,7 +196,7 @@ export class Worker {
     const load = () => answer(this.#frame.page.network, this.#frame, o, undefined, this.#asker(o));
     const r = this.#service && o.what === 'load' && o.kind === 'worker'
       ? await this.#service.importScript(o.url,load)
-      : o.what === 'opfs' ? this.context.opfs.ask(this.#engine, this.#origin, this.storageSite, o) : await load();
+      : o.what === 'opfs' ? this.context.opfs.askFor(this.#engine, this.#origin, this.storageSite, o) : await load();
     if (!this.#closed) this.#engine.answerDialog(true, JSON.stringify(r));
   }
   async #ask(data) {
