@@ -2174,6 +2174,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/array-search.mjs
           KS_HOST=out/ks-serve timeout 60s node test/array-search.mjs
+      - &selection_depth
+        name: Select text that can't be selected in deep trees on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/selection-depth.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/selection-depth.mjs
       - name: Baseline blended repaint and backdrop workloads (diagnostic)
         if: ${{ !cancelled() && steps.shell_setup.outcome == 'success' && ((github.event_name == 'workflow_dispatch' && inputs.runtime_benchmarks) || (github.event_name == 'push' && github.ref == 'refs/heads/main')) }}
         env:
@@ -2879,6 +2886,7 @@ jobs:
       - *computed_reads
       - *element_questions
       - *array_search
+      - *selection_depth
       - *report_attempt
       - *send_report
 
