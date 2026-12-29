@@ -1735,6 +1735,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/compiled-frames.mjs
           KS_HOST=out/ks-serve timeout 60s node test/compiled-frames.mjs
+      - &changed_builtins
+        name: Compare compiled code on pages that change built-ins with Node on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/changed-builtins.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/changed-builtins.mjs
       - &retained
         name: Compare retained effects with exact full redraws
         run: |
@@ -2334,6 +2341,7 @@ jobs:
       - *narrow_lookups
       - *compiled_results
       - *compiled_frames
+      - *changed_builtins
       - *forms
       - *listboxes
       - *modules

@@ -3940,7 +3940,8 @@ fn jit_run_mem(
                 let ou = regs[a];
                 if ou >= PV_TAG && ((ou >> 32) & 0xFFFF) == VK_OBJ {
                     let o = ((ou as! u32) as! i32) as i64;
-                    if objs[o].cls == OC_PLAIN && objs[o].seed_idx < 0 {
+                    let seed = objs[o].seed_idx;
+                    if objs[o].cls == OC_PLAIN && (seed == -1 || seed == SEED_GLOBAL) {
                         let ic = ics[aux];
                         if ic.gc_gen == gc_gen {
                             if ic.off >= 0 {
@@ -3948,7 +3949,8 @@ fn jit_run_mem(
                                 let last: i64 = objs[o].last;
                                 if first >= 0 && last - first + 1 == (objs[o].count as i64) {
                                     let p = first + (ic.off as i64);
-                                    if p <= last && props[p].key == ic.key && (props[p].flags & (PF_WRITE | PF_ACCESSOR | PF_DELETED)) == PF_WRITE {
+                                    if p <= last && props[p].key == ic.key && (props[p].flags & (PF_WRITE | PF_ACCESSOR | PF_DELETED)) == PF_WRITE &&
+                                       (seed == -1 || pv_k(props[p].v) != VK_OBJ) { // as plain_write
                                         props[p].v = regs[b]; jpc += 1; continue;
                                     }
                                 }
@@ -3956,7 +3958,8 @@ fn jit_run_mem(
                             if ic.obj == (o as i32) && ic.prop >= 0 {
                                 let p: i64 = ic.prop;
                                 if p >= (objs[o].first as i64) && p <= (objs[o].last as i64) &&
-                                   props[p].key == ic.key && (props[p].flags & (PF_WRITE | PF_ACCESSOR | PF_DELETED)) == PF_WRITE {
+                                   props[p].key == ic.key && (props[p].flags & (PF_WRITE | PF_ACCESSOR | PF_DELETED)) == PF_WRITE &&
+                                   (seed == -1 || pv_k(props[p].v) != VK_OBJ) {
                                     props[p].v = regs[b]; jpc += 1; continue;
                                 }
                             }
@@ -3969,7 +3972,7 @@ fn jit_run_mem(
                 let ou = regs[a]; let rhs_u = regs[b];
                 if rhs_u < PV_TAG && ou >= PV_TAG && ((ou >> 32) & 0xFFFF) == VK_OBJ {
                     let o = ((ou as! u32) as! i32) as i64;
-                    if objs[o].cls == OC_PLAIN && objs[o].seed_idx < 0 {
+                    if objs[o].cls == OC_PLAIN && (objs[o].seed_idx == -1 || objs[o].seed_idx == SEED_GLOBAL) {
                         let ic = ics[aux];
                         if ic.gc_gen == gc_gen {
                             var p: i64 = -1;
@@ -4252,7 +4255,7 @@ fn jit_not_shadowed(props: const Prop[:], first: i64, key: i32) -> bool {
 }
 
 fn jit_set_prop_poly(objs: const Obj[:], props: Prop[:], o: i64, key: i32, val: u64) -> bool {
-    if (objs[o].count as i64) > 24 { return false; }
+    if objs[o].seed_idx != -1 || (objs[o].count as i64) > 24 { return false; }
     var p: i64 = objs[o].first;
     var steps: i64 = 0;
     while p >= 0 && steps < 28 {
@@ -4315,7 +4318,7 @@ fn jit_get_elem_plain_str(objs: const Obj[:], props: const Prop[:], strs: const 
 }
 
 fn jit_set_elem_plain(objs: const Obj[:], props: Prop[:], strs: const Str[:], o: i64, ku: u64, val: u64) -> bool {
-    if objs[o].seed_idx >= 0 || ku < PV_TAG { return false; }
+    if objs[o].seed_idx != -1 || ku < PV_TAG { return false; }
     let kk = (ku >> 32) & 0xFFFF;
     var kat: i32 = -1;
     if kk == VK_STR {
@@ -5289,7 +5292,8 @@ fn jit_run_call(
                 let ou = regs[rbase + a];
                 if ou >= PV_TAG && ((ou >> 32) & 0xFFFF) == VK_OBJ {
                     let o = ((ou as! u32) as! i32) as i64;
-                    if objs[o].cls == OC_PLAIN && objs[o].seed_idx < 0 {
+                    let seed = objs[o].seed_idx;
+                    if objs[o].cls == OC_PLAIN && (seed == -1 || seed == SEED_GLOBAL) {
                         let ic = ics[aux];
                         if ic.gc_gen == gc_gen {
                             if ic.off >= 0 {
@@ -5297,7 +5301,8 @@ fn jit_run_call(
                                 let last: i64 = objs[o].last;
                                 if first >= 0 && last - first + 1 == (objs[o].count as i64) {
                                     let p = first + (ic.off as i64);
-                                    if p <= last && props[p].key == ic.key && (props[p].flags & (PF_WRITE | PF_ACCESSOR | PF_DELETED)) == PF_WRITE {
+                                    if p <= last && props[p].key == ic.key && (props[p].flags & (PF_WRITE | PF_ACCESSOR | PF_DELETED)) == PF_WRITE &&
+                                       (seed == -1 || pv_k(props[p].v) != VK_OBJ) { // as plain_write
                                         props[p].v = regs[rbase + b]; jpc += 1; continue;
                                     }
                                 }
@@ -5305,7 +5310,8 @@ fn jit_run_call(
                             if ic.obj == (o as i32) && ic.prop >= 0 {
                                 let p: i64 = ic.prop;
                                 if p >= (objs[o].first as i64) && p <= (objs[o].last as i64) &&
-                                   props[p].key == ic.key && (props[p].flags & (PF_WRITE | PF_ACCESSOR | PF_DELETED)) == PF_WRITE {
+                                   props[p].key == ic.key && (props[p].flags & (PF_WRITE | PF_ACCESSOR | PF_DELETED)) == PF_WRITE &&
+                                   (seed == -1 || pv_k(props[p].v) != VK_OBJ) {
                                     props[p].v = regs[rbase + b]; jpc += 1; continue;
                                 }
                             }
@@ -5319,7 +5325,7 @@ fn jit_run_call(
                 let ou = regs[rbase + a]; let rhs_u = regs[rbase + b];
                 if rhs_u < PV_TAG && ou >= PV_TAG && ((ou >> 32) & 0xFFFF) == VK_OBJ {
                     let o = ((ou as! u32) as! i32) as i64;
-                    if objs[o].cls == OC_PLAIN && objs[o].seed_idx < 0 {
+                    if objs[o].cls == OC_PLAIN && (objs[o].seed_idx == -1 || objs[o].seed_idx == SEED_GLOBAL) {
                         let ic = ics[aux];
                         if ic.gc_gen == gc_gen {
                             var p: i64 = -1;
@@ -6282,7 +6288,7 @@ fn jit_set_prop_fill(es: Es&, obj_u: u64, val_u: u64, ic_idx: i64) -> bool {
     if first >= 0 {
         let p = own_prop(es, o, key);
         if p >= 0 {
-            if (es.props[p].flags & (PF_WRITE | PF_ACCESSOR | PF_DELETED)) == PF_WRITE {
+            if plain_write(es, o, p) && (es.props[p].flags & (PF_WRITE | PF_ACCESSOR | PF_DELETED)) == PF_WRITE {
                 let last: i64 = es.objs[o].last;
                 let off = if last - first + 1 == (es.objs[o].count as i64) { (p - first) as i32 } else { -1 };
                 es.jit_ic[ic_idx].obj = o as i32;
@@ -6296,7 +6302,7 @@ fn jit_set_prop_fill(es: Es&, obj_u: u64, val_u: u64, ic_idx: i64) -> bool {
             return false;
         }
     }
-    if !es.objs[o].extensible || key_is_sym(key) { return false; }
+    if !es.objs[o].extensible || es.objs[o].seed_idx != -1 || key_is_sym(key) { return false; }
     let gc_gen = es.jit_gc_gen as i32;
     let proto: i64 = es.objs[o].proto;
     if proto >= 0 {
@@ -8526,9 +8532,9 @@ recursive fn jit_exec(
                 var done = false;
                 if rhs_u < PV_TAG && ou >= PV_TAG && ((ou >> 32) & 0xFFFF) == VK_OBJ && !es.kept_any {
                     let o: i64 = pv_r(ou);
-                    if es.objs[o].cls == OC_PLAIN && es.objs[o].seed_idx < 0 && es.objs[o].first >= 0 {
+                    if es.objs[o].cls == OC_PLAIN && es.objs[o].first >= 0 {
                         let p = own_prop(es, o, es.jit_ic[aux].key as i64);
-                        if p >= 0 && (es.props[p].flags & (PF_WRITE | PF_ACCESSOR | PF_DELETED)) == PF_WRITE {
+                        if p >= 0 && plain_write(es, o, p) && (es.props[p].flags & (PF_WRITE | PF_ACCESSOR | PF_DELETED)) == PF_WRITE {
                             let first: i64 = es.objs[o].first;
                             let last: i64 = es.objs[o].last;
                             let off = if last - first + 1 == (es.objs[o].count as i64) { (p - first) as i32 } else { -1 };
@@ -8667,7 +8673,7 @@ recursive fn jit_exec(
                     }
                 } else if au >= PV_TAG && ((au >> 32) & 0xFFFF) == VK_OBJ && ku >= PV_TAG && ((ku >> 32) & 0xFFFF) == VK_STR && !es.kept_any {
                     let o: i64 = pv_r(au);
-                    if es.objs[o].cls == OC_PLAIN && es.objs[o].seed_idx < 0 {
+                    if es.objs[o].cls == OC_PLAIN && es.objs[o].seed_idx == -1 {
                         let sid: i64 = pv_r(ku);
                         var kat: i64 = es.strs[sid].atom;
                         if kat < 0 { kat = intern(es, sid); }
