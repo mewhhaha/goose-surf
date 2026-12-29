@@ -2274,7 +2274,8 @@ fn fill_open(es: const Es&, b: i64) -> bool, bool {
     }
     return above, below;
 }
-// What a height that fills its container goes by in the box around b.
+// What the heights of b go by in the box around it, beside its height: where
+// that is from (LBox.quirk_h) and, for one that fills it, what margins meet.
 fn fill_around(es: const Es&, b: i64) -> u8 {
     let st = es.boxes[b].st;
     var fills = false;
@@ -2282,9 +2283,12 @@ fn fill_around(es: const Es&, b: i64) -> u8 {
         let v = sv(es, st, p);
         fills = fills || fills_up(s_kw(es, st, p)) || v.k == CV_SIZE && v.b as i64 == W_STRETCH;
     }
-    if !fills { return 0; }
+    var up = es.boxes[b].parent;
+    while up >= 0 && es.boxes[up].anon { up = es.boxes[up].parent; }
+    let far: u8 = if up >= 0 && es.boxes[up].quirk_h { 4 } else { 0 };
+    if !fills { return far; }
     let above, below = fill_open(es, b);
-    return (if above { 1 } else { 0 }) + (if below { 2 } else { 0 });
+    return (if above { 1 } else { 0 }) + (if below { 2 } else { 0 }) + far;
 }
 // A legend displaces the content origin, but is not part of the
 // authored border. Its space comes out of a definite content height.
