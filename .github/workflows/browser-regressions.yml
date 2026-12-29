@@ -2557,6 +2557,14 @@ jobs:
           timeout 60s node test/containment.mjs
           KS_HOST=out/ks-serve timeout 60s node test/containment.mjs
           timeout 150s node test/playwright-refusal.mjs
+      - &tab_stops
+        name: Compare where Tab goes with the order of the whole page on both hosts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 90s node test/tab-stops.mjs
+          KS_HOST=out/ks-serve timeout 90s node test/tab-stops.mjs
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
@@ -2884,6 +2892,7 @@ jobs:
       - *frame_switch
       - *values_from_parts
       - *playwright_frames
+      - *tab_stops
       - *canvas_shortcuts
       - *enlarged_canvas
       - *canvas_extremes
