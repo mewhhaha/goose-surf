@@ -23,8 +23,8 @@ const passing = new Set((
   'sheet_unit_limit face_of vt rule_cand mlist mkeys mroots mhosts ilist ikeys hints cx_st cx_lh cx_zoom flow_ver flow_reuse top_memos turn_memos ' +
   'turn_last lay_memos lay_last lay_debt lay_depth lay_owed lay_paying items floats shape_edges math_marks math_fits math_dom try_values ' +
   'try_pending cur_tf fl_mark bfc_x bfc_y cnts cnt_mark cnt_wall quote_at svg_has_foreign svg_has_blend opens zl trimmed_doc hp_vb hp_nb ' +
-  'hp_an hp_av').split(' '));
-for (const [name, fn] of [['ks_css', 'fn style_all('], ['ks_layout', 'fn layout_pass(']]) {
+  'hp_an hp_av sheets_dirty kept_ok kept_ver storing lay_gen lay_pass0 lay_in wide_memos wide_last keep_taint keep_items keep_cols keep_rest own_vars has_bare has_told has_list_seen has_own').split(' '));
+for (const [name, fn] of [['ks_css', 'fn style_all('], ['ks_css', 'fn sheets_collect('], ['ks_layout', 'fn layout_pass(']]) {
   for (const [, field] of part(source[name], fn, '\n}').matchAll(/\bes\.(\w+)(?:\.clear\(\)| = )/g)) {
     assert(kept.has(field) || passing.has(field), `${fn}) resets ${field}, which AwayView doesn't have`);
   }
