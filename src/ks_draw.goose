@@ -1287,21 +1287,30 @@ fn mix_color(a: i64, b: i64, k: f64) -> i64 {
     }
     return out_ * 256 + clamp8(o);
 }
-fn grad_at(es: const Es&, g: Grad, u: f64, v: f64) -> i64 {
+fn grad_at(es: const Es&, g: Grad, u: f64, v: f64) -> i64 { return grad_color(es, g, grad_place(g, u, v)); }
+// How far along a gradient a point is.
+fn grad_place(g: Grad, u: f64, v: f64) -> f64 {
+    if g.k == 0 { return (u - g.x) * g.dx + (v - g.y) * g.dy; }
+    if g.k == 1 { let x = (u - g.x) / g.dx; let y = (v - g.y) / g.dy; return sqrt(x * x + y * y); }
+    let t = (m_atan2(u - g.x, g.y - v) - g.dx) / (2.0 * D_PI);
+    return t - floor(t);
+}
+fn grad_color(es: const Es&, g: Grad, t: f64) -> i64 {
     let n = es.gstops.len;
     if n == 0 { return 0; }
-    var t = 0.0;
-    if g.k == 0 { t = (u - g.x) * g.dx + (v - g.y) * g.dy; }
-    else if g.k == 1 { let x = (u - g.x) / g.dx; let y = (v - g.y) / g.dy; t = sqrt(x * x + y * y); }
-    else { t = (m_atan2(u - g.x, g.y - v) - g.dx) / (2.0 * D_PI); t = t - floor(t); }
+    if !g.rep { return grad_between(es, g, t); }
     let first = es.gstops[0];
     let last = es.gstops[n - 1];
-    if g.rep {
-        let d = last.p - first.p;
-        if d <= 0.000001 { return last.c; }
-        let k = (t - first.p) / d;
-        t = first.p + (k - floor(k)) * d;
-    }
+    let d = last.p - first.p;
+    if d <= 0.000001 { return last.c; }
+    let k = (t - first.p) / d;
+    return grad_between(es, g, first.p + (k - floor(k)) * d);
+}
+// The colour at a place that has been brought back into the first round.
+fn grad_between(es: const Es&, g: Grad, t: f64) -> i64 {
+    let n = es.gstops.len;
+    let first = es.gstops[0];
+    let last = es.gstops[n - 1];
     if t < first.p { return first.c; }
     if t >= last.p { return last.c; }
     for i in 1..n {
@@ -1318,6 +1327,92 @@ fn grad_at(es: const Es&, g: Grad, u: f64, v: f64) -> i64 {
         }
     }
     return last.c;
+}
+// Large gradients have far more pixels than colours. Their range is cut into
+// steps, and a step is looked at when the first pixel falls into it. If it has
+// one colour from end to end, that is the colour of all its pixels. In the
+// others, like those with a hard stop, each pixel is worked out by itself.
+const MAX_STEPS: i64 = 16384;
+const STEP_PLAIN: i64 = 1 << 32; // or'ed with its colour
+const STEP_MIXED: i64 = 1 << 33;
+struct Steps { lo: f64 = 0.0, scale: f64 = 0.0, slack: f64 = 0.0, n: i64 = 0, c: i64[>..] = [] }
+// Steps from place lo to hi for so many pixels. Places looked up may be off by `slack`.
+fn steps_new(lo: f64, hi: f64, reach: f64, slack: f64, pixels: i64) -> Steps {
+    var q = Steps { lo: lo, n: min(MAX_STEPS, pixels / 8) };
+    q.scale = (q.n as f64) / (hi - lo);
+    q.slack = slack + (abs_f(lo) + abs_f(hi) + reach) * 1.0e-13;
+    if q.n < 128 || !(hi > lo) || !(q.scale > 0.0 && q.scale < 1.0e12) { q.n = 0; }
+    q.c.resize(q.n, 0);
+    return q;
+}
+fn step_look(es: const Es&, g: Grad, q: Steps&, i: i64) -> i64 {
+    var c: i64 = -1;
+    // A conic gradient's ends are the same place.
+    if g.k < 2 || i > 0 && i < q.n - 1 {
+        c = grad_even(es, g, q.lo + (i as f64) / q.scale - q.slack, q.lo + ((i + 1) as f64) / q.scale + q.slack);
+    }
+    q.c[i] = if c < 0 { STEP_MIXED } else { STEP_PLAIN | c };
+    return q.c[i];
+}
+// The colour of all places from lo to hi, or -1 if they may have several.
+fn grad_even(es: const Es&, g: Grad, lo: f64, hi: f64) -> i64 {
+    let n = es.gstops.len;
+    if hi < es.gstops[0].p { return es.gstops[0].c; }
+    if lo > es.gstops[n - 1].p { return es.gstops[n - 1].c; }
+    var i: i64 = 1;
+    while i < n && es.gstops[i].p < lo { i += 1; }
+    if i >= n { return -1; }
+    let a = es.gstops[i - 1]; let b = es.gstops[i];
+    if a.p >= lo || b.p <= hi { return -1; }
+    let typed = g.space >= 0 && a.color >= 0 && b.color >= 0;
+    if !typed && a.c == b.c { return a.c; }
+    let p = grad_parts(es, g, a, b, typed, lo); let q = grad_parts(es, g, a, b, typed, hi);
+    // In sRGB each part only rises or only falls. In other spaces it can turn
+    // around in between, but by less than the ends and the middle differ.
+    let m = if typed { grad_parts(es, g, a, b, typed, (lo + hi) / 2.0) } else { p };
+    var c: i64 = 0;
+    for s in 4 {
+        let l = min(m[s], min(p[s], q[s])); let h = max(m[s], max(p[s], q[s]));
+        if !(h - l < 1.0) { return -1; }
+        let room = if typed { 0.002 + (h - l) / 2.0 } else { 1.0e-9 };
+        let v = clamp8(l - room);
+        if v != clamp8(h + room) { return -1; }
+        c = c * 256 + v;
+    }
+    return c;
+}
+// What grad_color rounds to bytes, for a place between stops a and b.
+fn grad_parts(es: const Es&, g: Grad, a: GStop, b: GStop, typed: bool, t: f64) -> f64[4] {
+    var k = (t - a.p) / (b.p - a.p);
+    if typed {
+        if a.power != 1.0 { k = m_pow(k, a.power); }
+        let mixed = col_interpolate(es.gcolors[a.color], es.gcolors[b.color], g.space, g.hue, 1.0 - k);
+        let x = col_to(mixed, CS_SRGB);
+        return [x.a * 255.0, x.b * 255.0, x.c * 255.0, if (mixed.none & 8) != 0 { 0.0 } else { mixed.al * 255.0 }];
+    }
+    let aa = (a.c & 255) as f64; let ba = (b.c & 255) as f64;
+    let o = aa + (ba - aa) * k;
+    var out_: f64[4] = [0.0, 0.0, 0.0, o];
+    if o <= 0.0 { return out_; }
+    for s in 3 {
+        let x = ((a.c >> (24 - s * 8)) & 255) as f64 * aa; let y = ((b.c >> (24 - s * 8)) & 255) as f64 * ba;
+        out_[s] = (x + (y - x) * k) / o;
+    }
+    return out_;
+}
+// The direction of (x, y) from the top on, in turns: what grad_place has for a
+// conic gradient, less than TURN_SLACK off (Abramowitz and Stegun 4.4.49).
+const TURN_SLACK: f64 = 1.0e-7;
+inline fn turn_near(x: f64, y: f64, from: f64) -> f64 {
+    let ax = abs_f(x); let ay = abs_f(y);
+    let q = min(ax, ay) / max(ax, ay);
+    let s = q * q;
+    var r = q * (1.0 + s * (-0.3333314528 + s * (0.1999355085 + s * (-0.1420889944 + s * (0.1065626393 + s * (-0.0752896400 + s * (0.0429096138 + s * (-0.0161657367 + s * 0.0028662257))))))));
+    if ax > ay { r = D_PI / 2.0 - r; }
+    if y > 0.0 { r = D_PI - r; }
+    if x < 0.0 { r = 0.0 - r; }
+    let t = (r - from) * (0.5 / D_PI);
+    return t - floor(t);
 }
 
 // ------------------------------------------------------------ backgrounds
@@ -1752,6 +1847,118 @@ fn repeat_of(es: const Es&, s: i64) -> i64 {
     if str_eq_ascii(es, s, "round") { return 3; }
     return 1;
 }
+// The columns of x0..x1 that round shape s covers whole in row y, if any.
+fn shape_inside(s: const Shape&, y: i64, x0: i64, x1: i64) -> i64, i64 {
+    let fy = (y as f64) + 0.5;
+    if fy < s.y0 || fy >= s.y1 || s.tl_dx < 0.0 || s.tr_dx < 0.0 || s.br_dx < 0.0 || s.bl_dx < 0.0 { return x0, x0; }
+    var lc = s.x0;
+    if s.tl > 0.0 && fy < s.y0 + down_of(s.tl, s.tlv) { lc = max(lc, s.x0 + s.tl); }
+    if s.bl > 0.0 && fy > s.y1 - down_of(s.bl, s.blv) { lc = max(lc, s.x0 + s.bl); }
+    var rc = s.x1;
+    if s.tr > 0.0 && fy < s.y0 + down_of(s.tr, s.trv) { rc = min(rc, s.x1 - s.tr); }
+    if s.br > 0.0 && fy > s.y1 - down_of(s.br, s.brv) { rc = min(rc, s.x1 - s.br); }
+    let l = max(x0, (floor(lc) as! i64) + 1);
+    let r = min(x1, floor(rc) as! i64);
+    if l >= r { return x0, x0; }
+    return l, r;
+}
+// draw_tiles for a gradient that changes both across and down, in columns
+// x0..x1 and rows y0..y1. Every pixel gets what grad_at says.
+fn draw_gradient(es: Es&, gr: Grad, s: const Shape&, x0: i64, y0: i64, x1: i64, y1: i64, ox: f64, oy: f64, tw: f64, th: f64, stepx: f64, stepy: f64, mode: i64) {
+    let w = x1 - x0;
+    // the part of each column in its places
+    var us: f64[>..] = []; var part: f64[>..] = []; var places: f64[>..] = [];
+    us.resize(w, 0.0); part.resize(w, 0.0); places.resize(w, 0.0);
+    var part0 = UNSET; var part1 = -UNSET;
+    var gaps = false; // between tiles
+    for i in w {
+        let fx = ((x0 + i) as f64) + 0.5;
+        let u = fx - ox - floor((fx - ox) / stepx) * stepx;
+        us[i] = u;
+        if u >= tw { gaps = true; continue; }
+        var p = u - gr.x;
+        if gr.k == 0 { p = p * gr.dx; } else if gr.k == 1 { p = p / gr.dx; p = p * p; }
+        part[i] = p;
+        part0 = min(part0, p); part1 = max(part1, p);
+    }
+    let first = es.gstops[0]; let last = es.gstops[es.gstops.len - 1];
+    let period = last.p - first.p;
+    let again = gr.rep && period > 0.000001;
+    let near = gr.k == 2 && abs_f(gr.dx) < 1.0e4;
+    var lo = 0.0; var hi = 1.0;
+    if again { lo = first.p; hi = last.p; }
+    else if gr.k < 2 {
+        // only what is painted, and lies between the stops
+        var row0 = UNSET; var row1 = -UNSET;
+        for y in y0..y1 {
+            let fy = (y as f64) + 0.5;
+            let v = fy - oy - floor((fy - oy) / stepy) * stepy;
+            var p = v - gr.y;
+            if gr.k == 0 { p = p * gr.dy; } else { p = p / gr.dy; p = p * p; }
+            row0 = min(row0, p); row1 = max(row1, p);
+        }
+        lo = part0 + row0; hi = part1 + row1;
+        if gr.k == 1 { lo = sqrt(lo); hi = sqrt(hi); }
+        lo = max(lo, first.p); hi = min(hi, last.p);
+    }
+    var steps = steps_new(lo, hi, abs_f(first.p) + abs_f(last.p), if near { TURN_SLACK } else { 0.0 }, if gr.rep && !again { 0 } else { w * (y1 - y0) });
+    let count = steps.n as f64; let from = steps.lo; let scale = steps.scale;
+    let round = is_round(s);
+    let plain = mode == 0 && !es.cm_on;
+    if !es.in_layer { es.fb_clean_bg = -1; }
+    for y in y0..y1 {
+        let fy = (y as f64) + 0.5;
+        let v = fy - oy - floor((fy - oy) / stepy) * stepy;
+        if v >= th { continue; }
+        if gr.k == 0 { let q = (v - gr.y) * gr.dy; for i in w { places[i] = part[i] + q; } }
+        else if gr.k == 1 { let q = (v - gr.y) / gr.dy; let q2 = q * q; for i in w { places[i] = sqrt(part[i] + q2); } }
+        else if near { let q = v - gr.y; for i in w { places[i] = turn_near(part[i], q, gr.dx); } }
+        else { for i in w { places[i] = grad_place(gr, us[i], v); } }
+        if gaps { for i in w { if us[i] >= tw { places[i] = cv_nan(); } } }
+        if again { for i in w { let k = (places[i] - first.p) / period; places[i] = first.p + (k - floor(k)) * period; } }
+        var in0 = x0; var in1 = x1;
+        if round { let l, r = shape_inside(s, y, x0, x1); in0 = l; in1 = r; }
+        let row = y * es.pw + x0;
+        let dst = es.fb[es.fb_at + row * 3..es.fb_at + (row + w) * 3];
+        for i in w {
+            let at = (places[i] - from) * scale;
+            var c: i64 = STEP_MIXED;
+            if at >= 0.0 && at < count {
+                let k = at as! i64;
+                c = steps.c[k];
+                if c == 0 { c = step_look(es, gr, steps, k); }
+            }
+            if (c & STEP_PLAIN) != 0 { c = c & 0xFFFFFFFF; }
+            else if us[i] >= tw { continue; }
+            else if near { c = grad_at(es, gr, us[i], v); }
+            else { c = if again { grad_between(es, gr, places[i]) } else { grad_color(es, gr, places[i]) }; }
+            let x = x0 + i;
+            let inside = x >= in0 && x < in1;
+            if plain && inside && (c & 255) == 255 {
+                dst[i * 3] = ((c >> 24) & 255) as! u8;
+                dst[i * 3 + 1] = ((c >> 16) & 255) as! u8;
+                dst[i * 3 + 2] = ((c >> 8) & 255) as! u8;
+                if es.in_layer { es.la[es.la_at + row + i] = 255; }
+                continue;
+            }
+            if plain && inside && !es.in_layer {
+                // as blend does it
+                let a = ((c & 255) as f64) / 255.0;
+                const for <S> in [0, 1, 2] {
+                    let d = dst[i * 3 + S] as f64;
+                    dst[i * 3 + S] = (d + (((c >> (24 - S * 8)) & 255) as f64 - d) * a + 0.5) as! u8;
+                }
+                continue;
+            }
+            var cov = 1.0;
+            if !inside { cov = shape_cov(s, (x as f64) + 0.5, fy); }
+            cov = cov * ((c & 255) as f64) / 255.0;
+            if cov <= 0.0 { continue; }
+            if mode > 0 { c = blended(es, x, y, c, mode); }
+            blend(es, x, y, c, cov);
+        }
+    }
+}
 // Fills shape s with copies of a picture, tw x th pixels, the first at (ox, oy).
 fn draw_tiles(es: Es&, st: i64, pic: Pic, tok: VTok, s: const Shape&, ox: f64, oy: f64, tw: f64, th: f64, stepx: f64, stepy: f64, rx: bool, ry: bool, mode: i64) {
     var x0 = max(es.cx0, floor(s.x0) as! i64); var y0 = max(es.cy0, floor(s.y0) as! i64);
@@ -1858,10 +2065,6 @@ fn draw_tiles(es: Es&, st: i64, pic: Pic, tok: VTok, s: const Shape&, ox: f64, o
         (!rx || abs_f(stepx - tw) < 1.0e-6) &&
         (!round || (s.tl_dx >= 0.0 && s.tr_dx >= 0.0 && s.br_dx >= 0.0 && s.bl_dx >= 0.0));
     if fast_vgrad {
-        let lv = if round { down_of(s.tl, s.tlv) } else { 0.0 };
-        let rv = if round { down_of(s.tr, s.trv) } else { 0.0 };
-        let bv = if round { down_of(s.br, s.brv) } else { 0.0 };
-        let kv = if round { down_of(s.bl, s.blv) } else { 0.0 };
         let pw = es.pw;
         for y in y0..y1 {
             let fy = (y as f64) + 0.5;
@@ -1879,18 +2082,7 @@ fn draw_tiles(es: Es&, st: i64, pic: Pic, tok: VTok, s: const Shape&, ox: f64, o
                 continue;
             }
             let fa = (ca as f64) / 255.0;
-            if fy < s.y0 || fy >= s.y1 {
-                for x in x0..x1 { blend(es, x, y, c, fa * shape_cov(s, (x as f64) + 0.5, fy)); }
-                continue;
-            }
-            var lc = s.x0;
-            if s.tl > 0.0 && fy < s.y0 + lv { lc = max(lc, s.x0 + s.tl); }
-            if s.bl > 0.0 && fy > s.y1 - kv { lc = max(lc, s.x0 + s.bl); }
-            var rc = s.x1;
-            if s.tr > 0.0 && fy < s.y0 + rv { rc = min(rc, s.x1 - s.tr); }
-            if s.br > 0.0 && fy > s.y1 - bv { rc = min(rc, s.x1 - s.br); }
-            let ix0 = max(x0, (floor(lc) as! i64) + 1);
-            let ix1 = min(x1, floor(rc) as! i64);
+            let ix0, ix1 = shape_inside(s, y, x0, x1);
             if ix0 < ix1 {
                 for x in x0..ix0 { blend(es, x, y, c, fa * shape_cov(s, (x as f64) + 0.5, fy)); }
                 if ca == 255 { fill_opaque_span(es, y * pw + ix0, ix1 - ix0, cr, cg, cb, c); }
@@ -1900,6 +2092,10 @@ fn draw_tiles(es: Es&, st: i64, pic: Pic, tok: VTok, s: const Shape&, ox: f64, o
                 for x in x0..x1 { blend(es, x, y, c, fa * shape_cov(s, (x as f64) + 0.5, fy)); }
             }
         }
+        return;
+    }
+    if pic.k == 3 && !cut.on && !vertical && ramp.len == 0 {
+        draw_gradient(es, gr, s, x0, y0, x1, y1, ox, oy, tw, th, stepx, stepy, mode);
         return;
     }
     for y in y0..y1 {
@@ -1932,8 +2128,7 @@ fn draw_tiles(es: Es&, st: i64, pic: Pic, tok: VTok, s: const Shape&, ox: f64, o
             }
             else if pic.k == 3 {
                 if vertical { c = row_color; }
-                else if ramp.len > 0 { c = ramp[x - x0]; }
-                else { c = grad_at(es, gr, u, v); }
+                else { c = ramp[x - x0]; }
                 cov = cov * ((c & 255) as f64) / 255.0;
             }
             else if pic.k == 1 { let q, a = img_at(es, m, u * kx, v * ky, kx, ky, near); c = q; cov = cov * a; }
