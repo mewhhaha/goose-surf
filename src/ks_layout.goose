@@ -433,7 +433,7 @@ fn layout_pass(es: Es&, size_only: bool) -> bool {
     es.layout_ver = es.dom_ver;
     es.layout_seq += 1;
     es.placed_absolute = false;
-    es.placed_fixed.clear();
+    es.placed_fixed.clear(); es.placed_moved.clear();
     es.anchor_frags.clear();
     feats_look(es);
     if !es.flow_reuse {
@@ -609,19 +609,20 @@ fn inline_origin(es: const Es&, b: i64) -> f64 {
 // Scrolling changes where boxes are painted, not how their text wraps.
 // Keep the full pass for already invalid geometry, and for positioned boxes
 // whose place depends on more than how far that is.
-fn reposition_scroll(es: Es&, doc: bool, dx: f64 = 0.0, dy: f64 = 0.0) -> bool {
+fn reposition_scroll(es: Es&, doc: bool, dx: f64 = 0.0, dy: f64 = 0.0, b: i64 = -1) -> bool {
     if es.root_box < 0 || es.layout_ver != es.dom_ver ||
         es.placement_pending || es.print || es.realms[es.shown].layout_off { return false; }
-    let whole = doc && !es.saw_sticky && es.icb.w == es.vw && es.icb.h == es.vh;
+    let whole = doc && es.icb.w == es.vw && es.icb.h == es.vh;
     if es.placed_absolute {
         if es.try_pending.len > 0 || es.remembered_sizes.len > 0 || es.anchor_uses.len > 0 || es.vts.len > 0 || es.svg_has_foreign || es.cvd_on { return false; }
         // A transform split across columns has a separate clip for each
         // piece. Only layout rebuilds those clips at the new origin.
         if es.col_runs.len > 0 { return false; }
-        if whole && move_fixed(es, dx, dy) { return true; }
+        if whole && move_fixed(es, dx, dy) && move_sticky(es, -1) { return true; }
+        if b >= 0 && move_contents(es, b, 0.0 - dx, 0.0 - dy) { return true; }
         // Placing positioned boxes again appends fragments.
         if es.frags.len > es.flow_frags * 2 + 256 || es.ltext.len > es.flow_text * 2 + 4096 { return false; }
-    } else if whole { return true; }
+    } else if whole && move_sticky(es, -1) || b >= 0 && move_contents(es, b, 0.0 - dx, 0.0 - dy) { return true; }
     es.layout_seq += 1;
     es.clips.clear(); es.tforms.clear(); es.form3.clear(); es.cut_forms = false;
     es.cur_tf = -1;
@@ -633,32 +634,101 @@ fn move_fixed(es: Es&, dx: f64, dy: f64) -> bool {
     for f in es.placed_fixed { if f.apart { return false; } }
     for f in es.placed_fixed {
         move_boxes(es, f.b, dx, dy);
-        for i in f.clip0..f.clip1 {
-            let c = es.clips[i];
-            // An edge that is open has no place.
-            if abs_f(c.x0) < 1.0e8 { es.clips[i].x0 += dx; }
-            if abs_f(c.x1) < 1.0e8 { es.clips[i].x1 += dx; }
-            if abs_f(c.y0) < 1.0e8 { es.clips[i].y0 += dy; }
-            if abs_f(c.y1) < 1.0e8 { es.clips[i].y1 += dy; }
-            if abs_f(c.own.x) < 1.0e8 { es.clips[i].own.x += dx; }
-            if abs_f(c.own.y) < 1.0e8 { es.clips[i].own.y += dy; }
-        }
-        // The same transforms around an origin that has moved.
-        let there = mat_move(dx, dy, 0.0); let back = mat_move(0.0 - dx, 0.0 - dy, 0.0);
-        for i in f.form0..f.form1 { es.form3[i].m = mat_times(mat_times(there, es.form3[i].m), back); }
-        for i in f.tf0..f.tf1 {
-            let t = es.tforms[i];
-            var m = mat_one();
-            m[0] = t.a; m[1] = t.b; m[3] = t.g;
-            m[4] = t.c; m[5] = t.d; m[7] = t.h;
-            m[12] = t.e; m[13] = t.f; m[15] = t.w;
-            m = mat_times(mat_times(there, m), back);
-            es.tforms[i].a = m[0]; es.tforms[i].b = m[1];
-            es.tforms[i].c = m[4]; es.tforms[i].d = m[5];
-            es.tforms[i].e = m[12]; es.tforms[i].f = m[13]; es.tforms[i].w = m[15];
-        }
+        move_forms(es, f.clip0, f.clip1, f.tf0, f.tf1, f.form0, f.form1, dx, dy);
     }
     return true;
+}
+// Move what was made for boxes that move: their clips and transforms.
+fn move_forms(es: Es&, clip0: i64, clip1: i64, tf0: i64, tf1: i64, form0: i64, form1: i64, dx: f64, dy: f64) {
+    for i in clip0..clip1 {
+        let c = es.clips[i];
+        // An edge that is open has no place.
+        if abs_f(c.own.x) < 1.0e8 { es.clips[i].own.x += dx; } else if abs_f(c.own.x + c.own.w) < 1.0e8 { es.clips[i].own.w += dx; }
+        if abs_f(c.own.y) < 1.0e8 { es.clips[i].own.y += dy; } else if abs_f(c.own.y + c.own.h) < 1.0e8 { es.clips[i].own.h += dy; }
+        if c.in_ >= 0 {
+            let p = es.clips[c.in_]; let own = es.clips[i].own;
+            es.clips[i].x0 = max(p.x0, own.x); es.clips[i].x1 = min(p.x1, own.x + own.w);
+            es.clips[i].y0 = max(p.y0, own.y); es.clips[i].y1 = min(p.y1, own.y + own.h);
+            continue;
+        }
+        if abs_f(c.x0) < 1.0e8 { es.clips[i].x0 += dx; }
+        if abs_f(c.x1) < 1.0e8 { es.clips[i].x1 += dx; }
+        if abs_f(c.y0) < 1.0e8 { es.clips[i].y0 += dy; }
+        if abs_f(c.y1) < 1.0e8 { es.clips[i].y1 += dy; }
+    }
+    if form0 == form1 && tf0 == tf1 { return; }
+    // The same transforms around an origin that has moved.
+    let there = mat_move(dx, dy, 0.0); let back = mat_move(0.0 - dx, 0.0 - dy, 0.0);
+    for i in form0..form1 { es.form3[i].m = mat_times(mat_times(there, es.form3[i].m), back); }
+    for i in tf0..tf1 {
+        let t = es.tforms[i];
+        var m = mat_one();
+        m[0] = t.a; m[1] = t.b; m[3] = t.g;
+        m[4] = t.c; m[5] = t.d; m[7] = t.h;
+        m[12] = t.e; m[13] = t.f; m[15] = t.w;
+        m = mat_times(mat_times(there, m), back);
+        es.tforms[i].a = m[0]; es.tforms[i].b = m[1];
+        es.tforms[i].c = m[4]; es.tforms[i].d = m[5];
+        es.tforms[i].e = m[12]; es.tforms[i].f = m[13]; es.tforms[i].w = m[15];
+    }
+}
+// Does something else bear on where boxes are than what they are in?
+fn moves_plainly(es: const Es&) -> bool {
+    return es.col_runs.len == 0 && es.try_pending.len == 0 && es.anchor_uses.len == 0 && es.vts.len == 0 && !es.svg_has_foreign && !es.cvd_on;
+}
+// Transforms are from the page. Of what is in a transform itself they would have
+// to move along its own axes.
+fn moves_forms(es: const Es&, m: const MovedBox&) -> bool {
+    if m.apart { return false; }
+    if m.tf0 == m.tf1 && m.form0 == m.form1 { return true; }
+    for i in m.form0..m.form1 { if es.form3[i].up >= 0 && es.form3[i].up < m.form0 || es.form3[i].base >= 0 && es.form3[i].base < m.tf0 { return false; } }
+    return true;
+}
+// Sticky boxes in the box that is scrolled (-1: the page) go where they stick now.
+// The outer ones come first, as they take those in them along.
+fn move_sticky(es: Es&, scroller: i64) -> bool {
+    if !es.saw_sticky { return true; }
+    if !moves_plainly(es) { return false; }
+    let stx = es.stx; let sty = es.sty;
+    var good = true;
+    for m in es.placed_moved {
+        let b = m.b;
+        if m.scrolls || lb_ostx(es, es.boxes[b]) != scroller && lb_osty(es, es.boxes[b]) != scroller { continue; }
+        if es.boxes[b].kind == BX_INLINE { good = false; break; }
+        var tx = 0.0; var ty = 0.0;
+        if transformed(es, b) { transform_matrix(es, b); if only_moves(es, b) { tx = es.tm[4]; ty = es.tm[5]; } }
+        // How far it moves is from its place in the flow.
+        let ax = es.boxes[b].ax; let ay = es.boxes[b].ay;
+        es.boxes[b].ax = ax - tx - bx_sdx(es, b);
+        es.boxes[b].ay = ay - ty - bx_sdy(es, b);
+        es.stx = lb_ostx(es, es.boxes[b]); es.sty = lb_osty(es, es.boxes[b]);
+        let sx = sticky_shift(es, b, false); let sy = sticky_shift(es, b, true);
+        es.boxes[b].ax = ax; es.boxes[b].ay = ay;
+        let dx = sx - bx_sdx(es, b); let dy = sy - bx_sdy(es, b);
+        if dx == 0.0 && dy == 0.0 { continue; }
+        if !moves_forms(es, m) { good = false; break; }
+        bx_set_sdx(es, b, sx); bx_set_sdy(es, b, sy);
+        es.b_ext[es.boxes[b].ext].moved += dy;
+        move_boxes(es, b, dx, dy);
+        move_forms(es, m.clip0, m.clip1, m.tf0, m.tf1, m.form0, m.form1, dx, dy);
+    }
+    es.stx = stx; es.sty = sty;
+    return good;
+}
+// All that is in the scrolled box b moves, and what sticks in it goes back.
+fn move_contents(es: Es&, b: i64, dx: f64, dy: f64) -> bool {
+    if !moves_plainly(es) || legend_of(es, b) >= 0 { return false; }
+    let st = es.boxes[b].st;
+    if dx != 0.0 && !scroll_axis(es, st, X_OVERFLOW_X) || dy != 0.0 && !scroll_axis(es, st, X_OVERFLOW_Y) { return false; }
+    var at = es.placed_moved.len - 1;
+    while at >= 0 && !(es.placed_moved[at].b == b && es.placed_moved[at].scrolls) { at -= 1; }
+    if at < 0 { return false; }
+    let m = es.placed_moved[at];
+    if !moves_forms(es, m) { return false; }
+    var c: i64 = es.boxes[b].first;
+    while c >= 0 { move_boxes(es, c, dx, dy); c = es.boxes[c].next; }
+    move_forms(es, m.clip0, m.clip1, m.tf0, m.tf1, m.form0, m.form1, dx, dy);
+    return move_sticky(es, b);
 }
 recursive fn move_boxes(es: Es&, b: i64, dx: f64, dy: f64) {
     es.boxes[b].ax += dx;
@@ -729,7 +799,7 @@ fn layout_place(es: Es&) {
     es.ext_l = view.x; es.ext_t = view.y; es.ext_tf = -1;
     es.reach_odd = false; es.reach_back = es.doc_back || es.doc_up;
     es.reach_x = view.x; es.reach_y = view.y;
-    es.placed_fixed.clear();
+    es.placed_fixed.clear(); es.placed_moved.clear();
     var mr, mb = place(es, r, left, mt, 0, 0, -1, 1.0);
     es.unstuck = 0;
     if es.reach_odd && !es.paginating {
@@ -756,7 +826,7 @@ fn layout_place(es: Es&) {
         if !again { break; }
         es.try_pending.clear();
         es.anchor_uses.clear();
-        es.placed_fixed.clear();
+        es.placed_fixed.clear(); es.placed_moved.clear();
         let _r, _d = place(es, r, left, mt, 0, 0, -1, 1.0);
         again = es.anchor_uses.len > 0 && anchors_moved(es);
     }

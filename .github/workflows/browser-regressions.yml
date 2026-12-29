@@ -2093,6 +2093,13 @@ jobs:
         run: |
           KS_HOST= timeout 120s node test/kept-layout.mjs
           KS_HOST=out/ks-serve timeout 120s node test/kept-layout.mjs
+      - &sticky_scrolling
+        name: Check sticky boxes while something scrolls on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/sticky-scrolling.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/sticky-scrolling.mjs
       - &letter_paint
         name: Check paint-only changes beside first letters on both hosts
         env:
@@ -2934,6 +2941,7 @@ jobs:
       - *module_exports
       - *paint_only_changes
       - *kept_layout
+      - *sticky_scrolling
       - *letter_paint
       - *media
       - *private_file_bytes

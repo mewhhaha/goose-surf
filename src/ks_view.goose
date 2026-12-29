@@ -180,6 +180,7 @@ fn view_trade(es: Es&, both: bool) {
     trade(es.doc_h, away.doc_h, both); trade(es.doc_back, away.doc_back, both); trade(es.doc_up, away.doc_up, both); trade(es.icb, away.icb, both);
     trade(es.ext_l, away.ext_l, both); trade(es.ext_t, away.ext_t, both); trade(es.ext_tf, away.ext_tf, both);
     trade(es.placed_absolute, away.placed_absolute, both); trade(es.placed_fixed, away.placed_fixed, both);
+    trade(es.placed_moved, away.placed_moved, both);
     trade(es.anchor_frags, away.anchor_frags, both); trade(es.escaped_extents, away.escaped_extents, both);
     trade(es.loose_reach, away.loose_reach, both); trade(es.reach_odd, away.reach_odd, both); trade(es.reach_back, away.reach_back, both);
     trade(es.reach_x, away.reach_x, both); trade(es.reach_y, away.reach_y, both); trade(es.saw_sticky, away.saw_sticky, both);
