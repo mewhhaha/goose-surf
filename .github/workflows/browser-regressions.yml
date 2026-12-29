@@ -1734,7 +1734,7 @@ jobs:
           KS_HOST= timeout 90s node test/kept-nodes.mjs
           KS_HOST=out/ks-serve timeout 90s node test/kept-nodes.mjs
       - &dom_members
-        name: Check the DOM members that are answered without running their JavaScript on both hosts
+        name: Check what the DOM members that only read the tree answer, and what they cost, on both hosts
         env:
           KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
         run: |

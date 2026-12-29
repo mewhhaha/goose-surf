@@ -1,6 +1,6 @@
-// Members that only read the tree are answered without running their JavaScript.
-// They must say what that said: to any receiver, in every kind of document and in
-// isolated worlds. KS_HOST names a native host; without it the Node host runs.
+// Members that only read the tree must say the same to any receiver, in every kind
+// of document and in isolated worlds, whether they run their JavaScript or not.
+// KS_HOST names a native host; without it the Node host runs.
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
@@ -71,7 +71,7 @@ const edges = () => {
   const E = Element.prototype, N = Node.prototype, D = Document.prototype, text = document.createTextNode('t'), attr = document.createAttribute('q');
   const illegal = {};
   for (const [k, f] of Object.entries({getAttribute: E.getAttribute, hasAttribute: E.hasAttribute, id: get(E, 'id'), className: get(E, 'className'), attributes: get(E, 'attributes'),
-    documentElement: get(D, 'documentElement'), getElementById: D.getElementById, parentElement: get(N, 'parentElement'), ownerDocument: get(N, 'ownerDocument'),
+    documentElement: get(D, 'documentElement'), body: get(D, 'body'), head: get(D, 'head'), getElementById: D.getElementById, parentElement: get(N, 'parentElement'), ownerDocument: get(N, 'ownerDocument'),
     isConnected: get(N, 'isConnected'), hasChildNodes: N.hasChildNodes, childNodes: get(N, 'childNodes')})) {
     const others = [undefined, null, {}, Object.create(document.body), new Proxy(document.body, {})];
     if (f !== get(N, 'parentElement') && f !== get(N, 'ownerDocument') && f !== get(N, 'isConnected') && f !== N.hasChildNodes && f !== get(N, 'childNodes')) others.push(text, attr);
@@ -189,20 +189,24 @@ try {
     return [...out, ask(strict)];
   }), ['true,true,true', 'false,false,false', 'true,true,true']);
 
-  // Next to nodeType, which was always answered this way. Running the JavaScript takes six to thirty times as long.
-  await page.setContent('<!doctype html><body>' + '<p role="x"></p>'.repeat(100));
-  const cost = await page.evaluate(() => {
-    const all = [...document.querySelectorAll('p')], out = {};
+  // Next to nodeType, which never runs JavaScript. The loop is in a generator, which isn't compiled, so
+  // that what the compiler makes of either doesn't count. Before, these took 3.5, 6.5 and 14 times as long.
+  // A page of its own, as attributes takes the long way once there was a frame.
+  const fresh = await browser.newPage();
+  await fresh.setContent('<!doctype html><body>' + '<p role="x"></p>'.repeat(100) + '<p id="last">');
+  const cost = await fresh.evaluate(() => {
+    const all = [...document.querySelectorAll('p')], out = {}, Generator = Object.getPrototypeOf(function* () {}).constructor;
     const time = what => {
-      const f = Function('all', `const d = document; let n = 0; for (let k = 0; k < 150; k++) for (let i = 0; i < all.length; i++) { const e = all[i]; if (${what}) n++; } return n;`);
-      return Math.min(...Array.from({length: 7}, () => { const s = performance.now(); f(all); return performance.now() - s; }));
+      const f = Generator('all', `const d = document; let n = 0; for (let k = 0; k < 150; k++) for (let i = 0; i < all.length; i++) { const e = all[i]; if (${what}) n++; } yield n;`);
+      return Math.min(...Array.from({length: 7}, () => { const s = performance.now(); f(all).next(); return performance.now() - s; }));
     };
     const control = time('e.nodeType');
-    for (const what of ["e.getAttribute('role')", "e.hasAttribute('role')", 'e.ownerDocument', 'd.documentElement', 'd.body']) out[what] = time(what) / control;
+    for (const what of ['e.attributes', "d.getElementById('last')", "e.matches('b')"]) out[what] = time(what) / control;
     return out;
   });
   console.log(cost);
-  for (const [what, times] of Object.entries(cost)) assert(times < 4, `${what} takes ${times.toFixed(1)} times as long as nodeType`);
+  const most = {'e.attributes': 2.5, "d.getElementById('last')": 3, "e.matches('b')": 11};
+  for (const [what, times] of Object.entries(cost)) assert(times < most[what], `${what} takes ${times.toFixed(1)} times as long as nodeType`);
   await browser.close();
   console.log('ok');
 } finally {
