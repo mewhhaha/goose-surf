@@ -1924,7 +1924,7 @@ fn page_message_pool(idx: i64, off: i64, nl: i64) {
                         let id_len = sep - 6;
                         id_buf[..id_len].copy_from(line[6..sep]);
                         pbuf_reserve(pages[idx].reply, payload_len);
-                        let src_off = pages[idx].in_buf.off + sep + pfx_len;
+                        let src_off = off + sep + pfx_len;
                         let dst_off = pages[idx].reply.off;
                         host_pool.items[dst_off..dst_off + payload_len].copy_from(host_pool.items[src_off..src_off + payload_len]);
                         pages[idx].reply.len = payload_len;
