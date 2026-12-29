@@ -1362,7 +1362,7 @@ struct ViewAsks {
 // document was left.
 struct KeptView {
     realm: i64 = -1, dom_ver: i64 = -1, own_ver: i64 = -1, style_ver: i64 = -1, layout_ver: i64 = -1, flow_ver: i64 = -1,
-    sd_full: bool = true, struct_dirty: bool = true,
+    sd_full: bool = true, sheets_dirty: bool = true, struct_dirty: bool = true,
     asks: ViewAsks = ViewAsks {},
 }
 struct NodeLook { node: i64, style: i32, box: i32, told: i32, dirty: u8 }
@@ -1380,7 +1380,9 @@ root struct AwayView {
     group_caption_styles: dictionary<i64, i64> = dictionary<i64, i64> {}, feat_of: dictionary<i64, i64> = dictionary<i64, i64> {},
     feats_used: bool = false, font_axes: dictionary<i64, FontAxes> = dictionary<i64, FontAxes> {}, css_moving: i64[>..] = [],
     css_easing: i64[>..] = [], css_discrete: bool = false, root_fs: f64 = 0.0, root_st: i64 = -1, font_unit_used: bool = false, inh_used0: u64 = 0,
-    inh_used1: u64 = 0, inh_used2: u64 = 0, inh_used3: u64 = 0, has_zoom: bool = false, kept_fast_mask: i64 = -1, has_vt_rule: bool = false,
+    inh_used1: u64 = 0, inh_used2: u64 = 0, inh_used3: u64 = 0, has_zoom: bool = false, kept_fast_mask: i64 = -1, has_vt_rule: bool = false, letter_boxes: bool = false,
+    has_told: dictionary<i64, i64> = dictionary<i64, i64> {}, has_keys: i64[>..] = [], has_lists: i64[>..] = [], has_list_seen: dictionary<i64, bool> = dictionary<i64, bool> {},
+    has_due: i64[>..] = [], has_due_at: dictionary<i64, bool> = dictionary<i64, bool> {}, has_due_all: bool = false, has_bare: bool = false,
     page_night: i64 = -1, sd_nodes: i64[>..] = [], sd_styles: i64 = -1, sd_cvals: i64 = -1, told_vars: CssVar[>..] = [], told_styles: Style[>..] = [],
     told_pseudo: dictionary<i64, i64> = dictionary<i64, i64> {}, css_told: bool = false, told_same_arena: bool = false, told_changed: i32[>..] = [],
     // the rules they come from

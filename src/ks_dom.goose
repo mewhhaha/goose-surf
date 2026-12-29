@@ -238,7 +238,7 @@ fn mark_pointer_change(es: Es&, is_hover: bool, old_at: i64, old_end: i64, old_a
     }
     var was: i64[>..] = [];
     var now: i64[>..] = [];
-    if !shown_chain(es, old_at, was) || !shown_chain(es, new_at, now) { touch_shown(es); return; }
+    if !shown_chain(es, old_at, was) || !shown_chain(es, new_at, now) { touch_styles(es); return; }
     chains_part(was, now);
     let also_diff = old_also != new_also;
     if was.len == 0 && now.len == 0 && !also_diff { return; }
@@ -275,7 +275,7 @@ fn mark_focus_change(es: Es&, old_f: i64, old_seen: bool, had_part: i64, new_f: 
     // :focus-within goes by all that the focus is shown in, :focus by the hosts.
     var was: i64[>..] = [];
     var now: i64[>..] = [];
-    if !shown_chain(es, old_f, was) || !shown_chain(es, new_f, now) { touch_shown(es); return; }
+    if !shown_chain(es, old_f, was) || !shown_chain(es, new_f, now) { touch_styles(es); return; }
     chains_part(was, now);
     if (sx_pseudo_dep & 512) == 0 { was.clear(); now.clear(); }
     var had: i64[>..] = [];
