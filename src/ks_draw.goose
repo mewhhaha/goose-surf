@@ -1930,7 +1930,16 @@ fn draw_gradient(es: Es&, gr: Grad, s: const Shape&, x0: i64, y0: i64, x1: i64, 
         if v >= th { continue; }
         if gr.k == 0 { let q = (v - gr.y) * gr.dy; for i in w { places[i] = part[i] + q; } }
         else if gr.k == 1 { let q = (v - gr.y) / gr.dy; let q2 = q * q; for i in w { places[i] = sqrt(part[i] + q2); } }
-        else if near { let q = v - gr.y; for i in w { places[i] = turn_near(part[i], q, gr.dx); } }
+        else if near {
+            let q = v - gr.y;
+            for i in w {
+                let t = turn_near(part[i], q, gr.dx);
+                // Folding into a repeat can hide the seam at one full turn.
+                // If the period does not divide a turn, its two sides can differ.
+                if again && (t <= TURN_SLACK || t >= 1.0 - TURN_SLACK) { places[i] = grad_place(gr, us[i], v); }
+                else { places[i] = t; }
+            }
+        }
         else { for i in w { places[i] = grad_place(gr, us[i], v); } }
         if gaps { for i in w { if us[i] >= tw { places[i] = cv_nan(); } } }
         if again { for i in w { let k = (places[i] - first.p) / period; places[i] = first.p + (k - floor(k)) * period; } }

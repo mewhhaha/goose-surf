@@ -27,6 +27,8 @@ const css = [
   'radial-gradient(40px 90px at -20px 30px,#0009,#fff0 80%)', 'repeating-radial-gradient(circle at 40% 40%,gold,gold 3px,navy 3px,navy 5px)',
   'conic-gradient(red,yellow,lime,aqua,blue,magenta,red)', 'conic-gradient(from 90deg at 33% 60%,#000 25%,#fff 0 50%,#000 0 75%,#fff 0)', 'conic-gradient(from 1e9deg,red,blue)',
   'conic-gradient(from -400deg at 120% 0,red 10%,#00f8 30%,red 300deg)', 'repeating-conic-gradient(at 20px 20px,#000 0 5deg,#ddd 5deg 9deg)',
+  // The diagonal is exactly at the seam, and 360 degrees is not a multiple of 70.
+  'repeating-conic-gradient(from 135deg,red 0 5deg,blue 5deg 70deg)',
 ];
 const stops = [
   [[0, '#204060'], [1, '#a06080']], [[0, 'red'], [.5, 'red'], [.5, 'blue'], [.5001, 'blue'], [.5001, 'red'], [1, 'red']],
