@@ -1768,7 +1768,6 @@ fn simple_attribute(es: Es&, op: i64, base: i64, argc: i64, n: i64, w: const Own
     // An ID can retarget a custom form control elsewhere in the tree.
     // Only that operation needs the JS path when such callbacks exist.
     if key == A_ID && es.els[w.ws + WATCH_FORM_REACTIONS] != PV_FALSE { return false; }
-    text_escape(es, value);
     attr_set(es, n, key, value.r);
     es.stack[base - 2] = v_undef();
     es.sp = base - 1;
@@ -2173,11 +2172,8 @@ fn native_text_inputs(es: Es&, id: i64, ab: i64, argc: i64) {
     for i in first..argc {
         let v = es.stack[ab+i];
         if v.k == VK_OBJ && es.objs[v.r].cls == OC_NODE { continue; }
-        // The collector traces inline styles, their parsed values and
-        // the frame URL. Newly generated URL strings can die with the node.
-        if id == 1415 && i >= 2 && v.k == VK_STR && es.stack[ab+1].k == VK_STR &&
-            (str_eq_ascii(es, es.stack[ab+1].r, "style") ||
-            (is_el(es, node_of(es, es.stack[ab]), A_IFRAME) && str_eq_ascii(es, es.stack[ab+1].r, "src"))) { continue; }
+        // The collector traces the values of attributes.
+        if (id == 1415 && i >= 2 || id == 1488 && i == 2) && v.k == VK_STR { continue; }
         text_escape(es, v);
     }
 }
