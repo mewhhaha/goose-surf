@@ -8371,7 +8371,7 @@ recursive fn native_layout(es: Es&, id: i64, a0: Val, a1: Val, a2: Val) -> Val, 
         if a1.k == VK_STR { es.css_over.insert(key, a1.r); }
         else { es.css_over.remove(key); es.raster_motion.remove(n); }
         es.css_motion = true;
-        let light = touch_node(es, n);
+        let light = touch_any(es, n);
         keep_note(es, n, es.nodes[n].ns != 0);
         if light {
             if key == n && before == after { style_mark_motion(es, n); }
