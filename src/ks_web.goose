@@ -4,6 +4,7 @@ import ks_dom;
 import ks_realm;
 import ks_encoding;
 import es_typed;
+import es_clone;
 import ks_image;
 import ks_html;
 import ks_sel;
@@ -541,16 +542,20 @@ fn native_bytes_install(es: Es&, o: i64) {
     web_fn(es, o, "typedCopyFrom", 1621);
     web_fn(es, o, "typedInfo", 1467);
     web_fn(es, o, "bytesCopy", 1468);
-    web_fn(es, o, "bytesGet", 1469);
-    web_fn(es, o, "bytesSet", 1470);
+    web_fn(es, o, "dataView", 1469);
+    web_fn(es, o, "dataViewInfo", 1470);
+    web_fn(es, o, "dataViewMethods", 1745);
     web_fn(es, o, "latin1", 1471);
     web_fn(es, o, "unlatin1", 1472);
+    web_fn(es, o, "bytesToText", 1820);
+    web_fn(es, o, "bytesFromText", 1821);
     web_fn(es, o, "bufferInfo", 1500);
     web_fn(es, o, "bufferMark", 1501);
     web_fn(es, o, "bufferResize", 1502);
     web_fn(es, o, "detach", 1503);
     web_fn(es, o, "move", 1504);
     web_fn(es, o, "classOf", 1505);
+    web_fn(es, o, "copyPlain", 1790); web_fn(es, o, "packPlain", 1791); web_fn(es, o, "unpackPlain", 1792);
     web_fn(es, o, "checkpoint", 1506);
     web_fn(es, o, "realm", 1507);
     web_fn(es, o, "incumbent", 1508);
@@ -2183,7 +2188,8 @@ fn pending_images(es: Es&, doc: i64) -> Val {
 recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64, construct: bool, nt: Val) -> Val, bool {
     // Byte bindings copy data or keep traced buffer/prototype references.
     // They never retain raw string IDs, even when passed a JS object.
-    if id == 1614 || id == 1621 || (id >= 1464 && id <= 1472) || (id >= 1500 && id <= 1505) { return native_bytes(es, id, ab, argc); }
+    if id == 1614 || id == 1621 || id == 1745 || (id >= 1464 && id <= 1472) || id == 1820 || id == 1821 || (id >= 1500 && id <= 1505) { return native_bytes(es, id, ab, argc); }
+    if id >= 1790 && id <= 1792 { return native_clone(es, id, ab, argc); }
     if !text_untracked(es) { native_text_inputs(es, id, ab, argc); }
     let a0 = arg(es, ab, argc, 0);
     if id == 1655 { return v_num(es.gesture_at), true; }

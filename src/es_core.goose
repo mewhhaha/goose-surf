@@ -120,6 +120,7 @@ const OC_FINALIZATION: i64 = 24; // pv = callback, elements = triples of target,
 const OC_WASM_OBJ: i64 = 25;     // exported WebAssembly GC struct/array object
 const OC_RAW_JSON: i64 = 26;    // pv = validated primitive JSON text
 const OC_BUFFER: i64 = 22;   // a = start in es.bytes, b = length
+const OC_DATAVIEW: i64 = 27; // b = buffer object, c = byte offset, d = length or -1, see es_typed
 
 struct Obj {
     proto: i32 = -1,
@@ -657,9 +658,14 @@ struct HeapMark { objs: i64 = 0, props: i64 = 0, accessors: i64 = 0, els: i64 = 
 // that it still holds then has to be on the stack. Where the older data ends is
 // only noted once the calls have added something, as most natives are done
 // before that.
-struct CallPace { objs: i64, els: i64, start: i64 = 0, left: i64 = PACE_CALLS, every: i64 = PACE_CALLS, limit: i64 = 0, weight: i64 = 0, before: HeapMark = HeapMark {} }
+struct CallPace { objs: i64, els: i64, limbs: i64, start: i64 = 0, left: i64 = PACE_CALLS, every: i64 = PACE_CALLS, limit: i64 = 0, weight: i64 = 0, before: HeapMark = HeapMark {} }
 const PACE_CALLS: i64 = 64; // look at the memory after so many calls, or up to 8 times as many when little is added
 struct TextRange { lo: i64, hi: i64 }
+// A BigInt with len limbs of 32 bits, below zero if it is negative. mag is the
+// magnitude if that has up to two limbs, else where the limbs start. A free
+// place has no limbs. Its mag is the next free place + 1.
+struct Big { mag: u64 = 0, len: i32 = 0, epoch: u32 = 0 }
+fn big_len(b: Big) -> i64 { return abs(b.len as i64); }
 // A custom property registered by @property or by script (syntax and initial
 // value are strings; -1 for none), and where in es.cvars its initial value is.
 struct CssReg { name: i64, syntax: i64, inherits: bool, initial: i64, media: i64 = -1, layer: i64 = -1, slot: i64 = -1 }
@@ -1345,11 +1351,15 @@ root struct Es {
     objs: Obj[>..] = [],
     gc_nodes: bool[>..] = [], gc_tree: i64[>..] = [], gc_pixel_next: i64 = 0,
     collections: i64 = 0, heap_peak: i64 = 0, heap_initial: i64 = 0,
+    // The most that the large arrays have held since memory was last given back,
+    // how much that was, and when it can be again, see tidy_arrays.
+    held_peak: i64 = 0, tidied: i64 = 0, tidy_at: i64 = 0, tidy_wait: i64 = 0,
     gc_retired: i64 = 0, gc_finish: bool = false,
     gc_byte_next: i64 = 0, gc_floor: i64 = 0, gc_base_objs: i64 = 0,
     gc_base_props: i64 = 0, gc_base_accessors: i64 = 1, gc_base_els: i64 = 0, gc_base_envs: i64 = 0, gc_base_env_vals: i64 = 0,
     gc_base_maptabs: i64 = 0, gc_base_mapents: i64 = 0, map_rehashed: bool = false,
     gc_free: i64 = -1, gc_holes: i64 = 0, gc_epoch: u32 = 1,
+    gc_base_bigs: i64 = 0, gc_big_live: bool[>..] = [], gc_limb_next: i64 = 0, gc_limb_due: i64 = 8388608,
     gc_next: i64 = 0, gc_bytes_min: i64 = 0, gc_started: bool = false,
     gc_strings: bool[>..] = [], gc_str_min: i64 = 1, gc_str_max: i64 = 0, gc_text_size: i64 = 0,
     gc_units_at: i64 = 0, gc_left: TextRange[>..] = [], gc_spans: TextRange[>..] = [], gc_roomy: bool = false,
@@ -1381,13 +1391,20 @@ root struct Es {
     seed_objs: Obj[>..] = [], seed_props: SeedProp[>..] = [],
     seed_vals: u64[>..] = [], seed_envs: Env[>..] = [],
     seed_entries: SeedEntry[>..] = [],
-    seed_refs: i64[>..] = [], seed_pins: i64[>..] = [],
+    seed_refs: i64[>..] = [], seed_pins: i64[>..] = [], seed_bigs: i64[>..] = [],
     seed_obj_dir_len: i64 = 0, seed_env_dir_len: i64 = 0,
     seed_dirs: i32[>..] = [], seed_chunks: i32[>..] = [],
     free_seed_dir: i32 = -1, free_seed_chunk: i32 = -1,
     clean_json: i64 = -1, clean_math: i64 = -1, clean_reflect: i64 = -1,
     gc_templates: TemplateSite[>..] = [], gc_work: i64[>..] = [],
     gc_live: bool[>..] = [], gc_index: i64[>..] = [],
+    // What gc_trace notes for the passes after it: the slots of properties and
+    // of elements in use, a bit each, and how many there are before each 64.
+    gc_prop_kept: u64[>..] = [], gc_prop_before: i64[>..] = [], gc_props_from: i64 = 0,
+    gc_el_kept: u64[>..] = [], gc_el_before: i64[>..] = [], gc_els_from: i64 = 0, gc_els_stay: i64 = 0,
+    // The properties with accessors, the functions with a scope, the
+    // collections, iterators and buffers in use, and the end of the templates.
+    gc_accessors: i32[>..] = [], gc_closures: i32[>..] = [], gc_stores: i32[>..] = [], gc_tmpls: i64 = 0,
     props: Prop[>..] = [],
     accessors: Accessor[>..] = [],
     field_ic: FieldCache[>..] = [],
@@ -1586,10 +1603,13 @@ root struct Es {
     paces: CallPace[>..] = [],  // of the helpers of compiled code that are under way
     set_failed: bool = false,
     in_jobs: bool = false,  // a microtask checkpoint is under way
-    ba: i64[>..] = [],        // BigInt limbs, see es_bigint
-    bb: i64[>..] = [],
-    bc: i64[>..] = [],
-    bd: i64[>..] = [],
+    ba: u32[>..] = [],        // BigInt limbs, see es_bigint
+    bb: u32[>..] = [],
+    bc: u32[>..] = [],
+    bd: u32[>..] = [],
+    // Large BigInts, the first free place and the number of these. Limbs are in
+    // big_limbs, behind the place of the number they belong to.
+    bigs: Big[>..] = [], big_free: i64 = -1, big_holes: i64 = 0, big_limbs: u32[>..] = [],
     ibuf: u8[>..] = [],
     jout: u16[>..] = [],
     jind: u16[>..] = [],
@@ -3929,7 +3949,18 @@ fn map_key_hash_pv(es: Es&, u: u64) -> u64 {
     let k = ((u >> 32) & 0xFFFF) as! i64;
     let r: i64 = pv_r(u);
     if k == VK_STR { return str_hash(es, r) ^ 0x5BD1E9955BD1E995; }
+    if k == VK_BIG { return pmap_hash(big_hash(es, r)); }
     return ((k as u64) << 48) ^ ((r as u64) * 0x9E3779B97F4A7C15) ^ 0xABCDEF;
+}
+// Equal for equal numbers, wherever they are.
+fn big_hash(es: const Es&, a: i64) -> u64 {
+    if (a & 1) != 0 { return a as! u64; }
+    let b = es.bigs[a >> 1];
+    var h = b.len as! u64;
+    let n = big_len(b);
+    if n <= 2 { return h ^ b.mag; }
+    for i in n { h = (h ^ es.big_limbs[(b.mag as! i64) + i]) * 0x9E3779B97F4A7C15; h = h ^ (h >> 29); }
+    return h;
 }
 fn map_slot(tab: i64, h: u64) -> u64 { return h ^ ((tab as u64) * 0xC2B2AE3D27D4EB4F); }
 fn map_new_tab(es: Es&) -> i64 {

@@ -7688,6 +7688,7 @@ fn release_raster(es: Es&) {
     es.scan_row.clear(); es.scan_row_bg = -1;
     es.bg_stripe.clear(); es.bg_stripe_color = -1;
     es.alpha_op = -1.0;
+    note_held(es, es.capture_peak);
     es.capture_peak = 0;
     es.png_bands.clear(); es.png_saved.clear();
     es.png_b64.clear(); es.png_b64_ok = false;
@@ -7700,7 +7701,6 @@ fn release_raster(es: Es&) {
     es.cm_for = -1; es.cmask.clear();
     es.raster_layers.clear(); es.raster_rgba.clear(); es.raster_tags.clear(); es.raster_patches.clear(); es.tmp_tags.clear();
     es.dl.clear(); es.dl_ver = -1;
-    let _trimmed = trim_memory();
 }
 
 // A partial capture retains only the original RGB buffer. Recompute the
@@ -11701,11 +11701,11 @@ recursive fn cdp_screenshot(es: Es&, id: i64, p: Val, caret: Val) {
     }
     if trim_now {
         if es.doc >= 0 { es.trimmed_doc = es.doc; }
+        note_held(es, es.capture_peak - es.fb.len);
         if es.hp_stack.len == 0 {
             es.hp_vb.clear(); es.hp_nb.clear(); es.hp_an.clear(); es.hp_av.clear();
         }
         es.items.clear(); es.opens.clear(); es.floats.clear(); es.zl.clear();
-        let _trimmed = trim_memory();
         es.capture_peak = es.fb.len;
     }
 }

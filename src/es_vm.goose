@@ -402,6 +402,7 @@ fn strict_eq(es: Es&, a: Val, b: Val) -> bool {
         VK_UNDEF, VK_NULL, VK_HOLE => true,
         VK_NUM => a.n == b.n,
         VK_STR => str_eq(es, a.r, b.r),
+        VK_BIG => big_eq(es, a.r, b.r),
         _ => a.r == b.r,
     }
 }
@@ -576,8 +577,8 @@ recursive fn loose_eq(es: Es&, a: Val, b: Val) -> bool, bool {
     }
     if a.k == VK_BIG && b.k == VK_NUM { return big_vs_num(es, a.r, b.n) == 0, true; }
     if a.k == VK_NUM && b.k == VK_BIG { return big_vs_num(es, b.r, a.n) == 0, true; }
-    if a.k == VK_BIG && b.k == VK_STR { return big_parse(es, b.r) == a.r, true; }
-    if a.k == VK_STR && b.k == VK_BIG { return big_parse(es, a.r) == b.r, true; }
+    if a.k == VK_BIG && b.k == VK_STR { let v, ok = big_parse(es, b.r); return ok && big_eq(es, v, a.r), true; }
+    if a.k == VK_STR && b.k == VK_BIG { let v, ok = big_parse(es, a.r); return ok && big_eq(es, v, b.r), true; }
     if a.k == VK_BOOL {
         var n = 0.0;
         if a.r != 0 { n = 1.0; }
@@ -1793,6 +1794,8 @@ fn resume_frame(es: Es&, susp: i64) {
     // While the frame runs, what was saved is out of date.
     es.susp[susp].stack_len = 0;
     es.susp[susp].h_len = 0;
+    es.susp[susp].frame.env = -1;
+    es.susp[susp].frame.entry_env = -1;
 }
 
 recursive fn invoke_special(es: Es&, f: i64, argbase: i64, argc: i64, tf: i64) -> bool {
@@ -2630,6 +2633,7 @@ recursive fn js_conversion_text(es: Es&, v: Val) -> i64, bool {
 recursive fn op_add(es: Es&, a: Val, b: Val) -> Val, bool {
     if a.k == VK_NUM && b.k == VK_NUM { return v_num(a.n + b.n), true; }
     if a.k == VK_STR && b.k == VK_STR { return v_str(str_concat(es, a.r, b.r)), true; }
+    if a.k == VK_BIG && b.k == VK_BIG { return big_add(es, a.r, b.r, false), true; }
     let pa, ok1 = to_primitive(es, a, 0);
     if !ok1 { return v_undef(), false; }
     let pb, ok2 = to_primitive(es, b, 0);
@@ -2690,21 +2694,24 @@ recursive fn to_numeric(es: Es&, v: Val) -> Val, bool {
     let n, ok2 = to_number(es, p);
     return v_num(n), ok2;
 }
-fn big_arith(es: Es&, op: i64, a: i64, b: i64) -> Val, bool {
+// False where big_arith throws. It needs no frames itself.
+fn big_try(es: Es&, op: i64, a: i64, b: i64) -> Val, bool {
     match op {
-        OP_SUB => { return big_add(es, a, b, true), true; },
-        OP_MUL => { return big_mul(es, a, b), true; },
+        OP_ADD, OP_SUB => { return big_add(es, a, b, op == OP_SUB), true; },
+        OP_MUL => {
+            if big_bit_len(es, a) + big_bit_len(es, b) > BIG_MAX_BITS + 1 { return v_undef(), false; }
+            return big_mul(es, a, b), true;
+        },
         OP_DIV, OP_MOD => {
-            if big_zero(es, b) { throw_range(es, "Division by zero"); return v_undef(), false; }
+            if big_zero(es, b) { return v_undef(), false; }
             return big_div(es, a, b, op == OP_MOD), true;
         },
         OP_EXP => {
-            if big_neg(es, b) { throw_range(es, "Exponent must be positive"); return v_undef(), false; }
             var n = big_to_num(es, b);
-            if n > 1000000.0 { throw_range(es, "Maximum BigInt size exceeded"); return v_undef(), false; }
+            if n < 0.0 || n > 1000000.0 || n * ((big_bit_len(es, a) - 1) as f64) > (BIG_MAX_BITS as f64) { return v_undef(), false; }
             var e = n as! i64;
             var base = a;
-            var r = big_one(es);
+            var r = BIG_ONE;
             while e > 0 {
                 if (e & 1) == 1 { let t = big_mul(es, r, base); r = t.r; }
                 e = e >> 1;
@@ -2714,25 +2721,32 @@ fn big_arith(es: Es&, op: i64, a: i64, b: i64) -> Val, bool {
         },
         OP_SHL, OP_SAR => {
             let n = big_to_num(es, b);
-            if abs_f(n) > 1073741824.0 {
-                if (op == OP_SHL) == (n > 0.0) && !big_zero(es, a) { throw_range(es, "Maximum BigInt size exceeded"); return v_undef(), false; }
-                if big_neg(es, a) { return v_big(atom(es, "-1")), true; }
-                return v_big(atom(es, "0")), true;
-            }
-            if op == OP_SHL { return big_shift(es, a, n as! i64), true; }
-            return big_shift(es, a, -(n as! i64)), true;
+            if big_zero(es, a) { return v_big(a), true; }
+            let up = if op == OP_SHL { n } else { -n };
+            if up + (big_bit_len(es, a) as f64) > (BIG_MAX_BITS as f64) { return v_undef(), false; }
+            // Nothing is left of a number that is shifted down that far.
+            return big_shift(es, a, max(up, -(BIG_MAX_BITS as f64) - 32.0) as! i64), true;
         },
-        OP_SHR => { throw_type(es, "BigInts have no unsigned right shift, use >> instead"); return v_undef(), false; },
         OP_BAND => { return big_bits(es, 0, a, b), true; },
         OP_BOR => { return big_bits(es, 1, a, b), true; },
         OP_BXOR => { return big_bits(es, 2, a, b), true; },
-        _ => { return v_undef(), true; },
+        _ => { return v_undef(), false; },
     }
+}
+fn big_arith(es: Es&, op: i64, a: i64, b: i64) -> Val, bool {
+    let r, ok = big_try(es, op, a, b);
+    if ok { return r, true; }
+    if op == OP_SHR { throw_type(es, "BigInts have no unsigned right shift, use >> instead"); }
+    else if op == OP_DIV || op == OP_MOD { throw_range(es, "Division by zero"); }
+    else if op == OP_EXP && big_neg(es, b) { throw_range(es, "Exponent must be positive"); }
+    else { throw_range(es, BIG_SIZE_ERROR); }
+    return v_undef(), false;
 }
 recursive fn op_arith(es: Es&, op: i64, a: Val, b: Val) -> Val, bool {
     var x: f64 = 0.0;
     var y: f64 = 0.0;
     if a.k == VK_NUM && b.k == VK_NUM { x = a.n; y = b.n; }
+    else if a.k == VK_BIG && b.k == VK_BIG { let r, done = big_arith(es, op, a.r, b.r); return r, done; }
     else {
         let pa, ok1 = to_numeric(es, a);
         if !ok1 { return v_undef(), false; }
@@ -2786,8 +2800,8 @@ recursive fn op_less(es: Es&, a: Val, b: Val, left_first: bool) -> i64, bool {
     }
     if pa.k == VK_BIG || pb.k == VK_BIG {
         // strings beside a BigInt are read as one
-        if pa.k == VK_STR { let s = big_parse(es, pa.r); if s < 0 { return -1, true; } pa = v_big(s); }
-        if pb.k == VK_STR { let s = big_parse(es, pb.r); if s < 0 { return -1, true; } pb = v_big(s); }
+        if pa.k == VK_STR { let s, ok = big_parse(es, pa.r); if !ok { return -1, true; } pa = v_big(s); }
+        if pb.k == VK_STR { let s, ok = big_parse(es, pb.r); if !ok { return -1, true; } pb = v_big(s); }
         var c: i64 = 0;
         if pa.k == VK_BIG && pb.k == VK_BIG { c = big_compare(es, pa.r, pb.r); }
         else if pa.k == VK_BIG {
@@ -3873,7 +3887,7 @@ recursive fn exec_cold_op(es: Es&, op: i64, fi: i64, pc_in: i64, env: i64, code_
             es.frames[fi].pc = pc;
             let n, ok2 = to_numeric(es, a);
             if !ok2 { ok = false; }
-            else if n.k == VK_BIG { let one = atom(es, "-1"); let r = big_add(es, one, n.r, true); es.stack[es.sp - 1] = r; }
+            else if n.k == VK_BIG { es.stack[es.sp - 1] = big_not(es, n.r); }
             else { es.stack[es.sp - 1] = v_int(~to_int32(n.n)); }
         },
         OP_TO_KEY => {
@@ -3936,8 +3950,7 @@ recursive fn slow_inc_local(es: Es&, slot: i64, dec: bool, fi: i64, pc: i64) -> 
     let n, ok = to_numeric(es, val_unpack(es.env_vals[slot]));
     if !ok { return false; }
     if n.k == VK_BIG {
-        let one = big_one(es);
-        let r = big_add(es, n.r, one, dec);
+        let r = big_add(es, n.r, BIG_ONE, dec);
         es.env_vals[slot] = val_pack(r);
     } else {
         es.env_vals[slot] = val_pack_num(if dec { n.n - 1.0 } else { n.n + 1.0 });
@@ -4201,8 +4214,9 @@ fn exec_seq_op(es: Es&, a: Val, b: Val, negate: bool, pc: i64, code_base: i64) -
     var eq = false;
     if a.k == b.k {
         if a.k == VK_NUM { eq = a.n == b.n; }
-        else if a.k == VK_OBJ || a.k == VK_BOOL || a.k == VK_SYM || a.k == VK_BIG { eq = a.r == b.r; }
+        else if a.k == VK_OBJ || a.k == VK_BOOL || a.k == VK_SYM { eq = a.r == b.r; }
         else if a.k == VK_STR { eq = a.r == b.r || str_eq(es, a.r, b.r); }
+        else if a.k == VK_BIG { eq = big_eq(es, a.r, b.r); }
         else { eq = true; }
     } else if a.k == VK_HOLE || b.k == VK_HOLE {
         eq = (a.k == VK_UNDEF && b.k == VK_HOLE) || (a.k == VK_HOLE && b.k == VK_UNDEF);
@@ -4577,7 +4591,7 @@ recursive fn run_loop(es: Es&, floor: i64, can_pause: bool) -> i64 {
                             let pp = cached_proto_prop(es, pc, es.objs[o].proto, key);
                             if pp >= 0 && (es.props[pp].flags & PF_ACCESSOR) == 0 { pu = es.props[pp].v; hit = true; }
                         }
-                    } else if ((cls == OC_ARRAY && key != A_LENGTH) || cls == OC_MAP || cls == OC_SET) && es.objs[o].count == 0 && es.objs[o].seed_idx < 0 {
+                    } else if ((cls == OC_ARRAY && key != A_LENGTH) || cls == OC_MAP || cls == OC_SET || cls == OC_DATAVIEW) && es.objs[o].count == 0 && es.objs[o].seed_idx < 0 {
                         let pp = cached_proto_prop(es, pc, es.objs[o].proto, key);
                         if pp >= 0 && (es.props[pp].flags & PF_ACCESSOR) == 0 { pu = es.props[pp].v; hit = true; }
                     } else if cls == OC_NODE {
@@ -4699,7 +4713,7 @@ recursive fn run_loop(es: Es&, floor: i64, can_pause: bool) -> i64 {
                 let u2 = es.env_vals[env_start + s2];
                 if u1 < PV_TAG && u2 < PV_TAG {
                     es.env_vals[env_start + s1] = val_pack_num(f64_from(u1) + f64_from(u2));
-                    if es.code[pc] == OP_JMP && turns > 0 && es.gc_retired < RETIRED_FRAME_LIMIT {
+                    if es.code[pc] == OP_JMP && turns > 0 && es.gc_retired < RETIRED_FRAME_LIMIT && !limbs_due(es) {
                         turns -= 1;
                         let tw = es.code[pc + 1] as i64;
                         if tw < CODE_WIDE { pc = code_base + tw; }
@@ -4718,7 +4732,7 @@ recursive fn run_loop(es: Es&, floor: i64, can_pause: bool) -> i64 {
                 let u2 = es.env_vals[env_start + s2];
                 if u1 < PV_TAG && u2 < PV_TAG {
                     es.env_vals[env_start + s1] = val_pack_num(f64_from(u1) - f64_from(u2));
-                    if es.code[pc] == OP_JMP && turns > 0 && es.gc_retired < RETIRED_FRAME_LIMIT {
+                    if es.code[pc] == OP_JMP && turns > 0 && es.gc_retired < RETIRED_FRAME_LIMIT && !limbs_due(es) {
                         turns -= 1;
                         let tw = es.code[pc + 1] as i64;
                         if tw < CODE_WIDE { pc = code_base + tw; }
@@ -5069,7 +5083,7 @@ recursive fn run_loop(es: Es&, floor: i64, can_pause: bool) -> i64 {
                             let pp = cached_proto_prop(es, pc, es.objs[o].proto, key);
                             if pp >= 0 && (es.props[pp].flags & PF_ACCESSOR) == 0 { pu = es.props[pp].v; hit = true; }
                         }
-                    } else if ((cls == OC_ARRAY && key != A_LENGTH) || cls == OC_MAP || cls == OC_SET) && es.objs[o].count == 0 && es.objs[o].seed_idx < 0 {
+                    } else if ((cls == OC_ARRAY && key != A_LENGTH) || cls == OC_MAP || cls == OC_SET || cls == OC_DATAVIEW) && es.objs[o].count == 0 && es.objs[o].seed_idx < 0 {
                         let pp = cached_proto_prop(es, pc, es.objs[o].proto, key);
                         if pp >= 0 && (es.props[pp].flags & PF_ACCESSOR) == 0 { pu = es.props[pp].v; hit = true; }
                     } else if cls == OC_NODE {
@@ -5273,7 +5287,7 @@ recursive fn run_loop(es: Es&, floor: i64, can_pause: bool) -> i64 {
                             es.sp -= 1;
                             es.env_vals[env_start + sw] = val_pack_num(res);
                             pc += 2;
-                            if es.code[pc] == OP_JMP && turns > 0 && es.gc_retired < RETIRED_FRAME_LIMIT {
+                            if es.code[pc] == OP_JMP && turns > 0 && es.gc_retired < RETIRED_FRAME_LIMIT && !limbs_due(es) {
                                 turns -= 1;
                                 let tw = es.code[pc + 1] as i64;
                                 if tw < CODE_WIDE { pc = code_base + tw; }
@@ -5373,7 +5387,7 @@ recursive fn run_loop(es: Es&, floor: i64, can_pause: bool) -> i64 {
                 let next = exec_seq_op(es, a, b, false, pc, code_base);
                 if next < pc {
                     turns -= 1;
-                    if turns < 0 { due = true; ok = false; }
+                    if turns < 0 || limbs_due(es) { due = true; ok = false; }
                 }
                 pc = next;
             },
@@ -5383,7 +5397,7 @@ recursive fn run_loop(es: Es&, floor: i64, can_pause: bool) -> i64 {
                 let next = exec_seq_op(es, a, b, true, pc, code_base);
                 if next < pc {
                     turns -= 1;
-                    if turns < 0 { due = true; ok = false; }
+                    if turns < 0 || limbs_due(es) { due = true; ok = false; }
                 }
                 pc = next;
             },
@@ -5547,7 +5561,7 @@ recursive fn run_loop(es: Es&, floor: i64, can_pause: bool) -> i64 {
                     if skip > 0 { es.env_vals[slot] = val_pack_num(f64_from(u) + 1.0); pc += skip; }
                     else { es.env_vals[slot] = val_pack_num(f64_from(u) - 1.0); pc -= skip; }
                     // Keep the normal back edge when retired documents need collection.
-                    if es.code[pc] == OP_JMP && turns > 0 && es.gc_retired < RETIRED_FRAME_LIMIT {
+                    if es.code[pc] == OP_JMP && turns > 0 && es.gc_retired < RETIRED_FRAME_LIMIT && !limbs_due(es) {
                         turns -= 1;
                         let tw = es.code[pc + 1] as i64;
                         pc = code_base + (if tw < CODE_WIDE { tw } else { code_wide(es, pc + 1, tw) });
@@ -5564,7 +5578,7 @@ recursive fn run_loop(es: Es&, floor: i64, can_pause: bool) -> i64 {
                 }
                 if next < pc {
                     turns -= 1;
-                    if turns < 0 { due = true; ok = false; }
+                    if turns < 0 || limbs_due(es) { due = true; ok = false; }
                 }
                 pc = next;
             },
@@ -5592,7 +5606,7 @@ recursive fn run_loop(es: Es&, floor: i64, can_pause: bool) -> i64 {
                     }
                     if next < pc {
                         turns -= 1;
-                        if turns < 0 { due = true; ok = false; }
+                        if turns < 0 || limbs_due(es) { due = true; ok = false; }
                     }
                     pc = next;
                 } else { pc += 1; }
@@ -5837,7 +5851,7 @@ recursive fn run_loop(es: Es&, floor: i64, can_pause: bool) -> i64 {
                     es.frames[fi].pc = pc;
                     let n, ok2 = to_numeric(es, a);
                     if !ok2 { ok = false; }
-                    else if n.k == VK_BIG { let z = atom(es, "0"); let r = big_add(es, z, n.r, true); es.stack[es.sp - 1] = r; }
+                    else if n.k == VK_BIG { es.stack[es.sp - 1] = big_negate(es, n.r); }
                     else { es.stack[es.sp - 1] = v_num(-n.n); }
                 }
             },
@@ -5860,12 +5874,12 @@ recursive fn run_loop(es: Es&, floor: i64, can_pause: bool) -> i64 {
             OP_TYPEOF => { let a = es.stack[es.sp - 1]; es.stack[es.sp - 1] = v_str(typeof_atom(es, a)); },
             OP_INC => {
                 let a = es.stack[es.sp - 1];
-                if a.k == VK_BIG { es.stack[es.sp - 1] = big_add(es, a.r, big_one(es), false); }
+                if a.k == VK_BIG { es.stack[es.sp - 1] = big_add(es, a.r, BIG_ONE, false); }
                 else { es.stack[es.sp - 1] = v_num(a.n + 1.0); }
             },
             OP_DEC => {
                 let a = es.stack[es.sp - 1];
-                if a.k == VK_BIG { es.stack[es.sp - 1] = big_add(es, a.r, big_one(es), true); }
+                if a.k == VK_BIG { es.stack[es.sp - 1] = big_add(es, a.r, BIG_ONE, true); }
                 else { es.stack[es.sp - 1] = v_num(a.n - 1.0); }
             },
             OP_NEW => {
@@ -5995,7 +6009,7 @@ recursive fn run_loop(es: Es&, floor: i64, can_pause: bool) -> i64 {
             turns = LOOP_TURNS;
             if !es.gc_host && !es.loading_prelude && es.gc_floor > 0 {
                 if limit == 0 { limit = task_limit(es); }
-                else if gc_weight(es) >= limit {
+                else if gc_weight(es) >= limit || limbs_due(es) {
                     es.frames[fi].pc = pc;
                     es.frames[fi].env = env;
                     limit = gc_task(es, before);
