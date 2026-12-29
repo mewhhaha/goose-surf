@@ -1519,6 +1519,14 @@ jobs:
           done
           timeout 100s node test-engine-editing.mjs examples/node_modules/playwright-core "$CHROMIUM" || rc=1
           exit "$rc"
+      - &xml_names
+        name: Check the names of elements in XML documents on both hosts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/xml-names.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/xml-names.mjs
       - &sheet_rules
         name: Check rules that scripts add to style sheets on both hosts
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -2317,6 +2325,7 @@ jobs:
       - *html_parser
       - *pdf_text
       - *dom
+      - *xml_names
       - *narrow_lookups
       - *forms
       - *listboxes

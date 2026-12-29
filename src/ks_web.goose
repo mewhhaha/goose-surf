@@ -1567,7 +1567,7 @@ fn host_leaf(es: Es&, op: i64, base: i64, argc: i64) -> bool {
                     es.sp = base - 1;
                     return true;
                 }
-                if (es.nodes[n].state & 32768) == 0 {
+                if tag_folds(es, n) {
                     let nm = es.nodes[n].name;
                     let s = es.strs[nm];
                     var ub: u8[>..] = [];
