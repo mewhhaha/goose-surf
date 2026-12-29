@@ -1209,6 +1209,8 @@ fn gc_pin_roots(es: Es&) {
     for i in es.susp.len { if (es.fp > 0 || es.depth > 0 || es.gc_inside) && es.susp[i].state != GEN_DONE { gc_suspended(es, i); } }
 }
 fn gc_trace(es: Es&, request: Val, mark_text: bool = true) {
+    es.left_view.realm = -1;
+    es.away_view.realm = -1;
     es.gc_susp.clear();
     es.gc_susp.resize(es.susp.len, -1);
     es.gc_await.clear();
