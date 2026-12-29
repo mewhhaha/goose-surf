@@ -1806,6 +1806,7 @@ root struct Es {
     pseudo_motion: bool = false,
     starting_rules: dictionary<i64,i64> = dictionary<i64,i64> {},
     include_starting: bool = false, matched_starting: bool = false,
+    watched_nodes: dictionary<i64,bool> = dictionary<i64,bool> {}, // what mutation observers watch
     anim_watch: dictionary<i64,i64> = dictionary<i64,i64> {}, // dynamic keyframe targets: 0 clean, 1 queued
     anim_restyle: i64[>..] = [],
     css_moving: i64[>..] = [],              // elements with an animation-name
