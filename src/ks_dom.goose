@@ -174,6 +174,8 @@ fn touch_shown(es: Es&) {
     es.render_tree = es.dom_ver;
     es.sd_full = true;
 }
+// What SVG images show may have changed: paint them again.
+fn drawings_drop(es: Es&) { es.drawn.clear(); es.drawn_of.clear(); es.drawn_rgba.clear(); }
 fn touch_shown_inc(es: Es&) {
     es.dom_ver += 1;
     es.realms[es.shown].render_ver = es.dom_ver;
