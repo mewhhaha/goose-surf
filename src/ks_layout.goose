@@ -5092,7 +5092,9 @@ recursive fn lay_blocks(es: Es&, b: i64, cw: f64, ch: f64, auto_h: bool) -> f64 
                 bx_set_lw(es, c, es.boxes[c].w);
             }
             if bx_line_fit(es, c) < 0.0 || es.boxes[c].pct { all_fit = false; }
-            let cy = y + margin_join(pm, bx_mt(es, c));
+            let mt = bx_mt(es, c);
+            let gap, _neg = margins_join(pm, pm_neg, mt, min(mt, 0.0));
+            let cy = y + gap;
             let ny = py + cy;
             es.boxes[c].y = ny;
             block_baselines(es, b, c);
