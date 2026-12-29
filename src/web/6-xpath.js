@@ -247,14 +247,44 @@ tag(XPathResult, 'XPathResult');
 constants(XPathResult, ['ANY_TYPE', 'NUMBER_TYPE', 'STRING_TYPE', 'BOOLEAN_TYPE', 'UNORDERED_NODE_ITERATOR_TYPE', 'ORDERED_NODE_ITERATOR_TYPE', 'UNORDERED_NODE_SNAPSHOT_TYPE', 'ORDERED_NODE_SNAPSHOT_TYPE', 'ANY_UNORDERED_NODE_TYPE', 'FIRST_ORDERED_NODE_TYPE']);
 class XPathExpression {
   constructor() { illegal(); }
-  evaluate(ctx, type) { need(1, arguments, "'evaluate' on 'XPathExpression'"); return xpRun(this[XP_CODE], ctx, type, 'XPathExpression'); }
+  evaluate(ctx, type = 0) {
+    if (!this || !_hasOwn.call(this, XP_CODE)) throw new TypeError('Illegal invocation');
+    need(1, arguments, "'evaluate' on 'XPathExpression'");
+    return xpRun(this[XP_CODE], ctx, type, 'XPathExpression');
+  }
 }
 tag(XPathExpression, 'XPathExpression');
-const XPathParts = {
-  createExpression(s) { need(1, arguments, `'createExpression' on '${this.constructor.name}'`); s = str(s); const code = xpParse(s, xpLookup(arguments[1])), x = Object.create(XPathExpression.prototype); hide(x, XP_CODE, code); return x; },
-  createNSResolver(n) { need(1, arguments, `'createNSResolver' on '${this.constructor.name}'`); if (!$.isNode(n)) throw new TypeError("parameter 1 is not of type 'Node'."); return n; },
-  evaluate(s, ctx) { need(2, arguments, `'evaluate' on '${this.constructor.name}'`); s = str(s); if (!$.isNode(ctx)) throw new TypeError("Failed to execute 'evaluate': parameter 2 is not of type 'Node'."); return xpRun(xpParse(s, xpLookup(arguments[2])), ctx, arguments[3], 'Document'); },
-};
-class XPathEvaluator { constructor() {} }
+const XP_EVALUATOR = $.symbol('xpath evaluator');
+class XPathEvaluator {
+  constructor() { hide(this, XP_EVALUATOR, true); }
+}
 tag(XPathEvaluator, 'XPathEvaluator');
-for (const C of [XPathEvaluator, Document]) mixin(C, XPathParts);
+// Mixin operations belong to the receiving interface. A Document method
+// cannot be borrowed onto an XPathEvaluator, even though both implement it.
+const xpathMethods = (what, check) => ({
+  createExpression(s) {
+    check(this);
+    need(1, arguments, `'createExpression' on '${what}'`);
+    const code = xpParse(str(s), xpLookup(arguments[1]));
+    const expr = Object.create(XPathExpression.prototype);
+    hide(expr, XP_CODE, code);
+    return expr;
+  },
+  createNSResolver(n) {
+    check(this);
+    need(1, arguments, `'createNSResolver' on '${what}'`);
+    if (!$.isNode(n)) throw new TypeError("parameter 1 is not of type 'Node'.");
+    return n;
+  },
+  evaluate(s, ctx) {
+    check(this);
+    need(2, arguments, `'evaluate' on '${what}'`);
+    s = str(s);
+    if (!$.isNode(ctx)) throw new TypeError("Failed to execute 'evaluate': parameter 2 is not of type 'Node'.");
+    return xpRun(xpParse(s, xpLookup(arguments[2])), ctx, arguments[3], what);
+  },
+});
+mixin(Document, xpathMethods('Document', checkDocumentReceiver));
+mixin(XPathEvaluator, xpathMethods('XPathEvaluator', evaluator => {
+  if (!evaluator || !_hasOwn.call(evaluator, XP_EVALUATOR)) throw new TypeError('Illegal invocation');
+}));

@@ -1116,7 +1116,7 @@ K.enterWorker = o => {
     'SpeechSynthesisEvent', 'SpeechSynthesisErrorEvent', 'PictureInPictureWindow', 'PictureInPictureEvent', 'VideoPlaybackQuality', 'RemotePlayback',
     'MutationRecord', 'XMLDocument', 'CharacterData', 'DOMImplementation', 'RadioNodeList',
     'ProcessingInstruction', 'CDATASection', 'DocumentType', 'NamedNodeMap', 'DOMTokenList', 'DOMStringMap',
-    'TreeWalker', 'NodeIterator', 'NodeFilter', 'StaticRange', 'AbstractRange', 'CustomElementRegistry',
+    'TreeWalker', 'NodeIterator', 'NodeFilter', 'StaticRange', 'NodeRange', 'AbstractRange', 'CustomElementRegistry',
     'ElementInternals', 'CustomStateSet', 'VTTCue', 'VTTRegion', 'TrackEvent', 'XPathResult', 'XPathEvaluator',
     'XPathExpression', 'XSLTProcessor', 'MediaList', 'StyleSheet', 'StyleSheetList', 'ResizeObserver',
     'IntersectionObserver', 'IntersectionObserverEntry', 'ResizeObserverEntry', 'ResizeObserverSize',
