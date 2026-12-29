@@ -545,13 +545,17 @@ fn main() {
         if kind < 0 { break; }
         host_clock(es);
         var burst: i64 = 0;
+        var collect = false;
         while kind > 0 {
+            // The heap check above predates this event. Finish large messages
+            // separately so their temporary text is released before the next one.
+            collect = payload_size() >= LARGE_MIN || (ev_taken >= EVENTS_COLLECT && litter);
             let msg = if kind == 17 || kind == 19 { incoming_latin1(es) } else { incoming(es) };
             let result, success = call3(es, dispatch, v_undef(), v_int(kind), v_int(event_id()), msg);
             if !success { let e = es.exc; host_report(es, e); }
             run_microtasks(es);
             burst += 1;
-            if burst >= 128 || (ev_taken >= EVENTS_COLLECT && litter) { break; }
+            if collect || burst >= 128 { break; }
             kind = transport(31, 0, "");
         }
         run_event_loop(es, 0);
@@ -559,7 +563,7 @@ fn main() {
         flush_clients();
         flush_logs(es);
         gc_spins += 1;
-        if (ev_taken >= EVENTS_COLLECT && litter) || gc_weight(es) >= heap_due || litter && kind == 0 && burst == 0 {
+        if collect || gc_weight(es) >= heap_due || litter && kind == 0 && burst == 0 {
             relieve(es);
             if burst == 0 { heap_kept = gc_weight(es); }
             gc_spins = 0;

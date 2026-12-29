@@ -17,7 +17,6 @@ export class Engine {
   #assets;
   #lazy = false;
   #lazyCommit = null;
-  #lazyLifecycleCtx = 0;
   #suppressLifecycle = 0;
   #renew;
   #used = false; // has the process had a document?
@@ -81,13 +80,10 @@ export class Engine {
     if (flushBlank && this.#lazyCommit) {
       const pending = this.#lazyCommit;
       this.#lazyCommit = null;
-      if (this.#lazyLifecycleCtx && this.#lazyLifecycleCtx === pending.ctx) this.#suppressLifecycle = 3;
-      this.#lazyLifecycleCtx = 0;
       this.#commits.push({ last: this.#nextId, slot: 0 });
       this.#send(pending);
     } else {
       this.#lazyCommit = null;
-      this.#lazyLifecycleCtx = 0;
     }
   }
   #crashed() {
@@ -104,7 +100,6 @@ export class Engine {
     this.#watchdog = null;
     this.#lazy = false;
     this.#lazyCommit = null;
-    this.#lazyLifecycleCtx = 0;
     this.#suppressLifecycle = 0;
     this.#process?.kill();
     for (const { reject } of this.#pending.values()) reject(new Error(why));
@@ -150,9 +145,12 @@ export class Engine {
         const ctx = message.ctx;
         setImmediate(() => {
           if (this.#exited || !this.isLazy || this.#lazyCommit?.ctx !== ctx) return;
-          this.#lazyLifecycleCtx = ctx;
+          // A listener can materialize the blank synchronously. Suppress only
+          // the events already delivered when the engine starts reporting.
+          this.#suppressLifecycle = 1;
           this.onevent({ lifecycle: 'DOMContentLoaded', ctx });
           if (this.#exited || !this.isLazy || this.#lazyCommit?.ctx !== ctx) return;
+          this.#suppressLifecycle |= 2;
           this.onevent({ lifecycle: 'load', ctx });
         });
         return;

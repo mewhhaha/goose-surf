@@ -725,15 +725,24 @@ recursive fn debug_emit_scopes(es: Es&, fi: i64, pause_group: i64) {
     out_remote(es, v_obj(realm_this(es, f.world)), pause_group);
     out(es, "}]");
 }
+// A short read at EOF must never turn a prefix of an expression into a command.
+fn queue_raw_line(es: Es&, line: const u8[:]) -> i64 {
+    let start = es.inq.len;
+    let blen = parse_raw_prefix_len(line);
+    if blen < 0 { return 0; }
+    es.inq.append(line);
+    es.inq.push('\n');
+    if !ks_linux::stdin_read_exact(es.inq, blen) {
+        es.inq.resize(start);
+        return 0;
+    }
+    return 3;
+}
 fn read_pause_line(es: Es&) -> i64 {
     var line: u8[>..] = [];
     if !ks_linux::stdin_read_line(line) { return 0; }
     if bytes_start(line[..], "#B ") || bytes_start(line[..], "#E ") {
-        es.inq.append(line[..]);
-        es.inq.push('\n');
-        let blen = parse_raw_prefix_len(line[..]);
-        if blen > 0 { let _ok = ks_linux::stdin_read_exact(es.inq, blen); }
-        return 3;
+        return queue_raw_line(es, line[..]);
     }
     if bytes_start(line[..], "{\"t\":\"dialog\",\"accept\":true") {
         let text = str_new(es, line[..]);
@@ -1228,11 +1237,7 @@ fn read_dialog_line(es: Es&) -> i64 {
     var line: u8[>..] = [];
     if !ks_linux::stdin_read_line(line) { return 0; }
     if bytes_start(line[..], "#B ") || bytes_start(line[..], "#E ") {
-        es.inq.append(line[..]);
-        es.inq.push('\n');
-        let blen = parse_raw_prefix_len(line[..]);
-        if blen > 0 { let _ok = ks_linux::stdin_read_exact(es.inq, blen); }
-        return 3;
+        return queue_raw_line(es, line[..]);
     }
     if bytes_start(line[..], "{\"t\":\"dialog\",\"accept\":true") {
         let text = str_new(es, line[..]);
@@ -1255,9 +1260,11 @@ fn parse_raw_prefix_len(b: const u8[:]) -> i64 {
     while i < b.len {
         let c = b[i] as i64;
         if c < '0' || c > '9' { break; }
+        if n > (0x7FFFFFFFFFFFFFFF - (c - '0')) / 10 { return -1; }
         n = n * 10 + (c - '0');
         i += 1;
     }
+    if i == 3 || i == b.len || b[i] != ' ' { return -1; }
     return n;
 }
 

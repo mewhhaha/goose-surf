@@ -6286,11 +6286,11 @@ T.wasmDecodeFused = async ({page}) => {
         10, ...lebU32(body.length + 2), 1, ...lebU32(body.length), ...body,
       ]);
     };
-    const offsets = [0, 4, 8, 12, 16, 1024];
+    const offsets = [0, 1, 3, 4, 7, 8, 9, 12, 15, 16, 17, 1024];
     const counts = [1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 63, 64, 65, 513];
     for (const stOff of offsets) {
       const mod = new WebAssembly.Module(build(stOff));
-      for (const count of counts) {
+      for (const count of counts) for (const tail of [0, 1, 2, 3]) {
         const { memory, decode } = new WebAssembly.Instance(mod).exports;
         const u8 = new Uint8Array(memory.buffer);
         const dv = new DataView(memory.buffer);
@@ -6307,12 +6307,13 @@ T.wasmDecodeFused = async ({page}) => {
           rdv.setInt32(p + stOff, acc, true);
           hash = Math.imul(hash ^ acc, 16777619);
         }
-        const got = decode(count * 4);
-        if (got !== hash) throw new Error(`hash mismatch stOff=${stOff} count=${count}: ${got} != ${hash}`);
+        // Non-word limits leave a final iteration to the scalar interpreter.
+        const got = decode(count * 4 - tail);
+        if (got !== hash) throw new Error(`hash mismatch stOff=${stOff} count=${count} tail=${tail}: ${got} != ${hash}`);
         const checkEnd = count * 4 + stOff;
-        for (let i = 0; i < checkEnd; i += 4) {
-          if (dv.getInt32(i, true) !== rdv.getInt32(i, true)) {
-            throw new Error(`mem mismatch stOff=${stOff} count=${count} at ${i}`);
+        for (let i = 0; i < checkEnd; i++) {
+          if (u8[i] !== ref[i]) {
+            throw new Error(`mem mismatch stOff=${stOff} count=${count} tail=${tail} at ${i}`);
           }
         }
       }
@@ -6402,6 +6403,14 @@ T.lazyBlankMaterialize = async ({context}) => {
   const loneExpr = `(() => {${pad}return "\\uD800".charCodeAt(0); })()`;
   const rLone = await navCdp.send('Runtime.evaluate', { expression: loneExpr, returnByValue: true });
   assert.equal(rLone.result.value, 0xd800);
+  // A real unpaired UTF-16 unit is JSON-escaped on the wire. The large
+  // expression must follow the same conversion as the ordinary short path.
+  for (const unit of ['\ud800', '\udfff', '雪😀']) {
+    const source = `"${unit}".codePointAt(0)`;
+    const short = await navCdp.send('Runtime.evaluate', {expression: source});
+    const large = await navCdp.send('Runtime.evaluate', {expression: pad + source});
+    assert.equal(large.result.value, short.result.value);
+  }
   await navCdp.detach();
   await navPage.close();
 

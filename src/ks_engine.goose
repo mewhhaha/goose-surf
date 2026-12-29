@@ -23,7 +23,8 @@ fn next_line(es: Es&, line: u8[>..]&, raw_body: u8[>..]&) -> bool {
         var consume = min(es.inq.len, n + 1);
         if bytes_start(line[..], "#B ") || bytes_start(line[..], "#E ") {
             let blen = parse_raw_prefix_len(line[..]);
-            let end_b = min(es.inq.len, consume + blen);
+            if blen < 0 || blen > es.inq.len - consume { return false; }
+            let end_b = consume + blen;
             if end_b > consume { raw_body.append(es.inq[consume..end_b]); }
             consume = end_b;
         }
@@ -35,9 +36,7 @@ fn next_line(es: Es&, line: u8[>..]&, raw_body: u8[>..]&) -> bool {
     if !ks_linux::stdin_read_line(line) { return false; }
     if bytes_start(line[..], "#B ") || bytes_start(line[..], "#E ") {
         let blen = parse_raw_prefix_len(line[..]);
-        if blen > 0 {
-            let _ok = ks_linux::stdin_read_exact(raw_body, blen);
-        }
+        if blen < 0 || !ks_linux::stdin_read_exact(raw_body, blen) { return false; }
     }
     return true;
 }
