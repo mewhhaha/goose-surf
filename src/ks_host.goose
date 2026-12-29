@@ -42,10 +42,10 @@ recursive fn host_code(es: Es&, realm: i64, part: Val) -> Val, bool { return par
 // How much of the heap stays in use before someone has to go, and how much text
 // one event may leave behind. The largest message fits in the rest of the 4 GiB.
 const HEAP_FULL: i64 = 2147483648;
-const HEAP_NORMAL: i64 = 16777216;
+const HEAP_NORMAL: i64 = 8388608;
 const HEAP_SMALL: i64 = 134217728;
 const EVENT_UNITS_MAX: i64 = 1610612736;
-const EVENTS_COLLECT: i64 = 33554432; // collect after this many bytes of events when heap grew
+const EVENTS_COLLECT: i64 = 16777216; // collect after this many bytes of events when heap grew
 
 var heap_due: i64 = HEAP_NORMAL * 2;
 var host_in_buf: u8[>..] = [];
@@ -1146,7 +1146,73 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
     return v_int(result), true;
 }
 const STACK: i64 = 4294901760; // what one growable array can use
+const STACK_SAFE: i64 = STACK - 16777216;
 extern fn ksl_release_obj(last: Obj[:], room: i64) -> i64;
+fn release_host_tails(es: Es&) {
+    es.jout.push(0);
+    es.gc_index.push(0);
+    es.gc_drop.push(0);
+    es.gc_live.push(false);
+    es.gc_strings.push(false);
+    es.gc_env.push(0);
+    es.gc_tables.push(0);
+    es.gc_work.push(0);
+    es.bytes.push(0);
+    es.src.push(0);
+    es.ktmp.push(0);
+    es.wire_text.push(0);
+    es.wire_ids.push(0);
+    host_in_buf.push(0);
+    host_out_buf.push(0);
+    let _ = ks_linux::ksl_release_u16(es.units[es.units.len - 1..], STACK_SAFE - es.units.len * 2);
+    let _ = ks_linux::ksl_release_u16(es.jout[es.jout.len - 1..], STACK_SAFE - es.jout.len * 2);
+    let _ = ks_linux::ksl_release_u64(es.els[es.els.len - 1..], STACK_SAFE - es.els.len * 8);
+    if es.env_vals.len > 0 { let _ = ks_linux::ksl_release_u64(es.env_vals[es.env_vals.len - 1..], STACK_SAFE - es.env_vals.len * 8); }
+    let _ = ks_linux::ksl_release_i64(es.gc_index[es.gc_index.len - 1..], STACK_SAFE - es.gc_index.len * 8);
+    let _ = ks_linux::ksl_release_u64(es.gc_drop[es.gc_drop.len - 1..], STACK_SAFE - es.gc_drop.len * 8);
+    let _ = ks_linux::ksl_release_bool(es.gc_live[es.gc_live.len - 1..], STACK_SAFE - es.gc_live.len);
+    let _ = ks_linux::ksl_release_bool(es.gc_strings[es.gc_strings.len - 1..], STACK_SAFE - es.gc_strings.len);
+    let _ = ks_linux::ksl_release_i64(es.gc_env[es.gc_env.len - 1..], STACK_SAFE - es.gc_env.len * 8);
+    let _ = ks_linux::ksl_release_i64(es.gc_tables[es.gc_tables.len - 1..], STACK_SAFE - es.gc_tables.len * 8);
+    let _ = ks_linux::ksl_release_i64(es.gc_work[es.gc_work.len - 1..], STACK_SAFE - es.gc_work.len * 8);
+    let _ = ks_linux::ksl_release_u8(es.bytes[es.bytes.len - 1..], STACK_SAFE - es.bytes.len);
+    let _ = ks_linux::ksl_release_u8(es.src[es.src.len - 1..], STACK_SAFE - es.src.len);
+    let _ = ks_linux::ksl_release_i64(es.ktmp[es.ktmp.len - 1..], STACK_SAFE - es.ktmp.len * 8);
+    let _ = ks_linux::ksl_release_u16(es.wire_text[es.wire_text.len - 1..], STACK_SAFE - es.wire_text.len * 2);
+    let _ = ks_linux::ksl_release_i64(es.wire_ids[es.wire_ids.len - 1..], STACK_SAFE - es.wire_ids.len * 8);
+    let _ = ks_linux::ksl_release_u8(host_in_buf[host_in_buf.len - 1..], STACK_SAFE - host_in_buf.len);
+    let _ = ks_linux::ksl_release_u8(host_out_buf[host_out_buf.len - 1..], STACK_SAFE - host_out_buf.len);
+    let _ = ksl_release_obj(es.objs[es.objs.len - 1..], STACK_SAFE - es.objs.len * 128);
+    if es.props.len > 0 { let _ = ks_linux::ksl_release_past_i32(es.props[es.props.len - 1].key, STACK_SAFE - es.props.len * 32); }
+    if es.strs.len > 0 { let _ = ks_linux::ksl_release_past_i64(es.strs[es.strs.len - 1].start, STACK_SAFE - es.strs.len * 32); }
+    if es.envs.len > 0 { let _ = ks_linux::ksl_release_past_i32(es.envs[es.envs.len - 1].parent, STACK_SAFE - es.envs.len * 16); }
+    if es.pmap_slots.len > 0 {
+        let _ = ks_linux::ksl_release_past_u64(es.pmap_slots[es.pmap_slots.len - 1].key, STACK_SAFE - es.pmap_slots.len * 16);
+    } else {
+        es.pmap_slots.push(PMapSlot {});
+        let _ = ks_linux::ksl_release_past_u64(es.pmap_slots[0].key, STACK_SAFE - 16);
+        es.pmap_slots.pop();
+    }
+    if es.maptabs.len > 0 { let _ = ks_linux::ksl_release_past_i32(es.maptabs[es.maptabs.len - 1].first, STACK_SAFE - es.maptabs.len * 16); }
+    if es.mapents.len > 0 { let _ = ks_linux::ksl_release_past_u64(es.mapents[es.mapents.len - 1].key, STACK_SAFE - es.mapents.len * 32); }
+    if es.accessors.len > 0 { let _ = ks_linux::ksl_release_past_i32(es.accessors[es.accessors.len - 1].getter, STACK_SAFE - es.accessors.len * 16); }
+    es.jout.pop();
+    es.gc_index.pop();
+    es.gc_drop.pop();
+    es.gc_live.pop();
+    es.gc_strings.pop();
+    es.gc_env.pop();
+    es.gc_tables.pop();
+    es.gc_work.pop();
+    es.bytes.pop();
+    es.src.pop();
+    es.ktmp.pop();
+    es.wire_text.pop();
+    es.wire_ids.pop();
+    host_in_buf.pop();
+    host_out_buf.pop();
+    release_idle_pool();
+}
 // Large messages leave garbage in GBs before the usual limits are due.
 fn relieve(es: Es&) {
     ev_taken = 0;
@@ -1159,19 +1225,7 @@ fn relieve(es: Es&) {
     heap_due = min(HEAP_FULL, max(HEAP_NORMAL, left) * 2);
     if left < HEAP_SMALL { forgive_all(); }
     else if left >= HEAP_FULL { end_heaviest(); }
-    es.jout.push(0);
-    es.gc_index.push(0);
-    es.gc_drop.push(0);
-    let _ = ks_linux::ksl_release_u16(es.units[es.units.len - 1..], STACK - es.units.len * 2);
-    let _ = ks_linux::ksl_release_u16(es.jout[es.jout.len - 1..], STACK);
-    let _ = ks_linux::ksl_release_u64(es.els[es.els.len - 1..], STACK - es.els.len * 8);
-    if es.env_vals.len > 0 { let _ = ks_linux::ksl_release_u64(es.env_vals[es.env_vals.len - 1..], STACK - es.env_vals.len * 8); }
-    let _ = ks_linux::ksl_release_i64(es.gc_index[es.gc_index.len - 1..], STACK);
-    let _ = ks_linux::ksl_release_u64(es.gc_drop[es.gc_drop.len - 1..], STACK);
-    let _ = ksl_release_obj(es.objs[es.objs.len - 1..], STACK - es.objs.len * 128);
-    es.jout.pop();
-    es.gc_index.pop();
-    es.gc_drop.pop();
+    release_host_tails(es);
 }
 fn flush_logs(es: Es&) {
     if es.console.len > 0 { write_stderr(es.console[..]); es.console.clear(); }
@@ -1272,6 +1326,7 @@ fn main() {
     else { ks_prelude_release(-3, 0); }
     if transport(1, 0, "") < 0 { return; }
     var gc_spins: i64 = 0;
+    var prev_pages: i64 = 0;
     loop {
         var due: i64 = -1;
         for t in es.timers { if t.live && (due < 0 || t.due < due) { due = t.due; } }
@@ -1302,12 +1357,16 @@ fn main() {
         flush_clients();
         flush_logs(es);
         gc_spins += 1;
-        if collect || gc_weight(es) >= heap_due || litter && kind == 0 && burst == 0 {
+        let idle_now = pages_active == 0 && prev_pages > 0;
+        prev_pages = pages_active;
+        if collect || idle_now || gc_weight(es) >= heap_due || litter && kind == 0 && burst == 0 {
             relieve(es);
-            if burst == 0 { heap_kept = gc_weight(es); }
+            if burst == 0 || idle_now { heap_kept = gc_weight(es); }
             gc_spins = 0;
         } else if kind == 0 || gc_spins >= 32 {
+            let cols = es.collections;
             gc_idle(es);
+            if es.collections != cols { release_host_tails(es); }
             ks_http1::shrink_pool();
             gc_spins = 0;
         }

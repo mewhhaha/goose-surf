@@ -500,6 +500,19 @@ fn body_cache_clear_unpinned() {
     body_cache_evict = 0;
 }
 
+fn release_idle_pool() {
+    if host_pool.items.len == 0 {
+        host_pool.items.push(0);
+        let _ = ks_linux::ksl_release_u8(host_pool.items[0..], 2147483648 - 16777216);
+        host_pool.items.pop();
+    } else {
+        let room = 2147483648 - 16777216 - host_pool.items.len;
+        if room > 4096 {
+            let _ = ks_linux::ksl_release_u8(host_pool.items[host_pool.items.len - 1..], room);
+        }
+    }
+}
+
 fn body_cache_clear_all() {
     for i in BODY_CACHE_SLOTS {
         if body_cache[i].buf.off >= 0 { pbuf_free_large(body_cache[i].buf); }
@@ -511,6 +524,7 @@ fn body_cache_clear_all() {
     body_hash_used = 0;
     body_cache_bytes = 0;
     body_cache_evict = 0;
+    release_idle_pool();
 }
 
 fn body_raw_hash(s: const u8[:], cmode: i64) -> u64 {
