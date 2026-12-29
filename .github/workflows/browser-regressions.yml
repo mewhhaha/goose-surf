@@ -465,6 +465,13 @@ jobs:
         run: |
           KS_HOST= timeout 30s node test/lazy-patterns.mjs
           KS_HOST=out/ks-serve timeout 30s node test/lazy-patterns.mjs
+      - &pattern_starts
+        name: Check where regular expressions can begin on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/pattern-starts.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/pattern-starts.mjs
       - &bytes_as_text
         name: Check the base64 and hex methods of byte arrays on both hosts
         env:
@@ -2817,6 +2824,7 @@ jobs:
       - *legacy_encodings
       - *lato
       - *lazy_patterns
+      - *pattern_starts
       - *bytes_as_text
       - *long_repeats
       - *repeated_formats
