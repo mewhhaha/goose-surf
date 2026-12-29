@@ -1574,6 +1574,32 @@ K.lookForSwap = known => {
   K.watchSwap = true;
   $.post('watchSwap', '{}');
 };
+// Documents and shadow roots with adopted sheets. They are held weakly: a
+// component stays for the page that shows or keeps it, not for its sheets.
+let adopters = [], adoptersSwept = 0;
+const ADOPTS = $.symbol('adopts sheets');
+const liveAdopters = () => {
+  const roots = [];
+  let n = 0;
+  for (let i = 0; i < adopters.length; i++) {
+    const ref = adopters[i], r = ref.deref();
+    // One that moved to another frame is listed there.
+    if (!r || r[ADOPTS] !== K) continue;
+    if (!r[ADOPTED_LIST].length) { hide(r, ADOPTS, null); continue; }
+    if (n !== i) adopters[n] = ref;
+    roots[n++] = r;
+  }
+  adopters.length = adoptersSwept = n;
+  return roots;
+};
+const keepAdopter = root => {
+  if (root[ADOPTS] === K) return;
+  if (adopters.length > 2 * adoptersSwept + 64) liveAdopters();
+  hide(root, ADOPTS, K);
+  const ref = new Weak(root);
+  hide(ref, 'deref', derefOf);
+  adopters.push(ref);
+};
 // Hand the engine the text of the sheets that one root adopted, or that of
 // every root which adopted the given sheet.
 let adoptedBase = null;
@@ -1593,9 +1619,9 @@ const syncAdopted = (root, sheet) => {
     }
     return t;
   };
-  const roots = new Set(all || !root ? K.adopters : []);
-  if (root) roots.add(root);
-  if (inspectorSheets.length && (all || !root)) roots.add(document);
+  const roots = all || !root ? liveAdopters() : [root];
+  if (all && root && !roots.includes(root)) roots.push(root);
+  if (inspectorSheets.length && (all || !root) && !roots.includes(document)) roots.push(document);
   for (const r of roots) {
     // The page can shadow methods and the iterator on its observable array.
     const own = r[ADOPTED_LIST] || [];
@@ -1604,7 +1630,7 @@ const syncAdopted = (root, sheet) => {
     const list = [];
     for (let i = 0; i < own.length; i++) list.push(own[i]);
     if (extra) list.push(...extra);
-    if (own.length) K.adopters.add(r); else K.adopters.delete(r);
+    if (own.length) keepAdopter(r);
     $.adopted(list.filter(s => !s.disabled).map(textOf).join('\n'), r);
   }
 };
