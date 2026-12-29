@@ -2944,7 +2944,8 @@ fn jit_seq_u(es: const Es&, a: u64, b: u64) -> bool {
     if a == b { return true; }
     let ka = ((a >> 32) & 0xFFFF) as! i64;
     if ka != (((b >> 32) & 0xFFFF) as! i64) { return false; }
-    if ka == VK_STR || ka == VK_BIG { return str_eq(es, pv_r(a), pv_r(b)); }
+    if ka == VK_STR { return str_eq(es, pv_r(a), pv_r(b)); }
+    if ka == VK_BIG { return big_eq(es, pv_r(a), pv_r(b)); }
     return false;
 }
 
@@ -3513,7 +3514,7 @@ recursive fn jit_exec(
                 let n, ok = to_numeric(es, val_unpack(es.jit_regs[rbase + b]));
                 jit_unsync_frames(es, sfp, cur_outer_env, cur_osr_env);
                 if !ok { jit_unwind(es, base_jfp, base_jsp, init_top); return JIT_DONE_EXC, PV_UNDEF, cur_bc; }
-                if n.k == VK_BIG { let z = atom(es, "0"); es.jit_regs[rbase + a] = val_pack(big_add(es, z, n.r, true)); }
+                if n.k == VK_BIG { es.jit_regs[rbase + a] = val_pack(big_negate(es, n.r)); }
                 else { es.jit_regs[rbase + a] = val_pack_num(-n.n); }
             },
             26 => { // JOP_PLUS
@@ -3539,7 +3540,7 @@ recursive fn jit_exec(
                     let n, ok = to_numeric(es, val_unpack(ua));
                     jit_unsync_frames(es, sfp, cur_outer_env, cur_osr_env);
                     if !ok { jit_unwind(es, base_jfp, base_jsp, init_top); return JIT_DONE_EXC, PV_UNDEF, cur_bc; }
-                    if n.k == VK_BIG { let one = atom(es, "-1"); es.jit_regs[rbase + a] = val_pack(big_add(es, one, n.r, true)); }
+                    if n.k == VK_BIG { es.jit_regs[rbase + a] = val_pack(big_not(es, n.r)); }
                     else { es.jit_regs[rbase + a] = val_pack_num(((~to_int32(n.n)) as! i32) as f64); }
                 }
             },
@@ -3573,13 +3574,13 @@ recursive fn jit_exec(
                 let ua = es.jit_regs[rbase + b];
                 let sub = op == 33;
                 if ((ua >> 32) & 0xFFFF) == VK_BIG {
-                    es.jit_regs[rbase + a] = val_pack(big_add(es, pv_r(ua), big_one(es), sub));
+                    es.jit_regs[rbase + a] = val_pack(big_add(es, pv_r(ua), BIG_ONE, sub));
                 } else {
                     let sfp = jit_sync_frames(es, fn_id, cur_jpc, cur_fobj, cur_world, cur_outer_env, cur_this_u, cur_argc, cur_osr_env, rbase, rfp, base_jfp);
                     let n, ok = to_numeric(es, val_unpack(ua));
                     jit_unsync_frames(es, sfp, cur_outer_env, cur_osr_env);
                     if !ok { jit_unwind(es, base_jfp, base_jsp, init_top); return JIT_DONE_EXC, PV_UNDEF, cur_bc; }
-                    if n.k == VK_BIG { es.jit_regs[rbase + a] = val_pack(big_add(es, n.r, big_one(es), sub)); }
+                    if n.k == VK_BIG { es.jit_regs[rbase + a] = val_pack(big_add(es, n.r, BIG_ONE, sub)); }
                     else { es.jit_regs[rbase + a] = val_pack_num(if sub { n.n - 1.0 } else { n.n + 1.0 }); }
                 }
             },

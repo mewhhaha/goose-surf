@@ -435,7 +435,7 @@ fn plist_patch(c: Cs&, head: i64, target: i64) {
 }
 
 fn const_big(es: Es&, text: i64) -> i64 {
-    let b = big_parse(es, text);
+    let b, _ = big_parse(es, text);
     let id = es.consts.len;
     es.consts.push(val_pack(v_big(b)));
     return id;
@@ -1755,7 +1755,7 @@ recursive fn compile_key(c: Cs&, p: const Ps&, es: Es&, key: i64, computed: bool
     let k = p.nodes[key];
     if k.k == N_NUM {
         var s: i64 = 0;
-        if k.a >= 0 { let b = big_parse(es, k.a); s = big_text(es, b, 10); } else { s = num_to_str(es, p.numbers[k.b]); }
+        if k.a >= 0 { let b, _ = big_parse(es, k.a); s = big_text(es, b, 10); } else { s = num_to_str(es, p.numbers[k.b]); }
         emit1(c, OP_STR, intern(es, s));
         return;
     }
