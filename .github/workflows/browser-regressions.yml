@@ -2405,6 +2405,14 @@ jobs:
         run: |
           timeout 240s node test/huge-replies.mjs
           KS_HOST=out/ks-serve timeout 240s node test/huge-replies.mjs
+      - &host_survives
+        name: Check that a page's bad lines, dates and long texts leave the other pages alone on both hosts
+        if: ${{ !cancelled() && steps.shell_setup.outcome == 'success' }}
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 90s node test/host-survives.mjs
+          KS_HOST=out/ks-serve timeout 90s node test/host-survives.mjs
       - &unheard_messages
         name: Check that only listening clients pay for large WebSocket messages
         if: ${{ !cancelled() && steps.shell_setup.outcome == 'success' }}
@@ -2790,6 +2798,7 @@ jobs:
       - *private_file_bytes
       - *page_replies
       - *huge_replies
+      - *host_survives
       - *unheard_messages
       - *download_bytes
       - *raw_bodies
