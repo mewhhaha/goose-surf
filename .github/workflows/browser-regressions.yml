@@ -223,6 +223,14 @@ jobs:
           KS_HOST= timeout 60s node test/restyle-less.mjs
           KS_HOST=out/ks-serve timeout 60s node test/restyle-less.mjs
 
+      - &shadow_restyles
+        name: Check what a change in a shadow tree restyles on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/shadow-restyles.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/shadow-restyles.mjs
+
       - &adopter_lifetime
         name: Check that removed components with adopted sheets go on both hosts
         env:
@@ -2687,6 +2695,7 @@ jobs:
       - *typed_elements
       - *adopted_sheets
       - *restyle_less
+      - *shadow_restyles
       - *adopter_lifetime
       - *scene_stream
       - *svg_layers
