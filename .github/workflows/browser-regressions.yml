@@ -2093,6 +2093,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/kept-margins.mjs
           KS_HOST=out/ks-serve timeout 60s node test/kept-margins.mjs
+      - &quirks_flow
+        name: Check layout without a doctype on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/quirks-flow.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/quirks-flow.mjs
       - &letter_paint
         name: Check paint-only changes beside first letters on both hosts
         env:
@@ -2952,6 +2959,7 @@ jobs:
       - *kept_layout
       - *percent_margins
       - *kept_margins
+      - *quirks_flow
       - *letter_paint
       - *media
       - *private_file_bytes
