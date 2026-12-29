@@ -1281,6 +1281,7 @@ struct DebugScope { tmpl: i32, parent: i32, kind: i32, pc_start: i32, pc_end: i3
 struct DebugBind { name: i32, slot: i32, kind: i32, imported: i32 }
 struct PausedScope { frame: i32, env: i32, scope_idx: i32, kind: i32, scope_num: i32 = 0, world: i64 = 0 }
 struct PageTask { callback: i32, realm: i32, trace: i32 = 0 }
+// `due` and `interval` are in tenths of a millisecond.
 struct HostTimer { id: i64, due: i64, fn_v: Val, interval: i64, live: bool, trace: i32 = 0, realm: i64 = 0 }
 
 // Where the showing of an animated picture has got to. Times are in milliseconds from its start.
@@ -1642,7 +1643,7 @@ root struct Es {
     task_head: i64 = 0,
     timer_seq: i64 = 0,
     no_timers: bool = false,
-    now_ms: i64 = 0,
+    now_ticks: i64 = 0, // the clock of timers, in tenths of a millisecond
     steps: i64 = 0,
     step_limit: i64 = 0,
     console: u8[>..] = [],
