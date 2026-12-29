@@ -392,6 +392,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/animation-frames.mjs
           KS_HOST=out/ks-serve timeout 60s node test/animation-frames.mjs
+      - &element_questions
+        name: Check what elements answer without their JavaScript on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/element-questions.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/element-questions.mjs
       - &selection_depth
         name: Select text that can't be selected in deep trees on both hosts
         env:
@@ -2174,6 +2181,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/unshown-styles.mjs
           KS_HOST=out/ks-serve timeout 60s node test/unshown-styles.mjs
+      - &unshown_styles
+        name: Check styles asked for in documents that are not shown on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/unshown-styles.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/unshown-styles.mjs
       - &compiled_dom_calls
         name: Check DOM calls from compiled loops on both hosts
         env:
@@ -2930,6 +2944,7 @@ jobs:
       - *xml_names
       - *narrow_lookups
       - *unshown_styles
+      - *unshown_styles
       - *compiled_dom_calls
       - *compiled_results
       - *compiled_frames
@@ -3014,6 +3029,7 @@ jobs:
       - *event_paths
       - *observed_building
       - *animation_frames
+      - *element_questions
       - *selection_depth
       - *hover_leaves
       - *fragment_ranges
