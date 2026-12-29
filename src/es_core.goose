@@ -3870,7 +3870,13 @@ fn pmap_base_add(es: Es&, slot: PMapSlot) {
 }
 fn pmap_freeze(es: Es&) {
     jit_flush_spares(es);
-    if es.pmap_count == 0 || es.base_pmap.len > 0 { return; }
+    if es.base_pmap.len > 0 { return; }
+    // An index made later would be private to each window.
+    for i in es.objs.len {
+        let o = es.objs[i];
+        if o.cls >= 0 && o.count > SMALL_PROPS && !o.indexed && o.shape == -1 { pmap_detach(es, i); }
+    }
+    if es.pmap_count == 0 { return; }
     pmap_base_init(es, es.pmap_count);
     for i in es.pmap_slots.len {
         let s = es.pmap_slots[i];
@@ -4311,13 +4317,19 @@ fn seed_materialize_all_props(es: Es&, obj: i64) {
 }
 
 // Small objects already have an ordered list. Avoid allocating a second
-// index for each short-lived descriptor, result or function. Once promoted,
-// keep the index even after deletions so repeated edits never rebuild it.
+// index for each short-lived descriptor, result or function. A larger one gets
+// its index when a search first goes past SMALL_PROPS properties, since many
+// are only made and read in order. Once promoted, keep the index even after
+// deletions so repeated edits never rebuild it.
 // shape == -2 marks a pre-fork indexed object backed by read-only base_pmap.
 const SMALL_PROPS: i64 = 24;
+const BUILT_PROPS: i64 = 64; // the same while properties are written, as a literal does
 const NO_KEYS: u32 = 0xFFFFFFFF;
 fn key_bit(key: i64) -> u32 { return (1 as u32) << ((key & 31) as! u32); }
-fn own_prop(es: Es&, obj: i64, key: i64) -> i64 {
+fn own_prop(es: Es&, obj: i64, key: i64) -> i64 { return find_prop(es, obj, key, SMALL_PROPS); }
+// Looks through the first "small" properties one by one. If the object has
+// more, it gets an index for this and all later searches.
+fn find_prop(es: Es&, obj: i64, key: i64, small: i64) -> i64 {
     // A method is absent on nearly every object it is called on.
     if (es.objs[obj].absent & key_bit(key)) != 0 { return -1; }
     var hit: i64 = -1;
@@ -4334,16 +4346,23 @@ fn own_prop(es: Es&, obj: i64, key: i64) -> i64 {
         let first: i64 = es.objs[obj].first;
         if first >= 0 {
             let last: i64 = es.objs[obj].last;
+            let large = (es.objs[obj].count as i64) > small;
             if last - first + 1 == (es.objs[obj].count as i64) {
-                for p in first..last + 1 {
+                let end = if large { first + small } else { last + 1 };
+                for p in first..end {
                     if es.props[p].key == key { return p; }
                 }
             } else {
                 var p: i64 = first;
-                while p >= 0 {
+                while p >= 0 && !large {
                     if es.props[p].key == key { return p; }
                     p = es.props[p].next;
                 }
+            }
+            if large {
+                pmap_detach(es, obj);
+                hit = pmap_get(es, pkey(obj, key));
+                if hit >= 0 { return hit; }
             }
         }
     } else {
@@ -4455,7 +4474,7 @@ fn add_prop(es: Es&, obj: i64, key: i64, v: Val, flags: i64) -> i64 {
     if es.prop_before.len > 0 { note_previous(es, id as i64, last as i64); }
     if es.objs[obj].indexed {
         pmap_insert(es, pkey(obj, key), id);
-    } else if es.objs[obj].count > SMALL_PROPS || es.objs[obj].shape != -1 {
+    } else if es.objs[obj].shape != -1 {
         pmap_detach(es, obj);
     }
     return id;
@@ -4525,7 +4544,7 @@ fn put_prop(es: Es&, obj: i64, key: i64, v: Val, flags: i64) {
     put_own_prop(es, obj, key, v, flags);
 }
 fn put_own_prop(es: Es&, obj: i64, key: i64, v: Val, flags: i64) {
-    let p = own_prop(es, obj, key);
+    let p = find_prop(es, obj, key, BUILT_PROPS);
     if p >= 0 {
         proto_touch(es, obj);
         clear_access(es, p);

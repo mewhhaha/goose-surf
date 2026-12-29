@@ -86,6 +86,22 @@ function frames() {
   return wrong.join() || 'ok';
 }
 
+// Each property of a literal with 40 of them once took two to three times as
+// long as one of a literal with 20: it went into the index as well.
+function grow() {
+  const make = n => Function('i', `return {${Array.from({length: n}, (_, k) => `part${n}and${k}: i`)}}`);
+  const few = make(20), many = make(40), best = [1e9, 1e9];
+  for (let round = 0; round < 5; round++) {
+    const kept = [], start = performance.now();
+    for (let i = 0; i < 20000; i++) kept.push(few(i));
+    const middle = performance.now();
+    for (let i = 0; i < 10000; i++) kept.push(many(i));
+    best[0] = Math.min(best[0], middle - start);
+    best[1] = Math.min(best[1], performance.now() - middle);
+  }
+  return best[1] / best[0];
+}
+
 try {
   if (reference) browser = await chromium.launch({executablePath: process.env.CHROMIUM});
   else {
@@ -97,6 +113,9 @@ try {
   await page.setContent('<!doctype html><body>');
   assert.equal(await page.evaluate(compare), 'ok');
   assert.equal(await page.evaluate(frames), 'ok');
+  const ratios = [];
+  while (!reference && ratios.length < 3 && !(ratios.at(-1) < 1.4)) ratios.push(await page.evaluate(grow));
+  assert.ok(reference || ratios.at(-1) < 1.4, `properties of large literals cost ${ratios.map(r => r.toFixed(1))} times as much`);
   console.log('ok many properties');
 } finally {
   if (reference) await browser?.close();

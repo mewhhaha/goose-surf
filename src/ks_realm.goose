@@ -159,7 +159,7 @@ fn seed_record(es: Es&, r: i64, base: i64, env: i64, pins: i64) {
         for i in o.el_len { es.seed_vals.push(seed_pack_pv(es, es.els[start + i])); }
         var p = o.first;
         o.first = es.seed_props.len as i32;
-        if o.indexed {
+        if o.indexed || (o.shape == -1 && o.count > SMALL_PROPS) {
             o.shape = o.first;
             o.indexed = false;
         }
