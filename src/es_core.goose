@@ -2124,6 +2124,7 @@ root struct Es {
     gcache: dictionary<i64, i64> = dictionary<i64, i64> {},
     gimgs: GImg[>..] = [],
     gcov: u8[>..] = [],
+    ink_at: dictionary<i64, i64> = dictionary<i64, i64> {}, inks: f64[4][>..] = [], // boxes around glyphs, for canvas text
     sh_on: bool = false,   // glyphs go to sh_buf, for a shadow
     sh_x: i64 = 0, sh_y: i64 = 0, sh_w: i64 = 0, sh_h: i64 = 0,
     sh_buf: f64[>..] = [],
