@@ -1,0 +1,95 @@
+# Pinned WPT coverage and conformance
+
+[Issue #200](https://github.com/mewhhaha/goose-surf/issues/200) has an inventory of **133,634 exact URLs** across 169,235 source files. The published runs exercised **1,743 URLs on Node (1.3043%)** and **1,715 on native (1.2834%)**. These are historical coverage figures across multiple builds. Pass rates below belong to individual cohorts. None of these runs covered the full applicable suite.
+
+[Machine-readable summary](wpt-conformance/summary.json) · [Offline audit](../tools/wpt-conformance.py) · [Accounting tests](../tools/test-wpt-conformance.py)
+
+## Coverage of the full manifest
+
+The ledger and shard planner agree on every type and URL variant. The four primary types and five other types are disjoint, with **zero gaps and zero overlaps**. Support files supply no URLs. The 12,862 curated tests do not limit this denominator. Each host counts a URL at most once across runs, preserving its query, fragment and wrapper.
+
+| Type | Pinned | Node exercised | Native exercised | Node unrun | Native unrun |
+|---|---:|---:|---:|---:|---:|
+| testharness | 40,732 | 790 | 763 | 39,942 | 39,969 |
+| reftest | 29,669 | 470 | 470 | 29,199 | 29,199 |
+| crashtest | 2,159 | 4 | 3 | 2,155 | 2,156 |
+| print-reftest | 456 | 455 | 455 | 1 | 1 |
+| **Primary** | **73,016** | **1,719** | **1,691** | **71,297** | **71,325** |
+| wdspec | 698 | 0 | 0 | 698 | 698 |
+| visual | 2,714 | 0 | 0 | 2,714 | 2,714 |
+| manual | 3,047 | 0 | 0 | 3,047 | 3,047 |
+| aamtest | 301 | 0 | 0 | 301 | 301 |
+| test262 | 53,858 | 24 | 24 | 53,834 | 53,834 |
+| **Other** | **60,618** | **24** | **24** | **60,594** | **60,594** |
+| **Full manifest** | **133,634** | **1,743** | **1,715** | **131,891** | **131,919** |
+
+**Exercised** follows the [shard definition](wpt-shards.md) for completed first attempts, including failures and timeouts. It includes the 455 reported PDF comparisons and 24 Test262 adapter executions. **Unrun** is the complement in this evidence set. It includes setup-only errors, unsupported capabilities, pending human reviews and absent results. Including error-only rows gives 1,746 distinct results on Node and 1,719 on native. The three Node and four native error-only URLs are all testharness. A screenshot capture without human review earns no visual or manual credit.
+
+The six screenshot reruns and all 175 triage URLs already occur in the ledger. The shard sample adds 29 Node and 28 native URLs. Print and Test262 add separate types. The rollup never adds hosts together, replaces a failure with a later pass, or derives a pass from an expectation, exclusion or omitted receipt.
+
+## Cohort scorecard
+
+The denominator in each row is the named selection, including its failures and timeouts. A dash means no comparison published for that selection. Chromium provides an independent observation. The pinned assertions and reference relations determine the verdicts.
+
+| Selection | Node | Native | Chromium |
+|---|---:|---:|---:|
+| [#201 historical ledger](wpt-ledger.md), run 50996058917, reported PASS / matched results | 1,058/1,238 | 1,032/1,212 | — |
+| [#202 mandatory screenshots](https://github.com/mewhhaha/goose-surf/pull/207), run 50854145814 | 6/6 | 6/6 | 4/6 |
+| [#203 executed shards](wpt-shards.md), `887fdccd` | 27/29 (93.10%) | 26/28 (92.86%) | — |
+| [#204 ordinary print cases](print-ledger.md), `bfb698ef` | 389/448 | 389/448 | — |
+| #204 infrastructure comparisons | 5/7 | 5/7 | — |
+| #204 all completed comparisons | 394/455 (86.59%) | 394/455 (86.59%) | — |
+| [#205 / #210 Test262 adapter](wpt-test262.md), `0ae20867` | 17/24 (70.83%) | 17/24 (70.83%) | — |
+| [#206 triage](wpt-206.md), `fbc7dd47` → `af00b5ea` | 43 → 46/175 | 43 → 46/175 | 42 → 42/175 |
+| #206 HTML worker IDL after [#400](https://github.com/mewhhaha/goose-surf/issues/400), assertions | 808/808 | 808/808 | 800/808 |
+
+- **#201 and #202.** Seven unmatched receipts per host get no credit. The matched rows include 175 failures, two timeouts and three errors on Node, and 170 failures, six timeouts and four errors on native. The [historical ledger](wpt-ledger-50996058917.json) preserves the producer's labels, including one reported pass with an unverified nested reference on each host. The earlier six incomplete comparisons in run 50845524923 supply no proof of a pass. The [relation table](wpt-conformance/references.tsv) transcribes [PR #207's focused results](https://github.com/mewhhaha/goose-surf/pull/207) in manifest order. Zero means identical or zero differing pixels. Both hosts checked all 12 relations. Chromium 159 stopped early twice. This audit checks the published numbers against the links, without re-rendering images. Nested chains and per-reference fuzzy ranges remain outside that runner.
+- **#203.** The [shard report](wpt-shards-results.json) covers 7 of 15,034 Node shards and 6 of 13,336 native shards. **15,027 and 13,330 shards remain unrun** in that plan. Both hosts passed all 15 HTML, CSS and SVG references, three CSS crash tests and five worker tests. Navigation scored 4/5 on Node and 3/5 on native. Both failed `007.html`, and native timed out on `004.html`. Node timed out on the HTTPS widget crash test. Native deferred it. The audit regenerates the size-five plan, checks shard membership and recomputes mode and host totals.
+- **#204.** The full selection returned 394 passes, 61 failures and one unsupported testdriver URL per host. The share of all 456 selected URLs reported passing was 394/456 (86.40%). Two failures are deliberate infrastructure controls. The audit checks the [non-pass list](print-reftest-differences.tsv), metadata, supported set and published totals. The original PDF bundles are temporary. Their reported digests are recorded separately. No individual passing receipt is reconstructed from absence in the TSV.
+- **#206.** Each Surf host gained 67 named passes, reaching 67,247 PASS, 1,182 FAIL, two TIMEOUT and four NOTRUN assertions. The [URL table](wpt-206.tsv) ends at 46 PASS, 124 FAIL, three ERROR and two TIMEOUT. The [assertion table](wpt-206-assertions.tsv) retains all 1,368 historical Surf non-pass names, including the 19 recovered Origin checks. Chromium 160 recorded 62,864 passing assertions. The four vertical-rl Grid reference discrepancies remain strict failures. The missing comma and two rejected position components remain fixture errors. The frame timeouts and CR/LF header rejections remain visible.
+
+## Evidence outside the primary runners
+
+The [#205 audit](wpt-non-automatic.md) separates browser observations from the evidence each family requires. The following counts are per host.
+
+| Pilot | Observation | Remaining requirement |
+|---|---|---|
+| [#208 Classic](webdriver-classic.md) | 149 successful local HTTP response checks, zero stock wdspec passes | 253 Classic, 438 BiDi, six interoperability and one infrastructure URL unrun. Stock WebDriver and BiDi need standard endpoints and fixtures. |
+| [#209 manual and visual](manual-wpt.md) | One capture per type awaits human review. 5,759 have no result. Zero verdicts. | A reviewer must record each criterion against the bound evidence. |
+| [#210 Test262](wpt-test262.md) | Original six passed. The multi-mode pilot passed 11/18. Five of seven failures were deliberate controls. | 26 selected, two unsupported, 24 executed. The 53,834 unrun include all 265 exclusions. 421 of 423 shards remain unrun. |
+| [#211 accessibility](wpt-accessibility-mappings.md) | Browser fields matched Chromium 160 on 21/21 roles, 20/21 names and 21/21 descriptions. Zero platform executions or passes. | All 301 mappings lack an available AT-SPI, AXAPI, UIA or IA2 provider. CDP fields cannot establish OS mapping results. |
+
+[#95](https://github.com/mewhhaha/goose-surf/issues/95) still requires independent isolation review before expanding the loading policy. Native HTTPS, subdomain routing and blocked cross-site frame access remain separate from rendering failures. The rollup runs no browser and changes no loading, header or isolation rules.
+
+## Reproduce
+
+Use Python 3.10+ and the original root-relative WPT v9 manifest at `ed5a113c628a2fe255aad1861b2b6e6c230b1817`. Follow the [shard guide](wpt-shards.md#prepare-the-pinned-suite) to generate it from a full checkout. The top-level audit needs only the manifest and repository files.
+
+```sh
+mkdir -p out/200
+python3 -B tools/wpt-conformance.py --manifest out/MANIFEST.json >out/200/run1.json
+PYTHONHASHSEED=123 python3 -B tools/wpt-conformance.py --manifest out/MANIFEST.json >out/200/run2.json
+cmp out/200/run1.json out/200/run2.json
+cmp out/200/run1.json docs/wpt-conformance/summary.json
+python3 -B tools/wpt-conformance.py --manifest out/MANIFEST.json --verify docs/wpt-conformance/summary.json
+python3 -B tools/test-wpt-conformance.py -v
+sha256sum out/MANIFEST.json docs/wpt-conformance/*
+```
+
+| File | SHA-256 |
+|---|---|
+| v9 manifest | `eafdc124a9e848c038ea79d281224b6189eb3ace8736a6077d58e754c482bfe4` |
+| [Reference observations](wpt-conformance/references.tsv) | `f3147d9d20f15a6464cc9a90228b6af9287b7b2eafbd35cee81aaf4070434791` |
+| [Conformance summary](wpt-conformance/summary.json) | `a975f09240bbcb301e16376cf92775f125d08fcebd2a6a189aa3ca6ef63d8cfd` |
+
+`--verify` checks exact bytes after fresh reconstruction. Duplicate JSON keys, changed evidence digests, unknown variants and conflicting totals fail the audit. The summary records the input SHA-256 values under `evidenceSha256`. Review a new producer's evidence before updating those pins. A re-run on another build is a separate snapshot.
+
+For the additional [#205 producer replay](wpt-non-automatic.md#reproduce-the-audit), use its full checkout and dependency prerequisites. This also rebuilds the adapter map and checks all 60,618 non-automatic rows. The offline rollup checks the published summary and pilot receipts without rebuilding those sources.
+
+```sh
+export WPT_SRC="$PWD/out/wpt" KITESURF_SRC="$PWD/out/kitesurf"
+export PATH="$WPT_SRC/_venv3/bin:$PATH"
+node tools/wpt-test262.mjs --full out/MANIFEST.json >out/200/plan.json
+python3 -B tools/wpt-non-automatic.py --manifest out/MANIFEST.json --wpt out/wpt \
+  --plan out/200/plan.json --verify docs/wpt-non-automatic/summary.json
+```
