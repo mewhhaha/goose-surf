@@ -10370,12 +10370,15 @@ recursive fn jit_exec(
                 if es.jit_live_props < 0 && es.prop_before.len == 0 {
                     let p0 = es.props.len;
                     es.props.resize(p0 + n, Prop { key: 0, v: PV_UNDEF, flags: 0, next: -1 });
+                    var absent = NO_KEYS;
                     for k in n {
                         let key = es.jit_consts[aux + 1 + k] as! i32;
                         let vu = if k < n - 1 { es.jit_regs[rbase + b + k] } else { es.jit_regs[rbase + c] };
                         let nxt: i32 = if k + 1 < n { (p0 + k + 1) as i32 } else { -1 };
                         es.props[p0 + k] = Prop { key: key, v: vu, flags: PF_DEFAULT as u8, next: nxt };
+                        absent = absent & ~key_bit(key as i64);
                     }
+                    es.objs[o].absent = absent;
                     es.objs[o].first = p0 as i32;
                     es.objs[o].last = (p0 + n - 1) as i32;
                     es.objs[o].count = n as i32;
