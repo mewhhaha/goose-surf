@@ -3206,8 +3206,11 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
     if id == 1577 {
         // renderVersion(1 of any document, 2 with scrolling too): what depends on
         // where things are also changes when anything is scrolled. 3: do styles
-        // depend on how big containers are?
+        // depend on how big containers are? 4: like 2, and it changes with each
+        // layout too, as a picture that arrives asks for one without a
+        // change to the document. -1 while a layout is due.
         if a0.k == VK_NUM && a0.n == 3.0 { return v_bool(es.cq_used), true; }
+        if a0.k == VK_NUM && a0.n == 4.0 { return v_int(laid_version(es)), true; }
         let version = if truthy(es, a0) { es.render_tree } else { es.realms[realm_now(es)].render_ver };
         let moved = if a0.k == VK_NUM && a0.n == 2.0 { es.scroll_seq } else { 0 };
         return v_int(max(es.render_all, version) + moved), true;
