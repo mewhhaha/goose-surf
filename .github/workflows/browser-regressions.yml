@@ -281,6 +281,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/indexeddb-changes.mjs
           KS_HOST=out/ks-serve timeout 60s node test/indexeddb-changes.mjs
+      - &indexeddb_keys
+        name: Check keys and ranges of IndexedDB on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/indexeddb-keys.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/indexeddb-keys.mjs
       - &network_lists
         name: Check pieces of answers, headers and many cache entries on both hosts
         env:
@@ -2497,6 +2504,7 @@ jobs:
       - *input_labels
       - *launchers
       - *indexeddb_changes
+      - *indexeddb_keys
       - *network_lists
       - *lato
       - *lazy_patterns
