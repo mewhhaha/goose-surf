@@ -1358,6 +1358,13 @@ jobs:
         run: |
           KS_HOST= timeout 90s node test/kept-text.mjs
           KS_HOST=out/ks-serve timeout 90s node test/kept-text.mjs
+      - &kept_objects
+        name: Check that objects stay as they were while others are collected on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 90s node test/kept-objects.mjs
+          KS_HOST=out/ks-serve timeout 90s node test/kept-objects.mjs
       - &memory_given_back
         name: Check that a page gives memory back once it no longer uses it on both hosts
         env:
@@ -2316,6 +2323,7 @@ jobs:
       - *shell_setup
       - *api
       - *kept_text
+      - *kept_objects
       - *memory_given_back
       - *timing
       - *data_pictures
