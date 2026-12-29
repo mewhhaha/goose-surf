@@ -111,6 +111,25 @@ function frames() {
   return out;
 }
 
+// One hot loop meets views of its own class, of a subclass and with properties.
+function mixed() {
+  class Reader extends DataView { get size() { return this.byteLength + 1; } getUint8(at) { return super.getUint8(at) + 100; } }
+  const make = C => { const v = new C(new ArrayBuffer(2)); v.setUint8(0, 7); return v; };
+  const plain = make(DataView), sub = make(Reader), own = make(DataView), late = make(DataView), counts = {};
+  own.getUint8 = () => 50; own.size = 60;
+  Object.defineProperty(late, 'size', {configurable: true, get() { return this.getUint8(0) + 70; }});
+  const views = [plain, sub, own, late], proto = DataView.prototype, real = proto.getUint8;
+  const read = v => [v.getUint8(0), v.size, v.byteLength].join();
+  for (let i = 0; i < 40000; i++) {
+    if (i === 10000) late.getUint8 = () => 80;
+    if (i === 20000) proto.getUint8 = () => 90;
+    if (i === 30000) { proto.getUint8 = real; delete late.getUint8; delete own.size; }
+    const key = `${i % 4}: ${read(views[i % 4])}`;
+    counts[key] = (counts[key] || 0) + 1;
+  }
+  return Object.entries(counts).map(([key, n]) => `${key} x${n}`);
+}
+
 // Fifty milliseconds here, more than ten times as many through JavaScript.
 function many() {
   const view = new DataView(new ArrayBuffer(200000)), start = performance.now();
@@ -168,6 +187,7 @@ try {
   assert.deepEqual(numbers, ['7e00000000000000 NaN', '7bff000000000000 65504', '7fc0000000000000 NaN', '7ff8000000000000 NaN', '007e000000000000 NaN', 'ff7b000000000000 65504', '0000c07f00000000 NaN', '000000000000f87f NaN', 42]);
   if (!reference) assert.deepEqual(await page.evaluate(() => [undefined, 'x', {}].map(x => { const v = new DataView(new ArrayBuffer(8)); v.setFloat64(0, x); return v.getBigUint64(0).toString(16); })), Array(3).fill('7ff8000000000000'));
   assert.deepEqual(await page.evaluate(objects), objects());
+  assert.deepEqual(await page.evaluate(mixed), mixed());
   assert.deepEqual(await page.evaluate(frames), [2, true, true, false]);
   for (const [tag, bits] of [[1, 8], [1, 16], [1, 24], [1, 32], [3, 32], [3, 64]]) for (const channels of [1, 2]) for (const extra of [0, 1, bits / 8]) for (const shift of [0, 2, 4]) for (const rate of [8000, 16000]) {
     const what = {tag, bits, channels, extra, shift, rate};
