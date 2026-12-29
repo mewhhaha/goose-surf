@@ -134,6 +134,13 @@ jobs:
       - &gc
         name: Exercise engine collection and weak references
         run: timeout 120s python3 test-engine-gc.py
+      - &queue_operations
+        name: Check Map eviction, shift and splice on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/queue-operations.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/queue-operations.mjs
       - &node_regressions
         name: Run regressions on the Node host
         env:
@@ -2200,6 +2207,7 @@ jobs:
       - *runner_deps
       - *select_tests
       - *gc
+      - *queue_operations
       - *node_regressions
       - *native_regressions
       - *scene_stream
