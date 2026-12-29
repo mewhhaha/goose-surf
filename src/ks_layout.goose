@@ -228,6 +228,7 @@ fn layout_ensure(es: Es&, size_only: bool) {
     style_update(es);
     if es.layout_ver == es.dom_ver {
         if es.placement_pending && !size_only { layout_place(es); }
+        if es.anchors.len != 0 && anchors_unfocused(es) && anchor_adjust(es) && !reposition_scroll(es, false) { layout_once(es, false); }
         return;
     }
     es.shape_pics.clear();
