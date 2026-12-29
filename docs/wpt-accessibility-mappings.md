@@ -1,81 +1,127 @@
-# Offline WPT accessibility mapping inventory
+# WPT accessibility mappings and browser checks
 
-**Node and native each have 0 of 301 URLs executed by this inventory.**
-It reads local source text and Git metadata only. It cannot award a browser
-pass, observe a desktop, or determine whether a platform assertion fails.
+At [WPT ed5a113](https://github.com/web-platform-tests/wpt/tree/ed5a113c628a2fe255aad1861b2b6e6c230b1817),
+**0 of 301 `aamtest` URLs are runnable on either headless Surf host**.
+All 301 require an operating system accessibility provider. Neither host
+publishes one. The local browser pilot below verifies 62 of 63 fields per
+host and awards **zero WPT passes**.
 
-From the Surf root, use Python 3.11+, a local WPT checkout with the mapping
-files present and the original full WPT manifest.
+## Which runner can supply evidence?
+
+| Evidence | Runner and dependencies | Surf coverage |
+| --- | --- | --- |
+| ARIA reflection | DOM assertions in JS `testharness` pages, such as reading `ariaLabelledByElements` | Can check which element the property returns. This alone says nothing about the computed name. |
+| Computed role or accessible name | `test_driver.get_computed_role(element)` or `get_computed_label(element)`, used by `wai-aria/scripts/aria-utils.js` and AccName pages | The [patched Surf runner](../test/wpt-testdriver.patch) reads `role` or `name` by object ID via CDP. The local Classic bridge also exposes these strings for ordinary elements. |
+| Accessible description | CDP `Accessibility.getPartialAXTree` → `description` | Local browser comparison only. Classic computed label returns the name. There is no corresponding description command in this pair. |
+| Platform role, property, relation, state or event | Python `aamtest` under wptrunner with Classic **and** the applicable OS wrapper | `unavailable-platform-api` on Node and native. A CDP string cannot prove a platform enum, string or event. |
+
+The pinned [WebDriver executor](https://github.com/web-platform-tests/wpt/blob/ed5a113c628a2fe255aad1861b2b6e6c230b1817/tools/wptrunner/wptrunner/executors/executorwebdriver.py#L604-L626)
+resolves a single selector with `POST /session/{id}/elements`, then calls
+`GET /session/{id}/element/{eid}/computedrole` or `…/computedlabel`.
+The [test-only bridge](webdriver-classic.md) supports these paths with
+immediate CSS lookup in the top document. The patched runner bypasses
+Classic. Neither path runs the Python platform assertions.
+
+## Count each mapping URL once
+
+The pinned files are **182 core-aam, 113 html-aam, 4 mathml-aam and 2 aria**.
+There are no `aamtest` entries under `wai-aria`, `accname`, `svg-aam`,
+`graphics-aam`, `dpub-aam` or `css-aam`. Directory names alone cannot
+identify a runner. The [fixture selectors and wrappers](https://github.com/web-platform-tests/wpt/tree/ed5a113c628a2fe255aad1861b2b6e6c230b1817/core-aam/aamtests/support)
+require the following providers and bindings.
+
+| Platform fixture | URLs, overlapping | How the wrapper finds the target |
+| --- | ---: | --- |
+| Linux AT-SPI 2 (`atspi`) | 300 | PyGObject `gi`, Atspi 2.0 and GLib, registered application on the accessibility bus, web document with matching DocURL or URI, accessible ID |
+| macOS AX API (`axapi`) | 10 | NSAccessibility provider, Python ApplicationServices and Cocoa, AXWebArea and AXDOMIdentifier. This wrapper does not check the URL. |
+| Windows UI Automation (`uia`) | 93 | COM via `comtypes` and UIAutomationCore.dll, Document Value matching the URL and AutomationId |
+| Windows IAccessible2 (`ia2`) | 2 | MSAA/IA2 provider, `comtypes` and `ia2`, document accValue matching the URL and IA2 id attribute |
+
+The disjoint groups are 203 AT-SPI only, 88 AT-SPI + UIA, 4 AT-SPI + AX,
+3 AT-SPI + AX + UIA, 2 with all four and 1 AX only
+(`/mathml-aam/aamtests/attribute/mmultiscripts.py`). On Linux that leaves
+300 blocked and one inapplicable. The [pytest recorder](https://github.com/web-platform-tests/wpt/blob/ed5a113c628a2fe255aad1861b2b6e6c230b1817/tools/wptrunner/wptrunner/executors/pytestrunner/runner.py#L147-L152)
+omits platform-inapplicable subtests. A harness status of OK alone supplies no mapping evidence.
+
+A live run needs a Surf wptrunner product with an `aamtest` pytest executor,
+`WDSPEC_CONFIG_FILE`, the stock Classic session and timeout fixtures, and
+trusted wptserve HTTPS for `/webdriver/tests/support/inline.py`. All 301
+files set and read `session.url` (POST and GET). Five also need
+`POST /session/{id}/execute/sync` for dynamic error-message relations or
+checked, disabled and invalid state changes. None calls computed role or
+label. The local bridge lacks script execution and stock window, prompt
+and frame cleanup. Keep timeout restoration, session deletion and teardown
+checks. Verify exclusive process and document ownership before querying a
+desktop. The pinned PID helper has no Surf mapping and can fall back to
+a product name.
+
+### Reproduce the offline inventory
+
+Use Python 3.11+, a local checkout at the pin and the original full
+[v9 manifest](wpt-shards.md). The [inventory](../tools/aam_wpt.py) reads
+Git metadata and Python syntax without importing WPT. It reports URL,
+blob, source digest, fixtures and script dependency per file. Parameters,
+methods and repeated fixture uses never add URLs.
 
 ```sh
+mkdir -p out
 python3 -B tools/test-aam-wpt.py -v
-python3 -B tools/aam_wpt.py --wpt "$WPT_SRC" --manifest "$WPT_MANIFEST" > aam.json
+python3 -B tools/aam_wpt.py --wpt "$WPT_SRC" --manifest "$WPT_MANIFEST" > out/aam.json
 ```
 
-The JSON retains every URL with its Git blob ID, source SHA-256 and fixture
-names. The WPT commit must match both the scorecard and shard baseline.
-At pin `ed5a113c628a2fe255aad1861b2b6e6c230b1817`, the v9 manifest SHA-256
-is `eafdc124a9e848c038ea79d281224b6189eb3ace8736a6077d58e754c482bfe4`.
-The independent SHA-256 of the 301 source checksums is
-`5ff405a4a321a391b42b72e6da3f5197b13f45371c8663317dfcbbbb476048a9`.
-Each line contains the lowercase SHA-256, two spaces, the root-relative
-URL and LF, in URL order.
+The pin is `ed5a113c628a2fe255aad1861b2b6e6c230b1817`. The full manifest
+SHA-256 is `eafdc124a9e848c038ea79d281224b6189eb3ace8736a6077d58e754c482bfe4`.
+The independent digest of the 301 source checksums is
+`5ff405a4a321a391b42b72e6da3f5197b13f45371c8663317dfcbbbb476048a9`
+(lowercase SHA-256, two spaces, root-relative URL and LF, in URL order).
 
-## Count each URL once
+## Local browser pilot
 
-The 301 Python files cover core-aam (182), html-aam (113), mathml-aam (4)
-and aria (2). Each file counts once per named fixture, including test class
-methods. Comments and parameter repetitions add no files. Counts overlap.
+Use Linux x86-64, Node 24+, Playwright Core and the Chromium headless
+shell. Set `KITESURF_TEST_DEPS` to the directory containing Playwright
+Core and `CHROMIUM` to the executable. No WPT checkout is needed for
+the [pilot](../test/a11y-mapping-pilot.mjs). It serves fixed HTML on an
+ephemeral loopback port and starts a fresh local session. The comparison
+uses direct Chromium CDP, independent of the Surf bridge.
 
-| Platform | Fixture | Files |
-| --- | --- | ---: |
-| Linux AT-SPI 2 | atspi | 300 |
-| macOS AX API | axapi | 10 |
-| Windows UI Automation | uia | 93 |
-| Windows IAccessible2 | ia2 | 2 |
+```sh
+bash build.sh --browser
+KS_HOST= node test/a11y-mapping-pilot.mjs > out/a11y-node.json
+KS_HOST=out/ks-serve node test/a11y-mapping-pilot.mjs > out/a11y-native.json
+node test/webdriver-classic.mjs --chromium
+KS_HOST= node test/webdriver-classic.mjs
+KS_HOST=out/ks-serve node test/webdriver-classic.mjs
+```
 
-Both IA2 files also have UIA tests. The only file without AT-SPI is
-`/mathml-aam/aamtests/attribute/mmultiscripts.py`, which uses AX API.
-The pinned pytest recorder omits platform-inapplicable subtests. A harness
-status of OK alone supplies no mapping evidence.
+Each of 21 documents contributes one role, name and description. Role and
+name must agree through **both** CDP and Classic to count once. Missing
+descriptions compare as empty strings. The JSON arrays retain the values
+for each `verified` or `mismatch` field. A changed Chromium control,
+missing target or unexpected mismatch fails the run.
 
-## Three candidate assertions
+| Linux host vs Chromium 1259 (160.0.8195.19) | Role | Name | Description | Verified | Mismatch | Platform URLs executed |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Node | 21/21 | 20/21 | 21/21 | 62 | 1 | 0/301 |
+| Pure-Goose ks-serve | 21/21 | 20/21 | 21/21 | 62 | 1 | 0/301 |
 
-These pinned tests use an inline document and find the element with ID
-`test` through the platform wrapper. The Linux candidates apply to either
-Surf host once the prerequisites below exist.
+The first three documents use the exact inline fragments from
+`/core-aam/aamtests/` with the WPT HTML boilerplate. The Linux subtests
+would still need the following independent observations on node `test`.
 
-| Exact WPT URL | Linux subtest | Expected AT-SPI value |
+| Source and subtest | Browser field | Required AT-SPI assertion |
 | --- | --- | --- |
-| `/core-aam/aamtests/role/button.py` | `test_atspi[no-attributes]` | `Accessible.get_role(node) == atspi.Role.PUSH_BUTTON` (enum) |
-| `/core-aam/aamtests/attribute/aria_label.py` | `test_atspi` | `Accessible.get_name(node) == "hello world"` (string) |
-| `/core-aam/aamtests/attribute/aria_description.py` | `test_atspi` | `Accessible.get_description(node) == "hello world"` (string) |
+| `role/button.py` / `test_atspi[no-attributes]` (one of four variants) | role `button` | `Accessible.get_role(node) == atspi.Role.PUSH_BUTTON` |
+| `attribute/aria_label.py` / `test_atspi` | name `hello world` | `Accessible.get_name(node) == "hello world"` |
+| `attribute/aria_description.py` / `test_atspi` | description `hello world` | `Accessible.get_description(node) == "hello world"` |
 
-The button selection covers one of four parameter sets. Its macOS check
-requires a successful AXRole read yielding `AXButton` and AXSubrole `None`.
-Windows UIA expects `CurrentControlType == uia.ControlType.Button`. The name
-and description cases have only active Linux assertions.
+The button also requires AXRole `AXButton` with no AXSubrole on macOS and
+UIA CurrentControlType Button on Windows. The remaining pilot documents cover the eight
+ordinary pinned Classic role/label examples, hidden and ordered references,
+SVG title and description, slots and shadow reference targets.
 
-## What blocks execution
-
-At Surf `d9959cf5ee1e58f306baa8a039f6c876c181f968`, neither host declares a
-platform accessibility provider for this document. The ordinary CDP handlers
-in `host/page.mjs` and the document snapshot in `src/web/7-z-accessibility.js`
-are unchanged from `ba69ac4` for these queries. They describe CDP role and
-computed name/description fields. Those fields cannot establish an AT-SPI
-enum or platform string. The libatspi entry in `docs/runtime-size.json`
-belongs to the Chromium comparison.
-
-Start with one isolated, owned Linux application exposing the label fixture
-through AT-SPI 2. Require unambiguous process ownership, a web document with
-an exact DocURL or URI matching the committed URL, and an accessible with
-the expected ID. WPT's `core-aam/aamtests/support/fixtures_a11y_api.py` has
-no Surf-specific PID mapping. Stop if ownership is uncertain.
-
-A live result also needs a Surf product for wptrunner's `aamtest` pytest
-executor, the pinned platform bindings and stock WebDriver Classic fixtures.
-They use `WDSPEC_CONFIG_FILE`, session setup, timeouts and POST/GET
-`/session/{id}/url` for the trusted HTTPS document served by
-`/webdriver/tests/support/inline.py`. Preserve certificate validation,
-window and frame cleanup, session deletion and teardown. The existing
-[offline Classic checks](webdriver-classic-offline.md) have no live endpoint.
+Five differences on each host (four names and one description) disappeared
+when accessibility reads began following the designated shadow target.
+The reflected property still returns the host. One separate case remains
+in `mismatch`. With `<span>From host</span><label>Label 1</label>`,
+Surf inserts a space (`From host Label 1`) where Chromium joins the text
+(`From hostLabel 1`). Only that exact difference is tolerated.

@@ -571,11 +571,24 @@ fn layer_onto_planar_opaque(fb: u8[:], dst_fb: i64, pw: i64, src_fb: i64, la: co
     if !unit_a {
         for i in 256 { ai[i] = ((i as f64) / 255.0 * alpha * 65536.0 + 0.5) as! i64; }
     }
-    for y in y0..y1 {
+    var y = y0;
+    while y < y1 {
         let s_px = (y - dy) * w + (x0 - dx);
         let d_off = dst_fb + (y * pw + x0) * 3;
         let s_off = src_fb + s_px * 3;
         let la_row = la[src_la + s_px..src_la + s_px + count];
+        // Find repeated rows before overwriting the backdrop. A fade can
+        // share the blend only when both inputs and the coverage agree.
+        var end = y + 1;
+        if !unit_a {
+            while end < y1 {
+                let step = end - y;
+                if !ipix_row_eq(la, src_la + s_px, src_la + s_px + step * w, count) ||
+                   !ipix_row_eq(fb, s_off, s_off + step * w * 3, count * 3) ||
+                   !ipix_row_eq(fb, d_off, d_off + step * pw * 3, count * 3) { break; }
+                end += 1;
+            }
+        }
         var x: i64 = 0;
         while x < count {
             if x + 8 <= count {
@@ -617,6 +630,11 @@ fn layer_onto_planar_opaque(fb: u8[:], dst_fb: i64, pw: i64, src_fb: i64, la: co
             }
             x += 1;
         }
+        for next in y + 1..end {
+            let at = d_off + (next - y) * pw * 3;
+            fb[at..at + count * 3].copy_from(fb[d_off..d_off + count * 3]);
+        }
+        y = end;
     }
 }
 
@@ -3031,6 +3049,24 @@ fn box_blur_vert4(src: const f32[:], src_base: i64, src_stride: i64, dst: f32[:]
         for i in tw4 { vsum[i] += src[s + i] as f64; }
     }
     for y in h {
+        // Interior rows add, emit and remove in one pass over the
+        // running sums. Preserve the f64 sum and round only the output.
+        if y >= lo && y + hi < h {
+            let enter = src_base + (y + hi) * src_stride;
+            let leave = src_base + (y - lo) * src_stride;
+            let out = dst_base + y * dst_stride;
+            let add = src[enter..enter + tw4];
+            let sub = src[leave..leave + tw4];
+            let row = dst[out..out + tw4];
+            for i in tw4 {
+                let sum = vsum[i] + (add[i] as f64);
+                var value = sum * inv;
+                if clamp0 { value = max(0.0, value); }
+                row[i] = value as f32;
+                vsum[i] = sum - (sub[i] as f64);
+            }
+            continue;
+        }
         if y + hi < h {
             let s = src_base + (y + hi) * src_stride;
             for i in tw4 { vsum[i] += src[s + i] as f64; }

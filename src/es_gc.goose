@@ -413,6 +413,8 @@ fn gc_text(es: Es&) {
             for c in es.cssi { gc_keep_text(es, c.url); gc_keep_text(es, c.source); }
             for d in es.decls { gc_keep_text(es, d.base); gc_css_value(es, d.v); }
             for b in es.lazy_decls { if b.d0 < 0 { gc_keep_text(es, b.text); gc_keep_text(es, b.base); } }
+            for v in es.cvars { gc_keep_text(es, v.val); }
+            for v in es.told_vars { gc_keep_text(es, v.val); }
             for v in es.cvals { gc_css_value(es, v); }
             for v in es.css_base { gc_css_value(es, v); }
             for v in es.css_base_was { gc_css_value(es, v); }
@@ -709,7 +711,7 @@ fn gc_realm(es: Es&, r: Realm) {
         }
     }
 }
-// A global lexical binding or cached CDP function is reachable through
+// A global lexical binding or prototype is reachable through
 // its realm. It cannot by itself keep a detached frame alive.
 fn gc_realm_roots(es: Es&) {
     for i in es.envs.len {
@@ -823,22 +825,16 @@ fn gc_roots(es: Es&) {
     // CDP invalidates remote objects when their execution context
     // disappears. Playwright may never explicitly release these handles.
     for i in es.handles.len {
-        if i < es.handle_worlds.len && es.handle_group[i] != -2 {
-            let r = world_realm(es.handle_worlds[i]);
-            if es.realms[r].gone {
-                es.handles[i] = v_undef();
-                es.handle_group[i] = -2;
-                continue;
-            }
-            gc_mark(es, es.realms[r].global);
-            if world_off(es.handle_worlds[i]) > 0 { gc_mark(es, world_iso(es, es.handle_worlds[i])); }
+        let h = es.handles[i];
+        if h.group == -2 { continue; }
+        let r = world_realm(h.world);
+        if es.realms[r].gone {
+            es.handles[i].group = -2;
+            continue;
         }
-        gc_val(es, es.handles[i]);
-    }
-    while es.handles.len > 0 && es.handle_group[es.handles.len - 1] == -2 {
-        es.handles.pop();
-        es.handle_group.pop();
-        if es.handle_worlds.len > es.handles.len { es.handle_worlds.pop(); }
+        gc_mark(es, es.realms[r].global);
+        if world_off(h.world) > 0 { gc_mark(es, world_iso(es, h.world)); }
+        gc_val(es, h.value);
     }
     for i in es.vtmp.len { gc_val(es, es.vtmp[i]); }
     for i in es.timers.len {
@@ -1233,10 +1229,23 @@ fn gc_trace(es: Es&, request: Val, mark_text: bool = true) {
         }
         for i in es.hp { gc_scope(es, es.handlers[i].env); }
     }
+    if es.jit_fp > 0 || es.jit_sp > 0 {
+        for i in es.jit_sp { gc_pv(es, es.jit_regs[i]); }
+        for i in es.jit_fp {
+            let jf = es.jit_frames[i];
+            if jf.fobj >= 0 { gc_mark(es, jf.fobj); }
+            let jw: i64 = jf.world;
+            gc_mark(es, es.realms[world_realm(jw)].global);
+            if world_off(jw) > 0 { gc_mark(es, world_iso(es, jw)); }
+            if jf.outer_env >= 0 { gc_scope(es, jf.outer_env); }
+            if jf.osr_env >= 0 { gc_scope(es, jf.osr_env); }
+            gc_pv(es, jf.this_u);
+        }
+    }
     if es.gc_pinned { gc_pin_roots(es); }
     // A paused script may dereference a weak reference again in the
     // same job. Only a command boundary can end that keep-alive period.
-    es.gc_weak = es.fp == 0 && !es.gc_pinned;
+    es.gc_weak = es.fp == 0 && es.jit_fp == 0 && !es.gc_pinned;
     gc_drain(es);
     // A window, DOM tree, callback or remote handle can keep a removed
     // frame live. Retain all its globals and prototypes together. Following
@@ -1271,7 +1280,6 @@ fn gc_trace(es: Es&, request: Val, mark_text: bool = true) {
     for i in es.gc_owned.len {
         let pin = es.gc_owned[i];
         if es.realms[pin.realm].marked { es.gc_owned[at] = pin; at += 1; }
-        else if pin.cdp { es.fn_cache.remove(pin.key); }
         else { es.protos.remove(pin.key); removed_proto = true; }
     }
     es.gc_owned.resize(at);
@@ -1284,12 +1292,8 @@ fn gc_trace(es: Es&, request: Val, mark_text: bool = true) {
     es.gc_templates.resize(tat);
     if removed_proto {
         es.protos.clear();
-        for i in es.gc_owned.len {
-            let pin = es.gc_owned[i];
-            if !pin.cdp {
-                if es.protos.contains(pin.key) { es.protos.update(pin.key, pin.obj) { it = pin.obj; }; }
-                else { es.protos.insert(pin.key, pin.obj); }
-            }
+        for pin in es.gc_owned {
+            es.protos.update(pin.key, pin.obj) { it = pin.obj; };
         }
     }
     for i in es.cssi.len {
@@ -1660,6 +1664,11 @@ fn gc_scopes(es: Es&) {
         if f.env >= 0 { es.frames[i].env = es.gc_env[f.env]; }
         if f.entry_env >= 0 { es.frames[i].entry_env = es.gc_env[f.entry_env]; }
     }
+    for i in es.jit_fp {
+        let jf = es.jit_frames[i];
+        if jf.outer_env >= 0 { es.jit_frames[i].outer_env = es.gc_env[jf.outer_env] as i32; }
+        if jf.osr_env >= 0 { es.jit_frames[i].osr_env = es.gc_env[jf.osr_env] as i32; }
+    }
     for i in es.hp {
         let env = es.handlers[i].env;
         if env >= 0 { es.handlers[i].env = es.gc_env[env]; }
@@ -1965,8 +1974,17 @@ fn gc_bytes(es: Es&) {
         }
     }
     for i in es.w_insts.len {
-        let owner = es.w_insts[i].owner;
-        if owner >= 0 && !es.gc_live[owner] { es.w_insts[i].owner = -1; }
+        let inst = es.w_insts[i];
+        if inst.owner < 0 || es.gc_live[inst.owner] { continue; }
+        es.w_insts[i].owner = -1;
+        // Only isolated instances have a traced owner. Defined functions
+        // can still name their instance by index. For the others, reuse
+        // the complete link range on the next instantiation of this module.
+        let m = es.w_mods[inst.mod];
+        if m.nfuncs == m.ifuncs {
+            es.w_insts[i].mod = m.free_instance;
+            es.w_mods[inst.mod].free_instance = i;
+        }
     }
     var views: i64 = 0;
     for i in es.w_shared_views.len {
@@ -1987,6 +2005,8 @@ fn gc_bytes(es: Es&) {
         // or independently via a retained Memory or its current buffer.
         let owner = if m.owner >= 0 { m.owner } else { m.instance };
         if owner >= 0 && !es.gc_live[owner] && !m.pinned {
+            // Older shared views can still name this index after a grow.
+            if !m.shared { es.w_free_mems.push(i); }
             es.w_mems[i] = WMem {};
         } else { gc_byte_range(es, m.start, m.cap); }
     }
@@ -2501,7 +2521,7 @@ fn pace_check(es: Es&, pace: CallPace&) {
     pace.els = els_len(es);
 }
 fn gc_reclaim(es: Es&) -> bool {
-    if es.fp != 0 || es.depth != 0 || es.sp != 0 || es.in_jobs || es.w_fp != 0 || es.w_sp != 0 { return false; }
+    if es.fp != 0 || es.jit_fp != 0 || es.depth != 0 || es.sp != 0 || es.in_jobs || es.w_fp != 0 || es.w_sp != 0 { return false; }
     jit_flush_spares(es);
     // At a command boundary there is no unwinding call. Caught values
     // are already in their actual owners (bindings, promises, handles).
@@ -2510,6 +2530,21 @@ fn gc_reclaim(es: Es&) -> bool {
     let do_text = es.gc_finish || text_pending(es) >= text_limit / 2 ||
         (!es.gc_host && es.units.len >= es.gc_units_at + 2097152);
     gc_trace(es, v_undef(), do_text);
+    // Debugger scope records use slot indices during a pause. Only pack
+    // between commands, when all external references use the object ID.
+    if !es.in_pause_loop && es.paused_scope_handles.count == 0 {
+        var kept: i64 = 0;
+        for i in es.handles.len {
+            let h = es.handles[i];
+            if h.group == -2 { es.handle_slots.remove(h.id); continue; }
+            if kept != i {
+                es.handles[kept] = h;
+                es.handle_slots.update(h.id, kept) { it = kept; };
+            }
+            kept += 1;
+        }
+        es.handles.resize(kept);
+    }
     gc_suspensions(es);
     gc_scripts(es);
     if !es.gc_host && es.gc_floor > 0 && es.scripts.len >= es.gc_pack_at {

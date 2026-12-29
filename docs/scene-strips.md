@@ -1,13 +1,22 @@
 # Vertical scroll strips
 
 The default stream retains its full-image and changed-band formats.
-`recordScene`, KSC0 version 18 and the ABI 4 player are unchanged.
+`recordScene` and KSC0 version 18 are unchanged. The Goose ABI 4 player
+adds an optional operation for repaired scrolls.
 
 ## Check the representation before starting
 
 For this Goose recorder the supported representation is an image fill.
 `Kitesurf.getSceneHostManifest` identifies the player and the wire version.
-Its `retainedFrames`, `scrollDeltas` and `rectFill` flags describe player
+It advertises `representations: ["image"]`. A direct
+`startSceneStream` request may include a `representation` preference.
+The recorder replies with `representation: "image"` only when asked.
+Requesting `vector`, `glyph`, `terminal` or any unknown format disables
+strips, repairs and cropped ink. The fallback uses full frames or, with
+`allowPartial: true`, ordinary full-width bands. Older image-only
+manifests and replies may omit representation fields entirely.
+
+The `retainedFrames`, `scrollDeltas` and `rectFill` flags describe player
 operations. A retained rectangle fill (operation 18) gives no information
 about vector paths or glyphs on the stream. Operations 12 and 13 produce
 a terminal preview from image pixels. The recorder still lays out a web
@@ -33,8 +42,8 @@ const result = await startImageStream(session.send.bind(session), manifest, {
 The helper keeps `prefer` and the capability report out of CDP. A request
 for vector, glyph, terminal layout or any unknown representation selects
 the ordinary image stream, even when the caller also asks for strips.
-An absent preference selects images directly. Only a literal `true`
-enables a player capability. Without retained frames the helper requests
+An absent preference selects images directly. Boolean flags require a literal `true`.
+Versioned operations require the exact supported version. Without retained frames the helper requests
 full images only. With retention but no scroll support it can request
 changed bands. An unknown ABI or wire version stops this client before
 it requests frames, since its decoder cannot assume compatibility.
@@ -73,6 +82,39 @@ If that frame also goes unacknowledged, the sender waits for explicit
 credit or a restart. Stale sequences and other sessions cannot release
 credit. Changes accumulated while waiting are measured relative to the
 last acknowledged image.
+
+## Scrolls with a changed overlap
+
+A fixed toolbar can remain in place while the document underneath it
+moves. Moving the old pixels alone would smear the toolbar. Require the
+strip agreement above **and** `scrollRepairs: 1` in the manifest, start
+request and reply before decoding type 7. A strip-only player continues
+to get type 6 for exact shifts and type 3 for changed overlap. A player
+without either operation can omit both flags.
+
+A type 7 frame extends the type 6 header with one unsigned 32-bit
+little-endian destination row at byte 19. The KSC0 image starts at byte
+23. The single type 4 resource contains two full-width bands stacked
+in one PNG. The first `abs(dy)` rows go to the exposed edge, exactly as
+in type 6. The remaining 1–128 rows replace the changed interval at the
+specified destination **after** shifting. For example, scrolling down
+9 pixels under a fixed 28-pixel toolbar may send 9 bottom rows followed
+by up to 28 rows for the toolbar.
+
+Load the resource with operation 1. Pass operation 19 five little-endian
+words `[seq, baseSeq, dy, repairTop, rawFlag]` and the image scene.
+The player checks the base, displacement, dimensions, repair bounds and
+decoding before modifying the retained frame. The repair must fit inside
+the overlap. A failed operation returns no pixels. Request the missing
+image or acknowledge with `painted: false` for a fresh full frame.
+The normal sequence, credit and reset rules apply.
+
+The recorder compares the overlap byte for byte and includes every row
+from the first mismatch to the last. Larger changes and repairs that
+fail the compressed size check use a full frame. Both bands share one
+image key. No extra retained surface is needed. When the next stationary
+edit requests ink patches, the recorder compares the new RGB rows with
+the saved rows to bound the crop while rebuilding its compressed bands.
 
 ## Recovery for full images
 
@@ -145,15 +187,16 @@ For an eligible scroll the recorder regenerates rows in band-sized
 scratch space and checks every overlapping byte against the retained
 image before encoding. On reverse motion it visits the bottom band
 first to preserve the comparison source. An exact match allows it to
-encode just the exposed rows. A missing base, changed overlap or
-ineligible capture takes the ordinary full-image path.
+encode just the exposed rows. A missing base or ineligible
+capture takes the full-image path. Changed overlap requires a negotiated
+repair or a full image.
 
 The strip also has to beat a conservative lower bound on the full
 image. The current band encoder uses stored or fixed-Huffman Deflate
 blocks. Each match covers at most 258 bytes and costs at least 12 bits
 for length and distance. Literals and stored bytes cost more per byte.
 For `n` raw bytes the recorder therefore requires the compressed strip
-plus 12 bytes for envelope and rounding to be smaller than
+plus 12 bytes (16 for a repair) for envelope and rounding to be smaller than
 `floor(n / 172)`. Otherwise it builds and sends a full frame, even
 when the strip might have saved some bytes. A change to the block
 encoding would require revisiting this bound.
@@ -182,7 +225,11 @@ The report separates browser process tree PSS from Wasm linear memory.
 To compare shared formats, set `SCENE_REFERENCE` to the ABI 4
 `scene_host.wasm` from the [pinned benchmark image](scene-capture.json).
 The runner verifies its digest and checks the non-negotiated sequence
-against the same screenshots. Type 6 is specific to the opt-in extension.
+against the same screenshots. Types 6 and 7 are Goose extensions. The
+test also uses the reference player to decode each type 7 image and
+reconstructs the viewport independently from the previous screenshot.
+The two `overlay` runs compare strips alone with strips plus repairs on
+the same fixed-toolbar page. Both request cropped ink for text edits.
 
 The fallback checks compare both full resource and frame packets for
 the initial image and a scroll with the original stream on fresh targets.

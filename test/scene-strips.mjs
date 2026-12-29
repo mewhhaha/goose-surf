@@ -17,6 +17,8 @@ const html = '<!doctype html><style>body{margin:0;font:14px Arial}div{height:24p
   'div:nth-child(odd){background:#ddd}span{display:inline-block;width:180px}b{color:#145}</style>' +
   Array.from({length:500},(_,i)=>'<div><span>Item '+i+'</span><b>Details</b></div>').join('');
 const url = 'data:text/html,' + encodeURIComponent(html);
+const toolbar = '<header style="position:fixed;top:0;left:0;width:100%;height:28px;background:#215784;color:white;z-index:5">Pinned toolbar</header>';
+const pinned = 'data:text/html,' + encodeURIComponent(html.replace('</style>', '</style>'+toolbar));
 const b64 = s => Buffer.from(s,'base64');
 const median = a => {
   const sorted = [...a].sort((x,y)=>x-y), i = sorted.length >> 1;
@@ -110,8 +112,8 @@ async function check(ws) {
     assert(!r.exceptionDetails,expression);
     return r.result.value;
   };
-  const reset = async () => {
-    await call('Page.navigate',{url});
+  const reset = async (target=url) => {
+    await call('Page.navigate',{url:target});
     for (let i=0;i<100 && await evalPage('document.querySelectorAll("div").length')!==500;i++) await sleep(10);
     assert.equal(await evalPage('document.querySelectorAll("div").length'),500);
     await evalPage('scrollTo(0,0)');
@@ -152,18 +154,39 @@ async function check(ws) {
   };
   function replay(play,frame,base,expected,dy=0) {
     const {seq,type,packet,batch} = frame;
-    const args = type === 6 ? fields(seq,base,0,dy,0,dy>0 ? expected.readUInt32LE(4)-dy : 0,1) :
-      type === 5 ? fields(seq,base,packet.readInt32LE(11),packet.readInt32LE(15),1) : fields(seq,1);
-    if (type===6) {
+    let op = 15, offset = 11, args = fields(seq,1);
+    if (type === 5) {
+      op = 16;
+      offset = 31;
+      assert.equal(packet.readUInt32LE(27),base);
+      args = fields(seq,base,packet.readInt32LE(11),packet.readInt32LE(15),1);
+    } else if (type === 6 || type === 7) {
+      assert.equal(packet.readUInt32LE(11),base);
       assert.equal(packet.readInt32LE(15),dy);
-      assert.equal(packet.readUInt16LE(9),Math.abs(dy));
-    }
-    if (type!==3) assert.equal(packet.readUInt32LE(type===6 ? 11 : 27),base);
-    const sceneBytes = packet.subarray(type===6 ? 19 : type===5 ? 31 : 11);
+      assert.equal(packet.readUInt16LE(7),expected.readUInt32LE(0));
+      const rows = packet.readUInt16LE(9) - Math.abs(dy);
+      assert(Math.abs(dy)>0 && Math.abs(dy)<=96);
+      if (type === 6) {
+        op = 17;
+        offset = 19;
+        assert.equal(rows,0);
+        let edge = 0;
+        if (dy>0) edge = expected.readUInt32LE(4)-dy;
+        args = fields(seq,base,0,dy,0,edge,1);
+      } else {
+        op = 19;
+        offset = 23;
+        const top = packet.readUInt32LE(19);
+        assert(rows>0 && rows<=128 && top>=Math.max(0,-dy));
+        assert(top+rows<=expected.readUInt32LE(4)-Math.max(0,dy));
+        args = fields(seq,base,dy,top,1);
+      }
+    } else assert.equal(type,3);
+    const sceneBytes = packet.subarray(offset);
     const cpu = process.threadCpuUsage();
     const begin = performance.now();
     play(1,batch);
-    const pixels = play(type===6 ? 17 : type===5 ? 16 : 15,args,sceneBytes);
+    const pixels = play(op,args,sceneBytes);
     const elapsed = performance.now()-begin;
     const {user,system} = process.threadCpuUsage(cpu);
     assert(pixels.equals(expected),'fresh screenshot mismatch on frame '+seq);
@@ -174,26 +197,62 @@ async function check(ws) {
   const step = i => i<scrolls.length ? scroll(scrolls[i]) : edit(labels[i-scrolls.length]);
   // A screenshot consumes the renderer ticket. Collect fresh reference pixels
   // first so screenshots cannot silently force full frames in the measurement.
-  await reset();
-  const gold = [];
-  for (let i=0;i<scrolls.length+labels.length;i++) { await step(i); gold.push(await screenshot()); }
-  for (const profile of [false,true]) for (const opt of [false,true]) {
-    await reset();
-    const play = await scenePlayer(wasm), reference = ref && !opt ? await scenePlayer(ref) : null;
-    const stats = {opt,profile,jsonBytes:0,wsBytes:0,frames:[]};
+  async function screenshots(target) {
+    await reset(target);
+    const gold = [];
+    for (let i=0;i<scrolls.length+labels.length;i++) { await step(i); gold.push(await screenshot()); }
+    return gold;
+  }
+  const gold = await screenshots(url);
+  const fixed = await screenshots(pinned);
+  assert(!fixed[0].equals(gold[0]));
+  const repairOptions = {width,height,fps:60,allowPartial:true,verticalScrollStrips:1,inkPatches:1,scrollRepairs:1};
+  async function measure(target,expected,opt,profile=false) {
+    const overlay = target === pinned;
+    await reset(target);
+    const play = await scenePlayer(wasm);
+    let reference;
+    if (ref && (!opt || overlay)) reference = await scenePlayer(ref);
+    const stats = {opt,profile,overlay,jsonBytes:0,wsBytes:0,frames:[]};
     wire = stats;
-    await start(opt,profile);
+    if (overlay) {
+      const params = {...repairOptions};
+      if (!opt) delete params.scrollRepairs;
+      const result = await startImageStream(call,manifest,params);
+      assert.equal(result.scrollRepairs === true,opt);
+    } else await start(opt,profile);
     let base;
-    for (let i=0;i<gold.length;i++) {
+    for (let i=0;i<expected.length;i++) {
       if (i) { await step(i); await ack(base); }
-      const type = i>=scrolls.length ? 5 : i && opt ? 6 : 3;
+      let type = 3, dy = 0;
+      if (i>=scrolls.length) type = 5;
+      else if (i && opt) {
+        type = 6;
+        if (overlay) type = 7;
+        dy = scrolls[i]-scrolls[i-1];
+      }
       const frame = await receive(type);
       assert.equal(Number.isFinite(frame.encodeMs),profile);
-      const dy = type===6 ? scrolls[i]-scrolls[i-1] : 0;
-      const {ms:replayMs,cpuUs:replayCpuUs} = replay(play,frame,base,gold[i],dy);
-      const referenceMs = reference ? replay(reference,frame,base,gold[i]).ms : undefined;
+      if (overlay && type===5) assert(frame.packet.readUInt32LE(19)<=384);
+      const {ms:replayMs,cpuUs:replayCpuUs} = replay(play,frame,base,expected[i],dy);
+      let referenceMs;
+      if (reference && !opt) referenceMs = replay(reference,frame,base,expected[i]).ms;
+      if (reference && type===7) {
+        // ABI 4 understands the packed image. Independently compose its
+        // rows with the previous screenshot, without using operation 19.
+        reference(1,frame.batch);
+        const tile = reference(15,fields(frame.seq,1),frame.packet.subarray(23));
+        const stride = 4*width, exposed = Math.abs(dy)*stride;
+        const check = Buffer.from(expected[i-1]);
+        check.copyWithin(8+Math.max(0,-dy)*stride,8+Math.max(0,dy)*stride);
+        let edge = 8;
+        if (dy>0) edge = check.length-exposed;
+        tile.copy(check,edge,8,8+exposed);
+        tile.copy(check,8+frame.packet.readUInt32LE(19)*stride,8+exposed);
+        assert(check.equals(expected[i]),'reference reconstruction');
+      }
       stats.frames.push({type,dy,seq:frame.seq,resourceBytes:frame.batch.length,encodeMs:frame.encodeMs,
-        replayMs,replayCpuUs,referenceMs,pssKiB:pss(host.pid)});
+        replayMs,replayCpuUs,referenceMs,pssKiB:pss(host.pid),cumulativeWire:stats.wsBytes});
       base = frame.seq;
     }
     await ack(base);
@@ -203,14 +262,84 @@ async function check(ws) {
     stats.referenceLinearBytes = reference?.memory.buffer.byteLength;
     report.runs.push(stats);
     const deltas = stats.frames.slice(1,scrolls.length);
-    console.log(report.host,{opt,profile,wire:stats.wsBytes,
+    console.log(report.host,{opt,profile,overlay,wire:stats.wsBytes,
       scrollMedianEncodeMs:profile ? median(deltas.map(f=>f.encodeMs)) : undefined,
       scrollMedianReplayMs:median(deltas.map(f=>f.replayMs)),pssKiB:Math.max(...stats.frames.map(f=>f.pssKiB))});
   }
+  for (const profile of [false,true]) for (const opt of [false,true]) await measure(url,gold,opt,profile);
+  for (const opt of [false,true]) await measure(pinned,fixed,opt);
+  assert(report.runs[5].wsBytes < report.runs[4].wsBytes,'repairs must save wire bytes');
   assert(report.runs[1].wsBytes < report.runs[0].wsBytes,'negotiated replay must save wire bytes');
 
-  await reset();
+  // Reject malformed repairs before touching the retained pixels. A
+  // negative ACK after losing the base must replace the entire viewport.
   const play = await scenePlayer(wasm);
+  await reset(pinned);
+  await startImageStream(call,manifest,repairOptions);
+  const original = await receive(3);
+  replay(play,original,null,fixed[0]);
+  await scroll(9);
+  await ack(original.seq);
+  const repaired = await receive(7);
+  const tile = repaired.packet.subarray(23);
+  const repairTop = repaired.packet.readUInt32LE(19);
+  const missing = play(2,tile).toString('base64');
+  const recovered = await scene('getSceneResources',{missingB64:missing});
+  assert.equal(recovered.batchB64,repaired.batch.toString('base64'));
+  play(1,b64(recovered.batchB64));
+  for (const [base,dy,top] of [[original.seq+1,9,repairTop],[original.seq,0,0],[original.seq,9,height-9]]) {
+    assert.equal(play(19,fields(repaired.seq,base,dy,top,1),tile).length,0);
+  }
+  replay(play,repaired,original.seq,fixed[2],9);
+  assert.deepEqual(play(2,tile),fields(0));
+  assert.equal(play(19,fields(repaired.seq,original.seq,9,repairTop,1),tile).length,0);
+  await ack(repaired.seq,false);
+  const full = await receive(3);
+  replay(play,full,null,fixed[2]);
+  await scroll(33);
+  await ack(full.seq);
+  const pendingRepair = await receive(7);
+  replay(play,pendingRepair,full.seq,fixed[3],24);
+  const prior = resets;
+  const replacement = await receive(3); // deliberately drop the repair ACK
+  assert.equal(resets,prior+1);
+  replay(play,replacement,null,fixed[3]);
+  // Damage both near the toolbar and far below it. The bounding range
+  // exceeds the repair budget even though the displacement is small.
+  await scroll(42);
+  await evalPage('document.querySelectorAll("b")[20].textContent="changed"');
+  await ack(replacement.seq);
+  replay(play,await receive(3),null,await screenshot());
+  await scene('stopSceneStream');
+
+  // A sticky toolbar participates in layout and stays pinned on scroll.
+  const sticky = pinned.replace('fixed','sticky');
+  await reset(sticky);
+  await scroll(9);
+  const stuck = await screenshot();
+  assert.deepEqual([...stuck.subarray(8+1000*4,12+1000*4)],[33,87,132,255]);
+  await reset(sticky);
+  const startPixels = await screenshot();
+  await startImageStream(call,manifest,repairOptions);
+  const firstSticky = await receive(3);
+  replay(play,firstSticky,null,startPixels);
+  await scroll(9);
+  await ack(firstSticky.seq);
+  replay(play,await receive(7),firstSticky.seq,stuck,9);
+  await scene('stopSceneStream');
+
+  // A v1 strip client with an unknown repair version must still get
+  // a complete image on changed overlap.
+  await reset(pinned);
+  const oldClient = await scene('startSceneStream',{...repairOptions,scrollRepairs:2});
+  assert.deepEqual(oldClient,{heartbeatMs:1000,verticalScrollStrips:1,inkPatches:1});
+  const oldBase = await receive(3);
+  await scroll(9);
+  await ack(oldBase.seq);
+  replay(play,await receive(3),null,fixed[2]);
+  await scene('stopSceneStream');
+
+  await reset();
   await start(true);
   let frame = await receive(3);
   replay(play,frame,null,gold[0]);
@@ -405,7 +534,19 @@ async function check(ws) {
   const {abi,wireVersion} = manifest;
   const basic = {abi,wireVersion};
   const unknown = {...basic,retainedFrames:1,scrollDeltas:'yes',future:true};
-  assert.deepEqual(sceneCapabilities(manifest),{representations:['image'],retainedFrames:true,scrollDeltas:true});
+  assert.deepEqual(manifest.representations,['image']);
+  assert.deepEqual(sceneCapabilities(manifest),{representations:['image'],retainedFrames:true,scrollDeltas:true,scrollRepairs:true});
+  assert.throws(()=>sceneCapabilities({...manifest,representations:['vector']}),/image/);
+  for (const version of [undefined,2,true,1]) {
+    const caps = {...manifest,scrollRepairs:version};
+    const reply = await startImageStream(async (_,p)=>{
+      assert.equal(p.scrollRepairs===1,version===1);
+      return {verticalScrollStrips:1,scrollRepairs:1};
+    },caps,repairOptions);
+    assert.equal(reply.scrollRepairs,version===1);
+    const old = await startImageStream(async ()=>({verticalScrollStrips:1,scrollRepairs:version}),manifest,repairOptions);
+    assert.equal(old.scrollRepairs,version===1);
+  }
   assert.throws(()=>sceneCapabilities({...manifest,wireVersion:19}),/version 18/);
   assert.throws(()=>sceneCapabilities({...manifest,abi:5}),/ABI 4/);
   const options = {width,height,fps:60,allowPartial:true};
@@ -424,6 +565,8 @@ async function check(ws) {
   report.fallback = [];
   for (const [name,direct,caps=manifest,prefer] of [
     ['unknown ink version',{...options,inkPatches:2}],['text with ink',{...inkOptions,text:true}],
+    ...['vector','glyph','terminal','unknown'].map(representation=>['direct '+representation,{...repairOptions,representation}]),
+    ['unpaired repairs',{...options,scrollRepairs:1}],
     ['legacy',options],['legacy terminal',{...request,terminal:true}],
     ['legacy text',{...request,text:true}],['unknown strip version',{...request,verticalScrollStrips:2}],
     ['absent capabilities',null,basic],['unknown capabilities',null,unknown],
@@ -438,7 +581,9 @@ async function check(ws) {
     await reset();
     packets = [];
     if (direct) {
-      assert.deepEqual(await scene('startSceneStream',direct),{heartbeatMs:1000});
+      const expected = {heartbeatMs:1000};
+      if (direct.representation) expected.representation = 'image';
+      assert.deepEqual(await scene('startSceneStream',direct),expected);
     } else {
       const result = await startImageStream((method,p)=>{
         assert.equal(method,'Kitesurf.startSceneStream');
@@ -462,6 +607,17 @@ async function check(ws) {
     assert(packets.every((p,i)=>p.equals(legacy[i])),name+' changed image stream bytes');
     report.fallback.push({name,sha256:createHash('sha256').update(Buffer.concat(packets)).digest('hex')});
     packets = undefined;
+    if (direct?.representation || name==='absent capabilities') {
+      await edit('Fallback');
+      await ack(moved.seq);
+      let type = 3;
+      if (direct?.allowPartial) type = 5;
+      const change = await receive(type);
+      assert.equal(change.packet.readUInt16LE(7),width);
+      const edited = await screenshot();
+      replay(play,change,moved.seq,edited);
+      if (reference) replay(reference,change,moved.seq,edited);
+    }
     await send('Target.detachFromTarget',{sessionId:session});
     await send('Target.closeTarget',{targetId:target.targetId});
   }

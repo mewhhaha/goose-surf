@@ -693,6 +693,67 @@ function checkPanels(name, metrics, html, sequence, inspect) {
   return live;
 }
 
+// Change the input behind two overlapping translucent groups and a blur
+// spanning multiple 64-pixel tiles. Revisit the same projection after
+// warming the local layers, then remove and restore each effect in turn.
+for (const dpr of [1,1.25,1.5]) {
+  const html = `<!doctype html><style>
+    body{margin:0;background:#214566}
+    canvas,div,aside{position:absolute;left:40px;top:44px;width:144px;height:80px}
+    canvas{transform:translate(.25px,0)}
+    div{opacity:.68;border-radius:20%;transform:rotate(9deg)}
+    #light{background:#b26;mix-blend-mode:screen;filter:drop-shadow(3px 4px 2px #1228)}
+    #dark{left:72px;background:#fa7;mix-blend-mode:multiply;filter:blur(1.5px)}
+    aside{top:58px;width:135px;height:53px;backdrop-filter:blur(3px) contrast(160%)}
+  </style><canvas width=144 height=80></canvas><div id=light></div><div id=dark></div><aside></aside>
+  <script>
+    const ctx=document.querySelector('canvas').getContext('2d');
+    function stripe(color){ctx.fillStyle=color;ctx.fillRect(61,5,11,70)}
+    const panel=document.querySelector('aside'),upper=document.querySelector('#dark');
+    const move=upper.animate({transform:['rotate(9deg)','rotate(-11deg) translateX(24px)']},1000);
+    move.pause();
+  </script>`;
+  const edits = [
+    'move.currentTime=0;stripe("cyan")','move.currentTime=450','move.currentTime=0',
+    'stripe("orange")','stripe("cyan")',
+    'upper.style.mixBlendMode="normal"','upper.style.mixBlendMode=""',
+    'panel.style.backdropFilter="none"','panel.style.backdropFilter=""',
+    'upper.style.filter="none"','upper.style.filter=""',
+  ];
+  const {images,rasters} = checkPanels('filtered blend '+dpr,
+    {width:320,height:192,deviceScaleFactor:dpr},html,edits);
+  for (const i of [1,2,3,4]) assert(rasters[i].paintPartial,edits[i]);
+  for (let i=1;i<edits.length;i+=2) {
+    assert.notEqual(images[i],images[0],edits[i]);
+    assert.equal(images[i+1],images[0],edits[i+1]);
+  }
+}
+console.log('33 filtered blend frames match full redraws through background changes and effect reversal');
+
+// Only the transparent left padding of the shadow overlaps the initial
+// damage. Entering the card must promote the layer and reblend it.
+{
+  const html = `<!doctype html><style>
+    body{margin:0;background:#256}
+    div,aside{position:absolute;top:48px;width:50px;height:60px}
+    div{left:60px;background:#fc7}
+    aside{left:136px;background:#a5e;opacity:.7;mix-blend-mode:multiply;
+      transform:rotate(3deg);filter:drop-shadow(28px 0 2px black)}
+  </style><div></div><aside></aside>
+  <script>
+    const move=document.querySelector('div').animate(
+      {transform:['translateX(0px)','translateX(160px)']},{duration:1000,fill:'both'});
+    move.pause();
+  </script>`;
+  const {images,rasters} = checkPanels('shadow padding',{width:320,height:192,deviceScaleFactor:1},
+    html,[0,50,0,500,700,50,0].map(t=>'move.currentTime='+t));
+  assert(rasters.slice(1).every(r=>r.paintPartial));
+  assert.equal(rasters[1].rasterPayloadBytes,0);
+  assert(rasters[3].rasterPayloadBytes>0);
+  assert.equal(images[5],images[1]);
+  assert.equal(images[6],images[0]);
+}
+
 // A top-level navigation replaces the process through the host's commit
 // queue. A second raw commit on the old process cannot test that transition.
 async function checkPanelNavigation(program,metrics,html,expected) {

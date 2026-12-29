@@ -463,12 +463,12 @@ recursive fn native_page(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
             // inherit the inspected handle's world and release group.
             if a0.k != VK_STR { return v_undef(), true; }
             let i = handle_index(es, a0.r);
-            if i < 0 || world_realm(es.handle_worlds[i]) != es.realm { return v_undef(), true; }
-            if id == 1601 { return es.handles[i], true; }
+            if i < 0 || world_realm(es.handles[i].world) != es.realm { return v_undef(), true; }
+            if id == 1601 { return es.handles[i].value, true; }
             let world = es.world;
-            es.world = es.handle_worlds[i];
+            es.world = es.handles[i].world;
             let start = es.out.len;
-            out_remote(es, a1, es.handle_group[i]);
+            out_remote(es, a1, es.handles[i].group);
             es.world = world;
             let text = take_output_string(es, start);
             return parse_text(es, text), true;
@@ -1157,11 +1157,11 @@ recursive fn host_pause(es: Es&, exception: bool, rejection_in: bool, handled_ov
                     else if str_eq_ascii(es, method, "Runtime.callFunctionOn") { cdp_call_function(es, cid, cp); }
                     else if str_eq_ascii(es, method, "Runtime.releaseObject") {
                         let hi = handle_index(es, param_str(es, cp, "objectId"));
-                        if hi >= 0 { es.handles[hi] = v_undef(); es.handle_group[hi] = -2; es.paused_scope_handles.remove(hi); }
+                        if hi >= 0 { handle_release(es, hi); }
                         reply_empty(es, cid);
                     } else if str_eq_ascii(es, method, "Runtime.releaseObjectGroup") {
                         let g = group_of(es, cp);
-                        for hi in es.handles.len { if es.handle_group[hi] == g { es.handles[hi] = v_undef(); es.handle_group[hi] = -2; es.paused_scope_handles.remove(hi); } }
+                        handle_release_group(es, g);
                         reply_empty(es, cid);
                     }
                 }
@@ -1171,9 +1171,7 @@ recursive fn host_pause(es: Es&, exception: bool, rejection_in: bool, handled_ov
             }
         }
     }
-    for hi in es.handles.len {
-        if es.handle_group[hi] == pause_group { es.handles[hi] = v_undef(); es.handle_group[hi] = -2; }
-    }
+    handle_release_group(es, pause_group);
     es.paused_scopes.clear();
     es.paused_scope_handles.clear();
     es.in_pause_loop = false;
@@ -1264,27 +1262,44 @@ fn parse_raw_prefix_len(b: const u8[:]) -> i64 {
 }
 
 // ----------------------------------------------------------- remote objects
-// An objectId is the document's context id and an index into es.handles, so
-// ids do not outlive the document. Released handles have group -2.
 // The context of the realm that a CDP call is about.
 fn realm_ctx(es: const Es&) -> i64 { return es.realms[world_realm(es.world)].ctx; }
+// The host routes by the high bits. Keep the low 24 bits independent of
+// the storage slot so a collection can move handles without changing IDs.
 fn handle_new(es: Es&, v: Val, group: i64) -> i64 {
-    es.handles.push(v);
-    es.handle_group.push(group);
-    es.handle_worlds.push(es.world);
-    return realm_ctx(es) * 16777216 + es.handles.len - 1;
+    let base = realm_ctx(es) * 16777216;
+    for attempt in 16777216 {
+        let id = base + es.next_handle;
+        es.next_handle = (es.next_handle + 1) & 16777215;
+        if es.handle_slots.contains(id) { continue; }
+        es.handle_slots.insert(id, es.handles.len);
+        es.handles.push(RemoteHandle { id: id, world: es.world, group: group, value: v });
+        return id;
+    }
+    return -1;
 }
-// Index of an objectId, or -1 when there is no such object.
+fn handle_release(es: Es&, i: i64) {
+    es.handles[i].value = v_undef();
+    es.handles[i].group = -2;
+    es.paused_scope_handles.remove(i);
+}
+fn handle_release_group(es: Es&, group: i64) {
+    for i in es.handles.len {
+        if es.handles[i].group == group { handle_release(es, i); }
+    }
+}
 fn handle_index(es: const Es&, s: i64) -> i64 {
     if s < 0 { return -1; }
     let st = es.strs[s];
     let n = units_to_num(es.units[st.start..st.start + st.len]);
-    if n != n || n < 0.0 || n > 1.0e15 { return -1; }
-    let i = (n as! i64) & 16777215;
-    if i >= es.handles.len || es.handle_group[i] == -2 { return -1; }
-    let r = world_realm(es.handle_worlds[i]);
-    if es.realms[r].gone || es.realms[r].ctx != (n as! i64) >> 24 { return -1; }
-    return i;
+    if n != n || n < 0.0 || n > 1.0e15 || floor(n) != n { return -1; }
+    let slot = es.handle_slots.get(n as! i64);
+    if slot {
+        let h = es.handles[slot];
+        let r = world_realm(h.world);
+        if h.group != -2 && !es.realms[r].gone && es.realms[r].ctx == (n as! i64) >> 24 { return slot; }
+    }
+    return -1;
 }
 // Does the call name a context of another document?
 recursive fn stale_context(es: Es&, p: Val, name: const u8[:]) -> bool {
@@ -1720,7 +1735,7 @@ recursive fn param_str(es: Es&, o: Val, name: const u8[:]) -> i64 { let v = para
 recursive fn handle_of(es: Es&, o: Val) -> Val, bool {
     let i = handle_index(es, param_str(es, o, "objectId"));
     if i < 0 { return v_undef(), false; }
-    return es.handles[i], true;
+    return es.handles[i].value, true;
 }
 // Node named by objectId, backendNodeId or nodeId; -1 when missing.
 recursive fn node_param(es: Es&, p: Val) -> i64 {
@@ -1930,26 +1945,17 @@ recursive fn cdp_call_function(es: Es&, id: i64, p: Val) {
     var group = group_of(es, p);
     if param_str(es, p, "objectId") >= 0 {
         let hi = handle_index(es, param_str(es, p, "objectId"));
-        if hi >= 0 { es.world = es.handle_worlds[hi]; }
+        if hi >= 0 { es.world = es.handles[hi].world; }
         let t, found = handle_of(es, p);
         if !found { reply_error(es, id, "Could not find object with given id"); return; }
         this = t;
-        if param_str(es, p, "objectGroup") < 0 { group = es.handle_group[hi]; }
+        if param_str(es, p, "objectGroup") < 0 { group = es.handles[hi].group; }
     }
-    let key = intern(es, decl) + es.world * 1000000000000;
-    var f = v_undef();
-    let hit = es.fn_cache.get(key);
-    if hit && es.debug_script == 0 { f = v_obj(hit); }
-    else {
-        let v, ok = eval_str(es, decl, "(", "\n)");
-        if !ok { let e = es.exc; reply_exception(es, id, e, group); return; }
-        if !is_callable(es, v) { reply_error(es, id, "Given expression does not evaluate to a function"); return; }
-        f = v;
-        if es.debug_script == 0 {
-            es.gc_owned.push(RealmRoot { realm: world_realm(es.world), key: key, obj: v.r, cdp: true });
-            es.fn_cache.insert(key, v.r);
-        }
-    }
+    // compile_repeated can share bytecode. A client may embed new arguments
+    // in every declaration, so do not intern the source or root the closure.
+    let f, compiled = eval_str(es, decl, "(", "\n)");
+    if !compiled { let e = es.exc; reply_exception(es, id, e, group); return; }
+    if !is_callable(es, f) { reply_error(es, id, "Given expression does not evaluate to a function"); return; }
     let args = param(es, p, "arguments");
     let arr = array_new(es);
     if args.k == VK_OBJ {
@@ -1971,7 +1977,7 @@ recursive fn cdp_get_properties(es: Es&, id: i64, p: Val) {
         if psi < 0 || psi >= es.paused_scopes.len { reply_error(es, id, "Could not find object with given id"); return; }
         let ps = es.paused_scopes[psi];
         es.world = ps.world;
-        let group = es.handle_group[source];
+        let group = es.handles[source].group;
         let preview = param_true(es, p, "generatePreview");
         reply_open(es, id);
         out(es, "{\"result\":[");
@@ -2035,10 +2041,10 @@ recursive fn cdp_get_properties(es: Es&, id: i64, p: Val) {
         reply_close(es);
         return;
     }
-    if source < 0 || es.handles[source].k != VK_OBJ { reply_error(es, id, "Could not find object with given id"); return; }
-    let v = es.handles[source];
-    es.world = es.handle_worlds[source];
-    let group = es.handle_group[source];
+    if source < 0 || es.handles[source].value.k != VK_OBJ { reply_error(es, id, "Could not find object with given id"); return; }
+    let v = es.handles[source].value;
+    es.world = es.handles[source].world;
+    let group = es.handles[source].group;
     let preview = param_true(es, p, "generatePreview");
     reply_open(es, id);
     out(es, "{\"result\":[");
@@ -2614,13 +2620,13 @@ recursive fn cdp_call(es: Es&, id: i64, m: i64, p: Val) {
     if str_eq_ascii(es, m, "Runtime.getProperties") { cdp_get_properties(es, id, p); return; }
     if str_eq_ascii(es, m, "Runtime.releaseObject") {
         let i = handle_index(es, param_str(es, p, "objectId"));
-        if i >= 0 { es.handles[i] = v_undef(); es.handle_group[i] = -2; }
+        if i >= 0 { handle_release(es, i); }
         reply_empty(es, id);
         return;
     }
     if str_eq_ascii(es, m, "Runtime.releaseObjectGroup") {
         let g = group_of(es, p);
-        for i in es.handles.len { if es.handle_group[i] == g { es.handles[i] = v_undef(); es.handle_group[i] = -2; } }
+        handle_release_group(es, g);
         reply_empty(es, id);
         return;
     }
@@ -2628,8 +2634,8 @@ recursive fn cdp_call(es: Es&, id: i64, m: i64, p: Val) {
     if str_eq_ascii(es, m, "Runtime.awaitPromise") {
         let source = handle_index(es, param_str(es, p, "promiseObjectId"));
         if source < 0 { reply_error(es, id, "Could not find promise with given id"); return; }
-        es.world = es.handle_worlds[source];
-        reply_value(es, id, es.handles[source], true, param_true(es, p, "returnByValue"), true, es.handle_group[source], param_true(es, p, "generatePreview"));
+        es.world = es.handles[source].world;
+        reply_value(es, id, es.handles[source].value, true, param_true(es, p, "returnByValue"), true, es.handles[source].group, param_true(es, p, "generatePreview"));
         return;
     }
     if str_eq_ascii(es, m, "Runtime.globalLexicalScopeNames") {
