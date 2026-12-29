@@ -228,6 +228,14 @@ jobs:
         run: |
           KS_HOST= timeout 30s node test/adopted-sheets.mjs
           KS_HOST=out/ks-serve timeout 30s node test/adopted-sheets.mjs
+      - &restyle_less
+        name: Check that small changes restyle only what they concern on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/restyle-less.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/restyle-less.mjs
+
       - &adopter_lifetime
         name: Check that removed components with adopted sheets go on both hosts
         env:
@@ -2771,6 +2779,7 @@ jobs:
       - *data_views
       - *typed_elements
       - *adopted_sheets
+      - *restyle_less
       - *adopter_lifetime
       - *scene_stream
       - *long_captures
