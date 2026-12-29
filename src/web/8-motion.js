@@ -4539,6 +4539,7 @@ K.motion = fresh => {
   if (moving || !G.document) return;
   moving = true;
   try {
+    K.sheetsDrawn();
     const before = $.renderVersion(2);
     svgSample();
     clockStepped(before);

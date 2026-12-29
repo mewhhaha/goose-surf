@@ -5335,9 +5335,32 @@ fn page_schemes(es: Es&) -> i64 {
     }
     return 0;
 }
+// Styles from before the document could be drawn are none that a transition
+// can start from. What comes now is as if each element had just been added.
+fn forget_undrawn(es: Es&) {
+    es.realms[es.shown].undrawn = 0;
+    es.sd_full = true;
+    for i in es.nodes.len {
+        if es.nodes[i].style < 0 || motion_owner(es, i) != es.doc { continue; }
+        es.nodes[i].style = -1;
+        if es.css_slot.count == 0 { continue; }
+        for part in MOTION_PARTS {
+            let slot = es.css_slot.get(motion_key(i, part));
+            if slot { es.css_held[slot] = false; }
+        }
+    }
+    var keep: i64 = 0;
+    for i in es.css_moves.len {
+        let c = es.css_moves[i];
+        if motion_owner(es, motion_node(c.node)) != es.doc { es.css_moves[keep] = c; keep += 1; }
+    }
+    es.css_moves.resize(keep);
+    es.css_told = true;
+}
 fn style_all(es: Es&) {
     let prev_style_ver = es.style_ver;
     es.style_ver = es.dom_ver;
+    if es.realms[es.shown].undrawn == 2 && !es.cq_again { forget_undrawn(es); }
     if es.sheet_parts.len > 0 { sheet_parts_join(es); }
     if es.use_nodes.len > 0 { uses_sync(es, es.doc); }
     // Image IDs stay stable for outstanding callbacks. Periodically
