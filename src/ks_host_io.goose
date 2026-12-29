@@ -2125,32 +2125,31 @@ fn mkdir_p(path: const u8[:], mode: i64) -> bool {
     return rc == 0 || rc == ks_linux::EEXIST;
 }
 
+// A line of JSON that says where the file goes, then its bytes.
 fn handle_download(data: const u8[:]) -> i64 {
+    let nl = position(data, '\n');
+    if nl <= 0 { return -1; }
+    let body = data[nl + 1..];
     var doc: json::Node[>..] = [];
     var dec: u8[>..] = [];
-    let root, err = json::parse(data, doc, dec);
+    let root, err = json::parse(data[..nl], doc, dec);
     if err.len > 0 || !root { return -1; }
     let dn = json::member(root, "dir");
     if !dn { return -1; }
     let fn_n = json::member(root, "file");
     if !fn_n { return -1; }
-    let bn = json::member(root, "body");
-    if !bn { return -1; }
     let dir, ok1 = json::as_string(dn);
     let file, ok2 = json::as_string(fn_n);
-    let body, ok3 = json::as_string(bn);
-    if !ok1 || !ok2 || !ok3 || file.len == 0 || file == "." || file == ".." { return -1; }
+    if !ok1 || !ok2 || file.len == 0 || file == "." || file == ".." { return -1; }
     if position(file, '/') >= 0 { return -1; }
     if !mkdir_p(dir, 448) { return -1; }
     var path: u8[>..] = [];
     path.append(dir);
     path.push('/');
     path.append(file);
-    var raw: u8[>..] = [];
-    if !ks_sha::b64_decode(body, raw) { return -1; }
     let fd = ks_linux::open_create(path[..], 384);
     if fd < 0 { return -1; }
-    let ok = ks_linux::write_all(fd, raw[..]);
+    let ok = ks_linux::write_all(fd, body);
     let rc = ks_linux::close(fd);
     return if ok && rc == 0 { 0 } else { -1 };
 }

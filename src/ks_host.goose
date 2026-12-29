@@ -395,7 +395,7 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
     }
     host_out_buf.clear();
     if data.k == VK_STR {
-        if (op == 37 && (channel & 2) != 0) || op == 39 {
+        if (op == 37 && (channel & 2) != 0) || op == 39 || op == 13 {
             str_utf8(es, data.r, host_out_buf);
             host_out_buf.push(10);
             let raw = arg(es, ab, argc, 3);
