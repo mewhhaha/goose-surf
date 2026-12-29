@@ -1516,7 +1516,6 @@ fn re_run(es: Es&, root: i64, start: i64) -> i64 {
     var idx: i64 = 0;
     var count: i64 = 0;
     var last: i64 = 0;        // where the last round of one character began
-    es.re_back = false;
     // No way back needs what es.re_next has from here on.
     var kept: i64 = 0;
     loop {
@@ -1955,6 +1954,9 @@ fn re_exec_at(es: Es&, prog: i64, s: i64, from: i64, sticky: bool) -> i64 {
             for i in ncap * 2 { es.re_caps[i] = -1; }
         }
         let end = re_run(es, root, st);
+        // Hitting a limit in a lookbehind can skip its normal exit. The next
+        // match may use re_single directly, before it ever enters re_run.
+        es.re_back = false;
         es.re_next.clear();
         es.re_undo.clear();
         if es.re_large {

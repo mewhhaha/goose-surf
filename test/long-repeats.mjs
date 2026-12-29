@@ -39,7 +39,13 @@ function limits() {
     .map(call => { try { return call(); } catch (error) { return error.name; } });
   return [thrown, /^(a|b)*c/.test(long)];
 }
-function runaway() { return /^(?:(a+)+)+$/.test('a'.repeat(60) + 'b') || /^(a+)+$/.exec('aaa')[1]; }
+function runaway() {
+  const text = 'a'.repeat(60);
+  const forward = /^(?:(a+)+)+$/.test(text + 'b');
+  const behind = /(?<=b(a+)+)$/.test(text);
+  // A lookbehind stopped by the step limit must leave the next match reading forward.
+  return [forward, behind, /[a]/.test('a'), /a+/.test('a'), /^(a+)+$/.exec('aaa')[1]];
+}
 
 try {
   const [line] = await once(host.stdout, 'data');
@@ -49,7 +55,7 @@ try {
   assert.deepEqual(await page.evaluate(matches), matches());
   assert.deepEqual(await page.evaluate(limits), [['RangeError', 'RangeError', 'RangeError'], true]);
   const answer = await Promise.race([page.evaluate(runaway), delay(20000, 'the page never answered', {ref: false})]);
-  assert.equal(answer, 'aaa');
+  assert.deepEqual(answer, [false, false, true, true, 'aaa']);
   console.log('ok long repeats');
 } finally {
   host.kill();
