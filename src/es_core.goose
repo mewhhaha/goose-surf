@@ -667,7 +667,8 @@ struct ActRule { rule: i32, origin: i32, root: i32, flags: u8 = 0 }
 // A custom property (or one only script asks for) of a style, linked to those
 // before it and the inherited ones. how: 0 as written, 1 being worked out, 2 in
 // a cycle, 3 known (val is -1 when there is none).
-struct CssVar { name: i32, val: i32, next: i32, how: u8 = 0, taint: bool = false, unit_deps: u8 = 0, image_taint: bool = false, lev: i64 = 0, scope: i32 = -1, base: i32 = -1 }
+// `kept` is the next entry that isn't a custom property without a type.
+struct CssVar { name: i32, val: i32, next: i32, how: u8 = 0, taint: bool = false, unit_deps: u8 = 0, image_taint: bool = false, lev: i64 = 0, scope: i32 = -1, base: i32 = -1, kept: i32 = -1 }
 // A cascade layer inside another (or -1), where it is named, and its place in
 // the order once sheets are collected.
 struct CssLayer { up: i64, name: i64, seq: i64 = -1, at: i64 = 0 }
@@ -1661,6 +1662,7 @@ root struct Es {
     has_gate_any: bool = false,    // gated :has() has untrackable non-gate selector
     has_gate_struct: bool = false, // :nth-* / :empty inside gated :has()
     has_gate_state: bool = false,  // non-gate stateful pseudo inside gated :has()
+    has_gate_wide: bool = false,   // gated :has() also names elements around the one with the state
     has_rel_sib: bool = false,     // any :has() uses + or ~ relative combinator
     has_subj_feat: dictionary<i64, bool> = dictionary<i64, bool> {}, // tag/class/id on ungated :has() subject
     has_subj_attr: dictionary<i64, bool> = dictionary<i64, bool> {}, // attr on ungated :has() subject
@@ -1966,6 +1968,8 @@ root struct Es {
     cvars: CssVar[>..] = [],
     root_vars: i64 = -1,
     root_var_at: dictionary<i64, i64> = dictionary<i64, i64> {},
+    own_vars: i64 = -1, own_vars_end: i64 = -1,  // the last long list of an element's own custom properties, and what follows it
+    own_var_at: dictionary<i64, i64> = dictionary<i64, i64> {},
     told_vars: CssVar[>..] = [], told_styles: Style[>..] = [], told_pseudo: dictionary<i64, i64> = dictionary<i64, i64> {}, css_told: bool = true, told_same_arena: bool = false, told_changed: i32[>..] = [], kept_seen: i64[>..] = [], css_easing: i64[>..] = [],  // the styles when motion() was last asked; elements with transitions
     // styles of pseudo-elements only script asks for, by 65536 * style + name
     // Generated boxes share their DOM node but have independent sizes and insets.
@@ -2225,7 +2229,7 @@ root struct Es {
     cstyles: dictionary<i64, i64> = dictionary<i64, i64> {},     // bodies of @counter-style rules by (root, name)
     cst: CounterStyle[>..] = [], cst_at: dictionary<i64, i64> = dictionary<i64, i64> {}, cst_syms: CounterSym[>..] = [], cst_ranges: CounterRange[>..] = [], cst_text: u16[>..] = [],
     cnt_root: i64 = -1, cnt_st: i64 = -1,
-    any_marker: bool = false, any_placeholder: bool = false, a_list: i64 = -1, marker_st: i64 = -1, has_intrinsic_sizes: bool = false, has_position_tries: bool = false, has_reading_flow: bool = false, any_letter: bool = false, has_zoom: bool = false, kept_fast_mask: i64 = 0, inh_used0: u64 = 0, inh_used1: u64 = 0, inh_used2: u64 = 0, inh_used3: u64 = 0, sh_track_impure: bool = false, sh_impure_hit: bool = false, hosted: bool = false, fallen: bool = false, emoji_is: i64 = -2,
+    any_marker: bool = false, any_placeholder: bool = false, a_list: i64 = -1, marker_st: i64 = -1, has_intrinsic_sizes: bool = false, has_position_tries: bool = false, has_reading_flow: bool = false, any_letter: bool = false, letter_boxes: bool = false, has_zoom: bool = false, kept_fast_mask: i64 = 0, inh_used0: u64 = 0, inh_used1: u64 = 0, inh_used2: u64 = 0, inh_used3: u64 = 0, sh_track_impure: bool = false, sh_impure_hit: bool = false, hosted: bool = false, fallen: bool = false, emoji_is: i64 = -2,
     ascii1_atom: i32[128] = [-1; 128], kw_atom: i32[52] = [-1; 52],
     parse_id_gen: u32 = 0,
     parse_id_g: u32[1024] = [0; 1024],

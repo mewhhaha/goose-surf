@@ -193,6 +193,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/transition-lists.mjs
           KS_HOST=out/ks-serve timeout 60s node test/transition-lists.mjs
+      - &many_variables
+        name: Check elements with many custom properties on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/many-variables.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/many-variables.mjs
       - &transition_events
         name: Check who hears the events of transitions on both hosts
         env:
@@ -340,6 +347,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/animation-frames.mjs
           KS_HOST=out/ks-serve timeout 60s node test/animation-frames.mjs
+      - &has_focus_restyles
+        name: Check insertions while :has() asks for the focus on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/has-focus-restyles.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/has-focus-restyles.mjs
       - &animation_cancels
         name: Check animations that are cancelled one by one on both hosts
         env:
@@ -1907,6 +1921,13 @@ jobs:
         run: |
           KS_HOST= timeout 120s node test/paint-only-changes.mjs
           KS_HOST=out/ks-serve timeout 120s node test/paint-only-changes.mjs
+      - &letter_paint
+        name: Check paint-only changes beside first letters on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/letter-paint.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/letter-paint.mjs
       - &decorations
         name: Compare the full decoration selection with the recorded baseline
         env:
@@ -2679,6 +2700,7 @@ jobs:
       - *modules
       - *module_exports
       - *paint_only_changes
+      - *letter_paint
       - *media
       - *private_file_bytes
       - *page_replies
@@ -2721,6 +2743,7 @@ jobs:
       - *load_transitions
       - *transform_toggles
       - *transition_lists
+      - *many_variables
       - *transition_events
       - *native_regressions
       - *data_views
@@ -2741,6 +2764,7 @@ jobs:
       - *event_paths
       - *observed_building
       - *animation_frames
+      - *has_focus_restyles
       - *animation_cancels
       - *timeline_ranges
       - *startup

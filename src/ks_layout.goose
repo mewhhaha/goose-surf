@@ -435,6 +435,7 @@ fn layout_pass(es: Es&, size_only: bool) {
         lay_has_ruby = false;
         flow_fit_box = -1;
         es.boxes.clear();
+        es.letter_boxes = false;
         es.b_edges.clear();
         es.b_lay.clear();
         es.b_ext.clear();
