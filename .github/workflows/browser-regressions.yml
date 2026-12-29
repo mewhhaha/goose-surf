@@ -214,6 +214,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/animation-frames.mjs
           KS_HOST=out/ks-serve timeout 60s node test/animation-frames.mjs
+      - &animation_cancels
+        name: Check animations that are cancelled one by one on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/animation-cancels.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/animation-cancels.mjs
       - &startup
         name: Compare debugger target startup on both Goose hosts
         run: |
@@ -2365,6 +2372,7 @@ jobs:
       - *svg_layers
       - *attribute_places
       - *animation_frames
+      - *animation_cancels
       - *startup
       - *input_labels
       - *launchers

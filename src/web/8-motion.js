@@ -70,12 +70,14 @@ let composition = null;
 // loop without disappearing from getAnimations(). A seek, an edit or a
 // second effect on that element puts its declaration back into composition.
 const pendingEffects = new Set(), held = new Map(), dirtyEffects = new Set();
-let needSweep = false, lastNowClock = NaN;
+let needSweep = false, sweepAll = false, lastNowClock = NaN;
 // Of the changed effects, so many only had the styles they start from read again.
 let reread = 0;
 const clockStepped = before => { treeState.clockSteps += $.renderVersion(2) - before; };
 // Targets that lost an effect: what is left on them is composed again.
 const dirtyTargets = new Set();
+// The same since the last sweep, which looks only at these unless sweepAll.
+const lostTargets = new Set();
 const contextEffects = new Map();
 // A target can have several paused effects. Observe it once and release
 // the subscription with its last dependent animation.
@@ -185,10 +187,11 @@ const deactivate = a => {
   }
   if (pendingEffects.delete(a)) {
     leaveComposition(a);
-    if (a[MOTION].timed) soonDirty = true;
+    if (a[MOTION].timed || !pendingEffects.size) soonDirty = true;
     needSweep = true;
     const box = a[MOTION].effect && effectBox(a[MOTION].effect[MOTION]);
-    if (painted.has(box)) dirtyTargets.add(box);
+    if (!box) sweepAll = true;
+    if (painted.has(box)) { dirtyTargets.add(box); lostTargets.add(box); }
   }
 };
 // All CSS animations on one element retain a common position in the
@@ -253,6 +256,7 @@ const compose = () => {
 // between. Change the composition in place then: making it anew each time
 // takes longer with every effect there is.
 let sampling = false;
+const leaving = [];
 const joinComposition = a => {
   if (!composition) return;
   if (sampling) { composition = null; return; }
@@ -261,7 +265,8 @@ const joinComposition = a => {
 };
 const leaveComposition = a => {
   if (!composition) return;
-  const st = a[MOTION], { sorted, targets, shared } = composition, at = sampling || st.driven ? -1 : sorted.lastIndexOf(a);
+  if (sampling) { leaving.push(a); return; }
+  const st = a[MOTION], { sorted, targets, shared } = composition, at = st.driven ? -1 : sorted.lastIndexOf(a);
   const target = at >= 0 && st.replaceState !== 'removed' && st.effect && effectBox(st.effect[MOTION]);
   const on = target && targets.get(target), place = on ? on.indexOf(a) : -1;
   if (place < 0) { composition = null; return; }
@@ -2046,7 +2051,7 @@ class KeyframeEffect extends AnimationEffect {
     const s = this[MOTION];
     if (t === publicEffect(s)[0]) return;
     composition = null;
-    needSweep = true;
+    needSweep = sweepAll = true;
     lastNowClock = NaN;
     if (s.owner && s.owner[MOTION].watching) watchContext(s.owner,null);
     [s.target, s.pseudo] = effectTarget(t, publicEffect(s)[1]);
@@ -2060,7 +2065,7 @@ class KeyframeEffect extends AnimationEffect {
     const pe = animationPseudo(value);
     if (pe === publicEffect(s)[1]) return;
     composition = null;
-    needSweep = true;
+    needSweep = sweepAll = true;
     lastNowClock = NaN;
     [s.target, s.pseudo] = effectTarget(publicEffect(s)[0], pe);
     s.tracks = null;
@@ -3207,7 +3212,7 @@ class Animation extends EventTarget {
     // A new animation is not in the composition yet.
     if (st.effect || pendingEffects.has(this) || e && e[MOTION].owner) {
       composition = null;
-      needSweep = true;
+      needSweep = sweepAll = true;
       lastNowClock = NaN;
     }
     if (st.watching) watchContext(this, null);
@@ -3430,6 +3435,7 @@ class Animation extends EventTarget {
     const t = st.rate > 0 ? end : 0;
     st.autoAlign = false;
     st.paused = false; st.start = clock === null ? null : clock - t / st.rate; st.hold = t;
+    waitsNoMore(st);
     animChanged(this, st); animSettle(this, st, true);
     K.motionNow();
   }
@@ -3446,6 +3452,7 @@ class Animation extends EventTarget {
     }
     st.start = st.hold = null; st.paused = false; st.told = false;
     if (st.dropped) st.dropped();
+    waitsNoMore(st);
     activate(this);
     K.motionNow();
   }
@@ -4304,6 +4311,12 @@ const changedEffects = targets => {
   }
   return list;
 };
+// Take the declarations off what has no effect any more.
+const sweepPainted = targets => {
+  if (needSweep) for (const n of sweepAll ? painted.keys() : lostTargets) if (painted.has(n) && !targets.has(n)) { painted.delete(n); applyMotion(n, null); }
+  needSweep = sweepAll = false;
+  lostTargets.clear();
+};
 // Bring animations up to now.
 K.motionNow = () => {
   const clock = motionNow();
@@ -4373,10 +4386,7 @@ K.motionNow = () => {
         if (st.kind === 'transition') { const by = transitions.get(st.box); if (by && by.get(st.name) === a) by.delete(st.name); }
       }
     }
-    if (needSweep && painted.size) {
-      for (const n of painted.keys()) if (!targets.has(n)) { painted.delete(n); applyMotion(n, null); }
-    }
-    needSweep = false;
+    sweepPainted(targets);
     lastNowClock = allClean ? clock : NaN;
   } else {
     const incremental = clock === lastNowClock;
@@ -4447,12 +4457,14 @@ K.motionNow = () => {
       if (text) { painted.set(n, text); applyMotion(n, text); } else { painted.delete(n); applyMotion(n, null); }
     }
     if (!incremental) { for (const n of painted.keys()) if (!over.has(n)) { painted.delete(n); applyMotion(n, null); } }
-    else if (needSweep) for (const n of painted.keys()) if (!targets.has(n)) { painted.delete(n); applyMotion(n, null); }
-    needSweep = false;
+    sweepPainted(targets);
     lastNowClock = allClean ? clock : NaN;
   }
   if (clockOnly) clockStepped(before);
   sampling = false;
+  // Those that ended or were cancelled leave only now, as the lists were in use.
+  settled.push(...leaving);
+  leaving.length = 0;
   if (settled.length > 8) composition = null;
   else for (const a of settled) leaveComposition(a);
   if (overlayState.size) for (const n of overlayState.keys()) syncOverlay(n);
@@ -4465,6 +4477,10 @@ let motionTimer = 0, motionDue = Infinity, clockDriven = false, soonDirty = true
 // these can bring the next wake forward. A change to an effect that already
 // waits for a time (timed) looks at all of them again.
 const soonEffects = new Set();
+// A script ends this effect. If the timer was for it, that wakes once too early
+// and then looks at what is left. Looking at all of it here takes longer with
+// every effect there is.
+const waitsNoMore = st => { st.timed = false; };
 K.motionSoon = () => {
   const now = motionNow(), all = soonDirty || soonClock !== now;
   if (!all && !soonEffects.size) return;
