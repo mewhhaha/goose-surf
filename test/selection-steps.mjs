@@ -16,7 +16,7 @@ try {
   const [line] = await once(host.stdout, 'data');
   const browser = await chromium.connectOverCDP(/ws:\S+/.exec(String(line))[0]);
   const page = await browser.newPage();
-  await page.setContent('<!doctype html><style>body { font: 16px/20px monospace; width: 400px }</style><body>');
+  await page.setContent('<!doctype html><style>body { font: 16px/20px monospace; width: 400px } td { vertical-align: top; padding-bottom: 6px }</style><body>');
 
   // Steps from o in the first text of #a, until nothing moves. Each is where
   // the focus is: text before | after.

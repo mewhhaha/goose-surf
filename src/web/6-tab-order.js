@@ -102,15 +102,15 @@ const groupArrow = (n, p) => {
 };
 
 // -------------------------------------------------------------- tab stops
-const isNegative = n => parseInt($.attr(n, 'tabindex')) < 0;
+const isNegative = n => parseInt($.attr(n, 'tabindex'), 10) < 0;
 const isTabStop = n => {
-  const at = parseInt($.attr(n, 'tabindex'));
+  const at = parseInt($.attr(n, 'tabindex'), 10);
   if (at < 0) return false;
   if (Number.isNaN(at) && !K.naturallyFocusable(n) && !labelStop(n)) return false;
   return ($.name(n) !== 'option' || listStop(n)) && !(isSlot(n) && $.style(n, 'display') === 'contents') && focusable(n);
 };
 const orderedTabStops = stops => {
-  const key = n => { const t = parseInt($.attr(n, 'tabindex')); return t > 0 ? t : Infinity; };
+  const key = n => { const t = parseInt($.attr(n, 'tabindex'), 10); return t > 0 ? t : Infinity; };
   return stops.map((n, i) => [n, key(n), i]).sort((a, b) => (a[1] === b[1] ? a[2] - b[2] : a[1] - b[1])).map(x => x[0]);
 };
 
@@ -419,7 +419,7 @@ const elementStop = backward => {
   if (!flatHas(now, tabFrom)) return nextTabFocus(now, backward);
   // From a place inside the element that has the focus, that itself isn't next.
   const next = nextTabFocus(tabFrom, backward, tabAt);
-  return next && next !== now && (flatHas(now, next) || (!backward && !(parseInt($.attr(now, 'tabindex')) > 0))) ? next : nextTabFocus(now, backward);
+  return next && next !== now && (flatHas(now, next) || (!backward && !(parseInt($.attr(now, 'tabindex'), 10) > 0))) ? next : nextTabFocus(now, backward);
 };
 const nextTabFocus = (current, backward, place = AT_IT) => {
   listStops.clear();
@@ -524,7 +524,7 @@ const placesInOrder = (all, from, current) => {
     const add = i => { places.push(i); for (const o of opened.get(i) || []) for (const j of lay(o)) places.push(j); };
     if (!read) {
       if (h && all[i] === h.popover) add(i++);
-      const key = i => parseInt($.attr(all[i], 'tabindex'));
+      const key = i => parseInt($.attr(all[i], 'tabindex'), 10);
       positive.filter(j => j >= i && j < end && isIn(j, h)).sort((a, b) => key(a) - key(b) || a - b).forEach(add);
     }
     for (; i < end; i++) {
@@ -543,7 +543,9 @@ const placesInOrder = (all, from, current) => {
     reached(i) {
       for (let h = within.get(i); h; h = within.get(h.opener)) {
         if (all[h.opener] === current || outside.has(h)) return true;
-        if (!stopAt(all, h.opener)) return false;
+        const ok = stopAt(all, h.opener);
+        if (ok === undefined) return undefined;
+        if (!ok) return false;
       }
       return true;
     },
@@ -576,7 +578,9 @@ const nextInDocument = (current, backward, place) => {
   for (const first = order ? 0 : FIRST_STOP; i >= first && i < end; i += backward ? -1 : 1) {
     const at = order ? order.places[i] : i, is = stopAt(all, at);
     if (is === undefined) return undefined;
-    if (is && (!order || order.reached(at)) && turn(all[at])) return all[at];
+    const ok = !order || order.reached(at);
+    if (ok === undefined) return undefined;
+    if (is && ok && turn(all[at])) return all[at];
   }
   return null;
 };
