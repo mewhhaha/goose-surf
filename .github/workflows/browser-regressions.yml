@@ -179,6 +179,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/transition-lists.mjs
           KS_HOST=out/ks-serve timeout 60s node test/transition-lists.mjs
+      - &transition_events
+        name: Check who hears the events of transitions on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/transition-events.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/transition-events.mjs
       - &many_variables
         name: Check elements with many custom properties on both hosts
         env:
@@ -357,6 +364,20 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/animation-frames.mjs
           KS_HOST=out/ks-serve timeout 60s node test/animation-frames.mjs
+      - &animation_cancels
+        name: Check animations that are cancelled one by one on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/animation-cancels.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/animation-cancels.mjs
+      - &timeline_ranges
+        name: Check where scroll-driven timelines are on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/timeline-ranges.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/timeline-ranges.mjs
       - &element_questions
         name: Check what elements answer without their JavaScript on both hosts
         env:
@@ -2905,6 +2926,7 @@ jobs:
       - *node_regressions
       - *transform_toggles
       - *transition_lists
+      - *transition_events
       - *many_variables
       - *native_regressions
       - *data_views
@@ -2929,6 +2951,8 @@ jobs:
       - *event_paths
       - *observed_building
       - *animation_frames
+      - *animation_cancels
+      - *timeline_ranges
       - *element_questions
       - *focus_scrolled
       - *has_focus_restyles

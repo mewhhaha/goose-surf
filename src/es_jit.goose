@@ -7024,11 +7024,12 @@ fn jit_try_native_fast(es: Es&, f: i64, nid: i64, recv_u: u64, arg_base: i64, ar
             if a0_u < PV_TAG {
                 let x = binary::f64_of_bits(a0_u);
                 if x == 3.0 { return (if es.cq_used { PV_TRUE } else { PV_FALSE }), true, true; }
-                if x != 0.0 && x == x {
+                if x == 4.0 { return val_pack_num(laid_version(es) as f64), true, true; }
+                if x == 1.0 || x == 2.0 {
                     let moved = if x == 2.0 { es.scroll_seq } else { 0 };
                     return val_pack_num((max(es.render_all, es.render_tree) + moved) as f64), true, true;
                 }
-                if r >= 0 && r < es.realms.len {
+                if x == 0.0 && r >= 0 && r < es.realms.len {
                     return val_pack_num(max(es.render_all, es.realms[r].render_ver) as f64), true, true;
                 }
             } else if (a0_u == PV_UNDEF || a0_u == PV_FALSE || a0_u == PV_NULL) && r >= 0 && r < es.realms.len {
