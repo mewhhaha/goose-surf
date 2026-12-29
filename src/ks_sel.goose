@@ -1364,6 +1364,38 @@ fn node_classes(es: Es&, n: i64) -> i64, i64 {
     if es.nodes[n].attr < 0 { return 0, 0; }
     return node_classes_v(es, n, attr_get(es, n, A_CLASS));
 }
+fn has_upper(es: const Es&, a: i64) -> bool {
+    let s = es.strs[a];
+    for k in s.start..(s.start + s.len) { if es.units[k] >= 'A' && es.units[k] <= 'Z' { return true; } }
+    return false;
+}
+// The atom of class or id a in lower case. With `make` there is one from now on,
+// else it is a itself when nobody has asked for the other.
+fn name_lower(es: Es&, a: i64, make: bool) -> i64 {
+    if !has_upper(es, a) { return a; }
+    let s = es.strs[a];
+    let u0 = es.units.len;
+    for k in s.start..(s.start + s.len) { es.units.push(fold_unit(es.units[k] as i64, true) as! u16); }
+    let low = existing_atom(es, es.units[u0..], str_hash_units(es.units[u0..]));
+    if low < 0 && make { return intern(es, str_from_tail(es, u0)); }
+    es.units.resize(u0);
+    return if low < 0 { a } else if make { permanent_atom(es, low) } else { low };
+}
+// Class and id selectors match in any letter case in quirks mode. All that is
+// kept by such a name of a rule, or looked up by one of an element, goes by this.
+// What is kept of an element is a rule_name too: its rule may come later.
+fn rule_name(es: Es&, a: i64) -> i64 { return if es.doc_quirks { name_lower(es, a, true) } else { a }; }
+fn node_name(es: Es&, a: i64) -> i64 { return if es.doc_quirks { name_lower(es, a, false) } else { a }; }
+// The same for the k-th class at c0, or -1 when an earlier one says the same.
+// `odd` is for this alone, false at first.
+fn class_name(es: Es&, c0: i64, k: i64, odd: bool&) -> i64 {
+    let a = es.cls_pool[c0 + k];
+    if !es.doc_quirks { return a; }
+    let low = name_lower(es, a, false);
+    if low != a { odd = true; }
+    if odd { for j in k { if name_lower(es, es.cls_pool[c0 + j], false) == low { return -1; } } }
+    return low;
+}
 // -- a filter of the names of the elements above the one being styled, which
 // tells most selectors that need one up there that it isn't
 const BL_WORDS: i64 = 16;
@@ -1385,16 +1417,16 @@ fn bl_push(es: Es&, n: i64) {
         if es.attrs[attr].ns == 0 {
             let an = es.attrs[attr].name;
             bl_set(es, at, an + 131071);
-            if an == A_ID { bl_set(es, at, atom_of(es, es.attrs[attr].val)); }
+            if an == A_ID { bl_set(es, at, rule_name(es, atom_of(es, es.attrs[attr].val))); }
         }
         attr = es.attrs[attr].next;
     }
     let c0, cn = node_classes(es, n);
-    for k in cn { bl_set(es, at, es.cls_pool[c0 + k]); }
+    for k in cn { bl_set(es, at, rule_name(es, es.cls_pool[c0 + k])); }
 }
 // Make the filter be of what is above n. False when it can't be.
 fn bl_ready(es: Es&, n: i64) -> bool {
-    if es.doc_quirks || es.svg_motion.count > 0 { return false; }
+    if es.svg_motion.count > 0 { return false; }
     if es.bl_ver != es.dom_ver { es.bl_nodes.resize(0); es.bl_bits.resize(0); es.bl_ver = es.dom_ver; }
     let p = es.nodes[n].parent;
     let lv = es.bl_nodes.len;
@@ -1428,8 +1460,8 @@ fn sel_needs(es: Es&, c: i64) -> i64 {
                 let s = simples + k * 5;
                 var a: i64 = -1;
                 let kind = es.sel[s];
-                if kind == SK_CLASS { a = es.sel[s + 1]; }
-                else if kind == SK_ID { a = intern(es, es.sel[s + 1]); }
+                if kind == SK_CLASS { a = rule_name(es, es.sel[s + 1]); }
+                else if kind == SK_ID { a = rule_name(es, intern(es, es.sel[s + 1])); }
                 else if kind == SK_TAG && es.sel[s + 1] == es.sel[s + 2] && es.sel[s + 1] >= 0 { a = es.sel[s + 1]; }
                 else if kind == SK_ATTR {
                     let d = es.sel[s + 4];
@@ -1445,8 +1477,8 @@ fn sel_needs(es: Es&, c: i64) -> i64 {
                                 let is_ = isim + ik * 5;
                                 let ikind = es.sel[is_];
                                 var ia: i64 = -1;
-                                if ikind == SK_CLASS { ia = es.sel[is_ + 1]; }
-                                else if ikind == SK_ID { ia = intern(es, es.sel[is_ + 1]); }
+                                if ikind == SK_CLASS { ia = rule_name(es, es.sel[is_ + 1]); }
+                                else if ikind == SK_ID { ia = rule_name(es, intern(es, es.sel[is_ + 1])); }
                                 else if ikind == SK_TAG && es.sel[is_ + 1] == es.sel[is_ + 2] && es.sel[is_ + 1] >= 0 { ia = es.sel[is_ + 1]; }
                                 else if ikind == SK_ATTR {
                                     let id = es.sel[is_ + 4];
