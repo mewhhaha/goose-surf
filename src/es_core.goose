@@ -1639,7 +1639,9 @@ root struct Es {
     has_pass_no: i64 = 0,
     has_lists: i64[>..] = [],      // the lists of those
     has_list_seen: dictionary<i64, bool> = dictionary<i64, bool> {},
+    has_keys: i64[>..] = [],       // the keys of those
     has_due: i64[>..] = [],        // the elements to ask it of again
+    has_due_all: bool = false,     // ask it of all that it was asked of
     has_due_at: dictionary<i64, bool> = dictionary<i64, bool> {},
     nth_told: dictionary<i64, NthOf> = dictionary<i64, NthOf> {}, // the same for :nth-child(... of ...), by parent and list
     nth_keep: bool = false,

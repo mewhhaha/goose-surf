@@ -89,18 +89,23 @@ try {
   assert(off.equals(await page.screenshot()), 'marks and first letters after the change back');
 
   // 50 changes that leave the answer as it is, against passes over the whole page.
-  await page.setContent('<!doctype html><style>form:has(.on) b { color: red }</style><body>');
-  const passes = await page.evaluate(() => {
-    document.body.innerHTML = `<form><b>x</b><i class="on"></i>${'<p><label><input type="checkbox"> a</label></p>'.repeat(4000)}</form>`;
-    const b = document.querySelector('b'), rows = document.querySelectorAll('p'), sheet = document.head.appendChild(document.createElement('style'));
-    const time = (n, change) => { const start = performance.now(); for (let i = 0; i < n; i++) { change(i); getComputedStyle(b).color; } return performance.now() - start; };
-    getComputedStyle(b).color;
-    time(2, i => rows[i].classList.toggle('on'));
-    const whole = time(5, i => { sheet.textContent = `.never${i} { color: red }`; }) / 5;
-    return time(50, i => rows[i].classList.toggle('on')) / whole;
-  });
-  assert(passes < 20, `50 changes take as long as ${passes.toFixed(1)} passes over the page`);
-  console.log(`has answers: ok, 50 changes take as long as ${passes.toFixed(1)} passes over the page`);
+  for (const rule of ['form:has(.on) b', 'form:has(+ .on) b', 'form:has(~ p > .on) b', 'form :has(.on) b']) {
+    // What was read of a sheet that is gone would still count.
+    const fresh = await browser.newPage();
+    await fresh.setContent(`<!doctype html><style>${rule} { color: red }</style><body>`);
+    const passes = await fresh.evaluate(() => {
+      document.body.innerHTML = `<form><b>x</b><i class="on"></i>${'<p><label><input type="checkbox"> a</label></p>'.repeat(4000)}</form>`;
+      const b = document.querySelector('b'), rows = document.querySelectorAll('p'), sheet = document.head.appendChild(document.createElement('style'));
+      const time = (n, change) => { const start = performance.now(); for (let i = 0; i < n; i++) { change(i); getComputedStyle(b).color; } return performance.now() - start; };
+      getComputedStyle(b).color;
+      time(2, i => rows[i].classList.toggle('on'));
+      const whole = time(5, i => { sheet.textContent = `.never${i} { color: red }`; }) / 5;
+      return time(50, i => rows[i].classList.toggle('on')) / whole;
+    });
+    assert(passes < 20, `50 changes below ${rule} take as long as ${passes.toFixed(1)} passes over the page`);
+    console.log(`${rule}: ok, 50 changes take as long as ${passes.toFixed(1)} passes over the page`);
+    await fresh.close();
+  }
   await browser.close();
 } finally {
   host.kill();

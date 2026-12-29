@@ -5383,7 +5383,7 @@ fn style_all(es: Es&) {
         let extra = if small_motion { 512 } else { 4000 };
         let extra_rows = if small_motion { 192 } else { 4000 };
         let cval_mult = if small_motion { 2 } else { 4 };
-        if !es.sd_full && es.has_due.len > 0 { has_ask_again(es); }
+        if !es.sd_full && (es.has_due.len > 0 || es.has_due_all) { has_ask_again(es); }
         if !es.sd_full && es.ua_sheet >= 0 && es.root_st >= 0 &&
             es.styles.len < es.sd_styles * 3 + extra &&
             es.cvals.len < es.sd_cvals * cval_mult + extra_rows * NX {
@@ -5394,7 +5394,7 @@ fn style_all(es: Es&) {
         }
     }
     has_due_clear(es);
-    if es.has_told.count > 0 { es.has_told.clear(); es.has_lists.resize(0); es.has_list_seen.clear(); }
+    if es.has_told.count > 0 { es.has_told.clear(); es.has_keys.resize(0); es.has_lists.resize(0); es.has_list_seen.clear(); }
     es.has_vt_rule = false;
     es.layout_struct_dirty = true;
     es.page_night = page_schemes(es);

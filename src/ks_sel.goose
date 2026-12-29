@@ -2479,6 +2479,7 @@ recursive fn has_kept(es: Es&, n: i64, l: i64, scope: i64) -> bool {
     let now = (es.has_pass_no << 34) | ((scope + 1) << 2) | (if mixed { 2 } else { 0 }) | (if hit { 1 } else { 0 });
     if told != 0 { es.has_told.update(key, now) { it = now; }; return hit; }
     es.has_told.insert(key, now);
+    es.has_keys.push(key);
     if !es.has_list_seen.contains(l) { es.has_list_seen.insert(l, true); es.has_lists.push(l); }
     return hit;
 }
@@ -2488,18 +2489,19 @@ fn has_told_scope(told: i64) -> i64 { return ((told >> 2) & 0xffffffff) - 1; }
 // Would a :has() now say something else of element n than it last did? One that
 // wasn't asked of n had no part in how anything looks.
 fn has_changed(es: Es&, n: i64) -> bool {
-    for i in es.has_lists.len {
-        let l = es.has_lists[i];
-        let told = dict_or(es.has_told, (n << 32) | l, 0);
-        if told == 0 { continue; }
-        if told & 2 != 0 { return true; }
-        let was = es.sel_anchor;
-        es.sel_anchor = n;
-        let hit = has_kept(es, n, l, has_told_scope(told));
-        es.sel_anchor = was;
-        if hit != (told & 1 != 0) { return true; }
-    }
+    for i in es.has_lists.len { if has_said_other(es, (n << 32) | es.has_lists[i]) { return true; } }
     return false;
+}
+fn has_said_other(es: Es&, key: i64) -> bool {
+    let told = dict_or(es.has_told, key, 0);
+    if told == 0 { return false; }
+    if told & 2 != 0 { return true; }
+    let n = key >> 32;
+    let was = es.sel_anchor;
+    es.sel_anchor = n;
+    let hit = has_kept(es, n, key & 0xffffffff, has_told_scope(told));
+    es.sel_anchor = was;
+    return hit != (told & 1 != 0);
 }
 recursive fn sel_has(es: Es&, n: i64, l: i64, scope: i64) -> bool {
     for i in es.sel[l] {

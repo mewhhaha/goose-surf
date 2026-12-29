@@ -604,14 +604,15 @@ fn has_subj_sees(es: Es&, n: i64) -> bool {
     return false;
 }
 fn has_invalidate(es: Es&, start: i64) {
-    if es.has_rel_sib || es.has_wide || es.has_subj_any {
+    if es.has_wide || es.doc_quirks && (es.has_rel_sib || es.has_subj_any) {
         es.sd_full = true;
         es.layout_struct_dirty = true;
         return;
     }
+    if es.has_rel_sib { es.has_due_all = true; return; }
     var anc = start;
     while anc >= 0 {
-        if es.nodes[anc].kind == NK_ELEMENT && !es.has_due_at.contains(anc) && has_subj_sees(es, anc) {
+        if es.nodes[anc].kind == NK_ELEMENT && !es.has_due_at.contains(anc) && (es.has_subj_any || has_subj_sees(es, anc)) {
             es.has_due_at.insert(anc, true);
             es.has_due.push(anc);
             if es.has_due.len > 400 { es.sd_full = true; return; }
@@ -623,15 +624,29 @@ fn has_invalidate(es: Es&, start: i64) {
 // else than what the styles go by.
 fn has_ask_again(es: Es&) {
     if es.rule_stale { css_index(es); }
-    for i in es.has_due.len {
-        let n = es.has_due[i];
-        if es.nodes[n].kind != NK_ELEMENT || !has_asked_late && !es.doc_quirks && !has_changed(es, n) { continue; }
-        if !sx_has_in_anc { style_mark_anim(es, n); }
-        else if holds_most(es, n) { es.sd_full = true; break; }
-        else { style_mark(es, n); }
-        style_siblings(es, n);
+    if es.has_due_all {
+        // Those a :has() with a sibling is said of can be anywhere. A full pass
+        // would ask all of them too.
+        if has_asked_late { es.sd_full = true; }
+        for i in es.has_keys.len {
+            if es.sd_full { break; }
+            let n = es.has_keys[i] >> 32;
+            if es.nodes[n].kind == NK_ELEMENT && has_said_other(es, es.has_keys[i]) { has_mark(es, n); }
+        }
+    } else {
+        for i in es.has_due.len {
+            let n = es.has_due[i];
+            if es.nodes[n].kind == NK_ELEMENT && (has_asked_late || es.doc_quirks || has_changed(es, n)) { has_mark(es, n); }
+            if es.sd_full { break; }
+        }
     }
     has_due_clear(es);
+}
+fn has_mark(es: Es&, n: i64) {
+    if !sx_has_in_anc { style_mark_anim(es, n); }
+    else if holds_most(es, n) { es.sd_full = true; return; }
+    else { style_mark(es, n); }
+    style_siblings(es, n);
 }
 // Is most of a large page in element n? A full pass is faster than a partial
 // one over that much, since only a full one shares styles between elements.
@@ -646,6 +661,7 @@ fn holds_most(es: const Es&, n: i64) -> bool {
     return false;
 }
 fn has_due_clear(es: Es&) {
+    es.has_due_all = false;
     if es.has_due.len > 0 { es.has_due.resize(0); es.has_due_at.clear(); }
 }
 fn words_hit_bloom256(es: const Es&, v: i64, bloom: const u64[:]) -> bool {
