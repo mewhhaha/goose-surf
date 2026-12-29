@@ -795,6 +795,7 @@ fn prelude_load(es: Es&, base: PreludeBase) -> bool {
         }
         es.recent_text.clear();
         gc_budget(es);
+        discard_section(raw);
     }
     return true;
 }

@@ -149,6 +149,16 @@ const huge = () => {
   const z = Array.from({length: 300}, () => 0).reduce(z => (-((z + x) ^ x) - x) & x, 0n);
   return String(y % 1000000007n) + String(z % 1000000007n);
 };
+// Hot enough for compiled code, with numbers that are equal but not the same.
+const found = () => {
+  const list = Array.from({length: 8}, (_, i) => 1n << BigInt(20 + i * 20));
+  const map = new Map(list.map((number, i) => [number, i]));
+  const find = (number, i) => [list.includes(number), list.indexOf(number), map.get(number), map.has(number),
+    Object.is(number, list[i]), number === list[i], number !== list[i]].join();
+  const seen = new Set();
+  for (let i = 0; i < 20000; i++) seen.add(find((1n << BigInt(19 + i % 8 * 20)) * 2n, i % 8));
+  return [...seen].join('\n');
+};
 const limits = () => [() => 1n << 2n ** 30n, () => 1n << 2n ** 70n, () => 2n ** 2n ** 40n, () => { const x = 1n << 2n ** 29n + 5n; return x * x; }, () => BigInt.asUintN(2 ** 53 - 1, -5n)]
   .map(f => { try { return typeof f(); } catch (e) { return e.name; } }).join();
 // A frame and a worker have their own heaps or their own seeds.
@@ -199,6 +209,9 @@ try {
 
   assert.equal(await page.evaluate(limits), 'RangeError,RangeError,RangeError,RangeError,RangeError');
   console.log('ok numbers that are too large are refused');
+
+  assert.equal(await page.evaluate(found), found());
+  console.log('ok equal numbers are found in compiled code');
 
   assert.equal(await page.evaluate(huge), huge());
   console.log('ok many huge numbers fit one after another');

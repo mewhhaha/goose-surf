@@ -23,7 +23,7 @@ fn gc_budget(es: Es&) {
     // New objects take free places first, and those are no reason to let the
     // store grow: with them counted as used it would double again and again.
     let kept = max(0, used - es.gc_holes);
-    let slack = if es.gc_host { max(1048576, kept * 2) } else if kept >= 196608 { kept * 2 } else { max(65536, kept) };
+    let slack = if es.gc_host { max(524288, kept * 2) } else if kept >= 196608 { kept * 2 } else { max(65536, kept) };
     es.gc_next = used + max(16384, slack - es.gc_holes);
     // Large pages can reuse object slots while allocating many small
     // properties and values. Avoid tracing the entire live graph on every
@@ -39,7 +39,7 @@ fn gc_budget(es: Es&) {
     es.gc_node_next = es.nodes.len + max(8192, es.nodes.len);
     es.gc_script_next = es.scripts.len + max(4096, es.scripts.len);
     es.gc_pixel_next = es.ipix.len + max(2097152, es.ipix.len / 4);
-    let byte_slack = if es.gc_host { 8388608 } else { 4194304 };
+    let byte_slack = if es.gc_host { 4194304 } else { 4194304 };
     es.gc_byte_next = es.bytes.len + max(byte_slack, es.bytes.len / 4);
     es.gc_limb_next = es.big_limbs.len + max(1048576, es.big_limbs.len);
     limbs_seen(es);
@@ -2400,9 +2400,20 @@ fn gc_frames_due(es: const Es&) -> bool {
     }
     return true;
 }
+fn gc_idle_due(es: const Es&) -> bool {
+    let used = gc_slots(es);
+    let text_limit = if es.gc_host { max(16777216, min(134217728, es.units.len / 2)) } else if es.gc_units_at >= 3145728 { max(8388608, min(16777216, es.gc_units_at * 2)) } else { 4194304 };
+    let unit_slack = if es.units.len >= 4194304 { 8388608 } else { 4194304 };
+    let within = !es.gc_finish && es.inline_next > 0 && !gc_frames_due(es) && text_pending(es) < text_limit && (es.gc_host || es.units.len < es.gc_units_at + unit_slack) &&
+        es.bytes.len < es.gc_byte_next &&
+        es.ipix.len < es.gc_pixel_next && es.scripts.len < es.gc_script_next && es.nodes.len < es.gc_node_next;
+    if within && (used < es.gc_next || es.gc_bytes_min > 0 && gc_slot_bytes(es) < es.gc_bytes_min) { return false; }
+    if !es.gc_started && !es.gc_host && within { return false; }
+    return true;
+}
 fn gc_idle(es: Es&) {
     let used = gc_slots(es);
-    let text_limit = if es.gc_host { max(33554432, min(134217728, es.units.len / 2)) } else if es.gc_units_at >= 3145728 { max(8388608, min(16777216, es.gc_units_at * 2)) } else { 4194304 };
+    let text_limit = if es.gc_host { max(16777216, min(134217728, es.units.len / 2)) } else if es.gc_units_at >= 3145728 { max(8388608, min(16777216, es.gc_units_at * 2)) } else { 4194304 };
     let unit_slack = if es.units.len >= 4194304 { 8388608 } else { 4194304 };
     let within = !es.gc_finish && es.inline_next > 0 && !gc_frames_due(es) && text_pending(es) < text_limit && (es.gc_host || es.units.len < es.gc_units_at + unit_slack) &&
         es.bytes.len < es.gc_byte_next && es.big_limbs.len < es.gc_limb_next &&
