@@ -2134,6 +2134,7 @@ fn gc_images(es: Es&) {
     // Visit allocations in increasing pixel offset. Recycled descriptor
     // IDs may point past older still-live images, so ID order is unsafe.
     var live: i64 = 0;
+    var files: i64 = 0;
     for j in es.img_order.len {
         let i = es.img_order[j];
         let m = es.imgs[i];
@@ -2150,7 +2151,15 @@ fn gc_images(es: Es&) {
             es.imgs[i].at = n;
         }
         n += m.room;
+        if m.file.at >= 0 {
+            if files != m.file.at {
+                es.jpegs[files..files + m.file.len].copy_from(es.jpegs[m.file.at..m.file.at + m.file.len]);
+                es.imgs[i].file.at = files;
+            }
+            files += m.file.len;
+        }
     }
+    es.jpegs.resize(files);
     es.img_order.resize(live);
     es.ipix.resize(n);
     if es.shrunk.len > 0 { shrunk_sweep(es, 0); }
@@ -2447,7 +2456,7 @@ fn gc_scratch(es: Es&) {
 }
 fn gc_weight(es: const Es&) -> i64 {
     return gc_slot_bytes(es) + strs_len(es) * 30 +
-        es.units.len * 2 + es.bytes.len + es.ipix.len;
+        es.units.len * 2 + es.bytes.len + es.ipix.len + es.jpegs.len;
 }
 fn gc_collect(es: Es&) -> bool {
     let before = gc_weight(es);
