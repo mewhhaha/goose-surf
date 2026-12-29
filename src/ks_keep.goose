@@ -33,10 +33,41 @@ fn keep_note(es: Es&, n: i64, deep: bool = false) {
 // Node n is new. It may have the place of one that is gone.
 fn keep_listed(es: Es&, n: i64) {
     if es.kept_full { return; }
-    // Twice, it would be compared with what it is itself. Places that are new to the notes aren't compared.
-    if n < es.kept.len { if es.kept[n].listed { return; } es.kept[n].listed = true; }
+    // Places that are new to the notes aren't compared.
+    if n < es.kept.len {
+        // No node is like this note.
+        es.kept[n].style = -1;
+        es.kept[n].kids = -1;
+        // Twice, it would be compared with what it is itself.
+        if es.kept[n].listed { return; }
+        es.kept[n].listed = true;
+    }
     if es.kept_list.len > es.nodes.len * 2 + 1024 { es.kept_full = true; es.kept_list.clear(); return; }
     es.kept_list.push(n as i32);
+}
+// The node after n in what is below top, or -1. The collector can free what is in a node before the node itself,
+// so only what names its parent counts: the place of a child may be another node's by now.
+fn keep_after(es: const Es&, n: i64, top: i64, below: bool) -> i64 {
+    let first: i64 = es.nodes[n].first;
+    if below && first >= 0 && es.nodes[first].parent == n { return first; }
+    var at = n;
+    while at != top {
+        let next: i64 = es.nodes[at].next;
+        let up: i64 = es.nodes[at].parent;
+        if next >= 0 && es.nodes[next].parent == up { return next; }
+        at = up;
+    }
+    return -1;
+}
+// Node n is put into another. What was beside the page isn't listed, nor what is in it, but for what was put there since.
+fn keep_joined(es: Es&, n: i64) {
+    if es.kept_full || n >= es.kept.len || es.kept[n].listed { return; }
+    var at = n;
+    while at >= 0 {
+        let new = at < es.kept.len && !es.kept[at].listed;
+        if new { keep_listed(es, at); }
+        at = keep_after(es, at, n, new);
+    }
 }
 // The newest version of the document is no different, but for styles.
 fn keep_known(es: Es&) { if es.kept_ver == es.dom_ver - 1 { es.kept_ver = es.dom_ver; } }
@@ -114,11 +145,19 @@ fn keep_fresh(es: Es&) {
     es.kept_full = false;
     for n in es.nodes.len {
         if es.nodes[n].kind == 0 { es.kept[n] = KeptNode {}; continue; }
-        es.kept_list.push(n as i32);
         es.nodes[n].box = -1;
         svg_look(es, n);
         es.kept[n] = KeptNode { style: es.nodes[n].style, data: es.nodes[n].data, kids: es.nodes[n].child_ver, listed: true };
     }
+    // Scripts can hold much that is not on the page. It takes no looking after until it is put there (keep_joined).
+    // Shadow trees and the engine's own nodes are no one's children, and stay.
+    for n in es.nodes.len {
+        let d = es.nodes[n];
+        if d.kind == 0 || d.parent >= 0 || d.kind == NK_DOCUMENT || d.ns < 0 || nd_host(es, n) >= 0 { continue; }
+        var at = n;
+        while at >= 0 { es.kept[at].listed = false; at = keep_after(es, at, n, true); }
+    }
+    for n in es.nodes.len { if es.kept[n].listed { es.kept_list.push(n as i32); } }
 }
 fn svg_look(es: Es&, n: i64) {
     if es.nodes[n].ns != 1 || es.nodes[n].kind != NK_ELEMENT { return; }
