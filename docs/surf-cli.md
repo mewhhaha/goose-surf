@@ -1,31 +1,24 @@
-# Local Surf CLI pilot
+# Drive a local Surf browser from the shell
 
-Run from a Linux source checkout with Node 24, the normal protected
-native build (`bash build.sh --browser`) and the existing client
-(`npm ci --prefix examples --ignore-scripts`). See the
-[loading policy](loading-policy.md). Only use a trusted fixture you
-control. The client starts its own native Surf host on an ephemeral
-loopback port. Playwright connects through its CDP client. It keeps the child endpoint internal and never
-starts Chromium or attaches to an existing profile or session.
-
-## Try it
+Use Node 24 on Linux x86-64 and a trusted HTTP fixture you control. The CLI
+uses Playwright Core as a client for [Surf's CDP subset](../CDP.md). It
+doesn't install or launch Chromium.
 
 ```sh
-node --test tools/test-surf-cli.mjs
-node tools/test-surf-cli.mjs --lifecycle
-node tools/test-surf-cli.mjs --live
+bash build.sh --browser
+npm ci --prefix examples --ignore-scripts
+node tools/surf.mjs --help
 ```
 
-Use `--lifecycle` for host startup, empty page listing and shutdown alone.
-The live test starts an in-memory loopback form, drives the CLI through
-stdin, checks stable references and submitted text, and compares a
-640×360 capture against a separately rendered static result. It also
-checks the timeout and stale-reference errors and host shutdown. It
-uses a temporary directory and removes its PNGs on completion.
+## Run a form workflow
 
-For your own equivalent fixture with a text field, submit button and
-visible status element, keep one process open. Replace the port and
-IDs with the ones from your fixture. Omit `--json` for human output.
+For a repeatable example without your own server, run
+`node tools/test-surf-cli.mjs`. Its in-memory fixture accepts a name,
+displays the submitted text and removes the form. The test compares the
+resulting PNG byte for byte with a separately rendered reference page.
+
+For your own fixture, replace the port, path and IDs below. Keep one
+process open for the entire session. Omit `--json` for plain output.
 
 ```sh
 node tools/surf.mjs --json --viewport 640x360 http://127.0.0.1:8123 <<'END'
@@ -37,71 +30,115 @@ click #save
 wait #result Saved Ada Lovelace
 snapshot
 screenshot saved.png
-quit
+pdf saved.pdf
+stop
 END
 ```
 
-Read one response per line, starting with the startup record. JSON
-version 1 carries `command`, `ok` and either result fields or an
-`error` object with `code` and `message`. By default the first error
-ends the session. Exit codes are 0 for success, 1 for operational errors,
-2 for usage and 3 for timeouts. The client timeout defaults to
-5000 ms per operation and accepts 1–30000 via `--timeout`.
-Host diagnostics stay on stderr. EOF and `quit` release the owned host.
+## Start, connect and stop
 
-## Optional interactive recovery
+- The default launch starts the pure-Goose `out/ks-serve` on an ephemeral
+  loopback port. Pass `--node` to launch `host/ks-serve.mjs` instead. Both
+  use the locally built `out/ks-engine`.
+- To use a trusted Surf host you already run, supply its exact endpoint,
+  for example `node tools/surf.mjs --connect ws://127.0.0.1:9222/devtools/browser http://127.0.0.1:8123`.
+  Each Surf connection gets a fresh browser. You cannot resume another
+  client's tabs, storage or references.
+- The initial `start` reply reports `browserVersion`, `endpoint`, initial
+  `viewport`, `owned` and the PID for an owned host. Treat the endpoint as
+  private. `status` reports ownership, version, endpoint, contexts, pages
+  and the selected page, if any. `stop`, `quit` or EOF disconnects the
+  client. Only the process that launched a host terminates it.
 
-Use `node tools/surf.mjs --json --interactive http://127.0.0.1:8123`
-with a client that waits for each reply before sending another command.
-If a stored `@N` element explicitly reports that it is detached before
-an action starts, the CLI keeps the same page open. A typical reply is
+## Command reference
+
+Send one command per line with single spaces between arguments. Text
+occupies the rest of the line, trimmed at the end. There is no shell
+quoting or script evaluation. Paths start with a single slash and
+resolve against the fixture origin.
+
+| Command | Behavior |
+| --- | --- |
+| `contexts`, `context create`, `context close c2` | List, create or dispose isolated browser contexts. Disposal closes their tabs. The initial context is `c1`. |
+| `open /path`, `open /path c2` | Create and select a tab in `c1` or the specified context. After closing `c1`, specify another context. |
+| `pages`, `focus p2`, `use p2`, `close` | List CLI-created tabs, bring one to the front, or close the selection. Closing the selected tab clears selection. Page and context IDs are never reused in a session. |
+| `goto /path`, `reload`, `back`, `forward`, `history` | Navigate the selected tab or read its entries and zero-based `currentIndex`. Traversal past the fixture history returns `history`. |
+| `wait #id`, `wait selector #id`, `wait #id Ready` | Wait for a visible element, optionally followed by exact text content. |
+| `wait text Saved Ada`, `wait url /done` | Wait for a unique visible exact text match (whitespace normalized) or an exact fixture URL including query and fragment. |
+| `wait load`, `wait networkidle` | Wait for load or Playwright's network quiet period. For late application updates prefer a content condition. |
+| `wait expr #ok.checked == true` | Compare `value`, `checked`, `disabled` or `textContent` with literal text using `==` or `!=`. Booleans use `true` and `false`. |
+| `snapshot` | Read a compact accessibility tree and control list with element references. |
+| `fill @1 Ada`, `type #name 123` | Replace text or type at the current insertion point in a text input or textarea. |
+| `click @2`, `press #name Enter`, `scroll @3` | Click, send a key, or scroll a control into view. Keys are Enter, Tab, Escape, Space, Backspace and the four arrow keys. |
+| `select #color blue`, `check @4` | Choose one unique option by value, or ensure a checkbox or radio is checked. |
+| `events`, `console`, `errors` | Read the last 200 events for this tab, just console messages, or page exceptions and console errors. Reads retain the log across navigations. |
+| `viewport 800x480` | Resize this tab. The startup default is 720×360 and the maximum is 1920×1080. |
+| `media print dark reduce`, `media reset` | Apply one or more of screen/print, light/dark and reduce/no-preference. Omitted settings persist until reset. |
+| `screenshot name.png`, `pdf name.pdf` | Save the current viewport as PNG or print the document through `Page.printToPDF`. Use a new basename in the working directory. No directories or overwrites. |
+
+Events include load, console, page exceptions and same-origin request,
+response and request failure notifications exposed by Surf. Network
+records include paths and methods or status codes, omitting query strings,
+headers and bodies. Paths and messages are limited to 1024 UTF-16 units.
+Worker-internal requests and a complete network trace are unavailable.
+
+## Agent protocol
+
+Read one JSON object per line, starting with `start`. Version 1 includes
+`command`, `ok` and result fields or an `error` with `code` and `message`.
+Host diagnostics go to stderr. PNG and PDF bytes go only to files.
+Exit codes are 0 for success, 1 for operational errors, 2 for usage and
+3 for timeouts. The command deadline defaults to 5000 ms.
+`--timeout` accepts 1–30000 ms. By default any error ends the session.
+
+Actions accept a unique simple ID like `#save` or a snapshot reference
+like `@2`. References track the actual node on one page. A replacement
+gets a new reference even if it has the same ID. Navigation invalidates
+references. A missing ID returns `missing`, duplicates return `ambiguous`
+and an unknown, detached or wrong-page reference returns `stale`.
+No action is automatically retried on another node.
+
+With `--interactive`, wait for each reply. A retained node that explicitly
+reports detachment before dispatch permits this one recovery path.
 
 ```json
 {"version":1,"command":"click","ok":false,"page":"p1","target":"@2","recoverable":true,"dispatched":false,"error":{"code":"stale","message":"Node detached before action. Take a new snapshot or quit."}}
 ```
 
 Only continue on this combination of `stale`, `recoverable:true` and
-`dispatched:false`. Send `snapshot`, inspect its elements and explicitly
-choose the current target, or send `quit`. Any other next command ends
-the session. The CLI never retries an action. A recoverable reply alone
-does not set a failing exit code. Check each reply even on a clean exit.
+`dispatched:false`. Send `snapshot` and explicitly choose a current
+target, or end the session. Other commands terminate recovery. Check
+every reply even on a clean exit. Errors after dispatch remain terminal.
 
-Unknown or navigation-cleared references, ID lookup errors, failed
-checks, origin changes, timeouts, host or cleanup failures and any
-error after dispatch remain terminal. The live test replaces the button
-after a fill, checks the old reference causes no submission, then uses
-the new reference once and compares the PNG with the batch result.
+## Loading and isolation limits
 
-## Commands and scope
+Follow the [loading policy](loading-policy.md). Use only literal
+`http://127.0.0.1:PORT` with an explicit non-default port. The CLI rejects
+conflicting `KS_FIXTURE_ORIGINS`, passes the exact origin to owned hosts
+and checks page origins around actions. It identifies Surf on a single
+loopback WebSocket without following redirects and installs a per-connection
+filter for the fixture's HTTP and WebSocket traffic. The native broker
+enforces its own origin list. For externally launched native hosts, set
+that list when starting the host. The Node adapter is for trusted tests
+and lacks the native broker's enforcement.
 
-- `pages`, `open /path`, `use p1`, `goto /path`, `reload` and `close`
-  manage CLI-created pages. IDs last for one session. Opening selects
-  a page. Closing it clears selection. The origin must be literal
-  loopback HTTP on an explicit non-default port. The CLI passes just
-  that origin as `KS_FIXTURE_ORIGINS` and rejects a conflicting setting.
-  It checks the selected page origin before inspecting or interacting
-  and again after actions. Leaving the fixture ends the session with
-  an `origin` error.
-- `wait #id` waits for visibility. Supply exact text after the ID to
-  wait for that content too. `snapshot` returns the accessibility tree
-  and control references. Use a unique simple ID or the returned
-  `@1`-style reference for actions. References belong to the selected
-  page and DOM node. Navigation invalidates them. Take a fresh snapshot
-  after replacing controls.
-- `fill` replaces text in a text input or textarea. `click`, `scroll`
-  (into view) and `press` also support buttons. Keys are Enter, Tab,
-  Escape, Space, Backspace and the arrow keys. Use single spaces between
-  arguments. Text occupies the rest of a line, with trailing whitespace
-  trimmed. No shell quoting or evaluation occurs.
-- `screenshot name.png` creates a new PNG in the working directory.
-  Choose a simple basename. Directories and overwrites are unsupported.
-  Viewports default to 720×360, up to 1920×1080.
+There is no remote listener, host discovery, profile or credential
+import, arbitrary file navigation, policy override, raw CDP command,
+general JavaScript evaluation or unrestricted selector language.
+Snapshot actions cover text fields, buttons, selects, checkboxes and
+radios. Use disposable fixture data since snapshots, URLs and console
+messages may expose page content.
 
-## Later work
+## Verification
 
-Map history and activation to the documented Page and Target operations,
-then add context isolation and page event subscriptions, viewport and
-media changes, and explicit PDF output where Surf supports them. Each
-needs its own local contract. The [CDP inventory](../CDP.md) describes
-partial implementations. Raw commands, script evaluation by users,
-remote listeners, file navigation and profile import stay out of scope.
+```sh
+node --test tools/test-surf-cli.mjs         # offline contracts
+node tools/test-surf-cli.mjs --lifecycle   # startup, empty tabs, quit
+node tools/test-surf-cli.mjs               # full native suite
+node tools/test-surf-cli.mjs --node        # full Node adapter suite
+```
+
+The [CLI workflow](../.github/workflows/surf-cli.yml) builds once and
+runs the full suite on both hosts. The test runner also accepts
+`KS_HOST=out/ks-serve` for native and `KS_HOST=` for Node. The original
+`--live` invocation still works.

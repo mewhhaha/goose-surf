@@ -1665,6 +1665,8 @@ fn native_text_inputs(es: Es&, id: i64, ab: i64, argc: i64) {
         1441, 1473 => { return; }, // source copied into the compiler, URL traced by srcs
         1446, 1448 => { return; }, // parser returns its unread input to the JS caller
         1440, 1443, 1605 => { return; }, // synchronous post, traced hooks and queued callbacks
+        1507 => { return; }, // realm reads only numeric dimensions, zoom and visibility
+        1543, 1556, 1557, 1558 => { return; }, // Wasm instance and memory owners are traced objects, never raw strings
         1450, 1451, 1454, 1455, 1458, 1529 => { return; }, // geometry and text reads
         1579, 1582, 1587, 1588, 1590, 1591, 1592, 1593, 1596, 1599, 1600, 1612, 1626, 1627, 1628, 1629, 1630, 1631, 1632, 1633, 1634, 1635, 1636, 1637, 1638, 1639, 1654 => { return; }, // append and prelude setup
         1477 => { return; }, // gc_text traces each active animation overlay

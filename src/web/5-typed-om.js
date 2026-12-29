@@ -3,7 +3,7 @@ const { declaredMap, computedMap, CSSFACTORIES } = (() => {
 const V = $.symbol('style value');
 const { tokenize, UNITS, numText, splitComma } = CSSV;
 const make = (C, d) => { const o = Object.create(C.prototype); hide(o, V, d); return o; };
-const ofKind = (o, C) => o instanceof C && o[V];
+const ofKind = (o, C) => o instanceof C && Object.hasOwn(o, V) && o[V];
 // Keyword and unit values both store a scalar in v. Check the interface
 // before converting a setter argument or reading the shared slot.
 const valueData = (o, C) => {
@@ -147,6 +147,7 @@ class CSSNumericValue extends CSSStyleValue {
   max(...a) { const l = [...(this instanceof CSSMathMax ? this[V].list : [this]), ...a.map(numberish)]; if (simple(l)) return unit(Math.max(...l.map(x => x[V].v)), l[0][V].u); return new CSSMathMax(...l); }
   equals(...a) { return a.map(numberish).every(x => alike(this, x)); }
   to(u) {
+    valueData(this, CSSNumericValue);
     need(1, arguments, "'to' on 'CSSNumericValue'");
     u = unitName(str(u));
     if (!u) fail('SyntaxError', "Failed to execute 'to' on 'CSSNumericValue': Invalid unit for conversion");
@@ -157,6 +158,7 @@ class CSSNumericValue extends CSSStyleValue {
     return r;
   }
   toSum(...us) {
+    valueData(this, CSSNumericValue);
     us = us.map(u => { const n = unitName(str(u)); if (!n) fail('SyntaxError', "Failed to execute 'toSum' on 'CSSNumericValue': Invalid unit for conversion"); return n; });
     const s = sumOf(this);
     if (!s) throw new TypeError("Failed to execute 'toSum' on 'CSSNumericValue': Invalid value for conversion");
@@ -232,7 +234,10 @@ class CSSMathClamp extends CSSMathValue { constructor(a, b, c) { need(3, argumen
 tag(CSSMathClamp, 'CSSMathClamp');
 const mathTexts = (x, nested, bare) => {
   const d = x[V], open = bare ? '' : nested ? '(' : 'calc(', close = bare ? '' : ')';
-  if (x instanceof CSSUnitValue) return textOf(x);
+  if (x instanceof CSSUnitValue) {
+    if (!Number.isFinite(d.v) && d.u !== 'number') return numText(d.v) + ' * ' + textOf(unit(1, d.u));
+    return textOf(x);
+  }
   const sub = y => mathTexts(y, true, false);
   if (x instanceof CSSMathMin || x instanceof CSSMathMax) return `${d.op}(${d.list.map(y => mathTexts(y, true, true)).join(', ')})`;
   if (x instanceof CSSMathClamp) return `clamp(${partsOf(x).map(y => mathTexts(y, true, true)).join(', ')})`;
@@ -249,63 +254,65 @@ const numericFrom = t => {
   if (t.t === 'p') return unit(t.n, 'percent');
   if (t.t === 'd') { const u = unitName(t.u); return u ? unit(t.n, u) : null; }
   if (t.t !== 'f' || !CSSV.MATH.has(t.l)) return null;
-  const tree = CSSV.mathTree(t);
+  const tree = CSSV.typedMath(t);
   if (!tree) return null;
-  try { const x = fromTree(tree); if (!x) return null; return t.l === 'calc' && x instanceof CSSUnitValue ? new CSSMathSum(x) : x; } catch { return null; }
-};
-const absolute = (a, b) => { const x = UNITS[a[V].u], y = UNITS[b[V].u]; return !!x && !!y && x[0] === y[0] && !!x[1] && !!y[1]; };
-const fromTree = x => {
-  switch (x.k) {
-    case 'n': return unit(x.v, x.u === '' ? 'number' : x.u === '%' ? 'percent' : unitName(x.u));
-    case '+': {
-      const l = [];
-      for (const c of x.a) {
-        const y = fromTree(c);
-        if (!y) return null;
-        for (const z of y instanceof CSSMathSum ? y[V].list : [y]) {
-          if (z instanceof CSSUnitValue) {
-            const j = l.findIndex(o => o instanceof CSSUnitValue && (o[V].u === z[V].u || absolute(o, z)));
-            if (j >= 0) { const o = l[j], [p] = sumOf(o), [q] = sumOf(z); l[j] = o[V].u === z[V].u ? unit(o[V].v + z[V].v, o[V].u) : unit(p.v + q.v, Object.keys(p.m)[0]); continue; }
-          }
-          l.push(z);
-        }
-      }
-      return new CSSMathSum(...l);
-    }
-    case '*': {
-      const l = x.a.map(fromTree);
-      if (l.includes(null)) return null;
-      if (l.every(y => y instanceof CSSUnitValue) && l.filter(y => y[V].u !== 'number').length <= 1) return l[0].mul(...l.slice(1));
-      return new CSSMathProduct(...l);
-    }
-    case '-': { const y = fromTree(x.a[0]); return y && new CSSMathNegate(y); }
-    case '/': { const y = fromTree(x.a[0]); return y && new CSSMathInvert(y); }
-    case 'f': { const l = x.a.map(fromTree); if (l.includes(null)) return null; if (x.name === 'min') return new CSSMathMin(...l); if (x.name === 'max') return new CSSMathMax(...l); if (x.name === 'clamp') return new CSSMathClamp(...l); return null; }
-  }
-  return null;
+  try {
+    const value = readTyped(tree, true);
+    if (t.l === 'calc' && value instanceof CSSUnitValue) return new CSSMathSum(value);
+    return value;
+  } catch { return null; }
 };
 
 // A typed declaration keeps the operands of a calculation. Converting
 // through the CSS parser would fold them, and retaining the JavaScript
 // objects would let later writes to a CSSUnitValue change the declaration.
-const mathTree = (x, canonical = true) => {
+const unitNode = d => {
+  let u = d.u;
+  if (u === 'number') u = '';
+  if (u === 'percent') u = '%';
+  return { k:'n', v:d.v, u };
+};
+const mathTree = x => {
   const d = x[V];
   if (x instanceof CSSUnitValue) {
-    if (!canonical) return { k:'n', v:d.v, u:d.u === 'number' ? '' : d.u === 'percent' ? '%' : d.u };
     const [n] = sumOf(x), u = Object.keys(n.m)[0] || '';
-    return { k:'n', v:n.v, u:u === 'percent' ? '%' : u };
+    return unitNode({ v:n.v, u });
   }
-  const a = partsOf(x).map(y => mathTree(y, canonical));
+  const a = partsOf(x).map(mathTree);
   const k = { sum:'+', product:'*', negate:'-', invert:'/' }[d.op];
-  return k ? { k, a } : { k:'f', name:d.op, a };
+  if (!k) return { k:'f', name:d.op, a };
+  // Only like operations associate. Keep sums inside products grouped
+  // and preserve argument boundaries inside min(), max() and clamp().
+  if (k === '+' || k === '*') {
+    const terms = [];
+    for (const child of a) {
+      if (child.k === k) terms.push(...child.a);
+      else terms.push(child);
+    }
+    return { k, a:terms };
+  }
+  const child = a[0];
+  if (k === '/' && child.k === 'n' && !child.u) return { k:'n', v:1 / child.v, u:'' };
+  return { k, a };
 };
 const mathClass = { '+':CSSMathSum, '*':CSSMathProduct, '-':CSSMathNegate, '/':CSSMathInvert,
   min:CSSMathMin, max:CSSMathMax, clamp:CSSMathClamp };
-const readTyped = x => {
+const readTyped = (x, parsed = false) => {
   if (x.k === 'keyword') return keyword(x.v);
-  if (x.k === 'n') return fromTree(x);
+  if (x.k === 'n') {
+    if (!x.u) return unit(x.v, 'number');
+    if (x.u === '%') return unit(x.v, 'percent');
+    return unit(x.v, x.u);
+  }
   const ctor = mathClass[x.name || x.k];
-  return new ctor(...x.a.map(readTyped));
+  const args = x.a.map((child, i) => {
+    // Simplification folds subtraction into signed terms. Restore the
+    // operator only for parsed sums, never for a saved author object.
+    if (parsed && x.k === '+' && i && child.k === 'n' && child.v < 0)
+      return new CSSMathNegate(readTyped({ ...child, v:-child.v }));
+    return readTyped(child, parsed);
+  });
+  return new ctor(...args);
 };
 const mathCSS = tree => {
   const text = CSSV.mathTextOf(tree);
@@ -490,7 +497,8 @@ const reifyOne = (p, text, computed) => {
   return opaque(p, text);
 };
 const OPAQUE_WORDS = new Set(['font-family', 'transition-property', 'vertical-align', 'will-change']);
-const OPAQUE_NUMBERS = new Set(['aspect-ratio', 'border-image-slice', 'border-image-width', 'border-image-outset', 'rotate', 'scale', 'translate', 'object-position', 'vertical-align']);
+const positionLonghands = new Set(['object-position','perspective-origin','transform-origin']);
+const OPAQUE_NUMBERS = new Set([...positionLonghands, 'aspect-ratio', 'border-image-slice', 'border-image-width', 'border-image-outset', 'rotate', 'scale', 'translate', 'vertical-align']);
 const hasVar = text => CSSV.some(tokenize(text), CSSP.substitutes);
 // The computed value of a custom property that is registered with a type.
 const reifyRegistered = (p, text) => {
@@ -500,7 +508,7 @@ const reifyRegistered = (p, text) => {
     if (!CSSV.matchAll(CSSV.compile(way.trim()), T)) continue;
     const m = /^(?:<([a-z-]+)>|.*?)([+#]?)$/.exec(way.trim()), kind = m[1];
     if (kind === 'transform-list') return [reifyOne('transform', text, true)];
-    return (m[2] === '#' ? CSSP.splitList(text) : m[2] ? CSSP.splitTop(text) : [text]).map(t =>
+    return (m[2] === '#' ? CSSP.splitTypedList(text) : m[2] ? CSSP.splitTop(text) : [text]).map(t =>
       kind === 'image' ? reifyOne('background-image', t, true) : /^(?:color|url|string|transform-function)$/.test(kind) ? opaque(p, t) : reifyOne('--', t, true));
   }
   return null;
@@ -515,7 +523,7 @@ const reify = (p, text, computed) => {
 const propArg = (p, what) => { const n = p.startsWith('--') ? p : lc(p); if (n.startsWith('--') ? n.length > 2 : CSSP.isProperty(n)) return n; throw new TypeError(`Failed to execute ${what}: Invalid propertyName: ${p}`); };
 const parseValue = (p, text, what) => {
   const n = propArg(p, what), r = CSSP.parse(n, text);
-  if (!r || (n.startsWith('--') && text.trim() === '')) throw new TypeError(`Failed to execute ${what}: The value provided ('${text}') could not be parsed as a '${p}'.`);
+  if (!r || (n.startsWith('--') && CSSP.trimCSSWhitespace(text) === '')) throw new TypeError(`Failed to execute ${what}: The value provided ('${text}') could not be parsed as a '${p}'.`);
   const q = n.startsWith('--') ? n : CSSP.resolveName(n), sh = CSSP.SHORTS.get(q);
   return reify(q, n.startsWith('--') ? text : r.raw !== undefined ? r.raw : sh ? sh.longs.every(l => r[l] === r[sh.longs[0]] && CSSV.WIDE.has(r[l])) ? r[sh.longs[0]] : sh.text(l => r[l]) : r[q]);
 };
@@ -523,11 +531,15 @@ const parseValue = (p, text, what) => {
 const given = (p, v, what) => {
   const bad = () => { throw new TypeError(`Failed to execute ${what}: Invalid type for property`); };
   if (!(v instanceof CSSStyleValue)) { v = str(v); const r = CSSP.parse(p, v); if (!r) bad(); return r.raw !== undefined ? r.raw : p.startsWith('--') ? v : p in r ? r[p] : v; }
-  const d = v[V], text = textOf(v);
+  const d = valueData(v, CSSStyleValue);
+  // A typed negation prints as -(...) but the CSS parser needs -1 * (...).
+  const text = componentText(v);
   if (v instanceof CSSUnparsedValue) return text;
   if (d.prop && d.prop !== p) bad();
   if (p.startsWith('--')) { if ($.registered(p) !== null) bad(); return text; }
   if (v instanceof CSSTransformValue && p !== 'transform') bad();
+  // A token that parses as part of a position is not a typed position.
+  if (v instanceof CSSKeywordValue && positionLonghands.has(p) && !CSSV.WIDE.has(lc(text))) bad();
   if (p === 'shape-image-threshold' && v instanceof CSSNumericValue && !same(d.type, {})) bad();
   if (v instanceof CSSNumericValue && ((OPAQUE_NUMBERS.has(p) && !compound.test(p)) || gridLine.test(p))) bad();
   if (CSSP.SHORTS.has(p) && !d.prop && !CSSV.WIDE.has(lc(text))) bad();
@@ -539,7 +551,12 @@ const given = (p, v, what) => {
   if (v instanceof CSSUnitValue) { if (!CSSP.SHORTS.has(p) && d.u === 'number' && !/^(calc\()?[-+.\d]/.test(out)) bad(); if (d.u === 'number' && /[a-z%]/.test(out.replace(/^calc\(|[eE]/g, ''))) bad(); }
   return out;
 };
-const M = $.symbol('style map');
+const maps = new WeakMap();
+const mapData = (map, writable = false) => {
+  const source = maps.get(map);
+  if (!source || (writable && !source.set)) throw new TypeError('Illegal invocation');
+  return source;
+};
 const mapValues = (source, p) => {
   const typed = source.typed?.(p);
   if (typed) return [readTyped(typed)];
@@ -548,35 +565,51 @@ const mapValues = (source, p) => {
 };
 // Each operation reads the backing map, independent of public method overrides.
 const readMapProperty = (map, args, what) => {
-  if (!map || !Object.hasOwn(map, M)) throw new TypeError('Illegal invocation');
+  const source = mapData(map);
   need(1, args, what);
   const n = propArg(str(args[0]), what);
-  return mapValues(map[M], n.startsWith('--') ? n : CSSP.resolveName(n));
+  return mapValues(source, n.startsWith('--') ? n : CSSP.resolveName(n));
 };
 class StylePropertyMapReadOnly {
   constructor() { illegal(); }
   get(p) { return readMapProperty(this, arguments, "'get' on 'StylePropertyMapReadOnly'")[0]; }
   getAll(p) { return readMapProperty(this, arguments, "'getAll' on 'StylePropertyMapReadOnly'"); }
   has(p) { return readMapProperty(this, arguments, "'has' on 'StylePropertyMapReadOnly'").length > 0; }
-  get size() { return this[M].names().length; }
-  *entries() { const l = this[M].sorted ? sortedNames(this) : this[M].names(); for (const n of l) yield [n, mapValues(this[M], n)]; }
-  *keys() { for (const e of this.entries()) yield e[0]; }
-  *values() { for (const e of this.entries()) yield e[1]; }
-  forEach(f, t) { for (const [k, v] of this.entries()) f.call(t, v, k, this); }
+  get size() { return mapData(this).names().length; }
+  entries() { return iterate(mapData(this), 'entries'); }
+  keys() { return iterate(mapData(this), 'keys'); }
+  values() { return iterate(mapData(this), 'values'); }
+  forEach(f, t) {
+    const source = mapData(this);
+    if (typeof f !== 'function') throw new TypeError('Expected a callback');
+    for (const [k, v] of iterate(source, 'entries')) f.call(t, v, k, this);
+  }
 }
-const sortedNames = o => o[M].names().slice().sort((a, b) => { const x = a.startsWith('--') ? 2 : a[0] === '-' ? 1 : 0, y = b.startsWith('--') ? 2 : b[0] === '-' ? 1 : 0; return x - y || (a < b ? -1 : a > b ? 1 : 0); });
+// Validate the receiver before returning an iterator, even on an empty map.
+function* iterate(source, kind) {
+  let names = source.names();
+  if (source.sorted) names = sortedNames(names);
+  for (const n of names) {
+    if (kind === 'keys') yield n;
+    else if (kind === 'values') yield mapValues(source, n);
+    else yield [n, mapValues(source, n)];
+  }
+}
+const sortedNames = names => names.slice().sort((a, b) => { const x = a.startsWith('--') ? 2 : a[0] === '-' ? 1 : 0, y = b.startsWith('--') ? 2 : b[0] === '-' ? 1 : 0; return x - y || (a < b ? -1 : a > b ? 1 : 0); });
 hide(StylePropertyMapReadOnly.prototype, Symbol.iterator, StylePropertyMapReadOnly.prototype.entries);
 tag(StylePropertyMapReadOnly, 'StylePropertyMapReadOnly');
 class StylePropertyMap extends StylePropertyMapReadOnly {
   set(p, ...vs) {
+    const source = mapData(this, true);
     need(1, arguments, "'set' on 'StylePropertyMap'");
     const what = "'set' on 'StylePropertyMap'", n = propArg(str(p), what), q = n.startsWith('--') ? n : CSSP.resolveName(n);
     if (!vs.length || (vs.length > 1 && !isList(q))) throw new TypeError(`Failed to execute ${what}: Invalid type for property`);
     if (vs.length > 1 && vs.some(v => v instanceof CSSUnparsedValue || (typeof v === 'string' && hasVar(v)) || (v instanceof CSSKeywordValue && CSSV.WIDE.has(lc(v.value))))) throw new TypeError(`Failed to execute ${what}: Invalid type for property`);
     const text = vs.map(v => given(q, v, what)).join(', ');
-    this[M].set(q, text, what, vs.length === 1 ? vs[0] : null);
+    source.set(q, text, what, vs.length === 1 ? vs[0] : null);
   }
   append(p, ...vs) {
+    const source = mapData(this, true);
     need(1, arguments, "'append' on 'StylePropertyMap'");
     const what = "'append' on 'StylePropertyMap'", n = propArg(str(p), what), q = n.startsWith('--') ? n : CSSP.resolveName(n);
     // A filter chain is one typed value on read. Append its functions
@@ -584,18 +617,22 @@ class StylePropertyMap extends StylePropertyMapReadOnly {
     const filters = q === 'filter' || q === 'backdrop-filter';
     if (!filters && !isList(q)) throw new TypeError(`Failed to execute ${what}: Property does not support multiple values`);
     if (!vs.length) return;
-    if (vs.some(v => v instanceof CSSUnparsedValue || (typeof v === 'string' && (hasVar(v) || CSSV.WIDE.has(lc(v.trim())))) || (v instanceof CSSKeywordValue && CSSV.WIDE.has(lc(v.value))))) throw new TypeError(`Failed to execute ${what}: Invalid type for property`);
-    const now = this[M].get(q), add = vs.map(v => given(q, v, what));
-    if (now ? hasVar(now) : this[M].names().includes(q)) throw new TypeError(`Failed to execute ${what}: Cannot append to a list containing a variable reference`);
-    this[M].set(q, [...(now ? [now] : []), ...add].join(filters ? ' ' : ', '), what);
+    if (vs.some(v => v instanceof CSSUnparsedValue || (typeof v === 'string' && (hasVar(v) || CSSV.WIDE.has(lc(CSSP.trimCSSWhitespace(v))))) || (v instanceof CSSKeywordValue && CSSV.WIDE.has(lc(v.value))))) throw new TypeError(`Failed to execute ${what}: Invalid type for property`);
+    const now = source.get(q), add = vs.map(v => given(q, v, what));
+    if (now ? hasVar(now) : source.names().includes(q)) throw new TypeError(`Failed to execute ${what}: Cannot append to a list containing a variable reference`);
+    source.set(q, [...(now ? [now] : []), ...add].join(filters ? ' ' : ', '), what);
   }
-  delete(p) { need(1, arguments, "'delete' on 'StylePropertyMap'"); const n = propArg(str(p), "'delete' on 'StylePropertyMap'"); this[M].remove(n); }
-  clear() { this[M].clear(); }
+  delete(p) {
+    const source = mapData(this, true);
+    need(1, arguments, "'delete' on 'StylePropertyMap'");
+    source.remove(propArg(str(p), "'delete' on 'StylePropertyMap'"));
+  }
+  clear() { mapData(this, true).clear(); }
 }
 tag(StylePropertyMap, 'StylePropertyMap');
 const declaredMap = (load, save) => {
   const o = Object.create(StylePropertyMap.prototype);
-  hide(o, M, {
+  maps.set(o, {
     get: p => DECLS.get(load(), p),
     typed: p => load().get(p)?.typed,
     names: () => [...load().keys()],
@@ -611,11 +648,11 @@ const declaredMap = (load, save) => {
           if (tree.k === '+' && tree.a.every(n => n.k === 'n' && n.u === 'deg')) {
             tree.a = [{ k:'n', v:tree.a.reduce((s,n) => s + n.v, 0), u:'deg' }];
           }
-          e.typed = value[V].type.time || value[V].type.angle ? tree : mathTree(value, false);
+          e.typed = tree;
           e.v = mathCSS(tree);
         } else if (value instanceof CSSUnitValue &&
                    (compound.test(p) || /opacity$/.test(p) && value[V].u === 'percent')) {
-          const n = mathTree(value, false);
+          const n = unitNode(value[V]);
           e.typed = e.v.startsWith('calc(') ? { k:'+', a:[n] } : n;
         } else if ((compound.test(p) || p === 'position-visibility') && value instanceof CSSKeywordValue) {
           e.typed = { k:'keyword', v:value.value };
@@ -630,7 +667,7 @@ const declaredMap = (load, save) => {
 };
 const computedMap = el => {
   const o = Object.create(StylePropertyMapReadOnly.prototype);
-  hide(o, M, {
+  maps.set(o, {
     sorted: true,
     get(p) {
       if (!$.connected(el)) return '';

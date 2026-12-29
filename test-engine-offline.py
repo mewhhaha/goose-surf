@@ -141,6 +141,32 @@ def check_capture(width, height):
         assert scanlines(replies[key], width, height, alpha) == expected, (width, height, key)
 
 
+def check_overdue_cast():
+    # Keep each task busy past the timer it just scheduled. The first
+    # callback advances the initial frame (1) to 2. When its ACK arrives,
+    # the next callback is already due. Supply no extra host tick.
+    script = """
+        const wait = () => {
+            const end = performance.now() + 30;
+            while (performance.now() < end) {}
+        };
+        requestAnimationFrame(() => {
+            document.body.style.background = 'red';
+            requestAnimationFrame(() => { document.body.style.background = 'blue'; });
+            wait();
+        });
+        wait();
+    """
+    out = submit('<!doctype html><body>', SIZE, [
+        cdp(1, "Runtime.evaluate", expression=script),
+        cdp(2, "Page.captureScreenshot", format="png", castViewport={"since": 2}),
+    ])
+    shots = [v for v in out if v.get("id") == 2]
+    assert len(shots) == 1, "Overdue capture required another host tick"
+    w, h = SIZE
+    assert scanlines(shots[0], w, h) == (b"\0" + b"\0\0\xff" * w) * h
+
+
 def check_noise():
     # Incompressible rows force the encoder to discard speculative output
     # and emit stored blocks. Construct the reference independently.
@@ -169,5 +195,6 @@ print("Offline engine: DOM and microtasks, bundled data PNG, standards/quirks sw
 
 for shape in ((16, 11900), (512, 342), (1936, 804)):
     check_capture(*shape)
+check_overdue_cast()
 check_noise()
 print("PNG checksums and RGB/RGBA scanlines match after edits and on high-entropy images")
