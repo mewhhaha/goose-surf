@@ -1662,6 +1662,13 @@ jobs:
         run: |
           KS_HOST= timeout 120s node test/kept-layout.mjs
           KS_HOST=out/ks-serve timeout 120s node test/kept-layout.mjs
+      - &measured_edges
+        name: Check percentages in what a grid measures twice on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/measured-edges.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/measured-edges.mjs
       - &decorations
         name: Compare the full decoration selection with the recorded baseline
         env:
@@ -2346,6 +2353,7 @@ jobs:
       - *paint_only_changes
       - *kept_scrolled
       - *kept_layout
+      - *measured_edges
       - *media
       - *huge_replies
       - *webgl
