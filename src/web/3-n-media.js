@@ -7,7 +7,7 @@ const mediaState = n => n[MOVIE] || hide(ofMedia(n), MOVIE, {
   run: 0, network: 0, ready: 0, error: null, url: '', object: null, movie: null, clean: true,
   paused: true, auto: true, time: 0, start: 0, clock: null, seeking: 0, started: false, attached: false, update: 0,
   rate: 1, baseRate: 1, pitch: true, volume: 1, muted: null, pending: [], taken: [], played: [],
-  index: -1, decoder: 0, pixels: null, place: null, waiting: false, go: null, request: 0,
+  index: -1, presented: 0, decoder: 0, pixels: null, place: null, waiting: false, go: null, request: 0,
 });
 // A page can call the methods on anything.
 const ofMedia = n => {
@@ -16,7 +16,7 @@ const ofMedia = n => {
 };
 const MEDIA_MOST = 1 << 24;   // the largest file that is read into memory
 const mediaTime = s => !s ? 0 : s.clock === null ? s.time :
-  Math.max(0, Math.min(s.movie.duration, s.time + Math.max(0, K.now() - s.clock) / 1000 * s.rate));
+  Math.max(0, Math.min(s.stream ? s.stream.reach : s.movie.duration, s.time + Math.max(0, K.now() - s.clock) / 1000 * s.rate));
 const mediaTask = (n, s, f) => { const run = s.run; queueTask(() => { if (s.run === run) f(); }); };
 // What selectors ask about the element, in its state. :muted is the attribute
 // until a script says something else.
@@ -60,7 +60,7 @@ const letGoMedia = s => {
   if (s.blocking) { s.blocking = false; K.settle(); }
 };
 const mediaMuted = n => { const s = mediaState(n); return s.muted ?? $.attr(n, 'muted') !== null; };
-const mediaEnded = (n, s) => s.ready >= 1 && s.rate >= 0 && $.attr(n, 'loop') === null && mediaTime(s) >= s.movie.duration;
+const mediaEnded = (n, s) => s.ready >= 1 && s.rate >= 0 && $.attr(n, 'loop') === null && mediaTime(s) >= s.movie.duration && (!s.stream || s.stream.view.ended);
 
 // ------------------------------------------------------------------ the clock
 const playingMedia = new Set();
@@ -75,6 +75,7 @@ const freezeMedia = s => {
 // The clock runs while the element is playing and has what it plays.
 const runMedia = (n, s) => {
   if (s.clock !== null || s.paused || s.ready < 3 || s.seeking || s.error || mediaEnded(n, s)) return;
+  if (s.stream) s.stream.reach = reachOf(s, s.time);
   s.started = true;
   K.posterGone(n);
   s.attached = $.connected(n);
@@ -86,9 +87,10 @@ const runMedia = (n, s) => {
 const mediaTick = (n, s) => {
   clearTimeout(s.timer);
   if (s.clock === null || s.rate === 0) return;
-  const t = mediaTime(s), { duration, times } = s.movie;
-  let next = s.rate > 0 ? duration : 0;
-  if (times && s.rate > 0) next = Math.min(next, times[s.index + 1] ?? duration);
+  const t = mediaTime(s), { times } = s.movie, end = s.stream ? s.stream.reach : s.movie.duration;
+  let next = s.rate > 0 ? end : 0;
+  if (times && s.rate > 0) next = Math.min(next, times[s.index + 1] ?? end);
+  if (s.stream) for (const r of s.stream.view.runs) if (r.start > t) next = Math.min(next, r.start);
   if (s.rate > 0) next = Math.min(next, nextCueChange(n, t));
   s.timer = setTimeout(() => mediaMarch(n, s), Math.max(1, Math.min(250, Math.ceil((next - t) / s.rate * 1000))));
 };
@@ -96,11 +98,13 @@ const mediaMarch = (n, s) => {
   if (s.clock === null) return;
   if (s.attached && !$.connected(n) && PIP.el !== n) { K.pauseMedia(n); return; }
   const t = mediaTime(s), { duration, times } = s.movie;
-  if (times && !showVideoFrame(n, s, t)) { breakMedia(n, s); return; }
+  if (s.stream ? !showStreamFrame(n, s, t) : times && !showVideoFrame(n, s, t)) { breakMedia(n, s); return; }
   marchCues(n, s, true);
   if (s.clock === null) return;
   const over = s.end !== undefined && t >= s.end;
   if (over) { s.end = undefined; K.pauseMedia(n); return; }
+  // Here a stream has no more yet.
+  if (s.stream && !s.stream.view.ended && t >= s.stream.reach) { syncStream(n, s); return; }
   if (s.rate > 0 && t >= duration) {
     if ($.attr(n, 'loop') !== null) { seekMedia(n, 0); return; }
     freezeMedia(s);
@@ -120,18 +124,20 @@ const mediaMarch = (n, s) => {
     return;
   }
   if (s.rate < 0 && t <= 0) { freezeMedia(s); mediaEvent(n, s, 'timeupdate'); return; }
-  if (K.now() - s.update >= 250) { s.update = K.now(); mediaEvent(n, s, 'timeupdate'); }
+  if (K.now() - s.update >= 250) { s.update = K.now(); s.stream?.source.say?.('time', t); mediaEvent(n, s, 'timeupdate'); }
   mediaTick(n, s);
 };
 // Elements that were taken out of the document stop.
 K.mediaRemoved = () => {
   if (playingMedia.size) queueMicrotask(() => { for (const n of [...playingMedia]) if (n[MOVIE].attached && !$.connected(n) && PIP.el !== n) K.pauseMedia(n); });
 };
-const breakMedia = (n, s) => {
+const breakMedia = (n, s) => failMedia(n, s, 3, 'Video decode failed');
+const failMedia = (n, s, code, why) => {
   freezeMedia(s);
   releaseDecoder(s);
   playingMedia.delete(n);
-  s.error = mediaError(3, 'Video decode failed');
+  s.error = mediaError(code, why);
+  s.stream?.source.say?.('broken');
   s.network = 1;
   settlePlays(s.pending, 'NotSupportedError');
   mediaEvent(n, s, 'error');
@@ -197,7 +203,7 @@ const showVideoFrame = (n,s,time) => {
       }
       s.pixels = result;
       if (!s.poster) { $.showImage(n,result[0]); K.lookAgain?.(n); }
-      s.presented = (s.presented || 0)+1;
+      s.presented++;
       s.presentedAt = K.now();
       s.processing = (s.presentedAt-started)/1000;
       if (n[VIDEO_CALLBACKS]?.size) {
@@ -217,13 +223,23 @@ const showVideoFrame = (n,s,time) => {
 const seekMedia = (n, time) => {
   const s = mediaState(n);
   if (s.ready < 1) { s.start = time; return; }
+  if (s.stream) {
+    time = nearestIn(streamSeekable(s.stream), time);
+    if (time === null) return;
+  }
   freezeMedia(s);
   s.time = Math.max(0, Math.min(time, s.movie.duration));
-  const token = s.seeking = (s.seekId = (s.seekId || 0) + 1);
+  const token = s.seeking = (s.seekId = (s.seekId || 0) + 1), waits = s.stream && s.ready > 2 && !s.paused;
+  if (s.stream) s.ready = 1;
   markMedia(n, s);
   mediaTask(n, s, () => {
     fireSimple(n, 'seeking');
     if (s.seeking !== token || !s.movie) return;
+    if (s.stream) {
+      if (waits) mediaEvent(n, s, 'waiting');
+      seekStream(n, s, token);
+      return;
+    }
     if (s.movie.times && !showVideoFrame(n, s, s.time)) { s.seeking = 0; markMedia(n, s); breakMedia(n, s); return; }
     if (s.paused) releaseDecoder(s);
     s.started = true;
@@ -236,14 +252,16 @@ const seekMedia = (n, time) => {
       fireSimple(n, 'timeupdate');
       fireSimple(n, 'seeked');
       runMedia(n, s);
-      if (!s.paused && s.clock === null && s.ready >= 3 && !s.seeking && mediaEnded(n, s)) { s.clock = K.now(); mediaMarch(n, s); }
+      startAtEnd(n, s);
     });
   });
 };
+// Playing at the end is over at once.
+const startAtEnd = (n, s) => { if (!s.paused && s.clock === null && s.ready >= 3 && !s.seeking && mediaEnded(n, s)) { s.clock = K.now(); mediaMarch(n, s); } };
 // What the element's controls show.
 const mediaLook = (n, s) => {
   markMedia(n, s);
-  if ($.attr(n, 'controls') !== null) $.mediaLook(n, mediaTime(s), s.movie ? s.movie.duration : -1, (s.ready ? 1 : 0) | (mediaMuted(n) ? 2 : 0) | (s.paused ? 0 : 4));
+  if ($.attr(n, 'controls') !== null) $.mediaLook(n, mediaTime(s), s.movie?.duration < Infinity ? s.movie.duration : -1, (s.ready ? 1 : 0) | (mediaMuted(n) ? 2 : 0) | (s.paused ? 0 : 4));
 };
 K.controlsShown = n => mediaLook(n, mediaState(n));
 // The poster gives way to the video.
@@ -275,7 +293,9 @@ K.playsHidden = () => {
 };
 K.frameRendered = () => {
   const p = K.frameParent, el = p && p.elementAt(K.framePlace);
-  if (!el) return true;
+  // A remote frame has no local embedding element. Its document has
+  // no layout boxes while the host suspends rendering.
+  if (!el) return !K.inFrame || !!$.rects(document.documentElement).length;
   const size = $.rects(el).length ? $.metrics(el, 1) : null;
   return !!size && size[2] > 0 && size[3] > 0 && $.style(el, 'visibility') === 'visible' && p.frameRendered();
 };
@@ -294,7 +314,7 @@ const startPlaying = (n, s) => {
 K.playMedia = n => {
   const s = mediaState(n);
   if (s.error?.code === 4) return Promise.reject(new DOMException(s.error.message, 'NotSupportedError'));
-  if (K.frameParent && !K.playsHidden() && !K.frameRendered()) return Promise.reject(new DOMException('The frame that this is in does not play while it is hidden.', 'NotAllowedError'));
+  if (!K.playsHidden() && !K.frameRendered()) return Promise.reject(new DOMException('The frame that this is in does not play while it is hidden.', 'NotAllowedError'));
   const promise = new Promise((resolve, reject) => s.pending.push({ resolve, reject }));
   if (s.network === 0) selectMedia(n);
   s.go?.();
@@ -353,7 +373,10 @@ const forgetMovie = (n, s) => {
     $.natural(n, null);
     if ($.attr(n, 'poster')) K.image(n, true);
   }
-  s.movie = s.pixels = null;
+  const source = s.stream?.source;
+  s.movie = s.pixels = s.stream = null;
+  s.presented = 0;
+  if (source) { if (source.close) source.close(); else closeSource(source); }
   s.poster = false;
   s.later = null;
   s.index = -1;
@@ -370,9 +393,9 @@ K.loadMedia = n => {
   for (const { list, how } of s.taken.splice(0)) settlePlays(list, how);
   if (was === 1 || was === 2) mediaEvent(n, s, 'abort');
   if (was) {
-    mediaEvent(n, s, 'emptied');
     const time = mediaTime(s);
     forgetMovie(n, s);
+    mediaEvent(n, s, 'emptied');
     marchCues(n, s);
     if (!s.paused) { s.paused = true; settlePlays(s.pending, 'AbortError'); }
     s.time = 0;
@@ -426,6 +449,8 @@ K.mediaSource = n => {
 };
 const selectMedia = n => {
   const s = mediaState(n), token = s.selecting = {}, run = s.run;
+  // (Its URL can be revoked right after this.)
+  const said = !s.object && $.attr(n, 'src'), source = said ? mediaSourceAt(mediaURL(said, n) || '') : null;
   s.network = 3;
   holdMedia(n, s);
   queueMicrotask(() => {
@@ -454,6 +479,7 @@ const selectMedia = n => {
       settlePlays(list, 'NotSupportedError');
       letGoMedia(s);
     });
+    if (s.object?.[HANDLE]) { s.url = ''; attachStream(n, s, farSource(s.object), none); return; }
     if (s.object) { s.url = ''; fetchMedia(n, s, URL.createObjectURL(s.object), none, true); return; }
     if (src === null) {
       s.place = new G.Range();
@@ -464,6 +490,7 @@ const selectMedia = n => {
     const url = src === '' ? null : mediaURL(src, n);
     if (!url) { s.network = 3; none(); return; }
     s.url = url;
+    if (source) { attachStream(n, s, source, none); return; }
     s.dangling = dangles(src);
     // Data that holds no media is known at once.
     if (/^data:(?:text\/|,|;)/i.test(url)) s.network = 3;
@@ -487,6 +514,8 @@ const nextSource = (n, s) => {
   const url = src ? mediaURL(src, c) : null;
   if (!url || type && !mediaCanPlay(type) || media && !$.media(media)) { next(); return; }
   s.url = url;
+  const source = mediaSourceAt(url);
+  if (source) { attachStream(n, s, source, next); return; }
   s.dangling = dangles(src);
   fetchMedia(n, s, url, next);
 };
@@ -531,8 +560,14 @@ const fetchMedia = (n, s, url, bad, own = false) => {
       let movie = null;
       try {
         tried = size;
-        if (early && !decode && pictures && mayHavePictures(unpack(parts[0]))) throw new TypeError('No decoder');
-        if (whole || early && size < 1 << 17) movie = openMedia(unpack(parts.join('')), whole ? 0 : total, pictures);
+        const timingOnly = !decode && pictures && $.connected(n) && !$.rects(n).length && K.playsHidden();
+        if (early && !decode && pictures && !timingOnly && mayHavePictures(unpack(parts[0]))) throw new TypeError('No decoder');
+        if (whole || early && size < 1 << 17) {
+          const bytes = unpack(parts.join(''));
+          if (timingOnly && whole && mediaKind(bytes) === 'mp4' && hasPictures(bytes, 'mp4'))
+            movie = videoMP4(bytes, false, true);
+          else movie = openMedia(bytes, whole ? 0 : total, pictures);
+        }
         if (!movie && size > MEDIA_MOST) throw new TypeError('Too large');
       } catch { known = true; stop(); bad(); return; }
       if (!movie) return;
@@ -545,7 +580,7 @@ const fetchMedia = (n, s, url, bad, own = false) => {
       gotMedia(n, s, movie, bad);
     });
   };
-  if ($.attr(n, 'preload') !== null && lc($.attr(n, 'preload')) === 'none' && s.paused && $.attr(n, 'autoplay') === null) {
+  if ($.attr(n, 'preload') !== null && lc($.attr(n, 'preload')) === 'none' && s.paused && $.attr(n, 'autoplay') === null && !(url.startsWith('blob:') && !blobs.has(url))) {
     s.go = go;
     s.network = 1;
     mediaEvent(n, s, 'suspend');
@@ -578,7 +613,7 @@ const gotMedia = (n, s, movie, bad) => {
       markMedia(n, s);
       mediaEvent(n, s, 'canplay');
       if (!s.paused) notePlaying(n, s);
-      else if (s.auto && $.attr(n, 'autoplay') !== null && (!K.frameParent || K.playsHidden() || K.frameRendered())) startPlaying(n, s);
+      else if (s.auto && $.attr(n, 'autoplay') !== null && (K.playsHidden() || K.frameRendered())) startPlaying(n, s);
       mediaEvent(n, s, 'canplaythrough');
     });
   });

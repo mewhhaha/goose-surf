@@ -202,7 +202,8 @@ const fromData = url => {
   return { status: 200, statusText: 'OK', headers: [['content-type', m[1] || 'text/plain;charset=US-ASCII']], bytes };
 };
 
-// Bounded in-memory HTTP cache per browser context (RFC 9111 subset).
+// In-memory HTTP cache per browser context (RFC 9111 subset). The limit in
+// bytes is for all contexts together.
 const CACHE_MAX_ENTRIES = 2048;
 const CACHE_MAX_BYTES = 96 * 1024 * 1024;
 const CACHE_MAX_ITEM = 12 * 1024 * 1024;
@@ -757,6 +758,10 @@ export class Logins {
   clear() { this.#origins.clear(); this.empty = true; }
 }
 
+// Caches with contents, the one that was longest without a new entry first.
+const filled = new Set();
+let filledBytes = 0;
+
 export class HttpCache {
   _entries = new Map(); // url -> entry[] (variants by Vary/cred)
   _byBase = new Map(); // base url -> Set<url> for No-Vary-Search entries
@@ -764,12 +769,19 @@ export class HttpCache {
   _count = 0;
   pending = new Map(); // key -> Promise for cold subresource coalescing
 
+  _resize(n) {
+    this._bytes += n;
+    filledBytes += n;
+    if (n > 0) { filled.delete(this); filled.add(this); }
+    else if (this._bytes === 0) filled.delete(this);
+  }
+  _dropOldest() { this._dropUrl(this._entries.keys().next().value); }
   _dropUrl(key) {
     const list = this._entries.get(key);
     if (!list) return;
     for (const e of list) {
       e.bytes?.releaseRaw?.();
-      this._bytes -= e.bytes.length;
+      this._resize(-e.bytes.length);
       this._count--;
     }
     this._entries.delete(key);
@@ -781,7 +793,7 @@ export class HttpCache {
     for (const list of this._entries.values()) {
       for (const e of list) e.bytes?.releaseRaw?.();
     }
-    this._entries.clear(); this._byBase.clear(); this._bytes = 0; this._count = 0;
+    this._entries.clear(); this._byBase.clear(); this._resize(-this._bytes); this._count = 0;
   }
   clearOrigin(origin) {
     for (const [k] of [...this._entries]) {
@@ -937,7 +949,7 @@ export class HttpCache {
     const prevIdx = list.findIndex(e => e.sig === sig);
     if (prevIdx >= 0) {
       list[prevIdx].bytes?.releaseRaw?.();
-      this._bytes -= list[prevIdx].bytes.length;
+      this._resize(-list[prevIdx].bytes.length);
       this._count--;
       list.splice(prevIdx, 1);
     }
@@ -950,12 +962,10 @@ export class HttpCache {
       if (!set) { set = new Set(); this._byBase.set(b, set); }
       set.add(url);
     }
-    this._bytes += bytes.length;
+    this._resize(bytes.length);
     this._count++;
-    while (this._count > CACHE_MAX_ENTRIES || this._bytes > CACHE_MAX_BYTES) {
-      const oldest = this._entries.keys().next().value;
-      this._dropUrl(oldest);
-    }
+    while (this._count > CACHE_MAX_ENTRIES) this._dropOldest();
+    while (filledBytes > CACHE_MAX_BYTES) filled.values().next().value._dropOldest();
     return entry;
   }
 }
@@ -1845,6 +1855,13 @@ export class PageNetwork {
         let bytes = response.bytes;
         const cleanHeaders = response._entry ? response.headers : response.headers.filter(([k]) => !/^set-cookie/i.test(k));
         const last = { status: response.status, statusText: response.statusText, headers: cleanHeaders, url: hop, bytes, type: meta ? meta.contentType : get('content-type'), mime, disposition: meta ? meta.disposition : get('content-disposition'), redirected: hop !== url, crossed, cors: script && tainted && mode !== 'no-cors', opaque: script && tainted && mode === 'no-cors', muted: kind === 'script' && tainted && mode === 'no-cors' };
+        // A sandboxed frame cannot instantiate a PDF viewer. Check the
+        // incoming frame flags even on its first load, before any download.
+        if (kind === 'document' && frame.parent && frame.flags && mime === 'application/pdf' &&
+            !/^attachment/i.test(last.disposition)) {
+          await response.stream?.body?.cancel();
+          return { ...fail('net::ERR_BLOCKED_BY_RESPONSE'), sandboxedPDF:true };
+        }
         // Once the response is a download, enforce the active sandbox
         // before consuming any of the attachment body or caching it.
         if (kind === 'document' && !displayable(last) && !frame.allows('downloads')) {

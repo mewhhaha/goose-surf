@@ -119,7 +119,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends clang binutils pkg-config libsoup-3.0-dev libjson-c-dev libfontconfig1-dev libicu-dev libssl-dev libbrotli-dev zlib1g-dev libzstd-dev liblz4-1
           npm ci --prefix examples
       - &compile_browser
-        name: Build from source
+        name: Build from source and check Classic navigation on both hosts
         id: build
         env:
           KS_BUILD_TIMINGS: '1'
@@ -127,15 +127,39 @@ jobs:
           KS_SPLIT_BROWSER: ${{ (env.KS_ENGINE_BACKEND == 'aot' || github.event_name == 'pull_request' || (inputs.cold_pr_baseline && !inputs.runtime_benchmarks && !inputs.frame_retention && !inputs.cold_canvas && !inputs.repaint_ab && !inputs.animation_ab)) && '1' || '0' }}
         run: |
           time bash build.sh --browser
+          export KITESURF_TEST_DEPS="$GITHUB_WORKSPACE/examples"
+          KS_HOST= node test/webdriver-classic.mjs
+          KS_HOST=out/ks-serve node test/webdriver-classic.mjs
           python3 -B tools/engine_layout.py out "$KS_ENGINE_BACKEND"
       - &gc
         name: Exercise engine collection and weak references
         run: timeout 120s python3 test-engine-gc.py
+      - &queue_operations
+        name: Check Map eviction, shift and splice on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/queue-operations.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/queue-operations.mjs
       - &node_regressions
         name: Run regressions on the Node host
         env:
           KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
         run: node test/playwright-features.mjs events websocketLargeMessages scrollIntoViewIfNeededPlaces temporalNow temporalArithmetic privateFileSystem privateFileSystemWorker webAudioGraph webAudioOffline watchedChanges blockCopies styleWriteText resourceTiming messageEventPorts xmlGeneratedPrefixes scrollEndReentrant scrollEndInLocalFrame scrollEndWheelInExternalFrame textareaReplacementNewlines requiredRadioValidity radioValidityBrowserComparison combinedUprightEmphasisPixels selectionDecorationMoves rubyBaseDecoration blurredDecorationShadow nestedDecorationOrder decorationInsetBoxEdges scrollNonFiniteOffsets typedPositions identifierBoundaries screencast castViewport castLifecycle canvasTextDirection canvasFontCache canvasFontDrawAfterLoad autoButtonValiditySelectors defaultButtonFormOwner implicitSubmitRealButton imageSubmitCoordinates customControlFormEntries customControlValidity customControlParserAndId malformedTableFormOwner customControlResetOrder transformCacheTargetGeometry staticSelectionDecoration selectionWaveOriginComparison reversedCounterMath anchorMutationGeometry compiledAppendGeometry structuredCloneErrorGraph nestedWorkerReply firstLineAfterReflow rubyAnnotationGeometry fontSynthesisRendering inspectorSourceRanges inspectorLiveCascadeComparison inspectorDomMutations inspectorCssFull inspectorGeometryAndOverlay anchorInvalidation debuggerPauses debuggerSources debuggerBreakpointsAndStepping debuggerSiblingClosures debuggerScopesAndEval debuggerSourcesAndAsyncStacks
+      - &transform_toggles
+        name: Compare first and removed transforms with a full layout on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/transform-toggles.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/transform-toggles.mjs
+      - &transition_lists
+        name: Check lists of transitions on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/transition-lists.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/transition-lists.mjs
       - &native_regressions
         name: Run regressions on the native host
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -143,6 +167,13 @@ jobs:
           KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
           KS_HOST: out/ks-serve
         run: node test/playwright-features.mjs events websocketLargeMessages scrollIntoViewIfNeededPlaces temporalNow temporalArithmetic privateFileSystem privateFileSystemWorker webAudioGraph webAudioOffline watchedChanges blockCopies styleWriteText resourceTiming messageEventPorts xmlGeneratedPrefixes scrollEndReentrant scrollEndInLocalFrame scrollEndWheelInExternalFrame textareaReplacementNewlines requiredRadioValidity radioValidityBrowserComparison combinedUprightEmphasisPixels selectionDecorationMoves rubyBaseDecoration blurredDecorationShadow nestedDecorationOrder decorationInsetBoxEdges scrollNonFiniteOffsets typedPositions identifierBoundaries screencast castViewport castLifecycle canvasTextDirection canvasFontCache canvasFontDrawAfterLoad autoButtonValiditySelectors defaultButtonFormOwner implicitSubmitRealButton imageSubmitCoordinates customControlFormEntries customControlValidity customControlParserAndId malformedTableFormOwner customControlResetOrder transformCacheTargetGeometry staticSelectionDecoration selectionWaveOriginComparison reversedCounterMath anchorMutationGeometry compiledAppendGeometry structuredCloneErrorGraph nestedWorkerReply firstLineAfterReflow rubyAnnotationGeometry fontSynthesisRendering inspectorSourceRanges inspectorLiveCascadeComparison inspectorDomMutations inspectorCssFull inspectorGeometryAndOverlay anchorInvalidation debuggerPauses debuggerSources debuggerBreakpointsAndStepping debuggerSiblingClosures debuggerScopesAndEval debuggerSourcesAndAsyncStacks
+      - &adopted_sheets
+        name: Check shared adopted style sheets on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 30s node test/adopted-sheets.mjs
+          KS_HOST=out/ks-serve timeout 30s node test/adopted-sheets.mjs
 
       - &scene_stream
         name: Verify scene streams, exact vertical strips and recovery on both hosts
@@ -157,6 +188,13 @@ jobs:
             grep -Eq '^ok +sceneStream ' "out/scene-$mode.log"
             timeout 120s node test/scene-strips.mjs
           done
+      - &svg_layers
+        name: Check the layers of effects in drawings on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/svg-layers.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/svg-layers.mjs
       - &attribute_places
         name: Check attribute reuse after collection on both hosts
         env:
@@ -164,12 +202,26 @@ jobs:
         run: |
           KS_HOST= timeout 30s node test/attribute-places.mjs
           KS_HOST=out/ks-serve timeout 30s node test/attribute-places.mjs
+      - &animation_frames
+        name: Check the pace of observers beside animations on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/animation-frames.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/animation-frames.mjs
       - &startup
         name: Compare debugger target startup on both Goose hosts
         run: |
           timeout 25s node test/target-start.mjs --node
           KS_HOST=out/ks-serve timeout 25s node test/target-start.mjs
 
+      - &input_labels
+        name: Check the labels of form controls on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/input-labels.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/input-labels.mjs
       - &launchers
         name: Launch the native host from Playwright, Vitest and Puppeteer
         run: |
@@ -204,6 +256,13 @@ jobs:
           KS_HOST= node test/playwright-features.mjs pinnedSelectionDecoration decorationSkipSpacesModes pinnedEmphasisRuby editingListCommandValues editingCommandArgumentComparison editingBlockFormatStateComparison textControlCommandHistory editingMixedCommandsComparison || rc=1
           KS_HOST=out/ks-serve node test/playwright-features.mjs pinnedSelectionDecoration decorationSkipSpacesModes pinnedEmphasisRuby editingListCommandValues editingCommandArgumentComparison editingBlockFormatStateComparison textControlCommandHistory editingMixedCommandsComparison || rc=1
           exit "$rc"
+      - &lazy_patterns
+        name: Check lazy regular expressions and their growth on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 30s node test/lazy-patterns.mjs
+          KS_HOST=out/ks-serve timeout 30s node test/lazy-patterns.mjs
       - &upstream
         name: Check out the pinned WPT runner
         id: wpt_runner
@@ -1438,6 +1497,14 @@ jobs:
             timeout 100s node "test-engine-$suite.mjs" examples/node_modules/playwright-core "$CHROMIUM" || rc=1
           done
           exit "$rc"
+      - &form_lookups
+        name: Check the controls of forms and radio groups on both hosts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.shell_setup.outcome == 'success' }}
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/form-lookups.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/form-lookups.mjs
       - &listboxes
         name: Compare listbox geometry and measure rounded edges
         if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.shell_setup.outcome == 'success' }}
@@ -1478,6 +1545,13 @@ jobs:
           print(host, 'list-counter cases passed:', len(results))
           PY
           done
+      - &control_watchers
+        name: Check that user input does not go through a page's accessors
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 30s node test/control-watchers.mjs
+          KS_HOST=out/ks-serve timeout 30s node test/control-watchers.mjs
       - &modules
         name: Check module scripts and worker variants against pinned Chromium
         if: ${{ !cancelled() && steps.wpt_deps.outcome == 'success' }}
@@ -1860,6 +1934,12 @@ jobs:
           CHROMIUM= timeout 80s node test/video-playback.mjs --webm --node
           timeout 100s node test/video-playback.mjs --webm
           timeout 100s node test/video-codecs.mjs
+      - &huge_replies
+        name: Check that a page's largest messages end only that page
+        if: ${{ !cancelled() && steps.shell_setup.outcome == 'success' }}
+        run: |
+          timeout 240s node test/huge-replies.mjs
+          KS_HOST=out/ks-serve timeout 240s node test/huge-replies.mjs
       - &webgl
         name: Compare WebGL interfaces and software scenes with and without Mesa
         if: ${{ !cancelled() && steps.wpt_deps.outcome == 'success' && steps.shell_setup.outcome == 'success' }}
@@ -1928,6 +2008,8 @@ jobs:
           CHROMIUM: /opt/goose-surf-ci-chromium/chrome-headless-shell
         run: |
           timeout 180s node test/playwright-frames.mjs
+          timeout 60s node test/iframe-policy.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/iframe-policy.mjs
           timeout 60s node test/responsive-frames.mjs
           KS_HOST=out/ks-serve timeout 60s node test/responsive-frames.mjs
           timeout 60s node test/many-frames.mjs
@@ -2160,6 +2242,7 @@ jobs:
       - *listboxes
       - *modules
       - *media
+      - *huge_replies
       - *webgl
       - *kept_nodes
       - *report_attempt
@@ -2183,19 +2266,29 @@ jobs:
       - *runner_deps
       - *select_tests
       - *gc
+      - *queue_operations
       - *node_regressions
+      - *transform_toggles
+      - *transition_lists
       - *native_regressions
+      - *adopted_sheets
       - *scene_stream
+      - *svg_layers
       - *attribute_places
+      - *animation_frames
       - *startup
+      - *input_labels
       - *launchers
       - *lato
+      - *lazy_patterns
       - *counters
+      - *control_watchers
       - *decorations
       - *retained
       - *shell_setup
       - *playwright_source
       - *playwright_fill
+      - *form_lookups
       - *playwright_frames
       - *report_attempt
       - *send_report

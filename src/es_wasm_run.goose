@@ -203,8 +203,14 @@ fn w_table_grow(es: Es&, x: i64, n: u64, v: u64) -> i64 {
 }
 fn w_mem_new(es: Es&, l: WLim) -> i64 {
     let n = (l.lo as! i64) * 65536;
-    es.w_mems.push(WMem { start: es.bytes.len, len: n, cap: n, hi: l.hi, has: l.has, big: l.big, shared: l.shared });
+    let mem = WMem { start: es.bytes.len, len: n, cap: n, hi: l.hi, has: l.has, big: l.big, shared: l.shared };
     bytes_grow_zero(es, n);
+    if es.w_free_mems.len > 0 {
+        let id = es.w_free_mems.pop();
+        es.w_mems[id] = mem;
+        return id;
+    }
+    es.w_mems.push(mem);
     return es.w_mems.len - 1;
 }
 fn w_mem_grow(es: Es&, x: i64, n: u64) -> i64 {
@@ -2904,7 +2910,16 @@ fn w_branch(es: Es&, at: i64, sp: i64, base: i64) -> i64 {
 // What a module gives and needs, for scripts: see web/5-wasm.js.
 fn w_inst_new(es: Es&, m: i64) -> i64 {
     let x = es.w_mods[m];
-    var at = es.w_links.len;
+    if x.free_instance >= 0 {
+        let id = x.free_instance;
+        let old = es.w_insts[id];
+        // While free, the module field links the next available slot.
+        es.w_mods[m].free_instance = old.mod;
+        es.w_insts[id].mod = m;
+        for k in old.funcs..(old.datas + x.ndatas * 2) { es.w_links[k] = -1; }
+        return id;
+    }
+    let at = es.w_links.len;
     let i = WInst { mod: m, funcs: at, tabs: at + x.nfuncs, mems: at + x.nfuncs + x.ntabs, globs: at + x.nfuncs + x.ntabs + x.nmems, tags: at + x.nfuncs + x.ntabs + x.nmems + x.nglobs, elems: at + x.nfuncs + x.ntabs + x.nmems + x.nglobs + x.ntags, datas: at + x.nfuncs + x.ntabs + x.nmems + x.nglobs + x.ntags + x.nelems * 2 };
     es.w_links.resize(at + x.nfuncs + x.ntabs + x.nmems + x.nglobs + x.ntags + x.nelems * 2 + x.ndatas * 2, -1);
     es.w_insts.push(i);

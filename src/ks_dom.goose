@@ -463,6 +463,7 @@ fn has_gate_words(es: Es&, v: i64) -> bool {
 fn touch_attr(es: Es&, n: i64, name: i64, was: i64, now: i64) {
     if name == A_FORM && was != now && es.parser_form_pairs.len > 0 { parsed_form_remove(es, n); }
     if es.nodes[n].ns == 1 || name == A_ID { es.use_ver += 1; }
+    if name == A_ID || name == A_NAME || name == A_FORM || name == A_TYPE { es.form_ver += 1; }
     // :has() invalidation may read and cache the old class list. Drop
     // it after invalidation, just before mutating the attribute.
     mark_attr_change(es, n, name, was, now);
@@ -773,7 +774,7 @@ fn noop_style_in_head(es: Es&, parent: i64, n: i64) -> bool {
 }
 // Node n comes into or (gone) goes out of parent's children.
 fn touch_tree(es: Es&, parent: i64, n: i64, gone: bool) {
-    if es.nodes[n].kind == NK_ELEMENT { es.element_ver += 1; }
+    if es.nodes[n].kind == NK_ELEMENT { es.element_ver += 1; es.form_ver += 1; }
     if es.nodes[n].ns == 1 || es.nodes[parent].ns == 1 || es.nodes[n].first >= 0 || es.nodes[n].ext >= 0 || es.nodes[n].kind == NK_ELEMENT && attr_has(es, n, A_ID) { es.use_ver += 1; }
     if noop_style_in_head(es, parent, n) {
         advance_dom_ver_inert(es);

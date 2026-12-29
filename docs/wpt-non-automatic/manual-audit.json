@@ -1,0 +1,176 @@
+{
+  "node-color": {
+    "card": {
+      "host": "node",
+      "surf": {
+        "gitCommit": "3a6fc343dcdcb39cc084de1e0094431545646ce7",
+        "gitTree": "d66abf30c86e58dbd9e6f7babdea089322329a79"
+      },
+      "wpt": "ed5a113c628a2fe255aad1861b2b6e6c230b1817",
+      "manifestSha256": "eafdc124a9e848c038ea79d281224b6189eb3ace8736a6077d58e754c482bfe4",
+      "url": "/css/CSS2/colors/color-applies-to-010.xht",
+      "kind": "visual",
+      "criterion": "Test passes if the \"Filler Text\" below is green and if there is a green marker bullet on its left-hand side.",
+      "checks": [
+        "greenText",
+        "greenBulletOnLeft"
+      ],
+      "frames": [
+        "view"
+      ],
+      "expectedResponses": {
+        "/css/CSS2/colors/color-applies-to-010.xht": {
+          "sha256": "3f2606594d67d8892412c35bb09f6951d136ce420897da437bb10dbf40298427",
+          "blob": "d3c122b5d9cb546590d669ace615249747857e8f",
+          "mime": "application/xhtml+xml",
+          "status": 200
+        }
+      }
+    },
+    "execution": "executed",
+    "state": "manual-required",
+    "verdict": null,
+    "attemptSha256": "78cd6162d0a65cc06368803a9c666c5fdd785ad5a4c1f6e8df39b0ce68c8e5e6",
+    "producer": {
+      "gitCommit": "3a6fc343dcdcb39cc084de1e0094431545646ce7",
+      "gitTree": "d66abf30c86e58dbd9e6f7babdea089322329a79",
+      "hostMode": "node",
+      "hostSha256": "60045f27ee214e6509921345db255109efd65cde2e88c15d6eefbea9a24804e9",
+      "ksEngineSha256": "6e3dca3e3cb0256e3483b1e07f4432b05ee285434ddf2fbed591f4fd0ff2af31"
+    }
+  },
+  "node-local": {
+    "card": {
+      "host": "node",
+      "surf": {
+        "gitCommit": "3a6fc343dcdcb39cc084de1e0094431545646ce7",
+        "gitTree": "d66abf30c86e58dbd9e6f7babdea089322329a79"
+      },
+      "wpt": "ed5a113c628a2fe255aad1861b2b6e6c230b1817",
+      "manifestSha256": "eafdc124a9e848c038ea79d281224b6189eb3ace8736a6077d58e754c482bfe4",
+      "url": "/css/css-backgrounds/background-attachment-local.html",
+      "kind": "manual",
+      "criterion": "Test passes if the image of the cat scrolls out of view when the blue-bordered containing block is scrolled.",
+      "checks": [
+        "catVisibleBefore",
+        "catScrolledOut"
+      ],
+      "frames": [
+        "before",
+        "after"
+      ],
+      "expectedResponses": {
+        "/css/css-backgrounds/background-attachment-local.html": {
+          "sha256": "3bb4bfef6833af2310890e781b05bf35107d34230101ae95231f1dd2ceb7d103",
+          "blob": "821c1c5445f1da1420398769381eae09493f4e08",
+          "mime": "text/html",
+          "status": 200
+        },
+        "/css/css-backgrounds/support/cat.png": {
+          "sha256": "18ca1a3f23c106c4b31f0faec34a24cb17d4f2cb31abd1a51df814ba3f58ed7d",
+          "blob": "85dd7324815b8f8ef1a1d0496224c1a0661db9d8",
+          "mime": "image/png",
+          "status": 200
+        }
+      }
+    },
+    "execution": "executed",
+    "state": "manual-required",
+    "verdict": null,
+    "attemptSha256": "8abe787b75e90e89451e7cbb1f3bb438cfc70713955dad5fd9177a2fb716150a",
+    "producer": {
+      "gitCommit": "3a6fc343dcdcb39cc084de1e0094431545646ce7",
+      "gitTree": "d66abf30c86e58dbd9e6f7babdea089322329a79",
+      "hostMode": "node",
+      "hostSha256": "60045f27ee214e6509921345db255109efd65cde2e88c15d6eefbea9a24804e9",
+      "ksEngineSha256": "6e3dca3e3cb0256e3483b1e07f4432b05ee285434ddf2fbed591f4fd0ff2af31"
+    }
+  },
+  "native-color": {
+    "card": {
+      "host": "native",
+      "surf": {
+        "gitCommit": "3a6fc343dcdcb39cc084de1e0094431545646ce7",
+        "gitTree": "d66abf30c86e58dbd9e6f7babdea089322329a79"
+      },
+      "wpt": "ed5a113c628a2fe255aad1861b2b6e6c230b1817",
+      "manifestSha256": "eafdc124a9e848c038ea79d281224b6189eb3ace8736a6077d58e754c482bfe4",
+      "url": "/css/CSS2/colors/color-applies-to-010.xht",
+      "kind": "visual",
+      "criterion": "Test passes if the \"Filler Text\" below is green and if there is a green marker bullet on its left-hand side.",
+      "checks": [
+        "greenText",
+        "greenBulletOnLeft"
+      ],
+      "frames": [
+        "view"
+      ],
+      "expectedResponses": {
+        "/css/CSS2/colors/color-applies-to-010.xht": {
+          "sha256": "3f2606594d67d8892412c35bb09f6951d136ce420897da437bb10dbf40298427",
+          "blob": "d3c122b5d9cb546590d669ace615249747857e8f",
+          "mime": "application/xhtml+xml",
+          "status": 200
+        }
+      }
+    },
+    "execution": "executed",
+    "state": "manual-required",
+    "verdict": null,
+    "attemptSha256": "955d18399e695f8eee2ea5771b06976dd402c23dca343461eb51f74226008693",
+    "producer": {
+      "gitCommit": "3a6fc343dcdcb39cc084de1e0094431545646ce7",
+      "gitTree": "d66abf30c86e58dbd9e6f7babdea089322329a79",
+      "hostMode": "native",
+      "hostSha256": "5c0197147d54fa79e0e00d86c8d3b86f15a45de47949adedba2184b1d1a23fdd",
+      "ksEngineSha256": "6e3dca3e3cb0256e3483b1e07f4432b05ee285434ddf2fbed591f4fd0ff2af31"
+    }
+  },
+  "native-local": {
+    "card": {
+      "host": "native",
+      "surf": {
+        "gitCommit": "3a6fc343dcdcb39cc084de1e0094431545646ce7",
+        "gitTree": "d66abf30c86e58dbd9e6f7babdea089322329a79"
+      },
+      "wpt": "ed5a113c628a2fe255aad1861b2b6e6c230b1817",
+      "manifestSha256": "eafdc124a9e848c038ea79d281224b6189eb3ace8736a6077d58e754c482bfe4",
+      "url": "/css/css-backgrounds/background-attachment-local.html",
+      "kind": "manual",
+      "criterion": "Test passes if the image of the cat scrolls out of view when the blue-bordered containing block is scrolled.",
+      "checks": [
+        "catVisibleBefore",
+        "catScrolledOut"
+      ],
+      "frames": [
+        "before",
+        "after"
+      ],
+      "expectedResponses": {
+        "/css/css-backgrounds/background-attachment-local.html": {
+          "sha256": "3bb4bfef6833af2310890e781b05bf35107d34230101ae95231f1dd2ceb7d103",
+          "blob": "821c1c5445f1da1420398769381eae09493f4e08",
+          "mime": "text/html",
+          "status": 200
+        },
+        "/css/css-backgrounds/support/cat.png": {
+          "sha256": "18ca1a3f23c106c4b31f0faec34a24cb17d4f2cb31abd1a51df814ba3f58ed7d",
+          "blob": "85dd7324815b8f8ef1a1d0496224c1a0661db9d8",
+          "mime": "image/png",
+          "status": 200
+        }
+      }
+    },
+    "execution": "executed",
+    "state": "manual-required",
+    "verdict": null,
+    "attemptSha256": "426b164104e3ba0ca6e83df94a003cedbf8f9e9f622f6c3f2fb09e541c22ed4c",
+    "producer": {
+      "gitCommit": "3a6fc343dcdcb39cc084de1e0094431545646ce7",
+      "gitTree": "d66abf30c86e58dbd9e6f7babdea089322329a79",
+      "hostMode": "native",
+      "hostSha256": "5c0197147d54fa79e0e00d86c8d3b86f15a45de47949adedba2184b1d1a23fdd",
+      "ksEngineSha256": "6e3dca3e3cb0256e3483b1e07f4432b05ee285434ddf2fbed591f4fd0ff2af31"
+    }
+  }
+}

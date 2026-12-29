@@ -66,10 +66,10 @@ const serialize = (value, transfer = [], what = '', forStorage = false) => {
     const kind = $.classOf(t) === CLS.buffer && !$.bufferInfo(t, 1) ? 'Y' :
       t[PORT] ? 'P' : t[BITMAP] ? 'B' : t[OFFSCREEN] ? 'C' : t[PICTURE] ? 'E' :
       t[MEDIA_DATA]?.name === 'AudioData' ? 'AD' : t[MEDIA_DATA]?.name === 'VideoFrame' ? 'VF' :
-      isA(t, 'readable') || isA(t, 'writable') || isA(t, 'transform') ? 'Z' : null;
+      t[HANDLE] ? 'MH' : isA(t, 'readable') || isA(t, 'writable') || isA(t, 'transform') ? 'Z' : null;
     if (!kind) notCloned('Value at index 0 does not have a transferable type.');
     if (seen.has(t)) {
-      const type = { Y:'ArrayBuffer', P:'Message port', B:'ImageBitmap', C:'OffscreenCanvas', E:'ElementImage', AD:'AudioData', VF:'VideoFrame', Z:'Stream' }[kind];
+      const type = { Y:'ArrayBuffer', P:'Message port', B:'ImageBitmap', C:'OffscreenCanvas', E:'ElementImage', AD:'AudioData', VF:'VideoFrame', MH:'MediaSourceHandle', Z:'Stream' }[kind];
       const earlier = kind === 'P' ? 'port' : kind === 'Z' ? 'stream' : type;
       notCloned(`${type} at index ${list.length} is a duplicate of an earlier ${earlier}.`);
     }
@@ -99,6 +99,7 @@ const serialize = (value, transfer = [], what = '', forStorage = false) => {
   // put(entry) first, then its parts, which may lead back to it
   const fields = (v, out) => { for (const k of Object.keys(v)) if (hasOwn(v, k)) out.push([k, ref(v[k])]); };
   const body = (v, put) => {
+    if (v[HANDLE]) notCloned('A MediaSourceHandle could not be cloned because it was not transferred.');
     const as = clonesAs(v);
     if (as) {
       if (forStorage && (as === 'WasmModule' || mediaTypes.has(as))) uncloneable(v);
@@ -165,6 +166,7 @@ const serialize = (value, transfer = [], what = '', forStorage = false) => {
       if (max >= 0 && $.bufferInfo(b, 2) < 0) $.bufferMark(b, max, 0);
       list[i] = ['Y', b];
     } else if (kind === 'P') { ports.push(i); list[i] = ['P', undock(t)]; }
+    else if (kind === 'MH') list[i] = ['MH', sendHandle(t, i)];
     else if (kind === 'AD' || kind === 'VF') {
       const state = t[MEDIA_DATA];
       list[i] = ['X', state.name, CLONES[state.name][0](t)];
@@ -224,6 +226,9 @@ const deserialize = ({ root, list, ports }, copyBuffers = false) => {
       case 'H': return made[at] = e[1];
       case 'T': { const b = val(e[2]), C = e[1] === 'DataView' ? DataView : G[e[1]]; return made[at] = e[4] === null ? new C(b, e[3]) : new C(b, e[3], e[4]); }
       case 'P': return made[at] = dock(e[1]);
+      case 'MH':
+        if (!G.MediaSourceHandle) notCloned('Interface unavailable in this realm.');
+        return made[at] = landHandle(e[1]);
       case 'Z': return made[at] = landStream(e);
     }
   };
@@ -232,11 +237,11 @@ const deserialize = ({ root, list, ports }, copyBuffers = false) => {
 };
 const structuredClone = (value, o) => deserialize(serialize(value, transferList(o && asObject(o, "Failed to execute 'structuredClone' on 'Window'").transfer), "'structuredClone' on 'Window'")).value;
 K.structuredClone = structuredClone;
-expose('structuredClone', function (value, options) {
+expose('structuredClone', function structuredClone(value, options = undefined) {
   checkWindow(this);
   need(1, arguments, "'structuredClone' on 'Window'");
   const other = K.realms && this && this !== G && keeperOf(this);
-  return (other && other.structuredClone || structuredClone)(value, options === null ? undefined : options);
+  return (other && other.structuredClone || K.structuredClone)(value, options === null ? undefined : options);
 });
 // A sequence<object>.
 const transferList = l => {
@@ -287,7 +292,7 @@ const wireEntry = e => {
     case 'H': return fail('DataCloneError', 'A SharedArrayBuffer could not be cloned.');
     case 'X': return wirePlatform(e, btoa);
     case 'B': return ['B', e[1], e[2], btoa(e[3])];
-    case 'P': return ['P', ship(e[1])];
+    case 'P': case 'MH': return [e[0], ship(e[1])];
     case 'C': return e[3] ? ['C', e[1], e[2], ship(e[3]), ...e.slice(4)] : e;
     case 'Z': return ['Z', ...e.slice(1).map(x => (typeof x === 'object' ? ship(x) : x))];
     case 'D': return ['D', Number.isNaN(e[1]) ? null : e[1]];
@@ -301,7 +306,7 @@ const unwire = text => {
       case 'Y': { const s = atob(e[1]), b = $.buffer(s.length, ArrayBuffer.prototype); $.unlatin1(s, b); if (e[2] >= 0) $.bufferMark(b, e[2], 0); return ['Y', b]; }
       case 'X': return wirePlatform(e, atob);
       case 'B': return ['B', e[1], e[2], atob(e[3])];
-      case 'P': return ['P', land(e[1])];
+      case 'P': case 'MH': return [e[0], land(e[1])];
       case 'C': return e[3] ? ['C', e[1], e[2], land(e[3]), ...e.slice(4)] : e;
       case 'Z': return ['Z', ...e.slice(1).map(x => (typeof x === 'object' ? land(x) : x))];
       default: return e;
@@ -309,12 +314,18 @@ const unwire = text => {
   }) };
 };
 // A message's event, at `target`; `messageerror` when its data cannot be read.
-const deliver = (target, record, init = {}, copyBuffers = false) => {
+const deliver = (target, record, init = {}, copyBuffers = false, sender = null) => {
   if (record.activation) init = { ...init, userActivation: navMade(UserActivation, record.activation) };
   let m;
-  try { m = deserialize(record, copyBuffers); } catch { fire(target, new MessageEvent('messageerror', init)); return; }
-  const ev = new MessageEvent('message', { ...init, ports: m.ports });
-  ev[DATA].data = m.value;
+  try { m = deserialize(record, copyBuffers); } catch {}
+  let ev;
+  if (m) {
+    ev = new MessageEvent('message', { ...init, ports: m.ports });
+    ev[DATA].data = m.value;
+  } else ev = new MessageEvent('messageerror', init);
+  // Only the delivering agent can supply a real origin. The public
+  // MessageEventInit.origin string is not proof of one.
+  if (sender) hide(ev, MESSAGE_ORIGIN, sender);
   fire(target, ev);
 };
 
@@ -406,7 +417,7 @@ K.portEvent = ({ id, data, closed }) => {
 const portOf = p => { if (!p || !p[PORT]) throw new TypeError('Illegal invocation'); return p[PORT]; };
 class MessagePort extends EventTarget {
   constructor() { illegal(); }
-  postMessage(message, options) {
+  postMessage(message, options = undefined) {
     portOf(this);
     need(1, arguments, "'postMessage' on 'MessagePort'");
     const metadata = {};
@@ -432,34 +443,40 @@ tag(MessageChannel, 'MessageChannel');
 // Broadcast channels: those of this process hear each other directly in
 // creation order, others of the same origin through the host.
 const sharedCasts = () => treeState.casts ??= [];
+const CAST_NAME = treeState.castName ??= $.symbol('broadcast channel name');
+const castName = channel => {
+  if (!_hasOwn.call(channel, CAST_NAME)) throw new TypeError('Illegal invocation');
+  return channel[CAST_NAME];
+};
 class BroadcastChannel extends EventTarget {
   constructor(name) {
     need(1, arguments, "construct 'BroadcastChannel'");
     super();
-    hide(this, '_name', usv(str(name)));
+    hide(this, CAST_NAME, usv(str(name)));
     hide(this, '_owner', K);
     // A page that goes away may still tell others, on their own queues.
     hide(this, '_queue', f => queueTask(f));
-    hide(this, '_deliver', (record, origin, copyBuffers) => { if (!K.left) deliver(this, record, { origin }, copyBuffers); });
+    hide(this, '_deliver', (record, origin, copyBuffers) => { if (!K.left) deliver(this, record, { origin }, copyBuffers, K.comparisonOrigin()); });
     if (!K.left) sharedCasts().push(this);
   }
-  get name() { return this._name; }
+  get name() { return castName(this); }
   postMessage(message) {
+    const name = castName(this);
     need(1, arguments, "'postMessage' on 'BroadcastChannel'");
     if (this._owner?.left || this._owner?.workerClosing) return;
     const list = sharedCasts();
     if (!list.includes(this)) fail('InvalidStateError', "Failed to execute 'postMessage' on 'BroadcastChannel': Channel is closed");
     const record = serialize(message, [], "'postMessage' on 'BroadcastChannel'");
-    hearCast(this._name, record, this);
+    hearCast(name, record, this);
     let data = null;
     try { data = wire(record); } catch { return; }
-    $.post('broadcast', JSON.stringify({ name: this._name, data }));
+    $.post('broadcast', JSON.stringify({ name, data }));
   }
-  close() { const list = sharedCasts(), i = list.indexOf(this); if (i >= 0) list.splice(i, 1); }
+  close() { castName(this); const list = sharedCasts(), i = list.indexOf(this); if (i >= 0) list.splice(i, 1); }
 }
 const hearCast = (name, record, from) => {
   const list = sharedCasts(), origin = K.originHere();
-  const targets = list.filter(c => c !== from && c._name === name);
+  const targets = list.filter(c => c !== from && c[CAST_NAME] === name);
   // Each recipient gets its own ArrayBuffers. Within a single graph,
   // deserialize still reuses the buffer for every view and alias.
   const copyBuffers = targets.length > 1;

@@ -1,10 +1,14 @@
-"""Join a pinned WPT print inventory to one historical print run, entirely offline."""
+"""Inventory pinned print tests, score local PDFs or audit a historical archive."""
 import argparse
 from collections import Counter
 from hashlib import sha256
 from io import BytesIO
 from itertools import zip_longest
 import json
+import re
+import subprocess
+import sys
+import tempfile
 from pathlib import Path
 from zipfile import ZipFile
 
@@ -144,10 +148,267 @@ def report(manifest, archive=None):
                 totals=totals, rows=[rows[url] for url in sorted(rows)])
 
 
+# Version 2 keeps capability, equivalent existing gates and actual results
+# independent. The historical table and its byte-for-byte output stay frozen.
+MARGINS = '/css/css-page/margin-boxes/'
+EXTRA_CHECKS = {
+    '/css/css-multicol/column-balancing-paged-001-print.html',
+    *(MARGINS + f'content-{n:03}-print.html' for n in (1, *range(4, 14))),
+    *(MARGINS + f'dimensions-{n:03}-print.html' for n in (1, 2, 10)),
+    *(f'/css/CSS2/pagination/{kind}-page-break-inside-avoid-{n}-print.html'
+      for kind, ids in [('block', (6, 10, 11, 12, 13)), ('float', (2, 3, 4))] for n in ids),
+}
+PAPER = dict(width='5in', height='3in', printBackground=True, preferCSSPageSize=True,
+             margin=dict.fromkeys(('top', 'right', 'bottom', 'left'), '0.5in'))
+
+
+def capability(row, version=3):
+    refs, meta = row['refs'], row['meta']
+    if not isinstance(refs, list) or not refs or any(
+            not isinstance(ref, list) or len(ref) != 2 or not isinstance(ref[0], str)
+            or not ref[0] or ref[1] not in ('==', '!=') for ref in refs):
+        return 'malformed', 'invalid reference'
+    if not isinstance(meta, dict) or not isinstance(meta.get('page_ranges', {}), dict):
+        return 'malformed', 'invalid metadata'
+    for url, spans in meta.get('page_ranges', {}).items():
+        if url not in [row['url'], *(ref[0] for ref in refs)] or not isinstance(spans, list) or not spans or any(
+                not isinstance(s, list) or len(s) not in (1, 2) or any(type(n) is not int or n < 1 for n in s)
+                or s[0] > s[-1] for s in spans):
+            return 'malformed', 'invalid page range'
+    if version == 2:
+        if 'fuzzy' in meta:
+            return 'unsupported', 'fuzzy'
+        if len(refs) != 1:
+            return 'unsupported', 'mixed references'
+    if 'fuzzy' in meta:
+        # All eight pinned fuzzy declarations are unqualified. Never
+        # silently apply a reference-specific tolerance to other links.
+        fuzzy = meta['fuzzy']
+        if not isinstance(fuzzy, list) or not fuzzy or any(
+                not isinstance(entry, list) or len(entry) != 2 for entry in fuzzy):
+            return 'malformed', 'invalid fuzzy declaration'
+        if len(fuzzy) != 1 or fuzzy[0][0] is not None:
+            return 'unsupported', 'reference-specific fuzzy'
+        limits = fuzzy[0][1]
+        if not isinstance(limits, list) or len(limits) != 2 or any(
+                not isinstance(pair, list) or len(pair) != 2 or any(type(n) is not int for n in pair)
+                or not 0 <= pair[0] <= pair[1] for pair in limits) or limits[0][1] > 255:
+            return 'malformed', 'invalid fuzzy limits'
+    if 'testdriver' in meta:
+        return 'unsupported', 'testdriver'
+    if meta.keys() - {'page_ranges', 'timeout', 'fuzzy'}:
+        return 'unsupported', 'unknown metadata'
+    return 'supported', None
+
+
+def compare_pages(a, b, limits):
+    pair = dict(testPage=a and a['number'], refPage=b and b['number'], difference=None)
+    if not a or not b:
+        pair['difference'] = 'count'
+    elif (a['width'], a['height']) != (b['width'], b['height']):
+        pair['difference'] = 'geometry'
+    elif limits:
+        maximum = pixels = 0
+        if a['rgb'] != b['rgb']:
+            left, right = a['data'], b['data']
+            for i in range(0, len(left), 3):
+                if left[i:i+3] != right[i:i+3]:
+                    pixels += 1
+                    maximum = max(maximum, *(abs(left[j] - right[j]) for j in range(i, i+3)))
+        pair.update(maxDifference=maximum, totalPixels=pixels)
+        if not all(lo <= n <= hi for (lo, hi), n in zip(limits, (maximum, pixels))):
+            pair['difference'] = 'pixels'
+    elif a['rgb'] != b['rgb']:
+        pair['difference'] = 'pixels'
+    return pair
+
+
+def comparison(row, test, ref, link):
+    # Select physical sheets independently. A missing requested sheet is
+    # never proof of a successful mismatch, even against a blank page.
+    href, relation = link
+    selected = []
+    for url, pages in ((row['url'], test), (href, ref)):
+        spans = row['meta'].get('page_ranges', {}).get(url, [[1, len(pages)]])
+        if not pages or any(s[-1] > len(pages) for s in spans):
+            return dict(status='FAIL', reason='missing selected page', pairs=[])
+        selected.append([p for p in pages if any(s[0] <= p['number'] <= s[-1] for s in spans)])
+    limits = None
+    if 'fuzzy' in row['meta']:
+        limits = row['meta']['fuzzy'][0][1]
+    pairs = [compare_pages(a, b, limits) for a, b in zip_longest(*selected)]
+    equal = all(p['difference'] is None for p in pairs)
+    return dict(status='PASS' if equal == (relation == '==') else 'FAIL', pairs=pairs)
+
+
+def verdict(links, comparisons):
+    require(links, 'missing reference')
+    matches = []
+    for (_, relation), result in zip(links, comparisons, strict=True):
+        if not result['pairs']:
+            return 'FAIL'
+        if relation == '==':
+            matches.append(result['status'] == 'PASS')
+        elif result['status'] != 'PASS':
+            return 'FAIL'
+    if matches and not any(matches):
+        return 'FAIL'
+    return 'PASS'
+
+
+def raster(pdf, fuzzy):
+    # Read the same bytes we hash. Regenerate on audit so a stale PPM
+    # alongside a changed PDF cannot establish a match.
+    data = pdf.read_bytes()
+    subprocess.run(['qpdf', '--check', pdf], check=True, stdout=subprocess.DEVNULL, timeout=30)
+    count = int(subprocess.check_output(['qpdf', '--show-npages', pdf], timeout=30))
+    require(0 < count <= 64, 'unexpected sheet count')
+    pages = []
+    with tempfile.TemporaryDirectory(dir=pdf.parent) as tmp:
+        subprocess.run(['pdftoppm', '-r', '96', '-', tmp + '/page'], input=data, timeout=60, check=True)
+        for number, path in enumerate(sorted(Path(tmp).glob('page-*.ppm')), 1):
+            require(path.name == f'page-{number:0{len(str(count))}}.ppm', 'page order')
+            header, size, maximum, rgb = path.read_bytes().split(b'\n', 3)
+            width, height = map(int, size.split())
+            require(header == b'P6' and maximum == b'255' and min(width, height) > 0 and
+                    len(rgb) == width * height * 3, 'invalid page raster')
+            pages.append(dict(number=number, width=width, height=height,
+                              blank=rgb.count(b'\xff') == len(rgb), rgb=sha256(rgb).hexdigest()))
+            if fuzzy:
+                pages[-1]['data'] = rgb
+    require(count == len(pages), 'page count')
+    return dict(pdf=sha256(data).hexdigest(), count=count, pages=pages)
+
+
+def measure(directory, i, row, version=3):
+    fuzzy = 'fuzzy' in row['meta']
+    test = raster(directory / f'{i}-test.pdf', fuzzy)
+    # Original single-reference receipts use an unnumbered PDF and flat result.
+    if version == 2:
+        ref = raster(directory / f'{i}-ref.pdf', False)
+        return dict(test=test, ref=ref, **comparison(row, test['pages'], ref['pages'], row['refs'][0]))
+    comparisons = []
+    for j, link in enumerate(row['refs']):
+        ref = raster(directory / f'{i}-ref{j}.pdf', fuzzy)
+        comparisons.append(dict(ref=ref, **comparison(row, test['pages'], ref['pages'], link)))
+        for page in ref['pages']:
+            page.pop('data', None)
+    for page in test['pages']:
+        page.pop('data', None)
+    return dict(status=verdict(row['refs'], comparisons), test=test, comparisons=comparisons)
+
+
+def record(directory, output, capture):
+    rows = {r['url']: r for r in output['rows']}
+    results = []
+    for i, url in enumerate(capture['selection']):
+        row = rows[url]
+        if row['support'] != 'supported':
+            result = dict(status=row['support'].upper(), reason=row['reason'])
+        elif url in capture['errors']:
+            result = capture['errors'][url]
+        else:
+            try:
+                result = measure(directory, i, row)
+            except (OSError, ValueError, subprocess.SubprocessError) as e:
+                result = dict(status='ERROR', reason=str(e)[:500])
+        results.append(dict(url=url, feature=row['feature'], refs=row['refs'], meta=row['meta'], **result))
+        print(result['status'], url, result.get('reason', ''), flush=True)
+    del capture['errors']
+    receipt = dict(**capture, results=results)
+    data = (json.dumps(receipt, sort_keys=True, indent=2) + '\n').encode()
+    path = directory / 'results.json'
+    with path.open('xb') as f:
+        f.write(data)
+    totals = Counter(r['status'] for r in results)
+    print(dict(totals))
+    print('--local', path, sha256(data).hexdigest())
+    return int(bool(totals.keys() - {'PASS'}))
+
+
+def read_run(path, digest):
+    data = path.read_bytes()
+    require(sha256(data).hexdigest() == digest, 'changed local receipt')
+    return json.loads(data)
+
+
+def audit(output, path, digest, run):
+    host = run['mode']
+    snapshot = output['snapshot']
+    require(host in ('node', 'native') and host not in snapshot['hosts'], 'duplicate or invalid host')
+    for key in ('pin', 'manifestSha256', 'version', 'dpi', 'paper'):
+        require(run[key] == output[key], 'receipt identity mismatch')
+    for key in ('commit', 'tree', 'selection'):
+        require(snapshot.setdefault(key, run[key]) == run[key], 'mixed local runs')
+    build = run['build']
+    require(build['gitCommit'] == run['commit'] and build['hostMode'] == host and
+            all(re.fullmatch('[a-f0-9]{40}', run[k]) for k in ('commit', 'tree')) and
+            all(re.fullmatch('[a-f0-9]{64}', build[k]) for k in ('ksEngineSha256', 'hostSha256')),
+            'invalid build identity')
+    require(snapshot.setdefault('engine', build['ksEngineSha256']) == build['ksEngineSha256'], 'mixed engine')
+    rows = {r['url']: r for r in output['rows']}
+    urls = run['selection']
+    require(urls and len(set(urls)) == len(urls) and set(urls) <= rows.keys() and
+            [r['url'] for r in run['results']] == urls, 'incomplete or duplicate selection')
+    for i, result in enumerate(run['results']):
+        row = rows[result['url']]
+        require(all(row[k] == result[k] for k in ('refs', 'meta')), 'changed comparison')
+        status = result['status']
+        if row['support'] != 'supported':
+            expected = dict(status=row['support'].upper(), reason=row['reason'])
+        elif status in ('ERROR', 'TIMEOUT'):
+            require(result.get('reason'), 'missing error')
+            expected = dict(status=status, reason=result['reason'])
+        else:
+            expected = measure(path.parent, i, row, output['version'])
+        fields = dict(url=row['url'], refs=row['refs'], meta=row['meta'])
+        if output['version'] >= 3:
+            fields['feature'] = row['feature']
+        require(result == dict(**fields, **expected),
+                'changed PDF, raster or verdict: ' + row['url'])
+        row['receipts'][host] = expected
+    snapshot['hosts'][host] = dict(sha256=digest, build=build, run=run['run'],
+                                   totals=Counter(r['status'] for r in run['results']))
+
+
+def current(manifest, local=()):
+    pin, rows = inventory(manifest)
+    version = 3
+    runs = [(Path(p), h, read_run(Path(p), h)) for p, h in local]
+    if runs:
+        version = runs[0][2]['version']
+        require(type(version) is int and version in (2, 3), 'unknown receipt version')
+    for url, row in rows.items():
+        row['support'], row['reason'] = capability(row, version)
+        row['feature'] = url.rsplit('/', 1)[0]
+        row['gates'] = []
+        if row['required'] or url in EXTRA_CHECKS:
+            row['gates'].append('print-checks')
+        if row['historical']:
+            row['gates'].append('page-rules')
+    require(EXTRA_CHECKS <= rows.keys(), 'review changed print checks')
+    output = dict(version=version, pin=pin, manifestSha256=sha256(manifest).hexdigest(), dpi=96, paper=PAPER,
+                  totals=Counter(row['support'] for row in rows.values()), snapshot=dict(hosts={}),
+                  rows=[rows[url] for url in sorted(rows)])
+    for path, digest, run in runs:
+        audit(output, path, digest, run)
+    return output
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('manifest', type=Path)
-    parser.add_argument('--archive', type=Path)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--archive', type=Path)
+    mode.add_argument('--inventory', action='store_true')
+    mode.add_argument('--record', type=Path, help='score fresh print-wpt captures from stdin')
+    mode.add_argument('--local', nargs=2, action='append', metavar=('RESULTS', 'SHA256'))
     args = parser.parse_args()
-    output = report(args.manifest.read_bytes(), args.archive.read_bytes() if args.archive else None)
+    manifest = args.manifest.read_bytes()
+    if args.inventory or args.local or args.record:
+        output = current(manifest, args.local or ())
+        if args.record:
+            sys.exit(record(args.record, output, json.load(sys.stdin)))
+    else:
+        output = report(manifest, args.archive.read_bytes() if args.archive else None)
     print(json.dumps(output, sort_keys=True, indent=2))

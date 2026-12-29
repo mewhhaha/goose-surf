@@ -1421,9 +1421,8 @@ fn css_tokens_ok(es: const Es&, lo: i64, hi: i64) -> bool {
 fn css_decl(es: Es&, said: i64, lo0: i64, hi0: i64, imp: bool) {
     let name = dict_or(es.css_same, said, said);
     var lo = lo0;
-    var hi = hi0;
+    var hi = css_value_end(es, lo, hi0);
     while lo < hi && is_css_space(es.units[lo] as i64) { lo += 1; }
-    while hi > lo && is_css_space(es.units[hi - 1] as i64) { hi -= 1; }
     let nm = es.strs[name];
     // Documents share what was parsed, so these count for all of them.
     if (nm.len >= 22 && str_starts_ascii(es, name, "contain-intrinsic-")) ||
@@ -1531,7 +1530,12 @@ fn css_decl(es: Es&, said: i64, lo0: i64, hi0: i64, imp: bool) {
                 !background_axis_ok(es, name, mark, n) { es.vt.resize(mark); return; }
             // what layout knows nothing of is kept for getComputedStyle
             if code <= 0 || code == SH_BACKGROUND || code == SH_FONT || code == SH_DECO || code == SH_BORDER || code == SH_ANIMATION || code == SH_ALL || code == SH_LIST || code == SH_MASK || code == SH_BIMAGE || code == SH_LINE_CLAMP || code == SH_TEXT_WRAP || code == SH_WRAP || code == SH_COLLAPSE {
-                es.decls.push(CssDecl { prop: -4, name: name as i32, v: CVal { k: CV_STR, s: css_text(es, lo, hi) as i32 }, imp: imp });
+                // Raw shorthand text is retained by the declaration and by
+                // computed style. Both owners are traced, including old styles.
+                let at = es.units.len;
+                for i in lo..hi { es.units.push(es.units[i]); }
+                let raw = js_tail(es, at);
+                es.decls.push(CssDecl { prop: -4, name: name as i32, v: CVal { k: CV_STR, s: raw as i32 }, imp: imp });
             }
         }
     }
@@ -3835,7 +3839,7 @@ fn css_property(es: Es&, name: i64, lo: i64, hi: i64, media: i64, layer: i64) {
             sp_ws(es, sp);
             if str_eq_ascii(es, k, "syntax") { let q = sp_unit(es, sp, 0); if q == '"' || q == '\'' { syntax = sp_string(es, sp); } }
             else if str_eq_ascii(es, k, "inherits") { let v = sp_ident(es, sp, true); if v >= 0 { if str_eq_ascii(es, v, "true") { inherits = 1; } else if str_eq_ascii(es, v, "false") { inherits = 0; } } }
-            else if str_eq_ascii(es, k, "initial-value") { let t = css_text(es, sp.pos, e); initial = str_trim(es, t, true, true); }
+            else if str_eq_ascii(es, k, "initial-value") { let t = css_text(es, sp.pos, e); initial = css_trim_value(es, t); }
         }
         p = e + 1;
     }
@@ -5986,6 +5990,22 @@ fn syntax_ident(es: Es&, s: i64) -> i64 {
     let w = sp_ident(es, sp, false);
     return if w >= 0 && sp.pos == sp.end { w } else { s };
 }
+// An odd run of backslashes escapes the first space after it.
+fn css_value_end(es: const Es&, lo: i64, hi: i64) -> i64 {
+    let end = css_tail(es, lo, hi);
+    if end == hi { return end; }
+    var i = end;
+    while i > lo && es.units[i - 1] == '\\' { i -= 1; }
+    return end + (end - i) % 2;
+}
+// JavaScript trim also removes valid identifier characters such as U+1680.
+fn css_trim_value(es: Es&, text: i64) -> i64 {
+    let s = es.strs[text];
+    let end = css_value_end(es, s.start, s.start + s.len);
+    var start = s.start;
+    while start < end && is_css_space(es.units[start] as i64) { start += 1; }
+    return str_slice(es, text, start - s.start, end - s.start);
+}
 fn css_type_branch(es: Es&, st: i64, text: i64, comp: i64) -> i64 {
     let y = es.strs[comp];
     if y.len == 0 { return -1; }
@@ -6045,10 +6065,10 @@ fn css_type_branch(es: Es&, st: i64, text: i64, comp: i64) -> i64 {
         sp_ws(es, sp);
         let w = sp_ident(es, sp, false);
         sp_ws(es, sp);
-        if w >= 0 && sp.pos == sp.end && str_eq(es, w, syntax_ident(es, base)) { return str_trim(es, text, true, true); }
+        if w >= 0 && sp.pos == sp.end && str_eq(es, w, syntax_ident(es, base)) { return css_trim_value(es, text); }
         return -1;
     }
-    return reg_value_single(es, st, str_trim(es, text, true, true), kind);
+    return reg_value_single(es, st, css_trim_value(es, text), kind);
 }
 fn css_type_value(es: Es&, st: i64, text: i64, syntax: i64) -> i64 {
     if syntax < 0 || str_eq_ascii(es, syntax, "*") { return text; }
@@ -6265,6 +6285,7 @@ var po_ok: bool = false;
 var po_need_place: bool = false;
 // Does what is painted, or its order, change?
 var po_need_list: bool = false;
+// 1 opacity, 2 moved, 4 a transform came or went
 var po_cur_flags: u8 = 0;
 var po_len: i64 = 0;
 var po_old: i32[512] = [0; 512];
@@ -6272,11 +6293,12 @@ var po_new: i32[512] = [0; 512];
 var po_node: i32[512] = [0; 512];
 var po_flags: u8[512] = [0; 512];
 
-// True when `node` has a single non-inline box and no descendant whose containing
+// True when `node` has a single non-inline box and no box in it whose containing
 // block can change when toggling transform/parts between none and a value.
 fn box_no_oob_desc(es: const Es&, node: i64) -> bool {
     if node < 0 || node >= es.nodes.len || es.nodes[node].kind != NK_ELEMENT { return false; }
-    if nd_shadow(es, node) >= 0 { return false; }
+    // Columns are cut around what is transformed, and only once per layout.
+    if nd_shadow(es, node) >= 0 || es.col_runs.len > 0 { return false; }
     let b = es.nodes[node].box;
     if b < 0 || b >= es.boxes.len { return false; }
     let bx = es.boxes[b];
@@ -6284,26 +6306,23 @@ fn box_no_oob_desc(es: const Es&, node: i64) -> bool {
     if bx.out == 1 || bx.out == 2 { return false; }
     if bx.ext >= 0 && (es.b_ext[bx.ext].part >= 0 || es.b_ext[bx.ext].sl_n > 1) { return false; }
     let my_st = es.nodes[node].style;
-    let already_abs_cb = my_st >= 0 && my_st < es.styles.len && s_kw(es, my_st, X_POSITION) != W_STATIC;
-    var d: i64 = es.nodes[node].first;
+    if my_st < 0 || my_st >= es.styles.len { return false; }
+    // A transform decides if a block in an inline box splits it.
+    if s_kw(es, my_st, X_DISPLAY) == W_INLINE { return false; }
+    let already_abs_cb = s_kw(es, my_st, X_POSITION) != W_STATIC;
+    // Look at boxes, because ::before, ::after and what is in a slot are no
+    // descendants of the node.
+    var d = bx.first as i64;
     var seen: i64 = 0;
-    while d >= 0 && d != node {
+    while d >= 0 {
         seen += 1;
         if seen > 512 { return false; }
-        if nd_shadow(es, d) >= 0 { return false; }
-        if es.nodes[d].kind == NK_ELEMENT {
-            let db = es.nodes[d].box;
-            if db >= 0 && db < es.boxes.len {
-                let dout = es.boxes[db].out;
-                if dout == 4 || (!already_abs_cb && dout == 3) { return false; }
-            }
-            let dst = es.nodes[d].style;
-            if dst >= 0 && dst < es.styles.len {
-                let pos = s_kw(es, dst, X_POSITION);
-                if pos == W_FIXED || (!already_abs_cb && pos == W_ABSOLUTE) { return false; }
-            }
-        }
-        d = node_next(es, d, node);
+        let out = es.boxes[d].out;
+        if out == 4 || (!already_abs_cb && out == 3) { return false; }
+        if es.boxes[d].first >= 0 { d = es.boxes[d].first; continue; }
+        while d != b && es.boxes[d].next < 0 { d = es.boxes[d].parent; }
+        if d == b { break; }
+        d = es.boxes[d].next;
     }
     return true;
 }
@@ -6407,10 +6426,10 @@ recursive fn styles_paint_only_check(es: const Es&, node: i64, old: i64, nst: i6
                 po_cur_flags = po_cur_flags | 2;
                 continue;
             }
-            if can_toggle && (x.k == CV_STR || (x.k == CV_KW && x.a == (W_NONE as f64))) &&
-               (y.k == CV_STR || (y.k == CV_KW && y.a == (W_NONE as f64))) {
+            if can_toggle && (x.k == CV_STR || (x.k == CV_KW && x.s == W_NONE)) &&
+               (y.k == CV_STR || (y.k == CV_KW && y.s == W_NONE)) {
                 if !xform_checked { xform_checked = true; xform_ok = box_no_oob_desc(es, node); }
-                if xform_ok { po_need_place = true; po_cur_flags = po_cur_flags | 2; continue; }
+                if xform_ok { po_need_place = true; po_cur_flags = po_cur_flags | 6; continue; }
             }
             return false;
         }
@@ -6546,6 +6565,19 @@ recursive fn po_sub_extent(es: const Es&, b: i64, cnt: i64&, max_x: f64&, max_y:
     }
     return true;
 }
+// Is all that can be scrolled to as large with box b moved by (dx, dy)? Only
+// placing everything works out these sizes again.
+fn po_keeps_extents(es: Es&, b: i64, dx: f64, dy: f64) -> bool {
+    if es.doc_back || es.doc_up { return false; }
+    var p = es.boxes[b].parent as i64;
+    while p >= 0 { if clips_content(es, p) { return false; } p = es.boxes[p].parent; }
+    es.loose_reach.clear();
+    let own = reach_of(es, b, -1);
+    es.loose_reach.clear();
+    let right = es.icb.x + es.doc_w; let bottom = es.icb.y + es.doc_h;
+    if own.r + max(dx, 0.0) > right || own.b + max(dy, 0.0) > bottom { return false; }
+    return (es.doc_w <= es.icb.w || own.r < right - 1.0) && (es.doc_h <= es.icb.h || own.b < bottom - 1.0);
+}
 // Incremental placement for paint-only opacity/transform updates (avoids full-tree layout_place!).
 fn po_place_incremental(es: Es&, np: i64) -> bool {
     if es.clips.len == 0 || es.placement_pending || es.paginating || es.snaps.len > 0 || es.starts.len > 0 ||
@@ -6608,6 +6640,7 @@ fn po_place_incremental(es: Es&, np: i64) -> bool {
         let m3 = bx_m3(es, b);
         if m3 >= 0 {
             // Subcase A: turned -> turned (box already owns a TForm; subtree stays in untransformed coords!)
+            if (fl & 4) != 0 { return false; }
             let tf = es.form3[m3].tf;
             if tf < 0 || es.form3[m3].up >= 0 || es.tforms[tf].parent >= 0 || es.tforms[tf].pieces_n > 0 || bx_tf(es, b) != tf { return false; }
             if !transformed(es, b) { return false; }
@@ -6656,6 +6689,7 @@ fn po_place_incremental(es: Es&, np: i64) -> bool {
         if max_x >= min_x {
             if min_x + dx < view.x || min_y + dy < view.y || max_x + dx > doc_r || max_y + dy > doc_b { return false; }
         }
+        if (fl & 4) != 0 && !po_keeps_extents(es, b, dx, dy) { return false; }
         if dx != 0.0 || dy != 0.0 {
             po_apply_shift_sub(es, b, dx, dy);
         }
@@ -9527,9 +9561,8 @@ fn style_motion(es: Es&, st: i64, n: i64, inl: i64, key: i64, starting: i64) {
     // A discrete exit can keep the old box visible until the transition
     // finishes. The animation layer checks the per-property behavior list.
     let hidden = s_kw(es, st, X_DISPLAY) == W_NONE;
-    let behavior = sv(es, st, X_TRANSITION_BEHAVIOR);
     let rendered = d.k == CV_STR && style_rendered(es, es.styles[st].parent);
-    let discrete = (behavior.k == CV_STR || behavior.k == CV_KW) && !str_eq_ascii(es, behavior.s, "normal");
+    let discrete = s_says(es, st, X_TRANSITION_BEHAVIOR, "allow-discrete");
     if rendered && (!hidden || discrete) {
         let s = es.strs[d.s];
         for i in s.len { let c = es.units[s.start + i] as i64; if c >= '1' && c <= '9' { on = true; } }
@@ -12192,7 +12225,7 @@ recursive fn css_var_resolve(es: Es&, i: i64, vars: i64) {
     es.cvars[i].unit_deps = deps;
     es.sub_units = was_units;
     if val >= 0 && es.cvars[i].how != 2 {
-        let w = intern(es, str_trim(es, val, true, true));
+        let w = intern(es, css_trim_value(es, val));
         if w == W_INITIAL || w == W_UNSET && reg >= 0 && !es.regs[reg].inherits {
             val = -1;
             if reg >= 0 { val = if es.regs[reg].slot >= 0 { es.cvars[es.regs[reg].slot].val as i64 } else { es.regs[reg].initial }; }
@@ -13411,9 +13444,14 @@ fn css_longhand_text(es: Es&, st: i64, p: i64, value: CVal) -> i64 {
     }
     if v.k == CV_KW && !(v.s == W_CURRENTCOLOR) { return v.s; }
     let u0 = es.units.len;
-    if v.k == CV_COLOR { css_units_color(es, cv_rgba(v)); }
-    else if v.k == CV_KW { css_units_color(es, if p == X_COLOR { 0 } else { s_color_own(es, st) }); }
-    else if v.k == CV_NUM {
+    // Computed colors are fresh CSSOM results. Transition snapshots
+    // that outlive the read are traced through css_moves.
+    if v.k == CV_COLOR || v.k == CV_KW {
+        if v.k == CV_COLOR { css_units_color(es, cv_rgba(v)); }
+        else { css_units_color(es, if p == X_COLOR { 0 } else { s_color_own(es, st) }); }
+        return js_tail(es, u0);
+    }
+    if v.k == CV_NUM {
         if p == X_LINE_HEIGHT { units_num(es, v.a * s_fs(es, st) / z); units_ascii(es, "px"); }
         else if p == X_MAX_LINES && v.b == 1.0 { units_num(es, v.a); units_ascii(es, " auto"); }
         else if css_whole(p) { num_to_units(es.units, v.a, es.buf); }

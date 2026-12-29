@@ -382,7 +382,17 @@ const importer = script => async (spec, o) => {
   // Coercion and attribute access precede the host check. Never start a load.
   if (K.inServiceWorker) throw new TypeError('Dynamic import is disallowed in service workers');
   const m = fetchModule(resolveModule(spec, by.url), type, policies.length ? { ...by, parsed: false } : by);
-  await loadGraph(m).catch(rethrowModuleFailure);
+  // A rejected import alone cannot distinguish loading, linking and
+  // evaluation. Report the boundary without changing the promise chain.
+  if (watchingScripts) {
+    await loadGraph(m).catch(failure => {
+      let phase = 'resolution';
+      if (failure?.fetch) phase = 'fetch';
+      $.post('modulePhase', JSON.stringify({url:m.url, phase}));
+      rethrowModuleFailure(failure);
+    });
+    $.post('modulePhase', JSON.stringify({url:m.url, phase:'evaluation'}));
+  } else await loadGraph(m).catch(rethrowModuleFailure);
   await runModule(m);
   return m.ns;
 };

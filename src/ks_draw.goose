@@ -12,7 +12,7 @@ struct Grad { k: i64, rep: bool, x: f64, y: f64, dx: f64, dy: f64, space: i64 = 
 // A picture: k 0 nothing, 1 pixels, 2 an SVG, 3 a gradient.
 // Its own size and the ratio of them are 0 where it has none.
 struct Pic { k: i64, img: i64 = -1, node: i64 = -1, w: f64 = 0.0, h: f64 = 0.0, r: f64 = 0.0, view: i64 = -1, flat: i64 = 0 } // flat: 1 its width, 2 its height is set to zero
-struct View { x: f64, y: f64, s: f64, w: i64, h: i64, was: bool, fb: i64, la: i64, x0: i64, y0: i64, x1: i64, y1: i64, clip: i64, round: bool }
+struct View { x: f64, y: f64, s: f64, w: i64, h: i64, was: bool, fb: i64, la: i64, x0: i64, y0: i64, x1: i64, y1: i64, clip: i64, round: bool, win_x: i64, win_y: i64 }
 
 const D_PI: f64 = 3.14159265358979323846;
 const UNSET: f64 = 1.0e300;
@@ -21,7 +21,7 @@ const UNSET: f64 = 1.0e300;
 // Paint from here on goes to w x h transparent pixels of their own, that start
 // at device pixel (dx, dy).
 fn layer_open(es: Es&, dx: i64, dy: i64, w: i64, h: i64) -> View {
-    let v = View { x: es.p_x, y: es.p_y, s: es.p_s, w: es.pw, h: es.ph, was: es.in_layer, fb: es.fb_at, la: es.la_at, x0: es.cx0, y0: es.cy0, x1: es.cx1, y1: es.cy1, clip: es.clip_now, round: es.cm_on };
+    let v = View { x: es.p_x, y: es.p_y, s: es.p_s, w: es.pw, h: es.ph, was: es.in_layer, fb: es.fb_at, la: es.la_at, x0: es.cx0, y0: es.cy0, x1: es.cx1, y1: es.cy1, clip: es.clip_now, round: es.cm_on, win_x: es.win_x, win_y: es.win_y };
     // Push only the child's pixels. A full-size viewport stays in
     // place even when compositing many small, nested layers.
     es.fb_at = es.fb.len;
@@ -35,7 +35,21 @@ fn layer_open(es: Es&, dx: i64, dy: i64, w: i64, h: i64) -> View {
     es.pw = w;
     es.ph = h;
     es.cx0 = 0; es.cy0 = 0; es.cx1 = w; es.cy1 = h;
+    es.win_x = 0; es.win_y = 0;
     return v;
+}
+// Has the layer just opened be the part from (x, y) on of a larger one.
+// Whatever is painted keeps its coordinates, and so every bit of its edges.
+fn layer_window(es: Es&, x: i64, y: i64) {
+    es.win_x = x; es.win_y = y;
+    es.la_at -= y * es.pw + x;
+    es.fb_at -= (y * es.pw + x) * 3;
+    es.cx0 = x; es.cy0 = y; es.cx1 = x + es.pw; es.cy1 = y + es.ph;
+}
+// Painting is over: what follows goes through the pixels from the first on.
+fn layer_painted(es: Es&) {
+    es.la_at += es.win_y * es.pw + es.win_x;
+    es.fb_at += (es.win_y * es.pw + es.win_x) * 3;
 }
 // Back to what was painted before; the layer is in es.lay.
 fn layer_close(es: Es&, v: View) {
@@ -77,6 +91,7 @@ fn layer_restore(es: Es&, v: View) {
     es.in_layer = v.was;
     es.cm_on = false;
     es.p_x = v.x; es.p_y = v.y; es.p_s = v.s; es.pw = v.w; es.ph = v.h;
+    es.win_x = v.win_x; es.win_y = v.win_y;
     es.cx0 = 0; es.cy0 = 0; es.cx1 = v.w; es.cy1 = v.h;
 }
 // The same, with what it was being clipped to then.
@@ -571,11 +586,24 @@ fn layer_onto_planar_opaque(fb: u8[:], dst_fb: i64, pw: i64, src_fb: i64, la: co
     if !unit_a {
         for i in 256 { ai[i] = ((i as f64) / 255.0 * alpha * 65536.0 + 0.5) as! i64; }
     }
-    for y in y0..y1 {
+    var y = y0;
+    while y < y1 {
         let s_px = (y - dy) * w + (x0 - dx);
         let d_off = dst_fb + (y * pw + x0) * 3;
         let s_off = src_fb + s_px * 3;
         let la_row = la[src_la + s_px..src_la + s_px + count];
+        // Find repeated rows before overwriting the backdrop. A fade can
+        // share the blend only when both inputs and the coverage agree.
+        var end = y + 1;
+        if !unit_a {
+            while end < y1 {
+                let step = end - y;
+                if !ipix_row_eq(la, src_la + s_px, src_la + s_px + step * w, count) ||
+                   !ipix_row_eq(fb, s_off, s_off + step * w * 3, count * 3) ||
+                   !ipix_row_eq(fb, d_off, d_off + step * pw * 3, count * 3) { break; }
+                end += 1;
+            }
+        }
         var x: i64 = 0;
         while x < count {
             if x + 8 <= count {
@@ -617,6 +645,11 @@ fn layer_onto_planar_opaque(fb: u8[:], dst_fb: i64, pw: i64, src_fb: i64, la: co
             }
             x += 1;
         }
+        for next in y + 1..end {
+            let at = d_off + (next - y) * pw * 3;
+            fb[at..at + count * 3].copy_from(fb[d_off..d_off + count * 3]);
+        }
+        y = end;
     }
 }
 
@@ -2649,7 +2682,7 @@ fn clip_samples(es: Es&, from: i64, odd: bool, dest: ClipTarget) {
     if dest.point {
         let inside = cv_contains(es, odd, dest.x, dest.y);
         es.cv_cov.push(if inside { 1.0 } else { 0.0 });
-    } else { cv_cover(es, 0.0, 0.0, dest.w, dest.h, odd, false); }
+    } else { cv_cover(es, es.win_x as f64, es.win_y as f64, dest.w, dest.h, odd, false); }
 }
 fn clip_at(es: Es&, b: i64, x: f64, y: f64) -> bool {
     let save = es.pm;
@@ -3031,6 +3064,24 @@ fn box_blur_vert4(src: const f32[:], src_base: i64, src_stride: i64, dst: f32[:]
         for i in tw4 { vsum[i] += src[s + i] as f64; }
     }
     for y in h {
+        // Interior rows add, emit and remove in one pass over the
+        // running sums. Preserve the f64 sum and round only the output.
+        if y >= lo && y + hi < h {
+            let enter = src_base + (y + hi) * src_stride;
+            let leave = src_base + (y - lo) * src_stride;
+            let out = dst_base + y * dst_stride;
+            let add = src[enter..enter + tw4];
+            let sub = src[leave..leave + tw4];
+            let row = dst[out..out + tw4];
+            for i in tw4 {
+                let sum = vsum[i] + (add[i] as f64);
+                var value = sum * inv;
+                if clamp0 { value = max(0.0, value); }
+                row[i] = value as f32;
+                vsum[i] = sum - (sub[i] as f64);
+            }
+            continue;
+        }
         if y + hi < h {
             let s = src_base + (y + hi) * src_stride;
             for i in tw4 { vsum[i] += src[s + i] as f64; }

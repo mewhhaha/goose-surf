@@ -412,6 +412,7 @@ struct RememberedSize {
     told: i64 = -1, tell: bool = false,
 }
 struct ParserForm { control: i64, owner: i64 }
+struct Radio { node: i64, first: i64, next: i64 = -1, last: i64 }
 struct DNodeExt {
     states: i32 = -1,    // a custom element's states, between spaces
     remembered: i32 = -1,
@@ -519,7 +520,8 @@ struct Hs {
     patched: bool = false,        // a <template for> has old content that has to go
 }
 
-struct RealmRoot { realm: i64, key: i64, obj: i64, cdp: bool = false }
+struct RemoteHandle { id: i64, world: i64, group: i64, value: Val }
+struct RealmRoot { realm: i64, key: i64, obj: i64 }
 
 struct PngBand { at: i64, end: i64, sum: i64, crc: u32 = 0, b64_at: i32 = -1, b64_end: i32 = 0, b64_cap: i32 = 0 }
 struct BandTileRow { at: i32 = 0, nbits: i32 = -2, s1: i32 = 0, s2: i64 = 0 }
@@ -971,6 +973,8 @@ struct FloatB { left: bool, letter: bool = false, x0: f64, x1: f64, y0: f64, y1:
 // Sheet geometry is shared by the break pass and the vector PDF writer.
 // top, w and h are in layout pixels. The paper and offsets use PDF points.
 struct PrintFrame {
+    // Inherited margin-box values before fitting the sheet to the paper.
+    current: i64 = 0x000000ff, hidden: bool = false, fs: f64 = 16.0,
     layers: CVal[5] = [CVal {}; 5],
     // All distances in output points. The canvas extends over the padding.
     inset_x: f64 = 0.0, inset_y: f64 = 0.0, background: i64 = 0,
@@ -1141,6 +1145,9 @@ struct SvgBox { box: Rect = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, w: f64 = 0.
 // What #svgView() in an address says, or -1.
 struct SvgSpec { box: i64, fit: i64, form: i64 }
 struct SvgPan { x: f64, y: f64, scale: f64 }
+// Where a drawing would paint, in device pixels, while nothing is painted: it
+// is seen from (x, y) on. `all`: anywhere. `left`: how much more to look at.
+struct Ink { on: bool = false, all: bool = false, left: i64 = 65536, x: i64 = 0, y: i64 = 0, x0: f64 = 1.0e9, y0: f64 = 1.0e9, x1: f64 = -1.0e9, y1: f64 = -1.0e9 }
 struct SvgContext { parent: i64, owner: i64, resource: i64, matrix: f64[6], bounds: Rect }
 // The bounds of what a box shows, empty at first.
 struct Reach { l: f64 = 1.0e9, t: f64 = 1.0e9, r: f64 = -1.0e9, b: f64 = -1.0e9 }
@@ -1245,6 +1252,59 @@ struct Reel {
     drop: i64 = 0, x: i64 = 0, y: i64 = 0, w: i64 = 0, h: i64 = 0,
     // GIF: its transparent colour. PNG: 1 when the frame goes over what is there.
     clear: i64 = -1,
+}
+
+// Pure-Goose Tier-2 Register-IR JIT structs (runtime-only, not snapshotted).
+struct JInst {
+    op: u16 = 0,
+    a: i16 = 0,
+    b: i16 = 0,
+    c: i16 = 0,
+    aux: i32 = 0,
+    bc: i32 = 0,
+}
+struct JFn {
+    tmpl: i32 = -1,
+    code_start: i32 = 0,
+    code_len: i32 = 0,
+    nregs: i16 = 0,
+    nslots: i16 = 0,
+    nparams: i16 = 0,
+    param_start: i16 = -1,
+    this_slot: i16 = -1,
+    self_slot: i16 = -1,
+    flags: u16 = 0,
+    osr_start: i32 = 0,
+    osr_len: i32 = 0,
+    ic_start: i32 = 0,
+    ic_len: i32 = 0,
+}
+struct JOsr {
+    bc_off: i32 = 0,
+    jpc: i32 = 0,
+    depth: i16 = 0,
+}
+struct JIC {
+    key: i32 = -1,
+    obj: i32 = -1,
+    prop: i32 = -1,
+    off: i32 = -1,
+    ver: i32 = -1,
+    gc_gen: i32 = 0,
+    kind: i32 = 0,
+}
+struct JFrame {
+    fn_id: i32 = -1,
+    jpc: i32 = 0,
+    rbase: i32 = 0,
+    dst_reg: i16 = -1,
+    argc: i16 = 0,
+    fobj: i32 = -1,
+    world: i32 = 0,
+    outer_env: i32 = -1,
+    osr_env: i32 = -1,
+    osr_base: i32 = 0,
+    this_u: u64 = PV_UNDEF,
 }
 
 root struct Es {
@@ -1421,7 +1481,6 @@ root struct Es {
     parsers: i64[>..] = [],   // stacks of the parsers of documents not shown
     compile_world: i64 = 0,
     world: i64 = 0,           // world of the CDP call under way
-    handle_worlds: i64[>..] = [],
     mod_out: i64[>..] = [],   // see compile_module_source
     mod_cache: ModCacheEntry[>..] = [],
     mod_cache_at: dictionary<i64, i64> = dictionary<i64, i64> {},
@@ -1529,6 +1588,11 @@ root struct Es {
     doc_attrs_bloom: u64 = 0,
     any_on_attr: bool = false,
     element_ver: i64 = 0, // element inserted or removed, including moves between parents
+    form_ver: i64 = 0,    // what may change a control's form, name or kind; not its value
+    radios: Radio[>..] = [],       // the radio buttons of the trees asked about, linked by group
+    radio_at: dictionary<i64, i64> = dictionary<i64, i64> {}, // node -> its place in radios
+    radio_roots: dictionary<i64, bool> = dictionary<i64, bool> {}, // those trees
+    radio_ver: i64 = -1,
     render_all: i64 = 0,   // last change that may affect any document
     scroll_seq: i64 = 0,   // how often anything was scrolled
     render_tree: i64 = 0,  // last mutation in any connected document
@@ -1659,12 +1723,12 @@ root struct Es {
     wire_ids: i64[>..] = [], // recent long command strings
     wire_text: u16[>..] = [], // transient input for the command parser
     inq: u8[>..] = [],          // input lines that arrived during a dialog
-    handles: Val[>..] = [],     // remote objects
-    handle_group: i64[>..] = [],
+    handles: RemoteHandle[>..] = [],
+    handle_slots: dictionary<i64, i64> = dictionary<i64, i64> {},
+    next_handle: i64 = 0,
     awaits: Await[>..] = [],
     collected_awaits: i64[>..] = [],
     cdp_scripts: dictionary<i64, i64> = dictionary<i64, i64> {}, // pending template -> execution context and world parity
-    fn_cache: dictionary<i64, i64> = dictionary<i64, i64> {},
     exc_seq: i64 = 0,
     dialog_text: i64 = -1,
     shadow_sheets: dictionary<i64, i64> = dictionary<i64, i64> {}, // the same, by shadow root
@@ -2152,6 +2216,8 @@ root struct Es {
     svg_context: i64 = -1,
     svg_image_zoom: f64 = 1.0,
     svg_contexts: SvgContext[>..] = [],
+    ink: Ink = Ink {},
+    win_x: i64 = 0, win_y: i64 = 0, // where the pixels start that a layer has, see layer_window
     svg_pan: dictionary<i64, SvgPan> = dictionary<i64, SvgPan> {},
     svg_has_foreign: bool = false,
     svg_has_blend: bool = false,
@@ -2251,6 +2317,7 @@ root struct Es {
     w_tabs: WTab[>..] = [],
     w_te: u64[>..] = [],
     w_mems: WMem[>..] = [],
+    w_free_mems: i64[>..] = [],
     w_shared_views: WSharedView[>..] = [],
     w_globs: WGlo[>..] = [],
     w_tags: i64[>..] = [],
@@ -2274,6 +2341,23 @@ root struct Es {
     w_susp_st: u64[>..] = [],
     w_susp_fr: WFrame[>..] = [],
     scene_ink: InkRect = InkRect { x: -1 }, // optional bounds of changed spans for a scene patch
+    // Pure-Goose Tier-2 Register-IR JIT runtime arenas (kept at the end so Es region indices stay unchanged).
+    jit_gc_gen: i64 = 0,
+    jit_script_gen: i64 = 0,
+    jit_tmpl_state: i32[>..] = [],
+    jit_fns: JFn[>..] = [],
+    jit_code: JInst[>..] = [],
+    jit_ops: u64[>..] = [],
+    jit_bc: i32[>..] = [],
+    jit_consts: u64[>..] = [],
+    jit_f64s: f64[>..] = [],
+    jit_ic: JIC[>..] = [],
+    jit_osr: JOsr[>..] = [],
+    jit_regs: u64[>..] = [],
+    jit_ret_stack: u64[>..] = [],
+    jit_sp: i64 = 0,
+    jit_frames: JFrame[>..] = [],
+    jit_fp: i64 = 0,
 }
 // WebAssembly, see es_wasm. Types of values are numbers: 1 i32, 2 i64, 3 f32,
 // 4 f64, 5 v128, 6 and 7 the packed i8 and i16, and 16 + 2 * heap type + (1
@@ -2293,6 +2377,7 @@ struct WVS { kind: i32 = 0, reg: i32 = 0, slot: i32 = 0, pc: i32 = -1, val: u64 
 struct WFastCall { pc: i64 = -1, code: i32 = -1, ps: i16 = 0, ls: i16 = 0 }
 struct WTry { from: i64 = 0, to: i64 = 0, at: i64 = 0, n: i64 = 0 }
 struct WMod {
+    free_instance: i64 = -1,
     types: i64 = 0, ntypes: i64 = 0, imps: i64 = 0, nimps: i64 = 0, funcs: i64 = 0, nfuncs: i64 = 0, ifuncs: i64 = 0,
     tabs: i64 = 0, ntabs: i64 = 0, itabs: i64 = 0, mems: i64 = 0, nmems: i64 = 0, imems: i64 = 0, globs: i64 = 0, nglobs: i64 = 0, iglobs: i64 = 0,
     tags: i64 = 0, ntags: i64 = 0, itags: i64 = 0, exps: i64 = 0, nexps: i64 = 0, start: i64 = -1, elems: i64 = 0, nelems: i64 = 0,
@@ -2762,8 +2847,9 @@ fn units_to_utf8(out: u8[>..]&, u: const u16[:]) {
         }
         if i >= ulen { return; }
     }
-    // Non-ASCII tail: convert directly in C when available.
-    if HAS_JIT {
+    // Non-ASCII tail: convert directly in C when available. What a long text
+    // doesn't fill of this room would stay in memory.
+    if HAS_JIT && ulen - i < 1048576 {
         out.resize(base + i + (ulen - i) * 3, 0);
         let written = jit_u16_to_utf8_tail(out[base..], u, i);
         if written >= 0 {
@@ -4795,6 +4881,23 @@ fn el_truncate(es: Es&, obj: i64, n: i64) {
     }
     es.objs[obj].el_len = n as u32;
 }
+// Take n elements from place `at` on out of a dense array. The shorter side
+// moves. When that is the front, the array begins later and leaves its first
+// slots to the collector. Short arrays stay where they are, so that a small
+// queue doesn't wander through the arena.
+fn el_remove(es: Es&, obj: i64, at: i64, n: i64) {
+    let o = es.objs[obj];
+    proto_touch(es, obj);
+    let s: i64 = o.el_start;
+    let end = s + (o.el_len as i64);
+    let next = s + at + n;
+    if at < end - next && end - next > 32 {
+        es.els[s + n..next].move_from(es.els[s..s + at]);
+        es.objs[obj].el_start = (s + n) as u32;
+        es.objs[obj].el_cap = ((o.el_cap as i64) - n) as u32;
+    } else { es.els[s + at..end - n].move_from(es.els[next..end]); }
+    es.objs[obj].el_len = (end - s - n) as u32;
+}
 fn array_new(es: Es&) -> i64 { return obj_new(es, js_intrinsic(es, P_ARRAY), OC_ARRAY); }
 fn array_from_vals(es: Es&, vals: const Val[:]) -> i64 {
     let a = array_new(es);
@@ -5189,6 +5292,7 @@ fn parsed_form_get(es: const Es&, control: i64) -> i64 {
     return es.parser_form_pairs[at].owner;
 }
 fn parsed_form_remove_at(es: Es&, at: i64) {
+    es.form_ver += 1;
     let end = es.parser_form_pairs.len - 1;
     es.parser_form.remove(es.parser_form_pairs[at].control);
     if at < end {
@@ -5203,6 +5307,7 @@ fn parsed_form_remove(es: Es&, control: i64) {
     if at >= 0 { parsed_form_remove_at(es, at); }
 }
 fn parsed_form_insert(es: Es&, control: i64, owner: i64) {
+    es.form_ver += 1;
     let at = dict_or(es.parser_form, control, -1);
     if at >= 0 { es.parser_form_pairs[at].owner = owner; }
     else {

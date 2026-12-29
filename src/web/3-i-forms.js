@@ -20,7 +20,8 @@ const resolveRefFinal = el => {
     seen.add(cur);
     const s = K.shadows && $.kind(cur) === 1 ? $.shadow(cur, false) : null;
     const rt = s?.referenceTarget;
-    if (!rt) break;
+    if (rt == null) break;
+    if (rt === '') return null;
     cur = $.byId(s, rt);
   }
   return cur;
@@ -39,12 +40,31 @@ const labelControl = l => {
 };
 const labelable = c => $.ns(c) === 0 && (LABELABLE.includes($.name(c)) ? $.name(c) !== 'input' || c.type !== 'hidden' : !!(watchCustom() && formAssociated(c)));
 const formAssociated = c => !!(c[UP] || c[CE_UPGRADING])?.formAssociated;
+// The labels below a root by their for attribute, each list in tree order.
+// Controls are not kept, since upgrades and reference targets can change what a
+// label's control is without a new version.
+const labelsFor = (root, id) => {
+  const kept = cached(root, 'labels for', () => ({ seen: -1 }));
+  if (kept.seen !== $.version()) {
+    kept.seen = $.version(); kept.ids = new Map();
+    const labels = $.query(root, 'label', true);
+    if ($.kind(root) === 1 && $.name(root) === 'label') labels.unshift(root);
+    for (const l of labels) {
+      const f = $.ns(l) === 0 ? $.attr(l, 'for') : null;
+      if (f === null) continue;
+      const same = kept.ids.get(f);
+      if (same) same.push(l); else kept.ids.set(f, [l]);
+    }
+  }
+  return kept.ids.get(id) || [];
+};
 const labelsOf = n => (labelable(n) ? cached(n, 'labels', () => liveList(NodeList.prototype, () => {
   if (!labelable(n)) return [];
-  const root = $.root(n);
-  const labels = $.query(root, 'label', true);
-  if ($.kind(root) === 1 && $.ns(root) === 0 && $.name(root) === 'label') labels.unshift(root);
-  const out = labels.filter(l => $.ns(l) === 0 && labelControl(l) === n);
+  // A label names its control by id, or holds it.
+  const id = $.attr(n, 'id', true), named = id ? labelsFor($.root(n), id) : [], around = [];
+  for (let l = $.closest(n, 'label'); l; l = $.parent(l) && $.closest($.parent(l), 'label')) if ($.ns(l) === 0 && $.attr(l, 'for') === null) around.push(l);
+  const out = [...named, ...around].filter(l => labelControl(l) === n);
+  if (around.length) out.sort($.order);
   if (K.shadows) {
     let cur = n;
     while (cur) {
@@ -218,6 +238,8 @@ const oneOfEach = came => {
 const radioGroup = n => {
   const name = $.attr(n, 'name');
   if (!name) return [n];
+  // Only formOf follows reference targets.
+  if (!K.retargets) return $.radioGroup(n);
   const f = formOf(n), r = $.root(n), all = $.first(r) ? $.query(r, `input[type="radio" i][name="${CSS.escape(name)}"]`, true) : [];
   // A radio button can be the root of a tree itself.
   if (isRadio(r) && $.attr(r, 'name') === name) all.unshift(r);
@@ -849,14 +871,51 @@ for (const c of ['HTMLInputElement', 'HTMLTextAreaElement', 'HTMLSelectElement',
 mixin(G.HTMLInputElement, textEditing('input', 'HTMLInputElement'));
 mixin(G.HTMLTextAreaElement, textEditing('textarea', 'HTMLTextAreaElement'));
 
-// A form's controls, in tree order.
-const formControls = f => listedIn($.root(f)).concat().filter(c => formOf(c) === f);
+const formControls = f => controlsOf(f).all;
+const isImageInput = c => $.name(c) === 'input' && inputType($.attr(c, 'type')) === 'image';
+const addTo = (lists, k, c) => { const l = lists.get(k); if (l) l.push(c); else lists.set(k, [c]); };
+const byNames = list => {
+  const names = new Map();
+  for (const c of list) {
+    const id = $.attr(c, 'id'), name = $.attr(c, 'name');
+    if (id !== null) addTo(names, id, c);
+    if (name !== null && name !== id) addTo(names, name, c);
+  }
+  return names;
+};
+const byForms = list => { const forms = new Map(); for (const c of list) addTo(forms, formOf(c), c); return forms; };
+// A form's controls, in tree order, kept until the tree or an attribute that says
+// which they are changes: all of them, those in its elements, and these by id and name.
+const controlsOf = f => {
+  const root = $.root(f), kept = cached(root, 'form controls', () => ({ seen: -1 })), version = $.formVersion();
+  if (kept.seen !== version) {
+    kept.lists = byForms(listedIn(root)); kept.images = null; kept.forms = new Map(); kept.seen = version;
+  }
+  let own = kept.forms.get(f);
+  if (!own) {
+    const all = kept.lists.get(f) || [];
+    kept.forms.set(f, own = { all, shown: all.filter(c => !isImageInput(c)), names: null, images: null });
+  }
+  return own;
+};
+const shownControls = f => controlsOf(f).shown;
+const controlsNamed = (f, k) => { const own = controlsOf(f); return (own.names ||= byNames(own.shown)).get(k) || []; };
+// Images only count when no control has the name.
+const imagesNamed = (f, k) => {
+  const own = controlsOf(f);
+  if (!own.images) {
+    const root = $.root(f), kept = cached(root, 'form controls');
+    kept.images ||= byForms($.query(root, 'img', true).filter(c => $.ns(c) === 0));
+    own.images = byNames(kept.images.get(f) || []);
+  }
+  return own.images.get(k) || [];
+};
 class RadioNodeList extends NodeList {
   get value() { for (const c of itemsOf(this)) if (c.type === 'radio' && c.checked) return c.value; return ''; }
   set value(v) { v = str(v); for (const c of itemsOf(this)) if (c.type === 'radio' && c.value === v) { c.checked = true; return; } }
 }
 tag(RadioNodeList, 'RadioNodeList');
-const radioList = (f, k) => cached(f, 'radio ' + k, () => liveList(RadioNodeList.prototype, () => formControls(f).filter(c => c.type !== 'image' && ($.attr(c, 'id') === k || $.attr(c, 'name') === k))));
+const radioList = (f, k) => cached(f, 'radio ' + k, () => liveList(RadioNodeList.prototype, () => controlsNamed(f, k)));
 class HTMLFormControlsCollection extends HTMLCollection { namedItem(n) { need(1, arguments, "'namedItem' on 'HTMLFormControlsCollection'"); return this[NAMES].get(str(n)); } }
 tag(HTMLFormControlsCollection, 'HTMLFormControlsCollection');
 const resetControl = c => {
@@ -960,8 +1019,8 @@ const resetForm = (form, activation) => {
 el('HTMLFormElement', 'form', 'name target acceptCharset:s:accept-charset noValidate:b rel', {
   get elements() {
     return cached(this, 'elements', () => {
-      const items = () => formControls(this).filter(c => c.type !== 'image');
-      return liveList(HTMLFormControlsCollection.prototype, items, { get: k => { const l = k === '' ? [] : items().filter(c => $.attr(c, 'id') === k || $.attr(c, 'name') === k); return l.length > 1 ? radioList(this, k) : l[0] || null; }, all: () => namesIn(items()) });
+      const items = () => shownControls(this);
+      return liveList(HTMLFormControlsCollection.prototype, items, { get: k => { const l = k === '' ? [] : controlsNamed(this, k); return l.length > 1 ? radioList(this, k) : l[0] || null; }, all: () => namesIn(items()) });
     });
   },
   get length() { return this.elements.length; },
@@ -1004,10 +1063,9 @@ K.named = (n, k) => {
   }
   const i = indexKey(k);
   if ($.name(n) === 'select') return i >= 0 ? optionsOf(n)[i] : undefined;
-  const all = formControls(n).filter(c => c.type !== 'image');
-  if (i >= 0) return all[i];
-  let l = all.filter(c => $.attr(c, 'id') === k || $.attr(c, 'name') === k);
-  if (!l.length) l = $.query($.root(n), 'img', true).filter(c => ($.attr(c, 'id') === k || $.attr(c, 'name') === k) && $.ns(c) === 0 && formOf(c) === n);
+  if (i >= 0) return shownControls(n)[i];
+  let l = controlsNamed(n, k);
+  if (!l.length) l = imagesNamed(n, k);
   const past = n[PAST] || hide(n, PAST, new Map());
   if (!l.length) { const c = past.get(k); if (c && formOf(c) === n) return c; past.delete(k); return undefined; }
   if (l.length > 1) return radioList(n, k);
@@ -1018,6 +1076,6 @@ K.namedSet = (n, k, v) => setOption(n, +k, v);
 K.namedKeys = (n, shown) => {
   if ($.kind(n) === 9) return shown ? [] : namesIn($.query(n, IN_DOCUMENT.join(), true)).filter(k => documentNamed(n, k).length);
   if ($.name(n) === 'select') return optionsOf(n).map((_, i) => String(i));
-  const all = formControls(n).filter(c => c.type !== 'image'), out = all.map((_, i) => String(i));
+  const all = shownControls(n), out = all.map((_, i) => String(i));
   return shown ? out : out.concat(namesIn(all));
 };

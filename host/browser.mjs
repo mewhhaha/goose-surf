@@ -695,7 +695,8 @@ export class Browser {
         if (!this.#sceneHost) this.#sceneHost = sceneAsset(this.assets);
         const {wasm,sha256} = this.#sceneHost;
         if (method === 'Kitesurf.getSceneHostManifest')
-          return {abi:4,wireVersion:18,wasm:'scene_host.wasm',sha256,bytes:wasm.length,retainedFrames:true,scrollDeltas:true,rectFill:true};
+          return {abi:4,wireVersion:18,wasm:'scene_host.wasm',sha256,bytes:wasm.length,
+            representations:['image'],retainedFrames:true,scrollDeltas:true,scrollRepairs:1,rectFill:true};
         const {offset,length} = p;
         if (!Number.isInteger(offset) || offset < 0 || !Number.isInteger(length) || length < 1 || length > 4194304)
           throw new Error('invalid scene-host read parameters');

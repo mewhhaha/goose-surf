@@ -14,7 +14,12 @@ import { isBlank, newId, now, safeDecode } from './common.mjs';
 const CONTEXT_STEP = 1000;
 const isXML = mime => /^(text|application)\/xml$|\+xml$/.test(mime);
 // What a sandbox allows, as its `allow-…` words; null is no sandbox.
-const sandboxWords = text => text.toLowerCase().split(/[ \t\n\f\r]+/).filter(w => w.startsWith('allow-'));
+// Normalize the unrestricted permission before intersecting policies.
+const sandboxWords = text => {
+  const words = text.toLowerCase().split(/[ \t\n\f\r]+/).filter(w => w.startsWith('allow-'));
+  if (words.includes('allow-top-navigation')) words.push('allow-top-navigation-by-user-activation');
+  return words;
+};
 const bothAllow = (a, b) => (!a ? b : !b ? a : a.filter(w => b.includes(w)));
 const escapeHTML = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
 
@@ -136,23 +141,25 @@ export class Frame {
     }
     return this.originKey === this.parent.originKey;
   }
-  #evalFullscreenAllowed(policyHeaders = []) {
-    for (const raw of policyHeaders) {
+  #fullscreenHeaders = [];
+  #permitsFullscreen(target) {
+    for (const raw of this.#fullscreenHeaders) {
       for (const item of raw.split(',')) {
-        const m = /^\s*fullscreen\s*=\s*(.*)$/i.exec(item);
-        if (!m) continue;
-        const rhs = m[1].trim();
-        if (rhs === '()') return false;
-        if (rhs === '*') continue;
-        const inner = rhs.replace(/^\(|\)$/g, '').trim();
-        if (!inner) return false;
-        const parts = inner.split(/\s+/);
-        const ok = parts.some(p => p === '*' || p === 'self' || p.replace(/^"|"$/g, '') === this.origin);
-        if (!ok) return false;
+        const match = /^\s*fullscreen\s*=\s*(.*?)\s*$/i.exec(item);
+        if (!match || match[1] === '*') continue;
+        const tokens = match[1].replace(/^\(|\)$/g, '').trim().split(/\s+/);
+        if (tokens.includes('*')) continue;
+        if (tokens.includes('self') && target.originKey === this.originKey) continue;
+        if (target.origin !== 'null' && tokens.includes('"' + target.origin + '"')) continue;
+        return false;
       }
     }
+    return true;
+  }
+  #evalFullscreenAllowed() {
+    if (!this.#permitsFullscreen(this)) return false;
     if (this.main) return true;
-    if (!this.parent.fullscreenAllowed) return false;
+    if (!this.parent.fullscreenAllowed || !this.parent.#permitsFullscreen(this)) return false;
     const allow = this.allowAttr;
     if (allow !== null && allow !== undefined) {
       for (const dir of String(allow).split(';')) {
@@ -179,7 +186,7 @@ export class Frame {
     if (this.allowFullscreenAttr) return true;
     return this.originKey === this.parent.originKey;
   }
-  #sharesOrigin() { return !!this.parent.engine && (!this.flags || this.flags.includes('allow-same-origin') || this.parent.opaque && this.flags.join() === this.parent.sandbox.join()) && (/^about:/.test(this.url) || (this.origin !== 'null' && this.origin === this.parent.origin)); }
+  #sharesOrigin() { return !!this.parent.engine && this.allows('same-origin') && (/^about:/.test(this.url) || (this.origin !== 'null' && this.origin === this.parent.origin)); }
   // Same-origin seats share their parent’s in-memory Storage maps.
   get storageOwner() {
     if (this.#localRoot) return this.parent.parent.storageOwner;
@@ -428,6 +435,7 @@ export class Frame {
       case 'domMuts': page.domMuts(this,data); break;
       case 'sheet': page.sheetEvent(this,data); break;
       case 'script': page.parsed(this, data); break;
+      case 'modulePhase': page.emit('Debugger', 'Kitesurf.modulePhase', {...data, executionContextId:this.base}); break;
       case 'dynScript': page.dynScript(this, data); break;
       case 'scriptFailed': page.scriptFailed(this, data); break;
       case 'runtimeScript': page.runtimeScript(this, data); break;
@@ -456,6 +464,12 @@ export class Frame {
       case 'policies': this.policies = data.list; this.framePolicy = data.frames; this.formPolicy = data.forms; this.objectPolicy = data.objects; break;
       case 'watchSwap': this.watchSwap = true; break;
       case 'swapped': this.#swapped?.(data.text); break;
+      case 'documentDomain': {
+        if (this.origin === 'null' || this.sandbox || this.page.originClusters?.get(this.origin)) break;
+        const host = new URL(this.origin).hostname;
+        if (host === data.domain || host.endsWith('.' + data.domain)) this.domain = data.domain;
+        break;
+      }
       case 'windowName': this.windowName = data.name; break;
       case 'referrerPolicy': this.referrerPolicy = data.policy; break;
       case 'replaceInitial': this.rewritten = true; if (this.history[this.at]) this.history[this.at].initial = false; break;
@@ -516,7 +530,11 @@ export class Frame {
       case 'frameCSP': { const c = this.children.get(data.key); if (c) c.cspAttr = data.csp; break; }
       case 'frameStop': { const c = this.children.get(data.key); if (c) { c.rewritten = true; c.stop(false, true); } break; }
       case 'frameSandbox': { const c = this.children.get(data.key); if (c) { c.ownSandbox = data.sandbox; c.flags = bothAllow(this.sandbox, data.sandbox); } break; }
-      case 'frameAllow': { const c = this.children.get(data.key); if (c) c.allowAttr = data.allow; break; }
+      case 'frameAllow': {
+        const c = this.children.get(data.key);
+        if (c) c.#framePermissions(data.allow, data.allowfullscreen);
+        break;
+      }
       case 'frameIntrinsic':
         if (this.parent && !this.object) {
           // How big it was before, for a document that mayn't know the rest.
@@ -562,6 +580,19 @@ export class Frame {
   }
   async #answer(o) {
     const { engine } = this;
+    if (o.what === 'siblingOwner') {
+      // Only a live sibling may be queried. No attributes, documents or
+      // storage cross processes, even after explicit domain relaxation.
+      const child = o.id.startsWith('sibling:') && this.#windowAt(o.id);
+      let result = 'denied';
+      if (child && child.parent === this.parent && this.parent && !child.closed &&
+          this.parent.children.get(child.key) === child && this.#sameDomain(child)) {
+        result = null;
+        if (child.#sameDomain(this.parent)) result = child.container;
+      }
+      engine?.answerDialog(true, JSON.stringify(result));
+      return;
+    }
     if (o.what === 'parentFrameIndex') {
       const parent = this.parent;
       let value = parent?.children.size || 0;
@@ -618,6 +649,15 @@ export class Frame {
   }
 
   // ----------------------------------------------------------- windows
+  #sameDomain(other) {
+    if (this.origin === 'null' || other.origin === 'null' || this.domain !== other.domain) return false;
+    if (this.origin === other.origin) return true;
+    if (!this.domain) return false;
+    // Require an explicit opt-in by the actual domain owner. Two
+    // unrelated hosts naming a common suffix do not qualify.
+    const a = new URL(this.origin), b = new URL(other.origin);
+    return a.protocol === b.protocol && (a.hostname === this.domain || b.hostname === this.domain);
+  }
   #windowAt(to) {
     const [kind, n, sub] = to.split(':');
     switch (kind) {
@@ -694,9 +734,14 @@ export class Frame {
     const other = this.#windowAt(to);
     if (!other || other.closed) return;
     if (type === 'navigate' && !this.#mayNavigate(other, !!data.userActivation)) return;
-    if (type === 'navigate') this.#soon(() => {
-      if (!other.#fragment(data.url, data.replace))
-        other.navigate(data.url, { ...this.askedBy(data), replace:data.replace || !other.base, method:data.method, body:data.body, contentType:data.contentType, form:data.form }).catch(() => {});
+    if (type === 'navigate') this.#soon(async () => {
+      if (other.closed || other.#fragment(data.url, data.replace)) return;
+      // Remote Location writes bypass the target's local setter. Give
+      // its document the same beforeunload turn before replacement.
+      const current = other.#navigation, source = this.base;
+      if (other.base && !await other.hook('beforeUnload').catch(() => false)) return;
+      if (other.closed || current !== other.#navigation || this.closed || source !== this.base) return;
+      other.navigate(data.url, { ...this.askedBy(data), replace:data.replace || !other.base, method:data.method, body:data.body, contentType:data.contentType, form:data.form }).catch(() => {});
     });
     else if (type === 'reload') this.#soon(() => other.reload());
     else if (type === 'close') {
@@ -724,7 +769,17 @@ export class Frame {
     if (other.main && (this.allows('top-navigation') || (userActivation && this.allows('top-navigation-by-user-activation')))) return true;
     return false;
   }
-  #frame({ elementPolicy, key, url, html, csp, place, first, uncommitted, fromInitial, replace, object, name, width, height, zoom, hidden, margins, sandbox, allow, allowfullscreen, mime, method, body, contentType, from, policy, byScript, refused, form, timed }) {
+  #framePermissions(allow, fullscreen) {
+    this.allowFullscreenAttr = !!fullscreen;
+    if (this.allowAttr === allow) return;
+    this.allowAttr = allow;
+    for (const item of (allow || '').split(';')) {
+      const feature = item.trim().split(/\s+/)[0].toLowerCase();
+      if (/^[a-z][a-z0-9-]*$/.test(feature) && !['fullscreen', 'tools', 'media-playback-while-not-visible'].includes(feature))
+        this.parent.console('warning', 'Unsupported iframe permissions policy feature: ' + feature);
+    }
+  }
+  #frame({ container, elementPolicy, key, url, html, csp, place, first, uncommitted, fromInitial, replace, object, name, width, height, zoom, hidden, margins, sandbox, allow, allowfullscreen, mime, method, body, contentType, from, policy, byScript, refused, form, timed }) {
     let child = this.children.get(key), old;
     if (!child) {
       child = new Frame(this.page, { parent: this, key, name, place });
@@ -739,13 +794,14 @@ export class Frame {
       this.page.emit('Page', 'Page.frameAttached', { frameId: child.id, parentFrameId: this.id });
     }
     if (object) child.object = true;
+    if (!child.place && place) child.place = place;
+    child.container = container;
     child.elementPolicy = elementPolicy;
     child.cspAttr = csp;
     replace ||= !!child.history[child.at]?.initial;
     if (width !== undefined) child.size = { width, height, zoom, hidden, margins };
     if (sandbox !== undefined) { child.ownSandbox = sandbox; child.flags = bothAllow(this.sandbox, sandbox); }
-    if (allow !== undefined) child.allowAttr = allow;
-    if (allowfullscreen !== undefined) child.allowFullscreenAttr = !!allowfullscreen;
+    if (allow !== undefined) child.#framePermissions(allow, allowfullscreen);
     child.srcAttr = url;
     if (old && child.#restore(old, url)) return;
     if (refused) child.refuse();
@@ -912,12 +968,12 @@ export class Frame {
     page.network.cancel(this);
     page.emit('Page', 'Page.frameStartedNavigating', { frameId: this.id, url, loaderId, navigationType: history ? 'historyDifferentDocument' : 'differentDocument' });
     page.emit('Page', 'Page.frameStartedLoading', { frameId: this.id });
-    const stop = errorText => {
+    const stop = (errorText, message = '') => {
       // An embed shows the error page, an object what is inside it.
       if (object && object !== 'embed') {
         this.#stopped();
         this.parent.engine?.fetched(-1, {frameLoaded:this.key, failed:true});
-      } else if ((!this.main || this.opening) && errorText !== 'net::ERR_ABORTED') this.commit({ url: 'chrome-error://chromewebdata/', html: '', mime: 'text/html', loaderId, replace: true });
+      } else if ((!this.main || this.opening) && errorText !== 'net::ERR_ABORTED') this.commit({ url: 'chrome-error://chromewebdata/', html: message, mime: 'text/html', loaderId, replace: true });
       else { this.#stopped(); if (this.parent) this.parent.engine?.fetched(-1, { frameLoaded: this.key }); }
       return { loaderId, errorText };
     };
@@ -1113,6 +1169,10 @@ export class Frame {
         if (n !== this.#navigation || this.#closed) return {loaderId,errorText:'net::ERR_ABORTED'};
         if (no) return stop(formed ? 'net::ERR_ABORTED' : 'net::ERR_BLOCKED_BY_CSP');
       }
+      if (r.sandboxedPDF) {
+        this.parent.console('error', 'Refused to display a PDF in a sandboxed frame.');
+        return stop(r.error, '<!doctype html><p>PDF blocked by frame sandbox</p>');
+      }
       if (r.error) return stop(r.error);
       if (object && r.status >= 400) return stop('net::ERR_FAILED');
       if (object && !displayable(r)) return this.#skipEmbedding(loaderId);
@@ -1268,6 +1328,8 @@ export class Frame {
     Object.assign(this, { url, mime, charset, loaderId, referrerPolicy: policy, title: '', crossOriginIsolated });
     // a frame's first document is in whatever sandbox its element says
     this.sandbox = sandbox;
+    this.domain = null;
+    if (this.parent && !this.opaque && /^about:/.test(url)) this.domain = this.parent.domain;
     // Another origin's document doesn't learn how big the last one was. Two
     // opaque origins are never the same, though both read 'null'.
     if (this.sized && (this.origin !== before || this.origin === 'null')) {
@@ -1284,7 +1346,10 @@ export class Frame {
     }
     this.#start(lazy);
     this.toolsAllowed = this.#evalToolsAllowed(permPolicy);
-    this.fullscreenAllowed = this.#evalFullscreenAllowed(permPolicy);
+    this.#fullscreenHeaders = permPolicy;
+    this.fullscreenAllowed = this.#evalFullscreenAllowed();
+    this.blockHiddenPlayback = this.parent?.blockHiddenPlayback ||
+      /(?:^|;)\s*media-playback-while-not-visible\s+'none'\s*(?:;|$)/i.test(this.allowAttr || '');
     this.#lifecycle = [];
     this.#initialBlank = keep;
     this.#uncommitted = uncommitted;
@@ -1326,6 +1391,7 @@ export class Frame {
         ...(page.violationLimits ? { violationLimits: page.violationLimits } : {}),
         hidden: page.hidden, tabBlurred: page.tabBlurred, scriptsDisabled: page.scriptsDisabled, cacheDisabled: page.network.cacheDisabled, offline: page.network.offline, crossOriginIsolated: !!this.crossOriginIsolated, fullscreenAllowed: !!this.fullscreenAllowed,
         type: mime, charset, originAgentCluster, mediaCluster: this.mediaCluster,
+        blockHiddenPlayback: this.blockHiddenPlayback,
         referrer: referrer && /^https?:/.test(referrer) ? referrer : '', userAgent: page.userAgent, touch: page.touch, csp, ...(status ? { status } : {}), ...(endpoints ? { endpoints } : {}), ...(links ? { links } : {}), bypassCSP: page.bypassCSP, opener: this.main && page.openerFrame ? 'about:blank' : null, gesture,
         // The window of an initial empty document stays for the next one.
         ...(this.windowName !== undefined ? { windowName: this.windowName } : {}),

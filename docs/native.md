@@ -2,6 +2,9 @@
 
 Use [the quick start](../README.md#get-started) for a first screenshot.
 Keep the host on loopback and use trusted content only.
+For the current static pure-Goose build and its isolation checks, see the
+[review packet](isolation-review-packet.md). The Clang and shared module
+instructions below describe earlier builds.
 
 ## Build requirements
 
@@ -240,9 +243,14 @@ to a method that a page can replace, such as `Map.prototype.set`.
 gives a page's process the text of a document, or what another site
 hasn't shared.
 
-On Linux the
-engine requires Landlock and seccomp. If either fails to install, the
-engine exits before accepting page commands. Use only trusted fixtures.
+On Linux the [Goose sandbox](../src/ks_sandbox.goose) prepares a Landlock
+filesystem ruleset in the factory. Each page child sets NoNewPrivs, applies
+the ruleset, then installs a 70-instruction seccomp BPF filter before reading
+commands. The filter limits system calls, blocks opening files for writing
+and rejects mappings that request write and execute permissions together.
+If installation fails, the engine exits with status 70. The
+[process checks](../test/process-budgets.py) exercise these refusal paths
+on the built engine. Use only trusted fixtures.
 An independent review is still required before public browsing.
 
 ### Hard limits on Linux
@@ -290,15 +298,15 @@ exclude other browser instances, automation clients and standalone pipe
 invocations. The Node adapter only supports the four child settings.
 
 `src/ks_host.goose` drives the host VM and timers. The shared modules in
-`host/` handle CDP, navigation, cookies, frames and workers. A C adapter
-in `src/native/host.c` uses GLib, libsoup and json-c for sockets, HTTP,
-file operations and the engine factory. It only connects to loopback
-fixtures. To limit this host to specific fixtures, set
+`host/` handle CDP, navigation, cookies, frames and workers.
+[Host I/O](../src/ks_host_io.goose) manages CDP sockets, file operations,
+engine slots and the factory. The [Goose transport](../src/ks_http1.goose)
+connects only to loopback fixtures. To restrict it to specific origins, set
 `KS_FIXTURE_ORIGINS=http://127.0.0.1:8080,http://localhost:9000`.
-Use a comma-separated list of exact loopback HTTP or HTTPS origins.
-The native transport checks redirect destinations and worker requests.
-It matches WebSocket connections against the corresponding HTTP or
-HTTPS origin. The Node adapter does not enforce this setting.
+Use a comma-separated list of exact loopback HTTP origins.
+The transport checks redirects and worker requests and matches WebSockets
+against the corresponding HTTP origin. An HTTPS entry cannot authorize
+plain HTTP or WS. The Node adapter does not enforce this setting.
 
 ### File inputs over CDP
 
@@ -390,6 +398,12 @@ The native host admits up to 128 simultaneous page engines by default.
 Set `KS_MAX_ENGINES` to change this. `KS_MAX_PAGE_BYTES` defaults to
 134217728 (128 MiB). It limits each reply line and the pending write
 buffer per engine. An overflow closes that engine and frees its slot.
+So does a message whose parsed values would take more than 1 GiB in the
+host, such as an array of 9 million objects. Large messages from different
+pages come in one at a time, and a page waits while its client is 64 MiB
+behind. When pages and clients still leave more than 2 GiB in the host,
+the one with the most traffic is closed. The others go on.
+The HTTP caches of all browser contexts share 96 MiB.
 These settings do not cap total page memory. Both hosts restart the
 60-second watchdog when the engine reports completion or a dialog is
 answered. Queuing another command leaves the current deadline intact.
@@ -507,7 +521,14 @@ The [loading policy](loading-policy.md) applies to workers as well as pages.
 
 ## Local video
 
-The build looks for `openh264` via pkg-config. Set `KS_VIDEO=1` to
+**No current build can decode pictures.** The engine is written in Goose
+only, and it has no video decoder in Goose yet. So `canPlayType()` is empty
+for every kind of video, and media sources take only sound. The rest of this
+section describes how films play once `ks_video` in
+[ks_sandbox.goose](../src/ks_sandbox.goose) decodes them, as the C module did
+before `fbc78a15`.
+
+That build looked for `openh264` via pkg-config. Set `KS_VIDEO=1` to
 require the development files or `KS_VIDEO=0` to omit the module.
 The engine resolves `ks-modules/video.so` beside its executable at startup.
 With OpenH264 present, the build also checks for `vpx` and `aom` using
@@ -535,6 +556,16 @@ Conversion assumes limited-range BT.601 for
 Playback is silent. The media element does not implement audio
 decoding, streaming or visible caption layout.
 
+[Media sources](../src/web/5-z-media-source.js) let a page or a dedicated
+worker append a film in parts: fragmented MP4, WebM, MP3 and AAC, which
+[incremental readers](../src/web/3-m-stream.js) take apart. How parts join,
+replace each other and make gaps follows Chromium. A buffer holds up to
+150 MB with video and 12 MB with only sound. What was played goes first
+when it is full. [The player](../src/web/3-n-z-stream-player.js) waits where
+nothing is buffered. Only sizes and times are kept of sound.
+Pictures that a worker appends move to the page that plays them.
+
+
 [Sound files](../src/web/3-m-sound.js) only give their length: WAV, MP3,
 Ogg, FLAC, and WebM or MP4 without a video track. The clock, the events and the
 cues of an `<audio>` element follow it. This part needs no decoder and is
@@ -546,7 +577,7 @@ second window and no other device.
 
 `navigator.mediaCapabilities.decodingInfo()` checks file video against
 the same installed decoders, codec labels and axis limits. Audio playback,
-encrypted media, recording, Media Source and WebRTC remain unavailable.
+encrypted media, recording and WebRTC remain unavailable.
 Malformed configurations reject with `TypeError`. The smoothness indicator
 is a support estimate. It does not measure playback speed or power use.
 
@@ -596,6 +627,8 @@ cancel it before presentation. The callback reports the displayed
 sample's media timestamp and dimensions. `new VideoFrame(video)` copies
 the current origin-clean picture. The playback check seeks to the green
 frame at 15 seconds and verifies it through both `copyTo()` and canvas.
+`getVideoPlaybackQuality()` counts the pictures that were shown. Pictures
+that come too late are skipped before decoding and not counted.
 
 Raw [video frames](video-frame-checks.tsv) also work without the video
 module. They support planar YUV, NV12 and packed RGB data. Converting
@@ -794,12 +827,28 @@ cycles, recycle plain objects, arrays, functions and iterators, and compact
 property, collection, array and lexical environment storage. They recycle
 unreachable promises and release settled reactions after queueing jobs.
 Live map and set iterators retain their entries. A bounded cache reuses short strings
-and their UTF-16 data across page updates. `WeakMap` and `WeakSet` trace entries as
-ephemerons and release unreachable keys and values; `WeakRef` and `FinalizationRegistry`
-clear targets and schedule cleanup when targets die. Live closures, suspended generators
-and async functions keep their scopes. Large temporary strings from
+and their UTF-16 data across page updates. Live closures, suspended
+generators and async functions keep their scopes. Large temporary strings from
 operations such as repeat, padding, case conversion and JSON serialization
 can release UTF-16 storage.
+
+At a command boundary, a reachable `WeakMap` keeps a value alive only
+when its object key is otherwise reachable. This conditional link is an
+*ephemeron*. A value that points back to its own key cannot keep the
+pair alive by itself. A `WeakSet` does not keep its object members alive
+either. The [collector](../src/es_gc.goose) finishes tracing newly
+reachable values before dropping dead entries. It defers weak processing
+while a script is paused or the heap is pinned. Symbol keys use a separate
+arena and are outside this object-key sweep. The collector also clears
+dead `WeakRef` targets and queues `FinalizationRegistry` cleanup as a
+page task.
+
+In [the collection test](../test-engine-gc.py), each of nine batches
+adds 4,096 such pairs to the same map and each value to a weak set.
+Script holds the last key. After each explicit collection, exactly two
+of the batch’s 8,192 weak references still resolve. The held key still
+returns its value, and the set still contains that value. The other
+4,095 cycles are gone.
 
 The collector follows typed views, standalone Wasm memories and their
 buffers. At idle it compacts live ranges in 256-byte blocks. It follows DOM
@@ -808,6 +857,13 @@ siblings and parent alive. It reuses unreachable element, text and attribute
 records outside active layout and animation state. Numeric CDP node IDs
 keep their nodes alive until that document goes away. A new node using
 the same storage receives a fresh ID.
+
+Remote object IDs are separate from those numeric node IDs. The engine
+packs released handle slots between commands while keeping live IDs
+stable. `Runtime.callFunctionOn` uses the ordinary script compiler, which
+can reuse recent matching bytecode. The command no longer roots every
+declaration and closure for the lifetime of the document. See the
+[long-session workloads](benchmarks.md#long-sessions).
 
 When a same-origin frame navigates, its window identity stays stable.
 An old callback can still read the old document and global variables.
@@ -835,7 +891,18 @@ The collector can share identical long UTF-16 ranges while retaining
 distinct string IDs. Numeric Wasm instances retain their imported
 functions, memories and globals through the JS wrapper graph. Shared
 views retain their original lengths and follow relocated memory on growth.
-Tables, reference types and tags still require conservative retention.
+When an isolated instance dies, the next instance of that module can
+reuse its record and link slots if the module defines no functions.
+The collector recycles dead, unpinned, non-shared memory records
+independently. A surviving exported memory or current buffer keeps its
+record. Defined functions and older shared views can still hold indices,
+so their records are outside this reuse scheme. Tables, reference types
+and tags still require conservative retention.
+
+CSS declarations, current and previous computed styles and transition
+snapshots keep the text they use. Replacing a background and reading
+its computed color no longer makes every old serialization permanent.
+
 After 4 MiB of new raster decodes the next style update checks the entire
 document for CSS references. The page recycles slots for completed raster
 loads and keeps pending indices stable for their callbacks. Reusing an
@@ -926,6 +993,7 @@ node test-engine-resource.mjs       # offline XHR response and cancellation
 node test/playwright-features.mjs    # needs playwright-core
 KS_HOST=out/ks-serve node test/playwright-features.mjs
 node test/native-limits.mjs
+KS_HOST=out/ks-serve node test/huge-replies.mjs
 npm ci --prefix test/launchers && node test/launchers/run.mjs
 node test/native-origins.mjs
 node test/retained.mjs

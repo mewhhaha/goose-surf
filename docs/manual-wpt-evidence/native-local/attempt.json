@@ -1,0 +1,88 @@
+{
+  "card": {
+    "host": "native",
+    "surf": {
+      "gitCommit": "3a6fc343dcdcb39cc084de1e0094431545646ce7",
+      "gitTree": "d66abf30c86e58dbd9e6f7babdea089322329a79"
+    },
+    "wpt": "ed5a113c628a2fe255aad1861b2b6e6c230b1817",
+    "manifestSha256": "eafdc124a9e848c038ea79d281224b6189eb3ace8736a6077d58e754c482bfe4",
+    "url": "/css/css-backgrounds/background-attachment-local.html",
+    "kind": "manual",
+    "criterion": "Test passes if the image of the cat scrolls out of view when the blue-bordered containing block is scrolled.",
+    "checks": [
+      "catVisibleBefore",
+      "catScrolledOut"
+    ],
+    "frames": [
+      "before",
+      "after"
+    ],
+    "expectedResponses": {
+      "/css/css-backgrounds/background-attachment-local.html": {
+        "sha256": "3bb4bfef6833af2310890e781b05bf35107d34230101ae95231f1dd2ceb7d103",
+        "blob": "821c1c5445f1da1420398769381eae09493f4e08",
+        "mime": "text/html",
+        "status": 200
+      },
+      "/css/css-backgrounds/support/cat.png": {
+        "sha256": "18ca1a3f23c106c4b31f0faec34a24cb17d4f2cb31abd1a51df814ba3f58ed7d",
+        "blob": "85dd7324815b8f8ef1a1d0496224c1a0661db9d8",
+        "mime": "image/png",
+        "status": 200
+      }
+    }
+  },
+  "execution": "executed",
+  "status": "manual-required",
+  "verdict": null,
+  "producer": {
+    "gitCommit": "3a6fc343dcdcb39cc084de1e0094431545646ce7",
+    "hostMode": "native",
+    "ksEngineSha256": "6e3dca3e3cb0256e3483b1e07f4432b05ee285434ddf2fbed591f4fd0ff2af31",
+    "hostSha256": "5c0197147d54fa79e0e00d86c8d3b86f15a45de47949adedba2184b1d1a23fdd",
+    "gitTree": "d66abf30c86e58dbd9e6f7babdea089322329a79"
+  },
+  "responses": {
+    "/css/css-backgrounds/background-attachment-local.html": {
+      "status": 200,
+      "mime": "text/html",
+      "sha256": "3bb4bfef6833af2310890e781b05bf35107d34230101ae95231f1dd2ceb7d103",
+      "blob": "821c1c5445f1da1420398769381eae09493f4e08"
+    },
+    "/css/css-backgrounds/support/cat.png": {
+      "status": 200,
+      "mime": "image/png",
+      "sha256": "18ca1a3f23c106c4b31f0faec34a24cb17d4f2cb31abd1a51df814ba3f58ed7d",
+      "blob": "85dd7324815b8f8ef1a1d0496224c1a0661db9d8"
+    }
+  },
+  "captures": {
+    "before": {
+      "viewport": [
+        800,
+        600
+      ],
+      "windowScroll": [
+        0,
+        0
+      ],
+      "target": "#test-container",
+      "scrollTop": 0,
+      "sha256": "b71b41d1cf44e3935c2bec62a4b0346602a18fba4dc868db69e7ab0667df92be"
+    },
+    "after": {
+      "viewport": [
+        800,
+        600
+      ],
+      "windowScroll": [
+        0,
+        0
+      ],
+      "target": "#test-container",
+      "scrollTop": 120,
+      "sha256": "df9226a118b9862e264566b4d838b1dc1811dafa66dc45475a688948d7d0a0f1"
+    }
+  }
+}

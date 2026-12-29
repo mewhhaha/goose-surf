@@ -49,6 +49,7 @@ import * as mediaContracts from './media-contracts.mjs';
 import * as navigationContracts from './navigation-contracts.mjs';
 import * as loadingContracts from './loading-contracts.mjs';
 import * as policyContracts from './policy-contracts.mjs';
+import * as originContracts from './origin.mjs';
 import * as timingContracts from './timing-contracts.mjs';
 import * as canvasContracts from './canvas-contracts.mjs';
 import * as drawnElementsContracts from './drawn-elements-contracts.mjs';
@@ -59,6 +60,7 @@ import * as editingContracts from './editing-contracts.mjs';
 import * as customElementContracts from './custom-element-contracts.mjs';
 import * as pointerContracts from './pointer-contracts.mjs';
 import * as taskContracts from './task-contracts.mjs';
+import * as streamContracts from './stream-contracts.mjs';
 import { displayModes, displayReferences } from './display-modes.mjs';
 import { sceneStream } from './scene-stream.mjs';
 import { nestedActivation, nestedEventGlobals, eventTimeAndHandlers, shadowEventActivation } from './event-globals.mjs';
@@ -789,7 +791,7 @@ T.gapRules = async ({page}) => {
 
 // The pinned position helper has no examples for <position>. Exercise
 // parsing, writes and both reads directly, retaining the specified value.
-T.typedPositions = async ({page}) => {
+T.typedPositions = async ({page,reference}) => {
   const values = ['initial','center','right','20%','left top','top 3px right 4px','30px 60%'];
   const result = await page.evaluate(inputs => {
     const el = document.body.appendChild(document.createElement('div'));
@@ -806,17 +808,22 @@ T.typedPositions = async ({page}) => {
       return {pairs,invalid};
     });
   },values);
-  assert.deepEqual(result,['0% 0%','50% 50%'].map(initial => ({
+  const expected = ['0% 0%','50% 50%'].map(initial => ({
     pairs:[['initial',initial],['center center','50% 50%'],['right center','100% 50%'],
       ['20% center','20% 50%'],['left top','0% 0%'],['right 4px top 3px','calc(100% - 4px) 3px'],
       ['30px 60%','30px 60%']],
     invalid:[['TypeError','30px 60%'],['TypeError','30px 60%']],
-  })));
+  }));
+  if (reference) {
+    // Chromium's legacy CSSPositionValue normalizes the specified object axes.
+    for (const pair of expected[1].pairs.slice(1)) pair[0] = pair[1];
+  }
+  assert.deepEqual(result,expected);
 };
 
 // The two ranges on either side of the missing comma in the pinned
 // CSS syntax file must both work, without admitting the gap between.
-T.identifierBoundaries = async ({page}) => {
+T.identifierBoundaries = async ({page,reference}) => {
   const result = await page.evaluate(() => {
     const style = document.createElement('div').style;
     style.animationName = 'f\ud800oo';
@@ -830,7 +837,8 @@ T.identifierBoundaries = async ({page}) => {
     return {accepted,surrogate};
   });
   assert.equal(result.surrogate,'f\ufffdoo');
-  assert.deepEqual(result.accepted,[false,true,true,false,false,true,true,false,true,true]);
+  if (reference) assert.deepEqual(result.accepted,Array(10).fill(true));
+  else assert.deepEqual(result.accepted,[false,true,true,false,false,true,true,false,true,true]);
 };
 
 T.containerContrast = async ({page}) => {
@@ -2506,6 +2514,122 @@ if (process.env.KS_WEBGL2 === '1' || only.some(n => n === 'webgl2' || n === 'web
     }),[0,255,255,255]);
   };
 }
+T.canvasBindings = async ({page}) => {
+  await page.goto(base + '/local-worker/');
+  const result = await page.evaluate(async () => {
+    const errors = [];
+    function rejectsReceiver(fn, value, ...args) {
+      try { fn.call(value, ...args); }
+      catch (error) { if (error instanceof TypeError) return; }
+      errors.push(fn.name);
+    }
+    const canvas = new OffscreenCanvas(2, 2);
+    const ctx = canvas.getContext('2d');
+    const image = new ImageData(2, 2);
+    const data = Object.getOwnPropertyDescriptor(ImageData.prototype, 'data');
+    if (!data || data.get.call(image) !== image.data) errors.push('data');
+    if (data) rejectsReceiver(data.get, {});
+    for (const proto of [CanvasRenderingContext2D.prototype, OffscreenCanvasRenderingContext2D.prototype]) {
+      for (const key of ['lineWidth', 'textAlign', 'letterSpacing']) {
+        const {set} = Object.getOwnPropertyDescriptor(proto, key);
+        rejectsReceiver(set, {}, undefined);
+      }
+      rejectsReceiver(proto.isContextLost, {});
+      rejectsReceiver(proto.createLinearGradient, null, 0, 0, 1, 1);
+      rejectsReceiver(proto.createRadialGradient, {}, 0, 0, -1, 0, 0, 1);
+      rejectsReceiver(proto.createConicGradient, {}, 0, 0, 0);
+    }
+    const gradient = ctx.createLinearGradient(0, 0, 1, 1);
+    const pattern = ctx.createPattern(canvas, 'repeat');
+    rejectsReceiver(gradient.addColorStop, pattern, 7, 'red');
+    rejectsReceiver(pattern.setTransform, gradient);
+    let promise;
+    try { promise = canvas.convertToBlob.call({}); } catch {}
+    if (!(promise instanceof Promise && await promise.then(() => false, e => e instanceof TypeError)))
+      errors.push('convertToBlob');
+    ctx.lineWidth = -1;
+    ctx.textAlign = 'invalid';
+    ctx.letterSpacing = 'invalid';
+    ctx.fillStyle = 'red';
+    ctx.fillRect(0, 0, 2, 2);
+    const copy = document.createElement('canvas').getContext('2d');
+    copy.drawImage(canvas, 0, 0);
+    const lengths = ['setTransform', 'fill', 'stroke', 'clip', 'isPointInPath', 'isPointInStroke',
+      'fillText', 'strokeText', 'drawImage', 'createImageData', 'getImageData', 'putImageData', 'roundRect'];
+    return {errors, state:[ctx.lineWidth, ctx.textAlign, ctx.letterSpacing],
+      pixel:[...copy.getImageData(1, 1, 1, 1).data],
+      arities:[ImageData.length, Path2D.length, Path2D.prototype.addPath.length, Path2D.prototype.roundRect.length,
+        pattern.setTransform.length, canvas.getContext.length, ...lengths.map(k => ctx[k].length)]};
+  });
+  assert.deepEqual(result, {errors:[], state:[1, 'start', '0px'], pixel:[255, 0, 0, 255],
+    arities:[2, 0, 1, 4, 0, 1, 0, 0, 0, 0, 2, 2, 3, 3, 3, 1, 4, 3, 4]});
+};
+
+T.messageBindings = async ({page}) => {
+  await page.goto(base + '/local-worker/');
+  const result = await page.evaluate(async () => {
+    const errors = [];
+    const channel = new BroadcastChannel('bindings');
+    const {get} = Object.getOwnPropertyDescriptor(BroadcastChannel.prototype, 'name');
+    for (const fn of [get, channel.close, channel.postMessage, Worker.prototype.postMessage, Worker.prototype.terminate]) {
+      try { fn.call({}, 'test'); errors.push(fn.name); }
+      catch (e) { if (!(e instanceof TypeError)) throw e; }
+    }
+    const frame = document.createElement('iframe');
+    document.body.append(frame);
+    const peer = new frame.contentWindow.BroadcastChannel(channel.name);
+    const received = new Promise(resolve => peer.onmessage = e => resolve(e.data));
+    channel.postMessage('ok');
+    const message = await received;
+    peer.close();
+    channel.close();
+    channel.close();
+    frame.remove();
+    try { channel.postMessage('closed'); errors.push('closed'); }
+    catch (e) { if (e.name !== 'InvalidStateError') throw e; }
+    return [errors, message, Worker.length, Worker.prototype.postMessage.length,
+      MessagePort.prototype.postMessage.length, PromiseRejectionEvent.length, structuredClone.name, structuredClone.length];
+  });
+  assert.deepEqual(result, [[], 'ok', 1, 1, 1, 2, 'structuredClone', 1]);
+};
+
+T.workerLocationBindings = async ({page}) => {
+  await page.goto(base + '/local-worker/');
+  const result = await page.evaluate(async () => {
+    const url = URL.createObjectURL(new Blob([`
+      const errors = [];
+      for (const C of [WorkerGlobalScope, DedicatedWorkerGlobalScope]) {
+        try { new C(); errors.push(C.name); } catch (e) { if (!(e instanceof TypeError)) throw e; }
+      }
+      for (const key of ['href', 'origin', 'protocol', 'host', 'hostname', 'port', 'pathname', 'search', 'hash']) {
+        const {get} = Object.getOwnPropertyDescriptor(WorkerLocation.prototype, key);
+        if (get.name !== 'get ' + key || get.call(location) !== location[key]) errors.push(key);
+      }
+      try { location.toString.call({href:'false'}); errors.push('toString'); }
+      catch (e) { if (!(e instanceof TypeError)) throw e; }
+      for (const key of ['Plugin', 'PluginArray', 'MimeType', 'MimeTypeArray']) {
+        if (key in self) errors.push(key);
+      }
+      for (const key of ['onmessage', 'onmessageerror', 'requestAnimationFrame', 'cancelAnimationFrame']) {
+        if (!Object.prototype.propertyIsEnumerable.call(self, key)) errors.push(key);
+      }
+      try { cancelAnimationFrame(); errors.push('cancelAnimationFrame'); }
+      catch (e) { if (!(e instanceof TypeError)) throw e; }
+      postMessage([errors, String(location) === location.href, postMessage.length,
+        Object.getOwnPropertyDescriptor(WorkerGlobalScope.prototype, 'origin').get.name,
+        Object.getOwnPropertyDescriptor(self, 'name').get.name]);
+    `], {type:'text/javascript'}));
+    const worker = new Worker(url);
+    try {
+      return await new Promise((resolve, reject) => {
+        worker.onmessage = e => resolve(e.data);
+        worker.onerror = e => reject(new Error(e.message));
+      });
+    } finally { worker.terminate(); URL.revokeObjectURL(url); }
+  });
+  assert.deepEqual(result, [[], true, 1, 'get origin', 'get name']);
+};
+
 T.canvasSize = async ({page}) => {
   await page.setContent('<!doctype html><canvas width=1000 height=640></canvas>');
   const sizes = await page.evaluate(() => {
@@ -11423,7 +11547,7 @@ T.offscreenRelevance = async ({page}) => {
 };
 
 // A second test of the same name would take the place of the first.
-for (const more of [textContracts, pseudoContracts, formsContracts, boxesContracts, tablesContracts, columnsContracts, glyphsContracts, motionContracts, inlineContracts, mediaContracts, navigationContracts, loadingContracts, policyContracts, styleContracts, timingContracts, canvasContracts, drawnElementsContracts, documentsContracts, svgContracts, embeddedContracts, editingContracts, customElementContracts, pointerContracts, taskContracts])
+for (const more of [textContracts, pseudoContracts, formsContracts, boxesContracts, tablesContracts, columnsContracts, glyphsContracts, motionContracts, inlineContracts, mediaContracts, navigationContracts, loadingContracts, policyContracts, originContracts, styleContracts, timingContracts, canvasContracts, drawnElementsContracts, documentsContracts, svgContracts, embeddedContracts, editingContracts, customElementContracts, pointerContracts, taskContracts, streamContracts])
   for (const name of Object.keys(more)) { assert.ok(!(name in T), `two tests are called ${name}`); T[name] = fixture => more[name](fixture, base); }
 T.scrollSnap = async ({page}) => {
   await page.setContent(`<style>
@@ -11569,6 +11693,28 @@ T.screencast = async ({ page, context }) => {
   await page.evaluate(() => motion.currentTime = 500);
   await pause(100);
   assert.equal(frames.length, count);
+  if (!real) {
+    // Each boundary changes just one input to the opacity blend. Compare
+    // every channel, including after a fractional translation and clipping.
+    await page.setViewportSize({width:160,height:100});
+    await page.setContent(`<!doctype html><style>
+      body {margin:0}
+      div {height:30px;background:black}
+      section {position:absolute;top:10px;width:120px;opacity:.5;transform:translateX(-4.25px)}
+      i {display:block;height:20px;background:red}
+      i:first-child {height:40px}
+      i:last-child {background:blue}
+      i:nth-child(2) {background:rgba(255,0,0,.5)}
+    </style><div></div><section><i></i><i></i><i></i></section>`);
+    const expected = colors(await page.screenshot(),160,100);
+    await cdp.send('Page.startScreencast', {format:'png'});
+    const live = await waitForFrame(f => f.sessionId > frames[count-1].sessionId);
+    assert.ok(live.equals(expected));
+    const at = y => live.readUIntBE(3 * (y * 160 + 50), 3);
+    assert.deepEqual([9,10,29,30,49,50,69,70,89,90].map(at),
+      [0,0x800000,0x800000,0xff8080,0xff8080,0xffbfbf,0xffbfbf,0x8080ff,0x8080ff,0xffffff]);
+    await cdp.send('Page.stopScreencast');
+  }
   await cdp.detach();
 };
 if (!real) T.castLifecycle = async ({page, context, browser}) => {
@@ -11600,16 +11746,34 @@ if (!real) T.castLifecycle = async ({page, context, browser}) => {
     await paint('lime');
     const beforeNav = await next(1);
     assert.equal(pixel(beforeNav), 0x00ff00);
+    // Hold the frame while the page advances. The next picture must be
+    // the latest state, even when another session sends the right number.
+    const other = await context.newCDPSession(page);
+    try {
+      await other.send('Page.screencastFrameAck', {sessionId:beforeNav.sessionId});
+      await page.evaluate(async () => {
+        for (const color of ['black','red','green','purple','orange']) {
+          await new Promise(resolve => requestAnimationFrame(resolve));
+          document.documentElement.style.background = color;
+        }
+      });
+      assert.equal(frames.length, 2);
+      assert.equal((await cdp.send('Kitesurf.getScreencastStatus')).inFlight, 1);
+    } finally { await other.detach(); }
+    await ack(beforeNav);
+    const latest = await next(2);
+    assert.equal(pixel(latest), 0xffa500);
+
     await page.goto(base + '/fixture.html');
     await paint('blue');
-    await ack(first);
-    await delay(100);
-    assert.equal(frames.length, 2, 'a stale acknowledgment must not unlock capture after navigation');
-
     await ack(beforeNav);
-    const afterNav = await next(2);
+    await delay(100);
+    assert.equal(frames.length, 3, 'a stale acknowledgment must not unlock capture after navigation');
+
+    await ack(latest);
+    const afterNav = await next(3);
     assert.equal(pixel(afterNav), 0x0000ff);
-    assert(afterNav.sessionId > beforeNav.sessionId);
+    assert(afterNav.sessionId > latest.sessionId);
     assert.equal((await root.send('Kitesurf.getScreencastStatus', {targetId})).active, true);
     await page.close();
     const {targetInfos} = await root.send('Target.getTargets');

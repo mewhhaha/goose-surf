@@ -274,7 +274,7 @@
 +      };
 +    }
      if (last && last.path === testUrlPath && !last.waiting) {
-@@ -822,2 +893,15 @@
+@@ -822,2 +893,38 @@
    page.on("pageerror", onPageError);
 +  const marker = isCrashTest ? crypto.randomUUID() : null;
 +  let departed = false, original = null;
@@ -289,6 +289,29 @@
 +    }
 +  };
 +  page.on("console", onConsole);
++  // Popups do not inherit the opener's testdriver binding. In manual
++  // mode test_driver.bless waits for a real click on its generated
++  // button. Let Puppeteer translate frame coordinates and send input.
++  const popups = new Map();
++  const onPopup = popup => {
++    if (!popup) return;
++    const click = async () => {
++      for (const frame of popup.frames()) {
++        try {
++          const button = await frame.evaluateHandle(() => {
++            if (globalThis.test_driver_internal?.in_automation !== false) return null;
++            return document.querySelector('button[id^="wpt-test-driver-bless-"]');
++          });
++          try {
++            if (popups.has(popup)) await button.asElement()?.click();
++          } finally { await button.dispose(); }
++        } catch { /* The popup or frame may already have navigated. */ }
++      }
++    };
++    popups.set(popup, click);
++    popup.on("load", click);
++  };
++  page.on("popup", onPopup);
    let outcome;
 @@ -834,6 +918,21 @@
        lap("mediaMs");
@@ -351,7 +374,10 @@
 +          // installed on this test's original path can attest to that.
 +          if (livePath && livePath !== testUrlPath && scraped.value.initialPath !== testUrlPath) {
            } else {
-@@ -902,2 +1018,3 @@
+@@ -902,2 +1018,6 @@
    } finally {
++    page.off("popup", onPopup);
++    for (const [popup, click] of popups) popup.off("load", click);
++    popups.clear();
 +    page.off("console", onConsole);
      page.off("pageerror", onPageError);

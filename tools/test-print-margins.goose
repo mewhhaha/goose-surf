@@ -207,8 +207,8 @@ export fn check_geometry(length: i32) -> i32 {
     // emit the literal prefix alone. The winning keywords still suppress.
     if !pdf_margin_layout(es, margins, second, 1, boxes) || boxes[1].text >= 0 || boxes[2].text >= 0 ||
         boxes[3].text >= 0 || boxes[11].y != 360.0 || !str_eq_ascii(es, boxes[11].text, "last line") { return 27; }
-    pdf_margin_advance(margins, a, 2);
-    pdf_margin_advance(margins, second, 2);
+    pdf_margin_advance(es, margins, a, 2);
+    pdf_margin_advance(es, margins, second, 2);
     if !pdf_margin_layout(es, margins, second, 1, boxes) || boxes[2].text < 0 ||
         !str_eq_ascii(es, boxes[2].text, "chapter 2") { return 39; }
     es.page_settings.prefer = false;
@@ -235,7 +235,7 @@ export fn check_geometry(length: i32) -> i32 {
     for i in 3 {
         let next = pdf_sheet(es, if i == 1 { name } else { -1 }, i, (i * 160) as f64);
         es.page_sheets.push(next);
-        pdf_margin_advance(margins, next, 3);
+        pdf_margin_advance(es, margins, next, 3);
         let visible = pdf_margin_layout(es, margins, next, i, boxes);
         if i == 0 { if visible { return 30; } continue; }
         if !visible || boxes[2].text < 0 || boxes[10].text < 0 || boxes[1].text >= 0 || boxes[3].text >= 0 || boxes[11].text >= 0 { return 31; }
@@ -257,7 +257,7 @@ export fn check_geometry(length: i32) -> i32 {
     for i in 4 {
         let next = pdf_sheet(es, -1, i, (i * 160) as f64);
         es.page_sheets.push(next);
-        pdf_margin_advance(margins, next, 4);
+        pdf_margin_advance(es, margins, next, 4);
         if !pdf_margin_layout(es, margins, next, i, boxes) || margins.number != (i + 1) * 2 { return 36; }
         if i == 0 && (boxes[10].text < 0 || !str_eq_ascii(es, boxes[10].text, "2/4")) { return 37; }
     }
@@ -268,7 +268,7 @@ export fn check_geometry(length: i32) -> i32 {
     for i in 4 {
         let next = pdf_sheet(es, -1, i, (i * 160) as f64);
         es.page_sheets.push(next);
-        pdf_margin_advance(margins, next, 4);
+        pdf_margin_advance(es, margins, next, 4);
         if !pdf_margin_layout(es, margins, next, i, boxes) || boxes[10].text < 0 || !str_eq_ascii(es, boxes[10].text, labels[i]) { return 38; }
     }
     // A page reset precedes its increment. A subsequent set replaces both.
@@ -278,10 +278,10 @@ export fn check_geometry(length: i32) -> i32 {
     pdf_margin_rules(es, margins);
     let front = pdf_sheet(es, name, 0, 0.0);
     let back = pdf_sheet(es, name, 1, 160.0);
-    pdf_margin_advance(margins, front, 2);
+    pdf_margin_advance(es, margins, front, 2);
     if !pdf_margin_layout(es, margins, front, 0, boxes) || boxes[10].text < 0 ||
         !str_eq_ascii(es, boxes[10].text, "9/2") { return 40; }
-    pdf_margin_advance(margins, back, 2);
+    pdf_margin_advance(es, margins, back, 2);
     if !pdf_margin_layout(es, margins, back, 1, boxes) || boxes[10].text < 0 ||
         !str_eq_ascii(es, boxes[10].text, "4") { return 41; }
     // Overshoot from a reset must keep its seed, not clamp it. The next
@@ -301,12 +301,32 @@ export fn check_geometry(length: i32) -> i32 {
         for i in 3 {
             let next = pdf_sheet(es, -1, i, (i * 160) as f64);
             es.page_sheets.push(next);
-            pdf_margin_advance(margins, next, 3);
+            pdf_margin_advance(es, margins, next, 3);
             if i == 0 {
                 if margins.number != (if side == 0 { 2147483646 } else { -2147483647 }) { return 42; }
             } else if margins.number != endpoint { return 43; }
         }
     }
+    es.named_use.clear();
+    es.named_roots.clear();
+    es.page_sheets.clear();
+    activate(es, ["@page {size:500px 400px; margin:100px; color:blue; visibility:hidden;",
+        "@top-left {content:'X'; width:20%; height:20%; border:solid; visibility:visible}",
+        "@top-right {content:''; border:solid red; background:pink}",
+        "@left-top {content:''; height:198px}",
+        "@left-bottom {content:''; border:4px solid; visibility:initial; border-left:6px solid green}",
+        "@bottom-left {content:''} @bottom-center {content:''} @bottom-right {content:''} }"][..], doc);
+    pdf_margin_rules(es, margins);
+    let edged = pdf_sheet(es, -1, 0, 0.0);
+    if !pdf_margin_layout(es, margins, edged, 0, boxes) { return 44; }
+    if !bounds(boxes[1], 100.0, 74.0, 66.0, 26.0) || boxes[1].pen != 103.0 ||
+        boxes[1].ink != 0x0000ffff || boxes[1].color[0] != boxes[1].ink { return 45; }
+    if !bounds(boxes[3], 166.0, 0.0, 234.0, 100.0) || boxes[3].color[1] != 0 ||
+        boxes[3].background != 0 || boxes[3].border[1] != 3.0 { return 46; }
+    // Even when only two pixels remain, both solid edges have to fit.
+    if !bounds(boxes[13], 0.0, 292.0, 100.0, 8.0) || boxes[13].color[3] != 0x008000ff ||
+        boxes[13].color[1] != boxes[1].ink || boxes[13].border[3] != 6.0 { return 47; }
+    if !bounds(boxes[10], 200.0, 300.0, 100.0, 100.0) { return 48; }
     return 0;
 }
 

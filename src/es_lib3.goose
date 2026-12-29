@@ -79,6 +79,13 @@ fn map_erase(es: Es&, tab: i64, e: i64) {
     es.mapents[e].v = PV_UNDEF;
     es.maptabs[tab].size -= 1;
     if es.maptabs[tab].size == 0 { es.maptabs[tab].first = -1; }
+    else if es.maptabs[tab].first == e {
+        // Every walk starts here, so don't leave dead entries in front. A
+        // cursor on one of them still finds the way on through its link.
+        var first = e;
+        while !es.mapents[first].live { first = es.mapents[first].next; }
+        es.maptabs[tab].first = first as i32;
+    }
     es.map_live -= 1;
 }
 fn map_remove(es: Es&, tab: i64, key: Val) -> bool {

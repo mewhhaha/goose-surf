@@ -278,7 +278,7 @@ const subEvent = (name, Base, fields, extra) => {
       if (init && keys.includes('ctrlKey')) { const on = MODIFIERS.filter(m => init['modifier' + m]); if (on.length) hide(this, MODIFIER, on); }
     }
   } })[name];
-  Object.defineProperty(cls, 'length', { value: 1, configurable: true });
+  if (name !== 'PromiseRejectionEvent') Object.defineProperty(cls, 'length', { value: 1, configurable: true });
   for (const k of Object.keys(fields)) Object.defineProperty(cls.prototype, k, { ...Object.getOwnPropertyDescriptor(k === 'relatedTarget' ? { get [k]() { return this[EV].related; } } : { get [k]() { return this[DATA][k]; } }, k), configurable: true, enumerable: true });
   if (extra) Object.defineProperties(cls.prototype, Object.getOwnPropertyDescriptors(extra));
   return tag(cls, name);
@@ -453,8 +453,10 @@ const MessageEvent = subEvent('MessageEvent', Event, { data: null, origin: '', l
     type = str(type); origin = usv(origin); lastEventId = str(lastEventId);
     // Convert before changing the old event. A bad port makes the entire call fail.
     const copy = messagePorts(ports);
-    if (initEvent(this, type, bubbles, cancelable))
+    if (initEvent(this, type, bubbles, cancelable)) {
+      delete this[MESSAGE_ORIGIN];
       Object.assign(this[DATA], { data, origin, lastEventId, source, ports: copy });
+    }
   }
 });
 const ProgressEvent = subEvent('ProgressEvent', Event, { lengthComputable: false, loaded: 0, total: 0 });

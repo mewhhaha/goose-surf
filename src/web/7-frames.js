@@ -49,7 +49,7 @@ const fillFrame = f => {
   f[INNER] = $.realm(f.place, f.size);
   const srcAttr = $.attr(f.el, 'src');
   const initialPending = srcAttr !== null && srcAttr.trim() !== '' && !/^about:blank(?:[?#]|$)/i.test(srcAttr.trim());
-  f[INNER].start(f.blank || 'about:blank', '', { tabHistory:K.tabHistory, frame: { name: frameName(f.el), ancestors: ancestorsIn(f.el, K.originHere()) }, sandbox: sandboxed(f.el), allow: $.attr(f.el, 'allow'), allowfullscreen: $.attr(f.el, 'allowfullscreen') !== null, initialPending });
+  f[INNER].start(f.blank || 'about:blank', '', { tabHistory:K.tabHistory, frame: { name: frameName(f.el), ancestors: ancestorsIn(f.el, K.originHere()) }, ...f.initial, initialPending });
   f[INNER].boot();
   f[INNER].readyState = 'complete';
 };
@@ -141,6 +141,7 @@ K.frameRealm = (place, hooks) => {
   for (const f of frames.values()) if (f.place === place) {
     if (!focusOwner.current && f[INNER]?.leftFocused) focusOwner.current = hooks;
     if (f.remote) windows.delete('frame:' + K.frameKey(f.el));
+    f.initial = null;
     f[INNER] = hooks;
     f.remote = false;
   }
@@ -268,11 +269,19 @@ const frameSize = (n, previous) => {
 // The margins that the attributes of a frame ask of the page in it, -1 for none.
 const wholeAttr = (n, name) => { const m = /^[ \t\n\f\r]*\+?(\d+)/.exec($.attr(n, name) ?? ''); return m ? +m[1] : -1; };
 const frameMargins = n => [wholeAttr(n, 'marginwidth'), wholeAttr(n, 'marginheight')];
-const ownSandbox = n => { const t = $.name(n) === 'iframe' ? $.attr(n, 'sandbox') : null; return t === null ? null : lc(t).split(/[ \t\n\f\r]+/).filter(w => w.startsWith('allow-')); };
+const ownSandbox = n => {
+  if ($.name(n) !== 'iframe') return null;
+  const text = $.attr(n, 'sandbox');
+  if (text === null) return null;
+  const words = lc(text).split(/[ \t\n\f\r]+/).filter(w => w.startsWith('allow-'));
+  // Like CSP sandbox, this also grants navigation with activation.
+  if (words.includes('allow-top-navigation')) words.push('allow-top-navigation-by-user-activation');
+  return words;
+};
 const sandboxed = n => { const own = ownSandbox(n); return own && K.sandbox ? own.filter(w => K.sandbox.includes(w)) : own || K.sandbox; };
 K.sandboxChanged = n => { const key = K.frameKey(n); if (key) $.post('frameSandbox', JSON.stringify({ key, sandbox: ownSandbox(n) })); };
 K.cspChanged = n => { const key = K.frameKey(n); if (key) $.post('frameCSP', JSON.stringify({ key, csp: $.attr(n, 'csp') })); };
-K.allowChanged = n => { const key = K.frameKey(n); if (key) $.post('frameAllow', JSON.stringify({ key, allow: $.attr(n, 'allow') })); };
+K.allowChanged = n => { const key = K.frameKey(n); if (key) $.post('frameAllow', JSON.stringify({ key, allow: $.attr(n, 'allow'), allowfullscreen: $.attr(n, 'allowfullscreen') !== null })); };
 K.findFrameWindow = id => {
   if (!id) return null;
   let root = K;
@@ -311,12 +320,23 @@ const loadFrame = (n, url, html, o, quiet) => {
   let key = K.frameKey(n), first = !key;
   if (first) {
     key = hide(n, FRAME, ++frameSeq);
-    frames.set(key, { el: n, place: 0, win: null, [INNER]: null, remote: false, loading: false, size: null });
+    // The initial document is materialized lazily, but its policy is
+    // fixed at insertion. Attribute edits apply on the next navigation.
+    const initial = { sandbox: sandboxed(n), allow: $.attr(n, 'allow') };
+    frames.set(key, { el: n, initial, place: 0, win: null, [INNER]: null, remote: false, loading: false, size: null });
     syncFrameIndices();
-    const own = ownSandbox(n);
-    if (own === null || own.includes('allow-same-origin')) { const f = frames.get(key); [f.place, f.win] = $.place(true, n); K.realms = K.docs = true; }
   }
   const f = frames.get(key), size = frameSize(n, f.size), [width, height, zoom, hidden] = size;
+  if (!f.place) {
+    const flags = sandboxed(n);
+    if (!flags || flags.includes('allow-same-origin')) {
+      // Removing sandbox can make the next document local. The current
+      // opaque document stays remote until the host commits its successor.
+      f.remote = !first;
+      [f.place, f.win] = $.place(true, n);
+      K.realms = K.docs = true;
+    }
+  }
   const byScript = o?.byScript;
   if (!o && f[INNER] && !f[INNER].initialBlank && !f[INNER].left) {
     const replace = url === f[INNER].url || !f[INNER].loadComplete;
@@ -336,7 +356,7 @@ const loadFrame = (n, url, html, o, quiet) => {
   if (!blank && !f.loading && !quiet) { f.loading = true; K.pending++; }
   // What the element asks for is timed here, what the page in it goes on to isn't.
   f.timed = !byScript && !blank && html === null && /^https?:/i.test(url) ? { url, at: K.now() } : null;
-  $.post('frame', JSON.stringify({ timed: !!f.timed || undefined, sandbox: ownSandbox(n), csp: $.name(n) === 'iframe' ? $.attr(n, 'csp') ?? undefined : undefined, allow: $.attr(n, 'allow'), allowfullscreen: $.attr(n, 'allowfullscreen') !== null, key, url, html, place: f.place, first, policy, ...o, elementPolicy: elementPolicy(n), name: frameName(n), width, height, zoom, hidden, margins: f.margins = frameMargins(n) }));
+  $.post('frame', JSON.stringify({ container: $.name(n), timed: !!f.timed || undefined, sandbox: ownSandbox(n), csp: $.name(n) === 'iframe' ? $.attr(n, 'csp') ?? undefined : undefined, allow: $.attr(n, 'allow'), allowfullscreen: $.attr(n, 'allowfullscreen') !== null, key, url, html, place: f.place, first, policy, ...o, elementPolicy: elementPolicy(n), name: frameName(n), width, height, zoom, hidden, margins: f.margins = frameMargins(n) }));
   if (blank && !quiet) fireSimple(n, 'load');
 };
 // Frames with loading=lazy, which load once they are near what is shown.
@@ -843,6 +863,7 @@ const forHost = {
     if (!focusOwner.current && frames.get(key) === f) focusOwner.current = remote;
   },
   outerWindow,
+  beforeUnload: () => !K.left && K.beforeUnload(),
   controlsToKeep: () => K.left || !K.loadComplete ? undefined : K.controlsToKeep(),
   frameAt({ x, y }) {
     const n = K.hitTest(x, y), key = K.frameKey(n);
@@ -1003,20 +1024,33 @@ const workerScript = (u, what) => {
   if (scheme === 'blob') { const blob = blobs.get(url); return { url, text: blob ? unutf8(blob[BLOB_BYTES]) : null, gone: !blob }; }
   return { url, text: null, gone: false };
 };
+const WORKER_ID = $.symbol('worker id');
+const workerId = worker => {
+  if (!_hasOwn.call(worker, WORKER_ID)) throw new TypeError('Illegal invocation');
+  return worker[WORKER_ID];
+};
 class Worker extends EventTarget {
-  constructor(u, o) {
+  constructor(u, o = undefined) {
     super();
     need(1, arguments, "'Worker'");
     if (K.typesNeeded) u = K.compliant('TrustedScriptURL', u, 'Worker constructor');
     const options = workerOptions(o, 'Worker'), { url, text, gone } = workerScript(u, 'Worker'), id = ++workerSeq;
-    hide(this, '_id', id);
+    hide(this, WORKER_ID, id);
     workers.set(id, this);
     hide(this, '_from', K.now());
     if (gone || policies.length && !mayLoad('worker', url)) { refuseWorker(this, id); return; }
     $.post('worker', JSON.stringify({ id, url, text, ...options, ...(policies.length ? { csp: K.policyList() } : {}) }));
   }
-  postMessage(message, options) { need(1, arguments, "'postMessage' on 'Worker'"); const data = workerRecord(message, options); if (workers.has(this._id)) $.post('workerMessage', JSON.stringify({ id: this._id, data })); }
-  terminate() { if (workers.delete(this._id)) $.post('workerGone', JSON.stringify({ id: this._id })); }
+  postMessage(message, options = undefined) {
+    const id = workerId(this);
+    need(1, arguments, "'postMessage' on 'Worker'");
+    const data = workerRecord(message, options);
+    if (workers.has(id)) $.post('workerMessage', JSON.stringify({ id, data }));
+  }
+  terminate() {
+    const id = workerId(this);
+    if (workers.delete(id)) $.post('workerGone', JSON.stringify({ id }));
+  }
 }
 onHandlers(Worker.prototype, ['message', 'messageerror', 'error']);
 tag(Worker, 'Worker');
@@ -1070,6 +1104,7 @@ K.enterWorker = o => {
     'CanvasPaintEvent', 'ElementGeometryUpdateEvent', 'document', 'window', 'parent', 'top', 'frames', 'alert', 'confirm', 'prompt', 'open', 'localStorage',
     'sessionStorage', 'history', 'Window', 'Image', 'Option', 'Audio', 'opener', 'frameElement',
     'getComputedStyle', 'matchMedia', 'scrollTo', 'scrollBy', 'visualViewport', 'screen', 'webkitURL',
+    'Plugin', 'PluginArray', 'MimeType', 'MimeTypeArray',
     'WebKitMutationObserver', 'webkitRequestAnimationFrame', 'webkitCancelAnimationFrame',
     'PerformancePaintTiming', 'LargestContentfulPaint', 'PerformanceElementTiming', 'LayoutShift', 'LayoutShiftAttribution', 'PerformanceEventTiming', 'EventCounts', 'PerformanceLongTaskTiming', 'TaskAttributionTiming',
     'PerformanceLongAnimationFrameTiming', 'PerformanceScriptTiming',
@@ -1078,7 +1113,7 @@ K.enterWorker = o => {
     'GeolocationCoordinates', 'GeolocationPositionError', 'Clipboard', 'ClipboardItem', 'MediaDevices',
     'UserActivation', 'WakeLock', 'MediaSession', 'MediaMetadata', 'ChapterInformation', 'CredentialsContainer', 'BarProp', 'External', 'Screen',
     'ScreenOrientation', 'VisualViewport', 'SpeechSynthesis', 'SpeechSynthesisUtterance', 'speechSynthesis',
-    'SpeechSynthesisEvent', 'SpeechSynthesisErrorEvent', 'PictureInPictureWindow', 'PictureInPictureEvent', 'RemotePlayback',
+    'SpeechSynthesisEvent', 'SpeechSynthesisErrorEvent', 'PictureInPictureWindow', 'PictureInPictureEvent', 'VideoPlaybackQuality', 'RemotePlayback',
     'MutationRecord', 'XMLDocument', 'CharacterData', 'DOMImplementation', 'RadioNodeList',
     'ProcessingInstruction', 'CDATASection', 'DocumentType', 'NamedNodeMap', 'DOMTokenList', 'DOMStringMap',
     'TreeWalker', 'NodeIterator', 'NodeFilter', 'StaticRange', 'AbstractRange', 'CustomElementRegistry',
@@ -1123,12 +1158,14 @@ K.enterWorker = o => {
   }
   for (const k of K.audioInterfaces) delete G[k]; // Web Audio is for windows
   if (o.worker.service || o.worker.shared) {
+    for (const k of ['MediaSource', 'MediaSourceHandle', 'SourceBuffer', 'SourceBufferList']) delete G[k];
     delete G.VideoColorSpace;
     for (const type of mediaTypes) {
       delete G[type];
       delete CLONES[type];
     }
   }
+  else K.exposeSourceHandle();
   if (o.worker.service) delete G.Worker;
   else {
     for (const k of ['CookieStore', 'cookieStore', 'CookieStoreManager', 'CookieChangeEvent']) delete G[k];
@@ -1138,7 +1175,7 @@ K.enterWorker = o => {
   }
   const workerNav = K.setupWorkerNavigator(o.worker.service ? true : G.isSecureContext);
   delete G.navigator;
-  class WorkerGlobalScope extends EventTarget {}
+  class WorkerGlobalScope extends EventTarget { constructor() { illegal(); } }
   class DedicatedWorkerGlobalScope extends WorkerGlobalScope {}
   K.WorkerGlobalScope = WorkerGlobalScope;
   tag(WorkerGlobalScope, 'WorkerGlobalScope'); tag(DedicatedWorkerGlobalScope, 'DedicatedWorkerGlobalScope');
@@ -1164,14 +1201,13 @@ K.enterWorker = o => {
   }
   delete G.self;
   Object.defineProperty(WorkerGlobalScope.prototype, 'self', Object.getOwnPropertyDescriptor({ get self() { checkGlobal(this); return G; } }, 'self'));
-  onHandlers(DedicatedWorkerGlobalScope.prototype, ['message', 'messageerror']);
   Object.setPrototypeOf(G, DedicatedWorkerGlobalScope.prototype);
   let workerLocation, locationParts;
-  class WorkerLocation { constructor() { illegal(); } toString() { return this.href; } }
+  class WorkerLocation { constructor() { illegal(); } toString() { return isLocation(this).href; } }
   const isLocation = o => { if (o !== workerLocation) throw new TypeError('Illegal invocation'); return locationParts; };
   const PARTS = ['href', 'origin', 'protocol', 'host', 'hostname', 'port', 'pathname', 'search', 'hash'];
   getters(WorkerLocation.prototype, Object.fromEntries(PARTS.map(k => [k, function() { return isLocation(this)[k]; }])));
-  Object.defineProperty(WorkerLocation.prototype, 'toString', { enumerable: true });
+  $.interfaceNames(WorkerLocation.prototype);
   tag(WorkerLocation, 'WorkerLocation');
   workerLocation = Object.create(WorkerLocation.prototype);
   const setWorkerLocation = url => {
@@ -1183,6 +1219,8 @@ K.enterWorker = o => {
   delete G.location;
   K.setWorkerLocation = setWorkerLocation;
   setWorkerLocation(K.url);
+  // WorkerLocation.prototype and self.origin can be replaced by worker code.
+  K.originRecord = originRecord(o.origin);
   delete G.origin;
   Object.defineProperty(WorkerGlobalScope.prototype, 'origin', {
     get() { checkGlobal(this); return o.origin; },
@@ -1190,11 +1228,16 @@ K.enterWorker = o => {
     enumerable: true, configurable: true,
   });
   // A worker's name can be replaced, which `var name` does.
-  const own = (key, value, call) => Object.defineProperty(G, key, call ? { value, writable: true, configurable: true, enumerable: true } : {
-    get() { checkGlobal(this); return value; },
-    set(v) { checkGlobal(this); Object.defineProperty(G, key, { value: v, writable: true, enumerable: true, configurable: true }); },
-    enumerable: true, configurable: true,
-  });
+  const own = (key, value, call) => {
+    if (call) {
+      Object.defineProperty(G, key, { value, writable: true, configurable: true, enumerable: true });
+      return;
+    }
+    Object.defineProperty(G, key, Object.getOwnPropertyDescriptor({
+      get [key]() { checkGlobal(this); return value; },
+      set [key](v) { checkGlobal(this); Object.defineProperty(G, key, { value: v, writable: true, enumerable: true, configurable: true }); },
+    }, key));
+  };
   if (o.worker.shared) {
     class SharedWorkerGlobalScope extends WorkerGlobalScope {}
     tag(SharedWorkerGlobalScope,'SharedWorkerGlobalScope');
@@ -1207,7 +1250,10 @@ K.enterWorker = o => {
   } else if (o.worker.service) K.serviceGlobal(o.worker.service,WorkerGlobalScope);
   else {
     own('name', name);
-    own('postMessage', function postMessage(message, options) { need(1, arguments, "'postMessage' on 'DedicatedWorkerGlobalScope'"); $.post('workerSays', JSON.stringify({ data: workerRecord(message, options) })); }, true);
+    onHandlers(G, ['message', 'messageerror']);
+    for (const key of ['requestAnimationFrame', 'cancelAnimationFrame'])
+      Object.defineProperty(G, key, { enumerable: true });
+    own('postMessage', function postMessage(message, options = undefined) { checkGlobal(this); need(1, arguments, "'postMessage' on 'DedicatedWorkerGlobalScope'"); $.post('workerSays', JSON.stringify({ data: workerRecord(message, options) })); }, true);
     own('close', function close() { checkGlobal(this); K.workerClosing = true; $.dropTimers(); $.post('close', '{}'); }, true);
   }
   const importScripts = { importScripts(...list) {
@@ -1233,6 +1279,8 @@ K.enterWorker = o => {
     }
   } }.importScripts;
   Object.defineProperty(WorkerGlobalScope.prototype, 'importScripts', { value: importScripts, writable: true, configurable: true, enumerable: true });
+  // Worker interfaces are installed after the window prelude names its accessors.
+  $.interfaceNames(WorkerGlobalScope.prototype);
   $.immutableProto(G);
 };
 // What arrives before the script has run waits for it.
@@ -1242,7 +1290,9 @@ K.workerMessage = data => {
   else if (!K.workerClosing) {
     if (K.inSharedWorker) {
       const {ports} = deserialize(unwire(data));
-      fire(G,new MessageEvent('connect',{ports,source:ports[0],origin:G.origin,data:''}));
+      const event = new MessageEvent('connect',{ports,source:ports[0],origin:G.origin,data:''});
+      hide(event, MESSAGE_ORIGIN, K.comparisonOrigin());
+      fire(G, event);
     } else deliver(G,unwire(data));
   }
 };

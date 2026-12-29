@@ -312,7 +312,11 @@ const mediaCapability = (config, encode) => {
     return text;
   };
   let supported = false;
-  if (audio !== undefined) content(audio, 'audio');
+  const stream = type === 'media-source' && config.keySystemConfiguration === undefined;
+  if (audio !== undefined) {
+    const mime = content(audio, 'audio');
+    supported = stream && !!streamType(mime);
+  }
   if (video !== undefined) {
     const required = key => {
       const value = video?.[key];
@@ -324,7 +328,7 @@ const mediaCapability = (config, encode) => {
     const rate = required('framerate');
     const h = toULong(required('height')), w = toULong(required('width'));
     if (!Number.isFinite(rate) || rate <= 0) throw new TypeError('Invalid video framerate');
-    supported = type === 'file' && audio === undefined && config.keySystemConfiguration === undefined &&
+    supported = (stream ? (audio === undefined || supported) && !!streamType(mime) : type === 'file' && audio === undefined && config.keySystemConfiguration === undefined) &&
       w > 0 && w <= 2048 && h > 0 && h <= 2048 && videoCanPlay(mime) === 'probably';
   }
   const result = {supported, smooth:supported, powerEfficient:false};

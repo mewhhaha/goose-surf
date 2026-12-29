@@ -720,8 +720,12 @@ class URL {
   }
   static createObjectURL(b) {
     need(1, arguments, "'createObjectURL' on 'URL'");
-    if (!(isWebBlob(b))) throw new TypeError("Failed to execute 'createObjectURL' on 'URL': Overload resolution failed.");
+    const source = typeof MediaSource === 'function' && b instanceof MediaSource;
+    if (!source && !isWebBlob(b)) throw new TypeError("Failed to execute 'createObjectURL' on 'URL': Overload resolution failed.");
     const url = `blob:${G.origin}/${blobId()}`;
+    // (Nothing in a worker could play it.)
+    if (source && K.isWorker) return '';
+    if (source) { SOURCES.set(url, ownSource(b, MediaSource)); return url; }
     blobs.set(url,b);
     if (embedder) (ownedURLs ??= new Set()).add(url);
     $.post('blobURL',JSON.stringify({url,...(policies.length ? {csp:K.policyList()} : {})}));
@@ -730,6 +734,7 @@ class URL {
   static revokeObjectURL(id) {
     need(1, arguments, "'revokeObjectURL' on 'URL'");
     const url = str(id);
+    SOURCES.delete(url);
     blobs.delete(url);
     ownedURLs?.delete(url);
     if (url.startsWith('blob:')) $.post('blobURL',JSON.stringify({url,revoke:true}));

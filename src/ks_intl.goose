@@ -1749,10 +1749,20 @@ fn weights(s: const u8[:], tailored: const u8[:], ignore: bool, upper: bool, sen
     normalized(s,chars);
     let case_only = sensitivity == "case";
     var expanded: i64[>..] = [];
+    var extra_accent: i64[>..] = [];
     for c in chars {
+        if locale == "de" {
+            if c == 0xe4 { expanded.append([97,101]); extra_accent.append([1,0]); continue; }
+            if c == 0xc4 { expanded.append([65,101]); extra_accent.append([1,0]); continue; }
+            if c == 0xf6 { expanded.append([111,101]); extra_accent.append([1,0]); continue; }
+            if c == 0xd6 { expanded.append([79,101]); extra_accent.append([1,0]); continue; }
+            if c == 0xfc { expanded.append([117,101]); extra_accent.append([1,0]); continue; }
+            if c == 0xdc { expanded.append([85,101]); extra_accent.append([1,0]); continue; }
+        }
         if case_only || sensitivity == "base" {
             if c == 0xdf || c == 0x1e9e {
                 if c == 0xdf { expanded.append([115,115]); } else { expanded.append([83,83]); }
+                extra_accent.append([0,0]);
                 continue;
             }
             if !has("sv da fi is",locale) && (c == 0x153 || c == 0x152 || c == 0xe6 || c == 0xc6) {
@@ -1760,24 +1770,25 @@ fn weights(s: const u8[:], tailored: const u8[:], ignore: bool, upper: bool, sen
                 if c == 0x152 { expanded.append([79,69]); }
                 if c == 0xe6 { expanded.append([97,101]); }
                 if c == 0xc6 { expanded.append([65,69]); }
+                extra_accent.append([0,0]);
                 continue;
-            }
-            if locale == "de" {
-                if c == 0xe4 || c == 0xc4 { expanded.append([97,101]); continue; }
-                if c == 0xf6 || c == 0xd6 { expanded.append([111,101]); continue; }
-                if c == 0xfc || c == 0xdc { expanded.append([117,101]); continue; }
             }
         }
         expanded.push(c);
+        extra_accent.push(0);
     }
-    for c in expanded {
+    for idx in expanded.len {
+        let c = expanded[idx];
         var key = record(tailored,c,3,9,true);
         if key == 0 { key = record(default_weights(),c,3,9,true); }
         var digit = -1;
         if c >= '0' && c <= '9' { digit = c - 48; }
         if key == 0 {
             if ignore && ((c >= 0x3000 && c <= 0x303f) || (c >= 0xff01 && c <= 0xff0f)) { continue; }
-            out.push(Weight { 100000+c,0,0,digit });
+            let is_han = (c >= 0x3400 && c <= 0x4dbf) || (c >= 0x4e00 && c <= 0x9fff) ||
+                (c >= 0xf900 && c <= 0xfaff) || (c >= 0x20000 && c <= 0x3ffff);
+            let base_w = if is_han { 0x200000 + c } else { 100000 + c };
+            out.push(Weight { base_w,extra_accent[idx],0,digit });
             continue;
         }
         key -= 1;
@@ -1788,7 +1799,7 @@ fn weights(s: const u8[:], tailored: const u8[:], ignore: bool, upper: bool, sen
             tertiary = 0;
             if ((key & 2) != 0) != upper { tertiary = 1; }
         }
-        out.push(Weight { key >> 18, (key >> 10) & 255, tertiary, digit });
+        out.push(Weight { key >> 18, ((key >> 10) & 255) + extra_accent[idx], tertiary, digit });
     }
 }
 fn collate(a: const Weight[:], b: const Weight[:], numeric: bool, accents: bool, cases: bool) -> i64 {

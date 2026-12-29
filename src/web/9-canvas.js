@@ -154,18 +154,18 @@ const pathMethods = {
   bezierCurveTo(cp1x, cp1y, cp2x, cp2y, x, y) { need(6, arguments, "'bezierCurveTo' on 'CanvasPath'"); penOf(this).curve(+cp1x, +cp1y, +cp2x, +cp2y, +x, +y); },
   arcTo(x1, y1, x2, y2, radius) { need(5, arguments, "'arcTo' on 'CanvasPath'"); penOf(this).arcTo(+x1, +y1, +x2, +y2, +radius); },
   rect(x, y, w, h) { need(4, arguments, "'rect' on 'CanvasPath'"); penOf(this).rect(+x, +y, +w, +h); },
-  roundRect(x, y, w, h, radii) { need(4, arguments, "'roundRect' on 'CanvasPath'"); penOf(this).roundRect(+x, +y, +w, +h, radii); },
+  roundRect(x, y, w, h, radii = 0) { need(4, arguments, "'roundRect' on 'CanvasPath'"); penOf(this).roundRect(+x, +y, +w, +h, radii); },
   arc(x, y, radius, startAngle, endAngle, counterclockwise = false) { need(5, arguments, "'arc' on 'CanvasPath'"); penOf(this).ellipse(+x, +y, +radius, +radius, 0, +startAngle, +endAngle, !!counterclockwise); },
   ellipse(x, y, rx, ry, rotation, startAngle, endAngle, counterclockwise = false) { need(7, arguments, "'ellipse' on 'CanvasPath'"); penOf(this).ellipse(+x, +y, +rx, +ry, +rotation, +startAngle, +endAngle, !!counterclockwise); },
 };
 const mixIn = (cls, o) => { for (const k of Object.keys(o)) Object.defineProperty(cls.prototype, k, { value: o[k], writable: true, configurable: true, enumerable: true }); };
 class Path2D {
-  constructor(path) {
+  constructor(path = undefined) {
     const p = hide(this, PEN, new Pen());
     if (path === undefined) return;
     if (path instanceof Path2D) { const q = path[PEN]; Object.assign(p, q, { list: q.list.slice() }); } else p.svg(str(path));
   }
-  addPath(path, transform) {
+  addPath(path, transform = undefined) {
     need(1, arguments, "'addPath' on 'Path2D'");
     if (!(path instanceof Path2D)) throw new TypeError("Failed to execute 'addPath' on 'Path2D': parameter 1 is not of type 'Path2D'.");
     const m = transform === undefined ? UNIT : matrixSix(transform);
@@ -278,12 +278,13 @@ const parseCanvasColor = (v, own = [0, 0, 0, 1], allowObj = false, el = null) =>
   return parseColor(text, own);
 };
 const addStop = (g, offset, color) => {
+  const p = g?.[PAINT];
+  if (!p?.stops || !_hasOwn.call(g, PAINT)) throw new TypeError('Illegal invocation');
   const at = Number(offset);
   if (!Number.isFinite(at)) throw new TypeError("Failed to execute 'addColorStop' on 'CanvasGradient': The provided double value is non-finite.");
   if (at < 0 || at > 1) fail('IndexSizeError', `Failed to execute 'addColorStop' on 'CanvasGradient': The provided value (${at}) is outside the range (0.0, 1.0).`);
   const c = parseCanvasColor(color, [0, 0, 0, 1], false);
   if (!c) fail('SyntaxError', `Failed to execute 'addColorStop' on 'CanvasGradient': The value provided ('${color}') could not be parsed as a color.`);
-  const p = g[PAINT];
   if (c.cssText) p.oklab = true;
   let i = p.stops.length;
   while (i > 0 && p.stops[i - 1][0] > at) i--;
@@ -314,7 +315,15 @@ const addStop = (g, offset, color) => {
 };
 class CanvasGradient { constructor() { illegal(); } addColorStop(offset, color) { need(2, arguments, "'addColorStop' on 'CanvasGradient'"); addStop(this, offset, color); } }
 tag(CanvasGradient, 'CanvasGradient');
-class CanvasPattern { constructor() { illegal(); } setTransform(transform) { const m = matrixSix(transform); if (finite(m)) this[PAINT].m = m; } }
+class CanvasPattern {
+  constructor() { illegal(); }
+  setTransform(transform = undefined) {
+    const p = this?.[PAINT];
+    if (!p || p.stops || !_hasOwn.call(this, PAINT)) throw new TypeError('Illegal invocation');
+    const m = matrixSix(transform);
+    if (finite(m)) p.m = m;
+  }
+}
 tag(CanvasPattern, 'CanvasPattern');
 const gradient = (kind, at) => { const g = Object.create(CanvasGradient.prototype); hide(g, PAINT, { kind, at, stops: [], flat: [] }); return g; };
 
@@ -329,7 +338,7 @@ const parseImageDataSettings = opts => {
   return { colorSpace: cs, pixelFormat: pf };
 };
 class ImageData {
-  constructor(a, b, c, d) {
+  constructor(a, b, c = undefined, d) {
     need(2, arguments, "construct 'ImageData'");
     let data, width, height, settings;
     const isU8 = a !== null && typeof a === 'object' && a instanceof G.Uint8ClampedArray;
@@ -358,6 +367,7 @@ class ImageData {
     hide(this, PIXELS, { width, height, data, space: settings.colorSpace, format: settings.pixelFormat });
     Object.defineProperty(this, 'data', { value: data, enumerable: true, configurable: true });
   }
+  get data() { return this[PIXELS].data; }
   get width() { return this[PIXELS].width; }
   get height() { return this[PIXELS].height; }
   get colorSpace() { return this[PIXELS].space; }
@@ -787,14 +797,15 @@ class OffscreenCanvas extends EventTarget {
   constructor(width, height) { need(2, arguments, "construct 'OffscreenCanvas'"); super(); hide(this, OFFSCREEN, true); hide(this, CV, { id: -1, w: offscreenSide(width), h: offscreenSide(height), clean: true, context: null, el: null, detached: false }); }
   get width() { return this[CV].w; } set width(v) { const c = this[CV]; v = offscreenSide(v); if (c.detached) fail('InvalidStateError', 'Cannot resize a detached OffscreenCanvas.'); c.w = v; if (c.context) sizedCanvas(c, c.w, c.h); }
   get height() { return this[CV].h; } set height(v) { const c = this[CV]; v = offscreenSide(v); if (c.detached) fail('InvalidStateError', 'Cannot resize a detached OffscreenCanvas.'); c.h = v; if (c.context) sizedCanvas(c, c.w, c.h); }
-  getContext(contextId, options) { need(1, arguments, "'getContext' on 'OffscreenCanvas'"); if (this[CV].detached) fail('InvalidStateError', 'Cannot get context from a detached OffscreenCanvas.'); contextId = str(contextId); if (!['2d', 'webgl', 'webgl2', 'bitmaprenderer', 'webgpu'].includes(contextId)) throw new TypeError(`Failed to execute 'getContext' on 'OffscreenCanvas': The provided value '${contextId}' is not a valid enum value of type OffscreenRenderingContextType.`); return contextOf(this, this[CV], contextId, options); }
-  convertToBlob(o = {}) {
+  getContext(contextId, options = undefined) { need(1, arguments, "'getContext' on 'OffscreenCanvas'"); if (this[CV].detached) fail('InvalidStateError', 'Cannot get context from a detached OffscreenCanvas.'); contextId = str(contextId); if (!['2d', 'webgl', 'webgl2', 'bitmaprenderer', 'webgpu'].includes(contextId)) throw new TypeError(`Failed to execute 'getContext' on 'OffscreenCanvas': The provided value '${contextId}' is not a valid enum value of type OffscreenRenderingContextType.`); return contextOf(this, this[CV], contextId, options); }
+  async convertToBlob(o = {}) {
+    if (!_hasOwn.call(this, OFFSCREEN)) throw new TypeError('Illegal invocation');
     const c = this[CV];
-    if (c.detached) return Promise.reject(makeError('InvalidStateError', 'OffscreenCanvas object is detached.'));
-    if (!c.clean) return Promise.reject(makeError('SecurityError', 'Tainted "OffscreenCanvas" may not be exported.'));
-    if (!c.w || !c.h) return Promise.reject(makeError('IndexSizeError', 'The size of "OffscreenCanvas" is zero.'));
+    if (c.detached) throw makeError('InvalidStateError', 'OffscreenCanvas object is detached.');
+    if (!c.clean) throw makeError('SecurityError', 'Tainted "OffscreenCanvas" may not be exported.');
+    if (!c.w || !c.h) throw makeError('IndexSizeError', 'The size of "OffscreenCanvas" is zero.');
     const [t, d] = encoded(c, lc(o.type === undefined ? '' : o.type), o.quality);
-    return Promise.resolve(makeBlob(d, t));
+    return makeBlob(d, t);
   }
   transferToImageBitmap() { const c = this[CV]; if (!c.context) fail('InvalidStateError', 'Cannot transfer an ImageBitmap from an OffscreenCanvas with no context'); if (c.gl2) K.syncGL(c.gl2); const b = newBitmap(c.id, c.w, c.h, c.pixels); c.id = -1; sizedCanvas(c, c.w, c.h); return b; }
 }
@@ -969,7 +980,7 @@ const freshState = () => ({
   font: parseFont('10px sans-serif'), px: 10, align: 'start', baseline: 'alphabetic', direction: 'inherit', lang: 'inherit', letter: '0px', word: '0px', kerning: 'auto', stretch: 'normal', caps: 'normal', rendering: 'auto', smooth: true, quality: 'low', filters: null,
 });
 const resetContext = x => { const c = x[CV]; c.s = freshState(); c.stack = []; Object.assign(x[PEN], new Pen()); if (!c.opts.alpha && c.canvas.id >= 0) $.draw(c.canvas.id, [0, 0, 0, 1, c.canvas.w, 0, 1, c.canvas.w, c.canvas.h, 1, 0, c.canvas.h, 4], [0, 1, 0, 0, ...UNIT, 0, 0, 0, 1], [], [], []); };
-const ctxOf = x => { const c = x && x[CV]; if (!c || !c.canvas) throw new TypeError('Illegal invocation'); return c; };
+const ctxOf = x => { const c = x && x[CV]; if (!c?.s || c.canvas.context !== x) throw new TypeError('Illegal invocation'); return c; };
 // [paint, stops] of a fill or stroke style, or null when there is nothing to paint.
 const paintFor = (c, style, m = c.s.m) => {
   const s = c.s, head = kind => [kind, s.alpha, ops.indexOf(s.op), 0];
@@ -1182,9 +1193,9 @@ const drawTextCluster = (x, cluster, px, py, opts, stroked) => {
   const up = baselineOffset(m, baseline);
   paintText(c, d.text, d._families, d._font, times(s.m, [1, 0, 0, 1, px + cx - left, py + cy + up]), stroked);
 };
-const choice = (key, values) => ({ get() { return ctxOf(this).s[key]; }, set(v) { v = str(v); if (values.includes(v)) ctxOf(this).s[key] = v; } });
-const numeric = (key, ok) => ({ get() { return ctxOf(this).s[key]; }, set(v) { v = Number(v); if (Number.isFinite(v) && ok(v)) ctxOf(this).s[key] = v; } });
-const length = key => ({ get() { return ctxOf(this).s[key]; }, set(v) { v = lc(str(v)).trim(); const m = /^(-?(?:\d+\.?\d*|\.\d+))(px|r?em|r?ex|r?ch|r?ic|r?cap|r?lh|pt|pc|in|cm|mm|q|v[whib]|vmin|vmax|[sld]v[whib])$/.exec(v); if (m) ctxOf(this).s[key] = String(+m[1]) + m[2]; else if (v === '0') ctxOf(this).s[key] = '0px'; } });
+const choice = (key, values) => ({ get() { return ctxOf(this).s[key]; }, set(v) { const ctx = ctxOf(this); v = str(v); if (values.includes(v)) ctx.s[key] = v; } });
+const numeric = (key, ok) => ({ get() { return ctxOf(this).s[key]; }, set(v) { const ctx = ctxOf(this); v = Number(v); if (Number.isFinite(v) && ok(v)) ctx.s[key] = v; } });
+const length = key => ({ get() { return ctxOf(this).s[key]; }, set(v) { const ctx = ctxOf(this); v = lc(str(v)).trim(); const m = /^(-?(?:\d+\.?\d*|\.\d+))(px|r?em|r?ex|r?ch|r?ic|r?cap|r?lh|pt|pc|in|cm|mm|q|v[whib]|vmin|vmax|[sld]v[whib])$/.exec(v); if (m) ctx.s[key] = String(+m[1]) + m[2]; else if (v === '0') ctx.s[key] = '0px'; } });
 const attributes = {
   globalAlpha: numeric('alpha', v => v >= 0 && v <= 1),
   globalCompositeOperation: choice('op', ops),
@@ -1231,13 +1242,13 @@ const methods = {
   save() { const c = ctxOf(this); c.stack.push({ ...c.s }); },
   restore() { const c = ctxOf(this); if (!c.stack.length) return; c.s = c.stack.pop(); this[PEN].m = c.s.m; },
   reset() { const c = ctxOf(this); if (c.canvas.id >= 0) sizedCanvas(c.canvas, c.canvas.w, c.canvas.h); else resetContext(this); },
-  isContextLost() { return false; },
+  isContextLost() { ctxOf(this); return false; },
   getContextAttributes() { return { ...ctxOf(this).opts }; },
   scale(x, y) { need(2, arguments, "'scale' on 'CanvasRenderingContext2D'"); x = +x; y = +y; if (finite([x, y])) transformed(this, times(ctxOf(this).s.m, [x, 0, 0, y, 0, 0])); },
   rotate(angle) { need(1, arguments, "'rotate' on 'CanvasRenderingContext2D'"); angle = +angle; if (finite([angle])) { const c = Math.cos(angle), s = Math.sin(angle); transformed(this, times(ctxOf(this).s.m, [c, s, -s, c, 0, 0])); } },
   translate(x, y) { need(2, arguments, "'translate' on 'CanvasRenderingContext2D'"); x = +x; y = +y; if (finite([x, y])) transformed(this, times(ctxOf(this).s.m, [1, 0, 0, 1, x, y])); },
   transform(a, b, c, d, e, f) { need(6, arguments, "'transform' on 'CanvasRenderingContext2D'"); const m = [a, b, c, d, e, f].map(Number); if (finite(m)) transformed(this, times(ctxOf(this).s.m, m)); },
-  setTransform(a, b, c, d, e, f) {
+  setTransform(a = undefined, b, c, d, e, f) {
     ctxOf(this);
     if (arguments.length <= 1) { const m = matrixSix(a); if (finite(m)) transformed(this, m); return; }
     need(6, arguments, "'setTransform' on 'CanvasRenderingContext2D'");
@@ -1247,15 +1258,15 @@ const methods = {
   getTransform() { return new DOMMatrix(ctxOf(this).s.m); },
   resetTransform() { transformed(this, UNIT); },
   beginPath() { ctxOf(this); const p = this[PEN]; p.list = []; p.x = p.y = p.sx = p.sy = 0; },
-  fill(a, b) { const [list, odd] = pathArgs(this, a, b, "Failed to execute 'fill' on 'CanvasRenderingContext2D'"), c = ctxOf(this); paintPath(c, list, c.s.fill, odd); },
-  stroke(path) { const [list] = pathArgs(this, path === undefined ? undefined : path, undefined, "Failed to execute 'stroke' on 'CanvasRenderingContext2D'"), c = ctxOf(this); paintPath(c, outline(c, list), c.s.stroke, false); },
-  clip(a, b) { const [list, odd] = pathArgs(this, a, b, "Failed to execute 'clip' on 'CanvasRenderingContext2D'"), c = ctxOf(this); c.s.clips = [...c.s.clips, [odd ? 1 : 0, ...list]]; },
-  isPointInPath(a, b, d, e) {
+  fill(a = undefined, b) { const [list, odd] = pathArgs(this, a, b, "Failed to execute 'fill' on 'CanvasRenderingContext2D'"), c = ctxOf(this); paintPath(c, list, c.s.fill, odd); },
+  stroke(path = undefined) { const [list] = pathArgs(this, path, undefined, "Failed to execute 'stroke' on 'CanvasRenderingContext2D'"), c = ctxOf(this); paintPath(c, outline(c, list), c.s.stroke, false); },
+  clip(a = undefined, b) { const [list, odd] = pathArgs(this, a, b, "Failed to execute 'clip' on 'CanvasRenderingContext2D'"), c = ctxOf(this); c.s.clips = [...c.s.clips, [odd ? 1 : 0, ...list]]; },
+  isPointInPath(a, b, d = undefined, e) {
     need(2, arguments, "'isPointInPath' on 'CanvasRenderingContext2D'");
     const own = !(a instanceof Path2D), [list, odd] = pathArgs(this, own ? d : a, own ? undefined : e, "Failed to execute 'isPointInPath' on 'CanvasRenderingContext2D'"), [x, y] = own ? [+a, +b] : [+b, +d];
     return finite([x, y]) && $.inPath(list, odd, x, y);
   },
-  isPointInStroke(a, b, d) {
+  isPointInStroke(a, b, d = undefined) {
     need(2, arguments, "'isPointInStroke' on 'CanvasRenderingContext2D'");
     const own = !(a instanceof Path2D), [list] = pathArgs(this, own ? undefined : a, undefined, "Failed to execute 'isPointInStroke' on 'CanvasRenderingContext2D'"), [x, y] = own ? [+a, +b] : [+b, +d];
     return finite([x, y]) && $.inPath(outline(ctxOf(this), list), false, x, y);
@@ -1306,8 +1317,8 @@ const methods = {
     for (let i = 0; i < d.length; i++) Object.defineProperty(out, i, { value: d[i], writable: true, enumerable: true, configurable: true });
     return out;
   },
-  fillText(text, x, y, maxWidth) { need(3, arguments, "'fillText' on 'CanvasRenderingContext2D'"); drawText(this, text, x, y, maxWidth, false); },
-  strokeText(text, x, y, maxWidth) { need(3, arguments, "'strokeText' on 'CanvasRenderingContext2D'"); drawText(this, text, x, y, maxWidth, true); },
+  fillText(text, x, y, maxWidth = undefined) { need(3, arguments, "'fillText' on 'CanvasRenderingContext2D'"); drawText(this, text, x, y, maxWidth, false); },
+  strokeText(text, x, y, maxWidth = undefined) { need(3, arguments, "'strokeText' on 'CanvasRenderingContext2D'"); drawText(this, text, x, y, maxWidth, true); },
   fillTextCluster(cluster, x, y, options) { need(3, arguments, "'fillTextCluster' on 'CanvasRenderingContext2D'"); drawTextCluster(this, cluster, x, y, options, false); },
   strokeTextCluster(cluster, x, y, options) { need(3, arguments, "'strokeTextCluster' on 'CanvasRenderingContext2D'"); drawTextCluster(this, cluster, x, y, options, true); },
   measureText(text) {
@@ -1316,14 +1327,14 @@ const methods = {
     hide(t, CV, { width: l[0], actualBoundingBoxLeft: left - l[3], actualBoundingBoxRight: l[5] - left, fontBoundingBoxAscent: l[1] - up, fontBoundingBoxDescent: l[2] + up, actualBoundingBoxAscent: -l[4] - up, actualBoundingBoxDescent: l[6] + up, emHeightAscent: l[1] / (l[1] + l[2]) * c.s.px - up, emHeightDescent: l[2] / (l[1] + l[2]) * c.s.px + up, hangingBaseline: l[8] - up, alphabeticBaseline: -up || 0, ideographicBaseline: l[9] - up, _text: t0.text, _families: families, _font: font, _l: l, _left: left, _up: up, _rtl: rtl, _align: c.s.align, _baseline: c.s.baseline });
     return t;
   },
-  createLinearGradient(x0, y0, x1, y1) { need(4, arguments, "'createLinearGradient' on 'CanvasRenderingContext2D'"); return gradient(1, gradientNumbers('createLinearGradient', [x0, y0, x1, y1])); },
+  createLinearGradient(x0, y0, x1, y1) { ctxOf(this); need(4, arguments, "'createLinearGradient' on 'CanvasRenderingContext2D'"); return gradient(1, gradientNumbers('createLinearGradient', [x0, y0, x1, y1])); },
   createRadialGradient(x0, y0, r0, x1, y1, r1) {
-    need(6, arguments, "'createRadialGradient' on 'CanvasRenderingContext2D'");
+    ctxOf(this); need(6, arguments, "'createRadialGradient' on 'CanvasRenderingContext2D'");
     const l = gradientNumbers('createRadialGradient', [x0, y0, r0, x1, y1, r1]);
     for (const r of [l[2], l[5]]) if (r < 0) fail('IndexSizeError', `Failed to execute 'createRadialGradient' on 'CanvasRenderingContext2D': The r${r === l[2] ? 0 : 1} provided is less than 0.`);
     return gradient(2, l);
   },
-  createConicGradient(startAngle, x, y) { need(3, arguments, "'createConicGradient' on 'CanvasRenderingContext2D'"); return gradient(3, gradientNumbers('createConicGradient', [startAngle, x, y])); },
+  createConicGradient(startAngle, x, y) { ctxOf(this); need(3, arguments, "'createConicGradient' on 'CanvasRenderingContext2D'"); return gradient(3, gradientNumbers('createConicGradient', [startAngle, x, y])); },
   createPattern(image, repetition) {
     need(2, arguments, "'createPattern' on 'CanvasRenderingContext2D'");
     const what = "Failed to execute 'createPattern' on 'CanvasRenderingContext2D'", s = sourceOf(image, what, ctxOf(this).owner);
@@ -1362,14 +1373,14 @@ const methods = {
     const id = s.id === c.canvas.id ? $.copyBitmap(s.id, {}) : s.id;
     drawCanvas(c, box(c.s.m, dx, dy, dw, dh), [4, c.s.alpha, ops.indexOf(c.s.op), 0, ...times([1 / kx, 0, 0, 1 / ky, x0 - dx / kx, y0 - dy / ky], u), id, 0, 0, c.s.smooth ? 1 : 0, Math.floor(x0), Math.floor(y0), Math.ceil(x1) - Math.floor(x0), Math.ceil(y1) - Math.floor(y0), 1], [], shadowOf(c.s), s);
   },
-  createImageData(a, b, settings) {
+  createImageData(a, b = undefined, settings) {
     const w = peerRealm(this); if (w) return w.CanvasRenderingContext2D.prototype.createImageData.apply(this, arguments);
     need(1, arguments, "'createImageData' on 'CanvasRenderingContext2D'");
     ctxOf(this);
     if (arguments.length === 1) { if (!(a instanceof ImageData)) throw new TypeError("Failed to execute 'createImageData' on 'CanvasRenderingContext2D': parameter 1 is not of type 'ImageData'."); return new ImageData(a.width, a.height, { colorSpace: a.colorSpace, pixelFormat: a.pixelFormat }); }
     return new ImageData(...imageSize('createImageData', a, b), { colorSpace: settings?.colorSpace ?? ctxOf(this).opts.colorSpace, pixelFormat: settings?.pixelFormat });
   },
-  getImageData(sx, sy, sw, sh, settings) {
+  getImageData(sx, sy, sw, sh, settings = undefined) {
     const pw = peerRealm(this); if (pw) return pw.CanvasRenderingContext2D.prototype.getImageData.apply(this, arguments);
     need(4, arguments, "'getImageData' on 'CanvasRenderingContext2D'");
     const c = ctxOf(this);
@@ -1421,7 +1432,7 @@ const methods = {
     }
     return d;
   },
-  putImageData(image, dx, dy, x, y, w, h) {
+  putImageData(image, dx, dy, x = undefined, y, w, h) {
     need(3, arguments, "'putImageData' on 'CanvasRenderingContext2D'");
     const c = ctxOf(this);
     if (!(image instanceof ImageData)) throw new TypeError("Failed to execute 'putImageData' on 'CanvasRenderingContext2D': parameter 1 is not of type 'ImageData'.");
@@ -1483,6 +1494,8 @@ const imageSize = (what, w, h) => {
   return [w, h];
 };
 const gradientNumbers = (what, l) => { l = l.map(Number); if (!finite(l)) throw new TypeError(`Failed to execute '${what}' on 'CanvasRenderingContext2D': The provided double value is non-finite.`); return l; };
+// The shortest drawImage overload takes an image and two coordinates.
+Object.defineProperty(methods.drawImage, 'length', { value: 3, configurable: true });
 class CanvasRenderingContext2D { constructor() { illegal(); } get canvas() { return ctxOf(this).owner; } }
 class OffscreenCanvasRenderingContext2D { constructor() { illegal(); } get canvas() { return ctxOf(this).owner; } }
 for (const cls of [CanvasRenderingContext2D, OffscreenCanvasRenderingContext2D]) {

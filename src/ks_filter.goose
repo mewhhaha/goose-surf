@@ -218,7 +218,7 @@ fn fx_pixels(es: const Es&, r: Rect) -> i64, i64, i64, i64 {
     let b = es.flt;
     let x0 = r0(r.x * b.kx + b.tx); let x1 = r0((r.x + r.w) * b.kx + b.tx);
     let y0 = r0(r.y * b.ky + b.ty); let y1 = r0((r.y + r.h) * b.ky + b.ty);
-    return min(x0, x1) as! i64, min(y0, y1) as! i64, max(x0, x1) as! i64, max(y0, y1) as! i64;
+    return (min(x0, x1) as! i64) - es.win_x, (min(y0, y1) as! i64) - es.win_y, (max(x0, x1) as! i64) - es.win_x, (max(y0, y1) as! i64) - es.win_y;
 }
 // Does a drawing have lengths that are shares of its viewport?
 recursive fn svg_relative(es: Es&, n: i64) -> bool {
@@ -266,8 +266,10 @@ recursive fn fx_image(es: Es&, e: i64, p: FxR, sub: Rect, w: i64, h: i64) -> i64
     let m = es.pm; let vw = es.svg_w; let vh = es.svg_h;
     let context = es.svg_context;
     es.svg_context = -1;
+    let wx = es.win_x; let wy = es.win_y;
     let v = layer_open(es, 0, 0, w, h);
-    es.cx0 = p.x0; es.cy0 = p.y0; es.cx1 = p.x1; es.cy1 = p.y1;
+    layer_window(es, wx, wy);
+    es.cx0 = p.x0 + wx; es.cy0 = p.y0 + wy; es.cx1 = p.x1 + wx; es.cy1 = p.y1 + wy;
     es.pm = [b.kx, 0.0, 0.0, b.ky, b.tx, b.ty];
     if drawing {
         let relative = svg_relative(es, target);
@@ -282,6 +284,7 @@ recursive fn fx_image(es: Es&, e: i64, p: FxR, sub: Rect, w: i64, h: i64) -> i64
         es.svg_w = b.vw; es.svg_h = b.vh;
         svg_image_in(es, e, sub, 1);
     }
+    layer_painted(es);
     layer_close(es, v);
     es.pm = m; es.svg_w = vw; es.svg_h = vh; es.svg_context = context;
     es.flt = b;
@@ -594,6 +597,23 @@ fn fx_over(es: Es&, at: i64, top: i64, n: i64) {
         for j in 4 { let v = es.fpx[top + i * 4 + j] as f64 + es.fpx[at + i * 4 + j] as f64 * k; es.fpx[at + i * 4 + j] = v as f32; }
     }
 }
+// How far a blur takes what is there, and what it needs from there on the way.
+fn blur_reach(sigma: f64) -> f64 { return if sigma > 0.0 { ceil_f(sigma * 3.0) + 3.0 } else { 0.0 }; }
+// How many pixels outside of its region the filter element f works with.
+fn fx_reach(es: Es&, f: i64) -> f64 {
+    let b = es.flt;
+    let frac = fx_says(es, f, "primitiveUnits", "objectBoundingBox");
+    var most = 0.0;
+    var e = es.nodes[f].first;
+    while e >= 0 {
+        if es.nodes[e].kind == NK_ELEMENT && (svg_is(es, e, "feGaussianBlur") || svg_is(es, e, "feDropShadow")) {
+            let sx, sy = fx_two(es, e, "stdDeviation", 2.0);
+            most = max(most, max(abs_f(sx * b.kx) * (if frac { b.bw } else { 1.0 }), abs_f(sy * b.ky) * (if frac { b.bh } else { 1.0 })));
+        }
+        e = es.nodes[e].next;
+    }
+    return blur_reach(most);
+}
 fn fx_blur(es: Es&, at: i64, w: i64, h: i64, sx: f64, sy: f64) {
     if sx > 0.0 { for y in h { fx_blur_line(es, at + y * w * 4, w, 4, sx); } }
     if sy > 0.0 { for x in w { fx_blur_line(es, at + x * 4, h, w * 4, sy); } }
@@ -775,7 +795,7 @@ fn fx_light(es: Es&, e: i64, p: FxR, w: i64, h: i64, ux: f64, uy: f64, lin: bool
         let nl = sqrt(nx0 * nx0 + ny0 * ny0 + 1.0);
         var lx = m_cos(az) * m_cos(el); var ly = m_sin(az) * m_cos(el); var lz = m_sin(el);
         if !far {
-            lx = gx - (x as f64); ly = gy - (y as f64); lz = gz - scale * a[4];
+            lx = gx - ((x + es.win_x) as f64); ly = gy - ((y + es.win_y) as f64); lz = gz - scale * a[4];
             let ll = sqrt(lx * lx + ly * ly + lz * lz);
             if ll > 0.0 { lx /= ll; ly /= ll; lz /= ll; }
         }
@@ -866,7 +886,7 @@ fn fx_noise(es: Es&, e: i64, p: FxR, w: i64, n: i64) -> i64 {
         ww = r0(tw * fx) as! i64; wh = r0(th * fy) as! i64;
     }
     for y in p.y0..p.y1 { for x in p.x0..p.x1 {
-        let ux = ((x as f64) - b.tx) / b.kx; let uy = ((y as f64) - b.ty) / b.ky;
+        let ux = (((x + es.win_x) as f64) - b.tx) / b.kx; let uy = (((y + es.win_y) as f64) - b.ty) / b.ky;
         var q: f64[4] = [0.0; 4];
         for k in 4 {
             var s = 0.0;

@@ -1459,6 +1459,12 @@ class XMLHttpRequest extends XMLHttpRequestEventTarget {
 onHandlers(XMLHttpRequest.prototype, ['readystatechange']);
 for (const [k, v] of [['UNSENT', 0], ['OPENED', 1], ['HEADERS_RECEIVED', 2], ['LOADING', 3], ['DONE', 4]]) for (const o of [XMLHttpRequest, XMLHttpRequest.prototype]) Object.defineProperty(o, k, { value: v, enumerable: true });
 tag(XMLHttpRequest, 'XMLHttpRequest');
+// Capture the network sender separately from the public origin property.
+const receivedMessage = (type, init) => {
+  const event = new MessageEvent(type, init);
+  hide(event, MESSAGE_ORIGIN, originRecord(init.origin));
+  return event;
+};
 class EventSource extends EventTarget {
   constructor(u, o = {}) {
     super();
@@ -1478,7 +1484,7 @@ class EventSource extends EventTarget {
     const line = l => {
       if (l === '') {
         s.last = id;
-        if (data.length) fire(this, new MessageEvent(type || 'message', { data: data.join('\n'), origin, lastEventId: s.last }));
+        if (data.length) fire(this, receivedMessage(type || 'message', { data: data.join('\n'), origin, lastEventId: s.last }));
         type = ''; data = [];
         return;
       }
@@ -1532,7 +1538,8 @@ class WebSocket extends EventTarget {
     });
     const s = { id: ++fetchSeq, url: u.href, state: 0, buffered: 0, protocol: '', extensions: '', binary: 'blob' };
     hide(this, WS_STATE, s);
-    const says = data => fire(this, new MessageEvent('message', { data, origin: u.origin }));
+    const origin = originOf(urlState(u));
+    const says = data => fire(this, receivedMessage('message', { data, origin }));
     inflight.set(s.id, r => {
       if (r.opened) { if (s.state === 0) { s.state = 1; s.protocol = r.opened.protocol; s.extensions = r.opened.extensions; fireSimple(this, 'open'); } }
       else if (r.sent !== undefined) s.buffered = Math.max(0, s.buffered - r.sent);

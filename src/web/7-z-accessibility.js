@@ -34,7 +34,14 @@ const readAccessibility = ({method, frameId, base, offset, target, depth, role, 
   };
   const refs = (n, key) => {
     const targets = ariaTargets(n, key) || internal(n, key);
-    return targets ? clean(targets.map(e => text(e, true)).join(' ')) : '';
+    if (!targets) return '';
+    // Reflection returns the host. Accessible text follows its shadow reference target.
+    const labels = [];
+    for (const target of targets) {
+      const resolved = resolveRefFinal(target);
+      if (resolved) labels.push(text(resolved, true));
+    }
+    return clean(labels.join(' '));
   };
   const tags = {html:'none', body:'none', main:'main', nav:'navigation', aside:'complementary',
     header:'banner', footer:'contentinfo', article:'article', button:'button', textarea:'textbox',
