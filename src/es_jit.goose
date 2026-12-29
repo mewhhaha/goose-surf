@@ -9042,7 +9042,8 @@ recursive fn jit_exec(
                         }
                     } else if cls == OC_FUNC && rfp == 0 {
                         let ft = es.objs[f].a;
-                        if world_off(cur_world) == 0 && !es.kept_any && ft >= 0 && ft < es.tmpl_tier.len && es.tmpl_tier[ft] < -1 {
+                        // The lookup is done, so a changed built-in or another world makes no difference here.
+                        if ft >= 0 && ft < es.tmpl_tier.len && es.tmpl_tier[ft] < -1 {
                             let hl_op = (-es.tmpl_tier[ft] as i64) - 2;
                             let hres, hok = jit_call_host_leaf(es, hl_op, this_u, PV_UNDEF, PV_UNDEF, arg_ptr, argc);
                             if hok {
@@ -10080,7 +10081,7 @@ recursive fn jit_exec(
                             }
                         }
                     } else if cls == OC_FUNC && rfp == 0 {
-                        if !got_m && world_off(cur_world) == 0 && !es.kept_any {
+                        if !got_m {
                             let ft = es.objs[f].a;
                             if ft >= 0 && ft < es.tmpl_tier.len && es.tmpl_tier[ft] < -1 {
                                 let hl_op = (-es.tmpl_tier[ft] as i64) - 2;
