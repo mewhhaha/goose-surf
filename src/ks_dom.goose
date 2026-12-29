@@ -126,8 +126,7 @@ fn node_new(es: Es&, kind: i64, name: i64) -> i64 {
         trace = text as! i32;
         es.ubuf.resize(mark);
     }
-    // Keep comments, processing instructions and fragments out of recycled slots.
-    if es.free_node >= 0 && (kind == NK_ELEMENT || kind == NK_TEXT || kind == NK_DOCUMENT || kind == NK_DOCTYPE) {
+    if es.free_node >= 0 {
         let n = es.free_node;
         es.free_node = es.nodes[n].next;
         if n < es.damage_samples.len { es.damage_samples[n] = PaintSample {}; }
@@ -247,13 +246,19 @@ fn mark_pointer_change(es: Es&, is_hover: bool, old_at: i64, old_end: i64, old_a
 fn mark_focus_change(es: Es&, old_f: i64, old_seen: bool, had_part: i64, new_f: i64, new_seen: bool) {
     if old_f == new_f && had_part < 0 && (old_f < 0 || old_seen == new_seen) { return; }
     // Scroll anchors, snapping and cut-off text in editors go by the focus too.
+    // In a field such text is only painted in another way.
+    let old_field = old_f >= 0 && is_text_control(es, old_f);
+    let new_field = new_f >= 0 && is_text_control(es, new_f);
     if old_f != new_f && (es.anchors.len > 0 || es.snaps.len > 0 ||
-       (old_f >= 0 && sel_writable(es, old_f)) || (new_f >= 0 && sel_writable(es, new_f))) {
+       (old_f >= 0 && !old_field && sel_writable(es, old_f)) || (new_f >= 0 && !new_field && sel_writable(es, new_f))) {
         touch_shown(es);
         return;
     }
     if !es.rule_stale && (sx_pseudo_dep & 1) == 0 && (es.has_gate_mask & 1) == 0 &&
-       (sx_pseudo_dep & 1024) == 0 && es.forced_pseudo.count == 0 { return; }
+       (sx_pseudo_dep & 1024) == 0 && es.forced_pseudo.count == 0 {
+        if old_field || new_field { touch_shown_inc(es); }
+        return;
+    }
     if es.sd_full || es.rule_stale || (es.has_gate_mask & 1) != 0 || (sx_pseudo_dep & 1024) != 0 ||
        es.forced_pseudo.count > 0 || es.any_parts || es.vts.len > 0 || had_part >= 0 || es.doc_quirks {
         touch_shown(es);
@@ -398,6 +403,101 @@ fn touch_document(es: Es&, n: i64) {
     es.use_ver += 1;
     if touch_node(es, n) { es.sd_full = true; }
 }
+// Node n is to be painted again: styles and layout go by nothing that changed.
+fn touch_paint(es: Es&, n: i64) {
+    var doc = node_root(es, n);
+    while nd_host(es, doc) >= 0 { doc = node_root(es, nd_host(es, doc)); }
+    let realm = es.doc_realm.get(doc);
+    let painted = es.raster_ver;
+    advance_dom_ver_inert(es);
+    if !realm { return; }
+    es.raster_ver = painted;
+    let styled = es.realms[realm].styled_ver == max(es.render_all, es.realms[realm].render_ver);
+    es.realms[realm].render_ver = es.dom_ver;
+    es.render_tree = es.dom_ver;
+    if styled { es.realms[realm].styled_ver = es.dom_ver; }
+}
+// The value of a control is new, or the bits `changed` of its state are.
+fn touch_control(es: Es&, n: i64, changed: i64, value: bool) {
+    let nm = es.nodes[n].name;
+    let known = NS_CHECKED | NS_CHECK_DIRTY | NS_SELECTED | NS_SEL_DIRTY | NS_INDETERMINATE | NS_USER_VALIDITY | NS_CONSTRAINTS | NS_INVALID;
+    if es.nodes[n].ns != 0 || nm != A_INPUT_TAG && nm != A_TEXTAREA && nm != A_SELECT && nm != A_OPTION || (changed & ~known) != 0 {
+        touch_document(es, n);
+        return;
+    }
+    es.use_ver += 1;
+    if !touch_node(es, n) { return; }
+    // An option bears on the others, on what its select shows, and on
+    // whether that is valid.
+    var x = n;
+    if nm == A_OPTION { let up, _group = option_owner(es, n); if up >= 0 { x = up; } }
+    let p = es.nodes[x].parent;
+    if es.rule_stale || es.any_parts || es.vts.len > 0 || ever_parsed_context || nd_shadow(es, p) >= 0 ||
+       value && (es.sx_auto_dir || input_type_is(es, n, "file")) ||
+       es.sx_has > 0 && has_gate_active(es) && (es.has_gate_any || es.has_gate_state) { es.sd_full = true; return; }
+    // The control may be as big as what it shows.
+    if es.has_field_sizing || es.nodes[x].name == A_SELECT && (nd_picker(es, x) >= 0 || base_control(es, x)) { es.layout_struct_dirty = true; }
+    if es.nodes[x].name == A_SELECT { style_mark(es, x); }
+    mark_control(es, x, 8192 | 65536, 16384 | 131072);
+    if (sx_pseudo_dep & 32768) == 0 { return; }
+    let form = sel_form_owner(es, x);
+    mark_validity(es, form, p);
+    // One radio button that is checked will do for its group.
+    if (changed & NS_CHECKED) == 0 || !input_type_is(es, x, "radio") { return; }
+    let name = attr_get(es, x, A_NAME_ATTR);
+    if name < 0 { return; }
+    var c = node_next(es, es.doc, es.doc);
+    while c >= 0 && !es.sd_full {
+        if c != x && is_el(es, c, A_INPUT_TAG) && input_type_is(es, c, "radio") {
+            let other = attr_get(es, c, A_NAME_ATTR);
+            if other >= 0 && str_eq(es, other, name) && sel_form_owner(es, c) == form {
+                mark_control(es, c, 65536, 131072);
+                // A group can span fieldsets. Each reflects its own members' validity.
+                if es.nodes[c].parent != p { mark_validity(es, form, es.nodes[c].parent); }
+            }
+        }
+        c = node_next(es, c, es.doc);
+    }
+}
+// A form and fieldsets are as valid as the controls in them.
+fn mark_validity(es: Es&, form: i64, from: i64) {
+    if form >= 0 { mark_control(es, form, 65536, 131072); }
+    var up = from;
+    while up >= 0 {
+        if up != form && (is_el(es, up, A_FIELDSET) || is_el(es, up, A_FORM)) { mark_control(es, up, 65536, 131072); }
+        up = es.nodes[up].parent;
+    }
+}
+// What is below n comes to parent or leaves it, controls maybe among it.
+fn mark_controls_moved(es: Es&, parent: i64, n: i64) {
+    mark_select(es, parent);
+    if (sx_pseudo_dep & 32768) == 0 { return; }
+    var c = n;
+    var found = false;
+    while c >= 0 {
+        let k = es.nodes[c].name;
+        if es.nodes[c].ns == 0 && (k == A_INPUT_TAG || k == A_TEXTAREA || k == A_SELECT || k == A_OPTION || (es.nodes[c].state & (NS_FORM_ASSOC as u16)) != 0) {
+            // A radio button leaves a group, and this one may belong to any form.
+            if attr_has(es, c, A_FORM) || es.parser_form_pairs.len > 0 || k == A_INPUT_TAG && input_type_is(es, c, "radio") { es.sd_full = true; return; }
+            found = true;
+        }
+        c = node_next(es, c, n);
+    }
+    if found { mark_validity(es, -1, parent); }
+}
+// Another option may be the chosen one of the select that `from` is or is in.
+fn mark_select(es: Es&, from: i64) {
+    var up = from;
+    while up >= 0 && !is_el(es, up, A_SELECT) { up = es.nodes[up].parent; }
+    if up < 0 { return; }
+    style_mark(es, up);
+    mark_control(es, up, 8192 | 65536, 16384 | 131072);
+}
+fn mark_control(es: Es&, x: i64, anc_bits: i64, sib_bits: i64) {
+    if (sx_pseudo_dep & anc_bits) != 0 { style_mark(es, x); } else { style_mark_anim(es, x); }
+    if (sx_pseudo_dep & sib_bits) != 0 || es.sx_nth_of { style_siblings(es, x); }
+    if es.sx_has > 0 && (es.has_state || es.has_any) { has_invalidate(es, es.nodes[x].parent); }
+}
 // Might what :has() says of anything change, for a class or id attribute's value?
 fn has_words(es: Es&, v: i64) -> bool {
     if v < 0 { return false; }
@@ -419,7 +519,7 @@ fn has_sees(es: Es&, n: i64) -> bool {
     if es.nodes[n].kind != NK_ELEMENT { return false; }
     if es.has_feat.contains(es.nodes[n].name) { return true; }
     let id = attr_get_ns0(es, n, A_ID);
-    if id >= 0 { let x = intern(es, id); if es.has_feat.contains(x) { return true; } }
+    if id >= 0 { let x = atom_of(es, id); if es.has_feat.contains(x) { return true; } }
     let c0, cn = node_classes(es, n);
     for k in cn { if es.has_feat.contains(es.cls_pool[c0 + k]) { return true; } }
     var a = es.nodes[n].attr;
@@ -494,7 +594,7 @@ fn has_subj_sees(es: Es&, n: i64) -> bool {
     if es.nodes[n].kind != NK_ELEMENT { return false; }
     if es.has_subj_feat.contains(es.nodes[n].name) { return true; }
     let id = attr_get_ns0(es, n, A_ID);
-    if id >= 0 { let x = intern(es, id); if es.has_subj_feat.contains(x) { return true; } }
+    if id >= 0 { let x = atom_of(es, id); if es.has_subj_feat.contains(x) { return true; } }
     let c0, cn = node_classes(es, n);
     for k in cn { if es.has_subj_feat.contains(es.cls_pool[c0 + k]) { return true; } }
     if es.has_subj_attr.count > 0 {
@@ -620,6 +720,14 @@ fn mark_attr_change(es: Es&, n: i64, name: i64, was: i64, now: i64) {
         }
     }
     if name == A_SLOT || (ever_parsed_context && name != A_STYLE) || k == A_STYLE || k == A_LINK || k == A_SLOT || k == A_HTML || k == A_BODY || nd_shadow(es, n) >= 0 || (p >= 0 && nd_shadow(es, p) >= 0) || (es.nodes[n].ns == 0 && (k == A_META || k == A_BASE)) { es.sd_full = true; es.layout_struct_dirty = true; return; }
+    if es.nodes[n].ns == 0 && (k == A_OPTION || k == A_OPTGROUP) && name == A_DISABLED { mark_select(es, p); }
+    if (sx_pseudo_dep & 32768) != 0 && es.nodes[n].ns == 0 {
+        let control = k == A_INPUT_TAG || k == A_SELECT || k == A_TEXTAREA;
+        // With these a control leaves the form or group whose validity it bore on.
+        if control && (name == A_FORM || name == A_NAME_ATTR || name == A_REQUIRED || str_eq_ascii(es, name, "type")) ||
+           k == A_FIELDSET && name == A_DISABLED { es.sd_full = true; es.layout_struct_dirty = true; return; }
+        if control && (name == A_DISABLED || name == A_READONLY) { let form = sel_form_owner(es, n); mark_validity(es, form, p); }
+    }
     let css_only = name == A_CLASS || name == A_ID || name == A_STYLE ||
         (name >= 0 && (str_starts_ascii(es, name, "data-") || str_starts_ascii(es, name, "aria-") ||
         str_eq_ascii(es, name, "role") || str_eq_ascii(es, name, "title") || str_eq_ascii(es, name, "tabindex") ||
@@ -785,6 +893,7 @@ fn touch_tree(es: Es&, parent: i64, n: i64, gone: bool) {
     let clean = es.layout_ver >= es.render_tree && es.layout_ver >= es.render_all;
     if !touch_node(es, parent) { return; }
     if es.sx_auto_dir { touch_direction(es, parent); }
+    if es.nodes[n].kind == NK_ELEMENT { mark_controls_moved(es, parent, n); }
     if es.sx_has > 0 && es.nodes[n].kind == NK_ELEMENT {
         if has_gate_active(es) { es.sd_full = true; return; }
         var seen = es.has_any || has_sees_under(es, n);
@@ -1135,7 +1244,7 @@ const NO_HOLDER: i64 = -1;
 const MANY_HOLDERS: i64 = -2;   // too many had it to keep them all
 const MOST_HOLDERS: i64 = 16;
 fn name_note(es: Es&, n: i64, name: i64, val: i64) {
-    let k = intern(es, val);
+    let k = atom_of(es, val);
     let b1 = k & 1023;
     let b2 = (((k as u64) * 2654435761) >> 22) & 1023;
     es.names_bits[b1 >> 6] = es.names_bits[b1 >> 6] | ((1 as u64) << ((b1 & 63) as u64));
@@ -1158,8 +1267,13 @@ fn name_note(es: Es&, n: i64, name: i64, val: i64) {
     }
     if stale >= 0 { es.id_holders[stale].node = n as i32; return; }
     if count >= MOST_HOLDERS { es.names_used.insert(k, MANY_HOLDERS); return; }
-    es.id_holders.push(IdHolder { node: n as i32, next: (if first >= 0 { first } else { -1 }) as i32 });
-    es.names_used.insert(k, es.id_holders.len - 1);
+    let holder = IdHolder { node: n as i32, next: (if first >= 0 { first } else { -1 }) as i32 };
+    if es.free_holder >= 0 {
+        h = es.free_holder;
+        es.free_holder = es.id_holders[h].next;
+        es.id_holders[h] = holder;
+    } else { h = es.id_holders.len; es.id_holders.push(holder); }
+    es.names_used.insert(k, h);
 }
 fn has_id(es: const Es&, n: i64, id: i64) -> bool {
     let v = attr_get_ns0(es, n, A_ID);

@@ -3391,7 +3391,7 @@ fn list_of(es: Es&, n: i64) -> i64 {
     let id = attr_get(es, n, es.a_list);
     if id < 0 || es.strs[id].len == 0 || !is_el(es, n, A_INPUT_TAG) { return -1; }
     let root = node_root(es, n);
-    var list = id_holder(es, intern(es, id), root);
+    var list = id_holder(es, atom_of(es, id), root);
     if list == -2 {
         list = node_next(es, root, root);
         while list >= 0 {
@@ -7387,8 +7387,9 @@ recursive fn paint_group(es: Es&, b: i64, lo: i64, hi: i64) {
         let use_tmp_tags = solid < 0 && layer_idx < 0 && pixels > 0 && pixels <= 65536 &&
             abs_f(x0 * k) < 1.0e8 && abs_f(y0 * k) < 1.0e8 &&
             step_max * (abs_f(dx0 * ps) + (es.pw as f64)) < 1.0e8;
-        let spans = (solid >= 0 || layer_idx >= 0 || use_tmp_tags) && abs_f(x0 * k) < 1.0e8 && abs_f(y0 * k) < 1.0e8 &&
+        let near = abs_f(x0 * k) < 1.0e8 && abs_f(y0 * k) < 1.0e8 &&
             step_max * (abs_f(dx0 * ps) + (es.pw as f64)) < 1.0e8;
+        let spans = (solid >= 0 || layer_idx >= 0 || use_tmp_tags) && near;
         var ink: i64[4] = [0, 0, w, h];
         var weight: i64 = 0; var red: i64 = 0; var green: i64 = 0; var blue: i64 = 0;
         if solid >= 0 {
@@ -7422,12 +7423,15 @@ recursive fn paint_group(es: Es&, b: i64, lo: i64, hi: i64) {
                 green = (((tmp_primary >> 8) & 255) as i64) * weight + 127;
                 blue = (((tmp_primary >> 16) & 255) as i64) * weight + 127;
             }
+        } else if near {
+            ink = layer_ink(es.lay[..], w, h);
+            if ink[2] <= ink[0] { return; }
         }
         let under = 255 - weight;
         var tight = InkRect { x: max(kx0, floor(dev_x(es, o.x)) as! i64), y: max(ky0, floor(dev_y(es, o.y)) as! i64),
             end: min(kx1, ceil_f(dev_x(es, o.x + o.w)) as! i64), bottom: min(ky1, ceil_f(dev_y(es, o.y + o.h)) as! i64) };
         var pox0 = ox0; var poy0 = oy0; var pox1 = ox1; var poy1 = oy1;
-        if spans {
+        if near {
             tight = projected_ink(es, ti, x0, y0, k, ink, InkRect { x: kx0, y: ky0, end: kx1, bottom: ky1 });
             pox0 = max(ox0, tight.x); poy0 = max(oy0, tight.y);
             pox1 = min(ox1, tight.end); poy1 = min(oy1, tight.bottom);
@@ -7514,6 +7518,10 @@ recursive fn paint_group(es: Es&, b: i64, lo: i64, hi: i64) {
         let inv_step = if step_max <= 0.0001 { 268435456 } else { fast_trunc(65500.0 / step_max) };
         let spans = abs_f(x0 * k) < 1.0e8 && abs_f(y0 * k) < 1.0e8 &&
             step_max * (abs_f(dx0 * ps) + (es.pw as f64)) < 1.0e8;
+        if spans && !use_stored {
+            ink = layer_ink(es.lay[..], w, h);
+            if ink[2] <= ink[0] { return; }
+        }
         let proj = AffineProj {
             ta: t.a, tb: t.b, tc: t.c, td: t.d, te: t.e, tf: t.f, det: det,
             x0: x0, y0: y0, k: k, ps: ps, pdx: pdx, pdy: pdy,
@@ -7549,14 +7557,24 @@ recursive fn paint_group(es: Es&, b: i64, lo: i64, hi: i64) {
         let spans = flat && abs_f(x0 * k) < 1.0e8 && abs_f(y0 * k) < 1.0e8 &&
             step_max * (abs_f(dx0 * ps) + (es.pw as f64)) < 1.0e8;
         let max_ca = max(abs_f(t.c), abs_f(t.a));
-        var ink = if use_stored { es.raster_layers[layer_idx].ink } else { [0, 0, w, h] };
-        // Filter padding is often transparent. Record the actual local
-        // coverage even on the first paint, before the layer is retained.
-        // Keep the full projection independent of this frame's damage clip.
+        let ink = if use_stored { es.raster_layers[layer_idx].ink } else { layer_ink(src, w, h) };
+        if ink[2] <= ink[0] { return; }
+        // Record where the painted part goes even on the first paint, before
+        // the layer is retained, independent of this frame's damage clip.
         if fl_idx >= 0 && mode != 0 && spans && !through && !t.cut && es.frame_ready {
-            if !use_stored { ink = layer_ink(src, w, h); }
-            if ink[2] <= ink[0] { return; }
             es.frame_layers[fl_idx].tight = projected_ink(es, ti, x0, y0, k, ink, es.frame_layers[fl_idx].ink);
+        }
+        if !flat {
+            let l = x0 + ((ink[0] as f64) - 0.501) / k; let r = x0 + ((ink[2] as f64) + 0.501) / k;
+            let top = y0 + ((ink[1] as f64) - 0.501) / k; let low = y0 + ((ink[3] as f64) + 0.501) / k;
+            // As long as no part of it is behind the eye, its corners bound it.
+            if t.w + min(t.g * l, t.g * r) + min(t.h * top, t.h * low) > 0.001 {
+                es.tforms[ti].parent = -1;
+                let o = tf_bounds(es, ti, l, top, r - l, low - top);
+                es.tforms[ti].parent = t.parent;
+                ox0 = max(ox0, floor(dev_x(es, o.x)) as! i64); ox1 = min(ox1, ceil_f(dev_x(es, o.x + o.w)) as! i64);
+                oy0 = max(oy0, floor(dev_y(es, o.y)) as! i64); oy1 = min(oy1, ceil_f(dev_y(es, o.y + o.h)) as! i64);
+            }
         }
         let pw = es.pw;
         for y in oy0..oy1 {
@@ -7680,7 +7698,7 @@ fn release_raster(es: Es&) {
 
 // A partial capture retains only the original RGB buffer. Recompute the
 // union of old and new ink, then replay intersecting groups in order.
-// Restrict this path to a solid canvas and flat animated layers.
+// Restrict this path to a canvas of colour and gradients, and flat animated layers.
 fn plain_canvas(es: Es&, b: i64) -> bool {
     let q = es.boxes[b];
     let st = q.st;
@@ -7736,11 +7754,37 @@ fn frame_clip_bounds(es: const Es&, clip_id: i64) -> f64[4] {
     let area = es.clips[clip_id];
     return [area.x0, area.y0, area.x1, area.y1];
 }
+const LAYER_CANVAS: i64 = 0; // the others have the kinds of their items
+fn canvas_pictured(es: const Es&) -> bool {
+    return es.canvas_box >= 0 && sv(es, es.boxes[es.canvas_box].st, X_BACKGROUND_IMAGE).k == CV_STR;
+}
+// Does what the canvas shows stay as long as the document and its place do?
+// Files can load or move, and an animation can change the styles.
+fn canvas_steady(es: Es&) -> bool {
+    let q = es.boxes[es.canvas_box];
+    if es.css_over.contains(q.node) || es.css_over.contains(es.boxes[es.root_box].node) { return false; }
+    let mark = es.vt.len;
+    for k in list_len(es, q.st, X_BACKGROUND_IMAGE) {
+        let lo, hi = list_at(es, q.st, X_BACKGROUND_IMAGE, k);
+        css_tokens(es, lo, hi);
+        let drawn = es.vt.len > mark && es.vt[mark].t == VT_FUNC && is_gradient(es, es.vt[mark].s);
+        es.vt.resize(mark);
+        if !drawn { return false; }
+    }
+    return true;
+}
+fn draw_canvas_pictures(es: Es&) {
+    es.fb_clean_bg = -1;
+    set_clip(es, 0);
+    let all = Shape { x0: 0.0, y0: 0.0, x1: es.pw as f64, y1: es.ph as f64 };
+    draw_layers(es, es.canvas_box, es.root_box, all, canvas_area(es), true);
+}
 fn capture_regions(es: Es&, bg: i64) -> bool {
     es.frame_partial = false;
+    let pictured = canvas_pictured(es);
     if !es.frame_direct || es.dl.len < 2 || es.dl.len > 4096 || es.print ||
         es.pw * es.ph > 1398101 || es.sel_lo.len > 0 ||
-        (es.canvas_box >= 0 && sv(es, es.boxes[es.canvas_box].st, X_BACKGROUND_IMAGE).k == CV_STR) { return false; }
+        pictured && !canvas_steady(es) { return false; }
     let key: f64[6] = [es.p_x, es.p_y, es.p_s, es.pw as f64, es.ph as f64, bg as f64];
     var same = es.frame_allow && es.frame_ready && es.raster_ver == es.dom_ver && es.frame_key == key && es.fb.len == es.pw * es.ph * 3;
     es.frame_key = key;
@@ -7748,6 +7792,21 @@ fn capture_regions(es: Es&, bg: i64) -> bool {
     var i: i64 = 0;
     var count: i64 = 0;
     var has_layer = false;
+    if pictured {
+        // A canvas with gradients is a layer under all others, so that
+        // nothing takes what is below them for one colour.
+        let all = InkRect { end: es.pw, bottom: es.ph };
+        let area = canvas_area(es);
+        var sig: f64[15] = [0.0; 15];
+        sig[0] = area.x; sig[1] = area.y; sig[2] = area.w; sig[3] = area.h;
+        sig[4] = es.doc_sx; sig[5] = es.doc_sy; sig[6] = es.vw; sig[7] = es.vh;
+        let node = es.boxes[es.canvas_box].node;
+        if es.frame_layers.len == 0 { same = false; es.frame_layers.push(FrameLayer {}); }
+        let old = es.frame_layers[0];
+        if old.kind != LAYER_CANVAS || old.node != node || old.key != sig { same = false; }
+        es.frame_layers[0] = FrameLayer { node: node, key: sig, ink: all, tight: all, item: -1, kind: LAYER_CANVAS as! u8 };
+        count = 1;
+    }
     while i < es.dl.len {
         let d = es.dl[i];
         if d.k == 1 && (plain_canvas(es, d.box) || es.boxes[d.box].anon || es.boxes[d.box].hid) { i += 1; continue; }
@@ -8807,6 +8866,12 @@ fn paint_regions(es: Es&, bg: i64) {
         for k in es.frame_layers.len {
             let f = es.frame_layers[k];
             if !ink_overlap(f.tight, rect) { continue; }
+            if f.kind == LAYER_CANVAS {
+                es.frame_item_clip = true;
+                draw_canvas_pictures(es);
+                es.frame_item_clip = false;
+                continue;
+            }
             let d = es.dl[f.item];
             if d.k == 3 {
                 es.frame_bounds_item = f.item;
@@ -8912,15 +8977,11 @@ fn paint(es: Es&, x: f64, y: f64, scale: f64, w: i64, h: i64) {
     fb_fill(es, bg, w * h * 3);
     es.cm_for = -1;
     es.fb_clean_bg = if !es.in_layer && (bg & 255) == 255 { bg } else { -1 };
-    if !grouped && es.canvas_box >= 0 && sv(es, es.boxes[es.canvas_box].st, X_BACKGROUND_IMAGE).k == CV_STR {
-        es.fb_clean_bg = -1;
-        set_clip(es, 0);
-        let all = Shape { x0: 0.0, y0: 0.0, x1: w as f64, y1: h as f64 };
-        draw_layers(es, es.canvas_box, es.root_box, all, canvas_area(es), true);
-    }
+    if !grouped && canvas_pictured(es) { draw_canvas_pictures(es); }
     if es.frame_direct {
         for k in es.frame_layers.len {
             let f = es.frame_layers[k];
+            if f.kind == LAYER_CANVAS { continue; }
             let d = es.dl[f.item];
             if d.k == 3 {
                 es.frame_bounds_item = f.item;

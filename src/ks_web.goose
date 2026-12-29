@@ -10,6 +10,7 @@ import ks_sel;
 import ks_snap;
 import es_wasm_run;
 import ks_sandbox;
+import ks_discard;
 import os;
 
 // runPicture([id], file, base64, time, state): shows the frame of an animated picture for a time since its start, in milliseconds.
@@ -296,9 +297,22 @@ fn font_from(es: Es&, t: i64) -> i64 {
     es.isrc.clear();
     return face;
 }
+// Is this an element that offsetParent passes by, whatever is asked for? Only
+// a no here has to be looked at closer.
+fn never_offset_parent(es: const Es&, n: i64, zoom: f64) -> bool {
+    let e = es.nodes[n];
+    let st = e.style as i64;
+    if e.kind != NK_ELEMENT || e.ns != 0 || st < 0 || es.cvd_on { return false; }
+    if e.name == A_BODY || e.name == A_TABLE || e.name == A_TD || e.name == A_TH { return false; }
+    // Perspective and transform-style are in the styles that are deep.
+    return !es.styles[st].deep && st_zoom(es, st) == zoom && s_kw(es, st, X_POSITION) == W_STATIC &&
+        s_kw(es, st, X_TRANSFORM) == W_NONE && s_kw(es, st, X_FILTER) == W_NONE && s_kw(es, st, X_BACKDROP_FILTER) == W_NONE &&
+        s_kw(es, st, X_CONTAIN) == W_NONE && s_kw(es, st, X_WILL_CHANGE) == W_AUTO;
+}
 // Whether what a native answers depends on the document shown.
 fn about_document(id: i64) -> bool {
-    return (id >= 1684 && id <= 1695 || id == 1674 || id == 1675 || id == 1677 || id == 1678 || id >= 1656 && id <= 1668 || (id >= 1716 && id <= 1719 || id >= 1721 && id <= 1723) || id == 1725) || (id >= 1450 && id <= 1461) || (id >= 1475 && id <= 1479) || (id >= 1423 && id <= 1425) || id == 1435 || id == 1436 || (id >= 1444 && id <= 1448) || id == 1485 || id == 1495 || id == 1525 || id == 1526 || id == 1527 || id == 1529 || id == 1515 || id == 1565 || id == 1567 || id == 1572 || id == 1575 || id == 1603 || id == 1609 || id == 1618 || id == 1619 || id == 1620 || id == 1622 || id == 1656 || id == 1702;
+    return (id >= 1684 && id <= 1695 || id == 1674 || id == 1675 || id == 1677 || id == 1678 || id >= 1656 && id <= 1668 || (id >= 1716 && id <= 1719 || id >= 1721 && id <= 1723) || id == 1725) || (id >= 1450 && id <= 1461) || (id >= 1475 && id <= 1479) || (id >= 1423 && id <= 1425) || id == 1435 || id == 1436 || (id >= 1444 && id <= 1448) || id == 1485 || id == 1495 || id == 1525 || id == 1526 || id == 1527 || id == 1529 || id == 1515 || id == 1565 || id == 1567 || id == 1572 || id == 1575 || id == 1603 || id == 1609 || id == 1618 || id == 1619 || id == 1620 || id == 1622 || id == 1656 || id == 1702 ||
+        id == 1740;
 }
 var html_proto_gen: i64 = 0;
 var html_proto_count: i64 = -1;
@@ -509,6 +523,7 @@ fn native_bytes_install(es: Es&, o: i64) {
     web_fn(es, o, "fontGot", 1574);
     web_fn(es, o, "fontWants", 1575);
     web_fn(es, o, "zoom", 1576);
+    web_fn(es, o, "offsetSkip", 1740);
     web_fn(es, o, "bitmap", 1530);
     web_fn(es, o, "draw", 1531);
     web_fn(es, o, "strokePath", 1532);
@@ -1273,12 +1288,21 @@ fn can_append(es: Es&, parent: i64, child: i64) -> bool {
         while n >= 0 {
             if es.nodes[n].kind == NK_ELEMENT {
                 let tag = es.nodes[n].name;
-                if es.nodes[n].ns != 0 || (es.nodes[n].state & (NS_CHECKED as u16)) != 0 || permission_control(tag) || tag == A_SCRIPT || tag == A_STYLE || tag == A_LINK ||
+                if es.nodes[n].ns != 0 || nd_shadow(es, n) >= 0 || (es.nodes[n].state & (NS_CHECKED as u16)) != 0 || permission_control(tag) || tag == A_SCRIPT || tag == A_STYLE || tag == A_LINK ||
                     tag == A_IMG || tag == A_IFRAME || tag == A_FRAME || tag == A_OBJECT || tag == A_EMBED || tag == A_META ||
                     tag == A_DETAILS && attr_has(es, n, A_OPEN) && attr_has(es, n, A_NAME_ATTR) || attr_has(es, n, es.hp_autofocus) ||
                     // The prelude hides nonces.
-                    es.realms[es.realm].attr_guard && attrs_guarded(es, n) { return false; }
+                    es.realms[node_realm(es, parent)].attr_guard && attrs_guarded(es, n) { return false; }
             }
+            n = node_next(es, n, child);
+        }
+    } else {
+        // A checked radio button unchecks the others of a form, detached or not.
+        var form = parent;
+        while form >= 0 && (es.nodes[form].kind != NK_ELEMENT || es.nodes[form].name != A_FORM) { form = es.nodes[form].parent; }
+        var n = if form >= 0 { child } else { -1 };
+        while n >= 0 {
+            if es.nodes[n].kind == NK_ELEMENT && (es.nodes[n].state & (NS_CHECKED as u16)) != 0 { return false; }
             n = node_next(es, n, child);
         }
     }
@@ -1673,6 +1697,7 @@ fn native_text_inputs(es: Es&, id: i64, ab: i64, argc: i64) {
         1543, 1556, 1557, 1558 => { return; }, // Wasm instance and memory owners are traced objects, never raw strings
         1450, 1451, 1454, 1455, 1458, 1529 => { return; }, // geometry and text reads
         1579, 1582, 1587, 1588, 1590, 1591, 1592, 1593, 1596, 1599, 1600, 1612, 1626, 1627, 1628, 1629, 1630, 1631, 1632, 1633, 1634, 1635, 1636, 1637, 1638, 1639, 1654 => { return; }, // append and prelude setup
+        1740 => { return; }, // offsetSkip
         1477 => { return; }, // gc_text traces each active animation overlay
         1585, 1603, 1710 => { return; }, // asciiLower, hasName, cssSeek only read the input
         1462, 1463, 1474, 1531, 1594, 1595, 1597, 1598 => { return; }, // UTF-8 conversion, image decode, draw
@@ -2381,6 +2406,20 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         if n < 0 || es.nodes[n].style < 0 { return v_int(1), true; }
         return v_num(st_zoom(es, es.nodes[n].style)), true;
     }
+    if id == 1740 { // offsetSkip(element, of): the element, or the first ancestor that could be the offset parent of what is in it
+        style_now(es);
+        var n = node_of(es, a0);
+        let of = node_of(es, arg(es, ab, argc, 1));
+        if n < 0 || of < 0 || es.nodes[of].style < 0 || !in_flat_tree(es, of) { return a0, true; }
+        let zoom = st_zoom(es, es.nodes[of].style);
+        while never_offset_parent(es, n, zoom) {
+            // Slots and hosts are a matter of the caller.
+            let up = es.nodes[n].parent;
+            if up < 0 || es.nodes[up].kind != NK_ELEMENT || nd_shadow(es, up) >= 0 { break; }
+            n = up;
+        }
+        return v_node(es, n), true;
+    }
     if id == 1575 { // fontWants(whether to lay out first; 2 = style-only scan): the numbers of fonts without a file that text goes by
         let r = realm_now(es);
         if truthy(es, a0) { font_scan_wanted(es, r, !(a0.k == VK_NUM && a0.n == 2.0)); }
@@ -2650,8 +2689,9 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
     if id >= 1507 && id < 1565 { return native_realm(es, id, a0, arg(es, ab, argc, 1), arg(es, ab, argc, 2)); }
     let a1 = arg(es, ab, argc, 1);
     let a2 = arg(es, ab, argc, 2);
-    if id == 1460 {
-        if argc >= 1 && truthy(es, a0) && !es.font_unit_used && !es.sd_full && es.realms.len == 1 && es.style_ver == es.dom_ver {
+    if id == 1460 { // touch(a node to paint again, or true for the fonts)
+        if a0.k == VK_OBJ { touch_paint(es, node_of(es, a0)); }
+        else if argc >= 1 && truthy(es, a0) && !es.font_unit_used && !es.sd_full && es.realms.len == 1 && es.style_ver == es.dom_ver {
             es.dom_ver += 1;
             es.render_all = es.dom_ver;
             es.style_ver = es.dom_ver;
@@ -3638,7 +3678,7 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
             }
             c = node_next(es, c, n);
         }
-        touch_document(es, n);
+        touch_control(es, n, 0, false);
         return v_undef(), true;
     }
     if id >= 1450 { return native_layout(es, id, a0, a1, a2); }
@@ -3916,7 +3956,8 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
                     }
                 }
             }
-            touch_document(es, n);
+            // Without a value it can be of another type.
+            if is_nullish(a1) { touch_document(es, n); } else { touch_control(es, n, 0, true); }
             return v_undef(), true;
         },
         1433 => { return v_int(es.nodes[n].state), true; },
@@ -3927,7 +3968,7 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
             // A custom element that is set up can be a control from then on.
             if ((was ^ es.nodes[n].state) & ((NS_CUSTOM | NS_FORM_ASSOC) as u16)) != 0 { es.form_ver += 1; }
             if (es.nodes[n].state & (NS_XML_DOC as u16)) != 0 { es.has_xml_docs = true; }
-            touch_document(es, n);
+            touch_control(es, n, (was ^ es.nodes[n].state) as i64, false);
             return v_undef(), true;
         },
         1439 => {

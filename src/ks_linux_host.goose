@@ -67,6 +67,8 @@ const NR_LANDLOCK_CREATE: i64 = 444;
 const NR_LANDLOCK_ADD_RULE: i64 = 445;
 const NR_LANDLOCK_RESTRICT: i64 = 446;
 
+const MADV_DONTNEED: i64 = 4;
+
 fn span(ptr: i64, size: i64) -> i64 {
     if size <= 0 { return 0; }
     guest_check(ptr, size);
@@ -439,6 +441,15 @@ export fn ksl_seccomp_filter(rules_ptr: i64, rules_len: i64) -> i64 {
     put64(prog[..], 0, rules_len & 0xffff);
     put64(prog[..], 8, filter_addr);
     return host_syscall(NR_PRCTL, 22, 2, host_address(prog[..]), 0, 0, 0);
+}
+
+// Gives back the whole pages within size bytes from ptr. They read as zero from then on.
+export fn ksl_forget(ptr: i64, size: i64) -> i64 {
+    let at = span(ptr, size);
+    let start = (at + 4095) / 4096 * 4096;
+    let end = (at + size) / 4096 * 4096;
+    if end <= start { return 0; }
+    return host_syscall(NR_MADVISE, start, end - start, MADV_DONTNEED, 0, 0, 0);
 }
 
 // Monotonic clock in nanoseconds.

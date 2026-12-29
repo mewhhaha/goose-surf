@@ -257,10 +257,24 @@ fn gc_share_ranges(es: Es&, reverse: bool) {
         }
     }
 }
+// The text of a name is gone, so no element has it.
+fn name_forget(es: Es&, k: i64) {
+    let first = es.names_used.get(k);
+    if !first { return; }
+    var h: i64 = first;
+    es.names_used.remove(k);
+    while h >= 0 {
+        let next: i64 = es.id_holders[h].next;
+        es.id_holders[h].next = es.free_holder as i32;
+        es.free_holder = h;
+        h = next;
+    }
+}
 // Unlink before the slot or its text range can be reused. Other names
 // with this hash may remain live, including an earlier colliding name.
 // Managed atoms are always allocated after gc_init and live in atom_buckets.
 fn gc_unlink_atom(es: Es&, id: i64) {
+    if es.names_used.count > 0 { name_forget(es, id); }
     if es.atom_buckets.len == 0 { return; }
     let h = es.strs[id].hash;
     let next = es.strs[id].chain;
@@ -424,8 +438,14 @@ fn gc_text(es: Es&) {
             for u in es.motion_values { gc_css_value(es, u.value); }
             for v in es.css_prev { gc_css_value(es, v); }
             for m in es.css_moves { gc_keep_text(es, m.was); gc_keep_text(es, m.now); }
-            // This memo uses string IDs. Rebuild it on demand after recycling.
+            for v in es.hp_av { gc_keep_text(es, v); }
+            for c in es.hp_changes { if c.node < 0 { gc_keep_text(es, c.prev); } }
+            // These memos use string IDs. Rebuild them on demand after recycling.
             es.css_img_seen.clear();
+            es.shared_styles.clear();
+            es.shared_at.clear();
+            es.shared_rules.clear(); es.shared_hints.clear();
+            es.sh_cache_gen += 1;
         }
         // The protocol string cache is weak. Drop entries before the
         // associated IDs can be reassigned to another value.
@@ -1193,13 +1213,15 @@ fn gc_trace(es: Es&, request: Val, mark_text: bool = true) {
     for n in es.hp_options { gc_node(es, n); }
     for n in es.hp_fmt { gc_node(es, n); }
     for e in es.hp_into { gc_node(es, e.node); gc_node(es, e.parent); gc_node(es, e.start); gc_node(es, e.end); }
-    if es.hp_stack.len > 0 { gc_node(es, es.h.form); gc_node(es, es.h.head); gc_node(es, es.h.pending); }
+    // Constructors can run before the changes of a feed are told.
+    for c in es.hp_changes { gc_node(es, c.parent); gc_node(es, c.next); if c.node >= 0 { gc_node(es, c.node); gc_node(es, c.prev); } }
+    if es.hp_stack.len > 0 { gc_node(es, es.h.root); gc_node(es, es.h.form); gc_node(es, es.h.head); gc_node(es, es.h.pending); }
     for r, i in es.realms {
         if i == es.shown || r.gone || r.h_stack == 0 { continue; }
         for k in r.h_stack + r.h_fmt + r.h_options { gc_node(es, es.parsers[r.h_at + k]); }
         let into = r.h_at + r.h_stack + r.h_fmt + r.h_options + r.h_tmodes;
         for i in r.h_into { for k in 4 { gc_node(es, es.parsers[into + i * 6 + k]); } }
-        gc_node(es, r.h.form); gc_node(es, r.h.head);
+        gc_node(es, r.h.root); gc_node(es, r.h.form); gc_node(es, r.h.head);
     }
     for m in es.dom_muts {
         if m.realm >= 0 && m.realm < es.realms.len && !es.realms[m.realm].gone {
@@ -2112,6 +2134,7 @@ fn gc_scripts(es: Es&) {
 fn gc_dom(es: Es&) {
     es.fp_node = -1; es.fp_ver = -1;
     es.hit_c_ver = -1; es.hit_c_node = -1;
+    es.hp_marked = -1;
     // Scroll anchors are weak. Drop references before reusing a DOM slot.
     var live = 0;
     for i in es.anchors.len {
@@ -2168,13 +2191,13 @@ fn gc_dom(es: Es&) {
         es.gimgs.clear();
         es.gcov.clear();
     }
+    var roots = false; // did a shadow root go?
     for i in es.nodes.len {
         if classes { es.nodes[i].csrc = -1; }
         if es.gc_nodes[i] { continue; }
         if es.svg_motion.count > 0 { es.svg_motion.remove(i); }
         let d = es.nodes[i];
-        if d.kind != NK_ELEMENT && d.kind != NK_TEXT && d.kind != NK_DOCUMENT && d.kind != NK_DOCTYPE { continue; }
-        if d.style >= 0 || d.box >= 0 || nd_shadow(es, i) >= 0 || nd_content(es, i) >= 0 { continue; }
+        if d.kind == 0 || d.style >= 0 || d.box >= 0 { continue; }
         // Evict lingering animation/transition state on unreachable detached nodes.
         if d.parent < 0 {
             let slot = es.css_slot.get(i);
@@ -2227,6 +2250,14 @@ fn gc_dom(es: Es&) {
         if es.try_last.count > 0 {
             for part in 0..MOTION_PARTS { es.try_last.remove(motion_key(i, part)); }
         }
+        if es.forced_pseudo.count > 0 { es.forced_pseudo.remove(i); }
+        if es.use_base.count > 0 { es.use_base.remove(i); }
+        if d.kind == NK_FRAGMENT { es.shadow_sheets.remove(i); roots = true; }
+        // The nodes that were given to a slot by hand know its number.
+        for k in nd_slot_len(es, i) {
+            let c = es.slot_pool[nd_slot_start(es, i) + k];
+            if nd_slot_node(es, c) == i { nd_set_slot_node(es, c, -1); }
+        }
         if d.ext >= 0 { nd_ext_free(es, d.ext); }
         if es.parser_form_pairs.len > 0 && d.kind == NK_ELEMENT {
             parsed_form_remove(es, i);
@@ -2242,6 +2273,13 @@ fn gc_dom(es: Es&) {
         es.nodes[i] = DNode { kind: 0, next: es.free_node as i32 };
         es.free_node = i;
         if d.sdirty != 0 { es.sd_full = true; }
+    }
+    // The rules of a shadow tree that is gone are not for the next one that
+    // gets the number of its root.
+    if roots {
+        for a in es.act { if a.root >= 0 && es.nodes[a.root].kind == 0 { es.sd_full = true; break; } }
+        for a in es.named_roots { if a >= 0 && es.nodes[a].kind == 0 { es.sd_full = true; break; } }
+        for a in es.func_roots { if a >= 0 && es.nodes[a].kind == 0 { es.sd_full = true; break; } }
     }
     // The number of a node that is gone can be given to another one.
     for i in es.standing.len { if es.standing[i].node >= 0 && es.nodes[es.standing[i].node].kind == 0 { es.standing[i].node = -1; } }
@@ -2526,6 +2564,24 @@ fn pace_check(es: Es&, pace: CallPace&) {
     pace.objs = objs_len(es);
     pace.els = els_len(es);
 }
+const RE_ROOM: i64 = 65536;
+// A page can make a new pattern for every search. Drop all compiled patterns
+// when there are many. Those still in use are compiled again when they next
+// run (re_prog), and at the next collection their size sets the new limit.
+fn gc_regexps(es: Es&) {
+    // The snapshot of the prelude is made with its patterns compiled.
+    if es.gc_base_objs == 0 { return; }
+    let size = es.re_code.len;
+    if es.re_room == 0 { es.re_room = max(RE_ROOM, size * 2); }
+    if size < es.re_room { return; }
+    es.re_room = 0;
+    es.re_code.clear();
+    es.re_progs.clear();
+    es.re_prog_cache.clear();
+    for i in es.objs.len { if es.objs[i].cls == OC_REGEXP { es.objs[i].c = -1; } }
+    // New frames get copies of these.
+    for i in es.seed_objs.len { if es.seed_objs[i].cls == OC_REGEXP { es.seed_objs[i].c = -1; } }
+}
 fn gc_reclaim(es: Es&) -> bool {
     if es.fp != 0 || es.jit_fp != 0 || es.depth != 0 || es.sp != 0 || es.in_jobs || es.w_fp != 0 || es.w_sp != 0 { return false; }
     jit_flush_spares(es);
@@ -2565,6 +2621,7 @@ fn gc_reclaim(es: Es&) -> bool {
     gc_scopes(es);
     gc_sweep(es);
     gc_dom(es);
+    gc_regexps(es);
     jit_on_gc();
     return true;
 }

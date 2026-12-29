@@ -465,7 +465,7 @@ fn pdf_margin_layout(es: Es&, margins: const PdfMargins&, page: const PrintSheet
 
 // The PDF surface already applies page-orientation to the entire sheet.
 // Use the same base fonts, advances, colour and alpha resources as the body.
-fn pdf_margin_paint(es: Es&, o: u8[>..]&, page: const PrintSheet&, boxes: const PdfMarginBox[16]&, bg: bool) {
+fn pdf_margin_paint(es: Es&, o: u8[>..]&, images: PdfImages&, page: const PrintSheet&, boxes: const PdfMarginBox[16]&, bg: bool) {
     let k = page.k / es.page_settings.scale;
     let g = PdfPage { width: page.pw / k, x: 0.0, y: page.ph, top: 0.0, bottom: page.ph / k, k: k };
     for b in boxes {
@@ -476,6 +476,6 @@ fn pdf_margin_paint(es: Es&, o: u8[>..]&, page: const PrintSheet&, boxes: const 
         pdf_rect(es, o, g, right - b.border[1], b.y, right, bottom, b.color[1], 1.0);
         pdf_rect(es, o, g, b.x, bottom - b.border[2], right, bottom, b.color[2], 1.0);
         pdf_rect(es, o, g, b.x, b.y, b.x + b.border[3], bottom, b.color[3], 1.0);
-        if es.strs[b.text].len > 0 { pdf_string(es, o, g, es.root_st, b.text, b.pen, b.baseline, b.ink, 1.0); }
+        if es.strs[b.text].len > 0 { pdf_string(es, o, images, g, es.root_st, b.text, b.pen, b.baseline, b.ink, 1.0); }
     }
 }

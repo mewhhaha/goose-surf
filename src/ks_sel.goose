@@ -1388,7 +1388,7 @@ fn bl_push(es: Es&, n: i64) {
         if es.attrs[attr].ns == 0 {
             let an = es.attrs[attr].name;
             bl_set(es, at, an + 131071);
-            if an == A_ID { bl_set(es, at, intern(es, es.attrs[attr].val)); }
+            if an == A_ID { bl_set(es, at, atom_of(es, es.attrs[attr].val)); }
         }
         attr = es.attrs[attr].next;
     }
@@ -1541,6 +1541,47 @@ var ntht_idx: i64 = 0;
 var ntht_total: i64 = -1;
 
 fn same_type(es: const Es&, a: i64, b: i64) -> bool { return es.nodes[a].name == es.nodes[b].name && es.nodes[a].ns == es.nodes[b].ns; }
+fn nth_forget(es: Es&) {
+    es.nth_keep = false;
+    if es.nth_told.count > 0 { es.nth_told.clear(); }
+}
+// The place of element n, which fits list `of`, among its siblings that do.
+// The last answer for a parent and list is where the next count can stop.
+recursive fn nth_of_place(es: Es&, n: i64, of: i64, scope: i64, back: bool) -> i64 {
+    let key = ((es.nodes[n].parent as i64) << 32) | of;
+    var was = NthOf { scope: scope };
+    let kept = es.nth_told.get(key);
+    if kept { if kept.scope == scope { was = kept; } }
+    var place: i64 = 1;
+    if n == was.node { place = was.place; }
+    else {
+        // It can be on either side: elements are not always asked in order.
+        var c = es.nodes[n].prev as i64;
+        var f = if was.node >= 0 { es.nodes[n].next as i64 } else { -1 };
+        var after: i64 = 0;
+        while c >= 0 {
+            if c == was.node { place += was.place; break; }
+            if es.nodes[c].kind == NK_ELEMENT && sel_list_match(es, c, of, scope) { place += 1; }
+            c = es.nodes[c].prev;
+            if f < 0 { continue; }
+            if f == was.node { place = was.place - after - 1; break; }
+            if es.nodes[f].kind == NK_ELEMENT && sel_list_match(es, f, of, scope) { after += 1; }
+            f = es.nodes[f].next;
+        }
+    }
+    if back && was.total < 0 {
+        was.total = place;
+        var c = es.nodes[n].next as i64;
+        while c >= 0 {
+            if es.nodes[c].kind == NK_ELEMENT && sel_list_match(es, c, of, scope) { was.total += 1; }
+            c = es.nodes[c].next;
+        }
+    }
+    was.node = n;
+    was.place = place;
+    if es.nth_keep { es.nth_told.insert(key, was); }
+    return if back { was.total - place + 1 } else { place };
+}
 recursive fn sel_nth(es: Es&, n: i64, a: i64, b: i64, kind: i64, of: i64, scope: i64) -> bool {
     if of >= 0 && !sel_list_match(es, n, of, scope) { return false; }
     var idx: i64 = 1;
@@ -1632,6 +1673,8 @@ recursive fn sel_nth(es: Es&, n: i64, a: i64, b: i64, kind: i64, of: i64, scope:
                 idx = ntht_total - fwd + 1;
             }
         }
+    } else if es.nth_keep && p >= 0 && es.part_owner < 0 && es.vt_now < 0 {
+        idx = nth_of_place(es, n, of, scope, back);
     } else {
         var c = n;
         loop {
@@ -1842,7 +1885,7 @@ fn sel_form_owner(es: Es&, n: i64) -> i64 {
     if owner >= 0 && node_connected(es, n) {
         if es.strs[owner].len == 0 { return -1; }
         let root = node_root(es, n);
-        let one = id_holder(es, intern(es, owner), root);
+        let one = id_holder(es, atom_of(es, owner), root);
         if one >= -1 { return if one >= 0 && es.nodes[one].name == A_FORM { one } else { -1 }; }
         var item = node_next(es, root, root);
         while item >= 0 {
@@ -1880,7 +1923,7 @@ fn radio_group(es: Es&, n: i64) -> i64 {
             if is_el(es, c, A_INPUT_TAG) && input_type_is(es, c, "radio") {
                 let name = attr_get(es, c, A_NAME_ATTR);
                 if name >= 0 && es.strs[name].len > 0 {
-                    let key = (sel_form_owner(es, c) + 1) << 32 | intern(es, name);
+                    let key = (sel_form_owner(es, c) + 1) << 32 | atom_of(es, name);
                     let at = es.radios.len;
                     let first = dict_or(groups, key, at);
                     es.radios.push(Radio { node: c, first: first, last: at });
@@ -2177,12 +2220,24 @@ fn parse_lang_tag(es: Es&, id: i64, allow_comma: bool) -> i64 {
     return atom_units(es, b[..]);
 }
 var lang_cache_ver: i64 = -1;
+var lang_cache_gen: i64 = -1;   // a collection can free its text
 var lang_cache_node: i64 = -1;
 var lang_cache_val: i64 = -1;
+// The <meta> that names a document's language, or -1.
+var lang_meta_ver: i64 = -1;
+var lang_meta_doc: i64 = -1;
+var lang_meta: i64 = -1;
+fn meta_lang(es: Es&, n: i64) -> i64 {
+    if !is_el(es, n, A_META) { return -1; }
+    let he = attr_get(es, n, atom(es, "http-equiv"));
+    if he < 0 || !str_is_fold(es, he, "content-language") { return -1; }
+    let ct = attr_get(es, n, atom(es, "content"));
+    return if ct >= 0 { parse_lang_tag(es, ct, false) } else { -1 };
+}
 // The inherited content language used for :lang() and hyphenation.
 fn element_lang(es: Es&, n: i64) -> i64 {
     let a_lang = atom(es, "lang");
-    if es.dom_ver == lang_cache_ver && n == lang_cache_node { return lang_cache_val; }
+    if es.dom_ver == lang_cache_ver && es.sh_cache_gen == lang_cache_gen && n == lang_cache_node { return lang_cache_val; }
     var v: i64 = -1;
     var c = n;
     var doc: i64 = -1;
@@ -2213,25 +2268,18 @@ fn element_lang(es: Es&, n: i64) -> i64 {
         if es.nodes[c].parent < 0 { c = nd_host(es, c); } else { c = es.nodes[c].parent; }
     }
     if v < 0 && doc >= 0 {
-        let a_he = atom(es, "http-equiv");
-        let a_ct = atom(es, "content");
-        var m = node_next(es, doc, doc);
-        while m >= 0 {
-            if is_el(es, m, A_META) {
-                let he = attr_get(es, m, a_he);
-                if he >= 0 && str_is_fold(es, he, "content-language") {
-                    let ct = attr_get(es, m, a_ct);
-                    if ct >= 0 {
-                        let parsed = parse_lang_tag(es, ct, false);
-                        if parsed >= 0 { v = parsed; break; }
-                    }
-                }
-            }
-            m = node_next(es, m, doc);
+        if es.dom_ver != lang_meta_ver || doc != lang_meta_doc {
+            var m = node_next(es, doc, doc);
+            while m >= 0 && meta_lang(es, m) < 0 { m = node_next(es, m, doc); }
+            lang_meta_ver = es.dom_ver;
+            lang_meta_doc = doc;
+            lang_meta = m;
         }
+        if lang_meta >= 0 { v = meta_lang(es, lang_meta); }
         if v < 0 && doc == es.doc && es.doc_lang >= 0 { v = es.doc_lang; }
     }
     lang_cache_ver = es.dom_ver;
+    lang_cache_gen = es.sh_cache_gen;
     lang_cache_node = n;
     lang_cache_val = v;
     return v;
@@ -2441,6 +2489,15 @@ recursive fn sel_has(es: Es&, n: i64, l: i64, scope: i64) -> bool {
         var root = n;
         if lead == '+' || lead == '~' { root = es.nodes[n].parent; d = es.nodes[n].next; if root < 0 { continue; } }
         else { d = es.nodes[n].first; }
+        if lead == '+' {
+            // Only the next element can fit, or something in it, unless
+            // the rest of the selector goes on to its siblings.
+            d = next_el(es, d);
+            if d < 0 { continue; }
+            let then = if ncomp > 1 { es.sel[c + 3 + (ncomp - 2) * 3] as i64 } else { 0 };
+            if then == 0 { if sel_complex(es, d, c, 0, scope) { return true; } continue; }
+            if then == ' ' || then == '>' { root = d; d = es.nodes[d].first; }
+        }
         while d >= 0 {
             if es.nodes[d].kind == NK_ELEMENT && sel_complex(es, d, c, 0, scope) { return true; }
             d = node_next(es, d, root);
@@ -2818,12 +2875,14 @@ recursive fn sel_query(es: Es&, root: i64, l: i64, all: bool) {
             }
         }
     }
+    es.nth_keep = es.sx_nth_of;
     var n = node_next(es, top, top);
     while n >= 0 {
         if es.nodes[n].kind == NK_ELEMENT && sel_list_match(es, n, l, root) {
             es.sel_out.push(n);
-            if !all { return; }
+            if !all { break; }
         }
         n = node_next(es, n, top);
     }
+    nth_forget(es);
 }

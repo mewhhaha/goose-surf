@@ -105,7 +105,7 @@ const OC_STRING: i64 = 8;
 const OC_SYMBOL: i64 = 9;
 const OC_MAP: i64 = 10;      // a = map table id
 const OC_SET: i64 = 11;
-const OC_REGEXP: i64 = 12;   // a = source str, b = flags bits, c = compiled program id
+const OC_REGEXP: i64 = 12;   // a = source str, b = flags bits, c = compiled program id, -1 until it is needed
 const OC_DATE: i64 = 13;     // pv number
 const OC_PROMISE: i64 = 14;  // a = promise record
 const OC_ARGUMENTS: i64 = 15;
@@ -658,6 +658,7 @@ struct CssFontRule { offset: i64, layer: i64, media: i64 }
 struct SheetParts { owner: i64, texts: i64 }
 struct CssSourceRange { lo: i64, hi: i64, base: i64 }
 struct CssSheet { fonts: i64 = 0, nfonts: i64 = 0, first: i64, n: i64, uses: i64 = 0, nuses: i64 = 0, named: i64 = 0, nnamed: i64 = 0, regs: i64 = 0, nregs: i64 = 0, funcs: i64 = 0, nfuncs: i64 = 0, fparams: i64 = 0, nfparams: i64 = 0, vt_rule: bool = false }
+struct NthOf { scope: i64, node: i64 = -1, place: i64 = 0, total: i64 = -1 }
 struct ActRule { rule: i32, origin: i32, root: i32, flags: u8 = 0 }
 // A custom property (or one only script asks for) of a style, linked to those
 // before it and the inherited ones. how: 0 as written, 1 being worked out, 2 in
@@ -679,7 +680,7 @@ struct StyleExtra { alignment: i32 = -1, line_source: i32 = 0, full: i32 = -1, u
 // Bits of Style.math_flags: math-style: compact, and math-shift: compact.
 const MATH_COMPACT: i64 = 1;
 const MATH_LOW: i64 = 2;
-struct Style { node: i32, parent: i32, values: i32 = -1, vars: i32 = -1, plain_vars: i32 = -2, extra: i32 = -1, feat_owner: i32 = -1, combined: bool = false, kept_mask: u64 = 0, parts: bool = false, cols: bool = false, broken: bool = false, deep: bool = false, fabs: bool = false, was_inline: bool = false, own_color: bool = false, ruby_flow: bool = false, has_intrinsic: bool = false, has_own_kept: bool = false, dressed: i32 = 0, math_depth: i16 = 0, math_flags: u8 = 0 }
+struct Style { node: i32, parent: i32, values: i32 = -1, vars: i32 = -1, plain_vars: i32 = -2, extra: i32 = -1, feat_owner: i32 = -1, combined: bool = false, copied: bool = false, kept_mask: u64 = 0, parts: bool = false, cols: bool = false, broken: bool = false, deep: bool = false, fabs: bool = false, was_inline: bool = false, own_color: bool = false, ruby_flow: bool = false, has_intrinsic: bool = false, has_own_kept: bool = false, dressed: i32 = 0, math_depth: i16 = 0, math_flags: u8 = 0 }
 struct MotionBase { style: i32 = -1, parent: i32 = -1, rule_gen: i32 = -1, imp_mask: u8 = 0, moving: bool = false, easing: bool = false }
 struct SharedStyle { hints_at: i32 = 0, hints_n: i32 = 0, tag: i32, inherited: i32, parent_feat: i32 = -1, start: i32, count: i32, inl: i64 = 0, template: Style }
 
@@ -712,6 +713,7 @@ struct Face {
     opsz_said: bool = false,         // its @font-face says where its optical axis is
     base: i64 = -1, bold: bool = false, slant: bool = false, // synthetic variants
     intrinsic_bold: bool = false,
+    allow_subset: bool = true,  // OS/2 fsType of this face
     cblc: i64 = 0, cbdt: i64 = 0,     // pictures
     uvs: i64 = 0,                    // the glyphs of characters with a variation selector
     emoji: i64 = 0,                  // font-variant-emoji: 1 text, 2 emoji, 3 unicode
@@ -1162,6 +1164,9 @@ struct Clip { x0: f64, y0: f64, x1: f64, y1: f64, r: i64 = -1, box: i64 = -1, up
     // First x where a positioned continuation has no matching parent slice.
     unclipped_from: f64 = 1.0e9,
     own: Rect = Rect { x: -1.0e9, y: -1.0e9, w: 2.0e9, h: 2.0e9 } }
+// A box fixed to the viewport, with the clips and transforms in it: what moves
+// along when the page scrolls. `apart` when something else bears on its place.
+struct FixedBox { b: i64, clip0: i64, clip1: i64, tf0: i64, tf1: i64, form0: i64, form1: i64, apart: bool }
 // A colour in its space. `none` has a bit for each component given as that,
 // 8 for the alpha.
 struct Col { ok: bool, sp: i64 = 0, a: f64 = 0.0, b: f64 = 0.0, c: f64 = 0.0, al: f64 = 1.0, none: i64 = 0 }
@@ -1309,6 +1314,10 @@ struct JFrame {
     this_u: u64 = PV_UNDEF,
 }
 
+// What the matcher of regular expressions does after a part, and how it goes back.
+// The first field is a kind and an operand, see re_op.
+struct ReNext { op: i32, b: i32, c: i32, next: i32 }
+struct ReUndo { op: i32, pos: i32, k: i32, nexts: i32 }
 root struct Es {
     // Whether the last picture that was read is animated.
     img_moves: bool = false,
@@ -1533,10 +1542,13 @@ root struct Es {
     console: u8[>..] = [],
     depth: i64 = 0,
     // regex
+    re_room: i64 = RE_ROOM, // how long re_code can get before gc_regexps drops it, 0 to see what is in use first
     re_code: i32[>..] = [],
     re_progs: i32[>..] = [],
     re_caps: i64[>..] = [],
-    re_stack: i64[>..] = [],
+    re_next: ReNext[>..] = [],
+    re_undo: ReUndo[>..] = [],
+    re_large: bool = false, // the match needed much memory for its state
     re_s_start: i64 = 0,
     re_s_len: i64 = 0,
     re_end: i64 = -1,
@@ -1544,11 +1556,9 @@ root struct Es {
     re_back: bool = false,
     re_mods: i64 = 0,    // the flags in force where a pattern is being read
     re_steps: i64 = 0,
-    re_depth: i64 = 0,
+    re_step_limit: i64 = 0,
     re_ncap: i64 = 0,
     re_prog_cache: dictionary<u64, i64> = dictionary<u64, i64> {},
-    re_ends: i64[>..] = [],
-    re_saved: i64[>..] = [],
     // scratch stacks used with marks across re-entrant calls
     ktmp: i64[>..] = [],
     prop_before: i32[>..] = [], // see prop_previous
@@ -1626,6 +1636,8 @@ root struct Es {
     has_struct: bool = false,      // where elements are among their siblings
     has_told: dictionary<i64, i64> = dictionary<i64, i64> {},     // what :has() came to in this pass over the styles
     has_pass: bool = false,
+    nth_told: dictionary<i64, NthOf> = dictionary<i64, NthOf> {}, // the same for :nth-child(... of ...), by parent and list
+    nth_keep: bool = false,
     has_next: bool = false,        // which elements are side by side
     has_state: bool = false,       // states that attributes other than classes and ids make
     has_wide: bool = false,        // what is around the element :has() is said of
@@ -1738,7 +1750,7 @@ root struct Es {
     sub_node: i64 = -1, sub_taint: bool = false, sub_deep: i64 = 0,   // for attr()
     names_used: dictionary<i64, i64> = dictionary<i64, i64> {},   // every id and name an element has had, and its first IdHolder
     names_bits: u64[16] = [0; 16],                                // 1024-bit 2-hash bloom filter of names_used keys for JIT NODE_DOC reads
-    id_holders: IdHolder[>..] = [],
+    id_holders: IdHolder[>..] = [], free_holder: i64 = -1,
     keyframes: dictionary<i64, i64> = dictionary<i64, i64> {},   // @keyframes bodies by name
     try_values: CVal[>..] = [],
     try_last: dictionary<i64, TryResult> = dictionary<i64, TryResult> {},
@@ -1885,6 +1897,9 @@ root struct Es {
     // the rules in es.act by what they ask of an element: the first with a
     // key, and for each rule the next
     rule_first: dictionary<i64, i64> = dictionary<i64, i64> {}, rule_next: i64[>..] = [], rule_pes: dictionary<i64, i64> = dictionary<i64, i64> {},
+    // Those of shadow trees: a number from 1 for each key, and by tree and number
+    // the first rule. Under number 0: the tree has any.
+    tree_keys: dictionary<i64, i64> = dictionary<i64, i64> {}, tree_first: dictionary<i64, i64> = dictionary<i64, i64> {},
     rule_stale: bool = true,
     // container queries: the one being read, the sizes of containers (node,
     // width, height) at the last layout, and the one being asked
@@ -1991,6 +2006,7 @@ root struct Es {
     flow_reuse: bool = false, flow_checked: bool = false,
     placement_pending: bool = false,
     placed_absolute: bool = false,
+    placed_fixed: FixedBox[>..] = [],
     anchor_frags: i64[>..] = [],
     flow_frags: i64 = 0, flow_text: i64 = 0,
     layout_seq: i64 = 0,        // counts layouts
@@ -3198,7 +3214,7 @@ fn atom_units(es: Es&, u: const u16[:]) -> i64 {
     return intern(es, str_new_units(es, u));
 }
 
-// Only traced owners (bytecode, class attributes, selectors and class
+// Only traced owners (bytecode, parsed attributes, selectors and class
 // spans) use this lookup. Never turn a pre-existing native name weak.
 fn traced_atom(es: Es&, u: const u16[:]) -> i64 {
     let hash = str_hash_units(u);
@@ -3217,6 +3233,8 @@ fn traced_atom(es: Es&, u: const u16[:]) -> i64 {
     es.strs[id].managed = true;
     return id;
 }
+// The atom with this text, for a lookup. Unlike intern() it doesn't keep it.
+fn atom_of(es: Es&, id: i64) -> i64 { return if es.strs[id].atom == id { id } else { intern(es, id) }; }
 fn traced_atom_ascii(es: Es&, b: const u8[:]) -> i64 {
     let traced = es.gc_floor > 0 && !es.gc_host && !es.loading_prelude;
     var out_h: i64[2] = [0, 0];

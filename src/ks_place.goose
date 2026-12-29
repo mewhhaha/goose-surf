@@ -1488,11 +1488,12 @@ recursive fn place_in(es: Es&, b: i64, ox: f64, oy: f64, clip_: i64, aclip: i64,
     // Contents that go on in the next column stay at the start.
     if bcdy != 0.0 && kind == BX_BLOCK && lb_sl_n(es, es.boxes[b]) > 1 && s_kw(es, st, X_ALIGN_CONTENT) != W_NORMAL && s_kw(es, st, X_DISPLAY) != W_TABLE_CELL { bcdy = 0.0; }
     let esc = es.escaped_extents.len;
+    let fixed_from = es.placed_fixed.len;
     let bf0 = es.boxes[b].f0;
     let bfn = es.boxes[b].fn_;
     for round in 3 {
         if clips {
-            if round > 0 { es.escaped_extents.resize(esc); }
+            if round > 0 { es.escaped_extents.resize(esc); es.placed_fixed.resize(fixed_from); }
             es.ext_l = 1.0e9; es.ext_t = 1.0e9;
         }
         // first without anything stuck, for the extent of the contents
@@ -3242,8 +3243,17 @@ recursive fn place_abs(es: Es&, c: i64, ox0: f64, oy0: f64, cb0: i64, aclip: i64
     let shown = if unseen { clip_with(es, kc, nx, ny, nx, ny) } else { kc };
     let fclip = es.fclip;
     if unseen { es.fclip = shown; }
+    let inner = es.placed_fixed.len;
+    let clip0 = es.clips.len; let tf0 = es.tforms.len; let form0 = es.form3.len;
     let mr, mb = place(es, c, nx, ny, shown, shown, kcb, alpha);
     es.fclip = fclip;
+    if fixed {
+        // One in this one moves along with it. What scrolls to before its
+        // start reaches as far as a fixed box does.
+        es.placed_fixed.resize(inner);
+        es.placed_fixed.push(FixedBox { b: c, clip0: clip0, clip1: es.clips.len, tf0: tf0, tf1: es.tforms.len, form0: form0, form1: es.form3.len,
+            apart: kc != 0 || es.cur_tf >= 0 || es.reach_back });
+    }
     if escaped {
         es.escaped_extents.push(ScrollExtent { clip: kc, left: es.ext_l, top: es.ext_t, right: mr, bottom: mb });
         es.ext_l = left; es.ext_t = top;
@@ -5642,9 +5652,10 @@ fn scroll_offset(es: Es&, n: i64, x: f64, y: f64, explicit: bool) -> bool {
         es.scroll_seq += 1;
         es.raster_ver = -1;
         if explicit { anchor_watch(es,es.doc,nx,ny); }
+        let dx = nx - es.doc_sx; let dy = ny - es.doc_sy;
         es.doc_sx = nx;
         es.doc_sy = ny;
-        if explicit && !reposition_scroll(es, true) { es.layout_ver = -1; }
+        if explicit && !reposition_scroll(es, true, dx, dy) { es.layout_ver = -1; }
         return true;
     }
     let b = es.nodes[n].box;
@@ -6240,6 +6251,23 @@ fn field_layout(es: Es&, b: i64, clip: i64) {
         let left = x + lb_pl(es,q);
         es.boxes[b].iclip = clip_with(es,clip,left,y,left+w,q.ay+q.h-lb_bb(es,q)) as i32;
     }
+    field_measure(es,b,w,axis);
+}
+// Where a field stays as it is, but what is in it has changed.
+fn field_again(es: Es&, n: i64) {
+    let b = es.nodes[n].box as i64;
+    if b < 0 || b >= es.boxes.len || es.boxes[b].node != n { return; }
+    if es.boxes[b].ctl == CT_AREA { area_layout(es,b); }
+    else if es.boxes[b].ctl == CT_TEXT && date_kind(es,n) == 0 {
+        let q = es.boxes[b];
+        let axis = writing_axis(s_kw(es, q.st, X_WRITING_MODE));
+        field_measure(es,b,max(0.0, if axis != 0 { q.h - vedge(es,b) } else { q.w - hedge(es,b) }),axis);
+    }
+}
+fn field_measure(es: Es&, b: i64, w: f64, axis: i64) {
+    let n: i64 = es.boxes[b].node;
+    let st = es.boxes[b].st;
+    let vertical = axis != 0;
     let v = control_value(es,n);
     let z = es.strs[v];
     var sw = w;
