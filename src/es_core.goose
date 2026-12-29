@@ -1188,6 +1188,9 @@ struct RasterLayer {
     ink: i64[4] = [0; 4], primary: u32 = 0,
     projection: f64[14] = [0.0; 14], patch: i64 = -1, capacity: i64 = 0, ready: bool = false,
 }
+// A picture as it is shown smaller than it is, from the pixels that the image
+// had at `serial` and `written`. `key` is the image and the size shown.
+struct ShrunkPicture { key: i64, serial: i64, written: i64, at: i64, room: i64, turn: i64 }
 struct FillMask { key: f64[31], at: i64, tag_at: i64 = -1 }
 // Keep fractional dimensions until layout. The DOM rounds only when
 // reporting naturalWidth and naturalHeight. Negative flags denote a raster.
@@ -2173,6 +2176,9 @@ root struct Es {
     raster_ver: i64 = -1, in_replace: i64 = 0, in_promote: i64 = 0, raster_motion: dictionary<i64, i64> = dictionary<i64, i64> {},
     raster_layers: RasterLayer[>..] = [], raster_rgba: u8[>..] = [], raster_tags: u8[>..] = [], raster_patches: u8[>..] = [],
     tmp_tags: u8[>..] = [],
+    // Pictures shown smaller than they are, by image and size, in order of `at`.
+    shrunk: ShrunkPicture[>..] = [], shrunk_at: dictionary<i64, i64> = dictionary<i64, i64> {}, shrunk_px: u8[>..] = [],
+    paint_turn: i64 = 0, shrunk_swept: i64 = -1,
     fill_mask: u8[>..] = [], fill_tags: u8[>..] = [], fill_cache: FillMask[>..] = [], fill_at: i64 = 0,
     lay: u8[>..] = [],        // a finished layer, 4 bytes a pixel
     in_layer: bool = false,
