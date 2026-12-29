@@ -4089,10 +4089,16 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
     }
     if id == 1732 { return v_num(es.form_ver as f64), true; }
     if id == 1733 {
+        // radioGroup(n, whether only the checked ones)
         let n = node_of(es, a0);
+        let checked = truthy(es, a1);
         let l = array_new(es);
         var at = if n < 0 { -1 } else { radio_group(es, n) };
-        while at >= 0 { el_push(es, l, v_node(es, es.radios[at].node)); at = es.radios[at].next; }
+        while at >= 0 {
+            let r = es.radios[at].node;
+            if !checked || (es.nodes[r].state & (NS_CHECKED as u16)) != 0 { el_push(es, l, v_node(es, r)); }
+            at = es.radios[at].next;
+        }
         return v_obj(l), true;
     }
     if id == 1652 {
