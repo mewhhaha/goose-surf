@@ -17,7 +17,7 @@ writeFileSync(between, `#!${process.execPath}
 const {spawn} = require('node:child_process'), net = require('node:net');
 const [,, flag, path, assets] = process.argv, own = path + '-own';
 const bad = {
-  json: '{oops\\n', null: 'null\\n', event: '{"event":5}\\n', post: '{"post":"fetch"}\\n', shape: '{"post":"sharedWorker","data":{}}\\n',
+  json: '{oops\\n', null: 'null\\n', event: '{"event":5}\\n', post: '{"post":"fetch"}\\n', port: '{"post":"port","data":{"out":"x"}}\\n', shape: '{"post":"sharedWorker","data":{}}\\n',
   heavy: () => '[' + '[],'.repeat(28e6) + '1]\\n', endless: () => Buffer.alloc(6e8, 97),
 };
 const engine = spawn(${JSON.stringify(join(out, 'ks-engine'))}, [flag, own, assets], {stdio: ['pipe', 'pipe', 'inherit']});
@@ -65,7 +65,7 @@ const run = async (name, look, want, arg) => {
 
 try {
   const say = async name => { console.log(`add:${name}:`); await new Promise(r => setTimeout(r, 50)); return 'here'; };
-  for (const name of ['json', 'null', 'event', 'post', 'shape']) await run(`a bad line: ${name}`, say, 'here', name);
+  for (const name of ['json', 'null', 'event', 'post', 'port', 'shape']) await run(`a bad line: ${name}`, say, 'here', name);
   await run('a line that becomes too many objects', say, 'gone', 'heavy');
   await run('a line without an end', say, 'gone', 'endless');
 
@@ -90,6 +90,8 @@ try {
     check('dates in all languages have a year', missing, 0);
   }
 
+  // A new host, as the lines above took much memory.
+  if (host.exitCode === null && host.signalCode === null) { host.kill('SIGKILL'); await once(host, 'exit'); }
   // The words of a long text go to the host in pieces.
   await run('long texts have the segments of short ones', () => {
     const part = "It's 3.14 o'clock. 你好世界 ภาษาไทย e\u0301 \u{1f1f8}\u{1f1ea}\r\n", times = Math.ceil(1100000 / part.length);
@@ -108,7 +110,7 @@ try {
   await run('a long word', () => [...new Intl.Segmenter('en', {granularity: 'word'}).segment('a'.repeat(2500000) + ' b')].map(s => s.segment.length), [2500000, 1, 1]);
   await run('a text of many segments', () => { const s = new Intl.Segmenter('en').segment('a'.repeat(4000000)); return s.containing(3999999).index; }, 3999999);
   const peak = +/VmHWM:\s+(\d+)/.exec(readFileSync(`/proc/${host.pid}/status`, 'utf8'))[1] / 1024;
-  check('the memory of the host stays below 1,200 MB', peak < 1200 || peak, true);
+  check('the memory of the host stays below 1,000 MB', peak < 1000 || peak, true);
 } catch (error) {
   failed++;
   console.error(error);
