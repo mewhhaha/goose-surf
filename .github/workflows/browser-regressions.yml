@@ -175,13 +175,6 @@ jobs:
         run: |
           npm ci --prefix test/launchers --ignore-scripts --no-audit --no-fund
           timeout 100s node test/launchers/run.mjs
-      - &narrow_lookups
-        name: Check selectors, offset parents and appends that look only at what they need
-        env:
-          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
-        run: |
-          KS_HOST= timeout 60s node test/narrow-lookups.mjs
-          KS_HOST=out/ks-serve timeout 60s node test/narrow-lookups.mjs
 
       - &wpt
         name: Check out pinned Web Platform Tests
@@ -1570,6 +1563,13 @@ jobs:
               assert required <= passes, sorted(required - passes)
               assert len(required | marks) == 370  # Both URL sets above must pass.
           PY
+      - &narrow_lookups
+        name: Check selectors, offset parents and appends that look only at what they need
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/narrow-lookups.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/narrow-lookups.mjs
       - &retained
         name: Compare retained effects with exact full redraws
         run: |
@@ -2148,6 +2148,7 @@ jobs:
       - *paper
       - *html_parser
       - *dom
+      - *narrow_lookups
       - *forms
       - *listboxes
       - *modules
@@ -2180,7 +2181,6 @@ jobs:
       - *attribute_places
       - *startup
       - *launchers
-      - *narrow_lookups
       - *lato
       - *counters
       - *decorations
