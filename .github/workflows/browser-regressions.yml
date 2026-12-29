@@ -2181,6 +2181,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/compiled-results.mjs
           KS_HOST=out/ks-serve timeout 60s node test/compiled-results.mjs
+      - &compiled_frames
+        name: Check the frames of compiled calls that wait on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/compiled-frames.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/compiled-frames.mjs
       - &parent_class_rules
         name: Check rules for siblings below a class on both hosts
         env:
@@ -2910,6 +2917,7 @@ jobs:
       - *narrow_lookups
       - *compiled_dom_calls
       - *compiled_results
+      - *compiled_frames
       - *parent_class_rules
       - *has_answers
       - *building_ways
