@@ -42,7 +42,7 @@ export class PageSocket {
     ws.onmessage = ({ data }) => {
       const text = typeof data === 'string';
       this.#frame('Received', text, data);
-      this.#tell(text ? { more: true, text: data } : { more: true, raw: 'bytes', _rawBytes: Buffer.from(data) });
+      this.#tell(text ? { more: true, text: data } : { more: true, bytes: Buffer.from(data).toString('latin1') });
     };
     ws.onerror = e => {
       this.#emit('FrameError', { timestamp: now(), errorMessage: e.message || 'Error during WebSocket handshake' });
@@ -52,7 +52,7 @@ export class PageSocket {
   }
   send({ text, bytes }) {
     if (this.#ws?.readyState !== WebSocket.OPEN) return;
-    const isText = text !== undefined, data = isText ? text : bytes instanceof Buffer ? bytes : Buffer.from(bytes, 'latin1');
+    const isText = text !== undefined, data = isText ? text : Buffer.from(bytes, 'latin1');
     this.#frame('Sent', isText, data);
     this.#ws.send(data);
     this.#tell({ more: true, sent: isText ? Buffer.byteLength(text) : data.length });
@@ -68,7 +68,6 @@ export class PageSocket {
   }
   #emit(name, params) { this.#page.emit('Network', 'Network.webSocket' + name, { requestId: this.#id, ...params }); }
   #frame(way, text, data) {
-    if (this.#page._netState === '') return; // nobody hears it, and base64 of a large message is slow
     this.#emit('Frame' + way, { timestamp: now(), response: { opcode: text ? 1 : 2, mask: way === 'Sent', payloadData: text ? data : Buffer.from(data).toString('base64') } });
   }
   #fail(text) {

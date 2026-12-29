@@ -1,5 +1,5 @@
 const process = {env:{get KS_TOUCH() { return bridge(20); }}};
-const performance = {now: () => Date.now()};
+const performance = {now: Date.now};
 const setImmediate = fn => setTimeout(fn, 0);
 const now = () => performance.now() / 1000;
 const safeDecode = s => { try { return decodeURIComponent(s); } catch { return s; } };
@@ -32,9 +32,13 @@ class Process {
   static reserve() { return bridge(32) >= 0; }
   static releaseReserve() { bridge(33); }
   static cacheBody(body, mode = 0) { return bridge(34, mode === true ? 1 : mode === false ? 0 : mode, body); }
+  static cacheBodyFromRaw(rawHandle) { return bridge(34, 3, rawHandle); }
   static readCachedExpr(handle) { const raw = bridge(38, handle); return typeof raw === 'string' ? JSON.parse(raw) : null; }
   constructor(program, assets, fromReserved = false) {
     this.id = bridge(5, fromReserved ? 1 : 0);
+    this.data = null;
+    this.exit = null;
+    this._engine = null;
     if (this.id < 0) throw Error('Cannot start page engine');
     engines.set(this.id, this);
   }
@@ -43,9 +47,8 @@ class Process {
   writeJson(obj) { if (bridge(6, this.id, obj) === -9) bridge(6, this.id, JSON.stringify(obj)); }
   writeFetchedCached(handle, headerJson) { return bridge(35, this.id, handle + headerJson) >= 0; }
   writeFetchedCachedObj(handle, env) { return bridge(35, this.id, handle, env); }
-  writeFetchedRaw(headerJson, bytes) {
-    if (bytes instanceof EventBytes && bytes.untouched) bridge(60, this.id, headerJson + '\n');
-    else bridge(35, this.id, headerJson, bytes.bytes);
+  writeFetchedFast200(handle, id, place, flags, statusText, asked, hdrMs, endMs, encoded, decoded, proto, mime, encoding, server, urlJson, headersList, body) {
+    return bridge(49, this.id, handle, id, place, flags, statusText, asked, hdrMs, endMs, encoded, decoded, proto, mime, encoding, server, urlJson, headersList, body);
   }
   writeCdpExprCached(handle, headerJson) { return bridge(36, this.id, handle + headerJson) >= 0; }
   writeDocumentStream(loaderId, text, end) { return bridge(37, this.id * 4 + (end ? 1 : 0), loaderId + '\n' + text) >= 0; }
@@ -149,6 +152,9 @@ class Buffer {
       this._initialRaw = false;
       this.length = bytes.length;
     }
+    this._textHandle = undefined;
+    this._binHandle = undefined;
+    this._smallModText = undefined;
   }
   get bytes() {
     if (this._bytes === null) {
@@ -212,20 +218,6 @@ class Buffer {
   readUIntLE(i, n) { const s = this.bytes; let v = 0, m = 1; for (let k = 0; k < n; k++) { v += s.charCodeAt(i + k) * m; m *= 256; } return v; }
 }
 const EMPTY_BUF = new Buffer('');
-// Bytes that a page sent behind a line. Sent on while that event is handled,
-// they never become a string here. Who needs them later calls keep().
-class EventBytes extends Buffer {
-  constructor(length) { super(''); this._bytes = null; this.length = length; this.gone = false; }
-  get untouched() { return this._bytes === null && !this.gone; }
-  get bytes() {
-    if (this._bytes === null) {
-      if (this.gone) throw new Error('The bytes of a past event are gone');
-      this._bytes = bridge(61, 0);
-    }
-    return this._bytes;
-  }
-  keep() { void this.bytes; }
-}
 const decoderFor = () => null;
 class TextDecoder {
   constructor(label = 'utf-8') {
@@ -245,13 +237,27 @@ class TextDecoder {
     return strip && text.charCodeAt(0) === 0xFEFF ? text.slice(1) : text;
   }
 }
+const _ctxJsonCache = new Map();
+let _lastCtxId = '', _lastCtxJson = '';
+const fastCtxJson = contextId => {
+  if (contextId === _lastCtxId) return _lastCtxJson;
+  let s = _ctxJsonCache.get(contextId);
+  if (s === undefined) {
+    if (_ctxJsonCache.size >= 32) _ctxJsonCache.clear();
+    s = JSON.stringify(contextId);
+    _ctxJsonCache.set(contextId, s);
+  }
+  _lastCtxId = contextId;
+  _lastCtxJson = s;
+  return s;
+};
 const requests = new Map();
 function fetch(url, {method, headers, signal, body, contextId, bodySourceNull, urlJson}) {
   return new Promise((resolve, reject) => {
     if (signal.aborted) return reject(new Error('Aborted'));
     let reqJson;
     if (headers && headers._json && !body && !bodySourceNull && typeof contextId === 'string') {
-      reqJson = '{"url":' + (urlJson ?? JSON.stringify(url)) + ',"method":"' + method + '","contextId":' + JSON.stringify(contextId) + ',"headers":' + headers._json + '}';
+      reqJson = '{"url":' + (urlJson ?? JSON.stringify(url)) + ',"method":"' + method + '","contextId":' + fastCtxJson(contextId) + ',"headers":' + headers._json + '}';
     } else {
       let pairs;
       if (Array.isArray(headers)) {
@@ -265,22 +271,18 @@ function fetch(url, {method, headers, signal, body, contextId, bodySourceNull, u
       } else {
         pairs = Object.entries(headers || {}).map(([k, v]) => [String(k), String(v)]);
       }
-      reqJson = JSON.stringify({url, method, contextId, bodySourceNull, headers: pairs});
+      reqJson = JSON.stringify({url, method, contextId, bodySourceNull, headers: pairs, body: body?.toString('base64')});
     }
-    const id = body ? bridge(8, 0, reqJson, body.bytes) : bridge(8, 0, reqJson);
+    const id = bridge(8, 0, reqJson);
     if (id < 0) return reject(new Error('Only loopback fixtures are supported'));
     signal.addEventListener('abort', () => bridge(9, id));
     requests.set(id, {resolve, reject});
   });
 }
-let _lastDirectCtxId = null, _lastDirectCtxJson = '';
 fetch.direct = (url, {method, headers, contextId, urlJson, whole, omitReqHeaders}, onResponse, onError) => {
   let reqJson;
   if (headers && headers._json && typeof contextId === 'string') {
-    let ctxJson;
-    if (contextId === _lastDirectCtxId) ctxJson = _lastDirectCtxJson;
-    else { _lastDirectCtxId = contextId; ctxJson = _lastDirectCtxJson = JSON.stringify(contextId); }
-    reqJson = '{"url":' + (urlJson ?? JSON.stringify(url)) + ',"method":"' + method + '","contextId":' + ctxJson + ',"headers":' + headers._json +
+    reqJson = '{"url":' + (urlJson ?? JSON.stringify(url)) + ',"method":"' + method + '","contextId":' + fastCtxJson(contextId) + ',"headers":' + headers._json +
       (whole ? ',"whole":true' : '') + (omitReqHeaders ? ',"omitReqHeaders":true' : '') + '}';
   } else {
     reqJson = JSON.stringify({url, method, contextId, bodySourceNull: false, headers, whole: !!whole, omitReqHeaders: !!omitReqHeaders});
@@ -294,6 +296,15 @@ fetch.direct = (url, {method, headers, contextId, urlJson, whole, omitReqHeaders
   requests.set(id, onError ? {resolve: onResponse, reject: onError} : onResponse);
   return id;
 };
+fetch.directGet = (urlJson, contextId, outHead, refJson, outTail, condOutSuffix, flags, ctrl) => {
+  const id = bridge(8, flags, urlJson, fastCtxJson(contextId), outHead, refJson, outTail, condOutSuffix);
+  if (id < 0) {
+    ctrl.onErr(new Error('Only loopback fixtures are supported'));
+    return -1;
+  }
+  requests.set(id, ctrl);
+  return id;
+};
 fetch.cancel = id => {
   if (id >= 0) {
     requests.delete(id);
@@ -304,6 +315,24 @@ function fetched(kind, id, text) {
   const pending = requests.get(id);
   if (!pending) return; // cancellation between reads
   requests.delete(id);
+  if (kind === 6) {
+    const response = typeof text === 'string' ? JSON.parse(text) : text;
+    if (response.status === 200) {
+      if (response.rawHandle > 0 && pending.onFast200Whole && pending.onFast200Whole(response)) return;
+    } else if (response.status === 304) {
+      if (response.noBody && pending.onFast304 && pending.onFast304(response)) return;
+    }
+    const {headers, status, statusText} = response;
+    const wire = new HttpWire(response);
+    let body;
+    if (response.rawHandle > 0) body = new WholeBody(new Buffer(null, response.rawHandle, response.rawLen));
+    else if (response.rawB64 !== undefined) body = new WholeBody(Buffer.from(response.rawB64, 'base64'));
+    else if (response.noBody) body = emptyBody;
+    else body = new HttpBody(id, wire);
+    const res = {status, statusText, headers, body, wire, ok:status >= 200 && status < 300};
+    if (pending.onResp) pending.onResp(res); else pending.resolve(res);
+    return;
+  }
   if (kind === 7) {
     const err = Object.assign(new Error('HTTP request failed'), {code:text || 'ECONNREFUSED'});
     return pending.onErr ? pending.onErr(err) : pending.reject(err);
@@ -331,16 +360,6 @@ function fetched(kind, id, text) {
     pending.wire.framing = Number(framing ?? 0);
     return pending.resolve({done:true});
   }
-  const response = typeof text === 'string' ? JSON.parse(text) : text;
-  const {headers, status, statusText} = response;
-  const wire = new HttpWire(response);
-  let body;
-  if (response.rawHandle > 0) body = new WholeBody(new Buffer(null, response.rawHandle, response.rawLen));
-  else if (response.rawB64 !== undefined) body = new WholeBody(Buffer.from(response.rawB64, 'base64'));
-  else if (response.noBody) body = emptyBody;
-  else body = new HttpBody(id, wire);
-  const res = {status, statusText, headers, body, wire, ok:status >= 200 && status < 300};
-  if (pending.onResp) pending.onResp(res); else pending.resolve(res);
 }
 
 // Share methods across responses. Only CDP ExtraInfo needs the wire text.
@@ -420,7 +439,7 @@ class HttpBody {
 const join = (dir, file) => ({dir, file});
 const mkdir = async () => {};
 async function writeFile({dir, file}, bytes) {
-  if (bridge(13, 0, JSON.stringify({dir, file}), bytes.bytes)) throw Error('Download failed');
+  if (bridge(13, 0, JSON.stringify({dir, file, body:bytes.toString('base64')}))) throw Error('Download failed');
 }
 async function readdir(path) {
   const entries = bridge(30, 0, path);
@@ -449,7 +468,7 @@ class WebSocket {
   }
   send(data) {
     if (typeof data === 'string') bridge(17, this.id, data);
-    else bridge(18, this.id, '', data.bytes);
+    else bridge(18, this.id, data.toString('base64'));
   }
   close(code = 1000, reason = '') {
     if (this.readyState >= 2) return;
@@ -468,7 +487,7 @@ class WebSocket {
         return;
       }
       case 10: this.onmessage({data:text}); return;
-      case 11: this.onmessage({data:new Buffer(text)}); return;
+      case 11: this.onmessage({data:Buffer.from(text, 'base64')}); return;
       case 13: this.onerror({message:'WebSocket handshake failed'}); break;
     }
     channels.delete(this.id);

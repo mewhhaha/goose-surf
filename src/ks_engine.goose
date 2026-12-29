@@ -12,9 +12,8 @@ import ks_canvas;
 import ks_codec;
 import os;
 
-// Next input line into `line` (plus an optional raw body into `raw_body`);
-// lines set aside during a dialog or debugger pause come first. A body that
-// is cut short ends the input.
+// Next input line into `line` (plus optional raw UTF-8 body into `raw_body`);
+// lines set aside during a dialog or debugger pause come first.
 fn next_line(es: Es&, line: u8[>..]&, raw_body: u8[>..]&) -> bool {
     ks_linux::discard(line[..]);
     ks_linux::discard(raw_body[..]);
@@ -28,8 +27,9 @@ fn next_line(es: Es&, line: u8[>..]&, raw_body: u8[>..]&) -> bool {
         if bytes_start(line[..], "#B ") || bytes_start(line[..], "#E ") {
             let blen = parse_raw_prefix_len(line[..]);
             if blen < 0 || blen > es.inq.len - consume { return false; }
-            raw_body.append(es.inq[consume..consume + blen]);
-            consume += blen;
+            let end_b = consume + blen;
+            if end_b > consume { raw_body.append(es.inq[consume..end_b]); }
+            consume = end_b;
         }
         var w: i64 = 0;
         for i in consume..es.inq.len { es.inq[w] = es.inq[i]; w += 1; }
@@ -410,19 +410,10 @@ recursive fn handle(es: Es&, line: const u8[:], raw_body: const u8[:]) -> bool {
     if is_raw {
         let rv = param(es, msg, "r");
         if rv.k == VK_OBJ {
-            // `raw` names the property whose bytes these are, one unit each.
-            // Without it they are the text of the body. With `buffer` it
-            // gets an ArrayBuffer.
-            let field = param_str(es, rv, "raw");
-            let buffer = field >= 0 && param(es, rv, "buffer").k == VK_BOOL;
             var body_id: i64 = A_EMPTY;
-            if raw_body.len > 0 && !buffer {
+            if raw_body.len > 0 {
                 let ustart = es.units.len;
-                if field >= 0 {
-                    es.units.resize(ustart + raw_body.len, 0);
-                    let units = es.units[ustart..ustart + raw_body.len];
-                    for b, i in raw_body { units[i] = b as u16; }
-                } else { utf8_to_units(es.units, raw_body); }
+                utf8_to_units(es.units, raw_body);
                 let out_len = es.units.len - ustart;
                 if out_len > 128 && !es.gc_host {
                     if es.wire_ids.len == 0 { es.wire_ids.resize(256, -1); }
@@ -439,15 +430,7 @@ recursive fn handle(es: Es&, line: const u8[:], raw_body: const u8[:]) -> bool {
                     body_id = js_tail(es, ustart);
                 }
             }
-            let name = if field >= 0 { intern(es, field) } else { atom(es, "body") };
-            var got = v_str(body_id);
-            if buffer {
-                let o = buffer_new(es, 0, js_intrinsic(es, P_OBJECT));
-                es.objs[o].b = raw_body.len;
-                es.bytes.append(raw_body);
-                got = v_obj(o);
-            }
-            put_prop(es, rv.r, name, got, PF_DEFAULT);
+            put_prop(es, rv.r, atom(es, "body"), v_str(body_id), PF_DEFAULT);
         }
     }
     let t = param_str(es, msg, "t");
@@ -468,15 +451,23 @@ recursive fn handle(es: Es&, line: const u8[:], raw_body: const u8[:]) -> bool {
     let cdp = str_eq_ascii(es, t, "cdp");
     let m = if cdp { param_str(es, msg, "method") } else { -1 };
     if !es.realms[es.realm].gone {
-        let keep_shown = es.realms.len > 1 && es.realm == 0 && es.shown > 0 && cdp && m >= 0 && (
-            str_eq_ascii(es, m, "Host.call") ||
-            str_eq_ascii(es, m, "Runtime.evaluate") ||
-            str_eq_ascii(es, m, "Runtime.callFunctionOn") ||
-            str_eq_ascii(es, m, "Runtime.releaseObject") ||
-            str_eq_ascii(es, m, "Runtime.releaseObjectGroup") ||
-            str_eq_ascii(es, m, "Runtime.getProperties") ||
-            str_eq_ascii(es, m, "DOM.getFrameOwner") ||
-            str_eq_ascii(es, m, "DOM.resolveNode")
+        let keep_shown = es.realms.len > 1 && es.realm == 0 && es.shown > 0 && (
+            str_eq_ascii(es, t, "tick") ||
+            str_eq_ascii(es, t, "fetched") ||
+            (cdp && m >= 0 && (
+                str_eq_ascii(es, m, "Host.call") ||
+                str_eq_ascii(es, m, "Runtime.evaluate") ||
+                str_eq_ascii(es, m, "Runtime.callFunctionOn") ||
+                str_eq_ascii(es, m, "Runtime.releaseObject") ||
+                str_eq_ascii(es, m, "Runtime.releaseObjectGroup") ||
+                str_eq_ascii(es, m, "Runtime.getProperties") ||
+                str_eq_ascii(es, m, "Runtime.getHeapUsage") ||
+                str_eq_ascii(es, m, "Kitesurf.getMemoryStats") ||
+                str_eq_ascii(es, m, "Kitesurf.boaForceCollect") ||
+                str_eq_ascii(es, m, "HeapProfiler.collectGarbage") ||
+                str_eq_ascii(es, m, "DOM.getFrameOwner") ||
+                str_eq_ascii(es, m, "DOM.resolveNode")
+            ))
         );
         if !keep_shown { show_realm(es, es.realm); }
         if m >= 0 && str_eq_ascii(es, m, "Page.captureScreenshot") &&
@@ -680,23 +671,26 @@ fn main() {
     // CSSOM, media and @supports can run before the first layout. Share
     // the property tables and UA sheet with each fork of this engine.
     if es.ua_sheet < 0 { css_init(es); }
-    // Pre-load common built-in Liberation faces (Sans/Serif Regular & Bold,
-    // Mono Regular) and pre-rasterize 14px/16px Sans Regular & Bold ASCII
-    // glyph masks before freezing ks_ro_pages so every forked page shares
-    // fonts and glyph coverage zero-copy with 0 KiB private dirty RAM.
-    const for <F> in [0, 1, 4, 5, 8] {
+    // Pre-load default built-in Liberation faces (Sans Regular/Bold, Serif Regular)
+    // and pre-rasterize common 14px/16px Sans ASCII glyph masks before freezing
+    // so forked pages share them zero-copy while leaving rare faces/sizes lazy.
+    const for <F> in [0, 1, 4] {
         face_load(es, F);
         let _ok = ascii_prepare(es, F);
     }
     while (es.fdata.len & 4095) != 0 { es.fdata.push(0); }
-    const for <F> in [0, 1] {
-        const for <SZ> in [13.0, 14.0, 16.0] {
-            for ch in 33..127 {
-                let g = face_lookup(es, F, ch);
-                if g > 0 {
-                    for sub in 4 { let _gi = glyph_image(es, F, g, SZ, sub); }
-                }
+    const for <SZ> in [14.0, 16.0] {
+        for ch in 33..127 {
+            let g = face_lookup(es, 0, ch);
+            if g > 0 {
+                for sub in 4 { let _gi = glyph_image(es, 0, g, SZ, sub); }
             }
+        }
+    }
+    for ch in 33..127 {
+        let g = face_lookup(es, 1, ch);
+        if g > 0 {
+            for sub in 4 { let _gi = glyph_image(es, 1, g, 16.0, sub); }
         }
     }
     es.segs.clear();
@@ -750,6 +744,34 @@ fn main() {
     // Drop the parser and compiler scratch pages before forking. Their
     // high-water marks would otherwise be inherited by every new page.
     let _trimmed = trim_memory();
+    let e_stack: i64 = 2147483648 - 16777216;
+    es.segs.clear();
+    es.acc.clear();
+    es.ktmp.clear();
+    es.gc_index.push(0);
+    es.gc_drop.push(0);
+    es.gc_live.push(false);
+    es.gc_strings.push(false);
+    es.gc_work.push(0);
+    es.ktmp.push(0);
+    es.segs.push(0.0);
+    es.acc.push(0.0);
+    let _ = ks_linux::ksl_release_i64(es.gc_index[0..], e_stack);
+    let _ = ks_linux::ksl_release_u64(es.gc_drop[0..], e_stack);
+    let _ = ks_linux::ksl_release_bool(es.gc_live[0..], e_stack);
+    let _ = ks_linux::ksl_release_bool(es.gc_strings[0..], e_stack);
+    let _ = ks_linux::ksl_release_i64(es.gc_work[0..], e_stack);
+    let _ = ks_linux::ksl_release_i64(es.ktmp[0..], e_stack);
+    let _ = ks_linux::ksl_release_f64(es.segs[0..], e_stack);
+    let _ = ks_linux::ksl_release_f64(es.acc[0..], e_stack);
+    es.gc_index.pop();
+    es.gc_drop.pop();
+    es.gc_live.pop();
+    es.gc_strings.pop();
+    es.gc_work.pop();
+    es.ktmp.pop();
+    es.segs.pop();
+    es.acc.pop();
     if record_pages {
         if used_snapshot { ks_prelude_release(-2, 0); }
         return;

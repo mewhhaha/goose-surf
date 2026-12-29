@@ -5412,7 +5412,11 @@ fn anchor_bounds(es: Es&, b: i64) -> Rect {
                 left = min(left, f.x); top = min(top, f.y);
                 right = max(right, f.x + f.w); bottom = max(bottom, f.y + f.h);
             }
-            if bottom > top { return Rect { x:r.ax + left, y:r.ay + top, w:right-left, h:bottom-top }; }
+            // Text right in a scroller moves with what that scrolls.
+            let own = !r.anon && r.node >= 0;
+            let sx = if own { nd_sx(es, r.node) } else { 0.0 };
+            let sy = if own { nd_sy(es, r.node) } else { 0.0 };
+            if bottom > top { return Rect { x:r.ax + left - sx, y:r.ay + top - sy, w:right-left, h:bottom-top }; }
         }
     }
     return Rect { x:x.ax, y:x.ay, w:x.w, h:x.h };
@@ -7026,6 +7030,35 @@ fn computed(es: Es&, n: i64, name: i64, pe: i64) -> i64 {
             return css_value_text(es, style, id_fast);
         }
     }
+    // Fast path for ::before / ::after content and non-box queries:
+    // style_now() populates st_before/st_after whenever any matching rule generates
+    // non-none/non-normal content. Avoid layout_update() and bare pseudo style allocation.
+    if pe >= 0 && es.strs[pe].len > 0 && (!es.css_discrete || es.layout_ver == es.dom_ver) && es.ua_sheet >= 0 &&
+       (pe == W_BEFORE || pe == W_AFTER || str_eq_ascii(es, pe, "::before") || str_eq_ascii(es, pe, ":before") ||
+        str_eq_ascii(es, pe, "::after") || str_eq_ascii(es, pe, ":after")) {
+        let is_after = pe == W_AFTER || str_eq_ascii(es, pe, "::after") || str_eq_ascii(es, pe, ":after");
+        let part = if is_after { 2 } else { 1 };
+        let base = style_of(es, n, -1);
+        if base < 0 { return A_EMPTY; }
+        if es.nodes[n].ns != NS_VT {
+            let ps_st = if is_after { st_after(es, base) } else { st_before(es, base) };
+            if str_eq_ascii(es, name, "content") {
+                if ps_st < 0 {
+                    if !(es.pseudo_motion && es.css_over.contains(motion_key(n, part))) { return W_NONE; }
+                } else {
+                    let cv = s_kw(es, ps_st, X_CONTENT);
+                    if cv == W_NORMAL || cv == W_NONE { return W_NONE; }
+                    return css_value_text(es, ps_st, X_CONTENT);
+                }
+            } else if ps_st >= 0 {
+                let a_fast = intern(es, name);
+                let id_fast = dict_or(es.css_ids, a_fast, -1);
+                if id_fast >= 0 && (id_fast < X_MARGIN_TOP || (id_fast > X_LEFT && id_fast != X_TRANSFORM && id_fast != X_GRID_TEMPLATE_COLUMNS && id_fast != X_GRID_TEMPLATE_ROWS)) {
+                    return css_value_text(es, ps_st, id_fast);
+                }
+            }
+        }
+    }
     layout_update(es);
     if n < 0 { return A_EMPTY; }
     var st: i64 = es.nodes[n].style;
@@ -7213,7 +7246,8 @@ fn style_of(es: Es&, n: i64, pe: i64) -> i64 {
     style_now(es);
     if n < 0 { return -1; }
     var st = es.nodes[n].style;
-    if st < 0 && es.nodes[n].kind == NK_ELEMENT && node_connected(es, n) {
+    // A document that isn't shown has no styles, however often one asks.
+    if st < 0 && es.nodes[n].kind == NK_ELEMENT && node_outer_root(es, n) == es.doc {
         es.sd_full = true;
         es.style_ver = -1;
         es.layout_ver = -1; // its boxes know the styles by numbers that are given out anew
@@ -7810,6 +7844,105 @@ fn tab_stops(es: Es&, n: i64, whole: bool) -> Val, bool {
     el_set(es, result, 1, v_num(past as f64));
     return v_obj(result), true;
 }
+fn inline_display_plain(es: const Es&, inl_s: i64) -> bool {
+    if inl_s < 0 || !css_str_holds_ci(es, inl_s, "display") { return true; }
+    let s = es.strs[inl_s];
+    let lo = s.start;
+    let hi = s.start + s.len;
+    for k in lo..hi {
+        let c = es.units[k] as i64;
+        if c == '\\' || c == '"' || c == '\'' || (c == '/' && k + 1 < hi && es.units[k + 1] as i64 == '*') { return false; }
+    }
+    var i = lo;
+    while i < hi {
+        var depth: i64 = 0;
+        let d0 = i;
+        while i < hi {
+            let c = es.units[i] as i64;
+            if c == '(' || c == '[' || c == '{' { depth += 1; }
+            else if (c == ')' || c == ']' || c == '}') && depth > 0 { depth -= 1; }
+            else if c == ';' && depth == 0 { break; }
+            i += 1;
+        }
+        let d1 = i;
+        if i < hi { i += 1; }
+        var p0 = d0;
+        while p0 < d1 && is_css_space(es.units[p0] as i64) { p0 += 1; }
+        var colon = p0;
+        var cd: i64 = 0;
+        while colon < d1 {
+            let c = es.units[colon] as i64;
+            if c == '(' || c == '[' || c == '{' { cd += 1; }
+            else if (c == ')' || c == ']' || c == '}') && cd > 0 { cd -= 1; }
+            else if c == ':' && cd == 0 { break; }
+            colon += 1;
+        }
+        if colon >= d1 { continue; }
+        var p1 = colon;
+        while p1 > p0 && is_css_space(es.units[p1 - 1] as i64) { p1 -= 1; }
+        if !units_eq_ci(es, p0, p1, "display") { continue; }
+        var v0 = colon + 1;
+        while v0 < d1 && is_css_space(es.units[v0] as i64) { v0 += 1; }
+        var v1 = d1;
+        while v1 > v0 && is_css_space(es.units[v1 - 1] as i64) { v1 -= 1; }
+        if v1 - v0 >= 10 && units_eq_ci(es, v1 - 9, v1, "important") {
+            var bang = v1 - 9;
+            while bang > v0 && is_css_space(es.units[bang - 1] as i64) { bang -= 1; }
+            if bang > v0 && es.units[bang - 1] as i64 == '!' {
+                v1 = bang - 1;
+                while v1 > v0 && is_css_space(es.units[v1 - 1] as i64) { v1 -= 1; }
+            }
+        }
+        let ok = units_eq_ci(es, v0, v1, "block") || units_eq_ci(es, v0, v1, "inline") ||
+            units_eq_ci(es, v0, v1, "inline-block") || units_eq_ci(es, v0, v1, "flex") ||
+            units_eq_ci(es, v0, v1, "inline-flex") || units_eq_ci(es, v0, v1, "grid") ||
+            units_eq_ci(es, v0, v1, "inline-grid") || units_eq_ci(es, v0, v1, "none") ||
+            units_eq_ci(es, v0, v1, "contents") || units_eq_ci(es, v0, v1, "table") ||
+            units_eq_ci(es, v0, v1, "table-cell") || units_eq_ci(es, v0, v1, "table-row") ||
+            units_eq_ci(es, v0, v1, "table-row-group") || units_eq_ci(es, v0, v1, "table-header-group") ||
+            units_eq_ci(es, v0, v1, "table-footer-group") || units_eq_ci(es, v0, v1, "table-column") ||
+            units_eq_ci(es, v0, v1, "table-column-group") || units_eq_ci(es, v0, v1, "table-caption") ||
+            units_eq_ci(es, v0, v1, "inline-table") || units_eq_ci(es, v0, v1, "list-item") ||
+            units_eq_ci(es, v0, v1, "flow-root") || units_eq_ci(es, v0, v1, "ruby") ||
+            units_eq_ci(es, v0, v1, "ruby-text");
+        if !ok { return false; }
+    }
+    return true;
+}
+// How far an element is scrolled, in its own pixels: metrics (id 1453) without
+// what takes a walk through everything in the element.
+recursive fn scrolled_by(es: Es&, n: i64, down: bool) -> f64 {
+    peek_inside(es, n);
+    layout_ensure(es, false);
+    if es.placement_pending { layout_place(es); }
+    let st: i64 = es.nodes[n].style;
+    let z = if st < 0 { 1.0 } else { st_zoom(es, st) };
+    if n == scroll_node(es) { return (if down { es.doc_sy } else { es.doc_sx }) / z; }
+    let b = es.nodes[n].box;
+    if b < 0 || es.boxes[b].kind == BX_INLINE || es.realms[es.shown].layout_off { return 0.0; }
+    return (if down { nd_sy(es, n) } else { nd_sx(es, n) }) / z;
+}
+// checkVisibility of web/2-dom.js without options: 1 or 0, or -1 when what is
+// around the element depends on slots or pickers.
+recursive fn shows_boxes(es: Es&, n: i64) -> i64 {
+    if !node_connected(es, n) { return 0; }
+    style_now(es);
+    if locked_by(es, n, false) >= 0 { return 0; }
+    peek_inside(es, n);
+    let mark = es.rect_out.len;
+    node_rects(es, n);
+    let some = es.rect_out.len > mark;
+    es.rect_out.resize(mark);
+    if !some { return 0; }
+    var c = es.nodes[n].parent;
+    while c >= 0 && es.nodes[c].kind == NK_ELEMENT {
+        let st: i64 = es.nodes[c].style;
+        if st < 0 || nd_shadow(es, c) >= 0 || es.nodes[c].name == A_SELECT { return -1; }
+        if s_kw(es, st, X_CONTENT_VISIBILITY) == W_HIDDEN { return 0; }
+        c = es.nodes[c].parent;
+    }
+    return if c >= 0 && es.nodes[c].kind == NK_DOCUMENT { 1 } else { -1 };
+}
 // linesBeyond(root, down the page or across it, from, sign, gap, most): the
 // texts, line breaks, rules and tables in root with a middle at least gap beyond
 // from in the direction of sign, the nearest first, each with that middle.
@@ -7966,6 +8099,9 @@ recursive fn native_layout(es: Es&, id: i64, a0: Val, a1: Val, a2: Val) -> Val, 
         return v_bool(es.doc_sx == 0.0 && es.doc_sy == 0.0), true;
     }
     if id == 1653 { // hasScrollSnap(): may something snap, or begin at an element of its own?
+        if es.has_scroll_snap || es.has_scroll_start { return v_bool(true), true; }
+        let r = realm_now(es);
+        if r != es.shown && es.realms[r].styled_ver == max(es.render_all, es.realms[r].render_ver) { return v_bool(false), true; }
         if doc_has_no_author_styles_or_media(es) { return v_bool(false), true; }
         if es.style_ver != es.dom_ver { style_update(es); }
         return v_bool(es.has_scroll_snap || es.has_scroll_start), true;
@@ -8355,6 +8491,45 @@ recursive fn native_layout(es: Es&, id: i64, a0: Val, a1: Val, a2: Val) -> Val, 
     }
     if id == 1452 {
         if a1.k == VK_NUM {
+            if a1.n == 4.0 {
+                // Packed a11y style flags: bit 1 = display:none || visibility:hidden,
+                // bit 2 = ::before has content/overlay, bit 4 = ::after has content/overlay.
+                // Returns -1 when JS fallback is needed.
+                if n < 0 || !in_flat_tree(es, n) || es.nodes[n].ns == NS_VT { return v_int(-1), true; }
+                if es.css_discrete && es.layout_ver != es.dom_ver { return v_int(-1), true; }
+                let st = style_of(es, n, -1);
+                if st < 0 { return v_int(0), true; }
+                var mask: i64 = 0;
+                if s_kw(es, st, X_DISPLAY) == W_NONE || s_kw(es, st, X_VISIBILITY) == W_HIDDEN { mask = mask | 1; }
+                if st_before(es, st) >= 0 || (es.pseudo_motion && es.css_over.contains(motion_key(n, 1))) { mask = mask | 2; }
+                if st_after(es, st) >= 0 || (es.pseudo_motion && es.css_over.contains(motion_key(n, 2))) { mask = mask | 4; }
+                return v_int(mask), true;
+            }
+            if a1.n == 3.0 {
+                // Fast computed display when no multi-keyword/exotic/all/legacy-box display applies.
+                if n < 0 || !in_flat_tree(es, n) { return v_str(A_EMPTY), true; }
+                if es.css_discrete && es.layout_ver != es.dom_ver { return v_null(), true; }
+                let st = style_of(es, n, -1);
+                if st < 0 { return v_str(A_EMPTY), true; }
+                let disp = s_kw(es, st, X_DISPLAY);
+                let plain = disp == W_BLOCK || disp == W_INLINE || disp == W_INLINE_BLOCK ||
+                    disp == W_FLEX || disp == W_INLINE_FLEX || disp == W_GRID || disp == W_INLINE_GRID ||
+                    disp == W_NONE || disp == W_CONTENTS || disp == W_TABLE || disp == W_TABLE_CELL ||
+                    disp == W_TABLE_ROW || disp == W_TABLE_ROW_GROUP || disp == W_TABLE_HEADER_GROUP ||
+                    disp == W_TABLE_FOOTER_GROUP || disp == W_TABLE_CAPTION || disp == W_TABLE_COLUMN ||
+                    disp == W_TABLE_COLUMN_GROUP || disp == W_INLINE_TABLE || disp == W_LIST_ITEM ||
+                    disp == W_FLOW_ROOT || disp == W_RUBY || disp == W_RUBY_TEXT;
+                if !plain { return v_null(), true; }
+                let inl_s = attr_get(es, n, A_STYLE);
+                if inl_s >= 0 && !inline_display_plain(es, inl_s) { return v_null(), true; }
+                if (es.kept_fast_mask & (8 | 32)) != 0 && es.styles[st].has_own_kept {
+                    let a_disp = atom(es, "display");
+                    let a_all = atom(es, "all");
+                    let kv, _ko = style_kept(es, es.cvars[..], es.styles[..], st, [a_disp, a_all], false, false);
+                    if kv >= 0 && es.cvars[kv].val >= 0 { return v_null(), true; }
+                }
+                return v_str(disp), true;
+            }
             if a1.n == 2.0 {
                 if n < 0 || !in_flat_tree(es, n) { return v_bool(false), true; }
                 style_now(es);

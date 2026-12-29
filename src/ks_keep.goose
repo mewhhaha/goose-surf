@@ -34,10 +34,10 @@ fn keep_note(es: Es&, n: i64, deep: bool = false) {
 fn keep_known(es: Es&) { if es.kept_ver == es.dom_ver - 1 { es.kept_ver = es.dom_ver; } }
 // Nothing on the page goes by more than its own box, for now.
 fn keep_fits(es: const Es&) -> bool {
-    return !es.quirks && !es.doc_quirks && !es.print && !es.paginating && !es.has_math && !lay_has_ruby && !es.has_emphasis &&
-        !es.any_letter && pe_line < 0 && es.tops.len == 0 && es.vts.len == 0 && es.vt_caps.count == 0 && !es.cvd_on &&
+    return !es.print && !es.paginating && !es.has_math && !lay_has_ruby && !es.has_emphasis &&
+        !es.any_letter && pe_line < 0 && es.vts.len == 0 && es.vt_caps.count == 0 && !es.cvd_on &&
         !es.svg_has_foreign && !es.has_intrinsic_sizes && es.remembered_sizes.len == 0 && !es.any_parts && !es.cq_used &&
-        !es.has_anchor_names && es.shape_pics.len == 0 && es.subs.len == 0 && es.anchors.len == 0 && es.anchor_uses.len == 0 && es.try_pending.len == 0 &&
+        !es.has_anchor_names && es.shape_pics.len == 0 && es.subs.len == 0 && es.anchor_uses.len == 0 && es.try_pending.len == 0 &&
         !es.has_fit && !es.has_text_trim && !es.has_initial && es.col_runs.len == 0 && !es.framed_sizes &&
         !es.realms[es.shown].frame_hidden && !es.realms[es.shown].layout_off;
 }
@@ -73,11 +73,14 @@ fn keep_begin(es: Es&) -> bool {
     if es.restyled { boxes_restyle(es); old_styles_free(es); }
     for k in es.keep_notes { if k.node < es.nodes.len { keep_mark(es, k.node, if k.deep { DIRT_DEEP } else { DIRT_OWN }); } }
     es.keep_notes.clear();
+    // What is in the top layer is found on the way through what it is in.
+    for t in es.tops { keep_mark(es, t, DIRT_OWN); }
     es.keeping = true;
     es.lay_gen += 1;
     es.keep_deep = 0;
     es.keep_from = es.boxes.len;
     es.keep_tops.clear();
+    es.keep_cut.clear();
     es.lay_pass0 = es.lay_memos.len;
     es.wide_pass0 = es.wide_memos.len;
     return true;
@@ -254,6 +257,7 @@ fn keep_forget(es: Es&, b: i64) {
 fn keep_reset(es: Es&, b: i64) {
     es.boxes[b].known = 0;
     es.boxes[b].cut = false;
+    es.boxes[b].pct = false;
     bx_set_imin(es, b, -1.0); bx_set_imax(es, b, -1.0); bx_set_imh(es, b, -1.0);
     if es.boxes[b].lay >= 0 { bx_set_lw(es, b, LAY_NEW.lw); bx_set_lh(es, b, LAY_NEW.lh); bx_set_lc(es, b, LAY_NEW.lc); }
 }
@@ -262,7 +266,10 @@ fn keep_open(es: Es&, b: i64) {
     es.boxes[b].open = es.lay_gen;
     var c: i64 = es.boxes[b].first;
     while c >= 0 { keep_reset(es, c); c = es.boxes[c].next; }
+    if es.boxes[b].kind == BX_TABLE && bx_tbl(es, b) >= 0 { keep_cells(es, es.tinfo[bx_tbl(es, b)]); }
 }
+// Rows aren't laid out themselves, so their cells go with the table.
+fn keep_cells(es: Es&, t: const TInfo&) { for i in t.cells..t.cells + t.cells_n { keep_reset(es, es.tcells[i].box); } }
 // Put the box that element n still has back in pb, if nothing changed in it.
 fn keep_box(es: Es&, n: i64, pb: i64) -> bool {
     if !es.keeping || es.keep_deep > 0 || n >= es.kept.len || es.kept[n].dirt != 0 { return false; }
@@ -277,7 +284,8 @@ fn keep_box(es: Es&, n: i64, pb: i64) -> bool {
     }
     box_append(es, pb, b);
     keep_reset(es, b);
-    es.keep_tops.push(b as i32);
+    // The table says where rows are, without laying them out.
+    if x.kind != BX_ROW && x.kind != BX_GROUP { es.keep_tops.push(b as i32); }
     return true;
 }
 // Element n has been given its boxes. Tells whether they can stay another time,
@@ -296,8 +304,8 @@ fn keep_tell(es: Es&, n: i64, taint: i64, items: i64) {
     let b: i64 = es.nodes[n].box;
     if b >= 0 && es.boxes[b].node == n && es.boxes[b].made == es.lay_gen {
         let kind = es.boxes[b].kind;
-        let plain = (kind == BX_BLOCK || kind == BX_FLEX || kind == BX_GRID || kind == BX_TABLE || kind == BX_REPL) && !es.boxes[b].anon;
-        es.boxes[b].keep = if plain && es.keep_taint == taint && es.keep_items == items && bx_part(es, b) < 0 && table_part(es, b) == 0 &&
+        let plain = (kind == BX_BLOCK || kind == BX_FLEX || kind == BX_GRID || kind == BX_TABLE || kind == BX_REPL || kind == BX_ROW || kind == BX_GROUP) && !es.boxes[b].anon;
+        es.boxes[b].keep = if plain && es.keep_taint == taint && es.keep_items == items && bx_part(es, b) < 0 && table_part(es, b) <= 3 &&
             !is_el(es, n, A_LEGEND) && !is_el(es, n, A_OPTION) && !is_part(es, n) { KEEP_MAY } else { KEEP_NEVER };
     }
 }
@@ -345,11 +353,18 @@ fn keep_sweep(es: Es&) -> bool {
     }
     return keep_fits(es) && !es.keep_cols;
 }
+fn in_placed(es: const Es&, b: i64) -> bool {
+    var up = b;
+    while up >= 0 { if es.boxes[up].out >= 3 { return true; } up = es.boxes[up].parent; }
+    return false;
+}
 // Was a box that stayed not laid out, being below the last line of a line clamp?
 // What is known of it goes by how it was measured, and not this time. What is
-// positioned is laid out as it is placed.
+// positioned, and what is in it, is laid out as it is placed.
 fn keep_left_out(es: const Es&, placed: bool) -> bool {
-    for b in es.keep_tops { if es.boxes[b].laid != es.lay_gen && (es.boxes[b].out >= 3) == placed { return true; } }
+    // In a box that stayed it still is where an earlier layout had it.
+    for b in es.keep_cut { if es.boxes[b].laid != es.lay_gen { return true; } }
+    for b in es.keep_tops { if es.boxes[b].laid != es.lay_gen && in_placed(es, b) == placed { return true; } }
     return false;
 }
 // The boxes that stayed can't after all, and may well not the next few times.
@@ -427,7 +442,7 @@ fn lay_stored(es: Es&, b: i64, bfc: bool) -> bool {
     if !es.storing || es.flow_reuse || es.col_deep > 0 || es.axis_box >= 0 || es.fill_box == b || es.pad_shim_box >= 0 { return false; }
     let x = es.boxes[b];
     if x.anon || x.kind != BX_BLOCK && x.kind != BX_FLEX && x.kind != BX_GRID && x.kind != BX_TABLE { return false; }
-    if !bfc && (es.floats.len != es.fl_mark || es.clamp.root >= 0) || is_cell(es, b) || is_caption(es, b) { return false; }
+    if !bfc && (es.floats.len != es.fl_mark || es.clamp.root >= 0) || es.cells_move && is_cell(es, b) || is_caption(es, b) { return false; }
     while es.lay_last.len <= b { es.lay_last.push(-1); es.lay_debt.push(-1); }
     return true;
 }
@@ -445,6 +460,21 @@ fn width_known(es: Es&, b: i64) -> bool {
         at = m.prev;
     }
     return false;
+}
+// The same for what is in a cell, also from this layout: a table asks more than
+// once. These have heights below -1, so that intrinsic() doesn't take them.
+recursive fn cell_widths(es: Es&, b: i64) -> f64, f64 {
+    let ih = -3.0 - es.ih;
+    let keep = es.storing && width_plain(es, b);
+    var at: i64 = if keep && b < es.wide_last.len { es.wide_last[b] } else { -1 };
+    while at >= 0 {
+        let m = es.wide_memos[at];
+        if m.ih == ih { return m.lo, m.hi; }
+        at = m.prev;
+    }
+    let lo, hi = intrinsic_content(es, b);
+    if keep { width_keep(es, b, ih, lo, hi); }
+    return lo, hi;
 }
 fn width_keep(es: Es&, b: i64, ih: f64, lo: f64, hi: f64) {
     if !width_plain(es, b) { return; }

@@ -1023,17 +1023,11 @@ const forgetAhead = links => {
     if (!entry.result && !entry.link) cancelLoad(entry.id);
   }
 };
-// Posts something with bytes in one of its properties. More than a few go to the host as they are.
-const postBytes = (kind, o, name) => {
-  const bytes = o[name];
-  if (typeof bytes === 'string' && bytes.length >= 256) $.post(kind, JSON.stringify({ ...o, [name]: undefined }), bytes);
-  else $.post(kind, JSON.stringify(o));
-};
-const hostFetch = (o, cb, by = o.kind) => { const id = ++fetchSeq, trace = $.asyncTrace('fetch'), wrapped = K.timeResource(by, o.url, cb, o); inflight.set(id, trace ? r => queueTask(() => wrapped(r), trace) : wrapped); postBytes('fetch', { id, ...o, initiator: undefined, veiled: undefined }, 'body'); return id; };
+const hostFetch = (o, cb, by = o.kind) => { const id = ++fetchSeq, trace = $.asyncTrace('fetch'), wrapped = K.timeResource(by, o.url, cb, o); inflight.set(id, trace ? r => queueTask(() => wrapped(r), trace) : wrapped); $.post('fetch', JSON.stringify({ id, ...o, initiator: undefined, veiled: undefined })); return id; };
 // Asks the host something, for a promise.
 K.hostAsk = (what, o) => new Promise((res, rej) => { const id = ++fetchSeq; inflight.set(id, r => res(r.answer)); $.post('ask', JSON.stringify({ id, what, ...o })); });
 const cancelLoad = id => { if (id && inflight.delete(id) | follows.delete(id)) $.post('cancel', JSON.stringify({ id })); };
-K.fetched = (id, r) => { if (r.documentStream) return K.documentChunk(r); if (r.navigationTimes) K.navigationTimes(r.navigationTimes, r.stream); if (r.revokeBlob) { blobs.delete(r.revokeBlob); ownedURLs?.delete(r.revokeBlob); } if (r.storage) K.storageNow(r.storage); if (r.cookies) K.cookiesNow(r.cookies); if (r.offline !== undefined) { const next = !!r.offline; if (next !== !!K.offline) { K.offline = next; fire(G, new Event(next ? 'offline' : 'online')); } } if (r.window) K.windowEvent(r.window); if (r.frameLoaded) K.frameLoaded(r.frameLoaded, r.stopped, r.failed); if (r.frameTimed) K.frameTimed(...r.frameTimed); if (r.frameRemote) K.frameRemote(r.frameRemote); if (r.frameIntrinsic) K.frameIntrinsic(r.frameIntrinsic, r.size); if (r.service) K.serviceEvent(r.service); if (r.worker) K.workerEvent(r.worker, r.bytes); if (r.port) K.portEvent(r.port, r.bytes); if (r.broadcast) K.broadcast(r.broadcast, r.bytes); if (r.message !== undefined) K.workerMessage(r.message, r.bytes); if (r.run) K.workerRun(r.run); const cb = inflight.get(id); if (cb) { if (r.more === undefined) { inflight.delete(id); follows.delete(id); } cb(r); } };
+K.fetched = (id, r) => { if (r.documentStream) return K.documentChunk(r); if (r.navigationTimes) K.navigationTimes(r.navigationTimes, r.stream); if (r.revokeBlob) { blobs.delete(r.revokeBlob); ownedURLs?.delete(r.revokeBlob); } if (r.storage) K.storageNow(r.storage); if (r.cookies) K.cookiesNow(r.cookies); if (r.offline !== undefined) { const next = !!r.offline; if (next !== !!K.offline) { K.offline = next; fire(G, new Event(next ? 'offline' : 'online')); } } if (r.window) K.windowEvent(r.window); if (r.frameLoaded) K.frameLoaded(r.frameLoaded, r.stopped, r.failed); if (r.frameTimed) K.frameTimed(...r.frameTimed); if (r.frameRemote) K.frameRemote(r.frameRemote); if (r.frameIntrinsic) K.frameIntrinsic(r.frameIntrinsic, r.size); if (r.service) K.serviceEvent(r.service); if (r.worker) K.workerEvent(r.worker); if (r.port) K.portEvent(r.port); if (r.broadcast) K.broadcast(r.broadcast); if (r.message !== undefined) K.workerMessage(r.message); if (r.run) K.workerRun(r.run); const cb = inflight.get(id); if (cb) { if (r.more === undefined) { inflight.delete(id); follows.delete(id); } cb(r); } };
 // The host knows nothing yet of what the first empty document of a frame asked for.
 K.stopRequests = () => { for (const id of [...inflight.keys()]) K.fetched(id, { error: 'net::ERR_ABORTED', stopped: true }); };
 // A data: URL as a response, or null.
@@ -1579,7 +1573,7 @@ class WebSocket extends EventTarget {
     if (s.state === 0) fail('InvalidStateError', "Failed to execute 'send' on 'WebSocket': Still in CONNECTING state.");
     const bytes = bytesOf(data), text = bytes === null ? usv(data) : undefined;
     s.buffered += bytes === null ? utf8(text).length : bytes.length;
-    if (s.state === 1) postBytes('socketSend', bytes === null ? { id: s.id, text } : { id: s.id, bytes }, 'bytes');
+    if (s.state === 1) $.post('socketSend', JSON.stringify(bytes === null ? { id: s.id, text } : { id: s.id, bytes }));
   }
   close(code = undefined, reason = undefined) {
     const s = wsOf(this), what = "Failed to execute 'close' on 'WebSocket': ";

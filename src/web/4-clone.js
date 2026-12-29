@@ -67,8 +67,7 @@ const plainly = work => {
 // A record of a value that deserialize() makes copies of: every object is an
 // entry of one list, so that cycles and shared references survive. `transfer`
 // are the objects that move along instead of being copied. With `packs`, plain
-// data becomes `bytes` and `texts`, and only what moves is in the list. With
-// 'away' the bytes are for another process, and hold all if only buffers move.
+// data becomes `bytes` and `texts`, and only what moves is in the list.
 const serialize = (value, transfer = [], what = '', forStorage = false, packs = false) => {
   cloning = what;
   const list = [], seen = new Map(), moving = [];
@@ -89,8 +88,7 @@ const serialize = (value, transfer = [], what = '', forStorage = false, packs = 
     moving.push([t, kind]);
     list.push(null);
   }
-  const away = packs === 'away', texts = [];
-  const bytes = packs && !(away && moving.some(([, kind]) => kind !== 'Y')) ? plainly(prototypes => $.packPlain(value, prototypes, away ? [] : moving.map(([t]) => t), away ? undefined : texts)) : undefined;
+  const texts = [], bytes = packs ? plainly(prototypes => $.packPlain(value, prototypes, moving.map(([t]) => t), texts)) : undefined;
   const root = bytes ? undefined : recorder(list, seen, forStorage)(value), ports = [];
   moving.forEach(([t, kind], i) => {
     if (kind === 'Y') {
@@ -284,40 +282,24 @@ const transferOf = (o, metadata) => {
   return transferList(o.transfer);
 };
 const workerRecord = (message, options) => {
-  const metadata = {}, transfer = transferOf(options, metadata);
-  const record = serialize(message, transfer, "'postMessage' on 'Worker'", false, !metadata.activation && 'away');
+  const metadata = {};
+  const record = serialize(message, transferOf(options, metadata), "'postMessage' on 'Worker'");
   record.activation = metadata.activation;
-  return sentRecord(record);
-};
-// A record for another process as what the host reads of it and its bytes, or
-// as text if there is something in it that can't be packed.
-const sentRecord = record => {
-  if (record.bytes) return [{ plain: true }, record.bytes];
-  const payload = shipped(record), bytes = plainly(prototypes => $.packPlain(payload, prototypes, []));
-  return bytes ? [{}, bytes] : [{ data: textOf(payload) }];
-};
-const receivedRecord = ({ plain, data }, bytes) => {
-  if (data !== undefined) return unwire(data);
-  if (!plain) try { return landed($.unpackPlain(bytes, [], [])); } catch {}
-  return { list: [], ports: [], bytes, texts: [] };
+  return wire(record);
 };
 
 // A record as text for another process, and back.
-const wire = record => textOf(shipped(record));
-const shipped = record => {
+const wire = record => {
   const { root, list, ports, activation } = record.bytes ? unpacked(record) : record;
-  const payload = [root, list.map(shipEntry), ports];
+  const payload = [root, list.map(wireEntry), ports];
   if (activation) payload.push(activation);
-  return payload;
+  return JSON.stringify(payload);
 };
-const textOf = ([root, list, ...rest]) => JSON.stringify([root, list.map(textEntry), ...rest]);
 // The same record without bytes, for a port that leaves with messages for it.
 const unpacked = ({ list, ports, bytes, texts, activation }) => {
   const all = list.slice(), moved = list.map(e => (e[0] === 'Y' ? e[1] : {}));
-  try {
-    const value = $.unpackPlain(bytes, moved, texts);
-    return { root: recorder(all, new Map(moved.map((o, at) => [o, at])), false)(value), list: all, ports, activation };
-  } catch { return { root: ['r', 0], list: [], ports: [] }; } // not from our engine: a `messageerror` there
+  const value = $.unpackPlain(bytes, moved, texts);
+  return { root: recorder(all, new Map(moved.map((o, at) => [o, at])), false)(value), list: all, ports, activation };
 };
 // Encode just the binary field. Preserve all metadata in both directions.
 const wirePlatform = (e, convert) => {
@@ -329,18 +311,12 @@ const wirePlatform = (e, convert) => {
   copy[index] = convert(fields[index]);
   return ['X', type, copy];
 };
-const textEntry = e => {
+const wireEntry = e => {
   switch (e[0]) {
     case 'Y': return ['Y', btoa(pack(e[1])), $.bufferInfo(e[1], 2)];
+    case 'H': return fail('DataCloneError', 'A SharedArrayBuffer could not be cloned.');
     case 'X': return wirePlatform(e, btoa);
     case 'B': return ['B', e[1], e[2], btoa(e[3])];
-    default: return e;
-  }
-};
-// Sends what belongs to an entry along, on its own way.
-const shipEntry = e => {
-  switch (e[0]) {
-    case 'H': return fail('DataCloneError', 'A SharedArrayBuffer could not be cloned.');
     case 'P': case 'MH': return [e[0], ship(e[1])];
     case 'C': return e[3] ? ['C', e[1], e[2], ship(e[3]), ...e.slice(4)] : e;
     case 'Z': return ['Z', ...e.slice(1).map(x => (typeof x === 'object' ? ship(x) : x))];
@@ -349,28 +325,19 @@ const shipEntry = e => {
   }
 };
 const unwire = text => {
-  const [root, list, ...rest] = JSON.parse(text);
-  return landed([root, list.map(e => {
+  const [root, list, ports, activation] = JSON.parse(text);
+  return { root, ports, activation, list: list.map(e => {
     switch (e[0]) {
       case 'Y': { const s = atob(e[1]), b = $.buffer(s.length, ArrayBuffer.prototype); $.unlatin1(s, b); if (e[2] >= 0) $.bufferMark(b, e[2], 0); return ['Y', b]; }
       case 'X': return wirePlatform(e, atob);
       case 'B': return ['B', e[1], e[2], atob(e[3])];
+      case 'P': case 'MH': return [e[0], land(e[1])];
+      case 'C': return e[3] ? ['C', e[1], e[2], land(e[3]), ...e.slice(4)] : e;
+      case 'Z': return ['Z', ...e.slice(1).map(x => (typeof x === 'object' ? land(x) : x))];
       default: return e;
     }
-  }), ...rest]);
+  }) };
 };
-// The other process may have been taken over: only buffers and text get to native code.
-const landed = ([root, list, ports, activation]) => ({ root, ports, activation, list: list.map(e => {
-  switch (e[0]) {
-    case 'Y': if (!isBuffer(e[1])) throw new TypeError('Not a buffer'); return e;
-    case 'X': return wirePlatform(e, str);
-    case 'B': return ['B', e[1], e[2], str(e[3])];
-    case 'P': case 'MH': return [e[0], land(e[1])];
-    case 'C': return e[3] ? ['C', e[1], e[2], land(e[3]), ...e.slice(4)] : e;
-    case 'Z': return ['Z', ...e.slice(1).map(x => (typeof x === 'object' ? land(x) : x))];
-    default: return e;
-  }
-}) });
 // A message's event, at `target`; `messageerror` when its data cannot be read.
 const deliver = (target, record, init = {}, copyBuffers = false, sender = null) => {
   if (record.activation) init = { ...init, userActivation: navMade(UserActivation, record.activation) };
@@ -444,11 +411,11 @@ const sendTo = (port, message, transfer, activation) => {
   const target = state.other ? sharedPorts().get(state.other) : null;
   // a port sent through itself is lost, and its channel with it
   const doomed = target && transfer.some(t => t[PORT] === target);
-  const record = serialize(message, transfer, "'postMessage' on 'MessagePort'", false, target ? true : !activation && 'away');
+  const record = serialize(message, transfer, "'postMessage' on 'MessagePort'", false, !!target);
   if (doomed || !state.other) return;
   if (activation) record.activation = activation;
   if (target) toPort(target, record);
-  else { const [head, bytes] = sentRecord(record); $.post('port', JSON.stringify({ to: state.other, ...head }), bytes); }
+  else $.post('port', JSON.stringify({ to: state.other, data: wire(record) }));
 };
 const closePort = state => {
   const { id, other } = state;
@@ -467,10 +434,10 @@ const otherClosed = state => queueTask(() => {
   state.other = null;
 });
 // The host brought something for a port.
-K.portEvent = (m, bytes) => {
-  const state = sharedPorts().get(m.id);
+K.portEvent = ({ id, data, closed }) => {
+  const state = sharedPorts().get(id);
   if (!state) return;
-  if (m.closed) (state.notifyClosed || otherClosed)(state); else toPort(state, receivedRecord(m, bytes));
+  if (closed) (state.notifyClosed || otherClosed)(state); else toPort(state, unwire(data));
 };
 const portOf = p => { if (!p || !p[PORT]) throw new TypeError('Illegal invocation'); return p[PORT]; };
 class MessagePort extends EventTarget {
@@ -526,9 +493,9 @@ class BroadcastChannel extends EventTarget {
     if (!list.includes(this)) fail('InvalidStateError', "Failed to execute 'postMessage' on 'BroadcastChannel': Channel is closed");
     const record = serialize(message, [], "'postMessage' on 'BroadcastChannel'");
     hearCast(name, record, this);
-    let head, bytes;
-    try { [head, bytes] = sentRecord(record); } catch { return; }
-    $.post('broadcast', JSON.stringify({ name, ...head }), bytes);
+    let data = null;
+    try { data = wire(record); } catch { return; }
+    $.post('broadcast', JSON.stringify({ name, data }));
   }
   close() { castName(this); const list = sharedCasts(), i = list.indexOf(this); if (i >= 0) list.splice(i, 1); }
 }
@@ -545,7 +512,7 @@ K.dropCasts = () => {
   const list = treeState.casts;
   for (let i = list.length - 1; i >= 0; i--) if (list[i]._owner === K) list.splice(i, 1);
 };
-K.broadcast = (m, bytes) => hearCast(m.name, receivedRecord(m, bytes), null);
+K.broadcast = ({ name, data }) => hearCast(name, unwire(data), null);
 // The documents that share a process are of one origin.
 K.originHere = () => (embedder ? embedder.originHere() : K.may('same-origin') ? G.location.origin : 'null');
 onHandlers(BroadcastChannel.prototype, ['message', 'messageerror']);

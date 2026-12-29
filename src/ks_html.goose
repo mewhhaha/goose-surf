@@ -484,13 +484,18 @@ fn h_text_units(es: Es&, lo: i64, hi: i64) {
     if b >= 0 { prev = es.nodes[b].prev; }
     if prev >= 0 && es.nodes[prev].kind == NK_TEXT {
         units_add(es, es.nodes[prev].data);
-        for i in lo..hi { let u = es.units[i]; es.units.push(u); }
+        let u0 = es.units.len;
+        let n = hi - lo;
+        es.units.resize(u0 + n, 0);
+        es.units[u0..u0 + n].copy_from(es.units[lo..hi]);
         let joined = js_tail(es, start);
         h_text_told(es, prev);
         change_text(es, prev, joined);
         return;
     }
-    for i in lo..hi { let u = es.units[i]; es.units.push(u); }
+    let n = hi - lo;
+    es.units.resize(start + n, 0);
+    es.units[start..start + n].copy_from(es.units[lo..hi]);
     let t = text_new(es, js_tail(es, start));
     node_insert(es, p, t, b);
     es.hp_text = t;
@@ -2167,6 +2172,61 @@ const QUIRKY_DOCTYPES: const u8[:] = "+//Silmaril//dtd html Pro v0r11 19970101//
 // --------------------------------------------------------------- tokenizer
 // Reads the tag at es.h.pos (at its name) into hp_an and hp_av. Returns its
 // name, or -1 when the source ends inside it.
+fn h_fast_atom(u: const u16[:]) -> i64 {
+    let n = u.len;
+    if n == 0 || n > 6 { return -1; }
+    let c0 = u[0];
+    match n {
+        1 => {
+            if c0 == 'p' { return A_P; }
+            if c0 == 'a' { return A_A; }
+        },
+        2 => {
+            let c1 = u[1];
+            if c0 == 't' { if c1 == 'r' { return A_TR; } if c1 == 'd' { return A_TD; } if c1 == 'h' { return A_TH; } }
+            else if c0 == 'l' && c1 == 'i' { return A_LI; }
+            else if c0 == 'u' && c1 == 'l' { return A_UL; }
+            else if c0 == 'o' && c1 == 'l' { return A_OL; }
+            else if c0 == 'b' && c1 == 'r' { return A_BR; }
+            else if c0 == 'h' { if c1 == '1' { return A_H1; } if c1 == '2' { return A_H2; } if c1 == '3' { return A_H3; } }
+            else if c0 == 'i' && c1 == 'd' { return A_ID; }
+        },
+        3 => {
+            let c1 = u[1]; let c2 = u[2];
+            if c0 == 'd' && c1 == 'i' && c2 == 'v' { return A_DIV; }
+            if c0 == 'i' && c1 == 'm' && c2 == 'g' { return A_IMG; }
+            if c0 == 's' && c1 == 'r' && c2 == 'c' { return A_SRC; }
+        },
+        4 => {
+            let c1 = u[1]; let c2 = u[2]; let c3 = u[3];
+            if c0 == 's' && c1 == 'p' && c2 == 'a' && c3 == 'n' { return A_SPAN; }
+            if c0 == 'h' && c1 == 'r' && c2 == 'e' && c3 == 'f' { return A_HREF; }
+            if c0 == 'b' && c1 == 'o' && c2 == 'd' && c3 == 'y' { return A_BODY; }
+            if c0 == 'h' && c1 == 'e' && c2 == 'a' && c3 == 'd' { return A_HEAD; }
+            if c0 == 'h' && c1 == 't' && c2 == 'm' && c3 == 'l' { return A_HTML; }
+            if c0 == 't' && c1 == 'y' && c2 == 'p' && c3 == 'e' { return A_TYPE; }
+            if c0 == 'l' && c1 == 'i' && c2 == 'n' && c3 == 'k' { return A_LINK; }
+            if c0 == 'm' && c1 == 'e' && c2 == 't' && c3 == 'a' { return A_META; }
+            if c0 == 'f' && c1 == 'o' && c2 == 'r' && c3 == 'm' { return A_FORM; }
+        },
+        5 => {
+            let c1 = u[1]; let c2 = u[2]; let c3 = u[3]; let c4 = u[4];
+            if c0 == 'c' && c1 == 'l' && c2 == 'a' && c3 == 's' && c4 == 's' { return A_CLASS; }
+            if c0 == 's' && c1 == 't' && c2 == 'y' && c3 == 'l' && c4 == 'e' { return A_STYLE; }
+            if c0 == 't' && c1 == 'a' && c2 == 'b' && c3 == 'l' && c4 == 'e' { return A_TABLE; }
+            if c0 == 'i' && c1 == 'n' && c2 == 'p' && c3 == 'u' && c4 == 't' { return A_INPUT_TAG; }
+            if c0 == 't' && c1 == 'i' && c2 == 't' && c3 == 'l' && c4 == 'e' { return A_TITLE; }
+        },
+        6 => {
+            let c1 = u[1]; let c2 = u[2]; let c3 = u[3]; let c4 = u[4]; let c5 = u[5];
+            if c0 == 's' && c1 == 'c' && c2 == 'r' && c3 == 'i' && c4 == 'p' && c5 == 't' { return A_SCRIPT; }
+            if c0 == 'b' && c1 == 'u' && c2 == 't' && c3 == 't' && c4 == 'o' && c5 == 'n' { return A_BUTTON; }
+        },
+        _ => {},
+    }
+    return -1;
+}
+
 fn h_tag(es: Es&) -> i64 {
     es.hp_an.clear();
     es.hp_av.clear();
@@ -2178,13 +2238,15 @@ fn h_tag(es: Es&) -> i64 {
     var nclean = true;
     while p < end {
         let c = es.units[p] as i64;
+        if c >= 'a' && c <= 'z' { p += 1; continue; }
         if is_html_ws(c) || c == '>' || c == '/' { break; }
         if c == 0 || (c >= 'A' && c <= 'Z') { nclean = false; break; }
         p += 1;
     }
     var name: i64 = 0;
     if nclean {
-        name = atom_units(es, es.units[n0..p]);
+        let fast = h_fast_atom(es.units[n0..p]);
+        name = if fast >= 0 { fast } else { atom_units(es, es.units[n0..p]) };
     } else {
         es.hp_nb.clear();
         for k in n0..p { es.hp_nb.push(es.units[k]); }
@@ -2207,13 +2269,15 @@ fn h_tag(es: Es&) -> i64 {
         var aclean = true;
         while p < end {
             let d = es.units[p] as i64;
+            if d >= 'a' && d <= 'z' { p += 1; continue; }
             if is_html_ws(d) || d == '>' || d == '/' || (d == '=' && p > first) { break; }
             if d == 0 || (d >= 'A' && d <= 'Z') { aclean = false; break; }
             p += 1;
         }
         var an: i64 = 0;
         if aclean {
-            an = atom_units(es, es.units[first..p]);
+            let fast = h_fast_atom(es.units[first..p]);
+            an = if fast >= 0 { fast } else { atom_units(es, es.units[first..p]) };
         } else {
             es.hp_nb.clear();
             for k in first..p { es.hp_nb.push(es.units[k]); }
@@ -2644,6 +2708,7 @@ fn h_run(es: Es&) -> i64 {
             var has_non_ws = false;
             while i < end {
                 let t = es.units[i] as i64;
+                if t > 60 { has_non_ws = true; i += 1; continue; }
                 if t == '<' || t == '&' || t == 0 { break; }
                 if !is_html_ws(t) { has_non_ws = true; }
                 i += 1;
@@ -2737,17 +2802,23 @@ fn html_feed(es: Es&, src: i64, final: bool) -> i64 {
     h_fmt_keep(es);
     es.hp_lines = 0;
     var place: i64 = 0;
-    var col: i64 = 0;
-    for i in s.start..es.h.pos + 1 {
-        while place < es.hp_places.len && es.hp_places[place + 1] == i {
-            es.hp_places[place + 1] = es.hp_lines;
-            es.hp_places[place + 2] = col;
-            place += 4;
+    if es.hp_places.len == 0 {
+        for i in s.start..es.h.pos {
+            if es.units[i] == 10 { es.hp_lines += 1; }
         }
-        if i == es.h.pos { break; }
-        if es.units[i] == 10 { es.hp_lines += 1; col = 0; } else { col += 1; }
+    } else {
+        var col: i64 = 0;
+        for i in s.start..es.h.pos + 1 {
+            while place < es.hp_places.len && es.hp_places[place + 1] == i {
+                es.hp_places[place + 1] = es.hp_lines;
+                es.hp_places[place + 2] = col;
+                place += 4;
+            }
+            if i == es.h.pos { break; }
+            if es.units[i] == 10 { es.hp_lines += 1; col = 0; } else { col += 1; }
+        }
+        if place < es.hp_places.len { es.hp_places.resize(place); }
     }
-    if place < es.hp_places.len { es.hp_places.resize(place); }
     return r;
 }
 fn h_close(es: Es&) {

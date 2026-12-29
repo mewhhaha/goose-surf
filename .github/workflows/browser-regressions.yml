@@ -139,13 +139,6 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/queue-operations.mjs
           KS_HOST=out/ks-serve timeout 60s node test/queue-operations.mjs
-      - &many_properties
-        name: Check objects with few and many properties on both hosts
-        env:
-          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
-        run: |
-          KS_HOST= timeout 60s node test/many-properties.mjs
-          KS_HOST=out/ks-serve timeout 60s node test/many-properties.mjs
       - &structured_clones
         name: Check structured clones of random values and their cost on both hosts
         env:
@@ -153,20 +146,6 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/structured-clones.mjs
           KS_HOST=out/ks-serve timeout 60s node test/structured-clones.mjs
-      - &structured_clones
-        name: Check structured clones of random values and their cost on both hosts
-        env:
-          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
-        run: |
-          KS_HOST= timeout 60s node test/structured-clones.mjs
-          KS_HOST=out/ks-serve timeout 60s node test/structured-clones.mjs
-      - &worker_bytes
-        name: Check messages to workers and the cost of their buffers on both hosts
-        env:
-          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
-        run: |
-          KS_HOST= timeout 60s node test/worker-bytes.mjs
-          KS_HOST=out/ks-serve timeout 60s node test/worker-bytes.mjs
       - &class_static_order
         name: Check the order of static class members on both hosts
         env:
@@ -174,6 +153,13 @@ jobs:
         run: |
           KS_HOST= timeout 30s node test/class-static-order.mjs
           KS_HOST=out/ks-serve timeout 30s node test/class-static-order.mjs
+      - &many_properties
+        name: Check objects with few and many properties on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/many-properties.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/many-properties.mjs
       - &node_regressions
         name: Run regressions on the Node host
         env:
@@ -200,13 +186,6 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/transition-lists.mjs
           KS_HOST=out/ks-serve timeout 60s node test/transition-lists.mjs
-      - &many_variables
-        name: Check elements with many custom properties on both hosts
-        env:
-          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
-        run: |
-          KS_HOST= timeout 60s node test/many-variables.mjs
-          KS_HOST=out/ks-serve timeout 60s node test/many-variables.mjs
       - &transition_events
         name: Check who hears the events of transitions on both hosts
         env:
@@ -214,6 +193,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/transition-events.mjs
           KS_HOST=out/ks-serve timeout 60s node test/transition-events.mjs
+      - &many_variables
+        name: Check elements with many custom properties on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/many-variables.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/many-variables.mjs
       - &native_regressions
         name: Run regressions on the native host
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -242,6 +228,7 @@ jobs:
         run: |
           KS_HOST= timeout 30s node test/adopted-sheets.mjs
           KS_HOST=out/ks-serve timeout 30s node test/adopted-sheets.mjs
+
       - &restyle_less
         name: Check that small changes restyle only what they concern on both hosts
         env:
@@ -249,7 +236,6 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/restyle-less.mjs
           KS_HOST=out/ks-serve timeout 60s node test/restyle-less.mjs
-
       - &shadow_states
         name: Check that the pointer and the focus cross shadow borders on both hosts
         env:
@@ -257,6 +243,7 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/shadow-states.mjs
           KS_HOST=out/ks-serve timeout 60s node test/shadow-states.mjs
+
       - &shadow_restyles
         name: Check what a change in a shadow tree restyles on both hosts
         env:
@@ -264,14 +251,6 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/shadow-restyles.mjs
           KS_HOST=out/ks-serve timeout 60s node test/shadow-restyles.mjs
-
-      - &restyle_less
-        name: Check that small changes restyle only what they concern on both hosts
-        env:
-          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
-        run: |
-          KS_HOST= timeout 60s node test/restyle-less.mjs
-          KS_HOST=out/ks-serve timeout 60s node test/restyle-less.mjs
 
       - &adopter_lifetime
         name: Check that removed components with adopted sheets go on both hosts
@@ -322,13 +301,6 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/svg-layers.mjs
           KS_HOST=out/ks-serve timeout 60s node test/svg-layers.mjs
-      - &repeated_svg
-        name: Check where the tiles of repeated SVG backgrounds start on both hosts
-        env:
-          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
-        run: |
-          KS_HOST= timeout 60s node test/repeated-svg.mjs
-          KS_HOST=out/ks-serve timeout 60s node test/repeated-svg.mjs
       - &svg_file_text
         name: Check how the text of SVG files is read on both hosts
         env:
@@ -350,6 +322,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/kept-drawings.mjs
           KS_HOST=out/ks-serve timeout 60s node test/kept-drawings.mjs
+      - &repeated_svg
+        name: Check where the tiles of repeated SVG backgrounds start on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/repeated-svg.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/repeated-svg.mjs
       - &attribute_places
         name: Check attribute reuse after collection on both hosts
         env:
@@ -357,6 +336,13 @@ jobs:
         run: |
           KS_HOST= timeout 30s node test/attribute-places.mjs
           KS_HOST=out/ks-serve timeout 30s node test/attribute-places.mjs
+      - &attribute_names
+        name: Check what follows from an attribute and how long it takes on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/attribute-names.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/attribute-names.mjs
       - &kept_attributes
         name: Check that attribute values are kept while used and no longer on both hosts
         env:
@@ -385,6 +371,41 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/animation-frames.mjs
           KS_HOST=out/ks-serve timeout 60s node test/animation-frames.mjs
+      - &animation_cancels
+        name: Check animations that are cancelled one by one on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/animation-cancels.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/animation-cancels.mjs
+      - &timeline_ranges
+        name: Check where scroll-driven timelines are on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/timeline-ranges.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/timeline-ranges.mjs
+      - &element_questions
+        name: Check what elements answer without their JavaScript on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/element-questions.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/element-questions.mjs
+      - &focus_scrolled
+        name: Check the focus on scrolled pages on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/focus-scrolled.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/focus-scrolled.mjs
+      - &has_focus_restyles
+        name: Check insertions while :has() asks for the focus on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/has-focus-restyles.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/has-focus-restyles.mjs
       - &selection_depth
         name: Select text that can't be selected in deep trees on both hosts
         env:
@@ -401,7 +422,6 @@ jobs:
           KS_HOST=out/ks-serve timeout 60s node test/isolated-members.mjs
       - &hover_leaves
         name: Check what is hovered after the element under the pointer goes on both hosts
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         env:
           KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
         run: |
@@ -409,40 +429,11 @@ jobs:
           KS_HOST=out/ks-serve timeout 60s node test/hover-leaves.mjs
       - &fragment_ranges
         name: Check ranges while fragments are emptied into the page on both hosts
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         env:
           KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
         run: |
           KS_HOST= timeout 60s node test/fragment-ranges.mjs
           KS_HOST=out/ks-serve timeout 60s node test/fragment-ranges.mjs
-      - &focus_scrolled
-        name: Check the focus on scrolled pages on both hosts
-        env:
-          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
-        run: |
-          KS_HOST= timeout 60s node test/focus-scrolled.mjs
-          KS_HOST=out/ks-serve timeout 60s node test/focus-scrolled.mjs
-      - &has_focus_restyles
-        name: Check insertions while :has() asks for the focus on both hosts
-        env:
-          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
-        run: |
-          KS_HOST= timeout 60s node test/has-focus-restyles.mjs
-          KS_HOST=out/ks-serve timeout 60s node test/has-focus-restyles.mjs
-      - &animation_cancels
-        name: Check animations that are cancelled one by one on both hosts
-        env:
-          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
-        run: |
-          KS_HOST= timeout 60s node test/animation-cancels.mjs
-          KS_HOST=out/ks-serve timeout 60s node test/animation-cancels.mjs
-      - &timeline_ranges
-        name: Check where scroll-driven timelines are on both hosts
-        env:
-          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
-        run: |
-          KS_HOST= timeout 60s node test/timeline-ranges.mjs
-          KS_HOST=out/ks-serve timeout 60s node test/timeline-ranges.mjs
       - &startup
         name: Compare debugger target startup on both Goose hosts
         run: |
@@ -482,21 +473,6 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/network-lists.mjs
           KS_HOST=out/ks-serve timeout 60s node test/network-lists.mjs
-      - &http_cache_size
-        name: Check what the HTTP cache keeps during a crawl on both hosts
-        env:
-          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
-        run: |
-          KS_HOST= timeout 90s node test/http-cache-size.mjs
-          KS_HOST=out/ks-serve timeout 90s node test/http-cache-size.mjs
-
-      - &legacy_encodings
-        name: Check text in older encodings from another folder on both hosts
-        env:
-          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
-        run: |
-          KS_HOST= timeout 60s node test/legacy-encodings.mjs
-          KS_HOST=out/ks-serve timeout 60s node test/legacy-encodings.mjs
 
       - &wpt
         name: Check out pinned Web Platform Tests
@@ -1775,14 +1751,6 @@ jobs:
           timeout 60s node test-engine-strips.mjs
           timeout 100s node test-engine-vertical-insets.mjs examples/node_modules/playwright-core "$CHROMIUM"
           timeout 100s node test-engine-written-axes.mjs examples/node_modules/playwright-core "$CHROMIUM"
-      - &grid_placement
-        name: Check where items without a place go in a grid on both hosts
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        env:
-          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
-        run: |
-          KS_HOST= timeout 60s node test/grid-placement.mjs
-          KS_HOST=out/ks-serve timeout 60s node test/grid-placement.mjs
       - &smooth_steps
         name: Check smooth scrolls that get a new destination on both hosts
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -1791,6 +1759,14 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/smooth-steps.mjs
           KS_HOST=out/ks-serve timeout 60s node test/smooth-steps.mjs
+      - &grid_placement
+        name: Check where items without a place go in a grid on both hosts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/grid-placement.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/grid-placement.mjs
       - &style_writes
         name: Check inline style writes, computed names and sheet scans on both hosts
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -2093,6 +2069,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/kept-margins.mjs
           KS_HOST=out/ks-serve timeout 60s node test/kept-margins.mjs
+      - &kept_fill
+        name: Check heights that fill a changed box on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/kept-fill.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/kept-fill.mjs
       - &quirks_flow
         name: Check layout without a doctype on both hosts
         env:
@@ -2100,6 +2083,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/quirks-flow.mjs
           KS_HOST=out/ks-serve timeout 60s node test/quirks-flow.mjs
+      - &quirks_keep
+        name: Check the boxes kept without a doctype on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/quirks-keep.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/quirks-keep.mjs
       - &letter_paint
         name: Check paint-only changes beside first letters on both hosts
         env:
@@ -2188,20 +2178,20 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/narrow-lookups.mjs
           KS_HOST=out/ks-serve timeout 60s node test/narrow-lookups.mjs
-      - &compiled_dom_calls
-        name: Check DOM calls from compiled loops on both hosts
+      - &building_ways
+        name: Compare the short and the long way to build elements on both hosts
         env:
           KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
         run: |
-          KS_HOST= timeout 60s node test/compiled-dom-calls.mjs
-          KS_HOST=out/ks-serve timeout 60s node test/compiled-dom-calls.mjs
-      - &compiled_results
-        name: Compare calls between compiled functions with Node on both hosts
+          KS_HOST= timeout 90s node test/building-ways.mjs
+          KS_HOST=out/ks-serve timeout 90s node test/building-ways.mjs
+      - &unshown_styles
+        name: Check styles asked for in documents that are not shown on both hosts
         env:
           KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
         run: |
-          KS_HOST= timeout 60s node test/compiled-results.mjs
-          KS_HOST=out/ks-serve timeout 60s node test/compiled-results.mjs
+          KS_HOST= timeout 60s node test/unshown-styles.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/unshown-styles.mjs
       - &parent_class_rules
         name: Check rules for siblings below a class on both hosts
         env:
@@ -2244,13 +2234,6 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/has-answers.mjs
           KS_HOST=out/ks-serve timeout 60s node test/has-answers.mjs
-      - &building_ways
-        name: Compare the short and the long way to build elements on both hosts
-        env:
-          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
-        run: |
-          KS_HOST= timeout 90s node test/building-ways.mjs
-          KS_HOST=out/ks-serve timeout 90s node test/building-ways.mjs
       - &sibling_places
         name: Check places among siblings while parents take turns on both hosts
         env:
@@ -2258,6 +2241,27 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/sibling-places.mjs
           KS_HOST=out/ks-serve timeout 60s node test/sibling-places.mjs
+      - &compiled_results
+        name: Compare calls between compiled functions with Node on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/compiled-results.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/compiled-results.mjs
+      - &compiled_frames
+        name: Check the frames of compiled calls that wait on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/compiled-frames.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/compiled-frames.mjs
+      - &compiled_dom_calls
+        name: Check DOM calls from compiled loops on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/compiled-dom-calls.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/compiled-dom-calls.mjs
       - &retained
         name: Compare retained effects with exact full redraws
         run: |
@@ -2270,6 +2274,13 @@ jobs:
         run: |
           KS_HOST= timeout 90s node test/kept-nodes.mjs
           KS_HOST=out/ks-serve timeout 90s node test/kept-nodes.mjs
+      - &computed_reads
+        name: Compare computed styles read by layout with those of the JavaScript on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/computed-reads.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/computed-reads.mjs
       - &dom_members
         name: Check what the DOM members that only read the tree answer, and what they cost, on both hosts
         env:
@@ -2557,42 +2568,12 @@ jobs:
         run: |
           timeout 60s node test/private-file-bytes.mjs
           KS_HOST=out/ks-serve timeout 60s node test/private-file-bytes.mjs
-      - &page_replies
-        name: Check pictures and strings from a page that is not to be trusted
-        if: ${{ !cancelled() && steps.shell_setup.outcome == 'success' }}
-        run: |
-          timeout 60s node test/page-replies.mjs
-          KS_HOST=out/ks-serve timeout 60s node test/page-replies.mjs
       - &huge_replies
         name: Check that a page's largest messages end only that page
         if: ${{ !cancelled() && steps.shell_setup.outcome == 'success' }}
         run: |
           timeout 240s node test/huge-replies.mjs
           KS_HOST=out/ks-serve timeout 240s node test/huge-replies.mjs
-      - &unheard_messages
-        name: Check that only listening clients pay for large WebSocket messages
-        if: ${{ !cancelled() && steps.shell_setup.outcome == 'success' }}
-        run: |
-          timeout 60s node test/unheard-messages.mjs
-          KS_HOST=out/ks-serve timeout 60s node test/unheard-messages.mjs
-      - &download_bytes
-        name: Check that downloads arrive whole, in little memory
-        if: ${{ !cancelled() && steps.shell_setup.outcome == 'success' }}
-        run: |
-          timeout 60s node test/download-bytes.mjs
-          KS_HOST=out/ks-serve timeout 60s node test/download-bytes.mjs
-      - &raw_bodies
-        name: Check that bodies reach the page as raw bytes
-        if: ${{ !cancelled() && steps.shell_setup.outcome == 'success' }}
-        run: |
-          timeout 60s node test/raw-bodies.mjs
-          KS_HOST=out/ks-serve timeout 60s node test/raw-bodies.mjs
-      - &raw_uploads
-        name: Check that uploads leave the page as raw bytes
-        if: ${{ !cancelled() && steps.shell_setup.outcome == 'success' }}
-        run: |
-          timeout 120s node test/raw-uploads.mjs
-          KS_HOST=out/ks-serve timeout 120s node test/raw-uploads.mjs
       - &host_survives
         name: Check that a page's bad lines, dates and long texts leave the other pages alone on both hosts
         if: ${{ !cancelled() && steps.shell_setup.outcome == 'success' }}
@@ -2642,14 +2623,6 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/enlarged-canvas.mjs
           KS_HOST=out/ks-serve timeout 60s node test/enlarged-canvas.mjs
-      - &canvas_extremes
-        name: Draw on canvases with extreme numbers on both hosts
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        env:
-          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
-        run: |
-          KS_HOST= timeout 90s node test/canvas-extremes.mjs
-          KS_HOST=out/ks-serve timeout 90s node test/canvas-extremes.mjs
       - &canvas_drawing
         name: Check circles, blurred shadows and letters on canvases on both hosts
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -2658,6 +2631,14 @@ jobs:
         run: |
           KS_HOST= timeout 90s node test/canvas-drawing.mjs
           KS_HOST=out/ks-serve timeout 90s node test/canvas-drawing.mjs
+      - &canvas_extremes
+        name: Draw on canvases with extreme numbers on both hosts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 90s node test/canvas-extremes.mjs
+          KS_HOST=out/ks-serve timeout 90s node test/canvas-extremes.mjs
       - &playwright_source
         name: Check out the scorecard Playwright tests
         if: ${{ !cancelled() && steps.wpt_runner.outcome == 'success' && steps.build.outcome == 'success' }}
@@ -2935,8 +2916,6 @@ jobs:
       - *driver_navigation
       - *control_changes
       - *shell_setup
-      - *crypto_many_bytes
-      - *curve_keys
       - *api
       - *kept_text
       - *kept_objects
@@ -2957,16 +2936,18 @@ jobs:
       - *dom
       - *xml_names
       - *narrow_lookups
-      - *compiled_dom_calls
-      - *compiled_results
+      - *building_ways
+      - *unshown_styles
       - *parent_class_rules
       - *quirks_names
       - *quirks_restyles
       - *quirks_lookups
       - *quirks_ids
       - *has_answers
-      - *building_ways
       - *sibling_places
+      - *compiled_results
+      - *compiled_frames
+      - *compiled_dom_calls
       - *forms
       - *listboxes
       - *modules
@@ -2975,19 +2956,17 @@ jobs:
       - *kept_layout
       - *percent_margins
       - *kept_margins
+      - *kept_fill
       - *quirks_flow
+      - *quirks_keep
       - *letter_paint
       - *media
       - *private_file_bytes
-      - *page_replies
       - *huge_replies
-      - *unheard_messages
-      - *download_bytes
-      - *raw_bodies
-      - *raw_uploads
       - *host_survives
       - *webgl
       - *kept_nodes
+      - *computed_reads
       - *dom_members
       - *report_attempt
       - *send_report
@@ -3011,17 +2990,15 @@ jobs:
       - *select_tests
       - *gc
       - *queue_operations
-      - *many_properties
       - *structured_clones
-      - *structured_clones
-      - *worker_bytes
       - *class_static_order
+      - *many_properties
       - *node_regressions
       - *load_transitions
       - *transform_toggles
       - *transition_lists
-      - *many_variables
       - *transition_events
+      - *many_variables
       - *native_regressions
       - *data_views
       - *typed_elements
@@ -3036,31 +3013,31 @@ jobs:
       - *unchanged_pictures
       - *transparent_captures
       - *svg_layers
-      - *repeated_svg
       - *svg_file_text
       - *svg_file_names
       - *kept_drawings
+      - *repeated_svg
       - *attribute_places
+      - *attribute_names
       - *kept_attributes
       - *event_paths
       - *observed_building
       - *animation_frames
+      - *animation_cancels
+      - *timeline_ranges
+      - *element_questions
+      - *focus_scrolled
+      - *has_focus_restyles
       - *selection_depth
       - *isolated_members
       - *hover_leaves
       - *fragment_ranges
-      - *focus_scrolled
-      - *has_focus_restyles
-      - *animation_cancels
-      - *timeline_ranges
       - *startup
       - *input_labels
       - *launchers
       - *indexeddb_changes
       - *indexeddb_keys
       - *network_lists
-      - *http_cache_size
-      - *legacy_encodings
       - *lato
       - *lazy_patterns
       - *pattern_starts
@@ -3079,6 +3056,8 @@ jobs:
       - *selection_steps
       - *shell_setup
       - *smooth_steps
+      - *crypto_many_bytes
+      - *curve_keys
       - *style_writes
       - *playwright_source
       - *jpeg_images
@@ -3090,8 +3069,8 @@ jobs:
       - *tab_stops
       - *canvas_shortcuts
       - *enlarged_canvas
-      - *canvas_extremes
       - *canvas_drawing
+      - *canvas_extremes
       - *report_attempt
       - *send_report
 

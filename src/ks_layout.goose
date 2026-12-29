@@ -474,6 +474,7 @@ fn layout_pass(es: Es&, size_only: bool) -> bool {
         es.tcells.clear();
         es.trows.clear();
         es.tcols.clear();
+        es.tasked.clear();
         es.tedge.clear();
         es.tlines.clear();
         es.tc.clear();
@@ -809,7 +810,10 @@ fn build_tops(es: Es&, r: i64) {
                 bx_set_top(es, b, i * 2 + 1);
                 if es.boxes[b].out < 3 { es.boxes[b].out = 4; }
             }
+            let deep = es.keeping && n < es.kept.len && es.kept[n].dirt == DIRT_DEEP;
+            if deep { es.keep_deep += 1; }
             build_box(es, n, r, st);
+            if deep { es.keep_deep -= 1; }
             let b = es.nodes[n].box;
             if b >= 0 && es.boxes[b].node == n {
                 bx_set_top(es, b, i * 2 + 2);
@@ -2248,8 +2252,13 @@ fn fill_width(es: const Es&, b: i64, cbw: f64) -> f64 {
 fn fill_height(es: const Es&, b: i64, cbh: f64) -> f64 {
     let e = sizing_vedge(es, b);
     if es.fill_box == b && es.fill_h >= 0.0 { return max(es.fill_h, e); }
-    var above = bx_mt(es, b);
-    var below = bx_mb(es, b);
+    let open_t, open_b = fill_open(es, b);
+    return max(cbh - (if open_t { 0.0 } else { bx_mt(es, b) }) - (if open_b { 0.0 } else { bx_mb(es, b) }), e);
+}
+// Can the margins above and below b meet those of the block it is in?
+fn fill_open(es: const Es&, b: i64) -> bool, bool {
+    var above = false;
+    var below = false;
     if es.boxes[b].out == 0 && !es.boxes[b].inl {
         var p = es.boxes[b].parent;
         while p >= 0 && es.boxes[p].kind == BX_BLOCK && !es.boxes[p].inl &&
@@ -2259,11 +2268,27 @@ fn fill_height(es: const Es&, b: i64, cbh: f64) -> f64 {
             let against = es.axis_box >= 0 && es.boxes[p].st >= 0 && (writing_axis(aligned_mode(es, p)) > 0) != es.axis_lr;
             let open_t = bx_bt(es, p) + bx_pt(es, p) == 0.0;
             let open_b = bx_bb(es, p) + bx_pb(es, p) == 0.0;
-            if if against { open_b } else { open_t } { above = 0.0; }
-            if if against { open_t } else { open_b } { below = 0.0; }
+            if if against { open_b } else { open_t } { above = true; }
+            if if against { open_t } else { open_b } { below = true; }
         }
     }
-    return max(cbh - above - below, e);
+    return above, below;
+}
+// What the heights of b go by in the box around it, beside its height: where
+// that is from (LBox.quirk_h) and, for one that fills it, what margins meet.
+fn fill_around(es: const Es&, b: i64) -> u8 {
+    let st = es.boxes[b].st;
+    var fills = false;
+    for p in [X_HEIGHT, X_MIN_HEIGHT, X_MAX_HEIGHT] {
+        let v = sv(es, st, p);
+        fills = fills || fills_up(s_kw(es, st, p)) || v.k == CV_SIZE && v.b as i64 == W_STRETCH;
+    }
+    var up = es.boxes[b].parent;
+    while up >= 0 && es.boxes[up].anon { up = es.boxes[up].parent; }
+    let far: u8 = if up >= 0 && es.boxes[up].quirk_h { 4 } else { 0 };
+    if !fills { return far; }
+    let above, below = fill_open(es, b);
+    return (if above { 1 } else { 0 }) + (if below { 2 } else { 0 }) + far;
 }
 // A legend displaces the content origin, but is not part of the
 // authored border. Its space comes out of a definite content height.
@@ -3677,9 +3702,34 @@ recursive fn intrinsic(es: Es&, b: i64) -> f64, f64 {
 recursive fn intrinsic_content(es: Es&, b: i64) -> f64, f64 {
     return intrinsic_content_in(es, b, -1.0);
 }
+// Measuring takes padding and margins that are a share of a width for none.
+// Boxes that are laid out already get theirs back after it.
+fn edges_hold(es: Es&, b: i64) {
+    let at = es.boxes[b].edges;
+    if at >= 0 && (es.boxes[b].laid == es.lay_gen || es.boxes[b].kind == BX_INLINE) { es.edges_put.push(EdgePut { box: b, edges: es.b_edges[at] }); }
+}
+fn edges_back(es: Es&, mark: i64) {
+    for i in mark..es.edges_put.len {
+        let had = es.edges_put[i];
+        let now = es.b_edges[es.boxes[had.box].edges];
+        // How wide it is at least and at most was with the other padding.
+        if now.pl + now.pr != had.edges.pl + had.edges.pr { bx_set_imin(es, had.box, -1.0); }
+        es.b_edges[es.boxes[had.box].edges] = had.edges;
+    }
+    es.edges_put.resize(mark);
+}
 // Percentage block constraints on a grid can affect how many columns fit.
 // Pass its containing height separately from the height its children see.
 recursive fn intrinsic_content_in(es: Es&, b: i64, cbh: f64) -> f64, f64 {
+    if es.boxes[b].laid != es.lay_gen { let lo, hi = intrinsic_parts(es, b, cbh); return lo, hi; }
+    let mark = es.edges_put.len;
+    var c: i64 = es.boxes[b].first;
+    while c >= 0 { edges_hold(es, c); c = es.boxes[c].next; }
+    let lo, hi = intrinsic_parts(es, b, cbh);
+    edges_back(es, mark);
+    return lo, hi;
+}
+recursive fn intrinsic_parts(es: Es&, b: i64, cbh: f64) -> f64, f64 {
     let legend = legend_of(es, b);
     if legend >= 0 {
         let a, z = intrinsic(es, legend);
@@ -4330,13 +4380,13 @@ recursive fn lay(es: Es&, b: i64, bw: f64, bh: f64, cbh: f64) {
     if es.storing { lay_apart(es, es.boxes[b].parent); }
     if kept {
         let x = es.boxes[b];
-        memo = LayMemo { known: x.known, turn: if es.axis_box < 0 { if bfc { 0 } else { FLOW_TURN } } else { (if es.axis_lr { 2 } else { 1 }) + (if es.axis_sideways { 2 } else { 0 }) }, bw: bw, bh: bh, cbh: cbh, ih: es.ih, edges: if x.edges >= 0 { es.b_edges[x.edges] } else { BoxEdges {} } };
+        memo = LayMemo { known: x.known, around: fill_around(es, b), turn: if es.axis_box < 0 { if bfc { 0 } else { FLOW_TURN } } else { (if es.axis_lr { 2 } else { 1 }) + (if es.axis_sideways { 2 } else { 0 }) }, zero: es.zero_cell >= 0, bw: bw, bh: bh, cbh: cbh, ih: es.ih, edges: if x.edges >= 0 { es.b_edges[x.edges] } else { BoxEdges {} } };
         if es.lay_paying != b && (again || es.keeping) && lay_known(es, b, memo, again, stored) { return; }
     }
     es.boxes[b].owed = false;
     if es.keeping { keep_open(es, b); }
     es.boxes[b].laid = es.lay_gen;
-    if stored { lay_put(es, b, LAY_NOT); }
+    if stored || es.storing && b < es.lay_in.len && es.lay_in[b] >= 0 { lay_put(es, b, LAY_NOT); }
     let floats = es.floats.len;
     es.lay_depth += 1;
     let misses = es.pct_miss;
@@ -4396,7 +4446,7 @@ recursive fn lay(es: Es&, b: i64, bw: f64, bh: f64, cbh: f64) {
 // owes its contents until the outermost box is done.
 fn lay_kept(es: Es&, b: i64) -> bool {
     let x = es.boxes[b];
-    // A table moves what is in its cells, and columns lay out more than once.
+    // Cells are measured only once in a layout, and columns lay out more than once.
     if x.first < 0 || x.ifc || x.anon || is_cell(es, b) || in_columns(es, b) || x.kind != BX_FLEX && x.kind != BX_GRID && x.kind != BX_BLOCK { return false; }
     if es.paginating || es.flow_reuse || es.col_deep > 0 || es.subs.len > 0 || es.pad_shim_box >= 0 { return false; }
     while es.lay_last.len <= b { es.lay_last.push(-1); es.lay_debt.push(-1); }
@@ -4425,7 +4475,7 @@ fn lay_known(es: Es&, b: i64, want: const LayMemo&, again: bool, before: bool) -
     var tries: i64 = 0;
     while at >= 0 && tries < 64 {
         let m = es.lay_memos[at];
-        if (if at >= es.lay_pass0 { again } else { before }) && m.bw == want.bw && m.bh == want.bh && m.cbh == want.cbh && m.ih == want.ih && m.known == want.known && m.turn == want.turn && same_edges(m.edges, want.edges) {
+        if (if at >= es.lay_pass0 { again } else { before }) && m.bw == want.bw && m.bh == want.bh && m.cbh == want.cbh && m.ih == want.ih && m.known == want.known && m.around == want.around && m.turn == want.turn && m.zero == want.zero && same_edges(m.edges, want.edges) {
             es.boxes[b].w = m.bw; es.boxes[b].h = m.h;
             bx_set_b0(es, b, m.b0); bx_set_b1(es, b, m.b1); bx_set_mbos(es, b, m.mbo, m.mb_neg); bx_set_cdy(es, b, m.cdy); bx_set_cont(es, b, m.cont);
             bx_set_lw(es, b, m.bw); bx_set_lh(es, b, m.bh); bx_set_lc(es, b, m.cbh);
@@ -4440,6 +4490,12 @@ fn lay_known(es: Es&, b: i64, want: const LayMemo&, again: bool, before: bool) -
         tries += 1;
     }
     return false;
+}
+// The cell that b is, or is in.
+fn cell_around(es: const Es&, b: i64) -> i64 {
+    var c = b;
+    while c >= 0 && !is_cell(es, c) && !(es.boxes[c].anon && es.boxes[c].parent >= 0 && es.boxes[es.boxes[c].parent].kind == BX_ROW) { c = es.boxes[c].parent; }
+    return c;
 }
 // Put in place what b and the boxes in it owe, from the outside in.
 recursive fn lay_owing(es: Es&, b: i64) {
@@ -4460,7 +4516,14 @@ recursive fn lay_owing(es: Es&, b: i64) {
         bx_set_lw(es, b, -1.0); bx_set_lh(es, b, -3.0);
         es.lay_paying = b;
         es.lay_depth += 1;
+        // A cell's contents have been moved to where its row has them.
+        let cdy = bx_cdy(es, b);
+        let b0 = bx_b0(es, b);
+        let zero = es.zero_cell;
+        es.zero_cell = if m.zero { cell_around(es, b) } else { -1 };
         lay(es, b, m.bw, m.bh, m.cbh);
+        es.zero_cell = zero;
+        if is_cell(es, b) { bx_set_cdy(es, b, cdy); bx_set_b0(es, b, b0); }
         es.lay_depth -= 1;
         es.lay_paying = paying;
         es.pct_miss = misses;
@@ -5007,6 +5070,7 @@ recursive fn lay_blocks(es: Es&, b: i64, cw: f64, ch: f64, auto_h: bool) -> f64 
         // flow and paint, but allow positioned descendants to escape it.
         if out_ < 3 && (es.clamp.over || es.clamp.left == 0 && !es.boxes[c].anon) {
             es.boxes[c].cut = true;
+            if es.keeping && es.boxes[c].laid > 0 && es.boxes[c].laid != es.lay_gen { es.keep_cut.push(c as i32); }
             if !blank_text(es, c) { es.clamp.over = true; }
             c = es.boxes[c].next;
             continue;

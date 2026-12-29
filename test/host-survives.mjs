@@ -19,10 +19,7 @@ const [,, flag, path, assets] = process.argv, own = path + '-own';
 const bad = {
   json: '{oops\\n', null: 'null\\n', event: '{"event":5}\\n', post: '{"post":"fetch"}\\n', port: '{"post":"port","data":{"out":"x"}}\\n', shape: '{"post":"sharedWorker","data":{}}\\n',
   heavy: () => '[' + '[],'.repeat(28e6) + '1]\\n', endless: () => Buffer.alloc(6e8, 97),
-  behind: () => '#B 1 {"post":"broadcast","data":{"name":"x","more":[' + '[],'.repeat(28e6) + '1]}}\\na', long: '#B 134217700 {"post":"broadcast","data":{"name":"x"}}\\n',
-  unread: () => '#B 3 {"post":"port","data":{"to":' + to + ',"plain":true}}\\nc\\x01\\x02',
 };
-let to; // the port that last got a message
 const engine = spawn(${JSON.stringify(join(out, 'ks-engine'))}, [flag, own, assets], {stdio: ['pipe', 'pipe', 'inherit']});
 process.stdin.on('end', () => { engine.kill('SIGKILL'); process.exit(); }).resume();
 engine.stdout.pipe(process.stdout);
@@ -34,9 +31,8 @@ net.createServer(host => {
     tail = lines.pop();
     for (const line of lines) {
       host.write(line + '\\n', 'latin1');
-      to = /"post":"port","data":\\{"to":("[^"]*"|\\d+)/.exec(line)?.[1] ?? to;
       const more = bad[/add:(\\w+):/.exec(line)?.[1]];
-      if (more) host.write(typeof more === 'string' ? more : more(), 'latin1');
+      if (more) host.write(typeof more === 'string' ? more : more());
     }
   });
   host.on('data', data => page.write(data));
@@ -72,20 +68,6 @@ try {
   for (const name of ['json', 'null', 'event', 'post', 'port', 'shape']) await run(`a bad line: ${name}`, say, 'here', name);
   await run('a line that becomes too many objects', say, 'gone', 'heavy');
   await run('a line without an end', say, 'gone', 'endless');
-  await run('a line with bytes that becomes too many objects', say, 'gone', 'behind');
-  await run('a line with more bytes than a page may send', say, 'gone', 'long');
-  await run('bytes that nobody can read, for a port that moves on', async () => {
-    const worker = new Worker(URL.createObjectURL(new Blob(['let port; onmessage = ({ports}) => { if (ports[0]) { port = ports[0]; postMessage("has it"); } else try { postMessage("back", [port]); } catch (e) { postMessage(String(e)); } }'])));
-    const said = () => new Promise(r => { worker.onmessage = r; }), {port1, port2} = new MessageChannel(), got = [];
-    worker.postMessage('', [port2]); await said();
-    port1.postMessage('before'); console.log('add:unread:'); await new Promise(r => setTimeout(r, 200)); port1.postMessage('after');
-    await new Promise(r => setTimeout(r, 200)); worker.postMessage('');
-    const {data, ports: [port]} = await said();
-    if (!port) return data;
-    port.onmessageerror = () => got.push('error'); port.onmessage = e => got.push(e.data);
-    await new Promise(r => setTimeout(r, 200));
-    return got.join();
-  }, 'before,error,after');
 
   // V8 can't split these dates into parts.
   await run('dates with the year of the week', () => [

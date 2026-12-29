@@ -68,6 +68,7 @@ try {
   const large = await browser.newPage();
   await large.setContent(`<style>.List > .row:first-child{color:red}.row + .row{margin:1px}.on b{color:blue}input:focus + b{color:red}</style>` +
     `<p id=p><input id=t><b>b</b></p><div class=list id=list>${'<div class=row><b>b</b></div>'.repeat(3000)}</div>`);
+  // (Each step has a name of its own: a few share their bit in the filter of names in rules.)
   const [all, ...few] = await large.evaluate(() => {
     const p = document.getElementById('p'), t = document.getElementById('t'), list = document.getElementById('list');
     const row = list.children[1500], of = list.lastElementChild;
@@ -78,8 +79,8 @@ try {
     };
     return [
       time(k => document.documentElement.style.fontSize = `${10 + k}px`),
-      time(k => list.dataset.k = k),
-      time(k => row.dataset.k = k),
+      time(k => list.setAttribute(`data-a${k}`, k)),
+      time(k => row.setAttribute(`data-b${k}`, k)),
       time(k => p.className = `k${k}`),
       time(k => row.className = `row k${k}`),
       time(k => k % 2 ? t.blur() : t.focus()),

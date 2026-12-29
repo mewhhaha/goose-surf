@@ -83,8 +83,7 @@ root struct Packer {
     steps: CloneStep[>..] = [],
     keys: i64[>..] = [],
     protos: i64[>..] = [],    // prototypes of class instances, for the caller to judge
-    shares: bool = false,     // the reader is in this process
-    texts: i64[>..] = [],     // and gets the long strings apart
+    texts: i64[>..] = [],     // the long strings
 }
 fn pack_num(p: Packer&, n: i64) {
     var u = n as! u64;
@@ -206,7 +205,7 @@ fn pack_value(es: Es&, p: Packer&, v: Val) -> bool {
     }
     if v.k == VK_STR {
         if p.now { p.out.push(PACK_STR); pack_num(p, v.r); }
-        else if p.shares && es.strs[v.r].len >= PACK_LONG_MIN { p.out.push(PACK_LONG); pack_num(p, p.texts.len); p.texts.push(v.r); }
+        else if es.strs[v.r].len >= PACK_LONG_MIN { p.out.push(PACK_LONG); pack_num(p, p.texts.len); p.texts.push(v.r); }
         else { pack_text(es, p, v.r); }
         return true;
     }
@@ -610,11 +609,10 @@ fn unpack_step(es: Es&, u: Unpacker&) {
         }
     }
 }
-const UNREADABLE: const u8[:] = "The data of a clone could not be read";
 fn unpack_all(es: Es&, u: Unpacker&) -> Val, bool {
     let v = unpack_value(es, u);
     while u.steps.len > 0 && !u.bad { unpack_step(es, u); }
-    if u.bad || u.pos != u.b.len { return v_undef(), throw_type(es, UNREADABLE); }
+    if u.bad || u.pos != u.b.len { return v_undef(), throw_type(es, "The data of a clone could not be read"); }
     return v, true;
 }
 fn clone_protos(es: Es&, p: const Packer&, list: Val) {
@@ -633,13 +631,13 @@ fn native_clone(es: Es&, id: i64, ab: i64, argc: i64) -> Val, bool {
         let v, ok = unpack_all(es, u);
         return v, ok;
     }
-    if id == 1791 { // packPlain(value, prototypes, moved, texts): a buffer with its bytes, or undefined. Objects in the list `moved` get only a number, long strings go to the list `texts`. Without `texts` the buffer holds those too, for another process
+    if id == 1791 { // packPlain(value, prototypes, moved, texts): a buffer with its bytes, or undefined. Objects in the list `moved` get only a number, long strings go to the list `texts`
+        var p = Packer {};
         let moved = arg(es, ab, argc, 2);
-        let texts = arg(es, ab, argc, 3);
-        var p = Packer { shares: texts.k == VK_OBJ };
         for i in es.objs[moved.r].el_len as i64 { let _n = numbered(p.seen, el_get(es, moved.r, i).r); }
         if !pack_all(es, p, a0) { return v_undef(), true; }
         clone_protos(es, p, a1);
+        let texts = arg(es, ab, argc, 3);
         for s in p.texts { el_push(es, texts.r, v_str(s)); }
         let o = buffer_new(es, 0, realm_proto(es, builtin_world(es), -100));
         es.objs[o].b = p.out.len;
@@ -648,7 +646,6 @@ fn native_clone(es: Es&, id: i64, ab: i64, argc: i64) -> Val, bool {
     }
     // 1792: unpackPlain(buffer, moved, texts): what packPlain made the buffer of, with these objects for the moved ones
     var u = Unpacker {};
-    if a0.k != VK_OBJ || es.objs[a0.r].cls != OC_BUFFER { return v_undef(), throw_type(es, UNREADABLE); }
     let from = es.objs[a0.r];
     u.b.append(es.bytes[from.a..from.a + from.b]);
     for i in es.objs[a1.r].el_len as i64 { u.made.push(el_get(es, a1.r, i).r); }

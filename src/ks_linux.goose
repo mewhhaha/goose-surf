@@ -7,9 +7,15 @@ import binary;
 
 extern fn ksl_read(out: u8[:], fd: i64) -> i64;
 extern fn ksl_discard(data: u8[:]) -> i64;
+extern fn ksl_release_u8(last: u8[:], room: i64) -> i64;
+extern fn ksl_release_bool(last: bool[:], room: i64) -> i64;
 extern fn ksl_release_u16(last: u16[:], room: i64) -> i64;
 extern fn ksl_release_i64(last: i64[:], room: i64) -> i64;
 extern fn ksl_release_u64(last: u64[:], room: i64) -> i64;
+extern fn ksl_release_f64(last: f64[:], room: i64) -> i64;
+extern fn ksl_release_past_i32(last: i32&, room: i64) -> i64;
+extern fn ksl_release_past_i64(last: i64&, room: i64) -> i64;
+extern fn ksl_release_past_u64(last: u64&, room: i64) -> i64;
 extern fn ksl_write(data: const u8[:], fd: i64) -> i64;
 extern fn ksl_close(fd: i64) -> i64;
 extern fn ksl_lseek(fd: i64, offset: i64, whence: i64) -> i64;

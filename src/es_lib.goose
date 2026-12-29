@@ -1229,7 +1229,7 @@ recursive fn native_object(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i
         101, 102, 103 => {
             let o, ok = to_object(es, a0);
             if !ok { return v_undef(), false; }
-            if es.objs[o].cls == OC_PLAIN && es.objs[o].seed_idx < 0 && !es.objs[o].indexed && !es.kept_any && (es.objs[o].count as i64) <= 64 {
+            if es.objs[o].cls == OC_PLAIN && es.objs[o].seed_idx == -1 && !es.objs[o].indexed && (es.objs[o].count as i64) <= 64 {
                 let cnt: i64 = es.objs[o].count;
                 var fast_ok = true;
                 var p: i64 = es.objs[o].first;

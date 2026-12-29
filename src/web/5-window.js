@@ -27,12 +27,13 @@ onHandlers(G.HTMLBodyElement.prototype, WINDOW_EVENTS);
 // legend may matter to a custom form control, and whether any element has an
 // XML namespace prefix. The last one is for registries that pages make.
 // WATCH_RANGES and the like in ks_web.goose are the places in this list.
+// K.directStyles has the names of computed styles that the host reads itself.
 const domWatch = K.domWatch = [
   observers, ranges, iterators, customs, false, false, false,
   watches.flags, watches.names && watches.names.size > 0 ? [...watches.names] : null, -1,
   K.cssStylePropsProto, K.cssStyleProxy, K.cssCsElSym, CSSStyleDeclaration.prototype.getPropertyValue,
   NodeList.prototype, HTMLCollection.prototype, K.cssCsPeSym, 'before', 'after', K.domCacheSym, false,
-  UP, ATTRS, ARIA_REFS, OWNER, THOST, !!K.scoped, Node.prototype,
+  UP, ATTRS, ARIA_REFS, OWNER, THOST, !!K.scoped, Node.prototype, K.directStyles,
 ];
 watches.doms.add(domWatch);
 let document = $.document();
@@ -158,6 +159,7 @@ getter('visualViewport', () => visualViewportObj);
   for (const k of ['count', 'timeEnd', 'log', 'warn']) { const f = c[k]; say[k] = (...a) => f.apply(c, a); }
   const named = l => (l === undefined ? 'default' : str(l));
   const took = l => { const ms = performance.now() - timers.get(l); return `${l}: ${ms >= 1000 ? (ms / 1000).toFixed(3) + ' s' : ms.toFixed(3).replace(/\.?0+$/, '') + ' ms'}`; };
+  const taskRun = { run(f) { return f(); } }.run;
   const more = {
     count(label = undefined) { label = named(label); counts.set(label, (counts.get(label) || 0) + 1); say.count(`${label}: ${counts.get(label)}`); },
     countReset(label = undefined) { label = named(label); if (counts.has(label)) counts.set(label, 0); else say.warn(`Count for '${label}' does not exist`); },
@@ -166,9 +168,10 @@ getter('visualViewport', () => visualViewportObj);
     timeEnd(label = undefined) { label = named(label); if (timers.has(label)) { say.timeEnd(took(label)); timers.delete(label); } else say.warn(`Timer '${label}' does not exist`); },
     timeStamp() {}, profile() {}, profileEnd() {},
     context() { return G.console; },
-    createTask(name) { if (typeof name !== 'string' || !name) throw new TypeError('First argument must be a non-empty string.'); return { run(f) { return f(); } }; },
+    createTask(name) { if (typeof name !== 'string' || !name) throw new TypeError('First argument must be a non-empty string.'); return { run: taskRun }; },
   };
   for (const k of Object.keys(more)) c[k] = more[k];
+  if (K._prejit) K._prejit.push(c.createTask, taskRun);
   c.memory = { jsHeapSizeLimit: 2248146944, totalJSHeapSize: 10000000, usedJSHeapSize: 10000000 };
   for (const k of Object.getOwnPropertyNames(c)) Object.defineProperty(c, k, { enumerable: true });
   Object.setPrototypeOf(c, Object.create(Object.prototype));
@@ -271,7 +274,19 @@ $.lowerDOM(domWatch, Document.prototype.createElement, Node.prototype.appendChil
   Object.getOwnPropertyDescriptor(Element.prototype, 'attributes').get,
   Object.getOwnPropertyDescriptor(NamedNodeMap.prototype, 'length').get,
   Object.getOwnPropertyDescriptor(DOMTokenList.prototype, 'length').get,
-  Document.prototype.getElementById);
+  Document.prototype.getElementById,
+  Element.prototype.removeAttribute,
+  Element.prototype.setAttributeNS,
+  Object.getOwnPropertyDescriptor(Document.prototype, 'head').get,
+  Node.prototype.contains,
+  Object.getOwnPropertyDescriptor(Node.prototype, 'nodeValue').get,
+  Object.getOwnPropertyDescriptor(Node.prototype, 'textContent').get,
+  Element.prototype.matches,
+  Element.prototype.closest,
+  Object.getOwnPropertyDescriptor(Element.prototype, 'assignedSlot').get,
+  Object.getOwnPropertyDescriptor(Element.prototype, 'scrollTop').get,
+  Object.getOwnPropertyDescriptor(Element.prototype, 'scrollLeft').get,
+  Element.prototype.checkVisibility);
 const raf = new Map(), rafOff = new Set();
 let rafSeq = 0, presented = 1;
 // A positive number identifies a completed frame with a successor due.

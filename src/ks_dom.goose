@@ -257,9 +257,13 @@ fn mark_focus_change(es: Es&, old_f: i64, old_seen: bool, had_part: i64, new_f: 
     // the next layout, or by layout_ensure if there is none.
     let old_field = old_f >= 0 && is_text_control(es, old_f);
     let new_field = new_f >= 0 && is_text_control(es, new_f);
-    if old_f != new_f && (es.snaps.len > 0 ||
-       (old_f >= 0 && !old_field && sel_writable(es, old_f)) || (new_f >= 0 && !new_field && sel_writable(es, new_f))) {
+    if old_f != new_f && ((old_f >= 0 && !old_field && sel_writable(es, old_f)) || (new_f >= 0 && !new_field && sel_writable(es, new_f))) {
         touch_shown(es);
+        return;
+    }
+    // Snapping is seen to after the layout, whatever that keeps.
+    if old_f != new_f && es.snaps.len > 0 {
+        touch_styles(es);
         return;
     }
     if !es.rule_stale && (sx_pseudo_dep & 1) == 0 && (es.has_gate_mask & 1) == 0 &&
@@ -437,7 +441,9 @@ fn touch_sheets(es: Es&, n: i64) {
 fn touch_top(es: Es&, n: i64) {
     es.use_ver += 1;
     if !node_connected(es, n) { touch_shown_inc(es); es.layout_struct_dirty = true; return; }
-    if !touch_in(es, n, SHADOW_ALONE) { return; }
+    let light = touch_in(es, n, SHADOW_ALONE);
+    keep_note(es, n, true);
+    if !light { return; }
     if es.any_parts || es.vts.len > 0 || es.nodes[n].parent == es.doc ||
        es.sx_has > 0 && (es.has_any || es.has_state || es.has_gate_any || es.has_gate_state || (es.has_gate_mask & 8) != 0) { es.sd_full = true; return; }
     es.layout_struct_dirty = true;
