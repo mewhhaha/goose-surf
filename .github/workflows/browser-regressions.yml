@@ -139,6 +139,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/queue-operations.mjs
           KS_HOST=out/ks-serve timeout 60s node test/queue-operations.mjs
+      - &structured_clones
+        name: Check structured clones of random values and their cost on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/structured-clones.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/structured-clones.mjs
       - &node_regressions
         name: Run regressions on the Node host
         env:
@@ -2348,6 +2355,7 @@ jobs:
       - *select_tests
       - *gc
       - *queue_operations
+      - *structured_clones
       - *node_regressions
       - *transform_toggles
       - *transition_lists
