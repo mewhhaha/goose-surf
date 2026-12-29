@@ -2105,8 +2105,8 @@ fn gc_images(es: Es&) {
 // again: the next frame often loads the same scripts. Most commands generate
 // only transient code, too short or without an address, and that goes at once.
 const KEEP_COLLECTIONS: i64 = 8;
-const KEEP_BYTES: i64 = 33554432;
-const KEEP_FROM: i64 = 1024;
+const KEEP_BYTES: i64 = 67108864;
+const KEEP_FROM: i64 = 1024; // bytes of text
 fn script_end(es: const Es&, i: i64) -> ScriptMark {
     return if i + 1 < es.scripts.len { es.scripts[i + 1] } else { script_mark(es, es.src.len) };
 }
