@@ -1215,6 +1215,7 @@ fn node_insert(es: Es&, parent: i64, n: i64, before: i64) {
     if prev >= 0 { es.nodes[prev].next = n as i32; } else { es.nodes[parent].first = n as i32; }
     if before >= 0 { es.nodes[before].prev = n as i32; } else { es.nodes[parent].last = n as i32; }
     es.nodes[parent].child_ver += 1;
+    keep_joined(es, n);
     if es.any_dom_inspect {
         let r = dom_mut_realm(es, parent);
         if r >= 0 { dom_mut_push(es, r, 1, parent, n, prev, -1, -1); }
