@@ -2688,8 +2688,9 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
     if id >= 1507 && id < 1565 { return native_realm(es, id, a0, arg(es, ab, argc, 1), arg(es, ab, argc, 2)); }
     let a1 = arg(es, ab, argc, 1);
     let a2 = arg(es, ab, argc, 2);
-    if id == 1460 {
-        if argc >= 1 && truthy(es, a0) && !es.font_unit_used && !es.sd_full && es.realms.len == 1 && es.style_ver == es.dom_ver {
+    if id == 1460 { // touch(a node to paint again, or true for the fonts)
+        if a0.k == VK_OBJ { touch_paint(es, node_of(es, a0)); }
+        else if argc >= 1 && truthy(es, a0) && !es.font_unit_used && !es.sd_full && es.realms.len == 1 && es.style_ver == es.dom_ver {
             es.dom_ver += 1;
             es.render_all = es.dom_ver;
             es.style_ver = es.dom_ver;
@@ -3676,7 +3677,7 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
             }
             c = node_next(es, c, n);
         }
-        touch_document(es, n);
+        touch_control(es, n, 0, false);
         return v_undef(), true;
     }
     if id >= 1450 { return native_layout(es, id, a0, a1, a2); }
@@ -3954,7 +3955,8 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
                     }
                 }
             }
-            touch_document(es, n);
+            // Without a value it can be of another type.
+            if is_nullish(a1) { touch_document(es, n); } else { touch_control(es, n, 0, true); }
             return v_undef(), true;
         },
         1433 => { return v_int(es.nodes[n].state), true; },
@@ -3965,7 +3967,7 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
             // A custom element that is set up can be a control from then on.
             if ((was ^ es.nodes[n].state) & ((NS_CUSTOM | NS_FORM_ASSOC) as u16)) != 0 { es.form_ver += 1; }
             if (es.nodes[n].state & (NS_XML_DOC as u16)) != 0 { es.has_xml_docs = true; }
-            touch_document(es, n);
+            touch_control(es, n, (was ^ es.nodes[n].state) as i64, false);
             return v_undef(), true;
         },
         1439 => {

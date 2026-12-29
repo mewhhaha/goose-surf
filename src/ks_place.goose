@@ -6251,6 +6251,23 @@ fn field_layout(es: Es&, b: i64, clip: i64) {
         let left = x + lb_pl(es,q);
         es.boxes[b].iclip = clip_with(es,clip,left,y,left+w,q.ay+q.h-lb_bb(es,q)) as i32;
     }
+    field_measure(es,b,w,axis);
+}
+// Where a field stays as it is, but what is in it has changed.
+fn field_again(es: Es&, n: i64) {
+    let b = es.nodes[n].box as i64;
+    if b < 0 || b >= es.boxes.len || es.boxes[b].node != n { return; }
+    if es.boxes[b].ctl == CT_AREA { area_layout(es,b); }
+    else if es.boxes[b].ctl == CT_TEXT && date_kind(es,n) == 0 {
+        let q = es.boxes[b];
+        let axis = writing_axis(s_kw(es, q.st, X_WRITING_MODE));
+        field_measure(es,b,max(0.0, if axis != 0 { q.h - vedge(es,b) } else { q.w - hedge(es,b) }),axis);
+    }
+}
+fn field_measure(es: Es&, b: i64, w: f64, axis: i64) {
+    let n: i64 = es.boxes[b].node;
+    let st = es.boxes[b].st;
+    let vertical = axis != 0;
     let v = control_value(es,n);
     let z = es.strs[v];
     var sw = w;
