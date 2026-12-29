@@ -440,7 +440,9 @@ fn touch_sheets(es: Es&, n: i64) {
 fn touch_top(es: Es&, n: i64) {
     es.use_ver += 1;
     if !node_connected(es, n) { touch_shown_inc(es); es.layout_struct_dirty = true; return; }
-    if !touch_in(es, n, SHADOW_ALONE) { return; }
+    let light = touch_in(es, n, SHADOW_ALONE);
+    keep_note(es, n, true);
+    if !light { return; }
     if es.any_parts || es.vts.len > 0 || es.nodes[n].parent == es.doc ||
        es.sx_has > 0 && (es.has_any || es.has_state || es.has_gate_any || es.has_gate_state || (es.has_gate_mask & 8) != 0) { es.sd_full = true; return; }
     es.layout_struct_dirty = true;

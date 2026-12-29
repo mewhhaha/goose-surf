@@ -58,6 +58,9 @@ const cases = {
     't.textContent+=".none{width:3px}"', 't.sheet.insertRule("li::marker{font-size:2em}")', 'u.disabled=true', 't.textContent=".x{padding:9px}"', 't.textContent="html{font-size:20px}"', 't.textContent="@counter-style n{system:cyclic;symbols:nnn}li{list-style:n inside}"', 't.remove()'],
   'a sheet that is adopted': [`${flex}<div style="display:flex"><p class=x>a</p><b>b</b></div>`, 'const a=new CSSStyleSheet(); a.replaceSync(".x{margin:9px}p+b{float:left}"); document.adoptedStyleSheets=[a]', 'document.adoptedStyleSheets=[]'],
   'moved and hidden': [`${flex}<section><p>a</p></section><section id=t><div style="display:flex"><p>b</p></div></section>`, 't.previousSibling.before(t)', 't.hidden=true', 't.hidden=false', 't.style.display="contents"'],
+  'a dialog comes and goes': [`${flex}<p>a</p><div><dialog id=t><p>a</p><p>b</p></dialog><p id=u>${text}</p></div>`, 't.showModal()', 't.lastChild.textContent="longer text"', 'u.textContent="b"', 'u.parentNode.before("c")', 't.close()', 't.show()', 't.close()'],
+  'a popover comes and goes': [`${flex}<ol><li>a<li id=t popover>b<p>c</p></li><li id=u>d</ol>`, 't.showPopover()', 't.firstChild.data="e"', 'u.before(document.createElement("li"))', 't.hidePopover()', 't.remove()'],
+  'text in a box out of the flow': [`${flex}<div style="position:fixed;right:0;top:9px"><p id=t>a</p><p>b</p></div><div style="position:relative">${flex}<div style="position:absolute;bottom:0"><p id=u>a</p><p>b</p></div></div>`, 't.textContent="longer text"', 'u.textContent="longer text"', 't.remove()'],
 };
 
 function tools() {
@@ -226,6 +229,15 @@ try {
     [time(i => t.textContent = 'text ' + i), time(i => document.body.style.zoom = 1 + i % 2 / 10)];
   }`);
   assert.ok(cell < cells * 0.4, `a cell takes ${cell.toFixed(1)} ms, the whole table ${cells.toFixed(1)}`);
+  // Nor is a page around what comes to the top layer, or is fixed.
+  const top = await open(`<div>${'<div style="display:flex;padding:4px"><b>name</b><p>some text of a message</p></div>'.repeat(1500)}</div><div style="position:fixed;top:0"><p id=t>a</p></div><dialog><p>a</p></dialog><div id=u popover>a</div>`);
+  const [fixed, modal, below, popover, whole] = await top.evaluate(`{
+    const t = document.getElementById('t'), u = document.getElementById('u'), d = document.querySelector('dialog'), b = document.querySelector('p');
+    const time = f => { const list = []; for (let i = 0; i < 9; i++) { const from = performance.now(); f(i); document.body.offsetHeight; list.push(performance.now() - from); } return list.sort((a, b) => a - b)[4]; };
+    document.body.offsetHeight;
+    [time(i => t.textContent = 'text ' + i), time(i => i % 2 ? d.close() : d.showModal()), time(i => b.textContent = 'text ' + i), time(i => i % 2 ? u.hidePopover() : u.showPopover()), time(i => document.body.style.zoom = 1 + i % 2 / 10)];
+  }`);
+  for (const [name, ms] of Object.entries({'a fixed text': fixed, 'a dialog': modal, 'a text below a dialog': below, 'a popover': popover})) assert.ok(ms < whole / 2, `${name} takes ${ms.toFixed(1)} ms, the whole page ${whole.toFixed(1)}`);
   await browser.close();
   console.log(`ok: ${Object.keys(cases).length} cases and ${opt.pages} random pages; a text takes ${few.toFixed(1)} ms, a sheet ${sheet.toFixed(1)}, the whole page ${all.toFixed(1)}; a cell ${cell.toFixed(1)}, the whole table ${cells.toFixed(1)}`);
 } finally {

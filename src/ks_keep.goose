@@ -35,7 +35,7 @@ fn keep_known(es: Es&) { if es.kept_ver == es.dom_ver - 1 { es.kept_ver = es.dom
 // Nothing on the page goes by more than its own box, for now.
 fn keep_fits(es: const Es&) -> bool {
     return !es.quirks && !es.doc_quirks && !es.print && !es.paginating && !es.has_math && !lay_has_ruby && !es.has_emphasis &&
-        !es.any_letter && pe_line < 0 && es.tops.len == 0 && es.vts.len == 0 && es.vt_caps.count == 0 && !es.cvd_on &&
+        !es.any_letter && pe_line < 0 && es.vts.len == 0 && es.vt_caps.count == 0 && !es.cvd_on &&
         !es.svg_has_foreign && !es.has_intrinsic_sizes && es.remembered_sizes.len == 0 && !es.any_parts && !es.cq_used &&
         !es.has_anchor_names && es.shape_pics.len == 0 && es.subs.len == 0 && es.anchors.len == 0 && es.anchor_uses.len == 0 && es.try_pending.len == 0 &&
         !es.has_fit && !es.has_text_trim && !es.has_initial && es.col_runs.len == 0 && !es.framed_sizes &&
@@ -73,6 +73,8 @@ fn keep_begin(es: Es&) -> bool {
     if es.restyled { boxes_restyle(es); old_styles_free(es); }
     for k in es.keep_notes { if k.node < es.nodes.len { keep_mark(es, k.node, if k.deep { DIRT_DEEP } else { DIRT_OWN }); } }
     es.keep_notes.clear();
+    // What is in the top layer is found on the way through what it is in.
+    for t in es.tops { keep_mark(es, t, DIRT_OWN); }
     es.keeping = true;
     es.lay_gen += 1;
     es.keep_deep = 0;
@@ -349,11 +351,16 @@ fn keep_sweep(es: Es&) -> bool {
     }
     return keep_fits(es) && !es.keep_cols;
 }
+fn in_placed(es: const Es&, b: i64) -> bool {
+    var up = b;
+    while up >= 0 { if es.boxes[up].out >= 3 { return true; } up = es.boxes[up].parent; }
+    return false;
+}
 // Was a box that stayed not laid out, being below the last line of a line clamp?
 // What is known of it goes by how it was measured, and not this time. What is
-// positioned is laid out as it is placed.
+// positioned, and what is in it, is laid out as it is placed.
 fn keep_left_out(es: const Es&, placed: bool) -> bool {
-    for b in es.keep_tops { if es.boxes[b].laid != es.lay_gen && (es.boxes[b].out >= 3) == placed { return true; } }
+    for b in es.keep_tops { if es.boxes[b].laid != es.lay_gen && in_placed(es, b) == placed { return true; } }
     return false;
 }
 // The boxes that stayed can't after all, and may well not the next few times.

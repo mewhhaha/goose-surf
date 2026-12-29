@@ -802,7 +802,10 @@ fn build_tops(es: Es&, r: i64) {
                 bx_set_top(es, b, i * 2 + 1);
                 if es.boxes[b].out < 3 { es.boxes[b].out = 4; }
             }
+            let deep = es.keeping && n < es.kept.len && es.kept[n].dirt == DIRT_DEEP;
+            if deep { es.keep_deep += 1; }
             build_box(es, n, r, st);
+            if deep { es.keep_deep -= 1; }
             let b = es.nodes[n].box;
             if b >= 0 && es.boxes[b].node == n {
                 bx_set_top(es, b, i * 2 + 2);
