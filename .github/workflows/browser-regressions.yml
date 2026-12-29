@@ -172,6 +172,13 @@ jobs:
           KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
           KS_HOST: out/ks-serve
         run: node test/playwright-features.mjs events websocketLargeMessages scrollIntoViewIfNeededPlaces temporalNow temporalArithmetic privateFileSystem privateFileSystemWorker webAudioGraph webAudioOffline watchedChanges blockCopies styleWriteText resourceTiming messageEventPorts xmlGeneratedPrefixes scrollEndReentrant scrollEndInLocalFrame scrollEndWheelInExternalFrame textareaReplacementNewlines requiredRadioValidity radioValidityBrowserComparison combinedUprightEmphasisPixels selectionDecorationMoves rubyBaseDecoration blurredDecorationShadow nestedDecorationOrder decorationInsetBoxEdges scrollNonFiniteOffsets typedPositions identifierBoundaries screencast castViewport castLifecycle canvasTextDirection canvasFontCache canvasFontDrawAfterLoad autoButtonValiditySelectors defaultButtonFormOwner implicitSubmitRealButton imageSubmitCoordinates customControlFormEntries customControlValidity customControlParserAndId malformedTableFormOwner customControlResetOrder transformCacheTargetGeometry staticSelectionDecoration selectionWaveOriginComparison reversedCounterMath anchorMutationGeometry compiledAppendGeometry structuredCloneErrorGraph nestedWorkerReply firstLineAfterReflow rubyAnnotationGeometry fontSynthesisRendering inspectorSourceRanges inspectorLiveCascadeComparison inspectorDomMutations inspectorCssFull inspectorGeometryAndOverlay anchorInvalidation debuggerPauses debuggerSources debuggerBreakpointsAndStepping debuggerSiblingClosures debuggerScopesAndEval debuggerSourcesAndAsyncStacks
+      - &data_views
+        name: Compare DataView with Node and check WAV sample kinds on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/dataview.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/dataview.mjs
       - &adopted_sheets
         name: Check shared adopted style sheets on both hosts
         env:
@@ -2391,6 +2398,7 @@ jobs:
       - *transform_toggles
       - *transition_lists
       - *native_regressions
+      - *data_views
       - *adopted_sheets
       - *scene_stream
       - *svg_layers

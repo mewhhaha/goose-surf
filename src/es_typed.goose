@@ -2,6 +2,7 @@
 // es.bytes (a = start, b = length, c = maximum or -1, d = flags and
 // capacity). An OC_HOST object is an integer-indexed view: a = element kind, b =
 // buffer object, c = byte offset, d = length, or -1 when it follows its buffer.
+// An OC_DATAVIEW has the same without a kind.
 // The classes themselves are in web/1-typed.js.
 import es_vm;
 import binary;
@@ -667,6 +668,75 @@ fn typed_copy_within(es: Es&, view: Val, tv: Val, sv: Val, ev: Val) -> Val {
     }
     return v_bool(true);
 }
+// Bytes a DataView has now, -1 when its place in the buffer is gone.
+fn dataview_len(es: const Es&, o: i64) -> i64 {
+    let x = es.objs[o];
+    let b = es.objs[x.b];
+    if b.d >= 0 && (b.d & BF_DETACHED) != 0 { return -1; }
+    if x.d < 0 { return max(b.b - x.c, -1); }
+    return if x.c + x.d > b.b { -1 } else { x.d };
+}
+const DATAVIEW_GET: i64 = 1320; // + the element kind
+const DATAVIEW_SET: i64 = 1336;
+const DATAVIEW_BUFFER: i64 = 1352;
+const DATAVIEW_OFFSET: i64 = 1353;
+const DATAVIEW_LENGTH: i64 = 1354;
+// DataView.prototype.getInt8(offset, little) and setInt8(offset, value, little),
+// and the others. Converting an argument can run page code, which can resize or
+// detach the buffer, so its place and length are read after that.
+recursive fn native_dataview(es: Es&, id: i64, this: Val, ab: i64, argc: i64) -> Val, bool {
+    if this.k != VK_OBJ || es.objs[this.r].cls != OC_DATAVIEW { return v_undef(), throw_type(es, "Receiver is not a DataView"); }
+    if id == DATAVIEW_BUFFER { return v_obj(es.objs[this.r].b), true; }
+    if id == DATAVIEW_OFFSET {
+        if dataview_len(es, this.r) < 0 { return v_undef(), throw_type(es, "Cannot perform DataView.prototype.byteOffset on a detached ArrayBuffer"); }
+        return v_int(es.objs[this.r].c), true;
+    }
+    if id == DATAVIEW_LENGTH {
+        let n = dataview_len(es, this.r);
+        if n < 0 { return v_undef(), throw_type(es, "Cannot perform DataView.prototype.byteLength on a detached ArrayBuffer"); }
+        return v_int(n), true;
+    }
+    let set = id >= DATAVIEW_SET;
+    let kind = id - (if set { DATAVIEW_SET } else { DATAVIEW_GET });
+    let big = kind == TK_I64 || kind == TK_U64;
+    let a0 = arg(es, ab, argc, 0);
+    var index = 0.0;
+    if a0.k != VK_UNDEF {
+        let n, ok = to_number(es, a0);
+        if !ok { return v_undef(), false; }
+        if n == n { index = trunc_f(n); }
+        if index < 0.0 || index > 9007199254740991.0 { return v_undef(), throw_range(es, "Invalid DataView offset"); }
+    }
+    var x = 0.0;
+    var bits: u64 = 0;
+    if set {
+        let a1 = arg(es, ab, argc, 1);
+        if big {
+            let b, ok = to_bigint(es, a1);
+            if !ok { return v_undef(), false; }
+            bits = big_to_u64(es, b);
+        } else {
+            let n, ok = to_number(es, a1);
+            if !ok { return v_undef(), false; }
+            // The NaN of a conversion can have its sign set.
+            x = if n == n { n } else { f64_from(0x7FF8000000000000) };
+        }
+    }
+    let little = truthy(es, arg(es, ab, argc, if set { 2 } else { 1 }));
+    let len = dataview_len(es, this.r);
+    if len < 0 { return v_undef(), throw_type(es, "Cannot perform the operation on a detached ArrayBuffer"); }
+    let i = index as! i64;
+    if i + typed_size(kind) > len { return v_undef(), throw_range(es, "Offset is outside the bounds of the DataView"); }
+    let view = es.objs[this.r];
+    let at = es.objs[view.b].a + view.c + i;
+    if set {
+        if big { bytes_store(es, at, bits, little); }
+        else { bytes_write(es, at, kind, x, little); }
+        return v_undef(), true;
+    }
+    if big { return big_of_u64(es, bytes_load(es, at, 8, little), kind == TK_I64), true; }
+    return v_num(bytes_read(es, at, kind, little)), true;
+}
 // Primitives for web/1-typed.js, which checks every argument.
 recursive fn native_bytes(es: Es&, id: i64, ab: i64, argc: i64) -> Val, bool {
     let a0 = arg(es, ab, argc, 0);
@@ -710,24 +780,24 @@ recursive fn native_bytes(es: Es&, id: i64, ab: i64, argc: i64) -> Val, bool {
         } else { buffer_copy(es, from, to, n); }
         return v_undef(), true;
     }
-    if id == 1469 { // bytesGet(buffer, at, kind, little)
-        let at = es.objs[a0.r].a + (a1.n as! i64);
-        let little = truthy(es, a3);
-        if a2.n == 9.0 || a2.n == 10.0 { return big_of_u64(es, bytes_load(es, at, 8, little), a2.n == 9.0), true; }
-        return v_num(bytes_read(es, at, a2.n as! i64, little)), true;
+    if id == 1469 { // dataView(buffer, offset, length or -1, proto)
+        let o = obj_new(es, a3.r, OC_DATAVIEW);
+        es.objs[o].b = a0.r;
+        es.objs[o].c = a1.n as! i64;
+        es.objs[o].d = a2.n as! i64;
+        return v_obj(o), true;
     }
-    if id == 1470 { // bytesSet(buffer, at, kind, value, little)
-        let lit = truthy(es, a4);
-        if a2.n == 9.0 || a2.n == 10.0 {
-            let b, ok = to_bigint(es, a3);
-            if !ok { return v_undef(), false; }
-            let u = big_to_u64(es, b);
-            bytes_store(es, es.objs[a0.r].a + (a1.n as! i64), u, lit);
-            return v_undef(), true;
-        }
-        let n, ok = to_number(es, a3);
-        if !ok { return v_undef(), false; }
-        bytes_write(es, es.objs[a0.r].a + (a1.n as! i64), a2.n as! i64, n, lit);
+    if id == 1470 { // dataViewInfo(x, 0 is it one | 1 buffer | 2 offset | 3 length now, -1 when out of bounds | 4 follows its buffer)
+        if a0.k != VK_OBJ || es.objs[a0.r].cls != OC_DATAVIEW { return v_bool(false), true; }
+        let x = es.objs[a0.r];
+        if a1.n == 1.0 { return v_obj(x.b), true; }
+        if a1.n == 2.0 { return v_int(x.c), true; }
+        if a1.n == 3.0 { return v_int(dataview_len(es, a0.r)), true; }
+        if a1.n == 4.0 { return v_bool(x.d < 0), true; }
+        return v_bool(true), true;
+    }
+    if id == 1745 { // dataViewMethods(DataView.prototype)
+        dataview_methods(es, a0.r);
         return v_undef(), true;
     }
     if id == 1471 { // latin1(buffer, at, n): the bytes as a string

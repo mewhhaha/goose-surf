@@ -1,6 +1,6 @@
 // ---------------------------------------------------- structured clones
 // What tells built-in objects apart: the class of an object in the engine.
-const CLS = { array: 1, error: 5, boolean: 6, number: 7, string: 8, map: 10, set: 11, regexp: 12, date: 13, arguments: 15, view: 18, buffer: 22 };
+const CLS = { array: 1, error: 5, boolean: 6, number: 7, string: 8, map: 10, set: 11, regexp: 12, date: 13, arguments: 15, view: 18, buffer: 22, dataView: 27 };
 let cloning = ''; // what asked for the clone, for messages
 const notCloned = msg => fail('DataCloneError', cloning ? `Failed to execute ${cloning}: ${msg}` : msg);
 const uncloneable = v => {
@@ -143,14 +143,14 @@ const serialize = (value, transfer = [], what = '', forStorage = false) => {
         e[2] = ref(v.buffer);
         return;
       }
+      case CLS.dataView: {
+        const n = $.dataViewInfo(v, 3);
+        if (n < 0) notCloned('An ArrayBuffer is detached and could not be cloned.');
+        const e = put(['T', 'DataView', null, $.dataViewInfo(v, 2), $.dataViewInfo(v, 4) ? null : n]);
+        e[2] = ref($.dataViewInfo(v, 1));
+        return;
+      }
       default: uncloneable(v);
-    }
-    if (isDataView(v)) {
-      const n = viewLength(v[VIEW]);
-      if (n < 0) notCloned('An ArrayBuffer is detached and could not be cloned.');
-      const e = put(['T', 'DataView', null, v[VIEW][1], v[VIEW][2] < 0 ? null : n]);
-      e[2] = ref(v[VIEW][0]);
-      return;
     }
     // A stream from another realm has a different platform prototype.
     // Transfers were already recorded by ref() before reaching this point.
