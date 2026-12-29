@@ -974,13 +974,30 @@ adds(G.Math, {
   };
   define('DurationFormat', false, { format(d) { return run(stateOf(this, 'DurationFormat'), 'format', [duration(d)]); }, formatToParts(d) { return copy(run(stateOf(this, 'DurationFormat'), 'formatToParts', [duration(d)])); } });
   const Segments = { containing(i) { const s = this[STATE], n = Math.trunc(+i) || 0; if (n < 0 || n >= s.text.length) return undefined; let k = s.list.length - 1; while (s.list[k][0] > n) k--; return s.at(k); }, *[Symbol.iterator]() { const s = this[STATE]; for (let k = 0; k < s.list.length; k++) yield s.at(k); } };
+  // The segments of a long text would fill the host, so it gets a piece at a
+  // time. What follows can change the last ones of a piece: ask those again.
+  const segmentsOf = (st, text) => {
+    const most = 1048576, again = 100;
+    if (text.length <= most) return run(st, 'segment', [text]);
+    const all = [];
+    for (let from = 0, size = most; from < text.length;) {
+      const last = from + size >= text.length;
+      const some = ask({ ...head(st), method: 'segment', args: [text.slice(from, from + size)] });
+      if (!last && some.length <= again) { size *= 2; continue; }
+      const n = last ? some.length : some.length - again, next = last ? text.length : from + some[n][0];
+      for (let k = 0; k < n; k++) { some[k][0] += from; all.push(some[k]); }
+      from = next;
+      size = most;
+    }
+    return all;
+  };
   const segmentsProto = {};
   adds(segmentsProto, Segments);
   define('Segmenter', false, {
     segment(text) {
       const st = stateOf(this, 'Segmenter');
       text = str(text);
-      const list = run(st, 'segment', [text]), o = Object.create(segmentsProto);
+      const list = segmentsOf(st, text), o = Object.create(segmentsProto);
       hide(o, STATE, { text, list, at: k => { const i = list[k][0], r = { segment: text.slice(i, k + 1 < list.length ? list[k + 1][0] : text.length), index: i, input: text }; if (list[k][1] !== undefined && list[k][1] !== null) r.isWordLike = list[k][1]; return r; } });
       return o;
     },
