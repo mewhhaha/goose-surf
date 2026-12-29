@@ -5516,6 +5516,7 @@ fn style_all(es: Es&) {
     es.cvars.clear();
     es.root_vars = -1;
     es.root_var_at.clear();
+    es.own_vars = -1;
     es.style_pes.clear();
     es.hi_measured = -1;
     es.hi_cached.clear();
@@ -5605,7 +5606,7 @@ fn css_registered(es: Es&) {
             if !str_eq_ascii(es, r.syntax, "*") { es.reg_at.remove(r.name); }
             continue;
         }
-        es.cvars.push(CssVar { name: r.name as i32, val: v as i32, next: -1, lev: 0, how: 3 });
+        css_var_add(es, CssVar { name: r.name as i32, val: v as i32, next: -1, lev: 0, how: 3 });
         es.regs[i].slot = es.cvars.len - 1;
     }
 }
@@ -6479,6 +6480,8 @@ recursive fn styles_paint_only_check(es: const Es&, node: i64, old: i64, nst: i6
             }
             return false;
         }
+        // var() writes the same names once more.
+        if p == X_FONT_FAMILY && x.k == CV_STR && y.k == CV_STR && x.s != y.s && x.s >= 0 && y.s >= 0 && x.a == y.a && x.b == y.b && str_eq(es, x.s, y.s) { continue; }
         if x.k != y.k || x.a != y.a || x.b != y.b || x.s != y.s { return false; }
     }
     return true;
@@ -6869,7 +6872,7 @@ fn style_partial(es: Es&, layout_synced: bool) {
     let e0 = es.css_easing.len;
     es.sd_inc = true;
     po_track = layout_synced && !es.layout_struct_dirty && es.layout_ver >= 0 && es.root_box >= 0 &&
-        !es.any_letter && es.remembered_sizes.len == 0 && es.vts.len == 0 && es.vt_caps.count == 0 && !es.cvd_on &&
+        es.remembered_sizes.len == 0 && es.vts.len == 0 && es.vt_caps.count == 0 && !es.cvd_on &&
         !es.realms[es.shown].layout_off && !es.paginating && !es.print;
     po_ok = po_track;
     po_need_place = false;
@@ -7198,6 +7201,22 @@ recursive fn copy_styles(es: Es&, n: i64, whole: bool, forced: bool) {
     if whole { style_tree_sig(es, tree, 0); } else { style_walk(es, tree, forced); }
     cur_style_root = was;
 }
+// Is the element in a block whose first letter has a box, or does a rule ask
+// for one now? Such a box gets its style in layout.
+fn letter_near(es: Es&, c: i64) -> bool {
+    var x = if es.letter_boxes { c } else { -1 };
+    while x >= 0 {
+        let b = es.nodes[x].box as i64;
+        if b >= 0 && b < es.boxes.len && es.boxes[b].lettered { return true; }
+        x = flat_up(es, x);
+    }
+    es.mlist.clear();
+    es.mkeys.clear();
+    es.mroots.clear();
+    es.mhosts.clear();
+    css_match_rules(es, c, atom(es, "first-letter"));
+    return es.mlist.len > 0;
+}
 recursive fn style_branch(es: Es&, c: i64, forced: bool) {
     let orig_dirty = es.nodes[c].sdirty;
     let f = forced || orig_dirty != 0 || es.nodes[c].style < 0;
@@ -7245,7 +7264,7 @@ recursive fn style_branch(es: Es&, c: i64, forced: bool) {
         }
         let nst = es.nodes[c].style;
         if po_ok {
-            if old < 0 || nst < 0 || !styles_paint_only_equal(es, c, old, nst) {
+            if old < 0 || nst < 0 || !styles_paint_only_equal(es, c, old, nst) || es.any_letter && letter_near(es, c) {
                 po_ok = false;
             } else if old != nst {
                 if po_len + 4 > 512 { po_ok = false; }
@@ -7558,7 +7577,7 @@ recursive fn style_tree(es: Es&, n: i64) {
 // that aren't inherited.
 fn css_vars_start(es: Es&, up: i64) -> i64 {
     if es.regs.len == 0 { return up; }
-    es.cvars.push(CssVar { name: -2, val: -1, next: up as i32, lev: 0, how: 3 });
+    css_var_add(es, CssVar { name: -2, val: -1, next: up as i32, lev: 0, how: 3 });
     return es.cvars.len - 1;
 }
 // Full cascades need the before-change values to start new transitions.
@@ -9968,7 +9987,7 @@ fn style_values(es: Es&, n: i64, text: i64, part: i64) -> i64 {
     for i in m..es.decls.len {
         let d = es.decls[i];
         if d.prop != -2 { continue; }
-        es.cvars.push(CssVar { name: d.name, val: d.v.s, next: es.styles[st].vars, lev: es.cur_key });
+        css_var_add(es, CssVar { name: d.name, val: d.v.s, next: es.styles[st].vars, lev: es.cur_key });
         es.styles[st].vars = (es.cvars.len - 1) as i32;
     }
     let head = es.styles[st].vars;
@@ -10040,7 +10059,7 @@ fn style_values(es: Es&, n: i64, text: i64, part: i64) -> i64 {
     es.cvup = prev_cvup;
     es.rand_pe = prev_rpe;
     es.decls.resize(m);
-    es.cvars.resize(saved_vars);
+    css_vars_cut(es, saved_vars);
     es.cvals.resize(es.styles[st].values);
     es.styles.resize(st);
     es.cx_node = prev_node; es.cx_st = prev_st; es.cx_lh = prev_lh;
@@ -10972,7 +10991,7 @@ fn style_decls(es: Es&, st: i64, d0: i64, dn: i64, pass: i64, imp: bool) {
                         img_taint = es.cvars[old].image_taint;
                     }
                 }
-                es.cvars.push(CssVar { name: d.name, val: d.v.s, next: es.styles[st].vars, taint: taint, image_taint: img_taint, lev: es.cur_key, scope: es.cur_root, base: d.base });
+                css_var_add(es, CssVar { name: d.name, val: d.v.s, next: es.styles[st].vars, taint: taint, image_taint: img_taint, lev: es.cur_key, scope: es.cur_root, base: d.base });
                 es.styles[st].vars = (es.cvars.len - 1) as i32;
             }
             continue;
@@ -11020,7 +11039,7 @@ fn style_keep(es: Es&, st: i64, name: i64, text: i64, source: i64 = -1) {
     // Layout reads the picture of a float's shape.
     if text >= 0 && str_eq_ascii(es, name, "shape-outside") { css_want(es, text, source, IMG_MASK); }
     if text >= 0 && str_starts_ascii(es, name, "marker") { filter_want(es, text, source, IMG_SERVER); }
-    es.cvars.push(CssVar { name: name as i32, val: text as i32, next: es.styles[st].vars, lev: es.cur_key, scope: es.cur_root });
+    css_var_add(es, CssVar { name: name as i32, val: text as i32, next: es.styles[st].vars, lev: es.cur_key, scope: es.cur_root });
     es.styles[st].vars = (es.cvars.len - 1) as i32;
     es.styles[st].has_own_kept = true;
     es.styles[st].kept_mask = es.styles[st].kept_mask | ((1 as u64) << ((name & 63) as u64));
@@ -11235,6 +11254,12 @@ fn css_var_at(es: const Es&, head: i64, name: i64) -> i64 {
             let slot = dict_or(es.root_var_at, name, -1);
             if slot >= 0 { return slot; }
             break;
+        }
+        if v == es.own_vars {
+            let slot = dict_or(es.own_var_at, name, -1);
+            if slot >= 0 { return slot; }
+            v = es.own_vars_end;
+            continue;
         }
         let x = es.cvars[v].name;
         if x == name { return v; }
@@ -12490,6 +12515,41 @@ fn css_font_vars(es: Es&, st: i64) {
     }
     es.re_resolving_font_vars = false;
 }
+fn css_untyped(es: const Es&, name: i64) -> bool {
+    if name < 0 { return true; }
+    let s = es.strs[name];
+    return s.len > 1 && es.units[s.start] as i64 == '-' && es.units[s.start + 1] as i64 == '-' &&
+        (es.regs.len == 0 || !es.reg_at.contains(name));
+}
+fn css_var_add(es: Es&, entry: CssVar) {
+    var v = entry;
+    v.kept = v.next;
+    if v.next >= 0 && css_untyped(es, es.cvars[v.next].name) { v.kept = es.cvars[v.next].kept; }
+    es.cvars.push(v);
+}
+// Drop the entries from `len` on, which only a passing scope had.
+fn css_vars_cut(es: Es&, len: i64) {
+    es.cvars.resize(len);
+    if es.own_vars >= len { es.own_vars = -1; }
+}
+// Index the declarations that win in a list that goes on at `stop`, if it is
+// long. Its entries can't change their names or their order any more. The mark
+// that css_vars_start leaves stays outside, for lookups to see.
+fn css_own_vars_index(es: Es&, head: i64, stop: i64) {
+    var n: i64 = 0;
+    var i = head;
+    while i >= 0 && i != stop && n < 24 { n += 1; i = es.cvars[i].next; }
+    if n < 24 { return; }
+    es.own_vars = head;
+    es.own_var_at.clear();
+    i = head;
+    while i >= 0 && i != stop && es.cvars[i].name != -2 {
+        let name = es.cvars[i].name;
+        if !es.own_var_at.contains(name) { es.own_var_at.insert(name, i); }
+        i = es.cvars[i].next;
+    }
+    es.own_vars_end = i;
+}
 // Work out the custom properties style st has of its own.
 fn css_vars_resolve(es: Es&, st: i64) {
     let parent = es.styles[st].parent;
@@ -12508,6 +12568,7 @@ fn css_vars_resolve(es: Es&, st: i64) {
             i = es.cvars[i].next;
         }
     }
+    else { css_own_vars_index(es, head, stop); }
     es.sub_node = es.styles[st].node;
     es.cvup = stop;
     es.reg_st = st;
