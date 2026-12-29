@@ -2357,8 +2357,9 @@ fn gc_idle(es: Es&) {
     if within && (used < es.gc_next || es.gc_bytes_min > 0 && gc_slot_bytes(es) < es.gc_bytes_min) { return; }
     // The initial DOM is usually live. Allow one further burst before
     // compacting it, regardless of how far the first load overshot the
-    // budget. The long-lived host and large text bursts collect promptly.
-    if !es.gc_started && !es.gc_host && within {
+    // budget, unless that is by so much that the rest of its making took far
+    // longer. The long-lived host and large text bursts collect promptly.
+    if !es.gc_started && !es.gc_host && within && gc_slot_bytes(es) < 67108864 {
         es.gc_started = true;
         es.gc_next = used + max(65536, used / 2);
         return;
@@ -2375,16 +2376,24 @@ fn gc_weight(es: const Es&) -> i64 {
     return gc_slot_bytes(es) + strs_len(es) * 30 +
         es.units.len * 2 + es.bytes.len + es.ipix.len;
 }
+// About how much the arrays hold that grow with a document or with the data of
+// its scripts.
+fn arrays_held(es: const Es&) -> i64 {
+    return gc_weight(es) + es.boxes.len * 256 + es.b_ext.len * 512 + es.frags.len * 128 + es.ltext.len * 2 +
+        es.items.len * 192 + es.gt.len * 128 + es.tcells.len * 256 + es.styles.len * 128 + es.cvals.len * 32;
+}
+// To be called when they are about to shrink, with what else is let go.
+fn note_held(es: Es&, more: i64) { es.held_peak = max(es.held_peak, arrays_held(es) + more); }
 fn gc_collect(es: Es&) -> bool {
+    note_held(es, 0);
     let before = gc_weight(es);
     if !gc_reclaim(es) { return false; }
-    // Keep scratch resident for small allocations. Give whole pages back
-    // after a large document, script, frame group or host burst has gone away.
+    // Keep what the lists of the collector hold for the next one, unless a
+    // large document, script, frame group or host burst has gone away.
     let trim_at = if before >= 33554432 { max(16777216, before / 4) } else { 4194304 };
     if es.gc_finish || before - gc_weight(es) >= trim_at {
         es.gc_finish = false;
         gc_scratch(es);
-        let _trimmed = trim_memory();
     }
     es.gc_started = true;
     gc_budget(es);
