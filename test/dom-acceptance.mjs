@@ -185,6 +185,166 @@ async function writtenPages(page) {
 
 export function domAcceptance(base) {
   return {
+    async domBindings({page}) {
+      await page.goto(base + '/two');
+      const result = await page.evaluate(() => {
+        const unexpected = [];
+        const throws = (key, fn, expected = 'TypeError') => {
+          try { fn(); unexpected.push([key, 'no error']); }
+          catch (e) { if (e.name !== expected) unexpected.push([key, e.name]); }
+        };
+        const bad = {toString() { throw new Error('converted before receiver check'); }};
+        for (const [type, keys] of [
+          [Attr, ['ownerElement', 'specified']],
+          [Element, ['prefix', 'shadowRoot']],
+          [ShadowRoot, ['delegatesFocus', 'slotAssignment', 'clonable', 'serializable']],
+          [Document, ['customElementRegistry']],
+        ]) for (const key of keys) {
+          const get = Object.getOwnPropertyDescriptor(type.prototype, key).get;
+          throws(key, () => get.call(document.createDocumentFragment()));
+        }
+        const fragment = new DocumentFragment();
+        throws('fragment', () => fragment.getElementById.call(document, bad));
+        throws('missing id', () => fragment.getElementById());
+        throws('iterator', () => NodeIterator.prototype.detach.call(document.createTreeWalker(document)));
+        document.createNodeIterator(document).detach();
+        const range = new Range(), fixed = new StaticRange(range);
+        for (const key of ['setStartBefore', 'setEndBefore', 'setStartAfter', 'setEndAfter', 'selectNode', 'selectNodeContents', 'detach'])
+          throws(key, () => range[key].call(fixed, document));
+        for (const key of ['setStart', 'setEnd', 'compareBoundaryPoints'])
+          throws(key, () => range[key].call(fixed, document, bad));
+        throws('other range', () => range.compareBoundaryPoints(0, fixed));
+        const opaque = document.createElement('input').createValueRange(0, 0);
+        const start = Object.getOwnPropertyDescriptor(NodeRange.prototype, 'startContainer').get;
+        throws('opaque', () => start.call(opaque));
+        const xp = new XPathEvaluator();
+        for (const key of ['createNSResolver', 'createExpression', 'evaluate']) {
+          throws(key, () => xp[key].call(document, bad, document));
+          throws(key, () => document[key].call(xp, bad, document));
+        }
+        const frame = document.body.appendChild(document.createElement('iframe'));
+        const other = frame.contentWindow;
+        const borrowed = xp.createExpression.call(new other.XPathEvaluator(), 'count(/*)');
+        const sibling = new other.Range();
+        range.setStart.call(sibling, other.document.body, 0);
+        const expr = xp.createExpression('count(/*)');
+        throws('expression', () => expr.evaluate.call(xp, document));
+        const pi = new ProcessingInstruction('test', 'answer="42"');
+        throws('target', () => new ProcessingInstruction('bad name'), 'InvalidCharacterError');
+        throws('data', () => new ProcessingInstruction('test', '?>'), 'InvalidCharacterError');
+        throws('missing', () => new ProcessingInstruction());
+        return {
+          unexpected,
+          lengths: [ProcessingInstruction, MutationObserver.prototype.observe, expr.evaluate,
+            document.implementation.createHTMLDocument, Element.prototype.toggleAttribute].map(f => f.length),
+          pi: [pi.ownerDocument === document, new ProcessingInstruction('test').data,
+            new XMLSerializer().serializeToString(pi), pi.getAttribute('answer')],
+          ranges: [range instanceof NodeRange, fixed instanceof NodeRange, fixed instanceof AbstractRange,
+            fixed.startContainer === document, opaque instanceof AbstractRange, 'startContainer' in opaque],
+          xpath: expr.evaluate(document).numberValue,
+          borrowed: [borrowed.evaluate(other.document).numberValue, sibling.startContainer === other.document.body],
+          unscopables: Element.prototype[Symbol.unscopables].moveBefore === undefined,
+        };
+      });
+      assert.deepEqual(result, {
+        unexpected: [], lengths: [1, 1, 1, 0, 1], pi: [true, '', '<?test answer="42"?>', '42'],
+        ranges: [true, true, true, true, true, false], xpath: 1, borrowed: [1, true], unscopables: true,
+      });
+      assert.equal(await page.evaluate(async () => {
+        const url = URL.createObjectURL(new Blob(['postMessage(typeof NodeRange)'], {type:'text/javascript'}));
+        const worker = new Worker(url);
+        try {
+          return await new Promise((resolve, reject) => {
+            worker.onmessage = event => resolve(event.data);
+            worker.onerror = reject;
+          });
+        } finally {
+          worker.terminate();
+          URL.revokeObjectURL(url);
+        }
+      }), 'undefined');
+    },
+    async mutationRecordBindings({page}) {
+      assert.deepEqual(await page.evaluate(async () => {
+        const parent = document.createElement('div'), child = document.createElement('p');
+        const records = await new Promise(resolve => {
+          const observer = new MutationObserver(resolve);
+          observer.observe(parent, {childList:true, attributes:true, attributeOldValue:true});
+          parent.append(child);
+          parent.id = 'first';
+          parent.id = 'second';
+          parent.removeChild(child);
+        });
+        const [added, , attr, removed] = records;
+        const invalid = [];
+        for (const key of ['type', 'target', 'addedNodes', 'removedNodes', 'previousSibling',
+          'nextSibling', 'attributeName', 'attributeNamespace', 'oldValue']) {
+          const desc = Object.getOwnPropertyDescriptor(MutationRecord.prototype, key);
+          if (!desc?.get || desc.set || !desc.enumerable || Object.hasOwn(attr, key)) invalid.push(key);
+          try { desc.get.call(Object.create(attr)); invalid.push(key); }
+          catch (e) { if (e.name !== 'TypeError') throw e; }
+        }
+        return [invalid, added.target === parent, added.addedNodes === added.addedNodes,
+          added.addedNodes[0] === child, removed.removedNodes[0] === child,
+          attr.type, attr.attributeName, attr.oldValue];
+      }), [[], true, true, true, true, 'attributes', 'id', 'first']);
+    },
+    // The pinned gutter click uses offsetWidth - clientWidth, including borders.
+    // On an overlay platform there is no track to click. Exercise an actual
+    // scroll in the same child and check that its scrollend stays there.
+    async frameScrollBorders({page}) {
+      await page.goto(base + '/two');
+      const geometry = await page.evaluate(async () => {
+        document.body.style.margin = '0';
+        const frame = document.createElement('iframe');
+        frame.style.cssText = 'width:300px;height:300px';
+        frame.srcdoc = '<!doctype html><body style="margin:0"><div style="width:200px;height:200px;overflow:scroll;border:1px solid"><div style="width:400px;height:400px"></div></div>';
+        const loaded = new Promise(resolve => frame.onload = resolve);
+        document.body.replaceChildren(frame);
+        await loaded;
+        const box = frame.contentDocument.querySelector('div');
+        window.ends = [];
+        box.addEventListener('scrollend', () => ends.push(box.scrollTop));
+        document.addEventListener('scrollend', () => ends.push('parent'));
+        return [box.offsetWidth, box.clientWidth, box.clientLeft];
+      });
+      assert.deepEqual(geometry, [202, 200, 1]);
+      await page.mouse.click(201, 182);
+      await page.mouse.move(50, 50);
+      await page.mouse.wheel(0, 40);
+      await page.waitForFunction(() => ends.length);
+      assert.deepEqual(await page.evaluate(() => ends), [40]);
+    },
+    async detachedShadowCaret({page}) {
+      for (const mode of ['open', 'closed']) {
+        assert.deepEqual(await page.evaluate(mode => {
+          const outer = document.body.appendChild(document.createElement('div'));
+          const host = outer.appendChild(document.createElement('div'));
+          const root = host.attachShadow({mode});
+          root.textContent = 'abc';
+          const selection = getSelection();
+          selection.collapse(root.firstChild, 2);
+          const held = selection.getRangeAt(0);
+          document.body.moveBefore(host, outer);
+          const moved = selection.anchorNode === root.firstChild;
+          outer.moveBefore(host, null);
+          outer.remove();
+          return [moved, selection.rangeCount, held.startContainer === root.firstChild, held.startOffset];
+        }, mode), [true, 0, true, 2]);
+      }
+    },
+    async typingAtBreaks({page}) {
+      assert.deepEqual(await page.evaluate(() => {
+        const editor = document.body.appendChild(document.createElement('div'));
+        editor.contentEditable = 'true';
+        return ['abc<br>', 'abc<br><span></span>', 'abc<br><br>', 'abc<br>def'].map(markup => {
+          editor.innerHTML = markup;
+          getSelection().collapse(editor, 2);
+          document.execCommand('insertText', false, 'd');
+          return editor.innerHTML;
+        });
+      }), ['abcd', 'abcd<span></span>', 'abc<br>d', 'abc<br>ddef']);
+    },
     writtenPages: ({page}) => writtenPages(page),
     // Methods called on something they aren't for throw, and the page lives on.
     async wrongReceivers({page}) {
