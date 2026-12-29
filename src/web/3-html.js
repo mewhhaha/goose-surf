@@ -297,7 +297,7 @@ const documentHost = () => {
 // Different origins retain separate engines regardless of domain strings.
 const sameDomain = other => K.domainRecord?.domain === other.domainRecord?.domain;
 const currentDoc = () => G.document;
-const namedChild = (d, t) => { const h = d.documentElement; if (!h || $.name(h) !== 'html' || $.ns(h) !== 0) return null; for (let c = $.first(h); c; c = $.next(c)) if ($.kind(c) === 1 && $.ns(c) === 0 && ($.name(c) === t || (t === 'body' && $.name(c) === 'frameset'))) return c; return null; };
+const namedChild = (d, t) => { checkDocumentReceiver(d); const h = nextElement($.first(d)); if (!h || $.name(h) !== 'html' || $.ns(h) !== 0) return null; for (let c = $.first(h); c; c = $.next(c)) if ($.kind(c) === 1 && $.ns(c) === 0 && ($.name(c) === t || (t === 'body' && $.name(c) === 'frameset'))) return c; return null; };
 const plainDoc = d => (d === G.document ? !K.mainXML : !isXML(d));
 const makeElement = (d, n, o, parsed = false) => {
   const explicit = o && typeof o === 'object' ? o.customElementRegistry : undefined;
@@ -598,7 +598,7 @@ class Document extends Node {
   }
   get fonts() { if (!$.isNode(this) || $.kind(this) !== 9) throw new TypeError('Illegal invocation'); return docInfo(this) ? null : pageFonts(); }
   hasFocus() { return !docInfo(this) && K.hasWindowFocus(); }
-  getElementById(id) { checkDocumentReceiver(this); need(1, arguments, "'getElementById' on 'Document'"); id = str(id); if (!id) return null; return $.byId(this, id); }
+  getElementById(id) { checkDocumentReceiver(this); if (id === undefined) needCount(1, $.argumentCount(), "'getElementById' on 'Document'"); id = str(id); if (!id) return null; return $.byId(this, id); }
   write(...a) { const s = writtenText(a, 'Document write'); noXML(this); K.write(this, s); }
   writeln(...a) { const s = writtenText(a, 'Document writeln'); noXML(this); K.write(this, s + '\n'); }
   open(...a) { if (a.length > 2) { if (docInfo(this)) fail('InvalidAccessError', 'The document has no window associated.'); return windowOpen(...a); } noXML(this); K.open(this); return this; }
