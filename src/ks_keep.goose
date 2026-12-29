@@ -80,6 +80,7 @@ fn keep_begin(es: Es&) -> bool {
     es.keep_deep = 0;
     es.keep_from = es.boxes.len;
     es.keep_tops.clear();
+    es.keep_cut.clear();
     es.lay_pass0 = es.lay_memos.len;
     es.wide_pass0 = es.wide_memos.len;
     return true;
@@ -361,6 +362,8 @@ fn in_placed(es: const Es&, b: i64) -> bool {
 // What is known of it goes by how it was measured, and not this time. What is
 // positioned, and what is in it, is laid out as it is placed.
 fn keep_left_out(es: const Es&, placed: bool) -> bool {
+    // In a box that stayed it still is where an earlier layout had it.
+    for b in es.keep_cut { if es.boxes[b].laid != es.lay_gen { return true; } }
     for b in es.keep_tops { if es.boxes[b].laid != es.lay_gen && in_placed(es, b) == placed { return true; } }
     return false;
 }

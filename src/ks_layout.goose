@@ -5044,6 +5044,7 @@ recursive fn lay_blocks(es: Es&, b: i64, cw: f64, ch: f64, auto_h: bool) -> f64 
         // flow and paint, but allow positioned descendants to escape it.
         if out_ < 3 && (es.clamp.over || es.clamp.left == 0 && !es.boxes[c].anon) {
             es.boxes[c].cut = true;
+            if es.keeping && es.boxes[c].laid > 0 && es.boxes[c].laid != es.lay_gen { es.keep_cut.push(c as i32); }
             if !blank_text(es, c) { es.clamp.over = true; }
             c = es.boxes[c].next;
             continue;
