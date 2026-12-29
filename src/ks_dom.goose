@@ -663,7 +663,7 @@ fn has_ask_again(es: Es&) {
     if es.has_due_all {
         // Those a :has() with a sibling is said of can be anywhere. A full pass
         // would ask all of them too.
-        if has_asked_late { es.sd_full = true; }
+        if has_asked_late || es.has_bare { es.sd_full = true; }
         for i in es.has_keys.len {
             if es.sd_full { break; }
             let n = es.has_keys[i] >> 32;
@@ -672,7 +672,7 @@ fn has_ask_again(es: Es&) {
     } else {
         for i in es.has_due.len {
             let n = es.has_due[i];
-            if es.nodes[n].kind == NK_ELEMENT && (has_asked_late || es.doc_quirks || has_changed(es, n)) { has_mark(es, n); }
+            if es.nodes[n].kind == NK_ELEMENT && (has_asked_late || es.has_bare || es.doc_quirks || has_changed(es, n)) { has_mark(es, n); }
             if es.sd_full { break; }
         }
     }

@@ -74,6 +74,87 @@ try {
     await fresh.close();
   }
 
+  // Rules that a script adds, changes and removes, before, after and between
+  // changes of the answer, against a pass over the whole page.
+  const sheets = await browser.newPage();
+  await sheets.setContent('<!doctype html><body>');
+  assert.deepEqual(await sheets.evaluate(() => {
+    const CHANGES = {
+      'rule added': (s, rule) => { s.insertRule(rule(2), s.cssRules.length); },
+      'rule added in front': (s, rule) => { s.insertRule(rule(2), 0); },
+      'rule removed': s => s.deleteRule(1),
+      'both rules removed': s => { s.deleteRule(1); s.deleteRule(0); },
+      'selector changed': s => { s.cssRules[1].selectorText = '.none'; },
+      'selector changed back': (s, rule) => { s.cssRules[0].selectorText = '.none'; s.cssRules[0].selectorText = rule(0).split('{')[0]; },
+      'value changed': s => { s.cssRules[1].style.zIndex = 9; },
+      'sheet disabled': s => { s.disabled = true; },
+      'sheet for print': s => { s.media.mediaText = 'print'; },
+      'sheet removed': s => s.ownerNode.remove(),
+      'sheet added': (s, rule, root) => { const e = document.createElement('style'); e.textContent = rule(3); (root.head || root).append(e); },
+      'text changed': (s, rule) => { s.ownerNode.textContent = rule(4); },
+      'sheet adopted': (s, rule, root) => { const one = new CSSStyleSheet(); one.replaceSync(rule(5)); root.adoptedStyleSheets = [one]; },
+    };
+    const wrong = [];
+    let count = 0;
+    for (const select of ['.x:has(.on) b', '.x:has(+ .on) b', ':has(> .on) > b', '.x:has(.on)::before']) for (const inside of [false, true]) {
+      for (const [what, change] of Object.entries(CHANGES)) for (const order of ['CF', 'FC', 'C F', 'F C', 'FCF', 'F CF', 'FC F']) for (const was of ['', 'on']) {
+        document.adoptedStyleSheets = [];
+        document.head.replaceChildren();
+        document.body.innerHTML = '<div></div>';
+        const root = inside ? document.body.firstChild.attachShadow({mode: 'open'}) : document.body.firstChild;
+        const rule = i => `${select} { z-index: ${i}; ${['order: 1', 'orphans: 7', 'order: 3', 'order: 4', 'orphans: 5', 'order: 6'][i]} }`;
+        root.innerHTML = `<style>${rule(0)}${rule(1)}</style><section class="x"><b>b</b><i class="${was}"></i></section><i class="${was}"></i>`;
+        const read = () => [...root.querySelectorAll('.x, b')].map(e => ['', '::before'].map(part => {
+          const s = getComputedStyle(e, part);
+          return s.zIndex + s.order + s.orphans;
+        })).join();
+        const sheet = root.querySelector('style').sheet;
+        read();
+        for (const step of order) {
+          if (step === 'C') change(sheet, rule, inside ? root : document);
+          else if (step === 'F') for (const i of root.querySelectorAll('i')) i.classList.toggle('on');
+          else read();
+        }
+        const got = read();
+        document.documentElement.setAttribute('data-x', count++);
+        const should = read();
+        if (got !== should && wrong.length < 5) wrong.push(`${select}${inside ? ' in a shadow tree' : ''}, ${what}, ${order} from "${was}": ${got}, should be ${should}`);
+      }
+    }
+    return wrong;
+  }), []);
+  // Those of a media query that starts and stops to hold.
+  await sheets.setContent('<!doctype html><style>@media (min-width: 700px) { .x:has(.on) b { z-index: 1 } }</style><div class="x"><b></b><i></i></div>');
+  const wide = [];
+  for (const width of [600, 800, 800, 600, 800]) {
+    wide.push(await sheets.evaluate(() => getComputedStyle(document.querySelector('b')).zIndex));
+    await sheets.setViewportSize({width, height: 400});
+    await sheets.evaluate(() => document.querySelector('i').classList.toggle('on'));
+    wide.push(await sheets.evaluate(() => getComputedStyle(document.querySelector('b')).zIndex));
+  }
+  assert.equal(wide.join(' '), 'auto auto auto auto auto 1 1 auto auto 1');
+  // A pseudo-element that isn't there has its style worked out when asked for,
+  // and two elements can share it.
+  await sheets.setContent('<!doctype html><style>.x:has(.on)::before { z-index: 5 } .x:has(.on)::after { z-index: 6 }</style><p class="x"><i></i></p><p class="x"><i></i></p>');
+  assert.equal(await sheets.evaluate(() => {
+    const out = [], [one, two] = document.querySelectorAll('i');
+    const read = () => out.push([...document.querySelectorAll('.x')].map(e => getComputedStyle(e, '::before').zIndex + getComputedStyle(e, '::after').zIndex).join('/'));
+    read();
+    for (const i of [two, one, two]) { i.className = i.className ? '' : 'on'; read(); }
+    return out.join(' ');
+  }), 'autoauto/autoauto autoauto/56 56/56 56/autoauto');
+  // Much of the page inherits from the subject, or nothing does.
+  await sheets.setContent('<!doctype html><style>form:has(.on) { color: rgb(1, 0, 0); margin: 3px } p { margin: 0 }</style><form></form>');
+  assert.equal(await sheets.evaluate(() => {
+    const form = document.querySelector('form'), out = [];
+    form.innerHTML = '<p>a <b>b</b></p>'.repeat(1500);
+    const read = () => out.push(['p', 'p:last-child b'].map(s => getComputedStyle(document.querySelector(s)).color.match(/\d+/)[0]).join('') + getComputedStyle(form).marginTop);
+    read();
+    for (let i = 0; i < 4; i++) { form.children[i % 2 * 700].classList.toggle('on'); read(); }
+    return out.join(' ');
+  }), '000px 113px 113px 113px 000px');
+  await sheets.close();
+
   // Layout, not the pass over the styles, asks for the marks of these.
   await page.setContent(`<!doctype html><style>li:has(.on)::marker { color: red; content: "on " } p:has(.on)::first-letter { font-size: 40px }
     q { display: list-item; margin-left: 40px } q:has(.on)::before { content: "a"; display: list-item } q:has(.on)::before::marker { content: "m " }</style>
@@ -82,7 +163,7 @@ try {
   const turn = () => page.evaluate(() => { for (const i of document.querySelectorAll('i')) i.classList.toggle('on'); });
   await turn();
   const on = await page.screenshot();
-  await page.evaluate(() => document.head.append(document.createElement('style'), Object.assign(document.createElement('style'), {textContent: '.never { color: red }'})));
+  await page.evaluate(() => document.documentElement.setAttribute('data-x', '')); // styles everything again
   assert(on.equals(await page.screenshot()), 'marks and first letters after a change');
   assert(!on.equals(off));
   await turn();
@@ -95,11 +176,11 @@ try {
     await fresh.setContent(`<!doctype html><style>${rule} { color: red }</style><body>`);
     const passes = await fresh.evaluate(() => {
       document.body.innerHTML = `<form><b>x</b><i class="on"></i>${'<p><label><input type="checkbox"> a</label></p>'.repeat(4000)}</form>`;
-      const b = document.querySelector('b'), rows = document.querySelectorAll('p'), sheet = document.head.appendChild(document.createElement('style'));
+      const b = document.querySelector('b'), rows = document.querySelectorAll('p');
       const time = (n, change) => { const start = performance.now(); for (let i = 0; i < n; i++) { change(i); getComputedStyle(b).color; } return performance.now() - start; };
       getComputedStyle(b).color;
       time(2, i => rows[i].classList.toggle('on'));
-      const whole = time(5, i => { sheet.textContent = `.never${i} { color: red }`; }) / 5;
+      const whole = time(5, i => document.documentElement.setAttribute('data-x', i)) / 5;
       return time(50, i => rows[i].classList.toggle('on')) / whole;
     });
     assert(passes < 20, `50 changes below ${rule} take as long as ${passes.toFixed(1)} passes over the page`);

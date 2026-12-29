@@ -5611,6 +5611,7 @@ fn style_all(es: Es&) {
         }
     }
     has_due_clear(es);
+    es.has_bare = false;
     if es.has_told.count > 0 { es.has_told.clear(); es.has_keys.resize(0); es.has_lists.resize(0); es.has_list_seen.clear(); }
     es.layout_struct_dirty = true;
     es.page_night = page_schemes(es);
@@ -8094,6 +8095,7 @@ var sib_anc_cls: u64[4] = [0; 4];
 var sib_anc_attr: u64[4] = [0; 4];
 var sx_has_in_anc: bool = false;
 var sx_has_seen: bool = false;
+var has_in_bare: bool = false; // is there a :has() rule for ::before or ::after?
 var has_asked_late: bool = false; // may layout ask a :has(), after the pass over the styles?
 var sx_empty_in_anc: bool = false;
 var sx_pseudo_dep: i64 = 0;
@@ -8599,6 +8601,7 @@ fn css_index(es: Es&) {
     sib_anc_has_attr = false;
     sx_has_in_anc = false;
     has_asked_late = false;
+    has_in_bare = false;
     sx_empty_in_anc = false;
     sx_pseudo_dep = 0;
     for pi in 3 {
@@ -8643,7 +8646,9 @@ fn css_index(es: Es&) {
         if ar.origin > 0 && r.pe >= 0 && has_ascii_end(es, r.pe, "placeholder") { es.any_placeholder = true; }
         sx_has_seen = false;
         sel_record_dep(es, r.sel, false, false);
-        if sx_has_seen && r.pe >= 0 && r.pe != W_BEFORE && r.pe != W_AFTER { has_asked_late = true; }
+        if sx_has_seen && r.pe >= 0 {
+            if r.pe == W_BEFORE || r.pe == W_AFTER { has_in_bare = true; } else { has_asked_late = true; }
+        }
         var kind: i64 = 0;
         var what: i64 = 0;
         var pri: i64 = 0;
@@ -9644,6 +9649,7 @@ fn style_bare(es: Es&, st: i64, pe: i64) -> i64 {
     r = st_bare_before(es, st);
     if pe == W_AFTER { r = st_bare_after(es, st); }
     if r >= 0 { return r; }
+    if has_in_bare { es.has_bare = true; }
     let b = style_pseudo(es, st, es.styles[st].node, pe, true);
     if pe == W_AFTER { st_set_bare_after(es, st, b); } else { st_set_bare_before(es, st, b); }
     return b;
