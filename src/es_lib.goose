@@ -110,7 +110,6 @@ fn es_init(es: Es&) {
     es.dom_map_size_ver = -1;
     es.dom_doc_ver = -1;
     es.dom_doc_prop = -1;
-    if es.zero_chunk.len == 0 { es.zero_chunk.resize(32768, 0); }
     A_EMPTY = atom(es, "");
     A_LENGTH = atom(es, "length");
     A_PROTOTYPE = atom(es, "prototype");
@@ -1229,6 +1228,63 @@ recursive fn native_object(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i
         101, 102, 103 => {
             let o, ok = to_object(es, a0);
             if !ok { return v_undef(), false; }
+            if es.objs[o].cls == OC_PLAIN && es.objs[o].seed_idx < 0 && !es.objs[o].indexed && !es.kept_any && (es.objs[o].count as i64) <= 64 {
+                let cnt: i64 = es.objs[o].count;
+                var fast_ok = true;
+                var p: i64 = es.objs[o].first;
+                var n_enum: i64 = 0;
+                while p >= 0 {
+                    let fl = es.props[p].flags;
+                    if (fl & PF_DELETED) != 0 { p = es.props[p].next; continue; }
+                    let k: i64 = es.props[p].key;
+                    if key_is_sym(k) { p = es.props[p].next; continue; }
+                    if (fl & PF_ENUM) != 0 {
+                        if (fl & PF_ACCESSOR) != 0 { fast_ok = false; break; }
+                        let ks = es.strs[k];
+                        if ks.len > 0 {
+                            let c0 = es.units[ks.start];
+                            if c0 >= '0' && c0 <= '9' && str_index(es, k) >= 0 { fast_ok = false; break; }
+                        }
+                        n_enum += 1;
+                    }
+                    p = es.props[p].next;
+                }
+                if fast_ok {
+                    let out = array_new(es);
+                    if n_enum > 0 {
+                        el_reserve(es, out, n_enum);
+                        let out_s: i64 = es.objs[out].el_start;
+                        var wi: i64 = 0;
+                        p = es.objs[o].first;
+                        while p >= 0 {
+                            let fl = es.props[p].flags;
+                            if (fl & (PF_DELETED | PF_ENUM)) == PF_ENUM {
+                                let k: i64 = es.props[p].key;
+                                if !key_is_sym(k) {
+                                    if id == 101 {
+                                        es.els[out_s + wi] = pv_tag(VK_STR, k as i32);
+                                    } else if id == 102 {
+                                        es.els[out_s + wi] = es.props[p].v;
+                                    } else {
+                                        let pv_val = es.props[p].v;
+                                        let pair = array_new(es);
+                                        el_reserve(es, pair, 2);
+                                        let ps: i64 = es.objs[pair].el_start;
+                                        es.els[ps] = pv_tag(VK_STR, k as i32);
+                                        es.els[ps + 1] = pv_val;
+                                        es.objs[pair].el_len = 2;
+                                        es.els[out_s + wi] = pv_tag(VK_OBJ, pair as i32);
+                                    }
+                                    wi += 1;
+                                }
+                            }
+                            p = es.props[p].next;
+                        }
+                        es.objs[out].el_len = wi as u32;
+                    }
+                    return v_obj(out), true;
+                }
+            }
             let kmark = es.ktmp.len;
             if !own_keys(es, o, true, false, true) { es.ktmp.resize(kmark); return v_undef(), false; }
             let kend = es.ktmp.len;

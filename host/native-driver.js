@@ -18,25 +18,29 @@ class StringReply {
     return result;
   }
 }
+function openClient(id, text) {
+  const browser = new Browser({program:'', assets:'', send: msg => bridge(3, id, msg)});
+  const send = browser.send.bind(browser);
+  browser.send = message => {
+    if (message.result instanceof ImageReply || message.result instanceof StringReply) {
+      const {result, ...header} = message;
+      bridge(14, result.page, id + JSON.stringify(header));
+    } else if (bridge(3, id, message) === -9) send(message);
+  };
+  browser.writeBatch = msg => bridge(44, id, msg);
+  browser.writeFastCacheNet = (sid, reqId, ldr, doc, url, reqh, type, fid, rp, ts, now, proto, sec, blen, enc) =>
+    bridge(44, id, sid, reqId, ldr, doc, url, reqh, type, fid, rp, ts, now, proto, sec, blen, enc);
+  browser.writeFastReqSent = (sid, reqId, ldr, doc, url, reqh, ts, wt, initType, type, fid) =>
+    bridge(48, id, sid, reqId, ldr, doc, url, reqh, ts, wt, initType, type, fid);
+  browser.writeFastLiveNet = (sid, reqId, ldr, url, reqh, list, type, fid, st, mime, cs, flags, connId, hdrBytes, started, endMs, ts, now, blen, bodyBytes) =>
+    bridge(47, id, sid, reqId, ldr, url, reqh, list, type, fid, st, mime, cs, flags, connId, hdrBytes, started, endMs, ts, now, blen, bodyBytes) >= 0;
+  browser.onclose = () => bridge(4, id);
+  clients.set(id, browser);
+  if (text) browser.openStartupPage();
+}
 globalThis.dispatch = (kind, id, text) => {
   switch (kind) {
-    case 1: {
-      const browser = new Browser({program:'', assets:'', send: msg => bridge(3, id, msg)});
-      const send = browser.send.bind(browser);
-      browser.send = message => {
-        if (message.result instanceof ImageReply || message.result instanceof StringReply) {
-          const {result, ...header} = message;
-          bridge(14, result.page, id + JSON.stringify(header));
-        } else send(message);
-      };
-      browser.writeBatch = msg => bridge(44, id, msg);
-      browser.writeFastCacheNet = (sid, reqId, ldr, doc, url, reqh, type, fid, rp, ts, now, proto, sec, blen, enc) =>
-        bridge(44, id, sid, reqId, ldr, doc, url, reqh, type, fid, rp, ts, now, proto, sec, blen, enc);
-      browser.onclose = () => bridge(4, id);
-      clients.set(id, browser);
-      if (text) browser.openStartupPage();
-      break;
-    }
+    case 1: openClient(id, text); break;
     case 2: clients.get(id)?.receive(text); break;
     case 3: clients.get(id)?.close(); clients.delete(id); break;
     case 4: engines.get(id)?.data(text); break;
