@@ -1,6 +1,6 @@
 // ---------------------------------------------------- structured clones
 // What tells built-in objects apart: the class of an object in the engine.
-const CLS = { array: 1, error: 5, boolean: 6, number: 7, string: 8, map: 10, set: 11, regexp: 12, date: 13, arguments: 15, view: 18, buffer: 22, dataView: 27 };
+const CLS = { array: 1, error: 5, boolean: 6, number: 7, string: 8, map: 10, set: 11, regexp: 12, date: 13, view: 18, buffer: 22, dataView: 27 };
 let cloning = ''; // what asked for the clone, for messages
 const notCloned = msg => fail('DataCloneError', cloning ? `Failed to execute ${cloning}: ${msg}` : msg);
 const uncloneable = v => {
@@ -55,11 +55,20 @@ const cloneBuffer = source => {
   if (max >= 0) $.bufferMark(copy, max, 0);
   return copy;
 };
+// Plain data is copied natively, see es_clone.goose: $.copyPlain clones it and
+// $.packPlain makes a buffer that $.unpackPlain reads. Both give undefined when
+// there is something else in it, which nobody can have noticed until then.
+// They take objects of any class for plain ones, so look at the prototypes.
+const plainly = work => {
+  const prototypes = [], made = work(prototypes);
+  return prototypes.some(p => PLATFORM.has(p) || foreignPlatform(p) || isPlatform(p)) ? undefined : made;
+};
 
 // A record of a value that deserialize() makes copies of: every object is an
 // entry of one list, so that cycles and shared references survive. `transfer`
-// are the objects that move along instead of being copied.
-const serialize = (value, transfer = [], what = '', forStorage = false) => {
+// are the objects that move along instead of being copied. With `packs`, plain
+// data becomes `bytes` and `texts`, and only what moves is in the list.
+const serialize = (value, transfer = [], what = '', forStorage = false, packs = false) => {
   cloning = what;
   const list = [], seen = new Map(), moving = [];
   for (const t of transfer) {
@@ -79,6 +88,39 @@ const serialize = (value, transfer = [], what = '', forStorage = false) => {
     moving.push([t, kind]);
     list.push(null);
   }
+  const texts = [], bytes = packs ? plainly(prototypes => $.packPlain(value, prototypes, moving.map(([t]) => t), texts)) : undefined;
+  const root = bytes ? undefined : recorder(list, seen, forStorage)(value), ports = [];
+  moving.forEach(([t, kind], i) => {
+    if (kind === 'Y') {
+      if ($.bufferInfo(t, 0)) notCloned('An ArrayBuffer is detached and could not be cloned.');
+      const max = $.bufferInfo(t, 2), b = $.transfer(t);
+      if (max >= 0 && $.bufferInfo(b, 2) < 0) $.bufferMark(b, max, 0);
+      list[i] = ['Y', b];
+    } else if (kind === 'P') { ports.push(i); list[i] = ['P', undock(t)]; }
+    else if (kind === 'MH') list[i] = ['MH', sendHandle(t, i)];
+    else if (kind === 'AD' || kind === 'VF') {
+      const state = t[MEDIA_DATA];
+      list[i] = ['X', state.name, CLONES[state.name][0](t)];
+      if (kind === 'AD') closeAudioData(state);
+      else videoFrames.close(state);
+    } else if (kind === 'B') {
+      const data = CLONES.ImageBitmap[0](t, true);
+      t.close();
+      list[i] = ['B', ...data];
+    } else if (kind === 'E') {
+      list[i] = ['X', 'ElementImage', CLONES.ElementImage[0](t)];
+      t.close();
+    } else if (kind === 'C') {
+      const c = t[CV];
+      if (c.detached) notCloned('An OffscreenCanvas is detached and could not be transferred.');
+      if (c.context) fail('InvalidStateError', 'An OffscreenCanvas with a rendering context could not be transferred.');
+      list[i] = ['C', ...sendCanvas(t, c)];
+    } else list[i] = moveStream(t);
+  });
+  return { root, list, ports, bytes, texts };
+};
+// What adds a value and all that it holds to the list, and gives what stands for it.
+const recorder = (list, seen, forStorage) => {
   const ref = v => {
     if (v === undefined) return ['u'];
     switch (typeof v) {
@@ -113,7 +155,7 @@ const serialize = (value, transfer = [], what = '', forStorage = false) => {
     }
     const cls = $.classOf(v);
     switch (cls) {
-      case 0: case CLS.arguments: break;
+      case 0: break;
       case CLS.array: { const e = put(['A', v.length, []]); fields(v, e[2]); return; }
       case CLS.date: put(['D', Date.prototype.getTime.call(v)]); return;
       case CLS.regexp: put(['R', v.source, v.flags]); return;
@@ -158,39 +200,11 @@ const serialize = (value, transfer = [], what = '', forStorage = false) => {
     const e = put(['O', []]);
     fields(v, e[1]);
   };
-  const root = ref(value), ports = [];
-  moving.forEach(([t, kind], i) => {
-    if (kind === 'Y') {
-      if ($.bufferInfo(t, 0)) notCloned('An ArrayBuffer is detached and could not be cloned.');
-      const max = $.bufferInfo(t, 2), b = $.transfer(t);
-      if (max >= 0 && $.bufferInfo(b, 2) < 0) $.bufferMark(b, max, 0);
-      list[i] = ['Y', b];
-    } else if (kind === 'P') { ports.push(i); list[i] = ['P', undock(t)]; }
-    else if (kind === 'MH') list[i] = ['MH', sendHandle(t, i)];
-    else if (kind === 'AD' || kind === 'VF') {
-      const state = t[MEDIA_DATA];
-      list[i] = ['X', state.name, CLONES[state.name][0](t)];
-      if (kind === 'AD') closeAudioData(state);
-      else videoFrames.close(state);
-    } else if (kind === 'B') {
-      const data = CLONES.ImageBitmap[0](t, true);
-      t.close();
-      list[i] = ['B', ...data];
-    } else if (kind === 'E') {
-      list[i] = ['X', 'ElementImage', CLONES.ElementImage[0](t)];
-      t.close();
-    } else if (kind === 'C') {
-      const c = t[CV];
-      if (c.detached) notCloned('An OffscreenCanvas is detached and could not be transferred.');
-      if (c.context) fail('InvalidStateError', 'An OffscreenCanvas with a rendering context could not be transferred.');
-      list[i] = ['C', ...sendCanvas(t, c)];
-    } else list[i] = moveStream(t);
-  });
-  return { root, list, ports };
+  return ref;
 };
 const mapEntries = Map.prototype.entries, setValues = Set.prototype.values;
 // A record's value, with the ports that came with it.
-const deserialize = ({ root, list, ports }, copyBuffers = false) => {
+const deserialize = ({ root, list, ports, bytes, texts }, copyBuffers = false) => {
   const made = [];
   const val = r => {
     if (!Array.isArray(r)) return r;
@@ -233,9 +247,13 @@ const deserialize = ({ root, list, ports }, copyBuffers = false) => {
     }
   };
   const there = ports.map(entry);
-  return { value: val(root), ports: there };
+  return { value: bytes ? $.unpackPlain(bytes, list.map((_, at) => entry(at)), texts) : val(root), ports: there };
 };
-const structuredClone = (value, o) => deserialize(serialize(value, transferList(o && asObject(o, "Failed to execute 'structuredClone' on 'Window'").transfer), "'structuredClone' on 'Window'")).value;
+const structuredClone = (value, o) => {
+  const transfer = transferList(o && asObject(o, "Failed to execute 'structuredClone' on 'Window'").transfer), moves = transfer.length > 0;
+  const copy = moves ? undefined : plainly(prototypes => $.copyPlain(value, prototypes));
+  return copy !== undefined ? copy : deserialize(serialize(value, transfer, "'structuredClone' on 'Window'", false, moves)).value;
+};
 K.structuredClone = structuredClone;
 expose('structuredClone', function structuredClone(value, options = undefined) {
   checkWindow(this);
@@ -271,10 +289,17 @@ const workerRecord = (message, options) => {
 };
 
 // A record as text for another process, and back.
-const wire = ({ root, list, ports, activation }) => {
+const wire = record => {
+  const { root, list, ports, activation } = record.bytes ? unpacked(record) : record;
   const payload = [root, list.map(wireEntry), ports];
   if (activation) payload.push(activation);
   return JSON.stringify(payload);
+};
+// The same record without bytes, for a port that leaves with messages for it.
+const unpacked = ({ list, ports, bytes, texts, activation }) => {
+  const all = list.slice(), moved = list.map(e => (e[0] === 'Y' ? e[1] : {}));
+  const value = $.unpackPlain(bytes, moved, texts);
+  return { root: recorder(all, new Map(moved.map((o, at) => [o, at])), false)(value), list: all, ports, activation };
 };
 // Encode just the binary field. Preserve all metadata in both directions.
 const wirePlatform = (e, convert) => {
@@ -386,7 +411,7 @@ const sendTo = (port, message, transfer, activation) => {
   const target = state.other ? sharedPorts().get(state.other) : null;
   // a port sent through itself is lost, and its channel with it
   const doomed = target && transfer.some(t => t[PORT] === target);
-  const record = serialize(message, transfer, "'postMessage' on 'MessagePort'");
+  const record = serialize(message, transfer, "'postMessage' on 'MessagePort'", false, !!target);
   if (doomed || !state.other) return;
   if (activation) record.activation = activation;
   if (target) toPort(target, record);

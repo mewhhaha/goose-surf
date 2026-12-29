@@ -139,6 +139,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/queue-operations.mjs
           KS_HOST=out/ks-serve timeout 60s node test/queue-operations.mjs
+      - &structured_clones
+        name: Check structured clones of random values and their cost on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/structured-clones.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/structured-clones.mjs
       - &class_static_order
         name: Check the order of static class members on both hosts
         env:
@@ -2651,6 +2658,7 @@ jobs:
       - *select_tests
       - *gc
       - *queue_operations
+      - *structured_clones
       - *class_static_order
       - *node_regressions
       - *load_transitions
