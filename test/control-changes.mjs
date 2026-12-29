@@ -1,4 +1,4 @@
-// A new value, state or selection of one control: what follows from it anywhere on
+// A new value, state, selection or focus of one control: what follows from it anywhere on
 // the page is up to date, the same as after a restyle and layout of everything, and does
 // not cost as much as one.
 // KS_HOST names a native host; COMPARE_CHROMIUM a browser to compare with; without
@@ -106,6 +106,10 @@ try {
       ["$('a').checked = true", 'p'], ["$('t').value = ''", 'pb'], ["$('l').checked = true", 'lpb'], ["$('t').focus()", 'lpbi'], ["$('t').blur()", 'lpb'], ["$('u').value = ''", 'lpbc'], ["$('u').value = 'x'", 'lpb'], ["$('u').focus()", 'lpbc']]);
   await run('direction', 'input:dir(rtl) + p {color: red}', '<input dir=auto title=a><p title=p>p</p>', 'red()', [
     ["$('a').value = '\\u05d0'", 'p'], ["$('a').value = 'a'", '']]);
+  await run('focus', 'input:focus ~ p, form:focus-within b, textarea:focus, div:has(input:focus) {color: red}',
+    '<form><input title=a><p title=p>p</p><b title=b>b</b></form><textarea title=t></textarea><div title=d><input title=e></div>', 'red()', [
+      ["$('a').focus()", 'pb'], ["$('t').focus()", 't'], ["$('e').focus()", 'd'], ["$('e').blur()", ''], ["$('a').focus()", 'pb'], ["$('a').remove()", '']]);
+
   // How far a field scrolls, and what is as big as what it shows.
   const long = 'm'.repeat(60);
   await run('scrolling', 'input {width: 80px} textarea {width: 80px; height: 40px} :checked ~ textarea::placeholder {font-size: 60px} input:focus + textarea::placeholder {font-size: 70px}',
@@ -133,7 +137,7 @@ try {
   }
 
   // Twenty changes cost less than a few restyles of a long page.
-  await load('p {margin: 0} :checked + b {color: red}', '<input title=a><b>b</b><input type=checkbox title=c><b>b</b><select title=s><option>1<option>2</select><textarea title=t></textarea><div title=d></div>');
+  await load('p {margin: 0} :checked + b {color: red} input:focus + b {color: blue}', '<input title=a><b>b</b><input type=checkbox title=c><b>b</b><select title=s><option>1<option>2</select><textarea title=t></textarea><div title=d></div>');
   const slow = await page.evaluate(() => {
     $('d').innerHTML = '<p>some <b>words</b> in a <i>paragraph</i></p>'.repeat(1500);
     const a = $('a'), c = $('c'), s = $('s'), t = $('t'), sheet = document.head.appendChild(document.createElement('style'));
@@ -142,7 +146,7 @@ try {
     const whole = time(i => { if (i < 5) sheet.textContent = `p{padding-top:${i}px}`; });
     const changes = {
       value: i => { a.value = 'v' + i; }, checked: i => { c.checked = i % 2 === 0; }, selected: i => { s.selectedIndex = i % 2; },
-      caret: i => { a.setSelectionRange(i % 2, 2); }};
+      caret: i => { a.setSelectionRange(i % 2, 2); }, focus: i => { (i % 2 ? a : t).focus(); }};
     return Object.keys(changes).filter(k => time(changes[k]) > whole);
   });
   check('changes that cost as much as five restyles in twenty', slow, []);
