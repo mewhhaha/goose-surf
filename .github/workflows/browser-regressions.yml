@@ -1761,6 +1761,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/deep-calls.mjs
           KS_HOST=out/ks-serve timeout 60s node test/deep-calls.mjs
+      - &isolated_calls
+        name: Check how compiled code of isolated worlds calls members of nodes on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/isolated-calls.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/isolated-calls.mjs
       - name: Baseline blended repaint and backdrop workloads (diagnostic)
         if: ${{ !cancelled() && steps.shell_setup.outcome == 'success' && ((github.event_name == 'workflow_dispatch' && inputs.runtime_benchmarks) || (github.event_name == 'push' && github.ref == 'refs/heads/main')) }}
         env:
@@ -2358,6 +2365,7 @@ jobs:
       - *unshown_documents
       - *element_questions
       - *deep_calls
+      - *isolated_calls
       - *report_attempt
       - *send_report
 
