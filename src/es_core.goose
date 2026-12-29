@@ -2835,8 +2835,9 @@ fn units_to_utf8(out: u8[>..]&, u: const u16[:]) {
         }
         if i >= ulen { return; }
     }
-    // Non-ASCII tail: convert directly in C when available.
-    if HAS_JIT {
+    // Non-ASCII tail: convert directly in C when available. What a long text
+    // doesn't fill of this room would stay in memory.
+    if HAS_JIT && ulen - i < 1048576 {
         out.resize(base + i + (ulen - i) * 3, 0);
         let written = jit_u16_to_utf8_tail(out[base..], u, i);
         if written >= 0 {
