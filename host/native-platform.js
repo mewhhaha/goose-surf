@@ -41,6 +41,7 @@ class Process {
   on(name, fn) { this[name] = fn; }
   writeLine(text) { bridge(6, this.id, text); }
   writeFetchedCached(handle, headerJson) { return bridge(35, this.id, handle + headerJson) >= 0; }
+  writeFetchedRaw(headerJson, bytes) { bridge(35, this.id, headerJson, bytes.bytes); }
   writeCdpExprCached(handle, headerJson) { return bridge(36, this.id, handle + headerJson) >= 0; }
   writeDocumentStream(loaderId, text, end) { return bridge(37, this.id * 4 + (end ? 1 : 0), loaderId + '\n' + text) >= 0; }
   writeDocumentStreamRaw(loaderId, rawBytes, end) { return bridge(37, this.id * 4 + 2 + (end ? 1 : 0), loaderId, rawBytes) >= 0; }

@@ -224,7 +224,7 @@ fn copy_payload(dst: u8[:]) {
 
 fn copy_payload_u16(dst: u16[:]) {
     if dst.len > 0 && dst.len == cur_payload.len {
-        for i in dst.len { dst[i] = cur_payload[i] as u16; }
+        for b, i in cur_payload[..] { dst[i] = b as u16; }
     }
 }
 
@@ -498,12 +498,12 @@ fn body_raw_hash(s: const u8[:], cmode: i64) -> u64 {
     return h;
 }
 
-fn json_matches_raw(json_s: const u8[:], s: const u8[:], latin1: bool) -> bool {
+fn json_matches_raw(json_s: const u8[:], s: const u8[:]) -> bool {
     let jlen = json_s.len;
     if jlen < 2 || json_s[0] != '"' || json_s[jlen - 1] != '"' { return false; }
     if jlen == s.len + 2 { return json_s[1..jlen - 1] == s; }
     var tmp: u8[>..] = [];
-    append_json_escaped(tmp, s, latin1);
+    append_json_escaped(tmp, s, false);
     return tmp[..] == json_s;
 }
 
@@ -548,6 +548,7 @@ fn expr_cache_put_raw(json_str: const u8[:]) -> i64 {
     return id;
 }
 
+// Mode 0 keeps text as JSON, 1 keeps bytes, 2 keeps UTF-8 text as it came.
 fn body_cache_put_ex(src0: const u8[:], mode: i64, pin: bool) -> i64 {
     var src = src0;
     if src.len <= 0 || src.len > BODY_CACHE_MAX_ITEM { return 0; }
@@ -572,11 +573,7 @@ fn body_cache_put_ex(src0: const u8[:], mode: i64, pin: bool) -> i64 {
             let cb = body_cache[s];
             if cb.buf.off >= 0 && cb.raw_hash == rh && cb.raw_len == src.len && cb.mode == cmode {
                 let stored = host_pool.items[cb.buf.off..cb.buf.off + cb.buf.len];
-                let matched = if cmode == 2 {
-                    stored == src
-                } else {
-                    json_matches_raw(stored, src, cmode == 1)
-                };
+                let matched = if cmode != 0 { stored == src } else { json_matches_raw(stored, src) };
                 if matched {
                     if pin { body_cache[s].refs += 1; }
                     return cb.id;
@@ -607,11 +604,11 @@ fn body_cache_put_ex(src0: const u8[:], mode: i64, pin: bool) -> i64 {
     if !found { return 0; }
 
     var encoded: u8[>..] = [];
-    if cmode != 2 {
-        append_json_escaped(encoded, src, cmode == 1);
+    if cmode == 0 {
+        append_json_escaped(encoded, src, false);
         if encoded.len > BODY_CACHE_MAX_ITEM * 2 { return 0; }
     }
-    let stored_len = if cmode == 2 { src.len } else { encoded.len };
+    let stored_len = if cmode != 0 { src.len } else { encoded.len };
 
     body_cache_evict_slot(slot);
     var tries: i64 = 0;
@@ -625,7 +622,7 @@ fn body_cache_put_ex(src0: const u8[:], mode: i64, pin: bool) -> i64 {
     }
     if body_cache_bytes + stored_len > BODY_CACHE_MAX_BYTES || !pbuf_fits(body_cache[slot].buf, stored_len) { return 0; }
 
-    if cmode == 2 { pbuf_append(body_cache[slot].buf, src); }
+    if cmode != 0 { pbuf_append(body_cache[slot].buf, src); }
     else { pbuf_append(body_cache[slot].buf, encoded[..]); }
     body_cache[slot].id = id;
     body_cache[slot].raw_hash = rh;
@@ -2364,11 +2361,20 @@ fn transport(op: i64, id: i64, data: const u8[:]) -> i64 {
     if op == 35 {
         let pi = find_page_idx(id);
         if pi < 0 { return 0; }
+        if data.len > 0 && data[0] == '{' { // no handle: the bytes follow the header
+            let nl = position(data, '\n');
+            if nl < 0 { return -1; }
+            var prefix: u8[>..] = [];
+            prefix.append("#B ");
+            format_int(prefix, data.len - nl - 1);
+            prefix.push(' ');
+            return if page_send_bytes(pi, prefix[..]) && page_send_bytes(pi, data) { 0 } else { -1 };
+        }
         let handle, pos = parse_leading_u32(data);
         if pos == 0 || pos + 2 > data.len || data[pos] != '{' { return -1; }
         let hdr = data[pos..];
         if hdr.len < 2 || hdr[hdr.len - 2] != '}' || hdr[hdr.len - 1] != '}' { return -1; }
-        var is_raw = false;
+        var mode: i64 = 0;
         var b = PoolBuf {};
         if (handle & 0x80000000) != 0 {
             let es = expr_cache_slot(handle);
@@ -2378,15 +2384,15 @@ fn transport(op: i64, id: i64, data: const u8[:]) -> i64 {
             let bs = body_cache_slot(handle);
             if bs < 0 { return -1; }
             b = body_cache[bs].buf;
-            is_raw = body_cache[bs].mode == 2;
+            mode = body_cache[bs].mode;
         }
         var wire: u8[>..] = [];
-        if is_raw {
+        if mode != 0 {
             wire.append("#B ");
             format_int(wire, b.len);
             wire.push(' ');
-            wire.append(hdr);
-            wire.push('\n');
+            wire.append(hdr[..hdr.len - 2]);
+            wire.append(if mode == 1 { ",\"raw\":\"body\"}}\n" } else { "}}\n" });
             wire.append(host_pool.items[b.off..b.off + b.len]);
         } else {
             wire.append(hdr[..hdr.len - 2]);
@@ -2410,7 +2416,7 @@ fn transport(op: i64, id: i64, data: const u8[:]) -> i64 {
             b = expr_cache[es].buf;
         } else {
             let bs = body_cache_slot(handle);
-            if bs < 0 || body_cache[bs].mode == 2 { return -1; }
+            if bs < 0 || body_cache[bs].mode != 0 { return -1; }
             b = body_cache[bs].buf;
         }
         var wire: u8[>..] = [];
@@ -2429,7 +2435,7 @@ fn transport(op: i64, id: i64, data: const u8[:]) -> i64 {
             b = expr_cache[es].buf;
         } else {
             let bs = body_cache_slot(id);
-            if bs < 0 || body_cache[bs].mode == 2 { return -1; }
+            if bs < 0 || body_cache[bs].mode != 0 { return -1; }
             b = body_cache[bs].buf;
         }
         set_current_bytes(host_pool.items[b.off..b.off + b.len]);

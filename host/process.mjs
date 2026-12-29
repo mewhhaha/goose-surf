@@ -43,7 +43,7 @@ export class Process extends EventEmitter {
     source(program, assets).then(path => {
       if (this.#dead) return;
       const socket = this.#socket = connect(path);
-      for (const text of this.#early) socket.write(text);
+      for (const data of this.#early) socket.write(data);
       this.#early = [];
       let head = Buffer.alloc(0); // up to the end of the first line, which says who it is
       socket.on('data', chunk => {
@@ -61,10 +61,14 @@ export class Process extends EventEmitter {
       socket.on('close', gone);
     }, gone);
   }
-  writeLine(text) {
+  writeLine(text) { this.#write(text + '\n'); }
+  writeFetchedRaw(headerJson, bytes) {
+    this.#write(`#B ${bytes.length} ${headerJson}\n`);
+    this.#write(bytes);
+  }
+  #write(data) {
     if (this.#dead) return;
-    text += '\n';
-    if (this.#socket) this.#socket.write(text); else this.#early.push(text);
+    if (this.#socket) this.#socket.write(data); else this.#early.push(data);
   }
   kill() {
     if (this.#dead) return;

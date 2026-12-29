@@ -240,6 +240,12 @@ export class Engine {
         this.#process.writeLine(JSON.stringify({ ...env, r: { ...rest, body: mat } }));
         return;
       }
+      if (r.raw) {
+        const { _rawBytes, raw, ...rest } = r;
+        if (_rawBytes.length >= 256) this.#process.writeFetchedRaw(JSON.stringify({ ...message, r: { ...rest, raw } }), _rawBytes);
+        else this.#process.writeLine(JSON.stringify({ ...message, r: { ...rest, [raw]: _rawBytes.toString('latin1') } }));
+        return;
+      }
       if (message.id === -1 && r.documentStream !== undefined && r._rawBytes) {
         if (message.place === undefined && !message.burst &&
             this.#process.writeDocumentStreamRaw &&
