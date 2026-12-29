@@ -167,7 +167,7 @@ const insertInto = (parent, node, before, quiet, moving = false) => {
   const from = K.docs || K.realms ? docOf(node) : null;
   const batch = watchCustom() ? [] : null;
   if (frag) {
-    if (ranges.length || iterators.length) for (const c of list) rangesRemove(c, node);
+    if ((ranges.length || iterators.length) && rangesReach(node)) for (const c of list) rangesRemove(c, node, false, 0); // each is the first when it goes
     if (observers.length) record('childList', node, { removed: list });
     if (batch && $.connected(node)) for (const c of list) disconnectCustom(c, batch, false);
   } else if ($.parent(node)) { if ($.name(node) === 'option') keepChoice(node); removeNode(node, false, batch, moving); }

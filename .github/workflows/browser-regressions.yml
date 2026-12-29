@@ -1934,6 +1934,14 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/selection-steps.mjs
           KS_HOST=out/ks-serve timeout 60s node test/selection-steps.mjs
+      - &fragment_ranges
+        name: Check ranges while fragments are emptied into the page on both hosts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/fragment-ranges.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/fragment-ranges.mjs
       - &counters
         name: Verify the complete original list-counter selection
         if: ${{ !cancelled() && steps.wpt.outcome == 'success' }}
@@ -2951,6 +2959,7 @@ jobs:
       - *editor_text
       - *word_steps
       - *selection_steps
+      - *fragment_ranges
       - *shell_setup
       - *smooth_steps
       - *style_writes
