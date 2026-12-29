@@ -25,9 +25,9 @@ const PIPE_IN: i64 = 3;
 const PIPE_OUT: i64 = 4;
 
 const MAX_WS_PAYLOAD: i64 = 67108864; // 64 MiB
-const BODY_CACHE_SLOTS: i64 = 2048;
-const BODY_CACHE_HASH_SIZE: i64 = 4096;
-const BODY_CACHE_MAX_BYTES: i64 = 100663296; // 96 MiB
+const BODY_CACHE_SLOTS: i64 = 8192;
+const BODY_CACHE_HASH_SIZE: i64 = 16384;
+const BODY_CACHE_MAX_BYTES: i64 = 134217728; // 128 MiB
 const BODY_CACHE_MAX_ITEM: i64 = 12582912;   // 12 MiB
 const EXPR_CACHE_SLOTS: i64 = 16;
 
@@ -136,7 +136,7 @@ fn pbuf_consume(b: PoolBuf&, n: i64) {
         return;
     }
     let rem = b.len - n;
-    for i in rem { host_pool.items[b.off + i] = host_pool.items[b.off + n + i]; }
+    host_pool.items[b.off..b.off + rem].move_from(host_pool.items[b.off + n..b.off + n + rem]);
     b.len = rem;
 }
 
@@ -422,13 +422,17 @@ struct CachedBody {
     raw_len: i64 = 0,
     refs: i64 = 0,
     mode: i64 = 0, // 0=utf8 json, 1=latin1 json, 2=raw utf8 bytes
+    gen: i64 = 0,
 }
 
-var body_cache: CachedBody[2048] = [CachedBody {}; 2048];
-var body_hash_tab: i32[4096] = [-1; 4096];
+var body_cache: CachedBody[8192] = [CachedBody {}; 8192];
+var body_hash_tab: i32[16384] = [-1; 16384];
+var body_free_slots: i32[8192] = [0; 8192];
+var body_free_top: i64 = 0;
+var body_cache_hi: i64 = 0;
+var body_cache_cursor: i64 = 0;
 var body_hash_ready: bool = false;
 var body_hash_used: i64 = 0;
-var body_cache_next_id: i64 = 1;
 var body_cache_evict: i64 = 0;
 var body_cache_bytes: i64 = 0;
 
@@ -443,11 +447,18 @@ var expr_cache: ExprSlot[16] = [ExprSlot {}; 16];
 var expr_cache_ring: i64 = 0;
 var expr_cache_seq: i64 = 1;
 
+fn body_free_push(slot: i64) {
+    if body_free_top < BODY_CACHE_SLOTS {
+        body_free_slots[body_free_top] = slot as! i32;
+        body_free_top += 1;
+    }
+}
+
 fn body_hash_rebuild() {
     for i in BODY_CACHE_HASH_SIZE { body_hash_tab[i] = -1; }
     body_hash_used = 0;
     body_hash_ready = true;
-    for s in BODY_CACHE_SLOTS {
+    for s in body_cache_hi {
         if body_cache[s].buf.off < 0 { continue; }
         let rh = body_cache[s].raw_hash;
         var h = ((rh ^ (rh >> 32)) as! i64) & (BODY_CACHE_HASH_SIZE - 1);
@@ -479,7 +490,7 @@ fn pbuf_free_large(b: PoolBuf&) {
     b.cap = 0;
 }
 
-fn body_cache_evict_slot(slot: i64) {
+fn body_cache_evict_raw(slot: i64) {
     if body_cache[slot].buf.off < 0 { return; }
     body_hash_remove_slot(slot);
     body_cache_bytes -= body_cache[slot].buf.len;
@@ -488,16 +499,28 @@ fn body_cache_evict_slot(slot: i64) {
     body_cache[slot].refs = 0;
 }
 
+fn body_cache_evict_slot(slot: i64) {
+    if body_cache[slot].buf.off < 0 { return; }
+    body_cache_evict_raw(slot);
+    body_free_push(slot);
+}
+
 fn body_cache_clear_unpinned() {
-    for i in BODY_CACHE_SLOTS {
-        if body_cache[i].buf.off < 0 || body_cache[i].refs > 0 { continue; }
-        body_cache_bytes -= body_cache[i].buf.len;
-        pbuf_free_large(body_cache[i].buf);
-        body_cache[i].id = 0;
-        body_cache[i].refs = 0;
+    body_free_top = 0;
+    for i in body_cache_hi {
+        if body_cache[i].buf.off >= 0 && body_cache[i].refs == 0 {
+            body_cache_bytes -= body_cache[i].buf.len;
+            pbuf_free_large(body_cache[i].buf);
+            body_cache[i].id = 0;
+            body_cache[i].refs = 0;
+        }
+        if body_cache[i].buf.off < 0 {
+            body_free_push(i);
+        }
     }
     body_hash_rebuild();
     body_cache_evict = 0;
+    body_cache_cursor = 0;
 }
 
 fn release_idle_pool() {
@@ -514,7 +537,7 @@ fn release_idle_pool() {
 }
 
 fn body_cache_clear_all() {
-    for i in BODY_CACHE_SLOTS {
+    for i in body_cache_hi {
         if body_cache[i].buf.off >= 0 { pbuf_free_large(body_cache[i].buf); }
         body_cache[i].id = 0;
         body_cache[i].refs = 0;
@@ -524,6 +547,9 @@ fn body_cache_clear_all() {
     body_hash_used = 0;
     body_cache_bytes = 0;
     body_cache_evict = 0;
+    body_cache_cursor = 0;
+    body_free_top = 0;
+    body_cache_hi = 0;
     release_idle_pool();
 }
 
@@ -687,10 +713,10 @@ fn expr_cache_put_raw(json_str: const u8[:]) -> i64 {
     return id;
 }
 
-fn body_cache_put_ex(src0: const u8[:], mode: i64, pin: bool) -> i64 {
+fn body_cache_put_inner(src0: const u8[:], mode: i64, pin: bool, utf8_checked: bool) -> i64 {
     var src = src0;
     if src.len <= 0 || src.len > BODY_CACHE_MAX_ITEM { return 0; }
-    if mode == 2 {
+    if mode == 2 && !utf8_checked {
         if src.len >= 3 && src[0] == 0xEF && src[1] == 0xBB && src[2] == 0xBF {
             if pin { return 0; }
             src = src[3..];
@@ -724,26 +750,13 @@ fn body_cache_put_ex(src0: const u8[:], mode: i64, pin: bool) -> i64 {
         }
         h = (h + 1) & (BODY_CACHE_HASH_SIZE - 1);
     }
-    if mode == 2 {
-        if !utf8_valid_strict(src) { return 0; }
-    } else if mode == 0 && utf8_has_surrogate(src) {
-        return 0;
-    }
-
-    var id: i64 = 0;
-    var slot: i64 = 0;
-    var found = false;
-    for _ in BODY_CACHE_SLOTS {
-        id = body_cache_next_id & 0x7FFFFFFF;
-        body_cache_next_id += 1;
-        if id == 0 { id = body_cache_next_id & 0x7FFFFFFF; body_cache_next_id += 1; }
-        slot = id & (BODY_CACHE_SLOTS - 1);
-        if body_cache[slot].buf.off < 0 || body_cache[slot].refs == 0 {
-            found = true;
-            break;
+    if !utf8_checked {
+        if mode == 2 {
+            if !utf8_valid_strict(src) { return 0; }
+        } else if mode == 0 && utf8_has_surrogate(src) {
+            return 0;
         }
     }
-    if !found { return 0; }
 
     var encoded: u8[>..] = [];
     if cmode != 2 {
@@ -752,17 +765,52 @@ fn body_cache_put_ex(src0: const u8[:], mode: i64, pin: bool) -> i64 {
     }
     let stored_len = if cmode == 2 { src.len } else { encoded.len };
 
-    body_cache_evict_slot(slot);
+    var slot: i64 = -1;
+    while body_free_top > 0 {
+        body_free_top -= 1;
+        let s = body_free_slots[body_free_top] as i64;
+        if body_cache[s].buf.off < 0 {
+            slot = s;
+            break;
+        }
+    }
+    if slot < 0 && body_cache_hi < BODY_CACHE_SLOTS {
+        slot = body_cache_hi;
+        body_cache_hi += 1;
+    }
+    if slot < 0 {
+        for _ in BODY_CACHE_SLOTS {
+            let s = body_cache_cursor & (BODY_CACHE_SLOTS - 1);
+            body_cache_cursor += 1;
+            if body_cache[s].buf.off < 0 || body_cache[s].refs == 0 {
+                slot = s;
+                break;
+            }
+        }
+    }
+    if slot < 0 { return 0; }
+
+    body_cache_evict_raw(slot);
     var tries: i64 = 0;
-    while body_cache_bytes + stored_len > BODY_CACHE_MAX_BYTES && tries < BODY_CACHE_SLOTS {
-        let eslot = body_cache_evict & (BODY_CACHE_SLOTS - 1);
+    let limit = body_cache_hi;
+    while body_cache_bytes + stored_len > BODY_CACHE_MAX_BYTES && tries < limit {
+        if body_cache_evict >= limit { body_cache_evict = 0; }
+        let eslot = body_cache_evict;
         body_cache_evict += 1;
         if body_cache[eslot].buf.off >= 0 && body_cache[eslot].refs == 0 {
             body_cache_evict_slot(eslot);
         }
         tries += 1;
     }
-    if body_cache_bytes + stored_len > BODY_CACHE_MAX_BYTES || !pbuf_fits(body_cache[slot].buf, stored_len) { return 0; }
+    if body_cache_bytes + stored_len > BODY_CACHE_MAX_BYTES || !pbuf_fits(body_cache[slot].buf, stored_len) {
+        body_free_push(slot);
+        return 0;
+    }
+
+    var g = (body_cache[slot].gen + 1) & 0x3FFFF;
+    if g == 0 { g = 1; }
+    body_cache[slot].gen = g;
+    let id = (g << 13) | slot;
 
     if cmode == 2 { pbuf_append(body_cache[slot].buf, src); }
     else { pbuf_append(body_cache[slot].buf, encoded[..]); }
@@ -786,13 +834,29 @@ fn body_cache_put_ex(src0: const u8[:], mode: i64, pin: bool) -> i64 {
     return id;
 }
 
+fn body_cache_put_ex(src0: const u8[:], mode: i64, pin: bool) -> i64 {
+    return body_cache_put_inner(src0, mode, pin, false);
+}
+
 var cache_u16_tmp: u8[>..] = [];
 fn cache_body_u16(mode: i64, data: const u16[:]) -> i64 {
     if data.len <= 0 || data.len > BODY_CACHE_MAX_ITEM { return 0; }
     cache_u16_tmp.resize(data.len, 0);
     for i in data.len { cache_u16_tmp[i] = (data[i] & 255) as! u8; }
     let res = body_cache_put_ex(cache_u16_tmp[..], mode, false);
-    if cache_u16_tmp.len > 262144 { cache_u16_tmp.clear(); }
+    if cache_u16_tmp.len > 262144 { ks_linux::discard(cache_u16_tmp[..]); cache_u16_tmp.clear(); }
+    return res;
+}
+
+fn cache_body_from_raw(raw_id: i64) -> i64 {
+    let slot = body_cache_slot(raw_id);
+    if slot < 0 || body_cache[slot].mode != 2 { return 0; }
+    let b = body_cache[slot].buf;
+    if b.off < 0 || b.len <= 0 || b.len > BODY_CACHE_MAX_ITEM { return 0; }
+    cache_u16_tmp.clear();
+    cache_u16_tmp.append(host_pool.items[b.off..b.off + b.len]);
+    let res = body_cache_put_inner(cache_u16_tmp[..], 1, false, true);
+    if cache_u16_tmp.len > 262144 { ks_linux::discard(cache_u16_tmp[..]); cache_u16_tmp.clear(); }
     return res;
 }
 
@@ -1275,6 +1339,13 @@ fn post_ws_client_text(client_id: i64, payload: const u8[:]) {
         post_event(2, client_id, payload);
         return;
     }
+    // Fast pre-check: Runtime.evaluate method must appear near the start (or end if params came first).
+    let head_end = min(plen, 512);
+    if find(payload[..head_end], "Runtime.evaluate") < 0 &&
+       (plen <= 512 || find(payload[plen - 512..], "Runtime.evaluate") < 0) {
+        post_event(2, client_id, payload);
+        return;
+    }
     var pos = jscan_ws(payload, 0);
     if pos >= plen || payload[pos] != '{' {
         post_event(2, client_id, payload);
@@ -1298,7 +1369,11 @@ fn post_ws_client_text(client_id: i64, payload: const u8[:]) {
         if key == "\"method\"" {
             let ve = jscan_str(payload, pos);
             if ve > plen { has_expr = false; break; }
-            if payload[pos..ve] == "\"Runtime.evaluate\"" { is_eval = true; }
+            if payload[pos..ve] != "\"Runtime.evaluate\"" {
+                post_event(2, client_id, payload);
+                return;
+            }
+            is_eval = true;
             pos = ve;
         } else if key == "\"params\"" && pos < plen && payload[pos] == '{' {
             pos = jscan_ws(payload, pos + 1);
@@ -1321,7 +1396,10 @@ fn post_ws_client_text(client_id: i64, payload: const u8[:]) {
                     }
                     pos = ve;
                 } else {
-                    if pkey == "\"_ksExpr\"" { has_ks_expr = true; }
+                    if pkey == "\"_ksExpr\"" {
+                        post_event(2, client_id, payload);
+                        return;
+                    }
                     pos = jscan_val(payload, pos, 1);
                     if pos > plen { has_expr = false; break; }
                 }
@@ -1508,11 +1586,16 @@ fn handle_client_ws(idx: i64) {
             if clients[idx].frag.len + plen > MAX_WS_PAYLOAD { clients[idx].closing = true; break; }
             if fin && clients[idx].frag.len == 0 {
                 if clients[idx].frag_op == 1 {
-                    var msg: u8[>..] = [];
-                    if plen > 0 { msg.append(host_pool.items[pay_at..pay_at + plen]); }
-                    if too_heavy(msg[..]) { clients[idx].closing = true; break; }
-                    post_ws_client_text(clients[idx].id, msg[..]);
-                    ks_linux::discard(msg[..]);
+                    if plen < 4096 {
+                        if plen > 0 { post_event(2, clients[idx].id, host_pool.items[pay_at..pay_at + plen]); }
+                        else { post_event(2, clients[idx].id, ""); }
+                    } else {
+                        var msg: u8[>..] = [];
+                        msg.append(host_pool.items[pay_at..pay_at + plen]);
+                        if too_heavy(msg[..]) { clients[idx].closing = true; break; }
+                        post_ws_client_text(clients[idx].id, msg[..]);
+                        ks_linux::discard(msg[..]);
+                    }
                 }
             } else {
                 var chunk: u8[>..] = [];
@@ -1598,6 +1681,7 @@ struct HostPage {
     pid: i64 = -1,
     started: bool = false,
     in_buf: PoolBuf = PoolBuf {},
+    in_off: i64 = 0,
     out_buf: PoolBuf = PoolBuf {},
     out_off: i64 = 0,
     reply: PoolBuf = PoolBuf {},
@@ -1711,6 +1795,7 @@ fn drop_page(idx: i64) {
     pages[idx].fd = -1;
     pages[idx].pid = -1;
     pages[idx].started = false;
+    pages[idx].in_off = 0;
     pages[idx].out_off = 0;
     pages[idx].string_reply = false;
     pbuf_free(pages[idx].in_buf);
@@ -1813,9 +1898,18 @@ fn page_send_bytes(idx: i64, data: const u8[:]) -> bool {
     return true;
 }
 
+var wire_tmp: u8[>..] = [];
+
 fn send_wire(idx: i64, wire: u8[>..]&) -> bool {
     let sent = page_send_bytes(idx, wire[..]);
     ks_linux::discard(wire[..]);
+    return sent;
+}
+
+fn send_wire_tmp(idx: i64) -> bool {
+    let sent = page_send_bytes(idx, wire_tmp[..]);
+    ks_linux::discard(wire_tmp[..]);
+    wire_tmp.clear();
     return sent;
 }
 
@@ -1844,7 +1938,7 @@ fn page_message_pool(idx: i64, off: i64, nl: i64) {
                         let id_len = sep - 6;
                         id_buf[..id_len].copy_from(line[6..sep]);
                         pbuf_reserve(pages[idx].reply, payload_len);
-                        let src_off = pages[idx].in_buf.off + sep + pfx_len;
+                        let src_off = off + sep + pfx_len;
                         let dst_off = pages[idx].reply.off;
                         host_pool.items[dst_off..dst_off + payload_len].copy_from(host_pool.items[src_off..src_off + payload_len]);
                         pages[idx].reply.len = payload_len;
@@ -1865,11 +1959,27 @@ fn page_message_pool(idx: i64, off: i64, nl: i64) {
 fn page_read(idx: i64) {
     loop {
         if !pages[idx].live || ev_bytes.len + replies_held >= EVENTS_HIGH { return; }
+        if pages[idx].in_off > 0 {
+            if pages[idx].in_off >= pages[idx].in_buf.len {
+                if pages[idx].in_buf.cap > 262144 { pbuf_free(pages[idx].in_buf); }
+                else { pages[idx].in_buf.len = 0; }
+                pages[idx].in_off = 0;
+            } else if pages[idx].in_off >= 65536 {
+                pbuf_consume(pages[idx].in_buf, pages[idx].in_off);
+                pages[idx].in_off = 0;
+            }
+        }
         let want: i64 = if pages[idx].in_buf.cap >= 65536 { min(262144, pages[idx].in_buf.cap) } else { 65536 };
         let free = pages[idx].in_buf.cap - pages[idx].in_buf.len;
         let need = if free >= 65536 { 0 } else { want };
         if need > 0 {
-            if !pbuf_fits(pages[idx].in_buf, need) { page_ended(idx); return; }
+            if !pbuf_fits(pages[idx].in_buf, need) {
+                if pages[idx].in_off > 0 {
+                    pbuf_consume(pages[idx].in_buf, pages[idx].in_off);
+                    pages[idx].in_off = 0;
+                }
+                if !pbuf_fits(pages[idx].in_buf, need) { page_ended(idx); return; }
+            }
             pbuf_reserve(pages[idx].in_buf, need);
         }
         let b0 = pages[idx].in_buf;
@@ -1886,6 +1996,7 @@ fn page_read(idx: i64) {
         var scan = start_scan;
         loop {
             let b = pages[idx].in_buf;
+            let off = pages[idx].in_off;
             if b.off < 0 || scan >= b.len { break; }
             var nl: i64 = -1;
             let base = b.off;
@@ -1894,31 +2005,42 @@ fn page_read(idx: i64) {
                 if host_pool.items[base + i] == '\n' { nl = i; break; }
             }
             if nl < 0 { break; }
-            if nl > max_page_bytes { page_ended(idx); return; }
+            let line_len = nl - off;
+            if line_len > max_page_bytes { page_ended(idx); return; }
+            pages[idx].in_off = nl + 1;
+            scan = nl + 1;
             if !pages[idx].started {
                 pages[idx].started = true;
-                let line = host_pool.items[base..base + nl];
-                if starts_with(line, "{\"pid\":") {
-                    var p: i64 = 7;
+                if line_len >= 7 && starts_with(host_pool.items[base + off..base + nl], "{\"pid\":") {
+                    var p: i64 = off + 7;
                     var pid: i64 = 0;
-                    while p < nl && line[p] >= '0' && line[p] <= '9' {
-                        pid = pid * 10 + ((line[p] - '0') as i64);
+                    while p < nl && host_pool.items[base + p] >= '0' && host_pool.items[base + p] <= '9' {
+                        pid = pid * 10 + ((host_pool.items[base + p] - '0') as i64);
                         p += 1;
                     }
                     if pid > 1 { pages[idx].pid = pid; }
                 }
-                pbuf_consume(pages[idx].in_buf, nl + 1);
-            } else if nl > 0 {
-                page_message_pool(idx, base, nl);
-                if !pages[idx].live { return; }
-                pbuf_consume(pages[idx].in_buf, nl + 1);
-            } else {
-                pbuf_consume(pages[idx].in_buf, 1);
+            } else if line_len > 0 {
+                if line_len < 4096 {
+                    post_event(4, pages[idx].id, host_pool.items[base + off..base + nl]);
+                } else {
+                    page_message_pool(idx, base + off, line_len);
+                    if !pages[idx].live { return; }
+                }
             }
-            scan = 0;
         }
-        if pages[idx].in_buf.len > max_page_bytes { page_ended(idx); return; }
-        if pages[idx].in_buf.len < LARGE_MIN { end_turn(idx); }
+        // Compact once per read after draining all complete lines.
+        if pages[idx].in_off >= pages[idx].in_buf.len {
+            if pages[idx].in_buf.cap > 262144 { pbuf_free(pages[idx].in_buf); }
+            else { pages[idx].in_buf.len = 0; }
+            pages[idx].in_off = 0;
+        } else if pages[idx].in_off > 0 {
+            pbuf_consume(pages[idx].in_buf, pages[idx].in_off);
+            pages[idx].in_off = 0;
+        }
+        let rem = pages[idx].in_buf.len - pages[idx].in_off;
+        if rem > max_page_bytes { page_ended(idx); return; }
+        if rem < LARGE_MIN { end_turn(idx); }
         else if !large_turn(idx) { return; }
         if n < avail {
             if pages[idx].in_buf.len == 0 && pages[idx].in_buf.cap > 262144 { pbuf_free(pages[idx].in_buf); }
@@ -1965,14 +2087,15 @@ fn drain_http1_events() {
     var k: i64 = 0;
     var id: i64 = 0;
     var data: u8[>..] = [];
+    var out: u8[>..] = [];
     while ks_http1::pop_event(k, id, data) {
         if k == 28 {
             let nl = position(data[..], '\n');
             if nl > 0 {
                 let head = data[..nl];
                 let body = data[nl + 1..];
-                let h = body_cache_put_ex(body, 2, true);
-                var out: u8[>..] = [];
+                let h = body_cache_put_inner(body, 2, true, true);
+                out.clear();
                 out.append(head);
                 if h > 0 {
                     out.append(",\"rawHandle\":");
@@ -1999,7 +2122,7 @@ fn drain_http1_events() {
             if nl > 0 {
                 let hdr = data[..nl];
                 let body = data[nl + 1..];
-                let h = body_cache_put_ex(body, 2, true);
+                let h = body_cache_put_inner(body, 2, true, true);
                 if h > 0 {
                     let meta = str(h, " ", body.len, " ", hdr);
                     post_event(20, id, meta[..]);
@@ -2012,7 +2135,7 @@ fn drain_http1_events() {
             }
         }
         if k == 29 {
-            let h = body_cache_put_ex(data[..], 2, true);
+            let h = body_cache_put_inner(data[..], 2, true, false);
             if h > 0 {
                 let meta = str(h, " ", data.len, " ", data.len, " 0");
                 post_event(20, id, meta[..]);
@@ -2663,10 +2786,10 @@ fn transport(op: i64, id: i64, data: const u8[:]) -> i64 {
     if op == 6 {
         let pi = find_page_idx(id);
         if pi >= 0 {
-            var line: u8[>..] = [];
-            line.append(data);
-            line.push('\n');
-            if !send_wire(pi, line) { return -1; }
+            wire_tmp.clear();
+            wire_tmp.append(data);
+            wire_tmp.push('\n');
+            if !send_wire_tmp(pi) { return -1; }
         }
         return 0;
     }
@@ -2690,21 +2813,21 @@ fn transport(op: i64, id: i64, data: const u8[:]) -> i64 {
             b = body_cache[bs].buf;
             is_raw = body_cache[bs].mode == 2;
         }
-        var wire: u8[>..] = [];
+        wire_tmp.clear();
         if is_raw {
-            wire.append("#B ");
-            format_int(wire, b.len);
-            wire.push(' ');
-            wire.append(hdr);
-            wire.push('\n');
-            wire.append(host_pool.items[b.off..b.off + b.len]);
+            wire_tmp.append("#B ");
+            format_int(wire_tmp, b.len);
+            wire_tmp.push(' ');
+            wire_tmp.append(hdr);
+            wire_tmp.push('\n');
+            wire_tmp.append(host_pool.items[b.off..b.off + b.len]);
         } else {
-            wire.append(hdr[..hdr.len - 2]);
-            wire.append(",\"body\":");
-            wire.append(host_pool.items[b.off..b.off + b.len]);
-            wire.append("}}\n");
+            wire_tmp.append(hdr[..hdr.len - 2]);
+            wire_tmp.append(",\"body\":");
+            wire_tmp.append(host_pool.items[b.off..b.off + b.len]);
+            wire_tmp.append("}}\n");
         }
-        return if send_wire(pi, wire) { 0 } else { -1 };
+        return if send_wire_tmp(pi) { 0 } else { -1 };
     }
     if op == 36 {
         let pi = find_page_idx(id);
@@ -2725,22 +2848,22 @@ fn transport(op: i64, id: i64, data: const u8[:]) -> i64 {
             if bs < 0 || body_cache[bs].mode == 2 { return -1; }
             b = body_cache[bs].buf;
         }
-        var wire: u8[>..] = [];
+        wire_tmp.clear();
         if raw.off >= 0 && raw.len > 0 && hdr.len >= 16 && hdr[..16] == "{\"t\":\"cdp\",\"id\":" {
-            wire.append("#E ");
-            format_int(wire, raw.len);
-            wire.push(' ');
-            wire.append(hdr);
-            wire.push('\n');
-            wire.append(host_pool.items[raw.off..raw.off + raw.len]);
-            return if send_wire(pi, wire) { 0 } else { -1 };
+            wire_tmp.append("#E ");
+            format_int(wire_tmp, raw.len);
+            wire_tmp.push(' ');
+            wire_tmp.append(hdr);
+            wire_tmp.push('\n');
+            wire_tmp.append(host_pool.items[raw.off..raw.off + raw.len]);
+            return if send_wire_tmp(pi) { 0 } else { -1 };
         }
-        wire.append(hdr[..hdr.len - 2]);
-        if hdr[hdr.len - 3] == '{' { wire.append("\"expression\":"); }
-        else { wire.append(",\"expression\":"); }
-        wire.append(host_pool.items[b.off..b.off + b.len]);
-        wire.append("}}\n");
-        return if send_wire(pi, wire) { 0 } else { -1 };
+        wire_tmp.append(hdr[..hdr.len - 2]);
+        if hdr[hdr.len - 3] == '{' { wire_tmp.append("\"expression\":"); }
+        else { wire_tmp.append(",\"expression\":"); }
+        wire_tmp.append(host_pool.items[b.off..b.off + b.len]);
+        wire_tmp.append("}}\n");
+        return if send_wire_tmp(pi) { 0 } else { -1 };
     }
     if op == 38 {
         var b = PoolBuf {};
