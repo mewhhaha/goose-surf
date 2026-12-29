@@ -193,6 +193,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/long-captures.mjs
           KS_HOST=out/ks-serve timeout 60s node test/long-captures.mjs
+      - &unchanged_pictures
+        name: Check that every change gives a new picture on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/unchanged-pictures.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/unchanged-pictures.mjs
       - &svg_layers
         name: Check the layers of effects in drawings on both hosts
         env:
@@ -2362,6 +2369,7 @@ jobs:
       - *adopted_sheets
       - *scene_stream
       - *long_captures
+      - *unchanged_pictures
       - *svg_layers
       - *attribute_places
       - *animation_frames

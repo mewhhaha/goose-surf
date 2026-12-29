@@ -7729,6 +7729,7 @@ recursive fn paint_group(es: Es&, b: i64, lo: i64, hi: i64) {
 }
 fn sync_raster_layers(es: Es&) {
     if es.raster_ver == es.dom_ver { return; }
+    es.kept_shot.clear();
     es.raster_layers.clear();
     es.raster_rgba.clear();
     es.raster_tags.clear();
@@ -7754,6 +7755,7 @@ fn release_raster(es: Es&) {
     es.zin.clear(); es.zout.clear(); es.zhash.clear();
     es.fill_cache.clear(); es.fill_mask.clear(); es.fill_tags.clear();
     es.raster_ver = -1;
+    es.kept_shot.clear();
     es.cm_for = -1; es.cmask.clear();
     es.raster_layers.clear(); es.raster_rgba.clear(); es.raster_tags.clear(); es.raster_patches.clear(); es.tmp_tags.clear();
     es.dl.clear(); es.dl_ver = -1;
@@ -11525,6 +11527,15 @@ fn paint_overlay(es: Es&, rects: Val) {
         i += 5;
     }
 }
+const KEPT_SHOT_BYTES = 4194304;
+// The value of raster_ver when no layer is kept, but nothing asked for a new
+// picture since the last one.
+const RASTER_SHOWN = -2;
+// What a picture depends on, besides what sets raster_ver.
+fn shot_key(es: const Es&, x: f64, y: f64, w: f64, h: f64, s: f64, kind: f64, quality: f64, transparent: bool) -> f64[18] {
+    return [es.render_all as f64, es.render_tree as f64, es.scroll_seq as f64, es.paint_serial as f64, es.shown as f64, es.doc as f64,
+        x, y, w, h, s, kind, quality, if transparent { 1.0 } else { 0.0 }, es.under as f64, es.vw, es.vh, es.dpr];
+}
 recursive fn cdp_screenshot(es: Es&, id: i64, p: Val, caret: Val) {
     settle_skipped(es);
     let profile = (param_true(es, p, "profileCast") && param(es, p, "castViewport").k == VK_OBJ) ||
@@ -11601,6 +11612,28 @@ recursive fn cdp_screenshot(es: Es&, id: i64, p: Val, caret: Val) {
     es.scene_ink = if ink { InkRect { x: pw as! i64, y: ph as! i64 } } else { InkRect { x: -1 } };
     style_now(es);
     es.under = if transparent { 255 } else { paper_shade(es) };
+    // A page that didn't change gives the same picture again.
+    let steady = ticket < 0 && stream.k != VK_OBJ && !has_overlay && caret.k != VK_OBJ && !es.hi_used && !profile &&
+        !param_true(es, p, "skipPartial") && es.vts.len == 0 && es.vt_caps.count == 0 && es.realms[es.shown].vt_page < 0;
+    let quality = param_num(es, p, "quality", -1.0);
+    let kind = if jpeg { 1.0 } else if webp { 2.0 } else { 0.0 };
+    if steady && es.kept_shot.len > 0 && (es.raster_ver == es.dom_ver || es.raster_ver == RASTER_SHOWN) &&
+       es.layout_ver == es.dom_ver && !es.placement_pending && es.shot_kept == shot_key(es, x, y, w, h, s, kind, quality, transparent) {
+        es.profile_canvas_paint = false;
+        if param_true(es, p, "reportRaster") {
+            out(es, "{\"raster\":"); out_int(es, id);
+            out(es, ",\"partial\":true,\"size\":\""); out_num(es, pw); out(es, "x"); out_num(es, ph);
+            out(es, "\"}\n");
+        }
+        reply_open(es, id);
+        out(es, "{\"data\":\"");
+        out(es, es.kept_shot[..]);
+        out(es, "\"}");
+        reply_close(es);
+        out_flush(es);
+        return;
+    }
+    es.kept_shot.clear();
     let pw_i = pw as! i64;
     let ph_i = ph as! i64;
     var strip_done = false;
@@ -11786,8 +11819,14 @@ recursive fn cdp_screenshot(es: Es&, id: i64, p: Val, caret: Val) {
     }
     reply_open(es, id);
     out(es, "{\"data\":\"");
+    let data = es.out.len;
     if jpeg || webp { out_base64(es, es.zout[..]); }
     else if height > 0 { out_png_base64(es, width, height); }
+    if steady && es.out.len - data <= KEPT_SHOT_BYTES {
+        es.kept_shot.append(es.out[data..]);
+        es.shot_kept = shot_key(es, x, y, w, h, s, kind, quality, transparent);
+        if es.raster_ver != es.dom_ver { es.raster_ver = RASTER_SHOWN; }
+    }
     out(es, "\"}");
     reply_close(es);
     out_flush(es);
