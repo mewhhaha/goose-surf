@@ -2457,12 +2457,37 @@ recursive fn sel_simple(es: Es&, n: i64, at: i64, scope: i64) -> bool {
 recursive fn has_kept(es: Es&, n: i64, l: i64, scope: i64) -> bool {
     if !es.has_pass { return sel_has(es, n, l, scope); }
     let key = (n << 32) | l;
-    let told = dict_or(es.has_told, key, -1);
-    if told >= 0 && told >> 1 == scope + 1 { return told & 1 != 0; }
+    let told = dict_or(es.has_told, key, 0);
+    if told >> 34 == es.has_pass_no && has_told_scope(told) == scope { return told & 1 != 0; }
     let hit = sel_has(es, n, l, scope);
-    let now = ((scope + 1) << 1) | (if hit { 1 } else { 0 });
-    if told >= 0 { es.has_told.update(key, now) { it = now; }; } else { es.has_told.insert(key, now); }
+    let mixed = told != 0 && (told & 2 != 0 || has_told_scope(told) != scope);
+    let now = (es.has_pass_no << 34) | ((scope + 1) << 2) | (if mixed { 2 } else { 0 }) | (if hit { 1 } else { 0 });
+    if told != 0 { es.has_told.update(key, now) { it = now; }; return hit; }
+    es.has_told.insert(key, now);
+    es.has_keys.push(key);
+    if !es.has_list_seen.contains(l) { es.has_list_seen.insert(l, true); es.has_lists.push(l); }
     return hit;
+}
+// An answer in has_told: the pass it is from, the scope plus one, whether it
+// was asked in more scopes than that one, and what it was.
+fn has_told_scope(told: i64) -> i64 { return ((told >> 2) & 0xffffffff) - 1; }
+// Would a :has() now say something else of element n than it last did? One that
+// wasn't asked of n had no part in how anything looks.
+// Returns the list of that :has(), or -1.
+fn has_changed(es: Es&, n: i64) -> i64 {
+    for i in es.has_lists.len { if has_said_other(es, (n << 32) | es.has_lists[i]) { return es.has_lists[i]; } }
+    return -1;
+}
+fn has_said_other(es: Es&, key: i64) -> bool {
+    let told = dict_or(es.has_told, key, 0);
+    if told == 0 { return false; }
+    if told & 2 != 0 { return true; }
+    let n = key >> 32;
+    let was = es.sel_anchor;
+    es.sel_anchor = n;
+    let hit = has_kept(es, n, key & 0xffffffff, has_told_scope(told));
+    es.sel_anchor = was;
+    return hit != (told & 1 != 0);
 }
 recursive fn sel_has(es: Es&, n: i64, l: i64, scope: i64) -> bool {
     for i in es.sel[l] {
