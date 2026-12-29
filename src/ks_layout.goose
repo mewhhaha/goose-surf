@@ -376,7 +376,7 @@ fn flow_replace(es: Es&, n: i64, b: i64) -> bool {
 }
 fn flow_prepare(es: Es&) -> bool {
     if es.flow_ver != es.dom_ver || es.flow_edit < 0 || es.flow_base != es.layout_ver || es.layout_ver < 0 ||
-        es.cq_used || es.root_box < 0 || es.tops.len > 0 || es.vts.len > 0 || es.vt_caps.count > 0 || es.cvd_on || es.quirks || es.any_letter { return false; }
+        es.cq_used || es.root_box < 0 || es.tops.len > 0 || es.vts.len > 0 || es.vt_caps.count > 0 || es.cvd_on || es.any_letter { return false; }
     // Fragments in changed branches are appended. Rebuild to reclaim old runs.
     if es.frags.len > es.flow_frags * 2 + 256 || es.ltext.len > es.flow_text * 2 + 4096 { return false; }
     let n = es.flow_node;
@@ -391,6 +391,9 @@ fn flow_prepare(es: Es&) -> bool {
         a = es.boxes[a].parent;
     }
     es.flow_checked = true;
+    // In quirks mode a height can be what percentages below go by or not, for
+    // the same room (LBox.quirk_h), so that this can't tell what stays.
+    let height = es.quirks && !cv_same(es, sv(es, es.boxes[b].st, X_HEIGHT), sv(es, es.nodes[n].style, X_HEIGHT));
     es.boxes[b].st = es.nodes[n].style as i32;
     // Invalidate the path to the root, where a box can be as wide as what is in
     // it, and all sizes inside the changed box.
@@ -404,17 +407,19 @@ fn flow_prepare(es: Es&) -> bool {
     }
     bx_set_line_fit(es, b, -1.0);
     if b != flow_fit_box { flow_fit_box = -1; }
-    flow_clear(es, b);
+    flow_clear(es, b, height);
     return true;
 }
-recursive fn flow_clear(es: Es&, b: i64) {
+// With `all`, what fits on its line is laid out again as well.
+recursive fn flow_clear(es: Es&, b: i64, all: bool) {
     bx_set_lw(es, b, -1.0);
     bx_set_imin(es, b, -1.0);
     bx_set_imax(es, b, -1.0);
     bx_set_imh(es, b, -1.0);
-    if bx_line_fit(es, b) >= 0.0 || b == flow_fit_box { return; }
+    if all { bx_set_line_fit(es, b, -1.0); }
+    else if bx_line_fit(es, b) >= 0.0 || b == flow_fit_box { return; }
     var c = es.boxes[b].first;
-    while c >= 0 { flow_clear(es, c); c = es.boxes[c].next; }
+    while c >= 0 { flow_clear(es, c, all); c = es.boxes[c].next; }
 }
 fn layout_once(es: Es&, size_only: bool) {
     if !layout_pass(es, size_only) { let _fresh = layout_pass(es, size_only); }
