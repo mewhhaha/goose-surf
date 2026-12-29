@@ -4393,7 +4393,7 @@ fn proto_touch(es: Es&, o: i64) {
     }
 }
 // Cache prototype-chain property lookups keyed by (site, start_proto, key, proto_ver).
-// Only caches chains of ordinary objects (OC_PLAIN, or OC_ARRAY for non-index non-length keys).
+// Only caches chains of ordinary objects (OC_PLAIN, or OC_ARRAY and OC_STRING for non-index non-length keys).
 recursive fn cached_proto_walk(es: Es&, at: i64, start_proto: i64, key: i64) -> i64 {
     if es.proto_ic.len == 0 { es.proto_ic.resize(PROTO_SITES, ProtoCache {}); }
     var o = start_proto;
@@ -4402,7 +4402,7 @@ recursive fn cached_proto_walk(es: Es&, at: i64, start_proto: i64, key: i64) -> 
     while o >= 0 {
         if es.kept_any { o = kept_view(es, o); }
         let cls = es.objs[o].cls;
-        if cls != OC_PLAIN && !(cls == OC_ARRAY && non_index) { return -2; }
+        if cls != OC_PLAIN && !((cls == OC_ARRAY || cls == OC_STRING) && non_index) { return -2; }
         mark_proto(es, o);
         let p = own_prop(es, o, key);
         if p >= 0 {

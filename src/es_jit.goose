@@ -2999,10 +2999,15 @@ fn jit_seq_u(es: const Es&, a: u64, b: u64) -> bool {
 }
 
 fn jit_get_prop_fill(es: Es&, u: u64, ic_idx: i64, world: i64) -> u64, bool {
-    if u < PV_TAG || ((u >> 32) & 0xFFFF) != VK_OBJ || jit_own_view(es) { return PV_UNDEF, false; }
+    if u < PV_TAG || jit_own_view(es) { return PV_UNDEF, false; }
+    let key: i64 = es.jit_ic[ic_idx].key;
+    if ((u >> 32) & 0xFFFF) == VK_STR {
+        let p = cached_proto_prop(es, ic_idx, intrinsic_in(es, world_realm(world), P_STRING), key);
+        return (if p >= 0 { es.props[p].v } else { PV_UNDEF }), p >= 0 && (es.props[p].flags & PF_ACCESSOR) == 0;
+    }
+    if ((u >> 32) & 0xFFFF) != VK_OBJ { return PV_UNDEF, false; }
     let o: i64 = pv_r(u);
     let cls = es.objs[o].cls;
-    let key: i64 = es.jit_ic[ic_idx].key;
     if cls == OC_PLAIN {
         let first: i64 = es.objs[o].first;
         if first >= 0 {
@@ -3324,17 +3329,9 @@ fn jit_try_native_fast(es: Es&, nid: i64, recv_u: u64, arg_base: i64, argc: i64)
         return PV_UNDEF, false, true;
     }
     if argc >= 1 && es.jit_regs[arg_base] < PV_TAG {
-        let x = binary::f64_of_bits(es.jit_regs[arg_base]);
-        if nid == 600 { return val_pack_num(abs(x)), true, true; }
-        if nid == 601 { return val_pack_num(floor(x)), true, true; }
-        if nid == 602 { return val_pack_num(ceil(x)), true, true; }
-        if nid == 604 { let r = if x != x { x } else { trunc_f(x) }; return val_pack_num(r), true, true; }
-        if nid == 606 { return val_pack_num(sqrt(x)), true, true; }
-        if nid == 633 && argc >= 2 && es.jit_regs[arg_base + 1] < PV_TAG {
-            let a = to_int32(x);
-            let b = to_int32(binary::f64_of_bits(es.jit_regs[arg_base + 1]));
-            return val_pack_num((((a * b) as! i32) as i64) as f64), true, true;
-        }
+        let y = if argc > 1 { val_unpack(es.jit_regs[arg_base + 1]) } else { v_undef() };
+        let n, done = native_number_now(es, nid, val_unpack(recv_u), binary::f64_of_bits(es.jit_regs[arg_base]), argc, y);
+        if done { return val_pack_num(n), true, true; }
     }
     return PV_UNDEF, false, true;
 }

@@ -4509,6 +4509,13 @@ recursive fn run_loop(es: Es&, floor: i64, can_pause: bool) -> i64 {
                         } else { push_grow(es, pv); push(es, v_obj(o)); }
                         continue;
                     }
+                } else if u >= PV_TAG && ((u >> 32) & 0xFFFF) == VK_STR {
+                    let pp = cached_proto_prop(es, pc, js_intrinsic(es, P_STRING), key);
+                    if pp >= 0 && (es.props[pp].flags & PF_ACCESSOR) == 0 {
+                        push(es, val_unpack(es.props[pp].v));
+                        push(es, val_unpack(u));
+                        continue;
+                    }
                 }
                 ok = slow_get_local_method(es, env_start + slot, key, fi, pc);
                 if ok { continue; }
@@ -5000,6 +5007,13 @@ recursive fn run_loop(es: Es&, floor: i64, can_pause: bool) -> i64 {
                         if sp < es.stack.len { es.stack[sp] = b; es.sp = sp + 1; } else { push_grow(es, b); }
                         continue;
                     }
+                } else if b.k == VK_STR {
+                    let pp = cached_proto_prop(es, pc, js_intrinsic(es, P_STRING), key);
+                    if pp >= 0 && (es.props[pp].flags & PF_ACCESSOR) == 0 {
+                        es.stack[es.sp - 1] = val_unpack(es.props[pp].v);
+                        push(es, b);
+                        continue;
+                    }
                 }
                 ok = exec_get_prop_slow(es, b, key, fi, pc, true);
                 if ok { continue; }
@@ -5393,6 +5407,11 @@ recursive fn run_loop(es: Es&, floor: i64, can_pause: bool) -> i64 {
                             continue;
                         }
                         let recv = es.stack[argbase - 1];
+                        if argc > 0 && nid >= 411 && nid <= 633 && es.stack[argbase].k == VK_NUM {
+                            let y = if argc > 1 { es.stack[argbase + 1] } else { v_undef() };
+                            let n, done = native_number_now(es, nid, recv, es.stack[argbase].n, argc, y);
+                            if done { es.stack[argbase - 2] = v_num(n); es.sp = argbase - 1; continue; }
+                        }
                         if nid == 310 && argc == 1 && recv.k == VK_OBJ {
                             let ao: i64 = recv.r;
                             if es.objs[ao].cls == OC_ARRAY {
