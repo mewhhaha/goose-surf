@@ -507,6 +507,7 @@ fn style_like(es: Es&, st: i64) -> i64 {
 fn caps_style(es: Es&, st: i64) -> i64 {
     let hit = es.caps_st.get(st);
     if hit { return hit; }
+    es.styles[st].copied = true;
     let to = style_like(es, st);
     st_set_full(es, to, st);
     let size = floor(s_fs(es, st) * 0.7 + 0.5);

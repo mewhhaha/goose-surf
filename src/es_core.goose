@@ -679,7 +679,7 @@ struct StyleExtra { alignment: i32 = -1, line_source: i32 = 0, full: i32 = -1, u
 // Bits of Style.math_flags: math-style: compact, and math-shift: compact.
 const MATH_COMPACT: i64 = 1;
 const MATH_LOW: i64 = 2;
-struct Style { node: i32, parent: i32, values: i32 = -1, vars: i32 = -1, plain_vars: i32 = -2, extra: i32 = -1, feat_owner: i32 = -1, combined: bool = false, kept_mask: u64 = 0, parts: bool = false, cols: bool = false, broken: bool = false, deep: bool = false, fabs: bool = false, was_inline: bool = false, own_color: bool = false, ruby_flow: bool = false, has_intrinsic: bool = false, has_own_kept: bool = false, dressed: i32 = 0, math_depth: i16 = 0, math_flags: u8 = 0 }
+struct Style { node: i32, parent: i32, values: i32 = -1, vars: i32 = -1, plain_vars: i32 = -2, extra: i32 = -1, feat_owner: i32 = -1, combined: bool = false, copied: bool = false, kept_mask: u64 = 0, parts: bool = false, cols: bool = false, broken: bool = false, deep: bool = false, fabs: bool = false, was_inline: bool = false, own_color: bool = false, ruby_flow: bool = false, has_intrinsic: bool = false, has_own_kept: bool = false, dressed: i32 = 0, math_depth: i16 = 0, math_flags: u8 = 0 }
 struct MotionBase { style: i32 = -1, parent: i32 = -1, rule_gen: i32 = -1, imp_mask: u8 = 0, moving: bool = false, easing: bool = false }
 struct SharedStyle { hints_at: i32 = 0, hints_n: i32 = 0, tag: i32, inherited: i32, parent_feat: i32 = -1, start: i32, count: i32, inl: i64 = 0, template: Style }
 
@@ -1163,6 +1163,9 @@ struct Clip { x0: f64, y0: f64, x1: f64, y1: f64, r: i64 = -1, box: i64 = -1, up
     // First x where a positioned continuation has no matching parent slice.
     unclipped_from: f64 = 1.0e9,
     own: Rect = Rect { x: -1.0e9, y: -1.0e9, w: 2.0e9, h: 2.0e9 } }
+// A box fixed to the viewport, with the clips and transforms in it: what moves
+// along when the page scrolls. `apart` when something else bears on its place.
+struct FixedBox { b: i64, clip0: i64, clip1: i64, tf0: i64, tf1: i64, form0: i64, form1: i64, apart: bool }
 // A colour in its space. `none` has a bit for each component given as that,
 // 8 for the alpha.
 struct Col { ok: bool, sp: i64 = 0, a: f64 = 0.0, b: f64 = 0.0, c: f64 = 0.0, al: f64 = 1.0, none: i64 = 0 }
@@ -1992,6 +1995,7 @@ root struct Es {
     flow_reuse: bool = false, flow_checked: bool = false,
     placement_pending: bool = false,
     placed_absolute: bool = false,
+    placed_fixed: FixedBox[>..] = [],
     anchor_frags: i64[>..] = [],
     flow_frags: i64 = 0, flow_text: i64 = 0,
     layout_seq: i64 = 0,        // counts layouts

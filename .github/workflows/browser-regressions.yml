@@ -1620,6 +1620,13 @@ jobs:
           test "$(grep -Ec '^ok +strictWith ' "$log")" -eq 2
           python3 tools/browser-issues.py scripts out/pr-wpt/scripts --run
           python3 tools/browser-issues.py loopback out/pr-wpt/loopback --run
+      - &paint_only_changes
+        name: Check changes that need no layout on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 120s node test/paint-only-changes.mjs
+          KS_HOST=out/ks-serve timeout 120s node test/paint-only-changes.mjs
       - &decorations
         name: Compare the full decoration selection with the recorded baseline
         env:
@@ -2293,6 +2300,7 @@ jobs:
       - *forms
       - *listboxes
       - *modules
+      - *paint_only_changes
       - *media
       - *huge_replies
       - *webgl

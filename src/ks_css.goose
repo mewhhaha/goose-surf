@@ -6251,13 +6251,22 @@ inline fn is_paint_only_prop(p: i64) -> bool {
         p == X_CURSOR || p == X_BACKGROUND_IMAGE || p == X_BOX_SHADOW ||
         p == X_OUTLINE_COLOR || p == X_OUTLINE_WIDTH || p == X_OUTLINE_STYLE || p == X_OUTLINE_OFFSET ||
         p == X_USER_SELECT || p == X_POINTER_EVENTS ||
-        p == X_TEXT_DECORATION_LINE || p == X_TEXT_DECORATION_COLOR || p == X_TEXT_DECORATION_STYLE ||
+        p == X_TEXT_DECORATION_LINE || p == X_TEXT_DECORATION_COLOR || p == X_TEXT_DECORATION_STYLE || p == X_TEXT_DECORATION_THICKNESS ||
         p == X_TEXT_SHADOW || (p >= X_TRANSITION_BEHAVIOR && p <= X_TRANSITION_PROPERTY) ||
         (p >= X_BACKGROUND_POSITION && p <= X_BACKGROUND_REPEAT) ||
         p == X_FILL || p == X_STROKE || p == X_ACCENT_COLOR || p == X_BACKGROUND_CLIP ||
         (p >= X_ANIMATION_DELAY && p <= X_TRANSITION_TIMING_FUNCTION) ||
         (p >= X_BACKGROUND_ORIGIN && p <= X_BACKGROUND_BLEND_MODE) ||
         (p >= X_FILL_OPACITY && p <= X_STOP_OPACITY);
+}
+// Does text kept under this name say nothing to layout? The parts of a
+// shorthand are compared one by one.
+fn is_paint_only_kept(es: const Es&, name: i64) -> bool {
+    let s = es.strs[name];
+    if s.len < 6 || es.units[s.start] as i64 == '-' { return false; }
+    return str_eq_ascii(es, name, "caret-color") || str_eq_ascii(es, name, "animation") ||
+        str_eq_ascii(es, name, "background") || str_starts_ascii(es, name, "background-position") ||
+        str_eq_ascii(es, name, "border") || str_eq_ascii(es, name, "text-decoration");
 }
 fn node_touches_scroll_anchor(es: const Es&, node: i64) -> bool {
     if es.anchors.len == 0 { return false; }
@@ -6331,12 +6340,27 @@ fn box_no_oob_desc(es: const Es&, node: i64) -> bool {
 fn shows_outline(es: const Es&, st: i64) -> bool {
     return s_kw(es, st, X_OUTLINE_STYLE) != W_NONE && s_px(es, st, X_OUTLINE_WIDTH) > 0.0;
 }
+// Tables with shared borders keep the colours of these from their layout.
+fn shared_borders_differ(es: const Es&, old: i64, nst: i64) -> bool {
+    if s_kw(es, nst, X_BORDER_COLLAPSE) != W_COLLAPSE { return false; }
+    let own = !cv_same(es, sv(es, old, X_COLOR), sv(es, nst, X_COLOR));
+    for i in 4 {
+        if s_kw(es, nst, X_BORDER_TOP_STYLE + i) == W_NONE { continue; }
+        let c = sv(es, nst, X_BORDER_TOP_COLOR + i);
+        if own && c.k != CV_COLOR || !cv_same(es, sv(es, old, X_BORDER_TOP_COLOR + i), c) { return true; }
+    }
+    return false;
+}
 recursive fn styles_paint_only_check(es: const Es&, node: i64, old: i64, nst: i64, depth: i64) -> bool {
     if old == nst { return true; }
     if old < 0 || nst < 0 { return false; }
     let a = es.styles[old];
     let b = es.styles[nst];
     if a.fabs != b.fabs || a.cols != b.cols || a.broken != b.broken || a.deep != b.deep { return false; }
+    // A control that loses its native look has other lines, too.
+    if (a.dressed != 0) != (b.dressed != 0) && s_kw(es, nst, X_APPEARANCE) != W_NONE { return false; }
+    // Layout has made styles out of this one, for some of its text.
+    if a.copied { return false; }
     var xform_checked = false;
     var xform_ok = false;
     let anchor_free = node >= 0 && !node_touches_scroll_anchor(es, node) &&
@@ -6374,7 +6398,7 @@ recursive fn styles_paint_only_check(es: const Es&, node: i64, old: i64, nst: i6
     while left != right {
         while left >= 0 && es.cvars[left].name >= 0 {
             let nm = es.cvars[left].name;
-            if str_eq_ascii(es, nm, "caret-color") || str_eq_ascii(es, nm, "animation") { left = es.cvars[left].next; continue; }
+            if is_paint_only_kept(es, nm) { left = es.cvars[left].next; continue; }
             if can_toggle && (str_eq_ascii(es, nm, "translate") || str_eq_ascii(es, nm, "rotate") || str_eq_ascii(es, nm, "scale")) {
                 if !xform_checked { xform_checked = true; xform_ok = box_no_oob_desc(es, node); }
                 if xform_ok { po_need_place = true; po_cur_flags = po_cur_flags | 2; left = es.cvars[left].next; continue; }
@@ -6383,7 +6407,7 @@ recursive fn styles_paint_only_check(es: const Es&, node: i64, old: i64, nst: i6
         }
         while right >= 0 && es.cvars[right].name >= 0 {
             let nm = es.cvars[right].name;
-            if str_eq_ascii(es, nm, "caret-color") || str_eq_ascii(es, nm, "animation") { right = es.cvars[right].next; continue; }
+            if is_paint_only_kept(es, nm) { right = es.cvars[right].next; continue; }
             if can_toggle && (str_eq_ascii(es, nm, "translate") || str_eq_ascii(es, nm, "rotate") || str_eq_ascii(es, nm, "scale")) {
                 if !xform_checked { xform_checked = true; xform_ok = box_no_oob_desc(es, node); }
                 if xform_ok { po_need_place = true; po_cur_flags = po_cur_flags | 2; right = es.cvars[right].next; continue; }
@@ -6408,6 +6432,7 @@ recursive fn styles_paint_only_check(es: const Es&, node: i64, old: i64, nst: i6
         right = y.next;
     }
     if a.values == b.values { return true; }
+    if shared_borders_differ(es, old, nst) { return false; }
     // An outline has a place of its own in the list of what to paint.
     if shows_outline(es, old) != shows_outline(es, nst) { po_need_list = true; }
     for p in NX {
@@ -6815,7 +6840,7 @@ fn style_partial(es: Es&, layout_synced: bool) {
     let e0 = es.css_easing.len;
     es.sd_inc = true;
     po_track = layout_synced && !es.layout_struct_dirty && es.layout_ver >= 0 && es.root_box >= 0 &&
-        !es.any_letter && !es.has_intrinsic_sizes && es.vts.len == 0 && es.vt_caps.count == 0 && !es.cvd_on &&
+        !es.any_letter && es.remembered_sizes.len == 0 && es.vts.len == 0 && es.vt_caps.count == 0 && !es.cvd_on &&
         !es.realms[es.shown].layout_off && !es.paginating && !es.print;
     po_ok = po_track;
     po_need_place = false;
@@ -6921,6 +6946,11 @@ fn style_partial(es: Es&, layout_synced: bool) {
                     let bst = es.boxes[b].st;
                     for k in np { if bst == po_old[k] { es.boxes[b].st = po_new[k]; break; } }
                 }
+                // The mark of a list item has a style of its own.
+                for x in es.b_ext.len {
+                    let mst = es.b_ext[x].mst;
+                    if mst >= 0 { for k in np { if mst == po_old[k] { es.b_ext[x].mst = po_new[k]; break; } } }
+                }
                 for f in es.frags.len {
                     let fst = es.frags[f].st;
                     if fst >= 0 {
@@ -6933,6 +6963,10 @@ fn style_partial(es: Es&, layout_synced: bool) {
                 for b in es.boxes.len {
                     let hit = remap.get(es.boxes[b].st as i64);
                     if hit { es.boxes[b].st = hit as! i32; }
+                }
+                for x in es.b_ext.len {
+                    let hit = remap.get(es.b_ext[x].mst as i64);
+                    if hit { es.b_ext[x].mst = hit as! i32; }
                 }
                 for f in es.frags.len {
                     let fst = es.frags[f].st;
@@ -6986,6 +7020,8 @@ recursive fn style_walk(es: Es&, n: i64, forced: bool) {
 }
 recursive fn po_remap_box_sub(es: Es&, b: i64, nd: i64, old_st: i32, new_st: i32) {
     if es.boxes[b].st == old_st { es.boxes[b].st = new_st; }
+    let ext = es.boxes[b].ext;
+    if ext >= 0 && es.b_ext[ext].mst == old_st { es.b_ext[ext].mst = new_st; }
     let fn_ = es.boxes[b].fn_ as i64;
     if fn_ > 0 {
         let f0 = es.boxes[b].f0 as i64;

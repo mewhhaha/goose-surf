@@ -56,6 +56,7 @@ fn style_reading(es: Es&, st: i64, way: i64) -> i64 {
     let key = -1 - ((st << 32) | 0xF0000000 | way);
     let had = dict_or(es.caps_st, key, -1);
     if had >= 0 { return had; }
+    es.styles[st].copied = true;
     let own = es.styles.len;
     es.caps_st.insert(key, own);
     var copy = es.styles[st];
@@ -172,6 +173,7 @@ fn combine_box(es: Es&, parent: i64, node: i64, st: i64, text: i64) {
     var own = dict_or(es.caps_st, key, -1);
     let fs = s_fs(es, st);
     if own < 0 {
+        es.styles[st].copied = true;
         own = style_new(es, node, st);
         es.caps_st.insert(key, own);
         let at = es.styles[own].values as i64;
