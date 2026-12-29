@@ -4347,7 +4347,11 @@ recursive fn lay(es: Es&, b: i64, bw: f64, bh: f64, cbh: f64) {
     if kept {
         let x = es.boxes[b];
         memo = LayMemo { known: x.known, turn: if es.axis_box < 0 { if bfc { 0 } else { FLOW_TURN } } else { (if es.axis_lr { 2 } else { 1 }) + (if es.axis_sideways { 2 } else { 0 }) }, zero: es.zero_cell >= 0, bw: bw, bh: bh, cbh: cbh, ih: es.ih, edges: if x.edges >= 0 { es.b_edges[x.edges] } else { BoxEdges {} } };
-        if es.lay_paying != b && (again || es.keeping) && lay_known(es, b, memo, again, stored) { return; }
+        if es.lay_paying != b && (again || es.keeping) && lay_known(es, b, memo, again, stored) {
+            // A positioned box is the outermost one while it is placed.
+            if es.lay_owed && es.lay_depth == 0 && es.axis_box < 0 { es.lay_owed = false; lay_owing(es, b); }
+            return;
+        }
     }
     es.boxes[b].owed = false;
     if es.keeping { keep_open(es, b); }
