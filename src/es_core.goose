@@ -1763,6 +1763,8 @@ root struct Es {
     hover_end: i64 = -1,    // a select around what's hovered that isn't: that is in its picker
     pressed: i64 = -1,      // what a pointer is held down on, and the same for it
     pressed_end: i64 = -1,
+    point_line: dictionary<i64, i64> = dictionary<i64, i64> {}, // POINT_ bits of what is hovered or active
+    point_line_ver: i64 = -1, point_line_of: i64[4] = [-1; 4],
     // A label's control is hovered and active with it, and a button is active while the
     // space bar is held down on it: only these themselves, not what they are in.
     hover_also: i64 = -1, pressed_also: i64 = -1,
