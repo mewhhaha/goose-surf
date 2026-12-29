@@ -8758,7 +8758,13 @@ fn css_tree_cand(es: Es&, n: i64, pe: i64, mask: i64, tree: i64) {
     }
     if (mask & 8) != 0 {
         let id = attr_get_ns0(es, n, A_ID);
-        if id >= 0 { let a = intern(es, id); css_tree_chain(es, tree, css_rule_key(pe, 3, a)); }
+        if id >= 0 {
+            // A lookup must not make a parsed ID permanent. Only names already
+            // in the atom table can occur in the rule index.
+            var a: i64 = es.strs[id].atom;
+            if a < 0 { let u = str_units(es, id); a = existing_atom(es, u, str_hash_units(u)); }
+            if a >= 0 { css_tree_chain(es, tree, css_rule_key(pe, 3, a)); }
+        }
     }
     if (mask & 16) != 0 {
         var a = es.nodes[n].attr;
