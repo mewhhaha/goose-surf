@@ -38,12 +38,13 @@ function openClient(id, text) {
   clients.set(id, browser);
   if (text) browser.openStartupPage();
 }
-globalThis.dispatch = (kind, id, text) => {
+globalThis.dispatch = (kind, id, text, raw) => {
   switch (kind) {
     case 1: openClient(id, text); break;
     case 2: clients.get(id)?.receive(text); break;
     case 3: clients.get(id)?.close(); clients.delete(id); break;
     case 4: engines.get(id)?.data(text); break;
+    case 21: engines.get(id)?.data(text, new Buffer(raw)); break;
     case 8: engines.get(id)?.data({id:Number(text), result:new ImageReply(id)}); break;
     case 16: engines.get(id)?.data({id:Number(text), result:new StringReply(id)}); break;
     case 5: engines.get(id)?.exit(); engines.delete(id); break;
