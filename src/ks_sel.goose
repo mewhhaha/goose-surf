@@ -1726,20 +1726,39 @@ fn pointer_end(es: const Es&, n: i64, in_picker: bool) -> i64 {
     }
     return -1;
 }
-recursive fn pointed(es: const Es&, n: i64, at: i64, end: i64) -> bool {
+const POINT_HOVER: i64 = 1;
+const POINT_PRESS: i64 = 2;
+fn point_mark(es: Es&, at: i64, end: i64, bit: i64) {
+    var c = at;
+    while c >= 0 { es.point_line.insert(c, dict_or(es.point_line, c, 0) | bit); c = shown_in(es, c); }
+    c = if at >= 0 { end } else { -1 };
+    while c >= 0 { es.point_line.insert(c, dict_or(es.point_line, c, 0) & ~bit); c = shown_in(es, c); }
+}
+// Is the pointer on what is shown in n, or held down on it?
+recursive fn pointed(es: Es&, n: i64, bit: i64) -> bool {
+    let at = if bit == POINT_HOVER { es.hover } else { es.pressed };
+    let end = if bit == POINT_HOVER { es.hover_end } else { es.pressed_end };
     if at < 0 { return false; }
     if is_part(es, n) { return false; }
     if es.nodes[n].ns == NS_PICKER { return end >= 0 && es.nodes[n].parent == end; }
     if es.nodes[n].ns == NS_DETAILS {
         let owner = es.nodes[n].parent as i64;
         if at == owner { return end == IN_DETAILS; }
-        if !pointed(es, owner, at, end) { return false; }
+        if !pointed(es, owner, bit) { return false; }
         let sum = details_summary(es, owner);
-        return sum < 0 || !node_contains(es, sum, at);
+        return sum < 0 || !pointed(es, sum, bit);
     }
-    if holds_shown(es, n, at) { return !(end >= 0 && holds_shown(es, n, end)); }
-    // What a <use> shows is in it, and in all that is around it.
-    return nd_from(es, at) >= 0 && pointed(es, n, nd_host(es, node_root(es, at)), end);
+    // Styling asks this for each element. What a <use> shows is in it.
+    let of = [es.hover, es.hover_end, es.pressed, es.pressed_end];
+    if es.point_line_ver != es.dom_ver || es.point_line_of[0] != of[0] || es.point_line_of[1] != of[1] ||
+        es.point_line_of[2] != of[2] || es.point_line_of[3] != of[3] {
+        es.point_line_ver = es.dom_ver;
+        for i in 4 { es.point_line_of[i] = of[i]; }
+        es.point_line.clear();
+        point_mark(es, of[0], of[1], POINT_HOVER);
+        point_mark(es, of[2], of[3], POINT_PRESS);
+    }
+    return (dict_or(es.point_line, n, 0) & bit) != 0;
 }
 // Is a select shown as a list instead of a button with a picker?
 fn is_list(es: const Es&, n: i64) -> bool {
@@ -2006,11 +2025,11 @@ fn sel_pseudo(es: Es&, n: i64, id: i64, scope: i64) -> bool {
         PS_MARK_CURRENT => { return nd_mark(es, n) == MARK_CURRENT; },
         PS_MARK_BEFORE => { return nd_mark(es, n) == MARK_BEFORE; },
         PS_MARK_AFTER => { return nd_mark(es, n) == MARK_AFTER; },
-        PS_ACTIVE => { return is_part(es, n) && part_pointed(es, n, es.press_part) || pointed(es, n, es.pressed, es.pressed_end) || n == es.pressed_also || (es.forced_pseudo.count > 0 && (dict_or(es.forced_pseudo, n, 0) & 1) != 0); },
+        PS_ACTIVE => { return is_part(es, n) && part_pointed(es, n, es.press_part) || pointed(es, n, POINT_PRESS) || n == es.pressed_also || (es.forced_pseudo.count > 0 && (dict_or(es.forced_pseudo, n, 0) & 1) != 0); },
         PS_FOCUS => { return has_focus_itself(es, n) || host_has_focus(es, n) || (es.forced_pseudo.count > 0 && (dict_or(es.forced_pseudo, n, 0) & 2) != 0); },
         PS_FOCUS_VISIBLE => { return (has_focus_itself(es, n) && es.focus_seen) || (es.forced_pseudo.count > 0 && (dict_or(es.forced_pseudo, n, 0) & 32) != 0); },
         PS_FOCUS_WITHIN => { return is_part(es, n) && part_pointed(es, n, es.focus_part) || holds_focus(es, n) || es.nodes[n].ns == NS_LABEL && label_focused(es, es.nodes[n].parent) || (es.forced_pseudo.count > 0 && (dict_or(es.forced_pseudo, n, 0) & 16) != 0); },
-        PS_HOVER => { return is_part(es, n) && part_pointed(es, n, es.hover_part) || pointed(es, n, es.hover, es.hover_end) || n == es.hover_also || (es.forced_pseudo.count > 0 && (dict_or(es.forced_pseudo, n, 0) & 4) != 0); },
+        PS_HOVER => { return is_part(es, n) && part_pointed(es, n, es.hover_part) || pointed(es, n, POINT_HOVER) || n == es.hover_also || (es.forced_pseudo.count > 0 && (dict_or(es.forced_pseudo, n, 0) & 4) != 0); },
         PS_VISITED => { return es.forced_pseudo.count > 0 && (dict_or(es.forced_pseudo, n, 0) & 8) != 0; },
         PS_LINK => { return (nm == A_A || str_eq_ascii(es, nm, "area")) && (attr_has(es, n, A_HREF) || es.nodes[n].ns == 1 && attr_get(es, n, atom(es, "xlink:href")) >= 0); },
         PS_REQUIRED => { return can_require(es, n) && attr_has(es, n, A_REQUIRED); },

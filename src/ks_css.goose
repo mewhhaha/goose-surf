@@ -7620,8 +7620,8 @@ fn psig_for_node(es: Es&, parent_sig: i64, n: i64, cls_known: bool, cls_atom0: i
     if parent_sig <= 0 || !el_sh_active || es.nodes[n].ns != 0 || es.nodes[n].state != 0 || nd_shadow(es, n) >= 0 ||
         es.nodes[n].name == A_IMG && in_picture(es, n) { return 0; }
     if holds_focus(es, n) { return 0; }
-    if es.hover >= 0 && (pointed(es, n, es.hover, es.hover_end) || n == es.hover_also) { return 0; }
-    if pressing(es) && (pointed(es, n, es.pressed, es.pressed_end) || n == es.pressed_also) { return 0; }
+    if es.hover >= 0 && (pointed(es, n, POINT_HOVER) || n == es.hover_also) { return 0; }
+    if pressing(es) && (pointed(es, n, POINT_PRESS) || n == es.pressed_also) { return 0; }
     for t in es.tops { if t == n { return 0; } }
     let nm = es.nodes[n].name;
     let st = es.nodes[n].style;
@@ -7668,8 +7668,8 @@ recursive fn style_tree_sig(es: Es&, n: i64, parent_sig: i64) {
             let csh = nd_shadow(es, c);
             var sh_cand = el_sh_active && parent_sig > 0 && !is_details(es, c) && !(es.nodes[c].name == A_IMG && in_picture(es, c)) && es.nodes[c].ns == 0 && es.nodes[c].state == 0 && csh < 0 &&
                     c != es.focus && (es.css_over.count == 0 || !es.css_over.contains(c)) && !is_disableable(es, c);
-            if sh_cand && es.hover >= 0 && (c == es.hover || c == es.hover_also || pointed(es, c, es.hover, es.hover_end)) { sh_cand = false; }
-            if sh_cand && pressing(es) && (c == es.pressed || c == es.pressed_also || pointed(es, c, es.pressed, es.pressed_end)) { sh_cand = false; }
+            if sh_cand && es.hover >= 0 && (c == es.hover || c == es.hover_also || pointed(es, c, POINT_HOVER)) { sh_cand = false; }
+            if sh_cand && pressing(es) && (c == es.pressed || c == es.pressed_also || pointed(es, c, POINT_PRESS)) { sh_cand = false; }
             if sh_cand && es.tops.len > 0 { for t in es.tops { if t == c { sh_cand = false; break; } } }
             if c == qbody {}
             else if sh_cand {
@@ -8198,6 +8198,8 @@ var has_asked_late: bool = false; // may layout ask a :has(), after the pass ove
 var sx_empty_in_anc: bool = false;
 var sx_pseudo_dep: i64 = 0;
 var p_anc_any: bool[3] = [false; 3];
+var p_anc_host: bool[3] = [false; 3]; // :host() asks for it
+var sx_in_host: i64 = 0; // in the list of a :host(): 1 for the host alone, 2 for what is below it too
 var p_anc_has_tag: bool[3] = [false; 3];
 var p_anc_has_cls: bool[3] = [false; 3];
 var p_anc_has_attr: bool[3] = [false; 3];
@@ -8231,7 +8233,10 @@ recursive fn sel_compound_pseudo_mask(es: const Es&, simples: i64, nsim: i64, de
     return mask;
 }
 fn sel_record_pseudo_anc(es: const Es&, simples: i64, nsim: i64, which: i64) {
-    if p_anc_any[which] { return; }
+    if p_anc_any[which] || sx_in_host == 1 { return; }
+    var hosts = sx_in_host == 2;
+    for k in nsim { if es.sel[simples + k * 5] == SK_HOST && es.sel[simples + k * 5 + 2] == 0 { hosts = true; } }
+    if hosts { p_anc_host[which] = true; return; }
     var ht = p_anc_has_tag[which];
     var hc = p_anc_has_cls[which];
     var ha = p_anc_has_attr[which];
@@ -8250,6 +8255,7 @@ fn sel_record_pseudo_anc(es: const Es&, simples: i64, nsim: i64, which: i64) {
 fn node_hits_pseudo_anc(es: Es&, s: i64, which: i64) -> bool {
     if p_anc_any[which] || es.rule_stale || es.doc_quirks { return true; }
     if es.nodes[s].kind != NK_ELEMENT { return false; }
+    if p_anc_host[which] && nd_shadow(es, s) >= 0 { return true; }
     if p_anc_has_tag[which] {
         let nm = es.nodes[s].name;
         if which == 0 && bloom256_has(p_anc_tag0[..], nm) { return true; }
@@ -8424,7 +8430,12 @@ recursive fn sel_record_dep_ex(es: Es&, c: i64, in_anc: bool, in_sib: bool, el_g
             else if sk == SK_NTH && es.sel[sat + 4] >= 0 { sel_record_list_ex(es, es.sel[sat + 4], anc, true, child_guarded, in_has); }
             else if sk == SK_HAS { sel_record_list_ex(es, es.sel[sat + 1], true, true, false, true); }
             // What it asks of the host bears on the shadow tree.
-            else if sk == SK_HOST && es.sel[sat + 1] >= 0 { sel_record_list_ex(es, es.sel[sat + 1], true, sib, false, in_has); }
+            else if sk == SK_HOST && es.sel[sat + 1] >= 0 {
+                let was = sx_in_host;
+                sx_in_host = if es.sel[sat + 2] != 0 { 0 } else if anc { 2 } else { 1 };
+                sel_record_list_ex(es, es.sel[sat + 1], true, sib, false, in_has);
+                sx_in_host = was;
+            }
         }
         if ci + 1 < ncomp {
             if comb == '+' || comb == '~' {
@@ -8713,6 +8724,7 @@ fn css_index(es: Es&) {
     sx_pseudo_dep = 0;
     for pi in 3 {
         p_anc_any[pi] = false;
+        p_anc_host[pi] = false;
         p_anc_has_tag[pi] = false;
         p_anc_has_cls[pi] = false;
         p_anc_has_attr[pi] = false;
