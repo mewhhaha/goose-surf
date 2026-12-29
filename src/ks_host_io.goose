@@ -446,11 +446,21 @@ fn body_hash_remove_slot(slot: i64) {
     }
 }
 
+fn pbuf_free_large(b: PoolBuf&) {
+    if b.off >= 0 && b.cap > 0 {
+        if b.cap >= 1048576 { let _ = ks_linux::ksl_discard(host_pool.items[b.off..b.off + b.cap]); }
+        free_slice(host_pool, host_pool.items[b.off..b.off + b.cap]);
+    }
+    b.off = -1;
+    b.len = 0;
+    b.cap = 0;
+}
+
 fn body_cache_evict_slot(slot: i64) {
     if body_cache[slot].buf.off < 0 { return; }
     body_hash_remove_slot(slot);
     body_cache_bytes -= body_cache[slot].buf.len;
-    pbuf_free(body_cache[slot].buf);
+    pbuf_free_large(body_cache[slot].buf);
     body_cache[slot].id = 0;
     body_cache[slot].refs = 0;
 }
@@ -459,7 +469,7 @@ fn body_cache_clear_unpinned() {
     for i in BODY_CACHE_SLOTS {
         if body_cache[i].buf.off < 0 || body_cache[i].refs > 0 { continue; }
         body_cache_bytes -= body_cache[i].buf.len;
-        pbuf_free(body_cache[i].buf);
+        pbuf_free_large(body_cache[i].buf);
         body_cache[i].id = 0;
         body_cache[i].refs = 0;
     }
@@ -469,7 +479,7 @@ fn body_cache_clear_unpinned() {
 
 fn body_cache_clear_all() {
     for i in BODY_CACHE_SLOTS {
-        if body_cache[i].buf.off >= 0 { pbuf_free(body_cache[i].buf); }
+        if body_cache[i].buf.off >= 0 { pbuf_free_large(body_cache[i].buf); }
         body_cache[i].id = 0;
         body_cache[i].refs = 0;
     }

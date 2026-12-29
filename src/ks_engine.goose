@@ -645,6 +645,7 @@ fn main() {
             return;
         }
     }
+    if web_bytes.len >= 4096 { let _ = ks_linux::ksl_discard(web_bytes[..]); }
     web_bytes.clear();
     stock_mark(es, 0);
     stock_mark_seeds(es);
