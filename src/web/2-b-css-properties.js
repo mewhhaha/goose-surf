@@ -2292,7 +2292,32 @@ const stripOuter = s => {
   }
   return s.slice(a, b);
 };
+// The transforms that animations write have new numbers each time. Lists of
+// plain ones need no grammar. null: it has to decide.
+const MOVE = /(translate|scale|rotate)(3d|[XYZ])?\((-?\d+(?:\.\d+)?)(px|%|deg)?(?:, ?(-?\d+(?:\.\d+)?)(px|%)?)?(?:, ?(-?\d+(?:\.\d+)?)(px)?)?\)(?: |$)/y;
+const plainTransform = text => {
+  let out = '', i = 0;
+  while (i < text.length) {
+    MOVE.lastIndex = i;
+    const m = MOVE.exec(text);
+    if (!m) return null;
+    i = MOVE.lastIndex;
+    const [, kind, axis] = m, count = m[7] !== undefined ? 3 : m[5] !== undefined ? 2 : 1;
+    if (axis === '3d' ? count !== 3 || kind === 'rotate' : count > (axis || kind === 'rotate' ? 1 : 2)) return null;
+    let args = '';
+    for (let k = 3; k < 3 + 2 * count; k += 2) {
+      const n = +m[k];
+      let unit = m[k + 1] || '';
+      if (kind === 'scale' ? unit : kind === 'rotate' ? unit !== 'deg' && (unit || n) : unit === 'deg' || !unit && n || unit === '%' && axis === 'Z') return null;
+      if (!unit && kind !== 'scale') unit = kind === 'rotate' ? 'deg' : 'px';
+      args += (args && ', ') + CSSV.numText(n) + unit;
+    }
+    out += (out && ' ') + kind + (axis || '') + '(' + args + ')';
+  }
+  return out || null;
+};
 const parseNow = (p, text) => {
+  if (p === 'transform') { const v = plainTransform(text); if (v !== null) return { [p]: v }; }
   if (p.startsWith('--')) {
     if (p.length < 3) return null;
     const T = tokenize(text);
@@ -2310,7 +2335,7 @@ const parseNow = (p, text) => {
   if (!sh) { const v = CSSV.withRandProp(p, T, () => value(p, T)); return v === null ? null : { [p]: v }; }
   return CSSV.withRandProp(p, T, () => sh.parse(T, text));
 };
-const customText = text => { const s = trimCSSWhitespace(text); let d = [], q = ''; for (let i = 0; i < s.length; i++) { const c = s[i]; if (c === '\\') { i++; continue; } if (q) { if (c === q) q = ''; continue; } if (c === '"' || c === "'") q = c; else if (c === '/' && s[i + 1] === '*') { const e = s.indexOf('*/', i + 2); if (e < 0) return s + '*/'; i = e + 1; } else if (c === '(') d.push(')'); else if (c === '[') d.push(']'); else if (c === '{') d.push('}'); else if (c === ')' || c === ']' || c === '}') d.pop(); } return s + q + d.reverse().join(''); };
+const customText = text => { const s = trimCSSWhitespace(text); if (/^[^\\"'/()[\]{}]*(?:\([^\\"'/()[\]{}]*\)[^\\"'/()[\]{}]*)*$/.test(s)) return s; let d = [], q = ''; for (let i = 0; i < s.length; i++) { const c = s[i]; if (c === '\\') { i++; continue; } if (q) { if (c === q) q = ''; continue; } if (c === '"' || c === "'") q = c; else if (c === '/' && s[i + 1] === '*') { const e = s.indexOf('*/', i + 2); if (e < 0) return s + '*/'; i = e + 1; } else if (c === '(') d.push(')'); else if (c === '[') d.push(']'); else if (c === '{') d.push('}'); else if (c === ')' || c === ']' || c === '}') d.pop(); } return s + q + d.reverse().join(''); };
 const bad = T => T.some(t => t.t === '!' || (t.t === 'c' && (t.v === ';' || t.v === '!'))) || some(T, t => t.t === '!');
 
 return { PROPS, SHORTS, ALIAS, parse, parseLonghand, peekComputed, baseURL, resolveName, isProperty, initial, splitTop, splitList, splitTypedList, trimCSSWhitespace, stripOuter, four, customText, substitutes, value, pathData, pathValue, mixRange };

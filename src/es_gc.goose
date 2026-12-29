@@ -416,6 +416,8 @@ fn gc_text(es: Es&) {
             for v in es.cvars { gc_keep_text(es, v.val); }
             for v in es.told_vars { gc_keep_text(es, v.val); }
             for v in es.cvals { gc_css_value(es, v); }
+            for v in es.cvars { gc_keep_text(es, v.base); }
+            for v in es.told_vars { gc_keep_text(es, v.base); }
             for v in es.css_base { gc_css_value(es, v); }
             for v in es.css_base_was { gc_css_value(es, v); }
             for v in es.anim_base { gc_css_value(es, v); }
@@ -848,6 +850,7 @@ fn gc_roots(es: Es&) {
     gc_mark(es, es.ctx);
     for i in es.task_head..es.page_tasks.len { gc_mark(es, es.page_tasks[i].callback); }
     for p in es.rejects { gc_mark(es, p); }
+    for p in es.sheet_parts { gc_mark(es, p.texts); }
     for i in es.jobs.len {
         let j = es.jobs[i];
         gc_val(es, j.a); gc_val(es, j.b); gc_val(es, j.c);
@@ -2208,6 +2211,7 @@ fn gc_dom(es: Es&) {
             a = next;
         }
         es.node_img.remove(i); if es.hp_fmt_tags.count > 0 { es.hp_fmt_tags.remove(i); } es.node_svg.remove(i); es.node_svg_frag.remove(i); foreign_set(es, i, false); if es.svg_looks.count > 0 { es.svg_looks.remove(i); } es.svg_pan.remove(i); if es.sheet_base.contains(i) { clear_sheet_sources(es, i); }
+        sheet_parts_drop(es, i);
         es.img_size.remove(i); es.media_looks.remove(i); es.tops_shown.remove(i);
         if es.vt_shot_at.count > 0 {
             let shot = dict_or(es.vt_shot_at, i, -1);
@@ -2234,6 +2238,7 @@ fn gc_dom(es: Es&) {
             }
         }
         if es.nodes[i].kind == NK_DOCUMENT { for k in es.web_fonts.len { if es.web_fonts[k].realm == -2 - i { es.web_fonts[k].live = false; } } }
+        es.radio_ver = -1;
         es.nodes[i] = DNode { kind: 0, next: es.free_node as i32 };
         es.free_node = i;
         if d.sdirty != 0 { es.sd_full = true; }

@@ -225,6 +225,13 @@ jobs:
         run: |
           npm ci --prefix test/launchers --ignore-scripts --no-audit --no-fund
           timeout 100s node test/launchers/run.mjs
+      - &network_lists
+        name: Check pieces of answers, headers and many cache entries on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/network-lists.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/network-lists.mjs
 
       - &wpt
         name: Check out pinned Web Platform Tests
@@ -1329,6 +1336,13 @@ jobs:
           KS_HOST="$isolated/ks-serve" timeout 45s \
             node test/playwright-features.mjs digests hkdf symmetricCrypto aesModes cryptoCapabilities webCryptoGlobals webCryptoProviders | tee out/pr-wpt/no-crypto-module.log
           for check in digests hkdf symmetricCrypto aesModes cryptoCapabilities webCryptoGlobals webCryptoProviders; do grep -Eq "^ok +$check " out/pr-wpt/no-crypto-module.log; done
+      - &kept_text
+        name: Check that markup and field values are kept while used and no longer on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 90s node test/kept-text.mjs
+          KS_HOST=out/ks-serve timeout 90s node test/kept-text.mjs
       - &timing
         name: Check performance timeline and clock assertions on all three hosts
         if: ${{ !cancelled() && steps.wpt.outcome == 'success' }}
@@ -1391,6 +1405,14 @@ jobs:
           timeout 60s node test-engine-strips.mjs
           timeout 100s node test-engine-vertical-insets.mjs examples/node_modules/playwright-core "$CHROMIUM"
           timeout 100s node test-engine-written-axes.mjs examples/node_modules/playwright-core "$CHROMIUM"
+      - &style_writes
+        name: Check inline style writes, computed names and sheet scans on both hosts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/style-writes.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/style-writes.mjs
       - &paper
         name: Compare column breaks, page fragments and both PDF transfer modes
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -1407,6 +1429,14 @@ jobs:
           timeout 100s node test-engine-column-keeps.mjs examples/node_modules/playwright-core "$CHROMIUM"
           CHROMIUM= timeout 120s node test/print-checks.mjs --node --check-pdf | tee out/pr-wpt/print-node.log
           KS_HOST=out/ks-serve timeout 180s node test/print-checks.mjs --check-pdf | tee out/pr-wpt/print-native.log
+      - &jpeg_images
+        name: Compare JPEG pictures with Chromium's pixels on both hosts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 90s node test/jpeg-images.mjs
+          KS_HOST=out/ks-serve timeout 90s node test/jpeg-images.mjs
       - &html_parser
         name: Compare pinned html5lib documents and fragments
         if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.wpt.outcome == 'success' }}
@@ -1455,6 +1485,14 @@ jobs:
           done
           timeout 100s node test-engine-editing.mjs examples/node_modules/playwright-core "$CHROMIUM" || rc=1
           exit "$rc"
+      - &sheet_rules
+        name: Check rules that scripts add to style sheets on both hosts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/sheet-rules.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/sheet-rules.mjs
       - &forms
         name: Verify validation, submission and control geometry against pinned Chromium
         if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.shell_setup.outcome == 'success' }}
@@ -1480,6 +1518,14 @@ jobs:
             timeout 100s node "test-engine-$suite.mjs" examples/node_modules/playwright-core "$CHROMIUM" || rc=1
           done
           exit "$rc"
+      - &form_lookups
+        name: Check the controls of forms and radio groups on both hosts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.shell_setup.outcome == 'success' }}
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/form-lookups.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/form-lookups.mjs
       - &listboxes
         name: Compare listbox geometry and measure rounded edges
         if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.shell_setup.outcome == 'success' }}
@@ -2178,6 +2224,7 @@ jobs:
       - *driver_navigation
       - *shell_setup
       - *api
+      - *kept_text
       - *timing
       - *layout
       - *paper
@@ -2223,15 +2270,20 @@ jobs:
       - *startup
       - *input_labels
       - *launchers
+      - *network_lists
       - *lato
       - *lazy_patterns
       - *counters
       - *control_watchers
       - *decorations
+      - *sheet_rules
       - *retained
       - *shell_setup
+      - *style_writes
       - *playwright_source
+      - *jpeg_images
       - *playwright_fill
+      - *form_lookups
       - *playwright_frames
       - *report_attempt
       - *send_report

@@ -464,6 +464,7 @@ fn has_gate_words(es: Es&, v: i64) -> bool {
 fn touch_attr(es: Es&, n: i64, name: i64, was: i64, now: i64) {
     if name == A_FORM && was != now && es.parser_form_pairs.len > 0 { parsed_form_remove(es, n); }
     if es.nodes[n].ns == 1 || name == A_ID { es.use_ver += 1; }
+    if name == A_ID || name == A_NAME || name == A_FORM || name == A_TYPE { es.form_ver += 1; }
     // :has() invalidation may read and cache the old class list. Drop
     // it after invalidation, just before mutating the attribute.
     mark_attr_change(es, n, name, was, now);
@@ -774,7 +775,7 @@ fn noop_style_in_head(es: Es&, parent: i64, n: i64) -> bool {
 }
 // Node n comes into or (gone) goes out of parent's children.
 fn touch_tree(es: Es&, parent: i64, n: i64, gone: bool) {
-    if es.nodes[n].kind == NK_ELEMENT { es.element_ver += 1; }
+    if es.nodes[n].kind == NK_ELEMENT { es.element_ver += 1; es.form_ver += 1; }
     if es.nodes[n].ns == 1 || es.nodes[parent].ns == 1 || es.nodes[n].first >= 0 || es.nodes[n].ext >= 0 || es.nodes[n].kind == NK_ELEMENT && attr_has(es, n, A_ID) { es.use_ver += 1; }
     if noop_style_in_head(es, parent, n) {
         advance_dom_ver_inert(es);
@@ -1323,7 +1324,22 @@ fn text_content(es: Es&, n: i64) -> i64 {
     return str_from_tail(es, start);
 }
 
+// Joins the texts of the rules that scripts gave to style sheets.
+fn sheet_parts_join(es: Es&) {
+    for p in es.sheet_parts {
+        let start = es.units.len;
+        let count: i64 = es.objs[p.texts].el_len;
+        for i in count {
+            if i > 0 { es.units.push('\n'); }
+            let text = el_get(es, p.texts, i);
+            if text.k == VK_STR { units_add(es, text.r); }
+        }
+        nd_set_value(es, p.owner, str_from_tail(es, start));
+    }
+    es.sheet_parts.resize(0);
+}
 recursive fn node_clone(es: Es&, n: i64, deep: bool) -> i64 {
+    if es.sheet_parts.len > 0 { sheet_parts_join(es); }
     let src = es.nodes[n];
     let id = node_new(es, src.kind, src.name);
     es.nodes[id].ns = src.ns;

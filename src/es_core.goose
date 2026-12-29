@@ -412,6 +412,7 @@ struct RememberedSize {
     told: i64 = -1, tell: bool = false,
 }
 struct ParserForm { control: i64, owner: i64 }
+struct Radio { node: i64, first: i64, next: i64 = -1, last: i64 }
 struct DNodeExt {
     states: i32 = -1,    // a custom element's states, between spaces
     remembered: i32 = -1,
@@ -653,6 +654,8 @@ struct CssFnLocal { name: i64, raw: i64, val: i64, syntax: i64, init_val: i64, s
 struct CssFnFrame { func_idx: i64, def_root: i64, loc0: i64, locn: i64, parent_frame: i64 = -1, cyclic: bool = false, hyp_node: i64 = 0 }
 struct CssDep { kind: u8, id: i64 }
 struct CssFontRule { offset: i64, layer: i64, media: i64 }
+// The owner of a sheet, and a JavaScript array of the texts of its rules.
+struct SheetParts { owner: i64, texts: i64 }
 struct CssSourceRange { lo: i64, hi: i64, base: i64 }
 struct CssSheet { fonts: i64 = 0, nfonts: i64 = 0, first: i64, n: i64, uses: i64 = 0, nuses: i64 = 0, named: i64 = 0, nnamed: i64 = 0, regs: i64 = 0, nregs: i64 = 0, funcs: i64 = 0, nfuncs: i64 = 0, fparams: i64 = 0, nfparams: i64 = 0, vt_rule: bool = false }
 struct ActRule { rule: i32, origin: i32, root: i32, flags: u8 = 0 }
@@ -1586,6 +1589,11 @@ root struct Es {
     doc_attrs_bloom: u64 = 0,
     any_on_attr: bool = false,
     element_ver: i64 = 0, // element inserted or removed, including moves between parents
+    form_ver: i64 = 0,    // what may change a control's form, name or kind; not its value
+    radios: Radio[>..] = [],       // the radio buttons of the trees asked about, linked by group
+    radio_at: dictionary<i64, i64> = dictionary<i64, i64> {}, // node -> its place in radios
+    radio_roots: dictionary<i64, bool> = dictionary<i64, bool> {}, // those trees
+    radio_ver: i64 = -1,
     render_all: i64 = 0,   // last change that may affect any document
     scroll_seq: i64 = 0,   // how often anything was scrolled
     render_tree: i64 = 0,  // last mutation in any connected document
@@ -2218,6 +2226,7 @@ root struct Es {
     svg_arc_joins: i64[>..] = [],
     svg_images: i64[>..] = [],
     sheet_base: dictionary<i64, i64> = dictionary<i64, i64> {},
+    sheet_parts: SheetParts[>..] = [], // style sheets whose rules are not joined yet
     sheet_sources: dictionary<i64, CssSourceRange> = dictionary<i64, CssSourceRange> {},
     cur_sheet_start: i64 = 0, cur_sheet_base: i64 = -1,
     pm: f64[6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], // path points through this
@@ -2233,7 +2242,7 @@ root struct Es {
     isrc: u8[>..] = [], idat: u8[>..] = [], itmp: u8[>..] = [], icc: u8[>..] = [], lit: u16[>..] = [], lit_any: bool = false, ipal: i64[>..] = [],
     huf: i64[>..] = [], hlen: i64[>..] = [], hlen2: i64[>..] = [],
     lz_pre: i64[>..] = [], lz_byte: i64[>..] = [], lz_stack: i64[>..] = [],
-    jcoef: i32[>..] = [], jcodes: i64[>..] = [], icos: f64[>..] = [],
+    jcoef: i16[>..] = [], jcodes: i64[>..] = [],
     vpix: i64[>..] = [], vtok: i64[>..] = [], vcount: i64[>..] = [], vcode: i64[>..] = [], vweight: i64[>..] = [], vparent: i64[>..] = [],
     under: i64 = 255,         // 0 or 255: the grey under a page without a background
     clear_back: bool = false, // screenshots keep the page's transparency
@@ -5193,14 +5202,23 @@ fn nd_slot_start(es: const Es&, n: i64) -> i64 { let x = es.nodes[n].ext; if x <
 fn nd_slot_len(es: const Es&, n: i64) -> i64 { let x = es.nodes[n].ext; if x < 0 { return 0; } return es.node_ext[x].slot_len; }
 fn nd_slot_manual(es: const Es&, n: i64) -> bool { let x = es.nodes[n].ext; if x < 0 { return false; } return es.node_ext[x].slot_manual; }
 fn nd_shadow_closed(es: const Es&, n: i64) -> bool { let x = es.nodes[n].ext; if x < 0 { return false; } return es.node_ext[x].shadow_closed; }
-// Consecutive import ranges for a single stylesheet owner.
+// Consecutive import ranges for a single stylesheet owner. Its sheet is also
+// known by the number of its text, which another text can get.
 fn clear_sheet_sources(es: Es&, n: i64) {
+    let sheet = ((n + 1) << 32) | nd_value(es, n);
+    es.sheet_by_str.remove(sheet);
+    es.sheet_by_str.remove(sheet | (1 << 31));
     var key = n << 32;
     while es.sheet_sources.contains(key) {
         es.sheet_sources.remove(key);
         key += 1;
     }
     es.sheet_base.remove(n);
+}
+fn sheet_parts_drop(es: Es&, n: i64) {
+    for i in es.sheet_parts.len {
+        if es.sheet_parts[i].owner == n { es.sheet_parts[i] = es.sheet_parts[es.sheet_parts.len - 1]; es.sheet_parts.pop(); return; }
+    }
 }
 fn nd_value(es: const Es&, n: i64) -> i64 { let x = es.nodes[n].ext; if x < 0 { return -1; } return es.node_ext[x].value; }
 fn nd_sx(es: const Es&, n: i64) -> f64 { let x = es.nodes[n].ext; if x < 0 || es.node_ext[x].suspend_x { return 0.0; } return es.node_ext[x].sx; }
@@ -5279,6 +5297,7 @@ fn parsed_form_get(es: const Es&, control: i64) -> i64 {
     return es.parser_form_pairs[at].owner;
 }
 fn parsed_form_remove_at(es: Es&, at: i64) {
+    es.form_ver += 1;
     let end = es.parser_form_pairs.len - 1;
     es.parser_form.remove(es.parser_form_pairs[at].control);
     if at < end {
@@ -5293,6 +5312,7 @@ fn parsed_form_remove(es: Es&, control: i64) {
     if at >= 0 { parsed_form_remove_at(es, at); }
 }
 fn parsed_form_insert(es: Es&, control: i64, owner: i64) {
+    es.form_ver += 1;
     let at = dict_or(es.parser_form, control, -1);
     if at >= 0 { es.parser_form_pairs[at].owner = owner; }
     else {

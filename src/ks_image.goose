@@ -1,10 +1,17 @@
 // Images: PNG, GIF and JPEG decoding into RGBA pixels, drawing them, and the
 // JPEG and WebP encoders.
+import binary;
 import es_core;
 import es_math;
 import ks_webp;
 import ks_inflate;
 
+// Grow `a` to n bytes. Copying blocks of zeros is much faster than resize,
+// which stores one byte at a time.
+fn zeros_to(a: u8[>..]&, n: i64) {
+    let none: u8[4096] = [0; 4096];
+    while a.len < n { a.append(none[..min(4096, n - a.len)]); }
+}
 // Room for a w x h image; image number `reuse` if it has the space.
 fn img_new(es: Es&, w: i64, h: i64, reuse: i64) -> i64 {
     es.paint_serial += 1;
@@ -18,11 +25,13 @@ fn img_new(es: Es&, w: i64, h: i64, reuse: i64) -> i64 {
         es.imgs[reuse].w = w;
         es.imgs[reuse].h = h;
         let at = es.imgs[reuse].at;
-        for i in need { es.ipix[at + i] = 0; }
+        let none: u8[4096] = [0; 4096];
+        var i: i64 = 0;
+        while i < need { let n = min(4096, need - i); es.ipix[at + i..at + i + n].copy_from(none[..n]); i += n; }
         return reuse;
     }
     let at = es.ipix.len;
-    es.ipix.resize(at + need, 0);
+    zeros_to(es.ipix, at + need);
     var id = es.imgs.len;
     let m = Img { w: w, h: h, at: at, room: need, serial: es.paint_serial };
     if es.img_free.len > 0 {
@@ -593,137 +602,341 @@ fn gif_step(es: Es&, reel: Reel&) -> bool {
 // -------------------------------------------------------------------- JPEG
 struct JComp { id: i64 = 0, h: i64 = 1, v: i64 = 1, q: i64 = 0, bw: i64 = 0, bh: i64 = 0, at: i64 = 0, dc: i64 = 0, td: i64 = 0, ta: i64 = 0 }
 const ZIGZAG: i64[64] = [0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21, 28, 35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63];
-fn jb(es: const Es&, b: BitIn&) -> i64 {
-    if b.n == 0 {
-        var v: i64 = 0;
-        if b.pos < b.end {
-            v = es.isrc[b.pos] as i64;
-            if v == 255 {
-                if b.pos + 1 < b.end && es.isrc[b.pos + 1] == 0 { b.pos += 2; } else { v = 0; b.bad = true; }
-            } else { b.pos += 1; }
-        } else { b.bad = true; }
-        b.acc = v;
-        b.n = 8;
+// The next n bits of a scan are the low ones of acc. At a marker and at the
+// end of the file zeros follow, `zeros` of them so far, so the scan has run
+// out of data once fewer than `zeros` bits are left.
+struct JBits { pos: i64, end: i64, acc: i64 = 0, n: i64 = 0, zeros: i64 = 0, bad: bool = false }
+// At least 32 bits: enough for a code and the number behind it.
+inline fn jneed(src: const u8[:], b: JBits&) { if b.n < 32 { jfill(src, b); } }
+fn jfill(src: const u8[:], b: JBits&) {
+    if b.pos + 4 <= b.end {
+        let x = binary::u32be(src, b.pos) as i64;
+        // no byte is 0xFF
+        if (((x ^ 0xFFFFFFFF) - 0x01010101) & x & 0x80808080) == 0 { b.acc = (b.acc << 32) | x; b.n += 32; b.pos += 4; return; }
     }
-    b.n -= 1;
-    return (b.acc >> b.n) & 1;
+    while b.n < 48 {
+        var v: i64 = 0;
+        if b.pos < b.end && src[b.pos] != 0xFF { v = src[b.pos]; b.pos += 1; }
+        else if b.pos + 1 < b.end && src[b.pos + 1] == 0 { v = 0xFF; b.pos += 2; }
+        else { b.zeros += 8; }
+        b.acc = (b.acc << 8) | v;
+        b.n += 8;
+    }
 }
-fn jbits(es: const Es&, b: BitIn&, k: i64) -> i64 { var v: i64 = 0; for i in k { v = v * 2 + jb(es, b); } return v; }
-fn jext(es: const Es&, b: BitIn&, k: i64) -> i64 {
-    if k == 0 { return 0; }
-    let v = jbits(es, b, k);
-    if v < (1 << (k - 1)) { return v - (1 << k) + 1; }
-    return v;
+inline fn jout(b: const JBits&) -> bool { return b.bad || b.n < b.zeros; }
+inline fn jbits(b: JBits&, k: i64) -> i64 { b.n -= k; return (b.acc >> b.n) & ((1 << k) - 1); }
+// The number of k bits that follows a code.
+inline fn jext(b: JBits&, k: i64) -> i64 {
+    let v = jbits(b, k);
+    return v + ((((v << 1) - (1 << k)) >> 63) & (1 - (1 << k)));
 }
-fn jcode(es: const Es&, b: BitIn&, t: i64) -> i64 {
-    let base = t * HUF;
-    var code: i64 = 0; var first: i64 = 0; var index: i64 = 0;
-    for l in 1..17 {
-        code = code | jb(es, b);
-        var count: i64 = 0;
-        if l < 16 { count = es.huf[base + l]; } else { count = es.huf[base]; }
-        if code - count < first { return es.huf[base + 16 + index + (code - first)]; }
-        index += count;
-        first = (first + count) << 1;
+// What the first JLOOK bits of a code decide: symbol * 32 + length, 0 when
+// the code is longer.
+const JLOOK: i64 = 10;
+fn jlook(huf: const i64[:], out: i32[:]) {
+    for &x in out { x = 0; }
+    var code: i64 = 0; var k: i64 = 16;
+    for l in 1..JLOOK + 1 {
+        let span = 1 << (JLOOK - l);
+        for i in huf[l] {
+            if (code + 1) * span > out.len { return; }
+            for &x in out[code * span..(code + 1) * span] { x = (huf[k] * 32 + l) as! i32; }
+            code += 1; k += 1;
+        }
         code = code << 1;
     }
+}
+inline fn jcode(b: JBits&, t: i64, huf: const i64[:], look: const i32[:]) -> i64 {
+    let e = look[(t << JLOOK) + ((b.acc >> (b.n - JLOOK)) & ((1 << JLOOK) - 1))] as i64;
+    if e == 0 { return jcode_long(b, huf[t * HUF..(t + 1) * HUF]); }
+    b.n -= e & 31;
+    return e >> 5;
+}
+fn jcode_long(b: JBits&, huf: const i64[:]) -> i64 {
+    let bits = (b.acc >> (b.n - 16)) & 0xFFFF;
+    var first: i64 = 0; var index: i64 = 0;
+    for l in 1..17 {
+        let code = bits >> (16 - l);
+        let count = huf[if l < 16 { l } else { 0 }];
+        if code - count < first { b.n -= l; return huf[16 + index + (code - first)]; }
+        index += count;
+        first = (first + count) << 1;
+    }
+    b.n -= 16;
     b.bad = true;
     return 0;
 }
-struct JScan { ss: i64, se: i64, ah: i64, al: i64, run: i64 = 0, prog: bool = false }
-// One block of a scan into the coefficients at `at`.
-fn jblock(es: Es&, b: BitIn&, c: JComp&, at: i64, s: JScan&) {
-    if b.bad && !s.prog { return; }
-    if !s.prog {
-        let t = jcode(es, b, c.td);
-        c.dc += jext(es, b, t);
-        es.jcoef[at] = c.dc as! i32;
-        var k: i64 = 1;
-        while k < 64 {
-            let rs = jcode(es, b, 4 + c.ta);
-            let r = rs >> 4; let z = rs & 15;
-            if z == 0 { if r < 15 { break; } k += 16; continue; }
-            k += r;
-            if k > 63 { break; }
-            let v = jext(es, b, z);
-            es.jcoef[at + ZIGZAG[k]] = v as! i32;
-            k += 1;
-        }
-        return;
+struct JScan { ss: i64, se: i64, ah: i64, al: i64, run: i64 = 0 }
+// The change of the first coefficient.
+inline fn jdc(src: const u8[:], b: JBits&, c: const JComp&, huf: const i64[:], look: const i32[:]) -> i64 {
+    jneed(src, b);
+    let t = jcode(b, c.td, huf, look);
+    if t > 16 { b.bad = true; return 0; }
+    return jext(b, t);
+}
+// One block of a baseline scan, in one go. The place in zigzag order of the
+// last coefficient that it sets is returned.
+fn jblock(src: const u8[:], b_: JBits&, c: JComp&, huf: const i64[:], look: const i32[:], to: i16[:]) -> i64 {
+    var b = b_;
+    c.dc += jdc(src, b, c, huf, look);
+    to[0] = c.dc as! i16;
+    var k: i64 = 1; var last: i64 = 0;
+    while k < 64 {
+        jneed(src, b);
+        let rs = jcode(b, 4 + c.ta, huf, look);
+        let z = rs & 15;
+        k += rs >> 4;
+        if z == 0 { if rs != 0xF0 { break; } k += 1; continue; }
+        if k > 63 { break; }
+        to[ZIGZAG[k]] = jext(b, z) as! i16;
+        last = k;
+        k += 1;
     }
-    if s.ss == 0 {
-        if s.ah == 0 {
-            let t = jcode(es, b, c.td);
-            c.dc += jext(es, b, t);
-            es.jcoef[at] = (c.dc << s.al) as! i32;
-        } else if jb(es, b) == 1 { es.jcoef[at] = es.jcoef[at] | ((1 << s.al) as! i32); }
-        return;
-    }
+    b_ = b;
+    return last;
+}
+// One block of a progressive scan that starts after the first coefficient.
+fn jblock_part(src: const u8[:], b: JBits&, c: const JComp&, huf: const i64[:], look: const i32[:], to: i16[:], s: JScan&) {
     if s.ah == 0 {
         if s.run > 0 { s.run -= 1; return; }
         var k = s.ss;
         while k <= s.se {
-            let rs = jcode(es, b, 4 + c.ta);
+            jneed(src, b);
+            let rs = jcode(b, 4 + c.ta, huf, look);
             let r = rs >> 4; let z = rs & 15;
             if z == 0 {
-                if r < 15 { s.run = (1 << r) - 1; if r > 0 { s.run += jbits(es, b, r); } break; }
+                if r < 15 { s.run = (1 << r) - 1 + jbits(b, r); break; }
                 k += 16;
                 continue;
             }
             k += r;
             if k > 63 { break; }
-            let v = jext(es, b, z) << s.al;
-            es.jcoef[at + ZIGZAG[k]] = v as! i32;
+            to[ZIGZAG[k]] = (jext(b, z) << s.al) as! i16;
             k += 1;
         }
         return;
     }
     // refinement of coefficients already under way
-    let bit = (1 << s.al) as! i32;
+    let bit = (1 << s.al) as! i16;
     var k = s.ss;
     if s.run == 0 {
         while k <= s.se {
-            let rs = jcode(es, b, 4 + c.ta);
-            if b.bad { return; }
+            jneed(src, b);
+            let rs = jcode(b, 4 + c.ta, huf, look);
+            if jout(b) { return; }
             var r = rs >> 4;
             let z = rs & 15;
-            var v: i32 = 0;
+            var v: i16 = 0;
             if z == 0 {
-                if r < 15 { s.run = 1 << r; if r > 0 { s.run += jbits(es, b, r); } break; }
-            } else if jb(es, b) == 1 { v = bit; } else { v = -bit; }
+                if r < 15 { s.run = (1 << r) + jbits(b, r); break; }
+            } else if jbits(b, 1) == 1 { v = bit; } else { v = -bit; }
             while k <= s.se {
-                let q = at + ZIGZAG[k];
+                let q = ZIGZAG[k];
                 k += 1;
-                if es.jcoef[q] != 0 { jrefine(es, b, q, bit); }
-                else { if r == 0 { if v != 0 { es.jcoef[q] = v; } break; } r -= 1; }
+                if to[q] != 0 { jrefine(src, b, to, q, bit); }
+                else { if r == 0 { if v != 0 { to[q] = v; } break; } r -= 1; }
             }
         }
     }
     if s.run > 0 {
-        while k <= s.se { let q = at + ZIGZAG[k]; k += 1; if es.jcoef[q] != 0 { jrefine(es, b, q, bit); } }
+        while k <= s.se { let q = ZIGZAG[k]; k += 1; if to[q] != 0 { jrefine(src, b, to, q, bit); } }
         s.run -= 1;
     }
 }
-fn jrefine(es: Es&, b: BitIn&, q: i64, bit: i32) {
-    if jb(es, b) == 1 && (es.jcoef[q] & bit) == 0 { if es.jcoef[q] > 0 { es.jcoef[q] = es.jcoef[q] + bit; } else { es.jcoef[q] = es.jcoef[q] - bit; } }
+fn jrefine(src: const u8[:], b: JBits&, to: i16[:], q: i64, bit: i16) {
+    jneed(src, b);
+    if jbits(b, 1) == 1 && (to[q] & bit) == 0 { if to[q] > 0 { to[q] = to[q] + bit; } else { to[q] = to[q] - bit; } }
 }
-fn cos_table(es: Es&) {
-    if es.icos.len > 0 { return; }
-    for x in 8 { for u in 8 {
-        var c = 0.5;
-        if u == 0 { c = 0.35355339059327379; }
-        es.icos.push(c * m_cos(((2 * x + 1) * u) as f64 * 3.14159265358979 / 16.0));
-    } }
+// One pass of libjpeg's accurate whole-number inverse transform, so that
+// pictures get the same samples as in Chromium. Every number holds the values
+// of two rows or columns, x + (y << 32), which sums and products by a
+// constant leave apart.
+inline fn jinverse(i0: i64, i1: i64, i2: i64, i3: i64, i4: i64, i5: i64, i6: i64, i7: i64, half: i64) -> i64, i64, i64, i64, i64, i64, i64, i64 {
+    let e = (i2 + i6) * 4433;
+    let e2 = e - i6 * 15137; let e3 = e + i2 * 6270;
+    let e0 = ((i0 + i4) << 13) + half; let e1 = ((i0 - i4) << 13) + half;
+    let a0 = e0 + e3; let a3 = e0 - e3; let a1 = e1 + e2; let a2 = e1 - e2;
+    let o = (i7 + i3 + i5 + i1) * 9633;
+    let z1 = (i7 + i1) * -7373; let z2 = (i5 + i3) * -20995;
+    let z3 = (i7 + i3) * -16069 + o; let z4 = (i5 + i1) * -3196 + o;
+    let b0 = i7 * 2446 + z1 + z3; let b1 = i5 * 16819 + z2 + z4;
+    let b2 = i3 * 25172 + z2 + z3; let b3 = i1 * 12299 + z1 + z4;
+    return a0 + b3, a1 + b2, a2 + b1, a3 + b0, a3 - b0, a2 - b1, a1 - b2, a0 - b3;
+}
+inline fn jlow(x: i64, by: i64) -> i64 { return (x << 32) >> (32 + by); }
+inline fn jhigh(x: i64, by: i64) -> i64 { return (x + 0x80000000) >> (32 + by); }
+inline fn jsample(v: i64) -> u8 { return max(0, min(255, v)) as! u8; }
+// The samples of the block of coefficients c, of which those after place
+// `last` in zigzag order are 0, as 8 rows of `out` that are `stride` apart.
+fn jsamples(c: const i16[:], quant: const i64[:], last: i64, out: u8[:], stride: i64) {
+    if last == 0 {
+        let v = jsample(((c[0] * quant[0] + 4) >> 3) + 128);
+        for y in 8 { for &x in out[y * stride..y * stride + 8] { x = v; } }
+        return;
+    }
+    // rows 0 and 1 of the first pass in one, then 2 and 3, ...
+    var mid: i64[32] = [0; 32];
+    var x: i64 = 0;
+    while x < (if last < 10 { 4 } else { 8 }) {
+        let v = c[x..x + 58]; let q = quant[x..x + 58];
+        let i0 = v[0] * q[0] + ((v[1] * q[1]) << 32); let i1 = v[8] * q[8] + ((v[9] * q[9]) << 32);
+        let i2 = v[16] * q[16] + ((v[17] * q[17]) << 32); let i3 = v[24] * q[24] + ((v[25] * q[25]) << 32);
+        let i4 = v[32] * q[32] + ((v[33] * q[33]) << 32); let i5 = v[40] * q[40] + ((v[41] * q[41]) << 32);
+        let i6 = v[48] * q[48] + ((v[49] * q[49]) << 32); let i7 = v[56] * q[56] + ((v[57] * q[57]) << 32);
+        let r0, r1, r2, r3, r4, r5, r6, r7 = jinverse(i0, i1, i2, i3, i4, i5, i6, i7, 0x40000000400);
+        let m = mid[x..x + 26];
+        m[0] = jlow(r0, 11) + (jlow(r1, 11) << 32); m[1] = jhigh(r0, 11) + (jhigh(r1, 11) << 32);
+        m[8] = jlow(r2, 11) + (jlow(r3, 11) << 32); m[9] = jhigh(r2, 11) + (jhigh(r3, 11) << 32);
+        m[16] = jlow(r4, 11) + (jlow(r5, 11) << 32); m[17] = jhigh(r4, 11) + (jhigh(r5, 11) << 32);
+        m[24] = jlow(r6, 11) + (jlow(r7, 11) << 32); m[25] = jhigh(r6, 11) + (jhigh(r7, 11) << 32);
+        x += 2;
+    }
+    for y in 4 {
+        let m = mid[y * 8..y * 8 + 8];
+        // rounds, and adds the 128 that the encoder took away
+        let r0, r1, r2, r3, r4, r5, r6, r7 = jinverse(m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], 0x202000002020000);
+        let d = out[y * 2 * stride..y * 2 * stride + 8];
+        let e = out[(y * 2 + 1) * stride..(y * 2 + 1) * stride + 8];
+        if ((r0 | r1 | r2 | r3 | r4 | r5 | r6 | r7) & (0xFC000000FC000000 as! i64)) == 0 {
+            // all of them are samples already
+            d[0] = (r0 >> 18) as! u8; d[1] = (r1 >> 18) as! u8; d[2] = (r2 >> 18) as! u8; d[3] = (r3 >> 18) as! u8;
+            d[4] = (r4 >> 18) as! u8; d[5] = (r5 >> 18) as! u8; d[6] = (r6 >> 18) as! u8; d[7] = (r7 >> 18) as! u8;
+            e[0] = (r0 >> 50) as! u8; e[1] = (r1 >> 50) as! u8; e[2] = (r2 >> 50) as! u8; e[3] = (r3 >> 50) as! u8;
+            e[4] = (r4 >> 50) as! u8; e[5] = (r5 >> 50) as! u8; e[6] = (r6 >> 50) as! u8; e[7] = (r7 >> 50) as! u8;
+        } else {
+            let r: i64[8] = [r0, r1, r2, r3, r4, r5, r6, r7];
+            for x in 8 { d[x] = jsample(jlow(r[x], 18)); e[x] = jsample(jhigh(r[x], 18)); }
+        }
+    }
+}
+// Row y of a component at the size of the picture, from its plane or, where
+// the samples have to be stretched, in `out`. At half the width, half the
+// height or both, libjpeg mixes three parts of the nearest sample with one
+// part of the next.
+fn jstretch(plane: const u8[:], c: const JComp&, hm: i64, vm: i64, w: i64, h: i64, y: i64, out: u8[:]) -> const u8[:] {
+    let stride = c.bw * 8;
+    let cw = (w * c.h + hm - 1) / hm; let ch = (h * c.v + vm - 1) / vm;
+    let from = y * c.v / vm * stride;
+    let near = plane[from..from + cw];
+    if c.h == hm && c.v == vm { return near; }
+    let wide = c.h * 2 == hm && cw > 2; let tall = c.v * 2 == vm;
+    if !(wide || c.h == hm) || !(tall || c.v == vm) || (tall && c.h * 2 == hm && !wide) {
+        for x in w { out[x] = near[x * c.h / hm]; }
+        return out;
+    }
+    let row = max(0, min(ch - 1, y / 2 + (y & 1) * 2 - 1)) * stride;
+    let next = plane[row..row + cw];
+    if !wide { for x in w { out[x] = ((near[x] as i64 * 3 + next[x] + 1 + (y & 1)) >> 2) as! u8; } }
+    else if tall { jwiden(near, next, 8, 7, out); }
+    else { jwiden(near, near, 4, 8, out); }
+    return out;
+}
+// Twice as many samples from the sums near * 3 + next, each mixed with the sum
+// on its left, then on its right.
+fn jwiden(near: const u8[:], next: const u8[:], left: i64, right: i64, out: u8[:]) {
+    let one: i64 = 0x0001000100010001;
+    let n = near.len;
+    var x: i64 = 0;
+    var a = near[0] as i64 * 3 + next[0]; var b = a;
+    // eight at a time, as four numbers of 16 bits in `even` and four in `odd`
+    while x + 9 <= n {
+        let u = binary::u64le(near, x) as! i64; let v = binary::u64le(next, x) as! i64;
+        let even = (u & (one * 255)) * 3 + (v & (one * 255));
+        let odd = ((u >> 8) & (one * 255)) * 3 + ((v >> 8) & (one * 255));
+        b = near[x + 8] as i64 * 3 + next[x + 8];
+        let p = (((even * 3 + ((odd << 16) | a) + one * left) >> 4) & (one * 255)) | ((((even * 3 + odd + one * right) >> 4) & (one * 255)) << 8);
+        let q = (((odd * 3 + even + one * left) >> 4) & (one * 255)) | ((((odd * 3 + ((even >> 16) | (b << 48)) + one * right) >> 4) & (one * 255)) << 8);
+        let d = out[x * 2..x * 2 + 16];
+        d[0] = p as! u8; d[1] = (p >> 8) as! u8; d[2] = q as! u8; d[3] = (q >> 8) as! u8;
+        d[4] = (p >> 16) as! u8; d[5] = (p >> 24) as! u8; d[6] = (q >> 16) as! u8; d[7] = (q >> 24) as! u8;
+        d[8] = (p >> 32) as! u8; d[9] = (p >> 40) as! u8; d[10] = (q >> 32) as! u8; d[11] = (q >> 40) as! u8;
+        d[12] = (p >> 48) as! u8; d[13] = (p >> 56) as! u8; d[14] = (q >> 48) as! u8; d[15] = (q >> 56) as! u8;
+        a = odd >> 48;
+        x += 8;
+    }
+    while x < n {
+        let i = min(x + 1, n - 1);
+        let d = near[i] as i64 * 3 + next[i];
+        out[x * 2] = ((b * 3 + a + left) >> 4) as! u8;
+        if x * 2 + 1 < out.len { out[x * 2 + 1] = ((b * 3 + d + right) >> 4) as! u8; }
+        a = b; b = d;
+        x += 1;
+    }
+}
+// One block of a scan into the coefficients at `at`.
+fn jstep(es: Es&, b: JBits&, c: JComp&, at: i64, s: JScan&, prog: bool, look: const i32[:]) {
+    let src = es.isrc[..]; let huf = es.huf[..]; let to = es.jcoef[at..at + 64];
+    if !prog {
+        if jout(b) { return; }
+        es.idat[at / 64] = max(es.idat[at / 64], jblock(src, b, c, huf, look, to) as! u8);
+    } else if s.ss > 0 {
+        es.idat[at / 64] = max(es.idat[at / 64], s.se as! u8);
+        jblock_part(src, b, c, huf, look, to, s);
+    } else if s.ah == 0 {
+        c.dc += jdc(src, b, c, huf, look);
+        to[0] = (c.dc << s.al) as! i16;
+    } else {
+        jneed(src, b);
+        if jbits(b, 1) == 1 { to[0] = to[0] | ((1 << s.al) as! i16); }
+    }
+}
+// Two of the eight samples in w, the first at bit 0 and the second at bit 32.
+inline fn jpair(w: i64, at: i64) -> i64 { let v = w >> at; return (v & 0xFF) | ((v & 0xFF00) << 24); }
+// Two colour values of 16.16 bits as bytes at bits 0 and 32. They lie
+// between -256 and 512.
+inline fn jclamp2(v: i64) -> i64 {
+    let one: i64 = 0x100000001;
+    let t = v + (one << 30);
+    return (((t >> 16) & (one * 255)) | (((t >> 24) & one) * 255)) & (((t >> 30) & one) * 255);
+}
+// A row of RGBA pixels from rows of luma and both chromas, two at a time with
+// the numbers of libjpeg.
+fn jcolours(ys: const u8[:], cbs: const u8[:], crs: const u8[:], out: u8[:]) {
+    let one: i64 = 0x100000001;
+    var x: i64 = 0;
+    let w = ys.len;
+    while x + 8 <= w {
+        let yw = binary::u64le(ys, x) as! i64; let bw = binary::u64le(cbs, x) as! i64; let rw = binary::u64le(crs, x) as! i64;
+        let d = out[x * 4..x * 4 + 32];
+        for i in 4 {
+            let y = (jpair(yw, i * 16) << 16) + one * 32768;
+            let cb = jpair(bw, i * 16) - one * 128; let cr = jpair(rw, i * 16) - one * 128;
+            let r = y + cr * 91881; let g = y - cb * 22554 - cr * 46802; let b = y + cb * 116130;
+            var p: i64 = 0;
+            if ((r | g | b) & (one * 0xFF000000)) == 0 {
+                p = ((r >> 16) & (one * 255)) | ((g >> 8) & (one * 0xFF00)) | (b & (one * 0xFF0000));
+            } else { p = jclamp2(r) | (jclamp2(g) << 8) | (jclamp2(b) << 16); }
+            p = p | (one * 0xFF000000);
+            let e = d[i * 8..i * 8 + 8];
+            e[0] = p as! u8; e[1] = (p >> 8) as! u8; e[2] = (p >> 16) as! u8; e[3] = (p >> 24) as! u8;
+            e[4] = (p >> 32) as! u8; e[5] = (p >> 40) as! u8; e[6] = (p >> 48) as! u8; e[7] = (p >> 56) as! u8;
+        }
+        x += 8;
+    }
+    while x < w {
+        let y = ((ys[x] as i64) << 16) + 32768; let cb = cbs[x] as i64 - 128; let cr = crs[x] as i64 - 128;
+        let d = out[x * 4..x * 4 + 4];
+        d[0] = jsample((y + cr * 91881) >> 16); d[1] = jsample((y - cb * 22554 - cr * 46802) >> 16); d[2] = jsample((y + cb * 116130) >> 16); d[3] = 255;
+        x += 1;
+    }
+}
+// Row y of component k at the full width.
+fn jrow(es: Es&, c: const JComp&, plane: i64, k: i64, hm: i64, vm: i64, w: i64, h: i64, y: i64) -> const u8[:] {
+    return jstretch(es.idat[plane..plane + c.bw * c.bh * 64], c, hm, vm, w, h, y, es.itmp[k * w..k * w + w]);
 }
 fn jpeg_decode(es: Es&, reuse: i64, planar: bool) -> i64 {
     let n = es.isrc.len;
     huf_room(es);
+    // The scratch tables are shared with other images and inflate. An
+    // incomplete JPEG must not inherit codes from the previous stream.
+    for t in 8 { for i in 16 { es.huf[t * HUF + i] = 0; } }
     var at: i64 = 2;
     var w: i64 = 0; var h: i64 = 0; var nc: i64 = 0; var restart: i64 = 0; var adobe: i64 = -1;
     var orientation: i64 = 1;
     var prog = false;
     var comps: JComp[4] = [JComp {}; 4];
     var quant: i64[256] = [1; 256];
+    var look: i32[8 << JLOOK] = [0; 8 << JLOOK];
     var hm: i64 = 1; var vm: i64 = 1; var mw: i64 = 0; var mh: i64 = 0;
     es.jcoef.clear();
     while at + 4 <= n {
@@ -752,14 +965,17 @@ fn jpeg_decode(es: Es&, reuse: i64, planar: bool) -> i64 {
                 let tc = (es.isrc[p] as i64) >> 4; let th = (es.isrc[p] as i64) & 3;
                 let base = (min(tc, 1) * 4 + th) * HUF;
                 var total: i64 = 0;
-                for i in 16 { let c = es.isrc[p + 1 + i] as i64; total += c; if i == 15 { es.huf[base] = c; } else { es.huf[base + 1 + i] = c; } }
+                for i in 16 { total += es.isrc[p + 1 + i]; }
+                if p + 17 + total > end || total > 256 { break; }
+                for i in 16 { es.huf[base + (i + 1) % 16] = es.isrc[p + 1 + i]; }
                 p += 17;
-                if p + total > end || total > 256 { break; }
                 for i in total { es.huf[base + 16 + i] = es.isrc[p + i] as i64; }
                 p += total;
             }
-        } else if m == 0xDD { restart = be16(es, p); }
-        else if m == 0xEE { if src_is(es, p, "Adobe") && p + 12 <= end { adobe = es.isrc[p + 11] as i64; } }
+        } else if m == 0xDD {
+            if p + 2 > end { return -1; }
+            restart = be16(es, p);
+        } else if m == 0xEE { if src_is(es, p, "Adobe") && p + 12 <= end { adobe = es.isrc[p + 11] as i64; } }
         else if m == 0xC0 || m == 0xC1 || m == 0xC2 {
             prog = m == 0xC2;
             if p + 6 > end { return -1; }
@@ -774,11 +990,17 @@ fn jpeg_decode(es: Es&, reuse: i64, planar: bool) -> i64 {
             mw = (w + 8 * hm - 1) / (8 * hm);
             mh = (h + 8 * vm - 1) / (8 * vm);
             es.jcoef.clear();
+            var size: i64 = 0;
             for i in nc {
                 let bw = mw * comps[i].h; let bh = mh * comps[i].v;
-                comps[i].bw = bw; comps[i].bh = bh; comps[i].at = es.jcoef.len;
-                for k in bw * bh * 64 { es.jcoef.push(0); }
+                comps[i].bw = bw; comps[i].bh = bh; comps[i].at = size;
+                size += bw * bh * 64;
             }
+            let none: i16[4096] = [0; 4096];
+            while es.jcoef.len < size { es.jcoef.append(none[..min(4096, size - es.jcoef.len)]); }
+            // the last coefficient set in each block, in zigzag order
+            es.idat.clear();
+            zeros_to(es.idat, size / 64);
         } else if m == 0xC3 || (m >= 0xC5 && m <= 0xCF && m != 0xC8 && m != 0xCC) { return -1; }
         else if m == 0xDA {
             if nc == 0 || p >= end { return -1; }
@@ -792,8 +1014,13 @@ fn jpeg_decode(es: Es&, reuse: i64, planar: bool) -> i64 {
                 comps[k].td = (t >> 4) & 3; comps[k].ta = t & 3; comps[k].dc = 0;
             }
             let q = p + 1 + ns * 2;
-            var s = JScan { ss: es.isrc[q] as i64, se: min(63, es.isrc[q + 1] as i64), ah: (es.isrc[q + 2] as i64) >> 4, al: (es.isrc[q + 2] as i64) & 15, prog: prog };
-            var b = BitIn { pos: end, end: n };
+            var s = JScan { ss: es.isrc[q] as i64, se: min(63, es.isrc[q + 1] as i64), ah: (es.isrc[q + 2] as i64) >> 4, al: (es.isrc[q + 2] as i64) & 15 };
+            var b = JBits { pos: end, end: n };
+            for i in ns {
+                let c = comps[which[i]];
+                if !prog || s.ss == 0 { jlook(es.huf[c.td * HUF..(c.td + 1) * HUF], look[c.td << JLOOK..(c.td + 1) << JLOOK]); }
+                if !prog || s.ss > 0 { jlook(es.huf[(4 + c.ta) * HUF..(5 + c.ta) * HUF], look[(4 + c.ta) << JLOOK..(5 + c.ta) << JLOOK]); }
+            }
             var units: i64 = mw * mh;
             var uw: i64 = 0; var uh: i64 = 0;
             let c0 = which[0];
@@ -805,7 +1032,8 @@ fn jpeg_decode(es: Es&, reuse: i64, planar: bool) -> i64 {
             for u in units {
                 if restart > 0 && u > 0 && u % restart == 0 {
                     // the next restart marker
-                    b.n = 0;
+                    b.bad = jout(b);
+                    b.n = 0; b.zeros = 0;
                     while b.pos + 1 < n && !(es.isrc[b.pos] == 0xFF && es.isrc[b.pos + 1] >= 0xD0 && es.isrc[b.pos + 1] <= 0xD7) { if es.isrc[b.pos] == 0xFF && es.isrc[b.pos + 1] != 0 && es.isrc[b.pos + 1] != 0xFF { break; } b.pos += 1; }
                     if b.pos + 1 < n && es.isrc[b.pos + 1] >= 0xD0 && es.isrc[b.pos + 1] <= 0xD7 { b.pos += 2; b.bad = false; }
                     s.run = 0;
@@ -813,13 +1041,13 @@ fn jpeg_decode(es: Es&, reuse: i64, planar: bool) -> i64 {
                 }
                 if ns == 1 {
                     let to = comps[c0].at + ((u / uw) * comps[c0].bw + u % uw) * 64;
-                    jblock(es, b, comps[c0], to, s);
+                    jstep(es, b, comps[c0], to, s, prog, look[..]);
                 } else {
                     for i in ns {
                         let k = which[i];
                         for v in comps[k].v { for x in comps[k].h {
                             let to = comps[k].at + (((u / mw) * comps[k].v + v) * comps[k].bw + (u % mw) * comps[k].h + x) * 64;
-                            jblock(es, b, comps[k], to, s);
+                            jstep(es, b, comps[k], to, s, prog, look[..]);
                         } }
                     }
                 }
@@ -829,43 +1057,48 @@ fn jpeg_decode(es: Es&, reuse: i64, planar: bool) -> i64 {
     }
     if nc == 0 || es.jcoef.len == 0 { return -1; }
     // each component's samples
-    cos_table(es);
-    es.idat.clear();
     var planes: i64[4] = [0; 4];
-    var tmp: f64[64] = [0.0; 64];
+    var top = es.idat.len;
+    for k in nc { planes[k] = top; top += comps[k].bw * comps[k].bh * 64; }
+    zeros_to(es.idat, top);
     for k in nc {
         let c = comps[k];
-        planes[k] = es.idat.len;
-        for i in c.bw * c.bh * 64 { es.idat.push(0); }
+        let stride = c.bw * 8;
         for by in c.bh { for bx in c.bw {
             let src = c.at + (by * c.bw + bx) * 64;
-            for y in 8 { for x in 8 {
-                var sum = 0.0;
-                for u in 8 { let v = es.jcoef[src + y * 8 + u]; if v != 0 { sum += ((v as i64) * quant[c.q * 64 + y * 8 + u]) as f64 * es.icos[x * 8 + u]; } }
-                tmp[y * 8 + x] = sum;
-            } }
-            for x in 8 { for y in 8 {
-                var sum = 128.5;
-                for u in 8 { sum += tmp[u * 8 + x] * es.icos[y * 8 + u]; }
-                es.idat[planes[k] + (by * 8 + y) * c.bw * 8 + bx * 8 + x] = max(0.0, min(255.0, sum)) as! u8;
-            } }
+            let to = planes[k] + by * 8 * stride + bx * 8;
+            jsamples(es.jcoef[src..src + 64], quant[c.q * 64..c.q * 64 + 64], es.idat[src / 64], es.idat[to..to + 7 * stride + 8], stride);
         } }
     }
     let id = if orientation >= 5 { img_new(es, h, w, reuse) } else { img_new(es, w, h, reuse) };
     es.imgs[id].orientation = orientation;
-    let out_ = es.imgs[id].at;
-    for y in h { for x in w {
-        var v: i64[4] = [0; 4];
-        for k in nc { v[k] = es.idat[planes[k] + (y * comps[k].v / vm) * comps[k].bw * 8 + x * comps[k].h / hm] as i64; }
-        let to = out_ + oriented_pixel(orientation, x, y, w, h) * 4;
-        if nc == 1 { put_px(es, to, v[0], v[0], v[0], 255); continue; }
-        if adobe != 0 || nc == 3 && adobe < 0 {
-            let yy = v[0] as f64; let cb = (v[1] - 128) as f64; let cr = (v[2] - 128) as f64;
-            v[0] = clamp8(yy + 1.402 * cr); v[1] = clamp8(yy - 0.344136 * cb - 0.714136 * cr); v[2] = clamp8(yy + 1.772 * cb);
+    let ycc = nc > 1 && (adobe != 0 || nc == 3 && adobe < 0);
+    // the stretched rows, then the pixels of a row when they are not stored as they are
+    es.itmp.clear();
+    es.itmp.resize(w * (nc + 4), 0);
+    for y in h {
+        let to = es.imgs[id].at + oriented_pixel(orientation, 0, y, w, h) * 4;
+        let row = if orientation == 1 { es.ipix[to..to + w * 4] } else { es.itmp[w * nc..w * (nc + 4)] };
+        if nc == 1 {
+            let ys = jrow(es, comps[0], planes[0], 0, hm, vm, w, h, y);
+            for x in w { let d = row[x * 4..x * 4 + 4]; let v = ys[x]; d[0] = v; d[1] = v; d[2] = v; d[3] = 255; }
+        } else {
+            let ys = jrow(es, comps[0], planes[0], 0, hm, vm, w, h, y);
+            let cbs = jrow(es, comps[1], planes[1], 1, hm, vm, w, h, y);
+            let crs = jrow(es, comps[2], planes[2], 2, hm, vm, w, h, y);
+            if ycc { jcolours(ys, cbs, crs, row); }
+            else { for x in w { let d = row[x * 4..x * 4 + 4]; d[0] = ys[x]; d[1] = cbs[x]; d[2] = crs[x]; d[3] = 255; } }
         }
-        if nc == 4 { for k in 3 { v[k] = v[k] * v[3] / 255; } }
-        put_px(es, to, v[0], v[1], v[2], 255);
-    } }
+        if nc == 4 {
+            let ks = jrow(es, comps[3], planes[3], 3, hm, vm, w, h, y);
+            for x in w { let d = row[x * 4..x * 4 + 3]; let k = ks[x] as i64; for &v in d { v = (v as i64 * k / 255) as! u8; } }
+        }
+        if orientation != 1 {
+            let step = (oriented_pixel(orientation, 1, y, w, h) - oriented_pixel(orientation, 0, y, w, h)) * 4;
+            var at = to;
+            for x in w { es.ipix[at..at + 4].copy_from(row[x * 4..x * 4 + 4]); at += step; }
+        }
+    }
     // Keep the original samples for VideoFrame.copyTo. The RGBA image
     // above remains available for canvas drawing.
     if planar {
@@ -1276,19 +1509,21 @@ fn frame_display(es: Es&, img: i64, buf: i64, p: i64[10]) -> bool {
 // Pixels come from es.fb, es.pw x es.ph x 3.
 const Q_LUMA: i64[64] = [16, 11, 10, 16, 24, 40, 51, 61, 12, 12, 14, 19, 26, 58, 60, 55, 14, 13, 16, 24, 40, 57, 69, 56, 14, 17, 22, 29, 51, 87, 80, 62, 18, 22, 37, 56, 68, 109, 103, 77, 24, 35, 55, 64, 81, 104, 113, 92, 49, 64, 78, 87, 103, 121, 120, 101, 72, 92, 95, 98, 112, 100, 103, 99];
 const Q_CHROMA: i64[64] = [17, 18, 24, 47, 99, 99, 99, 99, 18, 21, 26, 66, 99, 99, 99, 99, 24, 26, 56, 99, 99, 99, 99, 99, 47, 66, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99];
-fn jw(es: Es&, b: BitIn&, v: i64, n: i64) {
-    b.acc = (b.acc << n) | (v & ((1 << n) - 1));
+// Adds the low n bits of v, at most 32, to the scan. Fewer than 32 wait in b.
+inline fn jw(es: Es&, b: BitIn&, v: i64, n: i64) {
+    b.acc = (b.acc << n) | v;
     b.n += n;
-    while b.n >= 8 {
-        let x = (b.acc >> (b.n - 8)) & 255;
-        es.zout.push(x as! u8);
-        if x == 255 { es.zout.push(0); }
-        b.n -= 8;
-        b.acc = b.acc & ((1 << b.n) - 1);
-    }
+    if b.n >= 32 { b.n -= 32; jword(es, b.acc >> b.n); }
 }
+fn jword(es: Es&, v: i64) {
+    let x = v & 0xFFFFFFFF;
+    // no byte is 0xFF
+    if (((x ^ 0xFFFFFFFF) - 0x01010101) & x & 0x80808080) == 0 { binary::write_u32be(es.zout, x as! u32); return; }
+    for i in 4 { jbyte(es, x >> (24 - i * 8)); }
+}
+fn jbyte(es: Es&, v: i64) { es.zout.push(v as! u8); if (v & 255) == 255 { es.zout.push(0); } }
 fn jmark(es: Es&, m: i64, len: i64) { es.zout.push(0xFF); es.zout.push(m as! u8); es.zout.push((len >> 8) as! u8); es.zout.push((len & 255) as! u8); }
-fn bit_size(v: i64) -> i64 { var n: i64 = 0; var a = abs_i(v); while a > 0 { n += 1; a = a >> 1; } return n; }
+inline fn bit_size(v: i64) -> i64 { return 64 - clz(abs_i(v) as! u64); }
 fn hex_at(s: const u8[:], i: i64) -> i64 { return nibble(s[i * 2]) * 16 + nibble(s[i * 2 + 1]); }
 fn nibble(c: u8) -> i64 { if c >= 'a' { return (c as i64) - 87; } return (c as i64) - 48; }
 // Counts of codes by length, then the symbols, of the four standard tables.
@@ -1313,11 +1548,49 @@ fn jtable(es: Es&, t: i64, class: i64, s: const u8[:]) {
         code = code << 1;
     }
 }
-fn jput(es: Es&, b: BitIn&, t: i64, sym: i64) { let c = es.jcodes[t * 256 + sym]; jw(es, b, c >> 5, c & 31); }
-fn jnum(es: Es&, b: BitIn&, v: i64, n: i64) { if n == 0 { return; } var x = v; if v < 0 { x = v + (1 << n) - 1; } jw(es, b, x, n); }
+// Symbol `sym` of table t, then the n bits that stand for v.
+inline fn jput(es: Es&, b: BitIn&, t: i64, sym: i64, v: i64, n: i64) {
+    let c = es.jcodes[t * 256 + sym];
+    jw(es, b, ((c >> 5) << n) | ((v + (v >> 63)) & ((1 << n) - 1)), (c & 31) + n);
+}
+// One pass of the fast transform of Arai, Agui and Nakajima. Output k comes
+// out JSCALE[k] times as large as in the plain transform with factors 1.
+const JSCALE: f64[8] = [1.0, 1.3870398453221475, 1.3065629648763766, 1.1758756024193588, 1.0, 0.7856949583871022, 0.541196100146197, 0.2758993792829431];
+inline fn jforward(d: f64[64]&, at: i64, by: i64) {
+    let v = d[at..at + by * 7 + 1];
+    let i0 = v[0]; let i1 = v[by]; let i2 = v[by * 2]; let i3 = v[by * 3];
+    let i4 = v[by * 4]; let i5 = v[by * 5]; let i6 = v[by * 6]; let i7 = v[by * 7];
+    let a0 = i0 + i7; let a1 = i1 + i6; let a2 = i2 + i5; let a3 = i3 + i4;
+    let b0 = i0 - i7; let b1 = i1 - i6; let b2 = i2 - i5; let b3 = i3 - i4;
+    let c0 = a0 + a3; let c1 = a1 + a2; let c3 = a0 - a3;
+    let e = (a1 - a2 + c3) * 0.7071067811865476;
+    v[0] = c0 + c1; v[by * 4] = c0 - c1; v[by * 2] = c3 + e; v[by * 6] = c3 - e;
+    let o0 = b3 + b2; let o1 = (b2 + b1) * 0.7071067811865476; let o2 = b1 + b0;
+    let z = (o0 - o2) * 0.3826834323650898;
+    let p = o0 * 0.541196100146197 + z; let q = o2 * 1.3065629648763766 + z;
+    let r = b0 + o1; let s = b0 - o1;
+    v[by * 5] = s + p; v[by * 3] = s - p; v[by] = r + q; v[by * 7] = r - q;
+}
+inline fn jround(v: f64) -> i64 { return if v < 0.0 { -((0.5 - v) as! i64) } else { (v + 0.5) as! i64 }; }
+// Whether the 8 x 8 pixels at s are all of one colour.
+fn jplain(s: const u8[:], stride: i64) -> bool {
+    let a = binary::u64le(s, 0); let b = binary::u64le(s, 8); let c = binary::u64le(s, 16);
+    if a != binary::u64le(s, 3) || b != binary::u64le(s, 11) || c != binary::u64le(s, 13) { return false; }
+    for y in 1..8 {
+        let r = s[y * stride..y * stride + 24];
+        if binary::u64le(r, 0) != a || binary::u64le(r, 8) != b || binary::u64le(r, 16) != c { return false; }
+    }
+    return true;
+}
+// The first coefficient of a block, as the change from the one before.
+fn jfirst(es: Es&, b: BitIn&, t: i64, v: i64, dc: i64&) {
+    let d = v - dc;
+    dc = v;
+    let n = bit_size(d);
+    jput(es, b, t * 2, n, d, n);
+}
 // The framebuffer as a JPEG file in es.zout.
 fn jpeg_encode(es: Es&, quality: i64) {
-    cos_table(es);
     es.zout.clear();
     es.jcodes.clear();
     let q = max(1, min(100, quality));
@@ -1353,53 +1626,72 @@ fn jpeg_encode(es: Es&, quality: i64) {
     es.zout.append(scan[..]);
     var b = BitIn { pos: 0, end: 0 };
     var dc: i64[3] = [0; 3];
-    var px: f64[192] = [0.0; 192];
-    var tmp: f64[64] = [0.0; 64];
+    var px: f64[64][3] = [[0.0; 64]; 3];
+    var edge: u8[192] = [0; 192];
+    // what a coefficient is multiplied by
+    var share: f64[128] = [0.0; 128];
+    for t in 2 { for y in 8 { for x in 8 { share[t * 64 + y * 8 + x] = 1.0 / (quant[t * 64 + y * 8 + x] as f64 * 8.0 * JSCALE[y] * JSCALE[x]); } } }
     var by: i64 = 0;
     while by < es.ph {
         var bx: i64 = 0;
         while bx < es.pw {
-            for y in 8 { for x in 8 {
-                let at = (min(by + y, es.ph - 1) * es.pw + min(bx + x, es.pw - 1)) * 3;
-                let r = es.fb[at] as f64; let g = es.fb[at + 1] as f64; let bl = es.fb[at + 2] as f64;
-                let k = y * 8 + x;
-                px[k] = 0.299 * r + 0.587 * g + 0.114 * bl - 128.0;
-                px[64 + k] = -0.168736 * r - 0.331264 * g + 0.5 * bl;
-                px[128 + k] = 0.5 * r - 0.418688 * g - 0.081312 * bl;
-            } }
+            let inside = by + 8 <= es.ph && bx + 8 <= es.pw;
+            // repeat the last column and row
+            if !inside { for y in 8 { for x in 8 { for c in 3 { edge[(y * 8 + x) * 3 + c] = es.fb[(min(by + y, es.ph - 1) * es.pw + min(bx + x, es.pw - 1)) * 3 + c]; } } } }
+            let stride = if inside { es.pw * 3 } else { 24 };
+            let at = (by * es.pw + bx) * 3;
+            let from = if inside { es.fb[at..at + stride * 7 + 24] } else { edge[..] };
+            bx += 8;
+            if jplain(from, stride) {
+                let r = from[0] as f64; let g = from[1] as f64; let bl = from[2] as f64;
+                jfirst(es, b, 0, jround((0.299 * r + 0.587 * g + 0.114 * bl - 128.0) * 64.0 * share[0]), dc[0]);
+                jput(es, b, 1, 0, 0, 0);
+                jfirst(es, b, 1, jround((-0.168736 * r - 0.331264 * g + 0.5 * bl) * 64.0 * share[64]), dc[1]);
+                jput(es, b, 3, 0, 0, 0);
+                jfirst(es, b, 1, jround((0.5 * r - 0.418688 * g - 0.081312 * bl) * 64.0 * share[64]), dc[2]);
+                jput(es, b, 3, 0, 0, 0);
+                continue;
+            }
+            var tint: i64 = 0; // 0 when every pixel is gray
+            for y in 8 {
+                let row = from[y * stride..y * stride + 24];
+                for x in 8 {
+                    let ri = row[x * 3] as i64; let gi = row[x * 3 + 1] as i64; let bi = row[x * 3 + 2] as i64;
+                    tint = tint | (ri ^ gi) | (gi ^ bi);
+                    let r = ri as f64; let g = gi as f64; let bl = bi as f64;
+                    let k = y * 8 + x;
+                    px[0][k] = 0.299 * r + 0.587 * g + 0.114 * bl - 128.0;
+                    px[1][k] = -0.168736 * r - 0.331264 * g + 0.5 * bl;
+                    px[2][k] = 0.5 * r - 0.418688 * g - 0.081312 * bl;
+                }
+            }
             for c in 3 {
                 let t = min(c, 1);
-                for y in 8 { for u in 8 { var sum = 0.0; for x in 8 { sum += px[c * 64 + y * 8 + x] * es.icos[x * 8 + u]; } tmp[y * 8 + u] = sum; } }
+                if c > 0 && tint == 0 { jfirst(es, b, 1, 0, dc[c]); jput(es, b, 3, 0, 0, 0); continue; }
+                let d .= px[c];
+                for y in 8 { jforward(d, y * 8, 1); }
+                for x in 8 { jforward(d, x, 8); }
+                let factor = share[t * 64..t * 64 + 64];
+                jfirst(es, b, t, jround(d[0] * factor[0]), dc[c]);
                 var run: i64 = 0;
-                for i in 64 {
+                for i in 1..64 {
                     let z = ZIGZAG[i];
-                    var sum = 0.0;
-                    for y in 8 { sum += tmp[y * 8 + z % 8] * es.icos[y * 8 + z / 8]; }
-                    sum = sum / (quant[t * 64 + z] as f64);
-                    var v: i64 = 0;
-                    if sum < 0.0 { v = -((0.5 - sum) as! i64); } else { v = (sum + 0.5) as! i64; }
-                    if i == 0 {
-                        let d = v - dc[c];
-                        dc[c] = v;
-                        let n = bit_size(d);
-                        jput(es, b, t * 2, n);
-                        jnum(es, b, d, n);
-                    } else if v == 0 { run += 1; }
-                    else {
-                        while run > 15 { jput(es, b, t * 2 + 1, 0xF0); run -= 16; }
-                        let n = bit_size(v);
-                        jput(es, b, t * 2 + 1, run * 16 + n);
-                        jnum(es, b, v, n);
-                        run = 0;
-                    }
+                    let f = d[z] * factor[z];
+                    if f < 0.5 && f > -0.5 { run += 1; continue; }
+                    while run > 15 { jput(es, b, t * 2 + 1, 0xF0, 0, 0); run -= 16; }
+                    let v = jround(f);
+                    let n = bit_size(v);
+                    jput(es, b, t * 2 + 1, run * 16 + n, v, n);
+                    run = 0;
                 }
-                if run > 0 { jput(es, b, t * 2 + 1, 0); }
+                if run > 0 { jput(es, b, t * 2 + 1, 0, 0, 0); }
             }
-            bx += 8;
         }
         by += 8;
     }
-    if b.n > 0 { jw(es, b, 127, 7); }
+    // the last bits, filled up with ones
+    while b.n >= 8 { b.n -= 8; jbyte(es, b.acc >> b.n); }
+    if b.n > 0 { jbyte(es, (b.acc << (8 - b.n)) | ((1 << (8 - b.n)) - 1)); }
     es.zout.push(0xFF); es.zout.push(0xD9);
 }
 

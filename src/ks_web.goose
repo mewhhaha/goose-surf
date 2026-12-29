@@ -799,6 +799,8 @@ fn web_init(es: Es&) {
     web_fn(es, o, "scrolled", 1701);
     web_fn(es, o, "anchorShift", 1702);
     web_fn(es, o, "lastJob", 1703); web_fn(es, o, "taskState", 1730); web_fn(es, o, "idleFor", 1731);
+    web_fn(es, o, "formVersion", 1732);
+    web_fn(es, o, "radioGroup", 1733);
     web_fn(es, o, "isProxy", 1704);
     web_fn(es, o, "guardEval", 1705);
     web_fn(es, o, "guardAttrs", 1706);
@@ -1659,9 +1661,11 @@ fn native_text_inputs(es: Es&, id: i64, ab: i64, argc: i64) {
         1486, 1487, 1497, 1498 => { return; }, // list, count, CDP promise replies
         1400, 1510, 1564, 1611 => { return; }, // wrappers and traced prototypes
         1430, 1431, 1433, 1434, 1435, 1436, 1439, 1442 => { return; }, // node reads, focus and state
+        1423 => { return; }, // the parser copies all that it keeps of its source
         1424, 1425, 1444, 1689 => { return; }, // source traced with the compiled selector
         1414, 1482 => { return; }, // attribute lookups keep only the canonical name
         1411, 1583 => { return; }, // gc_text traces text nodes and layout boxes
+        1432 => { return; }, // gc_text traces a node's value and the addresses of its style sheet
         1441, 1473 => { return; }, // source copied into the compiler, URL traced by srcs
         1446, 1448 => { return; }, // parser returns its unread input to the JS caller
         1440, 1443, 1605 => { return; }, // synchronous post, traced hooks and queued callbacks
@@ -1672,7 +1676,7 @@ fn native_text_inputs(es: Es&, id: i64, ab: i64, argc: i64) {
         1477 => { return; }, // gc_text traces each active animation overlay
         1585, 1603, 1710 => { return; }, // asciiLower, hasName, cssSeek only read the input
         1462, 1463, 1474, 1531, 1594, 1595, 1597, 1598 => { return; }, // UTF-8 conversion, image decode, draw
-        1711, 1714, 1715, 1716, 1717, 1718, 1719, 1720, 1721, 1722, 1723, 1724, 1725, 1726, 1727, 1728, 1729, 1730, 1731 => { return; }, // where a function was written, filters on a bitmap, a drawing on one
+        1711, 1714, 1715, 1716, 1717, 1718, 1719, 1720, 1721, 1722, 1723, 1724, 1725, 1726, 1727, 1728, 1729, 1730, 1731, 1732, 1733 => { return; }, // where a function was written, filters on a bitmap, a drawing on one
         _ => {},
     }
     // The node accessors take an opaque node wrapper first.
@@ -3097,7 +3101,7 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         return v_bool(es.attrs[a].resolved == -2), true;
     }
     if id == 1704 { return v_bool(a0.k == VK_OBJ && es.objs[a0.r].cls == OC_PROXY), true; }
-    if id == 1710 { // cssSeek(text, start, stops): fast CSS scanner matching DECLS.seek without open array
+    if id == 1710 { // cssSeek(text, start, stops, open): fast CSS scanner matching DECLS.seek. With open, gives what closes the text instead of a place in it
         if a0.k != VK_STR || a1.k != VK_NUM || a2.k != VK_STR { return v_int(-1), true; }
         let s = es.strs[a0.r];
         let st = es.strs[a2.r];
@@ -3110,6 +3114,8 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         let stop1: i64 = if stop_len > 1 { es.units[st.start + 1] as i64 } else { -1 };
         var stk: u8[256] = [0; 256];
         var depth: i64 = 0;
+        let want_open = truthy(es, arg(es, ab, argc, 3));
+        var inner: i64 = 0; // the quote or bracket of the unclosed string or address, or '*' for a comment
         while i < n {
             while i < n {
                 let cc = es.units[base + i] as i64;
@@ -3153,13 +3159,14 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
                         i += 1;
                     }
                 }
+                if i >= n { inner = q; }
                 i += 1;
                 continue;
             }
             if c == 47 && i + 1 < n && es.units[base + i + 1] as i64 == 42 {
                 i += 2;
                 while i + 1 < n && !(es.units[base + i] as i64 == 42 && es.units[base + i + 1] as i64 == 47) { i += 1; }
-                if i + 1 >= n { return v_int(n), true; }
+                if i + 1 >= n { inner = 42; break; }
                 i += 2;
                 continue;
             }
@@ -3187,6 +3194,7 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
                                 if es.units[base + i] as i64 == 92 { i += 1; }
                                 i += 1;
                             }
+                            if i >= n { inner = 41; }
                             i += 1;
                             continue;
                         }
@@ -3202,6 +3210,13 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
                 if stop_len == 0 && depth == 0 { return v_int(i), true; }
             }
             i += 1;
+        }
+        if want_open {
+            let start = es.units.len;
+            if inner != 0 { es.units.push(inner as! u16); }
+            if inner == 42 { es.units.push(47); }
+            while depth > 0 { depth -= 1; es.units.push(stk[depth] as u16); }
+            return v_str(js_tail(es, start)), true;
         }
         return v_int(n), true;
     }
@@ -3514,6 +3529,14 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         if nv >= 0 { el_push(es, l, v_str(nv)); } else { el_push(es, l, v_str(A_EMPTY)); }
         return v_obj(l), true;
     }
+    if id == 1732 { return v_num(es.form_ver as f64), true; }
+    if id == 1733 {
+        let n = node_of(es, a0);
+        let l = array_new(es);
+        var at = if n < 0 { -1 } else { radio_group(es, n) };
+        while at >= 0 { el_push(es, l, v_node(es, es.radios[at].node)); at = es.radios[at].next; }
+        return v_obj(l), true;
+    }
     if id == 1652 {
         let n = node_of(es, a0);
         if n < 0 { throw_type(es, "Illegal invocation"); return v_undef(), false; }
@@ -3732,6 +3755,15 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
     // Everything below takes a node first.
     let n = node_of(es, a0);
     if n < 0 { throw_type(es, "Illegal invocation"); return v_undef(), false; }
+    if id == 1432 {
+        // A value replaces these. An array is the texts of a style sheet's rules.
+        sheet_parts_drop(es, n);
+        if a1.k == VK_OBJ && es.objs[a1.r].cls == OC_ARRAY {
+            es.sheet_parts.push(SheetParts { owner: n, texts: a1.r });
+            if es.sheet_base.contains(n) { clear_sheet_sources(es, n); }
+            return v_undef(), true;
+        }
+    }
     match id {
         1402 => { return v_int(es.nodes[n].kind), true; },
         1403 => { return v_str(es.nodes[n].name), true; },
@@ -3852,15 +3884,18 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         1428 => { return v_node(es, nd_host(es, n)), true; },
         1429 => { return v_bool(node_connected(es, n)), true; },
         1430 => { return v_node(es, node_root(es, n)), true; },
-        1431 => { return v_str_or_null(nd_value(es, n)), true; },
+        1431 => {
+            if es.sheet_parts.len > 0 { sheet_parts_join(es); }
+            return v_str_or_null(nd_value(es, n)), true;
+        },
         1432 => {
+            if es.sheet_base.contains(n) { clear_sheet_sources(es, n); }
             if is_nullish(a1) { nd_set_value(es, n, -1); } else { let vs = web_str(es, a1); nd_set_value(es, n, vs); }
             if es.has_field_sizing && es.nodes[n].kind == NK_ELEMENT && touch_node(es, n) {
                 // A control may be as big as its value.
                 es.layout_struct_dirty = true;
                 style_mark(es, n);
             }
-            if es.sheet_base.contains(n) { clear_sheet_sources(es, n); }
             if argc >= 3 && a2.k == VK_STR && es.strs[a2.r].len > 0 {
                 es.sheet_base.insert(n, a2.r);
                 // Equal text can come from different URLs on a later load.
@@ -3889,6 +3924,8 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
             let was = es.nodes[n].state;
             es.nodes[n].state = a1.n as! u16;
             if es.asks_defined && ((was ^ es.nodes[n].state) & (NS_CUSTOM as u16)) != 0 { es.sd_full = true; es.dom_ver += 1; }
+            // A custom element that is set up can be a control from then on.
+            if ((was ^ es.nodes[n].state) & ((NS_CUSTOM | NS_FORM_ASSOC) as u16)) != 0 { es.form_ver += 1; }
             if (es.nodes[n].state & (NS_XML_DOC as u16)) != 0 { es.has_xml_docs = true; }
             touch_document(es, n);
             return v_undef(), true;
