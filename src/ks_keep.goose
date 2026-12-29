@@ -446,6 +446,21 @@ fn width_known(es: Es&, b: i64) -> bool {
     }
     return false;
 }
+// The same for what is in a cell, also from this layout: a table asks more than
+// once. These have heights below -1, so that intrinsic() doesn't take them.
+recursive fn cell_widths(es: Es&, b: i64) -> f64, f64 {
+    let ih = -3.0 - es.ih;
+    let keep = es.storing && width_plain(es, b);
+    var at: i64 = if keep && b < es.wide_last.len { es.wide_last[b] } else { -1 };
+    while at >= 0 {
+        let m = es.wide_memos[at];
+        if m.ih == ih { return m.lo, m.hi; }
+        at = m.prev;
+    }
+    let lo, hi = intrinsic_content(es, b);
+    if keep { width_keep(es, b, ih, lo, hi); }
+    return lo, hi;
+}
 fn width_keep(es: Es&, b: i64, ih: f64, lo: f64, hi: f64) {
     if !width_plain(es, b) { return; }
     while es.wide_last.len <= b { es.wide_last.push(-1); }

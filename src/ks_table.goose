@@ -328,7 +328,7 @@ recursive fn table_columns(es: Es&, b: i64, id: i64, sp: f64) {
                     let h = height_prop(es, g.box, X_HEIGHT, -1.0);
                     if h >= 0.0 { es.ih = max(0.0, h - vedge(es, g.box)); }
                 }
-                a, z = intrinsic_content(es, g.box);
+                a, z = cell_widths(es, g.box);
                 es.ih = ih;
             }
             // Keep the measured advances until the columns are positioned.
