@@ -425,7 +425,7 @@ export fn ksl_seccomp_filter(rules_ptr: i64, rules_len: i64) -> i64 {
 }
 
 // Gives back the whole pages within size bytes from ptr. They read as zero from then on.
-export fn ksl_discard(ptr: i64, size: i64) -> i64 {
+export fn ksl_forget(ptr: i64, size: i64) -> i64 {
     let at = span(ptr, size);
     let start = (at + 4095) / 4096 * 4096;
     let end = (at + size) / 4096 * 4096;
