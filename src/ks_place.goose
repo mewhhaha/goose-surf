@@ -7206,9 +7206,10 @@ fn style_of(es: Es&, n: i64, pe: i64) -> i64 {
     style_now(es);
     if n < 0 { return -1; }
     var st = es.nodes[n].style;
-    if st < 0 && es.nodes[n].kind == NK_ELEMENT && node_connected(es, n) {
+    if st < 0 && es.nodes[n].kind == NK_ELEMENT && node_outer_root(es, n) == es.doc {
         es.sd_full = true;
         es.style_ver = -1;
+        es.layout_ver = -1; // the boxes go by the styles there were
         style_now(es);
         st = es.nodes[n].style;
     }
