@@ -309,6 +309,16 @@ fn never_offset_parent(es: const Es&, n: i64, zoom: f64) -> bool {
         s_kw(es, st, X_TRANSFORM) == W_NONE && s_kw(es, st, X_FILTER) == W_NONE && s_kw(es, st, X_BACKDROP_FILTER) == W_NONE &&
         s_kw(es, st, X_CONTAIN) == W_NONE && s_kw(es, st, X_WILL_CHANGE) == W_AUTO;
 }
+// Is this node, or one above it, watched by a mutation observer?
+fn node_watched(es: const Es&, n: i64) -> bool {
+    if es.watched_nodes.count == 0 { return false; }
+    var c = n;
+    while c >= 0 {
+        if es.watched_nodes.contains(c) { return true; }
+        c = es.nodes[c].parent;
+    }
+    return false;
+}
 // A node and those above it, up to the first one that is disabled if `press`
 // says so. Null if there is a shadow tree on the way.
 fn event_path(es: Es&, n: i64, press: bool) -> Val {
@@ -695,6 +705,8 @@ fn web_init(es: Es&) {
     web_fn(es, o, "content", 1426);
     web_fn(es, o, "shadow", 1427);
     web_fn(es, o, "hostOf", 1428);
+    web_fn(es, o, "markWatched", 1743);
+    web_fn(es, o, "watched", 1744);
     web_fn(es, o, "eventPath", 1741);
     web_fn(es, o, "nextHearer", 1742);
     web_fn(es, o, "connected", 1429);
@@ -1500,7 +1512,7 @@ fn simple_attribute(es: Es&, op: i64, base: i64, argc: i64, n: i64, ws: i64) -> 
         if u7 >= PV_TAG { return false; }
         let mfl: i64 = val_unpack(u7).n as! i64;
         if (mfl & 3) != 0 {
-            if (mfl & 16) != 0 || node_root(es, n) == es.doc {
+            if node_watched(es, n) {
                 if (mfl & 1) != 0 { return false; }
                 let f8 = es.els[ws + 8];
                 if f8 != PV_NULL && f8 != PV_UNDEF {
@@ -1525,6 +1537,13 @@ fn simple_attribute(es: Es&, op: i64, base: i64, argc: i64, n: i64, ws: i64) -> 
     es.stack[base - 2] = v_undef();
     es.sp = base - 1;
     return true;
+}
+// The same question as childrenWatched() in web/2-dom.js, for the list `w`.
+fn children_watched(es: const Es&, w: i64, n: i64) -> bool {
+    if es.objs[w].el_len < 9 { return true; }
+    let flags = es.els[(es.objs[w].el_start as i64) + 7];
+    if flags >= PV_TAG { return true; }
+    return ((val_unpack(flags).n as! i64) & 4) != 0 && node_watched(es, n);
 }
 // Only original prelude templates can reach this tier. Method lookup and
 // argument evaluation have already run. A guard miss resumes at the JS
@@ -1674,10 +1693,15 @@ fn host_leaf(es: Es&, op: i64, base: i64, argc: i64) -> bool {
             let ui = es.els[ws + i];
             if ui < PV_TAG || ((ui >> 32) & 0xFFFF) != VK_OBJ { return false; }
             let ao: i64 = pv_r(ui);
-            if es.objs[ao].cls != OC_ARRAY || es.objs[ao].el_len != 0 { return false; }
+            if es.objs[ao].cls != OC_ARRAY { return false; }
+            // Observers that can't hear of this child don't matter.
+            if es.objs[ao].el_len != 0 && (i != 0 || children_watched(es, w, parent)) { return false; }
         }
         if op == 1 {
-            if !try_append(es, parent, node_of(es, v)) { return false; }
+            let child = node_of(es, v);
+            // A fragment tells its own observers that it is empty.
+            if child >= 0 && es.nodes[child].kind == NK_FRAGMENT && children_watched(es, w, child) { return false; }
+            if !try_append(es, parent, child) { return false; }
             result = v;
         } else if op == 2 {
             if !append_batch(es, parent, -1, base, argc) { return false; }
@@ -1733,7 +1757,7 @@ fn native_text_inputs(es: Es&, id: i64, ab: i64, argc: i64) {
         1450, 1451, 1454, 1455, 1458, 1529 => { return; }, // geometry and text reads
         1579, 1582, 1587, 1588, 1590, 1591, 1592, 1593, 1596, 1599, 1600, 1612, 1626, 1627, 1628, 1629, 1630, 1631, 1632, 1633, 1634, 1635, 1636, 1637, 1638, 1639, 1654 => { return; }, // append and prelude setup
         1740 => { return; }, // offsetSkip
-        1741, 1742 => { return; }, // paths of events
+        1741, 1742, 1743, 1744 => { return; }, // paths of events, watched nodes
         1477 => { return; }, // gc_text traces each active animation overlay
         1585, 1603, 1710 => { return; }, // asciiLower, hasName, cssSeek only read the input
         1462, 1463, 1474, 1531, 1594, 1595, 1597, 1598 => { return; }, // UTF-8 conversion, image decode, draw
@@ -2442,6 +2466,12 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         if n < 0 || es.nodes[n].style < 0 { return v_int(1), true; }
         return v_num(st_zoom(es, es.nodes[n].style)), true;
     }
+    if id == 1743 { // markWatched(node): null takes all marks away
+        let n = node_of(es, a0);
+        if n >= 0 { es.watched_nodes.insert(n, true); } else { es.watched_nodes.clear(); }
+        return v_undef(), true;
+    }
+    if id == 1744 { return v_bool(node_watched(es, node_of(es, a0))), true; }
     if id == 1741 { return event_path(es, node_of(es, a0), truthy(es, arg(es, ab, argc, 1))), true; }
     if id == 1742 { // nextHearer(path, from, step, two symbols): see next_hearer
         return v_int(next_hearer(es, a0.r, arg(es, ab, argc, 1).n as! i64, arg(es, ab, argc, 2).n as! i64, key_sym(arg(es, ab, argc, 3).r), key_sym(arg(es, ab, argc, 4).r))), true;

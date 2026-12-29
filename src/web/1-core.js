@@ -1027,54 +1027,43 @@ const deliverMutations = K.deliverMutations = (cb, observer, queue) => {
   try { K.scriptTimed('user-callback', 'MutationCallback', cb, call); } catch (e) { reportOf(cb, e); }
 };
 // What the observers ask for, in short. It is shared as they are: a method of
-// one realm must know of what was watched through another.
+// one realm must know of what was watched through another. The nodes that they
+// watch, and the removed ones that they still follow, are marked, so that
+// $.watched() can tell whether one of them is above a node.
 watches.flags ??= 0;
 watches.names ??= null;
-const syncMoSummary = () => {
-  let fl = 0;
-  let names = null;
-  const doc = K.document;
-  const multiRealm = !!K.realms || !!K.frameParent;
-  for (let i = 0; i < observers.length; i++) {
-    const state = watches.state.get(observers[i]);
-    if (!state) continue;
-    const regs = state.regs;
-    for (let j = 0; j < regs.length; j++) {
-      const r = regs[j];
-      const p = r.opts;
-      if (p.attributes) {
-        if (p.attributeFilter) {
-          fl |= 2;
-          if (!names) names = new Set();
-          for (let k = 0; k < p.attributeFilter.length; k++) names.add(p.attributeFilter[k]);
-        } else {
-          fl |= 1;
-        }
-      }
-      if (p.childList) fl |= 4;
-      if (p.characterData) fl |= 8;
-      const rn = r.node;
-      if (multiRealm || (r.removed && r.removed.size > 0)) fl |= 16;
-      else if (rn !== doc && (!doc || $.parent(rn) !== doc || $.kind(rn) !== 1)) fl |= 16;
-    }
+const addToSummary = r => {
+  const p = r.opts;
+  if (p.attributes) {
+    if (p.attributeFilter) {
+      watches.flags |= 2;
+      watches.names ??= new Set();
+      for (const name of p.attributeFilter) watches.names.add(name);
+    } else watches.flags |= 1;
   }
-  watches.flags = fl;
-  watches.names = (fl & 1) ? null : names;
+  if (p.childList) watches.flags |= 4;
+  if (p.characterData) watches.flags |= 8;
+  $.markWatched(r.node);
+  if (r.removed) for (const n of r.removed) $.markWatched(n);
+};
+const syncMoSummary = () => {
+  watches.flags = 0;
+  watches.names = null;
+  $.markWatched(null);
+  for (const o of observers) for (const r of watches.state.get(o).regs) addToSummary(r);
   tellWatched();
 };
 // Native code looks at these. It only does so while a page has no frames, so
 // besides this realm the page's own is enough.
 const tellWatched = () => {
-  const names = watches.names && watches.names.size > 0 ? [...watches.names] : null;
+  const names = !(watches.flags & 1) && watches.names && watches.names.size > 0 ? [...watches.names] : null;
   for (const w of watches.doms) { w[7] = watches.flags; w[8] = names; }
 };
-K.syncMoSummary = syncMoSummary;
 const mayObserveAttr = (el, n, ns) => {
   if (observers.length === 0) return false;
   if ((watches.flags & 3) === 0) return false;
-  if ((watches.flags & 16) === 0 && !$.connected(el)) return false;
   if ((watches.flags & 1) === 0 && (ns !== null || !watches.names || !watches.names.has(n))) return false;
-  return true;
+  return $.watched(el);
 };
 const queueObservers = () => {
   if (watches.scheduled) return;
@@ -1151,18 +1140,16 @@ const record = (type, target, x) => {
     const ns = x.ns === undefined ? null : x.ns;
     if (!mayObserveAttr(target, x.name || null, ns)) return;
   } else if (type === 'childList') {
-    if ((watches.flags & 4) === 0) return;
-    if ((watches.flags & 16) === 0 && !$.connected(target)) return;
+    if ((watches.flags & 4) === 0 || !$.watched(target)) return;
   } else if (type === 'characterData') {
-    if ((watches.flags & 8) === 0) return;
-    if ((watches.flags & 16) === 0 && !$.connected(target)) return;
+    if ((watches.flags & 8) === 0 || !$.watched(target)) return;
   }
   notify(type, target, x.added || null, x.removed || null, x.prev || null, x.next || null, x.name || null, x.ns === undefined ? null : x.ns, x.old === undefined ? null : x.old);
 };
 if (K._prejit) K._prejit.push(record);
 // A removed subtree is still watched until the observers have been told.
 const watchRemoved = (node, parent) => {
-  let addedRemoved = false;
+  if (!$.watched(parent)) return;
   for (const o of observers) {
     const {regs, keeps} = watches.state.get(o);
     if (keeps && !keeps()) continue;
@@ -1170,14 +1157,10 @@ const watchRemoved = (node, parent) => {
       if (!watchesSubtree(r, parent)) continue;
       if (!r.removed) r.removed = new Set();
       r.removed.add(node);
-      addedRemoved = true;
+      $.markWatched(node);
       pendingObservers.add(o);
       queueObservers();
     }
-  }
-  if (addedRemoved && (watches.flags & 16) === 0) {
-    watches.flags |= 16;
-    tellWatched();
   }
 };
 class MutationObserver {
@@ -1198,14 +1181,15 @@ class MutationObserver {
     if (o.characterDataOldValue && !o.characterData) throw new TypeError("Failed to execute 'observe' on 'MutationObserver': The options object may only set 'characterDataOldValue' to true when 'characterData' is true or not present.");
     if (o.attributeFilter) o.attributeFilter = [...o.attributeFilter].map(str);
     const state = watches.state.get(this);
-    const old = state.regs.find(r => r.node === node);
+    const old = state.regs.find(r => r.node === node), reg = old || { node, opts: o };
     if (old) { old.removed = null; old.opts = o; }
-    else state.regs.push({ node, opts: o });
+    else state.regs.push(reg);
     if (!state.owner.has(this)) {
       state.owner.add(this);
       observers.push(this);
     }
-    syncMoSummary();
+    if (old) syncMoSummary();
+    else { addToSummary(reg); tellWatched(); }
   }
   disconnect() { stopObserving(this); }
   takeRecords() {
