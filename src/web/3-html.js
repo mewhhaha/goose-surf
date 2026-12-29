@@ -824,20 +824,32 @@ const nodeLen = n => { const k = $.kind(n); if (k === 10 || k === 2) return 0; i
 const indexOf = n => { let i = 0, p = $.prev(n); while (p) { i++; p = $.prev(p); } return i; };
 // Compare boundary points: -1, 0 or 1.
 const cmpPoint = (a, ao, b, bo) => { if (a === b) return ao < bo ? -1 : ao > bo ? 1 : 0; const o = $.order(a, b); if (o === -1 && $.contains(a, b)) { let c = b; while ($.parent(c) !== a) c = $.parent(c); return indexOf(c) < ao ? 1 : -1; } if (o === 1 && $.contains(b, a)) { let c = a; while ($.parent(c) !== b) c = $.parent(c); return indexOf(c) < bo ? -1 : 1; } return o; };
-const rangesRemove = (node, parent, moving = false) => {
+// Is n in node, or in a shadow tree in it?
+const holdsWhole = (node, n) => {
+  while (n) {
+    if ($.contains(node, n)) return true;
+    const root = $.root(n);
+    if ($.kind(root) !== 11) break;
+    n = $.hostOf(root);
+  }
+  return false;
+};
+// Asked once for a fragment that is emptied: most hold nothing that a range or
+// an iterator points at, and then none has to be compared with each child.
+const rangesReach = fragment => {
+  for (let k = 0; k < ranges.length; k++) {
+    const r = ranges[k];
+    if (r.control !== undefined) { if (r.control && holdsWhole(fragment, r.control)) return true; }
+    else if (holdsWhole(fragment, r.sc) || r.ec !== r.sc && holdsWhole(fragment, r.ec)) return true;
+  }
+  for (const w of iterators) if ($.contains(fragment, w.root)) return true;
+  return false;
+};
+// i is the place of node in parent, if known.
+const rangesRemove = (node, parent, moving = false, i = -1) => {
   let lostCaret = null;
-  let i = -1;
   let gap = null;
   let kept = 0;
-  const holdsWhole = n => {
-    while (n) {
-      if ($.contains(node, n)) return true;
-      const root = $.root(n);
-      if ($.kind(root) !== 11) break;
-      n = $.hostOf(root);
-    }
-    return false;
-  };
   // A command can create many live ranges before the next collection.
   // Avoid allocating an iterator result for each range on every mutation.
   for (let k = 0; k < ranges.length; k++) {
@@ -845,14 +857,14 @@ const rangesRemove = (node, parent, moving = false) => {
     if (kept !== k) ranges[kept] = r;
     kept++;
     if (r.control !== undefined) {
-      if (r.control && holdsWhole(r.control)) disconnectValueRange(r);
+      if (r.control && holdsWhole(node, r.control)) disconnectValueRange(r);
       continue;
     }
     // Ordinary containment already stops at a shadow root. Only composed
     // selection endpoints and control ranges follow the host chain.
     const sc = r.sc, ec = r.ec;
-    const startInside = sc !== parent && (r.whole ? holdsWhole(sc) : $.contains(node, sc));
-    const endInside = sc === ec ? startInside : ec !== parent && (r.whole ? holdsWhole(ec) : $.contains(node, ec));
+    const startInside = sc !== parent && (r.whole ? holdsWhole(node, sc) : $.contains(node, sc));
+    const endInside = sc === ec ? startInside : ec !== parent && (r.whole ? holdsWhole(node, ec) : $.contains(node, ec));
     if (sc !== parent && ec !== parent && !startInside && !endInside) continue;
     // A caret inside a detached shadow tree has no insertion position
     // left in the document. Preserve its JS Range inside the old tree.
