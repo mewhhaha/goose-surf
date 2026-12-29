@@ -3466,7 +3466,7 @@ export class PageNetwork {
       }
       bodyText = s;
     } else {
-      bodyText = textOf(bytes, { type: contentType, kind, label: undefined, fallback: frame.charset });
+      try { bodyText = textOf(bytes, { type: contentType, kind, label: undefined, fallback: frame.charset }); } catch { return false; } // the slow way answers with the error
     }
     const id = (this._idPrefix || (this._idPrefix = page.id + '.')) + (++this._nextId);
     const netState = page._netState;
@@ -4026,7 +4026,7 @@ export class PageNetwork {
       }
       bodyText = s;
     } else {
-      bodyText = textOf(bytes, { type: prevMeta.contentType, kind, label: undefined, fallback: frame.charset });
+      try { bodyText = textOf(bytes, { type: prevMeta.contentType, kind, label: undefined, fallback: frame.charset }); } catch { return false; } // the slow way answers with the error
     }
     const nowMs = Date.now();
     const pNow = _perfIsDateNow ? nowMs : performance.now();
@@ -4200,14 +4200,21 @@ export class PageNetwork {
       if (r.bytes?._initialRaw) r.bytes.dropInitialRaw();
       return { ...out, headers: [] }; // only fills the cache
     }
-    if (o.kind === 'image') {
-      out.mime = r.mime;
-      [out.width, out.height] = imageSize(r.bytes, r.mime);
-    }
     const isBin = o.kind === 'fetch' || o.kind === 'xhr' || o.kind === 'image' || o.kind === 'font' || (o.kind === 'module' && r.mime === 'application/wasm');
-    if (allowCachedBody && r.bytes.length >= 256 && typeof Process !== 'undefined' && Process.cacheBody)
-      return this._withCachedBody(frame, o, r, out, isBin);
-    return this._inlineBody(frame, o, r, out, isBin);
+    // Text that can't be read fails its own load. Without an answer the page
+    // would wait for it for ever.
+    try {
+      if (o.kind === 'image') {
+        out.mime = r.mime;
+        [out.width, out.height] = imageSize(r.bytes, r.mime);
+      }
+      if (allowCachedBody && r.bytes.length >= 256 && typeof Process !== 'undefined' && Process.cacheBody)
+        return this._withCachedBody(frame, o, r, out, isBin);
+      return this._inlineBody(frame, o, r, out, isBin);
+    } catch {
+      if (r.bytes?._initialRaw) r.bytes.dropInitialRaw();
+      return { error: 'net::ERR_FAILED', hops, timed: r.timed };
+    }
   }
   _tryRawBodyHandle(o, r, alwaysUtf8) {
     if (r.bytes._rawHandle > 0) {
