@@ -480,6 +480,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/network-lists.mjs
           KS_HOST=out/ks-serve timeout 60s node test/network-lists.mjs
+      - &http_cache_size
+        name: Check what the HTTP cache keeps during a crawl on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 90s node test/http-cache-size.mjs
+          KS_HOST=out/ks-serve timeout 90s node test/http-cache-size.mjs
       - &legacy_encodings
         name: Check text in older encodings from another folder on both hosts
         env:
@@ -3016,6 +3023,7 @@ jobs:
       - *indexeddb_changes
       - *indexeddb_keys
       - *network_lists
+      - *http_cache_size
       - *legacy_encodings
       - *lato
       - *lazy_patterns
