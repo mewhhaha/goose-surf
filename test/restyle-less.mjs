@@ -57,6 +57,14 @@ const STEPS = {
     document.documentElement.append(document.createElement('x-pane'));
   },
   'text in <html>': () => document.documentElement.append('text'),
+  // All styles are made anew for this one, so no box may keep an old number.
+  'an element styled when asked for': () => {
+    const e = document.createElement('style'), a = document.querySelector('#a');
+    for (let i = 0; i < 60; i++) { a.className = 'x' + i; a.offsetWidth; }
+    document.head.append(e);
+    getComputedStyle(e).color;
+    a.offsetWidth;
+  },
 };
 const styles = async page => {
   let count = 0;
