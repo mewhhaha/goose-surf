@@ -1443,6 +1443,9 @@ fn initial_text(es: Es&, parent: i64, text: Val) -> bool {
         }
         return true;
     }
+    // Removing existing children must attach transient subtree observers even
+    // when no observer watches childList.
+    if node_watched(es, parent) { return false; }
     if f == l && es.nodes[f].kind == NK_TEXT {
         if tlen > 0 {
             // textContent replaces the Text node. Reuse its storage only
