@@ -113,9 +113,9 @@ def exchange(page, **message):
         if 'id' in event:
             assert event['id'] == message['id'] and 'result' in event, event
             assert 'exceptionDetails' not in event['result'], event
-            if message.get('method') == 'Runtime.getHeapUsage':
+            if message.get('method') in ('Runtime.getHeapUsage', 'Kitesurf.getMemoryStats'):
                 reply = event['result']
-            elif message.get('method') == 'HeapProfiler.collectGarbage':
+            elif message.get('method') in ('HeapProfiler.collectGarbage', 'Runtime.releaseObject'):
                 assert event['result'] == {}, event
             else:
                 reply = event['result']['result']
@@ -160,7 +160,7 @@ with subprocess.Popen([engine, root / 'out/assets'], stdin=subprocess.PIPE,
     exchange(page, t='commit', url='https://fixture.invalid/',
              html='<!doctype html><body>', metrics={'width': 640, 'height': 480})
     start = time.monotonic()
-    result = exchange(page, t='cdp', id=1, method='Runtime.evaluate', params={'expression':"""
+    script = """
       (() => {
         let count = 0;
         for (let i=0; i<72; i++) {
@@ -171,7 +171,9 @@ with subprocess.Popen([engine, root / 'out/assets'], stdin=subprocess.PIPE,
         }
         return count;
       })()
-    """, 'returnByValue':True})
+    """
+    result = exchange(page, t='cdp', id=1, method='Runtime.evaluate',
+                      params={'expression':script, 'returnByValue':True})
     script_end = time.monotonic()
     follow = exchange(page, t='cdp', id=2, method='Runtime.evaluate',
                       params={'expression':'document.body.children.length','returnByValue':True})
@@ -184,6 +186,19 @@ with subprocess.Popen([engine, root / 'out/assets'], stdin=subprocess.PIPE,
           'through next read (ms)', round((read_end-start)*1000, 3))
     if len(sys.argv) == 1:
         assert peak < 96 * 1024, 'synchronous frame creation used too much memory'
+    # Separate diagnostic. Creating a frame sends a JSON message before
+    # the realm reads its metrics. That message should die after the call.
+    text = []
+    for _ in range(5):
+        result = exchange(page, t='cdp', id=1, method='Runtime.evaluate',
+                          params={'expression':script, 'returnByValue':True})
+        assert result['value'] == 72
+        exchange(page, t='cdp', id=2, method='HeapProfiler.collectGarbage')
+        stats = exchange(page, t='cdp', id=3, method='Kitesurf.getMemoryStats')
+        assert stats['liveRealms'] == 1
+        text.append(stats['textBytes'])
+    print('Frame command text after collection (bytes)', text)
+    assert max(text) - min(text) < 16 * 1024, text
     page.stdin.close()
     assert page.wait(timeout=10) == 0
 
@@ -938,6 +953,111 @@ with subprocess.Popen([engine, root / 'out/assets'], stdin=subprocess.PIPE,
         ]""") == [2, True, True, 4095]
     print('Weak collection heap after each batch (bytes)', weak_heap)
     assert max(weak_heap[2:]) - min(weak_heap[2:]) < 256 * 1024, 'weak collections kept growing'
+
+# Stylesheets keep the original shorthand and CSSOM returns a serialized
+# color. Neither should pin every former value after the sheet is replaced.
+with subprocess.Popen([engine, root / 'out/assets'], stdin=subprocess.PIPE,
+                      stdout=subprocess.PIPE, text=True, env={}) as page:
+    exchange(page, t='commit', url='https://fixture.invalid/',
+             html='<!doctype html><style></style><div id="box"></div>', metrics={'width':640, 'height':480})
+    def color_eval(js):
+        return exchange(page, t='cdp', id=1, method='Runtime.evaluate',
+                        params={'expression':js, 'returnByValue':True})['value']
+
+    color_eval("""
+      window.change = batch => {
+        const sheet = document.querySelector('style');
+        const box = document.getElementById('box');
+        for (let i=0; i<256; ++i) {
+          sheet.textContent = '#box{background:rgb(' + i + ',' + batch + ',119)}';
+          const value = getComputedStyle(box).backgroundColor;
+          if (!batch && !i) window.firstColor = value;
+          if (value !== 'rgb(' + i + ', ' + batch + ', 119)') throw Error(value);
+        }
+        return true;
+      };
+      true
+    """)
+    text = []
+    for batch in range(6):
+        assert color_eval(f'change({batch})')
+        exchange(page, t='cdp', id=2, method='HeapProfiler.collectGarbage')
+        stats = exchange(page, t='cdp', id=3, method='Kitesurf.getMemoryStats')
+        text.append(stats['textBytes'])
+        assert color_eval('[firstColor, getComputedStyle(document.getElementById("box")).backgroundColor]') == [
+            'rgb(0, 0, 119)', f'rgb(255, {batch}, 119)']
+    print('Stylesheet and computed color text after collection (bytes)', text)
+    assert max(text[1:]) - min(text[1:]) < 8192, text
+
+# Playwright embeds changing arguments in the declaration itself. Only
+# the first function escapes, through a property on its receiver.
+with subprocess.Popen([engine, root / 'out/assets'], stdin=subprocess.PIPE,
+                      stdout=subprocess.PIPE, text=True, env={}) as page:
+    exchange(page, t='commit', url='https://fixture.invalid/',
+             html='<!doctype html>', metrics={'width': 640, 'height': 480})
+    receiver = exchange(page, t='cdp', id=1, method='Runtime.evaluate',
+                        params={'expression':'({base: 42})'})
+    sizes = []
+    for batch in range(4):
+        for i in range(batch * 160, (batch + 1) * 160):
+            decl = ('function f() { /*' + 'x'*1024 + '*/ this.keep ??= f; '
+                    'return this.base + ' + str(i) + '; }')
+            result = exchange(page, t='cdp', id=2, method='Runtime.callFunctionOn', params={
+                'objectId':receiver['objectId'], 'functionDeclaration':decl, 'returnByValue':True})
+            assert result['value'] == 42 + i
+        exchange(page, t='cdp', id=3, method='HeapProfiler.collectGarbage')
+        stats = exchange(page, t='cdp', id=4, method='Kitesurf.getMemoryStats')
+        sizes.append([stats['internedTextBytes'], stats['bytecodeBytes'], stats['usedSize']])
+        result = exchange(page, t='cdp', id=5, method='Runtime.callFunctionOn', params={
+            'objectId':receiver['objectId'], 'functionDeclaration':'function(){return this.keep()}',
+            'returnByValue':True})
+        assert result['value'] == 42
+    print('CDP declarations after collection (interned text, bytecode, heap bytes)', sizes)
+    for series, limit in zip(zip(*sizes), (4096, 4096, 128 * 1024)):
+        assert max(series) - min(series) < limit, sizes
+
+    # The Wasm bindings see object arguments. They must not pin unrelated
+    # temporary strings in the command that created each instance.
+    expression = 'new WebAssembly.Module(new Uint8Array([0,97,115,109,1,0,0,0,5,3,1,0,1,7,5,1,1,109,2,0]))'
+    exchange(page, t='cdp', id=12, method='Runtime.evaluate', params={
+        'expression':'window.mod = ' + expression + '; true'})
+    text = []
+    for i in range(32):
+        decl = ('function(){/*' + 'x'*2048 + '*/ const m = new WebAssembly.Instance(mod).exports.m; '
+                'const v = new Uint8Array(m.buffer); v[0] = ' + str(i) + '; return v[0]}')
+        result = exchange(page, t='cdp', id=13, method='Runtime.callFunctionOn', params={
+            'objectId':receiver['objectId'], 'functionDeclaration':decl, 'returnByValue':True})
+        assert result['value'] == i
+        if i % 8 == 7:
+            exchange(page, t='cdp', id=14, method='HeapProfiler.collectGarbage')
+            stats = exchange(page, t='cdp', id=15, method='Kitesurf.getMemoryStats')
+            text.append(stats['textBytes'])
+            assert stats['wasmInstanceSlots'] <= 8 and stats['wasmMemorySlots'] <= 8, stats
+    assert max(text) - min(text) < 4096, text
+
+    # Always hold a newer handle across collection. Released gaps below it
+    # should disappear, and its old position must not become an alias.
+    previous = None
+    ids = set()
+    for i in range(64):
+        handle = exchange(page, t='cdp', id=6, method='Runtime.evaluate', params={
+            'expression':f'Object.assign(document.createElement("span"), {{label:{i}}})'})
+        current = handle['objectId']
+        assert current not in ids
+        ids.add(current)
+        if previous:
+            exchange(page, t='cdp', id=7, method='Runtime.releaseObject', params={'objectId':previous})
+        if i % 8 == 7:
+            exchange(page, t='cdp', id=8, method='HeapProfiler.collectGarbage')
+            stats = exchange(page, t='cdp', id=9, method='Kitesurf.getMemoryStats')
+            assert stats['handleSlots'] == 2, stats  # receiver and current span
+            # Releasing an old ID again must not invalidate either live handle.
+            exchange(page, t='cdp', id=11, method='Runtime.releaseObject', params={'objectId':previous})
+            result = exchange(page, t='cdp', id=10, method='Runtime.callFunctionOn', params={
+                'objectId':current, 'functionDeclaration':'function(){return this.label}',
+                'returnByValue':True})
+            assert result['value'] == i
+        previous = current
 
 # Keep the middle unit alive, drop a large earlier one and keep appending
 # newer ones. This moves a suspended PC and its catch/finally targets, turns

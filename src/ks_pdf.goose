@@ -1102,7 +1102,9 @@ fn pdf_sheet(es: Es&, name: i64, index: i64, top: f64) -> PrintSheet {
     let prefer = settings.prefer;
     var page = pdf_style(es, paper_w, paper_h, name, index);
     var frame = PrintFrame {};
-    let current = pdf_ink(es, page, X_COLOR, 0x000000ff);
+    let current = pdf_ink(es, page, X_COLOR, if es.root_st >= 0 { s_color_own(es, es.root_st) } else { 0x000000ff });
+    frame.current = current;
+    frame.fs = page.fs;
     frame.background = pdf_ink(es, page, X_BACKGROUND_COLOR, current);
     for i in 5 { frame.layers[i] = pdf_value(es, page, PDF_BG_PROPS[i]); }
     frame.outline = pdf_line_width(es, page, X_OUTLINE_STYLE, X_OUTLINE_WIDTH);
@@ -1151,7 +1153,7 @@ fn pdf_sheet(es: Es&, name: i64, index: i64, top: f64) -> PrintSheet {
     // The document itself has an independent visibility cascade.
     let visibility = pdf_value(es, page, X_VISIBILITY).s;
     if visibility == W_HIDDEN || visibility == W_COLLAPSE {
-        frame.layers[0] = CVal {}; frame.background = 0; frame.ink = 0; frame.color = [0; 4];
+        frame.hidden = true;
     }
     frame.inset_x = 0.375 * (paper_w - page.width * fit);
     frame.inset_y = 0.375 * (paper_h - page.height * fit);
@@ -1221,14 +1223,14 @@ fn pdf_canvas_gradient(es: Es&, o: u8[>..]&, g: const PdfPage&, page: const Prin
 fn pdf_frame(es: Es&, o: u8[>..]&, images: PdfImages&, page: const PrintSheet&, canvas: i64, bg: bool, strip_width: f64, strip_x: f64) {
     let f = page.frame;
     let g = PdfPage { x: 0.0, y: page.ph, top: 0.0, bottom: page.ph, k: 1.0 };
-    if bg {
+    if bg && !f.hidden {
         pdf_rect(es, o, g, f.inset_x, f.inset_y, page.pw - f.inset_x, page.ph - f.inset_y, f.background, 1.0);
     }
     let left = page.ml - f.padding[3];
     let right = page.ml + page.w * page.k + f.padding[1];
     let top = page.mt - f.padding[0];
     let bottom = page.ph - page.mb + f.padding[2];
-    if bg && f.layers[0].k == CV_STR {
+    if bg && !f.hidden && f.layers[0].k == CV_STR {
         // The page box has no DOM node. Give it a temporary computed style
         // so the normal layer painter can resolve its size and repeat lists.
         let st = es.styles.len;
@@ -1270,6 +1272,7 @@ fn pdf_frame(es: Es&, o: u8[>..]&, images: PdfImages&, page: const PrintSheet&, 
             }
         }
     }
+    if f.hidden { return; }
     let x0 = left - f.border[3]; let x1 = right + f.border[1];
     let y0 = top - f.border[0]; let y1 = bottom + f.border[2];
     pdf_edge(es, o, g, x0, y0, x1, top, f.color[0], 1.0, f.dotted[0]);

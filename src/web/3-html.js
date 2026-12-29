@@ -474,7 +474,10 @@ class Document extends Node {
         /^[0-9.]+$/.test(host) || !next.replace(/\.$/, '').includes('.')))) {
       fail('SecurityError', 'Invalid document domain');
     }
-    if (!K.originAgentCluster) K.domainRecord.domain = next;
+    if (!K.originAgentCluster) {
+      K.domainRecord.domain = next;
+      $.post('documentDomain', JSON.stringify({domain:next}));
+    }
   }
   get referrer() { return docInfo(this) ? '' : K.referrer || ''; }
   get cookie() { return docInfo(this) ? '' : K.cookieGet(); }

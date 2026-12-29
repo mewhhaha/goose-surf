@@ -308,6 +308,7 @@ fn pdf_margin_resolve(es: Es&, margins: const PdfMargins&, position: i64, name: 
 struct PdfMarginBox {
     text: i64 = -1, ink: i64 = 0, background: i64 = 0,
     x: f64 = 0.0, y: f64 = 0.0, w: f64 = 0.0, h: f64 = 0.0,
+    border: f64[4] = [0.0; 4], color: i64[4] = [0; 4],
     align: i64 = W_CENTER, valign: i64 = W_MIDDLE,
     advance: f64 = 0.0, line: f64 = 0.0, pen: f64 = 0.0, baseline: f64 = 0.0,
 }
@@ -321,19 +322,23 @@ fn pdf_margin_share(room: f64, a: f64, c: f64) -> f64 {
 fn pdf_margin_edge(boxes: PdfMarginBox[16]&, first: i64, step: i64, vertical: bool, start: f64, room: f64) {
     var size = [0.0; 3];
     var natural = [0.0; 3];
+    var edges = [0.0; 3];
     for i in 3 {
         let b = boxes[first + step * i];
         size[i] = if vertical { b.h } else { b.w };
-        natural[i] = if size[i] >= 0.0 { size[i] } else if vertical { b.line } else { b.advance };
+        edges[i] = if vertical { b.border[0] + b.border[2] } else { b.border[1] + b.border[3] };
+        natural[i] = if size[i] >= 0.0 { size[i] } else { edges[i] + (if vertical { b.line } else { b.advance }) };
     }
     if boxes[first + step].text >= 0 {
         // Resolve B against a virtual AC twice the larger side, then
         // split the remaining space evenly to keep B centred.
         if size[1] < 0.0 {
             let sides = 2.0 * max(natural[0], natural[2]);
-            size[1] = if size[0] < 0.0 || size[2] < 0.0 { pdf_margin_share(room, natural[1], sides) }
+            size[1] = if sides + natural[1] == 0.0 && (size[0] < 0.0 || size[2] < 0.0) { room / 3.0 }
+                else if size[0] < 0.0 || size[2] < 0.0 { pdf_margin_share(room, natural[1], sides) }
                 else { max(0.0, room - sides) };
         }
+        size[1] = max(edges[1], size[1]);
         let half = max(0.0, (room - size[1]) * 0.5);
         if size[0] < 0.0 { size[0] = half; }
         if size[2] < 0.0 { size[2] = half; }
@@ -347,6 +352,7 @@ fn pdf_margin_edge(boxes: PdfMarginBox[16]&, first: i64, step: i64, vertical: bo
     for i in 3 {
         let j = first + step * i;
         if boxes[j].text < 0 { continue; }
+        size[i] = max(edges[i], size[i]);
         let offset = start + (room - size[i]) * (i as f64) * 0.5;
         if vertical { boxes[j].y = offset; boxes[j].h = size[i]; }
         else { boxes[j].x = offset; boxes[j].w = size[i]; }
@@ -359,8 +365,21 @@ fn pdf_margin_edge(boxes: PdfMarginBox[16]&, first: i64, step: i64, vertical: bo
 const PDF_MARGIN_COL: i64[16] = [0,1,1,1,2, 2,2,2, 2,1,1,1,0, 0,0,0];
 const PDF_MARGIN_ROW: i64[16] = [0,0,0,0,0, 1,1,1, 2,2,2,2,2, 1,1,1];
 
+// Margin boxes inherit from the page, not directly from the document root.
+fn pdf_margin_inherits(style: const PdfStyle&, prop: i64) -> bool {
+    let v = style.values[prop];
+    return style.priority[prop] == 0 || v.k == CV_KW && (v.s == W_INHERIT || v.s == W_UNSET);
+}
+
+fn pdf_margin_size(es: Es&, style: const PdfStyle&, prop: i64, basis: f64, edges: f64) -> f64 {
+    let value = pdf_length(es, style, prop, basis, -1.0);
+    if value < 0.0 { return -1.0; }
+    if pdf_value(es, style, X_BOX_SIZING).s == W_BORDER_BOX { return max(edges, value); }
+    return value + edges;
+}
+
 // Resolve literal single-line horizontal text in the root face,
-// physical sizes and alignment, and solid fills without box edges.
+// physical sizes and alignment, solid fills and solid border edges.
 // No margin-local font/line overrides, wrapping, min/max or z-index yet.
 fn pdf_margin_layout(es: Es&, margins: const PdfMargins&, page: const PrintSheet&, index: i64, boxes: PdfMarginBox[16]&) -> bool {
     boxes = [PdfMarginBox {}; 16];
@@ -383,29 +402,41 @@ fn pdf_margin_layout(es: Es&, margins: const PdfMargins&, page: const PrintSheet
         let row = PDF_MARGIN_ROW[i];
         let w = max(0.0, x[col + 1] - x[col]);
         let h = max(0.0, y[row + 1] - y[row]);
-        style.fs = s_fs(es, st);
-        var b = PdfMarginBox { text: text, x: x[col], y: y[row],
-            w: pdf_length(es, style, X_WIDTH, w, -1.0), h: pdf_length(es, style, X_HEIGHT, h, -1.0) };
+        style.fs = f.fs;
+        var b = PdfMarginBox { text: text, ink: f.current, x: x[col], y: y[row] };
+        if !pdf_margin_inherits(style, X_COLOR) { b.ink = pdf_ink(es, style, X_COLOR, f.current); }
+        b.background = pdf_ink(es, style, X_BACKGROUND_COLOR, b.ink);
+        for side in 4 {
+            let kind = X_BORDER_TOP_STYLE + side;
+            b.border[side] = pdf_line_width(es, style, kind, X_BORDER_TOP_WIDTH + side);
+            if pdf_value(es, style, kind).s == W_SOLID {
+                b.color[side] = pdf_ink(es, style, X_BORDER_TOP_COLOR + side, b.ink);
+            }
+        }
+        let dx = b.border[3] + b.border[1];
+        let dy = b.border[0] + b.border[2];
+        b.w = pdf_margin_size(es, style, X_WIDTH, w, dx);
+        b.h = pdf_margin_size(es, style, X_HEIGHT, h, dy);
         // §5.3.3 with zero margins. Overconstraint absorbs free space
         // on the outer side, leaving the box against the page border.
         if col != 1 {
-            if b.w < 0.0 { b.w = w; }
+            if b.w < 0.0 { b.w = max(dx, w); }
             if col == 0 { b.x = x[1] - b.w; }
         }
         if row != 1 {
-            if b.h < 0.0 { b.h = h; }
+            if b.h < 0.0 { b.h = max(dy, h); }
             if row == 0 { b.y = y[1] - b.h; }
         }
-        b.ink = pdf_ink(es, style, X_COLOR, s_color_own(es, st));
-        b.background = pdf_ink(es, style, X_BACKGROUND_COLOR, b.ink);
         let visibility = pdf_value(es, style, X_VISIBILITY).s;
-        if visibility == W_HIDDEN || visibility == W_COLLAPSE { b.ink = 0; b.background = 0; }
+        let hidden = if pdf_margin_inherits(style, X_VISIBILITY) { f.hidden }
+            else { visibility == W_HIDDEN || visibility == W_COLLAPSE };
+        if hidden { b.ink = 0; b.background = 0; b.color = [0; 4]; }
         if es.strs[text].len > 0 {
             b.advance = text_advance(es, st, text);
             b.line = line_height(es, st);
             let face = style_face(es, st);
-            let asc = face_asc(es, face, style.fs);
-            let desc = face_desc(es, face, style.fs);
+            let asc = face_asc(es, face, s_fs(es, st));
+            let desc = face_desc(es, face, s_fs(es, st));
             b.baseline = asc + floor((b.line - asc - desc) * 0.5);
             // §6.2 Table 2, followed by explicit physical alignment.
             if i == 0 || i == 12 || i == 3 || i == 9 { b.align = W_RIGHT; }
@@ -424,9 +455,10 @@ fn pdf_margin_layout(es: Es&, margins: const PdfMargins&, page: const PrintSheet
     pdf_margin_edge(boxes, 15, -1, true, y[1], y[2] - y[1]);
     for b, i in boxes {
         if b.text < 0 { continue; }
-        let dx = b.w - b.advance; let dy = b.h - b.line;
-        boxes[i].pen = b.x + (if b.align == W_RIGHT { dx } else if b.align == W_CENTER { dx * 0.5 } else { 0.0 });
-        boxes[i].baseline += b.y + (if b.valign == W_BOTTOM { dy } else if b.valign == W_MIDDLE { dy * 0.5 } else { 0.0 });
+        let dx = b.w - b.border[3] - b.border[1] - b.advance;
+        let dy = b.h - b.border[0] - b.border[2] - b.line;
+        boxes[i].pen = b.x + b.border[3] + (if b.align == W_RIGHT { dx } else if b.align == W_CENTER { dx * 0.5 } else { 0.0 });
+        boxes[i].baseline += b.y + b.border[0] + (if b.valign == W_BOTTOM { dy } else if b.valign == W_MIDDLE { dy * 0.5 } else { 0.0 });
     }
     return true;
 }
@@ -438,7 +470,12 @@ fn pdf_margin_paint(es: Es&, o: u8[>..]&, images: PdfImages&, page: const PrintS
     let g = PdfPage { width: page.pw / k, x: 0.0, y: page.ph, top: 0.0, bottom: page.ph / k, k: k };
     for b in boxes {
         if b.text < 0 { continue; }
-        if bg { pdf_rect(es, o, g, b.x, b.y, b.x + b.w, b.y + b.h, b.background, 1.0); }
+        let right = b.x + b.w; let bottom = b.y + b.h;
+        if bg { pdf_rect(es, o, g, b.x, b.y, right, bottom, b.background, 1.0); }
+        pdf_rect(es, o, g, b.x, b.y, right, b.y + b.border[0], b.color[0], 1.0);
+        pdf_rect(es, o, g, right - b.border[1], b.y, right, bottom, b.color[1], 1.0);
+        pdf_rect(es, o, g, b.x, bottom - b.border[2], right, bottom, b.color[2], 1.0);
+        pdf_rect(es, o, g, b.x, b.y, b.x + b.border[3], bottom, b.color[3], 1.0);
         if es.strs[b.text].len > 0 { pdf_string(es, o, images, g, es.root_st, b.text, b.pen, b.baseline, b.ink, 1.0); }
     }
 }

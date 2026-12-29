@@ -6,18 +6,18 @@
 
 <!-- benchmarks:summary -->
 
-Against saved Chromium and Kitesurf results, Goose Surf was fastest on **24 of 24 local tasks** and used the least
+Against saved Chromium and Kitesurf results, Goose Surf was fastest on **7 of 24 local tasks** and used the least
 memory on **all 24**.
 The selection includes several related capture scenes,
 so the count depends on the mix of tests.
 
-Goose Surf `d1107fb` was measured on 2026-12-18.
-Chromium and Kitesurf use saved results from 2026-12-18 (`addcda0`).
-The median one-minute system load before each task was 7.7 for Goose Surf and 13.4 for the saved trials. Differences in load can affect timing.
+Goose Surf `8c51057c` was measured on 2026-12-28.
+Chromium and Kitesurf use saved results from 2026-12-18 (`addcda0`). The reference machine differs from the current one.
+The median one-minute system load before each task was 43.8 for Goose Surf and 13.4 for the saved trials. Differences in load can affect timing.
 
-Goose Surf ran on Linux x86-64, AMD Ryzen 7 7800X3D, 16 logical CPUs.
+Goose Surf ran on Linux x86-64, AMD Ryzen 7 3800X, 16 logical CPUs. The references ran on Linux x86-64, AMD Ryzen 7 7800X3D, 16 logical CPUs.
 
-The one-minute system load average before each task ranged from 5.7 to 11.5 for Goose Surf and from 11.7 to 17.3 for the cached references. Different loads can affect elapsed time. Use `--bust-cache` to compare all three in one run.
+The one-minute system load average before each task ranged from 2.5 to 61.5 for Goose Surf and from 11.7 to 17.3 for the cached references. Different loads can affect elapsed time. Use `--bust-cache` to compare all three in one run.
 
 <!-- /benchmarks:summary -->
 
@@ -34,19 +34,19 @@ in an open browser.
 
 | Task | Goose Surf | Chromium 159 | Kitesurf |
 | --- | ---: | ---: | ---: |
-| Build 500 rows in JavaScript, update, capture (`script`) | **14.42** / 24.9 | 43.12 / 198.3 | 195.29 / 504.4 |
-| Parse 500 HTML rows, update, capture (`static`) | **16.40** / 25.1 | 58.58 / 196.1 | 170.26 / 503.3 |
-| Resize the list 20 times, including load and PNG (`resize`) | **18.97** / 25.2 | 79.89 / 225.6 | 213.81 / 503.3 |
-| Replace 500 DOM rows five times (`dom`) | **8.31** / 24.3 | 15.97 / 177.2 | 321.86 / 495.6 |
-| Filter and sort records, update DOM rows (`app`) | **5.55** / 21.3 | 8.55 / 174.4 | 208.58 / 482.5 |
-| Prime sieve and record scoring (`compute`) | **4.49** / 21.3 | 6.39 / 176.7 | 100.16 / 481.5 |
-| Sort 400 labels with German phonebook collation (`collation`) | **5.18** / 24.7 | 14.69 / 173.7 | 137.46 / 483.6 |
-| Write scattered indices in a ten-million-item array (`array`) | **2.10** / 21.2 | 10.27 / 206.0 | 120.97 / 521.8 |
-| Update and query keyed collections (`collections`) | **2.72** / 20.9 | 30.60 / 180.5 | 62.96 / 484.7 |
-| Map, filter and reduce 65,536 samples (`typedArrays`) | **3.80** / 21.6 | 7.71 / 180.1 | 129.25 / 483.8 |
-| Build five 16-bit views from a numeric array (`typedInputs`) | **2.68** / 22.2 | 6.67 / 174.9 | 117.01 / 483.9 |
-| Validate 96 inputs, compile and call (`wasmValidation`) | **2.82** / 25.6 | 7.17 / 186.1 | 4.91 / 485.2 |
-| Set up and decode 262,144 signed deltas (`wasmDecode`) | **3.83** / 23.7 | 6.99 / 174.6 | 165.99 / 485.7 |
+| Build 500 rows in JavaScript, update, capture (`script`) | 128.94 / 47.2 | **43.12** / 198.3 | 195.29 / 504.4 |
+| Parse 500 HTML rows, update, capture (`static`) | 101.86 / 51.0 | **58.58** / 196.1 | 170.26 / 503.3 |
+| Resize the list 20 times, including load and PNG (`resize`) | 153.79 / 49.1 | **79.89** / 225.6 | 213.81 / 503.3 |
+| Replace 500 DOM rows five times (`dom`) | 43.82 / 46.4 | **15.97** / 177.2 | 321.86 / 495.6 |
+| Filter and sort records, update DOM rows (`app`) | 63.61 / 44.9 | **8.55** / 174.4 | 208.58 / 482.5 |
+| Prime sieve and record scoring (`compute`) | 40.52 / 42.5 | **6.39** / 176.7 | 100.16 / 481.5 |
+| Sort 400 labels with German phonebook collation (`collation`) | 43.84 / 45.2 | **14.69** / 173.7 | 137.46 / 483.6 |
+| Write scattered indices in a ten-million-item array (`array`) | 26.48 / 41.9 | **10.27** / 206.0 | 120.97 / 521.8 |
+| Update and query keyed collections (`collections`) | 37.69 / 42.6 | **30.60** / 180.5 | 62.96 / 484.7 |
+| Map, filter and reduce 65,536 samples (`typedArrays`) | 28.58 / 44.1 | **7.71** / 180.1 | 129.25 / 483.8 |
+| Build five 16-bit views from a numeric array (`typedInputs`) | 31.40 / 42.9 | **6.67** / 174.9 | 117.01 / 483.9 |
+| Validate 96 inputs, compile and call (`wasmValidation`) | 16.26 / 46.9 | 7.17 / 186.1 | **4.91** / 485.2 |
+| Set up and decode 262,144 signed deltas (`wasmDecode`) | 51.74 / 46.3 | **6.99** / 174.6 | 165.99 / 485.7 |
 
 <!-- /benchmarks:pages -->
 
@@ -61,17 +61,17 @@ setup and execution. It verifies the output hash after the timer stops.
 
 | Task | Goose Surf | Chromium 159 | Kitesurf |
 | --- | ---: | ---: | ---: |
-| 48 animated boxes (`paint`) | **4.33** / 32.4 | 39.95 / 191.9 | 13.71 / 503.3 |
-| 48 animated boxes with different sizes and radii (`mixed`) | **4.72** / 36.4 | 51.68 / 193.5 | 16.65 / 507.8 |
-| Two moving cards with nested layers (`layers`) | **3.49** / 39.1 | 53.53 / 204.4 | 26.47 / 563.1 |
-| Blended cards, drop shadows and backdrop filters (`effects`) | **5.76** / 40.5 | 71.88 / 213.7 | 95.08 / 561.7 |
-| 48 moving cards with labels (`cards`) | **6.51** / 39.0 | 51.02 / 196.8 | 22.91 / 545.3 |
-| Two neighboring labeled cards (`sparse`) | **2.59** / 36.4 | 50.14 / 196.9 | 19.05 / 549.0 |
-| Two labeled cards in opposite corners (`separated`) | **2.67** / 36.5 | 51.14 / 198.7 | 20.58 / 550.8 |
-| Animated cards with masks (`masks`) | **3.49** / 40.1 | 66.57 / 206.7 | 34.67 / 602.2 |
-| Moving cards with changing children (`children`) | **3.54** / 39.4 | 58.23 / 207.9 | 27.16 / 593.8 |
-| Moving cards with a backdrop filter (`backdrop`) | **3.71** / 39.2 | 53.30 / 206.7 | 29.95 / 599.1 |
-| Move one bar on a canvas (`canvas`) | **1.75** / 29.1 | 32.62 / 195.4 | 9.77 / 798.6 |
+| 48 animated boxes (`paint`) | 55.29 / 63.9 | 39.95 / 191.9 | **13.71** / 503.3 |
+| 48 animated boxes with different sizes and radii (`mixed`) | 60.85 / 65.1 | 51.68 / 193.5 | **16.65** / 507.8 |
+| Two moving cards with nested layers (`layers`) | 42.46 / 64.1 | 53.53 / 204.4 | **26.47** / 563.1 |
+| Blended cards, drop shadows and backdrop filters (`effects`) | **51.05** / 65.2 | 71.88 / 213.7 | 95.08 / 561.7 |
+| 48 moving cards with labels (`cards`) | 29.89 / 69.2 | 51.02 / 196.8 | **22.91** / 545.3 |
+| Two neighboring labeled cards (`sparse`) | **10.67** / 64.4 | 50.14 / 196.9 | 19.05 / 549.0 |
+| Two labeled cards in opposite corners (`separated`) | **10.03** / 64.5 | 51.14 / 198.7 | 20.58 / 550.8 |
+| Animated cards with masks (`masks`) | **12.54** / 66.0 | 66.57 / 206.7 | 34.67 / 602.2 |
+| Moving cards with changing children (`children`) | **12.82** / 66.1 | 58.23 / 207.9 | 27.16 / 593.8 |
+| Moving cards with a backdrop filter (`backdrop`) | **13.46** / 66.1 | 53.30 / 206.7 | 29.95 / 599.1 |
+| Move one bar on a canvas (`canvas`) | **3.52** / 57.0 | 32.62 / 195.4 | 9.77 / 798.6 |
 
 <!-- /benchmarks:capture -->
 
@@ -90,10 +90,10 @@ endpoint was already running, so it has no startup result.
 
 | Median | Goose Surf | Chromium 159 | Kitesurf |
 | --- | ---: | ---: | ---: |
-| Launch to first PNG (ms) | 32.24 | 189.05 | — |
-| Time between animation callbacks (ms) | 16.60 | 16.70 | 18.00 |
-| Distinct images per second | 60.05 | 60.04 | 62.57 |
-| 95th percentile gap between images (ms) | 18.89 | 19.56 | 18.66 |
+| Launch to first PNG (ms) | 466.15 | 189.05 | — |
+| Time between animation callbacks (ms) | 17.00 | 16.70 | 18.00 |
+| Distinct images per second | 38.06 | 60.04 | 62.57 |
+| 95th percentile gap between images (ms) | 53.34 | 19.56 | 18.66 |
 
 <!-- /benchmarks:extra -->
 
@@ -271,11 +271,11 @@ revisions and the reference container digest. The [12-run follow-up](edited-rows
 compares layout reuse across the `scene`, `script` and `resize` workloads.
 
 The `lifetime` workload records process tree PSS in KiB in one tab
-after every 100,000 padded values, then after every 20 navigations.
+after every 100,000 padded values, then at regular navigation intervals.
 It runs once per browser and checks each result along the way.
 Set `NAVIGATIONS=500` for the extended run. The default is 100.
-The benchmark samples navigation memory at five evenly spaced points
-when the count is divisible by five, and always includes the final page.
+The benchmark samples navigation memory at twenty evenly spaced points
+when the count is divisible by twenty, and always includes the final page.
 
 For upstream Kitesurf, supply the running local endpoint and the host PID
 of its `workerd` process. With `CHROMIUM`, `KITESURF_WS` and `KITESURF_PID`
@@ -637,6 +637,86 @@ and `cssImageLifetime` also exercise saved references and decoded pixels.
 The other samples in the [long session measurements](long-session.json)
 use `NAVIGATIONS=500` for `lifetime`, `BATCHES=50` for `frames` and the
 default 80 navigations for `http`. Run each workload in a fresh browser.
+
+## Long sessions
+
+Use Linux with the [Playwright dependencies](../ROADMAP.md#animation-checks)
+installed. Build with `bash build.sh --browser`. Run the following in Bash
+from the repository root with `CHROMIUM` set to the headless shell.
+Each command starts a fresh browser. Keep the fixture server and
+Playwright client outside the measured process tree.
+
+```bash
+set -eo pipefail
+measure() {
+  STAGE=pixels     BATCHES=1300 node tools/bench-browser.mjs "$1" resources
+  STAGE=background BATCHES=1300 node tools/bench-browser.mjs "$1" resources
+  STAGE=instance   BATCHES=1300 node tools/bench-browser.mjs "$1" resources
+  STAGE=code       BATCHES=1000 node tools/bench-browser.mjs "$1" churn
+  NAVIGATIONS=1000 node tools/bench-browser.mjs "$1" lifetime
+  NAVIGATIONS=1000 node tools/bench-browser.mjs "$1" http
+  KS_PAGE_CPU_SECONDS=2400 KS_PAGE_WALL_SECONDS=5400 \
+    VARIED_FRAMES=1 FRAME_HEAP_EVERY=100 BATCHES=8000 node tools/bench-browser.mjs "$1" frames
+  HEAP_EVERY=50 BATCHES=3000 node tools/bench-browser.mjs "$1" live
+  BATCHES=100 node tools/bench-browser.mjs "$1" session
+}
+unset KS_HOST HEAP_STATS FRAME_HEAP_MODE
+KS_HOST=out/ks-serve HEAP_MODE=normal measure goose >out/native.jsonl
+HEAP_MODE=normal measure goose >out/node.jsonl
+HEAP_MODE=off measure chromium >out/chromium.jsonl
+node tools/long-session.mjs <out/native.jsonl
+KS_HOST=out/ks-serve node test/native-limits.mjs
+```
+
+[The summary](../tools/long-session.mjs) accepts any of these JSONL
+files. For each stage or tab it reports the first sample at or after
+20% (warm), halfway, the last sample, the sampled maximum and the
+change from halfway to the end per 1,000 operations. A batch counts as
+four background replacements, six Wasm instances or 40 functions.
+Frames count individual removals or replacements. The `session` unit
+is one command creating and removing 96 frames, one retained DOM
+handle and one worker round trip. All peaks are checkpoint samples.
+They can miss spikes inside a command. Compare endpoints as well as
+slopes because collection and cache eviction are intermittent.
+
+`pss` is whole-tree proportional set size in KiB. It includes `host`
+and, on Goose, the engine factory, page engines and worker engines.
+The worker test identifies the page PID before starting a worker.
+Chromium can run workers in the renderer, so only its host and tree
+are reported. The page’s [logical counts and byte totals](../CDP.md)
+overlap PSS. They exclude workers and the host. Normal mode reads
+these counters without requesting collection. Off mode skips the
+additional protocol calls.
+
+The three-tab sequence reads each detached span after another command,
+disposes its handle, checks the worker’s reply and verifies that the
+worker process exits on termination. It closes each tab with its last
+worker running. After 250 ms both Goose engines must be gone and tree
+PSS must have fallen. The host and factory may retain warm caches.
+Playwright’s `textContent()` also requests a numeric backend node ID.
+Those nodes survive handle disposal until document teardown.
+
+The 48,000-frame run can exceed the default 600 CPU seconds per page.
+Only that command raises the CPU and elapsed time limits. Memory
+limits still apply. The limit and recovery test uses its own budgets.
+
+For a longer check of the Wasm bookkeeping, use
+`KS_HOST=out/ks-serve HEAP_MODE=normal STAGE=instance BATCHES=26000 node tools/bench-browser.mjs goose resources`.
+This retains the first instance across 155,999 subsequent instances.
+Compare `wasmInstanceSlots` and `wasmMemorySlots` with `wasmBytes`.
+The first two measure records that can outlast their byte buffers.
+Likewise, use `STAGE=pixels BATCHES=3900` for 15,600 distinct image
+replacements and `NAVIGATIONS=4600` with `http` for a run past the
+response cache limit.
+
+Keep forced collection in a **separate browser**. For example, the
+following checks for nine live documents after each sampled collection.
+A normal sample can include retired documents awaiting collection.
+
+```bash
+KS_HOST=out/ks-serve HEAP_MODE=forced HEAP_EVERY=50 BATCHES=3000 \
+  node tools/bench-browser.mjs goose live >out/forced-live.jsonl
+```
 
 ## Removing same-origin frames
 
