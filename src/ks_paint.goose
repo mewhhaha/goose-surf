@@ -7329,8 +7329,9 @@ recursive fn paint_group(es: Es&, b: i64, lo: i64, hi: i64) {
         let use_tmp_tags = solid < 0 && layer_idx < 0 && pixels > 0 && pixels <= 65536 &&
             abs_f(x0 * k) < 1.0e8 && abs_f(y0 * k) < 1.0e8 &&
             step_max * (abs_f(dx0 * ps) + (es.pw as f64)) < 1.0e8;
-        let spans = (solid >= 0 || layer_idx >= 0 || use_tmp_tags) && abs_f(x0 * k) < 1.0e8 && abs_f(y0 * k) < 1.0e8 &&
+        let near = abs_f(x0 * k) < 1.0e8 && abs_f(y0 * k) < 1.0e8 &&
             step_max * (abs_f(dx0 * ps) + (es.pw as f64)) < 1.0e8;
+        let spans = (solid >= 0 || layer_idx >= 0 || use_tmp_tags) && near;
         var ink: i64[4] = [0, 0, w, h];
         var weight: i64 = 0; var red: i64 = 0; var green: i64 = 0; var blue: i64 = 0;
         if solid >= 0 {
@@ -7364,12 +7365,15 @@ recursive fn paint_group(es: Es&, b: i64, lo: i64, hi: i64) {
                 green = (((tmp_primary >> 8) & 255) as i64) * weight + 127;
                 blue = (((tmp_primary >> 16) & 255) as i64) * weight + 127;
             }
+        } else if near {
+            ink = layer_ink(es.lay[..], w, h);
+            if ink[2] <= ink[0] { return; }
         }
         let under = 255 - weight;
         var tight = InkRect { x: max(kx0, floor(dev_x(es, o.x)) as! i64), y: max(ky0, floor(dev_y(es, o.y)) as! i64),
             end: min(kx1, ceil_f(dev_x(es, o.x + o.w)) as! i64), bottom: min(ky1, ceil_f(dev_y(es, o.y + o.h)) as! i64) };
         var pox0 = ox0; var poy0 = oy0; var pox1 = ox1; var poy1 = oy1;
-        if spans {
+        if near {
             let tx = x0 + ((ink[0] as f64) - 0.501) / k;
             let ty = y0 + ((ink[1] as f64) - 0.501) / k;
             let tw = (((ink[2] - ink[0]) as f64) + 1.002) / k;
@@ -7468,6 +7472,10 @@ recursive fn paint_group(es: Es&, b: i64, lo: i64, hi: i64) {
         let inv_step = if step_max <= 0.0001 { 268435456 } else { fast_trunc(65500.0 / step_max) };
         let spans = abs_f(x0 * k) < 1.0e8 && abs_f(y0 * k) < 1.0e8 &&
             step_max * (abs_f(dx0 * ps) + (es.pw as f64)) < 1.0e8;
+        if spans && !use_stored {
+            ink = layer_ink(es.lay[..], w, h);
+            if ink[2] <= ink[0] { return; }
+        }
         let proj = AffineProj {
             ta: t.a, tb: t.b, tc: t.c, td: t.d, te: t.e, tf: t.f, det: det,
             x0: x0, y0: y0, k: k, ps: ps, pdx: pdx, pdy: pdy,
@@ -7502,7 +7510,20 @@ recursive fn paint_group(es: Es&, b: i64, lo: i64, hi: i64) {
         let spans = flat && abs_f(x0 * k) < 1.0e8 && abs_f(y0 * k) < 1.0e8 &&
             step_max * (abs_f(dx0 * ps) + (es.pw as f64)) < 1.0e8;
         let max_ca = max(abs_f(t.c), abs_f(t.a));
-        let ink = if use_stored { es.raster_layers[layer_idx].ink } else { [0, 0, w, h] };
+        let ink = if use_stored { es.raster_layers[layer_idx].ink } else { layer_ink(es.lay[..], w, h) };
+        if ink[2] <= ink[0] { return; }
+        if !flat {
+            let l = x0 + ((ink[0] as f64) - 0.501) / k; let r = x0 + ((ink[2] as f64) + 0.501) / k;
+            let top = y0 + ((ink[1] as f64) - 0.501) / k; let low = y0 + ((ink[3] as f64) + 0.501) / k;
+            // As long as no part of it is behind the eye, its corners bound it.
+            if t.w + min(t.g * l, t.g * r) + min(t.h * top, t.h * low) > 0.001 {
+                es.tforms[ti].parent = -1;
+                let o = tf_bounds(es, ti, l, top, r - l, low - top);
+                es.tforms[ti].parent = t.parent;
+                ox0 = max(ox0, floor(dev_x(es, o.x)) as! i64); ox1 = min(ox1, ceil_f(dev_x(es, o.x + o.w)) as! i64);
+                oy0 = max(oy0, floor(dev_y(es, o.y)) as! i64); oy1 = min(oy1, ceil_f(dev_y(es, o.y + o.h)) as! i64);
+            }
+        }
         let pw = es.pw;
         for y in oy0..oy1 {
             let py = ((y as f64) + 0.5) / ps + pdy;
