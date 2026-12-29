@@ -5460,7 +5460,7 @@ fn sheet_mark(es: Es&, n: i64, pes: const i64[:]) {
     if !hit { return; }
     // Lengths and the page itself go by the root element.
     let p = es.nodes[n].parent;
-    if p == es.doc || es.doc_quirks && es.nodes[n].name == A_BODY { es.sd_full = true; return; }
+    if p == es.doc { es.sd_full = true; return; }
     // What is in a slot inherits from it, and is outside of its tree.
     var top: i64 = -1;
     var host = nd_host(es, node_root(es, n));
@@ -5584,6 +5584,7 @@ fn style_all(es: Es&) {
     // for what the changed rules concern.
     if !es.sd_full && (es.has_due.len > 0 || es.has_due_all) { has_ask_again(es); }
     if es.sheets_dirty { style_sheets(es); }
+    if es.doc_quirks && !es.sd_full && tables_beside_body(es) { es.sd_full = true; }
     // Image IDs stay stable for outstanding callbacks. Periodically
     // rediscover URLs in a full cascade, including pseudo elements and
     // SVG images. Partial walks alone cannot prove a resource is unused.
@@ -8253,7 +8254,7 @@ fn sel_record_pseudo_anc(es: Es&, simples: i64, nsim: i64, which: i64) {
     if !ok { p_anc_any[which] = true; }
 }
 fn node_hits_pseudo_anc(es: Es&, s: i64, which: i64) -> bool {
-    if p_anc_any[which] || es.rule_stale || es.doc_quirks { return true; }
+    if p_anc_any[which] || es.rule_stale { return true; }
     if es.nodes[s].kind != NK_ELEMENT { return false; }
     if p_anc_host[which] && nd_shadow(es, s) >= 0 { return true; }
     if p_anc_has_tag[which] {
@@ -8265,7 +8266,7 @@ fn node_hits_pseudo_anc(es: Es&, s: i64, which: i64) -> bool {
     if p_anc_has_cls[which] {
         let c0, cn = node_classes(es, s);
         for k in cn {
-            let ca = es.cls_pool[c0 + k];
+            let ca = node_name(es, es.cls_pool[c0 + k]);
             if which == 0 && bloom256_has(p_anc_cls0[..], ca) { return true; }
             if which == 1 && bloom256_has(p_anc_cls1[..], ca) { return true; }
             if which == 2 && bloom256_has(p_anc_cls2[..], ca) { return true; }
@@ -8394,15 +8395,14 @@ recursive fn sel_record_dep_ex(es: Es&, c: i64, in_anc: bool, in_sib: bool, el_g
                     if sib && !in_has { sx_pseudo_dep = sx_pseudo_dep | 16384; }
                 }
             }
-            // has_invalidate() sees to a change of what :has() asks about, but
-            // in quirks mode not to names in another case.
-            if (anc || sib) && (!in_has || es.doc_quirks) {
+            // has_invalidate() sees to a change of what :has() asks about.
+            if (anc || sib) && !in_has {
                 if sk == SK_ID {
-                    let aid = intern(es, es.sel[sat + 1]);
+                    let aid = rule_name(es, intern(es, es.sel[sat + 1]));
                     if anc { bloom256_set(anc_id_bloom[..], aid); }
                     if sib { bloom256_set(sib_id_bloom[..], aid); }
                 } else if sk == SK_CLASS {
-                    let aid = es.sel[sat + 1];
+                    let aid = rule_name(es, es.sel[sat + 1]);
                     if anc { bloom256_set(anc_cls_bloom[..], aid); }
                     if sib { bloom256_set(sib_cls_bloom[..], aid); }
                 } else if sk == SK_ATTR {
@@ -10456,6 +10456,22 @@ fn style_transitions(es: Es&, all: bool) {
         }
         cur_style_root = was;
     }
+}
+// Tables have the color of body in quirks mode. May that color change for one
+// that isn't in body, so that a pass from body down doesn't get to it?
+fn tables_beside_body(es: const Es&) -> bool {
+    let root = doc_element(es);
+    if root < 0 { return false; }
+    var body: i64 = es.nodes[root].first;
+    while body >= 0 && !is_el(es, body, A_BODY) { body = es.nodes[body].next; }
+    if body < 0 || es.nodes[root].sdirty == 0 && es.nodes[body].sdirty == 0 { return false; }
+    var n = node_next(es, root, root);
+    while n >= 0 {
+        if n == body { n = node_skip(es, n, root); continue; }
+        if is_el(es, n, A_TABLE) || nd_shadow(es, n) >= 0 { return true; }
+        n = node_next(es, n, root);
+    }
+    return false;
 }
 fn style_hints(es: Es&, n: i64) {
     let nm = es.nodes[n].name;

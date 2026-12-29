@@ -227,6 +227,8 @@ recursive fn has_compound_gate(es: const Es&, soff: i64, ns: i64) -> i64 {
     }
     return gate;
 }
+// Notes a name in :has(), and what documents in quirks mode know it by.
+fn has_name(es: Es&, names: dictionary<i64, bool>&, a: i64) { names.insert(a, true); names.insert(name_lower(es, a, true), true); }
 recursive fn has_record_gated_compound(es: Es&, soff: i64, ns: i64) {
     for i in ns {
         let base = soff + i * 5;
@@ -234,10 +236,9 @@ recursive fn has_record_gated_compound(es: Es&, soff: i64, ns: i64) {
         let a = es.sel[base + 1] as i64;
         let d = es.sel[base + 4] as i64;
         if kind == SK_ID {
-            let id = intern(es, a);
-            es.has_gate_feat.insert(id, true);
+            has_name(es, es.has_gate_feat, intern(es, a));
         } else if kind == SK_CLASS {
-            es.has_gate_feat.insert(a, true);
+            has_name(es, es.has_gate_feat, a);
         } else if kind == SK_ATTR {
             es.has_gate_attr.insert(a, true);
             if d >= 256 { es.has_gate_attr.insert(d / 256, true); }
@@ -300,7 +301,7 @@ recursive fn has_collect_compound(es: Es&, soff: i64, ns: i64) -> bool {
             has_is_idx = a;
         }
     }
-    if rank > 0 { es.has_feat.insert(key, true); return true; }
+    if rank > 0 { has_name(es, es.has_feat, key); return true; }
     if has_attr_hit { return true; }
     if has_is_idx >= 0 {
         let n = es.sel[has_is_idx] as i64;
@@ -340,8 +341,8 @@ recursive fn has_note(es: Es&, soff: i64, ns: i64, words: bool, tags: bool) {
         else if kind == SK_PSEUDO && a == PS_EMPTY { es.has_struct = true; }
         else if (kind == SK_PSEUDO && has_pseudo_gate(a) == 0 && a != PS_ROOT && a != PS_SCOPE && a != PS_NEVER && a != PS_ALWAYS) || kind == SK_LANG || kind == SK_DIR || kind == SK_STATE { es.has_state = true; }
         else if !words { continue; }
-        else if kind == SK_ID { let id = intern(es, a); es.has_feat.insert(id, true); }
-        else if kind == SK_CLASS { es.has_feat.insert(a, true); }
+        else if kind == SK_ID { has_name(es, es.has_feat, intern(es, a)); }
+        else if kind == SK_CLASS { has_name(es, es.has_feat, a); }
         else if kind == SK_ATTR { es.has_attr.insert(a, true); if d >= 256 { es.has_attr.insert(d / 256, true); } }
         else if kind == SK_TAG && tags { es.has_feat.insert(a, true); }
     }
@@ -415,13 +416,13 @@ recursive fn has_try_record_subject(es: Es&, soff: i64, ns: i64) -> bool {
             is_off = a;
         }
     }
-    if rank >= 3 { es.has_subj_feat.insert(key, true); return true; }
+    if rank >= 3 { has_name(es, es.has_subj_feat, key); return true; }
     if attr_a >= 0 {
         es.has_subj_attr.insert(attr_a, true);
         if attr_d >= 256 { es.has_subj_attr.insert(attr_d / 256, true); }
         return true;
     }
-    if rank > 0 { es.has_subj_feat.insert(key, true); return true; }
+    if rank > 0 { has_name(es, es.has_subj_feat, key); return true; }
     if is_off >= 0 {
         let n = es.sel[is_off] as i64;
         if n > 0 {
@@ -1386,6 +1387,16 @@ fn name_lower(es: Es&, a: i64, make: bool) -> i64 {
 // What is kept of an element is a rule_name too: its rule may come later.
 fn rule_name(es: Es&, a: i64) -> i64 { return if es.doc_quirks { name_lower(es, a, true) } else { a }; }
 fn node_name(es: Es&, a: i64) -> i64 { return if es.doc_quirks { name_lower(es, a, false) } else { a }; }
+// The same for the name an element has at lo..hi in es.units, or -1.
+fn word_name(es: Es&, lo: i64, hi: i64) -> i64 {
+    let a = existing_atom(es, es.units[lo..hi], str_hash_units(es.units[lo..hi]));
+    if !es.doc_quirks { return a; }
+    let u0 = es.units.len;
+    for k in lo..hi { es.units.push(fold_unit(es.units[k] as i64, true) as! u16); }
+    let low = existing_atom(es, es.units[u0..], str_hash_units(es.units[u0..]));
+    es.units.resize(u0);
+    return if low >= 0 { low } else { a };
+}
 // The same for the k-th class at c0, or -1 when an earlier one says the same.
 // `odd` is for this alone, false at first.
 fn class_name(es: Es&, c0: i64, k: i64, odd: bool&) -> i64 {
