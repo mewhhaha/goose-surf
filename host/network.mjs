@@ -2761,14 +2761,21 @@ export class PageNetwork {
       if (r.bytes?._initialRaw) r.bytes.dropInitialRaw();
       return { ...out, headers: [] }; // only fills the cache
     }
-    if (o.kind === 'image') {
-      out.mime = r.mime;
-      [out.width, out.height] = imageSize(r.bytes, r.mime);
-    }
     const isBin = o.kind === 'fetch' || o.kind === 'xhr' || o.kind === 'image' || o.kind === 'font' || (o.kind === 'module' && r.mime === 'application/wasm');
-    if (allowCachedBody && r.bytes.length >= 256 && typeof Process !== 'undefined' && Process.cacheBody)
-      return this.#withCachedBody(frame, o, r, out, isBin);
-    return this.#inlineBody(frame, o, r, out, isBin);
+    // Text that can't be read fails its own load. Without an answer the page
+    // would wait for it for ever.
+    try {
+      if (o.kind === 'image') {
+        out.mime = r.mime;
+        [out.width, out.height] = imageSize(r.bytes, r.mime);
+      }
+      if (allowCachedBody && r.bytes.length >= 256 && typeof Process !== 'undefined' && Process.cacheBody)
+        return this.#withCachedBody(frame, o, r, out, isBin);
+      return this.#inlineBody(frame, o, r, out, isBin);
+    } catch {
+      if (r.bytes?._initialRaw) r.bytes.dropInitialRaw();
+      return { error: 'net::ERR_FAILED', hops, timed: r.timed };
+    }
   }
   #tryRawBodyHandle(o, r, alwaysUtf8) {
     if (r.bytes._rawHandle > 0) {
