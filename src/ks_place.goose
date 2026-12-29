@@ -7217,7 +7217,8 @@ fn style_of(es: Es&, n: i64, pe: i64) -> i64 {
     style_now(es);
     if n < 0 { return -1; }
     var st = es.nodes[n].style;
-    if st < 0 && es.nodes[n].kind == NK_ELEMENT && node_connected(es, n) {
+    // A document that isn't shown has no styles, however often one asks.
+    if st < 0 && es.nodes[n].kind == NK_ELEMENT && node_outer_root(es, n) == es.doc {
         es.sd_full = true;
         es.style_ver = -1;
         es.layout_ver = -1; // its boxes know the styles by numbers that are given out anew
