@@ -6521,7 +6521,7 @@ fn box_is_css_anchor(es: const Es&, b: i64) -> bool {
     if es.anchor_uses.len == 0 || b < 0 { return false; }
     for i in es.anchor_uses.len {
         var ab = es.anchor_uses[i].ab;
-        while ab >= 0 {
+        while ab >= 0 && ab < es.boxes.len {
             if ab == b { return true; }
             ab = es.boxes[ab].parent;
         }
