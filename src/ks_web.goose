@@ -3846,8 +3846,7 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
             let source = node_of(es, a2);
             if source >= 0 { es.top_sources.insert(n, source); }
         }
-        touch_shown(es);
-        es.layout_struct_dirty = true;
+        touch_top(es, n);
         return v_undef(), true;
     }
     if id == 1571 { es.no_timers = true; es.timer_seq = 0; for i in es.timers.len { es.timers[i].live = false; } return v_undef(), true; }
@@ -4193,6 +4192,7 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         if a1.k == VK_OBJ && es.objs[a1.r].cls == OC_ARRAY {
             es.sheet_parts.push(SheetParts { owner: n, texts: a1.r });
             if es.sheet_base.contains(n) { clear_sheet_sources(es, n); }
+            touch_sheets(es, n);
             return v_undef(), true;
         }
     }
@@ -4305,7 +4305,9 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
                 nd_set_host(es, fr, n);
                 nd_set_shadow(es, n, fr);
                 if argc >= 3 && truthy(es, a2) { nd_set_shadow_closed(es, fr, true); }
-                touch_document(es, n);
+                // What is in the element isn't shown from now on.
+                if es.nodes[n].first >= 0 { touch_document(es, n); }
+                else if touch_in(es, n, SHADOW_ALONE) { es.layout_struct_dirty = true; style_mark(es, n); }
                 if es.any_dom_inspect {
                     let r = dom_mut_realm(es, n);
                     if r >= 0 { dom_mut_push(es, r, 6, n, fr, -1, -1, -1); }
@@ -4349,7 +4351,8 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
                 }
             }
             // Without a value it can be of another type.
-            if is_nullish(a1) { touch_document(es, n); } else { touch_control(es, n, 0, true); }
+            if es.nodes[n].name == A_STYLE || es.nodes[n].name == A_LINK { touch_sheets(es, n); }
+            else if is_nullish(a1) { touch_document(es, n); } else { touch_control(es, n, 0, true); }
             return v_undef(), true;
         },
         1433 => { return v_int(es.nodes[n].state), true; },
@@ -4360,7 +4363,8 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
             // A custom element that is set up can be a control from then on.
             if ((was ^ es.nodes[n].state) & ((NS_CUSTOM | NS_FORM_ASSOC) as u16)) != 0 { es.form_ver += 1; }
             if (es.nodes[n].state & (NS_XML_DOC as u16)) != 0 { es.has_xml_docs = true; }
-            touch_control(es, n, (was ^ es.nodes[n].state) as i64, false);
+            let changed = (was ^ es.nodes[n].state) as i64;
+            if changed != 0 && (changed & ~768) == 0 { touch_top(es, n); } else { touch_control(es, n, changed, false); }
             return v_undef(), true;
         },
         1439 => {
