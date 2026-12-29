@@ -2097,6 +2097,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/measured-edges.mjs
           KS_HOST=out/ks-serve timeout 60s node test/measured-edges.mjs
+      - &kept_positioned
+        name: Check that boxes stay in and beside positioned ones on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/kept-positioned.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/kept-positioned.mjs
       - &decorations
         name: Compare the full decoration selection with the recorded baseline
         env:
@@ -2955,6 +2962,7 @@ jobs:
       - *kept_layout
       - *letter_paint
       - *measured_edges
+      - *kept_positioned
       - *media
       - *page_replies
       - *private_file_bytes
