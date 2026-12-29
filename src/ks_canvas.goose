@@ -446,6 +446,80 @@ fn cv_mix(es: Es&, at: i64, fp: i64, op: i64, r: f64, g: f64, b: f64, a: f64, cl
     if na < 0.001 { put_px(es, at, 0, 0, 0, 0); return; }
     put_px(es, at, clamp8(nr / na * 255.0), clamp8(ng / na * 255.0), clamp8(nb / na * 255.0), clamp8(na * 255.0));
 }
+// Blurs `many` lines of `cov` from `at` on, `apart` from each other, along
+// themselves: `n` numbers of each, `step` apart, of which only from..to are not
+// zero. Three averages are near enough to a Gaussian, and as fast for any size.
+// They have room beyond both ends, so that nothing gets lost there in between.
+fn cv_blur_lines(es: Es&, cov: f64[:], at: i64, many: i64, apart: i64, n: i64, step: i64, from: i64, to: i64, sigma: f64) {
+    const TOGETHER: i64 = 16; // lines at a time
+    let d = floor(sigma * 3.0 * 2.5066282746310002 / 4.0 + 0.5) as! i64;
+    let reach = d * 3 / 2;
+    // Place 0 of the room stands for the number `first`.
+    let first = from - reach - d;
+    let len = to - from + (reach + d) * 2;
+    es.acc.clear();
+    es.acc.resize((len * 2 + 1) * TOGETHER, 0.0);
+    let half = len * TOGETHER;
+    let sums = es.acc[half * 2..half * 2 + TOGETHER];
+    var done: i64 = 0;
+    while done < many {
+        let lines = min(TOGETHER, many - done);
+        let start = at + done * apart;
+        for i in half { es.acc[i] = 0.0; }
+        for i in from..to { for k in lines { es.acc[(i - first) * TOGETHER + k] = cov[start + i * step + k * apart]; } }
+        for turn in 3 {
+            // An even average has no middle: one leans left, the next one right,
+            // and the last one is wider by one.
+            var lo = d / 2; var hi = d - lo - 1;
+            if d % 2 == 0 && turn == 1 { lo = d / 2 - 1; hi = d / 2; }
+            if d % 2 == 0 && turn == 2 { hi = d / 2; }
+            let share = 1.0 / ((lo + hi + 1) as f64);
+            let a = es.acc[if turn == 1 { half } else { 0 }..if turn == 1 { half * 2 } else { half }];
+            let b = es.acc[if turn == 1 { 0 } else { half }..if turn == 1 { half } else { half * 2 }];
+            for k in TOGETHER { sums[k] = 0.0; }
+            for i in lo..len - hi {
+                let enter = a[(i + hi) * TOGETHER..(i + hi + 1) * TOGETHER];
+                let leave = a[(i - lo) * TOGETHER..(i - lo + 1) * TOGETHER];
+                let out_ = b[i * TOGETHER..(i + 1) * TOGETHER];
+                for k in TOGETHER {
+                    let sum = sums[k] + enter[k];
+                    out_[k] = sum * share;
+                    sums[k] = sum - leave[k];
+                }
+            }
+        }
+        for i in max(0, from - reach)..min(n, to + reach) { for k in lines {
+            let v = es.acc[half + (i - first) * TOGETHER + k];
+            // what is left of the sums where there is nothing
+            cov[start + i * step + k * apart] = if v < 0.000001 { 0.0 } else { v };
+        } }
+        done += lines;
+    }
+}
+// How much of a blurred edge at 0 is still there at x: three averages, each two
+// sigma wide, as one curve.
+fn cv_soft_edge(x: f64, sigma: f64) -> f64 {
+    let t = x / (sigma * 2.0);
+    if t >= 1.5 { return 0.0; }
+    if t <= -1.5 { return 1.0; }
+    if t > 0.5 { let u = 1.5 - t; return u * u * u / 6.0; }
+    if t < -0.5 { let u = 1.5 + t; return 1.0 - u * u * u / 6.0; }
+    return 0.5 - 0.75 * t + t * t * t / 3.0;
+}
+// The strength of a rectangle's blurred shadow, pushed onto Es.cv_cov for the
+// w x h pixels from (x0, y0) on. It is that of a row times that of a column.
+fn cv_soft_rect(es: Es&, left: f64, top: f64, right: f64, bottom: f64, x0: f64, y0: f64, w: i64, h: i64, sigma: f64, alpha: f64) {
+    es.acc.clear();
+    for x in w {
+        let at = x0 + (x as f64) + 0.5;
+        es.acc.push(cv_soft_edge(at - right, sigma) - cv_soft_edge(at - left, sigma));
+    }
+    for y in h {
+        let at = y0 + (y as f64) + 0.5;
+        let part = (cv_soft_edge(at - bottom, sigma) - cv_soft_edge(at - top, sigma)) * alpha;
+        for x in w { es.cv_cov.push(es.acc[x] * part); }
+    }
+}
 // Blurs the w x h numbers at the end of Es.cv_cov.
 fn cv_blur(es: Es&, w: i64, h: i64, sigma: f64) {
     let reach = ceil_f(sigma * 3.0) as! i64;
@@ -466,6 +540,12 @@ fn cv_blur(es: Es&, w: i64, h: i64, sigma: f64) {
         }
     }
     if ix1 <= ix0 || iy1 <= iy0 { return; }
+    if sigma >= 2.0 {
+        cv_blur_lines(es, cov, iy0 * w, iy1 - iy0, w, w, 1, ix0, ix1, sigma);
+        let left = max(0, ix0 - reach);
+        cv_blur_lines(es, cov, left, min(w, ix1 + reach) - left, 1, h, w, iy0, iy1, sigma);
+        return;
+    }
     es.acc.clear();
     var total = 0.0;
     for i in reach * 2 + 1 { let d = (i - reach) as f64; let k = m_exp(-d * d / (2.0 * sigma * sigma)); es.acc.push(k); total += k; }
@@ -523,7 +603,17 @@ fn cv_clip_box(es: const Es&, from: i64, n: i64, l: i64, t: i64, r: i64, b: i64)
 // Are the segments a rectangle of whole pixels? With its sides, which can lie
 // outside the canvas.
 fn cv_whole_rect(es: const Es&) -> bool, i64, i64, i64, i64 {
-    if es.segs.len != 16 { return false, 0, 0, 0, 0; }
+    let upright, x0, y0, x1, y1 = cv_upright_rect(es);
+    let whole = upright &&
+                x0 == floor(x0) && x1 == floor(x1) && y0 == floor(y0) && y1 == floor(y1) &&
+                abs_f(x0) < 1.0e8 && abs_f(x1) < 1.0e8 && abs_f(y0) < 1.0e8 && abs_f(y1) < 1.0e8;
+    if !whole { return false, 0, 0, 0, 0; }
+    return true, x0 as! i64, y0 as! i64, x1 as! i64, y1 as! i64;
+}
+// Are the segments one rectangle that isn't turned? Its left, top, right and
+// bottom.
+fn cv_upright_rect(es: const Es&) -> bool, f64, f64, f64, f64 {
+    if es.segs.len != 16 { return false, 0.0, 0.0, 0.0, 0.0; }
     let s = es.segs[0..16];
     let closed = s[2] == s[4] && s[3] == s[5] && s[6] == s[8] && s[7] == s[9] &&
                  s[10] == s[12] && s[11] == s[13] && s[14] == s[0] && s[15] == s[1];
@@ -531,14 +621,10 @@ fn cv_whole_rect(es: const Es&) -> bool, i64, i64, i64, i64 {
                    s[9] == s[11] && s[8] != s[10] && s[12] == s[14] && s[13] != s[15]) ||
                   (s[0] == s[2] && s[1] != s[3] && s[5] == s[7] && s[4] != s[6] &&
                    s[8] == s[10] && s[9] != s[11] && s[13] == s[15] && s[12] != s[14]);
-    if !closed || !rect_hv { return false, 0, 0, 0, 0; }
+    if !closed || !rect_hv { return false, 0.0, 0.0, 0.0, 0.0; }
     let x0 = min(s[0], s[8]); let x1 = max(s[0], s[8]);
     let y0 = min(s[1], s[9]); let y1 = max(s[1], s[9]);
-    let whole = x1 > x0 && y1 > y0 &&
-                x0 == floor(x0) && x1 == floor(x1) && y0 == floor(y0) && y1 == floor(y1) &&
-                abs_f(x0) < 1.0e8 && abs_f(x1) < 1.0e8 && abs_f(y0) < 1.0e8 && abs_f(y1) < 1.0e8;
-    if !whole { return false, 0, 0, 0, 0; }
-    return true, x0 as! i64, y0 as! i64, x1 as! i64, y1 as! i64;
+    return x1 > x0 && y1 > y0, x0, y0, x1, y1;
 }
 // Draws an image whose pixels fall on those of the canvas, without shadow or
 // clip, over what is there or (op 9) in place of it. The path is in es.segs, the
@@ -800,7 +886,13 @@ fn cv_draw(es: Es&, img: i64, path: Val, paint: Val, stop_list: Val, clips: Val,
     bitmap_written(es, img, y0, y0 + h);
     // the shadow's strength at each pixel, then the shape's, then the clip's
     let sh = es.cv_cov.len;
-    if hn > 0 {
+    // Chromium blurs a rectangle that is large next to the blur by a formula,
+    // which the averages of cv_blur differ from.
+    let upright, rl, rt, rr, rb = cv_upright_rect(es);
+    let soft = if hn > 0 { es.cv_num[hf + 2] } else { 0.0 };
+    if soft >= 2.0 && upright && es.cv_num[q] == 0.0 && min(rr - rl, rb - rt) > soft * 6.0 + 3.0 {
+        cv_soft_rect(es, rl, rt, rr, rb, (x0 as f64) - es.cv_num[hf], (y0 as f64) - es.cv_num[hf + 1], w, h, soft, es.cv_num[q + 13]);
+    } else if hn > 0 {
         let sigma = es.cv_num[hf + 2];
         let edge = if sigma > 0.0 { ceil_f(sigma * 3.0) as! i64 } else { 0 };
         let W_ = w + edge * 2; let H_ = h + edge * 2;

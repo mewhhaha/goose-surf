@@ -1,5 +1,5 @@
-// Circles on a canvas are drawn by a shortcut. Here they are held against the
-// same shapes drawn the long way, and against the clock.
+// Circles and blurred shadows on a canvas are drawn by shortcuts. Here they
+// are held against the same shapes drawn the long way, and against the clock.
 // KS_HOST names a native host; without it the Node host runs.
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
@@ -83,6 +83,31 @@ const checks = {
       best[way] = Math.min(best[way], performance.now() - t);
     });
     return [best[0], best[1] * .8];
+  },
+  // Blurring neither adds nor loses ink, does the same beside the canvas's edge
+  // as in the middle, and takes a rectangle's formula for what it stands for.
+  shadows() {
+    const cast = (x, blur, dx, shape) => { x.shadowColor = '#000'; x.shadowBlur = blur; x.shadowOffsetX = 1000 + dx; x.translate(-1000, 0); x.beginPath(); shape(x); x.fill(); x.setTransform(1, 0, 0, 1, 0, 0); return x; };
+    const shapes = {box: x => x.rect(140, 130, 40, 50), wide: x => x.rect(100.5, 120, 120, 80.25), disc: x => x.arc(160, 150, 30, 0, 7), two: x => { x.rect(100, 120, 30, 30); x.arc(200, 160, 20, 0, 7); }, line: x => x.rect(160, 100, 3, 100)};
+    for (const [name, shape] of Object.entries(shapes)) for (const blur of [0, 1, 3, 4, 5, 7, 8, 13, 20, 33, 40]) {
+      const whole = cast(canvas(320, 300), blur, 0, shape), sum = x => { const d = pixels(x); let n = 0; for (let i = 3; i < d.length; i += 4) n += d[i]; return n; }, ink = sum(cast(canvas(320, 300), 0, 0, shape));
+      if (Math.abs(sum(whole) - ink) > ink * .03) return `${name}, blur ${blur}: ${sum(whole)} of ink, not ${ink}`;
+      const cut = cast(canvas(320, 300), blur, -150, shape), far = apart(pixels(whole, 150, 0, 150, 300), pixels(cut, 0, 0, 150, 300));
+      if (far > 1) return `${name}, blur ${blur}: ${far} levels apart at the edge`;
+    }
+    for (const blur of [4, 5, 6, 9, 15, 20]) {
+      // The fifth corner makes it a shape like any other.
+      const box = cast(canvas(320, 300), blur, 0, x => x.rect(90, 80, 130, 120)), path = cast(canvas(320, 300), blur, 0, x => { x.moveTo(90, 80); x.lineTo(150, 80); x.lineTo(220, 80); x.lineTo(220, 200); x.lineTo(90, 200); });
+      const far = apart(pixels(box), pixels(path));
+      if (far > 10) return `blur ${blur}: a rectangle is ${far} levels from the same as a path`;
+    }
+    return null;
+  },
+  // Eight times the blur has more pixels to fill, but none of them cost more.
+  shadowTime() {
+    const x = canvas(600, 400), draw = blur => fastest(() => { x.shadowColor = '#000'; x.shadowBlur = blur; x.beginPath(); x.ellipse(300, 200, 290, 190, 0, 0, 7); x.fill(); });
+    const small = draw(20);
+    return [draw(160), small * 3.5];
   },
 };
 
