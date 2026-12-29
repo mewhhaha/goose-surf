@@ -107,7 +107,6 @@ fn es_init(es: Es&) {
     es.proto_ic.clear();
     es.global_ic.clear();
     es.cond_plans.clear();
-    es.dom_map_size_ver = -1;
     es.dom_doc_ver = -1;
     es.dom_doc_prop = -1;
     if es.zero_chunk.len == 0 { es.zero_chunk.resize(32768, 0); }
