@@ -61,14 +61,18 @@ fn keep_begin(es: Es&) -> bool {
     es.keep_dirty.clear();
     let had = es.kept.len;
     es.kept.resize(es.nodes.len, KeptNode {});
+    es.svg_has_foreign = false; es.svg_has_blend = false;
+    let restyled = es.restyled;
     for n in es.nodes.len {
-        let d = es.nodes[n];
+        if !restyled && n < had && node_plain(es.nodes[n], es.kept[n]) { continue; }
+        svg_look(es, n);
         let k = es.kept[n];
-        let same = n < had && (if es.restyled { style_same(es, k.style, d.style) } else { d.style == k.style });
-        if same && d.data == k.data && d.child_ver == k.kids { es.kept[n].style = d.style; continue; }
-        es.kept[n].style = d.style; es.kept[n].data = d.data; es.kept[n].kids = d.child_ver;
-        if n >= had || d.kind == 0 { continue; }
-        keep_mark(es, n, if same { DIRT_OWN } else { style_reach(es, k.style, d.style) });
+        let st = es.nodes[n].style;
+        let same = n < had && (if es.restyled { style_same(es, k.style, st) } else { st == k.style });
+        if same && es.nodes[n].data == k.data && es.nodes[n].child_ver == k.kids { if st != k.style { es.kept[n].style = st; } continue; }
+        es.kept[n].style = st; es.kept[n].data = es.nodes[n].data; es.kept[n].kids = es.nodes[n].child_ver;
+        if n >= had || es.nodes[n].kind == 0 { continue; }
+        keep_mark(es, n, if same { DIRT_OWN } else { style_reach(es, k.style, st) });
     }
     if es.restyled { boxes_restyle(es); old_styles_free(es); }
     for k in es.keep_notes { if k.node < es.nodes.len { keep_mark(es, k.node, if k.deep { DIRT_DEEP } else { DIRT_OWN }); } }
@@ -84,6 +88,25 @@ fn keep_begin(es: Es&) -> bool {
     es.lay_pass0 = es.lay_memos.len;
     es.wide_pass0 = es.wide_memos.len;
     return true;
+}
+// Is this node as it was, and nothing that has to be looked at anyway?
+fn node_plain(d: const DNode&, k: const KeptNode&) -> bool { return d.style == k.style && d.data == k.data && d.child_ver == k.kids && d.ns != 1; }
+// Nothing stays. Take the notes for the next layout on the way.
+fn keep_fresh(es: Es&) {
+    es.svg_has_foreign = false; es.svg_has_blend = false;
+    es.keep_dirty.clear();
+    es.kept.resize(es.nodes.len, KeptNode {});
+    for n in es.nodes.len {
+        es.nodes[n].box = -1;
+        svg_look(es, n);
+        es.kept[n] = KeptNode { style: es.nodes[n].style, data: es.nodes[n].data, kids: es.nodes[n].child_ver };
+    }
+}
+fn svg_look(es: Es&, n: i64) {
+    if es.nodes[n].ns != 1 || es.nodes[n].kind != NK_ELEMENT { return; }
+    if svg_is(es, n, "foreignObject") { es.svg_has_foreign = true; }
+    let st = es.nodes[n].style;
+    if st >= 0 && st < es.styles.len && s_kw(es, st, X_MIX_BLEND_MODE) != W_NORMAL { es.svg_has_blend = true; }
 }
 // What of n is made of more than its children, so that they can't stay either.
 fn keep_whole(es: const Es&, n: i64) -> bool {
@@ -418,11 +441,10 @@ fn keep_end(es: Es&) {
     es.kept_vw = es.vw;
     es.kept_vh = es.vh;
     es.kept_ok = es.storing && keep_fits(es) && !es.keep_cols;
+    // Something here, such as ruby, showed only while it was laid out. It will next time too.
+    if es.storing && !es.kept_ok { es.keep_rest = 4; }
     if !es.kept_ok { es.keeping = false; return; }
     if !es.keeping {
-        es.kept.clear();
-        for n in es.nodes.len { let d = es.nodes[n]; es.kept.push(KeptNode { style: d.style, data: d.data, kids: d.child_ver }); }
-        es.keep_dirty.clear();
         es.kept_boxes = es.boxes.len;
         es.kept_memos = es.lay_memos.len + es.wide_memos.len;
         es.kept_side = keep_side(es);
