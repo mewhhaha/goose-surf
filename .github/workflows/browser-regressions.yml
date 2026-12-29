@@ -436,6 +436,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/animation-cancels.mjs
           KS_HOST=out/ks-serve timeout 60s node test/animation-cancels.mjs
+      - &animation_effect_changes
+        name: Check animations whose effect or target changes on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/animation-effect-changes.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/animation-effect-changes.mjs
       - &timeline_ranges
         name: Check where scroll-driven timelines are on both hosts
         env:
@@ -2996,6 +3003,7 @@ jobs:
       - *focus_scrolled
       - *has_focus_restyles
       - *animation_cancels
+      - *animation_effect_changes
       - *timeline_ranges
       - *startup
       - *input_labels
