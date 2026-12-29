@@ -1,0 +1,180 @@
+[
+ {
+  "id": "class-static-order",
+  "title": "Monaco and TinyMCE do not start: static fields of a class run before the class is finished",
+  "kind": "bug",
+  "repro": "node tools/perf/findings/forms/run.mjs --runs 1 tools/perf/findings/editors/class-static.mjs",
+  "case": "Three small classes, each with a static field or block that makes an instance or calls a method written further down. In real packages: monaco-editor 0.58 stops with \"undefined is not a function\", TinyMCE 8.12 with \"Cannot set properties of undefined\".",
+  "goose": "undefined, TypeError, TypeError",
+  "chromium": "object, 5, 7",
+  "unit": "answers",
+  "growth": "none, it is a wrong result",
+  "cause": "src/es_compile.goose:4035: the members of a class are compiled in the order they are written, in two passes (private methods, then all the rest). A static field or static block (run by OP_CLASS_FIELD src/es_vm.goose:3587 and OP_CLASS_STATIC_BLOCK :3612) therefore runs before later methods exist and before the instance fields are attached to the constructor. The standard first defines all methods and collects all fields, and only then runs the static ones, in order.",
+  "proof": "experiment",
+  "best": "With three passes instead of two (static fields and blocks last) the small classes answer as in Chromium and both editors start and can be typed in.",
+  "common": "many pages: any bundle that keeps class syntax and has \"static x = new X\" or a static block (singletons, enums, decorators); two of the most used editors fail completely",
+  "fix": "About 3 lines in the loop at src/es_compile.goose:4035: a third pass for static fields and static blocks. That already helps but evaluates the computed key of a static field too late; to be exact keep the key in the written order and delay only the value. Test: order of computed keys with side effects, private static methods, a static block that reads the inner class name.",
+  "files": [
+   "src/es_compile.goose",
+   "src/es_vm.goose"
+  ]
+ },
+ {
+  "id": "rich-text-replace-all",
+  "title": "Emptying or overwriting a contenteditable takes seconds, and fill() on a long one times out",
+  "kind": "hang",
+  "repro": "SIZE=200 node tools/perf/findings/forms/run.mjs tools/perf/findings/editors/rich-text.mjs",
+  "case": "Select all of 400 paragraphs in a contenteditable and type x. locator.fill() does the same and costs the same.",
+  "goose": 3098,
+  "chromium": 6.8,
+  "unit": "ms",
+  "growth": "quadratic: 356, 953, 3098 ms with 100, 200, 400 paragraphs; fill() 381, 977, 3088 (Chromium 31, 28, 35)",
+  "cause": "src/editing/commands.js:223 getNodeIndex counts previousSibling one by one; getPosition (:261) calls it for every node that is compared, and isContained (:326) and getContainedNodes compare every node of the range twice. So it is nodes x siblings; 70% of the time is in getNodeIndex.",
+  "proof": "experiment",
+  "best": "Comparing with the child at the offset (compareDocumentPosition) instead of counting: type over 203, 415, 769 ms and fill 237, 422, 830 ms with 100, 200, 400 paragraphs; 1000 short paragraphs 16115 to about 2000 ms (Chromium 37). Then linear, about 2 ms a paragraph.",
+  "common": "many pages: every contenteditable without its own key handling, and every fill() on an editor in a test; Playwright gives up (30 s by default) somewhere between 1000 and 2000 paragraphs",
+  "fix": "First step, 3 lines in getPosition: take ref = nodeA.childNodes[offsetA] and answer \"after\" when child comes before ref, or there is no ref. Second step for the linear rest (Backspace on 400 paragraphs is still about 830 ms against 6): walk the contained nodes once from start to end instead of testing each for containment, and find the furthest contained ancestor once per subtree. Second step has to keep the order in which commands change the tree.",
+  "files": [
+   "src/editing/commands.js"
+  ]
+ },
+ {
+  "id": "frame-switch-layout",
+  "title": "Looking at the page and at a frame by turns lays both out again each time",
+  "kind": "time",
+  "repro": "SIZE=1000 node tools/perf/findings/forms/run.mjs tools/perf/findings/editors/frame.mjs",
+  "case": "Ten times offsetHeight of the page and of a frame of the same site, 2000 paragraphs in each, nothing changes. Reading only one of them ten times: 17 and 16 ms.",
+  "goose": 221.4,
+  "chromium": 1.3,
+  "unit": "ms",
+  "growth": "linear in both documents: 58.8, 112, 221 ms with 500, 1000, 2000 paragraphs",
+  "cause": "src/ks_web.goose:61 show_realm: there is one set of styles, layout and display list for all documents of the engine. Showing another document sets style_ver, layout_ver and dl_ver to -1 and sd_full to true (the last lines of the function), so the next read does everything again. sync_frame_layout below it switches too. Any native that is about a node of the other document switches, also those that need no style.",
+  "proof": "experiment",
+  "best": "TinyMCE with its frame against TinyMCE inline (no frame), both with class-static-order fixed, 300 paragraphs: 30 keys 1536 against 855 ms, 20 x ArrowDown 4095 against 2059 ms (Chromium 166, 135, 188, 168). The frame costs about 6 switches and 3.7 layouts a key. That is the size of the gain; the fix itself was not built.",
+  "common": "many pages: TinyMCE, CKEditor 4 and other editors in a frame, test runners and component catalogues that run the page in a frame of the same site",
+  "fix": "Large. Keep style, layout and display list per document and swap them in show_realm, as is already done for the parser stacks there. What to look out for: arrays indexed by node id shared by all documents (only the entries of the shown document are valid), flags of the style sheets (has_*, rule_stale) that describe the shown document, memory for many frames (drop those not used lately). Order: 1. do not switch for questions that need no style or layout, such as the animation check (native 1476, about 10% of the time of arrow keys in TinyMCE) for a document without animations; 2. keep the layout of the last two documents; 3. all, with a limit.",
+  "files": [
+   "src/ks_web.goose",
+   "src/ks_dom.goose"
+  ]
+ },
+ {
+  "id": "typing-relayout-editors",
+  "title": "Each key typed in a rich text editor lays out the whole document",
+  "kind": "time",
+  "repro": "node tools/perf/findings/editors/pages.mjs && ED=slate N=900 STEPS=type node tools/perf/findings/forms/run.mjs tools/perf/findings/editors/editors.mjs",
+  "case": "30 keys typed into the second paragraph of 900 in Slate; Tiptap, Lexical and Quill in growth.",
+  "goose": 2770,
+  "chromium": 782,
+  "unit": "ms",
+  "growth": "linear, with 100, 300, 900 paragraphs: Slate 715, 1191, 2770 ms; Tiptap 442, 690, 1480 (Chromium 99, 148, 221); Lexical 407, 719, 1607 (99, 132, 717); Quill 431, 716, 1432 (66, 99, 151)",
+  "cause": "After each key the editor asks for the caret or for rectangles (getClientRects, getBoundingClientRect), and the short path of layout refuses, so everything is laid out: once a key in Tiptap, Lexical, Quill and Slate, twice in CodeMirror, three times in Monaco, five times in CKEditor. Why it refuses, in src/ks_layout.goose: Tiptap and Lexical :376 (no single change noted: more than one node or attribute changed, or the text is not the only child), Quill :334 (list markers and anonymous boxes somewhere), Slate :339 (something positioned or in columns somewhere), CodeMirror :335 (display that is neither block nor inline) and then :376.",
+  "proof": "profile and source",
+  "best": "Not built. The part that grows with the document is the gain: Slate from 900 to about 100 paragraphs saves about 3/4.",
+  "common": "many pages: every rich text editor, with documents of more than a few pages",
+  "fix": "For the worker of the general solution, what editors need, most useful first: 1. text changes in a paragraph that has other inline children (bold, spans, a trailing br); 2. several noted changes per layout instead of one; 3. judge only the changed block and its ancestors, not every box of the page, so that one list, one positioned toolbar or one flex row elsewhere does not end the short path; 4. a block added to or removed from a list of blocks (Enter, Backspace); 5. positioned caret, selection and line elements (CodeMirror, Monaco, Quill) laid out on their own; 6. rectangles of ranges answered from the lines of one paragraph.",
+  "files": [
+   "src/ks_layout.goose"
+  ],
+  "lead": "typing-relayout in automation"
+ },
+ {
+  "id": "has-full-restyle",
+  "title": "One :has() rule with a sibling or a loose subject makes class changes anywhere restyle the whole page",
+  "kind": "time",
+  "repro": "SIZE=2000 node tools/perf/findings/forms/run.mjs tools/perf/findings/editors/has.mjs",
+  "case": "20 changes of a class on one element beside 2000 paragraphs, with a rule .x :has(.c) that no element matches. .card:has(+ .c) costs 148 ms, .card:has(.c) 3 ms, no rule 3 ms.",
+  "goose": 153,
+  "chromium": 1.4,
+  "unit": "ms",
+  "growth": "linear: 44.5, 79.7, 153 ms with 500, 1000, 2000 paragraphs",
+  "cause": "src/ks_dom.goose:606 has_invalidate: when any :has() rule of the page has a sibling combinator (has_rel_sib), a wide argument (has_wide) or a subject without a class, id or attribute (has_subj_any), it sets sd_full instead of finding the subjects. The flags come from src/ks_sel.goose:357, 373 and 1223, are one for the whole page, and stay set after the sheet with the rule has been replaced.",
+  "proof": "experiment",
+  "best": "Marking only the possible subjects for the sibling case: 0.2, 0.3, 0.5 ms a change instead of 4.8, 9.3, 18.7 with 1000, 2000, 4000 rows. CKEditor without its :has() rules: 30 keys 1234 instead of 4510 ms, 20 x ArrowDown 783 instead of 2031 (Chromium 135 and 57; the runs without the rules were first-look runs).",
+  "common": "some pages, growing: CKEditor 5 (four full restyles a key), Monaco (its :has(:hover) rules restyle on each key), newer component libraries and design systems",
+  "fix": "First step, about 15 lines in has_invalidate: when the subjects have a class, id or attribute (not has_subj_any), walk the elements and mark those has_subj_sees accepts, instead of sd_full. Second step for has_subj_any: a record per rule of what its argument mentions, how it relates and what its subject needs, so that only rules that mention the changed class count. Risk: nested :has inside :is or :not, and rule_stale; keep the full restyle there. The same applies to the hover change at src/ks_dom.goose:215.",
+  "files": [
+   "src/ks_dom.goose",
+   "src/ks_sel.goose"
+  ]
+ },
+ {
+  "id": "tab-full-order",
+  "title": "Tab visits the whole page when one element has a positive tabindex or a popover is open",
+  "kind": "time",
+  "repro": "SIZE=1000 node tools/perf/findings/forms/run.mjs tools/perf/findings/forms/tab.mjs",
+  "case": "20 x Tab with 2000 rows of a link and a button and one tabindex=1. Open popover 2311 ms, focusgroup 3095 ms, none of these 141 ms.",
+  "goose": 2206,
+  "chromium": 55,
+  "unit": "ms",
+  "growth": "linear: 595, 1118, 2206 ms with 500, 1000, 2000 rows",
+  "cause": "src/ks_place.goose:7741 tab_stops answers null as soon as it meets a positive tabindex, and src/web/6-tab-order.js:473 nextInDocument then builds the order of the whole page in script, for each Tab. An open popover and a focusgroup also take that way.",
+  "proof": "experiment",
+  "best": "tabindex 108, 169, 288 ms and popover 92, 141, 231 ms with 500, 1000, 2000 rows. focusgroup was not tried.",
+  "common": "some pages: a positive tabindex in login and older forms, a popover while a menu is open",
+  "fix": "Step 1, about 25 lines: tab_stops returns the elements with a positive tabindex as an extra list instead of null, and nextInDocument puts them first, sorted. Step 2: an open popover goes in after its invoker as a scope of its own, sorted inside itself; in my experiment, which sorted all in one list, the order was wrong exactly when a positive tabindex was inside the popover. Until that is done use the present path for that case. Step 3, separately: focusgroup. Compare the order with the present path on pages with shadow roots, slots, dialogs and frames.",
+  "files": [
+   "src/ks_place.goose",
+   "src/web/6-tab-order.js"
+  ],
+  "lead": "tab-full-order in forms"
+ },
+ {
+  "id": "rich-text-paste",
+  "title": "Pasting many paragraphs into a contenteditable takes about 4 ms a paragraph",
+  "kind": "time",
+  "repro": "SIZE=200 node tools/perf/findings/forms/run.mjs tools/perf/findings/editors/rich-text.mjs",
+  "case": "Copy 400 paragraphs of a contenteditable and paste them at its end (Ctrl+V).",
+  "goose": 1782,
+  "chromium": 41.6,
+  "unit": "ms",
+  "growth": "a little more than linear: 361, 774, 1782 ms with 100, 200, 400 paragraphs",
+  "cause": "Spread out in src/editing/commands.js: recordValues and restoreValues ask getSpecifiedCommandValue (:2354, :2537) for each command, node and ancestor (61,200 calls for 400 paragraphs), getNodeIndex is called from followsLineBreak (:4617) and splitParent (:5629), and each move updates the ranges (src/web/3-html.js:823). No single part is over a third.",
+  "proof": "profile and source",
+  "best": "Not known. Leaving out the value lookup for plain blocks without attributes gained nothing (329, 694, 1830 ms).",
+  "common": "some pages: pasting long texts into a contenteditable that leaves it to the browser; editors with their own paste handling do not come here",
+  "fix": "Insert the blocks as one fragment between the split halves of the paragraph instead of moving them one at a time, and record values once for the fragment. Medium, 50 to 100 lines, and it has to give the same tree as now. Do rich-text-replace-all first: it shares getNodeIndex.",
+  "files": [
+   "src/editing/commands.js",
+   "src/web/3-html.js"
+  ]
+ },
+ {
+  "id": "window-find",
+  "title": "window.find() does not exist",
+  "kind": "bug",
+  "repro": "node tools/perf/findings/forms/run.mjs --runs 1 tools/perf/findings/editors/find.mjs",
+  "case": "find(\"needle\") on a page with that word: Chromium selects it and answers true.",
+  "goose": "not a function",
+  "chromium": "needle selected",
+  "unit": "answer",
+  "growth": "none",
+  "cause": "No find on window in src/web.",
+  "proof": "experiment",
+  "best": "Not built.",
+  "common": "rare: search boxes of help pages and tests that look for text",
+  "fix": "About 40 lines of script: search the visible text from the selection on, select the hit, return true or false. Case, direction and wrap-around are the arguments in use.",
+  "files": [
+   "src/web/3-html.js"
+  ]
+ },
+ {
+  "id": "segmenter-slow",
+  "title": "Intl.Segmenter is up to 20 times slower than Chromium, and gives an empty segment after half a surrogate pair",
+  "kind": "time",
+  "repro": "node tools/perf/findings/forms/run.mjs tools/perf/findings/editors/segmenter.mjs",
+  "case": "Graphemes of a text of 20,000 characters; words in growth.",
+  "goose": 84.3,
+  "chromium": 14.8,
+  "unit": "ms",
+  "growth": "linear: graphemes 25, 84, 311 ms and words 16, 53, 202 ms with 5,000, 20,000, 80,000 characters (Chromium 14, 15, 24 and 3, 4, 10)",
+  "cause": "About half is the round trip to the other process (dialog 1491), half the search for the segment at an index in src/web/1-z-lang.js:984. Separate small bug: a text that ends in half a surrogate pair (a string cut in the middle of an emoji) gets one more segment, empty, after the last.",
+  "proof": "profile and source",
+  "best": "Not built.",
+  "common": "rare: character counters, cursor movement in some editors, word counts of Asian languages",
+  "fix": "Answer plain ASCII and Latin text in the engine without the round trip, and walk the segments by position when iterating instead of searching for each. About 30 lines.",
+  "files": [
+   "src/web/1-z-lang.js"
+  ]
+ }
+]
