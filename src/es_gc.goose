@@ -9,12 +9,13 @@ import es_lib3;
 import es_lib;
 
 fn gc_slots(es: const Es&) -> i64 {
-    return objs_len(es) + props_len(es) + els_len(es) + env_vals_len(es) + mapents_len(es) + es.maptabs.len;
+    return objs_len(es) + props_len(es) + els_len(es) + env_vals_len(es) + mapents_len(es) + es.maptabs.len + bigs_used(es);
 }
 fn gc_slot_bytes(es: const Es&) -> i64 {
     return objs_len(es) * 85 + props_len(es) * 17 + els_len(es) * 8 + env_vals_len(es) * 8 +
-        envs_len(es) * 12 + mapents_len(es) * 29 + es.maptabs.len * 12;
+        envs_len(es) * 12 + mapents_len(es) * 29 + es.maptabs.len * 12 + bigs_used(es) * 16 + es.big_limbs.len * 4;
 }
+fn bigs_used(es: const Es&) -> i64 { return es.bigs.len - es.big_holes; }
 fn gc_budget(es: Es&) {
     es.gc_retired = 0;
     es.gc_tight = false;
@@ -40,6 +41,8 @@ fn gc_budget(es: Es&) {
     es.gc_pixel_next = es.ipix.len + max(2097152, es.ipix.len / 4);
     let byte_slack = if es.gc_host { 8388608 } else { 4194304 };
     es.gc_byte_next = es.bytes.len + max(byte_slack, es.bytes.len / 4);
+    es.gc_limb_next = es.big_limbs.len + max(1048576, es.big_limbs.len);
+    limbs_seen(es);
 }
 // Pre-hash pre-fork strings, resolve twins, and deduplicate identical UTF-16
 // storage without changing any string ID. Keeps pre-fork Str pages read-only.
@@ -168,6 +171,9 @@ fn gc_init(es: Es&, roots: i64) {
         es.gc_base_env_vals = es.env_vals.len;
         es.gc_base_maptabs = es.maptabs.len;
         es.gc_base_mapents = es.mapents.len;
+        es.gc_base_bigs = es.bigs.len;
+        es.big_free = -1;
+        es.big_holes = 0;
         es.map_rehashed = false;
         es.gc_free = -1;
     }
@@ -686,11 +692,17 @@ fn gc_text(es: Es&) {
 fn gc_val(es: Es&, v: Val) {
     if v.k == VK_OBJ { gc_mark(es, v.r); }
     if v.k == VK_STR { gc_keep_text(es, v.r); }
+    if v.k == VK_BIG { gc_big(es, v.r); }
+}
+// Small ones have no place in the table.
+fn gc_big(es: Es&, a: i64) {
+    if (a & 1) == 0 && (a >> 1) < es.gc_big_live.len { es.gc_big_live[a >> 1] = true; }
 }
 fn gc_pv(es: Es&, u: u64) {
     let tag = u >> 32;
     if tag == 0xFFF80006 { gc_mark(es, pv_r(u)); }
     else if tag == 0xFFF80004 { gc_keep_text(es, pv_r(u)); }
+    else if tag == 0xFFF80009 { gc_big(es, pv_r(u)); }
 }
 // Environments and closures form a graph. Visiting every lexical value as
 // a root would pin the entire graph even after the last closure dies.
@@ -813,6 +825,7 @@ fn gc_roots(es: Es&) {
         gc_mark(es, i);
     }
     for id in es.seed_pins { gc_mark(es, id); }
+    for id in es.seed_bigs { gc_big(es, id); }
     // Wasm tables, globals and stack slots use indices into the host
     // value pool. Keep the pool and wrappers stable for the page lifetime
     // while allowing unrelated JavaScript garbage to be collected.
@@ -899,7 +912,7 @@ fn gc_weak_table(es: Es&, tab: i64) {
         let key: i64 = pv_r(item.key);
         // Symbols live in a separate arena and have no recyclable object ID.
         if pv_k(item.key) != VK_OBJ || es.gc_live[key] { gc_pv(es, item.v); continue; }
-        if pv_k(item.v) != VK_OBJ && pv_k(item.v) != VK_STR { continue; }
+        if pv_k(item.v) != VK_OBJ && pv_k(item.v) != VK_STR && pv_k(item.v) != VK_BIG { continue; }
         let next = gc_weak_head(es, key);
         let id = es.gc_weak_edges.len;
         es.gc_weak_edges.push(WeakEdge { value: item.v, next: next });
@@ -1155,6 +1168,8 @@ fn gc_pin_roots(es: Es&) {
     for i in min(pin.objs, es.objs.len) {
         if es.objs[i].cls != -1 && es.objs[i].gc_epoch < pin.epoch { gc_mark(es, i); }
     }
+    // A free place has no limbs. It stays free.
+    for i in es.gc_big_live.len { if es.bigs[i].len != 0 && es.bigs[i].epoch < pin.epoch { es.gc_big_live[i] = true; } }
     for i in min(pin.envs, es.envs.len) { gc_scope(es, i); }
     for i in min(pin.nodes, es.nodes.len) { if es.nodes[i].kind != 0 { gc_node(es, i); } }
     // A frame that is still on the stack knows its own number.
@@ -1172,6 +1187,8 @@ fn gc_trace(es: Es&, request: Val, mark_text: bool = true) {
     es.gc_live.resize(es.objs.len, false);
     es.gc_env.resize(0);
     es.gc_env.resize(es.envs.len, -1);
+    es.gc_big_live.resize(0);
+    if es.bigs.len > es.gc_base_bigs { es.gc_big_live.resize(es.bigs.len, false); }
     es.gc_strings.resize(0);
     es.gc_str_min = 1;
     es.gc_str_max = 0;
@@ -1365,6 +1382,8 @@ fn gc_drain(es: Es&) {
     let str_min = es.gc_str_min;
     let str_max = es.gc_str_max;
     let check_strs = str_min <= str_max;
+    // Without either only objects need a look.
+    let check_values = check_strs || es.gc_big_live.len > 0;
     var seen = es.gc_seen;
     while es.gc_work.len > 0 || es.gc_tree.len > 0 {
         if es.gc_tree.len > 0 {
@@ -1428,7 +1447,7 @@ fn gc_drain(es: Es&) {
             } else {
                 let n = min(o.el_len as i64, o.el_cap as i64);
                 let s0 = o.el_start as i64;
-                if check_strs {
+                if check_values {
                     for i in n {
                         let u = es.els[s0 + i];
                         let tag = u >> 32;
@@ -1440,7 +1459,7 @@ fn gc_drain(es: Es&) {
                         } else if tag == 0xFFF80004 {
                             let sr = pv_r(u);
                             if sr >= str_min && sr <= str_max && es.gc_strings[sr] { es.gc_strings[sr] = false; }
-                        }
+                        } else if tag == 0xFFF80009 { gc_big(es, pv_r(u)); }
                     }
                 } else {
                     for i in n {
@@ -1567,7 +1586,7 @@ fn gc_drain(es: Es&) {
         let pf: i64 = o.first;
         if pf >= 0 {
             let pl: i64 = o.last;
-            if !check_strs && pl - pf + 1 == (o.count as i64) {
+            if !check_values && pl - pf + 1 == (o.count as i64) {
                 for p in pf..pl + 1 {
                     let item = es.props[p];
                     let u = item.v;
@@ -1598,7 +1617,7 @@ fn gc_drain(es: Es&) {
                     } else if check_strs && tag == 0xFFF80004 {
                         let sr = pv_r(u);
                         if sr >= str_min && sr <= str_max && es.gc_strings[sr] { es.gc_strings[sr] = false; }
-                    }
+                    } else if tag == 0xFFF80009 { gc_big(es, pv_r(u)); }
                     if check_strs && item.key >= str_min && item.key <= str_max && es.gc_strings[item.key] {
                         es.gc_strings[item.key] = false;
                     }
@@ -1982,6 +2001,40 @@ fn gc_sweep(es: Es&) {
         es.els.resize(n);
     }
 }
+// Large BigInts keep their places. Their limbs move together, each number's
+// behind the place it has. What the page starts with stays where it is.
+fn gc_bigs(es: Es&) {
+    if es.gc_big_live.len == 0 { return; }
+    let base = es.gc_base_bigs;
+    var at: i64 = 0;
+    var n: i64 = 0;
+    while at < es.big_limbs.len {
+        let id = es.big_limbs[at] as i64;
+        let len = big_len(es.bigs[id]) + 1;
+        if id < base || es.gc_big_live[id] {
+            if n != at {
+                for i in len { es.big_limbs[n + i] = es.big_limbs[at + i]; }
+                es.bigs[id].mag = (n + 1) as! u64;
+            }
+            n += len;
+        }
+        at += len;
+    }
+    es.big_limbs.resize(n);
+    var end = es.bigs.len;
+    while end > base && !es.gc_big_live[end - 1] { end -= 1; }
+    es.bigs.resize(end);
+    es.big_free = -1;
+    es.big_holes = 0;
+    // The lowest place is used first.
+    while end > base {
+        end -= 1;
+        if es.gc_big_live[end] { continue; }
+        es.bigs[end] = Big { mag: (es.big_free + 1) as! u64 };
+        es.big_free = end;
+        es.big_holes += 1;
+    }
+}
 // Buffers and Wasm memories share a byte arena. Collection requires that
 // neither VM holds a borrowed address. Compact in 256-byte blocks so
 // overlapping views only need one move and metadata costs 1/32 of the arena.
@@ -2352,7 +2405,7 @@ fn gc_idle(es: Es&) {
     let text_limit = if es.gc_host { max(33554432, min(134217728, es.units.len / 2)) } else if es.gc_units_at >= 3145728 { max(8388608, min(16777216, es.gc_units_at * 2)) } else { 4194304 };
     let unit_slack = if es.units.len >= 4194304 { 8388608 } else { 4194304 };
     let within = !es.gc_finish && es.inline_next > 0 && !gc_frames_due(es) && text_pending(es) < text_limit && (es.gc_host || es.units.len < es.gc_units_at + unit_slack) &&
-        es.bytes.len < es.gc_byte_next &&
+        es.bytes.len < es.gc_byte_next && es.big_limbs.len < es.gc_limb_next &&
         es.ipix.len < es.gc_pixel_next && es.scripts.len < es.gc_script_next && es.nodes.len < es.gc_node_next;
     if within && (used < es.gc_next || es.gc_bytes_min > 0 && gc_slot_bytes(es) < es.gc_bytes_min) { return; }
     // The initial DOM is usually live. Allow one further burst before
@@ -2368,6 +2421,7 @@ fn gc_idle(es: Es&) {
 fn gc_scratch(es: Es&) {
     es.gc_index.clear(); es.gc_live.clear(); es.gc_env.clear(); es.gc_tables.clear();
     es.gc_strings.clear(); es.gc_str_min = 1; es.gc_str_max = 0;
+    es.gc_big_live.clear();
     es.gc_susp.clear(); es.gc_await.clear(); es.gc_drop.clear();
     es.gc_nodes.clear();
 }
@@ -2402,6 +2456,7 @@ fn gc_paused(es: Es&, request: Val) {
     gc_bytes(es);
     gc_images(es);
     gc_scopes(es);
+    gc_bigs(es);
     gc_sweep(es);
     gc_dom(es);
     jit_on_gc();
@@ -2435,7 +2490,12 @@ fn task_limit(es: const Es&) -> i64 {
     let used = gc_weight(es);
     return used + task_slack(used);
 }
+// One operation can add megabytes of limbs, so a script can't wait for its turns
+// or calls to run out before it looks at them.
+fn limbs_due(es: const Es&) -> bool { return es.big_limbs.len >= es.gc_limb_due; }
+fn limbs_seen(es: Es&) { es.gc_limb_due = es.big_limbs.len + task_slack(es.big_limbs.len * 4) / 4; }
 fn gc_unpin(es: Es&, base: HeapMark) {
+    limbs_seen(es);
     es.gc_pinned = false;
     es.gc_pin = HeapMark {};
     es.gc_base_props = base.props;
@@ -2462,6 +2522,7 @@ fn gc_skip_budget(es: const Es&, since: HeapMark, weight: i64) -> i64 {
     var vals: i64 = 0;
     for i in es.gc_env.len { if es.gc_env[i] < 0 { envs += 1; vals += es.envs[i].len as i64; } }
     free += ents * 29 + envs * 12 + vals * 8;
+    for live, i in es.gc_big_live { if !live { free += if big_len(es.bigs[i]) > 2 { 16 + (big_len(es.bigs[i]) + 1) * 4 } else { 16 }; } }
     if free < 0 || free >= TASK_SLACK / 2 || free * 8 >= weight { return 0; }
     return min(task_slack(weight), TASK_SLACK * 4 - free);
 }
@@ -2512,6 +2573,7 @@ fn gc_task(es: Es&, since: HeapMark) -> i64 {
     gc_bytes(es);
     gc_images(es);
     gc_scopes(es);
+    gc_bigs(es);
     gc_sweep(es);
     gc_dom(es);
     jit_on_gc();
@@ -2523,10 +2585,10 @@ fn gc_task(es: Es&, since: HeapMark) -> i64 {
     let used = gc_weight(es);
     return gc_after_sweep(weight, used, es.gc_spare);
 }
-fn call_pace(es: const Es&) -> CallPace { return CallPace { objs: objs_len(es), els: els_len(es) }; }
+fn call_pace(es: const Es&) -> CallPace { return CallPace { objs: objs_len(es), els: els_len(es), limbs: es.big_limbs.len }; }
 fn between_calls(es: Es&, pace: CallPace&) {
     pace.left -= 1;
-    if pace.left > 0 && objs_len(es) - pace.objs < 16384 && els_len(es) - pace.els < 131072 { return; }
+    if pace.left > 0 && objs_len(es) - pace.objs < 16384 && els_len(es) - pace.els < 131072 && es.big_limbs.len - pace.limbs < 1048576 { return; }
     pace_check(es, pace);
 }
 // New values take the places of dead ones. Before a mark that would make them
@@ -2563,6 +2625,7 @@ fn pace_check(es: Es&, pace: CallPace&) {
     pace.weight = gc_weight(es);
     pace.objs = objs_len(es);
     pace.els = els_len(es);
+    pace.limbs = es.big_limbs.len;
 }
 const RE_ROOM: i64 = 65536;
 // A page can make a new pattern for every search. Drop all compiled patterns
@@ -2619,6 +2682,7 @@ fn gc_reclaim(es: Es&) -> bool {
     gc_bytes(es);
     gc_images(es);
     gc_scopes(es);
+    gc_bigs(es);
     gc_sweep(es);
     gc_dom(es);
     gc_regexps(es);
