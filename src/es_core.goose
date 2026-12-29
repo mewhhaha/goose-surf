@@ -1634,8 +1634,13 @@ root struct Es {
     has_attr: dictionary<i64, bool> = dictionary<i64, bool> {},   // the attributes
     has_any: bool = false,         // anything, as far as can be told
     has_struct: bool = false,      // where elements are among their siblings
-    has_told: dictionary<i64, i64> = dictionary<i64, i64> {},     // what :has() came to in this pass over the styles
+    has_told: dictionary<i64, i64> = dictionary<i64, i64> {},     // what each :has() came to when last asked, by element and list
     has_pass: bool = false,
+    has_pass_no: i64 = 0,
+    has_lists: i64[>..] = [],      // the lists of those
+    has_list_seen: dictionary<i64, bool> = dictionary<i64, bool> {},
+    has_due: i64[>..] = [],        // the elements to ask it of again
+    has_due_at: dictionary<i64, bool> = dictionary<i64, bool> {},
     nth_told: dictionary<i64, NthOf> = dictionary<i64, NthOf> {}, // the same for :nth-child(... of ...), by parent and list
     nth_keep: bool = false,
     has_next: bool = false,        // which elements are side by side

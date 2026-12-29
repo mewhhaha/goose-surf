@@ -1728,6 +1728,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/parent-class-rules.mjs
           KS_HOST=out/ks-serve timeout 60s node test/parent-class-rules.mjs
+      - &has_answers
+        name: Check that :has() restyles what it changes, and nothing else, on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/has-answers.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/has-answers.mjs
       - &retained
         name: Compare retained effects with exact full redraws
         run: |
@@ -2326,6 +2333,7 @@ jobs:
       - *dom
       - *narrow_lookups
       - *parent_class_rules
+      - *has_answers
       - *forms
       - *listboxes
       - *modules

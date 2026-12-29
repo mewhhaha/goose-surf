@@ -611,13 +611,42 @@ fn has_invalidate(es: Es&, start: i64) {
     }
     var anc = start;
     while anc >= 0 {
-        if es.nodes[anc].kind == NK_ELEMENT && has_subj_sees(es, anc) {
-            if !sx_has_in_anc && !es.rule_stale { style_mark_anim(es, anc); }
-            else { style_mark(es, anc); }
-            style_siblings(es, anc);
+        if es.nodes[anc].kind == NK_ELEMENT && !es.has_due_at.contains(anc) && has_subj_sees(es, anc) {
+            es.has_due_at.insert(anc, true);
+            es.has_due.push(anc);
+            if es.has_due.len > 400 { es.sd_full = true; return; }
         }
         anc = es.nodes[anc].parent;
     }
+}
+// Before a partial pass: mark the elements of which a :has() now says something
+// else than what the styles go by.
+fn has_ask_again(es: Es&) {
+    if es.rule_stale { css_index(es); }
+    for i in es.has_due.len {
+        let n = es.has_due[i];
+        if es.nodes[n].kind != NK_ELEMENT || !has_asked_late && !es.doc_quirks && !has_changed(es, n) { continue; }
+        if !sx_has_in_anc { style_mark_anim(es, n); }
+        else if holds_most(es, n) { es.sd_full = true; break; }
+        else { style_mark(es, n); }
+        style_siblings(es, n);
+    }
+    has_due_clear(es);
+}
+// Is most of a large page in element n? A full pass is faster than a partial
+// one over that much, since only a full one shares styles between elements.
+fn holds_most(es: const Es&, n: i64) -> bool {
+    let most = max(1000, es.sd_styles / 2);
+    var count: i64 = 0;
+    var c = node_next(es, n, n);
+    while c >= 0 {
+        if es.nodes[c].kind == NK_ELEMENT { count += 1; if count > most { return true; } }
+        c = node_next(es, c, n);
+    }
+    return false;
+}
+fn has_due_clear(es: Es&) {
+    if es.has_due.len > 0 { es.has_due.resize(0); es.has_due_at.clear(); }
 }
 fn words_hit_bloom256(es: const Es&, v: i64, bloom: const u64[:]) -> bool {
     if v < 0 || (bloom[0] | bloom[1] | bloom[2] | bloom[3]) == 0 { return false; }

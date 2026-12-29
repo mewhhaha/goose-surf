@@ -5288,13 +5288,13 @@ fn discard_author_sheets(es: Es&) {
 // Bring computed styles up to date with the DOM.
 fn style_update(es: Es&) {
     if es.style_ver == es.dom_ver { return; }
-    es.has_pass = es.sx_has > 0;
+    es.has_pass = true;
+    es.has_pass_no += 1;
     es.nth_keep = es.sx_nth_of;
     let from = page_ticks(es);
     style_all(es);
     es.style_spent += page_ticks(es) - from;
     es.has_pass = false;
-    if es.has_told.count > 0 { es.has_told.clear(); }
     nth_forget(es);
 }
 // What <meta name=color-scheme> says of the page: 1 light, 2 dark.
@@ -5383,6 +5383,7 @@ fn style_all(es: Es&) {
         let extra = if small_motion { 512 } else { 4000 };
         let extra_rows = if small_motion { 192 } else { 4000 };
         let cval_mult = if small_motion { 2 } else { 4 };
+        if !es.sd_full && es.has_due.len > 0 { has_ask_again(es); }
         if !es.sd_full && es.ua_sheet >= 0 && es.root_st >= 0 &&
             es.styles.len < es.sd_styles * 3 + extra &&
             es.cvals.len < es.sd_cvals * cval_mult + extra_rows * NX {
@@ -5392,6 +5393,8 @@ fn style_all(es: Es&) {
             return;
         }
     }
+    has_due_clear(es);
+    if es.has_told.count > 0 { es.has_told.clear(); es.has_lists.resize(0); es.has_list_seen.clear(); }
     es.has_vt_rule = false;
     es.layout_struct_dirty = true;
     es.page_night = page_schemes(es);
@@ -7907,6 +7910,8 @@ var sib_anc_tag: u64[4] = [0; 4];
 var sib_anc_cls: u64[4] = [0; 4];
 var sib_anc_attr: u64[4] = [0; 4];
 var sx_has_in_anc: bool = false;
+var sx_has_seen: bool = false;
+var has_asked_late: bool = false; // may layout ask a :has(), after the pass over the styles?
 var sx_empty_in_anc: bool = false;
 var sx_pseudo_dep: i64 = 0;
 var p_anc_any: bool[3] = [false; 3];
@@ -8066,7 +8071,7 @@ recursive fn sel_record_dep_ex(es: Es&, c: i64, in_anc: bool, in_sib: bool, el_g
         for k in nsim {
             let sat = simples + k * 5;
             let sk = es.sel[sat];
-            if anc && sk == SK_HAS { sx_has_in_anc = true; }
+            if sk == SK_HAS { sx_has_seen = true; if anc { sx_has_in_anc = true; } }
             if sk == SK_PSEUDO {
                 let ps = es.sel[sat + 1];
                 if anc && ps == PS_EMPTY { sx_empty_in_anc = true; }
@@ -8095,7 +8100,9 @@ recursive fn sel_record_dep_ex(es: Es&, c: i64, in_anc: bool, in_sib: bool, el_g
                     if sib && !in_has { sx_pseudo_dep = sx_pseudo_dep | 16384; }
                 }
             }
-            if anc || sib {
+            // has_invalidate() sees to a change of what :has() asks about, but
+            // in quirks mode not to names in another case.
+            if (anc || sib) && (!in_has || es.doc_quirks) {
                 if sk == SK_ID {
                     let aid = intern(es, es.sel[sat + 1]);
                     if anc { bloom256_set(anc_id_bloom[..], aid); }
@@ -8408,6 +8415,7 @@ fn css_index(es: Es&) {
     sib_anc_has_cls = false;
     sib_anc_has_attr = false;
     sx_has_in_anc = false;
+    has_asked_late = false;
     sx_empty_in_anc = false;
     sx_pseudo_dep = 0;
     for pi in 3 {
@@ -8450,7 +8458,9 @@ fn css_index(es: Es&) {
         let r = es.rules[ar.rule];
         if ar.origin > 0 && r.pe >= 0 && has_ascii_end(es, r.pe, "marker") && !has_ascii_end(es, r.pe, "scroll-marker") { es.any_marker = true; }
         if ar.origin > 0 && r.pe >= 0 && has_ascii_end(es, r.pe, "placeholder") { es.any_placeholder = true; }
+        sx_has_seen = false;
         sel_record_dep(es, r.sel, false, false);
+        if sx_has_seen && r.pe >= 0 && r.pe != W_BEFORE && r.pe != W_AFTER { has_asked_late = true; }
         var kind: i64 = 0;
         var what: i64 = 0;
         var pri: i64 = 0;
