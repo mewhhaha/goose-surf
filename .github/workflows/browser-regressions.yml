@@ -1751,6 +1751,14 @@ jobs:
           timeout 60s node test-engine-strips.mjs
           timeout 100s node test-engine-vertical-insets.mjs examples/node_modules/playwright-core "$CHROMIUM"
           timeout 100s node test-engine-written-axes.mjs examples/node_modules/playwright-core "$CHROMIUM"
+      - &smooth_steps
+        name: Check smooth scrolls that get a new destination on both hosts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/smooth-steps.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/smooth-steps.mjs
       - &grid_placement
         name: Check where items without a place go in a grid on both hosts
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -2731,6 +2739,7 @@ jobs:
       - *runner_deps
       - *select_tests
       - *shell_setup
+      - *smooth_steps
       - *reference_cases
       - *oracle_key
       - *oracle_cache
