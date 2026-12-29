@@ -42,7 +42,7 @@ fn keep_listed(es: Es&, n: i64) {
 fn keep_known(es: Es&) { if es.kept_ver == es.dom_ver - 1 { es.kept_ver = es.dom_ver; } }
 // Nothing on the page goes by more than its own box, for now.
 fn keep_fits(es: const Es&) -> bool {
-    return !es.quirks && !es.doc_quirks && !es.print && !es.paginating && !es.has_math && !lay_has_ruby && !es.has_emphasis &&
+    return !es.print && !es.paginating && !es.has_math && !lay_has_ruby && !es.has_emphasis &&
         !es.any_letter && pe_line < 0 && es.vts.len == 0 && es.vt_caps.count == 0 && !es.cvd_on &&
         !es.svg_has_foreign && !es.has_intrinsic_sizes && es.remembered_sizes.len == 0 && !es.any_parts && !es.cq_used &&
         !es.has_anchor_names && es.shape_pics.len == 0 && es.subs.len == 0 && es.anchor_uses.len == 0 && es.try_pending.len == 0 &&
