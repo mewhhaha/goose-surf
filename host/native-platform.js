@@ -222,12 +222,12 @@ class TextDecoder {
   }
 }
 const requests = new Map();
-function fetch(url, {method, headers, signal, body, contextId, bodySourceNull}) {
+function fetch(url, {method, headers, signal, body, contextId, bodySourceNull, urlJson}) {
   return new Promise((resolve, reject) => {
     if (signal.aborted) return reject(new Error('Aborted'));
     let reqJson;
     if (headers && headers._json && !body && !bodySourceNull && typeof contextId === 'string') {
-      reqJson = '{"url":' + JSON.stringify(url) + ',"method":"' + method + '","contextId":' + JSON.stringify(contextId) + ',"headers":' + headers._json + '}';
+      reqJson = '{"url":' + (urlJson ?? JSON.stringify(url)) + ',"method":"' + method + '","contextId":' + JSON.stringify(contextId) + ',"headers":' + headers._json + '}';
     } else {
       let pairs;
       if (Array.isArray(headers)) {
@@ -249,19 +249,36 @@ function fetch(url, {method, headers, signal, body, contextId, bodySourceNull}) 
     requests.set(id, {resolve, reject});
   });
 }
+fetch.direct = (url, {method, headers, contextId, urlJson}, onResponse, onError) => {
+  let reqJson;
+  if (headers && headers._json && typeof contextId === 'string') {
+    reqJson = '{"url":' + (urlJson ?? JSON.stringify(url)) + ',"method":"' + method + '","contextId":' + JSON.stringify(contextId) + ',"headers":' + headers._json + '}';
+  } else {
+    reqJson = JSON.stringify({url, method, contextId, bodySourceNull: false, headers});
+  }
+  const id = bridge(8, 0, reqJson);
+  if (id < 0) {
+    onError(new Error('Only loopback fixtures are supported'));
+    return -1;
+  }
+  requests.set(id, {resolve: onResponse, reject: onError});
+  return id;
+};
+fetch.cancel = id => {
+  if (id >= 0) {
+    requests.delete(id);
+    bridge(9, id);
+  }
+};
 function fetched(kind, id, text) {
   const pending = requests.get(id);
   if (!pending) return; // cancellation between reads
   const {resolve, reject} = pending;
   requests.delete(id);
   if (kind === 7) return reject(Object.assign(new Error('HTTP request failed'), {code:text || 'ECONNREFUSED'}));
-  if (kind === 17) {
+  if (kind === 17 || kind === 19) {
     pending.wire.bytes += text.length;
-    return resolve({done:false, value:new Buffer(text)});
-  }
-  if (kind === 19) {
-    pending.wire.bytes += text.length;
-    pending.body._eof = true;
+    if (kind === 19) pending.body._eof = true;
     return resolve({done:false, value:new Buffer(text)});
   }
   if (kind === 20) {
@@ -278,71 +295,86 @@ function fetched(kind, id, text) {
     pending.wire.framing = Number(framing ?? 0);
     return resolve({done:true});
   }
-  const {headers, requestHeaders, status, statusText, noBody, protocol, headerBytes, connectionId, connectionReused, rawHandle, rawLen} = JSON.parse(text);
-  let _ht;
-  let _htReady = false;
-  const wholeBody = rawHandle > 0 ? new Buffer(null, rawHandle, rawLen) : null;
-  const wire = {
-    protocol, connectionId, connectionReused,
-    headerBytes: headerBytes ?? 0,
-    get headersText() {
-      if (_htReady) return _ht;
-      _htReady = true;
-      if (protocol !== 'h2') {
-        let ht = (protocol ? protocol.toUpperCase() : 'HTTP/1.1') + ' ' + status + ' ' + statusText + '\r\n';
-        for (let i = 0; i < headers.length; i++) ht += headers[i][0] + ': ' + headers[i][1] + '\r\n';
-        _ht = ht + '\r\n';
-      }
-      return _ht;
-    },
-    set headersText(v) { _htReady = true; _ht = v; },
-    rawRequestHeaders:requestHeaders, rawResponseHeaders:headers, bytes: wholeBody ? rawLen : 0, framing:0,
-  };
-  headers.get = k => {
-    const low = k.toLowerCase();
-    let out = null;
-    for (let i = 0; i < headers.length; i++) {
-      if (headers[i][0].toLowerCase() === low) out = out === null ? headers[i][1] : out + ', ' + headers[i][1];
-    }
-    return out;
-  };
-  headers.getSetCookie = () => {
-    const out = [];
-    for (let i = 0; i < headers.length; i++) {
-      if (headers[i][0].toLowerCase() === 'set-cookie') out.push(headers[i][1]);
-    }
-    return out;
-  };
-  let _whole = wholeBody;
-  const body = _whole ? {
-    _eof: false,
-    takeWhole() { const w = _whole; _whole = null; this._eof = true; return w; },
-    [Symbol.asyncIterator]() { return this; },
-    next() {
-      if (_whole) { const w = _whole; _whole = null; this._eof = true; return Promise.resolve({done:false, value:w}); }
-      return Promise.resolve({done:true});
-    },
-    async cancel() { if (_whole) { _whole.dropInitialRaw(); _whole = null; } this._eof = true; },
-    async return() { await this.cancel(); return {done:true}; },
-  } : noBody ? {
-    [Symbol.asyncIterator]() { return this; },
-    next() { return Promise.resolve({done:true}); },
-    async cancel() {},
-    async return() { return {done:true}; },
-  } : {
-    _eof: false,
-    [Symbol.asyncIterator]() { return this; },
-    next() {
-      if (this._eof) return Promise.resolve({done:true});
-      return new Promise((resolve, reject) => {
-        if (bridge(22, id) < 0) return reject(new Error('HTTP stream closed'));
-        requests.set(id, {resolve, reject, wire, body: this});
-      });
-    },
-    async cancel() { if (!this._eof) bridge(9, id); },
-    async return() { this.cancel(); return {done:true}; },
-  };
+  const response = JSON.parse(text);
+  const {headers, status, statusText} = response;
+  const wire = new HttpWire(response);
+  let body;
+  if (response.rawHandle > 0) body = new WholeBody(new Buffer(null, response.rawHandle, response.rawLen));
+  else if (response.noBody) body = emptyBody;
+  else body = new HttpBody(id, wire);
   resolve({status, statusText, headers, body, wire, ok:status >= 200 && status < 300});
+}
+
+// Share methods across responses. Only CDP ExtraInfo needs the wire text.
+class HttpWire {
+  constructor(r) {
+    this.protocol = r.protocol;
+    this.connectionId = r.connectionId;
+    this.connectionReused = r.connectionReused;
+    this.headerBytes = r.headerBytes ?? 0;
+    this.rawRequestHeaders = r.requestHeaders;
+    this.rawResponseHeaders = r.headers;
+    this.bytes = 0;
+    if (r.rawHandle > 0) this.bytes = r.rawLen;
+    this.framing = 0;
+    this.status = r.status;
+    this.statusText = r.statusText;
+  }
+  get headersText() {
+    if (this.text !== undefined || this.protocol === 'h2') return this.text;
+    let ht = (this.protocol || 'http/1.1').toUpperCase() + ' ' + this.status + ' ' + this.statusText + '\r\n';
+    const headers = this.rawResponseHeaders;
+    for (let i = 0; i < headers.length; i++) ht += headers[i][0] + ': ' + headers[i][1] + '\r\n';
+    this.text = ht + '\r\n';
+    return this.text;
+  }
+  set headersText(value) { this.text = value; }
+}
+
+const emptyBody = {
+  [Symbol.asyncIterator]() { return this; },
+  next() { return Promise.resolve({done:true}); },
+  async cancel() {},
+  async return() { return {done:true}; },
+};
+class WholeBody {
+  constructor(bytes) { this.whole = bytes; this._eof = false; }
+  takeWhole() {
+    const bytes = this.whole;
+    this.whole = null;
+    this._eof = true;
+    return bytes;
+  }
+  [Symbol.asyncIterator]() { return this; }
+  next() {
+    if (!this.whole) return Promise.resolve({done:true});
+    return Promise.resolve({done:false, value:this.takeWhole()});
+  }
+  async cancel() { this.takeWhole()?.dropInitialRaw(); }
+  async return() { await this.cancel(); return {done:true}; }
+}
+class HttpBody {
+  constructor(id, wire) { this.id = id; this.wire = wire; this._eof = false; }
+  readDirect(onChunk, onError) {
+    if (this._eof) { onChunk({done: true}); return true; }
+    requests.set(this.id, {resolve: onChunk, reject: onError, wire: this.wire, body: this});
+    if (bridge(22, this.id) < 0) {
+      requests.delete(this.id);
+      onError(new Error('HTTP stream closed'));
+      return false;
+    }
+    return true;
+  }
+  [Symbol.asyncIterator]() { return this; }
+  next() {
+    if (this._eof) return Promise.resolve({done:true});
+    return new Promise((resolve, reject) => {
+      if (bridge(22, this.id) < 0) return reject(new Error('HTTP stream closed'));
+      requests.set(this.id, {resolve, reject, wire:this.wire, body:this});
+    });
+  }
+  async cancel() { if (!this._eof) bridge(9, this.id); }
+  async return() { this.cancel(); return {done:true}; }
 }
 
 // The native download operation creates the destination directory and

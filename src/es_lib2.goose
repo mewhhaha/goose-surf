@@ -1517,21 +1517,6 @@ recursive fn json_revive(es: Es&, p: JsonP&, holder: Val, key: i64, reviver: Val
     return call3(es, reviver, holder, v_str(key), v, v_obj(context));
 }
 
-// Skip whole 64-unit blocks with nothing to escape. The local copy has a
-// known size, which lets the C compiler test many units at once.
-fn quote_blocks(units: const u16[:], from: i64) -> i64 {
-    var n = from;
-    while n + 64 <= units.len {
-        let lane: u16[64] = units[n..n + 64];
-        var stop: u16 = 0;
-        for c in lane {
-            stop |= (((c & 0xFFE0) == 0) as u16) | ((c == 34) as u16) | ((c == 92) as u16) | (((c & 0xF800) == 0xD800) as u16);
-        }
-        if stop != 0 { break; }
-        n += 64;
-    }
-    return n;
-}
 fn json_quote(es: Es&, s: i64) {
     let st = es.strs[s];
     es.jout.push(34);
@@ -1539,7 +1524,6 @@ fn json_quote(es: Es&, s: i64) {
     while i < st.len {
         // Most text stands for itself.
         let from_ = i;
-        if st.len - i >= 64 { i += quote_blocks(es.units[(st.start + i)..(st.start + st.len)], 0); }
         while i < st.len {
             let u = es.units[st.start + i];
             if u < 32 || u == 34 || u == 92 || u >= 0xD800 && u < 0xE000 { break; }
@@ -1692,6 +1676,75 @@ recursive fn json_ser(es: Es&, replacer: Val, allow: i64, gap: i64, holder: Val,
     return true, true;
 }
 
+// No property access or callbacks between sizing and writing. A hole,
+// tagged value or number needing general formatting leaves the array to Get.
+fn json_dense_numbers(es: Es&, obj: i64, protocol: bool) -> i64 {
+    let a = es.objs[obj];
+    if a.cls != OC_ARRAY || a.proto != P_ARRAY || a.count != 0 || a.seed_idx >= 0 ||
+        a.el_len > a.el_cap || es.jstk.len != 0 || !plain_array_prototypes(es) { return -1; }
+    // CDP ignores toJSON. JSON.stringify must observe even a getter for it.
+    if !protocol && (own_prop(es, P_ARRAY, A_TO_JSON) >= 0 || own_prop(es, P_OBJECT, A_TO_JSON) >= 0) { return -1; }
+
+    let start: i64 = a.el_start;
+    let len: i64 = a.el_len;
+    if len == 0 { return js_new(es, "[]"); }
+    var size = 1 + len; // brackets and commas
+    for u in es.els[start..start + len] {
+        if u >= PV_TAG { return -1; }
+        let n = f64_from(u);
+        if n >= 0.0 && n < 1000.0 {
+            if n != floor(n) { return -1; }
+            size += 1 + ((n >= 10.0) as i64) + ((n >= 100.0) as i64);
+        } else if !num_is_finite(n) {
+            size += 4;
+        } else {
+            if n < -2147483648.0 || n > 2147483647.0 || n != floor(n) { return -1; }
+            var x = n as! i64;
+            if x < 0 { size += 1; x = -x; }
+            size += 1;
+            while x >= 10 { size += 1; x /= 10; }
+        }
+    }
+
+    // Fill backwards so each remainder goes straight to its final position.
+    let pairs = "00010203040506070809101112131415161718192021222324252627282930313233343536373839404142434445464748495051525354555657585960616263646566676869707172737475767778798081828384858687888990919293949596979899";
+    let st = es.units.len;
+    es.units.resize(st + size, 0);
+    var p = st + size - 1;
+    es.units[p] = 93;
+    var i = len;
+    while i > 0 {
+        i -= 1;
+        let n = f64_from(es.els[start + i]);
+        if !num_is_finite(n) {
+            p -= 4;
+            es.units[p] = 110; es.units[p + 1] = 117;
+            es.units[p + 2] = 108; es.units[p + 3] = 108;
+        } else {
+            var x = n as! i64;
+            if x < 0 { x = -x; }
+            loop {
+                if x < 10 {
+                    p -= 1;
+                    es.units[p] = (48 + x) as! u16;
+                    break;
+                }
+                let q = x / 100;
+                let d = (x - q * 100) * 2;
+                p -= 2;
+                es.units[p] = pairs[d];
+                es.units[p + 1] = pairs[d + 1];
+                if q == 0 { break; }
+                x = q;
+            }
+            if n < 0.0 { p -= 1; es.units[p] = 45; }
+        }
+        if i > 0 { p -= 1; es.units[p] = 44; }
+    }
+    es.units[st] = 91;
+    return js_tail(es, st);
+}
+
 recursive fn json_stringify(es: Es&, v: Val, replacer_in: Val, space: Val, protocol: bool) -> Val, bool {
     var replacer = v_undef();
     var allow: i64 = -1;
@@ -1749,13 +1802,21 @@ recursive fn json_stringify(es: Es&, v: Val, replacer_in: Val, space: Val, proto
         if l > 10 { l = 10; }
         gap = str_slice(es, sp.r, 0, l);
     }
-    let wrapper = plain_obj(es);
-    add_prop(es, wrapper, A_EMPTY, v, PF_DEFAULT);
+    if v.k == VK_OBJ && replacer.k == VK_UNDEF && allow < 0 && gap == A_EMPTY {
+        let result = json_dense_numbers(es, v.r, protocol);
+        if result >= 0 { return v_str(result), true; }
+    }
+    // Only the replacer function can observe the root holder as its this value.
+    var holder = v_undef();
+    if replacer.k == VK_OBJ {
+        holder = v_obj(plain_obj(es));
+        add_prop(es, holder.r, A_EMPTY, v, PF_DEFAULT);
+    }
     let jo = es.jout.len;
     let ji = es.jind.len;
     let jsk = es.jstk.len;
     let keys = es.ktmp.len;
-    let wrote, ok = json_ser(es, replacer, allow, gap, v_obj(wrapper), A_EMPTY, v, protocol);
+    let wrote, ok = json_ser(es, replacer, allow, gap, holder, A_EMPTY, v, protocol);
     es.ktmp.resize(keys);
     var res = v_undef();
     if ok && wrote {
@@ -2030,7 +2091,14 @@ recursive fn native_global(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i
             let n, ok = to_number(es, a0);
             if n == n {
                 let tid = n as! i64;
-                for i in es.timers.len { if es.timers[i].id == tid { es.timers[i].live = false; } }
+                for i in es.timers.len {
+                    if es.timers[i].id == tid {
+                        let last = es.timers.len - 1;
+                        if i != last { es.timers[i] = es.timers[last]; }
+                        es.timers.pop();
+                        break;
+                    }
+                }
             }
             return v_undef(), true;
         },

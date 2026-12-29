@@ -1717,6 +1717,17 @@ fn drain_http1_events() {
     var id: i64 = 0;
     var data: u8[>..] = [];
     while ks_http1::pop_event(k, id, data) {
+        if k == 29 {
+            let h = body_cache_put_ex(data[..], 2, true);
+            if h > 0 {
+                let meta = str(h, " ", data.len, " ", data.len, " 0");
+                post_event(20, id, meta[..]);
+                ks_linux::discard(data[..]);
+                data.clear();
+                continue;
+            }
+            k = 19;
+        }
         post_event(k, id, data[..]);
         ks_linux::discard(data[..]);
         data.clear();
