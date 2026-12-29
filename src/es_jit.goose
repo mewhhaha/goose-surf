@@ -5906,13 +5906,14 @@ fn jit_run_call(
 fn jit_sync_frames(es: Es&, cur_fn_id: i64, cur_jpc: i64, cur_fobj: i64, cur_world: i64,
                    cur_outer_env: i64, cur_this_u: u64, cur_argc: i64, cur_osr_env: i64,
                    cur_rbase: i64, cur_rfp: i64, base_jfp: i64) -> i64 {
+    // As in the interpreter, `pc` is behind the call.
     let saved_fp = es.fp;
     es.jit_self_waits = cur_rfp;
     var first = base_jfp;
     if first < es.jit_fp && es.jit_frames[first].osr_env >= 0 {
         if es.fp > 0 {
             let jf = es.jit_frames[first];
-            es.frames[es.fp - 1].pc = (es.tmpls[es.jit_fns[jf.fn_id].tmpl].code_start as i64) + (es.jit_bc[jf.jpc - 1] as i64);
+            es.frames[es.fp - 1].pc = (es.tmpls[es.jit_fns[jf.fn_id].tmpl].code_start as i64) + (es.jit_bc[jf.jpc - 1] as i64) + 1;
         }
         first += 1;
     }
@@ -5936,7 +5937,7 @@ fn jit_sync_frames(es: Es&, cur_fn_id: i64, cur_jpc: i64, cur_fobj: i64, cur_wor
         let bc = es.jit_bc[jf.jpc - 1] as i64;
         let fr = Frame {
             world: jf.world as i64, fobj: jf.fobj as i64, tmpl: t,
-            pc: (es.tmpls[t].code_start as i64) + bc,
+            pc: (es.tmpls[t].code_start as i64) + bc + 1,
             base: es.sp, env: -1, entry_env: -1, argc: jf.argc as i64, args: es.sp,
             hbase: es.hp, thisv: val_unpack(jf.this_u), stop: true, waits: first as i32,
         };
@@ -5953,7 +5954,7 @@ fn jit_sync_frames(es: Es&, cur_fn_id: i64, cur_jpc: i64, cur_fobj: i64, cur_wor
         let bc = if rjpc > 0 { es.jit_bc[rjpc - 1] as i64 } else { 0 };
         let fr = Frame {
             world: cur_world, fobj: cur_fobj, tmpl: cur_t,
-            pc: cur_cstart + bc,
+            pc: cur_cstart + bc + 1,
             base: es.sp, env: -1, entry_env: -1, argc: cur_argc, args: es.sp,
             hbase: es.hp, thisv: val_unpack(cur_this_u), stop: true, waits: first as i32,
         };
@@ -5974,13 +5975,13 @@ fn jit_sync_frames(es: Es&, cur_fn_id: i64, cur_jpc: i64, cur_fobj: i64, cur_wor
     if cur_osr_env >= 0 && cur_rfp == 0 {
         if es.fp > 0 {
             let bc = es.jit_bc[cur_jpc] as i64;
-            es.frames[es.fp - 1].pc = cur_cstart + bc;
+            es.frames[es.fp - 1].pc = cur_cstart + bc + 1;
         }
     } else {
         let bc = es.jit_bc[cur_jpc] as i64;
         let fr = Frame {
             world: cur_world, fobj: cur_fobj, tmpl: cur_t,
-            pc: cur_cstart + bc,
+            pc: cur_cstart + bc + 1,
             base: es.sp, env: -1, entry_env: -1, argc: cur_argc, args: es.sp,
             hbase: es.hp, thisv: val_unpack(cur_this_u), stop: true,
         };
