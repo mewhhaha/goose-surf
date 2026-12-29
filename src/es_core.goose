@@ -2377,6 +2377,8 @@ root struct Es {
     jit_sp: i64 = 0,
     jit_frames: JFrame[>..] = [],
     jit_fp: i64 = 0,
+    jit_self_waits: i64 = 0, // how many entries of jit_ret_stack a nested jit_exec has to keep
+    jit_ret_kept: u64[>..] = [],
 }
 // WebAssembly, see es_wasm. Types of values are numbers: 1 i32, 2 i64, 3 f32,
 // 4 f64, 5 v128, 6 and 7 the packed i8 and i16, and 16 + 2 * heap type + (1
