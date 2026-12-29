@@ -1024,20 +1024,33 @@ const workerScript = (u, what) => {
   if (scheme === 'blob') { const blob = blobs.get(url); return { url, text: blob ? unutf8(blob[BLOB_BYTES]) : null, gone: !blob }; }
   return { url, text: null, gone: false };
 };
+const WORKER_ID = $.symbol('worker id');
+const workerId = worker => {
+  if (!_hasOwn.call(worker, WORKER_ID)) throw new TypeError('Illegal invocation');
+  return worker[WORKER_ID];
+};
 class Worker extends EventTarget {
-  constructor(u, o) {
+  constructor(u, o = undefined) {
     super();
     need(1, arguments, "'Worker'");
     if (K.typesNeeded) u = K.compliant('TrustedScriptURL', u, 'Worker constructor');
     const options = workerOptions(o, 'Worker'), { url, text, gone } = workerScript(u, 'Worker'), id = ++workerSeq;
-    hide(this, '_id', id);
+    hide(this, WORKER_ID, id);
     workers.set(id, this);
     hide(this, '_from', K.now());
     if (gone || policies.length && !mayLoad('worker', url)) { refuseWorker(this, id); return; }
     $.post('worker', JSON.stringify({ id, url, text, ...options, ...(policies.length ? { csp: K.policyList() } : {}) }));
   }
-  postMessage(message, options) { need(1, arguments, "'postMessage' on 'Worker'"); const data = workerRecord(message, options); if (workers.has(this._id)) $.post('workerMessage', JSON.stringify({ id: this._id, data })); }
-  terminate() { if (workers.delete(this._id)) $.post('workerGone', JSON.stringify({ id: this._id })); }
+  postMessage(message, options = undefined) {
+    const id = workerId(this);
+    need(1, arguments, "'postMessage' on 'Worker'");
+    const data = workerRecord(message, options);
+    if (workers.has(id)) $.post('workerMessage', JSON.stringify({ id, data }));
+  }
+  terminate() {
+    const id = workerId(this);
+    if (workers.delete(id)) $.post('workerGone', JSON.stringify({ id }));
+  }
 }
 onHandlers(Worker.prototype, ['message', 'messageerror', 'error']);
 tag(Worker, 'Worker');
@@ -1091,6 +1104,7 @@ K.enterWorker = o => {
     'CanvasPaintEvent', 'ElementGeometryUpdateEvent', 'document', 'window', 'parent', 'top', 'frames', 'alert', 'confirm', 'prompt', 'open', 'localStorage',
     'sessionStorage', 'history', 'Window', 'Image', 'Option', 'Audio', 'opener', 'frameElement',
     'getComputedStyle', 'matchMedia', 'scrollTo', 'scrollBy', 'visualViewport', 'screen', 'webkitURL',
+    'Plugin', 'PluginArray', 'MimeType', 'MimeTypeArray',
     'WebKitMutationObserver', 'webkitRequestAnimationFrame', 'webkitCancelAnimationFrame',
     'PerformancePaintTiming', 'LargestContentfulPaint', 'PerformanceElementTiming', 'LayoutShift', 'LayoutShiftAttribution', 'PerformanceEventTiming', 'EventCounts', 'PerformanceLongTaskTiming', 'TaskAttributionTiming',
     'PerformanceLongAnimationFrameTiming', 'PerformanceScriptTiming',
@@ -1099,7 +1113,7 @@ K.enterWorker = o => {
     'GeolocationCoordinates', 'GeolocationPositionError', 'Clipboard', 'ClipboardItem', 'MediaDevices',
     'UserActivation', 'WakeLock', 'MediaSession', 'MediaMetadata', 'ChapterInformation', 'CredentialsContainer', 'BarProp', 'External', 'Screen',
     'ScreenOrientation', 'VisualViewport', 'SpeechSynthesis', 'SpeechSynthesisUtterance', 'speechSynthesis',
-    'SpeechSynthesisEvent', 'SpeechSynthesisErrorEvent', 'PictureInPictureWindow', 'PictureInPictureEvent', 'RemotePlayback',
+    'SpeechSynthesisEvent', 'SpeechSynthesisErrorEvent', 'PictureInPictureWindow', 'PictureInPictureEvent', 'VideoPlaybackQuality', 'RemotePlayback',
     'MutationRecord', 'XMLDocument', 'CharacterData', 'DOMImplementation', 'RadioNodeList',
     'ProcessingInstruction', 'CDATASection', 'DocumentType', 'NamedNodeMap', 'DOMTokenList', 'DOMStringMap',
     'TreeWalker', 'NodeIterator', 'NodeFilter', 'StaticRange', 'AbstractRange', 'CustomElementRegistry',
@@ -1144,12 +1158,14 @@ K.enterWorker = o => {
   }
   for (const k of K.audioInterfaces) delete G[k]; // Web Audio is for windows
   if (o.worker.service || o.worker.shared) {
+    for (const k of ['MediaSource', 'MediaSourceHandle', 'SourceBuffer', 'SourceBufferList']) delete G[k];
     delete G.VideoColorSpace;
     for (const type of mediaTypes) {
       delete G[type];
       delete CLONES[type];
     }
   }
+  else K.exposeSourceHandle();
   if (o.worker.service) delete G.Worker;
   else {
     for (const k of ['CookieStore', 'cookieStore', 'CookieStoreManager', 'CookieChangeEvent']) delete G[k];
@@ -1159,7 +1175,7 @@ K.enterWorker = o => {
   }
   const workerNav = K.setupWorkerNavigator(o.worker.service ? true : G.isSecureContext);
   delete G.navigator;
-  class WorkerGlobalScope extends EventTarget {}
+  class WorkerGlobalScope extends EventTarget { constructor() { illegal(); } }
   class DedicatedWorkerGlobalScope extends WorkerGlobalScope {}
   K.WorkerGlobalScope = WorkerGlobalScope;
   tag(WorkerGlobalScope, 'WorkerGlobalScope'); tag(DedicatedWorkerGlobalScope, 'DedicatedWorkerGlobalScope');
@@ -1185,14 +1201,13 @@ K.enterWorker = o => {
   }
   delete G.self;
   Object.defineProperty(WorkerGlobalScope.prototype, 'self', Object.getOwnPropertyDescriptor({ get self() { checkGlobal(this); return G; } }, 'self'));
-  onHandlers(DedicatedWorkerGlobalScope.prototype, ['message', 'messageerror']);
   Object.setPrototypeOf(G, DedicatedWorkerGlobalScope.prototype);
   let workerLocation, locationParts;
-  class WorkerLocation { constructor() { illegal(); } toString() { return this.href; } }
+  class WorkerLocation { constructor() { illegal(); } toString() { return isLocation(this).href; } }
   const isLocation = o => { if (o !== workerLocation) throw new TypeError('Illegal invocation'); return locationParts; };
   const PARTS = ['href', 'origin', 'protocol', 'host', 'hostname', 'port', 'pathname', 'search', 'hash'];
   getters(WorkerLocation.prototype, Object.fromEntries(PARTS.map(k => [k, function() { return isLocation(this)[k]; }])));
-  Object.defineProperty(WorkerLocation.prototype, 'toString', { enumerable: true });
+  $.interfaceNames(WorkerLocation.prototype);
   tag(WorkerLocation, 'WorkerLocation');
   workerLocation = Object.create(WorkerLocation.prototype);
   const setWorkerLocation = url => {
@@ -1204,6 +1219,8 @@ K.enterWorker = o => {
   delete G.location;
   K.setWorkerLocation = setWorkerLocation;
   setWorkerLocation(K.url);
+  // WorkerLocation.prototype and self.origin can be replaced by worker code.
+  K.originRecord = originRecord(o.origin);
   delete G.origin;
   Object.defineProperty(WorkerGlobalScope.prototype, 'origin', {
     get() { checkGlobal(this); return o.origin; },
@@ -1211,11 +1228,16 @@ K.enterWorker = o => {
     enumerable: true, configurable: true,
   });
   // A worker's name can be replaced, which `var name` does.
-  const own = (key, value, call) => Object.defineProperty(G, key, call ? { value, writable: true, configurable: true, enumerable: true } : {
-    get() { checkGlobal(this); return value; },
-    set(v) { checkGlobal(this); Object.defineProperty(G, key, { value: v, writable: true, enumerable: true, configurable: true }); },
-    enumerable: true, configurable: true,
-  });
+  const own = (key, value, call) => {
+    if (call) {
+      Object.defineProperty(G, key, { value, writable: true, configurable: true, enumerable: true });
+      return;
+    }
+    Object.defineProperty(G, key, Object.getOwnPropertyDescriptor({
+      get [key]() { checkGlobal(this); return value; },
+      set [key](v) { checkGlobal(this); Object.defineProperty(G, key, { value: v, writable: true, enumerable: true, configurable: true }); },
+    }, key));
+  };
   if (o.worker.shared) {
     class SharedWorkerGlobalScope extends WorkerGlobalScope {}
     tag(SharedWorkerGlobalScope,'SharedWorkerGlobalScope');
@@ -1228,7 +1250,10 @@ K.enterWorker = o => {
   } else if (o.worker.service) K.serviceGlobal(o.worker.service,WorkerGlobalScope);
   else {
     own('name', name);
-    own('postMessage', function postMessage(message, options) { need(1, arguments, "'postMessage' on 'DedicatedWorkerGlobalScope'"); $.post('workerSays', JSON.stringify({ data: workerRecord(message, options) })); }, true);
+    onHandlers(G, ['message', 'messageerror']);
+    for (const key of ['requestAnimationFrame', 'cancelAnimationFrame'])
+      Object.defineProperty(G, key, { enumerable: true });
+    own('postMessage', function postMessage(message, options = undefined) { checkGlobal(this); need(1, arguments, "'postMessage' on 'DedicatedWorkerGlobalScope'"); $.post('workerSays', JSON.stringify({ data: workerRecord(message, options) })); }, true);
     own('close', function close() { checkGlobal(this); K.workerClosing = true; $.dropTimers(); $.post('close', '{}'); }, true);
   }
   const importScripts = { importScripts(...list) {
@@ -1254,6 +1279,8 @@ K.enterWorker = o => {
     }
   } }.importScripts;
   Object.defineProperty(WorkerGlobalScope.prototype, 'importScripts', { value: importScripts, writable: true, configurable: true, enumerable: true });
+  // Worker interfaces are installed after the window prelude names its accessors.
+  $.interfaceNames(WorkerGlobalScope.prototype);
   $.immutableProto(G);
 };
 // What arrives before the script has run waits for it.
@@ -1263,7 +1290,9 @@ K.workerMessage = data => {
   else if (!K.workerClosing) {
     if (K.inSharedWorker) {
       const {ports} = deserialize(unwire(data));
-      fire(G,new MessageEvent('connect',{ports,source:ports[0],origin:G.origin,data:''}));
+      const event = new MessageEvent('connect',{ports,source:ports[0],origin:G.origin,data:''});
+      hide(event, MESSAGE_ORIGIN, K.comparisonOrigin());
+      fire(G, event);
     } else deliver(G,unwire(data));
   }
 };

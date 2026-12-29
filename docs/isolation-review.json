@@ -1,0 +1,62 @@
+{
+  "revision": "54ceb6a4b8deb863912476620eb22548e310b845",
+  "target": "linux-x64",
+  "kernel": "7.3.9-1-cachyos",
+  "build": "pure-goose (wtime-aot, x86-64-v3)",
+  "distribution": "CachyOS",
+  "versions": {
+    "goosew": "v2026.6-35",
+    "wtime_aot": "0.18.59",
+    "wtime_revision": "c118bd549944847a07dacbefd1b75d8fac87faef",
+    "liblz4": "1.11.1",
+    "zlib": "1.3.1.zlib-ng",
+    "python": "3.14.10",
+    "node": "v26.7.0",
+    "playwright_core": "1.66.0-alpha-2026-12-07"
+  },
+  "current_policy": "trusted local fixtures only",
+  "proposed_scope": "unchanged",
+  "independent_review_owner": "PENDING",
+  "review_decision": "PENDING_INDEPENDENT_REVIEW",
+  "sha256": {
+    "goose-surf-0.0.0-review.54ceb6a4b8de-linux-x64.tar.gz": "f669c8015757ebd274975ee00fc69abc5df442b5404edffcbe382f8cee7893c3",
+    "SHA256SUMS": "c65764b08eb120679ae57394b00f0466c086d55c41ca24df0a92ff0c7b51bc39",
+    "out/ks-engine": "a1880bf14a476b022eaa9e84c1b1a02f5e100a4b8cd7537dd00909a975a08a54",
+    "out/ks-serve": "b3e4bd2f23e8cdf597199de743c44d69027175c1df858a61e9cb1356d47899b4"
+  },
+  "native_checks": {
+    "native-origins.mjs": "PASS",
+    "native-limits.mjs": "PASS",
+    "process-budgets.py": {
+      "status": "PASS",
+      "pages": {
+        "KS_PAGE_RSS_MIB": {
+          "elapsed_ms": 152
+        },
+        "KS_PAGE_WALL_SECONDS": {
+          "elapsed_ms": 1051
+        },
+        "KS_PAGE_CPU_SECONDS": {
+          "no_new_privs": 1,
+          "seccomp_mode": 2,
+          "additional_filters": 1,
+          "cpu_limit": [
+            1,
+            1
+          ],
+          "elapsed_ms": 1074
+        }
+      },
+      "factory_rss": {
+        "pages": 3,
+        "stopped": 1,
+        "replacement_accepted": true
+      },
+      "startup_exit_codes": {
+        "landlock_create_ruleset": 70,
+        "landlock_restrict_self": 70,
+        "PR_SET_SECCOMP": 70
+      }
+    }
+  }
+}

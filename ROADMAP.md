@@ -5838,13 +5838,14 @@ require a fresh draw.
    redirects, workers and WebSockets. Linux page startup requires Landlock
    and seccomp. [Process tests](test/process-budgets.py) cover CPU, elapsed
    time, per-child RSS, [combined child RSS](docs/native.md#processes-and-limits)
-   and a simulated lack of Landlock. Usage can exceed the budget between
-   samples. The native host now supports an optional whole-browser RSS
-   budget, including when idle. The [Linux launcher](tools/limited-browser)
+   and startup refusal when Landlock or seccomp is unavailable.
+   Usage can exceed the budget between samples. The native host supports an
+   optional whole-browser RSS budget, including when idle. The [Linux launcher](tools/limited-browser)
    enforces hard limits in a systemd scope. It passed the engine limits
    and recovery test with a 256 MiB cap, two CPUs, no swap and 64 tasks.
    The [loading policy](docs/loading-policy.md) excludes public browsing.
-   An independent isolation review remains open.
+   The [isolation review packet](docs/isolation-review-packet.md) records
+   automated results. Independent review remains open in [#95](https://github.com/mewhhaha/goose-surf/issues/95).
 2. **Long-running pages.** The [image test](#long-sessions) added
    11 KiB between images 1,040 and 4,160. Removing 600 frames now leaves
    51.36 MiB in use. With [distinct documents](#different-documents-in-one-tab)

@@ -94,6 +94,25 @@ fn copy_cpath(ptr: i64, len: i64, dst: u8[:]) -> bool {
     return true;
 }
 
+// Gives the whole pages inside a span back to the kernel. They read as zeros
+// afterwards, so only for contents that are no longer needed.
+export fn ksl_discard(ptr: i64, len: i64) -> i64 {
+    if len <= 0 { return 0; }
+    let at = span(ptr, len);
+    let start = (at + 4095) / 4096 * 4096;
+    let end = (at + len) / 4096 * 4096;
+    if start >= end { return 0; }
+    return host_syscall(NR_MADVISE, start, end - start, 4, 0, 0, 0); // MADV_DONTNEED
+}
+
+// The same for what a growable array used past its end, which has a data
+// stack of its own: `room` bytes from its last element, of 1 KB at most.
+fn release_past(ptr: i64, room: i64) -> i64 { return ksl_discard(ptr + 1024, room - 1024); }
+export fn ksl_release_u16(ptr: i64, _len: i64, room: i64) -> i64 { return release_past(ptr, room); }
+export fn ksl_release_i64(ptr: i64, _len: i64, room: i64) -> i64 { return release_past(ptr, room); }
+export fn ksl_release_u64(ptr: i64, _len: i64, room: i64) -> i64 { return release_past(ptr, room); }
+export fn ksl_release_obj(ptr: i64, _len: i64, room: i64) -> i64 { return release_past(ptr, room); }
+
 // Basic file descriptors and filesystem operations.
 export fn ksl_read(ptr: i64, len: i64, fd: i64) -> i64 {
     if len <= 0 { return 0; }

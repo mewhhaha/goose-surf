@@ -439,7 +439,7 @@ fn prelude_load(es: Es&, base: PreludeBase) -> bool {
         let n_envv = dec_u32(src, r);
         let pmap_ents = dec_u32(src, r);
         let map_ents = dec_u32(src, r);
-        let gc_free = dec_sv(src, r);
+        let _gc_free = dec_sv(src, r);
         let dom_watch = dec_sv(src, r);
         let dom_doc = dec_sv(src, r);
         let dom_doc_getter = dec_sv(src, r);
@@ -762,7 +762,8 @@ fn prelude_load(es: Es&, base: PreludeBase) -> bool {
         }
         if r.bad || r.pos != src.len { return false; }
 
-        es.gc_free = if !es.gc_host { -1 } else { gc_free };
+        // What takes a free slot below the floor would never be collected.
+        es.gc_free = -1;
         es.dom_watch = dom_watch;
         if es.realms.len > 0 { es.realms[0].dom_watch = dom_watch; }
         es.dom_document = dom_doc;

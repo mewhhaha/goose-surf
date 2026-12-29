@@ -79,7 +79,7 @@ const HTMLMediaElement = el('HTMLMediaElement', '', 'src:u autoplay:b controls:b
   load() { K.loadMedia(this); },
   canPlayType(type) { need(1,arguments,"'canPlayType' on 'HTMLMediaElement'"); return mediaCanPlay(str(type)); },
   get srcObject() { return mediaState(this).object; },
-  set srcObject(v) { if (v !== null && v !== undefined && !(v instanceof Blob)) throw new TypeError("Failed to set the 'srcObject' property on 'HTMLMediaElement': The provided value is not of type 'Blob'."); mediaState(this).object = v || null; K.loadMedia(this); },
+  set srcObject(v) { if (v !== null && v !== undefined && !v[HANDLE] && !(v instanceof Blob)) throw new TypeError("Failed to set the 'srcObject' property on 'HTMLMediaElement': The provided value is not of type '(MediaSourceHandle or Blob)'."); if (v?.[HANDLE]) v[HANDLE].used = true; mediaState(this).object = v || null; K.loadMedia(this); },
   get networkState() { return mediaState(this).network; },
   get readyState() { return mediaState(this).ready; },
   get currentSrc() { return mediaState(this).url; },
@@ -91,8 +91,8 @@ const HTMLMediaElement = el('HTMLMediaElement', '', 'src:u autoplay:b controls:b
   get currentTime() { const s = mediaState(this); return s.ready ? mediaTime(s) : s.start; },
   set currentTime(t) { seekMedia(this,asDouble(t,'HTMLMediaElement')); },
   fastSeek(t) { need(1,arguments,"'fastSeek' on 'HTMLMediaElement'"); seekMedia(this,asDouble(t,'HTMLMediaElement')); },
-  get buffered() { const s = mediaState(this); return timeRanges(s.ready ? [[0,s.movie.duration]] : []); },
-  get seekable() { const s = mediaState(this); return timeRanges(s.ready ? [[0,s.movie.duration]] : []); },
+  get buffered() { const s = mediaState(this); return timeRanges(s.stream ? s.stream.view.ranges : s.ready ? [[0,s.movie.duration]] : []); },
+  get seekable() { const s = mediaState(this); return timeRanges(s.stream ? streamSeekable(s.stream) : s.ready ? [[0,s.movie.duration]] : []); },
   get played() { const s = mediaState(this), t = mediaTime(s); return timeRanges(s.clock !== null && t !== s.time ? [...s.played,[Math.min(s.time,t),Math.max(s.time,t)]] : s.played); },
   get playbackRate() { return mediaState(this).rate; },
   set playbackRate(v) { setMediaRate(this,'rate',asDouble(v,'HTMLMediaElement')); },
@@ -272,6 +272,19 @@ tokens(G.HTMLLinkElement, 'sizes', 'sizes');
 const A = el('HTMLAnchorElement', 'a', 'href:u target download rel hreflang type ping:v', { get text() { return $.text(this); }, set text(v) { this.textContent = v; }, toString() { return linkText(this, 'a'); }});
 tokens(A, 'relList', 'rel', ['noreferrer', 'noopener', 'opener']);
 Object.defineProperty(MathMLElement.prototype, 'relList', { get() { return $.name(this) === 'a' ? cached(this, 'relList', () => tokenList(this, 'rel', ['noreferrer', 'noopener', 'opener'])) : undefined; }, set(v) { this.setAttribute('rel', str(v)); }, configurable: true, enumerable: true });
+Object.defineProperty(MathMLElement.prototype, 'href', {
+  get() {
+    if ($.name(this) !== 'a') return undefined;
+    const href = $.attr(this, 'href');
+    if (href === null) return '';
+    return resolved(href, this) ?? href;
+  },
+  set(v) {
+    if ($.name(this) === 'a') this.setAttribute('href', usv(v));
+    else Object.defineProperty(this, 'href', {value:v, writable:true, enumerable:true, configurable:true});
+  },
+  configurable:true, enumerable:true,
+});
 tokens(G.HTMLAreaElement, 'relList', 'rel', ['noreferrer', 'noopener', 'opener']);
 
 // ------------------------------------------------------------- document

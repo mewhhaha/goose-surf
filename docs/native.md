@@ -2,6 +2,9 @@
 
 Use [the quick start](../README.md#get-started) for a first screenshot.
 Keep the host on loopback and use trusted content only.
+For the current static pure-Goose build and its isolation checks, see the
+[review packet](isolation-review-packet.md). The Clang and shared module
+instructions below describe earlier builds.
 
 ## Build requirements
 
@@ -240,9 +243,14 @@ to a method that a page can replace, such as `Map.prototype.set`.
 gives a page's process the text of a document, or what another site
 hasn't shared.
 
-On Linux the
-engine requires Landlock and seccomp. If either fails to install, the
-engine exits before accepting page commands. Use only trusted fixtures.
+On Linux the [Goose sandbox](../src/ks_sandbox.goose) prepares a Landlock
+filesystem ruleset in the factory. Each page child sets NoNewPrivs, applies
+the ruleset, then installs a 70-instruction seccomp BPF filter before reading
+commands. The filter limits system calls, blocks opening files for writing
+and rejects mappings that request write and execute permissions together.
+If installation fails, the engine exits with status 70. The
+[process checks](../test/process-budgets.py) exercise these refusal paths
+on the built engine. Use only trusted fixtures.
 An independent review is still required before public browsing.
 
 ### Hard limits on Linux
@@ -290,15 +298,15 @@ exclude other browser instances, automation clients and standalone pipe
 invocations. The Node adapter only supports the four child settings.
 
 `src/ks_host.goose` drives the host VM and timers. The shared modules in
-`host/` handle CDP, navigation, cookies, frames and workers. A C adapter
-in `src/native/host.c` uses GLib, libsoup and json-c for sockets, HTTP,
-file operations and the engine factory. It only connects to loopback
-fixtures. To limit this host to specific fixtures, set
+`host/` handle CDP, navigation, cookies, frames and workers.
+[Host I/O](../src/ks_host_io.goose) manages CDP sockets, file operations,
+engine slots and the factory. The [Goose transport](../src/ks_http1.goose)
+connects only to loopback fixtures. To restrict it to specific origins, set
 `KS_FIXTURE_ORIGINS=http://127.0.0.1:8080,http://localhost:9000`.
-Use a comma-separated list of exact loopback HTTP or HTTPS origins.
-The native transport checks redirect destinations and worker requests.
-It matches WebSocket connections against the corresponding HTTP or
-HTTPS origin. The Node adapter does not enforce this setting.
+Use a comma-separated list of exact loopback HTTP origins.
+The transport checks redirects and worker requests and matches WebSockets
+against the corresponding HTTP origin. An HTTPS entry cannot authorize
+plain HTTP or WS. The Node adapter does not enforce this setting.
 
 ### File inputs over CDP
 
@@ -390,6 +398,12 @@ The native host admits up to 128 simultaneous page engines by default.
 Set `KS_MAX_ENGINES` to change this. `KS_MAX_PAGE_BYTES` defaults to
 134217728 (128 MiB). It limits each reply line and the pending write
 buffer per engine. An overflow closes that engine and frees its slot.
+So does a message whose parsed values would take more than 1 GiB in the
+host, such as an array of 9 million objects. Large messages from different
+pages come in one at a time, and a page waits while its client is 64 MiB
+behind. When pages and clients still leave more than 2 GiB in the host,
+the one with the most traffic is closed. The others go on.
+The HTTP caches of all browser contexts share 96 MiB.
 These settings do not cap total page memory. Both hosts restart the
 60-second watchdog when the engine reports completion or a dialog is
 answered. Queuing another command leaves the current deadline intact.
@@ -507,7 +521,14 @@ The [loading policy](loading-policy.md) applies to workers as well as pages.
 
 ## Local video
 
-The build looks for `openh264` via pkg-config. Set `KS_VIDEO=1` to
+**No current build can decode pictures.** The engine is written in Goose
+only, and it has no video decoder in Goose yet. So `canPlayType()` is empty
+for every kind of video, and media sources take only sound. The rest of this
+section describes how films play once `ks_video` in
+[ks_sandbox.goose](../src/ks_sandbox.goose) decodes them, as the C module did
+before `fbc78a15`.
+
+That build looked for `openh264` via pkg-config. Set `KS_VIDEO=1` to
 require the development files or `KS_VIDEO=0` to omit the module.
 The engine resolves `ks-modules/video.so` beside its executable at startup.
 With OpenH264 present, the build also checks for `vpx` and `aom` using
@@ -535,6 +556,16 @@ Conversion assumes limited-range BT.601 for
 Playback is silent. The media element does not implement audio
 decoding, streaming or visible caption layout.
 
+[Media sources](../src/web/5-z-media-source.js) let a page or a dedicated
+worker append a film in parts: fragmented MP4, WebM, MP3 and AAC, which
+[incremental readers](../src/web/3-m-stream.js) take apart. How parts join,
+replace each other and make gaps follows Chromium. A buffer holds up to
+150 MB with video and 12 MB with only sound. What was played goes first
+when it is full. [The player](../src/web/3-n-z-stream-player.js) waits where
+nothing is buffered. Only sizes and times are kept of sound.
+Pictures that a worker appends move to the page that plays them.
+
+
 [Sound files](../src/web/3-m-sound.js) only give their length: WAV, MP3,
 Ogg, FLAC, and WebM or MP4 without a video track. The clock, the events and the
 cues of an `<audio>` element follow it. This part needs no decoder and is
@@ -546,7 +577,7 @@ second window and no other device.
 
 `navigator.mediaCapabilities.decodingInfo()` checks file video against
 the same installed decoders, codec labels and axis limits. Audio playback,
-encrypted media, recording, Media Source and WebRTC remain unavailable.
+encrypted media, recording and WebRTC remain unavailable.
 Malformed configurations reject with `TypeError`. The smoothness indicator
 is a support estimate. It does not measure playback speed or power use.
 
@@ -596,6 +627,8 @@ cancel it before presentation. The callback reports the displayed
 sample's media timestamp and dimensions. `new VideoFrame(video)` copies
 the current origin-clean picture. The playback check seeks to the green
 frame at 15 seconds and verifies it through both `copyTo()` and canvas.
+`getVideoPlaybackQuality()` counts the pictures that were shown. Pictures
+that come too late are skipped before decoding and not counted.
 
 Raw [video frames](video-frame-checks.tsv) also work without the video
 module. They support planar YUV, NV12 and packed RGB data. Converting
@@ -960,6 +993,7 @@ node test-engine-resource.mjs       # offline XHR response and cancellation
 node test/playwright-features.mjs    # needs playwright-core
 KS_HOST=out/ks-serve node test/playwright-features.mjs
 node test/native-limits.mjs
+KS_HOST=out/ks-serve node test/huge-replies.mjs
 npm ci --prefix test/launchers && node test/launchers/run.mjs
 node test/native-origins.mjs
 node test/retained.mjs

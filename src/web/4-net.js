@@ -100,19 +100,23 @@ const headerAppend = (h, k, v) => {
   const n = lc(k);
   if (h.guard === 'request-no-cors') { const was = headerGet(h, n); if (!safelisted(n, was === null ? v : was + ', ' + v)) return; }
   h.list.push([n, v, k]);
+  h.sorted = null;
   dropNoCors(h);
 };
 const fillHeaders = (headers, init) => { for (const e of init !== null && typeof init === 'object' && headersSet.has(init) && init[Symbol.iterator] === Headers.prototype[Symbol.iterator] ? init[HL].list.slice() : pairsOf(init, "Failed to construct 'Headers'", byteString)) headerAppend(headers[HL], e[2] || e[0], e[1]); };
+// Each step of an iterator asks for this list: it is kept until the headers change.
 const sortedHeaders = h => {
-  const names = [...new Set(h.list.map(e => e[0]))].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)), out = [];
-  for (const n of names) if (n === 'set-cookie') { for (const e of h.list) if (e[0] === n) out.push([n, e[1]]); } else out.push([n, headerGet(h, n)]);
-  return out;
+  if (h.sorted) return h.sorted;
+  const values = new Map(), out = [];
+  for (const e of h.list) { const l = values.get(e[0]); if (l) l.push(e[1]); else values.set(e[0], [e[1]]); }
+  for (const n of [...values.keys()].sort()) { const l = values.get(n); if (n === 'set-cookie') for (const v of l) out.push([n, v]); else out.push([n, l.join(', ')]); }
+  return h.sorted = out;
 };
 const headersOf = o => { if (!o || !o[HL]) throw new TypeError('Illegal invocation'); return o[HL]; };
-const newHeaders = (guard, list = []) => { const h = Object.create(Headers.prototype); hide(h, HL, { guard, list }); headersSet.add(h); return h; };
+const newHeaders = (guard, list = []) => { const h = Object.create(Headers.prototype); hide(h, HL, { guard, list, sorted: null }); headersSet.add(h); return h; };
 class Headers {
   constructor(init = undefined) {
-    hide(this, HL, { guard: 'none', list: [] });
+    hide(this, HL, { guard: 'none', list: [], sorted: null });
     headersSet.add(this);
     if (init === undefined) return;
     if (init === null || (typeof init !== 'object' && typeof init !== 'function')) throw new TypeError("Failed to construct 'Headers': The provided value is not of type '(record<ByteString, ByteString> or sequence<sequence<ByteString>>)'.");
@@ -127,6 +131,7 @@ class Headers {
     const n = lc(name);
     if (h.guard === 'request-no-cors' && !/^(accept|accept-language|content-language|content-type|range)$/.test(n)) return;
     h.list = h.list.filter(e => e[0] !== n);
+    h.sorted = null;
     dropNoCors(h);
   }
   get(name) { const h = headersOf(this); need(1, arguments, "'get' on 'Headers'"); name = byteString(name); if (!TOKEN.test(name)) throw new TypeError("Failed to execute 'get' on 'Headers': Invalid name"); return headerGet(h, lc(name)); }
@@ -142,6 +147,7 @@ class Headers {
     if (h.guard === 'request-no-cors' && !safelisted(n, value)) return;
     const i = h.list.findIndex(e => e[0] === n);
     if (i < 0) h.list.push([n, value, name]); else { h.list[i] = [n, value, h.list[i][2] || name]; h.list = h.list.filter((e, j) => j <= i || e[0] !== n); }
+    h.sorted = null;
     dropNoCors(h);
   }
 }
@@ -1216,7 +1222,9 @@ tag(XMLHttpRequestEventTarget, 'XMLHttpRequestEventTarget');
 class XMLHttpRequestUpload extends XMLHttpRequestEventTarget { constructor() { illegal(); } }
 tag(XMLHttpRequestUpload, 'XMLHttpRequestUpload');
 const XR = $.symbol('xhr');
-const noResponse = s => Object.assign(s, { status: 0, statusText: '', url: '', headers: [], body: '', failed: true, cache: undefined });
+const noResponse = s => Object.assign(s, { status: 0, statusText: '', url: '', headers: [], body: '', pieces: [], failed: true, cache: undefined });
+// Pieces of a body wait in a list until something reads it.
+const xhrBody = s => { if (s.pieces.length) { s.body += s.pieces.join(''); s.pieces = []; } return s.body; };
 const xhrProgress = (t, type, loaded, total) => fire(t, new ProgressEvent(type, { lengthComputable: total !== 0, loaded, total }));
 const xhrState = (x, n) => { x[XR].state = n; fireSimple(x, 'readystatechange'); };
 // The request ended without a response.
@@ -1240,20 +1248,20 @@ const xhrCharset = (s, m) => {
 const xhrText = s => {
   const m = xhrMime(s);
   let name = xhrCharset(s, m);
-  const mark = markOf(s.body);
-  if (mark) return decodeAll(s.body.slice(mark[1]), mark[0]);
-  if (!name && s.type === '' && /^(text|application)\/xml$|\+xml$/.test(m.essence)) { const d = /^<\?xml\s[^>]*?encoding\s*=\s*["']([^"']+)/.exec(s.body); if (d) name = encodingNamed(d[1]); }
-  return decodeAll(s.body, name || 'UTF-8');
+  const body = xhrBody(s), mark = markOf(body);
+  if (mark) return decodeAll(body.slice(mark[1]), mark[0]);
+  if (!name && s.type === '' && /^(text|application)\/xml$|\+xml$/.test(m.essence)) { const d = /^<\?xml\s[^>]*?encoding\s*=\s*["']([^"']+)/.exec(body); if (d) name = encodingNamed(d[1]); }
+  return decodeAll(body, name || 'UTF-8');
 };
 const xhrDocument = s => {
   if (s.doc !== undefined) return s.doc;
   s.doc = null;
   const m = xhrMime(s), xml = /^(text|application)\/xml$|\+xml$/.test(m.essence);
   if (s.failed || !G.document || (!xml && m.essence !== 'text/html') || (s.type === '' && m.essence === 'text/html') ||
-      s.method === 'HEAD' || [204, 205, 304].includes(s.status) || (xml && s.body === '')) return null;
+      s.method === 'HEAD' || [204, 205, 304].includes(s.status) || (xml && xhrBody(s) === '')) return null;
   let name = xhrCharset(s, m);
-  const mark = markOf(s.body);
-  let body = s.body;
+  let body = xhrBody(s);
+  const mark = markOf(body);
   if (mark) { name = mark[0]; body = body.slice(mark[1]); }
   if (!name && xml) { const d = /^<\?xml\s[^>]*?encoding\s*=\s*["']([^"']+)/.exec(body); if (d) name = encodingNamed(d[1]); }
   else if (!name) name = K.ask('declared', { text: body.slice(0, 65536) });
@@ -1380,7 +1388,7 @@ class XMLHttpRequest extends XMLHttpRequestEventTarget {
     const finish = () => {
       clearTimeout(s.timer);
       s.sending = false;
-      const n = s.body.length, t = total();
+      const n = loaded, t = total();
       s.state = 4;
       s.request = null;
       if (n === 0 || shown !== n) xhrProgress(x, 'progress', n, t);
@@ -1388,16 +1396,17 @@ class XMLHttpRequest extends XMLHttpRequestEventTarget {
       if (s.state === 4) xhrProgress(x, 'load', n, t);
       if (s.state === 4) xhrProgress(x, 'loadend', n, t);
     };
-    let told = 0, shown = 0;
+    let told = 0, shown = 0, loaded = 0;
     s.id = loadURL({ ...ask, blob:s.blob, stream: true }, r => {
       if (s.request !== request) return;
       if (r.error) { s.request = null; xhrFailed(x, r.stopped ? 'abort' : 'error', []); return; }
       if (r.chunk !== undefined) {
-        s.body += r.chunk;
+        s.pieces.push(r.chunk);
+        loaded += r.chunk.length;
         s.cache = undefined;
         if (s.state === 2) s.state = 3;
         fireSimple(x, 'readystatechange');
-        if (s.request === request && Date.now() - told >= 50) { told = Date.now(); shown = s.body.length; xhrProgress(x, 'progress', shown, total()); }
+        if (s.request === request && Date.now() - told >= 50) { told = Date.now(); shown = loaded; xhrProgress(x, 'progress', shown, total()); }
         return;
       }
       if (r.end) { finish(); return; }
@@ -1406,7 +1415,7 @@ class XMLHttpRequest extends XMLHttpRequestEventTarget {
       head(r);
       xhrState(x, 2);
       if (s.request !== request || s.state !== 2 || r.more !== undefined) return;
-      if (r.body && s.method !== 'HEAD') { s.body = r.body; xhrState(x, 3); if (s.request !== request || s.state !== 3) return; }
+      if (r.body && s.method !== 'HEAD') { s.body = r.body; loaded = r.body.length; xhrState(x, 3); if (s.request !== request || s.state !== 3) return; }
       finish();
     });
   }
@@ -1448,9 +1457,9 @@ class XMLHttpRequest extends XMLHttpRequestEventTarget {
     if (s.state !== 4 || s.failed) return null;
     if (s.type === 'document') return xhrDocument(s);
     if (s.cache !== undefined) return s.cache;
-    if (s.type === 'arraybuffer') return s.cache = unpack(s.body).buffer;
-    if (s.type === 'blob') return s.cache = makeBlob(s.body, mimeText(xhrMime(s)));
-    try { s.cache = JSON.parse(unbom(s.body)); } catch { s.cache = null; }
+    if (s.type === 'arraybuffer') return s.cache = unpack(xhrBody(s)).buffer;
+    if (s.type === 'blob') return s.cache = makeBlob(xhrBody(s), mimeText(xhrMime(s)));
+    try { s.cache = JSON.parse(unbom(xhrBody(s))); } catch { s.cache = null; }
     return s.cache;
   }
   get responseText() { const s = this[XR]; if (s.type !== '' && s.type !== 'text') fail('InvalidStateError', "Failed to read the 'responseText' property from 'XMLHttpRequest': The value is only accessible if the object's 'responseType' is '' or 'text'."); return s.state !== 3 && s.state !== 4 ? '' : (s.cache ??= xhrText(s)); }
@@ -1459,6 +1468,12 @@ class XMLHttpRequest extends XMLHttpRequestEventTarget {
 onHandlers(XMLHttpRequest.prototype, ['readystatechange']);
 for (const [k, v] of [['UNSENT', 0], ['OPENED', 1], ['HEADERS_RECEIVED', 2], ['LOADING', 3], ['DONE', 4]]) for (const o of [XMLHttpRequest, XMLHttpRequest.prototype]) Object.defineProperty(o, k, { value: v, enumerable: true });
 tag(XMLHttpRequest, 'XMLHttpRequest');
+// Capture the network sender separately from the public origin property.
+const receivedMessage = (type, init) => {
+  const event = new MessageEvent(type, init);
+  hide(event, MESSAGE_ORIGIN, originRecord(init.origin));
+  return event;
+};
 class EventSource extends EventTarget {
   constructor(u, o = {}) {
     super();
@@ -1478,7 +1493,7 @@ class EventSource extends EventTarget {
     const line = l => {
       if (l === '') {
         s.last = id;
-        if (data.length) fire(this, new MessageEvent(type || 'message', { data: data.join('\n'), origin, lastEventId: s.last }));
+        if (data.length) fire(this, receivedMessage(type || 'message', { data: data.join('\n'), origin, lastEventId: s.last }));
         type = ''; data = [];
         return;
       }
@@ -1532,7 +1547,8 @@ class WebSocket extends EventTarget {
     });
     const s = { id: ++fetchSeq, url: u.href, state: 0, buffered: 0, protocol: '', extensions: '', binary: 'blob' };
     hide(this, WS_STATE, s);
-    const says = data => fire(this, new MessageEvent('message', { data, origin: u.origin }));
+    const origin = originOf(urlState(u));
+    const says = data => fire(this, receivedMessage('message', { data, origin }));
     inflight.set(s.id, r => {
       if (r.opened) { if (s.state === 0) { s.state = 1; s.protocol = r.opened.protocol; s.extensions = r.opened.extensions; fireSimple(this, 'open'); } }
       else if (r.sent !== undefined) s.buffered = Math.max(0, s.buffered - r.sent);

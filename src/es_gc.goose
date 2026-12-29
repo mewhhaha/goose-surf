@@ -416,6 +416,8 @@ fn gc_text(es: Es&) {
             for v in es.cvars { gc_keep_text(es, v.val); }
             for v in es.told_vars { gc_keep_text(es, v.val); }
             for v in es.cvals { gc_css_value(es, v); }
+            for v in es.cvars { gc_keep_text(es, v.base); }
+            for v in es.told_vars { gc_keep_text(es, v.base); }
             for v in es.css_base { gc_css_value(es, v); }
             for v in es.css_base_was { gc_css_value(es, v); }
             for v in es.anim_base { gc_css_value(es, v); }
@@ -1788,7 +1790,8 @@ fn gc_sweep(es: Es&) {
             // allocations stay in private post-fork pages without COW.
             // Post-fork dead slots (even below gc_pin.objs) are safe to reuse
             // immediately because new allocations receive a newer gc_epoch.
-            if i < es.gc_base_objs {
+            // Below the floor of the host, they would never be collected.
+            if i < min_end {
                 if cls != -1 { es.objs[i] = Obj { cls: -1, a: -1 }; }
                 continue;
             }
@@ -2233,6 +2236,7 @@ fn gc_dom(es: Es&) {
             }
         }
         if es.nodes[i].kind == NK_DOCUMENT { for k in es.web_fonts.len { if es.web_fonts[k].realm == -2 - i { es.web_fonts[k].live = false; } } }
+        es.radio_ver = -1;
         es.nodes[i] = DNode { kind: 0, next: es.free_node as i32 };
         es.free_node = i;
         if d.sdirty != 0 { es.sd_full = true; }

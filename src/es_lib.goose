@@ -2785,13 +2785,10 @@ recursive fn native_array_impl(es: Es&, code: i64, f: i64, this: Val, ab: i64, a
                     return if first.k == VK_HOLE { v_undef() } else { first }, true;
                 }
                 if el_compact(es, o.r) && !el_uniform(es, o.r) { el_reserve(es, o.r, n); }
-                let s: i64 = es.objs[o.r].el_start;
-                var v = val_unpack(es.els[s]);
+                var v = val_unpack(es.els[es.objs[o.r].el_start]);
                 if v.k == VK_HOLE { v = v_undef(); }
-                if !el_uniform(es, o.r) {
-                    for i in 1..n { es.els[s + i - 1] = es.els[s + i]; }
-                }
-                el_truncate(es, o.r, n - 1);
+                if el_uniform(es, o.r) { el_truncate(es, o.r, n - 1); }
+                else { el_remove(es, o.r, 0, 1); }
                 return v, true;
             }
             let len, ok = len_of(es, o);
@@ -2925,14 +2922,25 @@ recursive fn native_array_impl(es: Es&, code: i64, f: i64, this: Val, ab: i64, a
                 }
                 return v_obj(out), true;
             }
-            let vb = es.sp;
-            for i in len { push(es, el_get(es, o.r, i)); }
-            for i in start..start + del { el_push(es, removed, es.stack[vb + i]); }
-            es.objs[o.r].el_len = 0;
-            for i in start { el_push(es, o.r, es.stack[vb + i]); }
-            for j in items { el_push(es, o.r, es.stack[ab + 2 + j]); }
-            for i in start + del..len { el_push(es, o.r, es.stack[vb + i]); }
-            es.sp = vb;
+            if el_compact(es, o.r) { el_reserve(es, o.r, len); }
+            if del > 0 {
+                el_reserve(es, removed, del);
+                let from = (es.objs[o.r].el_start as i64) + start;
+                let to: i64 = es.objs[removed].el_start;
+                es.els[to..to + del].copy_from(es.els[from..from + del]);
+                es.objs[removed].el_len = del as u32;
+            }
+            if items < del { el_remove(es, o.r, start + items, del - items); }
+            else {
+                proto_touch(es, o.r);
+                let n = len - del + items;
+                el_reserve(es, o.r, n);
+                let s: i64 = es.objs[o.r].el_start;
+                if items > del { es.els[s + start + items..s + n].move_from(es.els[s + start + del..s + len]); }
+                es.objs[o.r].el_len = n as u32;
+            }
+            let at = (es.objs[o.r].el_start as i64) + start;
+            for j in items { es.els[at + j] = val_pack(es.stack[ab + 2 + j]); }
             return v_obj(removed), true;
         },
         316 => {

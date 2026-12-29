@@ -39,7 +39,22 @@ const inPip = root => {
   }
   return null;
 };
+class VideoPlaybackQuality {
+  constructor() { illegal(); }
+  get creationTime() { return navOwn(this, VideoPlaybackQuality).at; }
+  get totalVideoFrames() { return navOwn(this, VideoPlaybackQuality).total; }
+  // A picture that comes late is never decoded here, so nothing is dropped.
+  get droppedVideoFrames() { return navOwn(this, VideoPlaybackQuality) && 0; }
+  get corruptedVideoFrames() { return navOwn(this, VideoPlaybackQuality) && 0; }
+}
+tag(VideoPlaybackQuality, 'VideoPlaybackQuality');
 Object.defineProperties(G.HTMLVideoElement.prototype, {
+  getVideoPlaybackQuality: { value: function getVideoPlaybackQuality() {
+    const total = mediaState(this).presented;
+    return navMade(VideoPlaybackQuality, { at: K.now(), total });
+  }, writable: true, enumerable: true, configurable: true },
+  webkitDecodedFrameCount: { get() { return mediaState(this).presented; }, enumerable: true, configurable: true },
+  webkitDroppedFrameCount: { get() { return mediaState(this) && 0; }, enumerable: true, configurable: true },
   requestPictureInPicture: { value: async function requestPictureInPicture() {
     const refuse = (name, why) => { throw new DOMException(`Failed to execute 'requestPictureInPicture' on 'HTMLVideoElement': ${why}`, name); };
     const barred = pipBarred(this);

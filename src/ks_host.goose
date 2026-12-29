@@ -13,6 +13,7 @@ import ks_prelude;
 import ks_prelude_io;
 import ks_host_io;
 import ks_linux;
+import ks_http1;
 import os;
 
 fn host_leaf(es: Es&, op: i64, base: i64, argc: i64) -> bool { return false; }
@@ -37,6 +38,15 @@ fn host_muted(es: Es&) -> bool { return false; }
 recursive fn host_eval(es: Es&, realm: i64, code: Val, parts: Val) -> Val, bool { return code, true; }
 recursive fn host_code(es: Es&, realm: i64, part: Val) -> Val, bool { return part, true; }
 
+// How much of the heap stays in use before someone has to go, and how much text
+// one event may leave behind. The largest message fits in the rest of the 4 GiB.
+const HEAP_FULL: i64 = 2147483648;
+const HEAP_NORMAL: i64 = 33554432;
+const HEAP_SMALL: i64 = 134217728;
+const EVENT_UNITS_MAX: i64 = 1610612736;
+const EVENTS_COLLECT: i64 = 16777216; // collect after this many bytes of events
+
+var heap_due: i64 = HEAP_NORMAL * 2;
 var host_in_buf: u8[>..] = [];
 var host_out_buf: u8[>..] = [];
 
@@ -280,7 +290,7 @@ fn incoming(es: Es&) -> Val {
     copy_payload(host_in_buf[..]);
     let start = es.units.len;
     utf8_to_units(es.units, host_in_buf[..]);
-    if n > 262144 { host_in_buf.clear(); }
+    if n > 262144 { ks_linux::discard(host_in_buf[..]); host_in_buf.clear(); }
     return v_str(js_tail(es, start));
 }
 fn incoming_latin1(es: Es&) -> Val {
@@ -296,6 +306,11 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
     let op = arg(es, ab, argc, 0).n as! i64;
     let channel = arg(es, ab, argc, 1).n as! i64;
     let data = arg(es, ab, argc, 2);
+    if es.units.len > EVENT_UNITS_MAX && (op == 15 || data.k == VK_STR && es.strs[data.r].len >= 65536) {
+        end_sender();
+        throw_range(es, "The message needs too much memory");
+        return v_undef(), false;
+    }
     if op == 40 {
         if data.k != VK_STR { return v_undef(), true; }
         let base_v = if channel != 0 && argc > 3 { arg(es, ab, argc, 3) } else { v_null() };
@@ -370,7 +385,7 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         host_out_buf.append(",\"encodedDataLength\":"); str_utf8(es, v_enc.r, host_out_buf);
         host_out_buf.append("}}");
         let r44 = transport(44, channel, host_out_buf[..]);
-        if host_out_buf.len > 262144 { host_out_buf.clear(); }
+        if host_out_buf.len > 262144 { ks_linux::discard(host_out_buf[..]); host_out_buf.clear(); }
         return v_int(r44), true;
     }
     if op == 34 && (channel == 1 || channel == 2) {
@@ -395,10 +410,37 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         }
     }
     let result = transport(op, channel, host_out_buf[..]);
-    if host_out_buf.len > 262144 { host_out_buf.clear(); }
+    if host_out_buf.len > 262144 { ks_linux::discard(host_out_buf[..]); host_out_buf.clear(); }
     if result == -2 { return incoming(es), true; }
     if result == -3 { return incoming_latin1(es), true; }
     return v_int(result), true;
+}
+const STACK: i64 = 4294901760; // what one growable array can use
+extern fn ksl_release_obj(last: Obj[:], room: i64) -> i64;
+// Large messages leave garbage in GBs before the usual limits are due.
+fn relieve(es: Es&) {
+    ev_taken = 0;
+    set_current_bytes("");
+    ks_http1::shrink_pool();
+    es.gc_finish = true;
+    gc_idle(es);
+    let left = gc_weight(es);
+    heap_kept = 0;
+    heap_due = min(HEAP_FULL, max(HEAP_NORMAL, left) * 2);
+    if left < HEAP_SMALL { forgive_all(); }
+    else if left >= HEAP_FULL { end_heaviest(); }
+    es.jout.push(0);
+    es.gc_index.push(0);
+    es.gc_drop.push(0);
+    let _ = ks_linux::ksl_release_u16(es.units[es.units.len - 1..], STACK - es.units.len * 2);
+    let _ = ks_linux::ksl_release_u16(es.jout[es.jout.len - 1..], STACK);
+    let _ = ks_linux::ksl_release_u64(es.els[es.els.len - 1..], STACK - es.els.len * 8);
+    let _ = ks_linux::ksl_release_i64(es.gc_index[es.gc_index.len - 1..], STACK);
+    let _ = ks_linux::ksl_release_u64(es.gc_drop[es.gc_drop.len - 1..], STACK);
+    let _ = ksl_release_obj(es.objs[es.objs.len - 1..], STACK - es.objs.len * 128);
+    es.jout.pop();
+    es.gc_index.pop();
+    es.gc_drop.pop();
 }
 fn flush_logs(es: Es&) {
     if es.console.len > 0 { write_stderr(es.console[..]); es.console.clear(); }
@@ -496,6 +538,9 @@ fn main() {
     loop {
         var due: i64 = -1;
         for t in es.timers { if t.live && (due < 0 || t.due < due) { due = t.due; } }
+        // Garbage of large messages doesn't wait for the next event.
+        let litter = gc_weight(es) >= heap_kept + HEAP_NORMAL;
+        if litter && (due < 0 || due > es.now_ms + 1000) { due = es.now_ms + 1000; }
         var kind = transport(2, due, "");
         if kind < 0 { break; }
         host_clock(es);
@@ -506,14 +551,19 @@ fn main() {
             if !success { let e = es.exc; host_report(es, e); }
             run_microtasks(es);
             burst += 1;
-            if burst >= 128 { break; }
+            if burst >= 128 || ev_taken >= EVENTS_COLLECT { break; }
             kind = transport(31, 0, "");
         }
         run_event_loop(es, 0);
         flush_logs(es);
         gc_spins += 1;
-        if kind == 0 || gc_spins >= 32 {
+        if ev_taken >= EVENTS_COLLECT || gc_weight(es) >= heap_due || litter && kind == 0 && burst == 0 {
+            relieve(es);
+            if burst == 0 { heap_kept = gc_weight(es); }
+            gc_spins = 0;
+        } else if kind == 0 || gc_spins >= 32 {
             gc_idle(es);
+            ks_http1::shrink_pool();
             gc_spins = 0;
         }
     }

@@ -622,9 +622,20 @@ fn path_through(es: Es&, from: i64, to: i64) {
         i += k + 1;
     }
 }
+fn ink_add(es: Es&, r: Rect) {
+    if !(r.w >= 0.0 && r.h >= 0.0) { es.ink.all = true; return; }
+    es.ink.x0 = min(es.ink.x0, max(r.x, es.cx0 as f64)); es.ink.y0 = min(es.ink.y0, max(r.y, es.cy0 as f64));
+    es.ink.x1 = max(es.ink.x1, min(r.x + r.w, es.cx1 as f64)); es.ink.y1 = max(es.ink.y1, min(r.y + r.h, es.cy1 as f64));
+}
+// A layer in the drawing starts at the corner of what clips it, see svg_layer_start.
+fn ink_corner(es: Es&) {
+    if es.cx0 != es.ink.x { es.ink.x0 = min(es.ink.x0, (es.cx0 - 1) as f64); }
+    if es.cy0 != es.ink.y { es.ink.y0 = min(es.ink.y0, (es.cy0 - 1) as f64); }
+}
 // Fills what es.segs go around.
 fn segs_fill(es: Es&, evenodd: bool, p: Paint, alpha: f64) {
     let r = segs_bounds(es);
+    if es.ink.on { es.ink.left -= es.segs.len; ink_add(es, r); return; }
     let x0 = max(es.cx0, floor(r.x) as! i64); let y0 = max(es.cy0, floor(r.y) as! i64);
     let w = min(es.cx1, ceil_f(r.x + r.w) as! i64) - x0; let h = min(es.cy1, ceil_f(r.y + r.h) as! i64) - y0;
     if w <= 0 || h <= 0 { return; }
@@ -965,7 +976,7 @@ fn svg_paint_of(es: Es&, n: i64, st: i64, prop: i64, box: Rect) -> Paint {
 recursive fn svg_shape_paint(es: Es&, n: i64, st: i64, prop: i64, box: Rect) -> Paint {
     let matrix = es.pm;
     let p, bounds = svg_context_paint(es, n, st, prop, box);
-    let paint = if p.pattern >= 0 { svg_pattern(es, p, bounds) } else { p };
+    let paint = if p.pattern < 0 { p } else if es.ink.on { Paint { k: 1 } } else { svg_pattern(es, p, bounds) };
     es.pm = matrix;
     return paint;
 }
@@ -1060,6 +1071,7 @@ fn svg_turned_outline(es: Es&, st: i64, r: Rect) {
 // The CSS outline of something drawn goes around all that it draws.
 fn svg_outlined(es: Es&, n: i64, st: i64, depth: i64) {
     if s_kw(es, st, X_OUTLINE_STYLE) == W_NONE { return; }
+    if es.ink.on { es.ink.all = true; return; }
     let m = es.pm;
     let r = svg_bbox_with_stroke(es, n, depth, true);
     es.pm = m;
@@ -1188,6 +1200,7 @@ recursive fn svg_marker_content(es: Es&, marker: i64, depth: i64, w: f64, h: f64
     let width = min(es.cx1, (ceil_f(b.x + b.w) as! i64) + 1) - x;
     let height = min(es.cy1, (ceil_f(b.y + b.h) as! i64) + 1) - y;
     if width <= 0 || height <= 0 { return; }
+    if es.ink.on { ink_add(es, Rect { x: x as f64, y: y as f64, w: width as f64, h: height as f64 }); return; }
     let view = layer_open(es, x, y, width, height);
     es.pm[4] -= x as f64; es.pm[5] -= y as f64;
     let base = es.cv_cov.len;
@@ -1397,13 +1410,10 @@ recursive fn svg_kids(es: Es&, n: i64, depth: i64) {
     while c >= 0 { svg_el(es, c, depth); c = es.nodes[c].next; }
 }
 // The device pixels that the filters of element n read.
-recursive fn svg_filter_room(es: Es&, n: i64, st: i64, depth: i64) -> i64[4] {
+fn svg_filter_room(es: Es&, st: i64, box: Rect) -> i64[4] {
     let none: i64[4] = [es.cx0, es.cy0, es.cx1, es.cy1];
     if !filter_scan(es, st, X_FILTER, true) { return none; }
     let m = es.pm;
-    let box = svg_bbox(es, n, depth);
-    es.pm = m;
-    es.cx0 = none[0]; es.cy0 = none[1]; es.cx1 = none[2]; es.cy1 = none[3];
     if !(box.w > 0.0 && box.h > 0.0) { return none; }
     var x0 = 1.0e9; var y0 = 1.0e9; var x1 = -1.0e9; var y1 = -1.0e9;
     for c in 4 {
@@ -1415,6 +1425,73 @@ recursive fn svg_filter_room(es: Es&, n: i64, st: i64, depth: i64) -> i64[4] {
     let most = 1000.0;
     return [max(x0, (none[0] as f64) - most) as! i64, max(y0, (none[1] as f64) - most) as! i64,
         min(x1, (none[2] as f64) + most) as! i64, min(y1, (none[3] as f64) + most) as! i64];
+}
+// The part of `area` that the layer of element n needs: all that it paints and
+// what its filter works with (es.flt is set for that) if it is `filtered`.
+recursive fn svg_layer_area(es: Es&, n: i64, st: i64, depth: i64, area: i64[4], filtered: bool) -> i64[4] {
+    let m = es.pm;
+    let seen: i64[4] = [es.cx0, es.cy0, es.cx1, es.cy1];
+    es.cx0 = area[0]; es.cy0 = area[1]; es.cx1 = area[2]; es.cy1 = area[3];
+    es.ink = Ink { on: true, x: area[0], y: area[1] };
+    svg_body(es, n, st, depth);
+    var ink = es.ink;
+    // A mask is painted in a layer just as large, so that what can't be
+    // measured in there needs all of it too.
+    if !ink.all && sv(es, st, X_MASK_IMAGE).k == CV_STR {
+        for k in list_len(es, st, X_MASK_IMAGE) {
+            let mask = mask_ref(es, n, st, k);
+            if mask >= 0 { es.pm = m; svg_kids(es, mask, depth + 1); }
+        }
+        ink.all = es.ink.all;
+    }
+    es.ink = Ink {};
+    es.pm = m;
+    es.cx0 = seen[0]; es.cy0 = seen[1]; es.cx1 = seen[2]; es.cy1 = seen[3];
+    if ink.all { return area; }
+    var reach = 0.0;
+    let v = sv(es, st, X_FILTER);
+    if filtered && v.k == CV_STR {
+        let s = es.strs[v.s];
+        let mark = es.vt.len;
+        css_tokens(es, s.start, s.start + s.len);
+        var url: i64 = -1;
+        var urls: i64 = 0;
+        for i in mark..es.vt.len {
+            let t = es.vt[i];
+            if t.t != VT_FUNC { continue; }
+            if str_eq_ascii(es, t.s, "url") {
+                let f = filter_ref(es, t, v.source);
+                if f >= 0 && svg_is(es, f, "filter") && !filter_private(es, f) { url = f; urls += 1; }
+            }
+            else if str_eq_ascii(es, t.s, "blur") { reach += blur_reach(filter_px(es, st, t) * es.p_s); }
+            else if str_eq_ascii(es, t.s, "drop-shadow") { let x, y, d, _c = shadow_of(es, st, t); reach += max(abs_f(x), abs_f(y)) * es.p_s + 1.0 + blur_reach(d * es.p_s); }
+        }
+        es.vt.resize(mark);
+        // An feImage can show a page in there, which has no window.
+        if urls > 1 || urls == 1 && (reach > 0.0 || es.svg_has_foreign) { return area; }
+        if urls == 1 {
+            // Nothing shows outside of the region of a filter.
+            let r = fx_region(es, url);
+            let b = es.flt;
+            let more = fx_reach(es, url);
+            let xa = r.x * b.kx + b.tx; let xb = (r.x + r.w) * b.kx + b.tx;
+            let ya = r.y * b.ky + b.ty; let yb = (r.y + r.h) * b.ky + b.ty;
+            ink.x0 = min(ink.x0, min(xa, xb) - more); ink.x1 = max(ink.x1, max(xa, xb) + more);
+            ink.y0 = min(ink.y0, min(ya, yb) - more); ink.y1 = max(ink.y1, max(ya, yb) + more);
+        }
+    }
+    return area_within(area, ink.x0, ink.y0, ink.x1, ink.y1, reach);
+}
+fn area_within(area: i64[4], x0: f64, y0: f64, x1: f64, y1: f64, reach: f64) -> i64[4] {
+    if !(x1 >= x0 && y1 >= y0) { return [0, 0, 0, 0]; }
+    return [max(area[0] as f64, floor(x0 - reach)) as! i64, max(area[1] as f64, floor(y0 - reach)) as! i64,
+        min(area[2] as f64, ceil_f(x1 + reach)) as! i64, min(area[3] as f64, ceil_f(y1 + reach)) as! i64];
+}
+// Where the coordinates of a layer start: at the corner of what is seen, or at
+// the corner of the layer that this is in, however much of that has pixels.
+// (ink_corner sees to it that the first is never where those pixels start.)
+fn svg_layer_start(es: const Es&) -> i64, i64 {
+    return if es.cx0 == es.win_x { 0 } else { es.cx0 }, if es.cy0 == es.win_y { 0 } else { es.cy0 };
 }
 // How long a unit along an axis is on the screen, negative when it is mirrored.
 fn fx_scale(along: f64, across: f64) -> f64 { return if across == 0.0 { along } else { sqrt(along * along + across * across) }; }
@@ -1429,37 +1506,52 @@ recursive fn svg_el(es: Es&, n: i64, depth: i64) {
     let whole = op < 1.0 || s_kw(es, st, X_CLIP_PATH) != W_NONE || s_kw(es, st, X_MASK_IMAGE) != W_NONE ||
         s_kw(es, st, X_FILTER) != W_NONE || s_kw(es, st, X_MIX_BLEND_MODE) != W_NORMAL ||
         s_kw(es, st, X_ISOLATION) != W_AUTO || s_says(es, st, X_WILL_CHANGE, "opacity");
+    if es.ink.on {
+        es.ink.left -= 100;
+        if es.ink.left < 0 || filter_scan(es, st, X_FILTER, true) { es.ink.all = true; }
+        if whole { ink_corner(es); }
+        if !es.ink.all && op > 0.0 { svg_body(es, n, st, depth); }
+        es.pm = m;
+        return;
+    }
     if !whole { svg_body(es, n, st, depth); es.pm = m; return; }
     let seen: i64[4] = [es.cx0, es.cy0, es.cx1, es.cy1];
     if op <= 0.0 || seen[2] <= seen[0] || seen[3] <= seen[1] { es.pm = m; return; }
     // A filter can move into sight what is out of it.
-    let room = svg_filter_room(es, n, st, depth);
-    let x0 = min(seen[0], room[0]); let y0 = min(seen[1], room[1]);
-    let w = max(seen[2], room[2]) - x0; let h = max(seen[3], room[3]) - y0;
-    let v = layer_open(es, x0, y0, w, h);
-    es.pm[4] -= x0 as f64;
-    es.pm[5] -= y0 as f64;
-    let mine = es.pm;
-    svg_body(es, n, st, depth);
-    es.pm = mine;
-    es.cx0 = 0; es.cy0 = 0; es.cx1 = w; es.cy1 = h;
     let box = svg_bbox(es, n, depth);
-    es.pm = mine;
-    es.cx0 = 0; es.cy0 = 0; es.cx1 = w; es.cy1 = h;
-    es.flt = Flt { n: n, kx: fx_scale(mine[0], mine[1]), ky: fx_scale(mine[3], mine[2]), tx: mine[4], ty: mine[5], bx: box.x, by: box.y, bw: box.w, bh: box.h, vw: es.svg_w, vh: es.svg_h };
+    let room = svg_filter_room(es, st, box);
+    let at = es.pm;
+    var flt = Flt { n: n, kx: fx_scale(at[0], at[1]), ky: fx_scale(at[3], at[2]), tx: at[4], ty: at[5], bx: box.x, by: box.y, bw: box.w, bh: box.h, vw: es.svg_w, vh: es.svg_h };
     var flt_user = false;
     if box.w <= 0.0 && box.h <= 0.0 && (svg_is(es, n, "g") || svg_is(es, n, "svg") || svg_is(es, n, "a") || svg_is(es, n, "foreignObject")) && s_kw(es, st, X_FILTER) != W_NONE {
         let fn_ = svg_url(es, n, st, X_FILTER);
         if fn_ >= 0 && svg_is(es, fn_, "filter") && fx_says(es, fn_, "filterUnits", "userSpaceOnUse") { flt_user = true; }
     }
-    if flt_user || box.w > 0.0 && box.h > 0.0 || (box.w > 0.0 || box.h > 0.0) && (svg_is(es, n, "path") || svg_is(es, n, "line") || svg_is(es, n, "polyline") || svg_is(es, n, "polygon")) { filter_layer(es, st, X_FILTER, w, h); }
+    let filtered = flt_user || box.w > 0.0 && box.h > 0.0 || (box.w > 0.0 || box.h > 0.0) && (svg_is(es, n, "path") || svg_is(es, n, "line") || svg_is(es, n, "polyline") || svg_is(es, n, "polygon"));
+    es.flt = flt;
+    let area = svg_layer_area(es, n, st, depth, [min(seen[0], room[0]), min(seen[1], room[1]), max(seen[2], room[2]), max(seen[3], room[3])], filtered);
+    let w = area[2] - area[0]; let h = area[3] - area[1];
+    if w <= 0 || h <= 0 { es.pm = m; return; }
+    let left, top = svg_layer_start(es);
+    let x0 = min(left, room[0]); let y0 = min(top, room[1]);
+    let v = layer_open(es, x0, y0, w, h);
+    layer_window(es, area[0] - x0, area[1] - y0);
+    es.pm[4] -= x0 as f64;
+    es.pm[5] -= y0 as f64;
+    let mine = es.pm;
+    svg_body(es, n, st, depth);
+    es.pm = mine;
+    layer_painted(es);
+    flt.tx = mine[4]; flt.ty = mine[5];
+    es.flt = flt;
+    if filtered { filter_layer(es, st, X_FILTER, w, h); }
     es.pm = mine;
     svg_clip_layer(es, n, st, box, w, h);
     es.pm = mine;
     svg_mask_layer(es, n, st, box, w, h, depth);
     layer_close(es, v);
     es.cx0 = seen[0]; es.cy0 = seen[1]; es.cx1 = seen[2]; es.cy1 = seen[3];
-    layer_onto(es, x0, y0, w, h, op, blend_mode(es, s_kw(es, st, X_MIX_BLEND_MODE)));
+    layer_onto(es, area[0], area[1], w, h, op, blend_mode(es, s_kw(es, st, X_MIX_BLEND_MODE)));
     es.pm = m;
 }
 // Conditions govern graphics, including children of paint resources.
@@ -1513,7 +1605,7 @@ recursive fn svg_body(es: Es&, n: i64, st: i64, depth: i64) {
     es.pm = after; es.svg_w = ow; es.svg_h = oh;
 }
 recursive fn svg_content(es: Es&, n: i64, st: i64, depth: i64) {
-    if svg_is(es, n, "foreignObject") { svg_paint_foreign(es, n); return; }
+    if svg_is(es, n, "foreignObject") { if es.ink.on { es.ink.all = true; } else { svg_paint_foreign(es, n); } return; }
     if svg_is_shape(es, n) { svg_shape(es, n, st, depth); return; }
     if svg_is(es, n, "use") {
         let t = use_shown(es, n);
@@ -1639,6 +1731,7 @@ recursive fn svg_image_in(es: Es&, n: i64, into: Rect, depth: i64) {
         if es.cssi[i].how == 2 { img = es.cssi[i].img; drawing = es.cssi[i].node; }
     }
     if drawing >= 0 {
+        if es.ink.on { es.ink.all = true; return; }
         for root in es.svg_images { if root == drawing { return; } }
         es.svg_images.push(drawing);
         let view = es.svg_view_node;
@@ -1668,6 +1761,7 @@ recursive fn svg_image_in(es: Es&, n: i64, into: Rect, depth: i64) {
     cv_flatten(es, from, es.cv_num.len - from, true);
     es.cv_num.resize(from);
     let r = segs_bounds(es);
+    if es.ink.on { ink_add(es, r); return; }
     let k = 1.0 / sqrt(abs_f(det));
     for py in max(es.cy0, floor(r.y) as! i64)..min(es.cy1, ceil_f(r.y + r.h) as! i64) {
         for px in max(es.cx0, floor(r.x) as! i64)..min(es.cx1, ceil_f(r.x + r.w) as! i64) {
@@ -2076,9 +2170,9 @@ recursive fn svg_picture_mask(es: Es&, st: i64, k: i64, area: Rect, w: i64, h: i
     layer_close(es, v);
     let lum = list_is(es, st, X_MASK_MODE, k, "luminance");
     for y in h {
-        let dy = (y as f64) + 0.5 - m[5];
+        let dy = ((y + es.win_y) as f64) + 0.5 - m[5];
         for x in w {
-            let dx = (x as f64) + 0.5 - m[4];
+            let dx = ((x + es.win_x) as f64) + 0.5 - m[4];
             let u = ((m[3] * dx - m[2] * dy) / det - area.x) * z;
             let t = ((m[0] * dy - m[1] * dx) / det - area.y) * z;
             var a = 0.0;
@@ -2090,7 +2184,9 @@ recursive fn svg_picture_mask(es: Es&, st: i64, k: i64, area: Rect, w: i64, h: i
 }
 // What a mask element lets through, at the end of es.cv_cov.
 recursive fn svg_mask_cover(es: Es&, m: i64, box: Rect, w: i64, h: i64, depth: i64) {
+    let wx = es.win_x; let wy = es.win_y;
     let v = layer_open(es, 0, 0, w, h);
+    layer_window(es, wx, wy);
     let was = es.pm;
     let u = svg_attr(es, m, atom(es, "maskUnits"));
     if u >= 0 && str_eq_ascii(es, u, "userSpaceOnUse") {
@@ -2102,6 +2198,7 @@ recursive fn svg_mask_cover(es: Es&, m: i64, box: Rect, w: i64, h: i64, depth: i
     if cu >= 0 && str_eq_ascii(es, cu, "objectBoundingBox") { pm_mul(es, box.w, 0.0, 0.0, box.h, box.x, box.y); }
     if locked_by(es, m, false) < 0 { svg_kids(es, m, depth + 1); }
     es.pm = was;
+    layer_painted(es);
     layer_close(es, v);
     es.cx0 = 0; es.cy0 = 0; es.cx1 = w; es.cy1 = h;
     let st = es.nodes[m].style;

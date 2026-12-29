@@ -7366,8 +7366,7 @@ fn kept_moved(es: Es&, key: i64) -> i64 {
     if b == -2 { b = es.styles[st].vars; }
     if es.told_same_arena && a == b && !above { return -1; }
     if a < 0 && b < 0 { return -1; }
-    let how = sv(es, st, X_TRANSITION_BEHAVIOR);
-    let free = (how.k == CV_STR || how.k == CV_KW) && !str_eq_ascii(es, how.s, "normal");
+    let free = s_says(es, st, X_TRANSITION_BEHAVIOR, "allow-discrete");
     var l: i64 = -1;
     for now in 2 {
         es.kept_seen.clear();

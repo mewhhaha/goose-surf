@@ -26,6 +26,9 @@ const extract = (ns, qn, element) => {
 // Keep the cross-realm brands on the existing treeState link. Additional
 // direct references to parent objects would prevent frame seed reuse.
 const treeState = K.treeState = embedder?.treeState || {
+  // How much of the render version comes from animation samples that differ
+  // only because time went by.
+  clockSteps: 0,
   ranges: [], iterators: [], editLog: null, liveBrands: new WeakMap(), implementations: new WeakMap(),
 };
 const PREFIX = $.symbol('prefix');
@@ -776,10 +779,9 @@ const adopt = (root, list) => {
       if (k === 'length' && Number(v) > t.length) return false;
       t[k] = v;
     }
-    syncAdopted();
+    syncAdopted(root);
     return true;
   };
-  K.adopters.add(root);
   hide(root, ADOPTED_LIST, sheets);
   return hide(root, ADOPTED, new Proxy(sheets, Object.assign(Object.create(null), {
     set: update,
@@ -794,7 +796,7 @@ const adopt = (root, list) => {
       if (i < 0) return Reflect.deleteProperty(t,k);
       if (i !== t.length - 1) return false;
       t.length = i;
-      syncAdopted();
+      syncAdopted(root);
       return true;
     }
   })));
@@ -827,7 +829,7 @@ const DocumentOrShadow = {
   },
   getSelection() { if (!$.isNode(this)) throw new TypeError('Illegal invocation'); return $.kind(this) === 9 && !this.defaultView ? null : G.getSelection(); },
   get adoptedStyleSheets() { if (!$.isNode(this) || ($.kind(this) !== 9 && !($.kind(this) === 11 && $.hostOf(this)))) throw new TypeError('Illegal invocation'); return this[ADOPTED] || adopt(this, []); },
-  set adoptedStyleSheets(v) { if (!$.isNode(this) || ($.kind(this) !== 9 && !($.kind(this) === 11 && $.hostOf(this)))) throw new TypeError('Illegal invocation'); adopt(this, v); syncAdopted(); },
+  set adoptedStyleSheets(v) { if (!$.isNode(this) || ($.kind(this) !== 9 && !($.kind(this) === 11 && $.hostOf(this)))) throw new TypeError('Illegal invocation'); adopt(this, v); syncAdopted(this); },
   get styleSheets() { if (!$.isNode(this) || ($.kind(this) !== 9 && !($.kind(this) === 11 && $.hostOf(this)))) throw new TypeError('Illegal invocation'); return styleSheetsOf(this); },
   get pictureInPictureElement() { return inPip(this); },
   getAnimations() { return K.animationsIn ? K.animationsIn(this) : []; },
@@ -843,7 +845,7 @@ class ShadowRoot extends DocumentFragment {
   get clonable() { return !!(this[SROOT] && this[SROOT].clonable); }
   get serializable() { return !!(this[SROOT] && this[SROOT].serializable); }
   get referenceTarget() { return this[SROOT]?.referenceTarget ?? null; }
-  set referenceTarget(v) { if (this[SROOT]) this[SROOT].referenceTarget = v === null ? null : str(v); }
+  set referenceTarget(v) { if (this[SROOT]) { this[SROOT].referenceTarget = v === null ? null : str(v); K.retargets = true; } }
   get innerHTML() { return $.html(this, false, htmlScripting(this)); }
   set innerHTML(v) { setHTML(this, this, v, 'ShadowRoot innerHTML'); }
   getHTML(options) { return htmlWith(this, options); }
@@ -1589,6 +1591,7 @@ const makeShadow = (host, mode, options) => {
   hide(host, SMODE, mode);
   const s = $.shadow(host, true, mode === 'closed');
   hide(s, SROOT, options);
+  if (options.referenceTarget != null) K.retargets = true;
   if (options.slotAssignment === 'manual') $.setSlotMode(s, true);
   const d = docOf(host), registry = options.registry === undefined ? documentRegistry(d) : options.registry;
   if (registry !== globalRegistry(d)) setRegistry(s, registry);

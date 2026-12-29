@@ -12,7 +12,7 @@ const { chromium } = createRequire(deps + '/')('playwright-core');
 // Fill every HTTP/1 slot for the origin. Cancel a queued request, then release a
 // slot by aborting an active read. Only the surviving request should arrive.
 async function checkConnections(page) {
-  const perOrigin = 24; // PER_ORIGIN in src/native/http1.c
+  const perOrigin = 24; // PER_ORIGIN in src/ks_http1.goose
   const seen = [];
   const server = createServer((req, res) => {
     seen.push(req.url);

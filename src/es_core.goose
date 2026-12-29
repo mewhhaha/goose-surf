@@ -412,6 +412,7 @@ struct RememberedSize {
     told: i64 = -1, tell: bool = false,
 }
 struct ParserForm { control: i64, owner: i64 }
+struct Radio { node: i64, first: i64, next: i64 = -1, last: i64 }
 struct DNodeExt {
     states: i32 = -1,    // a custom element's states, between spaces
     remembered: i32 = -1,
@@ -1144,6 +1145,9 @@ struct SvgBox { box: Rect = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, w: f64 = 0.
 // What #svgView() in an address says, or -1.
 struct SvgSpec { box: i64, fit: i64, form: i64 }
 struct SvgPan { x: f64, y: f64, scale: f64 }
+// Where a drawing would paint, in device pixels, while nothing is painted: it
+// is seen from (x, y) on. `all`: anywhere. `left`: how much more to look at.
+struct Ink { on: bool = false, all: bool = false, left: i64 = 65536, x: i64 = 0, y: i64 = 0, x0: f64 = 1.0e9, y0: f64 = 1.0e9, x1: f64 = -1.0e9, y1: f64 = -1.0e9 }
 struct SvgContext { parent: i64, owner: i64, resource: i64, matrix: f64[6], bounds: Rect }
 // The bounds of what a box shows, empty at first.
 struct Reach { l: f64 = 1.0e9, t: f64 = 1.0e9, r: f64 = -1.0e9, b: f64 = -1.0e9 }
@@ -1587,6 +1591,11 @@ root struct Es {
     doc_attrs_bloom: u64 = 0,
     any_on_attr: bool = false,
     element_ver: i64 = 0, // element inserted or removed, including moves between parents
+    form_ver: i64 = 0,    // what may change a control's form, name or kind; not its value
+    radios: Radio[>..] = [],       // the radio buttons of the trees asked about, linked by group
+    radio_at: dictionary<i64, i64> = dictionary<i64, i64> {}, // node -> its place in radios
+    radio_roots: dictionary<i64, bool> = dictionary<i64, bool> {}, // those trees
+    radio_ver: i64 = -1,
     render_all: i64 = 0,   // last change that may affect any document
     scroll_seq: i64 = 0,   // how often anything was scrolled
     render_tree: i64 = 0,  // last mutation in any connected document
@@ -2210,6 +2219,8 @@ root struct Es {
     svg_context: i64 = -1,
     svg_image_zoom: f64 = 1.0,
     svg_contexts: SvgContext[>..] = [],
+    ink: Ink = Ink {},
+    win_x: i64 = 0, win_y: i64 = 0, // where the pixels start that a layer has, see layer_window
     svg_pan: dictionary<i64, SvgPan> = dictionary<i64, SvgPan> {},
     svg_has_foreign: bool = false,
     svg_has_blend: bool = false,
@@ -2839,8 +2850,9 @@ fn units_to_utf8(out: u8[>..]&, u: const u16[:]) {
         }
         if i >= ulen { return; }
     }
-    // Non-ASCII tail: convert directly in C when available.
-    if HAS_JIT {
+    // Non-ASCII tail: convert directly in C when available. What a long text
+    // doesn't fill of this room would stay in memory.
+    if HAS_JIT && ulen - i < 1048576 {
         out.resize(base + i + (ulen - i) * 3, 0);
         let written = jit_u16_to_utf8_tail(out[base..], u, i);
         if written >= 0 {
@@ -4870,6 +4882,23 @@ fn el_truncate(es: Es&, obj: i64, n: i64) {
     }
     es.objs[obj].el_len = n as u32;
 }
+// Take n elements from place `at` on out of a dense array. The shorter side
+// moves. When that is the front, the array begins later and leaves its first
+// slots to the collector. Short arrays stay where they are, so that a small
+// queue doesn't wander through the arena.
+fn el_remove(es: Es&, obj: i64, at: i64, n: i64) {
+    let o = es.objs[obj];
+    proto_touch(es, obj);
+    let s: i64 = o.el_start;
+    let end = s + (o.el_len as i64);
+    let next = s + at + n;
+    if at < end - next && end - next > 32 {
+        es.els[s + n..next].move_from(es.els[s..s + at]);
+        es.objs[obj].el_start = (s + n) as u32;
+        es.objs[obj].el_cap = ((o.el_cap as i64) - n) as u32;
+    } else { es.els[s + at..end - n].move_from(es.els[next..end]); }
+    es.objs[obj].el_len = (end - s - n) as u32;
+}
 fn array_new(es: Es&) -> i64 { return obj_new(es, js_intrinsic(es, P_ARRAY), OC_ARRAY); }
 fn array_from_vals(es: Es&, vals: const Val[:]) -> i64 {
     let a = array_new(es);
@@ -5174,8 +5203,12 @@ fn nd_slot_start(es: const Es&, n: i64) -> i64 { let x = es.nodes[n].ext; if x <
 fn nd_slot_len(es: const Es&, n: i64) -> i64 { let x = es.nodes[n].ext; if x < 0 { return 0; } return es.node_ext[x].slot_len; }
 fn nd_slot_manual(es: const Es&, n: i64) -> bool { let x = es.nodes[n].ext; if x < 0 { return false; } return es.node_ext[x].slot_manual; }
 fn nd_shadow_closed(es: const Es&, n: i64) -> bool { let x = es.nodes[n].ext; if x < 0 { return false; } return es.node_ext[x].shadow_closed; }
-// Consecutive import ranges for a single stylesheet owner.
+// Consecutive import ranges for a single stylesheet owner. Its sheet is also
+// known by the number of its text, which another text can get.
 fn clear_sheet_sources(es: Es&, n: i64) {
+    let sheet = ((n + 1) << 32) | nd_value(es, n);
+    es.sheet_by_str.remove(sheet);
+    es.sheet_by_str.remove(sheet | (1 << 31));
     var key = n << 32;
     while es.sheet_sources.contains(key) {
         es.sheet_sources.remove(key);
@@ -5260,6 +5293,7 @@ fn parsed_form_get(es: const Es&, control: i64) -> i64 {
     return es.parser_form_pairs[at].owner;
 }
 fn parsed_form_remove_at(es: Es&, at: i64) {
+    es.form_ver += 1;
     let end = es.parser_form_pairs.len - 1;
     es.parser_form.remove(es.parser_form_pairs[at].control);
     if at < end {
@@ -5274,6 +5308,7 @@ fn parsed_form_remove(es: Es&, control: i64) {
     if at >= 0 { parsed_form_remove_at(es, at); }
 }
 fn parsed_form_insert(es: Es&, control: i64, owner: i64) {
+    es.form_ver += 1;
     let at = dict_or(es.parser_form, control, -1);
     if at >= 0 { es.parser_form_pairs[at].owner = owner; }
     else {

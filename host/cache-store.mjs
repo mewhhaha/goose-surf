@@ -1,3 +1,21 @@
+// Rows stay in the order they were stored, all of them and those of each URL.
+const cacheTable = () => ({rows:new Set(), byURL:new Map()});
+const cacheKey = url => url.split('#', 1)[0];
+const addCached = ({rows, byURL}, row) => {
+  const key = cacheKey(row.request.url), same = byURL.get(key);
+  rows.add(row);
+  if (same) same.add(row); else byURL.set(key, new Set([row]));
+};
+const dropCached = ({rows, byURL}, row) => {
+  const key = cacheKey(row.request.url), same = byURL.get(key);
+  rows.delete(row);
+  same.delete(row);
+  if (!same.size) byURL.delete(key);
+};
+// The only rows that a request can match.
+const cachedNear = ({rows, byURL}, request, opts) =>
+  [...(request && !opts?.ignoreSearch ? byURL.get(cacheKey(request.url)) ?? [] : rows)];
+
 // One store per browser context. The standalone document uses the same
 // operations locally. No Request, Response or AbortSignal crosses the bridge.
 export class CacheStore {
@@ -43,7 +61,7 @@ export class CacheStore {
       if (!cache) {
         const size = 256 + name.length * 2;
         if (this.#size + size > limit) return {error:'QuotaExceededError'};
-        cache = {id:++this.#serial, linked:true, owners:new Set(), rows:[], size};
+        cache = {id:++this.#serial, linked:true, owners:new Set(), ...cacheTable(), size};
         this.#size += size;
         this.#partitions.set(key, partition);
         names.set(name, cache);
@@ -77,7 +95,7 @@ export class CacheStore {
     if (op === 'find') {
       for (const [k,cache] of names) {
         if (name !== undefined && name !== k) continue;
-        const hit = cache.rows.find(row => matches(row,query,options));
+        const hit = cachedNear(cache,query,options).find(row => matches(row,query,options));
         if (hit) return {value:hit.response};
       }
       return {};
@@ -85,41 +103,39 @@ export class CacheStore {
     const cache = handles.get(cacheId);
     if (!cache?.owners.has(owner)) return {error:'InvalidStateError'};
     if (op === 'put') {
-      const added = [];
+      const added = cacheTable(), dropped = new Set();
       let delta = 0;
       for (const entry of entries) {
-        if (added.some(row => matches(row,entry.request))) return {error:'InvalidStateError'};
+        const hit = row => matches(row,entry.request);
+        if (cachedNear(added,entry.request).some(hit)) return {error:'InvalidStateError'};
         // Account for the already encoded body without serializing it again.
         const {body, ...metadata} = entry.response;
         const size = 128 + (body?.length ?? 0) + 2 * JSON.stringify({...entry, response:metadata}).length;
         delta += size;
-        added.push({...entry, size});
+        addCached(added, {...entry, size});
+        for (const row of cachedNear(cache,entry.request)) if (hit(row)) dropped.add(row);
       }
-      const kept = cache.rows.filter(row => {
-        if (!added.some(item => matches(row,item.request))) return true;
-        delta -= row.size;
-        return false;
-      });
+      for (const row of dropped) delta -= row.size;
       if (this.#size + delta > limit) return {error:'QuotaExceededError'};
-      cache.rows = kept.concat(added);
+      for (const row of dropped) dropCached(cache,row);
+      for (const row of added.rows) addCached(cache,row);
       cache.size += delta;
       this.#size += delta;
       return {};
     }
-    const hit = row => matches(row,query,options);
-    if (op === 'match') return {value:cache.rows.find(hit)?.response};
+    const near = cachedNear(cache,query,options), hit = row => matches(row,query,options);
+    if (op === 'match') return {value:near.find(hit)?.response};
     if (op === 'delete') {
       let removed = 0;
-      cache.rows = cache.rows.filter(row => {
-        if (!hit(row)) return true;
+      for (const row of near.filter(hit)) {
+        dropCached(cache,row);
         removed += row.size;
-        return false;
-      });
+      }
       cache.size -= removed;
       this.#size -= removed;
       return {value:removed !== 0};
     }
-    return {value:cache.rows.filter(hit).map(row => op === 'keys' ? row.request : row.response)};
+    return {value:near.filter(hit).map(row => op === 'keys' ? row.request : row.response)};
   }
 }
 

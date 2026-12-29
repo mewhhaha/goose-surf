@@ -607,6 +607,12 @@ const hasActivation = n => {
 const ACTIVE_TAGS = new Set(['a', 'area', 'button', 'input', 'label', 'summary']);
 const FORWARDED = ['pointerId', 'pointerType', 'isPrimary', 'clientX', 'clientY', 'screenX', 'screenY', 'button', 'buttons', 'altKey', 'ctrlKey', 'metaKey', 'shiftKey'];
 const isInteractive = n => { if ($.ns(n) !== 0) return $.ns(n) === 1 && $.name(n) === 'a' && ($.attr(n, 'href') ?? $.attr(n, 'xlink:href')) !== null; const t = $.name(n); return ['button', 'details', 'embed', 'iframe', 'label', 'select', 'textarea'].includes(t) || (t === 'input' && n.type !== 'hidden') || (t === 'a' && $.attr(n, 'href') !== null) || ((t === 'audio' || t === 'video') && $.attr(n, 'controls') !== null) || (t === 'img' && $.attr(n, 'usemap') !== null); };
+// What a user changes goes straight to the control. A page can watch a control
+// with an accessor of its own on the element, as React does, and must find there
+// that the state is no longer what it last saw.
+const settersOf = proto => { const own = k => Object.getOwnPropertyDescriptor(proto, k)?.set; return { value: own('value'), checked: own('checked'), indeterminate: own('indeterminate') }; };
+const INPUT_SET = settersOf(HTMLInputElement.prototype), AREA_SET = settersOf(HTMLTextAreaElement.prototype);
+const userSets = (n, k, v) => { Reflect.apply(($.name(n) === 'textarea' ? AREA_SET : INPUT_SET)[k], n, [v]); };
 const toggleInput = (n, trusted = true) => { syncControl(n, trusted); fire(n, new Event('input', { bubbles: true, composed: true })); fireSimple(n, 'change', true); };
 // CDP can commit a value without synthesizing keystrokes or a click.
 // Validate the whole selection before changing any option.
@@ -618,7 +624,7 @@ const changeControl = (n, value) => {
   if (type === 'checkbox' || type === 'radio') {
     const checked = type === 'checkbox' ? value === true : n.value === str(value);
     if (n.checked === checked) return false;
-    n.checked = checked;
+    userSets(n, 'checked', checked);
   } else if (tag === 'select') {
     const many = n.multiple && Array.isArray(value);
     const requested = many ? value.map(str) : [value == null ? '' : str(value)];
@@ -638,7 +644,7 @@ const changeControl = (n, value) => {
     if (n.readOnly) return 'control is read-only';
     const want = value == null ? '' : str(value);
     if (n.value === want) return false;
-    n.value = want;
+    userSets(n, 'value', want);
   }
   fire(n, new InputEvent('input', { bubbles:true, composed:true }));
   fireSimple(n, 'change', true);
@@ -671,8 +677,8 @@ K.click = (target, ev, trusted, onLabel = false) => {
   if (t === 'checkbox' || t === 'radio') {
     if (trusted && $.disabled(a)) return send();
     const before = a.checked, ind = a.indeterminate, prev = t === 'radio' ? radioGroup(a).find(r => r.checked) : null;
-    if (t === 'checkbox') { a.checked = !before; a.indeterminate = false; } else a.checked = true;
-    undo = () => { a.checked = before; a.indeterminate = ind; if (prev) prev.checked = true; };
+    if (t === 'checkbox') { userSets(a, 'checked', !before); userSets(a, 'indeterminate', false); } else userSets(a, 'checked', true);
+    undo = () => { userSets(a, 'checked', before); userSets(a, 'indeterminate', ind); if (prev) userSets(prev, 'checked', true); };
     if (!send()) { undo(); return false; }
     if (a.type !== t) { if (clickWorks(a, target, ev, trusted)) return true; }
     else if (a.checked !== before && $.connected(a)) toggleInput(a, trusted);
@@ -2211,7 +2217,7 @@ const defaultKey = p => {
   if (n && $.name(n) === 'input' && n.type === 'radio' && MOVE[k]) { const g = radioGroup(n).filter(r => !$.disabled(r)), i = g.indexOf(n), to = g[(i + (k === 'ArrowDown' || k === 'ArrowRight' ? 1 : g.length - 1)) % g.length]; if (to && to !== n) { K.focus(to); to.click(); } return; }
   if (n && $.name(n) === 'input' && n.type === 'range' && (MOVE[k] || k === 'PageUp' || k === 'PageDown')) {
     const old = n.value, lo = minOf(n), hi = Math.max(lo, maxOf(n)), any = lc($.attr(n, 'step') || '') === 'any';
-    if (k === 'Home' || k === 'End') n.value = String(k === 'Home' ? lo : hi);
+    if (k === 'Home' || k === 'End') userSets(n, 'value', String(k === 'Home' ? lo : hi));
     else {
       const { vertical, reverse, sideways } = sliderAxis(n);
       const left = vertical ? sideways : reverse;
@@ -2219,7 +2225,7 @@ const defaultKey = p => {
                  k === (left ? 'ArrowLeft' : 'ArrowRight');
       let by = any ? (hi - lo) / 100 : parseFloat($.attr(n, 'step')) || 1;
       if (k === 'PageUp' || k === 'PageDown') by = Math.max(by, (hi - lo) / 10);
-      n.value = String(Math.max(lo, Math.min(hi, Number(n.value) + (up ? by : -by))));
+      userSets(n, 'value', String(Math.max(lo, Math.min(hi, Number(n.value) + (up ? by : -by)))));
     }
     if (n.value !== old) toggleInput(n);
     return;
@@ -2655,7 +2661,7 @@ const slide = p => {
   const n = working.slider, { at, travel } = sliderPoint(n, p);
   const f = travel ? at / travel : 0;
   const lo = minOf(n), hi = Math.max(lo, maxOf(n)), old = n.value;
-  n.value = String(lo + Math.max(0, Math.min(1, f)) * (hi - lo));
+  userSets(n, 'value', String(lo + Math.max(0, Math.min(1, f)) * (hi - lo)));
   if (n.value !== old) fire(n, new Event('input', { bubbles: true, composed: true }));
 };
 const grabSlider = (n, p) => {
@@ -2672,7 +2678,7 @@ const stepNumber = (n, up) => {
   if (v === null || v === n.value) return false;
   if (!fire(n, new InputEvent('beforeinput', { bubbles: true, cancelable: true, composed: true, inputType: 'insertText', data: v }))) return false;
   if (K.left || !$.connected(n)) return false;
-  n.value = v;
+  userSets(n, 'value', v);
   syncControl(n, true);
   fire(n, new Event('input', { bubbles: true, composed: true }));
   return !K.left;
