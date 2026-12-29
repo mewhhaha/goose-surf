@@ -5588,7 +5588,7 @@ fn css_registered(es: Es&) {
             if !str_eq_ascii(es, r.syntax, "*") { es.reg_at.remove(r.name); }
             continue;
         }
-        es.cvars.push(CssVar { name: r.name as i32, val: v as i32, next: -1, lev: 0, how: 3 });
+        css_var_add(es, CssVar { name: r.name as i32, val: v as i32, next: -1, lev: 0, how: 3 });
         es.regs[i].slot = es.cvars.len - 1;
     }
 }
@@ -7528,7 +7528,7 @@ recursive fn style_tree(es: Es&, n: i64) {
 // that aren't inherited.
 fn css_vars_start(es: Es&, up: i64) -> i64 {
     if es.regs.len == 0 { return up; }
-    es.cvars.push(CssVar { name: -2, val: -1, next: up as i32, lev: 0, how: 3 });
+    css_var_add(es, CssVar { name: -2, val: -1, next: up as i32, lev: 0, how: 3 });
     return es.cvars.len - 1;
 }
 // Full cascades need the before-change values to start new transitions.
@@ -9936,7 +9936,7 @@ fn style_values(es: Es&, n: i64, text: i64, part: i64) -> i64 {
     for i in m..es.decls.len {
         let d = es.decls[i];
         if d.prop != -2 { continue; }
-        es.cvars.push(CssVar { name: d.name, val: d.v.s, next: es.styles[st].vars, lev: es.cur_key });
+        css_var_add(es, CssVar { name: d.name, val: d.v.s, next: es.styles[st].vars, lev: es.cur_key });
         es.styles[st].vars = (es.cvars.len - 1) as i32;
     }
     let head = es.styles[st].vars;
@@ -10940,7 +10940,7 @@ fn style_decls(es: Es&, st: i64, d0: i64, dn: i64, pass: i64, imp: bool) {
                         img_taint = es.cvars[old].image_taint;
                     }
                 }
-                es.cvars.push(CssVar { name: d.name, val: d.v.s, next: es.styles[st].vars, taint: taint, image_taint: img_taint, lev: es.cur_key, scope: es.cur_root, base: d.base });
+                css_var_add(es, CssVar { name: d.name, val: d.v.s, next: es.styles[st].vars, taint: taint, image_taint: img_taint, lev: es.cur_key, scope: es.cur_root, base: d.base });
                 es.styles[st].vars = (es.cvars.len - 1) as i32;
             }
             continue;
@@ -10988,7 +10988,7 @@ fn style_keep(es: Es&, st: i64, name: i64, text: i64, source: i64 = -1) {
     // Layout reads the picture of a float's shape.
     if text >= 0 && str_eq_ascii(es, name, "shape-outside") { css_want(es, text, source, IMG_MASK); }
     if text >= 0 && str_starts_ascii(es, name, "marker") { filter_want(es, text, source, IMG_SERVER); }
-    es.cvars.push(CssVar { name: name as i32, val: text as i32, next: es.styles[st].vars, lev: es.cur_key, scope: es.cur_root });
+    css_var_add(es, CssVar { name: name as i32, val: text as i32, next: es.styles[st].vars, lev: es.cur_key, scope: es.cur_root });
     es.styles[st].vars = (es.cvars.len - 1) as i32;
     es.styles[st].has_own_kept = true;
     es.styles[st].kept_mask = es.styles[st].kept_mask | ((1 as u64) << ((name & 63) as u64));
@@ -12463,6 +12463,18 @@ fn css_font_vars(es: Es&, st: i64) {
         }
     }
     es.re_resolving_font_vars = false;
+}
+fn css_untyped(es: const Es&, name: i64) -> bool {
+    if name < 0 { return true; }
+    let s = es.strs[name];
+    return s.len > 1 && es.units[s.start] as i64 == '-' && es.units[s.start + 1] as i64 == '-' &&
+        (es.regs.len == 0 || !es.reg_at.contains(name));
+}
+fn css_var_add(es: Es&, entry: CssVar) {
+    var v = entry;
+    v.kept = v.next;
+    if v.next >= 0 && css_untyped(es, es.cvars[v.next].name) { v.kept = es.cvars[v.next].kept; }
+    es.cvars.push(v);
 }
 // Drop the entries from `len` on, which only a passing scope had.
 fn css_vars_cut(es: Es&, len: i64) {

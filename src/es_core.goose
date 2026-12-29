@@ -663,7 +663,8 @@ struct ActRule { rule: i32, origin: i32, root: i32, flags: u8 = 0 }
 // A custom property (or one only script asks for) of a style, linked to those
 // before it and the inherited ones. how: 0 as written, 1 being worked out, 2 in
 // a cycle, 3 known (val is -1 when there is none).
-struct CssVar { name: i32, val: i32, next: i32, how: u8 = 0, taint: bool = false, unit_deps: u8 = 0, image_taint: bool = false, lev: i64 = 0, scope: i32 = -1, base: i32 = -1 }
+// `kept` is the next entry that isn't a custom property without a type.
+struct CssVar { name: i32, val: i32, next: i32, how: u8 = 0, taint: bool = false, unit_deps: u8 = 0, image_taint: bool = false, lev: i64 = 0, scope: i32 = -1, base: i32 = -1, kept: i32 = -1 }
 // A cascade layer inside another (or -1), where it is named, and its place in
 // the order once sheets are collected.
 struct CssLayer { up: i64, name: i64, seq: i64 = -1, at: i64 = 0 }

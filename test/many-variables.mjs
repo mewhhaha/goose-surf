@@ -76,7 +76,8 @@ try {
     return p.getAnimations().map(a => a.transitionProperty);
   }), ['--late'], 'a type that comes with the change');
 
-  // Eight times as many variables: eight times the work, or 64 if each looks at all.
+  // Eight times as many variables: eight times the work, or 64 if each looks at
+  // all. Below them the elements have no more to do than below few.
   await page.goto('about:blank');
   await page.setContent('<!doctype html><style id=sheet></style><body>');
   const time = (count, what) => page.evaluate(([count, what]) => {
@@ -95,7 +96,7 @@ try {
     }
     return best;
   }, [count, what]);
-  for (const [what, most] of [['own', 20]]) {
+  for (const [what, most] of [['own', 20], ['inherited', 3]]) {
     const few = await time(400, what), many = await time(3200, what);
     console.log(`${what}: ${few.toFixed(1)} ms with 400 variables, ${many.toFixed(1)} ms with 3200`);
     assert.ok(many < most * Math.max(few, 1), `${what}: ${many} ms with 3200 variables, ${few} ms with 400`);
