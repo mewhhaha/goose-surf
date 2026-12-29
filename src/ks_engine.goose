@@ -5,6 +5,7 @@ import ks_prelude;
 import ks_prelude_io;
 import ks_sandbox;
 import ks_linux;
+import ks_discard;
 import es_gc;
 import es_jit;
 import ks_canvas;
@@ -15,6 +16,8 @@ import os;
 // lines set aside during a dialog or debugger pause come first. A body that
 // is cut short ends the input.
 fn next_line(es: Es&, line: u8[>..]&, raw_body: u8[>..]&) -> bool {
+    ks_linux::discard(line[..]);
+    ks_linux::discard(raw_body[..]);
     line.clear();
     raw_body.clear();
     if es.inq.len > 0 {
@@ -45,6 +48,8 @@ fn host_clock(es: Es&) { clock_tick(es); }
 // The running tick has begun already, so the time counts from the next one.
 fn host_timer_base(es: Es&) -> i64 { return page_ticks(es) + 1; }
 fn clock_tick(es: Es&) { es.now_ticks = page_ticks(es); }
+
+const LONG_TASK: i64 = 500; // 50 ms, see LONG in src/web/8-r-tasks.js
 
 // Posted messages and immediate navigations need no clock tick. Give each
 // task a microtask checkpoint. Bound each turn so a continuous exchange
@@ -492,6 +497,7 @@ recursive fn handle(es: Es&, line: const u8[:], raw_body: const u8[:]) -> bool {
             let before = heap_used(es);
             es.gc_finish = true;   // text too, however little there is
             if !gc_collect(es) { reply_error(es, id, "Cannot collect while running script"); return false; }
+            give_back(es);
             if !stats { reply_empty(es, id); return false; }
             let after = heap_used(es);
             reply_open(es, id);
@@ -770,6 +776,12 @@ fn main() {
         let took_by = es.realm;
         if !waiting {
             run_microtasks(es);
+            // The page keeps an entry about a long task. Behind the garbage of
+            // that task, it would hold the room of all of it.
+            if page_ticks(es) - began >= LONG_TASK {
+                if es.out.len > 0 { out_flush(es); }
+                gc_idle(es);
+            }
             task_over(es, took_by, began);
         }
         if queued && batch < 32 {
@@ -796,7 +808,7 @@ fn main() {
         }
         for id in es.collected_awaits { reply_error(es, id, "Promise was collected"); }
         es.collected_awaits.clear();
-        if batch == 0 { report_idle(es); }
+        if batch == 0 { report_idle(es); tidy_arrays(es); }
         if es.gl_release.len > 0 { graphics_release(es); }
         if !next_line(es, line, raw_body) { return; }
     }
