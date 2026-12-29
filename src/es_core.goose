@@ -1200,6 +1200,10 @@ struct Clip { x0: f64, y0: f64, x1: f64, y1: f64, r: i64 = -1, box: i64 = -1, up
 // A box fixed to the viewport, with the clips and transforms in it: what moves
 // along when the page scrolls. `apart` when something else bears on its place.
 struct FixedBox { b: i64, clip0: i64, clip1: i64, tf0: i64, tf1: i64, form0: i64, form1: i64, apart: bool }
+// A sticky box, or the contents of a box that scrolls, with the clips and
+// transforms in it: what moves when that is scrolled. `apart` when not all of it
+// moves alike.
+struct MovedBox { b: i64, scrolls: bool, clip0: i64, clip1: i64, tf0: i64, tf1: i64, form0: i64, form1: i64, apart: bool }
 // A colour in its space. `none` has a bit for each component given as that,
 // 8 for the alpha.
 struct Col { ok: bool, sp: i64 = 0, a: f64 = 0.0, b: f64 = 0.0, c: f64 = 0.0, al: f64 = 1.0, none: i64 = 0 }
@@ -1419,7 +1423,7 @@ root struct AwayView {
     // and where they are
     clips: Clip[>..] = [], tforms: TForm[>..] = [], form3: Form3[>..] = [], cut_forms: bool = false, doc_w: f64 = 0.0, doc_h: f64 = 0.0,
     doc_back: bool = false, doc_up: bool = false, icb: Rect = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, ext_l: f64 = 0.0, ext_t: f64 = 0.0,
-    ext_tf: i64 = -1, placed_absolute: bool = false, placed_fixed: FixedBox[>..] = [], anchor_frags: i64[>..] = [],
+    ext_tf: i64 = -1, placed_absolute: bool = false, placed_fixed: FixedBox[>..] = [], placed_moved: MovedBox[>..] = [], anchor_frags: i64[>..] = [],
     escaped_extents: ScrollExtent[>..] = [], loose_reach: LooseReach[>..] = [], reach_odd: bool = false, reach_back: bool = false, reach_x: f64 = 0.0,
     reach_y: f64 = 0.0, saw_sticky: bool = false,
 }
@@ -2153,6 +2157,8 @@ root struct Es {
     placement_pending: bool = false,
     placed_absolute: bool = false,
     placed_fixed: FixedBox[>..] = [],
+    placed_moved: MovedBox[>..] = [], // outer ones first
+    placed_loose: i64 = 0,      // how many boxes were placed that don't move with all they are in
     anchor_frags: i64[>..] = [],
     flow_frags: i64 = 0, flow_text: i64 = 0,
     layout_seq: i64 = 0,        // counts layouts
