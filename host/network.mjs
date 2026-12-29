@@ -223,6 +223,7 @@ const fromData = url => {
 const CACHE_MAX_ENTRIES = 8192;
 const CACHE_MAX_BYTES = 512 * 1024 * 1024;
 const CACHE_MAX_HEAP_BYTES = 64 * 1024 * 1024;
+const CACHE_MAX_UNCHECKED = 8 * 1024 * 1024;
 const CACHE_MAX_ITEM = 12 * 1024 * 1024;
 const CACHEABLE_STATUS = new Set([200, 203, 204, 206, 300, 301, 404, 405, 410, 414, 501]);
 
@@ -1095,6 +1096,10 @@ let _lastFilled = null;
 const filledHeap = new Set();
 let filledHeapBytes = 0;
 let _lastFilledHeap = null;
+// Answers that are never fresh and can't be checked with the server, oldest
+// first, and their caches. Only force-cache and only-if-cached read them.
+const unchecked = new Map();
+let uncheckedBytes = 0;
 
 // Most requests have no followers. Allocate a promise only when another
 // request actually needs to wait for this representation.
@@ -1159,6 +1164,25 @@ export class HttpCache {
       }
     }
   }
+  _forget(e) {
+    e.bytes.releaseRaw?.();
+    this._resize(-e.bytes.length, -e.heapBytes);
+    this._count--;
+    if (unchecked.delete(e)) uncheckedBytes -= e.bytes.length;
+  }
+  _limitUnchecked(e) {
+    const canCheck = e.status !== 206 && (e.etag || e.lastModified), life = e.noCache ? null : e._lifetime;
+    if (canCheck || life !== null && e.age < life + (e.swr ?? 0)) return;
+    unchecked.set(e, this);
+    uncheckedBytes += e.bytes.length;
+    // The last one stays, whatever its size.
+    while (uncheckedBytes > CACHE_MAX_UNCHECKED && unchecked.size > 1) {
+      const [{ url }, cache] = unchecked.entries().next().value;
+      // A page can still wait for them. This reads those that the native host has outside.
+      for (const old of cache._entries.get(url)) void old.bytes.bytes;
+      cache._dropUrl(url);
+    }
+  }
   _dropOldest() { this._dropUrl(this._entries.keys().next().value); }
   _dropOldestHeap() {
     for (const [k, list] of this._entries) {
@@ -1171,11 +1195,7 @@ export class HttpCache {
   _dropUrl(key) {
     const list = this._entries.get(key);
     if (!list) return;
-    for (const e of list) {
-      e.bytes?.releaseRaw?.();
-      this._resize(-e.bytes.length, -e.heapBytes);
-      this._count--;
-    }
+    for (const e of list) this._forget(e);
     this._entries.delete(key);
     const b = nvsBase(key);
     const set = this._byBase.get(b);
@@ -1183,9 +1203,9 @@ export class HttpCache {
   }
   clear() {
     for (const list of this._entries.values()) {
-      for (const e of list) e.bytes?.releaseRaw?.();
+      for (const e of list) this._forget(e);
     }
-    this._entries.clear(); this._byBase.clear(); this._resize(-this._bytes, -this._heapBytes); this._count = 0;
+    this._entries.clear(); this._byBase.clear();
   }
   clearOrigin(origin) {
     for (const [k] of [...this._entries]) {
@@ -1414,10 +1434,7 @@ export class HttpCache {
       if (list[i].sig === sig) { prevIdx = i; break; }
     }
     if (prevIdx >= 0) {
-      const old = list[prevIdx];
-      if (old.bytes._rawHandle > 0) old.bytes.releaseRaw();
-      this._resize(-old.bytes.length, -old.heapBytes);
-      this._count--;
+      this._forget(list[prevIdx]);
       list.splice(prevIdx, 1);
     }
     list.push(entry);
@@ -1431,6 +1448,7 @@ export class HttpCache {
     }
     this._resize(bytes.length, heapBytes);
     this._count++;
+    this._limitUnchecked(entry);
     while (this._count > CACHE_MAX_ENTRIES) this._dropOldest();
     while (filledBytes > CACHE_MAX_BYTES) filled.values().next().value._dropOldest();
     while (filledHeapBytes > CACHE_MAX_HEAP_BYTES) filledHeap.values().next().value._dropOldestHeap();
@@ -1523,9 +1541,7 @@ export class HttpCache {
       if (list[i].sig === sig) { prevIdx = i; break; }
     }
     if (prevIdx >= 0) {
-      list[prevIdx].bytes?.releaseRaw?.();
-      this._resize(-list[prevIdx].bytes.length, -list[prevIdx].heapBytes);
-      this._count--;
+      this._forget(list[prevIdx]);
       list.splice(prevIdx, 1);
     }
     list.push(entry);
@@ -1539,6 +1555,7 @@ export class HttpCache {
     }
     this._resize(bytes.length, heapBytes);
     this._count++;
+    this._limitUnchecked(entry);
     while (this._count > CACHE_MAX_ENTRIES) this._dropOldest();
     while (filledBytes > CACHE_MAX_BYTES) filled.values().next().value._dropOldest();
     while (filledHeapBytes > CACHE_MAX_HEAP_BYTES) filledHeap.values().next().value._dropOldestHeap();
