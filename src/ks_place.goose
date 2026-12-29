@@ -5,6 +5,7 @@ import ks_layout;
 import ks_case;
 import ks_motion;
 import ks_reach;
+import ks_keep;
 
 const SF_POS: i64 = 1;
 const SF_XFORM: i64 = 2;
@@ -5892,7 +5893,7 @@ fn caret_at(es: Es&, vx: f64, vy: f64, root: i64) -> i64, i64 {
     var best: i64 = -1;
     var into = 0.0;
     var best_box: i64 = -1;
-    for r in es.boxes.len {
+    for r in boxes_in_order(es) {
         let first = es.boxes[r].f0;
         // The pieces of a text box follow each other: look at it once.
         var b: i64 = -1;
@@ -5923,7 +5924,7 @@ fn caret_at(es: Es&, vx: f64, vy: f64, root: i64) -> i64, i64 {
             let dx = max(0.0, max(x0 - x, x - (x0 + f.w)));
             let line = if q.vertical_stack { dx } else { dy };
             let along = if q.vertical_stack { dy } else { dx };
-            if line < best_y || line == best_y && (along < best_x || along == best_x && b < best_box) {
+            if line < best_y || line == best_y && (along < best_x || along == best_x && box_before(es, b, best_box)) {
                 best_y = line; best_x = along; best = i; best_box = b;
                 into = if q.vertical_stack { y - y0 } else { x - x0 };
             }
@@ -8280,7 +8281,9 @@ recursive fn native_layout(es: Es&, id: i64, a0: Val, a1: Val, a2: Val) -> Val, 
         if a1.k == VK_STR { es.css_over.insert(key, a1.r); }
         else { es.css_over.remove(key); es.raster_motion.remove(n); }
         es.css_motion = true;
-        if touch_node(es, n) {
+        let light = touch_node(es, n);
+        keep_note(es, n, es.nodes[n].ns != 0);
+        if light {
             if key == n && before == after { style_mark_motion(es, n); }
             else { style_mark(es, n); }
         }
