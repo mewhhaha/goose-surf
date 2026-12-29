@@ -1044,8 +1044,8 @@ class Worker extends EventTarget {
   postMessage(message, options = undefined) {
     const id = workerId(this);
     need(1, arguments, "'postMessage' on 'Worker'");
-    const data = workerRecord(message, options);
-    if (workers.has(id)) $.post('workerMessage', JSON.stringify({ id, data }));
+    const [head, bytes] = workerRecord(message, options);
+    if (workers.has(id)) $.post('workerMessage', JSON.stringify({ id, ...head }), bytes);
   }
   terminate() {
     const id = workerId(this);
@@ -1073,12 +1073,12 @@ class SharedWorker extends EventTarget {
 }
 onHandlers(SharedWorker.prototype,['error']);
 tag(SharedWorker,'SharedWorker');
-K.workerEvent = m => {
+K.workerEvent = (m, bytes) => {
   const w = workers.get(m.id);
   if (!w) return;
   if (m.type === 'policy') mayLoad('worker', m.url, null, { asked: m.asked });
   else if (m.type === 'timed') { if (w._from !== undefined) K.recordResource('other', m.url, w._from, m); } // a shared worker isn't the page's
-  else if (m.type === 'message') deliver(w, unwire(m.data));
+  else if (m.type === 'message') deliver(w, receivedRecord(m, bytes));
   else if (m.plain) fire(w, new Event('error', { cancelable: true }));
   else if (fire(w, new ErrorEvent('error', { message: m.message, filename: m.filename, lineno: m.lineno, colno: m.colno, error: null, cancelable: true }))) fire(G, new ErrorEvent('error', { message: m.message, filename: m.filename, lineno: m.lineno, colno: m.colno, error: null, cancelable: true }));
 };
@@ -1253,7 +1253,7 @@ K.enterWorker = o => {
     onHandlers(G, ['message', 'messageerror']);
     for (const key of ['requestAnimationFrame', 'cancelAnimationFrame'])
       Object.defineProperty(G, key, { enumerable: true });
-    own('postMessage', function postMessage(message, options = undefined) { checkGlobal(this); need(1, arguments, "'postMessage' on 'DedicatedWorkerGlobalScope'"); $.post('workerSays', JSON.stringify({ data: workerRecord(message, options) })); }, true);
+    own('postMessage', function postMessage(message, options = undefined) { checkGlobal(this); need(1, arguments, "'postMessage' on 'DedicatedWorkerGlobalScope'"); const [head, bytes] = workerRecord(message, options); $.post('workerSays', JSON.stringify(head), bytes); }, true);
     own('close', function close() { checkGlobal(this); K.workerClosing = true; $.dropTimers(); $.post('close', '{}'); }, true);
   }
   const importScripts = { importScripts(...list) {
@@ -1285,18 +1285,18 @@ K.enterWorker = o => {
 };
 // What arrives before the script has run waits for it.
 let unheard = [];
-K.workerMessage = data => {
-  if (unheard) unheard.push(data);
+K.workerMessage = (m, bytes) => {
+  if (unheard) unheard.push([m, bytes]);
   else if (!K.workerClosing) {
     if (K.inSharedWorker) {
-      const {ports} = deserialize(unwire(data));
+      const {ports} = deserialize(unwire(m.data));
       const event = new MessageEvent('connect',{ports,source:ports[0],origin:G.origin,data:''});
       hide(event, MESSAGE_ORIGIN, K.comparisonOrigin());
       fire(G, event);
-    } else deliver(G,unwire(data));
+    } else deliver(G,receivedRecord(m, bytes));
   }
 };
-const listening = () => { const l = unheard; unheard = null; l.forEach(data => setTimeout(() => K.workerMessage(data), 0)); };
+const listening = () => { const l = unheard; unheard = null; l.forEach(([m, bytes]) => setTimeout(() => K.workerMessage(m, bytes), 0)); };
 K.workerRun = async ({ text, module, credentials, url, csp, endpoints, outside }) => {
   if (url && url !== K.url) { K.url = url; K.setWorkerLocation?.(url); }
   if (csp?.length) K.setPolicies(csp, endpoints);
