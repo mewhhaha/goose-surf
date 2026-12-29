@@ -2677,6 +2677,17 @@ fn text_adopt(es: Es&) {
     es.text_given.resize(left);
     es.text_given_at = 0;
 }
+// The same for one string, before its chain gets another use.
+fn text_adopt_one(es: Es&, id: i64) -> bool {
+    if id < es.text_seen {
+        var i = es.text_given.len - jit_free_strs() - 1;
+        while i >= es.text_given_at && es.text_given[i] != id { i -= 1; }
+        if i < es.text_given_at { return false; }
+    }
+    es.strs[id].chain = -1;
+    es.gc_candidates.push(id);
+    return true;
+}
 // Bytes of new text the collector may be able to free.
 fn text_pending(es: const Es&) -> i64 {
     return es.gc_text_size + (max(0, strs_len(es) - es.text_seen) + es.text_given.len) * 32;
@@ -3263,7 +3274,16 @@ fn traced_atom(es: Es&, u: const u16[:]) -> i64 {
     return id;
 }
 // The atom with this text, for a lookup. Unlike intern() it doesn't keep it.
-fn atom_of(es: Es&, id: i64) -> i64 { return if es.strs[id].atom == id { id } else { intern(es, id) }; }
+fn atom_of(es: Es&, id: i64) -> i64 {
+    let a: i64 = es.strs[id].atom;
+    if a >= 0 { return a; }
+    if !es.strs[id].managed || es.strs[id].chain == -2 && !text_adopt_one(es, id) { return intern(es, id); }
+    let known = existing_atom_h32(es, str_units(es, id), str_hash(es, id) as! u32);
+    if known >= 0 { return known; }
+    intern(es, id);
+    es.strs[id].managed = true;
+    return id;
+}
 fn traced_atom_ascii(es: Es&, b: const u8[:]) -> i64 {
     let traced = es.gc_floor > 0 && !es.gc_host && !es.loading_prelude;
     var out_h: i64[2] = [0, 0];
