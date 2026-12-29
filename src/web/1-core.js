@@ -1333,7 +1333,7 @@ const collection = (compute, proto, owner) => {
   return self;
 };
 const query = (root, sel, all) => {
-  const r = $.query(root, str(sel), all, docOf(root).compatMode === 'BackCompat');
+  const r = $.query(root, str(sel), all, quirky(root));
   if (r === undefined) fail('SyntaxError', `Failed to execute 'querySelector${all ? 'All' : ''}' on '${root.constructor.name}': '${sel}' is not a valid selector.`);
   return r;
 };

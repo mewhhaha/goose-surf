@@ -1634,6 +1634,43 @@ fn initial_text(es: Es&, w: const OwnWindow&, parent: i64, text: Val) -> bool {
     }
     return false;
 }
+// The first element below root with exactly this id, or -1.
+fn node_by_id(es: Es&, root: i64, id: i64) -> i64 {
+    let u = str_units(es, id);
+    let k = existing_atom(es, u, str_hash_units(u));
+    if k < 0 || u.len == 0 { return -1; }
+    var one = id_holder(es, k, root);
+    if one == -2 {
+        one = node_next(es, root, root);
+        while one >= 0 && !(es.nodes[one].kind == NK_ELEMENT && has_id(es, one, k)) { one = node_next(es, one, root); }
+    }
+    return one;
+}
+// Element.prototype.attributes (38), once the JS body has made the map, and
+// Document.prototype.getElementById (41). False leaves the call to the JS
+// body, which has the errors and everything that is not decided here.
+fn node_leaf(es: Es&, op: i64, base: i64, argc: i64) -> bool {
+    let this = es.stack[base - 1];
+    let n = node_of(es, this);
+    if n < 0 || es.nodes[n].kind != (if op == 38 { NK_ELEMENT } else { NK_DOCUMENT }) { return false; }
+    if op == 38 {
+        let w = es.dom_watch;
+        if w < 0 || es.realms.len != 1 || es.objs[w].el_len < 20 || es.objs[w].el_cap < 20 { return false; }
+        let sym = val_unpack(es.els[(es.objs[w].el_start as i64) + 19]);
+        let c = if sym.k == VK_SYM { own_prop(es, this.r, key_sym(sym.r)) } else { -1 };
+        if c < 0 { return false; }
+        let kept = val_unpack(es.props[c].v);
+        let p = if kept.k == VK_OBJ { own_prop(es, kept.r, atom(es, "attributes")) } else { -1 };
+        if p < 0 { return false; }
+        es.stack[base - 2] = val_unpack(es.props[p].v);
+    } else {
+        let id = arg(es, base, argc, 0);
+        if id.k != VK_STR { return false; }
+        es.stack[base - 2] = v_node(es, node_by_id(es, n, id.r));
+    }
+    es.sp = base - 1;
+    return true;
+}
 // Attribute writes with no type-specific follow-up. Keep conversion,
 // observer delivery, existing Attr wrappers and custom element reactions
 // in JS. Named attribute setters do not dispatch through this.setAttribute.
@@ -1778,6 +1815,7 @@ fn host_leaf(es: Es&, op: i64, base: i64, argc: i64) -> bool {
         es.sp = base - 1;
         return true;
     }
+    if op == 38 || op == 41 { return node_leaf(es, op, base, argc); }
     if op >= 11 && op <= 16 {
         let n = node_of(es, es.stack[base - 1]);
         if n < 0 { return false; }
@@ -2393,17 +2431,9 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         return v_bool(a >= 0 && es.names_used.contains(a)), true;
     }
     if id == 1689 {
-        // byId(root, id): the first element below root with exactly this id, or null
         let n = node_of(es, a0);
-        let u = str_units(es, web_str(es, arg(es, ab, argc, 1)));
-        let k = existing_atom(es, u, str_hash_units(u));
-        if n < 0 || k < 0 || u.len == 0 { return v_null(), true; }
-        var one = id_holder(es, k, n);
-        if one == -2 {
-            one = node_next(es, n, n);
-            while one >= 0 && !(es.nodes[one].kind == NK_ELEMENT && has_id(es, one, k)) { one = node_next(es, one, n); }
-        }
-        return v_node(es, one), true;
+        let id = web_str(es, arg(es, ab, argc, 1));
+        return v_node(es, if n < 0 { -1 } else { node_by_id(es, n, id) }), true;
     }
     if id == 1599 && a0.k == VK_OBJ {
         // Only used on freshly constructed interface prototypes. Update
