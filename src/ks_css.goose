@@ -6462,6 +6462,8 @@ recursive fn styles_paint_only_check(es: const Es&, node: i64, old: i64, nst: i6
             }
             return false;
         }
+        // var() writes the same names once more.
+        if p == X_FONT_FAMILY && x.k == CV_STR && y.k == CV_STR && x.s != y.s && x.s >= 0 && y.s >= 0 && x.a == y.a && x.b == y.b && str_eq(es, x.s, y.s) { continue; }
         if x.k != y.k || x.a != y.a || x.b != y.b || x.s != y.s { return false; }
     }
     return true;
@@ -6852,7 +6854,7 @@ fn style_partial(es: Es&, layout_synced: bool) {
     let e0 = es.css_easing.len;
     es.sd_inc = true;
     po_track = layout_synced && !es.layout_struct_dirty && es.layout_ver >= 0 && es.root_box >= 0 &&
-        !es.any_letter && es.remembered_sizes.len == 0 && es.vts.len == 0 && es.vt_caps.count == 0 && !es.cvd_on &&
+        es.remembered_sizes.len == 0 && es.vts.len == 0 && es.vt_caps.count == 0 && !es.cvd_on &&
         !es.realms[es.shown].layout_off && !es.paginating && !es.print;
     po_ok = po_track;
     po_need_place = false;
@@ -7181,6 +7183,22 @@ recursive fn copy_styles(es: Es&, n: i64, whole: bool, forced: bool) {
     if whole { style_tree_sig(es, tree, 0); } else { style_walk(es, tree, forced); }
     cur_style_root = was;
 }
+// Is the element in a block whose first letter has a box, or does a rule ask
+// for one now? Such a box gets its style in layout.
+fn letter_near(es: Es&, c: i64) -> bool {
+    var x = if es.letter_boxes { c } else { -1 };
+    while x >= 0 {
+        let b = es.nodes[x].box as i64;
+        if b >= 0 && b < es.boxes.len && es.boxes[b].lettered { return true; }
+        x = flat_up(es, x);
+    }
+    es.mlist.clear();
+    es.mkeys.clear();
+    es.mroots.clear();
+    es.mhosts.clear();
+    css_match_rules(es, c, atom(es, "first-letter"));
+    return es.mlist.len > 0;
+}
 recursive fn style_branch(es: Es&, c: i64, forced: bool) {
     let orig_dirty = es.nodes[c].sdirty;
     let f = forced || orig_dirty != 0 || es.nodes[c].style < 0;
@@ -7228,7 +7246,7 @@ recursive fn style_branch(es: Es&, c: i64, forced: bool) {
         }
         let nst = es.nodes[c].style;
         if po_ok {
-            if old < 0 || nst < 0 || !styles_paint_only_equal(es, c, old, nst) {
+            if old < 0 || nst < 0 || !styles_paint_only_equal(es, c, old, nst) || es.any_letter && letter_near(es, c) {
                 po_ok = false;
             } else if old != nst {
                 if po_len + 4 > 512 { po_ok = false; }

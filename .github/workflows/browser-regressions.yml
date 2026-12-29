@@ -1654,6 +1654,13 @@ jobs:
         run: |
           KS_HOST= timeout 120s node test/paint-only-changes.mjs
           KS_HOST=out/ks-serve timeout 120s node test/paint-only-changes.mjs
+      - &letter_paint
+        name: Check paint-only changes beside first letters on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/letter-paint.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/letter-paint.mjs
       - &decorations
         name: Compare the full decoration selection with the recorded baseline
         env:
@@ -2336,6 +2343,7 @@ jobs:
       - *listboxes
       - *modules
       - *paint_only_changes
+      - *letter_paint
       - *media
       - *huge_replies
       - *webgl
