@@ -317,6 +317,8 @@ fn style_mark(es: Es&, n: i64) {
     if es.sd_nodes.len > 400 { es.sd_full = true; }
 }
 fn style_mark_anim(es: Es&, n: i64) {
+    // What :host() asks of n bears on its shadow tree.
+    if ever_parsed_host && nd_shadow(es, n) >= 0 { style_mark(es, n); return; }
     if es.motion_base.count > 0 { es.motion_base.remove(n); }
     if es.sd_full || es.nodes[n].kind != NK_ELEMENT { return; }
     let sd = es.nodes[n].sdirty;
@@ -392,6 +394,8 @@ fn advance_dom_ver_inert(es: Es&) {
 // All mutations affect live DOM collections. Only a connected tree needs
 // rendering, and only the document currently shown can use partial styles.
 fn touch_node(es: Es&, n: i64) -> bool { return touch_in(es, n, SHADOW_ALL); }
+// The same for a change that is followed into and out of shadow trees.
+fn touch_any(es: Es&, n: i64) -> bool { return touch_in(es, n, SHADOW_SHEETS); }
 const SHADOW_ALL: i64 = 0;   // a change in a shadow tree has everything styled again
 const SHADOW_ALONE: i64 = 1; // not if it stays among the elements of that tree
 const SHADOW_SHEETS: i64 = 2; // style_sheets finds what else it concerns
@@ -677,7 +681,8 @@ fn has_subj_sees(es: Es&, n: i64) -> bool {
     return false;
 }
 fn has_invalidate(es: Es&, start: i64) {
-    if es.has_rel_sib || es.has_wide || es.has_subj_any {
+    // :host can have it too.
+    if es.has_rel_sib || es.has_wide || es.has_subj_any || start >= 0 && node_root(es, start) != es.doc {
         es.sd_full = true;
         es.layout_struct_dirty = true;
         return;
@@ -777,7 +782,7 @@ fn str_atom_hits_bloom256(es: const Es&, v: i64, bloom: const u64[:]) -> bool {
     return a >= 0 && bloom256_has(bloom, a);
 }
 fn mark_attr_change(es: Es&, n: i64, name: i64, was: i64, now: i64) {
-    let light = touch_in(es, n, SHADOW_ALONE);
+    let light = touch_any(es, n);
     // Boxes can go by the other attributes, and content by all of them.
     let st: i64 = es.nodes[n].style;
     keep_note(es, n, name != A_CLASS && name != A_ID && name != A_STYLE || st >= 0 && es.styles[st].extra >= 0);
@@ -797,7 +802,7 @@ fn mark_attr_change(es: Es&, n: i64, name: i64, was: i64, now: i64) {
         }
     }
     if k == A_STYLE || k == A_LINK { es.sheets_dirty = true; }
-    if name == A_SLOT || (ever_parsed_context && name != A_STYLE) || k == A_SLOT || k == A_HTML || k == A_BODY || nd_shadow(es, n) >= 0 || (p >= 0 && nd_shadow(es, p) >= 0) || (es.nodes[n].ns == 0 && (k == A_META || k == A_BASE)) { es.sd_full = true; es.layout_struct_dirty = true; return; }
+    if name == A_SLOT || (ever_parsed_context && name != A_STYLE) || k == A_SLOT || k == A_HTML || k == A_BODY || (es.nodes[n].ns == 0 && (k == A_META || k == A_BASE)) { es.sd_full = true; es.layout_struct_dirty = true; return; }
     if es.nodes[n].ns == 0 && (k == A_OPTION || k == A_OPTGROUP) && name == A_DISABLED { mark_select(es, p); }
     if (sx_pseudo_dep & 32768) != 0 && es.nodes[n].ns == 0 {
         let control = k == A_INPUT_TAG || k == A_SELECT || k == A_TEXTAREA;
@@ -837,8 +842,9 @@ fn mark_attr_change(es: Es&, n: i64, name: i64, was: i64, now: i64) {
         }
     }
     if affects_desc { style_mark(es, n); } else { style_mark_anim(es, n); }
-    if es.sx_auto_dir && name == atom(es, "dir") { touch_direction(es, p); }
-    if (name == A_CLASS || name == A_STYLE) && es.layout_ver == es.dom_ver - 1 {
+    if es.sx_auto_dir && name == atom(es, "dir") { if nd_shadow(es, n) >= 0 { es.sd_full = true; return; } touch_direction(es, p); }
+    if (name == A_CLASS || name == A_STYLE) && es.layout_ver == es.dom_ver - 1 &&
+        node_root(es, n) == es.doc && nd_shadow(es, n) < 0 && nd_shadow(es, p) < 0 {
         es.flow_ver = es.dom_ver;
         es.flow_node = n;
         es.flow_inline = name == A_STYLE;
@@ -902,6 +908,7 @@ fn touch_direction(es: Es&, parent: i64) {
         }
         n = es.nodes[n].parent;
     }
+    if n >= 0 && nd_host(es, n) >= 0 { es.sd_full = true; }
 }
 fn css_text_is_noop(es: const Es&, lo: i64, hi: i64) -> bool {
     var i = lo;
@@ -969,7 +976,7 @@ fn touch_tree(es: Es&, parent: i64, n: i64, gone: bool) {
     }
     es.layout_struct_dirty = true;
     let clean = es.layout_ver >= es.render_tree && es.layout_ver >= es.render_all;
-    let light = touch_in(es, parent, SHADOW_ALONE);
+    let light = touch_any(es, parent);
     keep_note(es, parent);
     if !light { return; }
     if es.sx_auto_dir { touch_direction(es, parent); }
@@ -993,7 +1000,7 @@ fn touch_tree(es: Es&, parent: i64, n: i64, gone: bool) {
     if !gone { style_mark(es, n); }
     if es.nodes[n].kind != NK_ELEMENT {
         if is_text(es.nodes[n].kind) && es.strs[es.nodes[n].data].len > 0 { touch_empty(es, parent); }
-        if es.nodes[n].kind == NK_TEXT && es.nodes[n].next < 0 && es.nodes[n].prev < 0 {
+        if es.nodes[n].kind == NK_TEXT && es.nodes[n].next < 0 && es.nodes[n].prev < 0 && node_root(es, parent) == es.doc {
             // replaceAll removes the old text and inserts its successor.
             // Keep the DOM operations separate, including their notifications.
             if gone && clean {
@@ -1071,7 +1078,7 @@ fn change_text(es: Es&, n: i64, data: i64) {
         if r >= 0 { dom_mut_push(es, r, 5, -1, n, -1, -1, data); }
     }
     let p = es.nodes[n].parent;
-    let light = touch_in(es, n, SHADOW_ALONE);
+    let light = touch_any(es, n);
     keep_note(es, n);
     if !light || p < 0 { return; }
     es.layout_struct_dirty = true;
@@ -1080,7 +1087,7 @@ fn change_text(es: Es&, n: i64, data: i64) {
     if (empty_flip && es.sx_has > 0 && (es.has_struct || es.has_any || (has_gate_active(es) && (es.has_gate_struct || es.has_gate_any)))) || es.nodes[p].kind != NK_ELEMENT && nd_host(es, p) < 0 || es.nodes[p].name == A_TEXTAREA { es.sd_full = true; return; }
     if es.nodes[p].name == A_STYLE { es.sheets_dirty = true; }
     if empty_flip { touch_empty(es, p); }
-    if es.layout_ver == es.dom_ver - 1 && es.nodes[n].kind == NK_TEXT && es.nodes[n].prev < 0 && es.nodes[n].next < 0 {
+    if es.layout_ver == es.dom_ver - 1 && es.nodes[n].kind == NK_TEXT && es.nodes[n].prev < 0 && es.nodes[n].next < 0 && node_root(es, n) == es.doc {
         es.flow_ver = es.dom_ver;
         es.flow_node = p;
         es.flow_base = es.layout_ver;
