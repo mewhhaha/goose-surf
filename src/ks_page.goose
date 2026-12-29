@@ -1109,6 +1109,7 @@ recursive fn host_pause(es: Es&, exception: bool, rejection_in: bool, handled_ov
     out(es, "}\n");
     out_flush(es);
     es.debug_step = 0;
+    es.debug_skip_once_pc = -1;
     loop {
         let kind = read_pause_line(es);
         if kind == 0 || kind == 2 { break; }

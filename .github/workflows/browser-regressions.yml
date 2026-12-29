@@ -1742,6 +1742,20 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/compiled-dom-calls.mjs
           KS_HOST=out/ks-serve timeout 60s node test/compiled-dom-calls.mjs
+      - &compiled_calls
+        name: Check calls and changed built-ins in compiled code on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/compiled-calls.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/compiled-calls.mjs
+      - &interpreter_loop
+        name: Check methods of strings, switches and breakpoints in the interpreter on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/interpreter-loop.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/interpreter-loop.mjs
       - &retained
         name: Compare retained effects with exact full redraws
         run: |
@@ -2340,6 +2354,8 @@ jobs:
       - *dom
       - *narrow_lookups
       - *compiled_dom_calls
+      - *compiled_calls
+      - *interpreter_loop
       - *forms
       - *listboxes
       - *modules

@@ -1295,6 +1295,7 @@ struct JOsr {
     bc_off: i32 = 0,
     jpc: i32 = 0,
     depth: i16 = 0,
+    rest: i16 = 0,       // how often to refuse this loop, which called the VM too much
 }
 struct JIC {
     key: i32 = -1,
@@ -1316,6 +1317,7 @@ struct JFrame {
     outer_env: i32 = -1,
     osr_env: i32 = -1,
     osr_base: i32 = 0,
+    outs: i32 = 0,
     this_u: u64 = PV_UNDEF,
 }
 
@@ -2385,6 +2387,7 @@ root struct Es {
     jit_sp: i64 = 0,
     jit_frames: JFrame[>..] = [],
     jit_fp: i64 = 0,
+    jit_outs: i64 = 0,   // operations that needed frames since the budget of turns was last looked at
 }
 // WebAssembly, see es_wasm. Types of values are numbers: 1 i32, 2 i64, 3 f32,
 // 4 f64, 5 v128, 6 and 7 the packed i8 and i16, and 16 + 2 * heap type + (1
@@ -4410,7 +4413,7 @@ fn proto_touch(es: Es&, o: i64) {
     }
 }
 // Cache prototype-chain property lookups keyed by (site, start_proto, key, proto_ver).
-// Only caches chains of ordinary objects (OC_PLAIN, or OC_ARRAY for non-index non-length keys).
+// Only caches chains of ordinary objects (OC_PLAIN, or OC_ARRAY and OC_STRING for non-index non-length keys).
 recursive fn cached_proto_walk(es: Es&, at: i64, start_proto: i64, key: i64) -> i64 {
     if es.proto_ic.len == 0 { es.proto_ic.resize(PROTO_SITES, ProtoCache {}); }
     var o = start_proto;
@@ -4419,7 +4422,7 @@ recursive fn cached_proto_walk(es: Es&, at: i64, start_proto: i64, key: i64) -> 
     while o >= 0 {
         if es.kept_any { o = kept_view(es, o); }
         let cls = es.objs[o].cls;
-        if cls != OC_PLAIN && !(cls == OC_ARRAY && non_index) { return -2; }
+        if cls != OC_PLAIN && !((cls == OC_ARRAY || cls == OC_STRING) && non_index) { return -2; }
         mark_proto(es, o);
         let p = own_prop(es, o, key);
         if p >= 0 {

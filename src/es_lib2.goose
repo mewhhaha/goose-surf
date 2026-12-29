@@ -1030,6 +1030,32 @@ fn js_round(x: f64) -> f64 {
     return floor(x + 0.5);
 }
 
+// The commonest functions from numbers to a number, which need no conversion and
+// can't fail. False means that the usual call has to run.
+fn native_number_now(es: const Es&, id: i64, this: Val, x: f64, argc: i64, y: Val) -> f64, bool {
+    match id {
+        411 => { // charCodeAt
+            if this.k != VK_STR || !(x >= 0.0 && x < (es.strs[this.r].len as f64)) { return 0.0, false; }
+            return unit_at(es, this.r, x as! i64) as f64, true;
+        },
+        600 => { return abs(x), true; },
+        601 => { return floor(x), true; },
+        602 => { return ceil(x), true; },
+        604 => { return (if x != x { x } else { trunc_f(x) }), true; },
+        606 => { return sqrt(x), true; },
+        628, 629 => { // min and max; 0, -0 and NaN take the usual way
+            if argc != 2 || y.k != VK_NUM { return 0.0, false; }
+            if x < y.n { return (if id == 628 { x } else { y.n }), true; }
+            if x > y.n { return (if id == 628 { y.n } else { x }), true; }
+            return x, x == y.n && x != 0.0;
+        },
+        633 => { // imul
+            if argc < 2 || y.k != VK_NUM { return 0.0, false; }
+            return ((to_int32(x) * to_int32(y.n)) as! i32) as f64, true;
+        },
+        _ => { return 0.0, false; },
+    }
+}
 recursive fn native_math(es: Es&, id: i64, this: Val, ab: i64, argc: i64) -> Val, bool {
     if id == 628 || id == 629 || id == 631 {
         var r = 1.0 / 0.0;
