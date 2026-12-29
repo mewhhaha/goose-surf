@@ -184,7 +184,7 @@ K.templateOwner = doc => {
     });
   });
 };
-el('HTMLTemplateElement', 'template', 'shadowRootDelegatesFocus:b shadowRootClonable:b shadowRootSerializable:b shadowRootCustomElementRegistry', { get content() { const c = $.content(this); if (!c[THOST]) { K.docs = true; hide(c, THOST, this); } return c; } });
+el('HTMLTemplateElement', 'template', 'shadowRootDelegatesFocus:b shadowRootClonable:b shadowRootSerializable:b shadowRootCustomElementRegistry', { get content() { const c = $.content(this); if (!c[THOST]) { K.docs = true; hide(c, THOST, this); } if (K.xmlDocs) markXML(c, docOf(this)); return c; } });
 el('HTMLSlotElement', 'slot', 'name', {
   assignedNodes(o) { return o && o.flatten ? flattened(this) : slotted(this); },
   assignedElements(o) { return this.assignedNodes(o).filter(n => $.kind(n) === 1); },
