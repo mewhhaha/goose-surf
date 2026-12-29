@@ -1544,6 +1544,14 @@ jobs:
         run: |
           set -o pipefail
           timeout 100s node test/listbox-comparison.mjs examples/node_modules/playwright-core "$CHROMIUM" --measure-paint | tee out/pr-wpt/listboxes.log
+      - &editor_text
+        name: Check long texts in editors and ranges on both hosts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 100s node test/editor-text.mjs
+          KS_HOST=out/ks-serve timeout 100s node test/editor-text.mjs
       - &counters
         name: Verify the complete original list-counter selection
         if: ${{ !cancelled() && steps.wpt.outcome == 'success' }}
@@ -2310,6 +2318,7 @@ jobs:
       - *decorations
       - *sheet_rules
       - *retained
+      - *editor_text
       - *shell_setup
       - *style_writes
       - *playwright_source

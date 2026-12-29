@@ -1,17 +1,26 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { colors } from '../tools/reference-png.mjs';
 
 // Keep the two upstream reftests untouched. Give their line starts an
 // independent ink probe so that two missing carets cannot compare equal.
 export async function caretLines({page,reference}) {
   const width = 180, height = 110;
+  // Generic monospace metrics depend on the machine. Use the same face
+  // on both hosts and Chromium for the exact 18-pixel caret below.
+  const font = await readFile(new URL('../fonts/LiberationMono-Regular.ttf', import.meta.url), 'base64');
+  const face = `@font-face{font-family:CaretMono;src:url(data:font/ttf;base64,${font})}`;
   await page.setViewportSize({width,height});
+  await page.setContent(`<!doctype html><style>${face}
+    pre{margin:0;font:16px/18px CaretMono;outline:none;caret-animation:manual;caret-color:red}
+    </style><pre contenteditable>ABC</pre>`);
+  await page.evaluate(() => document.fonts.ready.then(() => true));
   const results = [];
   for (const content of ['ABC\n<br>', 'ABC\n\n', 'ABC<br><br>', 'ABC\nD']) {
-    await page.setContent('<!doctype html><style>pre{margin:0;font:15px/18px monospace;outline:none;caret-animation:manual;caret-color:red}</style>' +
-      '<pre contenteditable>'+content+'</pre>');
-    const row = await page.evaluate(() => {
-      const pre = document.querySelector('pre'), text = pre.firstChild, selection = getSelection();
+    const row = await page.evaluate(content => {
+      const pre = document.querySelector('pre');
+      pre.innerHTML = content;
+      const text = pre.firstChild, selection = getSelection();
       const element = text.length === 3, node = element ? pre : text, offset = element ? 3 : 4;
       pre.focus();
       selection.collapse(node,offset);
@@ -22,7 +31,7 @@ export async function caretLines({page,reference}) {
       return {active:pre===document.activeElement, scale:devicePixelRatio, anchor:selection.anchorNode === node, focus:selection.focusNode === node,
         offset:selection.anchorOffset, collapsed:range.collapsed, exact:range.startContainer === node && range.startOffset === offset,
         pre:box(pre.getBoundingClientRect()), first:box(first.getBoundingClientRect()), range:[...range.getClientRects()].map(box)};
-    });
+    }, content);
     const rgb = colors(await page.screenshot({caret:'initial'}),width,height);
     const ink = [];
     for (let i=0; i<width*height; i++) if (rgb.readUIntBE(i*3,3) === 0xff0000) ink.push(i);
