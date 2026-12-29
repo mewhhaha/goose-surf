@@ -242,6 +242,13 @@ jobs:
         run: |
           KS_HOST= timeout 30s node test/adopted-sheets.mjs
           KS_HOST=out/ks-serve timeout 30s node test/adopted-sheets.mjs
+      - &shadow_states
+        name: Check that the pointer and the focus cross shadow borders on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/shadow-states.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/shadow-states.mjs
       - &shadow_restyles
         name: Check what a change in a shadow tree restyles on both hosts
         env:
@@ -2876,6 +2883,7 @@ jobs:
       - *data_views
       - *typed_elements
       - *adopted_sheets
+      - *shadow_states
       - *shadow_restyles
       - *restyle_less
       - *adopter_lifetime
