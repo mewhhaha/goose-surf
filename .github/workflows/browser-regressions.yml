@@ -1989,6 +1989,13 @@ jobs:
         run: |
           KS_HOST= timeout 120s node test/paint-only-changes.mjs
           KS_HOST=out/ks-serve timeout 120s node test/paint-only-changes.mjs
+      - &kept_layout
+        name: Compare kept boxes with a layout from scratch on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 120s node test/kept-layout.mjs
+          KS_HOST=out/ks-serve timeout 120s node test/kept-layout.mjs
       - &letter_paint
         name: Check paint-only changes beside first letters on both hosts
         env:
@@ -2788,6 +2795,7 @@ jobs:
       - *modules
       - *module_exports
       - *paint_only_changes
+      - *kept_layout
       - *letter_paint
       - *media
       - *private_file_bytes
