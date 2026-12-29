@@ -251,24 +251,19 @@ recursive fn has_record_gated_compound(es: Es&, soff: i64, ns: i64) {
             }
         } else if kind == SK_LANG || kind == SK_DIR || kind == SK_STATE {
             es.has_gate_state = true;
-        } else if kind == SK_HOST || kind == SK_PICKER || kind == SK_WAY || kind == SK_VT {
+        } else if kind == SK_HOST || kind == SK_PICKER || kind == SK_WAY || kind == SK_VT || kind == SK_HAS {
             es.has_gate_any = true;
         }
     }
 }
 recursive fn has_record_gated_list(es: Es&, l: i64) {
     for j in es.sel[l] as i64 {
-        let c = es.sel[l + 1 + j] as i64;
-        let nc = es.sel[c + 2] as i64;
-        for k in nc {
-            let cs = es.sel[c + 3 + k * 3 + 1] as i64;
-            let cns = es.sel[c + 3 + k * 3 + 2] as i64;
-            has_record_gated_compound(es, cs, cns);
-        }
+        has_record_gated_complex(es, es.sel[l + 1 + j] as i64);
     }
 }
-fn has_record_gated_complex(es: Es&, c: i64) {
+recursive fn has_record_gated_complex(es: Es&, c: i64) {
     let nc = es.sel[c + 2] as i64;
+    if nc > 1 { es.has_gate_wide = true; }
     for k in nc {
         let cs = es.sel[c + 3 + k * 3 + 1] as i64;
         let cns = es.sel[c + 3 + k * 3 + 2] as i64;
