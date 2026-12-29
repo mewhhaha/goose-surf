@@ -627,15 +627,20 @@ K.invokeListener = (registrant, t, ev, cb, isHandler, inShadow) => {
     } finally { K.currentEvent = before; }
   }
 };
+const hasInlineSlot = arr => {
+  for (let i = 0; i < arr.length; i++) if (arr[i].handler) return true;
+  return false;
+};
 const runListeners = (ev, t, capture, type, inShadow) => {
   const e = ev[EV], map = t[LIST], arr = map && map.get(type);
   let found = false;
   // an inline handler nothing has looked at yet comes before any listener
-  const late = !capture && !(arr && arr.some(l => l.handler)) ? handlerOf(t, type) : null;
+  const late = !capture && !(arr && hasInlineSlot(arr)) ? handlerOf(t, type) : null;
   if ((!arr || !arr.length) && !late) return false;
   const list = arr ? arr.slice() : [];
   if (late) list.unshift({ handler: true, capture: false });
-  for (const l of list) {
+  for (let i = 0; i < list.length; i++) {
+    const l = list[i];
     if (l.gone || l.capture !== capture) continue;
     found = true;
     if (l.once) removeListener(t, type, l);
@@ -754,6 +759,16 @@ const usedAt = K.usedAt = n => {
   if (now) lastUsed.set(n, now);
   return now || lastUsed.get(n) || [];
 };
+const TOUCH_KEYS = ['touches', 'targetTouches', 'changedTouches'];
+const collectTouches = ev => {
+  const seen = new Set();
+  const data = ev[DATA];
+  for (let k = 0; k < 3; k++) {
+    const list = data[TOUCH_KEYS[k]]?.[TOUCHES];
+    if (list) for (let i = 0; i < list.length; i++) seen.add(list[i]);
+  }
+  return seen.size ? [...seen] : null;
+};
 // The events that begin or end an animation of a drawing, see 3-j-svg.js.
 let svgEvents = null;
 const dispatch = (target, ev, shown) => {
@@ -776,14 +791,7 @@ const dispatch = (target, ev, shown) => {
     const wheelHit = e.trusted && e.type === 'wheel' ? e.related : null;
     const origin = wheelHit ? null : e.related;
     const related = retarget(origin, target);
-    if (ev instanceof TouchEvent && ev[DATA]) {
-      const seen = new Set();
-      for (const k of ['touches', 'targetTouches', 'changedTouches']) {
-        const list = ev[DATA][k]?.[TOUCHES];
-        if (list) for (const item of list) seen.add(item);
-      }
-      if (seen.size) touches = [...seen];
-    }
+    if (ev instanceof TouchEvent && ev[DATA]) touches = collectTouches(ev);
     if (hasEventPath(target, origin, related)) {
       let t = target, from = target, tgt = shown || target;
       // What a <use> shows hears of what happens to its copies.
@@ -804,10 +812,14 @@ const dispatch = (target, ev, shown) => {
         else { from = p; path[path.length] = { at: p, target: p, related: rel, shadow: isRootShadow(p), closed: isClosed(p), slotClosed }; }
         t = p;
       }
-      if (wheelHit) for (const step of path) step.related = retarget(wheelHit, step.at);
+      if (wheelHit) for (let i = 0; i < path.length; i++) path[i].related = retarget(wheelHit, path[i].at);
       // what is disabled hears no presses, nor does what's around it
-      const deaf = e.trusted && PRESSES.has(e.type) ? path.findIndex(s => $.isNode(s.at) && $.kind(s.at) === 1 && $.disabled(s.at) && $.name(s.at) !== 'fieldset') : -1;
-      if (deaf >= 0) path.length = deaf;
+      if (e.trusted && PRESSES.has(e.type)) {
+        for (let i = 0; i < path.length; i++) {
+          const at = path[i].at;
+          if ($.isNode(at) && $.kind(at) === 1 && $.disabled(at) && $.name(at) !== 'fieldset') { path.length = i; break; }
+        }
+      }
       e.path = path;
       let last = path.length - 1;
       while (last > 0 && !path[last].target) last--;
@@ -889,7 +901,7 @@ const listOf = (t, key) => {
     K.watchSwap = true;
     $.post('watchSwap','{}');
   }
-  if (t !== G) anyNodeListeners = true;
+  if (t !== G) { anyNodeListeners = true; if (!watches.anyNodeListeners && $.isNode(t)) { watches.anyNodeListeners = true; $.walkNext(null, null, -5); } }
   const map = t[LIST] || hide(t, LIST, new Map());
   let arr = map.get(key);
   if (!arr) map.set(key, arr = []);
@@ -899,17 +911,18 @@ const SCROLLS = new Set(['touchstart', 'touchmove', 'wheel', 'mousewheel']);
 const addListener = (t, type, l) => {
   const arr = listOf(t, type);
   // A plain loop, because a target can have hundreds of listeners.
-  let handled = false;
+  let hasHandler = false;
   for (let i = 0; i < arr.length; i++) {
     const x = arr[i];
-    if (x.handler) handled = true;
+    if (x.handler) hasHandler = true;
     else if (x.cb === l.cb && x.capture === l.capture) return;
   }
   // an inline handler was there first
-  if (!handled && handlerOf(t, type)) arr[arr.length] = { handler: true, capture: false };
+  if (!hasHandler && handlerOf(t, type)) arr[arr.length] = { handler: true, capture: false };
   arr[arr.length] = l;
 };
-if (K._prejit) K._prejit.push(checkGlobal, listOf, addListener, isRootShadow, isClosed, isClosedRoot, handlerOf);
+const onAbortRemove = (signal, t, key, l) => onAbort(signal, () => { if (!l.gone) removeListener(t, key, l); });
+if (K._prejit) K._prejit.push(checkGlobal, listOf, addListener, hasInlineSlot, runListeners, hearAt, plainPath, dispatchPlain, dispatchStep, dispatch, pathParent, hasEventPath, retarget, isRootShadow, isClosed, isClosedRoot, handlerOf);
 // Nodes consult their current document, including after adoption. An
 // inert HTML document is usable even though it also has no defaultView.
 const LEFT_DOC = $.symbol('document left');
@@ -929,7 +942,7 @@ class EventTarget {
     if (passive === null) passive = SCROLLS.has(key) && (t === G || (!!G.document && (t === G.document || t === G.document.body || t === G.document.documentElement)));
     const l = { cb, capture, once, passive, gone: false, registrant: K.realms ? $.incumbent() : G };
     addListener(t, key, l);
-    if (signal) onAbort(signal, () => { if (!l.gone) removeListener(t, key, l); });
+    if (signal) onAbortRemove(signal, t, key, l);
   }
   removeEventListener(type, cb, opts = undefined) {
     const t = checkET(this);
@@ -940,8 +953,8 @@ class EventTarget {
     const arr = t[LIST] && t[LIST].get(key);
     if (!arr) return;
     for (let i = 0; i < arr.length; i++) {
-      const l = arr[i];
-      if (!l.handler && l.cb === cb && l.capture === capture) { removeListener(t, key, l); break; }
+      const x = arr[i];
+      if (!x.handler && x.cb === cb && x.capture === capture) { removeListener(t, key, x); return; }
     }
   }
   dispatchEvent(ev) {
@@ -1000,7 +1013,7 @@ const onHandlers = (proto, names, types = handlerTypes) => {
           if ((owns && !owns.call(proto, this)) || (isNodeProto && !$.isNode(this))) { if (lenient) return; throw new TypeError('Illegal invocation'); }
           target = handlerTarget(this, n);
         }
-        if (target !== G) anyNodeListeners = true;
+        if (target !== G) { anyNodeListeners = true; if (!watches.anyNodeListeners && $.isNode(target)) { watches.anyNodeListeners = true; $.walkNext(null, null, -5); } }
         const h = target[HAND] || hide(target, HAND, {});
         h[type] = typeof v === 'function' || (v && typeof v === 'object') ? v : null;
         if (target === G && BODY_EVENTS.has(type)) { const body = G.document?.body; h['#' + type] = [body ? $.attr(body, 'on' + type) : null]; }

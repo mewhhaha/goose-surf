@@ -168,7 +168,7 @@ fn view_trade(es: Es&, both: bool) {
     trade(es.ruby_lines, away.ruby_lines, both); trade(es.ruby_atoms, away.ruby_atoms, both); trade(es.overflow_cuts, away.overflow_cuts, both);
     trade(es.ltext, away.ltext, both); trade(es.tinfo, away.tinfo, both); trade(es.subs, away.subs, both); trade(es.sub_at, away.sub_at, both);
     trade(es.tcells, away.tcells, both); trade(es.trows, away.trows, both); trade(es.tcols, away.tcols, both); trade(es.tedge, away.tedge, both);
-    trade(es.tlines, away.tlines, both); trade(es.tc, away.tc, both); trade(es.col_lines, away.col_lines, both);
+    trade(es.tlines, away.tlines, both); trade(es.tc, away.tc, both); trade(es.tasked, away.tasked, both); trade(es.col_lines, away.col_lines, both);
     trade(es.col_atoms, away.col_atoms, both); trade(es.col_runs, away.col_runs, both); trade(es.slices, away.slices, both);
     trade(es.ginfo, away.ginfo, both); trade(es.gsz, away.gsz, both); trade(es.gabs, away.gabs, both); trade(es.gap_boxes, away.gap_boxes, both);
     trade(es.gap_edges, away.gap_edges, both); trade(es.gap_cells, away.gap_cells, both); trade(es.pseudo_boxes, away.pseudo_boxes, both);

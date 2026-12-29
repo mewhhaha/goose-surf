@@ -146,6 +146,7 @@ export class Browser {
   #autoAttach = new Map(); // browser session -> { wait, filter }
   #automatic = new Map(); // child session -> auto-attach owner
   #discover = new Map(); // browser session (or null) -> { filter, announced }
+  hasDiscover = false;
   #remoteLocations = [];
   #remoteTargets = new Map(); // targetId -> TargetInfo
   #remoteTimer = null;
@@ -332,6 +333,7 @@ export class Browser {
     this.#automatic.delete(sessionId);
     this.#autoAttach.delete(sessionId);
     this.#discover.delete(sessionId);
+    this.hasDiscover = this.#discover.size > 0;
     this.#detachAutomatic(sessionId);
     for (const q of this.#pages.values()) q.detachScene(sessionId);
     if (!target) return;
@@ -795,8 +797,12 @@ export class Browser {
         if (p.discover) {
           const sub = {filter:p.filter ?? null, announced:this.#discover.get(owner)?.announced ?? new Set()};
           this.#discover.set(owner, sub);
+          this.hasDiscover = true;
           const sendTarget = targetInfo => this.#notifyDiscovery(owner, sub, 'Target.targetCreated', {targetInfo});
-          for (const q of this.#pages.values()) sendTarget(q.info);
+          for (const q of this.#pages.values()) {
+            sendTarget(q.info);
+            if (q.main.titleDirty && !q.main.engine?.isLazy && !q.main.opening) q.main.refreshTitle();
+          }
           for (const w of this.#workers.values()) sendTarget(w.info);
           for (const info of this.#remoteTargets.values()) sendTarget(info);
           if (this.#remoteLocations.length) {
@@ -806,6 +812,7 @@ export class Browser {
         } else {
           if (p.filter?.length) throw Object.assign(new Error('Unexpected filter when discovery is off'), {code:-32602});
           this.#discover.delete(owner);
+          this.hasDiscover = this.#discover.size > 0;
           if (!this.#discover.size) this.#stopRemotePoll();
         }
         return {};
@@ -845,17 +852,34 @@ export class Browser {
       }
       case 'Target.getTargets': {
         if (p.filter !== undefined && !Array.isArray(p.filter)) throw Object.assign(new Error('Invalid filter'), { code: -32602 });
-        const all = [
-          ...[...this.#pages.values()].map(q => q.info),
-          ...[...this.#workers.values()].map(w => w.info),
-          ...this.#remoteTargets.values(),
-        ];
         const filter = p.filter ?? this.#discover.get(sessionId ?? null)?.filter;
-        return { targetInfos: all.filter(info => matchesTargetFilter(filter, info.type)) };
+        let dirty = null;
+        for (const q of this.#pages.values()) {
+          if (q.main.titleDirty && !q.main.engine?.isLazy && !q.main.opening) (dirty ??= []).push(q.main.refreshTitle());
+        }
+        const build = () => {
+          const all = [
+            ...[...this.#pages.values()].map(q => q.info),
+            ...[...this.#workers.values()].map(w => w.info),
+            ...this.#remoteTargets.values(),
+          ];
+          return { targetInfos: all.filter(info => matchesTargetFilter(filter, info.type)) };
+        };
+        return dirty ? Promise.all(dirty).then(build) : build();
       }
-      case 'Target.getTargetInfo':
-        if (p.targetId) return { targetInfo: this.#remoteTargets.get(p.targetId) ?? this.#target(p.targetId).info };
+      case 'Target.getTargetInfo': {
+        if (p.targetId) {
+          const remote = this.#remoteTargets.get(p.targetId);
+          if (remote) return { targetInfo: remote };
+          const target = this.#target(p.targetId);
+          if (target.main?.titleDirty && !target.main.engine?.isLazy && !target.main.opening)
+            return target.main.refreshTitle().then(() => ({ targetInfo: target.info }));
+          return { targetInfo: target.info };
+        }
+        if (page?.main?.titleDirty && !page.main.engine?.isLazy && !page.main.opening)
+          return page.main.refreshTitle().then(() => ({ targetInfo: page.info }));
         return { targetInfo: page?.info ?? { targetId: 'browser', type: 'browser', title: '', url: '', attached: true, canAccessOpener: false } };
+      }
       case 'Target.createBrowserContext': { const c = new Context(newId()); this.#contexts.set(c.id, c); return { browserContextId: c.id }; }
       case 'Target.getBrowserContexts': return { browserContextIds: [...this.#contexts.keys()].filter(k => k !== this.#default.id), defaultBrowserContextId: this.#default.id };
       case 'Target.disposeBrowserContext': {

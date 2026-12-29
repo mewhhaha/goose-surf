@@ -9,7 +9,7 @@ const isBadPortObj = u => { const p = u.port; return p !== '' && BAD_PORTS.has(N
 const isBadPort = url => isBadPortObj(new URL(url));
 const MAX_REDIRECTS = 20;
 const MAX_BODY = 64 * 1024 * 1024;
-const KEEP_BODIES = 200;
+const KEEP_BODIES = 128;
 export const javascriptMime = mime =>
   /^(?:(?:text|application)\/(?:x-)?(?:java|ecma)script|text\/(?:javascript1\.[0-5]|jscript|livescript))$/i.test(mime);
 const TYPES = { document: 'Document', stylesheet: 'Stylesheet', image: 'Image', script: 'Script', module: 'Script', font: 'Font', fetch: 'Fetch', xhr: 'XHR', eventsource: 'EventSource', worker: 'Script', prefetch: 'Other', media: 'Media', cspreport: 'CSPViolationReport' };
@@ -218,9 +218,11 @@ const fromData = url => {
 };
 
 // In-memory HTTP cache per browser context (RFC 9111 subset). The limit in
-// bytes is for all contexts together.
-const CACHE_MAX_ENTRIES = 2048;
-const CACHE_MAX_BYTES = 96 * 1024 * 1024;
+// bytes is for all contexts together. Raw-handle bodies are deduplicated by
+// content hash in native storage; JS-heap bodies keep a tighter cap.
+const CACHE_MAX_ENTRIES = 8192;
+const CACHE_MAX_BYTES = 512 * 1024 * 1024;
+const CACHE_MAX_HEAP_BYTES = 64 * 1024 * 1024;
 const CACHE_MAX_UNCHECKED = 8 * 1024 * 1024;
 const CACHE_MAX_ITEM = 12 * 1024 * 1024;
 const CACHEABLE_STATUS = new Set([200, 203, 204, 206, 300, 301, 404, 405, 410, 414, 501]);
@@ -252,14 +254,24 @@ const parseCC = header => {
   }
   return out;
 };
-const _mimeEmpty = Object.freeze({ mime: '', charset: '' });
+const _mimeEmpty = Object.freeze({ extracted: null, mime: '', charset: '', isJs: false, isBadScriptMime: false, utf8Ok: true });
 const _mimeCache = new Map();
 const fastExtractMime = ct => {
   if (!ct) return _mimeEmpty;
   let hit = _mimeCache.get(ct);
   if (hit !== undefined) return hit;
   const extracted = extractMime([ct]);
-  hit = { mime: extracted?.essence ?? '', charset: extracted?.params.get('charset') ?? '' };
+  const mime = extracted?.essence ?? '';
+  const charset = extracted?.params.get('charset') ?? '';
+  const ih = inHeader(ct);
+  hit = {
+    extracted,
+    mime,
+    charset,
+    isJs: javascriptMime(mime),
+    isBadScriptMime: /^(?:(?:audio|image|video)\/|text\/csv$)/.test(mime) && !mime.endsWith('+json'),
+    utf8Ok: ih === null || ih === 'UTF-8',
+  };
   if (ct.length <= 128) {
     if (_mimeCache.size >= 64) _mimeCache.clear();
     _mimeCache.set(ct, hit);
@@ -279,8 +291,63 @@ const idxLookup = (idx, name) => {
   const v = idx[name];
   return v === undefined ? null : (typeof v === 'string' ? v : v.join(', '));
 };
-let _lowHdr = Object.create(null), _lowHdrCount = 0;
-const BAD_FAST_URL = /[#\\\x00-\x20\x7f-\uffff]/;
+const _lowHdr = new Map([
+  ['etag', 'etag'], ['ETag', 'etag'],
+  ['cache-control', 'cache-control'], ['Cache-Control', 'cache-control'],
+  ['date', 'date'], ['Date', 'date'],
+  ['connection', 'connection'], ['Connection', 'connection'],
+  ['keep-alive', 'keep-alive'], ['Keep-Alive', 'keep-alive'],
+  ['content-type', 'content-type'], ['Content-Type', 'content-type'],
+  ['content-length', 'content-length'], ['Content-Length', 'content-length'],
+  ['content-encoding', 'content-encoding'], ['Content-Encoding', 'content-encoding'],
+  ['vary', 'vary'], ['Vary', 'vary'],
+  ['last-modified', 'last-modified'], ['Last-Modified', 'last-modified'],
+  ['expires', 'expires'], ['Expires', 'expires'],
+  ['age', 'age'], ['Age', 'age'],
+  ['set-cookie', 'set-cookie'], ['Set-Cookie', 'set-cookie'],
+  ['set-cookie2', 'set-cookie2'], ['Set-Cookie2', 'set-cookie2'],
+  ['clear-site-data', 'clear-site-data'], ['Clear-Site-Data', 'clear-site-data'],
+  ['access-control-allow-origin', 'access-control-allow-origin'], ['Access-Control-Allow-Origin', 'access-control-allow-origin'],
+  ['x-content-type-options', 'x-content-type-options'], ['X-Content-Type-Options', 'x-content-type-options'],
+  ['server-timing', 'server-timing'], ['Server-Timing', 'server-timing'],
+  ['content-disposition', 'content-disposition'], ['Content-Disposition', 'content-disposition'],
+  ['transfer-encoding', 'transfer-encoding'], ['Transfer-Encoding', 'transfer-encoding'],
+  ['no-vary-search', 'no-vary-search'], ['No-Vary-Search', 'no-vary-search'],
+  ['accept-ranges', 'accept-ranges'], ['Accept-Ranges', 'accept-ranges'],
+]);
+const lowHdr = k => {
+  let low = _lowHdr.get(k);
+  if (low === undefined) {
+    low = k.toLowerCase();
+    if (_lowHdr.size < 256) _lowHdr.set(k, low);
+  }
+  return low;
+};
+// Returns 0 = reject fast path, 1 = clean canonical fast URL, 2 = fast URL needing new URL() verify on 200.
+const checkFastUrl = (url, from) => {
+  const n = url.length;
+  let prev = 0;
+  let status = 1;
+  for (let i = from; i < n; i++) {
+    const c = url.charCodeAt(i);
+    if (c <= 0x20 || c >= 0x7f || c === 35 || c === 92) return 0;
+    if (c === 46 && prev === 47) {
+      if (i + 1 === n) return 0;
+      const c1 = url.charCodeAt(i + 1);
+      if (c1 === 47 || c1 === 63) return 0;
+      if (c1 === 46 && (i + 2 === n || url.charCodeAt(i + 2) === 47 || url.charCodeAt(i + 2) === 63)) return 0;
+    } else if (c === 37 || c === 34 || c === 39 || c === 60 || c === 62 || c === 96 || c === 123 || c === 125 || c === 94) {
+      status = 2;
+    }
+    prev = c;
+  }
+  return status;
+};
+const buildHeadersText = (status, statusText, headers) => {
+  let ht = 'HTTP/1.1 ' + status + ' ' + statusText + '\r\n';
+  for (let i = 0; i < headers.length; i++) ht += headers[i][0] + ': ' + headers[i][1] + '\r\n';
+  return ht + '\r\n';
+};
 const headerIdx = list => {
   const n = list.length;
   let idx = list._hidx;
@@ -288,14 +355,7 @@ const headerIdx = list => {
   idx = Object.create(null);
   for (let i = 0; i < n; i++) {
     const pair = list[i];
-    const k = pair[0];
-    let low = _lowHdr[k];
-    if (low === undefined) {
-      low = k.toLowerCase();
-      if (_lowHdrCount >= 256) { _lowHdr = Object.create(null); _lowHdrCount = 0; }
-      _lowHdr[k] = low;
-      _lowHdrCount++;
-    }
+    const low = lowHdr(pair[0]);
     const prev = idx[low];
     if (prev === undefined) idx[low] = pair[1];
     else if (typeof prev === 'string') idx[low] = [prev, pair[1]];
@@ -331,60 +391,202 @@ const nowStrOf = ms => {
   if (ms !== _tsMs) { _tsMs = ms; _nowStr = String(ms); _tsStr = String(ms / 1000); }
   return _nowStr;
 };
-const perfTsStr = p => (Math.floor(p) === p ? tsStrOf(p) : String(p / 1000));
+const perfTsStr = p => (p % 1 === 0 ? tsStrOf(p) : String(p / 1000));
+const roundTenth = dt => (dt >= 0 && dt % 1 === 0 ? dt : Math.round(dt * 10) / 10);
 
 const entryMeta = (entry) => {
   let m = entry._meta;
   if (m) return m;
   const headers = entry.headers;
-  const ctVals = headerLookupAll(headers, 'content-type');
-  const extracted = ctVals ? extractMime(ctVals) : null;
-  const mime = extracted?.essence ?? '';
-  const charset = extracted?.params.get('charset') ?? '';
+  const hdrIdx = entry._hdrIdx ?? (entry._hdrIdx = headerIdx(headers));
+  const ctRaw = hdrIdx['content-type'];
+  let extracted, mime, charset, isJs, isBadScriptMime, contentType;
+  if (typeof ctRaw === 'string') {
+    const mf = fastExtractMime(ctRaw);
+    extracted = mf.extracted;
+    mime = mf.mime;
+    charset = mf.charset;
+    isJs = mf.isJs;
+    isBadScriptMime = mf.isBadScriptMime;
+    contentType = ctRaw;
+  } else if (ctRaw === undefined) {
+    extracted = null;
+    mime = '';
+    charset = '';
+    isJs = false;
+    isBadScriptMime = false;
+    contentType = '';
+  } else {
+    const ctVals = ctRaw.slice();
+    extracted = extractMime(ctVals);
+    mime = extracted?.essence ?? '';
+    charset = extracted?.params.get('charset') ?? '';
+    isJs = javascriptMime(mime);
+    isBadScriptMime = /^(?:(?:audio|image|video)\/|text\/csv$)/.test(mime) && !mime.endsWith('+json');
+    contentType = ctVals.join(', ');
+  }
   let hb = 17 + entry.statusText.length;
-  for (let i = 0; i < headers.length; i++) hb += headers[i][0].length + headers[i][1].length + 4;
+  const headersObj = {};
+  let dupKey = false;
+  for (let i = 0; i < headers.length; i++) {
+    const k = headers[i][0], v = headers[i][1];
+    hb += k.length + v.length + 4;
+    if (k in headersObj) { dupKey = true; headersObj[k] += (lowHdr(k) === 'set-cookie' ? '\n' : ', ') + v; }
+    else headersObj[k] = v;
+  }
   const blen = entry.bytes.length;
   m = {
+    hdrIdx,
     extracted,
     mime,
     charset,
-    isJs: javascriptMime(mime),
-    isBadScriptMime: /^(?:(?:audio|image|video)\/|text\/csv$)/.test(mime) && !mime.endsWith('+json'),
-    contentType: ctVals ? ctVals.join(', ') : '',
-    disposition: headerLookup(headers, 'content-disposition') ?? '',
-    cacheControl: headerLookup(headers, 'cache-control') ?? '',
-    varyRaw: headerLookup(headers, 'vary') ?? '',
-    contentEncoding: headerLookup(headers, 'content-encoding') ?? '',
-    serverTiming: headerLookup(headers, 'server-timing') ?? '',
-    nosniff: isNoSniff(headers),
+    isJs,
+    isBadScriptMime,
+    contentType,
+    disposition: idxLookup(hdrIdx, 'content-disposition') ?? '',
+    cacheControl: idxLookup(hdrIdx, 'cache-control') ?? '',
+    varyRaw: idxLookup(hdrIdx, 'vary') ?? '',
+    contentEncoding: idxLookup(hdrIdx, 'content-encoding') ?? '',
+    serverTiming: idxLookup(hdrIdx, 'server-timing') ?? '',
+    nosniff: isNoSniff(idxLookup(hdrIdx, 'x-content-type-options') ?? ''),
     headerBytes: hb,
     blenStr: String(blen),
     encLenStr: String(hb + blen),
-    headersObj: headerObject(headers, null),
+    headersObj,
+    dupKey,
     headersJson: null,
-    urlJson: null,
+    headersPairsJson: null,
+    urlJson: entry._urlJson ?? null,
     diskRespPrefix: null,
     rawHeadersObj: null,
     rawHeadersJson: null,
     headersText: null,
     headersTextJson: null,
+    fastWireBytes: -1,
+    fastProto: '',
+    fastHitR: null,
+    fast304Head: null,
+    fast304Tail: null,
   };
   entry._meta = m;
   return m;
 };
 
-let _lastOrig = '';
-let _lastOrigInfo = null;
+const ensureFastHitR = (entry, meta, proto, isHttps) => {
+  const encLen = entry.wireBytes !== undefined ? entry.wireBytes : entry.bytes.length;
+  if (meta.fastHitR !== null && meta.fastWireBytes === encLen && meta.fastProto === proto) return meta.fastHitR;
+  const urlJson = meta.urlJson ?? (meta.urlJson = JSON.stringify(entry.url));
+  const hpJson = meta.headersPairsJson ?? (meta.headersPairsJson = JSON.stringify(entry.headers));
+  const head = meta.fast304Head ?? (meta.fast304Head =
+    '{"status":200,"statusText":' + JSON.stringify(entry.statusText) +
+    ',"timed":{"pass":true,"readable":true,"hops":0,"from":0,"asked":');
+  const suffix = ',"protocol":' + JSON.stringify(proto) +
+    ',"status":200,"mime":' + JSON.stringify(meta.mime) +
+    ',"encoding":' + JSON.stringify(meta.contentEncoding) +
+    ',"server":' + JSON.stringify(meta.serverTiming) +
+    ',"secure":' + (isHttps ? 'true' : 'false') +
+    '},"headers":' + hpJson +
+    ',"url":' + urlJson +
+    ',"redirected":false,"crossed":false,"cors":false,"muted":false,"cookies":[]';
+  const common = ',"encoded":' + encLen + ',"decoded":' + entry.bytes.length;
+  meta.fastWireBytes = encLen;
+  meta.fastProto = proto;
+  meta.fast304Tail = common + ',"kept":2' + suffix;
+  meta.fastHitR = head + '0,"headers":0,"end":0' + common + ',"kept":1' + suffix;
+  return meta.fastHitR;
+};
+
+const _perfIsDateNow = performance.now === Date.now;
+const quoteUrl = u => (u.charCodeAt(0) === 34 ? u : JSON.stringify(u));
+const frameOrigin = f => (f.sandbox === null && f.url === f._originUrl ? f._originVal : f.origin);
+const FC_NORM = 1, FC_COOKIES = 2, FC_DEF_REF = 4, FC_PROF_WIRE = 8, FC_LOOP_WIRE = 16, FC_ABORTED = 32, FC_SETTLED = 64;
+
+const EMPTY_VARY = Object.freeze([]);
+const VARY_ORIGIN = Object.freeze([Object.freeze(['origin', ''])]);
+const VARY_AE = Object.freeze([Object.freeze(['accept-encoding', ''])]);
+
+const _refJsonCache = new Map();
+let _lastRefKey = '', _lastRefJson = '';
+const fastRefJson = ref => {
+  if (!ref) return '';
+  if (ref === _lastRefKey) return _lastRefJson;
+  let s = _refJsonCache.get(ref);
+  if (s === undefined) {
+    if (_refJsonCache.size >= 256) _refJsonCache.clear();
+    s = JSON.stringify(ref);
+    _refJsonCache.set(ref, s);
+  }
+  _lastRefKey = ref;
+  _lastRefJson = s;
+  return s;
+};
+const fastReqJsonFor = (prof, resolvedRef, refJson) => {
+  if (!resolvedRef) return prof.jsonNoRef;
+  if (prof._lastReqRef === resolvedRef) return prof._lastReqJson;
+  const map = prof._reqJsonMap;
+  let j = map.get(resolvedRef);
+  if (j === undefined) {
+    if (map.size >= 256) map.clear();
+    j = prof.jsonHead + ',"referer":' + (refJson || fastRefJson(resolvedRef)) + prof.jsonTail;
+    map.set(resolvedRef, j);
+  }
+  prof._lastReqRef = resolvedRef;
+  prof._lastReqJson = j;
+  return j;
+};
+const buildFastReqHeaders = (prof, resolvedRef) => {
+  if (resolvedRef === prof.ref && (resolvedRef !== '' || !prof.ref)) return prof.pairs;
+  return resolvedRef ? prof.basePairs.concat([['referer', resolvedRef]], prof.secPairs) : prof.basePairs.concat(prof.secPairs);
+};
+const fastWireReqJson = (ctrl, rawResp, proto) => {
+  if (rawResp.requestHeaders) return JSON.stringify(rawHeaderObject(rawResp.requestHeaders));
+  if (proto === 'h2') return null;
+  const prof = ctrl.fastProf;
+  const f = ctrl._f;
+  if ((f & FC_LOOP_WIRE) !== 0) {
+    const ref = ctrl.resolvedRef;
+    if (ctrl.revalidate === null) {
+      if (!ref) return prof.wireNoRef;
+      if (prof._lastWireRef === ref) return prof._lastWireJson;
+      const map = prof._wireJsonMap;
+      let j = map.get(ref);
+      if (j === undefined) {
+        if (map.size >= 256) map.clear();
+        j = prof.wireHead + ',"Referer":' + ctrl.refJson + prof.wireTail;
+        map.set(ref, j);
+      }
+      prof._lastWireRef = ref;
+      prof._lastWireJson = j;
+      return j;
+    }
+    return (ref ? (prof.wireHead + ',"Referer":' + ctrl.refJson + prof.wireSecOnly) : (prof.wireHead + prof.wireSecOnly)) +
+      ctrl.revalidate._condWireMid + ',"Accept-Encoding":"gzip, deflate, br, zstd"}';
+  }
+  if ((f & FC_PROF_WIRE) !== 0 && prof._wireReqHeaders) {
+    let baseNoClose = prof._wireReqNoClose;
+    if (!baseNoClose) {
+      const wj = prof._wireReqJson ?? (prof._wireReqJson = JSON.stringify(rawHeaderObject(prof._wireReqHeaders)));
+      baseNoClose = prof._wireReqNoClose = wj.slice(0, -1);
+    }
+    return ctrl.revalidate !== null ? (baseNoClose + ctrl.revalidate._condWireJson) : (prof._wireReqJson ?? (baseNoClose + '}'));
+  }
+  return null;
+};
+
+const _originInfoMap = new Map();
 const fastOriginInfo = origin => {
-  if (origin === _lastOrig && _lastOrigInfo !== null) return _lastOrigInfo;
+  const hit = _originInfoMap.get(origin);
+  if (hit !== undefined) return hit;
   let isHttps = false;
   let off = 0;
+  let info;
   if (origin.startsWith('http://')) { off = 7; }
   else if (origin.startsWith('https://')) { isHttps = true; off = 8; }
   else {
-    _lastOrig = origin;
-    _lastOrigInfo = { ok: false, isHttps: false, trustworthy: false };
-    return _lastOrigInfo;
+    info = { ok: false, isHttps: false, trustworthy: false, isLoopbackHttp: false, authority: '' };
+    if (_originInfoMap.size >= 64) _originInfoMap.clear();
+    _originInfoMap.set(origin, info);
+    return info;
   }
   const hostPort = origin.slice(off);
   let host = hostPort;
@@ -403,14 +605,15 @@ const fastOriginInfo = origin => {
     }
   }
   if (portStr !== '' && BAD_PORTS.has(Number(portStr))) {
-    _lastOrig = origin;
-    _lastOrigInfo = { ok: false, isHttps, trustworthy: false };
-    return _lastOrigInfo;
+    info = { ok: false, isHttps, trustworthy: false, isLoopbackHttp: false, authority: '' };
+  } else {
+    const isLoopback = host === 'localhost' || host === '127.0.0.1' || host === '[::1]';
+    const trustworthy = isHttps || isLoopback || host.endsWith('.localhost');
+    info = { ok: true, isHttps, trustworthy, isLoopbackHttp: !isHttps && isLoopback, authority: hostPort };
   }
-  const trustworthy = isHttps || host === 'localhost' || host.endsWith('.localhost') || host === '127.0.0.1' || host === '[::1]';
-  _lastOrig = origin;
-  _lastOrigInfo = { ok: true, isHttps, trustworthy };
-  return _lastOrigInfo;
+  if (_originInfoMap.size >= 64) _originInfoMap.clear();
+  _originInfoMap.set(origin, info);
+  return info;
 };
 
 const fastSameOriginRef = (refArg, origin, rp, defaultRef) => {
@@ -425,16 +628,28 @@ const fastSameOriginRef = (refArg, origin, rp, defaultRef) => {
 };
 
 const fastReqProfile = (frame, page, origin, oInfo, kind, mode, dest) => {
-  const siteUrl = frame.site;
+  const fu = frame.url;
+  const siteUrl = fu.charCodeAt(0) === 97 && fu.startsWith('about:') ? frame.site : fu;
   const rp = frame.referrerPolicy;
   const ua = page.userAgent;
+  const d = dest || '';
+  if (frame._fastLastProf !== undefined &&
+      frame._fastReqOrig === origin &&
+      frame._fastReqSite === siteUrl &&
+      frame._fastReqRp === rp &&
+      frame._fastReqUa === ua &&
+      frame._fastLastKind === kind &&
+      frame._fastLastMode === mode &&
+      frame._fastLastDest === d) {
+    return frame._fastLastProf;
+  }
   let cache = frame._fastReqCache;
   if (!cache || frame._fastReqSite !== siteUrl || frame._fastReqRp !== rp || frame._fastReqUa !== ua || frame._fastReqOrig !== origin) {
     let ref = null;
     if (siteUrl && (siteUrl.startsWith('http://') || siteUrl.startsWith('https://'))) {
       ref = refererFor(rp, siteUrl, { origin, protocol: oInfo.isHttps ? 'https:' : 'http:' });
     }
-    cache = Object.create(null);
+    cache = new Map();
     frame._fastReqCache = cache;
     frame._fastReqSite = siteUrl;
     frame._fastReqRp = rp;
@@ -442,41 +657,71 @@ const fastReqProfile = (frame, page, origin, oInfo, kind, mode, dest) => {
     frame._fastReqOrig = origin;
     frame._fastReqRef = ref;
   }
-  const key = kind + '|' + mode + '|' + (dest || '');
-  let prof = cache[key];
-  if (prof !== undefined) return prof;
-  const acceptVal = ACCEPT[kind] ?? '*/*';
-  const ref = frame._fastReqRef;
-  const basePairs = [
-    ['accept', acceptVal],
-    ['accept-language', 'en-US,en;q=0.9'],
-    ['user-agent', ua],
-  ];
-  const baseOut = [
-    ['Accept', acceptVal],
-    ['Accept-Language', 'en-US,en;q=0.9'],
-    ['User-Agent', ua],
-  ];
-  const secPairs = [];
-  const secOut = [];
-  let jsonTail = '}';
-  if (oInfo.trustworthy) {
-    const script = kind === 'fetch' || kind === 'xhr' || kind === 'eventsource' || kind === 'module' ||
-      ((kind === 'script' || kind === 'media' || kind === 'image' || kind === 'font' || kind === 'stylesheet') && mode === 'cors');
-    const sfd = kind === 'stylesheet' ? 'style' : kind === 'media' ? 'video' : kind === 'module' ? (dest || 'script') :
-      (kind === 'fetch' || kind === 'xhr' || kind === 'eventsource') ? 'empty' : kind;
-    const sfm = (script || kind === 'font') ? mode : kind === 'worker' ? 'same-origin' : 'no-cors';
-    secPairs.push(['sec-fetch-dest', sfd], ['sec-fetch-mode', sfm], ['sec-fetch-site', 'same-origin']);
-    secOut.push(['Sec-Fetch-Dest', sfd], ['Sec-Fetch-Mode', sfm], ['Sec-Fetch-Site', 'same-origin']);
-    jsonTail = ',"sec-fetch-dest":' + JSON.stringify(sfd) + ',"sec-fetch-mode":' + JSON.stringify(sfm) + ',"sec-fetch-site":"same-origin"}';
+  const key = kind + '|' + mode + '|' + d;
+  let prof = cache.get(key);
+  if (prof === undefined) {
+    const acceptVal = ACCEPT[kind] ?? '*/*';
+    const ref = frame._fastReqRef;
+    const basePairs = [
+      ['accept', acceptVal],
+      ['accept-language', 'en-US,en;q=0.9'],
+      ['user-agent', ua],
+    ];
+    const baseOut = [
+      ['Accept', acceptVal],
+      ['Accept-Language', 'en-US,en;q=0.9'],
+      ['User-Agent', ua],
+    ];
+    const secPairs = [];
+    const secOut = [];
+    let jsonTail = '}';
+    let wireSecOnly = '';
+    if (oInfo.trustworthy) {
+      const script = kind === 'fetch' || kind === 'xhr' || kind === 'eventsource' || kind === 'module' ||
+        ((kind === 'script' || kind === 'media' || kind === 'image' || kind === 'font' || kind === 'stylesheet') && mode === 'cors');
+      const sfd = kind === 'stylesheet' ? 'style' : kind === 'media' ? 'video' : kind === 'module' ? (dest || 'script') :
+        (kind === 'fetch' || kind === 'xhr' || kind === 'eventsource') ? 'empty' : kind;
+      const sfm = (script || kind === 'font') ? mode : kind === 'worker' ? 'same-origin' : 'no-cors';
+      secPairs.push(['sec-fetch-dest', sfd], ['sec-fetch-mode', sfm], ['sec-fetch-site', 'same-origin']);
+      secOut.push(['Sec-Fetch-Dest', sfd], ['Sec-Fetch-Mode', sfm], ['Sec-Fetch-Site', 'same-origin']);
+      const sfdJ = JSON.stringify(sfd), sfmJ = JSON.stringify(sfm);
+      jsonTail = ',"sec-fetch-dest":' + sfdJ + ',"sec-fetch-mode":' + sfmJ + ',"sec-fetch-site":"same-origin"}';
+      wireSecOnly = ',"Sec-Fetch-Dest":' + sfdJ + ',"Sec-Fetch-Mode":' + sfmJ + ',"Sec-Fetch-Site":"same-origin"';
+    }
+    const acceptJ = JSON.stringify(acceptVal), uaJ = JSON.stringify(ua);
+    const jsonHead = '{"accept":' + acceptJ + ',"accept-language":"en-US,en;q=0.9","user-agent":' + uaJ;
+    const pairs = ref ? basePairs.concat([['referer', ref]], secPairs) : basePairs.concat(secPairs);
+    const outbound = ref ? baseOut.concat([['Referer', ref]], secOut) : baseOut.concat(secOut);
+    const outJson = JSON.stringify(outbound);
+    Object.defineProperty(outbound, '_json', { value: outJson });
+    const outBaseHead = JSON.stringify(baseOut).slice(0, -1);
+    const outSecTail = secOut.length ? (',' + JSON.stringify(secOut).slice(1)) : ']';
+    const outSecNoClose = outSecTail.slice(0, -1);
+    const json = ref ? (jsonHead + ',"referer":' + JSON.stringify(ref) + jsonTail) : (jsonHead + jsonTail);
+    const _hdrIdx = headerIdx(pairs);
+    let wireHead = '', wireTail = '', wireTailNoClose = '', wireNoRef = '';
+    if (oInfo.isLoopbackHttp) {
+      wireHead = '{"Host":' + JSON.stringify(oInfo.authority) + ',"Accept":' + acceptJ + ',"Accept-Language":"en-US,en;q=0.9","User-Agent":' + uaJ;
+      wireTail = wireSecOnly + ',"Accept-Encoding":"gzip, deflate, br, zstd"}';
+      wireTailNoClose = wireTail.slice(0, -1);
+      wireNoRef = wireHead + wireTail;
+    }
+    prof = {
+      basePairs, baseOut, secPairs, secOut, jsonHead, jsonTail, jsonNoRef: jsonHead + jsonTail, pairs, outbound,
+      json, jsonNoClose: json.slice(0, -1), outJson, outJsonNoClose: outJson.slice(0, -1),
+      outBaseHead, outSecTail, outSecNoClose,
+      wireHead, wireSecOnly, wireTail, wireTailNoClose, wireNoRef,
+      _reqJsonMap: new Map(), _wireJsonMap: new Map(),
+      _lastReqRef: null, _lastReqJson: null, _lastWireRef: null, _lastWireJson: null,
+      _hdrIdx, _wireReqHeaders: null, _wireReqJson: null, _wireReqNoClose: null,
+      ref: ref || '', hasSiteRef: !!(siteUrl && (siteUrl.startsWith('http://') || siteUrl.startsWith('https://'))),
+    };
+    cache.set(key, prof);
   }
-  const jsonHead = '{"accept":' + JSON.stringify(acceptVal) + ',"accept-language":"en-US,en;q=0.9","user-agent":' + JSON.stringify(ua);
-  const pairs = ref ? basePairs.concat([['referer', ref]], secPairs) : basePairs.concat(secPairs);
-  const outbound = ref ? baseOut.concat([['Referer', ref]], secOut) : baseOut.concat(secOut);
-  Object.defineProperty(outbound, '_json', { value: JSON.stringify(outbound) });
-  const json = ref ? (jsonHead + ',"referer":' + JSON.stringify(ref) + jsonTail) : (jsonHead + jsonTail);
-  prof = { basePairs, baseOut, secPairs, secOut, jsonHead, jsonTail, pairs, outbound, json, ref: ref || '', hasSiteRef: !!(siteUrl && (siteUrl.startsWith('http://') || siteUrl.startsWith('https://'))) };
-  cache[key] = prof;
+  frame._fastLastProf = prof;
+  frame._fastLastKind = kind;
+  frame._fastLastMode = mode;
+  frame._fastLastDest = d;
   return prof;
 };
 
@@ -524,7 +769,9 @@ export const tryFastCacheFetch = (net, page, frame, data) => {
     if (isBin) {
       let h = bytes._binHandle;
       if (h === undefined) {
-        h = Process.cacheBody(bytes.bytes, true) || -1;
+        h = (bytes._rawHandle > 0 && Process.cacheBodyFromRaw
+          ? Process.cacheBodyFromRaw(bytes._rawHandle)
+          : Process.cacheBody(bytes.bytes, true)) || -1;
         bytes._binHandle = h;
       }
       if (h <= 0) return null;
@@ -611,7 +858,13 @@ function attachCachedBody(out, bodyHandle, bytes, isBin, meta, kind, frame) {
   out._bodyHandle = bodyHandle;
   if (isBin) {
     out._getBody = () => bytes.toString('latin1');
-    out._recache = () => { const nh = Process.cacheBody(bytes.bytes, true) || -1; bytes._binHandle = nh; return nh; };
+    out._recache = () => {
+      const nh = (bytes._rawHandle > 0 && Process.cacheBodyFromRaw
+        ? Process.cacheBodyFromRaw(bytes._rawHandle)
+        : Process.cacheBody(bytes.bytes, true)) || -1;
+      bytes._binHandle = nh;
+      return nh;
+    };
     out._onEvict = () => { bytes._binHandle = undefined; };
   } else {
     out._getBody = () => textOf(bytes, { type: meta.contentType, kind, label: undefined, fallback: frame.charset });
@@ -839,12 +1092,14 @@ export class Logins {
 // Caches with contents, the one that was longest without a new entry first.
 const filled = new Set();
 let filledBytes = 0;
+let _lastFilled = null;
+const filledHeap = new Set();
+let filledHeapBytes = 0;
+let _lastFilledHeap = null;
 // Answers that are never fresh and can't be checked with the server, oldest
 // first, and their caches. Only force-cache and only-if-cached read them.
 const unchecked = new Map();
 let uncheckedBytes = 0;
-// The native host has two bytes for each one that it read as text.
-const bodySize = ({ length, _bytes, _rawHandle }) => typeof _bytes !== 'string' ? length : _rawHandle > 0 ? 3 * length : 2 * length;
 
 // Most requests have no followers. Allocate a promise only when another
 // request actually needs to wait for this representation.
@@ -867,22 +1122,76 @@ export class HttpCache {
   _entries = new Map(); // url -> entry[] (variants by Vary/cred)
   _byBase = new Map(); // base url -> Set<url> for No-Vary-Search entries
   _bytes = 0;
+  _heapBytes = 0;
   _count = 0;
   pending = new Map(); // key -> PendingLoad for cold subresource coalescing
 
-  _resize(n) {
+  _resize(n, hn = 0) {
     this._bytes += n;
     filledBytes += n;
-    if (n > 0) { if (filled.size !== 1 || !filled.has(this)) { filled.delete(this); filled.add(this); } }
-    else if (this._bytes === 0) filled.delete(this);
+    if (n > 0) {
+      if (_lastFilled !== this) { filled.delete(this); filled.add(this); _lastFilled = this; }
+    } else if (this._bytes === 0) {
+      filled.delete(this);
+      if (_lastFilled === this) _lastFilled = null;
+    }
+    if (hn !== 0) {
+      this._heapBytes += hn;
+      filledHeapBytes += hn;
+      if (hn > 0) {
+        if (_lastFilledHeap !== this) { filledHeap.delete(this); filledHeap.add(this); _lastFilledHeap = this; }
+      } else if (this._heapBytes === 0) {
+        filledHeap.delete(this);
+        if (_lastFilledHeap === this) _lastFilledHeap = null;
+      }
+    }
+  }
+  _touch(url, list) {
+    if (this._count > (CACHE_MAX_ENTRIES >> 1) || filledBytes > ((CACHE_MAX_BYTES * 3) >> 2) || filledHeapBytes > ((CACHE_MAX_HEAP_BYTES * 3) >> 2)) {
+      if (this._entries.size > 1) {
+        this._entries.delete(url);
+        this._entries.set(url, list);
+      }
+      if (_lastFilled !== this && filled.size > 1) {
+        filled.delete(this);
+        filled.add(this);
+        _lastFilled = this;
+      }
+      if (this._heapBytes > 0 && _lastFilledHeap !== this && filledHeap.size > 1) {
+        filledHeap.delete(this);
+        filledHeap.add(this);
+        _lastFilledHeap = this;
+      }
+    }
   }
   _forget(e) {
     e.bytes.releaseRaw?.();
-    this._resize(-e.size);
+    this._resize(-e.bytes.length, -e.heapBytes);
     this._count--;
-    if (unchecked.delete(e)) uncheckedBytes -= e.size;
+    if (unchecked.delete(e)) uncheckedBytes -= e.bytes.length;
+  }
+  _limitUnchecked(e) {
+    const canCheck = e.status !== 206 && (e.etag || e.lastModified), life = e.noCache ? null : e._lifetime;
+    if (canCheck || life !== null && e.age < life + (e.swr ?? 0)) return;
+    unchecked.set(e, this);
+    uncheckedBytes += e.bytes.length;
+    // The last one stays, whatever its size.
+    while (uncheckedBytes > CACHE_MAX_UNCHECKED && unchecked.size > 1) {
+      const [{ url }, cache] = unchecked.entries().next().value;
+      // A page can still wait for them. This reads those that the native host has outside.
+      for (const old of cache._entries.get(url)) void old.bytes.bytes;
+      cache._dropUrl(url);
+    }
   }
   _dropOldest() { this._dropUrl(this._entries.keys().next().value); }
+  _dropOldestHeap() {
+    for (const [k, list] of this._entries) {
+      for (let i = 0; i < list.length; i++) {
+        if (list[i].heapBytes > 0) { this._dropUrl(k); return; }
+      }
+    }
+    this._dropOldest();
+  }
   _dropUrl(key) {
     const list = this._entries.get(key);
     if (!list) return;
@@ -911,65 +1220,120 @@ export class HttpCache {
       const entry = list[i];
       if (entry.cred !== cred || !entry.simpleVary) continue;
       if (entry.status !== 200 || entry.noCache) return null;
-      const life = entry.maxAge !== null ? entry.maxAge : (entry.expiresLifetime !== null ? entry.expiresLifetime : entry.heuristicLifetime);
+      const life = entry._lifetime;
       if (life === null) return null;
       const dt = now - entry.storedAt;
       const elapsed = (dt > 0 ? dt / 1000 : 0) + entry.age;
-      return elapsed < life ? entry : null;
+      if (elapsed < life) {
+        this._touch(url, list);
+        return entry;
+      }
+      return null;
     }
     return null;
   }
-  lookup(url, reqHeaders, cred = true) {
+  lookupFastEntry(url, cred, prof, resolvedRef, defaultRef) {
     const exact = this._entries.get(url);
     if (exact) {
+      let rIdx = null;
+      for (let i = exact.length - 1; i >= 0; i--) {
+        const entry = exact[i];
+        if (entry.cred !== cred) continue;
+        if (!entry.simpleVary) {
+          const vary = entry.vary;
+          const vlen = vary.length;
+          if (vlen > 0) {
+            if (rIdx === null) rIdx = defaultRef ? prof._hdrIdx : headerIdx(buildFastReqHeaders(prof, resolvedRef));
+            let ok = true;
+            for (let j = 0; j < vlen; j++) {
+              const rv = rIdx ? rIdx[vary[j][0]] : undefined;
+              const val = rv === undefined ? '' : (typeof rv === 'string' ? rv : rv.join(', '));
+              if (val !== vary[j][1]) { ok = false; break; }
+            }
+            if (!ok) continue;
+          }
+        }
+        this._touch(url, exact);
+        return entry;
+      }
+    }
+    if (this._byBase.size > 0) {
+      const rh = buildFastReqHeaders(prof, resolvedRef);
+      return this._lookupNvs(url, rh, cred, defaultRef ? prof._hdrIdx : null);
+    }
+    return null;
+  }
+  _lookupNvs(url, reqHeaders, cred, reqIdx) {
+    const candidates = this._byBase.get(nvsBase(url));
+    if (!candidates) return null;
+    let rIdx = reqIdx;
+    for (const u of candidates) {
+      if (u === url) continue;
+      const list = this._entries.get(u);
+      if (!list) continue;
+      for (let i = list.length - 1; i >= 0; i--) {
+        const entry = list[i];
+        if (entry.cred !== cred || !entry.nvs) continue;
+        if (!nvsMatches(entry.url, url, entry.nvs)) continue;
+        let ok = true;
+        const vary = entry.vary;
+        const vlen = vary.length;
+        if (vlen > 0) {
+          if (rIdx === null && reqHeaders && reqHeaders.length > 0) rIdx = headerIdx(reqHeaders);
+          for (let j = 0; j < vlen; j++) {
+            const rv = rIdx ? rIdx[vary[j][0]] : undefined;
+            const val = rv === undefined ? '' : (typeof rv === 'string' ? rv : rv.join(', '));
+            if (val !== vary[j][1]) { ok = false; break; }
+          }
+        }
+        if (ok) {
+          this._touch(u, list);
+          return entry;
+        }
+      }
+    }
+    return null;
+  }
+  lookup(url, reqHeaders, cred = true, reqIdx = null) {
+    const exact = this._entries.get(url);
+    if (exact) {
+      let rIdx = reqIdx;
       for (let i = exact.length - 1; i >= 0; i--) {
         const entry = exact[i];
         if (entry.cred !== cred) continue;
         let ok = true;
         const vary = entry.vary;
-        for (let j = 0; j < vary.length; j++) {
-          if ((headerLookup(reqHeaders, vary[j][0]) ?? '') !== vary[j][1]) { ok = false; break; }
-        }
-        if (ok) return entry;
-      }
-    }
-    if (this._byBase.size > 0) {
-      const candidates = this._byBase.get(nvsBase(url));
-      if (candidates) {
-        for (const u of candidates) {
-          if (u === url) continue;
-          const list = this._entries.get(u);
-          if (!list) continue;
-          for (let i = list.length - 1; i >= 0; i--) {
-            const entry = list[i];
-            if (entry.cred !== cred || !entry.nvs) continue;
-            if (!nvsMatches(entry.url, url, entry.nvs)) continue;
-            let ok = true;
-            const vary = entry.vary;
-            for (let j = 0; j < vary.length; j++) {
-              if ((headerLookup(reqHeaders, vary[j][0]) ?? '') !== vary[j][1]) { ok = false; break; }
-            }
-            if (ok) return entry;
+        const vlen = vary.length;
+        if (vlen > 0) {
+          if (rIdx === null && reqHeaders.length > 0) rIdx = headerIdx(reqHeaders);
+          for (let j = 0; j < vlen; j++) {
+            const rv = rIdx ? rIdx[vary[j][0]] : undefined;
+            const val = rv === undefined ? '' : (typeof rv === 'string' ? rv : rv.join(', '));
+            if (val !== vary[j][1]) { ok = false; break; }
           }
         }
+        if (ok) {
+          this._touch(url, exact);
+          return entry;
+        }
       }
     }
+    if (this._byBase.size > 0) return this._lookupNvs(url, reqHeaders, cred, reqIdx);
     return null;
   }
   elapsed(entry, now = Date.now()) {
-    return Math.max(0, (now - entry.storedAt) / 1000) + entry.age;
+    const dt = now - entry.storedAt;
+    return (dt > 0 ? dt / 1000 : 0) + entry.age;
   }
   lifetime(entry) {
-    if (entry.maxAge !== null) return entry.maxAge;
-    if (entry.expiresLifetime !== null) return entry.expiresLifetime;
-    if (entry.heuristicLifetime !== null) return entry.heuristicLifetime;
-    return null;
+    return entry._lifetime;
   }
   isFresh(entry, reqCC = null, now = Date.now()) {
     if (entry.noCache) return false;
-    const life = this.lifetime(entry);
+    const life = entry._lifetime;
     if (life === null) return false;
-    const elapsed = this.elapsed(entry, now);
+    const dt = now - entry.storedAt;
+    const elapsed = (dt > 0 ? dt / 1000 : 0) + entry.age;
     if (reqCC) {
       const ma = typeof reqCC['max-age'] === 'string' && /^\d+$/.test(reqCC['max-age']) ? Number(reqCC['max-age']) : null;
       const mf = typeof reqCC['min-fresh'] === 'string' && /^\d+$/.test(reqCC['min-fresh']) ? Number(reqCC['min-fresh']) : null;
@@ -984,9 +1348,111 @@ export class HttpCache {
   }
   canSwr(entry, now = Date.now()) {
     if (entry.noCache || entry.swr === null) return false;
-    const life = this.lifetime(entry);
+    const life = entry._lifetime;
     if (life === null) return false;
-    return this.elapsed(entry, now) < life + entry.swr;
+    const dt = now - entry.storedAt;
+    return (dt > 0 ? dt / 1000 : 0) + entry.age < life + entry.swr;
+  }
+  storeFast200(url, statusText, resHeaders, resolvedRef, prof, bytes, cred, protocol, ccRaw, varyRaw, expiresRaw, dateRaw, ageRaw, etag, lastModified, pragmaRaw, nvsRaw, now, urlJson, wireBytes, mime, charset, eFlags, ct, ce, serverTiming, headerBytes) {
+    if (bytes.length > CACHE_MAX_ITEM) return null;
+    const cc = ccRaw ? parseCC(ccRaw) : _ccEmpty;
+    if (cc._noStore) { this._dropUrl(url); return null; }
+    let vary, simpleVary, sig;
+    if (!varyRaw) {
+      vary = EMPTY_VARY;
+      simpleVary = true;
+      sig = cred ? '1' : '0';
+    } else if (varyRaw === 'Origin' || varyRaw === 'origin') {
+      vary = VARY_ORIGIN;
+      simpleVary = true;
+      sig = cred ? '1\0origin\0' : '0\0origin\0';
+    } else if (varyRaw === 'Accept-Encoding' || varyRaw === 'accept-encoding') {
+      vary = VARY_AE;
+      simpleVary = true;
+      sig = cred ? '1\0accept-encoding\0' : '0\0accept-encoding\0';
+    } else {
+      vary = [];
+      simpleVary = true;
+      let reqHdrs = null;
+      const parts = varyRaw.split(',');
+      for (let i = 0; i < parts.length; i++) {
+        const name = parts[i].trim().toLowerCase();
+        if (!name) continue;
+        if (name === '*') { this._dropUrl(url); return null; }
+        let value = '';
+        if (name !== 'origin' && name !== 'accept-encoding' && name !== 'cookie' && name !== 'authorization' && name !== 'range') {
+          if (reqHdrs === null) reqHdrs = buildFastReqHeaders(prof, resolvedRef);
+          value = headerLookup(reqHdrs, name) ?? '';
+          simpleVary = false;
+        }
+        vary.push([name, value]);
+      }
+      sig = vary.length === 0 ? (cred ? '1' : '0') : vary.length === 1 ? ((cred ? '1\0' : '0\0') + vary[0][0] + '\0' + vary[0][1]) : JSON.stringify([cred, vary]);
+    }
+    const maxAge = cc._maxAge;
+    const dateMs = dateRaw ? fastDateParse(dateRaw) : NaN;
+    const refMs = Number.isFinite(dateMs) ? dateMs : now;
+    let expiresLifetime = null;
+    if (expiresRaw !== null) {
+      const expMs = fastDateParse(expiresRaw);
+      expiresLifetime = Number.isFinite(expMs) ? (expMs - refMs) / 1000 : 0;
+    }
+    let age = (now - refMs) / 1000;
+    if (age < 0) age = 0;
+    if (ageRaw !== null) {
+      const at = ageRaw.trim();
+      if (/^\d+$/.test(at)) {
+        const av = Number(at);
+        if (av > age) age = av;
+      }
+    }
+    const noCache = cc._noCache || (!ccRaw && pragmaRaw !== null && pragmaRaw.toLowerCase().includes('no-cache'));
+    let heuristicLifetime = null;
+    if (maxAge === null && expiresLifetime === null && !noCache && lastModified !== null) {
+      const lmMs = fastDateParse(lastModified);
+      if (Number.isFinite(lmMs) && lmMs < refMs) heuristicLifetime = ((refMs - lmMs) / 1000) * 0.1;
+    }
+    const swr = cc._swr;
+    const nvs = nvsRaw !== null ? parseNvs(nvsRaw) : null;
+    const heapBytes = bytes._rawHandle > 0 ? 0 : bytes.length;
+    const _lifetime = maxAge !== null ? maxAge : (expiresLifetime !== null ? expiresLifetime : heuristicLifetime);
+    const entry = {
+      url, status: 200, statusText, protocol, headers: resHeaders, bytes, heapBytes,
+      storedAt: now, age, maxAge, expiresLifetime, heuristicLifetime, _lifetime, swr, noCache,
+      mustRevalidate: cc._mustRevalidate, etag, lastModified, vary, simpleVary, cred, nvs, contentRange: null, sig,
+      wireBytes, _mime: mime, _charset: charset, _flags: eFlags, _ct: ct, _ce: ce, _serverTiming: serverTiming, _headerBytes: headerBytes,
+      _hdrIdx: null, _meta: null, _ck: null, _urlJson: urlJson,
+      _condReqSuffix: undefined, _condOutSuffix: undefined, _condWireJson: undefined, _condWireMid: undefined,
+    };
+    // Transfer _initialRaw pin ownership directly to cache (avoids retainRaw + dropInitialRaw bridge calls!).
+    if (bytes._initialRaw) bytes._initialRaw = false;
+    else if (bytes._rawHandle > 0) bytes.retainRaw();
+    const existing = this._entries.get(url);
+    const list = existing ?? [];
+    let prevIdx = -1;
+    for (let i = 0; i < list.length; i++) {
+      if (list[i].sig === sig) { prevIdx = i; break; }
+    }
+    if (prevIdx >= 0) {
+      this._forget(list[prevIdx]);
+      list.splice(prevIdx, 1);
+    }
+    list.push(entry);
+    if (existing !== undefined) this._entries.delete(url);
+    this._entries.set(url, list);
+    if (nvs) {
+      const b = nvsBase(url);
+      let set = this._byBase.get(b);
+      if (!set) { set = new Set(); this._byBase.set(b, set); }
+      set.add(url);
+    }
+    this._resize(bytes.length, heapBytes);
+    this._count++;
+    this._limitUnchecked(entry);
+    while (this._count > CACHE_MAX_ENTRIES) this._dropOldest();
+    while (filledBytes > CACHE_MAX_BYTES) filled.values().next().value._dropOldest();
+    while (filledHeapBytes > CACHE_MAX_HEAP_BYTES) filledHeap.values().next().value._dropOldestHeap();
+    return entry;
   }
   store(url, status, statusText, resHeaders, reqHeaders, bytes, cred = true, method = 'GET', protocol, preIdx = null, trustedFast = false) {
     if (status === 304 || !bytes || bytes.length > CACHE_MAX_ITEM) return;
@@ -1055,15 +1521,21 @@ export class HttpCache {
         cleanHeaders.push([k, resHeaders[i][1]]);
       }
     }
+    const heapBytes = bytes._rawHandle > 0 ? 0 : bytes.length;
+    const _lifetime = maxAge !== null ? maxAge : (expiresLifetime !== null ? expiresLifetime : heuristicLifetime);
     const entry = {
-      url, status, statusText, protocol, headers: cleanHeaders, bytes,
-      storedAt: now, age, maxAge, expiresLifetime, heuristicLifetime, swr, noCache,
-      mustRevalidate: cc._mustRevalidate, etag, lastModified, vary, simpleVary, cred, nvs, contentRange, sig, size: bodySize(bytes), _meta: null,
+      url, status, statusText, protocol, headers: cleanHeaders, bytes, heapBytes,
+      storedAt: now, age, maxAge, expiresLifetime, heuristicLifetime, _lifetime, swr, noCache,
+      mustRevalidate: cc._mustRevalidate, etag, lastModified, vary, simpleVary, cred, nvs, contentRange, sig,
+      wireBytes: undefined, _mime: undefined, _charset: '', _flags: 0, _ct: '', _ce: '', _serverTiming: '', _headerBytes: 0,
+      _hdrIdx: trustedFast ? rIdx : null, _meta: null, _ck: null, _urlJson: null,
+      _condReqSuffix: undefined, _condOutSuffix: undefined, _condWireJson: undefined, _condWireMid: undefined,
     };
     const existing = this._entries.get(url);
     const list = existing ?? [];
     // Retain before releasing any replaced variant in case bytes is reused (e.g. 304 merge).
     bytes.retainRaw?.();
+    if (bytes._rawHandle > 0 && bytes._bytes !== null) bytes._bytes = null;
     let prevIdx = -1;
     for (let i = 0; i < list.length; i++) {
       if (list[i].sig === sig) { prevIdx = i; break; }
@@ -1081,22 +1553,12 @@ export class HttpCache {
       if (!set) { set = new Set(); this._byBase.set(b, set); }
       set.add(url);
     }
-    this._resize(entry.size);
+    this._resize(bytes.length, heapBytes);
     this._count++;
-    const canCheck = status !== 206 && (etag || lastModified), life = noCache ? null : this.lifetime(entry);
-    if (!canCheck && (life === null || age >= life + (swr ?? 0))) {
-      unchecked.set(entry, this);
-      uncheckedBytes += entry.size;
-      // The last one stays, whatever its size.
-      while (uncheckedBytes > CACHE_MAX_UNCHECKED && unchecked.size > 1) {
-        const [{ url }, cache] = unchecked.entries().next().value;
-        // A page can still wait for them. This reads those that the native host has outside.
-        for (const e of cache._entries.get(url)) void e.bytes.bytes;
-        cache._dropUrl(url);
-      }
-    }
+    this._limitUnchecked(entry);
     while (this._count > CACHE_MAX_ENTRIES) this._dropOldest();
     while (filledBytes > CACHE_MAX_BYTES) filled.values().next().value._dropOldest();
+    while (filledHeapBytes > CACHE_MAX_HEAP_BYTES) filledHeap.values().next().value._dropOldestHeap();
     return entry;
   }
 }
@@ -1169,26 +1631,87 @@ const orbAllowsSniffedBody = (bytes, contentType, hint) => {
 };
 
 const DIRECT_PENDING = {};
+const _fastCtrlPool = [];
 
 class FastControl {
-  constructor(net, id, frame, data, streams, engine, base, navigation, prep) {
+  constructor(net, id, frame, data, streams, engine, base, navigation, kind, url) {
     this.net = net;
     this.id = id;
+    this.loaderId = undefined;
     this.frame = frame;
     this.data = data;
     this.streams = streams;
     this.engine = engine;
     this.base = base;
     this.navigation = navigation;
-    this.prep = prep;
+    this.kind = kind;
+    this.url = url;
+    this.type = '';
+    this.urlJson = '';
+    this.dest = undefined;
+    this.origin = '';
+    this.oInfo = null;
+    this.httpCache = null;
+    this.fastProf = null;
+    this.resolvedRef = null;
+    this.refJson = '';
+    this.reqHeaders = null;
+    this.request = null;
+    this.outbound = null;
+    this.revalidate = null;
+    this.pending = null;
+    this.key = null;
+    this.waiting = null;
+    this.resolve = null;
+    this.shared = null;
+    this.coalesceSlot = null;
+    this.startedMs = 0;
+    this.asked = 0;
+    this.critical = false;
+    this.quiet = false;
+    this.keepalive = false;
     this.reqId = -1;
-    this.aborted = false;
-    this.settled = false;
     this.ac = null;
+    this._f = 0;
+  }
+  reset(net, id, frame, data, streams, engine, base, navigation, kind, url) {
+    this.net = net;
+    this.id = id;
+    this.loaderId = undefined;
+    this.frame = frame;
+    this.data = data;
+    this.streams = streams;
+    this.engine = engine;
+    this.base = base;
+    this.navigation = navigation;
+    this.kind = kind;
+    this.url = url;
+    this.request = null;
+    this.outbound = null;
+    this.pending = null;
+    this.key = null;
+    this.shared = null;
+    this.coalesceSlot = null;
+    this.quiet = false;
+    this.reqId = -1;
+    this._f = 0;
+    return this;
+  }
+  get promise() {
+    return this.waiting ??= new Promise(resolve => { this.resolve = resolve; });
+  }
+  done() {
+    const p = this.pending;
+    if (p !== null) {
+      if (p.get(this.key) === this) p.delete(this.key);
+      this.pending = null;
+      const r = this.resolve;
+      if (r !== null) { this.resolve = null; r(); }
+    }
   }
   abort() {
-    if (this.aborted) return;
-    this.aborted = true;
+    if ((this._f & FC_ABORTED) !== 0) return;
+    this._f |= FC_ABORTED;
     if (this.reqId >= 0) {
       const rid = this.reqId;
       this.reqId = -1;
@@ -1200,60 +1723,84 @@ class FastControl {
   getController() {
     if (!this.ac) {
       this.ac = new AbortController();
-      if (this.aborted) this.ac.abort();
+      if ((this._f & FC_ABORTED) !== 0) this.ac.abort();
     }
     return this.ac;
   }
-  onResp(r) { this.net._onFastResp(this, r, this.prep.startedMs); }
+  onFast200Whole(rawResp) { return this.net._onFast200Whole(this, rawResp); }
+  onFast304(rawResp) { return this.net._onFast304(this, rawResp); }
+  onResp(r) { this.net._onFastResp(this, r, this.startedMs); }
   onErr(e) { this.net._onFastErr(this, e); }
 }
 
 export class PageNetwork {
-  #page;
+  _page;
+  _ctx;
+  _browser;
+  _idPrefix;
   _nextId = 0;
-  #bodies = new Map();
+  _bodies = new Map();
+  _singleBody = null;
   _hasBodies = false;
-  #paused = new Map();
-  #inflight = new Map();
+  _paused = new Map();
+  _inflight = new Map();
+  _criticalCount = 0;
   bypass = new Set();
-  #intercepts = new Map();
+  _intercepts = new Map();
   _hasIntercepts = false;
-  #extraHeaders = {};
+  _extraHeaders = {};
   _extraKeys = [];
-  get extraHeaders() { return this.#extraHeaders; }
-  set extraHeaders(v) { this.#extraHeaders = v || {}; this._extraKeys = Object.keys(this.#extraHeaders); }
+  get extraHeaders() { return this._extraHeaders; }
+  set extraHeaders(v) { this._extraHeaders = v || {}; this._extraKeys = Object.keys(this._extraHeaders); }
   blocked = [];
   offline = false;
   cacheDisabled = false;
-  get critical() {
-    for (const r of this.#inflight.values()) if (r.critical) return true;
-    return false;
-  }
+  get critical() { return this._criticalCount > 0; }
 
-  constructor(page) { this.#page = page; }
+  constructor(page) { this._page = page; this._ctx = page.context; this._browser = page.browser; this._idPrefix = ''; }
   // Whether the emulated conditions keep requests from a URL.
   unreachable(url) { return this.offline || isBadPort(url) || this.blocked.some(p => globToRegExp('*' + p + '*').test(url)); }
 
   // Does the frame's document have requests under way?
   busy(frame) {
-    for (const r of this.#inflight.values()) if (r.frame === frame && !r.quiet) return true;
+    if (frame._activeFetches !== undefined) return frame._activeFetches > 0;
+    if (this._inflight.size === 0) return false;
+    for (const r of this._inflight.values()) if (r.frame === frame && !r.quiet) return true;
     return false;
   }
+  _addInflight(id, entry) {
+    const prev = this._inflight.get(id);
+    if (prev !== undefined) {
+      if (prev.critical) this._criticalCount--;
+      if (!prev.quiet && prev.frame._activeFetches !== undefined) prev.frame._activeFetches--;
+    }
+    this._inflight.set(id, entry);
+    if (entry.critical) this._criticalCount++;
+    if (!entry.quiet && entry.frame._activeFetches !== undefined) entry.frame._activeFetches++;
+  }
+  _delInflight(id) {
+    const entry = this._inflight.get(id);
+    if (entry !== undefined) {
+      this._inflight.delete(id);
+      if (entry.critical) this._criticalCount--;
+      if (!entry.quiet && entry.frame._activeFetches !== undefined) entry.frame._activeFetches--;
+    }
+  }
   rememberBody(id, bytes, mime) {
-    if (this._hasBodies) this.#remember(id, bytes, mime);
+    if (this._hasBodies) this._remember(id, bytes, mime);
   }
   // Abandons every request of the frame's document.
   cancelDocument(frame, id) {
-    const current = this.#inflight.get(id);
-    if (current?.frame === frame) current.control.abort();
+    const current = this._inflight.get(id);
+    if (current?.frame === frame) (current.control ?? current).abort();
   }
   cancel(frame, except) {
-    for (const [id,r] of this.#inflight) if (r.frame === frame && id !== except && !r.keepalive) r.control.abort();
+    for (const [id,r] of this._inflight) if (r.frame === frame && id !== except && !r.keepalive) (r.control ?? r).abort();
   }
 
-  #finishLoad(prep, id, frame) {
+  _finishLoad(prep, id, frame) {
     prep?.coalesceSlot?.done();
-    this.#inflight.delete(id);
+    this._delInflight(id);
     frame.networkChanged();
   }
   // Loads a URL for a frame. Resolves to {error} or {status, statusText, headers, url, bytes, type}.
@@ -1262,10 +1809,10 @@ export class PageNetwork {
       freshFont, sourceSite, bodySourceNull, asker, cache = 'default', bypassWorkers, requestId,
       control = new AbortController(), keepalive, loaderId, mode = kind === 'stylesheet' ? 'no-cors' : 'cors',
       dest, credentials = 'same-origin', referrer } = options;
-    const page = this.#page;
-    const id = requestId ?? `${page.id}.${++this._nextId}`;
+    const page = this._page;
+    const id = requestId ?? ((this._idPrefix || (this._idPrefix = page.id + '.')) + (++this._nextId));
     const critical = kind === 'document' || kind === 'stylesheet' || kind === 'image' || kind === 'script' || kind === 'module' || kind === 'font';
-    this.#inflight.set(id, { control, frame, critical, quiet: kind === 'eventsource', keepalive: !!keepalive });
+    this._addInflight(id, { control, frame, critical, quiet: kind === 'eventsource', keepalive: !!keepalive });
     const type = TYPES[kind] ?? 'Other';
     const startedMs = performance.now();
     let prep;
@@ -1273,54 +1820,54 @@ export class PageNetwork {
       if (!frame.serviceWorker && !bypassWorkers && method === 'GET' && !body && headers.length === 0 &&
           !stream && !integrity && !referer && !required && !policy && !freshFont && !sourceSite &&
           !bodySourceNull && asker === undefined && cache === 'default') {
-        prep = this.#tryFastPrep(page, frame, id, loaderId, type, url, kind, mode, dest, credentials, referrer, startedMs);
+        prep = this._tryFastPrep(page, frame, id, loaderId, type, url, kind, mode, dest, credentials, referrer, startedMs);
       }
       if (prep) {
-        prep.asked = Math.round((performance.now() - startedMs) * 10) / 10;
+        prep.asked = roundTenth(performance.now() - startedMs);
         return transportFetch(url, {
           contextId: page.context.id, fresh: false, bodySourceNull: false,
           method: 'GET', headers: prep.outbound, signal: control.signal, urlJson: prep.urlJson,
         }).then(
           r => {
-            const done = this.#tryFastComplete(page, frame, prep, r, control);
+            const done = this._tryFastComplete(page, frame, prep, r, control, false);
             if (done) {
               if (typeof done.then === 'function') {
                 return done.then(
-                  v => { this.#finishLoad(prep, id, frame); return v; },
-                  e => { this.#finishLoad(prep, id, frame); throw e; }
+                  v => { this._finishLoad(prep, id, frame); return v; },
+                  e => { this._finishLoad(prep, id, frame); throw e; }
                 );
               }
-              this.#finishLoad(prep, id, frame);
+              this._finishLoad(prep, id, frame);
               return done;
             }
             // The general path resumes with these exact headers and unread body.
             // Interception, authentication and revalidation may change headers.
-            if (prep.request.headers === prep.fastProf.pairs) prep.request.headers = prep.request.headers.slice();
+            this._prepareFastFallback(prep, r);
             const resumed = { prep, r, coalesceSlot: prep.coalesceSlot };
             prep.coalesceSlot = null;
-            return this.#loadSlow(frame, id, type, startedMs, control, resumed, options).then(
-              v => { this.#finishLoad(prep, id, frame); return v; },
-              e => { this.#finishLoad(prep, id, frame); throw e; }
+            return this._loadSlow(frame, id, type, startedMs, control, resumed, options).then(
+              v => { this._finishLoad(prep, id, frame); return v; },
+              e => { this._finishLoad(prep, id, frame); throw e; }
             );
           },
           e => {
-            const fail = this.#emitLoadFail(page, url, id, type, false, control.signal.aborted ? 'net::ERR_ABORTED' : errorText(e, true));
-            this.#finishLoad(prep, id, frame);
+            const fail = this._emitLoadFail(page, url, id, type, false, control.signal.aborted ? 'net::ERR_ABORTED' : errorText(e, true));
+            this._finishLoad(prep, id, frame);
             return fail;
           }
         );
       }
-      return this.#loadSlow(frame, id, type, startedMs, control, undefined, options).then(
-        v => { this.#finishLoad(prep, id, frame); return v; },
-        e => { this.#finishLoad(prep, id, frame); throw e; }
+      return this._loadSlow(frame, id, type, startedMs, control, undefined, options).then(
+        v => { this._finishLoad(prep, id, frame); return v; },
+        e => { this._finishLoad(prep, id, frame); throw e; }
       );
     } catch (e) {
-      this.#finishLoad(prep, id, frame);
+      this._finishLoad(prep, id, frame);
       return Promise.reject(e);
     }
   }
-  async #loadSlow(frame, id, type, startedMs, control, fastResumed, { kind, url, navigation, method = 'GET', headers = [], body = null, redirect = 'follow', upload = false, charset: hint, credentials = 'same-origin', mode = kind === 'stylesheet' ? 'no-cors' : 'cors', cache = 'default', integrity = '', referer, referrer, policy, loaderId, part, progress, stream = false, bypassWorkers = false, sourceSite, keepalive = false, bodySourceNull = false, freshFont = false, dest, hops, follow, required, asker }) {
-    const page = this.#page;
+  async _loadSlow(frame, id, type, startedMs, control, fastResumed, { kind, url, navigation, method = 'GET', headers = [], body = null, redirect = 'follow', upload = false, charset: hint, credentials = 'same-origin', mode = kind === 'stylesheet' ? 'no-cors' : 'cors', cache = 'default', integrity = '', referer, referrer, policy, loaderId, part, progress, stream = false, bypassWorkers = false, sourceSite, keepalive = false, bodySourceNull = false, freshFont = false, dest, hops, follow, required, asker }) {
+    const page = this._page;
     const started = startedMs / 1000;
     const quietSW = !!(frame.serviceWorker || bypassWorkers);
     try {
@@ -1413,10 +1960,10 @@ export class PageNetwork {
         let h = null, fastProf = null, fastReqJson = null, fastOutbound = null, fastRefStr = '', request;
         if (fastResumed) {
           fastProf = fastResumed.prep.fastProf;
-          fastRefStr = fastResumed.prep.fastRefStr;
+          fastRefStr = fastResumed.prep.resolvedRef || '';
           if (script) referrer = fastRefStr;
           request = fastResumed.prep.request;
-          fastReqJson = fastResumed.prep.fastReqJson;
+          fastReqJson = fastResumed.prep.fastReqJson || null;
           fastOutbound = fastResumed.prep.outbound;
         } else if (canFastHdrs) {
           const oInfo = fastOriginInfo(target.origin);
@@ -1492,7 +2039,7 @@ export class PageNetwork {
           const store = page.context.httpCache;
           if (kind !== 'font' || method !== 'GET' || cache !== 'default' || frame.opaque ||
               frame.controller || target.origin !== origin || !isHttp ||
-              !store || this.offline || this.cacheDisabled || this.#intercepts.size ||
+              !store || this.offline || this.cacheDisabled || this._intercepts.size ||
               (h && (h.has('range') || h.has('cache-control') || h.has('pragma'))))
             return {error:'net::ERR_CACHE_MISS'};
           fontHit = store.lookup(bare, request.headers, cookies);
@@ -1504,11 +2051,11 @@ export class PageNetwork {
           if (netSt0 === '') {
             // No session has Network domain enabled.
           } else if (netSt0 && !redirected && !request.body) {
-            this.#emitReqWillBeSentFast(page, frame, netSt0, id, loaderId, kind, hop, bare, target, request, fastReqJson, redirectHasExtraInfo, type);
+            this._emitReqWillBeSentFast(page, frame, netSt0, id, loaderId, kind, hop, bare, target, request, fastReqJson, redirectHasExtraInfo, type);
           } else {
             emitNet('Network.requestWillBeSent', {
               requestId: id, loaderId: loaderId ?? frame.loaderId, documentURL: kind === 'document' ? hop : frame.url,
-              request: this.#describe(request, /^cookie2?$/i, target), timestamp: performance.now() / 1000, wallTime: Date.now() / 1000,
+              request: this._describe(request, /^cookie2?$/i, target), timestamp: performance.now() / 1000, wallTime: Date.now() / 1000,
               initiator: { type: kind === 'document' ? 'other' : kind === 'fetch' || kind === 'xhr' ? 'script' : 'parser' }, redirectHasExtraInfo,
               ...(redirected ? { redirectResponse: redirected } : {}), type, frameId: frame.id, hasUserGesture: false,
             });
@@ -1522,8 +2069,8 @@ export class PageNetwork {
         if (isHttp && page.browser.blockRequest?.(hop,type))
           return fail('net::ERR_BLOCKED_BY_CLIENT');
         if (this.blocked.length > 0 && this.blocked.some(p => globToRegExp('*' + p + '*').test(hop))) return fail('net::ERR_BLOCKED_BY_CLIENT');
-        let response = null, wire = null, overrideHeaders = null, revalidated = null;
-        const client = !quietSW && this.#intercepts.size ? this.#intercept(hop,type) : null;
+        let response = null, wire = null, overrideHeaders = null, revalidated = fastResumed?.prep.revalidate ?? null;
+        const client = !quietSW && this._intercepts.size ? this._intercept(hop,type) : null;
         let interceptionId;
         if (kind === 'document' && target.protocol === 'data:') {
           response = fromData(hop);
@@ -1541,7 +2088,7 @@ export class PageNetwork {
           }
           if (!response && client) {
             interceptionId = `interception-${id}-${++this._nextId}`;
-            const verdict = await this.#pause(client, interceptionId, request, type, control.signal, frame, {networkId:id, ...(prevInterceptionId ? {redirectedRequestId:prevInterceptionId} : {})});
+            const verdict = await this._pause(client, interceptionId, request, type, control.signal, frame, {networkId:id, ...(prevInterceptionId ? {redirectedRequestId:prevInterceptionId} : {})});
             if (verdict.action === 'fail') return fail(verdict.reason === 'Aborted' ? 'net::ERR_ABORTED' : 'net::ERR_' + verdict.reason.replace(/([a-z])([A-Z])/g, '$1_$2').toUpperCase().replace(/^FAILED$/, 'FAILED'));
             if (verdict.action === 'fulfill') response = verdict.response;
             else {
@@ -1584,7 +2131,7 @@ export class PageNetwork {
         const reqRangeRaw = fastProf && useMapH ? null : (useMapH ? (h.get('range') ?? null) : headerLookup(request.headers, 'range'));
         const reqRange = reqRangeRaw ? parseByteRange(reqRangeRaw) : null;
         const canUseCache = !response && httpCache && isHttp &&
-          request.method === 'GET' && !this.cacheDisabled && !this.#intercepts.size && cache !== 'no-store' && cache !== 'reload' && !reqNoStore;
+          request.method === 'GET' && !this.cacheDisabled && !this._intercepts.size && cache !== 'no-store' && cache !== 'reload' && !reqNoStore;
         const callerConditional = fastProf && useMapH ? false : (useMapH
           ? (h.has('if-modified-since') || h.has('if-none-match') || h.has('if-match') || h.has('if-unmodified-since') || h.has('if-range'))
           : request.headers.some(([k]) => /^if-(modified-since|none-match|match|unmodified-since|range)$/i.test(k)));
@@ -1611,7 +2158,7 @@ export class PageNetwork {
               (kind === 'module' || kind === 'script' || kind === 'stylesheet' || kind === 'font');
           const needsNetwork = !cached || (!httpCache.isFresh(cached, reqCC) && !httpCache.canSwr(cached));
           if (canCoalesce && needsNetwork) {
-            const ck = `${cacheUrl}\0${cookies ? 1 : 0}`;
+            const ck = cookies ? cacheUrl : (cacheUrl + '\0');
             const inflight = httpCache.pending.get(ck);
             if (inflight) {
               await new Promise(resolve => {
@@ -1771,10 +2318,10 @@ export class PageNetwork {
               givenRealm = null;
             }
             if (!client?.auth || challenged || !cookies || tainted ||
-                this.#intercepts.get(client.session) !== client) break;
+                this._intercepts.get(client.session) !== client) break;
             challenged = true;
             const authChallenge = {source:'Server', origin:new URL(destination).origin, scheme:'basic', realm:realmName};
-            const verdict = await this.#pause(client, interceptionId, request, type, control.signal, frame, {authChallenge});
+            const verdict = await this._pause(client, interceptionId, request, type, control.signal, frame, {authChallenge});
             if (verdict.action !== 'authorize' && !control.signal.aborted) break;
             await r.body?.cancel();
             if (control.signal.aborted) return fail('net::ERR_ABORTED');
@@ -1887,7 +2434,7 @@ export class PageNetwork {
           const sidE = page.singleNetSession();
           if (sidE) {
             const cachedReqProf = fastProf && fastOutbound === fastProf.outbound && !overrideHeaders && !revalidated && request.url === hop ? fastProf : null;
-            this.#emitExtraInfoFast(page, sidE, id, wire, request, response, meta, cachedReqProf);
+            this._emitExtraInfoFast(page, sidE, id, wire, request, response, meta, cachedReqProf);
           } else {
             emitNet('Network.requestWillBeSentExtraInfo', {
               requestId: id, associatedCookies: [],
@@ -2012,7 +2559,7 @@ export class PageNetwork {
           if (quietSW || page._netState === '') return;
           const sidR = page.singleNetSession();
           if (sidR) {
-            this.#emitRespReceivedFast(page, frame, sidR, id, loaderId, type, hop, target, response, wire, meta, getDescHeaders, mime, charset, headerBytes, startedMs, hasExtraInfo);
+            this._emitRespReceivedFast(page, frame, sidR, id, loaderId, type, hop, target, response, wire, meta, getDescHeaders, mime, charset, headerBytes, startedMs, hasExtraInfo);
           } else {
             emitNet('Network.responseReceived', { requestId: id, loaderId: loaderId ?? frame.loaderId, timestamp: performance.now() / 1000, type, response: makeDescribed(), hasExtraInfo, frameId: frame.id });
           }
@@ -2101,7 +2648,7 @@ export class PageNetwork {
                 continue;
               }
               if (streams && !bufferBeforeStream) {
-                if (!quietSW && page._netState !== '') this.#emitDataReceived(page, id, chunk.length, 0);
+                if (!quietSW && page._netState !== '') this._emitDataReceived(page, id, chunk.length, 0);
                 if (!opaqueFetch) part({ more: true, raw: 'chunk', _rawBytes: Buffer.from(chunk) });
                 if (kind === 'eventsource') continue;
               }
@@ -2132,7 +2679,7 @@ export class PageNetwork {
           return fail('net::ERR_FAILED');
         }
         if (bufferBeforeStream) beginResponse(bytes);
-        if (!quietSW && !discardBody) this.#remember(id, bytes, mime);
+        if (!quietSW && !discardBody) this._remember(id, bytes, mime);
         const destUrl = request.url === hop ? bare : request.url;
         const canStorePost = (request.method === 'POST' || request.method === 'PATCH') && response.status < 400 && (() => {
           const cl = headerLookup(response.headers, 'content-location');
@@ -2151,14 +2698,14 @@ export class PageNetwork {
         // Streams already reported each decoded chunk. Report encoded
         // bytes once, at EOF, when the complete wire count is available.
         const bodyBytes = wire ? wire.bytes + (wire.framing && get('transfer-encoding') === 'chunked' ? wire.framing : 0) : bytes.length;
-        if (!quietSW && page._netState !== '') this.#emitDataReceived(page, id, streams && !response.bytes ? 0 : bytes.length, bodyBytes);
+        if (!quietSW && page._netState !== '') this._emitDataReceived(page, id, streams && !response.bytes ? 0 : bytes.length, bodyBytes);
         last.bytes = bytes;
         last.timed = howLong(wire && !revalidated ? wire.bytes : response._entry?.wireBytes ?? bytes.length, kind === 'eventsource' && wire ? wire.bytes : bytes.length);
         if (kind === 'document') last.times = ownTimes({ end:last.timed.end, encoded:wire && !revalidated ? wire.bytes : response._entry?.wireBytes ?? bytes.length, decoded:bytes.length });
         if (stored && wire && !revalidated) stored.wireBytes ??= wire.bytes;
         // a document that will not be shown ends as a canceled load
         if (kind === 'document' && !displayable(last)) fail('net::ERR_ABORTED');
-        else if (!quietSW && page._netState !== '') this.#emitLoadingFinished(page, id, headerBytes + bodyBytes);
+        else if (!quietSW && page._netState !== '') this._emitLoadingFinished(page, id, headerBytes + bodyBytes);
         if (bytes && bytes._initialRaw) {
           if (stored) {
             bytes.dropInitialRaw();
@@ -2179,7 +2726,7 @@ export class PageNetwork {
   }
 
   // JIT-compiled synchronous helpers called from async PageNetwork.load / loadForPage.
-  #emitDataReceived(page, id, dataLength, encodedDataLength) {
+  _emitDataReceived(page, id, dataLength, encodedDataLength) {
     const sid = page.singleNetSession();
     if (sid) {
       const tsStr = perfTsStr(performance.now());
@@ -2188,7 +2735,7 @@ export class PageNetwork {
       page.emit('Network', 'Network.dataReceived', { requestId: id, timestamp: performance.now() / 1000, dataLength, encodedDataLength });
     }
   }
-  #emitLoadingFinished(page, id, encodedDataLength) {
+  _emitLoadingFinished(page, id, encodedDataLength) {
     const sid = page.singleNetSession();
     if (sid) {
       const tsStr = perfTsStr(performance.now());
@@ -2197,7 +2744,7 @@ export class PageNetwork {
       page.emit('Network', 'Network.loadingFinished', { requestId: id, timestamp: performance.now() / 1000, encodedDataLength });
     }
   }
-  #emitLoadFail(page, url, id, type, quietSW, text, blockedReason) {
+  _emitLoadFail(page, url, id, type, quietSW, text, blockedReason) {
     const msg = text || blockedReason || 'net::ERR_FAILED';
     if (!quietSW && text !== 'net::ERR_ABORTED') page.resourceError(url, id, msg);
     if (!quietSW && page._netState !== '') {
@@ -2205,47 +2752,93 @@ export class PageNetwork {
     }
     return { error: msg };
   }
-  #tryFastPrep(page, frame, id, loaderId, type, url, kind, mode, dest, credentials, referrer, startedMs) {
+  _tryFastPrep(page, frame, id, loaderId, type, url, kind, mode, dest, credentials, referrer, startedMs) {
     if (kind !== 'module' && kind !== 'script' && kind !== 'stylesheet' && kind !== 'font' && kind !== 'image' && kind !== 'fetch' && kind !== 'xhr') return null;
     if (this._extraKeys.length !== 0 || this.cacheDisabled || this.offline || this.blocked.length !== 0 || this._hasIntercepts) return null;
     const ctx = page.context;
-    if (ctx.services || frame.serviceWorker || frame.opaque || page.browser.blockRequest || !ctx.cookies.empty || !ctx.logins.empty) return null;
+    if (ctx.services || frame.serviceWorker || (frame.sandbox && frame.opaque) || page.browser.blockRequest || !ctx.cookies.empty || !ctx.logins.empty) return null;
     const netSt0 = page._netState;
     if (netSt0 === null) return null;
     const origin = frame.origin;
     if (!origin || origin === 'null' || url.length <= origin.length || url.charCodeAt(origin.length) !== 47 || !url.startsWith(origin)) return null;
-    if (BAD_FAST_URL.test(url)) return null;
-    if (url.indexOf('/.') >= 0 && (url.indexOf('/./') >= 0 || url.indexOf('/../') >= 0 || url.endsWith('/.') || url.endsWith('/..'))) return null;
+    const urlStatus = checkFastUrl(url, origin.length);
+    if (urlStatus === 0) return null;
     const oInfo = fastOriginInfo(origin);
     if (!oInfo.ok) return null;
     const prof = fastReqProfile(frame, page, origin, oInfo, kind, mode, dest);
     const resolvedRef = prof.hasSiteRef ? fastSameOriginRef(referrer, origin, frame.referrerPolicy, frame._fastReqRef) : null;
     if (resolvedRef === undefined) return null;
     const fastRefStr = resolvedRef || '';
-    let request, fastReqJson, outbound;
-    if (resolvedRef === frame._fastReqRef) {
+    const defaultRef = resolvedRef === frame._fastReqRef;
+    let reqHeaders, request, fastReqJson, outbound;
+    if (defaultRef) {
+      reqHeaders = prof.pairs;
       request = { url, method: 'GET', headers: prof.pairs, body: null };
       fastReqJson = prof.json;
       outbound = prof.outbound;
     } else {
-      request = { url, method: 'GET', headers: resolvedRef ? prof.basePairs.concat([['referer', resolvedRef]], prof.secPairs) : prof.basePairs.concat(prof.secPairs), body: null };
+      reqHeaders = resolvedRef ? prof.basePairs.concat([['referer', resolvedRef]], prof.secPairs) : prof.basePairs.concat(prof.secPairs);
+      request = { url, method: 'GET', headers: reqHeaders, body: null };
       fastReqJson = resolvedRef ? (prof.jsonHead + ',"referer":' + JSON.stringify(resolvedRef) + prof.jsonTail) : (prof.jsonHead + prof.jsonTail);
       outbound = resolvedRef ? prof.baseOut.concat([['Referer', resolvedRef]], prof.secOut) : prof.baseOut.concat(prof.secOut);
     }
     const cookies = credentials !== 'omit';
     const httpCache = ctx.httpCache;
+    let revalidate = null;
+    let useProfWire = false;
+    let condWireJson = '';
     if (httpCache) {
-      if (httpCache.lookup(url, request.headers, cookies) !== null) return null;
+      const cached = httpCache.lookupFastEntry(url, cookies, prof, resolvedRef, defaultRef);
+      if (cached !== null) {
+        if (cached.status !== 200 || (!cached.etag && !cached.lastModified) || cached.nvs ||
+            (kind !== 'module' && kind !== 'script' && kind !== 'stylesheet' && kind !== 'font')) return null;
+        if (!cached.noCache && cached._lifetime !== null) {
+          const nowMs = Date.now();
+          if (httpCache.isFresh(cached, null, nowMs) || httpCache.canSwr(cached, nowMs)) return null;
+        }
+        revalidate = cached;
+        if (cached._condReqSuffix === undefined) {
+          let rs = '', os = '', ws = '';
+          if (cached.etag) {
+            const ej = JSON.stringify(cached.etag);
+            rs += ',"if-none-match":' + ej;
+            os += ',["If-None-Match",' + ej + ']';
+            ws += ',"If-None-Match":' + ej;
+          }
+          if (cached.lastModified) {
+            const lj = JSON.stringify(cached.lastModified);
+            rs += ',"if-modified-since":' + lj;
+            os += ',["If-Modified-Since",' + lj + ']';
+            ws += ',"If-Modified-Since":' + lj;
+          }
+          cached._condReqSuffix = rs + '}';
+          cached._condOutSuffix = os + ']';
+          cached._condWireMid = ws;
+          cached._condWireJson = ws + '}';
+        }
+        condWireJson = cached._condWireJson;
+        fastReqJson = (defaultRef ? prof.jsonNoClose : fastReqJson.slice(0, -1)) + cached._condReqSuffix;
+        if (transportFetch.direct && outbound._json) {
+          useProfWire = defaultRef && !!prof._wireReqHeaders;
+          outbound = { _json: (defaultRef ? prof.outJsonNoClose : outbound._json.slice(0, -1)) + cached._condOutSuffix };
+        } else {
+          const baseOutJson = outbound._json;
+          outbound = outbound.slice();
+          if (cached.etag) outbound.push(['If-None-Match', cached.etag]);
+          if (cached.lastModified) outbound.push(['If-Modified-Since', cached.lastModified]);
+          if (baseOutJson) outbound._json = (defaultRef ? prof.outJsonNoClose : baseOutJson.slice(0, -1)) + cached._condOutSuffix;
+        }
+      }
     }
     const canCoalesce = !!httpCache && (kind === 'module' || kind === 'script' || kind === 'stylesheet' || kind === 'font');
     let coalesceSlot = null;
     if (canCoalesce) {
-      const ck = url + '\0' + (cookies ? '1' : '0');
+      const ck = cookies ? url : (url + '\0');
       if (httpCache.pending.has(ck)) return null;
       coalesceSlot = new PendingLoad(httpCache, ck);
     }
     const startedStr = perfTsStr(startedMs);
-    const urlJson = JSON.stringify(url);
+    const urlJson = revalidate ? (revalidate._urlJson ?? (revalidate._urlJson = JSON.stringify(url))) : JSON.stringify(url);
     if (netSt0 !== '') {
       const initType = kind === 'fetch' || kind === 'xhr' ? 'script' : 'parser';
       const wtStr = tsStrOf(Date.now());
@@ -2259,16 +2852,232 @@ export class PageNetwork {
       if (page.browser.writeFastReqSent) {
         page.browser.writeFastReqSent(netSt0, id, ldrJson, docJson, urlJson, fastReqJson, startedStr, wtStr, initType, type, frame.id);
       } else {
-        page.browser.write('{"sessionId":"' + netSt0 + '","method":"Network.requestWillBeSent","params":{"requestId":"' + id + '","loaderId":' + ldrJson + ',"documentURL":' + docJson + ',"request":{"url":' + urlJson + ',"method":"GET","headers":' + fastReqJson + ',"mixedContentType":"none","initialPriority":"High","referrerPolicy":"strict-origin-when-cross-origin","isSameSite":true},"timestamp":' + startedStr + ',"wallTime":' + wtStr + ',"initiator":{"type":"' + initType + '"},"redirectHasExtraInfo":false,"type":"' + type + '","frameId":"' + frame.id + '","hasUserGesture":false}}');
+        page.browser.write('{"sessionId":"' + netSt0 + '","method":"Network.requestWillBeSent","params":{"requestId":"' + id + '","loaderId":' + ldrJson + ',"documentURL":' + docJson + ',"request":{"url":' + quoteUrl(urlJson) + ',"method":"GET","headers":' + fastReqJson + ',"mixedContentType":"none","initialPriority":"High","referrerPolicy":"strict-origin-when-cross-origin","isSameSite":true},"timestamp":' + startedStr + ',"wallTime":' + wtStr + ',"initiator":{"type":"' + initType + '"},"redirectHasExtraInfo":false,"type":"' + type + '","frameId":"' + frame.id + '","hasUserGesture":false}}');
       }
     }
+    const _f = (urlStatus === 2 ? FC_NORM : 0) | (cookies ? FC_COOKIES : 0) | (defaultRef ? FC_DEF_REF : 0) | (useProfWire ? FC_PROF_WIRE : 0);
     return {
-      id, loaderId, type, url, urlJson, kind, dest, cookies, origin, oInfo, httpCache,
-      fastProf: prof, fastReqJson, fastRefStr, request, outbound,
-      coalesceSlot, startedMs, startedStr, asked: 0,
+      id, loaderId, type, url, urlJson, kind, dest, origin, oInfo, httpCache,
+      fastProf: prof, fastReqJson, resolvedRef, refJson: resolvedRef ? fastRefJson(resolvedRef) : '', reqHeaders, request, outbound,
+      revalidate, _f,
+      coalesceSlot, startedMs, asked: 0,
     };
   }
-  #tryFastComplete(page, frame, prep, r, control, direct = false) {
+  _fillWireReq(wire, prep) {
+    if (!wire || wire.rawRequestHeaders) return;
+    if ((prep._f & FC_LOOP_WIRE) !== 0) {
+      const prof = prep.fastProf;
+      const arr = [['Host', prep.oInfo.authority]];
+      for (let i = 0; i < prof.baseOut.length; i++) arr.push(prof.baseOut[i]);
+      if (prep.resolvedRef) arr.push(['Referer', prep.resolvedRef]);
+      for (let i = 0; i < prof.secOut.length; i++) arr.push(prof.secOut[i]);
+      if (prep.revalidate) {
+        if (prep.revalidate.etag) arr.push(['If-None-Match', prep.revalidate.etag]);
+        if (prep.revalidate.lastModified) arr.push(['If-Modified-Since', prep.revalidate.lastModified]);
+      }
+      arr.push(['Accept-Encoding', 'gzip, deflate, br, zstd']);
+      wire.rawRequestHeaders = arr;
+      return;
+    }
+    if (!prep.fastProf._wireReqHeaders) return;
+    if (!prep.revalidate) {
+      wire.rawRequestHeaders = prep.fastProf._wireReqHeaders;
+      return;
+    }
+    const arr = prep.fastProf._wireReqHeaders.slice();
+    if (prep.revalidate.etag) arr.push(['If-None-Match', prep.revalidate.etag]);
+    if (prep.revalidate.lastModified) arr.push(['If-Modified-Since', prep.revalidate.lastModified]);
+    wire.rawRequestHeaders = arr;
+  }
+  _prepareFastFallback(prep, r) {
+    const rh = prep.reqHeaders ?? (prep.reqHeaders = buildFastReqHeaders(prep.fastProf, prep.resolvedRef));
+    if (!prep.request) prep.request = { url: prep.url, method: 'GET', headers: rh, body: null };
+    if (prep.request.headers === prep.fastProf.pairs) prep.request.headers = prep.request.headers.slice();
+    if (!prep.outbound) {
+      const prof = prep.fastProf;
+      prep.outbound = (prep._f & FC_DEF_REF) !== 0 ? prof.outbound : (prep.resolvedRef ? prof.baseOut.concat([['Referer', prep.resolvedRef]], prof.secOut) : prof.baseOut.concat(prof.secOut));
+    }
+    if (prep.revalidate) {
+      if (prep.revalidate.etag) prep.request.headers.push(['if-none-match', prep.revalidate.etag]);
+      if (prep.revalidate.lastModified) prep.request.headers.push(['if-modified-since', prep.revalidate.lastModified]);
+      this._fillWireReq(r.wire, prep);
+    } else if ((prep._f & FC_LOOP_WIRE) !== 0) {
+      this._fillWireReq(r.wire, prep);
+    }
+  }
+  _completeFast304(page, frame, prep, r) {
+    const wire = r.wire;
+    if (!wire) return null;
+    if (r.body && (r.body.id !== undefined || r.body.takeWhole)) return null;
+    const list = wire.rawResponseHeaders;
+    if (!list) return null;
+    const kind = prep.kind;
+    if (kind !== 'module' && kind !== 'script' && kind !== 'stylesheet' && kind !== 'font') return null;
+    if (this.offline || this.cacheDisabled || this.blocked.length || this._hasIntercepts ||
+        page.browser.blockRequest || page.context.services || (frame.sandbox && frame.opaque) ||
+        frame.origin !== prep.origin || !page.context.cookies.empty || !page.context.logins.empty) return null;
+    if (!prep.oInfo.trustworthy && /^https:/i.test(frame.site || frame.url)) return null;
+    const cached = prep.revalidate;
+    const prevMeta = entryMeta(cached);
+    const prevIdx = prevMeta.hdrIdx;
+    const llen = list.length;
+    let sameMeta = true;
+    let seenMask = 0;
+    let ceCount = 0;
+    let ceCommas = 0;
+    for (let i = 0; i < llen; i++) {
+      const pair = list[i];
+      const k = pair[0];
+      const lk = lowHdr(k);
+      if (lk === 'date' || lk === 'connection' || lk === 'keep-alive') continue;
+      if (lk === 'clear-site-data' || lk === 'set-cookie' || lk === 'set-cookie2') return null;
+      const lv = pair[1];
+      if (lk === 'content-encoding') {
+        if (ceCount > 0) ceCommas++;
+        ceCount++;
+        for (let p = 0; p < lv.length; p++) {
+          if (lv.charCodeAt(p) === 44) ceCommas++;
+        }
+        if (ceCommas >= 10) return null;
+        if (sameMeta) {
+          if (ceCount > 1) sameMeta = false;
+          else {
+            const prev = prevIdx[lk];
+            if (typeof prev !== 'string' || prev !== lv) sameMeta = false;
+          }
+        }
+        continue;
+      }
+      if (!sameMeta) continue;
+      if (lk === 'etag') {
+        if ((seenMask & 1) !== 0 || lv !== cached.etag) sameMeta = false;
+        else seenMask |= 1;
+      } else if (lk === 'cache-control') {
+        if ((seenMask & 2) !== 0 || lv !== prevMeta.cacheControl) sameMeta = false;
+        else seenMask |= 2;
+      } else if (lk === 'last-modified') {
+        if ((seenMask & 4) !== 0 || lv !== cached.lastModified) sameMeta = false;
+        else seenMask |= 4;
+      } else if (lk === 'vary') {
+        if ((seenMask & 8) !== 0 || lv !== prevMeta.varyRaw) sameMeta = false;
+        else seenMask |= 8;
+      } else if (lk === 'expires' || lk === 'age' || lk === 'no-vary-search') {
+        sameMeta = false;
+      } else {
+        const prev = prevIdx[lk];
+        if (typeof prev !== 'string' || prev !== lv) {
+          sameMeta = false;
+        } else {
+          for (let j = 0; j < i; j++) {
+            const pk = list[j][0];
+            if (pk === k || lowHdr(pk) === lk) { sameMeta = false; break; }
+          }
+        }
+      }
+    }
+    const netSt = page._netState;
+    const needHdrObj = netSt !== '' && !(netSt && page.browser.writeFastLiveNet);
+    const bytes = cached.bytes;
+    let resHeaders, resIdx, ct, ce, mime, charset, cd, serverTiming, headerBytes, hdrObj = null, dupKey = false, stored = null;
+    if (sameMeta) {
+      mime = prevMeta.mime;
+      charset = prevMeta.charset;
+      ct = prevMeta.contentType;
+      ce = prevMeta.contentEncoding;
+      if ((kind === 'script' || kind === 'stylesheet') && prevMeta.nosniff && !(kind === 'stylesheet' ? mime === 'text/css' : prevMeta.isJs)) return null;
+      if ((kind === 'script' || (kind === 'module' && (prep.dest ?? 'script') === 'script')) && prevMeta.isBadScriptMime) return null;
+      cached.storedAt = Date.now();
+      cached.age = 0;
+      resHeaders = cached.headers;
+      resIdx = prevIdx;
+      cd = prevMeta.disposition;
+      serverTiming = prevMeta.serverTiming;
+      headerBytes = prevMeta.headerBytes;
+      wire.rawResponseHeaders = resHeaders;
+      wire.headerBytes = headerBytes;
+      if (needHdrObj) {
+        hdrObj = prevMeta.headersObj;
+        dupKey = prevMeta.dupKey;
+        wire.headersText = prevMeta.headersText ?? (prevMeta.headersText = buildHeadersText(cached.status, cached.statusText, resHeaders));
+      }
+      stored = cached;
+    } else {
+      const idx304 = headerIdx(list);
+      const merged = [];
+      for (let i = 0; i < cached.headers.length; i++) {
+        const k = cached.headers[i][0];
+        if (idx304[lowHdr(k)] === undefined) merged.push(cached.headers[i]);
+      }
+      for (let i = 0; i < llen; i++) merged.push(list[i]);
+      resIdx = headerIdx(merged);
+      if (Array.isArray(resIdx['content-type'])) return null;
+      ct = resIdx['content-type'] ?? '';
+      ce = idxLookup(resIdx, 'content-encoding') ?? '';
+      if (ce && ce.split(',', 11).length > 10) return null;
+      ({ mime, charset } = fastExtractMime(ct));
+      if ((kind === 'script' || kind === 'stylesheet') && isNoSniff(idxLookup(resIdx, 'x-content-type-options') ?? '') &&
+          !(kind === 'stylesheet' ? mime === 'text/css' : javascriptMime(mime))) return null;
+      if ((kind === 'script' || (kind === 'module' && (prep.dest ?? 'script') === 'script')) &&
+          mime !== 'text/javascript' && mime !== 'application/javascript' &&
+          /^(?:(?:audio|image|video)\/|text\/csv$)/.test(mime) && !mime.endsWith('+json')) return null;
+      let hb = 17 + cached.statusText.length;
+      if (needHdrObj) {
+        hdrObj = {};
+        let ht = 'HTTP/1.1 ' + cached.status + ' ' + cached.statusText + '\r\n';
+        for (let i = 0; i < merged.length; i++) {
+          const k = merged[i][0], v = merged[i][1];
+          hb += k.length + v.length + 4;
+          ht += k + ': ' + v + '\r\n';
+          if (k in hdrObj) { dupKey = true; hdrObj[k] += ', ' + v; }
+          else hdrObj[k] = v;
+        }
+        wire.headersText = ht + '\r\n';
+      } else {
+        for (let i = 0; i < merged.length; i++) hb += merged[i][0].length + merged[i][1].length + 4;
+      }
+      resHeaders = merged;
+      headerBytes = hb;
+      wire.rawResponseHeaders = merged;
+      wire.headerBytes = hb;
+      cd = idxLookup(resIdx, 'content-disposition') ?? '';
+      serverTiming = idxLookup(resIdx, 'server-timing') ?? '';
+      if (prep.httpCache && !this.cacheDisabled) {
+        const rh = prep.reqHeaders ?? (prep.reqHeaders = buildFastReqHeaders(prep.fastProf, prep.resolvedRef));
+        const cookies = (prep._f & FC_COOKIES) !== 0;
+        if (bytes._rawHandle > 0 && bytes._bytes === null) {
+          bytes.retainRaw();
+          stored = prep.httpCache.store(prep.url, 200, cached.statusText, merged, rh, bytes, cookies, 'GET', wire.protocol, resIdx, true);
+          if (!stored) void bytes.bytes;
+          bytes.releaseRaw();
+        } else {
+          stored = prep.httpCache.store(prep.url, 200, cached.statusText, merged, rh, bytes, cookies, 'GET', wire.protocol, resIdx, true);
+        }
+        if (stored && cached.wireBytes !== undefined) stored.wireBytes ??= cached.wireBytes;
+      }
+    }
+    const id = prep.id;
+    if (this._hasBodies) this._remember(id, bytes, mime);
+    if (prep.coalesceSlot && stored && stored.status === 200) prep.coalesceSlot.shared = stored;
+    prep.coalesceSlot?.done();
+    prep.coalesceSlot = null;
+    const pNow = performance.now();
+    const endMs = roundTenth(pNow - prep.startedMs);
+    const bodyBytes = 0;
+    const info = { ct, ce, mime, charset, hdrObj, dupKey, idx: resIdx };
+    this._emitFastResponse(page, frame, prep, wire, cached.statusText, info, pNow, endMs, bytes, bodyBytes);
+    const timed = {
+      pass: true, readable: true, hops: 0, from: 0, asked: prep.asked, headers: endMs, end: endMs,
+      encoded: cached.wireBytes ?? bytes.length, decoded: bytes.length, kept: 2,
+      protocol: wire.protocol ?? 'http/1.1', status: 200, mime,
+      encoding: ce, server: serverTiming, secure: prep.oInfo.isHttps,
+    };
+    return {
+      status: 200, statusText: cached.statusText, headers: resHeaders, url: prep.url, bytes, type: ct,
+      mime, disposition: cd, redirected: false, crossed: false, cors: false, opaque: false, muted: false, timed,
+    };
+  }
+  _tryFastComplete(page, frame, prep, r, control, direct) {
+    if (r.status === 304 && prep.revalidate) return this._completeFast304(page, frame, prep, r);
     if (r.status !== 200 || !r.wire || !r.body) return null;
     const list = r.wire.rawResponseHeaders;
     if (!list) return null;
@@ -2277,14 +3086,12 @@ export class PageNetwork {
     // for headers, before consuming any bytes or emitting a response.
     if (kind !== 'module' && kind !== 'script' && kind !== 'stylesheet' && kind !== 'font') return null;
     if (this.offline || this.cacheDisabled || this.blocked.length || this._hasIntercepts ||
-        page.browser.blockRequest || page.context.services || frame.opaque ||
+        page.browser.blockRequest || page.context.services || (frame.sandbox && frame.opaque) ||
         frame.origin !== prep.origin || !page.context.cookies.empty || !page.context.logins.empty) return null;
     if (!prep.oInfo.trustworthy && /^https:/i.test(frame.site || frame.url)) return null;
-    // Preparation excluded fragments, backslashes, dot segments and
-    // non-ASCII. Check possible escapes and encoded/query-adjacent dot segments as URLs.
-    if ((/[%"'<>`{}^]/.test(prep.url) || (prep.url.indexOf('/.') >= 0 && /\/\.\.?(?:[/?]|$)/.test(prep.url))) && new URL(prep.url).href !== prep.url) return null;
+    if ((prep._f & FC_NORM) !== 0 && new URL(prep.url).href !== prep.url) return null;
     const idx = headerIdx(list);
-    if (idx['clear-site-data'] !== undefined || Array.isArray(idx['content-type'])) return null;
+    if (idx['clear-site-data'] !== undefined || idx['set-cookie'] !== undefined || idx['set-cookie2'] !== undefined || Array.isArray(idx['content-type'])) return null;
     const ct = idx['content-type'] ?? '';
     const ce = idxLookup(idx, 'content-encoding') ?? '';
     if (ce && ce.split(',', 11).length > 10) return null;
@@ -2301,34 +3108,26 @@ export class PageNetwork {
       hdrObj = {};
       for (let i = 0; i < list.length; i++) {
         const k = list[i][0], v = list[i][1];
-        const c0 = k.charCodeAt(0);
-        if (k.length >= 10 && (c0 === 115 || c0 === 83) && k.slice(0, 10).toLowerCase() === 'set-cookie') return null;
         if (k in hdrObj) { dupKey = true; hdrObj[k] += ', ' + v; }
         else hdrObj[k] = v;
-      }
-    } else {
-      for (let i = 0; i < list.length; i++) {
-        const k = list[i][0];
-        const c0 = k.charCodeAt(0);
-        if (k.length >= 10 && (c0 === 115 || c0 === 83) && k.slice(0, 10).toLowerCase() === 'set-cookie') return null;
       }
     }
     const info = {ct, ce, mime, charset, hdrObj, dupKey, idx};
     if (!r.body.takeWhole) {
       if (direct && r.body.readDirect) {
-        this.#readFastBodyDirect(control, page, frame, prep, r, info);
+        this._readFastBodyDirect(control, page, frame, prep, r, info);
         return DIRECT_PENDING;
       }
-      return this.#readFastBody(page, frame, prep, r, info, control.getController ? control.getController() : control);
+      return this._readFastBody(page, frame, prep, r, info, control.getController ? control.getController() : control);
     }
     const bytes = r.body.takeWhole();
     if (!bytes) return null;
-    return this.#finishFast(page, frame, prep, r, info, bytes);
+    return this._finishFast(page, frame, prep, r, info, bytes);
   }
-  #readFastBodyDirect(ctrl, page, frame, prep, r, info) {
+  _readFastBodyDirect(ctrl, page, frame, prep, r, info) {
     const now = performance.now();
-    info.headers = Math.round((now - prep.startedMs) * 10) / 10;
-    this.#emitFastResponse(page, frame, prep, r, info, now, info.headers);
+    info.headers = roundTenth(now - prep.startedMs);
+    this._emitFastResponse(page, frame, prep, r.wire, r.statusText, info, now, info.headers);
     let first = null, parts = null, size = 0;
     const dropParts = chunk => {
       chunk?.dropInitialRaw?.();
@@ -2340,22 +3139,22 @@ export class PageNetwork {
     const onErr = e => {
       ctrl.reqId = -1;
       dropParts(null);
-      if (ctrl.settled) return;
-      ctrl.settled = true;
+      if ((ctrl._f & FC_SETTLED) !== 0) return;
+      ctrl._f |= FC_SETTLED;
       prep.coalesceSlot?.done();
       prep.coalesceSlot = null;
-      this.#inflight.delete(ctrl.id);
+      this._delInflight(ctrl.id);
       frame.networkChanged();
-      const result = this.#emitLoadFail(page, prep.url, prep.id, prep.type, false, ctrl.aborted ? 'net::ERR_ABORTED' : errorText(e));
-      result.timed = this.#fastTiming(prep, r, info, Math.round((performance.now() - prep.startedMs) * 10) / 10, size, size);
-      this.#deliverFast(ctrl, this.#finishLoadForPage(frame, ctrl.data, result, true, undefined));
+      const result = this._emitLoadFail(page, prep.url, prep.id, prep.type, false, (ctrl._f & FC_ABORTED) !== 0 ? 'net::ERR_ABORTED' : errorText(e));
+      result.timed = this._fastTiming(prep, r, info, roundTenth(performance.now() - prep.startedMs), size, size);
+      this._deliverFast(ctrl, this._finishLoadForPage(frame, ctrl.data, result, true, undefined));
     };
     const onChunk = res => {
       ctrl.reqId = -1;
       const chunk = res.done ? null : res.value;
-      if (ctrl.settled || ctrl.aborted) {
+      if ((ctrl._f & (FC_SETTLED | FC_ABORTED)) !== 0) {
         dropParts(chunk);
-        if (!ctrl.settled) this._cancelFast(ctrl);
+        if ((ctrl._f & FC_SETTLED) === 0) this._cancelFast(ctrl);
         return;
       }
       if (chunk) {
@@ -2363,13 +3162,13 @@ export class PageNetwork {
         if (size > MAX_BODY) {
           dropParts(chunk);
           transportFetch.cancel(r.body.id);
-          ctrl.settled = true;
+          ctrl._f |= FC_SETTLED;
           prep.coalesceSlot?.done();
           prep.coalesceSlot = null;
-          this.#inflight.delete(ctrl.id);
+          this._delInflight(ctrl.id);
           frame.networkChanged();
-          const fail = this.#emitLoadFail(page, prep.url, prep.id, prep.type, false, 'net::ERR_INSUFFICIENT_RESOURCES');
-          this.#deliverFast(ctrl, { error: fail.error, hops: undefined, timed: fail.timed });
+          const fail = this._emitLoadFail(page, prep.url, prep.id, prep.type, false, 'net::ERR_INSUFFICIENT_RESOURCES');
+          this._deliverFast(ctrl, { error: fail.error, hops: undefined, timed: fail.timed });
           return;
         }
         if (!first) first = chunk;
@@ -2379,13 +3178,13 @@ export class PageNetwork {
         let bytes = first;
         if (parts) bytes = Buffer.concat(parts);
         else if (!bytes) bytes = Buffer.alloc(0);
-        const done = this.#finishFast(page, frame, prep, r, info, bytes);
-        ctrl.settled = true;
+        const done = this._finishFast(page, frame, prep, r, info, bytes);
+        ctrl._f |= FC_SETTLED;
         prep.coalesceSlot?.done();
         prep.coalesceSlot = null;
-        this.#inflight.delete(ctrl.id);
+        this._delInflight(ctrl.id);
         frame.networkChanged();
-        this.#deliverFast(ctrl, this.#finishLoadForPage(frame, ctrl.data, done, true, undefined));
+        this._deliverFast(ctrl, this._finishLoadForPage(frame, ctrl.data, done, true, undefined));
         return;
       }
       ctrl.reqId = r.body.id;
@@ -2394,63 +3193,64 @@ export class PageNetwork {
     ctrl.reqId = r.body.id;
     r.body.readDirect(onChunk, onErr);
   }
-  async #readFastBody(page, frame, prep, r, info, control) {
+  async _readFastBody(page, frame, prep, r, info, control) {
     const now = performance.now();
-    info.headers = Math.round((now - prep.startedMs) * 10) / 10;
-    this.#emitFastResponse(page, frame, prep, r, info, now, info.headers);
+    info.headers = roundTenth(now - prep.startedMs);
+    this._emitFastResponse(page, frame, prep, r.wire, r.statusText, info, now, info.headers);
     let first, parts, size = 0;
     try {
       for await (const chunk of r.body) {
         size += chunk.length;
         if (size > MAX_BODY) {
           control.abort();
-          return this.#emitLoadFail(page, prep.url, prep.id, prep.type, false, 'net::ERR_INSUFFICIENT_RESOURCES');
+          return this._emitLoadFail(page, prep.url, prep.id, prep.type, false, 'net::ERR_INSUFFICIENT_RESOURCES');
         }
         if (!first) first = chunk;
         else (parts ??= [first]).push(chunk);
       }
     } catch (e) {
-      const result = this.#emitLoadFail(page, prep.url, prep.id, prep.type, false, control.signal.aborted ? 'net::ERR_ABORTED' : errorText(e));
-      result.timed = this.#fastTiming(prep, r, info, Math.round((performance.now() - prep.startedMs) * 10) / 10, size, size);
+      const result = this._emitLoadFail(page, prep.url, prep.id, prep.type, false, control.signal.aborted ? 'net::ERR_ABORTED' : errorText(e));
+      result.timed = this._fastTiming(prep, r, info, roundTenth(performance.now() - prep.startedMs), size, size);
       return result;
     }
     let bytes = first;
     if (parts) bytes = Buffer.concat(parts);
     else if (!bytes) bytes = Buffer.alloc(0);
-    return this.#finishFast(page, frame, prep, r, info, bytes);
+    return this._finishFast(page, frame, prep, r, info, bytes);
   }
-  #fastTiming(prep, r, info, end, encoded, decoded) {
+  _fastTiming(prep, r, info, end, encoded, decoded) {
     return {
       pass:true, readable:true, hops:0, from:0, asked:prep.asked, headers:info.headers ?? end, end,
       encoded, decoded, kept:0, protocol:r.wire.protocol ?? 'http/1.1', status:200, mime:info.mime,
       encoding:info.ce, server:idxLookup(info.idx, 'server-timing') ?? '', secure:prep.oInfo.isHttps,
     };
   }
-  #finishFast(page, frame, prep, r, info, bytes) {
+  _finishFast(page, frame, prep, r, info, bytes) {
     const wire = r.wire, list = wire.rawResponseHeaders;
     const {mime, ct, idx} = info;
     const kind = prep.kind;
     const id = prep.id;
-    if (this._hasBodies) this.#remember(id, bytes, mime);
+    if (this._hasBodies) this._remember(id, bytes, mime);
     let stored = null;
     if (prep.httpCache && !this.cacheDisabled) {
-      stored = prep.httpCache.store(prep.url, 200, r.statusText, list, prep.request.headers, bytes, prep.cookies, 'GET', wire.protocol, idx, true);
+      const rh = prep.reqHeaders ?? (prep.reqHeaders = buildFastReqHeaders(prep.fastProf, prep.resolvedRef));
+      stored = prep.httpCache.store(prep.url, 200, r.statusText, list, rh, bytes, (prep._f & FC_COOKIES) !== 0, 'GET', wire.protocol, idx, true);
       if (prep.coalesceSlot && stored && stored.status === 200) prep.coalesceSlot.shared = stored;
     }
     prep.coalesceSlot?.done();
     prep.coalesceSlot = null;
     const pNow = performance.now();
-    const endMs = Math.round((pNow - prep.startedMs) * 10) / 10;
+    const endMs = roundTenth(pNow - prep.startedMs);
     let bodyBytes = wire.bytes;
     if (wire.framing && (info.headers === undefined || idxLookup(idx, 'transfer-encoding') === 'chunked')) bodyBytes += wire.framing;
     if (info.headers === undefined) {
-      this.#emitFastResponse(page, frame, prep, r, info, pNow, endMs, bytes, bodyBytes);
+      this._emitFastResponse(page, frame, prep, wire, r.statusText, info, pNow, endMs, bytes, bodyBytes);
     } else if (page._netState !== '') {
-      this.#emitDataReceived(page, id, bytes.length, bodyBytes);
-      this.#emitLoadingFinished(page, id, (wire.headerBytes ?? 0) + bodyBytes);
+      this._emitDataReceived(page, id, bytes.length, bodyBytes);
+      this._emitLoadingFinished(page, id, (wire.headerBytes ?? 0) + bodyBytes);
     }
     if (stored) stored.wireBytes ??= wire.bytes;
-    const timed = this.#fastTiming(prep, r, info, endMs, wire.bytes, bytes.length);
+    const timed = this._fastTiming(prep, r, info, endMs, wire.bytes, bytes.length);
     const cd = idxLookup(idx, 'content-disposition') ?? '';
     const last = {
       status: 200, statusText: r.statusText, headers: list, url: prep.url, bytes, type: ct,
@@ -2466,8 +3266,8 @@ export class PageNetwork {
     }
     return last;
   }
-  #emitFastResponse(page, frame, prep, r, info, pNow, endMs, bytes, bodyBytes) {
-    const wire = r.wire, list = wire.rawResponseHeaders;
+  _emitFastResponse(page, frame, prep, wire, statusText, info, pNow, endMs, bytes, bodyBytes) {
+    const list = wire.rawResponseHeaders;
     const {mime, charset, hdrObj, dupKey} = info;
     const id = prep.id, proto = wire.protocol ?? 'http/1.1', headerBytes = wire.headerBytes ?? 0;
     const netSt = page._netState;
@@ -2477,15 +3277,27 @@ export class PageNetwork {
       const nowStr = nowStrOf(nowMs);
       const sec = prep.oInfo.isHttps ? 'secure' : 'insecure';
       if (netSt) {
-        const reqRawJ = wireRequestJson(wire, prep.request, prep.outbound === prep.fastProf.outbound && prep.fastProf);
+        let reqRawJ;
+        if (!wire.rawRequestHeaders && proto !== 'h2' && (prep._f & (FC_LOOP_WIRE | FC_PROF_WIRE)) !== 0) {
+          reqRawJ = fastWireReqJson(prep, wire, proto);
+        }
+        if (!reqRawJ) {
+          const prof = !prep.revalidate && (prep._f & FC_DEF_REF) !== 0 ? prep.fastProf : null;
+          if (prof && wire.rawRequestHeaders && proto !== 'h2') {
+            reqRawJ = prof._wireReqJson ?? (prof._wireReqJson = JSON.stringify(rawHeaderObject(wire.rawRequestHeaders)));
+          } else {
+            const rh = wire.rawRequestHeaders ?? prep.reqHeaders ?? (prep.reqHeaders = buildFastReqHeaders(prep.fastProf, prep.resolvedRef));
+            reqRawJ = JSON.stringify(rawHeaderObject(rh));
+          }
+        }
         const ldr = prep.loaderId ?? frame.loaderId;
         const ldrJson = ldr === frame._fastLoaderVal ? frame._fastLoaderJson : JSON.stringify(ldr);
-        if (page.browser.writeFastLiveNet) {
+        if (this._browser.writeFastLiveNet) {
           const flags = (wire.connectionReused ? 1 : 0) | (prep.oInfo.isHttps ? 2 : 0) | (proto === 'h2' ? 4 : 0) | (bytes ? 8 : 0) | (proto === 'http/1.0' ? 16 : 0);
-          if (page.browser.writeFastLiveNet(
+          if (this._browser.writeFastLiveNet(
             netSt, id, ldrJson, prep.urlJson, reqRawJ, list, prep.type, frame.id,
-            r.statusText, mime, charset, flags, wire.connectionId ?? 0, headerBytes,
-            prep.startedStr, endMs, tsStr, nowStr, bytes ? bytes.length : 0, bytes ? bodyBytes : 0
+            statusText, mime, charset, flags, wire.connectionId ?? 0, headerBytes,
+            _perfIsDateNow ? prep.startedMs : perfTsStr(prep.startedMs), endMs, _perfIsDateNow ? pNow : tsStr, _perfIsDateNow ? nowMs : nowStr, bytes ? bytes.length : 0, bytes ? bodyBytes : 0
           )) return;
         }
         let hObj = hdrObj, dKey = dupKey;
@@ -2499,7 +3311,7 @@ export class PageNetwork {
         }
         const hdrsJson = JSON.stringify(hObj);
         const rawHdrsJson = dKey ? JSON.stringify(rawHeaderObject(list)) : hdrsJson;
-        const stJson = r.statusText === 'OK' ? '"OK"' : JSON.stringify(r.statusText);
+        const stJson = statusText === 'OK' ? '"OK"' : JSON.stringify(statusText);
         const mimeJson = mime === 'text/javascript' ? '"text/javascript"' : mime === 'text/css' ? '"text/css"' : mime === 'application/json' ? '"application/json"' : JSON.stringify(mime);
         const csJson = charset === '' ? '""' : charset === 'utf-8' ? '"utf-8"' : JSON.stringify(charset);
         const f1 = '{"sessionId":"' + netSt + '","method":"Network.requestWillBeSentExtraInfo","params":{"requestId":"' + id + '","associatedCookies":[],"headers":' + reqRawJ + '}}';
@@ -2509,7 +3321,7 @@ export class PageNetwork {
         } else {
           f2 = '{"sessionId":"' + netSt + '","method":"Network.responseReceivedExtraInfo","params":{"requestId":"' + id + '","blockedCookies":[],"headers":' + rawHdrsJson + ',"headersText":' + JSON.stringify(wire.headersText) + ',"resourceIPAddressSpace":"Local","statusCode":200}}';
         }
-        const f3 = '{"sessionId":"' + netSt + '","method":"Network.responseReceived","params":{"requestId":"' + id + '","loaderId":' + ldrJson + ',"timestamp":' + tsStr + ',"type":"' + prep.type + '","response":{"url":' + prep.urlJson + ',"status":200,"statusText":' + stJson + ',"headers":' + hdrsJson + ',"mimeType":' + mimeJson + ',"charset":' + csJson + ',"connectionReused":' + (wire.connectionReused ? 'true' : 'false') + ',"connectionId":' + (wire.connectionId ?? 0) + ',"fromDiskCache":false,"fromServiceWorker":false,"fromPrefetchCache":false,"encodedDataLength":' + headerBytes + ',"timing":{"requestTime":' + prep.startedStr + ',"proxyStart":-1,"proxyEnd":-1,"dnsStart":-1,"dnsEnd":-1,"connectStart":-1,"connectEnd":-1,"sslStart":-1,"sslEnd":-1,"workerStart":-1,"workerReady":-1,"workerFetchStart":-1,"workerRespondWithSettled":-1,"sendStart":0,"sendEnd":0,"pushStart":0,"pushEnd":0,"receiveHeadersStart":0,"receiveHeadersEnd":' + endMs + '},"responseTime":' + nowStr + ',"protocol":"' + proto + '","alternateProtocolUsage":"unspecifiedReason","securityState":"' + sec + '"},"hasExtraInfo":true,"frameId":"' + frame.id + '"}}';
+        const f3 = '{"sessionId":"' + netSt + '","method":"Network.responseReceived","params":{"requestId":"' + id + '","loaderId":' + ldrJson + ',"timestamp":' + tsStr + ',"type":"' + prep.type + '","response":{"url":' + quoteUrl(prep.urlJson) + ',"status":200,"statusText":' + stJson + ',"headers":' + hdrsJson + ',"mimeType":' + mimeJson + ',"charset":' + csJson + ',"connectionReused":' + (wire.connectionReused ? 'true' : 'false') + ',"connectionId":' + (wire.connectionId ?? 0) + ',"fromDiskCache":false,"fromServiceWorker":false,"fromPrefetchCache":false,"encodedDataLength":' + headerBytes + ',"timing":{"requestTime":' + perfTsStr(prep.startedMs) + ',"proxyStart":-1,"proxyEnd":-1,"dnsStart":-1,"dnsEnd":-1,"connectStart":-1,"connectEnd":-1,"sslStart":-1,"sslEnd":-1,"workerStart":-1,"workerReady":-1,"workerFetchStart":-1,"workerRespondWithSettled":-1,"sendStart":0,"sendEnd":0,"pushStart":0,"pushEnd":0,"receiveHeadersStart":0,"receiveHeadersEnd":' + endMs + '},"responseTime":' + nowStr + ',"protocol":"' + proto + '","alternateProtocolUsage":"unspecifiedReason","securityState":"' + sec + '"},"hasExtraInfo":true,"frameId":"' + frame.id + '"}}';
         if (!bytes) {
           if (page.browser.writeBatch) page.browser.writeBatch(f1 + '\n' + f2 + '\n' + f3);
           else {
@@ -2531,7 +3343,9 @@ export class PageNetwork {
           page.browser.write(f5);
         }
       } else {
-        page.emit('Network', 'Network.requestWillBeSentExtraInfo', { requestId: id, associatedCookies: [], headers: rawHeaderObject(wire.rawRequestHeaders ?? prep.request.headers) });
+        this._fillWireReq(wire, prep);
+        const rh = wire.rawRequestHeaders ?? prep.reqHeaders ?? (prep.reqHeaders = buildFastReqHeaders(prep.fastProf, prep.resolvedRef));
+        page.emit('Network', 'Network.requestWillBeSentExtraInfo', { requestId: id, associatedCookies: [], headers: rawHeaderObject(rh) });
         page.emit('Network', 'Network.responseReceivedExtraInfo', {
           requestId: id, blockedCookies: [], headers: dupKey ? rawHeaderObject(list) : hdrObj,
           headersText: proto === 'h2' ? undefined : wire.headersText,
@@ -2540,7 +3354,7 @@ export class PageNetwork {
         page.emit('Network', 'Network.responseReceived', {
           requestId: id, loaderId: prep.loaderId ?? frame.loaderId, timestamp: pNow / 1000, type: prep.type,
           response: {
-            url: prep.url, status: 200, statusText: r.statusText, headers: hdrObj, mimeType: mime, charset,
+            url: prep.url, status: 200, statusText, headers: hdrObj, mimeType: mime, charset,
             connectionReused: wire.connectionReused ?? false, connectionId: wire.connectionId ?? 0,
             fromDiskCache: false, fromServiceWorker: false, fromPrefetchCache: false, encodedDataLength: headerBytes,
             timing: { requestTime: prep.startedMs / 1000, proxyStart: -1, proxyEnd: -1, dnsStart: -1, dnsEnd: -1, connectStart: -1, connectEnd: -1, sslStart: -1, sslEnd: -1, workerStart: -1, workerReady: -1, workerFetchStart: -1, workerRespondWithSettled: -1, sendStart: 0, sendEnd: 0, pushStart: 0, pushEnd: 0, receiveHeadersStart: 0, receiveHeadersEnd: endMs },
@@ -2554,7 +3368,7 @@ export class PageNetwork {
       }
     }
   }
-  #emitReqWillBeSentFast(page, frame, netSt0, id, loaderId, kind, hop, bare, target, request, fastReqJson, redirectHasExtraInfo, type) {
+  _emitReqWillBeSentFast(page, frame, netSt0, id, loaderId, kind, hop, bare, target, request, fastReqJson, redirectHasExtraInfo, type) {
     const reqHdrs = fastReqJson ?? JSON.stringify(headerObject(request.headers, /^cookie2?$/i));
     const hash = target.hash;
     const rUrl = hash ? bare.slice(0, bare.length - hash.length) : bare;
@@ -2572,7 +3386,7 @@ export class PageNetwork {
     else { docJson = JSON.stringify(docUrl); if (docUrl === frame.url) { frame._fastDocUrlVal = docUrl; frame._fastDocUrlJson = docJson; } }
     page.browser.write('{"sessionId":"' + netSt0 + '","method":"Network.requestWillBeSent","params":{"requestId":"' + id + '","loaderId":' + ldrJson + ',"documentURL":' + docJson + ',"request":{"url":' + JSON.stringify(rUrl) + fragPart + ',"method":"' + request.method + '","headers":' + reqHdrs + ',"mixedContentType":"none","initialPriority":"High","referrerPolicy":"strict-origin-when-cross-origin","isSameSite":true},"timestamp":' + tsStr + ',"wallTime":' + wtStr + ',"initiator":{"type":"' + initType + '"},"redirectHasExtraInfo":' + (redirectHasExtraInfo ? 'true' : 'false') + ',"type":"' + type + '","frameId":"' + frame.id + '","hasUserGesture":false}}');
   }
-  #emitExtraInfoFast(page, sidE, id, wire, request, response, meta, fastProf) {
+  _emitExtraInfoFast(page, sidE, id, wire, request, response, meta, fastProf) {
     const reqRawJ = wireRequestJson(wire, request, fastProf);
     const f1 = '{"sessionId":"' + sidE + '","method":"Network.requestWillBeSentExtraInfo","params":{"requestId":"' + id + '","associatedCookies":[],"headers":' + reqRawJ + '}}';
     const sameRaw = meta && wire?.rawResponseHeaders === response.headers;
@@ -2591,12 +3405,12 @@ export class PageNetwork {
     if (page.browser.writeBatch) page.browser.writeBatch(f1 + '\n' + f2);
     else { page.browser.write(f1); page.browser.write(f2); }
   }
-  #emitRespReceivedFast(page, frame, sidR, id, loaderId, type, hop, target, response, wire, meta, getDescHeaders, mime, charset, headerBytes, startedMs, hasExtraInfo) {
+  _emitRespReceivedFast(page, frame, sidR, id, loaderId, type, hop, target, response, wire, meta, getDescHeaders, mime, charset, headerBytes, startedMs, hasExtraInfo) {
     const mh = meta ? (meta.headersJson ?? (meta.headersJson = JSON.stringify(meta.headersObj))) : JSON.stringify(getDescHeaders());
     const pNow = performance.now();
     const tsStr = perfTsStr(pNow);
     const startedStr = perfTsStr(startedMs);
-    const recvEnd = Math.round((pNow - startedMs) * 10) / 10;
+    const recvEnd = roundTenth(pNow - startedMs);
     const nowStr = nowStrOf(Date.now());
     const proto = wire?.protocol ?? response.protocol ?? 'http/1.1';
     const sec = target.protocol === 'https:' ? 'secure' : 'insecure';
@@ -2605,10 +3419,154 @@ export class PageNetwork {
     page.browser.write('{"sessionId":"' + sidR + '","method":"Network.responseReceived","params":{"requestId":"' + id + '","loaderId":' + ldrJson + ',"timestamp":' + tsStr + ',"type":"' + type + '","response":{"url":' + JSON.stringify(hop) + ',"status":' + response.status + ',"statusText":' + JSON.stringify(response.statusText) + ',"headers":' + mh + ',"mimeType":' + JSON.stringify(mime) + ',"charset":' + JSON.stringify(charset) + ',"connectionReused":' + (wire?.connectionReused ? 'true' : 'false') + ',"connectionId":' + (wire?.connectionId ?? 0) + ',"fromDiskCache":' + (response.fromDiskCache ? 'true' : 'false') + ',"fromServiceWorker":' + (response.worker ? 'true' : 'false') + ',"fromPrefetchCache":false,"encodedDataLength":' + headerBytes + ',"timing":{"requestTime":' + startedStr + ',"proxyStart":-1,"proxyEnd":-1,"dnsStart":-1,"dnsEnd":-1,"connectStart":-1,"connectEnd":-1,"sslStart":-1,"sslEnd":-1,"workerStart":-1,"workerReady":-1,"workerFetchStart":-1,"workerRespondWithSettled":-1,"sendStart":0,"sendEnd":0,"pushStart":0,"pushEnd":0,"receiveHeadersStart":0,"receiveHeadersEnd":' + recvEnd + '},"responseTime":' + nowStr + ',"protocol":"' + proto + '","alternateProtocolUsage":"unspecifiedReason","securityState":"' + sec + '"},"hasExtraInfo":' + (hasExtraInfo ? 'true' : 'false') + ',"frameId":"' + frame.id + '"}}');
   }
 
-  // Loads for the page's scripts, in the form the engine expects: bodies are
-  // strings with one unit per byte, except that the host decodes the kinds
-  // Synchronous JIT-compiled fast path for subresource page fetches (avoids
-  // nested async frames, AbortController and extra microtasks on native host).
+  _deliverFastCacheHit(page, frame, data, engine, entry, oInfo, prof, defaultRef, resolvedRef, nowMs) {
+    const kind = data.kind;
+    if (kind !== 'module' && kind !== 'script' && kind !== 'stylesheet' && kind !== 'font') return false;
+    if (entry.status !== 200) return false;
+    if ((kind === 'script' || kind === 'stylesheet') && (data.charset || (frame.charset && frame.charset !== 'UTF-8'))) return false;
+    const hasFastMeta = entry._mime !== undefined;
+    let meta = null, mime, nosniff, isJs, isBadScriptMime, contentType, contentEncoding, serverTiming, headerBytes;
+    if (hasFastMeta) {
+      mime = entry._mime;
+      const ef = entry._flags;
+      isJs = (ef & 1) !== 0;
+      isBadScriptMime = (ef & 2) !== 0;
+      nosniff = (ef & 4) !== 0;
+      contentType = entry._ct;
+      contentEncoding = entry._ce;
+      serverTiming = entry._serverTiming;
+      headerBytes = entry._headerBytes;
+    } else {
+      meta = entryMeta(entry);
+      mime = meta.mime;
+      nosniff = meta.nosniff;
+      isJs = meta.isJs;
+      isBadScriptMime = meta.isBadScriptMime;
+      contentType = meta.contentType;
+      contentEncoding = meta.contentEncoding;
+      serverTiming = meta.serverTiming;
+      headerBytes = meta.headerBytes;
+    }
+    if ((kind === 'script' || kind === 'stylesheet') && nosniff && !(kind === 'stylesheet' ? mime === 'text/css' : isJs)) return false;
+    if ((kind === 'script' || (kind === 'module' && (data.dest === undefined || data.dest === 'script'))) && isBadScriptMime) return false;
+    const bytes = entry.bytes;
+    const isBin = kind === 'font' || (kind === 'module' && mime === 'application/wasm');
+    let bodyHandle = 0;
+    let bodyText = '';
+    if (bytes.length >= 256 && typeof Process !== 'undefined' && Process.cacheBody) {
+      if (isBin) {
+        let h = bytes._binHandle;
+        if (h === undefined) {
+          h = (bytes._rawHandle > 0 && Process.cacheBodyFromRaw
+            ? Process.cacheBodyFromRaw(bytes._rawHandle)
+            : Process.cacheBody(bytes.bytes, true)) || -1;
+          bytes._binHandle = h;
+        }
+        if (h <= 0) return false;
+        bodyHandle = h;
+      } else {
+        let h = bytes._textHandle;
+        if (h === undefined && bytes._rawHandle > 0 && kind === 'module') {
+          h = bytes._rawHandle;
+          bytes._textHandle = h;
+        }
+        if (h === undefined || h <= 0) return false;
+        bodyHandle = h;
+      }
+    } else if (isBin) {
+      bodyText = bytes.toString('latin1');
+    } else if (kind === 'module') {
+      let s = bytes._smallModText;
+      if (s === undefined) {
+        s = textOf(bytes, { type: contentType, kind: 'module', label: undefined, fallback: frame.charset });
+        bytes._smallModText = s;
+      }
+      bodyText = s;
+    } else {
+      try { bodyText = textOf(bytes, { type: contentType, kind, label: undefined, fallback: frame.charset }); } catch { return false; } // the slow way answers with the error
+    }
+    const id = (this._idPrefix || (this._idPrefix = page.id + '.')) + (++this._nextId);
+    const netState = page._netState;
+    const proto = entry.protocol || 'http/1.1';
+    const urlJson = entry._urlJson ?? (entry._urlJson = JSON.stringify(entry.url));
+    if (netState !== '') {
+      const reqHdrsJson = defaultRef ? prof.json : fastReqJsonFor(prof, resolvedRef, '');
+      const type = TYPES[kind];
+      if (frame._fastLoaderVal !== frame.loaderId) {
+        frame._fastLoaderVal = frame.loaderId;
+        frame._fastLoaderJson = JSON.stringify(frame.loaderId);
+      }
+      if (frame._fastDocUrlVal !== frame.url) {
+        frame._fastDocUrlVal = frame.url;
+        frame._fastDocUrlJson = JSON.stringify(frame.url);
+      }
+      const sec = oInfo.isHttps ? 'secure' : 'insecure';
+      const br = this._browser;
+      const blen = bytes.length;
+      let sentNet = false;
+      if (br.writeFastCacheNet && hasFastMeta) {
+        const tsVal = _perfIsDateNow ? nowMs : perfTsStr(performance.now());
+        const nowVal = _perfIsDateNow ? nowMs : nowStrOf(nowMs);
+        if (br.writeFastCacheNet(netState, id, frame._fastLoaderJson, frame._fastDocUrlJson, urlJson, reqHdrsJson, type, frame.id, entry, tsVal, nowVal, proto, sec, blen, headerBytes + blen) >= 0) {
+          sentNet = true;
+        }
+      }
+      if (!sentNet) {
+        const tsStr = _perfIsDateNow ? tsStrOf(nowMs) : perfTsStr(performance.now());
+        const nowStr = nowStrOf(nowMs);
+        const qUrl = quoteUrl(urlJson);
+        if (meta === null) meta = entryMeta(entry);
+        let rp = meta.diskRespPrefix;
+        if (rp === null) {
+          const mh = meta.headersJson ?? (meta.headersJson = JSON.stringify(meta.headersObj));
+          rp = '{"url":' + qUrl + ',"status":200,"statusText":' + JSON.stringify(entry.statusText) + ',"headers":' + mh + ',"mimeType":' + JSON.stringify(meta.mime) + ',"charset":' + JSON.stringify(meta.charset) + ',"connectionReused":false,"connectionId":0,"fromDiskCache":true,"fromServiceWorker":false,"fromPrefetchCache":false,"encodedDataLength":' + meta.headerBytes + ',"timing":{"requestTime":';
+          meta.diskRespPrefix = rp;
+        }
+        if (br.writeFastCacheNet) {
+          br.writeFastCacheNet(netState, id, frame._fastLoaderJson, frame._fastDocUrlJson, urlJson, reqHdrsJson, type, frame.id, rp, tsStr, nowStr, proto, sec, meta.blenStr, meta.encLenStr);
+        } else {
+          const wtStr = tsStrOf(nowMs);
+          br.write('{"sessionId":"' + netState + '","method":"Network.requestWillBeSent","params":{"requestId":"' + id + '","loaderId":' + frame._fastLoaderJson + ',"documentURL":' + frame._fastDocUrlJson + ',"request":{"url":' + qUrl + ',"method":"GET","headers":' + reqHdrsJson + ',"mixedContentType":"none","initialPriority":"High","referrerPolicy":"strict-origin-when-cross-origin","isSameSite":true},"timestamp":' + tsStr + ',"wallTime":' + wtStr + ',"initiator":{"type":"parser"},"redirectHasExtraInfo":false,"type":"' + type + '","frameId":"' + frame.id + '","hasUserGesture":false}}');
+          br.write('{"sessionId":"' + netState + '","method":"Network.requestServedFromCache","params":{"requestId":"' + id + '"}}');
+          br.write('{"sessionId":"' + netState + '","method":"Network.responseReceived","params":{"requestId":"' + id + '","loaderId":' + frame._fastLoaderJson + ',"timestamp":' + tsStr + ',"type":"' + type + '","response":' + rp + tsStr + ',"proxyStart":-1,"proxyEnd":-1,"dnsStart":-1,"dnsEnd":-1,"connectStart":-1,"connectEnd":-1,"sslStart":-1,"sslEnd":-1,"workerStart":-1,"workerReady":-1,"workerFetchStart":-1,"workerRespondWithSettled":-1,"sendStart":0,"sendEnd":0,"pushStart":0,"pushEnd":0,"receiveHeadersStart":0,"receiveHeadersEnd":0},"responseTime":' + nowStr + ',"protocol":"' + proto + '","alternateProtocolUsage":"unspecifiedReason","securityState":"' + sec + '"},"hasExtraInfo":false,"frameId":"' + frame.id + '"}}');
+          br.write('{"sessionId":"' + netState + '","method":"Network.dataReceived","params":{"requestId":"' + id + '","timestamp":' + tsStr + ',"dataLength":' + blen + ',"encodedDataLength":' + blen + '}}');
+          br.write('{"sessionId":"' + netState + '","method":"Network.loadingFinished","params":{"requestId":"' + id + '","timestamp":' + tsStr + ',"encodedDataLength":' + (meta.headerBytes + blen) + '}}');
+        }
+      }
+    }
+    if (this._hasBodies) this._remember(id, bytes, mime);
+    if (frame._loaded && !frame._networkIdle) frame.networkChanged();
+    if (!engine) return true;
+    const encLen = entry.wireBytes !== undefined ? entry.wireBytes : bytes.length;
+    if (engine.fetchedFast200 &&
+        engine.fetchedFast200(data.id, bodyHandle, 4 | (oInfo.isHttps ? 2 : 0), entry.statusText, 0, 0, 0, encLen, bytes.length, proto, mime, contentEncoding, serverTiming, urlJson, entry.headers, bodyText)) {
+      return true;
+    }
+    const timed = {
+      pass: true, readable: true, hops: 0, from: 0, asked: 0, headers: 0, end: 0,
+      encoded: encLen, decoded: bytes.length, kept: 1, protocol: proto, status: 200,
+      mime, encoding: contentEncoding, server: serverTiming, secure: oInfo.isHttps,
+    };
+    const out = {
+      status: 200, statusText: entry.statusText, timed, headers: entry.headers, url: data.url,
+      redirected: false, crossed: false, hops: undefined, cors: false, muted: false,
+      body: bodyText, cookies: EMPTY_COOKIES,
+    };
+    if (bodyHandle > 0) attachCachedBody(out, bodyHandle, bytes, isBin, meta ?? entryMeta(entry), kind, frame);
+    engine.fetched(data.id, out);
+    return true;
+  }
+
+  _sendFastPromise(ctrl, url, contextId, outbound, urlJson, startedMs) {
+    transportFetch(url, {
+      contextId, fresh: false, bodySourceNull: false,
+      method: 'GET', headers: outbound, signal: ctrl.getController().signal, urlJson,
+    }).then(r => this._onFastResp(ctrl, r, startedMs), e => this._onFastErr(ctrl, e));
+  }
+
+  // Unified synchronous JIT-compiled fast path for subresource page fetches:
+  // handles fresh cache hits, 304 revalidations, and cold fetches with a single
+  // cache lookup and zero nested closures.
   tryFastFetch(frame, data, streams, engine, base, navigation) {
     const kind = data.kind;
     if (kind !== 'module' && kind !== 'script' && kind !== 'stylesheet' && kind !== 'font' && kind !== 'image' && kind !== 'fetch' && kind !== 'xhr') return false;
@@ -2618,127 +3576,606 @@ export class PageNetwork {
         (data.headers !== undefined && data.headers.length !== 0) ||
         (data.cache !== undefined && data.cache !== 'default') ||
         frame.serviceWorker) return false;
+    if (this._extraKeys.length !== 0 || this.cacheDisabled || this.offline || this.blocked.length !== 0 || this._hasIntercepts) return false;
+    const page = this._page;
+    const ctx = this._ctx;
+    const br = this._browser;
+    if (ctx.services || (frame.sandbox && frame.opaque) || br.blockRequest || !ctx.cookies.empty || !ctx.logins.empty) return false;
+    const netSt0 = page._netState;
+    if (netSt0 === null) return false;
     const url = data.url;
-    if (url.startsWith('blob:')) return false;
-    const page = this.#page;
-    const id = `${page.id}.${++this._nextId}`;
-    const type = TYPES[kind] ?? 'Other';
-    const mode = data.mode ?? (kind === 'stylesheet' ? 'no-cors' : 'cors');
-    const credentials = data.credentials ?? 'same-origin';
-    const startedMs = performance.now();
-    const prep = this.#tryFastPrep(page, frame, id, undefined, type, url, kind, mode, data.dest, credentials, data.referrer, startedMs);
-    if (!prep) return false;
-    const critical = kind === 'stylesheet' || kind === 'image' || kind === 'script' || kind === 'module' || kind === 'font';
-    const ctrl = new FastControl(this, id, frame, data, streams, engine, base, navigation, prep);
-    this.#inflight.set(id, { control: ctrl, frame, critical, quiet: false, keepalive: !!data.keepalive });
-    streams.set(data.id, ctrl);
-    prep.asked = Math.round((performance.now() - startedMs) * 10) / 10;
-    if (transportFetch.direct) {
-      const wantWhole = kind === 'module' || kind === 'script' || kind === 'stylesheet' || kind === 'font';
-      const omitReqHeaders = prep.outbound === prep.fastProf.outbound && !!prep.fastProf._wireReqHeaders;
-      ctrl.reqId = transportFetch.direct(url, {
-        contextId: page.context.id, method: 'GET', headers: prep.outbound, urlJson: prep.urlJson,
-        whole: wantWhole, omitReqHeaders,
-      }, ctrl);
+    const origin = frameOrigin(frame);
+    if (!origin || origin === 'null' || url.length <= origin.length || url.charCodeAt(origin.length) !== 47 || !url.startsWith(origin)) return false;
+    if (url.indexOf('#') >= 0) return false;
+    const oInfo = fastOriginInfo(origin);
+    if (!oInfo.ok) return false;
+    const mode = data.mode !== undefined ? data.mode : (kind === 'stylesheet' ? 'no-cors' : 'cors');
+    const dest = data.dest;
+    const prof = fastReqProfile(frame, page, origin, oInfo, kind, mode, dest);
+    const resolvedRef = prof.hasSiteRef ? fastSameOriginRef(data.referrer, origin, frame.referrerPolicy, frame._fastReqRef) : null;
+    if (resolvedRef === undefined) return false;
+    const defaultRef = resolvedRef === frame._fastReqRef;
+    const cookies = data.credentials !== 'omit';
+    const httpCache = ctx.httpCache;
+    let revalidate = null;
+    let urlStatus = 1;
+    if (httpCache) {
+      const cached = httpCache.lookupFastEntry(url, cookies, prof, resolvedRef, defaultRef);
+      if (cached !== null) {
+        if (!cached.noCache && cached._lifetime !== null) {
+          const nowMs = Date.now();
+          const dt = nowMs - cached.storedAt;
+          const elapsed = (dt > 0 ? dt / 1000 : 0) + cached.age;
+          if (elapsed < cached._lifetime) {
+            return this._deliverFastCacheHit(page, frame, data, engine, cached, oInfo, prof, defaultRef, resolvedRef, nowMs);
+          }
+          if (cached.swr !== null && elapsed < cached._lifetime + cached.swr) return false;
+        }
+        if (cached.status !== 200 || (!cached.etag && !cached.lastModified) || cached.nvs ||
+            (kind !== 'module' && kind !== 'script' && kind !== 'stylesheet' && kind !== 'font')) return false;
+        revalidate = cached;
+      } else {
+        urlStatus = checkFastUrl(url, origin.length);
+        if (urlStatus === 0) return false;
+      }
     } else {
-      transportFetch(url, {
-        contextId: page.context.id, fresh: false, bodySourceNull: false,
-        method: 'GET', headers: prep.outbound, signal: ctrl.getController().signal, urlJson: prep.urlJson,
-      }).then(r => this._onFastResp(ctrl, r, startedMs), e => this._onFastErr(ctrl, e));
+      urlStatus = checkFastUrl(url, origin.length);
+      if (urlStatus === 0) return false;
+    }
+    const canCoalesce = !!httpCache && (kind === 'module' || kind === 'script' || kind === 'stylesheet' || kind === 'font');
+    let ck = null;
+    if (canCoalesce) {
+      ck = cookies ? url : (url + '\0');
+      if (httpCache.pending.has(ck)) return false;
+    }
+    let condOutSuffix = '';
+    if (revalidate !== null) {
+      if (revalidate._condReqSuffix === undefined) {
+        let rs = '', os = '', ws = '';
+        if (revalidate.etag) {
+          const ej = JSON.stringify(revalidate.etag);
+          rs += ',"if-none-match":' + ej;
+          os += ',["If-None-Match",' + ej + ']';
+          ws += ',"If-None-Match":' + ej;
+        }
+        if (revalidate.lastModified) {
+          const lj = JSON.stringify(revalidate.lastModified);
+          rs += ',"if-modified-since":' + lj;
+          os += ',["If-Modified-Since",' + lj + ']';
+          ws += ',"If-Modified-Since":' + lj;
+        }
+        revalidate._condReqSuffix = rs + '}';
+        revalidate._condOutSuffix = os + ']';
+        revalidate._condWireMid = ws;
+        revalidate._condWireJson = ws + '}';
+      }
+      condOutSuffix = revalidate._condOutSuffix;
+    }
+    const id = (this._idPrefix || (this._idPrefix = page.id + '.')) + (++this._nextId);
+    const type = TYPES[kind] ?? 'Other';
+    const startedMs = _perfIsDateNow ? Date.now() : performance.now();
+    const urlJson = revalidate
+      ? (revalidate._urlJson ?? (revalidate._urlJson = JSON.stringify(url)))
+      : (urlStatus === 1 ? url : JSON.stringify(url));
+    const refJson = resolvedRef ? fastRefJson(resolvedRef) : '';
+    if (netSt0 !== '') {
+      let fastReqJson;
+      if (revalidate !== null) {
+        const baseJ = defaultRef ? prof.json : fastReqJsonFor(prof, resolvedRef, refJson);
+        fastReqJson = baseJ.slice(0, -1) + revalidate._condReqSuffix;
+      } else {
+        fastReqJson = defaultRef ? prof.json : fastReqJsonFor(prof, resolvedRef, refJson);
+      }
+      const initType = kind === 'fetch' || kind === 'xhr' ? 'script' : 'parser';
+      const ldr = frame.loaderId;
+      let ldrJson;
+      if (ldr === frame._fastLoaderVal) ldrJson = frame._fastLoaderJson;
+      else { ldrJson = JSON.stringify(ldr); frame._fastLoaderVal = ldr; frame._fastLoaderJson = ldrJson; }
+      let docJson;
+      if (frame.url === frame._fastDocUrlVal) docJson = frame._fastDocUrlJson;
+      else { docJson = JSON.stringify(frame.url); frame._fastDocUrlVal = frame.url; frame._fastDocUrlJson = docJson; }
+      if (br.writeFastReqSent) {
+        const tsArg = _perfIsDateNow ? startedMs : perfTsStr(startedMs);
+        const wtArg = _perfIsDateNow ? startedMs : tsStrOf(Date.now());
+        br.writeFastReqSent(netSt0, id, ldrJson, docJson, urlJson, fastReqJson, tsArg, wtArg, initType, type, frame.id);
+      } else {
+        const startedStr = perfTsStr(startedMs);
+        const wtStr = tsStrOf(Date.now());
+        br.write('{"sessionId":"' + netSt0 + '","method":"Network.requestWillBeSent","params":{"requestId":"' + id + '","loaderId":' + ldrJson + ',"documentURL":' + docJson + ',"request":{"url":' + quoteUrl(urlJson) + ',"method":"GET","headers":' + fastReqJson + ',"mixedContentType":"none","initialPriority":"High","referrerPolicy":"strict-origin-when-cross-origin","isSameSite":true},"timestamp":' + startedStr + ',"wallTime":' + wtStr + ',"initiator":{"type":"' + initType + '"},"redirectHasExtraInfo":false,"type":"' + type + '","frameId":"' + frame.id + '","hasUserGesture":false}}');
+      }
+    }
+    const ctrl = _fastCtrlPool.length > 0
+      ? _fastCtrlPool.pop().reset(this, id, frame, data, streams, engine, base, navigation, kind, url)
+      : new FastControl(this, id, frame, data, streams, engine, base, navigation, kind, url);
+    ctrl.type = type;
+    ctrl.urlJson = urlJson;
+    ctrl.dest = dest;
+    ctrl.origin = origin;
+    ctrl.oInfo = oInfo;
+    ctrl.httpCache = httpCache;
+    ctrl.fastProf = prof;
+    ctrl.resolvedRef = resolvedRef;
+    ctrl.refJson = refJson;
+    ctrl.reqHeaders = defaultRef ? prof.pairs : null;
+    ctrl.revalidate = revalidate;
+    ctrl.startedMs = startedMs;
+    ctrl.critical = kind === 'stylesheet' || kind === 'image' || kind === 'script' || kind === 'module' || kind === 'font';
+    ctrl.keepalive = !!data.keepalive;
+    let cf = (urlStatus === 2 ? FC_NORM : 0) | (cookies ? FC_COOKIES : 0) | (defaultRef ? FC_DEF_REF : 0);
+    if (ck !== null) {
+      ctrl.pending = httpCache.pending;
+      ctrl.key = ck;
+      ctrl.coalesceSlot = ctrl;
+      httpCache.pending.set(ck, ctrl);
+    }
+    this._inflight.set(id, ctrl);
+    if (ctrl.critical) this._criticalCount++;
+    frame._activeFetches++;
+    streams.set(data.id, ctrl);
+    ctrl.asked = _perfIsDateNow ? 0 : roundTenth(performance.now() - startedMs);
+    if (transportFetch.directGet) {
+      const wantWhole = kind === 'module' || kind === 'script' || kind === 'stylesheet' || kind === 'font';
+      const useLoopbackWire = oInfo.isLoopbackHttp;
+      const useProfWire = !useLoopbackWire && defaultRef && prof._wireReqHeaders !== null;
+      const omitReqHeaders = useLoopbackWire || useProfWire;
+      if (useLoopbackWire) cf |= FC_LOOP_WIRE;
+      if (useProfWire) cf |= FC_PROF_WIRE;
+      ctrl._f = cf;
+      const flags = (wantWhole ? 1 : 0) | (omitReqHeaders ? 2 : 0);
+      ctrl.reqId = transportFetch.directGet(
+        urlJson, ctx.id, prof.outBaseHead, refJson,
+        revalidate !== null ? prof.outSecNoClose : prof.outSecTail,
+        condOutSuffix, flags, ctrl
+      );
+    } else {
+      let outbound = defaultRef ? prof.outbound : (resolvedRef ? prof.baseOut.concat([['Referer', resolvedRef]], prof.secOut) : prof.baseOut.concat(prof.secOut));
+      if (revalidate !== null) {
+        if (transportFetch.direct && outbound._json) {
+          if (defaultRef && prof._wireReqHeaders) cf |= FC_PROF_WIRE;
+          outbound = { _json: (defaultRef ? prof.outJsonNoClose : outbound._json.slice(0, -1)) + condOutSuffix };
+        } else {
+          const baseOutJson = outbound._json;
+          outbound = outbound.slice();
+          if (revalidate.etag) outbound.push(['If-None-Match', revalidate.etag]);
+          if (revalidate.lastModified) outbound.push(['If-Modified-Since', revalidate.lastModified]);
+          if (baseOutJson) outbound._json = (defaultRef ? prof.outJsonNoClose : baseOutJson.slice(0, -1)) + condOutSuffix;
+        }
+      }
+      ctrl._f = cf;
+      ctrl.outbound = outbound;
+      const qUrl = quoteUrl(urlJson);
+      if (transportFetch.direct) {
+        const wantWhole = kind === 'module' || kind === 'script' || kind === 'stylesheet' || kind === 'font';
+        const omitReqHeaders = (defaultRef || (cf & FC_PROF_WIRE) !== 0) && prof._wireReqHeaders !== null;
+        ctrl.reqId = transportFetch.direct(url, {
+          contextId: ctx.id, method: 'GET', headers: outbound, urlJson: qUrl,
+          whole: wantWhole, omitReqHeaders,
+        }, ctrl);
+      } else {
+        this._sendFastPromise(ctrl, url, ctx.id, outbound, qUrl, startedMs);
+      }
     }
     return true;
   }
-  _cancelFast(ctrl) {
-    if (ctrl.settled) return;
-    ctrl.settled = true;
-    const prep = ctrl.prep;
-    prep.coalesceSlot?.done();
-    prep.coalesceSlot = null;
-    this.#inflight.delete(ctrl.id);
-    ctrl.frame.networkChanged();
-    const fail = this.#emitLoadFail(this.#page, prep.url, ctrl.id, prep.type, false, 'net::ERR_ABORTED');
-    this.#deliverFast(ctrl, { error: fail.error, hops: undefined, timed: fail.timed });
+  _deliverFast200Fallback(ctrl, statusText, list, bytes, ct, mime, ce, cd, serverTiming, proto, endMs, rawLen) {
+    const timed = {
+      pass: true, readable: true, hops: 0, from: 0, asked: ctrl.asked, headers: endMs, end: endMs,
+      encoded: rawLen, decoded: rawLen, kept: 0, protocol: proto, status: 200, mime,
+      encoding: ce, server: serverTiming, secure: ctrl.oInfo.isHttps,
+    };
+    const done = {
+      status: 200, statusText, headers: list, url: ctrl.url, bytes, type: ct,
+      mime, disposition: cd, redirected: false, crossed: false, cors: false, opaque: false, muted: false, timed,
+    };
+    ctrl.engine.fetched(ctrl.data.id, this._finishLoadForPage(ctrl.frame, ctrl.data, done, true, undefined));
   }
-  #deliverFast(ctrl, out) {
+  _onFast200Whole(ctrl, rawResp) {
+    const cf = ctrl._f;
+    if ((cf & (FC_SETTLED | FC_ABORTED)) !== 0) return false;
+    const list = rawResp.headers;
+    if (!list) return false;
+    const kind = ctrl.kind;
+    if (kind !== 'module' && kind !== 'script' && kind !== 'stylesheet' && kind !== 'font') return false;
+    const page = this._page, ctx = this._ctx, br = this._browser, frame = ctrl.frame;
+    if (this.offline || this.cacheDisabled || this.blocked.length !== 0 || this._hasIntercepts ||
+        br.blockRequest || ctx.services || (frame.sandbox && frame.opaque) ||
+        frameOrigin(frame) !== ctrl.origin || !ctx.cookies.empty || !ctx.logins.empty) return false;
+    if (!ctrl.oInfo.trustworthy && /^https:/i.test(frame.site || frame.url)) return false;
+    if ((cf & FC_NORM) !== 0 && new URL(ctrl.url).href !== ctrl.url) return false;
+    const netSt = page._netState;
+    if (netSt !== '' && !(netSt && br.writeFastLiveNet)) return false;
+    if ((kind === 'script' || kind === 'stylesheet') && (ctrl.data.charset || (frame.charset && frame.charset !== 'UTF-8'))) return false;
+    let ct = null, ce = '', ceCount = 0, ceCommas = 0, xcto = '', cd = '', serverTiming = '';
+    let ccRaw = null, varyRaw = null, expiresRaw = null, dateRaw = null, ageRaw = null;
+    let etag = null, lastModified = null, pragmaRaw = null, nvsRaw = null;
+    const llen = list.length;
+    for (let i = 0; i < llen; i++) {
+      const pair = list[i];
+      const lk = lowHdr(pair[0]);
+      const lv = pair[1];
+      if (lk === 'content-type') {
+        if (ct !== null) return false;
+        ct = lv;
+      } else if (lk === 'cache-control') {
+        ccRaw = ccRaw === null ? lv : (ccRaw + ', ' + lv);
+      } else if (lk === 'etag') {
+        if (etag !== null) return false;
+        etag = lv;
+      } else if (lk === 'vary') {
+        varyRaw = varyRaw === null ? lv : (varyRaw + ', ' + lv);
+      } else if (lk === 'date') {
+        if (dateRaw !== null) return false;
+        dateRaw = lv;
+      } else if (lk === 'last-modified') {
+        if (lastModified !== null) return false;
+        lastModified = lv;
+      } else if (lk === 'expires') {
+        if (expiresRaw !== null) return false;
+        expiresRaw = lv;
+      } else if (lk === 'age') {
+        if (ageRaw !== null) return false;
+        ageRaw = lv;
+      } else if (lk === 'content-encoding') {
+        if (ceCount > 0) ceCommas++;
+        ceCount++;
+        for (let p = 0; p < lv.length; p++) {
+          if (lv.charCodeAt(p) === 44) ceCommas++;
+        }
+        if (ceCommas >= 10) return false;
+        ce = ce === '' ? lv : (ce + ', ' + lv);
+      } else if (lk === 'x-content-type-options') {
+        xcto = xcto === '' ? lv : (xcto + ', ' + lv);
+      } else if (lk === 'content-disposition') {
+        cd = cd === '' ? lv : (cd + ', ' + lv);
+      } else if (lk === 'server-timing') {
+        serverTiming = serverTiming === '' ? lv : (serverTiming + ', ' + lv);
+      } else if (lk === 'pragma') {
+        pragmaRaw = pragmaRaw === null ? lv : (pragmaRaw + ', ' + lv);
+      } else if (lk === 'no-vary-search') {
+        if (nvsRaw !== null) return false;
+        nvsRaw = lv;
+      } else if (lk === 'clear-site-data' || lk === 'set-cookie' || lk === 'set-cookie2') {
+        return false;
+      }
+    }
+    const mf = fastExtractMime(ct || '');
+    const mime = mf.mime, charset = mf.charset;
+    if ((kind === 'script' || kind === 'stylesheet') && xcto !== '' && isNoSniff(xcto) &&
+        !(kind === 'stylesheet' ? mime === 'text/css' : mf.isJs)) return false;
+    if ((kind === 'script' || (kind === 'module' && (ctrl.dest === undefined || ctrl.dest === 'script'))) && mf.isBadScriptMime) return false;
+    const rawLen = rawResp.rawLen;
+    const isBin = kind === 'font' || (kind === 'module' && mime === 'application/wasm');
+    let bodyHandle = 0;
+    if (rawLen >= 256 && typeof Process !== 'undefined' && Process.cacheBody) {
+      if (isBin || kind === 'stylesheet') return false;
+      if (kind === 'script' && !mf.utf8Ok) return false;
+      bodyHandle = rawResp.rawHandle;
+    } else if (isBin || kind !== 'module') {
+      return false;
+    }
+    const proto = rawResp.protocol ?? 'http/1.1';
+    let reqRawJ = '';
+    if (netSt !== '') {
+      if (rawResp.requestHeaders && (cf & FC_DEF_REF) !== 0 && (cf & FC_LOOP_WIRE) === 0 && proto !== 'h2') {
+        ctrl.fastProf._wireReqHeaders ??= rawResp.requestHeaders;
+      }
+      reqRawJ = fastWireReqJson(ctrl, rawResp, proto);
+      if (reqRawJ === null) return false;
+    }
+    const statusText = rawResp.statusText;
+    const nowMs = Date.now();
+    const pNow = _perfIsDateNow ? nowMs : performance.now();
+    const endMs = _perfIsDateNow ? (pNow - ctrl.startedMs) : roundTenth(pNow - ctrl.startedMs);
+    if (netSt !== '') {
+      const ldr = frame.loaderId;
+      const ldrJson = ldr === frame._fastLoaderVal ? frame._fastLoaderJson : JSON.stringify(ldr);
+      const flags = (rawResp.connectionReused ? 1 : 0) | (ctrl.oInfo.isHttps ? 2 : 0) | (proto === 'h2' ? 4 : 0) | 8 | (proto === 'http/1.0' ? 16 : 0);
+      if (!br.writeFastLiveNet(
+        netSt, ctrl.id, ldrJson, ctrl.urlJson, reqRawJ, list, ctrl.type, frame.id,
+        statusText, mime, charset, flags, rawResp.connectionId ?? 0, rawResp.headerBytes ?? 0,
+        _perfIsDateNow ? ctrl.startedMs : perfTsStr(ctrl.startedMs), endMs, _perfIsDateNow ? pNow : perfTsStr(pNow), _perfIsDateNow ? nowMs : nowStrOf(nowMs), rawLen, rawLen
+      )) return false;
+    }
+    ctrl.reqId = -1;
+    const bytes = new Buffer(null, rawResp.rawHandle, rawLen);
+    let bodyText = '';
+    if (bodyHandle > 0) {
+      bytes._textHandle = bodyHandle;
+    } else {
+      bodyText = textOf(bytes, { type: ct || '', kind: 'module', label: undefined, fallback: frame.charset });
+      bytes._smallModText = bodyText;
+    }
+    if (this._hasBodies) this._remember(ctrl.id, bytes, mime);
+    let stored = null;
+    if (ctrl.httpCache && !this.cacheDisabled) {
+      let hb = rawResp.headerBytes || 0;
+      if (hb === 0) {
+        hb = 17 + statusText.length;
+        for (let i = 0; i < llen; i++) hb += list[i][0].length + list[i][1].length + 4;
+      }
+      const eFlags = (mf.isJs ? 1 : 0) | (mf.isBadScriptMime ? 2 : 0) | ((xcto !== '' && isNoSniff(xcto)) ? 4 : 0);
+      stored = ctrl.httpCache.storeFast200(
+        ctrl.url, statusText, list, ctrl.resolvedRef, ctrl.fastProf, bytes, (cf & FC_COOKIES) !== 0, proto,
+        ccRaw, varyRaw, expiresRaw, dateRaw, ageRaw, etag, lastModified, pragmaRaw, nvsRaw, nowMs,
+        ctrl.urlJson, rawLen, mime, charset, eFlags, ct || '', ce, serverTiming, hb
+      );
+      if (stored !== null && ctrl.coalesceSlot) ctrl.shared = stored;
+    }
+    ctrl.done();
+    ctrl.coalesceSlot = null;
+    ctrl._f |= FC_SETTLED;
+    if (this._inflight.delete(ctrl.id)) {
+      if (ctrl.critical) this._criticalCount--;
+      frame._activeFetches--;
+    }
+    if (frame._loaded && !frame._networkIdle) frame.networkChanged();
     if (ctrl.streams.get(ctrl.data.id) === ctrl) ctrl.streams.delete(ctrl.data.id);
-    if (ctrl.base === ctrl.frame.base && ctrl.engine === ctrl.frame.engine && ctrl.navigation === ctrl.frame.navSeq) {
+    if (ctrl.base === frame.base && ctrl.engine === frame.engine && ctrl.navigation === frame._navigation && ctrl.engine) {
+      const eFlags = ctrl.oInfo.isHttps ? 2 : 0;
+      if (ctrl.engine.fetchedFast200 &&
+          ctrl.engine.fetchedFast200(ctrl.data.id, bodyHandle, eFlags, statusText, ctrl.asked, endMs, endMs, rawLen, rawLen, proto, mime, ce, serverTiming, ctrl.urlJson, list, bodyText)) {
+        if (bytes._initialRaw) bytes.dropInitialRaw();
+        this._recycleFastCtrl(ctrl);
+        return true;
+      }
+      this._deliverFast200Fallback(ctrl, statusText, list, bytes, ct || '', mime, ce, cd, serverTiming, proto, endMs, rawLen);
+    } else if (bytes._initialRaw) {
+      bytes.dropInitialRaw();
+    }
+    this._recycleFastCtrl(ctrl);
+    return true;
+  }
+  _recycleFastCtrl(ctrl) {
+    if (_fastCtrlPool.length < 64 && ctrl.ac === null && ctrl.waiting === null && ctrl.pending === null && ctrl.resolve === null) {
+      ctrl.net = ctrl.frame = ctrl.data = ctrl.streams = ctrl.engine = ctrl.oInfo = ctrl.httpCache = ctrl.fastProf = null;
+      ctrl.resolvedRef = ctrl.reqHeaders = ctrl.request = ctrl.outbound = ctrl.revalidate = ctrl.key = ctrl.shared = ctrl.coalesceSlot = null;
+      _fastCtrlPool.push(ctrl);
+    }
+  }
+  _deliverFast304Fallback(ctrl, cached, prevMeta, proto, endMs, bytes) {
+    const timed = {
+      pass: true, readable: true, hops: 0, from: 0, asked: ctrl.asked, headers: endMs, end: endMs,
+      encoded: cached.wireBytes ?? bytes.length, decoded: bytes.length, kept: 2,
+      protocol: proto, status: 200, mime: prevMeta.mime,
+      encoding: prevMeta.contentEncoding, server: prevMeta.serverTiming, secure: ctrl.oInfo.isHttps,
+    };
+    const done = {
+      status: 200, statusText: cached.statusText, headers: cached.headers, url: ctrl.url, bytes, type: prevMeta.contentType,
+      mime: prevMeta.mime, disposition: prevMeta.disposition, redirected: false, crossed: false, cors: false, opaque: false, muted: false, timed,
+    };
+    ctrl.engine.fetched(ctrl.data.id, this._finishLoadForPage(ctrl.frame, ctrl.data, done, true, undefined));
+  }
+  _onFast304(ctrl, rawResp) {
+    if ((ctrl._f & (FC_SETTLED | FC_ABORTED)) !== 0) return false;
+    const cached = ctrl.revalidate;
+    if (cached === null) return false;
+    const list = rawResp.headers;
+    if (!list) return false;
+    const kind = ctrl.kind;
+    if (kind !== 'module' && kind !== 'script' && kind !== 'stylesheet' && kind !== 'font') return false;
+    const page = this._page, ctx = this._ctx, br = this._browser, frame = ctrl.frame;
+    if (this.offline || this.cacheDisabled || this.blocked.length !== 0 || this._hasIntercepts ||
+        br.blockRequest || ctx.services || (frame.sandbox && frame.opaque) ||
+        frameOrigin(frame) !== ctrl.origin || !ctx.cookies.empty || !ctx.logins.empty) return false;
+    if (!ctrl.oInfo.trustworthy && /^https:/i.test(frame.site || frame.url)) return false;
+    const netSt = page._netState;
+    if (netSt !== '' && !(netSt && br.writeFastLiveNet)) return false;
+    const prevMeta = entryMeta(cached);
+    if (netSt !== '' && prevMeta.dupKey) return false;
+    const prevIdx = prevMeta.hdrIdx;
+    const llen = list.length;
+    let seenMask = 0;
+    let ceCount = 0;
+    let ceCommas = 0;
+    for (let i = 0; i < llen; i++) {
+      const pair = list[i];
+      const k = pair[0];
+      const lk = lowHdr(k);
+      if (lk === 'date' || lk === 'connection' || lk === 'keep-alive') continue;
+      if (lk === 'clear-site-data' || lk === 'set-cookie' || lk === 'set-cookie2') return false;
+      const lv = pair[1];
+      if (lk === 'etag') {
+        if ((seenMask & 1) !== 0 || lv !== cached.etag) return false;
+        seenMask |= 1;
+      } else if (lk === 'cache-control') {
+        if ((seenMask & 2) !== 0 || lv !== prevMeta.cacheControl) return false;
+        seenMask |= 2;
+      } else if (lk === 'last-modified') {
+        if ((seenMask & 4) !== 0 || lv !== cached.lastModified) return false;
+        seenMask |= 4;
+      } else if (lk === 'vary') {
+        if ((seenMask & 8) !== 0 || lv !== prevMeta.varyRaw) return false;
+        seenMask |= 8;
+      } else if (lk === 'content-encoding') {
+        if (ceCount > 0) ceCommas++;
+        ceCount++;
+        for (let p = 0; p < lv.length; p++) {
+          if (lv.charCodeAt(p) === 44) ceCommas++;
+        }
+        if (ceCommas >= 10 || ceCount > 1) return false;
+        const prev = prevIdx[lk];
+        if (typeof prev !== 'string' || prev !== lv) return false;
+      } else if (lk === 'expires' || lk === 'age' || lk === 'no-vary-search') {
+        return false;
+      } else {
+        const prev = prevIdx[lk];
+        if (typeof prev !== 'string' || prev !== lv) return false;
+        for (let j = 0; j < i; j++) {
+          const pk = list[j][0];
+          if (pk === k || lowHdr(pk) === lk) return false;
+        }
+      }
+    }
+    const mime = prevMeta.mime;
+    if ((kind === 'script' || kind === 'stylesheet') && prevMeta.nosniff && !(kind === 'stylesheet' ? mime === 'text/css' : prevMeta.isJs)) return false;
+    if ((kind === 'script' || (kind === 'module' && (ctrl.dest === undefined || ctrl.dest === 'script'))) && prevMeta.isBadScriptMime) return false;
+    if ((kind === 'script' || kind === 'stylesheet') && (ctrl.data.charset || (frame.charset && frame.charset !== 'UTF-8'))) return false;
+    const bytes = cached.bytes;
+    const isBin = kind === 'font' || (kind === 'module' && mime === 'application/wasm');
+    let bodyHandle = 0;
+    let bodyText = '';
+    if (bytes.length >= 256 && typeof Process !== 'undefined' && Process.cacheBody) {
+      if (isBin) {
+        let h = bytes._binHandle;
+        if (h === undefined) { h = Process.cacheBody(bytes.bytes, true) || -1; bytes._binHandle = h; }
+        if (h <= 0) return false;
+        bodyHandle = h;
+      } else {
+        let h = bytes._textHandle;
+        if (h === undefined) {
+          if (bytes._rawHandle > 0 && kind === 'module') {
+            h = bytes._rawHandle;
+            bytes._textHandle = h;
+          } else {
+            return false;
+          }
+        }
+        if (h <= 0) return false;
+        bodyHandle = h;
+      }
+    } else if (isBin) {
+      bodyText = bytes.toString('latin1');
+    } else if (kind === 'module') {
+      let s = bytes._smallModText;
+      if (s === undefined) {
+        s = textOf(bytes, { type: prevMeta.contentType, kind: 'module', label: undefined, fallback: frame.charset });
+        bytes._smallModText = s;
+      }
+      bodyText = s;
+    } else {
+      try { bodyText = textOf(bytes, { type: prevMeta.contentType, kind, label: undefined, fallback: frame.charset }); } catch { return false; } // the slow way answers with the error
+    }
+    const nowMs = Date.now();
+    const pNow = _perfIsDateNow ? nowMs : performance.now();
+    const endMs = _perfIsDateNow ? (pNow - ctrl.startedMs) : roundTenth(pNow - ctrl.startedMs);
+    const proto = rawResp.protocol ?? 'http/1.1';
+    if (netSt !== '') {
+      const reqRawJ = fastWireReqJson(ctrl, rawResp, proto);
+      if (reqRawJ === null) return false;
+      const ldr = frame.loaderId;
+      const ldrJson = ldr === frame._fastLoaderVal ? frame._fastLoaderJson : JSON.stringify(ldr);
+      const flags = (rawResp.connectionReused ? 1 : 0) | (ctrl.oInfo.isHttps ? 2 : 0) | (proto === 'h2' ? 4 : 0) | 8 | (proto === 'http/1.0' ? 16 : 0);
+      if (!br.writeFastLiveNet(
+        netSt, ctrl.id, ldrJson, ctrl.urlJson, reqRawJ, cached.headers, ctrl.type, frame.id,
+        cached.statusText, mime, prevMeta.charset, flags, rawResp.connectionId ?? 0, prevMeta.headerBytes,
+        _perfIsDateNow ? ctrl.startedMs : perfTsStr(ctrl.startedMs), endMs, _perfIsDateNow ? pNow : perfTsStr(pNow), _perfIsDateNow ? nowMs : nowStrOf(nowMs), bytes.length, 0
+      )) return false;
+    }
+    ctrl.reqId = -1;
+    cached.storedAt = nowMs;
+    cached.age = 0;
+    if (this._hasBodies) this._remember(ctrl.id, bytes, mime);
+    ctrl.shared = cached;
+    ctrl.done();
+    ctrl.coalesceSlot = null;
+    ctrl._f |= FC_SETTLED;
+    if (this._inflight.delete(ctrl.id)) {
+      if (ctrl.critical) this._criticalCount--;
+      frame._activeFetches--;
+    }
+    if (frame._loaded && !frame._networkIdle) frame.networkChanged();
+    if (ctrl.streams.get(ctrl.data.id) === ctrl) ctrl.streams.delete(ctrl.data.id);
+    if (ctrl.base === frame.base && ctrl.engine === frame.engine && ctrl.navigation === frame._navigation && ctrl.engine) {
+      const encLen = cached.wireBytes !== undefined ? cached.wireBytes : bytes.length;
+      if (ctrl.engine.fetchedFast200 &&
+          ctrl.engine.fetchedFast200(ctrl.data.id, bodyHandle, 8 | (ctrl.oInfo.isHttps ? 2 : 0), cached.statusText, ctrl.asked, endMs, endMs, encLen, bytes.length, proto, mime, prevMeta.contentEncoding, prevMeta.serverTiming, ctrl.urlJson, cached.headers, bodyText)) {
+        this._recycleFastCtrl(ctrl);
+        return true;
+      }
+      this._deliverFast304Fallback(ctrl, cached, prevMeta, proto, endMs, bytes);
+    }
+    this._recycleFastCtrl(ctrl);
+    return true;
+  }
+  _cancelFast(ctrl) {
+    if ((ctrl._f & FC_SETTLED) !== 0) return;
+    ctrl._f |= FC_SETTLED;
+    ctrl.done();
+    ctrl.coalesceSlot = null;
+    this._delInflight(ctrl.id);
+    ctrl.frame.networkChanged();
+    const fail = this._emitLoadFail(this._page, ctrl.url, ctrl.id, ctrl.type, false, 'net::ERR_ABORTED');
+    this._deliverFast(ctrl, { error: fail.error, hops: undefined, timed: fail.timed });
+  }
+  _deliverFast(ctrl, out) {
+    if (ctrl.streams.get(ctrl.data.id) === ctrl) ctrl.streams.delete(ctrl.data.id);
+    if (ctrl.base === ctrl.frame.base && ctrl.engine === ctrl.frame.engine && ctrl.navigation === ctrl.frame._navigation) {
       ctrl.engine?.fetched(ctrl.data.id, out);
     }
   }
   _onFastErr(ctrl, e) {
     ctrl.reqId = -1;
-    if (ctrl.settled) return;
-    ctrl.settled = true;
-    const prep = ctrl.prep;
-    prep.coalesceSlot?.done();
-    prep.coalesceSlot = null;
-    this.#inflight.delete(ctrl.id);
+    if ((ctrl._f & FC_SETTLED) !== 0) return;
+    ctrl._f |= FC_SETTLED;
+    ctrl.done();
+    ctrl.coalesceSlot = null;
+    this._delInflight(ctrl.id);
     ctrl.frame.networkChanged();
-    const fail = this.#emitLoadFail(this.#page, prep.url, ctrl.id, prep.type, false, ctrl.aborted ? 'net::ERR_ABORTED' : errorText(e, true));
-    this.#deliverFast(ctrl, { error: fail.error, hops: undefined, timed: fail.timed });
+    const fail = this._emitLoadFail(this._page, ctrl.url, ctrl.id, ctrl.type, false, (ctrl._f & FC_ABORTED) !== 0 ? 'net::ERR_ABORTED' : errorText(e, true));
+    this._deliverFast(ctrl, { error: fail.error, hops: undefined, timed: fail.timed });
   }
   _onFastResp(ctrl, r, startedMs) {
     ctrl.reqId = -1;
-    if (ctrl.settled) {
+    if ((ctrl._f & FC_SETTLED) !== 0) {
       if (r.body?.takeWhole) r.body.takeWhole()?.dropInitialRaw?.();
       else r.body?.cancel?.();
       return;
     }
-    if (ctrl.aborted) {
+    if ((ctrl._f & FC_ABORTED) !== 0) {
       if (r.body?.takeWhole) r.body.takeWhole()?.dropInitialRaw?.();
       else r.body?.cancel?.();
       this._cancelFast(ctrl);
       return;
     }
-    const page = this.#page, frame = ctrl.frame, prep = ctrl.prep;
+    const page = this._page, frame = ctrl.frame;
     if (r.wire) {
-      if (!r.wire.rawRequestHeaders && prep.fastProf._wireReqHeaders) {
-        r.wire.rawRequestHeaders = prep.fastProf._wireReqHeaders;
-      } else if (r.wire.rawRequestHeaders && prep.outbound === prep.fastProf.outbound && r.wire.protocol !== 'h2') {
-        prep.fastProf._wireReqHeaders ??= r.wire.rawRequestHeaders;
+      if (!r.wire.rawRequestHeaders && ctrl.fastProf._wireReqHeaders) {
+        if (!ctrl.revalidate) r.wire.rawRequestHeaders = ctrl.fastProf._wireReqHeaders;
+      } else if (r.wire.rawRequestHeaders && !ctrl.revalidate && (ctrl._f & FC_DEF_REF) !== 0 && r.wire.protocol !== 'h2') {
+        ctrl.fastProf._wireReqHeaders ??= r.wire.rawRequestHeaders;
       }
     }
-    const done = this.#tryFastComplete(page, frame, prep, r, ctrl, true);
+    const done = this._tryFastComplete(page, frame, ctrl, r, ctrl, true);
     if (done === DIRECT_PENDING) return;
     if (done && !(done instanceof Promise)) {
-      ctrl.settled = true;
-      prep.coalesceSlot?.done();
-      prep.coalesceSlot = null;
-      this.#inflight.delete(ctrl.id);
+      ctrl._f |= FC_SETTLED;
+      ctrl.done();
+      ctrl.coalesceSlot = null;
+      this._delInflight(ctrl.id);
       frame.networkChanged();
-      this.#deliverFast(ctrl, this.#finishLoadForPage(frame, ctrl.data, done, true, undefined));
+      this._deliverFast(ctrl, this._finishLoadForPage(frame, ctrl.data, done, true, undefined));
       return;
     }
-    this.#resumeFastFetch(ctrl, r, done, startedMs);
+    this._resumeFastFetch(ctrl, r, done, startedMs);
   }
-  async #resumeFastFetch(ctrl, r, done, startedMs) {
-    const frame = ctrl.frame, prep = ctrl.prep, data = ctrl.data;
+  async _resumeFastFetch(ctrl, r, done, startedMs) {
+    const frame = ctrl.frame, data = ctrl.data;
     let res;
     try {
       if (done) {
         res = await done;
       } else {
-        if (prep.request.headers === prep.fastProf.pairs) prep.request.headers = prep.request.headers.slice();
-        const resumed = { prep, r, coalesceSlot: prep.coalesceSlot };
-        prep.coalesceSlot = null;
+        this._prepareFastFallback(ctrl, r);
+        const resumed = { prep: ctrl, r, coalesceSlot: ctrl.coalesceSlot };
+        ctrl.coalesceSlot = null;
         const part = p => {
-          if (ctrl.base === frame.base && ctrl.engine === frame.engine && ctrl.navigation === frame.navSeq) {
+          if (ctrl.base === frame.base && ctrl.engine === frame.engine && ctrl.navigation === frame._navigation) {
             ctrl.engine?.fetched(data.id, p);
           }
         };
-        res = await this.#loadSlow(frame, ctrl.id, prep.type, startedMs, ctrl.getController(), resumed, {
+        res = await this._loadSlow(frame, ctrl.id, ctrl.type, startedMs, ctrl.getController(), resumed, {
           ...data, control: ctrl.getController(), part, required: undefined,
           navigation: undefined, loaderId: undefined, requestId: undefined, referer: undefined, bypassWorkers: undefined,
         });
       }
     } finally {
-      ctrl.settled = true;
-      prep.coalesceSlot?.done();
-      prep.coalesceSlot = null;
-      this.#inflight.delete(ctrl.id);
+      ctrl._f |= FC_SETTLED;
+      ctrl.done();
+      ctrl.coalesceSlot = null;
+      this._delInflight(ctrl.id);
       frame.networkChanged();
     }
-    this.#deliverFast(ctrl, this.#finishLoadForPage(frame, data, res, true, undefined));
+    this._deliverFast(ctrl, this._finishLoadForPage(frame, data, res, true, undefined));
   }
 
   // Loads a resource for a page: fetches it, drops the host's own fields,
@@ -2751,7 +4188,7 @@ export class PageNetwork {
   async loadForPage(frame, o, { control, part, response, allowCachedBody = false, sourceSite, follow, asker }) {
     // Documents are for the host to load. Their text goes to their own site.
     if (o.kind === 'document' || !Object.hasOwn(TYPES,o.kind)) return {error:'net::ERR_ABORTED'};
-    if (o.url.startsWith('blob:')) return this.#page.context.readBlob(asker ?? frame.origin,o,asker === undefined ? frame.originKey : undefined);
+    if (o.url.startsWith('blob:')) return this._page.context.readBlob(asker ?? frame.origin,o,asker === undefined ? frame.originKey : undefined);
     const abort = new AbortController();
     control(abort);
     // Where redirects led, for a page whose policies may have a say in it.
@@ -2759,9 +4196,9 @@ export class PageNetwork {
     const r = response || await this.load(frame, { ...o, control: abort, part, sourceSite, asker, hops, follow:hops && follow, required:undefined,
       navigation:undefined, loaderId:undefined, requestId:undefined, referer:undefined, bypassWorkers:undefined, // the host's own
       body: o.body instanceof Buffer ? o.body : o.body && Buffer.from(o.body, 'latin1') });
-    return this.#finishLoadForPage(frame, o, r, allowCachedBody, hops);
+    return this._finishLoadForPage(frame, o, r, allowCachedBody, hops);
   }
-  #finishLoadForPage(frame, o, r, allowCachedBody, hops) {
+  _finishLoadForPage(frame, o, r, allowCachedBody, hops) {
     if (r.error) return { error: r.error, hops, timed: r.timed };
     if (frame.serviceWorker && o.kind === 'worker' && !javascriptMime(r.mime)) {
       if (r.bytes?._initialRaw) r.bytes.dropInitialRaw();
@@ -2771,7 +4208,7 @@ export class PageNetwork {
       if (r.bytes?._initialRaw) r.bytes.dropInitialRaw();
       return { end: true, timed: r.timed };
     }
-    const out = { status: r.status, statusText: r.statusText, timed: r.timed, headers: r.headers, url: r.url, redirected: r.redirected, crossed: r.crossed, hops, cors: r.cors, muted: r.muted, body: '', cookies: this.#page.context.cookies.empty ? EMPTY_COOKIES : this.#page.context.cookies.forScript(frame.site) };
+    const out = { status: r.status, statusText: r.statusText, timed: r.timed, headers: r.headers, url: r.url, redirected: r.redirected, crossed: r.crossed, hops, cors: r.cors, muted: r.muted, body: '', cookies: this._page.context.cookies.empty ? EMPTY_COOKIES : this._page.context.cookies.forScript(frame.site) };
     if (r.opaque) {
       if (r.bytes?._initialRaw) r.bytes.dropInitialRaw();
       return { opaque: true, hops, timed: r.timed };
@@ -2789,20 +4226,24 @@ export class PageNetwork {
         [out.width, out.height] = imageSize(r.bytes, r.mime);
       }
       if (allowCachedBody && r.bytes.length >= 256 && typeof Process !== 'undefined' && Process.cacheBody)
-        return this.#withCachedBody(frame, o, r, out, isBin);
-      if (allowCachedBody && r.bytes.length >= 256 && isBin) return this.#rawBody(r, out);
-      return this.#inlineBody(frame, o, r, out, isBin);
+        return this._withCachedBody(frame, o, r, out, isBin);
+      if (allowCachedBody && r.bytes.length >= 256 && isBin) return this._rawBody(r, out);
+      return this._inlineBody(frame, o, r, out, isBin);
     } catch {
       if (r.bytes?._initialRaw) r.bytes.dropInitialRaw();
       return { error: 'net::ERR_FAILED', hops, timed: r.timed };
     }
   }
-  #rawBody(r, out) {
+  _rawBody(r, out) {
     out.raw = 'body';
     out._rawBytes = r.bytes;
+    if (r.bytes._initialRaw) {
+      void r.bytes.bytes; // read them before they are let go
+      r.bytes.dropInitialRaw();
+    }
     return out;
   }
-  #tryRawBodyHandle(o, r, alwaysUtf8) {
+  _tryRawBodyHandle(o, r, alwaysUtf8) {
     if (r.bytes._rawHandle > 0) {
       if (!alwaysUtf8) {
         if (o.kind !== 'script') return 0;
@@ -2821,14 +4262,20 @@ export class PageNetwork {
     }
     return Process.cacheBody(r.bytes.bytes, 2) || 0;
   }
-  #attachBinBody(out, h, bytes) {
+  _attachBinBody(out, h, bytes) {
     out._bodyHandle = h;
     out._getBody = () => bytes.toString('latin1');
-    out._recache = () => { const nh = Process.cacheBody(bytes.bytes, true) || -1; bytes._binHandle = nh; return nh; };
+    out._recache = () => {
+      const nh = (bytes._rawHandle > 0 && Process.cacheBodyFromRaw
+        ? Process.cacheBodyFromRaw(bytes._rawHandle)
+        : Process.cacheBody(bytes.bytes, true)) || -1;
+      bytes._binHandle = nh;
+      return nh;
+    };
     out._onEvict = () => { bytes._binHandle = undefined; };
     return out;
   }
-  #attachTextBody(out, h, frame, o, r, alwaysUtf8) {
+  _attachTextBody(out, h, frame, o, r, alwaysUtf8) {
     const bytes = r.bytes;
     out._bodyHandle = h;
     out._bodyDrop = bytes._initialRaw ? bytes : null;
@@ -2836,28 +4283,31 @@ export class PageNetwork {
     return out;
   }
   _recacheTextBody(fb) {
-    const nh = this.#tryRawBodyHandle(fb.o, fb.r, fb.alwaysUtf8);
+    const nh = this._tryRawBodyHandle(fb.o, fb.r, fb.alwaysUtf8);
     if (nh > 0) fb.r.bytes._textHandle = nh;
     return nh;
   }
   _getTextBody(fb) {
     return textOf(fb.r.bytes, { type: fb.r.type, kind: fb.o.kind, label: fb.o.charset, fallback: fb.frame.charset });
   }
-  #withCachedBody(frame, o, r, out, isBin) {
+  _withCachedBody(frame, o, r, out, isBin) {
     if (isBin) {
       let h = r.bytes._binHandle;
       if (h === undefined) {
-        h = Process.cacheBody(r.bytes.bytes, true) || -1;
+        h = (r.bytes._rawHandle > 0 && Process.cacheBodyFromRaw
+          ? Process.cacheBodyFromRaw(r.bytes._rawHandle)
+          : Process.cacheBody(r.bytes.bytes, true)) || -1;
         r.bytes._binHandle = h;
       }
+      if (h <= 0) return this._rawBody(r, out);
       if (r.bytes._initialRaw) r.bytes.dropInitialRaw();
-      return h > 0 ? this.#attachBinBody(out, h, r.bytes) : this.#rawBody(r, out);
+      return this._attachBinBody(out, h, r.bytes);
     } else if (o.kind === 'module' || o.kind === 'worker' || o.kind === 'eventsource' ||
                ((o.kind === 'script' || o.kind === 'stylesheet') && !o.charset && (!frame.charset || frame.charset === 'UTF-8'))) {
       let h = r.bytes._textHandle;
       const alwaysUtf8 = o.kind === 'module' || o.kind === 'worker' || o.kind === 'eventsource';
       if (h === undefined) {
-        h = this.#tryRawBodyHandle(o, r, alwaysUtf8);
+        h = this._tryRawBodyHandle(o, r, alwaysUtf8);
         if (!h) {
           const text = textOf(r.bytes, { type: r.type, kind: o.kind, label: o.charset, fallback: frame.charset });
           if (r.bytes._initialRaw) r.bytes.dropInitialRaw();
@@ -2866,12 +4316,23 @@ export class PageNetwork {
         }
         r.bytes._textHandle = h;
       }
-      if (h > 0) return this.#attachTextBody(out, h, frame, o, r, alwaysUtf8);
+      if (h > 0) return this._attachTextBody(out, h, frame, o, r, alwaysUtf8);
     }
-    return this.#inlineBody(frame, o, r, out, isBin);
+    return this._inlineBody(frame, o, r, out, isBin);
   }
-  #inlineBody(frame, o, r, out, isBin) {
-    out.body = isBin ? r.bytes.toString('latin1') : textOf(r.bytes, { type: r.type, kind: o.kind, label: o.charset, fallback: frame.charset });
+  _inlineBody(frame, o, r, out, isBin) {
+    if (isBin) {
+      out.body = r.bytes.toString('latin1');
+    } else if (o.kind === 'module' && !o.charset) {
+      let s = r.bytes._smallModText;
+      if (s === undefined) {
+        s = textOf(r.bytes, { type: r.type, kind: 'module', label: undefined, fallback: frame.charset });
+        r.bytes._smallModText = s;
+      }
+      out.body = s;
+    } else {
+      out.body = textOf(r.bytes, { type: r.type, kind: o.kind, label: o.charset, fallback: frame.charset });
+    }
     if (r.bytes?._initialRaw) r.bytes.dropInitialRaw();
     return out;
   }
@@ -2879,79 +4340,172 @@ export class PageNetwork {
 
   // The byte storage is shared. Each inspecting session owns its eviction
   // order and limits, independently of other clients attached to this tab.
+  // Fixed 128-slot ring buffer (KEEP_BODIES === 128) avoids Map & wrapper allocations.
   enableBodies(session, {maxTotalBufferSize = 16 * 1024 * 1024, maxResourceBufferSize = MAX_BODY}) {
     if (![maxTotalBufferSize, maxResourceBufferSize].every(n => Number.isSafeInteger(n) && n >= 0))
       throw new Error('Invalid response buffer size');
-    const cache = this.#bodies.get(session) ?? {entries:new Map(), size:0};
+    let cache = this._bodies.get(session);
+    if (!cache) {
+      cache = {
+        ids: new Array(KEEP_BODIES),
+        bufs: new Array(KEEP_BODIES),
+        mimes: new Array(KEEP_BODIES),
+        head: 0, count: 0, size: 0, limit: 0, resource: 0,
+      };
+    }
     cache.limit = maxTotalBufferSize;
     cache.resource = Math.min(maxResourceBufferSize, maxTotalBufferSize);
-    this.#bodies.set(session, cache);
+    this._bodies.set(session, cache);
     this._hasBodies = true;
-    for (const [id, entry] of cache.entries) {
-      if (entry.bytes.length > cache.resource) {
-        entry.bytes?.releaseRaw?.();
-        cache.size -= entry.bytes.length;
-        cache.entries.delete(id);
+    this._singleBody = this._bodies.size === 1 ? cache : null;
+    if (cache.count > 0) {
+      const n = cache.count;
+      let w = 0, newSize = 0;
+      const nIds = new Array(KEEP_BODIES), nBufs = new Array(KEEP_BODIES), nMimes = new Array(KEEP_BODIES);
+      for (let i = 0; i < n; i++) {
+        const idx = (cache.head + i) & 127;
+        const b = cache.bufs[idx];
+        if (b.length > cache.resource) {
+          if (b._rawHandle > 0) b.releaseRaw();
+        } else {
+          nIds[w] = cache.ids[idx];
+          nBufs[w] = b;
+          nMimes[w] = cache.mimes[idx];
+          newSize += b.length;
+          w++;
+        }
       }
+      cache.ids = nIds;
+      cache.bufs = nBufs;
+      cache.mimes = nMimes;
+      cache.head = 0;
+      cache.count = w;
+      cache.size = newSize;
+      this._trim(cache);
     }
-    this.#trim(cache);
   }
   disableBodies(session) {
-    const cache = this.#bodies.get(session);
+    const cache = this._bodies.get(session);
     if (cache) {
-      for (const entry of cache.entries.values()) entry.bytes?.releaseRaw?.();
-      this.#bodies.delete(session);
+      for (let i = 0; i < cache.count; i++) {
+        const b = cache.bufs[(cache.head + i) & 127];
+        if (b && b._rawHandle > 0) b.releaseRaw();
+      }
+      this._bodies.delete(session);
     }
-    this._hasBodies = this.#bodies.size > 0;
+    this._hasBodies = this._bodies.size > 0;
+    this._singleBody = this._bodies.size === 1 ? this._bodies.values().next().value : null;
   }
   clearBodies() {
-    for (const cache of this.#bodies.values()) {
-      for (const entry of cache.entries.values()) entry.bytes?.releaseRaw?.();
+    for (const cache of this._bodies.values()) {
+      for (let i = 0; i < cache.count; i++) {
+        const b = cache.bufs[(cache.head + i) & 127];
+        if (b && b._rawHandle > 0) b.releaseRaw();
+      }
     }
-    this.#bodies.clear();
+    this._bodies.clear();
+    this._singleBody = null;
     this._hasBodies = false;
   }
-  #trim(cache) {
-    while (cache.entries.size > KEEP_BODIES || cache.size > cache.limit) {
-      const oldest = cache.entries.keys().next().value;
-      const e = cache.entries.get(oldest);
-      e.bytes?.releaseRaw?.();
-      cache.size -= e.bytes.length;
-      cache.entries.delete(oldest);
+  _trim(cache) {
+    const bufs = cache.bufs, ids = cache.ids, mimes = cache.mimes;
+    let h = cache.head, c = cache.count, sz = cache.size;
+    const lim = cache.limit;
+    while (c > 0 && sz > lim) {
+      const ob = bufs[h];
+      if (ob._rawHandle > 0) ob.releaseRaw();
+      sz -= ob.length;
+      ids[h] = null;
+      bufs[h] = null;
+      mimes[h] = null;
+      h = (h + 1) & 127;
+      c--;
     }
+    cache.head = h;
+    cache.count = c;
+    cache.size = sz;
   }
-  #remember(id, bytes, mime) {
-    const entry = {bytes, mime};
-    for (const cache of this.#bodies.values()) {
-      if (bytes.length > cache.resource) continue;
-      bytes.retainRaw?.();
-      const prev = cache.entries.get(id);
-      if (prev) prev.bytes?.releaseRaw?.();
-      cache.size += bytes.length - (prev?.bytes.length ?? 0);
-      cache.entries.set(id, entry);
-      this.#trim(cache);
+  _rememberOne(cache, id, bytes, mime) {
+    const blen = bytes.length;
+    if (blen > cache.resource) return;
+    if (bytes._rawHandle > 0) bytes.retainRaw();
+    const c = cache.count;
+    if (c === KEEP_BODIES) {
+      const h = cache.head;
+      const ob = cache.bufs[h];
+      if (ob._rawHandle > 0) ob.releaseRaw();
+      cache.size += blen - ob.length;
+      cache.ids[h] = id;
+      cache.bufs[h] = bytes;
+      cache.mimes[h] = mime;
+      cache.head = (h + 1) & 127;
+    } else {
+      const slot = (cache.head + c) & 127;
+      cache.ids[slot] = id;
+      cache.bufs[slot] = bytes;
+      cache.mimes[slot] = mime;
+      cache.count = c + 1;
+      cache.size += blen;
+    }
+    if (cache.size > cache.limit) this._trim(cache);
+  }
+  _remember(id, bytes, mime) {
+    const single = this._singleBody;
+    if (single !== null) {
+      this._rememberOne(single, id, bytes, mime);
+      return;
+    }
+    for (const cache of this._bodies.values()) {
+      this._rememberOne(cache, id, bytes, mime);
     }
   }
   // The committed document request uses the loader ID as its request ID.
   committed(loaderId) {
-    for (const cache of this.#bodies.values()) {
-      const current = cache.entries.get(loaderId);
-      for (const [k, e] of cache.entries) {
-        if (k !== loaderId) e.bytes?.releaseRaw?.();
+    for (const cache of this._bodies.values()) {
+      let keptBuf = null, keptMime = '';
+      for (let i = 0; i < cache.count; i++) {
+        const idx = (cache.head + i) & 127;
+        const b = cache.bufs[idx];
+        if (cache.ids[idx] === loaderId) {
+          if (keptBuf && keptBuf._rawHandle > 0) keptBuf.releaseRaw();
+          keptBuf = b;
+          keptMime = cache.mimes[idx];
+        } else if (b && b._rawHandle > 0) {
+          b.releaseRaw();
+        }
+        cache.ids[idx] = null;
+        cache.bufs[idx] = null;
+        cache.mimes[idx] = null;
       }
-      cache.entries.clear();
-      cache.size = current?.bytes.length ?? 0;
-      if (current) cache.entries.set(loaderId, current);
+      cache.head = 0;
+      if (keptBuf !== null) {
+        cache.ids[0] = loaderId;
+        cache.bufs[0] = keptBuf;
+        cache.mimes[0] = keptMime;
+        cache.count = 1;
+        cache.size = keptBuf.length;
+      } else {
+        cache.count = 0;
+        cache.size = 0;
+      }
     }
   }
   body(session, requestId) {
-    const b = this.#bodies.get(session)?.entries.get(requestId);
-    if (!b) throw new Error('No resource with given identifier found');
-    const text = /^text\/|json|javascript|xml/.test(b.mime) && isValidUtf8(b.bytes);
-    return { body: b.bytes.toString(text ? 'utf8' : 'base64'), base64Encoded: !text };
+    const cache = this._bodies.get(session);
+    if (cache) {
+      for (let i = cache.count - 1; i >= 0; i--) {
+        const idx = (cache.head + i) & 127;
+        if (cache.ids[idx] === requestId) {
+          const bytes = cache.bufs[idx], mime = cache.mimes[idx];
+          const text = /^text\/|json|javascript|xml/.test(mime) && isValidUtf8(bytes);
+          return { body: bytes.toString(text ? 'utf8' : 'base64'), base64Encoded: !text };
+        }
+      }
+    }
+    throw new Error('No resource with given identifier found');
   }
 
-  #describe(r, omit, parsedTarget = null) {
+  _describe(r, omit, parsedTarget = null) {
     const u = parsedTarget && parsedTarget.href === r.url ? parsedTarget : new URL(r.url);
     const href = u.href;
     const hash = u.hash;
@@ -2966,34 +4520,34 @@ export class PageNetwork {
   enableFetch(session, {patterns, handleAuthRequests}) {
     const active = (patterns ?? [{}]).filter(p => !p.requestStage || p.requestStage === 'Request')
       .map(p => ({type:p.resourceType, url:globToRegExp(p.urlPattern ?? '*')}));
-    this.#intercepts.set(session, {session, patterns:active, auth:!!handleAuthRequests});
+    this._intercepts.set(session, {session, patterns:active, auth:!!handleAuthRequests});
     this._hasIntercepts = true;
   }
-  #intercept(url,type) {
-    for (const client of this.#intercepts.values()) {
+  _intercept(url,type) {
+    for (const client of this._intercepts.values()) {
       if (client.patterns.some(p => (!p.type || p.type === type) && p.url.test(url))) return client;
     }
   }
-  #pause(client, requestId, request, type, signal, frame, details) {
+  _pause(client, requestId, request, type, signal, frame, details) {
     const auth = !!details.authChallenge;
     return new Promise(resolve => {
       const cancel = () => done({action:'fail', reason:'Aborted'});
       const done = v => {
-        if (this.#paused.get(requestId)?.done !== done) return;
-        this.#paused.delete(requestId);
+        if (this._paused.get(requestId)?.done !== done) return;
+        this._paused.delete(requestId);
         signal.removeEventListener?.('abort',cancel);
         resolve(v);
       };
-      this.#paused.set(requestId, {session:client.session, auth, done});
+      this._paused.set(requestId, {session:client.session, auth, done});
       if (signal.aborted) { cancel(); return; }
       signal.addEventListener('abort', cancel, {once:true});
-      const params = {requestId, request:this.#describe(request), frameId:frame.id,
+      const params = {requestId, request:this._describe(request), frameId:frame.id,
         resourceType:type === 'Fetch' ? 'XHR' : type, ...details};
-      this.#page.browser.send({sessionId:client.session, method:auth ? 'Fetch.authRequired' : 'Fetch.requestPaused', params});
+      this._page.browser.send({sessionId:client.session, method:auth ? 'Fetch.authRequired' : 'Fetch.requestPaused', params});
     });
   }
-  #resume(session, id, verdict, auth = false) {
-    const p = this.#paused.get(id);
+  _resume(session, id, verdict, auth = false) {
+    const p = this._paused.get(id);
     if (!p || p.session !== session || p.auth !== auth)
       throw Object.assign(new Error('Invalid InterceptionId.'), {code:-32602});
     p.done(verdict);
@@ -3001,10 +4555,10 @@ export class PageNetwork {
   }
   continueWithAuth(session, {requestId,authChallengeResponse:answer}) {
     if (answer?.response === 'Default' || answer?.response === 'CancelAuth')
-      return this.#resume(session,requestId,{action:'pass'},true);
+      return this._resume(session,requestId,{action:'pass'},true);
     if (answer?.response !== 'ProvideCredentials' || typeof answer.username !== 'string' || typeof answer.password !== 'string')
       throw new Error('Invalid authChallengeResponse');
-    return this.#resume(session,requestId,{action:'authorize',value:answer.username + ':' + answer.password},true);
+    return this._resume(session,requestId,{action:'authorize',value:answer.username + ':' + answer.password},true);
   }
   continueRequest(session,p) {
     const request = {};
@@ -3012,17 +4566,17 @@ export class PageNetwork {
     if (p.method) request.method = p.method;
     if (p.postData !== undefined) request.body = Buffer.from(p.postData, 'base64');
     if (p.headers) request.headers = p.headers.filter(h => !/^(host|content-length|connection|cookie)$/i.test(h.name)).map(h => [h.name, h.value]);
-    return this.#resume(session,p.requestId, { action: 'continue', request });
+    return this._resume(session,p.requestId, { action: 'continue', request });
   }
   fulfillRequest(session,p) {
     const headers = (p.responseHeaders ?? []).map(h => [h.name.toLowerCase(), h.value]);
-    return this.#resume(session,p.requestId, { action: 'fulfill', response: { status: p.responseCode, statusText: p.responsePhrase ?? '', headers, bytes: Buffer.from(p.body ?? '', 'base64') } });
+    return this._resume(session,p.requestId, { action: 'fulfill', response: { status: p.responseCode, statusText: p.responsePhrase ?? '', headers, bytes: Buffer.from(p.body ?? '', 'base64') } });
   }
-  failRequest(session,p) { return this.#resume(session,p.requestId, { action: 'fail', reason: p.errorReason }); }
+  failRequest(session,p) { return this._resume(session,p.requestId, { action: 'fail', reason: p.errorReason }); }
   disableFetch(session) {
-    if (!this.#intercepts.delete(session)) return;
-    this._hasIntercepts = this.#intercepts.size > 0;
-    for (const p of [...this.#paused.values()]) if (p.session === session)
+    if (!this._intercepts.delete(session)) return;
+    this._hasIntercepts = this._intercepts.size > 0;
+    for (const p of [...this._paused.values()]) if (p.session === session)
       p.done({action:'continue', request:{}});
   }
 }

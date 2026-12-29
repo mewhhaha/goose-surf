@@ -468,15 +468,23 @@ recursive fn handle(es: Es&, line: const u8[:], raw_body: const u8[:]) -> bool {
     let cdp = str_eq_ascii(es, t, "cdp");
     let m = if cdp { param_str(es, msg, "method") } else { -1 };
     if !es.realms[es.realm].gone {
-        let keep_shown = es.realms.len > 1 && es.realm == 0 && es.shown > 0 && cdp && m >= 0 && (
-            str_eq_ascii(es, m, "Host.call") ||
-            str_eq_ascii(es, m, "Runtime.evaluate") ||
-            str_eq_ascii(es, m, "Runtime.callFunctionOn") ||
-            str_eq_ascii(es, m, "Runtime.releaseObject") ||
-            str_eq_ascii(es, m, "Runtime.releaseObjectGroup") ||
-            str_eq_ascii(es, m, "Runtime.getProperties") ||
-            str_eq_ascii(es, m, "DOM.getFrameOwner") ||
-            str_eq_ascii(es, m, "DOM.resolveNode")
+        let keep_shown = es.realms.len > 1 && es.realm == 0 && es.shown > 0 && (
+            str_eq_ascii(es, t, "tick") ||
+            str_eq_ascii(es, t, "fetched") ||
+            (cdp && m >= 0 && (
+                str_eq_ascii(es, m, "Host.call") ||
+                str_eq_ascii(es, m, "Runtime.evaluate") ||
+                str_eq_ascii(es, m, "Runtime.callFunctionOn") ||
+                str_eq_ascii(es, m, "Runtime.releaseObject") ||
+                str_eq_ascii(es, m, "Runtime.releaseObjectGroup") ||
+                str_eq_ascii(es, m, "Runtime.getProperties") ||
+                str_eq_ascii(es, m, "Runtime.getHeapUsage") ||
+                str_eq_ascii(es, m, "Kitesurf.getMemoryStats") ||
+                str_eq_ascii(es, m, "Kitesurf.boaForceCollect") ||
+                str_eq_ascii(es, m, "HeapProfiler.collectGarbage") ||
+                str_eq_ascii(es, m, "DOM.getFrameOwner") ||
+                str_eq_ascii(es, m, "DOM.resolveNode")
+            ))
         );
         if !keep_shown { show_realm(es, es.realm); }
         if m >= 0 && str_eq_ascii(es, m, "Page.captureScreenshot") &&
@@ -680,23 +688,26 @@ fn main() {
     // CSSOM, media and @supports can run before the first layout. Share
     // the property tables and UA sheet with each fork of this engine.
     if es.ua_sheet < 0 { css_init(es); }
-    // Pre-load common built-in Liberation faces (Sans/Serif Regular & Bold,
-    // Mono Regular) and pre-rasterize 14px/16px Sans Regular & Bold ASCII
-    // glyph masks before freezing ks_ro_pages so every forked page shares
-    // fonts and glyph coverage zero-copy with 0 KiB private dirty RAM.
-    const for <F> in [0, 1, 4, 5, 8] {
+    // Pre-load default built-in Liberation faces (Sans Regular/Bold, Serif Regular)
+    // and pre-rasterize common 14px/16px Sans ASCII glyph masks before freezing
+    // so forked pages share them zero-copy while leaving rare faces/sizes lazy.
+    const for <F> in [0, 1, 4] {
         face_load(es, F);
         let _ok = ascii_prepare(es, F);
     }
     while (es.fdata.len & 4095) != 0 { es.fdata.push(0); }
-    const for <F> in [0, 1] {
-        const for <SZ> in [13.0, 14.0, 16.0] {
-            for ch in 33..127 {
-                let g = face_lookup(es, F, ch);
-                if g > 0 {
-                    for sub in 4 { let _gi = glyph_image(es, F, g, SZ, sub); }
-                }
+    const for <SZ> in [14.0, 16.0] {
+        for ch in 33..127 {
+            let g = face_lookup(es, 0, ch);
+            if g > 0 {
+                for sub in 4 { let _gi = glyph_image(es, 0, g, SZ, sub); }
             }
+        }
+    }
+    for ch in 33..127 {
+        let g = face_lookup(es, 1, ch);
+        if g > 0 {
+            for sub in 4 { let _gi = glyph_image(es, 1, g, 16.0, sub); }
         }
     }
     es.segs.clear();
@@ -750,6 +761,34 @@ fn main() {
     // Drop the parser and compiler scratch pages before forking. Their
     // high-water marks would otherwise be inherited by every new page.
     let _trimmed = trim_memory();
+    let e_stack: i64 = 2147483648 - 16777216;
+    es.segs.clear();
+    es.acc.clear();
+    es.ktmp.clear();
+    es.gc_index.push(0);
+    es.gc_drop.push(0);
+    es.gc_live.push(false);
+    es.gc_strings.push(false);
+    es.gc_work.push(0);
+    es.ktmp.push(0);
+    es.segs.push(0.0);
+    es.acc.push(0.0);
+    let _ = ks_linux::ksl_release_i64(es.gc_index[0..], e_stack);
+    let _ = ks_linux::ksl_release_u64(es.gc_drop[0..], e_stack);
+    let _ = ks_linux::ksl_release_bool(es.gc_live[0..], e_stack);
+    let _ = ks_linux::ksl_release_bool(es.gc_strings[0..], e_stack);
+    let _ = ks_linux::ksl_release_i64(es.gc_work[0..], e_stack);
+    let _ = ks_linux::ksl_release_i64(es.ktmp[0..], e_stack);
+    let _ = ks_linux::ksl_release_f64(es.segs[0..], e_stack);
+    let _ = ks_linux::ksl_release_f64(es.acc[0..], e_stack);
+    es.gc_index.pop();
+    es.gc_drop.pop();
+    es.gc_live.pop();
+    es.gc_strings.pop();
+    es.gc_work.pop();
+    es.ktmp.pop();
+    es.segs.pop();
+    es.acc.pop();
     if record_pages {
         if used_snapshot { ks_prelude_release(-2, 0); }
         return;

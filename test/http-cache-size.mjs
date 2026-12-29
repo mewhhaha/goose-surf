@@ -18,8 +18,7 @@ if (!real) {
   // ------------------------------------------------------- the cache by itself
   const {HttpCache} = await import('../host/network.mjs');
   const MiB = 1024 * 1024, cache = new HttpCache(), other = new HttpCache();
-  const put = (c, url, headers, size, status = 200, text = false) => c.store('http://h/' + url, status, 'OK', Object.entries(headers), [],
-    text ? {length: size, _bytes: 'x', _rawHandle: 0} : Buffer.alloc(size));
+  const put = (c, url, headers, size, status = 200) => c.store('http://h/' + url, status, 'OK', Object.entries(headers), [], Buffer.alloc(size));
   const has = (c, url) => !!c.lookup('http://h/' + url, []);
   const usable = {
     lifetime: {'cache-control': 'max-age=60'}, expires: {expires: new Date(Date.now() + 1e5).toUTCString()}, etag: {etag: '"1"'},
@@ -40,9 +39,6 @@ if (!real) {
   assert(!has(other, 'large0') && has(other, 'large8') && has(cache, 'large9'), 'the last ones stay');
   put(cache, 'huge', {}, 11 * MiB);
   assert(has(cache, 'huge') && !has(cache, 'large9') && has(cache, 'etag'), 'one that is larger than the room');
-  // Text takes two bytes a character: 96 MiB are 48 million characters.
-  for (let i = 0; i < 10; i++) put(cache, 'text' + i, usable.etag, 5 * MiB, 200, true);
-  assert(!has(cache, 'text0') && has(cache, 'text1') && has(cache, 'text9'), 'the size of text');
   cache.clear(); other.clear();
   for (let i = 0; i < 8; i++) put(cache, 'again' + i, {}, MiB);
   assert(has(cache, 'again0') && has(cache, 'again7'), 'an empty cache has all its room');

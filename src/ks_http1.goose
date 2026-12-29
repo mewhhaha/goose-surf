@@ -12,8 +12,8 @@ const MAX_HEAD: i64 = 65536;
 const MAX_BODY: i64 = 67108864;
 const IDLE_MS: i64 = 2000;
 const REQ_TIMEOUT_MS: i64 = 60000;
-const MAX_IDLE: i64 = 256;
-const MAX_ACTIVE: i64 = 384;
+const MAX_IDLE: i64 = 384;
+const MAX_ACTIVE: i64 = 512;
 const PER_ORIGIN: i64 = 24;
 
 var poll_fd: i64 = -1;
@@ -259,12 +259,22 @@ const DEAD: i64 = 8;
 
 struct Socket {
     fd: i64 = -1, watch: i64 = 0, serial: i64 = 0, v6: bool = false,
-    origin: Origin = Origin {}, context: Buf = Buf {},
+    origin: Origin = Origin {}, ctx_hash: u64 = 0, context: Buf = Buf {},
 }
 struct Idle { sock: Socket, expires: i64 }
+struct Bucket {
+    used: bool = false,
+    origin: Origin = Origin {},
+    ctx_hash: u64 = 0,
+    context: Buf = Buf {},
+    active_count: i64 = 0,
+    wait_head: i64 = -1,
+    wait_tail: i64 = -1,
+}
 struct Conn {
     id: i64 = 0, sock: Socket = Socket {}, state: i64 = QUEUED,
     deadline: i64 = 0, reused: bool = false, keep: bool = false,
+    bucket: i64 = -1, next_wait: i64 = -1,
     output: Buf = Buf {}, sent: i64 = 0, input: Buf = Buf {}, scanned: i64 = 0,
     request_headers: Buf = Buf {}, head_only: bool = false, interim: i64 = 0,
     left: i64 = 0, chunked: bool = false, separator: bool = false,
@@ -277,17 +287,62 @@ struct Conn {
 }
 var active: Conn[>..] = [];
 var waiting: Conn[>..] = [];
+var wait_free: i64[>..] = [];
+var wait_live: i64 = 0;
+var buckets: Bucket[>..] = [];
 var idle: Idle[>..] = [];
 var serial: i64 = 0;
+var max_explicit_id: i64 = 0;
 var next_socket: i64 = 0;
 var running: i64 = 0;
 
+// O(1) fd -> active/idle lookup for fd < 4096 (0 = absent, +(i+1) = active[i], -(i+1) = idle[i]).
+const FD_TAB_SIZE: i64 = 4096;
+var fd_tab: i32[4096] = [0; 4096];
+
+// O(1) verified hint for active id -> active index.
+const ID_HINT_SIZE: i64 = 1024;
+var id_hint: i32[1024] = [0; 1024];
+
+// Lower bound on the earliest expiry/deadline so tick() skips full scans when nothing is due.
+var cached_next_ms: i64 = -1;
+var last_tick_ms: i64 = 0;
+var tick_synced: bool = false;
+
+inline fn fd_set_active(fd: i64, idx: i64) {
+    if fd >= 0 && fd < FD_TAB_SIZE { fd_tab[fd] = (idx + 1) as! i32; }
+}
+inline fn fd_set_idle(fd: i64, idx: i64) {
+    if fd >= 0 && fd < FD_TAB_SIZE { fd_tab[fd] = (-(idx + 1)) as! i32; }
+}
+inline fn fd_clear(fd: i64) {
+    if fd >= 0 && fd < FD_TAB_SIZE { fd_tab[fd] = 0; }
+}
+inline fn note_deadline(t: i64) {
+    if cached_next_ms < 0 || t < cached_next_ms { cached_next_ms = t; }
+}
+
 fn find_id(id: i64, ws: bool) -> i64 {
-    for c, i in active { if c.id == id && c.ws == ws { return i; } }
+    let h = id_hint[id & (ID_HINT_SIZE - 1)] as i64;
+    if h >= 0 && h < active.len && active[h].id == id && active[h].ws == ws { return h; }
+    for c, i in active {
+        if c.id == id && c.ws == ws {
+            id_hint[id & (ID_HINT_SIZE - 1)] = i as! i32;
+            return i;
+        }
+    }
     return -1;
 }
+fn hash_ctx(s: const u8[:]) -> u64 {
+    var h: u64 = 14695981039346656037;
+    for b in s { h = (h ^ b) * 1099511628211; }
+    return h;
+}
 fn queued(id: i64) -> i64 {
-    for c, i in waiting { if c.id == id { return i; } }
+    if wait_live == 0 { return -1; }
+    for i in waiting.len {
+        if waiting[i].state != DEAD && waiting[i].id == id { return i; }
+    }
     return -1;
 }
 fn has(id: i64) -> bool { return find_id(id, false) >= 0 || queued(id) >= 0; }
@@ -435,6 +490,7 @@ fn prepare(c: Conn&, data: const u8[:], body: const u8[:], has_body: bool) -> bo
             add(c.request_headers, pairs[..]);
         }
         add(c.sock.context, context[..]);
+        c.sock.ctx_hash = hash_ctx(context[..]);
         c.head_only = method[..] == "HEAD";
     }
     req.append("\r\n");
@@ -464,6 +520,7 @@ fn watch(s: Socket&, events: i64, ws: bool) -> bool {
 }
 fn disconnect(s: Socket&, ws: bool) {
     if s.fd >= 0 {
+        fd_clear(s.fd);
         let _ = watch(s, 0, ws);
         let _ = ks_linux::close(s.fd);
         s.fd = -1;
@@ -474,10 +531,27 @@ fn quiet(fd: i64) -> bool {
     var p: i32[2] = [fd as! i32, 1];
     return ks_linux::ppoll_ms(p[..], 0) == 0;
 }
+fn idle_remove(i: i64) {
+    let last = idle.len - 1;
+    if i != last {
+        idle[i] = idle[last];
+        fd_set_idle(idle[i].sock.fd, i);
+    }
+    idle.pop();
+}
 fn discard(i: i64) {
     disconnect(idle[i].sock, false);
     release(idle[i].sock.context);
-    remove_at(idle, i);
+    idle_remove(i);
+}
+fn discard_oldest() {
+    if idle.len == 0 { return; }
+    var best: i64 = 0;
+    var exp = idle[0].expires;
+    for i in 1..idle.len {
+        if idle[i].expires < exp { exp = idle[i].expires; best = i; }
+    }
+    discard(best);
 }
 fn retire(c: Conn&) {
     disconnect(c.sock, c.ws);
@@ -502,9 +576,14 @@ fn complete(c: Conn&, final_data: bool) {
         else { post(15, c.id, str(c.wire, " ", c.framing)); }
     }
     if c.keep && !c.eof_mode && !c.chunked && c.left == 0 && c.input.len == 0 &&
-       quiet(c.sock.fd) && watch(c.sock, ks_linux::EPOLLIN, false) {
-        if idle.len == MAX_IDLE { discard(0); }
-        idle.push(Idle { c.sock, ks_linux::monotonic_ms() + IDLE_MS });
+       (c.sock.watch == ks_linux::EPOLLIN || quiet(c.sock.fd)) &&
+       watch(c.sock, ks_linux::EPOLLIN, false) {
+        if idle.len == MAX_IDLE { discard_oldest(); }
+        let exp = ks_linux::monotonic_ms() + IDLE_MS;
+        let idx = idle.len;
+        idle.push(Idle { c.sock, exp });
+        fd_set_idle(idle[idx].sock.fd, idx);
+        note_deadline(exp);
         c.sock = Socket {};
     }
     retire(c);
@@ -512,7 +591,11 @@ fn complete(c: Conn&, final_data: bool) {
 fn interest(c: Conn&, mask: i64) {
     if !watch(c.sock, mask, c.ws) { fail(c, "ECONNRESET"); }
 }
-fn refresh(c: Conn&) { c.deadline = ks_linux::monotonic_ms() + REQ_TIMEOUT_MS; }
+fn refresh(c: Conn&) {
+    let d = ks_linux::monotonic_ms() + REQ_TIMEOUT_MS;
+    c.deadline = d;
+    note_deadline(d);
+}
 
 fn flush(c: Conn&) {
     while c.sent < c.output.len {
@@ -534,93 +617,205 @@ fn flush(c: Conn&) {
     interest(c, ks_linux::EPOLLIN);
 }
 
-fn dial(c: Conn&, v6: bool) -> i64 {
+fn dial(idx: i64, v6: bool) -> i64 {
     var family = ks_linux::AF_INET;
     if v6 { family = ks_linux::AF_INET6; }
     let fd = ks_linux::socket(family, ks_linux::SOCK_STREAM | ks_linux::SOCK_NONBLOCK | ks_linux::SOCK_CLOEXEC);
     if fd < 0 { return -fd; }
-    c.sock.fd = fd;
-    c.sock.v6 = v6;
+    active[idx].sock.fd = fd;
+    active[idx].sock.v6 = v6;
+    fd_set_active(fd, idx);
     let _ = ks_linux::setsockopt_i32(fd, ks_linux::IPPROTO_TCP, ks_linux::TCP_NODELAY, 1);
     var rc = 0;
     if v6 {
         var addr: u8[28] = [0; 28];
-        ks_linux::sockaddr_in6_loopback(c.sock.origin.port, addr);
+        ks_linux::sockaddr_in6_loopback(active[idx].sock.origin.port, addr);
         rc = ks_linux::connect(fd, addr[..]);
     } else {
         var addr: u8[16] = [0; 16];
-        ks_linux::sockaddr_in4(127, 0, 0, 1, c.sock.origin.port, addr);
+        ks_linux::sockaddr_in4(127, 0, 0, 1, active[idx].sock.origin.port, addr);
         rc = ks_linux::connect(fd, addr[..]);
     }
     if rc < 0 && rc != ks_linux::EINPROGRESS { return -rc; }
     next_socket += 1;
-    c.sock.serial = next_socket;
-    if rc == 0 { c.state = WRITING; flush(c); }
-    else { c.state = CONNECTING; interest(c, ks_linux::EPOLLOUT); }
+    active[idx].sock.serial = next_socket;
+    if rc == 0 { active[idx].state = WRITING; flush(active[idx]); }
+    else { active[idx].state = CONNECTING; interest(active[idx], ks_linux::EPOLLOUT); }
     return 0;
 }
-fn connect_error(c: Conn&, err: i64) {
+fn connect_error(idx: i64, err: i64) {
     var code = err;
-    if c.sock.origin.host == LOCAL && !c.sock.v6 && (code == 111 || code == 101) {
-        disconnect(c.sock, c.ws);
-        code = dial(c, true);
+    if active[idx].sock.origin.host == LOCAL && !active[idx].sock.v6 && (code == 111 || code == 101) {
+        disconnect(active[idx].sock, active[idx].ws);
+        code = dial(idx, true);
         if code == 0 { return; }
     }
-    if code == 110 { fail(c, "ETIMEDOUT"); }
-    else if code == 104 || code == 32 { fail(c, "EMPTY_RESPONSE"); }
-    else { fail(c, "ECONNREFUSED"); }
+    if code == 110 { fail(active[idx], "ETIMEDOUT"); }
+    else if code == 104 || code == 32 { fail(active[idx], "EMPTY_RESPONSE"); }
+    else { fail(active[idx], "ECONNREFUSED"); }
 }
-fn start(c: Conn&) {
-    refresh(c);
-    if !c.ws {
+fn start(idx: i64) {
+    refresh(active[idx]);
+    if !active[idx].ws {
+        let now = ks_linux::monotonic_ms();
+        let orig = active[idx].sock.origin;
+        let chash = active[idx].sock.ctx_hash;
         var i = idle.len;
         while i > 0 {
             i -= 1;
             let s = idle[i].sock;
-            if !same(s.origin, c.sock.origin) || bytes(s.context) != bytes(c.sock.context) { continue; }
-            if idle[i].expires <= ks_linux::monotonic_ms() || !quiet(s.fd) { discard(i); continue; }
-            release(c.sock.context);
-            c.sock = s;
-            remove_at(idle, i);
-            c.reused = true;
-            c.state = WRITING;
-            flush(c);
+            if s.ctx_hash != chash || !same(s.origin, orig) || bytes(s.context) != bytes(active[idx].sock.context) { continue; }
+            if idle[i].expires <= now || !quiet(s.fd) { discard(i); continue; }
+            release(active[idx].sock.context);
+            active[idx].sock = s;
+            idle_remove(i);
+            fd_set_active(s.fd, idx);
+            active[idx].reused = true;
+            active[idx].state = WRITING;
+            flush(active[idx]);
             return;
         }
-        if idle.len + running > MAX_ACTIVE { discard(0); }
+        if idle.len + running > MAX_ACTIVE { discard_oldest(); }
     }
-    let err = dial(c, c.sock.origin.host == IPV6);
-    if err != 0 { connect_error(c, err); }
+    let err = dial(idx, active[idx].sock.origin.host == IPV6);
+    if err != 0 { connect_error(idx, err); }
 }
 
-fn room(origin: Origin) -> bool {
-    if running >= MAX_ACTIVE { return false; }
-    if running < PER_ORIGIN { return true; }
-    var n = 0;
-    for c in active {
-        if !c.ws && same(c.sock.origin, origin) { n += 1; }
+fn find_or_add_bucket(origin: Origin, ctx_hash: u64, ctx: const u8[:]) -> i64 {
+    var free_slot: i64 = -1;
+    for i in buckets.len {
+        if !buckets[i].used {
+            if free_slot < 0 { free_slot = i; }
+            continue;
+        }
+        if buckets[i].ctx_hash == ctx_hash && same(buckets[i].origin, origin) &&
+           bytes(buckets[i].context) == ctx {
+            return i;
+        }
     }
-    return n < PER_ORIGIN;
+    if free_slot < 0 {
+        free_slot = buckets.len;
+        buckets.push(Bucket {});
+    }
+    buckets[free_slot] = Bucket { used: true, origin: origin, ctx_hash: ctx_hash };
+    add(buckets[free_slot].context, ctx);
+    return free_slot;
+}
+fn bucket_maybe_release(bi: i64) {
+    if bi < 0 || bi >= buckets.len || !buckets[bi].used { return; }
+    if buckets[bi].active_count == 0 && buckets[bi].wait_head < 0 {
+        release(buckets[bi].context);
+        buckets[bi] = Bucket {};
+    }
+}
+fn wait_enqueue(bi: i64, c: Conn) {
+    var wi: i64 = -1;
+    if wait_free.len > 0 {
+        wi = wait_free[wait_free.len - 1];
+        wait_free.pop();
+        waiting[wi] = c;
+    } else {
+        wi = waiting.len;
+        waiting.push(c);
+    }
+    waiting[wi].next_wait = -1;
+    if buckets[bi].wait_tail >= 0 {
+        waiting[buckets[bi].wait_tail].next_wait = wi;
+    } else {
+        buckets[bi].wait_head = wi;
+    }
+    buckets[bi].wait_tail = wi;
+    wait_live += 1;
+}
+fn wait_pop_bucket(bi: i64) -> i64 {
+    while buckets[bi].wait_head >= 0 {
+        let wi = buckets[bi].wait_head;
+        let nxt = waiting[wi].next_wait;
+        buckets[bi].wait_head = nxt;
+        if nxt < 0 { buckets[bi].wait_tail = -1; }
+        waiting[wi].next_wait = -1;
+        if waiting[wi].state != DEAD { return wi; }
+        wait_free.push(wi);
+    }
+    return -1;
+}
+fn admit_from_bucket(bi: i64) {
+    while running < MAX_ACTIVE && buckets[bi].active_count < PER_ORIGIN && buckets[bi].wait_head >= 0 {
+        let wi = wait_pop_bucket(bi);
+        if wi < 0 { break; }
+        let slot = active.len;
+        active.push(waiting[wi]);
+        waiting[wi] = Conn { state: DEAD };
+        wait_free.push(wi);
+        wait_live -= 1;
+        id_hint[active[slot].id & (ID_HINT_SIZE - 1)] = slot as! i32;
+        running += 1;
+        buckets[bi].active_count += 1;
+        start(slot);
+        if active[slot].state == DEAD {
+            active.pop();
+            running -= 1;
+            buckets[bi].active_count -= 1;
+        }
+    }
+    bucket_maybe_release(bi);
 }
 // Defer removal until the current callback releases its connection reference.
 fn schedule() {
-    // Only released HTTP slots can admit previously blocked requests.
-    let previous = running;
+    let was_full = running >= MAX_ACTIVE;
+    var freed_buckets: i64[16] = [-1; 16];
+    var n_freed: i64 = 0;
+    var overflow = false;
     var j = active.len;
     while j > 0 {
         j -= 1;
         if active[j].state == DEAD {
-            if !active[j].ws { running -= 1; }
-            swap_remove(active, j);
+            if !active[j].ws {
+                running -= 1;
+                let bi = active[j].bucket;
+                if bi >= 0 && bi < buckets.len {
+                    buckets[bi].active_count -= 1;
+                    if n_freed < 16 { freed_buckets[n_freed] = bi; n_freed += 1; }
+                    else { overflow = true; }
+                }
+            }
+            let last = active.len - 1;
+            if j != last {
+                active[j] = active[last];
+                if active[j].sock.fd >= 0 { fd_set_active(active[j].sock.fd, j); }
+                id_hint[active[j].id & (ID_HINT_SIZE - 1)] = j as! i32;
+            }
+            active.pop();
         }
     }
-    var i = 0;
-    while i < waiting.len && running < previous {
-        if !room(waiting[i].sock.origin) { i += 1; continue; }
-        active.push(remove_at(waiting, i));
-        running += 1;
-        start(active[active.len - 1]);
-        if active[active.len - 1].state == DEAD { active.pop(); running -= 1; }
+    if wait_live > 0 {
+        if was_full || overflow {
+            for bi in buckets.len {
+                if buckets[bi].used && buckets[bi].wait_head >= 0 {
+                    admit_from_bucket(bi);
+                    if running >= MAX_ACTIVE { break; }
+                }
+            }
+            for k in n_freed { bucket_maybe_release(freed_buckets[k]); }
+        } else {
+            for k in n_freed {
+                let bi = freed_buckets[k];
+                if bi >= 0 && buckets[bi].used { admit_from_bucket(bi); }
+            }
+        }
+    } else {
+        for k in n_freed { bucket_maybe_release(freed_buckets[k]); }
+    }
+    if wait_live == 0 && waiting.len > 0 {
+        for bi in buckets.len {
+            if buckets[bi].used {
+                buckets[bi].wait_head = -1;
+                buckets[bi].wait_tail = -1;
+                bucket_maybe_release(bi);
+            }
+        }
+        waiting.clear();
+        wait_free.clear();
     }
 }
 fn submit(data: const u8[:], body: const u8[:], has_body: bool, ws: bool) -> i64 {
@@ -630,18 +825,29 @@ fn submit(data: const u8[:], body: const u8[:], has_body: bool, ws: bool) -> i64
     // The JS bridge omits id and expects the host-assigned handle back.
     if c.id == 0 {
         serial += 1;
-        while has(serial) || find_id(serial, true) >= 0 { serial += 1; }
+        if serial <= max_explicit_id {
+            while has(serial) || find_id(serial, true) >= 0 { serial += 1; }
+        }
         c.id = serial;
         result = serial;
-    } else if has(c.id) || find_id(c.id, true) >= 0 { retire(c); return -1; }
-    if !ws && !room(c.sock.origin) {
-        waiting.push(c);
-        return result;
+    } else {
+        if has(c.id) || find_id(c.id, true) >= 0 { retire(c); return -1; }
+        if c.id > max_explicit_id { max_explicit_id = c.id; }
     }
-    if !ws { running += 1; }
+    if !ws {
+        let bi = find_or_add_bucket(c.sock.origin, c.sock.ctx_hash, bytes(c.sock.context));
+        c.bucket = bi;
+        if running >= MAX_ACTIVE || buckets[bi].active_count >= PER_ORIGIN {
+            wait_enqueue(bi, c);
+            return result;
+        }
+        buckets[bi].active_count += 1;
+        running += 1;
+    }
     let i = active.len;
     active.push(c);
-    start(active[i]);
+    id_hint[c.id & (ID_HINT_SIZE - 1)] = i as! i32;
+    start(i);
     if active[i].state == DEAD { schedule(); }
     return result;
 }
@@ -652,8 +858,31 @@ fn cancel(id: i64) -> i64 {
     if i >= 0 { fail(active[i], ""); schedule(); return 0; }
     let j = queued(id);
     if j < 0 { return -1; }
+    let bi = waiting[j].bucket;
     fail(waiting[j], "");
-    remove_at(waiting, j);
+    wait_live -= 1;
+    if bi >= 0 && bi < buckets.len && buckets[bi].used {
+        while buckets[bi].wait_head >= 0 && waiting[buckets[bi].wait_head].state == DEAD {
+            let wi = buckets[bi].wait_head;
+            let nxt = waiting[wi].next_wait;
+            buckets[bi].wait_head = nxt;
+            if nxt < 0 { buckets[bi].wait_tail = -1; }
+            waiting[wi].next_wait = -1;
+            wait_free.push(wi);
+        }
+        bucket_maybe_release(bi);
+    }
+    if wait_live == 0 {
+        for b in buckets.len {
+            if buckets[b].used {
+                buckets[b].wait_head = -1;
+                buckets[b].wait_tail = -1;
+                bucket_maybe_release(b);
+            }
+        }
+        waiting.clear();
+        wait_free.clear();
+    }
     return 0;
 }
 
@@ -1088,11 +1317,11 @@ fn read_head(c: Conn&) {
     if c.head_only {
         head_info.push('}');
         post(6, c.id, head_info[..]);
-        complete(c, false);
+        complete(c, true);
         return;
     }
     if c.whole && head_status == 200 && !c.chunked && !c.eof_mode && c.coding == 0 &&
-       c.left >= 256 && c.left <= 12582912 {
+       c.left >= 1 && c.left <= 12582912 {
         var reads = 0;
         while c.input.len < c.left && reads < 64 {
             let rn = receive(c);
@@ -1201,7 +1430,7 @@ fn pull(c: Conn&) {
         if c.whole {
             consume(c.input, c.offset);
             c.offset = 0;
-            if c.payload.len >= 256 && valid_utf8_no_bom(bytes(c.payload)) {
+            if c.payload.len >= 1 && valid_utf8_no_bom(bytes(c.payload)) {
                 if c.framing == 0 && c.payload.len == c.wire {
                     post(29, c.id, bytes(c.payload));
                 } else {
@@ -1295,6 +1524,15 @@ fn read_more(id: i64) -> i64 {
 }
 
 fn tick(now_ms: i64) -> i64 {
+    if idle.len == 0 && active.len == 0 {
+        cached_next_ms = -1;
+        tick_synced = true;
+        return -1;
+    }
+    if tick_synced {
+        if cached_next_ms < 0 { return -1; }
+        if cached_next_ms > now_ms { return cached_next_ms - now_ms; }
+    }
     var next: i64 = -1;
     var i = idle.len;
     while i > 0 {
@@ -1305,37 +1543,66 @@ fn tick(now_ms: i64) -> i64 {
     var expired = false;
     for j in active.len {
         let c = active[j];
-        if c.state != PAUSED && c.state != OPEN && c.deadline <= now_ms {
-            fail(active[j], "ETIMEDOUT");
-            expired = true;
+        if c.state != PAUSED && c.state != OPEN {
+            if c.deadline <= now_ms {
+                fail(active[j], "ETIMEDOUT");
+                expired = true;
+            } else if next < 0 || c.deadline < next {
+                next = c.deadline;
+            }
         }
     }
-    if expired { schedule(); }
-    for c in active {
-        if c.state == PAUSED || c.state == OPEN { continue; }
-        if next < 0 || c.deadline < next { next = c.deadline; }
+    if expired {
+        schedule();
+        next = -1;
+        for k in idle.len {
+            if next < 0 || idle[k].expires < next { next = idle[k].expires; }
+        }
+        for c in active {
+            if c.state == PAUSED || c.state == OPEN { continue; }
+            if next < 0 || c.deadline < next { next = c.deadline; }
+        }
     }
+    cached_next_ms = next;
+    last_tick_ms = now_ms;
+    tick_synced = true;
     if next < 0 { return -1; }
     return max(0, next - now_ms);
 }
-fn ready(c: Conn&) {
-    if c.state == CONNECTING {
-        let err = ks_linux::getsockopt_i32(c.sock.fd, ks_linux::SOL_SOCKET, ks_linux::SO_ERROR);
-        if err != 0 { connect_error(c, abs(err)); return; }
-        c.state = WRITING;
+fn ready(idx: i64) {
+    if active[idx].state == CONNECTING {
+        let err = ks_linux::getsockopt_i32(active[idx].sock.fd, ks_linux::SOL_SOCKET, ks_linux::SO_ERROR);
+        if err != 0 { connect_error(idx, abs(err)); return; }
+        active[idx].state = WRITING;
     }
-    if c.state == WRITING { flush(c); }
-    else if c.state == HEAD { read_head(c); }
-    else if c.state == READING { pull(c); }
+    if active[idx].state == WRITING { flush(active[idx]); }
+    else if active[idx].state == HEAD { read_head(active[idx]); }
+    else if active[idx].state == READING { pull(active[idx]); }
 }
 fn handle_fd(fd: i64, events: i64) {
     if events == 0 { return; }
+    if fd >= 0 && fd < FD_TAB_SIZE {
+        let e = fd_tab[fd] as i64;
+        if e < 0 {
+            let ii = -e - 1;
+            if ii < idle.len && idle[ii].sock.fd == fd { discard(ii); }
+            return;
+        }
+        if e > 0 {
+            let ai = e - 1;
+            if ai < active.len && !active[ai].ws && active[ai].sock.fd == fd {
+                ready(ai);
+                if active[ai].state == DEAD { schedule(); }
+            }
+        }
+        return;
+    }
     for i in idle.len {
         if idle[i].sock.fd == fd { discard(i); return; }
     }
     for i in active.len {
         if !active[i].ws && active[i].sock.fd == fd {
-            ready(active[i]);
+            ready(i);
             if active[i].state == DEAD { schedule(); }
             return;
         }
@@ -1485,22 +1752,33 @@ fn frames(c: Conn&) -> bool {
     if pos > 0 { consume(c.input, pos); }
     return true;
 }
-fn ws_ready(c: Conn&, events: i64) {
-    if c.state < OPEN {
-        ready(c);
-        if c.state != OPEN { return; }
-    } else if !c.peer_closed && events & (ks_linux::EPOLLIN | ks_linux::EPOLLERR | ks_linux::EPOLLHUP) != 0 {
-        let n = receive(c);
-        if n <= 0 && n != ks_linux::EAGAIN { fail(c, ""); return; }
+fn ws_ready(idx: i64, events: i64) {
+    if active[idx].state < OPEN {
+        ready(idx);
+        if active[idx].state != OPEN { return; }
+    } else if !active[idx].peer_closed && events & (ks_linux::EPOLLIN | ks_linux::EPOLLERR | ks_linux::EPOLLHUP) != 0 {
+        let n = receive(active[idx]);
+        if n <= 0 && n != ks_linux::EAGAIN { fail(active[idx], ""); return; }
     }
-    if !c.peer_closed && !frames(c) { fail(c, ""); return; }
-    if c.output.len > 0 || c.peer_closed { flush(c); }
+    if !active[idx].peer_closed && !frames(active[idx]) { fail(active[idx], ""); return; }
+    if active[idx].output.len > 0 || active[idx].peer_closed { flush(active[idx]); }
 }
 fn ws_handle_fd(fd: i64, events: i64) {
     if events == 0 { return; }
+    if fd >= 0 && fd < FD_TAB_SIZE {
+        let e = fd_tab[fd] as i64;
+        if e > 0 {
+            let ai = e - 1;
+            if ai < active.len && active[ai].ws && active[ai].sock.fd == fd {
+                ws_ready(ai, events);
+                if active[ai].state == DEAD { schedule(); }
+            }
+        }
+        return;
+    }
     for i in active.len {
         if active[i].ws && active[i].sock.fd == fd {
-            ws_ready(active[i], events);
+            ws_ready(i, events);
             if active[i].state == DEAD { schedule(); }
             return;
         }

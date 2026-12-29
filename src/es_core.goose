@@ -130,10 +130,6 @@ struct Obj {
     callable: bool = false,
     ctor: bool = false,
     indexed: bool = false, // named properties have entries in pmap
-    // Bit n is set when no own property, copied from a seed yet or not, has a
-    // key whose last five bits are n.
-    // 0 is always safe: it only means that the properties must be searched.
-    absent: u32 = 0,
     first: i32 = -1,
     last: i32 = -1,
     count: i32 = 0,
@@ -149,6 +145,10 @@ struct Obj {
     d: i64 = -1,
     pv: u64 = PV_UNDEF,
     gc_epoch: u32 = 0,
+    // Bit n is set when no own property, copied from a seed yet or not, has a
+    // key whose last five bits are n.
+    // 0 is always safe: it only means that the properties must be searched.
+    absent: u32 = 0,
 }
 
 // A bytecode site can see the same object or many consecutive records.
@@ -338,6 +338,16 @@ struct ModCacheEntry {
     out_len: i64 = 0,
     next: i64 = -1,
 }
+struct ScriptCacheEntry {
+    hash: i64 = 0,
+    src_start: i64 = 0,
+    src_end: i64 = 0,
+    url: i64 = -1,
+    line: i64 = 1,
+    host: i64 = 0,
+    tmpl: i64 = -1,
+    next: i64 = -1,
+}
 // Interpreter frames grow on demand. Leave room for JS serializers
 // which use multiple calls per level before CDP applies its wire limit.
 const MAX_JS_FRAMES: i64 = 4096;
@@ -358,6 +368,7 @@ struct Frame {
     stop: bool = false,  // return to native caller when this frame returns
     gen: i64 = -1,       // generator/async object id driving this frame
     callsite: i64 = -1,
+    waits: i32 = -1,     // the first of the compiled calls that wait, see jit_sync_frames
 }
 
 // A catch handler ignores a generator return() completion; finally does not.
@@ -796,12 +807,13 @@ struct TurnMemo {
 }
 // The outer results of an earlier layout of a box, and what they came from.
 struct LayMemo {
-    prev: i32 = -1, known: u8 = 0, turn: u8 = 0, pct: bool = false,
+    prev: i32 = -1, known: u8 = 0, around: u8 = 0, turn: u8 = 0, pct: bool = false, zero: bool = false,
     bw: f64 = 0.0, bh: f64 = 0.0, cbh: f64 = 0.0, ih: f64 = 0.0, edges: BoxEdges = BoxEdges {},
     h: f64 = 0.0, b0: f64 = 0.0, b1: f64 = 0.0, mbo: f64 = 0.0, mb_neg: f64 = 0.0, cdy: f64 = 0.0, cont: f64 = 0.0,
 }
 // A node as the last layout found it, and how it differs now (DIRT_*).
-struct KeptNode { style: i32 = -1, data: i32 = -1, kids: i32 = 0, dirt: u8 = 0 }
+struct KeptNode { style: i32 = -1, data: i32 = -1, kids: i32 = 0, dirt: u8 = 0, listed: bool = false }
+struct EdgePut { box: i64, edges: BoxEdges }
 // How wide a box is at least and at most, in a container this high.
 struct WidthMemo { prev: i32, ih: f64, lo: f64, hi: f64 }
 struct KeepNote { node: i64, deep: bool }
@@ -934,7 +946,7 @@ struct ColLine { baseline: f64, placed_y: f64 = 0.0, column: i32 = 0, slice: i32
 // A group of rows of a table: from which row, how many and how high they
 // are; its given height (0), a percentage (1) or neither (2).
 struct TSection { box: i64, r: i64, n: i64, h: f64 = 0.0, pct: f64 = 0.0, kind: i64 = 2, body: bool = false, y: f64 = 0.0 }
-struct TInfo { cells: i64 = 0, cells_n: i64 = 0, rows: i64 = 0, nr: i64 = 0, cols: i64 = 0, nc: i64 = 0, ev: i64 = 0, eh: i64 = 0, lines: i64 = -1, turn: i64 = 0, bt: f64 = 0.0, br: f64 = 0.0, bb: f64 = 0.0, bl: f64 = 0.0, endless: bool = false }
+struct TInfo { cells: i64 = 0, cells_n: i64 = 0, rows: i64 = 0, nr: i64 = 0, cols: i64 = 0, nc: i64 = 0, ev: i64 = 0, eh: i64 = 0, lines: i64 = -1, asked: i64 = -1, turn: i64 = 0, bt: f64 = 0.0, br: f64 = 0.0, bb: f64 = 0.0, bl: f64 = 0.0, endless: bool = false }
 // A border between cells; shut: it is inside of one.
 struct TEdge { w: f64 = 0.0, kind: i64 = -1, color: i64 = 0, rank: i64 = 0, shut: bool = false }
 // A column: the least and the most it may be, its part of the whole and whether it's of a given width.
@@ -1349,6 +1361,7 @@ struct JFrame {
     outer_env: i32 = -1,
     osr_env: i32 = -1,
     osr_base: i32 = 0,
+    written: bool = false, // has a Frame, see jit_sync_frames
     this_u: u64 = PV_UNDEF,
 }
 
@@ -1403,7 +1416,7 @@ root struct AwayView {
     root_box: i64 = -1, boxes: LBox[>..] = [], b_edges: BoxEdges[>..] = [], b_lay: BoxLay[>..] = [], b_ext: BoxExt[>..] = [], frags: Frag[>..] = [],
     ruby_lines: RubyLine[>..] = [], ruby_atoms: i32[>..] = [], overflow_cuts: TextCut[>..] = [], ltext: u16[>..] = [], tinfo: TInfo[>..] = [],
     subs: SubGrid[>..] = [], sub_at: f64[>..] = [], tcells: GItem[>..] = [], trows: i64[>..] = [], tcols: i64[>..] = [], tedge: TEdge[>..] = [],
-    tlines: f64[>..] = [], tc: TCol[>..] = [], col_lines: ColLine[>..] = [], col_atoms: i64[>..] = [], col_runs: ColRun[>..] = [],
+    tlines: f64[>..] = [], tc: TCol[>..] = [], tasked: TCol[>..] = [], col_lines: ColLine[>..] = [], col_atoms: i64[>..] = [], col_runs: ColRun[>..] = [],
     slices: Slice[>..] = [], ginfo: GInfo[>..] = [], gsz: f64[>..] = [], gabs: GAbs[>..] = [], gap_boxes: GapBox[>..] = [], gap_edges: f64[>..] = [],
     gap_cells: u8[>..] = [], pseudo_boxes: dictionary<i64, i64> = dictionary<i64, i64> {}, tops_shown: dictionary<i64, i64> = dictionary<i64, i64> {},
     quirks: bool = false, flow_node: i64 = -1, flow_base: i64 = -1, flow_edit: i64 = -1, flow_inline: bool = false, flow_checked: bool = false,
@@ -1605,6 +1618,11 @@ root struct Es {
     mod_cache_at: dictionary<i64, i64> = dictionary<i64, i64> {},
     mod_cache_out: i64[>..] = [],
     mod_realm_hosts: dictionary<i64, i64> = dictionary<i64, i64> {},
+    pin_tmpl: i64 = 0,
+    script_cache: ScriptCacheEntry[>..] = [],
+    script_cache_at: dictionary<i64, i64> = dictionary<i64, i64> {},
+    script_cache_pack_gen: i64 = 1,
+    script_cache_cut_seq: i64 = 0,
     rejects: i64[>..] = [],   // promises rejected with nothing handling them yet
     job_head: i64 = 0,
     // VM
@@ -1876,6 +1894,7 @@ root struct Es {
     names_used: dictionary<i64, i64> = dictionary<i64, i64> {},   // every id and name an element has had, and its first IdHolder
     names_bits: u64[16] = [0; 16],                                // 1024-bit 2-hash bloom filter of names_used keys for JIT NODE_DOC reads
     id_holders: IdHolder[>..] = [], free_holder: i64 = -1,
+    ids_upper: bool = false,                                     // has an id ever had a capital letter?
     keyframes: dictionary<i64, i64> = dictionary<i64, i64> {},   // @keyframes bodies by name
     try_values: CVal[>..] = [],
     try_last: dictionary<i64, TryResult> = dictionary<i64, TryResult> {},
@@ -1951,6 +1970,8 @@ root struct Es {
     stx: i64 = -1,
     sty: i64 = -1,
     unstuck: i64 = 0,
+    edges_put: EdgePut[>..] = [], // of boxes that are measured again, see edges_hold
+    cells_move: bool = false, // of the table that is laid out, for columns that aren't shown
     zero_cell: i64 = -1,      // a cell that's measured, whose scrollers of a share of its height ask for none
     shared_hint: i64 = 0,       // the cell to look from for parts of a table whose borders are drawn
     own_table: i64 = -1,      // a table that's asked for its widths by its own layout
@@ -2162,9 +2183,10 @@ root struct Es {
     b_lay: BoxLay[>..] = [], turn_memos: TurnMemo[>..] = [], turn_last: i32[>..] = [], lay_memos: LayMemo[>..] = [], lay_last: i32[>..] = [], lay_debt: i32[>..] = [], lay_depth: i64 = 0, lay_owed: bool = false, lay_paying: i64 = -1,
     // What the last layout left for the next (ks_keep): whether it can be used, up to which version all changes
     // are accounted for, for which page, and how much of it there was when it was new.
-    kept: KeptNode[>..] = [], kept_ok: bool = false, kept_ver: i64 = -2, kept_doc: i64 = -1, kept_shown: i64 = -1, kept_vw: f64 = 0.0, kept_vh: f64 = 0.0,
+    // kept_list has the nodes there were, without the free places, and those made since. Too many of them set kept_full.
+    kept: KeptNode[>..] = [], kept_list: i32[>..] = [], kept_full: bool = true, kept_ok: bool = false, kept_ver: i64 = -2, kept_doc: i64 = -1, kept_shown: i64 = -1, kept_vw: f64 = 0.0, kept_vh: f64 = 0.0,
     kept_boxes: i64 = 0, kept_memos: i64 = 0, kept_side: i64 = 0,
-    keeping: bool = false, storing: bool = false, keep_notes: KeepNote[>..] = [], keep_dirty: i32[>..] = [], keep_live: bool[>..] = [], keep_counts: i32[>..] = [], keep_tops: i32[>..] = [],
+    keeping: bool = false, storing: bool = false, keep_notes: KeepNote[>..] = [], keep_dirty: i32[>..] = [], keep_live: bool[>..] = [], keep_counts: i32[>..] = [], keep_tops: i32[>..] = [], keep_cut: i32[>..] = [],
     keep_from: i64 = 0, keep_deep: i64 = 0, keep_taint: i64 = 0, keep_items: i64 = 0, keep_cols: bool = false, keep_rest: i64 = 0,
     lay_gen: u8 = 1, lay_pass0: i64 = 0, lay_in: i32[>..] = [], // the memo of what is in place in a box
     // The styles of that layout, once a full pass has made new ones, and which of those is the same as an old one, row of
@@ -2182,7 +2204,7 @@ root struct Es {
     grid_lines: f64[>..] = [],
     lane_slots: LaneSlot[>..] = [], lane_tracks: LaneTrack[>..] = [],
     subs: SubGrid[>..] = [], sub_at: f64[>..] = [], gn_sub: i64 = -1,
-    tinfo: TInfo[>..] = [], tcells: GItem[>..] = [], trows: i64[>..] = [], tcols: i64[>..] = [], tedge: TEdge[>..] = [], tlines: f64[>..] = [], tc: TCol[>..] = [],
+    tinfo: TInfo[>..] = [], tcells: GItem[>..] = [], trows: i64[>..] = [], tcols: i64[>..] = [], tedge: TEdge[>..] = [], tlines: f64[>..] = [], tc: TCol[>..] = [], tasked: TCol[>..] = [],
     col_deep: i64 = 0, col_lines: ColLine[>..] = [], col_atoms: i64[>..] = [], col_runs: ColRun[>..] = [], slices: Slice[>..] = [],
     flex_stacks: FlexStack[>..] = [], stack_base: i64 = 0,
     lanes: ColLane[>..] = [], set_empty: bool = false, cut_lane: i64 = -1, // the first of them for cut_move, if it's not for even columns
@@ -2534,6 +2556,7 @@ root struct Es {
     jit_sp: i64 = 0,
     jit_frames: JFrame[>..] = [],
     jit_fp: i64 = 0,
+    jit_depth: i64 = 0,      // how many jit_exec run, one within the other
     jit_self_waits: i64 = 0, // how many entries of jit_ret_stack a nested jit_exec has to keep
     jit_ret_kept: u64[>..] = [],
 }
@@ -3798,20 +3821,20 @@ fn obj_new(es: Es&, proto: i64, cls: i64) -> i64 {
     if es.gc_free >= 0 {
         let id = es.gc_free;
         es.gc_free = es.objs[id].a;
-        es.objs[id] = Obj { proto: proto as i32, cls: cls as! i8, absent: NO_KEYS, owner_realm: owner, gc_epoch: es.gc_epoch };
+        es.objs[id] = Obj { proto: proto as i32, cls: cls as! i8, owner_realm: owner, gc_epoch: es.gc_epoch, absent: NO_KEYS };
         return id;
     }
     if es.jit_live_objs >= 0 {
         let id = es.jit_live_objs;
         if id < es.objs.len {
             es.jit_live_objs = id + 1;
-            es.objs[id] = Obj { proto: proto as i32, cls: cls as! i8, absent: NO_KEYS, owner_realm: owner, gc_epoch: es.gc_epoch };
+            es.objs[id] = Obj { proto: proto as i32, cls: cls as! i8, owner_realm: owner, gc_epoch: es.gc_epoch, absent: NO_KEYS };
             return id;
         }
         es.jit_live_objs = -1;
     }
     let id = es.objs.len;
-    es.objs.push(Obj { proto: proto as i32, cls: cls as! i8, absent: NO_KEYS, owner_realm: owner, gc_epoch: es.gc_epoch });
+    es.objs.push(Obj { proto: proto as i32, cls: cls as! i8, owner_realm: owner, gc_epoch: es.gc_epoch, absent: NO_KEYS });
     return id;
 }
 fn plain_obj(es: Es&) -> i64 { return obj_new(es, js_intrinsic(es, P_OBJECT), OC_PLAIN); }
@@ -5214,12 +5237,53 @@ fn script_mark(es: const Es&, start: i64) -> ScriptMark {
     };
 }
 
+// Scalar generation counters tracking script GC cuts/packs for es.script_cache.
+var script_cache_g_pack_gen: i64 = 1;
+var script_cache_g_cut_seq: i64 = 0;
+var script_cache_g_cut_min: i64 = -1;
+
+fn script_cache_prune(es: Es&, min_tmpl: i64) {
+    if es.script_cache.len == 0 { return; }
+    var keep: i64 = 0;
+    for i in es.script_cache.len {
+        let e = es.script_cache[i];
+        if e.tmpl >= min_tmpl { continue; }
+        es.script_cache[keep] = e;
+        keep += 1;
+    }
+    if keep == es.script_cache.len { return; }
+    es.script_cache.resize(keep);
+    es.script_cache_at.clear();
+    for i in keep {
+        let h = es.script_cache[i].hash;
+        let prev = dict_or(es.script_cache_at, h, -1);
+        es.script_cache[i].next = prev;
+        es.script_cache_at.insert(h, i);
+    }
+}
+
+fn script_cache_sync(es: Es&) {
+    if es.script_cache_pack_gen != script_cache_g_pack_gen {
+        script_cache_prune(es, es.pin_tmpl);
+        es.script_cache_pack_gen = script_cache_g_pack_gen;
+        es.script_cache_cut_seq = script_cache_g_cut_seq;
+        script_cache_g_cut_min = -1;
+    } else if es.script_cache_cut_seq != script_cache_g_cut_seq {
+        let cut = script_cache_g_cut_min;
+        if cut >= 0 { script_cache_prune(es, cut); }
+        es.script_cache_cut_seq = script_cache_g_cut_seq;
+        script_cache_g_cut_min = -1;
+    }
+}
+
 // Bootstrap code, modules and persisted CDP scripts can have template IDs
 // stored outside the closure graph. Never move or reuse this prefix.
 fn pin_scripts(es: Es&) {
+    script_cache_sync(es);
     es.scripts.clear();
     es.script_refs.clear();
     es.gc_pack_at = 128;
+    es.pin_tmpl = es.tmpls.len;
 }
 
 // The *_at helpers may append to the table being written. Keep the lookup

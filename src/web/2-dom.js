@@ -28,7 +28,7 @@ const extract = (ns, qn, element) => {
 const treeState = K.treeState = embedder?.treeState || {
   // How much of the render version comes from animation samples that differ
   // only because time went by.
-  clockSteps: 0,
+  clockSteps: 0, anyCustom: 0, anyShadows: false,
   ranges: [], iterators: [], editLog: null, liveBrands: new WeakMap(), implementations: new WeakMap(),
 };
 const PREFIX = $.symbol('prefix');
@@ -103,6 +103,47 @@ const hierarchy = why => fail('HierarchyRequestError', "Failed to execute 'inser
 const hostIncludes = (a, b) => { for (;;) { if ($.contains(a, b)) return true; const r = $.root(b), h = $.kind(r) === 11 ? $.hostOf(r) || r[THOST] : null; if (!h) return false; b = h; } };
 const typeAfter = n => { for (n = n && $.next(n); n; n = $.next(n)) if ($.kind(n) === 10) return true; return false; };
 const elementBefore = n => { for (n = n && $.prev(n); n; n = $.prev(n)) if ($.kind(n) === 1) return true; return false; };
+const mayInsertIntoDocument = (parent, node, child, replacing, nk) => {
+  let hasEl = false;
+  if (replacing !== 'all') {
+    const pels = $.kids(parent, true);
+    for (let i = 0; i < pels.length; i++) {
+      if (!replacing || pels[i] !== child) { hasEl = true; break; }
+    }
+  }
+  if (nk === 11) {
+    const kids = $.kids(node, false);
+    let n = 0;
+    for (let i = 0; i < kids.length; i++) {
+      const k = $.kind(kids[i]);
+      if (k === 1) { if (++n > 1) hierarchy('Only one element on document allowed.'); }
+      else if (k === 3 || k === 4) hierarchy('Only one element on document allowed.');
+    }
+    if (replacing === 'all') {
+      let seenEl = false, dt = 0;
+      for (let i = 0; i < kids.length; i++) {
+        const k = $.kind(kids[i]);
+        if (k === 1) seenEl = true;
+        else if (k === 10) { if (++dt > 1 || seenEl) hierarchy('Only one doctype on document allowed.'); }
+      }
+    }
+    if (n === 1) {
+      if (hasEl || (!replacing && child && $.kind(child) === 10) || (replacing !== 'all' && typeAfter(child))) hierarchy('Only one element on document allowed.');
+    }
+  } else if (nk === 1) {
+    if (hasEl || (!replacing && child && $.kind(child) === 10) || (replacing !== 'all' && typeAfter(child))) hierarchy('Only one element on document allowed.');
+  } else if (nk === 10) {
+    if (replacing !== 'all') {
+      let hasDt = false;
+      const pkids = $.kids(parent, false);
+      for (let i = 0; i < pkids.length; i++) {
+        const c = pkids[i];
+        if ($.kind(c) === 10 && !(replacing && c === child)) { hasDt = true; break; }
+      }
+      if (hasDt || elementBefore(child) || (!child && hasEl)) hierarchy('Only one doctype on document allowed.');
+    }
+  }
+};
 // May node go into parent before child (or, replacing, instead of it)?
 const mayInsert = (parent, node, child, replacing) => {
   const pk = $.kind(parent), nk = $.kind(node);
@@ -110,30 +151,17 @@ const mayInsert = (parent, node, child, replacing) => {
   if ((nk === 1 || nk === 11) && hostIncludes(node, parent)) hierarchy('The new child element contains the parent.');
   if (child && $.parent(child) !== parent) fail('NotFoundError', "Failed to execute 'insertBefore' on 'Node': The node before which the new node is to be inserted is not a child of this node.");
   if (nk === 9 || nk === 2 || (nk === 10 && pk !== 9) || ((nk === 3 || nk === 4) && pk === 9)) hierarchy(`Nodes of type '${node.nodeName}' may not be inserted inside nodes of type '${parent.nodeName}'.`);
-  if (pk !== 9) return;
-  const els = replacing === 'all' ? [] : $.kids(parent, true).filter(c => !replacing || c !== child);
-  const elementOk = () => { if (els.length || (!replacing && child && $.kind(child) === 10) || (replacing !== 'all' && typeAfter(child))) hierarchy('Only one element on document allowed.'); };
-  if (nk === 11) {
-    const kids = $.kids(node, false), n = kids.filter(c => $.kind(c) === 1).length;
-    if (n > 1 || kids.some(c => $.kind(c) === 3 || $.kind(c) === 4)) hierarchy('Only one element on document allowed.');
-    if (replacing === 'all') {
-      let seenEl = false, dt = 0;
-      for (const c of kids) {
-        if ($.kind(c) === 1) seenEl = true;
-        else if ($.kind(c) === 10) { if (++dt > 1 || seenEl) hierarchy('Only one doctype on document allowed.'); }
-      }
-    }
-    if (n === 1) elementOk();
-  } else if (nk === 1) elementOk();
-  else if (nk === 10) {
-    if (replacing !== 'all' && ($.kids(parent, false).some(c => $.kind(c) === 10 && !(replacing && c === child)) || elementBefore(child) || (!child && els.length))) hierarchy('Only one doctype on document allowed.');
-  }
+  if (pk === 9) mayInsertIntoDocument(parent, node, child, replacing, nk);
 };
 // Only active during an editing transaction. A removed subtree can
 // still be changed by the command before it rejoins the document.
 const inEdit = node => $.contains(treeState.editLog.host, node) ||
   (treeState.editLog.removed.size && treeState.editLog.removed.has($.root(node)));
 // Insert with DOM semantics: adoption, fragments, records and insertion steps.
+const plainTree = () => !treeState.editLog && !K.shadows && !K.scoped && !ranges.length && !iterators.length && !customs.size;
+// With other documents around, are both of this window's own, and has nothing
+// come from another one that could have brought shadow trees or custom elements?
+const bothHere = (a, b) => !K.docs && !K.realms || !treeState.adopted && docOf(a) === document && docOf(b) === document;
 // Can an observer hear of children that come to this node?
 const childrenWatched = node => observers.length > 0 && (watches.flags & 4) !== 0 && $.watched(node);
 // The native way looks at the nodes, and refuses when anything else has to
@@ -147,18 +175,78 @@ const simpleAppend = (parent, node) => {
   if (watched) record('childList', parent, { added: [node], prev });
   return true;
 };
+const SIMPLE_INSERT_SKIP_PARENT = new Set(['video', 'audio', 'picture', 'select', 'optgroup', 'option', 'script', 'style']);
+const SIMPLE_INSERT_SKIP_NODE = new Set([
+  'audio', 'video', 'select', 'optgroup', 'option', 'selectedcontent',
+  'script', 'style', 'link', 'meta', 'img', 'image', 'feImage',
+  'iframe', 'frame', 'object', 'embed',
+  'input', 'details', 'form',
+  'geolocation', 'usermedia', 'install',
+  'animate', 'animateMotion', 'animateTransform', 'set',
+]);
+const simpleInsert = (parent, node, before) => {
+  if (before === node || !plainTree() || treeState.anyCustom || treeState.anyShadows || !bothHere(parent, node)) return false;
+  if ($.kind(parent) !== 1 || $.parent(before) !== parent || $.parent(node) !== null) return false;
+  const nk = $.kind(node);
+  if (nk !== 1 && nk !== 3 && nk !== 8) return false;
+  const pr = $.root(parent), prk = $.kind(pr);
+  if (prk === 11 || pr === node) return false;
+  const pn = $.name(parent);
+  if (pn !== 'div' && pn !== 'span' && SIMPLE_INSERT_SKIP_PARENT.has(pn)) return false;
+  const conn = prk === 9;
+  if (nk === 1) {
+    if ($.first(node) || $.ns(node) !== 0) return false;
+    const cn = $.name(node);
+    if (cn !== 'div' && cn !== 'span' && SIMPLE_INSERT_SKIP_NODE.has(cn)) return false;
+    if (conn && (K.attrGuard || $.attr(node, 'autofocus') !== null)) return false;
+  }
+  const watched = childrenWatched(parent);
+  const prev = watched ? $.prev(before) : null;
+  rawInsert(parent, node, before);
+  if (watched) record('childList', parent, { added: [node], prev, next: before });
+  return true;
+};
 const hasElementChild = n => { for (let c = $.first(n); c; c = $.next(c)) if ($.kind(c) === 1) return true; return false; };
 const OPTION_PLACES = new Set(['select', 'optgroup', 'option']);
 // Options can also come and go in a wrapper that is inside a select.
 const holdsOptions = (parent, c) => OPTION_PLACES.has($.name(c)) || ($.kind(c) === 1 && hasElementChild(c) && !!$.closest(parent, 'select') && $.query(c, 'option', true).length > 0);
+const hasSourceElement = list => {
+  for (let i = 0; i < list.length; i++) if ($.kind(list[i]) === 1 && $.name(list[i]) === 'source') return true;
+  return false;
+};
+const anyHoldsOptions = (parent, list) => {
+  for (let i = 0; i < list.length; i++) if (holdsOptions(parent, list[i])) return true;
+  return false;
+};
+const anyFormLegend = list => {
+  for (let i = 0; i < list.length; i++) if (isFormLegend(list[i])) return true;
+  return false;
+};
+const detachedFormRadios = list => {
+  let radios = null;
+  for (let i = 0; i < list.length; i++) {
+    const c = list[i];
+    if ($.kind(c) !== 1) continue;
+    if (($.state(c) & 1) && isRadio(c)) (radios ||= []).push(c);
+    if ($.first(c)) {
+      const sub = $.query(c, 'input:checked', true);
+      for (let j = 0; j < sub.length; j++) {
+        const r = sub[j];
+        if (($.state(r) & 1) && isRadio(r)) (radios ||= []).push(r);
+      }
+    }
+  }
+  if (radios) oneOfEach(radios);
+};
 const insertNode = (parent, node, before) => {
-  if (before === null && simpleAppend(parent, node)) return node;
+  if (before === null ? simpleAppend(parent, node) : simpleInsert(parent, node, before)) return node;
   mayInsert(parent, node, before, false);
   if (before === node) before = $.next(node);
   return insertInto(parent, node, before, false);
 };
 let keepRegistries = false; // while the parser moves what it made for a shadow root
-const insertInto = (parent, node, before, quiet, moving = false) => {
+const insertInto = (parent, node, before, quiet, moving) => {
+  const mv = !!moving;
   const frag = $.kind(node) === 11;
   const list = frag ? $.kids(node, false) : [node];
   if (!list.length) return node;
@@ -167,57 +255,72 @@ const insertInto = (parent, node, before, quiet, moving = false) => {
   const from = K.docs || K.realms ? docOf(node) : null;
   const batch = watchCustom() ? [] : null;
   if (frag) {
-    if ((ranges.length || iterators.length) && rangesReach(node)) for (const c of list) rangesRemove(c, node, false, 0); // each is the first when it goes
+    if ((ranges.length || iterators.length) && rangesReach(node)) for (let i = 0; i < list.length; i++) rangesRemove(list[i], node, false, 0); // each is the first when it goes
     if (observers.length) record('childList', node, { removed: list });
-    if (batch && $.connected(node)) for (const c of list) disconnectCustom(c, batch, false);
-  } else if ($.parent(node)) { if ($.name(node) === 'option') keepChoice(node); removeNode(node, false, batch, moving); }
+    if (batch && $.connected(node)) for (let i = 0; i < list.length; i++) disconnectCustom(list[i], batch, false);
+  } else if ($.parent(node)) { if ($.name(node) === 'option') keepChoice(node); removeNode(node, false, batch, mv); }
   if (ranges.length && before) rangesInsert(parent, indexOf(before), list.length);
   const prev = observers.length && !quiet ? (before ? $.prev(before) : $.last(parent)) : null;
   if (treeState.editLog) {
     const inside = inEdit(parent);
-    for (const child of list) if (inside || treeState.editLog.removed.has(child)) {
-      treeState.editLog.changes.push({ target: parent, child, add: true, next: before });
+    for (let i = 0; i < list.length; i++) {
+      const child = list[i];
+      if (inside || treeState.editLog.removed.has(child)) {
+        treeState.editLog.changes.push({ target: parent, child, add: true, next: before });
+      }
     }
   }
-  for (const c of list) rawInsert(parent, c, before);
+  for (let i = 0; i < list.length; i++) rawInsert(parent, list[i], before);
   if (observers.length && !quiet) record('childList', parent, { added: list, prev, next: before });
   if (K.shadows) slotsAfterInsert(parent, list);
-  if (from && from !== docOf(parent)) for (const c of list) {
-    clearForeignSheets(c,docOf(parent));
-    if (!keepRegistries) adoptRegistries(c, docOf(parent));
-    K.imagesAdopted(c);
-    if (batch) for (const el of customTree(c)) ceQueue(batch, el, 'adoptedCallback', [from, docOf(parent)]);
+  if (from && from !== docOf(parent)) {
+    treeState.adopted = true;
+    const to = docOf(parent);
+    for (let i = 0; i < list.length; i++) {
+      const c = list[i];
+      clearForeignSheets(c, to);
+      if (!keepRegistries) adoptRegistries(c, to);
+      K.imagesAdopted(c);
+      if (batch) {
+        const els = customTree(c);
+        for (let j = 0; j < els.length; j++) ceQueue(batch, els[j], 'adoptedCallback', [from, to]);
+      }
+    }
   }
   const name = $.kind(parent) === 1 ? $.name(parent) : '';
   if (name === 'video' || name === 'audio') {
     K.syncTextTracks(parent);
-    if (list.some(c => $.kind(c) === 1 && $.name(c) === 'source')) K.mediaSource(parent);
+    if (hasSourceElement(list)) K.mediaSource(parent);
   }
   if (name === 'picture') {
-    for (const c of list) {
+    for (let i = 0; i < list.length; i++) {
+      const c = list[i];
       if ($.kind(c) !== 1) continue;
       const cn = $.name(c);
       if (cn === 'img') K.image(c, true);
       else if (cn === 'source') for (let s = $.next(c); s; s = $.next(s)) if ($.kind(s) === 1 && $.name(s) === 'img') K.image(s, true);
     }
   }
-  if (OPTION_PLACES.has(name) || list.some(c => holdsOptions(parent, c))) K.optionsChanged(parent, list);
+  if (OPTION_PLACES.has(name) || anyHoldsOptions(parent, list)) K.optionsChanged(parent, list);
   if (name === 'script' && $.connected(parent)) { K.scriptFilled(parent); K.script(parent); }
   else if (name === 'style' && $.connected(parent)) K.style(parent);
   if (K.attrGuard && $.connected(parent) && docOf(parent) === document) K.hideNonces(list);
-  if ($.connected(parent)) inserted(list,batch,moving);
-  else if (name && $.closest(parent, 'form')) {
-    const radios = list.flatMap(c => $.kind(c) === 1 ? [c, ...$.first(c) ? $.query(c, 'input:checked', true) : []] : []).filter(c => $.state(c) & 1 && isRadio(c));
-    if (radios.length) oneOfEach(radios);
-  }
+  if ($.connected(parent)) inserted(list, batch, mv);
+  else if (name && $.closest(parent, 'form')) detachedFormRadios(list);
   if (batch && !$.connected(parent)) {
-    if (faceReactions) for (const c of list) for (const el of customTree(c)) ceFormState(batch, el);
-    if (faceReactions && list.some(isFormLegend)) ceFieldset(batch, parent);
+    if (faceReactions) {
+      for (let i = 0; i < list.length; i++) {
+        const els = customTree(list[i]);
+        for (let j = 0; j < els.length; j++) ceFormState(batch, els[j]);
+      }
+      if (anyFormLegend(list)) ceFieldset(batch, parent);
+    }
     ceFlush(batch);
   }
   return node;
 };
-const removeNode = (node, quiet, batch, moving = false) => {
+const removeNode = (node, quiet, batch, moving) => {
+  const mv = !!moving;
   const parent = $.parent(node);
   if (!parent) return;
   const was = K.docs || K.realms ? docOf(node) : null;
@@ -227,9 +330,9 @@ const removeNode = (node, quiet, batch, moving = false) => {
   const nextPic = pn === 'picture' && nk === 1 && $.name(node) === 'source' ? $.next(node) : null;
   const act = wasConnected ? $.focus() : null;
   if (act && encloses(node, act)) $.focus(null);
-  if (wasConnected) K.keepTabPlace(node, moving);
-  if (K.pointing && !moving) K.pointedRemoved(node);
-  if (ranges.length || iterators.length) rangesRemove(node, parent, moving);
+  if (wasConnected) K.keepTabPlace(node, mv);
+  if (K.pointing && !mv) K.pointedRemoved(node);
+  if (ranges.length || iterators.length) rangesRemove(node, parent, mv);
   const slot = K.shadows ? slotOf(node) : null;
   if (treeState.editLog && inEdit(parent)) {
     treeState.editLog.changes.push({ target: parent, child: node, add: false, next: $.next(node) });
@@ -250,10 +353,10 @@ const removeNode = (node, quiet, batch, moving = false) => {
     K.mediaRemoved();
     // When a different window performs the removal, the old document
     // still owns the browsing contexts of the removed subtree.
-    const movingRoot = moving ? node : null;
+    const movingRoot = mv ? node : null;
     if (was && was !== document) was[FRAMES_GONE]?.(movingRoot, node);
     else K.framesGone(movingRoot, node);
-    if (!moving) (was && was !== document ? K.keeperOf(was) ?? K : K).topGone();
+    if (!mv) (was && was !== document ? K.keeperOf(was) ?? K : K).topGone();
   }
   if (observers.length) {
     if (!quiet) record('childList', parent, { removed: [node], prev, next });
@@ -262,10 +365,13 @@ const removeNode = (node, quiet, batch, moving = false) => {
   if (K.shadows) slotsAfterRemove(parent, node, slot);
   if ((wasConnected && watchCustom()) || (faceReactions && nk === 1)) {
     const reactions = batch || [];
-    if (wasConnected) disconnectCustom(node, reactions, moving);
-    else if (!moving) for (const el of customTree(node)) ceFormState(reactions, el);
+    if (wasConnected) disconnectCustom(node, reactions, mv);
+    else if (!mv) {
+      const els = customTree(node);
+      for (let i = 0; i < els.length; i++) ceFormState(reactions, els[i]);
+    }
     if (faceReactions) {
-      if (!moving && isFormLegend(node)) ceFieldset(reactions, parent);
+      if (!mv && isFormLegend(node)) ceFieldset(reactions, parent);
       ceRetargetSubtree(reactions, $.root(parent), node);
     }
     if (!batch) ceFlush(reactions);
@@ -737,7 +843,15 @@ const ParentNode = {
     if (act && encloses(n, act)) $.focus(act);
   },
   querySelector(s) { if (s === undefined) needCount(1, $.argumentCount(), "'querySelector'"); return query(this, s, false); },
-  querySelectorAll(s) { const w = peerRealm(this); if (w) return w[$.kind(this) === 9 ? 'Document' : $.kind(this) === 11 ? 'DocumentFragment' : 'Element'].prototype.querySelectorAll.apply(this, arguments); need(1, arguments, "'querySelectorAll'"); return nodeList(query(this, s, true)); },
+  querySelectorAll(s) {
+    const w = peerRealm(this);
+    if (w) {
+      const fn = w[$.kind(this) === 9 ? 'Document' : $.kind(this) === 11 ? 'DocumentFragment' : 'Element'].prototype.querySelectorAll;
+      return s === undefined && $.argumentCount() === 0 ? fn.call(this) : fn.call(this, s);
+    }
+    if (s === undefined) needCount(1, $.argumentCount(), "'querySelectorAll'");
+    return nodeList(query(this, s, true));
+  },
 };
 const hostTop = n => { for (;;) { const r = $.root(n), h = $.kind(r) === 11 ? $.hostOf(r) : null; if (!h) return r; n = h; } };
 const ChildNode = {
@@ -842,7 +956,7 @@ const viewless = n => { const d = $.kind(n) === 9 ? n : n.ownerDocument; return 
 const DocumentOrShadow = {
   elementFromPoint(x, y) {
     if (!$.isNode(this) || ($.kind(this) !== 9 && !isRoot(this))) illegal();
-    need(2, arguments, "'elementFromPoint' on 'Document'");
+    if (y === undefined) needCount(2, $.argumentCount(), "'elementFromPoint' on 'Document'");
     x = finiteArg(x, "'elementFromPoint' on 'Document'"); y = finiteArg(y, "'elementFromPoint' on 'Document'");
     K.motionCheck();
     const e = viewless(this) ? null : K.hitTest(x, y);
@@ -850,7 +964,7 @@ const DocumentOrShadow = {
   },
   elementsFromPoint(x, y) {
     if (!$.isNode(this) || ($.kind(this) !== 9 && !isRoot(this))) illegal();
-    need(2, arguments, "'elementsFromPoint' on 'Document'");
+    if (y === undefined) needCount(2, $.argumentCount(), "'elementsFromPoint' on 'Document'");
     x = finiteArg(x, "'elementsFromPoint' on 'Document'"); y = finiteArg(y, "'elementsFromPoint' on 'Document'");
     K.motionCheck();
     const out = [];
@@ -1196,9 +1310,7 @@ const byClass = (root, names) => {
     const c = tokensOf(names);
     return collection(() => {
       if (!c.length) return [];
-      if (docOf(root).compatMode !== 'BackCompat') return $.query(root, c.map(x => '.' + CSS.escape(x)).join(''), true);
-      const low = c.map(lc);
-      return $.query(root, '[class]', true).filter(e => { const l = tokensOf(lc($.attr(e, 'class'))); return low.every(x => l.includes(x)); });
+      return $.query(root, c.map(x => '.' + CSS.escape(x)).join(''), true, quirky(root));
     });
   });
 };
@@ -1216,11 +1328,11 @@ const nullStr = v => (v === null ? '' : str(v));
 // provides its own setAttribute method.
 const setStringAttribute = (el, n, v) => {
   v = str(v);
-  // These names have no element-specific insertion steps. Preserve
+  // Most names mean nothing to the prelude on most elements. Preserve
   // attribute node identity, observer records and upgrade callbacks.
   const watchedId = faceReactions && n === 'id' && $.root(el)[CE_FORM_IDS]?.size;
-  if ((n === 'class' || n === 'id' || (n === 'style' && !K.attrGuard) || n === 'role' || n === 'title' || n.startsWith('data-') || (n.startsWith('aria-') && !el[ARIA_REFS])) &&
-      !watchedId && !treeState.editLog && !mayObserveAttr(el, n, null) && !el[ATTRS] && !el[UP]) {
+  if (!watchedId && !(K.attrGuard && n === 'style') && !(faceReactions && (n === 'form' || n === 'disabled')) && !(el[ARIA_REFS] && n.startsWith('aria-')) &&
+      !treeState.editLog && !mayObserveAttr(el, n, null) && !el[ATTRS] && !el[UP] && !$.followed(el, n)) {
     $.setAttr(el, n, v);
     return;
   }
@@ -1317,11 +1429,11 @@ class Element extends Node {
     checkElementReceiver(this);
     if (v === undefined) needCount(2, $.argumentCount(), "'setAttribute' on 'Element'");
     n = str(n);
-    v = K.typesNeeded || K.realms ? K.typeOrText(v) : str(v);
+    if (typeof v !== 'string') v = K.typesNeeded || K.realms ? K.typeOrText(v) : str(v);
     if (!okAttrName(n)) badChar(`Failed to execute 'setAttribute' on 'Element': '${n}' is not a valid attribute name.`);
     if (htmlNames(this)) n = lc(n);
     if (K.typesNeeded || K.typedName(n)) v = K.attrText(this, n, null, v);
-    else if (K.realms) v = str(v);
+    else if (typeof v !== 'string') v = str(v);
     setStringAttribute(this, n, v);
   }
   setAttributeNS(ns, n, v) {
@@ -1381,7 +1493,7 @@ class Element extends Node {
     // Its internals don't show what the element had before it was a custom one.
     return makeShadow(this, mode, { registry, early: !this[UP] && !this[CE_UPGRADING], delegatesFocus: !!init.delegatesFocus, slotAssignment: slots, clonable: !!init.clonable, serializable: !!init.serializable, referenceTarget: init.referenceTarget === undefined || init.referenceTarget === null ? null : str(init.referenceTarget) });
   }
-  get shadowRoot() { checkElementReceiver(this); if (!K.shadows && !K.realms) return null; const r = $.shadow(this, false); return r && this[SMODE] !== 'closed' ? r : null; }
+  get shadowRoot() { checkElementReceiver(this); if (!K.shadows && !treeState.anyShadows) return null; const r = $.shadow(this, false); return r && this[SMODE] !== 'closed' ? r : null; }
   closest(s) { if (s === undefined) needCount(1, $.argumentCount(), "'closest' on 'Element'"); const r = $.closest(this, str(s), quirky(this)); if (r === undefined) fail('SyntaxError', `Failed to execute 'closest' on 'Element': '${s}' is not a valid selector.`); return r; }
   matches(s) { if (s === undefined) needCount(1, $.argumentCount(), "'matches' on 'Element'"); const r = $.matches(this, str(s), quirky(this)); if (r === undefined) fail('SyntaxError', `Failed to execute 'matches' on 'Element': '${s}' is not a valid selector.`); return r; }
   webkitMatchesSelector(s) { need(1, arguments, "'webkitMatchesSelector' on 'Element'"); return this.matches(s); }
@@ -1547,13 +1659,10 @@ mixin(Element, ChildNode);
 mixSiblings(Element);
 tag(Element, 'Element');
 unscopable(Element, ...CHILD, ...PARENT, 'slot');
-const attrChanged = (el, n, old, v, ns, own = false) => {
-  if (K.attrGuard && !ns && !own && v !== null && (n === 'style' || n.startsWith('on'))) K.attrGuard(el, n, v);
-  if (!ns && n.startsWith('aria-') && el[ARIA_REFS]) delete el[ARIA_REFS][n];
-  if (!ns && (n === 'popovertarget' || n === 'commandfor') && el[AIM]) delete el[AIM][n];
-  if (treeState.editLog && !ns && old !== v && inEdit(el)) treeState.editLog.changes.push({ target: el, name: n, old, value: v });
-  if (observers.length) record('attributes', el, { name: n, ns, old });
-  const t = $.name(el);
+const imgCoState = x => (x === null ? 0 : lc(x) === 'use-credentials' ? 2 : 1);
+const IMG_RP_RE = /^(no-referrer|no-referrer-when-downgrade|same-origin|origin|strict-origin|origin-when-cross-origin|strict-origin-when-cross-origin|unsafe-url)$/i;
+const imgRpState = x => (x !== null && IMG_RP_RE.test(x) ? lc(x) : '');
+const attrChangedSpecial = (el, t, n, old, v, ns) => {
   if ((t === 'animate' || t === 'animateMotion' || t === 'animateTransform' || t === 'set') && $.ns(el) === 1 && $.connected(el)) svgMount(el);
   if (t === 'style' && n === 'type' && !ns && $.ns(el) === 1 && $.connected(el)) K.style(el);
   if (K.svgObject && t === 'svg' && !ns && (n === 'width' || n === 'height' || n === 'viewBox' || n === 'style') && el === document.documentElement) K.sendIntrinsic();
@@ -1565,7 +1674,6 @@ const attrChanged = (el, n, old, v, ns, own = false) => {
     }
   }
   if (!ns) {
-    if (n !== 'class' && n !== 'id') {
     if (t === 'input' && (n === 'src' || n === 'type') && lc($.attr(el, 'type') || '') === 'image') K.image(el, true);
     if (t === 'input' && n === 'type') K.typeChanged(el, old, v);
     else if (t === 'input' && n === 'multiple') K.multipleChanged(el);
@@ -1574,11 +1682,9 @@ const attrChanged = (el, n, old, v, ns, own = false) => {
     else if ((t === 'option' || t === 'optgroup') && n === 'disabled') K.optionEnabled(el);
     else if (t === 'select' && (n === 'multiple' || n === 'size')) { if (n === 'multiple' && old === null && v !== null) K.selectWidened(el); K.selectChanged(el, n === 'multiple' && v === null); }
     else if (t === 'img' && (n === 'src' || n === 'srcset' || n === 'sizes' || n === 'crossorigin' || n === 'referrerpolicy')) {
-      const coState = x => x === null ? 0 : lc(x) === 'use-credentials' ? 2 : 1;
-      const rpState = x => x !== null && /^(no-referrer|no-referrer-when-downgrade|same-origin|origin|strict-origin|origin-when-cross-origin|strict-origin-when-cross-origin|unsafe-url)$/i.test(x) ? lc(x) : '';
       const relevant = n === 'src' || n === 'srcset' || n === 'sizes'
-        || (n === 'crossorigin' && coState(old) !== coState(v))
-        || (n === 'referrerpolicy' && rpState(old) !== rpState(v));
+        || (n === 'crossorigin' && imgCoState(old) !== imgCoState(v))
+        || (n === 'referrerpolicy' && imgRpState(old) !== imgRpState(v));
       if (relevant) K.image(el, true);
     }
     else if (t === 'img' && n === 'loading') K.imageDue(el);
@@ -1614,15 +1720,30 @@ const attrChanged = (el, n, old, v, ns, own = false) => {
       if (t === 'input' && (n === 'name' || n === 'form')) K.radioRegrouped(el);
     }
     // setting an inline handler's attribute replaces the handler
-    if (n[0] === 'o' && n[1] === 'n' && `on${n.slice(2)}` in el) {
-      const type = n.slice(2), win = /^(body|frameset)$/.test(t) && BODY_EVENTS.has(type) ? G : el, h = win[HAND];
+    if (n.charCodeAt(0) === 111 && n.charCodeAt(1) === 110 && `on${n.slice(2)}` in el) {
+      const type = n.slice(2), win = (t === 'body' || t === 'frameset') && BODY_EVENTS.has(type) ? G : el, h = win[HAND];
       if (h && type in h) delete h[type];
       if (win !== el && el !== G.document.body) (h || hide(win, HAND, {}))[type] = v === null ? null : inlineHandler(el, type);
       const arr = v === null ? win[LIST] && win[LIST].get(type) : listOf(win, type);
-      if (arr) { const i = arr.findIndex(l => l.handler); if (v === null) { if (i >= 0) { arr[i].gone = true; arr.splice(i, 1); } } else if (i < 0) arr.push({ handler: true, capture: false }); }
-    }
+      if (arr) {
+        let idx = -1;
+        for (let i = 0; i < arr.length; i++) if (arr[i].handler) { idx = i; break; }
+        if (v === null) { if (idx >= 0) { arr[idx].gone = true; arr.splice(idx, 1); } }
+        else if (idx < 0) arr.push({ handler: true, capture: false });
+      }
     }
   }
+};
+const attrChanged = (el, n, old, v, ns, own) => {
+  if (K.attrGuard && !ns && !own && v !== null && (n === 'style' || n.startsWith('on'))) K.attrGuard(el, n, v);
+  if (!ns && n.charCodeAt(0) === 97 && n.startsWith('aria-') && el[ARIA_REFS]) delete el[ARIA_REFS][n];
+  if (!ns && (n === 'popovertarget' || n === 'commandfor') && el[AIM]) delete el[AIM][n];
+  if (treeState.editLog && !ns && old !== v && inEdit(el)) treeState.editLog.changes.push({ target: el, name: n, old, value: v });
+  if (observers.length) record('attributes', el, { name: n, ns, old });
+  const t = $.name(el);
+  // Keep attr_follow in ks_web.goose in sync: only what it names has a
+  // follow-up there.
+  if (ns || $.followed(el, n)) attrChangedSpecial(el, t, n, old, v, ns);
   const def = el[UP];
   const observed = def && def.observed.includes(n);
   const recalc = faceReactions && !ns && old !== v && (n === 'form' || n === 'disabled' || n === 'id');
@@ -1643,7 +1764,7 @@ const attrChanged = (el, n, old, v, ns, own = false) => {
 // --------------------------------------------------------------- shadows
 const ASSIGNED = $.symbol('assigned'), MANUAL = $.symbol('manual');
 const makeShadow = (host, mode, options) => {
-  domWatch[20] = true; K.shadows = true;
+  domWatch[20] = true; K.shadows = treeState.anyShadows = true;
   if (options.clonable) treeState.cloneShadows = true;
   hide(host, SMODE, mode);
   const s = $.shadow(host, true, mode === 'closed');
@@ -1719,9 +1840,9 @@ const ceStrings = seq => {
 };
 // The upgrade candidates are a snapshot in shadow-including tree order.
 // Iterating with a stack also handles deeply nested shadow trees.
-const watchCustom = () => customs.size || K.realms || K.scoped;
+const watchCustom = () => customs.size || treeState.anyCustom > 0;
 const customTree = root => {
-  if (!K.shadows && !K.realms) {
+  if (!K.shadows && !treeState.anyShadows) {
     const kind = $.kind(root);
     if (kind === 1) return $.first(root) ? inclusive(root) : [root];
     return kind === 9 || kind === 11 ? $.query(root, '*', true) : [];
@@ -1814,15 +1935,20 @@ const ceQueue = (batch, el, method, args = []) => {
   list.push([cb,args]);
   batch.push(el);
 };
+const ceRunOne = (cb, el, args) => { try { Reflect.apply(cb, el, args); } catch (e) { report(e); } };
 const ceFlush = batch => {
-  for (const el of batch) {
+  for (let i = 0; i < batch.length; i++) {
+    const el = batch[i];
     const list = el[CE_QUEUE];
-    while (list?.length) {
-      const [cb,args] = list.shift();
-      if (cb) guarded(() => Reflect.apply(cb, el, args));
-      else if (el[UP] === undefined) upgrade(el, $.connected(el));
+    if (list) {
+      while (list.length) {
+        const item = list.shift();
+        const cb = item[0];
+        if (cb) ceRunOne(cb, el, item[1]);
+        else if (el[UP] === undefined) upgrade(el, $.connected(el));
+      }
+      delete el[CE_QUEUE];
     }
-    if (list) delete el[CE_QUEUE];
   }
 };
 const ceCallback = (el,method,...args) => {
@@ -1993,6 +2119,7 @@ class CustomElementRegistry {
       if (def.formAssociated) for (const key of ['formAssociatedCallback','formResetCallback','formDisabledCallback','formStateRestoreCallback']) callback(key);
     } finally { data.running = false; }
     data.defs.set(name, def);
+    treeState.anyCustom = (treeState.anyCustom || 0) + 1;
     if (def.formAssociatedCallback || def.formDisabledCallback) faceReactions = domWatch[5] = true;
     data.ctors.set(ctor, def);
     if (this === defaultRegistry) {
@@ -2001,7 +2128,7 @@ class CustomElementRegistry {
     }
     const candidates = [];
     for (const d of data.global ? [G.document] : data.docs.map(w => w.deref())) if (d) {
-      const all = K.shadows || K.realms ? customTree(d) : $.query(d, '*', true);
+      const all = K.shadows || treeState.anyShadows ? customTree(d) : $.query(d, '*', true);
       for (const el of all) if (el[UP] === undefined && $.name(el) === tag && customName(el) === name && registryFor(el) === this) candidates.push(el);
     }
     for (const el of candidates) if (el[UP] === undefined) upgrade(el, $.connected(el));
@@ -2081,6 +2208,8 @@ const datasetOf = el => cached(el, 'dataset', () => {
     const n = name(k);
     if (n === null) fail('SyntaxError', `Failed to set a named property '${k}' on 'DOMStringMap': '${k}' is not a valid property name.`);
     if (!okAttrName(n)) badChar(`Failed to set a named property '${k}' on 'DOMStringMap': '${n}' is not a valid attribute name.`);
+    // One with a namespace can have the same name.
+    if (!treeState.namesTwice) { setStringAttribute(el, n, v); return; }
     const x = findAttrNS(el, null, n);
     putAttr(el, x || { name: n, local: n, i: 0, ns: null }, str(v));
   };
@@ -2465,3 +2594,20 @@ class DOMRectList {
 hide(DOMRectList.prototype, Symbol.iterator, Array.prototype[Symbol.iterator]);
 const rectList = l => $.list(l.map(r => makeRect(r[0], r[1], r[2], r[3])), DOMRectList.prototype);
 tag(DOMRectList, 'DOMRectList');
+if (K._prejit) K._prejit.push(
+  prevElement, hostIncludes, mayInsert, mayInsertIntoDocument, plainTree, bothHere, childrenWatched,
+  simpleAppend, simpleInsert, holdsOptions, anyHoldsOptions, insertNode, insertInto, removeNode,
+  inserted, nowIn, attrChanged, attrChangedSpecial, ceQueue, ceFlush, ceRunOne, watchCustom,
+  Node.prototype.insertBefore, Node.prototype.appendChild, Node.prototype.removeChild,
+  ParentNode.querySelector, ParentNode.querySelectorAll, DocumentOrShadow.elementFromPoint,
+  cachedMetrics, cachedRect, cacheGeometry, attrLookupName, tokensOf,
+  Element.prototype.getAttribute, Element.prototype.hasAttribute, Element.prototype.removeAttribute,
+  Element.prototype.matches, Element.prototype.closest,
+  Object.getOwnPropertyDescriptor(Element.prototype, 'shadowRoot').get,
+  Object.getOwnPropertyDescriptor(Element.prototype, 'tagName').get,
+  Object.getOwnPropertyDescriptor(Node.prototype, 'nodeName').get,
+  Object.getOwnPropertyDescriptor(Node.prototype, 'ownerDocument').get,
+  Object.getOwnPropertyDescriptor(Node.prototype, 'parentElement').get,
+  Object.getOwnPropertyDescriptor(Element.prototype, 'classList').get,
+  Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'style').get
+);

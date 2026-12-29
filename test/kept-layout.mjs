@@ -35,6 +35,15 @@ const cases = {
   'positioned in a kept box': [`${flex}<div id=t style="position:relative;height:90px"><div><b style="position:absolute;bottom:0;right:10%">a</b></div></div>`, 't.style.height="50px"', 't.style.position="static"', 't.style.transform="translate(3px)"'],
   'baselines': ['<div style="display:flex;align-items:baseline"><p id=t>a</p><div><p style="margin:9px">b</p></div><div style="font-size:30px">c</div></div>', 't.style.fontSize="50px"', 't.style.paddingTop="30px"'],
   'table around kept boxes': [`<table><tr><td id=t>a<td><table><tr><td>${text}<td>b</table><tr><td><div>${text}</div><td>c</table>`, 't.textContent="supercalifragilistic"', 't.colSpan=2', 't.style.height="90px"'],
+  'cells of kept rows': [`${flex}<style>td{padding:3%;height:40px}</style><table style="width:300px"><tr><td id=t>a<td rowspan=2 style="vertical-align:bottom">${text}<tr><td>b<tr><td colspan=2><p>${text}</p></table>`,
+    't.textContent="supercalifragilistic"', 't.textContent="b"', 't.style.verticalAlign="top"', 't.parentNode.parentNode.append(t.parentNode)', 't.rowSpan=3', 't.style.width="70%"', 't.remove()'],
+  'borders that cells share': [`${flex}<table id=t style="border-collapse:collapse"><tr><td id=u>a<td>b<tbody><tr style="border:3px solid"><td>${text}<td>c</table>`,
+    'u.style.border="9px solid red"', 'u.textContent="ab"', 't.style.borderCollapse="separate"', 't.style.borderCollapse="collapse"', 'u.style.borderStyle="hidden"', 't.rows[1].style.border="0"'],
+  'columns and rows that are not there': [`${flex}<table><col><col id=t><tr><td>a<td>${text}<td id=u>c<tr><td colspan=2>d e f<td>g</table>`,
+    't.style.visibility="collapse"', 'u.textContent="longer"', 't.style.visibility=""', 'u.parentNode.style.visibility="collapse"', 'u.textContent="c"'],
+  'shares of the height of a cell': [`${flex}<table id=t style="height:200px"><tr><td><div style="height:50%;overflow:auto">${text.repeat(9)}</div><td id=u>b<tr><td>c<td><img style="height:100%;width:9px"></table>`,
+    'u.textContent="longer"', 't.style.height="90px"', 'u.style.height="80%"', 't.style.height=""', 'u.innerHTML="a<br>b<br>c"'],
+  'a cell measured after it is laid out': [`${flex}<div style="display:flex;flex-direction:column;width:200px"><div style="display:flex"><table style="height:300px"><tr><td><p style="margin:0 10%;width:300px">a</p><td id=t>b</table></div></div>`, 't.textContent="longer"', 't.style.padding="5%"'],
   'a legend that grows': ['<div style="display:flex"><fieldset><legend id=t>a</legend><p>b</p></fieldset></div>', 't.style.fontSize="40px"', 't.textContent=""'],
   'scrollers': [`${flex}<div style="overflow:auto;height:60px"><p id=t>a</p><div style="overflow:auto;height:40px">${text.repeat(9)}</div></div>`, 't.style.height="99px"', 't.parentNode.scrollTop=30', 't.style.width="2000px"', 't.remove()'],
   'below a line clamp': [`${flex}<div style="display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden"><p id=t>a</p><div><p>b</p><p>c</p></div><div style="padding:5px">d</div></div>`, 't.innerHTML="a<br>b<br>c"', 't.textContent="a"'],
@@ -44,11 +53,18 @@ const cases = {
   'slots': [`${flex}<div id=t><b>a</b><i slot=s>b</i></div>`, 't.attachShadow({mode:"open"}).innerHTML="<p><slot name=s></slot></p><div style=display:flex><slot>none</slot></div>"', 't.firstChild.slot="s"', 't.lastChild.textContent="c"', 't.firstChild.remove()'],
   'form controls': [`${flex}<p><input id=t value=a> <textarea id=u>b</textarea> <select id=s><option>a<option>a longer one</select></p><p>c</p>`, 't.value="bb"', 'u.value="c\\n".repeat(9)', 's.options[0].text="the longest of them"'],
   'details': [`${flex}<details id=t><summary>a</summary><div style="display:flex"><p>b</p></div></details><p>c</p>`, 't.open=true', 't.lastChild.append("d")', 't.open=false'],
+  'a share of a height in a measured grid': [`${flex}<div style="display:flex">${text} ${text} ${text}<table><tr><th><div style="display:grid;height:70px"><table><tr><td style="height:100%">a</table><p style="padding:2%">${text} ${text}</p></div></table></div><style id=t></style><i id=u></i>`, 't.sheet.disabled=true', 'u.textContent="b"'],
+  'a line clamp in a kept box': [`<div style="display:flex">${text}<section style="display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;min-width:0;flex:1 1 0">${text} ${text}<p>${text}</p></section><p id=t style="width:20px">a</p></div>`, 't.style.width="400px"', 't.style.width="450px"', 't.style.width="20px"', 't.style.width="450px"'],
   'aspect ratio and grid areas': [`<div style="display:grid;grid-template-columns:auto 1fr;width:400px"><div id=t>a</div><div style="aspect-ratio:2">b</div><div style="min-width:50%;display:grid"><p>c</p></div></div>`, 't.textContent="a longer text"', 't.style.gridColumn="span 2"'],
   'style sheets': [`${flex}<style id=t>.x{color:red}</style><style id=u>p::before{content:"x"}</style><ol class=x><li>a</li><li>b</li></ol><div style="display:grid;font-size:1rem;width:10rem"><p class=x>${text}</p></div>`,
     't.textContent+=".none{width:3px}"', 't.sheet.insertRule("li::marker{font-size:2em}")', 'u.disabled=true', 't.textContent=".x{padding:9px}"', 't.textContent="html{font-size:20px}"', 't.textContent="@counter-style n{system:cyclic;symbols:nnn}li{list-style:n inside}"', 't.remove()'],
   'a sheet that is adopted': [`${flex}<div style="display:flex"><p class=x>a</p><b>b</b></div>`, 'const a=new CSSStyleSheet(); a.replaceSync(".x{margin:9px}p+b{float:left}"); document.adoptedStyleSheets=[a]', 'document.adoptedStyleSheets=[]'],
   'moved and hidden': [`${flex}<section><p>a</p></section><section id=t><div style="display:flex"><p>b</p></div></section>`, 't.previousSibling.before(t)', 't.hidden=true', 't.hidden=false', 't.style.display="contents"'],
+  'a dialog comes and goes': [`${flex}<p>a</p><div><dialog id=t><p>a</p><p>b</p></dialog><p id=u>${text}</p></div>`, 't.showModal()', 't.lastChild.textContent="longer text"', 'u.textContent="b"', 'u.parentNode.before("c")', 't.close()', 't.show()', 't.close()'],
+  'a popover comes and goes': [`${flex}<ol><li>a<li id=t popover>b<p>c</p></li><li id=u>d</ol>`, 't.showPopover()', 't.firstChild.data="e"', 'u.before(document.createElement("li"))', 't.hidePopover()', 't.remove()'],
+  'text in a box out of the flow': [`${flex}<div style="position:fixed;right:0;top:9px"><p id=t>a</p><p>b</p></div><div style="position:relative">${flex}<div style="position:absolute;bottom:0"><p id=u>a</p><p>b</p></div></div>`, 't.textContent="longer text"', 'u.textContent="longer text"', 't.remove()'],
+  'a page that is scrolled': [`${flex}<p id=t>a</p>${`<p>${text}</p>`.repeat(40)}<button id=u>a</button>${flex.repeat(20)}`, 'scrollTo(0,300);t.style.height="90px"', 't.textContent="longer text"', 'u.before("b")', 'u.focus()', 't.after(u)', 'u.blur()'],
+  'a box that is scrolled': [`${flex}<div style="overflow:auto;height:90px"><p id=t>a</p>${`<p>${text}</p>`.repeat(9)}<p id=u>b</p></div>`, 't.parentNode.scrollTop=70;t.style.height="50px"', 'u.textContent="longer text"', 't.remove()'],
 };
 
 function tools() {
@@ -195,6 +211,37 @@ try {
   }
   assert.deepEqual(wrong, [], wrong.join('\n'));
 
+  // Text right in a scroller stays where it was scrolled to.
+  const log = await open(`<div id=t style="overflow:auto;width:30px;height:60px">${'a b c d e f '.repeat(9)}</div><p id=u>a</p>`);
+  assert.deepEqual(await log.evaluate(`{ const u = document.getElementById('u'), t = document.getElementById('t'); t.scrollTop = 40; [1, 2, 3].map(i => { u.append(document.createElement('p')); return t.scrollTop; }); }`), [40, 40, 40]);
+
+  // What was on a page and is gone neither costs time nor hides a change of what takes its place in memory.
+  const past = await open('<style>#w p{margin:0}</style><div id=w></div><div style="display:flex"><p id=t>a</p></div>');
+  const cdp = await past.context().newCDPSession(past);
+  await past.evaluate(`{
+    globalThis.read = () => document.body.offsetHeight;
+    globalThis.add = n => { const s = document.createElement('div'); s.innerHTML = '<div><p>a</p></div>'.repeat(n); w.append(s); return s; };
+    globalThis.steps = () => { const from = performance.now(); for (let i = 0; i < 300; i++) { t.textContent = 'text ' + i; read(); } return performance.now() - from; };
+    read(); steps(); 0;
+  }`);
+  await past.evaluate(`{ add(30); read(); for (const e of w.querySelectorAll('*')) e.style.height = '30px'; w.replaceChildren(); read(); 0; }`);
+  await cdp.send('HeapProfiler.collectGarbage');
+  assert.equal(await past.evaluate(`{
+    document.documentElement.style.fontSize = '17px';
+    read(); read(); add(30); read(); read();
+    [...w.querySelectorAll('p')].filter(e => { const was = read(); e.style.height = '50px'; return read() === was; }).length;
+  }`), 0, 'changes were missed');
+  // Also when all styles are worked out again before the next layout, and there are more of them than before.
+  await past.evaluate(`{ globalThis.restyle = n => { document.head.append(Object.assign(document.createElement('style'), {textContent: 'html{outline-width:' + n + 'px}'})); }; w.replaceChildren(); restyle(1); read(); }`);
+  await cdp.send('HeapProfiler.collectGarbage');
+  assert.equal(await past.evaluate(`[...add(60).querySelectorAll('p')].forEach((e, i) => e.style.width = i + 'px'); restyle(2); read(); w.lastChild.style.height = '9px'; [w.offsetHeight, w.lastChild.offsetHeight].join()`), '9,9');
+  await past.evaluate('w.replaceChildren(); read()');
+  const before = await past.evaluate('steps()');
+  await past.evaluate('add(15000); read(); w.replaceChildren(); read()');
+  await cdp.send('HeapProfiler.collectGarbage');
+  const after = await past.evaluate('steps(), steps()');
+  assert.ok(after < before * 2.5, `300 texts take ${before.toFixed(1)} ms, and ${after.toFixed(1)} once there was more on the page`);
+
   // One text of many next to a flex container takes a small part of the time
   // that a new layout of the page takes, and so does a sheet for nothing on it.
   const page = await open(`<div style="display:flex"><main>${'<div style="display:flex;padding:4px"><b>name</b><p>some text of a message</p></div>'.repeat(1500)}</main><p id=t>a</p></div>`);
@@ -205,8 +252,34 @@ try {
   }`);
   assert.ok(few < all / 3, `a text takes ${few.toFixed(1)} ms, the whole page ${all.toFixed(1)}`);
   assert.ok(sheet < all * 0.6, `a sheet takes ${sheet.toFixed(1)} ms, the whole page ${all.toFixed(1)}`);
+  // Nor are the other cells of a table laid out again.
+  const table = await open(`${flex}<table style="border-collapse:collapse">${'<tr><td>1</td><td>some words</td><td id=t>of a cell</td><td>that is not changed</td></tr>'.repeat(1500)}</table>`);
+  const [cell, cells] = await table.evaluate(`{
+    const t = document.getElementById('t'), time = f => { const list = []; for (let i = 0; i < 9; i++) { const from = performance.now(); f(i); document.body.offsetHeight; list.push(performance.now() - from); } return list.sort((a, b) => a - b)[4]; };
+    document.body.offsetHeight;
+    [time(i => t.textContent = 'text ' + i), time(i => document.body.style.zoom = 1 + i % 2 / 10)];
+  }`);
+  assert.ok(cell < cells * 0.4, `a cell takes ${cell.toFixed(1)} ms, the whole table ${cells.toFixed(1)}`);
+  // Nor is a page around what comes to the top layer, or is fixed.
+  const top = await open(`<div>${'<div style="display:flex;padding:4px"><b>name</b><p>some text of a message</p></div>'.repeat(1500)}</div><div style="position:fixed;top:0"><p id=t>a</p></div><dialog><p>a</p></dialog><div id=u popover>a</div>`);
+  const [fixed, modal, below, popover, whole] = await top.evaluate(`{
+    const t = document.getElementById('t'), u = document.getElementById('u'), d = document.querySelector('dialog'), b = document.querySelector('p');
+    const time = f => { const list = []; for (let i = 0; i < 9; i++) { const from = performance.now(); f(i); document.body.offsetHeight; list.push(performance.now() - from); } return list.sort((a, b) => a - b)[4]; };
+    document.body.offsetHeight;
+    [time(i => t.textContent = 'text ' + i), time(i => i % 2 ? d.close() : d.showModal()), time(i => b.textContent = 'text ' + i), time(i => i % 2 ? u.hidePopover() : u.showPopover()), time(i => document.body.style.zoom = 1 + i % 2 / 10)];
+  }`);
+  for (const [name, ms] of Object.entries({'a fixed text': fixed, 'a dialog': modal, 'a text below a dialog': below, 'a popover': popover})) assert.ok(ms < whole / 2, `${name} takes ${ms.toFixed(1)} ms, the whole page ${whole.toFixed(1)}`);
+  // Nor when the page has been scrolled.
+  const far = await open(`<style>:focus{color:red}</style><div>${'<div tabindex=0 style="display:flex;padding:4px"><b>name</b><p>some text of a message</p></div>'.repeat(1500)}</div>`);
+  const [scrolled, focus, again] = await far.evaluate(`{
+    const l = document.querySelectorAll('[tabindex]');
+    const time = f => { const list = []; for (let i = 0; i < 9; i++) { const from = performance.now(); f(i); document.body.offsetHeight; list.push(performance.now() - from); } return list.sort((a, b) => a - b)[4]; };
+    scrollTo(0, 5000);
+    [time(i => l[300].lastChild.textContent = 'text ' + i), time(i => l[300 + i].focus({preventScroll: true})), time(i => document.body.style.zoom = 1 + i % 2 / 10)];
+  }`);
+  for (const [name, ms] of Object.entries({'a text': scrolled * 2, 'a focus': focus})) assert.ok(ms < again / 2, `${name} takes too long on a scrolled page: ${scrolled.toFixed(1)} and ${focus.toFixed(1)} ms, the whole page ${again.toFixed(1)}`);
   await browser.close();
-  console.log(`ok: ${Object.keys(cases).length} cases and ${opt.pages} random pages; a text takes ${few.toFixed(1)} ms, a sheet ${sheet.toFixed(1)}, the whole page ${all.toFixed(1)}`);
+  console.log(`ok: ${Object.keys(cases).length} cases and ${opt.pages} random pages; a text takes ${few.toFixed(1)} ms, a sheet ${sheet.toFixed(1)}, the whole page ${all.toFixed(1)}; a cell ${cell.toFixed(1)}, the whole table ${cells.toFixed(1)}`);
 } finally {
   if (host.exitCode === null && host.signalCode === null) host.kill('SIGTERM');
   await exited;

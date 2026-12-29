@@ -83,6 +83,21 @@ try {
     b.append(make('p')); const p = other.createElement('p'); p.id = 'fp'; p.append('t'); other.body.append(p); p.append('u');
     await turn(); f.remove(); b.append(make('q')); make('loose').append(make('r'));
   }).then(l => l.filter(x => !x.startsWith('frame childList b +q'))), ['frame childList b +p', 'page childList body +fp', 'page childList fp +u <t'], 'observers of nodes from another window');
+  assert.deepEqual(await told(async () => {
+    // Clearing via textContent attaches transient subtree observers even when childList is false.
+    const single = make('single'), multi = make('multi'), textHost = make('th');
+    const c1 = make('c1'), c2 = make('c2'), c3 = make('c3'), tn = document.createTextNode('old');
+    single.append(c1); multi.append(c2, c3); textHost.append(tn);
+    a.append(single, multi, textHost);
+    watch('attr1', single, {attributes: true, subtree: true});
+    watch('attr2', multi, {attributes: true, subtree: true});
+    watch('char', textHost, {characterData: true, subtree: true});
+    single.textContent = ''; c1.setAttribute('data-x', '1');
+    multi.textContent = ''; c2.setAttribute('data-y', '2'); c3.setAttribute('data-z', '3');
+    textHost.textContent = ''; tn.data = 'mutated';
+    await turn(); say('now');
+    c1.setAttribute('data-x', 'after'); tn.data = 'after';
+  }), ['attr1 attributes c1 data-x=null', 'attr2 attributes c2 data-y=null', 'attr2 attributes c3 data-z=null', 'char characterData mutated', 'now'], 'transient observers after textContent clear without childList');
 
   // A page of its own, because frames slow building down too.
   const plain = await browser.newPage();
