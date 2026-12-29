@@ -2605,7 +2605,7 @@ let quiet = false;
 // Whether the last press was dragged from.
 let dragged = false;
 // Whether user-select keeps an element's text from being selected.
-const unselectable = e => { for (; e; e = $.kind(e) === 11 ? $.hostOf(e) : $.parent(e)) { if ($.kind(e) !== 1) continue; const v = $.style(e, 'user-select'); if (richHost(e) === e) return false; if (v === 'none') return true; if (v !== 'auto' && v !== '') return false; } return false; };
+const unselectable = e => { for (; e; e = $.kind(e) === 11 ? $.hostOf(e) : $.parent(e)) { if ($.kind(e) !== 1) continue; const v = $.style(e, 'user-select'); if ($.attr(e, 'contenteditable') !== null && richHost(e) === e) return false; if (v === 'none') return true; if (v !== 'auto' && v !== '') return false; } return false; };
 // The text nearest to a point in the box an element is in, or one around that.
 const textAt = (t, x, y, out) => {
   for (let e = t; e; e = $.kind(e) === 11 ? $.hostOf(e) : $.parent(e)) {
