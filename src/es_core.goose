@@ -1837,6 +1837,7 @@ root struct Es {
     ents: dictionary<i64, i64> = dictionary<i64, i64> {},
     ents_ready: bool = false,
     start_ticks: i64 = 0,
+    input_ticks: i64 = -1000000,     // when the last input had been handled
     // page
     out: u8[>..] = [],          // pending output lines
     wire_ids: i64[>..] = [], // recent long command strings
