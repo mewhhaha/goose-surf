@@ -66,10 +66,10 @@ const serialize = (value, transfer = [], what = '', forStorage = false) => {
     const kind = $.classOf(t) === CLS.buffer && !$.bufferInfo(t, 1) ? 'Y' :
       t[PORT] ? 'P' : t[BITMAP] ? 'B' : t[OFFSCREEN] ? 'C' : t[PICTURE] ? 'E' :
       t[MEDIA_DATA]?.name === 'AudioData' ? 'AD' : t[MEDIA_DATA]?.name === 'VideoFrame' ? 'VF' :
-      isA(t, 'readable') || isA(t, 'writable') || isA(t, 'transform') ? 'Z' : null;
+      t[HANDLE] ? 'MH' : isA(t, 'readable') || isA(t, 'writable') || isA(t, 'transform') ? 'Z' : null;
     if (!kind) notCloned('Value at index 0 does not have a transferable type.');
     if (seen.has(t)) {
-      const type = { Y:'ArrayBuffer', P:'Message port', B:'ImageBitmap', C:'OffscreenCanvas', E:'ElementImage', AD:'AudioData', VF:'VideoFrame', Z:'Stream' }[kind];
+      const type = { Y:'ArrayBuffer', P:'Message port', B:'ImageBitmap', C:'OffscreenCanvas', E:'ElementImage', AD:'AudioData', VF:'VideoFrame', MH:'MediaSourceHandle', Z:'Stream' }[kind];
       const earlier = kind === 'P' ? 'port' : kind === 'Z' ? 'stream' : type;
       notCloned(`${type} at index ${list.length} is a duplicate of an earlier ${earlier}.`);
     }
@@ -99,6 +99,7 @@ const serialize = (value, transfer = [], what = '', forStorage = false) => {
   // put(entry) first, then its parts, which may lead back to it
   const fields = (v, out) => { for (const k of Object.keys(v)) if (hasOwn(v, k)) out.push([k, ref(v[k])]); };
   const body = (v, put) => {
+    if (v[HANDLE]) notCloned('A MediaSourceHandle could not be cloned because it was not transferred.');
     const as = clonesAs(v);
     if (as) {
       if (forStorage && (as === 'WasmModule' || mediaTypes.has(as))) uncloneable(v);
@@ -165,6 +166,7 @@ const serialize = (value, transfer = [], what = '', forStorage = false) => {
       if (max >= 0 && $.bufferInfo(b, 2) < 0) $.bufferMark(b, max, 0);
       list[i] = ['Y', b];
     } else if (kind === 'P') { ports.push(i); list[i] = ['P', undock(t)]; }
+    else if (kind === 'MH') list[i] = ['MH', sendHandle(t, i)];
     else if (kind === 'AD' || kind === 'VF') {
       const state = t[MEDIA_DATA];
       list[i] = ['X', state.name, CLONES[state.name][0](t)];
@@ -224,6 +226,9 @@ const deserialize = ({ root, list, ports }, copyBuffers = false) => {
       case 'H': return made[at] = e[1];
       case 'T': { const b = val(e[2]), C = e[1] === 'DataView' ? DataView : G[e[1]]; return made[at] = e[4] === null ? new C(b, e[3]) : new C(b, e[3], e[4]); }
       case 'P': return made[at] = dock(e[1]);
+      case 'MH':
+        if (!G.MediaSourceHandle) notCloned('Interface unavailable in this realm.');
+        return made[at] = landHandle(e[1]);
       case 'Z': return made[at] = landStream(e);
     }
   };
@@ -287,7 +292,7 @@ const wireEntry = e => {
     case 'H': return fail('DataCloneError', 'A SharedArrayBuffer could not be cloned.');
     case 'X': return wirePlatform(e, btoa);
     case 'B': return ['B', e[1], e[2], btoa(e[3])];
-    case 'P': return ['P', ship(e[1])];
+    case 'P': case 'MH': return [e[0], ship(e[1])];
     case 'C': return e[3] ? ['C', e[1], e[2], ship(e[3]), ...e.slice(4)] : e;
     case 'Z': return ['Z', ...e.slice(1).map(x => (typeof x === 'object' ? ship(x) : x))];
     case 'D': return ['D', Number.isNaN(e[1]) ? null : e[1]];
@@ -301,7 +306,7 @@ const unwire = text => {
       case 'Y': { const s = atob(e[1]), b = $.buffer(s.length, ArrayBuffer.prototype); $.unlatin1(s, b); if (e[2] >= 0) $.bufferMark(b, e[2], 0); return ['Y', b]; }
       case 'X': return wirePlatform(e, atob);
       case 'B': return ['B', e[1], e[2], atob(e[3])];
-      case 'P': return ['P', land(e[1])];
+      case 'P': case 'MH': return [e[0], land(e[1])];
       case 'C': return e[3] ? ['C', e[1], e[2], land(e[3]), ...e.slice(4)] : e;
       case 'Z': return ['Z', ...e.slice(1).map(x => (typeof x === 'object' ? land(x) : x))];
       default: return e;

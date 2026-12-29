@@ -1099,7 +1099,7 @@ K.enterWorker = o => {
     'GeolocationCoordinates', 'GeolocationPositionError', 'Clipboard', 'ClipboardItem', 'MediaDevices',
     'UserActivation', 'WakeLock', 'MediaSession', 'MediaMetadata', 'ChapterInformation', 'CredentialsContainer', 'BarProp', 'External', 'Screen',
     'ScreenOrientation', 'VisualViewport', 'SpeechSynthesis', 'SpeechSynthesisUtterance', 'speechSynthesis',
-    'SpeechSynthesisEvent', 'SpeechSynthesisErrorEvent', 'PictureInPictureWindow', 'PictureInPictureEvent', 'RemotePlayback',
+    'SpeechSynthesisEvent', 'SpeechSynthesisErrorEvent', 'PictureInPictureWindow', 'PictureInPictureEvent', 'VideoPlaybackQuality', 'RemotePlayback',
     'MutationRecord', 'XMLDocument', 'CharacterData', 'DOMImplementation', 'RadioNodeList',
     'ProcessingInstruction', 'CDATASection', 'DocumentType', 'NamedNodeMap', 'DOMTokenList', 'DOMStringMap',
     'TreeWalker', 'NodeIterator', 'NodeFilter', 'StaticRange', 'AbstractRange', 'CustomElementRegistry',
@@ -1144,12 +1144,14 @@ K.enterWorker = o => {
   }
   for (const k of K.audioInterfaces) delete G[k]; // Web Audio is for windows
   if (o.worker.service || o.worker.shared) {
+    for (const k of ['MediaSource', 'MediaSourceHandle', 'SourceBuffer', 'SourceBufferList']) delete G[k];
     delete G.VideoColorSpace;
     for (const type of mediaTypes) {
       delete G[type];
       delete CLONES[type];
     }
   }
+  else K.exposeSourceHandle();
   if (o.worker.service) delete G.Worker;
   else {
     for (const k of ['CookieStore', 'cookieStore', 'CookieStoreManager', 'CookieChangeEvent']) delete G[k];
