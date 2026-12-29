@@ -1025,8 +1025,7 @@ const syncMoSummary = () => {
   watches.names = (fl & 1) ? null : names;
   tellWatched();
 };
-// Native code looks at these. It only does so while a page has no frames, so
-// besides this realm the page's own is enough.
+// Native code looks at these, in the window that is running.
 const tellWatched = () => {
   const names = watches.names && watches.names.size > 0 ? [...watches.names] : null;
   for (const w of watches.doms) { w[7] = watches.flags; w[8] = names; }

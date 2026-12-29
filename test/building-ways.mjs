@@ -62,6 +62,28 @@ try {
   });
   assert.deepEqual(attributes, []);
 
+  // An observer hears of what a frame does that is younger than itself.
+  await fresh();
+  assert.deepEqual(await page.evaluate(async () => {
+    const out = [];
+    for (const what of [{attributes: true}, {attributeFilter: ['title']}, {childList: true}, {characterData: true}]) {
+      const box = document.body.appendChild(document.createElement('div')), seen = [];
+      new MutationObserver(l => seen.push(...l.map(m => m.attributeName || m.type))).observe(box, {subtree: true, ...what});
+      document.body.appendChild(document.createElement('iframe')).contentWindow.eval(`box => {
+        document.body.append(box);
+        const p = document.createElement('p');
+        box.appendChild(p);
+        p.textContent = 'a';
+        p.firstChild.data = 'b';
+        p.setAttribute('title', 'a');
+        p.className = 'a';
+      }`)(box);
+      await 0;
+      out.push(seen.join());
+    }
+    return out;
+  }), ['title,class', 'title', 'childList,childList', 'characterData']);
+
   // The same random operations on two pages. In the second one <selectedcontent>
   // makes every append go the long way, and replaceChildren stands for textContent.
   const play = async ([seed, long, frames]) => {

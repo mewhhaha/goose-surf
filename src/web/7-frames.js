@@ -965,6 +965,9 @@ K.enterFrame = f => {
     K.constructing = embedder.constructing;
     K.frameParent = embedder;
     K.framePlace = $.embedder()[1];
+    // Observers can be older than the frame.
+    watches.doms.add(domWatch);
+    tellWatched();
   } else {
     // A remote frame becomes focused only when focus enters its process.
     focusOwner.current = null;
