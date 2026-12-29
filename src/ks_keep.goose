@@ -18,6 +18,7 @@ const KEEP_NEVER: u8 = 1;  // LBox.keep: something in it goes by what is around 
 const KEEP_MAY: u8 = 2;
 const KEEP_MOST: i64 = 200000; // boxes, or twice as many results
 const KEEP_VALUES: i64 = 2000000; // of styles, 32 bytes each
+const BOX_DEAD: u8 = 255;  // LBox.open: this box is in no tree any more
 const LAY_NEW: BoxLay = BoxLay {};
 const DIRT_OWN: u8 = 1;    // its own box is made again
 const DIRT_DEEP: u8 = 2;   // and those of all that is in it
@@ -438,6 +439,7 @@ fn keep_sweep(es: Es&) -> bool {
     es.kept_boxes = min(es.kept_boxes, keep_reach(es, es.root_box, pseudo));
     for b in es.keep_from {
         if es.keep_live[b] { continue; }
+        if es.boxes[b].open == BOX_DEAD { es.boxes[b].st = es.boxes[es.root_box].st; continue; }
         // Text that makes no line has a box beside the tree.
         let p: i64 = es.boxes[b].parent;
         if p >= 0 && es.keep_live[p] && es.boxes[p].made == es.boxes[b].made && es.boxes[b].first < 0 && es.boxes[b].kind == BX_TEXT { continue; }
@@ -448,6 +450,7 @@ fn keep_sweep(es: Es&) -> bool {
         es.boxes[b].anon = true;
         es.boxes[b].inl = true;
         es.boxes[b].st = es.boxes[es.root_box].st;
+        es.boxes[b].open = BOX_DEAD;
         keep_forget(es, b);
     }
     return keep_fits(es) && !es.keep_cols;
