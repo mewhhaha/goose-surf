@@ -11,6 +11,7 @@ import ks_paint;
 import ks_draw;
 import ks_bidi;
 import ks_container;
+import ks_keep;
 import ks_markers;
 import ks_snap;
 import ks_columns;
@@ -414,16 +415,19 @@ recursive fn flow_clear(es: Es&, b: i64) {
     while c >= 0 { flow_clear(es, c); c = es.boxes[c].next; }
 }
 fn layout_once(es: Es&, size_only: bool) {
-    layout_pass(es, size_only);
-    if es.shape_pics.len > 0 && draw_shape_pics(es) { layout_pass(es, size_only); }
+    if !layout_pass(es, size_only) { let _fresh = layout_pass(es, size_only); }
+    if es.shape_pics.len > 0 && draw_shape_pics(es) { let _again = layout_pass(es, size_only); }
 }
-fn layout_pass(es: Es&, size_only: bool) {
+// False if boxes were to stay that can't after all.
+fn layout_pass(es: Es&, size_only: bool) -> bool {
     es.flow_reuse = !es.realms[es.shown].frame_hidden && flow_prepare(es);
     // A compatible flow change cannot add a transform or scroll container.
     // Always place scrollers immediately so layout still clamps their offsets.
     let defer_place = size_only && es.flow_reuse && es.doc_sx == 0.0 && es.doc_sy == 0.0 &&
         (es.placement_pending || (es.clips.len == 1 && es.tforms.len == 0));
     es.placement_pending = false;
+    let keep = !es.flow_reuse && keep_begin(es);
+    if es.flow_reuse { es.kept_ok = false; es.storing = false; }
     es.layout_ver = es.dom_ver;
     es.layout_seq += 1;
     es.placed_absolute = false;
@@ -434,6 +438,8 @@ fn layout_pass(es: Es&, size_only: bool) {
         es.flow_checked = false;
         lay_has_ruby = false;
         flow_fit_box = -1;
+    }
+    if !es.flow_reuse && !keep {
         es.boxes.clear();
         es.b_edges.clear();
         es.b_lay.clear();
@@ -443,26 +449,40 @@ fn layout_pass(es: Es&, size_only: bool) {
         es.ruby_atoms.clear();
         es.overflow_cuts.clear();
         es.ltext.clear();
+        es.lay_gen = 1;
+        es.lay_pass0 = 0;
+        es.lay_in.clear();
+        es.wide_memos.clear();
+        es.wide_last.clear();
     }
     if es.top_memos.count > 0 { es.top_memos.clear(); }
     es.turn_memos.clear();
     es.turn_last.clear();
-    es.lay_memos.clear();
-    es.lay_last.clear();
-    es.lay_debt.clear();
+    if !keep {
+        es.lay_memos.clear();
+        es.lay_last.clear();
+        es.lay_debt.clear();
+        es.tinfo.clear();
+        es.tcells.clear();
+        es.trows.clear();
+        es.tcols.clear();
+        es.tedge.clear();
+        es.tlines.clear();
+        es.tc.clear();
+        es.ginfo.clear();
+        es.gsz.clear();
+        es.gabs.clear();
+        es.gap_boxes.clear();
+        es.gap_edges.clear();
+        es.gap_cells.clear();
+        es.pseudo_boxes.clear();
+    }
     es.lay_depth = 0;
     es.lay_owed = false;
     es.lay_paying = -1;
     es.col_lines.clear();
-    es.tinfo.clear();
     es.subs.clear();
     es.sub_at.clear();
-    es.tcells.clear();
-    es.trows.clear();
-    es.tcols.clear();
-    es.tedge.clear();
-    es.tlines.clear();
-    es.tc.clear();
     es.col_atoms.clear();
     es.col_runs.clear();
     es.slices.clear();
@@ -472,23 +492,17 @@ fn layout_pass(es: Es&, size_only: bool) {
     es.clips.clear();
     es.tforms.clear();
     es.form3.clear();
-    es.ginfo.clear();
-    es.gap_boxes.clear();
     es.math_marks.clear();
     es.math_fits.clear();
     es.math_dom = -1;
-    es.gap_edges.clear();
-    es.gap_cells.clear();
-    es.gsz.clear();
-    es.gabs.clear();
     es.try_values.clear();
-    es.pseudo_boxes.clear();
     es.try_pending.clear();
     es.cur_tf = -1;
     es.fl_mark = 0;
     es.bfc_x = 0.0;
     es.bfc_y = 0.0;
     es.root_box = -1;
+    es.keep_taint = 0; es.keep_items = 0; es.keep_cols = false;
     es.cnts.clear();
     es.cnt_mark = 0;
     es.cnt_wall = 0;
@@ -496,7 +510,7 @@ fn layout_pass(es: Es&, size_only: bool) {
     if !es.flow_reuse {
         es.svg_has_foreign = false; es.svg_has_blend = false;
         for i in es.nodes.len {
-            es.nodes[i].box = -1;
+            if !keep { es.nodes[i].box = -1; }
             if es.nodes[i].ns == 1 && es.nodes[i].kind == NK_ELEMENT {
                 if svg_is(es, i, "foreignObject") { es.svg_has_foreign = true; }
                 let st = es.nodes[i].style;
@@ -511,16 +525,19 @@ fn layout_pass(es: Es&, size_only: bool) {
     es.icb = Rect { x: 0.0, y: 0.0, w: es.vw, h: es.vh };
     es.doc_back = false; es.doc_up = false;
     // A non-rendered frame keeps its document and style, but has no boxes.
-    if es.realms[es.shown].frame_hidden || h < 0 || es.nodes[h].style < 0 || s_kw(es, es.nodes[h].style, X_DISPLAY) == W_NONE { return; }
+    if es.realms[es.shown].frame_hidden || h < 0 || es.nodes[h].style < 0 || s_kw(es, es.nodes[h].style, X_DISPLAY) == W_NONE { return !keep; }
     es.tops_shown.clear();
     if !es.flow_reuse { build_node(es, h, -1, es.nodes[h].style); }
     let r = es.nodes[h].box;
-    if r < 0 { return; }
+    if r < 0 { return !keep; }
     root_reads(es, h, r);
     if es.tops.len > 0 { build_tops(es, r); }
     if es.vts.len > 0 { build_transitions(es); }
     es.root_box = r;
     let axis = document_axis(es, r);
+    if keep && (!keep_sweep(es) || axis != 0) { keep_not(es); return false; }
+    es.storing = !es.flow_reuse && axis == 0 && keep_worth(es);
+    es.keep_rest = max(0, es.keep_rest - 1);
     // The viewport still defines vw and vh. A stable gutter only reduces
     // the initial containing block, including for fixed descendants.
     let root_style = es.boxes[r].st;
@@ -531,7 +548,7 @@ fn layout_pass(es: Es&, size_only: bool) {
     } else {
         es.icb = Rect { x: 0.0, y: start, w: es.vw, h: max(0.0, es.vh - start - gap) };
     }
-    if axis != 0 { lay_vertical_root(es, r, axis < 0); return; }
+    if axis != 0 { lay_vertical_root(es, r, axis < 0); return true; }
     box_edges(es, r, es.icb.w);
     // An absolutely positioned root with auto insets shrinks to its contents.
     let rst = es.boxes[r].st;
@@ -539,12 +556,15 @@ fn layout_pass(es: Es&, size_only: bool) {
         fit_width(es, r, es.icb.w, es.icb.w - bx_ml(es, r) - bx_mr(es, r))
     } else { block_width(es, r, es.icb.w) };
     lay(es, r, bw, -1.0, es.icb.h);
+    if keep && keep_left_out(es, false) { keep_not(es); return false; }
     let was_reuse = es.flow_reuse;
-    if !was_reuse { es.flow_frags = es.frags.len; es.flow_text = es.ltext.len; }
+    if !was_reuse && !keep { es.flow_frags = es.frags.len; es.flow_text = es.ltext.len; }
     es.flow_reuse = false;
-    if defer_place { es.placement_pending = true; return; }
+    if defer_place { es.placement_pending = true; return true; }
     layout_place(es);
     es.layout_struct_dirty = false;
+    if keep && keep_left_out(es, true) { keep_not(es); return false; }
+    if !was_reuse { keep_end(es); }
     if !was_reuse && es.doc >= 0 && es.doc != es.trimmed_doc && es.boxes.len >= 512 {
         es.trimmed_doc = es.doc;
         if es.hp_stack.len == 0 {
@@ -557,6 +577,7 @@ fn layout_pass(es: Es&, size_only: bool) {
         es.zl.clear();
         let _trimmed = trim_memory();
     }
+    return true;
 }
 // Match the regular and thin desktop scrollbar tracks. Scrollbars
 // overlay the page unless the author explicitly reserves a stable gutter.
@@ -827,16 +848,21 @@ fn box_new(es: Es&, parent: i64, node: i64, st: i64, kind: i64) -> i64 {
     let id = es.boxes.len;
     es.boxes.push(blank_box);
     es.math_dom = -1;
+    box_fill(es, id, parent, node, st, kind);
+    return id;
+}
+fn box_fill(es: Es&, id: i64, parent: i64, node: i64, st: i64, kind: i64) {
     es.boxes[id].node = node as i32;
     es.boxes[id].st = st as i32;
     es.boxes[id].kind = kind as u8;
+    es.boxes[id].made = es.lay_gen;
+    es.boxes[id].open = es.lay_gen;
     es.boxes[id].parent = parent as i32;
     if parent >= 0 {
         let l = es.boxes[parent].last;
         if l >= 0 { es.boxes[l].next = id as i32; } else { es.boxes[parent].first = id as i32; }
         es.boxes[parent].last = id as i32;
     }
-    return id;
 }
 fn text_box(es: Es&, parent: i64, node: i64, st: i64, text: i64) {
     if es.strs[text].len == 0 { return; }
@@ -1041,6 +1067,7 @@ fn build_pseudo(es: Es&, n: i64, pb: i64, st: i64, which: i64 = 0) {
     if d == W_CONTENTS { content_boxes(es, n, pb, st); return; }
     let mark = es.cnt_mark;
     cnt_enter(es, n, st, true, true);
+    if (layout_flags(es, st) & LF_NO_COUNTERS) == 0 { es.keep_taint += 1; }
     es.cnt_mark = es.cnts.len;
     let b = box_new(es, pb, n, st, BX_INLINE);
     box_kind(es, b, st, d);
@@ -1135,10 +1162,21 @@ recursive fn build_node(es: Es&, c: i64, pb: i64, pst: i64) {
     let wall = es.cnt_wall;
     let quotes = es.quote_at;
     if alone { es.cnt_wall = es.cnts.len; }
-    build_box(es, c, pb, pst);
+    let same = keep_box(es, c, pb);
+    if !same {
+        let taint = es.keep_taint;
+        let items = es.keep_items;
+        let deep = es.keeping && c < es.kept.len && es.kept[c].dirt == DIRT_DEEP;
+        if deep { es.keep_deep += 1; }
+        build_box(es, c, pb, pst);
+        if deep { es.keep_deep -= 1; }
+        keep_tell(es, c, taint, items);
+    }
+    keep_told(es, c);
     if alone { es.cnt_wall = wall; es.quote_at = quotes; }
     if held {
         es.cnts.resize(es.cnt_mark);
+        if es.cnt_mark > scope { keep_count(es, c, scope, same); }
         // Only the list-item reset is local to the nested list. Named
         // CSS counters can still affect following siblings.
         if es.cnt_mark > scope && cnt_nested_list(es, c) {
@@ -1211,7 +1249,7 @@ recursive fn build_box(es: Es&, c: i64, pb: i64, pst: i64) {
         if es.has_intrinsic_sizes &&
            (es.styles[st].has_intrinsic || s_kw(es, st, X_CONTENT_VISIBILITY) == W_AUTO ||
             (es.remembered_sizes.len > 0 && es.nodes[c].ext >= 0)) { track_intrinsic_sizes(es, c, st); }
-        let b = box_new(es, pb, c, st, BX_INLINE);
+        let b = box_own(es, pb, c, st, BX_INLINE);
         es.boxes[b].inl = true;
         es.nodes[c].box = b as i32;
         let ch = d.first;
@@ -1250,7 +1288,7 @@ recursive fn build_box(es: Es&, c: i64, pb: i64, pst: i64) {
     // Breaks are breaks, whatever they are displayed as.
     if d.ns == 0 && disp != W_CONTENTS && (d.name == A_BR || node_code(es, c) == HT_WBR) {
         if d.name == A_BR && pb >= 0 && is_el(es, es.boxes[pb].node, A_OPTION) && in_select(es, es.boxes[pb].node) && !base_control(es, es.boxes[pb].node) { return; }
-        let b = box_new(es, pb, c, st, if d.name == A_BR { BX_BR } else { BX_INLINE });
+        let b = box_own(es, pb, c, st, if d.name == A_BR { BX_BR } else { BX_INLINE });
         es.boxes[b].inl = true;
         es.nodes[c].box = b as i32;
         return;
@@ -1258,7 +1296,7 @@ recursive fn build_box(es: Es&, c: i64, pb: i64, pst: i64) {
     if (disp == W_TABLE_COLUMN || disp == W_TABLE_COLUMN_GROUP) && !(d.ns == 0 && (d.name == A_IMG || d.name == A_CANVAS || d.name == A_VIDEO || d.name == A_IFRAME)) && !is_el(es, c, A_FIELDSET) && !is_el(es, c, A_BUTTON) &&
         !(is_el(es, c, A_LEGEND) && pb >= 0 && is_el(es, es.boxes[pb].node, A_FIELDSET)) {
         if pb < 0 { return; }
-        let b = box_new(es, pb, c, st, BX_COL);
+        let b = box_own(es, pb, c, st, BX_COL);
         es.nodes[c].box = b as i32;
         bx_set_cspan(es, b, attr_int(es, c, atom(es, "span"), 1));
         if disp == W_TABLE_COLUMN_GROUP {
@@ -1277,7 +1315,7 @@ recursive fn build_box(es: Es&, c: i64, pb: i64, pst: i64) {
         if !permission { build_children(es, c, pb, st); }
         return;
     }
-    let b = box_new(es, pb, c, st, BX_BLOCK);
+    let b = box_own(es, pb, c, st, BX_BLOCK);
     es.nodes[c].box = b as i32;
     box_kind(es, b, st, disp);
     if (disp == W_TABLE_COLUMN || disp == W_TABLE_COLUMN_GROUP) && !control_container(es, b) && !is_el(es, c, A_LEGEND) { es.boxes[b].inl = true; }
@@ -3491,6 +3529,10 @@ recursive fn intrinsic(es: Es&, b: i64) -> f64, f64 {
     let free = es.free_box == b;
     es.free_box = -1;
     if !free && bx_imin(es, b) >= 0.0 && bx_imh(es, b) == es.ih && b != es.stretch_box { return bx_imin(es, b), bx_imax(es, b); }
+    if es.keeping && !free && b != es.stretch_box && width_known(es, b) { return bx_imin(es, b), bx_imax(es, b); }
+    if es.keeping { keep_open(es, b); }
+    // Measuring can lay out what is in it.
+    if es.storing { lay_apart(es, b); }
     let ih = es.ih;
     if bx_pl(es, b) == 0.0 && bx_pr(es, b) == 0.0 && bx_ml(es, b) == 0.0 && bx_pt(es, b) == 0.0 && bx_pb(es, b) == 0.0 { box_edges(es, b, 0.0); }
     var lo = 0.0;
@@ -3618,6 +3660,7 @@ recursive fn intrinsic(es: Es&, b: i64) -> f64, f64 {
     bx_set_imh(es, b, ih);
     bx_set_imin(es, b, lo);
     bx_set_imax(es, b, max(lo, hi));
+    if es.storing && b != es.stretch_box { width_keep(es, b, ih, lo, max(lo, hi)); }
     return lo, max(lo, hi);
 }
 recursive fn intrinsic_content(es: Es&, b: i64) -> f64, f64 {
@@ -4199,6 +4242,7 @@ fn content_limited(es: const Es&, b: i64) -> bool {
     if x.kind != BX_BLOCK && x.kind != BX_FLEX && x.kind != BX_GRID || vertical_context(es, b) { return false; }
     return size_intrinsic(s_kw(es, x.st, X_MAX_HEIGHT)) || size_intrinsic(s_kw(es, x.st, X_MIN_HEIGHT));
 }
+const FLOW_TURN: u8 = 64;         // and one of a block that is not alone
 const NATURAL_TURN: u8 = 128;     // marks a LayMemo that holds only a natural height
 // How high the contents make b, which is h high itself. In a block they can
 // be shares of h.
@@ -4214,7 +4258,7 @@ recursive fn natural_height(es: Es&, b: i64, bw: f64, h: f64, cbh: f64) -> f64 {
         while es.lay_last.len <= b { es.lay_last.push(-1); es.lay_debt.push(-1); }
         var at = es.lay_last[b] as i64;
         for _i in 16 {
-            if at < 0 { break; }
+            if at < es.lay_pass0 { break; }
             let m = es.lay_memos[at];
             if m.turn == turn && m.bw == bw && m.bh == h && m.ih == es.ih { return m.h; }
             at = m.prev as i64;
@@ -4258,7 +4302,8 @@ recursive fn lay(es: Es&, b: i64, bw: f64, bh: f64, cbh: f64) {
     }
     let bfc = is_bfc(es, b);
     let li = es.boxes[b].lay;
-    if li >= 0 {
+    let was_laid = es.boxes[b].laid;
+    if li >= 0 && (was_laid == es.lay_gen || !es.keeping) {
         let bl = es.b_lay[li];
         if (bfc || es.flow_reuse) && bl.lw == bw && bl.lh == bh && bl.lc == cbh && b != es.pad_shim_box { if es.boxes[b].pct { es.pct_miss += 1; } return; }
         // A one-line block with a fixed origin only changes its right edge.
@@ -4270,14 +4315,21 @@ recursive fn lay(es: Es&, b: i64, bw: f64, bh: f64, cbh: f64) {
         }
     }
     let vc = !es.boxes[b].anon && (layout_flags(es, es.boxes[b].st) & LF_NON_BFC_STYLE) == 0 && vertical_context(es, b);
-    let kept = bfc && !vc && lay_kept(es, b);
+    let again = bfc && !vc && lay_kept(es, b);
+    let stored = !vc && lay_stored(es, b, bfc);
+    let kept = again || stored;
     var memo = LayMemo {};
+    if es.storing { lay_apart(es, es.boxes[b].parent); }
     if kept {
         let x = es.boxes[b];
-        memo = LayMemo { known: x.known, turn: if es.axis_box < 0 { 0 } else { (if es.axis_lr { 2 } else { 1 }) + (if es.axis_sideways { 2 } else { 0 }) }, bw: bw, bh: bh, cbh: cbh, ih: es.ih, edges: if x.edges >= 0 { es.b_edges[x.edges] } else { BoxEdges {} } };
-        if es.lay_paying != b && lay_known(es, b, memo) { return; }
+        memo = LayMemo { known: x.known, turn: if es.axis_box < 0 { if bfc { 0 } else { FLOW_TURN } } else { (if es.axis_lr { 2 } else { 1 }) + (if es.axis_sideways { 2 } else { 0 }) }, bw: bw, bh: bh, cbh: cbh, ih: es.ih, edges: if x.edges >= 0 { es.b_edges[x.edges] } else { BoxEdges {} } };
+        if es.lay_paying != b && (again || es.keeping) && lay_known(es, b, memo, again, stored) { return; }
     }
     es.boxes[b].owed = false;
+    if es.keeping { keep_open(es, b); }
+    es.boxes[b].laid = es.lay_gen;
+    if stored { lay_put(es, b, LAY_NOT); }
+    let floats = es.floats.len;
     es.lay_depth += 1;
     let misses = es.pct_miss;
     let cl = es.clamp;
@@ -4319,11 +4371,13 @@ recursive fn lay(es: Es&, b: i64, bw: f64, bh: f64, cbh: f64) {
     if bfc { es.clamp = cl; }
     es.boxes[b].pct = es.pct_miss != misses;
     es.lay_depth -= 1;
-    if kept && es.lay_paying != b {
+    if kept && es.lay_paying == b { if stored { lay_put(es, b, es.lay_debt[b]); } }
+    else if again || kept && es.floats.len == floats {
         memo.h = es.boxes[b].h; memo.b0 = bx_b0(es, b); memo.b1 = bx_b1(es, b);
         memo.mbo = bx_mbo(es, b); memo.mb_neg = bx_mb_neg(es, b); memo.cdy = bx_cdy(es, b); memo.cont = lb_cont(es, es.boxes[b]); memo.pct = es.boxes[b].pct;
         memo.prev = es.lay_last[b];
         es.lay_last[b] = es.lay_memos.len as i32;
+        if stored { lay_put(es, b, es.lay_memos.len as i32); }
         es.lay_memos.push(memo);
     }
     if es.lay_owed && es.lay_depth == 0 && es.axis_box < 0 { es.lay_owed = false; lay_owing(es, b); }
@@ -4340,20 +4394,38 @@ fn lay_kept(es: Es&, b: i64) -> bool {
     while es.lay_last.len <= b { es.lay_last.push(-1); es.lay_debt.push(-1); }
     return true;
 }
-fn lay_known(es: Es&, b: i64, want: const LayMemo&) -> bool {
+const LAY_NOT: i32 = -2;          // the contents of a box are not those of any layout of it
+// What is in b, or in what it is in, is laid out on its own.
+fn lay_apart(es: Es&, from: i64) {
+    var b = from;
+    while b >= 0 {
+        if b < es.lay_in.len {
+            if es.lay_in[b] == LAY_NOT { return; }
+            if es.lay_in[b] >= 0 { es.lay_in[b] = LAY_NOT; }
+        }
+        b = es.boxes[b].parent;
+    }
+}
+// The contents of b are those of a layout.
+fn lay_put(es: Es&, b: i64, memo: i32) {
+    while es.lay_in.len <= b { es.lay_in.push(-1); }
+    es.lay_in[b] = memo;
+}
+// `again` allows the results of this layout, `before` those of earlier ones.
+fn lay_known(es: Es&, b: i64, want: const LayMemo&, again: bool, before: bool) -> bool {
     var at = es.lay_last[b] as i64;
     var tries: i64 = 0;
     while at >= 0 && tries < 64 {
         let m = es.lay_memos[at];
-        if m.bw == want.bw && m.bh == want.bh && m.cbh == want.cbh && m.ih == want.ih && m.known == want.known && m.turn == want.turn && same_edges(m.edges, want.edges) {
+        if (if at >= es.lay_pass0 { again } else { before }) && m.bw == want.bw && m.bh == want.bh && m.cbh == want.cbh && m.ih == want.ih && m.known == want.known && m.turn == want.turn && same_edges(m.edges, want.edges) {
             es.boxes[b].w = m.bw; es.boxes[b].h = m.h;
             bx_set_b0(es, b, m.b0); bx_set_b1(es, b, m.b1); bx_set_mbos(es, b, m.mbo, m.mb_neg); bx_set_cdy(es, b, m.cdy); bx_set_cont(es, b, m.cont);
             bx_set_lw(es, b, m.bw); bx_set_lh(es, b, m.bh); bx_set_lc(es, b, m.cbh);
             es.boxes[b].pct = m.pct;
             if m.pct { es.pct_miss += 1; }
-            es.boxes[b].owed = true;
-            es.lay_owed = true;
-            es.lay_debt[b] = at as i32;
+            es.boxes[b].laid = es.lay_gen;
+            es.boxes[b].owed = !before || b >= es.lay_in.len || es.lay_in[b] != at;
+            if es.boxes[b].owed { es.lay_owed = true; es.lay_debt[b] = at as i32; }
             return true;
         }
         at = m.prev as i64;
@@ -4363,6 +4435,7 @@ fn lay_known(es: Es&, b: i64, want: const LayMemo&) -> bool {
 }
 // Put in place what b and the boxes in it owe, from the outside in.
 recursive fn lay_owing(es: Es&, b: i64) {
+    if es.keeping && es.boxes[b].laid != es.lay_gen && es.boxes[b].kind != BX_ROW && es.boxes[b].kind != BX_GROUP && es.boxes[b].kind != BX_INLINE { return; }
     if es.boxes[b].owed {
         let m = es.lay_memos[es.lay_debt[b]];
         // Its container may have given it another size since.

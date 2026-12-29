@@ -5394,6 +5394,7 @@ fn style_all(es: Es&) {
     }
     es.has_vt_rule = false;
     es.layout_struct_dirty = true;
+    es.kept_ok = false;     // it knows styles by their place
     es.page_night = page_schemes(es);
     es.act.clear();
     es.rule_stale = true;
@@ -13370,6 +13371,7 @@ fn quotes_for(es: Es&, lang: i64) {
 fn css_quote(es: Es&, st: i64, w: i64) -> i64 {
     let open = str_eq_ascii(es, w, "open-quote");
     let close = str_eq_ascii(es, w, "close-quote");
+    es.keep_taint += 1;
     if str_eq_ascii(es, w, "no-open-quote") { es.quote_at += 1; return -1; }
     if str_eq_ascii(es, w, "no-close-quote") { es.quote_at = max(0, es.quote_at - 1); return -1; }
     if !open && !close { return -1; }

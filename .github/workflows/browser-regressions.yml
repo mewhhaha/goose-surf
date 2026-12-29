@@ -1640,6 +1640,13 @@ jobs:
         run: |
           KS_HOST= timeout 120s node test/paint-only-changes.mjs
           KS_HOST=out/ks-serve timeout 120s node test/paint-only-changes.mjs
+      - &kept_layout
+        name: Compare kept boxes with a layout from scratch on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 120s node test/kept-layout.mjs
+          KS_HOST=out/ks-serve timeout 120s node test/kept-layout.mjs
       - &decorations
         name: Compare the full decoration selection with the recorded baseline
         env:
@@ -2322,6 +2329,7 @@ jobs:
       - *listboxes
       - *modules
       - *paint_only_changes
+      - *kept_layout
       - *media
       - *huge_replies
       - *webgl
