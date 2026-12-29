@@ -84,7 +84,7 @@ const scriptHost = (url, { credentials, policy, nonce }, muted = false) => {
 };
 const PLAIN = { credentials: 'same-origin', policy: undefined };
 const runningScript = () => scriptHosts[$.scriptHost() >> 1] || { url: K.baseURL(), ...PLAIN };
-const newModule = (url, { credentials, policy, nonce, parsed } = PLAIN) => ({ url, credentials, policy, nonce, parsed, ready: false, threw: null, ns: Object.create(null, { [Symbol.toStringTag]: { value: 'Module' } }), reqs: [], deps: [], imports: [], exports: [], byName: null, stars: null, origins: new Map(), body: null, async: false, linked: false, ran: false, failure: null, waiting: undefined, loaded: undefined });
+const newModule = (url, { credentials, policy, nonce, parsed } = PLAIN) => ({ url, credentials, policy, nonce, parsed, ready: false, threw: null, ns: Object.create(null, { [Symbol.toStringTag]: { value: 'Module' } }), reqs: [], deps: [], imports: [], exports: [], byName: null, stars: null, origins: null, starMap: null, starDone: false, body: null, async: false, linked: false, ran: false, failure: null, waiting: undefined, loaded: undefined });
 const isJsMime = e => /^(?:(?:text|application)\/(?:x-)?(?:java|ecma)script|text\/(?:javascript1\.[0-5]|jscript|livescript))$/.test(e);
 const mimeEssence = headers => mimeOf({ list: lowerHeaders(headers || []) })?.essence || '';
 const moduleMimeOk = (headers, type) => {
@@ -168,6 +168,7 @@ const fillModule = (m, text, type, essence) => {
       m.sourcePhase = true;
       m.ns = mod;
       m.linked = true;
+      m.starDone = true;
       m.ran = true;
       return;
     }
@@ -288,8 +289,10 @@ const loadGraph = async m => {
   }
   for (const x of fresh) {
     // Flatten direct re-export chains to the originating leaf getter so the JIT can inline live env loads.
+    let hasStar = false;
     for (const [name, dep, imported] of x.exports) {
-      if (name === null || dep < 0 || imported === null) continue;
+      if (name === null) { hasStar = true; continue; }
+      if (dep < 0 || imported === null) continue;
       const orig = exportOrigin(x.deps[dep], imported);
       if (!orig && !x.deps[dep].sourcePhase) x.names.delete(name); // see below
       if (orig && orig[1] !== null && orig[0].names) {
@@ -297,11 +300,42 @@ const loadGraph = async m => {
         if (leaf) x.names.set(name, leaf);
       }
     }
-    for (const name of starNames(x)) {
-      if (x.names.has(name)) continue;
-      const from = resolveExport(x, name);
-      if (!from || from === CLASH) continue;
-      x.names.set(name, from[1] === null ? () => from[0].ns : from[0].names.get(from[1]));
+    if (hasStar) {
+      if (!x.byName) prepExports(x);
+      if (!x.stars) {
+        x.starDone = true;
+      } else if (x.stars.every(d => d.starDone)) {
+        const merged = new Map();
+        const addFrom = (name, orig) => {
+          if (!orig || name === 'default' || x.byName.has(name)) return;
+          const prev = merged.get(name);
+          if (prev === undefined) merged.set(name, orig);
+          else if (prev !== CLASH && (orig === CLASH || prev[0] !== orig[0] || prev[1] !== orig[1])) merged.set(name, CLASH);
+        };
+        for (const d of x.stars) {
+          for (const [name, dep, imported] of d.exports) {
+            if (name === null || name === 'default') continue;
+            const orig = dep < 0 ? [d, name] : imported === null ? [d.deps[dep], null] : resolveExport(d.deps[dep], imported);
+            addFrom(name, orig);
+          }
+          if (d.starMap) for (const [name, orig] of d.starMap) addFrom(name, orig);
+        }
+        x.starMap = merged;
+        x.starDone = true;
+        for (const [name, from] of merged) {
+          if (from === CLASH) continue;
+          x.names.set(name, from[1] === null ? () => from[0].ns : from[0].names.get(from[1]));
+        }
+      } else {
+        for (const name of starNames(x)) {
+          if (x.names.has(name)) continue;
+          const from = resolveExport(x, name);
+          if (!from || from === CLASH) continue;
+          x.names.set(name, from[1] === null ? () => from[0].ns : from[0].names.get(from[1]));
+        }
+      }
+    } else {
+      x.starDone = true;
     }
     for (const name of [...x.names.keys()].sort()) Object.defineProperty(x.ns, name, { get: x.names.get(name), enumerable: true });
   }
@@ -321,36 +355,59 @@ const loadGraph = async m => {
 // question may lack a part, so unless the walk began there it is asked again.
 const CLASH = {}, OPEN = {};
 const exportWalk = { on: false, cut: false, unsure: [] };
-const resolveExport = (m, name) => {
-  const known = m.origins.get(name), walk = exportWalk;
-  if (known === OPEN) { walk.cut = true; return null; }
-  if (known !== undefined) return known;
-  m.origins.set(name, OPEN);
-  const { on, cut } = walk;
-  walk.on = true;
-  walk.cut = false;
-  const found = findExport(m, name);
-  walk.on = on;
-  if (on && walk.cut) walk.unsure.push([m, name]);
-  else m.origins.set(name, found);
-  walk.cut = on && (walk.cut || cut);
-  if (!on) while (walk.unsure.length) { const [d, n] = walk.unsure.pop(); d.origins.delete(n); }
-  return found;
-};
-const findExport = (m, name) => {
-  if (!m.byName) {
-    m.byName = new Map(m.exports.map(e => [e[0], e]));
-    m.stars = m.exports.filter(e => e[0] === null).map(e => m.deps[e[1]]);
+const prepExports = m => {
+  const byName = new Map();
+  let stars = null, starSet = null;
+  for (let i = 0; i < m.exports.length; i++) {
+    const e = m.exports[i];
+    if (e[0] === null) {
+      const d = m.deps[e[1]];
+      if (d !== m) {
+        if (!stars) stars = [d];
+        else if (starSet) { if (!starSet.has(d)) { starSet.add(d); stars.push(d); } }
+        else if (!stars.includes(d)) {
+          stars.push(d);
+          if (stars.length === 16) starSet = new Set(stars);
+        }
+      }
+    } else {
+      byName.set(e[0], e);
+    }
   }
+  m.byName = byName;
+  m.stars = stars;
+};
+const resolveExport = (m, name) => {
+  if (!m.byName) prepExports(m);
   const named = m.byName.get(name);
   if (named) {
     const [, dep, imported] = named;
     if (dep < 0) return [m, name];
     if (imported === null) return [m.deps[dep], null];
-    return resolveExport(m.deps[dep], imported);
+  } else {
+    if (name === 'default' || !m.stars) return null;
+    if (m.starDone) return m.starMap.get(name) ?? null;
   }
+  const origins = m.origins || (m.origins = new Map()), walk = exportWalk;
+  const known = origins.get(name);
+  if (known === OPEN) { walk.cut = true; return null; }
+  if (known !== undefined) return known;
+  origins.set(name, OPEN);
+  const { on, cut } = walk;
+  walk.on = true;
+  walk.cut = false;
+  const found = findExport(m, name, named);
+  walk.on = on;
+  if (on && walk.cut) walk.unsure.push([m, name]);
+  else origins.set(name, found);
+  walk.cut = on && (walk.cut || cut);
+  if (!on) while (walk.unsure.length) { const [d, n] = walk.unsure.pop(); d.origins.delete(n); }
+  return found;
+};
+const findExport = (m, name, named) => {
+  if (named) return resolveExport(m.deps[named[1]], named[2]);
   let found = null;
-  if (name !== 'default') for (const d of m.stars) {
+  for (const d of m.stars) {
     const origin = resolveExport(d, name);
     if (origin === CLASH) return CLASH;
     if (origin && found && (origin[0] !== found[0] || origin[1] !== found[1])) return CLASH;
