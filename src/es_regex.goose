@@ -48,6 +48,8 @@ const RB_GREEDY: i64 = 4; // a: repeat of one character to end one earlier; its 
 const RB_LAZY: i64 = 5;   // a: repeat of one character to end one later; its rounds are below
 const RB_LOOK: i64 = 6;   // a: lookaround that found nothing; what was around it is below
 
+const RE_CLASS_BITS: i64 = 7; // where a class keeps a bit for each ASCII character, for re_mask
+
 const RQ_GREEDY: i64 = 1;
 const RQ_ONE: i64 = 2; // repeats one character, whose group may be a capture
 
@@ -101,7 +103,33 @@ fn re_node(es: Es&, kind: i64, a: i64, b: i64, c: i64, d: i64) -> i64 {
     if leaf { es.re_code.push(es.re_mods as i32); } else { es.re_code.push(d as i32); }
     es.re_code.push(-1);
     es.re_code.push(-1);
+    if kind == RN_CLASS { re_class_ascii(es, id); }
     return id;
+}
+// Adds a bit for each ASCII character to a class, for re_class_match.
+fn re_class_ascii(es: Es&, nd: i64) {
+    let flags = es.re_code[nd + 4];
+    let st = es.re_code[nd + 1];
+    var bits: i32[4] = [0, 0, 0, 0];
+    for i in es.re_code[nd + 2] {
+        // A pattern that turned out to be wrong can have -1 here.
+        for c in max(es.re_code[st + i * 2], 0)..min(es.re_code[st + i * 2 + 1], 127) + 1 { bits[c >> 5] |= 1 << (c & 31); }
+    }
+    if (flags & RE_ICASE) != 0 {
+        // Upper and lower case letters have the same places in two words.
+        let letters = (bits[2] | bits[3]) & 0x7FFFFFE;
+        bits[2] |= letters;
+        bits[3] |= letters;
+        // Only the K sign and the long s fold to ASCII, and only in Unicode mode.
+        if (flags & (RE_UNICODE | RE_VSETS)) != 0 {
+            for c in "ks" {
+                if re_class_search(es, nd, c as i64) == (es.re_code[nd + 3] != 0) { continue; }
+                bits[2] |= 1 << (c & 31);
+                bits[3] |= 1 << (c & 31);
+            }
+        }
+    }
+    for word in bits { es.re_code.push(if es.re_code[nd + 3] != 0 { ~word } else { word }); }
 }
 fn re_list(es: Es&, items: const i64[:]) -> i64 {
     let st = es.re_code.len;
@@ -1200,6 +1228,7 @@ struct RHead {
     unknown: bool = false,
     anchored: bool = false,
     consumes: bool = false,
+    loose: bool = false, // take assertions for empty
 }
 
 fn re_mark(h: RHead&, c: i64) {
@@ -1209,10 +1238,12 @@ fn re_mark(h: RHead&, c: i64) {
 
 // Return whether this prefix could match without consuming a character.
 // Visit all alternatives, but only the nullable prefix and first required
-// term of each sequence. Assertions and backreferences disable skipping.
+// term of each sequence. Backreferences disable skipping, and so do
+// assertions unless the head is loose.
 recursive fn re_head(es: const Es&, nd: i64, h: RHead&) -> bool {
     let kind = es.re_code[nd];
     if kind == RN_EMPTY { return true; }
+    if h.loose && (kind == RN_BOL || kind == RN_EOL || kind == RN_WORDB || kind == RN_NWORDB || kind == RN_LOOK) { return true; }
     if kind == RN_BOL && (es.re_code[nd + 4] & RE_MULTI) == 0 { h.anchored = true; return false; }
     if kind == RN_GROUP { return re_head(es, es.re_code[nd + 2], h); }
     if kind == RN_REPEAT {
@@ -1254,12 +1285,7 @@ recursive fn re_head(es: const Es&, nd: i64, h: RHead&) -> bool {
         if negated || (n > 0 && es.re_code[st + 2 * n - 1] >= 128) || (unicode && icase) {
             h.non_ascii = true;
         }
-        // Class ranges are sorted. Only Unicode folding can bring an
-        // entirely non-ASCII class into the ASCII mask.
-        if !negated && !(unicode && icase) && (n == 0 || es.re_code[st] >= 128) { return false; }
-        for c in 128 {
-            if re_class_match(es, nd, c) { re_mark(h, c); }
-        }
+        for i in 2 { h.bits[i] |= re_mask(es, nd + RE_CLASS_BITS + i * 2); }
         return false;
     }
     if kind == RN_ANY {
@@ -1302,8 +1328,13 @@ fn re_needs_non_ascii(es: const Es&, root: i64) -> bool {
 fn re_start_hint(es: Es&, root: i64) -> i64 {
     var head = RHead {};
     let can_match_empty = re_head(es, root, head);
-    if can_match_empty || head.unknown { return -1; }
-    if head.anchored { return if head.consumes { -1 } else { RE_AT_START }; }
+    if !can_match_empty && !head.unknown && head.anchored && !head.consumes { return RE_AT_START; }
+    if can_match_empty || head.unknown || head.anchored {
+        // Without the assertions the set has the same characters or more, so
+        // no start is missed.
+        head = RHead { loose: true };
+        if re_head(es, root, head) || head.unknown { return -1; }
+    }
     if !head.consumes { return -1; }
     let at = es.re_code.len;
     for bits in head.bits {
@@ -1380,6 +1411,10 @@ fn re_in_ranges(es: const Es&, st: i64, n: i64, c: i64) -> bool {
     return false;
 }
 fn re_class_match(es: const Es&, nd: i64, c: i64) -> bool {
+    if c < 128 { return (es.re_code[nd + RE_CLASS_BITS + (c >> 5)] & (1 << (c & 31))) != 0; }
+    return re_class_search(es, nd, c);
+}
+fn re_class_search(es: const Es&, nd: i64, c: i64) -> bool {
     let st = es.re_code[nd + 1];
     let n = es.re_code[nd + 2];
     var hit = re_in_ranges(es, st, n, c);
