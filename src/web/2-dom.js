@@ -1217,11 +1217,11 @@ const nullStr = v => (v === null ? '' : str(v));
 // provides its own setAttribute method.
 const setStringAttribute = (el, n, v) => {
   v = str(v);
-  // These names have no element-specific insertion steps. Preserve
+  // Most names mean nothing to the prelude on most elements. Preserve
   // attribute node identity, observer records and upgrade callbacks.
   const watchedId = faceReactions && n === 'id' && $.root(el)[CE_FORM_IDS]?.size;
-  if ((n === 'class' || n === 'id' || (n === 'style' && !K.attrGuard) || n === 'role' || n === 'title' || n.startsWith('data-') || (n.startsWith('aria-') && !el[ARIA_REFS])) &&
-      !watchedId && !treeState.editLog && !mayObserveAttr(el, n, null) && !el[ATTRS] && !el[UP]) {
+  if (!watchedId && !(K.attrGuard && n === 'style') && !(faceReactions && (n === 'form' || n === 'disabled')) && !(el[ARIA_REFS] && n.startsWith('aria-')) &&
+      !treeState.editLog && !mayObserveAttr(el, n, null) && !el[ATTRS] && !el[UP] && !$.followed(el, n)) {
     $.setAttr(el, n, v);
     return;
   }
@@ -1554,19 +1554,20 @@ const attrChanged = (el, n, old, v, ns, own = false) => {
   if (!ns && (n === 'popovertarget' || n === 'commandfor') && el[AIM]) delete el[AIM][n];
   if (treeState.editLog && !ns && old !== v && inEdit(el)) treeState.editLog.changes.push({ target: el, name: n, old, value: v });
   if (observers.length) record('attributes', el, { name: n, ns, old });
-  const t = $.name(el);
-  if ((t === 'animate' || t === 'animateMotion' || t === 'animateTransform' || t === 'set') && $.ns(el) === 1 && $.connected(el)) svgMount(el);
-  if (t === 'style' && n === 'type' && !ns && $.ns(el) === 1 && $.connected(el)) K.style(el);
+  // Keep attr_follow in ks_web.goose in sync: only what it names has a
+  // follow-up up to `const def`.
+  const t = $.name(el), followed = ns || $.followed(el, n);
+  if (followed && (t === 'animate' || t === 'animateMotion' || t === 'animateTransform' || t === 'set') && $.ns(el) === 1 && $.connected(el)) svgMount(el);
+  if (followed && t === 'style' && n === 'type' && !ns && $.ns(el) === 1 && $.connected(el)) K.style(el);
   if (K.svgObject && t === 'svg' && !ns && (n === 'width' || n === 'height' || n === 'viewBox' || n === 'style') && el === document.documentElement) K.sendIntrinsic();
-  if ((t === 'image' || t === 'feImage' || t === 'script') && $.ns(el) === 1) {
+  if (followed && (t === 'image' || t === 'feImage' || t === 'script') && $.ns(el) === 1) {
     const xlink = ns === NS[4] && n === 'href' || !ns && n === 'xlink:href';
     if ((!ns && n === 'href') || (xlink && !findAttrNS(el, null, 'href'))) {
       if (t !== 'script') K.image(el, true);
       else if (v !== null) K.script(el);
     }
   }
-  if (!ns) {
-    if (n !== 'class' && n !== 'id') {
+  if (!ns && followed) {
     if (t === 'input' && (n === 'src' || n === 'type') && lc($.attr(el, 'type') || '') === 'image') K.image(el, true);
     if (t === 'input' && n === 'type') K.typeChanged(el, old, v);
     else if (t === 'input' && n === 'multiple') K.multipleChanged(el);
@@ -1621,7 +1622,6 @@ const attrChanged = (el, n, old, v, ns, own = false) => {
       if (win !== el && el !== G.document.body) (h || hide(win, HAND, {}))[type] = v === null ? null : inlineHandler(el, type);
       const arr = v === null ? win[LIST] && win[LIST].get(type) : listOf(win, type);
       if (arr) { const i = arr.findIndex(l => l.handler); if (v === null) { if (i >= 0) { arr[i].gone = true; arr.splice(i, 1); } } else if (i < 0) arr.push({ handler: true, capture: false }); }
-    }
     }
   }
   const def = el[UP];
@@ -2082,6 +2082,8 @@ const datasetOf = el => cached(el, 'dataset', () => {
     const n = name(k);
     if (n === null) fail('SyntaxError', `Failed to set a named property '${k}' on 'DOMStringMap': '${k}' is not a valid property name.`);
     if (!okAttrName(n)) badChar(`Failed to set a named property '${k}' on 'DOMStringMap': '${n}' is not a valid attribute name.`);
+    // One with a namespace can have the same name.
+    if (!treeState.namesTwice) { setStringAttribute(el, n, v); return; }
     const x = findAttrNS(el, null, n);
     putAttr(el, x || { name: n, local: n, i: 0, ns: null }, str(v));
   };

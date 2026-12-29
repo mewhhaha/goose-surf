@@ -713,6 +713,7 @@ fn web_init(es: Es&) {
     web_fn(es, o, "hostOf", 1428);
     web_fn(es, o, "markWatched", 1743);
     web_fn(es, o, "watched", 1744);
+    web_fn(es, o, "followed", 1750);
     web_fn(es, o, "eventPath", 1741);
     web_fn(es, o, "nextHearer", 1742);
     web_fn(es, o, "connected", 1429);
@@ -1671,16 +1672,133 @@ fn node_leaf(es: Es&, op: i64, base: i64, argc: i64) -> bool {
     es.sp = base - 1;
     return true;
 }
-// Attribute writes with no type-specific follow-up. Keep conversion,
-// observer delivery, existing Attr wrappers and custom element reactions
-// in JS. Named attribute setters do not dispatch through this.setAttribute.
+// Is it one of these words?
+fn word_of(es: const Es&, name: i64, words: const u8[:]) -> bool {
+    let s = str_units(es, name);
+    var at: i64 = 0;
+    while at < words.len {
+        var i: i64 = 0;
+        while at + i < words.len && i < s.len && words[at + i] as i64 == s[i] as i64 { i += 1; }
+        if i == s.len && (at + i == words.len || words[at + i] == ' ') { return i > 0; }
+        while at < words.len && words[at] != ' ' { at += 1; }
+        at += 1;
+    }
+    return false;
+}
+const FOLLOW_NONE: i64 = 0;
+const FOLLOW_PRELUDE: i64 = 1;
+const FOLLOW_CONTROL: i64 = 2;
+// Who has something to do when this attribute without a namespace changes on
+// this element? Nobody but the style engine for most; the prelude, in
+// attrChanged or holdChoice in web/2-dom.js and web/3-i-forms.js, which ask
+// here first; or only the validity of a text field or the like. What has to do
+// with observers, custom elements, references and policies is asked elsewhere.
+fn attr_follow(es: const Es&, n: i64, name: i64) -> i64 {
+    let s = str_units(es, name);
+    if s.len == 0 { return FOLLOW_NONE; }
+    let c = s[0];
+    if c == 'o' && s.len > 1 && s[1] == 'n' || (c == 'i' || c == 'p' || c == 'c') && word_of(es, name, "inert popover popovertarget commandfor") { return FOLLOW_PRELUDE; }
+    if name == A_SLOT {
+        let up = es.nodes[n].parent;
+        return if up >= 0 && nd_shadow(es, up) >= 0 { FOLLOW_PRELUDE } else { FOLLOW_NONE };
+    }
+    let tag: i64 = es.nodes[n].name;
+    let t = str_units(es, tag);
+    if t.len < 3 { return FOLLOW_NONE; }
+    var words: const u8[:] = "";
+    match t[0] {
+        'a' => {
+            if word_of(es, tag, "animate animateMotion animateTransform") { return FOLLOW_PRELUDE; }
+            if tag == A_AUDIO { words = "src loading controls muted"; }
+        },
+        'c' => { if tag == A_CANVAS { words = "width height"; } },
+        'd' => { if tag == A_DETAILS || str_eq_ascii(es, tag, "dialog") { words = "open name"; } },
+        'e' => { if tag == A_EMBED { words = "src type"; } },
+        'f' => {
+            if tag == A_FORM { words = "toolname tooldescription"; }
+            else if tag == A_FRAME { words = "src srcdoc"; }
+            else if str_eq_ascii(es, tag, "feImage") { words = "href xlink:href"; }
+        },
+        'i' => {
+            if tag == A_INPUT_TAG {
+                if word_of(es, name, "type value name disabled readonly min max step minlength maxlength form size") { return FOLLOW_CONTROL; }
+                words = "src checked required multiple pattern";
+            } else if tag == A_IMG { words = "src srcset sizes crossorigin referrerpolicy loading"; }
+            else if tag == A_IFRAME { words = "src srcdoc loading sandbox allow allowfullscreen csp"; }
+            else if str_eq_ascii(es, tag, "image") { words = "href xlink:href"; }
+        },
+        'l' => { if tag == A_LINK { words = "href rel disabled as"; } },
+        'm' => { if tag == A_META { words = "content http-equiv name"; } },
+        'o' => {
+            if tag == A_OPTION || tag == A_OPTGROUP { words = "selected disabled"; }
+            else if tag == A_OBJECT { words = "data type"; }
+        },
+        's' => {
+            if str_eq_ascii(es, tag, "set") { return FOLLOW_PRELUDE; }
+            if tag == A_SELECT { words = "type value checked required disabled readonly multiple pattern min max step minlength maxlength name form size"; }
+            else if tag == A_SCRIPT { words = "async src href xlink:href"; }
+            else if tag == A_STYLE { words = "type"; }
+            else if tag == A_SVG && es.nodes[n].parent >= 0 && es.nodes[es.nodes[n].parent].kind == NK_DOCUMENT { words = "width height viewBox style"; }
+            else if tag == A_SLOT { words = "name"; }
+            else if str_eq_ascii(es, tag, "source") { words = "srcset sizes media type"; }
+        },
+        't' => {
+            if tag == A_TEXTAREA {
+                if word_of(es, name, "value name disabled readonly min max step minlength maxlength form size") { return FOLLOW_CONTROL; }
+                words = "type checked required multiple pattern";
+            } else if str_eq_ascii(es, tag, "track") { words = "src"; }
+        },
+        'v' => { if tag == A_VIDEO { words = "src poster loading controls muted disablepictureinpicture"; } },
+        _ => {},
+    }
+    return if words.len > 0 && word_of(es, name, words) { FOLLOW_PRELUDE } else { FOLLOW_NONE };
+}
+// A field that is valid whatever these attributes say: it needs no value, and
+// its type takes any. Keep this in sync with anyValueFits in web/3-i-forms.js.
+// `now` is a new value of the attribute `name`, or -1.
+fn any_value_fits(es: const Es&, n: i64, name: i64, now: i64) -> bool {
+    if es.nodes[n].ns != 0 || attr_has(es, n, A_REQUIRED) { return false; }
+    if es.nodes[n].name == A_TEXTAREA { return true; }
+    let type_now = attr_get(es, n, A_TYPE);
+    // Another type can change what the field has.
+    if name == A_TYPE { return now >= 0 && str_eq_ascii(es, now, "text") && (type_now < 0 || str_eq_ascii(es, type_now, "text")) && !word_has(es, n, "pattern"); }
+    return (type_now < 0 || word_of(es, type_now, "text search tel password hidden checkbox submit reset button")) && !word_has(es, n, "pattern");
+}
+fn word_has(es: const Es&, n: i64, name: const u8[:]) -> bool {
+    var a: i64 = es.nodes[n].attr;
+    while a >= 0 { if str_eq_ascii(es, es.attrs[a].name, name) { return true; } a = es.attrs[a].next; }
+    return false;
+}
+// Can an observer hear of a change to this attribute?
+fn attribute_watched(es: const Es&, w: const OwnWindow&, n: i64, key: i64) -> bool {
+    if watched_none(es, w, 0) { return false; }
+    let u7 = es.els[w.ws + 7];
+    if u7 >= PV_TAG { return true; }
+    let mfl: i64 = val_unpack(u7).n as! i64;
+    if (mfl & 3) == 0 || !node_watched(es, n) { return false; }
+    if (mfl & 1) != 0 { return true; }
+    let names = val_unpack(es.els[w.ws + 8]);
+    if names.k == VK_NULL || names.k == VK_UNDEF { return false; }
+    if names.k != VK_OBJ || es.objs[names.r].cls != OC_ARRAY || es.objs[names.r].el_len > es.objs[names.r].el_cap { return true; }
+    let from: i64 = es.objs[names.r].el_start;
+    for i in es.objs[names.r].el_len {
+        let v = val_unpack(es.els[from + i]);
+        if v.k != VK_STR || str_eq(es, v.r, key) { return true; }
+    }
+    return false;
+}
+// setAttribute, the setters of className and id, removeAttribute, and
+// setAttributeNS without a namespace, when no code of the prelude or the page
+// has to know. Values whose text needs no code are fine as well. Leave
+// observers, existing Attr wrappers and custom element reactions to JS. Named
+// attribute setters do not dispatch through this.setAttribute.
 fn simple_attribute(es: Es&, op: i64, base: i64, argc: i64, n: i64, w: const OwnWindow&) -> bool {
-    let ws = w.ws;
     let receiver = es.stack[base - 1];
     if es.nodes[n].kind != NK_ELEMENT || es.objs[receiver.r].seed_idx >= 0 { return false; }
     // Of all that the prelude keeps on an element, a write has to know only
     // of these: keep this in sync with setStringAttribute in web/2-dom.js.
     var aria_refs = false;
+    var kept = false;
     if es.objs[receiver.r].count > 0 {
         let upgraded = watched_key(es, w, WATCH_UPGRADED);
         let nodes = watched_key(es, w, WATCH_ATTR_NODES);
@@ -1691,80 +1809,70 @@ fn simple_attribute(es: Es&, op: i64, base: i64, argc: i64, n: i64, w: const Own
             if (es.props[pp].flags & PF_DELETED) == 0 && k < 0 {
                 if k == upgraded || k == nodes { return false; }
                 if k == refs { aria_refs = true; }
+                kept = true;
             }
             pp = es.props[pp].next;
         }
     }
-    let u0 = es.els[ws];
-    if u0 < PV_TAG || ((u0 >> 32) & 0xFFFF) != VK_OBJ { return false; }
-    let wo: i64 = pv_r(u0);
-    if es.objs[wo].cls != OC_ARRAY { return false; }
-    let value = arg(es, base, argc, if op == 6 { 1 } else { 0 });
-    if value.k != VK_STR { return false; }
+    let gone = op == 42;
+    let name_at: i64 = if op == 43 { 1 } else { 0 };
+    let value_at: i64 = if op == 6 { 1 } else if op == 43 { 2 } else { 0 };
+    if argc <= value_at { return false; }
+    let value = arg(es, base, argc, value_at);
+    if !gone && value.k != VK_STR && value.k != VK_NUM && value.k != VK_BOOL && value.k != VK_NULL && value.k != VK_UNDEF { return false; }
+    if op == 43 {
+        let ns = arg(es, base, argc, 0);
+        if ns.k != VK_NULL && ns.k != VK_UNDEF && !(ns.k == VK_STR && es.strs[ns.r].len == 0) { return false; }
+    }
     var key = if op == 7 { A_CLASS } else { A_ID };
-    if op == 6 {
-        let v = arg(es, base, argc, 0);
+    if op != 7 && op != 8 {
+        let v = arg(es, base, argc, name_at);
         if v.k != VK_STR { return false; }
-        let vr: i64 = v.r;
-        if vr == A_CLASS {
-            key = A_CLASS;
-        } else if vr == A_ID {
-            key = A_ID;
-        } else {
-            let s0 = es.strs[vr];
-            let slen = s0.len;
-            let st0 = s0.start;
-            var fast_key: i64 = -1;
-            if slen >= 6 && es.units[st0] == 'd' && es.units[st0 + 1] == 'a' && es.units[st0 + 2] == 't' && es.units[st0 + 3] == 'a' && es.units[st0 + 4] == '-' {
-                var clean = true;
-                for ci in 5..slen {
-                    let ch = es.units[st0 + ci];
-                    if !((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '-' || ch == '_') { clean = false; break; }
-                }
-                if clean { fast_key = if es.strs[vr].atom == vr { vr } else { intern(es, vr) }; }
-            }
-            if fast_key >= 0 {
-                key = fast_key;
-            } else {
-                if !attr_name_valid(es, vr) { return false; }
-                let name = if es.nodes[n].ns == 0 { web_lower(es, vr) } else { vr };
-                // Only the names in HTML documents are lower-cased.
-                if name != vr && es.has_xml_docs && !own_root(es, w, node_root(es, n)) { return false; }
-                if str_eq_ascii(es, name, "class") { key = A_CLASS; }
-                else if str_eq_ascii(es, name, "id") { key = A_ID; }
-                else if str_starts_ascii(es, name, "data-") || !aria_refs && str_starts_ascii(es, name, "aria-") ||
-                    str_eq_ascii(es, name, "title") || str_eq_ascii(es, name, "role") {
-                    key = if es.strs[name].atom == name { name } else { intern(es, name) };
-                } else { return false; }
-            }
+        key = v.r;
+        if !attr_name_valid(es, key) { return false; }
+        if op == 43 {
+            if str_eq_ascii(es, key, "xmlns") { return false; }
+            for c in str_units(es, key) { if c == ':' { return false; } }
+        } else if es.nodes[n].ns == 0 {
+            // Only the names in HTML documents are lower-cased.
+            key = web_lower(es, key);
+            if key != v.r && es.has_xml_docs && !own_root(es, w, node_root(es, n)) { return false; }
+        }
+        if es.strs[key].atom != key { key = intern(es, key); }
+    }
+    let at = if gone { attr_find(es, n, key) } else { -1 };
+    if gone {
+        if at >= 0 && es.attrs[at].ns != 0 { return false; }
+        if at < 0 {
+            es.stack[base - 2] = v_undef();
+            es.sp = base - 1;
+            return true;
         }
     }
-    if es.objs[wo].el_len != 0 {
-        let u7 = es.els[ws + 7];
-        if u7 >= PV_TAG { return false; }
-        let mfl: i64 = val_unpack(u7).n as! i64;
-        if (mfl & 3) != 0 {
-            if node_watched(es, n) {
-                if (mfl & 1) != 0 { return false; }
-                let f8 = es.els[ws + 8];
-                if f8 != PV_NULL && f8 != PV_UNDEF {
-                    if f8 < PV_TAG || ((f8 >> 32) & 0xFFFF) != VK_OBJ { return false; }
-                    let fa = pv_r(f8);
-                    if es.objs[fa].cls != OC_ARRAY || es.objs[fa].el_len > es.objs[fa].el_cap { return false; }
-                    let fs = es.objs[fa].el_start;
-                    for fi in es.objs[fa].el_len {
-                        let fv = es.els[fs + fi];
-                        if fv < PV_TAG || ((fv >> 32) & 0xFFFF) != VK_STR { return false; }
-                        if str_eq(es, pv_r(fv), key) { return false; }
-                    }
-                }
-            }
+    let follow = attr_follow(es, n, key);
+    if follow == FOLLOW_PRELUDE || aria_refs && str_starts_ascii(es, key, "aria-") { return false; }
+    // An ID can retarget a custom form control elsewhere in the tree, and the
+    // others change what one belongs to and whether it works.
+    if es.els[w.ws + WATCH_FORM_REACTIONS] != PV_FALSE && (key == A_ID || key == A_FORM || key == A_DISABLED) { return false; }
+    // Policies have a say in styles.
+    if key == A_STYLE && es.realms[w.realm].attr_guard { return false; }
+    if attribute_watched(es, w, n, key) { return false; }
+    if follow == FOLLOW_CONTROL && (kept || !any_value_fits(es, n, key, if !gone && value.k == VK_STR { value.r } else { -1 })) { return false; }
+    if gone {
+        attr_drop(es, n, 0, key);
+    } else {
+        let text: i64 = if value.k == VK_STR { value.r } else if value.k == VK_NUM { num_to_str(es, value.n) } else if value.k == VK_NULL { atom(es, "null") }
+            else if value.k == VK_UNDEF { atom(es, "undefined") } else if truthy(es, value) { atom(es, "true") } else { atom(es, "false") };
+        if op == 43 { attr_put(es, n, key, text, 0, key); } else { attr_set(es, n, key, text); }
+    }
+    if follow == FOLLOW_CONTROL {
+        let was: i64 = es.nodes[n].state as i64;
+        let now = (was | NS_CONSTRAINTS) & ~NS_INVALID;
+        if now != was {
+            es.nodes[n].state = now as! u16;
+            touch_control(es, n, was ^ now, false);
         }
     }
-    // An ID can retarget a custom form control elsewhere in the tree.
-    // Only that operation needs the JS path when such callbacks exist.
-    if key == A_ID && es.els[w.ws + WATCH_FORM_REACTIONS] != PV_FALSE { return false; }
-    attr_set(es, n, key, value.r);
     es.stack[base - 2] = v_undef();
     es.sp = base - 1;
     return true;
@@ -2057,14 +2165,14 @@ fn host_leaf(es: Es&, op: i64, base: i64, argc: i64) -> bool {
         es.sp = base - 1;
         return true;
     }
-    if op == 9 || op >= 19 { return false; } // guarded in scan_items, host_get, or JS prelude
+    if op == 9 || op >= 19 && op != 42 && op != 43 { return false; } // guarded in scan_items, host_get, or JS prelude
     let w = own_window(es);
     let parent = node_of(es, es.stack[base - 1]);
     if w.ws < 0 || parent < 0 { return false; }
     // This has the window of the caller. For a node from another one, the
     // prelude of that one has to do it.
     if es.realms.len > 1 && !wrapper_of(es, w.ws, es.stack[base - 1].r) { return false; }
-    if op >= 6 && op <= 8 { return simple_attribute(es, op, base, argc, parent, w); }
+    if op >= 6 && op <= 8 || op == 42 || op == 43 { return simple_attribute(es, op, base, argc, parent, w); }
     let v = arg(es, base, argc, 0);
     var result = v_undef();
     if op == 0 {
@@ -2156,6 +2264,7 @@ fn native_text_inputs(es: Es&, id: i64, ab: i64, argc: i64) {
         1579, 1582, 1587, 1588, 1590, 1591, 1592, 1593, 1596, 1599, 1600, 1612, 1626, 1627, 1628, 1629, 1630, 1631, 1632, 1633, 1634, 1635, 1636, 1637, 1638, 1639, 1654 => { return; }, // append and prelude setup
         1740 => { return; }, // offsetSkip
         1741, 1742, 1743, 1744 => { return; }, // paths of events, watched nodes
+        1750 => { return; }, // looks a name up
         1477 => { return; }, // gc_text traces each active animation overlay
         1585, 1603, 1710 => { return; }, // asciiLower, hasName, cssSeek only read the input
         1462, 1463, 1474, 1531, 1594, 1595, 1597, 1598 => { return; }, // UTF-8 conversion, image decode, draw
@@ -2370,7 +2479,7 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
                 if dg.k == VK_OBJ && es.objs[dg.r].cls == OC_FUNC { es.dom_doc_getter = es.objs[dg.r].a as i32; }
             }
             if argc >= 13 {
-                for j in 0..min(32, argc - 12) {
+                for j in 0..min(34, argc - 12) {
                     let gv = es.stack[ab + 12 + j];
                     if gv.k == VK_OBJ && es.objs[gv.r].cls == OC_FUNC { es.tmpl_tier[es.objs[gv.r].a] = (-12 - j) as i16; }
                 }
@@ -2887,6 +2996,12 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         return v_undef(), true;
     }
     if id == 1744 { return v_bool(node_watched(es, node_of(es, a0))), true; }
+    if id == 1750 { // followed(element, name): see attr_follow
+        let n = node_of(es, a0);
+        if n < 0 { return v_bool(true), true; }
+        let name = intern(es, web_str(es, arg(es, ab, argc, 1)));
+        return v_bool(attr_follow(es, n, name) != FOLLOW_NONE), true;
+    }
     if id == 1741 { return event_path(es, node_of(es, a0), truthy(es, arg(es, ab, argc, 1))), true; }
     if id == 1742 { // nextHearer(path, from, step, two symbols): see next_hearer
         return v_int(next_hearer(es, a0.r, arg(es, ab, argc, 1).n as! i64, arg(es, ab, argc, 2).n as! i64, key_sym(arg(es, ab, argc, 3).r), key_sym(arg(es, ab, argc, 4).r))), true;
