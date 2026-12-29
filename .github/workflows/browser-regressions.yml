@@ -1578,6 +1578,13 @@ jobs:
         run: |
           KS_HOST= timeout 90s node test/kept-text.mjs
           KS_HOST=out/ks-serve timeout 90s node test/kept-text.mjs
+      - &memory_given_back
+        name: Check that a page gives memory back once it no longer uses it on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 90s node test/memory-given-back.mjs
+          KS_HOST=out/ks-serve timeout 90s node test/memory-given-back.mjs
       - &timing
         name: Check performance timeline and clock assertions on all three hosts
         if: ${{ !cancelled() && steps.wpt.outcome == 'success' }}
@@ -2702,6 +2709,7 @@ jobs:
       - *curve_keys
       - *api
       - *kept_text
+      - *memory_given_back
       - *timing
       - *timer_clock
       - *data_pictures
