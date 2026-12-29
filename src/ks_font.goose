@@ -363,7 +363,10 @@ fn ascii_prepare(es: Es&, face: i64) -> bool {
 // individually shaped glyphs, including web fonts with integer advances.
 fn metric_advance(es: Es&, face: i64, cp: i64, size: f64) -> f64 {
     let em = char_adv(es, face, cp);
-    if face >= BUILTIN_FACES && es.faces[face_for(es,face,cp)].whole { return floor(em * floor(size + 0.5) + 0.5); }
+    if face >= BUILTIN_FACES {
+        let shown = face_for(es, face, cp);
+        if es.faces[shown].whole { return floor(em * floor(size + 0.5) + 0.5); }
+    }
     return em * size;
 }
 // Advance of a character in em units.
