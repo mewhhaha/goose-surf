@@ -324,6 +324,77 @@ root struct Cs {
     num_consts: dictionary<u64, i32> = dictionary<u64, i32> {},
 }
 
+var shared_cs = Cs {};
+
+fn cs_reset(c: Cs&, relocatable: bool) {
+    c.result_depth = -1;
+    c.has_template_site = false;
+    c.has_resources = false;
+    c.hidden.clear();
+    c.jstack.clear();
+    c.scopes.clear();
+    c.binds.clear();
+    c.bind_map.clear();
+    c.targets.clear();
+    c.patches.clear();
+    c.code.clear();
+    c.relocatable = relocatable;
+    c.refs.clear();
+    c.fctx.clear();
+    c.nfns = 0;
+    c.cur_scope = -1;
+    c.chain_lists.clear();
+    c.names.clear();
+    c.err = false;
+    c.err_msg.clear();
+    c.global_code = true;
+    c.fin_stack.clear();
+    c.withs = 0;
+    c.trusted = false;
+    c.tdz_const = -1;
+    c.let_atom = -1;
+    c.catch_scope = -1;
+    c.once = false;
+    c.lex_scope = -1;
+    c.with_jumps.clear();
+    c.base = 0;
+    c.mark_pc.clear();
+    c.mark_pos.clear();
+    c.block_names.clear();
+    c.block_list.clear();
+    c.num_consts.clear();
+}
+
+fn cs_release(c: Cs&) {
+    if c.code.len > 16384 || c.binds.len > 2048 || c.bind_map.count > 1024 || c.num_consts.count > 1024 {
+        c.hidden = [];
+        c.jstack = [];
+        c.scopes = [];
+        c.binds = [];
+        c.bind_map = dictionary<u64, i64> {};
+        c.targets = [];
+        c.patches = [];
+        c.code = [];
+        c.refs = [];
+        c.fctx = [];
+        c.chain_lists = [];
+        c.names = [];
+        c.err_msg = [];
+        c.fin_stack = [];
+        c.with_jumps = [];
+        c.mark_pc = [];
+        c.mark_pos = [];
+        c.block_names = dictionary<i64, i64> {};
+        c.block_list = [];
+        c.num_consts = dictionary<u64, i32> {};
+    } else {
+        c.code.clear();
+        c.binds.clear();
+        c.bind_map.clear();
+        c.num_consts.clear();
+    }
+}
+
 fn cs_error(c: Cs&, msg: const u8[:]) {
     if !c.err { c.err = true; c.err_msg.clear(); c.err_msg.append(msg); }
 }
@@ -1207,17 +1278,20 @@ var A_THIS_PSEUDO: i64 = -1;
 var A_NEWTARGET_PSEUDO: i64 = -1;
 var A_HOME_PSEUDO: i64 = -1;
 var A_FN_PSEUDO: i64 = -1;
+var A_LET_ATOM: i64 = -1;
 
 fn init_checks(c: Cs&, es: Es&) {
     c.trusted = es.loading_prelude || es.gc_floor == 0;
-    c.let_atom = atom(es, "let");
-    }
+    if A_LET_ATOM < 0 { A_LET_ATOM = atom(es, "let"); }
+    c.let_atom = A_LET_ATOM;
+}
 fn init_compiler_atoms(es: Es&) {
     if A_THIS_PSEUDO >= 0 { return; }
     A_THIS_PSEUDO = atom(es, "this");
     A_NEWTARGET_PSEUDO = atom(es, "%newtarget");
     A_HOME_PSEUDO = atom(es, "%home");
     A_FN_PSEUDO = atom(es, "%fn");
+    A_LET_ATOM = atom(es, "let");
 }
 
 fn emit_this(c: Cs&, es: Es&) {
