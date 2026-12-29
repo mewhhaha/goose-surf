@@ -122,6 +122,22 @@ try {
   const session = await page.context().newCDPSession(page);
   await session.send('HeapProfiler.collectGarbage');
   assert.equal(await page.evaluate(() => window.oldRule.deref() === undefined), true);
+
+  // An inspector replacement supersedes any rule texts still waiting to be joined.
+  await page.setContent('<style>p { color: red }</style><p>text</p>');
+  const added = once(session, 'CSS.styleSheetAdded');
+  await session.send('DOM.enable');
+  await session.send('CSS.enable');
+  const [{header: {styleSheetId}}] = await added;
+  await page.evaluate(() => {
+    const sheet = document.styleSheets[0];
+    sheet.insertRule('div {}');
+    sheet.insertRule('span {}');
+  });
+  await session.send('CSS.setStyleSheetText', {styleSheetId, text: 'p { color: green }'});
+  assert.deepEqual(await page.evaluate(() => [
+    getComputedStyle(document.querySelector('p')).color, document.styleSheets[0].cssRules.length,
+  ]), ['rgb(0, 128, 0)', 1]);
   await session.detach();
 
   // Nothing but the picture asks for the sheet.

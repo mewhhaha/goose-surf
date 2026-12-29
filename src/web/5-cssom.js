@@ -1372,6 +1372,7 @@ K.stylesMention = (root, word) => [...styleSheetsOf(root), ...(root[ADOPTED] || 
 // Both caches refer to the current rule list. Release it even if the new
 // sheet is never edited or has no selectors to look up.
 const resetRules = d => {
+  d.late = false;
   d.rules = d.texts = d.spaces = null;
 };
 const sheetRules = s => {
