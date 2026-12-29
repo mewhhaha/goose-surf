@@ -6130,13 +6130,28 @@ fn jit_run_call(
 // ---------------------------------------------------------------------------
 // Runtime Helpers (Shadow Frame Sync, Property/Global/Elem/Call Slow Paths)
 
+// The first of the calls that wait for a jit_exec: its own begin at base_jfp,
+// but for a constructor those of the code with the `new` wait too.
+fn jit_first_frame(es: const Es&, base_jfp: i64) -> i64 {
+    if base_jfp > 0 {
+        let first: i64 = es.jit_frames[base_jfp - 1].first;
+        if first >= 0 { return first; }
+    }
+    return base_jfp;
+}
+
+// Whether a call was made by `new`: then the one before waits for that.
+fn jit_constructs(es: const Es&, jfp: i64) -> bool {
+    return jfp > 0 && es.jit_frames[jfp - 1].first >= 0;
+}
+
 fn jit_sync_frames(es: Es&, cur_fn_id: i64, cur_jpc: i64, cur_fobj: i64, cur_world: i64,
                    cur_outer_env: i64, cur_this_u: u64, cur_argc: i64, cur_osr_env: i64,
                    cur_rbase: i64, cur_rfp: i64, base_jfp: i64) -> i64 {
     // As in the interpreter, `pc` is behind the call.
     let saved_fp = es.fp;
     es.jit_self_waits = cur_rfp;
-    var first = base_jfp;
+    var first = jit_first_frame(es, base_jfp);
     if first < es.jit_fp && es.jit_frames[first].osr_env >= 0 {
         if es.fp > 0 {
             let jf = es.jit_frames[first];
@@ -6166,7 +6181,7 @@ fn jit_sync_frames(es: Es&, cur_fn_id: i64, cur_jpc: i64, cur_fobj: i64, cur_wor
             world: jf.world as i64, fobj: jf.fobj as i64, tmpl: t,
             pc: (es.tmpls[t].code_start as i64) + bc + 1,
             base: es.sp, env: -1, entry_env: -1, argc: jf.argc as i64, args: es.sp,
-            hbase: es.hp, thisv: val_unpack(jf.this_u), stop: true, waits: first as i32,
+            hbase: es.hp, construct: jit_constructs(es, i), thisv: val_unpack(jf.this_u), stop: true, waits: first as i32,
         };
         if es.fp < es.frames.len { es.frames[es.fp] = fr; } else { es.frames.push(fr); }
         es.jit_frames[i].written = true;
@@ -6183,7 +6198,7 @@ fn jit_sync_frames(es: Es&, cur_fn_id: i64, cur_jpc: i64, cur_fobj: i64, cur_wor
             world: cur_world, fobj: cur_fobj, tmpl: cur_t,
             pc: cur_cstart + bc + 1,
             base: es.sp, env: -1, entry_env: -1, argc: cur_argc, args: es.sp,
-            hbase: es.hp, thisv: val_unpack(cur_this_u), stop: true, waits: first as i32,
+            hbase: es.hp, construct: k == 0 && jit_constructs(es, es.jit_fp), thisv: val_unpack(cur_this_u), stop: true, waits: first as i32,
         };
         if es.fp < es.frames.len { es.frames[es.fp] = fr; } else { es.frames.push(fr); }
         es.jit_ret_stack[k] = tag | JIT_WRITTEN;
@@ -6210,7 +6225,7 @@ fn jit_sync_frames(es: Es&, cur_fn_id: i64, cur_jpc: i64, cur_fobj: i64, cur_wor
             world: cur_world, fobj: cur_fobj, tmpl: cur_t,
             pc: cur_cstart + bc + 1,
             base: es.sp, env: -1, entry_env: -1, argc: cur_argc, args: es.sp,
-            hbase: es.hp, thisv: val_unpack(cur_this_u), stop: true,
+            hbase: es.hp, construct: cur_rfp == 0 && jit_constructs(es, es.jit_fp - 1), thisv: val_unpack(cur_this_u), stop: true,
         };
         if es.fp < es.frames.len { es.frames[es.fp] = fr; } else { es.frames.push(fr); }
         es.fp += 1;
@@ -9619,7 +9634,8 @@ recursive fn jit_exec(
                                     dst_reg: a as i16, argc: cur_argc as i16,
                                     fobj: cur_fobj as i32, world: cur_world as i32,
                                     outer_env: cur_outer_env as i32, osr_env: cur_osr_env as i32,
-                                    osr_base: cur_osr_base as i32, this_u: cur_this_u,
+                                    osr_base: cur_osr_base as i32, first: jit_first_frame(es, base_jfp) as i32,
+                                    this_u: cur_this_u,
                                 };
                                 if es.jit_fp < es.jit_frames.len { es.jit_frames[es.jit_fp] = fr; }
                                 else { es.jit_frames.push(fr); }
