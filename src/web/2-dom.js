@@ -240,7 +240,7 @@ const removeNode = (node, quiet, batch, moving = false) => {
     treeState.editLog.changes.push({ target: parent, child: node, add: false, next: $.next(node) });
     treeState.editLog.removed.add(node);
   }
-  $.remove(node);
+  $.remove(node, moving);
   if (nk === 1 && $.name(node) === 'track' && parent instanceof HTMLMediaElement) K.syncTextTracks(parent);
   if (pn === 'picture') {
     if (nk === 1 && $.name(node) === 'img') K.image(node, true);

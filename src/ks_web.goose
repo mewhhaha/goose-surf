@@ -4228,7 +4228,12 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
             node_insert(es, n, c, node_of(es, a2));
             return v_undef(), true;
         },
-        1413 => { node_detach(es, n); return v_undef(), true; },
+        1413 => { // remove(n, whether it is only moved, and keeps the pointer)
+            let at = es.hover;
+            node_detach(es, n);
+            if truthy(es, a1) { es.hover = at; }
+            return v_undef(), true;
+        },
         1414 => { // attr(element, name[, only one without a namespace])
             let nm = intern(es, web_str(es, a1));
             return v_str_or_null(if argc > 2 { attr_get_ns0(es, n, nm) } else { attr_get(es, n, nm) }), true;

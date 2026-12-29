@@ -2470,12 +2470,10 @@ const applyCapture = (who,p,end = false) => {
 };
 // The control of the label around an element, which is :hover and :active with it.
 const labeledBy = n => { const l = n && $.closest(n, 'label'); return l && $.ns(l) === 0 ? labelControl(l) : null; };
-let hovered = null;
 const hover = (t, p) => {
   const inPicker = p?.[HIT_PICKER] || false;
-  if (hovered !== t || overPicker !== inPicker || !mouseAt.over || t && $.name(t) === 'use') $.hover(t, inPicker, labeledBy(t));
+  $.hover(t, inPicker, labeledBy(t));
   overPicker = inPicker;
-  hovered = t;
   if (p[HIT_PSEUDO]) p = { ...p, [HIT_PSEUDO]:null };
   if (!p.touched) pointerCrosses(p.who, t, p);
   if (!t || $.connected(t)) mouseCrosses(t, p);
