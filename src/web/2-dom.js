@@ -40,8 +40,9 @@ const DOC = $.symbol('document'), OWNER = $.symbol('owner document'), THOST = $.
 const peerRealm = t => K.realms && t && t[REALM_WIN] && t[REALM_WIN] !== G ? t[REALM_WIN] : null;
 const HOME_DOC = $.symbol('node realm document');
 const docOf = n => {
-  if ($.kind(n) === 2) { const o = n[AOWNER]; if (o) return docOf(o); return n[OWNER] || G.document; }
-  if (!K.docs && !K.realms) return G.document;
+  // K.document is what G.document returns, without the two calls of its getter.
+  if ($.kind(n) === 2) { const o = n[AOWNER]; if (o) return docOf(o); return n[OWNER] || K.document; }
+  if (!K.docs && !K.realms) return K.document;
   let inert = false;
   for (;;) {
     const r = $.root(n);
@@ -51,9 +52,17 @@ const docOf = n => {
     if (kind === 11 && r[THOST] && !r[OWNER]) { inert = true; n = r[THOST]; continue; }
     const host = kind === 11 && $.hostOf(r);
     if (host) { n = host; continue; }
-    const doc = kind === 9 ? r : r[OWNER] || (K.realms && r[HOME_DOC]) || G.document;
+    const doc = kind === 9 ? r : r[OWNER] || (K.realms && r[HOME_DOC]) || K.document;
     return inert ? K.templateOwner(doc) : doc;
   }
+};
+// Does a node's document match classes and IDs in any case? Selector methods
+// ask this on every call, and the getter of compatMode costs more than a match.
+const quirky = n => {
+  const d = docOf(n);
+  if (d !== K.document) return d.compatMode === 'BackCompat';
+  const i = d[DOC];
+  return i ? !!i.quirks : $.quirks();
 };
 const isXML = d => (d[DOC] ? !!d[DOC].xml : d === G.document ? !!K.mainXML : /^(text\/xml|application\/xml|[^;]*\+xml)$/i.test(d.contentType || ''));
 const XML_OWNER = 32768; // NS_XML_DOC, independent of :tool-form-active.
@@ -67,7 +76,7 @@ const own2 = (n, d) => {
   return n;
 };
 const newDocument = (proto, info) => {
-  domWatch[4] = true; K.docs = true;
+  K.docs = true;
   const d = $.create(9);
   if (info.xml) { K.xmlDocs = true; $.setState(d,XML_OWNER); }
   Object.setPrototypeOf(d, proto);
@@ -150,14 +159,14 @@ const inEdit = node => $.contains(treeState.editLog.host, node) ||
   (treeState.editLog.removed.size && treeState.editLog.removed.has($.root(node)));
 // Insert with DOM semantics: adoption, fragments, records and insertion steps.
 const plainTree = () => !treeState.editLog && !K.shadows && !K.scoped && !ranges.length && !iterators.length && !customs.size;
-const simpleTree = () => plainTree() && !K.docs && !K.realms;
 // With other documents around, are both of this window's own, and has nothing
 // come from another one that could have brought shadow trees or custom elements?
 const bothHere = (a, b) => !K.docs && !K.realms || !treeState.adopted && docOf(a) === document && docOf(b) === document;
 // Can an observer hear of children that come to this node?
 const childrenWatched = node => observers.length > 0 && (watches.flags & 4) !== 0 && $.watched(node);
+// The native way looks at the nodes, and refuses when anything else has to
+// know: can_append in ks_web.goose.
 const simpleAppend = (parent, node) => {
-  if (!plainTree() || $.name(node) === 'audio' || $.name(node) === 'video' || !bothHere(parent, node)) return false;
   const watched = childrenWatched(parent);
   // A fragment has a record of its own, before it is empty.
   if ($.kind(node) === 11 && (watched || childrenWatched(node))) return false;
@@ -265,8 +274,7 @@ const insertInto = (parent, node, before, quiet, moving) => {
   if (observers.length && !quiet) record('childList', parent, { added: list, prev, next: before });
   if (K.shadows) slotsAfterInsert(parent, list);
   if (from && from !== docOf(parent)) {
-    treeState.adopted = true; domWatch[4] = true;
-    for (const dw of watches.doms) dw[4] = true;
+    treeState.adopted = true;
     const to = docOf(parent);
     for (let i = 0; i < list.length; i++) {
       const c = list[i];
@@ -501,7 +509,7 @@ class Node extends EventTarget {
   set textContent(v) {
     const k = $.kind(this);
     v = v === null || v === undefined ? '' : str(v);
-    if (k === 1 && plainTree() && (!K.docs && !K.realms || (!treeState.adopted && docOf(this) === document)) && !childrenWatched(this) && $.name(this) !== 'style' && $.name(this) !== 'script' && $.tryInitialText(this, v)) return;
+    if (k === 1 && !childrenWatched(this) && $.name(this) !== 'style' && $.name(this) !== 'script' && $.tryInitialText(this, v)) return;
     if (k === 1 || k === 11) replaceAll(this, v === '' ? null : textIn(docOf(this), v));
     else this.nodeValue = v;
   }
@@ -807,10 +815,8 @@ const mixParentNode = (C, kind) => {
 const ParentNode = {
   prepend(...a) { insertNode(this, toFragment(this, a), $.first(this)); },
   append(...a) {
-    if (plainTree() && (!K.docs && !K.realms || (!treeState.adopted && docOf(this) === document))) {
-      const watched = childrenWatched(this), prev = watched ? $.last(this) : null;
-      if ($.tryAppendMany(this, a)) { if (watched) record('childList', this, { added: a, prev }); return; }
-    }
+    const watched = childrenWatched(this), prev = watched ? $.last(this) : null;
+    if ($.tryAppendMany(this, a)) { if (watched) record('childList', this, { added: a, prev }); return; }
     insertNode(this, toFragment(this, a), null);
   },
   replaceChildren(...a) {
@@ -944,7 +950,6 @@ const adopt = (root, list) => {
     }
   })));
 };
-K.adopters = new Set(); // documents and shadow roots with adopted sheets
 const finiteArg = (v, what) => { v = +v; if (!Number.isFinite(v)) throw new TypeError(`Failed to execute ${what}: The provided double value is non-finite.`); return v; };
 // Is a node in a document that isn't shown?
 const viewless = n => { const d = $.kind(n) === 9 ? n : n.ownerDocument; return !d.defaultView; };
@@ -993,7 +998,7 @@ class ShadowRoot extends DocumentFragment {
   get serializable() { return !!shadowOptions(this)?.serializable; }
   get referenceTarget() { return this[SROOT]?.referenceTarget ?? null; }
   set referenceTarget(v) { if (this[SROOT]) { this[SROOT].referenceTarget = v === null ? null : str(v); K.retargets = true; } }
-  get innerHTML() { return $.html(this, false, htmlScripting(this)); }
+  get innerHTML() { return K.xmlDocs && isXML(docOf(this)) ? K.xmlOf(this, false) : $.html(this, false, htmlScripting(this)); }
   set innerHTML(v) { setHTML(this, this, v, 'ShadowRoot innerHTML'); }
   getHTML(options) { return htmlWith(this, options); }
   get activeElement() { let a = $.focus(); while (a) { const r = $.root(a); if (r === this) return a; a = $.kind(r) === 11 ? $.hostOf(r) : null; } return null; }
@@ -1325,11 +1330,11 @@ const nullStr = v => (v === null ? '' : str(v));
 // provides its own setAttribute method.
 const setStringAttribute = (el, n, v) => {
   v = str(v);
-  // These names have no element-specific insertion steps. Preserve
+  // Most names mean nothing to the prelude on most elements. Preserve
   // attribute node identity, observer records and upgrade callbacks.
   const watchedId = faceReactions && n === 'id' && $.root(el)[CE_FORM_IDS]?.size;
-  if ((n === 'class' || n === 'id' || (n === 'style' && !K.attrGuard) || n === 'role' || n === 'title' || n.startsWith('data-') || (n.startsWith('aria-') && !el[ARIA_REFS])) &&
-      !watchedId && !treeState.editLog && !mayObserveAttr(el, n, null) && !el[ATTRS] && !el[UP]) {
+  if (!watchedId && !(K.attrGuard && n === 'style') && !(faceReactions && (n === 'form' || n === 'disabled')) && !(el[ARIA_REFS] && n.startsWith('aria-')) &&
+      !treeState.editLog && !mayObserveAttr(el, n, null) && !el[ATTRS] && !el[UP] && !$.followed(el, n)) {
     $.setAttr(el, n, v);
     return;
   }
@@ -1491,8 +1496,8 @@ class Element extends Node {
     return makeShadow(this, mode, { registry, early: !this[UP] && !this[CE_UPGRADING], delegatesFocus: !!init.delegatesFocus, slotAssignment: slots, clonable: !!init.clonable, serializable: !!init.serializable, referenceTarget: init.referenceTarget === undefined || init.referenceTarget === null ? null : str(init.referenceTarget) });
   }
   get shadowRoot() { checkElementReceiver(this); if (!K.shadows && !treeState.anyShadows) return null; const r = $.shadow(this, false); return r && this[SMODE] !== 'closed' ? r : null; }
-  closest(s) { if (s === undefined) needCount(1, $.argumentCount(), "'closest' on 'Element'"); const r = $.closest(this, str(s), docOf(this).compatMode === 'BackCompat'); if (r === undefined) fail('SyntaxError', `Failed to execute 'closest' on 'Element': '${s}' is not a valid selector.`); return r; }
-  matches(s) { if (s === undefined) needCount(1, $.argumentCount(), "'matches' on 'Element'"); const r = $.matches(this, str(s), docOf(this).compatMode === 'BackCompat'); if (r === undefined) fail('SyntaxError', `Failed to execute 'matches' on 'Element': '${s}' is not a valid selector.`); return r; }
+  closest(s) { if (s === undefined) needCount(1, $.argumentCount(), "'closest' on 'Element'"); const r = $.closest(this, str(s), quirky(this)); if (r === undefined) fail('SyntaxError', `Failed to execute 'closest' on 'Element': '${s}' is not a valid selector.`); return r; }
+  matches(s) { if (s === undefined) needCount(1, $.argumentCount(), "'matches' on 'Element'"); const r = $.matches(this, str(s), quirky(this)); if (r === undefined) fail('SyntaxError', `Failed to execute 'matches' on 'Element': '${s}' is not a valid selector.`); return r; }
   webkitMatchesSelector(s) { need(1, arguments, "'webkitMatchesSelector' on 'Element'"); return this.matches(s); }
   getElementsByTagName(n) { checkElementReceiver(this); if (n === undefined) needCount(1, $.argumentCount(), "'getElementsByTagName' on 'Element'"); return byTag(this, n); }
   getElementsByTagNameNS(ns, n) { checkElementReceiver(this); need(2, arguments, "'getElementsByTagNameNS' on 'Element'"); return byTagNS(this, ns, n); }
@@ -1659,14 +1664,6 @@ unscopable(Element, ...CHILD, ...PARENT, 'slot');
 const imgCoState = x => (x === null ? 0 : lc(x) === 'use-credentials' ? 2 : 1);
 const IMG_RP_RE = /^(no-referrer|no-referrer-when-downgrade|same-origin|origin|strict-origin|origin-when-cross-origin|strict-origin-when-cross-origin|unsafe-url)$/i;
 const imgRpState = x => (x !== null && IMG_RP_RE.test(x) ? lc(x) : '');
-const ATTR_SPECIAL_TAGS = new Set([
-  'animate', 'animateMotion', 'animateTransform', 'set',
-  'style', 'svg', 'image', 'feImage', 'script',
-  'input', 'textarea', 'option', 'optgroup', 'select',
-  'img', 'source', 'track', 'audio', 'video',
-  'iframe', 'frame', 'object', 'embed',
-  'form', 'meta', 'canvas', 'link', 'dialog', 'details', 'slot', 'body', 'frameset',
-]);
 const attrChangedSpecial = (el, t, n, old, v, ns) => {
   if ((t === 'animate' || t === 'animateMotion' || t === 'animateTransform' || t === 'set') && $.ns(el) === 1 && $.connected(el)) svgMount(el);
   if (t === 'style' && n === 'type' && !ns && $.ns(el) === 1 && $.connected(el)) K.style(el);
@@ -1678,7 +1675,7 @@ const attrChangedSpecial = (el, t, n, old, v, ns) => {
       else if (v !== null) K.script(el);
     }
   }
-  if (!ns && n !== 'class' && n !== 'id') {
+  if (!ns) {
     if (t === 'input' && (n === 'src' || n === 'type') && lc($.attr(el, 'type') || '') === 'image') K.image(el, true);
     if (t === 'input' && n === 'type') K.typeChanged(el, old, v);
     else if (t === 'input' && n === 'multiple') K.multipleChanged(el);
@@ -1746,9 +1743,9 @@ const attrChanged = (el, n, old, v, ns, own) => {
   if (treeState.editLog && !ns && old !== v && inEdit(el)) treeState.editLog.changes.push({ target: el, name: n, old, value: v });
   if (observers.length) record('attributes', el, { name: n, ns, old });
   const t = $.name(el);
-  if (ATTR_SPECIAL_TAGS.has(t) || (!ns && (n === 'inert' || n === 'popover' || (K.shadows && n === 'slot') || (n.charCodeAt(0) === 111 && n.charCodeAt(1) === 110)))) {
-    attrChangedSpecial(el, t, n, old, v, ns);
-  }
+  // Keep attr_follow in ks_web.goose in sync: only what it names has a
+  // follow-up there.
+  if (ns || $.followed(el, n)) attrChangedSpecial(el, t, n, old, v, ns);
   const def = el[UP];
   const observed = def && def.observed.includes(n);
   const recalc = faceReactions && !ns && old !== v && (n === 'form' || n === 'disabled' || n === 'id');
@@ -1769,8 +1766,7 @@ const attrChanged = (el, n, old, v, ns, own) => {
 // --------------------------------------------------------------- shadows
 const ASSIGNED = $.symbol('assigned'), MANUAL = $.symbol('manual');
 const makeShadow = (host, mode, options) => {
-  domWatch[4] = domWatch[20] = true; K.shadows = true; treeState.anyShadows = true;
-  for (const dw of watches.doms) dw[4] = dw[20] = true;
+  domWatch[20] = true; K.shadows = treeState.anyShadows = true;
   if (options.clonable) treeState.cloneShadows = true;
   hide(host, SMODE, mode);
   const s = $.shadow(host, true, mode === 'closed');
@@ -1882,8 +1878,8 @@ const checkRegistry = (registry, d) => {
 };
 const setRegistry = (node, registry, keep = false) => {
   const own = globalRegistry(docOf(node));
-  K.scoped = true; domWatch[4] = true;
-  for (const dw of watches.doms) dw[4] = true;
+  K.scoped = true;
+  if (K.domWatch) K.domWatch[26] = true;
   if (registry && registry !== own) { hide(node, CE_REG, registry); registryUsedIn(registry, docOf(node)); }
   else if (node[CE_REG]) delete node[CE_REG];
   const none = node[CE_REG] ? 3 : registry === null && (keep || own) ? (keep ? 2 : 1) : 0;
@@ -2126,9 +2122,7 @@ class CustomElementRegistry {
     } finally { data.running = false; }
     data.defs.set(name, def);
     treeState.anyCustom = (treeState.anyCustom || 0) + 1;
-    if (!data.global) { domWatch[4] = true; for (const dw of watches.doms) dw[4] = true; }
-    if (def.formAssociatedCallback || def.formDisabledCallback) faceReactions = true;
-    if (def.formAssociatedCallback) { domWatch[5] = true; for (const dw of watches.doms) dw[5] = true; }
+    if (def.formAssociatedCallback || def.formDisabledCallback) faceReactions = domWatch[5] = true;
     data.ctors.set(ctor, def);
     if (this === defaultRegistry) {
       // Only a successful constructor installs the custom prototype.
@@ -2216,6 +2210,8 @@ const datasetOf = el => cached(el, 'dataset', () => {
     const n = name(k);
     if (n === null) fail('SyntaxError', `Failed to set a named property '${k}' on 'DOMStringMap': '${k}' is not a valid property name.`);
     if (!okAttrName(n)) badChar(`Failed to set a named property '${k}' on 'DOMStringMap': '${n}' is not a valid attribute name.`);
+    // One with a namespace can have the same name.
+    if (!treeState.namesTwice) { setStringAttribute(el, n, v); return; }
     const x = findAttrNS(el, null, n);
     putAttr(el, x || { name: n, local: n, i: 0, ns: null }, str(v));
   };
