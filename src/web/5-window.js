@@ -1705,10 +1705,13 @@ const imageLoads = new Map();
 // don't evict external images or keep a second large working set alive.
 const imageCache = {queue:[], bytes:0, limit:4194304};
 const inlineCache = {queue:[], bytes:0, limit:1048576};
+const shownBudget = 1048576;
+let shownLength = 0, shownLimit = shownBudget;
 K.clearImageCache = disabled => {
   K.cacheDisabled = disabled;
   imageLoads.clear();
   shownLength = 0;
+  shownLimit = shownBudget;
   for (const cache of [imageCache, inlineCache]) cache.queue.length = cache.bytes = 0;
 };
 // Keep pending requests and completed images separate when their
@@ -1726,7 +1729,6 @@ const imageOptionsOf = (co, policy) => {
 // A picture of an element outlives its entry for as long as something shows it.
 // One that moves doesn't: setting it again starts it from the beginning.
 // Its address is kept with it, so what is gone is dropped by total length.
-let shownLength = 0, shownLimit = 1048576;
 const keepShown = (key, image) => {
   const shown = new Weak(image);
   hide(shown, 'deref', derefOf);
@@ -1734,7 +1736,7 @@ const keepShown = (key, image) => {
   if ((shownLength += key.length + 256) <= shownLimit) return;
   shownLength = 0;
   for (const [k, l] of imageLoads) if (l.shown) { if (l.shown.deref()) shownLength += k.length + 256; else imageLoads.delete(k); }
-  shownLimit = 2 * shownLength + 1048576;
+  shownLimit = 2 * shownLength + shownBudget;
 };
 const imageLoadOf = key => {
   const load = imageLoads.get(key);
