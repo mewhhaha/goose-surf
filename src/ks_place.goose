@@ -779,6 +779,18 @@ fn column_piece_clip(es: const Es&, clip: i64, owner: i64) -> i64 {
     if owner >= 0 && clip > 0 && es.boxes[owner].iclip == clip { return es.clips[clip].in_; }
     return clip;
 }
+// Note that box b, or what is in it, moves when something is scrolled.
+fn moved_start(es: Es&, b: i64, scrolls: bool) {
+    var form = es.form3.len; var tf = es.tforms.len;
+    if !scrolls && bx_m3(es, b) >= 0 { form = bx_m3(es, b); if es.form3[form].tf >= 0 { tf = es.form3[form].tf; } }
+    es.placed_moved.push(MovedBox { b: b, scrolls: scrolls, clip0: es.clips.len, clip1: 0, tf0: tf, tf1: 0, form0: form, form1: 0, apart: false });
+}
+fn moved_end(es: Es&, at: i64, b: i64, loose: i64) {
+    if at >= es.placed_moved.len || es.placed_moved[at].b != b { return; }
+    es.placed_moved[at].clip1 = es.clips.len;
+    es.placed_moved[at].tf1 = es.tforms.len; es.placed_moved[at].form1 = es.form3.len;
+    es.placed_moved[at].apart = es.placed_loose != loose;
+}
 // Place a box; when its transform does more than move it, its contents keep
 // untransformed coordinates and a matrix of their own.
 recursive fn place(es: Es&, b: i64, ox: f64, oy: f64, inherited_clip: i64, aclip: i64, cb: i64, alpha: f64) -> f64, f64 {
@@ -832,7 +844,12 @@ recursive fn place(es: Es&, b: i64, ox: f64, oy: f64, inherited_clip: i64, aclip
         bx_set_m3(es, b, es.form3.len);
         es.form3.push(Form3 { up: up, base: base, clip: bclip, box: b, m: mat_one() });
     }
-    if !turned { let r, d = place_in(es, b, ox, oy, clip, aclip, cb, alpha); return r, min(d, bottom); }
+    let moved = es.placed_moved.len; let loose = es.placed_loose;
+    if !turned {
+        let r, d = place_in(es, b, ox, oy, clip, aclip, cb, alpha);
+        moved_end(es, moved, b, loose);
+        return r, min(d, bottom);
+    }
     let i = es.tforms.len;
     es.tforms.push(TForm { parent: base, clip: bclip });
     es.form3[bx_m3(es, b)].tf = i;
@@ -840,6 +857,7 @@ recursive fn place(es: Es&, b: i64, ox: f64, oy: f64, inherited_clip: i64, aclip
     es.clips.push(Clip { x0: -1.0e9, y0: -1.0e9, x1: 1.0e9, y1: 1.0e9 });
     let open = es.clips.len - 1;
     let r, d = place_in(es, b, ox, oy, open, open, cb, alpha);
+    moved_end(es, moved, b, loose);
     es.cur_tf = was;
     if apart { drawable_settle(es, b, i); return r, min(d, bottom); }
     if up >= 0 || es.paginating { return r, min(d, bottom); }
@@ -1332,6 +1350,7 @@ recursive fn place_in(es: Es&, b: i64, ox: f64, oy: f64, clip_: i64, aclip: i64,
             }
             else if pos == W_STICKY && parent >= 0 {
                 es.saw_sticky = true;
+                moved_start(es, b, false);
                 if es.unstuck == 0 {
                     es.boxes[b].ax = ax;
                     es.boxes[b].ay = ay;
@@ -1490,15 +1509,18 @@ recursive fn place_in(es: Es&, b: i64, ox: f64, oy: f64, clip_: i64, aclip: i64,
     if bcdy != 0.0 && kind == BX_BLOCK && lb_sl_n(es, es.boxes[b]) > 1 && s_kw(es, st, X_ALIGN_CONTENT) != W_NORMAL && s_kw(es, st, X_DISPLAY) != W_TABLE_CELL { bcdy = 0.0; }
     let esc = es.escaped_extents.len;
     let fixed_from = es.placed_fixed.len;
+    let moved_from = es.placed_moved.len;
     let bf0 = es.boxes[b].f0;
     let bfn = es.boxes[b].fn_;
     for round in 3 {
         if clips {
-            if round > 0 { es.escaped_extents.resize(esc); es.placed_fixed.resize(fixed_from); }
+            if round > 0 { es.escaped_extents.resize(esc); es.placed_fixed.resize(fixed_from); es.placed_moved.resize(moved_from); }
             es.ext_l = 1.0e9; es.ext_t = 1.0e9;
         }
         // first without anything stuck, for the extent of the contents
         if clips && round == 0 { es.unstuck += 1; es.saw_sticky = false; }
+        let loose = es.placed_loose;
+        if (scroll_x || scroll_y) && node >= 0 { moved_start(es, b, true); }
         let bx = ax - sx;
         let by = ay - sy + bcdy;
         mr = ax - sx + bbl;
@@ -1567,6 +1589,7 @@ recursive fn place_in(es: Es&, b: i64, ox: f64, oy: f64, clip_: i64, aclip: i64,
                 c = es.boxes[c].next;
             }
         }
+        if (scroll_x || scroll_y) && node >= 0 { moved_end(es, moved_from, b, loose); }
         if (clips || b == es.root_box) && es.escaped_extents.len > esc {
             var keep = esc;
             for i in esc..es.escaped_extents.len {
@@ -3236,6 +3259,7 @@ recursive fn place_abs(es: Es&, c: i64, ox0: f64, oy0: f64, cb0: i64, aclip: i64
     // Send all four edges to its containing block's clip instead.
     let escaped = kc != clip && !fixed;
     let left = es.ext_l; let top = es.ext_t;
+    if escaped || es.boxes[c].out == 4 { es.placed_loose += 1; }
     if escaped { es.ext_l = 1.0e9; es.ext_t = 1.0e9; }
     if cb >= 0 && kc > 0 && bx_sl_n(es, c) > 1 && !fixed {
         kc = positioned_clip(es, c, cb, kc, nx);
@@ -5694,10 +5718,11 @@ fn scroll_offset(es: Es&, n: i64, x: f64, y: f64, explicit: bool) -> bool {
         return true;
     }
     if explicit { anchor_watch(es,n,nx,ny); }
+    let dx = nx - nd_sx(es, n); let dy = ny - nd_sy(es, n);
     nd_set_sx(es, n, nx);
     nd_set_sy(es, n, ny);
     let ext = es.boxes[b].ext;
-    if explicit && ((ext >= 0 && es.b_ext[ext].overflow_line) || !reposition_scroll(es, false)) { es.layout_ver = -1; }
+    if explicit && ((ext >= 0 && es.b_ext[ext].overflow_line) || !reposition_scroll(es, false, dx, dy, b)) { es.layout_ver = -1; }
     return true;
 }
 fn rect_array(es: Es&, x: f64, y: f64, w: f64, h: f64) -> Val {

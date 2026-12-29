@@ -2105,6 +2105,13 @@ jobs:
         run: |
           KS_HOST= timeout 120s node test/kept-layout.mjs
           KS_HOST=out/ks-serve timeout 120s node test/kept-layout.mjs
+      - &sticky_scrolling
+        name: Check sticky boxes while something scrolls on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/sticky-scrolling.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/sticky-scrolling.mjs
       - &percent_margins
         name: Check margins in percent of a box further up on both hosts
         env:
@@ -3074,6 +3081,7 @@ jobs:
       - *paint_only_changes
       - *kept_scrolled
       - *kept_layout
+      - *sticky_scrolling
       - *percent_margins
       - *kept_margins
       - *kept_fill
