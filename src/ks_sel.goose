@@ -1880,7 +1880,7 @@ fn radio_group(es: Es&, n: i64) -> i64 {
             if is_el(es, c, A_INPUT_TAG) && input_type_is(es, c, "radio") {
                 let name = attr_get(es, c, A_NAME_ATTR);
                 if name >= 0 && es.strs[name].len > 0 {
-                    let key = (sel_form_owner(es, c) + 1) << 32 | intern(es, name);
+                    let key = (sel_form_owner(es, c) + 1) << 32 | atom_of(es, name);
                     let at = es.radios.len;
                     let first = dict_or(groups, key, at);
                     es.radios.push(Radio { node: c, first: first, last: at });
