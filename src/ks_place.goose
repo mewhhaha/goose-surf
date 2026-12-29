@@ -7930,6 +7930,48 @@ recursive fn shows_boxes(es: Es&, n: i64) -> i64 {
     }
     return if c >= 0 && es.nodes[c].kind == NK_DOCUMENT { 1 } else { -1 };
 }
+// linesBeyond(root, down the page or across it, from, sign, gap, most): the
+// texts, line breaks, rules and tables in root with a middle at least gap beyond
+// from in the direction of sign, the nearest first, each with that middle.
+struct BeyondT { n: i64, mid: f64, far: f64 }
+fn lines_beyond(es: Es&, top: i64, down: bool, from: f64, sign: f64, gap: f64, most: i64) -> Val {
+    layout_update(es);
+    var near: BeyondT[>..] = [];
+    let at = if down { 1 } else { 0 };
+    var n = if top >= 0 { es.nodes[top].first as i64 } else { -1 };
+    while n >= 0 {
+        let x = es.nodes[n];
+        let text = x.kind == NK_TEXT;
+        if text || x.kind == NK_ELEMENT && (x.name == A_BR || x.name == A_HR || x.style >= 0 && s_kw(es, x.style, X_DISPLAY) == W_TABLE) {
+            peek_inside(es, n);
+            let mark = es.rect_out.len;
+            if text { text_rects(es, n, 0, es.strs[es.nodes[n].data].len); } else { node_rects(es, n); }
+            var best = BeyondT { n: n, mid: 0.0, far: -1.0 };
+            var i = mark;
+            while i + 3 < es.rect_out.len {
+                let size = es.rect_out[i + at + 2];
+                let mid = es.rect_out[i + at] + size / 2.0;
+                let far = (mid - from) * sign;
+                if far >= gap && size > 0.0 && (best.far < 0.0 || far < best.far) { best.mid = mid; best.far = far; }
+                i += 4;
+            }
+            es.rect_out.resize(mark);
+            if best.far >= 0.0 && (near.len < most || best.far < near[near.len - 1].far) {
+                if near.len < most { near.push(best); }
+                var k = near.len - 1;
+                while k > 0 && near[k - 1].far > best.far { near[k] = near[k - 1]; k -= 1; }
+                near[k] = best;
+            }
+        }
+        // the next one in the tree
+        if es.nodes[n].first >= 0 { n = es.nodes[n].first; continue; }
+        while n != top && es.nodes[n].next < 0 { n = es.nodes[n].parent; }
+        n = if n == top { -1 } else { es.nodes[n].next as i64 };
+    }
+    let o = array_new(es);
+    for b in near { el_push(es, o, v_node(es, b.n)); el_push(es, o, v_num(b.mid)); }
+    return v_obj(o);
+}
 recursive fn native_layout(es: Es&, id: i64, a0: Val, a1: Val, a2: Val) -> Val, bool {
     if id == 1618 {
         layout_update(es);
