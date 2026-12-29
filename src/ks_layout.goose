@@ -1645,7 +1645,10 @@ fn list_marker(es: Es&, n: i64, b: i64, st: i64, which: i64 = 0) {
             ms = style_pseudo(es, st, n, atom(es, if which == 1 { "before::marker" } else if which == 2 { "after::marker" } else { "marker" }), true);
             if which == 0 { st_set_marker(es, st, ms); }
         }
-    } else { cnt_enter(es, n, ms, true, false); }
+    } else {
+        if (layout_flags(es, ms) & LF_NO_COUNTERS) == 0 { es.keep_taint += 1; }
+        cnt_enter(es, n, ms, true, false);
+    }
     var s = cnt_marker(es, st, n);
     if ms != st {
         let c = sv(es, ms, X_CONTENT);
