@@ -69,8 +69,12 @@ async function filmPictures(src) {
   await new Promise((resolve,reject) => { v.onloadeddata = resolve; v.onerror = () => reject(v.error); });
   const shown = [];
   for (const picture of [0,1,2,3,4,5,6,7,8,9,10,11,3,2,9,8,1,6,5,0,11]) {
-    v.currentTime = (picture+0.5)/10;
-    await new Promise(resolve => { v.onseeked = resolve; });
+    // Chromium can fire seeked while drawImage still sees the previous
+    // picture. Wait for presentation before reading pixels.
+    const seeked = new Promise(resolve => { v.onseeked = resolve; });
+    const presented = new Promise(resolve => v.requestVideoFrameCallback(resolve));
+    v.currentTime = (picture+0.25)/10;
+    await Promise.all([seeked,presented]);
     shown.push([picture,light()]);
   }
   const duration = v.duration, played = [];
@@ -145,7 +149,11 @@ async function check(browser, name, noVideo) {
       await checkMediaOrigin(page);
       await page.waitForFunction(() => document.querySelector('video').readyState >= 2);
       assert.deepEqual(await video.evaluate(v => [v.currentSrc.endsWith('/movie'),v.videoWidth,v.videoHeight,Math.round(v.duration)]),[true,320,240,30]);
-      const frame = async () => colors(await page.screenshot(),320,240);
+      const frame = async () => {
+        // loadeddata and seeked precede the compositor's frame swap.
+        await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+        return colors(await page.screenshot(),320,240);
+      };
       const initial = await frame();
       await video.evaluate(async (v,src) => {
         const el = document.createElement('track');
@@ -248,8 +256,12 @@ async function check(browser, name, noVideo) {
       assert.deepEqual(await video.evaluate(v => [v.ended,v.paused,v.currentTime === v.duration]),[true,true,true]);
       if (webm) {
         const load = path => video.evaluate((v,src) => new Promise(resolve => {
-          v.onloadeddata = () => resolve([v.videoWidth,v.videoHeight,Math.round(v.duration)]);
-          v.onerror = () => resolve('error');
+          const loaded = new Promise(done => { v.onloadeddata = done; });
+          const id = v.requestVideoFrameCallback(async () => {
+            await loaded;
+            resolve([v.videoWidth,v.videoHeight,Math.round(v.duration)]);
+          });
+          v.onerror = () => { v.cancelVideoFrameCallback(id); resolve('error'); };
           v.src = src;
         }),path);
         assert.equal(await load('/broken-webm'),'error');
@@ -258,7 +270,7 @@ async function check(browser, name, noVideo) {
         assert.ok(white.every(c => c >= 245),'VP8 should show a white frame');
         assert.deepEqual(await load('/vp9'),[320,240,30]);
         const blue = await frame();
-        assert.ok(dominant(blue,2),'VP9 should start blue');
+        assert.ok(dominant(blue,2),'VP9 should start blue: '+blue.subarray(0,3).toString('hex'));
         await seek(15.01);
         assert.ok(dominant(await frame(),1),'VP9 should turn green at 15 seconds');
         await seek(0);

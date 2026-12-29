@@ -23,16 +23,15 @@ jobs:
       - name: Install native build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clang pkg-config libsoup-3.0-dev libjson-c-dev libfontconfig1-dev libicu-dev libssl-dev libbrotli-dev zlib1g-dev libzstd-dev liblz4-1
-      - name: Measure the Clang browser build
+          sudo apt-get install -y --no-install-recommends binutils liblz4-1
+      - name: Measure the static browser build
         env:
           KS_BUILD_TIMINGS: '1'
-          KS_ENGINE_BACKEND: clang
         run: |
           uname -m
           lscpu | grep -E '^(Model name|CPU\(s\)):'
-          clang --version
           time bash build.sh --browser
+          python3 -B tools/engine_layout.py out static
       - name: Compile the actual browser engine with direct Goose Wasm and wtime
         run: |
           bash -n tools/probe-browser-aot.sh

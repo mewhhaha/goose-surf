@@ -23,7 +23,7 @@ jobs:
   acceptance:
     uses: ./.github/workflows/browser-regressions.yml
     with:
-      engine_backend: aot
+      engine_backend: static
 
   package:
     runs-on: ubuntu-24.04
@@ -33,10 +33,8 @@ jobs:
       matrix:
         platform: [ubuntu-24.04-x64, linux-x64]
     env:
-      KS_ENGINE_BACKEND: aot
+      KS_ENGINE_BACKEND: static
       KS_BUILD_TIMINGS: '1'
-      KS_SPLIT_BROWSER: '1'
-      KS_WEBGL2: '1'
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -53,7 +51,7 @@ jobs:
         if: matrix.platform == 'ubuntu-24.04-x64'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clang binutils pkg-config libsoup-3.0-dev libjson-c-dev libfontconfig1-dev libicu-dev libssl-dev libbrotli-dev zlib1g-dev libzstd-dev liblz4-1 libegl-dev libgles-dev libgl1-mesa-dri
+          sudo apt-get install -y --no-install-recommends binutils liblz4-1
           time bash build.sh --browser
           python3 -Bu tools/test-browser-package.py ubuntu-24.04-x64
       - name: Build and test the CachyOS runtime
@@ -63,11 +61,10 @@ jobs:
           FROM cachyos/cachyos@sha256:9fcca854d7c106e9898333418ba8dd14b68d210fe6ebc84987bfda690b8b1288
           # The pinned base supplies zlib-ng-compat and libzstd. Keep its providers.
           # canvasTextDirection needs Arabic joining forms and vowel marks for both hosts.
-          RUN pacman -Syu --needed --noconfirm clang gcc binutils pkgconf libsoup3 json-c fontconfig icu openssl brotli lz4 python nodejs-lts-krypton ttf-liberation ttf-dejavu noto-fonts-emoji mesa libglvnd curl
-          RUN pkg-config --modversion zlib libzstd
+          RUN pacman -Syu --needed --noconfirm binutils lz4 python nodejs-lts-krypton ttf-liberation ttf-dejavu noto-fonts-emoji curl
           DOCKER
           docker run --rm --user "$(id -u):$(id -g)" --volume "$PWD:/project" --workdir /project \
-            --env HOME=/tmp --env KS_ENGINE_BACKEND --env KS_BUILD_TIMINGS --env KS_SPLIT_BROWSER --env KS_WEBGL2 \
+            --env HOME=/tmp --env KS_ENGINE_BACKEND --env KS_BUILD_TIMINGS \
             surf-cachyos bash -ec '
               node -e "process.exit(process.versions.node.split(\".\")[0] === \"24\" ? 0 : 1)"
               time bash build.sh --browser

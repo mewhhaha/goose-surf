@@ -53,7 +53,7 @@ on:
   workflow_dispatch:
     inputs:
       cold_pr_baseline:
-        description: Time the serial PR checks with split compilation and fresh Chromium results
+        description: Time the serial PR checks with fresh Chromium results
         type: boolean
         default: false
       runtime_benchmarks:
@@ -78,13 +78,13 @@ on:
         default: false
 
 env:
-  KS_ENGINE_BACKEND: ${{ inputs.engine_backend || 'clang' }}
+  KS_ENGINE_BACKEND: ${{ inputs.engine_backend || 'static' }}
 
 permissions:
   contents: read
 
 concurrency:
-  group: browser-regressions-${{ inputs.engine_backend || 'clang' }}-${{ github.event.pull_request.number || github.ref }}
+  group: browser-regressions-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -116,15 +116,13 @@ jobs:
         name: Install browser build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clang binutils pkg-config libsoup-3.0-dev libjson-c-dev libfontconfig1-dev libicu-dev libssl-dev libbrotli-dev zlib1g-dev libzstd-dev liblz4-1
+          sudo apt-get install -y --no-install-recommends binutils liblz4-1
           npm ci --prefix examples
       - &compile_browser
         name: Build from source and check Classic navigation on both hosts
         id: build
         env:
           KS_BUILD_TIMINGS: '1'
-          # Clang keeps the normal split selection. AOT always splits the native host.
-          KS_SPLIT_BROWSER: ${{ (env.KS_ENGINE_BACKEND == 'aot' || github.event_name == 'pull_request' || (inputs.cold_pr_baseline && !inputs.runtime_benchmarks && !inputs.frame_retention && !inputs.cold_canvas && !inputs.repaint_ab && !inputs.animation_ab)) && '1' || '0' }}
         run: |
           time bash build.sh --browser
           export KITESURF_TEST_DEPS="$GITHUB_WORKSPACE/examples"
@@ -619,7 +617,7 @@ jobs:
           WPT_SRC: ${{ github.workspace }}/.wpt-ci
           KITESURF_SRC: ${{ github.workspace }}/.kitesurf-wpt-ci
           ONCE: '1'
-          WORKERS: ${{ env.KS_ENGINE_BACKEND == 'aot' && '3' || '5' }}
+          WORKERS: '3'
           TIMEOUT: '31000'
           VERIFY_MANIFEST: '1'
         run: |
@@ -627,12 +625,10 @@ jobs:
           # The runner can return 1 for known conformance misses. A missing
           # outcome or a mismatched selection is still a CI failure.
           # AOT dedicated workers occupy both a page engine and a worker engine.
-          scheduling=()
-          if [[ "$KS_ENGINE_BACKEND" == aot ]]; then scheduling+=(--serial-workers); fi
           run_wpt() {
             local host="$1" code=0
             RESULTS="$PWD/out/pr-wpt/$host.json" SUMMARY="$PWD/out/pr-wpt/$host-summary.json" \
-              node test/wpt-suite.mjs --list "${scheduling[@]}" || code=$?
+              node test/wpt-suite.mjs --list --serial-workers || code=$?
             test "$code" -le 1
             python3 - "$host" <<'PY'
           import collections
@@ -1325,20 +1321,14 @@ jobs:
             timeout 100s node test/playwright-features.mjs "${args[@]}" "${checks[@]}" | tee "out/pr-wpt/browser-contracts-$host.log"
             for check in "${checks[@]}"; do grep -Eq "^ok +$check " "out/pr-wpt/browser-contracts-$host.log"; done
           done
-          # The packaged native adapter is optional. Omit just crypto.so
-          # from a sibling copy and leave the verified build unchanged.
+          # The isolated static host must retain its built-in key providers
+          # with no sibling libraries or system crypto module.
           isolated="$(mktemp -d "$RUNNER_TEMP/crypto.XXXXXX")"
           cp -R out/ks-serve out/ks-engine out/assets "$isolated/"
-          if [ "$KS_ENGINE_BACKEND" = aot ]; then cp out/engine.so "$isolated/"; fi
-          mkdir "$isolated/ks-modules"
-          for module in out/ks-modules/*.so; do
-            if [ "$module" != out/ks-modules/crypto.so ]; then cp "$module" "$isolated/ks-modules/"; fi
-          done
-          libcrypto="$(ldconfig -p | awk '$1=="libcrypto.so.3" && !found++ {print $NF}')"
-          stat -Lc '#83 module %n %s bytes' out/ks-modules/crypto.so "$libcrypto"
-          KS_HOST="$isolated/ks-serve" TEST_WITHOUT_CRYPTO_MODULE=1 timeout 45s \
-            node test/playwright-features.mjs digests webCryptoGlobals webCryptoProviders | tee out/pr-wpt/no-crypto-module.log
-          for check in digests webCryptoGlobals webCryptoProviders; do grep -Eq "^ok +$check " out/pr-wpt/no-crypto-module.log; done
+          python3 -B tools/engine_layout.py "$isolated" static
+          KS_HOST="$isolated/ks-serve" timeout 45s \
+            node test/playwright-features.mjs digests hkdf symmetricCrypto aesModes cryptoCapabilities webCryptoGlobals webCryptoProviders | tee out/pr-wpt/no-crypto-module.log
+          for check in digests hkdf symmetricCrypto aesModes cryptoCapabilities webCryptoGlobals webCryptoProviders; do grep -Eq "^ok +$check " out/pr-wpt/no-crypto-module.log; done
       - &timing
         name: Check performance timeline and clock assertions on all three hosts
         if: ${{ !cancelled() && steps.wpt.outcome == 'success' }}
@@ -1635,7 +1625,7 @@ jobs:
           set -o pipefail
           PROFILE_COMPOSITED_REPAINT=1 timeout 180s node test/retained.mjs | tee out/pr-wpt/retained-repaint.log
       - name: Baseline blended repaint and backdrop workloads (diagnostic)
-        if: ${{ !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.runtime_benchmarks) || (github.event_name == 'push' && github.ref == 'refs/heads/main')) }}
+        if: ${{ !cancelled() && steps.shell_setup.outcome == 'success' && ((github.event_name == 'workflow_dispatch' && inputs.runtime_benchmarks) || (github.event_name == 'push' && github.ref == 'refs/heads/main')) }}
         env:
           KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
           KS_HOST: out/ks-serve
@@ -1663,7 +1653,7 @@ jobs:
                   print(name, row['kind'], {key: round(row['median'][key], 2) for key in keys})
           PY
       - name: Measure native live capture against Chromium (diagnostic)
-        if: ${{ !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.runtime_benchmarks) || (github.event_name == 'push' && github.ref == 'refs/heads/main')) }}
+        if: ${{ !cancelled() && steps.shell_setup.outcome == 'success' && ((github.event_name == 'workflow_dispatch' && inputs.runtime_benchmarks) || (github.event_name == 'push' && github.ref == 'refs/heads/main')) }}
         env:
           KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
           KS_HOST: out/ks-serve
@@ -1690,7 +1680,7 @@ jobs:
               print(row['kind'], 'median CPU ms/distinct image', round(cpu_per_image, 3))
           PY
       - name: Measure the same animation without screen capture (diagnostic)
-        if: ${{ !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.runtime_benchmarks) || (github.event_name == 'push' && github.ref == 'refs/heads/main')) }}
+        if: ${{ !cancelled() && steps.shell_setup.outcome == 'success' && ((github.event_name == 'workflow_dispatch' && inputs.runtime_benchmarks) || (github.event_name == 'push' && github.ref == 'refs/heads/main')) }}
         env:
           KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
           KS_HOST: out/ks-serve
@@ -1704,7 +1694,7 @@ jobs:
           set -o pipefail
           timeout 150s node tools/bench-browser.mjs stock stream | tee out/pr-wpt/live-capture-clock-only.jsonl
       - name: Split animation and forced geometry costs (diagnostic)
-        if: ${{ !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.runtime_benchmarks) || (github.event_name == 'push' && github.ref == 'refs/heads/main')) }}
+        if: ${{ !cancelled() && steps.shell_setup.outcome == 'success' && ((github.event_name == 'workflow_dispatch' && inputs.runtime_benchmarks) || (github.event_name == 'push' && github.ref == 'refs/heads/main')) }}
         env:
           KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
           KS_HOST: out/ks-serve
@@ -1732,7 +1722,7 @@ jobs:
                   print(variant, row['kind'], 'CPU ms per callback', round(statistics.median(t['cpuMs'] / 90 for t in trials), 3))
           PY
       - name: Attribute native screencast time (diagnostic)
-        if: ${{ !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.runtime_benchmarks) || (github.event_name == 'push' && github.ref == 'refs/heads/main')) }}
+        if: ${{ !cancelled() && steps.shell_setup.outcome == 'success' && ((github.event_name == 'workflow_dispatch' && inputs.runtime_benchmarks) || (github.event_name == 'push' && github.ref == 'refs/heads/main')) }}
         env:
           KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
           KS_HOST: out/ks-serve
@@ -1887,7 +1877,7 @@ jobs:
                   print(mode, kind, 'CPU ms per ' + count, values, 'median', statistics.median(values))
           PY
       - &media
-        name: Verify offline playback and timed text with and without video codecs
+        name: Verify timed text, static codec refusal and Chromium playback
         if: ${{ !cancelled() && steps.wpt_deps.outcome == 'success' && steps.shell_setup.outcome == 'success' }}
         env:
           KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
@@ -1896,22 +1886,15 @@ jobs:
           CHROMIUM: /opt/goose-surf-ci-chromium/chrome-headless-shell
         run: |
           python3 tools/browser-issues.py tracks out/pr-wpt/tracks --run
-          # Keep the normal build intact. The engine loads modules beside its executable.
-          mkdir -p out/media/ks-modules
+          # ks_sandbox has no external video or audio providers. Require
+          # refusal on Surf and exercise playback on the pinned control.
+          mkdir -p out/media
           cp -R out/ks-serve out/ks-engine out/assets out/media/
-          if [ "$KS_ENGINE_BACKEND" = aot ]; then cp out/engine.so out/media/; fi
           export KS_HOST="$PWD/out/media/ks-serve"
           CHROMIUM= timeout 45s node test/video-playback.mjs --no-video --webm --node
-          CHROMIUM= timeout 45s node test/video-playback.mjs --no-video --webm
-          timeout 30s node test/video-codecs.mjs --no-video
+          timeout 100s node test/video-playback.mjs --no-video --webm
+          timeout 100s node test/video-codecs.mjs --no-video
           timeout 30s node test/audio-codecs.mjs --no-audio
-          sudo apt-get install -y --no-install-recommends clang pkg-config libopenh264-dev libvpx-dev libaom-dev
-          clang -O2 -Wall -fstack-protector-strong -fPIC -shared -Wl,-s,-z,relro,-z,now \
-            -DKS_VPX -DKS_AOM src/native/video.c src/native/video-codec.c \
-            -o out/media/ks-modules/video.so $(pkg-config --cflags --libs openh264 vpx aom)
-          CHROMIUM= timeout 80s node test/video-playback.mjs --webm --node
-          timeout 100s node test/video-playback.mjs --webm
-          timeout 100s node test/video-codecs.mjs
       - &huge_replies
         name: Check that a page's largest messages end only that page
         if: ${{ !cancelled() && steps.shell_setup.outcome == 'success' }}
@@ -1919,7 +1902,7 @@ jobs:
           timeout 240s node test/huge-replies.mjs
           KS_HOST=out/ks-serve timeout 240s node test/huge-replies.mjs
       - &webgl
-        name: Compare WebGL interfaces and software scenes with and without Mesa
+        name: Compare WebGL interfaces, software scenes and the Chromium WebGL 2 control
         if: ${{ !cancelled() && steps.wpt_deps.outcome == 'success' && steps.shell_setup.outcome == 'success' }}
         env:
           KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
@@ -1928,33 +1911,21 @@ jobs:
           CHROMIUM: /opt/goose-surf-ci-chromium/chrome-headless-shell
         run: |
           set -o pipefail
-          mkdir -p out/ks-modules
-          module=out/ks-modules/graphics.so
-          if test -f "$module"; then
-            mv "$module" "$RUNNER_TEMP/original-graphics.so"
-            trap 'mv "$RUNNER_TEMP/original-graphics.so" "$module"' EXIT
-          fi
+          python3 tools/browser-issues.py webgl out/pr-wpt/webgl --run
           scenes=(webgl webglBufferTransfer webglPixelTransfer)
-          export KS_WEBGL2=0
-          for mode in fallback mesa; do
-            if [ "$mode" = mesa ]; then
-              sudo apt-get install -y --no-install-recommends clang pkg-config libegl-dev libgles-dev libegl-mesa0 libgl1-mesa-dri
-              clang -Os -fstack-protector-strong -fPIC -shared -Wl,-s,-z,relro,-z,now,-z,defs \
-                src/native/graphics.c -o "$module" $(pkg-config --cflags --libs egl glesv2) -lm
-              scenes+=(webgl2 webglPressure webglLifetime)
+          for host in node native chromium; do
+            export KS_HOST= KS_WEBGL2=0
+            args=()
+            if [ "$host" = native ]; then export KS_HOST=out/ks-serve; fi
+            if [ "$host" = chromium ]; then
               export KS_WEBGL2=1
+              args+=(--chromium)
+              scenes+=(webgl2 webglPressure webglLifetime)
             fi
-            python3 tools/browser-issues.py webgl "out/pr-wpt/webgl-$mode" --run
-            for host in node native; do
-              export KS_HOST=
-              if [ "$host" = native ]; then export KS_HOST=out/ks-serve; fi
-              echo "$mode $host"
-              log="out/pr-wpt/webgl-$mode/$host"
-              timeout 90s node test/playwright-features.mjs "${scenes[@]}" | tee "$log-scenes.log"
-              for check in "${scenes[@]}"; do grep -Eq "^ok +$check " "$log-scenes.log"; done
-            done
+            log="out/pr-wpt/webgl/$host-scenes.log"
+            timeout 90s node test/playwright-features.mjs "${args[@]}" "${scenes[@]}" | tee "$log"
+            for check in "${scenes[@]}"; do grep -Eq "^ok +$check " "$log"; done
           done
-          KS_HOST= timeout 60s node test/playwright-features.mjs --chromium webgl webgl2 webglBufferTransfer webglPixelTransfer
       - &playwright_source
         name: Check out the scorecard Playwright tests
         if: ${{ !cancelled() && steps.wpt_runner.outcome == 'success' && steps.build.outcome == 'success' }}
@@ -2025,7 +1996,6 @@ jobs:
       attempt: ${{ steps.publish.outputs.attempt }}
       digest: ${{ steps.publish.outputs.digest }}
       engine: ${{ steps.publish.outputs.engine }}
-      library: ${{ steps.publish.outputs.library }}
       native: ${{ steps.publish.outputs.native }}
       node: ${{ steps.publish.outputs.node }}
       libraries: ${{ steps.publish.outputs.libraries }}
@@ -2038,7 +2008,7 @@ jobs:
       - name: Package the exact build for this run
         id: publish
         env:
-          LIBRARIES: &libraries libsoup-3.0-0 libjson-c5 libfontconfig1 libicu74 libssl3t64 libbrotli1 zlib1g libzstd1 liblz4-1 libglib2.0-0t64
+          LIBRARIES: &libraries binutils liblz4-1
         shell: bash
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
@@ -2046,15 +2016,12 @@ jobs:
           test -x out/ks-serve
           dpkg-query -W $LIBRARIES > "$RUNNER_TEMP/versions"
           echo "libraries=$(sha256sum "$RUNNER_TEMP/versions" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
-          tar -cf - out | gzip -1 > "$RUNNER_TEMP/browser.tar.gz"
+          tar -cf - out/ks-engine out/ks-serve out/assets | gzip -1 > "$RUNNER_TEMP/browser.tar.gz"
           stat -c 'Browser archive %s bytes' "$RUNNER_TEMP/browser.tar.gz"
           {
             echo "attempt=$GITHUB_RUN_ATTEMPT"
             echo "digest=$(sha256sum "$RUNNER_TEMP/browser.tar.gz" | cut -d' ' -f1)"
             echo "engine=$(sha256sum out/ks-engine | cut -d' ' -f1)"
-            if [ "$KS_ENGINE_BACKEND" = aot ]; then
-              echo "library=$(sha256sum out/engine.so | cut -d' ' -f1)"
-            fi
             echo "native=$(sha256sum out/ks-serve | cut -d' ' -f1)"
             echo "node=$(sha256sum host/ks-serve.mjs | cut -d' ' -f1)"
           } >> "$GITHUB_OUTPUT"
@@ -2134,7 +2101,9 @@ jobs:
         id: build
         env:
           EXPECTED: ${{ needs.compile.outputs.digest }}
-          LIBRARY: ${{ needs.compile.outputs.library }}
+          ENGINE: ${{ needs.compile.outputs.engine }}
+          NATIVE: ${{ needs.compile.outputs.native }}
+          NODE: ${{ needs.compile.outputs.node }}
         shell: bash
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
@@ -2147,7 +2116,8 @@ jobs:
           with tarfile.open(sys.argv[1], 'r:gz') as archive:
               for item in archive:
                   path = Path(item.name)
-                  if (not path.is_relative_to('out') or '..' in path.parts or
+                  if (not (path.is_relative_to('out/assets') or
+                           item.name in ('out/ks-engine', 'out/ks-serve')) or '..' in path.parts or
                           not (item.isfile() or item.isdir())):
                       raise ValueError('Unexpected browser archive entry')
               archive.extractall(filter='data')
@@ -2155,10 +2125,8 @@ jobs:
           test -x out/ks-engine
           test -x out/ks-serve
           python3 -B tools/engine_layout.py out "$KS_ENGINE_BACKEND"
-          if [[ "$KS_ENGINE_BACKEND" == aot ]]; then
-            [[ "$LIBRARY" =~ ^[0-9a-f]{64}$ ]]
-            printf '%s  out/engine.so\n' "$LIBRARY" | sha256sum --check --
-          fi
+          [[ "$ENGINE" =~ ^[0-9a-f]{64}$ && "$NATIVE" =~ ^[0-9a-f]{64}$ && "$NODE" =~ ^[0-9a-f]{64}$ ]]
+          printf '%s  %s\n' "$ENGINE" out/ks-engine "$NATIVE" out/ks-serve "$NODE" host/ks-serve.mjs | sha256sum --strict --check -
           mkdir -p out/pr-wpt
       - *wpt
       - *upstream
@@ -2344,7 +2312,6 @@ jobs:
         if: *parallel
         env:
           ENGINE: ${{ needs.compile.outputs.engine }}
-          LIBRARY: ${{ needs.compile.outputs.library }}
           NODE: ${{ needs.compile.outputs.node }}
           NATIVE: ${{ needs.compile.outputs.native }}
         run: |
@@ -2376,8 +2343,7 @@ jobs:
               build = summary['build']
               assert build['gitCommit'] == os.environ['GITHUB_SHA']
               assert build['hostMode'] == host and build['ksEngineSha256'] == os.environ['ENGINE']
-              if os.environ['KS_ENGINE_BACKEND'] == 'aot':
-                  assert os.environ['LIBRARY'] and build['ksEngineLibrarySha256'] == os.environ['LIBRARY']
+              assert 'ksEngineLibrarySha256' not in build
               assert build['hostSha256'] == os.environ[host.upper()]
               assert summary['manifest']['ok'] and summary['coverage']['ok']
               measured = json.loads((root / (host + '.json')).read_text())
