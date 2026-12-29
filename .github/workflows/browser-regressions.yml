@@ -1733,6 +1733,13 @@ jobs:
         run: |
           KS_HOST= timeout 90s node test/kept-nodes.mjs
           KS_HOST=out/ks-serve timeout 90s node test/kept-nodes.mjs
+      - &dom_members
+        name: Check the DOM members that are answered without running their JavaScript on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/dom-members.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/dom-members.mjs
       - name: Baseline blended repaint and backdrop workloads (diagnostic)
         if: ${{ !cancelled() && steps.shell_setup.outcome == 'success' && ((github.event_name == 'workflow_dispatch' && inputs.runtime_benchmarks) || (github.event_name == 'push' && github.ref == 'refs/heads/main')) }}
         env:
@@ -2326,6 +2333,7 @@ jobs:
       - *huge_replies
       - *webgl
       - *kept_nodes
+      - *dom_members
       - *report_attempt
       - *send_report
 

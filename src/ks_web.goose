@@ -1491,6 +1491,98 @@ fn simple_attribute(es: Es&, op: i64, base: i64, argc: i64, n: i64, ws: i64) -> 
     es.sp = base - 1;
     return true;
 }
+// The first element in a run of siblings, or -1.
+fn element_after(es: const Es&, from: i64) -> i64 {
+    var c = from;
+    while c >= 0 && es.nodes[c].kind != NK_ELEMENT { c = es.nodes[c].next; }
+    return c;
+}
+fn element_before(es: const Es&, from: i64) -> i64 {
+    var c = from;
+    while c >= 0 && es.nodes[c].kind != NK_ELEMENT { c = es.nodes[c].prev; }
+    return c;
+}
+// Members that only read the tree. The numbers are the places in the list
+// that 5-window.js gives to lowerDOM. False leaves the call to the JS body,
+// which has the errors and everything that is not decided here.
+fn node_leaf(es: Es&, op: i64, base: i64, argc: i64) -> bool {
+    let n = node_of(es, es.stack[base - 1]);
+    if n < 0 { return false; }
+    let kind = es.nodes[n].kind;
+    var r = v_null();
+    match op {
+        19, 20 => { // getAttribute, hasAttribute
+            let v = arg(es, base, argc, 0);
+            if kind != NK_ELEMENT || v.k != VK_STR { return false; }
+            let u = str_units(es, v.r);
+            // Only an HTML document folds the case, and the body can tell.
+            if es.nodes[n].ns == 0 { for c in u { if c >= 'A' && c <= 'Z' { return false; } } }
+            // No attribute has a name that isn't an atom yet.
+            var name: i64 = es.strs[v.r].atom;
+            if name < 0 { name = existing_atom(es, u, str_hash_units(u)); }
+            let val = if name < 0 { -1 } else { attr_get(es, n, name) };
+            r = if op == 19 { v_str_or_null(val) } else { v_bool(val >= 0) };
+        },
+        21 => { // parentElement
+            let p = es.nodes[n].parent;
+            if p >= 0 && es.nodes[p].kind == NK_ELEMENT { r = v_node(es, p); }
+        },
+        22 => { // localName
+            if kind != NK_ELEMENT { return false; }
+            r = v_str(es.nodes[n].name);
+        },
+        23 => { r = v_bool(node_connected(es, n)); }, // isConnected
+        24 => { r = v_bool(es.nodes[n].first >= 0); }, // hasChildNodes
+        25, 26 => { // id, className
+            if kind != NK_ELEMENT { return false; }
+            let val = attr_get(es, n, if op == 25 { A_ID } else { A_CLASS });
+            r = v_str(if val < 0 { A_EMPTY } else { val });
+        },
+        27 => { r = v_node(es, element_after(es, es.nodes[n].first)); }, // firstElementChild
+        28 => { r = v_node(es, element_before(es, es.nodes[n].last)); }, // lastElementChild
+        29 => { r = v_node(es, element_after(es, es.nodes[n].next)); }, // nextElementSibling
+        30 => { r = v_node(es, element_before(es, es.nodes[n].prev)); }, // previousElementSibling
+        31 => { // childElementCount
+            var count: i64 = 0;
+            var c = element_after(es, es.nodes[n].first);
+            while c >= 0 { count += 1; c = element_after(es, es.nodes[c].next); }
+            r = v_int(count);
+        },
+        32, 33 => { // documentElement, body
+            if kind != NK_DOCUMENT { return false; }
+            var e = element_after(es, es.nodes[n].first);
+            if op == 33 && e >= 0 {
+                if es.nodes[e].ns != 0 || es.nodes[e].name != A_HTML { e = -1; }
+                else {
+                    e = element_after(es, es.nodes[e].first);
+                    while e >= 0 && !(es.nodes[e].ns == 0 && (es.nodes[e].name == A_BODY || str_eq_ascii(es, es.nodes[e].name, "frameset"))) {
+                        e = element_after(es, es.nodes[e].next);
+                    }
+                }
+            }
+            r = v_node(es, e);
+        },
+        37 => { // ownerDocument
+            if kind == 2 { return false; } // an attribute asks its element
+            if kind != NK_DOCUMENT {
+                var root = node_root(es, n);
+                if es.nodes[root].kind != NK_DOCUMENT {
+                    // Templates and shadow trees have a host to ask, and nodes
+                    // of other documents a note at the root of their tree.
+                    let w = es.nodes[root].wrap;
+                    if es.realms.len != 1 || es.nodes[root].kind == NK_FRAGMENT ||
+                        (w >= 0 && (es.objs[w].count != 0 || es.objs[w].seed_idx >= 0)) { return false; }
+                    root = es.doc;
+                }
+                r = v_node(es, root);
+            }
+        },
+        _ => { return false; },
+    }
+    es.stack[base - 2] = r;
+    es.sp = base - 1;
+    return true;
+}
 // Only original prelude templates can reach this tier. Method lookup and
 // argument evaluation have already run. A guard miss resumes at the JS
 // entry point without invoking any getter or mutating the tree.
@@ -1587,7 +1679,8 @@ fn host_leaf(es: Es&, op: i64, base: i64, argc: i64) -> bool {
         }
         return false;
     }
-    if op == 5 || op == 9 || op >= 19 { return false; } // guarded in scan_items, host_get, or JIT C fast path
+    if op >= 19 { return node_leaf(es, op, base, argc); }
+    if op == 5 || op == 9 { return false; } // guarded in scan_items and host_get
     let w = es.dom_watch;
     if w < 0 || es.realms.len != 1 || es.objs[w].el_len < 6 || es.objs[w].el_cap < 6 { return false; }
     let ws: i64 = es.objs[w].el_start;
