@@ -1,6 +1,7 @@
 // Linux x86-64 page sandbox and preloaded engine factory.
 import ks_linux;
 import ks_codecs_bridge;
+import ks_vp8;
 import os;
 import std;
 
@@ -23,8 +24,13 @@ fn ks_audio(args: i64[:], data: const u8[:], description: const u8[:], out: u8[:
     if args.len > 0 { return -1; }
     return 0;
 }
-fn ks_codec(args: i64[:], data: const u8[:], out: u8[:]) -> i64 { return 0; }
-fn ks_video(id: i64, data: const u8[:], out: u8[:], w: i64, h: i64) -> i64 { return 0; }
+fn ks_codec(args: i64[:], data: const u8[:], out: u8[:]) -> i64 {
+    return ks_vp8::codec(args, data, out);
+}
+fn ks_video(id: i64, data: const u8[:], out: u8[:], w: i64, h: i64) -> i64 {
+    if id < 0 { return ks_vp8::available(); }
+    return 0;
+}
 
 fn ks_sandbox_fail(message: const u8[:]) {
     let _ = ks_linux::write_all(2, "ks-engine: ");

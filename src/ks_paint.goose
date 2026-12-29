@@ -170,7 +170,10 @@ fn seg_quad(es: Es&, x0: f64, y0: f64, cx: f64, cy: f64, x1: f64, y1: f64) {
     }
 }
 // Add one edge to the w-wide accumulation buffer.
-fn acc_line(es: Es&, w: i64, h: i64, x0: f64, y0: f64, x1: f64, y1: f64) {
+fn acc_line(es: Es&, w: i64, h: i64, x0: f64, y0: f64, x1: f64, y1: f64) { acc_rows(es, w, 0, h, x0, y0, x1, y1); }
+// The same for a buffer that holds only the rows from `top` to h. The edge is
+// followed from the first row on, so that it rounds as in a whole buffer.
+fn acc_rows(es: Es&, w: i64, top: i64, h: i64, x0: f64, y0: f64, x1: f64, y1: f64) {
     if y0 == y1 { return; }
     var dir = 1.0;
     var ax = x0; var ay = y0; var bx = x1; var by = y1;
@@ -182,10 +185,11 @@ fn acc_line(es: Es&, w: i64, h: i64, x0: f64, y0: f64, x1: f64, y1: f64) {
     let yi1 = min(h, ceil_f(by) as! i64);
     for yi in yi0..yi1 {
         let y = yi as f64;
-        let row = yi * w;
+        let row = (yi - top) * w;
         let dy = min(y + 1.0, by) - max(y, ay);
         if dy <= 0.0 { continue; }
         let xn = x + dxdy * dy;
+        if yi < top { x = xn; continue; }
         var d = dy * dir;
         var xa = min(x, xn);
         var xb = max(x, xn);

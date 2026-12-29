@@ -1392,10 +1392,12 @@ const traverseHistory = (n, changed, intercepted = false, position) => {
   fire(G, new PopStateEvent('popstate', { state: classicState(h) }));
   // Restore target styling without jumping to the fragment's scroll position.
   // State writes alone leave the target untouched.
-  updateFragmentTarget(h.url, true);
+  const target = updateFragmentTarget(h.url, true);
   if (!intercepted && h.restoration === 'auto') K.scroll(document, h.x, h.y, null, 'auto');
-  if (!intercepted && old.split('#')[0] === h.url.split('#')[0] && old !== h.url)
+  if (!intercepted && old.split('#')[0] === h.url.split('#')[0] && old !== h.url) {
+    if (target.n && K.focusFragment) K.focusFragment(target.n);
     fire(G, new HashChangeEvent('hashchange', { oldURL: old, newURL: h.url }));
+  }
   return true;
 };
 tag(History, 'History');

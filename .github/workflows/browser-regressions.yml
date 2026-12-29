@@ -1534,6 +1534,14 @@ jobs:
         run: |
           set -o pipefail
           timeout 100s node test/listbox-comparison.mjs examples/node_modules/playwright-core "$CHROMIUM" --measure-paint | tee out/pr-wpt/listboxes.log
+      - &editor_text
+        name: Check long texts in editors and ranges on both hosts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 100s node test/editor-text.mjs
+          KS_HOST=out/ks-serve timeout 100s node test/editor-text.mjs
       - &counters
         name: Verify the complete original list-counter selection
         if: ${{ !cancelled() && steps.wpt.outcome == 'success' }}
@@ -1972,6 +1980,14 @@ jobs:
             timeout 90s node test/playwright-features.mjs "${args[@]}" "${scenes[@]}" | tee "$log"
             for check in "${scenes[@]}"; do grep -Eq "^ok +$check " "$log"; done
           done
+      - &canvas_shortcuts
+        name: Check what canvases skip for clips, images and colours on both hosts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 90s node test/canvas-shortcuts.mjs
+          KS_HOST=out/ks-serve timeout 90s node test/canvas-shortcuts.mjs
       - &playwright_source
         name: Check out the scorecard Playwright tests
         if: ${{ !cancelled() && steps.wpt_runner.outcome == 'success' && steps.build.outcome == 'success' }}
@@ -2278,6 +2294,7 @@ jobs:
       - *decorations
       - *sheet_rules
       - *retained
+      - *editor_text
       - *shell_setup
       - *style_writes
       - *playwright_source
@@ -2285,6 +2302,7 @@ jobs:
       - *playwright_fill
       - *form_lookups
       - *playwright_frames
+      - *canvas_shortcuts
       - *report_attempt
       - *send_report
 

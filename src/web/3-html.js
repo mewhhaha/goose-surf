@@ -1143,9 +1143,14 @@ const rangeTexts = (r, whole) => {
   const p = r[R], out = [], root = r.commonAncestorContainer;
   let n = root;
   if (!isText(root)) { n = p.sc; if (!isText(n)) { n = $.first(p.sc) ? $.kids(p.sc, false)[p.so] || null : null; if (!n) { n = p.sc; while (n && n !== root && !$.next(n)) n = $.parent(n); n = n && n !== root ? $.next(n) : null; } } }
-  for (; n; n = following(n, root)) {
+  // The first node past the end. An end inside text stops the walk itself.
+  let stop = null;
+  if (!isText(p.ec)) {
+    stop = $.kids(p.ec, false)[p.eo] || null;
+    for (let c = p.ec; !stop && c && c !== root; c = $.parent(c)) stop = $.next(c);
+  }
+  for (; n && n !== stop; n = following(n, root)) {
     if (!isText(n)) {
-      if (n === p.ec && p.eo === 0 || cmpPoint(n, 0, p.ec, p.eo) > 0) break;
       if (whole && n !== root && $.kind(n) === 1 && !$.contains(n, p.ec)) {
         if (whole === 'highlights') {
           if (['img', 'canvas', 'video'].includes($.name(n))) out.push([n, 0, 1]);
@@ -1161,7 +1166,6 @@ const rangeTexts = (r, whole) => {
     }
     const len = $.data(n).length, s = n === p.sc ? p.so : 0;
     if (n === p.ec) { out.push([n, s, p.eo]); break; }
-    if (cmpPoint(n, 0, p.ec, p.eo) > 0) break;
     out.push([n, s, len]);
     if (n === root) break;
   }
@@ -1179,7 +1183,8 @@ const takeContents = (range, take) => {
   let first = null, last = null;
   if (!$.contains(sc, ec)) { first = sc; while ($.parent(first) !== common) first = $.parent(first); }
   if (!$.contains(ec, sc)) { last = ec; while ($.parent(last) !== common) last = $.parent(last); }
-  const all = $.kids(common, false).filter(c => contained(p, c));
+  // A child that holds an end of the range is only partly in it.
+  const all = $.kids(common, false).slice(first ? indexOf(first) + 1 : so, last ? indexOf(last) : eo);
   if (all.some(c => $.kind(c) === 10)) hierarchy();
   let node = sc, off = so;
   if (first) { node = common; off = indexOf(first) + 1; }

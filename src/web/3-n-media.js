@@ -560,11 +560,11 @@ const fetchMedia = (n, s, url, bad, own = false) => {
       let movie = null;
       try {
         tried = size;
-        const timingOnly = !decode && pictures && $.connected(n) && !$.rects(n).length && K.playsHidden();
+        const timingOnly = pictures && $.connected(n) && !$.rects(n).length && K.playsHidden();
         if (early && !decode && pictures && !timingOnly && mayHavePictures(unpack(parts[0]))) throw new TypeError('No decoder');
         if (whole || early && size < 1 << 17) {
           const bytes = unpack(parts.join(''));
-          if (timingOnly && whole && mediaKind(bytes) === 'mp4' && hasPictures(bytes, 'mp4'))
+          if (timingOnly && whole && mediaKind(bytes) === 'mp4' && !($.videoCodec() & 28) && hasPictures(bytes, 'mp4'))
             movie = videoMP4(bytes, false, true);
           else movie = openMedia(bytes, whole ? 0 : total, pictures);
         }

@@ -401,8 +401,8 @@ const videoCanPlay = type => {
   const mime = parseMime(type);
   if (!mime || !$.video()) return '';
   const codecs = mime.params.get('codecs');
+  const mask = $.videoCodec();
   if (mime.essence === 'video/webm') {
-    const mask = $.videoCodec();
     if (!codecs) return mask & 6 ? 'maybe' : '';
     const name = codecs.trim();
     if ((name === 'vp8' || name === 'vp8.0') && (mask & 2)) return 'probably';
@@ -410,10 +410,10 @@ const videoCanPlay = type => {
     return '';
   }
   if (mime.essence !== 'video/mp4') return '';
-  if (!codecs) return 'maybe';
+  if (!codecs) return mask & 28 ? 'maybe' : '';
   const label = codecs.trim();
-  if (/^avc1\.(?:42|4[dD]|64)[0-9a-fA-F]{4}$/.test(label)) return 'probably';
-  if (/^vp09\.00\.\d{2}\.08$/.test(label) && ($.videoCodec() & 4)) return 'probably';
-  if (/^av01\.[01]\.\d{2}M\.08$/.test(label) && ($.videoCodec() & 16)) return 'probably';
+  if (/^avc1\.(?:42|4[dD]|64)[0-9a-fA-F]{4}$/.test(label) && (mask & 8)) return 'probably';
+  if (/^vp09\.00\.\d{2}\.08$/.test(label) && (mask & 4)) return 'probably';
+  if (/^av01\.[01]\.\d{2}M\.08$/.test(label) && (mask & 16)) return 'probably';
   return '';
 };

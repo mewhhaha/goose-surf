@@ -196,7 +196,7 @@ const stepBy = (n, by, name) => {
   const step = stepOf(n);
   if (step === null) fail('InvalidStateError', `Failed to execute '${name}' on 'HTMLInputElement': This form element does not have an allowed value step.`);
   const v = steppedTo(n, by, step);
-  if (v !== null) n.value = v;
+  if (v !== null) setInputValue(n, v);
 };
 // What a control's value is some steps further, or null if it can't go there.
 const steppedTo = (n, by, step = stepOf(n) ?? 1) => {
@@ -554,6 +554,17 @@ K.textareaChildrenChanged = n => {
 
 // ------------------------------------------------------------- elements
 const checkInputReceiver = el => checkTextReceiver(el, 'input');
+const setInputValue = (n, v) => {
+  v = v === null ? '' : str(v);
+  const t = inputType($.attr(n, 'type')), m = valueMode(t);
+  if (m === 'filename') { if (v === '') { hide(n, FILES, []); syncControl(n); } else fail('InvalidStateError', "Failed to set the 'value' property on 'HTMLInputElement': This input element accepts a filename, which may only be programmatically set to the empty string."); return; }
+  if (m !== 'value') { n.setAttribute('value', v); return; }
+  const old = rawValue(n), nv = sanitize(n, v, t);
+  hide(n, DIRTY, true); if (n[BYUSER]) hide(n, BYUSER, false);
+  if (K.clearControlUndo) K.clearControlUndo(n);
+  if (nv !== old) setValue(n, nv); else $.setValue(n, nv);
+  syncControl(n);
+};
 el('HTMLInputElement', 'input', 'accept alt autocomplete formTarget:s:formtarget formNoValidate:b max min step pattern placeholder readOnly:b required:b multiple:b src:u dirName defaultChecked:b:checked capture align useMap:s:usemap alpha:b webkitdirectory:b', {
   get type() { return inputType($.attr(this, 'type')); }, set type(v) { this.setAttribute('type', v); },
   get value() {
@@ -572,33 +583,22 @@ el('HTMLInputElement', 'input', 'accept alt autocomplete formTarget:s:formtarget
     const s = sanitize(this, $.attr(this, 'value') || '', t);
     return t === 'email' ? wireEmail(s, $.attr(this, 'multiple') !== null) : s;
   },
-  set value(v) {
-    checkInputReceiver(this);
-    v = v === null ? '' : str(v);
-    const t = inputType($.attr(this, 'type')), m = valueMode(t);
-    if (m === 'filename') { if (v === '') { hide(this, FILES, []); syncControl(this); } else fail('InvalidStateError', "Failed to set the 'value' property on 'HTMLInputElement': This input element accepts a filename, which may only be programmatically set to the empty string."); return; }
-    if (m !== 'value') { this.setAttribute('value', v); return; }
-    const old = rawValue(this), nv = sanitize(this, v, t);
-    hide(this, DIRTY, true); if (this[BYUSER]) hide(this, BYUSER, false);
-    if (K.clearControlUndo) K.clearControlUndo(this);
-    if (nv !== old) setValue(this, nv); else $.setValue(this, nv);
-    syncControl(this);
-  },
+  set value(v) { checkInputReceiver(this); setInputValue(this, v); },
   get defaultValue() { return $.attr(this, 'value') || ''; }, set defaultValue(v) { this.setAttribute('value', v); },
   get checked() { return !!($.state(this) & 1); },
   set checked(v) { if (!v && this.checked && this.type === 'radio') forgetRadios(this); let s = $.state(this) | 2; s = v ? s | 1 : s & ~1; $.setState(this, s); if (v && this.type === 'radio') for (const r of radioGroup(this)) if (r !== this) $.setState(r, $.state(r) & ~1); syncControl(this); },
   get indeterminate() { return !!($.state(this) & 32); }, set indeterminate(v) { const s = $.state(this); $.setState(this, v ? s | 32 : s & ~32); },
   get valueAsNumber() { const t = this.type; return READ[t] ? READ[t](this.value) : NaN; },
-  set valueAsNumber(v) { const t = this.type; v = +v; if (v === Infinity || v === -Infinity) throw new TypeError("Failed to set the 'valueAsNumber' property on 'HTMLInputElement': The value provided is infinite."); if (!READ[t]) noState("set the 'valueAsNumber' property on 'HTMLInputElement'", 'Number values'); this.value = Number.isNaN(v) ? '' : WRITE[t](v); },
+  set valueAsNumber(v) { const t = this.type; v = +v; if (v === Infinity || v === -Infinity) throw new TypeError("Failed to set the 'valueAsNumber' property on 'HTMLInputElement': The value provided is infinite."); if (!READ[t]) noState("set the 'valueAsNumber' property on 'HTMLInputElement'", 'Number values'); setInputValue(this, Number.isNaN(v) ? '' : WRITE[t](v)); },
   get valueAsDate() { const t = this.type; if (!DATED.includes(t) || t === 'datetime-local') return null; const x = READ[t](this.value); if (Number.isNaN(x)) return null; return new Date(t === 'month' ? utc(1970 + Math.floor(x / 12), x - Math.floor(x / 12) * 12 + 1, 1) : x); },
   set valueAsDate(v) {
     const t = this.type;
     if (v !== null && v !== undefined && Object.prototype.toString.call(v) !== '[object Date]') throw new TypeError("Failed to set the 'valueAsDate' property on 'HTMLInputElement': The provided value is not a Date.");
     if (!DATED.includes(t) || t === 'datetime-local') noState("set the 'valueAsDate' property on 'HTMLInputElement'", 'Date values');
     const x = v === null || v === undefined ? NaN : Date.prototype.getTime.call(v);
-    if (Number.isNaN(x)) { this.value = ''; return; }
+    if (Number.isNaN(x)) { setInputValue(this, ''); return; }
     const d = new Date(x);
-    this.value = t === 'month' ? WRITE.month((d.getUTCFullYear() - 1970) * 12 + d.getUTCMonth()) : WRITE[t](x);
+    setInputValue(this, t === 'month' ? WRITE.month((d.getUTCFullYear() - 1970) * 12 + d.getUTCMonth()) : WRITE[t](x));
   },
   get files() { if (this.type !== 'file') return null; const f = this[FILES] || hide(this, FILES, []); return fileList(f); },
   set files(v) { if (this.type !== 'file' || v === null) return; if (!(v instanceof FileList)) throw new TypeError("Failed to set the 'files' property on 'HTMLInputElement': Failed to convert value to 'FileList'."); hide(this, FILES, v); syncControl(this); },

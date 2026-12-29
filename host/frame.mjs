@@ -62,6 +62,7 @@ export class Frame {
   #sightChildren = new Set();
   #sightOn = false;
   #closed = false;
+  #detached = false;
 
   // `place`: where documents of the parent's origin go in its engine
   constructor(page, { parent = null, key = 0, name = '', size = null, place = 0 } = {}) {
@@ -256,9 +257,16 @@ export class Frame {
     this.page.emit('Runtime', 'Runtime.consoleAPICalled', { type, args: [{ type: 'string', value: text }], executionContextId: this.base, timestamp: Date.now() });
   }
   // Ends the frame and everything in it.
+  detach() {
+    if (this.#detached) return;
+    this.#detached = true;
+    clearTimeout(this.#idleTimer);
+    this.#idleTimer = null;
+  }
   close(reason) {
     if (this.#closed) return;
     this.#closed = true;
+    this.#detached = true;
     if (this.#localSeat) this.#localSeat.onlateclose = null;
     if (this.#reserveOuter) this.#outerWindow('remove');
     // Both sides outlive individual documents. Only dropping the frame
@@ -292,6 +300,7 @@ export class Frame {
     this.#making = true;
     for (const id of this.#deferred.keys()) this.#finishDeferred(id, true);
     clearTimeout(this.#idleTimer);
+    this.#idleTimer = null;
     this.page.context.services?.leave(this);
     this.page.context.shared?.leave(this);
     if (this.engine) {
@@ -328,6 +337,7 @@ export class Frame {
   }
   #detachSubtree(child) {
     for (const d of [...child.children.values()]) this.#detachSubtree(d);
+    child.detach();
     this.page.abandon(child);
     this.page.dropContexts(child);
     this.page.emit('Page', 'Page.frameDetached', { frameId: child.id, reason: 'remove' });
@@ -343,7 +353,9 @@ export class Frame {
 
   // ------------------------------------------------------------ events
   #event(m) {
+    if (this.#closed) return;
     if (m.event) {
+      if (this.#detached && m.event.startsWith('Page.')) return;
       if (m.event === 'Page.fileChooserOpened') this.page.choosing(this, m.params);
       else {
         if (m.event === 'Runtime.consoleAPICalled' && m.params?.stackTrace) this.page.fixStackTrace(this, m.params.stackTrace);
@@ -371,7 +383,7 @@ export class Frame {
   #initialBlank = false;
   #uncommitted = false;
   #reached(name) {
-    if (this.opening) return;
+    if (this.#closed || this.#detached || this.opening) return;
     if (this.navigationPhases) {
       const elapsed = performance.now() - this.#navigationStart;
       if (name === 'DOMContentLoaded') this.navigationPhases.domContentLoadedMs = elapsed;
@@ -396,21 +408,25 @@ export class Frame {
       this.networkChanged();
     }
   }
-  #stopped() { this.page.emit('Page', 'Page.frameStoppedLoading', { frameId: this.id }); }
+  #stopped() {
+    if (this.#closed || this.#detached) return;
+    this.page.emit('Page', 'Page.frameStoppedLoading', { frameId: this.id });
+  }
   #mark(name) {
+    if (this.#closed || this.#detached) return;
     this.#lifecycle.push(name);
     const params = { frameId: this.id, loaderId: this.loaderId, name, timestamp: now() };
     for (const [id, domains] of this.page.sessions) if (domains.has('lifecycle')) this.page.browser.send({ method: 'Page.lifecycleEvent', params, sessionId: id });
   }
   replayLifecycle(sessionId) {
-    if (this.opening) return;
+    if (this.#closed || this.#detached || this.opening) return;
     for (const name of this.#lifecycle) this.page.browser.send({ method: 'Page.lifecycleEvent', params: { frameId: this.id, loaderId: this.loaderId, name, timestamp: now() }, sessionId });
   }
   // networkIdle follows half a second without requests after load.
   networkChanged() {
     if (this.#idleTimer) { clearTimeout(this.#idleTimer); this.#idleTimer = null; }
-    if (this.#closed || this.opening || !this.#lifecycle.includes('load') || this.#lifecycle.includes('networkIdle') || this.page.network.busy(this)) return;
-    this.#idleTimer = setTimeout(() => { this.#idleTimer = null; this.#mark('networkAlmostIdle'); this.#mark('networkIdle'); }, 500);
+    if (this.#closed || this.#detached || this.opening || !this.#lifecycle.includes('load') || this.#lifecycle.includes('networkIdle') || this.page.network.busy(this)) return;
+    this.#idleTimer = setTimeout(() => { this.#idleTimer = null; if (this.#closed || this.#detached) return; this.#mark('networkAlmostIdle'); this.#mark('networkIdle'); }, 500);
   }
   #titlePending = false;
   async refreshTitle() {
@@ -832,6 +848,7 @@ export class Frame {
   // Its parent's policies keep it from showing what it was to show.
   refuse() { this.#swapped?.(''); this.#navigation++; this.commit({ url:'chrome-error://chromewebdata/', html:'', mime:'text/html', loaderId:newId(), replace:true }); }
   load({ url, html, mime = 'text/html', keep, replace, uncommitted, referrer, policies }) {
+    if (this.#closed || this.#detached) return;
     this.#swapped?.('');
     this.#navigation++;
     if (/^about:srcdoc/.test(url)) this.#srcdoc = html;
@@ -956,12 +973,13 @@ export class Frame {
     const loaderId = newId();
     if (this.#reserveOuter && !this.#outerPlace) {
       this.#outerPlace = await this.#reserveOuter;
-      if (n !== this.#navigation || this.#closed) return {loaderId,errorText:'net::ERR_ABORTED'};
+      if (n !== this.#navigation || this.#closed || this.#detached) return {loaderId,errorText:'net::ERR_ABORTED'};
     }
     if (this.main && page.startup) {
       await page.startup;
-      if (n !== this.#navigation || this.#closed) return {loaderId,errorText:'net::ERR_ABORTED'};
+      if (n !== this.#navigation || this.#closed || this.#detached) return {loaderId,errorText:'net::ERR_ABORTED'};
     }
+    if (this.#closed || this.#detached) return {loaderId,errorText:'net::ERR_ABORTED'};
     if (history !== null && !source) referer ??= this.history[history]?.referrer || undefined;
     const start = performance.now();
     this.#swapped?.('');
@@ -1414,6 +1432,7 @@ export class Frame {
     if (this.main) page.infoChanged();
   }
   #sameDocument(url, how, delta, position) {
+    if (this.#closed || this.#detached) return;
     this.url = url;
     const referrer = this.history[this.at]?.referrer;
     if (how === 1) {
