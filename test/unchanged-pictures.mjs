@@ -157,6 +157,17 @@ try {
     await cdp.send('Kitesurf.setPartialRaster', {enabled: true});
     assert.ok(once === again && (options.format === 'jpeg' || options.format === 'webp' ? once === right : same(once, right)), name);
   }
+  // Noise doesn't pack: 17 MB of pixels are more than what is kept.
+  await page.setContent('<!doctype html><canvas id=c width=2400 height=2400></canvas>');
+  await page.evaluate(() => {
+    const x = c.getContext('2d'), d = x.createImageData(2400, 2400), words = new Uint32Array(d.data.buffer);
+    for (let i = 0, n = 1; i < words.length; i++) { n ^= n << 13; n ^= n >>> 17; n ^= n << 5; words[i] = n | 0xff000000; }
+    x.putImageData(d, 0, 0);
+  });
+  const large = {captureBeyondViewport: true, clip: {x: 0, y: 0, width: 2400, height: 2400, scale: 1}}, from = await count();
+  await cdp.send('Page.captureScreenshot', large);
+  await cdp.send('Page.captureScreenshot', large);
+  assert.equal(await count(), from, 'a picture that is too large is not kept');
   console.log(`ok   ${Object.keys(changes).length} changes give a new picture, and none gives the last one`);
 } finally {
   await browser?.close().catch(() => {});

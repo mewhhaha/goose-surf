@@ -11534,7 +11534,7 @@ fn hides_paper(es: Es&) -> bool {
     let c = canvas_source(es);
     return s_color(es, es.boxes[c].st, X_BACKGROUND_COLOR) & 255 == 255 && !canvas_in_effects(es);
 }
-const KEPT_SHOT_BYTES = 4194304;
+const KEPT_SHOT_BYTES = 16777216;
 // The value of raster_ver when no layer is kept, but nothing asked for a new
 // picture since the last one.
 const RASTER_SHOWN = -2;
