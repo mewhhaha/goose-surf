@@ -2167,6 +2167,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/element-questions.mjs
           KS_HOST=out/ks-serve timeout 60s node test/element-questions.mjs
+      - &array_search
+        name: Compare searches in arrays with a loop on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/array-search.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/array-search.mjs
       - name: Baseline blended repaint and backdrop workloads (diagnostic)
         if: ${{ !cancelled() && steps.shell_setup.outcome == 'success' && ((github.event_name == 'workflow_dispatch' && inputs.runtime_benchmarks) || (github.event_name == 'push' && github.ref == 'refs/heads/main')) }}
         env:
@@ -2871,6 +2878,7 @@ jobs:
       - *isolated_members
       - *computed_reads
       - *element_questions
+      - *array_search
       - *report_attempt
       - *send_report
 

@@ -1784,6 +1784,35 @@ recursive fn array_result_length(es: Es&, out: i64, fresh: bool, n: i64) -> bool
 
 // A hole means HasProperty returned false. An inherited undefined value
 // still contributes a property to the result and runs the callback.
+// The first of the elements from..to that is `want`, a string, a number or an
+// object. Without one, where the elements that are simply there end.
+fn dense_find(es: Es&, obj: i64, from: i64, to: i64, want: Val) -> i64, bool {
+    let len: i64 = es.objs[obj].el_len;
+    if len > es.objs[obj].el_cap as i64 { return from, false; }
+    let start: i64 = es.objs[obj].el_start;
+    let end = min(to, len);
+    let hole = val_pack(v_hole());
+    var i = from;
+    if want.k == VK_NUM {
+        // includes finds NaN, and is asked for it too seldom to matter here.
+        if want.n != want.n { return from, false; }
+        while i < end && es.els[start + i] != hole {
+            let u = es.els[start + i];
+            if u < PV_TAG && val_unpack(u).n == want.n { return i, true; }
+            i += 1;
+        }
+        return i, false;
+    }
+    let same = val_pack(want);
+    let size = if want.k == VK_STR { es.strs[want.r].len as i64 } else { -1 };
+    while i < end && es.els[start + i] != hole {
+        let u = es.els[start + i];
+        if u == same { return i, true; }
+        if size >= 0 && pv_k(u) == VK_STR && es.strs[pv_r(u)].len as i64 == size && str_eq(es, pv_r(u), want.r) { return i, true; }
+        i += 1;
+    }
+    return i, false;
+}
 recursive fn array_item(es: Es&, obj: i64, at: i64) -> Val, bool {
     if has_elements(es, obj) {
         let v = el_get(es, obj, at);
@@ -3136,6 +3165,11 @@ recursive fn native_array_impl(es: Es&, code: i64, f: i64, this: Val, ab: i64, a
             // indexOf skips indices lost during conversion. includes
             // reads those positions as undefined.
             let stop = if view && id == 319 { min(len, typed_len(es, o.r)) } else { len };
+            if !view && i < stop && es.objs[o.r].cls == OC_ARRAY && (a0.k == VK_STR || a0.k == VK_NUM || a0.k == VK_OBJ) {
+                let at, found = dense_find(es, o.r, i, stop, a0);
+                if found { return if id == 321 { v_bool(true) } else { v_int(at) }, true; }
+                i = at;
+            }
             while i < stop {
                 var v = v_undef();
                 if view { v = typed_get(es, o.r, i); }
