@@ -1,5 +1,6 @@
 // The native DOM tree: node storage, mutation, text, attributes, serialization.
 import es_vm;
+import ks_keep;
 
 var A_HTML: i64 = -1; var A_HEAD: i64 = -1; var A_BODY: i64 = -1; var A_TITLE: i64 = -1;
 var A_SCRIPT: i64 = -1; var A_STYLE: i64 = -1; var A_TEMPLATE: i64 = -1; var A_TEXTAREA: i64 = -1;
@@ -180,6 +181,7 @@ fn touch_shown_inc(es: Es&) {
     es.dom_ver += 1;
     es.realms[es.shown].render_ver = es.dom_ver;
     es.render_tree = es.dom_ver;
+    if es.kept_ver == es.dom_ver - 1 { es.kept_ver = es.dom_ver; }
 }
 fn collect_shown_chain(es: const Es&, start: i64, out: i32[:]) -> i64 {
     if start < 0 { return 0; }
@@ -377,6 +379,7 @@ fn advance_dom_ver_inert(es: Es&) {
     es.dom_ver += 1;
     if es.style_ver == prev_ver { es.style_ver = es.dom_ver; }
     if es.layout_ver == prev_ver { es.layout_ver = es.dom_ver; }
+    if es.kept_ver == prev_ver { es.kept_ver = es.dom_ver; }
     if es.raster_ver == prev_ver { es.raster_ver = es.dom_ver; }
     if es.flow_ver == prev_ver { es.flow_ver = es.dom_ver; }
     if es.hi_measured == prev_ver { es.hi_measured = es.dom_ver; }
@@ -463,7 +466,9 @@ fn touch_control(es: Es&, n: i64, changed: i64, value: bool) {
         return;
     }
     es.use_ver += 1;
-    if !touch_node(es, n) { return; }
+    let light = touch_node(es, n);
+    keep_note(es, n, true);
+    if !light { return; }
     // An option bears on the others, on what its select shows, and on
     // whether that is valid.
     var x = n;
@@ -759,7 +764,11 @@ fn str_atom_hits_bloom256(es: const Es&, v: i64, bloom: const u64[:]) -> bool {
     return a >= 0 && bloom256_has(bloom, a);
 }
 fn mark_attr_change(es: Es&, n: i64, name: i64, was: i64, now: i64) {
-    if !touch_in(es, n, SHADOW_ALONE) { return; }
+    let light = touch_in(es, n, SHADOW_ALONE);
+    // Boxes can go by the other attributes, and content by all of them.
+    let st: i64 = es.nodes[n].style;
+    keep_note(es, n, name != A_CLASS && name != A_ID && name != A_STYLE || st >= 0 && es.styles[st].extra >= 0);
+    if !light { return; }
     let k = es.nodes[n].name;
     let p = es.nodes[n].parent;
     if es.sx_has > 0 {
@@ -947,7 +956,9 @@ fn touch_tree(es: Es&, parent: i64, n: i64, gone: bool) {
     }
     es.layout_struct_dirty = true;
     let clean = es.layout_ver >= es.render_tree && es.layout_ver >= es.render_all;
-    if !touch_in(es, parent, SHADOW_ALONE) { return; }
+    let light = touch_in(es, parent, SHADOW_ALONE);
+    keep_note(es, parent);
+    if !light { return; }
     if es.sx_auto_dir { touch_direction(es, parent); }
     if es.nodes[n].kind == NK_ELEMENT { mark_controls_moved(es, parent, n); }
     if es.sx_has > 0 && es.nodes[n].kind == NK_ELEMENT {
@@ -1047,7 +1058,9 @@ fn change_text(es: Es&, n: i64, data: i64) {
         if r >= 0 { dom_mut_push(es, r, 5, -1, n, -1, -1, data); }
     }
     let p = es.nodes[n].parent;
-    if !touch_in(es, n, SHADOW_ALONE) || p < 0 { return; }
+    let light = touch_in(es, n, SHADOW_ALONE);
+    keep_note(es, n);
+    if !light || p < 0 { return; }
     es.layout_struct_dirty = true;
     if es.sx_auto_dir { touch_direction(es, p); }
     let empty_flip = (es.strs[old].len == 0) != (es.strs[data].len == 0);
