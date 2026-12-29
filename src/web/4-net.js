@@ -501,8 +501,8 @@ const runDecoder = (d, bytes, stream) => {
 const sourceBytes = v => {
   if ($.typedInfo(v, 0) >= 0 || isBuffer(v)) return v;
   if (isDataView(v)) {
-    const view = viewOf(v), size = viewLength(view);
-    return size < 0 ? '' : new Uint8Array(view[0], view[1], size);
+    const size = $.dataViewInfo(v, 3);
+    return size < 0 ? '' : new Uint8Array($.dataViewInfo(v, 1), $.dataViewInfo(v, 2), size);
   }
   throw new TypeError("parameter 1 is not of type 'ArrayBuffer'.");
 };
