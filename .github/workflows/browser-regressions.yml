@@ -1974,13 +1974,6 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/narrow-lookups.mjs
           KS_HOST=out/ks-serve timeout 60s node test/narrow-lookups.mjs
-      - &sibling_places
-        name: Check places among siblings while parents take turns on both hosts
-        env:
-          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
-        run: |
-          KS_HOST= timeout 60s node test/sibling-places.mjs
-          KS_HOST=out/ks-serve timeout 60s node test/sibling-places.mjs
       - &building_ways
         name: Compare the short and the long way to build elements on both hosts
         env:
@@ -2009,6 +2002,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/has-answers.mjs
           KS_HOST=out/ks-serve timeout 60s node test/has-answers.mjs
+      - &sibling_places
+        name: Check places among siblings while parents take turns on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/sibling-places.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/sibling-places.mjs
       - &compiled_results
         name: Compare calls between compiled functions with Node on both hosts
         env:
@@ -2675,11 +2675,11 @@ jobs:
       - *dom
       - *xml_names
       - *narrow_lookups
-      - *sibling_places
       - *building_ways
       - *unshown_styles
       - *parent_class_rules
       - *has_answers
+      - *sibling_places
       - *compiled_results
       - *compiled_frames
       - *compiled_dom_calls
@@ -2733,6 +2733,7 @@ jobs:
       - *restyle_less
       - *shadow_states
       - *shadow_restyles
+      - *restyle_less
       - *adopter_lifetime
       - *scene_stream
       - *svg_layers
