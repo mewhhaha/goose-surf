@@ -1243,8 +1243,7 @@ fn attr_note_bloom(es: Es&, id: i64) {
 const NO_HOLDER: i64 = -1;
 const MANY_HOLDERS: i64 = -2;   // too many had it to keep them all
 const MOST_HOLDERS: i64 = 16;
-fn name_note(es: Es&, n: i64, name: i64, val: i64) {
-    let k = atom_of(es, val);
+fn name_note(es: Es&, n: i64, name: i64, k: i64) {
     let b1 = k & 1023;
     let b2 = (((k as u64) * 2654435761) >> 22) & 1023;
     es.names_bits[b1 >> 6] = es.names_bits[b1 >> 6] | ((1 as u64) << ((b1 & 63) as u64));
@@ -1316,7 +1315,11 @@ fn attr_new(es: Es&, attr: DAttr) -> i64 {
     es.attrs.push(attr);
     return es.attrs.len - 1;
 }
-fn attr_set(es: Es&, n: i64, name: i64, val: i64) {
+// The value to store. names_used has the atom of an id or a name, and the
+// collector forgets that atom unless an attribute holds this very string.
+fn attr_text(es: Es&, name: i64, val: i64) -> i64 { return if name == A_ID || name == A_NAME { atom_of(es, val) } else { val }; }
+fn attr_set(es: Es&, n: i64, name: i64, value: i64) {
+    let val = attr_text(es, name, value);
     let a0 = es.nodes[n].attr;
     if a0 < 0 {
         touch_attr(es, n, name, -1, val);
@@ -1347,7 +1350,8 @@ fn attr_is(es: const Es&, a: i64, ns: i64, local: i64) -> bool {
     if es.attrs[a].local >= 0 { return es.attrs[a].local == local; }
     return es.attrs[a].name == local;
 }
-fn attr_put(es: Es&, n: i64, name: i64, val: i64, ns: i64, local: i64) {
+fn attr_put(es: Es&, n: i64, name: i64, value: i64, ns: i64, local: i64) {
+    let val = attr_text(es, name, value);
     var was: i64 = -1;
     if ns == 0 { was = attr_get(es, n, name); }
     touch_attr(es, n, name, was, val);
@@ -1365,6 +1369,10 @@ fn attr_put(es: Es&, n: i64, name: i64, val: i64, ns: i64, local: i64) {
     let id = attr_new(es, DAttr { name: name as i32, val: val as i32, ns: ns as i32, local: lo as i32 });
     if last >= 0 { es.attrs[last].next = id as i32; } else { es.nodes[n].attr = id as i32; }
 }
+fn attr_free(es: Es&, a: i64) {
+    es.attrs[a] = DAttr { name: -1, val: -1, next: es.free_attr as i32 };
+    es.free_attr = a;
+}
 fn attr_drop(es: Es&, n: i64, ns: i64, local: i64) {
     var last: i64 = -1;
     var a = es.nodes[n].attr;
@@ -1373,6 +1381,7 @@ fn attr_drop(es: Es&, n: i64, ns: i64, local: i64) {
         if attr_is(es, a, ns, local) {
             touch_attr(es, n, es.attrs[a].name, es.attrs[a].val, -1);
             if last >= 0 { es.attrs[last].next = nx; } else { es.nodes[n].attr = nx; }
+            attr_free(es, a);
             return;
         }
         last = a;
@@ -1387,6 +1396,7 @@ fn attr_del(es: Es&, n: i64, name: i64) {
         if es.attrs[a].name == name {
             touch_attr(es, n, name, es.attrs[a].val, -1);
             if last >= 0 { es.attrs[last].next = nx; } else { es.nodes[n].attr = nx; }
+            attr_free(es, a);
             return;
         }
         last = a;

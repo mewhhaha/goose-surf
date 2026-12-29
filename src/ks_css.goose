@@ -13333,12 +13333,14 @@ fn style_blockify(es: Es&, st: i64) {
 // pair and the inner one in hexadecimal, then who they are for (from CLDR 49).
 const LANG_QUOTES = "=00ab00bb00ab00bb fr hy oc yav =00ab00bb20182019 ady dua el-polyton kbd ksf nb nn no rw =00ab00bb201c201d ast blo bm br ca cv dyo el es-us eu ewo ie it kab kk lij mg mua nnh pms pt-ao pt-ch pt-cv pt-gq pt-gw pt-lu pt-mo pt-mz pt-pt pt-st pt-tl sc sg ti =00ab00bb201d201c fr-ca =00ab00bb201e201c bas be bua ky os ru sah tyv uk =00ab00bb201e201d shi zgh =00ab00bb2039203a am az-cyrl fa fr-ch gsw jgo kkj mzn rm wae =00bb00ab203a2039 kk-arab ug =2018201920182019 nl =20182019201c201d fur ia ti-er =201c2019201c201d st =201c201d00ab00bb eo =201c201d20182019 ff-adlm uz-arab uz-cyrl =201c201d20192018 uz =201c201d201c201d tk tn =201d201c20192018 ar lld syr ur =201d201d20192019 fi he lag rn se sn sv yi =201e201c00ab00bb ka =201e201c201a2018 bs-cyrl cs de dsb et hr hsb is ksh lb luy mk nds sk sl =201e201c201e201c bg lt prg =201e201d00ab00bb nmg pl ro =201e201d00bb00ab hu szl =201e201d20182019 bs =201e201d20192019 sr =201e201d201a2019 agq ff =300c300d300e300f ja yue zh-hant zh-hk zh-mo zh-tw";
 var quotes_lang: i64 = -1;
+var quotes_gen: i64 = -1;   // a collection can free its text
 var quotes_now: i64[4] = [0x201C, 0x201D, 0x2018, 0x2019];
 // Leaves the marks for a language in quotes_now: its own, or those of the
 // tag without its last parts.
 fn quotes_for(es: Es&, lang: i64) {
-    if lang == quotes_lang { return; }
+    if lang == quotes_lang && es.sh_cache_gen == quotes_gen { return; }
     quotes_lang = lang;
+    quotes_gen = es.sh_cache_gen;
     quotes_now = [0x201C, 0x201D, 0x2018, 0x2019];
     if lang < 0 { return; }
     let all = LANG_QUOTES;
