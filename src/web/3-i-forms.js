@@ -419,7 +419,7 @@ const setSelRange = (n, s, e, dir) => {
   hide(n, SELR, { start: s, end: e, dir });
   if (s < e) K.lastSelControl = n;
   else if (K.lastSelControl === n) K.lastSelControl = null;
-  $.touch();
+  $.touch(n);
   if (was.start === s && was.end === e && was.dir === dir) return;
   selectLater(n);
 };

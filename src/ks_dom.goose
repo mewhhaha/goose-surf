@@ -398,6 +398,20 @@ fn touch_document(es: Es&, n: i64) {
     es.use_ver += 1;
     if touch_node(es, n) { es.sd_full = true; }
 }
+// Node n is to be painted again: styles and layout go by nothing that changed.
+fn touch_paint(es: Es&, n: i64) {
+    var doc = node_root(es, n);
+    while nd_host(es, doc) >= 0 { doc = node_root(es, nd_host(es, doc)); }
+    let realm = es.doc_realm.get(doc);
+    let painted = es.raster_ver;
+    advance_dom_ver_inert(es);
+    if !realm { return; }
+    es.raster_ver = painted;
+    let styled = es.realms[realm].styled_ver == max(es.render_all, es.realms[realm].render_ver);
+    es.realms[realm].render_ver = es.dom_ver;
+    es.render_tree = es.dom_ver;
+    if styled { es.realms[realm].styled_ver = es.dom_ver; }
+}
 // The value of a control is new, or the bits `changed` of its state are.
 fn touch_control(es: Es&, n: i64, changed: i64, value: bool) {
     let nm = es.nodes[n].name;

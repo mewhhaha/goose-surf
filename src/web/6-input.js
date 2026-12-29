@@ -955,7 +955,7 @@ const implicitSubmit = n => {
 const editRange = n => { const len = rawValue(n).length; let r = n[SELR]; if (!r) r = hide(n, SELR, { start: 0, end: 0, dir: 'none' }); r.start = Math.min(r.start, len); r.end = Math.min(r.end, len); return r; };
 const richHost = n => { let h = null; for (; n && $.kind(n) === 1; n = $.parent(n)) { const v = lc($.attr(n, 'contenteditable') ?? 'inherit'); if (v === 'false') break; if (v === '' || v === 'true' || v === 'plaintext-only') h = n; } return h; };
 K.richHost = n => richHost($.kind(n) === 1 ? n : $.parent(n));
-const caret = (n, s, e = s) => { hide(n, SELR, { start: s, end: e, dir: 'none' }); $.touch(); };
+const caret = (n, s, e = s) => { hide(n, SELR, { start: s, end: e, dir: 'none' }); $.touch(n); };
 // Follow the moving end of a keyboard selection. Re-read the caret
 // after each inner scroll before deciding whether its parent must move.
 const revealCaret = (host, at, inside = false) => {
@@ -2247,7 +2247,7 @@ const defaultKey = p => {
     else if (p.modifiers & 2) { to = K.wordStep ? K.wordStep(v, head, fwd) : head; }
     else to = characterEdge(v, head, fwd);
     if (p.modifiers & 8) hide(n, SELR, { start: Math.min(anchor, to), end: Math.max(anchor, to), dir: to < anchor ? 'backward' : 'forward' }); else caret(n, to);
-    $.touch();
+    $.touch(n);
     revealCaret(n, to);
     return;
   }

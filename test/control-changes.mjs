@@ -1,4 +1,4 @@
-// A new value or state of one control: what follows from it anywhere on
+// A new value, state or selection of one control: what follows from it anywhere on
 // the page is up to date, the same as after a restyle and layout of everything, and does
 // not cost as much as one.
 // KS_HOST names a native host; COMPARE_CHROMIUM a browser to compare with; without
@@ -120,6 +120,18 @@ try {
     "(at => { const now = [$('a').offsetWidth, $('p').offsetLeft, $('t').offsetWidth], was = window.was ?? now; window.was = now; return now.map((n, i) => Math.sign(n - was[i])); })()", [
       ["$('a').value = 'mmmmmm'", [1, 1, 0]], ["$('a').value = 'm'", [-1, -1, 0]], ["$('t').focus()", [0, 0, 1]], ["$('t').blur()", [0, 0, -1]], ["$('t').value = 'a longer text'", [0, 0, 1]]]);
 
+  // The selection in a field and text that is cut off are painted right away.
+  await load('input {width: 90px; text-overflow: ellipsis; caret-color: transparent}', `<input title=a value="${long}"><input title=b value=short><textarea title=t>some text</textarea>`);
+  let before = await shot();
+  for (const change of ["$('a').focus()", "$('a').setSelectionRange(0, 3)", "$('a').setSelectionRange(1, 5)", "$('t').focus(); $('t').select()", "$('t').setSelectionRange(0, 0)", "$('b').select()"]) {
+    await page.evaluate(change);
+    const now = await shot();
+    check(`${change} is painted`, before.equals(now), false);
+    await page.evaluate('restyle()');
+    check(`${change} is painted as after a restyle`, now.equals(await shot()), true);
+    before = now;
+  }
+
   // Twenty changes cost less than a few restyles of a long page.
   await load('p {margin: 0} :checked + b {color: red}', '<input title=a><b>b</b><input type=checkbox title=c><b>b</b><select title=s><option>1<option>2</select><textarea title=t></textarea><div title=d></div>');
   const slow = await page.evaluate(() => {
@@ -129,7 +141,8 @@ try {
     time(() => {});
     const whole = time(i => { if (i < 5) sheet.textContent = `p{padding-top:${i}px}`; });
     const changes = {
-      value: i => { a.value = 'v' + i; }, checked: i => { c.checked = i % 2 === 0; }, selected: i => { s.selectedIndex = i % 2; }};
+      value: i => { a.value = 'v' + i; }, checked: i => { c.checked = i % 2 === 0; }, selected: i => { s.selectedIndex = i % 2; },
+      caret: i => { a.setSelectionRange(i % 2, 2); }};
     return Object.keys(changes).filter(k => time(changes[k]) > whole);
   });
   check('changes that cost as much as five restyles in twenty', slow, []);

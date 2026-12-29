@@ -2644,8 +2644,9 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
     if id >= 1507 && id < 1565 { return native_realm(es, id, a0, arg(es, ab, argc, 1), arg(es, ab, argc, 2)); }
     let a1 = arg(es, ab, argc, 1);
     let a2 = arg(es, ab, argc, 2);
-    if id == 1460 {
-        if argc >= 1 && truthy(es, a0) && !es.font_unit_used && !es.sd_full && es.realms.len == 1 && es.style_ver == es.dom_ver {
+    if id == 1460 { // touch(a node to paint again, or true for the fonts)
+        if a0.k == VK_OBJ { touch_paint(es, node_of(es, a0)); }
+        else if argc >= 1 && truthy(es, a0) && !es.font_unit_used && !es.sd_full && es.realms.len == 1 && es.style_ver == es.dom_ver {
             es.dom_ver += 1;
             es.render_all = es.dom_ver;
             es.style_ver = es.dom_ver;
