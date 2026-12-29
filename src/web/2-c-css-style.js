@@ -17,8 +17,9 @@ const propName = k => {
   return n;
 };
 // Most declarations have no quotes, comments, braces or nested brackets, and
-// one expression finds their name, value and priority.
-const SIMPLE = /\s*(--[-\w]*|-?[a-zA-Z_][-\w]*)\s*:([^\\"'(){}[\];!/]*(?:\([^\\"'(){}[\];!/]*\)[^\\"'(){}[\];!/]*)*)(!\s*important\s*)?(?:;|$)/iy;
+// one expression finds their name, value and priority. Other blanks than those
+// of CSS are part of a name.
+const SIMPLE = /[ \t\n\f\r]*(--[-\w]*|-?[a-zA-Z_][-\w]*)[ \t\n\f\r]*:([^\\"'(){}[\];!/]*(?:\([^\\"'(){}[\];!/]*\)[^\\"'(){}[\];!/]*)*)(!\s*important\s*)?(?:;|$)/iy;
 // Splits `name: value; …` into [name, value, important]. Blocks in braces (nested
 // rules) are passed to `nested`, in order.
 const split = (text, each, nested) => {

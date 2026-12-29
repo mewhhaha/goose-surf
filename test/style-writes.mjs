@@ -82,11 +82,13 @@ const checks = {
   attributes: [() => ['width:1px;color:RED', ' width : 1PX ;; COLOR:rgb(1,2,3) ! important', 'width:1px;width:bad;width',
     '--B: {x:y;z};color:red', 'font-family:"a;b:c";width:1px', 'width:calc(1px + (2px*3));--a:url(a;b)c;top:2px',
     'width:1px/*;*/;/*left:1px;*/top:2px', '{left:1px}top:1px;right:2px', 'width:1px !importantx;top:1px!important', '--1:2;-1:3;to\\p:4px',
-    'width:1px) ;top:2px'].map(t => {
+    'width:1px) ;top:2px',
+    '--a\ufeff:1;\u1680--b:2;top:3px'].map(t => {
     const e = document.createElement('div'); e.setAttribute('style', t); return e.style.cssText;
   }), ['width: 1px; color: red;', 'width: 1px; color: rgb(1, 2, 3) !important;', 'width: 1px;', '--B: {x:y;z}; color: red;',
     'font-family: "a;b:c"; width: 1px;', 'width: calc(7px); --a: url(a;b)c; top: 2px;', 'width: 1px; top: 2px;', 'right: 2px;',
-    'top: 1px !important;', '--1: 2; top: 4px;', 'top: 2px;']],
+    'top: 1px !important;', '--1: 2; top: 4px;', 'top: 2px;',
+    '--a\ufeff: 1; top: 3px;']],
   transforms: [() => ['translate(1px,2px)', 'translate(0, -0px) rotate(0)', 'rotate(-12.123456789deg) scale(1.10, .5)',
     'translate3d(1px, 2%, 3px)', 'translateZ(3%)', 'translate3d(1px, 2px, 3%)', 'scale(1, 2, 3)', 'rotate(5)', 'translate(5)', 'translateX(1px, 2px)',
     'translate(1px 2px)', 'rotateX(5deg) scaleX(2) ', 'translate(1.23456789px)', 'rotate3d(1, 2, 3)', 'scale(-0)', 'TranslateX(1PX)'].map(t => {
