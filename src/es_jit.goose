@@ -3249,6 +3249,22 @@ fn jit_try_native_fast(es: Es&, nid: i64, recv_u: u64, arg_base: i64, argc: i64)
     return PV_UNDEF, false, true;
 }
 
+// A DOM operation of the prelude that the host does itself, with its arguments
+// in registers. False means that nothing happened and the usual call has to run.
+// No frame is written, so whatever the host would read from one goes that way.
+fn jit_host_leaf(es: Es&, f: i64, this_u: u64, arg_base: i64, argc: i64) -> u64, bool {
+    if es.objs[f].cls != OC_FUNC { return PV_UNDEF, false; }
+    let tier: i64 = es.tmpl_tier[es.objs[f].a];
+    if tier >= -1 || es.realms.len != 1 || es.realms[0].trace_nodes > 0 ||
+       es.debug_bps.count > 0 || es.debug_step != 0 { return PV_UNDEF, false; }
+    let sp0 = es.sp;
+    push(es, v_obj(f));
+    push(es, val_unpack(this_u));
+    for k in argc { push(es, val_unpack(es.jit_regs[arg_base + k])); }
+    if !host_leaf(es, -tier - 2, sp0 + 2, argc) { es.sp = sp0; return PV_UNDEF, false; }
+    return val_pack(pop(es)), true;
+}
+
 // ---------------------------------------------------------------------------
 // Outer Executor: Calls jit_run_hot, handles slow ops, external calls, GC, OSR.
 
@@ -4100,6 +4116,11 @@ recursive fn jit_exec(
                 if fn_u >= PV_TAG && ((fn_u >> 32) & 0xFFFF) == VK_OBJ {
                     let f: i64 = pv_r(fn_u);
                     let cls = es.objs[f].cls;
+                    if cls == OC_FUNC && es.tmpl_tier[es.objs[f].a] < -1 {
+                        if limit == 0 { limit = task_limit(es); } else if gc_weight(es) >= limit { turns = 0; }
+                        let res_u, done = jit_host_leaf(es, f, this_u, cb + 2, argc);
+                        if done { es.jit_regs[rbase + a] = res_u; continue; }
+                    }
                     if cls == OC_NATIVE {
                         let res_u, handled, ok = jit_try_native_fast(es, es.objs[f].a, this_u, cb + 2, argc);
                         if handled {
