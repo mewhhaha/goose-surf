@@ -1343,6 +1343,7 @@ fn leaf_seq_u(es: const Es&, a: u64, b: u64) -> bool {
     let ka = ((a >> 32) & 0xFFFF) as! i64;
     if ka != (((b >> 32) & 0xFFFF) as! i64) { return false; }
     if ka == VK_STR { return str_eq(es, pv_r(a), pv_r(b)); }
+    if ka == VK_BIG { return big_eq(es, pv_r(a), pv_r(b)); }
     return false;
 }
 // Evaluate a single lowered leaf (or chain of && / || leaves). Lean stack frame:

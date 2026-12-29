@@ -1,54 +1,98 @@
-// BigInt. A value is the atom of its hexadecimal text ("-" for negatives, no
-// leading zeros), so equal values are the same atom. Arithmetic unpacks the
-// text into 16-bit limbs, least first: operands in es.ba and es.bb, results
-// in es.bc (and remainders in es.bd).
+// BigInt. The low bit of a value's r tells how it is stored. If it is set, the
+// number is r >> 1. If not, r >> 1 is a place in es.bigs. Every number of up to
+// 31 bits is stored the first way, so equal small numbers have equal bits. Two
+// places can hold the same number: compare with big_eq.
+// Arithmetic on more than 64 bits unpacks into 32-bit limbs, least first:
+// operands in es.ba and es.bb, results in es.bc (and remainders in es.bd).
 import es_core;
+import binary;
 
 const MIX_ERROR = "Cannot mix BigInt and other types, use explicit conversions";
+const BIG_SIZE_ERROR = "Maximum BigInt size exceeded";
+const BIG_MAX_BITS: i64 = 1073741824;
 
 fn v_big(a: i64) -> Val { return Val { k: VK_BIG, r: a as i32, n: 0.0 }; }
-fn big_hex(c: i64) -> i64 { if c <= '9' { return c - '0'; } return (c | 32) - 'a' + 10; }
-fn big_neg(es: const Es&, a: i64) -> bool { return es.units[es.strs[a].start] as i64 == '-'; }
-fn big_zero(es: const Es&, a: i64) -> bool { let s = es.strs[a]; return s.len == 1 && es.units[s.start] as i64 == '0'; }
-// The magnitude of atom a into es.ba or es.bb.
-fn big_load(es: Es&, a: i64, second: bool) {
-    let s = es.strs[a];
-    var lo = s.start;
-    if es.units[lo] as i64 == '-' { lo += 1; }
-    var i = s.start + s.len;
-    if second { es.bb.clear(); } else { es.ba.clear(); }
-    while i > lo {
-        let j = max(lo, i - 4);
-        var v: i64 = 0;
-        for k in j..i { v = v * 16 + big_hex(es.units[k] as i64); }
-        if second { es.bb.push(v); } else { es.ba.push(v); }
-        i = j;
-    }
-    if second { big_trim(es.bb); } else { big_trim(es.ba); }
+// n has to be small enough for the first way.
+fn big_small(n: i64) -> i64 { return n * 2 + 1; }
+const BIG_ZERO: i64 = 1;
+const BIG_ONE: i64 = 3;
+const BIG_MINUS_ONE: i64 = -1;
+fn big_neg(es: const Es&, a: i64) -> bool { return if (a & 1) != 0 { a < 0 } else { es.bigs[a >> 1].len < 0 }; }
+fn big_zero(es: const Es&, a: i64) -> bool { return a == BIG_ZERO; }
+fn big_eq(es: const Es&, a: i64, b: i64) -> bool {
+    if a == b { return true; }
+    if ((a | b) & 1) != 0 { return false; }
+    let x = es.bigs[a >> 1];
+    let y = es.bigs[b >> 1];
+    if x.len != y.len { return false; }
+    let n = big_len(x);
+    if n <= 2 { return x.mag == y.mag; }
+    let i = x.mag as! i64;
+    let j = y.mag as! i64;
+    return es.big_limbs[i..i + n] == es.big_limbs[j..j + n];
 }
-fn big_trim(v: i64[>..]&) { while v.len > 0 && v[v.len - 1] == 0 { v.resize(v.len - 1); } }
+// The magnitude, the sign, and whether the magnitude fits.
+fn big_short(es: const Es&, a: i64) -> u64, bool, bool {
+    if (a & 1) != 0 { let v = a >> 1; return abs(v) as! u64, v < 0, true; }
+    let x = es.bigs[a >> 1];
+    return x.mag, x.len < 0, big_len(x) <= 2;
+}
+fn big_trim(v: u32[>..]&) {
+    var n = v.len;
+    while n > 0 && v[n - 1] == 0 { n -= 1; }
+    v.resize(n);
+}
+fn big_load(es: Es&, a: i64, second: bool) {
+    let m, _, fits = big_short(es, a);
+    if second { es.bb.clear(); } else { es.ba.clear(); }
+    if fits {
+        if second { big_push_u64(es.bb, m); } else { big_push_u64(es.ba, m); }
+        return;
+    }
+    let at = m as! i64;
+    let n = big_len(es.bigs[a >> 1]);
+    if second { es.bb.append(es.big_limbs[at..at + n]); } else { es.ba.append(es.big_limbs[at..at + n]); }
+}
+fn big_push_u64(v: u32[>..]&, m: u64) {
+    if m == 0 { return; }
+    v.push(m as! u32);
+    if (m >> 32) != 0 { v.push((m >> 32) as! u32); }
+}
+// A place for a number, a free one first.
+fn big_place(es: Es&, mag: u64, len: i64) -> i64 {
+    let big = Big { mag: mag, len: len as i32, epoch: es.gc_epoch };
+    if es.big_free >= 0 {
+        let id = es.big_free;
+        es.big_free = (es.bigs[id].mag as! i64) - 1;
+        es.big_holes -= 1;
+        es.bigs[id] = big;
+        return id;
+    }
+    es.bigs.push(big);
+    return es.bigs.len - 1;
+}
+fn big_of_mag(es: Es&, m: u64, neg: bool) -> Val {
+    if m < 1073741824 { let v = m as! i64; return v_big(big_small(if neg { -v } else { v })); }
+    let n: i64 = if (m >> 32) != 0 { 2 } else { 1 };
+    return v_big(big_place(es, m, if neg { -n } else { n }) * 2);
+}
+fn big_of_i64(es: Es&, v: i64) -> Val { return big_of_mag(es, if v < 0 { 0 - (v as! u64) } else { v as! u64 }, v < 0); }
 // The value with magnitude es.bc.
 fn big_store(es: Es&, neg: bool) -> Val {
     big_trim(es.bc);
-    if es.bc.len == 0 { return v_big(atom(es, "0")); }
-    let u0 = es.units.len;
-    if neg { es.units.push('-'); }
-    var i = es.bc.len - 1;
-    var started = false;
-    while i >= 0 {
-        for k in 4 {
-            let d = (es.bc[i] >> (12 - k * 4)) & 15;
-            if d != 0 { started = true; }
-            if !started { continue; }
-            if d < 10 { es.units.push((48 + d) as! u16); } else { es.units.push((87 + d) as! u16); }
-        }
-        i -= 1;
+    let n = es.bc.len;
+    if n <= 2 {
+        var m: u64 = 0;
+        if n > 0 { m = es.bc[0]; }
+        if n > 1 { m = m | ((es.bc[1] as u64) << 32); }
+        return big_of_mag(es, m, neg);
     }
-    // This temporary entry can be popped. Keep it out of the text cache.
-    let s = str_push(es, Str { start: u0, len: es.units.len - u0 });
-    let at = intern(es, s);
-    if at != s { str_truncate(es, s); es.units.resize(u0); }
-    return v_big(at);
+    let at = es.big_limbs.len + 1;
+    let id = big_place(es, at as! u64, if neg { -n } else { n });
+    // The collector finds the owner of these limbs in front of them.
+    es.big_limbs.push(id as! u32);
+    es.big_limbs.append(es.bc[..]);
+    return v_big(id * 2);
 }
 fn big_cmp_mag(es: const Es&) -> i64 {
     if es.ba.len != es.bb.len { if es.ba.len < es.bb.len { return -1; } return 1; }
@@ -61,14 +105,14 @@ fn big_cmp_mag(es: const Es&) -> i64 {
 }
 fn big_add_mag(es: Es&) {
     es.bc.clear();
-    var carry: i64 = 0;
+    var carry: u64 = 0;
     for i in max(es.ba.len, es.bb.len) {
         if i < es.ba.len { carry += es.ba[i]; }
         if i < es.bb.len { carry += es.bb[i]; }
-        es.bc.push(carry & 65535);
-        carry = carry >> 16;
+        es.bc.push(carry as! u32);
+        carry = carry >> 32;
     }
-    if carry > 0 { es.bc.push(carry); }
+    if carry > 0 { es.bc.push(carry as! u32); }
 }
 // es.ba - es.bb, or the other way round; the first must not be smaller.
 fn big_sub_mag(es: Es&, swap: bool) {
@@ -80,27 +124,35 @@ fn big_sub_mag(es: Es&, swap: bool) {
         if i < es.ba.len { x = es.ba[i]; }
         if i < es.bb.len { y = es.bb[i]; }
         if swap { let t = x; x = y; y = t; }
-        var d = x - y - borrow;
-        borrow = 0;
-        if d < 0 { d += 65536; borrow = 1; }
-        es.bc.push(d);
+        let d = x - y - borrow;
+        borrow = if d < 0 { 1 } else { 0 };
+        es.bc.push(d as! u32);
     }
 }
 fn big_compare(es: Es&, a: i64, b: i64) -> i64 {
     if a == b { return 0; }
-    let na = big_neg(es, a);
-    let nb = big_neg(es, b);
+    let x, na, ok = big_short(es, a);
+    let y, nb, ok2 = big_short(es, b);
     if na != nb { if na { return -1; } return 1; }
-    big_load(es, a, false);
-    big_load(es, b, true);
-    let c = big_cmp_mag(es);
+    var c: i64 = 0;
+    if ok && ok2 { c = if x < y { -1 } else if x > y { 1 } else { 0 }; }
+    else {
+        big_load(es, a, false);
+        big_load(es, b, true);
+        c = big_cmp_mag(es);
+    }
     if na { return -c; }
     return c;
 }
 fn big_add(es: Es&, a: i64, b: i64, minus: bool) -> Val {
-    let na = big_neg(es, a);
-    var nb = big_neg(es, b);
-    if minus { nb = !nb; }
+    if (a & b & 1) != 0 { return big_of_i64(es, if minus { (a >> 1) - (b >> 1) } else { (a >> 1) + (b >> 1) }); }
+    let x, na, ok = big_short(es, a);
+    let y, nb0, ok2 = big_short(es, b);
+    let nb = nb0 != minus;
+    if ok && ok2 {
+        if na != nb { return if x >= y { big_of_mag(es, x - y, na) } else { big_of_mag(es, y - x, nb) }; }
+        if y <= ~x { return big_of_mag(es, x + y, na); }
+    }
     big_load(es, a, false);
     big_load(es, b, true);
     if na == nb { big_add_mag(es); return big_store(es, na); }
@@ -109,132 +161,213 @@ fn big_add(es: Es&, a: i64, b: i64, minus: bool) -> Val {
     if swap { return big_store(es, nb); }
     return big_store(es, na);
 }
+fn big_negate(es: Es&, a: i64) -> Val { return big_add(es, BIG_ZERO, a, true); }
+fn big_not(es: Es&, a: i64) -> Val { return big_add(es, BIG_MINUS_ONE, a, true); }
+fn big_mul_limbs(a: const u32[:], b: const u32[:], out: u32[:]) {
+    for i in a.len {
+        var carry: u64 = 0;
+        let x: u64 = a[i];
+        let row = out[i..i + b.len];
+        for j in b.len {
+            let t = x * (b[j] as u64) + row[j] + carry;
+            row[j] = t as! u32;
+            carry = t >> 32;
+        }
+        out[i + b.len] = carry as! u32;
+    }
+}
 fn big_mul(es: Es&, a: i64, b: i64) -> Val {
+    // up to 60 bits
+    if (a & b & 1) != 0 { return big_of_i64(es, (a >> 1) * (b >> 1)); }
+    let x, na, ok = big_short(es, a);
+    let y, nb, ok2 = big_short(es, b);
+    if ok && ok2 && clz(x) + clz(y) >= 64 { return big_of_mag(es, x * y, na != nb); }
     big_load(es, a, false);
     big_load(es, b, true);
     es.bc.clear();
-    es.bc.resize(es.ba.len + es.bb.len + 1, 0);
-    for i in es.ba.len {
-        var carry: i64 = 0;
-        let x = es.ba[i];
-        for j in es.bb.len {
-            let t = es.bc[i + j] + x * es.bb[j] + carry;
-            es.bc[i + j] = t & 65535;
-            carry = t >> 16;
-        }
-        var k = i + es.bb.len;
-        while carry > 0 { let t = es.bc[k] + carry; es.bc[k] = t & 65535; carry = t >> 16; k += 1; }
+    es.bc.resize(es.ba.len + es.bb.len, 0);
+    big_mul_limbs(es.ba[..], es.bb[..], es.bc[..]);
+    return big_store(es, na != nb);
+}
+// v / d in place; answers the remainder.
+fn big_div_small(v: u32[:], d: u64) -> u64 {
+    var r: u64 = 0;
+    var i = v.len - 1;
+    while i >= 0 {
+        let t = (r << 32) | v[i];
+        v[i] = (t / d) as! u32;
+        r = t % d;
+        i -= 1;
     }
-    return big_store(es, big_neg(es, a) != big_neg(es, b));
+    return r;
+}
+// Knuth's algorithm D. The divisor `by` has two limbs or more, and its top bit
+// is set. The remainder stays in the lower limbs of `rest`.
+fn big_div_long(rest: u32[:], by: const u32[:], out: u32[:]) {
+    let n = by.len;
+    let first: u64 = by[n - 1];
+    let second: u64 = by[n - 2];
+    var j = out.len - 1;
+    while j >= 0 {
+        let row = rest[j..j + n + 1];
+        let top = ((row[n] as u64) << 32) | row[n - 1];
+        var q = top / first;
+        var r = top - q * first;
+        while q > 0xFFFFFFFF || q * second > ((r << 32) | row[n - 2]) {
+            q -= 1;
+            r += first;
+            if r > 0xFFFFFFFF { break; }
+        }
+        var carry: u64 = 0;
+        for i in n {
+            let p = q * (by[i] as u64) + carry;
+            let t = (row[i] as u64) - (p & 0xFFFFFFFF);
+            row[i] = t as! u32;
+            carry = (p >> 32) + (t >> 63);
+        }
+        if carry > row[n] {
+            // one too many: give a divisor back
+            q -= 1;
+            carry = 0;
+            for i in n {
+                carry += (row[i] as u64) + by[i];
+                row[i] = carry as! u32;
+                carry = carry >> 32;
+            }
+        }
+        out[j] = q as! u32;
+        j -= 1;
+    }
 }
 // es.ba / es.bb: the quotient to es.bc, the remainder to es.bd.
 fn big_div_mag(es: Es&) {
     es.bc.clear();
     es.bd.clear();
     let n = es.bb.len;
+    es.bd.append(es.ba[..]);
+    if es.ba.len < n { return; }
     if n == 1 {
-        es.bc.resize(es.ba.len, 0);
-        var r: i64 = 0;
-        var i = es.ba.len - 1;
-        while i >= 0 { let t = r * 65536 + es.ba[i]; es.bc[i] = t / es.bb[0]; r = t % es.bb[0]; i -= 1; }
-        if r > 0 { es.bd.push(r); }
+        let r = big_div_small(es.bd[..], es.bb[0]);
+        es.bc.append(es.bd[..]);
+        es.bd.clear();
+        big_push_u64(es.bd, r);
         return;
     }
-    for v in es.ba { es.bd.push(v); }
-    if es.ba.len < n { return; }
-    // Knuth's algorithm D: shift so the divisor's top limb is large
-    var shift: i64 = 0;
-    while (es.bb[n - 1] << shift) < 32768 { shift += 1; }
+    // shift so the divisor's top limb is large
+    let shift = clz(es.bb[n - 1]) - 32;
     es.bd.push(0);
-    var c: i64 = 0;
-    for i in es.bd.len { let t = (es.bd[i] << shift) | c; es.bd[i] = t & 65535; c = t >> 16; }
-    c = 0;
-    for i in n { let t = (es.bb[i] << shift) | c; es.bb[i] = t & 65535; c = t >> 16; }
-    let m = es.ba.len - n;
-    es.bc.resize(m + 1, 0);
-    var j = m;
-    while j >= 0 {
-        let top = es.bd[j + n] * 65536 + es.bd[j + n - 1];
-        var q = top / es.bb[n - 1];
-        var r = top % es.bb[n - 1];
-        while q >= 65536 || q * es.bb[n - 2] > r * 65536 + es.bd[j + n - 2] {
-            q -= 1;
-            r += es.bb[n - 1];
-            if r >= 65536 { break; }
-        }
-        var borrow: i64 = 0;
-        for i in n {
-            var t = es.bd[i + j] - q * es.bb[i] - borrow;
-            borrow = 0;
-            if t < 0 { borrow = (65535 - t) / 65536; t += borrow * 65536; }
-            es.bd[i + j] = t;
-        }
-        var t = es.bd[j + n] - borrow;
-        if t < 0 {
-            // one too many: give a divisor back
-            q -= 1;
-            var carry: i64 = 0;
-            for i in n { let s = es.bd[i + j] + es.bb[i] + carry; es.bd[i + j] = s & 65535; carry = s >> 16; }
-            t += carry;
-        }
-        es.bd[j + n] = t & 65535;
-        es.bc[j] = q;
-        j -= 1;
-    }
-    // shift the remainder back
+    if shift > 0 { big_up(es.bd[..], shift); big_up(es.bb[..], shift); }
+    es.bc.resize(es.ba.len - n + 1, 0);
+    big_div_long(es.bd[..], es.bb[..], es.bc[..]);
     es.bd.resize(n);
-    var i = n - 1;
-    var hi: i64 = 0;
-    while i >= 0 { let t = (hi << 16) | es.bd[i]; hi = es.bd[i] & ((1 << shift) - 1); es.bd[i] = t >> shift; i -= 1; }
+    if shift > 0 { big_down(es.bd[..], shift); }
+}
+// Shifts within the limbs, by 1 to 31 bits.
+fn big_up(v: u32[:], bits: i64) {
+    var c: u64 = 0;
+    for i in v.len {
+        let t = ((v[i] as u64) << (bits as! u64)) | c;
+        v[i] = t as! u32;
+        c = t >> 32;
+    }
+}
+fn big_down(v: u32[:], bits: i64) {
+    var c: u64 = 0;
+    var i = v.len - 1;
+    while i >= 0 {
+        let t = (c << 32) | v[i];
+        c = v[i];
+        v[i] = ((t >> (bits as! u64)) & 0xFFFFFFFF) as! u32;
+        i -= 1;
+    }
 }
 // Truncating division; the divisor must not be zero.
 fn big_div(es: Es&, a: i64, b: i64, rest: bool) -> Val {
+    let x, na, ok = big_short(es, a);
+    let y, nb, ok2 = big_short(es, b);
+    if ok && ok2 {
+        if rest { return big_of_mag(es, x % y, na); }
+        return big_of_mag(es, x / y, na != nb);
+    }
     big_load(es, a, false);
     big_load(es, b, true);
+    if big_cmp_mag(es) < 0 { return v_big(if rest { a } else { BIG_ZERO }); }
     big_div_mag(es);
-    let na = big_neg(es, a);
     if rest {
         es.bc.clear();
-        for v in es.bd { es.bc.push(v); }
+        es.bc.append(es.bd[..]);
         return big_store(es, na);
     }
-    return big_store(es, na != big_neg(es, b));
+    return big_store(es, na != nb);
 }
-fn big_pow2(es: Es&, n: i64) -> i64 {
-    es.bc.clear();
-    es.bc.resize(n / 16 + 1, 0);
-    es.bc[n / 16] = 1 << (n % 16);
-    let v = big_store(es, false);
-    return v.r;
+fn big_bit_len(es: const Es&, a: i64) -> i64 {
+    let m, _, fits = big_short(es, a);
+    if fits { return 64 - clz(m); }
+    let n = big_len(es.bigs[a >> 1]);
+    return n * 32 + 32 - clz(es.big_limbs[(m as! i64) + n - 1]);
 }
-fn big_one(es: Es&) -> i64 { return atom(es, "1"); }
 // a * 2^n, rounding down when n is negative.
 fn big_shift(es: Es&, a: i64, n: i64) -> Val {
-    if n == 0 { return v_big(a); }
-    if n > 0 { let p = big_pow2(es, n); return big_mul(es, a, p); }
-    if !big_neg(es, a) {
-        if -n > es.strs[a].len * 4 { return v_big(atom(es, "0")); }
-        let p = big_pow2(es, -n);
-        return big_div(es, a, p, false);
+    if n == 0 || a == BIG_ZERO { return v_big(a); }
+    let m, neg, fits = big_short(es, a);
+    if n > 0 {
+        if fits && n < clz(m) { return big_of_mag(es, m << (n as! u64), neg); }
+        big_load(es, a, false);
+        es.bc.clear();
+        es.bc.resize(n / 32, 0);
+        es.bc.append(es.ba[..]);
+        es.bc.push(0);
+        if n % 32 != 0 { big_up(es.bc[n / 32..], n % 32); }
+        return big_store(es, neg);
     }
-    let one = big_one(es);
-    if -n > es.strs[a].len * 4 { return v_big(atom(es, "-1")); }
-    let p = big_pow2(es, -n);
-    let up = big_add(es, a, one, false);
-    let q = big_div(es, up.r, p, false);
-    return big_add(es, q.r, one, true);
+    let by = -n;
+    if by >= big_bit_len(es, a) { return v_big(if neg { BIG_MINUS_ONE } else { BIG_ZERO }); }
+    if fits {
+        let q = m >> (by as! u64);
+        return big_of_mag(es, if neg && (q << (by as! u64)) != m { q + 1 } else { q }, neg);
+    }
+    big_load(es, a, false);
+    let skip = by / 32;
+    var up = false;
+    if neg {
+        for i in skip { if es.ba[i] != 0 { up = true; break; } }
+        if ((es.ba[skip] as u64) & (((1 as u64) << ((by % 32) as! u64)) - 1)) != 0 { up = true; }
+    }
+    es.bc.clear();
+    es.bc.append(es.ba[skip..]);
+    if by % 32 != 0 { big_down(es.bc[..], by % 32); }
+    if up { big_increment(es.bc); }
+    return big_store(es, neg);
 }
-// Two's complement of es.ba or es.bb, in n limbs.
-fn big_twos(v: i64[>..]&, n: i64, neg: bool) {
-    while v.len < n { v.push(0); }
+fn big_increment(v: u32[>..]&) {
+    for i in v.len {
+        if v[i] != 0xFFFFFFFF { v[i] += 1; return; }
+        v[i] = 0;
+    }
+    v.push(1);
+}
+// Two's complement in n limbs.
+fn big_twos(v: u32[>..]&, n: i64, neg: bool) {
+    v.resize(n, 0);
     if !neg { return; }
-    var carry: i64 = 1;
-    for i in n { let t = (65535 - v[i]) + carry; v[i] = t & 65535; carry = t >> 16; }
+    var carry: u64 = 1;
+    for i in n {
+        carry += (v[i] ^ 0xFFFFFFFF) as u64;
+        v[i] = carry as! u32;
+        carry = carry >> 32;
+    }
 }
 // op: 0 and, 1 or, 2 xor.
 fn big_bits(es: Es&, op: i64, a: i64, b: i64) -> Val {
-    let na = big_neg(es, a);
-    let nb = big_neg(es, b);
+    let x, na, ok = big_short(es, a);
+    let y, nb, ok2 = big_short(es, b);
+    if ok && ok2 && (!na && !nb || ((x | y) >> 63) == 0) {
+        let u = if na { 0 - x } else { x };
+        let w = if nb { 0 - y } else { y };
+        let r = if op == 0 { u & w } else if op == 1 { u | w } else { u ^ w };
+        let neg = if op == 0 { na && nb } else if op == 1 { na || nb } else { na != nb };
+        return big_of_mag(es, if neg { 0 - r } else { r }, neg);
+    }
     big_load(es, a, false);
     big_load(es, b, true);
     let n = max(es.ba.len, es.bb.len) + 1;
@@ -242,117 +375,143 @@ fn big_bits(es: Es&, op: i64, a: i64, b: i64) -> Val {
     big_twos(es.bb, n, nb);
     es.bc.clear();
     for i in n {
-        let x = es.ba[i];
-        let y = es.bb[i];
-        if op == 0 { es.bc.push(x & y); } else if op == 1 { es.bc.push(x | y); } else { es.bc.push(x ^ y); }
+        let p = es.ba[i];
+        let q = es.bb[i];
+        es.bc.push(if op == 0 { p & q } else if op == 1 { p | q } else { p ^ q });
     }
-    let neg = es.bc[n - 1] >= 32768;
+    let neg = es.bc[n - 1] >= 0x80000000;
     big_twos(es.bc, n, neg);
     return big_store(es, neg);
 }
-// a modulo 2^bits, as unsigned or signed.
-fn big_wrap(es: Es&, a: i64, bits: i64, signed: bool) -> Val {
-    if bits == 0 { return v_big(atom(es, "0")); }
-    // already in range when it has fewer digits than that
-    if es.strs[a].len * 4 < bits - 4 && (signed || !big_neg(es, a)) { return v_big(a); }
-    let p = big_pow2(es, bits);
-    let m = big_div(es, a, p, true);
-    var r = m.r;
-    if big_neg(es, r) { let t = big_add(es, r, p, false); r = t.r; }
-    if signed {
-        let half = big_pow2(es, bits - 1);
-        if big_compare(es, r, half) >= 0 { return big_add(es, r, p, true); }
+// a modulo 2^bits, as unsigned or signed. False when that is too large.
+fn big_wrap(es: Es&, a: i64, bits: i64, signed: bool) -> Val, bool {
+    if bits == 0 { return v_big(BIG_ZERO), true; }
+    if bits <= 64 {
+        let gone = (64 - bits) as! u64;
+        let u = (big_to_u64(es, a) << gone) >> gone;
+        if signed && (u >> ((bits - 1) as! u64)) != 0 { return big_of_mag(es, ((0 - u) << gone) >> gone, true), true; }
+        return big_of_mag(es, u, false), true;
     }
-    return v_big(r);
+    let neg = big_neg(es, a);
+    if signed || !neg { if big_bit_len(es, a) <= (if signed { bits - 1 } else { bits }) { return v_big(a), true; } }
+    if bits > BIG_MAX_BITS { return v_undef(), false; }
+    big_load(es, a, false);
+    es.bc.clear();
+    es.bc.append(es.ba[..]);
+    let n = (bits + 31) / 32;
+    big_twos(es.bc, n, neg);
+    let gone = n * 32 - bits;
+    es.bc[n - 1] = ((((es.bc[n - 1] as u64) << (gone as! u64)) & 0xFFFFFFFF) >> (gone as! u64)) as! u32;
+    if !signed || ((es.bc[n - 1] as u64) >> ((31 - gone) as! u64)) == 0 { return big_store(es, false), true; }
+    big_twos(es.bc, n, true);
+    es.bc[n - 1] = ((((es.bc[n - 1] as u64) << (gone as! u64)) & 0xFFFFFFFF) >> (gone as! u64)) as! u32;
+    return big_store(es, true), true;
+}
+// The limbs of a whole number that is not negative.
+fn big_num_limbs(v: f64, out: u32[>..]&) {
+    out.clear();
+    if v < 9007199254740992.0 { big_push_u64(out, (v as! i64) as! u64); return; }
+    let u = binary::bits_of_f64(v);
+    let up = ((u >> 52) as! i64) - 1075;
+    out.resize(up / 32, 0);
+    let m = (u & 0xFFFFFFFFFFFFF) | 0x10000000000000;
+    out.push(m as! u32);
+    out.push((m >> 32) as! u32);
+    out.push(0);
+    if up % 32 != 0 { big_up(out[up / 32..], up % 32); }
+    big_trim(out);
 }
 fn big_of_num(es: Es&, x: f64) -> Val {
-    var v = abs(x);
-    es.bc.clear();
-    while v >= 1.0 {
-        let q = floor(v / 65536.0);
-        es.bc.push((v - q * 65536.0) as! i64);
-        v = q;
-    }
+    let v = abs(x);
+    if v < 9007199254740992.0 { return big_of_i64(es, x as! i64); }
+    big_num_limbs(v, es.bc);
     return big_store(es, x < 0.0);
 }
 fn big_of_u64(es: Es&, u: u64, signed: bool) -> Val {
-    var v = u;
     let neg = signed && (u >> 63) != 0;
-    if neg { v = 18446744073709551615 - u + 1; if u == 9223372036854775808 { v = u; } }
-    es.bc.clear();
-    for i in 4 { es.bc.push(((v >> ((i * 16) as! u64)) & 65535) as! i64); }
-    return big_store(es, neg);
+    return big_of_mag(es, if neg { 0 - u } else { u }, neg);
 }
 // The low 64 bits.
-fn big_to_u64(es: Es&, a: i64) -> u64 {
-    big_load(es, a, false);
-    big_twos(es.ba, max(4, es.ba.len + 1), big_neg(es, a));
-    var v: u64 = 0;
-    for i in 4 { v = v | ((es.ba[i] as! u64) << ((i * 16) as! u64)); }
-    return v;
+fn big_to_u64(es: const Es&, a: i64) -> u64 {
+    var m, neg, fits = big_short(es, a);
+    if !fits { let at = m as! i64; m = (es.big_limbs[at] as u64) | ((es.big_limbs[at + 1] as u64) << 32); }
+    return if neg { 0 - m } else { m };
 }
-fn big_to_num(es: Es&, a: i64) -> f64 {
-    big_load(es, a, false);
-    let n = es.ba.len;
-    if n > 64 { if big_neg(es, a) { return -1.0 / 0.0; } return 1.0 / 0.0; }
-    // 53 significant bits, rounded to even by hand
-    var top: i64 = 0;
-    var used: i64 = 0;
-    var sticky = false;
-    var i = n - 1;
-    var bit: i64 = 15;
-    while i >= 0 {
-        let b = (es.ba[i] >> bit) & 1;
-        if used < 54 { if used > 0 || b == 1 { top = top * 2 + b; used += 1; } }
-        else if b == 1 { sticky = true; }
-        bit -= 1;
-        if bit < 0 { bit = 15; i -= 1; }
-    }
-    var total: i64 = 0;
-    if n > 0 { var h = es.ba[n - 1]; while h > 0 { total += 1; h = h >> 1; } total += (n - 1) * 16; }
+fn big_to_num(es: const Es&, a: i64) -> f64 {
+    let m, neg, fits = big_short(es, a);
     var v = 0.0;
-    if used < 54 { v = top as f64; }
+    if fits { v = m as f64; }
     else {
-        var m = top >> 1;
-        if (top & 1) == 1 && (sticky || (m & 1) == 1) { m += 1; }
-        v = m as f64;
-        for k in total - 53 { v = v * 2.0; }
+        let bits = big_bit_len(es, a);
+        if bits > 1024 { v = 1.0 / 0.0; }
+        else {
+            // The top 64 bits. A last bit stands for all that are set below
+            // them, so that the conversion rounds the right way.
+            let at = m as! i64;
+            let n = big_len(es.bigs[a >> 1]);
+            let up = (n * 32 - bits) as! u64;
+            let low = es.big_limbs[at + n - 3] as u64;
+            var top = (((es.big_limbs[at + n - 1] as u64) << 32) | es.big_limbs[at + n - 2]) << up;
+            top = top | ((low << up) >> 32);
+            var rest = ((low << up) & 0xFFFFFFFF) != 0;
+            for i in n - 3 { if es.big_limbs[at + i] != 0 { rest = true; break; } }
+            if rest { top = top | 1; }
+            v = (top as f64) * binary::f64_of_bits(((1023 + bits - 64) as! u64) << 52);
+        }
     }
-    if big_neg(es, a) { return -v; }
-    return v;
+    return if neg { -v } else { v };
 }
 fn big_text(es: Es&, a: i64, radix: i64) -> i64 {
-    if radix == 16 { return a; }
-    big_load(es, a, false);
-    if es.ba.len == 0 { return atom(es, "0"); }
+    if a == BIG_ZERO { return atom(es, "0"); }
+    let m0, neg, fits = big_short(es, a);
+    let by = radix as! u64;
+    let shift: i64 = if (radix & (radix - 1)) == 0 { ctz(by) } else { 0 };
     // digits, least first, several at a time
-    var chunk = radix;
-    var per: i64 = 1;
-    while chunk * radix <= 65535 { chunk = chunk * radix; per += 1; }
     es.bd.clear();
-    while es.ba.len > 0 {
-        var r: i64 = 0;
-        var i = es.ba.len - 1;
-        while i >= 0 { let t = r * 65536 + es.ba[i]; es.ba[i] = t / chunk; r = t % chunk; i -= 1; }
-        big_trim(es.ba);
-        for k in per {
-            if es.ba.len == 0 && r == 0 { break; }
-            es.bd.push(r % radix);
-            r = r / radix;
+    if fits {
+        var m = m0;
+        while m > 0 { es.bd.push((m % by) as! u32); m = m / by; }
+    } else if shift > 0 {
+        let at = m0 as! i64;
+        let n = big_len(es.bigs[a >> 1]);
+        for i in (big_bit_len(es, a) + shift - 1) / shift {
+            let bit = i * shift;
+            var t = es.big_limbs[at + bit / 32] as u64;
+            if bit / 32 + 1 < n { t = t | ((es.big_limbs[at + bit / 32 + 1] as u64) << 32); }
+            es.bd.push(((t >> ((bit % 32) as! u64)) & (by - 1)) as! u32);
+        }
+    } else {
+        big_load(es, a, false);
+        var chunk = by;
+        var per: i64 = 1;
+        while chunk * by <= 0xFFFFFFFF { chunk = chunk * by; per += 1; }
+        while es.ba.len > 0 {
+            var r = big_div_small(es.ba[..], chunk);
+            big_trim(es.ba);
+            for _ in per {
+                if es.ba.len == 0 && r == 0 { break; }
+                es.bd.push((r % by) as! u32);
+                r = r / by;
+            }
         }
     }
     let u0 = es.units.len;
-    if big_neg(es, a) { es.units.push('-'); }
+    if neg { es.units.push('-'); }
     var i = es.bd.len - 1;
     while i >= 0 {
-        let d = es.bd[i];
+        let d = es.bd[i] as i64;
         if d < 10 { es.units.push((48 + d) as! u16); } else { es.units.push((87 + d) as! u16); }
         i -= 1;
     }
     return js_tail(es, u0);
 }
-// StringToBigInt; the atom, or -1 when the text is not one.
-fn big_parse(es: Es&, s: i64) -> i64 {
+fn big_digit(c: i64) -> i64 {
+    if c >= '0' && c <= '9' { return c - '0'; }
+    if (c | 32) >= 'a' && (c | 32) <= 'f' { return (c | 32) - 'a' + 10; }
+    return 99;
+}
+// StringToBigInt; false when the text is not one.
+fn big_parse(es: Es&, s: i64) -> i64, bool {
     let st = es.strs[s];
     var i = st.start;
     var e = st.start + st.len;
@@ -363,26 +522,41 @@ fn big_parse(es: Es&, s: i64) -> i64 {
     if i < e && (es.units[i] as i64 == '-' || es.units[i] as i64 == '+') {
         neg = es.units[i] as i64 == '-';
         i += 1;
-        if i >= e { return -1; }
+        if i >= e { return 0, false; }
     } else if e - i > 2 && es.units[i] as i64 == '0' {
         let c = (es.units[i + 1] as i64) | 32;
         if c == 'x' { radix = 16; } else if c == 'o' { radix = 8; } else if c == 'b' { radix = 2; }
         if radix != 10 { i += 2; }
     }
+    for k in i..e { if big_digit(es.units[k] as i64) >= radix { return 0, false; } }
     es.bc.clear();
+    if radix != 10 {
+        // every digit has bits of its own, the last one the lowest
+        let shift = ctz(radix as! u64);
+        es.bc.resize(((e - i) * shift + 31) / 32, 0);
+        var bit: i64 = 0;
+        while e > i {
+            e -= 1;
+            let d = (big_digit(es.units[e] as i64) as! u64) << ((bit % 32) as! u64);
+            let at = bit / 32;
+            es.bc[at] = es.bc[at] | (d as! u32);
+            if (d >> 32) != 0 { es.bc[at + 1] = es.bc[at + 1] | ((d >> 32) as! u32); }
+            bit += shift;
+        }
+    }
     while i < e {
-        let c = es.units[i] as i64;
-        i += 1;
-        var d: i64 = 99;
-        if c >= '0' && c <= '9' { d = c - '0'; }
-        else if (c | 32) >= 'a' && (c | 32) <= 'f' { d = (c | 32) - 'a' + 10; }
-        if d >= radix { return -1; }
-        var carry = d;
-        for k in es.bc.len { let t = es.bc[k] * radix + carry; es.bc[k] = t & 65535; carry = t >> 16; }
-        if carry > 0 { es.bc.push(carry); }
+        var by: u64 = 1;
+        var carry: u64 = 0;
+        for _ in min(9, e - i) {
+            carry = carry * 10 + (big_digit(es.units[i] as i64) as! u64);
+            by = by * 10;
+            i += 1;
+        }
+        for k in es.bc.len { let t = (es.bc[k] as u64) * by + carry; es.bc[k] = t as! u32; carry = t >> 32; }
+        if carry > 0 { es.bc.push(carry as! u32); }
     }
     let v = big_store(es, neg);
-    return v.r;
+    return v.r, true;
 }
 fn big_space(c: i64) -> bool { return c == 32 || (c >= 9 && c <= 13) || c == 160 || c == 0xFEFF || c == 0x2000 + 0x28 || c == 0x2000 + 0x29; }
 // a against a number: -1, 0, 1, or 2 when they do not compare.
@@ -390,8 +564,12 @@ fn big_vs_num(es: Es&, a: i64, x: f64) -> i64 {
     if x != x { return 2; }
     if x - x != 0.0 { if x > 0.0 { return -1; } return 1; }
     let f = floor(x);
-    let b = big_of_num(es, f);
-    let c = big_compare(es, a, b.r);
+    let neg = big_neg(es, a);
+    if neg != (f < 0.0) { if neg { return -1; } return 1; }
+    big_load(es, a, false);
+    big_num_limbs(abs(f), es.bb);
+    var c = big_cmp_mag(es);
+    if neg { c = -c; }
     if c == 0 && x > f { return -1; }
     return c;
 }

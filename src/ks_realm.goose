@@ -56,6 +56,7 @@ fn seed_pack_pv(es: Es&, u: u64) -> u64 {
         let s: i64 = pv_r(u);
         if es.strs[s].managed { return pv_tag(VK_STR, intern(es, s) as i32); }
     }
+    if k == VK_BIG { es.seed_bigs.push(pv_r(u)); }
     return u;
 }
 fn seed_reject(es: Es&) {
@@ -65,7 +66,7 @@ fn seed_reject(es: Es&) {
     es.seed_env_dir_len = 0;
     es.seed_objs.clear(); es.seed_props.clear(); es.seed_vals.clear(); es.seed_envs.clear();
     es.seed_index.clear(); es.seed_proto_map.clear(); es.seed_entries.clear();
-    es.seed_pins.clear(); es.seed_refs.clear();
+    es.seed_pins.clear(); es.seed_refs.clear(); es.seed_bigs.clear();
 }
 // This is a local graph walk. It neither moves nor releases any active
 // storage. Already existing objects are stops, including the parent.
@@ -85,7 +86,7 @@ fn seed_record(es: Es&, r: i64, base: i64, env: i64, pins: i64) {
     es.gc_env.clear(); es.gc_env.resize(env, 0); es.gc_env.resize(es.envs.len, -1);
     es.gc_nodes.clear(); es.gc_nodes.resize(es.nodes.len, false);
     es.gc_tables.clear(); es.gc_tables.resize(es.maptabs.len, -1);
-    es.gc_strings.clear(); es.gc_str_min = 1; es.gc_str_max = 0;
+    es.gc_strings.clear(); es.gc_str_min = 1; es.gc_str_max = 0; es.gc_big_live.clear();
     gc_realm(es, realm);
     for i in pins..es.gc_owned.len { gc_mark(es, es.gc_owned[i].obj); }
     gc_drain(es);
