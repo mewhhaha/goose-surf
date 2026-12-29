@@ -15,15 +15,13 @@ const LBW_ODD = 256; const LBW_EVEN = 512;
 // Does a box's text have marks that Chinese breaks lines beside in its own way?
 var marks_text: i64 = -1;
 var marks_from: i64 = -1;
-var marks_gen: i64 = -1;    // a collection can free the text
 var marks_there = false;
 fn own_marks(es: const Es&, b: i64) -> bool {
     let t = es.boxes[b].txt;
     if t < 0 { return true; }
     let s = es.strs[t];
-    if t == marks_text && s.start == marks_from && es.sh_cache_gen == marks_gen { return marks_there; }
+    if t == marks_text && s.start == marks_from { return marks_there; }
     marks_text = t;
-    marks_gen = es.sh_cache_gen;
     marks_from = s.start;
     marks_there = false;
     for i in s.len {

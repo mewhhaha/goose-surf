@@ -477,7 +477,7 @@ class Notification extends EventTarget {
     super();
     if (arguments.length < 1) throw new TypeError("Failed to construct 'Notification': 1 argument required, but only 0 present.");
     const o = options && typeof options === 'object' ? options : {};
-    const clonedData = o.data !== undefined ? deserialize(serialize(o.data, [], "construct 'Notification'", true, true)).value : null;
+    const clonedData = o.data !== undefined ? deserialize(serialize(o.data, [], "construct 'Notification'", true)).value : null;
     NAV.set(this, { title: str(title), body: o.body, tag: o.tag, data: clonedData });
     setTimeout(() => this.dispatchEvent(new Event('error')), 0);
   }

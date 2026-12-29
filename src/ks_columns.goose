@@ -1306,8 +1306,7 @@ recursive fn cut_inside(es: Es&, b: i64, top: f64, fixed: bool) {
                 cut_unit(es, y, y + es.gsz[at + 1], split);
                 if flags & ROW_FORCE_AFTER != 0 { es.cut_next = true; }
                 let unit = es.cut_units.len - 1;
-                let bridge = i > 0 && grid_bridged(es, b, es.gsz[at], es.gsz[at] + es.gsz[at + 1]);
-                es.cut_units[unit].bridge = bridge;
+                es.cut_units[unit].bridge = i > 0 && grid_bridged(es, b, es.gsz[at], es.gsz[at] + es.gsz[at + 1]);
                 es.cut_units[unit].avoid_before = flags & ROW_AVOID_BEFORE != 0;
                 es.cut_units[unit].avoid_after = flags & ROW_AVOID_AFTER != 0;
                 if fixed && flags & ROW_MONOLITH != 0 {

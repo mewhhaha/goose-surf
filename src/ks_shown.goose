@@ -4,7 +4,6 @@
 import ks_place;
 import ks_draw;
 import ks_stroke;
-import ks_keep;
 
 const SHOWN_TEXT: i64 = 1; const SHOWN_IMAGE: i64 = 2; const SHOWN_BACK: i64 = 3; const SHOWN_SVG: i64 = 4;
 const SHOWN_CANVAS: i64 = 5; const SHOWN_VIDEO: i64 = 6; const SHOWN_PLAIN: i64 = 7; const SHOWN_MASK: i64 = 8;
@@ -145,7 +144,7 @@ fn contentful_list(es: Es&) -> Val {
     var texts: i64[>..] = [];
     var bright: i64[>..] = [];
     let canvas = if es.root_box >= 0 { canvas_source(es) } else { -1 };
-    for b in boxes_in_order(es) {
+    for b in 0..es.boxes.len {
         let q = es.boxes[b];
         if !shown_box(es, b) || lb_alpha(es, es.boxes[b]) <= 0.0 { continue; }
         // Lines are kept with the block that they are in.
@@ -331,7 +330,7 @@ fn stand_boxes(es: Es&) {
         }
         b -= 1;
     }
-    for b in boxes_in_order(es) {
+    for b in 0..es.boxes.len {
         let q = es.boxes[b];
         if b == es.root_box || q.anon && !q.ifc || !shown_box(es, b) || stands_apart(es, b) { continue; }
         let n = q.node as i64;

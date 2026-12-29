@@ -1383,12 +1383,12 @@ const sheetRules = s => {
   return d.rules;
 };
 const writeSheet = (s, text) => {
-  const d = s[SH], n = d.owner, had = (n || s)[RULED];
+  const d = s[SH], n = d.owner;
   if (d.rule) return;
   let loweredText = null;
   if (n) { const turn = hide(n, IMPORTED, ++importSeq); loweredText = giveText(n, text); if (/@import/i.test(text)) { K.pending++; withImports(text, K.baseURL(), [], (t, chunks) => { if (n[IMPORTED] === turn) giveText(n, t, text, K.baseURL(), chunks); K.settle(); }, hide(n, IMPORTS, new Map())); } } else { d.text = text; syncAdopted(null, s); }
   readFonts(n || s, text, d.base || K.baseURL(), loweredText);
-  if (had || (n || s)[RULED]) $.touch();
+  $.touch();
 };
 // Rules whose text says something about the whole sheet, which then has to be
 // written at once, and those whose text can change without a word.
@@ -1416,6 +1416,7 @@ const sheetChanged = (s, at = 0, gone = 0, come = 0) => {
     hide(n, IMPORTED, ++importSeq);
     d.late = true;
     $.setValue(n, t.given);
+    $.touch();
     return;
   }
   d.late = false;
@@ -1477,7 +1478,7 @@ class CSSStyleSheet extends StyleSheet {
   removeRule(i = 0) { this.deleteRule(i); }
   replaceSync(t) { need(1, arguments, "'replaceSync' on 'CSSStyleSheet'"); const d = shBrand(this); if (!d.made) fail('NotAllowedError', "Failed to execute 'replaceSync' on 'CSSStyleSheet': Can't call replaceSync on non-constructed CSSStyleSheets."); mutable(this, 'replaceSync'); this._replace(str(t)); }
   replace(t) { try { need(1, arguments, "'replace' on 'CSSStyleSheet'"); t = str(t); const d = shBrand(this); if (!d.made) fail('NotAllowedError', "Failed to execute 'replace' on 'CSSStyleSheet': Can't call replace on non-constructed CSSStyleSheets."); mutable(this, 'replace'); d.replacing = true; const done = pledge(true); Promise.resolve().then(() => { d.replacing = false; this._replace(t); done.resolve(this); }).catch(done.reject); return done.promise; } catch (e) { return Promise.reject(e); } }
-  _replace(t) { const d = this[SH]; d.rules?.forEach(letGo); d.rules = null; d.text = t; d.revision = (d.revision || 0) + 1; const l = sheetRules(this); const k = l.filter(r => !(r instanceof CSSImportRule)); if (k.length !== l.length) { d.rules = k; sheetChanged(this); return; } syncAdopted(null, this); const had = this[RULED]; readFonts(this, t, d.base); if (had || this[RULED]) $.touch(); }
+  _replace(t) { const d = this[SH]; d.rules?.forEach(letGo); d.rules = null; d.text = t; d.revision = (d.revision || 0) + 1; const l = sheetRules(this); const k = l.filter(r => !(r instanceof CSSImportRule)); if (k.length !== l.length) { d.rules = k; sheetChanged(this); return; } syncAdopted(null, this); readFonts(this, t, d.base); $.touch(); }
 }
 hide(CSSStyleSheet.prototype, '_replace', CSSStyleSheet.prototype._replace);
 tag(CSSStyleSheet, 'CSSStyleSheet');
@@ -1573,32 +1574,6 @@ K.lookForSwap = known => {
   K.watchSwap = true;
   $.post('watchSwap', '{}');
 };
-// Documents and shadow roots with adopted sheets. They are held weakly: a
-// component stays for the page that shows or keeps it, not for its sheets.
-let adopters = [], adoptersSwept = 0;
-const ADOPTS = $.symbol('adopts sheets');
-const liveAdopters = () => {
-  const roots = [];
-  let n = 0;
-  for (let i = 0; i < adopters.length; i++) {
-    const ref = adopters[i], r = ref.deref();
-    // One that moved to another frame is listed there.
-    if (!r || r[ADOPTS] !== K) continue;
-    if (!r[ADOPTED_LIST].length) { hide(r, ADOPTS, null); continue; }
-    if (n !== i) adopters[n] = ref;
-    roots[n++] = r;
-  }
-  adopters.length = adoptersSwept = n;
-  return roots;
-};
-const keepAdopter = root => {
-  if (root[ADOPTS] === K) return;
-  if (adopters.length > 2 * adoptersSwept + 64) liveAdopters();
-  hide(root, ADOPTS, K);
-  const ref = new Weak(root);
-  hide(ref, 'deref', derefOf);
-  adopters.push(ref);
-};
 // Hand the engine the text of the sheets that one root adopted, or that of
 // every root which adopted the given sheet.
 let adoptedBase = null;
@@ -1618,9 +1593,9 @@ const syncAdopted = (root, sheet) => {
     }
     return t;
   };
-  const roots = all || !root ? liveAdopters() : [root];
-  if (all && root && !roots.includes(root)) roots.push(root);
-  if (inspectorSheets.length && (all || !root) && !roots.includes(document)) roots.push(document);
+  const roots = new Set(all || !root ? K.adopters : []);
+  if (root) roots.add(root);
+  if (inspectorSheets.length && (all || !root)) roots.add(document);
   for (const r of roots) {
     // The page can shadow methods and the iterator on its observable array.
     const own = r[ADOPTED_LIST] || [];
@@ -1629,7 +1604,7 @@ const syncAdopted = (root, sheet) => {
     const list = [];
     for (let i = 0; i < own.length; i++) list.push(own[i]);
     if (extra) list.push(...extra);
-    if (own.length) keepAdopter(r);
+    if (own.length) K.adopters.add(r); else K.adopters.delete(r);
     $.adopted(list.filter(s => !s.disabled).map(textOf).join('\n'), r);
   }
 };

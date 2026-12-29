@@ -164,41 +164,84 @@ adds(G.Math, {
 // -- bytes as text
 (() => {
   const { Uint8Array, SyntaxError } = G;
-  // Read when the module starts: a page can change them later.
-  const { bytesToText, bytesFromText, typedInfo } = $, plain = G.ArrayBuffer.prototype;
-  const HEX = 2, LAST = ['loose', 'strict', 'stop-before-partial'];
-  const bytes = v => { if (typedInfo(v, 0) !== 0) throw new TypeError('not a Uint8Array'); return v; };
-  const usable = v => { if (typedInfo(v, 5)) throw new TypeError('Cannot perform the operation on a detached ArrayBuffer'); return v; };
+  const A = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+  const bytes = v => { if (!(v instanceof Uint8Array)) throw new TypeError('not a Uint8Array'); return v; };
   const text = v => { if (typeof v !== 'string') throw new TypeError('input argument must be a string'); return v; };
-  // The options are read in this order, each once. 0 is base64, 1 base64url.
-  const alphabetOf = o => {
-    if (o === undefined) return 0;
-    if (o === null || (typeof o !== 'object' && typeof o !== 'function')) throw new TypeError('not an object');
-    const a = o.alphabet;
-    if (a !== undefined && a !== 'base64' && a !== 'base64url') throw new TypeError('expected alphabet to be either "base64" or "base64url"');
-    return a === 'base64url' ? 1 : 0;
+  const alphabetOf = o => { if (o !== undefined && (o === null || typeof o !== 'object')) throw new TypeError('not an object'); const a = o && o.alphabet !== undefined ? o.alphabet : 'base64'; if (a !== 'base64' && a !== 'base64url') throw new TypeError('expected alphabet to be either "base64" or "base64url"'); return a; };
+  const read64 = (s, opts, max) => {
+    text(s);
+    const url = alphabetOf(opts) === 'base64url', last = opts && opts.lastChunkHandling !== undefined ? opts.lastChunkHandling : 'loose', out = [];
+    if (!['loose', 'strict', 'stop-before-partial'].includes(last)) throw new TypeError('expected lastChunkHandling to be "loose", "strict" or "stop-before-partial"');
+    const bad = () => new SyntaxError('The string to be decoded is not correctly encoded.');
+    let read = 0, chunk = [], error = null;
+    const room = () => max - out.length;
+    let i = 0;
+    const blank = () => { while (i < s.length && ' \t\n\f\r'.includes(s[i])) i++; };
+    if (max === 0) return { read: 0, out };
+    for (;;) {
+      blank();
+      if (i >= s.length) {
+        if (chunk.length) {
+          if (last === 'stop-before-partial') return { read, out };
+          if (last === 'strict' || chunk.length === 1) { error = bad(); break; }
+          const v = (chunk[0] << 18) | (chunk[1] << 12) | ((chunk[2] || 0) << 6);
+          out.push(v >> 16); if (chunk.length === 3) out.push((v >> 8) & 255);
+        }
+        return { read: s.length, out };
+      }
+      let c = s[i++];
+      if (c === '=') {
+        if (chunk.length < 2) { error = bad(); break; }
+        blank();
+        if (chunk.length === 2) { if (i >= s.length) { if (last === 'stop-before-partial') return { read, out }; error = bad(); break; } if (s[i] === '=') { i++; blank(); } else { error = bad(); break; } }
+        if (i < s.length) { error = bad(); break; }
+        const v = (chunk[0] << 18) | (chunk[1] << 12) | ((chunk[2] || 0) << 6);
+        if (last === 'strict' && (v & (chunk.length === 2 ? 0xffff : 0xff))) { error = bad(); break; }
+        out.push(v >> 16); if (chunk.length === 3) out.push((v >> 8) & 255);
+        return { read: s.length, out };
+      }
+      if (url) { if (c === '+' || c === '/') { error = bad(); break; } if (c === '-') c = '+'; else if (c === '_') c = '/'; }
+      const k = c === '+' ? 62 : c === '/' ? 63 : A.indexOf(c);
+      if (k < 0) { error = bad(); break; }
+      if ((room() === 1 && chunk.length === 2) || (room() === 2 && chunk.length === 3)) return { read, out };
+      chunk.push(k);
+      if (chunk.length === 4) {
+        out.push((chunk[0] << 2) | (chunk[1] >> 4), ((chunk[1] & 15) << 4) | (chunk[2] >> 2), ((chunk[2] & 3) << 6) | chunk[3]);
+        chunk = [];
+        read = i;
+        if (out.length === max) return { read, out };
+      }
+    }
+    return { read, out, error };
   };
-  const lastOf = o => {
-    const v = o === undefined ? undefined : o.lastChunkHandling, i = v === undefined ? 0 : LAST.indexOf(v);
-    if (i < 0) throw new TypeError('expected lastChunkHandling to be "loose", "strict" or "stop-before-partial"');
-    return i;
+  const readHex = (s, max) => {
+    const out = [];
+    if (text(s).length % 2) return { read: 0, out, error: new SyntaxError('string should be an even number of characters') };
+    let i = 0;
+    for (; i < s.length && out.length < max; i += 2) { const h = s.slice(i, i + 2); if (!/^[0-9a-fA-F]{2}$/.test(h)) return { read: i, out, error: new SyntaxError("'" + h + "' is not a valid hex value") }; out.push(parseInt(h, 16)); }
+    return { read: i, out };
   };
-  const read = (s, how, last, to) => {
-    const r = bytesFromText(s, how, last, to);
-    if (r[2]) return r;
-    if (how !== HEX) throw new SyntaxError('The string to be decoded is not correctly encoded.');
-    throw new SyntaxError(s.length % 2 ? 'string should be an even number of characters' : "'" + s.slice(r[0], r[0] + 2) + "' is not a valid hex value");
-  };
-  const fill = (to, s, how, last) => { const r = read(s, how, last, usable(to)); return { read: r[0], written: r[1] }; };
+  const { parseInt } = G;
+  const fill = (to, r) => { for (let i = 0; i < r.out.length; i++) to[i] = r.out[i]; if (r.error) throw r.error; return { read: r.read, written: r.out.length }; };
+  const whole = r => { if (r.error) throw r.error; return new Uint8Array(r.out); };
   adds(Uint8Array, {
-    fromBase64(s, opts = undefined) { text(s); const how = alphabetOf(opts); return new Uint8Array(read(s, how, lastOf(opts), plain)[3]); },
-    fromHex(s) { return new Uint8Array(read(text(s), HEX, 0, plain)[3]); },
+    fromBase64(s, opts) { return whole(read64(s, opts, Infinity)); },
+    fromHex(s) { return whole(readHex(s, Infinity)); },
   });
   adds(Uint8Array.prototype, {
-    toBase64(opts = undefined) { bytes(this); const how = alphabetOf(opts), bare = opts !== undefined && !!opts.omitPadding; return bytesToText(usable(this), how, bare); },
-    toHex() { return bytesToText(usable(bytes(this)), HEX, false); },
-    setFromBase64(s, opts = undefined) { bytes(this); text(s); const how = alphabetOf(opts); return fill(this, s, how, lastOf(opts)); },
-    setFromHex(s) { bytes(this); return fill(this, text(s), HEX, 0); },
+    toBase64(opts) {
+      bytes(this);
+      const url = alphabetOf(opts) === 'base64url', bare = !!(opts && opts.omitPadding), abc = A + (url ? '-_' : '+/');
+      let o = '';
+      for (let i = 0; i < this.length; i += 3) {
+        const n = Math.min(3, this.length - i), v = (this[i] << 16) | ((this[i + 1] || 0) << 8) | (this[i + 2] || 0);
+        o += abc[v >> 18] + abc[(v >> 12) & 63] + (n > 1 ? abc[(v >> 6) & 63] : bare ? '' : '=') + (n > 2 ? abc[v & 63] : bare ? '' : '=');
+      }
+      return o;
+    },
+    toHex() { bytes(this); let o = ''; for (let i = 0; i < this.length; i++) o += (this[i] < 16 ? '0' : '') + this[i].toString(16); return o; },
+    setFromBase64(s, opts) { bytes(this); return fill(this, read64(s, opts, this.length)); },
+    setFromHex(s) { bytes(this); return fill(this, readHex(s, this.length)); },
   });
 })();
 
@@ -718,210 +761,8 @@ adds(G.Math, {
     return out;
   };
   const RAW_OPTS = $.symbol('date raw options');
-  // A round trip for each value is slow, so ordinary numbers and dates are put
-  // together here from parts of earlier answers. Every text still comes from
-  // the host. What can't be told from the parts goes to the host each time.
-  //
-  // Numbers with the same sign and as many digits after rounding differ only
-  // in those digits: a shape is the host's parts with places for the digits.
-  const numberShapes = r => r.notation === 'standard' && r.style !== 'unit' && r.currencyDisplay !== 'name' &&
-    r.maximumSignificantDigits === undefined && r.roundingPriority === 'auto' && r.roundingIncrement === 1 &&
-    r.roundingMode === 'halfExpand' && r.trailingZeroDisplay === 'auto' &&
-    // The one system whose digits don't follow each other in Unicode.
-    r.numberingSystem !== 'hanidec' ? { ...r, shapes: new Map() } : null;
-  // Rounds the shortest decimal form, as the host does: 1.005 becomes 1.01.
-  const roundedDigits = (f, v) => {
-    if (typeof v === 'number' ? !(Math.abs(v) < 1e21) : typeof v !== 'bigint') return null;
-    let text = String(v), minus = Object.is(v, -0);
-    if (text[0] === '-') { minus = true; text = text.slice(1); }
-    if (text.length > 40 || text.includes('e')) return null;
-    const dot = text.indexOf('.'), most = f.maximumFractionDigits, least = f.minimumFractionDigits;
-    let whole = dot < 0 ? text : text.slice(0, dot), part = dot < 0 ? '' : text.slice(dot + 1);
-    if (f.style === 'percent') {
-      part = part.padEnd(2, '0');
-      whole = (whole + part.slice(0, 2)).replace(/^0+(?=\d)/, '');
-      part = part.slice(2);
-    }
-    if (part.length > most) {
-      let all = whole + part.slice(0, most);
-      if (part.charCodeAt(most) >= 53) {
-        let i = all.length;
-        while (i > 0 && all.charCodeAt(i - 1) === 57) i--;
-        all = (i ? all.slice(0, i - 1) + (+all[i - 1] + 1) : '1') + '0'.repeat(all.length - i);
-      }
-      whole = all.slice(0, all.length - most);
-      part = all.slice(all.length - most);
-    }
-    let end = part.length;
-    while (end > least && part.charCodeAt(end - 1) === 48) end--;
-    part = part.slice(0, end).padEnd(least, '0');
-    whole = whole.padStart(f.minimumIntegerDigits, '0');
-    const digits = whole + part;
-    return { digits, shape: (minus ? '-' : '') + (/[1-9]/.test(digits) ? '' : '0:') + whole.length + '.' + part.length };
-  };
-  const learnShape = (parts, digits) => {
-    const shape = [];
-    let at = 0, zero;
-    for (const p of parts) {
-      if (p.type !== 'integer' && p.type !== 'fraction') { shape.push(p); continue; }
-      const from = at;
-      for (const c of p.value) {
-        const z = c.codePointAt(0) - digits.charCodeAt(at++) + 48;
-        if (z !== (zero ??= z)) return null;
-      }
-      shape.push({ type: p.type, from, to: at });
-    }
-    if (at !== digits.length) return null;
-    const glyphs = zero === 48 ? null : Array.from({ length: 10 }, (_, i) => String.fromCodePoint(zero + i));
-    return { parts: shape, glyphs };
-  };
-  const formatNumber = (s, v, split) => {
-    const method = split ? 'formatToParts' : 'format', { known } = s.shared, n = known && roundedDigits(known, v);
-    const slow = () => { const r = run(s, method, [v]); return split ? copy(r) : r; };
-    if (!n) return slow();
-    const { shapes } = known;
-    let f = shapes.get(n.shape);
-    if (f === undefined) {
-      f = learnShape(ask({ ...head(s), method: 'formatToParts', args: [wire(v)] }), n.digits);
-      if (shapes.size >= 256) shapes.clear();
-      shapes.set(n.shape, f);
-    }
-    if (!f) return slow();
-    const text = p => {
-      if (p.from === undefined) return p.value;
-      const digits = n.digits.slice(p.from, p.to);
-      return f.glyphs ? Array.from(digits, d => f.glyphs[d]).join('') : digits;
-    };
-    if (split) return f.parts.map(p => ({ type: p.type, value: text(p) }));
-    let out = '';
-    for (const p of f.parts) out += text(p);
-    return out;
-  };
-  // Each part of a date depends on one field of it, so keep the text of every
-  // field value seen. A format with a part or zone that isn't so simple is null.
-  const dateFields = r => (r.calendar === 'gregory' || r.calendar === 'iso8601') &&
-    r.dayPeriod === undefined && r.fractionalSecondDigits === undefined ? { parts: null, spans: [] } : null;
-  // The times between two changes of a zone's clock: first, end, offset.
-  const zoneSpan = (s, spans, t) => {
-    for (const span of spans) if (t >= span[0] && t < span[1]) return span;
-    let span = null;
-    // Only the native host tells, and with another one all dates stay there: V8
-    // aborts in formatToParts for a few formats, such as year and short month in gd.
-    try { span = ask({ ...head(s), method: 'zoneSpan', args: [wire(t)] }); } catch {}
-    if (!span) return null;
-    if (spans.length >= 64) spans.length = 0;
-    spans.unshift(span);
-    return span;
-  };
-  const splitDate = (span, time) => {
-    const t = time + span[2], days = Math.floor(t / 864e5), rest = t - days * 864e5;
-    // Count years from March, in cycles of 400.
-    const z = days + 719468, era = Math.floor(z / 146097), d = z - era * 146097;
-    const y = Math.floor((d - Math.floor(d / 1460) + Math.floor(d / 36524) - Math.floor(d / 146096)) / 365);
-    const n = d - (365 * y + Math.floor(y / 4) - Math.floor(y / 100)), m = Math.floor((5 * n + 2) / 153);
-    const month = m < 10 ? m + 3 : m - 9, year = era * 400 + y + (m < 10 ? 0 : 1), hour = Math.floor(rest / 36e5);
-    return { literal: 0, timeZoneName: span[0] + (time < 0 ? '-' : '+'), year, month, era: year > 0, day: n - Math.floor((153 * m + 2) / 5) + 1,
-      weekday: (days % 7 + 7) % 7, hour, minute: Math.floor(rest / 6e4) % 60, second: Math.floor(rest / 1e3) % 60,
-      // Noon can have a name of its own, and be exact to the minute, second or millisecond.
-      dayPeriod: hour * 8 + (rest % 36e5 < 6e4) * 4 + (rest % 6e4 < 1e3) * 2 + (rest % 1e3 < 1) };
-  };
-  const learnDate = (f, parts, fields) => {
-    f.parts ??= parts.map(p => ({ type: p.type, texts: new Map() }));
-    if (f.parts.length !== parts.length) return false;
-    return parts.every(({ type, value }, i) => {
-      const p = f.parts[i], key = fields[type];
-      if (p.type !== type || key === undefined || (p.texts.get(key) ?? value) !== value) return false;
-      if (p.texts.size >= 1000) p.texts.clear();
-      p.texts.set(key, value);
-      return true;
-    });
-  };
-  // Undefined if only the host can tell.
-  const learnedDate = (s, t, split) => {
-    const f = s.shared.known, span = f && zoneSpan(s, f.spans, t);
-    if (!span) { s.shared.known = null; return undefined; }
-    const fields = splitDate(span, t);
-    let out = split ? [] : '';
-    for (const p of f.parts || [{ texts: new Map() }]) {
-      const value = p.texts.get(fields[p.type]);
-      if (value === undefined) {
-        const parts = ask({ ...head(s), method: 'formatToParts', args: [wire(t)] });
-        if (!learnDate(f, parts, fields)) s.shared.known = null;
-        return split ? parts : parts.map(p => p.value).join('');
-      }
-      if (split) out.push({ type: p.type, value }); else out += value;
-    }
-    return out;
-  };
-  // The native host gives the weights of texts, four numbers for each letter,
-  // so that two texts are compared here. A text of letters below U+0300 has the
-  // weights of its letters. Marks after that can join a letter, so other texts
-  // are weighed whole.
-  const learnWeights = s => {
-    const { sensitivity, numeric } = s.resolved;
-    const chars = Array.from({ length: 0x300 }, (_, i) => String.fromCharCode(i));
-    try {
-      return { chars: ask({ ...head(s), method: 'weigh', args: [chars] }), texts: new Map(), numeric,
-        accents: sensitivity !== 'base' && sensitivity !== 'case', cases: sensitivity !== 'base' && sensitivity !== 'accent' };
-    } catch { return null; }
-  };
-  const weigh = (s, f, text) => {
-    let w = f.texts.get(text);
-    if (w) return w;
-    w = [];
-    for (let i = 0; i < text.length; i++) {
-      const own = f.chars[text.charCodeAt(i)];
-      if (!own) { w = ask({ ...head(s), method: 'weigh', args: [[text]] })[0]; break; }
-      for (let k = 0; k < own.length; k++) w.push(own[k]);
-    }
-    if (f.texts.size >= 2000) f.texts.clear();
-    if (text.length <= 100) f.texts.set(text, w);
-    return w;
-  };
-  // The same steps as collate in src/ks_intl.goose. The four numbers are the
-  // letter, its accent, its case and the value of a digit, or -1.
-  const compareWeights = (f, a, b) => {
-    let i = 0, j = 0, accent = 0, variant = 0;
-    while (i < a.length && j < b.length) {
-      if (f.numeric && a[i + 3] >= 0 && b[j + 3] >= 0) {
-        while (a[i + 3] === 0) i += 4;
-        while (b[j + 3] === 0) j += 4;
-        let diff = 0;
-        while (a[i + 3] >= 0 && b[j + 3] >= 0) { diff ||= a[i + 3] - b[j + 3]; i += 4; j += 4; }
-        if (a[i + 3] >= 0) return 1;
-        if (b[j + 3] >= 0) return -1;
-        if (diff) return Math.sign(diff);
-        continue;
-      }
-      if (a[i] !== b[j]) return a[i] < b[j] ? -1 : 1;
-      accent ||= a[i + 1] - b[j + 1];
-      variant ||= a[i + 2] - b[j + 2];
-      i += 4; j += 4;
-    }
-    if (i < a.length) return 1;
-    if (j < b.length) return -1;
-    return Math.sign(f.accents && accent || f.cases && variant || 0);
-  };
-  const compareTexts = (s, a, b) => {
-    const m = s.shared;
-    // The weights of all letters pay off after a few comparisons.
-    if (m.known === undefined && m.memo.size >= 8) m.known = learnWeights(s);
-    return m.known ? compareWeights(m.known, weigh(s, m.known, a), weigh(s, m.known, b)) : run(s, 'compare', [a, b]);
-  };
   // Formats alike share what they worked out.
   const shared = new Map();
-  const sharedOf = s => {
-    const { cls } = s, key = JSON.stringify([cls, s.locales, s.options]);
-    let m = shared.get(key);
-    if (!m) {
-      const resolved = ask({ ...head(s), method: 'resolvedOptions' });
-      const known = cls === 'NumberFormat' ? numberShapes(resolved) : cls === 'DateTimeFormat' ? dateFields(resolved) : undefined;
-      m = { resolved, known, memo: new Map() };
-      if (shared.size > 200) shared.clear();
-      shared.set(key, m);
-    }
-    return m;
-  };
   const setUp = (self, cls, l, o) => {
     const list = locales(l);
     if (cls === 'DisplayNames' && o === undefined) throw new TypeError('Cannot convert undefined or null to object');
@@ -931,9 +772,11 @@ adds(G.Math, {
       : cls === 'DurationFormat' ? durationOptions(o)
       : otherOptions(cls, o);
     const s = { cls, locales: list.length ? list : [speak()], options, raw: options?.[RAW_OPTS] || null, memo: null, resolved: null };
-    s.shared = sharedOf(s);
-    s.memo = s.shared.memo;
-    s.resolved = s.shared.resolved;
+    const key = JSON.stringify([cls, s.locales, options]);
+    let m = shared.get(key);
+    if (!m) { m = { resolved: ask({ ...head(s), method: 'resolvedOptions' }), memo: new Map() }; if (shared.size > 200) shared.clear(); shared.set(key, m); }
+    s.memo = m.memo;
+    s.resolved = m.resolved;
     hide(self, STATE, s);
   };
   const head = s => ({ cls: s.cls, locales: s.locales, options: s.options });
@@ -1007,7 +850,7 @@ adds(G.Math, {
     throw new TypeError('Cannot convert object to primitive value');
   };
   const parts = (cls, get) => ({
-    formatToParts(v) { return formatNumber(stateOf(this, cls), get(v), true); },
+    formatToParts(v) { return copy(run(stateOf(this, cls), 'formatToParts', [get(v)])); },
     formatRange(a, b) { if (a === undefined || b === undefined) throw new TypeError('startDate or endDate cannot be undefined'); return run(stateOf(this, cls), 'formatRange', [get(a), get(b)]); },
     formatRangeToParts(a, b) { if (a === undefined || b === undefined) throw new TypeError('startDate or endDate cannot be undefined'); return copy(run(stateOf(this, cls), 'formatRangeToParts', [get(a), get(b)])); },
   });
@@ -1022,8 +865,8 @@ adds(G.Math, {
   const quick = (s, v) => s.quick && typeof v === 'number' && Number.isInteger(v) && Math.abs(v) < 1e15 && !Object.is(v, -0);
   const NumberFormat = define('NumberFormat', true, withGetter(parts('NumberFormat', number), bound('NumberFormat', 'format', s => {
     s.quick = /^en(-US)?$/.test(s.resolved.locale) && Object.keys(s.options).length === 0;
-    const format = v => { v = number(v); return quick(s, v) ? (v < 0 ? '-' : '') + grouped(Math.abs(v)) : formatNumber(s, v); };
-    if (!s.shared.known) $.numberMap(format, items => ask({ ...head(s), method:'formatMany', args:[items] }));
+    const format = v => { v = number(v); return quick(s, v) ? (v < 0 ? '-' : '') + grouped(Math.abs(v)) : run(s, 'format', [v]); };
+    $.numberMap(format, items => ask({ ...head(s), method:'formatMany', args:[items] }));
     return format;
   }), 'format'));
   const date = v => {
@@ -1046,8 +889,8 @@ adds(G.Math, {
       const r = runTemporal(s, method, kind, opts, [ms]);
       return method === 'formatToParts' ? copy(r) : r;
     }
-    const t = date(v), split = method === 'formatToParts';
-    return learnedDate(s, t, split) ?? (split ? copy(run(s, method, [t])) : run(s, method, [t]));
+    const r = run(s, method, [date(v)]);
+    return method === 'formatToParts' ? copy(r) : r;
   };
   const dateFormatRange = (s, method, a, b) => {
     if (a === undefined || b === undefined) throw new TypeError('startDate or endDate cannot be undefined');
@@ -1072,7 +915,7 @@ adds(G.Math, {
     formatRangeToParts(a, b) { return dateFormatRange(stateOf(this, 'DateTimeFormat'), 'formatRangeToParts', a, b); },
   }, bound('DateTimeFormat', 'format', s => v => dateFormatOne(s, 'format', v)), 'format'));
   const Collator = define('Collator', true, withGetter({}, bound('Collator', 'compare', s => {
-    const compare = (a, b) => compareTexts(s, str(a), str(b));
+    const compare = (a, b) => run(s, 'compare', [str(a), str(b)]);
     Object.defineProperty(compare, 'name', { value: '', configurable: true });
     $.collatorSort(compare, items => ask({ ...head(s), method: 'order', args: [items] }));
     return compare;
@@ -1131,30 +974,13 @@ adds(G.Math, {
   };
   define('DurationFormat', false, { format(d) { return run(stateOf(this, 'DurationFormat'), 'format', [duration(d)]); }, formatToParts(d) { return copy(run(stateOf(this, 'DurationFormat'), 'formatToParts', [duration(d)])); } });
   const Segments = { containing(i) { const s = this[STATE], n = Math.trunc(+i) || 0; if (n < 0 || n >= s.text.length) return undefined; let k = s.list.length - 1; while (s.list[k][0] > n) k--; return s.at(k); }, *[Symbol.iterator]() { const s = this[STATE]; for (let k = 0; k < s.list.length; k++) yield s.at(k); } };
-  // The segments of a long text would fill the host, so it gets a piece at a
-  // time. What follows can change the last ones of a piece: ask those again.
-  const segmentsOf = (st, text) => {
-    const most = 1048576, again = 100;
-    if (text.length <= most) return run(st, 'segment', [text]);
-    const all = [];
-    for (let from = 0, size = most; from < text.length;) {
-      const last = from + size >= text.length;
-      const some = ask({ ...head(st), method: 'segment', args: [text.slice(from, from + size)] });
-      if (!last && some.length <= again) { size *= 2; continue; }
-      const n = last ? some.length : some.length - again, next = last ? text.length : from + some[n][0];
-      for (let k = 0; k < n; k++) { some[k][0] += from; all.push(some[k]); }
-      from = next;
-      size = most;
-    }
-    return all;
-  };
   const segmentsProto = {};
   adds(segmentsProto, Segments);
   define('Segmenter', false, {
     segment(text) {
       const st = stateOf(this, 'Segmenter');
       text = str(text);
-      const list = segmentsOf(st, text), o = Object.create(segmentsProto);
+      const list = run(st, 'segment', [text]), o = Object.create(segmentsProto);
       hide(o, STATE, { text, list, at: k => { const i = list[k][0], r = { segment: text.slice(i, k + 1 < list.length ? list[k + 1][0] : text.length), index: i, input: text }; if (list[k][1] !== undefined && list[k][1] !== null) r.isWordLike = list[k][1]; return r; } });
       return o;
     },
@@ -1245,24 +1071,13 @@ adds(G.Math, {
   const numberOf = Number.prototype.valueOf, bigOf = BigInt.prototype.valueOf, timeOf = Date.prototype.getTime;
   replace(Number.prototype, { toLocaleString(l = undefined, o = undefined) { const n = numberOf.call(this); return same(NumberFormat, l, o).format(n); } });
   replace(BigInt.prototype, { toLocaleString(l = undefined, o = undefined) { const n = bigOf.call(this); return same(NumberFormat, l, o).format(n); } });
-  const times = new Map(), seen = new Set();
+  const times = new Map();
   const local = (t, method, l, o) => {
     if (t !== t) return 'Invalid Date';
     const list = locales(l), options = dateOptions(o, method);
-    const s = { cls: 'DateTimeFormat', locales: list.length ? list : [speak()], options }, format = method + JSON.stringify(s);
-    // Many pages show a single date, so learn a format when it comes again.
-    if (seen.has(format)) {
-      s.shared = sharedOf(s);
-      // An unknown numbering system hides that of the locale only in Date methods.
-      const { numberingSystem } = s.shared.resolved;
-      const text = (options.numberingSystem ?? numberingSystem) === numberingSystem ? learnedDate(s, t) : undefined;
-      if (text !== undefined) return text;
-    }
-    if (seen.size > 200) seen.clear();
-    seen.add(format);
-    const key = format + t;
+    const q = { cls: 'Date', method, locales: list.length ? list : [speak()], options, args: [t] }, key = JSON.stringify(q);
     let r = times.get(key);
-    if (r === undefined) { r = ask({ ...head(s), cls: 'Date', method, args: [t] }); if (times.size > 2000) times.clear(); times.set(key, r); }
+    if (r === undefined) { r = ask(q); if (times.size > 2000) times.clear(); times.set(key, r); }
     return r;
   };
   replace(Date.prototype, {

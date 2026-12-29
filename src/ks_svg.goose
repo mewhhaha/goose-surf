@@ -1743,7 +1743,6 @@ recursive fn svg_image_in(es: Es&, n: i64, into: Rect, depth: i64) {
         return;
     }
     if img < 0 { return; }
-    if es.imgs[img].now >= 0 { es.drawn_loose = true; }
     img = svg_oriented_image(es, n, img);
     let m = es.imgs[img];
     var x = svg_len(es, n, "x", es.svg_w, 0.0); var y = svg_len(es, n, "y", es.svg_h, 0.0);
@@ -2265,79 +2264,7 @@ fn svg_share(es: Es&, n: i64, name: i64) -> f64 {
     es.vt.resize(mark);
     return r;
 }
-const DRAWN_BYTES = 33554432;
-// Does nothing in a drawing move by itself?
-fn drawing_still(es: Es&, root: i64) -> bool {
-    let a = atom(es, "animate"); let b = atom(es, "animateTransform"); let c = atom(es, "animateMotion"); let d = atom(es, "set");
-    var n = root;
-    loop {
-        let q = es.nodes[n];
-        if q.kind == NK_ELEMENT {
-            if q.name == a || q.name == b || q.name == c || q.name == d { return false; }
-            if q.style >= 0 && sv(es, q.style, X_ANIMATION_NAME).k == CV_STR { return false; }
-        }
-        if q.first >= 0 { n = q.first; continue; }
-        while n != root && es.nodes[n].next < 0 { n = es.nodes[n].parent; }
-        if n == root { return true; }
-        n = es.nodes[n].next;
-    }
-}
-// Forgets the drawings that weren't used since the last time, or all if that
-// is not enough.
-fn drawings_make_room(es: Es&) {
-    var at: i64 = 0;
-    var live: i64 = 0;
-    es.drawn_of.clear();
-    for i in es.drawn.len {
-        var d = es.drawn[i];
-        if !d.used { continue; }
-        for k in d.bytes { es.drawn_rgba[at + k] = es.drawn_rgba[d.at + k]; }
-        d.at = at; d.used = false; d.next = dict_or(es.drawn_of, d.node, -1);
-        es.drawn[live] = d;
-        es.drawn_of.insert(d.node, live);
-        at += d.bytes; live += 1;
-    }
-    es.drawn.resize(live);
-    es.drawn_rgba.resize(at);
-    if at > DRAWN_BYTES / 2 || live > 2048 { drawings_drop(es); }
-}
 recursive fn svg_tile(es: Es&, node: i64, w: i64, h: i64, tw: f64, th: f64, zoom: f64, part: i64 = -1, nw: f64 = 0.0, nh: f64 = 0.0, st: i64 = -1) {
-    // Keep what is painted for the next strip and the next screenshot. Only
-    // the file of a picture stays as it is, not what is in the page.
-    let bytes = w * h * 4;
-    if st < 0 || bytes > DRAWN_BYTES / 2 || es.print || es.record_spans || es.ink.on || es.apart || es.svg_foreign_depth > 0 ||
-        es.svg_images.len > 0 || es.svg_patterns.len > 0 || es.sel_lo.len > 0 || es.hi_spans.len > 0 || node_root(es, node) == es.doc {
-        svg_tile_paint(es, node, w, h, tw, th, zoom, part, nw, nh, st);
-        return;
-    }
-    let night = if picture_night(es, st) { 1.0 } else { 0.0 };
-    let view = if part != -1 { part } else { es.svg_view_node };
-    let key: f64[13] = [w as f64, h as f64, tw, th, zoom, view as f64, nw, nh, es.p_s, night, es.vw, es.vh, es.cx_zoom];
-    var i = dict_or(es.drawn_of, node, -1);
-    while i >= 0 {
-        let d = es.drawn[i];
-        var same = true;
-        for k in 13 { if d.key[k] != key[k] { same = false; break; } }
-        if same {
-            es.drawn[i].used = true;
-            es.lay.clear();
-            es.lay.append(es.drawn_rgba[d.at..d.at + d.bytes]);
-            return;
-        }
-        i = d.next;
-    }
-    let loose = es.drawn_loose;
-    es.drawn_loose = false;
-    svg_tile_paint(es, node, w, h, tw, th, zoom, part, nw, nh, st);
-    if !es.drawn_loose && es.lay.len == bytes && drawing_still(es, node) {
-        if es.drawn_rgba.len + bytes > DRAWN_BYTES || es.drawn.len >= 4096 { drawings_make_room(es); }
-        es.drawn.push(KeptDrawing { node: node, key: key, at: es.drawn_rgba.len, bytes: bytes, next: dict_or(es.drawn_of, node, -1) });
-        es.drawn_of.insert(node, es.drawn.len - 1);
-        es.drawn_rgba.append(es.lay[..]);
-    }
-    es.drawn_loose = es.drawn_loose || loose;
-}
-recursive fn svg_tile_paint(es: Es&, node: i64, w: i64, h: i64, tw: f64, th: f64, zoom: f64, part: i64, nw: f64, nh: f64, st: i64) {
     // It sees the colour scheme of the element that shows it.
     let dark = es.dark; let page_night = es.page_night; let target = es.svg_target;
     if st >= 0 && node_root(es, node) != es.doc {
@@ -2789,7 +2716,6 @@ recursive fn svg_paint_foreign(es: Es&, n: i64) {
     let ti = bx_tf(es, b);
     if ti < 0 || es.svg_foreign_depth >= 16 || es.boxes[b].w <= 0.0 || es.boxes[b].h <= 0.0 { return; }
     es.svg_foreign_depth += 1;
-    es.drawn_loose = true;
     let vw = es.svg_w; let vh = es.svg_h;
     let cx = es.cx_node; let style = es.cx_st; let lh = es.cx_lh;
     let round_clip = es.cm_on;

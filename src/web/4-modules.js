@@ -84,7 +84,7 @@ const scriptHost = (url, { credentials, policy, nonce }, muted = false) => {
 };
 const PLAIN = { credentials: 'same-origin', policy: undefined };
 const runningScript = () => scriptHosts[$.scriptHost() >> 1] || { url: K.baseURL(), ...PLAIN };
-const newModule = (url, { credentials, policy, nonce, parsed } = PLAIN) => ({ url, credentials, policy, nonce, parsed, ready: false, threw: null, ns: Object.create(null, { [Symbol.toStringTag]: { value: 'Module' } }), reqs: [], deps: [], imports: [], exports: [], byName: null, stars: null, origins: new Map(), body: null, async: false, linked: false, ran: false, failure: null, waiting: undefined, loaded: undefined });
+const newModule = (url, { credentials, policy, nonce, parsed } = PLAIN) => ({ url, credentials, policy, nonce, parsed, ready: false, threw: null, ns: Object.create(null, { [Symbol.toStringTag]: { value: 'Module' } }), reqs: [], deps: [], imports: [], exports: [], body: null, async: false, linked: false, ran: false, failure: null, waiting: undefined, loaded: undefined });
 const isJsMime = e => /^(?:(?:text|application)\/(?:x-)?(?:java|ecma)script|text\/(?:javascript1\.[0-5]|jscript|livescript))$/.test(e);
 const mimeEssence = headers => mimeOf({ list: lowerHeaders(headers || []) })?.essence || '';
 const moduleMimeOk = (headers, type) => {
@@ -267,13 +267,19 @@ const loadGraph = async m => {
         if (leaf) x.names.set(name, leaf);
       }
     }
-    for (const name of starNames(x)) {
+    const star = new Map();
+    const AMBIGUOUS = {};
+    for (const [name, dep, origMod, origName] of starNames(x, new Set())) {
       if (x.names.has(name)) continue;
-      const from = resolveExport(x, name);
-      if (!from || from === CLASH) continue;
-      x.names.set(name, from[1] === null ? () => from[0].ns : from[0].names.get(from[1]));
+      const prev = star.get(name);
+      if (!prev) star.set(name, { dep, origMod, origName });
+      else if (prev !== AMBIGUOUS && (prev.origMod !== origMod || prev.origName !== origName)) star.set(name, AMBIGUOUS);
     }
-    for (const name of [...x.names.keys()].sort()) Object.defineProperty(x.ns, name, { get: x.names.get(name), enumerable: true });
+    for (const [name, entry] of star) if (entry !== AMBIGUOUS) {
+      const leaf = entry.origName !== null && entry.origMod?.names?.get(entry.origName);
+      x.names.set(name, leaf || (() => entry.dep.ns[name]));
+    }
+    for (const [name, get] of [...x.names].sort((a, b) => (a[0] < b[0] ? -1 : 1))) Object.defineProperty(x.ns, name, { get, enumerable: true });
   }
   for (const x of fresh) Object.preventExtensions(x.ns);
   for (const x of order) for (const [dep, name] of [...x.exports.filter(e => e[1] >= 0 && e[0] !== null).map(e => [e[1], e[2]]), ...x.imports]) {
@@ -287,41 +293,22 @@ const loadGraph = async m => {
 // all of that module. null if there is none, and CLASH if two `export *`
 // disagree. A named re-export may itself refer to a star export, so this
 // remembers both the module and the name: an alias can come back to a module.
-// Modules keep the answers. One that was cut short by coming back to an OPEN
-// question may lack a part, so unless the walk began there it is asked again.
-const CLASH = {}, OPEN = {};
-const exportWalk = { on: false, cut: false, unsure: [] };
-const resolveExport = (m, name) => {
-  const known = m.origins.get(name), walk = exportWalk;
-  if (known === OPEN) { walk.cut = true; return null; }
-  if (known !== undefined) return known;
-  m.origins.set(name, OPEN);
-  const { on, cut } = walk;
-  walk.on = true;
-  walk.cut = false;
-  const found = findExport(m, name);
-  walk.on = on;
-  if (on && walk.cut) walk.unsure.push([m, name]);
-  else m.origins.set(name, found);
-  walk.cut = on && (walk.cut || cut);
-  if (!on) while (walk.unsure.length) { const [d, n] = walk.unsure.pop(); d.origins.delete(n); }
-  return found;
-};
-const findExport = (m, name) => {
-  if (!m.byName) {
-    m.byName = new Map(m.exports.map(e => [e[0], e]));
-    m.stars = m.exports.filter(e => e[0] === null).map(e => m.deps[e[1]]);
-  }
-  const named = m.byName.get(name);
-  if (named) {
-    const [, dep, imported] = named;
+const CLASH = {};
+const resolveExport = (m, name, seen = new Map()) => {
+  let names = seen.get(m);
+  if (!names) seen.set(m, names = new Set());
+  if (names.has(name)) return null;
+  names.add(name);
+  for (const [n, dep, imported] of m.exports) {
+    if (n !== name) continue;
     if (dep < 0) return [m, name];
     if (imported === null) return [m.deps[dep], null];
-    return resolveExport(m.deps[dep], imported);
+    return resolveExport(m.deps[dep], imported, seen);
   }
   let found = null;
-  if (name !== 'default') for (const d of m.stars) {
-    const origin = resolveExport(d, name);
+  if (name !== 'default') for (const [n, dep] of m.exports) {
+    if (n !== null) continue;
+    const origin = resolveExport(m.deps[dep], name, seen);
     if (origin === CLASH) return CLASH;
     if (origin && found && (origin[0] !== found[0] || origin[1] !== found[1])) return CLASH;
     found ||= origin;
@@ -329,15 +316,21 @@ const findExport = (m, name) => {
   return found;
 };
 const exportOrigin = (m, name) => { const r = resolveExport(m, name); return r === CLASH ? null : r; };
-// The names that `export *` may bring in.
-const starNames = (m, names = new Set(), seen = new Set([m])) => {
+// [name, directDep, origMod, origName] of everything `export *` brings in.
+const starNames = (m, seen) => {
+  const out = [];
+  seen.add(m);
   for (const [name, dep] of m.exports) if (name === null && !seen.has(m.deps[dep])) {
     const d = m.deps[dep];
-    seen.add(d);
-    for (const [n] of d.exports) if (n !== null && n !== 'default') names.add(n);
-    starNames(d, names, seen);
+    for (const [n] of d.exports) if (n !== null && n !== 'default') {
+      const [om, on] = exportOrigin(d, n) || [d, n];
+      out.push([n, d, om, on]);
+    }
+    const explicit = new Set(d.exports.map(e => e[0]));
+    for (const [n, , om, on] of starNames(d, seen)) if (!explicit.has(n)) out.push([n, d, om, on]);
   }
-  return names;
+  seen.delete(m);
+  return out;
 };
 // Runs a linked module after those it imports. Returns a promise when any of
 // them awaits at its top level.

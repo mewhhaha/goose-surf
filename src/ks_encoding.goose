@@ -40,14 +40,18 @@ root struct CharsetInput {
     isrc: u8[>..] = [], idat: u8[>..] = [],
     huf: i64[>..] = [], hlen: i64[>..] = [], hlen2: i64[>..] = [],
 }
-// The folder with the tables, where that isn't the program's last argument.
-var encoding_dir: u8[>..] = [];
 fn charset_ready(es: Es&, kind: i64) -> bool {
     if kind == -1 { return false; }
     if (kind >= ENC_REPLACE && kind < 0) || es.charset_index.len != 0 { return true; }
     var path: u8[>..] = [];
-    if encoding_dir.len != 0 { path.append(encoding_dir[..]); }
-    else { arg(arg_count() - 1, path); }
+    if es.gc_host {
+        for i in 1..arg_count() - 1 {
+            var key: u8[>..] = [];
+            arg(i, key);
+            if key[..] == "--assets" { path.clear(); arg(i + 1, path); }
+        }
+        if path.len == 0 { path.append("out/assets"); }
+    } else { arg(arg_count() - 1, path); }
     path.append("/encoding-indexes.bin");
     var data = CharsetInput {};
     if !ks_linux::read_file_raw(path[..], data.isrc) { return false; }

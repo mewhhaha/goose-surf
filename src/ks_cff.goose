@@ -100,12 +100,6 @@ fn cff_curve(es: Es&, p: CffPen&, d1x: f64, d1y: f64, d2x: f64, d2y: f64, d3x: f
     let x1 = x0 + d1x; let y1 = y0 + d1y;
     let x2 = x1 + d2x; let y2 = y1 + d2y;
     let x3 = x2 + d3x; let y3 = y2 + d3y;
-    if es.keep_curves {
-        es.curve_at.push(es.segs.len);
-        cff_seg(es, p, x0, y0, x1, y1); cff_seg(es, p, x1, y1, x2, y2); cff_seg(es, p, x2, y2, x3, y3);
-        p.x = x3; p.y = y3;
-        return;
-    }
     var px = x0; var py = y0;
     for i in 1..9 {
         let t = (i as f64) / 8.0;

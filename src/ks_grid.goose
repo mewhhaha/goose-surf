@@ -566,47 +566,6 @@ fn grid_free(es: const Es&, gm: i64, c: i64, r: i64, cs: i64, rs: i64) -> bool {
     }
     return true;
 }
-// The cells which the placed items take, to place the others without going
-// through all items for each cell. It is a hash table with room for the cells
-// of all items. Without one, for few items or very large ones, tab is empty.
-struct GTaken { gm: i64, tab: i64[>..] = [] }
-fn grid_cell(t: const GTaken&, c: i64, r: i64) -> i64 {
-    let mask = t.tab.len - 1;
-    let key = (r << 32 | c) + 1;
-    let mix = r * 73856093 + c * 19349663;
-    var at = (mix ^ mix >> 15) & mask;
-    while t.tab[at] != 0 && t.tab[at] != key { at = (at + 1) & mask; }
-    return at;
-}
-fn grid_take(es: const Es&, t: GTaken&, i: i64) {
-    if t.tab.len == 0 { return; }
-    let g = es.gi[i];
-    for r in g.r..g.r + g.rs { for c in g.c..g.c + g.cs { t.tab[grid_cell(t, c, r)] = (r << 32 | c) + 1; } }
-}
-fn grid_taken(es: const Es&, gm: i64) -> GTaken {
-    var t = GTaken { gm: gm };
-    let n = es.gi.len - gm;
-    var cells = 0;
-    var left = 0;
-    for i in gm..es.gi.len {
-        cells += es.gi[i].cs * es.gi[i].rs;
-        if es.gi[i].c < 0 || es.gi[i].r < 0 { left += 1; }
-    }
-    if left == 0 || n <= 8 || cells > n * 256 { return t; }
-    var size = 32;
-    while size < cells * 2 { size *= 2; }
-    t.tab.resize(size, 0);
-    for i in gm..es.gi.len { if es.gi[i].c >= 0 && es.gi[i].r >= 0 { grid_take(es, t, i); } }
-    return t;
-}
-fn grid_fits(es: const Es&, t: const GTaken&, c: i64, r: i64, cs: i64, rs: i64) -> bool {
-    if t.tab.len == 0 { return grid_free(es, t.gm, c, r, cs, rs); }
-    for y in r..r + rs { for x in c..c + cs { if t.tab[grid_cell(t, x, y)] != 0 { return false; } } }
-    return true;
-}
-// Where the last item of a size went in a dense grid, and the line that its
-// place was given on, or -1. The next one like it can't go before that.
-struct GSpot { fixed: i64, cs: i64, rs: i64, maj: i64, mnr: i64 }
 // Save the auto-fit range before discarding the trial tracks.
 fn lane_fit(es: const Es&, first: i64, lanes: bool) -> i64, i64 {
     if !lanes { return 0, 0; }
@@ -850,69 +809,47 @@ recursive fn grid_setup(es: Es&, b: i64, cw: f64, ch: f64, cgap: f64, rgap: f64,
         lane_first = first;
         lane_end = end;
     }
-    var taken = grid_taken(es, gm);
-    // Items locked to a major line. None of them goes before from[line]: where
-    // the last one ends, or in a dense grid the first cell that is not taken.
-    var from: i64[>..] = [];
-    from.resize(if by_col { nc } else { nr }, 0);
+    // items locked to a major line
     for i in gm..es.gi.len {
         let g = es.gi[i];
+        var x: i64 = 0;
         if !by_col && g.r >= 0 && g.c < 0 {
-            if dense { while !grid_fits(es, taken, from[g.r], g.r, 1, 1) { from[g.r] += 1; } }
-            var x = from[g.r];
-            while !grid_fits(es, taken, x, g.r, g.cs, g.rs) { x += 1; }
-            if !dense { from[g.r] = x + g.cs; }
+            if !dense { for j in gm..i { let o = es.gi[j]; if o.locked && o.r == g.r { x = max(x, o.c + o.cs); } } }
+            while !grid_free(es, gm, x, g.r, g.cs, g.rs) { x += 1; }
             es.gi[i].c = x;
             es.gi[i].locked = true;
-            grid_take(es, taken, i);
             nc = max(nc, x + g.cs);
         }
         if by_col && g.c >= 0 && g.r < 0 {
-            if dense { while !grid_fits(es, taken, g.c, from[g.c], 1, 1) { from[g.c] += 1; } }
-            var x = from[g.c];
-            while !grid_fits(es, taken, g.c, x, g.cs, g.rs) { x += 1; }
-            if !dense { from[g.c] = x + g.rs; }
+            if !dense { for j in gm..i { let o = es.gi[j]; if o.locked && o.c == g.c { x = max(x, o.r + o.rs); } } }
+            while !grid_free(es, gm, g.c, x, g.cs, g.rs) { x += 1; }
             es.gi[i].r = x;
             es.gi[i].locked = true;
-            grid_take(es, taken, i);
             nr = max(nr, x + g.rs);
         }
     }
-    var spots: GSpot[>..] = [];
     var maj: i64 = 0;
     var mnr: i64 = 0;
     for i in gm..es.gi.len {
         let g = es.gi[i];
         if g.c >= 0 && g.r >= 0 { continue; }
+        if dense { maj = 0; mnr = 0; }
         var fixed = g.c;
         var sp = g.cs;
         var lim = nc;
         if by_col { fixed = g.r; sp = g.rs; lim = nr; }
-        fixed = max(fixed, -1);
-        var spot = 0;
-        if dense {
-            maj = 0;
-            mnr = 0;
-            while spot < spots.len && (spots[spot].fixed != fixed || spots[spot].cs != g.cs || spots[spot].rs != g.rs) { spot += 1; }
-            if spot < spots.len { maj = spots[spot].maj; mnr = spots[spot].mnr; }
-        }
         if fixed >= 0 {
             if fixed < mnr { maj += 1; }
             mnr = fixed;
-            loop { if by_col { if grid_fits(es, taken, maj, mnr, g.cs, g.rs) { break; } } else { if grid_fits(es, taken, mnr, maj, g.cs, g.rs) { break; } } maj += 1; }
+            loop { if by_col { if grid_free(es, gm, maj, mnr, g.cs, g.rs) { break; } } else { if grid_free(es, gm, mnr, maj, g.cs, g.rs) { break; } } maj += 1; }
         } else {
             loop {
                 if mnr + sp > lim { mnr = 0; maj += 1; }
-                if by_col { if grid_fits(es, taken, maj, mnr, g.cs, g.rs) { break; } } else { if grid_fits(es, taken, mnr, maj, g.cs, g.rs) { break; } }
+                if by_col { if grid_free(es, gm, maj, mnr, g.cs, g.rs) { break; } } else { if grid_free(es, gm, mnr, maj, g.cs, g.rs) { break; } }
                 mnr += 1;
             }
         }
         if by_col { es.gi[i].c = maj; es.gi[i].r = mnr; } else { es.gi[i].c = mnr; es.gi[i].r = maj; }
-        grid_take(es, taken, i);
-        if dense {
-            let now = GSpot { fixed: fixed, cs: g.cs, rs: g.rs, maj: maj, mnr: mnr };
-            if spot < spots.len { spots[spot] = now; } else { spots.push(now); }
-        }
         mnr += sp;
     }
     for i in gm..es.gi.len {

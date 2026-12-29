@@ -654,7 +654,6 @@ fn first_letter(es: Es&, b: i64) {
         if to >= 0 { st = to; }
     }
     es.boxes[b].lettered = true;
-    es.letter_boxes = true;
     let x = es.boxes[t];
     let s = es.strs[x.txt];
     let xt0 = bx_t0(es, t);

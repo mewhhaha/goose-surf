@@ -315,7 +315,7 @@ export class ServiceWorkers {
   }
   broadcast(origin,from,broadcast,matches) {
     for (const v of this.#versions.values()) if (v.reg.origin === origin && v.worker && v.worker.engine !== from && matches(v.worker.page))
-      v.worker?.engine.message('broadcast',broadcast);
+      v.worker?.engine.fetched(-1,{broadcast});
   }
   async intercept(frame,request,kind,signal,loaderId,navigation) {
     const r = kind === 'document' ? this.#match(request.url,frame.main ?

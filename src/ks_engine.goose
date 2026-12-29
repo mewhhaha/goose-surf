@@ -5,19 +5,15 @@ import ks_prelude;
 import ks_prelude_io;
 import ks_sandbox;
 import ks_linux;
-import ks_discard;
 import es_gc;
 import es_jit;
 import ks_canvas;
 import ks_codec;
 import os;
 
-// Next input line into `line` (plus an optional raw body into `raw_body`);
-// lines set aside during a dialog or debugger pause come first. A body that
-// is cut short ends the input.
+// Next input line into `line` (plus optional raw UTF-8 body into `raw_body`);
+// lines set aside during a dialog or debugger pause come first.
 fn next_line(es: Es&, line: u8[>..]&, raw_body: u8[>..]&) -> bool {
-    ks_linux::discard(line[..]);
-    ks_linux::discard(raw_body[..]);
     line.clear();
     raw_body.clear();
     if es.inq.len > 0 {
@@ -25,11 +21,12 @@ fn next_line(es: Es&, line: u8[>..]&, raw_body: u8[>..]&) -> bool {
         while n < es.inq.len && es.inq[n] != '\n' { n += 1; }
         line.append(es.inq[0..n]);
         var consume = min(es.inq.len, n + 1);
-        if bytes_start(line[..], "#B ") {
+        if bytes_start(line[..], "#B ") || bytes_start(line[..], "#E ") {
             let blen = parse_raw_prefix_len(line[..]);
             if blen < 0 || blen > es.inq.len - consume { return false; }
-            raw_body.append(es.inq[consume..consume + blen]);
-            consume += blen;
+            let end_b = consume + blen;
+            if end_b > consume { raw_body.append(es.inq[consume..end_b]); }
+            consume = end_b;
         }
         var w: i64 = 0;
         for i in consume..es.inq.len { es.inq[w] = es.inq[i]; w += 1; }
@@ -37,7 +34,7 @@ fn next_line(es: Es&, line: u8[>..]&, raw_body: u8[>..]&) -> bool {
         return true;
     }
     if !ks_linux::stdin_read_line(line) { return false; }
-    if bytes_start(line[..], "#B ") {
+    if bytes_start(line[..], "#B ") || bytes_start(line[..], "#E ") {
         let blen = parse_raw_prefix_len(line[..]);
         if blen < 0 || !ks_linux::stdin_read_exact(raw_body, blen) { return false; }
     }
@@ -45,11 +42,8 @@ fn next_line(es: Es&, line: u8[>..]&, raw_body: u8[>..]&) -> bool {
 }
 
 fn host_clock(es: Es&) { clock_tick(es); }
-// The running tick has begun already, so the time counts from the next one.
-fn host_timer_base(es: Es&) -> i64 { return page_ticks(es) + 1; }
-fn clock_tick(es: Es&) { es.now_ticks = page_ticks(es); }
-
-const LONG_TASK: i64 = 500; // 50 ms, see LONG in src/web/8-r-tasks.js
+fn host_timer_base(es: Es&) -> i64 { return page_ticks(es) / 10 + 1; }
+fn clock_tick(es: Es&) { es.now_ms = page_ticks(es) / 10; }
 
 // Posted messages and immediate navigations need no clock tick. Give each
 // task a microtask checkpoint. Bound each turn so a continuous exchange
@@ -142,7 +136,7 @@ recursive fn arm_cast(es: Es&, id: i64, options: Val) -> bool {
     if frame == after {
         es.cast_params = options.r;
         es.cast_id = id;
-        es.cast_due = es.now_ticks + 400;
+        es.cast_due = es.now_ms + 40;
     } else {
         // The page already advanced while the client was acknowledging
         // its previous picture. Preserve the completed frame's timestamp.
@@ -160,7 +154,7 @@ recursive fn present_cast(es: Es&) {
         let options = v_obj(es.cast_params);
         let view = param(es, options, "castViewport");
         // A render-blocking resource may have postponed the callback.
-        if es.now_ticks < es.cast_due && capture_frame(es) == param_num(es, view, "since", -1.0) as! i64 { return; }
+        if es.now_ms < es.cast_due && capture_frame(es) == param_num(es, view, "since", -1.0) as! i64 { return; }
         cdp_call(es, es.cast_id, atom(es, "Page.captureScreenshot"), options);
         out_flush(es);
     }
@@ -174,14 +168,12 @@ fn next_wakeup(es: const Es&) -> i64 {
 }
 // Collection may have queued FinalizationRegistry cleanup even when no
 // timers or other work remained at the end of the last task.
-// The host waits whole milliseconds, so round up: coming too early costs
-// another round. The way there and back takes care of a last tenth.
 fn report_idle(es: Es&) {
     clock_tick(es);
     let due = next_wakeup(es);
     es.out_said = 0;
     out(es, "{\"idle\":");
-    if due < 0 { out(es, "-1"); } else { out_int(es, max(0, (due - es.now_ticks + 8) / 10)); }
+    if due < 0 { out(es, "-1"); } else { out_int(es, max(0, due - es.now_ms)); }
     out(es, "}\n");
     out_flush(es);
 }
@@ -304,7 +296,7 @@ fn heap_slots(es: const Es&) -> i64 {
         (es.seed_refs.len + es.seed_pins.len + es.script_literals.len + es.sel_names.len) * 8 +
         objs_len(es) * 85 + props_len(es) * 17 + accessors_len(es) * 8 +
         (els_len(es) + env_vals_len(es) + es.consts.len) * 8 + envs_len(es) * 12 +
-        es.maptabs.len * 12 + mapents_len(es) * 29 + strs_len(es) * 30 + bigs_used(es) * 16 + es.big_limbs.len * 4 +
+        es.maptabs.len * 12 + mapents_len(es) * 29 + strs_len(es) * 30 +
         es.units.len * 2 + es.bytes.len + es.src.len + es.code.len * 2 + (es.wide_code.len + es.wide_base.len + es.script_refs.len) * 4;
 }
 fn heap_used(es: const Es&) -> i64 {
@@ -358,7 +350,7 @@ fn heap_report(es: Es&, id: i64, details: bool, reset: bool) {
         out(es, ",\"wasmMemorySlots\":"); out_int(es, es.w_mems.len);
         out(es, ",\"regexProgBytes\":"); out_int(es, es.re_progs.len * 4 + es.re_code.len * 8);
         out(es, ",\"glyphCacheBytes\":"); out_int(es, es.gcov.len);
-        out(es, ",\"rasterCacheBytes\":"); out_int(es, es.raster_rgba.len + es.raster_tags.len + es.raster_patches.len + es.shrunk_px.len + es.drawn_rgba.len);
+        out(es, ",\"rasterCacheBytes\":"); out_int(es, es.raster_rgba.len + es.raster_tags.len + es.raster_patches.len);
         out(es, ",\"handleSlots\":"); out_int(es, es.handles.len);
         out(es, ",\"scriptBytes\":"); out_int(es, es.code.len * 2 + es.src.len);
         out(es, ",\"cssSlotCount\":"); out_int(es, es.css_slot.count);
@@ -400,7 +392,8 @@ recursive fn handle(es: Es&, line: const u8[:], raw_body: const u8[:]) -> bool {
     es.world = 0;
     var j0: i64 = 0;
     let is_raw = bytes_start(line, "#B ");
-    if is_raw {
+    let is_raw_expr = !is_raw && bytes_start(line, "#E ");
+    if is_raw || is_raw_expr {
         j0 = 3;
         while j0 < line.len && line[j0] != ' ' { j0 += 1; }
         if j0 < line.len { j0 += 1; }
@@ -409,19 +402,10 @@ recursive fn handle(es: Es&, line: const u8[:], raw_body: const u8[:]) -> bool {
     if is_raw {
         let rv = param(es, msg, "r");
         if rv.k == VK_OBJ {
-            // `raw` names the property whose bytes these are, one unit each.
-            // Without it they are the text of the body. With `buffer` it
-            // gets an ArrayBuffer.
-            let field = param_str(es, rv, "raw");
-            let buffer = field >= 0 && param(es, rv, "buffer").k == VK_BOOL;
             var body_id: i64 = A_EMPTY;
-            if raw_body.len > 0 && !buffer {
+            if raw_body.len > 0 {
                 let ustart = es.units.len;
-                if field >= 0 {
-                    es.units.resize(ustart + raw_body.len, 0);
-                    let units = es.units[ustart..ustart + raw_body.len];
-                    for b, i in raw_body { units[i] = b as u16; }
-                } else { utf8_to_units(es.units, raw_body); }
+                utf8_to_units(es.units, raw_body);
                 let out_len = es.units.len - ustart;
                 if out_len > 128 && !es.gc_host {
                     if es.wire_ids.len == 0 { es.wire_ids.resize(256, -1); }
@@ -438,15 +422,7 @@ recursive fn handle(es: Es&, line: const u8[:], raw_body: const u8[:]) -> bool {
                     body_id = js_tail(es, ustart);
                 }
             }
-            let name = if field >= 0 { intern(es, field) } else { atom(es, "body") };
-            var got = v_str(body_id);
-            if buffer {
-                let o = buffer_new(es, 0, js_intrinsic(es, P_OBJECT));
-                es.objs[o].b = raw_body.len;
-                es.bytes.append(raw_body);
-                got = v_obj(o);
-            }
-            put_prop(es, rv.r, name, got, PF_DEFAULT);
+            put_prop(es, rv.r, atom(es, "body"), v_str(body_id), PF_DEFAULT);
         }
     }
     let t = param_str(es, msg, "t");
@@ -496,7 +472,6 @@ recursive fn handle(es: Es&, line: const u8[:], raw_body: const u8[:]) -> bool {
             let before = heap_used(es);
             es.gc_finish = true;   // text too, however little there is
             if !gc_collect(es) { reply_error(es, id, "Cannot collect while running script"); return false; }
-            give_back(es);
             if !stats { reply_empty(es, id); return false; }
             let after = heap_used(es);
             reply_open(es, id);
@@ -505,7 +480,11 @@ recursive fn handle(es: Es&, line: const u8[:], raw_body: const u8[:]) -> bool {
             out(es, "}"); reply_close(es);
             return false;
         }
-        cdp_call(es, id, m, param(es, msg, "params"));
+        if is_raw_expr && str_eq_ascii(es, m, "Runtime.evaluate") {
+            cdp_call_raw_eval(es, id, param(es, msg, "params"), raw_body);
+        } else {
+            cdp_call(es, id, m, param(es, msg, "params"));
+        }
     } else if str_eq_ascii(es, t, "fetched") {
         let burst = param_true(es, msg, "burst");
         hook2(es, "fetched", param(es, msg, "id"), param(es, msg, "r"));
@@ -553,6 +532,7 @@ fn boot_record(es: const Es&, first: i64) {
 // One document, made before the line that says what is in it is read: what
 // comes up to there is shared by every engine that comes of this process.
 fn main() {
+    let _ = ks_linux::prctl(ks_linux::PR_SET_THP_DISABLE, 1);
     var line: u8[>..] = [];
     var raw_body: u8[>..] = [];
     sum_wide = HAS_VECTORS;
@@ -656,16 +636,16 @@ fn main() {
             let prev_units = es.units.len;
             let prev_strs = es.strs.len;
             let prev_syms = es.syms.len;
-            let prev_bigs = es.bigs.len;
             let seed_slot = place_new(es, true);
             let _seed_r = realm_new(es, seed_slot);
-            if !prelude_append_seed(es, prev_units, prev_strs, prev_syms, prev_bigs, sec3) ||
+            if !prelude_append_seed(es, prev_units, prev_strs, prev_syms, sec3) ||
                !write_program(false, web_bytes[..], sec0[..], sec1[..], sec2[..], sec3[..]) {
                 write_stderr("cannot record prelude seed\n");
             }
             return;
         }
     }
+    if web_bytes.len >= 4096 { let _ = ks_linux::ksl_discard(web_bytes[..]); }
     web_bytes.clear();
     stock_mark(es, 0);
     stock_mark_seeds(es);
@@ -713,6 +693,7 @@ fn main() {
     }
     if !es.gc_host {
         init_lex_atoms(es);
+        init_compiler_atoms(es);
         es.gc_base_objs = es.objs.len;
         es.gc_base_props = es.props.len;
         es.gc_base_accessors = max(1, es.accessors.len);
@@ -721,14 +702,19 @@ fn main() {
         es.gc_base_env_vals = es.env_vals.len;
         es.gc_base_maptabs = es.maptabs.len;
         es.gc_base_mapents = es.mapents.len;
-        es.gc_base_bigs = es.bigs.len;
-        es.big_free = -1;
-        es.big_holes = 0;
         es.map_rehashed = false;
     }
     es.heap_initial = heap_slots(es);
     if !record_pages && !record_prelude && !record {
         jit_precompile_prelude(es);
+        if es.zero_chunk.len == 0 {
+            es.zero_chunk.resize(2097152, 0);
+            let _ = ks_linux::ksl_discard(es.zero_chunk[..]);
+            var zp: i64 = 0;
+            var zacc: i64 = 0;
+            while zp < es.zero_chunk.len { zacc += es.zero_chunk[zp] as i64; zp += 4096; }
+            if zacc != 0 { write_stderr("zero_chunk corrupted\n"); return; }
+        }
     }
     // Drop the parser and compiler scratch pages before forking. Their
     // high-water marks would otherwise be inherited by every new page.
@@ -756,7 +742,7 @@ fn main() {
         var waiting = !armed && es.cast_params >= 0;
         if waiting {
             clock_tick(es);
-            if next_wakeup(es) <= es.now_ticks {
+            if next_wakeup(es) <= es.now_ms {
                 hook0(es, "wake");
                 waiting = false;
             }
@@ -764,12 +750,6 @@ fn main() {
         let took_by = es.realm;
         if !waiting {
             run_microtasks(es);
-            // The page keeps an entry about a long task. Behind the garbage of
-            // that task, it would hold the room of all of it.
-            if page_ticks(es) - began >= LONG_TASK {
-                if es.out.len > 0 { out_flush(es); }
-                gc_idle(es);
-            }
             task_over(es, took_by, began);
         }
         if queued && batch < 32 {
@@ -786,14 +766,17 @@ fn main() {
                 settle(es);
                 present_cast(es);
             }
-            // Deliver completed CDP replies before idle GC so clients do not stall behind compaction.
-            if es.out.len > 0 { out_flush(es); }
         }
         es.heap_peak = max(es.heap_peak, heap_slots(es));
-        if batch == 0 || (batch & 15) == 0 { gc_idle(es); }
+        if batch == 0 || (batch & 15) == 0 {
+            // Deliver completed CDP replies before idle GC so clients do not stall behind compaction,
+            // while coalescing reply + idle into a single write when no collection is due.
+            if es.out.len > 0 && gc_idle_due(es) { out_flush(es); }
+            gc_idle(es);
+        }
         for id in es.collected_awaits { reply_error(es, id, "Promise was collected"); }
         es.collected_awaits.clear();
-        if batch == 0 { report_idle(es); tidy_arrays(es); }
+        if batch == 0 { report_idle(es); }
         if es.gl_release.len > 0 { graphics_release(es); }
         if !next_line(es, line, raw_body) { return; }
     }

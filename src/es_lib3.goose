@@ -1049,10 +1049,6 @@ recursive fn proxy_can_hide(es: Es&, target: i64, current: Val) -> bool {
 }
 
 recursive fn proxy_get(es: Es&, p: i64, key: i64, receiver: Val) -> Val, bool {
-    if es.dom_watch >= 0 && receiver.k == VK_OBJ && receiver.r == p {
-        let v, known = host_style_get(es, p, key);
-        if known { return v, true; }
-    }
     let handler = es.objs[p].b;
     let t, ok = proxy_key_trap(es, p, atom(es, "get"), key);
     if !ok { return v_undef(), false; }

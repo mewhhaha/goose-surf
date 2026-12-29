@@ -2,7 +2,6 @@
 // es.bytes (a = start, b = length, c = maximum or -1, d = flags and
 // capacity). An OC_HOST object is an integer-indexed view: a = element kind, b =
 // buffer object, c = byte offset, d = length, or -1 when it follows its buffer.
-// An OC_DATAVIEW has the same without a kind.
 // The classes themselves are in web/1-typed.js.
 import es_vm;
 import binary;
@@ -79,21 +78,17 @@ fn typed_len(es: const Es&, o: i64) -> i64 {
 }
 // Byte start, element count, kind, and element size in a single object/buffer read.
 fn typed_span(es: const Es&, o: i64) -> i64, i64, i64, i64 {
-    // One field at a time: a copy of both objects takes longer than the rest.
-    let kind = es.objs[o].a;
-    let buffer = es.objs[o].b;
-    let from = es.objs[o].c;
-    let count = es.objs[o].d;
-    let flags = es.objs[buffer].d;
-    let n = es.objs[buffer].b;
-    let size = typed_size(kind);
-    if flags >= 0 && (flags & BF_DETACHED) != 0 { return 0, 0, kind, size; }
-    if count < 0 {
-        if from > n { return 0, 0, kind, size; }
-        return es.objs[buffer].a + from, (n - from) / size, kind, size;
+    let x = es.objs[o];
+    let b = es.objs[x.b];
+    let size = typed_size(x.a);
+    if b.d >= 0 && (b.d & BF_DETACHED) != 0 { return 0, 0, x.a, size; }
+    let n = b.b;
+    if x.d < 0 {
+        if x.c > n { return 0, 0, x.a, size; }
+        return b.a + x.c, (n - x.c) / size, x.a, size;
     }
-    if from + count * size > n { return 0, 0, kind, size; }
-    return es.objs[buffer].a + from, count, kind, size;
+    if x.c + x.d * size > n { return 0, 0, x.a, size; }
+    return b.a + x.c, x.d, x.a, size;
 }
 // Original inherited %TypedArray%.prototype.length getter check, or -1 if overridden.
 fn typed_plain_length(es: Es&, o: i64, site: i64) -> i64 {
@@ -115,7 +110,6 @@ fn typed_lost(es: const Es&, o: i64) -> bool {
     return x.c + x.d * typed_size(x.a) > es.objs[x.b].b;
 }
 fn typed_size(k: i64) -> i64 {
-    if k == TK_U8 || k == TK_I8 || k == TK_U8C { return 1; }
     if k == TK_U16 || k == TK_I16 || k == TK_F16 { return 2; }
     if k == TK_U32 || k == TK_I32 || k == TK_F32 { return 4; }
     if k == TK_F64 || k == TK_I64 || k == TK_U64 { return 8; }
@@ -323,15 +317,15 @@ fn typed_put(es: Es&, o: i64, i: i64, x: f64) {
     typed_write_num(es, base + i * size, k, x);
 }
 
-// ToBigInt: the r of the value.
+// ToBigInt: the atom.
 recursive fn to_bigint(es: Es&, v: Val) -> i64, bool {
     let p, ok = to_primitive(es, v, 1);
     if !ok { return 0, false; }
     if p.k == VK_BIG { return p.r, true; }
-    if p.k == VK_BOOL { if p.r != 0 { return BIG_ONE, true; } return BIG_ZERO, true; }
+    if p.k == VK_BOOL { if p.r != 0 { return big_one(es), true; } return atom(es, "0"), true; }
     if p.k == VK_STR {
-        let b, whole = big_parse(es, p.r);
-        if whole { return b, true; }
+        let b = big_parse(es, p.r);
+        if b >= 0 { return b, true; }
     }
     if p.k == VK_SYM { throw_type(es, "Cannot convert Symbol() to a BigInt"); return 0, false; }
     let s, ok2 = to_string(es, p);
@@ -673,240 +667,6 @@ fn typed_copy_within(es: Es&, view: Val, tv: Val, sv: Val, ev: Val) -> Val {
     }
     return v_bool(true);
 }
-// Bytes a DataView has now, -1 when its place in the buffer is gone.
-fn dataview_len(es: const Es&, o: i64) -> i64 {
-    let x = es.objs[o];
-    let b = es.objs[x.b];
-    if b.d >= 0 && (b.d & BF_DETACHED) != 0 { return -1; }
-    if x.d < 0 { return max(b.b - x.c, -1); }
-    return if x.c + x.d > b.b { -1 } else { x.d };
-}
-const DATAVIEW_GET: i64 = 1320; // + the element kind
-const DATAVIEW_SET: i64 = 1336;
-const DATAVIEW_BUFFER: i64 = 1352;
-const DATAVIEW_OFFSET: i64 = 1353;
-const DATAVIEW_LENGTH: i64 = 1354;
-// DataView.prototype.getInt8(offset, little) and setInt8(offset, value, little),
-// and the others. Converting an argument can run page code, which can resize or
-// detach the buffer, so its place and length are read after that.
-recursive fn native_dataview(es: Es&, id: i64, this: Val, ab: i64, argc: i64) -> Val, bool {
-    if this.k != VK_OBJ || es.objs[this.r].cls != OC_DATAVIEW { return v_undef(), throw_type(es, "Receiver is not a DataView"); }
-    if id == DATAVIEW_BUFFER { return v_obj(es.objs[this.r].b), true; }
-    if id == DATAVIEW_OFFSET {
-        if dataview_len(es, this.r) < 0 { return v_undef(), throw_type(es, "Cannot perform DataView.prototype.byteOffset on a detached ArrayBuffer"); }
-        return v_int(es.objs[this.r].c), true;
-    }
-    if id == DATAVIEW_LENGTH {
-        let n = dataview_len(es, this.r);
-        if n < 0 { return v_undef(), throw_type(es, "Cannot perform DataView.prototype.byteLength on a detached ArrayBuffer"); }
-        return v_int(n), true;
-    }
-    let set = id >= DATAVIEW_SET;
-    let kind = id - (if set { DATAVIEW_SET } else { DATAVIEW_GET });
-    let big = kind == TK_I64 || kind == TK_U64;
-    let a0 = arg(es, ab, argc, 0);
-    var index = 0.0;
-    if a0.k != VK_UNDEF {
-        let n, ok = to_number(es, a0);
-        if !ok { return v_undef(), false; }
-        if n == n { index = trunc_f(n); }
-        if index < 0.0 || index > 9007199254740991.0 { return v_undef(), throw_range(es, "Invalid DataView offset"); }
-    }
-    var x = 0.0;
-    var bits: u64 = 0;
-    if set {
-        let a1 = arg(es, ab, argc, 1);
-        if big {
-            let b, ok = to_bigint(es, a1);
-            if !ok { return v_undef(), false; }
-            bits = big_to_u64(es, b);
-        } else {
-            let n, ok = to_number(es, a1);
-            if !ok { return v_undef(), false; }
-            // The NaN of a conversion can have its sign set.
-            x = if n == n { n } else { f64_from(0x7FF8000000000000) };
-        }
-    }
-    let little = truthy(es, arg(es, ab, argc, if set { 2 } else { 1 }));
-    let len = dataview_len(es, this.r);
-    if len < 0 { return v_undef(), throw_type(es, "Cannot perform the operation on a detached ArrayBuffer"); }
-    let i = index as! i64;
-    if i + typed_size(kind) > len { return v_undef(), throw_range(es, "Offset is outside the bounds of the DataView"); }
-    let view = es.objs[this.r];
-    let at = es.objs[view.b].a + view.c + i;
-    if set {
-        if big { bytes_store(es, at, bits, little); }
-        else { bytes_write(es, at, kind, x, little); }
-        return v_undef(), true;
-    }
-    if big { return big_of_u64(es, bytes_load(es, at, 8, little), kind == TK_I64), true; }
-    return v_num(bytes_read(es, at, kind, little)), true;
-}
-// ---- bytes as text, for the methods of Uint8Array (web/1-z-lang.js)
-const BYTES_BASE64: i64 = 0;
-const BYTES_BASE64URL: i64 = 1;
-const BYTES_HEX: i64 = 2;
-fn base64_digit(c: u16, url: bool) -> i64 {
-    if c >= 'A' && c <= 'Z' { return c as i64 - 'A'; }
-    if c >= 'a' && c <= 'z' { return c as i64 - 'a' + 26; }
-    if c >= '0' && c <= '9' { return c as i64 - '0' + 52; }
-    if url { if c == '-' { return 62; } if c == '_' { return 63; } return -1; }
-    if c == '+' { return 62; }
-    if c == '/' { return 63; }
-    return -1;
-}
-// The whole chunks at the start of a text, as one unit for each byte. Returns
-// the units read: up to the first that is no digit.
-fn base64_units(es: const Es&, s: i64, out: u16[>..]&) -> i64 {
-    let st = es.strs[s];
-    let text = es.units[st.start..st.start + st.len];
-    out.resize(text.len / 4 * 3, 0);
-    var n: i64 = 0;
-    while (n + 1) * 4 <= text.len {
-        let v = base64_digit(text[n * 4], false) << 18 | base64_digit(text[n * 4 + 1], false) << 12 |
-            base64_digit(text[n * 4 + 2], false) << 6 | base64_digit(text[n * 4 + 3], false);
-        if v < 0 { break; }
-        out[n * 3] = (v >> 16) as! u16;
-        out[n * 3 + 1] = ((v >> 8) & 255) as! u16;
-        out[n * 3 + 2] = (v & 255) as! u16;
-        n += 1;
-    }
-    out.resize(n * 3);
-    return n * 4;
-}
-fn hex_digit_of(c: u16) -> i64 {
-    if c >= '0' && c <= '9' { return c as i64 - '0'; }
-    let low = c | 32;
-    if low >= 'a' && low <= 'f' { return low as i64 - 'a' + 10; }
-    return -1;
-}
-fn base64_blank(text: const u16[:], from: i64) -> i64 {
-    var i = from;
-    while i < text.len && (text[i] == ' ' || text[i] == 9 || text[i] == 10 || text[i] == 12 || text[i] == 13) { i += 1; }
-    return i;
-}
-// FromBase64 of the standard. The bytes before a mistake are written too.
-// Returns the units read, the bytes written and whether the text was right.
-fn base64_read(text: const u16[:], dst: u8[:], url: bool, strict: bool, partial: bool) -> i64, i64, bool {
-    if dst.len == 0 { return 0, 0, true; }
-    var read: i64 = 0; // up to the end of the last whole chunk
-    var n: i64 = 0;
-    var i: i64 = 0;
-    var acc: i64 = 0;
-    var have: i64 = 0;
-    loop {
-        // Most text is whole chunks without spaces.
-        while have == 0 && i + 4 <= text.len && n + 3 <= dst.len {
-            let a = base64_digit(text[i], url);
-            let b = base64_digit(text[i + 1], url);
-            let c = base64_digit(text[i + 2], url);
-            let d = base64_digit(text[i + 3], url);
-            if (a | b | c | d) < 0 { break; }
-            let v = a << 18 | b << 12 | c << 6 | d;
-            dst[n] = (v >> 16) as! u8;
-            dst[n + 1] = ((v >> 8) & 255) as! u8;
-            dst[n + 2] = (v & 255) as! u8;
-            n += 3;
-            i += 4;
-            read = i;
-            if n == dst.len { return read, n, true; }
-        }
-        i = base64_blank(text, i);
-        if i >= text.len {
-            if have == 0 { return text.len, n, true; }
-            if partial { return read, n, true; }
-            if strict || have == 1 { return read, n, false; }
-            break;
-        }
-        let c = text[i];
-        i += 1;
-        if c == '=' {
-            if have < 2 { return read, n, false; }
-            i = base64_blank(text, i);
-            if have == 2 {
-                if i >= text.len { return read, n, partial; }
-                if text[i] != '=' { return read, n, false; }
-                i = base64_blank(text, i + 1);
-            }
-            if i < text.len { return read, n, false; }
-            // Bits that no byte takes
-            if strict && (acc & (if have == 2 { 15 } else { 3 })) != 0 { return read, n, false; }
-            break;
-        }
-        let d = base64_digit(c, url);
-        if d < 0 { return read, n, false; }
-        let room = dst.len - n;
-        if room == 1 && have == 2 || room == 2 && have == 3 { return read, n, true; }
-        acc = acc << 6 | d;
-        have += 1;
-        if have == 4 {
-            dst[n] = ((acc >> 16) & 255) as! u8;
-            dst[n + 1] = ((acc >> 8) & 255) as! u8;
-            dst[n + 2] = (acc & 255) as! u8;
-            n += 3;
-            acc = 0;
-            have = 0;
-            read = i;
-            if n == dst.len { return read, n, true; }
-        }
-    }
-    // The last chunk, of two or three digits
-    acc = acc << (6 * (4 - have));
-    dst[n] = ((acc >> 16) & 255) as! u8;
-    n += 1;
-    if have == 3 { dst[n] = ((acc >> 8) & 255) as! u8; n += 1; }
-    return text.len, n, true;
-}
-fn hex_read(text: const u16[:], dst: u8[:]) -> i64, i64, bool {
-    if text.len % 2 != 0 { return 0, 0, false; }
-    var n: i64 = 0;
-    while n < dst.len && n * 2 < text.len {
-        let v = hex_digit_of(text[n * 2]) << 4 | hex_digit_of(text[n * 2 + 1]);
-        if v < 0 { return n * 2, n, false; }
-        dst[n] = v as! u8;
-        n += 1;
-    }
-    return n * 2, n, true;
-}
-fn bytes_from_units(text: const u16[:], dst: u8[:], how: i64, strict: bool, partial: bool) -> i64, i64, bool {
-    if how == BYTES_HEX { let r, w, ok = hex_read(text, dst); return r, w, ok; }
-    let r, w, ok = base64_read(text, dst, how == BYTES_BASE64URL, strict, partial);
-    return r, w, ok;
-}
-fn bytes_to_text(es: Es&, view: i64, how: i64, bare: bool) -> Val {
-    let from, n, _, _ = typed_span(es, view);
-    let src = es.bytes[from..from + n];
-    let u0 = es.units.len;
-    if how == BYTES_HEX {
-        let hex = "0123456789abcdef";
-        es.units.resize(u0 + n * 2, 0);
-        let out = es.units[u0..u0 + n * 2];
-        for i in n { out[i * 2] = hex[src[i] >> 4]; out[i * 2 + 1] = hex[src[i] & 15]; }
-        return fresh_text_result(es, js_tail(es, u0));
-    }
-    let digits = if how == BYTES_BASE64URL { "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_" }
-        else { "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/" };
-    let whole = n / 3;
-    let rest = n % 3;
-    let tail = if rest == 0 { 0 } else if bare { rest + 1 } else { 4 };
-    es.units.resize(u0 + whole * 4 + tail, '=');
-    let out = es.units[u0..u0 + whole * 4 + tail];
-    for i in whole {
-        let v = (src[i * 3] as i64) << 16 | (src[i * 3 + 1] as i64) << 8 | src[i * 3 + 2] as i64;
-        out[i * 4] = digits[v >> 18];
-        out[i * 4 + 1] = digits[(v >> 12) & 63];
-        out[i * 4 + 2] = digits[(v >> 6) & 63];
-        out[i * 4 + 3] = digits[v & 63];
-    }
-    if rest > 0 {
-        var v = (src[whole * 3] as i64) << 16;
-        if rest == 2 { v |= (src[whole * 3 + 1] as i64) << 8; }
-        out[whole * 4] = digits[v >> 18];
-        out[whole * 4 + 1] = digits[(v >> 12) & 63];
-        if rest == 2 { out[whole * 4 + 2] = digits[(v >> 6) & 63]; }
-    }
-    return fresh_text_result(es, js_tail(es, u0));
-}
 // Primitives for web/1-typed.js, which checks every argument.
 recursive fn native_bytes(es: Es&, id: i64, ab: i64, argc: i64) -> Val, bool {
     let a0 = arg(es, ab, argc, 0);
@@ -950,24 +710,24 @@ recursive fn native_bytes(es: Es&, id: i64, ab: i64, argc: i64) -> Val, bool {
         } else { buffer_copy(es, from, to, n); }
         return v_undef(), true;
     }
-    if id == 1469 { // dataView(buffer, offset, length or -1, proto)
-        let o = obj_new(es, a3.r, OC_DATAVIEW);
-        es.objs[o].b = a0.r;
-        es.objs[o].c = a1.n as! i64;
-        es.objs[o].d = a2.n as! i64;
-        return v_obj(o), true;
+    if id == 1469 { // bytesGet(buffer, at, kind, little)
+        let at = es.objs[a0.r].a + (a1.n as! i64);
+        let little = truthy(es, a3);
+        if a2.n == 9.0 || a2.n == 10.0 { return big_of_u64(es, bytes_load(es, at, 8, little), a2.n == 9.0), true; }
+        return v_num(bytes_read(es, at, a2.n as! i64, little)), true;
     }
-    if id == 1470 { // dataViewInfo(x, 0 is it one | 1 buffer | 2 offset | 3 length now, -1 when out of bounds | 4 follows its buffer)
-        if a0.k != VK_OBJ || es.objs[a0.r].cls != OC_DATAVIEW { return v_bool(false), true; }
-        let x = es.objs[a0.r];
-        if a1.n == 1.0 { return v_obj(x.b), true; }
-        if a1.n == 2.0 { return v_int(x.c), true; }
-        if a1.n == 3.0 { return v_int(dataview_len(es, a0.r)), true; }
-        if a1.n == 4.0 { return v_bool(x.d < 0), true; }
-        return v_bool(true), true;
-    }
-    if id == 1745 { // dataViewMethods(DataView.prototype)
-        dataview_methods(es, a0.r);
+    if id == 1470 { // bytesSet(buffer, at, kind, value, little)
+        let lit = truthy(es, a4);
+        if a2.n == 9.0 || a2.n == 10.0 {
+            let b, ok = to_bigint(es, a3);
+            if !ok { return v_undef(), false; }
+            let u = big_to_u64(es, b);
+            bytes_store(es, es.objs[a0.r].a + (a1.n as! i64), u, lit);
+            return v_undef(), true;
+        }
+        let n, ok = to_number(es, a3);
+        if !ok { return v_undef(), false; }
+        bytes_write(es, es.objs[a0.r].a + (a1.n as! i64), a2.n as! i64, n, lit);
         return v_undef(), true;
     }
     if id == 1471 { // latin1(buffer, at, n): the bytes as a string
@@ -981,36 +741,6 @@ recursive fn native_bytes(es: Es&, id: i64, ab: i64, argc: i64) -> Val, bool {
         es.units.resize(u0 + size, 0);
         for i in size { es.units[u0 + i] = es.bytes[st + i] as u16; }
         return v_str(js_tail(es, u0)), true;
-    }
-    if id == 1820 { // bytesToText(Uint8Array, 0 base64 | 1 base64url | 2 hex, leave the padding out)
-        return bytes_to_text(es, a0.r, a1.n as! i64, truthy(es, a2)), true;
-    }
-    if id == 1821 { // bytesFromText(text, as above, 0 loose | 1 strict | 2 stop before a partial chunk, Uint8Array to fill or the prototype for a new buffer): [units read, bytes written, right, buffer]
-        let text = es.strs[a0.r];
-        let how = a1.n as! i64;
-        let into = es.objs[a3.r].cls == OC_HOST;
-        var at: i64 = es.bytes.len;
-        var room = if how == BYTES_HEX { text.len / 2 } else { (text.len + 3) / 4 * 3 };
-        if into {
-            let start, n, _, _ = typed_span(es, a3.r);
-            at = start;
-            room = n;
-        } else { bytes_grow_zero(es, room); }
-        let read, wrote, ok = bytes_from_units(es.units[text.start..text.start + text.len], es.bytes[at..at + room], how, a2.n == 1.0, a2.n == 2.0);
-        let out = array_new(es);
-        el_push(es, out, v_int(read));
-        el_push(es, out, v_int(wrote));
-        el_push(es, out, v_bool(ok));
-        if !into {
-            es.bytes.resize(at + (if ok { wrote } else { 0 }));
-            if ok {
-                let buf = obj_new(es, a3.r, OC_BUFFER);
-                es.objs[buf].a = at;
-                es.objs[buf].b = wrote;
-                el_push(es, out, v_obj(buf));
-            }
-        }
-        return v_obj(out), true;
     }
     if id == 1500 { // bufferInfo(buffer, 0 detached | 1 shared | 2 the most it may hold, or -1 | 3 kept)
         let fl = buffer_flags(es, a0.r);

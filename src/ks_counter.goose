@@ -228,7 +228,6 @@ recursive fn cnt_scan_in(es: Es&, n: i64, name: i64) {
 
 // The text of a counter function's tokens.
 fn cnt_text(es: Es&, t: VTok, n: i64, st: i64) -> i64 {
-    es.keep_taint += 1;
     cnt_where(es, n, st);
     let many = str_eq_ascii(es, t.s, "counters");
     let m = es.vt.len;

@@ -111,8 +111,7 @@ fn append_hyphen(es: Es&, st: i64, face: i64, orient: i64, reverse: bool) -> f64
     if v.k == CV_STR {
         let q = es.strs[v.s];
         var sp = SelP { pos: q.start, end: q.start + q.len };
-        let shown = sp_string(es, sp);
-        let text = es.strs[shown];
+        let text = es.strs[sp_string(es, sp)];
         if reverse {
             var end = text.start + text.len;
             while end > text.start {

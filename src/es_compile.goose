@@ -205,10 +205,6 @@ const OP_BREAK: i64 = 187; // patched breakpoint placeholder
 const OP_ARG_MAP: i64 = 188;  // args slot, slot to keep it in, mask of the shared elements
 const OP_ARG_LOAD: i64 = 189; // hops slot index: replace the parameter's value with the element
 const OP_ARG_SYNC: i64 = 190; // hops slot index: copy the value to the element, keep it
-// Before the tests of a switch: the number of words that follow, the way to the
-// end of the tests, the longest string, and a table with the hash of each case
-// and one more than the way to its test. The tests stay as they are.
-const OP_SWITCH: i64 = 191;
 
 // Binding kinds.
 const BK_VAR: i64 = 0;
@@ -328,6 +324,77 @@ root struct Cs {
     num_consts: dictionary<u64, i32> = dictionary<u64, i32> {},
 }
 
+var shared_cs = Cs {};
+
+fn cs_reset(c: Cs&, relocatable: bool) {
+    c.result_depth = -1;
+    c.has_template_site = false;
+    c.has_resources = false;
+    c.hidden.clear();
+    c.jstack.clear();
+    c.scopes.clear();
+    c.binds.clear();
+    c.bind_map.clear();
+    c.targets.clear();
+    c.patches.clear();
+    c.code.clear();
+    c.relocatable = relocatable;
+    c.refs.clear();
+    c.fctx.clear();
+    c.nfns = 0;
+    c.cur_scope = -1;
+    c.chain_lists.clear();
+    c.names.clear();
+    c.err = false;
+    c.err_msg.clear();
+    c.global_code = true;
+    c.fin_stack.clear();
+    c.withs = 0;
+    c.trusted = false;
+    c.tdz_const = -1;
+    c.let_atom = -1;
+    c.catch_scope = -1;
+    c.once = false;
+    c.lex_scope = -1;
+    c.with_jumps.clear();
+    c.base = 0;
+    c.mark_pc.clear();
+    c.mark_pos.clear();
+    c.block_names.clear();
+    c.block_list.clear();
+    c.num_consts.clear();
+}
+
+fn cs_release(c: Cs&) {
+    if c.code.len > 16384 || c.binds.len > 2048 || c.bind_map.count > 1024 || c.num_consts.count > 1024 {
+        c.hidden = [];
+        c.jstack = [];
+        c.scopes = [];
+        c.binds = [];
+        c.bind_map = dictionary<u64, i64> {};
+        c.targets = [];
+        c.patches = [];
+        c.code = [];
+        c.refs = [];
+        c.fctx = [];
+        c.chain_lists = [];
+        c.names = [];
+        c.err_msg = [];
+        c.fin_stack = [];
+        c.with_jumps = [];
+        c.mark_pc = [];
+        c.mark_pos = [];
+        c.block_names = dictionary<i64, i64> {};
+        c.block_list = [];
+        c.num_consts = dictionary<u64, i32> {};
+    } else {
+        c.code.clear();
+        c.binds.clear();
+        c.bind_map.clear();
+        c.num_consts.clear();
+    }
+}
+
 fn cs_error(c: Cs&, msg: const u8[:]) {
     if !c.err { c.err = true; c.err_msg.clear(); c.err_msg.append(msg); }
 }
@@ -439,7 +506,7 @@ fn plist_patch(c: Cs&, head: i64, target: i64) {
 }
 
 fn const_big(es: Es&, text: i64) -> i64 {
-    let b, _ = big_parse(es, text);
+    let b = big_parse(es, text);
     let id = es.consts.len;
     es.consts.push(val_pack(v_big(b)));
     return id;
@@ -1211,17 +1278,20 @@ var A_THIS_PSEUDO: i64 = -1;
 var A_NEWTARGET_PSEUDO: i64 = -1;
 var A_HOME_PSEUDO: i64 = -1;
 var A_FN_PSEUDO: i64 = -1;
+var A_LET_ATOM: i64 = -1;
 
 fn init_checks(c: Cs&, es: Es&) {
     c.trusted = es.loading_prelude || es.gc_floor == 0;
-    c.let_atom = atom(es, "let");
-    }
+    if A_LET_ATOM < 0 { A_LET_ATOM = atom(es, "let"); }
+    c.let_atom = A_LET_ATOM;
+}
 fn init_compiler_atoms(es: Es&) {
     if A_THIS_PSEUDO >= 0 { return; }
     A_THIS_PSEUDO = atom(es, "this");
     A_NEWTARGET_PSEUDO = atom(es, "%newtarget");
     A_HOME_PSEUDO = atom(es, "%home");
     A_FN_PSEUDO = atom(es, "%fn");
+    A_LET_ATOM = atom(es, "let");
 }
 
 fn emit_this(c: Cs&, es: Es&) {
@@ -1759,7 +1829,7 @@ recursive fn compile_key(c: Cs&, p: const Ps&, es: Es&, key: i64, computed: bool
     let k = p.nodes[key];
     if k.k == N_NUM {
         var s: i64 = 0;
-        if k.a >= 0 { let b, _ = big_parse(es, k.a); s = big_text(es, b, 10); } else { s = num_to_str(es, p.numbers[k.b]); }
+        if k.a >= 0 { let b = big_parse(es, k.a); s = big_text(es, b, 10); } else { s = num_to_str(es, p.numbers[k.b]); }
         emit1(c, OP_STR, intern(es, s));
         return;
     }
@@ -3279,53 +3349,6 @@ recursive fn compile_for_in_of(c: Cs&, p: const Ps&, es: Es&, id: i64, label: i6
     c.targets.pop();
 }
 
-// Equal values have the same. Low bits choose where to look in the table, the others are kept in it.
-fn switch_hash(es: Es&, v: Val) -> i64 {
-    if v.k == VK_STR { return (str_hash(es, v.r) & 0x7FFFFFFF) as! i64; }
-    let bits = f64_bits(v.n + 0.0); // no -0
-    return (((bits ^ (bits >> 32)) * 0x9E3779B97F4A7C15) >> 33) as! i64;
-}
-// The value of a case that is a number or a string, else undefined.
-fn case_value(p: const Ps&, id: i64) -> Val {
-    let n = p.nodes[id];
-    if n.k == N_STR { return v_str(n.a); }
-    if n.k == N_NUM && n.a < 0 { return v_num(p.numbers[n.b]); }
-    if n.k == N_UNARY && n.a == P_MINUS && p.nodes[n.b].k == N_NUM && p.nodes[n.b].a < 0 { return v_num(-p.numbers[p.nodes[n.b].b]); }
-    return v_undef();
-}
-// Few cases are tried one by one as fast. Returns where in c.code the tests begin, or -1 without a table.
-fn begin_switch_table(c: Cs&, p: const Ps&, es: Es&, cases: i64, count: i64) -> i64 {
-    var keys: i64 = 0;
-    var longest: i64 = 0;
-    for i in count {
-        let test = p.nodes[p.lists[cases + i]].a;
-        if test < 0 { continue; }
-        let v = case_value(p, test);
-        if v.k == VK_UNDEF { return -1; }
-        if v.k == VK_STR { longest = max(longest, str_len(es, v.r)); }
-        keys += 1;
-    }
-    if keys < 4 { return -1; }
-    var size: i64 = 8;
-    while size * 2 < keys * 3 { size *= 2; }
-    emit3(c, OP_SWITCH, 2 + size * 2, -1, longest);
-    for _i in size * 2 { emit(c, 0); }
-    return c.code.len;
-}
-fn add_switch_case(c: Cs&, es: Es&, start: i64, words: i64, v: Val) {
-    let table = start - words;
-    let hash = switch_hash(es, v);
-    let mask = words / 2 - 1;
-    var i = hash & mask;
-    while c.code[table + i * 2 + 1] != 0 {
-        // The tests go on from the first of those that look the same.
-        if c.code[table + i * 2] == hash >> 16 { return; }
-        i = (i + 1) & mask;
-    }
-    c.code[table + i * 2] = hash >> 16;
-    c.code[table + i * 2 + 1] = c.code.len - start + 1;
-}
-
 recursive fn compile_switch(c: Cs&, p: const Ps&, es: Es&, id: i64, label: i64) {
     let n = p.nodes[id];
     compile_expr(c, p, es, n.a);
@@ -3375,19 +3398,15 @@ recursive fn compile_switch(c: Cs&, p: const Ps&, es: Es&, id: i64, label: i64) 
     // dispatch
     let jb = c.jstack.len;
     var default_idx: i64 = -1;
-    let op_at = c.code.len;
-    let tests = begin_switch_table(c, p, es, n.b, n.c);
     for i in n.c {
         let cn = p.nodes[p.lists[n.b + i]];
         if cn.a < 0 { default_idx = i; c.jstack.push(-1); continue; }
-        if tests >= 0 { add_switch_case(c, es, tests, tests - op_at - 4, case_value(p, cn.a)); }
         emit(c, OP_DUP);
         compile_expr(c, p, es, cn.a);
         emit(c, OP_SEQ);
         let j = emit_jump(c, OP_JT);
         c.jstack.push(j);
     }
-    if tests >= 0 { c.code[op_at + 2] = c.code.len - tests; }
     let jdefault = emit_jump(c, OP_JMP);
     for i in n.c {
         let cn = p.nodes[p.lists[n.b + i]];
@@ -4086,29 +4105,14 @@ recursive fn compile_class(c: Cs&, p: const Ps&, es: Es&, id: i64, name: i64) {
         emit2(c, OP_SET_VAR, 0, c.binds[inner_name].slot);
         emit(c, OP_SWAP);
     }
-    // Install private methods first, then public methods and instance fields.
-    // Static fields and blocks run last, when every method is there. Their
-    // computed keys still belong to the source order of the second pass, and
-    // wait in unnamed slots behind the class's own names.
-    var next_key = c.scopes[s].nslots;
-    for pass in 3 { for i in n.d {
+    // Install private methods before running any field initializers.
+    for pass in 2 { for i in n.d {
         let mi = p.lists[n.c + i];
         let m = p.nodes[mi];
         if m.d == 1 { continue; }
+        if (pass == 0) != ((m.f & 4) != 0 && m.c != CM_FIELD) { continue; }
         let is_static = (m.f & 1) != 0;
         let computed = (m.f & 2) != 0;
-        let runs = is_static && (m.c == CM_FIELD || m.c == CM_STATIC_BLOCK);
-        let when = if runs { 2 } else if (m.f & 4) != 0 && m.c != CM_FIELD { 0 } else { 1 };
-        if pass == 1 && runs && computed {
-            if inner_name >= 0 { c.binds[inner_name].tdz = TDZ_BEFORE; }
-            compile_key(c, p, es, m.a, true);
-            if inner_name >= 0 { c.binds[inner_name].tdz = TDZ_DONE; }
-            emit2(c, OP_SET_VAR, 0, c.scopes[s].nslots);
-            emit(c, OP_POP);
-            c.scopes[s].nslots += 1;
-            c.code[slots] = c.scopes[s].nslots;
-        }
-        if pass != when { continue; }
         var st: i64 = 0;
         if is_static { st = 1; }
         if m.c == CM_STATIC_BLOCK {
@@ -4117,10 +4121,7 @@ recursive fn compile_class(c: Cs&, p: const Ps&, es: Es&, id: i64, name: i64) {
             continue;
         }
         if (m.f & 4) != 0 { load_plain(c, p.nodes[m.a].a); }
-        else if runs && computed {
-            emit2(c, OP_GET_VAR, 0, next_key);
-            next_key += 1;
-        } else {
+        else {
             if computed && inner_name >= 0 { c.binds[inner_name].tdz = TDZ_BEFORE; }
             compile_key(c, p, es, m.a, computed);
             if inner_name >= 0 { c.binds[inner_name].tdz = TDZ_DONE; }

@@ -14,42 +14,17 @@ const idbDatabases = new Map();   // name -> { name, version, stores: Map, conns
 const idbSet = (o, k, v) => Object.defineProperty(o, k, { value: v, writable: true, enumerable: true, configurable: true });
 
 // -- keys
-// By what an object is, not by its prototype: it can come from another window.
-const idbKeyType = k => {
-  if (typeof k === 'number') return 1;
-  if (typeof k === 'string') return 3;
-  const cls = $.classOf(k); // -1 for what is no object
-  return cls === CLS.date ? 2 : cls === CLS.buffer ? 4 : cls === CLS.array ? 5 : 0;
-};
-const [viewBuffer, viewOffset, viewBytes] = ['buffer', 'byteOffset', 'byteLength'].map(k =>
-  Function.prototype.call.bind(Object.getOwnPropertyDescriptor(DataView.prototype, k).get));
-// The bytes of a buffer or a view in a new buffer, or undefined when they were
-// given away.
-const idbBytes = v => {
-  const kind = $.typedInfo(v, 0);
-  let from = v, at = 0, n;
-  if (kind >= 0) {
-    if ($.typedInfo(v, 5)) return undefined;
-    from = $.typedInfo(v, 1); at = $.typedInfo(v, 2); n = $.typedInfo(v, 3) * KINDS[kind][1];
-  } else if (isDataView(v)) {
-    // These throw when the bytes are gone.
-    try { from = viewBuffer(v); at = viewOffset(v); n = viewBytes(v); } catch { return undefined; }
-  } else {
-    if ($.bufferInfo(v, 0)) return undefined;
-    n = $.bufferLength(v);
-  }
-  const copy = $.buffer(n, ArrayBuffer.prototype);
-  $.bytesCopy(from, at, copy, 0, n);
-  return copy;
-};
+const idbKeyType = k => (typeof k === 'number' ? 1 : k instanceof Date ? 2 : typeof k === 'string' ? 3 : k instanceof ArrayBuffer ? 4 : Array.isArray(k) ? 5 : 0);
 // The key a value is, or undefined when it is none.
 const idbToKey = (v, seen) => {
-  const type = idbKeyType(v);
-  if (type === 1) return Number.isNaN(v) ? undefined : v;
-  if (type === 3) return v;
-  if (type === 2) { const t = Date.prototype.getTime.call(v); return Number.isNaN(t) ? undefined : new Date(t); }
-  if (type === 4 || ArrayBuffer.isView(v)) return idbBytes(v);
-  if (type === 5) {
+  if (typeof v === 'number') return Number.isNaN(v) ? undefined : v;
+  if (typeof v === 'string') return v;
+  if (v instanceof Date) { const t = v.getTime(); return Number.isNaN(t) ? undefined : new Date(t); }
+  // Bytes that were given away are no key.
+  if (v instanceof ArrayBuffer) { try { return v.slice(0); } catch { return undefined; } }
+  if (!ArrayBuffer.isView(v) && $.bufferInfo(v, 1)) return new Uint8Array(v).slice().buffer;
+  if (ArrayBuffer.isView(v)) { try { return new Uint8Array(v.buffer, v.byteOffset, v.byteLength).slice().buffer; } catch { return undefined; } }
+  if (Array.isArray(v) && !$.isProxy(v)) {
     seen = seen || new Set();
     if (seen.has(v)) return undefined;
     seen.add(v);
@@ -81,10 +56,7 @@ const idbCmp = (a, b) => {
   return a.length === b.length ? 0 : a.length < b.length ? -1 : 1;
 };
 // A copy of a key for the page to have.
-const idbOut = k => {
-  const type = idbKeyType(k);
-  return type === 2 ? new Date(k.getTime()) : type === 4 ? idbBytes(k) : type === 5 ? k.map(idbOut) : k;
-};
+const idbOut = k => (k instanceof Date ? new Date(k.getTime()) : k instanceof ArrayBuffer ? k.slice(0) : Array.isArray(k) ? k.map(idbOut) : k);
 
 // -- key paths
 const IDB_IDENT = /^[$A-Z_a-zª-￿][$\wª-￿]*$/;
@@ -136,15 +108,10 @@ const idbFind = (list, key, pk) => {
   }
   return lo;
 };
-// The first entry after all with this key (and primary key).
-const idbPast = (list, key, pk) => {
+// The first entry after all with this key.
+const idbPast = (list, key) => {
   let lo = 0, hi = list.length;
-  while (lo < hi) {
-    const m = (lo + hi) >> 1;
-    let c = idbCmp(list[m].key, key);
-    if (c === 0 && pk !== undefined) c = idbCmp(list[m].pk, pk);
-    if (c <= 0) lo = m + 1; else hi = m;
-  }
+  while (lo < hi) { const m = (lo + hi) >> 1; if (idbCmp(list[m].key, key) <= 0) lo = m + 1; else hi = m; }
   return lo;
 };
 const idbClone = v => serialize(v, [], "'put' on 'IDBObjectStore'", true);
@@ -164,9 +131,12 @@ const idbUpdate = t => {
     const indexes = [...store.indexes.values()].map(({name,keyPath,multiEntry,unique}) =>
       ({name,keyPath,multiEntry,unique}));
     const metadata = {name,keyPath,autoIncrement,next,indexes};
+    const old = new Set(schema ? [] : saved.records);
     const put = [], remove = [];
-    for (const rec of schema ? store.records : saved.put) put.push([idbRecordKey(rec),wire(rec.value)]);
-    if (!schema) for (const rec of saved.removed) remove.push(idbRecordKey(rec));
+    for (const rec of store.records) {
+      if (!old.delete(rec)) put.push([idbRecordKey(rec),wire(rec.value)]);
+    }
+    for (const rec of old) remove.push(idbRecordKey(rec));
     stores.push({key:name,metadata,put,remove});
   }
   return {version:t.db.version,schema,stores};
@@ -290,9 +260,7 @@ const idbQuery = (q, what, needed) => {
   const k = idbKey(q, what);
   return { lower: k, upper: k, lowerOpen: false, upperOpen: false };
 };
-// Where the entries in a range start and end.
-const idbFrom = (list, r) => (!r || r.lower === undefined ? 0 : r.lowerOpen ? idbPast(list, r.lower) : idbFind(list, r.lower));
-const idbTo = (list, r) => (!r || r.upper === undefined ? list.length : r.upperOpen ? idbFind(list, r.upper) : idbPast(list, r.upper));
+const idbFirstIn = (list, r) => (r && r.lower !== undefined ? idbFind(list, r.lower) : 0);
 
 // -- requests
 class IDBRequest extends EventTarget {
@@ -490,11 +458,6 @@ const idbAbort = (tx, error) => {
   const made = new Set(t.mode === 'versionchange' ? t.db.stores.values() : []);
   for (const store of t.dropped || []) made.add(store);
   for (const [store, saved] of t.undo) {
-    const { steps } = saved;
-    for (let i = steps.length - 4; i >= 0; i -= 4) {
-      const list = steps[i], at = steps[i + 1], old = steps[i + 2], added = steps[i + 3];
-      if (old) list.splice(at, added ? 1 : 0, old); else list.splice(at, 1);
-    }
     for (const ix of [...store.indexes.values(), ...(store.dropped || [])]) ix.gone = true;
     store.dropped = null;
     store.records = saved.records; store.next = saved.next; store.indexes = saved.ixmap; store.built = saved.built;
@@ -530,6 +493,7 @@ const idbAbort = (tx, error) => {
     if (t.after) t.after(false);
   });
 };
+// Note what a store holds before a transaction first changes it.
 const idbWriting = (tx, store, what) => {
   idbThere(store, null, what);
   const t = idbActive(tx, what);
@@ -541,21 +505,11 @@ const idbThere = (store, ix, what) => {
   if (store.gone || ix && ix.gone) throw idbErr('InvalidStateError', `Failed to execute '${what}': The ${store.gone ? 'object store' : 'index'} has been deleted.`);
 };
 const idbReads = (s, what) => { idbThere(s.store, s.ix, what); return idbActive(s.tx, what); };
-// Notes what a store holds before a transaction first changes it: the lists
-// themselves. Changes to one entry are made in place, each with a step to undo
-// it (list, place, old entry, new entry). Larger changes make a new list.
 const idbSave = (tx, store) => {
   const t = IDB.get(tx);
-  let saved = t.undo.get(store);
-  if (!saved) t.undo.set(store, saved = { records: store.records, next: store.next, ixmap: new Map(store.indexes), built: new Set(store.built), indexes: new Map([...store.built].map(ix => [ix, ix.entries])), steps: [], put: new Set(), removed: new Set() });
-  return saved;
+  if (t.undo.has(store)) return;
+  t.undo.set(store, { records: store.records.slice(), next: store.next, ixmap: new Map(store.indexes), built: new Set(store.built), indexes: new Map([...store.built].map(ix => [ix, ix.entries.slice()])) });
 };
-const idbChange = (saved, list, at, old, added) => {
-  if (added) list.splice(at, old ? 1 : 0, added); else list.splice(at, 1);
-  saved.steps.push(list, at, old, added);
-};
-// The host only hears of records that were there before or are there after.
-const idbRemoved = (saved, rec) => { if (!saved.put.delete(rec)) saved.removed.add(rec); };
 
 // -- stores and indexes
 const idbStore = (name, keyPath, autoIncrement) => ({ name, keyPath, autoIncrement, records: [], next: 1, indexes: new Map(), built: new Set() });
@@ -570,28 +524,14 @@ const idbIndexKeys = (ix, value) => {
   const k = idbToKey(v);
   return k === undefined ? [] : [k];
 };
-// Takes the records of a range out of the indexes. A few are found by the keys
-// in their values; for many it is faster to go through the index once.
-const idbUnindex = (saved, store, gone, r) => {
-  for (const ix of store.built) {
-    const list = ix.entries;
-    if (gone.length * 16 >= list.length) { ix.entries = list.filter(e => !idbInRange(r, e.pk)); continue; }
-    for (const rec of gone) for (const k of idbIndexKeys(ix, idbValue(rec.value))) {
-      const at = idbFind(list, k, rec.key);
-      idbChange(saved, list, at, list[at]);
-    }
-  }
-};
-const idbDeleteRange = (saved, store, r) => {
-  const list = store.records, from = idbFrom(list, r), gone = list.slice(from, idbTo(list, r));
-  if (!gone.length) return;
-  idbUnindex(saved, store, gone, r);
-  if (gone.length === 1) idbChange(saved, list, from, gone[0]);
-  else { store.records = list.slice(); store.records.splice(from, gone.length); }
-  for (const rec of gone) idbRemoved(saved, rec);
+const idbUnindex = (store, pk) => { for (const ix of store.built) if (ix.entries.length) ix.entries = ix.entries.filter(e => idbCmp(e.pk, pk) !== 0); };
+const idbDeleteRange = (store, r) => {
+  const keep = [];
+  for (const rec of store.records) { if (idbInRange(r, rec.key)) idbUnindex(store, rec.key); else keep.push(rec); }
+  store.records = keep;
 };
 // Store a value (add: not over another).
-const idbPut = (saved, store, value, key, add) => {
+const idbPut = (store, value, key, add) => {
   const clone = idbValue(idbClone(value)), next = store.next;
   if (key === undefined && store.keyPath !== null) key = idbKeyAtPath(clone, store.keyPath);
   if (key === undefined) {
@@ -609,11 +549,10 @@ const idbPut = (saved, store, value, key, add) => {
     if (ix.unique) for (const k of ks) { const i = idbFind(ix.entries, k); if (i < ix.entries.length && idbCmp(ix.entries[i].key, k) === 0 && idbCmp(ix.entries[i].pk, key) !== 0) { store.next = next; throw idbErr('ConstraintError', 'Unable to add key to index \'' + ix.name + '\': at least one key does not satisfy the uniqueness requirements.'); } }
     keys.set(ix, ks);
   }
-  const old = there ? store.records[at] : undefined, rec = { key, value: idbClone(clone) };
-  if (old) { idbUnindex(saved, store, [old], { lower: key, upper: key }); idbRemoved(saved, old); }
-  idbChange(saved, store.records, at, old, rec);
-  saved.put.add(rec);
-  for (const [ix, ks] of keys) for (const k of ks) idbChange(saved, ix.entries, idbFind(ix.entries, k, key), undefined, { key: k, pk: key });
+  if (there) idbUnindex(store, key);
+  const rec = { key, value: idbClone(clone) };
+  if (there) store.records[at] = rec; else store.records.splice(at, 0, rec);
+  for (const [ix, ks] of keys) for (const k of ks) ix.entries.splice(idbFind(ix.entries, k, key), 0, { key: k, pk: key });
   return idbOut(key);
 };
 const idbBuildIndex = (store, ix) => {
@@ -662,19 +601,19 @@ class IDBObjectStore {
     need(1, arguments, "'delete' on 'IDBObjectStore'");
     idbWriting(s.tx, s.store, "delete' on 'IDBObjectStore");
     const r = idbQuery(q, "delete' on 'IDBObjectStore", true);
-    return idbQueue(s.tx, this, () => { idbDeleteRange(idbSave(s.tx, s.store), s.store, r); return undefined; });
+    return idbQueue(s.tx, this, () => { idbSave(s.tx, s.store); idbDeleteRange(s.store, r); return undefined; });
   }
   clear() {
     const s = idbOwn(this, IDBObjectStore);
     idbWriting(s.tx, s.store, "clear' on 'IDBObjectStore");
-    return idbQueue(s.tx, this, () => { idbDeleteRange(idbSave(s.tx, s.store), s.store, null); return undefined; });
+    return idbQueue(s.tx, this, () => { idbSave(s.tx, s.store); s.store.records = []; for (const ix of s.store.built) ix.entries = []; return undefined; });
   }
-  get(q) { const s = idbOwn(this, IDBObjectStore); need(1, arguments, "'get' on 'IDBObjectStore'"); idbReads(s, "get' on 'IDBObjectStore"); const r = idbQuery(q, "get' on 'IDBObjectStore", true); return idbQueue(s.tx, this, () => { const rec = s.store.records[idbFrom(s.store.records, r)]; return rec && idbInRange(r, rec.key) ? idbValue(rec.value) : undefined; }); }
-  getKey(q) { const s = idbOwn(this, IDBObjectStore); need(1, arguments, "'getKey' on 'IDBObjectStore'"); idbReads(s, "getKey' on 'IDBObjectStore"); const r = idbQuery(q, "getKey' on 'IDBObjectStore", true); return idbQueue(s.tx, this, () => { const rec = s.store.records[idbFrom(s.store.records, r)]; return rec && idbInRange(r, rec.key) ? idbOut(rec.key) : undefined; }); }
+  get(q) { const s = idbOwn(this, IDBObjectStore); need(1, arguments, "'get' on 'IDBObjectStore'"); idbReads(s, "get' on 'IDBObjectStore"); const r = idbQuery(q, "get' on 'IDBObjectStore", true); return idbQueue(s.tx, this, () => { const rec = s.store.records[idbFirstIn(s.store.records, r)]; return rec && idbInRange(r, rec.key) ? idbValue(rec.value) : undefined; }); }
+  getKey(q) { const s = idbOwn(this, IDBObjectStore); need(1, arguments, "'getKey' on 'IDBObjectStore'"); idbReads(s, "getKey' on 'IDBObjectStore"); const r = idbQuery(q, "getKey' on 'IDBObjectStore", true); return idbQueue(s.tx, this, () => { const rec = s.store.records[idbFirstIn(s.store.records, r)]; return rec && idbInRange(r, rec.key) ? idbOut(rec.key) : undefined; }); }
   getAll(q = undefined, count = undefined) { return idbGetAll(this, q, count, false, 'getAll'); }
   getAllKeys(q = undefined, count = undefined) { return idbGetAll(this, q, count, true, 'getAllKeys'); }
   getAllRecords(options = {}) { return idbGetAllRecords(this, options); }
-  count(q = undefined) { const s = idbOwn(this, IDBObjectStore); idbReads(s, "count' on 'IDBObjectStore"); const r = idbQuery(q, "count' on 'IDBObjectStore", false); return idbQueue(s.tx, this, () => idbTo(s.store.records, r) - idbFrom(s.store.records, r)); }
+  count(q = undefined) { const s = idbOwn(this, IDBObjectStore); idbReads(s, "count' on 'IDBObjectStore"); const r = idbQuery(q, "count' on 'IDBObjectStore", false); return idbQueue(s.tx, this, () => s.store.records.filter(rec => idbInRange(r, rec.key)).length); }
   openCursor(q = undefined, dir = 'next') { return idbOpenCursor(this, q, dir, false); }
   openKeyCursor(q = undefined, dir = 'next') { return idbOpenCursor(this, q, dir, true); }
   index(name) {
@@ -741,7 +680,7 @@ const idbWrite = (os, value, key, add, what) => {
     else if (!st.autoIncrement) throw idbErr('DataError', `Failed to execute '${where}': Evaluating the object store's key path did not yield a value.`);
     else if (Array.isArray(st.keyPath) || !idbCanInject(clone, st.keyPath)) throw idbErr('DataError', `Failed to execute '${where}': A generated key could not be inserted into the value.`);
   }
-  return idbQueue(s.tx, os, () => idbPut(idbSave(s.tx, st), st, clone, key, add));
+  return idbQueue(s.tx, os, () => { idbSave(s.tx, st); return idbPut(st, clone, key, add); });
 };
 // Index entries are sorted by key, then primary key. Both unique
 // directions choose the first primary key in each group.
@@ -751,14 +690,9 @@ const idbCount = (v, where) => {
   if (!(n >= 0 && n <= 4294967295)) throw new TypeError(`Failed to execute '${where}': Value is outside the 'unsigned long' value range.`);
   return n || Infinity;
 };
-const idbRead = (list, r, dir, n, ix) => {
-  const from = idbFrom(list, r), to = idbTo(list, r), back = dir.startsWith('prev');
-  if (!ix || !dir.endsWith('unique')) return back ? list.slice(Math.max(from, to - n), to).reverse() : list.slice(from, Math.min(to, from + n));
-  const out = [], step = back ? -1 : 1;
-  for (let i = back ? to - 1 : from; i >= from && i < to && out.length < n; i += step) {
-    if (i === from || idbCmp(list[i - 1].key, list[i].key) !== 0) idbSet(out, out.length, list[i]);
-  }
-  return out;
+const idbReadOrder = (list, dir, ix) => {
+  if (ix && dir.endsWith('unique')) list = list.filter((e,i) => !i || idbCmp(list[i - 1].key, e.key) !== 0);
+  return dir.startsWith('prev') ? [...list].reverse() : list;
 };
 const idbGetAll = (src, q, count, keys, what) => {
   const ix = idbIs(src, IDBIndex);
@@ -766,13 +700,16 @@ const idbGetAll = (src, q, count, keys, what) => {
   const where = `${what}' on '${ix ? 'IDBIndex' : 'IDBObjectStore'}`;
   idbReads(s, where);
   let dir = 'next';
-  if (q !== null && typeof q === 'object' && !idbIs(q, IDBKeyRange) && !Array.isArray(q) && !idbKeyType(q) && !ArrayBuffer.isView(q)) { count = q.count; dir = q.direction === undefined ? 'next' : str(q.direction); if (!['next','nextunique','prev','prevunique'].includes(dir)) throw new TypeError('Invalid cursor direction'); q = q.query; }
+  if (q !== null && typeof q === 'object' && !idbIs(q, IDBKeyRange) && !Array.isArray(q) && !(q instanceof Date) && !(q instanceof ArrayBuffer) && !ArrayBuffer.isView(q)) { count = q.count; dir = q.direction === undefined ? 'next' : str(q.direction); if (!['next','nextunique','prev','prevunique'].includes(dir)) throw new TypeError('Invalid cursor direction'); q = q.query; }
   const n = idbCount(count, where);
   const r = idbQuery(q, where, false);
   return idbQueue(s.tx, src, () => {
     const out = [];
     const list = ix ? s.ix.entries : s.store.records;
-    for (const e of idbRead(list, r, dir, n, ix)) {
+    const order = idbReadOrder(list, dir, ix);
+    for (const e of order) {
+      if (out.length >= n) break;
+      if (!idbInRange(r, e.key)) continue;
       if (ix) { const rec = s.store.records[idbFind(s.store.records, e.pk)]; idbSet(out, out.length, keys ? idbOut(e.pk) : idbValue(rec.value)); }
       else idbSet(out, out.length, keys ? idbOut(e.key) : idbValue(e.value));
     }
@@ -794,7 +731,10 @@ const idbGetAllRecords = (src, options = {}) => {
   return idbQueue(s.tx, src, () => {
     const out = [];
     const list = ix ? s.ix.entries : s.store.records;
-    for (const e of idbRead(list, r, dir, n, ix)) {
+    const order = idbReadOrder(list, dir, ix);
+    for (const e of order) {
+      if (out.length >= n) break;
+      if (!idbInRange(r, e.key)) continue;
       if (ix) {
         const rec = s.store.records[idbFind(s.store.records, e.pk)];
         idbSet(out, out.length, idbMake(IDBRecord, { key: e.key, primaryKey: e.pk, value: idbValue(rec.value) }));
@@ -824,12 +764,12 @@ class IDBIndex {
   get keyPath() { const s = idbOwn(this, IDBIndex), p = s.ix.keyPath; return Array.isArray(p) ? s.path ??= [...p] : p; }
   get multiEntry() { return idbOwn(this, IDBIndex).ix.multiEntry; }
   get unique() { return idbOwn(this, IDBIndex).ix.unique; }
-  get(q) { const s = idbOwn(this, IDBIndex); need(1, arguments, "'get' on 'IDBIndex'"); idbReads(s, "get' on 'IDBIndex"); const r = idbQuery(q, "get' on 'IDBIndex", true); return idbQueue(s.tx, this, () => { const e = s.ix.entries[idbFrom(s.ix.entries, r)]; if (!e || !idbInRange(r, e.key)) return undefined; return idbValue(s.store.records[idbFind(s.store.records, e.pk)].value); }); }
-  getKey(q) { const s = idbOwn(this, IDBIndex); need(1, arguments, "'getKey' on 'IDBIndex'"); idbReads(s, "getKey' on 'IDBIndex"); const r = idbQuery(q, "getKey' on 'IDBIndex", true); return idbQueue(s.tx, this, () => { const e = s.ix.entries[idbFrom(s.ix.entries, r)]; return e && idbInRange(r, e.key) ? idbOut(e.pk) : undefined; }); }
+  get(q) { const s = idbOwn(this, IDBIndex); need(1, arguments, "'get' on 'IDBIndex'"); idbReads(s, "get' on 'IDBIndex"); const r = idbQuery(q, "get' on 'IDBIndex", true); return idbQueue(s.tx, this, () => { const e = s.ix.entries[idbFirstIn(s.ix.entries, r)]; if (!e || !idbInRange(r, e.key)) return undefined; return idbValue(s.store.records[idbFind(s.store.records, e.pk)].value); }); }
+  getKey(q) { const s = idbOwn(this, IDBIndex); need(1, arguments, "'getKey' on 'IDBIndex'"); idbReads(s, "getKey' on 'IDBIndex"); const r = idbQuery(q, "getKey' on 'IDBIndex", true); return idbQueue(s.tx, this, () => { const e = s.ix.entries[idbFirstIn(s.ix.entries, r)]; return e && idbInRange(r, e.key) ? idbOut(e.pk) : undefined; }); }
   getAll(q = undefined, count = undefined) { return idbGetAll(this, q, count, false, 'getAll'); }
   getAllKeys(q = undefined, count = undefined) { return idbGetAll(this, q, count, true, 'getAllKeys'); }
   getAllRecords(options = {}) { return idbGetAllRecords(this, options); }
-  count(q = undefined) { const s = idbOwn(this, IDBIndex); idbReads(s, "count' on 'IDBIndex"); const r = idbQuery(q, "count' on 'IDBIndex", false); return idbQueue(s.tx, this, () => idbTo(s.ix.entries, r) - idbFrom(s.ix.entries, r)); }
+  count(q = undefined) { const s = idbOwn(this, IDBIndex); idbReads(s, "count' on 'IDBIndex"); const r = idbQuery(q, "count' on 'IDBIndex", false); return idbQueue(s.tx, this, () => s.ix.entries.filter(e => idbInRange(r, e.key)).length); }
   openCursor(q = undefined, dir = 'next') { return idbOpenCursor(this, q, dir, false); }
   openKeyCursor(q = undefined, dir = 'next') { return idbOpenCursor(this, q, dir, true); }
 }
@@ -878,14 +818,14 @@ class IDBCursor {
     const pk = c.ix ? c.pk : c.key;
     const clone = idbCopy(c.tx, value, what);
     if (c.store.keyPath !== null) { const k = idbKeyAtPath(clone, c.store.keyPath); if (k === undefined || idbCmp(k, pk) !== 0) throw idbErr('DataError', "Failed to execute 'update' on 'IDBCursor': The effective object store of this cursor uses in-line keys and evaluating the key path of the value parameter results in a different value than the cursor's effective key."); }
-    return idbQueue(c.tx, this, () => idbPut(idbSave(c.tx, c.store), c.store, clone, c.store.keyPath !== null ? undefined : pk, false));
+    return idbQueue(c.tx, this, () => { idbSave(c.tx, c.store); return idbPut(c.store, clone, c.store.keyPath !== null ? undefined : pk, false); });
   }
   delete() {
     const c = idbOwn(this, IDBCursor);
     idbCursorUsable(c, "delete' on 'IDBCursor", true);
     if (c.keyOnly || !c.got) throw idbErr('InvalidStateError', "Failed to execute 'delete' on 'IDBCursor': The cursor is being iterated or has iterated past its end.");
     const pk = c.ix ? c.pk : c.key;
-    return idbQueue(c.tx, this, () => { idbDeleteRange(idbSave(c.tx, c.store), c.store, { lower: pk, upper: pk, lowerOpen: false, upperOpen: false }); return undefined; });
+    return idbQueue(c.tx, this, () => { idbSave(c.tx, c.store); idbDeleteRange(c.store, { lower: pk, upper: pk, lowerOpen: false, upperOpen: false }); return undefined; });
   }
 }
 tag(IDBCursor, 'IDBCursor');
@@ -923,25 +863,51 @@ const idbCursorReady = (c, what) => {
 const idbCursorMove = (c, toKey, toPk, n) => {
   const list = c.ix ? c.ix.entries : c.store.records;
   const fwd = /^next/.test(c.dir), unique = /unique/.test(c.dir);
-  // The entries that can follow are those in the range, past the last one and
-  // from the one asked for.
-  let from = idbFrom(list, c.range), to = idbTo(list, c.range), found = null, steps = n;
-  const pk = c.ix && !unique ? c.pk : undefined, askedPk = toPk === null ? undefined : toPk;
+  const pkOf = e => (c.ix ? e.pk : e.key);
+  const after = e => {
+    if (!idbInRange(c.range, e.key)) return false;
+    if (c.key === undefined) return true;
+    let k = idbCmp(e.key, c.key);
+    if (!fwd) k = -k;
+    if (toKey !== null) {
+      let t = idbCmp(e.key, toKey); if (!fwd) t = -t;
+      if (t < 0) return false;
+      if (t === 0 && toPk !== null) { let p = idbCmp(pkOf(e), toPk); if (!fwd) p = -p; return p >= 0; }
+    }
+    if (k > 0) return true;
+    if (k < 0 || unique) return false;
+    if (!c.ix) return false;
+    let p = idbCmp(e.pk, c.pk); if (!fwd) p = -p;
+    return p > 0;
+  };
+  let found = null;
   c.outKey = c.outPk = undefined;
+  // Start where the first that can follow is.
+  let at;
   if (fwd) {
-    if (c.key !== undefined) from = Math.max(from, idbPast(list, c.key, pk));
-    if (toKey !== null) from = Math.max(from, idbFind(list, toKey, askedPk));
+    at = c.range && c.range.lower !== undefined ? idbFind(list, c.range.lower) : 0;
+    if (c.key !== undefined) at = Math.max(at, c.ix && !unique ? idbFind(list, c.key, c.pk) : idbFind(list, c.key));
+    if (toKey !== null) at = Math.max(at, idbFind(list, toKey));
   } else {
-    if (c.key !== undefined) to = Math.min(to, idbFind(list, c.key, pk));
-    if (toKey !== null) to = Math.min(to, idbPast(list, toKey, askedPk));
+    at = (c.range && c.range.upper !== undefined ? idbPast(list, c.range.upper) : list.length) - 1;
+    if (c.key !== undefined) at = Math.min(at, idbPast(list, c.key) - 1);
+    if (toKey !== null) at = Math.min(at, idbPast(list, toKey) - 1);
   }
-  for (; steps > 0 && from < to; steps--) {
-    if (fwd) { found = list[from]; from = unique ? idbPast(list, found.key) : from + 1; }
-    // Backwards, too, it is the first of those with the same key.
-    else { to = unique ? idbFind(list, list[to - 1].key) : to - 1; found = list[to]; }
+  let steps = n;
+  for (; at >= 0 && at < list.length; at += fwd ? 1 : -1) {
+    const e = list[at];
+    if (!after(e)) { if (c.range && !idbInRange(c.range, e.key) && (fwd ? c.range.upper !== undefined && idbCmp(e.key, c.range.upper) >= 0 : c.range.lower !== undefined && idbCmp(e.key, c.range.lower) <= 0)) break; continue; }
+    if (!fwd && unique) {
+      // the first of those with the same key
+      const first = list[idbFind(list, e.key)];
+      if (first !== e) continue;
+    }
+    found = e;
+    c.key = e.key; c.pk = c.ix ? e.pk : undefined;
+    toKey = null; toPk = null;
+    if (--steps === 0) break;
   }
   if (!found || steps > 0) { c.key = undefined; c.got = false; c.value = undefined; return false; }
-  c.key = found.key; c.pk = c.ix ? found.pk : undefined;
   c.got = true;
   if (!c.keyOnly) { const rec = c.ix ? c.store.records[idbFind(c.store.records, found.pk)] : found; c.value = idbValue(rec.value); }
   return true;

@@ -2,8 +2,7 @@
 // bytes a pixel, not multiplied by alpha). The interfaces are in
 // web/9-canvas.js; what they pass is lists of numbers, kept in Es.cv_num while
 // a call runs. A path is its commands one after the other: 0 x y moves, 1 x y
-// draws a line, 2 and 3 curves with one and two control points, 4 closes, and
-// 5 face glyph size x y draws a letter from the glyph cache at that pen.
+// draws a line, 2 and 3 curves with one and two control points, 4 closes.
 import ks_paint;
 import ks_svg;
 import ks_bidi;
@@ -15,9 +14,6 @@ const CV_LINEAR: i64 = 1;
 const CV_RADIAL: i64 = 2;
 const CV_CONIC: i64 = 3;
 const CV_IMAGE: i64 = 4;
-const CV_AREA: i64 = 1 << 24; // how many pixels are worked on at a time
-const CV_BLUR: f64 = 532.0; // how far Chromium blurs at most, and the shadows of canvas shapes
-const CV_SHAPE_BLUR: f64 = 135.0;
 const CV_SMOOTH: f64 = 0.92; // the cosine of the sharpest turn inside a curve
 
 // Reads a list into Es.cv_num: where it starts, and how long it is.
@@ -36,7 +32,6 @@ fn cv_args(op: f64) -> i64 {
     if op == 2.0 { return 4; }
     if op == 3.0 { return 6; }
     if op == 4.0 { return 0; }
-    if op == 5.0 { return 5; }
     return 2;
 }
 // The path's edges as segments. (`close`: every subpath, as filling does;
@@ -68,8 +63,6 @@ fn cv_flatten(es: Es&, from: i64, n: i64, close: bool) {
             // what follows without a move starts here again
             open = false;
             if i + 1 < from + n && es.cv_num[i + 1] != 0.0 { open = true; }
-        } else if op == 5.0 {
-            // has no edges: cv_letters looks after it
         } else {
             let a = es.cv_num[i + 1]; let b = es.cv_num[i + 2]; let c = es.cv_num[i + 3]; let d = es.cv_num[i + 4];
             var e = c; var f = d;
@@ -108,17 +101,6 @@ fn cv_cover(es: Es&, x0: f64, y0: f64, w: i64, h: i64, evenodd: bool, also: bool
 // The same for the columns l..r and rows t..b of a region w wide, with the
 // numbers that the whole region would have there.
 fn cv_cover_part(es: Es&, x0: f64, y0: f64, w: i64, l: i64, t: i64, r: i64, b: i64, evenodd: bool, also: bool) {
-    let rows = max(1, CV_AREA / 4 / (w + 2));
-    let from = es.cv_cov.len - (r - l) * (b - t);
-    var top = t;
-    while top < b {
-        let end = min(b, top + rows);
-        cv_cover_rows(es, x0, y0, w, l, top, r, end, evenodd, also, from + (top - t) * (r - l));
-        top = end;
-    }
-}
-// Some of its rows. What they are multiplied with starts at Es.cv_cov[at].
-fn cv_cover_rows(es: Es&, x0: f64, y0: f64, w: i64, l: i64, t: i64, r: i64, b: i64, evenodd: bool, also: bool, at: i64) {
     let row = w + 2;
     es.acc.clear();
     es.acc.resize(row * (b - t), 0.0);
@@ -127,6 +109,7 @@ fn cv_cover_rows(es: Es&, x0: f64, y0: f64, w: i64, l: i64, t: i64, r: i64, b: i
         acc_rows(es, row, t, b, es.segs[i] - x0, es.segs[i + 1] - y0, es.segs[i + 2] - x0, es.segs[i + 3] - y0);
         i += 4;
     }
+    let at = es.cv_cov.len - (r - l) * (b - t);
     for y in b - t {
         var sum = 0.0;
         for x in l { sum += es.acc[y * row + x]; }
@@ -138,50 +121,6 @@ fn cv_cover_rows(es: Es&, x0: f64, y0: f64, w: i64, l: i64, t: i64, r: i64, b: i
             if c < 0.0005 { c = 0.0; }
             if also { es.cv_cov[at + y * (r - l) + x] = es.cv_cov[at + y * (r - l) + x] * c; } else { es.cv_cov.push(c); }
         }
-    }
-}
-// The pictures of the letters in the path at Es.cv_num[from..from + n], moved by
-// (dx, dy), as three numbers each at the end of Es.cv_num: which, and where its
-// corner goes. They are at quarters of a pixel across and at whole ones down, as
-// in Chromium. How many there are.
-fn cv_letters(es: Es&, from: i64, n: i64, dx: f64, dy: f64) -> i64 {
-    var many: i64 = 0;
-    var i = from;
-    while i < from + n {
-        let op = es.cv_num[i];
-        if op == 5.0 && i + 5 < from + n {
-            let x = es.cv_num[i + 4] + dx; let y = es.cv_num[i + 5] + dy;
-            if abs_f(x) < 1.0e8 && abs_f(y) < 1.0e8 {
-                let quarters = r0(x * 4.0);
-                let left = floor(quarters / 4.0);
-                let picture = glyph_image(es, es.cv_num[i + 1] as! i64, es.cv_num[i + 2] as! i64, es.cv_num[i + 3], (quarters - left * 4.0) as! i64);
-                let m = es.gimgs[picture];
-                if m.w > 0 {
-                    es.cv_num.push(picture as f64);
-                    es.cv_num.push(left + (m.left as f64));
-                    es.cv_num.push(r0(y) - (m.top as f64));
-                    many += 1;
-                }
-            }
-        }
-        i += cv_args(op) + 1;
-    }
-    return many;
-}
-// Adds letters from cv_letters to the w x h numbers at the end of Es.cv_cov,
-// whose corner is the pixel (x0, y0).
-fn cv_cover_letters(es: Es&, from: i64, many: i64, x0: i64, y0: i64, w: i64, h: i64) {
-    let at = es.cv_cov.len - w * h;
-    for i in many {
-        let m = es.gimgs[es.cv_num[from + i * 3] as! i64];
-        let x = (es.cv_num[from + i * 3 + 1] as! i64) - x0; let y = (es.cv_num[from + i * 3 + 2] as! i64) - y0;
-        for yy in max(0, -y)..min(m.h, h - y) { for xx in max(0, -x)..min(m.w, w - x) {
-            let ink = es.gcov[m.at + yy * m.w + xx];
-            if ink == 0 { continue; }
-            let k = at + (y + yy) * w + x + xx;
-            let there = es.cv_cov[k];
-            es.cv_cov[k] = there + (1.0 - there) * (ink as f64) / 255.0;
-        } }
     }
 }
 // The colour at paint position t: red, green, blue and alpha, not multiplied.
@@ -507,83 +446,8 @@ fn cv_mix(es: Es&, at: i64, fp: i64, op: i64, r: f64, g: f64, b: f64, a: f64, cl
     if na < 0.001 { put_px(es, at, 0, 0, 0, 0); return; }
     put_px(es, at, clamp8(nr / na * 255.0), clamp8(ng / na * 255.0), clamp8(nb / na * 255.0), clamp8(na * 255.0));
 }
-// Blurs `many` lines of `cov` from `at` on, `apart` from each other, along
-// themselves: `n` numbers of each, `step` apart, of which only from..to are not
-// zero. Three averages are near enough to a Gaussian, and as fast for any size.
-// They have room beyond both ends, so that nothing gets lost there in between.
-fn cv_blur_lines(es: Es&, cov: f64[:], at: i64, many: i64, apart: i64, n: i64, step: i64, from: i64, to: i64, sigma: f64) {
-    const TOGETHER: i64 = 16; // lines at a time
-    let d = floor(sigma * 3.0 * 2.5066282746310002 / 4.0 + 0.5) as! i64;
-    let reach = d * 3 / 2;
-    // Place 0 of the room stands for the number `first`.
-    let first = from - reach - d;
-    let len = to - from + (reach + d) * 2;
-    es.acc.clear();
-    es.acc.resize((len * 2 + 1) * TOGETHER, 0.0);
-    let half = len * TOGETHER;
-    let sums = es.acc[half * 2..half * 2 + TOGETHER];
-    var done: i64 = 0;
-    while done < many {
-        let lines = min(TOGETHER, many - done);
-        let start = at + done * apart;
-        for i in half { es.acc[i] = 0.0; }
-        for i in from..to { for k in lines { es.acc[(i - first) * TOGETHER + k] = cov[start + i * step + k * apart]; } }
-        for turn in 3 {
-            // An even average has no middle: one leans left, the next one right,
-            // and the last one is wider by one.
-            var lo = d / 2; var hi = d - lo - 1;
-            if d % 2 == 0 && turn == 1 { lo = d / 2 - 1; hi = d / 2; }
-            if d % 2 == 0 && turn == 2 { hi = d / 2; }
-            let share = 1.0 / ((lo + hi + 1) as f64);
-            let a = es.acc[if turn == 1 { half } else { 0 }..if turn == 1 { half * 2 } else { half }];
-            let b = es.acc[if turn == 1 { 0 } else { half }..if turn == 1 { half } else { half * 2 }];
-            for k in TOGETHER { sums[k] = 0.0; }
-            for i in lo..len - hi {
-                let enter = a[(i + hi) * TOGETHER..(i + hi + 1) * TOGETHER];
-                let leave = a[(i - lo) * TOGETHER..(i - lo + 1) * TOGETHER];
-                let out_ = b[i * TOGETHER..(i + 1) * TOGETHER];
-                for k in TOGETHER {
-                    let sum = sums[k] + enter[k];
-                    out_[k] = sum * share;
-                    sums[k] = sum - leave[k];
-                }
-            }
-        }
-        for i in max(0, from - reach)..min(n, to + reach) { for k in lines {
-            let v = es.acc[half + (i - first) * TOGETHER + k];
-            // what is left of the sums where there is nothing
-            cov[start + i * step + k * apart] = if v < 0.000001 { 0.0 } else { v };
-        } }
-        done += lines;
-    }
-}
-// How much of a blurred edge at 0 is still there at x: three averages, each two
-// sigma wide, as one curve.
-fn cv_soft_edge(x: f64, sigma: f64) -> f64 {
-    let t = x / (sigma * 2.0);
-    if t >= 1.5 { return 0.0; }
-    if t <= -1.5 { return 1.0; }
-    if t > 0.5 { let u = 1.5 - t; return u * u * u / 6.0; }
-    if t < -0.5 { let u = 1.5 + t; return 1.0 - u * u * u / 6.0; }
-    return 0.5 - 0.75 * t + t * t * t / 3.0;
-}
-// The strength of a rectangle's blurred shadow, pushed onto Es.cv_cov for the
-// w x h pixels from (x0, y0) on. It is that of a row times that of a column.
-fn cv_soft_rect(es: Es&, left: f64, top: f64, right: f64, bottom: f64, x0: f64, y0: f64, w: i64, h: i64, sigma: f64, alpha: f64) {
-    es.acc.clear();
-    for x in w {
-        let at = x0 + (x as f64) + 0.5;
-        es.acc.push(cv_soft_edge(at - right, sigma) - cv_soft_edge(at - left, sigma));
-    }
-    for y in h {
-        let at = y0 + (y as f64) + 0.5;
-        let part = (cv_soft_edge(at - bottom, sigma) - cv_soft_edge(at - top, sigma)) * alpha;
-        for x in w { es.cv_cov.push(es.acc[x] * part); }
-    }
-}
-// Blurs the w x h numbers at the end of Es.cv_cov, no further than Chromium does.
-fn cv_blur(es: Es&, w: i64, h: i64, wanted: f64) {
-    let sigma = min(wanted, CV_BLUR);
+// Blurs the w x h numbers at the end of Es.cv_cov.
+fn cv_blur(es: Es&, w: i64, h: i64, sigma: f64) {
     let reach = ceil_f(sigma * 3.0) as! i64;
     let at = es.cv_cov.len - w * h;
     let cov = es.cv_cov[at..at + w * h];
@@ -602,12 +466,6 @@ fn cv_blur(es: Es&, w: i64, h: i64, wanted: f64) {
         }
     }
     if ix1 <= ix0 || iy1 <= iy0 { return; }
-    if sigma >= 2.0 {
-        cv_blur_lines(es, cov, iy0 * w, iy1 - iy0, w, w, 1, ix0, ix1, sigma);
-        let left = max(0, ix0 - reach);
-        cv_blur_lines(es, cov, left, min(w, ix1 + reach) - left, 1, h, w, iy0, iy1, sigma);
-        return;
-    }
     es.acc.clear();
     var total = 0.0;
     for i in reach * 2 + 1 { let d = (i - reach) as f64; let k = m_exp(-d * d / (2.0 * sigma * sigma)); es.acc.push(k); total += k; }
@@ -665,17 +523,7 @@ fn cv_clip_box(es: const Es&, from: i64, n: i64, l: i64, t: i64, r: i64, b: i64)
 // Are the segments a rectangle of whole pixels? With its sides, which can lie
 // outside the canvas.
 fn cv_whole_rect(es: const Es&) -> bool, i64, i64, i64, i64 {
-    let upright, x0, y0, x1, y1 = cv_upright_rect(es);
-    let whole = upright &&
-                x0 == floor(x0) && x1 == floor(x1) && y0 == floor(y0) && y1 == floor(y1) &&
-                abs_f(x0) < 1.0e8 && abs_f(x1) < 1.0e8 && abs_f(y0) < 1.0e8 && abs_f(y1) < 1.0e8;
-    if !whole { return false, 0, 0, 0, 0; }
-    return true, x0 as! i64, y0 as! i64, x1 as! i64, y1 as! i64;
-}
-// Are the segments one rectangle that isn't turned? Its left, top, right and
-// bottom.
-fn cv_upright_rect(es: const Es&) -> bool, f64, f64, f64, f64 {
-    if es.segs.len != 16 { return false, 0.0, 0.0, 0.0, 0.0; }
+    if es.segs.len != 16 { return false, 0, 0, 0, 0; }
     let s = es.segs[0..16];
     let closed = s[2] == s[4] && s[3] == s[5] && s[6] == s[8] && s[7] == s[9] &&
                  s[10] == s[12] && s[11] == s[13] && s[14] == s[0] && s[15] == s[1];
@@ -683,10 +531,14 @@ fn cv_upright_rect(es: const Es&) -> bool, f64, f64, f64, f64 {
                    s[9] == s[11] && s[8] != s[10] && s[12] == s[14] && s[13] != s[15]) ||
                   (s[0] == s[2] && s[1] != s[3] && s[5] == s[7] && s[4] != s[6] &&
                    s[8] == s[10] && s[9] != s[11] && s[13] == s[15] && s[12] != s[14]);
-    if !closed || !rect_hv { return false, 0.0, 0.0, 0.0, 0.0; }
+    if !closed || !rect_hv { return false, 0, 0, 0, 0; }
     let x0 = min(s[0], s[8]); let x1 = max(s[0], s[8]);
     let y0 = min(s[1], s[9]); let y1 = max(s[1], s[9]);
-    return x1 > x0 && y1 > y0, x0, y0, x1, y1;
+    let whole = x1 > x0 && y1 > y0 &&
+                x0 == floor(x0) && x1 == floor(x1) && y0 == floor(y0) && y1 == floor(y1) &&
+                abs_f(x0) < 1.0e8 && abs_f(x1) < 1.0e8 && abs_f(y0) < 1.0e8 && abs_f(y1) < 1.0e8;
+    if !whole { return false, 0, 0, 0, 0; }
+    return true, x0 as! i64, y0 as! i64, x1 as! i64, y1 as! i64;
 }
 // Draws an image whose pixels fall on those of the canvas, without shadow or
 // clip, over what is there or (op 9) in place of it. The path is in es.segs, the
@@ -792,8 +644,7 @@ fn cv_to_space(r0: f64, g0: f64, b0: f64, space: i64) -> f64, f64, f64 {
     if space == 3 { return x, y, z; }
     return to_gamma(x), to_gamma(y), to_gamma(z);
 }
-// from and to: only these rows, counted from the top of what can change.
-recursive fn cv_draw(es: Es&, img: i64, path: Val, paint: Val, stop_list: Val, clips: Val, shadow: Val, dst_buf: Val, src_buf: Val, space: i64, from: i64 = 0, to: i64 = -1) {
+fn cv_draw(es: Es&, img: i64, path: Val, paint: Val, stop_list: Val, clips: Val, shadow: Val, dst_buf: Val, src_buf: Val, space: i64) {
     es.cv_num.clear();
     es.cv_cov.clear();
     let m = es.imgs[img];
@@ -802,8 +653,6 @@ recursive fn cv_draw(es: Es&, img: i64, path: Val, paint: Val, stop_list: Val, c
     let sf, sn = cv_read(es, stop_list);
     let hf, hn = cv_read(es, shadow);
     if qn < 10 || m.w < 1 || m.h < 1 { return; }
-    // Images and patterns have the limit of filters.
-    if hn > 0 { es.cv_num[hf + 2] = min(es.cv_num[hf + 2], if es.cv_num[q] as! i64 == CV_IMAGE { CV_BLUR } else { CV_SHAPE_BLUR }); }
     let hdr = cv_float_surface(es, dst_buf, img);
     let solid = qn == 17 && es.cv_num[q] == 0.0;
     var source: i64 = -1;
@@ -813,15 +662,10 @@ recursive fn cv_draw(es: Es&, img: i64, path: Val, paint: Val, stop_list: Val, c
     let alpha = es.cv_num[q + 1];
     let op = es.cv_num[q + 2] as! i64;
     let evenodd = es.cv_num[q + 3] != 0.0;
-    // Making a picture needs Es.segs and Es.acc, so the letters go first.
-    let letters = es.cv_num.len;
-    let letters_n = cv_letters(es, pf, pn, 0.0, 0.0);
-    let cast = es.cv_num.len;
-    let cast_n = if hn > 0 && letters_n > 0 { cv_letters(es, pf, pn, es.cv_num[hf], es.cv_num[hf + 1]) } else { 0 };
     cv_flatten(es, pf, pn, true);
     // Fast path for integer axis-aligned solid fillRect / clearRect without shadow or active clip.
     let no_clip = clips.k != VK_OBJ || es.objs[clips.r].el_len == 0;
-    if letters_n == 0 && hdr < 0 && hn == 0 && no_clip && qn >= 14 && (es.cv_num[q] as! i64) == CV_SOLID &&
+    if hdr < 0 && hn == 0 && no_clip && qn >= 14 && (es.cv_num[q] as! i64) == CV_SOLID &&
        (op == 0 || (op == 6 && alpha == 1.0 && es.cv_num[q + 13] == 1.0)) {
         let whole, rx0, ry0, rx1, ry1 = cv_whole_rect(es);
         if whole {
@@ -916,7 +760,7 @@ recursive fn cv_draw(es: Es&, img: i64, path: Val, paint: Val, stop_list: Val, c
             return;
         }
     }
-    if letters_n == 0 && hdr < 0 && hn == 0 && no_clip && qn >= 19 && (es.cv_num[q] as! i64) == CV_IMAGE && (op == 0 || op == 9) && alpha > 0.0 &&
+    if hdr < 0 && hn == 0 && no_clip && qn >= 19 && (es.cv_num[q] as! i64) == CV_IMAGE && (op == 0 || op == 9) && alpha > 0.0 &&
        cv_draw_pixels(es, img, q, op, alpha) { return; }
     // the part of the image that can change
     var x0: i64 = 0; var y0: i64 = 0; var x1 = m.w; var y1 = m.h;
@@ -925,11 +769,6 @@ recursive fn cv_draw(es: Es&, img: i64, path: Val, paint: Val, stop_list: Val, c
         var ax = 1.0e9; var ay = 1.0e9; var bx = -1.0e9; var by = -1.0e9;
         var i: i64 = 0;
         while i < es.segs.len { ax = min(ax, es.segs[i]); bx = max(bx, es.segs[i]); ay = min(ay, es.segs[i + 1]); by = max(by, es.segs[i + 1]); i += 2; }
-        for k in letters_n {
-            let m = es.gimgs[es.cv_num[letters + k * 3] as! i64];
-            let x = es.cv_num[letters + k * 3 + 1]; let y = es.cv_num[letters + k * 3 + 2];
-            ax = min(ax, x); bx = max(bx, x + (m.w as f64)); ay = min(ay, y); by = max(by, y + (m.h as f64));
-        }
         if hn > 0 {
             let edge = es.cv_num[hf + 2] * 3.0 + 1.0;
             let ox = es.cv_num[hf]; let oy = es.cv_num[hf + 1];
@@ -956,41 +795,17 @@ recursive fn cv_draw(es: Es&, img: i64, path: Val, paint: Val, stop_list: Val, c
             if r_ <= l || b_ <= t { return; }
         }
     }
-    if to >= 0 {
-        t = max(t, from); b_ = min(b_, to);
-        if b_ <= t { return; }
-    } else {
-        // A large area goes in bands: these numbers take more memory than its
-        // pixels. A shadow needs what is within its reach of a band as well.
-        let edge = if hn > 0 { ceil_f(es.cv_num[hf + 2] * 3.0) as! i64 } else { 0 };
-        let many = max(max(1, edge), CV_AREA / (r_ - l + edge * 2) - edge * 2);
-        if b_ - t > many {
-            var top = t;
-            while top < b_ {
-                cv_draw(es, img, path, paint, stop_list, clips, shadow, dst_buf, src_buf, space, top, min(b_, top + many));
-                top += many;
-            }
-            return;
-        }
-    }
     x0 += l; y0 += t;
     let w = r_ - l; let h = b_ - t;
     bitmap_written(es, img, y0, y0 + h);
     // the shadow's strength at each pixel, then the shape's, then the clip's
     let sh = es.cv_cov.len;
-    // Chromium blurs a rectangle that is large next to the blur by a formula,
-    // which the averages of cv_blur differ from.
-    let upright, rl, rt, rr, rb = cv_upright_rect(es);
-    let soft = if hn > 0 { es.cv_num[hf + 2] } else { 0.0 };
-    if soft >= 2.0 && letters_n == 0 && upright && es.cv_num[q] == 0.0 && min(rr - rl, rb - rt) > soft * 6.0 + 3.0 {
-        cv_soft_rect(es, rl, rt, rr, rb, (x0 as f64) - es.cv_num[hf], (y0 as f64) - es.cv_num[hf + 1], w, h, soft, es.cv_num[q + 13]);
-    } else if hn > 0 {
+    if hn > 0 {
         let sigma = es.cv_num[hf + 2];
         let edge = if sigma > 0.0 { ceil_f(sigma * 3.0) as! i64 } else { 0 };
         let W_ = w + edge * 2; let H_ = h + edge * 2;
         let ox = fx - es.cv_num[hf] - (edge as f64); let oy = fy - es.cv_num[hf + 1] - (edge as f64);
         cv_cover_part(es, ox, oy, w0 + edge * 2, l, t, l + W_, t + H_, evenodd, false);
-        if cast_n > 0 { cv_cover_letters(es, cast, cast_n, x0 - edge, y0 - edge, W_, H_); }
         for y in H_ { for x in W_ {
             let c = es.cv_cov[sh + y * W_ + x];
             if c > 0.0 {
@@ -1004,7 +819,6 @@ recursive fn cv_draw(es: Es&, img: i64, path: Val, paint: Val, stop_list: Val, c
     }
     let body = es.cv_cov.len;
     cv_cover_part(es, fx, fy, w0, l, t, r_, b_, evenodd, false);
-    if letters_n > 0 { cv_cover_letters(es, letters, letters_n, x0, y0, w, h); }
     let clip = es.cv_cov.len;
     var clipped = false;
     if !no_clip {
@@ -1208,8 +1022,7 @@ fn cv_stroke_sub(es: Es&, q: i64, out_: i64, dash: i64, nd: i64, closed: bool) {
     let around = closed && k % 2 == 0;
     var base = len;
     var i: i64 = 2;
-    // Round ends take hundreds of numbers for each dash.
-    while i < len && pieces < 100000 && (if out_ < 0 { es.cv_out.len } else { es.objs[out_].el_len as i64 }) < CV_AREA / 2 {
+    while i < len && pieces < 100000 {
         let tx = es.cv_run[i]; let ty = es.cv_run[i + 1];
         let l = sqrt((tx - x) * (tx - x) + (ty - y) * (ty - y));
         if l <= left {
@@ -1304,40 +1117,10 @@ fn cv_contains(es: const Es&, evenodd: bool, x: f64, y: f64) -> bool {
     return wind != 0;
 }
 // ------------------------------------------------------------------ text
-// The box around a glyph's outline in font units: left, bottom, right and top.
-// Without an outline the right is before the left.
-fn glyph_ink(es: Es&, face: i64, g: i64) -> f64[4] {
-    let key = face * 65536 + g;
-    let hit = es.ink_at.get(key);
-    if hit { return es.inks[hit]; }
-    es.segs.clear();
-    glyph_outline(es, face, g, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0);
-    var box: f64[4] = [1.0e9, 1.0e9, -1.0e9, -1.0e9];
-    var i: i64 = 0;
-    while i < es.segs.len {
-        box[0] = min(box[0], es.segs[i]); box[2] = max(box[2], es.segs[i]);
-        box[1] = min(box[1], es.segs[i + 1]); box[3] = max(box[3], es.segs[i + 1]);
-        i += 2;
-    }
-    es.ink_at.insert(key, es.inks.len);
-    es.inks.push(box);
-    return box;
-}
-// Can letters of a face at a size, through the matrix at Es.cv_num[m..], come
-// from the glyph cache? It tells sizes apart by a sixteenth of a pixel, too
-// coarse for tiny ones, and Chromium draws huge ones as paths. It also leans and
-// thickens letters whose face does not have that, which outlines here don't.
-fn cv_has_picture(es: const Es&, face: i64, size: f64, m: i64) -> bool {
-    let k = es.cv_num[m];
-    return es.cv_num[m + 1] == 0.0 && es.cv_num[m + 2] == 0.0 && es.cv_num[m + 3] == k && size * k >= 4.0 && size * k <= 256.0 &&
-        !es.faces[face].bold && !es.faces[face].slant;
-}
 // text(string, families, font, matrix or none): font is [size, weight,
 // slant, letter spacing, word spacing]. Returns [advance, ascent, descent,
 // left, top, right, bottom, x height], or with a matrix the outline as a path.
-// `pictures`: letters that the glyph cache has as they are go into the path as
-// such, which is for filling only.
-fn cv_text(es: Es&, text: i64, families: i64, font: Val, matrix: Val, images: Val, pictures: bool) -> i64 {
+fn cv_text(es: Es&, text: i64, families: i64, font: Val, matrix: Val, images: Val) -> i64 {
     es.cv_num.clear();
     let ff, fn_ = cv_read(es, font);
     let mf, mn = cv_read(es, matrix);
@@ -1447,10 +1230,6 @@ fn cv_text(es: Es&, text: i64, families: i64, font: Val, matrix: Val, images: Va
                         el_push(es, images.r, v_num(scale));
                     }
                 }
-            } else if pictures && cv_has_picture(es, shown, gsize, mf) {
-                let a = es.cv_num[mf];
-                let letter: f64[6] = [5.0, shown as f64, g as f64, gsize * a, a * (pen + mark_x) + es.cv_num[mf + 4], es.cv_num[mf + 5] - a * mark_y];
-                for v in letter { el_push(es, l, v_num(v)); }
             } else if mn == 6 {
                 let a = es.cv_num[mf]; let b = es.cv_num[mf + 1]; let cc = es.cv_num[mf + 2]; let d = es.cv_num[mf + 3];
                 glyph_outline(es, shown, g, a * k, b * k, -cc * k, -d * k, a * (pen + mark_x) - cc * mark_y + es.cv_num[mf + 4], b * (pen + mark_x) - d * mark_y + es.cv_num[mf + 5], 0);
@@ -1464,11 +1243,9 @@ fn cv_text(es: Es&, text: i64, families: i64, font: Val, matrix: Val, images: Va
                     j += 4;
                 }
             } else {
-                let ink = glyph_ink(es, shown, g);
-                if ink[2] >= ink[0] {
-                    x0 = min(x0, pen + mark_x + ink[0] * k); x1 = max(x1, pen + mark_x + ink[2] * k);
-                    y0 = min(y0, -mark_y - ink[3] * k); y1 = max(y1, -mark_y - ink[1] * k);
-                }
+                glyph_outline(es, shown, g, k, 0.0, 0.0, -k, pen + mark_x, -mark_y, 0);
+                var j: i64 = 0;
+                while j < es.segs.len { x0 = min(x0, es.segs[j]); x1 = max(x1, es.segs[j]); y0 = min(y0, es.segs[j + 1]); y1 = max(y1, es.segs[j + 1]); j += 2; }
             }
         }
         pen += adv_px(es, shown, g, c, gsize) + letter_gap(es, lo, lo + i - used, lo + i, lo + s.len, sp);
@@ -1650,11 +1427,11 @@ fn cv_native(es: Es&, id: i64, ab: i64, argc: i64) -> Val, bool {
     if id == 1533 { // inPath(path, even-odd, x, y)
         return v_bool(cv_hit(es, a0, truthy(es, a1), a2.n, a3.n)), true;
     }
-    if id == 1534 { // textPath(string, families, font, matrix, images, letters as pictures)
+    if id == 1534 { // textPath(string, families, font, matrix)
         // A geometry read in another frame may have selected its document.
         // Shape with the canvas context's font set, as fontWants does.
         if es.realms.len > 1 { show_realm(es, realm_now(es)); }
-        return v_obj(cv_text(es, a0.r, a1.r, a2, a3, arg(es, ab, argc, 4), truthy(es, arg(es, ab, argc, 5)))), true;
+        return v_obj(cv_text(es, a0.r, a1.r, a2, a3, arg(es, ab, argc, 4))), true;
     }
     if id == 1535 || id == 1536 { // getPixels or putPixels(bitmap, buffer, width of it, [x, y, from x, from y, width, height])
         let m = es.imgs[a0.n as! i64];

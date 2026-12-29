@@ -184,7 +184,7 @@ K.templateOwner = doc => {
     });
   });
 };
-el('HTMLTemplateElement', 'template', 'shadowRootDelegatesFocus:b shadowRootClonable:b shadowRootSerializable:b shadowRootCustomElementRegistry', { get content() { const c = $.content(this); if (!c[THOST]) { K.docs = true; hide(c, THOST, this); } if (K.xmlDocs) markXML(c, docOf(this)); return c; } });
+el('HTMLTemplateElement', 'template', 'shadowRootDelegatesFocus:b shadowRootClonable:b shadowRootSerializable:b shadowRootCustomElementRegistry', { get content() { const c = $.content(this); if (!c[THOST]) { K.docs = domWatch[4] = true; hide(c, THOST, this); } return c; } });
 el('HTMLSlotElement', 'slot', 'name', {
   assignedNodes(o) { return o && o.flatten ? flattened(this) : slotted(this); },
   assignedElements(o) { return this.assignedNodes(o).filter(n => $.kind(n) === 1); },
@@ -452,7 +452,7 @@ class Document extends Node {
     const w = documentRealm(this); if (w) return w.Document.prototype.createElement.apply(this, arguments);
     if (n === undefined) needCount(1, $.argumentCount(), "'createElement' on 'Document'");
     n = str(n);
-    if (o === undefined && this === G.document && !K.mainXML) {
+    if (o === undefined && this === G.document && !K.mainXML && !customs.size) {
       const element = $.tryElement(n);
       if (element) return element;
     }
@@ -476,7 +476,7 @@ class Document extends Node {
   createComment(d) { const w = documentRealm(this); if (w) return w.Document.prototype.createComment.apply(this, arguments); need(1, arguments, "'createComment' on 'Document'"); const t = own2($.create(8), this); $.setData(t, str(d)); return t; }
   createProcessingInstruction(t, d) { const w = documentRealm(this); if (w) return w.Document.prototype.createProcessingInstruction.apply(this, arguments); need(2, arguments, "'createProcessingInstruction' on 'Document'"); return makeProcessingInstruction(this, t, d); }
   importNode(n, deep = false) { checkDocumentReceiver(this); need(1, arguments, "'importNode' on 'Document'"); isNode(n, 'importNode'); if ($.kind(n) === 9 || isRoot(n)) fail('NotSupportedError', "Failed to execute 'importNode' on 'Document': The node provided is a document, which may not be imported."); const options = deep && typeof deep === 'object' ? deep : null, registry = options?.customElementRegistry; if (registry === null) checkRegistry(undefined); if (registry !== undefined) checkRegistry(registry, this); return cloneNode(n, options ? !options.selfOnly : !!deep, this, registry || documentRegistry(this)); }
-  adoptNode(n) { checkDocumentReceiver(this); need(1, arguments, "'adoptNode' on 'Document'"); isNode(n, 'adoptNode'); if ($.kind(n) === 9) fail('NotSupportedError', "Failed to execute 'adoptNode' on 'Document': The node provided is of type '#document', which may not be adopted."); if (isRoot(n)) hierarchy('The node provided is a shadow root, which may not be adopted.'); const from = K.docs ? docOf(n) : this; if ($.kind(n) === 2 && n[AOWNER]) dropAttr(n[AOWNER], findAttrNS(n[AOWNER], n.namespaceURI, n.localName)); removeNode(n); clearForeignSheets(n,this); if (from !== this) { K.docs = true; hide(n, OWNER, this); adoptRegistries(n, this); if (isXML(from) !== isXML(this)) { markXML(n, this); for (const c of $.query(n, '*', true)) markXML(c, this); } if (watchCustom()) { const batch = []; for (const e of customTree(n)) ceQueue(batch, e, 'adoptedCallback', [from, this]); ceFlush(batch); } K.imagesAdopted(n); } return n; }
+  adoptNode(n) { checkDocumentReceiver(this); need(1, arguments, "'adoptNode' on 'Document'"); isNode(n, 'adoptNode'); if ($.kind(n) === 9) fail('NotSupportedError', "Failed to execute 'adoptNode' on 'Document': The node provided is of type '#document', which may not be adopted."); if (isRoot(n)) hierarchy('The node provided is a shadow root, which may not be adopted.'); const from = K.docs ? docOf(n) : this; if ($.kind(n) === 2 && n[AOWNER]) dropAttr(n[AOWNER], findAttrNS(n[AOWNER], n.namespaceURI, n.localName)); removeNode(n); clearForeignSheets(n,this); if (from !== this) { K.docs = domWatch[4] = treeState.adopted = true; hide(n, OWNER, this); adoptRegistries(n, this); if (isXML(from) !== isXML(this)) { markXML(n, this); for (const c of $.query(n, '*', true)) markXML(c, this); } if (watchCustom()) { const batch = []; for (const e of customTree(n)) ceQueue(batch, e, 'adoptedCallback', [from, this]); ceFlush(batch); } K.imagesAdopted(n); } return n; }
   createAttribute(n) { const w = documentRealm(this); if (w) return w.Document.prototype.createAttribute.apply(this, arguments); need(1, arguments, "'createAttribute' on 'Document'"); n = str(n); if (!okAttrName(n)) badChar(`Failed to execute 'createAttribute' on 'Document': The localName provided ('${n}') contains an invalid character.`); if (plainDoc(this)) n = lc(n); return newAttr(n, n, 0, '', this); }
   createAttributeNS(ns, n) { const w = documentRealm(this); if (w) return w.Document.prototype.createAttributeNS.apply(this, arguments); need(2, arguments, "'createAttributeNS' on 'Document'"); const [uri, , local] = extract(ns, n, false); return newAttr(str(n), local, attrNs(uri), '', this); }
   createEvent(t) { const w = documentRealm(this); if (w) return w.Document.prototype.createEvent.apply(this, arguments); need(1, arguments, "'createEvent' on 'Document'"); const C = CREATABLE[lc(t)]; if (!C || !Object.hasOwn(CREATABLE, lc(t)) || (lc(t) === 'touchevent' && !K.touchPoints)) fail('NotSupportedError', `Failed to execute 'createEvent' on 'Document': The provided event type ('${t}') is invalid.`); const e = C === TextEvent ? K.newTextEvent('') : new C(''); e[EV].ready = false; return e; }
@@ -598,7 +598,7 @@ class Document extends Node {
   }
   get fonts() { if (!$.isNode(this) || $.kind(this) !== 9) throw new TypeError('Illegal invocation'); return docInfo(this) ? null : pageFonts(); }
   hasFocus() { return !docInfo(this) && K.hasWindowFocus(); }
-  getElementById(id) { checkDocumentReceiver(this); if (id === undefined) needCount(1, $.argumentCount(), "'getElementById' on 'Document'"); id = str(id); if (!id) return null; return $.byId(this, id); }
+  getElementById(id) { checkDocumentReceiver(this); need(1, arguments, "'getElementById' on 'Document'"); id = str(id); if (!id) return null; return $.byId(this, id); }
   write(...a) { const s = writtenText(a, 'Document write'); noXML(this); K.write(this, s); }
   writeln(...a) { const s = writtenText(a, 'Document writeln'); noXML(this); K.write(this, s + '\n'); }
   open(...a) { if (a.length > 2) { if (docInfo(this)) fail('InvalidAccessError', 'The document has no window associated.'); return windowOpen(...a); } noXML(this); K.open(this); return this; }
@@ -820,8 +820,8 @@ tag(NodeIterator, 'NodeIterator');
 // released as soon as the page drops its wrapper.
 const {ranges, iterators} = treeState;
 const R = $.symbol('range');
-const nodeLen = n => { const k = $.kind(n); if (k === 10 || k === 2) return 0; if (k === 3 || k === 4 || k === 7 || k === 8) return $.data(n).length; const c = $.last(n); return c ? $.index(c) + 1 : 0; };
-const indexOf = n => $.index(n);
+const nodeLen = n => { const k = $.kind(n); if (k === 10 || k === 2) return 0; if (k === 3 || k === 4 || k === 7 || k === 8) return $.data(n).length; let i = 0; for (let c = $.first(n); c; c = $.next(c)) i++; return i; };
+const indexOf = n => { let i = 0, p = $.prev(n); while (p) { i++; p = $.prev(p); } return i; };
 // Compare boundary points: -1, 0 or 1.
 const cmpPoint = (a, ao, b, bo) => { if (a === b) return ao < bo ? -1 : ao > bo ? 1 : 0; const o = $.order(a, b); if (o === -1 && $.contains(a, b)) { let c = b; while ($.parent(c) !== a) c = $.parent(c); return indexOf(c) < ao ? 1 : -1; } if (o === 1 && $.contains(b, a)) { let c = a; while ($.parent(c) !== b) c = $.parent(c); return indexOf(c) < bo ? -1 : 1; } return o; };
 const rangesRemove = (node, parent, moving = false) => {
@@ -1354,30 +1354,20 @@ const isAtomicEditChild = (n, reading = false) => {
 };
 // Hidden text that a search may find, and then shows.
 const isUntilFound = n => $.ns(n) === 0 && lc($.attr(n, 'hidden') || '') === 'until-found';
-// What a node is in the text of a document: 'text', 'atom', an element's display
-// value, or '' if it has no part in it.
-const runKind = (n, visible, editing) => {
-  const k = $.kind(n);
-  if (k === 3) return visible && $.style($.parent(n), 'visibility') !== 'visible' ? '' : 'text';
-  if (k !== 1) return '';
-  const atom = editing && isAtomicEditChild(n, editing === 'reading');
-  if (!atom && UNSEEN.includes($.name(n))) return '';
-  const d = $.style(n, 'display');
-  if (d === 'none' || visible && $.style(n, 'content-visibility') === 'hidden' && !(visible === 'found' && isUntilFound(n))) return '';
-  return atom ? 'atom' : d;
-};
-// Do not join the words on either side of replaced content, and
-// never expose a descendant of a nested shadow tree as an endpoint.
-const runCloses = n => $.shadow(n, false) || /^(audio|video|img|canvas|iframe|input)$/.test($.name(n));
 const textRun = (root = document, visible = false, editing = false) => {
   const list = [], starts = new Map(), extents = new Map(), breaks = new Set([0]);
   let text = '';
   const visit = n => {
-    const d = runKind(n, visible, editing);
-    if (!d) return;
+    const k = $.kind(n);
+    if (k === 3 && visible && $.style($.parent(n), 'visibility') !== 'visible') return;
+    if (k === 3) { starts.set(n, text.length); list.push({ n, at: text.length, len: $.data(n).length, text: true }); text += $.data(n); return; }
+    if (k !== 1) return;
+    const atom = editing && isAtomicEditChild(n, editing === 'reading');
+    if (!atom && UNSEEN.includes($.name(n))) return;
+    const d = $.style(n, 'display');
+    if (d === 'none' || visible && $.style(n, 'content-visibility') === 'hidden' && !(visible === 'found' && isUntilFound(n))) return;
     starts.set(n, text.length);
-    if (d === 'text') { list.push({ n, at: text.length, len: $.data(n).length, text: true }); text += $.data(n); return; }
-    if (d === 'atom') {
+    if (atom) {
       list.push({ n, at: text.length, len: 1, text: false, atom: true });
       text += '\ufffc';
       return;
@@ -1389,7 +1379,9 @@ const textRun = (root = document, visible = false, editing = false) => {
     // A caret stops on both sides of a table and of a rule.
     const beside = editing && (d === 'table' || $.name(n) === 'hr');
     if (beside) list.push({ n, at: from, len: 0, text: false, side: 0 });
-    if (runCloses(n)) breaks.add(from);
+    // Do not join the words on either side of replaced content, and
+    // never expose a descendant of a nested shadow tree as an endpoint.
+    if ($.shadow(n, false) || /^(audio|video|img|canvas|iframe|input)$/.test($.name(n))) breaks.add(from);
     else for (let c = $.first(n); c; c = $.next(c)) visit(c);
     if (line) breaks.add(text.length);
     if (beside) list.push({ n, at: text.length, len: 0, text: false, side: 1 });
@@ -1561,69 +1553,6 @@ const wordStep = (s, p, forward) => {
 };
 K.wordStep = wordStep;
 const runWord = (run, p, forward) => wordStep(run.text, p, forward);
-// Where a step by a word from (n, o) ends, from as little of textRun(root, true,
-// editing) as it takes. Nothing if that is not enough to tell.
-const wordPoint = (root, n, o, forward, editing) => {
-  let top = root;
-  if ($.kind(root) === 9) {
-    const all = root.documentElement;
-    if (n === root || !all || $.style(all, 'display') === 'none') return;
-    top = root.body || all;
-  }
-  const opens = (n, d) => d && d !== 'text' && d !== 'atom' && $.name(n) !== 'br' && !runCloses(n);
-  const inText = $.kind(n) === 3;
-  if (inText && !runKind(n, true, editing)) return;
-  for (let e = inText ? $.parent(n) : n; e !== root; e = $.parent(e)) {
-    if (!e || !opens(e, runKind(e, true, editing))) return;
-    if (e === top) break;
-    if (e === root.documentElement) return;
-  }
-  const beside = (n, ahead) => {
-    for (; n !== top; n = $.parent(n)) { const s = ahead ? $.next(n) : $.prev(n); if (s) return s; }
-    return null;
-  };
-  // What is known so far, with places counted from (n, o), and the nodes to look at next.
-  const behind = [], list = [];
-  let text = '', from = 0, to = 0, left, right;
-  if (inText) {
-    text = $.data(n);
-    from = -o;
-    to = text.length - o;
-    list.push({ n, at: from, len: text.length, text: true });
-    left = beside(n, false);
-    right = beside(n, true);
-  } else {
-    const kid = $.kids(n, false)[o];
-    if (kid && runKind(kid, true, editing)) { left = beside(kid, false); right = kid; }
-    else { left = $.last(n) || beside(n, false); right = beside(n, true); }
-  }
-  // Take in the next text, atom or line break on one side. Returns its length, or -1 at the end.
-  const more = ahead => {
-    for (let n; (n = ahead ? right : left);) {
-      const d = runKind(n, true, editing), open = opens(n, d);
-      const next = open && (ahead ? $.first(n) : $.last(n)) || beside(n, ahead);
-      if (ahead) right = next; else left = next;
-      const s = d === 'text' ? $.data(n) : d === 'atom' ? '\ufffc' : d && $.name(n) === 'br' ? '\n' : null;
-      if (s === null) continue;
-      if (ahead) { list.push({ n, at: to, len: s.length, text: d === 'text' }); text += s; to += s.length; }
-      else { from -= s.length; behind.push({ n, at: from, len: s.length, text: d === 'text' }); text = s + text; }
-      return s.length;
-    }
-    return -1;
-  };
-  let p;
-  // Each time twice as many, so that a word in many pieces isn't read again for each.
-  for (let count = 1, last = false; ; count *= 2) {
-    p = wordStep(text, -from, forward) + from;
-    if (last || (forward ? p < to : p > from)) break;
-    for (let i = 0; i < count && !last; i++) last = more(forward) < 0;
-  }
-  // Without a word on this side the place stays, and may belong to a text on the other,
-  // past empty ones.
-  if (p === 0) while (more(!forward) === 0);
-  const near = behind.reverse().concat(list);
-  if (near.some(e => e.text && e.at <= p && p <= e.at + e.len)) return runPoint({ list: near }, p, forward);
-};
 const directionAt = n => { for (; n; n = $.parent(n)) if ($.kind(n) === 1) return $.style(n, 'direction'); return 'ltr'; };
 // Where a caret is: its left, top and height.
 const caretPlace = (n, o) => {
@@ -1820,9 +1749,8 @@ class Selection {
     const rtl = directionAt(fn) === 'rtl', forward = direction === 'forward' || direction === (rtl ? 'left' : 'right');
     const host = K.richHost(fn);
     const steps = host ? true : by === 'character' && 'reading';
-    let point = by === 'word' && wordPoint(host || $.root(fn), fn, fo, forward, steps) || null, inlinePosition = null;
-    const run = point ? null : textRun(host || $.root(fn), true, steps);
-    let p = point ? 0 : runPlace(run, fn, fo);
+    const run = textRun(host || $.root(fn), true, steps);
+    let p = runPlace(run, fn, fo), point = null, inlinePosition = null;
     if (p < 0) return;
     if (alter === 'move' && !now.collapsed && by === 'character') { point = forward ? [now.endContainer, now.endOffset] : [now.startContainer, now.startOffset]; }
     else if (by === 'line' || by === 'paragraph') {
@@ -1853,7 +1781,7 @@ class Selection {
         if (p === from && $.kind(fn) === 1) point = [fn, fo];
       }
     }
-    else if (by === 'word') { if (!point) p = runWord(run, p, forward); }
+    else if (by === 'word') p = runWord(run, p, forward);
     else if (by.startsWith('sentence')) { const m = forward ? /[.!?]\s+/.exec(run.text.slice(p)) : null; p = forward ? (m ? p + m.index + m[0].length : run.text.length) : Math.max(0, ...[...run.text.slice(0, Math.max(0, p - 1)).matchAll(/[.!?]\s+/g)].map(x => x.index + x[0].length)); }
     else { let best = forward ? run.text.length : 0; for (const b of run.breaks) if (forward ? b > p && b < best : (b === run.text.length || fo > 0 ? b < p : b <= p) && b > best) best = b; p = best; }
     if (!point) {

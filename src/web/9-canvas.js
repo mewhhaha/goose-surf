@@ -17,8 +17,7 @@ const through = (path, m) => {
   }
   return out;
 };
-// (v - v is NaN for what is not finite. A call for each number costs more.)
-const clampFin = v => (v - v === 0 ? v : (v < 0 ? -1e150 : 1e150));
+const clampFin = v => (Number.isFinite(v) ? v : (v < 0 ? -1e150 : 1e150));
 // A path being made, in the space of its matrix.
 class Pen {
   constructor() { this.list = []; this.m = UNIT; this.x = this.y = this.sx = this.sy = 0; }
@@ -40,24 +39,17 @@ class Pen {
       if (!back) sweep = sweep >= full ? full : ((((sweep % full) + full) % full) || full);
       else sweep = -sweep >= full ? -full : -(((((-sweep) % full) + full) % full) || full);
     }
-    // Straight into the list, with the turn and the radii in one matrix: a chart
-    // draws thousands of circles, and an array for each point adds up.
-    const co = Math.cos(turn), si = Math.sin(turn), m = this.m, list = this.list;
-    const ax = rx * (m[0] * co + m[2] * si), ay = rx * (m[1] * co + m[3] * si), bx = ry * (m[2] * co - m[0] * si), by = ry * (m[3] * co - m[1] * si);
-    const cx = m[0] * x + m[2] * y + m[4], cy = m[1] * x + m[3] * y + m[5];
-    let c = Math.cos(from), s = Math.sin(from), px = clampFin(ax * c + bx * s + cx), py = clampFin(ay * c + by * s + cy);
-    if (list.length) list.push(1, px, py); else { list.push(0, px, py); this.sx = px; this.sy = py; }
-    if (sweep && (rx !== 0 || ry !== 0)) {
-      const n = Math.ceil(Math.abs(sweep) / (Math.PI / 2) - 1e-9), d = sweep / n, k = 4 / 3 * Math.tan(d / 4);
-      for (let i = 0; i < n; i++) {
-        const end = from + d * i + d, c2 = Math.cos(end), s2 = Math.sin(end);
-        const u = c - k * s, v = s + k * c, p = c2 + k * s2, q = s2 - k * c2;
-        px = clampFin(ax * c2 + bx * s2 + cx); py = clampFin(ay * c2 + by * s2 + cy);
-        list.push(3, clampFin(ax * u + bx * v + cx), clampFin(ay * u + by * v + cy), clampFin(ax * p + bx * q + cx), clampFin(ay * p + by * q + cy), px, py);
-        c = c2; s = s2;
-      }
+    const co = Math.cos(turn), si = Math.sin(turn);
+    const at = (t, dx = 0, dy = 0) => { const u = rx * (Math.cos(t) + dx), v = ry * (Math.sin(t) + dy); return [x + u * co - v * si, y + u * si + v * co]; };
+    const start = at(from);
+    if (this.list.length) this.put(1, ...start); else this.move(...start);
+    if (!sweep) return;
+    if (rx === 0 && ry === 0) return;
+    const n = Math.ceil(Math.abs(sweep) / (Math.PI / 2) - 1e-9), d = sweep / n, k = 4 / 3 * Math.tan(d / 4);
+    for (let i = 0; i < n; i++) {
+      const a = from + d * i, b = a + d;
+      this.put(3, ...at(a, -k * Math.sin(a), k * Math.cos(a)), ...at(b, k * Math.sin(b), -k * Math.cos(b)), ...at(b));
     }
-    this.x = px; this.y = py;
   }
   arcTo(x1, y1, x2, y2, r) {
     if (!finite([x1, y1, x2, y2, r])) return;
@@ -1176,7 +1168,7 @@ const textSetup = (c, text) => {
   return { text, families, font, l, left, up, rtl };
 };
 const paintText = (c, text, families, font, matrix, stroked) => {
-  const images = [], path = $.textPath(text, families, font, matrix, images, !stroked && !c.s.filters);
+  const images = [], path = $.textPath(text, families, font, matrix, images);
   if (path.length || !images.length) paintPath(c, stroked ? outline(c, path) : path, stroked ? c.s.stroke : c.s.fill, false);
   if (c.canvas.id < 0) return;
   // Draw color glyphs through the normal clipped image compositor, with

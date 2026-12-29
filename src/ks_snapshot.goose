@@ -8,8 +8,8 @@ import ks_prelude_io;
 import os;
 import binary;
 
-const HOST_MAGIC: i64 = 0x3648534B; // "KSH6"
-const PRELUDE_MAGIC: i64 = 0x3850534B; // "KSP8"
+const HOST_MAGIC: i64 = 0x3448534B; // "KSH4"
+const PRELUDE_MAGIC: i64 = 0x3650534B; // "KSP6"
 
 // Detect local edits before restoring a compiled script. Both recording and
 // source comparison use the same fingerprint. Packed assets omit the
@@ -112,30 +112,6 @@ fn dec_sv(src: const u8[:], r: Reader&) -> i64 {
     return -((u + 1) >> 1);
 }
 
-// The large BigInts from `from` on. They keep their places.
-fn enc_bigs(es: const Es&, from: i64, out: u8[>..]&) {
-    enc_uv(out, es.bigs.len - from);
-    for b in es.bigs[from..] {
-        enc_sv(out, b.len);
-        if big_len(b) <= 2 { enc_u64(out, b.mag); continue; }
-        for limb in es.big_limbs[b.mag as! i64..(b.mag as! i64) + big_len(b)] { enc_u32(out, limb); }
-    }
-}
-fn dec_bigs(es: Es&, src: const u8[:], r: Reader&) {
-    for _ in dec_uv(src, r) {
-        let len = dec_sv(src, r);
-        if r.bad { return; }
-        var mag: u64 = 0;
-        if abs(len) <= 2 { mag = dec_u64(src, r); }
-        else {
-            es.big_limbs.push(es.bigs.len as! u32);
-            mag = es.big_limbs.len as! u64;
-            for _ in abs(len) { es.big_limbs.push(dec_u32(src, r) as! u32); }
-        }
-        es.bigs.push(Big { mag: mag, len: len as i32 });
-    }
-}
-
 fn prelude_error(msg: const u8[:]) -> bool {
     write_stderr("prelude_record: ");
     write_stderr(msg);
@@ -231,7 +207,6 @@ fn encode_program_sections(es: const Es&, base: PreludeBase, entry: i64, sec0: u
     // Block 1. Constants + Templates (delta code_start + compact slot layout)
     enc_u32(sec1, es.consts.len);
     for v in es.consts { enc_u64(sec1, v); }
-    enc_bigs(es, 0, sec1);
     enc_u32(sec1, es.tmpls.len);
     var n_tiers: i64 = 0;
     var prev_cs_end: i64 = 0;
@@ -336,6 +311,11 @@ fn load_section(off: i64, comp_len: i64, raw: u8[>..]&) -> bool {
     return ks_prelude_expand(off + 4, comp_len - 4, raw[..]) != 0;
 }
 
+fn discard_section(raw: u8[>..]&) {
+    if raw.len >= 4096 { let _ = ks_linux::ksl_discard(raw[..]); }
+    raw.clear();
+}
+
 struct Program { entry: i64 = -1, heap: i64 = 0, heap_len: i64 = 0 }
 
 fn load_program(es: Es&, base: PreludeBase, magic: i64, program: Program&) -> bool {
@@ -418,6 +398,7 @@ fn load_program(es: Es&, base: PreludeBase, magic: i64, program: Program&) -> bo
             if hidden && desc >= 0 { es.hidden_syms.insert(desc, id); }
         }
         if r.bad || r.pos != src.len { return false; }
+        discard_section(raw);
     }
 
     // Block 1. Constants + Templates
@@ -430,7 +411,6 @@ fn load_program(es: Es&, base: PreludeBase, magic: i64, program: Program&) -> bo
         if r.bad || n_consts < 0 { return false; }
         es.consts.resize(n_consts, PV_UNDEF);
         for i in n_consts { es.consts[i] = dec_u64(src, r); }
-        dec_bigs(es, src, r);
         let n_tmpls = dec_u32(src, r);
         if r.bad || n_tmpls <= 0 { return false; }
         es.tmpls.resize(n_tmpls, Tmpl {});
@@ -471,6 +451,7 @@ fn load_program(es: Es&, base: PreludeBase, magic: i64, program: Program&) -> bo
             es.tmpl_tier[idx] = tier as i16;
         }
         if r.bad || r.pos != src.len { return false; }
+        discard_section(raw);
     }
 
     // Block 2. Bytecode + WideCode + Reductions
@@ -511,6 +492,7 @@ fn load_program(es: Es&, base: PreludeBase, magic: i64, program: Program&) -> bo
             es.reductions.push(Reduction { top: top, limit: lim, acc: acc, left: left, right: right, exit: exit, term_op: term_op, acc_op: acc_op, warmup: warmup });
         }
         if r.bad || r.pos != src.len { return false; }
+        discard_section(raw);
     }
     // Discard decoded pages before allocating the engine's heap arenas.
     program.entry = prelude_t;

@@ -131,7 +131,7 @@ fn pdf_letter(es: Es&, images: PdfImages&, set: i64, shown: i64, glyph: i64, em:
     images.shapes.resize(start);
     let k = PDF_EM / es.faces[shown].upem;
     let mark = es.segs.len;
-    pdf_outline(es, shown, glyph, k, 0.0, 0.0);
+    glyph_outline(es, shown, glyph, k, 0.0, if es.faces[shown].slant { k * 0.25 } else { 0.0 }, k, 0.0, 0.0, 0);
     for i in mark..es.segs.len { let v = es.segs[i]; es.segs[i] = floor(v + 0.5); }
     pdf_contours(es, images.shapes, mark);
     let text = images.shapes.len;
@@ -149,43 +149,26 @@ fn pdf_letter(es: Es&, images: PdfImages&, set: i64, shown: i64, glyph: i64, em:
     else { images.letter_at.insert(key, to); }
     return to;
 }
-// A glyph's outline with its curves. The next one drops where they are.
-fn pdf_outline(es: Es&, face: i64, glyph: i64, k: f64, x: f64, y: f64) {
-    es.curve_at.clear();
-    es.keep_curves = true;
-    glyph_outline(es, face, glyph, k, 0.0, if es.faces[face].slant { k * 0.25 } else { 0.0 }, k, x, y, 0);
-    es.keep_curves = false;
-}
 fn pdf_contours(es: Es&, o: u8[>..]&, mark: i64) {
     // Close each contour explicitly. Degenerate edges and
     // duplicate endpoints can turn a straight pixel edge into
     // an antialiased seam in a PDF reader.
     var start = mark;
     var j = mark;
-    var next: i64 = 0;
     while j < es.segs.len {
-        let curve = next < es.curve_at.len && es.curve_at[next] == j;
-        let end = if curve { j + 12 } else { j + 4 };
         let x0 = es.segs[j]; let y0 = es.segs[j + 1];
-        let x1 = es.segs[end - 2]; let y1 = es.segs[end - 1];
+        let x1 = es.segs[j + 2]; let y1 = es.segs[j + 3];
         if j == start || x0 != es.segs[j - 2] || y0 != es.segs[j - 1] {
             start = j;
             pdf_num(es, o, x0); pdf_num(es, o, y0); o.append("m\n");
         }
-        if curve {
-            next += 1;
-            // Both control points, each of which is said twice.
-            pdf_num(es, o, es.segs[j + 2]); pdf_num(es, o, es.segs[j + 3]);
-            pdf_num(es, o, es.segs[j + 6]); pdf_num(es, o, es.segs[j + 7]);
-            pdf_num(es, o, x1); pdf_num(es, o, y1); o.append("c\n");
-        }
-        if curve || x0 != x1 || y0 != y1 {
+        if x0 != x1 || y0 != y1 {
             if x1 == es.segs[start] && y1 == es.segs[start + 1] {
                 o.append("h\n");
-                start = end;
-            } else if !curve { pdf_num(es, o, x1); pdf_num(es, o, y1); o.append("l\n"); }
+                start = j + 4;
+            } else { pdf_num(es, o, x1); pdf_num(es, o, y1); o.append("l\n"); }
         }
-        j = end;
+        j += 4;
     }
     if j > mark { o.append("f\n"); es.segs.resize(mark, 0.0); }
 }
@@ -264,7 +247,7 @@ fn pdf_letters(es: Es&, o: u8[>..]&, images: PdfImages&, g: const PdfPage&, st: 
             } else {
                 pdf_pen_close(o, out);
                 let k = fs * g.k / es.faces[shown].upem;
-                pdf_outline(es, shown, glyph, k, left, base);
+                glyph_outline(es, shown, glyph, k, 0.0, if es.faces[shown].slant { k * 0.25 } else { 0.0 }, k, left, base, 0);
                 pdf_contours(es, o, mark);
             }
         }
@@ -388,8 +371,7 @@ fn pdf_edge(es: Es&, o: u8[>..]&, g: const PdfPage&, x0: f64, y0: f64, x1: f64, 
 }
 // Only the artwork is rasterized. Text, rules and simple fills remain vector
 // commands. RGB and its optional soft mask are separate PDF image streams.
-// channels: of a picture that is the JPEG it came from, else 0.
-struct PdfImage { w: i64, h: i64, start: i64, alpha: i64, end: i64, form: bool = false, channels: i64 = 0 }
+struct PdfImage { w: i64, h: i64, start: i64, alpha: i64, end: i64, form: bool = false }
 struct PdfChild { node: i64, index: i64 }
 root struct PdfImages {
     items: PdfImage[>..] = [], bytes: u8[>..] = [],
@@ -398,8 +380,6 @@ root struct PdfImages {
     // them a face and glyph have (font * 256 + code).
     fonts: PdfFont[>..] = [], letters: PdfLetter[>..] = [], shapes: u8[>..] = [],
     faces: PdfFace[>..] = [], font_base: i64 = 0,
-    // Which item is the file of a picture.
-    photo_at: dictionary<i64, i64> = dictionary<i64, i64> {},
     face_at: dictionary<i64, i64> = dictionary<i64, i64> {}, letter_at: dictionary<i64, i64> = dictionary<i64, i64> {},
 }
 
@@ -481,12 +461,12 @@ fn pdf_image_objects(o: u8[>..]&, at: i64[>..]&, images: const PdfImages&) {
             o.append("<</Type/XObject/Subtype/Image/Width "); push_int(o, im.w);
             o.append("/Height "); push_int(o, im.h);
             o.append("/BitsPerComponent 8/ColorSpace");
-            if plane == 1 || im.channels == 1 { o.append("/DeviceGray"); }
+            if plane == 1 { o.append("/DeviceGray"); }
             else {
                 o.append("/DeviceRGB");
                 if im.alpha < im.end { o.append("/SMask "); push_int(o, at.len + 1); o.append(" 0 R"); }
             }
-            o.append(if im.channels > 0 { "/Filter/DCTDecode/Length " } else { "/Filter/FlateDecode/Length " }); push_int(o, end - start);
+            o.append("/Filter/FlateDecode/Length "); push_int(o, end - start);
             o.append(">>\nstream\n"); o.append(images.bytes[start..end]); o.append("\nendstream\nendobj\n");
         }
     }
@@ -533,7 +513,7 @@ fn pdf_image_tile(es: Es&, o: u8[>..]&, images: PdfImages&, g: const PdfPage&, o
     var index = images.items.len;
     for i in max(0, images.items.len - 16)..images.items.len {
         let im = images.items[i];
-        if !im.form && im.channels == 0 && im.w == w && im.h == h && im.alpha - im.start == alpha - start &&
+        if !im.form && im.w == w && im.h == h && im.alpha - im.start == alpha - start &&
             im.end - im.start == images.bytes.len - start && images.bytes[im.start..im.end] == images.bytes[start..] {
             index = i; images.bytes.resize(start); break;
         }
@@ -554,105 +534,6 @@ fn pdf_image_tile(es: Es&, o: u8[>..]&, images: PdfImages&, g: const PdfPage&, o
     o.append("cm /Im"); push_int(o, index + images.offset); o.append(" Do Q\n");
 }
 
-// The part of a box that has round corners, as a clip.
-fn pdf_round(es: Es&, o: u8[>..]&, g: const PdfPage&, s: const Shape&) {
-    let rx = [s.tl, s.tr, s.br, s.bl];
-    let ry = [down_of(s.tl, s.tlv), down_of(s.tr, s.trv), down_of(s.br, s.brv), down_of(s.bl, s.blv)];
-    // Clockwise from the left end of the first arc. An arc leaves its first
-    // point along (ux, uy) and comes to the second along (vx, vy).
-    for i in 4 {
-        let cx = if i == 0 || i == 3 { s.x0 } else { s.x1 }; let cy = if i < 2 { s.y0 } else { s.y1 };
-        let ux = if i == 1 { 1.0 } else if i == 3 { -1.0 } else { 0.0 }; let uy = if i == 0 { -1.0 } else if i == 2 { 1.0 } else { 0.0 };
-        let vx = if i == 0 { 1.0 } else if i == 2 { -1.0 } else { 0.0 }; let vy = if i == 1 { 1.0 } else if i == 3 { -1.0 } else { 0.0 };
-        pdf_point(es, o, g, cx - ux * rx[i], cy - uy * ry[i]);
-        o.append(if i == 0 { "m " } else { "l " });
-        let k = 0.4477152501692064; // of the radius, from the corner to a control point
-        pdf_point(es, o, g, cx - ux * rx[i] * k, cy - uy * ry[i] * k);
-        pdf_point(es, o, g, cx + vx * rx[i] * k, cy + vy * ry[i] * k);
-        pdf_point(es, o, g, cx + vx * rx[i], cy + vy * ry[i]);
-        o.append("c\n");
-    }
-    o.append("h W n\n");
-}
-fn pdf_point(es: Es&, o: u8[>..]&, g: const PdfPage&, x: f64, y: f64) {
-    pdf_num(es, o, g.x + x * g.k); pdf_num(es, o, g.y - (y - g.top) * g.k);
-}
-// Has the PDF hold the JPEG that picture `img` was decoded from, once for all
-// of its uses: its number, or -1 when its pixels should be drawn. These take
-// less for a large photo that is shown small in `room` pixels.
-fn pdf_photo_item(es: Es&, images: PdfImages&, img: i64, room: f64) -> i64 {
-    let hit = images.photo_at.get(img);
-    if hit { return hit; }
-    let m = es.imgs[img]; let f = m.file;
-    let file = es.jpegs[f.at..f.at + f.len];
-    var index: i64 = 0;
-    while index < images.items.len {
-        let im = images.items[index];
-        if im.channels > 0 && im.end - im.start == f.len && images.bytes[im.start..im.end] == file { break; }
-        index += 1;
-    }
-    if index == images.items.len {
-        if (f.len as f64) > room * 3.0 { return -1; }
-        let start = images.bytes.len;
-        images.bytes.append(file);
-        let end = images.bytes.len;
-        images.items.push(PdfImage { w: if f.turn >= 5 { m.h } else { m.w }, h: if f.turn >= 5 { m.w } else { m.h },
-            start: start, alpha: end, end: end, channels: f.channels });
-    }
-    images.photo_at.insert(img, index);
-    return index;
-}
-// Shows the photo of replaced box b, which takes up r, by the file it came
-// from. False if that is gone or doesn't say all of how the photo looks.
-fn pdf_photo(es: Es&, o: u8[>..]&, images: PdfImages&, g: const PdfPage&, b: i64, r: Rect, page: Shape, opacity: f64) -> bool {
-    let q = es.boxes[b];
-    if q.node < 0 || q.ctl == CT_GENERATED || es.nodes[q.node].ns == NS_VT || content_is_image(es, q.st) { return false; }
-    let img = dict_or(es.node_img, q.node, -1);
-    if img < 0 { return false; }
-    let m = es.imgs[img];
-    // A script can have drawn on it, or it moves.
-    if m.file.at < 0 || m.written != 0 || m.now >= 0 { return false; }
-    if m.orientation != 1 && s_kw(es, q.st, X_IMAGE_ORIENTATION) == W_NONE { return false; }
-    if sv(es, q.st, X_MASK_IMAGE).k == CV_STR || sv(es, q.st, X_BORDER_SHAPE).k == CV_STR || picture_near(es, q.st) { return false; }
-    let s, at, ok = picture_place(es, b, img);
-    if !ok { return false; }
-    let round = is_round(s);
-    if round && (s.tl > 0.0 && s.tlk != 1.0 || s.tr > 0.0 && s.trk != 1.0 || s.br > 0.0 && s.brk != 1.0 || s.bl > 0.0 && s.blk != 1.0) { return false; }
-    // What there is to see of it, on all pages and on this one.
-    let x0 = max(at.x, max(s.x0, r0(r.x))); let x1 = min(at.x + at.w, min(s.x1, r0(r.x + r.w)));
-    let y0 = max(at.y, max(s.y0, r0(r.y))); let y1 = min(at.y + at.h, min(s.y1, r0(r.y + r.h)));
-    let left = max(x0, page.x0); let right = min(x1, page.x1);
-    let top = max(y0, page.y0); let bottom = min(y1, page.y1);
-    if right <= left || bottom <= top { return true; }
-    let index = pdf_photo_item(es, images, img, (x1 - x0) * (y1 - y0));
-    if index < 0 { return false; }
-    o.append("q ");
-    let a = clamp8(255.0 * opacity);
-    if a < 255 { es.pdf_alpha[a] = true; o.append("/A"); push_int(o, a); o.append(" gs "); }
-    if left > at.x || right < at.x + at.w || top > at.y || bottom < at.y + at.h {
-        pdf_num(es, o, g.x + left * g.k); pdf_num(es, o, g.y - (bottom - g.top) * g.k);
-        pdf_num(es, o, (right - left) * g.k); pdf_num(es, o, (bottom - top) * g.k);
-        o.append("re W n\n");
-    }
-    if round { pdf_round(es, o, g, s); }
-    // The corners of the file's picture at the bottom left, bottom right and
-    // top left, turned as its orientation says.
-    let turn = m.file.turn;
-    var x: f64[3] = [0.0; 3]; var y: f64[3] = [0.0; 3];
-    for i in 3 {
-        var u = if i == 1 { 1.0 } else { 0.0 }; var v = if i == 2 { 0.0 } else { 1.0 };
-        if turn == 2 || turn == 3 || turn == 7 || turn == 8 { u = 1.0 - u; }
-        if turn == 3 || turn == 4 || turn == 6 || turn == 7 { v = 1.0 - v; }
-        x[i] = g.x + (at.x + at.w * (if turn >= 5 { v } else { u })) * g.k;
-        y[i] = g.y - (at.y + at.h * (if turn >= 5 { u } else { v }) - g.top) * g.k;
-    }
-    pdf_num(es, o, x[1] - x[0]); pdf_num(es, o, y[1] - y[0]);
-    pdf_num(es, o, x[2] - x[0]); pdf_num(es, o, y[2] - y[0]);
-    pdf_num(es, o, x[0]); pdf_num(es, o, y[0]);
-    o.append("cm /Im"); push_int(o, index + images.offset); o.append(" Do Q\n");
-    return true;
-}
-
 const PDF_BACKGROUND: i64 = 0;
 const PDF_REPLACED: i64 = 1;
 const PDF_CANVAS: i64 = 2;
@@ -669,8 +550,7 @@ fn pdf_art(es: Es&, o: u8[>..]&, images: PdfImages&, g: const PdfPage&, kind: i6
     if x0 >= x1 || y0 >= y1 || opacity <= 0.0 { return; }
     let sx = es.p_x; let sy = es.p_y; let scale = es.p_s; let zoom = es.cx_zoom;
     es.p_x = 0.0; es.p_y = 0.0; es.p_s = 1.0;
-    let whole = kind == PDF_REPLACED && pdf_photo(es, o, images, g, b, r, Shape { x0: x0 as f64, y0: y0 as f64, x1: x1 as f64, y1: y1 as f64 }, opacity);
-    var y = if whole { y1 } else { y0 };
+    var y = y0;
     while y < y1 {
         let h = min(512, y1 - y);
         var x = x0;
@@ -1733,7 +1613,6 @@ fn pdf_export(es: Es&, id: i64, images: PdfImages&, bg: bool) {
     out(es, "{\"items\":[");
     for im in images.items {
         out(es, "{\"w\":"); out_int(es, im.w); out(es, ",\"h\":"); out_int(es, im.h);
-        if im.channels > 0 { out(es, ",\"channels\":"); out_int(es, im.channels); }
         out(es, ",\"data\":\""); out_base64(es, images.bytes[im.start..im.alpha]);
         if im.alpha < im.end {
             out(es, "\",\"mask\":\""); out_base64(es, images.bytes[im.alpha..im.end]);
@@ -1812,8 +1691,7 @@ recursive fn pdf_import(es: Es&, job: Val, images: PdfImages&) {
         images.bytes.append(es.isrc[..]);
         es.isrc.clear();
         images.items.push(PdfImage { w: r0(param_num(es, v, "w", 0.0)) as! i64, h: r0(param_num(es, v, "h", 0.0)) as! i64,
-            start: start, alpha: alpha, end: images.bytes.len, form: param_true(es, v, "form"),
-            channels: r0(param_num(es, v, "channels", 0.0)) as! i64 });
+            start: start, alpha: alpha, end: images.bytes.len, form: param_true(es, v, "form") });
         pdf_import_letters(es, param(es, v, "letters"), images);
     }
     // Every frame's form is an asset, so no two frames number fonts alike.

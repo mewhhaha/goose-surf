@@ -4,6 +4,7 @@ import std;
 import binary;
 import base64;
 import json;
+import ks_json_parse;
 import ks_linux;
 import ks_asym_crypto;
 
@@ -285,361 +286,189 @@ fn generate(obj: json::Node?, dst: u8[>..]&) -> bool {
     return random_bytes(dst[..]);
 }
 
-// AES works on four blocks at once, with no lookup or branch that depends on
-// secret data. Bit i of every byte is in word i, 16 bits for each row of the
-// blocks, 4 for each column of a row and one for each block of a column.
-type Slices = u64[8];
+// AES. Compute the S-box on eight bytes in parallel, with no lookup
+// indexed by secret data. Each byte is a polynomial modulo 0x11b.
+let LOW: u64 = 0x0101010101010101;
 
-// Swap the bits under `mask << shift` in a with those under `mask` in b.
-inline fn exchange(a: u64&, b: u64&, mask: u64, shift: i64) {
-    let v = ((a >> shift) ^ b) & mask;
-    b ^= v;
-    a ^= v << shift;
+inline fn twice(x: u64) -> u64 {
+    return ((x << 1) & 0xfefefefefefefefe) ^ (((x >> 7) & LOW) * 0x1b);
 }
 
-// Turn the bits of eight words into eight words of bits, or back.
-fn transpose(q: Slices&) {
-    for i in 4 { exchange(q[2*i], q[2*i+1], 0x5555555555555555, 1); }
-    for i in 4 { exchange(q[i + (i & 2)], q[i + (i & 2) + 2], 0x3333333333333333, 2); }
-    for i in 4 { exchange(q[i], q[i+4], 0x0f0f0f0f0f0f0f0f, 4); }
-}
-
-// The bytes of half a word 16 bits apart, and back.
-inline fn spread(x: u32) -> u64 {
-    var v: u64 = x;
-    v = (v | (v << 16)) & 0x0000ffff0000ffff;
-    return (v | (v << 8)) & 0x00ff00ff00ff00ff;
-}
-inline fn gather(x: u64) -> u32 {
-    var v = x & 0x00ff00ff00ff00ff;
-    v = (v | (v >> 8)) & 0x0000ffff0000ffff;
-    return (v | (v >> 16)) as! u32;
-}
-
-fn load(q: Slices&, src: const u8[:]) {
-    for i in 4 {
-        let part = src[16*i..16*i + 16];
-        q[i] = spread(binary::u32le(part, 0)) | (spread(binary::u32le(part, 8)) << 8);
-        q[i+4] = spread(binary::u32le(part, 4)) | (spread(binary::u32le(part, 12)) << 8);
-    }
-    transpose(q);
-}
-
-fn put32le(dst: u8[:], at: i64, v: u32) {
-    for i in 4 { dst[at + i] = (v >> (i * 8)) as! u8; }
-}
-fn store(q: Slices&, dst: u8[:]) {
-    transpose(q);
-    for i in 4 {
-        let part = dst[16*i..16*i + 16];
-        put32le(part, 0, gather(q[i]));
-        put32le(part, 4, gather(q[i+4]));
-        put32le(part, 8, gather(q[i] >> 8));
-        put32le(part, 12, gather(q[i+4] >> 8));
-    }
-}
-
-// The S-box as the circuit of 113 gates by Boyar and Peralta. Their bits
-// count from the most significant one.
-fn substitute(q: Slices&) {
-    let x0 = q[7]; let x1 = q[6]; let x2 = q[5]; let x3 = q[4];
-    let x4 = q[3]; let x5 = q[2]; let x6 = q[1]; let x7 = q[0];
-    let y14 = x3 ^ x5; let y13 = x0 ^ x6; let y9 = x0 ^ x3; let y8 = x0 ^ x5;
-    let t0 = x1 ^ x2; let y1 = t0 ^ x7; let y4 = y1 ^ x3; let y12 = y13 ^ y14;
-    let y2 = y1 ^ x0; let y5 = y1 ^ x6; let y3 = y5 ^ y8; let t1 = x4 ^ y12;
-    let y15 = t1 ^ x5; let y20 = t1 ^ x1; let y6 = y15 ^ x7; let y10 = y15 ^ t0;
-    let y11 = y20 ^ y9; let y7 = x7 ^ y11; let y17 = y10 ^ y11; let y19 = y10 ^ y8;
-    let y16 = t0 ^ y11; let y21 = y13 ^ y16; let y18 = x0 ^ y16;
-
-    let t2 = y12 & y15; let t4 = (y3 & y6) ^ t2; let t6 = (y4 & x7) ^ t2;
-    let t7 = y13 & y16; let t9 = (y5 & y1) ^ t7; let t11 = (y2 & y7) ^ t7;
-    let t12 = y9 & y11; let t14 = (y14 & y17) ^ t12; let t16 = (y8 & y10) ^ t12;
-    let t21 = t4 ^ t14 ^ y20; let t22 = t6 ^ t16 ^ y19;
-    let t23 = t9 ^ t14 ^ y21; let t24 = t11 ^ t16 ^ y18;
-    let t25 = t21 ^ t22; let t26 = t21 & t23; let t27 = t24 ^ t26;
-    let t29 = (t25 & t27) ^ t22; let t30 = t23 ^ t24; let t31 = t22 ^ t26;
-    let t33 = (t31 & t30) ^ t24; let t34 = t23 ^ t33; let t35 = t27 ^ t33;
-    let t36 = t24 & t35; let t37 = t36 ^ t34; let t38 = t27 ^ t36;
-    let t40 = t25 ^ (t29 & t38); let t41 = t40 ^ t37; let t42 = t29 ^ t33;
-    let t43 = t29 ^ t40; let t44 = t33 ^ t37; let t45 = t42 ^ t41;
-
-    let z0 = t44 & y15; let z1 = t37 & y6; let z2 = t33 & x7; let z3 = t43 & y16;
-    let z4 = t40 & y1; let z5 = t29 & y7; let z6 = t42 & y11; let z7 = t45 & y17;
-    let z8 = t41 & y10; let z9 = t44 & y12; let z10 = t37 & y3; let z11 = t33 & y4;
-    let z12 = t43 & y13; let z13 = t40 & y5; let z14 = t29 & y2; let z15 = t42 & y9;
-    let z16 = t45 & y14; let z17 = t41 & y8;
-
-    let t46 = z15 ^ z16; let t48 = z5 ^ z13; let t53 = z0 ^ z3; let t54 = z6 ^ z7;
-    let t57 = z2 ^ z12 ^ t53; let t58 = z4 ^ t46; let t59 = z3 ^ t54;
-    let t60 = t46 ^ t57; let t61 = z14 ^ t57; let t62 = z7 ^ z8 ^ t58;
-    let t63 = z9 ^ z10 ^ t58; let t64 = z4 ^ t59; let t65 = t61 ^ t62;
-    let t66 = z1 ^ t63; let s3 = t53 ^ t66;
-    q[7] = t59 ^ t63;
-    q[6] = t64 ^ ~s3;
-    q[5] = z16 ^ z17 ^ ~(t64 ^ t65);
-    q[4] = s3;
-    q[3] = z2 ^ z5 ^ t66;
-    q[2] = z10 ^ z11 ^ t65;
-    q[1] = z12 ^ t48 ^ ~t62;
-    q[0] = t48 ^ ~t60;
-}
-
-// The S-box is inversion followed by an affine map. The inverse of that
-// map before and after the S-box leaves the inverse S-box.
-fn undo_affine(q: Slices&) {
-    let old = q;
-    for i in 8 { q[i] = old[(i+2)&7] ^ old[(i+5)&7] ^ old[(i+7)&7]; }
-    q[0] = ~q[0];
-    q[2] = ~q[2];
-}
-fn substitute_back(q: Slices&) {
-    undo_affine(q);
-    substitute(q);
-    undo_affine(q);
-}
-
-fn shift_rows(q: Slices&) {
+fn multiply(x: u64, y: u64) -> u64 {
+    var a = x;
+    var z: u64 = 0;
     for i in 8 {
-        let x = q[i];
-        q[i] = (x & 0x000000000000ffff)
-            | ((x & 0x00000000fff00000) >> 4) | ((x & 0x00000000000f0000) << 12)
-            | ((x & 0x0000ff0000000000) >> 8) | ((x & 0x000000ff00000000) << 8)
-            | ((x & 0xf000000000000000) >> 12) | ((x & 0x0fff000000000000) << 4);
+        z ^= a & (((y >> i) & LOW) * 255);
+        a = twice(a);
     }
-}
-fn shift_rows_back(q: Slices&) {
-    for i in 8 {
-        let x = q[i];
-        q[i] = (x & 0x000000000000ffff)
-            | ((x & 0x000000000fff0000) << 4) | ((x & 0x00000000f0000000) >> 12)
-            | ((x & 0x0000ff0000000000) >> 8) | ((x & 0x000000ff00000000) << 8)
-            | ((x & 0x000f000000000000) << 12) | ((x & 0xfff0000000000000) >> 4);
-    }
+    return z;
 }
 
-// Rows are 16 bits apart, so turning a word by 16 moves every byte one row.
-fn mix_columns(q: Slices&) {
-    let old = q;
-    var up = old[7] ^ rotr(old[7], 16);
-    let top = up;
-    for i in 8 {
-        let r = rotr(old[i], 16);
-        let v = old[i] ^ r;
-        q[i] = up ^ r ^ rotr(v, 32);
-        if i == 0 || i == 2 || i == 3 { up = v ^ top; } else { up = v; }
-    }
-}
-// The inverse matrix is the same one after adding 4*(x + x two rows on).
-fn mix_columns_back(q: Slices&) {
-    var u = q;
-    for i in 8 { u[i] ^= rotr(u[i], 32); }
-    q[0] ^= u[6];
-    q[1] ^= u[6] ^ u[7];
-    q[2] ^= u[0] ^ u[7];
-    q[3] ^= u[1] ^ u[6];
-    q[4] ^= u[2] ^ u[6] ^ u[7];
-    q[5] ^= u[3] ^ u[7];
-    q[6] ^= u[4];
-    q[7] ^= u[5];
-    mix_columns(q);
+// Squaring is linear. The coefficients are the squares of the eight
+// basis elements 1, x, ..., x^7 reduced modulo the AES polynomial.
+inline fn square(x: u64) -> u64 {
+    return (x & LOW) ^ (((x >> 1) & LOW) * 4) ^ (((x >> 2) & LOW) * 0x10)
+        ^ (((x >> 3) & LOW) * 0x40) ^ (((x >> 4) & LOW) * 0x1b)
+        ^ (((x >> 5) & LOW) * 0x6c) ^ (((x >> 6) & LOW) * 0xab) ^ (((x >> 7) & LOW) * 0x9a);
 }
 
-struct Aes { rounds: i64, keys: Slices[15] = [[0; 8]; 15] }
+fn inverse(x: u64) -> u64 {
+    let x2 = square(x);
+    let x3 = multiply(x2, x);
+    let x12 = square(square(x3));
+    let x15 = multiply(x12, x3);
+    let x240 = square(square(square(square(x15))));
+    return multiply(multiply(x240, x12), x2);
+}
+
+inline fn rol_byte(x: u64, n: i64) -> u64 {
+    let mask = LOW * ((1 as u64 << n) - 1);
+    return ((x << n) & ~mask) | ((x >> (8 - n)) & mask);
+}
+
+fn substitute(x: u64, decrypt: bool) -> u64 {
+    if decrypt { return inverse(rol_byte(x, 1) ^ rol_byte(x, 3) ^ rol_byte(x, 6) ^ (LOW * 5)); }
+    let y = inverse(x);
+    return y ^ rol_byte(y, 1) ^ rol_byte(y, 2) ^ rol_byte(y, 3) ^ rol_byte(y, 4) ^ (LOW * 0x63);
+}
+
+struct Aes { rounds: i64, words: u32[60] = [0; 60] }
 
 fn schedule(key: const u8[:]) -> Aes {
     let n = key.len / 4;
     var aes = Aes { rounds: n + 6, .. };
-    var words: u32[60] = [0; 60];
-    for i in n { words[i] = binary::u32le(key, i * 4); }
-    var rc: u32 = 1;
+    for i in n { aes.words[i] = binary::u32be(key, i * 4); }
+    var rc: u64 = 1;
     for i in n..4 * (aes.rounds + 1) {
-        var t = words[i-1];
-        if i % n == 0 || (n == 8 && i % n == 4) {
-            var q: Slices = [0; 8];
-            q[0] = t;
-            transpose(q);
-            substitute(q);
-            transpose(q);
-            t = q[0] as! u32;
-        }
+        var t = aes.words[i-1];
         if i % n == 0 {
-            t = rotr(t, 8) ^ rc;
-            rc = (rc << 1) ^ ((rc >> 7) * 0x11b);
+            t = (substitute(rotl(t, 8), false) as! u32) ^ ((rc as! u32) << 24);
+            rc = twice(rc);
+        } else if n == 8 && i % n == 4 {
+            t = substitute(t, false) as! u32;
         }
-        words[i] = words[i-n] ^ t;
-    }
-    for round in aes.rounds + 1 {
-        var same: u8[64] = [0; 64];
-        for i in 16 { put32le(same[..], i * 4, words[4*round + i%4]); }
-        load(aes.keys[round], same[..]);
+        aes.words[i] = aes.words[i-n] ^ t;
     }
     return aes;
 }
 
-inline fn add_key(q: Slices&, key: const Slices&) {
-    for i in 8 { q[i] ^= key[i]; }
+fn mix_column(x: u32, decrypt: bool) -> u32 {
+    var v = x;
+    if decrypt { v ^= twice(twice(x ^ rotl(x, 16))) as! u32; }
+    let r = rotl(v, 8);
+    return (twice(v ^ r) as! u32) ^ r ^ rotl(v, 16) ^ rotl(v, 24);
 }
 
-fn cipher4(aes: const Aes&, buf: u8[:], decrypt: bool) {
-    var q: Slices = [0; 8];
-    load(q, buf);
-    if decrypt {
-        add_key(q, aes.keys[aes.rounds]);
-        for i in aes.rounds {
-            shift_rows_back(q);
-            substitute_back(q);
-            let round = aes.rounds - 1 - i;
-            add_key(q, aes.keys[round]);
-            if round > 0 { mix_columns_back(q); }
+// Each big-endian word holds one column. ShiftRows selects the four
+// bytes from consecutive columns, in reverse order for decryption.
+fn cipher(aes: Aes&, buf: u8[:], decrypt: bool) {
+    var at = 0;
+    var step = 4;
+    var shift = 1;
+    if decrypt { at = 4 * aes.rounds; step = -4; shift = 3; }
+    var s: u32[4] = [0; 4];
+    for i in 4 { s[i] = binary::u32be(buf, i * 4) ^ aes.words[at+i]; }
+    for round in aes.rounds {
+        at += step;
+        var sub: u32[4] = [0; 4];
+        for i in 2 {
+            let pair = (s[2*i] as u64 << 32) | s[2*i+1];
+            let y = substitute(pair, decrypt);
+            sub[2*i] = (y >> 32) as! u32;
+            sub[2*i+1] = y as! u32;
         }
-    } else {
-        add_key(q, aes.keys[0]);
-        for i in aes.rounds {
-            substitute(q);
-            shift_rows(q);
-            if i + 1 < aes.rounds { mix_columns(q); }
-            add_key(q, aes.keys[i+1]);
+        for i in 4 {
+            var v = (sub[i] & 0xff000000) | (sub[(i+shift)%4] & 0xff0000)
+                  | (sub[(i+2)%4] & 0xff00) | (sub[(i+4-shift)%4] & 255);
+            if decrypt { v ^= aes.words[at+i]; }
+            if round + 1 < aes.rounds { v = mix_column(v, decrypt); }
+            if !decrypt { v ^= aes.words[at+i]; }
+            s[i] = v;
         }
     }
-    store(q, buf);
-}
-fn cipher(aes: const Aes&, buf: u8[:], decrypt: bool) {
-    var four: u8[64] = [0; 64];
-    four[..16].copy_from(buf);
-    cipher4(aes, four[..], decrypt);
-    buf.copy_from(four[..16]);
+    for i in 16 { buf[i] = (s[i/4] >> (24 - (i%4) * 8)) as! u8; }
 }
 
-// The first bytes hold the high half.
-struct Element { hi: u64, lo: u64 }
-fn element(src: const u8[:]) -> Element {
-    return Element { binary::u64be(src, 0), binary::u64be(src, 8) };
-}
-fn write_element(dst: u8[:], x: Element) {
-    put64(dst, 0, x.hi);
-    put64(dst, 8, x.lo);
-}
-
-// Only the low bits form the counter. Preserve any nonce bits above them.
-fn increment(counter: Element&, bits: i64) {
-    let all: u64 = 0xffffffffffffffff;
-    let next = counter.lo + 1;
-    let carry = ((next | (0 - next)) >> 63) ^ 1;
-    if bits < 64 {
-        let mask = all >> (64 - bits);
-        counter.lo = (counter.lo & ~mask) | (next & mask);
-        return;
-    }
-    counter.lo = next;
-    if bits > 64 {
-        let mask = all >> (128 - bits);
-        counter.hi = (counter.hi & ~mask) | ((counter.hi + carry) & mask);
+// Only the low bits form the counter. Carry through a fixed number of
+// bytes and preserve any nonce bits in the most significant counter byte.
+fn increment(counter: u8[:], bits: i64) {
+    var carry: u32 = 1;
+    for i in (bits + 7) / 8 {
+        let n = min(8, bits - 8*i);
+        let mask: u32 = (1 << n) - 1;
+        let old: u32 = counter[15-i];
+        let next = (old & mask) + carry;
+        counter[15-i] = ((old & ~mask) | (next & mask)) as! u8;
+        carry = next >> n;
     }
 }
 
-fn gctr(aes: const Aes&, start: const u8[:], bits: i64, buf: u8[:]) {
-    var counter = element(start);
+fn gctr(aes: Aes&, counter: u8[:], bits: i64, buf: u8[:]) {
     var at = 0;
     while at < buf.len {
-        var stream: u8[64] = [0; 64];
-        for i in 4 {
-            write_element(stream[16*i..16*i + 16], counter);
-            increment(counter, bits);
-        }
-        cipher4(aes, stream[..], false);
-        let part = buf[at..min(at + 64, buf.len)];
-        for i in part.len { part[i] ^= stream[i]; }
-        at += 64;
+        var stream: u8[16] = [0; 16];
+        stream[..].copy_from(counter);
+        cipher(aes, stream[..], false);
+        for i in min(16, buf.len - at) { buf[at+i] ^= stream[i]; }
+        increment(counter, bits);
+        at += 16;
     }
 }
 
-fn cbc_decrypt(aes: const Aes&, iv: const u8[:], dst: u8[>..]&) -> bool {
-    if dst.len == 0 || dst.len % 16 != 0 { return false; }
-    // The ciphertext before each block, which decryption overwrites.
-    var before: u8[80] = [0; 80];
-    before[64..].copy_from(iv);
-    var at = 0;
-    while at < dst.len {
-        let n = min(64, dst.len - at);
-        before[..16].copy_from(before[64..]);
-        before[16..16+n].copy_from(dst[at..at+n]);
-        var four: u8[64] = [0; 64];
-        four[..].copy_from(before[16..]);
-        cipher4(aes, four[..], true);
-        for i in n { dst[at+i] = four[i] ^ before[i]; }
-        at += n;
-    }
-    // Check the whole final block, including every claimed padding byte.
-    let count = dst[dst.len-1];
-    var diff: u8 = 0;
-    for i in 16 {
-        let mask = ((i - count) >> 63) as! u8;
-        diff |= (dst[dst.len-1-i] ^ count) & mask;
-    }
-    if diff != 0 || count == 0 || count > 16 { return false; }
-    dst.resize(dst.len - count);
-    return true;
-}
-fn cbc(aes: const Aes&, iv: const u8[:], decrypt: bool, dst: u8[>..]&) -> bool {
+fn cbc(aes: Aes&, iv: u8[:], decrypt: bool, dst: u8[>..]&) -> bool {
     if iv.len != 16 { return false; }
-    if decrypt { return cbc_decrypt(aes, iv, dst); }
-    let count = 16 - dst.len % 16;
-    dst.resize(dst.len + count, count as u8);
-    var last: u8[16] = [0; 16];
-    last[..].copy_from(iv);
+    if decrypt {
+        if dst.len == 0 || dst.len % 16 != 0 { return false; }
+    } else {
+        let count = 16 - dst.len % 16;
+        dst.resize(dst.len + count, count as u8);
+    }
     for i in dst.len / 16 {
         let part = dst[i*16..i*16 + 16];
-        for j in 16 { last[j] ^= part[j]; }
-        cipher(aes, last[..], false);
-        part.copy_from(last[..]);
+        var saved: u8[16] = [0; 16];
+        if decrypt {
+            saved[..].copy_from(part);
+            cipher(aes, part, true);
+        }
+        for j in 16 { part[j] ^= iv[j]; }
+        if decrypt { iv.copy_from(saved[..]); }
+        else { cipher(aes, part, false); iv.copy_from(part); }
+    }
+    if decrypt {
+        // Check the whole final block, including every claimed padding byte.
+        let count = dst[dst.len-1];
+        var diff: u8 = 0;
+        for i in 16 {
+            let mask = ((i - count) >> 63) as! u8;
+            diff |= (dst[dst.len-1-i] ^ count) & mask;
+        }
+        if diff != 0 || count == 0 || count > 16 { return false; }
+        dst.resize(dst.len - count);
     }
     return true;
 }
 
-// Multiply without carries and keep the low half. With only every fourth
-// bit set, the carries of an ordinary product stay in the holes between.
-fn carryless(x: u64, y: u64) -> u64 {
-    let m0: u64 = 0x1111111111111111;
-    let m1 = m0 << 1; let m2 = m0 << 2; let m3 = m0 << 3;
-    let x0 = x & m0; let x1 = x & m1; let x2 = x & m2; let x3 = x & m3;
-    let y0 = y & m0; let y1 = y & m1; let y2 = y & m2; let y3 = y & m3;
-    return (((x0*y0) ^ (x1*y3) ^ (x2*y2) ^ (x3*y1)) & m0)
-        | (((x0*y1) ^ (x1*y0) ^ (x2*y3) ^ (x3*y2)) & m1)
-        | (((x0*y2) ^ (x1*y1) ^ (x2*y0) ^ (x3*y3)) & m2)
-        | (((x0*y3) ^ (x1*y2) ^ (x2*y1) ^ (x3*y0)) & m3);
-}
-fn reverse_bits(x: u64) -> u64 {
-    var v = byte_swap(x);
-    v = ((v & 0x0f0f0f0f0f0f0f0f) << 4) | ((v >> 4) & 0x0f0f0f0f0f0f0f0f);
-    v = ((v & 0x3333333333333333) << 2) | ((v >> 2) & 0x3333333333333333);
-    return ((v & 0x5555555555555555) << 1) | ((v >> 1) & 0x5555555555555555);
-}
+// A GHASH element is two big-endian words. The most significant bit
+// represents 1, so multiplication by x shifts right and reduces by 0xe1.
+struct Element { hi: u64, lo: u64 }
 
-// GHASH writes the coefficient of 1 as the most significant bit. The high
-// half of a product is the low half of the product of reversed words.
 fn product(x: Element, h: Element) -> Element {
-    let xr = Element { reverse_bits(x.hi), reverse_bits(x.lo) };
-    let hr = Element { reverse_bits(h.hi), reverse_bits(h.lo) };
-    let low = carryless(x.lo, h.lo);
-    let high = carryless(x.hi, h.hi);
-    let mid = carryless(x.lo ^ x.hi, h.lo ^ h.hi) ^ low ^ high;
-    let low_r = carryless(xr.lo, hr.lo);
-    let high_r = carryless(xr.hi, hr.hi);
-    let mid_r = carryless(xr.lo ^ xr.hi, hr.lo ^ hr.hi) ^ low_r ^ high_r;
-    var v0 = low;
-    var v1 = (reverse_bits(low_r) >> 1) ^ mid;
-    var v2 = high ^ (reverse_bits(mid_r) >> 1);
-    var v3 = reverse_bits(high_r) >> 1;
-    // The product has 255 bits. Align it, then fold x^128 = x^7 + x^2 + x + 1.
-    v3 = (v3 << 1) | (v2 >> 63);
-    v2 = (v2 << 1) | (v1 >> 63);
-    v1 = (v1 << 1) | (v0 >> 63);
-    v0 <<= 1;
-    v2 ^= v0 ^ (v0 >> 1) ^ (v0 >> 2) ^ (v0 >> 7);
-    v1 ^= (v0 << 63) ^ (v0 << 62) ^ (v0 << 57);
-    v3 ^= v1 ^ (v1 >> 1) ^ (v1 >> 2) ^ (v1 >> 7);
-    v2 ^= (v1 << 63) ^ (v1 << 62) ^ (v1 << 57);
-    return Element { v3, v2 };
+    var v = h;
+    var z = Element { 0, 0 };
+    let words: u64[2] = [x.hi, x.lo];
+    for j in 2 {
+        var bits = words[j];
+        for _ in 64 {
+            let mask = 0 - (bits >> 63);
+            z.hi ^= v.hi & mask;
+            z.lo ^= v.lo & mask;
+            let reduce = 0 - (v.lo & 1);
+            v.lo = (v.lo >> 1) | (v.hi << 63);
+            v.hi = (v.hi >> 1) ^ (reduce & 0xe100000000000000);
+            bits <<= 1;
+        }
+    }
+    return z;
 }
 
 fn absorb(h: Element, start: Element, data: const u8[:]) -> Element {
@@ -666,25 +495,25 @@ fn ghash(h: Element, aad: const u8[:], data: const u8[:], dst: u8[:]) {
     var y = absorb(h, a, data);
     y.hi ^= (aad.len as! u64) << 3;
     y.lo ^= (data.len as! u64) << 3;
-    write_element(dst, product(y, h));
+    let z = product(y, h);
+    put64(dst, 0, z.hi);
+    put64(dst, 8, z.lo);
 }
 
-fn gcm(aes: const Aes&, iv: const u8[:], aad: const u8[:], tag: i64, decrypt: bool, dst: u8[>..]&) -> bool {
+fn gcm(aes: Aes&, iv: const u8[:], aad: const u8[:], tag: i64, decrypt: bool, dst: u8[>..]&) -> bool {
     if iv.len == 0 || (tag != 4 && tag != 8 && (tag < 12 || tag > 16)) { return false; }
     if decrypt && dst.len < tag { return false; }
     var zero: u8[16] = [0; 16];
     cipher(aes, zero[..], false);
-    let h = element(zero[..]);
+    let h = Element { binary::u64be(zero[..], 0), binary::u64be(zero[..], 8) };
     var j0: u8[16] = [0; 16];
     if iv.len == 12 {
         j0[..12].copy_from(iv);
         j0[15] = 1;
     } else { ghash(h, "", iv, j0[..]); }
 
-    var first = element(j0[..]);
-    increment(first, 32);
-    var counter: u8[16] = [0; 16];
-    write_element(counter[..], first);
+    var counter = j0;
+    increment(counter[..], 32);
     cipher(aes, j0[..], false);
     var n = dst.len;
     if decrypt { n -= tag; }
@@ -703,7 +532,7 @@ fn gcm(aes: const Aes&, iv: const u8[:], aad: const u8[:], tag: i64, decrypt: bo
 
 // RFC 3394. The first 64 bits hold A, followed by the n key words.
 // Unwrapping visits the same 6n steps in reverse and checks A at the end.
-fn key_wrap(aes: const Aes&, decrypt: bool, obj: json::Node?, dst: u8[>..]&) -> bool {
+fn key_wrap(aes: Aes&, decrypt: bool, obj: json::Node?, dst: u8[>..]&) -> bool {
     let iv: u8[8] = [0xa6; 8];
     if !decrypt { dst.append(iv[..]); }
     if !field(obj, "input", dst) || dst.len < 24 || dst.len % 8 != 0 { return false; }
@@ -730,7 +559,7 @@ fn key_wrap(aes: const Aes&, decrypt: bool, obj: json::Node?, dst: u8[>..]&) -> 
 
 fn aes_op(obj: json::Node?, key: const u8[:], decrypt: bool, bits: i64, dst: u8[>..]&) -> bool {
     if key.len != 16 && key.len != 24 && key.len != 32 { return false; }
-    let aes = schedule(key);
+    var aes = schedule(key);
     let mode_node = json::member(obj, "mode");
     let mode, _ = json::as_string(mode_node);
     if mode == "KW" { return key_wrap(aes, decrypt, obj, dst); }
@@ -776,8 +605,8 @@ fn crypto_op(req_json: const u8[:], out: u8[>..]&) -> bool {
     if req_json.len >= 2147483647 { return false; }
     var doc: json::Node[>..] = [];
     var decoded: u8[>..] = [];
-    let obj, err = json::parse(req_json, doc, decoded);
-    if err.len != 0 { return false; }
+    let obj, parsed = ks_json_parse(req_json, doc, decoded);
+    if !parsed { return false; }
     let method, ok = json::as_string(json::member(obj, "method"));
     if !ok { return false; }
     if method == "asymmetric" { return ks_asym_crypto::run(obj, out); }
@@ -821,13 +650,7 @@ fn start_job(id: i64, data: const u8[:]) -> i64 {
         let _ = ks_linux::close_range(0, pipe[1]-1);
         let _ = ks_linux::close_range(pipe[1]+1, 0xffffffff);
         var out: u8[>..] = [];
-        if data.len > 0 && data[0] == '{' { let _ = crypto_op(data, out); }
-        else {
-            // A digest: its number of bits, a space and base64.
-            let name, text, _ = split_once(data, ' ');
-            let bits, _ = parse_int(name);
-            let _ = digest_b64(bits, text, out);
-        }
+        let _ = crypto_op(data, out);
         var size: u8[8] = [0; 8];
         put64(size[..], 0, out.len as u64);
         if ks_linux::write_all(pipe[1], size[..]) { let _ = ks_linux::write_all(pipe[1], out[..]); }

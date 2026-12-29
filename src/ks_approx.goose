@@ -57,7 +57,6 @@ fn rough_text(es: Es&, l: RoughLine&, n: i64) {
 
 fn rough_layout(es: Es&) {
     es.layout_ver = es.dom_ver;
-    es.kept_ok = false;
     es.layout_seq += 1;
     es.placement_pending = false;
     es.flow_checked = false;

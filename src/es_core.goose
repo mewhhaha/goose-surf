@@ -120,7 +120,6 @@ const OC_FINALIZATION: i64 = 24; // pv = callback, elements = triples of target,
 const OC_WASM_OBJ: i64 = 25;     // exported WebAssembly GC struct/array object
 const OC_RAW_JSON: i64 = 26;    // pv = validated primitive JSON text
 const OC_BUFFER: i64 = 22;   // a = start in es.bytes, b = length
-const OC_DATAVIEW: i64 = 27; // b = buffer object, c = byte offset, d = length or -1, see es_typed
 
 struct Obj {
     proto: i32 = -1,
@@ -130,10 +129,6 @@ struct Obj {
     callable: bool = false,
     ctor: bool = false,
     indexed: bool = false, // named properties have entries in pmap
-    // Bit n is set when no own property, copied from a seed yet or not, has a
-    // key whose last five bits are n.
-    // 0 is always safe: it only means that the properties must be searched.
-    absent: u32 = 0,
     first: i32 = -1,
     last: i32 = -1,
     count: i32 = 0,
@@ -591,9 +586,6 @@ struct Realm {
     vw: f64 = 1280.0, vh: f64 = 720.0, dpr: f64 = 1.0, frame_zoom: f64 = 1.0, frame_hidden: bool = false, framed: bool = false,
     // The picture of the view that is shown for now: -1 none, -2 to be taken.
     vt_page: i64 = -1,
-    // Whether drawing waits for style sheets of the head, so that no style of it
-    // was shown yet: 1 while it waits, 2 until the next styles, 0 otherwise.
-    undrawn: u8 = 0,
     mobile: bool = false, print: bool = false, dark: bool = false, dark_owner: bool = false, reduced: bool = false,
     media_type: i64 = -1, contrast: i64 = 0, forced_colors: bool = false, reduced_transparency: bool = false, inverted_colors: bool = false,
     sx: f64 = 0.0, sy: f64 = 0.0,
@@ -650,14 +642,9 @@ struct HeapMark { objs: i64 = 0, props: i64 = 0, accessors: i64 = 0, els: i64 = 
 // that it still holds then has to be on the stack. Where the older data ends is
 // only noted once the calls have added something, as most natives are done
 // before that.
-struct CallPace { objs: i64, els: i64, limbs: i64, start: i64 = 0, left: i64 = PACE_CALLS, every: i64 = PACE_CALLS, limit: i64 = 0, weight: i64 = 0, before: HeapMark = HeapMark {} }
+struct CallPace { objs: i64, els: i64, start: i64 = 0, left: i64 = PACE_CALLS, every: i64 = PACE_CALLS, limit: i64 = 0, weight: i64 = 0, before: HeapMark = HeapMark {} }
 const PACE_CALLS: i64 = 64; // look at the memory after so many calls, or up to 8 times as many when little is added
 struct TextRange { lo: i64, hi: i64 }
-// A BigInt with len limbs of 32 bits, below zero if it is negative. mag is the
-// magnitude if that has up to two limbs, else where the limbs start. A free
-// place has no limbs. Its mag is the next free place + 1.
-struct Big { mag: u64 = 0, len: i32 = 0, epoch: u32 = 0 }
-fn big_len(b: Big) -> i64 { return abs(b.len as i64); }
 // A custom property registered by @property or by script (syntax and initial
 // value are strings; -1 for none), and where in es.cvars its initial value is.
 struct CssReg { name: i64, syntax: i64, inherits: bool, initial: i64, media: i64 = -1, layer: i64 = -1, slot: i64 = -1 }
@@ -676,8 +663,7 @@ struct ActRule { rule: i32, origin: i32, root: i32, flags: u8 = 0 }
 // A custom property (or one only script asks for) of a style, linked to those
 // before it and the inherited ones. how: 0 as written, 1 being worked out, 2 in
 // a cycle, 3 known (val is -1 when there is none).
-// `kept` is the next entry that isn't a custom property without a type.
-struct CssVar { name: i32, val: i32, next: i32, how: u8 = 0, taint: bool = false, unit_deps: u8 = 0, image_taint: bool = false, lev: i64 = 0, scope: i32 = -1, base: i32 = -1, kept: i32 = -1 }
+struct CssVar { name: i32, val: i32, next: i32, how: u8 = 0, taint: bool = false, unit_deps: u8 = 0, image_taint: bool = false, lev: i64 = 0, scope: i32 = -1, base: i32 = -1 }
 // A cascade layer inside another (or -1), where it is named, and its place in
 // the order once sheets are collected.
 struct CssLayer { up: i64, name: i64, seq: i64 = -1, at: i64 = 0 }
@@ -797,11 +783,6 @@ struct LayMemo {
     bw: f64 = 0.0, bh: f64 = 0.0, cbh: f64 = 0.0, ih: f64 = 0.0, edges: BoxEdges = BoxEdges {},
     h: f64 = 0.0, b0: f64 = 0.0, b1: f64 = 0.0, mbo: f64 = 0.0, mb_neg: f64 = 0.0, cdy: f64 = 0.0, cont: f64 = 0.0,
 }
-// A node as the last layout found it, and how it differs now (DIRT_*).
-struct KeptNode { style: i32 = -1, data: i32 = -1, kids: i32 = 0, dirt: u8 = 0 }
-// How wide a box is at least and at most, in a container this high.
-struct WidthMemo { prev: i32, ih: f64, lo: f64, hi: f64 }
-struct KeepNote { node: i64, deep: bool }
 // The top margin of a box with those of its contents, or whether its margins
 // meet, with what that depends on: the room and see top_key.
 struct TopMemo { key: i64 = 0, room: f64 = 0.0, beside: f64 = 0.0, top: f64 = 0.0, neg: f64 = 0.0, meet: bool = false }
@@ -910,7 +891,6 @@ struct LBox {
     pct: bool = false,        // has percentages of a height that is not known
     cut: bool = false, bare: bool = false, hid: bool = false,
     owed: bool = false,       // its size is known from an earlier layout, but what is in it isn't in place
-    keep: u8 = 0, made: u8 = 0, open: u8 = 0, laid: u8 = 0, // can it stay for the next layout; the layouts that made it, looked into it and laid it out last
     x: f64 = 0.0, y: f64 = 0.0, w: f64 = 0.0, h: f64 = 0.0,
     ax: f64 = 0.0, ay: f64 = 0.0,
 }
@@ -1203,9 +1183,6 @@ struct RasterLayer {
     ink: i64[4] = [0; 4], primary: u32 = 0,
     projection: f64[14] = [0.0; 14], patch: i64 = -1, capacity: i64 = 0, ready: bool = false,
 }
-// A picture as it is shown smaller than it is, from the pixels that the image
-// had at `serial` and `written`. `key` is the image and the size shown.
-struct ShrunkPicture { key: i64, serial: i64, written: i64, at: i64, room: i64, turn: i64 }
 struct FillMask { key: f64[31], at: i64, tag_at: i64 = -1 }
 // Keep fractional dimensions until layout. The DOM rounds only when
 // reporting naturalWidth and naturalHeight. Negative flags denote a raster.
@@ -1262,14 +1239,7 @@ struct Img {
     w: i64, h: i64, at: i64, room: i64, owner: i64 = -1,
     serial: i64 = 0, written: i64 = 0, dirty_start: i64 = 0, dirty_end: i64 = 0,
     previous_write: i64 = 0, write_y0: i64 = 0, write_y1: i64 = 0,
-    file: JpegFile = JpegFile {},
 }
-// An SVG image as it was painted, all that its pixels depend on, and whether
-// it was used since the last time that room was made. next is another of its node.
-struct KeptDrawing { node: i64, key: f64[13], at: i64, bytes: i64, next: i64, used: bool = false }
-// The JPEG that a picture was decoded from: where it is in Es.jpegs or -1,
-// its length, its channels, and how it is turned to be shown.
-struct JpegFile { at: i64 = -1, len: i64 = 0, channels: i64 = 0, turn: i64 = 1 }
 struct GImg { at: i64, w: i64, h: i64, left: i64, top: i64 }
 struct GStop { p: f64, c: i64, color: i64 = -1, power: f64 = 1.0 }
 struct OpenI { box: i64, x: f64, shift: f64, cont: bool = false }
@@ -1281,7 +1251,6 @@ struct DebugScope { tmpl: i32, parent: i32, kind: i32, pc_start: i32, pc_end: i3
 struct DebugBind { name: i32, slot: i32, kind: i32, imported: i32 }
 struct PausedScope { frame: i32, env: i32, scope_idx: i32, kind: i32, scope_num: i32 = 0, world: i64 = 0 }
 struct PageTask { callback: i32, realm: i32, trace: i32 = 0 }
-// `due` and `interval` are in tenths of a millisecond.
 struct HostTimer { id: i64, due: i64, fn_v: Val, interval: i64, live: bool, trace: i32 = 0, realm: i64 = 0 }
 
 // Where the showing of an animated picture has got to. Times are in milliseconds from its start.
@@ -1321,7 +1290,6 @@ struct JOsr {
     bc_off: i32 = 0,
     jpc: i32 = 0,
     depth: i16 = 0,
-    rest: i16 = 0,       // how often to refuse this loop, which called the VM too much
 }
 struct JIC {
     key: i32 = -1,
@@ -1343,7 +1311,6 @@ struct JFrame {
     outer_env: i32 = -1,
     osr_env: i32 = -1,
     osr_base: i32 = 0,
-    outs: i32 = 0,
     this_u: u64 = PV_UNDEF,
 }
 
@@ -1351,63 +1318,6 @@ struct JFrame {
 // The first field is a kind and an operand, see re_op.
 struct ReNext { op: i32, b: i32, c: i32, next: i32 }
 struct ReUndo { op: i32, pos: i32, k: i32, nexts: i32 }
-// What a document looks like depends on these besides its tree.
-struct ViewAsks {
-    doc: i64 = -1, focus: i64 = -1, hover: i64 = -1, focus_part: i64 = -1, adopted: i64 = -1,
-    quirks: bool = false, limited: bool = false, doc_lang: i64 = -1,
-    vw: f64 = 0.0, vh: f64 = 0.0, dpr: f64 = 0.0, zoom: f64 = 0.0, sx: f64 = 0.0, sy: f64 = 0.0, hidden: bool = false, layout_off: bool = false,
-    mobile: bool = false, print: bool = false, dark: bool = false, reduced: bool = false, media_type: i64 = -1, contrast: i64 = 0,
-    forced_colors: bool = false, reduced_transparency: bool = false, inverted_colors: bool = false, dark_owner: bool = false,
-}
-// Whose styles and boxes those are, and how far they were up to date when the
-// document was left.
-struct KeptView {
-    realm: i64 = -1, dom_ver: i64 = -1, own_ver: i64 = -1, style_ver: i64 = -1, layout_ver: i64 = -1, flow_ver: i64 = -1,
-    sd_full: bool = true, sheets_dirty: bool = true, struct_dirty: bool = true,
-    asks: ViewAsks = ViewAsks {},
-}
-struct NodeLook { node: i64, style: i32, box: i32, told: i32, dirty: u8 }
-// The styles and boxes of a document that isn't shown, under the names that
-// those of the one shown have in Es. Whatever style_all and layout_pass reset and a
-// later partial pass, layout or paint reads belongs in here.
-root struct AwayView {
-    looks: NodeLook[>..] = [], layers: CssLayer[>..] = [],
-    // styles
-    styles: Style[>..] = [], style_ext: StyleExtra[>..] = [], fit_styles: dictionary<i64, i64> = dictionary<i64, i64> {},
-    motion_values: MotionValue[>..] = [], cvals: CVal[>..] = [], cvars: CssVar[>..] = [], root_vars: i64 = -1,
-    root_var_at: dictionary<i64, i64> = dictionary<i64, i64> {}, style_pes: dictionary<i64, i64> = dictionary<i64, i64> {},
-    shared_at: dictionary<i64, i64> = dictionary<i64, i64> {}, shared_styles: SharedStyle[>..] = [], shared_rules: i64[>..] = [],
-    shared_hints: CssHint[>..] = [], caps_st: dictionary<i64, i64> = dictionary<i64, i64> {},
-    group_caption_styles: dictionary<i64, i64> = dictionary<i64, i64> {}, feat_of: dictionary<i64, i64> = dictionary<i64, i64> {},
-    feats_used: bool = false, font_axes: dictionary<i64, FontAxes> = dictionary<i64, FontAxes> {}, css_moving: i64[>..] = [],
-    css_easing: i64[>..] = [], css_discrete: bool = false, root_fs: f64 = 0.0, root_st: i64 = -1, font_unit_used: bool = false, inh_used0: u64 = 0,
-    inh_used1: u64 = 0, inh_used2: u64 = 0, inh_used3: u64 = 0, has_zoom: bool = false, kept_fast_mask: i64 = -1, has_vt_rule: bool = false, letter_boxes: bool = false,
-    page_night: i64 = -1, sd_nodes: i64[>..] = [], sd_styles: i64 = -1, sd_cvals: i64 = -1, told_vars: CssVar[>..] = [], told_styles: Style[>..] = [],
-    told_pseudo: dictionary<i64, i64> = dictionary<i64, i64> {}, css_told: bool = false, told_same_arena: bool = false, told_changed: i32[>..] = [],
-    // the rules they come from
-    act: ActRule[>..] = [], named_use: i64[>..] = [], named_roots: i64[>..] = [], reg_use: i64[>..] = [], func_use: i64[>..] = [],
-    func_roots: i64[>..] = [], keyframes: dictionary<i64, i64> = dictionary<i64, i64> {}, cstyles: dictionary<i64, i64> = dictionary<i64, i64> {},
-    cst: CounterStyle[>..] = [], cst_at: dictionary<i64, i64> = dictionary<i64, i64> {}, cst_syms: CounterSym[>..] = [],
-    cst_ranges: CounterRange[>..] = [], cst_text: u16[>..] = [], try_rules: dictionary<i64, i64> = dictionary<i64, i64> {},
-    funcs: dictionary<i64, i64> = dictionary<i64, i64> {}, named_at: dictionary<i64, i64> = dictionary<i64, i64> {},
-    font_values: dictionary<i64, i64> = dictionary<i64, i64> {}, layer_colors: dictionary<i64, i64> = dictionary<i64, i64> {}, regs: CssReg[>..] = [],
-    reg_at: dictionary<i64, i64> = dictionary<i64, i64> {},
-    // boxes
-    root_box: i64 = -1, boxes: LBox[>..] = [], b_edges: BoxEdges[>..] = [], b_lay: BoxLay[>..] = [], b_ext: BoxExt[>..] = [], frags: Frag[>..] = [],
-    ruby_lines: RubyLine[>..] = [], ruby_atoms: i32[>..] = [], overflow_cuts: TextCut[>..] = [], ltext: u16[>..] = [], tinfo: TInfo[>..] = [],
-    subs: SubGrid[>..] = [], sub_at: f64[>..] = [], tcells: GItem[>..] = [], trows: i64[>..] = [], tcols: i64[>..] = [], tedge: TEdge[>..] = [],
-    tlines: f64[>..] = [], tc: TCol[>..] = [], col_lines: ColLine[>..] = [], col_atoms: i64[>..] = [], col_runs: ColRun[>..] = [],
-    slices: Slice[>..] = [], ginfo: GInfo[>..] = [], gsz: f64[>..] = [], gabs: GAbs[>..] = [], gap_boxes: GapBox[>..] = [], gap_edges: f64[>..] = [],
-    gap_cells: u8[>..] = [], pseudo_boxes: dictionary<i64, i64> = dictionary<i64, i64> {}, tops_shown: dictionary<i64, i64> = dictionary<i64, i64> {},
-    quirks: bool = false, flow_node: i64 = -1, flow_base: i64 = -1, flow_edit: i64 = -1, flow_inline: bool = false, flow_checked: bool = false,
-    flow_frags: i64 = -1, flow_text: i64 = -1, placement_pending: bool = false,
-    // and where they are
-    clips: Clip[>..] = [], tforms: TForm[>..] = [], form3: Form3[>..] = [], cut_forms: bool = false, doc_w: f64 = 0.0, doc_h: f64 = 0.0,
-    doc_back: bool = false, doc_up: bool = false, icb: Rect = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, ext_l: f64 = 0.0, ext_t: f64 = 0.0,
-    ext_tf: i64 = -1, placed_absolute: bool = false, placed_fixed: FixedBox[>..] = [], anchor_frags: i64[>..] = [],
-    escaped_extents: ScrollExtent[>..] = [], loose_reach: LooseReach[>..] = [], reach_odd: bool = false, reach_back: bool = false, reach_x: f64 = 0.0,
-    reach_y: f64 = 0.0, saw_sticky: bool = false,
-}
 root struct Es {
     // Whether the last picture that was read is animated.
     img_moves: bool = false,
@@ -1419,15 +1329,11 @@ root struct Es {
     objs: Obj[>..] = [],
     gc_nodes: bool[>..] = [], gc_tree: i64[>..] = [], gc_pixel_next: i64 = 0,
     collections: i64 = 0, heap_peak: i64 = 0, heap_initial: i64 = 0,
-    // The most that the large arrays have held since memory was last given back,
-    // how much that was, and when it can be again, see tidy_arrays.
-    held_peak: i64 = 0, tidied: i64 = 0, tidy_at: i64 = 0, tidy_wait: i64 = 0,
     gc_retired: i64 = 0, gc_finish: bool = false,
     gc_byte_next: i64 = 0, gc_floor: i64 = 0, gc_base_objs: i64 = 0,
     gc_base_props: i64 = 0, gc_base_accessors: i64 = 1, gc_base_els: i64 = 0, gc_base_envs: i64 = 0, gc_base_env_vals: i64 = 0,
     gc_base_maptabs: i64 = 0, gc_base_mapents: i64 = 0, map_rehashed: bool = false,
     gc_free: i64 = -1, gc_holes: i64 = 0, gc_epoch: u32 = 1,
-    gc_base_bigs: i64 = 0, gc_big_live: bool[>..] = [], gc_limb_next: i64 = 0, gc_limb_due: i64 = 8388608,
     gc_next: i64 = 0, gc_bytes_min: i64 = 0, gc_started: bool = false,
     gc_strings: bool[>..] = [], gc_str_min: i64 = 1, gc_str_max: i64 = 0, gc_text_size: i64 = 0,
     gc_units_at: i64 = 0, gc_left: TextRange[>..] = [], gc_spans: TextRange[>..] = [], gc_roomy: bool = false,
@@ -1459,20 +1365,13 @@ root struct Es {
     seed_objs: Obj[>..] = [], seed_props: SeedProp[>..] = [],
     seed_vals: u64[>..] = [], seed_envs: Env[>..] = [],
     seed_entries: SeedEntry[>..] = [],
-    seed_refs: i64[>..] = [], seed_pins: i64[>..] = [], seed_bigs: i64[>..] = [],
+    seed_refs: i64[>..] = [], seed_pins: i64[>..] = [],
     seed_obj_dir_len: i64 = 0, seed_env_dir_len: i64 = 0,
     seed_dirs: i32[>..] = [], seed_chunks: i32[>..] = [],
     free_seed_dir: i32 = -1, free_seed_chunk: i32 = -1,
     clean_json: i64 = -1, clean_math: i64 = -1, clean_reflect: i64 = -1,
     gc_templates: TemplateSite[>..] = [], gc_work: i64[>..] = [],
     gc_live: bool[>..] = [], gc_index: i64[>..] = [],
-    // What gc_trace notes for the passes after it: the slots of properties and
-    // of elements in use, a bit each, and how many there are before each 64.
-    gc_prop_kept: u64[>..] = [], gc_prop_before: i64[>..] = [], gc_props_from: i64 = 0,
-    gc_el_kept: u64[>..] = [], gc_el_before: i64[>..] = [], gc_els_from: i64 = 0, gc_els_stay: i64 = 0,
-    // The properties with accessors, the functions with a scope, the
-    // collections, iterators and buffers in use, and the end of the templates.
-    gc_accessors: i32[>..] = [], gc_closures: i32[>..] = [], gc_stores: i32[>..] = [], gc_tmpls: i64 = 0,
     props: Prop[>..] = [],
     accessors: Accessor[>..] = [],
     field_ic: FieldCache[>..] = [],
@@ -1488,11 +1387,11 @@ root struct Es {
     scan_proto: i32 = -1,
     scan_proto_ver: i64 = -1,
     scan_proto_tier: i32 = 0,
+    dom_map_size_ver: i64 = -1,
     jit_dom_atoms_done: bool = false,
     jit_int_atoms_gen: i64 = -1,
     node_proto_mutated: bool = false,
     dom_doc_ver: i64 = -1,
-    dom_doc_global: i64 = -1,
     dom_doc_prop: i32 = -1,
     dom_doc_getter: i32 = -1,
     base_pmap: PMapSlot[>..] = [],
@@ -1637,7 +1536,7 @@ root struct Es {
     task_head: i64 = 0,
     timer_seq: i64 = 0,
     no_timers: bool = false,
-    now_ticks: i64 = 0, // the clock of timers, in tenths of a millisecond
+    now_ms: i64 = 0,
     steps: i64 = 0,
     step_limit: i64 = 0,
     console: u8[>..] = [],
@@ -1666,13 +1565,10 @@ root struct Es {
     paces: CallPace[>..] = [],  // of the helpers of compiled code that are under way
     set_failed: bool = false,
     in_jobs: bool = false,  // a microtask checkpoint is under way
-    ba: u32[>..] = [],        // BigInt limbs, see es_bigint
-    bb: u32[>..] = [],
-    bc: u32[>..] = [],
-    bd: u32[>..] = [],
-    // Large BigInts, the first free place and the number of these. Limbs are in
-    // big_limbs, behind the place of the number they belong to.
-    bigs: Big[>..] = [], big_free: i64 = -1, big_holes: i64 = 0, big_limbs: u32[>..] = [],
+    ba: i64[>..] = [],        // BigInt limbs, see es_bigint
+    bb: i64[>..] = [],
+    bc: i64[>..] = [],
+    bd: i64[>..] = [],
     ibuf: u8[>..] = [],
     jout: u16[>..] = [],
     jind: u16[>..] = [],
@@ -1718,7 +1614,6 @@ root struct Es {
     bl_ver: i64 = -1,
     sd_full: bool = true,          // must every style be worked out again?
     sd_nodes: i64[>..] = [],       // if not, the elements whose subtrees must
-    sheets_dirty: bool = false,    // did style sheets change since then?
     sd_inc: bool = false,
     sd_styles: i64 = 0,            // how many styles the last whole pass made          // a pass of only those is under way
     sd_cvals: i64 = 0,             // how many computed values the last whole pass made
@@ -1741,7 +1636,7 @@ root struct Es {
     has_struct: bool = false,      // where elements are among their siblings
     has_told: dictionary<i64, i64> = dictionary<i64, i64> {},     // what :has() came to in this pass over the styles
     has_pass: bool = false,
-    nth_told: dictionary<i64, NthOf> = dictionary<i64, NthOf> {}, // where the last count for :nth-child() and the like stopped, by parent and what counts
+    nth_told: dictionary<i64, NthOf> = dictionary<i64, NthOf> {}, // the same for :nth-child(... of ...), by parent and list
     nth_keep: bool = false,
     has_next: bool = false,        // which elements are side by side
     has_state: bool = false,       // states that attributes other than classes and ids make
@@ -1752,7 +1647,6 @@ root struct Es {
     has_gate_any: bool = false,    // gated :has() has untrackable non-gate selector
     has_gate_struct: bool = false, // :nth-* / :empty inside gated :has()
     has_gate_state: bool = false,  // non-gate stateful pseudo inside gated :has()
-    has_gate_wide: bool = false,   // gated :has() also names elements around the one with the state
     has_rel_sib: bool = false,     // any :has() uses + or ~ relative combinator
     has_subj_feat: dictionary<i64, bool> = dictionary<i64, bool> {}, // tag/class/id on ungated :has() subject
     has_subj_attr: dictionary<i64, bool> = dictionary<i64, bool> {}, // attr on ungated :has() subject
@@ -1890,7 +1784,6 @@ root struct Es {
     pseudo_motion: bool = false,
     starting_rules: dictionary<i64,i64> = dictionary<i64,i64> {},
     include_starting: bool = false, matched_starting: bool = false,
-    watched_nodes: dictionary<i64,bool> = dictionary<i64,bool> {}, // what mutation observers watch
     anim_watch: dictionary<i64,i64> = dictionary<i64,i64> {}, // dynamic keyframe targets: 0 clean, 1 queued
     anim_restyle: i64[>..] = [],
     css_moving: i64[>..] = [],              // elements with an animation-name
@@ -2058,8 +1951,6 @@ root struct Es {
     cvars: CssVar[>..] = [],
     root_vars: i64 = -1,
     root_var_at: dictionary<i64, i64> = dictionary<i64, i64> {},
-    own_vars: i64 = -1, own_vars_end: i64 = -1,  // the last long list of an element's own custom properties, and what follows it
-    own_var_at: dictionary<i64, i64> = dictionary<i64, i64> {},
     told_vars: CssVar[>..] = [], told_styles: Style[>..] = [], told_pseudo: dictionary<i64, i64> = dictionary<i64, i64> {}, css_told: bool = true, told_same_arena: bool = false, told_changed: i32[>..] = [], kept_seen: i64[>..] = [], css_easing: i64[>..] = [],  // the styles when motion() was last asked; elements with transitions
     // styles of pseudo-elements only script asks for, by 65536 * style + name
     // Generated boxes share their DOM node but have independent sizes and insets.
@@ -2107,8 +1998,6 @@ root struct Es {
     gv_x: f64[>..] = [], gv_y: f64[>..] = [], gv_t: f64[>..] = [],
     // layout
     layout_ver: i64 = -1,
-    left_view: KeptView = KeptView {}, // while es.styles, es.boxes and so on are still of another document than the one shown
-    away_view: KeptView = KeptView {}, // whose those in ks_view.goose's away are
     flow_inline: bool = false,
     box_inherited: bool = false,
     flow_ver: i64 = -1, flow_node: i64 = -1, // candidate for retaining the box tree
@@ -2139,18 +2028,6 @@ root struct Es {
     boxes: LBox[>..] = [],
     b_edges: BoxEdges[>..] = [],
     b_lay: BoxLay[>..] = [], turn_memos: TurnMemo[>..] = [], turn_last: i32[>..] = [], lay_memos: LayMemo[>..] = [], lay_last: i32[>..] = [], lay_debt: i32[>..] = [], lay_depth: i64 = 0, lay_owed: bool = false, lay_paying: i64 = -1,
-    // What the last layout left for the next (ks_keep): whether it can be used, up to which version all changes
-    // are accounted for, for which page, and how much of it there was when it was new.
-    kept: KeptNode[>..] = [], kept_ok: bool = false, kept_ver: i64 = -2, kept_doc: i64 = -1, kept_shown: i64 = -1, kept_vw: f64 = 0.0, kept_vh: f64 = 0.0,
-    kept_boxes: i64 = 0, kept_memos: i64 = 0, kept_side: i64 = 0,
-    keeping: bool = false, storing: bool = false, keep_notes: KeepNote[>..] = [], keep_dirty: i32[>..] = [], keep_live: bool[>..] = [], keep_counts: i32[>..] = [], keep_tops: i32[>..] = [],
-    keep_from: i64 = 0, keep_deep: i64 = 0, keep_taint: i64 = 0, keep_items: i64 = 0, keep_cols: bool = false, keep_rest: i64 = 0,
-    lay_gen: u8 = 1, lay_pass0: i64 = 0, lay_in: i32[>..] = [], // the memo of what is in place in a box
-    // The styles of that layout, once a full pass has made new ones, and which of those is the same as an old one, row of
-    // values or list of variables.
-    restyled: bool = false, old_styles: Style[>..] = [], old_ext: StyleExtra[>..] = [], old_cvals: CVal[>..] = [], old_cvars: CssVar[>..] = [],
-    style_to: i32[>..] = [], row_to: i32[>..] = [], vars_to: i32[>..] = [], kept_root: i64 = -1,
-    wide_memos: WidthMemo[>..] = [], wide_last: i32[>..] = [], wide_pass0: i64 = 0,
     b_ext: BoxExt[>..] = [],
     frags: Frag[>..] = [],
     ruby_lines: RubyLine[>..] = [],
@@ -2228,8 +2105,6 @@ root struct Es {
     case_alpha: i64[>..] = [], case_cased: i64[>..] = [], case_ignorable: i64[>..] = [], case_digits: i64[>..] = [], letter_marks: i64[>..] = [], letter_dashes: i64[>..] = [], letter_opens: i64[>..] = [], letter_joints: i64[>..] = [],
     // painting
     segs: f64[>..] = [],
-    // Keep the curves of outlines, and where they are in segs, see seg_curve.
-    keep_curves: bool = false, curve_at: i64[>..] = [],
     gl_flag: i64[>..] = [],
     gl_x: f64[>..] = [],
     gl_y: f64[>..] = [],
@@ -2240,7 +2115,6 @@ root struct Es {
     gcache: dictionary<i64, i64> = dictionary<i64, i64> {},
     gimgs: GImg[>..] = [],
     gcov: u8[>..] = [],
-    ink_at: dictionary<i64, i64> = dictionary<i64, i64> {}, inks: f64[4][>..] = [], // boxes around glyphs, for canvas text
     sh_on: bool = false,   // glyphs go to sh_buf, for a shadow
     sh_x: i64 = 0, sh_y: i64 = 0, sh_w: i64 = 0, sh_h: i64 = 0,
     sh_buf: f64[>..] = [],
@@ -2281,7 +2155,7 @@ root struct Es {
     band_px: f64 = 0.0, band_py: f64 = 0.0,
     band_sig: u64[128] = [0; 128], band_prev_sig: u64[128] = [0; 128], band_dirty: bool[128] = [false; 128],
     band_dl_lo: i32[128] = [0; 128], band_dl_hi: i32[128] = [0; 128],
-    band_ranges: u32[>..] = [], strip_cur: i64 = -1, strip_end: i64 = -1, strip_items: bool = false, strip_allow: bool = false, strip_done: bool = false,
+    band_ranges: u32[>..] = [], strip_cur: i64 = -1, strip_allow: bool = false, strip_done: bool = false,
     tile_band_slot: i32[>..] = [], tile_rows: BandTileRow[>..] = [], tile_bits: u8[>..] = [],
     // A transform or group opacity can change without altering a layer's
     // own pixels. Record the last change inside each such group on the same
@@ -2289,9 +2163,6 @@ root struct Es {
     raster_ver: i64 = -1, in_replace: i64 = 0, in_promote: i64 = 0, raster_motion: dictionary<i64, i64> = dictionary<i64, i64> {},
     raster_layers: RasterLayer[>..] = [], raster_rgba: u8[>..] = [], raster_tags: u8[>..] = [], raster_patches: u8[>..] = [],
     tmp_tags: u8[>..] = [],
-    // Pictures shown smaller than they are, by image and size, in order of `at`.
-    shrunk: ShrunkPicture[>..] = [], shrunk_at: dictionary<i64, i64> = dictionary<i64, i64> {}, shrunk_px: u8[>..] = [],
-    paint_turn: i64 = 0, shrunk_swept: i64 = -1,
     fill_mask: u8[>..] = [], fill_tags: u8[>..] = [], fill_cache: FillMask[>..] = [], fill_at: i64 = 0,
     lay: u8[>..] = [],        // a finished layer, 4 bytes a pixel
     in_layer: bool = false,
@@ -2333,7 +2204,7 @@ root struct Es {
     cstyles: dictionary<i64, i64> = dictionary<i64, i64> {},     // bodies of @counter-style rules by (root, name)
     cst: CounterStyle[>..] = [], cst_at: dictionary<i64, i64> = dictionary<i64, i64> {}, cst_syms: CounterSym[>..] = [], cst_ranges: CounterRange[>..] = [], cst_text: u16[>..] = [],
     cnt_root: i64 = -1, cnt_st: i64 = -1,
-    any_marker: bool = false, any_placeholder: bool = false, a_list: i64 = -1, marker_st: i64 = -1, has_intrinsic_sizes: bool = false, has_position_tries: bool = false, has_reading_flow: bool = false, any_letter: bool = false, letter_boxes: bool = false, has_zoom: bool = false, kept_fast_mask: i64 = 0, inh_used0: u64 = 0, inh_used1: u64 = 0, inh_used2: u64 = 0, inh_used3: u64 = 0, sh_track_impure: bool = false, sh_impure_hit: bool = false, hosted: bool = false, fallen: bool = false, emoji_is: i64 = -2,
+    any_marker: bool = false, any_placeholder: bool = false, a_list: i64 = -1, marker_st: i64 = -1, has_intrinsic_sizes: bool = false, has_position_tries: bool = false, has_reading_flow: bool = false, any_letter: bool = false, has_zoom: bool = false, kept_fast_mask: i64 = 0, inh_used0: u64 = 0, inh_used1: u64 = 0, inh_used2: u64 = 0, inh_used3: u64 = 0, sh_track_impure: bool = false, sh_impure_hit: bool = false, hosted: bool = false, fallen: bool = false, emoji_is: i64 = -2,
     ascii1_atom: i32[128] = [-1; 128], kw_atom: i32[52] = [-1; 52],
     parse_id_gen: u32 = 0,
     parse_id_g: u32[1024] = [0; 1024],
@@ -2370,9 +2241,6 @@ root struct Es {
     svg_foreign_depth: i64 = 0,
     svg_arc_joins: i64[>..] = [],
     svg_images: i64[>..] = [],
-    // The pixels of SVG images that were painted, and whether the one being
-    // painted shows something that can change without it.
-    drawn: KeptDrawing[>..] = [], drawn_of: dictionary<i64, i64> = dictionary<i64, i64> {}, drawn_rgba: u8[>..] = [], drawn_loose: bool = false,
     sheet_base: dictionary<i64, i64> = dictionary<i64, i64> {},
     sheet_parts: SheetParts[>..] = [], // style sheets whose rules are not joined yet
     sheet_sources: dictionary<i64, CssSourceRange> = dictionary<i64, CssSourceRange> {},
@@ -2383,10 +2251,6 @@ root struct Es {
     // Pixel allocation order is independent of reusable descriptor IDs.
     img_order: i64[>..] = [], img_free: i64[>..] = [],
     ipix: u8[>..] = [],       // RGBA pixels of all of them
-    jpegs: u8[>..] = [],      // files of some of them, in the same order, see jpeg_keep
-    // Of the file decoded last: its channels if any reader shows the same
-    // colours, else 0, and are they YCbCr?
-    jpeg_channels: i64 = 0, jpeg_ycc: bool = false,
     node_img: dictionary<i64, i64> = dictionary<i64, i64> {}, // image shown by an element
     // Legacy text tables are loaded only for pages that request them.
     charset_index: u32[>..] = [], charset_reverse: u16[>..] = [],
@@ -2398,7 +2262,6 @@ root struct Es {
     vpix: i64[>..] = [], vtok: i64[>..] = [], vcount: i64[>..] = [], vcode: i64[>..] = [], vweight: i64[>..] = [], vparent: i64[>..] = [],
     under: i64 = 255,         // 0 or 255: the grey under a page without a background
     clear_back: bool = false, // screenshots keep the page's transparency
-    kept_shot: u8[>..] = [], shot_kept: f64[17] = [0.0;17], // the last picture as base64, and what it depends on
     fa: u8[>..] = [],         // alpha of the framebuffer, when it has any
     zin: u8[>..] = [],
     zout: u8[>..] = [],
@@ -2513,7 +2376,6 @@ root struct Es {
     jit_sp: i64 = 0,
     jit_frames: JFrame[>..] = [],
     jit_fp: i64 = 0,
-    jit_outs: i64 = 0,   // operations that needed frames since the budget of turns was last looked at
 }
 // WebAssembly, see es_wasm. Types of values are numbers: 1 i32, 2 i64, 3 f32,
 // 4 f64, 5 v128, 6 and 7 the packed i8 and i16, and 16 + 2 * heap type + (1
@@ -2785,17 +2647,6 @@ fn text_adopt(es: Es&) {
     for i in left { es.text_given[i] = es.text_given[used + i]; }
     es.text_given.resize(left);
     es.text_given_at = 0;
-}
-// The same for one string, before its chain gets another use.
-fn text_adopt_one(es: Es&, id: i64) -> bool {
-    if id < es.text_seen {
-        var i = es.text_given.len - jit_free_strs() - 1;
-        while i >= es.text_given_at && es.text_given[i] != id { i -= 1; }
-        if i < es.text_given_at { return false; }
-    }
-    es.strs[id].chain = -1;
-    es.gc_candidates.push(id);
-    return true;
 }
 // Bytes of new text the collector may be able to free.
 fn text_pending(es: const Es&) -> i64 {
@@ -3383,16 +3234,7 @@ fn traced_atom(es: Es&, u: const u16[:]) -> i64 {
     return id;
 }
 // The atom with this text, for a lookup. Unlike intern() it doesn't keep it.
-fn atom_of(es: Es&, id: i64) -> i64 {
-    let a: i64 = es.strs[id].atom;
-    if a >= 0 { return a; }
-    if !es.strs[id].managed || es.strs[id].chain == -2 && !text_adopt_one(es, id) { return intern(es, id); }
-    let known = existing_atom_h32(es, str_units(es, id), str_hash(es, id) as! u32);
-    if known >= 0 { return known; }
-    intern(es, id);
-    es.strs[id].managed = true;
-    return id;
-}
+fn atom_of(es: Es&, id: i64) -> i64 { return if es.strs[id].atom == id { id } else { intern(es, id) }; }
 fn traced_atom_ascii(es: Es&, b: const u8[:]) -> i64 {
     let traced = es.gc_floor > 0 && !es.gc_host && !es.loading_prelude;
     var out_h: i64[2] = [0, 0];
@@ -3776,20 +3618,20 @@ fn obj_new(es: Es&, proto: i64, cls: i64) -> i64 {
     if es.gc_free >= 0 {
         let id = es.gc_free;
         es.gc_free = es.objs[id].a;
-        es.objs[id] = Obj { proto: proto as i32, cls: cls as! i8, absent: NO_KEYS, owner_realm: owner, gc_epoch: es.gc_epoch };
+        es.objs[id] = Obj { proto: proto as i32, cls: cls as! i8, owner_realm: owner, gc_epoch: es.gc_epoch };
         return id;
     }
     if es.jit_live_objs >= 0 {
         let id = es.jit_live_objs;
         if id < es.objs.len {
             es.jit_live_objs = id + 1;
-            es.objs[id] = Obj { proto: proto as i32, cls: cls as! i8, absent: NO_KEYS, owner_realm: owner, gc_epoch: es.gc_epoch };
+            es.objs[id] = Obj { proto: proto as i32, cls: cls as! i8, owner_realm: owner, gc_epoch: es.gc_epoch };
             return id;
         }
         es.jit_live_objs = -1;
     }
     let id = es.objs.len;
-    es.objs.push(Obj { proto: proto as i32, cls: cls as! i8, absent: NO_KEYS, owner_realm: owner, gc_epoch: es.gc_epoch });
+    es.objs.push(Obj { proto: proto as i32, cls: cls as! i8, owner_realm: owner, gc_epoch: es.gc_epoch });
     return id;
 }
 fn plain_obj(es: Es&) -> i64 { return obj_new(es, js_intrinsic(es, P_OBJECT), OC_PLAIN); }
@@ -3923,7 +3765,10 @@ fn pmap_get_base(es: const Es&, key: u64) -> i64 {
     loop {
         let s = es.base_pmap[i];
         if s.prop < 0 { return -1; }
-        if s.key == key { return s.prop; }
+        if s.key == key {
+            let p: i64 = s.prop;
+            return if (es.props[p].flags & PF_DELETED) == 0 { p } else { -1 };
+        }
         i += 1;
         if i == n { i = 0; }
     }
@@ -4024,13 +3869,7 @@ fn pmap_base_add(es: Es&, slot: PMapSlot) {
 }
 fn pmap_freeze(es: Es&) {
     jit_flush_spares(es);
-    if es.base_pmap.len > 0 { return; }
-    // An index made later would be private to each window.
-    for i in es.objs.len {
-        let o = es.objs[i];
-        if o.cls >= 0 && o.count > SMALL_PROPS && !o.indexed && o.shape == -1 { pmap_detach(es, i); }
-    }
-    if es.pmap_count == 0 { return; }
+    if es.pmap_count == 0 || es.base_pmap.len > 0 { return; }
     pmap_base_init(es, es.pmap_count);
     for i in es.pmap_slots.len {
         let s = es.pmap_slots[i];
@@ -4059,18 +3898,7 @@ fn map_key_hash_pv(es: Es&, u: u64) -> u64 {
     let k = ((u >> 32) & 0xFFFF) as! i64;
     let r: i64 = pv_r(u);
     if k == VK_STR { return str_hash(es, r) ^ 0x5BD1E9955BD1E995; }
-    if k == VK_BIG { return pmap_hash(big_hash(es, r)); }
     return ((k as u64) << 48) ^ ((r as u64) * 0x9E3779B97F4A7C15) ^ 0xABCDEF;
-}
-// Equal for equal numbers, wherever they are.
-fn big_hash(es: const Es&, a: i64) -> u64 {
-    if (a & 1) != 0 { return a as! u64; }
-    let b = es.bigs[a >> 1];
-    var h = b.len as! u64;
-    let n = big_len(b);
-    if n <= 2 { return h ^ b.mag; }
-    for i in n { h = (h ^ es.big_limbs[(b.mag as! i64) + i]) * 0x9E3779B97F4A7C15; h = h ^ (h >> 29); }
-    return h;
 }
 fn map_slot(tab: i64, h: u64) -> u64 { return h ^ ((tab as u64) * 0xC2B2AE3D27D4EB4F); }
 fn map_new_tab(es: Es&) -> i64 {
@@ -4482,21 +4310,11 @@ fn seed_materialize_all_props(es: Es&, obj: i64) {
 }
 
 // Small objects already have an ordered list. Avoid allocating a second
-// index for each short-lived descriptor, result or function. A larger one gets
-// its index when a search first goes past SMALL_PROPS properties, since many
-// are only made and read in order. Once promoted, keep the index even after
-// deletions so repeated edits never rebuild it.
+// index for each short-lived descriptor, result or function. Once promoted,
+// keep the index even after deletions so repeated edits never rebuild it.
 // shape == -2 marks a pre-fork indexed object backed by read-only base_pmap.
 const SMALL_PROPS: i64 = 24;
-const BUILT_PROPS: i64 = 64; // the same while properties are written, as a literal does
-const NO_KEYS: u32 = 0xFFFFFFFF;
-fn key_bit(key: i64) -> u32 { return (1 as u32) << ((key & 31) as! u32); }
-fn own_prop(es: Es&, obj: i64, key: i64) -> i64 { return find_prop(es, obj, key, SMALL_PROPS); }
-// Looks through the first "small" properties one by one. If the object has
-// more, it gets an index for this and all later searches.
-fn find_prop(es: Es&, obj: i64, key: i64, small: i64) -> i64 {
-    // A method is absent on nearly every object it is called on.
-    if (es.objs[obj].absent & key_bit(key)) != 0 { return -1; }
+fn own_prop(es: Es&, obj: i64, key: i64) -> i64 {
     var hit: i64 = -1;
     if !es.objs[obj].indexed {
         let sh = es.objs[obj].shape;
@@ -4511,23 +4329,16 @@ fn find_prop(es: Es&, obj: i64, key: i64, small: i64) -> i64 {
         let first: i64 = es.objs[obj].first;
         if first >= 0 {
             let last: i64 = es.objs[obj].last;
-            let large = (es.objs[obj].count as i64) > small;
             if last - first + 1 == (es.objs[obj].count as i64) {
-                let end = if large { first + small } else { last + 1 };
-                for p in first..end {
+                for p in first..last + 1 {
                     if es.props[p].key == key { return p; }
                 }
             } else {
                 var p: i64 = first;
-                while p >= 0 && !large {
+                while p >= 0 {
                     if es.props[p].key == key { return p; }
                     p = es.props[p].next;
                 }
-            }
-            if large {
-                pmap_detach(es, obj);
-                hit = pmap_get(es, pkey(obj, key));
-                if hit >= 0 { return hit; }
             }
         }
     } else {
@@ -4582,7 +4393,7 @@ fn proto_touch(es: Es&, o: i64) {
     }
 }
 // Cache prototype-chain property lookups keyed by (site, start_proto, key, proto_ver).
-// Only caches chains of ordinary objects (OC_PLAIN, or OC_ARRAY and OC_STRING for non-index non-length keys).
+// Only caches chains of ordinary objects (OC_PLAIN, or OC_ARRAY for non-index non-length keys).
 recursive fn cached_proto_walk(es: Es&, at: i64, start_proto: i64, key: i64) -> i64 {
     if es.proto_ic.len == 0 { es.proto_ic.resize(PROTO_SITES, ProtoCache {}); }
     var o = start_proto;
@@ -4591,7 +4402,7 @@ recursive fn cached_proto_walk(es: Es&, at: i64, start_proto: i64, key: i64) -> 
     while o >= 0 {
         if es.kept_any { o = kept_view(es, o); }
         let cls = es.objs[o].cls;
-        if cls != OC_PLAIN && !((cls == OC_ARRAY || cls == OC_STRING) && non_index) { return -2; }
+        if cls != OC_PLAIN && !(cls == OC_ARRAY && non_index) { return -2; }
         mark_proto(es, o);
         let p = own_prop(es, o, key);
         if p >= 0 {
@@ -4602,11 +4413,8 @@ recursive fn cached_proto_walk(es: Es&, at: i64, start_proto: i64, key: i64) -> 
         depth += 1;
         if depth > 64 { return -2; }
     }
-    es.proto_ic[at] = ProtoCache { ver: lookup_ver(es), proto: start_proto as i32, key: key as i32 };
-    return -1;
+    return -2;
 }
-// -1 when none of them has the property, -2 when that has to be found out
-// without the cache.
 fn cached_proto_prop(es: Es&, site: i64, start_proto: i64, key: i64) -> i64 {
     if start_proto < 0 { return -2; }
     let at = site & (PROTO_SITES - 1);
@@ -4614,8 +4422,7 @@ fn cached_proto_prop(es: Es&, site: i64, start_proto: i64, key: i64) -> i64 {
         if es.proto_ic[at].ver == lookup_ver(es) && es.proto_ic[at].proto == start_proto && es.proto_ic[at].key == key {
             let h: i64 = es.proto_ic[at].holder;
             let p: i64 = es.proto_ic[at].prop;
-            if h < 0 { return -1; }
-            if es.objs[h].count > 0 && p >= es.objs[h].first && p <= es.objs[h].last {
+            if h >= 0 && es.objs[h].count > 0 && p >= es.objs[h].first && p <= es.objs[h].last {
                 return p;
             }
         }
@@ -4639,11 +4446,10 @@ fn add_prop(es: Es&, obj: i64, key: i64, v: Val, flags: i64) -> i64 {
     if last >= 0 { es.props[last].next = id; } else { es.objs[obj].first = id; }
     es.objs[obj].last = id;
     es.objs[obj].count += 1;
-    es.objs[obj].absent = es.objs[obj].absent & ~key_bit(key);
     if es.prop_before.len > 0 { note_previous(es, id as i64, last as i64); }
     if es.objs[obj].indexed {
         pmap_insert(es, pkey(obj, key), id);
-    } else if es.objs[obj].shape != -1 {
+    } else if es.objs[obj].count > SMALL_PROPS || es.objs[obj].shape != -1 {
         pmap_detach(es, obj);
     }
     return id;
@@ -4701,8 +4507,12 @@ fn remove_prop(es: Es&, obj: i64, p_in: i64) {
     es.props[p].flags = PF_DELETED as u8;
     es.props[p].next = -1;
     es.objs[obj].count -= 1;
-    if was_base { pmap_detach(es, obj); }
-    else if es.objs[obj].indexed { pmap_remove(es, pkey(obj, pr.key)); }
+    if was_base {
+        // Pinned pre-fork property slots stay in place across GC cycles, so
+        // pmap_get_base can honor PF_DELETED without copying the whole object
+        // into mutable pmap_slots on insecure-context property deletion.
+        if es.gc_host || p >= es.gc_base_props { pmap_detach(es, obj); }
+    } else if es.objs[obj].indexed { pmap_remove(es, pkey(obj, pr.key)); }
 }
 // Define or overwrite a data property (no checks).
 fn put_prop(es: Es&, obj: i64, key: i64, v: Val, flags: i64) {
@@ -4713,7 +4523,7 @@ fn put_prop(es: Es&, obj: i64, key: i64, v: Val, flags: i64) {
     put_own_prop(es, obj, key, v, flags);
 }
 fn put_own_prop(es: Es&, obj: i64, key: i64, v: Val, flags: i64) {
-    let p = find_prop(es, obj, key, BUILT_PROPS);
+    let p = own_prop(es, obj, key);
     if p >= 0 {
         proto_touch(es, obj);
         clear_access(es, p);
@@ -5495,7 +5305,7 @@ fn bytes_grow_zero(es: Es&, n: i64) {
         es.bytes.resize(es.bytes.len + n, 0);
         return;
     }
-    if es.zero_chunk.len == 0 { es.zero_chunk.resize(32768, 0); }
+    if es.zero_chunk.len == 0 { es.zero_chunk.resize(131072, 0); }
     let chunk = es.zero_chunk.len;
     var rem = n;
     while rem >= chunk {

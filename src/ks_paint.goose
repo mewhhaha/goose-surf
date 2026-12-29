@@ -155,17 +155,7 @@ recursive fn glyph_outline(es: Es&, face: i64, g: i64, a: f64, b: f64, c: f64, d
 }
 fn fi8(es: const Es&, at: i64) -> i64 { let v = fu8(es, at); if v >= 128 { return v - 256; } return v; }
 fn seg(es: Es&, x0: f64, y0: f64, x1: f64, y1: f64) { es.segs.push(x0); es.segs.push(y0); es.segs.push(x1); es.segs.push(y1); }
-// A curve as the three sides of what its control points span, for those who
-// take curves. es.curve_at has where each one is in es.segs.
-fn seg_curve(es: Es&, x0: f64, y0: f64, ax: f64, ay: f64, bx: f64, by: f64, x1: f64, y1: f64) {
-    es.curve_at.push(es.segs.len);
-    seg(es, x0, y0, ax, ay); seg(es, ax, ay, bx, by); seg(es, bx, by, x1, y1);
-}
 fn seg_quad(es: Es&, x0: f64, y0: f64, cx: f64, cy: f64, x1: f64, y1: f64) {
-    if es.keep_curves {
-        seg_curve(es, x0, y0, x0 + (cx - x0) * 2.0 / 3.0, y0 + (cy - y0) * 2.0 / 3.0, x1 + (cx - x1) * 2.0 / 3.0, y1 + (cy - y1) * 2.0 / 3.0, x1, y1);
-        return;
-    }
     let n: i64 = 6;
     var px = x0;
     var py = y0;
@@ -435,7 +425,6 @@ fn set_clip(es: Es&, c: i64) {
     if es.cm_for == qr && es.cm_rb == rb && es.cm_px == es.p_x && es.cm_py == es.p_y &&
        es.cm_ps == es.p_s && es.cm_pw == es.pw && es.cm_ph == es.ph { return; }
     var bx0: i64 = 0; var by0: i64 = 0; var bx1 = es.pw; var by1 = es.ph;
-    if es.strip_cur >= 0 && !es.in_layer { by0 = es.frame_clip.y; by1 = es.frame_clip.bottom; }
     var convex = true;
     var r = qr;
     while r >= 0 && r != rb {
@@ -3371,8 +3360,7 @@ fn draw_control(es: Es&, b: i64) {
         }
         let mn = attr_num(es, n, atom(es, "min"), 0.0);
         let mx = max(mn, attr_num(es, n, atom(es, "max"), 100.0));
-        let value = control_value(es, n);
-        let vs = es.strs[value];
+        let vs = es.strs[control_value(es, n)];
         var v = units_to_num(es.units[vs.start..vs.start + vs.len]);
         if vs.len == 0 || v != v { v = (mn + mx) / 2.0; }
         // It stands on a step, like its value.
@@ -4844,27 +4832,6 @@ fn painted_bottom(es: const Es&, q: const LBox&) -> f64 {
     while c >= 0 { y = max(y, es.boxes[c].ay + es.boxes[c].h); c = es.boxes[c].next; }
     return y;
 }
-// From where to where box q paints when it is a row or a group of rows: also
-// behind cells that were moved out of it.
-recursive fn cells_reach(es: const Es&, q: const LBox&) -> f64, f64 {
-    var y0 = q.ay;
-    var y1 = q.ay + q.h;
-    if q.kind == BX_ROW || q.kind == BX_GROUP {
-        var c = q.first;
-        while c >= 0 {
-            let c0, c1 = cells_reach(es, es.boxes[c]);
-            y0 = min(y0, c0);
-            y1 = max(y1, c1);
-            c = es.boxes[c].next;
-        }
-    }
-    return y0, y1;
-}
-// How far beyond the rows of a band or a strip an item is still painted. A
-// layer in a strip has all the rows it has in a whole frame.
-fn cut_reach(es: const Es&) -> f64 {
-    return if es.strip_cur >= 0 && es.in_layer { 0.0 } else { es.band_reach };
-}
 recursive fn paint_single_item(es: Es&, d: DItem) {
     if d.k == 2 && es.has_fit && es.frags[d.f].fit > 0.0 {
         let f = es.frags[d.f];
@@ -4888,11 +4855,10 @@ recursive fn paint_single_item(es: Es&, d: DItem) {
         let y = q.ay + f.y;
         let dy0 = dev_y(es, y);
         let dy1 = dev_y(es, y + f.h);
-        let reach = cut_reach(es);
-        if dy0 > (es.ph as f64) + reach || dy1 < -reach { return; }
+        if dy0 > (es.ph as f64) + es.band_reach || dy1 < -es.band_reach { return; }
         if es.cx1 <= es.cx0 || es.cy1 <= es.cy0 { return; }
         if !q.vertical_stack && !es.record_spans && (f.k == 2 || (sv(es, q.st, X_TEXT_SHADOW).k != CV_STR && !es.has_emphasis)) {
-            let cmarg = max(32.0, f.h * es.p_s) + reach;
+            let cmarg = max(32.0, f.h * es.p_s);
             if dy0 >= (es.cy1 as f64) + cmarg || dy1 <= (es.cy0 as f64) - cmarg {
                 // The glyphs are outside, but a thick or offset line can still
                 // reach the clip. Keep the normal ancestor, phase and selection
@@ -4984,8 +4950,7 @@ recursive fn paint_single_item(es: Es&, d: DItem) {
         }
         return;
     }
-    let cut = cut_reach(es);
-    let reach = 100.0 + cut;
+    let reach = 100.0 + es.band_reach;
     if dev_y(es, q.ay) > (es.ph as f64) + reach || dev_y(es, q.ay + q.h) < -reach && dev_y(es, painted_bottom(es, q)) < -reach { return; }
     set_clip(es, q.clip);
     if es.cx1 <= es.cx0 || es.cy1 <= es.cy0 { return; }
@@ -4993,8 +4958,7 @@ recursive fn paint_single_item(es: Es&, d: DItem) {
        (q.node < 0 || (es.nodes[q.node].name != A_BODY && es.nodes[q.node].name != A_HTML)) &&
        sv(es, q.st, X_BOX_SHADOW).k != CV_STR && sv(es, q.st, X_BORDER_IMAGE_SOURCE).k != CV_STR &&
        sv(es, q.st, X_BORDER_SHAPE).k != CV_STR {
-        let near = 16.0 + cut;
-        if dev_y(es, q.ay) >= (es.cy1 as f64) + near || dev_y(es, q.ay + q.h) <= (es.cy0 as f64) - near && dev_y(es, painted_bottom(es, q)) <= (es.cy0 as f64) - near ||
+        if dev_y(es, q.ay) >= (es.cy1 as f64) + 16.0 || dev_y(es, q.ay + q.h) <= (es.cy0 as f64) - 16.0 && dev_y(es, painted_bottom(es, q)) <= (es.cy0 as f64) - 16.0 ||
            dev_x(es, q.ax) >= (es.cx1 as f64) + 16.0 || dev_x(es, q.ax + q.w) <= (es.cx0 as f64) - 16.0 && q.kind != BX_COL {
             return;
         }
@@ -5274,16 +5238,10 @@ fn picture_reach(es: Es&, b: i64, r: Rect) -> Rect {
     return Rect { x: x, y: y, w: max(r.x + r.w, right) - x, h: max(r.y + r.h, bottom) - y };
 }
 fn draw_image(es: Es&, b: i64, img: i64) {
-    let shape, at, ok = picture_place(es, b, img);
-    if ok { draw_pixels(es, img, shape, at.x, at.y, at.x + at.w, at.y + at.h, 1.0, picture_near(es, es.boxes[b].st)); }
-}
-fn picture_near(es: Es&, st: i64) -> bool { return s_says(es, st, X_IMAGE_RENDERING, "pixelated") || s_says(es, st, X_IMAGE_RENDERING, "crisp-edges"); }
-// Where in the device replaced box b draws this picture, and what it is cut to.
-fn picture_place(es: Es&, b: i64, img: i64) -> Shape, Rect, bool {
     let q = es.boxes[b];
     let m = es.imgs[img];
     let cw = q.w - hedge(es, b); let ch = q.h - vedge(es, b);
-    if cw <= 0.0 || ch <= 0.0 || m.w < 1 || m.h < 1 { return Shape { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 }, Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, false; }
+    if cw <= 0.0 || ch <= 0.0 || m.w < 1 || m.h < 1 { return; }
     let z = es.p_s;
     let outer = box_shape(es, b, q.ax, q.ay, q.w, q.h);
     let edge = picture_edges(es, b);
@@ -5294,8 +5252,9 @@ fn picture_place(es: Es&, b: i64, img: i64) -> Shape, Rect, bool {
     let area = if embedded { fitted } else { object_area(es, q.st, cw, ch, m.w as f64, m.h as f64, true) };
     let ox = q.ax + lb_bl(es, q) + lb_pl(es, q) + area.x;
     let oy = q.ay + lb_bt(es, q) + lb_pt(es, q) + area.y;
-    let x = r0(dev_x(es, ox)); let y = r0(dev_y(es, oy));
-    return shape, Rect { x: x, y: y, w: r0(dev_x(es, ox + area.w)) - x, h: r0(dev_y(es, oy + area.h)) - y }, true;
+    let iw = area.w; let ih = area.h;
+    let near = s_says(es, q.st, X_IMAGE_RENDERING, "pixelated") || s_says(es, q.st, X_IMAGE_RENDERING, "crisp-edges");
+    draw_pixels(es, img, shape, r0(dev_x(es, ox)), r0(dev_y(es, oy)), r0(dev_x(es, ox + iw)), r0(dev_y(es, oy + ih)), 1.0, near);
 }
 // Draw an SVG image in a replaced element's content box.
 fn draw_drawing(es: Es&, b: i64, n: i64) {
@@ -5444,56 +5403,16 @@ fn draw_pixels(es: Es&, img: i64, shape: const Shape&, x0: f64, y0: f64, x1: f64
         } }
         return;
     }
-    let plain = !round && !es.cm_on && alpha == 1.0;
     if kx <= 1.0 && ky <= 1.0 && (kx != 1.0 || ky != 1.0) {
-        // At twice the size every weight is so many sixteenths. The sums in
-        // f64 are exact then, and whole numbers give the same.
-        let twice = kx == 0.5 && ky == 0.5;
-        // The last source column that is read.
-        let need = max(0, min(m.w - 1, (floor((((px1 - 1) as f64) - x0) * kx + kx / 2.0 - 0.5) as! i64) + 1));
         for y in py0..py1 {
             let v = ((y as f64) - y0) * ky + ky / 2.0 - 0.5;
             let fv = floor(v);
             let row = m.at + max(0, min(m.h - 1, fv as! i64)) * m.w * 4;
             let next_row = m.at + max(0, min(m.h - 1, (fv as! i64) + 1)) * m.w * 4;
             let ty = v - fv;
-            let lower = (ty * 4.0) as! u64;
-            var next = px0;
-            while next < px1 {
-                let x = next;
-                next += 1;
+            for x in px0..px1 {
                 let u = ((x as f64) - x0) * kx + kx / 2.0 - 0.5;
-                let fu = floor(u);
-                let c0 = max(0, min(m.w - 1, fu as! i64)) * 4;
-                let c1 = max(0, min(m.w - 1, (fu as! i64) + 1)) * 4;
-                let p0 = pixel_word(es.ipix[row + c0..row + c0 + 4], 0); let p1 = pixel_word(es.ipix[row + c1..row + c1 + 4], 0);
-                let q0 = pixel_word(es.ipix[next_row + c0..next_row + c0 + 4], 0); let q1 = pixel_word(es.ipix[next_row + c1..next_row + c1 + 4], 0);
-                let common = p0 & p1 & q0 & q1;
-                let any = p0 | p1 | q0 | q1;
-                if any >> 24 == 0 {
-                    if common == any { next = even_run(es, m, p0, c1 / 4, need, x, px1, x0, kx, row, next_row); }
-                    continue;
-                }
-                var color: i64 = 0; var a = 1.0;
-                if common == any && plain && any >> 24 == 255 {
-                    next = even_run(es, m, p0, c1 / 4, need, x, px1, x0, kx, row, next_row);
-                    opaque_run(es, y, x, next, pixel_color(p0));
-                    continue;
-                }
-                if twice && common >> 24 == 255 {
-                    let right = ((u - fu) * 4.0) as! u64;
-                    let w0 = (4 - right) * (4 - lower); let w1 = right * (4 - lower); let w2 = (4 - right) * lower; let w3 = right * lower;
-                    let even = ((p0 & 0x00FF00FF) as u64) * w0 + ((p1 & 0x00FF00FF) as u64) * w1 + ((q0 & 0x00FF00FF) as u64) * w2 + ((q1 & 0x00FF00FF) as u64) * w3 + 0x00080008;
-                    let green = (((p0 >> 8) & 255) as u64) * w0 + (((p1 >> 8) & 255) as u64) * w1 + (((q0 >> 8) & 255) as u64) * w2 + (((q1 >> 8) & 255) as u64) * w3 + 8;
-                    if plain {
-                        let k = y * es.pw + x;
-                        let dst = es.fb[es.fb_at + k * 3..es.fb_at + k * 3 + 3];
-                        dst[0] = ((even >> 4) & 255) as! u8; dst[1] = (green >> 4) as! u8; dst[2] = ((even >> 20) & 255) as! u8;
-                        if es.in_layer { es.la[es.la_at + k] = 255; } else { es.fb_clean_bg = -1; }
-                        continue;
-                    }
-                    color = (((even >> 4) & 255) << 24 | (green >> 4) << 16 | ((even >> 20) & 255) << 8 | 255) as! i64;
-                } else { color, a = pixel_mix(p0, p1, q0, q1, u - fu, ty); }
+                let color, a = pixel_sample_grow(es, m, u, row, next_row, ty);
                 if a <= 0.0 { continue; }
                 var cover = alpha * a;
                 if round { cover = cover * shape_cov(shape, (x as f64) + 0.5, (y as f64) + 0.5); }
@@ -5502,180 +5421,35 @@ fn draw_pixels(es: Es&, img: i64, shape: const Shape&, x0: f64, y0: f64, x1: f64
         }
         return;
     }
-    let kept = if kx > 1.0 || ky > 1.0 { shrunk_picture(es, img, x0, y0, x1 - x0, y1 - y0) } else { -1 };
-    let left = x0 as! i64;
-    if kept >= 0 && plain && !es.in_layer { es.fb_clean_bg = -1; }
-    for y in py0..py1 {
-        let v = ((y as f64) - y0) * ky;
-        let row = if kept >= 0 { shrunk_row(es, m, kept, y - (y0 as! i64), px0 - left, px1 - left, (x1 - x0) as! i64, kx, ky) } else { -1 };
-        for x in px0..px1 {
-            var color: i64 = 0; var a = 0.0;
-            let state = if row >= 0 { es.shrunk_px[row + (x - left) * 4 + 3] } else { SHRUNK_PART };
-            if state == SHRUNK_NONE { continue; }
-            if state == 255 {
-                let q = es.shrunk_px[row + (x - left) * 4..row + (x - left) * 4 + 4];
-                if plain {
-                    // what blend does with an opaque colour
-                    let k = y * es.pw + x;
-                    let dst = es.fb[es.fb_at + k * 3..es.fb_at + k * 3 + 3];
-                    dst[0] = q[0]; dst[1] = q[1]; dst[2] = q[2];
-                    if es.in_layer { es.la[es.la_at + k] = 255; }
-                    continue;
-                }
-                color = ((q[0] as i64) << 24) | ((q[1] as i64) << 16) | ((q[2] as i64) << 8) | 255;
-                a = 1.0;
-            } else { color, a = pixel_sample(es, m, ((x as f64) - x0) * kx, v, kx, ky); }
-            if a <= 0.0 { continue; }
-            var cover = alpha * a;
-            if round { cover = cover * shape_cov(shape, (x as f64) + 0.5, (y as f64) + 0.5); }
-            blend(es, x, y, color, cover);
-        }
-    }
+    for y in py0..py1 { for x in px0..px1 {
+        let color, a = pixel_sample(es, m, ((x as f64) - x0) * kx, ((y as f64) - y0) * ky, kx, ky);
+        if a <= 0.0 { continue; }
+        var cover = alpha * a;
+        if round { cover = cover * shape_cov(shape, (x as f64) + 0.5, (y as f64) + 0.5); }
+        blend(es, x, y, color, cover);
+    } }
 }
-inline fn pixel_color(p: u32) -> i64 { return ((p & 255) as i64) << 24 | (((p >> 8) & 255) as i64) << 16 | (((p >> 16) & 255) as i64) << 8 | 255; }
-// The growing-image loop mixes four pixels p at column x, up to source column
-// `same`. Gives the first column that has another one in it, at most x1.
-fn even_run(es: const Es&, m: Img, p: u32, same: i64, need: i64, x: i64, x1: i64, x0: f64, kx: f64, row: i64, next_row: i64) -> i64 {
-    let above = es.ipix[row..row + m.w * 4]; let below = es.ipix[next_row..next_row + m.w * 4];
-    let pair = (p as u64) | (p as u64 << 32);
-    var last = same;
-    while last + 2 <= need && pixel_pair(above, last * 4 + 4) == pair && pixel_pair(below, last * 4 + 4) == pair { last += 2; }
-    while last < need && pixel_word(above, last * 4 + 4) == p && pixel_word(below, last * 4 + 4) == p { last += 1; }
-    if last >= need { return x1; }
-    // Guess where the next pixel comes in, then go by the loop's own sums.
-    var end = max(x + 1, min(x1, ceil_f(x0 + ((last as f64) + 0.5) / kx - 0.5) as! i64));
-    while end < x1 && ((end as f64) - x0) * kx + kx / 2.0 - 0.5 < last as f64 { end += 1; }
-    while end > x + 1 && (((end - 1) as f64) - x0) * kx + kx / 2.0 - 0.5 >= last as f64 { end -= 1; }
-    return end;
-}
-// What blend does with an opaque colour, for columns x0..x1 of row y.
-fn opaque_run(es: Es&, y: i64, x0: i64, x1: i64, color: i64) {
-    let at = y * es.pw;
-    let r = ((color >> 24) & 255) as! u8; let g = ((color >> 16) & 255) as! u8; let b = ((color >> 8) & 255) as! u8;
-    let dst = es.fb[es.fb_at + (at + x0) * 3..es.fb_at + (at + x1) * 3];
-    var i: i64 = 0;
-    while i + 12 <= dst.len {
-        let d = dst[i..i + 12];
-        const for <J> in [0, 3, 6, 9] { d[J] = r; d[J + 1] = g; d[J + 2] = b; }
-        i += 12;
-    }
-    while i + 3 <= dst.len { dst[i] = r; dst[i + 1] = g; dst[i + 2] = b; i += 3; }
-    if es.in_layer { es.la[es.la_at + at + x0..es.la_at + at + x1].fill(255); } else { es.fb_clean_bg = -1; }
-}
-// The growing-image loop reads its four pixels once. Preserve the generic
-// sampler's arithmetic order and alpha normalization. A weight of zero adds
-// nothing, as if the pixel were left out.
-inline fn pixel_mix(p0: u32, p1: u32, q0: u32, q1: u32, tx: f64, ty: f64) -> i64, f64 {
+// The growing-image loop shares the vertical taps across a row and
+// calculates each horizontal tap once. Preserve the generic sampler's
+// arithmetic order and alpha normalization, including clamped edge taps.
+inline fn pixel_sample_grow(es: const Es&, m: Img, u: f64, row: i64, next_row: i64, ty: f64) -> i64, f64 {
+    let fu = floor(u);
+    let col = max(0, min(m.w - 1, fu as! i64)) * 4;
+    let next_col = max(0, min(m.w - 1, (fu as! i64) + 1)) * 4;
+    let tx = u - fu;
     var r = 0.0; var g = 0.0; var b = 0.0; var a = 0.0; var n = 0.0;
-    const for <I> in [0, 1, 2, 3] {
-        let p = if I == 0 { p0 } else if I == 1 { p1 } else if I == 2 { q0 } else { q1 };
-        let k = (if I % 2 == 0 { 1.0 - tx } else { tx }) * (if I < 2 { 1.0 - ty } else { ty });
-        let pa = k * (((p >> 24) as! i32) as f64);
-        r += pa * (((p & 255) as! i32) as f64); g += pa * ((((p >> 8) & 255) as! i32) as f64); b += pa * ((((p >> 16) & 255) as! i32) as f64); a += pa; n += k;
-    }
+    for j in 2 { for i in 2 {
+        let at = (if j == 0 { row } else { next_row }) + (if i == 0 { col } else { next_col });
+        let wx = if i == 0 { 1.0 - tx } else { tx };
+        let wy = if j == 0 { 1.0 - ty } else { ty };
+        let k = wx * wy;
+        if k <= 0.0 { continue; }
+        let pa = k * (es.ipix[at + 3] as f64);
+        r += pa * (es.ipix[at] as f64); g += pa * (es.ipix[at + 1] as f64); b += pa * (es.ipix[at + 2] as f64); a += pa; n += k;
+    } }
     if a <= 0.0 { return 0, 0.0; }
     let color = (clamp8(r / a) << 24) | (clamp8(g / a) << 16) | (clamp8(b / a) << 8) | 255;
     return color, a / (n * 255.0);
-}
-const SHRUNK_BYTES: i64 = 16777216; // four bytes a pixel for a view of 2560 x 1600
-const SHRUNK_NEW: u8 = 0; // not worked out yet
-const SHRUNK_NONE: u8 = 1; // nothing to see
-const SHRUNK_PART: u8 = 2; // partly transparent, which a byte can't tell exactly
-// Where the pixels of image img are kept as it is shown w x h large at
-// (x0, y0), or -1. They come from shrunk_row as they are needed, so that
-// strips and clips cost nothing for the rest. The fourth byte is one of those
-// above, or 255 for an opaque pixel.
-fn shrunk_picture(es: Es&, img: i64, x0: f64, y0: f64, w: f64, h: f64) -> i64 {
-    let m = es.imgs[img];
-    if x0 != floor(x0) || y0 != floor(y0) || w != floor(w) || h != floor(h) || w * h > (m.w * m.h) as f64 ||
-       w > 65535.0 || h > 65535.0 || w * h * 4.0 > SHRUNK_BYTES as f64 { return -1; }
-    let key = (img << 32) | ((w as! i64) << 16) | (h as! i64);
-    let i = dict_or(es.shrunk_at, key, -1);
-    if i >= 0 {
-        let k = es.shrunk[i];
-        es.shrunk[i].turn = es.paint_turn;
-        if k.serial != m.serial || k.written != m.written {
-            es.shrunk_px[k.at..k.at + k.room].fill(SHRUNK_NEW);
-            es.shrunk[i].serial = m.serial; es.shrunk[i].written = m.written;
-        }
-        return k.at;
-    }
-    let room = (w as! i64) * (h as! i64) * 4;
-    if es.shrunk_px.len + room > SHRUNK_BYTES {
-        // Make room once for each capture at most, from the pictures that
-        // neither it nor the one before showed. When all that is shown
-        // doesn't fit, what is kept stays and the rest is done without.
-        if es.shrunk_swept != es.paint_turn { es.shrunk_swept = es.paint_turn; shrunk_sweep(es, es.paint_turn - 1); }
-        if es.shrunk_px.len + room > SHRUNK_BYTES { return -1; }
-    }
-    let at = es.shrunk_px.len;
-    zeros_to(es.shrunk_px, at + room);
-    es.shrunk_at.insert(key, es.shrunk.len);
-    es.shrunk.push(ShrunkPicture { key: key, serial: m.serial, written: m.written, at: at, room: room, turn: es.paint_turn });
-    return at;
-}
-// Works out what is not kept yet of columns x0..x1 in row y of the picture at
-// `kept`, w wide. Gives where the row starts.
-fn shrunk_row(es: Es&, m: Img, kept: i64, y: i64, x0: i64, x1: i64, w: i64, kx: f64, ky: f64) -> i64 {
-    let at = kept + y * w * 4;
-    let v = (y as f64) * ky;
-    let sy0 = max(0, min(m.h - 1, floor(v) as! i64));
-    let sy1 = max(sy0 + 1, min(m.h, floor(v + ky) as! i64));
-    let px = es.ipix[m.at..m.at + m.w * m.h * 4];
-    let out_ = es.shrunk_px[at..at + w * 4];
-    for x in x0..x1 {
-        let q = out_[x * 4..x * 4 + 4];
-        if q[3] != SHRUNK_NEW { continue; }
-        let u = (x as f64) * kx;
-        let sx0 = max(0, min(m.w - 1, floor(u) as! i64));
-        let sx1 = max(sx0 + 1, min(m.w, floor(u + kx) as! i64));
-        let color, a = box_average(px, m.w, sx0, sy0, sx1, sy1);
-        if a == 1.0 { q[0] = ((color >> 24) & 255) as! u8; q[1] = ((color >> 16) & 255) as! u8; q[2] = ((color >> 8) & 255) as! u8; q[3] = 255; }
-        else { q[3] = if a <= 0.0 { SHRUNK_NONE } else { SHRUNK_PART }; }
-    }
-    return at;
-}
-// The colour and alpha of the pixels sx0..sx1 of rows sy0..sy1, w to a row.
-fn box_average(px: const u8[:], w: i64, sx0: i64, sy0: i64, sx1: i64, sy1: i64) -> i64, f64 {
-    let count = (sx1 - sx0) * (sy1 - sy0);
-    // Opaque pixels, two at a time in lanes of 16 bits, which hold the sum of
-    // 257. Their alpha would only scale both sides of the division.
-    if count <= 257 {
-        var even: u64 = 0; var odd: u64 = 0; var all: u64 = 0xFFFFFFFFFFFFFFFF;
-        for sy in sy0..sy1 {
-            var at = (sy * w + sx0) * 4;
-            let end = (sy * w + sx1) * 4;
-            while at + 8 <= end {
-                let q = pixel_pair(px, at);
-                all &= q; even += q & 0x00FF00FF00FF00FF; odd += (q >> 8) & 0x00FF00FF00FF00FF;
-                at += 8;
-            }
-            if at < end {
-                let q = pixel_word(px, at) as u64;
-                all &= q | 0xFFFFFFFF00000000; even += q & 0x00FF00FF; odd += (q >> 8) & 0x00FF00FF;
-            }
-        }
-        if all & 0xFF000000FF000000 == 0xFF000000FF000000 {
-            let n = count as f64;
-            let r = (even & 65535) + ((even >> 32) & 65535);
-            let g = (odd & 65535) + ((odd >> 32) & 65535);
-            let b = ((even >> 16) & 65535) + (even >> 48);
-            return (clamp8(((r as! i64) as f64) / n) << 24) | (clamp8(((g as! i64) as f64) / n) << 16) | (clamp8(((b as! i64) as f64) / n) << 8) | 255, 1.0;
-        }
-    }
-    var r: i64 = 0; var g: i64 = 0; var b: i64 = 0; var a: i64 = 0;
-    for sy in sy0..sy1 {
-        let row = px[(sy * w + sx0) * 4..(sy * w + sx1) * 4];
-        var i: i64 = 0;
-        while i + 4 <= row.len {
-            let pa = row[i + 3] as i64;
-            r += pa * (row[i] as i64); g += pa * (row[i + 1] as i64); b += pa * (row[i + 2] as i64); a += pa;
-            i += 4;
-        }
-    }
-    if a == 0 { return 0, 0.0; }
-    let k = a as f64;
-    return (clamp8((r as f64) / k) << 24) | (clamp8((g as f64) / k) << 16) | (clamp8((b as f64) / k) << 8) | 255, k / ((count as f64) * 255.0);
 }
 // Exact device-pixel alignment needs only one source pixel. Otherwise
 // average when shrinking and interpolate the four neighbours when growing.
@@ -5691,7 +5465,11 @@ fn pixel_sample(es: const Es&, m: Img, u0: f64, v0: f64, kx: f64, ky: f64) -> i6
     if kx > 1.0 || ky > 1.0 {
         let sx0 = max(0, min(m.w - 1, floor(u0) as! i64)); let sy0 = max(0, min(m.h - 1, floor(v0) as! i64));
         let sx1 = max(sx0 + 1, min(m.w, floor(u0 + kx) as! i64)); let sy1 = max(sy0 + 1, min(m.h, floor(v0 + ky) as! i64));
-        return box_average(es.ipix[m.at..m.at + m.w * m.h * 4], m.w, sx0, sy0, sx1, sy1);
+        for sy in sy0..sy1 { for sx in sx0..sx1 {
+            let at = m.at + (sy * m.w + sx) * 4;
+            let pa = es.ipix[at + 3] as f64;
+            r += pa * (es.ipix[at] as f64); g += pa * (es.ipix[at + 1] as f64); b += pa * (es.ipix[at + 2] as f64); a += pa; n += 1.0;
+        } }
     } else {
         let u = u0 + kx / 2.0 - 0.5; let v = v0 + ky / 2.0 - 0.5;
         let fu = floor(u); let fv = floor(v);
@@ -5712,32 +5490,28 @@ fn pixel_sample(es: const Es&, m: Img, u0: f64, v0: f64, kx: f64, ky: f64) -> i6
 }
 // Paint the document rectangle at (x, y) onto a w x h pixel buffer.
 recursive fn paint_range(es: Es&, lo: i64, hi: i64) {
-    let strip = es.strip_items && !es.in_layer;
+    let sc = if !es.in_layer { es.strip_cur } else { -1 };
     var i = lo;
     while i < hi {
         let d = es.dl[i];
         let next_i = if d.k == 3 || d.k == 4 || d.k == DL_CAPTURED { d.f as i64 } else { i + 1 };
         if d.k == DL_CAPTURED { i = if es.vt_whole { i + 1 } else { next_i }; continue; }
         if d.k == DL_APART { i = d.f; continue; }
-        if strip {
+        if sc >= 0 {
             let rng = es.band_ranges[i];
             if rng == 0xFFFFFFFF { i = next_i; continue; }
-            let b0 = (rng & 65535) as i64;
-            let b1 = (rng >> 16) as i64;
-            if b1 < es.strip_cur || b0 > es.strip_end { i = next_i; continue; }
-            // A group that is all in the strip has the layer it has in a whole
-            // frame, and only the result is clipped.
-            es.frame_item_clip = d.k != 3 && d.k != 4 || b0 < es.strip_cur || b1 > es.strip_end;
-            if d.k != 3 && d.k != 4 {
-                // What a drawing holds has no marks.
-                es.strip_items = false;
-                paint_item(es, d);
-                es.strip_items = true;
-                i = next_i;
-                continue;
-            }
+            let s0 = (rng & 65535) as i64;
+            let s1 = (rng >> 16) as i64;
+            if sc < s0 || sc > s1 { i = next_i; continue; }
         }
-        if d.k == 3 { paint_group(es, d.box, i + 1, d.f); i = next_i; continue; }
+        if d.k == 3 {
+            let saved = es.strip_cur;
+            es.strip_cur = -1;
+            paint_group(es, d.box, i + 1, d.f);
+            es.strip_cur = saved;
+            i = next_i;
+            continue;
+        }
         if d.k == 4 { paint_effects(es, d.box, i + 1, d.f); i = next_i; continue; }
         paint_item(es, d);
         i = next_i;
@@ -7261,32 +7035,6 @@ fn seen_part(t: const TForm&, r: Rect, x0: f64, y0: f64, x1: f64, y1: f64) -> Re
     for i in n { ax = min(ax, px[i]); ay = min(ay, py[i]); bx = max(bx, px[i]); by = max(by, py[i]); }
     return Rect { x: ax, y: ay, w: bx - ax, h: by - ay };
 }
-// Does the transform move by whole pixels and do nothing else?
-fn whole_shift(t: const TForm&, scale: f64) -> bool {
-    return t.pieces_n == 0 && !t.cut && t.g == 0.0 && t.h == 0.0 && t.w == 1.0 && t.a == 1.0 && t.b == 0.0 && t.c == 0.0 && t.d == 1.0 &&
-        t.e * scale == floor(t.e * scale) && t.f * scale == floor(t.f * scale);
-}
-// Would paint_group paint items lo..hi of box b in place in a whole frame,
-// without a layer? Only answers for groups that are too large to be kept or to
-// be one filled shape.
-fn large_shift(es: Es&, b: i64, lo: i64, hi: i64) -> bool {
-    let ti = bx_tf(es, b);
-    let t = es.tforms[ti];
-    if lo >= hi || es.any_blend || !whole_shift(t, es.p_s) || es.clips[max(t.clip, 0)].r >= 0 { return false; }
-    if es.dl[lo].k == 4 && es.dl[lo].box == b && es.dl[lo].f == hi {
-        let st = es.boxes[b].st;
-        if inner_effects(es, st) || s_num(es, st, X_OPACITY, 1.0) != 1.0 { return false; }
-    }
-    let clipped = es.frame_item_clip;
-    es.frame_item_clip = false;
-    let _r, _b = set_clip_rect(es, t.clip);
-    es.frame_item_clip = clipped;
-    if es.cx0 != 0 || es.cy0 != 0 || es.cx1 != es.pw || es.cy1 != es.ph { return false; }
-    let x0, y0, x1, y1 = items_bounds(es, lo, hi, ti);
-    let w = min(es.pw as f64, dev_x(es, x1 + t.e)) - max(0.0, dev_x(es, x0 + t.e));
-    let h = min(es.ph as f64, dev_y(es, y1 + t.f)) - max(0.0, dev_y(es, y0 + t.f));
-    return w > 0.0 && h > 0.0 && w * h > 262144.0;
-}
 recursive fn paint_group(es: Es&, b: i64, lo: i64, hi: i64) {
     let cached_lb = es.frame_bounds_item == lo - 1;
     let clb = es.frame_lb;
@@ -7300,15 +7048,6 @@ recursive fn paint_group(es: Es&, b: i64, lo: i64, hi: i64) {
     let ti = bx_tf(es, b);
     if ti < 0 { return; }
     let t = es.tforms[ti];
-    if es.strip_items && !es.in_layer && large_shift(es, b, lo, hi) {
-        let px = es.p_x; let py = es.p_y;
-        es.p_x -= t.e;
-        es.p_y -= t.f;
-        paint_range(es, if es.dl[lo].k == 4 && es.dl[lo].box == b && es.dl[lo].f == hi { lo + 1 } else { lo }, hi);
-        es.p_x = px;
-        es.p_y = py;
-        return;
-    }
     if t.pieces_n > 0 {
         for i in t.pieces_n as i64 {
             var p = es.tforms[t.pieces + i];
@@ -7926,7 +7665,6 @@ recursive fn paint_group(es: Es&, b: i64, lo: i64, hi: i64) {
 }
 fn sync_raster_layers(es: Es&) {
     if es.raster_ver == es.dom_ver { return; }
-    es.kept_shot.clear();
     es.raster_layers.clear();
     es.raster_rgba.clear();
     es.raster_tags.clear();
@@ -7945,20 +7683,17 @@ fn release_raster(es: Es&) {
     es.scan_row.clear(); es.scan_row_bg = -1;
     es.bg_stripe.clear(); es.bg_stripe_color = -1;
     es.alpha_op = -1.0;
-    note_held(es, es.capture_peak);
     es.capture_peak = 0;
     es.png_bands.clear(); es.png_saved.clear();
     es.png_b64.clear(); es.png_b64_ok = false;
     es.tile_band_slot.clear(); es.tile_rows.clear(); es.tile_bits.clear();
     es.zin.clear(); es.zout.clear(); es.zhash.clear();
     es.fill_cache.clear(); es.fill_mask.clear(); es.fill_tags.clear();
-    drawings_drop(es);
     es.raster_ver = -1;
-    es.kept_shot.clear();
     es.cm_for = -1; es.cmask.clear();
     es.raster_layers.clear(); es.raster_rgba.clear(); es.raster_tags.clear(); es.raster_patches.clear(); es.tmp_tags.clear();
-    es.shrunk.clear(); es.shrunk_at.clear(); es.shrunk_px.clear();
     es.dl.clear(); es.dl_ver = -1;
+    let _trimmed = trim_memory();
 }
 
 // A partial capture retains only the original RGB buffer. Recompute the
@@ -8531,24 +8266,15 @@ fn span_pixels(es: Es&, image: i64, left: i64, right: i64, y0: i64, y1: i64, at:
             return;
         }
     }
-    let wide = r0((m.w as f64) / v.kx);
-    let kept = if v.kx > 1.0 || v.ky > 1.0 { shrunk_picture(es, v.src, v.x, v.y, wide, r0((m.h as f64) / v.ky)) } else { -1 };
     for y in y0..y1 {
         let row = at + (y-y0) * stride;
-        let sy = ((y as f64) - v.y) * v.ky;
-        let from = if kept >= 0 { shrunk_row(es, m, kept, y - (v.y as! i64), left - (v.x as! i64), right - (v.x as! i64), wide as! i64, v.kx, v.ky) } else { -1 };
         let dst = es.zin[row..row + w * 3];
+        let sy = ((y as f64) - v.y) * v.ky;
         for x in left..right {
-            let pos = (x-left) * 3;
-            if from >= 0 {
-                let at_ = from + (x - (v.x as! i64)) * 4;
-                let q = es.shrunk_px[at_..at_ + 4];
-                if q[3] == SHRUNK_NONE { continue; }
-                if q[3] == 255 { dst[pos] = q[0]; dst[pos+1] = q[1]; dst[pos+2] = q[2]; continue; }
-            }
             let sx = ((x as f64) - v.x) * v.kx;
             let col, a = pixel_sample(es, m, sx, sy, v.kx, v.ky);
             if a <= 0.0 { continue; }
+            let pos = (x-left) * 3;
             let f0 = ((col >> 24) & 255) as f64;
             let f1 = ((col >> 16) & 255) as f64;
             let f2 = ((col >> 8) & 255) as f64;
@@ -9241,7 +8967,7 @@ fn paint(es: Es&, x: f64, y: f64, scale: f64, w: i64, h: i64) {
     es.band_ranges.clear();
     if es.frame_partial { paint_regions(es, bg); return; }
     // Nothing of this frame is kept for the next one.
-    if es.strip_allow && !es.frame_ready && !moving && paint_and_encode_strips(es, x, y, scale, w, h) { es.strip_done = true; return; }
+    if es.strip_allow && !es.frame_ready && !moving && paint_and_encode_strips(es, x, y, w, h) { es.strip_done = true; return; }
     if es.realms[es.shown].vt_page >= 0 {
         fb_fill(es, bg, w * h * 3);
         es.fb_clean_bg = -1;
@@ -9276,30 +9002,12 @@ fn paint(es: Es&, x: f64, y: f64, scale: f64, w: i64, h: i64) {
 
 // General tall-strip painter + direct PNG band encoder for large full-page PNGs.
 // Paints into a single L3-resident <= 1.9 MiB strip buffer (528 rows at 1200px wide),
-// or into a larger one where something can't be cut,
 // avoiding tens of MB of page-faulted framebuffer allocation and trim_memory() teardown.
-const CAPTURE_BYTES = 600000000; // the most of a frame, or of a file made of strips
-const STRIP_BYTES = 25165824; // as much as one strip may take
-// Marks where the strips can't be cut: rows y0..y1 have to be painted
-// together. Gives false when they are too many for that.
-fn strip_keep(es: const Es&, y0: i64, y1: i64, rows: i64, joined: bool[>..]&) -> bool {
-    let lo = max(0, y0);
-    let hi = min(es.ph, y1);
-    if lo >= hi { return true; }
-    if (hi - lo) * es.pw * 3 > STRIP_BYTES { return false; }
-    for b in lo / rows + 1..(hi - 1) / rows + 1 { joined[b] = true; }
-    return true;
-}
-// Keeps together what a layer can't be cut through, in one that is itself cut.
-fn strip_keep_inside(es: Es&, lo: i64, hi: i64, rows: i64, joined: bool[>..]&) -> bool {
+fn strip_sub_safe(es: Es&, lo: i64, hi: i64, y: f64, h: i64, strip_rows: i64, n_strips: i64) -> bool {
     for k in lo..hi {
         let d = es.dl[k];
-        if d.k != 3 && d.k != 4 { continue; }
-        let q = es.boxes[d.box];
-        var r = Rect { x: q.ax, y: q.ay, w: q.w, h: q.h };
-        var margin = 8.0;
-        var tf = lb_tf(es, q);
         if d.k == 4 {
+            let q = es.boxes[d.box];
             let st = q.st;
             if st < 0 { continue; }
             if filter_has_url(es, st, X_FILTER) || filter_has_url(es, st, X_BACKDROP_FILTER) ||
@@ -9308,73 +9016,79 @@ fn strip_keep_inside(es: Es&, lo: i64, hi: i64, rows: i64, joined: bool[>..]&) -
             }
             let has_bd = s_kw(es, st, X_BACKDROP_FILTER) != W_NONE;
             let has_sp = filter_has_spread(es, st, X_FILTER);
-            if !has_bd && !has_sp && s_kw(es, st, X_MASK_IMAGE) == W_NONE && s_kw(es, st, X_CLIP_PATH) == W_NONE { continue; }
-            if has_sp {
-                let gx0, gy0, gx1, gy1 = items_bounds(es, k + 1, d.f, -1);
-                if gx1 > gx0 && gy1 > gy0 {
-                    r = Rect { x: min(r.x, gx0), y: min(r.y, gy0), w: max(r.x + r.w, gx1) - min(r.x, gx0), h: max(r.y + r.h, gy1) - min(r.y, gy0) };
+            let has_mc = s_kw(es, st, X_MASK_IMAGE) != W_NONE || s_kw(es, st, X_CLIP_PATH) != W_NONE;
+            if has_bd || has_sp || has_mc {
+                var r = Rect { x: q.ax, y: q.ay, w: q.w, h: q.h };
+                if has_sp {
+                    let gx0, gy0, gx1, gy1 = items_bounds(es, k + 1, d.f, -1);
+                    if gx1 > gx0 && gy1 > gy0 {
+                        r = Rect { x: min(r.x, gx0), y: min(r.y, gy0), w: max(r.x + r.w, gx1) - min(r.x, gx0), h: max(r.y + r.h, gy1) - min(r.y, gy0) };
+                    }
+                }
+                var tf = lb_tf(es, q);
+                while tf >= 0 {
+                    let t = es.tforms[tf];
+                    let up = t.parent;
+                    es.tforms[tf].parent = -1;
+                    r = tf_bounds(es, tf, r.x, r.y, r.w, r.h);
+                    es.tforms[tf].parent = up;
+                    tf = up;
+                }
+                let margin = if has_bd || has_sp { 128.0 } else { 8.0 };
+                let iy0 = floor(r.y - margin - y) as! i64;
+                let iy1 = ceil_f(r.y + r.h + margin - y) as! i64;
+                if iy1 > 0 && iy0 < h {
+                    let s0 = max(0, iy0 / strip_rows);
+                    let s1 = min(n_strips - 1, (min(h, iy1) - 1) / strip_rows);
+                    if s0 != s1 { return false; }
                 }
             }
-            if has_bd || has_sp { margin = 128.0; }
-        } else {
-            tf = bx_tf(es, d.box);
-            if tf < 0 { continue; }
-            let t = es.tforms[tf];
-            if t.parent < 0 && t.g == 0.0 && t.h == 0.0 && t.w == 1.0 && t.a == 1.0 && t.b == 0.0 && t.c == 0.0 && t.d == 1.0 { continue; }
-            let gx0, gy0, gx1, gy1 = items_bounds(es, k + 1, d.f, tf);
-            if gx1 <= gx0 || gy1 <= gy0 { continue; }
-            r = Rect { x: gx0, y: gy0, w: gx1 - gx0, h: gy1 - gy0 };
+        } else if d.k == 3 {
+            let ti = bx_tf(es, d.box);
+            if ti < 0 { continue; }
+            let t = es.tforms[ti];
+            let pure_shift = t.parent < 0 && t.g == 0.0 && t.h == 0.0 && t.w == 1.0 &&
+                             t.a == 1.0 && t.b == 0.0 && t.c == 0.0 && t.d == 1.0;
+            if !pure_shift {
+                let gx0, gy0, gx1, gy1 = items_bounds(es, k + 1, d.f, ti);
+                if gx1 > gx0 && gy1 > gy0 {
+                    var r = Rect { x: gx0, y: gy0, w: gx1 - gx0, h: gy1 - gy0 };
+                    var tf = ti;
+                    while tf >= 0 {
+                        let tn = es.tforms[tf];
+                        let up = tn.parent;
+                        es.tforms[tf].parent = -1;
+                        r = tf_bounds(es, tf, r.x, r.y, r.w, r.h);
+                        es.tforms[tf].parent = up;
+                        tf = up;
+                    }
+                    let iy0 = (floor(r.y - y) as! i64) - 8;
+                    let iy1 = (ceil_f(r.y + r.h - y) as! i64) + 8;
+                    if iy1 > 0 && iy0 < h {
+                        let s0 = max(0, iy0 / strip_rows);
+                        let s1 = min(n_strips - 1, (min(h, iy1) - 1) / strip_rows);
+                        if s0 != s1 { return false; }
+                    }
+                }
+            }
         }
-        while tf >= 0 {
-            let up = es.tforms[tf].parent;
-            es.tforms[tf].parent = -1;
-            r = tf_bounds(es, tf, r.x, r.y, r.w, r.h);
-            es.tforms[tf].parent = up;
-            tf = up;
-        }
-        if !strip_keep(es, floor(dev_y(es, r.y - margin)) as! i64, ceil_f(dev_y(es, r.y + r.h + margin)) as! i64, rows, joined) { return false; }
     }
     return true;
 }
-// Can a drawing be painted in parts? What has a layer in it depends on where
-// that starts. Only looks at what is plain to see, and says no to the rest.
-recursive fn svg_divisible(es: Es&, n: i64) -> bool {
-    if es.nodes[n].kind != NK_ELEMENT { return true; }
-    let st = es.nodes[n].style;
-    if st < 0 { return true; }
-    if svg_is(es, n, "use") || svg_is(es, n, "image") || svg_is(es, n, "foreignObject") || inner_effects(es, st) ||
-        s_num(es, st, X_OPACITY, 1.0) < 1.0 || s_says(es, st, X_WILL_CHANGE, "opacity") { return false; }
-    for p in [X_FILL, X_STROKE] {
-        let paint = svg_url(es, n, st, p);
-        if paint >= 0 && svg_is(es, paint, "pattern") { return false; }
-    }
-    if svg_marker_ref(es, n, st, "marker-start") >= 0 || svg_marker_ref(es, n, st, "marker-mid") >= 0 || svg_marker_ref(es, n, st, "marker-end") >= 0 { return false; }
-    var c = es.nodes[n].first;
-    while c >= 0 { if !svg_divisible(es, c) { return false; } c = es.nodes[c].next; }
-    return true;
-}
-fn has_dashes(es: const Es&, st: i64) -> bool {
-    for j in 4 { if is_gappy(s_kw(es, st, X_BORDER_TOP_STYLE + j)) { return true; } }
-    return is_gappy(s_kw(es, st, X_OUTLINE_STYLE));
-}
-// Notes for items lo..hi which bands of rows they can paint in, and where a
-// strip may end. Gives false if the page can't be painted in strips.
-recursive fn strip_mark_range(es: Es&, lo: i64, hi: i64, rows: i64, joined: bool[>..]&) -> bool, i64, i64 {
-    let h = es.ph;
-    let bands = (h + rows - 1) / rows;
-    var min_b = bands;
-    var max_b: i64 = -1;
+
+recursive fn strip_mark_range(es: Es&, lo: i64, hi: i64, y: f64, h: i64, strip_rows: i64, n_strips: i64,
+        top_level: bool, strip_lo: i32[:], strip_hi: i32[:]) -> bool, i64, i64 {
+    var min_s = n_strips;
+    var max_s: i64 = -1;
     var i = lo;
     while i < hi {
         let d = es.dl[i];
         var next_i = i + 1;
-        // from and to, on the page
-        var from = -1.0e9;
-        var to = 1.0e9;
-        var b0: i64 = bands;
-        var b1: i64 = -1;
-        var whole = false; // painted as one
-        var tidy = false;  // better painted as one
+        var iy0: i64 = 0;
+        var iy1: i64 = h;
+        var s0: i64 = n_strips;
+        var s1: i64 = -1;
+        var drawing = false;
         if d.k == 1 {
             let q = es.boxes[d.box];
             let st = q.st;
@@ -9383,18 +9097,21 @@ recursive fn strip_mark_range(es: Es&, lo: i64, hi: i64, rows: i64, joined: bool
                 i = next_i;
                 continue;
             }
-            let drawing = q.kind == BX_REPL && q.node >= 0 && es.nodes[q.node].ns == 1 && es.nodes[q.node].name == A_SVG;
-            if (q.ext >= 0 && es.b_ext[q.ext].copies_n > 0) || q.kind == BX_COL ||
+            drawing = q.kind == BX_REPL && q.node >= 0 && es.nodes[q.node].ns == 1 && es.nodes[q.node].name == A_SVG;
+            if (q.ext >= 0 && es.b_ext[q.ext].copies_n > 0) ||
                (st >= 0 && sv(es, st, X_BORDER_SHAPE).k == CV_STR) || lb_ruled(es, q) || lb_sl_n(es, q) > 0 ||
                (drawing && q.clip <= 0 && st >= 0 && s_kw(es, st, X_OVERFLOW_Y) == W_VISIBLE) {
+                iy0 = 0;
+                iy1 = h;
             } else {
-                var by0, by1 = cells_reach(es, q);
+                var by0 = q.ay;
+                var by1 = painted_bottom(es, q);
                 var edge = 8.0;
                 if st >= 0 {
                     if sv(es, st, X_BOX_SHADOW).k == CV_STR {
                         let sy0, sy1, sh_ok = band_shadow_bounds(es, st, q.ay, q.ay + q.h);
                         if sh_ok { by0 = min(by0, sy0); by1 = max(by1, sy1); }
-                        else { by0 = from; by1 = to; }
+                        else { by0 = y; by1 = y + (h as f64); }
                     }
                     if sv(es, st, X_OUTLINE_STYLE).s != W_NONE {
                         let ow = abs_f(s_len(es, st, X_OUTLINE_OFFSET, 0.0)) + s_len(es, st, X_OUTLINE_WIDTH, 3.0) + 8.0;
@@ -9405,14 +9122,9 @@ recursive fn strip_mark_range(es: Es&, lo: i64, hi: i64, rows: i64, joined: bool
                 if q.ctl == CT_MARK || q.ctl == CT_GENERATED || lb_marker(es, q) >= 0 {
                     edge = max(edge, 64.0);
                 }
-                // Its circle is as high as it is wide, whatever the box.
-                if q.ctl == CT_RADIO { edge = max(edge, q.w); }
-                from = by0 - edge;
-                to = by1 + edge;
+                iy0 = floor(by0 - edge - y) as! i64;
+                iy1 = ceil_f(by1 + edge - y) as! i64;
             }
-            whole = drawing && !svg_divisible(es, q.node) || q.kind == BX_REPL && es.node_svg.contains(q.node);
-            // Where a dash ends can round otherwise in another layer.
-            tidy = st >= 0 && !q.bare && has_dashes(es, st);
         } else if d.k == 2 {
             let f = visible_fragment(es, d.f);
             let q = es.boxes[f.box];
@@ -9423,117 +9135,112 @@ recursive fn strip_mark_range(es: Es&, lo: i64, hi: i64, rows: i64, joined: bool
             let lines = band_line_reach(es, f.box);
             if q.ext >= 0 && es.b_ext[q.ext].copies_n > 0 || lines < 0.0 || q.vertical_stack ||
                (st >= 0 && s_kw(es, st, X_WRITING_MODE) != W_HORIZONTAL_TB) {
+                iy0 = 0; iy1 = h;
             } else {
                 let fs = if st >= 0 { s_fs(es, st) } else { 16.0 };
                 let fy = q.ay + f.y;
                 var tpad = max(max(8.0, fs * 2.0), lines);
                 if st >= 0 && sv(es, st, X_TEXT_SHADOW).k == CV_STR { tpad = max(tpad, 150.0); }
                 if es.has_emphasis { tpad = max(tpad, fs * 3.0); }
-                from = min(fy, fy + f.base - tpad) - 4.0;
-                to = max(fy + f.h, fy + f.base + tpad) + 4.0;
+                var y0 = min(fy, fy + f.base - tpad) - 4.0;
+                var y1 = max(fy + f.h, fy + f.base + tpad) + 4.0;
+                iy0 = floor(y0 - y) as! i64;
+                iy1 = ceil_f(y1 - y) as! i64;
             }
         } else if d.k == 3 {
             next_i = d.f as i64;
+            if top_level && !strip_sub_safe(es, i, next_i, y, h, strip_rows, n_strips) {
+                return false, 0, -1;
+            }
             let ti = bx_tf(es, d.box);
             if ti < 0 { i = next_i; continue; }
             let gx0, gy0, gx1, gy1 = items_bounds(es, i + 1, next_i, ti);
             if gx1 <= gx0 || gy1 <= gy0 { i = next_i; continue; }
             let t = es.tforms[ti];
-            if t.pieces_n > 0 { return false, 0, -1; }
             es.tforms[ti].parent = -1;
             let o = tf_bounds(es, ti, gx0, gy0, gx1 - gx0, gy1 - gy0);
             es.tforms[ti].parent = t.parent;
-            from = o.y - 8.0;
-            to = o.y + o.h + 8.0;
-            whole = true;
-            if whole_shift(t, es.p_s) {
-                let px = es.p_x; let py = es.p_y;
-                es.p_x -= t.e;
-                es.p_y -= t.f;
-                let ok, _b0, _b1 = strip_mark_range(es, i + 1, next_i, rows, joined);
-                es.p_x = px;
-                es.p_y = py;
-                if !ok { return false, 0, -1; }
-                whole = !large_shift(es, d.box, i + 1, next_i);
-            }
+            iy0 = (floor(o.y - y) as! i64) - 8;
+            iy1 = (ceil_f(o.y + o.h - y) as! i64) + 8;
         } else if d.k == 4 {
             next_i = d.f as i64;
-            let q = es.boxes[d.box];
-            if q.st < 0 { return false, 0, -1; }
-            if s_num(es, q.st, X_OPACITY, 1.0) <= 0.0 { i = next_i; continue; }
-            // What is painted in a layer ends where the layer ends.
-            let layer = s_num(es, q.st, X_OPACITY, 1.0) != 1.0 || s_kw(es, q.st, X_FILTER) != W_NONE ||
-                s_kw(es, q.st, X_CLIP_PATH) != W_NONE || s_kw(es, q.st, X_MASK_IMAGE) != W_NONE;
-            if !layer {
-                let ok, c0, c1 = strip_mark_range(es, i + 1, next_i, rows, joined);
-                if !ok { return false, 0, -1; }
-                b0 = c0;
-                b1 = c1;
+            if top_level && !strip_sub_safe(es, i, next_i, y, h, strip_rows, n_strips) {
+                return false, 0, -1;
             }
-            from = q.ay - 8.0;
-            to = q.ay + q.h + 8.0;
-            whole = layer || s_kw(es, q.st, X_BACKDROP_FILTER) != W_NONE || es.any_backdrop && holds_backdrop(es, q.st);
-            if whole {
-                let _x0, y0, _x1, y1 = items_bounds(es, i + 1, next_i, lb_tf(es, q));
-                let reach = filter_reach(es, q.st, X_FILTER) + 4.0;
-                from = min(from, y0 - reach);
-                to = max(to, y1 + reach);
+            let q = es.boxes[d.box];
+            let spread = q.st >= 0 && filter_has_spread(es, q.st, X_FILTER);
+            var by0 = q.ay - 8.0;
+            var by1 = q.ay + q.h + 8.0;
+            if spread {
+                let far = if filter_has_url(es, q.st, X_FILTER) { 1.0e6 } else { max(150.0, filter_reach(es, q.st, X_FILTER)) };
+                by0 -= far;
+                by1 += far;
+            }
+            iy0 = floor(by0 - y) as! i64;
+            iy1 = ceil_f(by1 - y) as! i64;
+            let ok, cs0, cs1 = strip_mark_range(es, i + 1, next_i, y, h, strip_rows, n_strips, false, strip_lo, strip_hi);
+            if !ok { return false, 0, -1; }
+            if cs1 >= cs0 {
+                if spread {
+                    let far = if filter_has_url(es, q.st, X_FILTER) { n_strips } else { 1 + (filter_reach(es, q.st, X_FILTER) as! i64) / max(1, strip_rows) };
+                    s0 = max(0, cs0 - far);
+                    s1 = min(n_strips - 1, cs1 + far);
+                } else {
+                    s0 = cs0;
+                    s1 = cs1;
+                }
             }
         } else if d.k == 5 {
             let q = es.boxes[d.box];
             if q.st >= 0 && is_hidden(es, q.st) { i = next_i; continue; }
+            iy0 = 0;
+            iy1 = h;
         } else if d.k == DL_OUTLINE {
             let q = es.boxes[d.box];
             let st = q.st;
             if q.anon || q.hid || (st >= 0 && is_hidden(es, st)) { i = next_i; continue; }
-            tidy = st >= 0 && has_dashes(es, st);
-            if d.f < 0 && !(q.ext >= 0 && es.b_ext[q.ext].copies_n > 0) {
+            if d.f >= 0 || q.ext >= 0 && es.b_ext[q.ext].copies_n > 0 {
+                iy0 = 0; iy1 = h;
+            } else {
                 let ow = if st >= 0 { abs_f(s_len(es, st, X_OUTLINE_OFFSET, 0.0)) + s_len(es, st, X_OUTLINE_WIDTH, 3.0) + 16.0 } else { 16.0 };
-                from = q.ay - ow;
-                to = q.ay + q.h + ow;
-            }
-        } else if d.k == DL_MARKER {
-            let q = es.boxes[d.box];
-            if is_hidden(es, q.st) { i = next_i; continue; }
-            // A picture can be of any size.
-            if lb_mkind(es, q) != MARK_IMAGE {
-                let st = lb_mst(es, q);
-                let edge = max(64.0, 3.0 * s_fs(es, if st < 0 { q.st } else { st }));
-                from = q.ay - edge;
-                to = q.ay + max(q.h, lb_b0(es, q)) + edge;
+                iy0 = floor(q.ay - ow - y) as! i64;
+                iy1 = ceil_f(q.ay + q.h + ow - y) as! i64;
             }
         } else {
             return false, 0, -1;
         }
-        let y0 = floor(max(0.0, min(h as f64, dev_y(es, from)))) as! i64;
-        let y1 = ceil_f(max(0.0, min(h as f64, dev_y(es, to)))) as! i64;
-        if y1 > y0 {
-            b0 = min(b0, y0 / rows);
-            b1 = max(b1, (y1 - 1) / rows);
+        if iy1 > 0 && iy0 < h {
+            let is0 = max(0, iy0 / strip_rows);
+            let is1 = min(n_strips - 1, (min(h, iy1) - 1) / strip_rows);
+            if is0 < s0 { s0 = is0; }
+            if is1 > s1 { s1 = is1; }
         }
-        if b1 >= b0 {
-            if tidy { let _kept = strip_keep(es, y0, y1, rows, joined); }
-            if whole && !strip_keep(es, y0, y1, rows, joined) {
-                // Where a layer starts is only the same in every strip if the
-                // sums of its places are exact.
-                if es.p_s != 1.0 || d.k != 3 && d.k != 4 || !strip_keep_inside(es, i, next_i, rows, joined) { return false, 0, -1; }
+        // A filter inside a drawing needs the pixels of its other strips.
+        if drawing && s1 > s0 { return false, 0, -1; }
+        if s1 >= s0 {
+            es.band_ranges[i] = (s0 as! u32) | ((s1 as! u32) << 16);
+            if s0 < min_s { min_s = s0; }
+            if s1 > max_s { max_s = s1; }
+            if top_level {
+                let i32_cur = i as! i32;
+                let i32_next = next_i as! i32;
+                for s in s0..s1 + 1 {
+                    if i32_cur < strip_lo[s] { strip_lo[s] = i32_cur; }
+                    strip_hi[s] = i32_next;
+                }
             }
-            es.band_ranges[i] = (b0 as! u32) | ((b1 as! u32) << 16);
-            min_b = min(min_b, b0);
-            max_b = max(max_b, b1);
         }
         i = next_i;
     }
-    return true, min_b, max_b;
+    return true, min_s, max_s;
 }
 
 const SMALL_STRIP_ROWS = 192;
 const STRIP_REACH = 65536.0;
-// Every strip keeps the coordinates of the page, and so every bit of its edges:
-// es.fb has some of the rows of a frame of w x h, and es.frame_clip says which.
-fn paint_and_encode_strips(es: Es&, x: f64, y: f64, scale: f64, w: i64, h: i64) -> bool {
+fn paint_and_encode_strips(es: Es&, x: f64, y: f64, w: i64, h: i64) -> bool {
     let large = h >= 1024 && w * h > 1398101;
-    if es.print || w <= 0 || h <= 0 || w > 8192 || w * h * 3 < 524288 || es.sel_lo.len > 0 || es.hi_spans.len > 0 {
+    if es.print || w <= 0 || h <= 0 || w > 8192 || w * h * 3 < 524288 ||
+       x != floor(x) || y != floor(y) || es.sel_lo.len > 0 || es.hi_spans.len > 0 {
         return false;
     }
     display_list(es);
@@ -9562,56 +9269,21 @@ fn paint_and_encode_strips(es: Es&, x: f64, y: f64, scale: f64, w: i64, h: i64) 
     let rows = band_rows(stride);
     // Strips of a common viewport stay small enough for the CPU cache.
     let strip_bands = max(1, min(22, (if large { 528 } else { SMALL_STRIP_ROWS }) / rows));
-    let n_bands = (h + rows - 1) / rows;
-    if n_bands <= strip_bands || n_bands > 65535 { return false; }
-    es.p_x = x;
-    es.p_y = y;
-    es.p_s = scale;
-    es.pw = w;
-    es.ph = h;
+    let strip_rows = rows * strip_bands;
+    let n_strips = (h + strip_rows - 1) / strip_rows;
+    if n_strips < 2 || n_strips > 256 { return false; }
+
+    var strip_lo: i32[256] = [0; 256];
+    var strip_hi: i32[256] = [0; 256];
+    let dl_n = es.dl.len as! i32;
+    for s in n_strips { strip_lo[s] = dl_n; strip_hi[s] = 0; }
     es.band_ranges.clear();
     es.band_ranges.resize(es.dl.len, 0xFFFFFFFF);
-    var joined: bool[>..] = [];
-    joined.resize(n_bands + 1, false);
-    let ok, _b0, _b1 = strip_mark_range(es, 0, es.dl.len, rows, joined);
-    // Each strip ends at the last place before it gets too long where
-    // nothing is cut that has to stay whole, or else at the next one.
-    var ends: i64[>..] = [];
-    var from: i64 = 0;
-    while ok && from < n_bands {
-        var end = min(n_bands, from + strip_bands);
-        while end > from && end < n_bands && joined[end] { end -= 1; }
-        if end == from {
-            end = min(n_bands, from + strip_bands);
-            while end < n_bands && joined[end] { end += 1; }
-        }
-        if (end - from) * rows * w * 3 > STRIP_BYTES { break; }
-        ends.push(end);
-        from = end;
-    }
-    if from < n_bands {
+
+    let ok, _ms0, _ms1 = strip_mark_range(es, 0, es.dl.len, y, h, strip_rows, n_strips, true, strip_lo[..], strip_hi[..]);
+    if !ok {
         es.band_ranges.clear();
         return false;
-    }
-    // The first and the last item of each strip.
-    var item_lo: i64[>..] = [];
-    var item_hi: i64[>..] = [];
-    item_lo.resize(ends.len, es.dl.len);
-    item_hi.resize(ends.len, 0);
-    var strip_of: i32[>..] = [];
-    for s in ends.len { strip_of.resize(ends[s], s as! i32); }
-    var item: i64 = 0;
-    while item < es.dl.len {
-        let d = es.dl[item];
-        let next = if d.k == 3 || d.k == 4 { d.f as i64 } else { item + 1 };
-        let marks = es.band_ranges[item];
-        if marks != 0xFFFFFFFF {
-            for s in (strip_of[marks & 65535] as i64)..(strip_of[marks >> 16] as i64) + 1 {
-                item_lo[s] = min(item_lo[s], item);
-                item_hi[s] = next;
-            }
-        }
-        item = next;
     }
 
     clear_png_bands(es);
@@ -9626,37 +9298,36 @@ fn paint_and_encode_strips(es: Es&, x: f64, y: f64, scale: f64, w: i64, h: i64) 
     es.zout.clear();
     es.zout.push(0x78);
     es.zout.push(0x01);
+    let n_total_bands = (h + rows - 1) / rows;
+    band_dictionary(es, h * (row_stride + 1) + n_total_bands);
     let idat_hdr: u8[6] = [73, 68, 65, 84, 0x78, 0x01];
     var idat_crc = crc_of(idat_hdr[..]);
     var sum: i64 = 1;
     let empty_row_adler = adler_rgb_repeat(65537, (bg >> 24) & 255, (bg >> 16) & 255, (bg >> 8) & 255, w);
 
-    from = 0;
-    for si in ends.len {
-        let end = ends[si];
-        let sy0 = from * rows;
-        let sy1 = min(h, end * rows);
+    for si in n_strips {
+        let sy0 = si * strip_rows;
+        let sy1 = min(h, sy0 + strip_rows);
         let sh = sy1 - sy0;
-        band_dictionary(es, sh * (row_stride + 1) + end - from);
         fb_fill(es, bg, w * sh * 3);
-        es.fb_at = 0 - sy0 * stride;
-        es.frame_clip = InkRect { x: 0, y: sy0, end: w, bottom: sy1 };
-        es.frame_partial = true;
-        es.strip_items = true;
-        es.strip_cur = from;
-        es.strip_end = end - 1;
+        es.p_x = x;
+        es.p_y = y + (sy0 as f64);
+        es.p_s = 1.0;
+        es.pw = w;
+        es.ph = sh;
         es.cm_for = -1;
         es.fb_clean_bg = if (bg & 255) == 255 { bg } else { -1 };
-        // The marks above already say which items reach this strip.
-        es.band_reach = STRIP_REACH;
-        if item_lo[si] < item_hi[si] { paint_range(es, item_lo[si], item_hi[si]); }
-        es.band_reach = 0.0;
-        es.strip_cur = -1;
-        es.strip_items = false;
-        es.frame_item_clip = false;
-        es.frame_partial = false;
-        es.fb_at = 0;
-        from = end;
+
+        let lo = strip_lo[si] as i64;
+        let hi = strip_hi[si] as i64;
+        if lo < hi {
+            es.strip_cur = si;
+            // The marks above already say which items reach this strip.
+            es.band_reach = STRIP_REACH;
+            paint_range(es, lo, hi);
+            es.band_reach = 0.0;
+            es.strip_cur = -1;
+        }
         es.fb_clean_bg = -1;
 
         var by: i64 = 0;
@@ -9689,17 +9360,16 @@ fn paint_and_encode_strips(es: Es&, x: f64, y: f64, scale: f64, w: i64, h: i64) 
             sum = png_sum(sum, local, n);
             by = bend;
         }
-        if es.zout.len > CAPTURE_BYTES {
-            es.zout.clear();
-            es.band_ranges.clear();
-            es.fb.clear();
-            return false;
-        }
     }
 
     let tr_at = es.zout.len;
     put32(es, sum);
     es.idat_crc = crc_combine(idat_crc, crc_of(es.zout[tr_at..]), 4);
+    es.p_x = x;
+    es.p_y = y;
+    es.p_s = 1.0;
+    es.pw = w;
+    es.ph = h;
     es.cm_for = -1;
     es.band_ranges.clear();
     es.fb.clear();
@@ -11735,22 +11405,6 @@ fn paint_overlay(es: Es&, rects: Val) {
         i += 5;
     }
 }
-// Does the page's own background hide what is under the page everywhere?
-fn hides_paper(es: Es&) -> bool {
-    display_list(es);
-    if es.root_box < 0 || es.vt_wanted || es.vts.len > 0 || es.vt_caps.count > 0 || es.realms[es.shown].vt_page >= 0 { return false; }
-    let c = canvas_source(es);
-    return s_color(es, es.boxes[c].st, X_BACKGROUND_COLOR) & 255 == 255 && !canvas_in_effects(es);
-}
-const KEPT_SHOT_BYTES = 16777216;
-// The value of raster_ver when no layer is kept, but nothing asked for a new
-// picture since the last one.
-const RASTER_SHOWN = -2;
-// What a picture depends on, besides what sets raster_ver.
-fn shot_key(es: const Es&, x: f64, y: f64, w: f64, h: f64, s: f64, kind: f64, quality: f64, transparent: bool) -> f64[17] {
-    return [es.dom_ver as f64, es.scroll_seq as f64, es.paint_serial as f64, es.shown as f64, es.doc as f64,
-        x, y, w, h, s, kind, quality, if transparent { 1.0 } else { 0.0 }, es.under as f64, es.vw, es.vh, es.dpr];
-}
 recursive fn cdp_screenshot(es: Es&, id: i64, p: Val, caret: Val) {
     settle_skipped(es);
     let profile = (param_true(es, p, "profileCast") && param(es, p, "castViewport").k == VK_OBJ) ||
@@ -11811,12 +11465,9 @@ recursive fn cdp_screenshot(es: Es&, id: i64, p: Val, caret: Val) {
     }
     let pw = r0(w * s);
     let ph = r0(h * s);
-    // Strips hold few pixels at once. A whole frame can't be as large.
-    let huge = pw * ph * 3.0 > CAPTURE_BYTES as f64;
-    if pw < 1.0 || ph < 1.0 || pw * ph > 1000000000.0 { reply_error(es, id, "Unable to capture screenshot"); return; }
+    if pw < 1.0 || ph < 1.0 || pw * ph > 200000000.0 { reply_error(es, id, "Unable to capture screenshot"); return; }
     if repaint_profile { es.profile_canvas_parts = [0; 6]; }
     es.profile_canvas_paint = repaint_profile;
-    es.paint_turn += 1;
     es.fa.clear();
     let overlay = param(es, p, "highlightRects");
     let overlay_q = param(es, p, "highlightQuads");
@@ -11828,47 +11479,16 @@ recursive fn cdp_screenshot(es: Es&, id: i64, p: Val, caret: Val) {
     es.scene_ink = if ink { InkRect { x: pw as! i64, y: ph as! i64 } } else { InkRect { x: -1 } };
     style_now(es);
     es.under = if transparent { 255 } else { paper_shade(es) };
-    // A page that didn't change gives the same picture again.
-    let steady = ticket < 0 && stream.k != VK_OBJ && !has_overlay && caret.k != VK_OBJ && !es.hi_used && !profile &&
-        !param_true(es, p, "skipPartial") && es.vts.len == 0 && es.vt_caps.count == 0 && es.realms[es.shown].vt_page < 0;
-    let quality = param_num(es, p, "quality", -1.0);
-    let kind = if jpeg { 1.0 } else if webp { 2.0 } else { 0.0 };
-    if steady && es.kept_shot.len > 0 && (es.raster_ver == es.dom_ver || es.raster_ver == RASTER_SHOWN) &&
-       es.layout_ver == es.dom_ver && !es.placement_pending && es.shot_kept == shot_key(es, x, y, w, h, s, kind, quality, transparent) {
-        es.profile_canvas_paint = false;
-        if param_true(es, p, "reportRaster") {
-            out(es, "{\"raster\":"); out_int(es, id);
-            out(es, ",\"partial\":true,\"size\":\""); out_num(es, pw); out(es, "x"); out_num(es, ph);
-            out(es, "\"}\n");
-        }
-        reply_open(es, id);
-        out(es, "{\"data\":\"");
-        out(es, es.kept_shot[..]);
-        out(es, "\"}");
-        reply_close(es);
-        out_flush(es);
-        return;
-    }
-    es.kept_shot.clear();
     let pw_i = pw as! i64;
     let ph_i = ph as! i64;
     var strip_done = false;
     if !transparent && !jpeg && !webp && !has_overlay && caret.k != VK_OBJ &&
-       ticket < 0 && stream.k != VK_OBJ &&
+       ticket < 0 && stream.k != VK_OBJ && s == 1.0 &&
        es.sel_lo.len == 0 && es.hi_spans.len == 0 {
         es.strip_allow = true;
-        if ph_i >= 1024 && pw_i * ph_i > 1398101 { strip_done = paint_and_encode_strips(es, x, y, s, pw_i, ph_i); }
+        if ph_i >= 1024 && pw_i * ph_i > 1398101 { strip_done = paint_and_encode_strips(es, x, y, pw_i, ph_i); }
     }
-    if huge && !strip_done {
-        es.strip_allow = false;
-        es.profile_canvas_paint = false;
-        reply_error(es, id, "Unable to capture screenshot");
-        return;
-    }
-    if !strip_done && transparent && !jpeg && hides_paper(es) {
-        paint(es, x, y, s, pw_i, ph_i); paint_caret(es, caret); paint_overlay(es, overlay); paint_overlay_quads(es, overlay_q);
-        es.fa.resize(es.pw * es.ph, 255);
-    } else if !strip_done && transparent && !jpeg {
+    if !strip_done && transparent && !jpeg {
         // what differs between a black and a white canvas is transparent
         es.under = 0;
         paint(es, x, y, s, pw_i, ph_i); paint_caret(es, caret); paint_overlay(es, overlay); paint_overlay_quads(es, overlay_q);
@@ -12038,14 +11658,8 @@ recursive fn cdp_screenshot(es: Es&, id: i64, p: Val, caret: Val) {
     }
     reply_open(es, id);
     out(es, "{\"data\":\"");
-    let data = es.out.len;
     if jpeg || webp { out_base64(es, es.zout[..]); }
     else if height > 0 { out_png_base64(es, width, height); }
-    if steady && es.out.len - data <= KEPT_SHOT_BYTES {
-        es.kept_shot.append(es.out[data..]);
-        es.shot_kept = shot_key(es, x, y, w, h, s, kind, quality, transparent);
-        if es.raster_ver != es.dom_ver { es.raster_ver = RASTER_SHOWN; }
-    }
     out(es, "\"}");
     reply_close(es);
     out_flush(es);
@@ -12058,17 +11672,19 @@ recursive fn cdp_screenshot(es: Es&, id: i64, p: Val, caret: Val) {
     es.zout.clear();
     es.cv_cov.clear();
     es.acc.clear();
+    es.sh_buf.clear();
+    es.sh_tmp.clear();
     es.frame_direct = false;
     if !es.frame_ready { es.fb.clear(); }
     // Reclaim commit + first-capture scratch + pool buffers once per document
     // (after replying to the client), and whenever large scratch drops >= 8 MiB.
-    if (es.doc >= 0 && es.doc != es.trimmed_doc && es.capture_peak >= 4194304) || es.capture_peak - es.fb.len >= 8388608 {
+    if (es.doc >= 0 && es.doc != es.trimmed_doc && es.capture_peak >= 2097152) || es.capture_peak - es.fb.len >= 8388608 {
         if es.doc >= 0 { es.trimmed_doc = es.doc; }
-        note_held(es, es.capture_peak - es.fb.len);
         if es.hp_stack.len == 0 {
             es.hp_vb.clear(); es.hp_nb.clear(); es.hp_an.clear(); es.hp_av.clear();
         }
         es.items.clear(); es.opens.clear(); es.floats.clear(); es.zl.clear();
+        let _trimmed = trim_memory();
         es.capture_peak = es.fb.len;
     }
 }

@@ -8,38 +8,16 @@ const STUCK_MS = 60_000;
 const IDLE_NEG1 = Object.freeze({ idle: -1 });
 const IDLE_0 = Object.freeze({ idle: 0 });
 const COMMITTED_TRUE = Object.freeze({ committed: true });
-// V8 has no longer strings, and ends the whole host when its heap is full. The
-// weight is counted as in src/ks_host_io.goose, where less fits.
-const LINE_MAX = 536870888;
-const WEIGHT_MAX = 4e9;
 const EXPR_HANDLES = new Map();
-// What a page posts with bytes behind it, and the property that gets them.
-const RAW_POSTS = new Map([['workerMessage', 'bytes'], ['workerSays', 'bytes'], ['port', 'bytes'], ['broadcast', 'bytes'], ['fetch', 'body'], ['socketSend', 'bytes']]);
-const RAW_MAX = 2 ** 30;
-
-const tooHeavy = line => {
-  // No byte adds more than 130.
-  if (line.length < WEIGHT_MAX / 130) return false;
-  let weight = line.length * 2, quoted = false;
-  for (let i = 0; i < line.length; i++) {
-    const c = line[i];
-    if (quoted) {
-      if (c === 92) i++; // a backslash
-      else if (c === 34) quoted = false;
-    } else if (c === 34) { quoted = true; weight += 32; }
-    else if (c === 91 || c === 123) weight += 128; // [ or {
-    else if (c === 44) weight += 17;
-  }
-  return weight > WEIGHT_MAX;
-};
 
 export class Engine {
   get owner() { return this; }
   #process = null;
   #program;
   #assets;
-  #reserved = false;
+  #lazy = false;
   #lazyCommit = null;
+  #suppressLifecycle = 0;
   #renew;
   #used = false; // has the process had a document?
   #after = null; // what comes after the document that is there now, from its commit on
@@ -49,10 +27,19 @@ export class Engine {
   #onIdle = null;
   #timer = null;
   #watchdog = null;
+  #deadline = 0;
+  #onWatchdog = () => {
+    this.#watchdog = null;
+    if (this.#owed <= 0 || this.#dialogOpen || this.#exited) return;
+    const rem = this.#deadline - Date.now();
+    if (rem > 0) {
+      this.#watchdog = setTimeout(this.#onWatchdog, rem);
+      this.#watchdog?.unref?.();
+    } else {
+      this.#crashed();
+    }
+  };
   #tail = [];
-  #head = null; // a line whose bytes are still coming in
-  #missing = 0; // how many of them
-  #tailSize = 0;
   #exited = false;
   #dialogOpen = false;
   #commits = []; // {last, slot, keep}: the last call sent before each commit under way
@@ -67,31 +54,29 @@ export class Engine {
   constructor(program, assets, { lazy = false } = {}) {
     this.#program = program;
     this.#assets = assets;
-    this.#renew = (fromReserved = false) => {
+    this.#renew = () => {
       this.#process?.kill();
-      const child = new Process(this.#program, this.#assets, fromReserved);
-      if (fromReserved) this.#reserved = false;
+      const child = new Process(this.#program, this.#assets, false);
       this.#process = child;
       this.#used = false;
       this.#tail = [];
-      this.#head = null;
-      this.#tailSize = 0;
       this.#owed = this.#about = 0;
-      child.on('data', (chunk, raw) => { if (child === this.#process) this.#receive(chunk, raw); });
+      this.#suppressLifecycle = 0;
+      child.on('data', chunk => { if (child === this.#process) this.#receive(chunk); });
       child.on('exit', () => { if (child === this.#process) this.#crashed(); });
     };
-    if (lazy) {
-      if (!Process.reserve()) throw Error('Cannot start page engine');
-      this.#reserved = true;
-    } else {
-      this.#renew(false);
-    }
+    this.#lazy = lazy;
+    // Fork and confine a virgin uncommitted engine immediately so sandbox
+    // setup overlaps target attachment, viewport config, and HTTP fetches,
+    // while still deferring the initial about:blank commit until needed.
+    this.#renew();
   }
-  get isLazy() { return this.#reserved && !this.#process; }
+  get isLazy() { return this.#lazy; }
   updateLazy(fn) { if (this.#lazyCommit) fn(this.#lazyCommit); }
   #materialize(flushBlank = true) {
-    if (this.#process) return;
-    this.#renew(this.#reserved);
+    if (!this.#lazy) return;
+    this.#lazy = false;
+    if (!this.#process) this.#renew();
     if (flushBlank && this.#lazyCommit) {
       const pending = this.#lazyCommit;
       this.#lazyCommit = null;
@@ -111,8 +96,11 @@ export class Engine {
     this.#exited = true;
     clearTimeout(this.#timer);
     clearTimeout(this.#watchdog);
-    if (this.#reserved) { this.#reserved = false; Process.releaseReserve(); }
+    this.#timer = null;
+    this.#watchdog = null;
+    this.#lazy = false;
     this.#lazyCommit = null;
+    this.#suppressLifecycle = 0;
     this.#process?.kill();
     for (const { reject } of this.#pending.values()) reject(new Error(why));
     this.#pending.clear();
@@ -133,7 +121,7 @@ export class Engine {
     const id = ++this.#nextId;
     return new Promise((resolve, reject) => {
       this.#pending.set(id, { resolve, reject, r });
-      this.#send({ t: 'cdp', id, ...(r ? { place: r } : {}), method, params });
+      this.#send(r ? { t: 'cdp', id, place: r, method, params } : { t: 'cdp', id, method, params });
     });
   }
   // Runs a pause-safe inspection command while the engine is blocked in host_pause.
@@ -144,7 +132,7 @@ export class Engine {
     const id = ++this.#nextId;
     return new Promise((resolve, reject) => {
       this.#pending.set(id, { resolve, reject, r });
-      this.#write({ t: 'cdp', paused: true, id, ...(r ? { place: r } : {}), method, params });
+      this.#write(r ? { t: 'cdp', paused: true, id, place: r, method, params } : { t: 'cdp', paused: true, id, method, params });
     });
   }
   // `t` must stay the first key of every line: the engine looks for it there.
@@ -157,8 +145,12 @@ export class Engine {
         const ctx = message.ctx;
         setImmediate(() => {
           if (this.#exited || !this.isLazy || this.#lazyCommit?.ctx !== ctx) return;
+          // A listener can materialize the blank synchronously. Suppress only
+          // the events already delivered when the engine starts reporting.
+          this.#suppressLifecycle = 1;
           this.onevent({ lifecycle: 'DOMContentLoaded', ctx });
           if (this.#exited || !this.isLazy || this.#lazyCommit?.ctx !== ctx) return;
+          this.#suppressLifecycle |= 2;
           this.onevent({ lifecycle: 'load', ctx });
         });
         return;
@@ -167,6 +159,7 @@ export class Engine {
       // without ever spawning and killing an initial about:blank process.
       this.#materialize(false);
     }
+    this.#suppressLifecycle = 0;
     this.#commits.push({ last: this.#nextId, slot: 0 });
     this.#send({ t: 'commit', ...message });
   }
@@ -213,18 +206,6 @@ export class Engine {
     }
     this.#send({ t: 'fetched', id, r });
   }
-  // A message for a script: {[name]: m}, whose bytes nobody reads on the way.
-  message(name, { bytes, ...m }) {
-    if (bytes instanceof Buffer) this.pass(`{${JSON.stringify(name)}:${JSON.stringify(m)},"raw":"bytes","buffer":true}`, bytes);
-    else this.fetched(-1, { [name]: m });
-  }
-  // Like fetched(-1, ...) with an answer that is JSON already, and bytes for
-  // the property that it names. There can be thousands of these.
-  pass(json, bytes, place = '') {
-    if (this.#exited) return;
-    if (this.isLazy) this.#materialize(true);
-    this.#send({ t: 'fetched', line: `{"t":"fetched",${place}"id":-1,"r":${json}}`, bytes });
-  }
   answerDialog(accept, text) {
     this.#dialogOpen = false;
     this.#write(accept ? { t: 'dialog', accept: true, text: text ?? '' } : { t: 'dialog', accept: false });
@@ -241,14 +222,14 @@ export class Engine {
   }
 
   #send(message) {
-    if (this.#after || message.t === 'commit' && this.#used) { message.bytes?.keep?.(); (this.#after ??= []).push(message); this.#turn(); return; }
+    if (this.#after || message.t === 'commit' && this.#used) { (this.#after ??= []).push(message); this.#turn(); return; }
     this.#used = true;
     // When responses are queued behind an earlier turn, let the page
     // service a bounded group before sampling timers and rendering.
     if (this.#owed && message.t === 'fetched' && message.id > 0 &&
         (message.r.status !== undefined || message.r.error !== undefined)) message.burst = true;
     this.#owed++;
-    clearTimeout(this.#timer);
+    if (this.#timer !== null) { clearTimeout(this.#timer); this.#timer = null; }
     this.#write(message);
     // Queuing more work cannot extend the current command's deadline.
     // Progress reports and dialog completion restart the clock.
@@ -256,7 +237,6 @@ export class Engine {
   }
   #write(message) {
     if (this.#exited) return;
-    if (message.line) { this.#process.writeFetchedRaw(message.line, message.bytes); return; }
     if ((message.t === 'commit' || message.t === 'enter') && message._rawHtml) {
       const { html: _h, _rawHtml, ...crest } = message;
       if (this.#process.writeCommitHtmlRaw &&
@@ -269,22 +249,37 @@ export class Engine {
       const r = message.r;
       if (r._bodyHandle && this.#process.writeFetchedCached) {
         const handle = r._bodyHandle;
-        const { body, _bodyHandle, _getBody, _recache, _onEvict, _afterSend, ...rest } = r;
-        const env = { t: 'fetched', id: message.id, ...(message.place !== undefined ? { place: message.place } : {}), ...(message.burst ? { burst: true } : {}), r: rest };
-        const envJson = JSON.stringify(env);
-        if (this.#process.writeFetchedCached(handle, envJson)) { if (_afterSend) _afterSend(); return; }
-        if (_onEvict) _onEvict();
-        const h2 = _recache ? _recache() : 0;
-        if (h2 > 0 && this.#process.writeFetchedCached(h2, envJson)) { if (_afterSend) _afterSend(); return; }
-        const mat = _getBody ? _getBody() : body;
-        if (_afterSend) _afterSend();
-        this.#process.writeLine(JSON.stringify({ ...env, r: { ...rest, body: mat } }));
-        return;
-      }
-      if (r.raw) {
-        const { _rawBytes, raw, ...rest } = r;
-        if (_rawBytes.length >= 256) this.#process.writeFetchedRaw(JSON.stringify({ ...message, r: { ...rest, raw } }), _rawBytes);
-        else this.#process.writeLine(JSON.stringify({ ...message, r: { ...rest, [raw]: _rawBytes.toString('latin1') } }));
+        const body = r.body, drop = r._bodyDrop, fb = r._bodyFallback;
+        const getBody = r._getBody, recache = r._recache, onEvict = r._onEvict, afterSend = r._afterSend;
+        r.body = r._bodyHandle = r._bodyDrop = r._bodyFallback = r._getBody = r._recache = r._onEvict = r._afterSend = undefined;
+        const env = { t: 'fetched', id: message.id };
+        if (message.place !== undefined) env.place = message.place;
+        if (message.burst) env.burst = true;
+        env.r = r;
+        let envJson;
+        if (this.#process.writeFetchedCachedObj) {
+          const rc = this.#process.writeFetchedCachedObj(handle, env);
+          if (rc >= 0) { if (drop) drop.dropInitialRaw(); else if (afterSend) afterSend(); return; }
+          if (rc === -9) {
+            envJson = JSON.stringify(env);
+            if (this.#process.writeFetchedCached(handle, envJson)) { if (drop) drop.dropInitialRaw(); else if (afterSend) afterSend(); return; }
+          }
+        } else {
+          envJson = JSON.stringify(env);
+          if (this.#process.writeFetchedCached(handle, envJson)) { if (drop) drop.dropInitialRaw(); else if (afterSend) afterSend(); return; }
+        }
+        if (fb) fb.r.bytes._textHandle = undefined;
+        else if (onEvict) onEvict();
+        const h2 = fb ? fb.net._recacheTextBody(fb) : (recache ? recache() : 0);
+        if (h2 > 0) {
+          if (this.#process.writeFetchedCachedObj && this.#process.writeFetchedCachedObj(h2, env) >= 0) { if (drop) drop.dropInitialRaw(); else if (afterSend) afterSend(); return; }
+          if (this.#process.writeFetchedCached(h2, envJson ?? JSON.stringify(env))) { if (drop) drop.dropInitialRaw(); else if (afterSend) afterSend(); return; }
+        }
+        const mat = fb ? fb.net._getTextBody(fb) : (getBody ? getBody() : body);
+        if (drop) drop.dropInitialRaw(); else if (afterSend) afterSend();
+        r.body = mat;
+        if (this.#process.writeJson) this.#process.writeJson(env);
+        else this.#process.writeLine(JSON.stringify(env));
         return;
       }
       if (message.id === -1 && r.documentStream !== undefined && r._rawBytes) {
@@ -332,17 +327,20 @@ export class Engine {
         }
       }
     }
-    this.#process.writeLine(JSON.stringify(message));
+    if (this.#process.writeJson) this.#process.writeJson(message);
+    else this.#process.writeLine(JSON.stringify(message));
   }
   #guard() {
-    clearTimeout(this.#watchdog);
-    if (this.#owed > 0 && !this.#dialogOpen && !this.#exited) this.#watchdog = setTimeout(() => this.#crashed(), STUCK_MS);
+    if (this.#owed > 0 && !this.#dialogOpen && !this.#exited) {
+      this.#deadline = Date.now() + STUCK_MS;
+      if (this.#watchdog === null) {
+        this.#watchdog = setTimeout(this.#onWatchdog, STUCK_MS);
+        this.#watchdog?.unref?.();
+      }
+    }
   }
 
-  #receive(chunk, raw) {
-    if (raw) { this.#rawLine(chunk, raw); return; }
-    // The native driver already framed the engine's UTF-8 output.
-    if (chunk?.result) { this.#line(chunk); return; }
+  #receive(chunk) {
     if (typeof chunk === 'string') {
       if (chunk === '{"idle":-1}') { this.#line(IDLE_NEG1); return; }
       if (chunk === '{"idle":0}') { this.#line(IDLE_0); return; }
@@ -350,54 +348,28 @@ export class Engine {
       this.#line(JSON.parse(chunk));
       return;
     }
+    // The native driver already parsed the engine's JSON object or special reply.
+    if (chunk && typeof chunk.subarray !== 'function') { this.#line(chunk); return; }
     let from = 0;
     for (;;) {
-      if (this.#head !== null) {
-        const part = chunk.subarray(from, from + this.#missing);
-        this.#tail.push(part);
-        from += part.length;
-        this.#missing -= part.length;
-        if (this.#missing) return;
-        const head = this.#head, bytes = this.#tail.length === 1 ? part : Buffer.concat(this.#tail);
-        this.#head = null;
-        this.#tail = [];
-        this.#rawLine(head, bytes);
-        continue;
-      }
       const at = chunk.indexOf(10, from);
       if (at < 0) break;
       this.#tail.push(chunk.subarray(from, at));
       const line = this.#tail.length === 1 ? this.#tail[0] : Buffer.concat(this.#tail);
       this.#tail = [];
-      this.#tailSize = 0;
       from = at + 1;
-      if (tooHeavy(line)) { this.#crashed(); return; }
-      if (line[0] === 35) { // "#B <length> <line>", then as many bytes
-        const length = /^#B (\d{1,10}) /.exec(line.toString('latin1', 0, 16));
-        if (!length || +length[1] > RAW_MAX) { this.#crashed(); return; }
-        this.#head = line.toString('utf8', length[0].length);
-        this.#missing = +length[1];
-        continue;
-      }
-      // A bad line must not take those after it along.
-      if (line.length) try { this.#line(JSON.parse(line.toString())); } catch (error) { console.error('Uncaught', error?.stack ?? error); }
+      if (line.length) this.#line(JSON.parse(line.toString()));
     }
-    if (from < chunk.length) {
-      this.#tail.push(chunk.subarray(from));
-      this.#tailSize += chunk.length - from;
-      if (this.#tailSize > LINE_MAX) this.#crashed();
-    }
+    if (from < chunk.length) this.#tail.push(chunk.subarray(from));
   }
-  // Only what may carry bytes gets them. Any other line isn't from our engine.
-  #rawLine(head, bytes) {
-    let m = null;
-    try { m = JSON.parse(head); } catch {}
-    const name = RAW_POSTS.get(m?.post);
-    if (!name || !m.data || typeof m.data !== 'object') { this.#crashed(); return; }
-    // An upload can take longer than this event.
-    if (m.post === 'fetch' || m.post === 'socketSend') bytes.keep?.();
-    m.data[name] = bytes;
-    try { this.#line(m); } catch (error) { console.error('Uncaught', error?.stack ?? error); }
+  #scheduleTick(ms) {
+    this.#timer = setTimeout(() => this.#send({ t: 'tick' }), Math.min(ms, 2 ** 31 - 1));
+  }
+  #onCommitted() {
+    // Even a detached frame consumes its own queue entry. Otherwise the
+    // next navigation would cancel calls in the wrong document.
+    const { last, slot } = this.#commits.shift() ?? { last: 0, slot: 0 };
+    this.#drop((p, id) => id <= last && (!slot || (p.r === slot)), 'Inspected target navigated or closed');
   }
   #line(m) {
     if (this.#exited) return;
@@ -408,13 +380,13 @@ export class Engine {
         this.#onIdle = null;
       }
       this.#guard();
-      clearTimeout(this.#timer);
+      if (this.#timer !== null) { clearTimeout(this.#timer); this.#timer = null; }
       if (this.#after) { this.#turn(); return; }
       if (m.idle >= 0 && this.#owed <= 0) {
         // A message backlog is runnable now. The asynchronous round trip
         // through the page process already yields to the rest of the host.
         if (m.idle === 0) this.#send({ t: 'tick' });
-        else this.#timer = setTimeout(() => this.#send({ t: 'tick' }), Math.min(m.idle, 2 ** 31 - 1));
+        else this.#scheduleTick(m.idle);
       }
       return;
     }
@@ -438,10 +410,7 @@ export class Engine {
     }
     if (m.realm !== undefined) { this.#about = m.realm; return; }
     if (m.committed !== undefined) {
-      // Even a detached frame consumes its own queue entry. Otherwise the
-      // next navigation would cancel calls in the wrong document.
-      const { last, slot } = this.#commits.shift() ?? { last: 0, slot: 0 };
-      this.#drop((p, id) => id <= last && (!slot || (p.r === slot)), 'Inspected target navigated or closed');
+      this.#onCommitted();
       return;
     }
     // A replacement document is already installed in the host while the
@@ -456,6 +425,16 @@ export class Engine {
       // that it has moved to another process.
       else if (!this.#after && m.post === 'close') this.#moved.get(this.#about)?.onlateclose?.();
       return;
+    }
+    if (this.#suppressLifecycle && !this.#about && m.lifecycle) {
+      if (m.lifecycle === 'DOMContentLoaded' && (this.#suppressLifecycle & 1)) {
+        this.#suppressLifecycle &= ~1;
+        return;
+      }
+      if (m.lifecycle === 'load' && (this.#suppressLifecycle & 2)) {
+        this.#suppressLifecycle &= ~2;
+        return;
+      }
     }
     if (m.dialog) { this.#dialogOpen = true; this.#guard(); }
     target.onevent(m);
@@ -476,8 +455,6 @@ class Seat {
   callWhilePaused(method, params) { return this.#engine.callWhilePaused(method, params, this.#place); }
   commit(message) { this.#send({ t: 'enter', place: this.#place, ...message }); }
   fetched(id, r) { this.#send({ t: 'fetched', place: this.#place, id, r }); }
-  message = Engine.prototype.message;
-  pass(json, bytes) { this.#engine.pass(json, bytes, `"place":${this.#place},`); }
   answerDialog(accept, text) { this.#engine.answerDialog(accept, text); }
   seat(place) { return this.#engine.seat(place); }
   kill() { this.#send({ t: 'leave', place: this.#place }); }

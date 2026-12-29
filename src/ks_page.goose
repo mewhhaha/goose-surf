@@ -87,25 +87,13 @@ fn line_open(es: Es&) {
 fn event_close(es: Es&) { out(es, "}\n"); }
 
 // The prelude asks the host for something (fetch, navigate, cookie...).
-// Bytes go behind the line as they are: "#B <length> <line>", then the bytes,
-// those of a buffer or one from each unit of a string.
-fn host_post(es: Es&, kind: i64, json: i64, raw: Val) {
+fn host_post(es: Es&, kind: i64, json: i64) {
     line_open(es);
-    let has_raw = raw.k == VK_STR || raw.k == VK_OBJ;
-    if has_raw { out(es, "#B "); out_int(es, if raw.k == VK_STR { es.strs[raw.r].len } else { es.objs[raw.r].b }); out(es, " "); }
     out(es, "{\"post\":");
     out_q(es, kind);
     out(es, ",\"data\":");
     out_raw(es, json);
     out(es, "}\n");
-    if raw.k == VK_OBJ { let b = es.objs[raw.r]; es.out.append(es.bytes[b.a..b.a + b.b]); }
-    if raw.k == VK_STR {
-        let st = es.strs[raw.r];
-        let base = es.out.len;
-        es.out.resize(base + st.len, 0);
-        let to = es.out[base..base + st.len];
-        for u, i in es.units[st.start..st.start + st.len] { to[i] = u as u8; }
-    }
     // Let the parent process consume a burst of worker messages while the
     // worker is still running. Flush only complete lines, in posting order.
     // The first ones of a task go at once: it may never end.
@@ -409,7 +397,7 @@ recursive fn native_page(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
             let ad = web_str(es, a0);
             let at = node_of(es, a1);
             if at >= 0 && at != es.doc { es.shadow_sheets.insert(at, ad); } else { es.adopted = ad; }
-            touch_sheets(es, if at >= 0 { at } else { es.doc });
+            touch_shown(es);
             return v_undef(), true;
         },
         1496 => {
@@ -425,7 +413,6 @@ recursive fn native_page(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
                 else { es.img_size.remove(n); }
                 es.layout_struct_dirty = true;
                 let _light = touch_node(es, n);
-                keep_note(es, n, true);
                 return v_undef(), true;
             }
             var size = ImageSize { w: a1.n, h: a2.n };
@@ -455,7 +442,6 @@ recursive fn native_page(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
             es.img_size.insert(n, size);
             es.layout_struct_dirty = true;
             let _light = touch_node(es, n);
-            keep_note(es, n, true);
             if size.flags < 0 { return v_undef(), true; }
             let arr = array_new(es);
             el_push(es, arr, v_num(floor(size.w + 0.5)));
@@ -739,15 +725,24 @@ recursive fn debug_emit_scopes(es: Es&, fi: i64, pause_group: i64) {
     out_remote(es, v_obj(realm_this(es, f.world)), pause_group);
     out(es, "}]");
 }
+// A short read at EOF must never turn a prefix of an expression into a command.
+fn queue_raw_line(es: Es&, line: const u8[:]) -> i64 {
+    let start = es.inq.len;
+    let blen = parse_raw_prefix_len(line);
+    if blen < 0 { return 0; }
+    es.inq.append(line);
+    es.inq.push('\n');
+    if !ks_linux::stdin_read_exact(es.inq, blen) {
+        es.inq.resize(start);
+        return 0;
+    }
+    return 3;
+}
 fn read_pause_line(es: Es&) -> i64 {
     var line: u8[>..] = [];
     if !ks_linux::stdin_read_line(line) { return 0; }
-    if bytes_start(line[..], "#B ") {
-        es.inq.append(line[..]);
-        es.inq.push('\n');
-        let blen = parse_raw_prefix_len(line[..]);
-        if blen < 0 || !ks_linux::stdin_read_exact(es.inq, blen) { return 0; }
-        return 3;
+    if bytes_start(line[..], "#B ") || bytes_start(line[..], "#E ") {
+        return queue_raw_line(es, line[..]);
     }
     if bytes_start(line[..], "{\"t\":\"dialog\",\"accept\":true") {
         let text = str_new(es, line[..]);
@@ -1123,7 +1118,6 @@ recursive fn host_pause(es: Es&, exception: bool, rejection_in: bool, handled_ov
     out(es, "}\n");
     out_flush(es);
     es.debug_step = 0;
-    es.debug_skip_once_pc = -1;
     loop {
         let kind = read_pause_line(es);
         if kind == 0 || kind == 2 { break; }
@@ -1242,12 +1236,8 @@ recursive fn parse_text(es: Es&, s: i64) -> Val {
 fn read_dialog_line(es: Es&) -> i64 {
     var line: u8[>..] = [];
     if !ks_linux::stdin_read_line(line) { return 0; }
-    if bytes_start(line[..], "#B ") {
-        es.inq.append(line[..]);
-        es.inq.push('\n');
-        let blen = parse_raw_prefix_len(line[..]);
-        if blen < 0 || !ks_linux::stdin_read_exact(es.inq, blen) { return 0; }
-        return 3;
+    if bytes_start(line[..], "#B ") || bytes_start(line[..], "#E ") {
+        return queue_raw_line(es, line[..]);
     }
     if bytes_start(line[..], "{\"t\":\"dialog\",\"accept\":true") {
         let text = str_new(es, line[..]);
@@ -1264,13 +1254,14 @@ fn bytes_start(b: const u8[:], p: const u8[:]) -> bool {
     for c, i in p { if b[i] != c { return false; } }
     return true;
 }
-// The length in "#B <len> <header>", or -1.
 fn parse_raw_prefix_len(b: const u8[:]) -> i64 {
     var i: i64 = 3;
     var n: i64 = 0;
-    while i < b.len && b[i] >= '0' && b[i] <= '9' {
-        n = n * 10 + (b[i] - '0') as i64;
-        if n > 1073741824 { return -1; }
+    while i < b.len {
+        let c = b[i] as i64;
+        if c < '0' || c > '9' { break; }
+        if n > (0x7FFFFFFFFFFFFFFF - (c - '0')) / 10 { return -1; }
+        n = n * 10 + (c - '0');
         i += 1;
     }
     if i == 3 || i == b.len || b[i] != ' ' { return -1; }
@@ -1513,7 +1504,7 @@ recursive fn out_remote_preview(es: Es&, v: Val, group: i64) {
     let target = preview_target(es, v.r);
     if target < 0 { return; }
     let cls = es.objs[target].cls;
-    if cls != OC_PLAIN && cls != OC_ARRAY && cls != OC_ERROR && cls != OC_DATAVIEW { return; }
+    if cls != OC_PLAIN && cls != OC_ARRAY && cls != OC_ERROR { return; }
     var limit: i64 = 5;
     if cls == OC_ARRAY { limit = 100; }
     es.out.resize(es.out.len - 1);
@@ -1777,13 +1768,7 @@ recursive fn call_arg(es: Es&, a: Val) -> Val, bool {
     if param_str(es, a, "objectId") >= 0 { let v, ok = handle_of(es, a); return v, ok; }
     return param(es, a, "value"), true;
 }
-fn compile_str(es: Es&, sid: i64, pre: const u8[:], post: const u8[:], unique: bool) -> i64 {
-    let start = es.src.len;
-    es.src.append(pre);
-    let su = es.strs[sid];
-    units_to_utf8(es.src, es.units[su.start..su.start + su.len]);
-    es.src.append(post);
-    let end = es.src.len;
+fn compile_str_from(es: Es&, start: i64, end: i64, unique: bool) -> i64 {
     es.src_line = 1;
     es.compile_world = es.world;
     let file = es.srcs.len;
@@ -1799,6 +1784,21 @@ fn compile_str(es: Es&, sid: i64, pre: const u8[:], post: const u8[:], unique: b
     }
     es.compile_world = 0;
     return t;
+}
+fn compile_str(es: Es&, sid: i64, pre: const u8[:], post: const u8[:], unique: bool) -> i64 {
+    let start = es.src.len;
+    es.src.append(pre);
+    let su = es.strs[sid];
+    units_to_utf8(es.src, es.units[su.start..su.start + su.len]);
+    es.src.append(post);
+    return compile_str_from(es, start, es.src.len, unique);
+}
+fn compile_raw_utf8(es: Es&, raw: const u8[:], pre: const u8[:], post: const u8[:], unique: bool) -> i64 {
+    let start = es.src.len;
+    es.src.append(pre);
+    es.src.append(raw);
+    es.src.append(post);
+    return compile_str_from(es, start, es.src.len, unique);
 }
 // An ordinary script entered directly by the command dispatcher can
 // give control back at loop boundaries. Do not pause a nested native
@@ -1836,6 +1836,13 @@ recursive fn eval_str(es: Es&, sid: i64, pre: const u8[:], post: const u8[:]) ->
 recursive fn eval_command(es: Es&, request: Val, sid: i64, pre: const u8[:], post: const u8[:]) -> Val, bool {
     es.redeclare = request.k == VK_OBJ && param_true(es, request, "replMode");
     let t = compile_str(es, sid, pre, post, false);
+    es.redeclare = false;
+    if t < 0 { return v_undef(), false; }
+    return run_template(es, request, t);
+}
+recursive fn eval_command_raw(es: Es&, request: Val, raw: const u8[:], pre: const u8[:], post: const u8[:]) -> Val, bool {
+    es.redeclare = request.k == VK_OBJ && param_true(es, request, "replMode");
+    let t = compile_raw_utf8(es, raw, pre, post, false);
     es.redeclare = false;
     if t < 0 { return v_undef(), false; }
     return run_template(es, request, t);
@@ -1900,11 +1907,11 @@ recursive fn cdp_run_script(es: Es&, id: i64, p: Val) {
     let v, ok = run_template(es, p, t);
     reply_value(es, id, v, ok, param_true(es, p, "returnByValue"), param_true(es, p, "awaitPromise"), group_of(es, p), param_true(es, p, "generatePreview"));
 }
-recursive fn cdp_evaluate(es: Es&, id: i64, p: Val) {
+recursive fn cdp_evaluate_impl(es: Es&, id: i64, p: Val, has_raw: bool, raw: const u8[:]) {
     if stale_context(es, p, "contextId") { reply_error(es, id, "Cannot find context with specified id"); return; }
     es.world = world_of(es, p, "contextId");
-    let src = param_str(es, p, "expression");
-    if src < 0 { reply_error(es, id, "expression expected"); return; }
+    let src = if has_raw { -1 } else { param_str(es, p, "expression") };
+    if !has_raw && src < 0 { reply_error(es, id, "expression expected"); return; }
     var v = v_undef();
     var ok = true;
     // Inspector selections are non-enumerable globals only during this
@@ -1935,13 +1942,35 @@ recursive fn cdp_evaluate(es: Es&, id: i64, p: Val) {
     let strict = param(es, p, "allowUnsafeEvalBlockedByCSP");
     es.eval_free = !(strict.k == VK_BOOL && strict.r == 0);
     // An object literal expression is tried as an expression first, as DevTools does.
-    let st = es.strs[src];
-    var k: i64 = 0;
-    while k < st.len && is_ws_unit(es.units[st.start + k] as i64) { k += 1; }
-    if k < st.len && es.units[st.start + k] as i64 == '{' && param_true(es, p, "replMode") {
-        v, ok = eval_command(es, request, src, "(", ")");
-        if !ok { v, ok = eval_command(es, request, src, "", ""); }
-    } else { v, ok = eval_command(es, request, src, "", ""); }
+    let repl = param_true(es, p, "replMode");
+    if has_raw {
+        var brace = false;
+        if repl {
+            var k: i64 = 0;
+            while k < raw.len && (raw[k] == ' ' || raw[k] == '\t' || raw[k] == '\n' || raw[k] == '\r' || raw[k] == 11 || raw[k] == 12) { k += 1; }
+            if k < raw.len && raw[k] >= 0x80 {
+                let u = str_new(es, raw);
+                let st = es.strs[u];
+                var j: i64 = 0;
+                while j < st.len && is_ws_unit(es.units[st.start + j] as i64) { j += 1; }
+                brace = j < st.len && es.units[st.start + j] as i64 == '{';
+            } else {
+                brace = k < raw.len && raw[k] == '{';
+            }
+        }
+        if brace {
+            v, ok = eval_command_raw(es, request, raw, "(", ")");
+            if !ok { v, ok = eval_command_raw(es, request, raw, "", ""); }
+        } else { v, ok = eval_command_raw(es, request, raw, "", ""); }
+    } else {
+        let st = es.strs[src];
+        var k: i64 = 0;
+        while k < st.len && is_ws_unit(es.units[st.start + k] as i64) { k += 1; }
+        if k < st.len && es.units[st.start + k] as i64 == '{' && repl {
+            v, ok = eval_command(es, request, src, "(", ")");
+            if !ok { v, ok = eval_command(es, request, src, "", ""); }
+        } else { v, ok = eval_command(es, request, src, "", ""); }
+    }
     es.eval_free = false;
     for i in keys.len {
         if keys[i] < 0 { continue; }
@@ -1951,6 +1980,22 @@ recursive fn cdp_evaluate(es: Es&, id: i64, p: Val) {
         }
     }
     reply_value(es, id, v, ok, param_true(es, p, "returnByValue"), param_true(es, p, "awaitPromise"), group_of(es, p), param_true(es, p, "generatePreview"));
+}
+recursive fn cdp_evaluate(es: Es&, id: i64, p: Val) {
+    let empty: u8[0] = [];
+    cdp_evaluate_impl(es, id, p, false, empty[..]);
+}
+recursive fn cdp_call_raw_eval(es: Es&, id: i64, p: Val, raw: const u8[:]) {
+    es.debug_eval = true;
+    if param_true(es, p, "userGesture") { es.gesture_at = host_now_ms(es); }
+    if es.realms[es.realm].debug_mask != 0 {
+        es.debug_silent = param_true(es, p, "disableBreaks") || param_true(es, p, "silent");
+        es.debug_script = param_num(es, p, "debugScript", 0.0) as! i64;
+    }
+    cdp_evaluate_impl(es, id, p, true, raw);
+    es.debug_eval = false;
+    es.debug_silent = false;
+    es.debug_script = 0;
 }
 recursive fn cdp_call_function(es: Es&, id: i64, p: Val) {
     let decl = param_str(es, p, "functionDeclaration");

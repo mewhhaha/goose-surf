@@ -40,9 +40,8 @@ const DOC = $.symbol('document'), OWNER = $.symbol('owner document'), THOST = $.
 const peerRealm = t => K.realms && t && t[REALM_WIN] && t[REALM_WIN] !== G ? t[REALM_WIN] : null;
 const HOME_DOC = $.symbol('node realm document');
 const docOf = n => {
-  // K.document is what G.document returns, without the two calls of its getter.
-  if ($.kind(n) === 2) { const o = n[AOWNER]; if (o) return docOf(o); return n[OWNER] || K.document; }
-  if (!K.docs && !K.realms) return K.document;
+  if ($.kind(n) === 2) { const o = n[AOWNER]; if (o) return docOf(o); return n[OWNER] || G.document; }
+  if (!K.docs && !K.realms) return G.document;
   let inert = false;
   for (;;) {
     const r = $.root(n);
@@ -52,17 +51,9 @@ const docOf = n => {
     if (kind === 11 && r[THOST] && !r[OWNER]) { inert = true; n = r[THOST]; continue; }
     const host = kind === 11 && $.hostOf(r);
     if (host) { n = host; continue; }
-    const doc = kind === 9 ? r : r[OWNER] || (K.realms && r[HOME_DOC]) || K.document;
+    const doc = kind === 9 ? r : r[OWNER] || (K.realms && r[HOME_DOC]) || G.document;
     return inert ? K.templateOwner(doc) : doc;
   }
-};
-// Does a node's document match classes and IDs in any case? Selector methods
-// ask this on every call, and the getter of compatMode costs more than a match.
-const quirky = n => {
-  const d = docOf(n);
-  if (d !== K.document) return d.compatMode === 'BackCompat';
-  const i = d[DOC];
-  return i ? !!i.quirks : $.quirks();
 };
 const isXML = d => (d[DOC] ? !!d[DOC].xml : d === G.document ? !!K.mainXML : /^(text\/xml|application\/xml|[^;]*\+xml)$/i.test(d.contentType || ''));
 const XML_OWNER = 32768; // NS_XML_DOC, independent of :tool-form-active.
@@ -76,7 +67,7 @@ const own2 = (n, d) => {
   return n;
 };
 const newDocument = (proto, info) => {
-  K.docs = true;
+  domWatch[4] = true; K.docs = true;
   const d = $.create(9);
   if (info.xml) { K.xmlDocs = true; $.setState(d,XML_OWNER); }
   Object.setPrototypeOf(d, proto);
@@ -134,14 +125,18 @@ const mayInsert = (parent, node, child, replacing) => {
 const inEdit = node => $.contains(treeState.editLog.host, node) ||
   (treeState.editLog.removed.size && treeState.editLog.removed.has($.root(node)));
 // Insert with DOM semantics: adoption, fragments, records and insertion steps.
+const plainTree = () => !treeState.editLog && !K.shadows && !K.scoped && !ranges.length && !iterators.length && !customs.size;
+const simpleTree = () => plainTree() && !K.docs && !K.realms;
+// With other documents around, are both of this window's own, and has nothing
+// come from another one that could have brought shadow trees or custom elements?
+const bothHere = (a, b) => !K.docs && !K.realms || !treeState.adopted && docOf(a) === document && docOf(b) === document;
 // Can an observer hear of children that come to this node?
-const childrenWatched = node => observers.length > 0 && (watches.flags & 4) !== 0 && $.watched(node);
-// The native way looks at the nodes, and refuses when anything else has to
-// know: can_append in ks_web.goose.
+const childrenWatched = node => observers.length > 0 && ((watches.flags & 16) !== 0 || $.connected(node));
 const simpleAppend = (parent, node) => {
+  if (!plainTree() || $.name(node) === 'audio' || $.name(node) === 'video' || !bothHere(parent, node)) return false;
   const watched = childrenWatched(parent);
   // A fragment has a record of its own, before it is empty.
-  if ($.kind(node) === 11 && (watched || childrenWatched(node))) return false;
+  if (watched && $.kind(node) === 11) return false;
   const prev = watched ? $.last(parent) : null;
   if (!$.tryAppend(parent, node)) return false;
   if (watched) record('childList', parent, { added: [node], prev });
@@ -182,6 +177,7 @@ const insertInto = (parent, node, before, quiet, moving = false) => {
   for (const c of list) rawInsert(parent, c, before);
   if (observers.length && !quiet) record('childList', parent, { added: list, prev, next: before });
   if (K.shadows) slotsAfterInsert(parent, list);
+  if (from && from !== docOf(parent)) treeState.adopted = true;
   if (from && from !== docOf(parent)) for (const c of list) {
     clearForeignSheets(c,docOf(parent));
     if (!keepRegistries) adoptRegistries(c, docOf(parent));
@@ -226,7 +222,7 @@ const removeNode = (node, quiet, batch, moving = false) => {
   const prev = observers.length ? $.prev(node) : null, next = observers.length ? $.next(node) : null;
   const nextPic = pn === 'picture' && nk === 1 && $.name(node) === 'source' ? $.next(node) : null;
   const act = wasConnected ? $.focus() : null;
-  if (act && encloses(node, act)) $.focus(null);
+  if (act && $.contains(node, act)) $.focus(null);
   if (wasConnected) K.keepTabPlace(node, moving);
   if (K.pointing && !moving) K.pointedRemoved(node);
   if (ranges.length || iterators.length) rangesRemove(node, parent, moving);
@@ -258,6 +254,7 @@ const removeNode = (node, quiet, batch, moving = false) => {
   if (observers.length) {
     if (!quiet) record('childList', parent, { removed: [node], prev, next });
     watchRemoved(node, parent);
+    if (pk === 9 && nk === 1) K.syncMoSummary();
   }
   if (K.shadows) slotsAfterRemove(parent, node, slot);
   if ((wasConnected && watchCustom()) || (faceReactions && nk === 1)) {
@@ -376,10 +373,11 @@ class Node extends EventTarget {
   }
   get isConnected() { return $.connected(this); }
   get ownerDocument() { return $.kind(this) === 9 ? null : docOf(this); }
-  getRootNode(opts = undefined) {
+  getRootNode(opts) {
+    if (opts === undefined || opts === null) return $.root(this);
     checkNodeReceiver(this);
     // Converting the dictionary can move this node before the root lookup.
-    const composed = opts !== undefined && opts !== null && dictionary(opts, "'getRootNode' on 'Node'").composed;
+    const composed = dictionary(opts, "'getRootNode' on 'Node'").composed;
     let r = $.root(this);
     if (composed) while ($.kind(r) === 11 && $.hostOf(r)) r = $.root($.hostOf(r));
     return r;
@@ -402,7 +400,7 @@ class Node extends EventTarget {
   set textContent(v) {
     const k = $.kind(this);
     v = v === null || v === undefined ? '' : str(v);
-    if (k === 1 && !childrenWatched(this) && $.name(this) !== 'style' && $.name(this) !== 'script' && $.tryInitialText(this, v)) return;
+    if (k === 1 && simpleTree() && !childrenWatched(this) && $.name(this) !== 'style' && $.name(this) !== 'script' && $.tryInitialText(this, v)) return;
     if (k === 1 || k === 11) replaceAll(this, v === '' ? null : textIn(docOf(this), v));
     else this.nodeValue = v;
   }
@@ -442,7 +440,7 @@ class Node extends EventTarget {
     return this === isNodeOrNull(o, 'isSameNode');
   }
   compareDocumentPosition(o) {
-    need(1, arguments, "'compareDocumentPosition' on 'Node'");
+    if (o === undefined) needCount(1, $.argumentCount(), "'compareDocumentPosition' on 'Node'");
     isNode(o, 'compareDocumentPosition');
     if (this === o) return 0;
     let a = this, b = o;
@@ -454,9 +452,13 @@ class Node extends EventTarget {
     if (a === b) return aa ? 10 : 20;
     const r = $.order(a, b);
     if (r === 2) return apart(a, b);
-    if (!aa && $.contains(a, b)) return 20;
+    // Only the earlier node can contain the later one.
+    if (r < 0) {
+      if (!aa && $.contains(a, b)) return 20;
+      return 4;
+    }
     if (!ba && $.contains(b, a)) return 10;
-    return r < 0 ? 4 : 2;
+    return 2;
   }
   contains(o) {
     checkNodeReceiver(this);
@@ -476,9 +478,9 @@ class Node extends EventTarget {
   }
   lookupNamespaceURI(p) { need(1, arguments, "'lookupNamespaceURI' on 'Node'"); return locateNS(this, p === null || p === undefined || p === '' ? null : str(p)); }
   isDefaultNamespace(ns) { need(1, arguments, "'isDefaultNamespace' on 'Node'"); return locateNS(this, null) === nsArg(ns); }
-  insertBefore(n, ref) { need(2, arguments, "'insertBefore' on 'Node'"); return insertNode(this, isNode(n, 'insertBefore'), isNodeOrNull(ref, 'insertBefore', 2)); }
+  insertBefore(n, ref) { if (ref === undefined) needCount(2, $.argumentCount(), "'insertBefore' on 'Node'"); return insertNode(this, isNode(n, 'insertBefore'), isNodeOrNull(ref, 'insertBefore', 2)); }
   appendChild(n) { if (n === undefined) needCount(1, $.argumentCount(), "'appendChild' on 'Node'"); return insertNode(this, isNode(n, 'appendChild'), null); }
-  replaceChild(n, old) { need(2, arguments, "'replaceChild' on 'Node'"); return replaceNode(this, isNode(n, 'replaceChild'), isNode(old, 'replaceChild', 2)); }
+  replaceChild(n, old) { if (old === undefined) needCount(2, $.argumentCount(), "'replaceChild' on 'Node'"); return replaceNode(this, isNode(n, 'replaceChild'), isNode(old, 'replaceChild', 2)); }
   removeChild(n) {
     checkNodeReceiver(this);
     if (n === undefined) needCount(1, $.argumentCount(), "'removeChild' on 'Node'");
@@ -487,6 +489,7 @@ class Node extends EventTarget {
     return n;
   }
 }
+_defProp(Node.prototype.getRootNode, 'length', { value: 0 });
 tag(Node, 'Node');
 for (const [k, v] of Object.entries({ ELEMENT_NODE: 1, ATTRIBUTE_NODE: 2, TEXT_NODE: 3, CDATA_SECTION_NODE: 4, ENTITY_REFERENCE_NODE: 5, ENTITY_NODE: 6, PROCESSING_INSTRUCTION_NODE: 7, COMMENT_NODE: 8, DOCUMENT_NODE: 9, DOCUMENT_TYPE_NODE: 10, DOCUMENT_FRAGMENT_NODE: 11, NOTATION_NODE: 12, DOCUMENT_POSITION_DISCONNECTED: 1, DOCUMENT_POSITION_PRECEDING: 2, DOCUMENT_POSITION_FOLLOWING: 4, DOCUMENT_POSITION_CONTAINS: 8, DOCUMENT_POSITION_CONTAINED_BY: 16, DOCUMENT_POSITION_IMPLEMENTATION_SPECIFIC: 32 })) for (const o of [Node, Node.prototype]) Object.defineProperty(o, k, { value: v, enumerable: true });
 const isRoot = n => $.kind(n) === 11 && $.hostOf(n) !== null;
@@ -703,8 +706,10 @@ const mixParentNode = (C, kind) => {
 const ParentNode = {
   prepend(...a) { insertNode(this, toFragment(this, a), $.first(this)); },
   append(...a) {
-    const watched = childrenWatched(this), prev = watched ? $.last(this) : null;
-    if ($.tryAppendMany(this, a)) { if (watched) record('childList', this, { added: a, prev }); return; }
+    if (simpleTree()) {
+      const watched = childrenWatched(this), prev = watched ? $.last(this) : null;
+      if ($.tryAppendMany(this, a)) { if (watched) record('childList', this, { added: a, prev }); return; }
+    }
     insertNode(this, toFragment(this, a), null);
   },
   replaceChildren(...a) {
@@ -728,7 +733,7 @@ const ParentNode = {
     const act = $.focus();
     if (ref === n) ref = $.next(n);
     insertInto(this, n, ref, false, true);
-    if (act && encloses(n, act)) $.focus(act);
+    if (act && $.contains(n, act)) $.focus(act);
   },
   querySelector(s) { if (s === undefined) needCount(1, $.argumentCount(), "'querySelector'"); return query(this, s, false); },
   querySelectorAll(s) { const w = peerRealm(this); if (w) return w[$.kind(this) === 9 ? 'Document' : $.kind(this) === 11 ? 'DocumentFragment' : 'Element'].prototype.querySelectorAll.apply(this, arguments); need(1, arguments, "'querySelectorAll'"); return nodeList(query(this, s, true)); },
@@ -830,6 +835,7 @@ const adopt = (root, list) => {
     }
   })));
 };
+K.adopters = new Set(); // documents and shadow roots with adopted sheets
 const finiteArg = (v, what) => { v = +v; if (!Number.isFinite(v)) throw new TypeError(`Failed to execute ${what}: The provided double value is non-finite.`); return v; };
 // Is a node in a document that isn't shown?
 const viewless = n => { const d = $.kind(n) === 9 ? n : n.ownerDocument; return !d.defaultView; };
@@ -878,7 +884,7 @@ class ShadowRoot extends DocumentFragment {
   get serializable() { return !!shadowOptions(this)?.serializable; }
   get referenceTarget() { return this[SROOT]?.referenceTarget ?? null; }
   set referenceTarget(v) { if (this[SROOT]) { this[SROOT].referenceTarget = v === null ? null : str(v); K.retargets = true; } }
-  get innerHTML() { return K.xmlDocs && isXML(docOf(this)) ? K.xmlOf(this, false) : $.html(this, false, htmlScripting(this)); }
+  get innerHTML() { return $.html(this, false, htmlScripting(this)); }
   set innerHTML(v) { setHTML(this, this, v, 'ShadowRoot innerHTML'); }
   getHTML(options) { return htmlWith(this, options); }
   get activeElement() { let a = $.focus(); while (a) { const r = $.root(a); if (r === this) return a; a = $.kind(r) === 11 ? $.hostOf(r) : null; } return null; }
@@ -1226,56 +1232,58 @@ const setStringAttribute = (el, n, v) => {
 };
 // A borrowed method accepts elements from other realms. Check the native
 // node before argument conversion, which can run arbitrary page code.
+const illegalElement = () => { throw new TypeError('Illegal invocation'); };
 const checkElementReceiver = el => {
-  if ($.kind(el) !== 1) throw new TypeError('Illegal invocation');
+  if ($.kind(el) !== 1) illegalElement();
 };
-let metricsVer = -1, metricsDocVer = -1;
-const metricsCache = new Map();
-const cachedMetrics = el => {
+const attrLookupName = (el, n) => {
+  if (typeof n === 'string') {
+    // When ASCII folding changes nothing, the namespace and document don't matter.
+    const lower = $.asciiLower(n);
+    if (lower === n || htmlNames(el)) return lower;
+    return n;
+  }
+  if (htmlNames(el)) return lc(n);
+  return str(n);
+};
+let geometryRender = -1, geometryDoc = -1;
+// Consecutive client and scroll getters commonly read the same element.
+let metricsEl, metricsEntry;
+const metricsCache = new Map(), rectCache = new Map();
+const cacheGeometry = (cache, el, entry) => {
+  // Layout can advance either version. Invalidate both caches after the read.
   const rv = $.renderVersion(2), dv = $.version();
-  if (rv === metricsVer && dv === metricsDocVer) {
-    const hit = metricsCache.get(el);
-    if (hit !== undefined) return hit;
-  } else {
+  if (rv !== geometryRender || dv !== geometryDoc) {
+    metricsEl = metricsEntry = undefined;
     metricsCache.clear();
-    metricsVer = rv;
-    metricsDocVer = dv;
+    rectCache.clear();
+    geometryRender = rv;
+    geometryDoc = dv;
   }
-  const m = $.metrics(el);
-  const z = $.zoom(el);
-  const entry = [m, z];
-  const rv2 = $.renderVersion(2), dv2 = $.version();
-  if (rv2 !== metricsVer || dv2 !== metricsDocVer) {
-    metricsCache.clear();
-    metricsVer = rv2;
-    metricsDocVer = dv2;
-  }
-  if (metricsCache.size >= 4096) metricsCache.clear();
-  metricsCache.set(el, entry);
+  if (cache.size >= 4096) cache.clear();
+  cache.set(el, entry);
   return entry;
 };
-let rectVer = -1, rectDocVer = -1;
-const rectCache = new Map();
+const cachedMetrics = el => {
+  if ($.renderVersion(2) === geometryRender && $.version() === geometryDoc) {
+    if (metricsEntry && metricsEl === el) return metricsEntry;
+    const hit = metricsCache.get(el);
+    if (hit !== undefined) {
+      metricsEl = el;
+      metricsEntry = hit;
+      return hit;
+    }
+  }
+  metricsEntry = cacheGeometry(metricsCache, el, [$.metrics(el), $.zoom(el)]);
+  metricsEl = el;
+  return metricsEntry;
+};
 const cachedRect = el => {
-  const rv = $.renderVersion(2), dv = $.version();
-  if (rv === rectVer && dv === rectDocVer) {
+  if ($.renderVersion(2) === geometryRender && $.version() === geometryDoc) {
     const hit = rectCache.get(el);
     if (hit !== undefined) return hit;
-  } else {
-    rectCache.clear();
-    rectVer = rv;
-    rectDocVer = dv;
   }
-  const r = $.rect(el);
-  const rv2 = $.renderVersion(2), dv2 = $.version();
-  if (rv2 !== rectVer || dv2 !== rectDocVer) {
-    rectCache.clear();
-    rectVer = rv2;
-    rectDocVer = dv2;
-  }
-  if (rectCache.size >= 4096) rectCache.clear();
-  rectCache.set(el, r);
-  return r;
+  return cacheGeometry(rectCache, el, $.rect(el));
 };
 class Element extends Node {
   get customElementRegistry() { return registryFor(this); }
@@ -1283,18 +1291,28 @@ class Element extends Node {
   get namespaceURI() { return NS[$.ns(this)]; }
   get prefix() { checkElementReceiver(this); return (treeState.prefixes && this[PREFIX]) || null; }
   get localName() { return $.name(this); }
-  get tagName() { const n = qualified(this); return htmlNames(this) ? uc(n) : n; }
-  get id() { checkElementReceiver(this); return $.attr(this, 'id') || ''; }
+  get tagName() {
+    let n;
+    if (treeState.prefixes) n = qualified(this);
+    else n = $.name(this);
+    if (htmlNames(this)) return uc(n);
+    return n;
+  }
+  get id() { if ($.kind(this) !== 1) illegalElement(); return $.attr(this, 'id') || ''; }
   set id(v) { checkElementReceiver(this); setStringAttribute(this, 'id', v); }
-  get className() { checkElementReceiver(this); return $.attr(this, 'class') || ''; }
+  get className() { if ($.kind(this) !== 1) illegalElement(); return $.attr(this, 'class') || ''; }
   set className(v) { checkElementReceiver(this); setStringAttribute(this, 'class', v); }
   get slot() { checkElementReceiver(this); return $.attr(this, 'slot') || ''; }
   set slot(v) { checkElementReceiver(this); setStringAttribute(this, 'slot', v); }
   hasAttributes() { checkElementReceiver(this); return $.attrNames(this).length > 0; }
   get attributes() { checkElementReceiver(this); const c = this[CACHE]; return (c && c.attributes) || cached(this, 'attributes', () => attributeMap(this)); }
-  getAttributeNames() { checkElementReceiver(this); return $.attrNames(this); }
-  getAttribute(n) { checkElementReceiver(this); if (n === undefined) needCount(1, $.argumentCount(), "'getAttribute' on 'Element'"); return $.attr(this, htmlNames(this) ? lc(n) : str(n)); }
-  getAttributeNS(ns, n) { checkElementReceiver(this); need(2, arguments, "'getAttributeNS' on 'Element'"); const x = findAttrNS(this, nsArg(ns), str(n)); return x ? x.value : null; }
+  getAttributeNames() { if ($.kind(this) !== 1) illegalElement(); return $.attrNames(this); }
+  getAttribute(n) {
+    if ($.kind(this) !== 1) illegalElement();
+    if (n === undefined) needCount(1, $.argumentCount(), "'getAttribute' on 'Element'");
+    return $.attr(this, attrLookupName(this, n));
+  }
+  getAttributeNS(ns, n) { checkElementReceiver(this); if (n === undefined) needCount(2, $.argumentCount(), "'getAttributeNS' on 'Element'"); const x = findAttrNS(this, nsArg(ns), str(n)); return x ? x.value : null; }
   setAttribute(n, v) {
     checkElementReceiver(this);
     if (v === undefined) needCount(2, $.argumentCount(), "'setAttribute' on 'Element'");
@@ -1317,7 +1335,7 @@ class Element extends Node {
     const x = findAttrNS(this, uri, local);
     putAttr(this, x || { name: n, local, i: attrNs(uri), ns: uri }, v);
   }
-  removeAttribute(n) { checkElementReceiver(this); if (n === undefined) needCount(1, $.argumentCount(), "'removeAttribute' on 'Element'"); n = htmlNames(this) ? lc(n) : str(n); if ($.attr(this, n) === null) return; dropAttr(this, findAttr(this, n)); }
+  removeAttribute(n) { checkElementReceiver(this); if (n === undefined) needCount(1, $.argumentCount(), "'removeAttribute' on 'Element'"); n = attrLookupName(this, n); if ($.attr(this, n) === null) return; dropAttr(this, findAttr(this, n)); }
   removeAttributeNS(ns, n) { checkElementReceiver(this); need(2, arguments, "'removeAttributeNS' on 'Element'"); const x = findAttrNS(this, nsArg(ns), str(n)); if (x) dropAttr(this, x); }
   toggleAttribute(n, force = undefined) {
     checkElementReceiver(this);
@@ -1330,9 +1348,13 @@ class Element extends Node {
     else this.setAttribute(n, '');
     return true;
   }
-  hasAttribute(n) { checkElementReceiver(this); if (n === undefined) needCount(1, $.argumentCount(), "'hasAttribute' on 'Element'"); return $.attr(this, htmlNames(this) ? lc(n) : str(n)) !== null; }
-  hasAttributeNS(ns, n) { checkElementReceiver(this); need(2, arguments, "'hasAttributeNS' on 'Element'"); return findAttrNS(this, nsArg(ns), str(n)) !== null; }
-  getAttributeNode(n) { checkElementReceiver(this); need(1, arguments, "'getAttributeNode' on 'Element'"); const x = findAttr(this, htmlNames(this) ? lc(n) : str(n)); return x ? attrNode(this, x) : null; }
+  hasAttribute(n) {
+    if ($.kind(this) !== 1) illegalElement();
+    if (n === undefined) needCount(1, $.argumentCount(), "'hasAttribute' on 'Element'");
+    return $.attr(this, attrLookupName(this, n)) !== null;
+  }
+  hasAttributeNS(ns, n) { checkElementReceiver(this); if (n === undefined) needCount(2, $.argumentCount(), "'hasAttributeNS' on 'Element'"); return findAttrNS(this, nsArg(ns), str(n)) !== null; }
+  getAttributeNode(n) { checkElementReceiver(this); if (n === undefined) needCount(1, $.argumentCount(), "'getAttributeNode' on 'Element'"); const x = findAttr(this, attrLookupName(this, n)); return x ? attrNode(this, x) : null; }
   getAttributeNodeNS(ns, n) { checkElementReceiver(this); need(2, arguments, "'getAttributeNodeNS' on 'Element'"); const x = findAttrNS(this, nsArg(ns), str(n)); return x ? attrNode(this, x) : null; }
   setAttributeNode(a) { checkElementReceiver(this); need(1, arguments, "'setAttributeNode' on 'Element'"); return setAttrNode(this, a); }
   setAttributeNodeNS(a) { checkElementReceiver(this); need(1, arguments, "'setAttributeNodeNS' on 'Element'"); return setAttrNode(this, a); }
@@ -1360,12 +1382,12 @@ class Element extends Node {
     return makeShadow(this, mode, { registry, early: !this[UP] && !this[CE_UPGRADING], delegatesFocus: !!init.delegatesFocus, slotAssignment: slots, clonable: !!init.clonable, serializable: !!init.serializable, referenceTarget: init.referenceTarget === undefined || init.referenceTarget === null ? null : str(init.referenceTarget) });
   }
   get shadowRoot() { checkElementReceiver(this); if (!K.shadows && !K.realms) return null; const r = $.shadow(this, false); return r && this[SMODE] !== 'closed' ? r : null; }
-  closest(s) { if (s === undefined) needCount(1, $.argumentCount(), "'closest' on 'Element'"); const r = $.closest(this, str(s), quirky(this)); if (r === undefined) fail('SyntaxError', `Failed to execute 'closest' on 'Element': '${s}' is not a valid selector.`); return r; }
-  matches(s) { if (s === undefined) needCount(1, $.argumentCount(), "'matches' on 'Element'"); const r = $.matches(this, str(s), quirky(this)); if (r === undefined) fail('SyntaxError', `Failed to execute 'matches' on 'Element': '${s}' is not a valid selector.`); return r; }
+  closest(s) { if (s === undefined) needCount(1, $.argumentCount(), "'closest' on 'Element'"); const r = $.closest(this, str(s), docOf(this).compatMode === 'BackCompat'); if (r === undefined) fail('SyntaxError', `Failed to execute 'closest' on 'Element': '${s}' is not a valid selector.`); return r; }
+  matches(s) { if (s === undefined) needCount(1, $.argumentCount(), "'matches' on 'Element'"); const r = $.matches(this, str(s), docOf(this).compatMode === 'BackCompat'); if (r === undefined) fail('SyntaxError', `Failed to execute 'matches' on 'Element': '${s}' is not a valid selector.`); return r; }
   webkitMatchesSelector(s) { need(1, arguments, "'webkitMatchesSelector' on 'Element'"); return this.matches(s); }
-  getElementsByTagName(n) { checkElementReceiver(this); need(1, arguments, "'getElementsByTagName' on 'Element'"); return byTag(this, n); }
+  getElementsByTagName(n) { checkElementReceiver(this); if (n === undefined) needCount(1, $.argumentCount(), "'getElementsByTagName' on 'Element'"); return byTag(this, n); }
   getElementsByTagNameNS(ns, n) { checkElementReceiver(this); need(2, arguments, "'getElementsByTagNameNS' on 'Element'"); return byTagNS(this, ns, n); }
-  getElementsByClassName(n) { checkElementReceiver(this); need(1, arguments, "'getElementsByClassName' on 'Element'"); return byClass(this, n); }
+  getElementsByClassName(n) { checkElementReceiver(this); if (n === undefined) needCount(1, $.argumentCount(), "'getElementsByClassName' on 'Element'"); return byClass(this, n); }
   insertAdjacentElement(where, el) { need(2, arguments, "'insertAdjacentElement' on 'Element'"); if (!$.isNode(el) || $.kind(el) !== 1) throw new TypeError("Failed to execute 'insertAdjacentElement' on 'Element': parameter 2 is not of type 'Element'."); return adjacent(this, where, el, 'insertAdjacentElement'); }
   insertAdjacentText(where, t) { need(2, arguments, "'insertAdjacentText' on 'Element'"); adjacent(this, where, textIn(docOf(this), str(t)), 'insertAdjacentText'); }
   insertAdjacentHTML(where, html) {
@@ -1621,7 +1643,7 @@ const attrChanged = (el, n, old, v, ns, own = false) => {
 // --------------------------------------------------------------- shadows
 const ASSIGNED = $.symbol('assigned'), MANUAL = $.symbol('manual');
 const makeShadow = (host, mode, options) => {
-  domWatch[20] = true; K.shadows = true;
+  domWatch[4] = domWatch[20] = true; K.shadows = true;
   if (options.clonable) treeState.cloneShadows = true;
   hide(host, SMODE, mode);
   const s = $.shadow(host, true, mode === 'closed');
@@ -1733,7 +1755,8 @@ const checkRegistry = (registry, d) => {
 };
 const setRegistry = (node, registry, keep = false) => {
   const own = globalRegistry(docOf(node));
-  K.scoped = domWatch[26] = true;
+  K.scoped = true;
+  if (K.domWatch) K.domWatch[4] = true;
   if (registry && registry !== own) { hide(node, CE_REG, registry); registryUsedIn(registry, docOf(node)); }
   else if (node[CE_REG]) delete node[CE_REG];
   const none = node[CE_REG] ? 3 : registry === null && (keep || own) ? (keep ? 2 : 1) : 0;
@@ -1970,7 +1993,8 @@ class CustomElementRegistry {
       if (def.formAssociated) for (const key of ['formAssociatedCallback','formResetCallback','formDisabledCallback','formStateRestoreCallback']) callback(key);
     } finally { data.running = false; }
     data.defs.set(name, def);
-    if (def.formAssociatedCallback || def.formDisabledCallback) faceReactions = domWatch[5] = true;
+    if (def.formAssociatedCallback || def.formDisabledCallback) faceReactions = true;
+    if (def.formAssociatedCallback) domWatch[5] = true;
     data.ctors.set(ctor, def);
     if (this === defaultRegistry) {
       // Only a successful constructor installs the custom prototype.

@@ -64,8 +64,7 @@ fn font_families(es: Es&, text: i64, out: i64[>..]&) {
                     while i < s.len && i - from < 7 && css_hex(es.units[s.start + i] as i64) >= 0 { i += 1; }
                     if i < s.len && is_css_space(es.units[s.start + i] as i64) { i += 1; }
                 }
-                let part = font_value_name(es, s.start + from, s.start + i);
-                let said = es.strs[part];
+                let said = es.strs[font_value_name(es, s.start + from, s.start + i)];
                 for k in said.len { let u = lower_unit(es.units[said.start + k] as i64); name.push(u as! u16); }
                 continue;
             }

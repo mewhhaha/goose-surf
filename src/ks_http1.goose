@@ -271,6 +271,7 @@ struct Conn {
     trailers: bool = false, budget: i64 = MAX_HEAD, eof_mode: bool = false,
     wire: i64 = 0, framing: i64 = 0, coding: i64 = 0, decoded: bool = false,
     payload: Buf = Buf {}, offset: i64 = 0,
+    whole: bool = false, omit_req_headers: bool = false,
     ws: bool = false, accept: Buf = Buf {}, protocols: Buf = Buf {},
     opcode: i64 = 0, peer_closed: bool = false,
 }
@@ -361,15 +362,17 @@ fn read_headers(r: json::Reader&, ws: bool, req: u8[>..]&, pairs: u8[>..]&, enc:
     }
 }
 
-fn prepare(c: Conn&, data: const u8[:], body: const u8[:], has_body: bool) -> bool {
+fn prepare(c: Conn&, data: const u8[:]) -> bool {
     var r = json::reader(data);
     var method: u8[>..] = [];
     var url: u8[>..] = [];
     var context: u8[>..] = [];
+    var body: u8[>..] = [];
     var protocols: u8[>..] = [];
     var fields: u8[>..] = [];
     var extra = str("[");
     var enc = false;
+    var has_body = false;
     json::each_member(r) { key =>
         var tmp: u8[>..] = [];
         if key == "id" {
@@ -379,6 +382,9 @@ fn prepare(c: Conn&, data: const u8[:], body: const u8[:], has_body: bool) -> bo
         else if key == "method" && !c.ws { method.append(json::read_string(r, tmp)); }
         else if (key == "context" || key == "contextId") && json::peek(r) == '"' {
             context.append(json::read_string(r, tmp));
+        } else if key == "body" && !c.ws && json::peek(r) != 'n' {
+            has_body = true;
+            if !base64::decode(body, json::read_string(r, tmp)) { json::fail(r, "bad body"); }
         } else if key == "headers" && json::peek(r) != 'n' {
             read_headers(r, c.ws, fields, extra, enc);
         } else if key == "protocols" && c.ws && json::peek(r) != 'n' {
@@ -388,6 +394,10 @@ fn prepare(c: Conn&, data: const u8[:], body: const u8[:], has_body: bool) -> bo
                 if protocols.len > 0 { protocols.append(", "); }
                 protocols.append(name);
             }
+        } else if key == "whole" && !c.ws && (json::peek(r) == 't' || json::peek(r) == 'f') {
+            c.whole = json::read_bool(r);
+        } else if key == "omitReqHeaders" && !c.ws && (json::peek(r) == 't' || json::peek(r) == 'f') {
+            c.omit_req_headers = json::read_bool(r);
         } else { json::skip(r); }
     }
     if !json::finish(r) { return false; }
@@ -425,15 +435,18 @@ fn prepare(c: Conn&, data: const u8[:], body: const u8[:], has_body: bool) -> bo
         if has_body || method[..] == "POST" || method[..] == "PUT" {
             header(req, pairs, "Content-Length", str(body.len));
         }
-        pairs.push(']');
-        add(c.request_headers, pairs[..]);
+        if !c.omit_req_headers {
+            pairs.push(']');
+            add(c.request_headers, pairs[..]);
+        }
         add(c.sock.context, context[..]);
         c.head_only = method[..] == "HEAD";
     }
     req.append("\r\n");
     if !fits(c.output, req.len + body.len) { return false; }
     add(c.output, req[..]);
-    add(c.output, body);
+    add(c.output, body[..]);
+    ks_linux::discard(body[..]);
     return true;
 }
 
@@ -616,9 +629,9 @@ fn schedule() {
         if active[active.len - 1].state == DEAD { active.pop(); running -= 1; }
     }
 }
-fn submit(data: const u8[:], body: const u8[:], has_body: bool, ws: bool) -> i64 {
+fn submit(data: const u8[:], ws: bool) -> i64 {
     var c = Conn { ws: ws };
-    if !prepare(c, data, body, has_body) { retire(c); return -1; }
+    if !prepare(c, data) { retire(c); return -1; }
     var result = 0;
     // The JS bridge omits id and expects the host-assigned handle back.
     if c.id == 0 {
@@ -638,8 +651,8 @@ fn submit(data: const u8[:], body: const u8[:], has_body: bool, ws: bool) -> i64
     if active[i].state == DEAD { schedule(); }
     return result;
 }
-fn send_request_json(req_json: const u8[:], body: const u8[:], has_body: bool) -> i64 { return submit(req_json, body, has_body, false); }
-fn ws_open_json(req_json: const u8[:]) -> i64 { return submit(req_json, "", false, true); }
+fn send_request_json(req_json: const u8[:]) -> i64 { return submit(req_json, false); }
+fn ws_open_json(req_json: const u8[:]) -> i64 { return submit(req_json, true); }
 fn cancel(id: i64) -> i64 {
     let i = find_id(id, false);
     if i >= 0 { fail(active[i], ""); schedule(); return 0; }
@@ -915,7 +928,11 @@ fn contains_token(list: const u8[:], name: const u8[:]) -> bool {
     for item in split(list, ',') { if trim(item) == name { return true; } }
     return false;
 }
-fn parse_head(c: Conn&, head: const u8[:]) -> bool {
+fn valid_utf8_no_bom(s: const u8[:]) -> bool {
+    if s.len >= 3 && s[0] == 0xEF && s[1] == 0xBB && s[2] == 0xBF { return false; }
+    return valid_utf8(s);
+}
+fn parse_head(c: Conn&, head: const u8[:], out_info: u8[>..]&, out_status: i64&) -> bool {
     if contains(head, 0) { return false; }
     let lines = split(head, '\n');
     if lines.len == 0 { return false; }
@@ -1016,20 +1033,22 @@ fn parse_head(c: Conn&, head: const u8[:]) -> bool {
         } else { c.eof_mode = true; }
     }
     c.keep = keep;
-    var info = str("{\"status\":", status, ",\"statusText\":");
-    quoted_latin(info, reason);
-    info.append(",\"headers\":"); info.append(pairs[..]);
-    info.append(",\"requestHeaders\":"); info.append(bytes(c.request_headers));
-    info.append(",\"protocol\":");
-    if http10 { info.append("\"http/1.0\""); } else { info.append("\"http/1.1\""); }
-    info.append(",\"remoteIPAddress\":");
-    if c.sock.v6 { info.append("\"::1\""); } else { info.append("\"127.0.0.1\""); }
-    info.append(str(",\"remotePort\":", c.sock.origin.port, ",\"connectionId\":", c.sock.serial,
-                    ",\"headerBytes\":", head.len, ",\"connectionReused\":"));
-    json::format_bool(info, c.reused);
-    if empty { info.append(",\"noBody\":true"); }
-    info.push('}');
-    post(6, c.id, info[..]);
+    out_status = status;
+    out_info.clear();
+    out_info.append(str("{\"status\":", status, ",\"statusText\":"));
+    quoted_latin(out_info, reason);
+    out_info.append(",\"headers\":"); out_info.append(pairs[..]);
+    if !c.omit_req_headers {
+        out_info.append(",\"requestHeaders\":"); out_info.append(bytes(c.request_headers));
+    }
+    out_info.append(",\"protocol\":");
+    if http10 { out_info.append("\"http/1.0\""); } else { out_info.append("\"http/1.1\""); }
+    out_info.append(",\"remoteIPAddress\":");
+    if c.sock.v6 { out_info.append("\"::1\""); } else { out_info.append("\"127.0.0.1\""); }
+    out_info.append(str(",\"remotePort\":", c.sock.origin.port, ",\"connectionId\":", c.sock.serial,
+                        ",\"headerBytes\":", head.len, ",\"connectionReused\":"));
+    json::format_bool(out_info, c.reused);
+    if empty { out_info.append(",\"noBody\":true"); }
     release(c.request_headers);
     c.head_only = empty;
     c.state = PAUSED;
@@ -1050,6 +1069,8 @@ fn read_head(c: Conn&) {
     let n = receive(c);
     if n == ks_linux::EAGAIN { return; }
     if n < 0 { fail(c, "EMPTY_RESPONSE"); return; }
+    var head_info: u8[>..] = [];
+    var head_status: i64 = 0;
     while c.state == HEAD {
         let data = bytes(c.input);
         var end = 0;
@@ -1065,13 +1086,39 @@ fn read_head(c: Conn&) {
             else { c.scanned = data.len; }
             return;
         }
-        if !parse_head(c, data[..end]) { fail(c, "EMPTY_RESPONSE"); return; }
+        if !parse_head(c, data[..end], head_info, head_status) { fail(c, "EMPTY_RESPONSE"); return; }
         consume(c.input, end);
         c.scanned = 0;
     }
     if c.ws { return; }
-    if c.head_only { complete(c, false); }
-    else { interest(c, 0); }
+    if c.head_only {
+        head_info.push('}');
+        post(6, c.id, head_info[..]);
+        complete(c, false);
+        return;
+    }
+    if c.whole && head_status == 200 && !c.chunked && !c.eof_mode && c.coding == 0 &&
+       c.left >= 256 && c.left <= 12582912 {
+        var reads = 0;
+        while c.input.len < c.left && reads < 64 {
+            let rn = receive(c);
+            if rn <= 0 { break; }
+            reads += 1;
+        }
+        if c.input.len >= c.left && valid_utf8_no_bom(bytes(c.input)[..c.left]) {
+            head_info.push('\n');
+            head_info.append(bytes(c.input)[..c.left]);
+            post(28, c.id, head_info[..]);
+            c.wire = c.left;
+            c.left = 0;
+            consume(c.input, c.wire);
+            complete(c, true);
+            return;
+        }
+    }
+    head_info.push('}');
+    post(6, c.id, head_info[..]);
+    interest(c, 0);
 }
 
 // Consume one chunk delimiter, size line or trailer. Preserve partial
@@ -1120,8 +1167,75 @@ fn decoded_part(c: Conn&) {
 fn pull(c: Conn&) {
     if c.decoded { decoded_part(c); return; }
     let compressed = c.coding > 0;
+    if c.whole && !compressed && !c.eof_mode {
+        var wreads = 0;
+        loop {
+            if c.chunked && c.left == 0 {
+                let rc = chunk_line(c);
+                if rc < 0 { fail(c, "ECONNRESET"); return; }
+                if rc > 0 { continue; }
+            } else if !c.chunked && c.left == 0 { break; }
+            else if c.offset < c.input.len {
+                let n = min(c.input.len - c.offset, c.left);
+                if c.payload.len + n > 12582912 || !fits(c.payload, n) {
+                    consume(c.input, c.offset);
+                    c.offset = 0;
+                    c.whole = false;
+                    if c.payload.len > 0 {
+                        pause_body(c, bytes(c.payload));
+                        release(c.payload);
+                        return;
+                    }
+                    break;
+                }
+                c.wire += n;
+                if c.wire > MAX_BODY { fail(c, ""); return; }
+                add(c.payload, bytes(c.input)[c.offset..c.offset + n]);
+                c.offset += n;
+                c.left -= n;
+                continue;
+            }
+            consume(c.input, c.offset);
+            c.offset = 0;
+            var n = ks_linux::EAGAIN;
+            if wreads < 256 { n = receive(c); wreads += 1; }
+            if n > 0 { continue; }
+            if n == ks_linux::EAGAIN { interest(c, ks_linux::EPOLLIN); return; }
+            fail(c, "ECONNRESET");
+            return;
+        }
+        if c.whole {
+            consume(c.input, c.offset);
+            c.offset = 0;
+            if c.payload.len >= 256 && valid_utf8_no_bom(bytes(c.payload)) {
+                if c.framing == 0 && c.payload.len == c.wire {
+                    post(29, c.id, bytes(c.payload));
+                } else {
+                    var pkt = str(c.wire, " ", c.framing, "\n");
+                    pkt.append(bytes(c.payload));
+                    post(27, c.id, pkt[..]);
+                }
+                complete(c, true);
+                return;
+            }
+            if c.payload.len > 0 {
+                if c.framing == 0 {
+                    post(19, c.id, bytes(c.payload));
+                    complete(c, true);
+                    return;
+                }
+                c.whole = false;
+                pause_body(c, bytes(c.payload));
+                release(c.payload);
+                return;
+            }
+            complete(c, false);
+            return;
+        }
+    }
     var limit = 262144;
-    if c.wire == 0 && !c.chunked && c.left > limit && c.left <= 2097152 { limit = c.left; }
+    if c.wire == 0 && !c.chunked && c.left > limit && c.left <= 12582912 { limit = c.left; }
+    let max_reads = if !c.chunked && limit > 262144 { 256 } else { 32 };
     var part: u8[>..] = [];
     var reads = 0;
     loop {
@@ -1153,7 +1267,7 @@ fn pull(c: Conn&) {
         consume(c.input, c.offset);
         c.offset = 0;
         var n = ks_linux::EAGAIN;
-        if reads < 32 { n = receive(c); reads += 1; }
+        if reads < max_reads { n = receive(c); reads += 1; }
         if n > 0 { continue; }
         if part.len > 0 { pause_body(c, part[..]); return; }
         if n == ks_linux::EAGAIN { interest(c, ks_linux::EPOLLIN); return; }
@@ -1170,7 +1284,10 @@ fn pull(c: Conn&) {
         decoded_part(c);
         return;
     }
-    if part.len > 0 { post(19, c.id, part[..]); }
+    if part.len > 0 {
+        let evk = if part.len == c.wire && c.framing == 0 && part.len >= 256 { 29 } else { 19 };
+        post(evk, c.id, part[..]);
+    }
     complete(c, part.len > 0);
 }
 fn read_more(id: i64) -> i64 {
@@ -1231,7 +1348,7 @@ fn handle_fd(fd: i64, events: i64) {
     }
 }
 
-// RFC 6455.
+// RFC 6455. The JS bridge uses base64 only for binary messages.
 fn valid_utf8(s: const u8[:]) -> bool {
     var i = 0;
     while i < s.len {
@@ -1281,7 +1398,8 @@ fn ws_send(id: i64, binary: bool, data: const u8[:]) -> i64 {
         return -1;
     }
     if binary {
-        if !frame(active[i], 2, data) { return -1; }
+        var raw: u8[>..] = [];
+        if !base64::decode(raw, data) || !frame(active[i], 2, raw[..]) { return -1; }
     } else if !valid_utf8(data) || !frame(active[i], 1, data) { return -1; }
     flush(active[i]);
     if active[i].state == DEAD { schedule(); }
@@ -1339,7 +1457,9 @@ fn ws_frame(c: Conn&, op: u8, fin: bool, data: const u8[:]) -> bool {
         if !valid_utf8(bytes(c.payload)) { return false; }
         post(10, c.id, bytes(c.payload));
     } else {
-        post(11, c.id, bytes(c.payload));
+        var out: u8[>..] = [];
+        base64::encode(out, bytes(c.payload));
+        post(11, c.id, out[..]);
     }
     c.opcode = 0;
     release(c.payload);

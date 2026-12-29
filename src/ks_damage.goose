@@ -77,8 +77,6 @@ fn damage_mark(es: Es&) {
 // Canvas drawing and image replacement may change pixels with no
 // layout invalidation. Sample them at the capture and read boundaries.
 fn damage_resolve(es: Es&) {
-    // New styles can leave the layout as it is.
-    style_update(es);
     let current = es.layout_ver == es.dom_ver;
     layout_update(es);
     if current && es.realms[es.shown].damage_mark > 0 { damage_sample(es, false); }

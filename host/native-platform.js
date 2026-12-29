@@ -40,11 +40,9 @@ class Process {
   }
   on(name, fn) { this[name] = fn; }
   writeLine(text) { bridge(6, this.id, text); }
+  writeJson(obj) { if (bridge(6, this.id, obj) === -9) bridge(6, this.id, JSON.stringify(obj)); }
   writeFetchedCached(handle, headerJson) { return bridge(35, this.id, handle + headerJson) >= 0; }
-  writeFetchedRaw(headerJson, bytes) {
-    if (bytes instanceof EventBytes && bytes.untouched) bridge(47, this.id, headerJson + '\n');
-    else bridge(35, this.id, headerJson, bytes.bytes);
-  }
+  writeFetchedCachedObj(handle, env) { return bridge(35, this.id, handle, env); }
   writeCdpExprCached(handle, headerJson) { return bridge(36, this.id, handle + headerJson) >= 0; }
   writeDocumentStream(loaderId, text, end) { return bridge(37, this.id * 4 + (end ? 1 : 0), loaderId + '\n' + text) >= 0; }
   writeDocumentStreamRaw(loaderId, rawBytes, end) { return bridge(37, this.id * 4 + 2 + (end ? 1 : 0), loaderId, rawBytes) >= 0; }
@@ -76,7 +74,7 @@ const intlRequest = json => {
   return res;
 };
 const fontCache = new Map();
-async function answer(network, frame, o, client = frame.engine) {
+function answer(network, frame, o, client = frame.engine) {
   switch (o.what) {
     case 'editing': return {text: bridge(10)};
     case 'cachedFont': return network.loadForPage(frame, { ...o, freshFont:true }, { control() {} });
@@ -100,10 +98,7 @@ async function answer(network, frame, o, client = frame.engine) {
       const [alg, bytes] = o.args;
       const match = /^sha-(1|256|384|512)$/i.exec(typeof alg === 'string' ? alg : alg.name);
       if (!match) return {error:'NotSupportedError', message:'Unrecognized digest algorithm'};
-      const bits = Number(match[1]);
-      if (bytes.z.length <= MANY_BYTES) return {value:{z:bridge(24, bits, bytes.z)}};
-      return runSlowly(frame.page.context, client, bits + ' ' + bytes.z).then(z =>
-        z ? {value:{z}} : {error:'OperationError', message:'Operation failed'});
+      return {value:{b:atob(bridge(24, Number(match[1]), bytes.z))}};
     }
     case 'encoding': return encodingOf(o.label);
     case 'declared': return inMeta(o.text);
@@ -209,20 +204,6 @@ class Buffer {
   readUIntLE(i, n) { const s = this.bytes; let v = 0, m = 1; for (let k = 0; k < n; k++) { v += s.charCodeAt(i + k) * m; m *= 256; } return v; }
 }
 const EMPTY_BUF = new Buffer('');
-// Bytes that a page sent behind a line. Sent on while that event is handled,
-// they never become a string here. Who needs them later calls keep().
-class EventBytes extends Buffer {
-  constructor(length) { super(''); this._bytes = null; this.length = length; this.gone = false; }
-  get untouched() { return this._bytes === null && !this.gone; }
-  get bytes() {
-    if (this._bytes === null) {
-      if (this.gone) throw new Error('The bytes of a past event are gone');
-      this._bytes = bridge(48, 0);
-    }
-    return this._bytes;
-  }
-  keep() { void this.bytes; }
-}
 const decoderFor = () => null;
 class TextDecoder {
   constructor(label = 'utf-8') {
@@ -243,12 +224,12 @@ class TextDecoder {
   }
 }
 const requests = new Map();
-function fetch(url, {method, headers, signal, body, contextId, bodySourceNull}) {
+function fetch(url, {method, headers, signal, body, contextId, bodySourceNull, urlJson}) {
   return new Promise((resolve, reject) => {
     if (signal.aborted) return reject(new Error('Aborted'));
     let reqJson;
     if (headers && headers._json && !body && !bodySourceNull && typeof contextId === 'string') {
-      reqJson = '{"url":' + JSON.stringify(url) + ',"method":"' + method + '","contextId":' + JSON.stringify(contextId) + ',"headers":' + headers._json + '}';
+      reqJson = '{"url":' + (urlJson ?? JSON.stringify(url)) + ',"method":"' + method + '","contextId":' + JSON.stringify(contextId) + ',"headers":' + headers._json + '}';
     } else {
       let pairs;
       if (Array.isArray(headers)) {
@@ -262,108 +243,154 @@ function fetch(url, {method, headers, signal, body, contextId, bodySourceNull}) 
       } else {
         pairs = Object.entries(headers || {}).map(([k, v]) => [String(k), String(v)]);
       }
-      reqJson = JSON.stringify({url, method, contextId, bodySourceNull, headers: pairs});
+      reqJson = JSON.stringify({url, method, contextId, bodySourceNull, headers: pairs, body: body?.toString('base64')});
     }
-    const id = body ? bridge(8, 0, reqJson, body.bytes) : bridge(8, 0, reqJson);
+    const id = bridge(8, 0, reqJson);
     if (id < 0) return reject(new Error('Only loopback fixtures are supported'));
     signal.addEventListener('abort', () => bridge(9, id));
     requests.set(id, {resolve, reject});
   });
 }
+let _lastDirectCtxId = null, _lastDirectCtxJson = '';
+fetch.direct = (url, {method, headers, contextId, urlJson, whole, omitReqHeaders}, onResponse, onError) => {
+  let reqJson;
+  if (headers && headers._json && typeof contextId === 'string') {
+    let ctxJson;
+    if (contextId === _lastDirectCtxId) ctxJson = _lastDirectCtxJson;
+    else { _lastDirectCtxId = contextId; ctxJson = _lastDirectCtxJson = JSON.stringify(contextId); }
+    reqJson = '{"url":' + (urlJson ?? JSON.stringify(url)) + ',"method":"' + method + '","contextId":' + ctxJson + ',"headers":' + headers._json +
+      (whole ? ',"whole":true' : '') + (omitReqHeaders ? ',"omitReqHeaders":true' : '') + '}';
+  } else {
+    reqJson = JSON.stringify({url, method, contextId, bodySourceNull: false, headers, whole: !!whole, omitReqHeaders: !!omitReqHeaders});
+  }
+  const id = bridge(8, 0, reqJson);
+  if (id < 0) {
+    const err = new Error('Only loopback fixtures are supported');
+    if (onError) onError(err); else onResponse.onErr(err);
+    return -1;
+  }
+  requests.set(id, onError ? {resolve: onResponse, reject: onError} : onResponse);
+  return id;
+};
+fetch.cancel = id => {
+  if (id >= 0) {
+    requests.delete(id);
+    bridge(9, id);
+  }
+};
 function fetched(kind, id, text) {
   const pending = requests.get(id);
   if (!pending) return; // cancellation between reads
-  const {resolve, reject} = pending;
   requests.delete(id);
-  if (kind === 7) return reject(Object.assign(new Error('HTTP request failed'), {code:text || 'ECONNREFUSED'}));
-  if (kind === 17) {
-    pending.wire.bytes += text.length;
-    return resolve({done:false, value:new Buffer(text)});
+  if (kind === 7) {
+    const err = Object.assign(new Error('HTTP request failed'), {code:text || 'ECONNREFUSED'});
+    return pending.onErr ? pending.onErr(err) : pending.reject(err);
   }
-  if (kind === 19) {
+  if (kind === 17 || kind === 19) {
     pending.wire.bytes += text.length;
-    pending.body._eof = true;
-    return resolve({done:false, value:new Buffer(text)});
+    if (kind === 19) pending.body._eof = true;
+    return pending.resolve({done:false, value:new Buffer(text)});
   }
   if (kind === 20) {
-    const parts = text.split(' ');
-    pending.wire.bytes = Number(parts[2]);
-    pending.wire.framing = Number(parts[3] ?? 0);
+    const s1 = text.indexOf(' ');
+    const s2 = text.indexOf(' ', s1 + 1);
+    const s3 = text.indexOf(' ', s2 + 1);
+    const h = +text.slice(0, s1);
+    const len = +text.slice(s1 + 1, s2);
+    pending.wire.bytes = s3 < 0 ? +text.slice(s2 + 1) : +text.slice(s2 + 1, s3);
+    pending.wire.framing = s3 < 0 ? 0 : +text.slice(s3 + 1);
     pending.body._eof = true;
-    return resolve({done:false, value:new Buffer(null, Number(parts[0]), Number(parts[1]))});
+    return pending.resolve({done:false, value:new Buffer(null, h, len)});
   }
-  if (kind === 14) return resolve({done:false, value:Buffer.from(text, 'base64')});
+  if (kind === 14) return pending.resolve({done:false, value:Buffer.from(text, 'base64')});
   if (kind === 15) {
     const [bytes, framing] = text.split(' ');
     pending.wire.bytes = Number(bytes);
     pending.wire.framing = Number(framing ?? 0);
-    return resolve({done:true});
+    return pending.resolve({done:true});
   }
-  const {headers, requestHeaders, status, statusText, noBody, protocol, headerBytes, connectionId, connectionReused, rawHandle, rawLen} = JSON.parse(text);
-  let _ht;
-  let _htReady = false;
-  const wholeBody = rawHandle > 0 ? new Buffer(null, rawHandle, rawLen) : null;
-  const wire = {
-    protocol, connectionId, connectionReused,
-    headerBytes: headerBytes ?? 0,
-    get headersText() {
-      if (_htReady) return _ht;
-      _htReady = true;
-      if (protocol !== 'h2') {
-        let ht = (protocol ? protocol.toUpperCase() : 'HTTP/1.1') + ' ' + status + ' ' + statusText + '\r\n';
-        for (let i = 0; i < headers.length; i++) ht += headers[i][0] + ': ' + headers[i][1] + '\r\n';
-        _ht = ht + '\r\n';
-      }
-      return _ht;
-    },
-    set headersText(v) { _htReady = true; _ht = v; },
-    rawRequestHeaders:requestHeaders, rawResponseHeaders:headers, bytes: wholeBody ? rawLen : 0, framing:0,
-  };
-  headers.get = k => {
-    const low = k.toLowerCase();
-    let out = null;
-    for (let i = 0; i < headers.length; i++) {
-      if (headers[i][0].toLowerCase() === low) out = out === null ? headers[i][1] : out + ', ' + headers[i][1];
+  const response = typeof text === 'string' ? JSON.parse(text) : text;
+  const {headers, status, statusText} = response;
+  const wire = new HttpWire(response);
+  let body;
+  if (response.rawHandle > 0) body = new WholeBody(new Buffer(null, response.rawHandle, response.rawLen));
+  else if (response.rawB64 !== undefined) body = new WholeBody(Buffer.from(response.rawB64, 'base64'));
+  else if (response.noBody) body = emptyBody;
+  else body = new HttpBody(id, wire);
+  const res = {status, statusText, headers, body, wire, ok:status >= 200 && status < 300};
+  if (pending.onResp) pending.onResp(res); else pending.resolve(res);
+}
+
+// Share methods across responses. Only CDP ExtraInfo needs the wire text.
+class HttpWire {
+  constructor(r) {
+    this.protocol = r.protocol;
+    this.connectionId = r.connectionId;
+    this.connectionReused = r.connectionReused;
+    this.headerBytes = r.headerBytes ?? 0;
+    this.rawRequestHeaders = r.requestHeaders;
+    this.rawResponseHeaders = r.headers;
+    this.bytes = 0;
+    if (r.rawHandle > 0 || r.rawB64 !== undefined) this.bytes = r.rawLen;
+    this.framing = 0;
+    this.status = r.status;
+    this.statusText = r.statusText;
+  }
+  get headersText() {
+    if (this.text !== undefined || this.protocol === 'h2') return this.text;
+    let ht = (this.protocol || 'http/1.1').toUpperCase() + ' ' + this.status + ' ' + this.statusText + '\r\n';
+    const headers = this.rawResponseHeaders;
+    for (let i = 0; i < headers.length; i++) ht += headers[i][0] + ': ' + headers[i][1] + '\r\n';
+    this.text = ht + '\r\n';
+    return this.text;
+  }
+  set headersText(value) { this.text = value; }
+}
+
+const emptyBody = {
+  [Symbol.asyncIterator]() { return this; },
+  next() { return Promise.resolve({done:true}); },
+  async cancel() {},
+  async return() { return {done:true}; },
+};
+class WholeBody {
+  constructor(bytes) { this.whole = bytes; this._eof = false; }
+  takeWhole() {
+    const bytes = this.whole;
+    this.whole = null;
+    this._eof = true;
+    return bytes;
+  }
+  [Symbol.asyncIterator]() { return this; }
+  next() {
+    if (!this.whole) return Promise.resolve({done:true});
+    return Promise.resolve({done:false, value:this.takeWhole()});
+  }
+  async cancel() { this.takeWhole()?.dropInitialRaw(); }
+  async return() { await this.cancel(); return {done:true}; }
+}
+class HttpBody {
+  constructor(id, wire) { this.id = id; this.wire = wire; this._eof = false; }
+  readDirect(onChunk, onError) {
+    if (this._eof) { onChunk({done: true}); return true; }
+    requests.set(this.id, {resolve: onChunk, reject: onError, wire: this.wire, body: this});
+    if (bridge(22, this.id) < 0) {
+      requests.delete(this.id);
+      onError(new Error('HTTP stream closed'));
+      return false;
     }
-    return out;
-  };
-  headers.getSetCookie = () => {
-    const out = [];
-    for (let i = 0; i < headers.length; i++) {
-      if (headers[i][0].toLowerCase() === 'set-cookie') out.push(headers[i][1]);
-    }
-    return out;
-  };
-  let _whole = wholeBody;
-  const body = _whole ? {
-    _eof: false,
-    takeWhole() { const w = _whole; _whole = null; this._eof = true; return w; },
-    [Symbol.asyncIterator]() { return this; },
-    next() {
-      if (_whole) { const w = _whole; _whole = null; this._eof = true; return Promise.resolve({done:false, value:w}); }
-      return Promise.resolve({done:true});
-    },
-    async cancel() { if (_whole) { _whole.dropInitialRaw(); _whole = null; } this._eof = true; },
-    async return() { await this.cancel(); return {done:true}; },
-  } : noBody ? {
-    [Symbol.asyncIterator]() { return this; },
-    next() { return Promise.resolve({done:true}); },
-    async cancel() {},
-    async return() { return {done:true}; },
-  } : {
-    _eof: false,
-    [Symbol.asyncIterator]() { return this; },
-    next() {
-      if (this._eof) return Promise.resolve({done:true});
-      return new Promise((resolve, reject) => {
-        if (bridge(22, id) < 0) return reject(new Error('HTTP stream closed'));
-        requests.set(id, {resolve, reject, wire, body: this});
-      });
-    },
-    async cancel() { if (!this._eof) bridge(9, id); },
-    async return() { this.cancel(); return {done:true}; },
-  };
-  resolve({status, statusText, headers, body, wire, ok:status >= 200 && status < 300});
+    return true;
+  }
+  [Symbol.asyncIterator]() { return this; }
+  next() {
+    if (this._eof) return Promise.resolve({done:true});
+    return new Promise((resolve, reject) => {
+      if (bridge(22, this.id) < 0) return reject(new Error('HTTP stream closed'));
+      requests.set(this.id, {resolve, reject, wire:this.wire, body:this});
+    });
+  }
+  async cancel() { if (!this._eof) bridge(9, this.id); }
+  async return() { this.cancel(); return {done:true}; }
 }
 
 // The native download operation creates the destination directory and
@@ -371,7 +398,7 @@ function fetched(kind, id, text) {
 const join = (dir, file) => ({dir, file});
 const mkdir = async () => {};
 async function writeFile({dir, file}, bytes) {
-  if (bridge(13, 0, JSON.stringify({dir, file}), bytes.bytes)) throw Error('Download failed');
+  if (bridge(13, 0, JSON.stringify({dir, file, body:bytes.toString('base64')}))) throw Error('Download failed');
 }
 async function readdir(path) {
   const entries = bridge(30, 0, path);
@@ -400,7 +427,7 @@ class WebSocket {
   }
   send(data) {
     if (typeof data === 'string') bridge(17, this.id, data);
-    else bridge(18, this.id, '', data.bytes);
+    else bridge(18, this.id, data.toString('base64'));
   }
   close(code = 1000, reason = '') {
     if (this.readyState >= 2) return;
@@ -419,7 +446,7 @@ class WebSocket {
         return;
       }
       case 10: this.onmessage({data:text}); return;
-      case 11: this.onmessage({data:new Buffer(text)}); return;
+      case 11: this.onmessage({data:Buffer.from(text, 'base64')}); return;
       case 13: this.onerror({message:'WebSocket handshake failed'}); break;
     }
     channels.delete(this.id);

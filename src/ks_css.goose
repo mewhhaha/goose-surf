@@ -4219,7 +4219,7 @@ fn css_media(es: Es&, text: i64) -> bool {
     }
     return true;
 }
-recursive fn css_media_list(es: Es&, lo: i64, hi: i64) -> bool {
+fn css_media_list(es: Es&, lo: i64, hi: i64) -> bool {
     var p = lo;
     var any = false;
     var n: i64 = 0;
@@ -4565,8 +4565,7 @@ fn css_media_tokens(es: Es&, m: i64, n: i64) -> i64 {
         if how != 0 || (n != 1 && n != 3) { return 2; }
         if es.mq_node >= 0 {
             if !str_eq_ascii(es, t.s, "orientation") || n != 3 { return 2; }
-            let feature = atom(es, "aspect-ratio");
-            let ratio = es.strs[feature];
+            let ratio = es.strs[atom(es, "aspect-ratio")];
             let r, ok = cq_has(es, es.units[ratio.start..ratio.start + ratio.len]);
             if !ok { return 2; }
             if str_eq_ascii(es, es.vt[m + 2].s, "landscape") { return css_yes(r > 1.0); }
@@ -5261,7 +5260,6 @@ fn style_parent(es: const Es&, n: i64) -> i64 {
 // document, including its shadow roots and adopted sheets. Other realms
 // take this same full path the next time their document is shown.
 fn discard_author_sheets(es: Es&) {
-    view_forget(es);
     let keep = if es.ua_quirks >= 0 { es.ua_quirks } else { es.ua_sheet };
     let ua = es.sheets[keep];
     es.sheets.resize(keep + 1);
@@ -5290,9 +5288,8 @@ fn discard_author_sheets(es: Es&) {
 // Bring computed styles up to date with the DOM.
 fn style_update(es: Es&) {
     if es.style_ver == es.dom_ver { return; }
-    if es.left_view.realm >= 0 && view_change(es) { return; }
     es.has_pass = es.sx_has > 0;
-    es.nth_keep = true;
+    es.nth_keep = es.sx_nth_of;
     let from = page_ticks(es);
     style_all(es);
     es.style_spent += page_ticks(es) - from;
@@ -5338,249 +5335,11 @@ fn page_schemes(es: Es&) -> i64 {
     }
     return 0;
 }
-// Styles from before the document could be drawn are none that a transition
-// can start from. What comes now is as if each element had just been added.
-fn forget_undrawn(es: Es&) {
-    es.realms[es.shown].undrawn = 0;
-    es.sd_full = true;
-    for i in es.nodes.len {
-        if es.nodes[i].style < 0 || motion_owner(es, i) != es.doc { continue; }
-        es.nodes[i].style = -1;
-        if es.css_slot.count == 0 { continue; }
-        for part in MOTION_PARTS {
-            let slot = es.css_slot.get(motion_key(i, part));
-            if slot { es.css_held[slot] = false; }
-        }
-    }
-    var keep: i64 = 0;
-    for i in es.css_moves.len {
-        let c = es.css_moves[i];
-        if motion_owner(es, motion_node(c.node)) != es.doc { es.css_moves[keep] = c; keep += 1; }
-    }
-    es.css_moves.resize(keep);
-    es.css_told = true;
-}
-// Finds the rules in effect: es.act, the layers, and the rules with a name.
-fn sheets_collect(es: Es&, recycle: bool) {
-    es.has_vt_rule = false;
-    es.act.clear();
-    es.rule_stale = true;
-    es.css_seq = 0;
-    for i in es.layers.len { es.layers[i].seq = -1; }
-    es.named_use.clear();
-    es.named_roots.clear();
-    // A CSS-connected face is unavailable until its sheet and media match.
-    for w, i in es.web_fonts {
-        if w.live && w.owner >= 0 && w.realm == es.shown { es.web_fonts[i].layer = -2; }
-    }
-    es.reg_use.clear();
-    es.func_use.clear();
-    es.func_roots.clear();
-    if es.ua_sheet < 0 { css_init(es); }
-    if recycle { discard_author_sheets(es); }
-    css_activate(es, es.ua_sheet, 0, -1);
-    if es.has_math { css_activate(es, es.ua_math, 0, -1); }
-    if es.doc_quirks && es.ua_quirks >= 0 { css_activate(es, es.ua_quirks, 0, -1); }
-    css_collect(es, es.doc);
-    // What a <use> shows of another file has the styles of that file.
-    for root in es.use_roots { css_collect(es, root); }
-    if es.adopted >= 0 { let sh = css_sheet(es, es.adopted, es.doc); css_activate(es, sh, 1, es.doc); }
-    if recycle {
-        // Leave headroom for large documents with many live sheets.
-        es.sheet_limit = es.sheets.len + max(256, es.sheets.len);
-        es.selector_limit = es.sel.len + max(65536, es.sel.len);
-        es.sheet_unit_limit = es.sheet_units + max(524288, es.sheet_units);
-    }
-    if es.layers.len > 0 { css_layer_order(es, -1, 0); }
-    for w, i in es.web_fonts {
-        if !w.live || w.owner < 0 || w.realm != es.shown { continue; }
-        let priority = if w.layer == -2 { -1 } else { css_layer_at(es, w.layer) };
-        if priority != w.priority { es.kept_ok = false; es.web_fonts[i].priority = priority; es.face_of.clear(); font_cache_gen += 1; }
-    }
-}
-fn sheets_full(es: const Es&) -> bool {
-    return es.sheets.len > es.sheet_limit || es.sheet_units > es.sheet_unit_limit || es.sel.len > es.selector_limit;
-}
-// Do two rules in effect say the same of the same elements?
-fn act_same(es: Es&, x: ActRule, y: ActRule) -> bool {
-    if x.root != y.root || x.origin != y.origin { return false; }
-    if x.rule == y.rule { return true; }
-    var a = es.rules[x.rule];
-    var b = es.rules[y.rule];
-    if a.sel != b.sel || a.pe != b.pe || a.spec != b.spec || a.layer != b.layer || a.cont >= 0 || b.cont >= 0 || a.scope >= 0 || b.scope >= 0 ||
-       es.starting_rules.contains(x.rule) || es.starting_rules.contains(y.rule) { return false; }
-    if a.d0 < 0 && b.d0 < 0 {
-        let v = es.lazy_decls[-1 - (a.d0 as i64)];
-        let w = es.lazy_decls[-1 - (b.d0 as i64)];
-        if v.d0 < 0 && w.d0 < 0 {
-            if v.base != w.base || v.quirks != w.quirks || v.hi - v.lo != w.hi - w.lo { return false; }
-            let i = es.strs[v.text].start + (v.lo as i64);
-            let j = es.strs[w.text].start + (w.lo as i64);
-            for k in (v.hi - v.lo) as i64 { if es.units[i + k] != es.units[j + k] { return false; } }
-            return true;
-        }
-    }
-    css_rule_ready(es, x.rule);
-    css_rule_ready(es, y.rule);
-    a = es.rules[x.rule];
-    b = es.rules[y.rule];
-    if a.dn != b.dn { return false; }
-    for k in a.dn {
-        let d = es.decls[a.d0 + k];
-        let e = es.decls[b.d0 + k];
-        if d.prop != e.prop || d.name != e.name || d.imp != e.imp || d.flow != e.flow || d.base != e.base ||
-           d.v.k != e.v.k || d.v.a != e.v.a || d.v.b != e.v.b { return false; }
-        if d.v.s != e.v.s && (d.v.k != CV_STR || d.v.s < 0 || e.v.s < 0 || !str_eq(es, d.v.s, e.v.s)) { return false; }
-        if d.v.source != e.v.source && (d.v.source < 0 || e.v.source < 0 || !str_eq(es, d.v.source, e.v.source)) { return false; }
-    }
-    return true;
-}
-// Marks element n if one of the rules in es.act, which came or went, is for it.
-fn sheet_mark(es: Es&, n: i64, pes: const i64[:]) {
-    if es.nodes[n].style < 0 { return; }
-    var hit = false;
-    var under = false;
-    for pe in pes {
-        es.mlist.clear();
-        es.mkeys.clear();
-        es.mhosts.clear();
-        css_match_collect(es, n, pe);
-        if es.mlist.len == 0 { continue; }
-        hit = true;
-        // What is under it can inherit what styles_anim_self_only doesn't
-        // compare, or has a style that only this element's rules make.
-        if pe >= 0 && pe != W_BEFORE && pe != W_AFTER { under = true; }
-        for m in es.mlist {
-            let ri = es.act[m].rule as i64;
-            css_rule_ready(es, ri);
-            let r = es.rules[ri];
-            for k in r.dn { if es.decls[r.d0 + k].prop < 0 { under = true; } }
-        }
-    }
-    if !hit { return; }
-    // Lengths and the page itself go by the root element.
-    let p = es.nodes[n].parent;
-    if p == es.doc || es.doc_quirks && es.nodes[n].name == A_BODY { es.sd_full = true; return; }
-    // What is in a slot inherits from it, and is outside of its tree.
-    var top: i64 = -1;
-    var host = nd_host(es, node_root(es, n));
-    while host >= 0 {
-        if es.nodes[host].first >= 0 { top = host; }
-        host = nd_host(es, node_root(es, host));
-    }
-    if top >= 0 { style_mark(es, top); }
-    if under { style_mark(es, n); } else { style_mark_anim(es, n); }
-}
-recursive fn sheet_marks(es: Es&, root: i64, pes: const i64[:]) {
-    let was = cur_style_root;
-    cur_style_root = root;
-    cls_cache_gen += 1;
-    var n = node_next(es, root, root);
-    while n >= 0 && !es.sd_full {
-        if es.nodes[n].kind == NK_ELEMENT {
-            sheet_mark(es, n, pes);
-            let shadow = nd_shadow(es, n);
-            if shadow >= 0 { sheet_marks(es, shadow, pes); }
-            if es.nodes[n].name == A_USE { let copy = nd_copy(es, n); if copy >= 0 { sheet_marks(es, copy, pes); } }
-        }
-        n = node_next(es, n, root);
-    }
-    cur_style_root = was;
-}
-// Only style sheets came, went or changed, besides what is marked already.
-// Finds the rules that are new or gone and marks the elements they are for, or
-// gives up and has everything styled again.
-//
-// A rule that is gone is looked for in the tree as it is now. Where a change to
-// the tree has made a difference to it, that has marked the element.
-fn style_sheets(es: Es&) {
-    es.sheets_dirty = false;
-    if es.sd_full { return; }
-    es.flow_ver = -1;
-    es.hi_measured = -1;
-    es.layout_struct_dirty = true;
-    es.sd_full = true;
-    if es.ua_sheet < 0 || es.root_st < 0 || es.rule_stale || es.cq_again || es.cq_used || es.any_parts || es.cvd_on ||
-       es.vts.len > 0 || es.forced_pseudo.count > 0 || sheets_full(es) { return; }
-    var act: ActRule[>..] = []; act.append(es.act[..]);
-    var named: i64[>..] = []; named.append(es.named_use[..]);
-    var named_roots: i64[>..] = []; named_roots.append(es.named_roots[..]);
-    var regs: i64[>..] = []; regs.append(es.reg_use[..]);
-    var funcs: i64[>..] = []; funcs.append(es.func_use[..]);
-    var func_roots: i64[>..] = []; func_roots.append(es.func_roots[..]);
-    var places: i64[>..] = [];
-    for l in es.layers { places.push(if l.seq < 0 { -1 } else { l.at }); }
-    let fonts = font_cache_gen;
-    sheets_collect(es, false);
-    if es.cq_used || es.any_parts || font_cache_gen != fonts ||
-       es.reg_use.len != regs.len || es.func_use.len != funcs.len { return; }
-    for i in regs.len { if regs[i] != es.reg_use[i] { return; } }
-    for i in funcs.len { if funcs[i] != es.func_use[i] || func_roots[i] != es.func_roots[i] { return; } }
-    // An @scope without a selector goes by where its sheet is, or was.
-    for c in es.scopes { if c.start < 0 && c.owner >= 0 { return; } }
-    for i in places.len { if places[i] >= 0 && es.layers[i].seq >= 0 && es.layers[i].at != places[i] { return; } }
-    // Keyframes concern what has an animation. The others with a name can
-    // be asked for anywhere.
-    var lo: i64 = 0;
-    while lo < named.len && lo < es.named_use.len && named[lo] == es.named_use[lo] && named_roots[lo] == es.named_roots[lo] { lo += 1; }
-    if lo < named.len || lo < es.named_use.len {
-        for i in lo..named.len { if !keyframes_or_page(es, named[i]) { return; } }
-        for i in lo..es.named_use.len { if !keyframes_or_page(es, es.named_use[i]) { return; } }
-        css_named_rules(es);
-        es.sd_full = false;
-        for x in es.css_moving { style_mark(es, motion_node(x)); }
-        if es.sd_full { return; }
-    }
-    // Rules that are still there, in the same order, change nothing.
-    var a = 0; var b = 0;
-    var a1 = act.len; var b1 = es.act.len;
-    while a < a1 && b < b1 && act_same(es, act[a], es.act[b]) { a += 1; b += 1; }
-    while a < a1 && b < b1 && act_same(es, act[a1 - 1], es.act[b1 - 1]) { a1 -= 1; b1 -= 1; }
-    es.sd_full = false;
-    var ids_same = act.len == es.act.len;
-    for i in act.len { if ids_same && act[i].rule != es.act[i].rule { ids_same = false; } }
-    if a == a1 && b == b1 && ids_same { es.act.clear(); es.act.append(act[..]); es.rule_stale = false; return; }
-    if a < a1 || b < b1 {
-        var now: ActRule[>..] = []; now.append(es.act[..]);
-        es.act.clear();
-        var place = dictionary<i64, i64> {};
-        for i in b..b1 { place.insert(((now[i].root as i64) + 1) << 32 | now[i].rule as i64, i); }
-        var from = b;
-        for i in a..a1 {
-            let at = dict_or(place, ((act[i].root as i64) + 1) << 32 | act[i].rule as i64, -1);
-            if at < from { es.act.push(act[i]); continue; }
-            for k in from..at { es.act.push(now[k]); }
-            from = at + 1;
-        }
-        for k in from..b1 { es.act.push(now[k]); }
-        var pes: i64[>..] = [];
-        for x in es.act {
-            let r = es.rules[x.rule];
-            if r.cont >= 0 { es.sd_full = true; }
-            var known = false;
-            for pe in pes { if pe == r.pe as i64 { known = true; } }
-            if !known { pes.push(r.pe as i64); }
-        }
-        if !es.sd_full {
-            css_index(es);
-            es.include_starting = true;
-            sheet_marks(es, es.doc, pes[..]);
-            es.include_starting = false;
-        }
-        if es.cq_used { es.sd_full = true; }
-        es.act.clear();
-        es.act.append(now[..]);
-    }
-    if !es.sd_full { css_index(es); }
-}
-fn keyframes_or_page(es: const Es&, i: i64) -> bool { let r = es.named_rules[i]; return r.page || !r.counter && !r.try_rule && r.font == 0; }
 fn style_all(es: Es&) {
     let prev_style_ver = es.style_ver;
     es.style_ver = es.dom_ver;
-    if es.realms[es.shown].undrawn == 2 && !es.cq_again { forget_undrawn(es); }
     if es.sheet_parts.len > 0 { sheet_parts_join(es); }
     if es.use_nodes.len > 0 { uses_sync(es, es.doc); }
-    if es.sheets_dirty { style_sheets(es); }
     // Image IDs stay stable for outstanding callbacks. Periodically
     // rediscover URLs in a full cascade, including pseudo elements and
     // SVG images. Partial walks alone cannot prove a resource is unused.
@@ -5624,10 +5383,8 @@ fn style_all(es: Es&) {
         let extra = if small_motion { 512 } else { 4000 };
         let extra_rows = if small_motion { 192 } else { 4000 };
         let cval_mult = if small_motion { 2 } else { 4 };
-        let partly = !es.sd_full && es.ua_sheet >= 0 && es.root_st >= 0;
-        // A whole pass only to get rid of old styles changes no drawing.
-        if !partly { drawings_drop(es); }
-        if partly && es.styles.len < es.sd_styles * 3 + extra &&
+        if !es.sd_full && es.ua_sheet >= 0 && es.root_st >= 0 &&
+            es.styles.len < es.sd_styles * 3 + extra &&
             es.cvals.len < es.sd_cvals * cval_mult + extra_rows * NX {
             es.sd_from = es.styles.len;
             style_partial(es, prev_style_ver == es.layout_ver);
@@ -5635,13 +5392,46 @@ fn style_all(es: Es&) {
             return;
         }
     }
+    es.has_vt_rule = false;
     es.layout_struct_dirty = true;
     es.page_night = page_schemes(es);
-    es.sheets_dirty = false;
-    sheets_collect(es, !es.cq_again && sheets_full(es));
-    let named = es.cstyles.count + es.font_values.count;
+    es.act.clear();
+    es.rule_stale = true;
+    es.css_seq = 0;
+    for i in es.layers.len { es.layers[i].seq = -1; }
+    es.named_use.clear();
+    es.named_roots.clear();
+    // A CSS-connected face is unavailable until its sheet and media match.
+    for w, i in es.web_fonts {
+        if w.live && w.owner >= 0 && w.realm == es.shown { es.web_fonts[i].layer = -2; }
+    }
+    es.reg_use.clear();
+    es.func_use.clear();
+    es.func_roots.clear();
+    if es.ua_sheet < 0 { css_init(es); }
+    let recycle = !es.cq_again && (es.sheets.len > es.sheet_limit ||
+        es.sheet_units > es.sheet_unit_limit || es.sel.len > es.selector_limit);
+    if recycle { discard_author_sheets(es); }
+    css_activate(es, es.ua_sheet, 0, -1);
+    if es.has_math { css_activate(es, es.ua_math, 0, -1); }
+    if es.doc_quirks && es.ua_quirks >= 0 { css_activate(es, es.ua_quirks, 0, -1); }
+    css_collect(es, es.doc);
+    // What a <use> shows of another file has the styles of that file.
+    for root in es.use_roots { css_collect(es, root); }
+    if es.adopted >= 0 { let sh = css_sheet(es, es.adopted, es.doc); css_activate(es, sh, 1, es.doc); }
+    if recycle {
+        // Leave headroom for large documents with many live sheets.
+        es.sheet_limit = es.sheets.len + max(256, es.sheets.len);
+        es.selector_limit = es.sel.len + max(65536, es.sel.len);
+        es.sheet_unit_limit = es.sheet_units + max(524288, es.sheet_units);
+    }
+    if es.layers.len > 0 { css_layer_order(es, -1, 0); }
+    for w, i in es.web_fonts {
+        if !w.live || w.owner < 0 || w.realm != es.shown { continue; }
+        let priority = if w.layer == -2 { -1 } else { css_layer_at(es, w.layer) };
+        if priority != w.priority { es.web_fonts[i].priority = priority; es.face_of.clear(); font_cache_gen += 1; }
+    }
     css_named_rules(es);
-    if named + es.cstyles.count + es.font_values.count > 0 { es.kept_ok = false; }
     // A partial pass appends to cvals, so its previous styles are still
     // there on the first container retry. Later retries reuse this copy.
     if es.css_motion {
@@ -5692,7 +5482,6 @@ fn style_all(es: Es&) {
     es.shared_rules.clear();
     es.shared_hints.clear();
     es.sh_cache_gen += 1;
-    keep_styles(es);
     es.styles.clear();
     es.style_ext.clear();
     es.fit_styles.clear();
@@ -5709,7 +5498,6 @@ fn style_all(es: Es&) {
     es.cvars.clear();
     es.root_vars = -1;
     es.root_var_at.clear();
-    es.own_vars = -1;
     es.style_pes.clear();
     es.hi_measured = -1;
     es.hi_cached.clear();
@@ -5799,7 +5587,7 @@ fn css_registered(es: Es&) {
             if !str_eq_ascii(es, r.syntax, "*") { es.reg_at.remove(r.name); }
             continue;
         }
-        css_var_add(es, CssVar { name: r.name as i32, val: v as i32, next: -1, lev: 0, how: 3 });
+        es.cvars.push(CssVar { name: r.name as i32, val: v as i32, next: -1, lev: 0, how: 3 });
         es.regs[i].slot = es.cvars.len - 1;
     }
 }
@@ -6673,8 +6461,6 @@ recursive fn styles_paint_only_check(es: const Es&, node: i64, old: i64, nst: i6
             }
             return false;
         }
-        // var() writes the same names once more.
-        if p == X_FONT_FAMILY && x.k == CV_STR && y.k == CV_STR && x.s != y.s && x.s >= 0 && y.s >= 0 && x.a == y.a && x.b == y.b && str_eq(es, x.s, y.s) { continue; }
         if x.k != y.k || x.a != y.a || x.b != y.b || x.s != y.s { return false; }
     }
     return true;
@@ -7065,13 +6851,12 @@ fn style_partial(es: Es&, layout_synced: bool) {
     let e0 = es.css_easing.len;
     es.sd_inc = true;
     po_track = layout_synced && !es.layout_struct_dirty && es.layout_ver >= 0 && es.root_box >= 0 &&
-        es.remembered_sizes.len == 0 && es.vts.len == 0 && es.vt_caps.count == 0 && !es.cvd_on &&
+        !es.any_letter && es.remembered_sizes.len == 0 && es.vts.len == 0 && es.vt_caps.count == 0 && !es.cvd_on &&
         !es.realms[es.shown].layout_off && !es.paginating && !es.print;
     po_ok = po_track;
     po_need_place = false;
     po_need_list = false;
     po_len = 0;
-    if es.flow_ver == es.dom_ver && nd_host(es, node_root(es, es.flow_node)) >= 0 { es.flow_ver = -1; }
     // A sole text edit can leave every computed style intact.
     let same = es.flow_ver == es.dom_ver && es.flow_edit > 0 && es.sd_nodes.len == 0;
     if !same {
@@ -7090,21 +6875,39 @@ fn style_partial(es: Es&, layout_synced: bool) {
             cls_cache_gen += 1;
             let n0 = es.sd_nodes.len;
             var targeted = n0 > 0 && n0 <= 64 && es.vts.len == 0;
-            for i in n0 {
-                if !targeted { break; }
-                targeted = style_targets(es, es.sd_nodes[i]);
+            if targeted {
+                for i in n0 {
+                    let nd = es.sd_nodes[i];
+                    var up = es.nodes[nd].parent;
+                    var in_doc = false;
+                    while up >= 0 {
+                        if up == es.doc { in_doc = true; break; }
+                        if es.nodes[up].kind == NK_ELEMENT && es.nodes[up].style < 0 { targeted = false; break; }
+                        if es.nodes[up].sdirty == 4 || es.nodes[up].sdirty == 5 { targeted = false; break; }
+                        if nd_shadow(es, up) >= 0 { targeted = false; break; }
+                        up = es.nodes[up].parent;
+                    }
+                    if !in_doc && nd_from(es, nd) >= 0 { targeted = false; }
+                    if !targeted { break; }
+                    if !in_doc { continue; }
+                }
             }
             if targeted {
+                cur_style_root = es.doc;
                 style_targeted = true;
-                // More come when a slot passes on what is new in it.
-                var i: i64 = 0;
-                while i < es.sd_nodes.len {
+                for i in n0 {
                     let nd = es.sd_nodes[i];
-                    i += 1;
                     let sd = es.nodes[nd].sdirty;
-                    if sd != 1 && sd != 4 && sd != 5 || !style_due(es, nd) { continue; }
-                    cur_style_root = node_root(es, nd);
-                    style_branch(es, nd, sd == 1);
+                    if sd != 1 && sd != 4 && sd != 5 { continue; }
+                    var up = es.nodes[nd].parent;
+                    var skip = false;
+                    var in_doc = false;
+                    while up >= 0 {
+                        if up == es.doc { in_doc = true; break; }
+                        if es.nodes[up].sdirty != 0 { skip = true; break; }
+                        up = es.nodes[up].parent;
+                    }
+                    if in_doc && !skip { style_branch(es, nd, sd == 1); }
                 }
                 style_targeted = false;
                 cur_style_root = -1;
@@ -7220,53 +7023,6 @@ fn style_partial(es: Es&, layout_synced: bool) {
     es.cx_lh = -1;
     es.cx_zoom = 1.0;
     es.realms[es.shown].styled_ver = max(es.render_all, es.realms[es.shown].render_ver);
-}
-// The parent of a node, or the host of the shadow tree it is the root of.
-fn composed_up(es: const Es&, n: i64) -> i64 {
-    let p = es.nodes[n].parent;
-    return if p >= 0 { p as i64 } else { nd_host(es, n) };
-}
-// Can marked node nd be styled on its own? Not below one that may have to
-// style what is in it, nor in a tree without styles.
-fn style_targets(es: Es&, nd: i64) -> bool {
-    if nd_from(es, nd) >= 0 { return false; }
-    var x = nd;
-    while x >= 0 && x != es.doc {
-        if x != nd && es.nodes[x].kind == NK_ELEMENT && (es.nodes[x].style < 0 || es.nodes[x].sdirty == 4 || es.nodes[x].sdirty == 5) { return false; }
-        let slot = slot_of(es, x);
-        x = if slot >= 0 { slot } else { composed_up(es, x) };
-    }
-    return true;
-}
-// Is marked node nd in the document, and not to be styled with one around it
-// or, later, by the slot it is in?
-fn style_due(es: Es&, nd: i64) -> bool {
-    var x = composed_up(es, nd);
-    while x >= 0 && x != es.doc {
-        if es.nodes[x].sdirty != 0 { return false; }
-        x = composed_up(es, x);
-    }
-    if x < 0 { return false; }
-    x = nd;
-    while x != es.doc {
-        let slot = slot_of(es, x);
-        x = if slot >= 0 { slot } else { composed_up(es, x) };
-        if es.nodes[x].sdirty == 1 { return false; }
-    }
-    return true;
-}
-// What is in a slot inherits from it, but comes after the shadow tree.
-fn style_mark_slotted(es: Es&, slot: i64) {
-    let host = nd_host(es, node_root(es, slot));
-    if host < 0 || es.nodes[host].sdirty == 1 || es.nodes[host].sdirty == 2 { return; }
-    var c = es.nodes[host].first;
-    while c >= 0 {
-        if es.nodes[c].kind == NK_ELEMENT && slot_of(es, c) == slot {
-            es.sd_nodes.push(c);
-            es.nodes[c].sdirty = 1;
-        }
-        c = es.nodes[c].next;
-    }
 }
 recursive fn style_walk(es: Es&, n: i64, forced: bool) {
     var c = es.nodes[n].first;
@@ -7424,22 +7180,6 @@ recursive fn copy_styles(es: Es&, n: i64, whole: bool, forced: bool) {
     if whole { style_tree_sig(es, tree, 0); } else { style_walk(es, tree, forced); }
     cur_style_root = was;
 }
-// Is the element in a block whose first letter has a box, or does a rule ask
-// for one now? Such a box gets its style in layout.
-fn letter_near(es: Es&, c: i64) -> bool {
-    var x = if es.letter_boxes { c } else { -1 };
-    while x >= 0 {
-        let b = es.nodes[x].box as i64;
-        if b >= 0 && b < es.boxes.len && es.boxes[b].lettered { return true; }
-        x = flat_up(es, x);
-    }
-    es.mlist.clear();
-    es.mkeys.clear();
-    es.mroots.clear();
-    es.mhosts.clear();
-    css_match_rules(es, c, atom(es, "first-letter"));
-    return es.mlist.len > 0;
-}
 recursive fn style_branch(es: Es&, c: i64, forced: bool) {
     let orig_dirty = es.nodes[c].sdirty;
     let f = forced || orig_dirty != 0 || es.nodes[c].style < 0;
@@ -7487,7 +7227,7 @@ recursive fn style_branch(es: Es&, c: i64, forced: bool) {
         }
         let nst = es.nodes[c].style;
         if po_ok {
-            if old < 0 || nst < 0 || !styles_paint_only_equal(es, c, old, nst) || es.any_letter && letter_near(es, c) {
+            if old < 0 || nst < 0 || !styles_paint_only_equal(es, c, old, nst) {
                 po_ok = false;
             } else if old != nst {
                 if po_len + 4 > 512 { po_ok = false; }
@@ -7554,7 +7294,6 @@ recursive fn style_branch(es: Es&, c: i64, forced: bool) {
         return;
     }
     if !recurse_forced && style_targeted { return; }
-    if recurse_forced && es.nodes[c].name == A_SLOT { style_mark_slotted(es, c); }
     let csh = nd_shadow(es, c);
     if csh >= 0 {
         let prev_root = cur_style_root;
@@ -7573,6 +7312,8 @@ var pe_ba_impure: bool = false;
 var psig_next: i64 = 2;
 var psig_tab: PsigSlot[2048] = [PsigSlot {}; 2048];
 var el_sh_tab: ElShareSlot[2048] = [ElShareSlot {}; 2048];
+var el_sh_parity: i32[2048] = [2; 2048];
+var sx_nth_in_anc: bool = false;
 
 fn psig_intern(es: const Es&, psig: i64, tag: i64, cls: i64, vals: i64, vars: i64) -> i64 {
     let g = es.sh_cache_gen as! i32;
@@ -7644,9 +7385,12 @@ recursive fn style_tree_sig(es: Es&, n: i64, parent_sig: i64) {
         }
         if qbody >= 0 { style_element(es, qbody); }
     }
+    var el_idx: i64 = 0;
     var c: i64 = es.nodes[n].first;
     while c >= 0 {
         if es.nodes[c].kind == NK_ELEMENT {
+            el_idx += 1;
+            let cur_par = (el_idx & 1) as! i32;
             var hit_csig: i64 = -1;
             var c_cls_known = false;
             var c_cls_atom: i64 = -1;
@@ -7693,7 +7437,9 @@ recursive fn style_tree_sig(es: Es&, n: i64, parent_sig: i64) {
                     var evict_slot: i64 = -1;
                     for _step in 8 {
                         if el_sh_tab[slot].gen != sgen { empty_slot = slot; break; }
-                        if el_sh_tab[slot].psig == p32 && el_sh_tab[slot].tag == t32 && el_sh_tab[slot].cls == cl32 {
+                        let ep = el_sh_parity[slot];
+                        if el_sh_tab[slot].psig == p32 && el_sh_tab[slot].tag == t32 && el_sh_tab[slot].cls == cl32 &&
+                           (ep == 2 || ep == cur_par) {
                             found = slot;
                             break;
                         }
@@ -7714,13 +7460,18 @@ recursive fn style_tree_sig(es: Es&, n: i64, parent_sig: i64) {
                         es.node_dependent = false;
                         es.sh_track_impure = true;
                         es.sh_impure_hit = false;
+                        sel_nth2_hit = false;
+                        sel_nth2_target = c;
                         let m0_c = es.css_moving.len;
                         let e0_c = es.css_easing.len;
                         style_under(es, c, parent_st);
+                        sel_nth2_target = -1;
                         let impure_hit = es.sh_impure_hit;
+                        let nth2_hit = sel_nth2_hit;
+                        sel_nth2_hit = false;
                         es.sh_track_impure = false;
                         if es.cq_used || es.any_parts { el_sh_active = false; el_sh_mode = 0; }
-                        else if empty_slot >= 0 && !impure_hit && !es.matched_starting && es.css_moving.len == m0_c && es.css_easing.len == e0_c {
+                        else if empty_slot >= 0 && !impure_hit && (!nth2_hit || !sx_nth_in_anc) && !es.matched_starting && es.css_moving.len == m0_c && es.css_easing.len == e0_c {
                             let st = es.nodes[c].style;
                             if st >= 0 && !es.node_dependent && es.hints.len == 0 {
                                 let ss = es.styles[st];
@@ -7732,6 +7483,7 @@ recursive fn style_tree_sig(es: Es&, n: i64, parent_sig: i64) {
                                     el_sh_tab[empty_slot].cls = cl32;
                                     el_sh_tab[empty_slot].tpl_st = st as! i32;
                                     el_sh_tab[empty_slot].csig = cs as! i32;
+                                    el_sh_parity[empty_slot] = if nth2_hit { cur_par } else { 2 };
                                     hit_csig = cs;
                                 }
                             }
@@ -7788,7 +7540,7 @@ recursive fn style_tree(es: Es&, n: i64) {
 // that aren't inherited.
 fn css_vars_start(es: Es&, up: i64) -> i64 {
     if es.regs.len == 0 { return up; }
-    css_var_add(es, CssVar { name: -2, val: -1, next: up as i32, lev: 0, how: 3 });
+    es.cvars.push(CssVar { name: -2, val: -1, next: up as i32, lev: 0, how: 3 });
     return es.cvars.len - 1;
 }
 // Full cascades need the before-change values to start new transitions.
@@ -8328,6 +8080,7 @@ recursive fn sel_record_dep_ex(es: Es&, c: i64, in_anc: bool, in_sib: bool, el_g
             let sat = simples + k * 5;
             let sk = es.sel[sat];
             if anc && sk == SK_HAS { sx_has_in_anc = true; }
+            if anc && sk == SK_NTH { sx_nth_in_anc = true; }
             if sk == SK_PSEUDO {
                 let ps = es.sel[sat + 1];
                 if anc && ps == PS_EMPTY { sx_empty_in_anc = true; }
@@ -8389,8 +8142,6 @@ recursive fn sel_record_dep_ex(es: Es&, c: i64, in_anc: bool, in_sib: bool, el_g
             if sk == SK_NOT || sk == SK_IS { sel_record_list_ex(es, es.sel[sat + 1], anc, sib, child_guarded, in_has); }
             else if sk == SK_NTH && es.sel[sat + 4] >= 0 { sel_record_list_ex(es, es.sel[sat + 4], anc, true, child_guarded, in_has); }
             else if sk == SK_HAS { sel_record_list_ex(es, es.sel[sat + 1], true, true, false, true); }
-            // What it asks of the host bears on the shadow tree.
-            else if sk == SK_HOST && es.sel[sat + 1] >= 0 { sel_record_list_ex(es, es.sel[sat + 1], true, sib, false, in_has); }
         }
         if ci + 1 < ncomp {
             if comb == '+' || comb == '~' {
@@ -8622,6 +8373,7 @@ fn css_index(es: Es&) {
     pe_a_c_has_cls = false;
     pe_a_c_has_attr = false;
     sx_sib_in_anc = false;
+    sx_nth_in_anc = false;
     sib_anc_any = false;
     sib_anc_has_tag = false;
     sib_anc_has_cls = false;
@@ -10198,7 +9950,7 @@ fn style_values(es: Es&, n: i64, text: i64, part: i64) -> i64 {
     for i in m..es.decls.len {
         let d = es.decls[i];
         if d.prop != -2 { continue; }
-        css_var_add(es, CssVar { name: d.name, val: d.v.s, next: es.styles[st].vars, lev: es.cur_key });
+        es.cvars.push(CssVar { name: d.name, val: d.v.s, next: es.styles[st].vars, lev: es.cur_key });
         es.styles[st].vars = (es.cvars.len - 1) as i32;
     }
     let head = es.styles[st].vars;
@@ -10270,7 +10022,7 @@ fn style_values(es: Es&, n: i64, text: i64, part: i64) -> i64 {
     es.cvup = prev_cvup;
     es.rand_pe = prev_rpe;
     es.decls.resize(m);
-    css_vars_cut(es, saved_vars);
+    es.cvars.resize(saved_vars);
     es.cvals.resize(es.styles[st].values);
     es.styles.resize(st);
     es.cx_node = prev_node; es.cx_st = prev_st; es.cx_lh = prev_lh;
@@ -11202,7 +10954,7 @@ fn style_decls(es: Es&, st: i64, d0: i64, dn: i64, pass: i64, imp: bool) {
                         img_taint = es.cvars[old].image_taint;
                     }
                 }
-                css_var_add(es, CssVar { name: d.name, val: d.v.s, next: es.styles[st].vars, taint: taint, image_taint: img_taint, lev: es.cur_key, scope: es.cur_root, base: d.base });
+                es.cvars.push(CssVar { name: d.name, val: d.v.s, next: es.styles[st].vars, taint: taint, image_taint: img_taint, lev: es.cur_key, scope: es.cur_root, base: d.base });
                 es.styles[st].vars = (es.cvars.len - 1) as i32;
             }
             continue;
@@ -11250,7 +11002,7 @@ fn style_keep(es: Es&, st: i64, name: i64, text: i64, source: i64 = -1) {
     // Layout reads the picture of a float's shape.
     if text >= 0 && str_eq_ascii(es, name, "shape-outside") { css_want(es, text, source, IMG_MASK); }
     if text >= 0 && str_starts_ascii(es, name, "marker") { filter_want(es, text, source, IMG_SERVER); }
-    css_var_add(es, CssVar { name: name as i32, val: text as i32, next: es.styles[st].vars, lev: es.cur_key, scope: es.cur_root });
+    es.cvars.push(CssVar { name: name as i32, val: text as i32, next: es.styles[st].vars, lev: es.cur_key, scope: es.cur_root });
     es.styles[st].vars = (es.cvars.len - 1) as i32;
     es.styles[st].has_own_kept = true;
     es.styles[st].kept_mask = es.styles[st].kept_mask | ((1 as u64) << ((name & 63) as u64));
@@ -11465,12 +11217,6 @@ fn css_var_at(es: const Es&, head: i64, name: i64) -> i64 {
             let slot = dict_or(es.root_var_at, name, -1);
             if slot >= 0 { return slot; }
             break;
-        }
-        if v == es.own_vars {
-            let slot = dict_or(es.own_var_at, name, -1);
-            if slot >= 0 { return slot; }
-            v = es.own_vars_end;
-            continue;
         }
         let x = es.cvars[v].name;
         if x == name { return v; }
@@ -12726,41 +12472,6 @@ fn css_font_vars(es: Es&, st: i64) {
     }
     es.re_resolving_font_vars = false;
 }
-fn css_untyped(es: const Es&, name: i64) -> bool {
-    if name < 0 { return true; }
-    let s = es.strs[name];
-    return s.len > 1 && es.units[s.start] as i64 == '-' && es.units[s.start + 1] as i64 == '-' &&
-        (es.regs.len == 0 || !es.reg_at.contains(name));
-}
-fn css_var_add(es: Es&, entry: CssVar) {
-    var v = entry;
-    v.kept = v.next;
-    if v.next >= 0 && css_untyped(es, es.cvars[v.next].name) { v.kept = es.cvars[v.next].kept; }
-    es.cvars.push(v);
-}
-// Drop the entries from `len` on, which only a passing scope had.
-fn css_vars_cut(es: Es&, len: i64) {
-    es.cvars.resize(len);
-    if es.own_vars >= len { es.own_vars = -1; }
-}
-// Index the declarations that win in a list that goes on at `stop`, if it is
-// long. Its entries can't change their names or their order any more. The mark
-// that css_vars_start leaves stays outside, for lookups to see.
-fn css_own_vars_index(es: Es&, head: i64, stop: i64) {
-    var n: i64 = 0;
-    var i = head;
-    while i >= 0 && i != stop && n < 24 { n += 1; i = es.cvars[i].next; }
-    if n < 24 { return; }
-    es.own_vars = head;
-    es.own_var_at.clear();
-    i = head;
-    while i >= 0 && i != stop && es.cvars[i].name != -2 {
-        let name = es.cvars[i].name;
-        if !es.own_var_at.contains(name) { es.own_var_at.insert(name, i); }
-        i = es.cvars[i].next;
-    }
-    es.own_vars_end = i;
-}
 // Work out the custom properties style st has of its own.
 fn css_vars_resolve(es: Es&, st: i64) {
     let parent = es.styles[st].parent;
@@ -12779,7 +12490,6 @@ fn css_vars_resolve(es: Es&, st: i64) {
             i = es.cvars[i].next;
         }
     }
-    else { css_own_vars_index(es, head, stop); }
     es.sub_node = es.styles[st].node;
     es.cvup = stop;
     es.reg_st = st;
@@ -13638,14 +13348,12 @@ fn style_blockify(es: Es&, st: i64) {
 // pair and the inner one in hexadecimal, then who they are for (from CLDR 49).
 const LANG_QUOTES = "=00ab00bb00ab00bb fr hy oc yav =00ab00bb20182019 ady dua el-polyton kbd ksf nb nn no rw =00ab00bb201c201d ast blo bm br ca cv dyo el es-us eu ewo ie it kab kk lij mg mua nnh pms pt-ao pt-ch pt-cv pt-gq pt-gw pt-lu pt-mo pt-mz pt-pt pt-st pt-tl sc sg ti =00ab00bb201d201c fr-ca =00ab00bb201e201c bas be bua ky os ru sah tyv uk =00ab00bb201e201d shi zgh =00ab00bb2039203a am az-cyrl fa fr-ch gsw jgo kkj mzn rm wae =00bb00ab203a2039 kk-arab ug =2018201920182019 nl =20182019201c201d fur ia ti-er =201c2019201c201d st =201c201d00ab00bb eo =201c201d20182019 ff-adlm uz-arab uz-cyrl =201c201d20192018 uz =201c201d201c201d tk tn =201d201c20192018 ar lld syr ur =201d201d20192019 fi he lag rn se sn sv yi =201e201c00ab00bb ka =201e201c201a2018 bs-cyrl cs de dsb et hr hsb is ksh lb luy mk nds sk sl =201e201c201e201c bg lt prg =201e201d00ab00bb nmg pl ro =201e201d00bb00ab hu szl =201e201d20182019 bs =201e201d20192019 sr =201e201d201a2019 agq ff =300c300d300e300f ja yue zh-hant zh-hk zh-mo zh-tw";
 var quotes_lang: i64 = -1;
-var quotes_gen: i64 = -1;   // a collection can free its text
 var quotes_now: i64[4] = [0x201C, 0x201D, 0x2018, 0x2019];
 // Leaves the marks for a language in quotes_now: its own, or those of the
 // tag without its last parts.
 fn quotes_for(es: Es&, lang: i64) {
-    if lang == quotes_lang && es.sh_cache_gen == quotes_gen { return; }
+    if lang == quotes_lang { return; }
     quotes_lang = lang;
-    quotes_gen = es.sh_cache_gen;
     quotes_now = [0x201C, 0x201D, 0x2018, 0x2019];
     if lang < 0 { return; }
     let all = LANG_QUOTES;
@@ -13677,7 +13385,6 @@ fn quotes_for(es: Es&, lang: i64) {
 fn css_quote(es: Es&, st: i64, w: i64) -> i64 {
     let open = str_eq_ascii(es, w, "open-quote");
     let close = str_eq_ascii(es, w, "close-quote");
-    es.keep_taint += 1;
     if str_eq_ascii(es, w, "no-open-quote") { es.quote_at += 1; return -1; }
     if str_eq_ascii(es, w, "no-close-quote") { es.quote_at = max(0, es.quote_at - 1); return -1; }
     if !open && !close { return -1; }

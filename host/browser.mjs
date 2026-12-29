@@ -21,9 +21,9 @@ class Ports {
     if (data.out) { this.#at.delete(data.out); this.#held.set(data.out, data.queue.map(m => ({ id: data.out, data: m }))); }
     else if (data.in) {
       this.#at.set(data.in, engine);
-      for (const m of this.#held.get(data.in) ?? []) engine.message('port', m);
+      for (const m of this.#held.get(data.in) ?? []) engine.fetched(-1, { port: m });
       this.#held.delete(data.in);
-    } else if (data.to) this.#send({ id: data.to, plain: data.plain, data: data.data, bytes: data.bytes });
+    } else if (data.to) this.#send({ id: data.to, data: data.data });
     else if (data.closed) this.#send({ id: data.closed, closed: true });
     // the other end of a port that left may still be where it was made
     if (data.out && data.other) this.#at.set(data.other, engine);
@@ -36,9 +36,8 @@ class Ports {
   }
   #send(m) {
     const engine = this.#at.get(m.id);
-    if (engine) { engine.message('port', m); return; }
-    m.bytes?.keep?.();
-    if (this.#held.has(m.id)) this.#held.get(m.id).push(m);
+    if (engine) engine.fetched(-1, { port: m });
+    else if (this.#held.has(m.id)) this.#held.get(m.id).push(m);
     else this.#held.set(m.id, [m]);
   }
 }
@@ -413,12 +412,12 @@ export class Browser {
     for (const p of this.#pages.values()) if (matches(p)) for (const f of p.main.tree()) {
       if (f.originKey === originKey && f.engine) {
         const owner = f.engine.owner ?? f.engine;
-        if (!sent.has(owner)) { sent.add(owner); f.engine.message('broadcast', message); }
+        if (!sent.has(owner)) { sent.add(owner); f.engine.fetched(-1, { broadcast: message }); }
       }
       for (const w of f.workers.values()) for (const n of w.allWorkers()) {
         if (n.originKey === originKey && n.engine) {
           const owner = n.engine.owner ?? n.engine;
-          if (!sent.has(owner)) { sent.add(owner); n.engine.message('broadcast', message); }
+          if (!sent.has(owner)) { sent.add(owner); n.engine.fetched(-1, { broadcast: message }); }
         }
       }
     }
@@ -521,19 +520,69 @@ export class Browser {
   }
 
   // ------------------------------------------------------------ messages
-  async receive(text) {
+  receive(text) {
     let m;
-    try { m = JSON.parse(text); } catch { this.send({ error: { code: -32700, message: 'Message must be a valid JSON' } }); return; }
+    if (typeof text === 'string') {
+      try { m = JSON.parse(text); } catch { this.send({ error: { code: -32700, message: 'Message must be a valid JSON' } }); return; }
+    } else m = text;
+    if (m === null) { this.send({error:{code:-32600, message:'Invalid request'}}); return; }
     const { id, method, params = {}, sessionId } = m;
-    const base = sessionId ? { id, sessionId } : { id };
-    let replied = false;
-    const reply = result => { if (!replied) { replied = true; this.send({ ...base, result }); } };
+    const response = {id};
+    let page = null;
+    if (sessionId) {
+      response.sessionId = sessionId;
+      page = this.#sessions.get(sessionId);
+      // A browser session has a null target. Only a missing session is invalid.
+      if (page === undefined) {
+        response.error = { code: -32001, message: 'Session with given id not found.' };
+        this.send(response);
+        return;
+      }
+    }
     try {
-      if (sessionId && !this.#sessions.has(sessionId)) throw Object.assign(new Error('Session with given id not found.'), { code: -32001 });
-      const page = sessionId ? this.#sessions.get(sessionId) : null;
-      reply(await (this.#handle(method, params, page, sessionId) ?? page?.handle(method, params, sessionId, reply) ?? Promise.reject(Object.assign(new Error(`'${method}' wasn't found`), { code: -32601 }))));
+      // These domains belong entirely to the target and never reply early.
+      if (page && typeof method === 'string' &&
+          (method.startsWith('Runtime.') || method.startsWith('Input.') || method.startsWith('DOM.')))
+        return this.#respond(response, page.handle(method, params, sessionId));
+      return this.#receiveOther(response, method, params, page, sessionId);
+    } catch (e) { this.#error(response, e); }
+  }
+  #respond(response, pending) {
+    if (pending && typeof pending.then === 'function') {
+      pending.then(
+        result => { response.result = result; this.send(response); },
+        e => { this.#error(response, e); }
+      );
+      return;
+    }
+    response.result = pending;
+    this.send(response);
+  }
+  #error(response, e) {
+    let code = -32000;
+    if (e.code && Number.isInteger(e.code)) code = e.code;
+    response.error = {code, message:e.message};
+    this.send(response);
+  }
+  // Navigation and tool calls can reply before the command finishes.
+  #receiveOther(response, method, params, page, sessionId) {
+    let replied = false;
+    const reply = result => {
+      if (replied) return;
+      replied = true;
+      response.result = result;
+      this.send(response);
+    };
+    try {
+      const pending = this.#handle(method, params, page, sessionId) ?? page?.handle(method, params, sessionId, reply);
+      if (pending == null) throw Object.assign(new Error(`'${method}' wasn't found`), { code: -32601 });
+      if (typeof pending.then === 'function') {
+        pending.then(reply, e => { if (!replied) this.#error(response, e); });
+      } else {
+        reply(pending);
+      }
     } catch (e) {
-      if (!replied) this.send({ ...base, error: { code: e.code && Number.isInteger(e.code) ? e.code : -32000, message: e.message } });
+      if (!replied) this.#error(response, e);
     }
   }
   // Same-origin frames and some popups share one engine. Query it once

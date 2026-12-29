@@ -12,7 +12,7 @@ fn valid_heap_class(cls: i64) -> bool {
         cls == OC_BOUND || cls == OC_ERROR || cls == OC_BOOLEAN || cls == OC_NUMBER ||
         cls == OC_STRING || cls == OC_SYMBOL || cls == OC_DATE || cls == OC_ARGUMENTS ||
         cls == OC_ITER || cls == OC_REGEXP || cls == OC_HOST || cls == OC_PROXY ||
-        cls == OC_BUFFER || cls == OC_DATAVIEW || cls == OC_NODE || gc_is_collection(cls);
+        cls == OC_BUFFER || cls == OC_NODE || gc_is_collection(cls);
 }
 
 // Most saved bindings point to an object or a string. Store the kind
@@ -249,7 +249,7 @@ fn prelude_encode_heap(es: Es&, base: PreludeBase, sec3: u8[>..]&) -> bool {
 // Append the pre-recorded embedded-frame seed so the first iframe avoids
 // re-executing web.js at runtime. Any extra units/strings/symbols created
 // while initializing the temporary seed realm are encoded ahead of the seed.
-fn prelude_append_seed(es: const Es&, prev_units: i64, prev_strs: i64, prev_syms: i64, prev_bigs: i64, sec3: u8[>..]&) -> bool {
+fn prelude_append_seed(es: const Es&, prev_units: i64, prev_strs: i64, prev_syms: i64, sec3: u8[>..]&) -> bool {
     if !es.seed_valid || es.seed_objs.len == 0 || es.seed_doc_idx < 0 {
         sec3.push(0);
         return false;
@@ -284,7 +284,6 @@ fn prelude_append_seed(es: const Es&, prev_units: i64, prev_strs: i64, prev_syms
         }
         enc_uv(sec3, ((desc + 1) << 3) | ((es.syms[id].private_kind as i64) << 1) | hidden);
     }
-    enc_bigs(es, prev_bigs, sec3);
     enc_sv(sec3, es.seed_hooks);
     enc_sv(sec3, es.seed_doc_idx);
     for i in INTRINSICS { enc_sv(sec3, es.seed_intrinsics[i] as i64); }
@@ -646,7 +645,6 @@ fn prelude_load(es: Es&, base: PreludeBase) -> bool {
                     es.syms[id] = Sym { desc: desc, private_kind: ((tag >> 1) & 3) as! u8 };
                     if hidden && desc >= 0 { es.hidden_syms.insert(desc, id); }
                 }
-                dec_bigs(es, src, r);
                 es.seed_hooks = dec_sv(src, r);
                 es.seed_doc_idx = dec_sv(src, r);
                 for i in INTRINSICS { es.seed_intrinsics[i] = dec_sv(src, r) as i32; }
@@ -790,11 +788,11 @@ fn prelude_load(es: Es&, base: PreludeBase) -> bool {
             es.gc_base_env_vals = es.env_vals.len;
             es.gc_base_maptabs = es.maptabs.len;
             es.gc_base_mapents = es.mapents.len;
-            es.gc_base_bigs = es.bigs.len;
             es.map_rehashed = false;
         }
         es.recent_text.clear();
         gc_budget(es);
+        discard_section(raw);
     }
     return true;
 }

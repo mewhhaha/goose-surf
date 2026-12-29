@@ -45,6 +45,8 @@ const PS_PLAYING: i64 = 52; const PS_PAUSED: i64 = 53; const PS_SEEKING: i64 = 5
 var ever_parsed_host: bool = false;
 var ever_parsed_context: bool = false;   // :host-context()
 var ever_parsed_state: bool = false;
+var sel_nth2_target: i64 = -1;
+var sel_nth2_hit: bool = false;
 
 // mode: 1 inside :has(), 2 a single compound, 4 without pseudo-elements.
 const SP_PICKER: i64 = 64; // in SelP.mode: inside of a :not() or :is() on ::picker(select)
@@ -251,19 +253,24 @@ recursive fn has_record_gated_compound(es: Es&, soff: i64, ns: i64) {
             }
         } else if kind == SK_LANG || kind == SK_DIR || kind == SK_STATE {
             es.has_gate_state = true;
-        } else if kind == SK_HOST || kind == SK_PICKER || kind == SK_WAY || kind == SK_VT || kind == SK_HAS {
+        } else if kind == SK_HOST || kind == SK_PICKER || kind == SK_WAY || kind == SK_VT {
             es.has_gate_any = true;
         }
     }
 }
 recursive fn has_record_gated_list(es: Es&, l: i64) {
     for j in es.sel[l] as i64 {
-        has_record_gated_complex(es, es.sel[l + 1 + j] as i64);
+        let c = es.sel[l + 1 + j] as i64;
+        let nc = es.sel[c + 2] as i64;
+        for k in nc {
+            let cs = es.sel[c + 3 + k * 3 + 1] as i64;
+            let cns = es.sel[c + 3 + k * 3 + 2] as i64;
+            has_record_gated_compound(es, cs, cns);
+        }
     }
 }
-recursive fn has_record_gated_complex(es: Es&, c: i64) {
+fn has_record_gated_complex(es: Es&, c: i64) {
     let nc = es.sel[c + 2] as i64;
-    if nc > 1 { es.has_gate_wide = true; }
     for k in nc {
         let cs = es.sel[c + 3 + k * 3 + 1] as i64;
         let cns = es.sel[c + 3 + k * 3 + 2] as i64;
@@ -1493,7 +1500,7 @@ fn is_css_space(c: i64) -> bool { return c == 32 || c == 9 || c == 10 || c == 13
 fn sel_attr(es: const Es&, n: i64, lower: i64, op: i64, val: i64, d: i64) -> bool {
     // Connected nodes follow their current document, even after adoption.
     let html = es.nodes[n].ns == 0 && (!es.has_xml_docs ||
-        (es.nodes[node_outer_root(es, n)].state & (NS_XML_DOC as u16)) == 0);
+        (es.nodes[node_root(es, n)].state & (NS_XML_DOC as u16)) == 0);
     var name = lower;
     if !html { name = d / 256; }
     let ci = (d & AS_FOLD) != 0 || ((d & AS_HTML) != 0 && html);
@@ -1522,25 +1529,31 @@ fn attr_matches(es: const Es&, v: i64, op: i64, val: i64, ci: bool) -> bool {
     while i + wl <= vl { if units_at(es, v, i, val, ci) { return true; } i += 1; }
     return false;
 }
-// The last place asked for, among all elements [0] and among those of one type [1].
 var nth_ver: i64 = -1;
-var nth_key: i64[2] = [-1; 2];
-var nth_last: NthOf[2] = [NthOf { scope: -1 }; 2];
+var nth_parent: i64 = -1;
+var nth_node: i64 = -1;
+var nth_idx: i64 = 0;
+var nth_total: i64 = -1;
+var ntht_ver: i64 = -1;
+var ntht_parent: i64 = -1;
+var ntht_name: i64 = -1;
+var ntht_ns: i64 = -1;
+var ntht_node: i64 = -1;
+var ntht_idx: i64 = 0;
+var ntht_total: i64 = -1;
 
 fn same_type(es: const Es&, a: i64, b: i64) -> bool { return es.nodes[a].name == es.nodes[b].name && es.nodes[a].ns == es.nodes[b].ns; }
 fn nth_forget(es: Es&) {
     es.nth_keep = false;
     if es.nth_told.count > 0 { es.nth_told.clear(); }
 }
-// Does element n count c, one of its siblings?
-recursive fn nth_counts(es: Es&, n: i64, c: i64, typed: bool, of: i64, scope: i64) -> bool {
-    if es.nodes[c].kind != NK_ELEMENT { return false; }
-    if of >= 0 { return sel_list_match(es, c, of, scope); }
-    return !typed || same_type(es, c, n);
-}
-// The place of element n among the siblings it counts. The last answer for
-// them is where the next count can stop.
-recursive fn nth_place(es: Es&, n: i64, was: NthOf&, typed: bool, of: i64, scope: i64, back: bool) -> i64 {
+// The place of element n, which fits list `of`, among its siblings that do.
+// The last answer for a parent and list is where the next count can stop.
+recursive fn nth_of_place(es: Es&, n: i64, of: i64, scope: i64, back: bool) -> i64 {
+    let key = ((es.nodes[n].parent as i64) << 32) | of;
+    var was = NthOf { scope: scope };
+    let kept = es.nth_told.get(key);
+    if kept { if kept.scope == scope { was = kept; } }
     var place: i64 = 1;
     if n == was.node { place = was.place; }
     else {
@@ -1550,11 +1563,11 @@ recursive fn nth_place(es: Es&, n: i64, was: NthOf&, typed: bool, of: i64, scope
         var after: i64 = 0;
         while c >= 0 {
             if c == was.node { place += was.place; break; }
-            if nth_counts(es, n, c, typed, of, scope) { place += 1; }
+            if es.nodes[c].kind == NK_ELEMENT && sel_list_match(es, c, of, scope) { place += 1; }
             c = es.nodes[c].prev;
             if f < 0 { continue; }
             if f == was.node { place = was.place - after - 1; break; }
-            if nth_counts(es, n, f, typed, of, scope) { after += 1; }
+            if es.nodes[f].kind == NK_ELEMENT && sel_list_match(es, f, of, scope) { after += 1; }
             f = es.nodes[f].next;
         }
     }
@@ -1562,52 +1575,14 @@ recursive fn nth_place(es: Es&, n: i64, was: NthOf&, typed: bool, of: i64, scope
         was.total = place;
         var c = es.nodes[n].next as i64;
         while c >= 0 {
-            if nth_counts(es, n, c, typed, of, scope) { was.total += 1; }
+            if es.nodes[c].kind == NK_ELEMENT && sel_list_match(es, c, of, scope) { was.total += 1; }
             c = es.nodes[c].next;
         }
     }
     was.node = n;
     was.place = place;
+    if es.nth_keep { es.nth_told.insert(key, was); }
     return if back { was.total - place + 1 } else { place };
-}
-recursive fn nth_of_place(es: Es&, n: i64, of: i64, scope: i64, back: bool) -> i64 {
-    let key = ((es.nodes[n].parent as i64) << 32) | of;
-    var was = NthOf { scope: scope };
-    let kept = es.nth_told.get(key);
-    if kept { if kept.scope == scope { was = kept; } }
-    let place = nth_place(es, n, was, false, of, scope, back);
-    es.nth_told.insert(key, was);
-    return place;
-}
-const NTH_SHORT: i64 = 8; // up to here a new count costs no more than keeping the last
-const NTH_MOST: i64 = 1024;
-// The same without a list. Going through a tree comes back to a parent after
-// what is in each child, so in a pass the places in long parents are kept.
-fn nth_plain_place(es: Es&, n: i64, typed: bool, back: bool) -> i64 {
-    // No list is at either of these: selectors never take 2 GiB.
-    let which = if typed { 0x80000000 | (es.nodes[n].name as i64) } else { 0x7fffffff };
-    let key = ((es.nodes[n].parent as i64) << 32) | which;
-    let i = if typed { 1 } else { 0 };
-    if nth_ver != es.dom_ver {
-        nth_ver = es.dom_ver;
-        nth_key = [-1; 2];
-    }
-    if nth_key[i] != key {
-        let last = nth_last[i];
-        if es.nth_keep && nth_key[i] >= 0 && (last.place > NTH_SHORT || last.total > NTH_SHORT) {
-            if es.nth_told.count >= NTH_MOST { es.nth_told.clear(); }
-            es.nth_told.insert(nth_key[i], last);
-        }
-        nth_key[i] = key;
-        nth_last[i] = NthOf { scope: -1 };
-        if es.nth_keep && es.nth_told.count > 0 {
-            let kept = es.nth_told.get(key);
-            if kept { nth_last[i] = kept; }
-        }
-    }
-    // The key has the name of a type, but not its namespace.
-    if typed && nth_last[i].node >= 0 && !same_type(es, nth_last[i].node, n) { nth_last[i] = NthOf { scope: -1 }; }
-    return nth_place(es, n, nth_last[i], typed, -1, -1, back);
 }
 recursive fn sel_nth(es: Es&, n: i64, a: i64, b: i64, kind: i64, of: i64, scope: i64) -> bool {
     if of >= 0 && !sel_list_match(es, n, of, scope) { return false; }
@@ -1615,20 +1590,99 @@ recursive fn sel_nth(es: Es&, n: i64, a: i64, b: i64, kind: i64, of: i64, scope:
     let back = kind == 1 || kind == 3;
     let typed = kind >= 2;
     let p = es.nodes[n].parent;
-    let first = a == 0 && b == 1;
-    if of < 0 && p >= 0 && !first {
-        idx = nth_plain_place(es, n, typed, back);
-    } else if of >= 0 && es.nth_keep && p >= 0 && es.part_owner < 0 && es.vt_now < 0 {
+    if of < 0 && p >= 0 {
+        if !typed {
+            var fwd: i64 = 1;
+            if nth_ver == es.dom_ver && nth_parent == p {
+                if n == nth_node { fwd = nth_idx; }
+                else if prev_el(es, es.nodes[n].prev) == nth_node { fwd = nth_idx + 1; }
+                else if next_el(es, es.nodes[n].next) == nth_node { fwd = nth_idx - 1; }
+                else {
+                    var c = es.nodes[n].prev;
+                    while c >= 0 {
+                        if es.nodes[c].kind == NK_ELEMENT { fwd += 1; }
+                        c = es.nodes[c].prev;
+                    }
+                }
+                nth_node = n;
+                nth_idx = fwd;
+            } else {
+                var c = es.nodes[n].prev;
+                while c >= 0 {
+                    if es.nodes[c].kind == NK_ELEMENT { fwd += 1; }
+                    c = es.nodes[c].prev;
+                }
+                nth_ver = es.dom_ver;
+                nth_parent = p;
+                nth_node = n;
+                nth_idx = fwd;
+                nth_total = -1;
+            }
+            if !back { idx = fwd; }
+            else {
+                if nth_total < 0 {
+                    var rem: i64 = 0;
+                    var c = es.nodes[n].next;
+                    while c >= 0 {
+                        if es.nodes[c].kind == NK_ELEMENT { rem += 1; }
+                        c = es.nodes[c].next;
+                    }
+                    nth_total = fwd + rem;
+                }
+                idx = nth_total - fwd + 1;
+            }
+        } else {
+            let nm = es.nodes[n].name;
+            let ns = es.nodes[n].ns;
+            var fwd: i64 = 1;
+            if ntht_ver == es.dom_ver && ntht_parent == p && ntht_name == nm && ntht_ns == ns {
+                if n == ntht_node { fwd = ntht_idx; }
+                else {
+                    var c = es.nodes[n].prev;
+                    while c >= 0 {
+                        if c == ntht_node { fwd += ntht_idx; break; }
+                        if es.nodes[c].kind == NK_ELEMENT && es.nodes[c].name == nm && es.nodes[c].ns == ns { fwd += 1; }
+                        c = es.nodes[c].prev;
+                    }
+                }
+                ntht_node = n;
+                ntht_idx = fwd;
+            } else {
+                var c = es.nodes[n].prev;
+                while c >= 0 {
+                    if es.nodes[c].kind == NK_ELEMENT && es.nodes[c].name == nm && es.nodes[c].ns == ns { fwd += 1; }
+                    c = es.nodes[c].prev;
+                }
+                ntht_ver = es.dom_ver;
+                ntht_parent = p;
+                ntht_name = nm;
+                ntht_ns = ns;
+                ntht_node = n;
+                ntht_idx = fwd;
+                ntht_total = -1;
+            }
+            if !back { idx = fwd; }
+            else {
+                if ntht_total < 0 {
+                    var rem: i64 = 0;
+                    var c = es.nodes[n].next;
+                    while c >= 0 {
+                        if es.nodes[c].kind == NK_ELEMENT && es.nodes[c].name == nm && es.nodes[c].ns == ns { rem += 1; }
+                        c = es.nodes[c].next;
+                    }
+                    ntht_total = fwd + rem;
+                }
+                idx = ntht_total - fwd + 1;
+            }
+        }
+    } else if es.nth_keep && p >= 0 && es.part_owner < 0 && es.vt_now < 0 {
         idx = nth_of_place(es, n, of, scope, back);
     } else {
         var c = n;
         loop {
             if back { c = es.nodes[c].next; } else { c = es.nodes[c].prev; }
             if c < 0 { break; }
-            if nth_counts(es, n, c, typed, of, scope) {
-                if first { return false; }
-                idx += 1;
-            }
+            if es.nodes[c].kind == NK_ELEMENT && (!typed || same_type(es, c, n)) && (of < 0 || sel_list_match(es, c, of, scope)) { idx += 1; }
         }
     }
     let d = idx - b;
@@ -1821,12 +1875,6 @@ fn control_value(es: Es&, n: i64) -> i64 {
     if v < 0 { return A_EMPTY; }
     return v;
 }
-// An index is checked against the length its array had before the calls in
-// the index ran. A call that may add to the array has to stand before it.
-fn control_empty(es: Es&, n: i64) -> bool {
-    let v = control_value(es, n);
-    return es.strs[v].len == 0;
-}
 // Once a control is edited, the forms layer supplies its complete
 // ValidityState. Keep the interaction flag separate from the result so
 // :user-invalid cannot match a required control on first paint.
@@ -1942,7 +1990,7 @@ fn sel_control_validity(es: Es&, n: i64) -> i64 {
                 if v == A_EMPTY { return 2; }
                 if v < 0 { let t = option_text(es, option); if es.strs[t].len == 0 { return 2; } }
             }
-        } else if control_empty(es, n) { return 2; }
+        } else if es.strs[control_value(es, n)].len == 0 { return 2; }
     }
     if sel_range(es, n) == 2 { return 2; }
     return 1;
@@ -2015,7 +2063,7 @@ fn sel_pseudo(es: Es&, n: i64, id: i64, scope: i64) -> bool {
         PS_OPTIONAL => { return (nm == A_INPUT_TAG || nm == A_SELECT || nm == A_TEXTAREA) && !(can_require(es, n) && attr_has(es, n, A_REQUIRED)); },
         PS_READ_WRITE => { return sel_writable(es, n); },
         PS_READ_ONLY => { return !sel_writable(es, n); },
-        PS_PLACEHOLDER => { return is_text_control(es, n) && attr_has(es, n, A_PLACEHOLDER) && control_empty(es, n); },
+        PS_PLACEHOLDER => { return is_text_control(es, n) && attr_has(es, n, A_PLACEHOLDER) && es.strs[control_value(es, n)].len == 0; },
         PS_SCOPE => { if scope >= 0 && es.nodes[scope].kind == NK_ELEMENT { return n == scope; } let p = es.nodes[n].parent; return p >= 0 && es.nodes[p].kind == NK_DOCUMENT; },
         PS_INDETERMINATE => { return (es.nodes[n].state & NS_INDETERMINATE) != 0 || (es.nodes[n].ns == 0 && str_eq_ascii(es, nm, "progress") && !attr_has(es, n, A_VALUE_ATTR)); },
         PS_ALWAYS => { return true; },
@@ -2346,8 +2394,7 @@ recursive fn auto_rtl(es: Es&, n: i64) -> bool {
     if is_el(es, n, A_TEXTAREA) || is_el(es, n, A_INPUT_TAG) {
         if is_el(es, n, A_INPUT_TAG) && ((!is_text_control(es, n) && !input_type_is(es, n, "hidden") && !input_type_is(es, n, "submit") && !input_type_is(es, n, "reset") && !input_type_is(es, n, "button")) ||
             input_type_is(es, n, "number") || input_type_is(es, n, "date") || input_type_is(es, n, "month") || input_type_is(es, n, "week") || input_type_is(es, n, "time") || input_type_is(es, n, "datetime-local")) { return false; }
-        let value = control_value(es, n);
-        let v = es.strs[value];
+        let v = es.strs[control_value(es, n)];
         return units_dir(es, v.start, v.start + v.len) == 1;
     }
     if is_el(es, n, A_SLOT) {
@@ -2372,7 +2419,7 @@ recursive fn text_dir(es: Es&, n: i64) -> i64 {
 }
 // Does a type selector match element n in any letter case?
 fn tag_folds(es: const Es&, n: i64) -> bool {
-    return es.nodes[n].ns == 0 && (!es.has_xml_docs || (es.nodes[node_outer_root(es, n)].state & (NS_XML_DOC as u16)) == 0);
+    return es.nodes[n].ns == 0 && (!es.has_xml_docs || (es.nodes[node_root(es, n)].state & (NS_XML_DOC as u16)) == 0);
 }
 recursive fn sel_simple(es: Es&, n: i64, at: i64, scope: i64) -> bool {
     let a = es.sel[at + 1];
@@ -2416,7 +2463,16 @@ recursive fn sel_simple(es: Es&, n: i64, at: i64, scope: i64) -> bool {
         },
         SK_NOT => { return !sel_list_match(es, n, a, scope); },
         SK_IS => { return sel_list_match(es, n, a, scope); },
-        SK_NTH => { if es.sh_track_impure { es.sh_impure_hit = true; } return sel_nth(es, n, a, es.sel[at + 2], es.sel[at + 3], es.sel[at + 4], scope); },
+        SK_NTH => {
+            if es.sh_track_impure {
+                if n == sel_nth2_target && a == 2 && (es.sel[at + 2] == 0 || es.sel[at + 2] == 1) && es.sel[at + 3] == 0 && es.sel[at + 4] < 0 {
+                    sel_nth2_hit = true;
+                } else {
+                    es.sh_impure_hit = true;
+                }
+            }
+            return sel_nth(es, n, a, es.sel[at + 2], es.sel[at + 3], es.sel[at + 4], scope);
+        },
         SK_HAS => { if es.sh_track_impure { es.sh_impure_hit = true; } let was = es.sel_anchor; es.sel_anchor = n; let hit = has_kept(es, n, a, scope); es.sel_anchor = was; return hit; },
         // Only host_fit() sees an element as a host.
         SK_HOST => { return false; },
@@ -2668,9 +2724,12 @@ recursive fn sel_complex(es: Es&, n: i64, c: i64, i: i64, scope: i64) -> bool {
             } else if sk == SK_IS && !es.sh_impure_hit {
                 // Mostly a list of tags. Trying it first keeps a chain of
                 // these from searching the ancestors of every ancestor.
+                let prev_nth2 = sel_nth2_hit;
+                sel_nth2_hit = false;
                 let hit = sel_simple(es, n, sat, scope);
-                let impure = es.sh_impure_hit;
+                let impure = es.sh_impure_hit || sel_nth2_hit;
                 es.sh_impure_hit = false;
+                sel_nth2_hit = prev_nth2;
                 if !hit && !impure { return false; }
                 if impure { deferred_impure = true; }
             } else {
@@ -2830,7 +2889,7 @@ recursive fn sel_query(es: Es&, root: i64, l: i64, all: bool) {
             }
         }
     }
-    es.nth_keep = true;
+    es.nth_keep = es.sx_nth_of;
     var n = node_next(es, top, top);
     while n >= 0 {
         if es.nodes[n].kind == NK_ELEMENT && sel_list_match(es, n, l, root) {

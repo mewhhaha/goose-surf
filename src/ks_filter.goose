@@ -635,7 +635,7 @@ fn fx_blur_line(es: Es&, at: i64, n: i64, step: i64, sigma: f64) {
         return;
     }
     // three times an average is near enough, and as fast for any size
-    let d = floor(min(sigma, 1.0e9) * 3.0 * 2.5066282746310002 / 4.0 + 0.5) as! i64;
+    let d = floor(sigma * 3.0 * 2.5066282746310002 / 4.0 + 0.5) as! i64;
     for i in n * 8 { es.acc.push(0.0); }
     for j in 4 {
         for i in n { es.acc[i] = es.fpx[at + i * step + j] as f64; }

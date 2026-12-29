@@ -50,8 +50,4 @@ server.on('upgrade', (request, socket, head) => {
   connection.onclose = () => browser.close();
 });
 
-server.listen(Number(values.port), values.host, () => {
-  // As in the native host, an error over one page leaves the others alone.
-  process.on('uncaughtException', error => console.error('Uncaught', error?.stack ?? error));
-  console.log(`kitesurf-goose listening on ws://${values.host}:${server.address().port}/devtools/browser`);
-});
+server.listen(Number(values.port), values.host, () => console.log(`kitesurf-goose listening on ws://${values.host}:${server.address().port}/devtools/browser`));

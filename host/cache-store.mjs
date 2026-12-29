@@ -139,14 +139,6 @@ export class CacheStore {
   }
 }
 
-// Contents of files go between page and host as JSON in JSON, where a byte can
-// take seven. If the start shows that they need much more room that way, they
-// go as base64, which takes a third more.
-export const betterAsBase64 = bytes => {
-  if (bytes.length < 1024) return false;
-  const start = bytes.slice(0, 4096), sent = JSON.stringify(JSON.stringify(start));
-  return sent.length + sent.replace(/[\0-\x7f]+/g, '').length > start.length * 1.5;
-};
 // The origin private file systems of one browser context, a tree per origin
 // and storage site. A standalone document uses the same operations locally.
 // File contents are binary strings. An open writable stream shares its file's
@@ -172,15 +164,6 @@ export class OpfsStore {
     else lock.node.writers--;
   }
 
-  // The same for a document or worker in another process.
-  askFor(owner, origin, site, data) {
-    if (data.base64) {
-      try { data = {...data, data:atob(data.data)}; }
-      catch { return {error:'InvalidStateError'}; }
-    }
-    const r = this.ask(owner, origin, site, data), bytes = r.value?.data;
-    return bytes && betterAsBase64(bytes) ? {value:{...r.value, data:btoa(bytes), base64:true}} : r;
-  }
   ask(owner, origin, site, data) {
     if (!origin || origin === 'null') return {error:'SecurityError'};
     const {op, path, name, kind, id} = data;
