@@ -221,12 +221,7 @@ function getDirectionality(element) {
 //@{
 
 function getNodeIndex(node) {
-    var ret = 0;
-    while (node.previousSibling) {
-        ret++;
-        node = node.previousSibling;
-    }
-    return ret;
+    return nodeIndex(node);
 }
 
 // "The length of a Node node is the following, depending on node:
@@ -298,7 +293,11 @@ function getPosition(nodeA, offsetA, nodeB, offsetB) {
         }
 
         // "If the index of child is less than offset A, return after."
-        if (getNodeIndex(child) < offsetA) {
+        //
+        // Compare with the child at the offset. Counting siblings for every
+        // node of a range takes quadratic time.
+        var next = nodeA.childNodes[offsetA];
+        if (!next || isBefore(child, next)) {
             return "after";
         }
     }
@@ -308,28 +307,34 @@ function getPosition(nodeA, offsetA, nodeB, offsetB) {
 }
 
 /**
- * Returns the furthest ancestor of a Node as defined by DOM Range.
- */
-function getFurthestAncestor(node) {
-    var root = node;
-    while (root.parentNode != null) {
-        root = root.parentNode;
-    }
-    return root;
-}
-
-/**
  * "contained" as defined by DOM Range: "A Node node is contained in a range
  * range if node's furthest ancestor is the same as range's root, and (node, 0)
  * is after range's start, and (node, length of node) is before range's end."
  */
 function isContained(node, range) {
-    var pos1 = getPosition(node, 0, range.startContainer, range.startOffset);
-    var pos2 = getPosition(node, getNodeLength(node), range.endContainer, range.endOffset);
+    var start = range.startContainer, end = range.endContainer;
 
-    return getFurthestAncestor(node) == getFurthestAncestor(range.startContainer)
-        && pos1 == "after"
-        && pos2 == "before";
+    // (node, 0) is after a boundary point in an ancestor if node is in the
+    // child at its offset or in a later one.
+    var fromStart = start.compareDocumentPosition(node);
+    if (!(fromStart & Node.DOCUMENT_POSITION_FOLLOWING)
+    || fromStart & Node.DOCUMENT_POSITION_DISCONNECTED) {
+        return false;
+    }
+    if (fromStart & Node.DOCUMENT_POSITION_CONTAINED_BY) {
+        var first = start.childNodes[range.startOffset];
+        if (!first || isBefore(node, first)) {
+            return false;
+        }
+    }
+
+    var fromEnd = end.compareDocumentPosition(node);
+    if (fromEnd & Node.DOCUMENT_POSITION_CONTAINED_BY) {
+        var after = end.childNodes[range.endOffset];
+        return !after || isBefore(node, after);
+    }
+    return Boolean(fromEnd & Node.DOCUMENT_POSITION_PRECEDING)
+        && !(fromEnd & Node.DOCUMENT_POSITION_CONTAINS);
 }
 
 /**
@@ -364,8 +369,11 @@ function getContainedNodes(range, condition) {
     }
 
     var nodeList = [];
-    while (node && (!stop || isBefore(node, stop))) {
-        if (isContained(node, range)
+    // The walk stays between the boundary points, so the only nodes that
+    // aren't contained are those around the end.
+    var end = range.endContainer;
+    while (node && node != stop) {
+        if (!node.contains(end)
         && condition(node)) {
             nodeList.push(node);
             node = nextNodeDescendants(node);
@@ -407,8 +415,11 @@ function getAllContainedNodes(range, condition) {
     }
 
     var nodeList = [];
-    while (node && (!stop || isBefore(node, stop))) {
-        if (isContained(node, range)
+    // The walk stays between the boundary points, so the only nodes that
+    // aren't contained are those around the end.
+    var end = range.endContainer;
+    while (node && node != stop) {
+        if (!node.contains(end)
         && condition(node)) {
             nodeList.push(node);
         }
@@ -502,6 +513,10 @@ var executionStackDepth = 0;
 
 // Helper function for common behavior.
 function editCommandMethod(command, range, callback) {
+    if (executionStackDepth == 0) {
+        movedRange = null;
+    }
+
     // Set up our global range magic, but only if we're the outermost function
     if (executionStackDepth == 0 && typeof range != "undefined") {
         globalRange = range;
@@ -743,11 +758,12 @@ var prohibitedParagraphChildNames = ["address", "article", "aside",
     "listing", "menu", "nav", "ol", "p", "plaintext", "pre", "section",
     "summary", "table", "tbody", "td", "tfoot", "th", "thead", "tr", "ul",
     "xmp"];
+var prohibitedParagraphChildTags = prohibitedParagraphChildNames.map(function(name) { return name.toUpperCase() });
 
 // "A prohibited paragraph child is an HTML element whose local name is a
 // prohibited paragraph child name."
 function isProhibitedParagraphChild(node) {
-    return isHtmlElement(node, prohibitedParagraphChildNames);
+    return isHtmlElement(node) && prohibitedParagraphChildTags.indexOf(node.tagName) != -1;
 }
 
 // "A block node is either an Element whose "display" property does not have
@@ -1165,6 +1181,16 @@ function isVisible(node) {
     return false;
 }
 
+// The list of all children would be built again after each removal.
+function hasVisibleChild(node) {
+    for (var child = node.firstChild; child; child = child.nextSibling) {
+        if (isVisible(child)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // "Something is invisible if it is a node that is not visible."
 function isInvisible(node) {
     return node && !isVisible(node);
@@ -1335,6 +1361,10 @@ var hasOverrides, overrideStates, getStateOverride, setStateOverride, unsetState
 // Magic array of extra ranges whose endpoints we want to preserve.
 var extraRanges = [];
 
+// The range that the last move of this command put in the selection. The next
+// one takes it again, or a paste would leave a live range for every move.
+var movedRange = null;
+
 function movePreservingRanges(node, newParent, newIndex) {
     // For convenience, I allow newIndex to be -1 to mean "insert at the end".
     if (newIndex == -1) {
@@ -1413,10 +1443,12 @@ function movePreservingRanges(node, newParent, newIndex) {
 
     getSelection().removeAllRanges();
     for (var i = 1 + extraRanges.length; i < ranges.length; i++) {
-        var newRange = document.createRange();
-        newRange.setStart(boundaryPoints[2*i][0], boundaryPoints[2*i][1]);
-        newRange.setEnd(boundaryPoints[2*i + 1][0], boundaryPoints[2*i + 1][1]);
-        getSelection().addRange(newRange);
+        if (ranges[i] != movedRange) {
+            movedRange = document.createRange();
+        }
+        movedRange.setStart(boundaryPoints[2*i][0], boundaryPoints[2*i][1]);
+        movedRange.setEnd(boundaryPoints[2*i + 1][0], boundaryPoints[2*i + 1][1]);
+        getSelection().addRange(movedRange);
     }
 }
 
@@ -1721,11 +1753,12 @@ var namesOfElementsWithInlineContents = ["a", "abbr", "b", "bdi", "bdo",
     "kbd", "mark", "p", "pre", "q", "rp", "rt", "ruby", "s", "samp", "small",
     "span", "strong", "sub", "sup", "u", "var", "acronym", "listing", "strike",
     "xmp", "big", "blink", "font", "marquee", "nobr", "tt"];
+var tagsOfElementsWithInlineContents = namesOfElementsWithInlineContents.map(function(name) { return name.toUpperCase() });
 
 // "An element with inline contents is an HTML element whose local name is a
 // name of an element with inline contents."
 function isElementWithInlineContents(node) {
-    return isHtmlElement(node, namesOfElementsWithInlineContents);
+    return isHtmlElement(node) && tagsOfElementsWithInlineContents.indexOf(node.tagName) != -1;
 }
 
 function isAllowedChild(child, parent_) {
@@ -1925,7 +1958,10 @@ function isEffectivelyContained(node, range) {
     // range's end node is not a descendant of node or is not a Text node or
     // range's end offset is its end node's length."
     if (node.hasChildNodes()
-    && [].every.call(node.childNodes, function(child) { return isEffectivelyContained(child, range) })
+    // The first and last child stand for all: what is between two
+    // effectively contained siblings is contained.
+    && isEffectivelyContained(node.firstChild, range)
+    && (node.firstChild == node.lastChild || isEffectivelyContained(node.lastChild, range))
     && (!isDescendant(range.startContainer, node)
     || range.startContainer.nodeType != Node.TEXT_NODE
     || range.startOffset == 0)
@@ -1963,7 +1999,7 @@ function getEffectivelyContainedNodes(range, condition) {
     return nodeList;
 }
 
-function getAllEffectivelyContainedNodes(range, condition) {
+function getAllEffectivelyContainedNodes(range, condition, firstOnly) {
     if (typeof condition == "undefined") {
         condition = function() { return true };
     }
@@ -1979,10 +2015,16 @@ function getAllEffectivelyContainedNodes(range, condition) {
         if (isEffectivelyContained(node, range)
         && condition(node)) {
             nodeList.push(node);
+            if (firstOnly) break;
         }
         node = nextNode(node);
     }
     return nodeList;
+}
+
+// The first formattable node effectively contained in range, or undefined.
+function getFirstFormattableNode(range) {
+    return getAllEffectivelyContainedNodes(range, isFormattableNode, true)[0];
 }
 
 // "A modifiable element is a b, em, i, s, span, strong, sub, sup, or u element
@@ -2533,6 +2575,20 @@ function reorderModifiableDescendants(node, command, newValue) {
     movePreservingRanges(node, candidate, -1);
 }
 
+// The Elements among node and its ancestors that can have a specified command
+// value. A plain block has none for any command.
+function getValueCarriers(node) {
+    var carriers = [];
+    for (var element = node.nodeType == Node.ELEMENT_NODE ? node : node.parentNode;
+    element && element.nodeType == Node.ELEMENT_NODE; element = element.parentNode) {
+        if (element.hasAttribute("style") || element.namespaceURI != htmlNamespace
+        || ["A", "B", "EM", "FONT", "I", "S", "STRIKE", "STRONG", "SUB", "SUP", "U"].indexOf(element.tagName) != -1) {
+            carriers.push(element);
+        }
+    }
+    return carriers;
+}
+
 function recordValues(nodeList) {
     // "Let values be a list of (node, command, specified command value)
     // triples, initially empty."
@@ -2542,32 +2598,24 @@ function recordValues(nodeList) {
     // "bold", "fontName", "fontSize", "foreColor", "hiliteColor", "italic",
     // "strikethrough", and "underline" in that order:"
     nodeList.forEach(function(node) {
+        var carriers = getValueCarriers(node);
         ["subscript", "bold", "fontname", "fontsize", "forecolor",
         "hilitecolor", "italic", "strikethrough", "underline"].forEach(function(command) {
             // "Let ancestor equal node."
-            var ancestor = node;
-
+            //
             // "If ancestor is not an Element, set it to its parent."
-            if (ancestor.nodeType != Node.ELEMENT_NODE) {
-                ancestor = ancestor.parentNode;
-            }
-
+            //
             // "While ancestor is an Element and its specified command value
             // for command is null, set it to its parent."
-            while (ancestor
-            && ancestor.nodeType == Node.ELEMENT_NODE
-            && getSpecifiedCommandValue(ancestor, command) === null) {
-                ancestor = ancestor.parentNode;
-            }
-
+            //
             // "If ancestor is an Element, add (node, command, ancestor's
             // specified command value for command) to values. Otherwise add
             // (node, command, null) to values."
-            if (ancestor && ancestor.nodeType == Node.ELEMENT_NODE) {
-                values.push([node, command, getSpecifiedCommandValue(ancestor, command)]);
-            } else {
-                values.push([node, command, null]);
+            var value = null;
+            for (var i = 0; i < carriers.length && value === null; i++) {
+                value = getSpecifiedCommandValue(carriers[i], command);
             }
+            values.push([node, command, value]);
         });
     });
 
@@ -2576,33 +2624,35 @@ function recordValues(nodeList) {
 }
 
 function restoreValues(values, joinedBlock) {
+    // The carriers of a node stay the same until a value changes.
+    var carriers = null, carriersOf = null;
+
     // "For each (node, command, value) triple in values:"
     values.forEach(function(triple) {
         var node = triple[0];
         var command = triple[1];
         var value = triple[2];
 
-        // "Let ancestor equal node."
-        var ancestor = node;
-
-        // "If ancestor is not an Element, set it to its parent."
-        if (!ancestor || ancestor.nodeType != Node.ELEMENT_NODE) {
-            ancestor = ancestor.parentNode;
+        if (!carriers || carriersOf != node) {
+            carriers = getValueCarriers(node);
+            carriersOf = node;
         }
 
+        // "Let ancestor equal node."
+        //
+        // "If ancestor is not an Element, set it to its parent."
+        //
         // "While ancestor is an Element and its specified command value for
         // command is null, set it to its parent."
-        while (ancestor
-        && ancestor.nodeType == Node.ELEMENT_NODE
-        && getSpecifiedCommandValue(ancestor, command) === null) {
-            ancestor = ancestor.parentNode;
+        var ancestorValue = null;
+        for (var i = 0; i < carriers.length && ancestorValue === null; i++) {
+            var ancestor = carriers[i];
+            ancestorValue = getSpecifiedCommandValue(ancestor, command);
         }
 
         // "If value is null and ancestor is an Element, push down values on
         // node for command, with new value null."
-        if (value === null
-        && ancestor
-        && ancestor.nodeType == Node.ELEMENT_NODE) {
+        if (value === null && ancestorValue !== null) {
             // The surviving block's font size also sets its line box and
             // em-based dimensions. Keep it on the block and let incoming
             // content with no explicit size inherit it.
@@ -2610,17 +2660,17 @@ function restoreValues(values, joinedBlock) {
                 return;
             }
             pushDownValues(node, command, null);
+            carriers = null;
 
         // "Otherwise, if ancestor is an Element and its specified command
         // value for command is not equivalent to value, or if ancestor is not
         // an Element and value is not null, force the value of command to
         // value on node."
-        } else if ((ancestor
-        && ancestor.nodeType == Node.ELEMENT_NODE
-        && !areEquivalentValues(command, getSpecifiedCommandValue(ancestor, command), value))
-        || ((!ancestor || ancestor.nodeType != Node.ELEMENT_NODE)
-        && value !== null)) {
+        } else if (ancestorValue !== null
+        ? !areEquivalentValues(command, ancestorValue, value)
+        : value !== null) {
             forceValue(node, command, value);
+            carriers = null;
         }
     });
 }
@@ -3215,8 +3265,7 @@ function splitFormattingRange() {
 function setSelectionValue(command, newValue, restoring) {
     // "If there is no formattable node effectively contained in the active
     // range:"
-    if (!getAllEffectivelyContainedNodes(getActiveRange())
-    .some(isFormattableNode)) {
+    if (!getFirstFormattableNode(getActiveRange())) {
         // "If command has inline command activated values, set the state
         // override to true if new value is among them and false if it's not."
         if ("inlineCommandActivatedValues" in commands[command]) {
@@ -3571,7 +3620,7 @@ commands.fontsize = {
         // or if there is no such node, the effective command value of the
         // active range's start node, in either case interpreted as a number of
         // pixels."
-        var node = getAllEffectivelyContainedNodes(getActiveRange(), isFormattableNode)[0];
+        var node = getFirstFormattableNode(getActiveRange());
         if (node === undefined) {
             node = getActiveRange().startContainer;
         }
@@ -4097,10 +4146,12 @@ function fixDisallowedAncestors(node) {
 
     // "If node is not an allowed child of any of its ancestors in the same
     // editing host:"
-    if (getAncestors(node).every(function(ancestor) {
-        return !inSameEditingHost(node, ancestor)
-            || !isAllowedChild(node, ancestor)
-    })) {
+    var host = getEditingHostOf(node), allowed = false;
+    for (var ancestor = node; ancestor != host && !allowed; ) {
+        ancestor = ancestor.parentNode;
+        allowed = isAllowedChild(node, ancestor);
+    }
+    if (!allowed) {
         // "If node is a dd or dt, wrap the one-node list consisting of node,
         // with sibling criteria returning true for any dl with no attributes
         // and false otherwise, and new parent instructions returning the
@@ -4115,7 +4166,7 @@ function fixDisallowedAncestors(node) {
 
         // "If "p" is not an allowed child of the editing host of node, abort
         // these steps."
-        if (!isAllowedChild("p", getEditingHostOf(node))) {
+        if (!isAllowedChild("p", host)) {
             return;
         }
 
@@ -4746,8 +4797,7 @@ function recordCurrentStatesAndValues(node) {
 function restoreStatesAndValues(overrides) {
     // "Let node be the first formattable node effectively contained in the
     // active range, or null if there is none."
-    var node = getAllEffectivelyContainedNodes(getActiveRange())
-        .filter(isFormattableNode)[0];
+    var node = getFirstFormattableNode(getActiveRange());
 
     // "If node is not null, then for each (command, override) pair in
     // overrides, in order:"
@@ -4823,8 +4873,7 @@ function restoreStatesAndValues(overrides) {
 
             // "Set node to the first formattable node effectively contained in
             // the active range, if there is one."
-            node = getAllEffectivelyContainedNodes(getActiveRange())
-                .filter(isFormattableNode)[0]
+            node = getFirstFormattableNode(getActiveRange())
                 || node;
         }
 
@@ -5104,7 +5153,7 @@ function deleteSelection(flags) {
 
     // At a run boundary Delete keeps the upstream caret. Typing can
     // replace the leading text of the run without recreating its styles.
-    var first = getAllEffectivelyContainedNodes(getActiveRange(), isFormattableNode)[0];
+    var first = getFirstFormattableNode(getActiveRange());
     var image = isHtmlElement(first, "img");
     var partial = endNode.nodeType == Node.TEXT_NODE && endOffset < endNode.length
         && (first == endNode || image) && startNode != endNode;
@@ -5196,7 +5245,7 @@ function deleteSelection(flags) {
         // "If the block node of parent has no visible children, and parent is
         // editable or an editing host, call createElement("br") on the context
         // object and append the result as the last child of parent."
-        if (![].some.call(getBlockNodeOf(parent_).childNodes, isVisible)
+        if (!hasVisibleChild(getBlockNodeOf(parent_))
         && (isEditable(parent_) || (isEditingHost(parent_) && isBlockNode(parent_)))) {
             parent_.appendChild(document.createElement("br"));
         }
@@ -10104,7 +10153,7 @@ commandNames.forEach(function(command) {
                 return "";
             }
 
-            var refNode = getAllEffectivelyContainedNodes(getActiveRange(), isFormattableNode)[0];
+            var refNode = getFirstFormattableNode(getActiveRange());
 
             if (typeof refNode == "undefined") {
                 refNode = getActiveRange().startContainer;
@@ -10129,7 +10178,7 @@ commandNames.forEach(function(command) {
             var overrides = recordCurrentOverrides();
             var tail = null;
             if ((command == "insertparagraph" || command == "insertlinebreak") && !getActiveRange().collapsed) {
-                var text = getAllEffectivelyContainedNodes(getActiveRange(), isFormattableNode)[0];
+                var text = getFirstFormattableNode(getActiveRange());
                 var end = getActiveRange().endContainer;
                 if (end != getActiveRange().startContainer && end.nodeType == Node.TEXT_NODE
                 && getActiveRange().endOffset < end.length
