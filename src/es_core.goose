@@ -2180,7 +2180,7 @@ root struct Es {
     band_px: f64 = 0.0, band_py: f64 = 0.0,
     band_sig: u64[128] = [0; 128], band_prev_sig: u64[128] = [0; 128], band_dirty: bool[128] = [false; 128],
     band_dl_lo: i32[128] = [0; 128], band_dl_hi: i32[128] = [0; 128],
-    band_ranges: u32[>..] = [], strip_cur: i64 = -1, strip_allow: bool = false, strip_done: bool = false,
+    band_ranges: u32[>..] = [], strip_cur: i64 = -1, strip_end: i64 = -1, strip_items: bool = false, strip_allow: bool = false, strip_done: bool = false,
     tile_band_slot: i32[>..] = [], tile_rows: BandTileRow[>..] = [], tile_bits: u8[>..] = [],
     // A transform or group opacity can change without altering a layer's
     // own pixels. Record the last change inside each such group on the same
@@ -2297,6 +2297,7 @@ root struct Es {
     vpix: i64[>..] = [], vtok: i64[>..] = [], vcount: i64[>..] = [], vcode: i64[>..] = [], vweight: i64[>..] = [], vparent: i64[>..] = [],
     under: i64 = 255,         // 0 or 255: the grey under a page without a background
     clear_back: bool = false, // screenshots keep the page's transparency
+    kept_shot: u8[>..] = [], shot_kept: f64[17] = [0.0;17], // the last picture as base64, and what it depends on
     fa: u8[>..] = [],         // alpha of the framebuffer, when it has any
     zin: u8[>..] = [],
     zout: u8[>..] = [],
