@@ -1,0 +1,110 @@
+// Circles on a canvas are drawn by a shortcut. Here they are held against the
+// same shapes drawn the long way, and against the clock.
+// KS_HOST names a native host; without it the Node host runs.
+import assert from 'node:assert/strict';
+import {spawn} from 'node:child_process';
+import {once} from 'node:events';
+import {createRequire} from 'node:module';
+import {resolve} from 'node:path';
+import {setTimeout as delay} from 'node:timers/promises';
+
+const {chromium} = createRequire(resolve(process.env.KITESURF_TEST_DEPS || 'examples', 'package.json'))('playwright-core');
+const native = process.env.KS_HOST;
+const host = spawn(native || process.execPath, [...(native ? [] : ['host/ks-serve.mjs']), '--port', '0'],
+  {stdio: ['ignore', 'pipe', 'inherit']});
+const exited = once(host, 'exit');
+
+// For all checks in the page: numbers that are the same each time, canvases,
+// how far two of them differ, and the time of the fastest of a few runs.
+const tools = () => {
+  let s = 7;
+  window.any = (from, to) => { s = (s * 1103515245 + 12345) & 0x7fffffff; return from + s / 0x7fffffff * (to - from); };
+  window.pick = list => list[Math.floor(any(0, list.length - 1e-6))];
+  window.canvas = (w = 120, h = 90) => { const c = document.createElement('canvas'); c.width = w; c.height = h; return c.getContext('2d'); };
+  window.pixels = (x, l = 0, t = 0, w = x.canvas.width, h = x.canvas.height) => x.getImageData(l, t, w, h).data;
+  // Colours count as much as they can be seen.
+  window.apart = (a, b) => {
+    let most = 0;
+    for (let i = 0; i < a.length; i += 4) {
+      const p = a[i + 3], q = b[i + 3];
+      if (p === q && a[i] === b[i] && a[i + 1] === b[i + 1] && a[i + 2] === b[i + 2]) continue;
+      most = Math.max(most, Math.abs(p - q));
+      for (let k = i; k < i + 3; k++) most = Math.max(most, Math.abs(a[k] * p - b[k] * q) / 255);
+    }
+    return most;
+  };
+  window.fastest = work => Math.min(...Array.from({length: 5}, () => { const t = performance.now(); work(); return performance.now() - t; }));
+};
+
+const checks = {
+  // Against curves that the check works out itself.
+  circles() {
+    const angles = [0, Math.PI / 2, Math.PI, 2 * Math.PI, -2 * Math.PI, 7, -7, 40, 1e-9];
+    for (let round = 0; round < 250; round++) {
+      const x = canvas(), y = canvas(), shapes = 1 + round % 3, matrix = pick([[1, 0, 0, 1, 0, 0], [1.2, .3, -.4, .8, 20, 5]]);
+      for (const c of [x, y]) { c.setTransform(...matrix); c.beginPath(); }
+      let empty = true;
+      for (let i = 0; i < shapes; i++) {
+        const l = [any(20, 100), any(20, 70), pick([.001, .4, any(1, 40)]), pick([.001, .4, any(1, 40)]), pick([0, any(-4, 4)]), pick([...angles, any(-9, 9)]), pick([...angles, any(-9, 9)]), any(0, 1) > .5];
+        const [cx, cy, rx, ry, turn, from, to, back] = l, full = 2 * Math.PI, at = (u, v) => [cx + rx * u * Math.cos(turn) - ry * v * Math.sin(turn), cy + rx * u * Math.sin(turn) + ry * v * Math.cos(turn)];
+        x.ellipse(...l);
+        let sweep = back ? from - to : to - from;
+        sweep = to === from ? 0 : sweep >= full ? full : ((sweep % full + full) % full || full);
+        const n = Math.ceil(sweep / (Math.PI / 2) - 1e-9), d = (back ? -sweep : sweep) / n, k = 4 / 3 * Math.tan(d / 4);
+        y[empty ? 'moveTo' : 'lineTo'](...at(Math.cos(from), Math.sin(from)));
+        empty = false;
+        for (let j = 0; j < n; j++) {
+          const a = from + d * j, b = a + d;
+          y.bezierCurveTo(...at(Math.cos(a) - k * Math.sin(a), Math.sin(a) + k * Math.cos(a)), ...at(Math.cos(b) + k * Math.sin(b), Math.sin(b) - k * Math.cos(b)), ...at(Math.cos(b), Math.sin(b)));
+        }
+        const then = any(0, 1);
+        for (const c of [x, y]) { if (then < .3) { c.closePath(); c.lineTo(5, 5); } else if (then < .6) c.moveTo(60, 60); }
+      }
+      for (let i = 0; i < 20; i++) { const p = [any(0, 120), any(0, 90), pick(['nonzero', 'evenodd'])]; if (x.isPointInPath(...p) !== y.isPointInPath(...p)) return `round ${round}: a hit at ${p}`; }
+      for (const c of [x, y]) { if (round % 2) c.fill('evenodd'); else c.stroke(); }
+      const far = apart(pixels(x), pixels(y));
+      if (far > 1) return `round ${round}: ${far} levels apart`;
+    }
+    const x = canvas();
+    x.arc(NaN, 1, 2, 0, 7); x.arc(1, 1, 2, 0, Infinity);
+    if (x.isPointInPath(1, 1)) return 'a circle that is nowhere';
+    try { x.arc(1, 1, -1, 0, 7); return 'a negative radius'; } catch (e) { return e.name === 'IndexSizeError' ? null : e.name; }
+  },
+  // A circle costs less than writing down the curves it is made of. The two take
+  // turns, so that a machine which changes speed changes both.
+  circleTime() {
+    const x = canvas(), best = [Infinity, Infinity], ways = [() => x.arc(50, 50, 4, 0, 7), () => {
+      x.moveTo(54, 50); x.bezierCurveTo(54, 52, 52, 54, 50, 54); x.bezierCurveTo(48, 54, 46, 52, 46, 50);
+      x.bezierCurveTo(46, 48, 48, 46, 50, 46); x.bezierCurveTo(52, 46, 54, 48, 54, 50);
+    }];
+    for (let round = 0; round < 12; round++) ways.forEach((draw, way) => {
+      const t = performance.now();
+      for (let i = 0; i < 50; i++) { x.beginPath(); for (let j = 0; j < 20; j++) draw(); }
+      best[way] = Math.min(best[way], performance.now() - t);
+    });
+    return [best[0], best[1] * .8];
+  },
+};
+
+let failed = 0;
+try {
+  const [line] = await once(host.stdout, 'data');
+  const browser = await chromium.connectOverCDP(/ws:\S+/.exec(String(line))[0]);
+  const page = await browser.newPage();
+  await page.setContent('<!doctype html><body>');
+  await page.evaluate(tools);
+  const run = async name => {
+    const got = await Promise.race([page.evaluate(checks[name]), delay(25000, 'the page never answered', {ref: false})]);
+    if (name.endsWith('Time')) { console.log(`   ${name}: ${got[0].toFixed(1)} ms, limit ${got[1].toFixed(1)} ms`); assert(got[0] < got[1], `${got[0]} ms, over ${got[1]} ms`); }
+    else assert.equal(got, null);
+  };
+  for (const name of Object.keys(checks)) {
+    const at = performance.now();
+    try { await run(name); console.log(`ok canvas ${name} (${Math.round(performance.now() - at)} ms)`); } catch (e) { failed++; console.log('not ok canvas', name, e.message); }
+  }
+} finally {
+  host.kill();
+  await Promise.race([exited, delay(2000)]);
+  if (host.exitCode === null && host.signalCode === null) host.kill('SIGKILL');
+}
+process.exit(failed ? 1 : 0);
