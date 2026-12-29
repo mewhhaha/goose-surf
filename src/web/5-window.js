@@ -357,7 +357,13 @@ exposeMethods({
     scheduleFrame();
     return id;
   },
-  cancelAnimationFrame(id) { checkWindow(this); raf.delete(id); rafOff.add(id); },
+  cancelAnimationFrame(id) {
+    checkWindow(this);
+    need(1, arguments, "'cancelAnimationFrame'");
+    id = toULong(id);
+    raf.delete(id);
+    rafOff.add(id);
+  },
 });
 expose('reportError', function reportError(e) {
   checkWindow(this);
