@@ -158,6 +158,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/transition-lists.mjs
           KS_HOST=out/ks-serve timeout 60s node test/transition-lists.mjs
+      - &transition_events
+        name: Check who hears the events of transitions on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/transition-events.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/transition-events.mjs
       - &native_regressions
         name: Run regressions on the native host
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -2351,6 +2358,7 @@ jobs:
       - *node_regressions
       - *transform_toggles
       - *transition_lists
+      - *transition_events
       - *native_regressions
       - *adopted_sheets
       - *scene_stream

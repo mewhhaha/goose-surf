@@ -237,9 +237,15 @@ const composeOne = (to, a) => {
   if (on) { insertEffect(on, a); to.shared.add(target); }
   else to.targets.set(target, [a]);
 };
+// Effects are mostly found in their order already. A sort compares each with many.
+const alreadySorted = (list, order) => {
+  for (let i = 1; i < list.length; i++) if (!(order(list[i - 1], list[i]) <= 0)) return false;
+  return true;
+};
 const compose = () => {
   if (composition) return composition;
-  const made = { sorted: [...pendingEffects].sort(compositeOrder), shared: new Set(), targets: new Map(), driven: false };
+  const effects = [...pendingEffects];
+  const made = { sorted: alreadySorted(effects, compositeOrder) ? effects : effects.sort(compositeOrder), shared: new Set(), targets: new Map(), driven: false };
   for (const a of made.sorted) composeOne(made, a);
   return composition = made;
 };
@@ -372,6 +378,22 @@ const mixColor = (a, b, p, clipAlpha = false, add = false) => {
   if (byte >= 255) return `rgb(${c.join(', ')})`;
   const value = round(byte / 255, 2);
   return `rgba(${c.join(', ')}, ${Math.round(value * 255) === byte ? value : round(byte / 255, 3)})`;
+};
+// Between two plain colours of a property that has just one. Many elements often
+// change between the same two at the same time, so the last sample is kept.
+const plainColour = /^rgba?\(\d[\d.]*(?:, \d[\d.]*){2,3}\)$/;
+const colourPlans = new Map();
+const colourPlan = (prop, a, b) => {
+  if (prop !== 'color' && !prop.endsWith('-color') || prop.startsWith('--') || ruleProperty.test(prop)) return null;
+  const key = a + b, known = colourPlans.get(key);
+  if (known) return known;
+  if (!plainColour.test(a) || !plainColour.test(b)) return null;
+  const x = rgba(a), y = rgba(b);
+  let at, value;
+  const plan = p => p === at ? value : (value = mixColor(x, y, at = p));
+  if (colourPlans.size >= 64) colourPlans.clear();
+  colourPlans.set(key, plan);
+  return plan;
 };
 // The sum of two colours, which may go beyond what a colour can be: what is
 // between two sums still can be one. Equal alphas stay as they are.
@@ -3678,21 +3700,31 @@ const queueMotion = (a, type, elapsed, delay = 0) => {
   $.stir();
   fireSoon.push({a, type, elapsed, offset, time});
 };
+// Many elements can start and end transitions at once, and few pages listen.
+const motionTarget = st => ownNode(st.target) ? publicEffect({ target: st.target, pseudo: boxPseudo(st.box) }) : [st.target, boxPseudo(st.box)];
 const dispatchMotion = () => {
   eventTask = false;
-  const events = fireSoon;
+  const events = fireSoon, hearings = new Map();
   fireSoon = [];
+  const heard = ({a, type}) => {
+    let hears = hearings.get(type);
+    if (!hears) hearings.set(type, hears = hearing(type));
+    return hears(motionTarget(a[MOTION])[0]);
+  };
+  if (!events.some(heard)) return;
   if (events.length > 1) {
     for (const e of events) if (e.time === null) e.time = (e.a[MOTION].start || 0) + e.offset;
     events.sort((x,y) => x.a === y.a ? 0 : x.time - y.time || animationListOrder(x.a,y.a));
   }
-  for (const {a, type, elapsed} of events) {
-    const st = a[MOTION], css = st.kind === 'css';
-    const [target, part] = ownNode(st.target) ? publicEffect({ target: st.target, pseudo: boxPseudo(st.box) }) : [st.target, boxPseudo(st.box)];
+  for (const event of events) {
+    if (!heard(event)) continue;
+    const {a, type, elapsed} = event, st = a[MOTION], css = st.kind === 'css';
+    const [target, part] = motionTarget(st);
     const init = { bubbles:true, animation:a, pseudoElement:part || '', elapsedTime:elapsed / 1000, [HIT_PSEUDO]: part && getPseudo(target, part) };
     if (css) init.animationName = st.name;
     else init.propertyName = st.name;
     fire(target, css ? new AnimationEvent(type, init) : new TransitionEvent(type, init));
+    for (const hears of hearings.values()) hears.reset();
   }
 };
 const SIMPLE_POS_TIME = /^(?:\d+\.?\d*|\.\d+)m?s$/;
@@ -4088,15 +4120,16 @@ const startTransition = (box, prop, was, now, cachedProps, changed) => {
     const up = pseudo ? n : flatUp(n);
     if (up && transitions.get(up)?.get(prop)?.[MOTION].to === now && $.cascaded(n, prop, false, pseudo || '', 1)?.[1].trim() === 'inherit') return;
   }
-  const durRaw = $.style(n, 'transition-duration', pseudo || '');
+  // The same for each property of a box.
+  const [durRaw, delRaw, easeRaw] = props.timing ??= [$.style(n, 'transition-duration', pseudo || ''), $.style(n, 'transition-delay', pseudo || ''), $.style(n, 'transition-timing-function', pseudo || '')];
   let duration = durRaw === '0s' ? 0 : SIMPLE_POS_TIME.test(durRaw) ? millis(durRaw) : millis(cyclic(motionList(COMPUTED.motionProp(n, 'transition-duration', durRaw)), i));
-  const delRaw = $.style(n, 'transition-delay', pseudo || '');
   let delay = delRaw === '0s' ? 0 : SIMPLE_TIME.test(delRaw) ? millis(delRaw) : millis(cyclic(motionList(COMPUTED.motionProp(n, 'transition-delay', delRaw)), i));
   if (Math.max(0, duration) + delay <= 0) return;
   duration *= factor;
   if (delay < 0) delay *= factor;
   const to = now;
   first ??= from;
+  const colour = colourPlan(prop, from, now);
   if (shapeProperty(prop)) {
     from = shapeEndpoint(n, prop, from);
     now = shapeEndpoint(n, prop, now);
@@ -4105,15 +4138,18 @@ const startTransition = (box, prop, was, now, cachedProps, changed) => {
     from = registeredFrame(n, prop, from);
     now = registeredFrame(n, prop, now);
     if (from === now) return;
-  } else {
+  } else if (!colour) {
     from = computedPaint(n, pseudo || '', prop, from);
     now = computedPaint(n, pseudo || '', prop, now);
     if (from === now) return;
   }
-  const size = sizingProperty.test(prop) && (sizeEndpoint(from) || sizeEndpoint(now));
+  const size = !colour && sizingProperty.test(prop) && (sizeEndpoint(from) || sizeEndpoint(now));
   let plan = size ? sizePlan(n, from, now) : undefined;
   let interpolable;
-  if (size) {
+  if (colour) {
+    interpolable = true;
+    plan = colour;
+  } else if (size) {
     interpolable = !!plan;
     plan = plan || (p => p < 0.5 ? from : now);
   } else {
@@ -4143,7 +4179,6 @@ const startTransition = (box, prop, was, now, cachedProps, changed) => {
     const beh = !behRaw.includes(',') ? behRaw.trim() : cyclic(motionList(behRaw), i);
     if (beh !== 'allow-discrete') return;
   }
-  const easeRaw = $.style(n, 'transition-timing-function', pseudo || '');
   const ease = !easeRaw.includes(',') ? easeRaw.trim() : cyclic(motionList(easeRaw), i);
   const easeStr = easing(ease) ? ease : 'ease';
   const frames = [
