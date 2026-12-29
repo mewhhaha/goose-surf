@@ -1637,6 +1637,11 @@ recursive fn enter_frame(es: Es&, f: i64, argbase: i64, argc: i64, construct: bo
     return true;
 }
 
+// Nested runs of the interpreter and of compiled code use up the machine's stack. The
+// longest known way from one to the next, a callback of `replace`, fits 1,150 times.
+const MAX_RUNS: i64 = 800;
+fn too_deep(es: const Es&) -> bool { return es.depth > 400 || es.depth + es.jit_depth > MAX_RUNS; }
+
 // Generic invocation. On success leaves result at stack (sp = argbase-2 + 1).
 recursive fn invoke(es: Es&, argbase: i64, argc: i64, construct: bool, newtarget: Val) -> bool {
     let fv = es.stack[argbase - 2];
@@ -1664,7 +1669,7 @@ recursive fn invoke(es: Es&, argbase: i64, argc: i64, construct: bool, newtarget
         }
         if !enter_frame(es, f, argbase, argc, construct, newtarget, true) { es.sp = argbase - 2; return false; }
         es.depth += 1;
-        if es.depth > 400 {
+        if too_deep(es) {
             es.depth -= 1;
             es.fp -= 1;
             es.sp = argbase - 2;
