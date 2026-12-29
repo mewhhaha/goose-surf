@@ -1,9 +1,10 @@
-// The bytes of a fetched body reach the page as they are, however they arrive
+// The bytes of a fetched body or a binary message reach the page as they are, however they arrive
 // and whatever else the page does meanwhile, and the page's process reads
 // little more than those bytes. KS_HOST names a native host; without it the
 // Node host runs.
 import assert from 'node:assert/strict';
 import {spawn, spawnSync} from 'node:child_process';
+import {createHash} from 'node:crypto';
 import {once} from 'node:events';
 import {readFileSync, readdirSync} from 'node:fs';
 import {createServer} from 'node:http';
@@ -110,6 +111,22 @@ const server = createServer(async (req, res) => {
   }
   res.setHeader('Content-Type', 'text/html');
   res.end(`<title>raw</title><script>${helpers}</script>`);
+});
+// Sends messages of the sizes in the address, and holds what comes back.
+let held = Buffer.alloc(0);
+server.on('upgrade', (req, socket) => {
+  const accept = createHash('sha1').update(req.headers['sec-websocket-key'] + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
+  socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
+  socket.on('error', () => {});
+  socket.on('end', () => socket.end());
+  held = Buffer.alloc(0);
+  socket.on('data', data => { held = Buffer.concat([held, data]); });
+  for (const [seed, size] of req.url.slice(1).split(',').entries()) {
+    const length = Buffer.alloc(8);
+    length.writeBigUInt64BE(BigInt(size));
+    socket.write(Buffer.concat([Buffer.from(size < 126 ? [130, size] : size < 65536 ? [130, 126] : [130, 127]), size < 126 ? length.subarray(8) : size < 65536 ? length.subarray(6) : length]));
+    socket.write(noise(Number(size), seed));
+  }
 });
 server.listen(0, '127.0.0.1');
 await once(server, 'listening');
@@ -239,6 +256,28 @@ try {
     return [why, same(await (await fetch('/bytes?size=70000&seed=6')).arrayBuffer(), 70000, 6)];
   }), ['AbortError', 'same'], 'aborted');
 
+  // Messages, there and back.
+  const receive = sizes => page.evaluate(sizes => new Promise((done, failed) => {
+    const out = [];
+    window.socket = new WebSocket(location.href.replace('http', 'ws') + sizes);
+    socket.binaryType = 'arraybuffer';
+    socket.onerror = failed;
+    socket.onmessage = ({data}) => {
+      out.push(same(data, sizes[out.length], out.length));
+      if (out.length === sizes.length) done([...new Set(out)]);
+    };
+  }), sizes);
+  assert.deepEqual(await receive([0, 1, 125, 126, 255, 256, 65535, 65536, 300000]), ['same'], 'messages');
+  const before = read();
+  assert.deepEqual(await receive([4e6]), ['same']);
+  const took = read() - before;
+  assert.ok(took >= 4e6 && took < 4.4e6, `a message: the page's process read ${took} bytes for 4000000`);
+  await page.evaluate(() => socket.send(noise(300000, 5)));
+  for (let i = 0; held.length < 300014 && i < 100; i++) await new Promise(done => setTimeout(done, 50));
+  assert.equal(held.length, 300014);
+  assert.ok(held.subarray(14).map((v, i) => v ^ held[10 + (i & 3)]).equals(noise(300000, 5)), 'a message from the page');
+  await page.evaluate(() => socket.close());
+
   // Bodies that the client answers or reads.
   await page.route('**/routed*', route => route.fulfill({status: 200, contentType: 'application/octet-stream', body: Buffer.from(noise(90000, 7))}));
   assert.equal(await page.evaluate(async () => same(await (await fetch('/routed')).arrayBuffer(), 90000, 7)), 'same');
@@ -274,7 +313,7 @@ try {
     while (!navigator.serviceWorker.controller) await new Promise(done => setTimeout(done, 20));
     return same(await (await fetch('/made')).arrayBuffer(), 300000, 5);
   }), 'same');
-  console.log('Bodies reach the page as raw bytes');
+  console.log('Bodies and messages reach the page as raw bytes');
 } finally {
   await browser?.close().catch(() => {});
   host.kill();

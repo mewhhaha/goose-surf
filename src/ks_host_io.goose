@@ -2516,7 +2516,8 @@ fn transport(op: i64, id: i64, data: const u8[:]) -> i64 {
     if op == 9 { return ks_http1::cancel(id); }
     if op == 22 { return ks_http1::read_more(id); }
     if op == 16 { return ks_http1::ws_open_json(data); }
-    if op == 17 || op == 18 { return ks_http1::ws_send(id, op == 18, data); }
+    if op == 17 { return ks_http1::ws_send(id, false, data); }
+    if op == 18 { return ks_http1::ws_send(id, true, data[1..]); } // after an empty header
     if op == 19 {
         let sp = position(data, ' ');
         let code_str = if sp >= 0 { data[..sp] } else { data };

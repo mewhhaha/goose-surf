@@ -42,7 +42,7 @@ export class PageSocket {
     ws.onmessage = ({ data }) => {
       const text = typeof data === 'string';
       this.#frame('Received', text, data);
-      this.#tell(text ? { more: true, text: data } : { more: true, bytes: Buffer.from(data).toString('latin1') });
+      this.#tell(text ? { more: true, text: data } : { more: true, raw: 'bytes', _rawBytes: Buffer.from(data) });
     };
     ws.onerror = e => {
       this.#emit('FrameError', { timestamp: now(), errorMessage: e.message || 'Error during WebSocket handshake' });

@@ -380,7 +380,7 @@ class WebSocket {
   }
   send(data) {
     if (typeof data === 'string') bridge(17, this.id, data);
-    else bridge(18, this.id, data.toString('base64'));
+    else bridge(18, this.id, '', data.bytes);
   }
   close(code = 1000, reason = '') {
     if (this.readyState >= 2) return;
@@ -399,7 +399,7 @@ class WebSocket {
         return;
       }
       case 10: this.onmessage({data:text}); return;
-      case 11: this.onmessage({data:Buffer.from(text, 'base64')}); return;
+      case 11: this.onmessage({data:new Buffer(text)}); return;
       case 13: this.onerror({message:'WebSocket handshake failed'}); break;
     }
     channels.delete(this.id);
