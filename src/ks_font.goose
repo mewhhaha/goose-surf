@@ -152,6 +152,12 @@ fn face_parse(es: Es&, i: i64, at: i64, dir: i64) {
         }
         else if tag == 0x4f532f32 {  // OS/2
             let tlen = fu32(es, e + 12);
+            // Faces in a collection can share metrics but have different
+            // embedding permissions. Read fsType from the selected directory.
+            if tlen >= 10 && off + 10 <= es.fdata.len {
+                let bits = fu16(es, off + 8);
+                f.allow_subset = (bits & 14) != 2 && (bits & 0x300) == 0;
+            }
             if tlen >= 6 && off + 6 <= es.fdata.len {
                 let weight_class = fu16(es, off + 4);
                 if weight_class >= 700 && weight_class <= 1000 { f.intrinsic_bold = true; }

@@ -712,6 +712,7 @@ struct Face {
     opsz_said: bool = false,         // its @font-face says where its optical axis is
     base: i64 = -1, bold: bool = false, slant: bool = false, // synthetic variants
     intrinsic_bold: bool = false,
+    allow_subset: bool = true,  // OS/2 fsType of this face
     cblc: i64 = 0, cbdt: i64 = 0,     // pictures
     uvs: i64 = 0,                    // the glyphs of characters with a variation selector
     emoji: i64 = 0,                  // font-variant-emoji: 1 text, 2 emoji, 3 unicode

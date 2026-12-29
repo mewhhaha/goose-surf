@@ -1465,6 +1465,17 @@ jobs:
             log="out/pr-wpt/html-parser-$host.log"
             timeout 100s node test/html-parser.mjs --check-pinned "${args[@]}" | tee "$log"
           done
+      - &pdf_text
+        name: Check text and sheets of PDFs on both Goose hosts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          set -o pipefail
+          mkdir -p out/pr-wpt
+          command -v pdftotext >/dev/null || { sudo apt-get update; sudo apt-get install -y --no-install-recommends poppler-utils; }
+          KS_HOST= timeout 100s node test/pdf-text.mjs | tee out/pr-wpt/pdf-text-node.log
+          KS_HOST=out/ks-serve timeout 100s node test/pdf-text.mjs | tee out/pr-wpt/pdf-text-native.log
       - &dom
         name: Verify DOM receiver, editing and frame contracts
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -2277,6 +2288,7 @@ jobs:
       - *layout
       - *paper
       - *html_parser
+      - *pdf_text
       - *dom
       - *forms
       - *listboxes
