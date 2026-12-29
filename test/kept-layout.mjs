@@ -29,6 +29,7 @@ const cases = {
   'an item in an item that is no list': [`${flex}<ol style="list-style:inside decimal"><li>a<p id=t>a</p><b style="display:list-item">b</b></li><li>c</li><li id=u>d</li></ol>`, 't.textContent="b"', 'u.textContent="e"', 'u.previousSibling.before(document.createElement("li"))'],
   'counters and quotes': [`<style>b{counter-increment:n}b::after{content:counter(n)}q q::before{content:open-quote}</style>${flex}<p><b id=t>a</b></p><p><b>b</b></p><q>a<q>b</q></q>`, 't.after(document.createElement("b"))', 't.remove()'],
   'a marker that counts': [`<style>body{counter-reset:n}li::marker{counter-set:n 77}b::after{content:counter(n)}</style>${flex}<p id=t>a</p><div><ul><li>a</li></ul></div><p><b>c</b></p>`, 't.textContent="b"', 't.append("c")'],
+  'pseudo-elements that come and go': [`<style>i::before,i::after{content:"";display:inline-block;width:10px;height:4px}i::after{width:20%}</style><style id=t></style>${flex}<p>${'<i></i>'.repeat(9)}</p>`, 't.textContent="i::before,i::after{width:50px}"', 't.textContent="i::before{content:none;width:30px}"', 't.textContent="i{padding:1px}"'],
   'percent of a height': [`${flex}<div id=t style="height:100px;display:grid"><div><div style="height:50%">a</div></div></div>`, 't.style.height="60px"', 't.style.height="auto"'],
   'percent margins in another width': [`${flex}<div id=t style="width:300px"><div><p style="margin:10%;padding:5%">a</p></div></div>`, 't.style.width="200px"'],
   'positioned in a kept box': [`${flex}<div id=t style="position:relative;height:90px"><div><b style="position:absolute;bottom:0;right:10%">a</b></div></div>`, 't.style.height="50px"', 't.style.position="static"', 't.style.transform="translate(3px)"'],
@@ -61,6 +62,7 @@ function tools() {
         const n = walk.currentNode;
         if (n.nodeType === 3) { const r = document.createRange(); r.selectNodeContents(n); out.push(`"${n.data.slice(0, 9)}" ${rects(r)}`); continue; }
         out.push(`${n.localName}.${n.className} ${rects(n)} scroll ${[n.scrollWidth, n.scrollHeight, n.scrollLeft, n.scrollTop]} client ${[n.clientWidth, n.clientHeight]}`);
+        for (const part of ['::before', '::after']) if (getComputedStyle(n, part).content !== 'none') out.push(`${n.localName}${part} ${getComputedStyle(n, part).width}`);
         if (n.shadowRoot) into(n.shadowRoot);
       }
     };

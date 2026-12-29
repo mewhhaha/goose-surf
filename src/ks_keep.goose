@@ -326,7 +326,9 @@ fn keep_count(es: Es&, n: i64, from: i64, same: bool) {
 fn keep_sweep(es: Es&) -> bool {
     es.keep_live.clear();
     es.keep_live.resize(es.boxes.len, false);
-    keep_reach(es, es.root_box);
+    let pseudo = es.pseudo_boxes.count > 0;
+    es.pseudo_boxes.clear();
+    keep_reach(es, es.root_box, pseudo);
     for b in es.keep_from {
         if es.keep_live[b] { continue; }
         // Text that makes no line has a box beside the tree.
@@ -356,10 +358,21 @@ fn keep_not(es: Es&) {
     es.keep_rest = 16;
     es.layout_ver = -1;
 }
-recursive fn keep_reach(es: Es&, b: i64) {
+recursive fn keep_reach(es: Es&, b: i64, pseudo: bool) {
     es.keep_live[b] = true;
+    if pseudo { keep_pseudo(es, b); }
     var c: i64 = es.boxes[b].first;
-    while c >= 0 { keep_reach(es, c); c = es.boxes[c].next; }
+    while c >= 0 { keep_reach(es, c, pseudo); c = es.boxes[c].next; }
+}
+// The boxes of pseudo-elements are found by their style, which can have another
+// number now, or be that of a box that is gone.
+fn keep_pseudo(es: Es&, b: i64) {
+    let n: i64 = es.boxes[b].node;
+    let st: i64 = es.boxes[b].st;
+    if n < 0 || st < 0 || es.boxes[b].anon || es.nodes[n].kind != NK_ELEMENT || es.nodes[n].style == st { return; }
+    let p: i64 = es.boxes[b].parent;
+    if p >= 0 && es.boxes[p].node == n && es.boxes[p].st == st { return; }
+    es.pseudo_boxes.insert(st, b);
 }
 // The boxes in the order of the page, which is not that of their numbers once
 // some of them have been kept.
