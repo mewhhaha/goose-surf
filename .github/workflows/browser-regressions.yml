@@ -165,12 +165,13 @@ jobs:
           KS_HOST= timeout 60s node test/svg-layers.mjs
           KS_HOST=out/ks-serve timeout 60s node test/svg-layers.mjs
       - &gradients
-        name: Check gradients on both hosts
+        name: Check gradients and moving layers on both hosts
         env:
           KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
         run: |
           for host in "" out/ks-serve; do
             KS_HOST=$host timeout 120s node test/gradients.mjs
+            KS_HOST=$host timeout 120s node test/moving-layers.mjs
           done
       - &attribute_places
         name: Check attribute reuse after collection on both hosts
