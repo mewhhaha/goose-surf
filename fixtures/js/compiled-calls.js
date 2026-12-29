@@ -50,3 +50,20 @@ T(() => {
   for (let i = 0; i < 60; i++) last = [i, -0, '7', 'b', null, undefined, true, {valueOf: () => 4}, {toString: () => 'o'}, []].map(x => [before(x), behind(x)]);
   return last;
 });
+
+// Recursion through built-ins: deep is fine, endless ends with a RangeError.
+class Chain { constructor(n) { this.n = n; } get end() { return this.n === 0 ? 0 : new Chain(this.n - 1).end + 1; } }
+class Nest { constructor(n) { this.depth = n === 0 ? 0 : new Nest(n - 1).depth + 1; } }
+const recursions = {
+  map: n => n === 0 ? 0 : [n - 1].map(recursions.map)[0] + 1,
+  replace: n => { let r = 0; if (n !== 0) 'a'.replace(/a/, () => { r = recursions.replace(n - 1) + 1; return ''; }); return r; },
+  sort: n => { let r = 0; if (n !== 0) [1, 2].sort(() => { r = recursions.sort(n - 1) + 1; return 0; }); return r; },
+  apply: n => n === 0 ? 0 : Reflect.apply(recursions.apply, null, [n - 1]) + 1,
+  getter: n => new Chain(n).end,
+  constructor: n => new Nest(n).depth,
+};
+for (const f of Object.values(recursions)) T(() => {
+  for (let i = 0; i < 40; i++) f(3);
+  const deep = f(350);
+  try { return [deep, f(-1)]; } catch (e) { return [deep, e.name, f(3)]; }
+});

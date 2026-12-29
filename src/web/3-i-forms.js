@@ -297,7 +297,12 @@ const flawsOf = n => {
 };
 // The option that only says what to choose from.
 const placeholderOf = s => { if (s.multiple || (leadingInt($.attr(s, 'size')) || 1) > 1) return null; const o = optionsOf(s)[0]; return o && !grouped(o) && o.value === '' ? o : null; };
-const isValid = n => { const s = flawsOf(n); return !FLAWS.some(f => s[f]); };
+// A field that needs no value and takes any. Keep any_value_fits in
+// ks_web.goose in sync.
+const ANY_VALUE = ['text', 'search', 'tel', 'password', 'hidden', 'checkbox', 'submit', 'reset', 'button'];
+const anyValueFits = n => !n[VALID] && !n[INTERNALS] && !n[BYUSER] && $.ns(n) === 0 && $.attr(n, 'required') === null &&
+  ($.name(n) === 'textarea' || $.name(n) === 'input' && $.attr(n, 'pattern') === null && ANY_VALUE.includes(n.type));
+const isValid = n => { if (anyValueFits(n)) return true; const s = flawsOf(n); return !FLAWS.some(f => s[f]); };
 // Share constraint results with native selectors without calling page
 // JavaScript in the middle of a style pass. User interaction survives
 // programmatic edits, but form reset clears it.

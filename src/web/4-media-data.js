@@ -24,8 +24,8 @@ const mediaTools = (() => {
       return [$.typedInfo(v, 1), $.typedInfo(v, 2), $.typedInfo(v, 3) * KINDS[kind][1]];
     }
     if (isDataView(v)) {
-      const view = viewOf(v), n = viewLength(view);
-      if (n >= 0) return [view[0], view[1], n];
+      const n = $.dataViewInfo(v, 3);
+      if (n >= 0) return [$.dataViewInfo(v, 1), $.dataViewInfo(v, 2), n];
     }
     if (isBuffer(v)) return [living(v, 'copy'), 0, $.bufferLength(v)];
     throw new TypeError('Expected a buffer or view');

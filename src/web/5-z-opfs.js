@@ -13,8 +13,14 @@ const FS_ERRORS = {
   SecurityError: 'Storage directory access is denied.',
 };
 let fsLocal = null;
+const { btoa: fsTo64 } = G;
+const fsAskHost = data => {
+  const r = K.ask('opfs', data.data && betterAsBase64(data.data) ? { ...data, data: fsTo64(data.data), base64: true } : data);
+  if (r.value?.base64) r.value.data = pack($.bytesFromText(r.value.data, 0, 0, ArrayBuffer.prototype)[3]);
+  return r;
+};
 const fsAsk = data => {
-  const r = K.hostCache ? K.ask('opfs', data) : (fsLocal ||= new OpfsStore()).ask(K, 'local', 'local', data);
+  const r = K.hostCache ? fsAskHost(data) : (fsLocal ||= new OpfsStore()).ask(K, 'local', 'local', data);
   if (r.error) fsFail(r.error, FS_ERRORS[r.error] || 'The file system operation failed.');
   return r.value;
 };

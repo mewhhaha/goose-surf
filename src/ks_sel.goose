@@ -1500,7 +1500,7 @@ fn is_css_space(c: i64) -> bool { return c == 32 || c == 9 || c == 10 || c == 13
 fn sel_attr(es: const Es&, n: i64, lower: i64, op: i64, val: i64, d: i64) -> bool {
     // Connected nodes follow their current document, even after adoption.
     let html = es.nodes[n].ns == 0 && (!es.has_xml_docs ||
-        (es.nodes[node_root(es, n)].state & (NS_XML_DOC as u16)) == 0);
+        (es.nodes[node_outer_root(es, n)].state & (NS_XML_DOC as u16)) == 0);
     var name = lower;
     if !html { name = d / 256; }
     let ci = (d & AS_FOLD) != 0 || ((d & AS_HTML) != 0 && html);
@@ -1875,6 +1875,12 @@ fn control_value(es: Es&, n: i64) -> i64 {
     if v < 0 { return A_EMPTY; }
     return v;
 }
+// An index is checked against the length its array had before the calls in
+// the index ran. A call that may add to the array has to stand before it.
+fn control_empty(es: Es&, n: i64) -> bool {
+    let v = control_value(es, n);
+    return es.strs[v].len == 0;
+}
 // Once a control is edited, the forms layer supplies its complete
 // ValidityState. Keep the interaction flag separate from the result so
 // :user-invalid cannot match a required control on first paint.
@@ -1990,7 +1996,7 @@ fn sel_control_validity(es: Es&, n: i64) -> i64 {
                 if v == A_EMPTY { return 2; }
                 if v < 0 { let t = option_text(es, option); if es.strs[t].len == 0 { return 2; } }
             }
-        } else if es.strs[control_value(es, n)].len == 0 { return 2; }
+        } else if control_empty(es, n) { return 2; }
     }
     if sel_range(es, n) == 2 { return 2; }
     return 1;
@@ -2063,7 +2069,7 @@ fn sel_pseudo(es: Es&, n: i64, id: i64, scope: i64) -> bool {
         PS_OPTIONAL => { return (nm == A_INPUT_TAG || nm == A_SELECT || nm == A_TEXTAREA) && !(can_require(es, n) && attr_has(es, n, A_REQUIRED)); },
         PS_READ_WRITE => { return sel_writable(es, n); },
         PS_READ_ONLY => { return !sel_writable(es, n); },
-        PS_PLACEHOLDER => { return is_text_control(es, n) && attr_has(es, n, A_PLACEHOLDER) && es.strs[control_value(es, n)].len == 0; },
+        PS_PLACEHOLDER => { return is_text_control(es, n) && attr_has(es, n, A_PLACEHOLDER) && control_empty(es, n); },
         PS_SCOPE => { if scope >= 0 && es.nodes[scope].kind == NK_ELEMENT { return n == scope; } let p = es.nodes[n].parent; return p >= 0 && es.nodes[p].kind == NK_DOCUMENT; },
         PS_INDETERMINATE => { return (es.nodes[n].state & NS_INDETERMINATE) != 0 || (es.nodes[n].ns == 0 && str_eq_ascii(es, nm, "progress") && !attr_has(es, n, A_VALUE_ATTR)); },
         PS_ALWAYS => { return true; },
@@ -2394,7 +2400,8 @@ recursive fn auto_rtl(es: Es&, n: i64) -> bool {
     if is_el(es, n, A_TEXTAREA) || is_el(es, n, A_INPUT_TAG) {
         if is_el(es, n, A_INPUT_TAG) && ((!is_text_control(es, n) && !input_type_is(es, n, "hidden") && !input_type_is(es, n, "submit") && !input_type_is(es, n, "reset") && !input_type_is(es, n, "button")) ||
             input_type_is(es, n, "number") || input_type_is(es, n, "date") || input_type_is(es, n, "month") || input_type_is(es, n, "week") || input_type_is(es, n, "time") || input_type_is(es, n, "datetime-local")) { return false; }
-        let v = es.strs[control_value(es, n)];
+        let value = control_value(es, n);
+        let v = es.strs[value];
         return units_dir(es, v.start, v.start + v.len) == 1;
     }
     if is_el(es, n, A_SLOT) {
@@ -2419,7 +2426,7 @@ recursive fn text_dir(es: Es&, n: i64) -> i64 {
 }
 // Does a type selector match element n in any letter case?
 fn tag_folds(es: const Es&, n: i64) -> bool {
-    return es.nodes[n].ns == 0 && (!es.has_xml_docs || (es.nodes[node_root(es, n)].state & (NS_XML_DOC as u16)) == 0);
+    return es.nodes[n].ns == 0 && (!es.has_xml_docs || (es.nodes[node_outer_root(es, n)].state & (NS_XML_DOC as u16)) == 0);
 }
 recursive fn sel_simple(es: Es&, n: i64, at: i64, scope: i64) -> bool {
     let a = es.sel[at + 1];

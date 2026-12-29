@@ -23,14 +23,16 @@ onHandlers(G.HTMLBodyElement.prototype, WINDOW_EVENTS);
 // The VM checks these private live collections before entering a native
 // DOM method. The collector compacts ranges and iterators in place
 // after tracing their owning wrappers and any current selection.
-// The last flags say an ID write may retarget a custom form control, and
-// whether any element has an XML namespace prefix.
+// The flags after them say that an edit logs all changes, that an ID or a
+// legend may matter to a custom form control, and whether any element has an
+// XML namespace prefix. The last one is for registries that pages make.
+// WATCH_RANGES and the like in ks_web.goose are the places in this list.
 const domWatch = K.domWatch = [
-  observers, ranges, iterators, customs, !!K.scoped, false, false,
+  observers, ranges, iterators, customs, !!treeState.editLog, !!treeState.faceReactions, !!treeState.prefixes,
   watches.flags, watches.names && watches.names.size > 0 ? [...watches.names] : null, -1,
   K.cssStylePropsProto, K.cssStyleProxy, K.cssCsElSym, CSSStyleDeclaration.prototype.getPropertyValue,
   NodeList.prototype, HTMLCollection.prototype, K.cssCsPeSym, 'before', 'after', K.domCacheSym, false,
-  treeState,
+  UP, ATTRS, ARIA_REFS, OWNER, THOST, !!K.scoped, Node.prototype,
 ];
 watches.doms.add(domWatch);
 let document = $.document();
@@ -270,7 +272,10 @@ $.lowerDOM(domWatch, Document.prototype.createElement, Node.prototype.appendChil
   Object.getOwnPropertyDescriptor(Node.prototype, 'ownerDocument').get,
   Object.getOwnPropertyDescriptor(Element.prototype, 'attributes').get,
   Object.getOwnPropertyDescriptor(NamedNodeMap.prototype, 'length').get,
-  Object.getOwnPropertyDescriptor(DOMTokenList.prototype, 'length').get);
+  Object.getOwnPropertyDescriptor(DOMTokenList.prototype, 'length').get,
+  Document.prototype.getElementById,
+  Element.prototype.removeAttribute,
+  Element.prototype.setAttributeNS);
 const raf = new Map(), rafOff = new Set();
 let rafSeq = 0, presented = 1;
 // A positive number identifies a completed frame with a successor due.
@@ -384,7 +389,7 @@ const postArgs = (args, what) => {
   return [target === '/' ? K.originHere() : target, transfer];
 };
 expose('postMessage', function postMessage(message, options) {
-  const [target, transfer] = postArgs(arguments), source = $.incumbent(K.invokeListener), record = serialize(message, transfer), origin = K.originHere();
+  const [target, transfer] = postArgs(arguments), source = $.incumbent(K.invokeListener), record = serialize(message, transfer, '', false, true), origin = K.originHere();
   // A saved window can outlive its document. Transfer the payload at
   // send time, but only a fully active target can receive the event.
   if (K.left) return;
@@ -2651,7 +2656,7 @@ const settleParsed = (by = parser, list = by === parser && parser.xml ? parser.s
   // The parser links native nodes without going through insertInto.
   // Refresh only IDs with observers, before the next parser script,
   // without requesting mutation records for every ordinary element.
-  const ids = faceReactions && document[CE_FORM_IDS];
+  const ids = treeState.faceReactions && document[CE_FORM_IDS];
   if (ids?.size) {
     const batch = [];
     for (const id of ids.keys()) ceRetarget(batch, document, id);
@@ -2776,7 +2781,7 @@ const addSource = text => {
   parser.rest = parser.later.shift();
 };
 // Is there nobody to tell when nodes go, but for observers? They get records.
-const quietTree = () => !K.shadows && !ranges.length && !iterators.length && !faceReactions && !treeState.editLog;
+const quietTree = () => !K.shadows && !ranges.length && !iterators.length && !treeState.faceReactions && !treeState.editLog;
 const tellParsed = records => {
   // What was put in a node that is gone by now is still told.
   if (records) for (let i=0; i<records.length; i+=5) if (records[i+1] && !records[i+4]) watchRemoved(records[i+1], records[i]);
@@ -3387,7 +3392,7 @@ K.start = (url, html, o) => {
   K.contentType = o.type || 'text/html';
   K.charset = o.charset || 'UTF-8';
   if (XML_TYPES.test(K.contentType)) {
-    domWatch[4] = true; K.xmlDocs = K.mainXML = true;
+    K.xmlDocs = K.mainXML = true;
     // An SVG in an object or embed gets its viewport from the fitted frame.
     const image = K.svgObject && K.contentType === 'image/svg+xml';
     $.setState(document, $.state(document) | XML_OWNER | (image ? 16384 : 0)); // NS_DOM_IMAGE

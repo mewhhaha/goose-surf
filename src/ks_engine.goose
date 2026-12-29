@@ -5,6 +5,7 @@ import ks_prelude;
 import ks_prelude_io;
 import ks_sandbox;
 import ks_linux;
+import ks_discard;
 import es_gc;
 import es_jit;
 import ks_canvas;
@@ -14,6 +15,8 @@ import os;
 // Next input line into `line` (plus optional raw UTF-8 body into `raw_body`);
 // lines set aside during a dialog or debugger pause come first.
 fn next_line(es: Es&, line: u8[>..]&, raw_body: u8[>..]&) -> bool {
+    ks_linux::discard(line[..]);
+    ks_linux::discard(raw_body[..]);
     line.clear();
     raw_body.clear();
     if es.inq.len > 0 {
@@ -44,6 +47,8 @@ fn next_line(es: Es&, line: u8[>..]&, raw_body: u8[>..]&) -> bool {
 fn host_clock(es: Es&) { clock_tick(es); }
 fn host_timer_base(es: Es&) -> i64 { return page_ticks(es) / 10 + 1; }
 fn clock_tick(es: Es&) { es.now_ms = page_ticks(es) / 10; }
+
+const LONG_TASK: i64 = 500; // 50 ms, see LONG in src/web/8-r-tasks.js
 
 // Posted messages and immediate navigations need no clock tick. Give each
 // task a microtask checkpoint. Bound each turn so a continuous exchange
@@ -296,7 +301,7 @@ fn heap_slots(es: const Es&) -> i64 {
         (es.seed_refs.len + es.seed_pins.len + es.script_literals.len + es.sel_names.len) * 8 +
         objs_len(es) * 85 + props_len(es) * 17 + accessors_len(es) * 8 +
         (els_len(es) + env_vals_len(es) + es.consts.len) * 8 + envs_len(es) * 12 +
-        es.maptabs.len * 12 + mapents_len(es) * 29 + strs_len(es) * 30 +
+        es.maptabs.len * 12 + mapents_len(es) * 29 + strs_len(es) * 30 + bigs_used(es) * 16 + es.big_limbs.len * 4 +
         es.units.len * 2 + es.bytes.len + es.src.len + es.code.len * 2 + (es.wide_code.len + es.wide_base.len + es.script_refs.len) * 4;
 }
 fn heap_used(es: const Es&) -> i64 {
@@ -480,6 +485,7 @@ recursive fn handle(es: Es&, line: const u8[:], raw_body: const u8[:]) -> bool {
             let before = heap_used(es);
             es.gc_finish = true;   // text too, however little there is
             if !gc_collect(es) { reply_error(es, id, "Cannot collect while running script"); return false; }
+            give_back(es);
             if !stats { reply_empty(es, id); return false; }
             let after = heap_used(es);
             reply_open(es, id);
@@ -644,9 +650,10 @@ fn main() {
             let prev_units = es.units.len;
             let prev_strs = es.strs.len;
             let prev_syms = es.syms.len;
+            let prev_bigs = es.bigs.len;
             let seed_slot = place_new(es, true);
             let _seed_r = realm_new(es, seed_slot);
-            if !prelude_append_seed(es, prev_units, prev_strs, prev_syms, sec3) ||
+            if !prelude_append_seed(es, prev_units, prev_strs, prev_syms, prev_bigs, sec3) ||
                !write_program(false, web_bytes[..], sec0[..], sec1[..], sec2[..], sec3[..]) {
                 write_stderr("cannot record prelude seed\n");
             }
@@ -713,6 +720,9 @@ fn main() {
         es.gc_base_env_vals = es.env_vals.len;
         es.gc_base_maptabs = es.maptabs.len;
         es.gc_base_mapents = es.mapents.len;
+        es.gc_base_bigs = es.bigs.len;
+        es.big_free = -1;
+        es.big_holes = 0;
         es.map_rehashed = false;
     }
     es.heap_initial = heap_slots(es);
@@ -789,6 +799,12 @@ fn main() {
         let took_by = es.realm;
         if !waiting {
             run_microtasks(es);
+            // The page keeps an entry about a long task. Behind the garbage of
+            // that task, it would hold the room of all of it.
+            if page_ticks(es) - began >= LONG_TASK {
+                if es.out.len > 0 { out_flush(es); }
+                gc_idle(es);
+            }
             task_over(es, took_by, began);
         }
         if queued && batch < 32 {
@@ -815,7 +831,7 @@ fn main() {
         }
         for id in es.collected_awaits { reply_error(es, id, "Promise was collected"); }
         es.collected_awaits.clear();
-        if batch == 0 { report_idle(es); }
+        if batch == 0 { report_idle(es); tidy_arrays(es); }
         if es.gl_release.len > 0 { graphics_release(es); }
         if !next_line(es, line, raw_body) { return; }
     }

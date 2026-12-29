@@ -506,7 +506,7 @@ fn plist_patch(c: Cs&, head: i64, target: i64) {
 }
 
 fn const_big(es: Es&, text: i64) -> i64 {
-    let b = big_parse(es, text);
+    let b, _ = big_parse(es, text);
     let id = es.consts.len;
     es.consts.push(val_pack(v_big(b)));
     return id;
@@ -1829,7 +1829,7 @@ recursive fn compile_key(c: Cs&, p: const Ps&, es: Es&, key: i64, computed: bool
     let k = p.nodes[key];
     if k.k == N_NUM {
         var s: i64 = 0;
-        if k.a >= 0 { let b = big_parse(es, k.a); s = big_text(es, b, 10); } else { s = num_to_str(es, p.numbers[k.b]); }
+        if k.a >= 0 { let b, _ = big_parse(es, k.a); s = big_text(es, b, 10); } else { s = num_to_str(es, p.numbers[k.b]); }
         emit1(c, OP_STR, intern(es, s));
         return;
     }
@@ -4105,14 +4105,29 @@ recursive fn compile_class(c: Cs&, p: const Ps&, es: Es&, id: i64, name: i64) {
         emit2(c, OP_SET_VAR, 0, c.binds[inner_name].slot);
         emit(c, OP_SWAP);
     }
-    // Install private methods before running any field initializers.
-    for pass in 2 { for i in n.d {
+    // Install private methods first, then public methods and instance fields.
+    // Static fields and blocks run last, when every method is there. Their
+    // computed keys still belong to the source order of the second pass, and
+    // wait in unnamed slots behind the class's own names.
+    var next_key = c.scopes[s].nslots;
+    for pass in 3 { for i in n.d {
         let mi = p.lists[n.c + i];
         let m = p.nodes[mi];
         if m.d == 1 { continue; }
-        if (pass == 0) != ((m.f & 4) != 0 && m.c != CM_FIELD) { continue; }
         let is_static = (m.f & 1) != 0;
         let computed = (m.f & 2) != 0;
+        let runs = is_static && (m.c == CM_FIELD || m.c == CM_STATIC_BLOCK);
+        let when = if runs { 2 } else if (m.f & 4) != 0 && m.c != CM_FIELD { 0 } else { 1 };
+        if pass == 1 && runs && computed {
+            if inner_name >= 0 { c.binds[inner_name].tdz = TDZ_BEFORE; }
+            compile_key(c, p, es, m.a, true);
+            if inner_name >= 0 { c.binds[inner_name].tdz = TDZ_DONE; }
+            emit2(c, OP_SET_VAR, 0, c.scopes[s].nslots);
+            emit(c, OP_POP);
+            c.scopes[s].nslots += 1;
+            c.code[slots] = c.scopes[s].nslots;
+        }
+        if pass != when { continue; }
         var st: i64 = 0;
         if is_static { st = 1; }
         if m.c == CM_STATIC_BLOCK {
@@ -4121,7 +4136,10 @@ recursive fn compile_class(c: Cs&, p: const Ps&, es: Es&, id: i64, name: i64) {
             continue;
         }
         if (m.f & 4) != 0 { load_plain(c, p.nodes[m.a].a); }
-        else {
+        else if runs && computed {
+            emit2(c, OP_GET_VAR, 0, next_key);
+            next_key += 1;
+        } else {
             if computed && inner_name >= 0 { c.binds[inner_name].tdz = TDZ_BEFORE; }
             compile_key(c, p, es, m.a, computed);
             if inner_name >= 0 { c.binds[inner_name].tdz = TDZ_DONE; }

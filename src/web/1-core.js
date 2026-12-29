@@ -1066,8 +1066,7 @@ const syncMoSummary = () => {
   for (const o of observers) for (const r of watches.state.get(o).regs) addToSummary(r);
   tellWatched();
 };
-// Native code looks at these. It only does so while a page has no frames, so
-// besides this realm the page's own is enough.
+// Native code looks at these, in the window that is running.
 const tellWatched = () => {
   const names = !(watches.flags & 1) && watches.names && watches.names.size > 0 ? [...watches.names] : null;
   for (const w of watches.doms) { w[7] = watches.flags; w[8] = names; }
@@ -1347,7 +1346,7 @@ const collection = (compute, proto, owner) => {
   return self;
 };
 const query = (root, sel, all) => {
-  const r = $.query(root, str(sel), all, docOf(root).compatMode === 'BackCompat');
+  const r = $.query(root, str(sel), all, quirky(root));
   if (r === undefined) fail('SyntaxError', `Failed to execute 'querySelector${all ? 'All' : ''}' on '${root.constructor.name}': '${sel}' is not a valid selector.`);
   return r;
 };

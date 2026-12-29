@@ -547,6 +547,7 @@ fn layout_pass(es: Es&, size_only: bool) {
     es.layout_struct_dirty = false;
     if !was_reuse && es.doc >= 0 && es.doc != es.trimmed_doc && es.boxes.len >= 512 {
         es.trimmed_doc = es.doc;
+        note_held(es, 0);
         if es.hp_stack.len == 0 {
             es.hp_vb.clear(); es.hp_nb.clear(); es.hp_an.clear(); es.hp_av.clear();
         }
@@ -555,7 +556,6 @@ fn layout_pass(es: Es&, size_only: bool) {
         es.floats.clear();
         es.shape_edges.clear();
         es.zl.clear();
-        let _trimmed = trim_memory();
     }
 }
 // Match the regular and thin desktop scrollbar tracks. Scrollbars
