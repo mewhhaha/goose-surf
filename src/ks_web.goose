@@ -358,7 +358,7 @@ fn next_hearer(es: Es&, path: i64, from: i64, step: i64, listeners: i64, handler
 // Whether what a native answers depends on the document shown.
 fn about_document(id: i64) -> bool {
     return (id >= 1684 && id <= 1695 || id == 1674 || id == 1675 || id == 1677 || id == 1678 || id >= 1656 && id <= 1668 || (id >= 1716 && id <= 1719 || id >= 1721 && id <= 1723) || id == 1725) || (id >= 1450 && id <= 1461) || (id >= 1475 && id <= 1479) || (id >= 1423 && id <= 1425) || id == 1435 || id == 1436 || (id >= 1444 && id <= 1448) || id == 1485 || id == 1495 || id == 1525 || id == 1526 || id == 1527 || id == 1529 || id == 1515 || id == 1565 || id == 1567 || id == 1572 || id == 1575 || id == 1603 || id == 1609 || id == 1618 || id == 1619 || id == 1620 || id == 1622 || id == 1656 || id == 1702 ||
-        id == 1740;
+        id == 1740 || id == 1810;
 }
 var html_proto_gen: i64 = 0;
 var html_proto_count: i64 = -1;
@@ -571,6 +571,7 @@ fn native_bytes_install(es: Es&, o: i64) {
     web_fn(es, o, "fontWants", 1575);
     web_fn(es, o, "zoom", 1576);
     web_fn(es, o, "offsetSkip", 1740);
+    web_fn(es, o, "holdDrawing", 1810);
     web_fn(es, o, "bitmap", 1530);
     web_fn(es, o, "draw", 1531);
     web_fn(es, o, "strokePath", 1532);
@@ -2034,6 +2035,7 @@ fn native_text_inputs(es: Es&, id: i64, ab: i64, argc: i64) {
         1579, 1582, 1587, 1588, 1590, 1591, 1592, 1593, 1596, 1599, 1600, 1612, 1626, 1627, 1628, 1629, 1630, 1631, 1632, 1633, 1634, 1635, 1636, 1637, 1638, 1639, 1654 => { return; }, // append and prelude setup
         1740 => { return; }, // offsetSkip
         1741, 1742, 1743, 1744 => { return; }, // paths of events, watched nodes
+        1810 => { return; }, // holdDrawing
         1477 => { return; }, // gc_text traces each active animation overlay
         1585, 1603, 1710 => { return; }, // asciiLower, hasName, cssSeek only read the input
         1462, 1463, 1474, 1531, 1594, 1595, 1597, 1598 => { return; }, // UTF-8 conversion, image decode, draw
@@ -2752,6 +2754,11 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
     if id == 1741 { return event_path(es, node_of(es, a0), truthy(es, arg(es, ab, argc, 1))), true; }
     if id == 1742 { // nextHearer(path, from, step, two symbols): see next_hearer
         return v_int(next_hearer(es, a0.r, arg(es, ab, argc, 1).n as! i64, arg(es, ab, argc, 2).n as! i64, key_sym(arg(es, ab, argc, 3).r), key_sym(arg(es, ab, argc, 4).r))), true;
+    }
+    if id == 1810 { // holdDrawing(on): the document isn't drawn until the style sheets of its head are there
+        es.realms[es.shown].undrawn = if truthy(es, a0) { 1 } else { 2 };
+        if !truthy(es, a0) { touch_shown(es); }
+        return v_undef(), true;
     }
     if id == 1740 { // offsetSkip(element, of): the element, or the first ancestor that could be the offset parent of what is in it
         style_now(es);
