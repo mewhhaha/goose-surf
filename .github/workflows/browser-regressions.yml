@@ -1439,6 +1439,14 @@ jobs:
           timeout 100s node test-engine-column-keeps.mjs examples/node_modules/playwright-core "$CHROMIUM"
           CHROMIUM= timeout 120s node test/print-checks.mjs --node --check-pdf | tee out/pr-wpt/print-node.log
           KS_HOST=out/ks-serve timeout 180s node test/print-checks.mjs --check-pdf | tee out/pr-wpt/print-native.log
+      - &jpeg_images
+        name: Compare JPEG pictures with Chromium's pixels on both hosts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 90s node test/jpeg-images.mjs
+          KS_HOST=out/ks-serve timeout 90s node test/jpeg-images.mjs
       - &html_parser
         name: Compare pinned html5lib documents and fragments
         if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.wpt.outcome == 'success' }}
@@ -2305,6 +2313,7 @@ jobs:
       - *shell_setup
       - *style_writes
       - *playwright_source
+      - *jpeg_images
       - *playwright_fill
       - *form_lookups
       - *playwright_frames
