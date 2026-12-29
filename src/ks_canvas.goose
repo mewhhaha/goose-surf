@@ -104,32 +104,36 @@ fn cv_cover(es: Es&, x0: f64, y0: f64, w: i64, h: i64, evenodd: bool, also: bool
 // The same for the columns l..r and rows t..b of a region w wide, with the
 // numbers that the whole region would have there.
 fn cv_cover_part(es: Es&, x0: f64, y0: f64, w: i64, l: i64, t: i64, r: i64, b: i64, evenodd: bool, also: bool) {
-    let row = w + 2;
-    var at = es.cv_cov.len - (r - l) * (b - t);
+    let rows = max(1, CV_AREA / 4 / (w + 2));
+    let from = es.cv_cov.len - (r - l) * (b - t);
     var top = t;
     while top < b {
-        let end = min(b, top + max(1, CV_AREA / 4 / row));
-        es.acc.clear();
-        es.acc.resize(row * (end - top), 0.0);
-        var i: i64 = 0;
-        while i < es.segs.len {
-            acc_rows(es, row, top, end, es.segs[i] - x0, es.segs[i + 1] - y0, es.segs[i + 2] - x0, es.segs[i + 3] - y0);
-            i += 4;
-        }
-        for y in end - top {
-            var sum = 0.0;
-            for x in l { sum += es.acc[y * row + x]; }
-            for x in r - l {
-                sum += es.acc[y * row + l + x];
-                var c = abs_f(sum);
-                if evenodd { c = c - 2.0 * floor(c / 2.0); if c > 1.0 { c = 2.0 - c; } }
-                else { c = min(c, 1.0); }
-                if c < 0.0005 { c = 0.0; }
-                if also { es.cv_cov[at + y * (r - l) + x] = es.cv_cov[at + y * (r - l) + x] * c; } else { es.cv_cov.push(c); }
-            }
-        }
-        at += (end - top) * (r - l);
+        let end = min(b, top + rows);
+        cv_cover_rows(es, x0, y0, w, l, top, r, end, evenodd, also, from + (top - t) * (r - l));
         top = end;
+    }
+}
+// Some of its rows. What they are multiplied with starts at Es.cv_cov[at].
+fn cv_cover_rows(es: Es&, x0: f64, y0: f64, w: i64, l: i64, t: i64, r: i64, b: i64, evenodd: bool, also: bool, at: i64) {
+    let row = w + 2;
+    es.acc.clear();
+    es.acc.resize(row * (b - t), 0.0);
+    var i: i64 = 0;
+    while i < es.segs.len {
+        acc_rows(es, row, t, b, es.segs[i] - x0, es.segs[i + 1] - y0, es.segs[i + 2] - x0, es.segs[i + 3] - y0);
+        i += 4;
+    }
+    for y in b - t {
+        var sum = 0.0;
+        for x in l { sum += es.acc[y * row + x]; }
+        for x in r - l {
+            sum += es.acc[y * row + l + x];
+            var c = abs_f(sum);
+            if evenodd { c = c - 2.0 * floor(c / 2.0); if c > 1.0 { c = 2.0 - c; } }
+            else { c = min(c, 1.0); }
+            if c < 0.0005 { c = 0.0; }
+            if also { es.cv_cov[at + y * (r - l) + x] = es.cv_cov[at + y * (r - l) + x] * c; } else { es.cv_cov.push(c); }
+        }
     }
 }
 // The colour at paint position t: red, green, blue and alpha, not multiplied.
