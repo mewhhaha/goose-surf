@@ -4,6 +4,7 @@ import ks_dom;
 import ks_realm;
 import ks_encoding;
 import es_typed;
+import es_clone;
 import ks_image;
 import ks_html;
 import ks_sel;
@@ -556,6 +557,7 @@ fn native_bytes_install(es: Es&, o: i64) {
     web_fn(es, o, "detach", 1503);
     web_fn(es, o, "move", 1504);
     web_fn(es, o, "classOf", 1505);
+    web_fn(es, o, "copyPlain", 1790); web_fn(es, o, "packPlain", 1791); web_fn(es, o, "unpackPlain", 1792);
     web_fn(es, o, "checkpoint", 1506);
     web_fn(es, o, "realm", 1507);
     web_fn(es, o, "incumbent", 1508);
@@ -2115,6 +2117,7 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
     // Byte bindings copy data or keep traced buffer/prototype references.
     // They never retain raw string IDs, even when passed a JS object.
     if id == 1614 || id == 1621 || id == 1745 || (id >= 1464 && id <= 1472) || id == 1820 || id == 1821 || (id >= 1500 && id <= 1505) { return native_bytes(es, id, ab, argc); }
+    if id >= 1790 && id <= 1792 { return native_clone(es, id, ab, argc); }
     if !text_untracked(es) { native_text_inputs(es, id, ab, argc); }
     let a0 = arg(es, ab, argc, 0);
     if id == 1655 { return v_num(es.gesture_at), true; }
