@@ -1497,7 +1497,7 @@ recursive fn out_remote_preview(es: Es&, v: Val, group: i64) {
     let target = preview_target(es, v.r);
     if target < 0 { return; }
     let cls = es.objs[target].cls;
-    if cls != OC_PLAIN && cls != OC_ARRAY && cls != OC_ERROR { return; }
+    if cls != OC_PLAIN && cls != OC_ARRAY && cls != OC_ERROR && cls != OC_DATAVIEW { return; }
     var limit: i64 = 5;
     if cls == OC_ARRAY { limit = 100; }
     es.out.resize(es.out.len - 1);

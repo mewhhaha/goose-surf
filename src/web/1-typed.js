@@ -394,11 +394,7 @@ KINDS.forEach(([name, size], kind) => {
   MAKERS[kind] = C;
 });
 
-const VIEW = $.symbol('view');
-const isDataView = v => v !== null && typeof v === 'object' && v[VIEW] !== undefined;
-const viewOf = v => { if (!isDataView(v)) throw new TypeError('Receiver is not a DataView'); return v[VIEW]; };
-// How long a view is now; -1 when its place in the buffer is gone.
-const viewLength = ([buffer, off, len]) => { if ($.bufferInfo(buffer, 0)) return -1; const total = $.bufferLength(buffer); return len < 0 ? (off > total ? -1 : total - off) : off + len > total ? -1 : len; };
+const isDataView = v => $.dataViewInfo(v, 0);
 class DataView extends null {
   constructor(buffer, byteOffset, byteLength) {
     let off = byteOffset, len = byteLength;
@@ -413,20 +409,10 @@ class DataView extends null {
     const proto = intrinsicPrototype(new.target, -102);
     living(buffer, 'DataView');
     if (off + Math.max(0, len) > $.bufferLength(buffer)) throw new RangeError('DataView exceeds its buffer');
-    const out = Object.create(proto);
-    hide(out, VIEW, [buffer, off, len]);
-    return out;
+    return $.dataView(buffer, off, len, proto);
   }
-  get buffer() { return viewOf(this)[0]; }
-  get byteOffset() { const v = viewOf(this); if (viewLength(v) < 0) throw new TypeError('Cannot perform DataView.prototype.byteOffset on a detached ArrayBuffer'); return v[1]; }
-  get byteLength() { const n = viewLength(viewOf(this)); if (n < 0) throw new TypeError('Cannot perform DataView.prototype.byteLength on a detached ArrayBuffer'); return n; }
 }
-[['Uint8', 0, 1], ['Int8', 1, 1], ['Uint16', 2, 2], ['Int16', 3, 2], ['Uint32', 4, 4], ['Int32', 5, 4], ['Float32', 6, 4], ['Float64', 7, 8], ['BigInt64', 9, 8], ['BigUint64', 10, 8], ['Float16', 11, 2]].forEach(([n, kind, size]) => {
-  const at = (v, i, n) => { const len = viewLength(v); if (len < 0) throw new TypeError('Cannot perform the operation on a detached ArrayBuffer'); if (i + size > len) throw new RangeError('Offset is outside the bounds of the DataView'); return v[1] + i; };
-  const big = kind === 9 || kind === 10;
-  hide(DataView.prototype, 'get' + n, { ['get' + n](byteOffset) { const v = viewOf(this), i = toIndex(byteOffset, 'DataView offset'), little = !!arguments[1]; return $.bytesGet(v[0], at(v, i), kind, little); } }['get' + n]);
-  hide(DataView.prototype, 'set' + n, { ['set' + n](byteOffset, value) { const v = viewOf(this), i = toIndex(byteOffset, 'DataView offset'), x = big ? BigInt.asUintN(64, value) : +value, little = !!arguments[2]; $.bytesSet(v[0], at(v, i), kind, x, little); } }['set' + n]);
-});
+$.dataViewMethods(DataView.prototype);
 builtin(DataView, 'DataView');
 Object.setPrototypeOf(DataView.prototype, Object.prototype);
 $.proto(-102, DataView.prototype);

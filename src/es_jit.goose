@@ -3055,7 +3055,7 @@ fn jit_get_prop_fill(es: Es&, u: u64, ic_idx: i64, world: i64) -> u64, bool {
         }
         return PV_UNDEF, false;
     }
-    if (cls == OC_MAP || cls == OC_SET) && es.objs[o].count == 0 && es.objs[o].seed_idx < 0 {
+    if (cls == OC_MAP || cls == OC_SET || cls == OC_DATAVIEW) && es.objs[o].count == 0 && es.objs[o].seed_idx < 0 {
         let proto: i64 = es.objs[o].proto;
         let lver = lookup_ver(es);
         if es.jit_ic[ic_idx].ver == lver && es.jit_ic[ic_idx].obj == proto && es.jit_ic[ic_idx].kind == 9 {
@@ -3913,7 +3913,7 @@ recursive fn jit_exec(
                 if ou >= PV_TAG && ((ou >> 32) & 0xFFFF) == VK_OBJ && !jit_own_view(es) {
                     let o: i64 = pv_r(ou);
                     let cls = es.objs[o].cls;
-                    if (cls == OC_MAP || cls == OC_SET || cls == OC_ARRAY) && es.objs[o].count == 0 && es.objs[o].seed_idx < 0 {
+                    if (cls == OC_MAP || cls == OC_SET || cls == OC_DATAVIEW || cls == OC_ARRAY) && es.objs[o].count == 0 && es.objs[o].seed_idx < 0 {
                         let ic = es.jit_ic[aux];
                         if ic.kind == 9 && ic.obj == es.objs[o].proto && ic.ver == lookup_ver(es) {
                             es.jit_regs[rbase + a] = es.props[ic.prop].v;
