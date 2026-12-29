@@ -1,6 +1,6 @@
 // ---------------------------------------------------- structured clones
 // What tells built-in objects apart: the class of an object in the engine.
-const CLS = { array: 1, error: 5, boolean: 6, number: 7, string: 8, map: 10, set: 11, regexp: 12, date: 13, arguments: 15, view: 18, buffer: 22 };
+const CLS = { array: 1, error: 5, boolean: 6, number: 7, string: 8, map: 10, set: 11, regexp: 12, date: 13, view: 18, buffer: 22 };
 let cloning = ''; // what asked for the clone, for messages
 const notCloned = msg => fail('DataCloneError', cloning ? `Failed to execute ${cloning}: ${msg}` : msg);
 const uncloneable = v => {
@@ -113,7 +113,7 @@ const serialize = (value, transfer = [], what = '', forStorage = false) => {
     }
     const cls = $.classOf(v);
     switch (cls) {
-      case 0: case CLS.arguments: break;
+      case 0: break;
       case CLS.array: { const e = put(['A', v.length, []]); fields(v, e[2]); return; }
       case CLS.date: put(['D', Date.prototype.getTime.call(v)]); return;
       case CLS.regexp: put(['R', v.source, v.flags]); return;
