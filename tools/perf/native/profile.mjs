@@ -21,7 +21,8 @@ const { values: opt, positionals } = parseArgs({ allowPositionals: true, options
   eval: { type: 'string' },                    // expression to run in the loaded page
   'no-shot': { type: 'boolean' },
   viewport: { type: 'string', default: '1280x720' },
-  freq: { type: 'string', default: '1999' },   // samples a second of CPU time
+  freq: { type: 'string', default: '999' },    // samples a second of CPU time
+  stack: { type: 'string', default: '65000' }, // bytes of stack to keep for each sample; 65000 is the most
   out: { type: 'string' },                     // where the results go
   case: { type: 'string' },                    // NAME or NAME:SIZE from cases.mjs instead of a page
   cmd: { type: 'string' },                     // run this command instead of a page
@@ -66,7 +67,7 @@ async function phase(name, fn) {
 // Let perf start the program. It then follows every process that is forked.
 function start(program, args, env) {
   const perfArgs = ['record', '-q', '-e', 'cpu-clock:u', '-F', opt.freq, '-k', 'CLOCK_MONOTONIC',
-    '--call-graph', 'fp', '-o', join(out, 'perf.data'), '--', program, ...args];
+    '--call-graph', 'dwarf,' + opt.stack, '-m', '16M', '-o', join(out, 'perf.data'), '--', program, ...args];
   if (opt.kernel) perfArgs[3] = 'cpu-clock';
   const child = quiet ? spawn(program, args, { env, stdio: ['ignore', 'pipe', 'pipe'] })
     : spawn(perf, perfArgs, { env, stdio: ['ignore', 'pipe', 'pipe'] });

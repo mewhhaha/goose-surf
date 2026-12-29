@@ -7,7 +7,7 @@ source lines, and writes folded stacks. Linux x86-64 only.
 ## Setup
 
 ```sh
-sudo apt install linux-tools-generic llvm   # perf and llvm-symbolizer
+sudo apt-get update && sudo apt-get install linux-tools-generic   # perf
 npm ci --prefix examples                    # playwright-core
 ```
 
@@ -16,9 +16,10 @@ wrapper that wants tools for the running kernel. The profiler looks for a real
 binary in `/usr/lib/linux-tools/*/perf`, whose version need not match the
 kernel. `PERF=/path/to/perf` picks another one.
 
-The first run builds a variant with symbols in `out/perf-native`, which takes
-about two minutes. It is built again only when the sources change. `out/ks-serve`
-and `build.sh` are not touched.
+The first run builds the browser in `out/perf-native` together with a table of
+its functions, which takes about half a minute. It is built again only when the sources
+change. `out/ks-serve` and `build.sh` are not touched. The programs are byte for byte
+the same as in the ordinary build.
 
 ## Commands
 
@@ -40,11 +41,10 @@ CHROMIUM=/path/to/chrome node $P/scale.mjs --chromium splice qsaHas
 ```
 
 Options of `profile.mjs`: `--runs N`, `--eval JS`, `--no-shot`, `--viewport
-1280x720`, `--freq 1999`, `--out DIR`, `--kernel` (sample system calls too),
+1280x720`, `--freq 999`, `--stack BYTES` (default 65000, the most), `--out DIR`, `--kernel` (sample system calls too),
 `--stock` and `--plain` (only time the phases, with the normal build or with the
 profiling build, no sampling). Options of both `profile.mjs` and `report.mjs`:
-`--phase NAME`, `--proc page|factory|host`, `--top N`, `--callers REGEX`,
-`--inlines`.
+`--phase NAME`, `--proc page|factory|host`, `--top N`, `--callers REGEX`.
 
 `--cmd` sets `KS_HOST`, `KS_ENGINE`, `KS_ASSETS` and `KITESURF_TEST_DEPS`. The
 script has to use them and pass on standard error of `ks-serve`, as
@@ -59,62 +59,32 @@ script has to use them and pass on standard error of `ks-serve`, as
   next to `perf.data`.
 
 Names: `ks_layout.break_lines` is `break_lines` in `src/ks_layout.goose`. `__v2` marks another
-overload or generic instance. `js:slowHash@79` is JIT code of the page function
-`slowHash`, which starts at character 79 of its script. `jslib:` is JIT code of
-the engine's own scripts. `extern.` is the wrapper for a C function.
+overload, generic instance or function of the same name. `[runtime]` is what the compiler
+adds: copying and filling memory, growing it, and system calls. Use `--callers '\[runtime\]'`
+to see who asks for it. Functions `goose.` and others marked `stdlib/` are Goose's library.
 
-Times are sums over all runs. At 1999 Hz one sample is 0.5 ms. Do not read much
+Times are sums over all runs. At 999 Hz one sample is 1 ms. Do not read much
 into a function with fewer than about 20 samples.
 
 ## How it works
 
-- `cc` stands in for clang through `CC`. It adds `-g1` and frame pointers, keeps
-  the symbols and turns off identical code folding. Optimization is the same.
-- The Goose compiler names C functions by a hash. `names.mjs` compiles a marked
-  copy of the sources to learn which hash belongs to which function, and writes
-  a header of `#define`s, so the binaries have real symbols. `gdb` and other
-  tools see them too.
-- The page's sandbox forbids `/tmp/perf-PID.map`. `patch-jit.py` makes the
-  copied `es_jit.c` log its code on standard error instead, and links the
-  stack of a JIT fiber to that of its caller. It stops the build if `es_jit.c`
-  no longer has the lines it changes.
+- `build.sh` runs a copy of the project's `build.sh` with `goosew --wasm-names` and
+  `wtime-aot --function-map`. Neither changes the code. `names.mjs` joins the two and
+  looks up the source line of each function by its name.
+- The compiled code has no frame pointers and no unwind table (`--debug-info` has one, but turns
+  the optimizer off). So perf keeps a copy of the stack with each sample and `perfdata.mjs`
+  walks it: the caller is the first word that points behind a call of the current function.
 
 ## Limits
 
-- Interpreted page functions show up as `es_vm.run_loop`, without their name. Only JIT
-  code has JS names.
-- When JIT code asks the engine for something through a fiber switch, the engine's
-  work appears below `es_jit.jit_run`, not below the JS function.
-- No Goose line numbers inside a function. The Goose compiler itself inlines some
-  small functions, and their time counts as their caller's.
-- Small runtime helpers that clang inlined, such as bounds checks, count as their
-  caller's self time. `--inlines` lists them on their own.
-- The kernel keeps 127 frames of a stack. Deep pages lose the outermost ones, and
-  the report says how many stacks were cut. Self times are still right.
+- **Scripts have no names here.** Every page function runs inside `es_vm.run_loop` or
+  `es_jit.jit_exec` and `jit_run_num`: the present JIT writes register code for an interpreter
+  loop and no machine code. Use [js](../js/README.md) for the page's functions.
+- No line numbers inside a function. What the compiler inlined counts as its caller's.
+- `perf.data` has 65 KB for each sample, about 65 MB for a second of CPU time. Use `--runs 2` or
+  `--freq 499` for long pages, or `--stack 16384` if the callers near `main` don't matter.
+- When a function pointer is called, the walk trusts any call through a pointer. A wrong caller is
+  possible there but rare. The report counts the stacks that don't reach `main`.
 - Only CPU time. Waiting (timers, network, locks) shows only as the difference
   between wall time and CPU time of a phase.
 - Kernel time is left out unless `--kernel` is given.
-- About 20 of 5,100 engine functions keep their hash as a name. They are small
-  compiler-made wrappers.
-- `KS_PGO` and AOT builds are not supported.
-
-## Overhead
-
-Median wall ms of 7 pages, two rounds each, on a 4-CPU cloud machine:
-
-| Page and phase | normal build | profiling build | while sampling |
-|---|---|---|---|
-| slow-js, load | 521, 533 | 543, 529 | 530, 544 |
-| paint, shot | 228, 214 | 225, 221 | 221, 221 |
-| layout, eval | 210, 203 | 183, 183 | 193, 194 |
-
-So the cost is within the noise between runs, except that the layout case is
-faster in the profiling build. I did not find out why. Compare speed only between builds of
-the same kind.
-
-## Checks
-
-`pages/slow-js.html` has a function that should take nearly all of the time:
-`js:slowHash` had 95% of the total. `pages/paint.html` spends 94% of its CPU time in the page's
-screenshot phase, mostly in `ks_draw` and `ks_paint`. `pages/layout.html` with `reflow()`
-is led by `ks_layout.break_lines`, `inl_text` and `kern_items`.

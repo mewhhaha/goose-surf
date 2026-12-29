@@ -1,108 +1,70 @@
-// Map the hashed C names of the Goose compiler (g_fn_0123456789ab) back to
-// Goose functions, and write a header that gives them readable names.
-//
-//   GOOSE_STDLIB=DIR node names.mjs GOOSEW SOURCE_ROOT WORK_DIR OUT_DIR
-//
-// A hash depends on a function's file and name, not on its body or on the
-// optimization level. So compile a copy of the sources in which every function
-// starts with a text that names it, and look for that text in the C.
-// The path of the standard library counts too. DIR gets a copy of it here. The
-// real build has to use the same DIR.
-import { cpSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { execFile } from 'node:child_process';
-import { basename, dirname, join, resolve } from 'node:path';
-import { promisify } from 'node:util';
+// Join the name section of a wasm module with the address table that
+// wtime-aot --function-map wrote, and find the source line of each function.
+//   node names.mjs PROGRAM OUT.json SOURCE_DIR...
+// PROGRAM.wasm and PROGRAM.new.map must be next to PROGRAM.
+import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { join, relative, resolve } from 'node:path';
 
-const [goosew, root, work, out] = process.argv.slice(2).map(p => resolve(p));
-const run = promisify(execFile);
-
-// Returns the index of the { that opens the body of the function whose header
-// starts at `at`, or -1 for a declaration.
-function bodyStart(text, at) {
-  let depth = 0;
-  for (let i = at; i < text.length; i++) {
-    const c = text[i];
-    if (c === '/' && text[i + 1] === '/') { i = text.indexOf('\n', i); if (i < 0) return -1; }
-    else if (c === '(' || c === '[') depth++;
-    else if (c === ')' || c === ']') depth--;
-    else if (!depth && c === ';') return -1;
-    else if (!depth && c === '{') return i;
-  }
-  return -1;
-}
-
-const functions = [];
-function mark(dir, label) {
-  for (const file of readdirSync(dir).filter(f => f.endsWith('.goose'))) {
-    const path = join(dir, file);
-    const text = readFileSync(path, 'utf8');
-    let to = '', done = 0;
-    for (const m of text.matchAll(/^[ \t]*(?:(?:export|inline|recursive|trusted|simd) +)*fn +([\w:]+)/gm)) {
-      const brace = bodyStart(text, m.index + m[0].length);
-      if (brace < 0 || m.index < done) continue;
-      const line = text.slice(0, m.index).split('\n').length;
-      to += `${text.slice(done, brace + 1)} let ksp__ = "KSP${functions.length};";`;
-      functions.push({ module: file.slice(0, -6), name: m[1].replaceAll('::', '_'), at: `${label}/${file}:${line}` });
-      done = brace + 1;
+const [program, out, ...dirs] = process.argv.slice(2);
+const wasm = readFileSync(program + '.wasm');
+let at = 8;
+const leb = () => { let r = 0, s = 1; for (;;) { const b = wasm[at++]; r += (b & 127) * s; s *= 128; if (b < 128) return r; } };
+const text = () => { const n = leb(); return wasm.toString('utf8', at, at += n); };
+const names = new Map(), inTable = new Set();
+while (at < wasm.length) {
+  const id = wasm[at++], size = leb(), end = at + size;
+  if (id === 0 && text() === 'name') {
+    while (at < end) {
+      const sub = wasm[at++], stop = leb() + at;
+      if (sub === 1) for (let n = leb(); n > 0; n--) { const i = leb(); names.set(i, text()); }
+      at = stop;
     }
-    writeFileSync(path, to + text.slice(done));
+  } else if (id === 9) {
+    // Functions that can be called through a table.
+    for (let n = leb(); n > 0; n--) {
+      const kind = leb();
+      if (kind > 3) { console.error(`names.mjs: element segment of kind ${kind} is not read`); break; }
+      if (kind === 2) leb();
+      if (kind === 0 || kind === 2) { while (wasm[at++] !== 0x0b); }
+      if (kind !== 0) at++;
+      for (let k = leb(); k > 0; k--) inTable.add(leb());
+    }
   }
+  at = end;
 }
+if (!names.size) throw new Error(`${program}.wasm has no names`);
 
-const std = resolve(process.env.GOOSE_STDLIB);
-const originalStd = join(dirname(goosew), 'stdlib');
-const copyStd = () => {
-  rmSync(std, { recursive: true, force: true });
-  cpSync(originalStd, std, { recursive: true });
+const places = new Map(), root = resolve(import.meta.dirname, '../../..');
+for (const dir of dirs) for (const file of readdirSync(dir).filter(f => f.endsWith('.goose'))) {
+  const lines = readFileSync(join(dir, file), 'utf8').split('\n');
+  const label = (dir.includes('stdlib') ? 'stdlib/' : 'src/') + file;
+  lines.forEach((l, i) => {
+    const m = /^\s*(?:(?:export|inline|recursive|trusted|simd) +)*fn +(?:\w+::)?(\w+)/.exec(l);
+    if (!m) return;
+    if (!places.has(m[1])) places.set(m[1], []);
+    places.get(m[1]).push([file.slice(0, -6), `${label}:${i + 1}`]);
+  });
+}
+// The same name in several files: functions of a file are near each other in the program.
+const sure = [...names].filter(([, n]) => places.get(n)?.length === 1).map(([i, n]) => [i, places.get(n)[0][0]]).sort((a, b) => a[0] - b[0]);
+const find = (index, name) => {
+  const all = places.get(name);
+  if (!all) return ['', ''];
+  if (all.length === 1) return all[0];
+  const near = sure.toSorted((a, b) => Math.abs(a[0] - index) - Math.abs(b[0] - index)).slice(0, 40);
+  for (const [, module] of near) { const hit = all.find(p => p[0] === module); if (hit) return hit; }
+  return all[0];
 };
-rmSync(work, { recursive: true, force: true });
-mkdirSync(work, { recursive: true });
-cpSync(join(root, 'src'), join(work, 'src'), { recursive: true });
-copyStd();
-mark(join(work, 'src'), 'src');
-mark(std, 'stdlib');
-
-const names = new Map();
-await Promise.all(['ks_engine', 'ks_host'].map(async source => {
-  const split = join(work, source);
-  mkdirSync(split);
-  await run(goosew, [`src/${source}.goose`, '--target', 'native', '-O0', '--debug', '--stack-reserve', '64G',
-    '--c-split-dir', split, '--c-units', '4', '-o', join(split, 'all.c')], { cwd: work, maxBuffer: 1 << 28 });
-  for (const file of readdirSync(split).filter(f => f.startsWith('unit-'))) {
-    const c = readFileSync(join(split, file), 'latin1');
-    const defs = [...c.matchAll(/^G_FN [^\n;]*?\bg_fn_([0-9a-f]+)\([^\n;]*\) ?\{$/gm)];
-    const externs = new Map([...c.matchAll(/^#define g_ext_([0-9a-f]+) (\w+)$/gm)].map(m => [m[1], m[2]]));
-    defs.forEach((d, i) => {
-      const body = c.slice(d.index, defs[i + 1]?.index);
-      const id = /"KSP(\d+);"/.exec(body);
-      // A closure has no name. Take the first line of it that can fail.
-      const at = /"([^"\n]+)\.goose",(\d+)/.exec(body);
-      // The compiler wraps the C functions that Goose code calls.
-      const foreign = externs.get(d[1]);
-      if (id) names.set(d[1], functions[id[1]]);
-      else if (foreign) names.set(d[1], { module: 'extern', name: foreign, at: '' });
-      else if (at) {
-        const file = at[1].replace(/\\([0-7]{3})/g, (_, o) => String.fromCharCode(parseInt(o, 8)));
-        names.set(d[1], { module: basename(file), name: `closure_L${at[2]}`, at: `${file}.goose:${at[2]}` });
-      }
-    });
-  }
-}));
-copyStd();
-
-// Overloads and generic functions compile to several C functions.
-const used = new Map(), map = {};
-let header = '';
-for (const [hash, f] of [...names].sort((a, b) => a[0] < b[0] ? -1 : 1)) {
-  const base = `${f.module}__${f.name}`;
-  const n = (used.get(base) ?? 0) + 1;
-  used.set(base, n);
-  const symbol = n === 1 ? base : `${base}__v${n}`;
-  header += `#define g_fn_${hash} ${symbol}\n`;
-  map[symbol] = f.at;
+const seen = new Map(), functions = [];
+const map = readFileSync(program + '.new.map', 'utf8').trim().split('\n').map(l => l.split(' ')).map(([a, i]) => [parseInt(a, 16), +i]);
+for (const [address, index] of map.sort((a, b) => a[1] - b[1])) {
+  const plain = names.get(index) ?? `wasm_function_${index}`, [module, place] = find(index, plain);
+  const full = module ? `${module}.${plain}` : plain, n = (seen.get(full) ?? 0) + 1;
+  seen.set(full, n);
+  functions.push([address, n > 1 ? `${full}__v${n}` : full, place, inTable.has(index) ? 1 : 0]);
 }
-mkdirSync(out, { recursive: true });
-writeFileSync(join(out, 'names.h'), header);
-writeFileSync(join(out, 'names.json'), JSON.stringify(map));
-console.error(`Named ${names.size} compiled Goose functions`);
-rmSync(work, { recursive: true, force: true });
+functions.sort((a, b) => a[0] - b[0]);
+// The runtime's own code (copying, growing memory, system calls) follows the last function.
+functions.at(-1)[1] = '[runtime]';
+writeFileSync(out, JSON.stringify(functions));
+console.error(`${relative(root, resolve(program))}: ${functions.length} functions, ${functions.filter(f => f[2]).length} with a source line`);
