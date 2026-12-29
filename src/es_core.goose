@@ -2105,6 +2105,8 @@ root struct Es {
     case_alpha: i64[>..] = [], case_cased: i64[>..] = [], case_ignorable: i64[>..] = [], case_digits: i64[>..] = [], letter_marks: i64[>..] = [], letter_dashes: i64[>..] = [], letter_opens: i64[>..] = [], letter_joints: i64[>..] = [],
     // painting
     segs: f64[>..] = [],
+    // Keep the curves of outlines, and where they are in segs, see seg_curve.
+    keep_curves: bool = false, curve_at: i64[>..] = [],
     gl_flag: i64[>..] = [],
     gl_x: f64[>..] = [],
     gl_y: f64[>..] = [],

@@ -155,7 +155,17 @@ recursive fn glyph_outline(es: Es&, face: i64, g: i64, a: f64, b: f64, c: f64, d
 }
 fn fi8(es: const Es&, at: i64) -> i64 { let v = fu8(es, at); if v >= 128 { return v - 256; } return v; }
 fn seg(es: Es&, x0: f64, y0: f64, x1: f64, y1: f64) { es.segs.push(x0); es.segs.push(y0); es.segs.push(x1); es.segs.push(y1); }
+// A curve as the three sides of what its control points span, for those who
+// take curves. es.curve_at has where each one is in es.segs.
+fn seg_curve(es: Es&, x0: f64, y0: f64, ax: f64, ay: f64, bx: f64, by: f64, x1: f64, y1: f64) {
+    es.curve_at.push(es.segs.len);
+    seg(es, x0, y0, ax, ay); seg(es, ax, ay, bx, by); seg(es, bx, by, x1, y1);
+}
 fn seg_quad(es: Es&, x0: f64, y0: f64, cx: f64, cy: f64, x1: f64, y1: f64) {
+    if es.keep_curves {
+        seg_curve(es, x0, y0, x0 + (cx - x0) * 2.0 / 3.0, y0 + (cy - y0) * 2.0 / 3.0, x1 + (cx - x1) * 2.0 / 3.0, y1 + (cy - y1) * 2.0 / 3.0, x1, y1);
+        return;
+    }
     let n: i64 = 6;
     var px = x0;
     var py = y0;

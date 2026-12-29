@@ -131,7 +131,7 @@ fn pdf_letter(es: Es&, images: PdfImages&, set: i64, shown: i64, glyph: i64, em:
     images.shapes.resize(start);
     let k = PDF_EM / es.faces[shown].upem;
     let mark = es.segs.len;
-    glyph_outline(es, shown, glyph, k, 0.0, if es.faces[shown].slant { k * 0.25 } else { 0.0 }, k, 0.0, 0.0, 0);
+    pdf_outline(es, shown, glyph, k, 0.0, 0.0);
     for i in mark..es.segs.len { let v = es.segs[i]; es.segs[i] = floor(v + 0.5); }
     pdf_contours(es, images.shapes, mark);
     let text = images.shapes.len;
@@ -149,26 +149,43 @@ fn pdf_letter(es: Es&, images: PdfImages&, set: i64, shown: i64, glyph: i64, em:
     else { images.letter_at.insert(key, to); }
     return to;
 }
+// A glyph's outline with its curves. The next one drops where they are.
+fn pdf_outline(es: Es&, face: i64, glyph: i64, k: f64, x: f64, y: f64) {
+    es.curve_at.clear();
+    es.keep_curves = true;
+    glyph_outline(es, face, glyph, k, 0.0, if es.faces[face].slant { k * 0.25 } else { 0.0 }, k, x, y, 0);
+    es.keep_curves = false;
+}
 fn pdf_contours(es: Es&, o: u8[>..]&, mark: i64) {
     // Close each contour explicitly. Degenerate edges and
     // duplicate endpoints can turn a straight pixel edge into
     // an antialiased seam in a PDF reader.
     var start = mark;
     var j = mark;
+    var next: i64 = 0;
     while j < es.segs.len {
+        let curve = next < es.curve_at.len && es.curve_at[next] == j;
+        let end = if curve { j + 12 } else { j + 4 };
         let x0 = es.segs[j]; let y0 = es.segs[j + 1];
-        let x1 = es.segs[j + 2]; let y1 = es.segs[j + 3];
+        let x1 = es.segs[end - 2]; let y1 = es.segs[end - 1];
         if j == start || x0 != es.segs[j - 2] || y0 != es.segs[j - 1] {
             start = j;
             pdf_num(es, o, x0); pdf_num(es, o, y0); o.append("m\n");
         }
-        if x0 != x1 || y0 != y1 {
+        if curve {
+            next += 1;
+            // Both control points, each of which is said twice.
+            pdf_num(es, o, es.segs[j + 2]); pdf_num(es, o, es.segs[j + 3]);
+            pdf_num(es, o, es.segs[j + 6]); pdf_num(es, o, es.segs[j + 7]);
+            pdf_num(es, o, x1); pdf_num(es, o, y1); o.append("c\n");
+        }
+        if curve || x0 != x1 || y0 != y1 {
             if x1 == es.segs[start] && y1 == es.segs[start + 1] {
                 o.append("h\n");
-                start = j + 4;
-            } else { pdf_num(es, o, x1); pdf_num(es, o, y1); o.append("l\n"); }
+                start = end;
+            } else if !curve { pdf_num(es, o, x1); pdf_num(es, o, y1); o.append("l\n"); }
         }
-        j += 4;
+        j = end;
     }
     if j > mark { o.append("f\n"); es.segs.resize(mark, 0.0); }
 }
@@ -247,7 +264,7 @@ fn pdf_letters(es: Es&, o: u8[>..]&, images: PdfImages&, g: const PdfPage&, st: 
             } else {
                 pdf_pen_close(o, out);
                 let k = fs * g.k / es.faces[shown].upem;
-                glyph_outline(es, shown, glyph, k, 0.0, if es.faces[shown].slant { k * 0.25 } else { 0.0 }, k, left, base, 0);
+                pdf_outline(es, shown, glyph, k, left, base);
                 pdf_contours(es, o, mark);
             }
         }
