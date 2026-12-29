@@ -1844,6 +1844,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/narrow-lookups.mjs
           KS_HOST=out/ks-serve timeout 60s node test/narrow-lookups.mjs
+      - &building_ways
+        name: Compare the short and the long way to build elements on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 90s node test/building-ways.mjs
+          KS_HOST=out/ks-serve timeout 90s node test/building-ways.mjs
       - &sibling_places
         name: Check places among siblings while parents take turns on both hosts
         env:
@@ -2483,6 +2490,7 @@ jobs:
       - *dom
       - *xml_names
       - *narrow_lookups
+      - *building_ways
       - *sibling_places
       - *forms
       - *listboxes

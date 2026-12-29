@@ -146,7 +146,6 @@ fn gc_init(es: Es&, roots: i64) {
     for i in es.tmpl_tier.len {
         if es.tmpl_tier[i] >= -1 { es.tmpl_tier[i] = 0; }
     }
-    es.dom_map_size_ver = -1;
     es.dom_doc_ver = -1;
     es.dom_doc_prop = -1;
     es.jit_fl_pver = -1;
@@ -1875,7 +1874,6 @@ fn gc_sweep(es: Es&) {
     es.field_ic.clear();
     es.cond_plans.clear();
     es.global_ic.clear();
-    es.dom_map_size_ver = -1;
     es.dom_doc_ver = -1;
     es.dom_doc_prop = -1;
     es.jit_fl_pver = -1;
