@@ -227,7 +227,8 @@ K.askFrames = () => { for (const f of [...frames.values()]) if (f[INNER] && !f[I
 K.leave = (destroy = false) => {
   if (K.left || K.leaving) return;
   K.leaving = true;
-  if (K.domWatch) watches.doms.delete(K.domWatch);
+  // From here on nobody tells it what observers want: see own_window in ks_web.goose.
+  if (K.domWatch) { watches.doms.delete(K.domWatch); K.domWatch[4] = true; }
   K.cancelTraversals?.();
   if (ownedURLs) for (const url of ownedURLs) blobs.delete(url);
   cancelRefresh();

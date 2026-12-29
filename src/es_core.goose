@@ -1391,6 +1391,7 @@ root struct Es {
     jit_int_atoms_gen: i64 = -1,
     node_proto_mutated: bool = false,
     dom_doc_ver: i64 = -1,
+    dom_doc_global: i64 = -1,
     dom_doc_prop: i32 = -1,
     dom_doc_getter: i32 = -1,
     base_pmap: PMapSlot[>..] = [],

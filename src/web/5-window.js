@@ -32,7 +32,7 @@ const domWatch = K.domWatch = [
   watches.flags, watches.names && watches.names.size > 0 ? [...watches.names] : null, -1,
   K.cssStylePropsProto, K.cssStyleProxy, K.cssCsElSym, CSSStyleDeclaration.prototype.getPropertyValue,
   NodeList.prototype, HTMLCollection.prototype, K.cssCsPeSym, 'before', 'after', K.domCacheSym, false,
-  UP, ATTRS, ARIA_REFS, OWNER, THOST, false,
+  UP, ATTRS, ARIA_REFS, OWNER, THOST, false, Node.prototype,
 ];
 watches.doms.add(domWatch);
 let document = $.document();

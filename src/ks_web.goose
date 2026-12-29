@@ -395,7 +395,7 @@ fn node_wrap(es: Es&, n: i64) -> i64 {
     let kind = es.nodes[n].kind;
     let ns = es.nodes[n].ns;
     let nm: i64 = es.nodes[n].name;
-    let proto = node_interface(es, n, node_realm(es, n));
+    let proto = node_interface(es, n, wrapper_realm(es, n));
     let o = obj_new(es, proto, OC_NODE);
     es.objs[o].a = n;
     if kind == NK_DOCUMENT { es.objs[o].b = NODE_DOC; }
@@ -1268,16 +1268,64 @@ const WATCH_ARIA_REFS: i64 = 23;
 const WATCH_OWNER: i64 = 24;
 const WATCH_TEMPLATE: i64 = 25;
 const WATCH_SCOPED: i64 = 26;
-const WATCH_LEN: i64 = 27;
-// Where the values of domWatch are in es.els, and the document of the page. No
-// values when there is nothing to go by, or an edit wants to hear of every change.
-struct OwnWindow { ws: i64 = -1, doc: i64 = -1 }
-inline fn own_window(es: const Es&) -> OwnWindow {
-    let w = es.dom_watch;
-    if es.realms.len != 1 || w < 0 || es.objs[w].el_len < WATCH_LEN || es.objs[w].el_cap < es.objs[w].el_len { return OwnWindow {}; }
-    let ws: i64 = es.objs[w].el_start;
-    if es.els[ws + WATCH_EDIT] != PV_FALSE { return OwnWindow {}; }
-    return OwnWindow { ws: ws, doc: es.doc };
+const WATCH_NODE: i64 = 27;
+const WATCH_LEN: i64 = 28;
+inline fn watch_values(es: const Es&, w: i64) -> i64 {
+    if w < 0 || es.objs[w].el_len < WATCH_LEN || es.objs[w].el_cap < es.objs[w].el_len { return -1; }
+    return es.objs[w].el_start;
+}
+// Where the values of a window's domWatch are in es.els, or -1.
+fn window_watch(es: Es&, r: i64) -> i64 {
+    if es.realms[r].dom_watch < 0 && es.realms[r].hooks >= 0 {
+        // The prelude of a frame comes from a record, without a call to lowerDOM.
+        let p = own_prop(es, es.realms[r].hooks, es.dom_watch_atom);
+        if p >= 0 {
+            let v = val_unpack(es.props[p].v);
+            if v.k == VK_OBJ && es.objs[v.r].cls == OC_ARRAY { es.realms[r].dom_watch = v.r; }
+        }
+    }
+    return watch_values(es, es.realms[r].dom_watch);
+}
+// Does a wrapper inherit from the Node of the window with this domWatch? That
+// window is its home, see HOME_DOC.
+fn wrapper_of(es: const Es&, ws: i64, wrap: i64) -> bool {
+    let home = val_unpack(es.els[ws + WATCH_NODE]);
+    if home.k != VK_OBJ { return false; }
+    var o: i64 = es.objs[wrap].proto;
+    while o >= 0 && o != home.r as i64 { o = es.objs[o].proto; }
+    return o >= 0;
+}
+// The realm for a new wrapper. Another window can be the first to look at a
+// node of a detached tree, which is still from where those around it are.
+fn wrapper_realm(es: Es&, n: i64) -> i64 {
+    let r = node_realm(es, n);
+    if es.realms.len == 1 { return r; }
+    let root = node_root(es, n);
+    if es.nodes[root].kind == NK_DOCUMENT || nd_host(es, root) >= 0 { return r; }
+    var up: i64 = es.nodes[n].parent;
+    while up >= 0 && es.nodes[up].wrap < 0 { up = es.nodes[up].parent; }
+    if up < 0 { return r; }
+    for i in es.realms.len {
+        let ws = window_watch(es, i);
+        if ws >= 0 && wrapper_of(es, ws, es.nodes[up].wrap) { return i; }
+    }
+    return r;
+}
+// The window that is running: where the values of its domWatch are in es.els,
+// and its document. No values when there is nothing to go by, the window has
+// gone, or an edit wants to hear of every change.
+struct OwnWindow { ws: i64 = -1, realm: i64 = 0, doc: i64 = -1 }
+inline fn own_window(es: Es&) -> OwnWindow {
+    if es.realms.len == 1 {
+        let ws = watch_values(es, es.dom_watch);
+        if ws < 0 || es.els[ws + WATCH_EDIT] != PV_FALSE { return OwnWindow {}; }
+        return OwnWindow { ws: ws, doc: es.doc };
+    }
+    let r = realm_now(es);
+    if es.realms[r].gone || es.realms[r].retired { return OwnWindow {}; }
+    let ws = window_watch(es, r);
+    if ws < 0 || es.els[ws + WATCH_EDIT] != PV_FALSE { return OwnWindow {}; }
+    return OwnWindow { ws: ws, realm: r, doc: if r == es.shown { es.doc } else { es.realms[r].doc } };
 }
 // The key of a symbol that the prelude has in domWatch.
 fn watched_key(es: const Es&, w: const OwnWindow&, i: i64) -> i64 {
@@ -1288,10 +1336,10 @@ fn watched_none(es: const Es&, w: const OwnWindow&, i: i64) -> bool {
     let v = val_unpack(es.els[w.ws + i]);
     return v.k == VK_OBJ && es.objs[v.r].cls == OC_ARRAY && es.objs[v.r].el_len == 0;
 }
-// May any element have a custom element definition?
+// May any element have a custom element definition, perhaps of another window?
 fn any_customs(es: const Es&, w: const OwnWindow&) -> bool {
     let v = val_unpack(es.els[w.ws + WATCH_CUSTOMS]);
-    return es.els[w.ws + WATCH_SCOPED] != PV_FALSE || v.k != VK_OBJ || es.objs[v.r].cls != OC_MAP || es.maptabs[es.objs[v.r].a].size != 0;
+    return es.realms.len > 1 || es.els[w.ws + WATCH_SCOPED] != PV_FALSE || v.k != VK_OBJ || es.objs[v.r].cls != OC_MAP || es.maptabs[es.objs[v.r].a].size != 0;
 }
 // Is it, by its tag or `is`, one that a definition can be for?
 fn custom_named(es: const Es&, n: i64) -> bool {
@@ -1314,6 +1362,7 @@ fn own_root(es: Es&, w: const OwnWindow&, root: i64) -> bool {
     let wrap: i64 = es.nodes[root].wrap;
     if kind == NK_FRAGMENT && (wrap < 0 || nd_host(es, root) >= 0) { return false; }
     if wrap < 0 { return true; }
+    if es.realms.len > 1 && !wrapper_of(es, w.ws, wrap) { return false; }
     if es.objs[wrap].count == 0 && es.objs[wrap].seed_idx < 0 { return true; }
     if own_prop(es, wrap, watched_key(es, w, WATCH_TEMPLATE)) >= 0 { return false; }
     let p = own_prop(es, wrap, watched_key(es, w, WATCH_OWNER));
@@ -1455,6 +1504,13 @@ fn attr_name_valid(es: const Es&, id: i64) -> bool {
     }
     return true;
 }
+// The new text of an element. Which window it is from has to be noted while
+// that is known: another one may be the first to look at it.
+fn append_text(es: Es&, parent: i64, text: i64) {
+    let child = text_new(es, text);
+    if es.realms.len > 1 { node_wrap(es, child); }
+    node_append(es, parent, child);
+}
 fn initial_text(es: Es&, w: const OwnWindow&, parent: i64, text: Val) -> bool {
     if w.ws < 0 || parent < 0 || text.k != VK_STR ||
         es.nodes[parent].kind != NK_ELEMENT { return false; }
@@ -1462,13 +1518,14 @@ fn initial_text(es: Es&, w: const OwnWindow&, parent: i64, text: Val) -> bool {
     if es.nodes[parent].ns == 0 && (tag == A_STYLE || tag == A_SCRIPT || tag == A_TEXTAREA) { return false; }
     // A slot shows its own text when it is given nothing else.
     if nd_shadow(es, parent) >= 0 || tag == A_SLOT { return false; }
+    if es.realms.len > 1 && !own_root(es, w, node_root(es, parent)) { return false; }
     let f = es.nodes[parent].first;
     let l = es.nodes[parent].last;
     let tlen = es.strs[text.r].len;
     let select = if f >= 0 || tag == A_OPTION { select_around(es, parent) } else { -1 };
     if select >= 0 && (f >= 0 || choice_matters(es, select)) { return false; }
     if f < 0 {
-        if tlen > 0 { node_append(es, parent, text_new(es, text.r)); }
+        if tlen > 0 { append_text(es, parent, text.r); }
         return true;
     }
     // Ranges and iterators leave what goes, and it notes its document.
@@ -1482,11 +1539,11 @@ fn initial_text(es: Es&, w: const OwnWindow&, parent: i64, text: Val) -> bool {
             // It may still have a note from another document it once was in.
             if !own_root(es, w, f) { return false; }
             node_detach(es, f);
-            if tlen > 0 { node_append(es, parent, text_new(es, text.r)); }
+            if tlen > 0 { append_text(es, parent, text.r); }
         }
         return true;
     }
-    if tlen == 0 && es.focus < 0 && es.tops_shown.count == 0 {
+    if tlen == 0 && es.shown == w.realm && es.focus < 0 && es.tops_shown.count == 0 {
         let customs = any_customs(es, w);
         if es.nodes[parent].name == A_VIDEO || es.nodes[parent].name == A_AUDIO { return false; }
         // Fast-clear ordinary subtrees with no frames, styles, scripts, shadows, or special hooks.
@@ -1693,16 +1750,21 @@ fn host_leaf(es: Es&, op: i64, base: i64, argc: i64) -> bool {
     let w = own_window(es);
     let parent = node_of(es, es.stack[base - 1]);
     if w.ws < 0 || parent < 0 { return false; }
+    // This has the window of the caller. For a node from another one, the
+    // prelude of that one has to do it.
+    if es.realms.len > 1 && !wrapper_of(es, w.ws, es.stack[base - 1].r) { return false; }
     if op >= 6 && op <= 8 { return simple_attribute(es, op, base, argc, parent, w); }
     let v = arg(es, base, argc, 0);
     var result = v_undef();
     if op == 0 {
         if parent != w.doc || (es.nodes[w.doc].state & (NS_XML_DOC as u16)) != 0 || v.k != VK_STR || arg(es, base, argc, 1).k != VK_UNDEF || !ordinary_tag(es, v.r) { return false; }
+        let global = es.realms[w.realm].global;
         var d: i64 = es.dom_doc_prop;
-        if es.dom_doc_ver != es.proto_ver || d < 0 || es.props[d].key != es.dom_document || (es.props[d].flags & PF_DELETED) != 0 {
-            mark_proto(es, es.global);
-            d = own_prop(es, es.global, es.dom_document);
+        if es.dom_doc_ver != es.proto_ver || es.dom_doc_global != global || d < 0 || es.props[d].key != es.dom_document || (es.props[d].flags & PF_DELETED) != 0 {
+            mark_proto(es, global);
+            d = own_prop(es, global, es.dom_document);
             if d < 0 { return false; }
+            es.dom_doc_global = global;
             es.dom_doc_prop = d as i32;
             es.dom_doc_ver = es.proto_ver;
         }

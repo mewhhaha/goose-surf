@@ -64,10 +64,10 @@ try {
 
   // The same random operations on two pages. In the second one <selectedcontent>
   // makes every append go the long way, and replaceChildren stands for textContent.
-  const play = async ([seed, long]) => {
+  const play = async ([seed, long, frames]) => {
     const any = n => (seed = seed * 16807 % 2147483647) % n, pick = l => l[any(l.length)];
     if (long) document.createElement('selectedcontent');
-    const log = [], pool = [], docs = [document], ranges = [], walks = [], lists = [];
+    const log = [], pool = [], docs = [document], wins = [window], ranges = [], walks = [], lists = [];
     const id = n => { if (!n) return '-'; let i = pool.indexOf(n); if (i < 0) i = pool.push(n) - 1; return i + n.nodeName; };
     let depth = 0, late = false;
     const meddle = () => { if (depth < 2 && any(4) === 0) { depth++; step(); depth--; } };
@@ -89,6 +89,11 @@ try {
     }
     if (has('docs')) docs.push(document.implementation.createHTMLDocument(''), document.implementation.createDocument('http://www.w3.org/1999/xhtml', 'html'));
     const body = document.body;
+    const iframes = frames ? [0, 1].map(() => body.appendChild(document.createElement('iframe'))) : [];
+    for (const f of iframes) {
+      wins.push(f.contentWindow); docs.push(f.contentDocument);
+      f.contentWindow.customElements.define('x-one', make(f.contentWindow.HTMLElement, false));
+    }
     const watch = has('ranges') ? null : new MutationObserver(() => {});
     const tell = () => { for (const m of watch?.takeRecords() || []) log.push(`${m.type} ${id(m.target)} +${[...m.addedNodes].map(id)} -${[...m.removedNodes].map(id)} ${id(m.previousSibling)} ${id(m.nextSibling)}`); };
     if (any(2)) watch?.observe(document, {childList: true, subtree: true});
@@ -109,7 +114,7 @@ try {
     const node = () => { const n = pool.length < 6 || any(5) === 0 ? fresh() : pool[pool.length - 1 - any(Math.min(12, pool.length))]; id(n); return n; };
     const parent = () => { for (let i = 0; i < 8; i++) { const n = node(); if (n.nodeType === 1 || n.nodeType === 11) return n; } return body; };
     const element = () => { const n = parent(); return n.nodeType === 1 ? n : body; };
-    const append = (p, c) => { log.push(`append ${id(p)} ${id(c)}`); p.appendChild(c); };
+    const append = (p, c) => { const w = pick(wins); log.push(`append ${id(p)} ${id(c)}`); (any(3) ? p.appendChild : w.Node.prototype.appendChild).call(p, c); };
     const write = e => { const v = pick(['', 'one', 'two']); if (e === body) return; log.push(`text ${id(e)} ${v}`); if (long) e.replaceChildren(...v ? [e.ownerDocument.createTextNode(v)] : []); else e.textContent = v; };
     const ops = [
       () => append(parent(), node()), () => append(parent(), node()), () => append(body, node()),
@@ -133,9 +138,10 @@ try {
       () => { if (!has('shadow')) return; const e = document.createElement('div'); e.setHTMLUnsafe('<p><template shadowrootmode=open><slot></slot></template>light</p>'); log.push(`declared ${id(e)} ${id(e.firstChild)} ${id(e.firstChild.shadowRoot)}`); },
       () => { if (!has('ranges')) return; const n = any(2) ? parent() : pool.findLast(n => n.nodeType === 11 && n.firstChild) || body, r = document.createRange(); log.push(`range ${id(n)}`); r.selectNodeContents(n); ranges.push(r); const w = document.createNodeIterator(n); w.nextNode(); w.nextNode(); walks.push(w); if (n.nodeType === 1 && any(2)) write(n); },
       () => { if (late || !has('custom') || any(3)) return; late = true; log.push('late'); customElements.define('x-late', make(HTMLElement, false)); },
+      () => { if (!iframes.length || any(5)) return; log.push('frame goes'); iframes.pop().remove(); },
     ];
     function step() { try { pick(ops)(); } catch (e) { log.push('threw ' + e.name); } tell(); }
-    const seen = n => [id(n), id(n.parentNode), [...n.childNodes].map(c => id(c) + (c.data ?? '')), docs.indexOf(n.ownerDocument), n.isConnected, id(n.getRootNode()), id(n.assignedSlot),
+    const seen = n => [id(n), id(n.parentNode), [...n.childNodes].map(c => id(c) + (c.data ?? '')), docs.indexOf(n.ownerDocument), n.isConnected, id(n.getRootNode()), n.nodeType !== 3 && wins.findIndex(w => n instanceof w.Node), id(n.assignedSlot),
       n.nodeType === 1 && [n.outerHTML, n.matches(':defined'), n.matches(':invalid'), n.checked, n.selected, n.value, id(n.form)]].join(' ');
     for (let i = 0; i < 100; i++) {
       step();
@@ -150,7 +156,7 @@ try {
     for (const long of [false, true]) {
       const other = await browser.newPage();
       await other.setContent('<!doctype html><body>');
-      logs.push(await other.evaluate(play, [seed * 7919, long]));
+      logs.push(await other.evaluate(play, [seed * 7919, long, seed % 3 === 0]));
       await other.close();
     }
     const at = logs[0].findIndex((l, i) => l !== logs[1][i]);
@@ -174,7 +180,7 @@ try {
 
   // One harmless call must not make the page build everything the long way.
   const builds = {};
-  for (const what of ['nothing', 'custom element', 'template', 'DOMParser', 'shadow', 'range']) {
+  for (const what of ['nothing', 'custom element', 'template', 'DOMParser', 'shadow', 'range', 'iframe']) {
     const other = await browser.newPage();
     await other.setContent('<!doctype html><body>');
     builds[what] = await other.evaluate(what => {
@@ -185,6 +191,7 @@ try {
         DOMParser: () => new DOMParser().parseFromString('<p>', 'text/html'),
         shadow: () => document.createElement('div').attachShadow({mode: 'open'}),
         range: () => (globalThis.kept = document.createRange()),
+        iframe: () => document.body.appendChild(document.createElement('iframe')),
       })[what]();
       const box = document.body.appendChild(document.createElement('div'));
       return Math.min(...Array.from({length: 7}, () => {
