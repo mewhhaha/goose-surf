@@ -829,7 +829,6 @@ const adopt = (root, list) => {
     }
   })));
 };
-K.adopters = new Set(); // documents and shadow roots with adopted sheets
 const finiteArg = (v, what) => { v = +v; if (!Number.isFinite(v)) throw new TypeError(`Failed to execute ${what}: The provided double value is non-finite.`); return v; };
 // Is a node in a document that isn't shown?
 const viewless = n => { const d = $.kind(n) === 9 ? n : n.ownerDocument; return !d.defaultView; };
