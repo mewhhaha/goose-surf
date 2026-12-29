@@ -2922,13 +2922,26 @@ fn pv_truthy(es: const Es&, u: u64) -> bool {
     if k == VK_BIG { return !big_zero(es, (u as! u32) as! i32); }
     return false;
 }
-fn global_ic_fill(es: Es&, at: i64, world: i64, global: i64, name: i64, kind: i64, idx: i64) {
+fn global_ic_fill(es: Es&, at: i64, world: i64, obj: i64, name: i64, kind: i64, idx: i64) {
     if es.global_ic.len == 0 { es.global_ic.resize(GLOBAL_SITES, GlobalCache {}); }
-    if kind == 2 { mark_proto(es, global); }
+    if kind == 2 { mark_proto(es, obj); }
     es.global_ic[at] = GlobalCache {
-        ver: lookup_ver(es), world: world as i32, obj: global as i32,
+        ver: lookup_ver(es), world: world as i32, obj: obj as i32,
         key: name as i32, kind: kind as i32, idx: idx as i32,
     };
+}
+fn vm_node_fast_ok(es: const Es&, o: i64, key: i64, world: i64) -> i64 {
+    let nb = es.objs[o].b;
+    if nb > 0 && !(nb == NODE_DOC && (es.names_used.count == 0 || !es.names_used.contains(key))) { return 0; }
+    if world_off(world) == 0 { return 1; }
+    if es.node_proto_mutated || key_is_sym(key) || pv_k(es.objs[o].pv) == VK_OBJ { return 0; }
+    if nb == NODE_DOC && str_eq_ascii(es, key, "location") { return 0; }
+    let proto: i64 = es.objs[o].proto;
+    if proto < 0 { return 0; }
+    let pr = es.objs[proto].owner_realm;
+    let wr = world_realm(world);
+    if !((pr < 0 && wr == 0) || pr == (wr as i32)) { return 0; }
+    return 2;
 }
 fn compile_direct_eval(es: Es&, s_id: i64, site: i64, world: i64) -> i64 {
     let start = es.src.len;
@@ -4033,13 +4046,17 @@ recursive fn slow_get_global(es: Es&, world: i64, global: i64, name: i64, at: i6
             return true;
         }
     }
-    let wp = world_prop(es, world, name);
+    let iso = if world_off(world) != 0 { world_iso(es, world) } else { -1 };
+    let wp = if iso >= 0 { own_prop(es, iso, name) } else { -1 };
     if wp >= 0 {
         if (es.props[wp].flags & PF_ACCESSOR) != 0 {
-            let v, read = get(es, v_obj(world_iso(es, world)), name);
+            let v, read = get(es, v_obj(iso), name);
             if !read { return false; }
             push(es, v);
-        } else { push(es, val_unpack(es.props[wp].v)); }
+        } else {
+            global_ic_fill(es, at, world, iso, name, 2, wp);
+            push(es, val_unpack(es.props[wp].v));
+        }
         if for_call { push(es, v_undef()); }
         return true;
     }
@@ -4060,6 +4077,7 @@ recursive fn slow_get_global(es: Es&, world: i64, global: i64, name: i64, at: i6
         let u = es.env_vals[gl_slot];
         if u == PV_TDZ { return throw_tdz(es, name); }
         if world_off(world) == 0 { global_ic_fill(es, at, world, global, name, 1, gl_slot); }
+        else if iso >= 0 { mark_proto(es, iso); global_ic_fill(es, at, world, global, name, 1, gl_slot); }
         push(es, val_unpack(u));
         if for_call { push(es, v_undef()); }
         return true;
@@ -4068,20 +4086,25 @@ recursive fn slow_get_global(es: Es&, world: i64, global: i64, name: i64, at: i6
     if p >= 0 && (es.props[p].flags & PF_ACCESSOR) == 0 {
         let u = es.props[p].v;
         if world_off(world) == 0 { global_ic_fill(es, at, world, global, name, 2, p); }
+        else if iso >= 0 { mark_proto(es, iso); global_ic_fill(es, at, world, global, name, 2, p); }
         push(es, val_unpack(u));
         if for_call { push(es, v_undef()); }
         return true;
     }
-    if p >= 0 && (es.props[p].flags & PF_ACCESSOR) != 0 && name == es.dom_document &&
-       es.realms.len == 1 && es.dom_doc_getter >= 0 && es.doc >= 0 && es.doc < es.nodes.len {
-        let dw: i64 = es.nodes[es.doc].wrap;
-        let g = es.accessors[prop_access(es.props[p])].getter;
-        if dw >= 0 && g >= 0 && es.objs[g].cls == OC_FUNC && es.objs[g].a == es.dom_doc_getter as i64 {
-            mark_proto(es, global);
-            if world_off(world) == 0 { global_ic_fill(es, at, world, global, name, 3, p); }
-            push(es, v_obj(dw));
-            if for_call { push(es, v_undef()); }
-            return true;
+    if p >= 0 && (es.props[p].flags & PF_ACCESSOR) != 0 && name == es.dom_document && es.dom_doc_getter >= 0 {
+        let r = world_realm(world);
+        let doc = if r == es.shown { es.doc } else { es.realms[r].doc };
+        if doc >= 0 && doc < es.nodes.len {
+            let dw: i64 = es.nodes[doc].wrap;
+            let g = es.accessors[prop_access(es.props[p])].getter;
+            if dw >= 0 && g >= 0 && es.objs[g].cls == OC_FUNC && es.objs[g].a == es.dom_doc_getter as i64 && world_realm(fn_world(es.objs[g].pv)) == r {
+                mark_proto(es, global);
+                if world_off(world) == 0 { global_ic_fill(es, at, world, global, name, 3, p); }
+                else if iso >= 0 { mark_proto(es, iso); global_ic_fill(es, at, world, global, name, 3, p); }
+                push(es, v_obj(dw));
+                if for_call { push(es, v_undef()); }
+                return true;
+            }
         }
     }
     let found, ok2 = has_property(es, global, name);
@@ -4461,11 +4484,11 @@ recursive fn run_loop(es: Es&, floor: i64, can_pause: bool) -> i64 {
                             let sp = es.sp;
                             if sp < es.stack.len { es.stack[sp] = lv; es.sp = sp + 1; } else { push_grow(es, lv); }
                             continue;
-                        } else if cls == OC_NODE && world_off(es.frames[fi].world) == 0 {
-                            let nb = es.objs[o].b;
-                            if nb <= 0 || (nb == NODE_DOC && (es.names_used.count == 0 || !es.names_used.contains(key))) {
+                        } else if cls == OC_NODE {
+                            let nmode = vm_node_fast_ok(es, o, key, es.frames[fi].world);
+                            if nmode != 0 {
                                 let cnt = es.objs[o].count;
-                                if cnt == 0 || (cnt == 1 && es.props[es.objs[o].first].key != key) {
+                                if nmode == 2 || cnt == 0 || (cnt == 1 && es.props[es.objs[o].first].key != key) {
                                     let pp = cached_proto_prop(es, pc, es.objs[o].proto, key);
                                     if pp >= 0 && (es.props[pp].flags & PF_ACCESSOR) == 0 { pu = es.props[pp].v; hit = true; }
                                 }
@@ -4552,11 +4575,11 @@ recursive fn run_loop(es: Es&, floor: i64, can_pause: bool) -> i64 {
                     } else if ((cls == OC_ARRAY && key != A_LENGTH) || cls == OC_MAP || cls == OC_SET) && es.objs[o].count == 0 && es.objs[o].seed_idx < 0 {
                         let pp = cached_proto_prop(es, pc, es.objs[o].proto, key);
                         if pp >= 0 && (es.props[pp].flags & PF_ACCESSOR) == 0 { pu = es.props[pp].v; hit = true; }
-                    } else if cls == OC_NODE && world_off(es.frames[fi].world) == 0 {
-                        let nb = es.objs[o].b;
-                        if nb <= 0 || (nb == NODE_DOC && (es.names_used.count == 0 || !es.names_used.contains(key))) {
+                    } else if cls == OC_NODE {
+                        let nmode = vm_node_fast_ok(es, o, key, es.frames[fi].world);
+                        if nmode != 0 {
                             let cnt = es.objs[o].count;
-                            if cnt == 0 || (cnt == 1 && es.props[es.objs[o].first].key != key) {
+                            if nmode == 2 || cnt == 0 || (cnt == 1 && es.props[es.objs[o].first].key != key) {
                                 let pp = cached_proto_prop(es, pc, es.objs[o].proto, key);
                                 if pp >= 0 && (es.props[pp].flags & PF_ACCESSOR) == 0 { pu = es.props[pp].v; hit = true; }
                             }
@@ -4858,16 +4881,23 @@ recursive fn run_loop(es: Es&, floor: i64, can_pause: bool) -> i64 {
                 var u: u64 = 0;
                 var got_u = false;
                 let at = pc & (GLOBAL_SITES - 1);
-                if world_off(world) == 0 && es.global_ic.len > 0 {
+                if es.global_ic.len > 0 {
                     if es.global_ic[at].ver == lookup_ver(es) && es.global_ic[at].world == world &&
-                       es.global_ic[at].obj == global && es.global_ic[at].key == name {
+                       es.global_ic[at].key == name {
                         let idx: i64 = es.global_ic[at].idx;
                         if es.global_ic[at].kind == 1 {
                             u = es.env_vals[idx]; got_u = true;
-                        } else if es.global_ic[at].kind == 3 && es.realms.len == 1 && es.doc >= 0 && es.doc < es.nodes.len && es.nodes[es.doc].wrap >= 0 {
-                            u = pv_tag(VK_OBJ, es.nodes[es.doc].wrap); got_u = true;
-                        } else if idx >= es.objs[global].first && idx <= es.objs[global].last && es.props[idx].key == name && (es.props[idx].flags & (PF_ACCESSOR | PF_DELETED)) == 0 {
-                            u = es.props[idx].v; got_u = true;
+                        } else if es.global_ic[at].kind == 3 {
+                            let r = world_realm(world);
+                            let doc = if r == es.shown { es.doc } else { es.realms[r].doc };
+                            if doc >= 0 && doc < es.nodes.len && es.nodes[doc].wrap >= 0 {
+                                u = pv_tag(VK_OBJ, es.nodes[doc].wrap); got_u = true;
+                            }
+                        } else {
+                            let owner: i64 = es.global_ic[at].obj;
+                            if owner >= 0 && idx >= es.objs[owner].first && idx <= es.objs[owner].last && es.props[idx].key == name && (es.props[idx].flags & (PF_ACCESSOR | PF_DELETED)) == 0 {
+                                u = es.props[idx].v; got_u = true;
+                            }
                         }
                     }
                 }
@@ -4891,11 +4921,11 @@ recursive fn run_loop(es: Es&, floor: i64, can_pause: bool) -> i64 {
                                     let pp = cached_proto_prop(es, site, es.objs[o].proto, kw);
                                     if pp >= 0 && (es.props[pp].flags & PF_ACCESSOR) == 0 { pu = es.props[pp].v; mhit = true; }
                                 }
-                            } else if cls == OC_NODE && world_off(es.frames[fi].world) == 0 {
-                                let nb = es.objs[o].b;
-                                if nb <= 0 || (nb == NODE_DOC && (es.names_used.count == 0 || !es.names_used.contains(kw))) {
+                            } else if cls == OC_NODE {
+                                let nmode = vm_node_fast_ok(es, o, kw, world);
+                                if nmode != 0 {
                                     let cnt = es.objs[o].count;
-                                    if cnt == 0 || (cnt == 1 && es.props[es.objs[o].first].key != kw) {
+                                    if nmode == 2 || cnt == 0 || (cnt == 1 && es.props[es.objs[o].first].key != kw) {
                                         let pp = cached_proto_prop(es, site, es.objs[o].proto, kw);
                                         if pp >= 0 && (es.props[pp].flags & PF_ACCESSOR) == 0 { pu = es.props[pp].v; mhit = true; }
                                     }
@@ -4932,16 +4962,23 @@ recursive fn run_loop(es: Es&, floor: i64, can_pause: bool) -> i64 {
                 var u: u64 = 0;
                 var got_u = false;
                 let at = pc & (GLOBAL_SITES - 1);
-                if world_off(world) == 0 && es.global_ic.len > 0 {
+                if es.global_ic.len > 0 {
                     if es.global_ic[at].ver == lookup_ver(es) && es.global_ic[at].world == world &&
-                       es.global_ic[at].obj == global && es.global_ic[at].key == name {
+                       es.global_ic[at].key == name {
                         let idx: i64 = es.global_ic[at].idx;
                         if es.global_ic[at].kind == 1 {
                             u = es.env_vals[idx]; got_u = true;
-                        } else if es.global_ic[at].kind == 3 && es.realms.len == 1 && es.doc >= 0 && es.doc < es.nodes.len && es.nodes[es.doc].wrap >= 0 {
-                            u = pv_tag(VK_OBJ, es.nodes[es.doc].wrap); got_u = true;
-                        } else if idx >= es.objs[global].first && idx <= es.objs[global].last && es.props[idx].key == name && (es.props[idx].flags & (PF_ACCESSOR | PF_DELETED)) == 0 {
-                            u = es.props[idx].v; got_u = true;
+                        } else if es.global_ic[at].kind == 3 {
+                            let r = world_realm(world);
+                            let doc = if r == es.shown { es.doc } else { es.realms[r].doc };
+                            if doc >= 0 && doc < es.nodes.len && es.nodes[doc].wrap >= 0 {
+                                u = pv_tag(VK_OBJ, es.nodes[doc].wrap); got_u = true;
+                            }
+                        } else {
+                            let owner: i64 = es.global_ic[at].obj;
+                            if owner >= 0 && idx >= es.objs[owner].first && idx <= es.objs[owner].last && es.props[idx].key == name && (es.props[idx].flags & (PF_ACCESSOR | PF_DELETED)) == 0 {
+                                u = es.props[idx].v; got_u = true;
+                            }
                         }
                     }
                 }
@@ -4979,10 +5016,10 @@ recursive fn run_loop(es: Es&, floor: i64, can_pause: bool) -> i64 {
                             let pp = cached_proto_prop(es, pc, es.objs[o].proto, key);
                             if pp >= 0 && (es.props[pp].flags & PF_ACCESSOR) == 0 { es.stack[es.sp - 1] = val_unpack(es.props[pp].v); continue; }
                         }
-                    } else if (cls == OC_NODE && world_off(es.frames[fi].world) == 0 && (es.objs[o].b <= 0 || (es.objs[o].b == NODE_DOC && (es.names_used.count == 0 || !es.names_used.contains(key))))) ||
+                    } else if (cls == OC_NODE && vm_node_fast_ok(es, o, key, es.frames[fi].world) != 0) ||
                               (cls == OC_ARGUMENTS && es.objs[o].count == 0 && es.objs[o].seed_idx < 0 && (key == A_LENGTH || key_is_sym(key) || str_index(es, key) < 0)) {
                         var op_own: i64 = -1;
-                        if es.objs[o].count > 0 || es.objs[o].seed_idx >= 0 { op_own = cached_field(es, pc, o, key); }
+                        if (cls != OC_NODE || world_off(es.frames[fi].world) == 0) && (es.objs[o].count > 0 || es.objs[o].seed_idx >= 0) { op_own = cached_field(es, pc, o, key); }
                         if op_own >= 0 {
                             if (es.props[op_own].flags & PF_ACCESSOR) == 0 { es.stack[es.sp - 1] = val_unpack(es.props[op_own].v); continue; }
                         } else {
@@ -5030,11 +5067,11 @@ recursive fn run_loop(es: Es&, floor: i64, can_pause: bool) -> i64 {
                     } else if ((cls == OC_ARRAY && key != A_LENGTH) || cls == OC_MAP || cls == OC_SET) && es.objs[o].count == 0 && es.objs[o].seed_idx < 0 {
                         let pp = cached_proto_prop(es, pc, es.objs[o].proto, key);
                         if pp >= 0 && (es.props[pp].flags & PF_ACCESSOR) == 0 { pu = es.props[pp].v; hit = true; }
-                    } else if cls == OC_NODE && world_off(es.frames[fi].world) == 0 {
-                        let nb = es.objs[o].b;
-                        if nb <= 0 || (nb == NODE_DOC && (es.names_used.count == 0 || !es.names_used.contains(key))) {
+                    } else if cls == OC_NODE {
+                        let nmode = vm_node_fast_ok(es, o, key, es.frames[fi].world);
+                        if nmode != 0 {
                             let cnt = es.objs[o].count;
-                            if cnt == 0 || (cnt == 1 && es.props[es.objs[o].first].key != key) {
+                            if nmode == 2 || cnt == 0 || (cnt == 1 && es.props[es.objs[o].first].key != key) {
                                 let pp = cached_proto_prop(es, pc, es.objs[o].proto, key);
                                 if pp >= 0 && (es.props[pp].flags & PF_ACCESSOR) == 0 { pu = es.props[pp].v; hit = true; }
                             }
@@ -5082,8 +5119,9 @@ recursive fn run_loop(es: Es&, floor: i64, can_pause: bool) -> i64 {
                             es.props[p].v = val_pack(v);
                             done = true;
                         }
-                    } else if cls == OC_NODE && world_off(es.frames[fi].world) == 0 && es.objs[o].b <= 0 && es.objs[o].seed_idx < 0 &&
-                              (es.objs[o].count == 0 || (es.objs[o].count <= 8 && own_prop(es, o, key) < 0)) {
+                    } else if cls == OC_NODE && es.objs[o].b <= 0 && es.objs[o].seed_idx < 0 &&
+                              ((world_off(es.frames[fi].world) == 0 && (es.objs[o].count == 0 || (es.objs[o].count <= 8 && own_prop(es, o, key) < 0))) ||
+                               vm_node_fast_ok(es, o, key, es.frames[fi].world) == 2) {
                         let pp = cached_proto_prop(es, pc, es.objs[o].proto, key);
                         if pp >= 0 && (es.props[pp].flags & PF_ACCESSOR) != 0 {
                             let setter: i64 = es.accessors[pv_r(es.props[pp].v)].setter;

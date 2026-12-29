@@ -113,7 +113,55 @@ const compileWasmESM = (url, body) => {
   }
   return mod;
 };
-const fillModule = (m, text, type, essence = '') => {
+const noopModuleBody = () => {};
+const makeConstModule = v => () => [noopModuleBody, () => v];
+const rememberModuleScript = (s, u, l) => rememberScript(s, u, l, true);
+const fillWasmModule = (m, text) => {
+  const mod = compileWasmESM(m.url, text);
+  const imps = G.WebAssembly.Module.imports(mod);
+  const exps = G.WebAssembly.Module.exports(mod);
+  for (let i = 0; i < imps.length; i++) {
+    const imp = imps[i];
+    if (wasmReserved(imp.module) || wasmReserved(imp.name)) {
+      throw new G.WebAssembly.LinkError(`Reserved WebAssembly ESM import name: "${imp.module}" "${imp.name}"`);
+    }
+  }
+  for (let i = 0; i < exps.length; i++) {
+    const exp = exps[i];
+    if (wasmReserved(exp.name)) {
+      throw new G.WebAssembly.LinkError(`Reserved WebAssembly ESM export name: "${exp.name}"`);
+    }
+  }
+  m.isWasm = true;
+  m.wasmMod = mod;
+  m.wasmImports = imps;
+  m.wasmExports = exps;
+  const depOrder = [];
+  const depIdx = new Map();
+  for (let i = 0; i < imps.length; i++) {
+    const modName = imps[i].module;
+    if (!depIdx.has(modName)) {
+      depIdx.set(modName, depOrder.length);
+      depOrder.push(modName);
+    }
+  }
+  const reqs = new Array(depOrder.length);
+  const deps = new Array(depOrder.length);
+  for (let i = 0; i < depOrder.length; i++) {
+    const spec = depOrder[i];
+    reqs[i] = [spec, undefined];
+    deps[i] = fetchModule(resolveModule(spec, m.url), undefined, m);
+  }
+  const imports = new Array(imps.length);
+  for (let i = 0; i < imps.length; i++) imports[i] = [depIdx.get(imps[i].module), imps[i].name];
+  const exports = new Array(exps.length);
+  for (let i = 0; i < exps.length; i++) exports[i] = [exps[i].name, -1, null];
+  m.reqs = reqs;
+  m.imports = imports;
+  m.exports = exports;
+  m.deps = deps;
+};
+const fillModule = (m, text, type, essence) => {
   try {
     if (type === '%source') {
       const mod = compileWasmESM(m.url, text);
@@ -124,42 +172,24 @@ const fillModule = (m, text, type, essence = '') => {
       return;
     }
     if (type === undefined && essence === 'application/wasm') {
-      const mod = compileWasmESM(m.url, text);
-      const imps = G.WebAssembly.Module.imports(mod);
-      const exps = G.WebAssembly.Module.exports(mod);
-      for (const imp of imps) {
-        if (wasmReserved(imp.module) || wasmReserved(imp.name)) {
-          throw new G.WebAssembly.LinkError(`Reserved WebAssembly ESM import name: "${imp.module}" "${imp.name}"`);
-        }
-      }
-      for (const exp of exps) {
-        if (wasmReserved(exp.name)) {
-          throw new G.WebAssembly.LinkError(`Reserved WebAssembly ESM export name: "${exp.name}"`);
-        }
-      }
-      m.isWasm = true;
-      m.wasmMod = mod;
-      m.wasmImports = imps;
-      m.wasmExports = exps;
-      const depOrder = [];
-      const depIdx = new Map();
-      for (const imp of imps) {
-        if (!depIdx.has(imp.module)) {
-          depIdx.set(imp.module, depOrder.length);
-          depOrder.push(imp.module);
-        }
-      }
-      m.reqs = depOrder.map(spec => [spec, undefined]);
-      m.imports = imps.map(imp => [depIdx.get(imp.module), imp.name]);
-      m.exports = exps.map(exp => [exp.name, -1, null]);
-      m.deps = depOrder.map(spec => fetchModule(resolveModule(spec, m.url), undefined, m));
+      fillWasmModule(m, text);
       return;
     }
-    if (type === 'json') { m.at = [m.url, 1, 1]; const v = JSON.parse(text); m.exports = [['default', -1, null]]; m.make = () => [() => {}, () => v]; return; }
-    if (type === 'text') { m.exports = [['default', -1, null]]; m.make = () => [() => {}, () => text]; return; }
-    if (type === 'css') { const v = new G.CSSStyleSheet({ baseURL: m.url }); v.replaceSync(text); m.exports = [['default', -1, null]]; m.make = () => [() => {}, () => v]; return; }
-    [m.make, m.reqs, m.imports, m.exports, m.async] = $.module(text, m.url, m.line || 1, (s, u, l) => rememberScript(s, u, l, true), 2 * (scriptHosts.push(m) - 1));
-    m.deps = m.reqs.map(([spec, t]) => fetchModule(resolveModule(spec, m.url), t, m));
+    if (type === 'json') { m.at = [m.url, 1, 1]; const v = JSON.parse(text); m.exports = [['default', -1, null]]; m.make = makeConstModule(v); return; }
+    if (type === 'text') { m.exports = [['default', -1, null]]; m.make = makeConstModule(text); return; }
+    if (type === 'css') { const v = new G.CSSStyleSheet({ baseURL: m.url }); v.replaceSync(text); m.exports = [['default', -1, null]]; m.make = makeConstModule(v); return; }
+    const res = $.module(text, m.url, m.line || 1, rememberModuleScript, 2 * (scriptHosts.push(m) - 1));
+    m.make = res[0];
+    const reqs = m.reqs = res[1];
+    m.imports = res[2];
+    m.exports = res[3];
+    m.async = res[4];
+    const deps = new Array(reqs.length);
+    for (let i = 0; i < reqs.length; i++) {
+      const r = reqs[i];
+      deps[i] = fetchModule(resolveModule(r[0], m.url), r[1], m);
+    }
+    m.deps = deps;
   } catch (e) { m.failure = { e, at: m.at }; }
 };
 const MODULE_ACCEPT = { json: 'application/json,*/*;q=0.5', css: 'text/css,*/*;q=0.1', text: 'text/plain,*/*;q=0.5' };
@@ -334,23 +364,30 @@ const starNames = (m, seen) => {
 };
 // Runs a linked module after those it imports. Returns a promise when any of
 // them awaits at its top level.
+const moduleFailed = (m, e) => { m.threw = { e }; m.waiting = undefined; throw e; };
+const awaitModule = (m, waits) => {
+  const p = waits ? Promise.all(waits).then(() => m.body()) : m.waiting;
+  m.waiting = p.then(() => { m.waiting = undefined; }, e => moduleFailed(m, e));
+  return m.waiting;
+};
 const evalModule = m => {
   if (m.ran) { if (m.threw) throw m.threw.e; return m.waiting; }
   m.ran = true;
-  const failed = e => { m.threw = { e }; m.waiting = undefined; throw e; };
   try {
-    const waits = [];
-    for (const d of m.deps) {
-      const w = evalModule(d);
-      if (w) waits.push(w);
+    const deps = m.deps;
+    let waits = null;
+    for (let i = 0; i < deps.length; i++) {
+      const w = evalModule(deps[i]);
+      if (w) (waits ||= []).push(w);
     }
-    if (waits.length) m.waiting = Promise.all(waits).then(() => m.body());
-    else { const r = m.body(); if (m.async) m.waiting = r; }
-    if (m.waiting) m.waiting = m.waiting.then(() => { m.waiting = undefined; }, failed);
+    if (waits) return awaitModule(m, waits);
+    const r = m.body();
+    if (m.async && r) { m.waiting = r; return awaitModule(m, null); }
     return m.waiting;
-  } catch (e) { failed(e); }
+  } catch (e) { moduleFailed(m, e); }
 };
 const runModule = m => { try { return evalModule(m); } catch (e) { return Promise.reject(e); } };
+if (K._prejit) K._prejit.push(fillModule, fillWasmModule, evalModule, runModule, moduleFailed);
 // import() for the code of a script.
 // What a module script's element runs at once writes nothing.
 const writeless = f => { const q = K.quiet; K.quiet = true; try { return f(); } finally { K.quiet = q; } };
