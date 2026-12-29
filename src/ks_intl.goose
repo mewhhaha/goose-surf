@@ -772,6 +772,7 @@ fn operate(req: json::Node?, wrapped: bool, out: u8[>..]&) -> bool {
     if op == "relative" { return relative(tag,o,a,b,out); }
     if op == "displayName" { return display_name(tag,o,a,out); }
     if op == "calFields" || op == "calResolve" { return temporal(o,out); }
+    if op == "zoneSpan" { return zone_span(field(o,"timeZone"),a,out); }
     if has("date datePattern dateRange",op) { return dates(op,tag,o,a,b,out); }
     if op == "segment" || op == "segmentAt" {
         if !valid { return false; }
@@ -965,6 +966,15 @@ fn temporal(o: json::Node?, out: u8[>..]&) -> bool {
     return true;
 }
 
+fn zone_rows(tz: const u8[:]) -> const u8[:] {
+    let id = lookup("|Canada/East-Saskatchewan=America/Regina|US/Pacific-New=America/Los_Angeles|",tz,tz);
+    let a,b,found = split_once(lookup(zone_index(),id),',');
+    if !found { return ""; }
+    let start,_ = parse_int(a);
+    let len,_ = parse_int(b);
+    return zone_history()[start..start+len];
+}
+
 fn zone(tz: const u8[:], ms: i64) -> i64, const u8[:] {
     if tz == "" || tz == "UTC" || tz == "Etc/UTC" || tz == "GMT" { return 0,"UTC"; }
     var s = tz;
@@ -977,19 +987,35 @@ fn zone(tz: const u8[:], ms: i64) -> i64, const u8[:] {
         if s[0] == '-' { secs = -secs; }
         return secs,"GMT";
     }
-    let id = lookup("|Canada/East-Saskatchewan=America/Regina|US/Pacific-New=America/Los_Angeles|",tz,tz);
-    let a,b,found = split_once(lookup(zone_index(),id),',');
-    if !found { return 0,""; }
-    let start,_ = parse_int(a);
-    let len,_ = parse_int(b);
+    let rows = zone_rows(tz);
+    if rows.len == 0 { return 0,""; }
     // Transition keys are UTC seconds biased by 2^35. The future POSIX
     // rules are expanded through 2100. Use the boundary offset outside.
     let stamp = clamp(floordiv(ms,1000),-34359738368,4133980799);
-    let idx = record(zone_history()[start..start+len],stamp+34359738368,6,8);
+    let idx = record(rows,stamp+34359738368,6,8);
     if idx == 0 { return 0,""; }
     let seconds, name, _ = split_once(nth(zone_offsets(),idx-1,'|'),',');
     let off,_ = parse_int(seconds);
     return off,name;
+}
+
+// The milliseconds around a time in which zone() gives the same answer,
+// and the offset, so that a page can work out local times itself.
+fn zone_span(tz: const u8[:], input: const u8[:], out: u8[>..]&) -> bool {
+    let ms, ok = parse_int(input);
+    let off, name = zone(tz,ms);
+    if !ok || name.len == 0 { return false; }
+    var from = -9000000000000000;
+    var to = 9000000000000000;
+    let rows = zone_rows(tz);
+    for i in rows.len/8 {
+        let at = unpack(rows,i*8,6)-34359738368;
+        if at > 4133980799 { break; }
+        if at*1000 > ms { to = at*1000; break; }
+        if at > -34359738368 { from = at*1000; }
+    }
+    format(out,"[",from,",",to,",",off*1000,"]");
+    return true;
 }
 
 fn zone_label(ms: i64, tz: const u8[:], abbr: const u8[:], offset: i64, c: u8, width: i64) -> u8[>..] {

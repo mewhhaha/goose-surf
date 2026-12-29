@@ -454,6 +454,7 @@ export function nativeIntl({cls, method, locales = [], options = {}, args = []},
     } else if (dateFormat) {
       const plan = datePlan(locale, options, call);
       if (resolved) return {value:plan.resolved};
+      if (method === 'zoneSpan') return {value:call(method, 'und', plan, String(value))};
       locale = plan.locale;
       o.timeZone = plan.timeZone;
       o.skeleton = plan.skeleton;

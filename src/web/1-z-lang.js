@@ -761,8 +761,155 @@ adds(G.Math, {
     return out;
   };
   const RAW_OPTS = $.symbol('date raw options');
+  // A round trip for each value is slow, so ordinary numbers and dates are put
+  // together here from parts of earlier answers. Every text still comes from
+  // the host. What can't be told from the parts goes to the host each time.
+  //
+  // Numbers with the same sign and as many digits after rounding differ only
+  // in those digits: a shape is the host's parts with places for the digits.
+  const numberShapes = r => r.notation === 'standard' && r.style !== 'unit' && r.currencyDisplay !== 'name' &&
+    r.maximumSignificantDigits === undefined && r.roundingPriority === 'auto' && r.roundingIncrement === 1 &&
+    r.roundingMode === 'halfExpand' && r.trailingZeroDisplay === 'auto' &&
+    // The one system whose digits don't follow each other in Unicode.
+    r.numberingSystem !== 'hanidec' ? { ...r, shapes: new Map() } : null;
+  // Rounds the shortest decimal form, as the host does: 1.005 becomes 1.01.
+  const roundedDigits = (f, v) => {
+    if (typeof v === 'number' ? !(Math.abs(v) < 1e21) : typeof v !== 'bigint') return null;
+    let text = String(v), minus = Object.is(v, -0);
+    if (text[0] === '-') { minus = true; text = text.slice(1); }
+    if (text.length > 40 || text.includes('e')) return null;
+    const dot = text.indexOf('.'), most = f.maximumFractionDigits, least = f.minimumFractionDigits;
+    let whole = dot < 0 ? text : text.slice(0, dot), part = dot < 0 ? '' : text.slice(dot + 1);
+    if (f.style === 'percent') {
+      part = part.padEnd(2, '0');
+      whole = (whole + part.slice(0, 2)).replace(/^0+(?=\d)/, '');
+      part = part.slice(2);
+    }
+    if (part.length > most) {
+      let all = whole + part.slice(0, most);
+      if (part.charCodeAt(most) >= 53) {
+        let i = all.length;
+        while (i > 0 && all.charCodeAt(i - 1) === 57) i--;
+        all = (i ? all.slice(0, i - 1) + (+all[i - 1] + 1) : '1') + '0'.repeat(all.length - i);
+      }
+      whole = all.slice(0, all.length - most);
+      part = all.slice(all.length - most);
+    }
+    let end = part.length;
+    while (end > least && part.charCodeAt(end - 1) === 48) end--;
+    part = part.slice(0, end).padEnd(least, '0');
+    whole = whole.padStart(f.minimumIntegerDigits, '0');
+    const digits = whole + part;
+    return { digits, shape: (minus ? '-' : '') + (/[1-9]/.test(digits) ? '' : '0:') + whole.length + '.' + part.length };
+  };
+  const learnShape = (parts, digits) => {
+    const shape = [];
+    let at = 0, zero;
+    for (const p of parts) {
+      if (p.type !== 'integer' && p.type !== 'fraction') { shape.push(p); continue; }
+      const from = at;
+      for (const c of p.value) {
+        const z = c.codePointAt(0) - digits.charCodeAt(at++) + 48;
+        if (z !== (zero ??= z)) return null;
+      }
+      shape.push({ type: p.type, from, to: at });
+    }
+    if (at !== digits.length) return null;
+    const glyphs = zero === 48 ? null : Array.from({ length: 10 }, (_, i) => String.fromCodePoint(zero + i));
+    return { parts: shape, glyphs };
+  };
+  const formatNumber = (s, v, split) => {
+    const method = split ? 'formatToParts' : 'format', { known } = s.shared, n = known && roundedDigits(known, v);
+    const slow = () => { const r = run(s, method, [v]); return split ? copy(r) : r; };
+    if (!n) return slow();
+    const { shapes } = known;
+    let f = shapes.get(n.shape);
+    if (f === undefined) {
+      f = learnShape(ask({ ...head(s), method: 'formatToParts', args: [wire(v)] }), n.digits);
+      if (shapes.size >= 256) shapes.clear();
+      shapes.set(n.shape, f);
+    }
+    if (!f) return slow();
+    const text = p => {
+      if (p.from === undefined) return p.value;
+      const digits = n.digits.slice(p.from, p.to);
+      return f.glyphs ? Array.from(digits, d => f.glyphs[d]).join('') : digits;
+    };
+    if (split) return f.parts.map(p => ({ type: p.type, value: text(p) }));
+    let out = '';
+    for (const p of f.parts) out += text(p);
+    return out;
+  };
+  // Each part of a date depends on one field of it, so keep the text of every
+  // field value seen. A format with a part or zone that isn't so simple is null.
+  const dateFields = r => (r.calendar === 'gregory' || r.calendar === 'iso8601') &&
+    r.dayPeriod === undefined && r.fractionalSecondDigits === undefined ? { parts: null, spans: [] } : null;
+  // The times between two changes of a zone's clock: first, end, offset.
+  const zoneSpan = (s, spans, t) => {
+    for (const span of spans) if (t >= span[0] && t < span[1]) return span;
+    let span = null;
+    // Only the native host tells, and with another one all dates stay there: V8
+    // aborts in formatToParts for a few formats, such as year and short month in gd.
+    try { span = ask({ ...head(s), method: 'zoneSpan', args: [wire(t)] }); } catch {}
+    if (!span) return null;
+    if (spans.length >= 64) spans.length = 0;
+    spans.unshift(span);
+    return span;
+  };
+  const splitDate = (span, time) => {
+    const t = time + span[2], days = Math.floor(t / 864e5), rest = t - days * 864e5;
+    // Count years from March, in cycles of 400.
+    const z = days + 719468, era = Math.floor(z / 146097), d = z - era * 146097;
+    const y = Math.floor((d - Math.floor(d / 1460) + Math.floor(d / 36524) - Math.floor(d / 146096)) / 365);
+    const n = d - (365 * y + Math.floor(y / 4) - Math.floor(y / 100)), m = Math.floor((5 * n + 2) / 153);
+    const month = m < 10 ? m + 3 : m - 9, year = era * 400 + y + (m < 10 ? 0 : 1), hour = Math.floor(rest / 36e5);
+    return { literal: 0, timeZoneName: span[0] + (time < 0 ? '-' : '+'), year, month, era: year > 0, day: n - Math.floor((153 * m + 2) / 5) + 1,
+      weekday: (days % 7 + 7) % 7, hour, minute: Math.floor(rest / 6e4) % 60, second: Math.floor(rest / 1e3) % 60,
+      // Noon can have a name of its own, and be exact to the minute, second or millisecond.
+      dayPeriod: hour * 8 + (rest % 36e5 < 6e4) * 4 + (rest % 6e4 < 1e3) * 2 + (rest % 1e3 < 1) };
+  };
+  const learnDate = (f, parts, fields) => {
+    f.parts ??= parts.map(p => ({ type: p.type, texts: new Map() }));
+    if (f.parts.length !== parts.length) return false;
+    return parts.every(({ type, value }, i) => {
+      const p = f.parts[i], key = fields[type];
+      if (p.type !== type || key === undefined || (p.texts.get(key) ?? value) !== value) return false;
+      if (p.texts.size >= 1000) p.texts.clear();
+      p.texts.set(key, value);
+      return true;
+    });
+  };
+  // Undefined if only the host can tell.
+  const learnedDate = (s, t, split) => {
+    const f = s.shared.known, span = f && zoneSpan(s, f.spans, t);
+    if (!span) { s.shared.known = null; return undefined; }
+    const fields = splitDate(span, t);
+    let out = split ? [] : '';
+    for (const p of f.parts || [{ texts: new Map() }]) {
+      const value = p.texts.get(fields[p.type]);
+      if (value === undefined) {
+        const parts = ask({ ...head(s), method: 'formatToParts', args: [wire(t)] });
+        if (!learnDate(f, parts, fields)) s.shared.known = null;
+        return split ? parts : parts.map(p => p.value).join('');
+      }
+      if (split) out.push({ type: p.type, value }); else out += value;
+    }
+    return out;
+  };
   // Formats alike share what they worked out.
   const shared = new Map();
+  const sharedOf = s => {
+    const { cls } = s, key = JSON.stringify([cls, s.locales, s.options]);
+    let m = shared.get(key);
+    if (!m) {
+      const resolved = ask({ ...head(s), method: 'resolvedOptions' });
+      const known = cls === 'NumberFormat' ? numberShapes(resolved) : cls === 'DateTimeFormat' ? dateFields(resolved) : undefined;
+      m = { resolved, known, memo: new Map() };
+      if (shared.size > 200) shared.clear();
+      shared.set(key, m);
+    }
+    return m;
+  };
   const setUp = (self, cls, l, o) => {
     const list = locales(l);
     if (cls === 'DisplayNames' && o === undefined) throw new TypeError('Cannot convert undefined or null to object');
@@ -772,11 +919,9 @@ adds(G.Math, {
       : cls === 'DurationFormat' ? durationOptions(o)
       : otherOptions(cls, o);
     const s = { cls, locales: list.length ? list : [speak()], options, raw: options?.[RAW_OPTS] || null, memo: null, resolved: null };
-    const key = JSON.stringify([cls, s.locales, options]);
-    let m = shared.get(key);
-    if (!m) { m = { resolved: ask({ ...head(s), method: 'resolvedOptions' }), memo: new Map() }; if (shared.size > 200) shared.clear(); shared.set(key, m); }
-    s.memo = m.memo;
-    s.resolved = m.resolved;
+    s.shared = sharedOf(s);
+    s.memo = s.shared.memo;
+    s.resolved = s.shared.resolved;
     hide(self, STATE, s);
   };
   const head = s => ({ cls: s.cls, locales: s.locales, options: s.options });
@@ -850,7 +995,7 @@ adds(G.Math, {
     throw new TypeError('Cannot convert object to primitive value');
   };
   const parts = (cls, get) => ({
-    formatToParts(v) { return copy(run(stateOf(this, cls), 'formatToParts', [get(v)])); },
+    formatToParts(v) { return formatNumber(stateOf(this, cls), get(v), true); },
     formatRange(a, b) { if (a === undefined || b === undefined) throw new TypeError('startDate or endDate cannot be undefined'); return run(stateOf(this, cls), 'formatRange', [get(a), get(b)]); },
     formatRangeToParts(a, b) { if (a === undefined || b === undefined) throw new TypeError('startDate or endDate cannot be undefined'); return copy(run(stateOf(this, cls), 'formatRangeToParts', [get(a), get(b)])); },
   });
@@ -865,8 +1010,8 @@ adds(G.Math, {
   const quick = (s, v) => s.quick && typeof v === 'number' && Number.isInteger(v) && Math.abs(v) < 1e15 && !Object.is(v, -0);
   const NumberFormat = define('NumberFormat', true, withGetter(parts('NumberFormat', number), bound('NumberFormat', 'format', s => {
     s.quick = /^en(-US)?$/.test(s.resolved.locale) && Object.keys(s.options).length === 0;
-    const format = v => { v = number(v); return quick(s, v) ? (v < 0 ? '-' : '') + grouped(Math.abs(v)) : run(s, 'format', [v]); };
-    $.numberMap(format, items => ask({ ...head(s), method:'formatMany', args:[items] }));
+    const format = v => { v = number(v); return quick(s, v) ? (v < 0 ? '-' : '') + grouped(Math.abs(v)) : formatNumber(s, v); };
+    if (!s.shared.known) $.numberMap(format, items => ask({ ...head(s), method:'formatMany', args:[items] }));
     return format;
   }), 'format'));
   const date = v => {
@@ -889,8 +1034,8 @@ adds(G.Math, {
       const r = runTemporal(s, method, kind, opts, [ms]);
       return method === 'formatToParts' ? copy(r) : r;
     }
-    const r = run(s, method, [date(v)]);
-    return method === 'formatToParts' ? copy(r) : r;
+    const t = date(v), split = method === 'formatToParts';
+    return learnedDate(s, t, split) ?? (split ? copy(run(s, method, [t])) : run(s, method, [t]));
   };
   const dateFormatRange = (s, method, a, b) => {
     if (a === undefined || b === undefined) throw new TypeError('startDate or endDate cannot be undefined');
@@ -1071,13 +1216,24 @@ adds(G.Math, {
   const numberOf = Number.prototype.valueOf, bigOf = BigInt.prototype.valueOf, timeOf = Date.prototype.getTime;
   replace(Number.prototype, { toLocaleString(l = undefined, o = undefined) { const n = numberOf.call(this); return same(NumberFormat, l, o).format(n); } });
   replace(BigInt.prototype, { toLocaleString(l = undefined, o = undefined) { const n = bigOf.call(this); return same(NumberFormat, l, o).format(n); } });
-  const times = new Map();
+  const times = new Map(), seen = new Set();
   const local = (t, method, l, o) => {
     if (t !== t) return 'Invalid Date';
     const list = locales(l), options = dateOptions(o, method);
-    const q = { cls: 'Date', method, locales: list.length ? list : [speak()], options, args: [t] }, key = JSON.stringify(q);
+    const s = { cls: 'DateTimeFormat', locales: list.length ? list : [speak()], options }, format = method + JSON.stringify(s);
+    // Many pages show a single date, so learn a format when it comes again.
+    if (seen.has(format)) {
+      s.shared = sharedOf(s);
+      // An unknown numbering system hides that of the locale only in Date methods.
+      const { numberingSystem } = s.shared.resolved;
+      const text = (options.numberingSystem ?? numberingSystem) === numberingSystem ? learnedDate(s, t) : undefined;
+      if (text !== undefined) return text;
+    }
+    if (seen.size > 200) seen.clear();
+    seen.add(format);
+    const key = format + t;
     let r = times.get(key);
-    if (r === undefined) { r = ask(q); if (times.size > 2000) times.clear(); times.set(key, r); }
+    if (r === undefined) { r = ask({ ...head(s), cls: 'Date', method, args: [t] }); if (times.size > 2000) times.clear(); times.set(key, r); }
     return r;
   };
   replace(Date.prototype, {
