@@ -143,18 +143,20 @@ fn prelude_encode_heap(es: Es&, base: PreludeBase, sec3: u8[>..]&) -> bool {
         }
         let pv_nz = o.pv != PV_UNDEF;
         // Fast compact encoding for ordinary OC_FUNC (61% of objects): tags 240..247
+        // Most functions have pv == 0; omit the 8-byte pv in that common case.
         if o.cls == OC_FUNC && o.proto == P_FUNCTION && o.extensible && o.callable &&
            !(o.indexed || o.shape == -2) && o.el_len == 0 && o.c == -1 && o.d == -1 {
+            let pv_lit = o.pv != 0;
             var ft: i64 = 240;
             if o.ctor { ft = ft | 4; }
-            if pv_nz { ft = ft | 2; }
+            if pv_lit { ft = ft | 2; }
             if o.count > 0 { ft = ft | 1; }
             sec3.push(ft as! u8);
             enc_sv(sec3, o.a - prev_fn_a);
             enc_sv(sec3, o.b - prev_fn_b);
             prev_fn_a = o.a;
             prev_fn_b = o.b;
-            if pv_nz { enc_u64(sec3, o.pv); }
+            if pv_lit { enc_u64(sec3, o.pv); }
             if o.count > 0 { encode_props(es, o, origin_old, sec3); }
             continue;
         }
@@ -257,8 +259,22 @@ fn prelude_append_seed(es: const Es&, prev_units: i64, prev_strs: i64, prev_syms
     sec3.push(1);
     let extra_u = es.units.len - prev_units;
     enc_uv(sec3, extra_u);
+    var wide_eu_idx: i64[>..] = [];
+    var wide_eu_val: u16[>..] = [];
     for k in extra_u {
         let u = es.units[prev_units + k];
+        if u < 256 {
+            sec3.push(u as! u8);
+        } else {
+            sec3.push(0);
+            wide_eu_idx.push(k);
+            wide_eu_val.push(u);
+        }
+    }
+    enc_uv(sec3, wide_eu_idx.len);
+    for i in wide_eu_idx.len {
+        enc_uv(sec3, wide_eu_idx[i]);
+        let u = wide_eu_val[i];
         sec3.push((u & 255) as! u8);
         sec3.push((u >> 8) as! u8);
     }
@@ -288,8 +304,66 @@ fn prelude_append_seed(es: const Es&, prev_units: i64, prev_strs: i64, prev_syms
     enc_sv(sec3, es.seed_doc_idx);
     for i in INTRINSICS { enc_sv(sec3, es.seed_intrinsics[i] as i64); }
     for i in 4 { enc_sv(sec3, es.seed_w_hooks[i]); }
-    enc_u32(sec3, es.seed_objs.len);
+
+    // Encode seed_envs first so sequential seed_vals offsets for both envs and
+    // object elements are reconstructed without per-record start/cap fields.
+    enc_u32(sec3, es.seed_envs.len);
+    var sv_cur: i64 = 0;
+    for e in es.seed_envs {
+        if (e.start as i64) != sv_cur { return prelude_error("seed_env start"); }
+        enc_sv(sec3, e.parent as i64);
+        enc_uv(sec3, e.len as i64);
+        sv_cur += e.len as i64;
+    }
+
+    var def_fn_pv: u64 = 0;
+    var fn_proto: i64 = -1;
+    var plain_proto: i64 = -1;
     for o in es.seed_objs {
+        if o.cls == OC_FUNC && fn_proto == -1 { def_fn_pv = o.pv; fn_proto = o.proto as i64; }
+        if o.cls == OC_PLAIN && plain_proto == -1 && o.proto < -1 { plain_proto = o.proto as i64; }
+        if fn_proto != -1 && plain_proto != -1 { break; }
+    }
+    enc_u64(sec3, def_fn_pv);
+    enc_sv(sec3, fn_proto);
+    enc_sv(sec3, plain_proto);
+
+    enc_u32(sec3, es.seed_objs.len);
+    var sp_cur: i64 = 0;
+    var prev_sfn_a: i64 = 0;
+    var prev_sfn_b: i64 = 0;
+    for o in es.seed_objs {
+        if (o.first as i64) != sp_cur { return prelude_error("seed_obj first"); }
+        if o.shape >= 0 && o.shape != o.first { return prelude_error("seed_obj shape"); }
+        if o.el_len != o.el_cap || (o.el_len > 0 && (o.el_start as i64) != sv_cur) { return prelude_error("seed_obj el"); }
+        sp_cur += o.count as i64;
+        sv_cur += o.el_len as i64;
+        if o.cls == OC_FUNC && (o.proto as i64) == fn_proto && o.extensible && !o.immutable_proto &&
+           o.callable && o.shape < 0 && o.el_len == 0 && o.c == -1 && o.d == -1 {
+            var ft: i64 = 240;
+            if o.ctor { ft = ft | 4; }
+            if o.pv != def_fn_pv { ft = ft | 2; }
+            if o.count > 0 { ft = ft | 1; }
+            sec3.push(ft as! u8);
+            enc_sv(sec3, o.a - prev_sfn_a);
+            enc_sv(sec3, o.b - prev_sfn_b);
+            prev_sfn_a = o.a;
+            prev_sfn_b = o.b;
+            if o.pv != def_fn_pv { enc_u64(sec3, o.pv); }
+            if o.count > 0 { enc_uv(sec3, o.count as i64); }
+            continue;
+        }
+        if o.cls == OC_PLAIN && o.extensible && !o.immutable_proto && !o.callable && !o.ctor &&
+           o.el_len == 0 && o.pv == PV_UNDEF && o.a == -1 && o.b == -1 && o.c == -1 && o.d == -1 {
+            var pt: i64 = 232;
+            if (o.proto as i64) != plain_proto { pt = pt | 4; }
+            if o.shape >= 0 { pt = pt | 2; }
+            if o.count > 0 { pt = pt | 1; }
+            sec3.push(pt as! u8);
+            if (o.proto as i64) != plain_proto { enc_sv(sec3, o.proto as i64); }
+            if o.count > 0 { enc_uv(sec3, o.count as i64); }
+            continue;
+        }
         sec3.push(o.cls as! u8);
         var fl: i64 = 0;
         if o.extensible { fl = fl | 1; }
@@ -298,19 +372,12 @@ fn prelude_append_seed(es: const Es&, prev_units: i64, prev_strs: i64, prev_syms
         if o.ctor { fl = fl | 8; }
         if o.pv != PV_UNDEF { fl = fl | 16; }
         if o.a != -1 || o.b != -1 || o.c != -1 || o.d != -1 { fl = fl | 32; }
-        if o.el_len > 0 || o.el_cap > 0 { fl = fl | 64; }
+        if o.el_len > 0 { fl = fl | 64; }
         if o.shape >= 0 { fl = fl | 128; }
         sec3.push(fl as! u8);
         enc_sv(sec3, o.proto as i64);
-        enc_sv(sec3, o.first as i64);
-        enc_sv(sec3, o.last as i64);
         enc_uv(sec3, o.count as i64);
-        if (fl & 128) != 0 { enc_sv(sec3, o.shape as i64); }
-        if (fl & 64) != 0 {
-            enc_uv(sec3, o.el_start as i64);
-            enc_uv(sec3, o.el_len as i64);
-            enc_uv(sec3, o.el_cap as i64);
-        }
+        if (fl & 64) != 0 { enc_uv(sec3, o.el_len as i64); }
         if (fl & 32) != 0 {
             enc_sv(sec3, o.a); enc_sv(sec3, o.b);
             if o.cls == OC_REGEXP { enc_sv(sec3, -1); enc_sv(sec3, -1); }
@@ -350,13 +417,11 @@ fn prelude_append_seed(es: const Es&, prev_units: i64, prev_strs: i64, prev_syms
     for v in es.seed_vals {
         let kind = saved_kind(v);
         if kind == VK_NUM { sec3.push(VK_NUM as u8); enc_u64(sec3, v); }
-        else { sec3.push(kind as u8); enc_sv(sec3, pv_r(v) as i64); }
-    }
-    enc_u32(sec3, es.seed_envs.len);
-    for e in es.seed_envs {
-        enc_sv(sec3, e.parent as i64);
-        enc_uv(sec3, e.start as i64);
-        enc_uv(sec3, e.len as i64);
+        else {
+            let r = pv_r(v) as i64;
+            let zz = if r >= 0 { r << 1 } else { ((-r) << 1) - 1 };
+            enc_uv(sec3, (zz << 3) | kind);
+        }
     }
     enc_u32(sec3, es.seed_entries.len);
     for ent in es.seed_entries {
@@ -383,30 +448,60 @@ fn prelude_record(es: Es&, base: PreludeBase, web_bytes: const u8[:]) -> bool {
 }
 
 fn decode_props(es: Es&, src: const u8[:], r: Reader&, id: i64, indexed: bool, n_props: i64, n_acc: i64, p_cur: i64&, a_cur: i64&, first: i64&, last: i64&, cnt: i64&) -> bool {
-    cnt = dec_uv(src, r);
-    if p_cur + cnt > n_props { return false; }
+    let slen = src.len;
+    var p = r.pos;
+    if p < slen && src[p] < 128 { cnt = src[p] as i64; p += 1; }
+    else { r.pos = p; cnt = dec_uv(src, r); p = r.pos; }
+    if p_cur + cnt > n_props { r.pos = p; return false; }
     first = p_cur;
     last = p_cur + cnt - 1;
     for j in cnt {
         let pid = p_cur + j;
-        let key = dec_sv(src, r);
-        if r.pos >= src.len { return false; }
-        let tag = src[r.pos] as i64;
+        var key: i64 = 0;
+        if p + 1 < slen && src[p] >= 128 && src[p + 1] < 128 {
+            let z = ((src[p] as i64) & 127) | ((src[p + 1] as i64) << 7);
+            p += 2;
+            key = (z >> 1) ^ -(z & 1);
+        } else if p < slen && src[p] < 128 {
+            let z = src[p] as i64;
+            p += 1;
+            key = (z >> 1) ^ -(z & 1);
+        } else {
+            r.pos = p;
+            key = dec_sv(src, r);
+            p = r.pos;
+        }
+        if p >= slen { r.pos = p; return false; }
+        let tag = src[p] as i64;
         let pflags = tag & 15;
-        r.pos += 1;
+        p += 1;
         var value = PV_UNDEF;
         if (pflags & PF_ACCESSOR) != 0 {
+            r.pos = p;
             let getter = dec_sv(src, r);
             let setter = dec_sv(src, r);
-            if a_cur >= n_acc { return false; }
+            p = r.pos;
+            if a_cur >= n_acc { r.pos = p; return false; }
             let access = a_cur;
             value = pv_tag(VK_UNDEF, access as i32);
             a_cur += 1;
             es.accessors[access] = Accessor { getter: getter as i32, setter: setter as i32 };
         } else {
             let kind = tag >> 4;
-            if kind == VK_NUM { value = dec_u64(src, r); }
-            else { value = pv_tag(kind as i32, dec_uv(src, r) as i32); }
+            if kind == VK_NUM {
+                if p + 8 <= slen { value = binary::u64le(src, p); p += 8; }
+                else { r.pos = p; value = dec_u64(src, r); p = r.pos; }
+            } else {
+                var vr: i64 = 0;
+                if p < slen && src[p] < 128 { vr = src[p] as i64; p += 1; }
+                else if p + 1 < slen && src[p + 1] < 128 {
+                    vr = ((src[p] as i64) & 127) | ((src[p + 1] as i64) << 7);
+                    p += 2;
+                } else {
+                    r.pos = p; vr = dec_uv(src, r); p = r.pos;
+                }
+                value = pv_tag(kind as i32, vr as i32);
+            }
         }
         es.props[pid] = Prop {
             key: key as i32, v: value, flags: pflags as u8,
@@ -414,6 +509,7 @@ fn decode_props(es: Es&, src: const u8[:], r: Reader&, id: i64, indexed: bool, n
         };
         if indexed { pmap_base_add(es, PMapSlot { key: pkey(id, key), prop: pid as i32 }); }
     }
+    r.pos = p;
     p_cur += cnt;
     return true;
 }
@@ -479,12 +575,12 @@ fn prelude_load(es: Es&, base: PreludeBase) -> bool {
                 continue;
             }
             if tag >= 240 && tag <= 247 {
-                // Fast compact OC_FUNC
+                // Fast compact OC_FUNC (default pv == 0)
                 let oa = prev_fn_a + dec_sv(src, r);
                 let ob = prev_fn_b + dec_sv(src, r);
                 prev_fn_a = oa;
                 prev_fn_b = ob;
-                let pv = if (tag & 2) != 0 { dec_u64(src, r) } else { PV_UNDEF };
+                let pv = if (tag & 2) != 0 { dec_u64(src, r) } else { 0 as u64 };
                 var first: i64 = -1; var last: i64 = -1; var cnt: i64 = 0;
                 if (tag & 1) != 0 {
                     if !decode_props(es, src, r, id, false, n_props, n_acc, p_cur, a_cur, first, last, cnt) { return false; }
@@ -570,18 +666,35 @@ fn prelude_load(es: Es&, base: PreludeBase) -> bool {
         if p_cur != n_props || a_cur != n_acc || el_cur != n_els { return false; }
 
         var ev_cur: i64 = 0;
+        let slen_ev = src.len;
+        var ep = r.pos;
         for i in n_envs {
+            r.pos = ep;
             let parent = dec_sv(src, r);
             let elen = dec_uv(src, r);
-            if ev_cur + elen > n_envv { return false; }
+            ep = r.pos;
+            if ev_cur + elen > n_envv { r.pos = ep; return false; }
             es.envs[i] = Env { parent: parent as i32, start: ev_cur as i32, len: elen as i32 };
             for j in elen {
-                let v = dec_uv(src, r);
+                var v: i64 = 0;
+                if ep < slen_ev && src[ep] < 128 {
+                    v = src[ep] as i64; ep += 1;
+                } else if ep + 1 < slen_ev && src[ep + 1] < 128 {
+                    v = ((src[ep] as i64) & 127) | ((src[ep + 1] as i64) << 7); ep += 2;
+                } else {
+                    r.pos = ep; v = dec_uv(src, r); ep = r.pos;
+                }
                 let kind = (v & 7) as i32;
-                es.env_vals[ev_cur + j] = if kind == VK_NUM { dec_u64(src, r) } else { pv_tag(kind, (v >> 3) as i32) };
+                if kind == VK_NUM {
+                    if ep + 8 <= slen_ev { es.env_vals[ev_cur + j] = binary::u64le(src, ep); ep += 8; }
+                    else { r.pos = ep; es.env_vals[ev_cur + j] = dec_u64(src, r); ep = r.pos; }
+                } else {
+                    es.env_vals[ev_cur + j] = pv_tag(kind, (v >> 3) as i32);
+                }
             }
             ev_cur += elen;
         }
+        r.pos = ep;
         if ev_cur != n_envv { return false; }
 
         let n_bytes = dec_uv(src, r);
@@ -606,11 +719,17 @@ fn prelude_load(es: Es&, base: PreludeBase) -> bool {
             r.pos += 1;
             if has_seed == 1 {
                 let extra_u = dec_uv(src, r);
-                if r.bad || extra_u < 0 || r.pos + extra_u * 2 > src.len { return false; }
+                if r.bad || extra_u < 0 || r.pos + extra_u > src.len { return false; }
                 let u_base = es.units.len;
                 es.units.resize(u_base + extra_u, 0);
-                for k in extra_u {
-                    es.units[u_base + k] = binary::u16le(src, r.pos);
+                let eu_bytes = src[r.pos..r.pos + extra_u];
+                for k in extra_u { es.units[u_base + k] = eu_bytes[k] as u16; }
+                r.pos += extra_u;
+                let n_wide_eu = dec_uv(src, r);
+                for _ in n_wide_eu {
+                    let idx = dec_uv(src, r);
+                    if r.pos + 2 > src.len || idx < 0 || idx >= extra_u { return false; }
+                    es.units[u_base + idx] = binary::u16le(src, r.pos);
                     r.pos += 2;
                 }
                 let extra_s = dec_uv(src, r);
@@ -624,13 +743,15 @@ fn prelude_load(es: Es&, base: PreludeBase) -> bool {
                     let slen = tag >> 2;
                     let amode = tag & 3;
                     if r.bad || start < 0 || start + slen > es.units.len || amode == 3 { return false; }
-                    let a = if amode == 1 { id } else if amode == 2 { dec_uv(src, r) } else { -1 };
-                    let h = str_hash32(str_hash_units(es.units[start..start + slen]));
-                    es.strs[id] = Str { start: start, len: slen, hash: h, atom: a as i32, hashed: true };
                     if amode == 1 {
+                        let h = str_hash32(str_hash_units(es.units[start..start + slen]));
                         let slot = atom_base_slot(h, es.base_atoms.len);
-                        es.strs[id].chain = es.base_atoms[slot];
+                        let chain = es.base_atoms[slot];
                         es.base_atoms[slot] = id as i32;
+                        es.strs[id] = Str { start: start, len: slen, hash: h, atom: id as i32, chain: chain, hashed: true };
+                    } else {
+                        let a = if amode == 2 { dec_uv(src, r) } else { -1 };
+                        es.strs[id] = Str { start: start, len: slen, atom: a as i32 };
                     }
                 }
                 let extra_sym = dec_uv(src, r);
@@ -649,79 +770,167 @@ fn prelude_load(es: Es&, base: PreludeBase) -> bool {
                 es.seed_doc_idx = dec_sv(src, r);
                 for i in INTRINSICS { es.seed_intrinsics[i] = dec_sv(src, r) as i32; }
                 for i in 4 { es.seed_w_hooks[i] = dec_sv(src, r); }
+                let n_se = dec_u32(src, r);
+                if r.bad || n_se < 0 { return false; }
+                es.seed_envs.resize(n_se, Env { parent: -1, start: 0, len: 0 });
+                var sv_cur: i64 = 0;
+                for i in n_se {
+                    let parent = dec_sv(src, r) as i32;
+                    let len = dec_uv(src, r) as i32;
+                    es.seed_envs[i] = Env { parent: parent, start: sv_cur as i32, len: len };
+                    sv_cur += len as i64;
+                }
+                let def_fn_pv = dec_u64(src, r);
+                let fn_proto = dec_sv(src, r) as i32;
+                let plain_proto = dec_sv(src, r) as i32;
                 let n_so = dec_u32(src, r);
                 if r.bad || n_so <= 0 { return false; }
                 es.seed_objs.resize(n_so, Obj {});
+                var sp_cur: i64 = 0;
+                var prev_sfn_a: i64 = 0;
+                var prev_sfn_b: i64 = 0;
                 for i in n_so {
-                    if r.pos + 2 > src.len { return false; }
-                    let cls = src[r.pos] as! i8;
-                    let fl = src[r.pos + 1] as i64;
-                    r.pos += 2;
-                    let proto = dec_sv(src, r) as i32;
-                    let first = dec_sv(src, r) as i32;
-                    let last = dec_sv(src, r) as i32;
-                    let count = dec_uv(src, r) as i32;
-                    let shape = if (fl & 128) != 0 { dec_sv(src, r) as i32 } else { -1 };
-                    var el_start: u32 = 0; var el_len: u32 = 0; var el_cap: u32 = 0;
-                    if (fl & 64) != 0 {
-                        el_start = dec_uv(src, r) as u32;
-                        el_len = dec_uv(src, r) as u32;
-                        el_cap = dec_uv(src, r) as u32;
+                    if r.pos >= src.len { return false; }
+                    let tag = src[r.pos] as i64;
+                    r.pos += 1;
+                    if tag >= 240 && tag <= 247 {
+                        let oa = prev_sfn_a + dec_sv(src, r);
+                        let ob = prev_sfn_b + dec_sv(src, r);
+                        prev_sfn_a = oa;
+                        prev_sfn_b = ob;
+                        let pv = if (tag & 2) != 0 { dec_u64(src, r) } else { def_fn_pv };
+                        let count = if (tag & 1) != 0 { dec_uv(src, r) } else { 0 };
+                        es.seed_objs[i] = Obj {
+                            proto: fn_proto, cls: OC_FUNC as i8,
+                            extensible: true, immutable_proto: false,
+                            callable: true, ctor: (tag & 4) != 0, indexed: false,
+                            first: sp_cur as i32, last: -1, count: count as i32,
+                            el_start: sv_cur as u32, shape: -1, el_len: 0, el_cap: 0,
+                            seed_idx: -1, owner_realm: -1,
+                            a: oa, b: ob, c: -1, d: -1, pv: pv,
+                        };
+                        sp_cur += count;
+                        continue;
                     }
+                    if tag >= 232 && tag <= 239 {
+                        let proto = if (tag & 4) != 0 { dec_sv(src, r) as i32 } else { plain_proto };
+                        let count = if (tag & 1) != 0 { dec_uv(src, r) } else { 0 };
+                        let shape = if (tag & 2) != 0 { sp_cur as i32 } else { -1 };
+                        es.seed_objs[i] = Obj {
+                            proto: proto, cls: OC_PLAIN as i8,
+                            extensible: true, immutable_proto: false,
+                            callable: false, ctor: false, indexed: false,
+                            first: sp_cur as i32, last: -1, count: count as i32,
+                            el_start: sv_cur as u32, shape: shape, el_len: 0, el_cap: 0,
+                            seed_idx: -1, owner_realm: -1,
+                            a: -1, b: -1, c: -1, d: -1, pv: PV_UNDEF,
+                        };
+                        sp_cur += count;
+                        continue;
+                    }
+                    if r.pos >= src.len { return false; }
+                    let fl = src[r.pos] as i64;
+                    r.pos += 1;
+                    let proto = dec_sv(src, r) as i32;
+                    let count = dec_uv(src, r);
+                    let shape = if (fl & 128) != 0 { sp_cur as i32 } else { -1 };
+                    let el_len = if (fl & 64) != 0 { dec_uv(src, r) } else { 0 };
                     var oa: i64 = -1; var ob: i64 = -1; var oc: i64 = -1; var od: i64 = -1;
                     if (fl & 32) != 0 {
                         oa = dec_sv(src, r); ob = dec_sv(src, r); oc = dec_sv(src, r); od = dec_sv(src, r);
                     }
                     let pv = if (fl & 16) != 0 { dec_u64(src, r) } else { PV_UNDEF };
                     es.seed_objs[i] = Obj {
-                        proto: proto, cls: cls,
+                        proto: proto, cls: tag as! i8,
                         extensible: (fl & 1) != 0, immutable_proto: (fl & 2) != 0,
                         callable: (fl & 4) != 0, ctor: (fl & 8) != 0, indexed: false,
-                        first: first, last: last, count: count,
-                        el_start: el_start, shape: shape, el_len: el_len, el_cap: el_cap,
+                        first: sp_cur as i32, last: -1, count: count as i32,
+                        el_start: sv_cur as u32, shape: shape, el_len: el_len as u32, el_cap: el_len as u32,
                         seed_idx: -1, owner_realm: -1,
                         a: oa, b: ob, c: oc, d: od, pv: pv,
                     };
+                    sp_cur += count;
+                    sv_cur += el_len;
                 }
                 let n_sp = dec_u32(src, r);
                 if r.bad || n_sp < 0 { return false; }
                 es.seed_props.resize(n_sp, SeedProp { key: 0, v: PV_UNDEF, flags: 0 });
+                let slen_sp = src.len;
+                var sp_pos = r.pos;
                 for i in n_sp {
-                    let key = dec_sv(src, r) as i32;
-                    if r.pos >= src.len { return false; }
-                    let tag = src[r.pos] as i64;
-                    r.pos += 1;
+                    var key: i64 = 0;
+                    if sp_pos + 1 < slen_sp && src[sp_pos] >= 128 && src[sp_pos + 1] < 128 {
+                        let z = ((src[sp_pos] as i64) & 127) | ((src[sp_pos + 1] as i64) << 7);
+                        sp_pos += 2;
+                        key = (z >> 1) ^ -(z & 1);
+                    } else if sp_pos < slen_sp && src[sp_pos] < 128 {
+                        let z = src[sp_pos] as i64;
+                        sp_pos += 1;
+                        key = (z >> 1) ^ -(z & 1);
+                    } else {
+                        r.pos = sp_pos; key = dec_sv(src, r); sp_pos = r.pos;
+                    }
+                    if sp_pos >= slen_sp { r.pos = sp_pos; return false; }
+                    let tag = src[sp_pos] as i64;
+                    sp_pos += 1;
                     let pflags = (tag & 15) as u8;
                     var sv: u64 = PV_UNDEF;
                     if (pflags & PF_ACCESSOR) != 0 {
+                        r.pos = sp_pos;
                         let g_id = dec_sv(src, r) as i32;
                         let s_id = dec_sv(src, r) as i32;
+                        sp_pos = r.pos;
                         sv = ((g_id as! u32) as u64) | (((s_id as! u32) as u64) << 32);
                     } else {
                         let kind = tag >> 4;
-                        if kind == VK_NUM { sv = dec_u64(src, r); }
-                        else { sv = pv_tag(kind as i32, dec_sv(src, r) as i32); }
+                        if kind == VK_NUM {
+                            if sp_pos + 8 <= slen_sp { sv = binary::u64le(src, sp_pos); sp_pos += 8; }
+                            else { r.pos = sp_pos; sv = dec_u64(src, r); sp_pos = r.pos; }
+                        } else {
+                            var vr: i64 = 0;
+                            if sp_pos + 1 < slen_sp && src[sp_pos] >= 128 && src[sp_pos + 1] < 128 {
+                                let z = ((src[sp_pos] as i64) & 127) | ((src[sp_pos + 1] as i64) << 7);
+                                sp_pos += 2;
+                                vr = (z >> 1) ^ -(z & 1);
+                            } else if sp_pos < slen_sp && src[sp_pos] < 128 {
+                                let z = src[sp_pos] as i64;
+                                sp_pos += 1;
+                                vr = (z >> 1) ^ -(z & 1);
+                            } else {
+                                r.pos = sp_pos; vr = dec_sv(src, r); sp_pos = r.pos;
+                            }
+                            sv = pv_tag(kind as i32, vr as i32);
+                        }
                     }
-                    es.seed_props[i] = SeedProp { key: key, v: sv, flags: pflags };
+                    es.seed_props[i] = SeedProp { key: key as i32, v: sv, flags: pflags };
                 }
+                r.pos = sp_pos;
                 let n_sv = dec_u32(src, r);
                 if r.bad || n_sv < 0 { return false; }
                 es.seed_vals.resize(n_sv, PV_UNDEF);
+                var sv_pos = r.pos;
                 for i in n_sv {
-                    if r.pos >= src.len { return false; }
-                    let kind = src[r.pos] as i32;
-                    r.pos += 1;
-                    es.seed_vals[i] = if kind == VK_NUM { dec_u64(src, r) } else { pv_tag(kind, dec_sv(src, r) as i32) };
+                    var w: i64 = 0;
+                    if sv_pos < slen_sp && src[sv_pos] < 128 {
+                        w = src[sv_pos] as i64;
+                        sv_pos += 1;
+                    } else if sv_pos + 1 < slen_sp && src[sv_pos + 1] < 128 {
+                        w = ((src[sv_pos] as i64) & 127) | ((src[sv_pos + 1] as i64) << 7);
+                        sv_pos += 2;
+                    } else {
+                        r.pos = sv_pos; w = dec_uv(src, r); sv_pos = r.pos;
+                    }
+                    let kind = (w & 7) as i32;
+                    if kind == VK_NUM {
+                        if sv_pos + 8 <= slen_sp { es.seed_vals[i] = binary::u64le(src, sv_pos); sv_pos += 8; }
+                        else { r.pos = sv_pos; es.seed_vals[i] = dec_u64(src, r); sv_pos = r.pos; }
+                    } else {
+                        let zz = w >> 3;
+                        let sr = (zz >> 1) ^ -(zz & 1);
+                        es.seed_vals[i] = pv_tag(kind, sr as i32);
+                    }
                 }
-                let n_se = dec_u32(src, r);
-                if r.bad || n_se < 0 { return false; }
-                es.seed_envs.resize(n_se, Env { parent: -1, start: 0, len: 0 });
-                for i in n_se {
-                    let parent = dec_sv(src, r) as i32;
-                    let start = dec_uv(src, r) as i32;
-                    let len = dec_uv(src, r) as i32;
-                    es.seed_envs[i] = Env { parent: parent, start: start, len: len };
-                }
+                r.pos = sv_pos;
                 let n_sent = dec_u32(src, r);
                 if r.bad || n_sent < 0 { return false; }
                 es.seed_entries.resize(n_sent, SeedEntry { key: PV_UNDEF, v: PV_UNDEF });
