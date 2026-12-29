@@ -71,6 +71,9 @@ let composition = null;
 // second effect on that element puts its declaration back into composition.
 const pendingEffects = new Set(), held = new Map(), dirtyEffects = new Set();
 let needSweep = false, lastNowClock = NaN;
+// Of the changed effects, so many only had the styles they start from read again.
+let reread = 0;
+const clockStepped = before => { treeState.clockSteps += $.renderVersion(2) - before; };
 // Targets that lost an effect: what is left on them is composed again.
 const dirtyTargets = new Set();
 const contextEffects = new Map();
@@ -4271,6 +4274,9 @@ K.motionNow = () => {
   const clock = motionNow();
   const comp = compose();
   const { sorted, shared, targets } = comp, count = sorted.length, settled = [];
+  // An effect that was started, changed or taken away is news of the page.
+  const clockOnly = dirtyEffects.size === reread && !needSweep, before = clockOnly && $.renderVersion(2);
+  reread = 0;
   sampling = true;
   if (shared.size === 0) {
     const incremental = clock === lastNowClock;
@@ -4410,6 +4416,7 @@ K.motionNow = () => {
     needSweep = false;
     lastNowClock = allClean ? clock : NaN;
   }
+  if (clockOnly) clockStepped(before);
   sampling = false;
   if (settled.length > 8) composition = null;
   else for (const a of settled) leaveComposition(a);
@@ -4532,7 +4539,9 @@ K.motion = fresh => {
   if (moving || !G.document) return;
   moving = true;
   try {
+    const before = $.renderVersion(2);
     svgSample();
+    clockStepped(before);
     if (leftBoxes.size) endLeft();
     if (waitingPlayback.size && !playbackQueued && !fresh) completePlayback();
     // Script effects also use the CSS override layer. Its presence alone
@@ -4547,6 +4556,7 @@ K.motion = fresh => {
           const e = a[MOTION].effect;
           if (!e || e[MOTION].target !== n && a[MOTION].watchingUp !== n) continue;
           e[MOTION].tracks = null;
+          if (!dirtyEffects.has(a)) reread++;
           activate(a);
         }
       }

@@ -3,17 +3,20 @@
 // what watches how much of them shows.
 const WATCH = $.symbol('watch');
 const sizeWatchers = new Set(), sightWatchers = new Set();
-let frameSeen = -1, frameTimer = false;
+let frameSeen = -1, pageSeen = -1, frameTimer = 0, frameDue = 0, frameAt = -Infinity;
 // A frame that is only there to time what came before, not to draw.
 let idleFrame = false;
-K.frameSoon = (idle = false) => {
+K.frameSoon = (idle = false, wait = 0) => {
   if (!idle) idleFrame = false;
-  if (frameTimer || K.rafOn) return;
-  idleFrame = idle;
-  frameTimer = true;
-  setTimeout(() => { frameTimer = false; if (K.rafOn) return; if (idleFrame) K.frame(); else { K.renderBegins?.(); K.frame(); K.renderEnds?.(); } }, 0);
+  if (K.rafOn) return;
+  const due = K.now() + wait;
+  if (!frameTimer) idleFrame = idle;
+  else if (frameDue <= due) return;
+  else clearTimeout(frameTimer);
+  frameDue = due;
+  frameTimer = setTimeout(() => { frameTimer = 0; if (K.rafOn) return; if (idleFrame) K.frame(); else { K.renderBegins?.(); K.frame(); K.renderEnds?.(); } }, Math.ceil(wait));
 };
-K.frameComing = () => frameTimer && !idleFrame;
+K.frameComing = () => frameTimer && !idleFrame && frameDue <= K.now();
 // A command can change layout after wake, with no further host input.
 const settledFrames = K.settled;
 // Whether asking again tells nothing new until the page runs or changes:
@@ -31,8 +34,12 @@ K.settled = () => {
   if ((!K.lastMouse && !K.anchoring && !permissionControls.size && !sizeWatchers.size && !sightWatchers.size && !(K.hasSightFrames && K.hasSightFrames()) && !$.skips() && !$.partInfo() && !$.hasScrollSnap() && !K.watchingPaints && $.drawsContent() === false) || !G.document) return calm() && 1;
   // Observations can cross frames, but parsing a detached tree cannot
   // change any target's geometry.
-  const version = $.renderVersion(2);
-  if (version !== frameSeen || K.drawnChanged()) { frameSeen = version; K.frameSoon(); }
+  const version = $.renderVersion(2), page = version - treeState.clockSteps;
+  if (page !== pageSeen || K.drawnChanged()) K.frameSoon();
+  // A frame samples the animations, and so asks for the next one itself.
+  else if (version !== frameSeen) K.frameSoon(false, Math.max(0, frameAt + 16 - K.now()));
+  frameSeen = version;
+  pageSeen = page;
   return calm() && 2;
 };
 const callFunction = (f, name) => { if (typeof f !== 'function') throw new TypeError(`Failed to construct '${name}': parameter 1 is not of type 'Function'.`); return f; };
@@ -959,6 +966,7 @@ K.lookAtSight = () => { if (sightWatchers.size) lookAtSight(); K.syncFrameSights
 let sightTimer = false;
 K.frame = () => {
   if (!G.document) return;
+  frameAt = K.now();
   K.layoutBegins?.();
   // Geometry reads during callbacks are provisional until this frame.
   const deliverSizes = sizeWatchers.size && (inFrame || !K.rafOn);
