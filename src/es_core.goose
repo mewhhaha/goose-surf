@@ -785,6 +785,7 @@ struct LayMemo {
 }
 // A node as the last layout found it, and how it differs now (DIRT_*).
 struct KeptNode { style: i32 = -1, data: i32 = -1, kids: i32 = 0, dirt: u8 = 0 }
+struct EdgePut { box: i64, edges: BoxEdges }
 // How wide a box is at least and at most, in a container this high.
 struct WidthMemo { prev: i32, ih: f64, lo: f64, hi: f64 }
 struct KeepNote { node: i64, deep: bool }
@@ -1832,6 +1833,7 @@ root struct Es {
     stx: i64 = -1,
     sty: i64 = -1,
     unstuck: i64 = 0,
+    edges_put: EdgePut[>..] = [], // of boxes that are measured again, see edges_hold
     zero_cell: i64 = -1,      // a cell that's measured, whose scrollers of a share of its height ask for none
     shared_hint: i64 = 0,       // the cell to look from for parts of a table whose borders are drawn
     own_table: i64 = -1,      // a table that's asked for its widths by its own layout

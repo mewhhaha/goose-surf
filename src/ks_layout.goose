@@ -3669,9 +3669,34 @@ recursive fn intrinsic(es: Es&, b: i64) -> f64, f64 {
 recursive fn intrinsic_content(es: Es&, b: i64) -> f64, f64 {
     return intrinsic_content_in(es, b, -1.0);
 }
+// Measuring takes padding and margins that are a share of a width for none.
+// Boxes that are laid out already get theirs back after it.
+fn edges_hold(es: Es&, b: i64) {
+    let at = es.boxes[b].edges;
+    if at >= 0 && (es.boxes[b].laid == es.lay_gen || es.boxes[b].kind == BX_INLINE) { es.edges_put.push(EdgePut { box: b, edges: es.b_edges[at] }); }
+}
+fn edges_back(es: Es&, mark: i64) {
+    for i in mark..es.edges_put.len {
+        let had = es.edges_put[i];
+        let now = es.b_edges[es.boxes[had.box].edges];
+        // How wide it is at least and at most was with the other padding.
+        if now.pl + now.pr != had.edges.pl + had.edges.pr { bx_set_imin(es, had.box, -1.0); }
+        es.b_edges[es.boxes[had.box].edges] = had.edges;
+    }
+    es.edges_put.resize(mark);
+}
 // Percentage block constraints on a grid can affect how many columns fit.
 // Pass its containing height separately from the height its children see.
 recursive fn intrinsic_content_in(es: Es&, b: i64, cbh: f64) -> f64, f64 {
+    if es.boxes[b].laid != es.lay_gen { let lo, hi = intrinsic_parts(es, b, cbh); return lo, hi; }
+    let mark = es.edges_put.len;
+    var c: i64 = es.boxes[b].first;
+    while c >= 0 { edges_hold(es, c); c = es.boxes[c].next; }
+    let lo, hi = intrinsic_parts(es, b, cbh);
+    edges_back(es, mark);
+    return lo, hi;
+}
+recursive fn intrinsic_parts(es: Es&, b: i64, cbh: f64) -> f64, f64 {
     let legend = legend_of(es, b);
     if legend >= 0 {
         let a, z = intrinsic(es, legend);

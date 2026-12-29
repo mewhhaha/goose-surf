@@ -278,6 +278,15 @@ fn share_widths(es: Es&, m: i64, e: i64, target: f64) {
         es.tc[i].w = w;
     }
 }
+recursive fn caption_least(es: Es&, c: i64) -> f64 {
+    let mark = es.edges_put.len;
+    edges_hold(es, c);
+    box_edges(es, c, 0.0);
+    let a, _z = intrinsic(es, c);
+    let w = a + bx_ml(es, c) + bx_mr(es, c);
+    edges_back(es, mark);
+    return w;
+}
 // The least and the most column widths of b's columns, onto es.tc.
 recursive fn table_columns(es: Es&, b: i64, id: i64, sp: f64) {
     let t = es.tinfo[id];
@@ -302,6 +311,8 @@ recursive fn table_columns(es: Es&, b: i64, id: i64, sp: f64) {
         for i in t.cells..t.cells + t.cells_n {
             let g = es.tcells[i];
             if g.cs != span { if g.cs > span { next = min(next, g.cs); } continue; }
+            let mark = es.edges_put.len;
+            edges_hold(es, g.box);
             cell_edges(es, b, t, g, 0.0);
             let anon = es.boxes[g.box].anon;
             let st = es.boxes[g.box].st;
@@ -338,6 +349,7 @@ recursive fn table_columns(es: Es&, b: i64, id: i64, sp: f64) {
                 if most >= 0.0 { lo = min(lo, most); hi = min(hi, most); }
                 if least >= 0.0 { lo = max(lo, least); }
             }
+            edges_back(es, mark);
             hi = max(lo, hi);
             if span == 1 {
                 let k = m + g.c;
@@ -410,10 +422,13 @@ recursive fn table_fixed_least(es: Es&, b: i64) -> f64 {
     for i in t.cells..t.cells + t.cells_n {
         let g = es.tcells[i];
         if g.r != 0 || es.boxes[g.box].anon { continue; }
-        cell_edges(es, b, t, g, 0.0);
         let gst = es.boxes[g.box].st;
         if s_pct(es, gst, X_WIDTH) { continue; }
+        let mark = es.edges_put.len;
+        edges_hold(es, g.box);
+        cell_edges(es, b, t, g, 0.0);
         let w = width_prop(es, g.box, X_WIDTH, -1.0);
+        edges_back(es, mark);
         if w < 0.0 { continue; }
         let one = max(0.0, w - sp * ((g.cs - 1) as f64)) / (g.cs as f64);
         for k in m + g.c..m + g.c + g.cs {
@@ -431,7 +446,7 @@ recursive fn table_fixed_least(es: Es&, b: i64) -> f64 {
     let e = hedge(es, b);
     var lo = if vis > 0 { sum + sp * ((vis + 1) as f64) } else { 0.0 };
     var c = es.boxes[b].first;
-    while c >= 0 { if is_caption(es, c) { box_edges(es, c, 0.0); let a, _z = intrinsic(es, c); lo = max(lo, a + bx_ml(es, c) + bx_mr(es, c) - e); } c = es.boxes[c].next; }
+    while c >= 0 { if is_caption(es, c) { let w = caption_least(es, c); lo = max(lo, w - e); } c = es.boxes[c].next; }
     return lo + e;
 }
 // Whether columns that ask for a share make a table wider than what's in it.
@@ -487,7 +502,7 @@ recursive fn table_intrinsic(es: Es&, b: i64) -> f64, f64 {
     }
     if !es.boxes[b].anon && s_kw(es, es.boxes[b].st, X_TABLE_LAYOUT) == W_FIXED && (s_pct(es, es.boxes[b].st, X_WIDTH) || s_kw(es, es.boxes[b].st, X_WIDTH) == W_MIN_CONTENT) { lo = table_fixed_least(es, b) - e; }
     var c = es.boxes[b].first;
-    while c >= 0 { if is_caption(es, c) { box_edges(es, c, 0.0); let a, _z = intrinsic(es, c); let w = a + bx_ml(es, c) + bx_mr(es, c) - e; lo = max(lo, w); hi = max(hi, w); } c = es.boxes[c].next; }
+    while c >= 0 { if is_caption(es, c) { let w0 = caption_least(es, c); let w = w0 - e; lo = max(lo, w); hi = max(hi, w); } c = es.boxes[c].next; }
     // A fixed table that is a share of its container's width fills whatever it gets.
     if !es.boxes[b].anon && s_kw(es, es.boxes[b].st, X_TABLE_LAYOUT) == W_FIXED && s_pct(es, es.boxes[b].st, X_WIDTH) { hi = 1.0e6; }
     return lo, max(lo, hi);

@@ -37,6 +37,7 @@ const cases = {
   'table around kept boxes': [`<table><tr><td id=t>a<td><table><tr><td>${text}<td>b</table><tr><td><div>${text}</div><td>c</table>`, 't.textContent="supercalifragilistic"', 't.colSpan=2', 't.style.height="90px"'],
   'shares of the height of a cell': [`${flex}<table id=t style="height:200px"><tr><td><div style="height:50%;overflow:auto">${text.repeat(9)}</div><td id=u>b<tr><td>c<td><img style="height:100%;width:9px"></table>`,
     'u.textContent="longer"', 't.style.height="90px"', 'u.style.height="80%"', 't.style.height=""', 'u.innerHTML="a<br>b<br>c"'],
+  'a cell measured after it is laid out': [`${flex}<div style="display:flex;flex-direction:column;width:200px"><div style="display:flex"><table style="height:300px"><tr><td><p style="margin:0 10%;width:300px">a</p><td id=t>b</table></div></div>`, 't.textContent="longer"', 't.style.padding="5%"'],
   'a legend that grows': ['<div style="display:flex"><fieldset><legend id=t>a</legend><p>b</p></fieldset></div>', 't.style.fontSize="40px"', 't.textContent=""'],
   'scrollers': [`${flex}<div style="overflow:auto;height:60px"><p id=t>a</p><div style="overflow:auto;height:40px">${text.repeat(9)}</div></div>`, 't.style.height="99px"', 't.parentNode.scrollTop=30', 't.style.width="2000px"', 't.remove()'],
   'below a line clamp': [`${flex}<div style="display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden"><p id=t>a</p><div><p>b</p><p>c</p></div><div style="padding:5px">d</div></div>`, 't.innerHTML="a<br>b<br>c"', 't.textContent="a"'],
