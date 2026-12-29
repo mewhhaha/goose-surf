@@ -204,6 +204,10 @@ try {
   }
   assert.deepEqual(wrong, [], wrong.join('\n'));
 
+  // Text right in a scroller stays where it was scrolled to.
+  const log = await open(`<div id=t style="overflow:auto;width:30px;height:60px">${'a b c d e f '.repeat(9)}</div><p id=u>a</p>`);
+  assert.deepEqual(await log.evaluate(`{ const u = document.getElementById('u'), t = document.getElementById('t'); t.scrollTop = 40; [1, 2, 3].map(i => { u.append(document.createElement('p')); return t.scrollTop; }); }`), [40, 40, 40]);
+
   // One text of many next to a flex container takes a small part of the time
   // that a new layout of the page takes, and so does a sheet for nothing on it.
   const page = await open(`<div style="display:flex"><main>${'<div style="display:flex;padding:4px"><b>name</b><p>some text of a message</p></div>'.repeat(1500)}</main><p id=t>a</p></div>`);

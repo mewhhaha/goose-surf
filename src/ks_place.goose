@@ -5412,7 +5412,11 @@ fn anchor_bounds(es: Es&, b: i64) -> Rect {
                 left = min(left, f.x); top = min(top, f.y);
                 right = max(right, f.x + f.w); bottom = max(bottom, f.y + f.h);
             }
-            if bottom > top { return Rect { x:r.ax + left, y:r.ay + top, w:right-left, h:bottom-top }; }
+            // Text right in a scroller moves with what that scrolls.
+            let own = !r.anon && r.node >= 0;
+            let sx = if own { nd_sx(es, r.node) } else { 0.0 };
+            let sy = if own { nd_sy(es, r.node) } else { 0.0 };
+            if bottom > top { return Rect { x:r.ax + left - sx, y:r.ay + top - sy, w:right-left, h:bottom-top }; }
         }
     }
     return Rect { x:x.ax, y:x.ay, w:x.w, h:x.h };
