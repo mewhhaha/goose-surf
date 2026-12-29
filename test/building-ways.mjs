@@ -84,6 +84,22 @@ try {
     return out;
   }), ['title,class', 'title', 'childList,childList', 'characterData']);
 
+  // Names and documents of nodes that aren't the page's own, once the page is
+  // busy with its own ones.
+  await fresh();
+  assert.deepEqual(await page.evaluate(() => {
+    const read = e => [e.getAttribute('ID'), e.hasAttribute('ID'), e.ownerDocument === document];
+    const own = document.createElement('p');
+    own.id = 'a';
+    for (let i = 0; i < 3000; i++) read(own);
+    const xml = new DOMParser().parseFromString('<p xmlns="http://www.w3.org/1999/xhtml" id="a"/>', 'text/xml');
+    const kept = document.createElement('template');
+    kept.innerHTML = '<p id="a"></p>';
+    const frame = document.body.appendChild(document.createElement('iframe')).contentDocument.body;
+    frame.id = 'a';
+    return [own, xml.documentElement, kept.content.firstChild, frame].map(read);
+  }), [['a', true, true], [null, false, false], ['a', true, false], ['a', true, false]]);
+
   // The same random operations on two pages. In the second one <selectedcontent>
   // makes every append go the long way, and replaceChildren stands for textContent.
   const play = async ([seed, long, frames]) => {
