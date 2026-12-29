@@ -6875,39 +6875,21 @@ fn style_partial(es: Es&, layout_synced: bool) {
             cls_cache_gen += 1;
             let n0 = es.sd_nodes.len;
             var targeted = n0 > 0 && n0 <= 64 && es.vts.len == 0;
-            if targeted {
-                for i in n0 {
-                    let nd = es.sd_nodes[i];
-                    var up = es.nodes[nd].parent;
-                    var in_doc = false;
-                    while up >= 0 {
-                        if up == es.doc { in_doc = true; break; }
-                        if es.nodes[up].kind == NK_ELEMENT && es.nodes[up].style < 0 { targeted = false; break; }
-                        if es.nodes[up].sdirty == 4 || es.nodes[up].sdirty == 5 { targeted = false; break; }
-                        if nd_shadow(es, up) >= 0 { targeted = false; break; }
-                        up = es.nodes[up].parent;
-                    }
-                    if !in_doc && nd_from(es, nd) >= 0 { targeted = false; }
-                    if !targeted { break; }
-                    if !in_doc { continue; }
-                }
+            for i in n0 {
+                if !targeted { break; }
+                targeted = style_targets(es, es.sd_nodes[i]);
             }
             if targeted {
-                cur_style_root = es.doc;
                 style_targeted = true;
-                for i in n0 {
+                // More come when a slot passes on what is new in it.
+                var i: i64 = 0;
+                while i < es.sd_nodes.len {
                     let nd = es.sd_nodes[i];
+                    i += 1;
                     let sd = es.nodes[nd].sdirty;
-                    if sd != 1 && sd != 4 && sd != 5 { continue; }
-                    var up = es.nodes[nd].parent;
-                    var skip = false;
-                    var in_doc = false;
-                    while up >= 0 {
-                        if up == es.doc { in_doc = true; break; }
-                        if es.nodes[up].sdirty != 0 { skip = true; break; }
-                        up = es.nodes[up].parent;
-                    }
-                    if in_doc && !skip { style_branch(es, nd, sd == 1); }
+                    if sd != 1 && sd != 4 && sd != 5 || !style_due(es, nd) { continue; }
+                    cur_style_root = node_root(es, nd);
+                    style_branch(es, nd, sd == 1);
                 }
                 style_targeted = false;
                 cur_style_root = -1;
@@ -7023,6 +7005,53 @@ fn style_partial(es: Es&, layout_synced: bool) {
     es.cx_lh = -1;
     es.cx_zoom = 1.0;
     es.realms[es.shown].styled_ver = max(es.render_all, es.realms[es.shown].render_ver);
+}
+// The parent of a node, or the host of the shadow tree it is the root of.
+fn composed_up(es: const Es&, n: i64) -> i64 {
+    let p = es.nodes[n].parent;
+    return if p >= 0 { p as i64 } else { nd_host(es, n) };
+}
+// Can marked node nd be styled on its own? Not below one that may have to
+// style what is in it, nor in a tree without styles.
+fn style_targets(es: Es&, nd: i64) -> bool {
+    if nd_from(es, nd) >= 0 { return false; }
+    var x = nd;
+    while x >= 0 && x != es.doc {
+        if x != nd && es.nodes[x].kind == NK_ELEMENT && (es.nodes[x].style < 0 || es.nodes[x].sdirty == 4 || es.nodes[x].sdirty == 5) { return false; }
+        let slot = slot_of(es, x);
+        x = if slot >= 0 { slot } else { composed_up(es, x) };
+    }
+    return true;
+}
+// Is marked node nd in the document, and not to be styled with one around it
+// or, later, by the slot it is in?
+fn style_due(es: Es&, nd: i64) -> bool {
+    var x = composed_up(es, nd);
+    while x >= 0 && x != es.doc {
+        if es.nodes[x].sdirty != 0 { return false; }
+        x = composed_up(es, x);
+    }
+    if x < 0 { return false; }
+    x = nd;
+    while x != es.doc {
+        let slot = slot_of(es, x);
+        x = if slot >= 0 { slot } else { composed_up(es, x) };
+        if es.nodes[x].sdirty == 1 { return false; }
+    }
+    return true;
+}
+// What is in a slot inherits from it, but comes after the shadow tree.
+fn style_mark_slotted(es: Es&, slot: i64) {
+    let host = nd_host(es, node_root(es, slot));
+    if host < 0 || es.nodes[host].sdirty == 1 || es.nodes[host].sdirty == 2 { return; }
+    var c = es.nodes[host].first;
+    while c >= 0 {
+        if es.nodes[c].kind == NK_ELEMENT && slot_of(es, c) == slot {
+            es.sd_nodes.push(c);
+            es.nodes[c].sdirty = 1;
+        }
+        c = es.nodes[c].next;
+    }
 }
 recursive fn style_walk(es: Es&, n: i64, forced: bool) {
     var c = es.nodes[n].first;
@@ -7294,6 +7323,7 @@ recursive fn style_branch(es: Es&, c: i64, forced: bool) {
         return;
     }
     if !recurse_forced && style_targeted { return; }
+    if recurse_forced && es.nodes[c].name == A_SLOT { style_mark_slotted(es, c); }
     let csh = nd_shadow(es, c);
     if csh >= 0 {
         let prev_root = cur_style_root;

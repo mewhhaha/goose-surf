@@ -381,7 +381,7 @@ fn advance_dom_ver_inert(es: Es&) {
 }
 // All mutations affect live DOM collections. Only a connected tree needs
 // rendering, and only the document currently shown can use partial styles.
-fn touch_node(es: Es&, n: i64) -> bool {
+fn touch_any(es: Es&, n: i64) -> bool {
     let root = node_root(es, n);
     var doc = root;
     while nd_host(es, doc) >= 0 { doc = node_root(es, nd_host(es, doc)); }
@@ -397,7 +397,12 @@ fn touch_node(es: Es&, n: i64) -> bool {
     }
     if doc != es.doc { return false; }
     if es.sd_full && es.realms.len == 1 { es.render_all = es.dom_ver; return false; }
-    if root != doc { es.sd_full = true; }
+    return !es.sd_full;
+}
+// The same for a change that is followed only outside shadow trees.
+fn touch_node(es: Es&, n: i64) -> bool {
+    if !touch_any(es, n) { return false; }
+    if node_root(es, n) != es.doc { es.sd_full = true; }
     return !es.sd_full;
 }
 // A change whose effect may extend anywhere in the node's document.
@@ -606,7 +611,8 @@ fn has_subj_sees(es: Es&, n: i64) -> bool {
     return false;
 }
 fn has_invalidate(es: Es&, start: i64) {
-    if es.has_rel_sib || es.has_wide || es.has_subj_any {
+    // :host can have it too.
+    if es.has_rel_sib || es.has_wide || es.has_subj_any || start >= 0 && node_root(es, start) != es.doc {
         es.sd_full = true;
         es.layout_struct_dirty = true;
         return;
@@ -706,7 +712,7 @@ fn str_atom_hits_bloom256(es: const Es&, v: i64, bloom: const u64[:]) -> bool {
     return a >= 0 && bloom256_has(bloom, a);
 }
 fn mark_attr_change(es: Es&, n: i64, name: i64, was: i64, now: i64) {
-    if !touch_node(es, n) { return; }
+    if !touch_any(es, n) { return; }
     let k = es.nodes[n].name;
     let p = es.nodes[n].parent;
     if es.sx_has > 0 {
@@ -721,7 +727,7 @@ fn mark_attr_change(es: Es&, n: i64, name: i64, was: i64, now: i64) {
             if es.sd_full { return; }
         }
     }
-    if name == A_SLOT || (ever_parsed_context && name != A_STYLE) || k == A_STYLE || k == A_LINK || k == A_SLOT || k == A_HTML || k == A_BODY || nd_shadow(es, n) >= 0 || (p >= 0 && nd_shadow(es, p) >= 0) || (es.nodes[n].ns == 0 && (k == A_META || k == A_BASE)) { es.sd_full = true; es.layout_struct_dirty = true; return; }
+    if name == A_SLOT || (ever_parsed_context && name != A_STYLE) || k == A_STYLE || k == A_LINK || k == A_SLOT || k == A_HTML || k == A_BODY || (es.nodes[n].ns == 0 && (k == A_META || k == A_BASE)) { es.sd_full = true; es.layout_struct_dirty = true; return; }
     if es.nodes[n].ns == 0 && (k == A_OPTION || k == A_OPTGROUP) && name == A_DISABLED { mark_select(es, p); }
     if (sx_pseudo_dep & 32768) != 0 && es.nodes[n].ns == 0 {
         let control = k == A_INPUT_TAG || k == A_SELECT || k == A_TEXTAREA;
@@ -761,8 +767,9 @@ fn mark_attr_change(es: Es&, n: i64, name: i64, was: i64, now: i64) {
         }
     }
     if affects_desc { style_mark(es, n); } else { style_mark_anim(es, n); }
-    if es.sx_auto_dir && name == atom(es, "dir") { touch_direction(es, p); }
-    if (name == A_CLASS || name == A_STYLE) && es.layout_ver == es.dom_ver - 1 {
+    if es.sx_auto_dir && name == atom(es, "dir") { if nd_shadow(es, n) >= 0 { es.sd_full = true; return; } touch_direction(es, p); }
+    if (name == A_CLASS || name == A_STYLE) && es.layout_ver == es.dom_ver - 1 &&
+        node_root(es, n) == es.doc && nd_shadow(es, n) < 0 && nd_shadow(es, p) < 0 {
         es.flow_ver = es.dom_ver;
         es.flow_node = n;
         es.flow_inline = name == A_STYLE;
@@ -826,6 +833,7 @@ fn touch_direction(es: Es&, parent: i64) {
         }
         n = es.nodes[n].parent;
     }
+    if n >= 0 && nd_host(es, n) >= 0 { es.sd_full = true; }
 }
 fn css_text_is_noop(es: const Es&, lo: i64, hi: i64) -> bool {
     var i = lo;
@@ -893,7 +901,7 @@ fn touch_tree(es: Es&, parent: i64, n: i64, gone: bool) {
     }
     es.layout_struct_dirty = true;
     let clean = es.layout_ver >= es.render_tree && es.layout_ver >= es.render_all;
-    if !touch_node(es, parent) { return; }
+    if !touch_any(es, parent) { return; }
     if es.sx_auto_dir { touch_direction(es, parent); }
     if es.nodes[n].kind == NK_ELEMENT { mark_controls_moved(es, parent, n); }
     if es.sx_has > 0 && es.nodes[n].kind == NK_ELEMENT {
@@ -913,7 +921,7 @@ fn touch_tree(es: Es&, parent: i64, n: i64, gone: bool) {
     if !gone { style_mark(es, n); }
     if es.nodes[n].kind != NK_ELEMENT {
         if is_text(es.nodes[n].kind) && es.strs[es.nodes[n].data].len > 0 { touch_empty(es, parent); }
-        if es.nodes[n].kind == NK_TEXT && es.nodes[n].next < 0 && es.nodes[n].prev < 0 {
+        if es.nodes[n].kind == NK_TEXT && es.nodes[n].next < 0 && es.nodes[n].prev < 0 && node_root(es, parent) == es.doc {
             // replaceAll removes the old text and inserts its successor.
             // Keep the DOM operations separate, including their notifications.
             if gone && clean {
@@ -991,13 +999,13 @@ fn change_text(es: Es&, n: i64, data: i64) {
         if r >= 0 { dom_mut_push(es, r, 5, -1, n, -1, -1, data); }
     }
     let p = es.nodes[n].parent;
-    if !touch_node(es, n) || p < 0 { return; }
+    if !touch_any(es, n) || p < 0 { return; }
     es.layout_struct_dirty = true;
     if es.sx_auto_dir { touch_direction(es, p); }
     let empty_flip = (es.strs[old].len == 0) != (es.strs[data].len == 0);
     if (empty_flip && es.sx_has > 0 && (es.has_struct || es.has_any || (has_gate_active(es) && (es.has_gate_struct || es.has_gate_any)))) || es.nodes[p].kind != NK_ELEMENT || es.nodes[p].name == A_STYLE || es.nodes[p].name == A_TEXTAREA { es.sd_full = true; return; }
     if empty_flip { touch_empty(es, p); }
-    if es.layout_ver == es.dom_ver - 1 && es.nodes[n].kind == NK_TEXT && es.nodes[n].prev < 0 && es.nodes[n].next < 0 {
+    if es.layout_ver == es.dom_ver - 1 && es.nodes[n].kind == NK_TEXT && es.nodes[n].prev < 0 && es.nodes[n].next < 0 && node_root(es, n) == es.doc {
         es.flow_ver = es.dom_ver;
         es.flow_node = p;
         es.flow_base = es.layout_ver;
