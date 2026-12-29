@@ -1662,7 +1662,7 @@ root struct Es {
     has_struct: bool = false,      // where elements are among their siblings
     has_told: dictionary<i64, i64> = dictionary<i64, i64> {},     // what :has() came to in this pass over the styles
     has_pass: bool = false,
-    nth_told: dictionary<i64, NthOf> = dictionary<i64, NthOf> {}, // the same for :nth-child(... of ...), by parent and list
+    nth_told: dictionary<i64, NthOf> = dictionary<i64, NthOf> {}, // where the last count for :nth-child() and the like stopped, by parent and what counts
     nth_keep: bool = false,
     has_next: bool = false,        // which elements are side by side
     has_state: bool = false,       // states that attributes other than classes and ids make
