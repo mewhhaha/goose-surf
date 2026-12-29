@@ -18,6 +18,6 @@ fn main() {
     var input: u8[>..] = [];
     read_stdin(input);
     let v, ok = run_script_text(es, input[..]);
-    run_event_loop(es, 1000000);
+    run_event_loop(es, 10000000);
     write_stdout(es.console[..]);
 }
