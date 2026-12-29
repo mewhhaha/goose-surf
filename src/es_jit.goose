@@ -2803,14 +2803,17 @@ fn jit_run_mem(
                 let ou = regs[a];
                 if ou >= PV_TAG && ((ou >> 32) & 0xFFFF) == VK_OBJ {
                     let o = ((ou as! u32) as! i32) as i64;
-                    if objs[o].cls == OC_PLAIN && objs[o].seed_idx < 0 {
+                    let seed = objs[o].seed_idx;
+                    if objs[o].cls == OC_PLAIN && (seed == -1 || seed == SEED_GLOBAL) {
                         let ic = ics[aux];
                         if ic.gc_gen == gc_gen && ic.off >= 0 {
                             let first: i64 = objs[o].first;
                             let last: i64 = objs[o].last;
                             if first >= 0 && last - first + 1 == (objs[o].count as i64) {
                                 let p = first + (ic.off as i64);
-                                if p <= last && props[p].key == ic.key && (props[p].flags & (PF_WRITE | PF_ACCESSOR | PF_DELETED)) == PF_WRITE {
+                                // The same as plain_write.
+                                if p <= last && props[p].key == ic.key && (props[p].flags & (PF_WRITE | PF_ACCESSOR | PF_DELETED)) == PF_WRITE &&
+                                   (seed == -1 || pv_k(props[p].v) != VK_OBJ) {
                                     props[p].v = regs[b]; jpc += 1; continue;
                                 }
                             }
@@ -2966,6 +2969,12 @@ fn jit_unsync_frames(es: Es&, saved_fp: i64, cur_outer_env: i64&, cur_osr_env: i
     es.jit_gc_gen = jit_g_gc_gen;
 }
 
+// Once a page has changed a built-in, the engine's own scripts look properties up
+// elsewhere than the page (es_kept.goose), and do without the caches here. The
+// innermost frame tells who runs: functions without one are the page's, and
+// only the page's code calls them (jit_get_fn_for_call).
+fn jit_own_view(es: const Es&) -> bool { return es.kept_any && prelude_runs(es); }
+
 fn jit_truthy_u(es: const Es&, u: u64) -> bool {
     if u < PV_TAG { let n = binary::f64_of_bits(u); return !(n == 0.0 || n != n); }
     let k = ((u >> 32) & 0xFFFF) as! i64;
@@ -2990,7 +2999,7 @@ fn jit_seq_u(es: const Es&, a: u64, b: u64) -> bool {
 }
 
 fn jit_get_prop_fill(es: Es&, u: u64, ic_idx: i64, world: i64) -> u64, bool {
-    if u < PV_TAG || ((u >> 32) & 0xFFFF) != VK_OBJ || es.kept_any { return PV_UNDEF, false; }
+    if u < PV_TAG || ((u >> 32) & 0xFFFF) != VK_OBJ || jit_own_view(es) { return PV_UNDEF, false; }
     let o: i64 = pv_r(u);
     let cls = es.objs[o].cls;
     let key: i64 = es.jit_ic[ic_idx].key;
@@ -3092,14 +3101,14 @@ fn jit_get_prop_fill(es: Es&, u: u64, ic_idx: i64, world: i64) -> u64, bool {
 }
 
 fn jit_set_prop_fill(es: Es&, obj_u: u64, val_u: u64, ic_idx: i64) -> bool {
-    if obj_u < PV_TAG || ((obj_u >> 32) & 0xFFFF) != VK_OBJ || es.kept_any { return false; }
+    if obj_u < PV_TAG || ((obj_u >> 32) & 0xFFFF) != VK_OBJ || jit_own_view(es) { return false; }
     let o: i64 = pv_r(obj_u);
     if es.objs[o].cls != OC_PLAIN || es.objs[o].seed_idx >= 0 { return false; }
     let first: i64 = es.objs[o].first;
     if first < 0 { return false; }
     let key: i64 = es.jit_ic[ic_idx].key;
     let p = own_prop(es, o, key);
-    if p >= 0 && (es.props[p].flags & (PF_WRITE | PF_ACCESSOR | PF_DELETED)) == PF_WRITE {
+    if p >= 0 && plain_write(es, o, p) && (es.props[p].flags & (PF_WRITE | PF_ACCESSOR | PF_DELETED)) == PF_WRITE {
         es.jit_ic[ic_idx].obj = o as i32;
         es.jit_ic[ic_idx].prop = p as i32;
         es.jit_ic[ic_idx].off = (p - first) as i32;
@@ -3112,7 +3121,7 @@ fn jit_set_prop_fill(es: Es&, obj_u: u64, val_u: u64, ic_idx: i64) -> bool {
 
 // Setters such as textContent and className, found on the prototype of a node.
 fn jit_set_node_prop(es: Es&, obj_u: u64, val_at: i64, ic_idx: i64, world: i64) -> bool {
-    if obj_u < PV_TAG || ((obj_u >> 32) & 0xFFFF) != VK_OBJ || es.kept_any || world_off(world) != 0 { return false; }
+    if obj_u < PV_TAG || ((obj_u >> 32) & 0xFFFF) != VK_OBJ || jit_own_view(es) || world_off(world) != 0 { return false; }
     let o: i64 = pv_r(obj_u);
     if es.objs[o].cls != OC_NODE || es.objs[o].b > 0 || es.objs[o].count != 0 || es.objs[o].seed_idx >= 0 { return false; }
     let pp = cached_proto_prop(es, ic_idx, es.objs[o].proto, es.jit_ic[ic_idx].key as i64);
@@ -3125,7 +3134,7 @@ fn jit_set_node_prop(es: Es&, obj_u: u64, val_at: i64, ic_idx: i64, world: i64) 
 
 // What the cache of a global answers. Runs no script and needs no frame.
 fn jit_cached_global(es: const Es&, ic_idx: i64, world: i64) -> u64, bool {
-    if world_off(world) != 0 || es.kept_any { return PV_UNDEF, false; }
+    if world_off(world) != 0 || jit_own_view(es) { return PV_UNDEF, false; }
     let global = es.realms[world_realm(world)].global;
     let ic = es.jit_ic[ic_idx];
     if ic.ver != lookup_ver(es) || ic.obj != global { return PV_UNDEF, false; }
@@ -3181,7 +3190,7 @@ recursive fn jit_get_global(es: Es&, ic_idx: i64, world: i64, tmpl: i64) -> u64,
     if gl_slot >= 0 {
         let u = es.env_vals[gl_slot];
         if u == PV_TDZ { return PV_UNDEF, throw_tdz(es, name); }
-        if world_off(world) == 0 && !es.kept_any {
+        if world_off(world) == 0 && !jit_own_view(es) {
             es.jit_ic[ic_idx].ver = lver;
             es.jit_ic[ic_idx].obj = global as i32;
             es.jit_ic[ic_idx].prop = gl_slot as i32;
@@ -3191,7 +3200,7 @@ recursive fn jit_get_global(es: Es&, ic_idx: i64, world: i64, tmpl: i64) -> u64,
     }
     let p = own_prop(es, global, name);
     if p >= 0 && (es.props[p].flags & PF_ACCESSOR) == 0 {
-        if world_off(world) == 0 && !es.kept_any {
+        if world_off(world) == 0 && !jit_own_view(es) {
             es.jit_ic[ic_idx].ver = lver;
             es.jit_ic[ic_idx].obj = global as i32;
             es.jit_ic[ic_idx].prop = p as i32;
@@ -3205,7 +3214,7 @@ recursive fn jit_get_global(es: Es&, ic_idx: i64, world: i64, tmpl: i64) -> u64,
         let g = es.accessors[prop_access(es.props[p])].getter;
         if dw >= 0 && g >= 0 && es.objs[g].cls == OC_FUNC && es.objs[g].a == es.dom_doc_getter as i64 {
             mark_proto(es, global);
-            if world_off(world) == 0 && !es.kept_any {
+            if world_off(world) == 0 && !jit_own_view(es) {
                 es.jit_ic[ic_idx].ver = lver;
                 es.jit_ic[ic_idx].obj = global as i32;
                 es.jit_ic[ic_idx].prop = p as i32;
@@ -3403,7 +3412,7 @@ recursive fn jit_exec(
             cur_global = es.realms[world_realm(cur_world)].global as i32;
         }
         let self_ok = cur_fobj >= 0 && world_off(cur_world) == 0 && (jf.flags & JF_FAST_SELF) != 0 &&
-                      cur_osr_env < 0 && !es.kept_any;
+                      cur_osr_env < 0 && !jit_own_view(es);
         let start_jpc = jpc;
 
         // Pick the leanest register-pinned kernel for the next instruction!
@@ -3441,8 +3450,8 @@ recursive fn jit_exec(
             );
             jpc = njpc; turns = nturns;
         }
-        // If we stopped at a property/element/length op (or started at one) and !kept_any, run the lean object/array kernel!
-        if turns > 0 && rfp == 0 && !es.kept_any {
+        // If we stopped at a property/element/length op (or started at one) and the caches are on, run the lean object/array kernel!
+        if turns > 0 && rfp == 0 && !jit_own_view(es) {
             let op2 = es.jit_ops[jpc] & 255;
             if op2 == 47 || op2 == 56 || (op2 >= 59 && op2 <= 62) || (op2 >= 65 && op2 <= 67) {
                 let njpc, nturns = jit_run_mem(
@@ -3784,7 +3793,7 @@ recursive fn jit_exec(
                     jpc = aux;
                 }
             },
-            54, 55, 56, 57 => { // Fused INC_LT/LE fallback (e.g. when kept_any or rfp > 0)
+            54, 55, 56, 57 => { // Fused INC_LT/LE fallback (e.g. when the caches are off or rfp > 0)
                 let ui = es.jit_regs[rbase + a];
                 if ui < PV_TAG {
                     es.jit_regs[rbase + a] = val_pack_num(binary::f64_of_bits(ui) + 1.0);
@@ -3857,11 +3866,11 @@ recursive fn jit_exec(
                 let ou = es.jit_regs[rbase + a];
                 let rhs_u = es.jit_regs[rbase + b];
                 var done = false;
-                if rhs_u < PV_TAG && ou >= PV_TAG && ((ou >> 32) & 0xFFFF) == VK_OBJ && !es.kept_any {
+                if rhs_u < PV_TAG && ou >= PV_TAG && ((ou >> 32) & 0xFFFF) == VK_OBJ && !jit_own_view(es) {
                     let o: i64 = pv_r(ou);
                     if es.objs[o].cls == OC_PLAIN && es.objs[o].seed_idx < 0 {
                         let p = cached_field(es, aux, o, es.jit_ic[aux].key as i64);
-                        if p >= 0 && (es.props[p].flags & (PF_WRITE | PF_ACCESSOR)) == PF_WRITE {
+                        if p >= 0 && plain_write(es, o, p) && (es.props[p].flags & (PF_WRITE | PF_ACCESSOR)) == PF_WRITE {
                             let cur = es.props[p].v;
                             if cur < PV_TAG {
                                 es.props[p].v = val_pack_num(binary::f64_of_bits(cur) + binary::f64_of_bits(rhs_u));
@@ -3886,7 +3895,7 @@ recursive fn jit_exec(
             },
             64 => { // JOP_GET_METHOD_IC (inline fast proto IC check for Map/Set/Array/Node methods!)
                 let ou = es.jit_regs[rbase + c];
-                if ou >= PV_TAG && ((ou >> 32) & 0xFFFF) == VK_OBJ && !es.kept_any {
+                if ou >= PV_TAG && ((ou >> 32) & 0xFFFF) == VK_OBJ && !jit_own_view(es) {
                     let o: i64 = pv_r(ou);
                     let cls = es.objs[o].cls;
                     if (cls == OC_MAP || cls == OC_SET || cls == OC_ARRAY) && es.objs[o].count == 0 && es.objs[o].seed_idx < 0 {
