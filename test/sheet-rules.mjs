@@ -111,6 +111,19 @@ try {
     'fonts F', 'no fonts 0',
   ]);
 
+  // Keep the sheet alive across replacement, but not its cached rule list.
+  await page.evaluate(() => {
+    const s = window.keptSheet = new CSSStyleSheet();
+    s.replaceSync('a {} b {}');
+    s.insertRule('p {}');
+    window.oldRule = new WeakRef(s.cssRules[1]);
+    s.replaceSync('');
+  });
+  const session = await page.context().newCDPSession(page);
+  await session.send('HeapProfiler.collectGarbage');
+  assert.equal(await page.evaluate(() => window.oldRule.deref() === undefined), true);
+  await session.detach();
+
   // Nothing but the picture asks for the sheet.
   await page.setContent('<!doctype html><style></style><body>');
   const shots = [];

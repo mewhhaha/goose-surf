@@ -1369,11 +1369,16 @@ tag(StyleSheet, 'StyleSheet');
 const ownerOf = s => { while (s && s[SH].rule) s = sheetOfRule(s[SH].rule); return s && s[SH].owner; };
 const sheetSource = s => { const n = s[SH].owner; if (!n && s[SH].rule) { const o = ownerOf(s), m = o && o[IMPORTS]; return (m && m.get(s[SH].href)) || ''; } if (!n) return s[SH].text; settle(s); const v = $.value(n), w = n[WRITTEN]; return w && w[0] === v ? w[1] : v !== null ? v : $.name(n) === 'link' ? '' : $.text(n); };
 K.stylesMention = (root, word) => [...styleSheetsOf(root), ...(root[ADOPTED] || [])].some(s => !s.disabled && sheetSource(s).includes(word));
+// Both caches refer to the current rule list. Release it even if the new
+// sheet is never edited or has no selectors to look up.
+const resetRules = d => {
+  d.rules = d.texts = d.spaces = null;
+};
 const sheetRules = s => {
   const d = s[SH];
   if ((d.late || d.disabled) && d.rules) return d.rules;
   const src = sheetSource(s);
-  if (d.rules === null || src !== d.src) { d.src = src; d.rules = []; statements(src.endsWith('\\') ? escapedEnd(src) : src, (head, body) => { const r = makeRule(head, body, null, s, d.rules); if (r) d.rules.push(r); if (r instanceof CSSNamespaceRule) d.spaces = null; }); }
+  if (d.rules === null || src !== d.src) { resetRules(d); d.src = src; d.rules = []; statements(src.endsWith('\\') ? escapedEnd(src) : src, (head, body) => { const r = makeRule(head, body, null, s, d.rules); if (r) d.rules.push(r); if (r instanceof CSSNamespaceRule) d.spaces = null; }); }
   return d.rules;
 };
 const writeSheet = (s, text) => {
@@ -1926,7 +1931,7 @@ const applySheetEditText = (sheet, entry, newText) => {
   const d = sheet[SH];
   entry.text = newText;
   entry.current = newText;
-  d.rules = null;
+  resetRules(d);
   d.src = null;
   d.revision = (d.revision || 0) + 1;
   entry.revision = d.revision;
