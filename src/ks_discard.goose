@@ -122,6 +122,29 @@ fn give_back(es: Es&) {
     es.zout.push(0);
     let _ = ksl_forget_u8(es.zout[es.zout.len - 1], room_past(es.zout.len, 1));
     es.zout.pop();
+    // The lists that the collector works with
+    gc_scratch(es);
+    es.gc_index.push(0);
+    let _ = ksl_forget_i64(es.gc_index[es.gc_index.len - 1], room_past(es.gc_index.len, 8));
+    es.gc_index.pop();
+    es.gc_work.push(0);
+    let _ = ksl_forget_i64(es.gc_work[es.gc_work.len - 1], room_past(es.gc_work.len, 8));
+    es.gc_work.pop();
+    es.gc_drop.push(0);
+    let _ = ksl_forget_u64(es.gc_drop[es.gc_drop.len - 1], room_past(es.gc_drop.len, 8));
+    es.gc_drop.pop();
+    es.gc_env.push(0);
+    let _ = ksl_forget_i64(es.gc_env[es.gc_env.len - 1], room_past(es.gc_env.len, 8));
+    es.gc_env.pop();
+    es.gc_candidates.push(0);
+    let _ = ksl_forget_i64(es.gc_candidates[es.gc_candidates.len - 1], room_past(es.gc_candidates.len, 8));
+    es.gc_candidates.pop();
+    es.gc_text_free.push(0);
+    let _ = ksl_forget_i64(es.gc_text_free[es.gc_text_free.len - 1], room_past(es.gc_text_free.len, 8));
+    es.gc_text_free.pop();
+    es.gc_text_later.push(0);
+    let _ = ksl_forget_i64(es.gc_text_later[es.gc_text_later.len - 1], room_past(es.gc_text_later.len, 8));
+    es.gc_text_later.pop();
 }
 // Memory comes back page by page, and that takes time. So a document that has
 // taken back most of what it gave keeps it longer each time.

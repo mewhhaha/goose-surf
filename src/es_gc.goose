@@ -2385,7 +2385,8 @@ fn arrays_held(es: const Es&) -> i64 {
 // To be called when they are about to shrink, with what else is let go.
 fn note_held(es: Es&, more: i64) { es.held_peak = max(es.held_peak, arrays_held(es) + more); }
 fn gc_collect(es: Es&) -> bool {
-    note_held(es, 0);
+    // The collector itself needs a word for each of these.
+    note_held(es, max(max(props_len(es), els_len(es)), max(mapents_len(es), es.units.len / 64)) * 8);
     let before = gc_weight(es);
     if !gc_reclaim(es) { return false; }
     // Keep what the lists of the collector hold for the next one, unless a

@@ -73,6 +73,21 @@ try {
     assert(own(pid) < before + 40, `${own(pid).toFixed()} MiB after ${before.toFixed()}`);
   });
 
+  await check('collector lists beside kept objects', async (page, pid, collect) => {
+    // What the page used before the first of them is not theirs.
+    const add = () => page.evaluate(() => {
+      window.kept ??= [];
+      for (let n = 0; n < 2e5; n++) { const i = kept.length; kept.push({a: i, b: i, c: i, d: i, e: i, f: i, g: i, h: i, i, j: i, k: i, l: i}); }
+    });
+    await add(); await collect(); await delay(200);
+    const before = own(pid);
+    await add(); await collect(); await delay(200);
+    // Without the lists about 300 bytes each, with them 400.
+    const each = (own(pid) - before) * 1048576 / 2e5;
+    assert(each < 330, `${each.toFixed()} bytes for each object`);
+    assert.equal(await page.evaluate(() => kept.every((o, i) => Object.values(o).every(v => v === i))), true);
+  });
+
   await check('values that stay while others go', async (page, pid, collect) => {
     await page.evaluate(() => {
       window.model = new Map();
