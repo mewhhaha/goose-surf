@@ -56,10 +56,10 @@ try {
   }
 
   await tab.setContent('<!doctype html><canvas></canvas><canvas></canvas>');
-  const wrong = await tab.evaluate(([W, H, PIECE, shapes, stops]) => {
+  const compare = ([W, H, PIECE, [make, ...at], stops]) => {
     const [whole, pieces] = Array.from(document.querySelectorAll('canvas'), c => { c.width = W; c.height = H; return c.getContext('2d'); });
     const wrong = [];
-    for (const [make, ...at] of shapes) for (const list of stops) for (const how of ['', 'under', 'half', 'turned']) {
+    for (const list of stops) for (const how of ['', 'under', 'half', 'turned']) {
       const read = [whole, pieces].map(x => {
         x.reset();
         if (how === 'under') { x.fillStyle = 'rgba(0,90,200,.6)'; x.fillRect(0, 0, W, H / 2); }
@@ -74,13 +74,18 @@ try {
           if (how === 'turned') x.setTransform(.8, .3, -.4, 1.1, 20, -10);
           x.fill();
         }
-        return x.getImageData(0, 0, W, H).data;
+        // Compare all four bytes of each pixel together.
+        return new Uint32Array(x.getImageData(0, 0, W, H).data.buffer);
       });
       if (read[0].some((v, i) => v !== read[1][i])) wrong.push([make, ...at, JSON.stringify(list), how].join(' '));
     }
     return wrong;
-  }, [W, H, PIECE, shapes, stops]);
-  assert.deepEqual(wrong, [], 'canvas gradients differ from their pieces');
+  };
+  // Give the host a response between shapes, even on a busy runner.
+  for (const shape of shapes) {
+    const wrong = await tab.evaluate(compare, [W, H, PIECE, shape, stops]);
+    assert.deepEqual(wrong, [], 'canvas gradients differ from their pieces');
+  }
 
   // The time of an angled gradient next to that of a vertical one, and of an
   // opaque one on a canvas next to one that fades. With each pixel worked out
