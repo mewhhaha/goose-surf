@@ -109,6 +109,7 @@ parser.add_argument("--pages", type=Path, help="second --record-pages dump; inte
 mode = parser.add_mutually_exclusive_group()
 mode.add_argument("--embed", action="store_true", help="write the engine image header from --record-prelude on stdin")
 mode.add_argument("--embed-host", action="store_true", help="write the controller header from --record-host on stdin")
+mode.add_argument("--fonts", action="store_true", help="pack built-in fonts from src font dir into dest font dir")
 mode.add_argument("--runtime", action="store_true", help="pack binaries, optional services and assets from a build directory")
 args = parser.parse_args()
 src, dest = args.src, args.dest
@@ -120,6 +121,11 @@ if args.runtime:
 try:
     lz4 = c.CDLL("liblz4.so.1")
 except OSError:
+    if args.fonts:
+        dest.mkdir(parents=True, exist_ok=True)
+        for path in sorted(src.glob("*.ttf")):
+            shutil.copyfile(path, dest / path.name)
+        sys.exit(0)
     if not (args.embed or args.embed_host):
         raise
     print("Skipping the optional embedded program (missing liblz4)", file=sys.stderr)
@@ -132,7 +138,38 @@ if args.embed or args.embed_host:
     program.with_suffix(".seal").write_bytes(digest)
     sys.exit(0)
 
-fonts = sorted((src / "fonts").glob("*.ttf"))
+UNCOMPRESSED_FONTS = ("LiberationSans-Regular.ttf", "LiberationSans-Bold.ttf")
+
+
+def collect_fonts(font_dir):
+    found = {}
+    for path in sorted(font_dir.glob("*.ttf")):
+        found[path.name] = path
+    for path in sorted(font_dir.glob("*.ttf.lz4")):
+        base = path.name[:-4]
+        found.setdefault(base, path)
+    return [found[name] for name in sorted(found)]
+
+
+def write_fonts(fonts, target_dir, all_fonts):
+    target_dir.mkdir(parents=True, exist_ok=True)
+    for path in fonts:
+        if path.name.endswith(".lz4"):
+            shutil.copyfile(path, target_dir / path.name)
+        elif not all_fonts and path.name in UNCOMPRESSED_FONTS:
+            shutil.copyfile(path, target_dir / path.name)
+        else:
+            (target_dir / (path.name + ".lz4")).write_bytes(pack(path.read_bytes()))
+
+
+if args.fonts:
+    fonts = collect_fonts(src)
+    if len(fonts) != 12:
+        parser.error("Expected the twelve built-in fonts")
+    write_fonts(fonts, dest, args.all_fonts)
+    sys.exit(0)
+
+fonts = collect_fonts(src / "fonts")
 if len(fonts) != 12:
     parser.error("Expected the twelve built-in fonts")
 if args.runtime:
@@ -163,11 +200,6 @@ for name in ("web", "host"):
         (dest / "web.js.lz4").write_bytes(pack(source.read_bytes()))
         if (src / "web.slots").exists():
             shutil.copyfile(src / "web.slots", dest / "web.slots")
-for path in fonts:
-    target = dest / path.relative_to(src)
-    if not args.all_fonts and path.name in ("LiberationSans-Regular.ttf", "LiberationSans-Bold.ttf"):
-        shutil.copyfile(path, target)
-    else:
-        target.with_name(path.name + ".lz4").write_bytes(pack(path.read_bytes()))
+write_fonts(fonts, dest / "fonts", args.all_fonts)
 for name in ["editing.js", "scene_host.wasm", "encoding-indexes.bin", "ENCODING-LICENSE", "UNICODE-LICENSE"]:
     shutil.copyfile(src / name, dest / name)
