@@ -1925,8 +1925,8 @@ recursive fn json_ser_fast(es: Es&, u: u64, protocol: bool, plain_arr_ok: bool) 
     return 1;
 }
 
-fn json_stringify_fast(es: Es&, v_u: u64, protocol: bool) -> u64, bool {
-    if es.kept_any || es.jstk.len != 0 { return PV_UNDEF, false; }
+fn json_stringify_fast_view(es: Es&, v_u: u64, protocol: bool, is_pre: bool) -> u64, bool {
+    if (es.kept_any && is_pre) || es.jstk.len != 0 { return PV_UNDEF, false; }
     if v_u >= PV_TAG && ((v_u >> 32) & 0xFFFF) == VK_OBJ {
         let o: i64 = pv_r(v_u);
         if es.objs[o].cls == OC_ARRAY {
@@ -1956,6 +1956,10 @@ fn json_stringify_fast(es: Es&, v_u: u64, protocol: bool) -> u64, bool {
     let sid = js_tail(es, st);
     es.jout.resize(jo);
     return pv_tag(VK_STR, sid as i32), true;
+}
+
+fn json_stringify_fast(es: Es&, v_u: u64, protocol: bool) -> u64, bool {
+    return json_stringify_fast_view(es, v_u, protocol, prelude_runs(es));
 }
 
 recursive fn json_stringify(es: Es&, v: Val, replacer_in: Val, space: Val, protocol: bool) -> Val, bool {

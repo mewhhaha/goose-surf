@@ -443,15 +443,23 @@ recursive fn handle(es: Es&, line: const u8[:], raw_body: const u8[:]) -> bool {
     let cdp = str_eq_ascii(es, t, "cdp");
     let m = if cdp { param_str(es, msg, "method") } else { -1 };
     if !es.realms[es.realm].gone {
-        let keep_shown = es.realms.len > 1 && es.realm == 0 && es.shown > 0 && cdp && m >= 0 && (
-            str_eq_ascii(es, m, "Host.call") ||
-            str_eq_ascii(es, m, "Runtime.evaluate") ||
-            str_eq_ascii(es, m, "Runtime.callFunctionOn") ||
-            str_eq_ascii(es, m, "Runtime.releaseObject") ||
-            str_eq_ascii(es, m, "Runtime.releaseObjectGroup") ||
-            str_eq_ascii(es, m, "Runtime.getProperties") ||
-            str_eq_ascii(es, m, "DOM.getFrameOwner") ||
-            str_eq_ascii(es, m, "DOM.resolveNode")
+        let keep_shown = es.realms.len > 1 && es.realm == 0 && es.shown > 0 && (
+            str_eq_ascii(es, t, "tick") ||
+            str_eq_ascii(es, t, "fetched") ||
+            (cdp && m >= 0 && (
+                str_eq_ascii(es, m, "Host.call") ||
+                str_eq_ascii(es, m, "Runtime.evaluate") ||
+                str_eq_ascii(es, m, "Runtime.callFunctionOn") ||
+                str_eq_ascii(es, m, "Runtime.releaseObject") ||
+                str_eq_ascii(es, m, "Runtime.releaseObjectGroup") ||
+                str_eq_ascii(es, m, "Runtime.getProperties") ||
+                str_eq_ascii(es, m, "Runtime.getHeapUsage") ||
+                str_eq_ascii(es, m, "Kitesurf.getMemoryStats") ||
+                str_eq_ascii(es, m, "Kitesurf.boaForceCollect") ||
+                str_eq_ascii(es, m, "HeapProfiler.collectGarbage") ||
+                str_eq_ascii(es, m, "DOM.getFrameOwner") ||
+                str_eq_ascii(es, m, "DOM.resolveNode")
+            ))
         );
         if !keep_shown { show_realm(es, es.realm); }
         if m >= 0 && str_eq_ascii(es, m, "Page.captureScreenshot") &&
