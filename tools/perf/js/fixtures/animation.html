@@ -1,0 +1,18 @@
+<!doctype html>
+<title>Animation frames, Web Animations and a canvas</title>
+<style>div{width:80px;height:40px;position:absolute;background:teal}.t{transition:margin-left .1s}</style><canvas width="400" height="200"></canvas>
+<script>
+const boxes = Array.from({length: 48}, (_, i) => { const d = document.createElement('div'); d.style.top = 200 + i * 4 + 'px'; document.body.append(d);
+  d.animate({transform: ['translateX(0)', 'translateX(300px)'], opacity: [0.5, 1]}, {duration: 1000, iterations: Infinity}); return d; });
+const c = document.querySelector('canvas').getContext('2d');
+let n = 0;
+function frame(t) {
+  c.clearRect(0, 0, 400, 200);
+  for (let i = 0; i < 100; i++) { c.fillStyle = `hsl(${i * 3} 80% 50%)`; c.fillRect(i * 4, 100 + 80 * Math.sin(t / 200 + i / 8), 3, 20); }
+  for (const b of boxes) b.style.marginLeft = (n % 20) + 'px';
+  boxes[0].getBoundingClientRect();
+  if (++n < 30) requestAnimationFrame(frame); else done(n);
+}
+let done; window.ready = new Promise(r => done = r);
+requestAnimationFrame(frame);
+</script>

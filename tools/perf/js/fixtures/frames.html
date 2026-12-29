@@ -1,0 +1,21 @@
+<!doctype html>
+<title>Frames of known cost</title>
+<body>
+<script>
+// Alone this page is the parent: its own work, a frame of another site (jsprof
+// serves the folder as localhost too) and one of its own. Each frame spins.
+function spin(ms) { const end = performance.now() + ms; let n = 0; while (performance.now() < end) n++; return n; }
+function parentWork() { return spin(20); }
+function otherSiteWork() { return spin(35); }
+function sameSiteWork() { return spin(15); }
+if (location.search === '?other') { otherSiteWork(); parent.postMessage('done', '*'); }
+else if (location.search === '?same') { sameSiteWork(); parent.postMessage('done', '*'); }
+else {
+  parentWork();
+  window.ready = new Promise(yes => {
+    let left = 2;
+    onmessage = () => { if (!--left) yes('done'); };
+    for (const src of [`http://localhost:${location.port}/frames.html?other`, 'frames.html?same']) document.body.append(Object.assign(document.createElement('iframe'), {src}));
+  });
+}
+</script>

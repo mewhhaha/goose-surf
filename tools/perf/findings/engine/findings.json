@@ -1,0 +1,256 @@
+[
+  {
+    "id": "whole-program",
+    "title": "The engine is built without the option that lets the compiler inline across the program",
+    "kind": "time",
+    "repro": "node tools/perf/findings/engine/repro.mjs plain-loop --out DIR, where DIR is the out/ of the new version, built with and without the option",
+    "case": "one million rounds of `h = (h * 31 + i) | 0`; with the option 97.6 (four other loops 9 to 13% better)",
+    "goose": 2.6,
+    "chromium": 7.1,
+    "unit": "ms",
+    "growth": "linear",
+    "cause": "build.sh runs wtime-aot for ks-engine without --whole-program. Profiles show calls of one-line helpers such as v_num, f64_from, val_pack_num and v_int (src/es_core.goose:34, 58, 3426) at about 15% of a simple loop.",
+    "proof": "experiment",
+    "best": "12 to 19% off real libraries, warm: acorn 979 to 839 ms, Babel 6,212 to 5,250, TypeScript 3,411 to 3,000, lodash 369 to 309, chess.js 2,332 to 1,981, zod 95 to 77",
+    "common": "every page: it speeds up all the JavaScript and the engine itself",
+    "fix": "Add --whole-program to the wtime-aot line of ks-engine: one word. That step takes 3.8 s instead of 0.5 and the program grows from 9.9 to 10.3 MB. ks-serve was not tried. Could break: only a mistake of the compiler; the test suites have not been run on such a build.",
+    "files": [
+      "build.sh"
+    ],
+    "lead": null,
+    "goose_now": 102.9,
+    "now": "worse",
+    "now_note": "Measured on bfw/perf-base2 (6a32e8e), which has no compiled code."
+  },
+  {
+    "id": "interpreter-dispatch",
+    "title": "The interpreter spends 10 to 13 ns on each small operation, much of it on checks and copies around the work",
+    "kind": "time",
+    "repro": "node tools/perf/findings/engine/repro.mjs plain-loop --out DIR, where DIR is the out/ of the new version (also op-add, op-prop, op-elem)",
+    "case": "one million rounds of `h = (h * 31 + i) | 0`",
+    "goose": 2.6,
+    "chromium": 7.1,
+    "unit": "ms",
+    "growth": "linear: 25.7, 52.0, 104.0 ms for 250,000, 500,000 and 1,000,000 rounds",
+    "cause": "src/es_vm.goose:4247 (run_loop). In front of every operation it checks debug_step, OP_BREAK, debug_skip_once_pc and OP_COLD_BASE, behind it `ok` and `due`; this and the jump are 24 to 30% of run_loop in Babel, TypeScript, lodash and redux, and run_loop is 29 to 50% of those. Arithmetic (:5203) pops a value of 16 bytes, builds a new one through a call and copies it back; to_int32 (es_core.goose:3450) goes through a checked conversion.",
+    "proof": "experiment",
+    "best": "57.6 ms, together with whole-program; 67 ms without. Same experiment: element reads 203 to 144, property updates 209 to 165. Real libraries gain less. Step 1 brings 5 to 10% on top of whole-program (Babel 5,290 to 4,940, lodash 313 to 282, immutable 680 to 608); all three bring crypto-js 20%.",
+    "common": "every page with real work in JavaScript",
+    "fix": "Three steps that stand alone, 30 to 80 lines each: (1) look at breakpoints only among the cold operations, keep one debugger check, and `continue` straight after a fast case; (2) when both operands are numbers write only the number in place, and convert to int32 by adding 2^52 + 2^51 and checking the result; (3) let OP_CONST and OP_GET_LOCAL do the arithmetic operation that follows them. Could break: stepping and breakpoints (the experiment left out debug_skip_once_pc), -0, NaN and numbers beyond 2^51. A bytecode with registers instead of a stack would save more, but is a rewrite of the compiler and was not tried.",
+    "files": [
+      "src/es_vm.goose",
+      "src/es_core.goose"
+    ],
+    "lead": null,
+    "goose_now": 102.9,
+    "now": "worse",
+    "now_note": "Measured on bfw/perf-base2 (6a32e8e), which has no compiled code."
+  },
+  {
+    "id": "lazy-regex",
+    "title": "A regular expression with a lazy part such as `.*?` or `[\\s\\S]*?` reads to the end of the text at every match",
+    "kind": "time",
+    "repro": "node tools/perf/findings/engine/repro.mjs lazy-regex",
+    "case": "`s.replace(/\\/\\*[\\s\\S]*?\\*\\//g, '')` on 4,000 short comments, 40 KB",
+    "goose": 1161.5,
+    "chromium": 0.1,
+    "unit": "ms",
+    "growth": "quadratic: 73.8, 291.1, 1161.5 ms for 1,000, 2,000 and 4,000 comments",
+    "cause": "src/es_regex.goose:1620 (re_rep): for a part of one character it first counts how many characters could match, as for a greedy one, and only then tries the shortest match. For a lazy part that count is thrown away. (The twin in es_jit.c is gone.)",
+    "proof": "experiment",
+    "best": "1.2 ms, measured on the new version with the change: 0.3, 0.6 and 1.2 ms for the three sizes",
+    "common": "many pages: stripping comments, templates, Markdown, CSV with quotes, matching tags; it only shows on texts of tens of KB",
+    "fix": "When lazy, take one character at a time and try the rest after each; about 10 lines, now in one place. The path for unicode and lookbehind (re_ends) has the same shape. Could break: captures and lastIndex after a failed try, and the step limit.",
+    "files": [
+      "src/es_regex.goose"
+    ],
+    "lead": "scaling: regex/lazy dot",
+    "goose_now": 1542.0,
+    "now": "worse",
+    "files_before": [
+      "src/es_regex.goose",
+      "src/native/es_jit.c"
+    ],
+    "now_note": "Measured on bfw/perf-base2 (6a32e8e), which has no compiled code."
+  },
+  {
+    "id": "intl-price",
+    "title": "Each date or price formatted for a language is a round trip to another process",
+    "kind": "time",
+    "repro": "node tools/perf/findings/engine/repro.mjs intl-price",
+    "case": "1,000 different prices with toLocaleString; 1,000 dates take 370.1 ms against 1.1 (case intl-date)",
+    "goose": 150.6,
+    "chromium": 22.7,
+    "unit": "ms",
+    "growth": "linear: 129.0, 260.3, 540.6 ms for 250, 500 and 1,000 prices",
+    "cause": "src/web/5-window.js:3294 (K.ask) still sends each value to ks-serve as JSON and waits. ks-serve now formats with src/ks_intl.goose instead of ICU, and takes 78% of the busy time: lookup (:30) searches long texts such as the table of currencies from the start for each symbol, 32% of the time of ks-serve for prices.",
+    "proof": "profile and source",
+    "best": "about 5 ms, estimated from what plain string work costs; the first step alone about 400",
+    "common": "many pages: shops, tables, lists with dates; usually tens to hundreds of values per page, so 10 to 50 ms",
+    "fix": "First step: keep the answers of lookup per locale and currency, or sort the tables; about 50 lines. Then format ordinary numbers and dates in the page, 150 to 300 lines. Could break: rounding, grouping and right-to-left text.",
+    "files": [
+      "src/ks_intl.goose",
+      "src/web/1-z-lang.js"
+    ],
+    "lead": null,
+    "goose_now": 540.6,
+    "now": "worse",
+    "files_before": [
+      "src/web/1-z-lang.js",
+      "src/native/intl.c"
+    ],
+    "now_note": "Measured on bfw/perf-base2 (6a32e8e), which has no compiled code."
+  },
+  {
+    "id": "map-evict",
+    "title": "A cache in a Map that drops its oldest entry gets slower with every entry it ever dropped",
+    "kind": "time",
+    "repro": "node tools/perf/findings/engine/repro.mjs map-evict",
+    "case": "50,000 inserts into a Map kept at 100 entries with `m.delete(m.keys().next().value)`",
+    "goose": 4070.4,
+    "chromium": 6.4,
+    "unit": "ms",
+    "growth": "quadratic: 236.8, 948.7, 4070.4 ms for 12,500, 25,000 and 50,000 inserts",
+    "cause": "src/es_lib3.goose:69 (map_erase) marks the first entry dead but leaves it first, so keys().next() walks over all dead entries (src/es_vm.goose:2487).",
+    "proof": "experiment",
+    "best": "49.2 ms, measured on the new version with the change",
+    "common": "some pages: the usual way to write a small LRU cache, and queues kept in a Set; it takes thousands of dropped entries on one page",
+    "fix": "When the first entry is deleted, move `first` to the next live one; about 3 lines. Could break: an iterator that stands on the deleted entry must still find its way on.",
+    "files": [
+      "src/es_lib3.goose"
+    ],
+    "lead": null,
+    "goose_now": 4199.0,
+    "now": "same",
+    "files_before": [
+      "src/es_lib3.goose",
+      "src/native/es_jit.c"
+    ],
+    "now_note": "Measured on bfw/perf-base2 (6a32e8e), which has no compiled code."
+  },
+  {
+    "id": "interpreter-calls",
+    "title": "A function call takes about 150 ns before the function does anything",
+    "kind": "time",
+    "repro": "node tools/perf/findings/engine/repro.mjs op-call --out DIR, where DIR is the out/ of the new version",
+    "case": "one million calls of `(a, b) => { const c = a + b; return c; }`",
+    "goose": 16.3,
+    "chromium": 0.6,
+    "unit": "ms",
+    "growth": "linear: 56.7, 113.1, 226.7 ms for 250,000, 500,000 and 1,000,000 calls",
+    "cause": "src/es_vm.goose:1552 (enter_frame) reads a dozen fields of the function one by one and writes a frame of about 130 bytes; env_new (es_core.goose:4810), exec_return_val (es_vm.goose:4219) and drop_envs (:4208) follow. With OP_CALL these are about 20% of the whole time in lodash. Small functions without own variables take a short way (es_tier.goose) and are not affected.",
+    "proof": "profile and source",
+    "best": "a third less, estimated; whole-program alone brings 199, with the leaner dispatch 173",
+    "common": "every page: libraries consist of small functions",
+    "fix": "Sort functions once into plain and special (arguments, `this` boxing, own name, home object) and give plain ones a short frame; about 100 lines. Only copying the fields at once gained nothing. Could break: stack traces, the debugger and generators, which read frames.",
+    "files": [
+      "src/es_vm.goose",
+      "src/es_core.goose"
+    ],
+    "lead": null,
+    "goose_now": 226.7,
+    "now": "worse",
+    "now_note": "Measured on bfw/perf-base2 (6a32e8e), which has no compiled code."
+  },
+  {
+    "id": "gc-arrays",
+    "title": "Making many small objects in one task is slow, and a third of the time is collection that walks the whole store",
+    "kind": "time",
+    "repro": "node tools/perf/findings/engine/repro.mjs gc-arrays",
+    "case": "three million small arrays that die at once, in one task",
+    "goose": 913.4,
+    "chromium": 3.7,
+    "unit": "ms",
+    "growth": "linear: 375.4, 695.8, 1462.4 ms for 750,000, 1.5 and 3 million arrays; 844.4 for objects (case gc-objects)",
+    "cause": "src/es_gc.goose:1737 (gc_sweep) visits every slot, dead or alive, at each collection: 16% of the time. gc_roots, gc_pin_roots, gc_bytes and gc_drain add 14%. add_prop and el_reserve take another 12%: each array gets its properties and space one by one.",
+    "proof": "profile and source",
+    "best": "about 1,000 ms if collection cost only what is alive, estimated",
+    "common": "many pages: any code that maps and filters large lists",
+    "fix": "Collect new objects by themselves: sweep only from the last collection on, and the rest at every few. The store already grows at its end, so the border is known; about 150 lines and a note for old objects that point to new ones. Could break: a missed note frees a live object.",
+    "files": [
+      "src/es_gc.goose",
+      "src/es_core.goose"
+    ],
+    "lead": "memory 9",
+    "goose_now": 1462.4,
+    "now": "worse",
+    "now_note": "Measured on bfw/perf-base2 (6a32e8e), which has no compiled code."
+  },
+  {
+    "id": "shift",
+    "title": "Taking the first element off an array moves all the others",
+    "kind": "time",
+    "repro": "node tools/perf/findings/engine/repro.mjs shift",
+    "case": "emptying an array of 40,000 with shift()",
+    "goose": 558.2,
+    "chromium": 51.9,
+    "unit": "ms",
+    "growth": "quadratic: 36.7, 141.6, 558.2 ms for 10,000, 20,000 and 40,000",
+    "cause": "src/es_lib.goose:2674 on copies every element one place down.",
+    "proof": "experiment",
+    "best": "7.5 ms, measured on the new version with the change",
+    "common": "some pages: queues and breadth-first search; little below some 2,000 elements",
+    "fix": "Move the start of the array up by one and make its capacity one smaller; about 10 lines. Could break: code that finds the space of an array from its start.",
+    "files": [
+      "src/es_lib.goose"
+    ],
+    "lead": "native 2",
+    "goose_now": 1714.3,
+    "now": "worse",
+    "now_note": "Measured on bfw/perf-base2 (6a32e8e), which has no compiled code."
+  },
+  {
+    "id": "splice",
+    "title": "Removing or inserting one element copies the whole array twice",
+    "kind": "time",
+    "repro": "node tools/perf/findings/engine/repro.mjs splice",
+    "case": "8,000 times splice(i >> 1, 1) and push in an array of 8,000",
+    "goose": 789.8,
+    "chromium": 2.4,
+    "unit": "ms",
+    "growth": "quadratic, as each splice is linear: 54.7, 202.9, 789.8 ms for 2,000, 4,000 and 8,000",
+    "cause": "src/es_lib.goose:2818 on (ids 315 and 345) puts all elements on the VM stack, builds the result there and copies it back.",
+    "proof": "experiment",
+    "best": "113.2 ms, measured on the new version with elements moved in place one by one; less with a block copy",
+    "common": "many pages, mostly with short arrays, where it costs little; lists and editors with thousands of rows",
+    "fix": "For ordinary arrays without holes move the tail in place; about 40 lines. Could break: holes, frozen arrays and subclasses, which must keep the old way.",
+    "files": [
+      "src/es_lib.goose"
+    ],
+    "lead": "native 1",
+    "goose_now": 1641.5,
+    "now": "worse",
+    "now_note": "Measured on bfw/perf-base2 (6a32e8e), which has no compiled code."
+  },
+  {
+    "id": "bigint",
+    "title": "BigInt numbers are stored as hexadecimal text, about 75 times slower, and never freed",
+    "kind": "time",
+    "repro": "node tools/perf/findings/engine/repro.mjs bigint",
+    "case": "20,000 times `x = (x * x + 3n) % p` with 255 bits; 50,000 steps of a 64 bit hash take 152.4 ms against 0.4 (case bigint64)",
+    "goose": 119.7,
+    "chromium": 1.6,
+    "unit": "ms",
+    "growth": "linear: 46.5, 93.2, 190.6 ms. Memory: 17 to 130 MiB in 8 rounds of 20,000, never given back (kept-memory.mjs bigint; Chromium 1 MiB)",
+    "cause": "src/es_bigint.goose:1 onwards: each result is printed as hex, looked up and stored for good among the names of the VM, then read back for the next step. That was 43% of our own time in @noble/curves, all of BigInt 52%.",
+    "proof": "profile and source",
+    "best": "10 to 20 ms, estimated",
+    "common": "some pages: sign-in and wallets (elliptic curves: 812 ms against 14.5), chess.js (624 to 866 against 39 to 54), 64 bit ids and hashes",
+    "fix": "Store the limbs in a table that is collected like the others; large, 300 to 500 lines. A smaller step first: numbers below 64 bits as plain integers. Could break: equality and Map keys, which rely on equal numbers being the same entry.",
+    "files": [
+      "src/es_bigint.goose",
+      "src/es_gc.goose",
+      "src/es_core.goose"
+    ],
+    "lead": "native 14",
+    "goose_now": 190.6,
+    "now": "worse",
+    "files_before": [
+      "src/es_bigint.goose",
+      "src/es_gc.goose",
+      "src/es_core.goose",
+      "src/native/es_jit.c"
+    ],
+    "now_note": "Measured on bfw/perf-base2 (6a32e8e), which has no compiled code."
+  }
+]

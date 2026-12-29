@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# The compiler for tools/perf/js/build.sh: turns the profiler in es_jit.c on.
+here="$(cd "$(dirname "$0")" && pwd)"
+exec "${KS_REAL_CC:-clang}" -DKS_JS_PROFILE -I"$here" "$@"

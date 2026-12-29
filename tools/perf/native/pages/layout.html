@@ -1,0 +1,24 @@
+<!doctype html>
+<title>Text, tables and flex boxes</title>
+<style>
+  body { font: 14px Arial; margin: 8px }
+  .row { display: flex; gap: 8px; border-bottom: 1px solid #ccc }
+  .row > * { flex: 1 } .row > :first-child { flex: 0 0 80px }
+  td { border: 1px solid #ddd; padding: 2px 6px }
+</style>
+<main></main>
+<script>
+const words = 'the quick brown fox jumps over a lazy dog while seven geese surf on long slow waves'.split(' ');
+const text = (seed, n) => Array.from({ length: n }, (_, i) => words[(seed * 7 + i * 5) % words.length]).join(' ');
+let html = '';
+for (let i = 0; i < 400; i++) html += `<div class="row"><b>Row ${i}</b><p>${text(i, 30)}</p><p>${text(i + 1, 20)}</p></div>`;
+html += '<table>';
+for (let i = 0; i < 200; i++) html += `<tr>${[1, 2, 3, 4, 5].map(k => `<td>${text(i + k, k * 2)}</td>`).join('')}</tr>`;
+document.querySelector('main').innerHTML = html + '</table>';
+// profile.mjs --eval 'reflow()' lays the whole page out ten times.
+function reflow() {
+  let sum = 0;
+  for (let i = 0; i < 10; i++) { document.body.style.width = 900 + i * 20 + 'px'; sum += document.body.offsetHeight; }
+  return sum;
+}
+</script>

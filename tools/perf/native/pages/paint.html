@@ -1,0 +1,10 @@
+<!doctype html>
+<title>Shadows, blurs, gradients and round corners</title>
+<style>
+  body { margin: 0; background: linear-gradient(135deg, #124, #a5c) }
+  main { display: grid; grid-template-columns: repeat(8, 1fr); gap: 16px; padding: 16px }
+  i { height: 70px; border-radius: 18px; box-shadow: 0 8px 24px #0008; background: radial-gradient(circle at 30% 30%, #fff, #39f 60%, #124) }
+  i:nth-child(5n) { filter: blur(6px) } i:nth-child(3n) { opacity: .7; transform: rotate(6deg) }
+</style>
+<main></main>
+<script>document.querySelector('main').innerHTML = '<i></i>'.repeat(56);</script>

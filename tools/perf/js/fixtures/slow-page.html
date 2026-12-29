@@ -1,0 +1,16 @@
+<!doctype html>
+<title>Functions of known cost</title>
+<body>
+<script>
+// spin(40) takes about 40 ms and spin(10) about 10 ms, whatever the machine.
+function spin(ms) { const end = performance.now() + ms; let n = 0; while (performance.now() < end) n++; return n; }
+function deliberatelySlow() { return spin(40); }
+function lessSlow() { return spin(10); }
+function called(n) { return n * 2 + 1; }
+function manyCalls() { let s = 0; for (let i = 0; i < 12345; i++) s += called(i); return s; }
+function* numbers(n) { for (let i = 0; i < n; i++) yield i; }
+function viaGenerator() { let s = 0; for (const n of numbers(20000)) s += n; return s; }
+function thrower(i) { if (i % 2) throw i; return i; }
+function catches() { let n = 0; for (let i = 0; i < 2000; i++) { try { n += thrower(i); } catch (e) { n -= e; } } return n; }
+deliberatelySlow(); lessSlow(); manyCalls(); viaGenerator(); catches();
+</script>

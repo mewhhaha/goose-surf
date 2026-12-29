@@ -1,0 +1,250 @@
+[
+  {
+    "id": "pdf-crash",
+    "title": "Printing a long code listing ends the whole browser: every tab and connection is lost",
+    "kind": "hang",
+    "repro": "node tools/perf/findings/content/repro.mjs pdf-crash",
+    "case": "page.pdf() of 4000 lines of monospace code, about 200 KB of text; goose is null because no run finishes",
+    "goose": null,
+    "chromium": 122.7,
+    "unit": "ms",
+    "growth": "a threshold. Old version: works at 2000 lines (85 MB), kills the page at 4000. New version: works at 1000 lines (42 MB), ends the whole ks-serve process at 1500",
+    "cause": "New version: ks-serve exits with status 1 and \"goose runtime error: data stack overflow\" while it takes in the big reply. page.evaluate returning a string of 140 MB does the same, 125 MB passes. The likely place is the reading of page replies (src/ks_host_io.goose:1400-1430), which copies each reply into growing arrays, with 256 MB of stack reserved for ks-serve (build.sh:105); the exact line was not traced. The limit max_page_bytes (src/ks_host_io.goose:292, 128 MiB) comes too late. Old version: that limit, in src/native/host.c:558, killed only the page.",
+    "proof": "measurement on both versions; the place in the new source is a guess. On the old version an experiment with shared glyphs printed the page in 214 ms as 10.4 MB",
+    "best": "214 ms on the old version",
+    "common": "some pages: long code files, logs and books in a web font. Any page can also do it by returning a huge string, which matters where tabs share one browser",
+    "fix": "First make a big reply harmless: keep reply buffers off the data stack or refuse a reply well below the stack limit, so that only the page fails (small to medium). pdf-letters removes the usual cause.",
+    "files": [
+      "src/ks_host_io.goose",
+      "src/ks_pdf.goose"
+    ],
+    "goose_now": null,
+    "now": "worse",
+    "files_before": [
+      "src/native/host.c",
+      "src/ks_pdf.goose"
+    ]
+  },
+  {
+    "id": "scroll",
+    "title": "Each scroll step lays out the whole page as soon as one element on it has position: absolute or fixed",
+    "kind": "time",
+    "repro": "node tools/perf/findings/content/repro.mjs scroll --sizes",
+    "case": "one window.scrollTo plus a layout read, page of 3000 paragraphs with one absolute link in the heading",
+    "goose": 13.1,
+    "chromium": 0.1,
+    "unit": "ms",
+    "growth": "linear: 6.3 / 13.1 / 23.0 ms for 1500 / 3000 / 6000 paragraphs; a fixed header instead 5.7 / 11.3 / 22.3 ms; no positioned element 0.2 ms",
+    "cause": "src/ks_layout.goose:587 reposition_scroll refuses the cheap path when es.placed_absolute is set (src/ks_place.goose:2905 sets it for any absolute or fixed box), and src/ks_place.goose:5642 then sets layout_ver = -1, so the next read or paint does a full layout. New version: src/ks_layout.goose:588, src/ks_place.goose:2895, :5647 and :5678.",
+    "proof": "experiment: with the refusal limited to fixed boxes the absolute case fell from 13.1 to 0.2 ms, and a page with 400 formulas in KaTeX from 27.3 to 0.3 ms. Fixed boxes were not covered: that case stayed at 13.3 ms",
+    "best": "0.2 ms, as on the same page without a positioned element",
+    "common": "many pages: nearly every site has an absolute element or a fixed header. Costs once per wheel event, scrollTo, scrollIntoView, and per click that scrolls",
+    "fix": "Absolute boxes move with the document, so only fixed ones need care: count fixed boxes apart (a few lines). For pages with a fixed box, place again without laying out (medium). Could break absolute boxes that depend on a fixed or sticky ancestor, or on anchors. The comment above reposition_scroll says that absolute descendants can lay out and append fragments while they are placed, so check that memory does not grow over many scroll steps.",
+    "files": [
+      "src/ks_layout.goose",
+      "src/ks_place.goose"
+    ],
+    "goose_now": 18.4,
+    "now": "worse"
+  },
+  {
+    "id": "jpeg-load",
+    "title": "JPEG pictures decode slowly, and the page waits for all of them while it loads",
+    "kind": "time",
+    "repro": "node tools/perf/findings/content/repro.mjs jpeg-load --sizes",
+    "case": "load a page with 8 different photos of 1200x800 over http",
+    "goose": 843.9,
+    "chromium": 37.2,
+    "unit": "ms",
+    "growth": "linear in pixels: 414 / 844 / 1525 ms for 4 / 8 / 16 photos, about 100 ms each",
+    "cause": "src/ks_image.goose:596-635 reads Huffman codes bit by bit; src/ks_image.goose:718 jpeg_decode does the full inverse transform in floats for every block, also for blocks with one value, and converts colours in floats. 81% of the load of a blog page in the profile. Pictures below the fold are decoded at load as well; Chromium decodes only what it paints, so its number is without most of the decoding.",
+    "proof": "experiment: a 9-bit code table, a transform that skips empty rows and integer colours took it from 928 to 410 ms (same batch of runs)",
+    "best": "about 370 ms with the faster decoder (928 to 410 ms in the experiment); less if pictures out of view were decoded only when needed",
+    "common": "many pages: every blog, shop or news page with photos",
+    "fix": "Decoder: medium, about 150 lines in one file, checked by comparing pixels (allow differences of 1-2 levels). Decoding when first painted: larger, and must keep decode(), load events and broken pictures right.",
+    "files": [
+      "src/ks_image.goose"
+    ],
+    "goose_now": 1380.1,
+    "now": "worse"
+  },
+  {
+    "id": "hover-shorthand",
+    "title": "A change of background, border or text-decoration written in the short form lays out the whole page, for example a:hover { background: #eee }",
+    "kind": "time",
+    "repro": "node tools/perf/findings/content/repro.mjs hover-background --sizes",
+    "case": "mouse.move between two links with a:hover { background: #eee }, 3000 paragraphs. Chromium answers a mouse move once per frame, so its number is mostly waiting",
+    "goose": 14.9,
+    "chromium": 16.7,
+    "unit": "ms",
+    "growth": "linear: 8.7 / 14.9 / 27.5 ms for 1500 / 3000 / 6000 paragraphs; with background-color 3.0 / 3.4 / 3.9 ms; text-decoration: underline 8.8 / 15.1 / 26.3 ms",
+    "cause": "src/ks_css.goose:1533 keeps the text of these short forms for getComputedStyle, as an extra variable next to their parts (background, font, text-decoration, border, list-style, mask and more). styles_paint_only_check compares those variables and skips only caret-color and animation (src/ks_css.goose:6357 and :6366), so a new text counts as a change of the layout although the parts say otherwise. text-decoration-thickness is also missing from is_paint_only_prop (src/ks_css.goose:6227).",
+    "proof": "experiment for text-decoration: skipping its variable, with thickness added to the list, took the hover from 15.1 to 3.7 ms and the style change alone from 7.5 to 0.2 ms. For background and border the evidence is measurement and source: the style change alone takes 7.4 and 7.5 ms in the short form, 0.3 ms as background-color and border-color",
+    "best": "3.4 ms",
+    "common": "many pages: the usual way to write hover styles for links, buttons, menus and table rows",
+    "fix": "Small: in that comparison skip the variables of short forms whose parts are all compared anyway, and add thickness to the paint-only list. Keep comparing any whose text holds something the parts do not. A thicker line may paint outside the old area, so check the repainted region.",
+    "files": [
+      "src/ks_css.goose"
+    ],
+    "goose_now": 22.5,
+    "now": "worse"
+  },
+  {
+    "id": "pdf-letters",
+    "title": "A PDF holds every letter as a drawn outline when the font is not one of twelve built-in ones: files of tens of megabytes, no text to select",
+    "kind": "time",
+    "repro": "node tools/perf/findings/content/repro.mjs pdf-letters --sizes",
+    "case": "page.pdf() of 1000 lines of font-family: monospace (42.3 MB against 0.03 MB)",
+    "goose": 1015.5,
+    "chromium": 50.0,
+    "unit": "ms",
+    "growth": "linear, about 900 bytes per letter: 423 / 969 / 1940 ms and 21 / 42 / 85 MB for 500 / 1000 / 2000 lines; 4000 lines fail, see pdf-crash",
+    "cause": "src/ks_pdf.goose:110-131 pdf_text falls back to pdf_outlines (src/ks_pdf.goose:66), which writes the full outline of each glyph at each use. Nothing is compressed or shared.",
+    "proof": "experiment: each glyph written once as a form and then referred to gave 51 ms and 2.6 MB for 1000 lines",
+    "best": "51 ms and 2.6 MB with shared outlines, less with an embedded font",
+    "common": "many pages: all with web fonts, and code in monospace when the system font is not a built-in one",
+    "fix": "Small: write each glyph once and reuse it (about 60 lines). Better: a Type 3 or embedded font with a ToUnicode table, so the text can be selected and searched (medium to large). Could shift glyphs by fractions of a pixel; compare rasterised pages.",
+    "files": [
+      "src/ks_pdf.goose"
+    ],
+    "goose_now": 1556.9,
+    "now": "worse"
+  },
+  {
+    "id": "aria",
+    "title": "Playwright ariaSnapshot of a large table takes seconds",
+    "kind": "time",
+    "repro": "CHROMIUM= node tools/perf/findings/content/repro.mjs aria --sizes",
+    "case": "page.locator('body').ariaSnapshot(), table of 2000 rows",
+    "goose": 2780.5,
+    "chromium": 687.2,
+    "unit": "ms",
+    "growth": "linear: 1314 / 2695 / 5313 ms for 1000 / 2000 / 4000 rows (old version)",
+    "cause": "Old version, from the JS profile: 27% was compiled code going back to the VM, 24% garbage collection (10 collections of about 106 ms), the rest the snapshot script itself. The first part was only in the JIT and is gone with it. On the new version all of the script runs in the interpreter; it was not profiled there.",
+    "proof": "profile and source for the old version only; guess for the new one",
+    "best": "2780 ms, what the old version needs, would already be a gain",
+    "common": "many pages: tests and agents read pages this way",
+    "fix": "No small fix is known. Profile the interpreter on this case first; fewer collections while a big result is built is the part that carries over.",
+    "files": [
+      "src/es_vm.goose",
+      "src/es_gc.goose"
+    ],
+    "goose_now": 7607.4,
+    "now": "worse",
+    "files_before": [
+      "src/es_jit.goose",
+      "src/es_vm.goose"
+    ]
+  },
+  {
+    "id": "details",
+    "title": "One closed <details> anywhere makes every change of a colour lay out the whole page",
+    "kind": "time",
+    "repro": "node tools/perf/findings/content/repro.mjs details --sizes",
+    "case": "change the colour of one link and read the layout, 3000 paragraphs and one closed <details>",
+    "goose": 12.0,
+    "chromium": 0.1,
+    "unit": "ms",
+    "growth": "linear: 6.9 / 12.0 / 21.2 ms for 1500 / 3000 / 6000 paragraphs; with <details open> 0.4 / 0.6 / 0.9 ms",
+    "cause": "src/ks_place.goose:1398 sets es.has_intrinsic_sizes for the skipped content of a closed <details>, and src/ks_css.goose:6783 allows the paint-only path only without it. src/ks_css.goose:1430 sets the same flag for any content-visibility declaration.",
+    "proof": "experiment: not setting the flag for closed details took it from 12.0 to 0.5 ms",
+    "best": "0.5 ms",
+    "common": "many pages: documentation, FAQ and GitHub-like pages with folded parts; any page with content-visibility",
+    "fix": "Small: set the flag only when a remembered size (contain-intrinsic-size: auto) is in use. Could break the size of skipped content if its remembered size has to change.",
+    "files": [
+      "src/ks_place.goose",
+      "src/ks_css.goose"
+    ],
+    "goose_now": 17.4,
+    "now": "worse"
+  },
+  {
+    "id": "data-same",
+    "title": "A picture in a data URL is decoded again for each <img> that shows it, and again whenever it is needed later",
+    "kind": "time",
+    "repro": "node tools/perf/findings/content/repro.mjs data-same --sizes",
+    "case": "load a page with 8 <img> that share one data URL, 1200x800 JPEG (the same with an http URL: 135 ms)",
+    "goose": 896.2,
+    "chromium": 45.7,
+    "unit": "ms",
+    "growth": "linear in the number of <img>: 554 / 896 / 1874 ms for 4 / 8 / 16",
+    "cause": "src/web/5-window.js:1697 gives the cache of data pictures 1 MiB, and accountImage (:1717) counts 4 bytes per pixel. A picture over about 512x512 pushes itself out at once, so the next <img> finds nothing. Pictures over http have 4 MiB (:1696), so over about 1000x1000 they should be lost the same way after loading (not measured). New version: same code at :1706, :1707 and :1727.",
+    "proof": "experiment: a limit of 64 MiB took it from 896 to 156 ms. On the new version the same change took it from 2384 to 1173 ms; with the one-line fix of img-src as well, 319 ms (an http URL takes 193)",
+    "best": "156 ms",
+    "common": "some pages: icons and textures repeated in saved pages, reports and mail; the same photo shown twice",
+    "fix": "One line for the limit, but it costs memory. Better: never drop what live elements still show, which costs no extra memory (small, weak references).",
+    "files": [
+      "src/web/5-window.js"
+    ],
+    "lead": "render 7 (holds for data URLs, not for http URLs asked for together)",
+    "goose_now": 2383.5,
+    "now": "worse"
+  },
+  {
+    "id": "img-src",
+    "title": "Reading img.src, or loading a picture, goes through the whole address each time, which is slow for pictures in data URLs",
+    "kind": "time",
+    "repro": "node tools/perf/findings/content/repro.mjs img-src --sizes",
+    "case": "read img.src once, data URL of 175 KB",
+    "goose": 4.0,
+    "chromium": 0.0,
+    "unit": "ms",
+    "growth": "linear on the new version: 14.1 / 49.0 / 198.8 ms for 50 / 175 / 700 KB",
+    "cause": "Each use parses the whole address again. parseURL looks for tabs and line breaks with a JavaScript loop over every character (src/web/4-a-url.js:362), which costs 45 of the 49 ms on the new version, where no JIT helps. A regular expression does the same check in 0.4 ms.",
+    "proof": "experiment on the new version: the loop replaced with /[\\t\\n\\r]/.test(input) took the read from 49.0 to 4.0 ms",
+    "best": "4 ms with that one line; under 0.1 ms if the resolved address is also kept (estimate)",
+    "common": "some pages: saved pages, reports, mail and notebooks with pictures inside; scripts and frameworks that read src",
+    "fix": "One line for the loop, with almost no risk. Then, separately, keep the resolved address with the element until the attribute or <base> changes (small).",
+    "files": [
+      "src/web/4-a-url.js"
+    ],
+    "lead": "render 1",
+    "goose_now": 49.0,
+    "now": "worse"
+  },
+  {
+    "id": "pdf-pages",
+    "title": "PDF export goes through the whole page again for every sheet of paper",
+    "kind": "time",
+    "repro": "node tools/perf/findings/content/repro.mjs pdf-pages --sizes",
+    "case": "page.pdf() of 8000 short paragraphs in Arial",
+    "goose": 473,
+    "chromium": 428,
+    "unit": "ms",
+    "growth": "quadratic: 125 / 473 / 1568 ms for 4000 / 8000 / 16000 paragraphs (Chromium 194 / 428 / 1035) (old version)",
+    "cause": "src/ks_pdf.goose:1184 pdf_document calls pdf_contents for each sheet, and that loops over all of es.dl (src/ks_pdf.goose:1056) to find the few items on it.",
+    "proof": "experiment: items sorted into sheets once took it from 473 to 70.6 ms, with a file of the same size",
+    "best": "71 ms",
+    "common": "some pages: long documentation, specifications and tables that are printed",
+    "fix": "Small, about 40 lines: one pass that notes which sheets each item touches. Could break items that repeat on every sheet (fixed boxes, table headings) or that span sheets.",
+    "files": [
+      "src/ks_pdf.goose"
+    ],
+    "goose_now": 498.6,
+    "now": "same"
+  },
+  {
+    "id": "pdf-photos",
+    "title": "Photos in a PDF are drawn to pixels and compressed again; the original JPEG is thrown away, and a second PDF pays it all again",
+    "kind": "time",
+    "repro": "node tools/perf/findings/content/repro.mjs pdf-photos --sizes",
+    "case": "page.pdf() with 8 photos of 1200x800 (5.96 MB against 1.25 MB)",
+    "goose": 303.0,
+    "chromium": 42.7,
+    "unit": "ms",
+    "growth": "linear: 633 ms and 12.0 MB for 16 photos (Chromium 60 ms, 2.5 MB)",
+    "cause": "src/ks_pdf.goose:334 pdf_art and :266 pdf_image_tile paint each picture in tiles of 512 pixels, then deflate them (src/ks_deflate.goose:145). Nothing is kept for the next PDF. In the profile of an article with photos pdf_art is 57% of the PDF.",
+    "proof": "profile and source",
+    "best": "about 50 ms and 1.3 MB with the JPEG passed through (estimate, from Chromium)",
+    "common": "some pages: articles and reports with photos that are printed",
+    "fix": "Medium: keep the JPEG file with the picture and write it with DCTDecode when it is opaque and only scaled or clipped to a box. Needs care with orientation, CMYK, filters and memory for the kept bytes.",
+    "files": [
+      "src/ks_pdf.goose",
+      "src/ks_image.goose",
+      "src/web/5-window.js"
+    ],
+    "lead": "a second PDF costs as much as the first (article 1141 and 1041 ms)",
+    "goose_now": 531.7,
+    "now": "worse"
+  }
+]

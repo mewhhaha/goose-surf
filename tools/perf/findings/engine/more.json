@@ -1,0 +1,100 @@
+[
+  {
+    "id": "dataview",
+    "title": "Reading or writing one number through a DataView takes over a microsecond",
+    "kind": "time",
+    "repro": "node tools/perf/findings/engine/repro.mjs dataview",
+    "case": "40,000 rounds of DataView access",
+    "goose": 120.1,
+    "chromium": 0.1,
+    "unit": "ms",
+    "growth": "linear: 28.7, 57.6, 120.1 ms for 10,000, 20,000 and 40,000",
+    "cause": "src/web/1-typed.js:398 to 428 is written in JavaScript and leaves compiled code four or more times per access. Removing only the destructuring in viewLength did not help.",
+    "proof": "profile and source",
+    "best": "1 to 5 ms, estimated",
+    "common": "some pages: hashing (PBKDF2 with @noble/hashes 450 ms against 12), binary formats, fonts",
+    "fix": "One built-in for get and one for set that check and access in one step; about 100 lines. Could break: byte order, resizable and detached buffers.",
+    "files": [
+      "src/web/1-typed.js",
+      "src/ks_web.goose"
+    ],
+    "lead": null,
+    "goose_now": 312.2,
+    "now": "worse",
+    "now_note": "Measured on bfw/perf-base2 (6a32e8e), which has no compiled code."
+  },
+  {
+    "id": "base64",
+    "title": "Uint8Array.fromBase64 decodes one character at a time in JavaScript",
+    "kind": "time",
+    "repro": "node tools/perf/findings/engine/repro.mjs base64",
+    "case": "decoding 200,000 characters",
+    "goose": 418.9,
+    "chromium": 0.3,
+    "unit": "ms",
+    "growth": "linear: 104.1, 210.3, 418.9 ms for 50,000, 100,000 and 200,000",
+    "cause": "src/web/1-z-lang.js:170 to 210: a loop of about 2 µs per character. atob with a loop does 400,000 in 17 ms.",
+    "proof": "profile and source",
+    "best": "under 10 ms, from atob",
+    "common": "some pages: bundles that carry a WebAssembly file as text and use the new method when it exists; one with sql.js took 2.9 s to load against 19 ms",
+    "fix": "Decode with the built-in behind atob when there are no special options; about 20 lines. toBase64 and toHex (85 and 113 ms for 200 KB) have the same problem. Could break: whitespace, padding and the errors for wrong input.",
+    "files": [
+      "src/web/1-z-lang.js"
+    ],
+    "lead": null,
+    "goose_now": 682.5,
+    "now": "worse",
+    "now_note": "Measured on bfw/perf-base2 (6a32e8e), which has no compiled code."
+  },
+  {
+    "id": "wasm",
+    "title": "WebAssembly is only interpreted",
+    "kind": "time",
+    "repro": "node tools/perf/findings/engine/repro.mjs wasm",
+    "case": "a loop of 2 million rounds of h = h * 31 + n",
+    "goose": 13.1,
+    "chromium": 2.5,
+    "unit": "ms",
+    "growth": "linear: 3.2, 6.5, 13.1 ms for 500,000, 1 and 2 million",
+    "cause": "src/es_wasm_run.goose:1561 (w_exec) runs every instruction; 93% of the time.",
+    "proof": "profile and source",
+    "best": "half the time, a guess: the same steps as in interpreter-dispatch should help here",
+    "common": "some pages: databases, codecs, games. sql.js: 200,000 steps of a recursive query 2,108 ms against 140, grouping 30,000 rows 152 against 20",
+    "fix": "The leaner dispatch first. A compiler at run time is no longer possible, as the new version makes no machine code.",
+    "files": [
+      "src/es_wasm_run.goose"
+    ],
+    "lead": null,
+    "goose_now": 29.2,
+    "now": "worse",
+    "files_before": [
+      "src/es_wasm_run.goose",
+      "src/native/es_jit.c"
+    ],
+    "now_note": "Measured on bfw/perf-base2 (6a32e8e), which has no compiled code."
+  },
+  {
+    "id": "garbage-heap",
+    "title": "One small object that stays keeps the memory of a whole burst of garbage, and later collections walk all of it",
+    "kind": "memory",
+    "repro": "node tools/perf/findings/engine/kept-memory.mjs garbage",
+    "case": "MiB above the start after 8 rounds that each make garbage for a long task, collected after each",
+    "goose": 177,
+    "chromium": 1,
+    "unit": "MiB",
+    "growth": "flat after the first round: 38 to 40 MiB in 8 rounds",
+    "cause": "src/es_gc.goose:1676 (gc_sweep) never moves objects and only gives back the end of the store. After each task over 50 ms src/web/8-r-tasks.js:27 makes a performance entry, at the end of the store, and keeps it (up to 200). In long tasks with many small objects 894 of 1,190 ms went to 28 collections, median 31 ms, longest 96, and gc_sweep, which walks the whole store, was 37% of that.",
+    "proof": "experiment",
+    "best": "17 to 62 MiB, going up and down, with those entries not made; the time did not improve. The other half needs free slots to be reused.",
+    "common": "many pages: every page with long tasks makes these entries; the memory shows on pages that live long",
+    "fix": "Small: keep the numbers of long tasks and make the entry objects when a page asks for them, about 30 lines. Large: reuse free slots in the middle of the store. Could break: observers with `buffered`, and the identity of entries.",
+    "files": [
+      "src/web/8-r-tasks.js",
+      "src/es_gc.goose"
+    ],
+    "lead": "memory 9",
+    "goose_now": 40,
+    "now": "better",
+    "now_note": "Measured on bfw/perf-base2 (6a32e8e), which has no compiled code."
+  }
+]

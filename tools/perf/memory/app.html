@@ -1,0 +1,19 @@
+<!doctype html><title>Orders</title>
+<style>table{border-collapse:collapse}td{padding:2px 6px;border:1px solid #ccc}tr:nth-child(odd){background:#eee}.on{color:#145}</style>
+<button id=next>Next page</button> <span id=status></span><table id=t></table><script>
+// An ordinary page: a click loads other rows, sorts them and draws them with DOM calls.
+let page = 0;
+const t = document.getElementById('t'), status = document.getElementById('status');
+document.getElementById('next').addEventListener('click', () => {
+  page = (page + 1) % 7;
+  const rows = Array.from({length: 40}, (_, i) => ({id: page * 40 + i, name: 'Customer ' + (i * 7919 + page) % 97, sum: (i * 31 + page * 17) % 1000}));
+  rows.sort((a, b) => a.sum - b.sum);
+  t.replaceChildren(...rows.map(r => {
+    const tr = document.createElement('tr');
+    if (r.sum > 500) tr.className = 'on';
+    for (const v of [r.id, r.name, r.sum]) { const td = document.createElement('td'); td.textContent = v; tr.append(td); }
+    return tr;
+  }));
+  status.textContent = 'Page ' + page;
+});
+</script>

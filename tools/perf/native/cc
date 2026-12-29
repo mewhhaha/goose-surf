@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Stands in for clang in build.sh. The same code generation, plus symbols, line
+# tables, frame pointers and a log of what the JIT writes. See README.md.
+set -euo pipefail
+here=${KS_PERF_TOOL:?} names=${KS_PERF_NAMES:?}
+args=() extra=(-g1 -fno-omit-frame-pointer -mno-omit-leaf-frame-pointer)
+for a in "$@"; do
+  case "$a" in
+    -Wl,-s) continue ;;
+    -Wl,-s,*) a="-Wl,${a#-Wl,-s,}" ;;
+    # Folded functions would show up under each other's names.
+    -Wl,--icf=safe,*) a="-Wl,${a#-Wl,--icf=safe,}" ;;
+    unit-*.c|*/ks-engine.c|*/ks-serve.c) extra+=(-include "$names/names.h") ;;
+    src/native/es_jit.c)
+      python3 "$here/patch-jit.py" "$a" "$names/es_jit.c"
+      a="$names/es_jit.c" ;;
+  esac
+  args+=("$a")
+done
+exec "${KS_PERF_CC:-clang}" "${extra[@]}" "${args[@]}"

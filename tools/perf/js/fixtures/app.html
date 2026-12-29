@@ -1,0 +1,39 @@
+<!doctype html>
+<title>An application: render, events, styles, observers</title>
+<style>li.done{color:gray;text-decoration:line-through}ul{padding:0}.badge{display:inline-block;padding:2px 6px}</style>
+<input id="q"><ul id="list"></ul><p id="count"></p>
+<script>
+class Store extends EventTarget {
+  #items = [];
+  get items() { return this.#items; }
+  add(text) { this.#items.push({id: this.#items.length, text, done: false}); this.changed(); }
+  toggle(id) { this.#items[id] = {...this.#items[id], done: !this.#items[id].done}; this.changed(); }
+  changed() { this.dispatchEvent(new CustomEvent('change', {detail: this.#items.length})); }
+}
+const store = new Store(), list = document.getElementById('list'), rows = new Map();
+let mutations = 0;
+new MutationObserver(r => { mutations += r.length; }).observe(list, {childList: true, subtree: true, attributes: true});
+function row(item) {
+  const li = document.createElement('li'), badge = document.createElement('span');
+  li.dataset.id = item.id; badge.className = 'badge'; badge.textContent = '#' + item.id;
+  li.append(badge, item.text);
+  li.addEventListener('click', () => store.toggle(item.id));
+  return li;
+}
+function render() {
+  for (const item of store.items) {
+    let li = rows.get(item.id);
+    if (!li) { rows.set(item.id, li = row(item)); list.append(li); }
+    li.classList.toggle('done', item.done);
+    li.style.setProperty('opacity', item.done ? '0.5' : '1');
+  }
+  document.getElementById('count').textContent = `${store.items.filter(i => !i.done).length} left`;
+}
+store.addEventListener('change', render);
+for (let i = 0; i < 150; i++) store.add('Item ' + i);
+for (let i = 0; i < 150; i += 3) rows.get(i).click();
+let height = 0;
+for (const li of list.children) { li.style.paddingLeft = (li.dataset.id % 20) + 'px'; height += li.getBoundingClientRect().height; }
+const query = async () => { for (let i = 0; i < 40; i++) { await null; document.querySelectorAll(`li:nth-child(${i + 1}) .badge`); } };
+window.ready = query().then(() => [height, mutations]);
+</script>

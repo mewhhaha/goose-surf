@@ -1,0 +1,5 @@
+<!doctype html><meta charset="utf-8"><title>Inner</title>
+<style>body{margin:6px;font:13px Arial}td{border:1px solid #ccc;padding:2px 5px}</style><b id="n"></b><table id="t"></table><script>
+n.textContent = location.search;
+t.innerHTML = Array.from({length: 80}, (_, r) => '<tr>' + Array.from({length: 6}, (_, c) => `<td>${(r * 31 + c * 17) % 997}</td>`).join('') + '</tr>').join('');
+</script>

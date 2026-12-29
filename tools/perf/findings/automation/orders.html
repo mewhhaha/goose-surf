@@ -1,0 +1,10 @@
+<!doctype html><title>Orders</title><style>body{font:14px/1.5 sans-serif;margin:0;color:#222}header{background:#235;padding:12px}nav a{color:#fff}
+main{max-width:900px;margin:auto}table{width:100%;border-collapse:collapse}td,th{border-bottom:1px solid #ddd;padding:6px;text-align:left}
+tr:nth-child(even){background:#f6f8fa}button{border:1px solid #888;border-radius:4px;padding:4px 10px}</style>
+<header><nav aria-label=Main><a href=/>Home</a> <a href=/orders>Orders</a></nav></header>
+<main><h1>Orders</h1><form><label>Search <input name=q></label><label>Status <select name=s><option>Any<option>Open<option>Paid</select></label>
+<label><input type=checkbox name=late> Late only</label><button type=button>Add order</button></form>
+<p role=status>Ready</p><table><thead><tr><th>Number<th>Customer<th>Total<th></thead><tbody></tbody></table></main><script>
+const body=document.querySelector('tbody'),rows=+new URLSearchParams(location.search).get('rows')||200;
+body.innerHTML=Array.from({length:rows},(_,i)=>'<tr data-testid="row-'+i+'"><td>#'+(1000+i)+'</td><td>Customer '+i+'</td><td>'+(i*3.5).toFixed(2)+'</td><td><button aria-label="Open '+i+'">Open</button></td></tr>').join('');
+body.onclick=e=>{if(e.target.matches('button'))document.querySelector('[role=status]').textContent=e.target.getAttribute('aria-label')};</script>

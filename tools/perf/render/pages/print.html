@@ -1,0 +1,19 @@
+<!doctype html><meta charset="utf-8"><title>Printed report</title>
+<style>
+@page{size:A4;margin:18mm 14mm;@bottom-center{content:"Page " counter(page) " of " counter(pages)}}
+@page:first{margin-top:40mm}
+body{font:13px Arial;margin:16px}h2{break-after:avoid;color:#234}section{break-inside:auto}
+table{border-collapse:collapse;width:100%}td,th{border:1px solid #bbb;padding:3px 6px;text-align:left}thead{background:#345;color:#fff}
+.box{break-inside:avoid;border-radius:8px;box-shadow:0 2px 6px #0006;padding:8px;margin:8px 0;background:linear-gradient(90deg,#eef,#dfe8d8)}
+@media print{nav{display:none}h2{color:#000}.box{padding:4px}}
+</style><nav>Not on paper</nav><main></main><script>
+// Noise, so that the pictures in the file are not trivial to pack.
+const c = document.createElement('canvas'); c.width = 160; c.height = 90;
+const x = c.getContext('2d'), d = x.createImageData(160, 90);
+for (let p = 0, s = 7; p < 160 * 90; p++) { s = Math.imul(s, 1103515245) + 12345 & 0x7fffffff; d.data.set([p % 160, p / 160 * 2, s >> 16 & 63, 255], p * 4); }
+x.putImageData(d, 0, 0);
+const url = c.toDataURL();
+document.querySelector('main').innerHTML = Array.from({length: 12}, (_, s) => `<section><h2>Section ${s}</h2>
+<div class="box"><img src="${url}" width="160" height="90" alt=""> Résumé of section ${s}: Ελληνικά, кириллица, naïve.</div>
+<table><thead><tr><th>Item<th>Text<th>Sum</tr></thead>${Array.from({length: 45}, (_, r) => `<tr><td>${s}.${r}<td>The quick brown fox jumps over the lazy dog<td>${(r * 31 + s * 17) % 997}</tr>`).join('')}</table></section>`).join('');
+</script>

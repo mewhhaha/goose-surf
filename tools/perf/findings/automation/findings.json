@@ -1,0 +1,184 @@
+[
+  {
+    "id": "trace-screenshots",
+    "title": "Playwright tracing with screenshots makes each click about 0.5 s slower, because the JPEG encoder is slow",
+    "kind": "time",
+    "repro": "node tools/perf/findings/automation/trace.mjs   (the encoder alone: jpeg.mjs)",
+    "case": "10 clicks with tracing {screenshots: true}. Without tracing 637 ms on the new version, 499 in Chromium.",
+    "goose": 1276,
+    "chromium": 470,
+    "unit": "ms",
+    "growth": "Linear with the picture's pixels. One JPEG on the new version at 400x300, 800x600, 1280x720: 59, 278, 422 ms (old version 15, 44, 70; Chromium 17, 33, 46). PNG of the same page: 11, 14, 16 ms.",
+    "cause": "src/ks_image.goose:1319 (jpeg_encode) runs a plain matrix transform, 8 multiplications for each of 2 x 64 values, three times for every 8x8 block, at full colour resolution, also for blocks of one colour. The source is the same as before; the old C-based build compiled it to much faster code. The host's own figures (profileStages) put 172-202 of 189-214 ms of a tracing picture in encoding.",
+    "proof": "experiment",
+    "best": "A throwaway build that writes a block of a single colour directly, without the transform (about 15 lines): 5366 → 1809 ms for the traced clicks, one 1280x720 JPEG 422 → 122 ms. A fast 8-point transform (AAN) and half-resolution colour would come on top; not tried.",
+    "common": "many pages: `trace: on` and `on-first-retry` in Playwright, UI mode, anything that uses the screencast (video probably, not tested) or JPEG screenshots",
+    "fix": "Short cut for blocks of one colour first (15 lines, same output within rounding), then a fast transform (about 60 lines). Could break: exact bytes in tests that compare JPEG files.",
+    "files": [
+      "src/ks_image.goose"
+    ],
+    "lead": "playwright tracing",
+    "goose_now": 5366,
+    "now": "worse",
+    "files_before": [
+      "src/ks_image.goose"
+    ]
+  },
+  {
+    "id": "dom-methods-interpreted",
+    "title": "Every DOM method is a small JavaScript wrapper that is interpreted, so Playwright's searches through the page take 5 to 10 times as long as in Chromium",
+    "kind": "time",
+    "repro": "node tools/perf/findings/automation/steps.mjs --runs 5 getByRole getByText ariaSnapshot   (one call at a time: world.mjs)",
+    "case": "20 getByRole().click() with a 200-row table. 20 getByText count: 508 before, 1437 now, 128 Chromium. ariaSnapshot: 557, 979, 96.",
+    "goose": 2993.7,
+    "goose_now": 5294.4,
+    "now": "worse",
+    "chromium": 1000.9,
+    "unit": "ms",
+    "growth": "Linear with elements. Role clicks at 100, 200, 400 rows: 2983, 5294, 7651 ms; getByText 563, 1437, 2060; ariaSnapshot 603, 979, 1928.",
+    "cause": "src/web/2-dom.js:1259: getAttribute calls checkElementReceiver, then htmlNames, which asks $.ns and reads K.xmlDocs, then lc and str, then $.attr: about five interpreted calls and four crossings to the native side for one attribute. It takes 2700 ns against 40 in Chromium. nodeName, which does less, takes 815. parentElement (:367, 2250 ns) crosses twice. On the old version compiled code hid this in the page's own world, but not in the isolated world Playwright uses.",
+    "proof": "experiment",
+    "best": "With getAttribute reduced to one native call: 2700 → 865 ns, and 20 role clicks 4373 and 4117 → 3881 and 3821 ms (-7 to -11%, two runs each, alternating). ariaSnapshot gained nothing clear (935, 914 → 935, 884). So doing the same for one method gives a tenth at most; the rest is Playwright's own code being interpreted.",
+    "common": "every page: all scripts that read the DOM, and all Playwright locators",
+    "fix": "Let $.attr do the receiver check and the lower-casing natively, then do the same for parentElement, firstChild and hasAttribute. About 60 lines. Could break: error messages, elements from other documents, XML documents where names keep their case.",
+    "files": [
+      "src/web/2-dom.js",
+      "src/ks_web.goose"
+    ],
+    "lead": "playwright locators",
+    "files_before": [
+      "src/native/es_jit.c",
+      "src/es_jit.goose",
+      "src/web/2-dom.js"
+    ]
+  },
+  {
+    "id": "react-checkbox",
+    "title": "Clicking a checkbox React controls never fires onChange, so a test waits until its timeout (a bug, found because it cost 15 s a test)",
+    "kind": "hang",
+    "repro": "node tools/perf/findings/automation/checkbox.mjs",
+    "case": "A checkbox whose own `checked` property is watched, as React does it. Unit: change events the watcher recognised after one click.",
+    "goose": 0,
+    "chromium": 1,
+    "unit": "changes seen",
+    "growth": "Each affected test waits its full timeout, about 15 s in Vitest with default settings.",
+    "cause": "src/web/6-input.js:674-675 (672-673 on the old version) sets a.checked = !before through the element's own property. React has put its own setter there to remember the value; that setter then already knows the new value, and React decides nothing changed. Chromium changes the state inside, without calling the setter.",
+    "proof": "experiment",
+    "best": "Setting through the prototype's setter made a real React controlled checkbox work, in the page and in a frame.",
+    "common": "many pages: every React page with a controlled checkbox; radio buttons use the same path",
+    "fix": "Use the prototype's setter (or the native call behind it) at both places, for checkbox and radio and for the undo when the click is cancelled. About 5 lines, plus a test. Little to break.",
+    "files": [
+      "src/web/6-input.js"
+    ],
+    "lead": "vitest",
+    "goose_now": 0,
+    "now": "same",
+    "files_before": [
+      "src/web/6-input.js"
+    ]
+  },
+  {
+    "id": "frame-append-slow-path",
+    "title": "Building DOM in a same-origin frame always takes the slow way of inserting nodes; Vitest runs every test in such a frame",
+    "kind": "time",
+    "repro": "node tools/perf/findings/automation/frame.mjs   (in Vitest: vitest.mjs rows --runs 5, about 90 s, plus 30 s to install the first time)",
+    "case": "Building 400 rows inside a frame. The same loop in the page: 39-52 ms on the new version.",
+    "goose": 153,
+    "goose_now": 157,
+    "now": "same",
+    "chromium": 2,
+    "unit": "ms",
+    "growth": "A fixed extra per inserted node. The new version varied from 153 to 265 ms between runs.",
+    "cause": "src/web/2-dom.js:122-124: simpleTree allows the native append (tryAppend) only when !K.docs && !K.realms. Both are set as soon as the page has another document (1-core.js:24, 7-frames.js:317), so in a frame, and in its parent, every appendChild runs the whole of insertInto. The larger cost found in frames on the old version (see dropped.md) was in the JIT and is gone.",
+    "proof": "experiment",
+    "best": "Allowing the native append when both nodes belong to the same document: frame 157 and 265 → 108 and 102 ms, page unchanged. But the Vitest rows suite showed no gain: 13.15 s with, 10.67 and 13.95 s without. The suite varies too much to show a small one.",
+    "common": "many pages: Vitest browser mode, Storybook, any page with a same-origin iframe",
+    "fix": "About 3 lines: compare docOf(node) and docOf(parent) instead of refusing. Could break: a node that brings a shadow root or a custom element from another document.",
+    "files": [
+      "src/web/2-dom.js"
+    ],
+    "lead": "vitest",
+    "files_before": [
+      "src/web/2-dom.js"
+    ]
+  },
+  {
+    "id": "trace-snapshots",
+    "title": "Playwright's DOM snapshots while tracing cost about seven times what they cost in Chromium",
+    "kind": "time",
+    "repro": "node tools/perf/findings/automation/trace.mjs",
+    "case": "10 clicks with tracing {snapshots: true}. Without tracing 637 ms on the new version, 499 in Chromium.",
+    "goose": 1199,
+    "chromium": 574,
+    "unit": "ms",
+    "growth": "About +215 ms a click on 200 rows (old version +50, Chromium +7.5). Other sizes not measured. Snapshots walk every node, so expect it to grow with the page.",
+    "cause": "Playwright's visitNode walks the whole page before and after each action. In a profile it was 44% of the time and garbage collection 22%. Reading scrollTop and scrollLeft on each element goes to the native side through cachedMetrics (13%; src/web/2-dom.js:1367). That profile is from the old version; the same code is interpreted now. The shares were not measured again.",
+    "proof": "profile and source",
+    "best": "Answering scrollTop without a call for elements that cannot scroll saves up to 13% of traced time. The rest needs cheaper collection of short-lived objects. Neither tried. isolated-world-calls would not help: the snapshot code runs in the page's world.",
+    "common": "many pages: every traced Playwright test, UI mode",
+    "fix": "First the scroll reads: return 0 at once when the element has never scrolled. Small. Could break: scrollTop on an element scrolled by layout alone, such as column-reverse.",
+    "files": [
+      "src/web/2-dom.js"
+    ],
+    "lead": "playwright tracing",
+    "goose_now": 2790,
+    "now": "worse",
+    "files_before": [
+      "src/web/2-dom.js"
+    ]
+  },
+  {
+    "id": "typing-relayout",
+    "title": "Each typed key lays the whole page out again, so typing slows down as the page grows",
+    "kind": "time",
+    "repro": "node tools/perf/findings/automation/typing.mjs",
+    "case": "One key typed into an input above a table of 800 rows",
+    "goose": 41.28,
+    "chromium": 9.29,
+    "unit": "ms per key",
+    "growth": "Linear. 100, 200, 400, 800 rows on the new version: 15.8, 19.0, 32.5, 48.7 ms; old 13.3, 15.9, 24.4, 41.3; Chromium 5.9, 7.8, 8.1, 9.3.",
+    "cause": "src/web/6-input.js: editControl (:1617; caret :958) → caret() → $.touch() (src/ks_web.goose:2597), which marks everything as changed. revealCaret (:961) then asks $.metrics, which forces a full layout_pass (src/ks_layout.goose:420). flow_plain (:327) refuses to reuse earlier layout on pages with tables or flex boxes.",
+    "proof": "profile and source",
+    "best": "At 800 rows one key spends 15.9 ms in layout and 4.7 ms in restyling. layout_pass is 69% of the page process's CPU and style_update 17.5%. If only the input were done again a key could cost under 10 ms; not tried.",
+    "common": "many pages: any form, search box or editor on a page with a table or list; Playwright pressSequentially and Vitest userEvent",
+    "fix": "Let a value or caret change in a fixed-size text input mark only that control's own content. About 50 lines. Could break: textareas or inputs that size to their content, :placeholder-shown and similar selectors.",
+    "files": [
+      "src/web/6-input.js",
+      "src/ks_web.goose",
+      "src/ks_layout.goose"
+    ],
+    "lead": "playwright typing",
+    "goose_now": 48.71,
+    "now": "worse",
+    "files_before": [
+      "src/web/6-input.js",
+      "src/ks_web.goose",
+      "src/ks_layout.goose"
+    ]
+  },
+  {
+    "id": "modules-compiled-per-file",
+    "title": "The same modules are parsed and compiled again for every Vitest test file",
+    "kind": "time",
+    "repro": "node tools/perf/findings/automation/vitest.mjs react --runs 5   (shows the whole suite; the share comes from tools/perf/js)",
+    "case": "Compiling modules in one page process during a React suite of 20 test files: 226 modules. The whole suite: about 12.4 s against 7.1 s.",
+    "goose": 529,
+    "chromium": null,
+    "unit": "ms",
+    "growth": "Linear: files × modules each file loads, about 2.3 ms a module. The total was not measured again on the new version. One large module (react-dom, 1.2 MB of source) compiles in 34 ms on the old, 44 on the new, 27 in Chromium.",
+    "cause": "Each test file gets a new frame, and es_run.compile_module_source (src/es_run.goose:89) compiles from source each time. Only a hash is kept (mod_cache_hash, :81), no compiled code shared between frames of one process.",
+    "proof": "profile and source",
+    "best": "About 9% of the page's JavaScript time in this suite. Not tried.",
+    "common": "some pages: Vitest browser mode, and any site with several same-origin frames that load the same scripts",
+    "fix": "Keep the compiled code per source text in the process and make new function objects from it for each frame. Perhaps 100 lines. Could break: anything stored in the code object that belongs to one realm, such as inline caches and import.meta.",
+    "files": [
+      "src/es_run.goose"
+    ],
+    "lead": "vitest",
+    "goose_now": null,
+    "now": "same",
+    "files_before": [
+      "src/es_run.goose"
+    ]
+  }
+]

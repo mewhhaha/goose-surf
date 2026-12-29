@@ -1,0 +1,28 @@
+<!doctype html>
+<title>Workers of known cost</title>
+<body>
+<script>
+// Every spin takes the milliseconds it is given, whatever the machine. The page
+// sends 40 messages to the dedicated worker, which sends each one back.
+const answers = target => new Promise(yes => { target.onmessage = e => yes(e.data); });
+const row = i => ({id: i, name: 'row ' + i, tags: ['a', 'b', 'c'], at: {x: i, y: i * 2}});
+const rows = Array.from({length: 200}, (_, i) => row(i));
+let sending = 0;
+const send = (target, message) => { const t = performance.now(); target.postMessage(message); sending += performance.now() - t; };
+async function dedicated() {
+  const w = new Worker('workers.js', {name: 'echo'});
+  for (let i = 0; i < 40; i++) { send(w, {rows}); await answers(w); }
+  w.postMessage({spin: 30}); await answers(w);
+  w.postMessage({spin: 30}); await answers(w);
+}
+async function shared() {
+  const {port} = new SharedWorker('workers.js', 'counter');
+  port.postMessage({spin: 20}); await answers(port);
+}
+async function service() {
+  await navigator.serviceWorker.register('workers.js');
+  const {active} = await navigator.serviceWorker.ready;
+  active.postMessage({spin: 25}); await answers(navigator.serviceWorker);
+}
+window.ready = dedicated().then(shared).then(service).then(() => JSON.stringify({sending}));
+</script>
