@@ -1888,6 +1888,7 @@ root struct Es {
     names_used: dictionary<i64, i64> = dictionary<i64, i64> {},   // every id and name an element has had, and its first IdHolder
     names_bits: u64[16] = [0; 16],                                // 1024-bit 2-hash bloom filter of names_used keys for JIT NODE_DOC reads
     id_holders: IdHolder[>..] = [], free_holder: i64 = -1,
+    ids_upper: bool = false,                                     // has an id ever had a capital letter?
     keyframes: dictionary<i64, i64> = dictionary<i64, i64> {},   // @keyframes bodies by name
     try_values: CVal[>..] = [],
     try_last: dictionary<i64, TryResult> = dictionary<i64, TryResult> {},
