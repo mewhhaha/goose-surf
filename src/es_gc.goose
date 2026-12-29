@@ -2511,7 +2511,7 @@ fn gc_weight(es: const Es&) -> i64 {
 // its scripts.
 fn arrays_held(es: const Es&) -> i64 {
     return gc_weight(es) + es.boxes.len * 256 + es.b_ext.len * 512 + es.frags.len * 128 + es.ltext.len * 2 +
-        es.items.len * 192 + es.gt.len * 128 + es.tcells.len * 256 + es.styles.len * 128 + es.cvals.len * 32;
+        es.items.len * 192 + es.gt.len * 128 + es.tcells.len * 256 + es.styles.len * 128 + es.cvals.len * 32 + es.shrunk_px.len + es.drawn_rgba.len;
 }
 // To be called when they are about to shrink, with what else is let go.
 fn note_held(es: Es&, more: i64) { es.held_peak = max(es.held_peak, arrays_held(es) + more); }
