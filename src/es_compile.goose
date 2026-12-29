@@ -205,6 +205,10 @@ const OP_BREAK: i64 = 187; // patched breakpoint placeholder
 const OP_ARG_MAP: i64 = 188;  // args slot, slot to keep it in, mask of the shared elements
 const OP_ARG_LOAD: i64 = 189; // hops slot index: replace the parameter's value with the element
 const OP_ARG_SYNC: i64 = 190; // hops slot index: copy the value to the element, keep it
+// Before the tests of a switch: the number of words that follow, the way to the
+// end of the tests, the longest string, and a table with the hash of each case
+// and one more than the way to its test. The tests stay as they are.
+const OP_SWITCH: i64 = 191;
 
 // Binding kinds.
 const BK_VAR: i64 = 0;
@@ -3275,6 +3279,53 @@ recursive fn compile_for_in_of(c: Cs&, p: const Ps&, es: Es&, id: i64, label: i6
     c.targets.pop();
 }
 
+// Equal values have the same. Low bits choose where to look in the table, the others are kept in it.
+fn switch_hash(es: Es&, v: Val) -> i64 {
+    if v.k == VK_STR { return (str_hash(es, v.r) & 0x7FFFFFFF) as! i64; }
+    let bits = f64_bits(v.n + 0.0); // no -0
+    return (((bits ^ (bits >> 32)) * 0x9E3779B97F4A7C15) >> 33) as! i64;
+}
+// The value of a case that is a number or a string, else undefined.
+fn case_value(p: const Ps&, id: i64) -> Val {
+    let n = p.nodes[id];
+    if n.k == N_STR { return v_str(n.a); }
+    if n.k == N_NUM && n.a < 0 { return v_num(p.numbers[n.b]); }
+    if n.k == N_UNARY && n.a == P_MINUS && p.nodes[n.b].k == N_NUM && p.nodes[n.b].a < 0 { return v_num(-p.numbers[p.nodes[n.b].b]); }
+    return v_undef();
+}
+// Few cases are tried one by one as fast. Returns where in c.code the tests begin, or -1 without a table.
+fn begin_switch_table(c: Cs&, p: const Ps&, es: Es&, cases: i64, count: i64) -> i64 {
+    var keys: i64 = 0;
+    var longest: i64 = 0;
+    for i in count {
+        let test = p.nodes[p.lists[cases + i]].a;
+        if test < 0 { continue; }
+        let v = case_value(p, test);
+        if v.k == VK_UNDEF { return -1; }
+        if v.k == VK_STR { longest = max(longest, str_len(es, v.r)); }
+        keys += 1;
+    }
+    if keys < 4 { return -1; }
+    var size: i64 = 8;
+    while size * 2 < keys * 3 { size *= 2; }
+    emit3(c, OP_SWITCH, 2 + size * 2, -1, longest);
+    for _i in size * 2 { emit(c, 0); }
+    return c.code.len;
+}
+fn add_switch_case(c: Cs&, es: Es&, start: i64, words: i64, v: Val) {
+    let table = start - words;
+    let hash = switch_hash(es, v);
+    let mask = words / 2 - 1;
+    var i = hash & mask;
+    while c.code[table + i * 2 + 1] != 0 {
+        // The tests go on from the first of those that look the same.
+        if c.code[table + i * 2] == hash >> 16 { return; }
+        i = (i + 1) & mask;
+    }
+    c.code[table + i * 2] = hash >> 16;
+    c.code[table + i * 2 + 1] = c.code.len - start + 1;
+}
+
 recursive fn compile_switch(c: Cs&, p: const Ps&, es: Es&, id: i64, label: i64) {
     let n = p.nodes[id];
     compile_expr(c, p, es, n.a);
@@ -3324,15 +3375,19 @@ recursive fn compile_switch(c: Cs&, p: const Ps&, es: Es&, id: i64, label: i64) 
     // dispatch
     let jb = c.jstack.len;
     var default_idx: i64 = -1;
+    let op_at = c.code.len;
+    let tests = begin_switch_table(c, p, es, n.b, n.c);
     for i in n.c {
         let cn = p.nodes[p.lists[n.b + i]];
         if cn.a < 0 { default_idx = i; c.jstack.push(-1); continue; }
+        if tests >= 0 { add_switch_case(c, es, tests, tests - op_at - 4, case_value(p, cn.a)); }
         emit(c, OP_DUP);
         compile_expr(c, p, es, cn.a);
         emit(c, OP_SEQ);
         let j = emit_jump(c, OP_JT);
         c.jstack.push(j);
     }
+    if tests >= 0 { c.code[op_at + 2] = c.code.len - tests; }
     let jdefault = emit_jump(c, OP_JMP);
     for i in n.c {
         let cn = p.nodes[p.lists[n.b + i]];
