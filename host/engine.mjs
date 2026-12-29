@@ -422,7 +422,7 @@ export class Engine {
       this._tail = [];
       this._tailSize = 0;
       from = at + 1;
-      if (tooHeavy(line)) { this._crashed(); return; }
+      if (line.length > LINE_MAX || tooHeavy(line)) { this._crashed(); return; }
       // A bad line must not take those after it along.
       if (line.length) try { this._line(JSON.parse(line.toString())); } catch (error) { console.error('Uncaught', error?.stack ?? error); }
     }

@@ -127,6 +127,12 @@ def rss_kib(page):
     return int(status.split('VmRSS:')[1].split()[0])
 
 
+def rss_rise(samples):
+    # Measure the largest upward rise across ordered RSS samples so
+    # timed arena reclamation (give_back) dropping RSS is never flagged as a leak.
+    return max((samples[j] - samples[i] for i in range(len(samples)) for j in range(i, len(samples))), default=0)
+
+
 # Bundled scripts put many sibling closures under one large scope. A
 # separate copy of the outer bindings for every closure cost over 60 MiB
 # here, even though the entire input fits in 60 KiB.
@@ -298,7 +304,7 @@ with subprocess.Popen([engine, root / 'out/assets'], stdin=subprocess.PIPE,
             tables.append(rss_kib(page))
     print('24,000 cyclic Map/Set pairs, RSS (KiB) every four batches', tables)
     if len(sys.argv) == 1:
-        assert max(tables[1:]) - min(tables[1:]) < 8 * 1024, 'collection storage kept growing'
+        assert rss_rise(tables[1:]) < 8 * 1024, 'collection storage kept growing'
     scopes = []
     for i in range(40):
         result = exchange(page, t='cdp', id=100+i, method='Runtime.evaluate',
@@ -320,7 +326,7 @@ with subprocess.Popen([engine, root / 'out/assets'], stdin=subprocess.PIPE,
     assert resumed['value'] == [49,34], resumed
     print('80,000 temporary closures, RSS (KiB) every ten batches', scopes)
     if len(sys.argv) == 1:
-        assert max(scopes) - min(scopes) < 8 * 1024, 'closure environments kept growing'
+        assert rss_rise(scopes) < 8 * 1024, 'closure environments kept growing'
     # One small object that each task keeps must not hold the places of all the
     # garbage before it.
     kept = []
@@ -340,7 +346,7 @@ with subprocess.Popen([engine, root / 'out/assets'], stdin=subprocess.PIPE,
             kept.append(rss_kib(page))
     print('800,000 closures beside one kept array, RSS (KiB) every hundred batches', kept)
     if len(sys.argv) == 1:
-        assert max(kept) - min(kept) < 8 * 1024, 'one kept array held the object store'
+        assert rss_rise(kept) < 8 * 1024, 'one kept array held the object store'
     check = exchange(page, t='cdp', id=62, method='Runtime.evaluate',
                      params={'expression':'check()', 'returnByValue':True})
     assert check['value'] == [42, False, 2, 'value,a,b,c,e,f,g,self', 'mapped', 25, 38, 'preserved'], check
@@ -359,7 +365,7 @@ with subprocess.Popen([engine, root / 'out/assets'], stdin=subprocess.PIPE,
     assert secret['value'] == [101, 42], secret
     print(f'240,000 cyclic objects in {elapsed*1000:.1f} ms, RSS (KiB) every ten batches: {samples}')
     if len(sys.argv) == 1:
-        assert max(samples[2:]) - min(samples[2:]) < 8 * 1024, 'heap continued growing after warmup'
+        assert rss_rise(samples[2:]) < 8 * 1024, 'heap continued growing after warmup'
     # Slices alias backing storage. Preserve both ends of a string that
     # spans discarded blocks as well as native DOM and iterator references.
     exchange(page, t='cdp', id=150, method='Runtime.evaluate', params={'expression':"""
@@ -398,7 +404,7 @@ with subprocess.Popen([engine, root / 'out/assets'], stdin=subprocess.PIPE,
     assert shared['value'] == ['πabcd','xyππ','ππab',True], shared
     print('21.6 million temporary UTF-16 units, RSS (KiB) every ten batches', text_rss)
     if len(sys.argv) == 1:
-        assert max(text_rss) - min(text_rss) < 8 * 1024, 'temporary text kept growing'
+        assert rss_rise(text_rss) < 8 * 1024, 'temporary text kept growing'
     # Adjacent live short strings pin the boundary words of long ones.
     # Check exact ranges, including a slice surviving reuse of its source ID.
     exchange(page, t='cdp', id=501, method='Runtime.evaluate', params={'expression':"""
@@ -423,7 +429,7 @@ with subprocess.Popen([engine, root / 'out/assets'], stdin=subprocess.PIPE,
             boundaries.append(rss_kib(page))
     print('98,304 padded results with unaligned lengths, RSS (KiB)', boundaries)
     if len(sys.argv) == 1:
-        assert max(boundaries[1:]) - min(boundaries[1:]) < 4096, 'discarded padding accumulated'
+        assert rss_rise(boundaries[1:]) < 4096, 'discarded padding accumulated'
     # Different wrappers and equal tails exercise both creation orders.
     # Keep an unequal string with the same suffix and a live interior slice.
     exchange(page, t='cdp', id=561, method='Runtime.evaluate', params={'expression':"""
@@ -467,7 +473,7 @@ with subprocess.Popen([engine, root / 'out/assets'], stdin=subprocess.PIPE,
             repeated.append(rss_kib(page))
     print('160,000 recurring transforms, RSS (KiB) every eight batches', repeated)
     if len(sys.argv) == 1:
-        assert max(repeated) - min(repeated) < 8 * 1024, 'recurring text kept growing'
+        assert rss_rise(repeated) < 8 * 1024, 'recurring text kept growing'
     # Module imports an i32 -> i32 callback and exports a forwarding
     # function, one page of linear memory and a two-slot externref table.
     # Run last so a regression disabling collection cannot mask other cases.
@@ -499,7 +505,7 @@ with subprocess.Popen([engine, root / 'out/assets'], stdin=subprocess.PIPE,
     assert result['value'] == [42,4096,67], result
     print('128,000 cyclic objects beside a live Wasm instance, RSS (KiB)', wasm_rss)
     if len(sys.argv) == 1:
-        assert max(wasm_rss) - min(wasm_rss) < 8 * 1024, 'WebAssembly instance blocked collection'
+        assert rss_rise(wasm_rss) < 8 * 1024, 'WebAssembly instance blocked collection'
     # Leave gaps before each live range. Preserve a view across suspension,
     # an imported memory, a transferred canvas and two detached DOM trees.
     exchange(page, t='cdp', id=350, method='Runtime.evaluate', params={'expression':"""
@@ -621,7 +627,7 @@ with subprocess.Popen([engine, root / 'out/assets'], stdin=subprocess.PIPE,
     assert result['value'] == [21,22,23,24,[25,26,65536,27,28,0,38,0,0,37,0,True,1,39,0,40],42,7,255,255], result
     print('Temporary buffers, Wasm memories and canvases, RSS (KiB)', samples)
     if len(sys.argv) == 1:
-        assert max(samples[2:]) - min(samples[2:]) < 8 * 1024, 'native storage retained'
+        assert rss_rise(samples[2:]) < 8 * 1024, 'native storage retained'
     # A constructor may instantiate a nested function for the first time
     # after newer, unreachable compilation units have been reclaimed.
     exchange(page, t='cdp', id=400, method='Runtime.evaluate', params={'expression':"""
@@ -651,7 +657,7 @@ with subprocess.Popen([engine, root / 'out/assets'], stdin=subprocess.PIPE,
     assert result['value'] == [42.25,17.5,True], result
     print('18,000 temporary functions beside live nested and suspended code, RSS (KiB)', samples)
     if len(sys.argv) == 1:
-        assert max(samples[2:]) - min(samples[2:]) < 8 * 1024, 'generated code retained'
+        assert rss_rise(samples[2:]) < 8 * 1024, 'generated code retained'
     # Keep names alive through different owners after the installing code
     # has been discarded. A later script must still resolve the global
     # lexical binding, the property name and the escaped CSS class.
@@ -705,7 +711,7 @@ with subprocess.Popen([engine, root / 'out/assets'], stdin=subprocess.PIPE,
     assert result['value'] == [42,42], result
     print('48,000 dropped promise chains beside live promises, RSS (KiB)', chains)
     if len(sys.argv) == 1:
-        assert max(chains) - min(chains) < 8 * 1024, 'completed promise chains kept growing'
+        assert rss_rise(chains) < 8 * 1024, 'completed promise chains kept growing'
 
 # Tokenizing the same line used to retain a new string record for each
 # field, character and capture even after the arrays became unreachable.
@@ -735,7 +741,7 @@ with subprocess.Popen([engine, root / 'out/assets'], stdin=subprocess.PIPE,
             tokens.append(rss_kib(page))
     print('32,000 repeated delimited rows, RSS (KiB) every eight batches', tokens)
     if len(sys.argv) == 1:
-        assert max(tokens) - min(tokens) < 8 * 1024, 'repeated fields kept growing'
+        assert rss_rise(tokens) < 8 * 1024, 'repeated fields kept growing'
     page.stdin.close()
     assert page.wait(timeout=10) == 0
 
@@ -785,7 +791,7 @@ with subprocess.Popen([engine, root / 'out/assets'], stdin=subprocess.PIPE,
     assert result['value'] == 42, result
     print('19,200 discarded generators and awaits, RSS (KiB) every four batches', frames)
     if len(sys.argv) == 1:
-        assert max(frames[2:]) - min(frames[2:]) < 8 * 1024, 'suspended frames kept growing'
+        assert rss_rise(frames[2:]) < 8 * 1024, 'suspended frames kept growing'
     page.stdin.close()
     assert page.wait(timeout=10) == 0
 
@@ -828,7 +834,7 @@ with subprocess.Popen([engine, root / 'out/assets'], stdin=subprocess.PIPE,
     assert result['value'] == ['TEM-11234', 'TEM-11234', 'EM-11234', 'ITEM-11234', '-11234'], result
     print('38,400 distinct short labels, RSS (KiB) every four batches', labels)
     if len(sys.argv) == 1:
-        assert max(labels[1:]) - min(labels[1:]) < 8 * 1024, 'short labels kept growing'
+        assert rss_rise(labels[1:]) < 8 * 1024, 'short labels kept growing'
     page.stdin.close()
     assert page.wait(timeout=10) == 0
 
@@ -874,7 +880,7 @@ with subprocess.Popen([engine, root / 'out/assets'], stdin=subprocess.PIPE,
     assert result['value'] == [42, [2,'c'], 2, 'saved', 'r', True], result
     print('3,840 sets of promise combinators and revocable proxies, RSS (KiB)', callbacks)
     if len(sys.argv) == 1:
-        assert max(callbacks[1:]) - min(callbacks[1:]) < 8 * 1024, 'completed callbacks kept growing'
+        assert rss_rise(callbacks[1:]) < 8 * 1024, 'completed callbacks kept growing'
     page.stdin.close()
     assert page.wait(timeout=10) == 0
 

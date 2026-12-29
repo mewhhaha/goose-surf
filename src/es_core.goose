@@ -4864,8 +4864,8 @@ fn el_reserve(es: Es&, obj: i64, n: i64) {
     while cap < n { cap *= 2; }
     let el_start: i64 = es.objs[obj].el_start;
     let cur_els = els_len(es);
-    // Extend in place if at the end of the arena.
-    if el_start + el_cap == cur_els && el_cap > 0 {
+    // Extend in place if at the end of the arena (and above the pinned base).
+    if el_start >= es.gc_base_els && el_start + el_cap == cur_els && el_cap > 0 {
         let new_end = el_start + cap;
         if es.jit_live_els >= 0 && new_end <= es.els.len {
             for k in cur_els..new_end { es.els[k] = PV_HOLE; }

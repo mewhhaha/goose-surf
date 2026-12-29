@@ -965,7 +965,10 @@ K.enterFrame = f => {
     K.constructing = embedder.constructing;
     K.frameParent = embedder;
     K.framePlace = $.embedder()[1];
-    // Observers can be older than the frame.
+    // Observers and shared tree flags can be older than the frame.
+    domWatch[4] = !!treeState.editLog;
+    domWatch[5] = !!treeState.faceReactions;
+    domWatch[6] = !!treeState.prefixes;
     watches.doms.add(domWatch);
     tellWatched();
   } else {

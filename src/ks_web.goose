@@ -1575,7 +1575,7 @@ fn initial_text(es: Es&, w: const OwnWindow&, parent: i64, text: Val) -> bool {
     if w.ws < 0 || parent < 0 || text.k != VK_STR ||
         es.nodes[parent].kind != NK_ELEMENT { return false; }
     let tag = es.nodes[parent].name;
-    if es.nodes[parent].ns == 0 && (tag == A_STYLE || tag == A_SCRIPT || tag == A_TEXTAREA) { return false; }
+    if tag == A_STYLE || tag == A_SCRIPT || (es.nodes[parent].ns == 0 && tag == A_TEXTAREA) { return false; }
     // A slot shows its own text when it is given nothing else.
     if nd_shadow(es, parent) >= 0 || tag == A_SLOT { return false; }
     if es.realms.len > 1 && !own_root(es, w, node_root(es, parent)) { return false; }
