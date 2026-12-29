@@ -84,12 +84,14 @@ try {
     const tab = await browser.newPage();
     const events = `<script>said = []; for (const type of ['load', 'error']) addEventListener(type, e =>
       said.push(type + ' ' + (e.target.localName ?? 'window')), true)</script>`;
+    const kana = files['/kana-header.js']; // larger answers go another way to the page
+    files['/large.js'] = {...kana, body: Buffer.concat([kana.body, Buffer.alloc(1000, ' ')])};
     files['/broken'] = page('<meta charset=utf-8>' + events + '<script src=/kana-header.js></script>'.repeat(2)
-      + '<script charset=shift_jis defer src=/kana.js></script><link rel=stylesheet href=/kana.css><iframe src=/russian.html></iframe>');
+      + '<script src=/large.js></script><script charset=shift_jis defer src=/kana.js></script><link rel=stylesheet href=/kana.css><iframe src=/russian.html></iframe>');
     await tab.goto(base + '/broken', {timeout: 5000});
     const said = await tab.evaluate('said');
     assert.equal(said.at(-1), 'load window');
-    assert.deepEqual(said.filter(x => x.startsWith('error')).sort(), ['error link', 'error script', 'error script', 'error script']);
+    assert.deepEqual(said.filter(x => x.startsWith('error')).sort(), ['error link', ...Array(4).fill('error script')]);
     await assert.rejects(tab.goto(base + '/russian.html', {timeout: 5000}), /ERR_FAILED/);
     await browser.close();
     console.log('ok text that cannot be read is an error');

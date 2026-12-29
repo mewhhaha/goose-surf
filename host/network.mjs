@@ -2740,9 +2740,7 @@ export class PageNetwork {
     const r = response || await this.load(frame, { ...o, control: abort, part, sourceSite, asker, hops, follow:hops && follow, required:undefined,
       navigation:undefined, loaderId:undefined, requestId:undefined, referer:undefined, bypassWorkers:undefined, // the host's own
       body: o.body && Buffer.from(o.body, 'latin1') });
-    // Text that can't be read fails its own load. Without an answer the page
-    // would wait for it for ever.
-    try { return this.#finishLoadForPage(frame, o, r, allowCachedBody, hops); } catch { return { error: 'net::ERR_FAILED', hops, timed: r.timed }; }
+    return this.#finishLoadForPage(frame, o, r, allowCachedBody, hops);
   }
   #finishLoadForPage(frame, o, r, allowCachedBody, hops) {
     if (r.error) return { error: r.error, hops, timed: r.timed };
@@ -2763,14 +2761,21 @@ export class PageNetwork {
       if (r.bytes?._initialRaw) r.bytes.dropInitialRaw();
       return { ...out, headers: [] }; // only fills the cache
     }
-    if (o.kind === 'image') {
-      out.mime = r.mime;
-      [out.width, out.height] = imageSize(r.bytes, r.mime);
-    }
     const isBin = o.kind === 'fetch' || o.kind === 'xhr' || o.kind === 'image' || o.kind === 'font' || (o.kind === 'module' && r.mime === 'application/wasm');
-    if (allowCachedBody && r.bytes.length >= 256 && typeof Process !== 'undefined' && Process.cacheBody)
-      return this.#withCachedBody(frame, o, r, out, isBin);
-    return this.#inlineBody(frame, o, r, out, isBin);
+    // Text that can't be read fails its own load. Without an answer the page
+    // would wait for it for ever.
+    try {
+      if (o.kind === 'image') {
+        out.mime = r.mime;
+        [out.width, out.height] = imageSize(r.bytes, r.mime);
+      }
+      if (allowCachedBody && r.bytes.length >= 256 && typeof Process !== 'undefined' && Process.cacheBody)
+        return this.#withCachedBody(frame, o, r, out, isBin);
+      return this.#inlineBody(frame, o, r, out, isBin);
+    } catch {
+      if (r.bytes?._initialRaw) r.bytes.dropInitialRaw();
+      return { error: 'net::ERR_FAILED', hops, timed: r.timed };
+    }
   }
   #tryRawBodyHandle(o, r, alwaysUtf8) {
     if (r.bytes._rawHandle > 0) {
