@@ -3022,7 +3022,8 @@ fn jit_get_prop_fill(es: Es&, u: u64, ic_idx: i64, world: i64) -> u64, bool {
     }
     if cls == OC_NODE && world_off(world) == 0 &&
        (es.objs[o].b <= 0 || (es.objs[o].b == NODE_DOC && (es.names_used.count == 0 || !es.names_used.contains(key)))) {
-        if es.objs[o].count == 0 && es.objs[o].seed_idx < 0 {
+        // A document always has a property of its own, `location`.
+        if es.objs[o].seed_idx < 0 && (es.objs[o].count == 0 || own_prop(es, o, key) < 0) {
             let proto: i64 = es.objs[o].proto;
             let lver = lookup_ver(es);
             if es.jit_ic[ic_idx].ver == lver && es.jit_ic[ic_idx].obj == proto && es.jit_ic[ic_idx].kind == 9 {
