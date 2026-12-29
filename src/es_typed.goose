@@ -317,15 +317,15 @@ fn typed_put(es: Es&, o: i64, i: i64, x: f64) {
     typed_write_num(es, base + i * size, k, x);
 }
 
-// ToBigInt: the atom.
+// ToBigInt: the r of the value.
 recursive fn to_bigint(es: Es&, v: Val) -> i64, bool {
     let p, ok = to_primitive(es, v, 1);
     if !ok { return 0, false; }
     if p.k == VK_BIG { return p.r, true; }
-    if p.k == VK_BOOL { if p.r != 0 { return big_one(es), true; } return atom(es, "0"), true; }
+    if p.k == VK_BOOL { if p.r != 0 { return BIG_ONE, true; } return BIG_ZERO, true; }
     if p.k == VK_STR {
-        let b = big_parse(es, p.r);
-        if b >= 0 { return b, true; }
+        let b, whole = big_parse(es, p.r);
+        if whole { return b, true; }
     }
     if p.k == VK_SYM { throw_type(es, "Cannot convert Symbol() to a BigInt"); return 0, false; }
     let s, ok2 = to_string(es, p);
