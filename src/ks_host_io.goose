@@ -9,6 +9,7 @@ import os;
 import std;
 import binary;
 import json;
+import ks_json_parse;
 import slice_pool;
 import slice_pool_internal;
 
@@ -2235,8 +2236,8 @@ fn mkdir_p(path: const u8[:], mode: i64) -> bool {
 fn handle_download(data: const u8[:]) -> i64 {
     var doc: json::Node[>..] = [];
     var dec: u8[>..] = [];
-    let root, err = json::parse(data, doc, dec);
-    if err.len > 0 || !root { return -1; }
+    let root, parsed = ks_json_parse(data, doc, dec);
+    if !parsed || !root { return -1; }
     let dn = json::member(root, "dir");
     if !dn { return -1; }
     let fn_n = json::member(root, "file");
