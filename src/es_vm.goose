@@ -4616,7 +4616,7 @@ recursive fn run_loop(es: Es&, floor: i64, can_pause: bool) -> i64 {
                 let u2 = es.env_vals[env_start + s2];
                 if u1 < PV_TAG && u2 < PV_TAG {
                     es.env_vals[env_start + s1] = val_pack_num(f64_from(u1) + f64_from(u2));
-                    if es.code[pc] == OP_JMP && turns > 0 && es.gc_retired < RETIRED_FRAME_LIMIT {
+                    if es.code[pc] == OP_JMP && turns > 0 && es.gc_retired < RETIRED_FRAME_LIMIT && !limbs_due(es) {
                         turns -= 1;
                         let tw = es.code[pc + 1] as i64;
                         if tw < CODE_WIDE { pc = code_base + tw; }
@@ -4635,7 +4635,7 @@ recursive fn run_loop(es: Es&, floor: i64, can_pause: bool) -> i64 {
                 let u2 = es.env_vals[env_start + s2];
                 if u1 < PV_TAG && u2 < PV_TAG {
                     es.env_vals[env_start + s1] = val_pack_num(f64_from(u1) - f64_from(u2));
-                    if es.code[pc] == OP_JMP && turns > 0 && es.gc_retired < RETIRED_FRAME_LIMIT {
+                    if es.code[pc] == OP_JMP && turns > 0 && es.gc_retired < RETIRED_FRAME_LIMIT && !limbs_due(es) {
                         turns -= 1;
                         let tw = es.code[pc + 1] as i64;
                         if tw < CODE_WIDE { pc = code_base + tw; }
@@ -5174,7 +5174,7 @@ recursive fn run_loop(es: Es&, floor: i64, can_pause: bool) -> i64 {
                             es.sp -= 1;
                             es.env_vals[env_start + sw] = val_pack_num(res);
                             pc += 2;
-                            if es.code[pc] == OP_JMP && turns > 0 && es.gc_retired < RETIRED_FRAME_LIMIT {
+                            if es.code[pc] == OP_JMP && turns > 0 && es.gc_retired < RETIRED_FRAME_LIMIT && !limbs_due(es) {
                                 turns -= 1;
                                 let tw = es.code[pc + 1] as i64;
                                 if tw < CODE_WIDE { pc = code_base + tw; }
@@ -5274,7 +5274,7 @@ recursive fn run_loop(es: Es&, floor: i64, can_pause: bool) -> i64 {
                 let next = exec_seq_op(es, a, b, false, pc, code_base);
                 if next < pc {
                     turns -= 1;
-                    if turns < 0 { due = true; ok = false; }
+                    if turns < 0 || limbs_due(es) { due = true; ok = false; }
                 }
                 pc = next;
             },
@@ -5284,7 +5284,7 @@ recursive fn run_loop(es: Es&, floor: i64, can_pause: bool) -> i64 {
                 let next = exec_seq_op(es, a, b, true, pc, code_base);
                 if next < pc {
                     turns -= 1;
-                    if turns < 0 { due = true; ok = false; }
+                    if turns < 0 || limbs_due(es) { due = true; ok = false; }
                 }
                 pc = next;
             },
@@ -5448,7 +5448,7 @@ recursive fn run_loop(es: Es&, floor: i64, can_pause: bool) -> i64 {
                     if skip > 0 { es.env_vals[slot] = val_pack_num(f64_from(u) + 1.0); pc += skip; }
                     else { es.env_vals[slot] = val_pack_num(f64_from(u) - 1.0); pc -= skip; }
                     // Keep the normal back edge when retired documents need collection.
-                    if es.code[pc] == OP_JMP && turns > 0 && es.gc_retired < RETIRED_FRAME_LIMIT {
+                    if es.code[pc] == OP_JMP && turns > 0 && es.gc_retired < RETIRED_FRAME_LIMIT && !limbs_due(es) {
                         turns -= 1;
                         let tw = es.code[pc + 1] as i64;
                         pc = code_base + (if tw < CODE_WIDE { tw } else { code_wide(es, pc + 1, tw) });
@@ -5465,7 +5465,7 @@ recursive fn run_loop(es: Es&, floor: i64, can_pause: bool) -> i64 {
                 }
                 if next < pc {
                     turns -= 1;
-                    if turns < 0 { due = true; ok = false; }
+                    if turns < 0 || limbs_due(es) { due = true; ok = false; }
                 }
                 pc = next;
             },
@@ -5493,7 +5493,7 @@ recursive fn run_loop(es: Es&, floor: i64, can_pause: bool) -> i64 {
                     }
                     if next < pc {
                         turns -= 1;
-                        if turns < 0 { due = true; ok = false; }
+                        if turns < 0 || limbs_due(es) { due = true; ok = false; }
                     }
                     pc = next;
                 } else { pc += 1; }
@@ -5896,7 +5896,7 @@ recursive fn run_loop(es: Es&, floor: i64, can_pause: bool) -> i64 {
             turns = LOOP_TURNS;
             if !es.gc_host && !es.loading_prelude && es.gc_floor > 0 {
                 if limit == 0 { limit = task_limit(es); }
-                else if gc_weight(es) >= limit {
+                else if gc_weight(es) >= limit || limbs_due(es) {
                     es.frames[fi].pc = pc;
                     es.frames[fi].env = env;
                     limit = gc_task(es, before);

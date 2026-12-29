@@ -42,6 +42,7 @@ fn gc_budget(es: Es&) {
     let byte_slack = if es.gc_host { 8388608 } else { 4194304 };
     es.gc_byte_next = es.bytes.len + max(byte_slack, es.bytes.len / 4);
     es.gc_limb_next = es.big_limbs.len + max(1048576, es.big_limbs.len);
+    limbs_seen(es);
 }
 // Pre-hash pre-fork strings, resolve twins, and deduplicate identical UTF-16
 // storage without changing any string ID. Keeps pre-fork Str pages read-only.
@@ -2489,7 +2490,12 @@ fn task_limit(es: const Es&) -> i64 {
     let used = gc_weight(es);
     return used + task_slack(used);
 }
+// One operation can add megabytes of limbs, so a script can't wait for its turns
+// or calls to run out before it looks at them.
+fn limbs_due(es: const Es&) -> bool { return es.big_limbs.len >= es.gc_limb_due; }
+fn limbs_seen(es: Es&) { es.gc_limb_due = es.big_limbs.len + task_slack(es.big_limbs.len * 4) / 4; }
 fn gc_unpin(es: Es&, base: HeapMark) {
+    limbs_seen(es);
     es.gc_pinned = false;
     es.gc_pin = HeapMark {};
     es.gc_base_props = base.props;
@@ -2579,10 +2585,10 @@ fn gc_task(es: Es&, since: HeapMark) -> i64 {
     let used = gc_weight(es);
     return gc_after_sweep(weight, used, es.gc_spare);
 }
-fn call_pace(es: const Es&) -> CallPace { return CallPace { objs: objs_len(es), els: els_len(es) }; }
+fn call_pace(es: const Es&) -> CallPace { return CallPace { objs: objs_len(es), els: els_len(es), limbs: es.big_limbs.len }; }
 fn between_calls(es: Es&, pace: CallPace&) {
     pace.left -= 1;
-    if pace.left > 0 && objs_len(es) - pace.objs < 16384 && els_len(es) - pace.els < 131072 { return; }
+    if pace.left > 0 && objs_len(es) - pace.objs < 16384 && els_len(es) - pace.els < 131072 && es.big_limbs.len - pace.limbs < 1048576 { return; }
     pace_check(es, pace);
 }
 // New values take the places of dead ones. Before a mark that would make them
@@ -2619,6 +2625,7 @@ fn pace_check(es: Es&, pace: CallPace&) {
     pace.weight = gc_weight(es);
     pace.objs = objs_len(es);
     pace.els = els_len(es);
+    pace.limbs = es.big_limbs.len;
 }
 const RE_ROOM: i64 = 65536;
 // A page can make a new pattern for every search. Drop all compiled patterns

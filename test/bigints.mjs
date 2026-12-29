@@ -141,6 +141,14 @@ const waves = () => {
   }
   return made + last.join();
 };
+// Numbers of 2 MiB. Neither the loop nor what reduce runs calls anything else.
+const huge = () => {
+  const x = (1n << 2n ** 24n) - 1n;
+  let y = 0n;
+  for (let i = 0; i < 300; i++) { y = y + x; y = y ^ x; y = y - x; y = -y; y = y & x; }
+  const z = Array.from({length: 300}, () => 0).reduce(z => (-((z + x) ^ x) - x) & x, 0n);
+  return String(y % 1000000007n) + String(z % 1000000007n);
+};
 const limits = () => [() => 1n << 2n ** 30n, () => 1n << 2n ** 70n, () => 2n ** 2n ** 40n, () => { const x = 1n << 2n ** 29n + 5n; return x * x; }, () => BigInt.asUintN(2 ** 53 - 1, -5n)]
   .map(f => { try { return typeof f(); } catch (e) { return e.name; } }).join();
 // A frame and a worker have their own heaps or their own seeds.
@@ -191,6 +199,9 @@ try {
 
   assert.equal(await page.evaluate(limits), 'RangeError,RangeError,RangeError,RangeError,RangeError');
   console.log('ok numbers that are too large are refused');
+
+  assert.equal(await page.evaluate(huge), huge());
+  console.log('ok many huge numbers fit one after another');
 
   const used = async () => { await collect(); return (await cdp.send('Runtime.getHeapUsage')).usedSize; };
   await page.evaluate(churn, [2000, 3n ** 40n]);

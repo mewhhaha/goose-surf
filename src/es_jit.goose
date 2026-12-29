@@ -3409,6 +3409,14 @@ recursive fn jit_exec(
             continue;
         }
 
+        if limbs_due(es) {
+            if !es.gc_host && !es.loading_prelude && es.gc_floor > 0 {
+                let sfp = jit_sync_frames(es, fn_id, jpc, cur_fobj, cur_world, cur_outer_env, cur_this_u, cur_argc, cur_osr_env, rbase, rfp, base_jfp);
+                limit = gc_task(es, before);
+                jit_unsync_frames(es, sfp, cur_outer_env, cur_osr_env);
+            } else { limbs_seen(es); }
+        }
+
         // Dispatch the single slow/external instruction that exited jit_run_hot!
         let w = es.jit_ops[jpc];
         let cur_jpc = jpc;
