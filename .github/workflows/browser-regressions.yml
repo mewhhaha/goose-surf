@@ -139,6 +139,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/queue-operations.mjs
           KS_HOST=out/ks-serve timeout 60s node test/queue-operations.mjs
+      - &many_properties
+        name: Check objects with few and many properties on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/many-properties.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/many-properties.mjs
       - &structured_clones
         name: Check structured clones of random values and their cost on both hosts
         env:
@@ -2750,6 +2757,7 @@ jobs:
       - *select_tests
       - *gc
       - *queue_operations
+      - *many_properties
       - *structured_clones
       - *structured_clones
       - *worker_bytes
