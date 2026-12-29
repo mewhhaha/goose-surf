@@ -886,7 +886,7 @@ class ShadowRoot extends DocumentFragment {
   get serializable() { return !!shadowOptions(this)?.serializable; }
   get referenceTarget() { return this[SROOT]?.referenceTarget ?? null; }
   set referenceTarget(v) { if (this[SROOT]) { this[SROOT].referenceTarget = v === null ? null : str(v); K.retargets = true; } }
-  get innerHTML() { return $.html(this, false, htmlScripting(this)); }
+  get innerHTML() { return K.xmlDocs && isXML(docOf(this)) ? K.xmlOf(this, false) : $.html(this, false, htmlScripting(this)); }
   set innerHTML(v) { setHTML(this, this, v, 'ShadowRoot innerHTML'); }
   getHTML(options) { return htmlWith(this, options); }
   get activeElement() { let a = $.focus(); while (a) { const r = $.root(a); if (r === this) return a; a = $.kind(r) === 11 ? $.hostOf(r) : null; } return null; }

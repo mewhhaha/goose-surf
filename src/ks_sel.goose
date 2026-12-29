@@ -1498,7 +1498,7 @@ fn is_css_space(c: i64) -> bool { return c == 32 || c == 9 || c == 10 || c == 13
 fn sel_attr(es: const Es&, n: i64, lower: i64, op: i64, val: i64, d: i64) -> bool {
     // Connected nodes follow their current document, even after adoption.
     let html = es.nodes[n].ns == 0 && (!es.has_xml_docs ||
-        (es.nodes[node_root(es, n)].state & (NS_XML_DOC as u16)) == 0);
+        (es.nodes[node_outer_root(es, n)].state & (NS_XML_DOC as u16)) == 0);
     var name = lower;
     if !html { name = d / 256; }
     let ci = (d & AS_FOLD) != 0 || ((d & AS_HTML) != 0 && html);
@@ -2370,7 +2370,7 @@ recursive fn text_dir(es: Es&, n: i64) -> i64 {
 }
 // Does a type selector match element n in any letter case?
 fn tag_folds(es: const Es&, n: i64) -> bool {
-    return es.nodes[n].ns == 0 && (!es.has_xml_docs || (es.nodes[node_root(es, n)].state & (NS_XML_DOC as u16)) == 0);
+    return es.nodes[n].ns == 0 && (!es.has_xml_docs || (es.nodes[node_outer_root(es, n)].state & (NS_XML_DOC as u16)) == 0);
 }
 recursive fn sel_simple(es: Es&, n: i64, at: i64, scope: i64) -> bool {
     let a = es.sel[at + 1];
