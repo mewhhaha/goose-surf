@@ -2206,6 +2206,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/quirks-restyles.mjs
           KS_HOST=out/ks-serve timeout 60s node test/quirks-restyles.mjs
+      - &quirks_lookups
+        name: Check names in scripts without a doctype on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/quirks-lookups.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/quirks-lookups.mjs
       - &has_answers
         name: Check that :has() restyles what it changes, and nothing else, on both hosts
         env:
@@ -2920,6 +2927,7 @@ jobs:
       - *parent_class_rules
       - *quirks_names
       - *quirks_restyles
+      - *quirks_lookups
       - *has_answers
       - *sibling_places
       - *compiled_results
