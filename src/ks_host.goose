@@ -7,12 +7,12 @@ import es_regex;
 import es_run;
 import es_gc;
 import es_jit;
+import ks_discard;
 import ks_encoding;
 import ks_prelude;
 import ks_prelude_io;
 import ks_host_io;
 import ks_linux;
-import ks_discard;
 import os;
 
 fn host_leaf(es: Es&, op: i64, base: i64, argc: i64) -> bool { return false; }
