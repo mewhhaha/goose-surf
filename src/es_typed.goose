@@ -907,10 +907,10 @@ recursive fn native_bytes(es: Es&, id: i64, ab: i64, argc: i64) -> Val, bool {
         for i in size { es.units[u0 + i] = es.bytes[st + i] as u16; }
         return v_str(js_tail(es, u0)), true;
     }
-    if id == 1751 { // bytesToText(Uint8Array, 0 base64 | 1 base64url | 2 hex, leave the padding out)
+    if id == 1820 { // bytesToText(Uint8Array, 0 base64 | 1 base64url | 2 hex, leave the padding out)
         return bytes_to_text(es, a0.r, a1.n as! i64, truthy(es, a2)), true;
     }
-    if id == 1752 { // bytesFromText(text, as above, 0 loose | 1 strict | 2 stop before a partial chunk, Uint8Array to fill or the prototype for a new buffer): [units read, bytes written, right, buffer]
+    if id == 1821 { // bytesFromText(text, as above, 0 loose | 1 strict | 2 stop before a partial chunk, Uint8Array to fill or the prototype for a new buffer): [units read, bytes written, right, buffer]
         let text = es.strs[a0.r];
         let how = a1.n as! i64;
         let into = es.objs[a3.r].cls == OC_HOST;
