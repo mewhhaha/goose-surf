@@ -5590,6 +5590,12 @@ fn anchor_check_flow(es: Es&) {
         }
     }
 }
+// Was an anchor of this document chosen while something else had the focus?
+fn anchors_unfocused(es: const Es&) -> bool {
+    if es.print || es.realms[es.shown].layout_off { return false; }
+    for i in es.anchors.len { if es.anchors[i].doc == es.doc && es.anchors[i].focus != es.focus { return true; } }
+    return false;
+}
 // The final layout may already have clamped the offset. Apply the shift
 // to the pre-layout value and clamp once against the new scrollable range.
 fn anchor_adjust(es: Es&) -> bool {

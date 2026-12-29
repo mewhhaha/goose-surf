@@ -370,6 +370,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/has-focus-restyles.mjs
           KS_HOST=out/ks-serve timeout 60s node test/has-focus-restyles.mjs
+      - &focus_scrolled
+        name: Check the focus on scrolled pages on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/focus-scrolled.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/focus-scrolled.mjs
       - &animation_cancels
         name: Check animations that are cancelled one by one on both hosts
         env:
@@ -2901,6 +2908,7 @@ jobs:
       - *observed_building
       - *animation_frames
       - *has_focus_restyles
+      - *focus_scrolled
       - *animation_cancels
       - *timeline_ranges
       - *startup
