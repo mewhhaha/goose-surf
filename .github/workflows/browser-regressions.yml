@@ -2188,6 +2188,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/parent-class-rules.mjs
           KS_HOST=out/ks-serve timeout 60s node test/parent-class-rules.mjs
+      - &quirks_names
+        name: Check class and id names without a doctype on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/quirks-names.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/quirks-names.mjs
       - &has_answers
         name: Check that :has() restyles what it changes, and nothing else, on both hosts
         env:
@@ -2911,6 +2918,7 @@ jobs:
       - *compiled_dom_calls
       - *compiled_results
       - *parent_class_rules
+      - *quirks_names
       - *has_answers
       - *building_ways
       - *sibling_places
