@@ -69,6 +69,7 @@ fn show_realm(es: Es&, r: i64) {
     es.realms[o].mobile = es.mobile; es.realms[o].print = es.print; es.realms[o].dark = es.dark; es.realms[o].reduced = es.reduced;
     es.realms[o].media_type = es.media_type; es.realms[o].contrast = es.contrast; es.realms[o].forced_colors = es.forced_colors; es.realms[o].reduced_transparency = es.reduced_transparency; es.realms[o].inverted_colors = es.inverted_colors;
     es.realms[o].sx = es.doc_sx; es.realms[o].sy = es.doc_sy;
+    view_leave(es, o);
     // its parser's stacks make room
     es.realms[o].h = es.h;
     es.realms[o].h_at = es.parsers.len;
@@ -107,6 +108,7 @@ fn show_realm(es: Es&, r: i64) {
     es.motion_base.clear();
     es.layout_ver = -1;
     es.dl_ver = -1;
+    view_return(es, r);
 }
 // A parent can resize its iframe and synchronously read the child's
 // layout in the same task, before the next host frameSize message. Only
@@ -169,6 +171,7 @@ fn web_font_limits(es: Es&, limits: Val, axes: Val, feats: Val) {
     if feats.k == VK_STR && es.strs[feats.r].len > 0 { es.web_fonts[i].feats = intern(es, feats.r); }
 }
 fn fonts_changed(es: Es&) {
+    view_forget(es);
     es.raster_ver = -1; es.face_of.clear(); font_cache_gen += 1; es.layout_ver = -1; es.dl_ver = -1; es.layout_struct_dirty = true;
     if es.font_unit_used || es.has_math { es.style_ver = -1; for i in es.realms.len { es.realms[i].styled_ver = -1; } }
 }
@@ -2665,6 +2668,7 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         if es.cssi[i].affects_layout && (m.k == VK_NUM && m.n >= 0.0 || n >= 0) {
             es.layout_ver = -1;
             es.dl_ver = -1;
+            view_forget(es);
         }
         es.cssi[i].how = 3;
         es.cssi[i].foreign = truthy(es, arg(es, ab, argc, 5));

@@ -1318,6 +1318,21 @@ struct JFrame {
 // The first field is a kind and an operand, see re_op.
 struct ReNext { op: i32, b: i32, c: i32, next: i32 }
 struct ReUndo { op: i32, pos: i32, k: i32, nexts: i32 }
+// What a document looks like depends on these besides its tree.
+struct ViewAsks {
+    doc: i64 = -1, focus: i64 = -1, hover: i64 = -1, focus_part: i64 = -1, adopted: i64 = -1,
+    quirks: bool = false, limited: bool = false, doc_lang: i64 = -1,
+    vw: f64 = 0.0, vh: f64 = 0.0, dpr: f64 = 0.0, zoom: f64 = 0.0, sx: f64 = 0.0, sy: f64 = 0.0, hidden: bool = false, layout_off: bool = false,
+    mobile: bool = false, print: bool = false, dark: bool = false, reduced: bool = false, media_type: i64 = -1, contrast: i64 = 0,
+    forced_colors: bool = false, reduced_transparency: bool = false, inverted_colors: bool = false, dark_owner: bool = false,
+}
+// Whose styles and boxes those are, and how far they were up to date when the
+// document was left.
+struct KeptView {
+    realm: i64 = -1, dom_ver: i64 = -1, own_ver: i64 = -1, style_ver: i64 = -1, layout_ver: i64 = -1, flow_ver: i64 = -1,
+    sd_full: bool = true, struct_dirty: bool = true,
+    asks: ViewAsks = ViewAsks {},
+}
 root struct Es {
     // Whether the last picture that was read is animated.
     img_moves: bool = false,
@@ -1998,6 +2013,7 @@ root struct Es {
     gv_x: f64[>..] = [], gv_y: f64[>..] = [], gv_t: f64[>..] = [],
     // layout
     layout_ver: i64 = -1,
+    left_view: KeptView = KeptView {}, // while es.styles, es.boxes and so on are still of another document than the one shown
     flow_inline: bool = false,
     box_inherited: bool = false,
     flow_ver: i64 = -1, flow_node: i64 = -1, // candidate for retaining the box tree

@@ -388,12 +388,19 @@ fn touch_node(es: Es&, n: i64) -> bool {
         advance_dom_ver_inert(es);
         return false;
     }
+    if doc != es.doc {
+        // The document shown is as it was, but for the picture of a frame in it.
+        let painted = es.raster_ver;
+        advance_dom_ver_inert(es);
+        es.raster_ver = painted;
+        if realm { es.realms[realm].render_ver = es.dom_ver; es.render_tree = es.dom_ver; }
+        return false;
+    }
     es.dom_ver += 1;
     if realm {
         es.realms[realm].render_ver = es.dom_ver;
         es.render_tree = es.dom_ver;
     }
-    if doc != es.doc { return false; }
     if es.sd_full && es.realms.len == 1 { es.render_all = es.dom_ver; return false; }
     if root != doc { es.sd_full = true; }
     return !es.sd_full;

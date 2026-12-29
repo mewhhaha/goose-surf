@@ -5260,6 +5260,7 @@ fn style_parent(es: const Es&, n: i64) -> i64 {
 // document, including its shadow roots and adopted sheets. Other realms
 // take this same full path the next time their document is shown.
 fn discard_author_sheets(es: Es&) {
+    view_forget(es);
     let keep = if es.ua_quirks >= 0 { es.ua_quirks } else { es.ua_sheet };
     let ua = es.sheets[keep];
     es.sheets.resize(keep + 1);
@@ -5288,6 +5289,7 @@ fn discard_author_sheets(es: Es&) {
 // Bring computed styles up to date with the DOM.
 fn style_update(es: Es&) {
     if es.style_ver == es.dom_ver { return; }
+    es.left_view.realm = -1;
     es.has_pass = es.sx_has > 0;
     es.nth_keep = es.sx_nth_of;
     let from = page_ticks(es);

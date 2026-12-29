@@ -33,6 +33,7 @@ import ks_spacing;
 import ks_fit;
 import ks_initial;
 import ks_justify;
+import ks_view;
 
 const BX_BLOCK: i64 = 1;
 const BX_FLEX: i64 = 2;
