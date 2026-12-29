@@ -25,6 +25,7 @@ recursive fn host_job_done(es: Es&, start: i64, rejected: bool) -> i64 { return 
 fn host_clock(es: Es&) {}
 fn host_timer_base(es: Es&) -> i64 { return es.now_ticks; }
 fn host_now_ms(es: Es&) -> f64 { return 1767225600000.0 + ((es.now_ticks / 10) as f64); }
+fn host_now_ms_fast() -> f64 { return -1.0; }
 
 fn node_interface(es: Es&, n: i64, nr: i64) -> i64 { return -1; }
 fn vt_forget(es: Es&, i: i64) { }

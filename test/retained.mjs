@@ -754,6 +754,27 @@ console.log('33 filtered blend frames match full redraws through background chan
   assert.equal(images[6],images[0]);
 }
 
+// Materialization inside the first synthetic callback still owes one load.
+{
+  const page = new Engine('out/ks-engine', 'out/assets', {lazy:true});
+  const events = [];
+  try {
+    const ready = new Promise((resolve, reject) => {
+      page.onexit = () => reject(new Error('blank page crashed'));
+      page.onevent = ({lifecycle}) => {
+        if (!lifecycle) return;
+        events.push(lifecycle);
+        if (lifecycle === 'DOMContentLoaded')
+          resolve(page.call('Runtime.evaluate', {expression:'document.readyState'}));
+      };
+    });
+    page.commit({url:'about:blank',html:'',opts:{},ctx:1,metrics:{width:640,height:480}});
+    assert.equal((await ready).result.value, 'complete');
+    await new Promise(resolve => page.afterTurn(resolve));
+    assert.deepEqual(events, ['DOMContentLoaded','load']);
+  } finally { page.kill(); }
+}
+
 // A top-level navigation replaces the process through the host's commit
 // queue. A second raw commit on the old process cannot test that transition.
 async function checkPanelNavigation(program,metrics,html,expected) {

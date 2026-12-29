@@ -5,38 +5,45 @@ import es_vm;
 // Source text must already be in es.src[start..end].
 fn compile_source(es: Es&, start: i64, end: i64, async_top: bool) -> i64 {
     let unit = script_mark(es, start);
-    var p = Ps { collect_literals: es.gc_floor > 0 && !es.gc_host };
-    p.base = start;
-    p.s.append(es.src[start..end]);
+    ps_reset(shared_ps, es.gc_floor > 0 && !es.gc_host, start);
+    shared_ps.s.append(es.src[start..end]);
     var flags: i64 = 0;
     if async_top { flags = FN_ASYNC; }
-    let fi = parse_script(p, es, flags);
+    let fi = parse_script(shared_ps, es, flags);
     es.scripts.push(unit);
     es.srcs.push(Src { start: start, end: end, host: script_host(es, es.compile_world), url: source_url(es, start, end), line: es.src_line });
     es.src_url = -1;
     es.src_line = 1;
-    if p.err {
+    if shared_ps.err {
         es.script_literals.resize(unit.literals);
-        es.thrown_pos = start + p.err_pos;
+        es.thrown_pos = start + shared_ps.err_pos;
         var b: u8[>..] = [];
-        b.append(p.err_msg[..]);
+        b.append(shared_ps.err_msg[..]);
+        ps_release(shared_ps);
         es.exc = make_error(es, P_SYNTAX_ERROR, b[..]);
         es.syntax_error = es.exc.r;
         return -1;
     }
-    var c = Cs { relocatable: p.collect_literals };
+    cs_reset(shared_cs, shared_ps.collect_literals);
     // The lexical names of indirect eval, and all names of strict code in it, are its own.
-    let own_names = es.eval_code && ((p.funcs[fi].flags & FN_STRICT) != 0 || has_let(p, p.funcs[fi].body, p.funcs[fi].nbody));
+    let own_names = es.eval_code && ((shared_ps.funcs[fi].flags & FN_STRICT) != 0 || has_let(shared_ps, shared_ps.funcs[fi].body, shared_ps.funcs[fi].nbody));
     es.eval_code = false;
-    let t = if own_names { compile_eval_script(c, p, es, fi, -1) } else { compile_script(c, p, es, fi, false) };
-    if c.err {
+    let t = if own_names { compile_eval_script(shared_cs, shared_ps, es, fi, -1) } else { compile_script(shared_cs, shared_ps, es, fi, false) };
+    let cerr = shared_cs.err;
+    let has_ts = shared_cs.has_template_site;
+    let once = shared_cs.once;
+    if cerr {
         var b: u8[>..] = [];
-        b.append(c.err_msg[..]);
+        b.append(shared_cs.err_msg[..]);
+        ps_release(shared_ps);
+        cs_release(shared_cs);
         es.exc = make_error(es, P_SYNTAX_ERROR, b[..]);
         es.syntax_error = es.exc.r;
         return -1;
     }
-    if !async_top && !c.has_template_site && !c.once && !own_names { es.scripts[es.scripts.len - 1].entry = t; }
+    ps_release(shared_ps);
+    cs_release(shared_cs);
+    if !async_top && !has_ts && !once && !own_names { es.scripts[es.scripts.len - 1].entry = t; }
     return t;
 }
 
@@ -119,48 +126,53 @@ fn compile_module_source(es: Es&, start: i64, end: i64) -> i64 {
             }
         }
     }
-    var p = Ps {};
-    p.base = start;
-    p.s.append(es.src[start..end]);
-    let fi = parse_script(p, es, FN_ASYNC | FN_MODULE | FN_STRICT);
+    ps_reset(shared_ps, false, start);
+    shared_ps.s.append(es.src[start..end]);
+    let fi = parse_script(shared_ps, es, FN_ASYNC | FN_MODULE | FN_STRICT);
     let file_idx = es.srcs.len;
     es.srcs.push(Src { start: start, end: end, host: script_host(es, es.compile_world), url: url, line: line });
     es.src_url = -1;
     es.src_line = 1;
-    if p.err {
-        es.thrown_pos = start + p.err_pos;
+    if shared_ps.err {
+        es.thrown_pos = start + shared_ps.err_pos;
         var b: u8[>..] = [];
-        b.append(p.err_msg[..]);
+        b.append(shared_ps.err_msg[..]);
+        ps_release(shared_ps);
         es.exc = make_error(es, P_SYNTAX_ERROR, b[..]);
         es.syntax_error = es.exc.r;
         return -1;
     }
     var fl = FN_ARROW | FN_STRICT | FN_MODULE_BODY;
-    if p.tla { fl = fl | FN_ASYNC; }
-    let outer = p.funcs[fi];
-    p.funcs.push(FnRec { body: outer.body, nbody: outer.nbody, flags: fl, src_start: start, src_end: end, scan: outer.scan });
-    var c = Cs {};
-    let t = compile_module(c, p, es, fi);
-    if c.err {
+    if shared_ps.tla { fl = fl | FN_ASYNC; }
+    let outer = shared_ps.funcs[fi];
+    shared_ps.funcs.push(FnRec { body: outer.body, nbody: outer.nbody, flags: fl, src_start: start, src_end: end, scan: outer.scan });
+    cs_reset(shared_cs, false);
+    let t = compile_module(shared_cs, shared_ps, es, fi);
+    if shared_cs.err {
         var b: u8[>..] = [];
-        b.append(c.err_msg[..]);
+        b.append(shared_cs.err_msg[..]);
+        ps_release(shared_ps);
+        cs_release(shared_cs);
         es.exc = make_error(es, P_SYNTAX_ERROR, b[..]);
         es.syntax_error = es.exc.r;
         return -1;
     }
     es.mod_out.clear();
-    es.mod_out.push(p.reqs.len / 2);
-    for r in p.reqs { es.mod_out.push(if r >= 0 { intern(es, r) } else { r }); }
-    es.mod_out.push(p.imps.len);
-    for m in p.imps { es.mod_out.push(m.dep); es.mod_out.push(if m.name >= 0 { intern(es, m.name) } else { m.name }); }
-    es.mod_out.push(p.exps.len);
-    for x in p.exps {
+    es.mod_out.push(shared_ps.reqs.len / 2);
+    for r in shared_ps.reqs { es.mod_out.push(if r >= 0 { intern(es, r) } else { r }); }
+    es.mod_out.push(shared_ps.imps.len);
+    for m in shared_ps.imps { es.mod_out.push(m.dep); es.mod_out.push(if m.name >= 0 { intern(es, m.name) } else { m.name }); }
+    es.mod_out.push(shared_ps.exps.len);
+    for x in shared_ps.exps {
         es.mod_out.push(if x.name >= 0 { intern(es, x.name) } else { x.name });
         es.mod_out.push(x.dep);
         es.mod_out.push(if x.imported >= 0 { intern(es, x.imported) } else { x.imported });
     }
-    if p.tla { es.mod_out.push(1); } else { es.mod_out.push(0); }
-    if can_cache && (!c.has_template_site || url >= 0) && es.mod_cache.len < 4096 {
+    if shared_ps.tla { es.mod_out.push(1); } else { es.mod_out.push(0); }
+    let has_ts = shared_cs.has_template_site;
+    ps_release(shared_ps);
+    cs_release(shared_cs);
+    if can_cache && (!has_ts || url >= 0) && es.mod_cache.len < 4096 {
         let out_start = es.mod_cache_out.len;
         es.mod_cache_out.append(es.mod_out[..]);
         let prev = dict_or(es.mod_cache_at, chash, -1);
