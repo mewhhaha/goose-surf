@@ -1799,6 +1799,13 @@ jobs:
           test "$(grep -Ec '^ok +strictWith ' "$log")" -eq 2
           python3 tools/browser-issues.py scripts out/pr-wpt/scripts --run
           python3 tools/browser-issues.py loopback out/pr-wpt/loopback --run
+      - &module_exports
+        name: Check what modules pass on from others and its growth on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/module-exports.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/module-exports.mjs
       - &paint_only_changes
         name: Check changes that need no layout on both hosts
         env:
@@ -2530,6 +2537,7 @@ jobs:
       - *forms
       - *listboxes
       - *modules
+      - *module_exports
       - *paint_only_changes
       - *media
       - *huge_replies
