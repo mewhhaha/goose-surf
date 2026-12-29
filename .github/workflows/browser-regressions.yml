@@ -2004,6 +2004,13 @@ jobs:
         run: |
           KS_HOST= timeout 120s node test/kept-layout.mjs
           KS_HOST=out/ks-serve timeout 120s node test/kept-layout.mjs
+      - &measured_edges
+        name: Check percentages in what a grid measures twice on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/measured-edges.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/measured-edges.mjs
       - &letter_paint
         name: Check paint-only changes beside first letters on both hosts
         env:
@@ -2834,6 +2841,7 @@ jobs:
       - *module_exports
       - *paint_only_changes
       - *kept_layout
+      - *measured_edges
       - *letter_paint
       - *media
       - *private_file_bytes

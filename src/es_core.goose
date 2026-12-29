@@ -782,6 +782,7 @@ struct BoxEdges {
     pt: f64 = 0.0, pr: f64 = 0.0, pb: f64 = 0.0, pl: f64 = 0.0,
     bt: f64 = 0.0, br: f64 = 0.0, bb: f64 = 0.0, bl: f64 = 0.0,
 }
+struct EdgesHad { box: i64, edges: BoxEdges }
 // What laying out a box whose lines cross those of its container came to,
 // and all that it depended on. Each such box is measured before it is laid
 // out, so without this the work would double with every level of nesting.
@@ -2201,6 +2202,7 @@ root struct Es {
     bd_s: i64[>..] = [], bd_k: i64[>..] = [], bd_p: i64[>..] = [], bd_x: i64[>..] = [], bd_v: i64[>..] = [], bd_open: i64[>..] = [], bd_out: LItem[>..] = [],
     floats: FloatB[>..] = [],
     shape_edges: f64[>..] = [],      // x0, y0, x1, y1 of each edge, downwards
+    edges_had: EdgesHad[>..] = [],   // of boxes that are laid out, while what they are in is measured
     shape_pics: ShapePic[>..] = [],  // SVG pictures that floats have as their shape
     shape_alpha: u8[>..] = [],       // how opaque their pixels are
     fl_mark: i64 = 0,

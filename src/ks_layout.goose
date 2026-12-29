@@ -3715,7 +3715,22 @@ fn line_indents(es: Es&, b: i64, width: f64) -> f64, f64, f64 {
     }
     return (if hanging { 0.0 } else { indent }), hard, soft;
 }
+// Percentages count for nothing while the width isn't known. What is in b keeps
+// the edges it has been laid out with: that may have been the last time.
 recursive fn intrinsic_inner(es: Es&, b: i64, cbh: f64) -> f64, f64 {
+    let mark = es.edges_had.len;
+    var c: i64 = if es.boxes[b].laid == es.lay_gen { es.boxes[b].first } else { -1 };
+    while c >= 0 {
+        let x = es.boxes[c];
+        if x.edges >= 0 && !x.anon && pct_edges(es, x.st) { es.edges_had.push(EdgesHad { box: c, edges: es.b_edges[x.edges] }); }
+        c = x.next;
+    }
+    let lo, hi = intrinsic_inside(es, b, cbh);
+    for i in mark..es.edges_had.len { let had = es.edges_had[i]; es.b_edges[es.boxes[had.box].edges] = had.edges; }
+    es.edges_had.resize(mark);
+    return lo, hi;
+}
+recursive fn intrinsic_inside(es: Es&, b: i64, cbh: f64) -> f64, f64 {
     let k = es.boxes[b].kind;
     var lo = 0.0;
     var hi = 0.0;
