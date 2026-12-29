@@ -3036,6 +3036,10 @@ fn jit_get_prop_fill(es: Es&, u: u64, ic_idx: i64, world: i64) -> u64, bool {
                 es.jit_ic[ic_idx].kind = 9;
                 return es.props[pp].v, true;
             }
+            if pp >= 0 {
+                let getter: i64 = es.accessors[pv_r(es.props[pp].v)].getter;
+                if getter >= 0 { return jit_host_leaf(es, getter, u, 0, 0); }
+            }
         }
     }
     if cls == OC_HOST && key == A_LENGTH {
@@ -3062,6 +3066,19 @@ fn jit_set_prop_fill(es: Es&, obj_u: u64, val_u: u64, ic_idx: i64) -> bool {
         return true;
     }
     return false;
+}
+
+// Setters such as textContent and className, found on the prototype of a node.
+fn jit_set_node_prop(es: Es&, obj_u: u64, val_at: i64, ic_idx: i64, world: i64) -> bool {
+    if obj_u < PV_TAG || ((obj_u >> 32) & 0xFFFF) != VK_OBJ || es.kept_any || world_off(world) != 0 { return false; }
+    let o: i64 = pv_r(obj_u);
+    if es.objs[o].cls != OC_NODE || es.objs[o].b > 0 || es.objs[o].count != 0 || es.objs[o].seed_idx >= 0 { return false; }
+    let pp = cached_proto_prop(es, ic_idx, es.objs[o].proto, es.jit_ic[ic_idx].key as i64);
+    if pp < 0 || (es.props[pp].flags & PF_ACCESSOR) == 0 { return false; }
+    let setter: i64 = es.accessors[pv_r(es.props[pp].v)].setter;
+    if setter < 0 { return false; }
+    let _, done = jit_host_leaf(es, setter, obj_u, val_at, 1);
+    return done;
 }
 
 recursive fn jit_get_global(es: Es&, ic_idx: i64, world: i64, tmpl: i64) -> u64, bool {
@@ -3751,7 +3768,7 @@ recursive fn jit_exec(
             62 => { // JOP_SET_PROP_IC miss
                 let ou = es.jit_regs[rbase + a];
                 let vu = es.jit_regs[rbase + b];
-                if !jit_set_prop_fill(es, ou, vu, aux) {
+                if !jit_set_prop_fill(es, ou, vu, aux) && !jit_set_node_prop(es, ou, rbase + b, aux, cur_world) {
                     let sfp = jit_sync_frames(es, fn_id, cur_jpc, cur_fobj, cur_world, cur_outer_env, cur_this_u, cur_argc, cur_osr_env, rbase, rfp, base_jfp);
                     es.set_failed = false;
                     var ok = set(es, val_unpack(ou), es.jit_ic[aux].key as i64, val_unpack(vu));
