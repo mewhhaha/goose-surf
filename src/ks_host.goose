@@ -850,10 +850,10 @@ fn host_append_json_str(es: const Es&, sid: i64, out: u8[>..]&, quote: bool) -> 
     var tmp: u8[>..] = [];
     str_utf8(es, sid, tmp);
     if quote {
-        append_json_escaped(out, tmp[..], false);
+        append_json_escaped(out, tmp[..]);
     } else {
         var esc: u8[>..] = [];
-        append_json_escaped(esc, tmp[..], false);
+        append_json_escaped(esc, tmp[..]);
         if esc.len >= 2 { out.append(esc[1..esc.len - 1]); }
     }
     return true;
@@ -1125,7 +1125,7 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
     }
     host_out_buf.clear();
     if data.k == VK_STR {
-        if (op == 37 && (channel & 2) != 0) || op == 39 {
+        if (op == 37 && (channel & 2) != 0) || op == 39 || op == 13 || op == 18 || op == 35 && argc > 3 {
             str_utf8(es, data.r, host_out_buf);
             host_out_buf.push(10);
             let raw = arg(es, ab, argc, 3);
@@ -1133,7 +1133,8 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
                 let rs = es.strs[raw.r];
                 let base = host_out_buf.len;
                 host_out_buf.resize(base + rs.len, 0);
-                for i in rs.len { host_out_buf[base + i] = es.units[rs.start + i] as u8; }
+                let to = host_out_buf[base..base + rs.len];
+                for u, i in es.units[rs.start..rs.start + rs.len] { to[i] = u as u8; }
             }
         } else {
             str_utf8(es, data.r, host_out_buf);
@@ -1288,7 +1289,7 @@ fn main() {
             // The heap check above predates this event. Finish large messages
             // separately so their temporary text is released before the next one.
             collect = payload_size() >= LARGE_MIN || (ev_taken >= EVENTS_COLLECT && litter);
-            let msg = if kind == 17 || kind == 19 { incoming_latin1(es) }
+            let msg = if kind == 11 || kind == 17 || kind == 19 { incoming_latin1(es) }
                       else if kind == 2 || kind == 4 || kind == 6 { incoming_json(es, kind) }
                       else { incoming(es) };
             let result, success = call3(es, dispatch, v_undef(), v_int(kind), v_int(event_id()), msg);
