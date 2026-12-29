@@ -2599,6 +2599,7 @@ recursive fn js_conversion_text(es: Es&, v: Val) -> i64, bool {
 recursive fn op_add(es: Es&, a: Val, b: Val) -> Val, bool {
     if a.k == VK_NUM && b.k == VK_NUM { return v_num(a.n + b.n), true; }
     if a.k == VK_STR && b.k == VK_STR { return v_str(str_concat(es, a.r, b.r)), true; }
+    if a.k == VK_BIG && b.k == VK_BIG { return big_add(es, a.r, b.r, false), true; }
     let pa, ok1 = to_primitive(es, a, 0);
     if !ok1 { return v_undef(), false; }
     let pb, ok2 = to_primitive(es, b, 0);
@@ -2659,21 +2660,21 @@ recursive fn to_numeric(es: Es&, v: Val) -> Val, bool {
     let n, ok2 = to_number(es, p);
     return v_num(n), ok2;
 }
-fn big_arith(es: Es&, op: i64, a: i64, b: i64) -> Val, bool {
+// False where big_arith throws. It needs no frames itself.
+fn big_try(es: Es&, op: i64, a: i64, b: i64) -> Val, bool {
     match op {
-        OP_SUB => { return big_add(es, a, b, true), true; },
+        OP_ADD, OP_SUB => { return big_add(es, a, b, op == OP_SUB), true; },
         OP_MUL => {
-            if big_bit_len(es, a) + big_bit_len(es, b) > BIG_MAX_BITS + 1 { throw_range(es, BIG_SIZE_ERROR); return v_undef(), false; }
+            if big_bit_len(es, a) + big_bit_len(es, b) > BIG_MAX_BITS + 1 { return v_undef(), false; }
             return big_mul(es, a, b), true;
         },
         OP_DIV, OP_MOD => {
-            if big_zero(es, b) { throw_range(es, "Division by zero"); return v_undef(), false; }
+            if big_zero(es, b) { return v_undef(), false; }
             return big_div(es, a, b, op == OP_MOD), true;
         },
         OP_EXP => {
-            if big_neg(es, b) { throw_range(es, "Exponent must be positive"); return v_undef(), false; }
             var n = big_to_num(es, b);
-            if n > 1000000.0 || n * ((big_bit_len(es, a) - 1) as f64) > (BIG_MAX_BITS as f64) { throw_range(es, BIG_SIZE_ERROR); return v_undef(), false; }
+            if n < 0.0 || n > 1000000.0 || n * ((big_bit_len(es, a) - 1) as f64) > (BIG_MAX_BITS as f64) { return v_undef(), false; }
             var e = n as! i64;
             var base = a;
             var r = BIG_ONE;
@@ -2688,21 +2689,30 @@ fn big_arith(es: Es&, op: i64, a: i64, b: i64) -> Val, bool {
             let n = big_to_num(es, b);
             if big_zero(es, a) { return v_big(a), true; }
             let up = if op == OP_SHL { n } else { -n };
-            if up + (big_bit_len(es, a) as f64) > (BIG_MAX_BITS as f64) { throw_range(es, BIG_SIZE_ERROR); return v_undef(), false; }
+            if up + (big_bit_len(es, a) as f64) > (BIG_MAX_BITS as f64) { return v_undef(), false; }
             // Nothing is left of a number that is shifted down that far.
             return big_shift(es, a, max(up, -(BIG_MAX_BITS as f64) - 32.0) as! i64), true;
         },
-        OP_SHR => { throw_type(es, "BigInts have no unsigned right shift, use >> instead"); return v_undef(), false; },
         OP_BAND => { return big_bits(es, 0, a, b), true; },
         OP_BOR => { return big_bits(es, 1, a, b), true; },
         OP_BXOR => { return big_bits(es, 2, a, b), true; },
-        _ => { return v_undef(), true; },
+        _ => { return v_undef(), false; },
     }
+}
+fn big_arith(es: Es&, op: i64, a: i64, b: i64) -> Val, bool {
+    let r, ok = big_try(es, op, a, b);
+    if ok { return r, true; }
+    if op == OP_SHR { throw_type(es, "BigInts have no unsigned right shift, use >> instead"); }
+    else if op == OP_DIV || op == OP_MOD { throw_range(es, "Division by zero"); }
+    else if op == OP_EXP && big_neg(es, b) { throw_range(es, "Exponent must be positive"); }
+    else { throw_range(es, BIG_SIZE_ERROR); }
+    return v_undef(), false;
 }
 recursive fn op_arith(es: Es&, op: i64, a: Val, b: Val) -> Val, bool {
     var x: f64 = 0.0;
     var y: f64 = 0.0;
     if a.k == VK_NUM && b.k == VK_NUM { x = a.n; y = b.n; }
+    else if a.k == VK_BIG && b.k == VK_BIG { let r, done = big_arith(es, op, a.r, b.r); return r, done; }
     else {
         let pa, ok1 = to_numeric(es, a);
         if !ok1 { return v_undef(), false; }

@@ -3436,6 +3436,8 @@ recursive fn jit_exec(
                 } else if va.k == VK_NUM && vb.k == VK_STR {
                     let sa = number_text(es, va.n, es.gc_floor != 0);
                     es.jit_regs[rbase + a] = pv_tag(VK_STR, str_concat(es, sa, vb.r) as i32);
+                } else if va.k == VK_BIG && vb.k == VK_BIG {
+                    es.jit_regs[rbase + a] = val_pack(big_add(es, va.r, vb.r, false));
                 } else {
                     let sfp = jit_sync_frames(es, fn_id, cur_jpc, cur_fobj, cur_world, cur_outer_env, cur_this_u, cur_argc, cur_osr_env, rbase, rfp, base_jfp);
                     let res, ok = op_add(es, va, vb);
@@ -3479,6 +3481,10 @@ recursive fn jit_exec(
                 else if op == 15 { bop = OP_BOR; } else if op == 17 { bop = OP_BXOR; }
                 else if op == 19 { bop = OP_SHL; } else if op == 21 { bop = OP_SAR; }
                 else if op == 23 { bop = OP_SHR; }
+                if pv_k(ua) == VK_BIG && pv_k(ub) == VK_BIG {
+                    let res, ok = big_try(es, bop, pv_r(ua), pv_r(ub));
+                    if ok { es.jit_regs[rbase + a] = val_pack(res); continue; }
+                }
                 let sfp = jit_sync_frames(es, fn_id, cur_jpc, cur_fobj, cur_world, cur_outer_env, cur_this_u, cur_argc, cur_osr_env, rbase, rfp, base_jfp);
                 let res, ok = op_arith(es, bop, val_unpack(ua), val_unpack(ub));
                 jit_unsync_frames(es, sfp, cur_outer_env, cur_osr_env);
