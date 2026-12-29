@@ -771,6 +771,20 @@ recursive fn throw_not_iterable(es: Es&, v: Val) -> bool {
     b.append(" is not iterable");
     return throw_type(es, b[..]);
 }
+// The property a node inherits for `key`, found through the caches, -1 when it
+// has none, or -2 when get_from has to look: the node has one of its own, or
+// names its children.
+// Every isolated world asks here, where a node has other properties and
+// another prototype than in the page.
+fn inherited_node_prop(es: Es&, node: i64, key: i64) -> i64 {
+    let o = if es.kept_any { kept_view(es, node) } else { node };
+    if es.objs[o].b > 0 && node_could(es, o, key) { return -2; }
+    if own(es, o, key) >= 0 { return -2; }
+    let proto = lookup_proto(es, o, key);
+    // The prototype and the name tell more than the place in the code: a
+    // walk over a tree meets many kinds of elements in one place.
+    return cached_proto_prop(es, proto * 31 + key, proto, key);
+}
 recursive fn get(es: Es&, base: Val, key: i64) -> Val, bool {
     if private_key(es, key) {
         let p = if base.k == VK_OBJ { own_prop(es, base.r, key) } else { -1 };
@@ -781,7 +795,20 @@ recursive fn get(es: Es&, base: Val, key: i64) -> Val, bool {
         if getter < 0 { return v_undef(), throw_type(es, "Private accessor has no getter"); }
         return call0(es, v_obj(getter), base);
     }
-    if base.k == VK_OBJ { return get_from(es, base.r, key, base); }
+    if base.k == VK_OBJ {
+        if es.objs[base.r].cls == OC_NODE {
+            let p = inherited_node_prop(es, base.r, key);
+            if p >= 0 {
+                let pr = es.props[p];
+                if (pr.flags & PF_ACCESSOR) == 0 { return val_unpack(pr.v), true; }
+                let getter = es.accessors[prop_access(pr)].getter;
+                if getter < 0 { return v_undef(), true; }
+                return call0(es, v_obj(getter), base);
+            }
+            if p == -1 { return v_undef(), true; }
+        }
+        return get_from(es, base.r, key, base);
+    }
     if base.k == VK_STR {
         if key == A_LENGTH { return v_int(es.strs[base.r].len), true; }
         if !key_is_sym(key) {
