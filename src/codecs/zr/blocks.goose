@@ -42,25 +42,25 @@ root struct Reader {
 let ZR_ZERO_U8: u8[32768] = [0; 32768];
 let ZR_RLE_PERIOD: u8[16] = [0, 16, 16, 18, 16, 20, 18, 21, 16, 18, 20, 22, 24, 26, 28, 30];
 
-fn grow_zero_u8(v: u8[>..]&, need: i64) {
+inline fn grow_zero_u8(v: u8[>..]&, need: i64) {
     while v.len < need {
         let chunk = min(32768, need - v.len);
         v.append(ZR_ZERO_U8[..chunk]);
     }
 }
 
-fn ensure_plain_buf(plain: u8[>..]&, limit: i64, need: i64) {
+inline fn ensure_plain_buf(plain: u8[>..]&, limit: i64, need: i64) {
     if plain.len < need {
         let cap = min(limit + 16, max(need, max(32768, plain.len * 2)));
         grow_zero_u8(plain, cap);
     }
 }
 
-fn ensure_plain(d: Reader&, need: i64) {
+inline fn ensure_plain(d: Reader&, need: i64) {
     ensure_plain_buf(d.plain, d.limit, need);
 }
 
-fn ensure_lit(d: Reader&, need: i64) {
+inline fn ensure_lit(d: Reader&, need: i64) {
     if d.lit.len < need {
         let cap = min(d.limit, max(need, max(4096, d.lit.len * 2)));
         grow_zero_u8(d.lit, cap);
@@ -166,7 +166,7 @@ fn build_predef_packed(pre: const u64[:], log: i64, bits: const i64[:], bases: c
 let PRE_LL_PACKED: u64[64] = build_predef_packed(PRE_LL, 6, codeczs::LL_BITS, codeczs::LL_BASE);
 let PRE_ML_PACKED: u64[64] = build_predef_packed(PRE_ML, 6, codeczs::ML_BITS, codeczs::ML_BASE);
 
-fn pack_table(f: Fse&, bits: const i64[:], bases: const i64[:]) {
+inline fn pack_table(f: Fse&, bits: const i64[:], bases: const i64[:]) {
     let n = 1 << f.log;
     for i in n {
         let e = f.slots[i];
@@ -175,7 +175,7 @@ fn pack_table(f: Fse&, bits: const i64[:], bases: const i64[:]) {
     }
 }
 
-fn table(f: Fse&, mode: i64, data: const u8[:], at: i64&, pre: const u64[:],
+inline fn table(f: Fse&, mode: i64, data: const u8[:], at: i64&, pre: const u64[:],
          log: i64, symbols: i64, max_log: i64, kind: i64) -> bool {
     if mode == 0 {
         ensure_fse_slots(f);
@@ -204,6 +204,19 @@ fn table(f: Fse&, mode: i64, data: const u8[:], at: i64&, pre: const u64[:],
     else if kind == 2 { pack_table(f, codeczs::ML_BITS, codeczs::ML_BASE); }
     at += n;
     return true;
+}
+
+inline fn distance(d: Reader&, code: i64, empty: bool) -> i64 {
+    var value = code - 3;
+    if code <= 3 {
+        let which = code + (if empty { 1 } else { 0 });
+        if which == 1 { return d.recent[0]; }
+        value = if which == 4 { d.recent[0] - 1 } else { d.recent[which - 1] };
+        if which != 2 { d.recent[2] = d.recent[1]; }
+    } else { d.recent[2] = d.recent[1]; }
+    d.recent[1] = d.recent[0];
+    d.recent[0] = value;
+    return value;
 }
 
 // Writes `len` match bytes at plain[start..start+len] (caller ensured capacity).
@@ -269,56 +282,62 @@ fn match_bytes_at(plain: u8[:], history: const u8[:], head: i64, start: i64, off
     }
 }
 
-fn compressed_into(d: Reader&, data: const u8[:], out: u8[:], start_pos: i64, limit_end: i64, use_hist: bool) -> i64 {
+fn compressed(d: Reader&, data: const u8[:]) -> bool {
     var at, raw_lit_off, lit_total = read_literals(d, data);
-    if at < 0 || at >= data.len { return -1; }
+    if at < 0 || at >= data.len { return false; }
     var count = data[at] as i64;
     at += 1;
     if count == 0 {
-        if at != data.len || start_pos + lit_total > limit_end { return -1; }
+        if at != data.len { return false; }
+        ensure_plain(d, lit_total);
         if lit_total > 0 {
-            if raw_lit_off >= 0 { out[start_pos..start_pos + lit_total].move_from(data[raw_lit_off..raw_lit_off + lit_total]); }
-            else { out[start_pos..start_pos + lit_total].move_from(d.lit[..lit_total]); }
+            if raw_lit_off >= 0 { d.plain[..lit_total].move_from(data[raw_lit_off..raw_lit_off + lit_total]); }
+            else { d.plain[..lit_total].move_from(d.lit[..lit_total]); }
         }
-        return start_pos + lit_total;
+        d.plain_len = lit_total;
+        return true;
     }
     if count == 255 {
-        if at + 2 > data.len { return -1; }
+        if at + 2 > data.len { return false; }
         count = little(data[at..at + 2]) + 32512;
         at += 2;
     } else if count >= 128 {
-        if at == data.len { return -1; }
+        if at == data.len { return false; }
         count = (count - 128) * 256 + (data[at] as i64);
         at += 1;
     }
-    if count < 1 || at >= data.len || count * 3 + lit_total > d.limit { return -1; }
+    if count < 1 || at >= data.len || count * 3 + lit_total > d.limit { return false; }
     let flags = data[at] as i64;
     at += 1;
     if (flags & 3) != 0 ||
        !table(d.ll, flags >> 6, data, at, PRE_LL_PACKED, 6, 36, 9, 0) ||
        !table(d.of, (flags >> 4) & 3, data, at, PRE_OF, 5, 32, 8, 1) ||
-       !table(d.ml, (flags >> 2) & 3, data, at, PRE_ML_PACKED, 6, 53, 9, 2) { return -1; }
+       !table(d.ml, (flags >> 2) & 3, data, at, PRE_ML_PACKED, 6, 53, 9, 2) { return false; }
 
     let seq_data = data[at..];
     var bp, bb, bc = rev_init(seq_data);
-    if bc < 0 { return -1; }
+    if bc < 0 { return false; }
     rev_refill(seq_data, bp, bb, bc);
     var ls = rev_take(bb, bc, d.ll.log);
     var os = rev_take(bb, bc, d.of.log);
     var ms = rev_take(bb, bc, d.ml.log);
-    if bc < 0 { return -1; }
+    if bc < 0 { return false; }
 
     let ll_slots = d.ll.slots[..512];
     let of_slots = d.of.slots[..512];
     let ml_slots = d.ml.slots[..512];
     assert(ll_slots.len == 512 && of_slots.len == 512 && ml_slots.len == 512);
 
-    let plen = out.len;
+    let limit = d.limit;
+    let want_cap = limit + 16;
+    if d.plain.len < want_cap { grow_zero_u8(d.plain, want_cap); }
+    let plen = d.plain.len;
+    let out = d.plain[..plen];
     let lits = if raw_lit_off >= 0 { data[raw_lit_off..raw_lit_off + lit_total] } else { d.lit[..lit_total] };
     var lit_at: i64 = 0;
-    var ppos: i64 = start_pos;
+    var ppos: i64 = 0;
     let win = d.window;
-    let hlen = if use_hist { d.history.len } else { 0 };
+    let hlen = d.history.len;
     let last_idx = count - 1;
     var r0 = d.recent[0];
     var r1 = d.recent[1];
@@ -389,13 +408,17 @@ fn compressed_into(d: Reader&, data: const u8[:], out: u8[:], start_pos: i64, li
                 bc = -1;
             }
         }
-        if bc < 0 || lit_at + llen > lit_total || ppos + llen + mlen > limit_end { return -1; }
+        if bc < 0 || lit_at + llen > lit_total || ppos + llen + mlen > limit { return false; }
         if llen > 0 {
-            if llen <= 12 {
+            if llen <= 8 && ppos + 8 <= plen && lit_at + 8 <= lit_total {
+                out[ppos..ppos + 8].move_from(lits[lit_at..lit_at + 8]);
+            } else if llen <= 16 && ppos + 16 <= plen && lit_at + 16 <= lit_total {
+                out[ppos..ppos + 16].move_from(lits[lit_at..lit_at + 16]);
+            } else if llen <= 8 {
                 var k: i64 = 0;
                 while k < llen { out[ppos + k] = lits[lit_at + k]; k += 1; }
             } else {
-                out[ppos..ppos + llen].copy_from(lits[lit_at..lit_at + llen]);
+                out[ppos..ppos + llen].move_from(lits[lit_at..lit_at + llen]);
             }
             ppos += llen;
             lit_at += llen;
@@ -416,16 +439,24 @@ fn compressed_into(d: Reader&, data: const u8[:], out: u8[:], start_pos: i64, li
             r1 = r0;
             r0 = off;
         }
-        if off < 1 || off > win || off > hlen + ppos { return -1; }
-        if off <= ppos {
-            if mlen <= 12 || (off < mlen && mlen <= 24) {
+        if off < 1 || off > win || off > hlen + ppos { return false; }
+        if off <= ppos && off >= 8 && mlen <= 16 && ppos + 16 <= plen {
+            let sbase = ppos - off;
+            out[ppos..ppos + 8].move_from(out[sbase..sbase + 8]);
+            if mlen > 8 {
+                out[ppos + 8..ppos + 16].move_from(out[sbase + 8..sbase + 16]);
+            }
+        } else if off <= ppos && off >= 16 && mlen <= 32 && ppos + 32 <= plen {
+            let sbase = ppos - off;
+            out[ppos..ppos + 16].move_from(out[sbase..sbase + 16]);
+            out[ppos + 16..ppos + 32].move_from(out[sbase + 16..sbase + 32]);
+        } else if off <= ppos && off >= mlen {
+            if mlen <= 8 {
                 let sbase = ppos - off;
                 var k: i64 = 0;
                 while k < mlen { out[ppos + k] = out[sbase + k]; k += 1; }
-            } else if off >= mlen {
-                out[ppos..ppos + mlen].copy_from(out[ppos - off..ppos - off + mlen]);
             } else {
-                match_bytes_at(out, d.history, d.head, ppos, off, mlen);
+                out[ppos..ppos + mlen].move_from(out[ppos - off..ppos - off + mlen]);
             }
         } else {
             match_bytes_at(out, d.history, d.head, ppos, off, mlen);
@@ -437,93 +468,13 @@ fn compressed_into(d: Reader&, data: const u8[:], out: u8[:], start_pos: i64, li
     d.recent[1] = r1;
     d.recent[2] = r2;
     let tail = lit_total - lit_at;
-    if bp != 0 || bc != 0 || ppos + tail > limit_end { return -1; }
+    if bp != 0 || bc != 0 || ppos + tail > limit { return false; }
     if tail > 0 {
         out[ppos..ppos + tail].move_from(lits[lit_at..lit_total]);
         ppos += tail;
     }
-    return ppos;
-}
-
-fn compressed(d: Reader&, data: const u8[:]) -> bool {
-    let want_cap = d.limit + 16;
-    if d.plain.len < want_cap { grow_zero_u8(d.plain, want_cap); }
-    let end_pos = compressed_into(d, data, d.plain[..d.plain.len], 0, d.limit, true);
-    if end_pos < 0 { return false; }
-    d.plain_len = end_pos;
+    d.plain_len = ppos;
     return true;
-}
-
-// Single-frame direct-to-dst Zstd decoder: decodes all blocks directly into
-// `dst`, eliminating d.plain and d.history allocations, ring-buffer lookups,
-// and 2x full-buffer memcpy passes.
-fn decode_direct(d: Reader&, src: const u8[:], dst: u8[:]) -> bool {
-    if src.len < 6 { return false; }
-    if little(src[..4]) != 0xfd2fb528 { return false; }
-    let desc = src[4] as i64;
-    if (desc & 8) != 0 || (desc & 3) != 0 { return false; }
-    let size_code = desc >> 6;
-    let separate = (desc & 32) == 0;
-    let info_len = if separate && size_code == 0 { 1 } else { (1 << size_code) + (if separate { 1 } else { 0 }) };
-    if 5 + info_len > src.len { return false; }
-    let info = src[5..5 + info_len];
-    let start = if separate { 1 } else { 0 };
-    var expected: i64 = -1;
-    if info_len > start {
-        expected = little(info[start..]);
-        if info_len - start == 2 { expected += 256; }
-        if expected != dst.len { return false; }
-    }
-    if separate {
-        let base = 1024 << ((info[0] as i64) >> 3);
-        d.window = base + (base >> 3) * ((info[0] & 7) as i64);
-    } else {
-        d.window = expected;
-    }
-    if d.window < 0 || d.window > d.max_window { return false; }
-    d.limit = min(131072, d.window);
-    d.recent = [1, 4, 8];
-    d.huff.log = 0;
-    d.ll.log = -1;
-    d.of.log = -1;
-    d.ml.log = -1;
-    var ip = 5 + info_len;
-    var op: i64 = 0;
-    loop {
-        if ip + 3 > src.len { return false; }
-        let hdr = little(src[ip..ip + 3]);
-        ip += 3;
-        let last = (hdr & 1) != 0;
-        let kind = (hdr >> 1) & 3;
-        let size = hdr >> 3;
-        if kind == 3 || size > d.limit { return false; }
-        if kind == 0 {
-            if ip + size > src.len || op + size > dst.len { return false; }
-            if size > 0 { dst[op..op + size].move_from(src[ip..ip + size]); }
-            ip += size;
-            op += size;
-        } else if kind == 1 {
-            if ip + 1 > src.len || op + size > dst.len { return false; }
-            if size > 0 { fill_rle(dst[op..op + size], src[ip]); }
-            ip += 1;
-            op += size;
-        } else {
-            if ip + size > src.len { return false; }
-            let end_pos = compressed_into(d, src[ip..ip + size], dst, op, min(dst.len, op + d.limit), false);
-            if end_pos < 0 { return false; }
-            ip += size;
-            op = end_pos;
-        }
-        if last { break; }
-    }
-    if (desc & 4) != 0 {
-        if ip + 4 != src.len { return false; }
-        codeczs::xxh64_reset(d.sum);
-        codeczs::xxh64_update(d.sum, dst[..op]);
-        if (codeczs::xxh64_digest(d.sum) as! u32) != (little(src[ip..ip + 4]) as! u32) { return false; }
-        ip += 4;
-    }
-    return ip == src.len && op == dst.len;
 }
 
 fn remember_slice(d: Reader&, src: const u8[:]) {

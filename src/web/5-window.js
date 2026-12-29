@@ -23,14 +23,17 @@ onHandlers(G.HTMLBodyElement.prototype, WINDOW_EVENTS);
 // The VM checks these private live collections before entering a native
 // DOM method. The collector compacts ranges and iterators in place
 // after tracing their owning wrappers and any current selection.
-// The last flags say an ID write may retarget a custom form control, and
-// whether any element has an XML namespace prefix.
+// The flags after them say that an edit logs all changes, that an ID or a
+// legend may matter to a custom form control, and whether any element has an
+// XML namespace prefix. The last one is for registries that pages make.
+// WATCH_RANGES and the like in ks_web.goose are the places in this list.
+// K.directStyles has the names of computed styles that the host reads itself.
 const domWatch = K.domWatch = [
-  observers, ranges, iterators, customs, !!K.scoped, false, false,
+  observers, ranges, iterators, customs, false, false, false,
   watches.flags, watches.names && watches.names.size > 0 ? [...watches.names] : null, -1,
   K.cssStylePropsProto, K.cssStyleProxy, K.cssCsElSym, CSSStyleDeclaration.prototype.getPropertyValue,
   NodeList.prototype, HTMLCollection.prototype, K.cssCsPeSym, 'before', 'after', K.domCacheSym, false,
-  treeState,
+  UP, ATTRS, ARIA_REFS, OWNER, THOST, !!K.scoped, Node.prototype, K.directStyles,
 ];
 watches.doms.add(domWatch);
 let document = $.document();
@@ -270,7 +273,20 @@ $.lowerDOM(domWatch, Document.prototype.createElement, Node.prototype.appendChil
   Object.getOwnPropertyDescriptor(Node.prototype, 'ownerDocument').get,
   Object.getOwnPropertyDescriptor(Element.prototype, 'attributes').get,
   Object.getOwnPropertyDescriptor(NamedNodeMap.prototype, 'length').get,
-  Object.getOwnPropertyDescriptor(DOMTokenList.prototype, 'length').get);
+  Object.getOwnPropertyDescriptor(DOMTokenList.prototype, 'length').get,
+  Document.prototype.getElementById,
+  Element.prototype.removeAttribute,
+  Element.prototype.setAttributeNS,
+  Object.getOwnPropertyDescriptor(Document.prototype, 'head').get,
+  Node.prototype.contains,
+  Object.getOwnPropertyDescriptor(Node.prototype, 'nodeValue').get,
+  Object.getOwnPropertyDescriptor(Node.prototype, 'textContent').get,
+  Element.prototype.matches,
+  Element.prototype.closest,
+  Object.getOwnPropertyDescriptor(Element.prototype, 'assignedSlot').get,
+  Object.getOwnPropertyDescriptor(Element.prototype, 'scrollTop').get,
+  Object.getOwnPropertyDescriptor(Element.prototype, 'scrollLeft').get,
+  Element.prototype.checkVisibility);
 const raf = new Map(), rafOff = new Set();
 let rafSeq = 0, presented = 1;
 // A positive number identifies a completed frame with a successor due.
@@ -1421,6 +1437,20 @@ const linkRequest = (kind, url, attr) => {
 };
 // Does drawing wait for what this link, style or script loads?
 const holdsDrawing = (n, parsed) => (parsed || /(?:^|\s)render(?:\s|$)/i.test($.attr(n, 'blocking') || '')) && !!$.closest(n, 'head') && mediaFits($.attr(n, 'media'));
+// The style sheets that drawing waits for from the start, each with where its
+// element keeps what it asks for, and that. No transition starts before them.
+const drawnAfter = new Map();
+const drawAfter = (n, key, parsed) => {
+  if (!parsed && document.body) return;
+  if (!drawnAfter.size) $.holdDrawing(true);
+  drawnAfter.set(n, [key, n[key]]);
+};
+// Sheet `n` is there, or there was none, or perhaps an element doesn't ask any more.
+K.sheetsDrawn = (n, asked) => {
+  if (!drawnAfter.size) return;
+  for (const [el, [key, was]] of drawnAfter) if (el === n && was === asked || el[key] !== was || !$.connected(el)) drawnAfter.delete(el);
+  if (!drawnAfter.size) $.holdDrawing(false);
+};
 // Was a style sheet sent as one? Old pages may say anything about their own.
 const sentAsSheet = r => {
   const type = mimeEssence(r.headers);
@@ -1460,19 +1490,21 @@ K.link = (n, parsed) => {
       $.setValue(n, null);
     }
     const request = hide(n, LINKED, { href:h });
+    K.sheetsDrawn();
     let url;
     try { url = new URL(h, K.baseURL()).href; } catch { return; }
     if (!allowed(n, 'style', url)) { giveText(n, ''); setTimeout(() => fireSimple(n, 'error'), 0); return; }
     K.pending++;
     const held = !rels.includes('alternate') && holdsDrawing(n, parsed);
     if (held) K.holdsRender(url);
+    if (held) drawAfter(n, LINKED, parsed);
     if (parsed && $.attr(n, 'media') && !$.media($.attr(n, 'media'))) parsed = false;
     if (parsed) K.sheets++;
     const inline = /^data:text\/css(?:;charset=[^;,]*)?(;base64)?,(.*)$/is.exec(url);
     const options = linkRequest('stylesheet', url, name => $.attr(n, name));
     const got = r => {
       const ok = !r.error && r.status >= 200 && r.status < 300 && (!!inline || sentAsSheet(r));
-      const end = () => { if ($.connected(n) && n[LINKED] === request) fireSimple(n, ok ? 'load' : 'error'); if (parsed) { K.sheets--; if (K.sheets === 0 && document.body) K.fontsNow(2); parse(); } K.settle(); };
+      const end = () => { K.sheetsDrawn(n, request); if ($.connected(n) && n[LINKED] === request) fireSimple(n, ok ? 'load' : 'error'); if (parsed) { K.sheets--; if (K.sheets === 0 && document.body) K.fontsNow(2); parse(); } K.settle(); };
       if (n[LINKED] !== request) { end(); return; }
       const isTainted = () => {
         if (inline) return false;
@@ -1874,12 +1906,13 @@ const loadImage = (url, cb, options, by, initiator = 'css') => {
     for (const f of waiting) f(r);
   });
 };
+// The type and the bytes of a data: URL.
 // Fragments select a view after decoding and are not part of the payload.
 const dataOf = url => {
   const m = /^data:([^,]*?)(;base64)?,([^]*)$/i.exec(url.split('#',1)[0]);
   if (!m) return null;
   let body;
-  try { body = m[2] ? G.atob(decodeURIComponent(m[3]).replace(/\s+/g, '')) : decodeURIComponent(m[3]); } catch { return null; }
+  try { body = m[2] ? G.atob(decodeURIComponent(m[3]).replace(/\s+/g, '')) : utf8(decodeURIComponent(m[3])); } catch { return null; }
   return { mime:m[1] || '', body };
 };
 const inlineImage = url => {
@@ -1894,15 +1927,15 @@ const drawingOf = (r, depth = 0) => {
   if (r.drawing !== undefined) return r.drawing;
   let root = null;
   // Only its type makes a picture a drawing.
-  if ((!('mime' in r) || /^image\/svg\+xml *(;|$)/i.test(r.mime)) && /<svg\b/.test(r.body || '')) {
+  if ((!('mime' in r) || /^image\/svg\+xml *(;|$)/i.test(r.mime)) && /[<:]svg\b/.test(r.body || '')) {
     let text = r.body;
-    try { text = new TextDecoder().decode(Uint8Array.from(text, c => c.charCodeAt(0) & 255)); } catch {}
+    try { text = new TextDecoder().decode(unpack(text)); } catch {}
     // The page must not get hold of it, so nothing here uses what it can replace in the DOM.
-    try { const top = nextElement($.first(xmlDocument(text, 'image/svg+xml'))); if ($.name(top) === 'svg') root = top; } catch {}
+    try { const top = nextElement($.first(xmlDocument(text, 'image/svg+xml'))); if ($.name(top) === 'svg' && $.ns(top) === 1) root = top; } catch {}
   }
   // An image document has no active page loader. Its subimages can
   // contain inline data, but must not start external requests or scripts.
-  if (root && r.body.includes('<image')) {
+  if (root) {
     for (const n of $.query(root, 'image', true)) {
       if ($.ns(n) !== 1) continue;
       $.setState(n, $.state(n) | 16384);
@@ -1932,7 +1965,7 @@ const fileOf = r => {
   r.file = null;
   if (!r.error && r.status < 400 && !r.opaque && /^(?:image\/svg\+xml|(?:text|application)\/xml|[^;]*\+xml) *(;|$)/i.test(r.mime || '')) {
     let text = r.body || '';
-    try { text = new TextDecoder().decode(Uint8Array.from(text, c => c.charCodeAt(0) & 255)); } catch {}
+    try { text = new TextDecoder().decode(unpack(text)); } catch {}
     try { const d = xmlDocument(text, 'image/svg+xml'); if (!$.query(d, 'parsererror', false)) r.file = d; } catch {}
     // Its pictures load with the styles, once something shows them.
     if (r.file) for (const n of $.query(r.file, 'image', true)) if ($.ns(n) === 1) $.setState(n, $.state(n) & ~16384);
@@ -2223,7 +2256,7 @@ const runImageUpdate = (n, force, refit = false) => {
     if (info.ok) {
       const image = r.image;
       const svg = image ? null : drawingOf(r);
-      if (svg && /<(?:animate|set)\b/.test(r.body)) {
+      if (svg && $.query(svg, 'animate, set', false)) {
         info.drawing = svg;
         svgImageTracks(svg,n);
       }
@@ -2384,8 +2417,10 @@ K.style = (n, parsed) => {
   const held = (parsed || holdsDrawing(n, false)) && mediaFits($.attr(n, 'media'));
   if (parsed && $.attr(n, 'media') && !$.media($.attr(n, 'media'))) parsed = false;
   if (parsed) K.sheets++;
+  if (held && $.closest(n, 'head')) drawAfter(n, IMPORTED, parsed);
   withImports(text, K.baseURL(), [], (t, chunks) => {
     if (n[IMPORTED] === turn) { const loweredText = giveText(n, t, text, K.baseURL(), chunks); readFonts(n, t, K.baseURL(), loweredText); K.preferSheet(n); }
+    K.sheetsDrawn(n, turn);
     if (parsed) { K.sheets--; parse(); }
     loaded();
   }, hide(n, IMPORTS, new Map()), held);
@@ -3387,7 +3422,7 @@ K.start = (url, html, o) => {
   K.contentType = o.type || 'text/html';
   K.charset = o.charset || 'UTF-8';
   if (XML_TYPES.test(K.contentType)) {
-    domWatch[4] = true; K.xmlDocs = K.mainXML = true;
+    K.xmlDocs = K.mainXML = true;
     // An SVG in an object or embed gets its viewport from the fitted frame.
     const image = K.svgObject && K.contentType === 'image/svg+xml';
     $.setState(document, $.state(document) | XML_OWNER | (image ? 16384 : 0)); // NS_DOM_IMAGE

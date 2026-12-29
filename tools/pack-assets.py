@@ -1,66 +1,21 @@
-"""Pack assets, a native runtime or embedded scripts. Requires libzstd or liblz4 at build time."""
+"""Pack assets, a native runtime or embedded scripts. Requires liblz4 at build time."""
 import argparse
 import ctypes as c
 from hashlib import sha256
 from pathlib import Path
 import shutil
 import struct
-import subprocess
 import sys
 
-lz4 = None
-zstd = None
 
-
-def init_codecs():
-    global lz4, zstd
-    try:
-        lz4 = c.CDLL("liblz4.so.1")
-        lz4.LZ4_compress_HC.argtypes = [c.c_char_p, c.c_void_p, c.c_int, c.c_int, c.c_int]
-    except OSError:
-        lz4 = None
-    try:
-        zstd = c.CDLL("libzstd.so.1")
-        zstd.ZSTD_compressBound.argtypes = [c.c_size_t]
-        zstd.ZSTD_compressBound.restype = c.c_size_t
-        zstd.ZSTD_compress.argtypes = [c.c_void_p, c.c_size_t, c.c_char_p, c.c_size_t, c.c_int]
-        zstd.ZSTD_compress.restype = c.c_size_t
-        zstd.ZSTD_isError.argtypes = [c.c_size_t]
-        zstd.ZSTD_isError.restype = c.c_uint
-    except OSError:
-        zstd = None
-
-
-def pack_lz4(data):
+def pack(data):
     if not 0 < len(data) <= 16 * 1024 * 1024:
         raise ValueError(f"Unsupported asset length {len(data)}")
-    if lz4 is None:
-        raise OSError("missing liblz4.so.1")
     buf = c.create_string_buffer(lz4.LZ4_compressBound(len(data)))
     n = lz4.LZ4_compress_HC(data, buf, len(data), len(buf), 12)
     if n <= 0:
         raise ValueError("Cannot compress asset")
     return len(data).to_bytes(4, "little") + buf[:n]
-
-
-def pack_zstd(data, level=19):
-    if not 0 < len(data) <= 16 * 1024 * 1024:
-        raise ValueError(f"Unsupported asset length {len(data)}")
-    if zstd is not None:
-        cap = zstd.ZSTD_compressBound(len(data))
-        buf = c.create_string_buffer(cap)
-        n = zstd.ZSTD_compress(buf, cap, data, len(data), level)
-        if zstd.ZSTD_isError(n):
-            raise ValueError("Cannot zstd-compress asset")
-        return len(data).to_bytes(4, "little") + buf.raw[:n]
-    if shutil.which("zstd"):
-        comp = subprocess.check_output(["zstd", f"-{level}", "-c"], input=data)
-        return len(data).to_bytes(4, "little") + comp
-    return pack_lz4(data)
-
-
-def has_zstd():
-    return zstd is not None or shutil.which("zstd") is not None
 
 
 def embed(raw, dest, seal, host):
@@ -72,15 +27,8 @@ def embed(raw, dest, seal, host):
     if magic != expected or pos + sum(sizes) != len(raw):
         raise ValueError("Incomplete embedded program")
     sections = []
-    for i, size in enumerate(sizes):
-        chunk = raw[pos:pos + size]
-        # Host snapshots and web sections 0/1/3 (strings, templates, heap+seed)
-        # compress 30-40% smaller with Zstd-19; keep web section 2 (1.26 MB
-        # bytecode) LZ4 so cold startup stays faster than baseline.
-        if host or i != 2:
-            sections.append(pack_zstd(chunk))
-        else:
-            sections.append(pack_lz4(chunk))
+    for size in sizes:
+        sections.append(pack(raw[pos:pos + size]))
         pos += size
     blob = struct.pack(fmt, magic, *map(len, sections)) + b"".join(sections)
     dest.write_bytes(raw[:32] + seal + blob)
@@ -170,17 +118,19 @@ if args.pages:
     sys.exit(0)
 if args.runtime:
     src, dest = src / "assets", dest / "assets"
-init_codecs()
-if not has_zstd() and lz4 is None:
+try:
+    lz4 = c.CDLL("liblz4.so.1")
+except OSError:
     if args.fonts:
         dest.mkdir(parents=True, exist_ok=True)
         for path in sorted(src.glob("*.ttf")):
             shutil.copyfile(path, dest / path.name)
         sys.exit(0)
     if not (args.embed or args.embed_host):
-        raise OSError("Missing both libzstd.so.1/zstd and liblz4.so.1")
-    print("Skipping the optional embedded program (missing libzstd/liblz4)", file=sys.stderr)
+        raise
+    print("Skipping the optional embedded program (missing liblz4)", file=sys.stderr)
     sys.exit(0)
+lz4.LZ4_compress_HC.argtypes = [c.c_char_p, c.c_void_p, c.c_int, c.c_int, c.c_int]
 if args.embed or args.embed_host:
     program = src / ("host.js" if args.embed_host else "web.js")
     digest = sha256(program.read_bytes()).digest()
@@ -189,22 +139,12 @@ if args.embed or args.embed_host:
     sys.exit(0)
 
 UNCOMPRESSED_FONTS = ("LiberationSans-Regular.ttf", "LiberationSans-Bold.ttf")
-# Preloaded at ks-engine boot: keep LZ4 so cold startup stays faster than baseline
-# while the seven lazy faces use Zstd-19 (-328 KB at zero startup cost).
-BOOT_LZ4_FONTS = (
-    "LiberationSerif-Regular.ttf",
-    "LiberationSerif-Bold.ttf",
-    "LiberationMono-Regular.ttf",
-)
 
 
 def collect_fonts(font_dir):
     found = {}
     for path in sorted(font_dir.glob("*.ttf")):
         found[path.name] = path
-    for path in sorted(font_dir.glob("*.ttf.zst")):
-        base = path.name[:-4]
-        found.setdefault(base, path)
     for path in sorted(font_dir.glob("*.ttf.lz4")):
         base = path.name[:-4]
         found.setdefault(base, path)
@@ -213,18 +153,13 @@ def collect_fonts(font_dir):
 
 def write_fonts(fonts, target_dir, all_fonts):
     target_dir.mkdir(parents=True, exist_ok=True)
-    use_zstd = has_zstd()
     for path in fonts:
-        if path.name.endswith((".zst", ".lz4")):
+        if path.name.endswith(".lz4"):
             shutil.copyfile(path, target_dir / path.name)
         elif not all_fonts and path.name in UNCOMPRESSED_FONTS:
             shutil.copyfile(path, target_dir / path.name)
-        elif not all_fonts and path.name in BOOT_LZ4_FONTS and lz4 is not None:
-            (target_dir / (path.name + ".lz4")).write_bytes(pack_lz4(path.read_bytes()))
-        elif use_zstd:
-            (target_dir / (path.name + ".zst")).write_bytes(pack_zstd(path.read_bytes()))
         else:
-            (target_dir / (path.name + ".lz4")).write_bytes(pack_lz4(path.read_bytes()))
+            (target_dir / (path.name + ".lz4")).write_bytes(pack(path.read_bytes()))
 
 
 if args.fonts:
@@ -262,7 +197,7 @@ for name in ("web", "host"):
     elif name == "host":
         shutil.copyfile(source, dest / source.name)
     else:
-        (dest / "web.js.lz4").write_bytes(pack_lz4(source.read_bytes()))
+        (dest / "web.js.lz4").write_bytes(pack(source.read_bytes()))
         if (src / "web.slots").exists():
             shutil.copyfile(src / "web.slots", dest / "web.slots")
 write_fonts(fonts, dest / "fonts", args.all_fonts)

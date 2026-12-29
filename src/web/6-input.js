@@ -99,6 +99,7 @@ K.advanceScrolls = time => {
       continue;
     }
     const progress = (time - (job.start ??= time)) / job.duration;
+    job.seen = time;
     if (progress <= 0) continue;
     const k = scrollCurve(progress);
     const x = progress >= 1 ? job.x : Math.round(job.left + job.dx * k);
@@ -142,8 +143,12 @@ K.scroll = (n, x, y, gesture, behavior = 'instant', way = SNAP_TO, axes = 3, by 
       // Repeating the destination replaces the promise but keeps the
       // animation clock running, even if requests arrive every frame.
       // Measured at 60 Hz, a 1000px move takes about 32 frames.
+      // Another one takes over where the last frame left the old one, or
+      // a new destination in every frame would never get anywhere. What a
+      // busy page missed since then is not made up for.
       const job = active && active.x === x && active.y === y ? active :
-        {left,top,x,y,dx,dy,duration:Math.min(1500,Math.sqrt(distance)*1000/60)};
+        {left,top,x,y,dx,dy,duration:Math.min(1500,Math.sqrt(distance)*1000/60),
+          start:active?.seen && Math.max(active.seen,K.now()-1000/60)};
       job.promise = new Promise(resolve => { job.resolve = resolve; });
       scrollMotions.set(t,job);
       $.snapHold(t, true);
@@ -1057,13 +1062,14 @@ const restoreEditSelection = (host, point) => {
 // A deletion can be a supported command even when there is nothing to
 // remove. Keep that distinct from failure and from an actual edit.
 const unchangedDeletion = {};
+const logEdit = log => { treeState.editLog = log; for (const w of watches.doms) w[4] = !!log; };
 const recordEdit = (host, inputType, act, compositionGroup = null) => {
   if (!host || treeState.editLog) return act();
   const h = historyOf(host), start = editSelection(host);
   const changes = [];
-  treeState.editLog = { host, changes, removed: new Set() };
+  logEdit({ host, changes, removed: new Set() });
   let result;
-  try { result = act(); } finally { treeState.editLog = null; }
+  try { result = act(); } finally { logEdit(null); }
   if (!changes.length) {
     // Committing the last provisional value can move only the selection.
     // Redo must restore the committed caret.
@@ -1940,8 +1946,8 @@ const fastEditStyle = e => {
   return new EditStyle(e);
 };
 const commands = () => editCommands ??= new Function('document', 'getSelection', 'getComputedStyle', 'Node',
-  'isAtomicEditChild', 'richDeleteRange', K.ask('editing', {}).text)(
-    document, () => theSelection, fastEditStyle, Node, isAtomicEditChild, richDeleteRange);
+  'isAtomicEditChild', 'richDeleteRange', 'nodeIndex', K.ask('editing', {}).text)(
+    document, () => theSelection, fastEditStyle, Node, isAtomicEditChild, richDeleteRange, indexOf);
 // ------------------------------------------------------------- clipboard
 // What was copied last, as pairs of a type and its text. The number tells
 // a paste whether a listener copied something else in the meantime.

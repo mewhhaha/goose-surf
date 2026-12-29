@@ -11,7 +11,7 @@ struct Input {
     short: bool = false,
 }
 
-fn take(b: Input&, n: i64) -> i64 {
+inline fn take(b: Input&, n: i64) -> i64 {
     if n == 0 { return 0; }
     let bit = b.bit;
     let total = b.bytes.len * 8;
@@ -38,7 +38,7 @@ fn take(b: Input&, n: i64) -> i64 {
     return ((word >> (shift as u64)) & (((1 as u64) << (n as u64)) - 1)) as! i64;
 }
 
-fn align_zero(b: Input&) -> bool { take(b, (8 - (b.bit & 7)) & 7) == 0 }
+inline fn align_zero(b: Input&) -> bool { take(b, (8 - (b.bit & 7)) & 7) == 0 }
 
 fn count_code(b: Input&) -> i64 {
     if take(b, 1) == 0 { return 1; }
@@ -179,7 +179,7 @@ fn build(t: Tree&, lengths: const u8[:], allow_single: bool) -> bool {
     return true;
 }
 
-fn symbol_slow_bits(t: const Tree&, bits: u64, avail: i64) -> i64, i64 {
+inline fn symbol_slow_bits(t: const Tree&, bits: u64, avail: i64) -> i64, i64 {
     var code: i64 = 0;
     var index: i64 = 0;
     for i in 1..16 {

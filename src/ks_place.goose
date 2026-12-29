@@ -5,6 +5,7 @@ import ks_layout;
 import ks_case;
 import ks_motion;
 import ks_reach;
+import ks_keep;
 
 const SF_POS: i64 = 1;
 const SF_XFORM: i64 = 2;
@@ -3445,7 +3446,7 @@ recursive fn position_box(es: Es&, c: i64, kcb: i64, cst: i64, base_anchor: i64,
     var def_ab = base_anchor;
     if values.anchor >= 0 {
         let pa = atom(es, "position-anchor");
-        es.cvars.push(CssVar { name: pa as i32, val: values.anchor as i32, next: old_vars, scope: opt.scope as i32 });
+        css_var_add(es, CssVar { name: pa as i32, val: values.anchor as i32, next: old_vars, scope: opt.scope as i32 });
         es.styles[st].vars = mark as i32;
         let name, scope = anchor_default_name(es, st);
         def_ab = anchor_find_box(es, c, name, scope, kcb);
@@ -3499,7 +3500,7 @@ recursive fn position_box(es: Es&, c: i64, kcb: i64, cst: i64, base_anchor: i64,
         // or layout. Never install dimensions on a measured candidate.
         if values.anchor >= 0 {
             es.styles[st].vars = old_vars;
-            if es.cvars.len == mark + 1 { es.cvars.resize(mark); }
+            if es.cvars.len == mark + 1 { css_vars_cut(es, mark); }
         }
         return Rect { x: x0 + l, y: y0 + t, w: cw - l - r, h: ch - t - d }, false, false, false;
     }
@@ -3793,7 +3794,7 @@ recursive fn position_box(es: Es&, c: i64, kcb: i64, cst: i64, base_anchor: i64,
     es.anchoring.over = !fit;
     if values.anchor >= 0 {
         es.styles[st].vars = old_vars;
-        if es.cvars.len == mark + 1 { es.cvars.resize(mark); }
+        if es.cvars.len == mark + 1 { css_vars_cut(es, mark); }
     }
     return Rect { x: nx, y: ny, w: w, h: h }, fit, !la || !ra, !ta || !ba;
 }
@@ -5411,7 +5412,11 @@ fn anchor_bounds(es: Es&, b: i64) -> Rect {
                 left = min(left, f.x); top = min(top, f.y);
                 right = max(right, f.x + f.w); bottom = max(bottom, f.y + f.h);
             }
-            if bottom > top { return Rect { x:r.ax + left, y:r.ay + top, w:right-left, h:bottom-top }; }
+            // Text right in a scroller moves with what that scrolls.
+            let own = !r.anon && r.node >= 0;
+            let sx = if own { nd_sx(es, r.node) } else { 0.0 };
+            let sy = if own { nd_sy(es, r.node) } else { 0.0 };
+            if bottom > top { return Rect { x:r.ax + left - sx, y:r.ay + top - sy, w:right-left, h:bottom-top }; }
         }
     }
     return Rect { x:x.ax, y:x.ay, w:x.w, h:x.h };
@@ -5588,6 +5593,12 @@ fn anchor_check_flow(es: Es&) {
             }
         }
     }
+}
+// Was an anchor of this document chosen while something else had the focus?
+fn anchors_unfocused(es: const Es&) -> bool {
+    if es.print || es.realms[es.shown].layout_off { return false; }
+    for i in es.anchors.len { if es.anchors[i].doc == es.doc && es.anchors[i].focus != es.focus { return true; } }
+    return false;
 }
 // The final layout may already have clamped the offset. Apply the shift
 // to the pre-layout value and clamp once against the new scrollable range.
@@ -5892,7 +5903,7 @@ fn caret_at(es: Es&, vx: f64, vy: f64, root: i64) -> i64, i64 {
     var best: i64 = -1;
     var into = 0.0;
     var best_box: i64 = -1;
-    for r in es.boxes.len {
+    for r in boxes_in_order(es) {
         let first = es.boxes[r].f0;
         // The pieces of a text box follow each other: look at it once.
         var b: i64 = -1;
@@ -5923,7 +5934,7 @@ fn caret_at(es: Es&, vx: f64, vy: f64, root: i64) -> i64, i64 {
             let dx = max(0.0, max(x0 - x, x - (x0 + f.w)));
             let line = if q.vertical_stack { dx } else { dy };
             let along = if q.vertical_stack { dy } else { dx };
-            if line < best_y || line == best_y && (along < best_x || along == best_x && b < best_box) {
+            if line < best_y || line == best_y && (along < best_x || along == best_x && box_before(es, b, best_box)) {
                 best_y = line; best_x = along; best = i; best_box = b;
                 into = if q.vertical_stack { y - y0 } else { x - x0 };
             }
@@ -7239,8 +7250,7 @@ fn style_of(es: Es&, n: i64, pe: i64) -> i64 {
     if st < 0 && es.nodes[n].kind == NK_ELEMENT && node_outer_root(es, n) == es.doc {
         es.sd_full = true;
         es.style_ver = -1;
-        // The boxes keep numbers of the styles that go.
-        es.layout_ver = -1;
+        es.layout_ver = -1; // its boxes know the styles by numbers that are given out anew
         style_now(es);
         st = es.nodes[n].style;
     }
@@ -7362,27 +7372,29 @@ fn has_ascii_end(es: const Es&, s: i64, t: const u8[:]) -> bool {
     return true;
 }
 
-// The text of the first entry of a name in a chain, or -1.
-fn kept_first(vs: const CssVar[:], v0: i64, x: i64) -> i64 {
+// The text of the first entry of a name in a chain, or -1. With `all` it can
+// be a custom property without a type.
+fn kept_first(vs: const CssVar[:], v0: i64, x: i64, all: bool) -> i64 {
     var v = v0;
     while v >= 0 {
         if vs[v].name == x { return vs[v].val; }
-        v = vs[v].next;
+        v = if all { vs[v].next } else { vs[v].kept };
     }
     return -1;
 }
+// Properties that have a type now can have had none when motion was last asked.
+fn told_untyped(es: const Es&) -> bool { return !es.told_same_arena && es.regs.len > 0; }
 // The names in a chain that aren't custom properties go on es.kept_seen.
 // Custom properties without a type count only when `free`: they change
 // halfway, and only where transition-behavior allows that.
 fn kept_names(es: Es&, v0: i64, told: bool, free: bool) {
+    let all = free || told && told_untyped(es);
     var v = v0;
     while v >= 0 {
         var c = CssVar { name: 0, val: 0, next: 0 };
         if told { c = es.told_vars[v]; } else { c = es.cvars[v]; }
-        v = c.next;
-        if c.name < 0 { continue; }
-        let s = es.strs[c.name];
-        if !free && s.len > 1 && es.units[s.start] as i64 == '-' && es.units[s.start + 1] as i64 == '-' && dict_or(es.reg_at, c.name, -1) < 0 { continue; }
+        v = if all { c.next } else { c.kept };
+        if c.name < 0 || !free && css_untyped(es, c.name) { continue; }
         var had = false;
         for x in es.kept_seen { if x == c.name { had = true; } }
         if !had { es.kept_seen.push(c.name); }
@@ -7400,8 +7412,9 @@ fn kept_above(es: Es&, n: i64, x: i64) -> bool {
         if a == -2 { a = es.told_styles[told].vars; }
         var b = es.styles[st].plain_vars;
         if b == -2 { b = es.styles[st].vars; }
-        let was = kept_first(es.told_vars[..], a, x);
-        let now = kept_first(es.cvars[..], b, x);
+        let free = css_untyped(es, x);
+        let was = kept_first(es.told_vars[..], a, x, free || told_untyped(es));
+        let now = kept_first(es.cvars[..], b, x, free);
         if was < 0 || now < 0 { return was != now; }
         if !str_eq(es, was, now) { return true; }
         if !str_eq_ascii(es, now, "inherit") { return false; }
@@ -7433,9 +7446,9 @@ fn kept_moved(es: Es&, key: i64) -> i64 {
         if now == 0 { kept_names(es, a, true, free); } else { kept_names(es, b, false, free); }
         for i in es.kept_seen.len {
             let x = es.kept_seen[i];
-            let p = kept_first(es.told_vars[..], a, x);
+            let p = kept_first(es.told_vars[..], a, x, free || told_untyped(es));
             if now == 1 { if p >= 0 { continue; } }
-            else { let q = kept_first(es.cvars[..], b, x); if q >= 0 && (p == q || p >= 0 && str_eq(es, p, q)) && !(above && str_eq_ascii(es, q, "inherit") && kept_above(es, up, x)) { continue; } }
+            else { let q = kept_first(es.cvars[..], b, x, free); if q >= 0 && (p == q || p >= 0 && str_eq(es, p, q)) && !(above && str_eq_ascii(es, q, "inherit") && kept_above(es, up, x)) { continue; } }
             if l < 0 { l = array_new(es); }
             el_push(es, l, v_str(x));
         }
@@ -7766,9 +7779,19 @@ recursive fn position_transitions(es: Es&) {
     }
     es.position_before.resize(mark);
 }
-// Elements that Tab may stop at, in document order, after two numbers: how
-// many come before n, and how many before or inside it. Whether each is a stop
-// is for the page to say. Null when something gives the document another order.
+// Does parseInt() read more than zero from it?
+fn str_positive(es: const Es&, id: i64) -> bool {
+    var i = es.strs[id].start;
+    let end = i + es.strs[id].len;
+    while i < end && is_ws_unit(es.units[i]) { i += 1; }
+    if i < end && es.units[i] == 43 { i += 1; }
+    while i < end && es.units[i] == 48 { i += 1; }
+    return i < end && es.units[i] >= 49 && es.units[i] <= 57;
+}
+// Elements that Tab may stop at, in document order, after two numbers and a
+// list: how many come before n, how many before or inside it, and the places of
+// those with a positive tabindex, if any. Whether each is a stop is for the page
+// to say. Null when something gives the document another order.
 // With whole, all below n that Tab can stop at or that orders what it holds.
 fn tab_stops(es: Es&, n: i64, whole: bool) -> Val, bool {
     layout_update(es);
@@ -7778,7 +7801,8 @@ fn tab_stops(es: Es&, n: i64, whole: bool) -> Val, bool {
     let tabindex = atom(es, "tabindex"); let editable = atom(es, "contenteditable"); let controls = atom(es, "controls");
     let group = atom(es, "focusgroup"); let summary = atom(es, "summary"); let iframe = atom(es, "iframe");
     let result = array_new(es);
-    if !whole { el_push(es, result, v_num(-1.0)); el_push(es, result, v_num(-1.0)); }
+    if !whole { el_push(es, result, v_num(-1.0)); el_push(es, result, v_num(-1.0)); el_push(es, result, v_null()); }
+    var positive: i64 = -1;
     var count: i64 = 0;
     var before: i64 = -1;
     var past: i64 = -1;
@@ -7796,9 +7820,11 @@ fn tab_stops(es: Es&, n: i64, whole: bool) -> Val, bool {
                 let name = es.attrs[a].name;
                 if name == group && !whole { return v_null(), true; }
                 if name == tabindex && !whole {
-                    let t = es.strs[es.attrs[a].val];
-                    if units_to_num(es.units[t.start..t.start + t.len]) >= 1.0 { return v_null(), true; }
                     may = true;
+                    if str_positive(es, es.attrs[a].val) {
+                        if positive < 0 { positive = array_new(es); el_set(es, result, 2, v_obj(positive)); }
+                        el_push(es, positive, v_num((count + 3) as f64));
+                    }
                 } else if name == A_HREF || name == editable || name == controls || whole && (name == tabindex || name == group || name == popover) { may = true; }
                 a = es.attrs[a].next;
             }
@@ -7882,6 +7908,82 @@ fn inline_display_plain(es: const Es&, inl_s: i64) -> bool {
         if !ok { return false; }
     }
     return true;
+}
+// How far an element is scrolled, in its own pixels: metrics (id 1453) without
+// what takes a walk through everything in the element.
+recursive fn scrolled_by(es: Es&, n: i64, down: bool) -> f64 {
+    peek_inside(es, n);
+    layout_ensure(es, false);
+    if es.placement_pending { layout_place(es); }
+    let st: i64 = es.nodes[n].style;
+    let z = if st < 0 { 1.0 } else { st_zoom(es, st) };
+    if n == scroll_node(es) { return (if down { es.doc_sy } else { es.doc_sx }) / z; }
+    let b = es.nodes[n].box;
+    if b < 0 || es.boxes[b].kind == BX_INLINE || es.realms[es.shown].layout_off { return 0.0; }
+    return (if down { nd_sy(es, n) } else { nd_sx(es, n) }) / z;
+}
+// checkVisibility of web/2-dom.js without options: 1 or 0, or -1 when what is
+// around the element depends on slots or pickers.
+recursive fn shows_boxes(es: Es&, n: i64) -> i64 {
+    if !node_connected(es, n) { return 0; }
+    style_now(es);
+    if locked_by(es, n, false) >= 0 { return 0; }
+    peek_inside(es, n);
+    let mark = es.rect_out.len;
+    node_rects(es, n);
+    let some = es.rect_out.len > mark;
+    es.rect_out.resize(mark);
+    if !some { return 0; }
+    var c = es.nodes[n].parent;
+    while c >= 0 && es.nodes[c].kind == NK_ELEMENT {
+        let st: i64 = es.nodes[c].style;
+        if st < 0 || nd_shadow(es, c) >= 0 || es.nodes[c].name == A_SELECT { return -1; }
+        if s_kw(es, st, X_CONTENT_VISIBILITY) == W_HIDDEN { return 0; }
+        c = es.nodes[c].parent;
+    }
+    return if c >= 0 && es.nodes[c].kind == NK_DOCUMENT { 1 } else { -1 };
+}
+// linesBeyond(root, down the page or across it, from, sign, gap, most): the
+// texts, line breaks, rules and tables in root with a middle at least gap beyond
+// from in the direction of sign, the nearest first, each with that middle.
+struct BeyondT { n: i64, mid: f64, far: f64 }
+fn lines_beyond(es: Es&, top: i64, down: bool, from: f64, sign: f64, gap: f64, most: i64) -> Val {
+    layout_update(es);
+    var near: BeyondT[>..] = [];
+    let at = if down { 1 } else { 0 };
+    var n = if top >= 0 { es.nodes[top].first as i64 } else { -1 };
+    while n >= 0 {
+        let x = es.nodes[n];
+        let text = x.kind == NK_TEXT;
+        if text || x.kind == NK_ELEMENT && (x.name == A_BR || x.name == A_HR || x.style >= 0 && s_kw(es, x.style, X_DISPLAY) == W_TABLE) {
+            peek_inside(es, n);
+            let mark = es.rect_out.len;
+            if text { text_rects(es, n, 0, es.strs[es.nodes[n].data].len); } else { node_rects(es, n); }
+            var best = BeyondT { n: n, mid: 0.0, far: -1.0 };
+            var i = mark;
+            while i + 3 < es.rect_out.len {
+                let size = es.rect_out[i + at + 2];
+                let mid = es.rect_out[i + at] + size / 2.0;
+                let far = (mid - from) * sign;
+                if far >= gap && size > 0.0 && (best.far < 0.0 || far < best.far) { best.mid = mid; best.far = far; }
+                i += 4;
+            }
+            es.rect_out.resize(mark);
+            if best.far >= 0.0 && (near.len < most || best.far < near[near.len - 1].far) {
+                if near.len < most { near.push(best); }
+                var k = near.len - 1;
+                while k > 0 && near[k - 1].far > best.far { near[k] = near[k - 1]; k -= 1; }
+                near[k] = best;
+            }
+        }
+        // the next one in the tree
+        if es.nodes[n].first >= 0 { n = es.nodes[n].first; continue; }
+        while n != top && es.nodes[n].next < 0 { n = es.nodes[n].parent; }
+        n = if n == top { -1 } else { es.nodes[n].next as i64 };
+    }
+    let o = array_new(es);
+    for b in near { el_push(es, o, v_node(es, b.n)); el_push(es, o, v_num(b.mid)); }
+    return v_obj(o);
 }
 recursive fn native_layout(es: Es&, id: i64, a0: Val, a1: Val, a2: Val) -> Val, bool {
     if id == 1618 {
@@ -8125,9 +8227,12 @@ recursive fn native_layout(es: Es&, id: i64, a0: Val, a1: Val, a2: Val) -> Val, 
         for i in es.css_moving.len { let w = motion_target(es, es.css_moving[i]); el_push(es, els, w); }
         let moves = array_new(es);
         var keep: i64 = 0;
+        // No transition starts before the document can be drawn.
+        let undrawn = es.realms[es.shown].undrawn != 0;
         for i in es.css_moves.len {
             let c = es.css_moves[i];
             let owner = motion_owner(es, motion_node(c.node));
+            if undrawn && owner == es.doc { continue; }
             if owner != es.doc {
                 if owner >= 0 { es.css_moves[keep] = c; keep += 1; }
                 continue;
@@ -8143,6 +8248,7 @@ recursive fn native_layout(es: Es&, id: i64, a0: Val, a1: Val, a2: Val) -> Val, 
         el_push(es, o, v_obj(moves));
         let easing = array_new(es);
         for i in es.css_easing.len {
+            if undrawn { break; }
             let k = es.css_easing[i];
             let mn = motion_node(k);
             if es.told_same_arena && motion_part(k) == 0 && es.nodes[mn].style == es.nodes[mn].style_told {
@@ -8364,7 +8470,9 @@ recursive fn native_layout(es: Es&, id: i64, a0: Val, a1: Val, a2: Val) -> Val, 
         if a1.k == VK_STR { es.css_over.insert(key, a1.r); }
         else { es.css_over.remove(key); es.raster_motion.remove(n); }
         es.css_motion = true;
-        if touch_node(es, n) {
+        let light = touch_any(es, n);
+        keep_note(es, n, es.nodes[n].ns != 0);
+        if light {
             if key == n && before == after { style_mark_motion(es, n); }
             else { style_mark(es, n); }
         }

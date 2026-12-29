@@ -3,7 +3,6 @@ namespace ks_codecs;
 
 import std;
 import slot_pool;
-import ks_linux;
 import codecs.decode;
 import codecs.br.reader;
 import codecs.br_decode;
@@ -40,19 +39,6 @@ fn http_zstd(input: const u8[:], out: u8[>..]&, limit: i64) -> i64 {
         max_window: 1 << WINDOW_LOG_MAX, max_frames: codecs::ZS_MAX_FRAMES, ..
     };
     return http_read(reader, input, out);
-}
-
-// Decode one Zstd frame directly into a pre-sized destination buffer and
-// discard temporary decoder scratch pages so startup/font loads leave zero
-// lingering dirty pages.
-fn zstd_into(input: const u8[:], dst: u8[:]) -> bool {
-    var reader = zsread::Reader {
-        wire_left: input.len, room: dst.len,
-        max_window: 1 << WINDOW_LOG_MAX, max_frames: 1, ..
-    };
-    let ok = zsread::decode_direct(reader, input, dst);
-    if reader.lit.len >= 4096 { let _ = ks_linux::ksl_discard(reader.lit[..]); }
-    return ok;
 }
 
 // WOFF2 has an exact decoded size. At the boundary the reader can still

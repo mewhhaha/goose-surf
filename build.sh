@@ -47,7 +47,7 @@ build_phase "goose-to-wasm/scene" "$goosew" src/scene_host.goose \
   --target wasm-direct --wasm-fixed-regions --wasm-max-pages 2048 -O2 -o out/scene.wasm
 python3 tools/scene-wasm.py out/scene.wasm out/assets/scene_host.wasm
 
-rm -f out/assets/fonts/*.ttf out/assets/fonts/*.ttf.lz4 out/assets/fonts/*.ttf.zst
+rm -f out/assets/fonts/*.ttf out/assets/fonts/*.ttf.lz4
 python3 -B tools/pack-assets.py --fonts fonts out/assets/fonts
 cp host/encoding-indexes.bin host/ENCODING-LICENSE host/UNICODE-LICENSE out/assets/
 python3 -B tools/minify-js.py src/editing/commands.js out/assets/editing.js

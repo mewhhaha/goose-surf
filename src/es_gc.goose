@@ -149,7 +149,6 @@ fn gc_init(es: Es&, roots: i64) {
     for i in es.tmpl_tier.len {
         if es.tmpl_tier[i] >= -1 { es.tmpl_tier[i] = 0; }
     }
-    es.dom_map_size_ver = -1;
     es.dom_doc_ver = -1;
     es.dom_doc_prop = -1;
     es.jit_fl_pver = -1;
@@ -487,6 +486,8 @@ fn gc_text(es: Es&) {
             for v in es.told_vars { gc_keep_text(es, v.val); }
             for v in es.cvals { gc_css_value(es, v); }
             for v in es.cvars { gc_keep_text(es, v.base); }
+            for v in es.old_cvals { gc_css_value(es, v); }
+            for v in es.old_cvars { gc_keep_text(es, v.val); gc_keep_text(es, v.base); }
             for v in es.told_vars { gc_keep_text(es, v.base); }
             for v in es.css_base { gc_css_value(es, v); }
             for v in es.css_base_was { gc_css_value(es, v); }
@@ -1224,6 +1225,8 @@ fn gc_pin_roots(es: Es&) {
     for i in es.susp.len { if (es.fp > 0 || es.depth > 0 || es.gc_inside) && es.susp[i].state != GEN_DONE { gc_suspended(es, i); } }
 }
 fn gc_trace(es: Es&, request: Val, mark_text: bool = true) {
+    es.left_view.realm = -1;
+    es.away_view.realm = -1;
     es.gc_susp.clear();
     es.gc_susp.resize(es.susp.len, -1);
     es.gc_await.clear();
@@ -1969,7 +1972,6 @@ fn gc_sweep(es: Es&) {
     es.field_ic.clear();
     es.cond_plans.clear();
     es.global_ic.clear();
-    es.dom_map_size_ver = -1;
     es.dom_doc_ver = -1;
     es.dom_doc_prop = -1;
     es.jit_fl_pver = -1;
@@ -2193,6 +2195,7 @@ fn gc_images(es: Es&) {
     // Visit allocations in increasing pixel offset. Recycled descriptor
     // IDs may point past older still-live images, so ID order is unsafe.
     var live: i64 = 0;
+    var files: i64 = 0;
     for j in es.img_order.len {
         let i = es.img_order[j];
         let m = es.imgs[i];
@@ -2209,9 +2212,35 @@ fn gc_images(es: Es&) {
             es.imgs[i].at = n;
         }
         n += m.room;
+        if m.file.at >= 0 {
+            if files != m.file.at {
+                es.jpegs[files..files + m.file.len].copy_from(es.jpegs[m.file.at..m.file.at + m.file.len]);
+                es.imgs[i].file.at = files;
+            }
+            files += m.file.len;
+        }
     }
+    es.jpegs.resize(files);
     es.img_order.resize(live);
     es.ipix.resize(n);
+    if es.shrunk.len > 0 { shrunk_sweep(es, 0); }
+}
+// Forgets the shrunk pictures of images that are gone or have become others,
+// and those last shown before capture `oldest`.
+fn shrunk_sweep(es: Es&, oldest: i64) {
+    es.shrunk_at.clear();
+    var n: i64 = 0; var to: i64 = 0;
+    for i in es.shrunk.len {
+        var k = es.shrunk[i];
+        if k.turn < oldest || es.imgs[k.key >> 32].serial != k.serial { continue; }
+        if k.at != to { es.shrunk_px[to..to + k.room].copy_from(es.shrunk_px[k.at..k.at + k.room]); k.at = to; }
+        to += k.room;
+        es.shrunk[n] = k;
+        es.shrunk_at.insert(k.key, n);
+        n += 1;
+    }
+    es.shrunk.resize(n);
+    es.shrunk_px.resize(to);
 }
 // Most commands generate only transient code. Trim that suffix without
 // moving any live data. Pack older gaps only when enough scripts build up.
@@ -2299,6 +2328,7 @@ fn gc_dom(es: Es&) {
         es.gimgs.clear();
         es.gcov.clear();
     }
+    if es.inks.len > 65536 { es.ink_at.clear(); es.inks.clear(); }
     var roots = false; // did a shadow root go?
     for i in es.nodes.len {
         if classes { es.nodes[i].csrc = -1; }
@@ -2390,6 +2420,7 @@ fn gc_dom(es: Es&) {
         for a in es.func_roots { if a >= 0 && es.nodes[a].kind == 0 { es.sd_full = true; break; } }
     }
     // The number of a node that is gone can be given to another one.
+    for d in es.drawn { if es.nodes[d.node].kind == 0 { es.drawn.clear(); es.drawn_of.clear(); es.drawn_rgba.clear(); break; } }
     for i in es.standing.len { if es.standing[i].node >= 0 && es.nodes[es.standing[i].node].kind == 0 { es.standing[i].node = -1; } }
 }
 // Inline declarations and permanent stylesheet rules share the same
@@ -2496,13 +2527,13 @@ fn gc_scratch(es: Es&) {
 }
 fn gc_weight(es: const Es&) -> i64 {
     return gc_slot_bytes(es) + strs_len(es) * 30 +
-        es.units.len * 2 + es.bytes.len + es.ipix.len;
+        es.units.len * 2 + es.bytes.len + es.ipix.len + es.jpegs.len;
 }
 // About how much the arrays hold that grow with a document or with the data of
 // its scripts.
 fn arrays_held(es: const Es&) -> i64 {
     return gc_weight(es) + es.boxes.len * 256 + es.b_ext.len * 512 + es.frags.len * 128 + es.ltext.len * 2 +
-        es.items.len * 192 + es.gt.len * 128 + es.tcells.len * 256 + es.styles.len * 128 + es.cvals.len * 32;
+        es.items.len * 192 + es.gt.len * 128 + es.tcells.len * 256 + es.styles.len * 128 + es.cvals.len * 32 + es.shrunk_px.len + es.drawn_rgba.len;
 }
 // To be called when they are about to shrink, with what else is let go.
 fn note_held(es: Es&, more: i64) { es.held_peak = max(es.held_peak, arrays_held(es) + more); }

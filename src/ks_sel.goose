@@ -253,24 +253,19 @@ recursive fn has_record_gated_compound(es: Es&, soff: i64, ns: i64) {
             }
         } else if kind == SK_LANG || kind == SK_DIR || kind == SK_STATE {
             es.has_gate_state = true;
-        } else if kind == SK_HOST || kind == SK_PICKER || kind == SK_WAY || kind == SK_VT {
+        } else if kind == SK_HOST || kind == SK_PICKER || kind == SK_WAY || kind == SK_VT || kind == SK_HAS {
             es.has_gate_any = true;
         }
     }
 }
 recursive fn has_record_gated_list(es: Es&, l: i64) {
     for j in es.sel[l] as i64 {
-        let c = es.sel[l + 1 + j] as i64;
-        let nc = es.sel[c + 2] as i64;
-        for k in nc {
-            let cs = es.sel[c + 3 + k * 3 + 1] as i64;
-            let cns = es.sel[c + 3 + k * 3 + 2] as i64;
-            has_record_gated_compound(es, cs, cns);
-        }
+        has_record_gated_complex(es, es.sel[l + 1 + j] as i64);
     }
 }
-fn has_record_gated_complex(es: Es&, c: i64) {
+recursive fn has_record_gated_complex(es: Es&, c: i64) {
     let nc = es.sel[c + 2] as i64;
+    if nc > 1 { es.has_gate_wide = true; }
     for k in nc {
         let cs = es.sel[c + 3 + k * 3 + 1] as i64;
         let cns = es.sel[c + 3 + k * 3 + 2] as i64;
@@ -1500,7 +1495,7 @@ fn is_css_space(c: i64) -> bool { return c == 32 || c == 9 || c == 10 || c == 13
 fn sel_attr(es: const Es&, n: i64, lower: i64, op: i64, val: i64, d: i64) -> bool {
     // Connected nodes follow their current document, even after adoption.
     let html = es.nodes[n].ns == 0 && (!es.has_xml_docs ||
-        (es.nodes[node_root(es, n)].state & (NS_XML_DOC as u16)) == 0);
+        (es.nodes[node_outer_root(es, n)].state & (NS_XML_DOC as u16)) == 0);
     var name = lower;
     if !html { name = d / 256; }
     let ci = (d & AS_FOLD) != 0 || ((d & AS_HTML) != 0 && html);
@@ -1529,31 +1524,25 @@ fn attr_matches(es: const Es&, v: i64, op: i64, val: i64, ci: bool) -> bool {
     while i + wl <= vl { if units_at(es, v, i, val, ci) { return true; } i += 1; }
     return false;
 }
+// The last place asked for, among all elements [0] and among those of one type [1].
 var nth_ver: i64 = -1;
-var nth_parent: i64 = -1;
-var nth_node: i64 = -1;
-var nth_idx: i64 = 0;
-var nth_total: i64 = -1;
-var ntht_ver: i64 = -1;
-var ntht_parent: i64 = -1;
-var ntht_name: i64 = -1;
-var ntht_ns: i64 = -1;
-var ntht_node: i64 = -1;
-var ntht_idx: i64 = 0;
-var ntht_total: i64 = -1;
+var nth_key: i64[2] = [-1; 2];
+var nth_last: NthOf[2] = [NthOf { scope: -1 }; 2];
 
 fn same_type(es: const Es&, a: i64, b: i64) -> bool { return es.nodes[a].name == es.nodes[b].name && es.nodes[a].ns == es.nodes[b].ns; }
 fn nth_forget(es: Es&) {
     es.nth_keep = false;
     if es.nth_told.count > 0 { es.nth_told.clear(); }
 }
-// The place of element n, which fits list `of`, among its siblings that do.
-// The last answer for a parent and list is where the next count can stop.
-recursive fn nth_of_place(es: Es&, n: i64, of: i64, scope: i64, back: bool) -> i64 {
-    let key = ((es.nodes[n].parent as i64) << 32) | of;
-    var was = NthOf { scope: scope };
-    let kept = es.nth_told.get(key);
-    if kept { if kept.scope == scope { was = kept; } }
+// Does element n count c, one of its siblings?
+recursive fn nth_counts(es: Es&, n: i64, c: i64, typed: bool, of: i64, scope: i64) -> bool {
+    if es.nodes[c].kind != NK_ELEMENT { return false; }
+    if of >= 0 { return sel_list_match(es, c, of, scope); }
+    return !typed || same_type(es, c, n);
+}
+// The place of element n among the siblings it counts. The last answer for
+// them is where the next count can stop.
+recursive fn nth_place(es: Es&, n: i64, was: NthOf&, typed: bool, of: i64, scope: i64, back: bool) -> i64 {
     var place: i64 = 1;
     if n == was.node { place = was.place; }
     else {
@@ -1563,11 +1552,11 @@ recursive fn nth_of_place(es: Es&, n: i64, of: i64, scope: i64, back: bool) -> i
         var after: i64 = 0;
         while c >= 0 {
             if c == was.node { place += was.place; break; }
-            if es.nodes[c].kind == NK_ELEMENT && sel_list_match(es, c, of, scope) { place += 1; }
+            if nth_counts(es, n, c, typed, of, scope) { place += 1; }
             c = es.nodes[c].prev;
             if f < 0 { continue; }
             if f == was.node { place = was.place - after - 1; break; }
-            if es.nodes[f].kind == NK_ELEMENT && sel_list_match(es, f, of, scope) { after += 1; }
+            if nth_counts(es, n, f, typed, of, scope) { after += 1; }
             f = es.nodes[f].next;
         }
     }
@@ -1575,14 +1564,52 @@ recursive fn nth_of_place(es: Es&, n: i64, of: i64, scope: i64, back: bool) -> i
         was.total = place;
         var c = es.nodes[n].next as i64;
         while c >= 0 {
-            if es.nodes[c].kind == NK_ELEMENT && sel_list_match(es, c, of, scope) { was.total += 1; }
+            if nth_counts(es, n, c, typed, of, scope) { was.total += 1; }
             c = es.nodes[c].next;
         }
     }
     was.node = n;
     was.place = place;
-    if es.nth_keep { es.nth_told.insert(key, was); }
     return if back { was.total - place + 1 } else { place };
+}
+recursive fn nth_of_place(es: Es&, n: i64, of: i64, scope: i64, back: bool) -> i64 {
+    let key = ((es.nodes[n].parent as i64) << 32) | of;
+    var was = NthOf { scope: scope };
+    let kept = es.nth_told.get(key);
+    if kept { if kept.scope == scope { was = kept; } }
+    let place = nth_place(es, n, was, false, of, scope, back);
+    es.nth_told.insert(key, was);
+    return place;
+}
+const NTH_SHORT: i64 = 8; // up to here a new count costs no more than keeping the last
+const NTH_MOST: i64 = 1024;
+// The same without a list. Going through a tree comes back to a parent after
+// what is in each child, so in a pass the places in long parents are kept.
+fn nth_plain_place(es: Es&, n: i64, typed: bool, back: bool) -> i64 {
+    // No list is at either of these: selectors never take 2 GiB.
+    let which = if typed { 0x80000000 | (es.nodes[n].name as i64) } else { 0x7fffffff };
+    let key = ((es.nodes[n].parent as i64) << 32) | which;
+    let i = if typed { 1 } else { 0 };
+    if nth_ver != es.dom_ver {
+        nth_ver = es.dom_ver;
+        nth_key = [-1; 2];
+    }
+    if nth_key[i] != key {
+        let last = nth_last[i];
+        if es.nth_keep && nth_key[i] >= 0 && (last.place > NTH_SHORT || last.total > NTH_SHORT) {
+            if es.nth_told.count >= NTH_MOST { es.nth_told.clear(); }
+            es.nth_told.insert(nth_key[i], last);
+        }
+        nth_key[i] = key;
+        nth_last[i] = NthOf { scope: -1 };
+        if es.nth_keep && es.nth_told.count > 0 {
+            let kept = es.nth_told.get(key);
+            if kept { nth_last[i] = kept; }
+        }
+    }
+    // The key has the name of a type, but not its namespace.
+    if typed && nth_last[i].node >= 0 && !same_type(es, nth_last[i].node, n) { nth_last[i] = NthOf { scope: -1 }; }
+    return nth_place(es, n, nth_last[i], typed, -1, -1, back);
 }
 recursive fn sel_nth(es: Es&, n: i64, a: i64, b: i64, kind: i64, of: i64, scope: i64) -> bool {
     if of >= 0 && !sel_list_match(es, n, of, scope) { return false; }
@@ -1590,99 +1617,20 @@ recursive fn sel_nth(es: Es&, n: i64, a: i64, b: i64, kind: i64, of: i64, scope:
     let back = kind == 1 || kind == 3;
     let typed = kind >= 2;
     let p = es.nodes[n].parent;
-    if of < 0 && p >= 0 {
-        if !typed {
-            var fwd: i64 = 1;
-            if nth_ver == es.dom_ver && nth_parent == p {
-                if n == nth_node { fwd = nth_idx; }
-                else if prev_el(es, es.nodes[n].prev) == nth_node { fwd = nth_idx + 1; }
-                else if next_el(es, es.nodes[n].next) == nth_node { fwd = nth_idx - 1; }
-                else {
-                    var c = es.nodes[n].prev;
-                    while c >= 0 {
-                        if es.nodes[c].kind == NK_ELEMENT { fwd += 1; }
-                        c = es.nodes[c].prev;
-                    }
-                }
-                nth_node = n;
-                nth_idx = fwd;
-            } else {
-                var c = es.nodes[n].prev;
-                while c >= 0 {
-                    if es.nodes[c].kind == NK_ELEMENT { fwd += 1; }
-                    c = es.nodes[c].prev;
-                }
-                nth_ver = es.dom_ver;
-                nth_parent = p;
-                nth_node = n;
-                nth_idx = fwd;
-                nth_total = -1;
-            }
-            if !back { idx = fwd; }
-            else {
-                if nth_total < 0 {
-                    var rem: i64 = 0;
-                    var c = es.nodes[n].next;
-                    while c >= 0 {
-                        if es.nodes[c].kind == NK_ELEMENT { rem += 1; }
-                        c = es.nodes[c].next;
-                    }
-                    nth_total = fwd + rem;
-                }
-                idx = nth_total - fwd + 1;
-            }
-        } else {
-            let nm = es.nodes[n].name;
-            let ns = es.nodes[n].ns;
-            var fwd: i64 = 1;
-            if ntht_ver == es.dom_ver && ntht_parent == p && ntht_name == nm && ntht_ns == ns {
-                if n == ntht_node { fwd = ntht_idx; }
-                else {
-                    var c = es.nodes[n].prev;
-                    while c >= 0 {
-                        if c == ntht_node { fwd += ntht_idx; break; }
-                        if es.nodes[c].kind == NK_ELEMENT && es.nodes[c].name == nm && es.nodes[c].ns == ns { fwd += 1; }
-                        c = es.nodes[c].prev;
-                    }
-                }
-                ntht_node = n;
-                ntht_idx = fwd;
-            } else {
-                var c = es.nodes[n].prev;
-                while c >= 0 {
-                    if es.nodes[c].kind == NK_ELEMENT && es.nodes[c].name == nm && es.nodes[c].ns == ns { fwd += 1; }
-                    c = es.nodes[c].prev;
-                }
-                ntht_ver = es.dom_ver;
-                ntht_parent = p;
-                ntht_name = nm;
-                ntht_ns = ns;
-                ntht_node = n;
-                ntht_idx = fwd;
-                ntht_total = -1;
-            }
-            if !back { idx = fwd; }
-            else {
-                if ntht_total < 0 {
-                    var rem: i64 = 0;
-                    var c = es.nodes[n].next;
-                    while c >= 0 {
-                        if es.nodes[c].kind == NK_ELEMENT && es.nodes[c].name == nm && es.nodes[c].ns == ns { rem += 1; }
-                        c = es.nodes[c].next;
-                    }
-                    ntht_total = fwd + rem;
-                }
-                idx = ntht_total - fwd + 1;
-            }
-        }
-    } else if es.nth_keep && p >= 0 && es.part_owner < 0 && es.vt_now < 0 {
+    let first = a == 0 && b == 1;
+    if of < 0 && p >= 0 && !first {
+        idx = nth_plain_place(es, n, typed, back);
+    } else if of >= 0 && es.nth_keep && p >= 0 && es.part_owner < 0 && es.vt_now < 0 {
         idx = nth_of_place(es, n, of, scope, back);
     } else {
         var c = n;
         loop {
             if back { c = es.nodes[c].next; } else { c = es.nodes[c].prev; }
             if c < 0 { break; }
-            if es.nodes[c].kind == NK_ELEMENT && (!typed || same_type(es, c, n)) && (of < 0 || sel_list_match(es, c, of, scope)) { idx += 1; }
+            if nth_counts(es, n, c, typed, of, scope) {
+                if first { return false; }
+                idx += 1;
+            }
         }
     }
     let d = idx - b;
@@ -1778,20 +1726,39 @@ fn pointer_end(es: const Es&, n: i64, in_picker: bool) -> i64 {
     }
     return -1;
 }
-recursive fn pointed(es: const Es&, n: i64, at: i64, end: i64) -> bool {
+const POINT_HOVER: i64 = 1;
+const POINT_PRESS: i64 = 2;
+fn point_mark(es: Es&, at: i64, end: i64, bit: i64) {
+    var c = at;
+    while c >= 0 { es.point_line.insert(c, dict_or(es.point_line, c, 0) | bit); c = shown_in(es, c); }
+    c = if at >= 0 { end } else { -1 };
+    while c >= 0 { es.point_line.insert(c, dict_or(es.point_line, c, 0) & ~bit); c = shown_in(es, c); }
+}
+// Is the pointer on what is shown in n, or held down on it?
+recursive fn pointed(es: Es&, n: i64, bit: i64) -> bool {
+    let at = if bit == POINT_HOVER { es.hover } else { es.pressed };
+    let end = if bit == POINT_HOVER { es.hover_end } else { es.pressed_end };
     if at < 0 { return false; }
     if is_part(es, n) { return false; }
     if es.nodes[n].ns == NS_PICKER { return end >= 0 && es.nodes[n].parent == end; }
     if es.nodes[n].ns == NS_DETAILS {
         let owner = es.nodes[n].parent as i64;
         if at == owner { return end == IN_DETAILS; }
-        if !pointed(es, owner, at, end) { return false; }
+        if !pointed(es, owner, bit) { return false; }
         let sum = details_summary(es, owner);
-        return sum < 0 || !node_contains(es, sum, at);
+        return sum < 0 || !pointed(es, sum, bit);
     }
-    if holds_shown(es, n, at) { return !(end >= 0 && holds_shown(es, n, end)); }
-    // What a <use> shows is in it, and in all that is around it.
-    return nd_from(es, at) >= 0 && pointed(es, n, nd_host(es, node_root(es, at)), end);
+    // Styling asks this for each element. What a <use> shows is in it.
+    let of = [es.hover, es.hover_end, es.pressed, es.pressed_end];
+    if es.point_line_ver != es.dom_ver || es.point_line_of[0] != of[0] || es.point_line_of[1] != of[1] ||
+        es.point_line_of[2] != of[2] || es.point_line_of[3] != of[3] {
+        es.point_line_ver = es.dom_ver;
+        for i in 4 { es.point_line_of[i] = of[i]; }
+        es.point_line.clear();
+        point_mark(es, of[0], of[1], POINT_HOVER);
+        point_mark(es, of[2], of[3], POINT_PRESS);
+    }
+    return (dict_or(es.point_line, n, 0) & bit) != 0;
 }
 // Is a select shown as a list instead of a button with a picker?
 fn is_list(es: const Es&, n: i64) -> bool {
@@ -2058,11 +2025,11 @@ fn sel_pseudo(es: Es&, n: i64, id: i64, scope: i64) -> bool {
         PS_MARK_CURRENT => { return nd_mark(es, n) == MARK_CURRENT; },
         PS_MARK_BEFORE => { return nd_mark(es, n) == MARK_BEFORE; },
         PS_MARK_AFTER => { return nd_mark(es, n) == MARK_AFTER; },
-        PS_ACTIVE => { return is_part(es, n) && part_pointed(es, n, es.press_part) || pointed(es, n, es.pressed, es.pressed_end) || n == es.pressed_also || (es.forced_pseudo.count > 0 && (dict_or(es.forced_pseudo, n, 0) & 1) != 0); },
+        PS_ACTIVE => { return is_part(es, n) && part_pointed(es, n, es.press_part) || pointed(es, n, POINT_PRESS) || n == es.pressed_also || (es.forced_pseudo.count > 0 && (dict_or(es.forced_pseudo, n, 0) & 1) != 0); },
         PS_FOCUS => { return has_focus_itself(es, n) || host_has_focus(es, n) || (es.forced_pseudo.count > 0 && (dict_or(es.forced_pseudo, n, 0) & 2) != 0); },
         PS_FOCUS_VISIBLE => { return (has_focus_itself(es, n) && es.focus_seen) || (es.forced_pseudo.count > 0 && (dict_or(es.forced_pseudo, n, 0) & 32) != 0); },
         PS_FOCUS_WITHIN => { return is_part(es, n) && part_pointed(es, n, es.focus_part) || holds_focus(es, n) || es.nodes[n].ns == NS_LABEL && label_focused(es, es.nodes[n].parent) || (es.forced_pseudo.count > 0 && (dict_or(es.forced_pseudo, n, 0) & 16) != 0); },
-        PS_HOVER => { return is_part(es, n) && part_pointed(es, n, es.hover_part) || pointed(es, n, es.hover, es.hover_end) || n == es.hover_also || (es.forced_pseudo.count > 0 && (dict_or(es.forced_pseudo, n, 0) & 4) != 0); },
+        PS_HOVER => { return is_part(es, n) && part_pointed(es, n, es.hover_part) || pointed(es, n, POINT_HOVER) || n == es.hover_also || (es.forced_pseudo.count > 0 && (dict_or(es.forced_pseudo, n, 0) & 4) != 0); },
         PS_VISITED => { return es.forced_pseudo.count > 0 && (dict_or(es.forced_pseudo, n, 0) & 8) != 0; },
         PS_LINK => { return (nm == A_A || str_eq_ascii(es, nm, "area")) && (attr_has(es, n, A_HREF) || es.nodes[n].ns == 1 && attr_get(es, n, atom(es, "xlink:href")) >= 0); },
         PS_REQUIRED => { return can_require(es, n) && attr_has(es, n, A_REQUIRED); },
@@ -2426,7 +2393,7 @@ recursive fn text_dir(es: Es&, n: i64) -> i64 {
 }
 // Does a type selector match element n in any letter case?
 fn tag_folds(es: const Es&, n: i64) -> bool {
-    return es.nodes[n].ns == 0 && (!es.has_xml_docs || (es.nodes[node_root(es, n)].state & (NS_XML_DOC as u16)) == 0);
+    return es.nodes[n].ns == 0 && (!es.has_xml_docs || (es.nodes[node_outer_root(es, n)].state & (NS_XML_DOC as u16)) == 0);
 }
 recursive fn sel_simple(es: Es&, n: i64, at: i64, scope: i64) -> bool {
     let a = es.sel[at + 1];
@@ -2490,12 +2457,37 @@ recursive fn sel_simple(es: Es&, n: i64, at: i64, scope: i64) -> bool {
 recursive fn has_kept(es: Es&, n: i64, l: i64, scope: i64) -> bool {
     if !es.has_pass { return sel_has(es, n, l, scope); }
     let key = (n << 32) | l;
-    let told = dict_or(es.has_told, key, -1);
-    if told >= 0 && told >> 1 == scope + 1 { return told & 1 != 0; }
+    let told = dict_or(es.has_told, key, 0);
+    if told >> 34 == es.has_pass_no && has_told_scope(told) == scope { return told & 1 != 0; }
     let hit = sel_has(es, n, l, scope);
-    let now = ((scope + 1) << 1) | (if hit { 1 } else { 0 });
-    if told >= 0 { es.has_told.update(key, now) { it = now; }; } else { es.has_told.insert(key, now); }
+    let mixed = told != 0 && (told & 2 != 0 || has_told_scope(told) != scope);
+    let now = (es.has_pass_no << 34) | ((scope + 1) << 2) | (if mixed { 2 } else { 0 }) | (if hit { 1 } else { 0 });
+    if told != 0 { es.has_told.update(key, now) { it = now; }; return hit; }
+    es.has_told.insert(key, now);
+    es.has_keys.push(key);
+    if !es.has_list_seen.contains(l) { es.has_list_seen.insert(l, true); es.has_lists.push(l); }
     return hit;
+}
+// An answer in has_told: the pass it is from, the scope plus one, whether it
+// was asked in more scopes than that one, and what it was.
+fn has_told_scope(told: i64) -> i64 { return ((told >> 2) & 0xffffffff) - 1; }
+// Would a :has() now say something else of element n than it last did? One that
+// wasn't asked of n had no part in how anything looks.
+// Returns the list of that :has(), or -1.
+fn has_changed(es: Es&, n: i64) -> i64 {
+    for i in es.has_lists.len { if has_said_other(es, (n << 32) | es.has_lists[i]) { return es.has_lists[i]; } }
+    return -1;
+}
+fn has_said_other(es: Es&, key: i64) -> bool {
+    let told = dict_or(es.has_told, key, 0);
+    if told == 0 { return false; }
+    if told & 2 != 0 { return true; }
+    let n = key >> 32;
+    let was = es.sel_anchor;
+    es.sel_anchor = n;
+    let hit = has_kept(es, n, key & 0xffffffff, has_told_scope(told));
+    es.sel_anchor = was;
+    return hit != (told & 1 != 0);
 }
 recursive fn sel_has(es: Es&, n: i64, l: i64, scope: i64) -> bool {
     for i in es.sel[l] {
@@ -2896,7 +2888,7 @@ recursive fn sel_query(es: Es&, root: i64, l: i64, all: bool) {
             }
         }
     }
-    es.nth_keep = es.sx_nth_of;
+    es.nth_keep = true;
     var n = node_next(es, top, top);
     while n >= 0 {
         if es.nodes[n].kind == NK_ELEMENT && sel_list_match(es, n, l, root) {

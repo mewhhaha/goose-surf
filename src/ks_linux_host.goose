@@ -56,6 +56,7 @@ const NR_UNLINKAT: i64 = 263;
 const NR_READLINKAT: i64 = 267;
 const NR_FACCESSAT: i64 = 269;
 const NR_PPOLL: i64 = 271;
+const NR_EPOLL_PWAIT2: i64 = 441;
 const NR_ACCEPT4: i64 = 288;
 const NR_EPOLL_CREATE1: i64 = 291;
 const NR_PIPE2: i64 = 293;
@@ -300,12 +301,23 @@ export fn ksl_epoll_ctl(epfd: i64, op: i64, fd: i64, events: i64, data: i64) -> 
 }
 
 // Writes up to max_events packed pairs [events, data] into out_ev[0..2*n] (as i64).
-export fn ksl_epoll_wait(epfd: i64, out_ptr: i64, out_len: i64, timeout_ms: i64) -> i64 {
+// The timeout is in tenths of a millisecond, or -1.
+export fn ksl_epoll_wait(epfd: i64, out_ptr: i64, out_len: i64, timeout: i64) -> i64 {
     var max_ev = out_len / 2;
     if max_ev <= 0 { return 0; }
     if max_ev > 128 { max_ev = 128; }
     var raw: u8[1536] = [0; 1536]; // 128 * 12 bytes
-    let n = again(NR_EPOLL_WAIT, epfd, host_address(raw[..]), max_ev, timeout_ms);
+    var n: i64 = -38;
+    if timeout > 0 && timeout % 10 != 0 {
+        var ts: u8[16] = [0; 16];
+        put64(ts[..], 0, timeout / 10000);
+        put64(ts[..], 8, timeout % 10000 * 100000);
+        n = again(NR_EPOLL_PWAIT2, epfd, host_address(raw[..]), max_ev, host_address(ts[..]));
+    }
+    // Before Linux 5.11, and where a sandbox does not know the call.
+    if n == -38 || n == -1 {
+        n = again(NR_EPOLL_WAIT, epfd, host_address(raw[..]), max_ev, if timeout < 0 { -1 } else { (timeout + 9) / 10 });
+    }
     if n <= 0 { return n; }
     let dst = span(out_ptr, n * 16);
     for i in n {

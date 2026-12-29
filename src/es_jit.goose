@@ -2784,7 +2784,8 @@ fn jit_run_num(
                 if ua < PV_TAG && ub < PV_TAG {
                     let fa = binary::f64_of_bits(ua);
                     let fb = binary::f64_of_bits(ub);
-                    if fa >= 0.0 && fa < 4503599627370496.0 && fb > 0.0 && fb < 4503599627370496.0 {
+                    // The remainder of -0 is -0.
+                    if (ua >> 63) == 0 && fa < 4503599627370496.0 && fb > 0.0 && fb < 4503599627370496.0 {
                         let ia = fa as! i64;
                         let ib = fb as! i64;
                         if (ia as f64) == fa && (ib as f64) == fb {
@@ -2800,7 +2801,7 @@ fn jit_run_num(
                 if ua < PV_TAG {
                     let fa = binary::f64_of_bits(ua);
                     let fb = f64s[aux];
-                    if fa >= 0.0 && fa < 4503599627370496.0 && fb > 0.0 && fb < 4503599627370496.0 {
+                    if (ua >> 63) == 0 && fa < 4503599627370496.0 && fb > 0.0 && fb < 4503599627370496.0 {
                         let ia = fa as! i64;
                         let ib = fb as! i64;
                         if (ia as f64) == fa && (ib as f64) == fb {
@@ -3640,7 +3641,7 @@ fn jit_run_mem(
                 if ua < PV_TAG && ub < PV_TAG {
                     let fa = binary::f64_of_bits(ua);
                     let fb = binary::f64_of_bits(ub);
-                    if fa >= 0.0 && fa < 4503599627370496.0 && fb > 0.0 && fb < 4503599627370496.0 {
+                    if (ua >> 63) == 0 && fa < 4503599627370496.0 && fb > 0.0 && fb < 4503599627370496.0 {
                         let ia = fa as! i64;
                         let ib = fb as! i64;
                         if (ia as f64) == fa && (ib as f64) == fb {
@@ -3656,7 +3657,7 @@ fn jit_run_mem(
                 if ua < PV_TAG {
                     let fa = binary::f64_of_bits(ua);
                     let fb = f64s[aux];
-                    if fa >= 0.0 && fa < 4503599627370496.0 && fb > 0.0 && fb < 4503599627370496.0 {
+                    if (ua >> 63) == 0 && fa < 4503599627370496.0 && fb > 0.0 && fb < 4503599627370496.0 {
                         let ia = fa as! i64;
                         let ib = fb as! i64;
                         if (ia as f64) == fa && (ib as f64) == fb {
@@ -4988,7 +4989,7 @@ fn jit_run_call(
                 let ua = regs[rbase + b]; let ub = regs[rbase + c];
                 if ua < PV_TAG && ub < PV_TAG {
                     let fa = binary::f64_of_bits(ua); let fb = binary::f64_of_bits(ub);
-                    if fa >= 0.0 && fa < 4503599627370496.0 && fb > 0.0 && fb < 4503599627370496.0 {
+                    if (ua >> 63) == 0 && fa < 4503599627370496.0 && fb > 0.0 && fb < 4503599627370496.0 {
                         let ia = fa as! i64; let ib = fb as! i64;
                         if (ia as f64) == fa && (ib as f64) == fb {
                             regs[rbase + a] = binary::bits_of_f64((ia % ib) as f64);
@@ -5002,7 +5003,7 @@ fn jit_run_call(
                 let ua = regs[rbase + b];
                 if ua < PV_TAG {
                     let fa = binary::f64_of_bits(ua); let fb = f64s[aux];
-                    if fa >= 0.0 && fa < 4503599627370496.0 && fb > 0.0 && fb < 4503599627370496.0 {
+                    if (ua >> 63) == 0 && fa < 4503599627370496.0 && fb > 0.0 && fb < 4503599627370496.0 {
                         let ia = fa as! i64; let ib = fb as! i64;
                         if (ia as f64) == fa && (ib as f64) == fb {
                             regs[rbase + a] = binary::bits_of_f64((ia % ib) as f64);
@@ -7039,11 +7040,12 @@ fn jit_try_native_fast(es: Es&, f: i64, nid: i64, recv_u: u64, arg_base: i64, ar
             if a0_u < PV_TAG {
                 let x = binary::f64_of_bits(a0_u);
                 if x == 3.0 { return (if es.cq_used { PV_TRUE } else { PV_FALSE }), true, true; }
-                if x != 0.0 && x == x {
+                if x == 4.0 { return val_pack_num(laid_version(es) as f64), true, true; }
+                if x == 1.0 || x == 2.0 {
                     let moved = if x == 2.0 { es.scroll_seq } else { 0 };
                     return val_pack_num((max(es.render_all, es.render_tree) + moved) as f64), true, true;
                 }
-                if r >= 0 && r < es.realms.len {
+                if x == 0.0 && r >= 0 && r < es.realms.len {
                     return val_pack_num(max(es.render_all, es.realms[r].render_ver) as f64), true, true;
                 }
             } else if (a0_u == PV_UNDEF || a0_u == PV_FALSE || a0_u == PV_NULL) && r >= 0 && r < es.realms.len {

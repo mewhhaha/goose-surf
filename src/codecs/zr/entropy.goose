@@ -24,7 +24,7 @@ fn reverse(data: const u8[:]) -> Bits {
     return b;
 }
 
-fn extract(data: const u8[:], start: i64, n: i64) -> i64 {
+inline fn extract(data: const u8[:], start: i64, n: i64) -> i64 {
     if n == 0 { return 0; }
     let i = start >> 3;
     let off = start & 7;
@@ -36,13 +36,13 @@ fn extract(data: const u8[:], start: i64, n: i64) -> i64 {
     return (value >> off) & ((1 << n) - 1);
 }
 
-fn pop(data: const u8[:], b: Bits&, n: i64) -> i64 {
+inline fn pop(data: const u8[:], b: Bits&, n: i64) -> i64 {
     if n > b.pos { b.bad = true; return 0; }
     b.pos -= n;
     return extract(data, b.pos, n);
 }
 
-fn forward(data: const u8[:], b: Bits&, n: i64) -> i64 {
+inline fn forward(data: const u8[:], b: Bits&, n: i64) -> i64 {
     if b.pos + n > data.len * 8 { b.bad = true; return 0; }
     b.pos += n;
     return extract(data, b.pos - n, n);
@@ -59,7 +59,7 @@ inline fn rev_init(data: const u8[:]) -> i64, u64, i64 {
     return data.len - 1, bb, top;
 }
 
-fn rev_refill(data: const u8[:], bp: i64&, bb: u64&, bc: i64&) {
+inline fn rev_refill(data: const u8[:], bp: i64&, bb: u64&, bc: i64&) {
     if bc >= 0 && bc <= 32 {
         if bp >= 8 {
             let take = (63 - bc) >> 3;
@@ -107,7 +107,7 @@ inline fn pack_seq_slot(slot: u64, extra: i64, base_val: i64) -> u64 {
 let ZR_ZERO_U64: u64[512] = [0; 512];
 let ZR_ZERO_U16: u16[2048] = [0; 2048];
 
-fn ensure_fse_slots(t: Fse&) {
+inline fn ensure_fse_slots(t: Fse&) {
     if t.slots.len < 512 {
         t.slots.clear();
         t.slots.append(ZR_ZERO_U64);

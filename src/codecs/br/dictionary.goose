@@ -3,27 +3,11 @@ namespace brread;
 // RFC 7932 sections 7 and 8. Google Brotli static dictionary and tables,
 // MIT. See ../THIRD_PARTY.md for provenance.
 import std;
-import codecs.zr.blocks;
-
-const WORDS_ZST: const u8[:] = embed_file("dictionary.bin.zst");
-const WORDS_LEN: i64 = 122784;
-var words_cache: u8[>..] = [];
+const WORDS: const u8[:] = embed_file("dictionary.bin");
 const DATA: const u8[:] = embed_file("tables.bin");
 let SIZES: i64[25] = [0,0,0,0,10,10,11,11,10,10,10,10,10,9,9,8,7,7,8,7,7,6,6,5,5];
 let OFFSETS: i64[25] = [0,0,0,0,0,4096,9216,21504,35840,44032,53248,63488,74752,87040,
     93696,100864,104704,106752,108928,113536,115968,118528,119872,121280,122016];
-
-fn load_words() -> const u8[:] {
-    if words_cache.len == 0 {
-        var tmp: u8[>..] = [];
-        tmp.resize(WORDS_LEN, 0);
-        var reader = zsread::Reader { wire_left: WORDS_ZST.len, room: WORDS_LEN, max_window: 8388608, max_frames: 1, .. };
-        if zsread::decode_direct(reader, WORDS_ZST, tmp[..]) {
-            words_cache.append(tmp[..]);
-        }
-    }
-    return words_cache[..];
-}
 
 inline fn context(mode: i64, a: u8, b: u8) -> i64 {
     let start = 630+512*mode;
@@ -46,9 +30,7 @@ fn word(length: i64, index: i64, out: u8[..48]&) -> bool {
     let begin = out.len;
     let skip = if op >= 12 { min(length,op-11) } else { 0 };
     let trim = if op <= 9 { min(length,op) } else { 0 };
-    let w = load_words();
-    if w.len < WORDS_LEN { return false; }
-    out.append(w[base+skip..base+length-trim]);
+    out.append(WORDS[base+skip..base+length-trim]);
     if op == 10 || op == 11 {
         var i = begin;
         while i < out.len {
