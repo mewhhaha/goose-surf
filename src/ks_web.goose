@@ -633,33 +633,127 @@ fn native_bytes_install(es: Es&, o: i64) {
     web_fn(es, o, "place", 1513);
     web_fn(es, o, "embedder", 1514);
 }
+fn fast_units_to_utf8(out: u8[>..]&, u: const u16[:]) {
+    let ulen = u.len;
+    if ulen == 0 { return; }
+    let base = out.len;
+    out.resize(base + ulen, 0);
+    var i: i64 = 0;
+    {
+        let dst = out[base..base + ulen];
+        while i + 16 <= ulen {
+            let c0 = u[i]; let c1 = u[i + 1]; let c2 = u[i + 2]; let c3 = u[i + 3];
+            let c4 = u[i + 4]; let c5 = u[i + 5]; let c6 = u[i + 6]; let c7 = u[i + 7];
+            let c8 = u[i + 8]; let c9 = u[i + 9]; let c10 = u[i + 10]; let c11 = u[i + 11];
+            let c12 = u[i + 12]; let c13 = u[i + 13]; let c14 = u[i + 14]; let c15 = u[i + 15];
+            if ((c0 | c1 | c2 | c3 | c4 | c5 | c6 | c7 | c8 | c9 | c10 | c11 | c12 | c13 | c14 | c15) & 0xFF80) != 0 { break; }
+            dst[i] = c0 as! u8; dst[i + 1] = c1 as! u8; dst[i + 2] = c2 as! u8; dst[i + 3] = c3 as! u8;
+            dst[i + 4] = c4 as! u8; dst[i + 5] = c5 as! u8; dst[i + 6] = c6 as! u8; dst[i + 7] = c7 as! u8;
+            dst[i + 8] = c8 as! u8; dst[i + 9] = c9 as! u8; dst[i + 10] = c10 as! u8; dst[i + 11] = c11 as! u8;
+            dst[i + 12] = c12 as! u8; dst[i + 13] = c13 as! u8; dst[i + 14] = c14 as! u8; dst[i + 15] = c15 as! u8;
+            i += 16;
+        }
+        while i < ulen && u[i] < 0x80 {
+            dst[i] = u[i] as! u8;
+            i += 1;
+        }
+    }
+    if i >= ulen { return; }
+    var at = base + i;
+    while i < ulen {
+        let rem = ulen - i;
+        if at + rem + 4 > out.len {
+            out.resize(at + rem + max(64, rem >> 3), 0);
+        }
+        {
+            let dst = out[at..at + rem];
+            let us = u[i..ulen];
+            var k: i64 = 0;
+            while k + 16 <= rem {
+                let c0 = us[k]; let c1 = us[k + 1]; let c2 = us[k + 2]; let c3 = us[k + 3];
+                let c4 = us[k + 4]; let c5 = us[k + 5]; let c6 = us[k + 6]; let c7 = us[k + 7];
+                let c8 = us[k + 8]; let c9 = us[k + 9]; let c10 = us[k + 10]; let c11 = us[k + 11];
+                let c12 = us[k + 12]; let c13 = us[k + 13]; let c14 = us[k + 14]; let c15 = us[k + 15];
+                if ((c0 | c1 | c2 | c3 | c4 | c5 | c6 | c7 | c8 | c9 | c10 | c11 | c12 | c13 | c14 | c15) & 0xFF80) != 0 { break; }
+                dst[k] = c0 as! u8; dst[k + 1] = c1 as! u8; dst[k + 2] = c2 as! u8; dst[k + 3] = c3 as! u8;
+                dst[k + 4] = c4 as! u8; dst[k + 5] = c5 as! u8; dst[k + 6] = c6 as! u8; dst[k + 7] = c7 as! u8;
+                dst[k + 8] = c8 as! u8; dst[k + 9] = c9 as! u8; dst[k + 10] = c10 as! u8; dst[k + 11] = c11 as! u8;
+                dst[k + 12] = c12 as! u8; dst[k + 13] = c13 as! u8; dst[k + 14] = c14 as! u8; dst[k + 15] = c15 as! u8;
+                k += 16;
+            }
+            while k < rem && us[k] < 0x80 {
+                dst[k] = us[k] as! u8;
+                k += 1;
+            }
+            i += k;
+            at += k;
+        }
+        if i >= ulen { break; }
+        let c: i64 = u[i];
+        if c < 0x800 {
+            out[at] = (0xC0 | (c >> 6)) as! u8;
+            out[at + 1] = (0x80 | (c & 0x3F)) as! u8;
+            at += 2;
+            i += 1;
+        } else {
+            let cp, width = utf16_scalar(u, i);
+            i += width;
+            if cp >= 0x10000 {
+                out[at] = (0xF0 | (cp >> 18)) as! u8;
+                out[at + 1] = (0x80 | ((cp >> 12) & 0x3F)) as! u8;
+                out[at + 2] = (0x80 | ((cp >> 6) & 0x3F)) as! u8;
+                out[at + 3] = (0x80 | (cp & 0x3F)) as! u8;
+                at += 4;
+            } else {
+                out[at] = (0xE0 | (cp >> 12)) as! u8;
+                out[at + 1] = (0x80 | ((cp >> 6) & 0x3F)) as! u8;
+                out[at + 2] = (0x80 | (cp & 0x3F)) as! u8;
+                at += 3;
+            }
+        }
+    }
+    out.resize(at);
+}
 fn module_value(es: Es&, t: i64, world: i64) -> i64 {
     let out = array_new(es);
     let f = closure_in_world(es, t, -1, world);
-    el_push(es, out, v_obj(f));
+    var parts: i64[3] = [0, 0, 0];
     var at: i64 = 0;
     for part in 3 {
-        var width: i64 = 2;
-        if part == 2 { width = 3; }
+        let width: i64 = if part == 2 { 3 } else { 2 };
         let l = array_new(es);
         let n = es.mod_out[at];
         at += 1;
-        for i in n {
-            let row = array_new(es);
-            for j in width {
-                let x = es.mod_out[at];
-                at += 1;
-                // request numbers, and the rest strings
-                let number = (part == 1 && j == 0) || (part == 2 && j == 1);
-                if number { el_push(es, row, v_int(x)); }
-                else if x < 0 { el_push(es, row, v_null()); }
-                else { el_push(es, row, v_str(x)); }
+        if n > 0 {
+            el_reserve(es, l, n);
+            es.objs[l].el_len = n as u32;
+            for i in n {
+                let row = array_new(es);
+                el_reserve(es, row, width);
+                let rs: i64 = es.objs[row].el_start;
+                for j in width {
+                    let x = es.mod_out[at];
+                    at += 1;
+                    // request numbers, and the rest strings
+                    let number = (part == 1 && j == 0) || (part == 2 && j == 1);
+                    let v = if number { v_int(x) } else if x < 0 { v_null() } else { v_str(x) };
+                    es.els[rs + j] = val_pack(v);
+                }
+                es.objs[row].el_len = width as u32;
+                let ls: i64 = es.objs[l].el_start;
+                es.els[ls + i] = val_pack(v_obj(row));
             }
-            el_push(es, l, v_obj(row));
         }
-        el_push(es, out, v_obj(l));
+        parts[part] = l;
     }
-    el_push(es, out, v_bool(es.mod_out[at] == 1));
+    el_reserve(es, out, 5);
+    let os: i64 = es.objs[out].el_start;
+    es.els[os] = val_pack(v_obj(f));
+    es.els[os + 1] = val_pack(v_obj(parts[0]));
+    es.els[os + 2] = val_pack(v_obj(parts[1]));
+    es.els[os + 3] = val_pack(v_obj(parts[2]));
+    es.els[os + 4] = val_pack(v_bool(es.mod_out[at] == 1));
+    es.objs[out].el_len = 5;
     return out;
 }
 // A string's UTF-8 bytes as a string with one unit per byte, and back.
@@ -1553,17 +1647,27 @@ fn ordinary_tag(es: const Es&, name: i64) -> bool {
 // code units. The common already-lowercase case needs no allocation.
 fn web_lower(es: Es&, id: i64) -> i64 {
     let s = es.strs[id];
-    for i in s.len {
-        let c = es.units[s.start + i];
-        if c < 'A' || c > 'Z' { continue; }
-        let start = es.units.len;
-        for j in s.len {
-            let v = ascii_lower(es.units[s.start + j] as i64);
-            es.units.push(v as! u16);
+    let n = s.len;
+    let src_start = s.start;
+    var first_upper: i64 = -1;
+    {
+        let u = es.units[src_start..src_start + n];
+        for i in n {
+            let c = u[i];
+            if c >= 'A' && c <= 'Z' { first_upper = i; break; }
         }
-        return js_tail(es, start);
     }
-    return id;
+    if first_upper < 0 { return id; }
+    let start = es.units.len;
+    es.units.resize(start + n, 0);
+    if first_upper > 0 {
+        es.units[start..start + first_upper].copy_from(es.units[src_start..src_start + first_upper]);
+    }
+    for j in first_upper..n {
+        let c = es.units[src_start + j];
+        es.units[start + j] = if c >= 'A' && c <= 'Z' { (c | 32) as u16 } else { c };
+    }
+    return js_tail(es, start);
 }
 fn attr_name_valid(es: const Es&, id: i64) -> bool {
     if es.strs[id].len == 0 { return false; }
@@ -2575,6 +2679,106 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
     // They never retain raw string IDs, even when passed a JS object.
     if id == 1614 || id == 1621 || id == 1745 || (id >= 1464 && id <= 1472) || id == 1820 || id == 1821 || (id >= 1500 && id <= 1505) { return native_bytes(es, id, ab, argc); }
     if id >= 1790 && id <= 1792 { return native_clone(es, id, ab, argc); }
+    // Fast early dispatch for hot pure read-only DOM/host primitives that
+    // neither retain untracked strings nor depend on es.shown (about_document).
+    match id {
+        1604 => { return v_int(page_ticks(es)), true; },
+        1402 => {
+            let n = node_of(es, arg(es, ab, argc, 0));
+            if n < 0 { throw_type(es, "Illegal invocation"); return v_undef(), false; }
+            return v_int(es.nodes[n].kind), true;
+        },
+        1403 => {
+            let n = node_of(es, arg(es, ab, argc, 0));
+            if n < 0 { throw_type(es, "Illegal invocation"); return v_undef(), false; }
+            return v_str(es.nodes[n].name), true;
+        },
+        1404 => {
+            let n = node_of(es, arg(es, ab, argc, 0));
+            if n < 0 { throw_type(es, "Illegal invocation"); return v_undef(), false; }
+            return v_int(es.nodes[n].ns), true;
+        },
+        1405 => {
+            let n = node_of(es, arg(es, ab, argc, 0));
+            if n < 0 { throw_type(es, "Illegal invocation"); return v_undef(), false; }
+            return v_node(es, es.nodes[n].parent), true;
+        },
+        1406 => {
+            let n = node_of(es, arg(es, ab, argc, 0));
+            if n < 0 { throw_type(es, "Illegal invocation"); return v_undef(), false; }
+            return v_node(es, es.nodes[n].first), true;
+        },
+        1407 => {
+            let n = node_of(es, arg(es, ab, argc, 0));
+            if n < 0 { throw_type(es, "Illegal invocation"); return v_undef(), false; }
+            return v_node(es, es.nodes[n].last), true;
+        },
+        1408 => {
+            let n = node_of(es, arg(es, ab, argc, 0));
+            if n < 0 { throw_type(es, "Illegal invocation"); return v_undef(), false; }
+            return v_node(es, es.nodes[n].next), true;
+        },
+        1409 => {
+            let n = node_of(es, arg(es, ab, argc, 0));
+            if n < 0 { throw_type(es, "Illegal invocation"); return v_undef(), false; }
+            return v_node(es, es.nodes[n].prev), true;
+        },
+        1410 => {
+            let n = node_of(es, arg(es, ab, argc, 0));
+            if n < 0 { throw_type(es, "Illegal invocation"); return v_undef(), false; }
+            if es.nodes[n].kind == NK_DOCTYPE { return v_null(), true; }
+            return v_str_or_null(es.nodes[n].data), true;
+        },
+        1414 => {
+            let n = node_of(es, arg(es, ab, argc, 0));
+            if n < 0 { throw_type(es, "Illegal invocation"); return v_undef(), false; }
+            let a1 = arg(es, ab, argc, 1);
+            if a1.k == VK_STR {
+                if es.nodes[n].attr < 0 { return v_null(), true; }
+                let a = es.strs[a1.r].atom;
+                let nm = if a >= 0 { a } else { intern(es, a1.r) };
+                return v_str_or_null(if argc > 2 { attr_get_ns0(es, n, nm) } else { attr_get(es, n, nm) }), true;
+            }
+            let nm = intern(es, web_str(es, a1));
+            return v_str_or_null(if argc > 2 { attr_get_ns0(es, n, nm) } else { attr_get(es, n, nm) }), true;
+        },
+        1429 => {
+            let n = node_of(es, arg(es, ab, argc, 0));
+            if n < 0 { throw_type(es, "Illegal invocation"); return v_undef(), false; }
+            return v_bool(node_connected(es, n)), true;
+        },
+        1430 => {
+            let n = node_of(es, arg(es, ab, argc, 0));
+            if n < 0 { throw_type(es, "Illegal invocation"); return v_undef(), false; }
+            return v_node(es, node_root(es, n)), true;
+        },
+        1433 => {
+            let n = node_of(es, arg(es, ab, argc, 0));
+            if n < 0 { throw_type(es, "Illegal invocation"); return v_undef(), false; }
+            return v_int(es.nodes[n].state), true;
+        },
+        1438 => { return v_bool(node_of(es, arg(es, ab, argc, 0)) >= 0), true; },
+        1480 => {
+            let a0 = arg(es, ab, argc, 0);
+            if a0.k == VK_BOOL && a0.r != 0 { return v_int(es.element_ver), true; }
+            return v_int(es.dom_ver), true;
+        },
+        1585 => {
+            let a0 = arg(es, ab, argc, 0);
+            if a0.k == VK_STR { return v_str(web_lower(es, a0.r)), true; }
+        },
+        1712 => {
+            let a0 = arg(es, ab, argc, 0);
+            let which = if a0.k == VK_NUM { a0.n as! i64 } else { 0 };
+            if which == 2 { es.script_from = page_ticks(es); es.script_spent = (es.style_spent << 26) + es.layout_spent; return v_undef(), true; }
+            if which == 3 { return v_num((page_ticks(es) - es.script_from) as f64), true; }
+            return v_num((if which == 1 { es.spent_before } else if which == 4 { es.script_spent } else { (es.style_spent << 26) + es.layout_spent }) as f64), true;
+        },
+        1742 => {
+            return v_int(next_hearer(es, arg(es, ab, argc, 0).r, arg(es, ab, argc, 1).n as! i64, arg(es, ab, argc, 2).n as! i64, key_sym(arg(es, ab, argc, 3).r), key_sym(arg(es, ab, argc, 4).r))), true;
+        },
+        _ => {},
+    }
     if !text_untracked(es) { native_text_inputs(es, id, ab, argc); }
     let a0 = arg(es, ab, argc, 0);
     if id == 1655 { return v_num(es.gesture_at), true; }
@@ -3830,7 +4034,7 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         let sid = web_str(es, a0);
         let start = es.src.len;
         let su = es.strs[sid];
-        units_to_utf8(es.src, es.units[su.start..su.start + su.len]);
+        fast_units_to_utf8(es.src, es.units[su.start..su.start + su.len]);
         let end = es.src.len;
         source_is(es, a1, arg(es, ab, argc, 2));
         let host = arg(es, ab, argc, 4);
@@ -3870,7 +4074,7 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         if id == 1598 {
             let buffer = buffer_new(es, 0, dst.r);
             let start = es.bytes.len;
-            units_to_utf8(es.bytes, str_units(es, a0.r));
+            fast_units_to_utf8(es.bytes, str_units(es, a0.r));
             es.objs[buffer].b = es.bytes.len - start;
             return v_obj(buffer), true;
         }
@@ -4656,7 +4860,7 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         let sid = web_str(es, a0);
         let start = es.src.len;
         let su = es.strs[sid];
-        units_to_utf8(es.src, es.units[su.start..su.start + su.len]);
+        fast_units_to_utf8(es.src, es.units[su.start..su.start + su.len]);
         let end = es.src.len;
         source_is(es, a1, arg(es, ab, argc, 2));
         let host = arg(es, ab, argc, 4);

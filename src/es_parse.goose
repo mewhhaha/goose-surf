@@ -1,5 +1,6 @@
 // ECMAScript lexer and parser producing a flat AST.
 import es_core;
+import binary;
 
 // Token kinds.
 const T_EOF: i64 = 0;
@@ -67,18 +68,18 @@ const KW_STATIC: u8 = 50;
 const KW_TARGET: u8 = 51;
 
 struct Tok {
-    t: i64 = 0,
-    start: i64 = 0,
-    end: i64 = 0,
-    nl: bool = false,       // newline before token
     n: f64 = 0.0,
+    start: i32 = 0,
+    end: i32 = 0,
+    sv: i32 = -1,           // atom (ident name, string cooked value)
+    raw: i32 = -1,          // template raw atom
+    t: u8 = 0,
+    p: u8 = 0,              // punctuator code
+    kw: u8 = 0,             // keyword code (0 = not a keyword or escaped)
+    nl: bool = false,       // newline before token
     big: bool = false,      // a BigInt literal, its text in sv
-    sv: i64 = -1,           // atom (ident name, string cooked value)
-    raw: i64 = -1,          // template raw atom
     tail: bool = false,     // template chunk ends with backtick
     escaped: bool = false,  // identifier contained escapes
-    p: i64 = 0,             // punctuator code
-    kw: u8 = 0,             // keyword code (0 = not a keyword or escaped)
     bad: bool = false,      // template with invalid escape (cooked undefined)
 }
 
@@ -292,6 +293,7 @@ root struct Ps {
     exps: ExportRec[>..] = [],
     s: u8[>..] = [],
     base: i64 = 0,          // offset of this source within es.src
+    src_len: i64 = -1,      // length of source slice in es.src (>=0 avoids p.s copy)
     pos: i64 = 0,
     tok: Tok = Tok {},
     prev_end: i64 = 0,
@@ -312,19 +314,33 @@ root struct Ps {
     tdepths: i64[>..] = [],
     no_in: bool = false,
     allow_using: bool = false,
+    has_using: bool = false,
 }
+
+struct PidSlot { w0: u64 = 0, w1: u64 = 0, w2: u64 = 0, atom: i32 = -1, gen: u32 = 0, len: u8 = 0, kw: u8 = 0 }
+struct PstrSlot { w0: u64 = 0, w1: u64 = 0, w2: u64 = 0, atom: i32 = -1, gen: u32 = 0, len: u8 = 0 }
+var pid_tab: PidSlot[8192] = [PidSlot {}; 8192];
+var pstr_tab: PstrSlot[4096] = [PstrSlot {}; 4096];
+var pid_gen: u32 = 0;
+var last_es_id_gen: u32 = 0;
+var p_atom_meta: i64 = -1;
+var p_atom_import: i64 = -1;
+var p_atom_import_src: i64 = -1;
+var p_atom_ctor: i64 = -1;
+var p_atom_priv_ctor: i64 = -1;
 
 var shared_ps = Ps {};
 
-fn ps_reset(p: Ps&, collect_literals: bool, base: i64) {
+fn ps_reset_common(p: Ps&, collect_literals: bool, base: i64, src_len: i64) {
     p.collect_literals = collect_literals;
     p.module = false;
     p.tla = false;
     p.reqs.clear();
     p.imps.clear();
     p.exps.clear();
-    p.s.clear();
+    if p.s.len > 0 { p.s.clear(); }
     p.base = base;
+    p.src_len = src_len;
     p.pos = 0;
     p.tok = Tok {};
     p.prev_end = 0;
@@ -345,10 +361,17 @@ fn ps_reset(p: Ps&, collect_literals: bool, base: i64) {
     p.tdepths.clear();
     p.no_in = false;
     p.allow_using = false;
+    p.has_using = false;
+}
+fn ps_reset(p: Ps&, collect_literals: bool, base: i64) {
+    ps_reset_common(p, collect_literals, base, -1);
+}
+fn ps_reset_src(p: Ps&, collect_literals: bool, start: i64, end: i64) {
+    ps_reset_common(p, collect_literals, start, end - start);
 }
 
 fn ps_release(p: Ps&) {
-    if p.s.len > 1048576 || p.nodes.len > 65536 || p.funcs.len > 8192 {
+    if p.s.len > 1048576 || p.nodes.len > 262144 || p.funcs.len > 16384 {
         p.s = [];
         p.nodes = [];
         p.numbers = [];
@@ -364,12 +387,52 @@ fn ps_release(p: Ps&) {
         p.num_buf = [];
         p.tdepths = [];
     } else {
-        p.s.clear();
+        if p.s.len > 0 { p.s.clear(); }
         p.nodes.clear();
         p.lists.clear();
         p.funcs.clear();
     }
 }
+
+// Unified single-load lexer dispatch table:
+// 0: space/tab/cr, 1: '\n', 2: ASCII id_start, 3: digit, 4: quote,
+// 5: multi-char punct (never comment), 6: '.', 7: '/', 8: '<'/'-',
+// 9: '`', 10: '#', 11: slow/escape/non-ASCII/VT/FF/invalid,
+// >=32: single-char punctuator (code = val - 32).
+const LEX_DISP: u8[256] = [
+    11,11,11,11,11,11,11,11, 11,0,1,11,11,0,11,11,
+    11,11,11,11,11,11,11,11, 11,11,11,11,11,11,11,11,
+    0,5,4,10,2,5,5,4,        35,36,5,5,42,8,6,7,
+    3,3,3,3,3,3,3,3,         3,3,72,41,8,5,5,5,
+    90,2,2,2,2,2,2,2,        2,2,2,2,2,2,2,2,
+    2,2,2,2,2,2,2,2,         2,2,2,37,11,38,5,2,
+    9,2,2,2,2,2,2,2,         2,2,2,2,2,2,2,2,
+    2,2,2,2,2,2,2,2,         2,2,2,33,5,34,66,11,
+    11,11,11,11,11,11,11,11, 11,11,11,11,11,11,11,11,
+    11,11,11,11,11,11,11,11, 11,11,11,11,11,11,11,11,
+    11,11,11,11,11,11,11,11, 11,11,11,11,11,11,11,11,
+    11,11,11,11,11,11,11,11, 11,11,11,11,11,11,11,11,
+    11,11,11,11,11,11,11,11, 11,11,11,11,11,11,11,11,
+    11,11,11,11,11,11,11,11, 11,11,11,11,11,11,11,11,
+    11,11,11,11,11,11,11,11, 11,11,11,11,11,11,11,11,
+    11,11,11,11,11,11,11,11, 11,11,11,11,11,11,11,11,
+];
+
+// Binary operator precedence indexed by P_* punctuator code.
+const BIN_PREC: u8[64] = [
+    0,0,0,0,0,0,0,0, 0,0,0,10,10,10,10,7,
+    7,7,7,12,12,13,13,13, 14,0,0,11,11,11,6,4,
+    5,0,0,3,2,1,0,0, 0,0,0,0,0,0,0,0,
+    0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,
+];
+
+// Assignment operator mapping indexed by P_* punctuator code (-1 = not assignment).
+const ASSIGN_OP: i8[64] = [
+    -1,-1,-1,-1,-1,-1,-1,-1, -1,-1,-1,-1,-1,-1,-1,-1,
+    -1,-1,-1,-1,-1,-1,-1,-1, -1,-1,-1,-1,-1,-1,-1,-1,
+    -1,-1,-1,-1,-1,-1,-1,-1, -1,0,19,20,21,22,23,24,
+    27,28,29,30,31,32,35,36, 37,-1,-1,-1,-1,-1,-1,-1,
+];
 
 // Byte classification table for fast lexer dispatch:
 // bit 0 (1): ASCII id_part (a-z A-Z 0-9 _ $)
@@ -404,66 +467,62 @@ fn ps_error(p: Ps&, msg: const u8[:]) {
         p.err_msg.append(msg);
         p.err_pos = p.tok.start;
     }
-    p.tok.t = T_EOF;
-    p.pos = p.s.len;
+    p.tok.t = T_EOF as! u8;
+    p.pos = p.src_len;
 }
 
-fn id_start(c: i64) -> bool {
+inline fn id_start(c: i64) -> bool {
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '$' || c == '_' || c >= 0x80 || c == '\\';
 }
-fn id_part(c: i64) -> bool { return id_start(c) || (c >= '0' && c <= '9'); }
+inline fn id_part(c: i64) -> bool { return id_start(c) || (c >= '0' && c <= '9'); }
 
-fn lex_skip(p: Ps&) -> bool {
-    var st: i64[1] = [0];
-    let rc = jit_lex_skip(p.s[..], p.pos, if p.module { 1 } else { 0 }, st[..]);
-    if rc >= 0 {
-        p.pos = st[0];
-        return rc != 0;
-    }
-    var nl = false;
-    let slen = p.s.len;
-    let first = p.pos == 0;
+fn lex_skip_slow(p: Ps&, src: const u8[:], nl_in: bool, first: bool) -> bool {
+    var nl = nl_in;
+    let slen = src.len;
+    var pos = p.pos;
     loop {
-        while p.pos < slen {
-            let cl = LEX_CLS[p.s[p.pos] as i64];
-            if (cl & 8) != 0 { p.pos += 1; continue; }
-            if (cl & 32) != 0 { nl = true; p.pos += 1; continue; }
+        while pos < slen {
+            let cl = LEX_CLS[src[pos] as i64];
+            if (cl & 8) != 0 { pos += 1; continue; }
+            if (cl & 32) != 0 { nl = true; pos += 1; continue; }
             break;
         }
-        if p.pos >= slen { return nl; }
-        let c = p.s[p.pos];
+        if pos >= slen { p.pos = pos; return nl; }
+        let c = src[pos];
         if c >= 0x80 {
-            if c == 0xC2 && p.pos + 1 < slen && p.s[p.pos + 1] == 0xA0 { p.pos += 2; continue; }
-            if c == 0xEF && p.pos + 2 < slen && p.s[p.pos + 1] == 0xBB && p.s[p.pos + 2] == 0xBF { p.pos += 3; continue; }
-            if c == 0xE2 && p.pos + 2 < slen && p.s[p.pos + 1] == 0x80 && (p.s[p.pos + 2] == 0xA8 || p.s[p.pos + 2] == 0xA9) { nl = true; p.pos += 3; continue; }
-            if c == 0xE2 && p.pos + 2 < slen && p.s[p.pos + 1] == 0x80 && (p.s[p.pos + 2] >= 0x80 && p.s[p.pos + 2] <= 0x8A) { p.pos += 3; continue; }
-            if c == 0xE3 && p.pos + 2 < slen && p.s[p.pos + 1] == 0x80 && p.s[p.pos + 2] == 0x80 { p.pos += 3; continue; }
+            if c == 0xC2 && pos + 1 < slen && src[pos + 1] == 0xA0 { pos += 2; continue; }
+            if c == 0xEF && pos + 2 < slen && src[pos + 1] == 0xBB && src[pos + 2] == 0xBF { pos += 3; continue; }
+            if c == 0xE2 && pos + 2 < slen && src[pos + 1] == 0x80 && (src[pos + 2] == 0xA8 || src[pos + 2] == 0xA9) { nl = true; pos += 3; continue; }
+            if c == 0xE2 && pos + 2 < slen && src[pos + 1] == 0x80 && (src[pos + 2] >= 0x80 && src[pos + 2] <= 0x8A) { pos += 3; continue; }
+            if c == 0xE3 && pos + 2 < slen && src[pos + 1] == 0x80 && src[pos + 2] == 0x80 { pos += 3; continue; }
+            p.pos = pos;
             return nl;
         }
-        if c == '/' && p.pos + 1 < slen {
-            let d = p.s[p.pos + 1];
+        if c == '/' && pos + 1 < slen {
+            let d = src[pos + 1];
             if d == '/' {
-                p.pos += 2;
-                while p.pos < slen && p.s[p.pos] != '\n' { p.pos += 1; }
+                pos += 2;
+                while pos < slen && src[pos] != '\n' { pos += 1; }
                 continue;
             }
             if d == '*' {
-                p.pos += 2;
-                while p.pos + 1 < slen && !(p.s[p.pos] == '*' && p.s[p.pos + 1] == '/') {
-                    if p.s[p.pos] == '\n' { nl = true; }
-                    p.pos += 1;
+                pos += 2;
+                while pos + 1 < slen && !(src[pos] == '*' && src[pos + 1] == '/') {
+                    if src[pos] == '\n' { nl = true; }
+                    pos += 1;
                 }
-                p.pos += 2;
-                if p.pos > slen { p.pos = slen; }
+                pos += 2;
+                if pos > slen { pos = slen; }
                 continue;
             }
         }
         // HTML-like comments: <!-- anywhere, and --> where a line starts.
-        if !p.module && ((c == '<' && p.pos + 3 < slen && p.s[p.pos + 1] == '!' && p.s[p.pos + 2] == '-' && p.s[p.pos + 3] == '-') ||
-            (c == '-' && (nl || first) && p.pos + 2 < slen && p.s[p.pos + 1] == '-' && p.s[p.pos + 2] == '>')) {
-            while p.pos < slen && p.s[p.pos] != '\n' { p.pos += 1; }
+        if !p.module && ((c == '<' && pos + 3 < slen && src[pos + 1] == '!' && src[pos + 2] == '-' && src[pos + 3] == '-') ||
+            (c == '-' && (nl || first) && pos + 2 < slen && src[pos + 1] == '-' && src[pos + 2] == '>')) {
+            while pos < slen && src[pos] != '\n' { pos += 1; }
             continue;
         }
+        p.pos = pos;
         return nl;
     }
 }
@@ -476,10 +535,11 @@ fn hexv(c: i64) -> i64 {
 }
 
 // Read an escape after backslash at p.pos (pointing at char after '\').
-// Appends to p.ub. Returns false for invalid escapes.
-fn lex_escape(p: Ps&, out: u16[>..]&, template: bool) -> bool {
-    if p.pos >= p.s.len { return false; }
-    let c = p.s[p.pos];
+// Appends to out. Returns false for invalid escapes.
+fn lex_escape(p: Ps&, src: const u8[:], out: u16[>..]&, template: bool) -> bool {
+    let slen = src.len;
+    if p.pos >= slen { return false; }
+    let c = src[p.pos];
     p.pos += 1;
     if c == 'n' { out.push(10); return true; }
     if c == 't' { out.push(9); return true; }
@@ -487,61 +547,62 @@ fn lex_escape(p: Ps&, out: u16[>..]&, template: bool) -> bool {
     if c == 'b' { out.push(8); return true; }
     if c == 'f' { out.push(12); return true; }
     if c == 'v' { out.push(11); return true; }
-    if c == '0' && !(p.pos < p.s.len && p.s[p.pos] >= '0' && p.s[p.pos] <= '9') { out.push(0); return true; }
+    if c == '0' && !(p.pos < slen && src[p.pos] >= '0' && src[p.pos] <= '9') { out.push(0); return true; }
     if c >= '0' && c <= '7' {
         if template { return false; }
         var v: i64 = c - '0';
         var n = 1;
-        while n < 3 && p.pos < p.s.len && p.s[p.pos] >= '0' && p.s[p.pos] <= '7' && v * 8 + (p.s[p.pos] - '0') < 256 {
-            v = v * 8 + (p.s[p.pos] - '0'); p.pos += 1; n += 1;
+        while n < 3 && p.pos < slen && src[p.pos] >= '0' && src[p.pos] <= '7' && v * 8 + (src[p.pos] - '0') < 256 {
+            v = v * 8 + (src[p.pos] - '0'); p.pos += 1; n += 1;
         }
         out.push(v as u16);
         return true;
     }
     if c == '8' || c == '9' { if template { return false; } out.push(c as u16); return true; }
     if c == 'x' {
-        if p.pos + 1 < p.s.len {
-            let a = hexv(p.s[p.pos]);
-            let b = hexv(p.s[p.pos + 1]);
+        if p.pos + 1 < slen {
+            let a = hexv(src[p.pos]);
+            let b = hexv(src[p.pos + 1]);
             if a >= 0 && b >= 0 { p.pos += 2; out.push((a * 16 + b) as u16); return true; }
         }
         return false;
     }
     if c == 'u' {
-        let cp = lex_unicode_escape(p);
+        let cp = lex_unicode_escape(p, src);
         if cp < 0 { return false; }
         push_cp(out, cp);
         return true;
     }
-    if c == '\r' { if p.pos < p.s.len && p.s[p.pos] == '\n' { p.pos += 1; } return true; }
+    if c == '\r' { if p.pos < slen && src[p.pos] == '\n' { p.pos += 1; } return true; }
     if c == '\n' { return true; }
-    if c == 0xE2 && p.pos + 1 < p.s.len && p.s[p.pos] == 0x80 && (p.s[p.pos + 1] == 0xA8 || p.s[p.pos + 1] == 0xA9) { p.pos += 2; return true; }
+    if c == 0xE2 && p.pos + 1 < slen && src[p.pos] == 0x80 && (src[p.pos + 1] == 0xA8 || src[p.pos + 1] == 0xA9) { p.pos += 2; return true; }
     // Any other char (possibly multibyte UTF-8).
     p.pos -= 1;
-    lex_utf8_char(p, out);
+    lex_utf8_char(p, src, out);
     return true;
 }
 // After '\u': returns code point or -1.
-fn lex_unicode_escape(p: Ps&) -> i64 {
-    if p.pos < p.s.len && p.s[p.pos] == '{' {
+fn lex_unicode_escape(p: Ps&, src: const u8[:]) -> i64 {
+    let slen = src.len;
+    if p.pos < slen && src[p.pos] == '{' {
         p.pos += 1;
         var v: i64 = 0;
         var n = 0;
-        while p.pos < p.s.len && p.s[p.pos] != '}' {
-            let h = hexv(p.s[p.pos]);
+        while p.pos < slen && src[p.pos] != '}' {
+            let h = hexv(src[p.pos]);
             if h < 0 { return -1; }
             v = v * 16 + h;
             if v > 0x10FFFF { return -1; }
             p.pos += 1; n += 1;
         }
-        if p.pos >= p.s.len || n == 0 { return -1; }
+        if p.pos >= slen || n == 0 { return -1; }
         p.pos += 1;
         return v;
     }
-    if p.pos + 3 < p.s.len {
+    if p.pos + 3 < slen {
         var v: i64 = 0;
         for i in 4 {
-            let h = hexv(p.s[p.pos + i]);
+            let h = hexv(src[p.pos + i]);
             if h < 0 { return -1; }
             v = v * 16 + h;
         }
@@ -550,12 +611,12 @@ fn lex_unicode_escape(p: Ps&) -> i64 {
     }
     return -1;
 }
-fn lex_utf8_char(p: Ps&, out: u16[>..]&) {
-    let c: i64 = p.s[p.pos];
+fn lex_utf8_char(p: Ps&, src: const u8[:], out: u16[>..]&) {
+    let c: i64 = src[p.pos];
     var n = 1;
     if c >= 0xF0 { n = 4; } else if c >= 0xE0 { n = 3; } else if c >= 0xC0 { n = 2; }
-    if p.pos + n > p.s.len { n = p.s.len - p.pos; }
-    utf8_to_units(out, p.s[p.pos..p.pos + n]);
+    if p.pos + n > src.len { n = src.len - p.pos; }
+    utf8_to_units(out, src[p.pos..p.pos + n]);
     p.pos += n;
 }
 
@@ -681,10 +742,7 @@ fn ident_kw(b: const u8[:]) -> u8 {
 }
 fn init_lex_atoms(es: Es&) {
     var ch: u8[1] = [0];
-    for c in 97..123 { ch[0] = c as u8; es.ascii1_atom[c] = atom(es, ch[..]) as i32; }
-    for c in 65..91 { ch[0] = c as u8; es.ascii1_atom[c] = atom(es, ch[..]) as i32; }
-    ch[0] = '_'; es.ascii1_atom[95] = atom(es, ch[..]) as i32;
-    ch[0] = '$'; es.ascii1_atom[36] = atom(es, ch[..]) as i32;
+    for c in 32..127 { ch[0] = c as! u8; es.ascii1_atom[c] = atom(es, ch[..]) as i32; }
     es.kw_atom[KW_BREAK as i64] = atom(es, "break") as i32;
     es.kw_atom[KW_CASE as i64] = atom(es, "case") as i32;
     es.kw_atom[KW_CATCH as i64] = atom(es, "catch") as i32;
@@ -737,367 +795,492 @@ fn init_lex_atoms(es: Es&) {
     es.kw_atom[KW_STATIC as i64] = atom(es, "static") as i32;
     es.kw_atom[KW_TARGET as i64] = atom(es, "target") as i32;
 }
-fn lex_ident(p: Ps&, es: Es&) {
-    let start = p.pos;
-    let slen = p.s.len;
-    // Fast ASCII path (avoids p.ub UTF-16 copying for 99.9% of identifiers).
-    var q = start;
-    var h: u64 = 2166136261;
-    var simple = true;
-    while q < slen {
-        let c = p.s[q];
-        let cl = LEX_CLS[c as i64];
-        if (cl & 1) != 0 {
-            h = (h ^ (c as u64)) * 16777619;
-            q += 1;
-            continue;
-        }
-        if cl == 4 { simple = false; }
-        break;
+inline fn pack_u64_8(src: const u8[:], start: i64, n: i64) -> u64 {
+    if start + 8 <= src.len {
+        let mask: u64 = (~(0 as u64)) >> ((8 - n) * 8);
+        return binary::u64le(src, start) & mask;
     }
-    if simple {
-        if q == start { ps_error(p, "Invalid identifier"); return; }
-        p.pos = q;
-        let n = q - start;
-        p.tok.t = T_IDENT;
-        p.tok.escaped = false;
-        if n == 1 {
-            p.tok.kw = 0;
-            let a = es.ascii1_atom[p.s[start] as i64] as i64;
-            if a >= 0 { p.tok.sv = a; return; }
+    var w: u64 = 0;
+    for k in n { w = w | ((src[start + k] as u64) << (k * 8)); }
+    return w;
+}
+fn lex_ident_at(p: Ps&, es: Es&, start: i64, q_in: i64) {
+    let base = p.base;
+    let slen = p.src_len;
+    var q = q_in;
+    var simple = true;
+    {
+        let src = es.src[base..base + slen];
+        while q < slen {
+            let cl = LEX_CLS[src[q] as i64];
+            if (cl & 1) != 0 {
+                q += 1;
+                continue;
+            }
+            if cl == 4 { simple = false; }
+            break;
         }
-        let sl = p.s[start..q];
-        let slot = ((h ^ (h >> 11)) & 1023) as i64;
-        let gen = es.parse_id_gen;
-        if es.parse_id_g[slot] == gen && (es.parse_id_len[slot] as i64) == n && es.parse_id_hash[slot] == h {
-            let cs = es.parse_id_start[slot] as i64;
-            if p.s[cs..cs + n] == sl {
-                p.tok.kw = es.parse_id_kw[slot];
-                p.tok.sv = es.parse_id_atom[slot] as i64;
+        if simple {
+            if q == start { ps_error(p, "Invalid identifier"); return; }
+            p.pos = q;
+            let n = q - start;
+            p.tok.t = T_IDENT as! u8;
+            p.tok.escaped = false;
+            if n == 1 {
+                p.tok.kw = 0;
+                let a = es.ascii1_atom[src[start] as i64];
+                if a >= 0 { p.tok.sv = a; return; }
+            }
+            if n <= 24 {
+                var w0: u64 = 0;
+                var w1: u64 = 0;
+                var w2: u64 = 0;
+                var bkt: i64 = 0;
+                if n <= 8 {
+                    w0 = pack_u64_8(src, start, n);
+                    let h = (w0 ^ ((n as u64) << 56)) * 0x9E3779B185EBCA87;
+                    bkt = (((h >> 52) & 4095) as i64) << 1;
+                } else if n <= 16 {
+                    w0 = binary::u64le(src, start);
+                    w1 = pack_u64_8(src, start + 8, n - 8);
+                    let h = (w0 * 0x9E3779B185EBCA87) ^ (w1 * 0xBF58476D1CE4E5B9);
+                    bkt = ((((h ^ (h >> 28)) >> 20) & 4095) as i64) << 1;
+                } else {
+                    w0 = binary::u64le(src, start);
+                    w1 = binary::u64le(src, start + 8);
+                    w2 = pack_u64_8(src, start + 16, n - 16);
+                    let h = (w0 * 0x9E3779B185EBCA87) ^ (w1 * 0xBF58476D1CE4E5B9) ^ (w2 * 0x94D049BB133111EB);
+                    bkt = ((((h ^ (h >> 28)) >> 20) & 4095) as i64) << 1;
+                }
+                let g = pid_gen;
+                if pid_tab[bkt].gen == g && pid_tab[bkt].w0 == w0 && pid_tab[bkt].w1 == w1 && pid_tab[bkt].w2 == w2 && (pid_tab[bkt].len as i64) == n {
+                    p.tok.kw = pid_tab[bkt].kw;
+                    p.tok.sv = pid_tab[bkt].atom;
+                    return;
+                }
+                if pid_tab[bkt + 1].gen == g && pid_tab[bkt + 1].w0 == w0 && pid_tab[bkt + 1].w1 == w1 && pid_tab[bkt + 1].w2 == w2 && (pid_tab[bkt + 1].len as i64) == n {
+                    p.tok.kw = pid_tab[bkt + 1].kw;
+                    p.tok.sv = pid_tab[bkt + 1].atom;
+                    return;
+                }
+                let kw = if n <= 10 { ident_kw(src[start..q]) } else { 0 };
+                p.tok.kw = kw;
+                var sv: i64 = -1;
+                if kw > 0 { sv = es.kw_atom[kw as i64]; }
+                if sv < 0 {
+                    if p.collect_literals { sv = script_atom_ascii(es, es.src[base + start..base + q]); }
+                    else { sv = atom(es, es.src[base + start..base + q]); }
+                }
+                p.tok.sv = sv as! i32;
+                if !p.collect_literals || kw > 0 {
+                    let dst_slot = if pid_tab[bkt].gen != g { bkt } else if pid_tab[bkt + 1].gen != g { bkt + 1 } else {
+                        pid_tab[bkt + 1] = pid_tab[bkt];
+                        bkt
+                    };
+                    pid_tab[dst_slot] = PidSlot { w0: w0, w1: w1, w2: w2, atom: sv as! i32, gen: g, len: n as! u8, kw: kw };
+                }
                 return;
             }
+            // Longer ASCII identifier (> 24 bytes): per-script es.parse_id_* cache.
+            var h: u64 = 2166136261;
+            for k in start..q { h = (h ^ (src[k] as u64)) * 16777619; }
+            let slot = ((h ^ (h >> 11)) & 1023) as i64;
+            let gen = es.parse_id_gen;
+            let sl = src[start..q];
+            if es.parse_id_g[slot] == gen && (es.parse_id_len[slot] as i64) == n && es.parse_id_hash[slot] == h {
+                let cs = es.parse_id_start[slot] as i64;
+                if src[cs..cs + n] == sl {
+                    p.tok.kw = 0;
+                    p.tok.sv = es.parse_id_atom[slot];
+                    return;
+                }
+            }
+            p.tok.kw = 0;
+            let sv = if p.collect_literals { script_atom_ascii(es, es.src[base + start..base + q]) } else { atom(es, es.src[base + start..base + q]) };
+            p.tok.sv = sv as! i32;
+            es.parse_id_g[slot] = gen;
+            es.parse_id_hash[slot] = h;
+            es.parse_id_start[slot] = start as! i32;
+            es.parse_id_len[slot] = n as! i32;
+            es.parse_id_atom[slot] = sv as! i32;
+            es.parse_id_kw[slot] = 0;
+            return;
         }
-        let kw = ident_kw(sl);
-        p.tok.kw = kw;
-        var sv: i64 = -1;
-        if kw > 0 { sv = es.kw_atom[kw as i64] as i64; }
-        if sv < 0 {
-            if p.collect_literals { sv = script_atom_ascii(es, sl); }
-            else { sv = atom(es, sl); }
-        }
-        p.tok.sv = sv;
-        es.parse_id_g[slot] = gen;
-        es.parse_id_hash[slot] = h;
-        es.parse_id_start[slot] = start as i32;
-        es.parse_id_len[slot] = n as i32;
-        es.parse_id_atom[slot] = sv as i32;
-        es.parse_id_kw[slot] = kw;
-        return;
     }
     var escaped = false;
     p.ub.clear();
-    for k in start..q { p.ub.push(p.s[k] as u16); }
+    for k in start..q { p.ub.push(es.src[base + k] as u16); }
     p.pos = q;
-    while p.pos < slen {
-        let c = p.s[p.pos];
-        if c == '\\' {
-            if p.pos + 1 < slen && p.s[p.pos + 1] == 'u' {
-                p.pos += 2;
-                let cp = lex_unicode_escape(p);
-                if cp < 0 { ps_error(p, "Invalid Unicode escape sequence"); return; }
-                push_cp(p.ub, cp);
-                escaped = true;
+    {
+        let src = es.src[base..base + slen];
+        while p.pos < slen {
+            let c = src[p.pos];
+            if c == '\\' {
+                if p.pos + 1 < slen && src[p.pos + 1] == 'u' {
+                    p.pos += 2;
+                    let cp = lex_unicode_escape(p, src);
+                    if cp < 0 { ps_error(p, "Invalid Unicode escape sequence"); return; }
+                    push_cp(p.ub, cp);
+                    escaped = true;
+                    continue;
+                }
+                break;
+            }
+            if c >= 0x80 {
+                // U+200C and U+200D can continue an identifier.
+                if c == 0xE2 && p.pos + 2 < slen && src[p.pos + 1] == 0x80 && (src[p.pos + 2] == 0x8C || src[p.pos + 2] == 0x8D) {
+                    if p.ub.len == 0 { ps_error(p, "Invalid identifier start"); return; }
+                    lex_utf8_char(p, src, p.ub);
+                    continue;
+                }
+                // Accept non-ASCII letters; stop at known whitespace/line separators.
+                if c == 0xE2 && p.pos + 2 < slen && src[p.pos + 1] == 0x80 && (src[p.pos + 2] >= 0x80 && src[p.pos + 2] <= 0xAF) { break; }
+                if c == 0xC2 && p.pos + 1 < slen && src[p.pos + 1] == 0xA0 { break; }
+                if c == 0xE3 && p.pos + 2 < slen && src[p.pos + 1] == 0x80 && src[p.pos + 2] == 0x80 { break; }
+                if c == 0xEF && p.pos + 2 < slen && src[p.pos + 1] == 0xBB && src[p.pos + 2] == 0xBF { break; }
+                lex_utf8_char(p, src, p.ub);
                 continue;
             }
-            break;
-        }
-        if c >= 0x80 {
-            // U+200C and U+200D can continue an identifier.
-            if c == 0xE2 && p.pos + 2 < slen && p.s[p.pos + 1] == 0x80 && (p.s[p.pos + 2] == 0x8C || p.s[p.pos + 2] == 0x8D) {
-                if p.ub.len == 0 { ps_error(p, "Invalid identifier start"); return; }
-                lex_utf8_char(p, p.ub);
-                continue;
-            }
-            // Accept non-ASCII letters; stop at known whitespace/line separators.
-            if c == 0xE2 && p.pos + 2 < slen && p.s[p.pos + 1] == 0x80 && (p.s[p.pos + 2] >= 0x80 && p.s[p.pos + 2] <= 0xAF) { break; }
-            if c == 0xC2 && p.pos + 1 < slen && p.s[p.pos + 1] == 0xA0 { break; }
-            if c == 0xE3 && p.pos + 2 < slen && p.s[p.pos + 1] == 0x80 && p.s[p.pos + 2] == 0x80 { break; }
-            if c == 0xEF && p.pos + 2 < slen && p.s[p.pos + 1] == 0xBB && p.s[p.pos + 2] == 0xBF { break; }
-            lex_utf8_char(p, p.ub);
-            continue;
-        }
-        if !id_part(c) { break; }
-        p.ub.push(c as u16);
-        p.pos += 1;
-    }
-    if p.pos == start { ps_error(p, "Invalid identifier"); return; }
-    p.tok.t = T_IDENT;
-    p.tok.escaped = escaped;
-    p.tok.kw = 0;
-    if p.collect_literals { p.tok.sv = script_atom(es, p.ub[..]); }
-    else if escaped || p.ub.len != p.pos - start { p.tok.sv = atom_units(es, p.ub[..]); }
-    else { p.tok.sv = atom(es, p.s[start..p.pos]); }
-}
-
-fn lex_big(p: Ps&, es: Es&, start: i64) {
-    p.num_buf.clear();
-    for k in start..p.pos { if p.s[k] != '_' { p.num_buf.push(p.s[k]); } }
-    p.tok.big = true;
-    p.tok.sv = atom(es, p.num_buf[..]);
-}
-fn lex_number(p: Ps&, es: Es&) {
-    let start = p.pos;
-    let slen = p.s.len;
-    p.tok.big = false;
-    let c = p.s[p.pos];
-    // Fast inline path for common plain decimal integers (0 and 1..15 digits).
-    if c >= '1' && c <= '9' {
-        var q = start;
-        var iv: i64 = 0;
-        let lim = min(slen, start + 15);
-        while q < lim {
-            let ch = p.s[q];
-            if ch < '0' || ch > '9' { break; }
-            iv = iv * 10 + ((ch - '0') as i64);
-            q += 1;
-        }
-        if q == slen || (p.s[q] != '.' && p.s[q] != 'e' && p.s[q] != 'E' && p.s[q] != '_' && p.s[q] != 'n' && !id_part(p.s[q])) {
-            p.pos = q;
-            p.tok.t = T_NUM;
-            p.tok.n = iv as f64;
-            return;
-        }
-    } else if c == '0' {
-        let q = start + 1;
-        if q == slen || (p.s[q] != '.' && p.s[q] != 'e' && p.s[q] != 'E' && p.s[q] != '_' && p.s[q] != 'n' && !id_part(p.s[q])) {
-            p.pos = q;
-            p.tok.t = T_NUM;
-            p.tok.n = 0.0;
-            return;
-        }
-    }
-    var v: f64 = 0.0;
-    if c == '0' && p.pos + 1 < slen {
-        let d = p.s[p.pos + 1] | 32;
-        var radix: i64 = 0;
-        if d == 'x' { radix = 16; } else if d == 'o' { radix = 8; } else if d == 'b' { radix = 2; }
-        if radix > 0 {
-            p.pos += 2;
-            while p.pos < slen {
-                let ch = p.s[p.pos];
-                if ch == '_' { p.pos += 1; continue; }
-                let h = digit_val(ch);
-                if h < 0 || h >= radix { break; }
-                v = v * (radix as f64) + (h as f64);
-                p.pos += 1;
-            }
-            if p.pos < slen && p.s[p.pos] == 'n' { lex_big(p, es, start); p.pos += 1; }
-            p.tok.t = T_NUM;
-            p.tok.n = v;
-            return;
-        }
-        // legacy octal 0777
-        if p.s[p.pos + 1] >= '0' && p.s[p.pos + 1] <= '9' {
-            var octal = true;
-            var q = p.pos + 1;
-            while q < slen && p.s[q] >= '0' && p.s[q] <= '9' { if p.s[q] >= '8' { octal = false; } q += 1; }
-            if octal {
-                q = p.pos + 1;
-                while q < slen && p.s[q] >= '0' && p.s[q] <= '7' { v = v * 8.0 + ((p.s[q] - '0') as f64); q += 1; }
-                p.pos = q;
-                p.tok.t = T_NUM;
-                p.tok.n = v;
-                return;
-            }
-        }
-    }
-    p.num_buf.clear();
-    while p.pos < slen && ((p.s[p.pos] >= '0' && p.s[p.pos] <= '9') || p.s[p.pos] == '_') {
-        if p.s[p.pos] != '_' { p.num_buf.push(p.s[p.pos]); }
-        p.pos += 1;
-    }
-    if p.pos < slen && p.s[p.pos] == 'n' {
-        lex_big(p, es, start);
-        p.pos += 1;
-        p.tok.t = T_NUM;
-        p.tok.n = parse_decimal(p.num_buf[..], false);
-        return;
-    }
-    if p.pos < slen && p.s[p.pos] == '.' {
-        p.num_buf.push('.');
-        p.pos += 1;
-        while p.pos < slen && ((p.s[p.pos] >= '0' && p.s[p.pos] <= '9') || p.s[p.pos] == '_') {
-            if p.s[p.pos] != '_' { p.num_buf.push(p.s[p.pos]); }
+            if !id_part(c) { break; }
+            p.ub.push(c as u16);
             p.pos += 1;
         }
     }
-    if p.pos < slen && (p.s[p.pos] == 'e' || p.s[p.pos] == 'E') {
-        var q = p.pos + 1;
-        if q < slen && (p.s[q] == '+' || p.s[q] == '-') { q += 1; }
-        if q < slen && p.s[q] >= '0' && p.s[q] <= '9' {
-            p.num_buf.push('e');
-            if p.s[p.pos + 1] == '-' { p.num_buf.push('-'); }
-            p.pos = q;
-            while p.pos < slen && ((p.s[p.pos] >= '0' && p.s[p.pos] <= '9') || p.s[p.pos] == '_') {
-                if p.s[p.pos] != '_' { p.num_buf.push(p.s[p.pos]); }
+    if p.pos == start { ps_error(p, "Invalid identifier"); return; }
+    p.tok.t = T_IDENT as! u8;
+    p.tok.escaped = escaped;
+    p.tok.kw = 0;
+    if p.collect_literals { p.tok.sv = script_atom(es, p.ub[..]) as! i32; }
+    else if escaped || p.ub.len != p.pos - start { p.tok.sv = atom_units(es, p.ub[..]) as! i32; }
+    else { p.tok.sv = atom(es, es.src[base + start..base + p.pos]) as! i32; }
+}
+fn lex_ident(p: Ps&, es: Es&) { lex_ident_at(p, es, p.pos, p.pos); }
+
+fn lex_big(p: Ps&, es: Es&, start: i64) {
+    let base = p.base;
+    p.num_buf.clear();
+    for k in start..p.pos { let ch = es.src[base + k]; if ch != '_' { p.num_buf.push(ch); } }
+    p.tok.big = true;
+    p.tok.sv = atom(es, p.num_buf[..]) as! i32;
+}
+fn lex_number(p: Ps&, es: Es&) {
+    let base = p.base;
+    let start = p.pos;
+    let slen = p.src_len;
+    p.tok.big = false;
+    {
+        let src = es.src[base..base + slen];
+        let c = src[p.pos];
+        // Fast inline path for common plain decimal integers (0 and 1..15 digits).
+        if c >= '1' && c <= '9' {
+            var q = start;
+            var iv: i64 = 0;
+            let lim = min(slen, start + 15);
+            while q < lim {
+                let ch = src[q];
+                if ch < '0' || ch > '9' { break; }
+                iv = iv * 10 + ((ch - '0') as i64);
+                q += 1;
+            }
+            if q == slen || (src[q] != '.' && src[q] != 'e' && src[q] != 'E' && src[q] != '_' && src[q] != 'n' && !id_part(src[q])) {
+                p.pos = q;
+                p.tok.t = T_NUM as! u8;
+                p.tok.n = iv as f64;
+                return;
+            }
+        } else if c == '0' {
+            let q = start + 1;
+            if q == slen || (src[q] != '.' && src[q] != 'e' && src[q] != 'E' && src[q] != '_' && src[q] != 'n' && !id_part(src[q])) {
+                p.pos = q;
+                p.tok.t = T_NUM as! u8;
+                p.tok.n = 0.0;
+                return;
+            }
+        }
+        var v: f64 = 0.0;
+        if c == '0' && p.pos + 1 < slen {
+            let d = src[p.pos + 1] | 32;
+            var radix: i64 = 0;
+            if d == 'x' { radix = 16; } else if d == 'o' { radix = 8; } else if d == 'b' { radix = 2; }
+            if radix > 0 {
+                p.pos += 2;
+                while p.pos < slen {
+                    let ch = src[p.pos];
+                    if ch == '_' { p.pos += 1; continue; }
+                    let h = digit_val(ch);
+                    if h < 0 || h >= radix { break; }
+                    v = v * (radix as f64) + (h as f64);
+                    p.pos += 1;
+                }
+                if p.pos < slen && src[p.pos] == 'n' { lex_big(p, es, start); p.pos += 1; }
+                p.tok.t = T_NUM as! u8;
+                p.tok.n = v;
+                return;
+            }
+            // legacy octal 0777
+            if src[p.pos + 1] >= '0' && src[p.pos + 1] <= '9' {
+                var octal = true;
+                var q = p.pos + 1;
+                while q < slen && src[q] >= '0' && src[q] <= '9' { if src[q] >= '8' { octal = false; } q += 1; }
+                if octal {
+                    q = p.pos + 1;
+                    while q < slen && src[q] >= '0' && src[q] <= '7' { v = v * 8.0 + ((src[q] - '0') as f64); q += 1; }
+                    p.pos = q;
+                    p.tok.t = T_NUM as! u8;
+                    p.tok.n = v;
+                    return;
+                }
+            }
+        }
+        p.num_buf.clear();
+        while p.pos < slen && ((src[p.pos] >= '0' && src[p.pos] <= '9') || src[p.pos] == '_') {
+            if src[p.pos] != '_' { p.num_buf.push(src[p.pos]); }
+            p.pos += 1;
+        }
+        if p.pos < slen && src[p.pos] == 'n' {
+            lex_big(p, es, start);
+            p.pos += 1;
+            p.tok.t = T_NUM as! u8;
+            p.tok.n = parse_decimal(p.num_buf[..], false);
+            return;
+        }
+        if p.pos < slen && src[p.pos] == '.' {
+            p.num_buf.push('.');
+            p.pos += 1;
+            while p.pos < slen && ((src[p.pos] >= '0' && src[p.pos] <= '9') || src[p.pos] == '_') {
+                if src[p.pos] != '_' { p.num_buf.push(src[p.pos]); }
                 p.pos += 1;
             }
         }
+        if p.pos < slen && (src[p.pos] == 'e' || src[p.pos] == 'E') {
+            var q = p.pos + 1;
+            if q < slen && (src[q] == '+' || src[q] == '-') { q += 1; }
+            if q < slen && src[q] >= '0' && src[q] <= '9' {
+                p.num_buf.push('e');
+                if src[p.pos + 1] == '-' { p.num_buf.push('-'); }
+                p.pos = q;
+                while p.pos < slen && ((src[p.pos] >= '0' && src[p.pos] <= '9') || src[p.pos] == '_') {
+                    if src[p.pos] != '_' { p.num_buf.push(src[p.pos]); }
+                    p.pos += 1;
+                }
+            }
+        }
+        if p.pos < slen && id_start(src[p.pos]) { ps_error(p, "Invalid or unexpected token"); return; }
     }
-    if p.pos < slen && id_start(p.s[p.pos]) { ps_error(p, "Invalid or unexpected token"); return; }
-    p.tok.t = T_NUM;
+    p.tok.t = T_NUM as! u8;
     p.tok.n = parse_decimal(p.num_buf[..], false);
     if start == p.pos { ps_error(p, "Invalid number"); }
 }
 
 fn lex_string(p: Ps&, es: Es&, q: u8) {
+    let base = p.base;
+    let slen = p.src_len;
     p.pos += 1;
     let start = p.pos;
-    let slen = p.s.len;
-    // Fast ASCII path without touching p.ub.
     var i = start;
     var simple = true;
-    while i < slen {
-        let c = p.s[i];
-        if c == q { break; }
-        if c == '\n' || c == '\r' { ps_error(p, "Invalid or unexpected token"); return; }
-        if c == '\\' || c >= 0x80 { simple = false; break; }
-        i += 1;
-    }
-    if simple {
-        if i >= slen { ps_error(p, "Invalid or unexpected token"); return; }
-        p.tok.t = T_STR;
-        let sl = p.s[start..i];
-        if p.collect_literals { p.tok.sv = script_atom_ascii(es, sl); }
-        else { p.tok.sv = atom(es, sl); }
-        p.pos = i + 1;
-        return;
+    {
+        let src = es.src[base..base + slen];
+        while i < slen {
+            let c = src[i];
+            if c == q { break; }
+            if c == '\n' || c == '\r' { ps_error(p, "Invalid or unexpected token"); return; }
+            if c == '\\' || c >= 0x80 { simple = false; break; }
+            i += 1;
+        }
+        if simple {
+            if i >= slen { ps_error(p, "Invalid or unexpected token"); return; }
+            p.tok.t = T_STR as! u8;
+            p.pos = i + 1;
+            let n = i - start;
+            if n == 0 {
+                p.tok.sv = A_EMPTY as! i32;
+                return;
+            }
+            if n == 1 {
+                let a = es.ascii1_atom[src[start] as i64];
+                if a >= 0 { p.tok.sv = a; return; }
+            }
+            if n <= 24 {
+                var w0: u64 = 0;
+                var w1: u64 = 0;
+                var w2: u64 = 0;
+                var bkt: i64 = 0;
+                if n <= 8 {
+                    w0 = pack_u64_8(src, start, n);
+                    let h = (w0 ^ ((n as u64) << 56)) * 0x9E3779B185EBCA87;
+                    bkt = (((h >> 53) & 2047) as i64) << 1;
+                } else if n <= 16 {
+                    w0 = binary::u64le(src, start);
+                    w1 = pack_u64_8(src, start + 8, n - 8);
+                    let h = (w0 * 0x9E3779B185EBCA87) ^ (w1 * 0xBF58476D1CE4E5B9);
+                    bkt = ((((h ^ (h >> 28)) >> 21) & 2047) as i64) << 1;
+                } else {
+                    w0 = binary::u64le(src, start);
+                    w1 = binary::u64le(src, start + 8);
+                    w2 = pack_u64_8(src, start + 16, n - 16);
+                    let h = (w0 * 0x9E3779B185EBCA87) ^ (w1 * 0xBF58476D1CE4E5B9) ^ (w2 * 0x94D049BB133111EB);
+                    bkt = ((((h ^ (h >> 28)) >> 21) & 2047) as i64) << 1;
+                }
+                let g = pid_gen;
+                if pstr_tab[bkt].gen == g && pstr_tab[bkt].w0 == w0 && pstr_tab[bkt].w1 == w1 && pstr_tab[bkt].w2 == w2 && (pstr_tab[bkt].len as i64) == n {
+                    p.tok.sv = pstr_tab[bkt].atom;
+                    return;
+                }
+                if pstr_tab[bkt + 1].gen == g && pstr_tab[bkt + 1].w0 == w0 && pstr_tab[bkt + 1].w1 == w1 && pstr_tab[bkt + 1].w2 == w2 && (pstr_tab[bkt + 1].len as i64) == n {
+                    p.tok.sv = pstr_tab[bkt + 1].atom;
+                    return;
+                }
+                let sv = if p.collect_literals { script_atom_ascii(es, es.src[base + start..base + i]) } else { atom(es, es.src[base + start..base + i]) };
+                p.tok.sv = sv as! i32;
+                if !p.collect_literals {
+                    let dst_slot = if pstr_tab[bkt].gen != g { bkt } else if pstr_tab[bkt + 1].gen != g { bkt + 1 } else {
+                        pstr_tab[bkt + 1] = pstr_tab[bkt];
+                        bkt
+                    };
+                    pstr_tab[dst_slot] = PstrSlot { w0: w0, w1: w1, w2: w2, atom: sv as! i32, gen: g, len: n as! u8 };
+                }
+                return;
+            }
+            let sv = if p.collect_literals { script_atom_ascii(es, es.src[base + start..base + i]) } else { atom(es, es.src[base + start..base + i]) };
+            p.tok.sv = sv as! i32;
+            return;
+        }
     }
     p.ub.clear();
-    for k in start..i { p.ub.push(p.s[k] as u16); }
+    for k in start..i { p.ub.push(es.src[base + k] as u16); }
     p.pos = i;
-    while true {
-        if p.pos >= slen { ps_error(p, "Invalid or unexpected token"); return; }
-        let c = p.s[p.pos];
-        if c == q { break; }
-        if c == '\n' || c == '\r' { ps_error(p, "Invalid or unexpected token"); return; }
-        if c == '\\' {
+    {
+        let src = es.src[base..base + slen];
+        while true {
+            if p.pos >= slen { ps_error(p, "Invalid or unexpected token"); return; }
+            let c = src[p.pos];
+            if c == q { break; }
+            if c == '\n' || c == '\r' { ps_error(p, "Invalid or unexpected token"); return; }
+            if c == '\\' {
+                p.pos += 1;
+                if !lex_escape(p, src, p.ub, false) { ps_error(p, "Invalid escape sequence"); return; }
+                continue;
+            }
+            if c >= 0x80 { lex_utf8_char(p, src, p.ub); continue; }
+            p.ub.push(c as u16);
             p.pos += 1;
-            if !lex_escape(p, p.ub, false) { ps_error(p, "Invalid escape sequence"); return; }
-            continue;
         }
-        if c >= 0x80 { lex_utf8_char(p, p.ub); continue; }
-        p.ub.push(c as u16);
-        p.pos += 1;
     }
-    p.tok.t = T_STR;
-    if p.collect_literals { p.tok.sv = script_atom(es, p.ub[..]); }
-    else { p.tok.sv = atom_units(es, p.ub[..]); }
+    p.tok.t = T_STR as! u8;
+    if p.collect_literals { p.tok.sv = script_atom(es, p.ub[..]) as! i32; }
+    else { p.tok.sv = atom_units(es, p.ub[..]) as! i32; }
     p.pos += 1;
 }
 
 // Lex template characters starting at p.pos (after ` or }).
 fn lex_template(p: Ps&, es: Es&) {
+    let base = p.base;
+    let slen = p.src_len;
+    let start = p.pos;
+    // Fast ASCII path without escapes or CR (cooked == raw).
+    var i = start;
+    var simple = true;
+    var is_tail = false;
+    {
+        let src = es.src[base..base + slen];
+        while i < slen {
+            let c = src[i];
+            if c == '`' { is_tail = true; break; }
+            if c == '$' && i + 1 < slen && src[i + 1] == '{' { break; }
+            if c == '\\' || c == '\r' || c >= 0x80 { simple = false; break; }
+            i += 1;
+        }
+    }
+    if simple {
+        if i >= slen { ps_error(p, "Unterminated template literal"); return; }
+        p.pos = if is_tail { i + 1 } else { i + 2 };
+        p.tok.tail = is_tail;
+        p.tok.t = T_TEMPLATE as! u8;
+        p.tok.bad = false;
+        let a = if i == start { A_EMPTY } else { atom(es, es.src[base + start..base + i]) };
+        p.tok.sv = a as! i32;
+        p.tok.raw = a as! i32;
+        return;
+    }
     p.ub.clear();
     p.raw.clear();
+    for k in start..i { let u = es.src[base + k] as u16; p.ub.push(u); p.raw.push(u); }
+    p.pos = i;
     var bad = false;
-    loop {
-        if p.pos >= p.s.len { ps_error(p, "Unterminated template literal"); return; }
-        let c = p.s[p.pos];
-        if c == '`' { p.pos += 1; p.tok.tail = true; break; }
-        if c == '$' && p.pos + 1 < p.s.len && p.s[p.pos + 1] == '{' { p.pos += 2; p.tok.tail = false; break; }
-        if c == '\\' {
-            let esc_start = p.pos;
-            p.pos += 1;
-            if !lex_escape(p, p.ub, true) {
-                bad = true;
-                // skip one char
-                if p.pos < p.s.len && p.pos == esc_start + 1 { p.pos += 1; }
-            }
-            // raw: copy source chars, normalizing CRLF
-            var i = esc_start;
-            while i < p.pos {
-                if p.s[i] == '\r' { p.raw.push(10); if i + 1 < p.pos && p.s[i + 1] == '\n' { i += 1; } i += 1; continue; }
-                if p.s[i] >= 0x80 {
-                    var n = 1;
-                    let b = p.s[i];
-                    if b >= 0xF0 { n = 4; } else if b >= 0xE0 { n = 3; } else if b >= 0xC0 { n = 2; }
-                    utf8_to_units(p.raw, p.s[i..min(i + n, p.pos)]);
-                    i += n;
-                    continue;
+    {
+        let src = es.src[base..base + slen];
+        loop {
+            if p.pos >= slen { ps_error(p, "Unterminated template literal"); return; }
+            let c = src[p.pos];
+            if c == '`' { p.pos += 1; p.tok.tail = true; break; }
+            if c == '$' && p.pos + 1 < slen && src[p.pos + 1] == '{' { p.pos += 2; p.tok.tail = false; break; }
+            if c == '\\' {
+                let esc_start = p.pos;
+                p.pos += 1;
+                if !lex_escape(p, src, p.ub, true) {
+                    bad = true;
+                    // skip one char
+                    if p.pos < slen && p.pos == esc_start + 1 { p.pos += 1; }
                 }
-                p.raw.push(p.s[i] as u16);
-                i += 1;
+                // raw: copy source chars, normalizing CRLF
+                var j = esc_start;
+                while j < p.pos {
+                    if src[j] == '\r' { p.raw.push(10); if j + 1 < p.pos && src[j + 1] == '\n' { j += 1; } j += 1; continue; }
+                    if src[j] >= 0x80 {
+                        var n = 1;
+                        let b = src[j];
+                        if b >= 0xF0 { n = 4; } else if b >= 0xE0 { n = 3; } else if b >= 0xC0 { n = 2; }
+                        utf8_to_units(p.raw, src[j..min(j + n, p.pos)]);
+                        j += n;
+                        continue;
+                    }
+                    p.raw.push(src[j] as u16);
+                    j += 1;
+                }
+                continue;
             }
-            continue;
-        }
-        if c == '\r' {
+            if c == '\r' {
+                p.pos += 1;
+                if p.pos < slen && src[p.pos] == '\n' { p.pos += 1; }
+                p.ub.push(10); p.raw.push(10);
+                continue;
+            }
+            if c >= 0x80 {
+                let m = p.ub.len;
+                lex_utf8_char(p, src, p.ub);
+                for j in m..p.ub.len { p.raw.push(p.ub[j]); }
+                continue;
+            }
+            p.ub.push(c as u16);
+            p.raw.push(c as u16);
             p.pos += 1;
-            if p.pos < p.s.len && p.s[p.pos] == '\n' { p.pos += 1; }
-            p.ub.push(10); p.raw.push(10);
-            continue;
         }
-        if c >= 0x80 {
-            let m = p.ub.len;
-            lex_utf8_char(p, p.ub);
-            for i in m..p.ub.len { p.raw.push(p.ub[i]); }
-            continue;
-        }
-        p.ub.push(c as u16);
-        p.raw.push(c as u16);
-        p.pos += 1;
     }
-    p.tok.t = T_TEMPLATE;
+    p.tok.t = T_TEMPLATE as! u8;
     p.tok.bad = bad;
-    p.tok.sv = atom_units(es, p.ub[..]);
-    p.tok.raw = atom_units(es, p.raw[..]);
+    p.tok.sv = atom_units(es, p.ub[..]) as! i32;
+    p.tok.raw = atom_units(es, p.raw[..]) as! i32;
 }
 
-fn punct(p: Ps&, code: i64, n: i64) { p.tok.t = T_PUNCT; p.tok.p = code; p.pos += n; }
+inline fn punct(p: Ps&, code: i64, n: i64) { p.tok.t = T_PUNCT as! u8; p.tok.p = code as! u8; p.pos += n; }
 
-fn lex_punct(p: Ps&) {
-    let c = p.s[p.pos];
-    var c1: u8 = 0;
-    var c2: u8 = 0;
-    var c3: u8 = 0;
-    if p.pos + 1 < p.s.len { c1 = p.s[p.pos + 1]; }
-    if p.pos + 2 < p.s.len { c2 = p.s[p.pos + 2]; }
-    if p.pos + 3 < p.s.len { c3 = p.s[p.pos + 3]; }
+fn lex_punct(p: Ps&, src: const u8[:]) {
+    let pos = p.pos;
+    let slen = src.len;
+    let c = src[pos];
+    let c1: u8 = if pos + 1 < slen { src[pos + 1] } else { 0 };
     match c {
-        '{' => punct(p, P_LBRACE, 1),
-        '}' => punct(p, P_RBRACE, 1),
-        '(' => punct(p, P_LPAREN, 1),
-        ')' => punct(p, P_RPAREN, 1),
-        '[' => punct(p, P_LBRACK, 1),
-        ']' => punct(p, P_RBRACK, 1),
-        ';' => punct(p, P_SEMI, 1),
-        ',' => punct(p, P_COMMA, 1),
-        ':' => punct(p, P_COLON, 1),
-        '~' => punct(p, P_TILDE, 1),
-        '@' => punct(p, P_AT, 1),
         '.' => {
-            if c1 == '.' && c2 == '.' { punct(p, P_ELLIPSIS, 3); } else { punct(p, P_DOT, 1); }
-        },
-        '<' => {
-            if c1 == '<' { if c2 == '=' { punct(p, P_SHL_ASSIGN, 3); } else { punct(p, P_SHL, 2); } }
-            else if c1 == '=' { punct(p, P_LE, 2); }
-            else { punct(p, P_LT, 1); }
-        },
-        '>' => {
-            if c1 == '>' {
-                if c2 == '>' { if c3 == '=' { punct(p, P_SHR_ASSIGN, 4); } else { punct(p, P_SHR, 3); } }
-                else if c2 == '=' { punct(p, P_SAR_ASSIGN, 3); }
-                else { punct(p, P_SAR, 2); }
-            } else if c1 == '=' { punct(p, P_GE, 2); }
-            else { punct(p, P_GT, 1); }
+            if c1 == '.' && pos + 2 < slen && src[pos + 2] == '.' { punct(p, P_ELLIPSIS, 3); } else { punct(p, P_DOT, 1); }
         },
         '=' => {
-            if c1 == '=' { if c2 == '=' { punct(p, P_SEQ, 3); } else { punct(p, P_EQ, 2); } }
+            if c1 == '=' { if pos + 2 < slen && src[pos + 2] == '=' { punct(p, P_SEQ, 3); } else { punct(p, P_EQ, 2); } }
             else if c1 == '>' { punct(p, P_ARROW, 2); }
             else { punct(p, P_ASSIGN, 1); }
         },
         '!' => {
-            if c1 == '=' { if c2 == '=' { punct(p, P_SNE, 3); } else { punct(p, P_NE, 2); } }
+            if c1 == '=' { if pos + 2 < slen && src[pos + 2] == '=' { punct(p, P_SNE, 3); } else { punct(p, P_NE, 2); } }
             else { punct(p, P_BANG, 1); }
         },
         '+' => {
@@ -1106,8 +1289,36 @@ fn lex_punct(p: Ps&) {
         '-' => {
             if c1 == '-' { punct(p, P_DEC, 2); } else if c1 == '=' { punct(p, P_MINUS_ASSIGN, 2); } else { punct(p, P_MINUS, 1); }
         },
+        '&' => {
+            if c1 == '&' { if pos + 2 < slen && src[pos + 2] == '=' { punct(p, P_AND_ASSIGN, 3); } else { punct(p, P_ANDAND, 2); } }
+            else if c1 == '=' { punct(p, P_AMP_ASSIGN, 2); }
+            else { punct(p, P_AMP, 1); }
+        },
+        '|' => {
+            if c1 == '|' { if pos + 2 < slen && src[pos + 2] == '=' { punct(p, P_OR_ASSIGN, 3); } else { punct(p, P_OROR, 2); } }
+            else if c1 == '=' { punct(p, P_PIPE_ASSIGN, 2); }
+            else { punct(p, P_PIPE, 1); }
+        },
+        '?' => {
+            if c1 == '?' { if pos + 2 < slen && src[pos + 2] == '=' { punct(p, P_QQ_ASSIGN, 3); } else { punct(p, P_QQ, 2); } }
+            else if c1 == '.' && !(pos + 2 < slen && src[pos + 2] >= '0' && src[pos + 2] <= '9') { punct(p, P_QDOT, 2); }
+            else { punct(p, P_QUESTION, 1); }
+        },
+        '<' => {
+            if c1 == '<' { if pos + 2 < slen && src[pos + 2] == '=' { punct(p, P_SHL_ASSIGN, 3); } else { punct(p, P_SHL, 2); } }
+            else if c1 == '=' { punct(p, P_LE, 2); }
+            else { punct(p, P_LT, 1); }
+        },
+        '>' => {
+            if c1 == '>' {
+                if pos + 2 < slen && src[pos + 2] == '>' { if pos + 3 < slen && src[pos + 3] == '=' { punct(p, P_SHR_ASSIGN, 4); } else { punct(p, P_SHR, 3); } }
+                else if pos + 2 < slen && src[pos + 2] == '=' { punct(p, P_SAR_ASSIGN, 3); }
+                else { punct(p, P_SAR, 2); }
+            } else if c1 == '=' { punct(p, P_GE, 2); }
+            else { punct(p, P_GT, 1); }
+        },
         '*' => {
-            if c1 == '*' { if c2 == '=' { punct(p, P_STARSTAR_ASSIGN, 3); } else { punct(p, P_STARSTAR, 2); } }
+            if c1 == '*' { if pos + 2 < slen && src[pos + 2] == '=' { punct(p, P_STARSTAR_ASSIGN, 3); } else { punct(p, P_STARSTAR, 2); } }
             else if c1 == '=' { punct(p, P_STAR_ASSIGN, 2); }
             else { punct(p, P_STAR, 1); }
         },
@@ -1117,23 +1328,8 @@ fn lex_punct(p: Ps&) {
         '%' => {
             if c1 == '=' { punct(p, P_PERCENT_ASSIGN, 2); } else { punct(p, P_PERCENT, 1); }
         },
-        '&' => {
-            if c1 == '&' { if c2 == '=' { punct(p, P_AND_ASSIGN, 3); } else { punct(p, P_ANDAND, 2); } }
-            else if c1 == '=' { punct(p, P_AMP_ASSIGN, 2); }
-            else { punct(p, P_AMP, 1); }
-        },
-        '|' => {
-            if c1 == '|' { if c2 == '=' { punct(p, P_OR_ASSIGN, 3); } else { punct(p, P_OROR, 2); } }
-            else if c1 == '=' { punct(p, P_PIPE_ASSIGN, 2); }
-            else { punct(p, P_PIPE, 1); }
-        },
         '^' => {
             if c1 == '=' { punct(p, P_CARET_ASSIGN, 2); } else { punct(p, P_CARET, 1); }
-        },
-        '?' => {
-            if c1 == '?' { if c2 == '=' { punct(p, P_QQ_ASSIGN, 3); } else { punct(p, P_QQ, 2); } }
-            else if c1 == '.' && !(c2 >= '0' && c2 <= '9') { punct(p, P_QDOT, 2); }
-            else { punct(p, P_QUESTION, 1); }
         },
         _ => { ps_error(p, "Invalid or unexpected token"); },
     }
@@ -1141,107 +1337,299 @@ fn lex_punct(p: Ps&) {
 
 recursive fn next(p: Ps&, es: Es&) {
     p.prev_end = p.tok.end;
-    let nl = lex_skip(p);
-    p.tok.start = p.pos;
-    p.tok.nl = nl;
-    if p.pos >= p.s.len {
-        p.tok.t = T_EOF;
-        p.tok.end = p.pos;
-        p.tok.p = 0;
-        p.tok.kw = 0;
-        return;
+    let base = p.base;
+    let slen = p.src_len;
+    let start_pos = p.pos;
+    var pos = start_pos;
+    var nl = false;
+    var c: u8 = 0;
+    var k: u8 = 0;
+    var id_q: i64 = 0;
+    {
+        let src = es.src[base..base + slen];
+        loop {
+            if pos >= slen {
+                p.pos = pos;
+                p.tok.start = pos as! i32;
+                p.tok.end = pos as! i32;
+                p.tok.nl = nl;
+                p.tok.t = T_EOF as! u8;
+                p.tok.p = 0;
+                p.tok.kw = 0;
+                return;
+            }
+            c = src[pos];
+            k = LEX_DISP[c as i64];
+            if k == 0 {
+                pos += 1;
+                while pos < slen && src[pos] == ' ' { pos += 1; }
+                continue;
+            }
+            if k == 1 { nl = true; pos += 1; continue; }
+            if k >= 32 {
+                p.tok.t = T_PUNCT as! u8;
+                p.tok.p = (k - 32) as! u8;
+                p.tok.start = pos as! i32;
+                p.tok.nl = nl;
+                p.pos = pos + 1;
+                p.tok.end = (pos + 1) as! i32;
+                return;
+            }
+            if k == 2 {
+                p.tok.start = pos as! i32;
+                p.tok.nl = nl;
+                var q = pos + 1;
+                while q < slen && (LEX_CLS[src[q] as i64] & 1) != 0 { q += 1; }
+                if q == slen || LEX_CLS[src[q] as i64] != 4 {
+                    let n = q - pos;
+                    if n == 1 {
+                        let a = es.ascii1_atom[c as i64];
+                        if a >= 0 {
+                            p.tok.t = T_IDENT as! u8;
+                            p.tok.escaped = false;
+                            p.tok.kw = 0;
+                            p.tok.sv = a;
+                            p.pos = q;
+                            p.tok.end = q as! i32;
+                            return;
+                        }
+                    } else if n <= 24 {
+                        var w0: u64 = 0;
+                        var w1: u64 = 0;
+                        var w2: u64 = 0;
+                        var bkt: i64 = 0;
+                        if n <= 8 {
+                            w0 = pack_u64_8(src, pos, n);
+                            let h = (w0 ^ ((n as u64) << 56)) * 0x9E3779B185EBCA87;
+                            bkt = (((h >> 52) & 4095) as i64) << 1;
+                        } else if n <= 16 {
+                            w0 = binary::u64le(src, pos);
+                            w1 = pack_u64_8(src, pos + 8, n - 8);
+                            let h = (w0 * 0x9E3779B185EBCA87) ^ (w1 * 0xBF58476D1CE4E5B9);
+                            bkt = ((((h ^ (h >> 28)) >> 20) & 4095) as i64) << 1;
+                        } else {
+                            w0 = binary::u64le(src, pos);
+                            w1 = binary::u64le(src, pos + 8);
+                            w2 = pack_u64_8(src, pos + 16, n - 16);
+                            let h = (w0 * 0x9E3779B185EBCA87) ^ (w1 * 0xBF58476D1CE4E5B9) ^ (w2 * 0x94D049BB133111EB);
+                            bkt = ((((h ^ (h >> 28)) >> 20) & 4095) as i64) << 1;
+                        }
+                        let g = pid_gen;
+                        if pid_tab[bkt].gen == g && pid_tab[bkt].w0 == w0 && pid_tab[bkt].w1 == w1 && pid_tab[bkt].w2 == w2 && (pid_tab[bkt].len as i64) == n {
+                            p.tok.t = T_IDENT as! u8;
+                            p.tok.escaped = false;
+                            p.tok.kw = pid_tab[bkt].kw;
+                            p.tok.sv = pid_tab[bkt].atom;
+                            p.pos = q;
+                            p.tok.end = q as! i32;
+                            return;
+                        }
+                        if pid_tab[bkt + 1].gen == g && pid_tab[bkt + 1].w0 == w0 && pid_tab[bkt + 1].w1 == w1 && pid_tab[bkt + 1].w2 == w2 && (pid_tab[bkt + 1].len as i64) == n {
+                            p.tok.t = T_IDENT as! u8;
+                            p.tok.escaped = false;
+                            p.tok.kw = pid_tab[bkt + 1].kw;
+                            p.tok.sv = pid_tab[bkt + 1].atom;
+                            p.pos = q;
+                            p.tok.end = q as! i32;
+                            return;
+                        }
+                    }
+                }
+                id_q = q;
+                p.pos = pos;
+                break;
+            }
+            if k == 5 {
+                p.pos = pos;
+                p.tok.start = pos as! i32;
+                p.tok.nl = nl;
+                lex_punct(p, src);
+                p.tok.end = p.pos as! i32;
+                return;
+            }
+            if k == 6 {
+                p.pos = pos;
+                p.tok.start = pos as! i32;
+                p.tok.nl = nl;
+                if pos + 1 < slen && (LEX_CLS[src[pos + 1] as i64] & 16) != 0 { break; }
+                lex_punct(p, src);
+                p.tok.end = p.pos as! i32;
+                return;
+            }
+            if k == 7 {
+                if pos + 1 < slen {
+                    let d = src[pos + 1];
+                    if d == '/' {
+                        pos += 2;
+                        while pos < slen && src[pos] != '\n' { pos += 1; }
+                        continue;
+                    }
+                    if d == '*' {
+                        pos += 2;
+                        while pos + 1 < slen && !(src[pos] == '*' && src[pos + 1] == '/') {
+                            if src[pos] == '\n' { nl = true; }
+                            pos += 1;
+                        }
+                        pos += 2;
+                        if pos > slen { pos = slen; }
+                        continue;
+                    }
+                }
+                p.pos = pos;
+                p.tok.start = pos as! i32;
+                p.tok.nl = nl;
+                lex_punct(p, src);
+                p.tok.end = p.pos as! i32;
+                return;
+            }
+            if k == 8 {
+                if !p.module && ((c == '<' && pos + 3 < slen && src[pos + 1] == '!' && src[pos + 2] == '-' && src[pos + 3] == '-') ||
+                    (c == '-' && (nl || start_pos == 0) && pos + 2 < slen && src[pos + 1] == '-' && src[pos + 2] == '>')) {
+                    while pos < slen && src[pos] != '\n' { pos += 1; }
+                    continue;
+                }
+                p.pos = pos;
+                p.tok.start = pos as! i32;
+                p.tok.nl = nl;
+                lex_punct(p, src);
+                p.tok.end = p.pos as! i32;
+                return;
+            }
+            if k == 11 {
+                if c == 11 || c == 12 || c >= 0x80 {
+                    p.pos = pos;
+                    if lex_skip_slow(p, src, nl, start_pos == 0) { nl = true; }
+                    pos = p.pos;
+                    if pos >= slen {
+                        p.tok.start = pos as! i32;
+                        p.tok.end = pos as! i32;
+                        p.tok.nl = nl;
+                        p.tok.t = T_EOF as! u8;
+                        p.tok.p = 0;
+                        p.tok.kw = 0;
+                        return;
+                    }
+                    c = src[pos];
+                    k = LEX_DISP[c as i64];
+                    if k >= 32 {
+                        p.tok.t = T_PUNCT as! u8;
+                        p.tok.p = (k - 32) as! u8;
+                        p.tok.start = pos as! i32;
+                        p.tok.nl = nl;
+                        p.pos = pos + 1;
+                        p.tok.end = (pos + 1) as! i32;
+                        return;
+                    }
+                }
+                p.pos = pos;
+                p.tok.start = pos as! i32;
+                p.tok.nl = nl;
+                break;
+            }
+            p.pos = pos;
+            p.tok.start = pos as! i32;
+            p.tok.nl = nl;
+            break;
+        }
     }
-    let c = p.s[p.pos];
-    let cl = LEX_CLS[c as i64];
-    if (cl & 2) != 0 || (cl == 4 && (c >= 0x80 || (p.pos + 1 < p.s.len && p.s[p.pos + 1] == 'u'))) {
-        lex_ident(p, es);
-    } else if (cl & 16) != 0 || (c == '.' && p.pos + 1 < p.s.len && (LEX_CLS[p.s[p.pos + 1] as i64] & 16) != 0) {
-        lex_number(p, es);
-    } else if c == '"' || c == '\'' {
+    if k == 2 {
+        lex_ident_at(p, es, pos, id_q);
+    } else if k == 4 {
         lex_string(p, es, c);
-    } else if c == '`' {
+    } else if k == 3 || k == 6 {
+        lex_number(p, es);
+    } else if k == 9 {
         p.pos += 1;
         lex_template(p, es);
-    } else if c == '#' {
+    } else if k == 10 {
         p.pos += 1;
-        if p.pos < p.s.len && id_start(p.s[p.pos]) {
+        if p.pos < slen && id_start(es.src[base + p.pos]) {
             lex_ident(p, es);
             // The spelling, including #, names a binding in the class scope.
             p.ub.clear();
             p.ub.push('#' as u16);
             for u in str_units(es, p.tok.sv) { p.ub.push(u); }
-            p.tok.sv = atom_units(es, p.ub[..]);
-            p.tok.t = T_PRIVATE;
-        } else if p.pos < p.s.len && p.s[p.pos] == '!' && p.tok.start == 0 {
-            while p.pos < p.s.len && p.s[p.pos] != '\n' { p.pos += 1; }
+            p.tok.sv = atom_units(es, p.ub[..]) as! i32;
+            p.tok.t = T_PRIVATE as! u8;
+        } else if p.pos < slen && es.src[base + p.pos] == '!' && p.tok.start == 0 {
+            while p.pos < slen && es.src[base + p.pos] != '\n' { p.pos += 1; }
             next(p, es);
             return;
         } else {
             ps_error(p, "Invalid or unexpected token");
         }
+    } else if c >= 0x80 || (c == '\\' && pos + 1 < slen && es.src[base + pos + 1] == 'u') {
+        lex_ident(p, es);
     } else {
-        lex_punct(p);
+        lex_punct(p, es.src[base..base + slen]);
     }
-    p.tok.end = p.pos;
+    p.tok.end = p.pos as! i32;
 }
 
-fn regex_line_end(p: const Ps&) -> bool {
-    if p.pos >= p.s.len { return true; }
-    let c = p.s[p.pos];
-    return c == 10 || c == 13 || (c == 0xE2 && p.pos + 2 < p.s.len &&
-        p.s[p.pos + 1] == 0x80 && (p.s[p.pos + 2] == 0xA8 || p.s[p.pos + 2] == 0xA9));
+fn regex_line_end(src: const u8[:], pos: i64) -> bool {
+    if pos >= src.len { return true; }
+    let c = src[pos];
+    return c == 10 || c == 13 || (c == 0xE2 && pos + 2 < src.len &&
+        src[pos + 1] == 0x80 && (src[pos + 2] == 0xA8 || src[pos + 2] == 0xA9));
 }
 
 // Re-lex current '/' or '/=' token as a regex literal.
 fn lex_regex(p: Ps&, es: Es&) {
-    p.pos = p.tok.start + 1;
+    let base = p.base;
+    let slen = p.src_len;
+    p.pos = (p.tok.start as i64) + 1;
     var in_class = false;
     let start = p.pos;
-    loop {
-        if regex_line_end(p) { ps_error(p, "Invalid regular expression: missing /"); return; }
-        let c = p.s[p.pos];
-        if c == 92 {
+    var body_end: i64 = 0;
+    var fstart: i64 = 0;
+    {
+        let src = es.src[base..base + slen];
+        loop {
+            if regex_line_end(src, p.pos) { ps_error(p, "Invalid regular expression: missing /"); return; }
+            let c = src[p.pos];
+            if c == 92 {
+                p.pos += 1;
+                if regex_line_end(src, p.pos) { ps_error(p, "Invalid regular expression: missing /"); return; }
+                p.pos += 1;
+                continue;
+            }
+            if c == '[' { in_class = true; }
+            else if c == ']' { in_class = false; }
+            else if c == '/' && !in_class { break; }
             p.pos += 1;
-            if regex_line_end(p) { ps_error(p, "Invalid regular expression: missing /"); return; }
-            p.pos += 1;
-            continue;
         }
-        if c == '[' { in_class = true; }
-        else if c == ']' { in_class = false; }
-        else if c == '/' && !in_class { break; }
+        body_end = p.pos;
         p.pos += 1;
+        fstart = p.pos;
+        while p.pos < slen && id_part(src[p.pos]) { p.pos += 1; }
     }
-    let body_end = p.pos;
-    p.pos += 1;
-    let fstart = p.pos;
-    while p.pos < p.s.len && id_part(p.s[p.pos]) { p.pos += 1; }
-    p.tok.t = T_REGEX;
+    p.tok.t = T_REGEX as! u8;
     p.ub.clear();
-    utf8_to_units(p.ub, p.s[start..body_end]);
-    p.tok.sv = atom_units(es, p.ub[..]);
-    p.tok.raw = atom(es, p.s[fstart..p.pos]);
-    p.tok.end = p.pos;
+    utf8_to_units(p.ub, es.src[base + start..base + body_end]);
+    p.tok.sv = atom_units(es, p.ub[..]) as! i32;
+    p.tok.raw = atom(es, es.src[base + fstart..base + p.pos]) as! i32;
+    p.tok.end = p.pos as! i32;
 }
 
 // Continue a template after the closing '}' of a substitution.
 fn lex_template_cont(p: Ps&, es: Es&) {
     // current token must be '}'
-    p.pos = p.tok.start + 1;
+    p.pos = (p.tok.start as i64) + 1;
     p.tok.tail = false;
     lex_template(p, es);
-    p.tok.end = p.pos;
+    p.tok.end = p.pos as! i32;
 }
 
 // ---------------------------------------------------------------------------
 // Parser helpers
 
-fn is_p(p: const Ps&, code: i64) -> bool { return p.tok.t == T_PUNCT && p.tok.p == code; }
-fn is_kw_code(p: const Ps&, k: u8) -> bool { return p.tok.t == T_IDENT && p.tok.kw == k; }
-fn is_res_kw(k: u8) -> bool { return k >= 1 && k <= KW_RES_MAX; }
+inline fn is_p(p: const Ps&, code: i64) -> bool { return p.tok.t == T_PUNCT && p.tok.p == code; }
+inline fn is_kw_code(p: const Ps&, k: u8) -> bool { return p.tok.t == T_IDENT && p.tok.kw == k; }
+inline fn is_res_kw(k: u8) -> bool { return k >= 1 && k <= KW_RES_MAX; }
 fn is_kw(p: const Ps&, es: const Es&, w: const u8[:]) -> bool {
     return p.tok.t == T_IDENT && !p.tok.escaped && p.tok.kw != 0 && str_eq_ascii(es, p.tok.sv, w);
 }
-fn eat(p: Ps&, es: Es&, code: i64) -> bool {
+inline fn eat(p: Ps&, es: Es&, code: i64) -> bool {
     if is_p(p, code) { next(p, es); return true; }
     return false;
 }
@@ -1251,7 +1639,7 @@ fn expect(p: Ps&, es: Es&, code: i64) {
         else { ps_error(p, "Unexpected token"); }
     }
 }
-fn eat_kw_code(p: Ps&, es: Es&, k: u8) -> bool {
+inline fn eat_kw_code(p: Ps&, es: Es&, k: u8) -> bool {
     if is_kw_code(p, k) { next(p, es); return true; }
     return false;
 }
@@ -1265,36 +1653,37 @@ fn eat_kw(p: Ps&, es: Es&, w: const u8[:]) -> bool {
 fn expect_kw(p: Ps&, es: Es&, w: const u8[:]) {
     if !eat_kw(p, es, w) { ps_error(p, "Unexpected token"); }
 }
-fn semicolon(p: Ps&, es: Es&) {
+inline fn semicolon(p: Ps&, es: Es&) {
     if eat(p, es, P_SEMI) { return; }
     if is_p(p, P_RBRACE) || p.tok.t == T_EOF || p.tok.nl { return; }
     ps_error(p, "Unexpected token");
 }
 
-fn node(p: Ps&, k: i64, pos: i64) -> i64 {
+inline fn node(p: Ps&, k: i64, pos: i64) -> i64 {
     let id = p.nodes.len;
     p.nodes.push(AN { k: k as i32, pos: pos as i32, end: p.prev_end as i32 });
     return id;
 }
-fn node2(p: Ps&, k: i64, pos: i64, a: i64, b: i64) -> i64 {
-    let id = node(p, k, pos);
-    p.nodes[id].a = a as i32;
-    p.nodes[id].b = b as i32;
+inline fn node2(p: Ps&, k: i64, pos: i64, a: i64, b: i64) -> i64 {
+    let id = p.nodes.len;
+    p.nodes.push(AN { k: k as i32, a: a as i32, b: b as i32, pos: pos as i32, end: p.prev_end as i32 });
     return id;
 }
-fn node3(p: Ps&, k: i64, pos: i64, a: i64, b: i64, c: i64) -> i64 {
-    let id = node2(p, k, pos, a, b);
-    p.nodes[id].c = c as i32;
+inline fn node3(p: Ps&, k: i64, pos: i64, a: i64, b: i64, c: i64) -> i64 {
+    let id = p.nodes.len;
+    p.nodes.push(AN { k: k as i32, a: a as i32, b: b as i32, c: c as i32, pos: pos as i32, end: p.prev_end as i32 });
     return id;
 }
-fn finish(p: Ps&, id: i64) { p.nodes[id].end = p.prev_end as i32; }
+inline fn finish(p: Ps&, id: i64) { p.nodes[id].end = p.prev_end as i32; }
 
 // Move scratch entries from mark into the lists arena; returns start.
-fn take_list(p: Ps&, mark: i64) -> i64, i64 {
+inline fn take_list(p: Ps&, mark: i64) -> i64, i64 {
     let start = p.lists.len;
     let n = p.stk.len - mark;
-    for i in n { p.lists.push(p.stk[mark + i]); }
-    p.stk.resize(mark, 0);
+    if n > 0 {
+        p.lists.append(p.stk[mark..p.stk.len]);
+        p.stk.resize(mark, 0);
+    }
     return start, n;
 }
 
@@ -1331,28 +1720,30 @@ fn binding_ident(p: Ps&, es: Es&) -> i64 {
 
 // Snapshot of lexer state for lookahead.
 struct LexState { pos: i64, tok: Tok, prev_end: i64, fn_scan: u8 }
-fn save(p: const Ps&) -> LexState { return LexState { pos: p.pos, tok: p.tok, prev_end: p.prev_end, fn_scan: p.fn_scan }; }
-fn restore(p: Ps&, s: LexState) { p.pos = s.pos; p.tok = s.tok; p.prev_end = s.prev_end; p.fn_scan = s.fn_scan; }
+inline fn save(p: const Ps&) -> LexState { return LexState { pos: p.pos, tok: p.tok, prev_end: p.prev_end, fn_scan: p.fn_scan }; }
+inline fn restore(p: Ps&, s: LexState) { p.pos = s.pos; p.tok = s.tok; p.prev_end = s.prev_end; p.fn_scan = s.fn_scan; }
 
 // Fast peek: can the next token after p.pos be '=>' without a newline?
 // Returns 1 = yes, 0 = no, -1 = fallback to save/next/restore.
-fn peek_arrow_same_line(p: const Ps&) -> i64 {
+fn peek_arrow_same_line(p: const Ps&, es: const Es&) -> i64 {
+    let src = es.src[p.base..p.base + p.src_len];
     var q = p.pos;
-    let n = p.s.len;
+    let n = src.len;
     while q < n {
-        let c = p.s[q];
+        let c = src[q];
         if c == ' ' || c == '\t' || c == 11 || c == 12 { q += 1; continue; }
         if c == '/' || c == '<' || c == '\r' || c >= 0x80 { return -1; }
-        if c == '=' && q + 1 < n && p.s[q + 1] == '>' { return 1; }
+        if c == '=' && q + 1 < n && src[q + 1] == '>' { return 1; }
         return 0;
     }
     return 0;
 }
-fn peek_maybe_colon(p: const Ps&) -> bool {
+fn peek_maybe_colon(p: const Ps&, es: const Es&) -> bool {
+    let src = es.src[p.base..p.base + p.src_len];
     var q = p.pos;
-    let n = p.s.len;
+    let n = src.len;
     while q < n {
-        let c = p.s[q];
+        let c = src[q];
         if c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == 11 || c == 12 { q += 1; continue; }
         return c == ':' || c == '/' || c == '<' || c >= 0x80;
     }
@@ -1362,65 +1753,64 @@ fn peek_maybe_colon(p: const Ps&) -> bool {
 // With current token '(', decide whether this is an arrow parameter list.
 fn arrow_ahead(p: Ps&, es: Es&) -> bool {
     // Fast zero-intern byte scan for (), (a), (a, b), and instant reject for (expr).
-    let slen = p.s.len;
-    var q = p.pos;
-    while q < slen && (p.s[q] == ' ' || p.s[q] == '\t' || p.s[q] == '\n' || p.s[q] == '\r') { q += 1; }
-    if q < slen {
-        let c0 = p.s[q];
-        if c0 == ')' {
-            var r = q + 1;
-            while r < slen && (p.s[r] == ' ' || p.s[r] == '\t') { r += 1; }
-            if r < slen && p.s[r] != '/' && p.s[r] != '<' && p.s[r] != '\r' && p.s[r] < 0x80 {
-                return r + 1 < slen && p.s[r] == '=' && p.s[r + 1] == '>';
-            }
-        } else if (c0 >= 'a' && c0 <= 'z') || (c0 >= 'A' && c0 <= 'Z') || c0 == '$' || c0 == '_' {
-            // Scan zero or more comma-separated simple ASCII identifiers.
-            var r = q;
-            loop {
-                if r >= slen { break; }
-                let ch0 = p.s[r];
-                if !((ch0 >= 'a' && ch0 <= 'z') || (ch0 >= 'A' && ch0 <= 'Z') || ch0 == '$' || ch0 == '_') {
-                    if ch0 == ')' {
-                        var s = r + 1;
-                        while s < slen && (p.s[s] == ' ' || p.s[s] == '\t') { s += 1; }
-                        if s < slen && p.s[s] != '/' && p.s[s] != '<' && p.s[s] != '\r' && p.s[s] < 0x80 {
-                            return s + 1 < slen && p.s[s] == '=' && p.s[s + 1] == '>';
+    let base = p.base;
+    let slen = p.src_len;
+    {
+        let src = es.src[base..base + slen];
+        var q = p.pos;
+        while q < slen && (src[q] == ' ' || src[q] == '\t' || src[q] == '\n' || src[q] == '\r') { q += 1; }
+        if q < slen {
+            let c0 = src[q];
+            if c0 == ')' {
+                var r = q + 1;
+                while r < slen && (src[r] == ' ' || src[r] == '\t') { r += 1; }
+                if r < slen && src[r] != '/' && src[r] != '<' && src[r] != '\r' && src[r] < 0x80 {
+                    return r + 1 < slen && src[r] == '=' && src[r + 1] == '>';
+                }
+            } else if (LEX_CLS[c0 as i64] & 2) != 0 {
+                // Scan zero or more comma-separated simple ASCII identifiers.
+                var r = q;
+                loop {
+                    if r >= slen { break; }
+                    let ch0 = src[r];
+                    if (LEX_CLS[ch0 as i64] & 2) == 0 {
+                        if ch0 == ')' {
+                            var s = r + 1;
+                            while s < slen && (src[s] == ' ' || src[s] == '\t') { s += 1; }
+                            if s < slen && src[s] != '/' && src[s] != '<' && src[s] != '\r' && src[s] < 0x80 {
+                                return s + 1 < slen && src[s] == '=' && src[s + 1] == '>';
+                            }
+                        } else if ch0 != '{' && ch0 != '[' && ch0 != '.' && ch0 != '/' && ch0 != '<' && ch0 != '\\' && ch0 < 0x80 {
+                            return false;
                         }
-                    } else if ch0 != '{' && ch0 != '[' && ch0 != '.' && ch0 != '/' && ch0 != '<' && ch0 != '\\' && ch0 < 0x80 {
-                        return false;
+                        break;
                     }
-                    break;
-                }
-                r += 1;
-                while r < slen {
-                    let ch = p.s[r];
-                    if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '$' || ch == '_' {
-                        r += 1;
-                    } else { break; }
-                }
-                if r >= slen || p.s[r] == '\\' || p.s[r] >= 0x80 { break; }
-                while r < slen && (p.s[r] == ' ' || p.s[r] == '\t' || p.s[r] == '\n' || p.s[r] == '\r') { r += 1; }
-                if r >= slen { break; }
-                let d = p.s[r];
-                if d == ')' {
-                    var s = r + 1;
-                    while s < slen && (p.s[s] == ' ' || p.s[s] == '\t') { s += 1; }
-                    if s < slen && p.s[s] != '/' && p.s[s] != '<' && p.s[s] != '\r' && p.s[s] < 0x80 {
-                        return s + 1 < slen && p.s[s] == '=' && p.s[s + 1] == '>';
-                    }
-                    break;
-                }
-                if d == ',' {
                     r += 1;
-                    while r < slen && (p.s[r] == ' ' || p.s[r] == '\t' || p.s[r] == '\n' || p.s[r] == '\r') { r += 1; }
-                    continue;
+                    while r < slen && (LEX_CLS[src[r] as i64] & 1) != 0 { r += 1; }
+                    if r >= slen || src[r] == '\\' || src[r] >= 0x80 { break; }
+                    while r < slen && (src[r] == ' ' || src[r] == '\t' || src[r] == '\n' || src[r] == '\r') { r += 1; }
+                    if r >= slen { break; }
+                    let d = src[r];
+                    if d == ')' {
+                        var s = r + 1;
+                        while s < slen && (src[s] == ' ' || src[s] == '\t') { s += 1; }
+                        if s < slen && src[s] != '/' && src[s] != '<' && src[s] != '\r' && src[s] < 0x80 {
+                            return s + 1 < slen && src[s] == '=' && src[s + 1] == '>';
+                        }
+                        break;
+                    }
+                    if d == ',' {
+                        r += 1;
+                        while r < slen && (src[r] == ' ' || src[r] == '\t' || src[r] == '\n' || src[r] == '\r') { r += 1; }
+                        continue;
+                    }
+                    if d == '=' && r + 1 < slen && (src[r + 1] == '=' || src[r + 1] == '>') { return false; }
+                    if d != '=' && d != '/' && d != '<' && d < 0x80 { return false; }
+                    break;
                 }
-                if d == '=' && r + 1 < slen && (p.s[r + 1] == '=' || p.s[r + 1] == '>') { return false; }
-                if d != '=' && d != '/' && d != '<' && d < 0x80 { return false; }
-                break;
+            } else if c0 != '{' && c0 != '[' && c0 != '.' && c0 != '/' && c0 != '<' && c0 != '\\' && c0 < 0x80 {
+                return false;
             }
-        } else if c0 != '{' && c0 != '[' && c0 != '.' && c0 != '/' && c0 != '<' && c0 != '\\' && c0 < 0x80 {
-            return false;
         }
     }
     let st = save(p);
@@ -1484,96 +1874,94 @@ recursive fn parse_expression(p: Ps&, es: Es&) -> i64 {
     return node2(p, N_SEQ, pos, s, n);
 }
 
-fn assign_op(code: i64) -> i64 {
-    match code {
-        P_ASSIGN => 0,
-        P_PLUS_ASSIGN => P_PLUS,
-        P_MINUS_ASSIGN => P_MINUS,
-        P_STAR_ASSIGN => P_STAR,
-        P_SLASH_ASSIGN => P_SLASH,
-        P_PERCENT_ASSIGN => P_PERCENT,
-        P_STARSTAR_ASSIGN => P_STARSTAR,
-        P_SHL_ASSIGN => P_SHL,
-        P_SAR_ASSIGN => P_SAR,
-        P_SHR_ASSIGN => P_SHR,
-        P_AMP_ASSIGN => P_AMP,
-        P_PIPE_ASSIGN => P_PIPE,
-        P_CARET_ASSIGN => P_CARET,
-        P_AND_ASSIGN => P_ANDAND,
-        P_OR_ASSIGN => P_OROR,
-        P_QQ_ASSIGN => P_QQ,
-        _ => -1,
-    }
+inline fn assign_op(code: i64) -> i64 {
+    return ASSIGN_OP[code];
 }
 
-fn in_async(p: const Ps&) -> bool { return (p.in_func_flags & FN_ASYNC) != 0; }
-fn in_gen(p: const Ps&) -> bool { return (p.in_func_flags & FN_GEN) != 0; }
+inline fn in_async(p: const Ps&) -> bool { return (p.in_func_flags & FN_ASYNC) != 0; }
+inline fn in_gen(p: const Ps&) -> bool { return (p.in_func_flags & FN_GEN) != 0; }
 
 recursive fn parse_assign(p: Ps&, es: Es&) -> i64 {
     let pos = p.tok.start;
-    // yield
-    if in_gen(p) && is_kw_code(p, KW_YIELD) {
-        p.fn_scan = p.fn_scan | 1;
-        next(p, es);
-        let id = node(p, N_YIELD, pos);
-        if eat(p, es, P_STAR) {
-            p.nodes[id].f = 1;
-            let tmp_1 = parse_assign(p, es);
-            p.nodes[id].a = tmp_1 as i32;
-        } else if !p.tok.nl && !is_p(p, P_RPAREN) && !is_p(p, P_RBRACK) && !is_p(p, P_RBRACE) && !is_p(p, P_COMMA)
-            && !is_p(p, P_SEMI) && !is_p(p, P_COLON) && p.tok.t != T_EOF && !is_kw_code(p, KW_IN) && !(p.tok.t == T_TEMPLATE) {
-            let tmp_2 = parse_assign(p, es);
-            p.nodes[id].a = tmp_2 as i32;
-        }
-        finish(p, id);
-        return id;
-    }
-    // async arrow: async x => ..., async (x) => ...
-    if is_kw_code(p, KW_ASYNC) {
-        let st = save(p);
-        next(p, es);
-        if !p.tok.nl {
-            if p.tok.t == T_IDENT && !is_kw_code(p, KW_FUNCTION) {
-                let st2 = save(p);
-                next(p, es);
-                if is_p(p, P_ARROW) {
-                    restore(p, st2);
-                    return parse_arrow(p, es, pos, FN_ASYNC);
-                }
-                restore(p, st2);
-            } else if is_p(p, P_LPAREN) && arrow_ahead(p, es) {
-                return parse_arrow(p, es, pos, FN_ASYNC);
+    if p.tok.t == T_IDENT {
+        let kw = p.tok.kw;
+        // yield
+        if kw == KW_YIELD && in_gen(p) {
+            p.fn_scan = p.fn_scan | 1;
+            next(p, es);
+            let id = node(p, N_YIELD, pos);
+            if eat(p, es, P_STAR) {
+                p.nodes[id].f = 1;
+                let tmp_1 = parse_assign(p, es);
+                p.nodes[id].a = tmp_1 as i32;
+            } else if !p.tok.nl && !is_p(p, P_RPAREN) && !is_p(p, P_RBRACK) && !is_p(p, P_RBRACE) && !is_p(p, P_COMMA)
+                && !is_p(p, P_SEMI) && !is_p(p, P_COLON) && p.tok.t != T_EOF && !is_kw_code(p, KW_IN) && !(p.tok.t == T_TEMPLATE) {
+                let tmp_2 = parse_assign(p, es);
+                p.nodes[id].a = tmp_2 as i32;
             }
+            finish(p, id);
+            return id;
         }
-        restore(p, st);
-    }
-    if p.tok.t == T_IDENT && (if p.tok.escaped { !reserved_word(es, p.tok.sv) } else { !is_res_kw(p.tok.kw) }) {
-        let pa = peek_arrow_same_line(p);
-        if pa == 1 {
-            return parse_arrow(p, es, pos, 0);
-        } else if pa < 0 {
+        // async arrow: async x => ..., async (x) => ...
+        if kw == KW_ASYNC {
             let st = save(p);
             next(p, es);
-            if is_p(p, P_ARROW) && !p.tok.nl {
-                restore(p, st);
-                return parse_arrow(p, es, pos, 0);
+            if !p.tok.nl {
+                if p.tok.t == T_IDENT && !is_kw_code(p, KW_FUNCTION) {
+                    let st2 = save(p);
+                    next(p, es);
+                    if is_p(p, P_ARROW) {
+                        restore(p, st2);
+                        return parse_arrow(p, es, pos, FN_ASYNC);
+                    }
+                    restore(p, st2);
+                } else if is_p(p, P_LPAREN) && arrow_ahead(p, es) {
+                    return parse_arrow(p, es, pos, FN_ASYNC);
+                }
             }
             restore(p, st);
         }
-    }
-    if is_p(p, P_LPAREN) && arrow_ahead(p, es) {
+        if (if p.tok.escaped { !reserved_word(es, p.tok.sv) } else { !is_res_kw(kw) }) && p.pos < p.src_len {
+            let nb = es.src[p.base + p.pos];
+            if nb == ' ' || nb == '=' || nb == '\t' || nb == '/' || nb == '<' || nb == '\r' || nb >= 0x80 || nb == 11 || nb == 12 {
+                let pa = peek_arrow_same_line(p, es);
+                if pa == 1 {
+                    return parse_arrow(p, es, pos, 0);
+                } else if pa < 0 {
+                    let st = save(p);
+                    next(p, es);
+                    if is_p(p, P_ARROW) && !p.tok.nl {
+                        restore(p, st);
+                        return parse_arrow(p, es, pos, 0);
+                    }
+                    restore(p, st);
+                }
+            }
+        }
+    } else if p.tok.t == T_PUNCT && p.tok.p == P_LPAREN && arrow_ahead(p, es) {
         return parse_arrow(p, es, pos, 0);
     }
-    let left = parse_conditional(p, es);
+    var left = parse_binary(p, es, 0);
     if p.tok.t == T_PUNCT {
-        let op = assign_op(p.tok.p);
-        if op >= 0 {
+        let code = p.tok.p as i64;
+        if code == P_QUESTION {
             next(p, es);
-            var target = left;
-            if op == 0 { target = to_pattern(p, left, false); }
-            let right = parse_assign(p, es);
-            let id = node3(p, N_ASSIGN, pos, op, target, right);
-            return id;
+            let no_in = p.no_in;
+            p.no_in = false;
+            let cons = parse_assign(p, es);
+            p.no_in = no_in;
+            expect(p, es, P_COLON);
+            let alt = parse_assign(p, es);
+            left = node3(p, N_COND, pos, left, cons, alt);
+        } else {
+            let op = ASSIGN_OP[code] as i64;
+            if op >= 0 {
+                next(p, es);
+                var target = left;
+                if op == 0 { target = to_pattern(p, left, false); }
+                let right = parse_assign(p, es);
+                return node3(p, N_ASSIGN, pos, op, target, right);
+            }
         }
     }
     return left;
@@ -1741,29 +2129,14 @@ recursive fn parse_conditional(p: Ps&, es: Es&) -> i64 {
 }
 
 // Binary precedence (higher binds tighter); 0 = not a binary op.
-fn bin_prec(p: const Ps&, es: const Es&) -> i64 {
+inline fn bin_prec(p: const Ps&) -> i64 {
+    if p.tok.t == T_PUNCT { return BIN_PREC[p.tok.p] as i64; }
     if p.tok.t == T_IDENT {
         let kw = p.tok.kw;
         if kw == KW_INSTANCEOF { return 10; }
         if kw == KW_IN && !p.no_in { return 10; }
-        return 0;
     }
-    if p.tok.t != T_PUNCT { return 0; }
-    match p.tok.p {
-        P_QQ => 1,
-        P_OROR => 2,
-        P_ANDAND => 3,
-        P_PIPE => 4,
-        P_CARET => 5,
-        P_AMP => 6,
-        P_EQ, P_NE, P_SEQ, P_SNE => 7,
-        P_LT, P_GT, P_LE, P_GE => 10,
-        P_SHL, P_SAR, P_SHR => 11,
-        P_PLUS, P_MINUS => 12,
-        P_STAR, P_SLASH, P_PERCENT => 13,
-        P_STARSTAR => 14,
-        _ => 0,
-    }
+    return 0;
 }
 // Operator code for binary: punct code, or 100 instanceof, 101 in.
 const BOP_INSTANCEOF: i64 = 100;
@@ -1776,21 +2149,16 @@ recursive fn parse_binary(p: Ps&, es: Es&, min_prec: i64) -> i64 {
         // PrivateIdentifier in ShiftExpression is a relational production.
         left = node(p, N_IDENT, pos);
         p.nodes[left].f = IDENT_PRIVATE as i32;
-        p.nodes[left].a = p.tok.sv as i32;
+        p.nodes[left].a = p.tok.sv;
         next(p, es);
         if p.no_in || min_prec >= 10 || !is_kw_code(p, KW_IN) { ps_error(p, "Expected 'in' after private name"); }
     } else { left = parse_unary(p, es); }
     loop {
-        let prec = bin_prec(p, es);
+        let prec = bin_prec(p);
         if prec == 0 || prec <= min_prec { break; }
-        var op: i64 = 0;
-        if p.tok.t == T_IDENT {
-            if str_eq_ascii(es, p.tok.sv, "instanceof") { op = BOP_INSTANCEOF; } else { op = BOP_IN; }
-        } else { op = p.tok.p; }
+        let op: i64 = if p.tok.t == T_PUNCT { p.tok.p as i64 } else if p.tok.kw == KW_INSTANCEOF { BOP_INSTANCEOF } else { BOP_IN };
         next(p, es);
-        var right: i64 = -1;
-        if op == P_STARSTAR { right = parse_binary(p, es, prec - 1); } // right assoc
-        else { right = parse_binary(p, es, prec); }
+        let right = if op == P_STARSTAR { parse_binary(p, es, prec - 1) } else { parse_binary(p, es, prec) };
         if op == P_OROR || op == P_ANDAND || op == P_QQ {
             left = node3(p, N_LOGICAL, pos, op, left, right);
         } else {
@@ -1802,7 +2170,57 @@ recursive fn parse_binary(p: Ps&, es: Es&, min_prec: i64) -> i64 {
 
 recursive fn parse_unary(p: Ps&, es: Es&) -> i64 {
     let pos = p.tok.start;
-    if p.tok.t == T_PUNCT {
+    let tt = p.tok.t;
+    var e: i64 = -1;
+    if tt == T_IDENT {
+        let kw = p.tok.kw;
+        if kw == 0 {
+            let a = p.tok.sv;
+            next(p, es);
+            e = node(p, N_IDENT, pos);
+            p.nodes[e].a = a;
+            note_name(p, a);
+        } else if kw == KW_TYPEOF || kw == KW_VOID || kw == KW_DELETE || (kw == KW_AWAIT && in_async(p)) {
+            let op: i64 = if kw == KW_TYPEOF { 200 } else if kw == KW_VOID { 201 } else if kw == KW_DELETE { 202 } else { 203 };
+            next(p, es);
+            let x = parse_unary(p, es);
+            if op == 202 {
+                var target = x;
+                while p.nodes[target].k == N_PAREN || p.nodes[target].k == N_CHAIN { target = p.nodes[target].a; }
+                if p.nodes[target].k == N_INDEX {
+                    let k = p.nodes[p.nodes[target].b];
+                    if k.k == N_IDENT && (k.f & IDENT_PRIVATE) != 0 { ps_error(p, "Private fields cannot be deleted"); }
+                }
+            }
+            if op == 203 {
+                if (p.in_func_flags & FN_MODULE) != 0 { p.tla = true; }
+                p.fn_scan = p.fn_scan | 1;
+                return node2(p, N_AWAIT, pos, x, -1);
+            }
+            return node2(p, N_UNARY, pos, op, x);
+        } else if kw == KW_NEW {
+            e = parse_lhs(p, es);
+            if p.tok.t == T_PUNCT && (p.tok.p == P_INC || p.tok.p == P_DEC) && !p.tok.nl {
+                let c = p.tok.p;
+                next(p, es);
+                return node2(p, N_UPDATE, pos, c, e);
+            }
+            return e;
+        } else {
+            e = parse_primary(p, es);
+        }
+    } else if tt == T_STR {
+        let a = p.tok.sv;
+        next(p, es);
+        e = node(p, N_STR, pos);
+        p.nodes[e].a = a;
+    } else if tt == T_NUM && !p.tok.big {
+        let nv = p.tok.n;
+        next(p, es);
+        e = node(p, N_NUM, pos);
+        p.nodes[e].b = p.numbers.len as i32;
+        p.numbers.push(nv);
+    } else if tt == T_PUNCT {
         let c = p.tok.p;
         if c == P_BANG || c == P_TILDE || c == P_PLUS || c == P_MINUS {
             next(p, es);
@@ -1816,40 +2234,13 @@ recursive fn parse_unary(p: Ps&, es: Es&) -> i64 {
             p.nodes[id].f = 1;
             return id;
         }
+        e = parse_primary(p, es);
+    } else {
+        e = parse_primary(p, es);
     }
-    if p.tok.t == T_IDENT && p.tok.kw != 0 {
-        var op: i64 = 0;
-        let kw = p.tok.kw;
-        if kw == KW_TYPEOF { op = 200; }
-        else if kw == KW_VOID { op = 201; }
-        else if kw == KW_DELETE { op = 202; }
-        else if kw == KW_AWAIT && in_async(p) { op = 203; }
-        if op != 0 {
-            next(p, es);
-            let x = parse_unary(p, es);
-            if op == 202 {
-                var target = x;
-                while p.nodes[target].k == N_PAREN || p.nodes[target].k == N_CHAIN { target = p.nodes[target].a; }
-                if p.nodes[target].k == N_INDEX {
-                    let k = p.nodes[p.nodes[target].b];
-                    if k.k == N_IDENT && (k.f & IDENT_PRIVATE) != 0 { ps_error(p, "Private fields cannot be deleted"); }
-                }
-            }
-            if op == 203 && (p.in_func_flags & FN_MODULE) != 0 { p.tla = true; }
-            if op == 203 { p.fn_scan = p.fn_scan | 1; return node2(p, N_AWAIT, pos, x, -1); }
-            return node2(p, N_UNARY, pos, op, x);
-        }
+    if (p.tok.t == T_PUNCT && (p.tok.p == P_DOT || p.tok.p == P_LPAREN || p.tok.p == P_LBRACK || p.tok.p == P_QDOT)) || p.tok.t == T_TEMPLATE {
+        e = parse_call_tail(p, es, e, pos, false);
     }
-    let e = parse_postfix(p, es);
-    if is_p(p, P_STARSTAR) {
-        // handled in binary
-    }
-    return e;
-}
-
-recursive fn parse_postfix(p: Ps&, es: Es&) -> i64 {
-    let pos = p.tok.start;
-    let e = parse_lhs(p, es);
     if p.tok.t == T_PUNCT && (p.tok.p == P_INC || p.tok.p == P_DEC) && !p.tok.nl {
         let c = p.tok.p;
         next(p, es);
@@ -1943,7 +2334,10 @@ recursive fn parse_lhs(p: Ps&, es: Es&) -> i64 {
     } else {
         e = parse_primary(p, es);
     }
-    return parse_call_tail(p, es, e, pos, false);
+    if (p.tok.t == T_PUNCT && (p.tok.p == P_DOT || p.tok.p == P_LPAREN || p.tok.p == P_LBRACK || p.tok.p == P_QDOT)) || p.tok.t == T_TEMPLATE {
+        return parse_call_tail(p, es, e, pos, false);
+    }
+    return e;
 }
 
 recursive fn parse_new_callee(p: Ps&, es: Es&) -> i64 {
@@ -2010,41 +2404,51 @@ recursive fn parse_call_tail(p: Ps&, es: Es&, start: i64, pos: i64, no_call: boo
     var e = start;
     var chain = false;
     loop {
-        if eat(p, es, P_DOT) {
-            e = parse_dot_name(p, es, e, pos, 0);
-        } else if is_p(p, P_QDOT) {
-            next(p, es);
-            chain = true;
-            if eat(p, es, P_LPAREN) {
-                let s, n = parse_args(p, es);
-                e = node3(p, N_CALL, pos, e, s, n);
-                p.nodes[e].f = 1;
-            } else if eat(p, es, P_LBRACK) {
-                let no_in = p.no_in;
-                p.no_in = false;
-                let x = parse_expression(p, es);
-                p.no_in = no_in;
-                expect(p, es, P_RBRACK);
-                e = node2(p, N_INDEX, pos, e, x);
-                p.nodes[e].f = 1;
-            } else {
-                e = parse_dot_name(p, es, e, pos, 1);
+        if p.tok.t == T_PUNCT {
+            match p.tok.p as i64 {
+                P_DOT => {
+                    next(p, es);
+                    e = parse_dot_name(p, es, e, pos, 0);
+                },
+                P_LPAREN => {
+                    if no_call { break; }
+                    next(p, es);
+                    let s, n = parse_args(p, es);
+                    e = node3(p, N_CALL, pos, e, s, n);
+                    // Direct eval inherits lexical strictness, including in a
+                    // class body but not automatically in an object method.
+                    if p.strict { p.nodes[e].d = FN_STRICT as i32; }
+                },
+                P_LBRACK => {
+                    next(p, es);
+                    let no_in = p.no_in;
+                    p.no_in = false;
+                    let x = parse_expression(p, es);
+                    p.no_in = no_in;
+                    expect(p, es, P_RBRACK);
+                    e = node2(p, N_INDEX, pos, e, x);
+                },
+                P_QDOT => {
+                    next(p, es);
+                    chain = true;
+                    if eat(p, es, P_LPAREN) {
+                        let s, n = parse_args(p, es);
+                        e = node3(p, N_CALL, pos, e, s, n);
+                        p.nodes[e].f = 1;
+                    } else if eat(p, es, P_LBRACK) {
+                        let no_in = p.no_in;
+                        p.no_in = false;
+                        let x = parse_expression(p, es);
+                        p.no_in = no_in;
+                        expect(p, es, P_RBRACK);
+                        e = node2(p, N_INDEX, pos, e, x);
+                        p.nodes[e].f = 1;
+                    } else {
+                        e = parse_dot_name(p, es, e, pos, 1);
+                    }
+                },
+                _ => { break; },
             }
-        } else if is_p(p, P_LBRACK) {
-            next(p, es);
-            let no_in = p.no_in;
-            p.no_in = false;
-            let x = parse_expression(p, es);
-            p.no_in = no_in;
-            expect(p, es, P_RBRACK);
-            e = node2(p, N_INDEX, pos, e, x);
-        } else if !no_call && is_p(p, P_LPAREN) {
-            next(p, es);
-            let s, n = parse_args(p, es);
-            e = node3(p, N_CALL, pos, e, s, n);
-            // Direct eval inherits lexical strictness, including in a
-            // class body but not automatically in an object method.
-            if p.strict { p.nodes[e].d = FN_STRICT as i32; }
         } else if p.tok.t == T_TEMPLATE {
             let t = parse_template(p, es, p.tok.start);
             e = node2(p, N_TAGGED, pos, e, t);
@@ -2141,13 +2545,13 @@ recursive fn parse_object(p: Ps&, es: Es&) -> i64 {
         if eat(p, es, P_STAR) { flags = FN_GEN; kind = PK_METHOD; }
         else if is_kw_code(p, KW_GET) || is_kw_code(p, KW_SET) || is_kw_code(p, KW_ASYNC) {
             let st = save(p);
-            let which = p.tok.sv;
+            let wkw = p.tok.kw;
             next(p, es);
-            if is_p(p, P_COLON) || is_p(p, P_LPAREN) || is_p(p, P_COMMA) || is_p(p, P_RBRACE) || is_p(p, P_ASSIGN) || (p.tok.nl && str_eq_ascii(es, which, "async")) {
+            if is_p(p, P_COLON) || is_p(p, P_LPAREN) || is_p(p, P_COMMA) || is_p(p, P_RBRACE) || is_p(p, P_ASSIGN) || (p.tok.nl && wkw == KW_ASYNC) {
                 restore(p, st);
             } else {
-                if str_eq_ascii(es, which, "get") { kind = PK_GET; }
-                else if str_eq_ascii(es, which, "set") { kind = PK_SET; }
+                if wkw == KW_GET { kind = PK_GET; }
+                else if wkw == KW_SET { kind = PK_SET; }
                 else {
                     flags = FN_ASYNC; kind = PK_METHOD;
                     if eat(p, es, P_STAR) { flags = flags | FN_GEN; }
@@ -2243,11 +2647,12 @@ recursive fn parse_function_expr(p: Ps&, es: Es&, pos: i64, flags: i64, decl: bo
 
 // Only a bare string expression continues the directive prologue. Compare
 // source text so an escape that cooks to "use strict" is not a directive.
-fn record_directive(p: Ps&, fi: i64, stmt: i64) -> bool {
+fn record_directive(p: Ps&, es: const Es&, fi: i64, stmt: i64) -> bool {
     if p.err || p.nodes[stmt].k != N_EXPR { return false; }
     let expr = p.nodes[p.nodes[stmt].a];
     if expr.k != N_STR { return false; }
-    if p.s[expr.pos..expr.end] == "\"use strict\"" || p.s[expr.pos..expr.end] == "'use strict'" {
+    let sl = es.src[p.base + expr.pos..p.base + expr.end];
+    if sl == "\"use strict\"" || sl == "'use strict'" {
         p.strict = true;
         p.funcs[fi].flags = p.funcs[fi].flags | FN_STRICT;
     }
@@ -2265,7 +2670,7 @@ recursive fn parse_function_body(p: Ps&, es: Es&, fi: i64) {
     while !is_p(p, P_RBRACE) && p.tok.t != T_EOF {
         p.allow_using = true;
         let stmt = parse_statement(p, es);
-        if directive { directive = record_directive(p, fi, stmt); }
+        if directive { directive = record_directive(p, es, fi, stmt); }
         p.stk.push(stmt);
     }
     p.strict = prev_strict;
@@ -2329,19 +2734,19 @@ recursive fn parse_class(p: Ps&, es: Es&, decl: bool) -> i64 {
         if eat(p, es, P_STAR) { flags = FN_GEN; }
         else if is_kw_code(p, KW_GET) || is_kw_code(p, KW_SET) || is_kw_code(p, KW_ASYNC) {
             let st = save(p);
-            let which = p.tok.sv;
+            let wkw = p.tok.kw;
             next(p, es);
             if is_p(p, P_LPAREN) || is_p(p, P_ASSIGN) || is_p(p, P_SEMI) || is_p(p, P_RBRACE) || p.tok.nl {
                 restore(p, st);
-            } else if str_eq_ascii(es, which, "get") { kind = CM_GET; }
-            else if str_eq_ascii(es, which, "set") { kind = CM_SET; }
+            } else if wkw == KW_GET { kind = CM_GET; }
+            else if wkw == KW_SET { kind = CM_SET; }
             else {
                 flags = FN_ASYNC;
                 if eat(p, es, P_STAR) { flags = flags | FN_GEN; }
             }
         }
         let key_is_private = p.tok.t == T_PRIVATE;
-        if key_is_private && str_eq_ascii(es, p.tok.sv, "#constructor") {
+        if key_is_private && p.tok.sv == p_atom_priv_ctor {
             ps_error(p, "Classes may not have a private field named '#constructor'");
             break;
         }
@@ -2357,7 +2762,7 @@ recursive fn parse_class(p: Ps&, es: Es&, decl: bool) -> i64 {
             var fl = flags;
             if kind == CM_GET { fl = fl | FN_GETTER; }
             if kind == CM_SET { fl = fl | FN_SETTER; }
-            let is_ctor = !is_static && !computed && kind == CM_METHOD && kname >= 0 && str_eq_ascii(es, kname, "constructor");
+            let is_ctor = !is_static && !computed && kind == CM_METHOD && kname == p_atom_ctor;
             if is_ctor {
                 fl = fl | FN_CTOR;
                 if sup >= 0 { fl = fl | FN_DERIVED; }
@@ -2416,24 +2821,60 @@ recursive fn parse_class(p: Ps&, es: Es&, decl: bool) -> i64 {
 recursive fn parse_primary(p: Ps&, es: Es&) -> i64 {
     let pos = p.tok.start;
     let t = p.tok.t;
-    if t == T_NUM {
-        let id = node(p, N_NUM, pos);
-        p.nodes[id].b = p.numbers.len as i32;
-        p.numbers.push(p.tok.n);
-        if p.tok.big { p.nodes[id].a = p.tok.sv as i32; }
+    if t == T_IDENT {
+        let a = p.tok.sv;
+        let kw = p.tok.kw;
+        if kw != 0 {
+            match kw {
+                KW_THIS => { next(p, es); return node(p, N_THIS, pos); },
+                KW_NULL => { next(p, es); return node(p, N_NULL, pos); },
+                KW_TRUE => { next(p, es); return node(p, N_TRUE, pos); },
+                KW_FALSE => { next(p, es); return node(p, N_FALSE, pos); },
+                KW_FUNCTION => { next(p, es); return parse_function_expr(p, es, pos, 0, false); },
+                KW_NEW => { return parse_lhs(p, es); },
+                KW_SUPER => { next(p, es); return node(p, N_SUPER, pos); },
+                KW_CLASS => { return parse_class(p, es, false); },
+                KW_ASYNC => {
+                    let st = save(p);
+                    next(p, es);
+                    if is_kw_code(p, KW_FUNCTION) && !p.tok.nl {
+                        next(p, es);
+                        return parse_function_expr(p, es, pos, FN_ASYNC, false);
+                    }
+                    restore(p, st);
+                },
+                KW_IMPORT => {
+                    next(p, es);
+                    var h = p_atom_import;
+                    if eat(p, es, P_DOT) {
+                        if is_kw_code(p, KW_SOURCE) {
+                            next(p, es);
+                            if !is_p(p, P_LPAREN) { ps_error(p, "Unexpected token"); }
+                            h = p_atom_import_src;
+                        } else {
+                            if !p.module { ps_error(p, "Cannot use 'import.meta' outside a module"); }
+                            if !is_kw_code(p, KW_META) { ps_error(p, "Unexpected token"); }
+                            next(p, es);
+                            h = p_atom_meta;
+                        }
+                    } else if !is_p(p, P_LPAREN) { ps_error(p, "Unexpected token"); }
+                    let id = node(p, N_IDENT, pos);
+                    p.nodes[id].a = h as i32;
+                    return id;
+                },
+                _ => {
+                    if is_res_kw(kw) {
+                        ps_error(p, "Unexpected token");
+                        return node(p, N_UNDEF_LIT, pos);
+                    }
+                },
+            }
+        }
         next(p, es);
-        finish(p, id);
+        let id = node(p, N_IDENT, pos);
+        p.nodes[id].a = a;
+        note_name(p, a);
         return id;
-    }
-    if t == T_STR {
-        let id = node(p, N_STR, pos);
-        p.nodes[id].a = p.tok.sv as i32;
-        next(p, es);
-        finish(p, id);
-        return id;
-    }
-    if t == T_TEMPLATE {
-        return parse_template(p, es, pos);
     }
     if t == T_PUNCT {
         let c = p.tok.p;
@@ -2446,6 +2887,7 @@ recursive fn parse_primary(p: Ps&, es: Es&) -> i64 {
             expect(p, es, P_RPAREN);
             return node2(p, N_PAREN, pos, e, -1);
         }
+        if c == P_LBRACE { return parse_object(p, es); }
         if c == P_LBRACK {
             next(p, es);
             let mark = p.stk.len;
@@ -2467,12 +2909,11 @@ recursive fn parse_primary(p: Ps&, es: Es&) -> i64 {
             let s, n = take_list(p, mark);
             return node2(p, N_ARRAY, pos, s, n);
         }
-        if c == P_LBRACE { return parse_object(p, es); }
         if c == P_SLASH || c == P_SLASH_ASSIGN {
             lex_regex(p, es);
             let id = node(p, N_REGEX, pos);
-            p.nodes[id].a = p.tok.sv as i32;
-            p.nodes[id].b = p.tok.raw as i32;
+            p.nodes[id].a = p.tok.sv;
+            p.nodes[id].b = p.tok.raw;
             next(p, es);
             finish(p, id);
             return id;
@@ -2480,60 +2921,24 @@ recursive fn parse_primary(p: Ps&, es: Es&) -> i64 {
         ps_error(p, "Unexpected token");
         return node(p, N_UNDEF_LIT, pos);
     }
-    if t == T_IDENT {
-        let a = p.tok.sv;
-        let kw = p.tok.kw;
-        if kw != 0 {
-            if kw == KW_FUNCTION {
-                next(p, es);
-                return parse_function_expr(p, es, pos, 0, false);
-            }
-            if kw == KW_ASYNC {
-                let st = save(p);
-                next(p, es);
-                if is_kw_code(p, KW_FUNCTION) && !p.tok.nl {
-                    next(p, es);
-                    return parse_function_expr(p, es, pos, FN_ASYNC, false);
-                }
-                restore(p, st);
-            }
-            if kw == KW_CLASS { return parse_class(p, es, false); }
-            if kw == KW_THIS { next(p, es); return node(p, N_THIS, pos); }
-            if kw == KW_NULL { next(p, es); return node(p, N_NULL, pos); }
-            if kw == KW_TRUE { next(p, es); return node(p, N_TRUE, pos); }
-            if kw == KW_FALSE { next(p, es); return node(p, N_FALSE, pos); }
-            if kw == KW_SUPER { next(p, es); return node(p, N_SUPER, pos); }
-            if kw == KW_NEW { return parse_lhs(p, es); }
-            if kw == KW_IMPORT {
-                next(p, es);
-                var hidden: const u8[:] = "%import";
-                if eat(p, es, P_DOT) {
-                    if is_kw_code(p, KW_SOURCE) {
-                        next(p, es);
-                        if !is_p(p, P_LPAREN) { ps_error(p, "Unexpected token"); }
-                        hidden = "%import_source";
-                    } else {
-                        if !p.module { ps_error(p, "Cannot use 'import.meta' outside a module"); }
-                        if !is_kw_code(p, KW_META) { ps_error(p, "Unexpected token"); }
-                        next(p, es);
-                        hidden = "%meta";
-                    }
-                } else if !is_p(p, P_LPAREN) { ps_error(p, "Unexpected token"); }
-                let id = node(p, N_IDENT, pos);
-                let h = atom(es, hidden);
-                p.nodes[id].a = h as i32;
-                return id;
-            }
-            if is_res_kw(kw) {
-                ps_error(p, "Unexpected token");
-                return node(p, N_UNDEF_LIT, pos);
-            }
-        }
+    if t == T_STR {
+        let id = node(p, N_STR, pos);
+        p.nodes[id].a = p.tok.sv;
         next(p, es);
-        let id = node(p, N_IDENT, pos);
-        p.nodes[id].a = a as i32;
-        note_name(p, a);
+        finish(p, id);
         return id;
+    }
+    if t == T_NUM {
+        let id = node(p, N_NUM, pos);
+        p.nodes[id].b = p.numbers.len as i32;
+        p.numbers.push(p.tok.n);
+        if p.tok.big { p.nodes[id].a = p.tok.sv; }
+        next(p, es);
+        finish(p, id);
+        return id;
+    }
+    if t == T_TEMPLATE {
+        return parse_template(p, es, pos);
     }
     if t == T_EOF { ps_error(p, "Unexpected end of input"); }
     else { ps_error(p, "Unexpected token"); }
@@ -2547,6 +2952,7 @@ recursive fn parse_var_ex(p: Ps&, es: Es&, kind: i64, pos: i64, in_for: bool) ->
     // current token after var/let/const/using/await using
     let mark = p.stk.len;
     let is_using = kind == 3 || kind == 4;
+    if is_using { p.has_using = true; }
     loop {
         let dpos = p.tok.start;
         let target = if is_using { binding_ident(p, es) } else { parse_binding_target(p, es) };
@@ -2673,189 +3079,201 @@ recursive fn parse_statement(p: Ps&, es: Es&) -> i64 {
         let a = p.tok.sv;
         let kw = p.tok.kw;
         if kw != 0 {
-            if kw == KW_VAR { next(p, es); let v = parse_var(p, es, 0, pos); semicolon(p, es); finish(p, v); return v; }
-            if kw == KW_CONST { next(p, es); let v = parse_var(p, es, 2, pos); semicolon(p, es); finish(p, v); return v; }
-            if kw == KW_LET && let_starts_decl(p, es) { next(p, es); let v = parse_var(p, es, 1, pos); semicolon(p, es); finish(p, v); return v; }
-            if allow_using && kw == KW_USING && using_starts_decl(p, es, false) {
-                next(p, es); let v = parse_var_ex(p, es, 3, pos, false); semicolon(p, es); finish(p, v); return v;
-            }
-            if allow_using && kw == KW_AWAIT && (p.in_func_flags & (FN_ASYNC | FN_MODULE)) != 0 && await_using_starts_decl(p, es, false) {
-                if (p.in_func_flags & FN_MODULE) != 0 { p.tla = true; }
-                next(p, es); next(p, es); let v = parse_var_ex(p, es, 4, pos, false); semicolon(p, es); finish(p, v); return v;
-            }
-            if kw == KW_FUNCTION {
-                next(p, es);
-                let f = parse_function_expr(p, es, pos, 0, true);
-                p.nodes[f].k = N_FUNC_DECL as i32;
-                return f;
-            }
-            if kw == KW_ASYNC {
-                let st = save(p);
-                next(p, es);
-                if is_kw_code(p, KW_FUNCTION) && !p.tok.nl {
+            match kw {
+                KW_CONST => { next(p, es); let v = parse_var(p, es, 2, pos); semicolon(p, es); finish(p, v); return v; },
+                KW_RETURN => {
                     next(p, es);
-                    let f = parse_function_expr(p, es, pos, FN_ASYNC, true);
+                    var x: i64 = -1;
+                    if !is_p(p, P_SEMI) && !is_p(p, P_RBRACE) && p.tok.t != T_EOF && !p.tok.nl { x = parse_expression(p, es); }
+                    semicolon(p, es);
+                    return node2(p, N_RETURN, pos, x, -1);
+                },
+                KW_IF => {
+                    next(p, es);
+                    expect(p, es, P_LPAREN);
+                    let test = parse_expression(p, es);
+                    expect(p, es, P_RPAREN);
+                    let cons = parse_substatement(p, es, !p.strict);
+                    var alt: i64 = -1;
+                    if is_kw_code(p, KW_ELSE) { next(p, es); alt = parse_substatement(p, es, !p.strict); }
+                    return node3(p, N_IF, pos, test, cons, alt);
+                },
+                KW_LET => {
+                    if let_starts_decl(p, es) { next(p, es); let v = parse_var(p, es, 1, pos); semicolon(p, es); finish(p, v); return v; }
+                },
+                KW_VAR => { next(p, es); let v = parse_var(p, es, 0, pos); semicolon(p, es); finish(p, v); return v; },
+                KW_FUNCTION => {
+                    next(p, es);
+                    let f = parse_function_expr(p, es, pos, 0, true);
                     p.nodes[f].k = N_FUNC_DECL as i32;
                     return f;
-                }
-                restore(p, st);
-            }
-            if kw == KW_CLASS {
-                let c = parse_class(p, es, true);
-                return node2(p, N_CLASS_DECL, pos, c, -1);
-            }
-            if kw == KW_IF {
-                next(p, es);
-                expect(p, es, P_LPAREN);
-                let test = parse_expression(p, es);
-                expect(p, es, P_RPAREN);
-                let cons = parse_substatement(p, es, !p.strict);
-                var alt: i64 = -1;
-                if is_kw_code(p, KW_ELSE) { next(p, es); alt = parse_substatement(p, es, !p.strict); }
-                return node3(p, N_IF, pos, test, cons, alt);
-            }
-            if kw == KW_RETURN {
-                next(p, es);
-                var x: i64 = -1;
-                if !is_p(p, P_SEMI) && !is_p(p, P_RBRACE) && p.tok.t != T_EOF && !p.tok.nl { x = parse_expression(p, es); }
-                semicolon(p, es);
-                return node2(p, N_RETURN, pos, x, -1);
-            }
-            if kw == KW_WHILE {
-                next(p, es);
-                expect(p, es, P_LPAREN);
-                let test = parse_expression(p, es);
-                expect(p, es, P_RPAREN);
-                let body = parse_substatement(p, es, false);
-                return node2(p, N_WHILE, pos, test, body);
-            }
-            if kw == KW_DO {
-                next(p, es);
-                let body = parse_substatement(p, es, false);
-                expect_kw_code(p, es, KW_WHILE);
-                expect(p, es, P_LPAREN);
-                let test = parse_expression(p, es);
-                expect(p, es, P_RPAREN);
-                eat(p, es, P_SEMI);
-                return node2(p, N_DO, pos, body, test);
-            }
-            if kw == KW_FOR { return parse_for(p, es, pos); }
-            if kw == KW_BREAK || kw == KW_CONTINUE {
-                let is_break = kw == KW_BREAK;
-                next(p, es);
-                var label: i64 = -1;
-                if p.tok.t == T_IDENT && !p.tok.nl && (if p.tok.escaped { !reserved_word(es, p.tok.sv) } else { !is_res_kw(p.tok.kw) }) { label = p.tok.sv; next(p, es); }
-                semicolon(p, es);
-                if is_break { return node2(p, N_BREAK, pos, label, -1); }
-                return node2(p, N_CONTINUE, pos, label, -1);
-            }
-            if kw == KW_THROW {
-                next(p, es);
-                if p.tok.nl { ps_error(p, "Illegal newline after throw"); }
-                let x = parse_expression(p, es);
-                semicolon(p, es);
-                return node2(p, N_THROW, pos, x, -1);
-            }
-            if kw == KW_TRY {
-                next(p, es);
-                let bs, bn = parse_block_body(p, es);
-                let blk = node2(p, N_BLOCK, pos, bs, bn);
-                var param: i64 = -1;
-                var handler: i64 = -1;
-                var fin: i64 = -1;
-                if is_kw_code(p, KW_CATCH) {
+                },
+                KW_FOR => { return parse_for(p, es, pos); },
+                KW_WHILE => {
                     next(p, es);
-                    if eat(p, es, P_LPAREN) {
-                        param = parse_binding_target(p, es);
-                        expect(p, es, P_RPAREN);
-                    }
-                    let hpos = p.tok.start;
-                    let hs, hn = parse_block_body(p, es);
-                    handler = node2(p, N_BLOCK, hpos, hs, hn);
-                }
-                if is_kw_code(p, KW_FINALLY) {
+                    expect(p, es, P_LPAREN);
+                    let test = parse_expression(p, es);
+                    expect(p, es, P_RPAREN);
+                    let body = parse_substatement(p, es, false);
+                    return node2(p, N_WHILE, pos, test, body);
+                },
+                KW_BREAK, KW_CONTINUE => {
+                    let is_break = kw == KW_BREAK;
                     next(p, es);
-                    let fpos = p.tok.start;
-                    let fs, fnn = parse_block_body(p, es);
-                    fin = node2(p, N_BLOCK, fpos, fs, fnn);
-                }
-                if handler < 0 && fin < 0 { ps_error(p, "Missing catch or finally after try"); }
-                let id = node3(p, N_TRY, pos, blk, param, handler);
-                p.nodes[id].d = fin as i32;
-                return id;
-            }
-            if kw == KW_SWITCH {
-                next(p, es);
-                expect(p, es, P_LPAREN);
-                let disc = parse_expression(p, es);
-                expect(p, es, P_RPAREN);
-                expect(p, es, P_LBRACE);
-                let mark = p.stk.len;
-                while !is_p(p, P_RBRACE) && p.tok.t != T_EOF {
-                    let cpos = p.tok.start;
-                    var test: i64 = -1;
-                    if is_kw_code(p, KW_CASE) { next(p, es); test = parse_expression(p, es); }
-                    else { expect_kw_code(p, es, KW_DEFAULT); }
-                    expect(p, es, P_COLON);
-                    let smark = p.stk.len;
-                    let prev_using = p.allow_using;
-                    while !is_p(p, P_RBRACE) && !is_kw_code(p, KW_CASE) && !is_kw_code(p, KW_DEFAULT) && p.tok.t != T_EOF {
-                        // A case clause cannot own a resource. A nested
-                        // block has its own statement list and disposal scope.
-                        p.allow_using = false;
-                        p.stk.push(parse_statement(p, es));
+                    var label: i64 = -1;
+                    if p.tok.t == T_IDENT && !p.tok.nl && (if p.tok.escaped { !reserved_word(es, p.tok.sv) } else { !is_res_kw(p.tok.kw) }) { label = p.tok.sv; next(p, es); }
+                    semicolon(p, es);
+                    if is_break { return node2(p, N_BREAK, pos, label, -1); }
+                    return node2(p, N_CONTINUE, pos, label, -1);
+                },
+                KW_THROW => {
+                    next(p, es);
+                    if p.tok.nl { ps_error(p, "Illegal newline after throw"); }
+                    let x = parse_expression(p, es);
+                    semicolon(p, es);
+                    return node2(p, N_THROW, pos, x, -1);
+                },
+                KW_TRY => {
+                    next(p, es);
+                    let bs, bn = parse_block_body(p, es);
+                    let blk = node2(p, N_BLOCK, pos, bs, bn);
+                    var param: i64 = -1;
+                    var handler: i64 = -1;
+                    var fin: i64 = -1;
+                    if is_kw_code(p, KW_CATCH) {
+                        next(p, es);
+                        if eat(p, es, P_LPAREN) {
+                            param = parse_binding_target(p, es);
+                            expect(p, es, P_RPAREN);
+                        }
+                        let hpos = p.tok.start;
+                        let hs, hn = parse_block_body(p, es);
+                        handler = node2(p, N_BLOCK, hpos, hs, hn);
                     }
-                    p.allow_using = prev_using;
-                    let ss, sn = take_list(p, smark);
-                    p.stk.push(node3(p, N_CASE, cpos, test, ss, sn));
-                }
-                expect(p, es, P_RBRACE);
-                let s, n = take_list(p, mark);
-                return node3(p, N_SWITCH, pos, disc, s, n);
-            }
-            if kw == KW_DEBUGGER { next(p, es); semicolon(p, es); return node(p, N_DEBUGGER, pos); }
-            if kw == KW_WITH {
-                if p.strict {
-                    ps_error(p, "Strict mode code may not include a with statement");
-                    return node(p, N_EMPTY, pos);
-                }
-                next(p, es);
-                expect(p, es, P_LPAREN);
-                let obj = parse_expression(p, es);
-                expect(p, es, P_RPAREN);
-                let body = parse_substatement(p, es, false);
-                p.fn_scan = p.fn_scan | 1;
-                return node2(p, N_WITH, pos, obj, body);
-            }
-            if kw == KW_IMPORT || kw == KW_EXPORT {
-                let st = save(p);
-                next(p, es);
-                if !(is_p(p, P_LPAREN) || is_p(p, P_DOT)) {
-                    if !p.module {
-                        if kw == KW_IMPORT { ps_error(p, "Cannot use import statement outside a module"); }
-                        else { ps_error(p, "Unexpected token 'export'"); }
+                    if is_kw_code(p, KW_FINALLY) {
+                        next(p, es);
+                        let fpos = p.tok.start;
+                        let fs, fnn = parse_block_body(p, es);
+                        fin = node2(p, N_BLOCK, fpos, fs, fnn);
+                    }
+                    if handler < 0 && fin < 0 { ps_error(p, "Missing catch or finally after try"); }
+                    let id = node3(p, N_TRY, pos, blk, param, handler);
+                    p.nodes[id].d = fin as i32;
+                    return id;
+                },
+                KW_SWITCH => {
+                    next(p, es);
+                    expect(p, es, P_LPAREN);
+                    let disc = parse_expression(p, es);
+                    expect(p, es, P_RPAREN);
+                    expect(p, es, P_LBRACE);
+                    let mark = p.stk.len;
+                    while !is_p(p, P_RBRACE) && p.tok.t != T_EOF {
+                        let cpos = p.tok.start;
+                        var test: i64 = -1;
+                        if is_kw_code(p, KW_CASE) { next(p, es); test = parse_expression(p, es); }
+                        else { expect_kw_code(p, es, KW_DEFAULT); }
+                        expect(p, es, P_COLON);
+                        let smark = p.stk.len;
+                        let prev_using = p.allow_using;
+                        while !is_p(p, P_RBRACE) && !is_kw_code(p, KW_CASE) && !is_kw_code(p, KW_DEFAULT) && p.tok.t != T_EOF {
+                            // A case clause cannot own a resource. A nested
+                            // block has its own statement list and disposal scope.
+                            p.allow_using = false;
+                            p.stk.push(parse_statement(p, es));
+                        }
+                        p.allow_using = prev_using;
+                        let ss, sn = take_list(p, smark);
+                        p.stk.push(node3(p, N_CASE, cpos, test, ss, sn));
+                    }
+                    expect(p, es, P_RBRACE);
+                    let s, n = take_list(p, mark);
+                    return node3(p, N_SWITCH, pos, disc, s, n);
+                },
+                KW_IMPORT, KW_EXPORT => {
+                    let st = save(p);
+                    next(p, es);
+                    if !(is_p(p, P_LPAREN) || is_p(p, P_DOT)) {
+                        if !p.module {
+                            if kw == KW_IMPORT { ps_error(p, "Cannot use import statement outside a module"); }
+                            else { ps_error(p, "Unexpected token 'export'"); }
+                            return node(p, N_EMPTY, pos);
+                        }
+                        if kw == KW_IMPORT { parse_import(p, es); return node(p, N_EMPTY, pos); }
+                        return parse_export(p, es, pos);
+                    }
+                    restore(p, st);
+                },
+                KW_CLASS => {
+                    let c = parse_class(p, es, true);
+                    return node2(p, N_CLASS_DECL, pos, c, -1);
+                },
+                KW_ASYNC => {
+                    let st = save(p);
+                    next(p, es);
+                    if is_kw_code(p, KW_FUNCTION) && !p.tok.nl {
+                        next(p, es);
+                        let f = parse_function_expr(p, es, pos, FN_ASYNC, true);
+                        p.nodes[f].k = N_FUNC_DECL as i32;
+                        return f;
+                    }
+                    restore(p, st);
+                },
+                KW_DO => {
+                    next(p, es);
+                    let body = parse_substatement(p, es, false);
+                    expect_kw_code(p, es, KW_WHILE);
+                    expect(p, es, P_LPAREN);
+                    let test = parse_expression(p, es);
+                    expect(p, es, P_RPAREN);
+                    eat(p, es, P_SEMI);
+                    return node2(p, N_DO, pos, body, test);
+                },
+                KW_USING => {
+                    if allow_using && using_starts_decl(p, es, false) {
+                        next(p, es); let v = parse_var_ex(p, es, 3, pos, false); semicolon(p, es); finish(p, v); return v;
+                    }
+                },
+                KW_AWAIT => {
+                    if allow_using && (p.in_func_flags & (FN_ASYNC | FN_MODULE)) != 0 && await_using_starts_decl(p, es, false) {
+                        if (p.in_func_flags & FN_MODULE) != 0 { p.tla = true; }
+                        next(p, es); next(p, es); let v = parse_var_ex(p, es, 4, pos, false); semicolon(p, es); finish(p, v); return v;
+                    }
+                },
+                KW_DEBUGGER => { next(p, es); semicolon(p, es); return node(p, N_DEBUGGER, pos); },
+                KW_WITH => {
+                    if p.strict {
+                        ps_error(p, "Strict mode code may not include a with statement");
                         return node(p, N_EMPTY, pos);
                     }
-                    if kw == KW_IMPORT { parse_import(p, es); return node(p, N_EMPTY, pos); }
-                    return parse_export(p, es, pos);
-                }
-                restore(p, st);
+                    next(p, es);
+                    expect(p, es, P_LPAREN);
+                    let obj = parse_expression(p, es);
+                    expect(p, es, P_RPAREN);
+                    let body = parse_substatement(p, es, false);
+                    p.fn_scan = p.fn_scan | 1;
+                    return node2(p, N_WITH, pos, obj, body);
+                },
+                _ => {},
             }
         }
         // labeled statement
-        if !is_res_kw(kw) && peek_maybe_colon(p) {
-            let st = save(p);
-            next(p, es);
-            if is_p(p, P_COLON) {
+        if !is_res_kw(kw) && p.pos < p.src_len {
+            let nb = es.src[p.base + p.pos];
+            if (nb == ':' || nb == ' ' || nb == '\t' || nb == '\n' || nb == '\r' || nb == '/' || nb == '<' || nb >= 0x80 || nb == 11 || nb == 12) && peek_maybe_colon(p, es) {
+                let st = save(p);
                 next(p, es);
-                if is_kw_code(p, KW_FUNCTION) && !p.strict {
-                    let f = parse_statement(p, es);
-                    return node2(p, N_LABELED, pos, a, f);
+                if is_p(p, P_COLON) {
+                    next(p, es);
+                    if is_kw_code(p, KW_FUNCTION) && !p.strict {
+                        let f = parse_statement(p, es);
+                        return node2(p, N_LABELED, pos, a, f);
+                    }
+                    let body = parse_substatement(p, es, false);
+                    return node2(p, N_LABELED, pos, a, body);
                 }
-                let body = parse_substatement(p, es, false);
-                return node2(p, N_LABELED, pos, a, body);
+                restore(p, st);
             }
-            restore(p, st);
         }
     }
     let e = parse_expression(p, es);
@@ -3027,9 +3445,9 @@ fn parse_import(p: Ps&, es: Es&) {
     for i in mark..p.imps.len { p.imps[i].dep = dep; }
     semicolon(p, es);
 }
-fn A_DEFAULT_NAME(es: Es&) -> i64 { return atom(es, "default"); }
+fn A_DEFAULT_NAME(es: Es&) -> i64 { return es.kw_atom[KW_DEFAULT as i64]; }
 // Text given to eval can use the function's arguments object and make closures.
-fn note_name(p: Ps&, a: i64) {
+inline fn note_name(p: Ps&, a: i64) {
     if a == A_ARGUMENTS { p.fn_scan = p.fn_scan | 2; }
     if a == A_EVAL { p.fn_scan = p.fn_scan | 3; }
 }
@@ -3148,15 +3566,31 @@ recursive fn parse_export(p: Ps&, es: Es&, pos: i64) -> i64 {
 
 // Parse a whole script. Returns the function record index of the script.
 fn parse_script(p: Ps&, es: Es&, flags: i64) -> i64 {
+    if p.src_len < 0 { p.src_len = p.s.len; }
     if es.ascii1_atom[97] < 0 { init_lex_atoms(es); }
+    if es.parse_id_gen == 0 || es.parse_id_gen != last_es_id_gen {
+        if pid_gen >= 0x7FFFFFFF {
+            for i in 8192 { pid_tab[i].gen = 0; }
+            for i in 4096 { pstr_tab[i].gen = 0; }
+            pid_gen = 1;
+        } else {
+            pid_gen += 1;
+        }
+        p_atom_meta = atom(es, "%meta");
+        p_atom_import = atom(es, "%import");
+        p_atom_import_src = atom(es, "%import_source");
+        p_atom_ctor = atom(es, "constructor");
+        p_atom_priv_ctor = atom(es, "#constructor");
+    }
     if es.parse_id_gen >= 0x7FFFFFFF {
         for i in 1024 { es.parse_id_g[i] = 0; }
         es.parse_id_gen = 1;
     } else {
         es.parse_id_gen += 1;
     }
+    last_es_id_gen = es.parse_id_gen;
     let fi = p.funcs.len;
-    p.funcs.push(FnRec { flags: FN_SCRIPT | flags, src_start: p.base, src_end: p.base + p.s.len });
+    p.funcs.push(FnRec { flags: FN_SCRIPT | flags, src_start: p.base, src_end: p.base + p.src_len });
     p.in_func_flags = flags & (FN_ASYNC | FN_MODULE);
     p.module = (flags & FN_MODULE) != 0;
     p.strict = (flags & FN_STRICT) != 0;
@@ -3166,7 +3600,7 @@ fn parse_script(p: Ps&, es: Es&, flags: i64) -> i64 {
     while p.tok.t != T_EOF {
         p.allow_using = p.module;
         let stmt = parse_statement(p, es);
-        if directive { directive = record_directive(p, fi, stmt); }
+        if directive { directive = record_directive(p, es, fi, stmt); }
         p.stk.push(stmt);
     }
     let s, n = take_list(p, mark);
