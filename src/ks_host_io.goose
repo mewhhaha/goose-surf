@@ -2512,7 +2512,10 @@ fn transport(op: i64, id: i64, data: const u8[:]) -> i64 {
         if pi >= 0 { drop_page(pi); }
         return 0;
     }
-    if op == 8 { return ks_http1::send_request_json(data); }
+    if op == 8 { // the body, if there is one, follows the line
+        let nl = position(data, '\n');
+        return if nl < 0 { ks_http1::send_request_json(data, "", false) } else { ks_http1::send_request_json(data[..nl], data[nl + 1..], true) };
+    }
     if op == 9 { return ks_http1::cancel(id); }
     if op == 22 { return ks_http1::read_more(id); }
     if op == 16 { return ks_http1::ws_open_json(data); }

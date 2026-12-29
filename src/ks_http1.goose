@@ -361,17 +361,15 @@ fn read_headers(r: json::Reader&, ws: bool, req: u8[>..]&, pairs: u8[>..]&, enc:
     }
 }
 
-fn prepare(c: Conn&, data: const u8[:]) -> bool {
+fn prepare(c: Conn&, data: const u8[:], body: const u8[:], has_body: bool) -> bool {
     var r = json::reader(data);
     var method: u8[>..] = [];
     var url: u8[>..] = [];
     var context: u8[>..] = [];
-    var body: u8[>..] = [];
     var protocols: u8[>..] = [];
     var fields: u8[>..] = [];
     var extra = str("[");
     var enc = false;
-    var has_body = false;
     json::each_member(r) { key =>
         var tmp: u8[>..] = [];
         if key == "id" {
@@ -381,9 +379,6 @@ fn prepare(c: Conn&, data: const u8[:]) -> bool {
         else if key == "method" && !c.ws { method.append(json::read_string(r, tmp)); }
         else if (key == "context" || key == "contextId") && json::peek(r) == '"' {
             context.append(json::read_string(r, tmp));
-        } else if key == "body" && !c.ws && json::peek(r) != 'n' {
-            has_body = true;
-            if !base64::decode(body, json::read_string(r, tmp)) { json::fail(r, "bad body"); }
         } else if key == "headers" && json::peek(r) != 'n' {
             read_headers(r, c.ws, fields, extra, enc);
         } else if key == "protocols" && c.ws && json::peek(r) != 'n' {
@@ -438,8 +433,7 @@ fn prepare(c: Conn&, data: const u8[:]) -> bool {
     req.append("\r\n");
     if !fits(c.output, req.len + body.len) { return false; }
     add(c.output, req[..]);
-    add(c.output, body[..]);
-    ks_linux::discard(body[..]);
+    add(c.output, body);
     return true;
 }
 
@@ -622,9 +616,9 @@ fn schedule() {
         if active[active.len - 1].state == DEAD { active.pop(); running -= 1; }
     }
 }
-fn submit(data: const u8[:], ws: bool) -> i64 {
+fn submit(data: const u8[:], body: const u8[:], has_body: bool, ws: bool) -> i64 {
     var c = Conn { ws: ws };
-    if !prepare(c, data) { retire(c); return -1; }
+    if !prepare(c, data, body, has_body) { retire(c); return -1; }
     var result = 0;
     // The JS bridge omits id and expects the host-assigned handle back.
     if c.id == 0 {
@@ -644,8 +638,8 @@ fn submit(data: const u8[:], ws: bool) -> i64 {
     if active[i].state == DEAD { schedule(); }
     return result;
 }
-fn send_request_json(req_json: const u8[:]) -> i64 { return submit(req_json, false); }
-fn ws_open_json(req_json: const u8[:]) -> i64 { return submit(req_json, true); }
+fn send_request_json(req_json: const u8[:], body: const u8[:], has_body: bool) -> i64 { return submit(req_json, body, has_body, false); }
+fn ws_open_json(req_json: const u8[:]) -> i64 { return submit(req_json, "", false, true); }
 fn cancel(id: i64) -> i64 {
     let i = find_id(id, false);
     if i >= 0 { fail(active[i], ""); schedule(); return 0; }
