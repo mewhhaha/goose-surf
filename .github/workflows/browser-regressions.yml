@@ -221,6 +221,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/animation-cancels.mjs
           KS_HOST=out/ks-serve timeout 60s node test/animation-cancels.mjs
+      - &timeline_ranges
+        name: Check where scroll-driven timelines are on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/timeline-ranges.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/timeline-ranges.mjs
       - &startup
         name: Compare debugger target startup on both Goose hosts
         run: |
@@ -2373,6 +2380,7 @@ jobs:
       - *attribute_places
       - *animation_frames
       - *animation_cancels
+      - *timeline_ranges
       - *startup
       - *input_labels
       - *launchers

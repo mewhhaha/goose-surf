@@ -2820,7 +2820,17 @@ const viewInsets = input => {
 let samplingScroll = false;
 const timelineRange = line => {
   const s = line[MOTION];
-  if (!samplingScroll && !inFrame) return measureTimeline(line);
+  if (!samplingScroll && !inFrame) {
+    // One sample of an animation asks for this about ten times. To measure
+    // can itself sample what is due, or bring styles and layout up to date
+    // halfway through.
+    const laid = moving || $.renderVersion(true) === checked ? $.renderVersion(4) : -1;
+    if (laid < 0 || laid !== s.laid) {
+      s.measured = measureTimeline(line);
+      s.laid = $.renderVersion(4) === laid ? laid : -1;
+    }
+    return s.measured;
+  }
   if (s.frame !== presented) {
     s.frame = presented;
     s.range = measureTimeline(line);
