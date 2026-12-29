@@ -164,84 +164,41 @@ adds(G.Math, {
 // -- bytes as text
 (() => {
   const { Uint8Array, SyntaxError } = G;
-  const A = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
-  const bytes = v => { if (!(v instanceof Uint8Array)) throw new TypeError('not a Uint8Array'); return v; };
+  // Read when the module starts: a page can change them later.
+  const { bytesToText, bytesFromText, typedInfo } = $, plain = G.ArrayBuffer.prototype;
+  const HEX = 2, LAST = ['loose', 'strict', 'stop-before-partial'];
+  const bytes = v => { if (typedInfo(v, 0) !== 0) throw new TypeError('not a Uint8Array'); return v; };
+  const usable = v => { if (typedInfo(v, 5)) throw new TypeError('Cannot perform the operation on a detached ArrayBuffer'); return v; };
   const text = v => { if (typeof v !== 'string') throw new TypeError('input argument must be a string'); return v; };
-  const alphabetOf = o => { if (o !== undefined && (o === null || typeof o !== 'object')) throw new TypeError('not an object'); const a = o && o.alphabet !== undefined ? o.alphabet : 'base64'; if (a !== 'base64' && a !== 'base64url') throw new TypeError('expected alphabet to be either "base64" or "base64url"'); return a; };
-  const read64 = (s, opts, max) => {
-    text(s);
-    const url = alphabetOf(opts) === 'base64url', last = opts && opts.lastChunkHandling !== undefined ? opts.lastChunkHandling : 'loose', out = [];
-    if (!['loose', 'strict', 'stop-before-partial'].includes(last)) throw new TypeError('expected lastChunkHandling to be "loose", "strict" or "stop-before-partial"');
-    const bad = () => new SyntaxError('The string to be decoded is not correctly encoded.');
-    let read = 0, chunk = [], error = null;
-    const room = () => max - out.length;
-    let i = 0;
-    const blank = () => { while (i < s.length && ' \t\n\f\r'.includes(s[i])) i++; };
-    if (max === 0) return { read: 0, out };
-    for (;;) {
-      blank();
-      if (i >= s.length) {
-        if (chunk.length) {
-          if (last === 'stop-before-partial') return { read, out };
-          if (last === 'strict' || chunk.length === 1) { error = bad(); break; }
-          const v = (chunk[0] << 18) | (chunk[1] << 12) | ((chunk[2] || 0) << 6);
-          out.push(v >> 16); if (chunk.length === 3) out.push((v >> 8) & 255);
-        }
-        return { read: s.length, out };
-      }
-      let c = s[i++];
-      if (c === '=') {
-        if (chunk.length < 2) { error = bad(); break; }
-        blank();
-        if (chunk.length === 2) { if (i >= s.length) { if (last === 'stop-before-partial') return { read, out }; error = bad(); break; } if (s[i] === '=') { i++; blank(); } else { error = bad(); break; } }
-        if (i < s.length) { error = bad(); break; }
-        const v = (chunk[0] << 18) | (chunk[1] << 12) | ((chunk[2] || 0) << 6);
-        if (last === 'strict' && (v & (chunk.length === 2 ? 0xffff : 0xff))) { error = bad(); break; }
-        out.push(v >> 16); if (chunk.length === 3) out.push((v >> 8) & 255);
-        return { read: s.length, out };
-      }
-      if (url) { if (c === '+' || c === '/') { error = bad(); break; } if (c === '-') c = '+'; else if (c === '_') c = '/'; }
-      const k = c === '+' ? 62 : c === '/' ? 63 : A.indexOf(c);
-      if (k < 0) { error = bad(); break; }
-      if ((room() === 1 && chunk.length === 2) || (room() === 2 && chunk.length === 3)) return { read, out };
-      chunk.push(k);
-      if (chunk.length === 4) {
-        out.push((chunk[0] << 2) | (chunk[1] >> 4), ((chunk[1] & 15) << 4) | (chunk[2] >> 2), ((chunk[2] & 3) << 6) | chunk[3]);
-        chunk = [];
-        read = i;
-        if (out.length === max) return { read, out };
-      }
-    }
-    return { read, out, error };
+  // The options are read in this order, each once. 0 is base64, 1 base64url.
+  const alphabetOf = o => {
+    if (o === undefined) return 0;
+    if (o === null || (typeof o !== 'object' && typeof o !== 'function')) throw new TypeError('not an object');
+    const a = o.alphabet;
+    if (a !== undefined && a !== 'base64' && a !== 'base64url') throw new TypeError('expected alphabet to be either "base64" or "base64url"');
+    return a === 'base64url' ? 1 : 0;
   };
-  const readHex = (s, max) => {
-    const out = [];
-    if (text(s).length % 2) return { read: 0, out, error: new SyntaxError('string should be an even number of characters') };
-    let i = 0;
-    for (; i < s.length && out.length < max; i += 2) { const h = s.slice(i, i + 2); if (!/^[0-9a-fA-F]{2}$/.test(h)) return { read: i, out, error: new SyntaxError("'" + h + "' is not a valid hex value") }; out.push(parseInt(h, 16)); }
-    return { read: i, out };
+  const lastOf = o => {
+    const v = o === undefined ? undefined : o.lastChunkHandling, i = v === undefined ? 0 : LAST.indexOf(v);
+    if (i < 0) throw new TypeError('expected lastChunkHandling to be "loose", "strict" or "stop-before-partial"');
+    return i;
   };
-  const { parseInt } = G;
-  const fill = (to, r) => { for (let i = 0; i < r.out.length; i++) to[i] = r.out[i]; if (r.error) throw r.error; return { read: r.read, written: r.out.length }; };
-  const whole = r => { if (r.error) throw r.error; return new Uint8Array(r.out); };
+  const read = (s, how, last, to) => {
+    const r = bytesFromText(s, how, last, to);
+    if (r[2]) return r;
+    if (how !== HEX) throw new SyntaxError('The string to be decoded is not correctly encoded.');
+    throw new SyntaxError(s.length % 2 ? 'string should be an even number of characters' : "'" + s.slice(r[0], r[0] + 2) + "' is not a valid hex value");
+  };
+  const fill = (to, s, how, last) => { const r = read(s, how, last, usable(to)); return { read: r[0], written: r[1] }; };
   adds(Uint8Array, {
-    fromBase64(s, opts) { return whole(read64(s, opts, Infinity)); },
-    fromHex(s) { return whole(readHex(s, Infinity)); },
+    fromBase64(s, opts = undefined) { text(s); const how = alphabetOf(opts); return new Uint8Array(read(s, how, lastOf(opts), plain)[3]); },
+    fromHex(s) { return new Uint8Array(read(text(s), HEX, 0, plain)[3]); },
   });
   adds(Uint8Array.prototype, {
-    toBase64(opts) {
-      bytes(this);
-      const url = alphabetOf(opts) === 'base64url', bare = !!(opts && opts.omitPadding), abc = A + (url ? '-_' : '+/');
-      let o = '';
-      for (let i = 0; i < this.length; i += 3) {
-        const n = Math.min(3, this.length - i), v = (this[i] << 16) | ((this[i + 1] || 0) << 8) | (this[i + 2] || 0);
-        o += abc[v >> 18] + abc[(v >> 12) & 63] + (n > 1 ? abc[(v >> 6) & 63] : bare ? '' : '=') + (n > 2 ? abc[v & 63] : bare ? '' : '=');
-      }
-      return o;
-    },
-    toHex() { bytes(this); let o = ''; for (let i = 0; i < this.length; i++) o += (this[i] < 16 ? '0' : '') + this[i].toString(16); return o; },
-    setFromBase64(s, opts) { bytes(this); return fill(this, read64(s, opts, this.length)); },
-    setFromHex(s) { bytes(this); return fill(this, readHex(s, this.length)); },
+    toBase64(opts = undefined) { bytes(this); const how = alphabetOf(opts), bare = opts !== undefined && !!opts.omitPadding; return bytesToText(usable(this), how, bare); },
+    toHex() { return bytesToText(usable(bytes(this)), HEX, false); },
+    setFromBase64(s, opts = undefined) { bytes(this); text(s); const how = alphabetOf(opts); return fill(this, s, how, lastOf(opts)); },
+    setFromHex(s) { bytes(this); return fill(this, text(s), HEX, 0); },
   });
 })();
 
