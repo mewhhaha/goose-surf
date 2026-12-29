@@ -48,7 +48,7 @@ jobs:
       - name: Install build and runtime dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends binutils liblz4-1
+          sudo apt-get install -y --no-install-recommends binutils fontconfig fonts-dejavu-core liblz4-1
           npm ci --prefix examples
       - name: Build static browser and run packaged tests
         run: |
@@ -101,7 +101,7 @@ jobs:
           npm ci --prefix examples
           docker build -t surf-cachyos-release - <<'DOCKER'
           FROM cachyos/cachyos@sha256:9fcca854d7c106e9898333418ba8dd14b68d210fe6ebc84987bfda690b8b1288
-          RUN pacman -Syu --needed --noconfirm binutils lz4 python nodejs-lts-krypton ttf-liberation ttf-dejavu noto-fonts-emoji curl
+          RUN pacman -Syu --needed --noconfirm binutils fontconfig lz4 python nodejs-lts-krypton ttf-liberation ttf-dejavu noto-fonts-emoji curl
           DOCKER
       - name: Build static browser, test package, and clean-verify Linux x64 archive
         env:

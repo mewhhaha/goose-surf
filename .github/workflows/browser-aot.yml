@@ -51,7 +51,7 @@ jobs:
         if: matrix.platform == 'ubuntu-24.04-x64'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends binutils liblz4-1
+          sudo apt-get install -y --no-install-recommends binutils fontconfig fonts-dejavu-core liblz4-1
           time bash build.sh --browser
           python3 -Bu tools/test-browser-package.py ubuntu-24.04-x64
       - name: Build and test the CachyOS runtime
@@ -59,9 +59,8 @@ jobs:
         run: |
           docker build -t surf-cachyos - <<'DOCKER'
           FROM cachyos/cachyos@sha256:9fcca854d7c106e9898333418ba8dd14b68d210fe6ebc84987bfda690b8b1288
-          # The pinned base supplies zlib-ng-compat and libzstd. Keep its providers.
           # canvasTextDirection needs Arabic joining forms and vowel marks for both hosts.
-          RUN pacman -Syu --needed --noconfirm binutils lz4 python nodejs-lts-krypton ttf-liberation ttf-dejavu noto-fonts-emoji curl
+          RUN pacman -Syu --needed --noconfirm binutils fontconfig lz4 python nodejs-lts-krypton ttf-liberation ttf-dejavu noto-fonts-emoji curl
           DOCKER
           docker run --rm --user "$(id -u):$(id -g)" --volume "$PWD:/project" --workdir /project \
             --env HOME=/tmp --env KS_ENGINE_BACKEND --env KS_BUILD_TIMINGS \

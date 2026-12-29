@@ -116,7 +116,7 @@ jobs:
         name: Install browser build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends binutils liblz4-1
+          sudo apt-get install -y --no-install-recommends binutils fontconfig fonts-dejavu-core liblz4-1
           npm ci --prefix examples
       - &compile_browser
         name: Build from source and check Classic navigation on both hosts
@@ -2008,7 +2008,7 @@ jobs:
       - name: Package the exact build for this run
         id: publish
         env:
-          LIBRARIES: &libraries binutils liblz4-1
+          LIBRARIES: &libraries binutils fontconfig fonts-dejavu-core liblz4-1
         shell: bash
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"

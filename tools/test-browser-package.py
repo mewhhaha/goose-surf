@@ -16,6 +16,8 @@ def run(*args, **options):
 
 
 def check(root, backend):
+    # Both hosts still invoke fc-match for system fallback glyphs.
+    run('/usr/bin/fc-match', ':charset=064e')
     runtime = root / 'out'
     run(sys.executable, '-B', 'tools/pack-assets.py', '--runtime', 'out', runtime)
     run(sys.executable, '-B', 'tools/engine_layout.py', runtime, backend)
@@ -62,6 +64,7 @@ def check(root, backend):
         passed = re.findall(r'^ok +(\w+) ', result.stdout, re.M)
         print(host, 'passed', len(passed), 'of', len(cases))
         if result.returncode or sorted(passed) != sorted(cases):
+            print(result.stdout)
             failed.append((host, sorted(set(cases) - set(passed))))
     if failed:
         raise SystemExit(f'Packaged regressions: {failed}')
