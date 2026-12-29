@@ -5875,6 +5875,14 @@ fn inl_text(es: Es&, b: i64, cw: f64, mark: i64) {
                     pc = u;
                     i += 1;
                 }
+                // A combining mark can extend the last ASCII character.
+                // Keep the run intact for shaping and ellipsis fitting.
+                if i < s.len && es.units[s.start + i] >= 127 && char_span(es.units[s.start..s.start + s.len], i - 1) > 1 {
+                    es.ltext.resize(at);
+                    i = st0;
+                    fell = true;
+                    break;
+                }
                 let n = i - st0;
                 es.items.push(LItem { k: IT_WORD, box: b, s: at, n: n, d0: st0, dn: n, w: w + kv * size, brk: false, wrap: false });
                 es.il_ws = false;

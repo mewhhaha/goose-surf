@@ -2179,6 +2179,17 @@ fn parse_lang_tag(es: Es&, id: i64, allow_comma: bool) -> i64 {
 var lang_cache_ver: i64 = -1;
 var lang_cache_node: i64 = -1;
 var lang_cache_val: i64 = -1;
+// The <meta> that names a document's language, or -1.
+var lang_meta_ver: i64 = -1;
+var lang_meta_doc: i64 = -1;
+var lang_meta: i64 = -1;
+fn meta_lang(es: Es&, n: i64) -> i64 {
+    if !is_el(es, n, A_META) { return -1; }
+    let he = attr_get(es, n, atom(es, "http-equiv"));
+    if he < 0 || !str_is_fold(es, he, "content-language") { return -1; }
+    let ct = attr_get(es, n, atom(es, "content"));
+    return if ct >= 0 { parse_lang_tag(es, ct, false) } else { -1 };
+}
 // The inherited content language used for :lang() and hyphenation.
 fn element_lang(es: Es&, n: i64) -> i64 {
     let a_lang = atom(es, "lang");
@@ -2213,22 +2224,14 @@ fn element_lang(es: Es&, n: i64) -> i64 {
         if es.nodes[c].parent < 0 { c = nd_host(es, c); } else { c = es.nodes[c].parent; }
     }
     if v < 0 && doc >= 0 {
-        let a_he = atom(es, "http-equiv");
-        let a_ct = atom(es, "content");
-        var m = node_next(es, doc, doc);
-        while m >= 0 {
-            if is_el(es, m, A_META) {
-                let he = attr_get(es, m, a_he);
-                if he >= 0 && str_is_fold(es, he, "content-language") {
-                    let ct = attr_get(es, m, a_ct);
-                    if ct >= 0 {
-                        let parsed = parse_lang_tag(es, ct, false);
-                        if parsed >= 0 { v = parsed; break; }
-                    }
-                }
-            }
-            m = node_next(es, m, doc);
+        if es.dom_ver != lang_meta_ver || doc != lang_meta_doc {
+            var m = node_next(es, doc, doc);
+            while m >= 0 && meta_lang(es, m) < 0 { m = node_next(es, m, doc); }
+            lang_meta_ver = es.dom_ver;
+            lang_meta_doc = doc;
+            lang_meta = m;
         }
+        if lang_meta >= 0 { v = meta_lang(es, lang_meta); }
         if v < 0 && doc == es.doc && es.doc_lang >= 0 { v = es.doc_lang; }
     }
     lang_cache_ver = es.dom_ver;
