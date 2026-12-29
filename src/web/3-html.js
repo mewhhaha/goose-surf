@@ -1366,20 +1366,30 @@ const isAtomicEditChild = (n, reading = false) => {
 };
 // Hidden text that a search may find, and then shows.
 const isUntilFound = n => $.ns(n) === 0 && lc($.attr(n, 'hidden') || '') === 'until-found';
+// What a node is in the text of a document: 'text', 'atom', an element's display
+// value, or '' if it has no part in it.
+const runKind = (n, visible, editing) => {
+  const k = $.kind(n);
+  if (k === 3) return visible && $.style($.parent(n), 'visibility') !== 'visible' ? '' : 'text';
+  if (k !== 1) return '';
+  const atom = editing && isAtomicEditChild(n, editing === 'reading');
+  if (!atom && UNSEEN.includes($.name(n))) return '';
+  const d = $.style(n, 'display');
+  if (d === 'none' || visible && $.style(n, 'content-visibility') === 'hidden' && !(visible === 'found' && isUntilFound(n))) return '';
+  return atom ? 'atom' : d;
+};
+// Do not join the words on either side of replaced content, and
+// never expose a descendant of a nested shadow tree as an endpoint.
+const runCloses = n => $.shadow(n, false) || /^(audio|video|img|canvas|iframe|input)$/.test($.name(n));
 const textRun = (root = document, visible = false, editing = false) => {
   const list = [], starts = new Map(), extents = new Map(), breaks = new Set([0]);
   let text = '';
   const visit = n => {
-    const k = $.kind(n);
-    if (k === 3 && visible && $.style($.parent(n), 'visibility') !== 'visible') return;
-    if (k === 3) { starts.set(n, text.length); list.push({ n, at: text.length, len: $.data(n).length, text: true }); text += $.data(n); return; }
-    if (k !== 1) return;
-    const atom = editing && isAtomicEditChild(n, editing === 'reading');
-    if (!atom && UNSEEN.includes($.name(n))) return;
-    const d = $.style(n, 'display');
-    if (d === 'none' || visible && $.style(n, 'content-visibility') === 'hidden' && !(visible === 'found' && isUntilFound(n))) return;
+    const d = runKind(n, visible, editing);
+    if (!d) return;
     starts.set(n, text.length);
-    if (atom) {
+    if (d === 'text') { list.push({ n, at: text.length, len: $.data(n).length, text: true }); text += $.data(n); return; }
+    if (d === 'atom') {
       list.push({ n, at: text.length, len: 1, text: false, atom: true });
       text += '\ufffc';
       return;
@@ -1391,9 +1401,7 @@ const textRun = (root = document, visible = false, editing = false) => {
     // A caret stops on both sides of a table and of a rule.
     const beside = editing && (d === 'table' || $.name(n) === 'hr');
     if (beside) list.push({ n, at: from, len: 0, text: false, side: 0 });
-    // Do not join the words on either side of replaced content, and
-    // never expose a descendant of a nested shadow tree as an endpoint.
-    if ($.shadow(n, false) || /^(audio|video|img|canvas|iframe|input)$/.test($.name(n))) breaks.add(from);
+    if (runCloses(n)) breaks.add(from);
     else for (let c = $.first(n); c; c = $.next(c)) visit(c);
     if (line) breaks.add(text.length);
     if (beside) list.push({ n, at: text.length, len: 0, text: false, side: 1 });
@@ -1565,6 +1573,69 @@ const wordStep = (s, p, forward) => {
 };
 K.wordStep = wordStep;
 const runWord = (run, p, forward) => wordStep(run.text, p, forward);
+// Where a step by a word from (n, o) ends, from as little of textRun(root, true,
+// editing) as it takes. Nothing if that is not enough to tell.
+const wordPoint = (root, n, o, forward, editing) => {
+  let top = root;
+  if ($.kind(root) === 9) {
+    const all = root.documentElement;
+    if (n === root || !all || $.style(all, 'display') === 'none') return;
+    top = root.body || all;
+  }
+  const opens = (n, d) => d && d !== 'text' && d !== 'atom' && $.name(n) !== 'br' && !runCloses(n);
+  const inText = $.kind(n) === 3;
+  if (inText && !runKind(n, true, editing)) return;
+  for (let e = inText ? $.parent(n) : n; e !== root; e = $.parent(e)) {
+    if (!e || !opens(e, runKind(e, true, editing))) return;
+    if (e === top) break;
+    if (e === root.documentElement) return;
+  }
+  const beside = (n, ahead) => {
+    for (; n !== top; n = $.parent(n)) { const s = ahead ? $.next(n) : $.prev(n); if (s) return s; }
+    return null;
+  };
+  // What is known so far, with places counted from (n, o), and the nodes to look at next.
+  const behind = [], list = [];
+  let text = '', from = 0, to = 0, left, right;
+  if (inText) {
+    text = $.data(n);
+    from = -o;
+    to = text.length - o;
+    list.push({ n, at: from, len: text.length, text: true });
+    left = beside(n, false);
+    right = beside(n, true);
+  } else {
+    const kid = $.kids(n, false)[o];
+    if (kid && runKind(kid, true, editing)) { left = beside(kid, false); right = kid; }
+    else { left = $.last(n) || beside(n, false); right = beside(n, true); }
+  }
+  // Take in the next text, atom or line break on one side. Returns its length, or -1 at the end.
+  const more = ahead => {
+    for (let n; (n = ahead ? right : left);) {
+      const d = runKind(n, true, editing), open = opens(n, d);
+      const next = open && (ahead ? $.first(n) : $.last(n)) || beside(n, ahead);
+      if (ahead) right = next; else left = next;
+      const s = d === 'text' ? $.data(n) : d === 'atom' ? '\ufffc' : d && $.name(n) === 'br' ? '\n' : null;
+      if (s === null) continue;
+      if (ahead) { list.push({ n, at: to, len: s.length, text: d === 'text' }); text += s; to += s.length; }
+      else { from -= s.length; behind.push({ n, at: from, len: s.length, text: d === 'text' }); text = s + text; }
+      return s.length;
+    }
+    return -1;
+  };
+  let p;
+  // Each time twice as many, so that a word in many pieces isn't read again for each.
+  for (let count = 1, last = false; ; count *= 2) {
+    p = wordStep(text, -from, forward) + from;
+    if (last || (forward ? p < to : p > from)) break;
+    for (let i = 0; i < count && !last; i++) last = more(forward) < 0;
+  }
+  // Without a word on this side the place stays, and may belong to a text on the other,
+  // past empty ones.
+  if (p === 0) while (more(!forward) === 0);
+  const near = behind.reverse().concat(list);
+  if (near.some(e => e.text && e.at <= p && p <= e.at + e.len)) return runPoint({ list: near }, p, forward);
+};
 const directionAt = n => { for (; n; n = $.parent(n)) if ($.kind(n) === 1) return $.style(n, 'direction'); return 'ltr'; };
 // Where a caret is: its left, top and height.
 const caretPlace = (n, o) => {
@@ -1761,8 +1832,9 @@ class Selection {
     const rtl = directionAt(fn) === 'rtl', forward = direction === 'forward' || direction === (rtl ? 'left' : 'right');
     const host = K.richHost(fn);
     const steps = host ? true : by === 'character' && 'reading';
-    const run = textRun(host || $.root(fn), true, steps);
-    let p = runPlace(run, fn, fo), point = null, inlinePosition = null;
+    let point = by === 'word' && wordPoint(host || $.root(fn), fn, fo, forward, steps) || null, inlinePosition = null;
+    const run = point ? null : textRun(host || $.root(fn), true, steps);
+    let p = point ? 0 : runPlace(run, fn, fo);
     if (p < 0) return;
     if (alter === 'move' && !now.collapsed && by === 'character') { point = forward ? [now.endContainer, now.endOffset] : [now.startContainer, now.startOffset]; }
     else if (by === 'line' || by === 'paragraph') {
@@ -1793,7 +1865,7 @@ class Selection {
         if (p === from && $.kind(fn) === 1) point = [fn, fo];
       }
     }
-    else if (by === 'word') p = runWord(run, p, forward);
+    else if (by === 'word') { if (!point) p = runWord(run, p, forward); }
     else if (by.startsWith('sentence')) { const m = forward ? /[.!?]\s+/.exec(run.text.slice(p)) : null; p = forward ? (m ? p + m.index + m[0].length : run.text.length) : Math.max(0, ...[...run.text.slice(0, Math.max(0, p - 1)).matchAll(/[.!?]\s+/g)].map(x => x.index + x[0].length)); }
     else { let best = forward ? run.text.length : 0; for (const b of run.breaks) if (forward ? b > p && b < best : (b === run.text.length || fo > 0 ? b < p : b <= p) && b > best) best = b; p = best; }
     if (!point) {
