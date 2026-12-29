@@ -443,6 +443,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/animation-effect-changes.mjs
           KS_HOST=out/ks-serve timeout 60s node test/animation-effect-changes.mjs
+      - &theme_transitions
+        name: Check many equal transitions at once on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/theme-transitions.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/theme-transitions.mjs
       - &timeline_ranges
         name: Check where scroll-driven timelines are on both hosts
         env:
@@ -3004,6 +3011,7 @@ jobs:
       - *has_focus_restyles
       - *animation_cancels
       - *animation_effect_changes
+      - *theme_transitions
       - *timeline_ranges
       - *startup
       - *input_labels
