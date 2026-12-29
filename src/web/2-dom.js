@@ -226,7 +226,7 @@ const removeNode = (node, quiet, batch, moving = false) => {
   const prev = observers.length ? $.prev(node) : null, next = observers.length ? $.next(node) : null;
   const nextPic = pn === 'picture' && nk === 1 && $.name(node) === 'source' ? $.next(node) : null;
   const act = wasConnected ? $.focus() : null;
-  if (act && $.contains(node, act)) $.focus(null);
+  if (act && encloses(node, act)) $.focus(null);
   if (wasConnected) K.keepTabPlace(node, moving);
   if (K.pointing && !moving) K.pointedRemoved(node);
   if (ranges.length || iterators.length) rangesRemove(node, parent, moving);
@@ -728,7 +728,7 @@ const ParentNode = {
     const act = $.focus();
     if (ref === n) ref = $.next(n);
     insertInto(this, n, ref, false, true);
-    if (act && $.contains(n, act)) $.focus(act);
+    if (act && encloses(n, act)) $.focus(act);
   },
   querySelector(s) { if (s === undefined) needCount(1, $.argumentCount(), "'querySelector'"); return query(this, s, false); },
   querySelectorAll(s) { const w = peerRealm(this); if (w) return w[$.kind(this) === 9 ? 'Document' : $.kind(this) === 11 ? 'DocumentFragment' : 'Element'].prototype.querySelectorAll.apply(this, arguments); need(1, arguments, "'querySelectorAll'"); return nodeList(query(this, s, true)); },
