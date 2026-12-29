@@ -41,6 +41,10 @@ class Process {
   on(name, fn) { this[name] = fn; }
   writeLine(text) { bridge(6, this.id, text); }
   writeFetchedCached(handle, headerJson) { return bridge(35, this.id, handle + headerJson) >= 0; }
+  writeFetchedRaw(headerJson, bytes) {
+    if (bytes instanceof EventBytes && bytes.untouched) bridge(47, this.id, headerJson + '\n');
+    else bridge(35, this.id, headerJson, bytes.bytes);
+  }
   writeCdpExprCached(handle, headerJson) { return bridge(36, this.id, handle + headerJson) >= 0; }
   writeDocumentStream(loaderId, text, end) { return bridge(37, this.id * 4 + (end ? 1 : 0), loaderId + '\n' + text) >= 0; }
   writeDocumentStreamRaw(loaderId, rawBytes, end) { return bridge(37, this.id * 4 + 2 + (end ? 1 : 0), loaderId, rawBytes) >= 0; }
@@ -202,6 +206,20 @@ class Buffer {
   readUIntLE(i, n) { const s = this.bytes; let v = 0, m = 1; for (let k = 0; k < n; k++) { v += s.charCodeAt(i + k) * m; m *= 256; } return v; }
 }
 const EMPTY_BUF = new Buffer('');
+// Bytes that a page sent behind a line. Sent on while that event is handled,
+// they never become a string here. Who needs them later calls keep().
+class EventBytes extends Buffer {
+  constructor(length) { super(''); this._bytes = null; this.length = length; this.gone = false; }
+  get untouched() { return this._bytes === null && !this.gone; }
+  get bytes() {
+    if (this._bytes === null) {
+      if (this.gone) throw new Error('The bytes of a past event are gone');
+      this._bytes = bridge(48, 0);
+    }
+    return this._bytes;
+  }
+  keep() { void this.bytes; }
+}
 const decoderFor = () => null;
 class TextDecoder {
   constructor(label = 'utf-8') {
