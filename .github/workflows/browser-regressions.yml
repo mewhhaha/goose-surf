@@ -1541,6 +1541,14 @@ jobs:
           timeout 60s node test-engine-strips.mjs
           timeout 100s node test-engine-vertical-insets.mjs examples/node_modules/playwright-core "$CHROMIUM"
           timeout 100s node test-engine-written-axes.mjs examples/node_modules/playwright-core "$CHROMIUM"
+      - &smooth_steps
+        name: Check smooth scrolls that get a new destination on both hosts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/smooth-steps.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/smooth-steps.mjs
       - &style_writes
         name: Check inline style writes, computed names and sheet scans on both hosts
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -2582,6 +2590,7 @@ jobs:
       - *editor_text
       - *word_steps
       - *shell_setup
+      - *smooth_steps
       - *style_writes
       - *playwright_source
       - *jpeg_images
