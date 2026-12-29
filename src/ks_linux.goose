@@ -45,7 +45,7 @@ extern fn ksl_sendto(data: const u8[:], fd: i64, flags: i64) -> i64;
 extern fn ksl_recvfrom(out: u8[:], fd: i64, flags: i64) -> i64;
 extern fn ksl_epoll_create1(flags: i64) -> i64;
 extern fn ksl_epoll_ctl(epfd: i64, op: i64, fd: i64, events: i64, data: i64) -> i64;
-extern fn ksl_epoll_wait(epfd: i64, out: i64[:], timeout_ms: i64) -> i64;
+extern fn ksl_epoll_wait(epfd: i64, out: i64[:], timeout: i64) -> i64;
 extern fn ksl_ppoll_ms(records: i32[:], timeout_ms: i64) -> i64;
 extern fn ksl_fork() -> i64;
 extern fn ksl_getpid() -> i64;
@@ -277,7 +277,7 @@ fn epoll_create() -> i64 { return ksl_epoll_create1(EPOLL_CLOEXEC); }
 fn epoll_ctl(epfd: i64, op: i64, fd: i64, events: i64, data: i64) -> i64 {
     return ksl_epoll_ctl(epfd, op, fd, events, data);
 }
-fn epoll_wait(epfd: i64, out: i64[:], timeout_ms: i64) -> i64 { return ksl_epoll_wait(epfd, out, timeout_ms); }
+fn epoll_wait(epfd: i64, out: i64[:], timeout: i64) -> i64 { return ksl_epoll_wait(epfd, out, timeout); }
 fn ppoll_ms(records: i32[:], timeout_ms: i64) -> i64 { return ksl_ppoll_ms(records, timeout_ms); }
 
 // Process, signals, limits, sandboxing.

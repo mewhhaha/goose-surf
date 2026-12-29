@@ -279,9 +279,11 @@ recursive fn report_uncaught(es: Es&, v: Val) {
     emit_console(es, mark);
 }
 
-// Run timers due within budget_ms of now, advancing the virtual clock.
-recursive fn run_event_loop(es: Es&, budget_ms: i64) {
-    let limit = es.now_ms + budget_ms;
+// Run timers due within `budget` tenths of a millisecond from now, advancing
+// the clock. Without a budget it is a real one: timers due until the running
+// millisecond is over have their turn too, but none before its time.
+recursive fn run_event_loop(es: Es&, budget: i64) {
+    let limit = if budget > 0 { es.now_ticks + budget } else { es.now_ticks / 10 * 10 + 9 };
     var loop_guard: i64 = 0;
     let full = task_limit(es);
     loop {
@@ -300,8 +302,13 @@ recursive fn run_event_loop(es: Es&, budget_ms: i64) {
         if best < 0 { break; }
         let tm = es.timers[best];
         if tm.due > limit { break; }
-        if tm.due > es.now_ms { es.now_ms = tm.due; }
-        if tm.interval >= 0 { es.timers[best].due = es.now_ms + tm.interval; }
+        if budget == 0 && tm.due > es.now_ticks {
+            host_clock(es);
+            if tm.due > es.now_ticks { break; }
+        }
+        if tm.due > es.now_ticks { es.now_ticks = tm.due; }
+        // An interval keeps its beat, however late this turn is.
+        if tm.interval >= 0 { es.timers[best].due = es.now_ticks + tm.interval - (es.now_ticks - tm.due) % tm.interval; }
         else { es.timers[best].live = false; }
         loop_guard += 1;
         if loop_guard > 100000 { break; }
