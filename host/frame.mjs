@@ -639,7 +639,8 @@ export class Frame {
     if (!this.#closed && base === this.base && engine === this.engine) engine?.fetched(data.id, { answer: r });
   }
   #fetch(data) {
-    const fast = tryFastCacheFetch(this.page.network, this.page, this, data);
+    let fast = null;
+    try { fast = tryFastCacheFetch(this.page.network, this.page, this, data); } catch {} // the slow way answers with the error
     if (fast !== null) {
       this.engine?.fetched(data.id, fast);
       return;
@@ -1140,8 +1141,9 @@ export class Frame {
               chunks = [];
               return;
             }
+            // The complete response reports text that can't be read.
+            try { html = decode(bytes, false); } catch { decoder = null; disabled = true; chunks = []; return; }
             charset = name;
-            html = decode(bytes, false);
             begin(true);
             html = '';
           }
@@ -1202,12 +1204,14 @@ export class Frame {
       if (!prepare(r, true)) return stop('net::ERR_BLOCKED_BY_RESPONSE');
       if (isMedia(mime)) html = '';
       else if (!mime.startsWith('image/') || isXML(mime)) {
-        charset = encoding(r.bytes, r, false);
-        if (charset === 'UTF-8' && /html/.test(mime) && !isXML(mime) && typeof r.bytes.bytes === 'string' && typeof Process !== 'undefined') {
-          rawHtml = r.bytes;
-        } else {
-          html = decodeAs(r.bytes, charset);
-        }
+        try {
+          charset = encoding(r.bytes, r, false);
+          if (charset === 'UTF-8' && /html/.test(mime) && !isXML(mime) && typeof r.bytes.bytes === 'string' && typeof Process !== 'undefined') {
+            rawHtml = r.bytes;
+          } else {
+            html = decodeAs(r.bytes, charset);
+          }
+        } catch { return stop('net::ERR_FAILED'); }
       } else imageResponse = r;
     }
     if (mime.startsWith('image/') && !isXML(mime)) html = `<!doctype html><html><body ${csp?.length ? 'marginwidth="0" marginheight="0"' : 'style="margin:0"'}><img src="${escapeHTML(final)}"></body></html>`;
