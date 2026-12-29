@@ -52,7 +52,7 @@ export class PageSocket {
   }
   send({ text, bytes }) {
     if (this.#ws?.readyState !== WebSocket.OPEN) return;
-    const isText = text !== undefined, data = isText ? text : Buffer.from(bytes, 'latin1');
+    const isText = text !== undefined, data = isText ? text : bytes instanceof Buffer ? bytes : Buffer.from(bytes, 'latin1');
     this.#frame('Sent', isText, data);
     this.#ws.send(data);
     this.#tell({ more: true, sent: isText ? Buffer.byteLength(text) : data.length });

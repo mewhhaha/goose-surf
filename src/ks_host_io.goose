@@ -1583,6 +1583,7 @@ struct HostPage {
     pid: i64 = -1,
     started: bool = false,
     in_buf: PoolBuf = PoolBuf {},
+    raw_end: i64 = 0, // where the bytes behind the line at the start of in_buf end
     out_buf: PoolBuf = PoolBuf {},
     out_off: i64 = 0,
     reply: PoolBuf = PoolBuf {},
@@ -1672,7 +1673,7 @@ fn large_turn(idx: i64) -> bool {
 }
 
 fn current_page() -> i64 {
-    return if cur_ev_kind == 4 || cur_ev_kind == 8 || cur_ev_kind == 16 { find_page_idx(cur_ev_id) } else { -1 };
+    return if cur_ev_kind == 4 || cur_ev_kind == 8 || cur_ev_kind == 16 || cur_ev_kind == 21 { find_page_idx(cur_ev_id) } else { -1 };
 }
 
 // A page waits while its client can't keep up.
@@ -1847,6 +1848,20 @@ fn page_message_pool(idx: i64, off: i64, nl: i64) {
     post_event(4, pages[idx].id, line);
 }
 
+// "#B <length> <line>": the length, or -1, and where the line starts.
+fn raw_length(line: const u8[:]) -> i64, i64 {
+    let n, digits = parse_leading_u32(line[3..min(line.len, 13)]);
+    let at = 3 + digits;
+    if digits == 0 || at >= line.len || line[at] != ' ' { return -1, 0; }
+    return n, at + 1;
+}
+
+fn page_raw_message(idx: i64, data: const u8[:]) {
+    let _n, at = raw_length(data);
+    if too_heavy(data[at..position(data, '\n')]) { page_ended(idx); return; }
+    post_event(21, pages[idx].id, data[at..]);
+}
+
 fn page_read(idx: i64) {
     loop {
         if !pages[idx].live || ev_bytes.len + replies_held >= EVENTS_HIGH { return; }
@@ -1873,6 +1888,16 @@ fn page_read(idx: i64) {
         loop {
             let b = pages[idx].in_buf;
             if b.off < 0 { break; }
+            let raw_end = pages[idx].raw_end;
+            if raw_end > 0 {
+                if b.len < raw_end { pages[idx].raw_end = raw_end - start; break; } // `start` is about to be the front
+                pages[idx].raw_end = 0;
+                page_raw_message(idx, host_pool.items[b.off + start..b.off + raw_end]);
+                if !pages[idx].live { return; }
+                start = raw_end;
+                scan = start;
+                continue;
+            }
             let found = find_newline(host_pool.items[b.off + scan..b.off + b.len]);
             if found < 0 { break; }
             let first = start;
@@ -1880,6 +1905,14 @@ fn page_read(idx: i64) {
             start = scan + found + 1;
             scan = start;
             if nl > max_page_bytes { page_ended(idx); return; }
+            let whole = host_pool.items[b.off + first..b.off + first + nl];
+            if pages[idx].started && starts_with(whole, "#B ") {
+                let n, _at = raw_length(whole);
+                if n < 0 || n > max_page_bytes - nl - 1 { page_ended(idx); return; }
+                pages[idx].raw_end = start + n;
+                start = first;
+                continue;
+            }
             if !pages[idx].started {
                 pages[idx].started = true;
                 let line = host_pool.items[b.off + first..b.off + first + nl];
@@ -2817,7 +2850,10 @@ fn transport(op: i64, id: i64, data: const u8[:]) -> i64 {
         if pi >= 0 { drop_page(pi); }
         return 0;
     }
-    if op == 8 { return ks_http1::send_request_json(data); }
+    if op == 8 { // the body, if there is one, follows the line
+        let nl = position(data, '\n');
+        return if nl < 0 { ks_http1::send_request_json(data, "", false) } else { ks_http1::send_request_json(data[..nl], data[nl + 1..], true) };
+    }
     if op == 9 { return ks_http1::cancel(id); }
     if op == 22 { return ks_http1::read_more(id); }
     if op == 16 { return ks_http1::ws_open_json(data); }
