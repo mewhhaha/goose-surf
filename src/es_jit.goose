@@ -3023,7 +3023,8 @@ fn jit_get_prop_fill(es: Es&, u: u64, ic_idx: i64, world: i64) -> u64, bool {
     }
     if cls == OC_NODE && world_off(world) == 0 &&
        (es.objs[o].b <= 0 || (es.objs[o].b == NODE_DOC && (es.names_used.count == 0 || !es.names_used.contains(key)))) {
-        if es.objs[o].count == 0 && es.objs[o].seed_idx < 0 {
+        // A document always has a property of its own, `location`.
+        if es.objs[o].seed_idx < 0 && (es.objs[o].count == 0 || own_prop(es, o, key) < 0) {
             let proto: i64 = es.objs[o].proto;
             let lver = lookup_ver(es);
             if es.jit_ic[ic_idx].ver == lver && es.jit_ic[ic_idx].obj == proto && es.jit_ic[ic_idx].kind == 9 {
@@ -3036,6 +3037,10 @@ fn jit_get_prop_fill(es: Es&, u: u64, ic_idx: i64, world: i64) -> u64, bool {
                 es.jit_ic[ic_idx].prop = pp as i32;
                 es.jit_ic[ic_idx].kind = 9;
                 return es.props[pp].v, true;
+            }
+            if pp >= 0 {
+                let getter: i64 = es.accessors[pv_r(es.props[pp].v)].getter;
+                if getter >= 0 { return jit_host_leaf(es, getter, u, 0, 0); }
             }
         }
     }
@@ -3065,27 +3070,46 @@ fn jit_set_prop_fill(es: Es&, obj_u: u64, val_u: u64, ic_idx: i64) -> bool {
     return false;
 }
 
+// Setters such as textContent and className, found on the prototype of a node.
+fn jit_set_node_prop(es: Es&, obj_u: u64, val_at: i64, ic_idx: i64, world: i64) -> bool {
+    if obj_u < PV_TAG || ((obj_u >> 32) & 0xFFFF) != VK_OBJ || es.kept_any || world_off(world) != 0 { return false; }
+    let o: i64 = pv_r(obj_u);
+    if es.objs[o].cls != OC_NODE || es.objs[o].b > 0 || es.objs[o].count != 0 || es.objs[o].seed_idx >= 0 { return false; }
+    let pp = cached_proto_prop(es, ic_idx, es.objs[o].proto, es.jit_ic[ic_idx].key as i64);
+    if pp < 0 || (es.props[pp].flags & PF_ACCESSOR) == 0 { return false; }
+    let setter: i64 = es.accessors[pv_r(es.props[pp].v)].setter;
+    if setter < 0 { return false; }
+    let _, done = jit_host_leaf(es, setter, obj_u, val_at, 1);
+    return done;
+}
+
+// What the cache of a global answers. Runs no script and needs no frame.
+fn jit_cached_global(es: const Es&, ic_idx: i64, world: i64) -> u64, bool {
+    if world_off(world) != 0 || es.kept_any { return PV_UNDEF, false; }
+    let global = es.realms[world_realm(world)].global;
+    let ic = es.jit_ic[ic_idx];
+    if ic.ver != lookup_ver(es) || ic.obj != global { return PV_UNDEF, false; }
+    let idx: i64 = ic.prop;
+    if ic.kind == 1 {
+        let u = es.env_vals[idx];
+        if u != PV_TDZ { return u, true; }
+    } else if ic.kind == 2 {
+        if idx >= (es.objs[global].first as i64) && idx <= (es.objs[global].last as i64) &&
+           es.props[idx].key == (ic.key as i64) && (es.props[idx].flags & (PF_ACCESSOR | PF_DELETED)) == 0 {
+            return es.props[idx].v, true;
+        }
+    } else if ic.kind == 3 && es.realms.len == 1 && es.doc >= 0 && es.doc < es.nodes.len && es.nodes[es.doc].wrap >= 0 {
+        return pv_tag(VK_OBJ, es.nodes[es.doc].wrap), true;
+    }
+    return PV_UNDEF, false;
+}
+
 recursive fn jit_get_global(es: Es&, ic_idx: i64, world: i64, tmpl: i64) -> u64, bool {
+    let cached, hit = jit_cached_global(es, ic_idx, world);
+    if hit { return cached, true; }
     let name: i64 = es.jit_ic[ic_idx].key;
     let global = es.realms[world_realm(world)].global;
     let lver = lookup_ver(es);
-    if world_off(world) == 0 && !es.kept_any {
-        let ic = es.jit_ic[ic_idx];
-        if ic.ver == lver && ic.obj == global {
-            let idx: i64 = ic.prop;
-            if ic.kind == 1 {
-                let u = es.env_vals[idx];
-                if u != PV_TDZ { return u, true; }
-            } else if ic.kind == 2 {
-                if idx >= (es.objs[global].first as i64) && idx <= (es.objs[global].last as i64) &&
-                   es.props[idx].key == name && (es.props[idx].flags & (PF_ACCESSOR | PF_DELETED)) == 0 {
-                    return es.props[idx].v, true;
-                }
-            } else if ic.kind == 3 && es.realms.len == 1 && es.doc >= 0 && es.doc < es.nodes.len && es.nodes[es.doc].wrap >= 0 {
-                return pv_tag(VK_OBJ, es.nodes[es.doc].wrap), true;
-            }
-        }
-    }
     if str_eq_ascii(es, name, "%import") || str_eq_ascii(es, name, "%import_source") {
         let hooks = es.realms[world_realm(world)].hooks;
         if hooks >= 0 {
@@ -3248,6 +3272,22 @@ fn jit_try_native_fast(es: Es&, nid: i64, recv_u: u64, arg_base: i64, argc: i64)
         }
     }
     return PV_UNDEF, false, true;
+}
+
+// A DOM operation of the prelude that the host does itself, with its arguments
+// in registers. False means that nothing happened and the usual call has to run.
+// No frame is written, so whatever the host would read from one goes that way.
+fn jit_host_leaf(es: Es&, f: i64, this_u: u64, arg_base: i64, argc: i64) -> u64, bool {
+    if es.objs[f].cls != OC_FUNC { return PV_UNDEF, false; }
+    let tier: i64 = es.tmpl_tier[es.objs[f].a];
+    if tier >= -1 || es.realms.len != 1 || es.realms[0].trace_nodes > 0 ||
+       es.debug_bps.count > 0 || es.debug_step != 0 { return PV_UNDEF, false; }
+    let sp0 = es.sp;
+    push(es, v_obj(f));
+    push(es, val_unpack(this_u));
+    for k in argc { push(es, val_unpack(es.jit_regs[arg_base + k])); }
+    if !host_leaf(es, -tier - 2, sp0 + 2, argc) { es.sp = sp0; return PV_UNDEF, false; }
+    return val_pack(pop(es)), true;
 }
 
 // ---------------------------------------------------------------------------
@@ -3750,7 +3790,7 @@ recursive fn jit_exec(
             62 => { // JOP_SET_PROP_IC miss
                 let ou = es.jit_regs[rbase + a];
                 let vu = es.jit_regs[rbase + b];
-                if !jit_set_prop_fill(es, ou, vu, aux) {
+                if !jit_set_prop_fill(es, ou, vu, aux) && !jit_set_node_prop(es, ou, rbase + b, aux, cur_world) {
                     let sfp = jit_sync_frames(es, fn_id, cur_jpc, cur_fobj, cur_world, cur_outer_env, cur_this_u, cur_argc, cur_osr_env, rbase, rfp, base_jfp);
                     es.set_failed = false;
                     var ok = set(es, val_unpack(ou), es.jit_ic[aux].key as i64, val_unpack(vu));
@@ -3889,6 +3929,8 @@ recursive fn jit_exec(
                 if !ok { jit_unwind(es, base_jfp, base_jsp, init_top); return JIT_DONE_EXC, PV_UNDEF, cur_bc; }
             },
             68 => { // JOP_GET_GLOBAL_IC
+                let cached, hit = jit_cached_global(es, aux, cur_world);
+                if hit { es.jit_regs[rbase + a] = cached; continue; }
                 let sfp = jit_sync_frames(es, fn_id, cur_jpc, cur_fobj, cur_world, cur_outer_env, cur_this_u, cur_argc, cur_osr_env, rbase, rfp, base_jfp);
                 let u, ok = jit_get_global(es, aux, cur_world, jf.tmpl as i64);
                 jit_unsync_frames(es, sfp, cur_outer_env, cur_osr_env);
@@ -4115,6 +4157,11 @@ recursive fn jit_exec(
                 if fn_u >= PV_TAG && ((fn_u >> 32) & 0xFFFF) == VK_OBJ {
                     let f: i64 = pv_r(fn_u);
                     let cls = es.objs[f].cls;
+                    if cls == OC_FUNC && es.tmpl_tier[es.objs[f].a] < -1 {
+                        if limit == 0 { limit = task_limit(es); } else if gc_weight(es) >= limit { turns = 0; }
+                        let res_u, done = jit_host_leaf(es, f, this_u, cb + 2, argc);
+                        if done { es.jit_regs[rbase + a] = res_u; continue; }
+                    }
                     if cls == OC_NATIVE {
                         let res_u, handled, ok = jit_try_native_fast(es, es.objs[f].a, this_u, cb + 2, argc);
                         if handled {
