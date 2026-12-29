@@ -16,12 +16,24 @@ const propName = k => {
   names.set(k, n);
   return n;
 };
+// Most declarations have no quotes, comments, braces or nested brackets, and
+// one expression finds their name, value and priority. Other blanks than those
+// of CSS are part of a name.
+const SIMPLE = /[ \t\n\f\r]*(--[-\w]*|-?[a-zA-Z_][-\w]*)[ \t\n\f\r]*:([^\\"'(){}[\];!/]*(?:\([^\\"'(){}[\];!/]*\)[^\\"'(){}[\];!/]*)*)(!\s*important\s*)?(?:;|$)/iy;
 // Splits `name: value; …` into [name, value, important]. Blocks in braces (nested
 // rules) are passed to `nested`, in order.
 const split = (text, each, nested) => {
   const n = text.length;
   let i = 0;
   while (i < n) {
+    SIMPLE.lastIndex = i;
+    const m = SIMPLE.exec(text);
+    if (m) {
+      const name = m[1], custom = name.startsWith('--'), v = CSSP.stripOuter(m[2]);
+      i = SIMPLE.lastIndex;
+      each(custom ? name : lc(name), custom && v === '' ? ' ' : v, m[3] !== undefined);
+      continue;
+    }
     const s = i;
     let depth = 0, colon = -1, plain = true;
     for (; i < n; i++) {
@@ -108,6 +120,8 @@ const blockEnd = (text, i) => seek(text, i, text.length, '');
 // braces are missing after a `}` or a `;`, which matters if more follows.
 const whole = (text, followed) => {
   if (!followed && /(?:^|[};])\s*$/.test(text.slice(-200))) return text;
+  const closing = $.cssSeek(text, 0, '\0', true);
+  if (typeof closing === 'string') return text + closing;
   const open = [];
   seek(text, 0, text.length, '\0', open);
   return text + open.reverse().join('');
@@ -199,6 +213,7 @@ const prepareMappedWrite = (map, p) => {
     if (key === p) seen = true;
     else if (seen && others.includes(key)) {
       map.delete(p); // The following set appends only this longhand.
+      map._own = null;
       return;
     }
   }
@@ -230,8 +245,15 @@ const declare = (map, name, text, imp, append, source) => {
     for (const [k,e] of important) map.set(k,e);
     return true;
   }
-  if (!append && !custom && plain(p, text)) {
+  if (!custom && (!append || text.length <= 7) && plain(p, text)) {
     invalidateLines(map);
+    if (append) {
+      const o = entry(map, p);
+      if (o && o.imp && !imp) return true;
+      map.delete(p);
+      map.set(p, { v: text, imp, from: null, seq: ++fromSeq });
+      return true;
+    }
     prepareMappedWrite(map, p);
     // Keep the parsed value for layout even when the CSSOM rounds it.
     if ((text.length > 7 && text.includes('.')) || text.includes('e')) {
@@ -292,6 +314,40 @@ const declare = (map, name, text, imp, append, source) => {
     }
     put(l, e);
   }
+  return true;
+};
+// Sets one property in a block. When each declaration has a line of its own
+// before and after, only that of the property is written again, so that many
+// writes to a large block do not write out all of it each time. A small one
+// is as quick to write out.
+const write = (map, name, text, imp, source) => {
+  const size = map.size;
+  if (size < 8) return declare(map, name, text, imp, false, source);
+  const { _lines: spec, _clines: full } = map;
+  const listed = spec && full && map._size === size && spec.length === size && full.length === size;
+  if (listed && (!map._own || map._own.spec !== spec || map._own.full !== full)) {
+    const at = new Map();
+    for (const [k, e] of map) { if (e.from || k === 'all') break; at.set(k, at.size); }
+    map._own = at.size === size ? { at, spec, full, copied: false } : null;
+  }
+  if (!declare(map, name, text, imp, false, source)) return false;
+  const own = map._own, p = name.startsWith('--') ? name : CSSP.resolveName(name), e = map.get(p);
+  if (!listed || !own || !e || e.from || p === 'all' || SHORTS.has(p)) return true;
+  if (!p.startsWith('--') && (map.size > 300 || oneLong.has(p) || !standsAlone(map, p))) return true;
+  let i = own.at.get(p);
+  if (i === undefined) own.at.set(p, i = size);
+  if (!own.copied) {
+    // Other blocks may use the same list.
+    own.full = full === spec ? null : full.slice();
+    own.spec = spec.slice();
+    own.copied = true;
+  } else if (full === spec) own.full = null;
+  const start = declaredName(p) + ': ', end = e.imp ? ' !important;' : ';';
+  if (e.exact && !own.full) own.full = own.spec.slice();
+  own.spec[i] = start + e.v + end;
+  if (own.full) own.full[i] = start + (e.exact || e.v) + end;
+  else own.full = own.spec;
+  map._size = map.size; map._lines = own.spec; map._clines = own.full;
   return true;
 };
 const read = (text, map = new Map(), source) => { invalidateLines(map); split(text, (n, v, imp) => declare(map, n, v, imp, true, source)); return map; };
@@ -550,7 +606,7 @@ const lines = (map, cascade) => {
   }
   return map[cacheKey] = out;
 };
-return { legacyUnits, propName, split, strip, blockEnd, seek, whole, declare, read, get, priority, remove, lines, oneLine, shortText, oneLong };
+return { legacyUnits, propName, split, strip, blockEnd, seek, whole, declare, write, read, get, priority, remove, lines, oneLine, shortText, oneLong };
 })();
 
 const SD = $.symbol('style data');
@@ -666,7 +722,7 @@ const blockData = (load, save, extra) => ({
     if (extra?.takes && !extra.takes(p)) return;
     const map = load();
     if (v === '') { if (DECLS.remove(map, p)) save(map); return; }
-    if (DECLS.declare(map, p, v, imp, false, extra?.element || !!extra?.rule)) save(map, p);
+    if (DECLS.write(map, p, v, imp, extra?.element || !!extra?.rule)) save(map, p);
   },
   setText(v) { const map = load(); map.clear(); DECLS.read(v,map,extra?.element || !!extra?.rule); save(map); },
   ...extra,
@@ -787,9 +843,9 @@ const inlineBlock = el => cached(el, 'inlineBlock', () => {
       return;
     }
     const arr = DECLS.lines(m, true), t = arr.join(' ');
-    const specArr = DECLS.lines(m, false), specT = specArr.join(' ');
+    const specArr = DECLS.lines(m, false), specT = specArr === arr ? t : specArr.join(' ');
     src = specT; map = m;
-    const expandForEngine = /border-(?:top|right|bottom|left|block-start|block-end|inline-start|inline-end)-radius:|background:[^;]*border-area/.test(t);
+    const expandForEngine = (t.includes('-radius:') || t.includes('border-area')) && /border-(?:top|right|bottom|left|block-start|block-end|inline-start|inline-end)-radius:|background:[^;]*border-area/.test(t);
     if ((expandForEngine || t !== specT) && !t.includes('url(')) {
       if (expandForEngine) {
         const longArr = [];
@@ -1545,9 +1601,20 @@ const longhands = () => list || (list = [...PROPS.keys()].filter(p => p !== 'bor
 const locked = p => { fail('NoModificationAllowedError', `Failed to execute 'setProperty' on 'CSSStyleDeclaration': These styles are computed, and therefore ${p ? `the '${p}' property is` : 'they are'} read-only.`); };
 let csRv = -1, csDv = -1;
 const csCache = new Map();
+// The names of the last style that was asked for them, and when.
+let namesEl = null, namesList = null, namesRv = -1, namesDv = -1;
 const computedDataProto = {
   name: DECLS.propName,
-  names() { return $.connected(this.el) ? longhands().concat(customs(this.el)) : []; },
+  names() {
+    const { el } = this;
+    if (!$.connected(el)) return [];
+    if (K.inFrame || K.hasFrames && K.hasFrames()) return longhands().concat(customs(el));
+    if (namesEl?.deref() === el && namesRv === $.renderVersion(2) && namesDv === $.version()) return namesList;
+    namesList = longhands().concat(customs(el));
+    // Finding them can bring styles up to date, which counts as a change.
+    namesEl = new WeakRef(el); namesRv = $.renderVersion(2); namesDv = $.version();
+    return namesList;
+  },
   get(p) {
     K.motionCheck(this.el);
     if (this.pe === '' && !K.inFrame && (!K.hasFrames || !K.hasFrames())) {
@@ -1559,21 +1626,18 @@ const computedDataProto = {
       } else {
         const row = csCache.get(this.el);
         if (row !== undefined) {
-          for (let i = 0, n = row.length; i < n; i += 2) {
-            if (row[i] === p) return row[i + 1];
-          }
+          const had = row.get(p);
+          if (had !== undefined) return had;
           if (!p.startsWith('--') && !CSSP.isProperty(p)) return '';
           const val = get(this.el, p, '');
-          const n = row.length;
-          row[n] = p;
-          row[n + 1] = val;
+          row.set(p, val);
           return val;
         }
       }
       if (!p.startsWith('--') && !CSSP.isProperty(p)) return '';
       const val = get(this.el, p, '');
       if (csCache.size >= 1024) csCache.clear();
-      csCache.set(this.el, [p, val]);
+      csCache.set(this.el, new Map([[p, val]]));
       return val;
     }
     if (!p.startsWith('--') && !CSSP.isProperty(p)) return '';

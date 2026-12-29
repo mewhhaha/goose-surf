@@ -3101,7 +3101,7 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         return v_bool(es.attrs[a].resolved == -2), true;
     }
     if id == 1704 { return v_bool(a0.k == VK_OBJ && es.objs[a0.r].cls == OC_PROXY), true; }
-    if id == 1710 { // cssSeek(text, start, stops): fast CSS scanner matching DECLS.seek without open array
+    if id == 1710 { // cssSeek(text, start, stops, open): fast CSS scanner matching DECLS.seek. With open, gives what closes the text instead of a place in it
         if a0.k != VK_STR || a1.k != VK_NUM || a2.k != VK_STR { return v_int(-1), true; }
         let s = es.strs[a0.r];
         let st = es.strs[a2.r];
@@ -3114,6 +3114,8 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         let stop1: i64 = if stop_len > 1 { es.units[st.start + 1] as i64 } else { -1 };
         var stk: u8[256] = [0; 256];
         var depth: i64 = 0;
+        let want_open = truthy(es, arg(es, ab, argc, 3));
+        var inner: i64 = 0; // the quote or bracket of the unclosed string or address, or '*' for a comment
         while i < n {
             while i < n {
                 let cc = es.units[base + i] as i64;
@@ -3157,13 +3159,14 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
                         i += 1;
                     }
                 }
+                if i >= n { inner = q; }
                 i += 1;
                 continue;
             }
             if c == 47 && i + 1 < n && es.units[base + i + 1] as i64 == 42 {
                 i += 2;
                 while i + 1 < n && !(es.units[base + i] as i64 == 42 && es.units[base + i + 1] as i64 == 47) { i += 1; }
-                if i + 1 >= n { return v_int(n), true; }
+                if i + 1 >= n { inner = 42; break; }
                 i += 2;
                 continue;
             }
@@ -3191,6 +3194,7 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
                                 if es.units[base + i] as i64 == 92 { i += 1; }
                                 i += 1;
                             }
+                            if i >= n { inner = 41; }
                             i += 1;
                             continue;
                         }
@@ -3206,6 +3210,13 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
                 if stop_len == 0 && depth == 0 { return v_int(i), true; }
             }
             i += 1;
+        }
+        if want_open {
+            let start = es.units.len;
+            if inner != 0 { es.units.push(inner as! u16); }
+            if inner == 42 { es.units.push(47); }
+            while depth > 0 { depth -= 1; es.units.push(stk[depth] as u16); }
+            return v_str(js_tail(es, start)), true;
         }
         return v_int(n), true;
     }
