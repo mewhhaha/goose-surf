@@ -45,8 +45,9 @@ fn next_line(es: Es&, line: u8[>..]&, raw_body: u8[>..]&) -> bool {
 }
 
 fn host_clock(es: Es&) { clock_tick(es); }
-fn host_timer_base(es: Es&) -> i64 { return page_ticks(es) / 10 + 1; }
-fn clock_tick(es: Es&) { es.now_ms = page_ticks(es) / 10; }
+// The running tick has begun already, so the time counts from the next one.
+fn host_timer_base(es: Es&) -> i64 { return page_ticks(es) + 1; }
+fn clock_tick(es: Es&) { es.now_ticks = page_ticks(es); }
 
 const LONG_TASK: i64 = 500; // 50 ms, see LONG in src/web/8-r-tasks.js
 
@@ -141,7 +142,7 @@ recursive fn arm_cast(es: Es&, id: i64, options: Val) -> bool {
     if frame == after {
         es.cast_params = options.r;
         es.cast_id = id;
-        es.cast_due = es.now_ms + 40;
+        es.cast_due = es.now_ticks + 400;
     } else {
         // The page already advanced while the client was acknowledging
         // its previous picture. Preserve the completed frame's timestamp.
@@ -159,7 +160,7 @@ recursive fn present_cast(es: Es&) {
         let options = v_obj(es.cast_params);
         let view = param(es, options, "castViewport");
         // A render-blocking resource may have postponed the callback.
-        if es.now_ms < es.cast_due && capture_frame(es) == param_num(es, view, "since", -1.0) as! i64 { return; }
+        if es.now_ticks < es.cast_due && capture_frame(es) == param_num(es, view, "since", -1.0) as! i64 { return; }
         cdp_call(es, es.cast_id, atom(es, "Page.captureScreenshot"), options);
         out_flush(es);
     }
@@ -173,12 +174,14 @@ fn next_wakeup(es: const Es&) -> i64 {
 }
 // Collection may have queued FinalizationRegistry cleanup even when no
 // timers or other work remained at the end of the last task.
+// The host waits whole milliseconds, so round up: coming too early costs
+// another round. The way there and back takes care of a last tenth.
 fn report_idle(es: Es&) {
     clock_tick(es);
     let due = next_wakeup(es);
     es.out_said = 0;
     out(es, "{\"idle\":");
-    if due < 0 { out(es, "-1"); } else { out_int(es, max(0, due - es.now_ms)); }
+    if due < 0 { out(es, "-1"); } else { out_int(es, max(0, (due - es.now_ticks + 8) / 10)); }
     out(es, "}\n");
     out_flush(es);
 }
@@ -752,7 +755,7 @@ fn main() {
         var waiting = !armed && es.cast_params >= 0;
         if waiting {
             clock_tick(es);
-            if next_wakeup(es) <= es.now_ms {
+            if next_wakeup(es) <= es.now_ticks {
                 hook0(es, "wake");
                 waiting = false;
             }
