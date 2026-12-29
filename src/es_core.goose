@@ -367,6 +367,7 @@ struct Frame {
     stop: bool = false,  // return to native caller when this frame returns
     gen: i64 = -1,       // generator/async object id driving this frame
     callsite: i64 = -1,
+    waits: i32 = -1,     // the first of the compiled calls that wait, see jit_sync_frames
 }
 
 // A catch handler ignores a generator return() completion; finally does not.
@@ -1325,6 +1326,7 @@ struct JFrame {
     outer_env: i32 = -1,
     osr_env: i32 = -1,
     osr_base: i32 = 0,
+    written: bool = false, // has a Frame, see jit_sync_frames
     this_u: u64 = PV_UNDEF,
 }
 
@@ -2396,6 +2398,7 @@ root struct Es {
     jit_sp: i64 = 0,
     jit_frames: JFrame[>..] = [],
     jit_fp: i64 = 0,
+    jit_depth: i64 = 0,      // how many jit_exec run, one within the other
     jit_self_waits: i64 = 0, // how many entries of jit_ret_stack a nested jit_exec has to keep
     jit_ret_kept: u64[>..] = [],
 }

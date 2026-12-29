@@ -14,6 +14,9 @@ const CV_LINEAR: i64 = 1;
 const CV_RADIAL: i64 = 2;
 const CV_CONIC: i64 = 3;
 const CV_IMAGE: i64 = 4;
+const CV_AREA: i64 = 1 << 24; // how many pixels are worked on at a time
+const CV_BLUR: f64 = 532.0; // how far Chromium blurs at most, and the shadows of canvas shapes
+const CV_SHAPE_BLUR: f64 = 135.0;
 const CV_SMOOTH: f64 = 0.92; // the cosine of the sharpest turn inside a curve
 
 // Reads a list into Es.cv_num: where it starts, and how long it is.
@@ -101,6 +104,17 @@ fn cv_cover(es: Es&, x0: f64, y0: f64, w: i64, h: i64, evenodd: bool, also: bool
 // The same for the columns l..r and rows t..b of a region w wide, with the
 // numbers that the whole region would have there.
 fn cv_cover_part(es: Es&, x0: f64, y0: f64, w: i64, l: i64, t: i64, r: i64, b: i64, evenodd: bool, also: bool) {
+    let rows = max(1, CV_AREA / 4 / (w + 2));
+    let from = es.cv_cov.len - (r - l) * (b - t);
+    var top = t;
+    while top < b {
+        let end = min(b, top + rows);
+        cv_cover_rows(es, x0, y0, w, l, top, r, end, evenodd, also, from + (top - t) * (r - l));
+        top = end;
+    }
+}
+// Some of its rows. What they are multiplied with starts at Es.cv_cov[at].
+fn cv_cover_rows(es: Es&, x0: f64, y0: f64, w: i64, l: i64, t: i64, r: i64, b: i64, evenodd: bool, also: bool, at: i64) {
     let row = w + 2;
     es.acc.clear();
     es.acc.resize(row * (b - t), 0.0);
@@ -109,7 +123,6 @@ fn cv_cover_part(es: Es&, x0: f64, y0: f64, w: i64, l: i64, t: i64, r: i64, b: i
         acc_rows(es, row, t, b, es.segs[i] - x0, es.segs[i + 1] - y0, es.segs[i + 2] - x0, es.segs[i + 3] - y0);
         i += 4;
     }
-    let at = es.cv_cov.len - (r - l) * (b - t);
     for y in b - t {
         var sum = 0.0;
         for x in l { sum += es.acc[y * row + x]; }
@@ -446,8 +459,9 @@ fn cv_mix(es: Es&, at: i64, fp: i64, op: i64, r: f64, g: f64, b: f64, a: f64, cl
     if na < 0.001 { put_px(es, at, 0, 0, 0, 0); return; }
     put_px(es, at, clamp8(nr / na * 255.0), clamp8(ng / na * 255.0), clamp8(nb / na * 255.0), clamp8(na * 255.0));
 }
-// Blurs the w x h numbers at the end of Es.cv_cov.
-fn cv_blur(es: Es&, w: i64, h: i64, sigma: f64) {
+// Blurs the w x h numbers at the end of Es.cv_cov, no further than Chromium does.
+fn cv_blur(es: Es&, w: i64, h: i64, wanted: f64) {
+    let sigma = min(wanted, CV_BLUR);
     let reach = ceil_f(sigma * 3.0) as! i64;
     let at = es.cv_cov.len - w * h;
     let cov = es.cv_cov[at..at + w * h];
@@ -644,7 +658,8 @@ fn cv_to_space(r0: f64, g0: f64, b0: f64, space: i64) -> f64, f64, f64 {
     if space == 3 { return x, y, z; }
     return to_gamma(x), to_gamma(y), to_gamma(z);
 }
-fn cv_draw(es: Es&, img: i64, path: Val, paint: Val, stop_list: Val, clips: Val, shadow: Val, dst_buf: Val, src_buf: Val, space: i64) {
+// from and to: only these rows, counted from the top of what can change.
+recursive fn cv_draw(es: Es&, img: i64, path: Val, paint: Val, stop_list: Val, clips: Val, shadow: Val, dst_buf: Val, src_buf: Val, space: i64, from: i64 = 0, to: i64 = -1) {
     es.cv_num.clear();
     es.cv_cov.clear();
     let m = es.imgs[img];
@@ -653,6 +668,8 @@ fn cv_draw(es: Es&, img: i64, path: Val, paint: Val, stop_list: Val, clips: Val,
     let sf, sn = cv_read(es, stop_list);
     let hf, hn = cv_read(es, shadow);
     if qn < 10 || m.w < 1 || m.h < 1 { return; }
+    // Images and patterns have the limit of filters.
+    if hn > 0 { es.cv_num[hf + 2] = min(es.cv_num[hf + 2], if es.cv_num[q] as! i64 == CV_IMAGE { CV_BLUR } else { CV_SHAPE_BLUR }); }
     let hdr = cv_float_surface(es, dst_buf, img);
     let solid = qn == 17 && es.cv_num[q] == 0.0;
     var source: i64 = -1;
@@ -793,6 +810,23 @@ fn cv_draw(es: Es&, img: i64, path: Val, paint: Val, stop_list: Val, clips: Val,
             let cl, ct, cr, cb = cv_clip_box(es, cf + 1, cn - 1, l + x0, t + y0, r_ + x0, b_ + y0);
             l = cl - x0; t = ct - y0; r_ = cr - x0; b_ = cb - y0;
             if r_ <= l || b_ <= t { return; }
+        }
+    }
+    if to >= 0 {
+        t = max(t, from); b_ = min(b_, to);
+        if b_ <= t { return; }
+    } else {
+        // A large area goes in bands: these numbers take more memory than its
+        // pixels. A shadow needs what is within its reach of a band as well.
+        let edge = if hn > 0 { ceil_f(es.cv_num[hf + 2] * 3.0) as! i64 } else { 0 };
+        let many = max(max(1, edge), CV_AREA / (r_ - l + edge * 2) - edge * 2);
+        if b_ - t > many {
+            var top = t;
+            while top < b_ {
+                cv_draw(es, img, path, paint, stop_list, clips, shadow, dst_buf, src_buf, space, top, min(b_, top + many));
+                top += many;
+            }
+            return;
         }
     }
     x0 += l; y0 += t;
@@ -1022,7 +1056,8 @@ fn cv_stroke_sub(es: Es&, q: i64, out_: i64, dash: i64, nd: i64, closed: bool) {
     let around = closed && k % 2 == 0;
     var base = len;
     var i: i64 = 2;
-    while i < len && pieces < 100000 {
+    // Round ends take hundreds of numbers for each dash.
+    while i < len && pieces < 100000 && (if out_ < 0 { es.cv_out.len } else { es.objs[out_].el_len as i64 }) < CV_AREA / 2 {
         let tx = es.cv_run[i]; let ty = es.cv_run[i + 1];
         let l = sqrt((tx - x) * (tx - x) + (ty - y) * (ty - y));
         if l <= left {

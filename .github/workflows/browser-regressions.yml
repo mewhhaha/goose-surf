@@ -200,6 +200,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/svg-layers.mjs
           KS_HOST=out/ks-serve timeout 60s node test/svg-layers.mjs
+      - &repeated_svg
+        name: Check where the tiles of repeated SVG backgrounds start on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/repeated-svg.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/repeated-svg.mjs
       - &attribute_places
         name: Check attribute reuse after collection on both hosts
         env:
@@ -1609,6 +1616,14 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/form-lookups.mjs
           KS_HOST=out/ks-serve timeout 60s node test/form-lookups.mjs
+      - &values_from_parts
+        name: Look up values that are put together from parts on both hosts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.shell_setup.outcome == 'success' }}
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/values-from-parts.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/values-from-parts.mjs
       - &listboxes
         name: Compare listbox geometry and measure rounded edges
         if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.shell_setup.outcome == 'success' }}
@@ -1770,6 +1785,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/narrow-lookups.mjs
           KS_HOST=out/ks-serve timeout 60s node test/narrow-lookups.mjs
+      - &unshown_styles
+        name: Check styles asked for in documents that are not shown on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/unshown-styles.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/unshown-styles.mjs
       - &compiled_results
         name: Compare calls between compiled functions with Node on both hosts
         env:
@@ -1777,6 +1799,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/compiled-results.mjs
           KS_HOST=out/ks-serve timeout 60s node test/compiled-results.mjs
+      - &compiled_frames
+        name: Check the frames of compiled calls that wait on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/compiled-frames.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/compiled-frames.mjs
       - &compiled_dom_calls
         name: Check DOM calls from compiled loops on both hosts
         env:
@@ -2076,6 +2105,14 @@ jobs:
         run: |
           timeout 240s node test/huge-replies.mjs
           KS_HOST=out/ks-serve timeout 240s node test/huge-replies.mjs
+      - &host_survives
+        name: Check that a page's bad lines, dates and long texts leave the other pages alone on both hosts
+        if: ${{ !cancelled() && steps.shell_setup.outcome == 'success' }}
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 90s node test/host-survives.mjs
+          KS_HOST=out/ks-serve timeout 90s node test/host-survives.mjs
       - &webgl
         name: Compare WebGL interfaces, software scenes and the Chromium WebGL 2 control
         if: ${{ !cancelled() && steps.wpt_deps.outcome == 'success' && steps.shell_setup.outcome == 'success' }}
@@ -2109,6 +2146,14 @@ jobs:
         run: |
           KS_HOST= timeout 90s node test/canvas-shortcuts.mjs
           KS_HOST=out/ks-serve timeout 90s node test/canvas-shortcuts.mjs
+      - &canvas_extremes
+        name: Draw on canvases with extreme numbers on both hosts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 90s node test/canvas-extremes.mjs
+          KS_HOST=out/ks-serve timeout 90s node test/canvas-extremes.mjs
       - &playwright_source
         name: Check out the scorecard Playwright tests
         if: ${{ !cancelled() && steps.wpt_runner.outcome == 'success' && steps.build.outcome == 'success' }}
@@ -2381,7 +2426,9 @@ jobs:
       - *pdf_text
       - *dom
       - *narrow_lookups
+      - *unshown_styles
       - *compiled_results
+      - *compiled_frames
       - *compiled_dom_calls
       - *forms
       - *listboxes
@@ -2389,6 +2436,7 @@ jobs:
       - *paint_only_changes
       - *media
       - *huge_replies
+      - *host_survives
       - *webgl
       - *kept_nodes
       - *report_attempt
@@ -2421,6 +2469,7 @@ jobs:
       - *adopted_sheets
       - *scene_stream
       - *svg_layers
+      - *repeated_svg
       - *attribute_places
       - *event_paths
       - *observed_building
@@ -2448,8 +2497,10 @@ jobs:
       - *jpeg_images
       - *playwright_fill
       - *form_lookups
+      - *values_from_parts
       - *playwright_frames
       - *canvas_shortcuts
+      - *canvas_extremes
       - *report_attempt
       - *send_report
 
