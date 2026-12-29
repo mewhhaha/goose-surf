@@ -820,8 +820,8 @@ tag(NodeIterator, 'NodeIterator');
 // released as soon as the page drops its wrapper.
 const {ranges, iterators} = treeState;
 const R = $.symbol('range');
-const nodeLen = n => { const k = $.kind(n); if (k === 10 || k === 2) return 0; if (k === 3 || k === 4 || k === 7 || k === 8) return $.data(n).length; let i = 0; for (let c = $.first(n); c; c = $.next(c)) i++; return i; };
-const indexOf = n => { let i = 0, p = $.prev(n); while (p) { i++; p = $.prev(p); } return i; };
+const nodeLen = n => { const k = $.kind(n); if (k === 10 || k === 2) return 0; if (k === 3 || k === 4 || k === 7 || k === 8) return $.data(n).length; const c = $.last(n); return c ? $.index(c) + 1 : 0; };
+const indexOf = n => $.index(n);
 // Compare boundary points: -1, 0 or 1.
 const cmpPoint = (a, ao, b, bo) => { if (a === b) return ao < bo ? -1 : ao > bo ? 1 : 0; const o = $.order(a, b); if (o === -1 && $.contains(a, b)) { let c = b; while ($.parent(c) !== a) c = $.parent(c); return indexOf(c) < ao ? 1 : -1; } if (o === 1 && $.contains(b, a)) { let c = a; while ($.parent(c) !== b) c = $.parent(c); return indexOf(c) < bo ? -1 : 1; } return o; };
 // Is n in node, or in a shadow tree in it?
