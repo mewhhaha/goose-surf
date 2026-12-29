@@ -2507,8 +2507,6 @@ jobs:
       - *driver_navigation
       - *control_changes
       - *shell_setup
-      - *crypto_many_bytes
-      - *curve_keys
       - *api
       - *kept_text
       - *kept_objects
@@ -2597,6 +2595,8 @@ jobs:
       - *retained
       - *editor_text
       - *shell_setup
+      - *crypto_many_bytes
+      - *curve_keys
       - *style_writes
       - *playwright_source
       - *jpeg_images
