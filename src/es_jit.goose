@@ -15,6 +15,7 @@ const JIT_DONE_OK: i64 = 0;
 const JIT_DONE_EXC: i64 = 1;
 const JIT_DONE_BAIL: i64 = 2;
 const JIT_DONE_MID: i64 = 3;
+const JIT_DONE_REST: i64 = 4;    // not now, but do ask again soon
 
 const JIT_WARM: i64 = 8;
 const JIT_FN_BASE: i64 = 1000;
@@ -22,8 +23,13 @@ const JIT_MAX_BC: i64 = 4096;
 const JIT_MAX_REGS: i64 = 240;
 const JIT_MAX_CODE: i64 = 262144;
 const JIT_LOOP_TURNS: i64 = 4096;
+const JIT_FIRST_TURNS: i64 = 256; // the first look at how a loop does comes earlier
+const JIT_REST: i16 = 64;
+const JIT_LOOP_DEPTH: i64 = 64;   // nested VM loops below which no compiled loop starts another
 const JIT_SELF_DEPTH: i64 = 380;
 const JF_FAST_SELF: u16 = 0x8000;
+const JF_CALLS: u16 = 0x4000;     // calls run compiled as well, see jit_stays_inside
+const JIT_LOOPS_ONLY: i64 = -2;   // in jit_tmpl_state: only loops may be compiled
 
 fn jit_clear_regs(es: Es&, from: i64, to: i64) {
     let hi = min(to, es.jit_regs.len);
@@ -408,6 +414,39 @@ fn jit_cmp_ri_jf_op(op: i64) -> u16 {
         OP_GT => { return JOP_GT_RI_JF; }, OP_GE => { return JOP_GE_RI_JF; },
         _ => { return JOP_NOP; },
     }
+}
+
+// Compiled code pays at each edge: to enter it, and for each operation that needs
+// the VM, since the frames of all functions that wait have to be written first.
+// Most functions are faster interpreted. Worth it are those that do nothing but
+// calculate, and call at most themselves by their global name.
+fn jit_stays_inside(es: Es&, t: i64) -> bool {
+    let tm = es.tmpls[t];
+    if is_prelude(es, t) || (tm.code_len as i64) > JIT_MAX_BC { return false; }
+    var pc: i64 = tm.code_start;
+    let end = pc + (tm.code_len as i64);
+    var calls: i64 = 0; // less those of itself
+    while pc < end {
+        let op = es.code[pc] as i64;
+        match op {
+            OP_NOP, OP_UNDEF, OP_NULL, OP_TRUE, OP_FALSE, OP_CONST, OP_POP, OP_DUP, OP_DUP2, OP_SWAP, OP_ROT3,
+            OP_GET_LOCAL, OP_SET_LOCAL, OP_SET_LOCAL_POP, OP_INC_LOCAL, OP_DEC_LOCAL,
+            OP_ADD, OP_SUB, OP_MUL, OP_DIV, OP_MOD, OP_ADD_LOCAL_LOCAL, OP_SUB_LOCAL_LOCAL,
+            OP_LT, OP_GT, OP_LE, OP_GE, OP_SEQ, OP_SNE, OP_SHL, OP_SAR, OP_SHR, OP_BAND, OP_BOR, OP_BXOR,
+            OP_NEG, OP_TO_NUMERIC, OP_INC, OP_DEC, OP_NOT, OP_BNOT,
+            OP_JMP, OP_JF, OP_JT, OP_JF_KEEP, OP_JT_KEEP, OP_STEP,
+            OP_LT_LOCAL_JF, OP_LE_LOCAL_JF, OP_LT_IMM_JF, OP_GT_IMM_JF,
+            OP_RETURN, OP_RET_UNDEF => {},
+            OP_CALL => { calls += 1; },
+            OP_GET_GLOBAL_CALL => {
+                if code_operand(es, pc + 1) != (tm.name as i64) { return false; }
+                calls -= 1;
+            },
+            _ => { return false; },
+        }
+        pc += 1 + jit_bc_arity(op);
+    }
+    return calls == 0;
 }
 
 fn jit_compile(es: Es&, t: i64) -> i64 {
@@ -1581,7 +1620,8 @@ fn jit_compile(es: Es&, t: i64) -> i64 {
     let meta_ic = es.jit_ic.len;
     es.jit_ic.push(JIC { key: -1, prop: f64_mark as i32, off: const_mark as i32 });
 
-    let jflags: u16 = if !uses_pseudo { tmpl.flags | JF_FAST_SELF } else { tmpl.flags };
+    var jflags: u16 = if !uses_pseudo { tmpl.flags | JF_FAST_SELF } else { tmpl.flags };
+    if jit_stays_inside(es, t) { jflags = jflags | JF_CALLS; }
     es.jit_fns.push(JFn {
         tmpl: t as i32,
         code_start: code_mark as i32,
@@ -2892,7 +2932,7 @@ fn jit_sync_frames(es: Es&, cur_fn_id: i64, cur_jpc: i64, cur_fobj: i64, cur_wor
         dst_reg: -1, argc: cur_argc as i16,
         fobj: cur_fobj as i32, world: cur_world as i32,
         outer_env: cur_outer_env as i32, osr_env: cur_osr_env as i32,
-        osr_base: 0, this_u: cur_this_u,
+        osr_base: 0, outs: es.jit_outs as i32, this_u: cur_this_u,
     };
     if es.jit_fp < es.jit_frames.len { es.jit_frames[es.jit_fp] = top_jf; }
     else { es.jit_frames.push(top_jf); }
@@ -2922,6 +2962,7 @@ fn jit_unsync_frames(es: Es&, saved_fp: i64, cur_outer_env: i64&, cur_osr_env: i
     let top_jf = es.jit_frames[es.jit_fp];
     cur_outer_env = top_jf.outer_env as i64;
     cur_osr_env = top_jf.osr_env as i64;
+    es.jit_outs = top_jf.outs as i64 + 1;
     es.jit_gc_gen = jit_g_gc_gen;
 }
 
@@ -3183,12 +3224,20 @@ recursive fn jit_get_global(es: Es&, ic_idx: i64, world: i64, tmpl: i64) -> u64,
 
 fn jit_get_fn_for_call(es: Es&, f: i64) -> i64 {
     let t = es.objs[f].a;
-    let tf: i64 = es.tmpls[t].flags;
-    if (tf & (TF_CTOR | TF_GEN | TF_ASYNC | TF_DERIVED | TF_HAS_FIELDS | TF_CLOSED)) != TF_CLOSED { return -1; }
     if t >= es.jit_tmpl_state.len { es.jit_tmpl_state.resize(es.tmpls.len, 0); }
     let st = es.jit_tmpl_state[t] as i64;
-    if st >= JIT_FN_BASE { return st - JIT_FN_BASE; }
     if st < 0 { return -1; }
+    // It gets no frame, and the innermost one has to tell whose code runs.
+    if es.fp > 0 && is_prelude(es, es.frames[es.fp - 1].tmpl) { return -1; }
+    if st >= JIT_FN_BASE {
+        let fn_id = st - JIT_FN_BASE;
+        return if (es.jit_fns[fn_id].flags & JF_CALLS) != 0 { fn_id } else { -1 };
+    }
+    let tf: i64 = es.tmpls[t].flags;
+    if (tf & (TF_CTOR | TF_GEN | TF_ASYNC | TF_DERIVED | TF_HAS_FIELDS | TF_CLOSED)) != TF_CLOSED || !jit_stays_inside(es, t) {
+        es.jit_tmpl_state[t] = JIT_LOOPS_ONLY as i32;
+        return -1;
+    }
     let next = st + 1;
     if next < JIT_WARM {
         es.jit_tmpl_state[t] = next as i32;
@@ -3198,6 +3247,14 @@ fn jit_get_fn_for_call(es: Es&, f: i64) -> i64 {
     if fn_id < 0 { es.jit_tmpl_state[t] = -1; return -1; }
     es.jit_tmpl_state[t] = (JIT_FN_BASE + fn_id) as i32;
     return fn_id;
+}
+
+// The loop of `jf` that begins at `jpc`, or -1.
+fn jit_loop_at(es: const Es&, jf: JFn, jpc: i64) -> i64 {
+    for k in (jf.osr_start as i64)..(jf.osr_start as i64) + (jf.osr_len as i64) {
+        if (es.jit_osr[k].jpc as i64) == jpc { return k; }
+    }
+    return -1;
 }
 
 fn jit_ensure_regs(es: Es&, need: i64) {
@@ -3314,7 +3371,10 @@ recursive fn jit_exec(
     var cur_osr_base = init_osr_base;
     var limit = limit_in;
     let before = heap_mark(es);
-    var turns: i64 = JIT_LOOP_TURNS;
+    var budget: i64 = JIT_FIRST_TURNS;
+    var turns = budget;
+    var turns_left: i64 = 0; // the rest of them, when memory has to be looked at before
+    es.jit_outs = 0;
     var cached_fn_id: i64 = -1;
     var cached_world: i64 = -1;
     var jf = es.jit_fns[fn_id];
@@ -3431,12 +3491,21 @@ recursive fn jit_exec(
 
         // Check periodic loop GC / retired-frame pause when turns ran out.
         if turns <= 0 {
-            turns = JIT_LOOP_TURNS;
-            if es.gc_retired >= RETIRED_FRAME_LIMIT && can_pause && cur_osr_env >= 0 && es.jit_fp == base_jfp && rfp == 0 {
-                let bc_out = es.jit_bc[jpc] as i64;
-                jit_unwind(es, base_jfp, base_jsp, init_top);
-                return JIT_DONE_MID, PV_UNDEF, bc_out;
+            let retired = es.gc_retired >= RETIRED_FRAME_LIMIT && can_pause;
+            let outside = turns_left == 0 && es.jit_outs >= budget;
+            if (retired || outside) && cur_osr_env >= 0 && es.jit_fp == base_jfp && rfp == 0 {
+                let at = jit_loop_at(es, jf, jpc);
+                if at >= 0 {
+                    // The interpreter goes on with this loop. When each turn needed
+                    // the VM, it also keeps it for some time.
+                    if outside { es.jit_osr[at].rest = JIT_REST; }
+                    let bc_out: i64 = es.jit_osr[at].bc_off; // jit_bc is where code first came out, perhaps later
+                    jit_unwind(es, base_jfp, base_jsp, init_top);
+                    return JIT_DONE_MID, PV_UNDEF, bc_out;
+                }
             }
+            if turns_left > 0 { turns = turns_left; turns_left = 0; }
+            else { budget = JIT_LOOP_TURNS; turns = budget; es.jit_outs = 0; }
             if !es.gc_host && !es.loading_prelude && es.gc_floor > 0 {
                 if limit == 0 { limit = task_limit(es); }
                 else if gc_weight(es) >= limit {
@@ -3792,7 +3861,7 @@ recursive fn jit_exec(
                     let o: i64 = pv_r(ou);
                     if es.objs[o].cls == OC_PLAIN && es.objs[o].seed_idx < 0 {
                         let p = cached_field(es, aux, o, es.jit_ic[aux].key as i64);
-                        if p >= 0 && plain_write(es, o, p) && (es.props[p].flags & (PF_WRITE | PF_ACCESSOR)) == PF_WRITE {
+                        if p >= 0 && (es.props[p].flags & (PF_WRITE | PF_ACCESSOR)) == PF_WRITE {
                             let cur = es.props[p].v;
                             if cur < PV_TAG {
                                 es.props[p].v = val_pack_num(binary::f64_of_bits(cur) + binary::f64_of_bits(rhs_u));
@@ -4123,7 +4192,7 @@ recursive fn jit_exec(
                         }
                     }
                 }
-                if limit == 0 { limit = task_limit(es); } else if gc_weight(es) >= limit { turns = 0; }
+                if limit == 0 { limit = task_limit(es); } else if gc_weight(es) >= limit { turns_left += turns; turns = 0; }
                 let sfp = jit_sync_frames(es, fn_id, cur_jpc, cur_fobj, cur_world, cur_outer_env, cur_this_u, cur_argc, cur_osr_env, rbase, rfp, base_jfp);
                 let sp0 = es.sp;
                 push(es, val_unpack(fn_u));
@@ -4143,7 +4212,7 @@ recursive fn jit_exec(
                     let f: i64 = pv_r(fn_u);
                     let cls = es.objs[f].cls;
                     if cls == OC_FUNC && es.tmpl_tier[es.objs[f].a] < -1 {
-                        if limit == 0 { limit = task_limit(es); } else if gc_weight(es) >= limit { turns = 0; }
+                        if limit == 0 { limit = task_limit(es); } else if gc_weight(es) >= limit { turns_left += turns; turns = 0; }
                         let res_u, done = jit_host_leaf(es, f, this_u, cb + 2, argc);
                         if done { es.jit_regs[rbase + a] = res_u; continue; }
                     }
@@ -4219,7 +4288,7 @@ recursive fn jit_exec(
                         }
                     }
                 }
-                if limit == 0 { limit = task_limit(es); } else if gc_weight(es) >= limit { turns = 0; }
+                if limit == 0 { limit = task_limit(es); } else if gc_weight(es) >= limit { turns_left += turns; turns = 0; }
                 let sfp = jit_sync_frames(es, fn_id, cur_jpc, cur_fobj, cur_world, cur_outer_env, cur_this_u, cur_argc, cur_osr_env, rbase, rfp, base_jfp);
                 let sp0 = es.sp;
                 push(es, val_unpack(fn_u));
@@ -4231,7 +4300,7 @@ recursive fn jit_exec(
                 es.jit_regs[rbase + a] = val_pack(pop(es));
             },
             79 => { // JOP_NEW
-                if limit == 0 { limit = task_limit(es); } else if gc_weight(es) >= limit { turns = 0; }
+                if limit == 0 { limit = task_limit(es); } else if gc_weight(es) >= limit { turns_left += turns; turns = 0; }
                 let cb = rbase + b;
                 let argc = c;
                 let fv = val_unpack(es.jit_regs[cb]);
@@ -4680,6 +4749,8 @@ fn jit_precompile_prelude(es: Es&) {
 }
 
 recursive fn jit_try_call(es: Es&, f: i64, argbase: i64, argc: i64) -> bool, bool {
+    let t = es.objs[f].a;
+    if t < es.jit_tmpl_state.len && es.jit_tmpl_state[t] < 0 { return false, true; }
     if es.loading_prelude || es.debug_step != 0 || es.debug_bps.count > 0 || es.in_pause_loop { return false, true; }
     let fw = fn_world(es.objs[f].pv);
     if es.realms[world_realm(fw)].debug_mask != 0 { return false, true; }
@@ -4754,7 +4825,8 @@ recursive fn jit_enter_loop(es: Es&, pc: i64, env: i64, can_pause: bool, limit: 
     jit_sync_state(es);
     if t >= es.jit_tmpl_state.len { es.jit_tmpl_state.resize(es.tmpls.len, 0); }
     var st = es.jit_tmpl_state[t] as i64;
-    if st < 0 { return JIT_DONE_BAIL; }
+    if st < 0 && st != JIT_LOOPS_ONLY { return JIT_DONE_BAIL; }
+    if es.depth > JIT_LOOP_DEPTH { return JIT_DONE_BAIL; }
     var fn_id: i64 = -1;
     if st >= JIT_FN_BASE {
         fn_id = st - JIT_FN_BASE;
@@ -4771,6 +4843,7 @@ recursive fn jit_enter_loop(es: Es&, pc: i64, env: i64, can_pause: bool, limit: 
     let on: i64 = jf.osr_len;
     for k in o0..o0 + on {
         if (es.jit_osr[k].bc_off as i64) == bc_off && (es.jit_osr[k].depth as i64) == cur_depth {
+            if es.jit_osr[k].rest > 0 { es.jit_osr[k].rest -= 1; return JIT_DONE_REST; }
             osr_jpc = es.jit_osr[k].jpc as i64;
             break;
         }
@@ -4802,7 +4875,14 @@ recursive fn jit_enter_loop(es: Es&, pc: i64, env: i64, can_pause: bool, limit: 
         return JIT_DONE_OK;
     }
     for k in nslots { es.env_vals[new_estart + k] = es.jit_regs[rbase + k]; }
-    if cur_depth == 1 {
+    var out_depth = cur_depth;
+    if status == JIT_DONE_MID {
+        for k in o0..o0 + on {
+            if (es.jit_osr[k].bc_off as i64) == deopt_bc { out_depth = es.jit_osr[k].depth as i64; }
+        }
+        es.sp = fr.base + out_depth;
+    }
+    if out_depth == 1 {
         es.stack[fr.base] = val_unpack(es.jit_regs[rbase + nslots]);
     }
     jit_clear_regs(es, rbase, rbase + nregs);

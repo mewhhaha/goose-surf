@@ -5900,7 +5900,7 @@ recursive fn run_loop(es: Es&, floor: i64, can_pause: bool) -> i64 {
             let status = jit_enter_loop(es, pc, env, can_pause, limit);
             ok = status != JIT_DONE_EXC;
             if status == JIT_DONE_BAIL { turns_off = LOOP_TURNS_OFF / LOOP_TURNS; }
-            else {
+            else if status != JIT_DONE_REST {
                 if status == JIT_DONE_MID { turns = 0; }
                 if stop && status == JIT_DONE_OK { return 0; }
                 if stop && status == JIT_DONE_EXC { return 1; }
