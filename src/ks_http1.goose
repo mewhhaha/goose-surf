@@ -1615,7 +1615,7 @@ fn handle_fd(fd: i64, events: i64) {
     }
 }
 
-// RFC 6455. The JS bridge uses base64 only for binary messages.
+// RFC 6455.
 fn valid_utf8(s: const u8[:]) -> bool {
     var i = 0;
     while i < s.len {
@@ -1665,8 +1665,7 @@ fn ws_send(id: i64, binary: bool, data: const u8[:]) -> i64 {
         return -1;
     }
     if binary {
-        var raw: u8[>..] = [];
-        if !base64::decode(raw, data) || !frame(active[i], 2, raw[..]) { return -1; }
+        if !frame(active[i], 2, data) { return -1; }
     } else if !valid_utf8(data) || !frame(active[i], 1, data) { return -1; }
     flush(active[i]);
     if active[i].state == DEAD { schedule(); }
@@ -1724,9 +1723,7 @@ fn ws_frame(c: Conn&, op: u8, fin: bool, data: const u8[:]) -> bool {
         if !valid_utf8(bytes(c.payload)) { return false; }
         post(10, c.id, bytes(c.payload));
     } else {
-        var out: u8[>..] = [];
-        base64::encode(out, bytes(c.payload));
-        post(11, c.id, out[..]);
+        post(11, c.id, bytes(c.payload));
     }
     c.opcode = 0;
     release(c.payload);
