@@ -71,6 +71,10 @@ let composition = null;
 // second effect on that element puts its declaration back into composition.
 const pendingEffects = new Set(), held = new Map(), dirtyEffects = new Set();
 let needSweep = false, lastNowClock = NaN;
+// Events are queued in the order in which effects are sampled. After a change of
+// effects or targets that is the composite order the next time, and not target
+// by target.
+let retargeted = false;
 // Of the changed effects, so many only had the styles they start from read again.
 let reread = 0;
 const clockStepped = before => { treeState.clockSteps += $.renderVersion(2) - before; };
@@ -285,6 +289,7 @@ const leaveTarget = a => {
 const beforeRetarget = a => {
   const st = a[MOTION];
   if (st.heldTarget) resumeTarget(st.heldTarget);
+  if (st.effect) retargeted = true;
   if (!pendingEffects.has(a)) return;
   const box = st.effect && effectBox(st.effect[MOTION]);
   waitsNoMore(st);
@@ -4322,7 +4327,7 @@ const passPhase = (a, n) => {
 let moving = false;
 // At the same instant only targets with a changed effect can look different.
 // All effects on such a target are composed again, in their order.
-const changedEffects = targets => {
+const changedEffects = (targets, ordered) => {
   const list = [];
   for (const a of dirtyEffects) {
     if (!pendingEffects.has(a)) continue;
@@ -4333,7 +4338,7 @@ const changedEffects = targets => {
     const on = targets.get(t);
     if (on) for (const a of on) list.push(a);
   }
-  return list;
+  return ordered && !alreadySorted(list, compositeOrder) ? list.sort(compositeOrder) : list;
 };
 // Take the declarations off what has no effect any more.
 const sweepPainted = targets => {
@@ -4349,10 +4354,12 @@ K.motionNow = () => {
   // An effect that was started, changed or taken away is news of the page.
   const clockOnly = dirtyEffects.size === reread && !needSweep, before = clockOnly && $.renderVersion(2);
   reread = 0;
+  const ordered = retargeted;
+  retargeted = false;
   sampling = true;
   if (shared.size === 0) {
     const incremental = clock === lastNowClock;
-    const list = incremental ? changedEffects(targets) : sorted;
+    const list = incremental ? changedEffects(targets, ordered) : sorted;
     dirtyEffects.clear();
     dirtyTargets.clear();
     let allClean = true;
@@ -4408,7 +4415,7 @@ K.motionNow = () => {
       }
       if (st.replaceState === 'removed' ? animPlayState(st) !== 'running' : !st.unseen && !relevant(a, sample) && animPlayState(st) !== 'paused') {
         deactivate(a);
-        allClean = othersClean;
+        if (allClean !== othersClean) { allClean = othersClean; retargeted = true; }
         if (st.kind === 'transition') { const by = transitions.get(st.box); if (by && by.get(st.name) === a) by.delete(st.name); }
       }
     }
@@ -4416,7 +4423,7 @@ K.motionNow = () => {
     lastNowClock = allClean ? clock : NaN;
   } else {
     const incremental = clock === lastNowClock;
-    const list = incremental ? changedEffects(targets) : sorted, end = incremental ? list.length : count;
+    const list = incremental ? changedEffects(targets, ordered) : sorted, end = incremental ? list.length : count;
     let allClean = true;
     dirtyEffects.clear();
     dirtyTargets.clear();
@@ -4472,7 +4479,7 @@ K.motionNow = () => {
       } else allClean = false;
       if (st.replaceState === 'removed' ? animPlayState(st) !== 'running' : !st.unseen && !relevant(a, sample) && animPlayState(st) !== 'paused') {
         deactivate(a);
-        allClean = othersClean;
+        if (allClean !== othersClean) { allClean = othersClean; retargeted = true; }
         if (st.kind === 'transition') { const by = transitions.get(st.box); if (by && by.get(st.name) === a) by.delete(st.name); }
       }
     }
