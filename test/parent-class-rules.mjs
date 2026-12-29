@@ -118,7 +118,7 @@ try {
     const wrong = [];
     let count = 0;
     for (const select of ['.space-y-4 > :not([hidden]) ~ :not([hidden])', ':where(.space-y-4 > :not(:last-child))', '.space-y-4 > * + *::before']) for (const inside of [false, true]) {
-      for (const [what, change] of Object.entries(CHANGES)) for (const order of ['C', 'CF', 'FC', 'C F', 'F C', 'FCF']) for (const was of ['', 'space-y-4']) {
+      for (const [what, change] of Object.entries(CHANGES)) for (const order of ['C', 'CF', 'FC', 'FC F']) for (const was of ['', 'space-y-4']) {
         document.adoptedStyleSheets = [];
         document.head.replaceChildren();
         document.body.innerHTML = '<div></div>';

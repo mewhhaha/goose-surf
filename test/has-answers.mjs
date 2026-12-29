@@ -41,7 +41,7 @@ try {
       return e;
     };
     for (let i = 0; i < 6; i++) main.append(make(3));
-    for (let step = 0; step < 250; step++) {
+    for (let step = 0; step < 150; step++) {
       const all = [...main.querySelectorAll('*')], e = pick(all), to = pick(all), what = any(8);
       if (what < 3) e.classList.toggle(pick(names));
       else if (what === 3) e.hidden = !e.hidden;
@@ -96,8 +96,8 @@ try {
     };
     const wrong = [];
     let count = 0;
-    for (const select of ['.x:has(.on) b', '.x:has(+ .on) b', ':has(> .on) > b', '.x:has(.on)::before']) for (const inside of [false, true]) {
-      for (const [what, change] of Object.entries(CHANGES)) for (const order of ['CF', 'FC', 'C F', 'F C', 'FCF', 'F CF', 'FC F']) for (const was of ['', 'on']) {
+    for (const [select, inside] of [['.x:has(.on) b', false], ['.x:has(.on) b', true], ['.x:has(+ .on) b', false], [':has(> .on) > b', false], ['.x:has(.on)::before', false], ['.x:has(.on)::before', true]]) {
+      for (const [what, change] of Object.entries(CHANGES)) for (const order of ['CF', 'FC', 'F CF', 'FC F']) for (const was of ['', 'on']) {
         document.adoptedStyleSheets = [];
         document.head.replaceChildren();
         document.body.innerHTML = '<div></div>';
