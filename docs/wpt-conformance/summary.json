@@ -1,0 +1,811 @@
+{
+  "cohorts": {
+    "201": {
+      "hosts": {
+        "native": {
+          "matched": 1212,
+          "nestedReferenceUnverified": [
+            "/css/css-text-decor/text-decoration-propagation-display-contents-003.html"
+          ],
+          "reported": {
+            "fail": 170,
+            "harness_error": 4,
+            "pass": 1032,
+            "timeout": 6
+          },
+          "unmatched": 7
+        },
+        "node": {
+          "matched": 1238,
+          "nestedReferenceUnverified": [
+            "/css/css-text-decor/text-decoration-propagation-display-contents-003.html"
+          ],
+          "reported": {
+            "fail": 175,
+            "harness_error": 3,
+            "pass": 1058,
+            "timeout": 2
+          },
+          "unmatched": 7
+        }
+      },
+      "run": "50996058917",
+      "tree": "3c74b28098e9ad6ffa729c4fc1dda4eee779efe7"
+    },
+    "202": {
+      "comparisons": {
+        "chromium": 10,
+        "native": 12,
+        "node": 12
+      },
+      "hosts": {
+        "chromium": {
+          "outcomes": {
+            "FAIL": 2,
+            "PASS": 4
+          },
+          "passRate": "4/6",
+          "urls": 6
+        },
+        "native": {
+          "outcomes": {
+            "PASS": 6
+          },
+          "passRate": "6/6",
+          "urls": 6
+        },
+        "node": {
+          "outcomes": {
+            "PASS": 6
+          },
+          "passRate": "6/6",
+          "urls": 6
+        }
+      },
+      "run": "50854145814",
+      "source": "PR #207"
+    },
+    "203": {
+      "builds": {
+        "native": {
+          "gitCommit": "887fdccd96f3ad18ae9c2a716bf639efd897afdc",
+          "hostMode": "native",
+          "hostSha256": "2061ebb15080b3a5ed7dd1facbf8877df739145e4b261498983b1d652c91b8bc",
+          "ksEngineSha256": "99743e481e384074f9c5dbe7620f56ef875ba0809569fca91d73081bfc2d426b"
+        },
+        "node": {
+          "gitCommit": "887fdccd96f3ad18ae9c2a716bf639efd897afdc",
+          "hostMode": "node",
+          "hostSha256": "60045f27ee214e6509921345db255109efd65cde2e88c15d6eefbea9a24804e9",
+          "ksEngineSha256": "99743e481e384074f9c5dbe7620f56ef875ba0809569fca91d73081bfc2d426b"
+        }
+      },
+      "hosts": {
+        "native": {
+          "executed": {
+            "native-10690.json": {
+              "feature": "html/webappapis",
+              "outcomes": {
+                "PASS": 5
+              },
+              "passRate": "5/5",
+              "type": "testharness",
+              "urls": 5
+            },
+            "native-12379.json": {
+              "feature": "svg/shapes",
+              "outcomes": {
+                "PASS": 5
+              },
+              "passRate": "5/5",
+              "type": "reftest",
+              "urls": 5
+            },
+            "native-2941.json": {
+              "feature": "css/css-display",
+              "outcomes": {
+                "PASS": 3
+              },
+              "passRate": "3/3",
+              "type": "crashtest",
+              "urls": 3
+            },
+            "native-2942.json": {
+              "feature": "css/css-display",
+              "outcomes": {
+                "PASS": 5
+              },
+              "passRate": "5/5",
+              "type": "reftest",
+              "urls": 5
+            },
+            "native-8671.json": {
+              "feature": "html/browsers/browsing-the-web/navigating-across-documents",
+              "outcomes": {
+                "FAIL": 1,
+                "PASS": 3,
+                "TIMEOUT": 1
+              },
+              "passRate": "3/5",
+              "type": "testharness",
+              "urls": 5
+            },
+            "native-9851.json": {
+              "feature": "html/rendering",
+              "outcomes": {
+                "PASS": 5
+              },
+              "passRate": "5/5",
+              "type": "reftest",
+              "urls": 5
+            }
+          },
+          "executedShards": 6,
+          "outcomes": {
+            "FAIL": 1,
+            "PASS": 26,
+            "TIMEOUT": 1
+          },
+          "passRate": "26/28",
+          "plannedShards": 13336,
+          "runner": {
+            "denominator": 73016,
+            "firstAttempt": {
+              "FAIL": 1,
+              "PASS": 26,
+              "TIMEOUT": 1
+            },
+            "tested": 28,
+            "unrun": 72988,
+            "unsupported": 9049
+          },
+          "unrunShards": 13330,
+          "urls": 28
+        },
+        "node": {
+          "executed": {
+            "node-10554.json": {
+              "feature": "html/rendering",
+              "outcomes": {
+                "TIMEOUT": 1
+              },
+              "passRate": "0/1",
+              "type": "crashtest",
+              "urls": 1
+            },
+            "node-10555.json": {
+              "feature": "html/rendering",
+              "outcomes": {
+                "PASS": 5
+              },
+              "passRate": "5/5",
+              "type": "reftest",
+              "urls": 5
+            },
+            "node-11405.json": {
+              "feature": "html/webappapis",
+              "outcomes": {
+                "PASS": 5
+              },
+              "passRate": "5/5",
+              "type": "testharness",
+              "urls": 5
+            },
+            "node-13605.json": {
+              "feature": "svg/shapes",
+              "outcomes": {
+                "PASS": 5
+              },
+              "passRate": "5/5",
+              "type": "reftest",
+              "urls": 5
+            },
+            "node-3304.json": {
+              "feature": "css/css-display",
+              "outcomes": {
+                "PASS": 3
+              },
+              "passRate": "3/3",
+              "type": "crashtest",
+              "urls": 3
+            },
+            "node-3305.json": {
+              "feature": "css/css-display",
+              "outcomes": {
+                "PASS": 5
+              },
+              "passRate": "5/5",
+              "type": "reftest",
+              "urls": 5
+            },
+            "node-9259.json": {
+              "feature": "html/browsers/browsing-the-web/navigating-across-documents",
+              "outcomes": {
+                "FAIL": 1,
+                "PASS": 4
+              },
+              "passRate": "4/5",
+              "type": "testharness",
+              "urls": 5
+            }
+          },
+          "executedShards": 7,
+          "outcomes": {
+            "FAIL": 1,
+            "PASS": 27,
+            "TIMEOUT": 1
+          },
+          "passRate": "27/29",
+          "plannedShards": 15034,
+          "runner": {
+            "denominator": 73016,
+            "firstAttempt": {
+              "FAIL": 1,
+              "PASS": 27,
+              "TIMEOUT": 1
+            },
+            "tested": 29,
+            "unrun": 72987,
+            "unsupported": 1794
+          },
+          "unrunShards": 15027,
+          "urls": 29
+        }
+      },
+      "planSha256": "767d3a0d0c043b0840ff136accb34e9fe8f1dbf9c68ef20eb16990e4a9361072"
+    },
+    "204": {
+      "commit": "bfb698ef4a8a1a48c4b1f928ff40f4a199640079",
+      "perHost": {
+        "Infrastructure": {
+          "compared": 7,
+          "comparedPassRate": "5/7",
+          "failed": 2,
+          "reportedPass": 5,
+          "selectionPassShare": "5/8",
+          "unsupported": 1,
+          "urls": 8
+        },
+        "Ordinary": {
+          "compared": 448,
+          "comparedPassRate": "389/448",
+          "failed": 59,
+          "reportedPass": 389,
+          "selectionPassShare": "389/448",
+          "unsupported": 0,
+          "urls": 448
+        },
+        "Total": {
+          "compared": 455,
+          "comparedPassRate": "394/455",
+          "failed": 61,
+          "reportedPass": 394,
+          "selectionPassShare": "394/456",
+          "unsupported": 1,
+          "urls": 456
+        }
+      },
+      "reportedReceiptSha256": {
+        "Native": "53acf41d7bb60c2f8dff52cf9e3dbb10db8828c946c3f2ca1908df2ef52b0287",
+        "Node": "f25cca79bd8076c2a7bfc2878d61c4b42b9cfa4fdbdb84576bf12859081e83c1"
+      },
+      "unsupported": [
+        "/infrastructure/reftest/testdriver-print.html"
+      ]
+    },
+    "205": {
+      "aamtest": {
+        "byFixture": {
+          "atspi": 300,
+          "axapi": 10,
+          "ia2": 2,
+          "uia": 93
+        },
+        "bySuite": {
+          "aria": 2,
+          "core-aam": 182,
+          "html-aam": 113,
+          "mathml-aam": 4
+        },
+        "executed": {
+          "native": 0,
+          "node": 0
+        },
+        "passesPerHost": 0,
+        "pilot": "test/a11y-mapping-pilot.mjs",
+        "sourcesSha256": "5ff405a4a321a391b42b72e6da3f5197b13f45371c8663317dfcbbbb476048a9",
+        "status": "unavailable-platform-api"
+      },
+      "localPilots": {
+        "browserFields": {
+          "native": {
+            "control": "160.0.8195.19",
+            "documents": 21,
+            "mismatches": [
+              {
+                "cdp": "From host Label 1",
+                "chromium": "From hostLabel 1",
+                "classic": "From host Label 1",
+                "field": "name",
+                "id": "adjacent-inline"
+              }
+            ],
+            "verified": 62
+          },
+          "node": {
+            "control": "160.0.8195.19",
+            "documents": 21,
+            "mismatches": [
+              {
+                "cdp": "From host Label 1",
+                "chromium": "From hostLabel 1",
+                "classic": "From host Label 1",
+                "field": "name",
+                "id": "adjacent-inline"
+              }
+            ],
+            "verified": 62
+          }
+        },
+        "classic": {
+          "native": {
+            "httpResponses": 149,
+            "scope": "local-classic-smoke"
+          },
+          "node": {
+            "httpResponses": 149,
+            "scope": "local-classic-smoke"
+          }
+        },
+        "commit": "16ba9049a58fee1a9285b00ec6468e04f1da65e2",
+        "sha256": "b448abb122fdab472e835cf97358a6828b05a4c23362d93df05522eeac0ac263",
+        "tree": "e39368d5ab04e6146dea5c74da4314f66cd03a30"
+      },
+      "manualVisual": {
+        "automatedPasses": 0,
+        "hosts": {
+          "native": {
+            "blocked": 0,
+            "humanVerdicts": {
+              "FAIL": 0,
+              "PASS": 0
+            },
+            "manual-required": 2,
+            "no-result": 5759,
+            "reviewed": 0
+          },
+          "node": {
+            "blocked": 0,
+            "humanVerdicts": {
+              "FAIL": 0,
+              "PASS": 0
+            },
+            "manual-required": 2,
+            "no-result": 5759,
+            "reviewed": 0
+          }
+        },
+        "kinds": {
+          "manual": {
+            "native": {
+              "blocked": 0,
+              "humanVerdicts": {
+                "FAIL": 0,
+                "PASS": 0
+              },
+              "manual-required": 1,
+              "no-result": 3046,
+              "reviewed": 0
+            },
+            "node": {
+              "blocked": 0,
+              "humanVerdicts": {
+                "FAIL": 0,
+                "PASS": 0
+              },
+              "manual-required": 1,
+              "no-result": 3046,
+              "reviewed": 0
+            }
+          },
+          "visual": {
+            "native": {
+              "blocked": 0,
+              "humanVerdicts": {
+                "FAIL": 0,
+                "PASS": 0
+              },
+              "manual-required": 1,
+              "no-result": 2713,
+              "reviewed": 0
+            },
+            "node": {
+              "blocked": 0,
+              "humanVerdicts": {
+                "FAIL": 0,
+                "PASS": 0
+              },
+              "manual-required": 1,
+              "no-result": 2713,
+              "reviewed": 0
+            }
+          }
+        },
+        "producer": {
+          "gitCommit": "3a6fc343dcdcb39cc084de1e0094431545646ce7",
+          "gitTree": "d66abf30c86e58dbd9e6f7babdea089322329a79"
+        }
+      },
+      "rowsSha256": "d4487a04d1751a53f3ef66fcb836a5dc76c266dc86d609266c328beeb5cc3b3c",
+      "test262": {
+        "exclusions": {
+          "AbstractModuleSource": 12,
+          "IsHTMLDDA": 42,
+          "agents": 112,
+          "blocking-mode": 9,
+          "harness-source": 43,
+          "host-gc": 15,
+          "raw-with-wrapper-harness": 32
+        },
+        "hosts": {
+          "native": {
+            "adapterPassRate": "17/24",
+            "attempted": 24,
+            "cohort": 53858,
+            "fail": 7,
+            "harness_setup": 0,
+            "pass": 17,
+            "selected": 26,
+            "semanticDenominator": 24,
+            "timeout": 0,
+            "unrun": 53834,
+            "unsupported": 2
+          },
+          "node": {
+            "adapterPassRate": "17/24",
+            "attempted": 24,
+            "cohort": 53858,
+            "fail": 7,
+            "harness_setup": 0,
+            "pass": 17,
+            "selected": 26,
+            "semanticDenominator": 24,
+            "timeout": 0,
+            "unrun": 53834,
+            "unsupported": 2
+          }
+        },
+        "ledgerSha256": "c7dfeba6b6cd4fa244aa5f1970e1eb90673ad1fe0a939a6877cf41b8fa8cedc6",
+        "modes": {
+          "module": 847,
+          "script": 52331,
+          "strict": 680
+        },
+        "planSha256": "37bed5adea85d457f319bb4b913da8b6b07346fb29949aa220ab06dabf4d1bf6",
+        "producer": "0ae208676c7f873c2ac437e8687960fcdc8be511",
+        "receipts": {
+          "native": "b52877d65c0b1bd4822ca3fc681f548ea8191e9b1c2df78f13753ee66645a1a4",
+          "node": "6d58c971c8b725a86aa227375d5487648403f1c6013463c04486299a582e9595"
+        },
+        "shards": 423,
+        "supported": 53593,
+        "unsupported": 265,
+        "vendor": "2e58f87d8350ad51224617a041c6e041d52f8444"
+      },
+      "wdspec": {
+        "bidi": "unsupported",
+        "families": {
+          "bidi": 438,
+          "classic": 253,
+          "infrastructure": 1,
+          "interoperability": 6
+        },
+        "passesPerHost": 0,
+        "runner": "unsupported",
+        "smoke": "test/webdriver-classic.mjs",
+        "unrunPerHost": 698
+      }
+    },
+    "206": {
+      "after": {
+        "hosts": {
+          "chromium": {
+            "assertions": {
+              "PASS": 62864,
+              "nonPass": 5475
+            },
+            "outcomes": {
+              "ERROR": 3,
+              "FAIL": 128,
+              "PASS": 42,
+              "TIMEOUT": 2
+            },
+            "passRate": "42/175",
+            "urls": 175,
+            "workerIdlPass": 800
+          },
+          "native": {
+            "assertions": {
+              "FAIL": 1182,
+              "NOTRUN": 4,
+              "PASS": 67247,
+              "TIMEOUT": 2
+            },
+            "outcomes": {
+              "ERROR": 3,
+              "FAIL": 124,
+              "PASS": 46,
+              "TIMEOUT": 2
+            },
+            "passRate": "46/175",
+            "urls": 175,
+            "workerIdlPass": 808
+          },
+          "node": {
+            "assertions": {
+              "FAIL": 1182,
+              "NOTRUN": 4,
+              "PASS": 67247,
+              "TIMEOUT": 2
+            },
+            "outcomes": {
+              "ERROR": 3,
+              "FAIL": 124,
+              "PASS": 46,
+              "TIMEOUT": 2
+            },
+            "passRate": "46/175",
+            "urls": 175,
+            "workerIdlPass": 808
+          }
+        },
+        "surfCommit": "af00b5ea366c2578664c4e3c4f3812d68ecca0e3"
+      },
+      "before": {
+        "hosts": {
+          "chromium": {
+            "assertions": {
+              "PASS": 62864,
+              "nonPass": 5475
+            },
+            "outcomes": {
+              "ERROR": 3,
+              "FAIL": 128,
+              "PASS": 42,
+              "TIMEOUT": 2
+            },
+            "passRate": "42/175",
+            "urls": 175,
+            "workerIdlPass": 800
+          },
+          "native": {
+            "assertions": {
+              "FAIL": 1249,
+              "NOTRUN": 4,
+              "PASS": 67180,
+              "TIMEOUT": 2
+            },
+            "outcomes": {
+              "ERROR": 3,
+              "FAIL": 127,
+              "PASS": 43,
+              "TIMEOUT": 2
+            },
+            "passRate": "43/175",
+            "urls": 175,
+            "workerIdlPass": 808
+          },
+          "node": {
+            "assertions": {
+              "FAIL": 1249,
+              "NOTRUN": 4,
+              "PASS": 67180,
+              "TIMEOUT": 2
+            },
+            "outcomes": {
+              "ERROR": 3,
+              "FAIL": 127,
+              "PASS": 43,
+              "TIMEOUT": 2
+            },
+            "passRate": "43/175",
+            "urls": 175,
+            "workerIdlPass": 808
+          }
+        },
+        "surfCommit": "fbc7dd47c153567bee01f4e9daaa7b09598d246e"
+      },
+      "namedHistory": 1368,
+      "originChecks": 19
+    }
+  },
+  "evidenceSha256": {
+    "print-ledger.md": "119926515533b708bc87db66a70c6d8e045ac00b181ec89c96f877e3f5b4c66c",
+    "print-reftest-differences.tsv": "1a03213bc224486fa6ceab3e985d5987569e9cb7fb5b66932562c27411daa217",
+    "wpt-206-assertions.tsv": "76df165db4cc64e704bbdf39d189f49c0f090ce0630d886594ae5ed0a87c3acf",
+    "wpt-206.md": "6c717970e567f65030cefebb373a2b0fab1aa2ab95ada2eb7afbd5526d5f653f",
+    "wpt-206.tsv": "91714b414b73617148ad32bbfb48d2898ee386611ec07d7178ad0622b0e41040",
+    "wpt-conformance/references.tsv": "f3147d9d20f15a6464cc9a90228b6af9287b7b2eafbd35cee81aaf4070434791",
+    "wpt-ledger-50996058917.json": "596d0d2f5aad52a49ba7b28be38c5cadc55d12729ceb245419968df4b6b181b3",
+    "wpt-non-automatic/manual-audit.json": "f03355d69d981755d9ff983cfae705b7453002565458ec961681252ce6bfd926",
+    "wpt-non-automatic/pilots.json": "b448abb122fdab472e835cf97358a6828b05a4c23362d93df05522eeac0ac263",
+    "wpt-non-automatic/summary.json": "2bf545ae5884cb0884d84c6b4cd6f0f7c7ccd7bce30d2e056b8473082d98c87d",
+    "wpt-shards-results.json": "7fff4ff57aa072aff85861e972ca5ac8e6348e9d9e824c3aaaec6b24e34e18e3",
+    "wpt-test262/native.json": "b52877d65c0b1bd4822ca3fc681f548ea8191e9b1c2df78f13753ee66645a1a4",
+    "wpt-test262/node.json": "6d58c971c8b725a86aa227375d5487648403f1c6013463c04486299a582e9595"
+  },
+  "hosts": {
+    "native": {
+      "coverage": "1715/133634",
+      "errorOnly": 4,
+      "exercised": 1715,
+      "primaryExercised": 1691,
+      "types": {
+        "aamtest": {
+          "errorOnly": 0,
+          "exercised": 0,
+          "unrun": 301,
+          "urls": 301,
+          "withResult": 0
+        },
+        "crashtest": {
+          "errorOnly": 0,
+          "exercised": 3,
+          "unrun": 2156,
+          "urls": 2159,
+          "withResult": 3
+        },
+        "manual": {
+          "errorOnly": 0,
+          "exercised": 0,
+          "unrun": 3047,
+          "urls": 3047,
+          "withResult": 0
+        },
+        "print-reftest": {
+          "errorOnly": 0,
+          "exercised": 455,
+          "unrun": 1,
+          "urls": 456,
+          "withResult": 455
+        },
+        "reftest": {
+          "errorOnly": 0,
+          "exercised": 470,
+          "unrun": 29199,
+          "urls": 29669,
+          "withResult": 470
+        },
+        "test262": {
+          "errorOnly": 0,
+          "exercised": 24,
+          "unrun": 53834,
+          "urls": 53858,
+          "withResult": 24
+        },
+        "testharness": {
+          "errorOnly": 4,
+          "exercised": 763,
+          "unrun": 39969,
+          "urls": 40732,
+          "withResult": 767
+        },
+        "visual": {
+          "errorOnly": 0,
+          "exercised": 0,
+          "unrun": 2714,
+          "urls": 2714,
+          "withResult": 0
+        },
+        "wdspec": {
+          "errorOnly": 0,
+          "exercised": 0,
+          "unrun": 698,
+          "urls": 698,
+          "withResult": 0
+        }
+      },
+      "unrun": 131919,
+      "withResult": 1719
+    },
+    "node": {
+      "coverage": "1743/133634",
+      "errorOnly": 3,
+      "exercised": 1743,
+      "primaryExercised": 1719,
+      "types": {
+        "aamtest": {
+          "errorOnly": 0,
+          "exercised": 0,
+          "unrun": 301,
+          "urls": 301,
+          "withResult": 0
+        },
+        "crashtest": {
+          "errorOnly": 0,
+          "exercised": 4,
+          "unrun": 2155,
+          "urls": 2159,
+          "withResult": 4
+        },
+        "manual": {
+          "errorOnly": 0,
+          "exercised": 0,
+          "unrun": 3047,
+          "urls": 3047,
+          "withResult": 0
+        },
+        "print-reftest": {
+          "errorOnly": 0,
+          "exercised": 455,
+          "unrun": 1,
+          "urls": 456,
+          "withResult": 455
+        },
+        "reftest": {
+          "errorOnly": 0,
+          "exercised": 470,
+          "unrun": 29199,
+          "urls": 29669,
+          "withResult": 470
+        },
+        "test262": {
+          "errorOnly": 0,
+          "exercised": 24,
+          "unrun": 53834,
+          "urls": 53858,
+          "withResult": 24
+        },
+        "testharness": {
+          "errorOnly": 3,
+          "exercised": 790,
+          "unrun": 39942,
+          "urls": 40732,
+          "withResult": 793
+        },
+        "visual": {
+          "errorOnly": 0,
+          "exercised": 0,
+          "unrun": 2714,
+          "urls": 2714,
+          "withResult": 0
+        },
+        "wdspec": {
+          "errorOnly": 0,
+          "exercised": 0,
+          "unrun": 698,
+          "urls": 698,
+          "withResult": 0
+        }
+      },
+      "unrun": 131891,
+      "withResult": 1746
+    }
+  },
+  "manifestSha256": "eafdc124a9e848c038ea79d281224b6189eb3ace8736a6077d58e754c482bfe4",
+  "partition": {
+    "gaps": 0,
+    "nonAutomatic": 60618,
+    "otherTypes": {
+      "aamtest": 301,
+      "manual": 3047,
+      "test262": 53858,
+      "visual": 2714,
+      "wdspec": 698
+    },
+    "overlap": 0,
+    "primary": 73016,
+    "primaryTypes": {
+      "crashtest": 2159,
+      "print-reftest": 456,
+      "reftest": 29669,
+      "testharness": 40732
+    },
+    "total": 133634
+  },
+  "runnerUrlsSha256": "78dcb7033c248b6805c9332ac9216b10be0bf183b6afdab0c66c4dfa009b6e21",
+  "scope": "historical URL union across builds, including Test262 adapter attempts",
+  "sourceFiles": 169235,
+  "version": 1,
+  "wpt": "ed5a113c628a2fe255aad1861b2b6e6c230b1817"
+}

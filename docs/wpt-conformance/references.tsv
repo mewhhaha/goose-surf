@@ -1,0 +1,7 @@
+url	links	node pixels	native pixels	chromium pixels
+/css/css-text-decor/text-decoration-skip-ink-003.html	==,!=	0,160	0,160	0,160
+/css/css-text-decor/text-decoration-skip-ink-upright-001.html	!=,!=	60,232	60,232	0,stopped
+/css/css-text-decor/text-decoration-skip-ink-upright-002.html	==,!=	0,160	0,160	160,stopped
+/css/css-text-decor/text-decoration-skip-ink-vertical-001.html	!=,!=	25,105	25,105	25,102
+/css/css-text-decor/text-decoration-skip-ink-vertical-002.html	==,!=	0,160	0,160	0,160
+/css/css-text-decor/text-underline-offset-scroll-001.html	==,!=	0,280	0,280	0,280
