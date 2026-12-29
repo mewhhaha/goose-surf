@@ -896,6 +896,61 @@ adds(G.Math, {
     }
     return out;
   };
+  // The native host gives the weights of texts, four numbers for each letter,
+  // so that two texts are compared here. A text of letters below U+0300 has the
+  // weights of its letters. Marks after that can join a letter, so other texts
+  // are weighed whole.
+  const learnWeights = s => {
+    const { sensitivity, numeric } = s.resolved;
+    const chars = Array.from({ length: 0x300 }, (_, i) => String.fromCharCode(i));
+    try {
+      return { chars: ask({ ...head(s), method: 'weigh', args: [chars] }), texts: new Map(), numeric,
+        accents: sensitivity !== 'base' && sensitivity !== 'case', cases: sensitivity !== 'base' && sensitivity !== 'accent' };
+    } catch { return null; }
+  };
+  const weigh = (s, f, text) => {
+    let w = f.texts.get(text);
+    if (w) return w;
+    w = [];
+    for (let i = 0; i < text.length; i++) {
+      const own = f.chars[text.charCodeAt(i)];
+      if (!own) { w = ask({ ...head(s), method: 'weigh', args: [[text]] })[0]; break; }
+      for (let k = 0; k < own.length; k++) w.push(own[k]);
+    }
+    if (f.texts.size >= 2000) f.texts.clear();
+    if (text.length <= 100) f.texts.set(text, w);
+    return w;
+  };
+  // The same steps as collate in src/ks_intl.goose. The four numbers are the
+  // letter, its accent, its case and the value of a digit, or -1.
+  const compareWeights = (f, a, b) => {
+    let i = 0, j = 0, accent = 0, variant = 0;
+    while (i < a.length && j < b.length) {
+      if (f.numeric && a[i + 3] >= 0 && b[j + 3] >= 0) {
+        while (a[i + 3] === 0) i += 4;
+        while (b[j + 3] === 0) j += 4;
+        let diff = 0;
+        while (a[i + 3] >= 0 && b[j + 3] >= 0) { diff ||= a[i + 3] - b[j + 3]; i += 4; j += 4; }
+        if (a[i + 3] >= 0) return 1;
+        if (b[j + 3] >= 0) return -1;
+        if (diff) return Math.sign(diff);
+        continue;
+      }
+      if (a[i] !== b[j]) return a[i] < b[j] ? -1 : 1;
+      accent ||= a[i + 1] - b[j + 1];
+      variant ||= a[i + 2] - b[j + 2];
+      i += 4; j += 4;
+    }
+    if (i < a.length) return 1;
+    if (j < b.length) return -1;
+    return Math.sign(f.accents && accent || f.cases && variant || 0);
+  };
+  const compareTexts = (s, a, b) => {
+    const m = s.shared;
+    // The weights of all letters pay off after a few comparisons.
+    if (m.known === undefined && m.memo.size >= 8) m.known = learnWeights(s);
+    return m.known ? compareWeights(m.known, weigh(s, m.known, a), weigh(s, m.known, b)) : run(s, 'compare', [a, b]);
+  };
   // Formats alike share what they worked out.
   const shared = new Map();
   const sharedOf = s => {
@@ -1060,7 +1115,7 @@ adds(G.Math, {
     formatRangeToParts(a, b) { return dateFormatRange(stateOf(this, 'DateTimeFormat'), 'formatRangeToParts', a, b); },
   }, bound('DateTimeFormat', 'format', s => v => dateFormatOne(s, 'format', v)), 'format'));
   const Collator = define('Collator', true, withGetter({}, bound('Collator', 'compare', s => {
-    const compare = (a, b) => run(s, 'compare', [str(a), str(b)]);
+    const compare = (a, b) => compareTexts(s, str(a), str(b));
     Object.defineProperty(compare, 'name', { value: '', configurable: true });
     $.collatorSort(compare, items => ask({ ...head(s), method: 'order', args: [items] }));
     return compare;

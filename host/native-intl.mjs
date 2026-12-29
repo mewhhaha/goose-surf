@@ -498,7 +498,7 @@ export function nativeIntl({cls, method, locales = [], options = {}, args = []},
       o.sensitivity = choice('sensitivity', ['base','accent','case','variant'], 'variant');
       if (options.ignorePunctuation !== undefined) o.ignorePunctuation = !!options.ignorePunctuation;
       if (resolved) return {value:call('collatorOptions', locale, o)};
-      if (method === 'order') return {value:call('order', locale, o, arg)};
+      if (method === 'order' || method === 'weigh') return {value:call(method, locale, o, arg)};
       if (method === 'compare') return run('compare');
     } else if (cls === 'Segmenter') {
       o.granularity = choice('granularity',['grapheme','word','sentence'],'grapheme');

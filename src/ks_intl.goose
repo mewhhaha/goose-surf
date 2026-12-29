@@ -767,7 +767,7 @@ fn operate(req: json::Node?, wrapped: bool, out: u8[>..]&) -> bool {
     if !valid && has("compare displayName currencyDigits relative date dateRange number numberRange select pluralRange",op) { return false; }
     if !valid_end && has("compare relative dateRange numberRange pluralRange",op) { return false; }
     if has("number numbers numberRange select pluralRange pluralCategories",op) { return numbers(op,tag,o,arg,b,out); }
-    if has("compare order collatorOptions",op) { return collation(op,tag,o,arg,b,out); }
+    if has("compare order weigh collatorOptions",op) { return collation(op,tag,o,arg,b,out); }
     if op == "list" { return list_format(tag,o,arg,out); }
     if op == "relative" { return relative(tag,o,a,b,out); }
     if op == "displayName" { return display_name(tag,o,a,out); }
@@ -1924,6 +1924,21 @@ fn collation(op: const u8[:], tag: const u8[:], o: json::Node?, arg: json::Node?
     }
     let strings,ok = string_list(arg,8192);
     if !ok || strings.len == 0 { return false; }
+    if op == "weigh" {
+        for i in strings.len {
+            if i == 0 { out.push('['); } else { out.append("],"); }
+            out.push('[');
+            data.clear();
+            weights(strings[i],table,ignore,upper,sensitivity,key[..],data);
+            for j in data.len {
+                if j > 0 { out.push(','); }
+                let w = data[j];
+                format(out,w.primary,",",w.accent,",",w.variant,",",w.digit);
+            }
+        }
+        out.append("]]");
+        return true;
+    }
     var spans: Span[>..] = [];
     var order: i64[>..] = [];
     for i in strings.len {

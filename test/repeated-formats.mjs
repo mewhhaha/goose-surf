@@ -1,5 +1,5 @@
-// Prices and dates for a language are asked of the host a few times, and then put together in the
-// page. They must read the same as when the host is asked for each one.
+// Prices, dates and comparisons for a language are asked of the host a few times, and then put
+// together in the page. They must read the same as when the host is asked for each one.
 // KS_HOST names a native host; without it the Node host runs.
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
@@ -90,6 +90,20 @@ function dates() {
   return wrong;
 }
 
+// An array sorted with a collator's own function is sorted by the host at once.
+function orders() {
+  const words = ['Öster', 'ada', 'Ada', 'àda', 'Zeus', 'Ånd', 'aend', 'ärger', 'arger', 'Straße', 'Strasse', 'e\u0301', 'é', 'e', 'z\u0327a', 'Олег', 'Ёлка', 'елка', 'きん', '李', '𐐒',
+    'file 10', 'file 9', 'file 009', 'file-9', 'file', '', ' ', '10', '٢', '2', 'a b', 'a-b', 'ab', 'İ', 'i', 'ı', 'I', 'œuf', 'oeuf', '\u00ada', '1½', '①', 'ch', 'cz', '\ud800', 'x\0y'];
+  const wrong = [];
+  for (const [locale, options] of [['en'], ['de-u-co-phonebk', {numeric: true}], ['sv'], ['tr'], ['da'], ['th'], ['en', {sensitivity: 'base'}], ['en', {sensitivity: 'accent', numeric: true}],
+    ['de', {sensitivity: 'case'}], ['en', {caseFirst: 'upper'}], ['fr', {ignorePunctuation: true, usage: 'search'}]]) {
+    const right = words.slice().sort(new Intl.Collator(locale, options).compare);
+    const seen = words.slice().sort((a, b) => a.localeCompare(b, locale, options));
+    if (JSON.stringify(seen) !== JSON.stringify(right)) wrong.push([locale, options, seen, right]);
+  }
+  return wrong;
+}
+
 try {
   const [line] = await once(host.stdout, 'data');
   const browser = await chromium.connectOverCDP(/ws:\S+/.exec(String(line))[0]);
@@ -110,8 +124,10 @@ try {
   if (native) {
     const zoned = await questions(() => { for (let i = 0; i < 2000; i++) new Date(16e11 + i * 864e5).toLocaleDateString('de', {timeZone: 'Europe/Paris'}); });
     assert(zoned < 120, `${zoned} questions for 2,000 dates in a time zone`);
+    const names = await questions(() => { Array.from({length: 400}, (_, i) => 'é' + i * 7919 % 1000).sort((a, b) => a.localeCompare(b)); });
+    assert(names < 50, `${names} questions for sorting 400 names`);
   }
-  for (const check of [numbers, dates]) assert.deepEqual(await page.evaluate(check), [], check.name);
+  for (const check of [numbers, dates, orders]) assert.deepEqual(await page.evaluate(check), [], check.name);
   await browser.close();
   console.log('ok repeated formats', {prices, days});
 } finally {

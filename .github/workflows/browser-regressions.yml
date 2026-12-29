@@ -276,7 +276,7 @@ jobs:
           KS_HOST= timeout 60s node test/long-repeats.mjs
           KS_HOST=out/ks-serve timeout 60s node test/long-repeats.mjs
       - &repeated_formats
-        name: Check repeated prices and dates for a language on both hosts
+        name: Check repeated prices, dates and comparisons for a language on both hosts
         env:
           KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
         run: |
