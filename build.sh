@@ -47,17 +47,20 @@ build_phase "goose-to-wasm/scene" "$goosew" src/scene_host.goose \
   --target wasm-direct --wasm-fixed-regions --wasm-max-pages 2048 -O2 -o out/scene.wasm
 python3 tools/scene-wasm.py out/scene.wasm out/assets/scene_host.wasm
 
-cp fonts/*.ttf out/assets/fonts/
+rm -f out/assets/fonts/*.ttf out/assets/fonts/*.ttf.lz4
+python3 -B tools/pack-assets.py --fonts fonts out/assets/fonts
 cp host/encoding-indexes.bin host/ENCODING-LICENSE host/UNICODE-LICENSE out/assets/
-cp src/editing/commands.js out/assets/editing.js
+python3 -B tools/minify-js.py src/editing/commands.js out/assets/editing.js
 
-# Combine web platform prelude.
-sed 's/^export //' host/cache-store.mjs > out/assets/web.js
-cat src/web/*.js >> out/assets/web.js
+# Combine web platform prelude (strip comments and redundant whitespace).
+{ sed 's/^export //' host/cache-store.mjs; cat src/web/*.js; } | python3 -B tools/minify-js.py > out/assets/web.js
 if command -v node >/dev/null; then
   cp out/assets/web.js out/web.cjs
   node --check out/web.cjs
   rm out/web.cjs
+  cp out/assets/editing.js out/editing.cjs
+  node --check out/editing.cjs
+  rm out/editing.cjs
 fi
 
 # Build pure-Goose ks-engine (Wasm64 sparse stacks + pure-Goose Linux syscall host).
@@ -103,11 +106,16 @@ record_snapshot ks-engine web --record-prelude --embed
 
 # Build pure-Goose ks-serve native CDP host.
 if [[ "${KS_NATIVE_HOST:-auto}" != 0 ]]; then
-  python3 tools/bundle-host.py > out/assets/host.js
+  python3 -B tools/bundle-host.py > out/assets/host.js
+  if command -v node >/dev/null; then
+    cp out/assets/host.js out/host.cjs
+    node --check out/host.cjs
+    rm out/host.cjs
+  fi
   # The limits in src/ks_host_io.goose and src/ks_host.goose count on 4G.
   build_phase "goose-to-wasm/ks-serve" "$goosew" src/ks_host.goose \
     --target wasm-direct --wasm-memory64 --wasm-sparse-stacks --wasm-stack-reserve 4G \
-    --wasm-bundled-host -O2 -o out/ks-serve.wasm
+    --wasm-bundled-host --wasm-outline -O2 -o out/ks-serve.wasm
   build_phase "wtime-aot/ks-serve" "$wtime/wtime-aot" out/ks-serve.wasm \
     --backend x64 --target-cpu x86-64-v3 --host out/ks-linux-host.wasm -o out/ks-serve.new
   mv out/ks-serve.new out/ks-serve

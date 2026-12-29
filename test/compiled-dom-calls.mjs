@@ -14,8 +14,8 @@ const host = spawn(native || process.execPath, [...(native ? [] : ['host/ks-serv
   {stdio: ['ignore', 'pipe', 'inherit']});
 const exited = once(host, 'exit');
 
-// Only functions without closures and `try` are compiled, after eight calls or
-// long loops. So each loop below idles first, and leaves the rest to functions outside.
+// Code is compiled after eight calls or a long loop. So each loop below idles
+// first, and leaves the rest to functions outside.
 const changes = () => {
   const main = document.body.appendChild(document.createElement('main'));
   const fresh = () => main.appendChild(document.createElement('div'));
@@ -71,7 +71,7 @@ const changes = () => {
   run('a frame', () => { const frame = document.createElement('iframe'); main.append(frame); node = frame.contentDocument.body.appendChild(frame.contentDocument.createElement('div')); },
     () => { node = document.querySelector('iframe').contentDocument.body.lastChild; });
   document.querySelector('iframe').remove();
-  // From here on some of the engine's built-ins have copies for its own scripts.
+  // From here on some of the engine's built-ins have copies, which turns the short ways off.
   run('a setter on the prototype', ...patch(Element.prototype, 'className', was => ({get: was.get, set(v) { note('proto', v); was.set.call(this, v + '!'); }})));
   run('a setter that is gone', ...patch(Element.prototype, 'id', was => ({get: was.get, set: undefined})));
   run('a method on the prototype', ...patch(Node.prototype, 'appendChild', was => ({value(n) { note('append', n.nodeName); return was.value.call(this, n); }})));
@@ -171,6 +171,19 @@ try {
   });
   console.log(`12,000 DOM calls take ${shallow.toFixed(1)} ms, and ${deep.toFixed(1)} ms under 200 functions`);
   assert.ok(deep < shallow * 4, 'what a DOM call costs grows with the functions that are running');
+
+  // A page that changes one built-in keeps the host's own operations for the others.
+  ({page} = await open(false));
+  const {before, after} = await page.evaluate(() => {
+    const main = document.body.appendChild(document.createElement('main'));
+    function fill() { for (let i = 0; i < 1000; i++) { const row = document.createElement('p'); row.setAttribute('title', 't'); main.append(row); } }
+    const best = () => { let least = Infinity; for (let i = 0; i < 15; i++) { main.textContent = ''; const t = performance.now(); fill(); least = Math.min(least, performance.now() - t); } return least; };
+    const before = best(), {appendChild} = Node.prototype;
+    Node.prototype.appendChild = function(node) { return appendChild.call(this, node); };
+    return {before, after: best()};
+  });
+  console.log(`1,000 rows take ${before.toFixed(1)} ms, and ${after.toFixed(1)} ms after a change to appendChild`);
+  assert.ok(after < before * 4, 'a changed built-in makes other DOM calls slow');
   await browser.close();
   console.log('Compiled DOM calls passed');
 } finally {
