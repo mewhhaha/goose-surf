@@ -175,6 +175,8 @@ fn touch_shown(es: Es&) {
     es.render_tree = es.dom_ver;
     es.sd_full = true;
 }
+// What SVG images show may have changed: paint them again.
+fn drawings_drop(es: Es&) { es.drawn.clear(); es.drawn_of.clear(); es.drawn_rgba.clear(); }
 // The same, but no more than styles can be different.
 fn touch_styles(es: Es&) {
     touch_shown(es);

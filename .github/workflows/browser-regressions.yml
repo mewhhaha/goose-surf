@@ -266,6 +266,20 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/svg-layers.mjs
           KS_HOST=out/ks-serve timeout 60s node test/svg-layers.mjs
+      - &svg_file_text
+        name: Check how the text of SVG files is read on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/svg-file-text.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/svg-file-text.mjs
+      - &kept_drawings
+        name: Check the kept pixels of SVG files on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/kept-drawings.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/kept-drawings.mjs
       - &repeated_svg
         name: Check where the tiles of repeated SVG backgrounds start on both hosts
         env:
@@ -2820,6 +2834,8 @@ jobs:
       - *adopter_lifetime
       - *scene_stream
       - *svg_layers
+      - *svg_file_text
+      - *kept_drawings
       - *repeated_svg
       - *attribute_places
       - *attribute_names
