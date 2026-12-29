@@ -1863,25 +1863,49 @@ fn sel_form_owner(es: Es&, n: i64) -> i64 {
     while p >= 0 && !is_el(es, p, A_FORM) { p = es.nodes[p].parent; }
     return p;
 }
+// The place in es.radios of the first radio button in the group of n, or -1.
+// Groups hold for their whole tree until one of its controls changes form, name
+// or type, so they are all collected at once.
+fn radio_group(es: Es&, n: i64) -> i64 {
+    if es.radio_ver != es.form_ver {
+        es.radios.resize(0); es.radio_at.clear(); es.radio_roots.clear();
+        es.radio_ver = es.form_ver;
+    }
+    let root = node_root(es, n);
+    if !es.radio_roots.contains(root) {
+        es.radio_roots.insert(root, true);
+        var groups = dictionary<i64, i64> {};
+        var c = root;
+        while c >= 0 {
+            if is_el(es, c, A_INPUT_TAG) && input_type_is(es, c, "radio") {
+                let name = attr_get(es, c, A_NAME_ATTR);
+                if name >= 0 && es.strs[name].len > 0 {
+                    let key = (sel_form_owner(es, c) + 1) << 32 | intern(es, name);
+                    let at = es.radios.len;
+                    let first = dict_or(groups, key, at);
+                    es.radios.push(Radio { node: c, first: first, last: at });
+                    if first == at { groups.insert(key, at); }
+                    else { es.radios[es.radios[first].last].next = at; es.radios[first].last = at; }
+                    es.radio_at.insert(c, at);
+                }
+            }
+            c = node_next(es, c, root);
+        }
+    }
+    let at = dict_or(es.radio_at, n, -1);
+    return if at < 0 { -1 } else { es.radios[at].first };
+}
 // A radio's group can change without a value edit (insertion, moving a
 // control, changing a form owner). Resolve the group at selector time.
 fn sel_radio_missing(es: Es&, n: i64) -> bool {
     if (es.nodes[n].state & NS_CHECKED) != 0 { return false; }
-    let name = attr_get(es, n, A_NAME_ATTR);
-    var required = attr_has(es, n, A_REQUIRED);
-    if name < 0 || es.strs[name].len == 0 { return false; }
-    let root = node_root(es, n);
-    let form = sel_form_owner(es, n);
-    var c = node_next(es, root, root);
-    while c >= 0 {
-        if c != n && is_el(es, c, A_INPUT_TAG) && input_type_is(es, c, "radio") {
-            let other = attr_get(es, c, A_NAME_ATTR);
-            if other >= 0 && str_eq(es, other, name) && sel_form_owner(es, c) == form {
-                if (es.nodes[c].state & NS_CHECKED) != 0 { return false; }
-                if attr_has(es, c, A_REQUIRED) { required = true; }
-            }
-        }
-        c = node_next(es, c, root);
+    var required = false;
+    var at = radio_group(es, n);
+    while at >= 0 {
+        let c = es.radios[at].node;
+        if (es.nodes[c].state & NS_CHECKED) != 0 { return false; }
+        if attr_has(es, c, A_REQUIRED) { required = true; }
+        at = es.radios[at].next;
     }
     return required;
 }

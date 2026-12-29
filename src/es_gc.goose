@@ -2234,6 +2234,7 @@ fn gc_dom(es: Es&) {
             }
         }
         if es.nodes[i].kind == NK_DOCUMENT { for k in es.web_fonts.len { if es.web_fonts[k].realm == -2 - i { es.web_fonts[k].live = false; } } }
+        es.radio_ver = -1;
         es.nodes[i] = DNode { kind: 0, next: es.free_node as i32 };
         es.free_node = i;
         if d.sdirty != 0 { es.sd_full = true; }
