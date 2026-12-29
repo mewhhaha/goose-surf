@@ -7265,6 +7265,7 @@ fn cached_pseudo_style(es: Es&, st: i64, n: i64, name: i64) -> i64 {
     if had >= 0 { return had; }
     let ps = style_pseudo(es, st, n, name, true);
     es.style_pes.insert(key, ps);
+    es.styles[st].asked = true;
     return ps;
 }
 fn style_of(es: Es&, n: i64, pe: i64) -> i64 {
