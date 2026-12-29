@@ -4535,12 +4535,17 @@ fn lay_put(es: Es&, b: i64, memo: i32) {
 fn lay_known(es: Es&, b: i64, want: const LayMemo&, again: bool, before: bool) -> bool {
     var at = es.lay_last[b] as i64;
     var tries: i64 = 0;
+    // What is in a box gets a height to go by when the box begins to skip it.
+    // That is all the same to a block that never asked for one.
+    let up: i64 = es.boxes[b].parent;
+    let heightless = before && es.keeping && want.bh == -1.0 && want.cbh >= 0.0 && es.boxes[b].kind == BX_BLOCK && b < es.lay_in.len && up >= 0 && skipped_inside(es, up);
     while at >= 0 && tries < 64 {
         let m = es.lay_memos[at];
-        if (if at >= es.lay_pass0 { again } else { before }) && m.bw == want.bw && m.bh == want.bh && m.cbh == want.cbh && m.ih == want.ih && m.known == want.known && m.around == want.around && m.turn == want.turn && m.zero == want.zero && same_edges(m.edges, want.edges) {
+        let same = m.cbh == want.cbh && m.ih == want.ih || heightless && !m.pct && m.cbh == -1.0 && m.ih == -1.0 && es.lay_in[b] == at;
+        if (if at >= es.lay_pass0 { again } else { before }) && m.bw == want.bw && m.bh == want.bh && same && m.known == want.known && m.around == want.around && m.turn == want.turn && m.zero == want.zero && same_edges(m.edges, want.edges) {
             es.boxes[b].w = m.bw; es.boxes[b].h = m.h;
             bx_set_b0(es, b, m.b0); bx_set_b1(es, b, m.b1); bx_set_mbos(es, b, m.mbo, m.mb_neg); bx_set_cdy(es, b, m.cdy); bx_set_cont(es, b, m.cont);
-            bx_set_lw(es, b, m.bw); bx_set_lh(es, b, m.bh); bx_set_lc(es, b, m.cbh);
+            bx_set_lw(es, b, m.bw); bx_set_lh(es, b, m.bh); bx_set_lc(es, b, want.cbh);
             es.boxes[b].pct = m.pct;
             if m.pct { es.pct_miss += 1; }
             es.boxes[b].laid = es.lay_gen;
