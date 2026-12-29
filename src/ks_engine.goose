@@ -297,7 +297,7 @@ fn heap_slots(es: const Es&) -> i64 {
         (es.seed_refs.len + es.seed_pins.len + es.script_literals.len + es.sel_names.len) * 8 +
         objs_len(es) * 85 + props_len(es) * 17 + accessors_len(es) * 8 +
         (els_len(es) + env_vals_len(es) + es.consts.len) * 8 + envs_len(es) * 12 +
-        es.maptabs.len * 12 + mapents_len(es) * 29 + strs_len(es) * 30 +
+        es.maptabs.len * 12 + mapents_len(es) * 29 + strs_len(es) * 30 + bigs_used(es) * 16 + es.big_limbs.len * 4 +
         es.units.len * 2 + es.bytes.len + es.src.len + es.code.len * 2 + (es.wide_code.len + es.wide_base.len + es.script_refs.len) * 4;
 }
 fn heap_used(es: const Es&) -> i64 {
@@ -631,9 +631,10 @@ fn main() {
             let prev_units = es.units.len;
             let prev_strs = es.strs.len;
             let prev_syms = es.syms.len;
+            let prev_bigs = es.bigs.len;
             let seed_slot = place_new(es, true);
             let _seed_r = realm_new(es, seed_slot);
-            if !prelude_append_seed(es, prev_units, prev_strs, prev_syms, sec3) ||
+            if !prelude_append_seed(es, prev_units, prev_strs, prev_syms, prev_bigs, sec3) ||
                !write_program(false, web_bytes[..], sec0[..], sec1[..], sec2[..], sec3[..]) {
                 write_stderr("cannot record prelude seed\n");
             }
@@ -695,6 +696,9 @@ fn main() {
         es.gc_base_env_vals = es.env_vals.len;
         es.gc_base_maptabs = es.maptabs.len;
         es.gc_base_mapents = es.mapents.len;
+        es.gc_base_bigs = es.bigs.len;
+        es.big_free = -1;
+        es.big_holes = 0;
         es.map_rehashed = false;
     }
     es.heap_initial = heap_slots(es);
