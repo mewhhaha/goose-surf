@@ -827,6 +827,19 @@ fn incoming_latin1(es: Es&) -> Val {
     copy_payload_u16(es.units[start..start + n]);
     return v_str(js_tail(es, start));
 }
+// A line and the bytes behind it.
+fn incoming_raw(es: Es&) -> Val, Val {
+    let nl = position(cur_payload[..], '\n');
+    var start = es.units.len;
+    utf8_to_units(es.units, cur_payload[..nl]);
+    let line = v_str(js_tail(es, start));
+    let raw = cur_payload[nl + 1..];
+    start = es.units.len;
+    es.units.resize(start + raw.len, 0);
+    let to = es.units[start..start + raw.len];
+    for b, i in raw { to[i] = b as u16; }
+    return line, v_str(js_tail(es, start));
+}
 fn host_append_json_str(es: const Es&, sid: i64, out: u8[>..]&, quote: bool) -> bool {
     let s = es.strs[sid];
     let st: i64 = s.start;
@@ -871,7 +884,8 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
     let op = arg(es, ab, argc, 0).n as! i64;
     let channel = arg(es, ab, argc, 1).n as! i64;
     let data = arg(es, ab, argc, 2);
-    if es.units.len > EVENT_UNITS_MAX && (op == 15 || data.k == VK_STR && es.strs[data.r].len >= 65536) {
+    let large = if op == 8 && argc > 3 { arg(es, ab, argc, 3) } else { data }; // an upload has a short head
+    if es.units.len > EVENT_UNITS_MAX && (op == 15 || large.k == VK_STR && es.strs[large.r].len >= 65536) {
         end_sender();
         throw_range(es, "The message needs too much memory");
         return v_undef(), false;
@@ -1125,7 +1139,7 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
     }
     host_out_buf.clear();
     if data.k == VK_STR {
-        if (op == 37 && (channel & 2) != 0) || op == 39 || op == 13 || op == 18 || op == 35 && argc > 3 {
+        if (op == 37 && (channel & 2) != 0) || op == 39 || op == 13 || op == 18 || (op == 8 || op == 35) && argc > 3 {
             str_utf8(es, data.r, host_out_buf);
             host_out_buf.push(10);
             let raw = arg(es, ab, argc, 3);
@@ -1289,10 +1303,15 @@ fn main() {
             // The heap check above predates this event. Finish large messages
             // separately so their temporary text is released before the next one.
             collect = payload_size() >= LARGE_MIN || (ev_taken >= EVENTS_COLLECT && litter);
-            let msg = if kind == 11 || kind == 17 || kind == 19 { incoming_latin1(es) }
+            var msg = v_undef();
+            var raw = v_undef();
+            if kind == 21 { msg, raw = incoming_raw(es); }
+            else {
+                msg = if kind == 11 || kind == 17 || kind == 19 { incoming_latin1(es) }
                       else if kind == 2 || kind == 4 || kind == 6 { incoming_json(es, kind) }
                       else { incoming(es) };
-            let result, success = call3(es, dispatch, v_undef(), v_int(kind), v_int(event_id()), msg);
+            }
+            let result, success = call4(es, dispatch, v_undef(), v_int(kind), v_int(event_id()), msg, raw);
             if !success { let e = es.exc; host_report(es, e); }
             run_microtasks(es);
             burst += 1;
