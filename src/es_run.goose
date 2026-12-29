@@ -36,8 +36,25 @@ fn compile_source(es: Es&, start: i64, end: i64, async_top: bool) -> i64 {
         es.syntax_error = es.exc.r;
         return -1;
     }
-    if !async_top && !c.has_template_site && !c.once && !own_names { es.scripts[es.scripts.len - 1].entry = t; }
+    if c.has_template_site { note_sites(es, t); }
+    if !async_top && !c.once && !own_names { es.scripts[es.scripts.len - 1].entry = t; }
     return t;
+}
+
+// Tagged templates get their objects per realm and place in the code, and
+// new ones each time a text runs. So code that has some can run once in each
+// realm. A site at its first instruction, which is never a real one, says that
+// it did, and moves and goes with the others.
+fn sites_ran(es: const Es&, t: i64) -> bool {
+    if (es.tmpls[t].flags & TF_SITES) == 0 { return false; }
+    return es.host_obj_cache.contains((world_realm(es.compile_world) << 36) + es.tmpls[t].code_start + 7000000000000);
+}
+fn note_sites(es: Es&, t: i64) {
+    let realm = world_realm(es.compile_world);
+    let pc: i64 = es.tmpls[t].code_start;
+    es.tmpls[t].flags = es.tmpls[t].flags | (TF_SITES as! u16);
+    es.gc_templates.push(TemplateSite { pc: pc, obj: -1, realm: realm });
+    es.host_obj_cache.insert((realm << 36) + pc + 7000000000000, -1);
 }
 
 // Automation installs the same setup scripts in every child document.
@@ -60,7 +77,8 @@ fn compile_repeated(es: Es&, start: i64, end: i64) -> i64 {
             if es.src[file.start..file.end] != es.src[start..end] { continue; }
             let url = source_url(es, start, end);
             if file.url != url && (file.url < 0 || url < 0 || !str_eq(es, file.url, url)) { continue; }
-            if es.redeclare || (es.eval_code && script_owns_names(es, unit.entry)) || !script_fits(es, unit.entry, es.compile_world) { continue; }
+            if es.redeclare || (es.eval_code && script_owns_names(es, unit.entry)) || !script_fits(es, unit.entry, es.compile_world) || sites_ran(es, unit.entry) { continue; }
+            if (es.tmpls[unit.entry].flags & TF_SITES) != 0 { note_sites(es, unit.entry); }
             es.src.resize(start);
             es.src_url = -1;
             es.src_line = 1;
