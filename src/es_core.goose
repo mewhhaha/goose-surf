@@ -1333,6 +1333,48 @@ struct KeptView {
     sd_full: bool = true, struct_dirty: bool = true,
     asks: ViewAsks = ViewAsks {},
 }
+struct NodeLook { node: i64, style: i32, box: i32, told: i32, dirty: u8 }
+// The styles and boxes of a document that isn't shown, under the names that
+// those of the one shown have in Es. Whatever style_all and layout_pass reset and a
+// later partial pass, layout or paint reads belongs in here.
+root struct AwayView {
+    looks: NodeLook[>..] = [], layers: CssLayer[>..] = [],
+    // styles
+    styles: Style[>..] = [], style_ext: StyleExtra[>..] = [], fit_styles: dictionary<i64, i64> = dictionary<i64, i64> {},
+    motion_values: MotionValue[>..] = [], cvals: CVal[>..] = [], cvars: CssVar[>..] = [], root_vars: i64 = -1,
+    root_var_at: dictionary<i64, i64> = dictionary<i64, i64> {}, style_pes: dictionary<i64, i64> = dictionary<i64, i64> {},
+    shared_at: dictionary<i64, i64> = dictionary<i64, i64> {}, shared_styles: SharedStyle[>..] = [], shared_rules: i64[>..] = [],
+    shared_hints: CssHint[>..] = [], caps_st: dictionary<i64, i64> = dictionary<i64, i64> {},
+    group_caption_styles: dictionary<i64, i64> = dictionary<i64, i64> {}, feat_of: dictionary<i64, i64> = dictionary<i64, i64> {},
+    feats_used: bool = false, font_axes: dictionary<i64, FontAxes> = dictionary<i64, FontAxes> {}, css_moving: i64[>..] = [],
+    css_easing: i64[>..] = [], css_discrete: bool = false, root_fs: f64 = 0.0, root_st: i64 = -1, font_unit_used: bool = false, inh_used0: u64 = 0,
+    inh_used1: u64 = 0, inh_used2: u64 = 0, inh_used3: u64 = 0, has_zoom: bool = false, kept_fast_mask: i64 = -1, has_vt_rule: bool = false,
+    page_night: i64 = -1, sd_nodes: i64[>..] = [], sd_styles: i64 = -1, sd_cvals: i64 = -1, told_vars: CssVar[>..] = [], told_styles: Style[>..] = [],
+    told_pseudo: dictionary<i64, i64> = dictionary<i64, i64> {}, css_told: bool = false, told_same_arena: bool = false, told_changed: i32[>..] = [],
+    // the rules they come from
+    act: ActRule[>..] = [], named_use: i64[>..] = [], named_roots: i64[>..] = [], reg_use: i64[>..] = [], func_use: i64[>..] = [],
+    func_roots: i64[>..] = [], keyframes: dictionary<i64, i64> = dictionary<i64, i64> {}, cstyles: dictionary<i64, i64> = dictionary<i64, i64> {},
+    cst: CounterStyle[>..] = [], cst_at: dictionary<i64, i64> = dictionary<i64, i64> {}, cst_syms: CounterSym[>..] = [],
+    cst_ranges: CounterRange[>..] = [], cst_text: u16[>..] = [], try_rules: dictionary<i64, i64> = dictionary<i64, i64> {},
+    funcs: dictionary<i64, i64> = dictionary<i64, i64> {}, named_at: dictionary<i64, i64> = dictionary<i64, i64> {},
+    font_values: dictionary<i64, i64> = dictionary<i64, i64> {}, layer_colors: dictionary<i64, i64> = dictionary<i64, i64> {}, regs: CssReg[>..] = [],
+    reg_at: dictionary<i64, i64> = dictionary<i64, i64> {},
+    // boxes
+    root_box: i64 = -1, boxes: LBox[>..] = [], b_edges: BoxEdges[>..] = [], b_lay: BoxLay[>..] = [], b_ext: BoxExt[>..] = [], frags: Frag[>..] = [],
+    ruby_lines: RubyLine[>..] = [], ruby_atoms: i32[>..] = [], overflow_cuts: TextCut[>..] = [], ltext: u16[>..] = [], tinfo: TInfo[>..] = [],
+    subs: SubGrid[>..] = [], sub_at: f64[>..] = [], tcells: GItem[>..] = [], trows: i64[>..] = [], tcols: i64[>..] = [], tedge: TEdge[>..] = [],
+    tlines: f64[>..] = [], tc: TCol[>..] = [], col_lines: ColLine[>..] = [], col_atoms: i64[>..] = [], col_runs: ColRun[>..] = [],
+    slices: Slice[>..] = [], ginfo: GInfo[>..] = [], gsz: f64[>..] = [], gabs: GAbs[>..] = [], gap_boxes: GapBox[>..] = [], gap_edges: f64[>..] = [],
+    gap_cells: u8[>..] = [], pseudo_boxes: dictionary<i64, i64> = dictionary<i64, i64> {}, tops_shown: dictionary<i64, i64> = dictionary<i64, i64> {},
+    quirks: bool = false, flow_node: i64 = -1, flow_base: i64 = -1, flow_edit: i64 = -1, flow_inline: bool = false, flow_checked: bool = false,
+    flow_frags: i64 = -1, flow_text: i64 = -1, placement_pending: bool = false,
+    // and where they are
+    clips: Clip[>..] = [], tforms: TForm[>..] = [], form3: Form3[>..] = [], cut_forms: bool = false, doc_w: f64 = 0.0, doc_h: f64 = 0.0,
+    doc_back: bool = false, doc_up: bool = false, icb: Rect = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, ext_l: f64 = 0.0, ext_t: f64 = 0.0,
+    ext_tf: i64 = -1, placed_absolute: bool = false, placed_fixed: FixedBox[>..] = [], anchor_frags: i64[>..] = [],
+    escaped_extents: ScrollExtent[>..] = [], loose_reach: LooseReach[>..] = [], reach_odd: bool = false, reach_back: bool = false, reach_x: f64 = 0.0,
+    reach_y: f64 = 0.0, saw_sticky: bool = false,
+}
 root struct Es {
     // Whether the last picture that was read is animated.
     img_moves: bool = false,
@@ -2014,6 +2056,7 @@ root struct Es {
     // layout
     layout_ver: i64 = -1,
     left_view: KeptView = KeptView {}, // while es.styles, es.boxes and so on are still of another document than the one shown
+    away_view: KeptView = KeptView {}, // whose those in ks_view.goose's away are
     flow_inline: bool = false,
     box_inherited: bool = false,
     flow_ver: i64 = -1, flow_node: i64 = -1, // candidate for retaining the box tree

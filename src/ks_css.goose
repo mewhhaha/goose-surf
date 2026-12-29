@@ -5289,7 +5289,7 @@ fn discard_author_sheets(es: Es&) {
 // Bring computed styles up to date with the DOM.
 fn style_update(es: Es&) {
     if es.style_ver == es.dom_ver { return; }
-    es.left_view.realm = -1;
+    if es.left_view.realm >= 0 && view_change(es) { return; }
     es.has_pass = es.sx_has > 0;
     es.nth_keep = es.sx_nth_of;
     let from = page_ticks(es);

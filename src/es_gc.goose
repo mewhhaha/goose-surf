@@ -1162,6 +1162,7 @@ fn gc_pin_roots(es: Es&) {
 }
 fn gc_trace(es: Es&, request: Val, mark_text: bool = true) {
     es.left_view.realm = -1;
+    es.away_view.realm = -1;
     es.gc_susp.clear();
     es.gc_susp.resize(es.susp.len, -1);
     es.gc_await.clear();
