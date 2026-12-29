@@ -1648,6 +1648,7 @@ root struct Es {
     has_gate_any: bool = false,    // gated :has() has untrackable non-gate selector
     has_gate_struct: bool = false, // :nth-* / :empty inside gated :has()
     has_gate_state: bool = false,  // non-gate stateful pseudo inside gated :has()
+    has_gate_wide: bool = false,   // gated :has() also names elements around the one with the state
     has_rel_sib: bool = false,     // any :has() uses + or ~ relative combinator
     has_subj_feat: dictionary<i64, bool> = dictionary<i64, bool> {}, // tag/class/id on ungated :has() subject
     has_subj_attr: dictionary<i64, bool> = dictionary<i64, bool> {}, // attr on ungated :has() subject

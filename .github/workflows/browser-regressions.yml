@@ -214,6 +214,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/animation-frames.mjs
           KS_HOST=out/ks-serve timeout 60s node test/animation-frames.mjs
+      - &has_focus_restyles
+        name: Check insertions while :has() asks for the focus on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/has-focus-restyles.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/has-focus-restyles.mjs
       - &startup
         name: Compare debugger target startup on both Goose hosts
         run: |
@@ -2365,6 +2372,7 @@ jobs:
       - *svg_layers
       - *attribute_places
       - *animation_frames
+      - *has_focus_restyles
       - *startup
       - *input_labels
       - *launchers
