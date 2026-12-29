@@ -67,7 +67,7 @@ const own2 = (n, d) => {
   return n;
 };
 const newDocument = (proto, info) => {
-  domWatch[4] = true; K.docs = true;
+  K.docs = true;
   const d = $.create(9);
   if (info.xml) { K.xmlDocs = true; $.setState(d,XML_OWNER); }
   Object.setPrototypeOf(d, proto);
@@ -125,15 +125,11 @@ const mayInsert = (parent, node, child, replacing) => {
 const inEdit = node => $.contains(treeState.editLog.host, node) ||
   (treeState.editLog.removed.size && treeState.editLog.removed.has($.root(node)));
 // Insert with DOM semantics: adoption, fragments, records and insertion steps.
-const plainTree = () => !treeState.editLog && !K.shadows && !K.scoped && !ranges.length && !iterators.length && !customs.size;
-const simpleTree = () => plainTree() && !K.docs && !K.realms;
-// With other documents around, are both of this window's own, and has nothing
-// come from another one that could have brought shadow trees or custom elements?
-const bothHere = (a, b) => !K.docs && !K.realms || !treeState.adopted && docOf(a) === document && docOf(b) === document;
 // Can an observer hear of children that come to this node?
 const childrenWatched = node => observers.length > 0 && (watches.flags & 4) !== 0 && $.watched(node);
+// The native way looks at the nodes, and refuses when anything else has to
+// know: can_append in ks_web.goose.
 const simpleAppend = (parent, node) => {
-  if (!plainTree() || $.name(node) === 'audio' || $.name(node) === 'video' || !bothHere(parent, node)) return false;
   const watched = childrenWatched(parent);
   // A fragment has a record of its own, before it is empty.
   if ($.kind(node) === 11 && (watched || childrenWatched(node))) return false;
@@ -177,7 +173,6 @@ const insertInto = (parent, node, before, quiet, moving = false) => {
   for (const c of list) rawInsert(parent, c, before);
   if (observers.length && !quiet) record('childList', parent, { added: list, prev, next: before });
   if (K.shadows) slotsAfterInsert(parent, list);
-  if (from && from !== docOf(parent)) treeState.adopted = true;
   if (from && from !== docOf(parent)) for (const c of list) {
     clearForeignSheets(c,docOf(parent));
     if (!keepRegistries) adoptRegistries(c, docOf(parent));
@@ -399,7 +394,7 @@ class Node extends EventTarget {
   set textContent(v) {
     const k = $.kind(this);
     v = v === null || v === undefined ? '' : str(v);
-    if (k === 1 && simpleTree() && !childrenWatched(this) && $.name(this) !== 'style' && $.name(this) !== 'script' && $.tryInitialText(this, v)) return;
+    if (k === 1 && !childrenWatched(this) && $.name(this) !== 'style' && $.name(this) !== 'script' && $.tryInitialText(this, v)) return;
     if (k === 1 || k === 11) replaceAll(this, v === '' ? null : textIn(docOf(this), v));
     else this.nodeValue = v;
   }
@@ -705,10 +700,8 @@ const mixParentNode = (C, kind) => {
 const ParentNode = {
   prepend(...a) { insertNode(this, toFragment(this, a), $.first(this)); },
   append(...a) {
-    if (simpleTree()) {
-      const watched = childrenWatched(this), prev = watched ? $.last(this) : null;
-      if ($.tryAppendMany(this, a)) { if (watched) record('childList', this, { added: a, prev }); return; }
-    }
+    const watched = childrenWatched(this), prev = watched ? $.last(this) : null;
+    if ($.tryAppendMany(this, a)) { if (watched) record('childList', this, { added: a, prev }); return; }
     insertNode(this, toFragment(this, a), null);
   },
   replaceChildren(...a) {
@@ -1642,7 +1635,7 @@ const attrChanged = (el, n, old, v, ns, own = false) => {
 // --------------------------------------------------------------- shadows
 const ASSIGNED = $.symbol('assigned'), MANUAL = $.symbol('manual');
 const makeShadow = (host, mode, options) => {
-  domWatch[4] = domWatch[20] = true; K.shadows = true;
+  domWatch[20] = true; K.shadows = true;
   if (options.clonable) treeState.cloneShadows = true;
   hide(host, SMODE, mode);
   const s = $.shadow(host, true, mode === 'closed');
@@ -1755,7 +1748,7 @@ const checkRegistry = (registry, d) => {
 const setRegistry = (node, registry, keep = false) => {
   const own = globalRegistry(docOf(node));
   K.scoped = true;
-  if (K.domWatch) K.domWatch[4] = true;
+  if (K.domWatch) K.domWatch[26] = true;
   if (registry && registry !== own) { hide(node, CE_REG, registry); registryUsedIn(registry, docOf(node)); }
   else if (node[CE_REG]) delete node[CE_REG];
   const none = node[CE_REG] ? 3 : registry === null && (keep || own) ? (keep ? 2 : 1) : 0;
@@ -1992,8 +1985,7 @@ class CustomElementRegistry {
       if (def.formAssociated) for (const key of ['formAssociatedCallback','formResetCallback','formDisabledCallback','formStateRestoreCallback']) callback(key);
     } finally { data.running = false; }
     data.defs.set(name, def);
-    if (def.formAssociatedCallback || def.formDisabledCallback) faceReactions = true;
-    if (def.formAssociatedCallback) domWatch[5] = true;
+    if (def.formAssociatedCallback || def.formDisabledCallback) faceReactions = domWatch[5] = true;
     data.ctors.set(ctor, def);
     if (this === defaultRegistry) {
       // Only a successful constructor installs the custom prototype.
