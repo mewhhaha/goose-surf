@@ -70,13 +70,17 @@ let composition = null;
 // loop without disappearing from getAnimations(). A seek, an edit or a
 // second effect on that element puts its declaration back into composition.
 const pendingEffects = new Set(), held = new Map(), dirtyEffects = new Set();
-let needSweep = false, sweepAll = false, lastNowClock = NaN;
+let needSweep = false, lastNowClock = NaN;
+// Events are queued in the order in which effects are sampled. After a change of
+// effects or targets that is the composite order the next time, and not target
+// by target.
+let retargeted = false;
 // Of the changed effects, so many only had the styles they start from read again.
 let reread = 0;
 const clockStepped = before => { treeState.clockSteps += $.renderVersion(2) - before; };
 // Targets that lost an effect: what is left on them is composed again.
 const dirtyTargets = new Set();
-// The same since the last sweep, which looks only at these unless sweepAll.
+// The same since the last sweep, which looks only at these.
 const lostTargets = new Set();
 const contextEffects = new Map();
 // A target can have several paused effects. Observe it once and release
@@ -190,7 +194,6 @@ const deactivate = a => {
     if (a[MOTION].timed || !pendingEffects.size) soonDirty = true;
     needSweep = true;
     const box = a[MOTION].effect && effectBox(a[MOTION].effect[MOTION]);
-    if (!box) sweepAll = true;
     if (painted.has(box)) { dirtyTargets.add(box); lostTargets.add(box); }
   }
 };
@@ -266,15 +269,36 @@ const joinComposition = a => {
 const leaveComposition = a => {
   if (!composition) return;
   if (sampling) { leaving.push(a); return; }
-  const st = a[MOTION], { sorted, targets, shared } = composition, at = st.driven ? -1 : sorted.lastIndexOf(a);
-  const target = at >= 0 && st.replaceState !== 'removed' && st.effect && effectBox(st.effect[MOTION]);
-  const on = target && targets.get(target), place = on ? on.indexOf(a) : -1;
-  if (place < 0) { composition = null; return; }
+  const sorted = composition.sorted, at = sorted.lastIndexOf(a);
+  if (at < 0) { composition = null; return; }
   sorted.splice(at, 1);
+  leaveTarget(a);
+};
+const leaveTarget = a => {
+  const st = a[MOTION], { targets, shared } = composition;
+  const target = st.effect && effectBox(st.effect[MOTION]);
+  const on = target && targets.get(target), place = on ? on.indexOf(a) : -1;
+  if (st.driven || st.replaceState === 'removed' || target && place < 0) { composition = null; return; }
+  if (!target) return;
   on.splice(place, 1);
   if (on.length < 2) shared.delete(target);
   if (!on.length) targets.delete(target);
 };
+// Before and after an animation gets another effect, or its effect another
+// target. Its place in the order stays the same.
+const beforeRetarget = a => {
+  const st = a[MOTION];
+  if (st.heldTarget) resumeTarget(st.heldTarget);
+  if (st.effect) retargeted = true;
+  if (!pendingEffects.has(a)) return;
+  const box = st.effect && effectBox(st.effect[MOTION]);
+  waitsNoMore(st);
+  needSweep = true;
+  if (painted.has(box)) { dirtyTargets.add(box); lostTargets.add(box); }
+  if (sampling) composition = null;
+  if (composition) leaveTarget(a);
+};
+const afterRetarget = a => { if (composition && pendingEffects.has(a)) composeOne(composition, a); };
 const cssAnims = new Map();   // element -> Map(name -> Animation)
 const transitions = new Map(); // element -> Map(property -> Animation)
 const painted = new Map();    // element -> the declarations laid over it
@@ -324,9 +348,9 @@ const steps = (n, where) => (x, before) => {
   return s / jumps;
 };
 const straight = x => x;
-const EASINGS = { linear: straight, ease: bezier(0.25, 0.1, 0.25, 1), 'ease-in': bezier(0.42, 0, 1, 1), 'ease-out': bezier(0, 0, 0.58, 1), 'ease-in-out': bezier(0.42, 0, 0.58, 1), 'step-start': steps(1, 'start'), 'step-end': steps(1, 'end') };
-const easing = text => {
-  text = lc(text).trim();
+const EASINGS = { __proto__: null, linear: straight, ease: bezier(0.25, 0.1, 0.25, 1), 'ease-in': bezier(0.42, 0, 1, 1), 'ease-out': bezier(0, 0, 0.58, 1), 'ease-in-out': bezier(0.42, 0, 0.58, 1), 'step-start': steps(1, 'start'), 'step-end': steps(1, 'end') };
+const easing = text => EASINGS[text] || readEasing(lc(text).trim());
+const readEasing = text => {
   if (EASINGS[text]) return EASINGS[text];
   const m = /^([a-z-]+)\((.*)\)$/.exec(text);
   if (!m) return null;
@@ -2050,11 +2074,10 @@ class KeyframeEffect extends AnimationEffect {
   set target(t) {
     const s = this[MOTION];
     if (t === publicEffect(s)[0]) return;
-    composition = null;
-    needSweep = sweepAll = true;
-    lastNowClock = NaN;
     if (s.owner && s.owner[MOTION].watching) watchContext(s.owner,null);
+    if (s.owner) beforeRetarget(s.owner);
     [s.target, s.pseudo] = effectTarget(t, publicEffect(s)[1]);
+    if (s.owner) afterRetarget(s.owner);
     s.tracks = null;
     if (s.owner) animChanged(s.owner, s.owner[MOTION]);
   }
@@ -2064,10 +2087,9 @@ class KeyframeEffect extends AnimationEffect {
     if (!s) illegal();
     const pe = animationPseudo(value);
     if (pe === publicEffect(s)[1]) return;
-    composition = null;
-    needSweep = sweepAll = true;
-    lastNowClock = NaN;
+    if (s.owner) beforeRetarget(s.owner);
     [s.target, s.pseudo] = effectTarget(publicEffect(s)[0], pe);
+    if (s.owner) afterRetarget(s.owner);
     s.tracks = null;
     if (s.owner) animChanged(s.owner, s.owner[MOTION]);
   }
@@ -2645,6 +2667,31 @@ const sharedSamples = list => {
   sampleGroups.set(key, group);
   return group;
 };
+const halfway = (from, to) => p => p < 0.5 ? from : to;
+// How a segment of a track goes from one of its values to the other. Null
+// leaves it to discrete().
+const segmentPlan = (s, k, x, y) => {
+  const from = x.value, to = y.value;
+  const custom = k.startsWith('--') ? registeredPlan(k, from, to, s.target) : undefined;
+  if (custom !== undefined) return custom;
+  if (k === 'transform') return transformPlan(from, to, s.target);
+  if (individual(k)) return individualPlan(k, from, to);
+  if (shadowProperty(k)) return shadowPlan(k, from, to) || halfway(from, to);
+  if (modernColors.test(from) || modernColors.test(to)) return oklabPlan(from, to);
+  if (k === 'text-decoration-inset') return insetPlan(s.target, s.pseudo || '', from, to);
+  if (k === 'shape-margin') return coordinatePlan(from, to, true, false);
+  if (shapeProperty(k) || k === 'd') {
+    const plan = geometryPlan(k, from, to);
+    return plan === null ? halfway(from, to) : plan || null;
+  }
+  if (k === 'opacity' && Number.isFinite(+from) && Number.isFinite(+to)) return opacityPlan(+from, +to - +from);
+  if (sizingProperty.test(k) && (sizeEndpoint(from) || sizeEndpoint(to))) return sizePlan(s.target, from, to) || halfway(from, to);
+  return null;
+};
+const opacityPlan = (from, delta) => p => str(Math.round((from + delta * p) * 1e6) / 1e6);
+// What a keyframe says on top of what the effects below it have made.
+const valueOver = (base, s, k, f) => f.underlying ? base :
+  f.operation ? compositeValue(k, base, f.specified, f.operation, s.target, s.pseudo || '') : f.value;
 // Transitions win over !important rules. Only the internal declaration says so. Maps
 // used for interpolation and commitStyles keep ordinary property values.
 const sampleInto = (a, out, sample) => {
@@ -2671,9 +2718,8 @@ const sampleInto = (a, out, sample) => {
     // instant. Do not retain a plan tied to it on the resolved segment.
     if (out && (x.underlying || y.underlying || x.operation || y.operation) && out.has(k)) {
       const base = out.get(k);
-      const endpoint = f => f.underlying ? base : f.operation ? compositeValue(k, base, f.specified, f.operation, s.target, s.pseudo || '') : f.value;
-      x = { at: x.at, ease: x.ease, value: endpoint(x) };
-      y = { at: y.at, value: endpoint(y) };
+      x = { at: x.at, ease: x.ease, value: valueOver(base, s, k, x) };
+      y = { at: y.at, value: valueOver(base, s, k, y) };
     }
     if (rounds > 0) {
       // Every iteration goes on from where the last one ended.
@@ -2684,25 +2730,7 @@ const sampleInto = (a, out, sample) => {
       y = { at: y.at, value: compositeValue(k, sum, y.value, 'accumulate', s.target, s.pseudo || '') };
     }
     const p = y.at === x.at ? 1 : (progress - x.at) / (y.at - x.at);
-    if (x.plan === undefined && k.startsWith('--')) x.plan = registeredPlan(k, x.value, y.value, s.target);
-    if (x.plan === undefined) {
-      if (k === 'transform') x.plan = transformPlan(x.value, y.value, s.target);
-      else if (individual(k)) x.plan = individualPlan(k, x.value, y.value);
-      else if (shadowProperty(k)) x.plan = shadowPlan(k, x.value, y.value) || (p => p < .5 ? x.value : y.value);
-      else if (modernColors.test(x.value) || modernColors.test(y.value)) x.plan = oklabPlan(x.value,y.value);
-      else if (k === 'text-decoration-inset') x.plan = insetPlan(s.target, s.pseudo || '', x.value, y.value);
-      else if (k === 'shape-margin') x.plan = coordinatePlan(x.value, y.value, true, false);
-      else if (shapeProperty(k) || k === 'd') {
-        const plan = geometryPlan(k, x.value, y.value);
-        x.plan = plan === null ? (p => p < 0.5 ? x.value : y.value) : plan || null;
-      }
-      else if (k === 'opacity' && Number.isFinite(+x.value) && Number.isFinite(+y.value)) {
-        const from = +x.value, delta = +y.value - from;
-        x.plan = p => str(Math.round((from + delta * p) * 1e6) / 1e6);
-      } else if (sizingProperty.test(k) && (sizeEndpoint(x.value) || sizeEndpoint(y.value))) {
-        x.plan = sizePlan(s.target, x.value, y.value) || (p => p < 0.5 ? x.value : y.value);
-      } else x.plan = null;
-    }
+    if (x.plan === undefined) x.plan = segmentPlan(s, k, x, y);
     const at = x.ease(p, before);
     // A held effect may be sampled hundreds of times as other elements
     // change. Cache only the last interpolation on this resolved segment.
@@ -3142,6 +3170,14 @@ const unseenMotion = st => {
   return !!n && $.connected(n) && !!$.locked(n, true);
 };
 const animSettle = (self, st, explicit = false) => {
+  // Most are on their way, with neither end reached.
+  if (st.timeline === timeline && st.rate > 0 && !st.paused && !st.told && !explicit && st.nextRate === undefined) {
+    const now = st.start === null ? st.hold : (motionNow() - st.start) * st.rate;
+    if (now !== null && now < animEnd(st)) {
+      if (st.start !== null) st.hold = null;
+      return;
+    }
+  }
   let sampled;
   // hold at the edges, and say when it is over
   if (st.start !== null && st.timeline && !st.paused && !(st.driven && st.pending) && st.rate !== 0) {
@@ -3219,12 +3255,6 @@ class Animation extends EventTarget {
     const st = this[MOTION];
     if (e === st.effect) return;
     if (e != null && !(e instanceof AnimationEffect)) throw new TypeError('Expected an AnimationEffect');
-    // A new animation is not in the composition yet.
-    if (st.effect || pendingEffects.has(this) || e && e[MOTION].owner) {
-      composition = null;
-      needSweep = sweepAll = true;
-      lastNowClock = NaN;
-    }
     if (st.watching) watchContext(this, null);
     if (st.effect) {
       st.effect[MOTION].tracks = null;
@@ -3232,16 +3262,19 @@ class Animation extends EventTarget {
       if (st.driven) setEffectTiming(st.effect[MOTION], st.effect[MOTION].timing);
       disownCssEffect(st.effect);
     }
+    beforeRetarget(this);
     st.effect = e || null;
+    afterRetarget(this);
     st.lastClock = NaN;
     st.dirty = true;
     dirtyEffects.add(this);
     if (e) {
       const prev = e[MOTION].owner;
       if (prev && prev !== this) {
-        if (prev[MOTION].heldTarget) resumeTarget(prev[MOTION].heldTarget);
         if (prev[MOTION].watching) watchContext(prev, null);
+        beforeRetarget(prev);
         prev[MOTION].effect = null;
+        afterRetarget(prev);
         disownCssEffect(e);
         prev[MOTION].dirty = true;
         dirtyEffects.add(prev);
@@ -3728,7 +3761,8 @@ const dispatchMotion = () => {
     if (!hears) hearings.set(type, hears = hearing(type));
     return hears(motionTarget(a[MOTION])[0]);
   };
-  if (!events.some(heard)) return;
+  // The properties of a box come one after another. Ask once for them.
+  if (!events.some((e, i) => !(i && events[i - 1].type === e.type && events[i - 1].a[MOTION].box === e.a[MOTION].box) && heard(e))) return;
   if (events.length > 1) {
     for (const e of events) if (e.time === null) e.time = (e.a[MOTION].start || 0) + e.offset;
     events.sort((x,y) => x.a === y.a ? 0 : x.time - y.time || animationListOrder(x.a,y.a));
@@ -4106,6 +4140,33 @@ const matchesTransitionProp = (p, prop) => {
   return !!(sh && sh.longs.includes(prop));
 };
 const anchorLength = /^(?:top|right|bottom|left|(?:min-|max-)?(?:width|height)|margin-(?:top|right|bottom|left))$/;
+// How a transition goes from one value to the other, if that is known by now,
+// and whether there is anything between them.
+const transitionPlan = (n, pseudo, prop, from, now) => {
+  if (sizingProperty.test(prop) && (sizeEndpoint(from) || sizeEndpoint(now))) {
+    const plan = sizePlan(n, from, now);
+    return [plan || halfway(from, now), !!plan];
+  }
+  const geo = geometryPlan(prop, from, now);
+  if (geo !== undefined) return [geo || halfway(from, now), geo !== null];
+  if (individual(prop)) {
+    const plan = individualPlan(prop, from, now);
+    return [plan, !!plan];
+  }
+  if (prop === 'text-decoration-inset') {
+    const plan = insetPlan(n, pseudo || '', from, now);
+    return [plan, !!plan];
+  }
+  if (shadowProperty(prop)) {
+    const plan = shadowPlan(prop, from, now);
+    return [plan, plan !== null];
+  }
+  if (prop === 'transform') {
+    const plan = transformPlan(from, now, n);
+    return [plan, plan !== null || mix(prop, from, now, 0.5) !== null];
+  }
+  return [undefined, mix(prop, from, now, 0.5) !== null];
+};
 const startTransition = (box, prop, was, now, cachedProps, changed) => {
   const n = boxNode(box), pseudo = boxPseudo(box);
   if (nonTransitionable(prop)) return;
@@ -4127,7 +4188,7 @@ const startTransition = (box, prop, was, now, cachedProps, changed) => {
     sampleInto(running, out);
     from = out.get(prop);
     // On its way back a transition takes as long as it took to come here.
-    if (st.first === now) { factor = Math.min(1, Math.abs(st.output() * st.factor + 1 - st.factor)); first = st.to; }
+    if (st.first === now) { factor = Math.min(1, Math.abs(transitionOutput(st) * st.factor + 1 - st.factor)); first = st.to; }
     by.delete(prop);
     endTransition(running);
   }
@@ -4137,85 +4198,83 @@ const startTransition = (box, prop, was, now, cachedProps, changed) => {
     const up = pseudo ? n : flatUp(n);
     if (up && transitions.get(up)?.get(prop)?.[MOTION].to === now && $.cascaded(n, prop, false, pseudo || '', 1)?.[1].trim() === 'inherit') return;
   }
+  const start = from;
   // The same for each property of a box.
   const [durRaw, delRaw, easeRaw] = props.timing ??= [$.style(n, 'transition-duration', pseudo || ''), $.style(n, 'transition-delay', pseudo || ''), $.style(n, 'transition-timing-function', pseudo || '')];
-  let duration = durRaw === '0s' ? 0 : SIMPLE_POS_TIME.test(durRaw) ? millis(durRaw) : millis(cyclic(motionList(COMPUTED.motionProp(n, 'transition-duration', durRaw)), i));
-  let delay = delRaw === '0s' ? 0 : SIMPLE_TIME.test(delRaw) ? millis(delRaw) : millis(cyclic(motionList(COMPUTED.motionProp(n, 'transition-delay', delRaw)), i));
-  if (Math.max(0, duration) + delay <= 0) return;
-  duration *= factor;
-  if (delay < 0) delay *= factor;
-  const to = now;
-  first ??= from;
-  const colour = colourPlan(prop, from, now);
-  if (shapeProperty(prop)) {
-    from = shapeEndpoint(n, prop, from);
-    now = shapeEndpoint(n, prop, now);
-  }
-  if (prop.startsWith('--')) {
-    from = registeredFrame(n, prop, from);
-    now = registeredFrame(n, prop, now);
-    if (from === now) return;
-  } else if (!colour) {
-    from = computedPaint(n, pseudo || '', prop, from);
-    now = computedPaint(n, pseudo || '', prop, now);
-    if (from === now) return;
-  }
-  const size = !colour && sizingProperty.test(prop) && (sizeEndpoint(from) || sizeEndpoint(now));
-  let plan = size ? sizePlan(n, from, now) : undefined;
-  let interpolable;
-  if (colour) {
-    interpolable = true;
-    plan = colour;
-  } else if (size) {
-    interpolable = !!plan;
-    plan = plan || (p => p < 0.5 ? from : now);
-  } else {
-    const geo = geometryPlan(prop, from, now);
-    if (geo !== undefined) {
-      interpolable = geo !== null;
-      plan = geo === null ? (p => p < 0.5 ? from : now) : geo;
-    } else if (individual(prop)) {
-      plan = individualPlan(prop, from, now);
-      interpolable = !!plan;
-    } else if (prop === 'text-decoration-inset') {
-      plan = insetPlan(n, pseudo || '', from, now);
-      interpolable = !!plan;
-    } else if (shadowProperty(prop)) {
-      plan = shadowPlan(prop, from, now);
-      interpolable = plan !== null;
-    } else if (prop === 'transform') {
-      const tp = transformPlan(from, now, n);
-      plan = tp;
-      interpolable = tp !== null || mix(prop, from, now, 0.5) !== null;
-    } else {
-      interpolable = mix(prop, from, now, 0.5) !== null;
+  const alike = running ? undefined : changed.alike?.get(prop);
+  let made = alike && alike.was === was && alike.now === now && alike.i === i &&
+    alike.durRaw === durRaw && alike.delRaw === delRaw && alike.easeRaw === easeRaw ? alike : null;
+  if (!made) {
+    let duration = durRaw === '0s' ? 0 : SIMPLE_POS_TIME.test(durRaw) ? millis(durRaw) : millis(cyclic(motionList(COMPUTED.motionProp(n, 'transition-duration', durRaw)), i));
+    let delay = delRaw === '0s' ? 0 : SIMPLE_TIME.test(delRaw) ? millis(delRaw) : millis(cyclic(motionList(COMPUTED.motionProp(n, 'transition-delay', delRaw)), i));
+    if (Math.max(0, duration) + delay <= 0) return;
+    duration *= factor;
+    if (delay < 0) delay *= factor;
+    const colour = colourPlan(prop, from, now);
+    let to = now;
+    if (shapeProperty(prop)) {
+      from = shapeEndpoint(n, prop, from);
+      to = shapeEndpoint(n, prop, now);
     }
+    if (prop.startsWith('--')) {
+      from = registeredFrame(n, prop, from);
+      to = registeredFrame(n, prop, to);
+      if (from === to) return;
+    } else if (!colour) {
+      from = computedPaint(n, pseudo || '', prop, from);
+      to = computedPaint(n, pseudo || '', prop, to);
+      if (from === to) return;
+    }
+    const [plan, interpolable] = colour ? [colour, true] : transitionPlan(n, pseudo, prop, from, to);
+    if (!interpolable) {
+      const behRaw = $.style(n, 'transition-behavior', pseudo || '');
+      const beh = !behRaw.includes(',') ? behRaw.trim() : cyclic(motionList(behRaw), i);
+      if (beh !== 'allow-discrete') return;
+    }
+    const ease = !easeRaw.includes(',') ? easeRaw.trim() : cyclic(motionList(easeRaw), i);
+    const easeStr = easing(ease) ? ease : 'ease';
+    const frames = [
+      { offset: null, at: 0, easing: 'linear', composite: 'auto', props: { [prop]: from } },
+      { offset: null, at: 1, easing: 'linear', composite: 'auto', props: { [prop]: to } },
+    ];
+    const tracks = [[prop, [{ at: 0, value: from, ease: straight }, { at: 1, value: to, ease: straight }]]];
+    tracks.stable = true;
+    if (plan !== undefined) tracks[0][1][0].plan = plan;
+    const effect = { target: null, frames, timing: null, composite: 'replace', pseudo: null, owner: null, tracks };
+    setEffectTiming(effect, { delay, endDelay: 0, fill: 'backwards', iterationStart: 0, iterations: 1, duration: duration >= 0 ? duration : 0, direction: 'normal', easing: easeStr });
+    made = { was, now, i, durRaw, delRaw, easeRaw, duration, delay, ease: easing(easeStr), from, to, effect };
+    // Many boxes can start the same one at once. For a plain colour and plain
+    // times nothing of this depends on the box, and nothing of it is changed.
+    if (colour && !running && !/\(/.test(durRaw + delRaw)) (changed.alike ??= new Map()).set(prop, made);
   }
-  if (!interpolable) {
-    const behRaw = $.style(n, 'transition-behavior', pseudo || '');
-    const beh = !behRaw.includes(',') ? behRaw.trim() : cyclic(motionList(behRaw), i);
-    if (beh !== 'allow-discrete') return;
-  }
-  const ease = !easeRaw.includes(',') ? easeRaw.trim() : cyclic(motionList(easeRaw), i);
-  const easeStr = easing(ease) ? ease : 'ease';
-  const frames = [
-    { offset: null, at: 0, easing: 'linear', composite: 'auto', props: { [prop]: from } },
-    { offset: null, at: 1, easing: 'linear', composite: 'auto', props: { [prop]: now } },
-  ];
-  const e = makeEffect(n, frames, { delay, endDelay: 0, fill: 'backwards', iterationStart: 0, iterations: 1, duration: duration >= 0 ? duration : 0, direction: 'normal', easing: easeStr }, 'replace', pseudo);
-  const track = [[prop, [{ at: 0, value: from, ease: straight }, { at: 1, value: now, ease: straight }]]];
-  track.stable = true;
-  if (plan !== undefined) track[0][1][0].plan = plan;
-  e[MOTION].tracks = track;
+  const e = Object.create(KeyframeEffect.prototype);
+  hide(e, MOTION, { ...made.effect, target: n, pseudo });
   const a = new CSSTransition(e), st = a[MOTION];
-  const output = () => { const at = duration > 0 ? (animNow(st) - delay) / duration : 1; return easing(easeStr)(Math.max(0, Math.min(1, at))); };
-  Object.assign(st, { kind: 'transition', name: prop, to, first, factor, output, born: animClock(st), target: n, box, duration, generation: transitionGeneration });
+  st.kind = 'transition';
+  st.name = prop;
+  st.to = now;
+  st.first = first ?? start;
+  st.factor = factor;
+  st.made = made;
+  st.born = animClock(st);
+  st.target = n;
+  st.box = box;
+  st.duration = made.duration;
+  st.generation = transitionGeneration;
   if (!by) transitions.set(box, (by = new Map()));
   by.set(prop, a);
-  a.play();
+  // As play() does for a new one.
+  st.hold = 0;
+  requestPlayback(a);
+  animChanged(a, st);
   if (prop.startsWith('--')) watchRegistered(a);
-  if (prop === 'text-decoration-inset' && (from === 'auto' || now === 'auto')) watchContext(a, n);
-  queueMotion(a, 'transitionrun', Math.max(0, Math.min(-delay, duration)));
+  if (prop === 'text-decoration-inset' && (made.from === 'auto' || made.to === 'auto')) watchContext(a, n);
+  queueMotion(a, 'transitionrun', Math.max(0, Math.min(-made.delay, made.duration)));
+};
+// How far a transition has come, by its own times and not what a script made of them.
+const transitionOutput = st => {
+  const { duration, delay, ease } = st.made, at = duration > 0 ? (animNow(st) - delay) / duration : 1;
+  return ease(Math.max(0, Math.min(1, at)));
 };
 const endTransition = a => {
   becomeReady(a, true);
@@ -4282,33 +4341,31 @@ const passPhase = (a, n) => {
   st.phase = n.phase;
   const delay = effect?.delay ?? 0;
   if (st.kind === 'css') {
-    const say = (type, elapsed) => queueMotion(a, type, elapsed, delay);
     const active = effect ? effect.active : 0;
     const start = Math.max(0, Math.min(-delay, active));
     const end = effect ? Math.max(0, Math.min(effect.end - delay, active)) : 0;
     const early = was === 'idle' || was === 'before';
-    if (early && (n.phase === 'active' || n.phase === 'after')) say('animationstart', start);
-    if (was === 'after' && (n.phase === 'active' || n.phase === 'before')) say('animationstart', end);
+    if (early && (n.phase === 'active' || n.phase === 'after')) queueMotion(a, 'animationstart', start, delay);
+    if (was === 'after' && (n.phase === 'active' || n.phase === 'before')) queueMotion(a, 'animationstart', end, delay);
     if (n.phase === 'active' && was === 'active' && n.iteration !== st.iteration) {
       const boundary = n.iteration + (n.iteration < st.iteration ? 1 : 0);
-      say('animationiteration', (boundary - t.iterationStart) * d);
+      queueMotion(a, 'animationiteration', (boundary - t.iterationStart) * d, delay);
     }
     if (n.phase === 'active') st.iteration = n.iteration;
-    if (n.phase === 'after' && was !== 'after') say('animationend', end);
-    if (n.phase === 'before' && !early) say('animationend', start);
+    if (n.phase === 'after' && was !== 'after') queueMotion(a, 'animationend', end, delay);
+    if (n.phase === 'before' && !early) queueMotion(a, 'animationend', start, delay);
     if (n.phase === 'idle' && was !== 'idle' && was !== 'after') {
-      say('animationcancel', Math.max(0, Math.min(active, (st.cancelTime || 0) - delay)));
+      queueMotion(a, 'animationcancel', Math.max(0, Math.min(active, (st.cancelTime || 0) - delay)), delay);
     }
   } else {
-    const say = (type, elapsed) => queueMotion(a, type, elapsed, t.delay);
-    if ((was === 'idle' || was === 'before') && (n.phase === 'active' || n.phase === 'after')) say('transitionstart', Math.max(0, -t.delay));
-    if (n.phase === 'after' && was !== 'after') say('transitionend', st.duration);
+    if ((was === 'idle' || was === 'before') && (n.phase === 'active' || n.phase === 'after')) queueMotion(a, 'transitionstart', Math.max(0, -t.delay), t.delay);
+    if (n.phase === 'after' && was !== 'after') queueMotion(a, 'transitionend', st.duration, t.delay);
   }
 };
 let moving = false;
 // At the same instant only targets with a changed effect can look different.
 // All effects on such a target are composed again, in their order.
-const changedEffects = targets => {
+const changedEffects = (targets, ordered) => {
   const list = [];
   for (const a of dirtyEffects) {
     if (!pendingEffects.has(a)) continue;
@@ -4319,13 +4376,31 @@ const changedEffects = targets => {
     const on = targets.get(t);
     if (on) for (const a of on) list.push(a);
   }
-  return list;
+  return ordered && !alreadySorted(list, compositeOrder) ? list.sort(compositeOrder) : list;
 };
 // Take the declarations off what has no effect any more.
 const sweepPainted = targets => {
-  if (needSweep) for (const n of sweepAll ? painted.keys() : lostTargets) if (painted.has(n) && !targets.has(n)) { painted.delete(n); applyMotion(n, null); }
-  needSweep = sweepAll = false;
+  if (needSweep) for (const n of lostTargets) if (painted.has(n) && !targets.has(n)) { painted.delete(n); applyMotion(n, null); }
+  needSweep = false;
   lostTargets.clear();
+};
+// Between its start and its end a transition is told of nothing and only goes on.
+// This answers for one whose times are those it began with, or with null.
+const underWay = (st, s, clock) => {
+  if (st.kind !== 'transition' || st.phase !== 'active' || !s || s.timing !== st.made.effect.timing || st.timeline !== timeline ||
+      st.rate !== 1 || st.nextRate !== undefined || st.paused || st.told || st.gone) return null;
+  const local = st.start === null ? st.hold : clock - st.start;
+  if (local === null || local < s.beforeEdge || local >= s.afterEdge) return null;
+  const at = (local - s.delay) / s.duration;
+  if (!(at < 1)) return null;
+  if (st.start !== null) st.hold = null;
+  return { local, progress: s.ease(at, false), iteration: 0, phase: 'active', before: false, underWay: true };
+};
+const sampleNow = (a, st, s) => {
+  animSettle(a, st);
+  const sample = s && effectNow(s);
+  passPhase(a, sample);
+  return sample;
 };
 // Bring animations up to now.
 K.motionNow = () => {
@@ -4335,10 +4410,12 @@ K.motionNow = () => {
   // An effect that was started, changed or taken away is news of the page.
   const clockOnly = dirtyEffects.size === reread && !needSweep, before = clockOnly && $.renderVersion(2);
   reread = 0;
+  const ordered = retargeted;
+  retargeted = false;
   sampling = true;
   if (shared.size === 0) {
     const incremental = clock === lastNowClock;
-    const list = incremental ? changedEffects(targets) : sorted;
+    const list = incremental ? changedEffects(targets, ordered) : sorted;
     dirtyEffects.clear();
     dirtyTargets.clear();
     let allClean = true;
@@ -4367,9 +4444,8 @@ K.motionNow = () => {
         if (st.timeline !== timeline) allClean = false;
         continue;
       }
-      animSettle(a, st);
-      const sample = s && effectNow(s);
-      passPhase(a, sample);
+      const othersClean = allClean;
+      const sample = underWay(st, s, clock) || sampleNow(a, st, s);
       if (t) {
         const text = sampleInto(a, null, sample);
         if ((painted.get(t) || '') !== text) {
@@ -4391,8 +4467,10 @@ K.motionNow = () => {
       } else {
         allClean = false;
       }
+      if (sample && sample.underWay) continue;
       if (st.replaceState === 'removed' ? animPlayState(st) !== 'running' : !st.unseen && !relevant(a, sample) && animPlayState(st) !== 'paused') {
         deactivate(a);
+        if (allClean !== othersClean) { allClean = othersClean; retargeted = true; }
         if (st.kind === 'transition') { const by = transitions.get(st.box); if (by && by.get(st.name) === a) by.delete(st.name); }
       }
     }
@@ -4400,7 +4478,7 @@ K.motionNow = () => {
     lastNowClock = allClean ? clock : NaN;
   } else {
     const incremental = clock === lastNowClock;
-    const list = incremental ? changedEffects(targets) : sorted, end = incremental ? list.length : count;
+    const list = incremental ? changedEffects(targets, ordered) : sorted, end = incremental ? list.length : count;
     let allClean = true;
     dirtyEffects.clear();
     dirtyTargets.clear();
@@ -4425,9 +4503,8 @@ K.motionNow = () => {
         if (st.timeline !== timeline) allClean = false;
         continue;
       }
-      animSettle(a, st);
-      const sample = s && effectNow(s);
-      passPhase(a, sample);
+      const othersClean = allClean;
+      const sample = underWay(st, s, clock) || sampleNow(a, st, s);
       if (single) {
         const text = sampleInto(a, null, sample);
         over.set(t, text);
@@ -4453,16 +4530,20 @@ K.motionNow = () => {
         sampleInto(a, m, sample);
         if (st.timeline !== timeline || !s.tracks || !s.tracks.stable) allClean = false;
       } else allClean = false;
+      if (sample && sample.underWay) continue;
       if (st.replaceState === 'removed' ? animPlayState(st) !== 'running' : !st.unseen && !relevant(a, sample) && animPlayState(st) !== 'paused') {
         deactivate(a);
+        if (allClean !== othersClean) { allClean = othersClean; retargeted = true; }
         if (st.kind === 'transition') { const by = transitions.get(st.box); if (by && by.get(st.name) === a) by.delete(st.name); }
       }
     }
     for (const [n, m] of over) {
       let text = '';
       if (typeof m === 'string') text = m;
-      else for (const [k, v] of m) text += (text ? ';' : '') + k + ':' + v +
-        (transitions.get(n)?.has(k) ? ' !important' : '');
+      else {
+        const by = transitions.get(n);
+        for (const [k, v] of m) text += (text ? ';' : '') + k + ':' + v + (by?.has(k) ? ' !important' : '');
+      }
       if ((painted.get(n) || '') === text) continue;
       if (text) { painted.set(n, text); applyMotion(n, text); } else { painted.delete(n); applyMotion(n, null); }
     }
@@ -4473,7 +4554,7 @@ K.motionNow = () => {
   if (clockOnly) clockStepped(before);
   sampling = false;
   // Those that ended or were cancelled leave only now, as the lists were in use.
-  settled.push(...leaving);
+  for (const a of leaving) settled.push(a);
   leaving.length = 0;
   if (settled.length > 8) composition = null;
   else for (const a of settled) leaveComposition(a);
@@ -4487,9 +4568,9 @@ let motionTimer = 0, motionDue = Infinity, clockDriven = false, soonDirty = true
 // these can bring the next wake forward. A change to an effect that already
 // waits for a time (timed) looks at all of them again.
 const soonEffects = new Set();
-// A script ends this effect. If the timer was for it, that wakes once too early
-// and then looks at what is left. Looking at all of it here takes longer with
-// every effect there is.
+// A script ends this effect or takes it away. If the timer was for it, that
+// wakes once too early and then looks at what is left. Looking at all of it
+// here takes longer with every effect there is.
 const waitsNoMore = st => { st.timed = false; };
 K.motionSoon = () => {
   const now = motionNow(), all = soonDirty || soonClock !== now;
@@ -4531,7 +4612,7 @@ const removeCovered = () => {
   const covered = new Map(), removed = [];
   for (let i=sorted.length-1; i>=0; i--) {
     const a = sorted[i], st = a[MOTION], s = st.effect && st.effect[MOTION];
-    if (!s || !shared.has(effectBox(s)) || !s.tracks || s.tracks.detached || (st.kind !== 'script' && !st.gone) ||
+    if (!s || (st.kind !== 'script' && !st.gone) || !shared.has(effectBox(s)) || !s.tracks || s.tracks.detached ||
         !(st.timeline instanceof DocumentTimeline) || animPlayState(st) !== 'finished' ||
         effectNow(s).progress === null) continue;
     const box = effectBox(s);
@@ -4573,6 +4654,26 @@ K.motionCheck = of => {
     if (K.domWatch) K.domWatch[9] = checked;
     if (checked === before || !(cssAnims.size || transitions.size) || !$.renderVersion(3)) break;
   }
+};
+// Start transitions for [box, property, before, now, ...]. Answers with those from
+// or to an anchor, which start once a layout has said how long the new one is.
+const startTransitions = list => {
+  const changed = {};
+  transitionGeneration++;
+  // Many that find their place one by one, or leave it, take longer than a new order.
+  if (list.length > 32) composition = null;
+  let anchored = null, lastNode = null, lastProps = null;
+  for (let i = 0; i < list.length; i += 4) {
+    const el = list[i], prop = list[i + 1];
+    if (nonTransitionable(prop)) continue;
+    if (el !== lastNode) { lastNode = el; lastProps = transitionProps(el); }
+    const was = list[i + 2], now = list[i + 3];
+    if (anchorLength.test(prop) && (was + now).includes('anchor')) {
+      const from = was.includes('anchor') && !Array.isArray(el) ? $.anchorShift(el, prop) : null;
+      (anchored ??= []).push(el, prop, from ?? was, now);
+    } else startTransition(el, prop, was, now, lastProps, changed);
+  }
+  return anchored;
 };
 // Take up what the style sheets now say, then bring everything up to now.
 let lastTreeVer = -1, lastMotionDoc = null;
@@ -4709,20 +4810,7 @@ K.motion = fresh => {
         const box = f2[i];
         COMPUTED.turned(box, f2[i + 1], transitionPropFilter($.style(boxNode(box), 'transition-property', boxPseudo(box) || '')), f1);
       }
-      const changed = f1.length ? {} : null;
-      if (changed) transitionGeneration++;
-      let lastNode = null, lastProps = null;
-      for (let i = 0; i < f1.length; i += 4) {
-        const el = f1[i], prop = f1[i + 1];
-        if (nonTransitionable(prop)) continue;
-        if (el !== lastNode) { lastNode = el; lastProps = transitionProps(el); }
-        const was = f1[i + 2], now = f1[i + 3];
-        if ((was + now).includes('anchor') && anchorLength.test(prop)) {
-          // It starts below, once a layout has said how long the new one is.
-          const from = was.includes('anchor') && !Array.isArray(el) ? $.anchorShift(el, prop) : null;
-          (anchored ??= []).push(el, prop, from ?? was, now);
-        } else startTransition(el, prop, was, now, lastProps, changed);
-      }
+      if (f1.length) anchored = startTransitions(f1);
     }
     // Lengths that come from anchors can be others with the same styles.
     const moved = anchored ? $.anchorShift(true) : $.anchorShift();

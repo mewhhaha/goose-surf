@@ -2789,9 +2789,6 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         return v_int(async_schedule(es, kind) as i64), true;
     }
     if id == 1603 {
-        let r = realm_now(es);
-        let q = if r == es.shown { es.doc_quirks } else { es.realms[r].quirks };
-        if q { return v_bool(true), true; }
         let s = web_str(es, a0);
         let u = str_units(es, s);
         let a = existing_atom(es, u, str_hash_units(u));
@@ -4457,10 +4454,16 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
     }
     if id == 1732 { return v_num(es.form_ver as f64), true; }
     if id == 1733 {
+        // radioGroup(n, whether only the checked ones)
         let n = node_of(es, a0);
+        let checked = truthy(es, a1);
         let l = array_new(es);
         var at = if n < 0 { -1 } else { radio_group(es, n) };
-        while at >= 0 { el_push(es, l, v_node(es, es.radios[at].node)); at = es.radios[at].next; }
+        while at >= 0 {
+            let r = es.radios[at].node;
+            if !checked || (es.nodes[r].state & (NS_CHECKED as u16)) != 0 { el_push(es, l, v_node(es, r)); }
+            at = es.radios[at].next;
+        }
         return v_obj(l), true;
     }
     if id == 1652 {
@@ -4647,7 +4650,7 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         return v_node(es, if d < 0 { es.doc } else { d }), true;
     }
     if id == 1438 { return v_bool(node_of(es, a0) >= 0), true; }
-    if id == 1440 { host_post(es, web_str(es, a0), web_str(es, a1)); return v_undef(), true; }
+    if id == 1440 { host_post(es, web_str(es, a0), web_str(es, a1), a2); return v_undef(), true; }
     if id == 1441 {
         // run(source, url, line, notify, host): evaluate as a global script
         let sid = web_str(es, a0);

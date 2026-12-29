@@ -50,6 +50,10 @@ class Process {
   writeFetchedFast200(handle, id, place, flags, statusText, asked, hdrMs, endMs, encoded, decoded, proto, mime, encoding, server, urlJson, headersList, body) {
     return bridge(49, this.id, handle, id, place, flags, statusText, asked, hdrMs, endMs, encoded, decoded, proto, mime, encoding, server, urlJson, headersList, body);
   }
+  writeFetchedRaw(headerJson, bytes) {
+    if (bytes instanceof EventBytes && bytes.untouched) bridge(60, this.id, headerJson + '\n');
+    else bridge(35, this.id, headerJson, bytes.bytes);
+  }
   writeCdpExprCached(handle, headerJson) { return bridge(36, this.id, handle + headerJson) >= 0; }
   writeDocumentStream(loaderId, text, end) { return bridge(37, this.id * 4 + (end ? 1 : 0), loaderId + '\n' + text) >= 0; }
   writeDocumentStreamRaw(loaderId, rawBytes, end) { return bridge(37, this.id * 4 + 2 + (end ? 1 : 0), loaderId, rawBytes) >= 0; }
@@ -218,6 +222,20 @@ class Buffer {
   readUIntLE(i, n) { const s = this.bytes; let v = 0, m = 1; for (let k = 0; k < n; k++) { v += s.charCodeAt(i + k) * m; m *= 256; } return v; }
 }
 const EMPTY_BUF = new Buffer('');
+// Bytes that a page sent behind a line. Sent on while that event is handled,
+// they never become a string here. Who needs them later calls keep().
+class EventBytes extends Buffer {
+  constructor(length) { super(''); this._bytes = null; this.length = length; this.gone = false; }
+  get untouched() { return this._bytes === null && !this.gone; }
+  get bytes() {
+    if (this._bytes === null) {
+      if (this.gone) throw new Error('The bytes of a past event are gone');
+      this._bytes = bridge(61, 0);
+    }
+    return this._bytes;
+  }
+  keep() { void this.bytes; }
+}
 const decoderFor = () => null;
 class TextDecoder {
   constructor(label = 'utf-8') {
@@ -271,9 +289,9 @@ function fetch(url, {method, headers, signal, body, contextId, bodySourceNull, u
       } else {
         pairs = Object.entries(headers || {}).map(([k, v]) => [String(k), String(v)]);
       }
-      reqJson = JSON.stringify({url, method, contextId, bodySourceNull, headers: pairs, body: body?.toString('base64')});
+      reqJson = JSON.stringify({url, method, contextId, bodySourceNull, headers: pairs});
     }
-    const id = bridge(8, 0, reqJson);
+    const id = body ? bridge(8, 0, reqJson, body.bytes) : bridge(8, 0, reqJson);
     if (id < 0) return reject(new Error('Only loopback fixtures are supported'));
     signal.addEventListener('abort', () => bridge(9, id));
     requests.set(id, {resolve, reject});
@@ -439,7 +457,7 @@ class HttpBody {
 const join = (dir, file) => ({dir, file});
 const mkdir = async () => {};
 async function writeFile({dir, file}, bytes) {
-  if (bridge(13, 0, JSON.stringify({dir, file, body:bytes.toString('base64')}))) throw Error('Download failed');
+  if (bridge(13, 0, JSON.stringify({dir, file}), bytes.bytes)) throw Error('Download failed');
 }
 async function readdir(path) {
   const entries = bridge(30, 0, path);
@@ -468,7 +486,7 @@ class WebSocket {
   }
   send(data) {
     if (typeof data === 'string') bridge(17, this.id, data);
-    else bridge(18, this.id, data.toString('base64'));
+    else bridge(18, this.id, '', data.bytes);
   }
   close(code = 1000, reason = '') {
     if (this.readyState >= 2) return;
@@ -487,7 +505,7 @@ class WebSocket {
         return;
       }
       case 10: this.onmessage({data:text}); return;
-      case 11: this.onmessage({data:Buffer.from(text, 'base64')}); return;
+      case 11: this.onmessage({data:new Buffer(text)}); return;
       case 13: this.onerror({message:'WebSocket handshake failed'}); break;
     }
     channels.delete(this.id);

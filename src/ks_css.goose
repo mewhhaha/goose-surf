@@ -5477,7 +5477,7 @@ fn sheet_mark(es: Es&, n: i64, pes: const i64[:]) {
     if !hit { return; }
     // Lengths and the page itself go by the root element.
     let p = es.nodes[n].parent;
-    if p == es.doc || es.doc_quirks && es.nodes[n].name == A_BODY { es.sd_full = true; return; }
+    if p == es.doc { es.sd_full = true; return; }
     // What is in a slot inherits from it, and is outside of its tree.
     var top: i64 = -1;
     var host = nd_host(es, node_root(es, n));
@@ -5601,6 +5601,7 @@ fn style_all(es: Es&) {
     // for what the changed rules concern.
     if !es.sd_full && (es.has_due.len > 0 || es.has_due_all) { has_ask_again(es); }
     if es.sheets_dirty { style_sheets(es); }
+    if es.doc_quirks && !es.sd_full && tables_beside_body(es) { es.sd_full = true; }
     // Image IDs stay stable for outstanding callbacks. Periodically
     // rediscover URLs in a full cascade, including pseudo elements and
     // SVG images. Partial walks alone cannot prove a resource is unused.
@@ -5750,7 +5751,7 @@ fn style_all(es: Es&) {
     cls_cache_gen += 1;
     cur_style_root = es.doc;
     let sh_base = !sweep_images && !tag_rf_over && !cls_rf_over &&
-        !es.doc_quirks && es.hover_end == -1 && es.pressed_end == -1 && es.forced_pseudo.count == 0 &&
+        es.hover_end == -1 && es.pressed_end == -1 && es.forced_pseudo.count == 0 &&
         !es.pseudo_motion && !es.cq_used && es.funcs.count == 0 &&
         es.ua_sheet >= 0 && es.act.len > 0 && !es.any_parts && !es.cvd_on;
     el_sh_active = sh_base;
@@ -8249,7 +8250,7 @@ recursive fn sel_compound_pseudo_mask(es: const Es&, simples: i64, nsim: i64, de
     }
     return mask;
 }
-fn sel_record_pseudo_anc(es: const Es&, simples: i64, nsim: i64, which: i64) {
+fn sel_record_pseudo_anc(es: Es&, simples: i64, nsim: i64, which: i64) {
     if p_anc_any[which] || sx_in_host == 1 { return; }
     var hosts = sx_in_host == 2;
     for k in nsim { if es.sel[simples + k * 5] == SK_HOST && es.sel[simples + k * 5 + 2] == 0 { hosts = true; } }
@@ -8270,7 +8271,7 @@ fn sel_record_pseudo_anc(es: const Es&, simples: i64, nsim: i64, which: i64) {
     if !ok { p_anc_any[which] = true; }
 }
 fn node_hits_pseudo_anc(es: Es&, s: i64, which: i64) -> bool {
-    if p_anc_any[which] || es.rule_stale || es.doc_quirks { return true; }
+    if p_anc_any[which] || es.rule_stale { return true; }
     if es.nodes[s].kind != NK_ELEMENT { return false; }
     if p_anc_host[which] && nd_shadow(es, s) >= 0 { return true; }
     if p_anc_has_tag[which] {
@@ -8282,7 +8283,7 @@ fn node_hits_pseudo_anc(es: Es&, s: i64, which: i64) -> bool {
     if p_anc_has_cls[which] {
         let c0, cn = node_classes(es, s);
         for k in cn {
-            let ca = es.cls_pool[c0 + k];
+            let ca = node_name(es, es.cls_pool[c0 + k]);
             if which == 0 && bloom256_has(p_anc_cls0[..], ca) { return true; }
             if which == 1 && bloom256_has(p_anc_cls1[..], ca) { return true; }
             if which == 2 && bloom256_has(p_anc_cls2[..], ca) { return true; }
@@ -8327,7 +8328,7 @@ recursive fn sel_compound_has_sib_dep(es: const Es&, simples: i64, nsim: i64, de
     }
     return false;
 }
-fn sel_record_sib_anc(es: const Es&, simples: i64, nsim: i64) {
+fn sel_record_sib_anc(es: Es&, simples: i64, nsim: i64) {
     sx_sib_in_anc = true;
     if sib_anc_any { return; }
     if !pe_index_compound(es, simples, nsim, true,
@@ -8411,15 +8412,14 @@ recursive fn sel_record_dep_ex(es: Es&, c: i64, in_anc: bool, in_sib: bool, el_g
                     if sib && !in_has { sx_pseudo_dep = sx_pseudo_dep | 16384; }
                 }
             }
-            // has_invalidate() sees to a change of what :has() asks about, but
-            // in quirks mode not to names in another case.
-            if (anc || sib) && (!in_has || es.doc_quirks) {
+            // has_invalidate() sees to a change of what :has() asks about.
+            if (anc || sib) && !in_has {
                 if sk == SK_ID {
-                    let aid = intern(es, es.sel[sat + 1]);
+                    let aid = rule_name(es, intern(es, es.sel[sat + 1]));
                     if anc { bloom256_set(anc_id_bloom[..], aid); }
                     if sib { bloom256_set(sib_id_bloom[..], aid); }
                 } else if sk == SK_CLASS {
-                    let aid = es.sel[sat + 1];
+                    let aid = rule_name(es, es.sel[sat + 1]);
                     if anc { bloom256_set(anc_cls_bloom[..], aid); }
                     if sib { bloom256_set(sib_cls_bloom[..], aid); }
                 } else if sk == SK_ATTR {
@@ -8500,10 +8500,10 @@ fn rule_has_content(es: const Es&, r: CssRule, a_content: i64, a_all: i64) -> bo
 
 // Recursively check whether a subject compound (or every branch of an :is() inside it)
 // has an indexable tag, class, attr, or id constraint, and record those bits when commit == true.
-recursive fn pe_index_compound(es: const Es&, simples: i64, nsim: i64, commit: bool,
+recursive fn pe_index_compound(es: Es&, simples: i64, nsim: i64, commit: bool,
         has_tag: bool&, has_cls: bool&, has_attr: bool&,
         tag_b: u64[:], cls_b: u64[:], attr_b: u64[:], depth: i64) -> bool {
-    if es.doc_quirks || depth > 4 { return false; }
+    if depth > 4 { return false; }
     var best_kind: i64 = 0;
     var best_what: i64 = -1;
     var is_list: i64 = -1;
@@ -8514,7 +8514,7 @@ recursive fn pe_index_compound(es: const Es&, simples: i64, nsim: i64, commit: b
         if sk == SK_ID {
             best_kind = 4; best_what = A_ID; break;
         } else if sk == SK_CLASS && a >= 0 {
-            best_kind = 2; best_what = a; break;
+            best_kind = 2; best_what = rule_name(es, a); break;
         } else if sk == SK_ATTR && best_kind == 0 {
             let d = es.sel[at + 4];
             if (d & AS_ANY) == 0 && d / 256 == a && a >= 0 { best_kind = 4; best_what = a; }
@@ -8627,10 +8627,10 @@ fn can_match_pseudo_content(es: Es&, n: i64, nm: i64, part: i64, any_flag: bool,
             a = es.attrs[a].next;
         }
     }
-    if !hit && has_cls && !es.doc_quirks && (es.nodes[n].attr >= 0 || svg_motion_class(es, n) >= 0) {
+    if !hit && has_cls && (es.nodes[n].attr >= 0 || svg_motion_class(es, n) >= 0) {
         let c0, cn = node_classes(es, n);
         for k in cn {
-            let aid = es.cls_pool[c0 + k];
+            let aid = node_name(es, es.cls_pool[c0 + k]);
             if aid >= 0 && bloom256_has(cls_b, aid) { hit = true; break; }
         }
     }
@@ -8797,8 +8797,8 @@ fn css_index(es: Es&) {
             let at = simples + k * 5;
             let a = es.sel[at + 1];
             let sk = es.sel[at];
-            if sk == SK_ID && !es.doc_quirks { pri = 5; kind = 3; what = intern(es, a); }
-            else if sk == SK_CLASS && !es.doc_quirks && pri < 4 { pri = 4; kind = 2; what = a; }
+            if sk == SK_ID { pri = 5; kind = 3; what = rule_name(es, intern(es, a)); }
+            else if sk == SK_CLASS && pri < 4 { pri = 4; kind = 2; what = rule_name(es, a); }
             else if sk == SK_TAG && pri < 3 && es.sel[at + 2] == a { pri = 3; kind = 1; what = a; }
             else if sk == SK_ATTR && pri < 2 {
                 let d = es.sel[at + 4];
@@ -8854,16 +8854,16 @@ fn css_index(es: Es&) {
                 }
             }
         }
-        if r.pe < 0 && (ar.root < 0 || ar.root == es.doc) && r.scope < 0 && r.cont < 0 && !es.doc_quirks &&
+        if r.pe < 0 && (ar.root < 0 || ar.root == es.doc) && r.scope < 0 && r.cont < 0 &&
            (kind == 1 || kind == 2) && es.sel[r.sel + 2] == 1 && es.sel[r.sel + 3] == 0 && nsim0 == 1 {
             ar_fl = ar_fl | 1;
         }
         es.act[i].flags = ar_fl;
         // The root of an @scope can be the host around a shadow tree, which isn't
-        // the parent of what's in it. In quirks mode classes have no one name.
-        if kind == 0 && r.scope < 0 && !es.doc_quirks {
+        // the parent of what's in it.
+        if kind == 0 && r.scope < 0 {
             let pk, pw = sel_parent_key(es, r.sel);
-            if pk > 0 { kind = pk; what = pw; }
+            if pk > 0 { kind = pk; what = if pk == 7 { rule_name(es, pw) } else { pw }; }
         }
         if kind == 0 && es.sel[r.sel + 2] >= 2 && es.sel[r.sel + 3] == '>' && !sel_host_able(es, r.sel, 1) {
             let s1 = es.sel[r.sel + 7];
@@ -8976,9 +8976,7 @@ fn css_index(es: Es&) {
             if rule_has_content(es, r, a_content, a_all) {
                 es.pe_b_c_act.push(i as! i32);
                 if !pe_b_c_any {
-                    if es.doc_quirks {
-                        pe_b_c_any = true;
-                    } else if kind == 1 && what >= 0 {
+                    if kind == 1 && what >= 0 {
                         pe_b_c_has_tag = true; bloom256_set(pe_b_c_tag[..], what);
                     } else if kind == 2 && what >= 0 {
                         pe_b_c_has_cls = true; bloom256_set(pe_b_c_cls[..], what);
@@ -9002,9 +9000,7 @@ fn css_index(es: Es&) {
             if rule_has_content(es, r, a_content, a_all) {
                 es.pe_a_c_act.push(i as! i32);
                 if !pe_a_c_any {
-                    if es.doc_quirks {
-                        pe_a_c_any = true;
-                    } else if kind == 1 && what >= 0 {
+                    if kind == 1 && what >= 0 {
                         pe_a_c_has_tag = true; bloom256_set(pe_a_c_tag[..], what);
                     } else if kind == 2 && what >= 0 {
                         pe_a_c_has_cls = true; bloom256_set(pe_a_c_cls[..], what);
@@ -9229,7 +9225,8 @@ fn css_tree_cand(es: Es&, n: i64, pe: i64, mask: i64, tree: i64) {
     if (mask & 2) != 0 { css_tree_chain(es, tree, css_rule_key(pe, 1, es.nodes[n].name)); }
     if (mask & 4) != 0 {
         let c0, cn = node_classes(es, n);
-        for k in cn { css_tree_chain(es, tree, css_rule_key(pe, 2, es.cls_pool[c0 + k])); }
+        var odd = false;
+        for k in cn { let a = class_name(es, c0, k, odd); if a >= 0 { css_tree_chain(es, tree, css_rule_key(pe, 2, a)); } }
     }
     if (mask & 8) != 0 {
         let id = attr_get_ns0(es, n, A_ID);
@@ -9238,7 +9235,7 @@ fn css_tree_cand(es: Es&, n: i64, pe: i64, mask: i64, tree: i64) {
             // in the atom table can occur in the rule index.
             var a: i64 = es.strs[id].atom;
             if a < 0 { let u = str_units(es, id); a = existing_atom(es, u, str_hash_units(u)); }
-            if a >= 0 { css_tree_chain(es, tree, css_rule_key(pe, 3, a)); }
+            if a >= 0 || es.doc_quirks { css_tree_chain(es, tree, css_rule_key(pe, 3, node_name(es, if a >= 0 { a } else { atom_of(es, id) }))); }
         }
     }
     if (mask & 16) != 0 {
@@ -9259,7 +9256,8 @@ fn css_tree_cand(es: Es&, n: i64, pe: i64, mask: i64, tree: i64) {
         let p = es.nodes[n].parent;
         if p >= 0 && es.nodes[p].kind == NK_ELEMENT {
             let c0, cn = node_classes(es, p);
-            for k in cn { css_tree_chain(es, tree, css_rule_key(pe, 7, es.cls_pool[c0 + k])); }
+            var odd = false;
+            for k in cn { let a = class_name(es, c0, k, odd); if a >= 0 { css_tree_chain(es, tree, css_rule_key(pe, 7, a)); } }
         }
     }
 }
@@ -9289,11 +9287,13 @@ fn css_match_collect(es: Es&, n: i64, pe: i64) {
         if !sampled_class && es.attrs[a0].next < 0 && es.attrs[a0].ns == 0 {
             let an = es.attrs[a0].name;
             if an == A_CLASS {
-                if !es.doc_quirks && (mask & 4) != 0 {
+                if (mask & 4) != 0 {
                     let c0, cn = node_classes_v(es, n, es.attrs[a0].val);
+                    var odd = false;
                     for k in cn {
-                        let a = es.cls_pool[c0 + k];
-                        if pe < 0 && a >= 0 {
+                        let a = class_name(es, c0, k, odd);
+                        if a < 0 { continue; }
+                        if pe < 0 {
                             let head = rf_get_cls(rgen, a);
                             if head >= 0 { css_push_chain(es, head); }
                             else if cls_rf_over { css_candidates(es, css_rule_key(pe, 2, a)); }
@@ -9302,8 +9302,8 @@ fn css_match_collect(es: Es&, n: i64, pe: i64) {
                 }
                 if (mask & (1 << 40)) != 0 { css_attr_cand(es, pe, rgen, A_CLASS); }
             } else if an == A_ID {
-                if !es.doc_quirks && (mask & 8) != 0 {
-                    let a = atom_of(es, es.attrs[a0].val);
+                if (mask & 8) != 0 {
+                    let a = node_name(es, atom_of(es, es.attrs[a0].val));
                     css_candidates(es, css_rule_key(pe, 3, a));
                 }
                 if (mask & (1 << 41)) != 0 { css_attr_cand(es, pe, rgen, A_ID); }
@@ -9313,21 +9313,21 @@ fn css_match_collect(es: Es&, n: i64, pe: i64) {
                 css_attr_cand(es, pe, rgen, an);
             }
         } else {
-            if !es.doc_quirks {
-                if (mask & 8) != 0 {
-                    let id = attr_get_ns0(es, n, A_ID);
-                    if id >= 0 { let a = atom_of(es, id); css_candidates(es, css_rule_key(pe, 3, a)); }
-                }
-                if (mask & 4) != 0 {
-                    let c0, cn = node_classes(es, n);
-                    for k in cn {
-                        let a = es.cls_pool[c0 + k];
-                        if pe < 0 && a >= 0 {
-                            let head = rf_get_cls(rgen, a);
-                            if head >= 0 { css_push_chain(es, head); }
-                            else if cls_rf_over { css_candidates(es, css_rule_key(pe, 2, a)); }
-                        } else { css_candidates(es, css_rule_key(pe, 2, a)); }
-                    }
+            if (mask & 8) != 0 {
+                let id = attr_get_ns0(es, n, A_ID);
+                if id >= 0 { let a = node_name(es, atom_of(es, id)); css_candidates(es, css_rule_key(pe, 3, a)); }
+            }
+            if (mask & 4) != 0 {
+                let c0, cn = node_classes(es, n);
+                var odd = false;
+                for k in cn {
+                    let a = class_name(es, c0, k, odd);
+                    if a < 0 { continue; }
+                    if pe < 0 {
+                        let head = rf_get_cls(rgen, a);
+                        if head >= 0 { css_push_chain(es, head); }
+                        else if cls_rf_over { css_candidates(es, css_rule_key(pe, 2, a)); }
+                    } else { css_candidates(es, css_rule_key(pe, 2, a)); }
                 }
             }
             if (mask & 16) != 0 {
@@ -9380,7 +9380,8 @@ fn css_match_collect(es: Es&, n: i64, pe: i64) {
         let p = es.nodes[n].parent;
         if p >= 0 && es.nodes[p].kind == NK_ELEMENT {
             let c0, cn = node_classes(es, p);
-            for k in cn { css_candidates(es, css_rule_key(pe, 7, es.cls_pool[c0 + k])); }
+            var odd = false;
+            for k in cn { let a = class_name(es, c0, k, odd); if a >= 0 { css_candidates(es, css_rule_key(pe, 7, a)); } }
         }
     }
     if es.rule_cand.len == 0 && es.tree_first.count == 0 { return; }
@@ -10472,6 +10473,22 @@ fn style_transitions(es: Es&, all: bool) {
         }
         cur_style_root = was;
     }
+}
+// Tables have the color of body in quirks mode. May that color change for one
+// that isn't in body, so that a pass from body down doesn't get to it?
+fn tables_beside_body(es: const Es&) -> bool {
+    let root = doc_element(es);
+    if root < 0 { return false; }
+    var body: i64 = es.nodes[root].first;
+    while body >= 0 && !is_el(es, body, A_BODY) { body = es.nodes[body].next; }
+    if body < 0 || es.nodes[root].sdirty == 0 && es.nodes[body].sdirty == 0 { return false; }
+    var n = node_next(es, root, root);
+    while n >= 0 {
+        if n == body { n = node_skip(es, n, root); continue; }
+        if is_el(es, n, A_TABLE) || nd_shadow(es, n) >= 0 { return true; }
+        n = node_next(es, n, root);
+    }
+    return false;
 }
 fn style_hints(es: Es&, n: i64) {
     let nm = es.nodes[n].name;

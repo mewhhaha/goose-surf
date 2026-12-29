@@ -13,6 +13,9 @@ const COMMITTED_TRUE = Object.freeze({ committed: true });
 const LINE_MAX = 536870888;
 const WEIGHT_MAX = 4e9;
 const EXPR_HANDLES = new Map();
+// What a page posts with bytes behind it, and the property that gets them.
+const RAW_POSTS = new Map([['workerMessage', 'bytes'], ['workerSays', 'bytes'], ['port', 'bytes'], ['broadcast', 'bytes'], ['fetch', 'body'], ['socketSend', 'bytes']]);
+const RAW_MAX = 2 ** 27; // the line and its bytes, as in src/ks_host_io.goose
 
 const tooHeavy = line => {
   // No byte adds more than 130.
@@ -30,9 +33,9 @@ const tooHeavy = line => {
   return weight > WEIGHT_MAX;
 };
 
-function _onProcessData(chunk) {
+function _onProcessData(chunk, raw) {
   const e = this._engine;
-  if (e !== null && this === e._process) e._receive(chunk);
+  if (e !== null && this === e._process) e._receive(chunk, raw);
 }
 function _onProcessExit() {
   const e = this._engine;
@@ -69,6 +72,8 @@ export class Engine {
   };
   _tail = [];
   _tailSize = 0;
+  _head = null; // a line whose bytes are still coming in
+  _missing = 0; // how many of them
   _exited = false;
   _dialogOpen = false;
   _commits = []; // {last, slot, keep}: the last call sent before each commit under way
@@ -97,6 +102,7 @@ export class Engine {
     this._used = false;
     this._tail = [];
     this._tailSize = 0;
+    this._head = null;
     this._owed = this._about = 0;
     this._suppressLifecycle = 0;
     child._engine = this;
@@ -266,6 +272,18 @@ export class Engine {
     if (this._owed === 1) this._guard();
     return true;
   }
+  // A message for a script: {[name]: m}, whose bytes nobody reads on the way.
+  message(name, { bytes, ...m }) {
+    if (bytes instanceof Buffer) this.pass(`{${JSON.stringify(name)}:${JSON.stringify(m)},"raw":"bytes","buffer":true}`, bytes);
+    else this.fetched(-1, { [name]: m });
+  }
+  // Like fetched(-1, ...) with an answer that is JSON already, and bytes for
+  // the property that it names. There can be thousands of these.
+  pass(json, bytes, place = '') {
+    if (this._exited) return;
+    if (this._lazy) this._materialize(true);
+    this._send({ t: 'fetched', line: `{"t":"fetched",${place}"id":-1,"r":${json}}`, bytes });
+  }
   answerDialog(accept, text) {
     this._dialogOpen = false;
     this._write(accept ? { t: 'dialog', accept: true, text: text ?? '' } : { t: 'dialog', accept: false });
@@ -282,7 +300,7 @@ export class Engine {
   }
 
   _send(message) {
-    if (this._after || message.t === 'commit' && this._used) { (this._after ??= []).push(message); this._turn(); return; }
+    if (this._after || message.t === 'commit' && this._used) { message.bytes?.keep?.(); (this._after ??= []).push(message); this._turn(); return; }
     this._used = true;
     // When responses are queued behind an earlier turn, let the page
     // service a bounded group before sampling timers and rendering.
@@ -297,6 +315,7 @@ export class Engine {
   }
   _write(message) {
     if (this._exited) return;
+    if (message.line) { this._process.writeFetchedRaw(message.line, message.bytes); return; }
     if ((message.t === 'commit' || message.t === 'enter') && message._rawHtml) {
       const { html: _h, _rawHtml, ...crest } = message;
       if (this._process.writeCommitHtmlRaw &&
@@ -341,6 +360,13 @@ export class Engine {
         if (this._process.writeJson) this._process.writeJson(env);
         else this._process.writeLine(JSON.stringify(env));
         return;
+      }
+      if (r.raw) {
+        const bytes = r._rawBytes;
+        r._rawBytes = undefined;
+        if (bytes.length >= 256) { this._process.writeFetchedRaw(JSON.stringify(message), bytes); return; }
+        r[r.raw] = bytes.toString('latin1');
+        r.raw = undefined;
       }
       if (message.id === -1 && r.documentStream !== undefined && r._rawBytes) {
         if (message.place === undefined && !message.burst &&
@@ -400,7 +426,8 @@ export class Engine {
     }
   }
 
-  _receive(chunk) {
+  _receive(chunk, raw) {
+    if (raw !== undefined) { this._rawLine(chunk, raw); return; }
     if (chunk === -1) { this._line(IDLE_NEG1); return; }
     if (chunk === 0) { this._line(IDLE_0); return; }
     if (chunk === true) { this._line(COMMITTED_TRUE); return; }
@@ -415,6 +442,18 @@ export class Engine {
     if (chunk && typeof chunk.subarray !== 'function') { this._line(chunk); return; }
     let from = 0;
     for (;;) {
+      if (this._head !== null) {
+        const part = chunk.subarray(from, from + this._missing);
+        this._tail.push(part);
+        from += part.length;
+        this._missing -= part.length;
+        if (this._missing) return;
+        const head = this._head, bytes = this._tail.length === 1 ? part : Buffer.concat(this._tail);
+        this._head = null;
+        this._tail = [];
+        try { this._rawLine(head, bytes); } catch (error) { console.error('Uncaught', error?.stack ?? error); }
+        continue;
+      }
       const at = chunk.indexOf(10, from);
       if (at < 0) break;
       this._tail.push(chunk.subarray(from, at));
@@ -423,6 +462,13 @@ export class Engine {
       this._tailSize = 0;
       from = at + 1;
       if (tooHeavy(line)) { this._crashed(); return; }
+      if (line[0] === 35) { // "#B <length> <line>", then as many bytes
+        const length = /^#B (\d{1,10}) /.exec(line.toString('latin1', 0, 16));
+        if (!length || line.length + 1 + +length[1] > RAW_MAX) { this._crashed(); return; }
+        this._head = line.toString('utf8', length[0].length);
+        this._missing = +length[1];
+        continue;
+      }
       // A bad line must not take those after it along.
       if (line.length) try { this._line(JSON.parse(line.toString())); } catch (error) { console.error('Uncaught', error?.stack ?? error); }
     }
@@ -431,6 +477,17 @@ export class Engine {
       this._tailSize += chunk.length - from;
       if (this._tailSize > LINE_MAX) this._crashed();
     }
+  }
+  // Only what may carry bytes gets them. Any other line isn't from our engine.
+  _rawLine(head, bytes) {
+    let m = null;
+    try { m = JSON.parse(head); } catch {}
+    const name = RAW_POSTS.get(m?.post);
+    if (!name || !m.data || typeof m.data !== 'object') { this._crashed(); return; }
+    // An upload can take longer than this event.
+    if (m.post === 'fetch' || m.post === 'socketSend') bytes.keep?.();
+    m.data[name] = bytes;
+    this._line(m);
   }
   _scheduleTick(ms) {
     this._timer = setTimeout(() => this._send({ t: 'tick' }), Math.min(ms, 2 ** 31 - 1));
@@ -538,6 +595,8 @@ class Seat {
   fetchedFast200(id, handle, flags, statusText, asked, hdrMs, endMs, encoded, decoded, proto, mime, encoding, server, urlJson, headersList, body) {
     return this._engine._fetchedFast200Place(id, this._place, handle, flags, statusText, asked, hdrMs, endMs, encoded, decoded, proto, mime, encoding, server, urlJson, headersList, body);
   }
+  message = Engine.prototype.message;
+  pass(json, bytes) { this._engine.pass(json, bytes, `"place":${this._place},`); }
   answerDialog(accept, text) { this._engine.answerDialog(accept, text); }
   seat(place) { return this._engine.seat(place); }
   kill() { this._send({ t: 'leave', place: this._place }); }

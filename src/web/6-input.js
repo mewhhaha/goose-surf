@@ -689,7 +689,7 @@ K.click = (target, ev, trusted, onLabel = false) => {
   let undo = null;
   if (t === 'checkbox' || t === 'radio') {
     if (trusted && $.disabled(a)) return send();
-    const before = a.checked, ind = a.indeterminate, prev = t === 'radio' ? radioGroup(a).find(r => r.checked) : null;
+    const before = a.checked, ind = a.indeterminate, prev = t === 'radio' ? chosenRadios(a)[0] : null;
     if (t === 'checkbox') { userSets(a, 'checked', !before); userSets(a, 'indeterminate', false); } else userSets(a, 'checked', true);
     undo = () => { userSets(a, 'checked', before); userSets(a, 'indeterminate', ind); if (prev) userSets(prev, 'checked', true); };
     if (!send()) { undo(); return false; }

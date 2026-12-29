@@ -227,6 +227,8 @@ recursive fn has_compound_gate(es: const Es&, soff: i64, ns: i64) -> i64 {
     }
     return gate;
 }
+// Notes a name in :has(), and what documents in quirks mode know it by.
+fn has_name(es: Es&, names: dictionary<i64, bool>&, a: i64) { names.insert(a, true); names.insert(name_lower(es, a, true), true); }
 recursive fn has_record_gated_compound(es: Es&, soff: i64, ns: i64) {
     for i in ns {
         let base = soff + i * 5;
@@ -234,10 +236,9 @@ recursive fn has_record_gated_compound(es: Es&, soff: i64, ns: i64) {
         let a = es.sel[base + 1] as i64;
         let d = es.sel[base + 4] as i64;
         if kind == SK_ID {
-            let id = intern(es, a);
-            es.has_gate_feat.insert(id, true);
+            has_name(es, es.has_gate_feat, intern(es, a));
         } else if kind == SK_CLASS {
-            es.has_gate_feat.insert(a, true);
+            has_name(es, es.has_gate_feat, a);
         } else if kind == SK_ATTR {
             es.has_gate_attr.insert(a, true);
             if d >= 256 { es.has_gate_attr.insert(d / 256, true); }
@@ -300,7 +301,7 @@ recursive fn has_collect_compound(es: Es&, soff: i64, ns: i64) -> bool {
             has_is_idx = a;
         }
     }
-    if rank > 0 { es.has_feat.insert(key, true); return true; }
+    if rank > 0 { has_name(es, es.has_feat, key); return true; }
     if has_attr_hit { return true; }
     if has_is_idx >= 0 {
         let n = es.sel[has_is_idx] as i64;
@@ -340,8 +341,8 @@ recursive fn has_note(es: Es&, soff: i64, ns: i64, words: bool, tags: bool) {
         else if kind == SK_PSEUDO && a == PS_EMPTY { es.has_struct = true; }
         else if (kind == SK_PSEUDO && has_pseudo_gate(a) == 0 && a != PS_ROOT && a != PS_SCOPE && a != PS_NEVER && a != PS_ALWAYS) || kind == SK_LANG || kind == SK_DIR || kind == SK_STATE { es.has_state = true; }
         else if !words { continue; }
-        else if kind == SK_ID { let id = intern(es, a); es.has_feat.insert(id, true); }
-        else if kind == SK_CLASS { es.has_feat.insert(a, true); }
+        else if kind == SK_ID { has_name(es, es.has_feat, intern(es, a)); }
+        else if kind == SK_CLASS { has_name(es, es.has_feat, a); }
         else if kind == SK_ATTR { es.has_attr.insert(a, true); if d >= 256 { es.has_attr.insert(d / 256, true); } }
         else if kind == SK_TAG && tags { es.has_feat.insert(a, true); }
     }
@@ -415,13 +416,13 @@ recursive fn has_try_record_subject(es: Es&, soff: i64, ns: i64) -> bool {
             is_off = a;
         }
     }
-    if rank >= 3 { es.has_subj_feat.insert(key, true); return true; }
+    if rank >= 3 { has_name(es, es.has_subj_feat, key); return true; }
     if attr_a >= 0 {
         es.has_subj_attr.insert(attr_a, true);
         if attr_d >= 256 { es.has_subj_attr.insert(attr_d / 256, true); }
         return true;
     }
-    if rank > 0 { es.has_subj_feat.insert(key, true); return true; }
+    if rank > 0 { has_name(es, es.has_subj_feat, key); return true; }
     if is_off >= 0 {
         let n = es.sel[is_off] as i64;
         if n > 0 {
@@ -1364,6 +1365,48 @@ fn node_classes(es: Es&, n: i64) -> i64, i64 {
     if es.nodes[n].attr < 0 { return 0, 0; }
     return node_classes_v(es, n, attr_get(es, n, A_CLASS));
 }
+fn has_upper(es: const Es&, a: i64) -> bool {
+    let s = es.strs[a];
+    for k in s.start..(s.start + s.len) { if es.units[k] >= 'A' && es.units[k] <= 'Z' { return true; } }
+    return false;
+}
+// The atom of class or id a in lower case. With `make` there is one from now on,
+// else it is a itself when nobody has asked for the other.
+fn name_lower(es: Es&, a: i64, make: bool) -> i64 {
+    if !has_upper(es, a) { return a; }
+    let s = es.strs[a];
+    let u0 = es.units.len;
+    for k in s.start..(s.start + s.len) { es.units.push(fold_unit(es.units[k] as i64, true) as! u16); }
+    let low = existing_atom(es, es.units[u0..], str_hash_units(es.units[u0..]));
+    if low < 0 && make { return intern(es, str_from_tail(es, u0)); }
+    es.units.resize(u0);
+    return if low < 0 { a } else if make { permanent_atom(es, low) } else { low };
+}
+// Class and id selectors match in any letter case in quirks mode. All that is
+// kept by such a name of a rule, or looked up by one of an element, goes by this.
+// What is kept of an element is a rule_name too: its rule may come later.
+fn rule_name(es: Es&, a: i64) -> i64 { return if es.doc_quirks { name_lower(es, a, true) } else { a }; }
+fn node_name(es: Es&, a: i64) -> i64 { return if es.doc_quirks { name_lower(es, a, false) } else { a }; }
+// The same for the name an element has at lo..hi in es.units, or -1.
+fn word_name(es: Es&, lo: i64, hi: i64) -> i64 {
+    let a = existing_atom(es, es.units[lo..hi], str_hash_units(es.units[lo..hi]));
+    if !es.doc_quirks { return a; }
+    let u0 = es.units.len;
+    for k in lo..hi { es.units.push(fold_unit(es.units[k] as i64, true) as! u16); }
+    let low = existing_atom(es, es.units[u0..], str_hash_units(es.units[u0..]));
+    es.units.resize(u0);
+    return if low >= 0 { low } else { a };
+}
+// The same for the k-th class at c0, or -1 when an earlier one says the same.
+// `odd` is for this alone, false at first.
+fn class_name(es: Es&, c0: i64, k: i64, odd: bool&) -> i64 {
+    let a = es.cls_pool[c0 + k];
+    if !es.doc_quirks { return a; }
+    let low = name_lower(es, a, false);
+    if low != a { odd = true; }
+    if odd { for j in k { if name_lower(es, es.cls_pool[c0 + j], false) == low { return -1; } } }
+    return low;
+}
 // -- a filter of the names of the elements above the one being styled, which
 // tells most selectors that need one up there that it isn't
 const BL_WORDS: i64 = 16;
@@ -1385,16 +1428,16 @@ fn bl_push(es: Es&, n: i64) {
         if es.attrs[attr].ns == 0 {
             let an = es.attrs[attr].name;
             bl_set(es, at, an + 131071);
-            if an == A_ID { bl_set(es, at, atom_of(es, es.attrs[attr].val)); }
+            if an == A_ID { bl_set(es, at, rule_name(es, atom_of(es, es.attrs[attr].val))); }
         }
         attr = es.attrs[attr].next;
     }
     let c0, cn = node_classes(es, n);
-    for k in cn { bl_set(es, at, es.cls_pool[c0 + k]); }
+    for k in cn { bl_set(es, at, rule_name(es, es.cls_pool[c0 + k])); }
 }
 // Make the filter be of what is above n. False when it can't be.
 fn bl_ready(es: Es&, n: i64) -> bool {
-    if es.doc_quirks || es.svg_motion.count > 0 { return false; }
+    if es.svg_motion.count > 0 { return false; }
     if es.bl_ver != es.dom_ver { es.bl_nodes.resize(0); es.bl_bits.resize(0); es.bl_ver = es.dom_ver; }
     let p = es.nodes[n].parent;
     let lv = es.bl_nodes.len;
@@ -1428,8 +1471,8 @@ fn sel_needs(es: Es&, c: i64) -> i64 {
                 let s = simples + k * 5;
                 var a: i64 = -1;
                 let kind = es.sel[s];
-                if kind == SK_CLASS { a = es.sel[s + 1]; }
-                else if kind == SK_ID { a = intern(es, es.sel[s + 1]); }
+                if kind == SK_CLASS { a = rule_name(es, es.sel[s + 1]); }
+                else if kind == SK_ID { a = rule_name(es, intern(es, es.sel[s + 1])); }
                 else if kind == SK_TAG && es.sel[s + 1] == es.sel[s + 2] && es.sel[s + 1] >= 0 { a = es.sel[s + 1]; }
                 else if kind == SK_ATTR {
                     let d = es.sel[s + 4];
@@ -1445,8 +1488,8 @@ fn sel_needs(es: Es&, c: i64) -> i64 {
                                 let is_ = isim + ik * 5;
                                 let ikind = es.sel[is_];
                                 var ia: i64 = -1;
-                                if ikind == SK_CLASS { ia = es.sel[is_ + 1]; }
-                                else if ikind == SK_ID { ia = intern(es, es.sel[is_ + 1]); }
+                                if ikind == SK_CLASS { ia = rule_name(es, es.sel[is_ + 1]); }
+                                else if ikind == SK_ID { ia = rule_name(es, intern(es, es.sel[is_ + 1])); }
                                 else if ikind == SK_TAG && es.sel[is_ + 1] == es.sel[is_ + 2] && es.sel[is_ + 1] >= 0 { ia = es.sel[is_ + 1]; }
                                 else if ikind == SK_ATTR {
                                     let id = es.sel[is_ + 4];
@@ -2855,10 +2898,10 @@ fn sel_list_possible(es: const Es&, l: i64) -> bool {
     return false;
 }
 // The id that a compound asks for, or -1.
-fn sel_id(es: const Es&, at: i64) -> i64 {
+fn sel_id(es: Es&, at: i64) -> i64 {
     for j in es.sel[at + 2] {
         let s = es.sel[at + 1] + j * 5;
-        if es.sel[s] == SK_ID { return es.sel[s + 1]; }
+        if es.sel[s] == SK_ID { return rule_name(es, es.sel[s + 1]); }
     }
     return -1;
 }
@@ -2867,8 +2910,9 @@ recursive fn sel_query(es: Es&, root: i64, l: i64, all: bool) {
     if !sel_list_possible(es, l) { return; }
     var top = root;
     // An id says where to look: `#a` is at most one element, and
-    // `#a .b` is under one.
-    if es.sel[l] == 1 && !es.doc_quirks {
+    // `#a .b` is under one. Where letter case doesn't count that takes ids
+    // that are all in lower case.
+    if es.sel[l] == 1 && (!es.doc_quirks || !es.ids_upper) {
         let c = es.sel[l + 1];
         let id = sel_id(es, c + 3);
         if id >= 0 {
