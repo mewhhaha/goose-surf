@@ -75,6 +75,15 @@ fn give_back(es: Es&) {
     es.ipix.push(0);
     let _ = ksl_forget_u8(es.ipix[es.ipix.len - 1], room_past(es.ipix.len, 1));
     es.ipix.pop();
+    es.jpegs.push(0);
+    let _ = ksl_forget_u8(es.jpegs[es.jpegs.len - 1], room_past(es.jpegs.len, 1));
+    es.jpegs.pop();
+    es.shrunk_px.push(0);
+    let _ = ksl_forget_u8(es.shrunk_px[es.shrunk_px.len - 1], room_past(es.shrunk_px.len, 1));
+    es.shrunk_px.pop();
+    es.drawn_rgba.push(0);
+    let _ = ksl_forget_u8(es.drawn_rgba[es.drawn_rgba.len - 1], room_past(es.drawn_rgba.len, 1));
+    es.drawn_rgba.pop();
     // Style and layout
     es.styles.push(Style { node: -1, parent: -1 });
     let _ = ksl_forget(es.styles[es.styles.len - 1].node, room_past(es.styles.len, 256));
@@ -158,10 +167,10 @@ fn tidy_arrays(es: Es&) {
     note_held(es, 0);
     let held = arrays_held(es);
     let litter = es.held_peak - held;
-    if litter < LITTER || litter < held / 8 || es.now_ms < es.tidy_at { return; }
+    if litter < LITTER || litter < held / 8 || (es.now_ticks / 10) < es.tidy_at { return; }
     es.tidy_wait = if litter * 2 >= es.tidied { min(TIDY_LAST, max(TIDY_FIRST, es.tidy_wait * 2)) } else { TIDY_FIRST };
     es.tidied = litter;
-    es.tidy_at = es.now_ms + es.tidy_wait;
+    es.tidy_at = (es.now_ticks / 10) + es.tidy_wait;
     es.held_peak = held;
     give_back(es);
 }
