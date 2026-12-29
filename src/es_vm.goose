@@ -2881,7 +2881,7 @@ recursive fn for_in_keys(es: Es&, v: Val) -> i64, bool {
 // Reentrant calls may have native code with unregistered references.
 const VM_COLLECT: i64 = 4;
 const RETIRED_FRAME_LIMIT: i64 = 524288;
-const LOOP_TURNS: i64 = 500;      // go round a loop this often before asking for compiled code
+const LOOP_TURNS: i64 = 128;      // go round a loop this often before asking for compiled code
 const LOOP_TURNS_OFF: i64 = 20000; // and this much more when it can't be had
 recursive fn run(es: Es&, floor: i64) -> i64 {
     return run_loop(es, floor, false);
@@ -4189,6 +4189,42 @@ fn exec_seq_op(es: Es&, a: Val, b: Val, negate: bool, pc: i64, code_base: i64) -
     es.stack[es.sp - 1] = v_bool(res);
     return pc;
 }
+fn maybe_expand_fill(es: Es&, env: i64, top: i64, upd_pc: i64) {
+    if es.debug_bps.count > 0 || es.debug_step != 0 { return; }
+    let env_start = es.envs[env].start;
+    let iu = es.env_vals[env_start + code_operand(es, top + 1)];
+    if iu >= PV_TAG { return; }
+    let start_i = f64_to_index(f64_from(iu));
+    if start_i < 0 { return; }
+    let end_excl, st = loop_header_bound(es, env_start, top, start_i);
+    if st != 0 { return; }
+    var step_i: i64 = 1;
+    let uop = es.code[upd_pc];
+    if uop == OP_ADD_LOCAL_LOCAL {
+        let su = es.env_vals[env_start + code_operand(es, upd_pc + 2)];
+        if su >= PV_TAG { return; }
+        step_i = f64_to_index(f64_from(su));
+        if step_i <= 0 { return; }
+    } else if uop != OP_STEP { return; }
+    let vop = es.code[top + 4];
+    var store_pc: i64 = top + 5;
+    if upd_pc == top + FILL_MOD_UPDATE { store_pc = top + 4; }
+    else if vop == OP_CONST || vop == OP_STR || vop == OP_GET_LOCAL { store_pc = top + 6; }
+    else if vop != OP_UNDEF && vop != OP_NULL && vop != OP_TRUE && vop != OP_FALSE { return; }
+    let arr_u = es.env_vals[env_start + code_operand(es, store_pc + 1)];
+    if arr_u < PV_TAG || ((arr_u >> 32) & 0xFFFF) != VK_OBJ { return; }
+    let o: i64 = pv_r(arr_u);
+    if es.objs[o].cls != OC_ARRAY { return; }
+    let el_len: i64 = es.objs[o].el_len;
+    if el_len > (es.objs[o].el_cap as i64) && el_len <= 262144 && es.objs[o].el_cap >= 1 &&
+       es.els[es.objs[o].el_start] != PV_HOLE && es.objs[o].count == 0 &&
+       es.objs[o].seed_idx < 0 && pv_k(es.objs[o].pv) != VK_BOOL {
+        let hi0 = min(end_excl, el_len);
+        if hi0 > start_i && (hi0 - start_i) / step_i > el_len / 16 {
+            el_reserve(es, o, el_len);
+        }
+    }
+}
 fn exec_scan_op(es: Es&, env: i64, pc: i64, code_base: i64, keep: bool) -> i64 {
     let w0 = es.code[pc] as i64;
     let top = code_base + (if w0 < CODE_WIDE { w0 } else { code_wide(es, pc, w0) });
@@ -4199,7 +4235,7 @@ fn exec_scan_op(es: Es&, env: i64, pc: i64, code_base: i64, keep: bool) -> i64 {
     let w3 = es.code[pc + 3] as i64;
     let exit = code_base + (if w3 < CODE_WIDE { w3 } else { code_wide(es, pc + 3, w3) });
     if raw1 == SCAN_TRUTHY { return scan_truthy_loop(es, env, top, body, exit); }
-    if raw1 == SCAN_FILL { return fill_strided_loop(es, env, top, body, exit); }
+    if raw1 == SCAN_FILL { maybe_expand_fill(es, env, top, body); return fill_strided_loop(es, env, top, body, exit); }
     return scan_loop(es, env, top, code_base + raw1, body, exit, keep);
 }
 // These errors are reported after the constructor body has returned.
@@ -5019,7 +5055,8 @@ recursive fn run_loop(es: Es&, floor: i64, can_pause: bool) -> i64 {
                             es.props[p].v = val_pack(v);
                             done = true;
                         }
-                    } else if cls == OC_NODE && world_off(es.frames[fi].world) == 0 && es.objs[o].b <= 0 && es.objs[o].count == 0 && es.objs[o].seed_idx < 0 {
+                    } else if cls == OC_NODE && world_off(es.frames[fi].world) == 0 && es.objs[o].b <= 0 && es.objs[o].seed_idx < 0 &&
+                              (es.objs[o].count == 0 || (es.objs[o].count <= 8 && own_prop(es, o, key) < 0)) {
                         let pp = cached_proto_prop(es, pc, es.objs[o].proto, key);
                         if pp >= 0 && (es.props[pp].flags & PF_ACCESSOR) != 0 {
                             let setter: i64 = es.accessors[pv_r(es.props[pp].v)].setter;
