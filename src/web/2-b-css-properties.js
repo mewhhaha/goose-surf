@@ -1409,15 +1409,27 @@ const splitTop = s => {
 };
 const trimListItem = s => s.trim();
 // JS trim() also drops identifier characters such as U+1680 and U+FEFF.
+const escapedSpace = (s, at) => {
+  let i = at;
+  while (i && s[i - 1] === '\\') i--;
+  return (at - i) % 2 === 1;
+};
 const trimCSSWhitespace = s => {
   const ws = c => c === 32 || c === 9 || c === 10 || c === 12 || c === 13;
   let a = 0, b = s.length;
   while (a < b && ws(s.charCodeAt(a))) a++;
-  while (a < b && ws(s.charCodeAt(b - 1))) b--;
+  while (a < b && ws(s.charCodeAt(b - 1)) && !escapedSpace(s, b - 1)) b--;
   return s.slice(a, b);
 };
 const splitList = s => splitListWith(s, trimListItem);
-const splitTypedList = s => splitListWith(s, trimCSSWhitespace);
+const splitTypedList = s => {
+  if (!s.includes('\\')) return splitListWith(s, trimCSSWhitespace);
+  // Escaped commas, brackets and trailing spaces belong to the token.
+  return CSSV.splitComma(CSSV.tokenize(s)).map(part => {
+    if (!part.length) return '';
+    return s.slice(part[0].s, part[part.length - 1].e);
+  });
+};
 const splitListWith = (s, trim) => {
   if (!s.includes(',')) return [trim(s)];
   const out = []; let d = 0, q = '', start = 0;
@@ -2271,7 +2283,7 @@ const stripOuter = s => {
     break;
   }
   while (b > a) {
-    if (ws(s.charCodeAt(b - 1))) { b--; continue; }
+    if (ws(s.charCodeAt(b - 1)) && !escapedSpace(s, b - 1)) { b--; continue; }
     if (b - a >= 4 && s.charCodeAt(b - 2) === 42 && s.charCodeAt(b - 1) === 47) {
       const k = s.lastIndexOf('/*', b - 4);
       if (k >= a && s.indexOf('*/', k + 2) === b - 2) { b = k; continue; }
@@ -2298,8 +2310,8 @@ const parseNow = (p, text) => {
   if (!sh) { const v = CSSV.withRandProp(p, T, () => value(p, T)); return v === null ? null : { [p]: v }; }
   return CSSV.withRandProp(p, T, () => sh.parse(T, text));
 };
-const customText = text => { const s = text.trim(); let d = [], q = ''; for (let i = 0; i < s.length; i++) { const c = s[i]; if (c === '\\') { i++; continue; } if (q) { if (c === q) q = ''; continue; } if (c === '"' || c === "'") q = c; else if (c === '/' && s[i + 1] === '*') { const e = s.indexOf('*/', i + 2); if (e < 0) return s + '*/'; i = e + 1; } else if (c === '(') d.push(')'); else if (c === '[') d.push(']'); else if (c === '{') d.push('}'); else if (c === ')' || c === ']' || c === '}') d.pop(); } return s + q + d.reverse().join(''); };
+const customText = text => { const s = trimCSSWhitespace(text); let d = [], q = ''; for (let i = 0; i < s.length; i++) { const c = s[i]; if (c === '\\') { i++; continue; } if (q) { if (c === q) q = ''; continue; } if (c === '"' || c === "'") q = c; else if (c === '/' && s[i + 1] === '*') { const e = s.indexOf('*/', i + 2); if (e < 0) return s + '*/'; i = e + 1; } else if (c === '(') d.push(')'); else if (c === '[') d.push(']'); else if (c === '{') d.push('}'); else if (c === ')' || c === ']' || c === '}') d.pop(); } return s + q + d.reverse().join(''); };
 const bad = T => T.some(t => t.t === '!' || (t.t === 'c' && (t.v === ';' || t.v === '!'))) || some(T, t => t.t === '!');
 
-return { PROPS, SHORTS, ALIAS, parse, parseLonghand, peekComputed, baseURL, resolveName, isProperty, initial, splitTop, splitList, splitTypedList, four, customText, substitutes, value, pathData, pathValue, mixRange };
+return { PROPS, SHORTS, ALIAS, parse, parseLonghand, peekComputed, baseURL, resolveName, isProperty, initial, splitTop, splitList, splitTypedList, trimCSSWhitespace, stripOuter, four, customText, substitutes, value, pathData, pathValue, mixRange };
 })();

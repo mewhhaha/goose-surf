@@ -519,7 +519,8 @@ struct Hs {
     patched: bool = false,        // a <template for> has old content that has to go
 }
 
-struct RealmRoot { realm: i64, key: i64, obj: i64, cdp: bool = false }
+struct RemoteHandle { id: i64, world: i64, group: i64, value: Val }
+struct RealmRoot { realm: i64, key: i64, obj: i64 }
 
 struct PngBand { at: i64, end: i64, sum: i64, crc: u32 = 0, b64_at: i32 = -1, b64_end: i32 = 0, b64_cap: i32 = 0 }
 struct BandTileRow { at: i32 = 0, nbits: i32 = -2, s1: i32 = 0, s2: i64 = 0 }
@@ -971,6 +972,8 @@ struct FloatB { left: bool, letter: bool = false, x0: f64, x1: f64, y0: f64, y1:
 // Sheet geometry is shared by the break pass and the vector PDF writer.
 // top, w and h are in layout pixels. The paper and offsets use PDF points.
 struct PrintFrame {
+    // Inherited margin-box values before fitting the sheet to the paper.
+    current: i64 = 0x000000ff, hidden: bool = false, fs: f64 = 16.0,
     layers: CVal[5] = [CVal {}; 5],
     // All distances in output points. The canvas extends over the padding.
     inset_x: f64 = 0.0, inset_y: f64 = 0.0, background: i64 = 0,
@@ -1247,6 +1250,59 @@ struct Reel {
     clear: i64 = -1,
 }
 
+// Pure-Goose Tier-2 Register-IR JIT structs (runtime-only, not snapshotted).
+struct JInst {
+    op: u16 = 0,
+    a: i16 = 0,
+    b: i16 = 0,
+    c: i16 = 0,
+    aux: i32 = 0,
+    bc: i32 = 0,
+}
+struct JFn {
+    tmpl: i32 = -1,
+    code_start: i32 = 0,
+    code_len: i32 = 0,
+    nregs: i16 = 0,
+    nslots: i16 = 0,
+    nparams: i16 = 0,
+    param_start: i16 = -1,
+    this_slot: i16 = -1,
+    self_slot: i16 = -1,
+    flags: u16 = 0,
+    osr_start: i32 = 0,
+    osr_len: i32 = 0,
+    ic_start: i32 = 0,
+    ic_len: i32 = 0,
+}
+struct JOsr {
+    bc_off: i32 = 0,
+    jpc: i32 = 0,
+    depth: i16 = 0,
+}
+struct JIC {
+    key: i32 = -1,
+    obj: i32 = -1,
+    prop: i32 = -1,
+    off: i32 = -1,
+    ver: i32 = -1,
+    gc_gen: i32 = 0,
+    kind: i32 = 0,
+}
+struct JFrame {
+    fn_id: i32 = -1,
+    jpc: i32 = 0,
+    rbase: i32 = 0,
+    dst_reg: i16 = -1,
+    argc: i16 = 0,
+    fobj: i32 = -1,
+    world: i32 = 0,
+    outer_env: i32 = -1,
+    osr_env: i32 = -1,
+    osr_base: i32 = 0,
+    this_u: u64 = PV_UNDEF,
+}
+
 // What the matcher of regular expressions does after a part, and how it goes back.
 // The first field is a kind and an operand, see re_op.
 struct ReNext { op: i32, b: i32, c: i32, next: i32 }
@@ -1425,7 +1481,6 @@ root struct Es {
     parsers: i64[>..] = [],   // stacks of the parsers of documents not shown
     compile_world: i64 = 0,
     world: i64 = 0,           // world of the CDP call under way
-    handle_worlds: i64[>..] = [],
     mod_out: i64[>..] = [],   // see compile_module_source
     mod_cache: ModCacheEntry[>..] = [],
     mod_cache_at: dictionary<i64, i64> = dictionary<i64, i64> {},
@@ -1662,12 +1717,12 @@ root struct Es {
     wire_ids: i64[>..] = [], // recent long command strings
     wire_text: u16[>..] = [], // transient input for the command parser
     inq: u8[>..] = [],          // input lines that arrived during a dialog
-    handles: Val[>..] = [],     // remote objects
-    handle_group: i64[>..] = [],
+    handles: RemoteHandle[>..] = [],
+    handle_slots: dictionary<i64, i64> = dictionary<i64, i64> {},
+    next_handle: i64 = 0,
     awaits: Await[>..] = [],
     collected_awaits: i64[>..] = [],
     cdp_scripts: dictionary<i64, i64> = dictionary<i64, i64> {}, // pending template -> execution context and world parity
-    fn_cache: dictionary<i64, i64> = dictionary<i64, i64> {},
     exc_seq: i64 = 0,
     dialog_text: i64 = -1,
     shadow_sheets: dictionary<i64, i64> = dictionary<i64, i64> {}, // the same, by shadow root
@@ -2254,6 +2309,7 @@ root struct Es {
     w_tabs: WTab[>..] = [],
     w_te: u64[>..] = [],
     w_mems: WMem[>..] = [],
+    w_free_mems: i64[>..] = [],
     w_shared_views: WSharedView[>..] = [],
     w_globs: WGlo[>..] = [],
     w_tags: i64[>..] = [],
@@ -2277,6 +2333,23 @@ root struct Es {
     w_susp_st: u64[>..] = [],
     w_susp_fr: WFrame[>..] = [],
     scene_ink: InkRect = InkRect { x: -1 }, // optional bounds of changed spans for a scene patch
+    // Pure-Goose Tier-2 Register-IR JIT runtime arenas (kept at the end so Es region indices stay unchanged).
+    jit_gc_gen: i64 = 0,
+    jit_script_gen: i64 = 0,
+    jit_tmpl_state: i32[>..] = [],
+    jit_fns: JFn[>..] = [],
+    jit_code: JInst[>..] = [],
+    jit_ops: u64[>..] = [],
+    jit_bc: i32[>..] = [],
+    jit_consts: u64[>..] = [],
+    jit_f64s: f64[>..] = [],
+    jit_ic: JIC[>..] = [],
+    jit_osr: JOsr[>..] = [],
+    jit_regs: u64[>..] = [],
+    jit_ret_stack: u64[>..] = [],
+    jit_sp: i64 = 0,
+    jit_frames: JFrame[>..] = [],
+    jit_fp: i64 = 0,
 }
 // WebAssembly, see es_wasm. Types of values are numbers: 1 i32, 2 i64, 3 f32,
 // 4 f64, 5 v128, 6 and 7 the packed i8 and i16, and 16 + 2 * heap type + (1
@@ -2296,6 +2369,7 @@ struct WVS { kind: i32 = 0, reg: i32 = 0, slot: i32 = 0, pc: i32 = -1, val: u64 
 struct WFastCall { pc: i64 = -1, code: i32 = -1, ps: i16 = 0, ls: i16 = 0 }
 struct WTry { from: i64 = 0, to: i64 = 0, at: i64 = 0, n: i64 = 0 }
 struct WMod {
+    free_instance: i64 = -1,
     types: i64 = 0, ntypes: i64 = 0, imps: i64 = 0, nimps: i64 = 0, funcs: i64 = 0, nfuncs: i64 = 0, ifuncs: i64 = 0,
     tabs: i64 = 0, ntabs: i64 = 0, itabs: i64 = 0, mems: i64 = 0, nmems: i64 = 0, imems: i64 = 0, globs: i64 = 0, nglobs: i64 = 0, iglobs: i64 = 0,
     tags: i64 = 0, ntags: i64 = 0, itags: i64 = 0, exps: i64 = 0, nexps: i64 = 0, start: i64 = -1, elems: i64 = 0, nelems: i64 = 0,

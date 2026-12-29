@@ -4007,8 +4007,8 @@ the Goose host ignores stale acknowledgements and stops sending frames.
 
 <!-- benchmarks:measured -->
 
-At `d1107fb` the scripted 500-row page took **14.42 ms** and
-**24.91 MiB** of browser-tree PSS. Against saved Chromium and Kitesurf results, Goose Surf was fastest on **24 of 24 local tasks** and used the least
+At `8c51057c` the scripted 500-row page took **128.94 ms** and
+**47.19 MiB** of browser-tree PSS. Against saved Chromium and Kitesurf results, Goose Surf was fastest on **7 of 24 local tasks** and used the least
 memory on **all 24**. See the [complete table](docs/benchmarks.md#chart-data)
 and [individual samples](docs/local-workloads.json).
 
@@ -4434,13 +4434,13 @@ acknowledged each PNG and checked the frame counter and progress bar.
 CPU per image is the median of each trial’s CPU time divided by the
 number of distinct images in that trial.
 
-Goose Surf `d1107fb` was measured on 2026-12-18.
-Chromium and Kitesurf use saved results from 2026-12-18 (`addcda0`).
-The median one-minute system load before each task was 7.7 for Goose Surf and 13.4 for the saved trials. Differences in load can affect timing.
+Goose Surf `8c51057c` was measured on 2026-12-28.
+Chromium and Kitesurf use saved results from 2026-12-18 (`addcda0`). The reference machine differs from the current one.
+The median one-minute system load before each task was 43.8 for Goose Surf and 13.4 for the saved trials. Differences in load can affect timing.
 
 | Browser | Distinct images | Images/s | 95th percentile gap | CPU per image | PSS |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Goose Surf | 179 | 60.05 | 18.89 ms | 4.68 ms | 30.30 MiB |
+| Goose Surf | 180 | 38.06 | 53.34 ms | 11.96 ms | 98.72 MiB |
 | Chromium 159 | 179 | 60.04 | 19.56 ms | 5.03 ms | 195.31 MiB |
 | Kitesurf | 180 | 62.57 | 18.66 ms | 5.48 ms | 569.38 MiB |
 
@@ -4476,16 +4476,16 @@ images at shorter intervals and lower CPU cost per image.
 <!-- benchmarks:size -->
 
 The [runtime measurements](docs/runtime-size.json) count the files needed
-for each browser. Goose Surf `d1107fb` includes the engine, native host,
+for each browser. Goose Surf `8c51057c` includes the engine, native host,
 packed assets and optional service modules. Kitesurf includes
 123.81 MiB in `/opt/kitesurf` and 148.69 MiB for `workerd`.
 Chromium includes the full unpacked headless shell directory.
 
 | Installed files in MiB | Goose Surf | Chromium 159 | Kitesurf |
 | --- | ---: | ---: | ---: |
-| Browser runtime | 14.16 | 280.23 | 272.49 |
-| With libraries linked to the executables | 33.29 | 298.49 | 275.45 |
-| With service libraries too | 104.78 | 298.49 | 275.45 |
+| Browser runtime | 25.67 | 280.23 | 272.49 |
+| With libraries linked to the executables | 25.67 | 298.49 | 275.45 |
+| With service libraries too | 25.67 | 298.49 | 275.45 |
 
 <!-- /benchmarks:size -->
 
@@ -5620,7 +5620,7 @@ stale acknowledgments, loss of a base frame, navigation and detach.
 
 Clients can get the [Goose player](src/scene_host.goose) through
 `Kitesurf.getSceneHostManifest` and `Kitesurf.readSceneHost`.
-The build compiles it directly to WebAssembly. The 67,349-byte module
+The build compiles it directly to WebAssembly. The 39,677-byte module
 has no runtime imports. It decodes the image batches Goose emits, keeps
 one image and one retained frame, and returns PNG, premultiplied RGBA or
 a terminal preview using colored half blocks. The test fetches the player
@@ -5633,8 +5633,11 @@ Moving a 48 × 26 box on an 800 × 520 page reduced the image batch from
 decoded the patch and the replacement full scene to the same RGB pixels as
 a fresh screenshot. The wire version is 18. The recorder sends the
 composited pixels in a single image fill. See [vertical scroll strips](docs/scene-strips.md)
-for the opt-in stream extension and recovery checks. Vector paths,
-separate glyph runs and terminal-specific layout remain unsupported.
+for opt-in shifts and recovery checks. A client that also negotiates
+`scrollRepairs: 1` can replace up to 128 changed rows inside the shifted
+area in the same frame. This covers small fixed and sticky headers.
+The manifest advertises `representations: ["image"]`. Requests for
+vector paths, separate glyph runs or terminal layout fall back to images.
 
 When a label changes length, the painter now compares the unchanged
 glyphs at both ends of the paint list. The [nine-run comparison](docs/scene-capture.json)

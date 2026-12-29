@@ -1421,9 +1421,8 @@ fn css_tokens_ok(es: const Es&, lo: i64, hi: i64) -> bool {
 fn css_decl(es: Es&, said: i64, lo0: i64, hi0: i64, imp: bool) {
     let name = dict_or(es.css_same, said, said);
     var lo = lo0;
-    var hi = hi0;
+    var hi = css_value_end(es, lo, hi0);
     while lo < hi && is_css_space(es.units[lo] as i64) { lo += 1; }
-    while hi > lo && is_css_space(es.units[hi - 1] as i64) { hi -= 1; }
     let nm = es.strs[name];
     // Documents share what was parsed, so these count for all of them.
     if (nm.len >= 22 && str_starts_ascii(es, name, "contain-intrinsic-")) ||
@@ -1531,7 +1530,12 @@ fn css_decl(es: Es&, said: i64, lo0: i64, hi0: i64, imp: bool) {
                 !background_axis_ok(es, name, mark, n) { es.vt.resize(mark); return; }
             // what layout knows nothing of is kept for getComputedStyle
             if code <= 0 || code == SH_BACKGROUND || code == SH_FONT || code == SH_DECO || code == SH_BORDER || code == SH_ANIMATION || code == SH_ALL || code == SH_LIST || code == SH_MASK || code == SH_BIMAGE || code == SH_LINE_CLAMP || code == SH_TEXT_WRAP || code == SH_WRAP || code == SH_COLLAPSE {
-                es.decls.push(CssDecl { prop: -4, name: name as i32, v: CVal { k: CV_STR, s: css_text(es, lo, hi) as i32 }, imp: imp });
+                // Raw shorthand text is retained by the declaration and by
+                // computed style. Both owners are traced, including old styles.
+                let at = es.units.len;
+                for i in lo..hi { es.units.push(es.units[i]); }
+                let raw = js_tail(es, at);
+                es.decls.push(CssDecl { prop: -4, name: name as i32, v: CVal { k: CV_STR, s: raw as i32 }, imp: imp });
             }
         }
     }
@@ -3835,7 +3839,7 @@ fn css_property(es: Es&, name: i64, lo: i64, hi: i64, media: i64, layer: i64) {
             sp_ws(es, sp);
             if str_eq_ascii(es, k, "syntax") { let q = sp_unit(es, sp, 0); if q == '"' || q == '\'' { syntax = sp_string(es, sp); } }
             else if str_eq_ascii(es, k, "inherits") { let v = sp_ident(es, sp, true); if v >= 0 { if str_eq_ascii(es, v, "true") { inherits = 1; } else if str_eq_ascii(es, v, "false") { inherits = 0; } } }
-            else if str_eq_ascii(es, k, "initial-value") { let t = css_text(es, sp.pos, e); initial = str_trim(es, t, true, true); }
+            else if str_eq_ascii(es, k, "initial-value") { let t = css_text(es, sp.pos, e); initial = css_trim_value(es, t); }
         }
         p = e + 1;
     }
@@ -5986,6 +5990,22 @@ fn syntax_ident(es: Es&, s: i64) -> i64 {
     let w = sp_ident(es, sp, false);
     return if w >= 0 && sp.pos == sp.end { w } else { s };
 }
+// An odd run of backslashes escapes the first space after it.
+fn css_value_end(es: const Es&, lo: i64, hi: i64) -> i64 {
+    let end = css_tail(es, lo, hi);
+    if end == hi { return end; }
+    var i = end;
+    while i > lo && es.units[i - 1] == '\\' { i -= 1; }
+    return end + (end - i) % 2;
+}
+// JavaScript trim also removes valid identifier characters such as U+1680.
+fn css_trim_value(es: Es&, text: i64) -> i64 {
+    let s = es.strs[text];
+    let end = css_value_end(es, s.start, s.start + s.len);
+    var start = s.start;
+    while start < end && is_css_space(es.units[start] as i64) { start += 1; }
+    return str_slice(es, text, start - s.start, end - s.start);
+}
 fn css_type_branch(es: Es&, st: i64, text: i64, comp: i64) -> i64 {
     let y = es.strs[comp];
     if y.len == 0 { return -1; }
@@ -6045,10 +6065,10 @@ fn css_type_branch(es: Es&, st: i64, text: i64, comp: i64) -> i64 {
         sp_ws(es, sp);
         let w = sp_ident(es, sp, false);
         sp_ws(es, sp);
-        if w >= 0 && sp.pos == sp.end && str_eq(es, w, syntax_ident(es, base)) { return str_trim(es, text, true, true); }
+        if w >= 0 && sp.pos == sp.end && str_eq(es, w, syntax_ident(es, base)) { return css_trim_value(es, text); }
         return -1;
     }
-    return reg_value_single(es, st, str_trim(es, text, true, true), kind);
+    return reg_value_single(es, st, css_trim_value(es, text), kind);
 }
 fn css_type_value(es: Es&, st: i64, text: i64, syntax: i64) -> i64 {
     if syntax < 0 || str_eq_ascii(es, syntax, "*") { return text; }
@@ -12192,7 +12212,7 @@ recursive fn css_var_resolve(es: Es&, i: i64, vars: i64) {
     es.cvars[i].unit_deps = deps;
     es.sub_units = was_units;
     if val >= 0 && es.cvars[i].how != 2 {
-        let w = intern(es, str_trim(es, val, true, true));
+        let w = intern(es, css_trim_value(es, val));
         if w == W_INITIAL || w == W_UNSET && reg >= 0 && !es.regs[reg].inherits {
             val = -1;
             if reg >= 0 { val = if es.regs[reg].slot >= 0 { es.cvars[es.regs[reg].slot].val as i64 } else { es.regs[reg].initial }; }
@@ -13411,9 +13431,14 @@ fn css_longhand_text(es: Es&, st: i64, p: i64, value: CVal) -> i64 {
     }
     if v.k == CV_KW && !(v.s == W_CURRENTCOLOR) { return v.s; }
     let u0 = es.units.len;
-    if v.k == CV_COLOR { css_units_color(es, cv_rgba(v)); }
-    else if v.k == CV_KW { css_units_color(es, if p == X_COLOR { 0 } else { s_color_own(es, st) }); }
-    else if v.k == CV_NUM {
+    // Computed colors are fresh CSSOM results. Transition snapshots
+    // that outlive the read are traced through css_moves.
+    if v.k == CV_COLOR || v.k == CV_KW {
+        if v.k == CV_COLOR { css_units_color(es, cv_rgba(v)); }
+        else { css_units_color(es, if p == X_COLOR { 0 } else { s_color_own(es, st) }); }
+        return js_tail(es, u0);
+    }
+    if v.k == CV_NUM {
         if p == X_LINE_HEIGHT { units_num(es, v.a * s_fs(es, st) / z); units_ascii(es, "px"); }
         else if p == X_MAX_LINES && v.b == 1.0 { units_num(es, v.a); units_ascii(es, " auto"); }
         else if css_whole(p) { num_to_units(es.units, v.a, es.buf); }

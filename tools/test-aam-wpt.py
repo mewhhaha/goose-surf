@@ -3,7 +3,7 @@ import json
 import unittest
 from unittest.mock import patch
 
-from aam_wpt import digest, fixtures, manifest, summarize
+from aam_wpt import digest, manifest, requirements, summarize
 
 BLOB = 'a' * 40
 PATH = '/core-aam/aamtests/role/example.py'
@@ -22,12 +22,26 @@ class Inventory(unittest.TestCase):
         self.assertEqual(read('"example.py":' + LEAF), {PATH: BLOB})
         source = b"""
 # def test_axapi(axapi, session, inline): pass
-def test_one(atspi, session, inline): pass
+def test_one(atspi, session, inline):
+    session.url = inline('<p>')
+    atspi.find_node('target', session.url)
 def test_two(atspi, session, inline): pass
 class TestExample:
     def test_three(self, uia, session, inline): pass
 """
-        self.assertEqual(fixtures(source, PATH), ['atspi', 'uia'])
+        self.assertEqual(requirements(source, PATH), dict(fixtures=['atspi', 'uia'], executeScript=False))
+
+    def test_event_callback(self):
+        source = b"""
+def test_event(atspi, session, inline):
+    session.url = inline('<p>')
+    atspi.find_node('target', session.url)
+    def toggle():
+        session.execute_script('target.disabled = true')
+"""
+        self.assertTrue(requirements(source, PATH)['executeScript'])
+        with self.assertRaisesRegex(ValueError, 'unexpected session use'):
+            requirements(source.replace(b'execute_script', b'other'), PATH)
 
     def test_duplicate_key(self):
         item = '"example.py":' + LEAF
@@ -52,7 +66,7 @@ class TestExample:
 
     def test_unrecognized_fixture(self):
         with self.assertRaisesRegex(ValueError, 'unexpected fixtures'):
-            fixtures(b'def test_other(session, inline): pass', PATH)
+            requirements(b'def test_other(session, inline): pass', PATH)
 
 
 if __name__ == '__main__':

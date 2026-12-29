@@ -182,7 +182,7 @@ fn seed_record(es: Es&, r: i64, base: i64, env: i64, pins: i64) {
     }
     for i in pins..es.gc_owned.len {
         let pin = es.gc_owned[i];
-        if pin.realm != r || pin.cdp { seed_reject(es); return; }
+        if pin.realm != r { seed_reject(es); return; }
         let rel_key = pin.key - (r << 40);
         let obj_ref = seed_id(es, pin.obj);
         if es.seed_proto_map.contains(rel_key) { es.seed_proto_map.update(rel_key, obj_ref) { it = obj_ref; }; }

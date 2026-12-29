@@ -139,6 +139,10 @@ stacks can be omitted.
 
 ## Accessibility snapshots
 
+The [WPT mapping inventory and local pilot](docs/wpt-accessibility-mappings.md)
+compare browser roles, names and descriptions with Chromium and explain
+which assertions require a separate operating system accessibility tree.
+
 The [accessibility check](test/playwright-features.mjs) compares all six
 tree queries with Chromium. Reads reflect the current DOM, including
 labels, descriptions, form values and checked states. Use a frame ID for
@@ -188,6 +192,10 @@ The [WPT driver](test/wpt-testdriver.patch) adapts CDP console events to
 the current window’s `log.entryAdded` test hook. It supports the console
 fixtures’ subscriptions and text formatting. The browser does not expose
 a WebDriver BiDi endpoint.
+
+The [local WebDriver Classic smoke](docs/webdriver-classic.md) starts a
+separate test-only HTTP listener for navigation over Surf CDP. Neither
+host exposes Classic routes by default.
 
 The [replay check](test/playwright-features.mjs) verifies messages before,
 during and after a subscription against Chromium.
@@ -442,6 +450,12 @@ the host and painting. Use process tree PSS for physical memory.
 
 `Kitesurf.getMemoryStats` reports the same sizes plus DOM node counts,
 text and pixel bytes, collections and peak logical bytes.
+`internedTextBytes` sums UTF-16 lengths of canonical strings in bytes.
+Strings can share storage, so this logical sum can exceed `textBytes`.
+`bytecodeBytes` counts compact instructions and wide operands, excluding
+source text, constants and indexes. These measures overlap other totals.
+`wasmInstanceSlots` and `wasmMemorySlots` count allocated records,
+including reusable slots. `wasmBytes` counts linear memory separately.
 `liveRealms` counts live page realms. `realmSlots` includes reusable
 slots in the same engine.
 `imageSlots` and `cssImageSlots` count allocated records, including

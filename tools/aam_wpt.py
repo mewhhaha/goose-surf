@@ -50,9 +50,10 @@ def manifest(raw, head, pin, baseline):
     return dict(leaves(data['items']['aamtest']))
 
 
-def fixtures(data, url):
+def requirements(data, url):
     # Include class methods (MathML link) but exclude commented-out porting examples.
-    members = ast.parse(data, filename=url).body
+    tree = ast.parse(data, filename=url)
+    members = tree.body
     methods = [fn for cls in members if isinstance(cls, ast.ClassDef)
                and cls.name.startswith('Test') for fn in cls.body]
     found = set()
@@ -63,7 +64,15 @@ def fixtures(data, url):
             require(len(api) == 1 and {'inline', 'session'} <= args, 'unexpected fixtures ' + url)
             found.update(api)
     require(found, 'no platform fixtures ' + url)
-    return [api for api in APIS if api in found]
+    # Include nested event callbacks. Account for direct Classic commands
+    # separately from those issued by session setup and cleanup.
+    uses = {(node.attr, type(node.ctx)) for node in ast.walk(tree)
+            if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
+            and node.value.id == 'session'}
+    navigation = {('url', ast.Load), ('url', ast.Store)}
+    require(uses in (navigation, navigation | {('execute_script', ast.Load)}),
+            'unexpected session use ' + url)
+    return dict(fixtures=[api for api in APIS if api in found], executeScript=uses != navigation)
 
 
 def summarize(rows):
@@ -72,7 +81,12 @@ def summarize(rows):
     require(all(rows[url]['sha256'] == sha for url, sha in CANDIDATES.items()), 'changed candidate')
     counts = Counter(api for row in rows.values() for api in row['fixtures'])
     require(len(rows) == 301 and counts == FILES, 'changed platform counts')
+    scripts = sum(row['executeScript'] for row in rows.values())
+    require(scripts == 5, 'changed execute script count')
     return dict(urls=len(rows), byFixture=counts, sourcesSha256=SOURCES,
+                bySuite=Counter(url.split('/')[1] for url in rows),
+                byFixtureSet=Counter('+'.join(row['fixtures']) for row in rows.values()),
+                executeScript=scripts, status='unavailable-platform-api',
                 executed={'node': 0, 'native': 0}, candidates=sorted(CANDIDATES), rows=rows)
 
 
@@ -94,7 +108,7 @@ def inventory(wpt, path):
     rows = {}
     for url, blob in entries.items():
         data = (wpt / url[1:]).read_bytes()
-        rows[url] = dict(blob=blob, sha256=digest(data), fixtures=fixtures(data, url))
+        rows[url] = dict(blob=blob, sha256=digest(data), **requirements(data, url))
     return dict(wpt=pin, manifestSha256=baseline['manifestSha256'], **summarize(rows))
 
 
