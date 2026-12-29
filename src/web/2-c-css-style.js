@@ -1609,10 +1609,10 @@ const computedDataProto = {
     const { el } = this;
     if (!$.connected(el)) return [];
     if (K.inFrame || K.hasFrames && K.hasFrames()) return longhands().concat(customs(el));
-    if (namesEl === el && namesRv === $.renderVersion(2) && namesDv === $.version()) return namesList;
+    if (namesEl?.deref() === el && namesRv === $.renderVersion(2) && namesDv === $.version()) return namesList;
     namesList = longhands().concat(customs(el));
     // Finding them can bring styles up to date, which counts as a change.
-    namesEl = el; namesRv = $.renderVersion(2); namesDv = $.version();
+    namesEl = new WeakRef(el); namesRv = $.renderVersion(2); namesDv = $.version();
     return namesList;
   },
   get(p) {

@@ -181,6 +181,19 @@ try {
     assert.deepEqual(await page.evaluate(run), expected);
     await page.close();
   });
+  if (!reference) await report('releaseDetachedStyle', async () => {
+    const page = await open();
+    await page.evaluate(() => {
+      const el = document.body.appendChild(document.createElement('div'));
+      window.detached = new WeakRef(el);
+      void getComputedStyle(el).length;
+      el.remove();
+    });
+    const session = await page.context().newCDPSession(page);
+    await session.send('HeapProfiler.collectGarbage');
+    assert.equal(await page.evaluate(() => window.detached.deref() === undefined), true);
+    await page.close();
+  });
   if (!reference) for (const [name, [limit, make]] of Object.entries(growth)) await report(name, async () => {
     const page = await open();
     const ratio = await page.evaluate(`(async () => {
