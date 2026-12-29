@@ -312,7 +312,7 @@ fn never_offset_parent(es: const Es&, n: i64, zoom: f64) -> bool {
 // Whether what a native answers depends on the document shown.
 fn about_document(id: i64) -> bool {
     return (id >= 1684 && id <= 1695 || id == 1674 || id == 1675 || id == 1677 || id == 1678 || id >= 1656 && id <= 1668 || (id >= 1716 && id <= 1719 || id >= 1721 && id <= 1723) || id == 1725) || (id >= 1450 && id <= 1461) || (id >= 1475 && id <= 1479) || (id >= 1423 && id <= 1425) || id == 1435 || id == 1436 || (id >= 1444 && id <= 1448) || id == 1485 || id == 1495 || id == 1525 || id == 1526 || id == 1527 || id == 1529 || id == 1515 || id == 1565 || id == 1567 || id == 1572 || id == 1575 || id == 1603 || id == 1609 || id == 1618 || id == 1619 || id == 1620 || id == 1622 || id == 1656 || id == 1702 ||
-        id == 1740 || id == 1741;
+        id == 1740 || id == 1810;
 }
 var html_proto_gen: i64 = 0;
 var html_proto_count: i64 = -1;
@@ -524,7 +524,7 @@ fn native_bytes_install(es: Es&, o: i64) {
     web_fn(es, o, "fontWants", 1575);
     web_fn(es, o, "zoom", 1576);
     web_fn(es, o, "offsetSkip", 1740);
-    web_fn(es, o, "holdDrawing", 1741);
+    web_fn(es, o, "holdDrawing", 1810);
     web_fn(es, o, "bitmap", 1530);
     web_fn(es, o, "draw", 1531);
     web_fn(es, o, "strokePath", 1532);
@@ -1698,7 +1698,7 @@ fn native_text_inputs(es: Es&, id: i64, ab: i64, argc: i64) {
         1543, 1556, 1557, 1558 => { return; }, // Wasm instance and memory owners are traced objects, never raw strings
         1450, 1451, 1454, 1455, 1458, 1529 => { return; }, // geometry and text reads
         1579, 1582, 1587, 1588, 1590, 1591, 1592, 1593, 1596, 1599, 1600, 1612, 1626, 1627, 1628, 1629, 1630, 1631, 1632, 1633, 1634, 1635, 1636, 1637, 1638, 1639, 1654 => { return; }, // append and prelude setup
-        1740, 1741 => { return; }, // offsetSkip, holdDrawing
+        1740, 1810 => { return; }, // offsetSkip, holdDrawing
         1477 => { return; }, // gc_text traces each active animation overlay
         1585, 1603, 1710 => { return; }, // asciiLower, hasName, cssSeek only read the input
         1462, 1463, 1474, 1531, 1594, 1595, 1597, 1598 => { return; }, // UTF-8 conversion, image decode, draw
@@ -2407,7 +2407,7 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         if n < 0 || es.nodes[n].style < 0 { return v_int(1), true; }
         return v_num(st_zoom(es, es.nodes[n].style)), true;
     }
-    if id == 1741 { // holdDrawing(on): the document isn't drawn until the style sheets of its head are there
+    if id == 1810 { // holdDrawing(on): the document isn't drawn until the style sheets of its head are there
         es.realms[es.shown].undrawn = if truthy(es, a0) { 1 } else { 2 };
         if !truthy(es, a0) { touch_shown(es); }
         return v_undef(), true;
