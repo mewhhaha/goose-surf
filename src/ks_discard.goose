@@ -82,6 +82,15 @@ fn give_back(es: Es&) {
     es.big_limbs.push(0);
     let _ = ksl_forget_u32(es.big_limbs[es.big_limbs.len - 1], room_past(es.big_limbs.len, 4));
     es.big_limbs.pop();
+    es.jpegs.push(0);
+    let _ = ksl_forget_u8(es.jpegs[es.jpegs.len - 1], room_past(es.jpegs.len, 1));
+    es.jpegs.pop();
+    es.shrunk_px.push(0);
+    let _ = ksl_forget_u8(es.shrunk_px[es.shrunk_px.len - 1], room_past(es.shrunk_px.len, 1));
+    es.shrunk_px.pop();
+    es.drawn_rgba.push(0);
+    let _ = ksl_forget_u8(es.drawn_rgba[es.drawn_rgba.len - 1], room_past(es.drawn_rgba.len, 1));
+    es.drawn_rgba.pop();
     // Style and layout
     es.styles.push(Style { node: -1, parent: -1 });
     let _ = ksl_forget(es.styles[es.styles.len - 1].node, room_past(es.styles.len, 256));
