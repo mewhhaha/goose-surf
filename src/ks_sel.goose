@@ -45,6 +45,8 @@ const PS_PLAYING: i64 = 52; const PS_PAUSED: i64 = 53; const PS_SEEKING: i64 = 5
 var ever_parsed_host: bool = false;
 var ever_parsed_context: bool = false;   // :host-context()
 var ever_parsed_state: bool = false;
+var sel_nth2_target: i64 = -1;
+var sel_nth2_hit: bool = false;
 
 // mode: 1 inside :has(), 2 a single compound, 4 without pseudo-elements.
 const SP_PICKER: i64 = 64; // in SelP.mode: inside of a :not() or :is() on ::picker(select)
@@ -2461,7 +2463,16 @@ recursive fn sel_simple(es: Es&, n: i64, at: i64, scope: i64) -> bool {
         },
         SK_NOT => { return !sel_list_match(es, n, a, scope); },
         SK_IS => { return sel_list_match(es, n, a, scope); },
-        SK_NTH => { if es.sh_track_impure { es.sh_impure_hit = true; } return sel_nth(es, n, a, es.sel[at + 2], es.sel[at + 3], es.sel[at + 4], scope); },
+        SK_NTH => {
+            if es.sh_track_impure {
+                if n == sel_nth2_target && a == 2 && (es.sel[at + 2] == 0 || es.sel[at + 2] == 1) && es.sel[at + 3] == 0 && es.sel[at + 4] < 0 {
+                    sel_nth2_hit = true;
+                } else {
+                    es.sh_impure_hit = true;
+                }
+            }
+            return sel_nth(es, n, a, es.sel[at + 2], es.sel[at + 3], es.sel[at + 4], scope);
+        },
         SK_HAS => { if es.sh_track_impure { es.sh_impure_hit = true; } let was = es.sel_anchor; es.sel_anchor = n; let hit = has_kept(es, n, a, scope); es.sel_anchor = was; return hit; },
         // Only host_fit() sees an element as a host.
         SK_HOST => { return false; },
@@ -2738,9 +2749,12 @@ recursive fn sel_complex(es: Es&, n: i64, c: i64, i: i64, scope: i64) -> bool {
             } else if sk == SK_IS && !es.sh_impure_hit {
                 // Mostly a list of tags. Trying it first keeps a chain of
                 // these from searching the ancestors of every ancestor.
+                let prev_nth2 = sel_nth2_hit;
+                sel_nth2_hit = false;
                 let hit = sel_simple(es, n, sat, scope);
-                let impure = es.sh_impure_hit;
+                let impure = es.sh_impure_hit || sel_nth2_hit;
                 es.sh_impure_hit = false;
+                sel_nth2_hit = prev_nth2;
                 if !hit && !impure { return false; }
                 if impure { deferred_impure = true; }
             } else {

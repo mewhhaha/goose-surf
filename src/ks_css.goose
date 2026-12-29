@@ -7503,6 +7503,8 @@ var pe_ba_impure: bool = false;
 var psig_next: i64 = 2;
 var psig_tab: PsigSlot[2048] = [PsigSlot {}; 2048];
 var el_sh_tab: ElShareSlot[2048] = [ElShareSlot {}; 2048];
+var el_sh_parity: i32[2048] = [2; 2048];
+var sx_nth_in_anc: bool = false;
 
 fn psig_intern(es: const Es&, psig: i64, tag: i64, cls: i64, vals: i64, vars: i64) -> i64 {
     let g = es.sh_cache_gen as! i32;
@@ -7574,9 +7576,12 @@ recursive fn style_tree_sig(es: Es&, n: i64, parent_sig: i64) {
         }
         if qbody >= 0 { style_element(es, qbody); }
     }
+    var el_idx: i64 = 0;
     var c: i64 = es.nodes[n].first;
     while c >= 0 {
         if es.nodes[c].kind == NK_ELEMENT {
+            el_idx += 1;
+            let cur_par = (el_idx & 1) as! i32;
             var hit_csig: i64 = -1;
             var c_cls_known = false;
             var c_cls_atom: i64 = -1;
@@ -7623,7 +7628,9 @@ recursive fn style_tree_sig(es: Es&, n: i64, parent_sig: i64) {
                     var evict_slot: i64 = -1;
                     for _step in 8 {
                         if el_sh_tab[slot].gen != sgen { empty_slot = slot; break; }
-                        if el_sh_tab[slot].psig == p32 && el_sh_tab[slot].tag == t32 && el_sh_tab[slot].cls == cl32 {
+                        let ep = el_sh_parity[slot];
+                        if el_sh_tab[slot].psig == p32 && el_sh_tab[slot].tag == t32 && el_sh_tab[slot].cls == cl32 &&
+                           (ep == 2 || ep == cur_par) {
                             found = slot;
                             break;
                         }
@@ -7644,13 +7651,18 @@ recursive fn style_tree_sig(es: Es&, n: i64, parent_sig: i64) {
                         es.node_dependent = false;
                         es.sh_track_impure = true;
                         es.sh_impure_hit = false;
+                        sel_nth2_hit = false;
+                        sel_nth2_target = c;
                         let m0_c = es.css_moving.len;
                         let e0_c = es.css_easing.len;
                         style_under(es, c, parent_st);
+                        sel_nth2_target = -1;
                         let impure_hit = es.sh_impure_hit;
+                        let nth2_hit = sel_nth2_hit;
+                        sel_nth2_hit = false;
                         es.sh_track_impure = false;
                         if es.cq_used || es.any_parts { el_sh_active = false; el_sh_mode = 0; }
-                        else if empty_slot >= 0 && !impure_hit && !es.matched_starting && es.css_moving.len == m0_c && es.css_easing.len == e0_c {
+                        else if empty_slot >= 0 && !impure_hit && (!nth2_hit || !sx_nth_in_anc) && !es.matched_starting && es.css_moving.len == m0_c && es.css_easing.len == e0_c {
                             let st = es.nodes[c].style;
                             if st >= 0 && !es.node_dependent && es.hints.len == 0 {
                                 let ss = es.styles[st];
@@ -7662,6 +7674,7 @@ recursive fn style_tree_sig(es: Es&, n: i64, parent_sig: i64) {
                                     el_sh_tab[empty_slot].cls = cl32;
                                     el_sh_tab[empty_slot].tpl_st = st as! i32;
                                     el_sh_tab[empty_slot].csig = cs as! i32;
+                                    el_sh_parity[empty_slot] = if nth2_hit { cur_par } else { 2 };
                                     hit_csig = cs;
                                 }
                             }
@@ -8266,6 +8279,7 @@ recursive fn sel_record_dep_ex(es: Es&, c: i64, in_anc: bool, in_sib: bool, el_g
                 if anc { sx_has_in_anc = true; }
                 else if !in_has && sx_rule >= 0 { es.has_own.push(HasOwn { list: es.sel[sat + 1], rule: sx_rule }); }
             }
+            if anc && sk == SK_NTH { sx_nth_in_anc = true; }
             if sk == SK_PSEUDO {
                 let ps = es.sel[sat + 1];
                 if anc && ps == PS_EMPTY { sx_empty_in_anc = true; }
@@ -8604,6 +8618,7 @@ fn css_index(es: Es&) {
     pe_a_c_has_cls = false;
     pe_a_c_has_attr = false;
     sx_sib_in_anc = false;
+    sx_nth_in_anc = false;
     sib_anc_any = false;
     sib_anc_has_tag = false;
     sib_anc_has_cls = false;

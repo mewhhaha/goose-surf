@@ -311,6 +311,11 @@ fn load_section(off: i64, comp_len: i64, raw: u8[>..]&) -> bool {
     return ks_prelude_expand(off + 4, comp_len - 4, raw[..]) != 0;
 }
 
+fn discard_section(raw: u8[>..]&) {
+    if raw.len >= 4096 { let _ = ks_linux::ksl_discard(raw[..]); }
+    raw.clear();
+}
+
 struct Program { entry: i64 = -1, heap: i64 = 0, heap_len: i64 = 0 }
 
 fn load_program(es: Es&, base: PreludeBase, magic: i64, program: Program&) -> bool {
@@ -393,6 +398,7 @@ fn load_program(es: Es&, base: PreludeBase, magic: i64, program: Program&) -> bo
             if hidden && desc >= 0 { es.hidden_syms.insert(desc, id); }
         }
         if r.bad || r.pos != src.len { return false; }
+        discard_section(raw);
     }
 
     // Block 1. Constants + Templates
@@ -445,6 +451,7 @@ fn load_program(es: Es&, base: PreludeBase, magic: i64, program: Program&) -> bo
             es.tmpl_tier[idx] = tier as i16;
         }
         if r.bad || r.pos != src.len { return false; }
+        discard_section(raw);
     }
 
     // Block 2. Bytecode + WideCode + Reductions
@@ -485,6 +492,7 @@ fn load_program(es: Es&, base: PreludeBase, magic: i64, program: Program&) -> bo
             es.reductions.push(Reduction { top: top, limit: lim, acc: acc, left: left, right: right, exit: exit, term_op: term_op, acc_op: acc_op, warmup: warmup });
         }
         if r.bad || r.pos != src.len { return false; }
+        discard_section(raw);
     }
     // Discard decoded pages before allocating the engine's heap arenas.
     program.entry = prelude_t;
