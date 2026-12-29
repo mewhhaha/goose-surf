@@ -8015,6 +8015,7 @@ fn jit_keep_ret(es: Es&) -> i64 {
     let n = es.jit_self_waits;
     for i in n { es.jit_ret_kept.push(es.jit_ret_stack[i]); }
     es.jit_self_waits = 0;
+    es.jit_depth += 1;
     return n;
 }
 fn jit_restore_ret(es: Es&, n: i64) {
@@ -8022,6 +8023,7 @@ fn jit_restore_ret(es: Es&, n: i64) {
     for i in n { es.jit_ret_stack[i] = es.jit_ret_kept[from + i]; }
     es.jit_ret_kept.resize(from, 0);
     es.jit_self_waits = n;
+    es.jit_depth -= 1;
 }
 recursive fn jit_exec(
     es: Es&, init_fn_id: i64, init_jpc: i64, init_rbase: i64, init_fobj: i64,
@@ -9563,7 +9565,7 @@ recursive fn jit_exec(
                     if es.objs[f].cls == OC_FUNC && es.objs[f].ctor &&
                        (!(es.kept_any && cur_is_pre) || es.objs[f].seed_idx != (SEED_KEPT as i32)) {
                         let cfn_id = jit_get_fn_for_new(es, f);
-                        if cfn_id >= 0 && es.fp + (es.jit_fp - base_jfp) + 1 < MAX_JS_FRAMES {
+                        if cfn_id >= 0 && es.fp + (es.jit_fp - base_jfp) + 1 < MAX_JS_FRAMES && es.depth + es.jit_depth < MAX_RUNS {
                             let pp = own_prop(es, f, A_PROTOTYPE);
                             if pp >= 0 && (es.props[pp].flags & (PF_ACCESSOR | PF_DELETED)) == 0 {
                                 let fw = fn_world(es.objs[f].pv);
@@ -9610,9 +9612,11 @@ recursive fn jit_exec(
                                         for k in ncopy { es.jit_regs[child_rbase + ps + k] = es.jit_regs[cb + 1 + k]; }
                                     }
                                 }
+                                es.jit_depth += 1;
                                 let nst, nret, _ = jit_exec(
                                     es, cfn_id, cfn.code_start as i64, child_rbase, f, fw, c_outer, inst_u, argc, -1, 0, false, limit
                                 );
+                                es.jit_depth -= 1;
                                 jit_clear_regs(es, child_rbase, child_rbase + (es.jit_fns[cfn_id].nregs as i64));
                                 es.jit_fp -= 1;
                                 cached_fn_id = -1;
@@ -10901,7 +10905,7 @@ recursive fn jit_try_call(es: Es&, f: i64, argbase: i64, argc: i64) -> bool, boo
     jit_sync_state(es);
     let fn_id = jit_get_fn_for_call(es, f);
     if fn_id < 0 { return false, true; }
-    if es.fp >= MAX_JS_FRAMES { return false, true; }
+    if es.fp >= MAX_JS_FRAMES || es.depth + es.jit_depth >= MAX_RUNS { return false, true; }
 
     let jf = es.jit_fns[fn_id];
     let flags: i64 = jf.flags;
@@ -10967,6 +10971,7 @@ recursive fn jit_try_call(es: Es&, f: i64, argbase: i64, argc: i64) -> bool, boo
 }
 
 recursive fn jit_enter_loop(es: Es&, pc: i64, env: i64, can_pause: bool, limit: i64) -> i64 {
+    if es.depth + es.jit_depth >= MAX_RUNS { return JIT_DONE_BAIL; }
     if es.loading_prelude || es.debug_step != 0 || es.debug_bps.count > 0 || es.in_pause_loop { return JIT_DONE_BAIL; }
     let fi = es.fp - 1;
     if fi < 0 { return JIT_DONE_BAIL; }
