@@ -48,6 +48,7 @@ fn page_ticks(es: const Es&) -> i64 {
 }
 fn host_init(es: Es&) { tags_init(es); }
 fn host_now_ms(es: Es&) -> f64 { return floor((time_ns() as f64) / 1000000.0); }
+fn host_now_ms_fast() -> f64 { return (time_ns() / 1000000) as f64; }
 
 const PK_HTML_DEFAULT: i64 = -1;
 const PK_SVG: i64 = -2;
@@ -438,7 +439,7 @@ fn node_wrap(es: Es&, n: i64) -> i64 {
     let kind = es.nodes[n].kind;
     let ns = es.nodes[n].ns;
     let nm: i64 = es.nodes[n].name;
-    let proto = node_interface(es, n, node_realm(es, n));
+    let proto = node_interface(es, n, if es.realms.len == 1 { 0 } else { node_realm(es, n) });
     let o = obj_new(es, proto, OC_NODE);
     es.objs[o].a = n;
     if kind == NK_DOCUMENT { es.objs[o].b = NODE_DOC; }
@@ -1313,7 +1314,10 @@ fn can_append(es: Es&, parent: i64, child: i64) -> bool {
     if pk != NK_ELEMENT && pk != NK_FRAGMENT { return false; }
     if ck != NK_ELEMENT && ck != NK_TEXT && ck != NK_COMMENT && ck != NK_FRAGMENT { return false; }
     // Media element children update a live TextTrackList, and those of a <picture> its image, even when detached.
-    if pk == NK_ELEMENT && (es.nodes[parent].name == A_VIDEO || str_eq_ascii(es, es.nodes[parent].name, "audio") || str_eq_ascii(es, es.nodes[parent].name, "picture")) { return false; }
+    if pk == NK_ELEMENT {
+        let pname = es.nodes[parent].name;
+        if pname == A_VIDEO || pname == A_AUDIO || (es.strs[pname].len == 7 && str_eq_ascii(es, pname, "picture")) { return false; }
+    }
     // An option that is selected takes the choice from the others.
     if ck == NK_ELEMENT && es.nodes[child].name == A_OPTION && (es.nodes[child].state & (NS_SELECTED as u16)) != 0 { return false; }
     if pk == NK_ELEMENT && (es.nodes[parent].name == A_SELECT || es.nodes[parent].name == A_OPTGROUP) &&
@@ -1330,16 +1334,18 @@ fn can_append(es: Es&, parent: i64, child: i64) -> bool {
     if es.nodes[root].kind == NK_DOCUMENT {
         let name = es.nodes[parent].name;
         if name == A_SCRIPT || name == A_STYLE { return false; }
+        let has_guard = es.realms[if es.realms.len == 1 { 0 } else { node_realm(es, parent) }].attr_guard;
         // Keep this in sync with inserted() in web/2-dom.js.
         var n = child;
         while n >= 0 {
             if es.nodes[n].kind == NK_ELEMENT {
                 let tag = es.nodes[n].name;
+                let has_attr = es.nodes[n].attr >= 0;
                 if es.nodes[n].ns != 0 || nd_shadow(es, n) >= 0 || (es.nodes[n].state & (NS_CHECKED as u16)) != 0 || permission_control(tag) || tag == A_SCRIPT || tag == A_STYLE || tag == A_LINK ||
                     tag == A_IMG || tag == A_IFRAME || tag == A_FRAME || tag == A_OBJECT || tag == A_EMBED || tag == A_META ||
-                    tag == A_DETAILS && attr_has(es, n, A_OPEN) && attr_has(es, n, A_NAME_ATTR) || attr_has(es, n, es.hp_autofocus) ||
+                    (has_attr && (tag == A_DETAILS && attr_has(es, n, A_OPEN) && attr_has(es, n, A_NAME_ATTR) || attr_has(es, n, es.hp_autofocus) ||
                     // The prelude hides nonces.
-                    es.realms[node_realm(es, parent)].attr_guard && attrs_guarded(es, n) { return false; }
+                    has_guard && attrs_guarded(es, n))) { return false; }
             }
             n = node_next(es, n, child);
         }
@@ -1449,7 +1455,7 @@ fn initial_text(es: Es&, parent: i64, text: Val) -> bool {
         return true;
     }
     if tlen == 0 && es.focus < 0 && es.tops_shown.count == 0 && nd_shadow(es, parent) < 0 {
-        if es.nodes[parent].name == A_VIDEO || str_eq_ascii(es, es.nodes[parent].name, "audio") { return false; }
+        if es.nodes[parent].name == A_VIDEO || es.nodes[parent].name == A_AUDIO { return false; }
         // Fast-clear ordinary subtrees with no frames, styles, scripts, shadows, or special hooks.
         var n: i64 = f;
         while n >= 0 {
@@ -1497,13 +1503,38 @@ fn simple_attribute(es: Es&, op: i64, base: i64, argc: i64, n: i64, ws: i64) -> 
     var key = if op == 7 { A_CLASS } else { A_ID };
     if op == 6 {
         let v = arg(es, base, argc, 0);
-        if v.k != VK_STR || !attr_name_valid(es, v.r) { return false; }
-        let name = if es.nodes[n].ns == 0 { web_lower(es, v.r) } else { v.r };
-        if str_eq_ascii(es, name, "class") { key = A_CLASS; }
-        else if str_eq_ascii(es, name, "id") { key = A_ID; }
-        else if str_starts_ascii(es, name, "data-") || str_starts_ascii(es, name, "aria-") ||
-            str_eq_ascii(es, name, "title") || str_eq_ascii(es, name, "role") { key = intern(es, name); }
-        else { return false; }
+        if v.k != VK_STR { return false; }
+        let vr: i64 = v.r;
+        if vr == A_CLASS {
+            key = A_CLASS;
+        } else if vr == A_ID {
+            key = A_ID;
+        } else {
+            let s0 = es.strs[vr];
+            let slen = s0.len;
+            let st0 = s0.start;
+            var fast_key: i64 = -1;
+            if slen >= 6 && es.units[st0] == 'd' && es.units[st0 + 1] == 'a' && es.units[st0 + 2] == 't' && es.units[st0 + 3] == 'a' && es.units[st0 + 4] == '-' {
+                var clean = true;
+                for ci in 5..slen {
+                    let ch = es.units[st0 + ci];
+                    if !((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '-' || ch == '_') { clean = false; break; }
+                }
+                if clean { fast_key = if es.strs[vr].atom == vr { vr } else { intern(es, vr) }; }
+            }
+            if fast_key >= 0 {
+                key = fast_key;
+            } else {
+                if !attr_name_valid(es, vr) { return false; }
+                let name = if es.nodes[n].ns == 0 { web_lower(es, vr) } else { vr };
+                if str_eq_ascii(es, name, "class") { key = A_CLASS; }
+                else if str_eq_ascii(es, name, "id") { key = A_ID; }
+                else if str_starts_ascii(es, name, "data-") || str_starts_ascii(es, name, "aria-") ||
+                    str_eq_ascii(es, name, "title") || str_eq_ascii(es, name, "role") {
+                    key = if es.strs[name].atom == name { name } else { intern(es, name) };
+                } else { return false; }
+            }
+        }
     }
     if es.objs[wo].el_len != 0 {
         let wlen = es.objs[es.dom_watch].el_len;
@@ -1545,18 +1576,65 @@ fn children_watched(es: const Es&, w: i64, n: i64) -> bool {
     if flags >= PV_TAG { return true; }
     return ((val_unpack(flags).n as! i64) & 4) != 0 && node_watched(es, n);
 }
+// Check whether treeState.editLog (domWatch[21]) is currently active.
+fn edit_log_active(es: Es&, w: i64, ws: i64) -> bool {
+    if es.objs[w].el_len <= 21 || es.objs[w].el_cap <= 21 { return true; }
+    let u21 = es.els[ws + 21];
+    if u21 < PV_TAG || ((u21 >> 32) & 0xFFFF) != VK_OBJ { return true; }
+    let ts: i64 = pv_r(u21);
+    if es.objs[ts].cls != OC_PLAIN { return true; }
+    if es.objs[ts].seed_idx >= 0 {
+        if es.objs[ts].seed_idx == SEED_KEPT { return true; }
+        seed_materialize_all_props(es, ts);
+    }
+    let first: i64 = es.objs[ts].first;
+    let last: i64 = es.objs[ts].last;
+    if first >= 0 && first + 3 <= last {
+        let p = first + 3;
+        if (es.props[p].flags & (PF_DELETED | PF_ACCESSOR)) == 0 && str_eq_ascii(es, es.props[p].key, "editLog") {
+            return es.props[p].v != PV_NULL && es.props[p].v != PV_UNDEF && es.props[p].v != PV_FALSE;
+        }
+    }
+    var pp: i64 = first;
+    while pp >= 0 {
+        if (es.props[pp].flags & PF_DELETED) == 0 && str_eq_ascii(es, es.props[pp].key, "editLog") {
+            if (es.props[pp].flags & PF_ACCESSOR) != 0 { return true; }
+            return es.props[pp].v != PV_NULL && es.props[pp].v != PV_UNDEF && es.props[pp].v != PV_FALSE;
+        }
+        pp = es.props[pp].next;
+    }
+    return true;
+}
 // Only original prelude templates can reach this tier. Method lookup and
 // argument evaluation have already run. A guard miss resumes at the JS
 // entry point without invoking any getter or mutating the tree.
 fn host_leaf(es: Es&, op: i64, base: i64, argc: i64) -> bool {
     // The usual property lookup selected the original getter. A proxy,
     // a live list, or an arbitrary receiver must still run the JS body.
-    if op == 4 {
+    if op == 4 || op == 5 {
         let v = es.stack[base - 1];
-        if v.k != VK_OBJ || es.objs[v.r].cls != OC_ARGUMENTS || es.objs[v.r].d != 1 { return false; }
-        es.stack[base - 2] = v_int(es.objs[v.r].el_len);
-        es.sp = base - 1;
-        return true;
+        if v.k != VK_OBJ { return false; }
+        let o = v.r;
+        let cls = es.objs[o].cls;
+        if op == 4 && cls == OC_ARGUMENTS && es.objs[o].d == 1 {
+            es.stack[base - 2] = v_int(es.objs[o].el_len);
+            es.sp = base - 1;
+            return true;
+        }
+        if cls == OC_PROXY {
+            let items = live_snapshot(es, o);
+            let dw = es.dom_watch;
+            if items >= 0 && dw >= 0 && es.objs[dw].el_len > 15 && es.objs[dw].el_cap > 15 {
+                let target = es.objs[o].a;
+                let pu = es.els[(es.objs[dw].el_start as i64) + (if op == 4 { 14 } else { 15 })];
+                if target >= 0 && pu >= PV_TAG && ((pu >> 32) & 0xFFFF) == VK_OBJ && es.objs[target].proto == pv_r(pu) {
+                    es.stack[base - 2] = v_int(es.objs[items].el_len);
+                    es.sp = base - 1;
+                    return true;
+                }
+            }
+        }
+        return false;
     }
     if op == 10 {
         let n = node_of(es, es.stack[base - 1]);
@@ -1641,12 +1719,183 @@ fn host_leaf(es: Es&, op: i64, base: i64, argc: i64) -> bool {
         }
         return false;
     }
-    if op == 5 || op == 9 || op >= 19 { return false; } // guarded in scan_items, host_get, or JIT C fast path
+    if op == 19 || op == 20 { // Element.prototype.getAttribute / hasAttribute
+        let n = node_of(es, es.stack[base - 1]);
+        if n < 0 || es.nodes[n].kind != NK_ELEMENT || argc < 1 { return false; }
+        let a0 = es.stack[base];
+        if a0.k != VK_STR { return false; }
+        if es.nodes[n].attr < 0 {
+            es.stack[base - 2] = if op == 19 { v_null() } else { v_bool(false) };
+            es.sp = base - 1;
+            return true;
+        }
+        var lookup: i64 = a0.r;
+        let s0 = es.strs[lookup];
+        var has_upper = false;
+        for i in s0.len {
+            let ch = es.units[s0.start + i];
+            if ch >= 'A' && ch <= 'Z' { has_upper = true; break; }
+        }
+        if has_upper {
+            let dw = es.dom_watch;
+            if es.nodes[n].ns == 0 {
+                if dw < 0 || es.realms.len != 1 || es.objs[dw].el_len < 5 || es.objs[dw].el_cap < 5 ||
+                   es.els[(es.objs[dw].el_start as i64) + 4] != PV_FALSE { return false; }
+                lookup = web_lower(es, lookup);
+            }
+        }
+        let kat = es.strs[lookup].atom;
+        var at: i64 = es.nodes[n].attr;
+        if kat >= 0 {
+            while at >= 0 {
+                if es.attrs[at].name == kat {
+                    let av = es.attrs[at].val;
+                    es.stack[base - 2] = if op == 19 { if av < 0 { v_null() } else { v_str(av) } } else { v_bool(true) };
+                    es.sp = base - 1;
+                    return true;
+                }
+                at = es.attrs[at].next;
+            }
+        } else {
+            while at >= 0 {
+                if str_eq(es, es.attrs[at].name, lookup) {
+                    let av = es.attrs[at].val;
+                    es.stack[base - 2] = if op == 19 { if av < 0 { v_null() } else { v_str(av) } } else { v_bool(true) };
+                    es.sp = base - 1;
+                    return true;
+                }
+                at = es.attrs[at].next;
+            }
+        }
+        es.stack[base - 2] = if op == 19 { v_null() } else { v_bool(false) };
+        es.sp = base - 1;
+        return true;
+    }
+    if op >= 21 && op <= 33 {
+        let n = node_of(es, es.stack[base - 1]);
+        if n < 0 { return false; }
+        if op == 21 { // parentElement
+            let pa = es.nodes[n].parent;
+            es.stack[base - 2] = if pa >= 0 && es.nodes[pa].kind == NK_ELEMENT { v_node(es, pa) } else { v_null() };
+        } else if op == 22 { // localName
+            if es.nodes[n].kind != NK_ELEMENT { return false; }
+            es.stack[base - 2] = v_str(es.nodes[n].name);
+        } else if op == 23 { // isConnected
+            es.stack[base - 2] = v_bool(node_connected(es, n));
+        } else if op == 24 { // hasChildNodes
+            es.stack[base - 2] = v_bool(es.nodes[n].first >= 0);
+        } else if op == 25 || op == 26 { // id / className getter
+            if es.nodes[n].kind != NK_ELEMENT { return false; }
+            let av = attr_get(es, n, if op == 25 { A_ID } else { A_CLASS });
+            es.stack[base - 2] = v_str(if av >= 0 { av } else { A_EMPTY });
+        } else if op >= 27 && op <= 31 { // firstElementChild..childElementCount
+            if es.nodes[n].kind != NK_ELEMENT { return false; }
+            if op == 27 {
+                var c = es.nodes[n].first;
+                while c >= 0 && es.nodes[c].kind != NK_ELEMENT { c = es.nodes[c].next; }
+                es.stack[base - 2] = if c >= 0 { v_node(es, c) } else { v_null() };
+            } else if op == 28 {
+                var c = es.nodes[n].last;
+                while c >= 0 && es.nodes[c].kind != NK_ELEMENT { c = es.nodes[c].prev; }
+                es.stack[base - 2] = if c >= 0 { v_node(es, c) } else { v_null() };
+            } else if op == 29 {
+                var c = es.nodes[n].next;
+                while c >= 0 && es.nodes[c].kind != NK_ELEMENT { c = es.nodes[c].next; }
+                es.stack[base - 2] = if c >= 0 { v_node(es, c) } else { v_null() };
+            } else if op == 30 {
+                var c = es.nodes[n].prev;
+                while c >= 0 && es.nodes[c].kind != NK_ELEMENT { c = es.nodes[c].prev; }
+                es.stack[base - 2] = if c >= 0 { v_node(es, c) } else { v_null() };
+            } else {
+                var cnt: i64 = 0;
+                var c = es.nodes[n].first;
+                while c >= 0 { if es.nodes[c].kind == NK_ELEMENT { cnt += 1; } c = es.nodes[c].next; }
+                es.stack[base - 2] = v_int(cnt);
+            }
+        } else if op == 32 { // Document.prototype.documentElement
+            if es.nodes[n].kind != NK_DOCUMENT { return false; }
+            var c = es.nodes[n].first;
+            while c >= 0 && es.nodes[c].kind != NK_ELEMENT { c = es.nodes[c].next; }
+            es.stack[base - 2] = if c >= 0 { v_node(es, c) } else { v_null() };
+        } else { // op == 33: Document.prototype.body
+            if es.nodes[n].kind != NK_DOCUMENT { return false; }
+            var h = es.nodes[n].first;
+            while h >= 0 && es.nodes[h].kind != NK_ELEMENT { h = es.nodes[h].next; }
+            var res = v_null();
+            if h >= 0 && es.nodes[h].ns == 0 && es.nodes[h].name == A_HTML {
+                var c = es.nodes[h].first;
+                while c >= 0 {
+                    if es.nodes[c].kind == NK_ELEMENT && es.nodes[c].ns == 0 {
+                        let cn = es.nodes[c].name;
+                        if cn == A_BODY || (es.strs[cn].len == 8 && str_eq_ascii(es, cn, "frameset")) {
+                            res = v_node(es, c); break;
+                        }
+                    }
+                    c = es.nodes[c].next;
+                }
+            }
+            es.stack[base - 2] = res;
+        }
+        es.sp = base - 1;
+        return true;
+    }
+    if op == 36 { // Node.prototype.childNodes (cached fast path)
+        let v = es.stack[base - 1];
+        if node_of(es, v) < 0 { return false; }
+        let dw = es.dom_watch;
+        if dw >= 0 && es.objs[dw].el_len > 19 && es.objs[dw].el_cap > 19 {
+            let sym_u = es.els[(es.objs[dw].el_start as i64) + 19];
+            if sym_u >= PV_TAG && ((sym_u >> 32) & 0xFFFF) == VK_SYM {
+                let cp = own_prop(es, v.r, key_sym(pv_r(sym_u)));
+                if cp >= 0 && (es.props[cp].flags & PF_ACCESSOR) == 0 {
+                    let co_u = es.props[cp].v;
+                    if co_u >= PV_TAG && ((co_u >> 32) & 0xFFFF) == VK_OBJ {
+                        let co: i64 = pv_r(co_u);
+                        if es.objs[co].cls == OC_PLAIN && es.objs[co].seed_idx < 0 {
+                            var pp: i64 = es.objs[co].first;
+                            while pp >= 0 {
+                                if (es.props[pp].flags & (PF_DELETED | PF_ACCESSOR)) == 0 && str_eq_ascii(es, es.props[pp].key, "childNodes") {
+                                    let cv = es.props[pp].v;
+                                    if cv >= PV_TAG && ((cv >> 32) & 0xFFFF) == VK_OBJ {
+                                        es.stack[base - 2] = val_unpack(cv);
+                                        es.sp = base - 1;
+                                        return true;
+                                    }
+                                    return false;
+                                }
+                                pp = es.props[pp].next;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return false;
+    }
+    if op == 37 { // Node.prototype.ownerDocument
+        let n = node_of(es, es.stack[base - 1]);
+        if n < 0 { return false; }
+        if es.nodes[n].kind == NK_DOCUMENT {
+            es.stack[base - 2] = v_null();
+            es.sp = base - 1;
+            return true;
+        }
+        let dw = es.dom_watch;
+        if es.nodes[n].kind != 2 && es.realms.len == 1 && dw >= 0 && es.objs[dw].el_len >= 5 && es.objs[dw].el_cap >= 5 &&
+           es.els[(es.objs[dw].el_start as i64) + 4] == PV_FALSE && es.doc >= 0 {
+            es.stack[base - 2] = v_node(es, es.doc);
+            es.sp = base - 1;
+            return true;
+        }
+        return false;
+    }
+    if op == 9 || op >= 19 { return false; } // guarded in scan_items, host_get, or JS prelude
     let w = es.dom_watch;
     if w < 0 || es.realms.len != 1 || es.objs[w].el_len < 6 || es.objs[w].el_cap < 6 { return false; }
     let ws: i64 = es.objs[w].el_start;
     let u4 = es.els[ws + 4];
     if u4 != PV_FALSE && u4 != PV_UNDEF && u4 != PV_NULL && truthy(es, val_unpack(u4)) { return false; }
+    if op != 0 && edit_log_active(es, w, ws) { return false; }
     let parent = node_of(es, es.stack[base - 1]);
     if parent < 0 { return false; }
     if op >= 6 && op <= 8 { return simple_attribute(es, op, base, argc, parent, ws); }
@@ -1776,6 +2025,30 @@ fn native_text_inputs(es: Es&, id: i64, ab: i64, argc: i64) {
             (is_el(es, node_of(es, es.stack[ab]), A_IFRAME) && str_eq_ascii(es, es.stack[ab+1].r, "src"))) { continue; }
         text_escape(es, v);
     }
+}
+fn doc_has_no_author_styles_or_media(es: const Es&) -> bool {
+    if es.style_ver >= 0 || es.adopted >= 0 || es.sheet_parts.len > 0 ||
+        es.inline_count > 0 || es.use_nodes.len > 0 || es.vts.len > 0 ||
+        es.cssi.len > 0 || es.css_motion || es.css_moving.len > 0 ||
+        es.css_moves.len > 0 || es.anim_new.len > 0 || es.reg_js.len > 0 ||
+        es.shadow_sheets.count > 0 || es.doc < 0 {
+        return false;
+    }
+    var n = node_next(es, es.doc, es.doc);
+    var count: i64 = 0;
+    while n >= 0 {
+        count += 1;
+        if count > 16 { return false; }
+        let nd = es.nodes[n];
+        if nd.kind == NK_ELEMENT {
+            if nd.ns != 0 || nd.name == A_STYLE || nd.name == A_LINK ||
+                nd.attr >= 0 || nd.ext >= 0 {
+                return false;
+            }
+        }
+        n = node_next(es, n, es.doc);
+    }
+    return true;
 }
 fn pending_images(es: Es&, doc: i64) -> Val {
     let l = array_new(es);
@@ -2717,7 +2990,9 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
     }
     if id == 1515 { // imageWants(): images the styles newly mention, [number, text, filter?, source?]
         if a0.k == VK_OBJ { pdf_wants(es, a0); }
-        else {
+        else if doc_has_no_author_styles_or_media(es) {
+            return v_obj(array_new(es)), true;
+        } else {
             style_now(es);
             // First letters get their styles with their boxes.
             if es.any_letter { layout_update(es); }

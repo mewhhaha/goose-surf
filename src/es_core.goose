@@ -3766,7 +3766,10 @@ fn pmap_get_base(es: const Es&, key: u64) -> i64 {
     loop {
         let s = es.base_pmap[i];
         if s.prop < 0 { return -1; }
-        if s.key == key { return s.prop; }
+        if s.key == key {
+            let p: i64 = s.prop;
+            return if (es.props[p].flags & PF_DELETED) == 0 { p } else { -1 };
+        }
         i += 1;
         if i == n { i = 0; }
     }
@@ -4505,8 +4508,12 @@ fn remove_prop(es: Es&, obj: i64, p_in: i64) {
     es.props[p].flags = PF_DELETED as u8;
     es.props[p].next = -1;
     es.objs[obj].count -= 1;
-    if was_base { pmap_detach(es, obj); }
-    else if es.objs[obj].indexed { pmap_remove(es, pkey(obj, pr.key)); }
+    if was_base {
+        // Pinned pre-fork property slots stay in place across GC cycles, so
+        // pmap_get_base can honor PF_DELETED without copying the whole object
+        // into mutable pmap_slots on insecure-context property deletion.
+        if es.gc_host || p >= es.gc_base_props { pmap_detach(es, obj); }
+    } else if es.objs[obj].indexed { pmap_remove(es, pkey(obj, pr.key)); }
 }
 // Define or overwrite a data property (no checks).
 fn put_prop(es: Es&, obj: i64, key: i64, v: Val, flags: i64) {
@@ -5299,7 +5306,7 @@ fn bytes_grow_zero(es: Es&, n: i64) {
         es.bytes.resize(es.bytes.len + n, 0);
         return;
     }
-    if es.zero_chunk.len == 0 { es.zero_chunk.resize(32768, 0); }
+    if es.zero_chunk.len == 0 { es.zero_chunk.resize(131072, 0); }
     let chunk = es.zero_chunk.len;
     var rem = n;
     while rem >= chunk {
