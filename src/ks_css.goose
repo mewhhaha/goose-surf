@@ -8128,6 +8128,8 @@ recursive fn sel_record_dep_ex(es: Es&, c: i64, in_anc: bool, in_sib: bool, el_g
             if sk == SK_NOT || sk == SK_IS { sel_record_list_ex(es, es.sel[sat + 1], anc, sib, child_guarded, in_has); }
             else if sk == SK_NTH && es.sel[sat + 4] >= 0 { sel_record_list_ex(es, es.sel[sat + 4], anc, true, child_guarded, in_has); }
             else if sk == SK_HAS { sel_record_list_ex(es, es.sel[sat + 1], true, true, false, true); }
+            // What it asks of the host bears on the shadow tree.
+            else if sk == SK_HOST && es.sel[sat + 1] >= 0 { sel_record_list_ex(es, es.sel[sat + 1], true, sib, false, in_has); }
         }
         if ci + 1 < ncomp {
             if comb == '+' || comb == '~' {

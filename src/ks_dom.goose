@@ -308,6 +308,8 @@ fn style_mark(es: Es&, n: i64) {
     if es.sd_nodes.len > 400 { es.sd_full = true; }
 }
 fn style_mark_anim(es: Es&, n: i64) {
+    // What :host() asks of n bears on its shadow tree.
+    if ever_parsed_host && nd_shadow(es, n) >= 0 { style_mark(es, n); return; }
     if es.motion_base.count > 0 { es.motion_base.remove(n); }
     if es.sd_full || es.nodes[n].kind != NK_ELEMENT { return; }
     let sd = es.nodes[n].sdirty;
