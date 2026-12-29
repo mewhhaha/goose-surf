@@ -560,10 +560,11 @@ fn layout_pass(es: Es&, size_only: bool) -> bool {
     lay(es, r, bw, -1.0, es.icb.h);
     if keep && keep_left_out(es, false) { keep_not(es); return false; }
     let was_reuse = es.flow_reuse;
-    if !was_reuse && !keep { es.flow_frags = es.frags.len; es.flow_text = es.ltext.len; }
     es.flow_reuse = false;
     if defer_place { es.placement_pending = true; return true; }
     layout_place(es);
+    // with the lines of positioned boxes, which are laid out as they are placed
+    if !was_reuse && !keep { es.flow_frags = es.frags.len; es.flow_text = es.ltext.len; }
     es.layout_struct_dirty = false;
     if keep && keep_left_out(es, true) { keep_not(es); return false; }
     if !was_reuse { keep_end(es); }

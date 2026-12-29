@@ -347,10 +347,15 @@ fn keep_sweep(es: Es&) -> bool {
 }
 // Was a box that stayed not laid out, being below the last line of a line clamp?
 // What is known of it goes by how it was measured, and not this time. What is
-// positioned is laid out as it is placed.
+// positioned, and what is in that, is laid out as it is placed.
 fn keep_left_out(es: const Es&, placed: bool) -> bool {
-    for b in es.keep_tops { if es.boxes[b].laid != es.lay_gen && (es.boxes[b].out >= 3) == placed { return true; } }
+    for b in es.keep_tops { if es.boxes[b].laid != es.lay_gen && (placed || !in_positioned(es, b)) { return true; } }
     return false;
+}
+fn in_positioned(es: const Es&, b0: i64) -> bool {
+    var b = b0;
+    while b >= 0 && es.boxes[b].out < 3 { b = es.boxes[b].parent; }
+    return b >= 0;
 }
 // The boxes that stayed can't after all, and may well not the next few times.
 fn keep_not(es: Es&) {
