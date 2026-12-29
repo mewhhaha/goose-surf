@@ -413,6 +413,7 @@ recursive fn native_page(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
                 else { es.img_size.remove(n); }
                 es.layout_struct_dirty = true;
                 let _light = touch_node(es, n);
+                keep_note(es, n, true);
                 return v_undef(), true;
             }
             var size = ImageSize { w: a1.n, h: a2.n };
@@ -442,6 +443,7 @@ recursive fn native_page(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
             es.img_size.insert(n, size);
             es.layout_struct_dirty = true;
             let _light = touch_node(es, n);
+            keep_note(es, n, true);
             if size.flags < 0 { return v_undef(), true; }
             let arr = array_new(es);
             el_push(es, arr, v_num(floor(size.w + 0.5)));
