@@ -8,8 +8,8 @@ import ks_prelude_io;
 import os;
 import binary;
 
-const HOST_MAGIC: i64 = 0x3548534B; // "KSH5"
-const PRELUDE_MAGIC: i64 = 0x3750534B; // "KSP7"
+const HOST_MAGIC: i64 = 0x3648534B; // "KSH6"
+const PRELUDE_MAGIC: i64 = 0x3850534B; // "KSP8"
 
 // Detect local edits before restoring a compiled script. Both recording and
 // source comparison use the same fingerprint. Packed assets omit the

@@ -71,7 +71,7 @@ const changes = () => {
   run('a frame', () => { const frame = document.createElement('iframe'); main.append(frame); node = frame.contentDocument.body.appendChild(frame.contentDocument.createElement('div')); },
     () => { node = document.querySelector('iframe').contentDocument.body.lastChild; });
   document.querySelector('iframe').remove();
-  // From here on some of the engine's built-ins have copies, which turns the short ways off.
+  // From here on some of the engine's built-ins have copies for its own scripts.
   run('a setter on the prototype', ...patch(Element.prototype, 'className', was => ({get: was.get, set(v) { note('proto', v); was.set.call(this, v + '!'); }})));
   run('a setter that is gone', ...patch(Element.prototype, 'id', was => ({get: was.get, set: undefined})));
   run('a method on the prototype', ...patch(Node.prototype, 'appendChild', was => ({value(n) { note('append', n.nodeName); return was.value.call(this, n); }})));
