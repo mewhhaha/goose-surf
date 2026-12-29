@@ -221,12 +221,7 @@ function getDirectionality(element) {
 //@{
 
 function getNodeIndex(node) {
-    var ret = 0;
-    while (node.previousSibling) {
-        ret++;
-        node = node.previousSibling;
-    }
-    return ret;
+    return nodeIndex(node);
 }
 
 // "The length of a Node node is the following, depending on node:
@@ -518,6 +513,10 @@ var executionStackDepth = 0;
 
 // Helper function for common behavior.
 function editCommandMethod(command, range, callback) {
+    if (executionStackDepth == 0) {
+        movedRange = null;
+    }
+
     // Set up our global range magic, but only if we're the outermost function
     if (executionStackDepth == 0 && typeof range != "undefined") {
         globalRange = range;
@@ -759,11 +758,12 @@ var prohibitedParagraphChildNames = ["address", "article", "aside",
     "listing", "menu", "nav", "ol", "p", "plaintext", "pre", "section",
     "summary", "table", "tbody", "td", "tfoot", "th", "thead", "tr", "ul",
     "xmp"];
+var prohibitedParagraphChildTags = prohibitedParagraphChildNames.map(function(name) { return name.toUpperCase() });
 
 // "A prohibited paragraph child is an HTML element whose local name is a
 // prohibited paragraph child name."
 function isProhibitedParagraphChild(node) {
-    return isHtmlElement(node, prohibitedParagraphChildNames);
+    return isHtmlElement(node) && prohibitedParagraphChildTags.indexOf(node.tagName) != -1;
 }
 
 // "A block node is either an Element whose "display" property does not have
@@ -1361,6 +1361,10 @@ var hasOverrides, overrideStates, getStateOverride, setStateOverride, unsetState
 // Magic array of extra ranges whose endpoints we want to preserve.
 var extraRanges = [];
 
+// The range that the last move of this command put in the selection. The next
+// one takes it again, or a paste would leave a live range for every move.
+var movedRange = null;
+
 function movePreservingRanges(node, newParent, newIndex) {
     // For convenience, I allow newIndex to be -1 to mean "insert at the end".
     if (newIndex == -1) {
@@ -1439,10 +1443,12 @@ function movePreservingRanges(node, newParent, newIndex) {
 
     getSelection().removeAllRanges();
     for (var i = 1 + extraRanges.length; i < ranges.length; i++) {
-        var newRange = document.createRange();
-        newRange.setStart(boundaryPoints[2*i][0], boundaryPoints[2*i][1]);
-        newRange.setEnd(boundaryPoints[2*i + 1][0], boundaryPoints[2*i + 1][1]);
-        getSelection().addRange(newRange);
+        if (ranges[i] != movedRange) {
+            movedRange = document.createRange();
+        }
+        movedRange.setStart(boundaryPoints[2*i][0], boundaryPoints[2*i][1]);
+        movedRange.setEnd(boundaryPoints[2*i + 1][0], boundaryPoints[2*i + 1][1]);
+        getSelection().addRange(movedRange);
     }
 }
 
@@ -1747,11 +1753,12 @@ var namesOfElementsWithInlineContents = ["a", "abbr", "b", "bdi", "bdo",
     "kbd", "mark", "p", "pre", "q", "rp", "rt", "ruby", "s", "samp", "small",
     "span", "strong", "sub", "sup", "u", "var", "acronym", "listing", "strike",
     "xmp", "big", "blink", "font", "marquee", "nobr", "tt"];
+var tagsOfElementsWithInlineContents = namesOfElementsWithInlineContents.map(function(name) { return name.toUpperCase() });
 
 // "An element with inline contents is an HTML element whose local name is a
 // name of an element with inline contents."
 function isElementWithInlineContents(node) {
-    return isHtmlElement(node, namesOfElementsWithInlineContents);
+    return isHtmlElement(node) && tagsOfElementsWithInlineContents.indexOf(node.tagName) != -1;
 }
 
 function isAllowedChild(child, parent_) {
@@ -2568,6 +2575,20 @@ function reorderModifiableDescendants(node, command, newValue) {
     movePreservingRanges(node, candidate, -1);
 }
 
+// The Elements among node and its ancestors that can have a specified command
+// value. A plain block has none for any command.
+function getValueCarriers(node) {
+    var carriers = [];
+    for (var element = node.nodeType == Node.ELEMENT_NODE ? node : node.parentNode;
+    element && element.nodeType == Node.ELEMENT_NODE; element = element.parentNode) {
+        if (element.hasAttribute("style") || element.namespaceURI != htmlNamespace
+        || ["A", "B", "EM", "FONT", "I", "S", "STRIKE", "STRONG", "SUB", "SUP", "U"].indexOf(element.tagName) != -1) {
+            carriers.push(element);
+        }
+    }
+    return carriers;
+}
+
 function recordValues(nodeList) {
     // "Let values be a list of (node, command, specified command value)
     // triples, initially empty."
@@ -2577,32 +2598,24 @@ function recordValues(nodeList) {
     // "bold", "fontName", "fontSize", "foreColor", "hiliteColor", "italic",
     // "strikethrough", and "underline" in that order:"
     nodeList.forEach(function(node) {
+        var carriers = getValueCarriers(node);
         ["subscript", "bold", "fontname", "fontsize", "forecolor",
         "hilitecolor", "italic", "strikethrough", "underline"].forEach(function(command) {
             // "Let ancestor equal node."
-            var ancestor = node;
-
+            //
             // "If ancestor is not an Element, set it to its parent."
-            if (ancestor.nodeType != Node.ELEMENT_NODE) {
-                ancestor = ancestor.parentNode;
-            }
-
+            //
             // "While ancestor is an Element and its specified command value
             // for command is null, set it to its parent."
-            while (ancestor
-            && ancestor.nodeType == Node.ELEMENT_NODE
-            && getSpecifiedCommandValue(ancestor, command) === null) {
-                ancestor = ancestor.parentNode;
-            }
-
+            //
             // "If ancestor is an Element, add (node, command, ancestor's
             // specified command value for command) to values. Otherwise add
             // (node, command, null) to values."
-            if (ancestor && ancestor.nodeType == Node.ELEMENT_NODE) {
-                values.push([node, command, getSpecifiedCommandValue(ancestor, command)]);
-            } else {
-                values.push([node, command, null]);
+            var value = null;
+            for (var i = 0; i < carriers.length && value === null; i++) {
+                value = getSpecifiedCommandValue(carriers[i], command);
             }
+            values.push([node, command, value]);
         });
     });
 
@@ -2611,33 +2624,35 @@ function recordValues(nodeList) {
 }
 
 function restoreValues(values, joinedBlock) {
+    // The carriers of a node stay the same until a value changes.
+    var carriers = null, carriersOf = null;
+
     // "For each (node, command, value) triple in values:"
     values.forEach(function(triple) {
         var node = triple[0];
         var command = triple[1];
         var value = triple[2];
 
-        // "Let ancestor equal node."
-        var ancestor = node;
-
-        // "If ancestor is not an Element, set it to its parent."
-        if (!ancestor || ancestor.nodeType != Node.ELEMENT_NODE) {
-            ancestor = ancestor.parentNode;
+        if (!carriers || carriersOf != node) {
+            carriers = getValueCarriers(node);
+            carriersOf = node;
         }
 
+        // "Let ancestor equal node."
+        //
+        // "If ancestor is not an Element, set it to its parent."
+        //
         // "While ancestor is an Element and its specified command value for
         // command is null, set it to its parent."
-        while (ancestor
-        && ancestor.nodeType == Node.ELEMENT_NODE
-        && getSpecifiedCommandValue(ancestor, command) === null) {
-            ancestor = ancestor.parentNode;
+        var ancestorValue = null;
+        for (var i = 0; i < carriers.length && ancestorValue === null; i++) {
+            var ancestor = carriers[i];
+            ancestorValue = getSpecifiedCommandValue(ancestor, command);
         }
 
         // "If value is null and ancestor is an Element, push down values on
         // node for command, with new value null."
-        if (value === null
-        && ancestor
-        && ancestor.nodeType == Node.ELEMENT_NODE) {
+        if (value === null && ancestorValue !== null) {
             // The surviving block's font size also sets its line box and
             // em-based dimensions. Keep it on the block and let incoming
             // content with no explicit size inherit it.
@@ -2645,17 +2660,17 @@ function restoreValues(values, joinedBlock) {
                 return;
             }
             pushDownValues(node, command, null);
+            carriers = null;
 
         // "Otherwise, if ancestor is an Element and its specified command
         // value for command is not equivalent to value, or if ancestor is not
         // an Element and value is not null, force the value of command to
         // value on node."
-        } else if ((ancestor
-        && ancestor.nodeType == Node.ELEMENT_NODE
-        && !areEquivalentValues(command, getSpecifiedCommandValue(ancestor, command), value))
-        || ((!ancestor || ancestor.nodeType != Node.ELEMENT_NODE)
-        && value !== null)) {
+        } else if (ancestorValue !== null
+        ? !areEquivalentValues(command, ancestorValue, value)
+        : value !== null) {
             forceValue(node, command, value);
+            carriers = null;
         }
     });
 }
@@ -4131,10 +4146,12 @@ function fixDisallowedAncestors(node) {
 
     // "If node is not an allowed child of any of its ancestors in the same
     // editing host:"
-    if (getAncestors(node).every(function(ancestor) {
-        return !inSameEditingHost(node, ancestor)
-            || !isAllowedChild(node, ancestor)
-    })) {
+    var host = getEditingHostOf(node), allowed = false;
+    for (var ancestor = node; ancestor != host && !allowed; ) {
+        ancestor = ancestor.parentNode;
+        allowed = isAllowedChild(node, ancestor);
+    }
+    if (!allowed) {
         // "If node is a dd or dt, wrap the one-node list consisting of node,
         // with sibling criteria returning true for any dl with no attributes
         // and false otherwise, and new parent instructions returning the
@@ -4149,7 +4166,7 @@ function fixDisallowedAncestors(node) {
 
         // "If "p" is not an allowed child of the editing host of node, abort
         // these steps."
-        if (!isAllowedChild("p", getEditingHostOf(node))) {
+        if (!isAllowedChild("p", host)) {
             return;
         }
 

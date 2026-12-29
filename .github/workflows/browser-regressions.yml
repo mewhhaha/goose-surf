@@ -1569,7 +1569,7 @@ jobs:
           set -o pipefail
           timeout 100s node test/listbox-comparison.mjs examples/node_modules/playwright-core "$CHROMIUM" --measure-paint | tee out/pr-wpt/listboxes.log
       - &rich_text_edits
-        name: Check replacing the blocks of an editor on both hosts
+        name: Check replacing and pasting the blocks of an editor on both hosts
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         env:
           KITESURF_TEST_DEPS: ${{ github.workspace }}/examples

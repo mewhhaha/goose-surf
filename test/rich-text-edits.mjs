@@ -1,6 +1,6 @@
-// Replacing and deleting what is selected across the blocks of an editor: the
-// tree, each change that observers see, the caret, undo and redo, and that the
-// work grows with the selection and not with its square.
+// Replacing, deleting and pasting the blocks of an editor: the tree, each
+// change that observers see, the caret, undo and redo, and that the work grows
+// with the selection and not with its square.
 // KS_HOST names a native host; without it the Node host runs.
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
@@ -53,7 +53,7 @@ try {
 
   const edit = async (what, key) => {
     await page.evaluate(start, what);
-    await page.keyboard.press(key);
+    for (const press of key.split(' ')) await page.keyboard.press(press);
     const edited = await page.evaluate(() => after());
     await page.keyboard.press('Control+z');
     const undone = await page.evaluate(() => after());
@@ -67,6 +67,7 @@ try {
     }, what.html), `undo of ${key} in ${what.html}`);
     return edited;
   };
+  const paste = 'Control+c Control+End Control+v';
   const three = '<p id="a">one</p><p id="b">two</p><p id="c">three</p>';
   const cases = [
     [{html: three}, 'x', {
@@ -201,6 +202,90 @@ try {
         '"x": text',
       ],
     }],
+    [{html: three}, paste, {
+      html: '<p id="a">one</p><p id="b">two</p><p id="c">three</p><p id="a">one</p><p id="b">two</p><p id="c">three</p>',
+      caret: 'editor 6',
+      events: [
+        'beforeinput insertFromPaste  "three" 5 to "three" 5',
+        'input insertFromPaste ',
+      ],
+      changes: [
+        'p#c: +p#a,+p#b,+p#c between "three" and -',
+        'editor: +p#c between p#b and p#c',
+        'p#c: -"three" between - and p#a',
+        'p#c: +"three" between - and -',
+        'p#c: -p#a between - and p#b',
+        'editor: +p#a between p#c and p#c',
+        'p#c: -p#b between - and p#c',
+        'editor: +p#b between p#a and p#c',
+        'p#c: -p#c between - and -',
+        'editor: +p#c between p#b and p#c',
+        'editor: -p#c between p#c and -',
+      ],
+    }],
+    [{html: '<p id="a">o<b>ne</b></p><p id="b" style="color: red">two</p><p id="c"><i>three</i></p>'}, paste, {
+      html: '<p id="a">o<b>ne</b></p><p id="b" style="color: red">two</p><p id="c"><i>three</i></p><p id="a"><i>o<b>ne</b></i></p><p id="b" style="color: red"><i>two</i></p><p id="c"><i>three</i></p>',
+      caret: 'editor 6',
+      events: [
+        'beforeinput insertFromPaste  "three" 5 to "three" 5',
+        'input insertFromPaste ',
+      ],
+      changes: [
+        'i: +p#a,+p#b,+p#c between "three" and -',
+        'p#c: +i between - and i',
+        'i: -"three" between - and p#a',
+        'i: +"three" between - and -',
+        'i: -p#a between - and p#b',
+        'p#c: +p#a between i and i',
+        'editor: +p#c between p#b and p#c',
+        'p#c: -i between - and p#a',
+        'p#c: +i between - and -',
+        'p#c: -p#a between - and i',
+        'editor: +p#a between p#c and p#c',
+        'p#a: +i between - and "o"',
+        'p#a: -"o" between i and b',
+        'i: +"o" between - and -',
+        'p#a: -b between i and -',
+        'i: +b between "o" and -',
+        'i: -p#b between - and p#c',
+        'p#c: +p#b between - and i',
+        'p#c: -p#b between - and i',
+        'editor: +p#b between p#a and p#c',
+        'p#b: +i between - and "two"',
+        'p#b: -"two" between i and -',
+        'i: +"two" between - and -',
+        'i: -p#c between - and -',
+        'p#c: +p#c between - and i',
+        'p#c: -i between p#c and -',
+        'p#c: -p#c between - and -',
+        'editor: +p#c between p#b and p#c',
+        'editor: -p#c between p#c and -',
+      ],
+    }],
+    [{html: '<ul><li id="a">one</li><li id="b">two</li></ul><p id="c">three</p>', from: ['#a', 1], to: ['#b', 2]}, paste, {
+      html: '<ul><li id="a">one</li><li id="b">two</li></ul><p id="c">three</p><ul><li id="a">ne</li><li id="b">tw</li></ul>',
+      caret: 'editor 3',
+      events: [
+        'beforeinput insertFromPaste  "three" 5 to "three" 5',
+        'input insertFromPaste ',
+      ],
+      changes: [
+        'p#c: +ul between "three" and -',
+        'p#c: -ul between "three" and -',
+        'editor: +ul between p#c and -',
+      ],
+    }],
+    [{html: '<p id="a">one</p><p id="b">two</p>', attributes: 'contenteditable=plaintext-only'}, paste, {
+      html: '<p id="a">one</p><p id="b">twoone\n\ntwo</p>',
+      caret: '"two" 11',
+      events: [
+        'beforeinput insertFromPaste one\n\ntwo "two" 3 to "two" 3',
+        'input insertFromPaste one\n\ntwo',
+      ],
+      changes: [
+        '"two": text',
+      ],
+    }],
   ];
   for (const [what, key, expected] of cases) assert.deepEqual(await edit(what, key), expected, `${key} in ${what.html}`);
 
@@ -214,10 +299,10 @@ try {
         Object.defineProperty(Node.prototype, key, {configurable: true, get() { window.steps++; return get.call(this); }});
       }
     });
-    await page.keyboard.press(key);
+    for (const press of key.split(' ')) await page.keyboard.press(press);
     return page.evaluate(() => window.steps);
   };
-  for (const key of ['x', 'Backspace']) {
+  for (const key of ['x', 'Backspace', paste]) {
     const few = await steps(50, key), many = await steps(100, key);
     assert(few > 50 && many < few * 2.5, `${key} took ${few} steps for 50 paragraphs and ${many} for 100`);
   }
