@@ -1341,6 +1341,9 @@ root struct Es {
     objs: Obj[>..] = [],
     gc_nodes: bool[>..] = [], gc_tree: i64[>..] = [], gc_pixel_next: i64 = 0,
     collections: i64 = 0, heap_peak: i64 = 0, heap_initial: i64 = 0,
+    // The most that the large arrays have held since memory was last given back,
+    // how much that was, and when it can be again, see tidy_arrays.
+    held_peak: i64 = 0, tidied: i64 = 0, tidy_at: i64 = 0, tidy_wait: i64 = 0,
     gc_retired: i64 = 0, gc_finish: bool = false,
     gc_byte_next: i64 = 0, gc_floor: i64 = 0, gc_base_objs: i64 = 0,
     gc_base_props: i64 = 0, gc_base_accessors: i64 = 1, gc_base_els: i64 = 0, gc_base_envs: i64 = 0, gc_base_env_vals: i64 = 0,
@@ -1385,6 +1388,13 @@ root struct Es {
     clean_json: i64 = -1, clean_math: i64 = -1, clean_reflect: i64 = -1,
     gc_templates: TemplateSite[>..] = [], gc_work: i64[>..] = [],
     gc_live: bool[>..] = [], gc_index: i64[>..] = [],
+    // What gc_trace notes for the passes after it: the slots of properties and
+    // of elements in use, a bit each, and how many there are before each 64.
+    gc_prop_kept: u64[>..] = [], gc_prop_before: i64[>..] = [], gc_props_from: i64 = 0,
+    gc_el_kept: u64[>..] = [], gc_el_before: i64[>..] = [], gc_els_from: i64 = 0, gc_els_stay: i64 = 0,
+    // The properties with accessors, the functions with a scope, the
+    // collections, iterators and buffers in use, and the end of the templates.
+    gc_accessors: i32[>..] = [], gc_closures: i32[>..] = [], gc_stores: i32[>..] = [], gc_tmpls: i64 = 0,
     props: Prop[>..] = [],
     accessors: Accessor[>..] = [],
     field_ic: FieldCache[>..] = [],
