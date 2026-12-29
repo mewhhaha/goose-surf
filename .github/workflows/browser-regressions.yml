@@ -2122,6 +2122,10 @@ jobs:
           timeout 100s node test/video-playback.mjs --vp8 --webm
           timeout 100s node test/video-codecs.mjs --vp8
           timeout 30s node test/audio-codecs.mjs --no-audio
+      - &page_replies
+        name: Check pictures and strings from a page that is not to be trusted
+        if: ${{ !cancelled() && steps.shell_setup.outcome == 'success' }}
+        run: KS_HOST=out/ks-serve timeout 60s node test/page-replies.mjs
       - &huge_replies
         name: Check that a page's largest messages end only that page
         if: ${{ !cancelled() && steps.shell_setup.outcome == 'success' }}
@@ -2468,6 +2472,7 @@ jobs:
       - *modules
       - *paint_only_changes
       - *media
+      - *page_replies
       - *huge_replies
       - *webgl
       - *kept_nodes
