@@ -448,6 +448,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/animation-effect-changes.mjs
           KS_HOST=out/ks-serve timeout 60s node test/animation-effect-changes.mjs
+      - &theme_transitions
+        name: Check many equal transitions at once on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/theme-transitions.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/theme-transitions.mjs
       - &startup
         name: Compare debugger target startup on both Goose hosts
         run: |
@@ -3153,6 +3160,7 @@ jobs:
       - *hover_leaves
       - *fragment_ranges
       - *animation_effect_changes
+      - *theme_transitions
       - *startup
       - *input_labels
       - *launchers
