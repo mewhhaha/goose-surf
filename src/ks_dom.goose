@@ -1324,7 +1324,22 @@ fn text_content(es: Es&, n: i64) -> i64 {
     return str_from_tail(es, start);
 }
 
+// Joins the texts of the rules that scripts gave to style sheets.
+fn sheet_parts_join(es: Es&) {
+    for p in es.sheet_parts {
+        let start = es.units.len;
+        let count: i64 = es.objs[p.texts].el_len;
+        for i in count {
+            if i > 0 { es.units.push('\n'); }
+            let text = el_get(es, p.texts, i);
+            if text.k == VK_STR { units_add(es, text.r); }
+        }
+        nd_set_value(es, p.owner, str_from_tail(es, start));
+    }
+    es.sheet_parts.resize(0);
+}
 recursive fn node_clone(es: Es&, n: i64, deep: bool) -> i64 {
+    if es.sheet_parts.len > 0 { sheet_parts_join(es); }
     let src = es.nodes[n];
     let id = node_new(es, src.kind, src.name);
     es.nodes[id].ns = src.ns;
