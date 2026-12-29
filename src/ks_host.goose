@@ -1327,9 +1327,11 @@ fn main() {
     if transport(1, 0, "") < 0 { return; }
     var gc_spins: i64 = 0;
     var prev_pages: i64 = 0;
+    var idle_due: i64 = -1;
     loop {
         var due: i64 = -1;
         for t in es.timers { if t.live && (due < 0 || t.due < due) { due = t.due; } }
+        if idle_due >= 0 && (due < 0 || due > idle_due) { due = idle_due; }
         // Garbage of large messages doesn't wait for the next event.
         let litter = gc_weight(es) >= heap_kept + HEAP_NORMAL;
         if litter && (due < 0 || due > es.now_ms + 1000) { due = es.now_ms + 1000; }
@@ -1357,9 +1359,15 @@ fn main() {
         flush_clients();
         flush_logs(es);
         gc_spins += 1;
-        let idle_now = pages_active == 0 && prev_pages > 0;
+        if pages_active > 0 {
+            idle_due = -1;
+        } else if prev_pages > 0 {
+            idle_due = es.now_ms + 20;
+        }
         prev_pages = pages_active;
+        let idle_now = idle_due >= 0 && es.now_ms >= idle_due;
         if collect || idle_now || gc_weight(es) >= heap_due || litter && kind == 0 && burst == 0 {
+            idle_due = -1;
             relieve(es);
             if burst == 0 || idle_now { heap_kept = gc_weight(es); }
             gc_spins = 0;
