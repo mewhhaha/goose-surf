@@ -544,6 +544,7 @@ fn jit_compile(es: Es&, t: i64) -> i64 {
     var uses_other_pseudo = tmpl.args_slot >= 0;
     var has_self_slot = tmpl.self_slot >= 0;
     var has_scan_reduce = false;
+    var has_try = false;
     var has_block_env = false;
     var has_own_env = false;
     var max_arg_idx: i64 = -1;
@@ -583,6 +584,7 @@ fn jit_compile(es: Es&, t: i64) -> i64 {
             }
         }
         if op == OP_REDUCE || op == OP_REDUCE_RESULT || op == OP_SCAN || op == OP_SCAN_RESULT { has_scan_reduce = true; }
+        if op == OP_TRY_PUSH || op == OP_CATCH_PUSH { has_try = true; }
         if op == OP_PUSH_ENV { has_block_env = true; }
         ins[nins] = bi;
         nins += 1;
@@ -1366,7 +1368,7 @@ fn jit_compile(es: Es&, t: i64) -> i64 {
                 let rb = jit_read_slot(es, sb, nslots + sp - 1, bc);
                 let ri_op = jit_bin_ri_op(op);
                 let aux = if is_bit { to_int32(es.jit_f64s[sa.val]) } else { sa.val as i64 };
-                jit_emit(es, ri_op, dst, rb, 0, aux, bc);
+                jit_emit(es, ri_op, dst, rb, 1, aux, bc); // 1: the constant comes first
             } else {
                 let ra = jit_read_slot(es, sa, nslots + sp - 2, bc);
                 let rb = jit_read_slot(es, sb, nslots + sp - 1, bc);
@@ -2388,7 +2390,8 @@ fn jit_compile(es: Es&, t: i64) -> i64 {
     if has_own_env {
         jflags = jflags | JF_OWN_ENV;
     } else {
-        if !uses_this && !uses_other_pseudo && !has_self_slot && !has_scan_reduce && max_arg_idx < 0 && !is_host_leaf { jflags = jflags | JF_FAST_SELF; }
+        // A handler does not know the frames of a direct self-call.
+        if !uses_this && !uses_other_pseudo && !has_self_slot && !has_scan_reduce && !has_try && max_arg_idx < 0 && !is_host_leaf { jflags = jflags | JF_FAST_SELF; }
         if !uses_other_pseudo && !is_host_leaf { jflags = jflags | JF_FAST_CALL; }
     }
     es.jit_fns.push(JFn {
@@ -5905,6 +5908,7 @@ fn jit_sync_frames(es: Es&, cur_fn_id: i64, cur_jpc: i64, cur_fobj: i64, cur_wor
                    cur_outer_env: i64, cur_this_u: u64, cur_argc: i64, cur_osr_env: i64,
                    cur_rbase: i64, cur_rfp: i64, base_jfp: i64) -> i64 {
     let saved_fp = es.fp;
+    es.jit_self_waits = cur_rfp;
     for i in base_jfp..es.jit_fp {
         let jf = es.jit_frames[i];
         if jf.osr_env >= 0 {
@@ -5973,6 +5977,7 @@ fn jit_sync_frames(es: Es&, cur_fn_id: i64, cur_jpc: i64, cur_fobj: i64, cur_wor
 
 fn jit_unsync_frames(es: Es&, saved_fp: i64, cur_outer_env: i64&, cur_osr_env: i64&) {
     es.fp = saved_fp;
+    es.jit_self_waits = 0;
     es.jit_fp -= 1;
     let top_jf = es.jit_frames[es.jit_fp];
     cur_outer_env = top_jf.outer_env as i64;
@@ -7247,6 +7252,8 @@ fn jit_try_inline_fn(es: Es&, fn_id: i64, cur_world: i64, cur_global: i32) -> i6
         cur_nregs = reg_off + c_nregs;
         inlined += 1;
     }
+    // The next function gets its addresses from here.
+    es.jit_code.resize(es.jit_ops.len, JInst {});
     if inlined > 0 { return cur_nregs; }
     return -1;
 }
@@ -7609,6 +7616,20 @@ fn jit_call_host_leaf(es: Es&, hl_op: i64, recv_u: u64, a0_u: u64, a1_u: u64, ar
 // ---------------------------------------------------------------------------
 // Outer Executor: Calls jit_run_hot, handles slow ops, external calls, GC, OSR.
 
+// Every jit_exec has its direct self-calls at the start of jit_ret_stack. These put
+// those of an outer one aside while a nested one runs.
+fn jit_keep_ret(es: Es&) -> i64 {
+    let n = es.jit_self_waits;
+    for i in n { es.jit_ret_kept.push(es.jit_ret_stack[i]); }
+    es.jit_self_waits = 0;
+    return n;
+}
+fn jit_restore_ret(es: Es&, n: i64) {
+    let from = es.jit_ret_kept.len - n;
+    for i in n { es.jit_ret_stack[i] = es.jit_ret_kept[from + i]; }
+    es.jit_ret_kept.resize(from, 0);
+    es.jit_self_waits = n;
+}
 recursive fn jit_exec(
     es: Es&, init_fn_id: i64, init_jpc: i64, init_rbase: i64, init_fobj: i64,
     init_world: i64, init_outer_env: i64, init_this_u: u64, init_argc: i64,
@@ -8002,7 +8023,9 @@ recursive fn jit_exec(
             },
             4 => { // JOP_ADD_RI slow
                 let sfp = jit_sync_frames(es, fn_id, cur_jpc, cur_fobj, cur_world, cur_outer_env, cur_this_u, cur_argc, cur_osr_env, rbase, rfp, base_jfp);
-                let res, ok = op_add(es, val_unpack(es.jit_regs[rbase + b]), v_num(es.jit_f64s[aux]));
+                let x = val_unpack(es.jit_regs[rbase + b]);
+                let k = v_num(es.jit_f64s[aux]);
+                let res, ok = op_add(es, if c == 1 { k } else { x }, if c == 1 { x } else { k });
                 jit_unsync_frames(es, sfp, cur_outer_env, cur_osr_env);
                 if !ok { if jhp > base_jhp && jit_catch_exc(es, base_jhp, jhp, cur_bc, fn_id, jpc, rbase, rfp, cur_fobj, cur_world, cur_outer_env, cur_this_u, cur_argc, cur_osr_env, cur_osr_base, cached_fn_id) { prefer_call = false; continue; } jit_unwind(es, base_jfp, base_jsp, init_top); return JIT_DONE_EXC, PV_UNDEF, cur_bc; }
                 es.jit_regs[rbase + a] = val_pack(res);
@@ -10491,9 +10514,11 @@ recursive fn jit_try_call(es: Es&, f: i64, argbase: i64, argc: i64) -> bool, boo
     }
     es.sp = argbase - 2;
 
+    let kept = jit_keep_ret(es);
     let status, ret_u, _ = jit_exec(
         es, fn_id, jf.code_start as i64, rbase, f, fw, outer_env, this_u, argc, -1, 0, false, 0
     );
+    jit_restore_ret(es, kept);
     jit_clear_regs(es, rbase, rbase + (es.jit_fns[fn_id].nregs as i64));
     if status == JIT_DONE_OK {
         push(es, val_unpack(ret_u));
@@ -10562,10 +10587,12 @@ recursive fn jit_enter_loop(es: Es&, pc: i64, env: i64, can_pause: bool, limit: 
     }
 
     let outer_env: i64 = es.envs[env].parent;
+    let kept = jit_keep_ret(es);
     let status, ret_u, deopt_bc = jit_exec(
         es, fn_id, osr_jpc, rbase, fr.fobj, fr.world, outer_env,
         val_pack(fr.thisv), fr.argc, env, fr.base, can_pause, limit
     );
+    jit_restore_ret(es, kept);
     let cur_env = es.frames[fi].env;
     let new_estart: i64 = es.envs[cur_env].start;
     let fin_nregs: i64 = es.jit_fns[fn_id].nregs;
