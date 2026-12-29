@@ -249,6 +249,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/hover-leaves.mjs
           KS_HOST=out/ks-serve timeout 60s node test/hover-leaves.mjs
+      - &fragment_ranges
+        name: Check ranges while fragments are emptied into the page on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/fragment-ranges.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/fragment-ranges.mjs
       - &startup
         name: Compare debugger target startup on both Goose hosts
         run: |
@@ -2421,6 +2428,7 @@ jobs:
       - *selection_depth
       - *isolated_members
       - *hover_leaves
+      - *fragment_ranges
       - *startup
       - *input_labels
       - *launchers
