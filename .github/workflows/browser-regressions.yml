@@ -1478,6 +1478,13 @@ jobs:
           print(host, 'list-counter cases passed:', len(results))
           PY
           done
+      - &long_repeats
+        name: Check repeated groups on long texts on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/long-repeats.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/long-repeats.mjs
       - &modules
         name: Check module scripts and worker variants against pinned Chromium
         if: ${{ !cancelled() && steps.wpt_deps.outcome == 'success' }}
@@ -2182,6 +2189,7 @@ jobs:
       - *launchers
       - *lato
       - *lazy_patterns
+      - *long_repeats
       - *counters
       - *decorations
       - *retained
