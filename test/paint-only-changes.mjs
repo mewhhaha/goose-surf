@@ -17,12 +17,17 @@ const exited = once(host, 'exit');
 
 const long = '<p>text</p>'.repeat(40);
 const box = 'width:80px;height:30px;background:#8cf;';
+const fixedColumns = mode => `<div style="width:1800px;height:1200px">space</div>
+  <div style="position:fixed;top:10px;left:15px;columns:2;column-fill:auto;column-gap:5px;width:200px;height:180px;writing-mode:${mode}">
+    <div style="background:#5ad;transform:scale(.8)">${'<p>sample</p>'.repeat(9)}</div></div>`;
 // #s is scrolled as well as the page.
 const scrolled = {
   'absolute': `<b style="position:absolute;top:300px;left:200px;${box}">a</b>${long}`,
   'fixed header with contents': `<div style="position:fixed;top:0;left:0;right:0;background:#fc8"><p>head <i style="position:absolute;right:0;top:0">r</i></div>${long}`,
   'fixed without a place': `<p>one<div style="position:fixed;${box}">f</div>${long}`,
   'fixed that clips and turns': `<div style="position:fixed;top:40px;left:90px;overflow:hidden;border-radius:9px;transform:rotate(9deg);${box}"><u style="display:block;transform:scale(2)">text</u></div>${long}`,
+  'transformed fixed columns': fixedColumns('horizontal-tb'),
+  'transformed vertical fixed columns': fixedColumns('vertical-rl'),
   'fixed in 3d': `<div style="position:fixed;top:40px;left:90px;perspective:200px;${box}"><u style="display:block;transform:rotateY(40deg)">text</u></div>${long}`,
   'fixed in a fixed one': `<div style="position:fixed;top:30px;left:30px;${box}"><b style="position:fixed;top:120px;left:9px">in</b></div>${long}`,
   'fixed in a transformed parent': `<div style="transform:translate(9px)"><b style="position:fixed;top:50px;left:9px;${box}">f</b></div>${long}`,
@@ -105,7 +110,7 @@ try {
   for (const [name, html] of Object.entries(scrolled)) {
     await load(html);
     // The first two have no layout between them.
-    for (const [x, y, sy] of [[0, 40], [0, 130, 30], [20, 500, 90], [-60, 200, 10], [0, 0, 0], [0, 99999, 99999]]) {
+    for (const [x, y, sy] of [[0, 40], [0, 130, 30], [320, 500, 90], [-60, 200, 10], [0, 0, 0], [0, 99999, 99999]]) {
       await page.evaluate(([x, y, sy]) => {
         scrollTo(x, y);
         if (sy !== undefined) document.getElementById('s')?.scrollTo(0, sy);

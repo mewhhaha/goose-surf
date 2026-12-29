@@ -591,10 +591,12 @@ fn reposition_scroll(es: Es&, doc: bool, dx: f64 = 0.0, dy: f64 = 0.0) -> bool {
     let whole = doc && !es.saw_sticky && es.icb.w == es.vw && es.icb.h == es.vh;
     if es.placed_absolute {
         if es.try_pending.len > 0 || es.remembered_sizes.len > 0 || es.anchor_uses.len > 0 || es.vts.len > 0 || es.svg_has_foreign || es.cvd_on { return false; }
+        // A transform split across columns has a separate clip for each
+        // piece. Only layout rebuilds those clips at the new origin.
+        if es.col_runs.len > 0 { return false; }
         if whole && move_fixed(es, dx, dy) { return true; }
-        // Placing these lays them out again and appends fragments. Columns
-        // are cut while they are laid out, and only once.
-        if es.col_runs.len > 0 || es.frags.len > es.flow_frags * 2 + 256 || es.ltext.len > es.flow_text * 2 + 4096 { return false; }
+        // Placing positioned boxes again appends fragments.
+        if es.frags.len > es.flow_frags * 2 + 256 || es.ltext.len > es.flow_text * 2 + 4096 { return false; }
     } else if whole { return true; }
     es.layout_seq += 1;
     es.clips.clear(); es.tforms.clear(); es.form3.clear(); es.cut_forms = false;
