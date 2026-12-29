@@ -79,17 +79,21 @@ fn typed_len(es: const Es&, o: i64) -> i64 {
 }
 // Byte start, element count, kind, and element size in a single object/buffer read.
 fn typed_span(es: const Es&, o: i64) -> i64, i64, i64, i64 {
-    let x = es.objs[o];
-    let b = es.objs[x.b];
-    let size = typed_size(x.a);
-    if b.d >= 0 && (b.d & BF_DETACHED) != 0 { return 0, 0, x.a, size; }
-    let n = b.b;
-    if x.d < 0 {
-        if x.c > n { return 0, 0, x.a, size; }
-        return b.a + x.c, (n - x.c) / size, x.a, size;
+    // One field at a time: a copy of both objects takes longer than the rest.
+    let kind = es.objs[o].a;
+    let buffer = es.objs[o].b;
+    let from = es.objs[o].c;
+    let count = es.objs[o].d;
+    let flags = es.objs[buffer].d;
+    let n = es.objs[buffer].b;
+    let size = typed_size(kind);
+    if flags >= 0 && (flags & BF_DETACHED) != 0 { return 0, 0, kind, size; }
+    if count < 0 {
+        if from > n { return 0, 0, kind, size; }
+        return es.objs[buffer].a + from, (n - from) / size, kind, size;
     }
-    if x.c + x.d * size > n { return 0, 0, x.a, size; }
-    return b.a + x.c, x.d, x.a, size;
+    if from + count * size > n { return 0, 0, kind, size; }
+    return es.objs[buffer].a + from, count, kind, size;
 }
 // Original inherited %TypedArray%.prototype.length getter check, or -1 if overridden.
 fn typed_plain_length(es: Es&, o: i64, site: i64) -> i64 {
@@ -111,6 +115,7 @@ fn typed_lost(es: const Es&, o: i64) -> bool {
     return x.c + x.d * typed_size(x.a) > es.objs[x.b].b;
 }
 fn typed_size(k: i64) -> i64 {
+    if k == TK_U8 || k == TK_I8 || k == TK_U8C { return 1; }
     if k == TK_U16 || k == TK_I16 || k == TK_F16 { return 2; }
     if k == TK_U32 || k == TK_I32 || k == TK_F32 { return 4; }
     if k == TK_F64 || k == TK_I64 || k == TK_U64 { return 8; }
