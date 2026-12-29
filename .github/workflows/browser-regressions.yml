@@ -1892,6 +1892,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/compiled-frames.mjs
           KS_HOST=out/ks-serve timeout 60s node test/compiled-frames.mjs
+      - &compiled_new
+        name: Check traces from compiled constructors on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/compiled-new.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/compiled-new.mjs
       - &compiled_dom_calls
         name: Check DOM calls from compiled loops on both hosts
         env:
@@ -2523,6 +2530,7 @@ jobs:
       - *unshown_styles
       - *compiled_results
       - *compiled_frames
+      - *compiled_new
       - *compiled_dom_calls
       - *forms
       - *listboxes
