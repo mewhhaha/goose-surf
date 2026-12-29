@@ -3020,7 +3020,10 @@ fn mask_loading(es: Es&, st: i64, k: i64) -> bool {
     var is = false;
     if es.vt.len > mark {
         let t = es.vt[mark];
-        if t.t == VT_FUNC && str_eq_ascii(es, t.s, "url") && !url_is_local(es, t) { is = es.cssi[css_img(es, t.lo, t.hi, sv(es, st, X_MASK_IMAGE).source, IMG_MASK)].how < 2; }
+        if t.t == VT_FUNC && str_eq_ascii(es, t.s, "url") && !url_is_local(es, t) {
+            let image = css_img(es, t.lo, t.hi, sv(es, st, X_MASK_IMAGE).source, IMG_MASK);
+            is = es.cssi[image].how < 2;
+        }
     }
     es.vt.resize(mark);
     return is;
