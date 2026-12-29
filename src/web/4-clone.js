@@ -314,12 +314,18 @@ const unwire = text => {
   }) };
 };
 // A message's event, at `target`; `messageerror` when its data cannot be read.
-const deliver = (target, record, init = {}, copyBuffers = false) => {
+const deliver = (target, record, init = {}, copyBuffers = false, sender = null) => {
   if (record.activation) init = { ...init, userActivation: navMade(UserActivation, record.activation) };
   let m;
-  try { m = deserialize(record, copyBuffers); } catch { fire(target, receivedMessage('messageerror', init)); return; }
-  const ev = receivedMessage('message', { ...init, ports: m.ports });
-  ev[DATA].data = m.value;
+  try { m = deserialize(record, copyBuffers); } catch {}
+  let ev;
+  if (m) {
+    ev = new MessageEvent('message', { ...init, ports: m.ports });
+    ev[DATA].data = m.value;
+  } else ev = new MessageEvent('messageerror', init);
+  // Only the delivering agent can supply a real origin. The public
+  // MessageEventInit.origin string is not proof of one.
+  if (sender) hide(ev, MESSAGE_ORIGIN, sender);
   fire(target, ev);
 };
 
@@ -450,7 +456,7 @@ class BroadcastChannel extends EventTarget {
     hide(this, '_owner', K);
     // A page that goes away may still tell others, on their own queues.
     hide(this, '_queue', f => queueTask(f));
-    hide(this, '_deliver', (record, origin, copyBuffers) => { if (!K.left) deliver(this, record, { origin }, copyBuffers); });
+    hide(this, '_deliver', (record, origin, copyBuffers) => { if (!K.left) deliver(this, record, { origin }, copyBuffers, K.comparisonOrigin()); });
     if (!K.left) sharedCasts().push(this);
   }
   get name() { return castName(this); }

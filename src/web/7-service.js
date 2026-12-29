@@ -148,7 +148,7 @@
     const reg = remember(m.registration);
     if (m.type === 'message') {
       const source = workerFor(reg,m.source);
-      const message = () => deliver(serviceWorker(),unwire(m.data),{origin:G.origin,source});
+      const message = () => deliver(serviceWorker(),unwire(m.data),{origin:G.origin,source},false,K.comparisonOrigin());
       if (messagesEnabled || K.parsed) queueTask(message);
       else (queued ??= []).push(message);
     } else if (m.type === 'state') {
@@ -356,7 +356,7 @@
           const message = deserialize(unwire(m.data));
           event = new ExtendableMessageEvent('message',{source,origin:G.origin,data:message.value,ports:message.ports});
         } catch { event = new ExtendableMessageEvent('messageerror',{source,origin:G.origin}); }
-        originSources().set(event, K.globalOrigin);
+        hide(event, MESSAGE_ORIGIN, K.comparisonOrigin());
         await dispatchWork(event);
       } else if (m.type === 'install' || m.type === 'activate') {
         if (m.type === 'activate') {

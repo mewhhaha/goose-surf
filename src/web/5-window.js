@@ -386,7 +386,7 @@ expose('postMessage', function postMessage(message, options) {
   // send time, but only a fully active target can receive the event.
   if (K.left) return;
   queueTask(() => {
-    if (!K.left && (target === '*' || target === K.originHere())) deliver(G, record, { origin, source });
+    if (!K.left && (target === '*' || target === K.originHere())) deliver(G, record, { origin, source }, false, K.comparisonOrigin());
   }, 'postMessage');
 });
 const dialog = (kind, m, d) => { K.inputHeld?.(); const from = K.now(), v = $.dialog(kind, m, d); K.paused?.(K.now() - from); return v; };
@@ -476,7 +476,7 @@ const otherWindow = (id, url, w) => {
     postMessage: { value(message, options) {
       const [target, transfer] = postArgs(arguments);
       const payload = { data: wire(serialize(message, transfer, "'postMessage' on 'Window'")), origin: K.originHere(), targetOrigin: target };
-      if (typeof K.globalOrigin === 'string') payload.opaqueId = K.globalOrigin;
+      if (payload.origin === 'null') payload.opaqueId = K.comparisonOrigin().key;
       const sender = inside && K.nestedSender(id, $.incumbent());
       const send = () => sender ? sender.messageParent(payload) : tell('message', payload);
       if (K.leaving) send();
@@ -536,8 +536,6 @@ const otherWindow = (id, url, w) => {
     },
   });
   if (existing) {
-    // The WindowProxy survived, but its local document did not.
-    originSources().delete(w);
     Object.defineProperty(w, Symbol.toStringTag, { value: 'Window', configurable: true });
     Object.setPrototypeOf(w, new Proxy(Object.create(null), {
       get(t, k) {
@@ -611,13 +609,15 @@ K.windowEvent = m => {
   } else if (m.type === 'closed') { if (m.from) { K.gone.add(m.from); windows.delete(m.from); } }
   else if (m.type === 'fragment' && m.url.split('#')[0] === K.url.split('#')[0]) hashTo(m.url,m.replace,null,false,true);
   else if (m.type === 'message' && (m.targetOrigin === '*' || m.targetOrigin === K.originHere())) {
-    const ev = { origin: m.origin, opaqueId: m.opaqueId, source: m.from ? windowNamed(m.from) : null };
+    const ev = { origin: m.origin, source: m.from ? windowNamed(m.from) : null };
     queueTask(() => {
-      const record = unwire(m.data);
+      const record = unwire(m.data), sender = originRecord(m.origin, m.opaqueId);
       // A module is tied to its agent cluster, even inside another object.
       if (m.differentCluster && record.list.some(e => e[0] === 'X' && e[1] === 'WasmModule')) {
-        fire(G, receivedMessage('messageerror', ev));
-      } else deliver(G, record, ev);
+        const error = new MessageEvent('messageerror', ev);
+        hide(error, MESSAGE_ORIGIN, sender);
+        fire(G, error);
+      } else deliver(G, record, ev, false, sender);
     }, 'postMessage');
   }
 };
@@ -3271,11 +3271,11 @@ K.start = (url, html, o) => {
   originTicks = $.clockTicks() - Math.round(ago * 10);
   hide(document, KEEPER, K); K.url = fragmentURL(url); K.origin = Math.floor(Date.now() - ago); K.sandbox = o.sandbox || null;
   if (K.sandbox && embedder) (treeState.sandboxed ??= new WeakMap()).set(G, K);
+  K.originRecord = null;
   K.base = o.base;
   // Blank and srcdoc documents inherit the creator's live origin.
   // Assigning document.domain must not change the network/storage origin.
   const inherited = embedder && /^about:/.test(K.url) && K.may('same-origin');
-  setGlobalOrigin(inherited, o.worker && o.origin);
   K.mediaCluster = inherited ? embedder.mediaCluster : o.mediaCluster;
   K.domainRecord = inherited ? embedder.domainRecord : {domain:null};
   K.originAgentCluster = inherited ? embedder.originAgentCluster :

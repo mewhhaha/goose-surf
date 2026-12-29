@@ -148,9 +148,10 @@ Generated WebIDL metadata
     licenses/MIT-Webref.txt.
 
 Public Suffix List
-  - src/web/4-d-origin-suffixes.js contains the ICANN and PRIVATE rules from
-    the Public Suffix List (https://publicsuffix.org/), using Chromium
-    160.0.8195.19's snapshot. tools/origin-suffixes.mjs converts domains to
+  - src/web/4-z-suffixes.js contains the ICANN and PRIVATE rules from
+    the Public Suffix List (https://publicsuffix.org/), using the pinned
+    Kitesurf snapshot at ab73a956765706dc3f42dbac5c7e48df2297e1ac.
+    tools/origin-suffixes.mjs converts domains to
     ASCII and omits comments and implicit single-label rules. Licensed under
     the Mozilla Public License 2.0; see licenses/MPL-2.0-PSL.txt.
 
