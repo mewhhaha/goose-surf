@@ -1196,9 +1196,7 @@ const byClass = (root, names) => {
     const c = tokensOf(names);
     return collection(() => {
       if (!c.length) return [];
-      if (docOf(root).compatMode !== 'BackCompat') return $.query(root, c.map(x => '.' + CSS.escape(x)).join(''), true);
-      const low = c.map(lc);
-      return $.query(root, '[class]', true).filter(e => { const l = tokensOf(lc($.attr(e, 'class'))); return low.every(x => l.includes(x)); });
+      return $.query(root, c.map(x => '.' + CSS.escape(x)).join(''), true, quirky(root));
     });
   });
 };

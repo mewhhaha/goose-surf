@@ -2430,7 +2430,6 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         return v_int(async_schedule(es, kind) as i64), true;
     }
     if id == 1603 {
-        if es.doc_quirks { return v_bool(true), true; }
         let s = web_str(es, a0);
         let u = str_units(es, s);
         let a = existing_atom(es, u, str_hash_units(u));
