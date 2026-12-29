@@ -28,8 +28,8 @@ fn host_timer_start(es: Es&) -> i64 { return -1; }
 recursive fn host_timer_done(es: Es&, start: i64, repeat: bool, handler: Val) {}
 fn host_job_start(es: const Es&) -> i64 { return -1; }
 recursive fn host_job_done(es: Es&, start: i64, rejected: bool) -> i64 { return -1; }
-fn host_clock(es: Es&) { es.now_ms = monotonic_ms(); }
-fn host_timer_base(es: Es&) -> i64 { return monotonic_ms() + 1; }
+fn host_clock(es: Es&) { es.now_ticks = ks_linux::clock_ticks_100us(); }
+fn host_timer_base(es: Es&) -> i64 { return ks_linux::clock_ticks_100us() + 1; }
 fn host_now_ms(es: Es&) -> f64 { return (time_ns() / 1000000) as f64; }
 fn host_now_ms_fast() -> f64 { return (time_ns() / 1000000) as f64; }
 fn console_call(es: Es&, id: i64, ab: i64, argc: i64) {}
@@ -1288,7 +1288,7 @@ fn main() {
         for t in es.timers { if t.live && (due < 0 || t.due < due) { due = t.due; } }
         // Garbage of large messages doesn't wait for the next event.
         let litter = gc_weight(es) >= heap_kept + HEAP_NORMAL;
-        if litter && (due < 0 || due > es.now_ms + 1000) { due = es.now_ms + 1000; }
+        if litter && (due < 0 || due > es.now_ticks + 10000) { due = es.now_ticks + 10000; }
         var kind = transport(2, due, "");
         if kind < 0 { break; }
         host_clock(es);
