@@ -224,9 +224,9 @@ fn label_focused(es: const Es&, n: i64) -> bool {
 // What is in a closed details element gets no boxes until a page asks where
 // it is: most never do. Then all that is closed in this document gets them.
 fn details_shut(es: Es&, inside: i64) -> bool { return es.realms[es.shown].details_asked != es.doc && hides_inside(es, inside, false); }
-fn peek_inside(es: Es&, n: i64) {
+fn peek_inside(es: Es&, n: i64, size_only: bool = false) {
     if n < 0 || es.realms[es.shown].details_asked == es.doc || es.realms[es.shown].layout_off { return; }
-    layout_update(es);
+    layout_ensure(es, size_only);
     if es.nodes[n].box >= 0 { return; }
     var p = flat_up(es, n);
     while p >= 0 && !(es.nodes[p].ns == NS_DETAILS && hides_inside(es, p, false)) { p = flat_up(es, p); }

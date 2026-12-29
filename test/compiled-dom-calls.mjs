@@ -14,8 +14,8 @@ const host = spawn(native || process.execPath, [...(native ? [] : ['host/ks-serv
   {stdio: ['ignore', 'pipe', 'inherit']});
 const exited = once(host, 'exit');
 
-// Only functions without closures and `try` are compiled, after eight calls or
-// long loops. So each loop below idles first, and leaves the rest to functions outside.
+// Code is compiled after eight calls or a long loop. So each loop below idles
+// first, and leaves the rest to functions outside.
 const changes = () => {
   const main = document.body.appendChild(document.createElement('main'));
   const fresh = () => main.appendChild(document.createElement('div'));
