@@ -296,6 +296,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/long-repeats.mjs
           KS_HOST=out/ks-serve timeout 60s node test/long-repeats.mjs
+      - &repeated_formats
+        name: Check repeated prices, dates and comparisons for a language on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 90s node test/repeated-formats.mjs
+          KS_HOST=out/ks-serve timeout 90s node test/repeated-formats.mjs
       - &bigints
         name: Check BigInts against Node, their lifetime and their limits on both hosts
         env:
@@ -2419,6 +2426,7 @@ jobs:
       - *lato
       - *lazy_patterns
       - *long_repeats
+      - *repeated_formats
       - *bigints
       - *counters
       - *control_watchers
