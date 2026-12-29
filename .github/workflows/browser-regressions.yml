@@ -1560,6 +1560,14 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/form-lookups.mjs
           KS_HOST=out/ks-serve timeout 60s node test/form-lookups.mjs
+      - &values_from_parts
+        name: Look up values that are put together from parts on both hosts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.shell_setup.outcome == 'success' }}
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/values-from-parts.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/values-from-parts.mjs
       - &listboxes
         name: Compare listbox geometry and measure rounded edges
         if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.shell_setup.outcome == 'success' }}
@@ -2376,6 +2384,7 @@ jobs:
       - *jpeg_images
       - *playwright_fill
       - *form_lookups
+      - *values_from_parts
       - *playwright_frames
       - *canvas_shortcuts
       - *report_attempt
