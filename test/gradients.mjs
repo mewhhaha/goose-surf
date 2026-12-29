@@ -1,6 +1,6 @@
 // A large gradient takes the colours of whole steps along it where it can. A
 // small area works out each pixel, so a gradient painted in small pieces shows
-// what the whole one has to be.
+// what the whole one has to be, in CSS and on a canvas.
 // KS_HOST names a native host; without it the Node host runs.
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
@@ -28,6 +28,14 @@ const css = [
   'conic-gradient(red,yellow,lime,aqua,blue,magenta,red)', 'conic-gradient(from 90deg at 33% 60%,#000 25%,#fff 0 50%,#000 0 75%,#fff 0)', 'conic-gradient(from 1e9deg,red,blue)',
   'conic-gradient(from -400deg at 120% 0,red 10%,#00f8 30%,red 300deg)', 'repeating-conic-gradient(at 20px 20px,#000 0 5deg,#ddd 5deg 9deg)',
 ];
+const stops = [
+  [[0, '#204060'], [1, '#a06080']], [[0, 'red'], [.5, 'red'], [.5, 'blue'], [.5001, 'blue'], [.5001, 'red'], [1, 'red']],
+  [[.3, 'rgba(255,0,0,.5)'], [.6, 'lime'], [.8, 'blue']], [[0, 'white'], [1, 'rgba(0,0,0,0)']], [[.4, 'gold']], [],
+  Array.from({length: 40}, (_, i) => [i / 39, i % 3 ? '#0a7' : '#fff']),
+];
+const shapes = [['createLinearGradient', 20, 10, 250, 200], ['createLinearGradient', 90, 50, 90, 50], ['createLinearGradient', -9000, 3, 12000, 90],
+  ['createRadialGradient', 150, 100, 0, 150, 100, 140], ['createRadialGradient', 80, 60, 10, 200, 150, 60], ['createRadialGradient', 90, 90, 50, 90, 90, 20],
+  ['createConicGradient', 1, 150, 100], ['createConicGradient', -90, 10.5, 300]];
 
 try {
   const [line] = await once(host.stdout, 'data');
@@ -45,8 +53,37 @@ try {
     assert.ok((await shot(W, H)).equals(await shot(PIECE, PIECE)), `${image} ${more} differs from its pieces`);
   }
 
-  // The time of an angled gradient next to that of a vertical one. With each
-  // pixel worked out it took 20 times as long, in steps it takes 4 times as long.
+  await tab.setContent('<!doctype html><canvas></canvas><canvas></canvas>');
+  const wrong = await tab.evaluate(([W, H, PIECE, shapes, stops]) => {
+    const [whole, pieces] = Array.from(document.querySelectorAll('canvas'), c => { c.width = W; c.height = H; return c.getContext('2d'); });
+    const wrong = [];
+    for (const [make, ...at] of shapes) for (const list of stops) for (const how of ['', 'under', 'half', 'turned']) {
+      const read = [whole, pieces].map(x => {
+        x.reset();
+        if (how === 'under') { x.fillStyle = 'rgba(0,90,200,.6)'; x.fillRect(0, 0, W, H / 2); }
+        if (how === 'half') x.globalAlpha = .5;
+        const g = x.fillStyle = x[make](...at);
+        for (const [p, c] of list) g.addColorStop(p, c);
+        const step = x === whole ? [W, H] : [PIECE, PIECE];
+        for (let b = 0; b < H; b += step[1]) for (let a = 0; a < W; a += step[0]) {
+          x.beginPath();
+          x.setTransform(1, 0, 0, 1, 0, 0);
+          x.rect(a, b, ...step);
+          if (how === 'turned') x.setTransform(.8, .3, -.4, 1.1, 20, -10);
+          x.fill();
+        }
+        return x.getImageData(0, 0, W, H).data;
+      });
+      if (read[0].some((v, i) => v !== read[1][i])) wrong.push([make, ...at, JSON.stringify(list), how].join(' '));
+    }
+    return wrong;
+  }, [W, H, PIECE, shapes, stops]);
+  assert.deepEqual(wrong, [], 'canvas gradients differ from their pieces');
+
+  // The time of an angled gradient next to that of a vertical one, and of an
+  // opaque one on a canvas next to one that fades. With each pixel worked out
+  // they took 20 times as long, and just as long. In steps they take 4 times as
+  // long, and less than half.
   const wide = await browser.newPage({viewport: {width: 1280, height: 800}});
   const best = async (n, go) => { let least = Infinity; for (let i = 0; i < n; i++) least = Math.min(least, await go(i)); return least; };
   const page = async angle => {
@@ -60,7 +97,19 @@ try {
   };
   const angled = await page(135), straight = await page(180);
   assert.ok(angled < straight * 10, `an angled gradient took ${angled.toFixed(1)} ms, a vertical one ${straight.toFixed(1)}`);
-  console.log(`ok gradients (${angled.toFixed(1)}/${straight.toFixed(1)} ms)`);
+  const fill = last => best(5, () => wide.evaluate(last => {
+    const c = document.createElement('canvas'), x = c.getContext('2d');
+    c.width = 1200; c.height = 600;
+    const g = x.fillStyle = x.createLinearGradient(0, 0, 1200, 600);
+    g.addColorStop(0, '#204060'); g.addColorStop(1, last);
+    const start = performance.now();
+    x.fillRect(0, 0, 1200, 600);
+    x.getImageData(0, 0, 1, 1);
+    return performance.now() - start;
+  }, last));
+  const opaque = await fill('#a06080'), fades = await fill('#a0608000');
+  assert.ok(opaque < fades * .75, `an opaque canvas gradient took ${opaque.toFixed(1)} ms, one that fades ${fades.toFixed(1)}`);
+  console.log(`ok gradients (${angled.toFixed(1)}/${straight.toFixed(1)}, ${opaque.toFixed(1)}/${fades.toFixed(1)} ms)`);
 } finally {
   host.kill();
   await Promise.race([exited, delay(2000)]);

@@ -6,6 +6,7 @@
 import ks_paint;
 import ks_svg;
 import ks_bidi;
+import ks_draw;
 import ks_sandbox;
 
 const CV_SOLID: i64 = 0;
@@ -198,16 +199,25 @@ fn cv_paint(es: const Es&, q: i64, stops: i64, n_stops: i64, dx: f64, dy: f64, s
         let k = 1.0 / ((grid * grid) as f64);
         return r * k, g * k, b * k, a * k;
     }
+    let t = cv_place(es, q, x, y);
+    if t != t { return 0.0, 0.0, 0.0, 0.0; }
+    let r, g, b, a = cv_stop(es, stops, n_stops, t);
+    return r * a, g * a, b * a, a;
+}
+// How far along the gradient at Es.cv_num[q] a point is, or NaN where it has none.
+fn cv_place(es: const Es&, q: i64, x: f64, y: f64) -> f64 {
+    let kind = es.cv_num[q] as! i64;
+    let o = q + 10;
     var t = 0.0;
     if kind == CV_LINEAR {
         let gx = es.cv_num[o + 2] - es.cv_num[o]; let gy = es.cv_num[o + 3] - es.cv_num[o + 1];
         let l = gx * gx + gy * gy;
-        if l == 0.0 { return 0.0, 0.0, 0.0, 0.0; }
+        if l == 0.0 { return cv_nan(); }
         t = ((x - es.cv_num[o]) * gx + (y - es.cv_num[o + 1]) * gy) / l;
     } else if kind == CV_RADIAL {
         let x0 = es.cv_num[o]; let y0 = es.cv_num[o + 1]; let r0_ = es.cv_num[o + 2];
         let cx = es.cv_num[o + 3] - x0; let cy = es.cv_num[o + 4] - y0; let dr = es.cv_num[o + 5] - r0_;
-        if cx == 0.0 && cy == 0.0 && dr == 0.0 { return 0.0, 0.0, 0.0, 0.0; }
+        if cx == 0.0 && cy == 0.0 && dr == 0.0 { return cv_nan(); }
         let px = x - x0; let py = y - y0;
         // the largest t whose circle passes here, with a radius that is not negative
         let a = cx * cx + cy * cy - dr * dr;
@@ -224,13 +234,109 @@ fn cv_paint(es: const Es&, q: i64, stops: i64, n_stops: i64, dx: f64, dy: f64, s
                 if r0_ + t1 * dr >= 0.0 { t = t1; ok = true; } else if r0_ + t2 * dr >= 0.0 { t = t2; ok = true; }
             }
         }
-        if !ok { return 0.0, 0.0, 0.0, 0.0; }
+        if !ok { return cv_nan(); }
     } else {
         t = (m_atan2(y - es.cv_num[o + 2], x - es.cv_num[o + 1]) - es.cv_num[o]) / 6.283185307179586;
         t = t - floor(t);
     }
-    let r, g, b, a = cv_stop(es, stops, n_stops, t);
-    return r * a, g * a, b * a, a;
+    return t;
+}
+// A gradient that is painted over what is there. Large ones have far more
+// pixels than colours, so they go by steps (ks_draw) where they are opaque.
+// Coverage starts at Es.cv_cov[body], what the clips let through at [clip].
+fn cv_gradient(es: Es&, m: Img, q: i64, stops: i64, n_stops: i64, alpha: f64, x0: i64, y0: i64, w: i64, h: i64, body: i64, clip: i64) {
+    let kind = es.cv_num[q] as! i64;
+    let turns = kind == CV_CONIC;
+    var opaque = false;
+    for i in 1..n_stops / 5 { if min(es.cv_num[stops + i * 5 - 1], es.cv_num[stops + i * 5 + 4]) >= 1.0 { opaque = true; } }
+    // its matrix, and up to four of its own numbers
+    var p: f64[10] = [0.0; 10];
+    for i in min(10, es.cv_num.len - q - 4) { p[i] = es.cv_num[q + 4 + i]; }
+    let near = opaque && turns && abs_f(p[6]) < 1.0e4;
+    var lo = 0.0; var hi = 1.0;
+    if n_stops >= 5 && !turns { lo = es.cv_num[stops]; hi = es.cv_num[stops + (n_stops / 5 - 1) * 5]; }
+    var steps = steps_new(lo, hi, 1.0, if near { TURN_SLACK } else { 0.0 }, if opaque { w * h } else { 0 });
+    let count = steps.n as f64; let scale = steps.scale;
+    let before = cv_even(es, stops, n_stops, lo - 2.0, lo - 1.0); let after = cv_even(es, stops, n_stops, hi + 1.0, hi + 2.0);
+    let gx = p[8] - p[6]; let gy = p[9] - p[7]; let l = gx * gx + gy * gy;
+    var places: f64[>..] = [];
+    places.resize(w, 0.0);
+    for y in h {
+        let cover = es.cv_cov[body + y * w..body + (y + 1) * w];
+        var from: i64 = 0; var to = w;
+        while from < to && cover[from] <= 0.0 { from += 1; }
+        while to > from && cover[to - 1] <= 0.0 { to -= 1; }
+        let dy = ((y0 + y) as f64) + 0.5;
+        let ux = p[2] * dy; let vx = p[3] * dy;
+        if kind == CV_LINEAR {
+            // as cv_place does it
+            for x in from..to {
+                let dx = ((x0 + x) as f64) + 0.5;
+                places[x] = ((p[0] * dx + ux + p[4] - p[6]) * gx + (p[1] * dx + vx + p[5] - p[7]) * gy) / l;
+            }
+        } else if !near {
+            for x in from..to {
+                let dx = ((x0 + x) as f64) + 0.5;
+                places[x] = cv_place(es, q, p[0] * dx + ux + p[4], p[1] * dx + vx + p[5]);
+            }
+        }
+        let row = m.at + ((y0 + y) * m.w + x0) * 4;
+        for x in from..to {
+            let k = cover[x] * alpha;
+            if k <= 0.0 { continue; }
+            let c = if clip >= 0 { es.cv_cov[clip + y * w + x] } else { 1.0 };
+            if c <= 0.0 { continue; }
+            var t = 0.0;
+            if near { let dx = ((x0 + x) as f64) + 0.5; t = turn_near(p[1] * dx + vx + p[5] - p[8], p[7] - (p[0] * dx + ux + p[4]), p[6]); }
+            else { t = places[x]; }
+            let at = row + x * 4;
+            var one = STEP_MIXED;
+            let place = (t - lo) * scale;
+            if !(k > 0.9999999999 && c > 0.9999999999) { }
+            else if place >= 0.0 && place < count {
+                let i = place as! i64;
+                one = steps.c[i];
+                if one == 0 {
+                    // The ends of a conic gradient are the same place.
+                    if !turns || i > 0 && i < steps.n - 1 { one = cv_even(es, stops, n_stops, lo + (i as f64) / scale - steps.slack, lo + ((i + 1) as f64) / scale + steps.slack); }
+                    else { one = STEP_MIXED; }
+                    steps.c[i] = one;
+                }
+            }
+            else if !turns && t < lo { one = before; }
+            else if !turns && t >= hi { one = after; }
+            if (one & STEP_PLAIN) != 0 {
+                put_px(es, at, (one >> 16) & 255, (one >> 8) & 255, one & 255, 255);
+                continue;
+            }
+            if near { let dx = ((x0 + x) as f64) + 0.5; t = cv_place(es, q, p[0] * dx + ux + p[4], p[1] * dx + vx + p[5]); }
+            var r = 0.0; var g = 0.0; var b = 0.0; var a = 0.0;
+            if t == t { let sr, sg, sb, sa = cv_stop(es, stops, n_stops, t); r = sr * sa * k; g = sg * sa * k; b = sb * sa * k; a = sa * k; }
+            if c < 1.0 || es.ipix[at + 3] != 255 { cv_mix(es, at, -1, 0, r, g, b, a, c); continue; }
+            // what cv_mix does with an opaque pixel
+            let na = min(1.0, a + (1.0 - a));
+            const for <S> in [0, 1, 2] {
+                let v = [r, g, b][S] + (es.ipix[at + S] as f64) / 255.0 * (1.0 - a);
+                es.ipix[at + S] = clamp8(min(na, v) / na * 255.0) as! u8;
+            }
+            es.ipix[at + 3] = clamp8(na * 255.0) as! u8;
+        }
+    }
+}
+// The step (ks_draw) of all places from lo to hi: the colour if they are
+// opaque and come out the same.
+fn cv_even(es: const Es&, stops: i64, n: i64, lo: f64, hi: f64) -> i64 {
+    for i in n / 5 { let p = es.cv_num[stops + i * 5]; if p >= lo && p <= hi { return STEP_MIXED; } }
+    // Between two stops each part only rises or only falls.
+    let r0_, g0, b0, a0 = cv_stop(es, stops, n, lo); let r1, g1, b1, a1 = cv_stop(es, stops, n, hi);
+    if min(a0, a1) < 0.9999999999 { return STEP_MIXED; }
+    var c: i64 = 0;
+    for pair in [[r0_, r1], [g0, g1], [b0, b1]] {
+        let v = clamp8(min(pair[0], pair[1]) * 255.0 - 1.0e-6);
+        if v != clamp8(max(pair[0], pair[1]) * 255.0 + 1.0e-6) { return STEP_MIXED; }
+        c = c * 256 + v;
+    }
+    return STEP_PLAIN | c;
 }
 // How a blend mode mixes one channel, below b and above s.
 fn cv_blend(op: i64, b: f64, s: f64) -> f64 {
@@ -617,7 +723,9 @@ fn cv_draw(es: Es&, img: i64, path: Val, paint: Val, stop_list: Val, clips: Val,
             if hdr >= 0 { cv_mix(es, 0, hdr + pixel * 16, op, wr * a, wg * a, wb * a, a, c); }
         } }
     }
-    for y in h { for x in w {
+    let gradient = hdr < 0 && op == 0 && es.cv_num[q] >= 1.0 && es.cv_num[q] <= 3.0;
+    if gradient { cv_gradient(es, m, q, sf, sn, alpha, x0, y0, w, h, body, if clipped { clip } else { -1 }); }
+    for y in if gradient { 0 } else { h } { for x in w {
         let k = es.cv_cov[body + y * w + x] * alpha;
         if k <= 0.0 && !wide { continue; }
         var c = 1.0;
