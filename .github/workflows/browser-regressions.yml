@@ -146,6 +146,20 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/structured-clones.mjs
           KS_HOST=out/ks-serve timeout 60s node test/structured-clones.mjs
+      - &structured_clones
+        name: Check structured clones of random values and their cost on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/structured-clones.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/structured-clones.mjs
+      - &worker_bytes
+        name: Check messages to workers and the cost of their buffers on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/worker-bytes.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/worker-bytes.mjs
       - &class_static_order
         name: Check the order of static class members on both hosts
         env:
@@ -2278,6 +2292,14 @@ jobs:
         run: |
           timeout 120s node test/raw-uploads.mjs
           KS_HOST=out/ks-serve timeout 120s node test/raw-uploads.mjs
+      - &host_survives
+        name: Check that a page's bad lines, dates and long texts leave the other pages alone on both hosts
+        if: ${{ !cancelled() && steps.shell_setup.outcome == 'success' }}
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 90s node test/host-survives.mjs
+          KS_HOST=out/ks-serve timeout 90s node test/host-survives.mjs
       - &webgl
         name: Compare WebGL interfaces, software scenes and the Chromium WebGL 2 control
         if: ${{ !cancelled() && steps.wpt_deps.outcome == 'success' && steps.shell_setup.outcome == 'success' }}
@@ -2625,6 +2647,7 @@ jobs:
       - *download_bytes
       - *raw_bodies
       - *raw_uploads
+      - *host_survives
       - *webgl
       - *kept_nodes
       - *dom_members
@@ -2651,6 +2674,8 @@ jobs:
       - *gc
       - *queue_operations
       - *structured_clones
+      - *structured_clones
+      - *worker_bytes
       - *class_static_order
       - *node_regressions
       - *load_transitions

@@ -592,7 +592,7 @@ export class Frame {
         (page.context.shared ??= new SharedWorkers()).connect(this,data);
         break;
       case 'worker': this.workers.set(data.id, new Worker(this, data)); break;
-      case 'workerMessage': this.workers.get(data.id)?.message(data.data); break;
+      case 'workerMessage': this.workers.get(data.id)?.message(data); break;
       case 'workerGone': this.workers.get(data.id)?.close(); this.workers.delete(data.id); break;
     }
   }

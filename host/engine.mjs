@@ -8,10 +8,30 @@ const STUCK_MS = 60_000;
 const IDLE_NEG1 = Object.freeze({ idle: -1 });
 const IDLE_0 = Object.freeze({ idle: 0 });
 const COMMITTED_TRUE = Object.freeze({ committed: true });
+// V8 has no longer strings, and ends the whole host when its heap is full. The
+// weight is counted as in src/ks_host_io.goose, where less fits.
+const LINE_MAX = 536870888;
+const WEIGHT_MAX = 4e9;
 const EXPR_HANDLES = new Map();
 // What a page posts with bytes behind it, and the property that gets them.
-const RAW_POSTS = new Map([['fetch', 'body'], ['socketSend', 'bytes']]);
-const RAW_MAX = 2 ** 30;
+const RAW_POSTS = new Map([['workerMessage', 'bytes'], ['workerSays', 'bytes'], ['port', 'bytes'], ['broadcast', 'bytes'], ['fetch', 'body'], ['socketSend', 'bytes']]);
+const RAW_MAX = 2 ** 27; // the line and its bytes, as in src/ks_host_io.goose
+
+const tooHeavy = line => {
+  // No byte adds more than 130.
+  if (line.length < WEIGHT_MAX / 130) return false;
+  let weight = line.length * 2, quoted = false;
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i];
+    if (quoted) {
+      if (c === 92) i++; // a backslash
+      else if (c === 34) quoted = false;
+    } else if (c === 34) { quoted = true; weight += 32; }
+    else if (c === 91 || c === 123) weight += 128; // [ or {
+    else if (c === 44) weight += 17;
+  }
+  return weight > WEIGHT_MAX;
+};
 
 export class Engine {
   get owner() { return this; }
@@ -43,6 +63,7 @@ export class Engine {
     }
   };
   #tail = [];
+  #tailSize = 0;
   #head = null; // a line whose bytes are still coming in
   #missing = 0; // how many of them
   #exited = false;
@@ -65,6 +86,7 @@ export class Engine {
       this.#process = child;
       this.#used = false;
       this.#tail = [];
+      this.#tailSize = 0;
       this.#head = null;
       this.#owed = this.#about = 0;
       this.#suppressLifecycle = 0;
@@ -212,6 +234,18 @@ export class Engine {
     }
     this.#send({ t: 'fetched', id, r });
   }
+  // A message for a script: {[name]: m}, whose bytes nobody reads on the way.
+  message(name, { bytes, ...m }) {
+    if (bytes instanceof Buffer) this.pass(`{${JSON.stringify(name)}:${JSON.stringify(m)},"raw":"bytes","buffer":true}`, bytes);
+    else this.fetched(-1, { [name]: m });
+  }
+  // Like fetched(-1, ...) with an answer that is JSON already, and bytes for
+  // the property that it names. There can be thousands of these.
+  pass(json, bytes, place = '') {
+    if (this.#exited) return;
+    if (this.isLazy) this.#materialize(true);
+    this.#send({ t: 'fetched', line: `{"t":"fetched",${place}"id":-1,"r":${json}}`, bytes });
+  }
   answerDialog(accept, text) {
     this.#dialogOpen = false;
     this.#write(accept ? { t: 'dialog', accept: true, text: text ?? '' } : { t: 'dialog', accept: false });
@@ -228,7 +262,7 @@ export class Engine {
   }
 
   #send(message) {
-    if (this.#after || message.t === 'commit' && this.#used) { (this.#after ??= []).push(message); this.#turn(); return; }
+    if (this.#after || message.t === 'commit' && this.#used) { message.bytes?.keep?.(); (this.#after ??= []).push(message); this.#turn(); return; }
     this.#used = true;
     // When responses are queued behind an earlier turn, let the page
     // service a bounded group before sampling timers and rendering.
@@ -243,6 +277,7 @@ export class Engine {
   }
   #write(message) {
     if (this.#exited) return;
+    if (message.line) { this.#process.writeFetchedRaw(message.line, message.bytes); return; }
     if ((message.t === 'commit' || message.t === 'enter') && message._rawHtml) {
       const { html: _h, _rawHtml, ...crest } = message;
       if (this.#process.writeCommitHtmlRaw &&
@@ -375,7 +410,7 @@ export class Engine {
         const head = this.#head, bytes = this.#tail.length === 1 ? part : Buffer.concat(this.#tail);
         this.#head = null;
         this.#tail = [];
-        this.#rawLine(head, bytes);
+        try { this.#rawLine(head, bytes); } catch (error) { console.error('Uncaught', error?.stack ?? error); }
         continue;
       }
       const at = chunk.indexOf(10, from);
@@ -383,17 +418,24 @@ export class Engine {
       this.#tail.push(chunk.subarray(from, at));
       const line = this.#tail.length === 1 ? this.#tail[0] : Buffer.concat(this.#tail);
       this.#tail = [];
+      this.#tailSize = 0;
       from = at + 1;
+      if (tooHeavy(line)) { this.#crashed(); return; }
       if (line[0] === 35) { // "#B <length> <line>", then as many bytes
         const length = /^#B (\d{1,10}) /.exec(line.toString('latin1', 0, 16));
-        if (!length || +length[1] > RAW_MAX) { this.#crashed(); return; }
+        if (!length || line.length + 1 + +length[1] > RAW_MAX) { this.#crashed(); return; }
         this.#head = line.toString('utf8', length[0].length);
         this.#missing = +length[1];
         continue;
       }
-      if (line.length) this.#line(JSON.parse(line.toString()));
+      // A bad line must not take those after it along.
+      if (line.length) try { this.#line(JSON.parse(line.toString())); } catch (error) { console.error('Uncaught', error?.stack ?? error); }
     }
-    if (from < chunk.length) this.#tail.push(chunk.subarray(from));
+    if (from < chunk.length) {
+      this.#tail.push(chunk.subarray(from));
+      this.#tailSize += chunk.length - from;
+      if (this.#tailSize > LINE_MAX) this.#crashed();
+    }
   }
   // Only what may carry bytes gets them. Any other line isn't from our engine.
   #rawLine(head, bytes) {
@@ -401,6 +443,8 @@ export class Engine {
     try { m = JSON.parse(head); } catch {}
     const name = RAW_POSTS.get(m?.post);
     if (!name || !m.data || typeof m.data !== 'object') { this.#crashed(); return; }
+    // An upload can take longer than this event.
+    if (m.post === 'fetch' || m.post === 'socketSend') bytes.keep?.();
     m.data[name] = bytes;
     this.#line(m);
   }
@@ -497,6 +541,8 @@ class Seat {
   callWhilePaused(method, params) { return this.#engine.callWhilePaused(method, params, this.#place); }
   commit(message) { this.#send({ t: 'enter', place: this.#place, ...message }); }
   fetched(id, r) { this.#send({ t: 'fetched', place: this.#place, id, r }); }
+  message = Engine.prototype.message;
+  pass(json, bytes) { this.#engine.pass(json, bytes, `"place":${this.#place},`); }
   answerDialog(accept, text) { this.#engine.answerDialog(accept, text); }
   seat(place) { return this.#engine.seat(place); }
   kill() { this.#send({ t: 'leave', place: this.#place }); }
