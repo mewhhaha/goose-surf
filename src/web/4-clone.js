@@ -314,8 +314,10 @@ const textOf = ([root, list, ...rest]) => JSON.stringify([root, list.map(textEnt
 // The same record without bytes, for a port that leaves with messages for it.
 const unpacked = ({ list, ports, bytes, texts, activation }) => {
   const all = list.slice(), moved = list.map(e => (e[0] === 'Y' ? e[1] : {}));
-  const value = $.unpackPlain(bytes, moved, texts);
-  return { root: recorder(all, new Map(moved.map((o, at) => [o, at])), false)(value), list: all, ports, activation };
+  try {
+    const value = $.unpackPlain(bytes, moved, texts);
+    return { root: recorder(all, new Map(moved.map((o, at) => [o, at])), false)(value), list: all, ports, activation };
+  } catch { return { root: ['r', 0], list: [], ports: [] }; } // not from our engine: a `messageerror` there
 };
 // Encode just the binary field. Preserve all metadata in both directions.
 const wirePlatform = (e, convert) => {

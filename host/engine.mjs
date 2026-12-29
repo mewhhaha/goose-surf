@@ -15,7 +15,7 @@ const WEIGHT_MAX = 4e9;
 const EXPR_HANDLES = new Map();
 // What a page posts with bytes behind it, and the property that gets them.
 const RAW_POSTS = new Map([['workerMessage', 'bytes'], ['workerSays', 'bytes'], ['port', 'bytes'], ['broadcast', 'bytes'], ['fetch', 'body'], ['socketSend', 'bytes']]);
-const RAW_MAX = 2 ** 30;
+const RAW_MAX = 2 ** 27; // the line and its bytes, as in src/ks_host_io.goose
 
 const tooHeavy = line => {
   // No byte adds more than 130.
@@ -361,7 +361,7 @@ export class Engine {
         const head = this.#head, bytes = this.#tail.length === 1 ? part : Buffer.concat(this.#tail);
         this.#head = null;
         this.#tail = [];
-        this.#rawLine(head, bytes);
+        try { this.#rawLine(head, bytes); } catch (error) { console.error('Uncaught', error?.stack ?? error); }
         continue;
       }
       const at = chunk.indexOf(10, from);
@@ -374,7 +374,7 @@ export class Engine {
       if (tooHeavy(line)) { this.#crashed(); return; }
       if (line[0] === 35) { // "#B <length> <line>", then as many bytes
         const length = /^#B (\d{1,10}) /.exec(line.toString('latin1', 0, 16));
-        if (!length || +length[1] > RAW_MAX) { this.#crashed(); return; }
+        if (!length || line.length + 1 + +length[1] > RAW_MAX) { this.#crashed(); return; }
         this.#head = line.toString('utf8', length[0].length);
         this.#missing = +length[1];
         continue;
