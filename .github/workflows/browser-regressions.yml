@@ -2069,6 +2069,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/kept-margins.mjs
           KS_HOST=out/ks-serve timeout 60s node test/kept-margins.mjs
+      - &kept_fill
+        name: Check heights that fill a changed box on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/kept-fill.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/kept-fill.mjs
       - &letter_paint
         name: Check paint-only changes beside first letters on both hosts
         env:
@@ -2903,6 +2910,7 @@ jobs:
       - *kept_layout
       - *percent_margins
       - *kept_margins
+      - *kept_fill
       - *letter_paint
       - *media
       - *private_file_bytes
