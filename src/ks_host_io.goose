@@ -304,6 +304,19 @@ fn plain_text_ok(s: const u8[:]) -> bool {
     return utf8_valid_strict(s);
 }
 
+fn find_newline(s: const u8[:]) -> i64 {
+    var at: i64 = 0;
+    while at + 8 <= s.len {
+        let x = binary::u64le(s, at) ^ 0x0A0A0A0A0A0A0A0A;
+        // The high bit stays clear only in a byte that is zero.
+        let other = ((x & 0x7F7F7F7F7F7F7F7F) + 0x7F7F7F7F7F7F7F7F) | x;
+        if (other & 0x8080808080808080) != 0x8080808080808080 { break; }
+        at += 8;
+    }
+    let rest = position(s[at..], '\n');
+    return if rest < 0 { -1 } else { at + rest };
+}
+
 var b64_lut_ready: bool = false;
 var b64_lut: u8[256] = [1; 256];
 
@@ -1816,7 +1829,7 @@ fn page_message_pool(idx: i64, off: i64, nl: i64) {
                         let id_len = sep - 6;
                         id_buf[..id_len].copy_from(line[6..sep]);
                         pbuf_reserve(pages[idx].reply, payload_len);
-                        let src_off = pages[idx].in_buf.off + sep + pfx_len;
+                        let src_off = off + sep + pfx_len;
                         let dst_off = pages[idx].reply.off;
                         host_pool.items[dst_off..dst_off + payload_len].copy_from(host_pool.items[src_off..src_off + payload_len]);
                         pages[idx].reply.len = payload_len;
@@ -1855,21 +1868,21 @@ fn page_read(idx: i64) {
         if n <= 0 { page_ended(idx); return; }
         pages[idx].in_buf.len += n;
         pages[idx].heavy += n;
+        var start: i64 = 0; // of the first line that isn't handled yet
         var scan = start_scan;
         loop {
             let b = pages[idx].in_buf;
-            if b.off < 0 || scan >= b.len { break; }
-            var nl: i64 = -1;
-            let base = b.off;
-            let blen = b.len;
-            for i in scan..blen {
-                if host_pool.items[base + i] == '\n' { nl = i; break; }
-            }
-            if nl < 0 { break; }
+            if b.off < 0 { break; }
+            let found = find_newline(host_pool.items[b.off + scan..b.off + b.len]);
+            if found < 0 { break; }
+            let first = start;
+            let nl = scan + found - first;
+            start = scan + found + 1;
+            scan = start;
             if nl > max_page_bytes { page_ended(idx); return; }
             if !pages[idx].started {
                 pages[idx].started = true;
-                let line = host_pool.items[base..base + nl];
+                let line = host_pool.items[b.off + first..b.off + first + nl];
                 if starts_with(line, "{\"pid\":") {
                     var p: i64 = 7;
                     var pid: i64 = 0;
@@ -1879,16 +1892,12 @@ fn page_read(idx: i64) {
                     }
                     if pid > 1 { pages[idx].pid = pid; }
                 }
-                pbuf_consume(pages[idx].in_buf, nl + 1);
             } else if nl > 0 {
-                page_message_pool(idx, base, nl);
+                page_message_pool(idx, b.off + first, nl);
                 if !pages[idx].live { return; }
-                pbuf_consume(pages[idx].in_buf, nl + 1);
-            } else {
-                pbuf_consume(pages[idx].in_buf, 1);
             }
-            scan = 0;
         }
+        pbuf_consume(pages[idx].in_buf, start);
         if pages[idx].in_buf.len > max_page_bytes { page_ended(idx); return; }
         if pages[idx].in_buf.len < LARGE_MIN { end_turn(idx); }
         else if !large_turn(idx) { return; }
