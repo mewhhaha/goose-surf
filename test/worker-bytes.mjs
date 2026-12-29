@@ -5,6 +5,7 @@
 // checks the expectations in the browser CHROMIUM names.
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
+import {createHash} from 'node:crypto';
 import {once} from 'node:events';
 import {createServer} from 'node:http';
 import {createRequire} from 'node:module';
@@ -146,6 +147,42 @@ async function channels() {
   return out;
 }
 
+// Uploads and socket messages, which leave the page the same way, among
+// messages to a worker. The test holds back requests to /late.
+async function beside(sizes) {
+  const worker = start(echo), socket = new WebSocket(location.href.replace('http', 'ws')), wrong = [];
+  socket.binaryType = 'arraybuffer';
+  await new Promise((done, failed) => { socket.onopen = done; socket.onerror = failed; });
+  const bytes = (size, salt) => { const b = new Uint8Array(filled(size)); for (let i = 0; i < size; i += 97) b[i] ^= salt; return b; };
+  const same = (a, b) => a.byteLength === b.byteLength && sum(a) === sum(b);
+  const heard = [], back = [], jobs = [];
+  worker.onmessage = e => heard.push(e.data);
+  socket.onmessage = e => back.push(e.data);
+  // Another origin has to allow the header first, so these bodies wait.
+  const far = location.origin.replace('127.0.0.1', 'localhost') + '/far';
+  const post = async (path, size, salt) => {
+    const body = bytes(size, salt), got = await (await fetch(path, {method: 'POST', body, headers: path === far ? {'x-far': '1'} : {}})).arrayBuffer();
+    if (!same(got, body.buffer)) wrong.push(`${path} ${size}`);
+  };
+  sizes.forEach((size, i) => {
+    jobs.push(post('/late', size, i + 1));
+    worker.postMessage(bytes(size, i + 50).buffer);
+    socket.send(bytes(size, i + 100));
+    jobs.push(post('/echo', size, i + 150));
+    jobs.push(post(far, size, i + 200));
+    worker.postMessage({i});
+  });
+  await Promise.all(jobs);
+  while (heard.length < sizes.length * 2 || back.length < sizes.length) await new Promise(ok => setTimeout(ok, 10));
+  sizes.forEach((size, i) => {
+    if (!same(heard[i * 2], bytes(size, i + 50).buffer) || heard[i * 2 + 1].i !== i) wrong.push(`worker ${size}`);
+    if (!same(back[i], bytes(size, i + 100).buffer)) wrong.push(`socket ${size}`);
+  });
+  socket.close();
+  worker.terminate();
+  return wrong;
+}
+
 // Against work on the same bytes in the same page, as machines differ.
 async function cost() {
   const worker = start(echo), size = 4 << 20;
@@ -157,17 +194,73 @@ async function cost() {
   return {there, encode, size: buffer.byteLength};
 }
 
-const server = createServer((request, response) => { response.setHeader('content-type', 'text/html'); response.end('<!doctype html><body>'); }).listen(0, '127.0.0.1');
+// Runs `code` in a page whose client doesn't ask for network events. With
+// those, the host reads every upload at once to describe it; without them, one
+// that waits is only read later.
+async function unwatched(endpoint, url, code) {
+  const socket = new WebSocket(endpoint), answers = new Map();
+  await once(socket, 'open');
+  socket.onmessage = e => { const m = JSON.parse(e.data); answers.get(m.id)?.(m); };
+  let id = 0;
+  const send = (method, params, sessionId) => new Promise((done, failed) => {
+    answers.set(++id, m => (m.error || m.result.exceptionDetails ? failed(new Error(JSON.stringify(m))) : done(m.result)));
+    socket.send(JSON.stringify({id, method, params, sessionId}));
+  });
+  const {targetId} = await send('Target.createTarget', {url});
+  const {sessionId} = await send('Target.attachToTarget', {targetId, flatten: true});
+  const {result} = await send('Runtime.evaluate', {expression: code, awaitPromise: true, returnByValue: true}, sessionId);
+  await send('Target.closeTarget', {targetId});
+  socket.close();
+  return result.value;
+}
+
+const server = createServer((request, response) => {
+  if (request.url === '/far') for (const name of ['origin', 'headers', 'methods']) response.setHeader('access-control-allow-' + name, '*');
+  if (request.method === 'OPTIONS') { response.end(); return; }
+  if (request.method === 'POST') { request.pipe(response); return; }
+  response.setHeader('content-type', 'text/html');
+  response.end('<!doctype html><body>');
+}).listen(0, '127.0.0.1');
+// Sends every binary message back.
+server.on('upgrade', (request, socket) => {
+  const accept = createHash('sha1').update(request.headers['sec-websocket-key'] + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
+  socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
+  let input = Buffer.alloc(0), parts = [];
+  socket.on('error', () => {}).on('data', chunk => {
+    input = Buffer.concat([input, chunk]);
+    while (input.length >= 2) {
+      let size = input[1] & 127, at = 2;
+      if (size > 125) { at = size === 126 ? 4 : 10; if (input.length < at) return; size = at === 4 ? input.readUInt16BE(2) : Number(input.readBigUInt64BE(2)); }
+      if (input.length < at + 4 + size) return;
+      const mask = input.subarray(at, at + 4), data = Buffer.from(input.subarray(at + 4, at + 4 + size)), last = input[0] & 128, kind = input[0] & 15;
+      for (let i = 0; i < size; i++) data[i] ^= mask[i & 3];
+      input = input.subarray(at + 4 + size);
+      if (kind === 8) { socket.end(Buffer.from([136, 0])); return; }
+      if (kind > 2) continue;
+      parts.push(data);
+      if (!last) continue;
+      const all = Buffer.concat(parts), head = Buffer.alloc(10);
+      parts = [];
+      head[0] = 130; head[1] = 127; head.writeBigUInt64BE(BigInt(all.length), 2);
+      socket.write(all.length > 65535 ? head : all.length > 125 ? Buffer.from([130, 126, all.length >> 8, all.length & 255]) : Buffer.from([130, all.length]));
+      socket.write(all);
+    }
+  });
+});
 await once(server, 'listening');
+const url = `http://127.0.0.1:${server.address().port}/`, sizes = [1, 255, 256, 257, 65535, 65536, 65537, 200000, 1000000];
 try {
   if (reference) browser = await chromium.launch({executablePath: process.env.CHROMIUM});
   else {
     host = spawn(native || process.execPath, [...(native ? [] : ['host/ks-serve.mjs']), '--port', '0'], {stdio: ['ignore', 'pipe', 'inherit']});
     const [line] = await once(host.stdout, 'data');
-    browser = await chromium.connectOverCDP(/ws:\S+/.exec(String(line))[0]);
+    const [endpoint] = /ws:\S+/.exec(String(line));
+    assert.deepEqual(await unwatched(endpoint, url, `new Promise(ok => document.readyState === 'complete' ? ok() : addEventListener('load', ok)).then(() => { (${helpers})(); return (${beside})(${JSON.stringify(sizes)}); })`), []);
+    console.log('ok unwatched uploads');
+    browser = await chromium.connectOverCDP(endpoint);
   }
   const page = await browser.newPage();
-  await page.goto(`http://127.0.0.1:${server.address().port}/`);
+  await page.goto(url);
   await page.evaluate(helpers);
 
   assert.deepEqual(await page.evaluate(values), {
@@ -189,6 +282,11 @@ try {
     port: [true, true, 300, 3, 70000, 'abc', '4,5', 5], cast: ['200000,7,v,true', '200000,7,v,true', '200000,7,v,true', 200000], heard: 100000,
   });
   console.log('ok channels');
+
+  await page.route('**/late', route => setTimeout(() => route.continue(), 100));
+  assert.deepEqual(await page.evaluate(beside, sizes), []);
+  await page.unroute('**/late');
+  console.log('ok beside uploads');
 
   const {there, encode, size} = await page.evaluate(cost);
   assert.equal(size, 4 << 20);
