@@ -810,7 +810,7 @@ struct LayMemo {
     h: f64 = 0.0, b0: f64 = 0.0, b1: f64 = 0.0, mbo: f64 = 0.0, mb_neg: f64 = 0.0, cdy: f64 = 0.0, cont: f64 = 0.0,
 }
 // A node as the last layout found it, and how it differs now (DIRT_*).
-struct KeptNode { style: i32 = -1, data: i32 = -1, kids: i32 = 0, dirt: u8 = 0 }
+struct KeptNode { style: i32 = -1, data: i32 = -1, kids: i32 = 0, dirt: u8 = 0, listed: bool = false }
 struct EdgePut { box: i64, edges: BoxEdges }
 // How wide a box is at least and at most, in a container this high.
 struct WidthMemo { prev: i32, ih: f64, lo: f64, hi: f64 }
@@ -2174,7 +2174,8 @@ root struct Es {
     b_lay: BoxLay[>..] = [], turn_memos: TurnMemo[>..] = [], turn_last: i32[>..] = [], lay_memos: LayMemo[>..] = [], lay_last: i32[>..] = [], lay_debt: i32[>..] = [], lay_depth: i64 = 0, lay_owed: bool = false, lay_paying: i64 = -1,
     // What the last layout left for the next (ks_keep): whether it can be used, up to which version all changes
     // are accounted for, for which page, and how much of it there was when it was new.
-    kept: KeptNode[>..] = [], kept_ok: bool = false, kept_ver: i64 = -2, kept_doc: i64 = -1, kept_shown: i64 = -1, kept_vw: f64 = 0.0, kept_vh: f64 = 0.0,
+    // kept_list has the nodes there were, without the free places, and those made since. Too many of them set kept_full.
+    kept: KeptNode[>..] = [], kept_list: i32[>..] = [], kept_full: bool = true, kept_ok: bool = false, kept_ver: i64 = -2, kept_doc: i64 = -1, kept_shown: i64 = -1, kept_vw: f64 = 0.0, kept_vh: f64 = 0.0,
     kept_boxes: i64 = 0, kept_memos: i64 = 0, kept_side: i64 = 0,
     keeping: bool = false, storing: bool = false, keep_notes: KeepNote[>..] = [], keep_dirty: i32[>..] = [], keep_live: bool[>..] = [], keep_counts: i32[>..] = [], keep_tops: i32[>..] = [], keep_cut: i32[>..] = [],
     keep_from: i64 = 0, keep_deep: i64 = 0, keep_taint: i64 = 0, keep_items: i64 = 0, keep_cols: bool = false, keep_rest: i64 = 0,

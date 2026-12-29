@@ -215,6 +215,33 @@ try {
   const log = await open(`<div id=t style="overflow:auto;width:30px;height:60px">${'a b c d e f '.repeat(9)}</div><p id=u>a</p>`);
   assert.deepEqual(await log.evaluate(`{ const u = document.getElementById('u'), t = document.getElementById('t'); t.scrollTop = 40; [1, 2, 3].map(i => { u.append(document.createElement('p')); return t.scrollTop; }); }`), [40, 40, 40]);
 
+  // What was on a page and is gone neither costs time nor hides a change of what takes its place in memory.
+  const past = await open('<style>#w p{margin:0}</style><div id=w></div><div style="display:flex"><p id=t>a</p></div>');
+  const cdp = await past.context().newCDPSession(past);
+  await past.evaluate(`{
+    globalThis.read = () => document.body.offsetHeight;
+    globalThis.add = n => { const s = document.createElement('div'); s.innerHTML = '<div><p>a</p></div>'.repeat(n); w.append(s); return s; };
+    globalThis.steps = () => { const from = performance.now(); for (let i = 0; i < 300; i++) { t.textContent = 'text ' + i; read(); } return performance.now() - from; };
+    read(); steps(); 0;
+  }`);
+  await past.evaluate(`{ add(30); read(); for (const e of w.querySelectorAll('*')) e.style.height = '30px'; w.replaceChildren(); read(); 0; }`);
+  await cdp.send('HeapProfiler.collectGarbage');
+  assert.equal(await past.evaluate(`{
+    document.documentElement.style.fontSize = '17px';
+    read(); read(); add(30); read(); read();
+    [...w.querySelectorAll('p')].filter(e => { const was = read(); e.style.height = '50px'; return read() === was; }).length;
+  }`), 0, 'changes were missed');
+  // Also when all styles are worked out again before the next layout, and there are more of them than before.
+  await past.evaluate(`{ globalThis.restyle = n => { document.head.append(Object.assign(document.createElement('style'), {textContent: 'html{outline-width:' + n + 'px}'})); }; w.replaceChildren(); restyle(1); read(); }`);
+  await cdp.send('HeapProfiler.collectGarbage');
+  assert.equal(await past.evaluate(`[...add(60).querySelectorAll('p')].forEach((e, i) => e.style.width = i + 'px'); restyle(2); read(); w.lastChild.style.height = '9px'; [w.offsetHeight, w.lastChild.offsetHeight].join()`), '9,9');
+  await past.evaluate('w.replaceChildren(); read()');
+  const before = await past.evaluate('steps()');
+  await past.evaluate('add(15000); read(); w.replaceChildren(); read()');
+  await cdp.send('HeapProfiler.collectGarbage');
+  const after = await past.evaluate('steps(), steps()');
+  assert.ok(after < before * 2.5, `300 texts take ${before.toFixed(1)} ms, and ${after.toFixed(1)} once there was more on the page`);
+
   // One text of many next to a flex container takes a small part of the time
   // that a new layout of the page takes, and so does a sheet for nothing on it.
   const page = await open(`<div style="display:flex"><main>${'<div style="display:flex;padding:4px"><b>name</b><p>some text of a message</p></div>'.repeat(1500)}</main><p id=t>a</p></div>`);
