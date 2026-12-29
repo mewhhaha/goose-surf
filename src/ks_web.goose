@@ -2423,10 +2423,7 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         // layout too, as a picture that arrives asks for one without a
         // change to the document. -1 while a layout is due.
         if a0.k == VK_NUM && a0.n == 3.0 { return v_bool(es.cq_used), true; }
-        if a0.k == VK_NUM && a0.n == 4.0 {
-            if es.layout_ver != es.dom_ver || es.placement_pending { return v_int(-1), true; }
-            return v_int(max(es.render_all, es.render_tree) + es.scroll_seq + es.layout_seq), true;
-        }
+        if a0.k == VK_NUM && a0.n == 4.0 { return v_int(laid_version(es)), true; }
         let version = if truthy(es, a0) { es.render_tree } else { es.realms[realm_now(es)].render_ver };
         let moved = if a0.k == VK_NUM && a0.n == 2.0 { es.scroll_seq } else { 0 };
         return v_int(max(es.render_all, version) + moved), true;

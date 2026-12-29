@@ -5269,6 +5269,12 @@ fn nd_set_slot_span(es: Es&, n: i64, s0: i64, sn: i64) { let x = nd_ext_at(es, n
 fn nd_set_slot_manual(es: Es&, n: i64, v: bool) { if !v && es.nodes[n].ext < 0 { return; } let at = nd_ext_at(es, n); es.node_ext[at].slot_manual = v; }
 fn nd_set_shadow_closed(es: Es&, n: i64, v: bool) { if !v && es.nodes[n].ext < 0 { return; } let at = nd_ext_at(es, n); es.node_ext[at].shadow_closed = v; }
 fn nd_set_value(es: Es&, n: i64, v: i64) { if v < 0 && es.nodes[n].ext < 0 { return; } let at = nd_ext_at(es, n); es.node_ext[at].value = v as i32; }
+// Changes when where things are may have: with the document, scrolling and each
+// layout. -1 while a layout is due.
+fn laid_version(es: const Es&) -> i64 {
+    if es.layout_ver != es.dom_ver || es.placement_pending { return -1; }
+    return max(es.render_all, es.render_tree) + es.scroll_seq + es.layout_seq;
+}
 fn nd_set_sx(es: Es&, n: i64, v: f64) { if v == 0.0 && es.nodes[n].ext < 0 { return; } let at = nd_ext_at(es, n); es.node_ext[at].sx = v; }
 fn nd_set_sy(es: Es&, n: i64, v: f64) { if v == 0.0 && es.nodes[n].ext < 0 { return; } let at = nd_ext_at(es, n); es.node_ext[at].sy = v; }
 
