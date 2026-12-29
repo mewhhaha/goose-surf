@@ -186,32 +186,37 @@ fn touch_shown_inc(es: Es&) {
     es.render_tree = es.dom_ver;
     keep_known(es);
 }
-fn collect_shown_chain(es: const Es&, start: i64, out: i32[:]) -> i64 {
-    if start < 0 { return 0; }
-    var len: i64 = 0;
-    var x = start;
+// The elements that `from` is shown in, from itself on. False if not all of
+// them can be marked, or it isn't in the document shown.
+fn shown_chain(es: Es&, from: i64, out: i64[>..]&) -> bool {
+    if from >= 0 && !node_root_shown(es, from) { return false; }
+    var x = from;
     while x >= 0 {
-        if x == es.doc { return len; }
-        let d = es.nodes[x];
-        if d.ns != 0 || nd_shadow(es, x) >= 0 || nd_host(es, x) >= 0 || is_details(es, x) { return -1; }
-        if d.kind == NK_ELEMENT {
-            if len >= out.len { return -1; }
-            out[len] = x as i32;
-            len += 1;
-            var hit_top = false;
-            for t in es.tops { if t == x { hit_top = true; break; } }
-            if hit_top { return len; }
+        if es.nodes[x].kind == NK_ELEMENT {
+            // What a <use> shows has its copies of this.
+            if es.nodes[x].ns != 0 && es.use_nodes.len > 0 { return false; }
+            out.push(x);
         }
-        x = d.parent;
+        x = shown_in(es, x);
     }
-    return -1;
+    return true;
+}
+fn chain_has(line: const i64[>..]&, n: i64) -> bool { for x in line { if x == n { return true; } } return false; }
+// The focus, and the hosts of the trees it is in: they match :focus.
+fn focus_hosts(es: const Es&, from: i64, out: i64[>..]&) {
+    var x = from;
+    while x >= 0 { out.push(x); x = nd_host(es, node_root(es, x)); }
+}
+// Drop what both lines end with.
+fn chains_part(a: i64[>..]&, b: i64[>..]&) {
+    while a.len > 0 && b.len > 0 && a[a.len - 1] == b[b.len - 1] { a.pop(); b.pop(); }
 }
 fn mark_pseudo_node(es: Es&, x: i64, which: i64, anc_bit: i64, sib_bit: i64) {
     if x < 0 || x >= es.nodes.len || es.nodes[x].kind != NK_ELEMENT { return; }
     if (sx_pseudo_dep & anc_bit) != 0 && node_hits_pseudo_anc(es, x, which) {
         style_mark(es, x);
     } else {
-        style_mark_anim(es, x);
+        style_mark_own(es, x);
     }
     if (sx_pseudo_dep & sib_bit) != 0 { style_siblings(es, x); }
 }
@@ -229,22 +234,15 @@ fn mark_pointer_change(es: Es&, is_hover: bool, old_at: i64, old_end: i64, old_a
         touch_styles(es);
         return;
     }
-    var oc: i32[128] = [0; 128];
-    var nc: i32[128] = [0; 128];
-    let olen = collect_shown_chain(es, old_at, oc[..]);
-    let nlen = if olen >= 0 { collect_shown_chain(es, new_at, nc[..]) } else { -1 };
-    if olen < 0 || nlen < 0 { touch_shown(es); return; }
-    var oi = olen;
-    var ni = nlen;
-    while oi > 0 && ni > 0 && oc[oi - 1] == nc[ni - 1] {
-        oi -= 1;
-        ni -= 1;
-    }
+    var was: i64[>..] = [];
+    var now: i64[>..] = [];
+    if !shown_chain(es, old_at, was) || !shown_chain(es, new_at, now) { touch_shown(es); return; }
+    chains_part(was, now);
     let also_diff = old_also != new_also;
-    if oi == 0 && ni == 0 && !also_diff { return; }
+    if was.len == 0 && now.len == 0 && !also_diff { return; }
     touch_shown_inc(es);
-    for i in oi { mark_pseudo_node(es, oc[i] as i64, which, anc_bit, sib_bit); }
-    for i in ni { mark_pseudo_node(es, nc[i] as i64, which, anc_bit, sib_bit); }
+    for x in was { mark_pseudo_node(es, x, which, anc_bit, sib_bit); }
+    for x in now { mark_pseudo_node(es, x, which, anc_bit, sib_bit); }
     if also_diff {
         if old_also >= 0 { mark_pseudo_node(es, old_also, which, anc_bit, sib_bit); }
         if new_also >= 0 { mark_pseudo_node(es, new_also, which, anc_bit, sib_bit); }
@@ -276,40 +274,22 @@ fn mark_focus_change(es: Es&, old_f: i64, old_seen: bool, had_part: i64, new_f: 
         touch_styles(es);
         return;
     }
-    if old_f == new_f {
-        if old_f >= 0 && (es.nodes[old_f].ns != 0 || nd_shadow(es, old_f) >= 0 || nd_host(es, old_f) >= 0 || is_details(es, old_f)) {
-            touch_shown(es);
-            return;
-        }
-        touch_shown_inc(es);
-        if old_f >= 0 { mark_pseudo_node(es, old_f, 0, 8, 64); }
-        return;
-    }
-    if (sx_pseudo_dep & 512) != 0 {
-        var oc: i32[128] = [0; 128];
-        var nc: i32[128] = [0; 128];
-        let olen = collect_shown_chain(es, old_f, oc[..]);
-        let nlen = if olen >= 0 { collect_shown_chain(es, new_f, nc[..]) } else { -1 };
-        if olen < 0 || nlen < 0 { touch_shown(es); return; }
-        var oi = olen;
-        var ni = nlen;
-        while oi > 0 && ni > 0 && oc[oi - 1] == nc[ni - 1] {
-            oi -= 1;
-            ni -= 1;
-        }
-        touch_shown_inc(es);
-        for i in oi { mark_pseudo_node(es, oc[i] as i64, 0, 8, 64); }
-        for i in ni { mark_pseudo_node(es, nc[i] as i64, 0, 8, 64); }
-        return;
-    }
-    if (old_f >= 0 && (es.nodes[old_f].ns != 0 || nd_shadow(es, old_f) >= 0 || nd_host(es, old_f) >= 0 || is_details(es, old_f) || node_root(es, old_f) != es.doc)) ||
-       (new_f >= 0 && (es.nodes[new_f].ns != 0 || nd_shadow(es, new_f) >= 0 || nd_host(es, new_f) >= 0 || is_details(es, new_f) || node_root(es, new_f) != es.doc)) {
-        touch_shown(es);
-        return;
-    }
+    // :focus-within goes by all that the focus is shown in, :focus by the hosts.
+    var was: i64[>..] = [];
+    var now: i64[>..] = [];
+    if !shown_chain(es, old_f, was) || !shown_chain(es, new_f, now) { touch_shown(es); return; }
+    chains_part(was, now);
+    if (sx_pseudo_dep & 512) == 0 { was.clear(); now.clear(); }
+    var had: i64[>..] = [];
+    var has: i64[>..] = [];
+    focus_hosts(es, old_f, had);
+    focus_hosts(es, new_f, has);
+    if old_f == new_f { had.resize(1); has.clear(); } else { chains_part(had, has); }
     touch_shown_inc(es);
-    if old_f >= 0 { mark_pseudo_node(es, old_f, 0, 8, 64); }
-    if new_f >= 0 { mark_pseudo_node(es, new_f, 0, 8, 64); }
+    for x in had { if !chain_has(was, x) { was.push(x); } }
+    for x in has { if !chain_has(now, x) { now.push(x); } }
+    for x in was { mark_pseudo_node(es, x, 0, 8, 64); }
+    for x in now { mark_pseudo_node(es, x, 0, 8, 64); }
 }
 // -- what styles a change to the document can change
 fn style_mark(es: Es&, n: i64) {
@@ -322,6 +302,9 @@ fn style_mark(es: Es&, n: i64) {
 fn style_mark_anim(es: Es&, n: i64) {
     // What :host() asks of n bears on its shadow tree.
     if ever_parsed_host && nd_shadow(es, n) >= 0 { style_mark(es, n); return; }
+    style_mark_own(es, n);
+}
+fn style_mark_own(es: Es&, n: i64) {
     if es.motion_base.count > 0 { es.motion_base.remove(n); }
     if es.sd_full || es.nodes[n].kind != NK_ELEMENT { return; }
     let sd = es.nodes[n].sdirty;
@@ -1184,17 +1167,15 @@ fn node_contains(es: const Es&, a: i64, b: i64) -> bool {
     while n >= 0 { if n == a { return true; } n = es.nodes[n].parent; }
     return false;
 }
-// Is c in n, with nothing from the top layer in between? What is around an
-// element of the top layer isn't hovered, pressed or focused with it.
-fn holds_shown(es: const Es&, n: i64, c: i64) -> bool {
-    if es.tops.len == 0 { return node_contains(es, n, c); }
-    var x = c;
-    while x >= 0 {
-        if x == n { return true; }
-        for t in es.tops { if t == x { return false; } }
-        x = es.nodes[x].parent;
-    }
-    return false;
+// What c is shown in: the slot or the parent it has, or the host of its tree.
+// Nothing for the top layer: what is around an element of it isn't hovered,
+// pressed or focused with it.
+fn shown_in(es: Es&, c: i64) -> i64 {
+    for t in es.tops { if t == c { return -1; } }
+    let p = es.nodes[c].parent as i64;
+    if p < 0 { return nd_host(es, c); }
+    let s = if nd_shadow(es, p) >= 0 { slot_of(es, c) } else { -1 };
+    return if s >= 0 { s } else { p };
 }
 // Is the focus in the shadow tree of an element, or in one inside that?
 fn host_has_focus(es: const Es&, n: i64) -> bool {
@@ -1218,16 +1199,7 @@ fn holds_focus(es: Es&, n: i64) -> bool {
         es.focus_line_of = es.focus;
         es.focus_line_ver = es.dom_ver;
         var c = es.focus;
-        while c >= 0 {
-            es.focus_line.insert(c, 1);
-            var top = false;
-            for t in es.tops { if t == c { top = true; } }
-            if top { break; }
-            let p = es.nodes[c].parent as i64;
-            if p < 0 { c = nd_host(es, c); continue; }
-            let s = if nd_shadow(es, p) >= 0 { slot_of(es, c) } else { -1 };
-            c = if s >= 0 { s } else { p };
-        }
+        while c >= 0 { es.focus_line.insert(c, 1); c = shown_in(es, c); }
     }
     return dict_or(es.focus_line, n, 0) != 0;
 }
