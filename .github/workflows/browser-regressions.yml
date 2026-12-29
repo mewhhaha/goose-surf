@@ -2055,6 +2055,13 @@ jobs:
         run: |
           KS_HOST= timeout 120s node test/kept-layout.mjs
           KS_HOST=out/ks-serve timeout 120s node test/kept-layout.mjs
+      - &percent_margins
+        name: Check margins in percent of a box further up on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/percent-margins.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/percent-margins.mjs
       - &letter_paint
         name: Check paint-only changes beside first letters on both hosts
         env:
@@ -2887,6 +2894,7 @@ jobs:
       - *module_exports
       - *paint_only_changes
       - *kept_layout
+      - *percent_margins
       - *letter_paint
       - *media
       - *private_file_bytes

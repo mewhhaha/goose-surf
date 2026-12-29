@@ -4125,6 +4125,12 @@ fn top_key(es: const Es&, past: bool) -> i64 {
     if es.axis_sideways { k += 8; }
     return k;
 }
+// What percentages in b are of, before b is laid out.
+fn room_inside(es: Es&, b: i64, cbw: f64) -> f64 {
+    let plain = LF_ZERO_EDGES | LF_FIXED_BLOCK_OK;
+    if cbw < 0.0 || es.boxes[b].anon || (layout_flags(es, es.boxes[b].st) & plain) == plain && es.fill_box != b && !es.any_justify { return cbw; }
+    return max(0.0, block_width(es, b, cbw) - hedge(es, b));
+}
 // Floats that are `beside` wide come before it.
 recursive fn collapsed_top(es: Es&, b: i64, cbw: f64, past: bool = false, deep: i64 = 0, beside: f64 = 0.0) -> f64 {
     var m = bx_mt(es, b);
@@ -4145,18 +4151,8 @@ recursive fn collapsed_top(es: Es&, b: i64, cbw: f64, past: bool = false, deep: 
         let hit = es.top_memos.get(b * 2);
         if hit { if hit.key == key && hit.room == cbw && hit.beside == beside { es.top_neg = hit.neg; return hit.top; } }
     }
-    // Percentages are of the room inside this box.
-    var room = cbw;
-    var asked = cbw < 0.0 || es.boxes[b].anon;
-    if !asked && (layout_flags(es, es.boxes[b].st) & LF_FIXED_BLOCK_OK) != 0 {
-        room = max(0.0, block_width(es, b, cbw) - hedge(es, b));
-        asked = true;
-    }
+    let room = room_inside(es, b, cbw);
     while true {
-        if !asked && !es.boxes[c].anon && (taken > 0.0 && is_bfc(es, c) || s_pct(es, es.boxes[c].st, X_MARGIN_TOP) || s_pct(es, es.boxes[c].st, X_MARGIN_BOTTOM)) {
-            room = max(0.0, block_width(es, b, cbw) - hedge(es, b));
-            asked = true;
-        }
         box_edges(es, c, room);
         // One that has to go below the floats has its margin above it there.
         if taken > 0.0 && is_bfc(es, c) && taken + block_width(es, c, room) > room && sv(es, es.boxes[c].st, X_WIDTH).k == CV_LEN { break; }
@@ -4196,10 +4192,11 @@ recursive fn contents_meet(es: Es&, b: i64, cbw: f64, deep: i64 = 0) -> bool {
         if hit { if hit.key == key && hit.room == cbw { return hit.meet; } }
     }
     var meet = true;
+    let room = room_inside(es, b, cbw);
     while meet && c >= 0 {
         if es.boxes[c].out == 0 {
-            box_edges(es, c, cbw);
-            meet = margins_meet(es, c, cbw, deep + 1);
+            box_edges(es, c, room);
+            meet = margins_meet(es, c, room, deep + 1);
         }
         c = es.boxes[c].next;
     }
