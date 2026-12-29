@@ -9068,6 +9068,7 @@ fn paint(es: Es&, x: f64, y: f64, scale: f64, w: i64, h: i64) {
 // Paints into a single L3-resident <= 1.9 MiB strip buffer (528 rows at 1200px wide),
 // or into a larger one where something can't be cut,
 // avoiding tens of MB of page-faulted framebuffer allocation and trim_memory() teardown.
+const CAPTURE_BYTES = 600000000; // the most of a frame, or of a file made of strips
 const STRIP_BYTES = 25165824; // as much as one strip may take
 // Marks where the strips can't be cut: rows y0..y1 have to be painted
 // together. Gives false when they are too many for that.
@@ -9415,7 +9416,6 @@ fn paint_and_encode_strips(es: Es&, x: f64, y: f64, scale: f64, w: i64, h: i64) 
     es.zout.clear();
     es.zout.push(0x78);
     es.zout.push(0x01);
-    band_dictionary(es, h * (row_stride + 1) + n_bands);
     let idat_hdr: u8[6] = [73, 68, 65, 84, 0x78, 0x01];
     var idat_crc = crc_of(idat_hdr[..]);
     var sum: i64 = 1;
@@ -9427,6 +9427,7 @@ fn paint_and_encode_strips(es: Es&, x: f64, y: f64, scale: f64, w: i64, h: i64) 
         let sy0 = from * rows;
         let sy1 = min(h, end * rows);
         let sh = sy1 - sy0;
+        band_dictionary(es, sh * (row_stride + 1) + end - from);
         fb_fill(es, bg, w * sh * 3);
         es.fb_at = 0 - sy0 * stride;
         es.frame_clip = InkRect { x: 0, y: sy0, end: w, bottom: sy1 };
@@ -9477,6 +9478,12 @@ fn paint_and_encode_strips(es: Es&, x: f64, y: f64, scale: f64, w: i64, h: i64) 
             idat_crc = crc_combine(idat_crc, band_crc, es.zout.len - at);
             sum = png_sum(sum, local, n);
             by = bend;
+        }
+        if es.zout.len > CAPTURE_BYTES {
+            es.zout.clear();
+            es.band_ranges.clear();
+            es.fb.clear();
+            return false;
         }
     }
 
@@ -11578,7 +11585,9 @@ recursive fn cdp_screenshot(es: Es&, id: i64, p: Val, caret: Val) {
     }
     let pw = r0(w * s);
     let ph = r0(h * s);
-    if pw < 1.0 || ph < 1.0 || pw * ph > 200000000.0 { reply_error(es, id, "Unable to capture screenshot"); return; }
+    // Strips hold few pixels at once. A whole frame can't be as large.
+    let huge = pw * ph * 3.0 > CAPTURE_BYTES as f64;
+    if pw < 1.0 || ph < 1.0 || pw * ph > 1000000000.0 { reply_error(es, id, "Unable to capture screenshot"); return; }
     if repaint_profile { es.profile_canvas_parts = [0; 6]; }
     es.profile_canvas_paint = repaint_profile;
     es.fa.clear();
@@ -11596,10 +11605,16 @@ recursive fn cdp_screenshot(es: Es&, id: i64, p: Val, caret: Val) {
     let ph_i = ph as! i64;
     var strip_done = false;
     if !transparent && !jpeg && !webp && !has_overlay && caret.k != VK_OBJ &&
-       ticket < 0 && stream.k != VK_OBJ && s == 1.0 &&
+       ticket < 0 && stream.k != VK_OBJ &&
        es.sel_lo.len == 0 && es.hi_spans.len == 0 {
         es.strip_allow = true;
         if ph_i >= 1024 && pw_i * ph_i > 1398101 { strip_done = paint_and_encode_strips(es, x, y, s, pw_i, ph_i); }
+    }
+    if huge && !strip_done {
+        es.strip_allow = false;
+        es.profile_canvas_paint = false;
+        reply_error(es, id, "Unable to capture screenshot");
+        return;
     }
     if !strip_done && transparent && !jpeg {
         // what differs between a black and a white canvas is transparent

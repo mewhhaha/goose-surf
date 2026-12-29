@@ -8,7 +8,7 @@ import {once} from 'node:events';
 import {readFileSync, readdirSync} from 'node:fs';
 import {createRequire} from 'node:module';
 import {fileURLToPath} from 'node:url';
-import {colors} from '../tools/reference-png.mjs';
+import {inflateSync} from 'node:zlib';
 
 const {chromium} = createRequire(process.env.KITESURF_TEST_DEPS ? process.env.KITESURF_TEST_DEPS + '/' : new URL('../examples/', import.meta.url))('playwright-core');
 const native = process.env.KS_HOST;
@@ -28,6 +28,12 @@ const parts = {
   tables: '<table border><tr style="background:pink"><td>a<td style="position:relative;top:-90px">b<tr style="background:gold"><td>c<td style="position:relative;top:70px">d</table>',
   borders: '<div style="border:7px dotted green;height:130px"></div><div style="border:3px dashed red;border-radius:20px;height:90px"></div><div style="outline:5px dashed blue;outline-offset:20px;margin:30px">x</div>',
 };
+// The rows of a picture, each after its filter, which is none.
+function rows(png) {
+  const data = [];
+  for (let at = 8; at < png.length; at += 12 + png.readUInt32BE(at)) if (png.toString('latin1', at + 4, at + 8) === 'IDAT') data.push(png.subarray(at + 8, at + 8 + png.readUInt32BE(at)));
+  return inflateSync(Buffer.concat(data));
+}
 const page = body => `<!doctype html><meta charset=utf-8><style>html{background:#fff}body{margin:0;font:14.3px/1.37 Arial}aside{position:sticky;top:9px;width:200px;background:#fd08}nav{position:fixed;right:0;bottom:7px;height:60px;width:90px;background:#08f8}</style>${body}`;
 const long = height => page(`<style>ul{margin:0}p{margin:0;height:40px}</style>${`<p>Part</p><ul>${`<li style="height:20px">${words}`.repeat(8)}</ul>`.repeat(height / 200)}`);
 
@@ -60,7 +66,7 @@ try {
   await shot(smallCdp, 800);
   const least = peak();
   await closeSmall();
-  for (const [height, scale] of [[44000, 1]]) {
+  for (const [height, scale] of [[44000, 1], [30000, 2], [60000, 2]]) {
     const [, cdp, close] = await open(long(height), scale);
     const png = await shot(cdp, height);
     assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [1280 * scale, height * scale]);
@@ -74,15 +80,19 @@ try {
   }
 
   // Nine times, so that strips end at different places in it.
-  for (const [name, part] of Object.entries(parts)) for (const scale of [1]) {
+  for (const [name, part] of Object.entries(parts)) for (const scale of [1, 1.5, 2]) {
     const [, cdp, close] = await open(page(`<nav></nav><aside>${words}</aside>` + `<div>${part}</div><p>${words}</p>`.repeat(9)), scale);
-    const height = 2600;
-    const strips = colors(await shot(cdp, height), 1280 * scale, height * scale);
+    const height = 2700 / scale;
+    const strips = rows(await shot(cdp, height));
     await cdp.send('Emulation.setDefaultBackgroundColorOverride', {color: {r: 0, g: 0, b: 0, a: 0}});
-    const whole = colors(await shot(cdp, height), 1280 * scale, height * scale);
-    const rows = new Set();
-    for (let i = 0; i < whole.length; i++) if (strips[i] !== whole[i]) rows.add(i / 3 / 1280 / scale | 0);
-    assert.deepEqual([...rows].slice(0, 9), [], `${name} at scale ${scale}: ${rows.size} rows differ`);
+    const whole = rows(await shot(cdp, height));
+    const width = 1280 * scale, different = new Set();
+    assert.deepEqual([strips.length, whole.length], [(width * 3 + 1) * 2700, (width * 4 + 1) * 2700]);
+    for (let y = 0, a = 0, b = 0; y < 2700; y++) {
+      assert.equal(strips[a++] + whole[b++], 0);
+      for (const end = a + width * 3; a < end; a += 3, b += 4) if (strips[a] !== whole[b] || strips[a + 1] !== whole[b + 1] || strips[a + 2] !== whole[b + 2]) different.add(y);
+    }
+    assert.deepEqual([...different].slice(0, 9), [], `${name} at scale ${scale}: ${different.size} rows differ`);
     await close();
   }
   console.log(`ok   ${Object.keys(parts).length} kinds of content are the same in strips and in a whole frame`);
