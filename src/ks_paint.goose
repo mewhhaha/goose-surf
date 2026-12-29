@@ -5827,6 +5827,25 @@ inline fn outer_columns(u: f64, step: f64, inv_step: f64, size: i64, lo: i64, hi
     return fast_trunc(x), min(hi, fast_trunc(end) + 1);
 }
 
+// A bilinear footprint can reach half a source pixel past the ink.
+// Project the entire footprint before applying the destination clip.
+fn projected_ink(es: Es&, ti: i64, x: f64, y: f64, scale: f64, ink: i64[4], clip: InkRect) -> InkRect {
+    let tx = x + ((ink[0] as f64) - 0.501) / scale;
+    let ty = y + ((ink[1] as f64) - 0.501) / scale;
+    let tw = (((ink[2] - ink[0]) as f64) + 1.002) / scale;
+    let th = (((ink[3] - ink[1]) as f64) + 1.002) / scale;
+    let parent = es.tforms[ti].parent;
+    es.tforms[ti].parent = -1;
+    let tr = tf_bounds(es, ti, tx, ty, tw, th);
+    es.tforms[ti].parent = parent;
+    return InkRect {
+        x: max(clip.x, floor(dev_x(es, tr.x)) as! i64),
+        y: max(clip.y, floor(dev_y(es, tr.y)) as! i64),
+        end: min(clip.end, ceil_f(dev_x(es, tr.x + tr.w)) as! i64),
+        bottom: min(clip.bottom, ceil_f(dev_y(es, tr.y + tr.h)) as! i64),
+    };
+}
+
 // Every pixel in a solid span blends to the same RGB when no earlier
 // layer intersects this group. Record the tight transformed bounds and
 // return the blended RGB without touching an intermediate scanline buffer.
@@ -6102,6 +6121,41 @@ fn project_solid(fb: u8[:], src: const u8[:], tags: const u8[:],
             x += 1;
         }
     }
+}
+
+// A blended projection needs the unpremultiplied colour before applying
+// the mode. Keep the four weighted terms in sampling order even for equal
+// alpha: cancelling it can change which way a half-channel rounds.
+inline fn sample_group(src: const u8[:], alpha: const u8[256]&, w: i64, h: i64,
+                       x: i64, y: i64, u: f64, v: f64) -> f64, f64, f64, f64 {
+    if x >= 0 && y >= 0 && x + 1 < w && y + 1 < h {
+        let at = (y * w + x) * 4;
+        let below = at + w * 4;
+        let t = src[at..at + 8];
+        let b = src[below..below + 8];
+        let a00 = (alpha[t[3] as i64] as f64) * ((1.0 - u) * (1.0 - v));
+        let a10 = (alpha[t[7] as i64] as f64) * (u * (1.0 - v));
+        let a01 = (alpha[b[3] as i64] as f64) * ((1.0 - u) * v);
+        let a11 = (alpha[b[7] as i64] as f64) * (u * v);
+        let a = a00 + a10 + a01 + a11;
+        if a <= 0.0 { return 0.0, 0.0, 0.0, 0.0; }
+        let r = (t[0] as f64) * a00 + (t[4] as f64) * a10 + (b[0] as f64) * a01 + (b[4] as f64) * a11;
+        let g = (t[1] as f64) * a00 + (t[5] as f64) * a10 + (b[1] as f64) * a01 + (b[5] as f64) * a11;
+        let bl = (t[2] as f64) * a00 + (t[6] as f64) * a10 + (b[2] as f64) * a01 + (b[6] as f64) * a11;
+        return r, g, bl, a;
+    }
+    // Outside the layer each missing neighbour is transparent.
+    var r = 0.0; var g = 0.0; var bl = 0.0; var a = 0.0;
+    for c in 4 {
+        let cx = x + (c & 1); let cy = y + (c >> 1);
+        if cx < 0 || cy < 0 || cx >= w || cy >= h { continue; }
+        let ux = if (c & 1) == 0 { 1.0 - u } else { u };
+        let vy = if (c >> 1) == 0 { 1.0 - v } else { v };
+        let at = (cy * w + cx) * 4;
+        let al = (alpha[src[at + 3] as i64] as f64) * (ux * vy);
+        r += (src[at] as f64) * al; g += (src[at + 1] as f64) * al; bl += (src[at + 2] as f64) * al; a += al;
+    }
+    return r, g, bl, a;
 }
 
 // Project an RGBA layer onto the opaque canvas. Well inside a uniform region
@@ -7374,19 +7428,7 @@ recursive fn paint_group(es: Es&, b: i64, lo: i64, hi: i64) {
             end: min(kx1, ceil_f(dev_x(es, o.x + o.w)) as! i64), bottom: min(ky1, ceil_f(dev_y(es, o.y + o.h)) as! i64) };
         var pox0 = ox0; var poy0 = oy0; var pox1 = ox1; var poy1 = oy1;
         if near {
-            let tx = x0 + ((ink[0] as f64) - 0.501) / k;
-            let ty = y0 + ((ink[1] as f64) - 0.501) / k;
-            let tw = (((ink[2] - ink[0]) as f64) + 1.002) / k;
-            let th = (((ink[3] - ink[1]) as f64) + 1.002) / k;
-            es.tforms[ti].parent = -1;
-            let tr = tf_bounds(es, ti, tx, ty, tw, th);
-            es.tforms[ti].parent = t.parent;
-            tight = InkRect {
-                x: max(kx0, floor(dev_x(es, tr.x)) as! i64),
-                y: max(ky0, floor(dev_y(es, tr.y)) as! i64),
-                end: min(kx1, ceil_f(dev_x(es, tr.x + tr.w)) as! i64),
-                bottom: min(ky1, ceil_f(dev_y(es, tr.y + tr.h)) as! i64),
-            };
+            tight = projected_ink(es, ti, x0, y0, k, ink, InkRect { x: kx0, y: ky0, end: kx1, bottom: ky1 });
             pox0 = max(ox0, tight.x); poy0 = max(oy0, tight.y);
             pox1 = min(ox1, tight.end); poy1 = min(oy1, tight.bottom);
         }
@@ -7498,6 +7540,7 @@ recursive fn paint_group(es: Es&, b: i64, lo: i64, hi: i64) {
     } else {
         let use_stored = layer_idx >= 0;
         let src_at = if use_stored { es.raster_layers[layer_idx].at } else { 0 };
+        let src = if use_stored { es.raster_rgba[src_at..src_at + bytes] } else { es.lay[..] };
         if use_stored && es.raster_layers[layer_idx].ink[2] <= es.raster_layers[layer_idx].ink[0] { return; }
         let cm_on = es.cm_on;
         let cm_x0 = es.cm_x0; let cm_y0 = es.cm_y0; let cm_w = es.cm_x1 - es.cm_x0;
@@ -7510,8 +7553,13 @@ recursive fn paint_group(es: Es&, b: i64, lo: i64, hi: i64) {
         let spans = flat && abs_f(x0 * k) < 1.0e8 && abs_f(y0 * k) < 1.0e8 &&
             step_max * (abs_f(dx0 * ps) + (es.pw as f64)) < 1.0e8;
         let max_ca = max(abs_f(t.c), abs_f(t.a));
-        let ink = if use_stored { es.raster_layers[layer_idx].ink } else { layer_ink(es.lay[..], w, h) };
+        let ink = if use_stored { es.raster_layers[layer_idx].ink } else { layer_ink(src, w, h) };
         if ink[2] <= ink[0] { return; }
+        // Record where the painted part goes even on the first paint, before
+        // the layer is retained, independent of this frame's damage clip.
+        if fl_idx >= 0 && mode != 0 && spans && !through && !t.cut && es.frame_ready {
+            es.frame_layers[fl_idx].tight = projected_ink(es, ti, x0, y0, k, ink, es.frame_layers[fl_idx].ink);
+        }
         if !flat {
             let l = x0 + ((ink[0] as f64) - 0.501) / k; let r = x0 + ((ink[2] as f64) + 0.501) / k;
             let top = y0 + ((ink[1] as f64) - 0.501) / k; let low = y0 + ((ink[3] as f64) + 0.501) / k;
@@ -7561,22 +7609,7 @@ recursive fn paint_group(es: Es&, b: i64, lo: i64, hi: i64) {
                 let iu = if u < 0.0 { -1 } else { fast_trunc(u) };
                 let iv = if v < 0.0 { -1 } else { fast_trunc(v) };
                 let fu = u - (iu as f64); let fv = v - (iv as f64);
-                var r = 0.0; var g = 0.0; var bl = 0.0; var a = 0.0;
-                for c in 4 {
-                    let cx = iu + (c & 1); let cy = iv + (c >> 1);
-                    if cx < 0 || cy < 0 || cx >= w || cy >= h { continue; }
-                    var m = fu;
-                    if (c & 1) == 0 { m = 1.0 - fu; }
-                    if (c >> 1) == 0 { m = m * (1.0 - fv); } else { m = m * fv; }
-                    let at = src_at + (cy * w + cx) * 4;
-                    if use_stored {
-                        let al = (alpha[es.raster_rgba[at + 3] as i64] as f64) * m;
-                        r += (es.raster_rgba[at] as f64) * al; g += (es.raster_rgba[at + 1] as f64) * al; bl += (es.raster_rgba[at + 2] as f64) * al; a += al;
-                    } else {
-                        let al = (alpha[es.lay[at + 3] as i64] as f64) * m;
-                        r += (es.lay[at] as f64) * al; g += (es.lay[at + 1] as f64) * al; bl += (es.lay[at + 2] as f64) * al; a += al;
-                    }
-                }
+                let r, g, bl, a = sample_group(src, alpha, w, h, iu, iv, fu, fv);
                 if a <= 0.0 { continue; }
                 let sr = fast_trunc(r / a + 0.5);
                 let sg = fast_trunc(g / a + 0.5);
@@ -7589,9 +7622,9 @@ recursive fn paint_group(es: Es&, b: i64, lo: i64, hi: i64) {
                         let dr = es.fb[pos] as i64;
                         let dg = es.fb[pos + 1] as i64;
                         let db = es.fb[pos + 2] as i64;
-                        let br = if mode == 11 { (2 * dr * sr + 255) / 510 } else { dr + sr - (2 * dr * sr + 255) / 510 };
-                        let bg = if mode == 11 { (2 * dg * sg + 255) / 510 } else { dg + sg - (2 * dg * sg + 255) / 510 };
-                        let bb = if mode == 11 { (2 * db * sb + 255) / 510 } else { db + sb - (2 * db * sb + 255) / 510 };
+                        let br = blend_int_chan(mode, dr, sr);
+                        let bg = blend_int_chan(mode, dg, sg);
+                        let bb = blend_int_chan(mode, db, sb);
                         es.fb[pos] = fast_trunc((dr as f64) + ((br - dr) as f64) * cov + 0.5) as! u8;
                         es.fb[pos + 1] = fast_trunc((dg as f64) + ((bg - dg) as f64) * cov + 0.5) as! u8;
                         es.fb[pos + 2] = fast_trunc((db as f64) + ((bb - db) as f64) * cov + 0.5) as! u8;
@@ -7987,17 +8020,7 @@ fn capture_regions(es: Es&, bg: i64) -> bool {
                 if found >= 0 {
                     let rl = es.raster_layers[found];
                     if rl.revision == revision && rl.x == fx0 && rl.y == fy0 && rl.scale == k && rl.w == gw && rl.h == gh && rl.ink[2] > rl.ink[0] {
-                        let tx = fx0 + ((rl.ink[0] as f64) - 0.501) / k;
-                        let ty = fy0 + ((rl.ink[1] as f64) - 0.501) / k;
-                        let tw = (((rl.ink[2] - rl.ink[0]) as f64) + 1.002) / k;
-                        let th = (((rl.ink[3] - rl.ink[1]) as f64) + 1.002) / k;
-                        let tr = tf_bounds(es, ti, tx, ty, tw, th);
-                        tight = InkRect {
-                            x: max(ink.x, floor(dev_x(es, tr.x)) as! i64),
-                            y: max(ink.y, floor(dev_y(es, tr.y)) as! i64),
-                            end: min(ink.end, ceil_f(dev_x(es, tr.x + tr.w)) as! i64),
-                            bottom: min(ink.bottom, ceil_f(dev_y(es, tr.y + tr.h)) as! i64),
-                        };
+                        tight = projected_ink(es, ti, fx0, fy0, k, rl.ink, ink);
                     }
                 }
             }
@@ -10930,21 +10953,40 @@ fn png_deflate(es: Es&) {
     if b.n > 0 { put_bits(es, b, 0, 8 - b.n); }
     put32(es, sum);
 }
+// The first edit after a shift has no previous compressed bands or
+// span damage. Bound the crop directly against the acknowledged RGB rows.
+fn scene_changed_ink(es: Es&, start: i64, y: i64, stride: i64, left: i64) {
+    let src = (y - start) * stride + 1;
+    let old = y * stride + 1;
+    var right = stride - 2;
+    while right > left && es.zin[src + right] == es.scene_rows[old + right] { right -= 1; }
+    es.scene_ink.x = min(es.scene_ink.x, left / 3);
+    es.scene_ink.end = max(es.scene_ink.end, right / 3 + 1);
+    es.scene_ink.y = min(es.scene_ink.y, y);
+    es.scene_ink.bottom = y + 1;
+    if es.scene_ink.end - es.scene_ink.x > 384 || es.scene_ink.bottom - es.scene_ink.y > 24 {
+        es.scene_ink.x = -1;
+    }
+}
 // Store the same filter-zero RGB rows used by the image encoder. Work in
 // band-sized scratch space. On reverse scroll visit the bottom band first
 // so overwriting a destination never destroys a later comparison source.
-fn scene_scroll_rows(es: Es&, dy: i64, compare_bands: bool) -> bool, i64, i64 {
+fn scene_scroll_rows(es: Es&, dy: i64, compare_bands: bool, repair: bool) -> bool, i64, i64 {
     let stride = es.pw * 3 + 1;
     let n = stride * es.ph;
     if n > 4194304 { es.scene_rows.clear(); return false, -1, 0; }
     let shift = max(dy, -dy);
     let rows = band_rows(stride - 1);
     let count = (es.ph + rows - 1) / rows;
-    var same = shift > 0 && shift <= 96 && shift < es.ph && es.scene_rows.len == n;
+    var eligible = shift > 0 && shift <= 96 && shift < es.ph && es.scene_rows.len == n;
     // After a strip the raw rows are current but no full PNG bands exist.
     // Locate changes against those rows for the first stationary edit.
     var first = if compare_bands && es.scene_rows.len == n { count } else { -1 };
     var last: i64 = 0;
+    // Stationary changes use band indices. A shift needs the exact row
+    // range in destination coordinates, including on reverse traversal.
+    if eligible { first = es.ph; }
+    if compare_bands && es.scene_ink.x >= 0 { es.scene_ink = InkRect { x: es.pw, y: es.ph }; }
     if es.span_ready { prepare_span_row(es); }
     es.scene_rows.resize(n, 0);
     for i in count {
@@ -10958,20 +11000,32 @@ fn scene_scroll_rows(es: Es&, dy: i64, compare_bands: bool) -> bool, i64, i64 {
                 es.zin.append(es.fb[y * (stride-1)..(y+1) * (stride-1)]);
             }
         }
-        let lo = max(start, -dy);
+        var y = max(start, -dy);
         let hi = min(end, es.ph - dy);
-        if (same || first >= 0) && lo < hi {
-            let bytes = (hi - lo) * stride;
-            if match_length(es.zin[..], es.scene_rows[..], (lo-start)*stride, (lo+dy)*stride, bytes, 0) != bytes {
-                same = false;
-                if first >= 0 { first = min(first, i); last = i + 1; }
+        // Skip equal runs. The first different byte identifies a row
+        // we must replace in full, so resume at the following row.
+        while y < hi && (eligible || (compare_bands && first >= 0)) {
+            let matched = match_length(es.zin[..], es.scene_rows[..], (y-start)*stride, (y+dy)*stride, (hi-y)*stride, 0);
+            y += matched / stride;
+            if y == hi { break; }
+            if compare_bands {
+                first = min(first, i);
+                last = i + 1;
+                if es.scene_ink.x < 0 { break; }
+                // The filter byte is always zero. Convert to an RGB offset.
+                scene_changed_ink(es, start, y, stride, matched % stride - 1);
+            } else {
+                first = min(first, y);
+                last = max(last, y + 1);
+                eligible = repair && last - first <= 128;
             }
+            y += 1;
         }
         es.scene_rows[start*stride..end*stride].copy_from(es.zin[..]);
     }
-    return same, first, last;
+    return eligible, first, last;
 }
-fn scene_encode_strip(es: Es&, dy: i64) -> bool {
+fn scene_encode_strip(es: Es&, dy: i64, first: i64, last: i64) -> bool {
     let stride = es.pw * 3 + 1;
     let n = es.scene_rows.len;
     let shift = max(dy, -dy);
@@ -10981,14 +11035,24 @@ fn scene_encode_strip(es: Es&, dy: i64) -> bool {
     es.zout.push(0x78);
     es.zout.push(0x01);
     band_dictionary(es, strip.len + 1);
-    encode_band_fast(es, strip, es.zhash_base, stride, true);
+    encode_band_fast(es, strip, es.zhash_base, stride, last == 0);
     es.zhash_base += strip.len + 1;
-    put32(es, adler32(strip));
+    var sum = adler32(strip);
+    // Append the repair as a second Deflate block in the same image.
+    // The retained RGB rows stay in viewport order for the next frame.
+    if last > 0 {
+        let patch = es.scene_rows[first*stride..last*stride];
+        band_dictionary(es, patch.len + 1);
+        encode_band_fast(es, patch, es.zhash_base, stride, true);
+        es.zhash_base += patch.len + 1;
+        sum = png_sum(sum, adler32(patch), patch.len);
+    }
+    put32(es, sum);
     // png_bands uses stored or fixed Huffman blocks. A match covers at
     // most 258 bytes and costs at least 7 length + 5 distance bits. Thus
-    // a full stream needs at least n / 172 bytes. Reserve 12 bytes for
+    // a full stream needs at least n / 172 bytes. Reserve space for
     // the longer envelope and base64 rounding. Otherwise build the full PNG.
-    if es.zout.len + 12 >= n / 172 { return false; }
+    if es.zout.len + (if last > 0 { 16 } else { 12 }) >= n / 172 { return false; }
     clear_png_bands(es);
     es.idat_crc = -1;
     return true;
@@ -11037,11 +11101,11 @@ fn scene_band_range(es: Es&, first_hint: i64, last_hint: i64) -> i64, i64 {
 // Repaint the changed ink, including backgrounds and overlapping spans,
 // from the same opaque span list that produced this frame's saved bands.
 // Neither the retained bands nor the viewport dimensions change.
-fn scene_ink_patch(es: Es&, top: i64, height: i64) -> bool {
+fn scene_ink_patch(es: Es&, top: i64, height: i64, first: i64, last: i64) -> bool {
     let r = es.scene_ink;
     let w = r.end - r.x;
     let h = r.bottom - r.y;
-    if !es.span_ready || !es.frame_partial || es.span_images.len != 0 || height >= es.ph ||
+    if !es.span_ready || (first < 0 && !es.frame_partial) || es.span_images.len != 0 || height >= es.ph ||
         r.x < 0 || r.end > es.pw || r.y < top || r.bottom > top + height ||
         w < 1 || w > 384 || w >= es.pw || h < 1 || h > 24 { return false; }
     let stride = es.pw * 3 + 1;
@@ -11062,7 +11126,7 @@ fn scene_ink_patch(es: Es&, top: i64, height: i64) -> bool {
     put32(es, adler32(pixels[..]));
     if es.zout.len >= budget {
         // Restore exactly the original band stream, including its CRC.
-        let _top, _h = scene_band_range(es, -1, 0);
+        let _top, _h = scene_band_range(es, first, last);
         return false;
     }
     es.idat_crc = -1;
@@ -11469,6 +11533,7 @@ recursive fn cdp_screenshot(es: Es&, id: i64, p: Val, caret: Val) {
     var top: i64 = 0;
     var height = es.ph;
     var shifted = false;
+    var repair_top: i64 = -1;
     if strip_done { }
     else if jpeg { jpeg_encode(es, param_num(es, p, "quality", 80.0) as! i64); }
     else if webp {
@@ -11486,14 +11551,18 @@ recursive fn cdp_screenshot(es: Es&, id: i64, p: Val, caret: Val) {
         var first: i64 = -1;
         var last: i64 = 0;
         if region && retain && (dy != 0 || rebuild) {
-            let same, lo, hi = scene_scroll_rows(es, dy, rebuild);
+            let eligible, lo, hi = scene_scroll_rows(es, dy, rebuild, param_true(es, p, "sceneRepair"));
             first = lo;
             last = hi;
-            shifted = same && scene_encode_strip(es, dy);
+            shifted = eligible && scene_encode_strip(es, dy, first, last);
         }
         if shifted {
             top = if dy > 0 { es.ph - dy } else { 0 };
             height = max(dy, -dy);
+            if last > 0 {
+                repair_top = first;
+                height += last - first;
+            }
         } else {
             if es.band_ready && es.fa.len == 0 && png_band_size(es.pw, es.ph) {
                 es.scene_capture = -1;
@@ -11507,14 +11576,14 @@ recursive fn cdp_screenshot(es: Es&, id: i64, p: Val, caret: Val) {
                 let t, h1 = scene_band_range(es, first, last);
                 top = t;
                 height = h1;
-                if ink && !rebuild && height > 0 && scene_ink_patch(es, top, height) {
+                if ink && height > 0 && scene_ink_patch(es, top, height, first, last) {
                     width = es.scene_ink.end - es.scene_ink.x;
                     top = es.scene_ink.y;
                     height = es.scene_ink.bottom - top;
                 }
             }
             if retain && (!region || (dy == 0 && !rebuild)) && height > 0 {
-                let _same, _lo, _hi = scene_scroll_rows(es, 0, false);
+                let _same, _lo, _hi = scene_scroll_rows(es, 0, false, false);
             }
         }
         if cacheable { es.scene_capture = ticket; }
@@ -11578,6 +11647,7 @@ recursive fn cdp_screenshot(es: Es&, id: i64, p: Val, caret: Val) {
                 out(es, ",\"sceneWidth\":"); out_int(es, width);
             }
             if shifted { out(es, ",\"sceneShifted\":true"); }
+            if repair_top >= 0 { out(es, ",\"sceneRepairTop\":"); out_int(es, repair_top); }
         }
         out(es, ",\"size\":\""); out_int(es, es.pw); out(es, "x"); out_int(es, es.ph);
         out(es, "\"}\n");

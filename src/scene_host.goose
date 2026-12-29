@@ -92,13 +92,13 @@ fn decode() -> bool {
     img.decoded = true;
     return true;
 }
-fn blit(dx: i64, dy: i64) {
+fn blit(dx: i64, dy: i64, first: i64, end: i64) {
     let k = img.channels;
     if k == 4 { opaque = false; }
     let x0 = max(0, -dx);
     let x1 = min(img.width, sw - dx);
-    let y0 = max(0, -dy);
-    let y1 = min(img.height, sh - dy);
+    let y0 = max(first, -dy);
+    let y1 = min(end, sh - dy);
     if x0 >= x1 || y0 >= y1 { return; }
     for y in y0..y1 {
         var src = y * (img.width * k + 1) + 1 + x0 * k;
@@ -207,7 +207,7 @@ fn render(op: i64) -> i64 {
             surface[i+4] = ((sh >> (8 * i)) & 255) as! u8;
         }
     }
-    blit(dx, dy);
+    blit(dx, dy, 0, img.height);
     retained = -1;
     if op == 15 || op == 16 {
         retained = le(0);
@@ -263,12 +263,30 @@ export fn ks_call(code: i32, ptr: i32, n: i32) -> i64 {
         if request.len > 28 {
             if !has_image(28) || !decode() { return 0; }
             scroll_surface(sdx, sdy);
-            blit(pdx, pdy);
+            blit(pdx, pdy, 0, img.height);
         } else {
             scroll_surface(sdx, sdy);
         }
         retained = le(0);
         if raw == 0 { surface_png(0, 0, sw, sh); return span_bits(response); }
+        return rgba();
+    }
+    else if op == 19 {
+        // [seq, baseSeq, dy, repairTop, rawFlag] + one image containing
+        // exposed rows followed by replacement rows inside the overlap.
+        if request.len < 20 || retained != le(4) || !has_image(20) { return 0; }
+        let dy = signed(le(8));
+        let shift = max(dy, -dy);
+        let top = le(12);
+        let rows = img.height - shift;
+        if shift < 1 || shift > 96 || rows < 1 || rows > 128 ||
+            img.width != sw || img.height >= sh || top < max(0, -dy) ||
+            top + rows > sh - max(0, dy) || !decode() { return 0; }
+        scroll_surface(0, dy);
+        blit(0, if dy > 0 { sh - shift } else { 0 }, 0, shift);
+        blit(0, top - shift, shift, img.height);
+        retained = le(0);
+        if le(16) == 0 { surface_png(0, 0, sw, sh); return span_bits(response); }
         return rgba();
     }
     else if op == 18 {

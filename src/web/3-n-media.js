@@ -275,7 +275,9 @@ K.playsHidden = () => {
 };
 K.frameRendered = () => {
   const p = K.frameParent, el = p && p.elementAt(K.framePlace);
-  if (!el) return true;
+  // A remote frame has no local embedding element. Its document has
+  // no layout boxes while the host suspends rendering.
+  if (!el) return !K.inFrame || !!$.rects(document.documentElement).length;
   const size = $.rects(el).length ? $.metrics(el, 1) : null;
   return !!size && size[2] > 0 && size[3] > 0 && $.style(el, 'visibility') === 'visible' && p.frameRendered();
 };
@@ -294,7 +296,7 @@ const startPlaying = (n, s) => {
 K.playMedia = n => {
   const s = mediaState(n);
   if (s.error?.code === 4) return Promise.reject(new DOMException(s.error.message, 'NotSupportedError'));
-  if (K.frameParent && !K.playsHidden() && !K.frameRendered()) return Promise.reject(new DOMException('The frame that this is in does not play while it is hidden.', 'NotAllowedError'));
+  if (!K.playsHidden() && !K.frameRendered()) return Promise.reject(new DOMException('The frame that this is in does not play while it is hidden.', 'NotAllowedError'));
   const promise = new Promise((resolve, reject) => s.pending.push({ resolve, reject }));
   if (s.network === 0) selectMedia(n);
   s.go?.();
@@ -531,8 +533,14 @@ const fetchMedia = (n, s, url, bad, own = false) => {
       let movie = null;
       try {
         tried = size;
-        if (early && !decode && pictures && mayHavePictures(unpack(parts[0]))) throw new TypeError('No decoder');
-        if (whole || early && size < 1 << 17) movie = openMedia(unpack(parts.join('')), whole ? 0 : total, pictures);
+        const timingOnly = !decode && pictures && $.connected(n) && !$.rects(n).length && K.playsHidden();
+        if (early && !decode && pictures && !timingOnly && mayHavePictures(unpack(parts[0]))) throw new TypeError('No decoder');
+        if (whole || early && size < 1 << 17) {
+          const bytes = unpack(parts.join(''));
+          if (timingOnly && whole && mediaKind(bytes) === 'mp4' && hasPictures(bytes, 'mp4'))
+            movie = videoMP4(bytes, false, true);
+          else movie = openMedia(bytes, whole ? 0 : total, pictures);
+        }
         if (!movie && size > MEDIA_MOST) throw new TypeError('Too large');
       } catch { known = true; stop(); bad(); return; }
       if (!movie) return;
@@ -578,7 +586,7 @@ const gotMedia = (n, s, movie, bad) => {
       markMedia(n, s);
       mediaEvent(n, s, 'canplay');
       if (!s.paused) notePlaying(n, s);
-      else if (s.auto && $.attr(n, 'autoplay') !== null && (!K.frameParent || K.playsHidden() || K.frameRendered())) startPlaying(n, s);
+      else if (s.auto && $.attr(n, 'autoplay') !== null && (K.playsHidden() || K.frameRendered())) startPlaying(n, s);
       mediaEvent(n, s, 'canplaythrough');
     });
   });

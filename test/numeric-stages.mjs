@@ -79,6 +79,7 @@ const item = ([,value,,,prop='width',cls='']) => {
 };
 
 export async function numericStages({page,reference}) {
+  await typedMath(page,reference);
   const markup = wide => `<!doctype html><style>
     html {font-size:16px; line-height:24px}
     body {margin:0}
@@ -125,4 +126,58 @@ export async function numericStages({page,reference}) {
     if (!ok) failures.push({label,expr,expected,actual,specified:specified[label],serialized:before[i][0]});
   }
   assert.deepEqual(failures,[]);
+}
+
+// A constructed value keeps its operand tree. Parsing CSS simplifies it,
+// and the computed map resolves the declaration in the element's context.
+async function typedMath(page,reference) {
+  await page.setContent('<!doctype html><style>#rule {}</style><div id="inline"></div><div id="rule"></div>');
+  const result = await page.evaluate(() => {
+    const {px} = CSS;
+    const values = [
+      new CSSMathProduct(new CSSMathSum(px(1),px(2)),new CSSMathInvert(new CSSMathSum(1,2))),
+      new CSSMathClamp(px(1),new CSSMathProduct(new CSSMathMax(px(3),px(4)),2),px(9)),
+      new CSSMathSum(new CSSMathProduct(2,px(3)),new CSSMathNegate(new CSSMathMin(px(3),px(4)))),
+      new CSSMathNegate(new CSSMathSum(px(1),px(2))),
+      new CSSMathNegate(px(-4)),
+    ];
+    const parsed = [
+      'calc(2 * (1px + 2px))','calc((1px + 2px) / 3)','calc(2px - (1px + 3em))',
+      'calc(2 * (10% - 1px))','min(3px, 2px + 2px)','clamp(1px, 3px + 4px, 9px)',
+      'calc(1 / (1 + 1))','calc(2 * 3 / 2)','min(10%, 20%)','calc(3px / 0)',
+    ].map(text => String(CSSNumericValue.parse(text)));
+    const copy = document.body.appendChild(document.createElement('div'));
+    const rows = [];
+    for (const id of ['inline','rule']) {
+      const el = document.getElementById(id);
+      const rule = document.styleSheets[0].cssRules[0];
+      const style = id === 'inline' ? el.style : rule.style;
+      const map = id === 'inline' ? el.attributeStyleMap : rule.styleMap;
+      const p = 'margin-left';
+      for (const v of values) {
+        map.set(p,v);
+        const saved = map.get(p);
+        copy.style.cssText = style.cssText;
+        rows.push([v.toString(),String(v.toSum()),String(saved),style.marginLeft,
+          String(el.computedStyleMap().get(p)),String(copy.computedStyleMap().get(p)),
+          CSSNumericValue.parse(style.marginLeft).to('px').value]);
+      }
+    }
+    return {parsed,rows};
+  });
+  assert.deepEqual(result.parsed,['calc(6px)','calc(1px)','calc(1px - 3em)','calc(20% - 2px)',
+    '3px','7px','calc(0.5)','calc(3)','min(10%, 20%)','calc(infinity * 1px)']);
+  const rows = [
+    ['calc((1px + 2px) / (1 + 2))',1],
+    ['clamp(1px, max(3px, 4px) * 2, 9px)',8,'clamp(1px, 2 * max(3px, 4px), 9px)',
+      'clamp(1px, 4px * 2, 9px)','clamp(1px, 2 * 4px, 9px)'],
+    ['calc((2 * 3px) - min(3px, 4px))',3,undefined,'calc((2 * 3px) + -3px)','calc(-3px + (2 * 3px))'],
+    ['calc(-(1px + 2px))',-3,'calc(-1 * (1px + 2px))','calc(-3px)','calc(-3px)'],
+    ['calc(--4px)',4,'calc(-1 * -4px)','4px','calc(4px)'],
+  ].map(([text,n,css=text,saved=text,declared=css]) => {
+    const px = n + 'px';
+    if (reference) return [text,'calc('+px+')',saved,declared,px,px,n];
+    return [text,'calc('+px+')',text,css,px,px,n];
+  });
+  assert.deepEqual(result.rows,[...rows,...rows]);
 }
