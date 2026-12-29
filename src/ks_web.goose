@@ -1257,33 +1257,108 @@ recursive fn native_realm(es: Es&, id: i64, a0: Val, a1: Val, a2: Val) -> Val, b
     return v_undef(), true;
 }
 // Places in domWatch (web/5-window.js).
+const WATCH_RANGES: i64 = 1;
+const WATCH_ITERATORS: i64 = 2;
+const WATCH_CUSTOMS: i64 = 3;
+const WATCH_EDIT: i64 = 4;
+const WATCH_FORM_REACTIONS: i64 = 5;
 const WATCH_UPGRADED: i64 = 21;
 const WATCH_ATTR_NODES: i64 = 22;
 const WATCH_ARIA_REFS: i64 = 23;
+const WATCH_OWNER: i64 = 24;
+const WATCH_TEMPLATE: i64 = 25;
+const WATCH_SCOPED: i64 = 26;
+const WATCH_LEN: i64 = 27;
+// Where the values of domWatch are in es.els, and the document of the page. No
+// values when there is nothing to go by, or an edit wants to hear of every change.
+struct OwnWindow { ws: i64 = -1, doc: i64 = -1 }
+inline fn own_window(es: const Es&) -> OwnWindow {
+    let w = es.dom_watch;
+    if es.realms.len != 1 || w < 0 || es.objs[w].el_len < WATCH_LEN || es.objs[w].el_cap < es.objs[w].el_len { return OwnWindow {}; }
+    let ws: i64 = es.objs[w].el_start;
+    if es.els[ws + WATCH_EDIT] != PV_FALSE { return OwnWindow {}; }
+    return OwnWindow { ws: ws, doc: es.doc };
+}
+// The key of a symbol that the prelude has in domWatch.
+fn watched_key(es: const Es&, w: const OwnWindow&, i: i64) -> i64 {
+    let v = val_unpack(es.els[w.ws + i]);
+    return if v.k == VK_SYM { -(v.r as i64) - 1 } else { 0 };
+}
+fn watched_none(es: const Es&, w: const OwnWindow&, i: i64) -> bool {
+    let v = val_unpack(es.els[w.ws + i]);
+    return v.k == VK_OBJ && es.objs[v.r].cls == OC_ARRAY && es.objs[v.r].el_len == 0;
+}
+// May any element have a custom element definition?
+fn any_customs(es: const Es&, w: const OwnWindow&) -> bool {
+    let v = val_unpack(es.els[w.ws + WATCH_CUSTOMS]);
+    return es.els[w.ws + WATCH_SCOPED] != PV_FALSE || v.k != VK_OBJ || es.objs[v.r].cls != OC_MAP || es.maptabs[es.objs[v.r].a].size != 0;
+}
+// Is it, by its tag or `is`, one that a definition can be for?
+fn custom_named(es: const Es&, n: i64) -> bool {
+    let name: i64 = es.nodes[n].name;
+    return nd_is_name(es, n) >= 0 || !(name >= 0 && name < 512 && (tag_code_arr[name] & 65536) != 0) && has_dash(es, name);
+}
+// Can custom elements hear when this element comes or goes: itself, or those
+// in a form that go by a legend or an ID?
+fn custom_concern(es: const Es&, w: const OwnWindow&, n: i64) -> bool {
+    return custom_named(es, n) || es.els[w.ws + WATCH_FORM_REACTIONS] != PV_FALSE &&
+        (es.nodes[n].name == A_LEGEND || nd_shadow(es, n) >= 0 || attr_has(es, n, A_ID));
+}
+// For the root of a tree, does docOf in web/2-dom.js answer with the page's own
+// document, and is that HTML? Not for shadow trees and the contents of
+// templates, which have more around them.
+fn own_root(es: Es&, w: const OwnWindow&, root: i64) -> bool {
+    let kind = es.nodes[root].kind;
+    if w.doc < 0 || (es.nodes[w.doc].state & (NS_XML_DOC as u16)) != 0 { return false; }
+    if kind == NK_DOCUMENT { return root == w.doc; }
+    let wrap: i64 = es.nodes[root].wrap;
+    if kind == NK_FRAGMENT && (wrap < 0 || nd_host(es, root) >= 0) { return false; }
+    if wrap < 0 { return true; }
+    if es.objs[wrap].count == 0 && es.objs[wrap].seed_idx < 0 { return true; }
+    if own_prop(es, wrap, watched_key(es, w, WATCH_TEMPLATE)) >= 0 { return false; }
+    let p = own_prop(es, wrap, watched_key(es, w, WATCH_OWNER));
+    return p < 0 || node_of(es, val_unpack(es.props[p].v)) == w.doc;
+}
+fn select_around(es: const Es&, n: i64) -> i64 {
+    var s = n;
+    while s >= 0 && (es.nodes[s].name != A_SELECT || es.nodes[s].ns != 0) { s = es.nodes[s].parent; }
+    return s;
+}
+// Does a select have to look at its options again when they change?
+fn choice_matters(es: const Es&, select: i64) -> bool {
+    return (es.nodes[select].state & (NS_SELECTED as u16)) != 0 || attr_has(es, select, A_REQUIRED);
+}
 // Ordinary append without removal or JS insertion steps. The caller
-// excludes registration-dependent hooks, observers and tracked ranges.
+// excludes observers.
 // Fail before touching the tree so insertNode can perform full validation.
-fn can_append(es: Es&, parent: i64, child: i64) -> bool {
+fn can_append(es: Es&, w: const OwnWindow&, parent: i64, child: i64) -> bool {
     if parent < 0 || child < 0 || es.nodes[child].parent >= 0 || es.any_content { return false; }
     let pk = es.nodes[parent].kind;
     let ck = es.nodes[child].kind;
     if pk != NK_ELEMENT && pk != NK_FRAGMENT { return false; }
     if ck != NK_ELEMENT && ck != NK_TEXT && ck != NK_COMMENT && ck != NK_FRAGMENT { return false; }
     // Media element children update a live TextTrackList, and those of a <picture> its image, even when detached.
-    if pk == NK_ELEMENT && (es.nodes[parent].name == A_VIDEO || str_eq_ascii(es, es.nodes[parent].name, "audio") || str_eq_ascii(es, es.nodes[parent].name, "picture")) { return false; }
+    if pk == NK_ELEMENT && (es.nodes[parent].name == A_VIDEO || es.nodes[parent].name == A_AUDIO || str_eq_ascii(es, es.nodes[parent].name, "picture")) { return false; }
     // An option that is selected takes the choice from the others.
     if ck == NK_ELEMENT && es.nodes[child].name == A_OPTION && (es.nodes[child].state & (NS_SELECTED as u16)) != 0 { return false; }
-    if pk == NK_ELEMENT && (es.nodes[parent].name == A_SELECT || es.nodes[parent].name == A_OPTGROUP) &&
-        (es.nodes[parent].name == A_SELECT && (es.nodes[parent].state & (NS_SELECTED as u16)) != 0 ||
-         ck == NK_FRAGMENT || es.nodes[child].first >= 0 && es.nodes[child].name != A_OPTION) { return false; }
-    let root = node_root(es, parent);
-    // A detached child can only contain parent if it is parent's root.
-    if root == child { return false; }
-    if es.nodes[root].kind == NK_FRAGMENT {
-        // Template contents and shadow roots have additional ancestors.
-        let wrap = es.nodes[root].wrap;
-        if nd_host(es, root) >= 0 || wrap < 0 || es.objs[wrap].count != 0 || es.objs[wrap].seed_idx >= 0 { return false; }
+    var root = parent;
+    var select: i64 = -1;
+    var form: i64 = -1;
+    loop {
+        let name = es.nodes[root].name;
+        if select < 0 && name == A_SELECT && es.nodes[root].ns == 0 { select = root; }
+        if form < 0 && name == A_FORM && es.nodes[root].kind == NK_ELEMENT { form = root; }
+        if es.nodes[root].parent < 0 { break; }
+        root = es.nodes[root].parent;
     }
+    if select >= 0 && (choice_matters(es, select) || ck == NK_FRAGMENT || es.nodes[child].first >= 0 && es.nodes[child].name != A_OPTION) { return false; }
+    // What a host has is shown in the slots of its shadow tree.
+    if nd_shadow(es, parent) >= 0 { return false; }
+    // Ranges and iterators may be at what leaves a fragment.
+    if ck == NK_FRAGMENT && !(watched_none(es, w, WATCH_RANGES) && watched_none(es, w, WATCH_ITERATORS)) { return false; }
+    // A detached child can only contain parent if it is parent's root.
+    if root == child || !own_root(es, w, root) || !own_root(es, w, child) { return false; }
+    let customs = any_customs(es, w);
     if es.nodes[root].kind == NK_DOCUMENT {
         let name = es.nodes[parent].name;
         if name == A_SCRIPT || name == A_STYLE { return false; }
@@ -1293,7 +1368,8 @@ fn can_append(es: Es&, parent: i64, child: i64) -> bool {
             if es.nodes[n].kind == NK_ELEMENT {
                 let tag = es.nodes[n].name;
                 if es.nodes[n].ns != 0 || nd_shadow(es, n) >= 0 || (es.nodes[n].state & (NS_CHECKED as u16)) != 0 || permission_control(tag) || tag == A_SCRIPT || tag == A_STYLE || tag == A_LINK ||
-                    tag == A_IMG || tag == A_IFRAME || tag == A_FRAME || tag == A_OBJECT || tag == A_EMBED || tag == A_META ||
+                    customs && custom_concern(es, w, n) || tag == A_VIDEO || tag == A_AUDIO ||
+                    tag == A_INPUT_TAG && h_input_seen(es, n) || tag == A_FORM && attr_has(es, n, atom(es, "toolname")) || tag == A_IMG || tag == A_IFRAME || tag == A_FRAME || tag == A_OBJECT || tag == A_EMBED || tag == A_META ||
                     tag == A_DETAILS && attr_has(es, n, A_OPEN) && attr_has(es, n, A_NAME_ATTR) || attr_has(es, n, es.hp_autofocus) ||
                     // The prelude hides nonces.
                     es.realms[node_realm(es, parent)].attr_guard && attrs_guarded(es, n) { return false; }
@@ -1302,18 +1378,18 @@ fn can_append(es: Es&, parent: i64, child: i64) -> bool {
         }
     } else {
         // A checked radio button unchecks the others of a form, detached or not.
-        var form = parent;
-        while form >= 0 && (es.nodes[form].kind != NK_ELEMENT || es.nodes[form].name != A_FORM) { form = es.nodes[form].parent; }
-        var n = if form >= 0 { child } else { -1 };
+        // Custom elements hear of their form and its fieldsets there too.
+        let forms = customs && es.els[w.ws + WATCH_FORM_REACTIONS] != PV_FALSE;
+        var n = if form >= 0 || forms { child } else { -1 };
         while n >= 0 {
-            if es.nodes[n].kind == NK_ELEMENT && (es.nodes[n].state & (NS_CHECKED as u16)) != 0 { return false; }
+            if es.nodes[n].kind == NK_ELEMENT && ((es.nodes[n].state & (NS_CHECKED as u16)) != 0 || forms && custom_concern(es, w, n)) { return false; }
             n = node_next(es, n, child);
         }
     }
-    return ck != NK_FRAGMENT || nd_host(es, child) < 0;
+    return true;
 }
-fn try_append(es: Es&, parent: i64, child: i64) -> bool {
-    if !can_append(es, parent, child) { return false; }
+fn try_append(es: Es&, w: const OwnWindow&, parent: i64, child: i64) -> bool {
+    if w.ws < 0 || !can_append(es, w, parent, child) { return false; }
     if es.nodes[child].kind == NK_FRAGMENT {
         while es.nodes[child].first >= 0 {
             let c = es.nodes[child].first;
@@ -1326,16 +1402,16 @@ fn try_append(es: Es&, parent: i64, child: i64) -> bool {
 // The list is the prelude's fresh rest array. Validate the entire batch
 // before inserting anything. Repeated nodes, moves and fragments require
 // the ordinary temporary DocumentFragment and its adoption semantics.
-fn append_many(es: Es&, parent: i64, list: Val) -> bool {
-    if es.realms.len != 1 || list.k != VK_OBJ || es.objs[list.r].cls != OC_ARRAY { return false; }
-    return append_batch(es, parent, list.r, 0, es.objs[list.r].el_len);
+fn append_many(es: Es&, w: const OwnWindow&, parent: i64, list: Val) -> bool {
+    if w.ws < 0 || list.k != VK_OBJ || es.objs[list.r].cls != OC_ARRAY { return false; }
+    return append_batch(es, w, parent, list.r, 0, es.objs[list.r].el_len);
 }
-fn append_batch(es: Es&, parent: i64, list: i64, base: i64, n: i64) -> bool {
+fn append_batch(es: Es&, w: const OwnWindow&, parent: i64, list: i64, base: i64, n: i64) -> bool {
     if n < 1 || n > 32 { return false; }
     var kids: i64[32] = [0; 32];
     for i in n {
         let c = node_of(es, if list < 0 { es.stack[base + i] } else { el_get(es, list, i) });
-        if c < 0 || es.nodes[c].kind == NK_FRAGMENT || !can_append(es, parent, c) { return false; }
+        if c < 0 || es.nodes[c].kind == NK_FRAGMENT || !can_append(es, w, parent, c) { return false; }
         for j in i { if kids[j] == c { return false; } }
         kids[i] = c;
     }
@@ -1379,41 +1455,47 @@ fn attr_name_valid(es: const Es&, id: i64) -> bool {
     }
     return true;
 }
-fn initial_text(es: Es&, parent: i64, text: Val) -> bool {
-    if parent < 0 || es.realms.len != 1 || text.k != VK_STR ||
+fn initial_text(es: Es&, w: const OwnWindow&, parent: i64, text: Val) -> bool {
+    if w.ws < 0 || parent < 0 || text.k != VK_STR ||
         es.nodes[parent].kind != NK_ELEMENT { return false; }
     let tag = es.nodes[parent].name;
     if es.nodes[parent].ns == 0 && (tag == A_STYLE || tag == A_SCRIPT || tag == A_TEXTAREA) { return false; }
+    // A slot shows its own text when it is given nothing else.
+    if nd_shadow(es, parent) >= 0 || tag == A_SLOT { return false; }
     let f = es.nodes[parent].first;
     let l = es.nodes[parent].last;
     let tlen = es.strs[text.r].len;
+    let select = if f >= 0 || tag == A_OPTION { select_around(es, parent) } else { -1 };
+    if select >= 0 && (f >= 0 || choice_matters(es, select)) { return false; }
     if f < 0 {
-        if tlen > 0 {
-            let child = text_new(es, text.r);
-            node_append(es, parent, child);
-        }
+        if tlen > 0 { node_append(es, parent, text_new(es, text.r)); }
         return true;
     }
+    // Ranges and iterators leave what goes, and it notes its document.
+    if !watched_none(es, w, WATCH_RANGES) || !watched_none(es, w, WATCH_ITERATORS) || !own_root(es, w, node_root(es, parent)) { return false; }
     if f == l && es.nodes[f].kind == NK_TEXT {
-        if tlen > 0 {
-            // textContent replaces the Text node. Reuse its storage only
-            // while script has no wrapper through which to observe identity.
-            if es.nodes[f].wrap >= 0 { return false; }
+        // textContent replaces the Text node. Reuse its storage only
+        // while script has no wrapper through which to observe identity.
+        if tlen > 0 && es.nodes[f].wrap < 0 {
             change_text(es, f, text.r);
         } else {
+            // It may still have a note from another document it once was in.
+            if !own_root(es, w, f) { return false; }
             node_detach(es, f);
+            if tlen > 0 { node_append(es, parent, text_new(es, text.r)); }
         }
         return true;
     }
-    if tlen == 0 && es.focus < 0 && es.tops_shown.count == 0 && nd_shadow(es, parent) < 0 {
-        if es.nodes[parent].name == A_VIDEO || str_eq_ascii(es, es.nodes[parent].name, "audio") { return false; }
+    if tlen == 0 && es.focus < 0 && es.tops_shown.count == 0 {
+        let customs = any_customs(es, w);
+        if es.nodes[parent].name == A_VIDEO || es.nodes[parent].name == A_AUDIO { return false; }
         // Fast-clear ordinary subtrees with no frames, styles, scripts, shadows, or special hooks.
         var n: i64 = f;
         while n >= 0 {
             let nk = es.nodes[n].kind;
             if nk == NK_ELEMENT {
                 let tag = es.nodes[n].name;
-                if es.nodes[n].ns != 0 || nd_shadow(es, n) >= 0 ||
+                if es.nodes[n].ns != 0 || nd_shadow(es, n) >= 0 || customs && custom_concern(es, w, n) ||
                    tag == A_SCRIPT || tag == A_STYLE || tag == A_LINK || tag == A_IMG ||
                    tag == A_IFRAME || tag == A_FRAME || tag == A_OBJECT || tag == A_EMBED ||
                    tag == A_META || tag == A_SLOT || tag == A_BASE ||
@@ -1424,6 +1506,11 @@ fn initial_text(es: Es&, parent: i64, text: Val) -> bool {
         }
         var c: i64 = f;
         while c >= 0 {
+            if !own_root(es, w, c) { return false; }
+            c = es.nodes[c].next;
+        }
+        c = f;
+        while c >= 0 {
             let nx: i64 = es.nodes[c].next;
             node_detach(es, c);
             c = nx;
@@ -1432,25 +1519,20 @@ fn initial_text(es: Es&, parent: i64, text: Val) -> bool {
     }
     return false;
 }
-// The key of a symbol that the prelude has in domWatch.
-fn watched_key(es: const Es&, ws: i64, i: i64) -> i64 {
-    let v = val_unpack(es.els[ws + i]);
-    return if v.k == VK_SYM { -(v.r as i64) - 1 } else { 0 };
-}
 // Attribute writes with no type-specific follow-up. Keep conversion,
 // observer delivery, existing Attr wrappers and custom element reactions
 // in JS. Named attribute setters do not dispatch through this.setAttribute.
-fn simple_attribute(es: Es&, op: i64, base: i64, argc: i64, n: i64, ws: i64) -> bool {
+fn simple_attribute(es: Es&, op: i64, base: i64, argc: i64, n: i64, w: const OwnWindow&) -> bool {
+    let ws = w.ws;
     let receiver = es.stack[base - 1];
     if es.nodes[n].kind != NK_ELEMENT || es.objs[receiver.r].seed_idx >= 0 { return false; }
     // Of all that the prelude keeps on an element, a write has to know only
     // of these: keep this in sync with setStringAttribute in web/2-dom.js.
     var aria_refs = false;
     if es.objs[receiver.r].count > 0 {
-        if es.objs[es.dom_watch].el_len <= WATCH_ARIA_REFS { return false; }
-        let upgraded = watched_key(es, ws, WATCH_UPGRADED);
-        let nodes = watched_key(es, ws, WATCH_ATTR_NODES);
-        let refs = watched_key(es, ws, WATCH_ARIA_REFS);
+        let upgraded = watched_key(es, w, WATCH_UPGRADED);
+        let nodes = watched_key(es, w, WATCH_ATTR_NODES);
+        let refs = watched_key(es, w, WATCH_ARIA_REFS);
         var pp: i64 = es.objs[receiver.r].first;
         while pp >= 0 {
             let k = es.props[pp].key as i64;
@@ -1461,6 +1543,8 @@ fn simple_attribute(es: Es&, op: i64, base: i64, argc: i64, n: i64, ws: i64) -> 
             pp = es.props[pp].next;
         }
     }
+    // Only the names in HTML documents are lower-cased.
+    if op == 6 && es.nodes[n].ns == 0 && es.has_xml_docs && !own_root(es, w, node_root(es, n)) { return false; }
     let u0 = es.els[ws];
     if u0 < PV_TAG || ((u0 >> 32) & 0xFFFF) != VK_OBJ { return false; }
     let wo: i64 = pv_r(u0);
@@ -1479,13 +1563,11 @@ fn simple_attribute(es: Es&, op: i64, base: i64, argc: i64, n: i64, ws: i64) -> 
         else { return false; }
     }
     if es.objs[wo].el_len != 0 {
-        let wlen = es.objs[es.dom_watch].el_len;
-        if wlen < 9 { return false; }
         let u7 = es.els[ws + 7];
         if u7 >= PV_TAG { return false; }
         let mfl: i64 = val_unpack(u7).n as! i64;
         if (mfl & 3) != 0 {
-            if (mfl & 16) != 0 || node_root(es, n) == es.doc {
+            if (mfl & 16) != 0 || node_connected(es, n) {
                 if (mfl & 1) != 0 { return false; }
                 let f8 = es.els[ws + 8];
                 if f8 != PV_NULL && f8 != PV_UNDEF {
@@ -1504,7 +1586,7 @@ fn simple_attribute(es: Es&, op: i64, base: i64, argc: i64, n: i64, ws: i64) -> 
     }
     // An ID can retarget a custom form control elsewhere in the tree.
     // Only that operation needs the JS path when such callbacks exist.
-    if key == A_ID && es.els[ws + 5] != PV_FALSE { return false; }
+    if key == A_ID && es.els[w.ws + WATCH_FORM_REACTIONS] != PV_FALSE { return false; }
     text_escape(es, value);
     attr_set(es, n, key, value.r);
     es.stack[base - 2] = v_undef();
@@ -1608,31 +1690,14 @@ fn host_leaf(es: Es&, op: i64, base: i64, argc: i64) -> bool {
         return false;
     }
     if op == 5 || op == 9 || op >= 19 { return false; } // guarded in scan_items, host_get, or JIT C fast path
-    let w = es.dom_watch;
-    if w < 0 || es.realms.len != 1 || es.objs[w].el_len < 6 || es.objs[w].el_cap < 6 { return false; }
-    let ws: i64 = es.objs[w].el_start;
-    let u4 = es.els[ws + 4];
-    if u4 != PV_FALSE && u4 != PV_UNDEF && u4 != PV_NULL && truthy(es, val_unpack(u4)) { return false; }
+    let w = own_window(es);
     let parent = node_of(es, es.stack[base - 1]);
-    if parent < 0 { return false; }
-    if op >= 6 && op <= 8 { return simple_attribute(es, op, base, argc, parent, ws); }
-    let u3 = es.els[ws + 3];
-    if u3 < PV_TAG || ((u3 >> 32) & 0xFFFF) != VK_OBJ { return false; }
-    let mo: i64 = pv_r(u3);
-    if es.objs[mo].cls != OC_MAP || es.maptabs[es.objs[mo].a].size != 0 { return false; }
-    // A user-defined Map.size getter must still run in the slow path.
-    if es.dom_map_size_ver != es.proto_ver {
-        mark_proto(es, P_MAP);
-        let p = own_prop(es, P_MAP, A_SIZE);
-        if p < 0 || (es.props[p].flags & (PF_DELETED | PF_ACCESSOR)) != PF_ACCESSOR { return false; }
-        let g = es.accessors[prop_access(es.props[p])].getter;
-        if g < 0 || es.objs[g].cls != OC_NATIVE || es.objs[g].a != 806 { return false; }
-        es.dom_map_size_ver = es.proto_ver;
-    }
+    if w.ws < 0 || parent < 0 { return false; }
+    if op >= 6 && op <= 8 { return simple_attribute(es, op, base, argc, parent, w); }
     let v = arg(es, base, argc, 0);
     var result = v_undef();
     if op == 0 {
-        if parent != es.doc || v.k != VK_STR || arg(es, base, argc, 1).k != VK_UNDEF || !ordinary_tag(es, v.r) { return false; }
+        if parent != w.doc || (es.nodes[w.doc].state & (NS_XML_DOC as u16)) != 0 || v.k != VK_STR || arg(es, base, argc, 1).k != VK_UNDEF || !ordinary_tag(es, v.r) { return false; }
         var d: i64 = es.dom_doc_prop;
         if es.dom_doc_ver != es.proto_ver || d < 0 || es.props[d].key != es.dom_document || (es.props[d].flags & PF_DELETED) != 0 {
             mark_proto(es, es.global);
@@ -1655,18 +1720,14 @@ fn host_leaf(es: Es&, op: i64, base: i64, argc: i64) -> bool {
         }
         result = v_node(es, node_new(es, NK_ELEMENT, name));
     } else {
-        for i in 3 {
-            let ui = es.els[ws + i];
-            if ui < PV_TAG || ((ui >> 32) & 0xFFFF) != VK_OBJ { return false; }
-            let ao: i64 = pv_r(ui);
-            if es.objs[ao].cls != OC_ARRAY || es.objs[ao].el_len != 0 { return false; }
-        }
+        // The prelude has records to make for observers.
+        if !watched_none(es, w, 0) { return false; }
         if op == 1 {
-            if !try_append(es, parent, node_of(es, v)) { return false; }
+            if !try_append(es, w, parent, node_of(es, v)) { return false; }
             result = v;
         } else if op == 2 {
-            if !append_batch(es, parent, -1, base, argc) { return false; }
-        } else if !initial_text(es, parent, v) { return false; }
+            if !append_batch(es, w, parent, -1, base, argc) { return false; }
+        } else if !initial_text(es, w, parent, v) { return false; }
     }
     es.stack[base - 2] = result;
     es.sp = base - 1;
@@ -2384,13 +2445,16 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         return v_node(es, node_new(es, NK_ELEMENT, name)), true;
     }
     if id == 1582 {
-        return v_bool(append_many(es, node_of(es, a0), arg(es, ab, argc, 1))), true;
+        let w = own_window(es);
+        return v_bool(append_many(es, w, node_of(es, a0), arg(es, ab, argc, 1))), true;
     }
     if id == 1583 {
-        return v_bool(initial_text(es, node_of(es, a0), arg(es, ab, argc, 1))), true;
+        let w = own_window(es);
+        return v_bool(initial_text(es, w, node_of(es, a0), arg(es, ab, argc, 1))), true;
     }
     if id == 1579 {
-        return v_bool(try_append(es, node_of(es, a0), node_of(es, arg(es, ab, argc, 1)))), true;
+        let w = own_window(es);
+        return v_bool(try_append(es, w, node_of(es, a0), node_of(es, arg(es, ab, argc, 1)))), true;
     }
     if id == 1578 {
         // TreeWalker without a callback. Skip unrequested node types

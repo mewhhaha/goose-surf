@@ -23,14 +23,16 @@ onHandlers(G.HTMLBodyElement.prototype, WINDOW_EVENTS);
 // The VM checks these private live collections before entering a native
 // DOM method. The collector compacts ranges and iterators in place
 // after tracing their owning wrappers and any current selection.
-// The last flags say an ID write may retarget a custom form control, and
-// whether any element has an XML namespace prefix.
+// The flags after them say that an edit logs all changes, that an ID or a
+// legend may matter to a custom form control, and whether any element has an
+// XML namespace prefix. The last one is for registries that pages make.
+// WATCH_RANGES and the like in ks_web.goose are the places in this list.
 const domWatch = K.domWatch = [
   observers, ranges, iterators, customs, false, false, false,
   watches.flags, watches.names && watches.names.size > 0 ? [...watches.names] : null, -1,
   K.cssStylePropsProto, K.cssStyleProxy, K.cssCsElSym, CSSStyleDeclaration.prototype.getPropertyValue,
   NodeList.prototype, HTMLCollection.prototype, K.cssCsPeSym, 'before', 'after', K.domCacheSym, false,
-  UP, ATTRS, ARIA_REFS, // see WATCH_UPGRADED in ks_web.goose
+  UP, ATTRS, ARIA_REFS, OWNER, THOST, false,
 ];
 watches.doms.add(domWatch);
 let document = $.document();
@@ -3377,7 +3379,7 @@ K.start = (url, html, o) => {
   K.contentType = o.type || 'text/html';
   K.charset = o.charset || 'UTF-8';
   if (XML_TYPES.test(K.contentType)) {
-    domWatch[4] = true; K.xmlDocs = K.mainXML = true;
+    K.xmlDocs = K.mainXML = true;
     // An SVG in an object or embed gets its viewport from the fitted frame.
     const image = K.svgObject && K.contentType === 'image/svg+xml';
     $.setState(document, $.state(document) | XML_OWNER | (image ? 16384 : 0)); // NS_DOM_IMAGE

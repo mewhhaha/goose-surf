@@ -1387,7 +1387,6 @@ root struct Es {
     scan_proto: i32 = -1,
     scan_proto_ver: i64 = -1,
     scan_proto_tier: i32 = 0,
-    dom_map_size_ver: i64 = -1,
     jit_dom_atoms_done: bool = false,
     jit_int_atoms_gen: i64 = -1,
     node_proto_mutated: bool = false,
