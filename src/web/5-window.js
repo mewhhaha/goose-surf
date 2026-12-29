@@ -27,12 +27,13 @@ onHandlers(G.HTMLBodyElement.prototype, WINDOW_EVENTS);
 // legend may matter to a custom form control, and whether any element has an
 // XML namespace prefix. The last one is for registries that pages make.
 // WATCH_RANGES and the like in ks_web.goose are the places in this list.
+// K.directStyles has the names of computed styles that the host reads itself.
 const domWatch = K.domWatch = [
   observers, ranges, iterators, customs, !!treeState.editLog, !!treeState.faceReactions, !!treeState.prefixes,
   watches.flags, watches.names && watches.names.size > 0 ? [...watches.names] : null, -1,
   K.cssStylePropsProto, K.cssStyleProxy, K.cssCsElSym, CSSStyleDeclaration.prototype.getPropertyValue,
   NodeList.prototype, HTMLCollection.prototype, K.cssCsPeSym, 'before', 'after', K.domCacheSym, false,
-  UP, ATTRS, ARIA_REFS, OWNER, THOST, !!K.scoped, Node.prototype,
+  UP, ATTRS, ARIA_REFS, OWNER, THOST, !!K.scoped, Node.prototype, K.directStyles,
 ];
 watches.doms.add(domWatch);
 let document = $.document();
@@ -275,7 +276,17 @@ $.lowerDOM(domWatch, Document.prototype.createElement, Node.prototype.appendChil
   Object.getOwnPropertyDescriptor(DOMTokenList.prototype, 'length').get,
   Document.prototype.getElementById,
   Element.prototype.removeAttribute,
-  Element.prototype.setAttributeNS);
+  Element.prototype.setAttributeNS,
+  Object.getOwnPropertyDescriptor(Document.prototype, 'head').get,
+  Node.prototype.contains,
+  Object.getOwnPropertyDescriptor(Node.prototype, 'nodeValue').get,
+  Object.getOwnPropertyDescriptor(Node.prototype, 'textContent').get,
+  Element.prototype.matches,
+  Element.prototype.closest,
+  Object.getOwnPropertyDescriptor(Element.prototype, 'assignedSlot').get,
+  Object.getOwnPropertyDescriptor(Element.prototype, 'scrollTop').get,
+  Object.getOwnPropertyDescriptor(Element.prototype, 'scrollLeft').get,
+  Element.prototype.checkVisibility);
 const raf = new Map(), rafOff = new Set();
 let rafSeq = 0, presented = 1;
 // A positive number identifies a completed frame with a successor due.
@@ -1879,12 +1890,13 @@ const loadImage = (url, cb, options, by, initiator = 'css') => {
     for (const f of waiting) f(r);
   });
 };
+// The type and the bytes of a data: URL.
 // Fragments select a view after decoding and are not part of the payload.
 const dataOf = url => {
   const m = /^data:([^,]*?)(;base64)?,([^]*)$/i.exec(url.split('#',1)[0]);
   if (!m) return null;
   let body;
-  try { body = m[2] ? G.atob(decodeURIComponent(m[3]).replace(/\s+/g, '')) : decodeURIComponent(m[3]); } catch { return null; }
+  try { body = m[2] ? G.atob(decodeURIComponent(m[3]).replace(/\s+/g, '')) : utf8(decodeURIComponent(m[3])); } catch { return null; }
   return { mime:m[1] || '', body };
 };
 const inlineImage = url => {
@@ -1899,15 +1911,15 @@ const drawingOf = (r, depth = 0) => {
   if (r.drawing !== undefined) return r.drawing;
   let root = null;
   // Only its type makes a picture a drawing.
-  if ((!('mime' in r) || /^image\/svg\+xml *(;|$)/i.test(r.mime)) && /<svg\b/.test(r.body || '')) {
+  if ((!('mime' in r) || /^image\/svg\+xml *(;|$)/i.test(r.mime)) && /[<:]svg\b/.test(r.body || '')) {
     let text = r.body;
-    try { text = new TextDecoder().decode(Uint8Array.from(text, c => c.charCodeAt(0) & 255)); } catch {}
+    try { text = new TextDecoder().decode(unpack(text)); } catch {}
     // The page must not get hold of it, so nothing here uses what it can replace in the DOM.
-    try { const top = nextElement($.first(xmlDocument(text, 'image/svg+xml'))); if ($.name(top) === 'svg') root = top; } catch {}
+    try { const top = nextElement($.first(xmlDocument(text, 'image/svg+xml'))); if ($.name(top) === 'svg' && $.ns(top) === 1) root = top; } catch {}
   }
   // An image document has no active page loader. Its subimages can
   // contain inline data, but must not start external requests or scripts.
-  if (root && r.body.includes('<image')) {
+  if (root) {
     for (const n of $.query(root, 'image', true)) {
       if ($.ns(n) !== 1) continue;
       $.setState(n, $.state(n) | 16384);
@@ -1937,7 +1949,7 @@ const fileOf = r => {
   r.file = null;
   if (!r.error && r.status < 400 && !r.opaque && /^(?:image\/svg\+xml|(?:text|application)\/xml|[^;]*\+xml) *(;|$)/i.test(r.mime || '')) {
     let text = r.body || '';
-    try { text = new TextDecoder().decode(Uint8Array.from(text, c => c.charCodeAt(0) & 255)); } catch {}
+    try { text = new TextDecoder().decode(unpack(text)); } catch {}
     try { const d = xmlDocument(text, 'image/svg+xml'); if (!$.query(d, 'parsererror', false)) r.file = d; } catch {}
     // Its pictures load with the styles, once something shows them.
     if (r.file) for (const n of $.query(r.file, 'image', true)) if ($.ns(n) === 1) $.setState(n, $.state(n) & ~16384);
@@ -2228,7 +2240,7 @@ const runImageUpdate = (n, force, refit = false) => {
     if (info.ok) {
       const image = r.image;
       const svg = image ? null : drawingOf(r);
-      if (svg && /<(?:animate|set)\b/.test(r.body)) {
+      if (svg && $.query(svg, 'animate, set', false)) {
         info.drawing = svg;
         svgImageTracks(svg,n);
       }

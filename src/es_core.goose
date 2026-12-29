@@ -645,6 +645,7 @@ struct CounterStyle {
     prefix: CounterSym, suffix: CounterSym, fall: i64 = -1, fall_root: i64 = -1,
 }
 struct CssRule { sel: i32, spec: i32, pe: i32, d0: i32, dn: i32, media: i32, layer: i32, cont: i32 = -1, scope: i32 = -1, need: i64 = 0 }
+struct HasOwn { list: i64, rule: i64 }
 struct CssLazyBody { text: i32, base: i32, lo: i32, hi: i32, d0: i32 = -1, dn: i32 = 0, quirks: bool = false }
 // The condition of an @container rule, and the one it is in.
 struct CssCont { text: i64, up: i64 }
@@ -684,7 +685,8 @@ struct ActRule { rule: i32, origin: i32, root: i32, flags: u8 = 0 }
 // A custom property (or one only script asks for) of a style, linked to those
 // before it and the inherited ones. how: 0 as written, 1 being worked out, 2 in
 // a cycle, 3 known (val is -1 when there is none).
-struct CssVar { name: i32, val: i32, next: i32, how: u8 = 0, taint: bool = false, unit_deps: u8 = 0, image_taint: bool = false, lev: i64 = 0, scope: i32 = -1, base: i32 = -1 }
+// `kept` is the next entry that isn't a custom property without a type.
+struct CssVar { name: i32, val: i32, next: i32, how: u8 = 0, taint: bool = false, unit_deps: u8 = 0, image_taint: bool = false, lev: i64 = 0, scope: i32 = -1, base: i32 = -1, kept: i32 = -1 }
 // A cascade layer inside another (or -1), where it is named, and its place in
 // the order once sheets are collected.
 struct CssLayer { up: i64, name: i64, seq: i64 = -1, at: i64 = 0 }
@@ -800,10 +802,16 @@ struct TurnMemo {
 }
 // The outer results of an earlier layout of a box, and what they came from.
 struct LayMemo {
-    prev: i32 = -1, known: u8 = 0, turn: u8 = 0, pct: bool = false,
+    prev: i32 = -1, known: u8 = 0, turn: u8 = 0, pct: bool = false, zero: bool = false,
     bw: f64 = 0.0, bh: f64 = 0.0, cbh: f64 = 0.0, ih: f64 = 0.0, edges: BoxEdges = BoxEdges {},
     h: f64 = 0.0, b0: f64 = 0.0, b1: f64 = 0.0, mbo: f64 = 0.0, mb_neg: f64 = 0.0, cdy: f64 = 0.0, cont: f64 = 0.0,
 }
+// A node as the last layout found it, and how it differs now (DIRT_*).
+struct KeptNode { style: i32 = -1, data: i32 = -1, kids: i32 = 0, dirt: u8 = 0 }
+struct EdgePut { box: i64, edges: BoxEdges }
+// How wide a box is at least and at most, in a container this high.
+struct WidthMemo { prev: i32, ih: f64, lo: f64, hi: f64 }
+struct KeepNote { node: i64, deep: bool }
 // The top margin of a box with those of its contents, or whether its margins
 // meet, with what that depends on: the room and see top_key.
 struct TopMemo { key: i64 = 0, room: f64 = 0.0, beside: f64 = 0.0, top: f64 = 0.0, neg: f64 = 0.0, meet: bool = false }
@@ -912,6 +920,7 @@ struct LBox {
     pct: bool = false,        // has percentages of a height that is not known
     cut: bool = false, bare: bool = false, hid: bool = false,
     owed: bool = false,       // its size is known from an earlier layout, but what is in it isn't in place
+    keep: u8 = 0, made: u8 = 0, open: u8 = 0, laid: u8 = 0, // can it stay for the next layout; the layouts that made it, looked into it and laid it out last
     x: f64 = 0.0, y: f64 = 0.0, w: f64 = 0.0, h: f64 = 0.0,
     ax: f64 = 0.0, ay: f64 = 0.0,
 }
@@ -932,7 +941,7 @@ struct ColLine { baseline: f64, placed_y: f64 = 0.0, column: i32 = 0, slice: i32
 // A group of rows of a table: from which row, how many and how high they
 // are; its given height (0), a percentage (1) or neither (2).
 struct TSection { box: i64, r: i64, n: i64, h: f64 = 0.0, pct: f64 = 0.0, kind: i64 = 2, body: bool = false, y: f64 = 0.0 }
-struct TInfo { cells: i64 = 0, cells_n: i64 = 0, rows: i64 = 0, nr: i64 = 0, cols: i64 = 0, nc: i64 = 0, ev: i64 = 0, eh: i64 = 0, lines: i64 = -1, turn: i64 = 0, bt: f64 = 0.0, br: f64 = 0.0, bb: f64 = 0.0, bl: f64 = 0.0, endless: bool = false }
+struct TInfo { cells: i64 = 0, cells_n: i64 = 0, rows: i64 = 0, nr: i64 = 0, cols: i64 = 0, nc: i64 = 0, ev: i64 = 0, eh: i64 = 0, lines: i64 = -1, asked: i64 = -1, turn: i64 = 0, bt: f64 = 0.0, br: f64 = 0.0, bb: f64 = 0.0, bl: f64 = 0.0, endless: bool = false }
 // A border between cells; shut: it is inside of one.
 struct TEdge { w: f64 = 0.0, kind: i64 = -1, color: i64 = 0, rank: i64 = 0, shut: bool = false }
 // A column: the least and the most it may be, its part of the whole and whether it's of a given width.
@@ -1204,6 +1213,9 @@ struct RasterLayer {
     ink: i64[4] = [0; 4], primary: u32 = 0,
     projection: f64[14] = [0.0; 14], patch: i64 = -1, capacity: i64 = 0, ready: bool = false,
 }
+// A picture as it is shown smaller than it is, from the pixels that the image
+// had at `serial` and `written`. `key` is the image and the size shown.
+struct ShrunkPicture { key: i64, serial: i64, written: i64, at: i64, room: i64, turn: i64 }
 struct FillMask { key: f64[31], at: i64, tag_at: i64 = -1 }
 // Keep fractional dimensions until layout. The DOM rounds only when
 // reporting naturalWidth and naturalHeight. Negative flags denote a raster.
@@ -1260,7 +1272,14 @@ struct Img {
     w: i64, h: i64, at: i64, room: i64, owner: i64 = -1,
     serial: i64 = 0, written: i64 = 0, dirty_start: i64 = 0, dirty_end: i64 = 0,
     previous_write: i64 = 0, write_y0: i64 = 0, write_y1: i64 = 0,
+    file: JpegFile = JpegFile {},
 }
+// An SVG image as it was painted, all that its pixels depend on, and whether
+// it was used since the last time that room was made. next is another of its node.
+struct KeptDrawing { node: i64, key: f64[13], at: i64, bytes: i64, next: i64, used: bool = false }
+// The JPEG that a picture was decoded from: where it is in Es.jpegs or -1,
+// its length, its channels, and how it is turned to be shown.
+struct JpegFile { at: i64 = -1, len: i64 = 0, channels: i64 = 0, turn: i64 = 1 }
 struct GImg { at: i64, w: i64, h: i64, left: i64, top: i64 }
 struct GStop { p: f64, c: i64, color: i64 = -1, power: f64 = 1.0 }
 struct OpenI { box: i64, x: f64, shift: f64, cont: bool = false }
@@ -1272,6 +1291,7 @@ struct DebugScope { tmpl: i32, parent: i32, kind: i32, pc_start: i32, pc_end: i3
 struct DebugBind { name: i32, slot: i32, kind: i32, imported: i32 }
 struct PausedScope { frame: i32, env: i32, scope_idx: i32, kind: i32, scope_num: i32 = 0, world: i64 = 0 }
 struct PageTask { callback: i32, realm: i32, trace: i32 = 0 }
+// `due` and `interval` are in tenths of a millisecond.
 struct HostTimer { id: i64, due: i64, fn_v: Val, interval: i64, live: bool, trace: i32 = 0, realm: i64 = 0 }
 
 // Where the showing of an animated picture has got to. Times are in milliseconds from its start.
@@ -1340,6 +1360,65 @@ struct JFrame {
 // The first field is a kind and an operand, see re_op.
 struct ReNext { op: i32, b: i32, c: i32, next: i32 }
 struct ReUndo { op: i32, pos: i32, k: i32, nexts: i32 }
+// What a document looks like depends on these besides its tree.
+struct ViewAsks {
+    doc: i64 = -1, focus: i64 = -1, hover: i64 = -1, focus_part: i64 = -1, adopted: i64 = -1,
+    quirks: bool = false, limited: bool = false, doc_lang: i64 = -1,
+    vw: f64 = 0.0, vh: f64 = 0.0, dpr: f64 = 0.0, zoom: f64 = 0.0, sx: f64 = 0.0, sy: f64 = 0.0, hidden: bool = false, layout_off: bool = false,
+    mobile: bool = false, print: bool = false, dark: bool = false, reduced: bool = false, media_type: i64 = -1, contrast: i64 = 0,
+    forced_colors: bool = false, reduced_transparency: bool = false, inverted_colors: bool = false, dark_owner: bool = false,
+}
+// Whose styles and boxes those are, and how far they were up to date when the
+// document was left.
+struct KeptView {
+    realm: i64 = -1, dom_ver: i64 = -1, own_ver: i64 = -1, style_ver: i64 = -1, layout_ver: i64 = -1, flow_ver: i64 = -1,
+    sd_full: bool = true, sheets_dirty: bool = true, struct_dirty: bool = true,
+    asks: ViewAsks = ViewAsks {},
+}
+struct NodeLook { node: i64, style: i32, box: i32, told: i32, dirty: u8 }
+// The styles and boxes of a document that isn't shown, under the names that
+// those of the one shown have in Es. Whatever style_all and layout_pass reset and a
+// later partial pass, layout or paint reads belongs in here.
+root struct AwayView {
+    looks: NodeLook[>..] = [], layers: CssLayer[>..] = [],
+    // styles
+    styles: Style[>..] = [], style_ext: StyleExtra[>..] = [], fit_styles: dictionary<i64, i64> = dictionary<i64, i64> {},
+    motion_values: MotionValue[>..] = [], cvals: CVal[>..] = [], cvars: CssVar[>..] = [], root_vars: i64 = -1,
+    root_var_at: dictionary<i64, i64> = dictionary<i64, i64> {}, style_pes: dictionary<i64, i64> = dictionary<i64, i64> {},
+    shared_at: dictionary<i64, i64> = dictionary<i64, i64> {}, shared_styles: SharedStyle[>..] = [], shared_rules: i64[>..] = [],
+    shared_hints: CssHint[>..] = [], caps_st: dictionary<i64, i64> = dictionary<i64, i64> {},
+    group_caption_styles: dictionary<i64, i64> = dictionary<i64, i64> {}, feat_of: dictionary<i64, i64> = dictionary<i64, i64> {},
+    feats_used: bool = false, font_axes: dictionary<i64, FontAxes> = dictionary<i64, FontAxes> {}, css_moving: i64[>..] = [],
+    css_easing: i64[>..] = [], css_discrete: bool = false, root_fs: f64 = 0.0, root_st: i64 = -1, font_unit_used: bool = false, inh_used0: u64 = 0,
+    inh_used1: u64 = 0, inh_used2: u64 = 0, inh_used3: u64 = 0, has_zoom: bool = false, kept_fast_mask: i64 = -1, has_vt_rule: bool = false, letter_boxes: bool = false,
+    has_told: dictionary<i64, i64> = dictionary<i64, i64> {}, has_keys: i64[>..] = [], has_lists: i64[>..] = [], has_list_seen: dictionary<i64, bool> = dictionary<i64, bool> {},
+    has_due: i64[>..] = [], has_due_at: dictionary<i64, bool> = dictionary<i64, bool> {}, has_due_all: bool = false, has_bare: bool = false,
+    page_night: i64 = -1, sd_nodes: i64[>..] = [], sd_styles: i64 = -1, sd_cvals: i64 = -1, told_vars: CssVar[>..] = [], told_styles: Style[>..] = [],
+    told_pseudo: dictionary<i64, i64> = dictionary<i64, i64> {}, css_told: bool = false, told_same_arena: bool = false, told_changed: i32[>..] = [],
+    // the rules they come from
+    act: ActRule[>..] = [], named_use: i64[>..] = [], named_roots: i64[>..] = [], reg_use: i64[>..] = [], func_use: i64[>..] = [],
+    func_roots: i64[>..] = [], keyframes: dictionary<i64, i64> = dictionary<i64, i64> {}, cstyles: dictionary<i64, i64> = dictionary<i64, i64> {},
+    cst: CounterStyle[>..] = [], cst_at: dictionary<i64, i64> = dictionary<i64, i64> {}, cst_syms: CounterSym[>..] = [],
+    cst_ranges: CounterRange[>..] = [], cst_text: u16[>..] = [], try_rules: dictionary<i64, i64> = dictionary<i64, i64> {},
+    funcs: dictionary<i64, i64> = dictionary<i64, i64> {}, named_at: dictionary<i64, i64> = dictionary<i64, i64> {},
+    font_values: dictionary<i64, i64> = dictionary<i64, i64> {}, layer_colors: dictionary<i64, i64> = dictionary<i64, i64> {}, regs: CssReg[>..] = [],
+    reg_at: dictionary<i64, i64> = dictionary<i64, i64> {},
+    // boxes
+    root_box: i64 = -1, boxes: LBox[>..] = [], b_edges: BoxEdges[>..] = [], b_lay: BoxLay[>..] = [], b_ext: BoxExt[>..] = [], frags: Frag[>..] = [],
+    ruby_lines: RubyLine[>..] = [], ruby_atoms: i32[>..] = [], overflow_cuts: TextCut[>..] = [], ltext: u16[>..] = [], tinfo: TInfo[>..] = [],
+    subs: SubGrid[>..] = [], sub_at: f64[>..] = [], tcells: GItem[>..] = [], trows: i64[>..] = [], tcols: i64[>..] = [], tedge: TEdge[>..] = [],
+    tlines: f64[>..] = [], tc: TCol[>..] = [], tasked: TCol[>..] = [], col_lines: ColLine[>..] = [], col_atoms: i64[>..] = [], col_runs: ColRun[>..] = [],
+    slices: Slice[>..] = [], ginfo: GInfo[>..] = [], gsz: f64[>..] = [], gabs: GAbs[>..] = [], gap_boxes: GapBox[>..] = [], gap_edges: f64[>..] = [],
+    gap_cells: u8[>..] = [], pseudo_boxes: dictionary<i64, i64> = dictionary<i64, i64> {}, tops_shown: dictionary<i64, i64> = dictionary<i64, i64> {},
+    quirks: bool = false, flow_node: i64 = -1, flow_base: i64 = -1, flow_edit: i64 = -1, flow_inline: bool = false, flow_checked: bool = false,
+    flow_frags: i64 = -1, flow_text: i64 = -1, placement_pending: bool = false,
+    // and where they are
+    clips: Clip[>..] = [], tforms: TForm[>..] = [], form3: Form3[>..] = [], cut_forms: bool = false, doc_w: f64 = 0.0, doc_h: f64 = 0.0,
+    doc_back: bool = false, doc_up: bool = false, icb: Rect = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, ext_l: f64 = 0.0, ext_t: f64 = 0.0,
+    ext_tf: i64 = -1, placed_absolute: bool = false, placed_fixed: FixedBox[>..] = [], anchor_frags: i64[>..] = [],
+    escaped_extents: ScrollExtent[>..] = [], loose_reach: LooseReach[>..] = [], reach_odd: bool = false, reach_back: bool = false, reach_x: f64 = 0.0,
+    reach_y: f64 = 0.0, saw_sticky: bool = false,
+}
 root struct Es {
     // Whether the last picture that was read is animated.
     img_moves: bool = false,
@@ -1574,7 +1653,7 @@ root struct Es {
     task_head: i64 = 0,
     timer_seq: i64 = 0,
     no_timers: bool = false,
-    now_ms: i64 = 0,
+    now_ticks: i64 = 0, // the clock of timers, in tenths of a millisecond
     steps: i64 = 0,
     step_limit: i64 = 0,
     console: u8[>..] = [],
@@ -1655,6 +1734,7 @@ root struct Es {
     bl_ver: i64 = -1,
     sd_full: bool = true,          // must every style be worked out again?
     sd_nodes: i64[>..] = [],       // if not, the elements whose subtrees must
+    sheets_dirty: bool = false,    // did style sheets change since then?
     sd_inc: bool = false,
     sd_styles: i64 = 0,            // how many styles the last whole pass made          // a pass of only those is under way
     sd_cvals: i64 = 0,             // how many computed values the last whole pass made
@@ -1675,9 +1755,18 @@ root struct Es {
     has_attr: dictionary<i64, bool> = dictionary<i64, bool> {},   // the attributes
     has_any: bool = false,         // anything, as far as can be told
     has_struct: bool = false,      // where elements are among their siblings
-    has_told: dictionary<i64, i64> = dictionary<i64, i64> {},     // what :has() came to in this pass over the styles
+    has_told: dictionary<i64, i64> = dictionary<i64, i64> {},     // what each :has() came to when last asked, by element and list
     has_pass: bool = false,
-    nth_told: dictionary<i64, NthOf> = dictionary<i64, NthOf> {}, // the same for :nth-child(... of ...), by parent and list
+    nth_told: dictionary<i64, NthOf> = dictionary<i64, NthOf> {}, // where the last count for :nth-child() and the like stopped, by parent and what counts
+    has_pass_no: i64 = 0,
+    has_lists: i64[>..] = [],      // the lists of those
+    has_list_seen: dictionary<i64, bool> = dictionary<i64, bool> {},
+    has_keys: i64[>..] = [],       // the keys of those
+    has_own: HasOwn[>..] = [],     // the rules for elements that :has() is said of
+    has_due: i64[>..] = [],        // the elements to ask it of again
+    has_due_all: bool = false,     // ask it of all that it was asked of
+    has_bare: bool = false,        // a script asked for a ::before or ::after that isn't there, outside of a pass
+    has_due_at: dictionary<i64, bool> = dictionary<i64, bool> {},
     nth_keep: bool = false,
     has_next: bool = false,        // which elements are side by side
     has_state: bool = false,       // states that attributes other than classes and ids make
@@ -1688,6 +1777,7 @@ root struct Es {
     has_gate_any: bool = false,    // gated :has() has untrackable non-gate selector
     has_gate_struct: bool = false, // :nth-* / :empty inside gated :has()
     has_gate_state: bool = false,  // non-gate stateful pseudo inside gated :has()
+    has_gate_wide: bool = false,   // gated :has() also names elements around the one with the state
     has_rel_sib: bool = false,     // any :has() uses + or ~ relative combinator
     has_subj_feat: dictionary<i64, bool> = dictionary<i64, bool> {}, // tag/class/id on ungated :has() subject
     has_subj_attr: dictionary<i64, bool> = dictionary<i64, bool> {}, // attr on ungated :has() subject
@@ -1711,6 +1801,8 @@ root struct Es {
     hover_end: i64 = -1,    // a select around what's hovered that isn't: that is in its picker
     pressed: i64 = -1,      // what a pointer is held down on, and the same for it
     pressed_end: i64 = -1,
+    point_line: dictionary<i64, i64> = dictionary<i64, i64> {}, // POINT_ bits of what is hovered or active
+    point_line_ver: i64 = -1, point_line_of: i64[4] = [-1; 4],
     // A label's control is hovered and active with it, and a button is active while the
     // space bar is held down on it: only these themselves, not what they are in.
     hover_also: i64 = -1, pressed_also: i64 = -1,
@@ -1772,6 +1864,7 @@ root struct Es {
     ents: dictionary<i64, i64> = dictionary<i64, i64> {},
     ents_ready: bool = false,
     start_ticks: i64 = 0,
+    input_ticks: i64 = -1000000,     // when the last input had been handled
     // page
     out: u8[>..] = [],          // pending output lines
     wire_ids: i64[>..] = [], // recent long command strings
@@ -1867,6 +1960,8 @@ root struct Es {
     stx: i64 = -1,
     sty: i64 = -1,
     unstuck: i64 = 0,
+    edges_put: EdgePut[>..] = [], // of boxes that are measured again, see edges_hold
+    cells_move: bool = false, // of the table that is laid out, for columns that aren't shown
     zero_cell: i64 = -1,      // a cell that's measured, whose scrollers of a share of its height ask for none
     shared_hint: i64 = 0,       // the cell to look from for parts of a table whose borders are drawn
     own_table: i64 = -1,      // a table that's asked for its widths by its own layout
@@ -1993,6 +2088,8 @@ root struct Es {
     cvars: CssVar[>..] = [],
     root_vars: i64 = -1,
     root_var_at: dictionary<i64, i64> = dictionary<i64, i64> {},
+    own_vars: i64 = -1, own_vars_end: i64 = -1,  // the last long list of an element's own custom properties, and what follows it
+    own_var_at: dictionary<i64, i64> = dictionary<i64, i64> {},
     told_vars: CssVar[>..] = [], told_styles: Style[>..] = [], told_pseudo: dictionary<i64, i64> = dictionary<i64, i64> {}, css_told: bool = true, told_same_arena: bool = false, told_changed: i32[>..] = [], kept_seen: i64[>..] = [], css_easing: i64[>..] = [],  // the styles when motion() was last asked; elements with transitions
     // styles of pseudo-elements only script asks for, by 65536 * style + name
     // Generated boxes share their DOM node but have independent sizes and insets.
@@ -2040,6 +2137,8 @@ root struct Es {
     gv_x: f64[>..] = [], gv_y: f64[>..] = [], gv_t: f64[>..] = [],
     // layout
     layout_ver: i64 = -1,
+    left_view: KeptView = KeptView {}, // while es.styles, es.boxes and so on are still of another document than the one shown
+    away_view: KeptView = KeptView {}, // whose those in ks_view.goose's away are
     flow_inline: bool = false,
     box_inherited: bool = false,
     flow_ver: i64 = -1, flow_node: i64 = -1, // candidate for retaining the box tree
@@ -2070,6 +2169,18 @@ root struct Es {
     boxes: LBox[>..] = [],
     b_edges: BoxEdges[>..] = [],
     b_lay: BoxLay[>..] = [], turn_memos: TurnMemo[>..] = [], turn_last: i32[>..] = [], lay_memos: LayMemo[>..] = [], lay_last: i32[>..] = [], lay_debt: i32[>..] = [], lay_depth: i64 = 0, lay_owed: bool = false, lay_paying: i64 = -1,
+    // What the last layout left for the next (ks_keep): whether it can be used, up to which version all changes
+    // are accounted for, for which page, and how much of it there was when it was new.
+    kept: KeptNode[>..] = [], kept_ok: bool = false, kept_ver: i64 = -2, kept_doc: i64 = -1, kept_shown: i64 = -1, kept_vw: f64 = 0.0, kept_vh: f64 = 0.0,
+    kept_boxes: i64 = 0, kept_memos: i64 = 0, kept_side: i64 = 0,
+    keeping: bool = false, storing: bool = false, keep_notes: KeepNote[>..] = [], keep_dirty: i32[>..] = [], keep_live: bool[>..] = [], keep_counts: i32[>..] = [], keep_tops: i32[>..] = [], keep_cut: i32[>..] = [],
+    keep_from: i64 = 0, keep_deep: i64 = 0, keep_taint: i64 = 0, keep_items: i64 = 0, keep_cols: bool = false, keep_rest: i64 = 0,
+    lay_gen: u8 = 1, lay_pass0: i64 = 0, lay_in: i32[>..] = [], // the memo of what is in place in a box
+    // The styles of that layout, once a full pass has made new ones, and which of those is the same as an old one, row of
+    // values or list of variables.
+    restyled: bool = false, old_styles: Style[>..] = [], old_ext: StyleExtra[>..] = [], old_cvals: CVal[>..] = [], old_cvars: CssVar[>..] = [],
+    style_to: i32[>..] = [], row_to: i32[>..] = [], vars_to: i32[>..] = [], kept_root: i64 = -1,
+    wide_memos: WidthMemo[>..] = [], wide_last: i32[>..] = [], wide_pass0: i64 = 0,
     b_ext: BoxExt[>..] = [],
     frags: Frag[>..] = [],
     ruby_lines: RubyLine[>..] = [],
@@ -2080,7 +2191,7 @@ root struct Es {
     grid_lines: f64[>..] = [],
     lane_slots: LaneSlot[>..] = [], lane_tracks: LaneTrack[>..] = [],
     subs: SubGrid[>..] = [], sub_at: f64[>..] = [], gn_sub: i64 = -1,
-    tinfo: TInfo[>..] = [], tcells: GItem[>..] = [], trows: i64[>..] = [], tcols: i64[>..] = [], tedge: TEdge[>..] = [], tlines: f64[>..] = [], tc: TCol[>..] = [],
+    tinfo: TInfo[>..] = [], tcells: GItem[>..] = [], trows: i64[>..] = [], tcols: i64[>..] = [], tedge: TEdge[>..] = [], tlines: f64[>..] = [], tc: TCol[>..] = [], tasked: TCol[>..] = [],
     col_deep: i64 = 0, col_lines: ColLine[>..] = [], col_atoms: i64[>..] = [], col_runs: ColRun[>..] = [], slices: Slice[>..] = [],
     flex_stacks: FlexStack[>..] = [], stack_base: i64 = 0,
     lanes: ColLane[>..] = [], set_empty: bool = false, cut_lane: i64 = -1, // the first of them for cut_move, if it's not for even columns
@@ -2147,6 +2258,8 @@ root struct Es {
     case_alpha: i64[>..] = [], case_cased: i64[>..] = [], case_ignorable: i64[>..] = [], case_digits: i64[>..] = [], letter_marks: i64[>..] = [], letter_dashes: i64[>..] = [], letter_opens: i64[>..] = [], letter_joints: i64[>..] = [],
     // painting
     segs: f64[>..] = [],
+    // Keep the curves of outlines, and where they are in segs, see seg_curve.
+    keep_curves: bool = false, curve_at: i64[>..] = [],
     gl_flag: i64[>..] = [],
     gl_x: f64[>..] = [],
     gl_y: f64[>..] = [],
@@ -2157,6 +2270,7 @@ root struct Es {
     gcache: dictionary<i64, i64> = dictionary<i64, i64> {},
     gimgs: GImg[>..] = [],
     gcov: u8[>..] = [],
+    ink_at: dictionary<i64, i64> = dictionary<i64, i64> {}, inks: f64[4][>..] = [], // boxes around glyphs, for canvas text
     sh_on: bool = false,   // glyphs go to sh_buf, for a shadow
     sh_x: i64 = 0, sh_y: i64 = 0, sh_w: i64 = 0, sh_h: i64 = 0,
     sh_buf: f64[>..] = [],
@@ -2197,7 +2311,7 @@ root struct Es {
     band_px: f64 = 0.0, band_py: f64 = 0.0,
     band_sig: u64[128] = [0; 128], band_prev_sig: u64[128] = [0; 128], band_dirty: bool[128] = [false; 128],
     band_dl_lo: i32[128] = [0; 128], band_dl_hi: i32[128] = [0; 128],
-    band_ranges: u32[>..] = [], strip_cur: i64 = -1, strip_allow: bool = false, strip_done: bool = false,
+    band_ranges: u32[>..] = [], strip_cur: i64 = -1, strip_end: i64 = -1, strip_items: bool = false, strip_allow: bool = false, strip_done: bool = false,
     tile_band_slot: i32[>..] = [], tile_rows: BandTileRow[>..] = [], tile_bits: u8[>..] = [],
     // A transform or group opacity can change without altering a layer's
     // own pixels. Record the last change inside each such group on the same
@@ -2205,6 +2319,9 @@ root struct Es {
     raster_ver: i64 = -1, in_replace: i64 = 0, in_promote: i64 = 0, raster_motion: dictionary<i64, i64> = dictionary<i64, i64> {},
     raster_layers: RasterLayer[>..] = [], raster_rgba: u8[>..] = [], raster_tags: u8[>..] = [], raster_patches: u8[>..] = [],
     tmp_tags: u8[>..] = [],
+    // Pictures shown smaller than they are, by image and size, in order of `at`.
+    shrunk: ShrunkPicture[>..] = [], shrunk_at: dictionary<i64, i64> = dictionary<i64, i64> {}, shrunk_px: u8[>..] = [],
+    paint_turn: i64 = 0, shrunk_swept: i64 = -1,
     fill_mask: u8[>..] = [], fill_tags: u8[>..] = [], fill_cache: FillMask[>..] = [], fill_at: i64 = 0,
     lay: u8[>..] = [],        // a finished layer, 4 bytes a pixel
     in_layer: bool = false,
@@ -2246,7 +2363,7 @@ root struct Es {
     cstyles: dictionary<i64, i64> = dictionary<i64, i64> {},     // bodies of @counter-style rules by (root, name)
     cst: CounterStyle[>..] = [], cst_at: dictionary<i64, i64> = dictionary<i64, i64> {}, cst_syms: CounterSym[>..] = [], cst_ranges: CounterRange[>..] = [], cst_text: u16[>..] = [],
     cnt_root: i64 = -1, cnt_st: i64 = -1,
-    any_marker: bool = false, any_placeholder: bool = false, a_list: i64 = -1, marker_st: i64 = -1, has_intrinsic_sizes: bool = false, has_position_tries: bool = false, has_reading_flow: bool = false, any_letter: bool = false, has_zoom: bool = false, kept_fast_mask: i64 = 0, inh_used0: u64 = 0, inh_used1: u64 = 0, inh_used2: u64 = 0, inh_used3: u64 = 0, sh_track_impure: bool = false, sh_impure_hit: bool = false, hosted: bool = false, fallen: bool = false, emoji_is: i64 = -2,
+    any_marker: bool = false, any_placeholder: bool = false, a_list: i64 = -1, marker_st: i64 = -1, has_intrinsic_sizes: bool = false, has_position_tries: bool = false, has_reading_flow: bool = false, any_letter: bool = false, letter_boxes: bool = false, has_zoom: bool = false, kept_fast_mask: i64 = 0, inh_used0: u64 = 0, inh_used1: u64 = 0, inh_used2: u64 = 0, inh_used3: u64 = 0, sh_track_impure: bool = false, sh_impure_hit: bool = false, hosted: bool = false, fallen: bool = false, emoji_is: i64 = -2,
     ascii1_atom: i32[128] = [-1; 128], kw_atom: i32[52] = [-1; 52],
     parse_id_gen: u32 = 0,
     parse_id_g: u32[1024] = [0; 1024],
@@ -2283,6 +2400,9 @@ root struct Es {
     svg_foreign_depth: i64 = 0,
     svg_arc_joins: i64[>..] = [],
     svg_images: i64[>..] = [],
+    // The pixels of SVG images that were painted, and whether the one being
+    // painted shows something that can change without it.
+    drawn: KeptDrawing[>..] = [], drawn_of: dictionary<i64, i64> = dictionary<i64, i64> {}, drawn_rgba: u8[>..] = [], drawn_loose: bool = false,
     sheet_base: dictionary<i64, i64> = dictionary<i64, i64> {},
     sheet_parts: SheetParts[>..] = [], // style sheets whose rules are not joined yet
     sheet_sources: dictionary<i64, CssSourceRange> = dictionary<i64, CssSourceRange> {},
@@ -2293,6 +2413,10 @@ root struct Es {
     // Pixel allocation order is independent of reusable descriptor IDs.
     img_order: i64[>..] = [], img_free: i64[>..] = [],
     ipix: u8[>..] = [],       // RGBA pixels of all of them
+    jpegs: u8[>..] = [],      // files of some of them, in the same order, see jpeg_keep
+    // Of the file decoded last: its channels if any reader shows the same
+    // colours, else 0, and are they YCbCr?
+    jpeg_channels: i64 = 0, jpeg_ycc: bool = false,
     node_img: dictionary<i64, i64> = dictionary<i64, i64> {}, // image shown by an element
     // Legacy text tables are loaded only for pages that request them.
     charset_index: u32[>..] = [], charset_reverse: u16[>..] = [],
@@ -2304,6 +2428,7 @@ root struct Es {
     vpix: i64[>..] = [], vtok: i64[>..] = [], vcount: i64[>..] = [], vcode: i64[>..] = [], vweight: i64[>..] = [], vparent: i64[>..] = [],
     under: i64 = 255,         // 0 or 255: the grey under a page without a background
     clear_back: bool = false, // screenshots keep the page's transparency
+    kept_shot: u8[>..] = [], shot_kept: f64[17] = [0.0;17], // the last picture as base64, and what it depends on
     fa: u8[>..] = [],         // alpha of the framebuffer, when it has any
     zin: u8[>..] = [],
     zout: u8[>..] = [],

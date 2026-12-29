@@ -1,5 +1,6 @@
 // The native DOM tree: node storage, mutation, text, attributes, serialization.
 import es_vm;
+import ks_keep;
 
 var A_HTML: i64 = -1; var A_HEAD: i64 = -1; var A_BODY: i64 = -1; var A_TITLE: i64 = -1;
 var A_SCRIPT: i64 = -1; var A_STYLE: i64 = -1; var A_TEMPLATE: i64 = -1; var A_TEXTAREA: i64 = -1;
@@ -174,37 +175,50 @@ fn touch_shown(es: Es&) {
     es.render_tree = es.dom_ver;
     es.sd_full = true;
 }
+// What SVG images show may have changed: paint them again.
+fn drawings_drop(es: Es&) { es.drawn.clear(); es.drawn_of.clear(); es.drawn_rgba.clear(); }
+// The same, but no more than styles can be different.
+fn touch_styles(es: Es&) {
+    touch_shown(es);
+    keep_known(es);
+}
 fn touch_shown_inc(es: Es&) {
     es.dom_ver += 1;
     es.realms[es.shown].render_ver = es.dom_ver;
     es.render_tree = es.dom_ver;
+    keep_known(es);
 }
-fn collect_shown_chain(es: const Es&, start: i64, out: i32[:]) -> i64 {
-    if start < 0 { return 0; }
-    var len: i64 = 0;
-    var x = start;
+// The elements that `from` is shown in, from itself on. False if not all of
+// them can be marked, or it isn't in the document shown.
+fn shown_chain(es: Es&, from: i64, out: i64[>..]&) -> bool {
+    if from >= 0 && !node_root_shown(es, from) { return false; }
+    var x = from;
     while x >= 0 {
-        if x == es.doc { return len; }
-        let d = es.nodes[x];
-        if d.ns != 0 || nd_shadow(es, x) >= 0 || nd_host(es, x) >= 0 || is_details(es, x) { return -1; }
-        if d.kind == NK_ELEMENT {
-            if len >= out.len { return -1; }
-            out[len] = x as i32;
-            len += 1;
-            var hit_top = false;
-            for t in es.tops { if t == x { hit_top = true; break; } }
-            if hit_top { return len; }
+        if es.nodes[x].kind == NK_ELEMENT {
+            // What a <use> shows has its copies of this.
+            if es.nodes[x].ns != 0 && es.use_nodes.len > 0 { return false; }
+            out.push(x);
         }
-        x = d.parent;
+        x = shown_in(es, x);
     }
-    return -1;
+    return true;
+}
+fn chain_has(line: const i64[>..]&, n: i64) -> bool { for x in line { if x == n { return true; } } return false; }
+// The focus, and the hosts of the trees it is in: they match :focus.
+fn focus_hosts(es: const Es&, from: i64, out: i64[>..]&) {
+    var x = from;
+    while x >= 0 { out.push(x); x = nd_host(es, node_root(es, x)); }
+}
+// Drop what both lines end with.
+fn chains_part(a: i64[>..]&, b: i64[>..]&) {
+    while a.len > 0 && b.len > 0 && a[a.len - 1] == b[b.len - 1] { a.pop(); b.pop(); }
 }
 fn mark_pseudo_node(es: Es&, x: i64, which: i64, anc_bit: i64, sib_bit: i64) {
     if x < 0 || x >= es.nodes.len || es.nodes[x].kind != NK_ELEMENT { return; }
     if (sx_pseudo_dep & anc_bit) != 0 && node_hits_pseudo_anc(es, x, which) {
         style_mark(es, x);
     } else {
-        style_mark_anim(es, x);
+        style_mark_own(es, x);
     }
     if (sx_pseudo_dep & sib_bit) != 0 { style_siblings(es, x); }
 }
@@ -219,25 +233,18 @@ fn mark_pointer_change(es: Es&, is_hover: bool, old_at: i64, old_end: i64, old_a
        (sx_pseudo_dep & has_bit) == 0 && es.forced_pseudo.count == 0 { return; }
     if es.sd_full || es.rule_stale || (es.has_gate_mask & gate_bit) != 0 || (sx_pseudo_dep & has_bit) != 0 ||
        es.forced_pseudo.count > 0 || es.any_parts || es.vts.len > 0 || old_end != -1 || new_end != -1 || es.doc_quirks {
-        touch_shown(es);
+        touch_styles(es);
         return;
     }
-    var oc: i32[128] = [0; 128];
-    var nc: i32[128] = [0; 128];
-    let olen = collect_shown_chain(es, old_at, oc[..]);
-    let nlen = if olen >= 0 { collect_shown_chain(es, new_at, nc[..]) } else { -1 };
-    if olen < 0 || nlen < 0 { touch_shown(es); return; }
-    var oi = olen;
-    var ni = nlen;
-    while oi > 0 && ni > 0 && oc[oi - 1] == nc[ni - 1] {
-        oi -= 1;
-        ni -= 1;
-    }
+    var was: i64[>..] = [];
+    var now: i64[>..] = [];
+    if !shown_chain(es, old_at, was) || !shown_chain(es, new_at, now) { touch_styles(es); return; }
+    chains_part(was, now);
     let also_diff = old_also != new_also;
-    if oi == 0 && ni == 0 && !also_diff { return; }
+    if was.len == 0 && now.len == 0 && !also_diff { return; }
     touch_shown_inc(es);
-    for i in oi { mark_pseudo_node(es, oc[i] as i64, which, anc_bit, sib_bit); }
-    for i in ni { mark_pseudo_node(es, nc[i] as i64, which, anc_bit, sib_bit); }
+    for x in was { mark_pseudo_node(es, x, which, anc_bit, sib_bit); }
+    for x in now { mark_pseudo_node(es, x, which, anc_bit, sib_bit); }
     if also_diff {
         if old_also >= 0 { mark_pseudo_node(es, old_also, which, anc_bit, sib_bit); }
         if new_also >= 0 { mark_pseudo_node(es, new_also, which, anc_bit, sib_bit); }
@@ -245,59 +252,46 @@ fn mark_pointer_change(es: Es&, is_hover: bool, old_at: i64, old_end: i64, old_a
 }
 fn mark_focus_change(es: Es&, old_f: i64, old_seen: bool, had_part: i64, new_f: i64, new_seen: bool) {
     if old_f == new_f && had_part < 0 && (old_f < 0 || old_seen == new_seen) { return; }
-    // Scroll anchors, snapping and cut-off text in editors go by the focus too.
-    // In a field such text is only painted in another way.
+    // Snapping and cut-off text in editors go by the focus too. In a field such
+    // text is only painted in another way. Scroll anchors are chosen again by
+    // the next layout, or by layout_ensure if there is none.
     let old_field = old_f >= 0 && is_text_control(es, old_f);
     let new_field = new_f >= 0 && is_text_control(es, new_f);
-    if old_f != new_f && (es.anchors.len > 0 || es.snaps.len > 0 ||
-       (old_f >= 0 && !old_field && sel_writable(es, old_f)) || (new_f >= 0 && !new_field && sel_writable(es, new_f))) {
+    if old_f != new_f && ((old_f >= 0 && !old_field && sel_writable(es, old_f)) || (new_f >= 0 && !new_field && sel_writable(es, new_f))) {
         touch_shown(es);
+        return;
+    }
+    // Snapping is seen to after the layout, whatever that keeps.
+    if old_f != new_f && es.snaps.len > 0 {
+        touch_styles(es);
         return;
     }
     if !es.rule_stale && (sx_pseudo_dep & 1) == 0 && (es.has_gate_mask & 1) == 0 &&
        (sx_pseudo_dep & 1024) == 0 && es.forced_pseudo.count == 0 {
-        if old_field || new_field { touch_shown_inc(es); }
+        if old_field || new_field || es.anchors.len > 0 { touch_shown_inc(es); }
         return;
     }
     if es.sd_full || es.rule_stale || (es.has_gate_mask & 1) != 0 || (sx_pseudo_dep & 1024) != 0 ||
        es.forced_pseudo.count > 0 || es.any_parts || es.vts.len > 0 || had_part >= 0 || es.doc_quirks {
-        touch_shown(es);
+        touch_styles(es);
         return;
     }
-    if old_f == new_f {
-        if old_f >= 0 && (es.nodes[old_f].ns != 0 || nd_shadow(es, old_f) >= 0 || nd_host(es, old_f) >= 0 || is_details(es, old_f)) {
-            touch_shown(es);
-            return;
-        }
-        touch_shown_inc(es);
-        if old_f >= 0 { mark_pseudo_node(es, old_f, 0, 8, 64); }
-        return;
-    }
-    if (sx_pseudo_dep & 512) != 0 {
-        var oc: i32[128] = [0; 128];
-        var nc: i32[128] = [0; 128];
-        let olen = collect_shown_chain(es, old_f, oc[..]);
-        let nlen = if olen >= 0 { collect_shown_chain(es, new_f, nc[..]) } else { -1 };
-        if olen < 0 || nlen < 0 { touch_shown(es); return; }
-        var oi = olen;
-        var ni = nlen;
-        while oi > 0 && ni > 0 && oc[oi - 1] == nc[ni - 1] {
-            oi -= 1;
-            ni -= 1;
-        }
-        touch_shown_inc(es);
-        for i in oi { mark_pseudo_node(es, oc[i] as i64, 0, 8, 64); }
-        for i in ni { mark_pseudo_node(es, nc[i] as i64, 0, 8, 64); }
-        return;
-    }
-    if (old_f >= 0 && (es.nodes[old_f].ns != 0 || nd_shadow(es, old_f) >= 0 || nd_host(es, old_f) >= 0 || is_details(es, old_f) || node_root(es, old_f) != es.doc)) ||
-       (new_f >= 0 && (es.nodes[new_f].ns != 0 || nd_shadow(es, new_f) >= 0 || nd_host(es, new_f) >= 0 || is_details(es, new_f) || node_root(es, new_f) != es.doc)) {
-        touch_shown(es);
-        return;
-    }
+    // :focus-within goes by all that the focus is shown in, :focus by the hosts.
+    var was: i64[>..] = [];
+    var now: i64[>..] = [];
+    if !shown_chain(es, old_f, was) || !shown_chain(es, new_f, now) { touch_styles(es); return; }
+    chains_part(was, now);
+    if (sx_pseudo_dep & 512) == 0 { was.clear(); now.clear(); }
+    var had: i64[>..] = [];
+    var has: i64[>..] = [];
+    focus_hosts(es, old_f, had);
+    focus_hosts(es, new_f, has);
+    if old_f == new_f { had.resize(1); has.clear(); } else { chains_part(had, has); }
     touch_shown_inc(es);
-    if old_f >= 0 { mark_pseudo_node(es, old_f, 0, 8, 64); }
-    if new_f >= 0 { mark_pseudo_node(es, new_f, 0, 8, 64); }
+    for x in had { if !chain_has(was, x) { was.push(x); } }
+    for x in has { if !chain_has(now, x) { now.push(x); } }
+    for x in was { mark_pseudo_node(es, x, 0, 8, 64); }
+    for x in now { mark_pseudo_node(es, x, 0, 8, 64); }
 }
 // -- what styles a change to the document can change
 fn style_mark(es: Es&, n: i64) {
@@ -308,6 +302,11 @@ fn style_mark(es: Es&, n: i64) {
     if es.sd_nodes.len > 400 { es.sd_full = true; }
 }
 fn style_mark_anim(es: Es&, n: i64) {
+    // What :host() asks of n bears on its shadow tree.
+    if ever_parsed_host && nd_shadow(es, n) >= 0 { style_mark(es, n); return; }
+    style_mark_own(es, n);
+}
+fn style_mark_own(es: Es&, n: i64) {
     if es.motion_base.count > 0 { es.motion_base.remove(n); }
     if es.sd_full || es.nodes[n].kind != NK_ELEMENT { return; }
     let sd = es.nodes[n].sdirty;
@@ -358,28 +357,37 @@ fn link_is_stylesheet(es: const Es&, n: i64) -> bool {
     return false;
 }
 // Does the element (or what's under it) say how the document is styled?
-recursive fn styles_doc(es: Es&, n: i64) -> bool {
-    if es.nodes[n].kind != NK_ELEMENT { return false; }
+// 1: with style sheets, its own or those in its shadow tree. 2: otherwise.
+recursive fn styles_doc(es: Es&, n: i64) -> i64 {
+    if es.nodes[n].kind != NK_ELEMENT { return 0; }
     let k = es.nodes[n].name;
-    if k == A_LINK { return link_is_stylesheet(es, n); }
-    if k == A_STYLE || k == A_SLOT || k == A_HTML || k == A_BODY || k == A_HEAD || nd_shadow(es, n) >= 0 { return true; }
-    if es.nodes[n].ns == 0 && (k == A_META || k == A_BASE) { return true; }
+    if k == A_LINK { return if link_is_stylesheet(es, n) { 1 } else { 0 }; }
+    if k == A_SLOT || k == A_HTML || k == A_BODY || k == A_HEAD { return 2; }
+    if es.nodes[n].ns == 0 && (k == A_META || k == A_BASE) { return 2; }
+    var says: i64 = if k == A_STYLE || nd_shadow(es, n) >= 0 { 1 } else { 0 };
     var c = es.nodes[n].first;
-    while c >= 0 { if styles_doc(es, c) { return true; } c = es.nodes[c].next; }
-    return false;
+    while c >= 0 && says < 2 { says = max(says, styles_doc(es, c)); c = es.nodes[c].next; }
+    return says;
 }
 fn advance_dom_ver_inert(es: Es&) {
     let prev_ver = es.dom_ver;
     es.dom_ver += 1;
     if es.style_ver == prev_ver { es.style_ver = es.dom_ver; }
     if es.layout_ver == prev_ver { es.layout_ver = es.dom_ver; }
+    if es.kept_ver == prev_ver { es.kept_ver = es.dom_ver; }
     if es.raster_ver == prev_ver { es.raster_ver = es.dom_ver; }
     if es.flow_ver == prev_ver { es.flow_ver = es.dom_ver; }
     if es.hi_measured == prev_ver { es.hi_measured = es.dom_ver; }
 }
 // All mutations affect live DOM collections. Only a connected tree needs
 // rendering, and only the document currently shown can use partial styles.
-fn touch_node(es: Es&, n: i64) -> bool {
+fn touch_node(es: Es&, n: i64) -> bool { return touch_in(es, n, SHADOW_ALL); }
+// The same for a change that is followed into and out of shadow trees.
+fn touch_any(es: Es&, n: i64) -> bool { return touch_in(es, n, SHADOW_SHEETS); }
+const SHADOW_ALL: i64 = 0;   // a change in a shadow tree has everything styled again
+const SHADOW_ALONE: i64 = 1; // not if it stays among the elements of that tree
+const SHADOW_SHEETS: i64 = 2; // style_sheets finds what else it concerns
+fn touch_in(es: Es&, n: i64, shadow: i64) -> bool {
     let root = node_root(es, n);
     var doc = root;
     while nd_host(es, doc) >= 0 { doc = node_root(es, nd_host(es, doc)); }
@@ -388,20 +396,59 @@ fn touch_node(es: Es&, n: i64) -> bool {
         advance_dom_ver_inert(es);
         return false;
     }
+    if doc != es.doc {
+        // The document shown is as it was, but for the picture of a frame in it.
+        let painted = es.raster_ver;
+        advance_dom_ver_inert(es);
+        es.raster_ver = painted;
+        if realm { es.realms[realm].render_ver = es.dom_ver; es.render_tree = es.dom_ver; }
+        return false;
+    }
     es.dom_ver += 1;
     if realm {
         es.realms[realm].render_ver = es.dom_ver;
         es.render_tree = es.dom_ver;
     }
-    if doc != es.doc { return false; }
     if es.sd_full && es.realms.len == 1 { es.render_all = es.dom_ver; return false; }
-    if root != doc { es.sd_full = true; }
+    if root != doc {
+        es.layout_struct_dirty = true;
+        if shadow == SHADOW_ALL || shadow == SHADOW_ALONE && (es.sx_has > 0 || es.sx_auto_dir || shadow_slots(es, root)) { es.sd_full = true; }
+    }
     return !es.sd_full;
+}
+// Can anything outside of the shadow tree of root inherit from what is in it?
+fn shadow_slots(es: const Es&, root: i64) -> bool {
+    var host = nd_host(es, root);
+    while host >= 0 {
+        if es.nodes[host].first >= 0 { return true; }
+        host = nd_host(es, node_root(es, host));
+    }
+    return false;
 }
 // A change whose effect may extend anywhere in the node's document.
 fn touch_document(es: Es&, n: i64) {
     es.use_ver += 1;
     if touch_node(es, n) { es.sd_full = true; }
+}
+// The style sheet of element n changed, or those that the root n adopted.
+fn touch_sheets(es: Es&, n: i64) {
+    es.use_ver += 1;
+    if touch_in(es, n, SHADOW_SHEETS) { es.sheets_dirty = true; }
+    keep_known(es);
+}
+// Element n comes into the top layer or leaves it, or is a popover or modal
+// from now on, or no longer.
+fn touch_top(es: Es&, n: i64) {
+    es.use_ver += 1;
+    if !node_connected(es, n) { touch_shown_inc(es); es.layout_struct_dirty = true; return; }
+    let light = touch_in(es, n, SHADOW_ALONE);
+    keep_note(es, n, true);
+    if !light { return; }
+    if es.any_parts || es.vts.len > 0 || es.nodes[n].parent == es.doc ||
+       es.sx_has > 0 && (es.has_any || es.has_state || es.has_gate_any || es.has_gate_state || (es.has_gate_mask & 8) != 0) { es.sd_full = true; return; }
+    es.layout_struct_dirty = true;
+    style_mark(es, n);
+    style_siblings(es, n);
 }
 // Node n is to be painted again: styles and layout go by nothing that changed.
 fn touch_paint(es: Es&, n: i64) {
@@ -426,7 +473,9 @@ fn touch_control(es: Es&, n: i64, changed: i64, value: bool) {
         return;
     }
     es.use_ver += 1;
-    if !touch_node(es, n) { return; }
+    let light = touch_node(es, n);
+    keep_note(es, n, true);
+    if !light { return; }
     // An option bears on the others, on what its select shows, and on
     // whether that is valid.
     var x = n;
@@ -590,6 +639,24 @@ fn has_gate_active(es: const Es&) -> bool {
     if (m & 16) != 0 && es.targets.count > 0 { return true; }
     return false;
 }
+// Does n hold what has the focus, the pointer or a press, in shadow trees too?
+fn holds_gated(es: const Es&, n: i64) -> bool {
+    for at in [es.focus, es.hover, es.hover_also, es.pressed, es.pressed_also] {
+        var x = at;
+        while x >= 0 {
+            if x == n { return true; }
+            x = if es.nodes[x].parent >= 0 { es.nodes[x].parent as i64 } else { nd_host(es, x) };
+        }
+    }
+    return false;
+}
+// Can :has() of a state change because n comes or goes? Where it only names
+// the element that has the state, that one has to come or go with n.
+fn has_gate_moved(es: const Es&, n: i64) -> bool {
+    if !has_gate_active(es) { return false; }
+    return es.has_gate_any || es.has_gate_state || es.has_gate_struct || es.has_gate_wide || es.has_rel_sib ||
+        (es.has_gate_mask & 24) != 0 || es.forced_pseudo.count > 0 || es.nodes[n].name == A_SUMMARY || holds_gated(es, n);
+}
 fn has_subj_sees(es: Es&, n: i64) -> bool {
     if es.nodes[n].kind != NK_ELEMENT { return false; }
     if es.has_subj_feat.contains(es.nodes[n].name) { return true; }
@@ -604,20 +671,84 @@ fn has_subj_sees(es: Es&, n: i64) -> bool {
     return false;
 }
 fn has_invalidate(es: Es&, start: i64) {
-    if es.has_rel_sib || es.has_wide || es.has_subj_any {
+    // :host can have it too.
+    if es.has_wide || es.doc_quirks && (es.has_rel_sib || es.has_subj_any) || start >= 0 && node_root(es, start) != es.doc {
         es.sd_full = true;
         es.layout_struct_dirty = true;
         return;
     }
+    if es.has_rel_sib { es.has_due_all = true; return; }
     var anc = start;
     while anc >= 0 {
-        if es.nodes[anc].kind == NK_ELEMENT && has_subj_sees(es, anc) {
-            if !sx_has_in_anc && !es.rule_stale { style_mark_anim(es, anc); }
-            else { style_mark(es, anc); }
-            style_siblings(es, anc);
+        if es.nodes[anc].kind == NK_ELEMENT && !es.has_due_at.contains(anc) && (es.has_subj_any || has_subj_sees(es, anc)) {
+            es.has_due_at.insert(anc, true);
+            es.has_due.push(anc);
+            if es.has_due.len > 400 { es.sd_full = true; return; }
         }
         anc = es.nodes[anc].parent;
     }
+}
+// Before a partial pass: mark the elements of which a :has() now says something
+// else than what the styles go by.
+fn has_ask_again(es: Es&) {
+    if es.rule_stale && es.sheets_dirty { es.sd_full = true; return; }
+    if es.rule_stale { css_index(es); }
+    if es.has_due_all {
+        // Those a :has() with a sibling is said of can be anywhere. A full pass
+        // would ask all of them too.
+        if has_asked_late || es.has_bare { es.sd_full = true; }
+        for i in es.has_keys.len {
+            if es.sd_full { break; }
+            let n = es.has_keys[i] >> 32;
+            if es.nodes[n].kind == NK_ELEMENT && has_said_other(es, es.has_keys[i]) { has_mark(es, n, es.has_keys[i] & 0xffffffff); }
+        }
+    } else {
+        for i in es.has_due.len {
+            let n = es.has_due[i];
+            if es.nodes[n].kind == NK_ELEMENT {
+                let l = has_changed(es, n);
+                if l >= 0 || has_asked_late || es.has_bare || es.doc_quirks { has_mark(es, n, l); }
+            }
+            if es.sd_full { break; }
+        }
+    }
+    has_due_clear(es);
+}
+// Element n has another style: the :has() with list l says something else of it.
+fn has_mark(es: Es&, n: i64, l: i64) {
+    if (sx_has_in_anc || has_passes_on(es, n, l)) && holds_most(es, n) { es.sd_full = true; return; }
+    if sx_has_in_anc { style_mark(es, n); } else { style_mark_anim(es, n); }
+    style_siblings(es, n);
+}
+// Do the rules that this has a say in set what children inherit?
+fn has_passes_on(es: Es&, n: i64, l: i64) -> bool {
+    for i in es.has_own.len {
+        let own = es.has_own[i];
+        if own.list != l && !has_said_other(es, (n << 32) | own.list) { continue; }
+        css_rule_ready(es, own.rule);
+        let r = es.rules[own.rule];
+        for k in r.dn {
+            let p = es.decls[r.d0 + k].prop as i64;
+            if p < 0 && p != -4 || p >= 0 && prop_for_children(es, p) { return true; }
+        }
+    }
+    return false;
+}
+// Is most of a large page in element n? A full pass is faster than a partial
+// one over that much, since only a full one shares styles between elements.
+fn holds_most(es: const Es&, n: i64) -> bool {
+    let most = max(1000, es.sd_styles / 2);
+    var count: i64 = 0;
+    var c = node_next(es, n, n);
+    while c >= 0 {
+        if es.nodes[c].kind == NK_ELEMENT { count += 1; if count > most { return true; } }
+        c = node_next(es, c, n);
+    }
+    return false;
+}
+fn has_due_clear(es: Es&) {
+    es.has_due_all = false;
+    if es.has_due.len > 0 { es.has_due.resize(0); es.has_due_at.clear(); }
 }
 fn words_hit_bloom256(es: const Es&, v: i64, bloom: const u64[:]) -> bool {
     if v < 0 || (bloom[0] | bloom[1] | bloom[2] | bloom[3]) == 0 { return false; }
@@ -704,7 +835,11 @@ fn str_atom_hits_bloom256(es: const Es&, v: i64, bloom: const u64[:]) -> bool {
     return a >= 0 && bloom256_has(bloom, a);
 }
 fn mark_attr_change(es: Es&, n: i64, name: i64, was: i64, now: i64) {
-    if !touch_node(es, n) { return; }
+    let light = touch_any(es, n);
+    // Boxes can go by the other attributes, and content by all of them.
+    let st: i64 = es.nodes[n].style;
+    keep_note(es, n, name != A_CLASS && name != A_ID && name != A_STYLE || st >= 0 && es.styles[st].extra >= 0);
+    if !light { return; }
     let k = es.nodes[n].name;
     let p = es.nodes[n].parent;
     if es.sx_has > 0 {
@@ -719,7 +854,8 @@ fn mark_attr_change(es: Es&, n: i64, name: i64, was: i64, now: i64) {
             if es.sd_full { return; }
         }
     }
-    if name == A_SLOT || (ever_parsed_context && name != A_STYLE) || k == A_STYLE || k == A_LINK || k == A_SLOT || k == A_HTML || k == A_BODY || nd_shadow(es, n) >= 0 || (p >= 0 && nd_shadow(es, p) >= 0) || (es.nodes[n].ns == 0 && (k == A_META || k == A_BASE)) { es.sd_full = true; es.layout_struct_dirty = true; return; }
+    if k == A_STYLE || k == A_LINK { es.sheets_dirty = true; }
+    if name == A_SLOT || (ever_parsed_context && name != A_STYLE) || k == A_SLOT || k == A_HTML || k == A_BODY || (es.nodes[n].ns == 0 && (k == A_META || k == A_BASE)) { es.sd_full = true; es.layout_struct_dirty = true; return; }
     if es.nodes[n].ns == 0 && (k == A_OPTION || k == A_OPTGROUP) && name == A_DISABLED { mark_select(es, p); }
     if (sx_pseudo_dep & 32768) != 0 && es.nodes[n].ns == 0 {
         let control = k == A_INPUT_TAG || k == A_SELECT || k == A_TEXTAREA;
@@ -759,8 +895,9 @@ fn mark_attr_change(es: Es&, n: i64, name: i64, was: i64, now: i64) {
         }
     }
     if affects_desc { style_mark(es, n); } else { style_mark_anim(es, n); }
-    if es.sx_auto_dir && name == atom(es, "dir") { touch_direction(es, p); }
-    if (name == A_CLASS || name == A_STYLE) && es.layout_ver == es.dom_ver - 1 {
+    if es.sx_auto_dir && name == atom(es, "dir") { if nd_shadow(es, n) >= 0 { es.sd_full = true; return; } touch_direction(es, p); }
+    if (name == A_CLASS || name == A_STYLE) && es.layout_ver == es.dom_ver - 1 &&
+        node_root(es, n) == es.doc && nd_shadow(es, n) < 0 && nd_shadow(es, p) < 0 {
         es.flow_ver = es.dom_ver;
         es.flow_node = n;
         es.flow_inline = name == A_STYLE;
@@ -824,6 +961,7 @@ fn touch_direction(es: Es&, parent: i64) {
         }
         n = es.nodes[n].parent;
     }
+    if n >= 0 && nd_host(es, n) >= 0 { es.sd_full = true; }
 }
 fn css_text_is_noop(es: const Es&, lo: i64, hi: i64) -> bool {
     var i = lo;
@@ -891,11 +1029,13 @@ fn touch_tree(es: Es&, parent: i64, n: i64, gone: bool) {
     }
     es.layout_struct_dirty = true;
     let clean = es.layout_ver >= es.render_tree && es.layout_ver >= es.render_all;
-    if !touch_node(es, parent) { return; }
+    let light = touch_any(es, parent);
+    keep_note(es, parent);
+    if !light { return; }
     if es.sx_auto_dir { touch_direction(es, parent); }
     if es.nodes[n].kind == NK_ELEMENT { mark_controls_moved(es, parent, n); }
     if es.sx_has > 0 && es.nodes[n].kind == NK_ELEMENT {
-        if has_gate_active(es) { es.sd_full = true; return; }
+        if has_gate_moved(es, n) { es.sd_full = true; return; }
         var seen = es.has_any || has_sees_under(es, n);
         if !seen && es.has_struct { var s = es.nodes[parent].first; while s >= 0 && !seen { seen = has_sees(es, s); s = es.nodes[s].next; } }
         if !seen && es.has_next {
@@ -906,12 +1046,14 @@ fn touch_tree(es: Es&, parent: i64, n: i64, gone: bool) {
         }
         if seen { has_invalidate(es, parent); if es.sd_full { return; } }
     }
-    if es.nodes[parent].kind != NK_ELEMENT || nd_shadow(es, parent) >= 0 || styles_doc(es, n) || es.nodes[parent].name == A_STYLE || es.nodes[parent].name == A_TEXTAREA || es.nodes[parent].name == A_HTML { es.sd_full = true; return; }
+    let says = styles_doc(es, n);
+    if says == 1 || es.nodes[parent].name == A_STYLE { es.sheets_dirty = true; }
+    if es.nodes[parent].kind != NK_ELEMENT && nd_host(es, parent) < 0 || nd_shadow(es, parent) >= 0 || says == 2 || es.nodes[parent].name == A_TEXTAREA || es.nodes[parent].name == A_HTML && es.nodes[n].kind != NK_ELEMENT { es.sd_full = true; return; }
     if es.nodes[n].name == A_SUMMARY && is_details(es, parent) { style_mark(es, parent); }
     if !gone { style_mark(es, n); }
     if es.nodes[n].kind != NK_ELEMENT {
         if is_text(es.nodes[n].kind) && es.strs[es.nodes[n].data].len > 0 { touch_empty(es, parent); }
-        if es.nodes[n].kind == NK_TEXT && es.nodes[n].next < 0 && es.nodes[n].prev < 0 {
+        if es.nodes[n].kind == NK_TEXT && es.nodes[n].next < 0 && es.nodes[n].prev < 0 && node_root(es, parent) == es.doc {
             // replaceAll removes the old text and inserts its successor.
             // Keep the DOM operations separate, including their notifications.
             if gone && clean {
@@ -989,13 +1131,16 @@ fn change_text(es: Es&, n: i64, data: i64) {
         if r >= 0 { dom_mut_push(es, r, 5, -1, n, -1, -1, data); }
     }
     let p = es.nodes[n].parent;
-    if !touch_node(es, n) || p < 0 { return; }
+    let light = touch_any(es, n);
+    keep_note(es, n);
+    if !light || p < 0 { return; }
     es.layout_struct_dirty = true;
     if es.sx_auto_dir { touch_direction(es, p); }
     let empty_flip = (es.strs[old].len == 0) != (es.strs[data].len == 0);
-    if (empty_flip && es.sx_has > 0 && (es.has_struct || es.has_any || (has_gate_active(es) && (es.has_gate_struct || es.has_gate_any)))) || es.nodes[p].kind != NK_ELEMENT || es.nodes[p].name == A_STYLE || es.nodes[p].name == A_TEXTAREA { es.sd_full = true; return; }
+    if (empty_flip && es.sx_has > 0 && (es.has_struct || es.has_any || (has_gate_active(es) && (es.has_gate_struct || es.has_gate_any)))) || es.nodes[p].kind != NK_ELEMENT && nd_host(es, p) < 0 || es.nodes[p].name == A_TEXTAREA { es.sd_full = true; return; }
+    if es.nodes[p].name == A_STYLE { es.sheets_dirty = true; }
     if empty_flip { touch_empty(es, p); }
-    if es.layout_ver == es.dom_ver - 1 && es.nodes[n].kind == NK_TEXT && es.nodes[n].prev < 0 && es.nodes[n].next < 0 {
+    if es.layout_ver == es.dom_ver - 1 && es.nodes[n].kind == NK_TEXT && es.nodes[n].prev < 0 && es.nodes[n].next < 0 && node_root(es, n) == es.doc {
         es.flow_ver = es.dom_ver;
         es.flow_node = p;
         es.flow_base = es.layout_ver;
@@ -1087,17 +1232,15 @@ fn node_contains(es: const Es&, a: i64, b: i64) -> bool {
     while n >= 0 { if n == a { return true; } n = es.nodes[n].parent; }
     return false;
 }
-// Is c in n, with nothing from the top layer in between? What is around an
-// element of the top layer isn't hovered, pressed or focused with it.
-fn holds_shown(es: const Es&, n: i64, c: i64) -> bool {
-    if es.tops.len == 0 { return node_contains(es, n, c); }
-    var x = c;
-    while x >= 0 {
-        if x == n { return true; }
-        for t in es.tops { if t == x { return false; } }
-        x = es.nodes[x].parent;
-    }
-    return false;
+// What c is shown in: the slot or the parent it has, or the host of its tree.
+// Nothing for the top layer: what is around an element of it isn't hovered,
+// pressed or focused with it.
+fn shown_in(es: Es&, c: i64) -> i64 {
+    for t in es.tops { if t == c { return -1; } }
+    let p = es.nodes[c].parent as i64;
+    if p < 0 { return nd_host(es, c); }
+    let s = if nd_shadow(es, p) >= 0 { slot_of(es, c) } else { -1 };
+    return if s >= 0 { s } else { p };
 }
 // Is the focus in the shadow tree of an element, or in one inside that?
 fn host_has_focus(es: const Es&, n: i64) -> bool {
@@ -1121,16 +1264,7 @@ fn holds_focus(es: Es&, n: i64) -> bool {
         es.focus_line_of = es.focus;
         es.focus_line_ver = es.dom_ver;
         var c = es.focus;
-        while c >= 0 {
-            es.focus_line.insert(c, 1);
-            var top = false;
-            for t in es.tops { if t == c { top = true; } }
-            if top { break; }
-            let p = es.nodes[c].parent as i64;
-            if p < 0 { c = nd_host(es, c); continue; }
-            let s = if nd_shadow(es, p) >= 0 { slot_of(es, c) } else { -1 };
-            c = if s >= 0 { s } else { p };
-        }
+        while c >= 0 { es.focus_line.insert(c, 1); c = shown_in(es, c); }
     }
     return dict_or(es.focus_line, n, 0) != 0;
 }

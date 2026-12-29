@@ -832,6 +832,7 @@ fn css_resource(es: Es&, lo: i64, hi: i64, filter: i64, source: i64) -> i64 {
         let c = es.cssi[hit];
         if c.doc == es.doc && c.filter == filter && c.source == source && (id >= 0 || str_units(es, c.url) == es.units[lo..hi]) {
             es.cssi[hit].used = true;
+            if c.how == 2 { es.drawn_loose = true; }
             return hit;
         }
         hit = c.next;
@@ -3678,6 +3679,8 @@ recursive fn paint_effects_opacity(es: Es&, b: i64, lo: i64, hi: i64, opacity: f
         vx0 = es.cx0; vy0 = es.cy0; vx1 = es.cx1; vy1 = es.cy1;
         if vx1 <= vx0 || vy1 <= vy0 { return; }
     }
+    // A group that goes on in other strips.
+    if es.frame_item_clip && !es.in_layer { vy0 = max(vy0, es.frame_clip.y); vy1 = min(vy1, es.frame_clip.bottom); }
     let dx = max(vx0 - more, floor(dev_x(es, x0 - reach)) as! i64);
     let dy = max(vy0 - more, floor(dev_y(es, y0 - reach)) as! i64);
     let w = min(vx1 + more, ceil_f(dev_x(es, x1 + reach)) as! i64) - dx;
@@ -3984,6 +3987,8 @@ fn backdrop(es: Es&, b: i64) {
         x0 = max(x0, clip.x); y0 = max(y0, clip.y);
         x1 = min(x1, clip.end); y1 = min(y1, clip.bottom);
     }
+    // It is all in one strip, and nothing of it is in the others.
+    if es.strip_cur >= 0 && !es.in_layer && (y1 <= es.frame_clip.y || y0 >= es.frame_clip.bottom) { return; }
     let w = x1 - x0; let h = y1 - y0;
     if w <= 0 || h <= 0 { return; }
     let pw = es.pw;
