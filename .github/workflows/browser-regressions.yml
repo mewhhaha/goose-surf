@@ -370,6 +370,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/animation-frames.mjs
           KS_HOST=out/ks-serve timeout 60s node test/animation-frames.mjs
+      - &focus_scrolled
+        name: Check the focus on scrolled pages on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/focus-scrolled.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/focus-scrolled.mjs
       - &has_focus_restyles
         name: Check insertions while :has() asks for the focus on both hosts
         env:
@@ -2878,6 +2885,7 @@ jobs:
       - *event_paths
       - *observed_building
       - *animation_frames
+      - *focus_scrolled
       - *has_focus_restyles
       - *animation_cancels
       - *timeline_ranges
