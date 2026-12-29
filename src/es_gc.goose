@@ -1167,7 +1167,8 @@ fn gc_pin_roots(es: Es&) {
     for i in min(pin.objs, es.objs.len) {
         if es.objs[i].cls != -1 && es.objs[i].gc_epoch < pin.epoch { gc_mark(es, i); }
     }
-    for i in es.gc_big_live.len { if es.bigs[i].epoch < pin.epoch { es.gc_big_live[i] = true; } }
+    // A free place has no limbs. It stays free.
+    for i in es.gc_big_live.len { if es.bigs[i].len != 0 && es.bigs[i].epoch < pin.epoch { es.gc_big_live[i] = true; } }
     for i in min(pin.envs, es.envs.len) { gc_scope(es, i); }
     for i in min(pin.nodes, es.nodes.len) { if es.nodes[i].kind != 0 { gc_node(es, i); } }
     // A frame that is still on the stack knows its own number.

@@ -128,6 +128,19 @@ const nested = () => {
   last = 1n; // engines compare in an order of their own
   return [sum.toString(36), sorted.every((x, i) => !i || sorted[i - 1] <= x), 'a'.repeat(9000).replace(/a/g, () => String((last = last * 7n % (2n ** 127n - 1n) + 5n) % 10n))].join();
 };
+// Waves of numbers in one task that go, all but the last of each, with collections before the next wave.
+const waves = () => {
+  const last = [];
+  let made = 0;
+  for (let wave = 0; wave < 12; wave++) {
+    let numbers = [];
+    for (let i = 0; i < 400000; i++) numbers.push(1n << 40n | BigInt(i));
+    last.push(numbers.at(-1));
+    numbers = null;
+    for (let i = 0; i < 600000; i++) made += {i, list: [i]}.list.length;
+  }
+  return made + last.join();
+};
 const limits = () => [() => 1n << 2n ** 30n, () => 1n << 2n ** 70n, () => 2n ** 2n ** 40n, () => { const x = 1n << 2n ** 29n + 5n; return x * x; }, () => BigInt.asUintN(2 ** 53 - 1, -5n)]
   .map(f => { try { return typeof f(); } catch (e) { return e.name; } }).join();
 // A frame and a worker have their own heaps or their own seeds.
@@ -187,6 +200,15 @@ try {
   const grown = await used() - before;
   assert.ok(grown < 3e5, `${grown} bytes of numbers are left`);
   console.log('ok numbers go when they are not');
+
+  if (!real) {
+    const targetId = (await cdp.send('Target.getTargetInfo')).targetInfo.targetId;
+    assert.equal(await page.evaluate(waves), waves());
+    // A wave has 6.4 MB of numbers. The places of one serve the next.
+    const {peakSize} = await cdp.send('Kitesurf.getMemoryStats', {targetId});
+    assert.ok(peakSize < 11e7, `${peakSize} bytes at the peak`);
+    console.log('ok places are used again within a task');
+  }
 } finally {
   if (real) await browser?.close();
   else {
