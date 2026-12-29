@@ -31,6 +31,8 @@ const xmlReader = (src, root, { context = null, seen = () => {}, construct = () 
   }
   const bad = why => { const before = src.slice(0, i), line = before.split('\n').length; const e = new Error(`error on line ${line} at column ${i - before.lastIndexOf('\n')}: ${why}`); e.xml = true; throw e; };
   const NAME = /[:A-Z_a-zÀ-￿][:A-Z_a-zÀ-￿\-.0-9·]*/y, SPACE = /[ \t\n]+/y;
+  // An attribute whose value is what is written, with the space before it.
+  const PLAIN = /[ \t\n]+([:A-Z_a-zÀ-￿][:A-Z_a-zÀ-￿\-.0-9·]*)[ \t\n]*=[ \t\n]*(?:"([^"<&\t\n]*)"|'([^'<&\t\n]*)')/y;
   const name = () => { NAME.lastIndex = i; const m = NAME.exec(src); if (!m) bad('a name is expected'); i = NAME.lastIndex; return m[0]; };
   const space = () => { SPACE.lastIndex = i; const m = SPACE.exec(src); if (m) i = SPACE.lastIndex; return !!m; };
   const until = (s, what) => { const j = src.indexOf(s, i); if (j < 0) bad(`${what} is not finished`); const t = src.slice(i, j); i = j + s.length; return t; };
@@ -85,42 +87,54 @@ const xmlReader = (src, root, { context = null, seen = () => {}, construct = () 
     const t = add(10, n);
     $.doctype(t, pub, sys);
   };
-  const split = q => { const j = q.indexOf(':'); if (j < 0) return ['', q]; if (j === 0 || j === q.length - 1 || q.includes(':', j + 1)) bad(`'${q}' is not a qualified name`); return [q.slice(0, j), q.slice(j + 1)]; };
+  const split = q => { const j = q.indexOf(':'); if (j === 0 || j === q.length - 1 || q.includes(':', j + 1)) bad(`'${q}' is not a qualified name`); return [q.slice(0, j), q.slice(j + 1)]; };
   const open = () => {
     i++;
     const q = name(), list = [];
-    let empty = false;
+    let empty = false, declares = false;
     for (;;) {
-      const gap = space();
-      if (src[i] === '>') { i++; break; }
-      if (src.startsWith('/>', i)) { i += 2; empty = true; break; }
-      if (!gap || i >= src.length) bad(`the tag '${q}' is malformed`);
-      const a = name();
-      space();
-      if (src[i] !== '=') bad(`Specification mandates value for attribute ${a}`);
-      i++;
-      space();
-      const v = quoted();
-      if (v.includes('<')) bad(`the value of '${a}' has a '<' in it`);
-      if (list.some(x => x[0] === a)) bad(`Attribute ${a} redefined`);
-      list.push([a, expand(v.replace(/[\t\n]/g, ' '))]);
+      PLAIN.lastIndex = i;
+      const m = PLAIN.exec(src);
+      let a, v;
+      if (m) { i = PLAIN.lastIndex; a = m[1]; v = m[2] === undefined ? m[3] : m[2]; }
+      else {
+        const gap = space();
+        if (src[i] === '>') { i++; break; }
+        if (src.startsWith('/>', i)) { i += 2; empty = true; break; }
+        if (!gap || i >= src.length) bad(`the tag '${q}' is malformed`);
+        a = name();
+        space();
+        if (src[i] !== '=') bad(`Specification mandates value for attribute ${a}`);
+        i++;
+        space();
+        v = quoted();
+        if (v.includes('<')) bad(`the value of '${a}' has a '<' in it`);
+      }
+      for (let k = 0; k < list.length; k++) if (list[k][0] === a) bad(`Attribute ${a} redefined`);
+      list.push([a, m ? v : expand(v.replace(/[\t\n]/g, ' '))]);
+      if (a.startsWith('xmlns')) declares = true;
     }
     const outer = scope;
-    if (list.some(x => x[0].startsWith('xmlns'))) { scope = new Map(scope); for (const [a, v] of list) if (a === 'xmlns') { if (v === XMLNS || v === NS[5]) bad('reserved namespace URI'); scope.set('', v || null); } else if (a.startsWith('xmlns:')) { const p = a.slice(6); if (p === 'xmlns' || v === '' || v === XMLNS || (p === 'xml') !== (v === NS[5])) bad('invalid namespace declaration'); scope.set(p, v); } }
-    const [prefix, local] = split(q);
+    if (declares) { scope = new Map(scope); for (const [a, v] of list) if (a === 'xmlns') { if (v === XMLNS || v === NS[5]) bad('reserved namespace URI'); scope.set('', v || null); } else if (a.startsWith('xmlns:')) { const p = a.slice(6); if (p === 'xmlns' || v === '' || v === XMLNS || (p === 'xml') !== (v === NS[5])) bad('invalid namespace declaration'); scope.set(p, v); } }
+    const [prefix, local] = q.includes(':') ? split(q) : ['', q];
     if (prefix && !scope.has(prefix)) bad(`Namespace prefix ${prefix} on ${local} is not defined`);
-    const uri = scope.get(prefix) || null, is = list.find(x => x[0] === 'is')?.[1] ?? null;
+    const uri = scope.get(prefix) || null, is = uri === NS[0] ? list.find(x => x[0] === 'is')?.[1] ?? null : null;
     const made = uri === NS[0] && !$.noRegistry(at) ? construct(local, is) : null;
     const el = made || $.create(1, local, nsIndex(uri));
     if (prefix) { treeState.prefixes = domWatch[6] = true; hide(el, PREFIX, prefix); }
-    const names = new Set();
-    for (const [a, v] of list) {
-      const [p, l] = split(a);
-      if (p && !scope.has(p)) bad(`Namespace prefix ${p} for ${l} on ${local} is not defined`);
-      const ns = a === 'xmlns' ? XMLNS : p ? scope.get(p) : null, key = ns + '|' + l;
-      if (names.has(key)) bad(`Namespaced Attribute ${l} in '${ns}' redefined`);
-      names.add(key);
-      $.putAttr(el, a, v, attrNs(ns), l);
+    let names = null;
+    for (let k = 0; k < list.length; k++) {
+      const a = list[k][0], v = list[k][1];
+      if (!a.includes(':')) $.putAttr(el, a, v, a === 'xmlns' ? attrNs(XMLNS) : 0, a);
+      else {
+        const [p, l] = split(a);
+        if (!scope.has(p)) bad(`Namespace prefix ${p} for ${l} on ${local} is not defined`);
+        // Two names can only mean the same if both have a prefix.
+        const ns = scope.get(p), key = ns + '|' + l;
+        if (names?.has(key)) bad(`Namespaced Attribute ${l} in '${ns}' redefined`);
+        (names ||= new Set()).add(key);
+        $.putAttr(el, a, v, attrNs(ns), l);
+      }
       if (made || a === 'checked' || a === 'selected') attrChanged(el, a, null, v, null);
     }
     if ($.ns(el) === 0) {
@@ -138,11 +152,15 @@ const xmlReader = (src, root, { context = null, seen = () => {}, construct = () 
   const done = el => ($.name(el) === 'script' && $.ns(el) < 2 ? el : null);
   const close = () => {
     i += 2;
-    const q = name();
-    space();
-    if (src[i] !== '>') bad(`the end tag '${q}' is malformed`);
-    i++;
     const last = stack.pop();
+    let q = last?.[1];
+    if (last && src.startsWith(q + '>', i)) i += q.length + 1;
+    else {
+      q = name();
+      space();
+      if (src[i] !== '>') bad(`the end tag '${q}' is malformed`);
+      i++;
+    }
     if (!last || last[1] !== q) bad(last ? `Opening and ending tag mismatch: ${last[1]} and ${q}` : `the end tag '${q}' has no start`);
     scope = last[2];
     const p = stack.length ? stack[stack.length - 1][0] : root;
