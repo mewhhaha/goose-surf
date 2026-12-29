@@ -184,8 +184,8 @@ const matrixSix = init => { const { m } = matrixFromInit(init === null || init =
 // Fast path for legacy sRGB hex / rgb() / rgba() / hsl() / hsla() strings,
 // matching CSSV.readColor + CSSV.convert(..., 'srgb') exactly without tokenizing.
 const FAST_HEX = /^#([0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
-const FAST_RGB = /^rgba?\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)(?:\s*,\s*(-?\d+(?:\.\d+)?))?\s*\)$/i;
-const FAST_HSL = /^hsla?\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)%\s*,\s*(-?\d+(?:\.\d+)?)%(?:\s*,\s*(-?\d+(?:\.\d+)?))?\s*\)$/i;
+const FAST_RGB = /^rgba?\(\s*(-?(?:\d+(?:\.\d+)?|\.\d+))\s*,\s*(-?(?:\d+(?:\.\d+)?|\.\d+))\s*,\s*(-?(?:\d+(?:\.\d+)?|\.\d+))(?:\s*,\s*(-?(?:\d+(?:\.\d+)?|\.\d+)))?\s*\)$/i;
+const FAST_HSL = /^hsla?\(\s*(-?(?:\d+(?:\.\d+)?|\.\d+))\s*,\s*(-?(?:\d+(?:\.\d+)?|\.\d+))%\s*,\s*(-?(?:\d+(?:\.\d+)?|\.\d+))%(?:\s*,\s*(-?(?:\d+(?:\.\d+)?|\.\d+)))?\s*\)$/i;
 const fastCanvasColor = text => {
   const s = text.trim();
   if (!s) return null;
@@ -237,11 +237,24 @@ const fastCanvasColor = text => {
 };
 // Lengths and functions that need an element to mean anything.
 const NEEDS_STYLE = /[\d.](?:r?(?:em|ex|ch|ic|cap|lh)|[sld]?v(?:w|h|i|b|min|max)|cq(?:w|h|i|b|min|max))\b|\bsibling-(?:index|count)\(/i;
+// What the last few hundred strings meant, the oldest first.
+const remembered = () => {
+  const known = new Map();
+  return {
+    get: text => known.get(text),
+    set(text, value) {
+      if (text.length > 200) return;
+      if (known.size >= 256) known.delete(known.keys().next().value);
+      known.set(text, value);
+    },
+  };
+};
+const knownColors = remembered(), knownFonts = remembered();
+// A colour that means the same on every canvas, if it can be told quickly.
+const quickColor = v => (typeof v === 'string' ? knownColors.get(v) ?? fastCanvasColor(v) : null);
 const parseCanvasColor = (v, own = [0, 0, 0, 1], allowObj = false, el = null) => {
-  if (typeof v === 'string') {
-    const fast = fastCanvasColor(v);
-    if (fast) return fast;
-  }
+  const quick = quickColor(v);
+  if (quick) return quick;
   if (allowObj && v !== null && typeof v === 'object' && !(v instanceof CanvasGradient) && !(v instanceof CanvasPattern) && !(G.CSSStyleValue && v instanceof G.CSSStyleValue)) {
     if ('r' in v && 'g' in v && 'b' in v) {
       const r = +v.r, g = +v.g, b = +v.b, a = v.a === undefined ? 1 : +v.a;
@@ -258,9 +271,11 @@ const parseCanvasColor = (v, own = [0, 0, 0, 1], allowObj = false, el = null) =>
   if (typeof CSSV !== 'undefined') {
     const toks = CSSV.tokenize(text);
     if (toks.length === 1) {
+      // currentColor and system colours can be others the next time
+      let fixed = !NEEDS_STYLE.test(text);
       const col = CSSV.computing({
-        color: () => ({ sp: 'srgb', c: [own[0] / 255, own[1] / 255, own[2] / 255], a: own[3], old: true }),
-        system: name => { const s = systemColor(name); return s || [0, 0, 0, 1]; },
+        color: () => (fixed = false, { sp: 'srgb', c: [own[0] / 255, own[1] / 255, own[2] / 255], a: own[3], old: true }),
+        system: name => { fixed = false; const s = systemColor(name); return s || [0, 0, 0, 1]; },
         dark: () => false,
         ...(el && NEEDS_STYLE.test(text) ? { unit: COMPUTED.contextOf(el).unit, sibling: COMPUTED.contextOf(el).sibling, el } : {}),
       }, () => CSSV.readColor(toks[0]));
@@ -271,6 +286,7 @@ const parseCanvasColor = (v, own = [0, 0, 0, 1], allowObj = false, el = null) =>
         const out = [Math.max(0, Math.min(255, sr * 255)), Math.max(0, Math.min(255, sg * 255)), Math.max(0, Math.min(255, sb * 255)), ca];
         out.hdr = [sr, sg, sb, ca];
         out.cssText = col.old || /^\s*(?:rgb|hsl|hwb)a?\(\s*(?!from\b)/i.test(text) ? null : CSSV.colText(col);
+        if (fixed && typeof v === 'string') knownColors.set(text, out);
         return out;
       }
     }
@@ -1097,11 +1113,7 @@ const ruleOf = (v, what) => { if (v === undefined || v === 'nonzero') return fal
 const pathArgs = (x, a, b, what) => { const c = ctxOf(x); if (a instanceof Path2D) return [through(a[PEN].list, c.s.m), ruleOf(b, what)]; if (a !== null && typeof a === 'object') throw new TypeError(`${what}: parameter 1 is not of type 'Path2D'.`); return [x[PEN].list, ruleOf(a, what)]; };
 const styleValue = (x, v, old) => {
   if (v instanceof CanvasGradient || v instanceof CanvasPattern) return v;
-  if (typeof v === 'string') {
-    const fast = fastCanvasColor(v);
-    if (fast) return fast;
-  }
-  return parseCanvasColor(v, ownColor(x), true, styledOwner(ctxOf(x))) || old;
+  return quickColor(v) || parseCanvasColor(v, ownColor(x), true, styledOwner(ctxOf(x))) || old;
 };
 const styledOwner = c => (c.owner instanceof HTMLElement && $.connected(c.owner) ? c.owner : null);
 const ownColor = x => { const o = ctxOf(x).owner; if (!(o instanceof HTMLElement) || !$.connected(o)) return [0, 0, 0, 1]; return parseColor($.style(o, 'color')) || [0, 0, 0, 1]; };
@@ -1202,7 +1214,7 @@ const attributes = {
   lineWidth: numeric('width', v => v > 0), miterLimit: numeric('miter', v => v > 0), lineDashOffset: numeric('offset', () => true),
   lineCap: choice('cap', ['butt', 'round', 'square']), lineJoin: choice('join', ['miter', 'round', 'bevel']),
   shadowBlur: numeric('blur', v => v >= 0), shadowOffsetX: numeric('sx', () => true), shadowOffsetY: numeric('sy', () => true),
-  shadowColor: { get() { return styleText(ctxOf(this).s.shadow); }, set(v) { const c = parseCanvasColor(v, ownColor(this), false, styledOwner(ctxOf(this))); if (c) ctxOf(this).s.shadow = c; } },
+  shadowColor: { get() { return styleText(ctxOf(this).s.shadow); }, set(v) { const c = quickColor(v) || parseCanvasColor(v, ownColor(this), false, styledOwner(ctxOf(this))); if (c) ctxOf(this).s.shadow = c; } },
   fillStyle: { get() { return styleText(ctxOf(this).s.fill); }, set(v) { const s = ctxOf(this).s; s.fill = styleValue(this, v, s.fill); taintedBy(this, s.fill); } },
   strokeStyle: { get() { return styleText(ctxOf(this).s.stroke); }, set(v) { const s = ctxOf(this).s; s.stroke = styleValue(this, v, s.stroke); taintedBy(this, s.stroke); } },
   imageSmoothingEnabled: { get() { return ctxOf(this).s.smooth; }, set(v) { ctxOf(this).s.smooth = !!v; } },
@@ -1226,8 +1238,13 @@ const attributes = {
   font: {
     get() { return fontText(ctxOf(this).s); },
     set(v) {
-      const c = ctxOf(this), f = parseFont(str(v));
-      if (!f) return;
+      const c = ctxOf(this), text = str(v);
+      let f = knownFonts.get(text);
+      if (!f) {
+        f = parseFont(text);
+        if (!f) return;
+        knownFonts.set(text, f);
+      }
       const connected = c.owner instanceof HTMLElement && $.connected(c.owner);
       const em = connected ? parseFloat($.style(c.owner, 'font-size')) || 10 : 10;
       const lhRaw = connected ? $.style(c.owner, 'line-height') : '';
