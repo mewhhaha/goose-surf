@@ -1946,8 +1946,8 @@ const fastEditStyle = e => {
   return new EditStyle(e);
 };
 const commands = () => editCommands ??= new Function('document', 'getSelection', 'getComputedStyle', 'Node',
-  'isAtomicEditChild', 'richDeleteRange', K.ask('editing', {}).text)(
-    document, () => theSelection, fastEditStyle, Node, isAtomicEditChild, richDeleteRange);
+  'isAtomicEditChild', 'richDeleteRange', 'nodeIndex', K.ask('editing', {}).text)(
+    document, () => theSelection, fastEditStyle, Node, isAtomicEditChild, richDeleteRange, indexOf);
 // ------------------------------------------------------------- clipboard
 // What was copied last, as pairs of a type and its text. The number tells
 // a paste whether a listener copied something else in the meantime.
