@@ -64,8 +64,11 @@ fi
 build_phase "goose-to-wasm/ks-engine" "$goosew" src/ks_engine.goose \
   --target wasm-direct --wasm-memory64 --wasm-sparse-stacks --wasm-stack-reserve 2G \
   --wasm-bundled-host -O2 -o out/ks-engine.wasm
+# Compiling the module as one unit makes scripts, style and layout faster, for
+# about three seconds of build time. ks-serve gets slower that way, because its
+# most used runtime helper is then called instead of inlined.
 build_phase "wtime-aot/ks-engine" "$wtime/wtime-aot" out/ks-engine.wasm \
-  --backend x64 --target-cpu x86-64-v3 --host out/ks-linux-host.wasm -o out/ks-engine.new
+  --backend x64 --target-cpu x86-64-v3 --whole-program --host out/ks-linux-host.wasm -o out/ks-engine.new
 mv out/ks-engine.new out/ks-engine
 rm -f out/ks-engine.wasm
 
@@ -74,7 +77,7 @@ if [[ "${1:-}" != --browser ]]; then
     --target wasm-direct --wasm-memory64 --wasm-sparse-stacks --wasm-stack-reserve 256M \
     --wasm-bundled-host -O2 -o out/es.wasm
   build_phase "wtime-aot/es" "$wtime/wtime-aot" out/es.wasm \
-    --backend x64 --target-cpu x86-64-v3 -o out/es.new
+    --backend x64 --target-cpu x86-64-v3 --whole-program -o out/es.new
   mv out/es.new out/es
   rm -f out/es.wasm
 fi
