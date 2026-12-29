@@ -179,6 +179,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/transition-lists.mjs
           KS_HOST=out/ks-serve timeout 60s node test/transition-lists.mjs
+      - &many_variables
+        name: Check elements with many custom properties on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/many-variables.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/many-variables.mjs
       - &native_regressions
         name: Run regressions on the native host
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -284,6 +291,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/animation-frames.mjs
           KS_HOST=out/ks-serve timeout 60s node test/animation-frames.mjs
+      - &has_focus_restyles
+        name: Check insertions while :has() asks for the focus on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/has-focus-restyles.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/has-focus-restyles.mjs
       - &fragment_ranges
         name: Check ranges while fragments are emptied into the page on both hosts
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -1814,6 +1828,13 @@ jobs:
         run: |
           KS_HOST= timeout 120s node test/paint-only-changes.mjs
           KS_HOST=out/ks-serve timeout 120s node test/paint-only-changes.mjs
+      - &letter_paint
+        name: Check paint-only changes beside first letters on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/letter-paint.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/letter-paint.mjs
       - &decorations
         name: Compare the full decoration selection with the recorded baseline
         env:
@@ -2578,6 +2599,7 @@ jobs:
       - *listboxes
       - *modules
       - *paint_only_changes
+      - *letter_paint
       - *media
       - *private_file_bytes
       - *huge_replies
@@ -2613,6 +2635,7 @@ jobs:
       - *node_regressions
       - *transform_toggles
       - *transition_lists
+      - *many_variables
       - *native_regressions
       - *data_views
       - *typed_elements
@@ -2627,6 +2650,7 @@ jobs:
       - *event_paths
       - *observed_building
       - *animation_frames
+      - *has_focus_restyles
       - *fragment_ranges
       - *selection_depth
       - *hover_leaves

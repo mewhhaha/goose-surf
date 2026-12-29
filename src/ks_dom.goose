@@ -590,6 +590,24 @@ fn has_gate_active(es: const Es&) -> bool {
     if (m & 16) != 0 && es.targets.count > 0 { return true; }
     return false;
 }
+// Does n hold what has the focus, the pointer or a press, in shadow trees too?
+fn holds_gated(es: const Es&, n: i64) -> bool {
+    for at in [es.focus, es.hover, es.hover_also, es.pressed, es.pressed_also] {
+        var x = at;
+        while x >= 0 {
+            if x == n { return true; }
+            x = if es.nodes[x].parent >= 0 { es.nodes[x].parent as i64 } else { nd_host(es, x) };
+        }
+    }
+    return false;
+}
+// Can :has() of a state change because n comes or goes? Where it only names
+// the element that has the state, that one has to come or go with n.
+fn has_gate_moved(es: const Es&, n: i64) -> bool {
+    if !has_gate_active(es) { return false; }
+    return es.has_gate_any || es.has_gate_state || es.has_gate_struct || es.has_gate_wide || es.has_rel_sib ||
+        (es.has_gate_mask & 24) != 0 || es.forced_pseudo.count > 0 || es.nodes[n].name == A_SUMMARY || holds_gated(es, n);
+}
 fn has_subj_sees(es: Es&, n: i64) -> bool {
     if es.nodes[n].kind != NK_ELEMENT { return false; }
     if es.has_subj_feat.contains(es.nodes[n].name) { return true; }
@@ -895,7 +913,7 @@ fn touch_tree(es: Es&, parent: i64, n: i64, gone: bool) {
     if es.sx_auto_dir { touch_direction(es, parent); }
     if es.nodes[n].kind == NK_ELEMENT { mark_controls_moved(es, parent, n); }
     if es.sx_has > 0 && es.nodes[n].kind == NK_ELEMENT {
-        if has_gate_active(es) { es.sd_full = true; return; }
+        if has_gate_moved(es, n) { es.sd_full = true; return; }
         var seen = es.has_any || has_sees_under(es, n);
         if !seen && es.has_struct { var s = es.nodes[parent].first; while s >= 0 && !seen { seen = has_sees(es, s); s = es.nodes[s].next; } }
         if !seen && es.has_next {
