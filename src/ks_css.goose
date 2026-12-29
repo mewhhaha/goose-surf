@@ -7092,6 +7092,7 @@ fn style_partial(es: Es&, layout_synced: bool) {
     let m0 = es.css_moving.len;
     let e0 = es.css_easing.len;
     es.sd_inc = true;
+    alike_old = -1;
     po_track = layout_synced && !es.layout_struct_dirty && es.layout_ver >= 0 && es.root_box >= 0 &&
         es.remembered_sizes.len == 0 && es.vts.len == 0 && es.vt_caps.count == 0 && !es.cvd_on &&
         !es.realms[es.shown].layout_off && !es.paginating && !es.print;
@@ -7468,6 +7469,59 @@ fn letter_near(es: Es&, c: i64) -> bool {
     css_match_rules(es, c, atom(es, "first-letter"));
     return es.mlist.len > 0;
 }
+// Element c was styled again. When that says what its style `old` did, it keeps
+// that one: the boxes know their styles by number, so that nothing is new to them.
+fn style_put_back(es: Es&, c: i64, old: i64) {
+    let now = es.nodes[c].style;
+    if old < 0 || now < 0 || es.styles[now].parent < 0 || es.cq_used || es.any_parts || es.css_over.count > 0 && es.css_over.contains(c) { return; }
+    if style_alike(es, old, now) { es.nodes[c].style = old as i32; }
+}
+// Two styles of one node, both in use. `up`: those of the pseudo-elements in
+// them inherit from the styles themselves, which are alike.
+recursive fn style_alike(es: const Es&, old: i64, now: i64, up: bool = false) -> bool {
+    if old == now { return true; }
+    if old < 0 || now < 0 { return false; }
+    let a = es.styles[old];
+    let b = es.styles[now];
+    // Styles of other parts are looked up by number, and have their own rules.
+    if a.asked || b.asked || !up && a.parent != b.parent || a.node != b.node { return false; }
+    if a.combined != b.combined || a.parts != b.parts || a.cols != b.cols || a.broken != b.broken || a.deep != b.deep || a.fabs != b.fabs ||
+        a.was_inline != b.was_inline || a.own_color != b.own_color || a.ruby_flow != b.ruby_flow || a.has_intrinsic != b.has_intrinsic ||
+        a.has_own_kept != b.has_own_kept || a.kept_mask != b.kept_mask || a.dressed != b.dressed || a.math_depth != b.math_depth || a.math_flags != b.math_flags { return false; }
+    if a.feat_owner != b.feat_owner && (a.feat_owner != old || b.feat_owner != now) { return false; }
+    var left: i64 = a.vars;
+    var right: i64 = b.vars;
+    while left != right {
+        if left < 0 || right < 0 { return false; }
+        let x = es.cvars[left];
+        let y = es.cvars[right];
+        if x.name != y.name || x.how != y.how || x.lev != y.lev || x.taint != y.taint || x.unit_deps != y.unit_deps ||
+            x.image_taint != y.image_taint || x.scope != y.scope || !text_same(es, x.val, y.val) || !text_same(es, x.base, y.base) { return false; }
+        left = x.next;
+        right = y.next;
+    }
+    // Many elements in a row share their values, before and after.
+    if a.values != b.values && (a.values as i64 != alike_old || b.values as i64 != alike_now) {
+        for p in NX {
+            let x = es.cvals[a.values + p];
+            let y = es.cvals[b.values + p];
+            if !cv_same(es, x, y) || !text_same(es, x.source, y.source) { return false; }
+        }
+        alike_old = a.values;
+        alike_now = b.values;
+    }
+    if a.extra < 0 && b.extra < 0 { return true; }
+    let x = if a.extra >= 0 { es.style_ext[a.extra] } else { StyleExtra {} };
+    let y = if b.extra >= 0 { es.style_ext[b.extra] } else { StyleExtra {} };
+    // What ::before and ::after would be is also found only when asked for.
+    if x.full >= 0 || y.full >= 0 || x.underlying >= 0 || y.underlying >= 0 || x.destination >= 0 || y.destination >= 0 || x.leaving || y.leaving ||
+        x.bare_before >= 0 || x.bare_after >= 0 || y.bare_before >= 0 || y.bare_after >= 0 ||
+        x.alignment != y.alignment || x.line_source != y.line_source || x.try_priority != y.try_priority || x.zoom != y.zoom { return false; }
+    return style_alike(es, x.before, y.before, true) && style_alike(es, x.after, y.after, true) && style_alike(es, x.marker, y.marker, true) &&
+        style_alike(es, x.first_line, y.first_line, true) && style_alike(es, x.backdrop, y.backdrop, true) && style_alike(es, x.glyph, y.glyph, true);
+}
+var alike_old: i64 = -1;    // rows of computed values that were found to be the same
+var alike_now: i64 = -1;
 recursive fn style_branch(es: Es&, c: i64, forced: bool) {
     let orig_dirty = es.nodes[c].sdirty;
     let f = forced || orig_dirty != 0 || es.nodes[c].style < 0;
@@ -7503,7 +7557,9 @@ recursive fn style_branch(es: Es&, c: i64, forced: bool) {
                     }
                 }
             }
+            let moving = es.css_moving.len + es.css_easing.len;
             style_element(es, c);
+            if es.css_moving.len + es.css_easing.len == moving { style_put_back(es, c, old); }
             if es.nodes[c].sdirty == 0 { es.sd_nodes.push(c); }
             let nst2 = es.nodes[c].style;
             if (orig_dirty == 4 || orig_dirty == 5) && !forced && old >= 0 && nst2 >= 0 && styles_anim_self_only(es, old, nst2) {
@@ -9760,6 +9816,7 @@ recursive fn style_under(es: Es&, n: i64, parent: i64) {
         if es.any_placeholder && es.nodes[n].ns == 0 && (nm == A_TEXTAREA || es.has_field_sizing && nm == A_INPUT_TAG) {
             let ph = style_pseudo(es, st, n, A_PLACEHOLDER, true);
             es.style_pes.insert(st * 65536 + A_PLACEHOLDER, ph);
+            es.styles[st].asked = true;
         }
         if (es.any_marker || es.pseudo_motion && es.css_over.contains(motion_key(n, 3))) && list_display(s_kw(es, st, X_DISPLAY)) {
             let m = style_pseudo(es, st, n, atom(es, "marker"), false);
