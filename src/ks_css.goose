@@ -8315,9 +8315,53 @@ fn can_match_pseudo_content(es: Es&, n: i64, nm: i64, part: i64, any_flag: bool,
     return true;
 }
 
+// The class or the tag that an element must have for a compound to match it,
+// as the kinds 7 and 6 of css_index(), and which.
+recursive fn sel_own_key(es: const Es&, simples: i64, nsim: i64) -> i64, i64 {
+    var kind: i64 = 0;
+    var what: i64 = 0;
+    for k in nsim {
+        let at = simples + k * 5;
+        let sk = es.sel[at];
+        let a = es.sel[at + 1];
+        if sk == SK_CLASS { return 7, a; }
+        if sk == SK_TAG && kind == 0 && es.sel[at + 2] == a { kind = 6; what = a; }
+        if sk == SK_IS && es.sel[a] == 1 {
+            // `&` in a nested rule, for one
+            let c = es.sel[a + 1];
+            let ik, iw = sel_own_key(es, es.sel[c + 4], es.sel[c + 5]);
+            if ik > kind { kind = ik; what = iw; }
+        }
+    }
+    return kind, what;
+}
+// The same for the parent of what complex selector c matches. Siblings have the
+// same parent, so `.x > * ~ *` says it too, and so does `:where(.x > * ~ *)`.
+recursive fn sel_parent_key(es: const Es&, c: i64) -> i64, i64 {
+    let n = es.sel[c + 2];
+    for i in n {
+        let at = c + 3 + i * 3;
+        let comb = es.sel[at];
+        if comb == 's' || comb == 'p' { break; }
+        for k in es.sel[at + 2] {
+            let s = es.sel[at + 1] + k * 5;
+            if es.sel[s] != SK_IS || es.sel[es.sel[s + 1]] != 1 { continue; }
+            let kind, what = sel_parent_key(es, es.sel[es.sel[s + 1] + 1]);
+            if kind > 0 { return kind, what; }
+        }
+        if i + 1 >= n { break; }
+        if comb == '>' {
+            if sel_host_able(es, c, i + 1) { break; }
+            let kind, what = sel_own_key(es, es.sel[at + 4], es.sel[at + 5]);
+            return kind, what;
+        }
+        if comb != '+' && comb != '~' { break; }
+    }
+    return 0, 0;
+}
 // Sort the rules in effect by the id, class, tag, attribute or selective
-// pseudo-class their last compound asks for, so that an element need only
-// look at those it may match.
+// pseudo-class their last compound asks for, or else by the class or tag of
+// the parent, so that an element need only look at those it may match.
 fn css_index(es: Es&) {
     es.rule_stale = false;
     es.rule_first.clear();
@@ -8479,6 +8523,12 @@ fn css_index(es: Es&) {
             ar_fl = ar_fl | 1;
         }
         es.act[i].flags = ar_fl;
+        // The root of an @scope can be the host around a shadow tree, which isn't
+        // the parent of what's in it. In quirks mode classes have no one name.
+        if kind == 0 && r.scope < 0 && !es.doc_quirks {
+            let pk, pw = sel_parent_key(es, r.sel);
+            if pk > 0 { kind = pk; what = pw; }
+        }
         if kind == 0 && es.sel[r.sel + 2] >= 2 && es.sel[r.sel + 3] == '>' && !sel_host_able(es, r.sel, 1) {
             let s1 = es.sel[r.sel + 7];
             for k in es.sel[r.sel + 8] {
@@ -8869,6 +8919,13 @@ fn css_tree_cand(es: Es&, n: i64, pe: i64, mask: i64, tree: i64) {
         let p = es.nodes[n].parent;
         if p >= 0 && es.nodes[p].kind == NK_ELEMENT { css_tree_chain(es, tree, css_rule_key(pe, 6, es.nodes[p].name)); }
     }
+    if (mask & 128) != 0 {
+        let p = es.nodes[n].parent;
+        if p >= 0 && es.nodes[p].kind == NK_ELEMENT {
+            let c0, cn = node_classes(es, p);
+            for k in cn { css_tree_chain(es, tree, css_rule_key(pe, 7, es.cls_pool[c0 + k])); }
+        }
+    }
 }
 fn css_match_collect(es: Es&, n: i64, pe: i64) {
     if es.rule_stale { css_index(es); }
@@ -8981,6 +9038,13 @@ fn css_match_collect(es: Es&, n: i64, pe: i64) {
             if pe >= 0 || pe_ptag_only < 0 || pnm == pe_ptag_only {
                 css_candidates(es, css_rule_key(pe, 6, pnm));
             }
+        }
+    }
+    if (mask & 128) != 0 {
+        let p = es.nodes[n].parent;
+        if p >= 0 && es.nodes[p].kind == NK_ELEMENT {
+            let c0, cn = node_classes(es, p);
+            for k in cn { css_candidates(es, css_rule_key(pe, 7, es.cls_pool[c0 + k])); }
         }
     }
     if es.rule_cand.len == 0 && es.tree_first.count == 0 { return; }
