@@ -1547,24 +1547,37 @@ fn json_quote(es: Es&, s: i64) {
         }
         if i > from_ { es.jout.append(es.units[(st.start + from_)..(st.start + i)]); }
         if i >= st.len { break; }
-        let c = es.units[st.start + i] as i64;
-        if c == 34 { es.jout.push(92); es.jout.push(34); }
-        else if c == 92 { es.jout.push(92); es.jout.push(92); }
-        else if c == 8 { es.jout.push(92); es.jout.push(98); }
-        else if c == 12 { es.jout.push(92); es.jout.push(102); }
-        else if c == 10 { es.jout.push(92); es.jout.push(110); }
-        else if c == 13 { es.jout.push(92); es.jout.push(114); }
-        else if c == 9 { es.jout.push(92); es.jout.push(116); }
-        else if c < 32 || (c >= 0xD800 && c < 0xE000 && !paired_surrogate(es, s, i)) {
-            push_ascii(es.jout, "\\u");
-            let hex = "0123456789abcdef";
-            es.jout.push(hex[(c >> 12) & 15] as u16);
-            es.jout.push(hex[(c >> 8) & 15] as u16);
-            es.jout.push(hex[(c >> 4) & 15] as u16);
-            es.jout.push(hex[c & 15] as u16);
+        // Room for the next units at their longest. Text with much to escape,
+        // such as bytes, then costs no check for room at every unit.
+        let end = min(st.len, i + 64);
+        let from = es.jout.len;
+        es.jout.resize(from + (end - i) * 6, 0);
+        let out = es.jout[from..];
+        var n: i64 = 0;
+        while i < end {
+            let u = es.units[st.start + i];
+            if u >= 32 && u != 34 && u != 92 && (u < 0xD800 || u >= 0xE000 || paired_surrogate(es, s, i)) {
+                out[n] = u;
+                n += 1;
+            } else {
+                out[n] = 92;
+                let short: u16 = match u {
+                    34 => 34, 92 => 92, 8 => 98, 12 => 102, 10 => 110, 13 => 114, 9 => 116, _ => 0
+                };
+                if short != 0 { out[n + 1] = short; n += 2; }
+                else {
+                    let hex = "0123456789abcdef";
+                    out[n + 1] = 'u';
+                    out[n + 2] = hex[u >> 12];
+                    out[n + 3] = hex[(u >> 8) & 15];
+                    out[n + 4] = hex[(u >> 4) & 15];
+                    out[n + 5] = hex[u & 15];
+                    n += 6;
+                }
+            }
+            i += 1;
         }
-        else { es.jout.push(c as! u16); }
-        i += 1;
+        es.jout.resize(from + n);
     }
     es.jout.push(34);
 }
@@ -2040,7 +2053,8 @@ recursive fn native_global(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i
             var out: u16[>..] = [];
             var acc: i64 = 0;
             var bits: i64 = 0;
-            for i in es.strs[s].len {
+            let whole = base64_units(es, s, out);
+            for i in whole..es.strs[s].len {
                 let c = unit_at(es, s, i);
                 var d: i64 = -1;
                 if c >= 65 && c <= 90 { d = c - 65; }

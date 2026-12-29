@@ -680,6 +680,25 @@ fn base64_digit(c: u16, url: bool) -> i64 {
     if c == '/' { return 63; }
     return -1;
 }
+// The whole chunks at the start of a text, as one unit for each byte. Returns
+// the units read: up to the first that is no digit.
+fn base64_units(es: const Es&, s: i64, out: u16[>..]&) -> i64 {
+    let st = es.strs[s];
+    let text = es.units[st.start..st.start + st.len];
+    out.resize(text.len / 4 * 3, 0);
+    var n: i64 = 0;
+    while (n + 1) * 4 <= text.len {
+        let v = base64_digit(text[n * 4], false) << 18 | base64_digit(text[n * 4 + 1], false) << 12 |
+            base64_digit(text[n * 4 + 2], false) << 6 | base64_digit(text[n * 4 + 3], false);
+        if v < 0 { break; }
+        out[n * 3] = (v >> 16) as! u16;
+        out[n * 3 + 1] = ((v >> 8) & 255) as! u16;
+        out[n * 3 + 2] = (v & 255) as! u16;
+        n += 1;
+    }
+    out.resize(n * 3);
+    return n * 4;
+}
 fn hex_digit_of(c: u16) -> i64 {
     if c >= '0' && c <= '9' { return c as i64 - '0'; }
     let low = c | 32;
