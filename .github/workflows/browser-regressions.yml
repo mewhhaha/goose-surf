@@ -270,6 +270,13 @@ jobs:
         run: |
           KS_HOST= timeout 30s node test/lazy-patterns.mjs
           KS_HOST=out/ks-serve timeout 30s node test/lazy-patterns.mjs
+      - &long_repeats
+        name: Check repeated groups on long texts on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/long-repeats.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/long-repeats.mjs
       - &upstream
         name: Check out the pinned WPT runner
         id: wpt_runner
@@ -2375,6 +2382,7 @@ jobs:
       - *network_lists
       - *lato
       - *lazy_patterns
+      - *long_repeats
       - *counters
       - *control_watchers
       - *decorations

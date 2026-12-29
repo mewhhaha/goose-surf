@@ -1314,6 +1314,10 @@ struct JFrame {
     this_u: u64 = PV_UNDEF,
 }
 
+// What the matcher of regular expressions does after a part, and how it goes back.
+// The first field is a kind and an operand, see re_op.
+struct ReNext { op: i32, b: i32, c: i32, next: i32 }
+struct ReUndo { op: i32, pos: i32, k: i32, nexts: i32 }
 root struct Es {
     // Whether the last picture that was read is animated.
     img_moves: bool = false,
@@ -1542,7 +1546,9 @@ root struct Es {
     re_code: i32[>..] = [],
     re_progs: i32[>..] = [],
     re_caps: i64[>..] = [],
-    re_stack: i64[>..] = [],
+    re_next: ReNext[>..] = [],
+    re_undo: ReUndo[>..] = [],
+    re_large: bool = false, // the match needed much memory for its state
     re_s_start: i64 = 0,
     re_s_len: i64 = 0,
     re_end: i64 = -1,
@@ -1550,11 +1556,9 @@ root struct Es {
     re_back: bool = false,
     re_mods: i64 = 0,    // the flags in force where a pattern is being read
     re_steps: i64 = 0,
-    re_depth: i64 = 0,
+    re_step_limit: i64 = 0,
     re_ncap: i64 = 0,
     re_prog_cache: dictionary<u64, i64> = dictionary<u64, i64> {},
-    re_ends: i64[>..] = [],
-    re_saved: i64[>..] = [],
     // scratch stacks used with marks across re-entrant calls
     ktmp: i64[>..] = [],
     prop_before: i32[>..] = [], // see prop_previous

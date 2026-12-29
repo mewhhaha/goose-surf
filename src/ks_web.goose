@@ -10,6 +10,7 @@ import ks_sel;
 import ks_snap;
 import es_wasm_run;
 import ks_sandbox;
+import ks_discard;
 import os;
 
 // runPicture([id], file, base64, time, state): shows the frame of an animated picture for a time since its start, in milliseconds.
