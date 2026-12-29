@@ -2160,6 +2160,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/computed-reads.mjs
           KS_HOST=out/ks-serve timeout 60s node test/computed-reads.mjs
+      - &element_questions
+        name: Check what elements answer without their JavaScript on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/element-questions.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/element-questions.mjs
       - name: Baseline blended repaint and backdrop workloads (diagnostic)
         if: ${{ !cancelled() && steps.shell_setup.outcome == 'success' && ((github.event_name == 'workflow_dispatch' && inputs.runtime_benchmarks) || (github.event_name == 'push' && github.ref == 'refs/heads/main')) }}
         env:
@@ -2863,6 +2870,7 @@ jobs:
       - *dom_members
       - *isolated_members
       - *computed_reads
+      - *element_questions
       - *report_attempt
       - *send_report
 

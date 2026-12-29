@@ -1759,6 +1759,17 @@ fn kept_list(es: Es&, wrap: i64, name: const u8[:]) -> i64 {
     let list = val_unpack(es.props[p].v);
     return if list.k == VK_OBJ { list.r } else { -1 };
 }
+// The document of a node that isn't one, or -1 if only docOf in web/2-dom.js can tell.
+fn document_of(es: const Es&, n: i64) -> i64 {
+    let root = node_root(es, n);
+    if es.nodes[root].kind == NK_DOCUMENT { return root; }
+    // Templates and shadow trees have a host to ask, and nodes
+    // of other documents a note at the root of their tree.
+    let w = es.nodes[root].wrap;
+    if es.realms.len != 1 || es.nodes[root].kind == NK_FRAGMENT ||
+        (w >= 0 && (es.objs[w].count != 0 || es.objs[w].seed_idx >= 0)) { return -1; }
+    return es.doc;
+}
 // Members that only read the tree. The numbers are the places in the list
 // that 5-window.js gives to lowerDOM. False leaves the call to the JS body,
 // which has the errors and everything that is not decided here.
@@ -1805,14 +1816,15 @@ fn node_leaf(es: Es&, op: i64, base: i64, argc: i64) -> bool {
             while c >= 0 { count += 1; c = element_after(es, es.nodes[c].next); }
             r = v_int(count);
         },
-        32, 33 => { // documentElement, body
+        32, 33, 42 => { // documentElement, body, head
             if kind != NK_DOCUMENT { return false; }
             var e = element_after(es, es.nodes[n].first);
-            if op == 33 && e >= 0 {
+            if op != 32 && e >= 0 {
                 if es.nodes[e].ns != 0 || es.nodes[e].name != A_HTML { e = -1; }
                 else {
                     e = element_after(es, es.nodes[e].first);
-                    while e >= 0 && !(es.nodes[e].ns == 0 && (es.nodes[e].name == A_BODY || str_eq_ascii(es, es.nodes[e].name, "frameset"))) {
+                    let want = if op == 42 { atom(es, "head") } else { A_BODY };
+                    while e >= 0 && !(es.nodes[e].ns == 0 && (es.nodes[e].name == want || op == 33 && str_eq_ascii(es, es.nodes[e].name, "frameset"))) {
                         e = element_after(es, es.nodes[e].next);
                     }
                 }
@@ -1828,22 +1840,66 @@ fn node_leaf(es: Es&, op: i64, base: i64, argc: i64) -> bool {
         37 => { // ownerDocument
             if kind == 2 { return false; } // an attribute asks its element
             if kind != NK_DOCUMENT {
-                var root = node_root(es, n);
-                if es.nodes[root].kind != NK_DOCUMENT {
-                    // Templates and shadow trees have a host to ask, and nodes
-                    // of other documents a note at the root of their tree.
-                    let w = es.nodes[root].wrap;
-                    if es.realms.len != 1 || es.nodes[root].kind == NK_FRAGMENT ||
-                        (w >= 0 && (es.objs[w].count != 0 || es.objs[w].seed_idx >= 0)) { return false; }
-                    root = es.doc;
-                }
-                r = v_node(es, root);
+                let d = document_of(es, n);
+                if d < 0 { return false; }
+                r = v_node(es, d);
             }
         },
         41 => { // getElementById of a document
             let v = arg(es, base, argc, 0);
             if kind != NK_DOCUMENT || v.k != VK_STR { return false; }
             r = v_node(es, node_by_id(es, n, v.r));
+        },
+        43 => { // contains
+            let o = arg(es, base, argc, 0);
+            if o.k == VK_NULL { r = v_bool(false); }
+            else {
+                let c = node_of(es, o);
+                if c < 0 { return false; }
+                r = v_bool(node_contains(es, n, c));
+            }
+        },
+        44, 45 => { // nodeValue, textContent
+            var t = n;
+            if op == 45 && (kind == NK_ELEMENT || kind == NK_FRAGMENT) {
+                // Only text that is there already. The body puts together the rest.
+                t = es.nodes[n].first;
+                if t >= 0 && (es.nodes[t].next >= 0 || es.nodes[t].kind != NK_TEXT) { return false; }
+                if t < 0 { r = v_str(A_EMPTY); }
+            } else if kind != NK_TEXT && kind != NK_COMMENT {
+                if kind != NK_ELEMENT && kind != NK_FRAGMENT && kind != NK_DOCUMENT { return false; }
+                t = -1;
+            }
+            if t >= 0 { r = v_str(es.nodes[t].data); }
+        },
+        46, 47 => { // matches, closest
+            let v = arg(es, base, argc, 0);
+            // Class names fold in quirks mode, and each document has its own.
+            if kind != NK_ELEMENT || v.k != VK_STR || es.realms.len != 1 || document_of(es, n) != es.doc { return false; }
+            let l = sel_compile(es, v.r);
+            if l < 0 { return false; }
+            if op == 46 { r = v_bool(sel_list_match(es, n, l, n)); }
+            else {
+                var c = n;
+                while c >= 0 && es.nodes[c].kind == NK_ELEMENT && !sel_list_match(es, c, l, n) { c = es.nodes[c].parent; }
+                if c >= 0 && es.nodes[c].kind == NK_ELEMENT { r = v_node(es, c); }
+            }
+        },
+        48 => { // assignedSlot
+            if kind != NK_ELEMENT { return false; }
+            let p = es.nodes[n].parent;
+            if p >= 0 && nd_shadow(es, p) >= 0 { return false; }
+        },
+        49, 50 => { // scrollTop, scrollLeft
+            if kind != NK_ELEMENT || es.realms.len != 1 { return false; }
+            r = v_num(scrolled_by(es, n, op == 49));
+        },
+        51 => { // checkVisibility without options
+            let o = arg(es, base, argc, 0);
+            if kind != NK_ELEMENT || es.realms.len != 1 || o.k != VK_UNDEF && o.k != VK_NULL { return false; }
+            let shown = shows_boxes(es, n);
+            if shown < 0 { return false; }
+            r = v_bool(shown == 1);
         },
         _ => { return false; },
     }
@@ -2355,7 +2411,7 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
                 if dg.k == VK_OBJ && es.objs[dg.r].cls == OC_FUNC { es.dom_doc_getter = es.objs[dg.r].a as i32; }
             }
             if argc >= 13 {
-                for j in 0..min(32, argc - 12) {
+                for j in argc - 12 {
                     let gv = es.stack[ab + 12 + j];
                     if gv.k == VK_OBJ && es.objs[gv.r].cls == OC_FUNC { es.tmpl_tier[es.objs[gv.r].a] = (-12 - j) as i16; }
                 }
