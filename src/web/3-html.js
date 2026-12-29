@@ -1382,40 +1382,42 @@ const runKind = (n, visible, editing) => {
 // never expose a descendant of a nested shadow tree as an endpoint.
 const runCloses = n => $.shadow(n, false) || /^(audio|video|img|canvas|iframe|input)$/.test($.name(n));
 const textRun = (root = document, visible = false, editing = false) => {
-  const list = [], starts = new Map(), extents = new Map(), breaks = new Set([0]);
-  let text = '';
+  const list = [], starts = new Map(), extents = new Map(), breaks = new Set([0]), parts = [];
+  let size = 0;
+  // Joined at the end: adding to one string would copy all that came before.
+  const take = s => { parts.push(s); size += s.length; };
   const visit = n => {
     const d = runKind(n, visible, editing);
     if (!d) return;
-    starts.set(n, text.length);
-    if (d === 'text') { list.push({ n, at: text.length, len: $.data(n).length, text: true }); text += $.data(n); return; }
+    starts.set(n, size);
+    if (d === 'text') { const s = $.data(n); list.push({ n, at: size, len: s.length, text: true }); take(s); return; }
     if (d === 'atom') {
-      list.push({ n, at: text.length, len: 1, text: false, atom: true });
-      text += '\ufffc';
+      list.push({ n, at: size, len: 1, text: false, atom: true });
+      take('\ufffc');
       return;
     }
-    if ($.name(n) === 'br') { breaks.add(text.length); list.push({ n, at: text.length, len: 1, text: false }); text += '\n'; breaks.add(text.length); return; }
+    if ($.name(n) === 'br') { breaks.add(size); list.push({ n, at: size, len: 1, text: false }); take('\n'); breaks.add(size); return; }
     const line = !/^(inline|ruby|contents|none)/.test(d);
-    if (line) breaks.add(text.length);
-    const from = text.length;
+    if (line) breaks.add(size);
+    const from = size;
     // A caret stops on both sides of a table and of a rule.
     const beside = editing && (d === 'table' || $.name(n) === 'hr');
     if (beside) list.push({ n, at: from, len: 0, text: false, side: 0 });
     if (runCloses(n)) breaks.add(from);
     else for (let c = $.first(n); c; c = $.next(c)) visit(c);
-    if (line) breaks.add(text.length);
-    if (beside) list.push({ n, at: text.length, len: 0, text: false, side: 1 });
-    extents.set(n, [from, text.length]);
+    if (line) breaks.add(size);
+    if (beside) list.push({ n, at: size, len: 0, text: false, side: 1 });
+    extents.set(n, [from, size]);
   };
   if ($.kind(root) === 9) {
     if (root.documentElement && $.style(root.documentElement, 'display') !== 'none') visit(root.body || root.documentElement);
   } else {
     starts.set(root, 0);
     for (let c = $.first(root); c; c = $.next(c)) visit(c);
-    extents.set(root, [0, text.length]);
+    extents.set(root, [0, size]);
   }
-  breaks.add(text.length);
-  return { list, starts, extents, breaks, text };
+  breaks.add(size);
+  return { list, starts, extents, breaks, text: parts.join('') };
 };
 const runPlace = (run, n, o) => {
   if ($.kind(n) === 3) return run.starts.has(n) ? run.starts.get(n) + o : -1;
@@ -1423,6 +1425,30 @@ const runPlace = (run, n, o) => {
   if (kids[o] && run.starts.has(kids[o])) return run.starts.get(kids[o]);
   if (!run.starts.has(n)) return -1;
   return (run.extents.get(n) || [0, run.starts.get(n)])[1];
+};
+// Can the text of a document go on from element n, of kind d, to what is in it?
+const runOpens = (n, d) => d && d !== 'text' && d !== 'atom' && $.name(n) !== 'br' && !runCloses(n);
+// Does n have a part in textRun(root, true, editing)? Asks only what it is in.
+const runHolds = (root, n, editing) => {
+  let top = root;
+  if ($.kind(root) === 9) {
+    const all = root.documentElement;
+    if (!all || $.style(all, 'display') === 'none') return false;
+    top = root.body || all;
+  } else if (n === root) return true;
+  if (!runKind(n, true, editing)) return false;
+  for (let e = n; e !== top;) {
+    e = $.parent(e);
+    if (!e) return false;
+    if (e === root) return true;
+    if (!runOpens(e, runKind(e, true, editing))) return false;
+  }
+  return true;
+};
+// Does runPlace(textRun(root, true, editing), n, o) find a place?
+const runPlaced = (root, n, o, editing) => {
+  const kid = $.kind(n) === 3 ? null : $.kids(n, false)[o];
+  return !!kid && runHolds(root, kid, editing) || runHolds(root, n, editing);
 };
 const runPoint = (run, p, forward) => {
   let before = null, after = null, last = null;
@@ -1582,11 +1608,10 @@ const wordPoint = (root, n, o, forward, editing) => {
     if (n === root || !all || $.style(all, 'display') === 'none') return;
     top = root.body || all;
   }
-  const opens = (n, d) => d && d !== 'text' && d !== 'atom' && $.name(n) !== 'br' && !runCloses(n);
   const inText = $.kind(n) === 3;
   if (inText && !runKind(n, true, editing)) return;
   for (let e = inText ? $.parent(n) : n; e !== root; e = $.parent(e)) {
-    if (!e || !opens(e, runKind(e, true, editing))) return;
+    if (!e || !runOpens(e, runKind(e, true, editing))) return;
     if (e === top) break;
     if (e === root.documentElement) return;
   }
@@ -1612,7 +1637,7 @@ const wordPoint = (root, n, o, forward, editing) => {
   // Take in the next text, atom or line break on one side. Returns its length, or -1 at the end.
   const more = ahead => {
     for (let n; (n = ahead ? right : left);) {
-      const d = runKind(n, true, editing), open = opens(n, d);
+      const d = runKind(n, true, editing), open = runOpens(n, d);
       const next = open && (ahead ? $.first(n) : $.last(n)) || beside(n, ahead);
       if (ahead) right = next; else left = next;
       const s = d === 'text' ? $.data(n) : d === 'atom' ? '\ufffc' : d && $.name(n) === 'br' ? '\n' : null;
@@ -1715,16 +1740,27 @@ const editStep = (run, n, offset, p, forward, move) => {
     if (e.text) return;
   }
 };
+// A step over one ASCII character inside a text, where nothing beside the text
+// matters. Nothing if something might.
+const innerStep = (root, n, o, forward, editing) => {
+  if ($.kind(n) !== 3) return;
+  const s = $.data(n), over = forward ? o : o - 1, next = forward ? o + 1 : o - 2;
+  // Blanks beside each other can show as one.
+  if (over < 0 || next < 0 || next >= s.length || !(s.charCodeAt(over) < 128) || !(s.charCodeAt(next) < 128) || s[over] === '\r' || s[next] === '\r') return;
+  const blank = i => /[\t\n\f\r ]/.test(s.charAt(i));
+  if (blank(over) && (over === 0 || blank(over - 1) || blank(over + 1))) return;
+  if (runHolds(root, n, editing)) return [n, forward ? o + 1 : o - 1];
+};
 // Keep the inline coordinate when crossing a short line or a margin.
 // In vertical writing the next line is to the left or right.
-const lineStep = (run, c, inline, forward, root, mode, paragraph) => {
+const lineStep = (within, editing, c, inline, forward, root, mode, run, paragraph) => {
   const block = mode === 'horizontal-tb' ? 1 : 0;
   const size = block + 2;
   const sign = (forward ? 1 : -1) * (mode.endsWith('-rl') ? -1 : 1);
   const mid = r => r[block] + r[size] / 2;
   const hit = pos => {
     const at = block ? $.caretAt(inline, pos, root) : $.caretAt(pos, inline, root);
-    if (!at || !run.starts.has(at[0])) return;
+    if (!at || !runHolds(within, at[0], editing)) return;
     const rect = caretPlace(at[0], at[1]);
     if (rect && rect[block] <= pos && pos < rect[block] + rect[size]) return at;
     // At a soft wrap one DOM offset has two visual positions. A collapsed
@@ -1737,11 +1773,23 @@ const lineStep = (run, c, inline, forward, root, mode, paragraph) => {
   if (!paragraph) {
     const direct = hit(mid(c) + sign * c[size]);
     if (direct) return direct;
+    // The nearest first. More of them only if none of those has a part in the text.
+    for (let most = 16;; most *= 8) {
+      const near = $.linesBeyond(within, !!block, mid(c), sign, c[size] / 2, most);
+      for (let i = 0; i < near.length; i += 2) {
+        const n = near[i];
+        if (!runHolds(within, n, editing)) continue;
+        const d = runKind(n, true, editing), text = d === 'text';
+        if (!text && (d === 'atom' || $.name(n) !== 'br' && !(editing && (d === 'table' || $.name(n) === 'hr')))) continue;
+        return (text && hit(near[i + 1])) || [text ? n : $.parent(n), text ? 0 : indexOf(n)];
+      }
+      if (near.length < most * 2) return;
+    }
   }
   // Restrict paragraph motion to the line beyond a hard break.
   let nearest = Infinity, target;
   for (const e of run.list) {
-    if (e.atom || (paragraph && !paragraph(e))) continue;
+    if (e.atom || !paragraph(e)) continue;
     const rects = e.text ? $.rangeRect(e.n, 0, e.len) : $.rects(e.n);
     for (const r of rects) {
       const distance = (mid(r) - mid(c)) * sign;
@@ -1833,10 +1881,15 @@ class Selection {
     const host = K.richHost(fn);
     const steps = host ? true : by === 'character' && 'reading';
     let point = by === 'word' && wordPoint(host || $.root(fn), fn, fo, forward, steps) || null, inlinePosition = null;
-    const run = point ? null : textRun(host || $.root(fn), true, steps);
-    let p = point ? 0 : runPlace(run, fn, fo);
+    const within = host || $.root(fn), sides = alter === 'move' && !now.collapsed && by === 'character';
+    if (by === 'character' && !sides) point = innerStep(within, fn, fo, forward, steps) || null;
+    // The text of all the document, if a step has to know it.
+    let run = null, p = 0;
+    const read = () => { run = textRun(within, true, steps); p = runPlace(run, fn, fo); };
+    if (sides || by === 'line') { if (!runPlaced(within, fn, fo, steps)) return; }
+    else if (!point) read();
     if (p < 0) return;
-    if (alter === 'move' && !now.collapsed && by === 'character') { point = forward ? [now.endContainer, now.endOffset] : [now.startContainer, now.startOffset]; }
+    if (sides) { point = forward ? [now.endContainer, now.endOffset] : [now.startContainer, now.startOffset]; }
     else if (by === 'line' || by === 'paragraph') {
       const c = caretPlace(fn, fo);
       const root = K.richHost(fn) || document.documentElement;
@@ -1851,12 +1904,12 @@ class Selection {
           const boundary = forward ? cut[0] : cut[cut.length - 1];
           paragraph = item => item.text && (forward ? item.at >= boundary : item.at + item.len <= boundary);
         }
-        point = lineStep(run, c, inlinePosition, forward, root, mode, paragraph);
+        point = lineStep(within, steps, c, inlinePosition, forward, root, mode, run, paragraph);
       }
-      if (!point) p = forward ? run.text.length : 0;
+      if (!point) { if (!run) read(); p = forward ? run.text.length : 0; }
     } else if (by === 'documentboundary') p = forward ? run.text.length : 0;
     else if (by === 'character') {
-      point = editStep(run, fn, fo, p, forward, alter === 'move');
+      if (!point) point = editStep(run, fn, fo, p, forward, alter === 'move');
       if (!point) {
         if (forward) p = skipCollapsed(run, p, 1);
         const from = p;
