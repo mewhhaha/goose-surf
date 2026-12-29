@@ -314,6 +314,63 @@ root struct Ps {
     allow_using: bool = false,
 }
 
+var shared_ps = Ps {};
+
+fn ps_reset(p: Ps&, collect_literals: bool, base: i64) {
+    p.collect_literals = collect_literals;
+    p.module = false;
+    p.tla = false;
+    p.reqs.clear();
+    p.imps.clear();
+    p.exps.clear();
+    p.s.clear();
+    p.base = base;
+    p.pos = 0;
+    p.tok = Tok {};
+    p.prev_end = 0;
+    p.nodes.clear();
+    p.numbers.clear();
+    p.lists.clear();
+    p.stk.clear();
+    p.funcs.clear();
+    p.err = false;
+    p.err_msg.clear();
+    p.err_pos = 0;
+    p.in_func_flags = 0;
+    p.fn_scan = 0;
+    p.strict = false;
+    p.ub.clear();
+    p.raw.clear();
+    p.num_buf.clear();
+    p.tdepths.clear();
+    p.no_in = false;
+    p.allow_using = false;
+}
+
+fn ps_release(p: Ps&) {
+    if p.s.len > 65536 || p.nodes.len > 4096 || p.funcs.len > 512 {
+        p.s = [];
+        p.nodes = [];
+        p.numbers = [];
+        p.lists = [];
+        p.stk = [];
+        p.funcs = [];
+        p.reqs = [];
+        p.imps = [];
+        p.exps = [];
+        p.err_msg = [];
+        p.ub = [];
+        p.raw = [];
+        p.num_buf = [];
+        p.tdepths = [];
+    } else {
+        p.s.clear();
+        p.nodes.clear();
+        p.lists.clear();
+        p.funcs.clear();
+    }
+}
+
 // Byte classification table for fast lexer dispatch:
 // bit 0 (1): ASCII id_part (a-z A-Z 0-9 _ $)
 // bit 1 (2): ASCII id_start (a-z A-Z _ $)

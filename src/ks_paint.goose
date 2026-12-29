@@ -11672,11 +11672,13 @@ recursive fn cdp_screenshot(es: Es&, id: i64, p: Val, caret: Val) {
     es.zout.clear();
     es.cv_cov.clear();
     es.acc.clear();
+    es.sh_buf.clear();
+    es.sh_tmp.clear();
     es.frame_direct = false;
     if !es.frame_ready { es.fb.clear(); }
     // Reclaim commit + first-capture scratch + pool buffers once per document
     // (after replying to the client), and whenever large scratch drops >= 8 MiB.
-    if (es.doc >= 0 && es.doc != es.trimmed_doc && es.capture_peak >= 4194304) || es.capture_peak - es.fb.len >= 8388608 {
+    if (es.doc >= 0 && es.doc != es.trimmed_doc && es.capture_peak >= 2097152) || es.capture_peak - es.fb.len >= 8388608 {
         if es.doc >= 0 { es.trimmed_doc = es.doc; }
         if es.hp_stack.len == 0 {
             es.hp_vb.clear(); es.hp_nb.clear(); es.hp_an.clear(); es.hp_av.clear();

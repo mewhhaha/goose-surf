@@ -40,6 +40,7 @@ fn ks_sandbox_fail(message: const u8[:]) {
 }
 
 var ks_landlock_fd: i64 = -1;
+var ks_seccomp_rules: u64[>..] = [];
 const LL_ALL: i64 = (1 << 13) - 1;
 const LL_READ_FILE: i64 = 1 << 2;
 const LL_READ_DIR: i64 = 1 << 3;
@@ -65,20 +66,21 @@ fn ks_sandbox_prepare(assets_dir: const u8[:]) {
     ks_landlock_path("/dev/urandom", LL_READ_FILE);
     ks_landlock_path("/usr/share/fonts", LL_READ_FILE, true);
     ks_landlock_path("/usr/local/share/fonts", LL_READ_FILE, true);
+    ks_build_page_filter();
 }
 
-fn ks_page_filter() {
+fn ks_build_page_filter() {
+    if ks_seccomp_rules.len > 0 { return; }
     let load = 0x20; // BPF_LD | BPF_W | BPF_ABS
     let jeq = 0x15;
     let jset = 0x45;
     let allow = ks_linux::bpf_stmt(6, 0x7fff0000);
     let refuse = ks_linux::bpf_stmt(6, 0x00050001); // SECCOMP_RET_ERRNO | EPERM
     let arg2 = ks_linux::bpf_stmt(load, 32); // low word of seccomp_data.args[2]
-    var rules: u64[>..] = [];
-    rules.push(ks_linux::bpf_stmt(load, 4)); // arch
-    rules.push(ks_linux::bpf_jump(jeq, 0xc000003e, 1, 0)); // AUDIT_ARCH_X86_64
-    rules.push(ks_linux::bpf_stmt(6, 0x80000000)); // KILL_PROCESS
-    rules.push(ks_linux::bpf_stmt(load, 0)); // syscall number
+    ks_seccomp_rules.push(ks_linux::bpf_stmt(load, 4)); // arch
+    ks_seccomp_rules.push(ks_linux::bpf_jump(jeq, 0xc000003e, 1, 0)); // AUDIT_ARCH_X86_64
+    ks_seccomp_rules.push(ks_linux::bpf_stmt(6, 0x80000000)); // KILL_PROCESS
+    ks_seccomp_rules.push(ks_linux::bpf_stmt(load, 0)); // syscall number
     let calls: i64[27] = [
         0, 1, 20, 19, 3, 8, 5, 262, // read, write, writev, readv, close, lseek, fstat, newfstatat
         11, 25, 28, 12, 202,        // munmap, mremap, madvise, brk, futex
@@ -88,25 +90,29 @@ fn ks_page_filter() {
         60, 231                     // exit, exit_group
     ];
     for nr in calls {
-        rules.push(ks_linux::bpf_jump(jeq, nr, 0, 1));
-        rules.push(allow);
+        ks_seccomp_rules.push(ks_linux::bpf_jump(jeq, nr, 0, 1));
+        ks_seccomp_rules.push(allow);
     }
     let writes = ks_linux::O_WRONLY | ks_linux::O_RDWR | ks_linux::O_CREAT | ks_linux::O_TRUNC;
-    rules.push(ks_linux::bpf_jump(jeq, 257, 0, 4)); // openat
-    rules.push(arg2);
-    rules.push(ks_linux::bpf_jump(jset, writes, 1, 0));
-    rules.push(allow);
-    rules.push(refuse);
+    ks_seccomp_rules.push(ks_linux::bpf_jump(jeq, 257, 0, 4)); // openat
+    ks_seccomp_rules.push(arg2);
+    ks_seccomp_rules.push(ks_linux::bpf_jump(jset, writes, 1, 0));
+    ks_seccomp_rules.push(allow);
+    ks_seccomp_rules.push(refuse);
 
     // mmap and mprotect may never grant write and execute together.
-    rules.push(ks_linux::bpf_jump(jeq, 9, 1, 0));
-    rules.push(ks_linux::bpf_jump(jeq, 10, 0, 4));
-    rules.push(arg2);
-    rules.push(ks_linux::bpf_jump(jset, 4, 0, 1)); // PROT_EXEC
-    rules.push(ks_linux::bpf_jump(jset, 2, 1, 0)); // PROT_WRITE
-    rules.push(allow);
-    rules.push(refuse);
-    if ks_linux::seccomp_filter(rules[..]) != 0 { ks_sandbox_fail("seccomp"); }
+    ks_seccomp_rules.push(ks_linux::bpf_jump(jeq, 9, 1, 0));
+    ks_seccomp_rules.push(ks_linux::bpf_jump(jeq, 10, 0, 4));
+    ks_seccomp_rules.push(arg2);
+    ks_seccomp_rules.push(ks_linux::bpf_jump(jset, 4, 0, 1)); // PROT_EXEC
+    ks_seccomp_rules.push(ks_linux::bpf_jump(jset, 2, 1, 0)); // PROT_WRITE
+    ks_seccomp_rules.push(allow);
+    ks_seccomp_rules.push(refuse);
+}
+
+fn ks_page_filter() {
+    ks_build_page_filter();
+    if ks_linux::seccomp_filter(ks_seccomp_rules[..]) != 0 { ks_sandbox_fail("seccomp"); }
 }
 
 fn ks_confine(assets_dir: const u8[:]) {
@@ -250,11 +256,31 @@ fn ks_start_page(to: i64, factory_pid: i64) {
     if ks_linux::dup2(to, 0) < 0 || ks_linux::dup2(to, 1) < 0 { ks_linux::exit(70); }
     let _ = ks_linux::close(to);
     ks_linux::stdin_reset();
-    var greeting: u8[>..] = [];
-    greeting.append("{\"pid\":");
-    format_int(greeting, ks_linux::getpid());
-    greeting.append("}\n");
-    if !ks_linux::write_all(1, greeting[..]) { ks_linux::exit(70); }
+    var greeting: u8[32] = [0; 32];
+    greeting[0] = '{'; greeting[1] = '"'; greeting[2] = 'p'; greeting[3] = 'i'; greeting[4] = 'd'; greeting[5] = '"'; greeting[6] = ':';
+    var digits: u8[20] = [0; 20];
+    var nd: i64 = 0;
+    var pid_v = ks_linux::getpid();
+    if pid_v <= 0 {
+        digits[0] = '0';
+        nd = 1;
+    } else {
+        while pid_v > 0 && nd < 20 {
+            digits[nd] = ('0' as i64 + (pid_v % 10)) as! u8;
+            pid_v /= 10;
+            nd += 1;
+        }
+    }
+    var gpos: i64 = 7;
+    var k = nd - 1;
+    while k >= 0 {
+        greeting[gpos] = digits[k];
+        gpos += 1;
+        k -= 1;
+    }
+    greeting[gpos] = '}';
+    greeting[gpos + 1] = '\n';
+    if !ks_linux::write_all(1, greeting[..gpos + 2]) { ks_linux::exit(70); }
     ks_confine(ks_factory_assets[..]);
 }
 
