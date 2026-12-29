@@ -1551,6 +1551,133 @@ fn edit_log_active(es: Es&, w: i64, ws: i64) -> bool {
     }
     return true;
 }
+// Places in domWatch (web/5-window.js) with what computed styles are made of.
+const WATCH_MOTION: i64 = 9;
+const WATCH_STYLE_PROTO: i64 = 10;
+const WATCH_STYLE_PROXY: i64 = 11;
+const WATCH_STYLE_OF: i64 = 12;
+const WATCH_STYLE_PART: i64 = 16; // then 'before' and 'after'
+const WATCH_STYLES: i64 = 22;
+// Where the values of domWatch are in es.els, or -1.
+fn watch_values(es: const Es&, w: i64) -> i64 {
+    if w < 0 || es.objs[w].el_len <= WATCH_STYLES || es.objs[w].el_cap < es.objs[w].el_len { return -1; }
+    return es.objs[w].el_start;
+}
+// Computed styles. What getComputedStyle returns is a proxy of the prelude's
+// (styleProxy in web/2-c-css-style.js). Its target says which element it is of,
+// and gets the rest of its data once something asks the JavaScript.
+fn style_leaf(es: Es&, op: i64, base: i64, argc: i64) -> bool {
+    let w = if es.realms.len == 1 { watch_values(es, es.dom_watch) } else { -1 };
+    if w < 0 { return false; }
+    let this = es.stack[base - 1];
+    let a0 = arg(es, base, argc, 0);
+    if op == 35 { // getPropertyValue
+        if this.k != VK_OBJ || a0.k != VK_STR { return false; }
+        let v, known = computed_of(es, w, this.r, a0, true);
+        if !known { return false; }
+        es.stack[base - 2] = v;
+        es.sp = base - 1;
+        return true;
+    }
+    if this.k != VK_UNDEF && this.k != VK_NULL && !(this.k == VK_OBJ && (this.r == es.realms[0].global || es.fp > 0 && this.r == realm_this(es, es.frames[es.fp - 1].world))) { return false; }
+    let n = node_of(es, a0);
+    if n < 0 || es.nodes[n].kind != NK_ELEMENT { return false; }
+    let pseudo = arg(es, base, argc, 1);
+    var part = v_undef();
+    if pseudo.k == VK_STR {
+        if str_eq_ascii(es, pseudo.r, "::before") || str_eq_ascii(es, pseudo.r, ":before") { part = val_unpack(es.els[w + WATCH_STYLE_PART + 1]); }
+        else if str_eq_ascii(es, pseudo.r, "::after") || str_eq_ascii(es, pseudo.r, ":after") { part = val_unpack(es.els[w + WATCH_STYLE_PART + 2]); }
+        else if es.strs[pseudo.r].len > 0 { return false; }
+    } else if pseudo.k != VK_UNDEF && pseudo.k != VK_NULL { return false; }
+    let proto = val_unpack(es.els[w + WATCH_STYLE_PROTO]).r as i64;
+    let handler = val_unpack(es.els[w + WATCH_STYLE_PROXY]).r as i64;
+    let element = -(val_unpack(es.els[w + WATCH_STYLE_OF]).r as i64) - 1;
+    let part_key = -(val_unpack(es.els[w + WATCH_STYLE_PART]).r as i64) - 1;
+    let target = obj_new(es, proto, OC_PLAIN);
+    add_prop(es, target, element, a0, PF_HIDDEN);
+    if part.k == VK_STR { add_prop(es, target, part_key, part, PF_HIDDEN); }
+    let style = obj_new(es, proto, OC_PROXY);
+    es.objs[style].a = target;
+    es.objs[style].b = handler;
+    es.stack[base - 2] = v_obj(style);
+    es.sp = base - 1;
+    return true;
+}
+// A property of a computed style that its proxy is asked for.
+fn host_style_get(es: Es&, p: i64, key: i64) -> Val, bool {
+    if key_is_sym(key) || es.realms.len != 1 { return v_undef(), false; }
+    let w = watch_values(es, es.dom_watch);
+    if w < 0 { return v_undef(), false; }
+    let handler = val_unpack(es.els[w + WATCH_STYLE_PROXY]);
+    if handler.k != VK_OBJ || handler.r as i64 != es.objs[p].b as i64 { return v_undef(), false; }
+    // Its methods, and whatever the page has put in the way.
+    var o: i64 = es.objs[p].a;
+    while o >= 0 {
+        if es.kept_any { o = kept_view(es, o); }
+        if es.objs[o].cls != OC_PLAIN { return v_undef(), false; }
+        let at = own_prop(es, o, key);
+        if at >= 0 { return val_unpack(es.props[at].v), (es.props[at].flags & PF_ACCESSOR) == 0; }
+        o = es.objs[o].proto;
+    }
+    return computed_of(es, w, p, v_str(key), false);
+}
+fn mentions_display(es: Es&, text: i64) -> bool {
+    let want = "display";
+    var at: i64 = 0;
+    for c in str_units(es, text) {
+        let low = if c >= 'A' && c <= 'Z' { c + 32 } else { c };
+        at = if low == want[at] { at + 1 } else if low == 'd' { 1 } else { 0 };
+        if at == want.len { return true; }
+    }
+    return false;
+}
+// The value of a property of a computed style, by its name in CSS or, unless
+// `css`, in script. False leaves it to the JavaScript. The prelude lists in
+// domWatch which names it answers with what layout says, see `direct` there.
+recursive fn computed_of(es: Es&, w: i64, p: i64, name: Val, css: bool) -> Val, bool {
+    let no = v_undef();
+    if es.objs[p].cls != OC_PROXY || es.objs[p].b as i64 != val_unpack(es.els[w + WATCH_STYLE_PROXY]).r as i64 { return no, false; }
+    let names = val_unpack(es.els[w + WATCH_STYLES]);
+    if names.k != VK_OBJ { return no, false; }
+    let e = map_find(es, es.objs[names.r].a, name);
+    if e < 0 { return no, false; }
+    let prop = val_unpack(es.mapents[e].v);
+    if css && !str_eq(es, prop.r, name.r) { return no, false; }
+    // Animations may have to start or go on first, see motionCheck.
+    let seen = val_unpack(es.els[w + WATCH_MOTION]);
+    if seen.k != VK_NUM || seen.n != max(es.render_all, es.render_tree) as f64 { return no, false; }
+    let target: i64 = es.objs[p].a;
+    let of = own_prop(es, target, -(val_unpack(es.els[w + WATCH_STYLE_OF]).r as i64) - 1);
+    if of < 0 { return no, false; }
+    let element = val_unpack(es.props[of].v);
+    let id = dict_or(es.css_ids, intern(es, prop.r), -1);
+    let part = own_prop(es, target, -(val_unpack(es.els[w + WATCH_STYLE_PART]).r as i64) - 1);
+    if part >= 0 {
+        // Few elements have the pseudo-element that a script asks about.
+        let asked = if id == X_CONTENT { prop } else { v_str(es.css_names[X_DISPLAY]) };
+        let said, _ = native_layout(es, 1452, element, asked, val_unpack(es.props[part].v));
+        return said, es.strs[said.r].len == 0 || said.r as i64 == W_NONE && id == X_CONTENT;
+    }
+    let value, _ = native_layout(es, 1452, element, prop, no);
+    let text: i64 = value.r;
+    if es.strs[text].len == 0 { return value, true; }
+    let n = node_of(es, element);
+    if id == X_DISPLAY || id == X_CURSOR || id == X_CONTENT {
+        // Layout keeps less than all of some values. Others say what they mean.
+        let st: i64 = es.nodes[n].style;
+        if sv(es, st, id).k != CV_KW || str_units(es, text)[0] == '-' { return no, false; }
+        if id == X_DISPLAY {
+            let own_text = attr_get(es, n, atom(es, "style"));
+            if es.nodes[n].ns == 2 || own_text >= 0 && mentions_display(es, own_text) { return no, false; }
+            let written: i64[2] = [es.css_names[X_DISPLAY] as i64, atom(es, "all")];
+            let hit, _ = style_kept(es, es.cvars[..], es.styles[..], st, written[..], false, false);
+            if hit >= 0 { return no, false; }
+        }
+        return value, true;
+    }
+    for c in str_units(es, text) { if c == '%' { return no, false; } }
+    return value, !str_starts_ascii(es, text, "calc-size(");
+}
 // Only original prelude templates can reach this tier. Method lookup and
 // argument evaluation have already run. A guard miss resumes at the JS
 // entry point without invoking any getter or mutating the tree.
@@ -1835,6 +1962,7 @@ fn host_leaf(es: Es&, op: i64, base: i64, argc: i64) -> bool {
         }
         return false;
     }
+    if op == 34 || op == 35 { return style_leaf(es, op, base, argc); }
     if op == 9 || op >= 19 { return false; } // guarded in scan_items, host_get, or JS prelude
     let w = es.dom_watch;
     if w < 0 || es.realms.len != 1 || es.objs[w].el_len < 6 || es.objs[w].el_cap < 6 { return false; }

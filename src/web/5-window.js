@@ -24,13 +24,14 @@ onHandlers(G.HTMLBodyElement.prototype, WINDOW_EVENTS);
 // DOM method. The collector compacts ranges and iterators in place
 // after tracing their owning wrappers and any current selection.
 // The last flags say an ID write may retarget a custom form control, and
-// whether any element has an XML namespace prefix.
+// whether any element has an XML namespace prefix. The last entry has the names
+// of computed styles that the host reads itself.
 const domWatch = K.domWatch = [
   observers, ranges, iterators, customs, !!K.scoped, false, false,
   watches.flags, watches.names && watches.names.size > 0 ? [...watches.names] : null, -1,
   K.cssStylePropsProto, K.cssStyleProxy, K.cssCsElSym, CSSStyleDeclaration.prototype.getPropertyValue,
   NodeList.prototype, HTMLCollection.prototype, K.cssCsPeSym, 'before', 'after', K.domCacheSym, false,
-  treeState,
+  treeState, K.directStyles,
 ];
 watches.doms.add(domWatch);
 let document = $.document();
