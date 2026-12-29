@@ -2239,8 +2239,13 @@ fn fill_width(es: const Es&, b: i64, cbw: f64) -> f64 {
 fn fill_height(es: const Es&, b: i64, cbh: f64) -> f64 {
     let e = sizing_vedge(es, b);
     if es.fill_box == b && es.fill_h >= 0.0 { return max(es.fill_h, e); }
-    var above = bx_mt(es, b);
-    var below = bx_mb(es, b);
+    let open_t, open_b = fill_open(es, b);
+    return max(cbh - (if open_t { 0.0 } else { bx_mt(es, b) }) - (if open_b { 0.0 } else { bx_mb(es, b) }), e);
+}
+// Can the margins above and below b meet those of the block it is in?
+fn fill_open(es: const Es&, b: i64) -> bool, bool {
+    var above = false;
+    var below = false;
     if es.boxes[b].out == 0 && !es.boxes[b].inl {
         var p = es.boxes[b].parent;
         while p >= 0 && es.boxes[p].kind == BX_BLOCK && !es.boxes[p].inl &&
@@ -2250,11 +2255,23 @@ fn fill_height(es: const Es&, b: i64, cbh: f64) -> f64 {
             let against = es.axis_box >= 0 && es.boxes[p].st >= 0 && (writing_axis(aligned_mode(es, p)) > 0) != es.axis_lr;
             let open_t = bx_bt(es, p) + bx_pt(es, p) == 0.0;
             let open_b = bx_bb(es, p) + bx_pb(es, p) == 0.0;
-            if if against { open_b } else { open_t } { above = 0.0; }
-            if if against { open_t } else { open_b } { below = 0.0; }
+            if if against { open_b } else { open_t } { above = true; }
+            if if against { open_t } else { open_b } { below = true; }
         }
     }
-    return max(cbh - above - below, e);
+    return above, below;
+}
+// What a height that fills its container goes by in the box around b.
+fn fill_around(es: const Es&, b: i64) -> u8 {
+    let st = es.boxes[b].st;
+    var fills = false;
+    for p in [X_HEIGHT, X_MIN_HEIGHT, X_MAX_HEIGHT] {
+        let v = sv(es, st, p);
+        fills = fills || fills_up(s_kw(es, st, p)) || v.k == CV_SIZE && v.b as i64 == W_STRETCH;
+    }
+    if !fills { return 0; }
+    let above, below = fill_open(es, b);
+    return (if above { 1 } else { 0 }) + (if below { 2 } else { 0 });
 }
 // A legend displaces the content origin, but is not part of the
 // authored border. Its space comes out of a definite content height.
@@ -4346,7 +4363,7 @@ recursive fn lay(es: Es&, b: i64, bw: f64, bh: f64, cbh: f64) {
     if es.storing { lay_apart(es, es.boxes[b].parent); }
     if kept {
         let x = es.boxes[b];
-        memo = LayMemo { known: x.known, turn: if es.axis_box < 0 { if bfc { 0 } else { FLOW_TURN } } else { (if es.axis_lr { 2 } else { 1 }) + (if es.axis_sideways { 2 } else { 0 }) }, zero: es.zero_cell >= 0, bw: bw, bh: bh, cbh: cbh, ih: es.ih, edges: if x.edges >= 0 { es.b_edges[x.edges] } else { BoxEdges {} } };
+        memo = LayMemo { known: x.known, around: fill_around(es, b), turn: if es.axis_box < 0 { if bfc { 0 } else { FLOW_TURN } } else { (if es.axis_lr { 2 } else { 1 }) + (if es.axis_sideways { 2 } else { 0 }) }, zero: es.zero_cell >= 0, bw: bw, bh: bh, cbh: cbh, ih: es.ih, edges: if x.edges >= 0 { es.b_edges[x.edges] } else { BoxEdges {} } };
         if es.lay_paying != b && (again || es.keeping) && lay_known(es, b, memo, again, stored) { return; }
     }
     es.boxes[b].owed = false;
@@ -4441,7 +4458,7 @@ fn lay_known(es: Es&, b: i64, want: const LayMemo&, again: bool, before: bool) -
     var tries: i64 = 0;
     while at >= 0 && tries < 64 {
         let m = es.lay_memos[at];
-        if (if at >= es.lay_pass0 { again } else { before }) && m.bw == want.bw && m.bh == want.bh && m.cbh == want.cbh && m.ih == want.ih && m.known == want.known && m.turn == want.turn && m.zero == want.zero && same_edges(m.edges, want.edges) {
+        if (if at >= es.lay_pass0 { again } else { before }) && m.bw == want.bw && m.bh == want.bh && m.cbh == want.cbh && m.ih == want.ih && m.known == want.known && m.around == want.around && m.turn == want.turn && m.zero == want.zero && same_edges(m.edges, want.edges) {
             es.boxes[b].w = m.bw; es.boxes[b].h = m.h;
             bx_set_b0(es, b, m.b0); bx_set_b1(es, b, m.b1); bx_set_mbos(es, b, m.mbo, m.mb_neg); bx_set_cdy(es, b, m.cdy); bx_set_cont(es, b, m.cont);
             bx_set_lw(es, b, m.bw); bx_set_lh(es, b, m.bh); bx_set_lc(es, b, m.cbh);
