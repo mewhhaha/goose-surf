@@ -2784,7 +2784,8 @@ fn jit_run_num(
                 if ua < PV_TAG && ub < PV_TAG {
                     let fa = binary::f64_of_bits(ua);
                     let fb = binary::f64_of_bits(ub);
-                    if fa >= 0.0 && fa < 4503599627370496.0 && fb > 0.0 && fb < 4503599627370496.0 {
+                    // The remainder of -0 is -0.
+                    if (ua >> 63) == 0 && fa < 4503599627370496.0 && fb > 0.0 && fb < 4503599627370496.0 {
                         let ia = fa as! i64;
                         let ib = fb as! i64;
                         if (ia as f64) == fa && (ib as f64) == fb {
@@ -2800,7 +2801,7 @@ fn jit_run_num(
                 if ua < PV_TAG {
                     let fa = binary::f64_of_bits(ua);
                     let fb = f64s[aux];
-                    if fa >= 0.0 && fa < 4503599627370496.0 && fb > 0.0 && fb < 4503599627370496.0 {
+                    if (ua >> 63) == 0 && fa < 4503599627370496.0 && fb > 0.0 && fb < 4503599627370496.0 {
                         let ia = fa as! i64;
                         let ib = fb as! i64;
                         if (ia as f64) == fa && (ib as f64) == fb {
@@ -3640,7 +3641,7 @@ fn jit_run_mem(
                 if ua < PV_TAG && ub < PV_TAG {
                     let fa = binary::f64_of_bits(ua);
                     let fb = binary::f64_of_bits(ub);
-                    if fa >= 0.0 && fa < 4503599627370496.0 && fb > 0.0 && fb < 4503599627370496.0 {
+                    if (ua >> 63) == 0 && fa < 4503599627370496.0 && fb > 0.0 && fb < 4503599627370496.0 {
                         let ia = fa as! i64;
                         let ib = fb as! i64;
                         if (ia as f64) == fa && (ib as f64) == fb {
@@ -3656,7 +3657,7 @@ fn jit_run_mem(
                 if ua < PV_TAG {
                     let fa = binary::f64_of_bits(ua);
                     let fb = f64s[aux];
-                    if fa >= 0.0 && fa < 4503599627370496.0 && fb > 0.0 && fb < 4503599627370496.0 {
+                    if (ua >> 63) == 0 && fa < 4503599627370496.0 && fb > 0.0 && fb < 4503599627370496.0 {
                         let ia = fa as! i64;
                         let ib = fb as! i64;
                         if (ia as f64) == fa && (ib as f64) == fb {
@@ -4988,7 +4989,7 @@ fn jit_run_call(
                 let ua = regs[rbase + b]; let ub = regs[rbase + c];
                 if ua < PV_TAG && ub < PV_TAG {
                     let fa = binary::f64_of_bits(ua); let fb = binary::f64_of_bits(ub);
-                    if fa >= 0.0 && fa < 4503599627370496.0 && fb > 0.0 && fb < 4503599627370496.0 {
+                    if (ua >> 63) == 0 && fa < 4503599627370496.0 && fb > 0.0 && fb < 4503599627370496.0 {
                         let ia = fa as! i64; let ib = fb as! i64;
                         if (ia as f64) == fa && (ib as f64) == fb {
                             regs[rbase + a] = binary::bits_of_f64((ia % ib) as f64);
@@ -5002,7 +5003,7 @@ fn jit_run_call(
                 let ua = regs[rbase + b];
                 if ua < PV_TAG {
                     let fa = binary::f64_of_bits(ua); let fb = f64s[aux];
-                    if fa >= 0.0 && fa < 4503599627370496.0 && fb > 0.0 && fb < 4503599627370496.0 {
+                    if (ua >> 63) == 0 && fa < 4503599627370496.0 && fb > 0.0 && fb < 4503599627370496.0 {
                         let ia = fa as! i64; let ib = fb as! i64;
                         if (ia as f64) == fa && (ib as f64) == fb {
                             regs[rbase + a] = binary::bits_of_f64((ia % ib) as f64);
