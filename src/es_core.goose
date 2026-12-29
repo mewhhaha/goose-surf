@@ -592,6 +592,9 @@ struct Realm {
     vw: f64 = 1280.0, vh: f64 = 720.0, dpr: f64 = 1.0, frame_zoom: f64 = 1.0, frame_hidden: bool = false, framed: bool = false,
     // The picture of the view that is shown for now: -1 none, -2 to be taken.
     vt_page: i64 = -1,
+    // Whether drawing waits for style sheets of the head, so that no style of it
+    // was shown yet: 1 while it waits, 2 until the next styles, 0 otherwise.
+    undrawn: u8 = 0,
     mobile: bool = false, print: bool = false, dark: bool = false, dark_owner: bool = false, reduced: bool = false,
     media_type: i64 = -1, contrast: i64 = 0, forced_colors: bool = false, reduced_transparency: bool = false, inverted_colors: bool = false,
     sx: f64 = 0.0, sy: f64 = 0.0,

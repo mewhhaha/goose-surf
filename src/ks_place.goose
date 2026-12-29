@@ -8130,9 +8130,12 @@ recursive fn native_layout(es: Es&, id: i64, a0: Val, a1: Val, a2: Val) -> Val, 
         for i in es.css_moving.len { let w = motion_target(es, es.css_moving[i]); el_push(es, els, w); }
         let moves = array_new(es);
         var keep: i64 = 0;
+        // No transition starts before the document can be drawn.
+        let undrawn = es.realms[es.shown].undrawn != 0;
         for i in es.css_moves.len {
             let c = es.css_moves[i];
             let owner = motion_owner(es, motion_node(c.node));
+            if undrawn && owner == es.doc { continue; }
             if owner != es.doc {
                 if owner >= 0 { es.css_moves[keep] = c; keep += 1; }
                 continue;
@@ -8148,6 +8151,7 @@ recursive fn native_layout(es: Es&, id: i64, a0: Val, a1: Val, a2: Val) -> Val, 
         el_push(es, o, v_obj(moves));
         let easing = array_new(es);
         for i in es.css_easing.len {
+            if undrawn { break; }
             let k = es.css_easing[i];
             let mn = motion_node(k);
             if es.told_same_arena && motion_part(k) == 0 && es.nodes[mn].style == es.nodes[mn].style_told {

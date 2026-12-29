@@ -1435,6 +1435,20 @@ const linkRequest = (kind, url, attr) => {
 };
 // Does drawing wait for what this link, style or script loads?
 const holdsDrawing = (n, parsed) => (parsed || /(?:^|\s)render(?:\s|$)/i.test($.attr(n, 'blocking') || '')) && !!$.closest(n, 'head') && mediaFits($.attr(n, 'media'));
+// The style sheets that drawing waits for from the start, each with where its
+// element keeps what it asks for, and that. No transition starts before them.
+const drawnAfter = new Map();
+const drawAfter = (n, key, parsed) => {
+  if (!parsed && document.body) return;
+  if (!drawnAfter.size) $.holdDrawing(true);
+  drawnAfter.set(n, [key, n[key]]);
+};
+// Sheet `n` is there, or there was none, or perhaps an element doesn't ask any more.
+K.sheetsDrawn = (n, asked) => {
+  if (!drawnAfter.size) return;
+  for (const [el, [key, was]] of drawnAfter) if (el === n && was === asked || el[key] !== was || !$.connected(el)) drawnAfter.delete(el);
+  if (!drawnAfter.size) $.holdDrawing(false);
+};
 // Was a style sheet sent as one? Old pages may say anything about their own.
 const sentAsSheet = r => {
   const type = mimeEssence(r.headers);
@@ -1474,19 +1488,21 @@ K.link = (n, parsed) => {
       $.setValue(n, null);
     }
     const request = hide(n, LINKED, { href:h });
+    K.sheetsDrawn();
     let url;
     try { url = new URL(h, K.baseURL()).href; } catch { return; }
     if (!allowed(n, 'style', url)) { giveText(n, ''); setTimeout(() => fireSimple(n, 'error'), 0); return; }
     K.pending++;
     const held = !rels.includes('alternate') && holdsDrawing(n, parsed);
     if (held) K.holdsRender(url);
+    if (held) drawAfter(n, LINKED, parsed);
     if (parsed && $.attr(n, 'media') && !$.media($.attr(n, 'media'))) parsed = false;
     if (parsed) K.sheets++;
     const inline = /^data:text\/css(?:;charset=[^;,]*)?(;base64)?,(.*)$/is.exec(url);
     const options = linkRequest('stylesheet', url, name => $.attr(n, name));
     const got = r => {
       const ok = !r.error && r.status >= 200 && r.status < 300 && (!!inline || sentAsSheet(r));
-      const end = () => { if ($.connected(n) && n[LINKED] === request) fireSimple(n, ok ? 'load' : 'error'); if (parsed) { K.sheets--; if (K.sheets === 0 && document.body) K.fontsNow(2); parse(); } K.settle(); };
+      const end = () => { K.sheetsDrawn(n, request); if ($.connected(n) && n[LINKED] === request) fireSimple(n, ok ? 'load' : 'error'); if (parsed) { K.sheets--; if (K.sheets === 0 && document.body) K.fontsNow(2); parse(); } K.settle(); };
       if (n[LINKED] !== request) { end(); return; }
       const isTainted = () => {
         if (inline) return false;
@@ -2399,8 +2415,10 @@ K.style = (n, parsed) => {
   const held = (parsed || holdsDrawing(n, false)) && mediaFits($.attr(n, 'media'));
   if (parsed && $.attr(n, 'media') && !$.media($.attr(n, 'media'))) parsed = false;
   if (parsed) K.sheets++;
+  if (held && $.closest(n, 'head')) drawAfter(n, IMPORTED, parsed);
   withImports(text, K.baseURL(), [], (t, chunks) => {
     if (n[IMPORTED] === turn) { const loweredText = giveText(n, t, text, K.baseURL(), chunks); readFonts(n, t, K.baseURL(), loweredText); K.preferSheet(n); }
+    K.sheetsDrawn(n, turn);
     if (parsed) { K.sheets--; parse(); }
     loaded();
   }, hide(n, IMPORTS, new Map()), held);
