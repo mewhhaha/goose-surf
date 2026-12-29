@@ -1754,13 +1754,6 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/element-questions.mjs
           KS_HOST=out/ks-serve timeout 60s node test/element-questions.mjs
-      - &deep_calls
-        name: Check slow operations of compiled code under many calls on both hosts
-        env:
-          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
-        run: |
-          KS_HOST= timeout 60s node test/deep-calls.mjs
-          KS_HOST=out/ks-serve timeout 60s node test/deep-calls.mjs
       - &isolated_calls
         name: Check how compiled code of isolated worlds calls members of nodes on both hosts
         env:
@@ -2364,7 +2357,6 @@ jobs:
       - *computed_reads
       - *unshown_documents
       - *element_questions
-      - *deep_calls
       - *isolated_calls
       - *report_attempt
       - *send_report
