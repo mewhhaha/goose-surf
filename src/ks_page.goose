@@ -87,13 +87,25 @@ fn line_open(es: Es&) {
 fn event_close(es: Es&) { out(es, "}\n"); }
 
 // The prelude asks the host for something (fetch, navigate, cookie...).
-fn host_post(es: Es&, kind: i64, json: i64) {
+// Bytes go behind the line as they are: "#B <length> <line>", then the bytes,
+// those of a buffer or one from each unit of a string.
+fn host_post(es: Es&, kind: i64, json: i64, raw: Val) {
     line_open(es);
+    let has_raw = raw.k == VK_STR || raw.k == VK_OBJ;
+    if has_raw { out(es, "#B "); out_int(es, if raw.k == VK_STR { es.strs[raw.r].len } else { es.objs[raw.r].b }); out(es, " "); }
     out(es, "{\"post\":");
     out_q(es, kind);
     out(es, ",\"data\":");
     out_raw(es, json);
     out(es, "}\n");
+    if raw.k == VK_OBJ { let b = es.objs[raw.r]; es.out.append(es.bytes[b.a..b.a + b.b]); }
+    if raw.k == VK_STR {
+        let st = es.strs[raw.r];
+        let base = es.out.len;
+        es.out.resize(base + st.len, 0);
+        let to = es.out[base..base + st.len];
+        for u, i in es.units[st.start..st.start + st.len] { to[i] = u as u8; }
+    }
     // Let the parent process consume a burst of worker messages while the
     // worker is still running. Flush only complete lines, in posting order.
     // The first ones of a task go at once: it may never end.
@@ -732,7 +744,7 @@ fn read_pause_line(es: Es&) -> i64 {
         es.inq.append(line[..]);
         es.inq.push('\n');
         let blen = parse_raw_prefix_len(line[..]);
-        if blen > 0 { let _ok = ks_linux::stdin_read_exact(es.inq, blen); }
+        if blen < 0 || !ks_linux::stdin_read_exact(es.inq, blen) { return 0; }
         return 3;
     }
     if bytes_start(line[..], "{\"t\":\"dialog\",\"accept\":true") {
@@ -1232,7 +1244,7 @@ fn read_dialog_line(es: Es&) -> i64 {
         es.inq.append(line[..]);
         es.inq.push('\n');
         let blen = parse_raw_prefix_len(line[..]);
-        if blen > 0 { let _ok = ks_linux::stdin_read_exact(es.inq, blen); }
+        if blen < 0 || !ks_linux::stdin_read_exact(es.inq, blen) { return 0; }
         return 3;
     }
     if bytes_start(line[..], "{\"t\":\"dialog\",\"accept\":true") {
@@ -1250,15 +1262,16 @@ fn bytes_start(b: const u8[:], p: const u8[:]) -> bool {
     for c, i in p { if b[i] != c { return false; } }
     return true;
 }
+// The length in "#B <len> <header>", or -1.
 fn parse_raw_prefix_len(b: const u8[:]) -> i64 {
     var i: i64 = 3;
     var n: i64 = 0;
-    while i < b.len {
-        let c = b[i] as i64;
-        if c < '0' || c > '9' { break; }
-        n = n * 10 + (c - '0');
+    while i < b.len && b[i] >= '0' && b[i] <= '9' {
+        n = n * 10 + (b[i] - '0') as i64;
+        if n > 1073741824 { return -1; }
         i += 1;
     }
+    if i == 3 || i == b.len || b[i] != ' ' { return -1; }
     return n;
 }
 

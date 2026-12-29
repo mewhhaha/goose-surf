@@ -156,6 +156,7 @@ var cur_ev_kind: i64 = 0;
 var ev_taken: i64 = 0; // bytes of events since the last full collection
 var heap_kept: i64 = 0; // what a collection left once all was quiet, until a page ends
 var cur_payload: u8[>..] = [];
+var raw_payload: u8[>..] = []; // the bytes behind the line of an event 21, until it is done
 
 fn post_event(kind: i64, id: i64, data: const u8[:]) {
     let off = ev_bytes.len;
@@ -224,7 +225,7 @@ fn copy_payload(dst: u8[:]) {
 
 fn copy_payload_u16(dst: u16[:]) {
     if dst.len > 0 && dst.len == cur_payload.len {
-        for i in dst.len { dst[i] = cur_payload[i] as u16; }
+        for b, i in cur_payload[..] { dst[i] = b as u16; }
     }
 }
 
@@ -314,8 +315,36 @@ fn plain_text_ok(s: const u8[:]) -> bool {
     return utf8_valid_strict(s);
 }
 
+fn find_newline(s: const u8[:]) -> i64 {
+    var at: i64 = 0;
+    while at + 8 <= s.len {
+        let x = binary::u64le(s, at) ^ 0x0A0A0A0A0A0A0A0A;
+        // The high bit stays clear only in a byte that is zero.
+        let other = ((x & 0x7F7F7F7F7F7F7F7F) + 0x7F7F7F7F7F7F7F7F) | x;
+        if (other & 0x8080808080808080) != 0x8080808080808080 { break; }
+        at += 8;
+    }
+    let rest = position(s[at..], '\n');
+    return if rest < 0 { -1 } else { at + rest };
+}
+
+// In a word of bytes below 128: the high bit of each one from lo to hi.
+inline fn bytes_between(word: u64, lo: u64, hi: u64) -> u64 {
+    return (word + (0x80 - lo) * 0x0101010101010101) & ~(word + (0x7F - hi) * 0x0101010101010101);
+}
+
 fn b64_valid_fast(s: const u8[:]) -> bool {
-    for b in s {
+    var at: i64 = 0;
+    while at + 8 <= s.len {
+        let word = binary::u64le(s, at);
+        let low = word & 0x7F7F7F7F7F7F7F7F;
+        // Setting 0x20 makes capital letters small, and nothing else a letter.
+        let ok = bytes_between(low | 0x2020202020202020, 'a', 'z') | bytes_between(low, '/', '9') |
+                 bytes_between(low, '+', '+') | bytes_between(low, '=', '=');
+        if (ok & ~word & 0x8080808080808080) != 0x8080808080808080 { return false; }
+        at += 8;
+    }
+    for b in s[at..] {
         let ok = (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') ||
                  (b >= '0' && b <= '9') || b == '+' || b == '/' || b == '=';
         if !ok { return false; }
@@ -498,12 +527,12 @@ fn body_raw_hash(s: const u8[:], cmode: i64) -> u64 {
     return h;
 }
 
-fn json_matches_raw(json_s: const u8[:], s: const u8[:], latin1: bool) -> bool {
+fn json_matches_raw(json_s: const u8[:], s: const u8[:]) -> bool {
     let jlen = json_s.len;
     if jlen < 2 || json_s[0] != '"' || json_s[jlen - 1] != '"' { return false; }
     if jlen == s.len + 2 { return json_s[1..jlen - 1] == s; }
     var tmp: u8[>..] = [];
-    append_json_escaped(tmp, s, latin1);
+    append_json_escaped(tmp, s, false);
     return tmp[..] == json_s;
 }
 
@@ -548,6 +577,7 @@ fn expr_cache_put_raw(json_str: const u8[:]) -> i64 {
     return id;
 }
 
+// Mode 0 keeps text as JSON, 1 keeps bytes, 2 keeps UTF-8 text as it came.
 fn body_cache_put_ex(src0: const u8[:], mode: i64, pin: bool) -> i64 {
     var src = src0;
     if src.len <= 0 || src.len > BODY_CACHE_MAX_ITEM { return 0; }
@@ -572,11 +602,7 @@ fn body_cache_put_ex(src0: const u8[:], mode: i64, pin: bool) -> i64 {
             let cb = body_cache[s];
             if cb.buf.off >= 0 && cb.raw_hash == rh && cb.raw_len == src.len && cb.mode == cmode {
                 let stored = host_pool.items[cb.buf.off..cb.buf.off + cb.buf.len];
-                let matched = if cmode == 2 {
-                    stored == src
-                } else {
-                    json_matches_raw(stored, src, cmode == 1)
-                };
+                let matched = if cmode != 0 { stored == src } else { json_matches_raw(stored, src) };
                 if matched {
                     if pin { body_cache[s].refs += 1; }
                     return cb.id;
@@ -607,11 +633,11 @@ fn body_cache_put_ex(src0: const u8[:], mode: i64, pin: bool) -> i64 {
     if !found { return 0; }
 
     var encoded: u8[>..] = [];
-    if cmode != 2 {
-        append_json_escaped(encoded, src, cmode == 1);
+    if cmode == 0 {
+        append_json_escaped(encoded, src, false);
         if encoded.len > BODY_CACHE_MAX_ITEM * 2 { return 0; }
     }
-    let stored_len = if cmode == 2 { src.len } else { encoded.len };
+    let stored_len = if cmode != 0 { src.len } else { encoded.len };
 
     body_cache_evict_slot(slot);
     var tries: i64 = 0;
@@ -625,7 +651,7 @@ fn body_cache_put_ex(src0: const u8[:], mode: i64, pin: bool) -> i64 {
     }
     if body_cache_bytes + stored_len > BODY_CACHE_MAX_BYTES || !pbuf_fits(body_cache[slot].buf, stored_len) { return 0; }
 
-    if cmode == 2 { pbuf_append(body_cache[slot].buf, src); }
+    if cmode != 0 { pbuf_append(body_cache[slot].buf, src); }
     else { pbuf_append(body_cache[slot].buf, encoded[..]); }
     body_cache[slot].id = id;
     body_cache[slot].raw_hash = rh;
@@ -847,6 +873,28 @@ fn ws_send_frame(idx: i64, opcode: u8, data: const u8[:]) {
     let hlen = ws_make_hdr(hdr, 0x80 | opcode, data.len);
     pbuf_append(clients[idx].out_buf, hdr[..hlen]);
     if data.len > 0 { pbuf_append(clients[idx].out_buf, data); }
+    client_flush(idx);
+}
+
+// Sends head and what b holds from `at` on as one message. Takes b when it is
+// large and nothing waits before it.
+fn send_reply(idx: i64, head: const u8[:], b: PoolBuf&, at: i64) {
+    let size = head.len + b.len - at;
+    if !client_room(idx, size) { return; }
+    if !clients[idx].is_pipe {
+        var hdr: u8[10] = [0; 10];
+        let hlen = ws_make_hdr(hdr, 0x81, size);
+        pbuf_append(clients[idx].out_buf, hdr[..hlen]);
+    }
+    pbuf_append(clients[idx].out_buf, head);
+    if b.cap > 262144 { client_flush(idx); }
+    if b.cap > 262144 && clients[idx].out_buf.len == 0 {
+        pbuf_free(clients[idx].out_buf);
+        clients[idx].out_buf = b;
+        clients[idx].out_off = at;
+        b = PoolBuf {};
+    } else { pbuf_append(clients[idx].out_buf, host_pool.items[b.off + at..b.off + b.len]); }
+    if clients[idx].is_pipe { pbuf_push(clients[idx].out_buf, 0); }
     client_flush(idx);
 }
 
@@ -1375,9 +1423,11 @@ struct HostPage {
     pid: i64 = -1,
     started: bool = false,
     in_buf: PoolBuf = PoolBuf {},
+    raw_end: i64 = 0, // where the bytes behind the line at the start of in_buf end
     out_buf: PoolBuf = PoolBuf {},
     out_off: i64 = 0,
-    reply: PoolBuf = PoolBuf {},
+    reply: PoolBuf = PoolBuf {}, // the text from reply_at on, with the end of its line
+    reply_at: i64 = 0,
     string_reply: bool = false,
     reply_queued: bool = false, // the event for `reply` is still queued
     client: i64 = 0,     // the last one that it sent to, or that sent to it
@@ -1464,7 +1514,7 @@ fn large_turn(idx: i64) -> bool {
 }
 
 fn current_page() -> i64 {
-    return if cur_ev_kind == 4 || cur_ev_kind == 8 || cur_ev_kind == 16 { find_page_idx(cur_ev_id) } else { -1 };
+    return if cur_ev_kind == 4 || cur_ev_kind == 8 || cur_ev_kind == 16 || cur_ev_kind == 21 { find_page_idx(cur_ev_id) } else { -1 };
 }
 
 // A page waits while its client can't keep up.
@@ -1489,6 +1539,7 @@ fn drop_page(idx: i64) {
     pages[idx].pid = -1;
     pages[idx].started = false;
     pages[idx].out_off = 0;
+    pages[idx].reply_at = 0;
     pages[idx].string_reply = false;
     pbuf_free(pages[idx].in_buf);
     pbuf_free(pages[idx].out_buf);
@@ -1590,6 +1641,17 @@ fn page_send_bytes(idx: i64, data: const u8[:]) -> bool {
     return true;
 }
 
+fn page_send_raw(idx: i64, line: const u8[:], raw: const u8[:]) -> i64 {
+    var head: u8[>..] = [];
+    head.append("#B ");
+    format_int(head, raw.len);
+    head.push(' ');
+    head.append(line);
+    // A few bytes go in one piece, so that the page wakes up once.
+    if raw.len <= 65536 { head.append(raw); return if page_send_bytes(idx, head[..]) { 0 } else { -1 }; }
+    return if page_send_bytes(idx, head[..]) && page_send_bytes(idx, raw) { 0 } else { -1 };
+}
+
 fn send_wire(idx: i64, wire: u8[>..]&) -> bool {
     let sent = page_send_bytes(idx, wire[..]);
     ks_linux::discard(wire[..]);
@@ -1597,9 +1659,12 @@ fn send_wire(idx: i64, wire: u8[>..]&) -> bool {
 }
 
 const IMAGE_PREFIX: const u8[:] = ",\"result\":{\"data\":\"";
+const IMAGE_SUFFIX: const u8[:] = "\"}}";
 const STRING_PREFIX: const u8[:] = ",\"result\":{\"result\":{\"type\":\"string\",\"value\":\"";
+const STRING_SUFFIX: const u8[:] = "\"}}}";
 
-fn page_message(idx: i64, line: const u8[:]) {
+// The line that starts at `start` in the page's in_buf.
+fn page_message(idx: i64, start: i64, line: const u8[:]) {
     if line.len >= 4096 && pages[idx].reply.len == 0 && starts_with(line, "{\"id\":") {
         var sep: i64 = 6;
         while sep < line.len && line[sep] >= '0' && line[sep] <= '9' { sep += 1; }
@@ -1609,16 +1674,30 @@ fn page_message(idx: i64, line: const u8[:]) {
             let is_img = !is_str && starts_with(rem, IMAGE_PREFIX);
             if is_str || is_img {
                 let pfx_len = if is_str { STRING_PREFIX.len } else { IMAGE_PREFIX.len };
-                let sfx: const u8[:] = if is_str { "\"}}}" } else { "\"}}" };
+                let sfx: const u8[:] = if is_str { STRING_SUFFIX } else { IMAGE_SUFFIX };
                 if rem.len >= pfx_len + sfx.len && ends_with(rem, sfx) {
                     let payload = rem[pfx_len..rem.len - sfx.len];
                     let ok = if is_str { plain_text_ok(payload) } else { b64_valid_fast(payload) };
                     if ok {
-                        if !pbuf_fits(PoolBuf {}, payload.len) { page_ended(idx); return; }
-                        pbuf_append(pages[idx].reply, payload);
+                        let b = pages[idx].in_buf;
+                        let end = start + line.len;
+                        if b.cap > 262144 && line.len > b.cap / 4 {
+                            // It fills most of the buffer: keep that, and move what follows.
+                            let rest = host_pool.items[b.off + end + 1..b.off + b.len];
+                            if !pbuf_fits(PoolBuf {}, rest.len) { page_ended(idx); return; }
+                            pages[idx].reply = PoolBuf { off: b.off, len: end, cap: b.cap };
+                            pages[idx].reply_at = start + sep + pfx_len;
+                            pages[idx].in_buf = PoolBuf {};
+                            pbuf_append(pages[idx].in_buf, rest);
+                        } else {
+                            let text = rem[pfx_len..];
+                            if !pbuf_fits(PoolBuf {}, text.len) { page_ended(idx); return; }
+                            pbuf_append(pages[idx].reply, text);
+                            pages[idx].reply_at = 0;
+                        }
                         pages[idx].string_reply = is_str;
                         pages[idx].reply_queued = true;
-                        replies_held += payload.len;
+                        replies_held += pages[idx].reply.len;
                         post_event(if is_str { 16 } else { 8 }, pages[idx].id, line[6..sep]);
                         return;
                     }
@@ -1628,6 +1707,20 @@ fn page_message(idx: i64, line: const u8[:]) {
     }
     if too_heavy(line) { page_ended(idx); return; }
     post_event(4, pages[idx].id, line);
+}
+
+// "#B <length> <line>": the length, or -1, and where the line starts.
+fn raw_length(line: const u8[:]) -> i64, i64 {
+    let n, digits = parse_leading_u32(line[3..min(line.len, 13)]);
+    let at = 3 + digits;
+    if digits == 0 || at >= line.len || line[at] != ' ' { return -1, 0; }
+    return n, at + 1;
+}
+
+fn page_raw_message(idx: i64, data: const u8[:]) {
+    let _n, at = raw_length(data);
+    if too_heavy(data[at..position(data, '\n')]) { page_ended(idx); return; }
+    post_event(21, pages[idx].id, data[at..]);
 }
 
 fn page_read(idx: i64) {
@@ -1640,22 +1733,31 @@ fn page_read(idx: i64) {
         pages[idx].heavy += n;
         let start_scan = pages[idx].in_buf.len;
         pbuf_append(pages[idx].in_buf, tmp[..n]);
+        var start: i64 = 0; // of the first line that isn't handled yet
         var scan = start_scan;
         loop {
             let b = pages[idx].in_buf;
-            if b.off < 0 || scan >= b.len { break; }
-            var nl: i64 = -1;
-            for i in scan..b.len {
-                if host_pool.items[b.off + i] == '\n' { nl = i; break; }
+            if b.off < 0 { break; }
+            if pages[idx].raw_end > 0 { // counted from `start`
+                if b.len - start < pages[idx].raw_end { break; }
+                let first = start;
+                start += pages[idx].raw_end;
+                scan = start;
+                pages[idx].raw_end = 0;
+                page_raw_message(idx, host_pool.items[b.off + first..b.off + start]);
+                if !pages[idx].live { return; }
+                continue;
             }
-            if nl < 0 { break; }
-            if nl > max_page_bytes { page_ended(idx); return; }
-            var line: u8[>..] = [];
-            if nl > 0 { line.append(host_pool.items[b.off..b.off + nl]); }
-            pbuf_consume(pages[idx].in_buf, nl + 1);
+            let found = find_newline(host_pool.items[b.off + scan..b.off + b.len]);
+            if found < 0 { break; }
+            let first = start;
+            start = scan + found + 1;
+            scan = start;
+            if start - 1 - first > max_page_bytes { page_ended(idx); return; }
+            let line = host_pool.items[b.off + first..b.off + start - 1];
             if !pages[idx].started {
                 pages[idx].started = true;
-                if starts_with(line[..], "{\"pid\":") {
+                if starts_with(line, "{\"pid\":") {
                     var p: i64 = 7;
                     var pid: i64 = 0;
                     while p < line.len && line[p] >= '0' && line[p] <= '9' {
@@ -1664,13 +1766,18 @@ fn page_read(idx: i64) {
                     }
                     if pid > 1 { pages[idx].pid = pid; }
                 }
+            } else if starts_with(line, "#B ") {
+                let n, _at = raw_length(line);
+                if n < 0 || n > max_page_bytes - line.len - 1 { page_ended(idx); return; }
+                pages[idx].raw_end = line.len + 1 + n;
+                start = first;
             } else if line.len > 0 {
-                page_message(idx, line[..]);
-                ks_linux::discard(line[..]);
+                page_message(idx, first, line);
                 if !pages[idx].live { return; }
+                if pages[idx].in_buf.off != b.off { start = 0; scan = 0; } // b went with the reply
             }
-            scan = 0;
         }
+        pbuf_consume(pages[idx].in_buf, start);
         if pages[idx].in_buf.len > max_page_bytes { page_ended(idx); return; }
         if pages[idx].in_buf.len < LARGE_MIN { end_turn(idx); }
         else if !large_turn(idx) { return; }
@@ -2125,32 +2232,31 @@ fn mkdir_p(path: const u8[:], mode: i64) -> bool {
     return rc == 0 || rc == ks_linux::EEXIST;
 }
 
+// A line of JSON that says where the file goes, then its bytes.
 fn handle_download(data: const u8[:]) -> i64 {
+    let nl = position(data, '\n');
+    if nl <= 0 { return -1; }
+    let body = data[nl + 1..];
     var doc: json::Node[>..] = [];
     var dec: u8[>..] = [];
-    let root, err = json::parse(data, doc, dec);
+    let root, err = json::parse(data[..nl], doc, dec);
     if err.len > 0 || !root { return -1; }
     let dn = json::member(root, "dir");
     if !dn { return -1; }
     let fn_n = json::member(root, "file");
     if !fn_n { return -1; }
-    let bn = json::member(root, "body");
-    if !bn { return -1; }
     let dir, ok1 = json::as_string(dn);
     let file, ok2 = json::as_string(fn_n);
-    let body, ok3 = json::as_string(bn);
-    if !ok1 || !ok2 || !ok3 || file.len == 0 || file == "." || file == ".." { return -1; }
+    if !ok1 || !ok2 || file.len == 0 || file == "." || file == ".." { return -1; }
     if position(file, '/') >= 0 { return -1; }
     if !mkdir_p(dir, 448) { return -1; }
     var path: u8[>..] = [];
     path.append(dir);
     path.push('/');
     path.append(file);
-    var raw: u8[>..] = [];
-    if !ks_sha::b64_decode(body, raw) { return -1; }
     let fd = ks_linux::open_create(path[..], 384);
     if fd < 0 { return -1; }
-    let ok = ks_linux::write_all(fd, raw[..]);
+    let ok = ks_linux::write_all(fd, body);
     let rc = ks_linux::close(fd);
     return if ok && rc == 0 { 0 } else { -1 };
 }
@@ -2362,14 +2468,23 @@ fn transport(op: i64, id: i64, data: const u8[:]) -> i64 {
         return 0;
     }
     if op == 34 { return body_cache_put_ex(data, id, false); }
+    if op == 47 { // the bytes of this event go on to a page, behind another line
+        let pi = find_page_idx(id);
+        return if pi < 0 { 0 } else { page_send_raw(pi, data, raw_payload[..]) };
+    }
+    if op == 48 { set_current_bytes(raw_payload[..]); return -3; }
     if op == 35 {
         let pi = find_page_idx(id);
         if pi < 0 { return 0; }
+        if data.len > 0 && data[0] == '{' { // no handle: the bytes follow the header
+            let nl = position(data, '\n');
+            return if nl < 0 { -1 } else { page_send_raw(pi, data[..nl + 1], data[nl + 1..]) };
+        }
         let handle, pos = parse_leading_u32(data);
         if pos == 0 || pos + 2 > data.len || data[pos] != '{' { return -1; }
         let hdr = data[pos..];
         if hdr.len < 2 || hdr[hdr.len - 2] != '}' || hdr[hdr.len - 1] != '}' { return -1; }
-        var is_raw = false;
+        var mode: i64 = 0;
         var b = PoolBuf {};
         if (handle & 0x80000000) != 0 {
             let es = expr_cache_slot(handle);
@@ -2379,15 +2494,15 @@ fn transport(op: i64, id: i64, data: const u8[:]) -> i64 {
             let bs = body_cache_slot(handle);
             if bs < 0 { return -1; }
             b = body_cache[bs].buf;
-            is_raw = body_cache[bs].mode == 2;
+            mode = body_cache[bs].mode;
         }
         var wire: u8[>..] = [];
-        if is_raw {
+        if mode != 0 {
             wire.append("#B ");
             format_int(wire, b.len);
             wire.push(' ');
-            wire.append(hdr);
-            wire.push('\n');
+            wire.append(hdr[..hdr.len - 2]);
+            wire.append(if mode == 1 { ",\"raw\":\"body\"}}\n" } else { "}}\n" });
             wire.append(host_pool.items[b.off..b.off + b.len]);
         } else {
             wire.append(hdr[..hdr.len - 2]);
@@ -2411,7 +2526,7 @@ fn transport(op: i64, id: i64, data: const u8[:]) -> i64 {
             b = expr_cache[es].buf;
         } else {
             let bs = body_cache_slot(handle);
-            if bs < 0 || body_cache[bs].mode == 2 { return -1; }
+            if bs < 0 || body_cache[bs].mode != 0 { return -1; }
             b = body_cache[bs].buf;
         }
         var wire: u8[>..] = [];
@@ -2430,7 +2545,7 @@ fn transport(op: i64, id: i64, data: const u8[:]) -> i64 {
             b = expr_cache[es].buf;
         } else {
             let bs = body_cache_slot(id);
-            if bs < 0 || body_cache[bs].mode == 2 { return -1; }
+            if bs < 0 || body_cache[bs].mode != 0 { return -1; }
             b = body_cache[bs].buf;
         }
         set_current_bytes(host_pool.items[b.off..b.off + b.len]);
@@ -2507,11 +2622,15 @@ fn transport(op: i64, id: i64, data: const u8[:]) -> i64 {
         if pi >= 0 { drop_page(pi); }
         return 0;
     }
-    if op == 8 { return ks_http1::send_request_json(data); }
+    if op == 8 { // the body, if there is one, follows the line
+        let nl = position(data, '\n');
+        return if nl < 0 { ks_http1::send_request_json(data, "", false) } else { ks_http1::send_request_json(data[..nl], data[nl + 1..], true) };
+    }
     if op == 9 { return ks_http1::cancel(id); }
     if op == 22 { return ks_http1::read_more(id); }
     if op == 16 { return ks_http1::ws_open_json(data); }
-    if op == 17 || op == 18 { return ks_http1::ws_send(id, op == 18, data); }
+    if op == 17 { return ks_http1::ws_send(id, false, data); }
+    if op == 18 { return ks_http1::ws_send(id, true, data[1..]); } // after an empty header
     if op == 19 {
         let sp = position(data, ' ');
         let code_str = if sp >= 0 { data[..sp] } else { data };
@@ -2589,33 +2708,28 @@ fn transport(op: i64, id: i64, data: const u8[:]) -> i64 {
     if op == 14 || op == 15 {
         let pi = find_page_idx(id);
         if pi < 0 || pages[pi].reply.len == 0 { return -1; }
-        let b = pages[pi].reply;
+        var b = pages[pi].reply;
+        let at = pages[pi].reply_at;
         let is_str = pages[pi].string_reply;
-        var payload: u8[>..] = [];
-        payload.append(host_pool.items[b.off..b.off + b.len]);
-        pbuf_free(pages[pi].reply);
+        pages[pi].reply = PoolBuf {};
+        pages[pi].reply_at = 0;
         pages[pi].string_reply = false;
         if op == 15 {
-            set_current_bytes(payload[..]);
-            ks_linux::discard(payload[..]);
+            let end = b.len - (if is_str { STRING_SUFFIX.len } else { IMAGE_SUFFIX.len });
+            set_current_bytes(host_pool.items[b.off + at..b.off + end]);
+            pbuf_free(b);
             return -2;
         }
         let cid, pos = parse_leading_u32(data);
         let ci = find_client_idx(cid);
         if ci >= 0 && clients[ci].ws_open && !clients[ci].closing && pos < data.len && data[pos] == '{' {
-            let hdr = data[pos..];
-            if hdr.len > 0 {
-                var frame: u8[>..] = [];
-                frame.append(hdr[..hdr.len - 1]);
-                frame.append(if is_str { STRING_PREFIX } else { IMAGE_PREFIX });
-                frame.append(payload[..]);
-                frame.append(if is_str { "\"}}}" } else { "\"}}" });
-                ws_send_frame(ci, 1, frame[..]);
-                ks_linux::discard(frame[..]);
-                pace_page(ci);
-            }
+            var head: u8[>..] = [];
+            head.append(data[pos..data.len - 1]);
+            head.append(if is_str { STRING_PREFIX } else { IMAGE_PREFIX });
+            send_reply(ci, head[..], b, at);
+            pace_page(ci);
         }
-        ks_linux::discard(payload[..]);
+        pbuf_free(b);
         return 0;
     }
     if op == 13 { return handle_download(data); }

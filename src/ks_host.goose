@@ -301,12 +301,21 @@ fn incoming_latin1(es: Es&) -> Val {
     copy_payload_u16(es.units[start..start + n]);
     return v_str(js_tail(es, start));
 }
+// The line of an event 21. The bytes behind it stay in raw_payload.
+fn incoming_line(es: Es&) -> Val {
+    let nl = position(cur_payload[..], '\n');
+    let start = es.units.len;
+    utf8_to_units(es.units, cur_payload[..nl]);
+    raw_payload.append(cur_payload[nl + 1..]);
+    return v_str(js_tail(es, start));
+}
 recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64, construct: bool, nt: Val) -> Val, bool {
     if id != 2000 { return v_undef(), true; }
     let op = arg(es, ab, argc, 0).n as! i64;
     let channel = arg(es, ab, argc, 1).n as! i64;
     let data = arg(es, ab, argc, 2);
-    if es.units.len > EVENT_UNITS_MAX && (op == 15 || data.k == VK_STR && es.strs[data.r].len >= 65536) {
+    let large = if op == 8 && argc > 3 { arg(es, ab, argc, 3) } else { data }; // an upload has a short head
+    if es.units.len > EVENT_UNITS_MAX && (op == 15 || large.k == VK_STR && es.strs[large.r].len >= 65536) {
         end_sender();
         throw_range(es, "The message needs too much memory");
         return v_undef(), false;
@@ -395,7 +404,7 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
     }
     host_out_buf.clear();
     if data.k == VK_STR {
-        if (op == 37 && (channel & 2) != 0) || op == 39 {
+        if (op == 37 && (channel & 2) != 0) || op == 39 || op == 13 || op == 18 || (op == 8 || op == 35) && argc > 3 {
             str_utf8(es, data.r, host_out_buf);
             host_out_buf.push(10);
             let raw = arg(es, ab, argc, 3);
@@ -403,7 +412,8 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
                 let rs = es.strs[raw.r];
                 let base = host_out_buf.len;
                 host_out_buf.resize(base + rs.len, 0);
-                for i in rs.len { host_out_buf[base + i] = es.units[rs.start + i] as u8; }
+                let to = host_out_buf[base..base + rs.len];
+                for u, i in es.units[rs.start..rs.start + rs.len] { to[i] = u as u8; }
             }
         } else {
             str_utf8(es, data.r, host_out_buf);
@@ -546,8 +556,9 @@ fn main() {
         host_clock(es);
         var burst: i64 = 0;
         while kind > 0 {
-            let msg = if kind == 17 || kind == 19 { incoming_latin1(es) } else { incoming(es) };
-            let result, success = call3(es, dispatch, v_undef(), v_int(kind), v_int(event_id()), msg);
+            let msg = if kind == 21 { incoming_line(es) } else if kind == 11 || kind == 17 || kind == 19 { incoming_latin1(es) } else { incoming(es) };
+            let result, success = call4(es, dispatch, v_undef(), v_int(kind), v_int(event_id()), msg, v_int(raw_payload.len));
+            if kind == 21 { ks_linux::discard(raw_payload[..]); raw_payload.clear(); }
             if !success { let e = es.exc; host_report(es, e); }
             run_microtasks(es);
             burst += 1;
