@@ -5395,7 +5395,7 @@ fn sheets_collect(es: Es&, recycle: bool) {
     for w, i in es.web_fonts {
         if !w.live || w.owner < 0 || w.realm != es.shown { continue; }
         let priority = if w.layer == -2 { -1 } else { css_layer_at(es, w.layer) };
-        if priority != w.priority { es.web_fonts[i].priority = priority; es.face_of.clear(); font_cache_gen += 1; }
+        if priority != w.priority { es.kept_ok = false; es.web_fonts[i].priority = priority; es.face_of.clear(); font_cache_gen += 1; }
     }
 }
 fn sheets_full(es: const Es&) -> bool {
@@ -5639,7 +5639,9 @@ fn style_all(es: Es&) {
     es.page_night = page_schemes(es);
     es.sheets_dirty = false;
     sheets_collect(es, !es.cq_again && sheets_full(es));
+    let named = es.cstyles.count + es.font_values.count;
     css_named_rules(es);
+    if named + es.cstyles.count + es.font_values.count > 0 { es.kept_ok = false; }
     // A partial pass appends to cvals, so its previous styles are still
     // there on the first container retry. Later retries reuse this copy.
     if es.css_motion {
@@ -5690,6 +5692,7 @@ fn style_all(es: Es&) {
     es.shared_rules.clear();
     es.shared_hints.clear();
     es.sh_cache_gen += 1;
+    keep_styles(es);
     es.styles.clear();
     es.style_ext.clear();
     es.fit_styles.clear();
@@ -13642,6 +13645,7 @@ fn quotes_for(es: Es&, lang: i64) {
 fn css_quote(es: Es&, st: i64, w: i64) -> i64 {
     let open = str_eq_ascii(es, w, "open-quote");
     let close = str_eq_ascii(es, w, "close-quote");
+    es.keep_taint += 1;
     if str_eq_ascii(es, w, "no-open-quote") { es.quote_at += 1; return -1; }
     if str_eq_ascii(es, w, "no-close-quote") { es.quote_at = max(0, es.quote_at - 1); return -1; }
     if !open && !close { return -1; }
