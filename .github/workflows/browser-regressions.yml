@@ -1871,6 +1871,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/narrow-lookups.mjs
           KS_HOST=out/ks-serve timeout 60s node test/narrow-lookups.mjs
+      - &building_ways
+        name: Compare the short and the long way to build elements on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 90s node test/building-ways.mjs
+          KS_HOST=out/ks-serve timeout 90s node test/building-ways.mjs
       - &unshown_styles
         name: Check styles asked for in documents that are not shown on both hosts
         env:
@@ -2520,6 +2527,7 @@ jobs:
       - *pdf_text
       - *dom
       - *narrow_lookups
+      - *building_ways
       - *unshown_styles
       - *compiled_results
       - *compiled_frames
