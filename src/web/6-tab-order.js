@@ -468,31 +468,115 @@ const radioTurns = isStop => {
   };
 };
 const scrollStop = n => $.attr(n, 'tabindex') === null && scrollFocusable(n) && focusable(n, true);
-// Most documents have the order that they are written in, and the next stop is
-// near. Undefined if this isn't one of those, or a shadow tree is next.
+const isHost = n => K.shadows && $.shadow(n, false);
+// Whether what $.tabStops() lists at a place is a stop, undefined for a host.
+const stopAt = (all, i) => {
+  const n = all[i], end = all.length;
+  if (isHost(n)) return undefined;
+  if (isTabStop(n)) return true;
+  if (!scrollStop(n)) return false;
+  // A box that scrolls is a stop when there is none inside it.
+  let j = i + 1;
+  while (j < end && $.contains(n, all[j]) && !isHost(all[j]) && !isTabStop(all[j]) && !scrollStop(all[j])) j++;
+  if (j === end || !$.contains(n, all[j])) return true;
+  return isHost(all[j]) ? undefined : false;
+};
+// The places in that list in the order of tabOrder(): positive ones first, and
+// what an open popover holds after its opener, in an order of its own. From an
+// element that is no stop, Tab goes on in the order the page is read instead.
+// Also which of them can be reached. Undefined if there is more to it.
+const FIRST_STOP = 3;
+const placesInOrder = (all, from, current) => {
+  const here = current ? FIRST_STOP + all[0] : -1, listed = here >= 0 && all[here] === current;
+  const isStop = listed && stopAt(all, here);
+  if (isStop === undefined) return undefined;
+  const read = !!current && !isStop, positive = all[2] || [], early = new Set(positive);
+  // What an open popover without such an opener holds is ordered by itself too.
+  for (const p of [...popAuto, ...popHint, ...popManual])
+    if (p[POP].source && !from.has(p) && positive.some(i => $.contains(p, all[i]))) return undefined;
+  const firstOf = (low, past) => {
+    for (let high = all.length; low < high;) { const i = (low + high) >> 1; if (past(all[i])) high = i; else low = i + 1; }
+    return low;
+  };
+  // The popovers, from which place to which one holds them, and by the place of its opener.
+  const held = [], opened = new Map(), within = new Map();
+  for (const [p, by] of from) {
+    const opener = all.indexOf(by, FIRST_STOP);
+    if (opener < 0 || isHost(by)) return undefined;
+    for (let n = $.parent(p); n !== document; n = $.parent(n)) if (!n || isHost(n)) return undefined;
+    const start = firstOf(FIRST_STOP, n => n === p || $.order(p, n) < 0);
+    const h = { popover: p, opener, start, end: firstOf(start, n => !$.contains(p, n)) };
+    held.push(h);
+    opened.set(opener, [...(opened.get(opener) || []), h]);
+  }
+  // Of those in each other the inner one counts.
+  held.sort((a, b) => $.order(a.popover, b.popover));
+  let around = null;
+  for (const h of held) {
+    for (let i = h.start; i < h.end; i++) within.set(i, h);
+    if (current && $.contains(h.popover, current)) around = h;
+  }
+  const isIn = (i, h) => (within.get(i) || null) === h;
+  const lay = h => {
+    const places = [], end = h ? h.end : all.length;
+    // An element that isn't in the list goes where it would be.
+    let i = h ? h.start : FIRST_STOP, missing = read && !listed && h === around;
+    const add = i => { places.push(i); for (const o of opened.get(i) || []) for (const j of lay(o)) places.push(j); };
+    if (!read) {
+      if (h && all[i] === h.popover) add(i++);
+      const key = i => parseInt($.attr(all[i], 'tabindex'));
+      positive.filter(j => j >= i && j < end && isIn(j, h)).sort((a, b) => key(a) - key(b) || a - b).forEach(add);
+    }
+    for (; i < end; i++) {
+      if (!isIn(i, h)) continue;
+      if (missing && i >= here) { places.push(-1); missing = false; }
+      if (read || !early.has(i)) add(i);
+    }
+    if (missing) places.push(-1);
+    return places;
+  };
+  const outside = new Set();
+  for (let h = around; h && !outside.has(h); h = within.get(h.opener)) outside.add(h);
+  return {
+    places: lay(null), at: listed ? here : -1,
+    // What a popover holds is found through its opener.
+    reached(i) {
+      for (let h = within.get(i); h; h = within.get(h.opener)) {
+        if (all[h.opener] === current || outside.has(h)) return true;
+        if (!stopAt(all, h.opener)) return false;
+      }
+      return true;
+    },
+  };
+};
+// The next stop is mostly near, so only a few have to be looked at. Undefined
+// if the document has an order that takes tabOrder(), or a shadow tree is next.
 const nextInDocument = (current, backward, place) => {
-  const isHost = n => K.shadows && $.shadow(n, false);
   if (current && ($.name(current) === 'option' || isHost(current))) return undefined;
   const all = $.tabStops(current || document);
-  if (!all || (current && all[0] < 0) || movedPopovers().size) return undefined;
-  const turn = radioTurns(isTabStop), end = all.length;
-  let i = backward ? end - 1 : 2;
-  if (current) {
-    const at = 2 + all[0], own = all[at] === current ? 1 : 0;
-    i = place === PAST_IT ? 2 + all[1] : place === INTO_IT || !backward ? at + own : at;
-    if (backward) i--;
-  }
-  for (; i >= 2 && i < end; i += backward ? -1 : 1) {
-    const n = all[i];
-    if (isHost(n)) return undefined;
-    if (!isTabStop(n)) {
-      if (!scrollStop(n)) continue;
-      // A box that scrolls is a stop when there is none inside it.
-      let j = i + 1;
-      while (j < end && $.contains(n, all[j]) && !isHost(all[j]) && !isTabStop(all[j]) && !scrollStop(all[j])) j++;
-      if (j < end && $.contains(n, all[j])) { if (isHost(all[j])) return undefined; continue; }
+  if (!all || (current && all[0] < 0)) return undefined;
+  const from = movedPopovers(), turn = radioTurns(isTabStop);
+  let i, end = all.length, order = null;
+  if (all[2] || from.size) {
+    if (place !== AT_IT) return undefined;
+    order = placesInOrder(all, from, current);
+    if (!order) return undefined;
+    end = order.places.length;
+    i = current ? order.places.indexOf(order.at) : backward ? end : -1;
+    if (current && i < 0) return undefined;
+    i += backward ? -1 : 1;
+  } else {
+    i = backward ? end - 1 : FIRST_STOP;
+    if (current) {
+      const at = FIRST_STOP + all[0], own = all[at] === current ? 1 : 0;
+      i = place === PAST_IT ? FIRST_STOP + all[1] : place === INTO_IT || !backward ? at + own : at;
+      if (backward) i--;
     }
-    if (turn(n)) return n;
+  }
+  for (const first = order ? 0 : FIRST_STOP; i >= first && i < end; i += backward ? -1 : 1) {
+    const at = order ? order.places[i] : i, is = stopAt(all, at);
+    if (is === undefined) return undefined;
+    if (is && (!order || order.reached(at)) && turn(all[at])) return all[at];
   }
   return null;
 };
