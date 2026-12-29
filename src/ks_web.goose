@@ -4,6 +4,7 @@ import ks_dom;
 import ks_realm;
 import ks_encoding;
 import es_typed;
+import es_clone;
 import ks_image;
 import ks_html;
 import ks_sel;
@@ -310,11 +311,55 @@ fn never_offset_parent(es: const Es&, n: i64, zoom: f64) -> bool {
         s_kw(es, st, X_TRANSFORM) == W_NONE && s_kw(es, st, X_FILTER) == W_NONE && s_kw(es, st, X_BACKDROP_FILTER) == W_NONE &&
         s_kw(es, st, X_CONTAIN) == W_NONE && s_kw(es, st, X_WILL_CHANGE) == W_AUTO;
 }
+// Is this node, or one above it, watched by a mutation observer?
+fn node_watched(es: const Es&, n: i64) -> bool {
+    if es.watched_nodes.count == 0 { return false; }
+    var c = n;
+    while c >= 0 {
+        if es.watched_nodes.contains(c) { return true; }
+        c = es.nodes[c].parent;
+    }
+    return false;
+}
+// A node and those above it, up to the first one that is disabled if `press`
+// says so. Null if there is a shadow tree on the way.
+fn event_path(es: Es&, n: i64, press: bool) -> Val {
+    if n < 0 { return v_null(); }
+    var c = n;
+    loop {
+        if nd_host(es, c) >= 0 { return v_null(); }
+        c = es.nodes[c].parent;
+        if c < 0 { break; }
+        if nd_shadow(es, c) >= 0 { return v_null(); }
+    }
+    let path = array_new(es);
+    c = n;
+    while c >= 0 {
+        if press && es.nodes[c].name != A_FIELDSET && node_disabled(es, c) { break; }
+        el_push(es, path, v_node(es, c));
+        c = es.nodes[c].parent;
+    }
+    return v_obj(path);
+}
+// The next place in the path of an event, from `from` on in steps of `step`,
+// where something can listen: what is no node, or has either of two properties
+// that hold listeners or an attribute for a handler. -1 if there is none.
+fn next_hearer(es: Es&, path: i64, from: i64, step: i64, listeners: i64, handlers: i64) -> i64 {
+    var i = from + step;
+    while i >= 0 && i < es.objs[path].el_len {
+        let v = el_get(es, path, i);
+        let n = node_of(es, v);
+        if n < 0 || node_has_on_attr(es, n) || own_prop(es, v.r, listeners) >= 0 || own_prop(es, v.r, handlers) >= 0 { return i; }
+        i += step;
+    }
+    return -1;
+}
 // Whether what a native answers depends on the document shown.
 fn about_document(id: i64) -> bool {
-    return (id >= 1684 && id <= 1695 || id == 1674 || id == 1675 || id == 1677 || id == 1678 || id >= 1656 && id <= 1668 || (id >= 1716 && id <= 1719 || id >= 1721 && id <= 1723) || id == 1725) || (id >= 1450 && id <= 1461) || (id >= 1475 && id <= 1479) || (id >= 1423 && id <= 1425) || id == 1435 || id == 1436 || (id >= 1444 && id <= 1448) || id == 1485 || id == 1495 || id == 1525 || id == 1526 || id == 1527 || id == 1529 || id == 1515 || id == 1565 || id == 1567 || id == 1572 || id == 1575 || id == 1603 || id == 1609 || id == 1618 || id == 1619 || id == 1620 || id == 1622 || id == 1656 || id == 1702 ||
+    return ((id >= 1684 && id <= 1688) || (id >= 1690 && id <= 1695) || id == 1674 || id == 1677 || id == 1678 || id >= 1656 && id <= 1668 || (id >= 1716 && id <= 1719 || id >= 1721 && id <= 1723) || id == 1725) || (id >= 1450 && id <= 1461) || (id >= 1475 && id <= 1479) || (id >= 1423 && id <= 1425) || id == 1435 || id == 1436 || (id >= 1444 && id <= 1448) || id == 1485 || id == 1495 || id == 1525 || id == 1526 || id == 1527 || id == 1529 || id == 1515 || id == 1565 || id == 1567 || id == 1572 || id == 1575 || id == 1609 || id == 1618 || id == 1619 || id == 1620 || id == 1622 || id == 1656 || id == 1702 ||
         id == 1740;
 }
+var any_node_listeners_ever: bool = false;
 var html_proto_gen: i64 = 0;
 var html_proto_count: i64 = -1;
 var html_proto_arr: i32[512] = [0; 512];
@@ -497,16 +542,20 @@ fn native_bytes_install(es: Es&, o: i64) {
     web_fn(es, o, "typedCopyFrom", 1621);
     web_fn(es, o, "typedInfo", 1467);
     web_fn(es, o, "bytesCopy", 1468);
-    web_fn(es, o, "bytesGet", 1469);
-    web_fn(es, o, "bytesSet", 1470);
+    web_fn(es, o, "dataView", 1469);
+    web_fn(es, o, "dataViewInfo", 1470);
+    web_fn(es, o, "dataViewMethods", 1745);
     web_fn(es, o, "latin1", 1471);
     web_fn(es, o, "unlatin1", 1472);
+    web_fn(es, o, "bytesToText", 1820);
+    web_fn(es, o, "bytesFromText", 1821);
     web_fn(es, o, "bufferInfo", 1500);
     web_fn(es, o, "bufferMark", 1501);
     web_fn(es, o, "bufferResize", 1502);
     web_fn(es, o, "detach", 1503);
     web_fn(es, o, "move", 1504);
     web_fn(es, o, "classOf", 1505);
+    web_fn(es, o, "copyPlain", 1790); web_fn(es, o, "packPlain", 1791); web_fn(es, o, "unpackPlain", 1792);
     web_fn(es, o, "checkpoint", 1506);
     web_fn(es, o, "realm", 1507);
     web_fn(es, o, "incumbent", 1508);
@@ -663,6 +712,10 @@ fn web_init(es: Es&) {
     web_fn(es, o, "content", 1426);
     web_fn(es, o, "shadow", 1427);
     web_fn(es, o, "hostOf", 1428);
+    web_fn(es, o, "markWatched", 1743);
+    web_fn(es, o, "watched", 1744);
+    web_fn(es, o, "eventPath", 1741);
+    web_fn(es, o, "nextHearer", 1742);
     web_fn(es, o, "connected", 1429);
     web_fn(es, o, "root", 1430);
     web_fn(es, o, "value", 1431);
@@ -1257,11 +1310,48 @@ recursive fn native_realm(es: Es&, id: i64, a0: Val, a1: Val, a2: Val) -> Val, b
     }
     return v_undef(), true;
 }
+fn realm_dom_watch(es: Es&, r: i64) -> i64 {
+    if r == 0 { return es.dom_watch; }
+    if r < 0 || r >= es.realms.len { return -1; }
+    let dw = es.realms[r].dom_watch;
+    if dw >= 0 { return dw; }
+    let h = es.realms[r].hooks;
+    if h < 0 || es.dom_watch_atom < 0 { return -1; }
+    let p = own_prop(es, h, es.dom_watch_atom);
+    if p < 0 || (es.props[p].flags & PF_ACCESSOR) != 0 { return -1; }
+    let u = es.props[p].v;
+    if pv_k(u) != VK_OBJ { return -1; }
+    let arr = pv_r(u);
+    if es.objs[arr].cls != OC_ARRAY { return -1; }
+    es.realms[r].dom_watch = arr;
+    return arr;
+}
+// Verify that node `n` belongs to realm `r`'s main document `rdoc` (not an
+// adopted/foreign-realm node, shadow root, template content, or foreign doc).
+fn node_in_realm(es: Es&, n: i64, r: i64, rdoc: i64) -> bool {
+    if es.realms.len == 1 { return true; }
+    if n != rdoc && es.nodes[n].kind != NK_DOCUMENT {
+        let nw = es.nodes[n].wrap;
+        if nw >= 0 && es.objs[nw].proto != node_interface(es, n, r) { return false; }
+    }
+    let root = node_root(es, n);
+    if root == rdoc { return true; }
+    if es.nodes[root].kind == NK_DOCUMENT || nd_host(es, root) >= 0 { return false; }
+    let rw = es.nodes[root].wrap;
+    if rw < 0 || es.objs[rw].seed_idx >= 0 { return false; }
+    if es.objs[rw].proto != node_interface(es, root, r) { return false; }
+    if es.objs[rw].count == 0 { return true; }
+    let o_sym = es.hidden_syms.get(atom(es, "owner document"));
+    if o_sym && own_prop(es, rw, key_sym(o_sym)) >= 0 { return false; }
+    let t_sym = es.hidden_syms.get(atom(es, "template"));
+    if t_sym && own_prop(es, rw, key_sym(t_sym)) >= 0 { return false; }
+    return true;
+}
 // Ordinary append without removal or JS insertion steps. The caller
 // excludes registration-dependent hooks, observers and tracked ranges.
 // Fail before touching the tree so insertNode can perform full validation.
-fn can_append(es: Es&, parent: i64, child: i64) -> bool {
-    if parent < 0 || child < 0 || es.nodes[child].parent >= 0 || es.any_content { return false; }
+fn can_append(es: Es&, parent: i64, child: i64, r: i64) -> bool {
+    if parent < 0 || child < 0 || es.nodes[child].parent >= 0 || es.any_content || nd_shadow(es, parent) >= 0 { return false; }
     let pk = es.nodes[parent].kind;
     let ck = es.nodes[child].kind;
     if pk != NK_ELEMENT && pk != NK_FRAGMENT { return false; }
@@ -1284,6 +1374,7 @@ fn can_append(es: Es&, parent: i64, child: i64) -> bool {
         let wrap = es.nodes[root].wrap;
         if nd_host(es, root) >= 0 || wrap < 0 || es.objs[wrap].count != 0 || es.objs[wrap].seed_idx >= 0 { return false; }
     }
+    let multi = es.realms.len > 1;
     if es.nodes[root].kind == NK_DOCUMENT {
         let name = es.nodes[parent].name;
         if name == A_SCRIPT || name == A_STYLE { return false; }
@@ -1291,6 +1382,7 @@ fn can_append(es: Es&, parent: i64, child: i64) -> bool {
         // Keep this in sync with inserted() in web/2-dom.js.
         var n = child;
         while n >= 0 {
+            if multi && es.nodes[n].wrap >= 0 && es.objs[es.nodes[n].wrap].proto != node_interface(es, n, r) { return false; }
             if es.nodes[n].kind == NK_ELEMENT {
                 let tag = es.nodes[n].name;
                 let has_attr = es.nodes[n].attr >= 0;
@@ -1306,16 +1398,20 @@ fn can_append(es: Es&, parent: i64, child: i64) -> bool {
         // A checked radio button unchecks the others of a form, detached or not.
         var form = parent;
         while form >= 0 && (es.nodes[form].kind != NK_ELEMENT || es.nodes[form].name != A_FORM) { form = es.nodes[form].parent; }
-        var n = if form >= 0 { child } else { -1 };
+        var n = if form >= 0 || (multi && es.nodes[child].first >= 0) { child } else { -1 };
         while n >= 0 {
-            if es.nodes[n].kind == NK_ELEMENT && (es.nodes[n].state & (NS_CHECKED as u16)) != 0 { return false; }
+            if multi && ((es.nodes[n].kind == NK_ELEMENT && nd_shadow(es, n) >= 0) ||
+                (es.nodes[n].wrap >= 0 && es.objs[es.nodes[n].wrap].proto != node_interface(es, n, r))) { return false; }
+            if form >= 0 && es.nodes[n].kind == NK_ELEMENT && (es.nodes[n].state & (NS_CHECKED as u16)) != 0 { return false; }
             n = node_next(es, n, child);
         }
     }
     return ck != NK_FRAGMENT || nd_host(es, child) < 0;
 }
-fn try_append(es: Es&, parent: i64, child: i64) -> bool {
-    if !can_append(es, parent, child) { return false; }
+fn try_append(es: Es&, parent: i64, child: i64, r: i64, rdoc: i64) -> bool {
+    if parent < 0 || child < 0 { return false; }
+    if es.realms.len > 1 && (!node_in_realm(es, parent, r, rdoc) || !node_in_realm(es, child, r, rdoc)) { return false; }
+    if !can_append(es, parent, child, r) { return false; }
     if es.nodes[child].kind == NK_FRAGMENT {
         while es.nodes[child].first >= 0 {
             let c = es.nodes[child].first;
@@ -1329,15 +1425,18 @@ fn try_append(es: Es&, parent: i64, child: i64) -> bool {
 // before inserting anything. Repeated nodes, moves and fragments require
 // the ordinary temporary DocumentFragment and its adoption semantics.
 fn append_many(es: Es&, parent: i64, list: Val) -> bool {
-    if es.realms.len != 1 || list.k != VK_OBJ || es.objs[list.r].cls != OC_ARRAY { return false; }
-    return append_batch(es, parent, list.r, 0, es.objs[list.r].el_len);
+    if parent < 0 || list.k != VK_OBJ || es.objs[list.r].cls != OC_ARRAY { return false; }
+    let r = if es.realms.len == 1 { 0 } else { realm_now(es) };
+    let rdoc = if r == es.shown { es.doc } else { es.realms[r].doc };
+    return append_batch(es, parent, list.r, 0, es.objs[list.r].el_len, r, rdoc);
 }
-fn append_batch(es: Es&, parent: i64, list: i64, base: i64, n: i64) -> bool {
+fn append_batch(es: Es&, parent: i64, list: i64, base: i64, n: i64, r: i64, rdoc: i64) -> bool {
     if n < 1 || n > 32 { return false; }
+    if es.realms.len > 1 && !node_in_realm(es, parent, r, rdoc) { return false; }
     var kids: i64[32] = [0; 32];
     for i in n {
         let c = node_of(es, if list < 0 { es.stack[base + i] } else { el_get(es, list, i) });
-        if c < 0 || es.nodes[c].kind == NK_FRAGMENT || !can_append(es, parent, c) { return false; }
+        if c < 0 || es.nodes[c].kind == NK_FRAGMENT || (es.realms.len > 1 && !node_in_realm(es, c, r, rdoc)) || !can_append(es, parent, c, r) { return false; }
         for j in i { if kids[j] == c { return false; } }
         kids[i] = c;
     }
@@ -1381,9 +1480,9 @@ fn attr_name_valid(es: const Es&, id: i64) -> bool {
     }
     return true;
 }
-fn initial_text(es: Es&, parent: i64, text: Val) -> bool {
-    if parent < 0 || es.realms.len != 1 || text.k != VK_STR ||
-        es.nodes[parent].kind != NK_ELEMENT { return false; }
+fn initial_text(es: Es&, parent: i64, text: Val, r: i64, rdoc: i64) -> bool {
+    if parent < 0 || text.k != VK_STR || es.nodes[parent].kind != NK_ELEMENT { return false; }
+    if es.realms.len > 1 && !node_in_realm(es, parent, r, rdoc) { return false; }
     let tag = es.nodes[parent].name;
     if es.nodes[parent].ns == 0 && (tag == A_STYLE || tag == A_SCRIPT || tag == A_TEXTAREA) { return false; }
     let f = es.nodes[parent].first;
@@ -1396,6 +1495,9 @@ fn initial_text(es: Es&, parent: i64, text: Val) -> bool {
         }
         return true;
     }
+    // Removing existing children must attach transient subtree observers even
+    // when no observer watches childList.
+    if node_watched(es, parent) { return false; }
     if f == l && es.nodes[f].kind == NK_TEXT {
         if tlen > 0 {
             // textContent replaces the Text node. Reuse its storage only
@@ -1403,19 +1505,23 @@ fn initial_text(es: Es&, parent: i64, text: Val) -> bool {
             if es.nodes[f].wrap >= 0 { return false; }
             change_text(es, f, text.r);
         } else {
+            if es.realms.len > 1 && es.nodes[f].wrap >= 0 && es.objs[es.nodes[f].wrap].proto != node_interface(es, f, r) { return false; }
             node_detach(es, f);
         }
         return true;
     }
-    if tlen == 0 && es.focus < 0 && es.tops_shown.count == 0 && nd_shadow(es, parent) < 0 {
+    let rfocus = if r == es.shown { es.focus } else { es.realms[r].focus };
+    if tlen == 0 && rfocus < 0 && es.tops_shown.count == 0 && nd_shadow(es, parent) < 0 {
         if es.nodes[parent].name == A_VIDEO || es.nodes[parent].name == A_AUDIO { return false; }
+        let multi = es.realms.len > 1;
         // Fast-clear ordinary subtrees with no frames, styles, scripts, shadows, or special hooks.
         var n: i64 = f;
         while n >= 0 {
+            if multi && es.nodes[n].wrap >= 0 && es.objs[es.nodes[n].wrap].proto != node_interface(es, n, r) { return false; }
             let nk = es.nodes[n].kind;
             if nk == NK_ELEMENT {
                 let tag = es.nodes[n].name;
-                if es.nodes[n].ns != 0 || nd_shadow(es, n) >= 0 ||
+                if es.nodes[n].ns != 0 || nd_shadow(es, n) >= 0 || (multi && !ordinary_tag(es, tag)) ||
                    tag == A_SCRIPT || tag == A_STYLE || tag == A_LINK || tag == A_IMG ||
                    tag == A_IFRAME || tag == A_FRAME || tag == A_OBJECT || tag == A_EMBED ||
                    tag == A_META || tag == A_SLOT || tag == A_BASE ||
@@ -1437,9 +1543,13 @@ fn initial_text(es: Es&, parent: i64, text: Val) -> bool {
 // Attribute writes with no type-specific follow-up. Keep conversion,
 // observer delivery, existing Attr wrappers and custom element reactions
 // in JS. Named attribute setters do not dispatch through this.setAttribute.
-fn simple_attribute(es: Es&, op: i64, base: i64, argc: i64, n: i64, ws: i64) -> bool {
+fn simple_attribute(es: Es&, op: i64, base: i64, argc: i64, n: i64, w: i64, ws: i64, r: i64, rdoc: i64) -> bool {
     let receiver = es.stack[base - 1];
     if es.nodes[n].kind != NK_ELEMENT || es.objs[receiver.r].seed_idx >= 0 { return false; }
+    if es.realms.len > 1 {
+        if (es.nodes[n].state & 32768) != 0 || (es.nodes[node_root(es, n)].state & 32768) != 0 { return false; }
+        if !node_in_realm(es, n, r, rdoc) { return false; }
+    }
     if es.objs[receiver.r].count > 0 {
         var pp: i64 = es.objs[receiver.r].first;
         while pp >= 0 {
@@ -1490,15 +1600,21 @@ fn simple_attribute(es: Es&, op: i64, base: i64, argc: i64, n: i64, ws: i64) -> 
         }
     }
     if es.objs[wo].el_len != 0 {
-        let wlen = es.objs[es.dom_watch].el_len;
-        if wlen < 9 { return false; }
-        let u7 = es.els[ws + 7];
+        var mw = w;
+        if r > 0 {
+            if es.realms[0].gone || es.dom_watch < 0 { return false; }
+            mw = es.dom_watch;
+        }
+        let wlen = es.objs[mw].el_len;
+        if wlen < 9 || es.objs[mw].el_cap < 9 { return false; }
+        let mws: i64 = es.objs[mw].el_start;
+        let u7 = es.els[mws + 7];
         if u7 >= PV_TAG { return false; }
         let mfl: i64 = val_unpack(u7).n as! i64;
         if (mfl & 3) != 0 {
-            if (mfl & 16) != 0 || node_root(es, n) == es.doc {
+            if node_watched(es, n) {
                 if (mfl & 1) != 0 { return false; }
-                let f8 = es.els[ws + 8];
+                let f8 = es.els[mws + 8];
                 if f8 != PV_NULL && f8 != PV_UNDEF {
                     if f8 < PV_TAG || ((f8 >> 32) & 0xFFFF) != VK_OBJ { return false; }
                     let fa = pv_r(f8);
@@ -1515,12 +1631,22 @@ fn simple_attribute(es: Es&, op: i64, base: i64, argc: i64, n: i64, ws: i64) -> 
     }
     // An ID can retarget a custom form control elsewhere in the tree.
     // Only that operation needs the JS path when such callbacks exist.
-    if key == A_ID && es.els[ws + 5] != PV_FALSE { return false; }
+    if key == A_ID {
+        if es.els[ws + 5] != PV_FALSE { return false; }
+        if r > 0 && (es.realms[0].gone || es.dom_watch < 0 || es.objs[es.dom_watch].el_len < 6 || es.els[(es.objs[es.dom_watch].el_start as i64) + 5] != PV_FALSE) { return false; }
+    }
     text_escape(es, value);
     attr_set(es, n, key, value.r);
     es.stack[base - 2] = v_undef();
     es.sp = base - 1;
     return true;
+}
+// The same question as childrenWatched() in web/2-dom.js, for the list `w`.
+fn children_watched(es: const Es&, w: i64, n: i64) -> bool {
+    if es.objs[w].el_len < 9 || es.objs[w].el_cap < 9 { return true; }
+    let flags = es.els[(es.objs[w].el_start as i64) + 7];
+    if flags >= PV_TAG { return true; }
+    return ((val_unpack(flags).n as! i64) & 4) != 0 && node_watched(es, n);
 }
 // Check whether treeState.editLog (domWatch[21]) is currently active.
 fn edit_log_active(es: Es&, w: i64, ws: i64) -> bool {
@@ -1630,13 +1756,21 @@ fn host_leaf(es: Es&, op: i64, base: i64, argc: i64) -> bool {
             var no_sym = dw >= 0 && es.realms.len == 1 &&
                 es.objs[dw].el_len >= 7 && es.objs[dw].el_cap >= 7 &&
                 es.els[(es.objs[dw].el_start as i64) + 6] == PV_FALSE;
-            if !no_sym { no_sym = es.objs[v.r].count == 0; }
-            if !no_sym && !es.objs[v.r].indexed && es.objs[v.r].shape == -1 && es.objs[v.r].count <= 8 {
-                no_sym = true;
-                var pp: i64 = es.objs[v.r].first;
-                while pp >= 0 {
-                    if es.props[pp].key < 0 { no_sym = false; break; }
-                    pp = es.props[pp].next;
+            if !no_sym && es.objs[v.r].seed_idx < 0 {
+                if es.objs[v.r].count == 0 {
+                    no_sym = true;
+                } else if !es.objs[v.r].indexed && es.objs[v.r].shape == -1 && es.objs[v.r].count <= 8 {
+                    no_sym = true;
+                    var pp: i64 = es.objs[v.r].first;
+                    while pp >= 0 {
+                        if es.props[pp].key < 0 { no_sym = false; break; }
+                        pp = es.props[pp].next;
+                    }
+                }
+                if !no_sym {
+                    let psym = es.hidden_syms.get(atom(es, "prefix"));
+                    if !psym { no_sym = true; }
+                    else { no_sym = own_prop(es, v.r, key_sym(psym)) < 0; }
                 }
             }
             if no_sym {
@@ -1645,20 +1779,34 @@ fn host_leaf(es: Es&, op: i64, base: i64, argc: i64) -> bool {
                     es.sp = base - 1;
                     return true;
                 }
-                if (es.nodes[n].state & 32768) == 0 {
+                if (es.nodes[n].state & 32768) == 0 && (es.nodes[node_root(es, n)].state & 32768) == 0 {
                     let nm = es.nodes[n].name;
                     let s = es.strs[nm];
-                    var ub: u8[>..] = [];
                     var all_ascii = true;
-                    for i in s.len {
-                        let c = es.units[s.start + i] as i64;
-                        if c >= 128 { all_ascii = false; break; }
-                        ub.push((if c >= 97 && c <= 122 { c - 32 } else { c }) as u8);
-                    }
-                    if all_ascii {
-                        es.stack[base - 2] = v_str(atom(es, ub[..]));
-                        es.sp = base - 1;
-                        return true;
+                    if s.len <= 64 {
+                        var sb: u8[64] = [0; 64];
+                        for i in s.len {
+                            let c = es.units[s.start + i] as i64;
+                            if c >= 128 { all_ascii = false; break; }
+                            sb[i] = (if c >= 97 && c <= 122 { c - 32 } else { c }) as u8;
+                        }
+                        if all_ascii {
+                            es.stack[base - 2] = v_str(atom(es, sb[..s.len]));
+                            es.sp = base - 1;
+                            return true;
+                        }
+                    } else {
+                        var ub: u8[>..] = [];
+                        for i in s.len {
+                            let c = es.units[s.start + i] as i64;
+                            if c >= 128 { all_ascii = false; break; }
+                            ub.push((if c >= 97 && c <= 122 { c - 32 } else { c }) as u8);
+                        }
+                        if all_ascii {
+                            es.stack[base - 2] = v_str(atom(es, ub[..]));
+                            es.sp = base - 1;
+                            return true;
+                        }
                     }
                 }
             }
@@ -1835,40 +1983,66 @@ fn host_leaf(es: Es&, op: i64, base: i64, argc: i64) -> bool {
         }
         return false;
     }
-    if op == 9 || op >= 19 { return false; } // guarded in scan_items, host_get, or JS prelude
-    let w = es.dom_watch;
-    if w < 0 || es.realms.len != 1 || es.objs[w].el_len < 6 || es.objs[w].el_cap < 6 { return false; }
+    if op == 5 || op == 9 || op >= 19 { return false; } // guarded in scan_items, host_get, or JS prelude
+    var r: i64 = 0;
+    if es.realms.len != 1 {
+        let callee = es.stack[base - 2];
+        if callee.k != VK_OBJ || es.objs[callee.r].cls != OC_FUNC { return false; }
+        r = world_realm(fn_world(es.objs[callee.r].pv));
+        if r != realm_now(es) { return false; }
+    }
+    let w = realm_dom_watch(es, r);
+    if w < 0 || es.objs[w].el_len < 6 || es.objs[w].el_cap < 6 { return false; }
     let ws: i64 = es.objs[w].el_start;
     let u4 = es.els[ws + 4];
     if u4 != PV_FALSE && u4 != PV_UNDEF && u4 != PV_NULL && truthy(es, val_unpack(u4)) { return false; }
     if op != 0 && edit_log_active(es, w, ws) { return false; }
     let parent = node_of(es, es.stack[base - 1]);
     if parent < 0 { return false; }
-    if op >= 6 && op <= 8 { return simple_attribute(es, op, base, argc, parent, ws); }
+    let rdoc = if r == es.shown { es.doc } else { es.realms[r].doc };
+    if op >= 6 && op <= 8 { return simple_attribute(es, op, base, argc, parent, w, ws, r, rdoc); }
+    if es.realms.len > 1 && es.no_registries { return false; }
     let u3 = es.els[ws + 3];
     if u3 < PV_TAG || ((u3 >> 32) & 0xFFFF) != VK_OBJ { return false; }
     let mo: i64 = pv_r(u3);
     if es.objs[mo].cls != OC_MAP || es.maptabs[es.objs[mo].a].size != 0 { return false; }
     // A user-defined Map.size getter must still run in the slow path.
-    if es.dom_map_size_ver != es.proto_ver {
-        mark_proto(es, P_MAP);
-        let p = own_prop(es, P_MAP, A_SIZE);
+    let map_proto = if r == 0 { P_MAP } else { intrinsic_in(es, r, P_MAP) };
+    if es.objs[mo].proto != map_proto { return false; }
+    if r == 0 {
+        if es.dom_map_size_ver != es.proto_ver {
+            mark_proto(es, P_MAP);
+            let p = own_prop(es, P_MAP, A_SIZE);
+            if p < 0 || (es.props[p].flags & (PF_DELETED | PF_ACCESSOR)) != PF_ACCESSOR { return false; }
+            let g = es.accessors[prop_access(es.props[p])].getter;
+            if g < 0 || es.objs[g].cls != OC_NATIVE || es.objs[g].a != 806 { return false; }
+            es.dom_map_size_ver = es.proto_ver;
+        }
+    } else {
+        let p = own_prop(es, map_proto, A_SIZE);
         if p < 0 || (es.props[p].flags & (PF_DELETED | PF_ACCESSOR)) != PF_ACCESSOR { return false; }
         let g = es.accessors[prop_access(es.props[p])].getter;
         if g < 0 || es.objs[g].cls != OC_NATIVE || es.objs[g].a != 806 { return false; }
-        es.dom_map_size_ver = es.proto_ver;
     }
     let v = arg(es, base, argc, 0);
     var result = v_undef();
     if op == 0 {
-        if parent != es.doc || v.k != VK_STR || arg(es, base, argc, 1).k != VK_UNDEF || !ordinary_tag(es, v.r) { return false; }
-        var d: i64 = es.dom_doc_prop;
-        if es.dom_doc_ver != es.proto_ver || d < 0 || es.props[d].key != es.dom_document || (es.props[d].flags & PF_DELETED) != 0 {
-            mark_proto(es, es.global);
-            d = own_prop(es, es.global, es.dom_document);
-            if d < 0 { return false; }
-            es.dom_doc_prop = d as i32;
-            es.dom_doc_ver = es.proto_ver;
+        if parent != rdoc || (es.nodes[parent].state & 32768) != 0 || v.k != VK_STR || arg(es, base, argc, 1).k != VK_UNDEF || !ordinary_tag(es, v.r) { return false; }
+        var d: i64 = -1;
+        if r == 0 {
+            d = es.dom_doc_prop;
+            if es.dom_doc_ver != es.proto_ver || d < 0 || es.props[d].key != es.dom_document || (es.props[d].flags & PF_DELETED) != 0 {
+                mark_proto(es, es.global);
+                d = own_prop(es, es.global, es.dom_document);
+                if d < 0 { return false; }
+                es.dom_doc_prop = d as i32;
+                es.dom_doc_ver = es.proto_ver;
+            }
+        } else {
+            let rg = es.realms[r].global;
+            if rg < 0 || es.dom_document < 0 { return false; }
+            d = own_prop(es, rg, es.dom_document);
+            if d < 0 || (es.props[d].flags & PF_DELETED) != 0 { return false; }
         }
         if (es.props[d].flags & PF_ACCESSOR) != 0 {
             let g = es.accessors[prop_access(es.props[d])].getter;
@@ -1888,14 +2062,19 @@ fn host_leaf(es: Es&, op: i64, base: i64, argc: i64) -> bool {
             let ui = es.els[ws + i];
             if ui < PV_TAG || ((ui >> 32) & 0xFFFF) != VK_OBJ { return false; }
             let ao: i64 = pv_r(ui);
-            if es.objs[ao].cls != OC_ARRAY || es.objs[ao].el_len != 0 { return false; }
+            if es.objs[ao].cls != OC_ARRAY { return false; }
+            // Observers that can't hear of this child don't matter.
+            if es.objs[ao].el_len != 0 && (i != 0 || children_watched(es, w, parent)) { return false; }
         }
         if op == 1 {
-            if !try_append(es, parent, node_of(es, v)) { return false; }
+            let child = node_of(es, v);
+            // A fragment tells its own observers that it is empty.
+            if child >= 0 && es.nodes[child].kind == NK_FRAGMENT && children_watched(es, w, child) { return false; }
+            if !try_append(es, parent, child, r, rdoc) { return false; }
             result = v;
         } else if op == 2 {
-            if !append_batch(es, parent, -1, base, argc) { return false; }
-        } else if !initial_text(es, parent, v) { return false; }
+            if !append_batch(es, parent, -1, base, argc, r, rdoc) { return false; }
+        } else if !initial_text(es, parent, v, r, rdoc) { return false; }
     }
     es.stack[base - 2] = result;
     es.sp = base - 1;
@@ -1947,6 +2126,7 @@ fn native_text_inputs(es: Es&, id: i64, ab: i64, argc: i64) {
         1450, 1451, 1454, 1455, 1458, 1529 => { return; }, // geometry and text reads
         1579, 1582, 1587, 1588, 1590, 1591, 1592, 1593, 1596, 1599, 1600, 1612, 1626, 1627, 1628, 1629, 1630, 1631, 1632, 1633, 1634, 1635, 1636, 1637, 1638, 1639, 1654 => { return; }, // append and prelude setup
         1740 => { return; }, // offsetSkip
+        1741, 1742, 1743, 1744 => { return; }, // paths of events, watched nodes
         1477 => { return; }, // gc_text traces each active animation overlay
         1585, 1603, 1710 => { return; }, // asciiLower, hasName, cssSeek only read the input
         1462, 1463, 1474, 1531, 1594, 1595, 1597, 1598 => { return; }, // UTF-8 conversion, image decode, draw
@@ -2008,7 +2188,8 @@ fn pending_images(es: Es&, doc: i64) -> Val {
 recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64, construct: bool, nt: Val) -> Val, bool {
     // Byte bindings copy data or keep traced buffer/prototype references.
     // They never retain raw string IDs, even when passed a JS object.
-    if id == 1614 || id == 1621 || (id >= 1464 && id <= 1472) || (id >= 1500 && id <= 1505) { return native_bytes(es, id, ab, argc); }
+    if id == 1614 || id == 1621 || id == 1745 || (id >= 1464 && id <= 1472) || id == 1820 || id == 1821 || (id >= 1500 && id <= 1505) { return native_bytes(es, id, ab, argc); }
+    if id >= 1790 && id <= 1792 { return native_clone(es, id, ab, argc); }
     if !text_untracked(es) { native_text_inputs(es, id, ab, argc); }
     let a0 = arg(es, ab, argc, 0);
     if id == 1655 { return v_num(es.gesture_at), true; }
@@ -2047,6 +2228,16 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
                 let laid = !es.any_letter || r == es.shown && es.layout_ver == es.dom_ver;
                 if laid && !es.css_decode_bytes.contains(doc) { return pending_images(es, doc), true; }
             }
+        }
+    }
+    // Serve read-only queries that do not need es.shown switched before about_document().
+    if id == 1687 && a0.k != VK_OBJ { return v_bool(es.any_parts), true; }
+    if es.realms.len > 1 && argc == 0 && (id == 1435 || id == 1485) {
+        let r = realm_now(es);
+        if r != es.shown {
+            if id == 1485 { return v_bool(es.realms[r].quirks), true; }
+            let foc = es.realms[r].focus;
+            if foc < 0 || node_connected(es, foc) { return v_node(es, foc), true; }
         }
     }
     if es.realms.len > 1 && about_document(id) {
@@ -2213,7 +2404,9 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         return v_int(async_schedule(es, kind) as i64), true;
     }
     if id == 1603 {
-        if es.doc_quirks { return v_bool(true), true; }
+        let r = realm_now(es);
+        let q = if r == es.shown { es.doc_quirks } else { es.realms[r].quirks };
+        if q { return v_bool(true), true; }
         let s = web_str(es, a0);
         let u = str_units(es, s);
         let a = existing_atom(es, u, str_hash_units(u));
@@ -2640,10 +2833,14 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         return v_bool(append_many(es, node_of(es, a0), arg(es, ab, argc, 1))), true;
     }
     if id == 1583 {
-        return v_bool(initial_text(es, node_of(es, a0), arg(es, ab, argc, 1))), true;
+        let r = if es.realms.len == 1 { 0 } else { realm_now(es) };
+        let rdoc = if r == es.shown { es.doc } else { es.realms[r].doc };
+        return v_bool(initial_text(es, node_of(es, a0), arg(es, ab, argc, 1), r, rdoc)), true;
     }
     if id == 1579 {
-        return v_bool(try_append(es, node_of(es, a0), node_of(es, arg(es, ab, argc, 1)))), true;
+        let r = if es.realms.len == 1 { 0 } else { realm_now(es) };
+        let rdoc = if r == es.shown { es.doc } else { es.realms[r].doc };
+        return v_bool(try_append(es, node_of(es, a0), node_of(es, arg(es, ab, argc, 1)), r, rdoc)), true;
     }
     if id == 1578 {
         // TreeWalker without a callback. Skip unrequested node types
@@ -2651,7 +2848,8 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         let at = node_of(es, a0);
         let root = node_of(es, arg(es, ab, argc, 1));
         let show = arg(es, ab, argc, 2).n as! i64;
-        if show == -4 { return v_bool(es.any_on_attr || es.realms.len > 1), true; }
+        if show == -5 { any_node_listeners_ever = true; return v_undef(), true; }
+        if show == -4 { return v_bool(es.any_on_attr || (es.realms.len > 1 && any_node_listeners_ever)), true; }
         if show == -3 { return v_bool(at >= 0 && node_has_on_attr(es, at)), true; }
         if at < 0 || root < 0 { return v_null(), true; }
         var c = node_next(es, at, root);
@@ -2678,6 +2876,16 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         let n = node_of(es, a0);
         if n < 0 || es.nodes[n].style < 0 { return v_int(1), true; }
         return v_num(st_zoom(es, es.nodes[n].style)), true;
+    }
+    if id == 1743 { // markWatched(node): null takes all marks away
+        let n = node_of(es, a0);
+        if n >= 0 { es.watched_nodes.insert(n, true); } else { es.watched_nodes.clear(); }
+        return v_undef(), true;
+    }
+    if id == 1744 { return v_bool(node_watched(es, node_of(es, a0))), true; }
+    if id == 1741 { return event_path(es, node_of(es, a0), truthy(es, arg(es, ab, argc, 1))), true; }
+    if id == 1742 { // nextHearer(path, from, step, two symbols): see next_hearer
+        return v_int(next_hearer(es, a0.r, arg(es, ab, argc, 1).n as! i64, arg(es, ab, argc, 2).n as! i64, key_sym(arg(es, ab, argc, 3).r), key_sym(arg(es, ab, argc, 4).r))), true;
     }
     if id == 1740 { // offsetSkip(element, of): the element, or the first ancestor that could be the offset parent of what is in it
         style_now(es);
@@ -4097,7 +4305,12 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
             node_insert(es, n, c, node_of(es, a2));
             return v_undef(), true;
         },
-        1413 => { node_detach(es, n); return v_undef(), true; },
+        1413 => { // remove(n, whether it is only moved, and keeps the pointer)
+            let at = es.hover;
+            node_detach(es, n);
+            if truthy(es, a1) { es.hover = at; }
+            return v_undef(), true;
+        },
         1414 => { // attr(element, name[, only one without a namespace])
             let nm = intern(es, web_str(es, a1));
             return v_str_or_null(if argc > 2 { attr_get_ns0(es, n, nm) } else { attr_get(es, n, nm) }), true;

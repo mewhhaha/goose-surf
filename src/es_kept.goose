@@ -79,7 +79,7 @@ fn kept_hold(es: Es&, o: i64, copy: i64) {
         es.kept_key = key_sym(s);
     }
     add_prop(es, o, es.kept_key, v_obj(copy), 0);
-    jit_on_kept(es);
+    es.kept_any = true;
     es.proto_ver += 1;
 }
 fn kept_add(es: Es&, copy: i64, p: i64) {

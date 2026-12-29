@@ -5,6 +5,7 @@ import ks_prelude;
 import ks_prelude_io;
 import ks_sandbox;
 import ks_linux;
+import ks_discard;
 import es_gc;
 import es_jit;
 import ks_canvas;
@@ -14,6 +15,8 @@ import os;
 // Next input line into `line` (plus optional raw UTF-8 body into `raw_body`);
 // lines set aside during a dialog or debugger pause come first.
 fn next_line(es: Es&, line: u8[>..]&, raw_body: u8[>..]&) -> bool {
+    ks_linux::discard(line[..]);
+    ks_linux::discard(raw_body[..]);
     line.clear();
     raw_body.clear();
     if es.inq.len > 0 {
@@ -44,6 +47,8 @@ fn next_line(es: Es&, line: u8[>..]&, raw_body: u8[>..]&) -> bool {
 fn host_clock(es: Es&) { clock_tick(es); }
 fn host_timer_base(es: Es&) -> i64 { return page_ticks(es) / 10 + 1; }
 fn clock_tick(es: Es&) { es.now_ms = page_ticks(es) / 10; }
+
+const LONG_TASK: i64 = 500; // 50 ms, see LONG in src/web/8-r-tasks.js
 
 // Posted messages and immediate navigations need no clock tick. Give each
 // task a microtask checkpoint. Bound each turn so a continuous exchange
@@ -296,7 +301,7 @@ fn heap_slots(es: const Es&) -> i64 {
         (es.seed_refs.len + es.seed_pins.len + es.script_literals.len + es.sel_names.len) * 8 +
         objs_len(es) * 85 + props_len(es) * 17 + accessors_len(es) * 8 +
         (els_len(es) + env_vals_len(es) + es.consts.len) * 8 + envs_len(es) * 12 +
-        es.maptabs.len * 12 + mapents_len(es) * 29 + strs_len(es) * 30 +
+        es.maptabs.len * 12 + mapents_len(es) * 29 + strs_len(es) * 30 + bigs_used(es) * 16 + es.big_limbs.len * 4 +
         es.units.len * 2 + es.bytes.len + es.src.len + es.code.len * 2 + (es.wide_code.len + es.wide_base.len + es.script_refs.len) * 4;
 }
 fn heap_used(es: const Es&) -> i64 {
@@ -443,15 +448,23 @@ recursive fn handle(es: Es&, line: const u8[:], raw_body: const u8[:]) -> bool {
     let cdp = str_eq_ascii(es, t, "cdp");
     let m = if cdp { param_str(es, msg, "method") } else { -1 };
     if !es.realms[es.realm].gone {
-        let keep_shown = es.realms.len > 1 && es.realm == 0 && es.shown > 0 && cdp && m >= 0 && (
-            str_eq_ascii(es, m, "Host.call") ||
-            str_eq_ascii(es, m, "Runtime.evaluate") ||
-            str_eq_ascii(es, m, "Runtime.callFunctionOn") ||
-            str_eq_ascii(es, m, "Runtime.releaseObject") ||
-            str_eq_ascii(es, m, "Runtime.releaseObjectGroup") ||
-            str_eq_ascii(es, m, "Runtime.getProperties") ||
-            str_eq_ascii(es, m, "DOM.getFrameOwner") ||
-            str_eq_ascii(es, m, "DOM.resolveNode")
+        let keep_shown = es.realms.len > 1 && es.realm == 0 && es.shown > 0 && (
+            str_eq_ascii(es, t, "tick") ||
+            str_eq_ascii(es, t, "fetched") ||
+            (cdp && m >= 0 && (
+                str_eq_ascii(es, m, "Host.call") ||
+                str_eq_ascii(es, m, "Runtime.evaluate") ||
+                str_eq_ascii(es, m, "Runtime.callFunctionOn") ||
+                str_eq_ascii(es, m, "Runtime.releaseObject") ||
+                str_eq_ascii(es, m, "Runtime.releaseObjectGroup") ||
+                str_eq_ascii(es, m, "Runtime.getProperties") ||
+                str_eq_ascii(es, m, "Runtime.getHeapUsage") ||
+                str_eq_ascii(es, m, "Kitesurf.getMemoryStats") ||
+                str_eq_ascii(es, m, "Kitesurf.boaForceCollect") ||
+                str_eq_ascii(es, m, "HeapProfiler.collectGarbage") ||
+                str_eq_ascii(es, m, "DOM.getFrameOwner") ||
+                str_eq_ascii(es, m, "DOM.resolveNode")
+            ))
         );
         if !keep_shown { show_realm(es, es.realm); }
         if m >= 0 && str_eq_ascii(es, m, "Page.captureScreenshot") &&
@@ -472,6 +485,7 @@ recursive fn handle(es: Es&, line: const u8[:], raw_body: const u8[:]) -> bool {
             let before = heap_used(es);
             es.gc_finish = true;   // text too, however little there is
             if !gc_collect(es) { reply_error(es, id, "Cannot collect while running script"); return false; }
+            give_back(es);
             if !stats { reply_empty(es, id); return false; }
             let after = heap_used(es);
             reply_open(es, id);
@@ -636,9 +650,10 @@ fn main() {
             let prev_units = es.units.len;
             let prev_strs = es.strs.len;
             let prev_syms = es.syms.len;
+            let prev_bigs = es.bigs.len;
             let seed_slot = place_new(es, true);
             let _seed_r = realm_new(es, seed_slot);
-            if !prelude_append_seed(es, prev_units, prev_strs, prev_syms, sec3) ||
+            if !prelude_append_seed(es, prev_units, prev_strs, prev_syms, prev_bigs, sec3) ||
                !write_program(false, web_bytes[..], sec0[..], sec1[..], sec2[..], sec3[..]) {
                 write_stderr("cannot record prelude seed\n");
             }
@@ -652,23 +667,26 @@ fn main() {
     // CSSOM, media and @supports can run before the first layout. Share
     // the property tables and UA sheet with each fork of this engine.
     if es.ua_sheet < 0 { css_init(es); }
-    // Pre-load common built-in Liberation faces (Sans/Serif Regular & Bold,
-    // Mono Regular) and pre-rasterize 14px/16px Sans Regular & Bold ASCII
-    // glyph masks before freezing ks_ro_pages so every forked page shares
-    // fonts and glyph coverage zero-copy with 0 KiB private dirty RAM.
-    const for <F> in [0, 1, 4, 5, 8] {
+    // Pre-load default built-in Liberation faces (Sans Regular/Bold, Serif Regular)
+    // and pre-rasterize common 14px/16px Sans ASCII glyph masks before freezing
+    // so forked pages share them zero-copy while leaving rare faces/sizes lazy.
+    const for <F> in [0, 1, 4] {
         face_load(es, F);
         let _ok = ascii_prepare(es, F);
     }
     while (es.fdata.len & 4095) != 0 { es.fdata.push(0); }
-    const for <F> in [0, 1] {
-        const for <SZ> in [13.0, 14.0, 16.0] {
-            for ch in 33..127 {
-                let g = face_lookup(es, F, ch);
-                if g > 0 {
-                    for sub in 4 { let _gi = glyph_image(es, F, g, SZ, sub); }
-                }
+    const for <SZ> in [14.0, 16.0] {
+        for ch in 33..127 {
+            let g = face_lookup(es, 0, ch);
+            if g > 0 {
+                for sub in 4 { let _gi = glyph_image(es, 0, g, SZ, sub); }
             }
+        }
+    }
+    for ch in 33..127 {
+        let g = face_lookup(es, 1, ch);
+        if g > 0 {
+            for sub in 4 { let _gi = glyph_image(es, 1, g, 16.0, sub); }
         }
     }
     es.segs.clear();
@@ -702,6 +720,9 @@ fn main() {
         es.gc_base_env_vals = es.env_vals.len;
         es.gc_base_maptabs = es.maptabs.len;
         es.gc_base_mapents = es.mapents.len;
+        es.gc_base_bigs = es.bigs.len;
+        es.big_free = -1;
+        es.big_holes = 0;
         es.map_rehashed = false;
     }
     es.heap_initial = heap_slots(es);
@@ -719,6 +740,34 @@ fn main() {
     // Drop the parser and compiler scratch pages before forking. Their
     // high-water marks would otherwise be inherited by every new page.
     let _trimmed = trim_memory();
+    let e_stack: i64 = 2147483648 - 16777216;
+    es.segs.clear();
+    es.acc.clear();
+    es.ktmp.clear();
+    es.gc_index.push(0);
+    es.gc_drop.push(0);
+    es.gc_live.push(false);
+    es.gc_strings.push(false);
+    es.gc_work.push(0);
+    es.ktmp.push(0);
+    es.segs.push(0.0);
+    es.acc.push(0.0);
+    let _ = ks_linux::ksl_release_i64(es.gc_index[0..], e_stack);
+    let _ = ks_linux::ksl_release_u64(es.gc_drop[0..], e_stack);
+    let _ = ks_linux::ksl_release_bool(es.gc_live[0..], e_stack);
+    let _ = ks_linux::ksl_release_bool(es.gc_strings[0..], e_stack);
+    let _ = ks_linux::ksl_release_i64(es.gc_work[0..], e_stack);
+    let _ = ks_linux::ksl_release_i64(es.ktmp[0..], e_stack);
+    let _ = ks_linux::ksl_release_f64(es.segs[0..], e_stack);
+    let _ = ks_linux::ksl_release_f64(es.acc[0..], e_stack);
+    es.gc_index.pop();
+    es.gc_drop.pop();
+    es.gc_live.pop();
+    es.gc_strings.pop();
+    es.gc_work.pop();
+    es.ktmp.pop();
+    es.segs.pop();
+    es.acc.pop();
     if record_pages {
         if used_snapshot { ks_prelude_release(-2, 0); }
         return;
@@ -750,6 +799,12 @@ fn main() {
         let took_by = es.realm;
         if !waiting {
             run_microtasks(es);
+            // The page keeps an entry about a long task. Behind the garbage of
+            // that task, it would hold the room of all of it.
+            if page_ticks(es) - began >= LONG_TASK {
+                if es.out.len > 0 { out_flush(es); }
+                gc_idle(es);
+            }
             task_over(es, took_by, began);
         }
         if queued && batch < 32 {
@@ -776,7 +831,7 @@ fn main() {
         }
         for id in es.collected_awaits { reply_error(es, id, "Promise was collected"); }
         es.collected_awaits.clear();
-        if batch == 0 { report_idle(es); }
+        if batch == 0 { report_idle(es); tidy_arrays(es); }
         if es.gl_release.len > 0 { graphics_release(es); }
         if !next_line(es, line, raw_body) { return; }
     }

@@ -150,7 +150,7 @@ class Event {
     init = init || {};
     type = str(type);
     const bubbles = !!init.bubbles, cancelable = !!init.cancelable, composed = !!init.composed;
-    hide(this, EV, { type, bubbles, cancelable, composed, mouse: false, target: null, current: null, phase: 0, stop: false, now: false, prevented: false, passive: false, trusted: false, path: [], time: K.now ? K.now() : 0, related: null, dispatching: false, ready: true });
+    hide(this, EV, { type, bubbles, cancelable, composed, mouse: false, target: null, current: null, phase: 0, stop: false, now: false, prevented: false, passive: false, trusted: false, path: [], plain: false, time: K.now ? K.now() : 0, related: null, dispatching: false, ready: true });
     Object.defineProperty(this, 'isTrusted', isTrusted);
   }
   get type() { return this[EV].type; }
@@ -160,6 +160,7 @@ class Event {
   composedPath() {
     const e = this[EV], { path, current } = e, out = [];
     if (!path.length) return out;
+    if (e.plain) return path.slice();
     let hidden = 0, at = 0, level = 0;
     for (let i = path.length - 1; i >= 0; i--) {
       if (path[i].closed) level++;
@@ -626,15 +627,20 @@ K.invokeListener = (registrant, t, ev, cb, isHandler, inShadow) => {
     } finally { K.currentEvent = before; }
   }
 };
+const hasInlineSlot = arr => {
+  for (let i = 0; i < arr.length; i++) if (arr[i].handler) return true;
+  return false;
+};
 const runListeners = (ev, t, capture, type, inShadow) => {
   const e = ev[EV], map = t[LIST], arr = map && map.get(type);
   let found = false;
   // an inline handler nothing has looked at yet comes before any listener
-  const late = !capture && !(arr && arr.some(l => l.handler)) ? handlerOf(t, type) : null;
+  const late = !capture && !(arr && hasInlineSlot(arr)) ? handlerOf(t, type) : null;
   if ((!arr || !arr.length) && !late) return false;
   const list = arr ? arr.slice() : [];
   if (late) list.unshift({ handler: true, capture: false });
-  for (const l of list) {
+  for (let i = 0; i < list.length; i++) {
+    const l = list[i];
     if (l.gone || l.capture !== capture) continue;
     found = true;
     if (l.once) removeListener(t, type, l);
@@ -717,15 +723,33 @@ const dispatchStep = (ev, e, path, i, phase, capture, touches) => {
   e.related = path[i].related;
   const s = path[i];
   retargetTouches(touches, s.at);
-  if (e.stop) return;
-  e.current = s.at;
+  if (!e.stop) hearAt(ev, e, s.at, phase, capture, s.shadow);
+};
+const hearAt = (ev, e, at, phase, capture, inShadow) => {
+  e.current = at;
   e.phase = phase;
-  if (!runListeners(ev, s.at, capture, e.type, s.shadow) && e.trusted && LEGACY[e.type]) {
+  if (!runListeners(ev, at, capture, e.type, inShadow) && e.trusted && LEGACY[e.type]) {
     const type = e.type;
     e.type = LEGACY[type];
-    try { runListeners(ev, s.at, capture, e.type, s.shadow); }
+    try { runListeners(ev, at, capture, e.type, inShadow); }
     finally { e.type = type; }
   }
+};
+// The path of an event as a mere list, or null where shadow trees make its steps
+// show the event differently, or where it may not bubble all the way.
+const plainPath = (target, ev, e) => {
+  if (!$.isNode(target) || (K.shadows && inShadowRoot(e.related)) || e.type === 'submit' || e.type === 'reset' || ev instanceof TouchEvent ||
+      (e.trusted && $.name(target) === 'use')) return null;
+  const path = $.eventPath(target, e.trusted && PRESSES.has(e.type));
+  if (path !== null && e.type !== 'load' && path.length && path[path.length - 1] === G.document) path[path.length] = G;
+  return path;
+};
+// Goes only to those on the way that may hear it. Who that is gets asked again
+// after each, because a listener can add others further on.
+const dispatchPlain = (ev, e, path) => {
+  for (let i = path.length; !e.stop && (i = $.nextHearer(path, i, -1, LIST, HAND)) >= 0;) hearAt(ev, e, path[i], i ? 1 : 2, true, false);
+  for (let i = -1; !e.stop && (i = $.nextHearer(path, i, 1, LIST, HAND)) >= 0 && (!i || e.bubbles);) hearAt(ev, e, path[i], i ? 3 : 2, false, false);
+  if (svgEvents !== null && svgEvents.has(e.type)) svgHeard(ev, e, path.map((at, i) => ({ at, target: i ? null : at })));
 };
 // The elements that a <use> showed copies of where the pointer last was on it,
 // from the inside out.
@@ -735,6 +759,16 @@ const usedAt = K.usedAt = n => {
   if (now) lastUsed.set(n, now);
   return now || lastUsed.get(n) || [];
 };
+const TOUCH_KEYS = ['touches', 'targetTouches', 'changedTouches'];
+const collectTouches = ev => {
+  const seen = new Set();
+  const data = ev[DATA];
+  for (let k = 0; k < 3; k++) {
+    const list = data[TOUCH_KEYS[k]]?.[TOUCHES];
+    if (list) for (let i = 0; i < list.length; i++) seen.add(list[i]);
+  }
+  return seen.size ? [...seen] : null;
+};
 // The events that begin or end an animation of a drawing, see 3-j-svg.js.
 let svgEvents = null;
 const dispatch = (target, ev, shown) => {
@@ -742,20 +776,22 @@ const dispatch = (target, ev, shown) => {
   let clear = false, touches = null, completed = false;
   e.dispatching = true;
   try {
+    const plain = plainPath(target, ev, e);
+    if (plain !== null) {
+      e.target = target;
+      e.path = plain;
+      e.plain = true;
+      dispatchPlain(ev, e, plain);
+      completed = true;
+      return !e.prevented;
+    }
     // For trusted wheels, relatedTarget describes the current hit. Unlike
     // a mouse transition, it must not trim the transaction's event path
     // when both nodes retarget to the same shadow host.
     const wheelHit = e.trusted && e.type === 'wheel' ? e.related : null;
     const origin = wheelHit ? null : e.related;
     const related = retarget(origin, target);
-    if (ev instanceof TouchEvent && ev[DATA]) {
-      const seen = new Set();
-      for (const k of ['touches', 'targetTouches', 'changedTouches']) {
-        const list = ev[DATA][k]?.[TOUCHES];
-        if (list) for (const item of list) seen.add(item);
-      }
-      if (seen.size) touches = [...seen];
-    }
+    if (ev instanceof TouchEvent && ev[DATA]) touches = collectTouches(ev);
     if (hasEventPath(target, origin, related)) {
       let t = target, from = target, tgt = shown || target;
       // What a <use> shows hears of what happens to its copies.
@@ -776,10 +812,14 @@ const dispatch = (target, ev, shown) => {
         else { from = p; path[path.length] = { at: p, target: p, related: rel, shadow: isRootShadow(p), closed: isClosed(p), slotClosed }; }
         t = p;
       }
-      if (wheelHit) for (const step of path) step.related = retarget(wheelHit, step.at);
+      if (wheelHit) for (let i = 0; i < path.length; i++) path[i].related = retarget(wheelHit, path[i].at);
       // what is disabled hears no presses, nor does what's around it
-      const deaf = e.trusted && PRESSES.has(e.type) ? path.findIndex(s => $.isNode(s.at) && $.kind(s.at) === 1 && $.disabled(s.at) && $.name(s.at) !== 'fieldset') : -1;
-      if (deaf >= 0) path.length = deaf;
+      if (e.trusted && PRESSES.has(e.type)) {
+        for (let i = 0; i < path.length; i++) {
+          const at = path[i].at;
+          if ($.isNode(at) && $.kind(at) === 1 && $.disabled(at) && $.name(at) !== 'fieldset') { path.length = i; break; }
+        }
+      }
       e.path = path;
       let last = path.length - 1;
       while (last > 0 && !path[last].target) last--;
@@ -810,6 +850,7 @@ const dispatch = (target, ev, shown) => {
     e.phase = 0;
     e.current = null;
     e.path = [];
+    e.plain = false;
     e.dispatching = e.stop = e.now = e.passive = false;
     if (clear || !completed) { e.target = null; e.related = null; }
     if (touches) retargetTouches(touches, clear || !completed || !path.length ? null : path[path.length - 1].at);
@@ -848,7 +889,7 @@ const listOf = (t, key) => {
     K.watchSwap = true;
     $.post('watchSwap','{}');
   }
-  if (t !== G) anyNodeListeners = true;
+  if (t !== G) { anyNodeListeners = true; if (!watches.anyNodeListeners && $.isNode(t)) { watches.anyNodeListeners = true; $.walkNext(null, null, -5); } }
   const map = t[LIST] || hide(t, LIST, new Map());
   let arr = map.get(key);
   if (!arr) map.set(key, arr = []);
@@ -857,12 +898,19 @@ const listOf = (t, key) => {
 const SCROLLS = new Set(['touchstart', 'touchmove', 'wheel', 'mousewheel']);
 const addListener = (t, type, l) => {
   const arr = listOf(t, type);
-  if (arr.some(x => !x.handler && x.cb === l.cb && x.capture === l.capture)) return;
+  // A plain loop, because a target can have hundreds of listeners.
+  let hasHandler = false;
+  for (let i = 0; i < arr.length; i++) {
+    const x = arr[i];
+    if (x.handler) hasHandler = true;
+    else if (x.cb === l.cb && x.capture === l.capture) return;
+  }
   // an inline handler was there first
-  if (!arr.some(x => x.handler) && handlerOf(t, type)) arr[arr.length] = { handler: true, capture: false };
+  if (!hasHandler && handlerOf(t, type)) arr[arr.length] = { handler: true, capture: false };
   arr[arr.length] = l;
 };
-if (K._prejit) K._prejit.push(checkGlobal, listOf, addListener, isRootShadow, isClosed, isClosedRoot, handlerOf);
+const onAbortRemove = (signal, t, key, l) => onAbort(signal, () => { if (!l.gone) removeListener(t, key, l); });
+if (K._prejit) K._prejit.push(checkGlobal, listOf, addListener, hasInlineSlot, runListeners, hearAt, plainPath, dispatchPlain, dispatchStep, dispatch, pathParent, hasEventPath, retarget, isRootShadow, isClosed, isClosedRoot, handlerOf);
 // Nodes consult their current document, including after adoption. An
 // inert HTML document is usable even though it also has no defaultView.
 const LEFT_DOC = $.symbol('document left');
@@ -882,7 +930,7 @@ class EventTarget {
     if (passive === null) passive = SCROLLS.has(key) && (t === G || (!!G.document && (t === G.document || t === G.document.body || t === G.document.documentElement)));
     const l = { cb, capture, once, passive, gone: false, registrant: K.realms ? $.incumbent() : G };
     addListener(t, key, l);
-    if (signal) onAbort(signal, () => { if (!l.gone) removeListener(t, key, l); });
+    if (signal) onAbortRemove(signal, t, key, l);
   }
   removeEventListener(type, cb, opts = undefined) {
     const t = checkET(this);
@@ -892,8 +940,10 @@ class EventTarget {
     const capture = typeof opts === 'object' && opts ? !!opts.capture : !!opts;
     const arr = t[LIST] && t[LIST].get(key);
     if (!arr) return;
-    const l = arr.find(x => !x.handler && x.cb === cb && x.capture === capture);
-    if (l) removeListener(t, key, l);
+    for (let i = 0; i < arr.length; i++) {
+      const x = arr[i];
+      if (!x.handler && x.cb === cb && x.capture === capture) { removeListener(t, key, x); return; }
+    }
   }
   dispatchEvent(ev) {
     const t = checkET(this);
@@ -951,7 +1001,7 @@ const onHandlers = (proto, names, types = handlerTypes) => {
           if ((owns && !owns.call(proto, this)) || (isNodeProto && !$.isNode(this))) { if (lenient) return; throw new TypeError('Illegal invocation'); }
           target = handlerTarget(this, n);
         }
-        if (target !== G) anyNodeListeners = true;
+        if (target !== G) { anyNodeListeners = true; if (!watches.anyNodeListeners && $.isNode(target)) { watches.anyNodeListeners = true; $.walkNext(null, null, -5); } }
         const h = target[HAND] || hide(target, HAND, {});
         h[type] = typeof v === 'function' || (v && typeof v === 'object') ? v : null;
         if (target === G && BODY_EVENTS.has(type)) { const body = G.document?.body; h['#' + type] = [body ? $.attr(body, 'on' + type) : null]; }
@@ -990,54 +1040,43 @@ const deliverMutations = K.deliverMutations = (cb, observer, queue) => {
   try { K.scriptTimed('user-callback', 'MutationCallback', cb, call); } catch (e) { reportOf(cb, e); }
 };
 // What the observers ask for, in short. It is shared as they are: a method of
-// one realm must know of what was watched through another.
+// one realm must know of what was watched through another. The nodes that they
+// watch, and the removed ones that they still follow, are marked, so that
+// $.watched() can tell whether one of them is above a node.
 watches.flags ??= 0;
 watches.names ??= null;
-const syncMoSummary = () => {
-  let fl = 0;
-  let names = null;
-  const doc = K.document;
-  const multiRealm = !!K.realms || !!K.frameParent;
-  for (let i = 0; i < observers.length; i++) {
-    const state = watches.state.get(observers[i]);
-    if (!state) continue;
-    const regs = state.regs;
-    for (let j = 0; j < regs.length; j++) {
-      const r = regs[j];
-      const p = r.opts;
-      if (p.attributes) {
-        if (p.attributeFilter) {
-          fl |= 2;
-          if (!names) names = new Set();
-          for (let k = 0; k < p.attributeFilter.length; k++) names.add(p.attributeFilter[k]);
-        } else {
-          fl |= 1;
-        }
-      }
-      if (p.childList) fl |= 4;
-      if (p.characterData) fl |= 8;
-      const rn = r.node;
-      if (multiRealm || (r.removed && r.removed.size > 0)) fl |= 16;
-      else if (rn !== doc && (!doc || $.parent(rn) !== doc || $.kind(rn) !== 1)) fl |= 16;
-    }
+const addToSummary = r => {
+  const p = r.opts;
+  if (p.attributes) {
+    if (p.attributeFilter) {
+      watches.flags |= 2;
+      watches.names ??= new Set();
+      for (const name of p.attributeFilter) watches.names.add(name);
+    } else watches.flags |= 1;
   }
-  watches.flags = fl;
-  watches.names = (fl & 1) ? null : names;
+  if (p.childList) watches.flags |= 4;
+  if (p.characterData) watches.flags |= 8;
+  $.markWatched(r.node);
+  if (r.removed) for (const n of r.removed) $.markWatched(n);
+};
+const syncMoSummary = () => {
+  watches.flags = 0;
+  watches.names = null;
+  $.markWatched(null);
+  for (const o of observers) for (const r of watches.state.get(o).regs) addToSummary(r);
   tellWatched();
 };
 // Native code looks at these. It only does so while a page has no frames, so
 // besides this realm the page's own is enough.
 const tellWatched = () => {
-  const names = watches.names && watches.names.size > 0 ? [...watches.names] : null;
+  const names = !(watches.flags & 1) && watches.names && watches.names.size > 0 ? [...watches.names] : null;
   for (const w of watches.doms) { w[7] = watches.flags; w[8] = names; }
 };
-K.syncMoSummary = syncMoSummary;
 const mayObserveAttr = (el, n, ns) => {
   if (observers.length === 0) return false;
   if ((watches.flags & 3) === 0) return false;
-  if ((watches.flags & 16) === 0 && !$.connected(el)) return false;
   if ((watches.flags & 1) === 0 && (ns !== null || !watches.names || !watches.names.has(n))) return false;
-  return true;
+  return $.watched(el);
 };
 const queueObservers = () => {
   if (watches.scheduled) return;
@@ -1114,18 +1153,16 @@ const record = (type, target, x) => {
     const ns = x.ns === undefined ? null : x.ns;
     if (!mayObserveAttr(target, x.name || null, ns)) return;
   } else if (type === 'childList') {
-    if ((watches.flags & 4) === 0) return;
-    if ((watches.flags & 16) === 0 && !$.connected(target)) return;
+    if ((watches.flags & 4) === 0 || !$.watched(target)) return;
   } else if (type === 'characterData') {
-    if ((watches.flags & 8) === 0) return;
-    if ((watches.flags & 16) === 0 && !$.connected(target)) return;
+    if ((watches.flags & 8) === 0 || !$.watched(target)) return;
   }
   notify(type, target, x.added || null, x.removed || null, x.prev || null, x.next || null, x.name || null, x.ns === undefined ? null : x.ns, x.old === undefined ? null : x.old);
 };
 if (K._prejit) K._prejit.push(record);
 // A removed subtree is still watched until the observers have been told.
 const watchRemoved = (node, parent) => {
-  let addedRemoved = false;
+  if (!$.watched(parent)) return;
   for (const o of observers) {
     const {regs, keeps} = watches.state.get(o);
     if (keeps && !keeps()) continue;
@@ -1133,14 +1170,10 @@ const watchRemoved = (node, parent) => {
       if (!watchesSubtree(r, parent)) continue;
       if (!r.removed) r.removed = new Set();
       r.removed.add(node);
-      addedRemoved = true;
+      $.markWatched(node);
       pendingObservers.add(o);
       queueObservers();
     }
-  }
-  if (addedRemoved && (watches.flags & 16) === 0) {
-    watches.flags |= 16;
-    tellWatched();
   }
 };
 class MutationObserver {
@@ -1161,14 +1194,15 @@ class MutationObserver {
     if (o.characterDataOldValue && !o.characterData) throw new TypeError("Failed to execute 'observe' on 'MutationObserver': The options object may only set 'characterDataOldValue' to true when 'characterData' is true or not present.");
     if (o.attributeFilter) o.attributeFilter = [...o.attributeFilter].map(str);
     const state = watches.state.get(this);
-    const old = state.regs.find(r => r.node === node);
+    const old = state.regs.find(r => r.node === node), reg = old || { node, opts: o };
     if (old) { old.removed = null; old.opts = o; }
-    else state.regs.push({ node, opts: o });
+    else state.regs.push(reg);
     if (!state.owner.has(this)) {
       state.owner.add(this);
       observers.push(this);
     }
-    syncMoSummary();
+    if (old) syncMoSummary();
+    else { addToSummary(reg); tellWatched(); }
   }
   disconnect() { stopObserving(this); }
   takeRecords() {

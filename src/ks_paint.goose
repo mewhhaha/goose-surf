@@ -3360,7 +3360,8 @@ fn draw_control(es: Es&, b: i64) {
         }
         let mn = attr_num(es, n, atom(es, "min"), 0.0);
         let mx = max(mn, attr_num(es, n, atom(es, "max"), 100.0));
-        let vs = es.strs[control_value(es, n)];
+        let value = control_value(es, n);
+        let vs = es.strs[value];
         var v = units_to_num(es.units[vs.start..vs.start + vs.len]);
         if vs.len == 0 || v != v { v = (mn + mx) / 2.0; }
         // It stands on a step, like its value.
@@ -7679,21 +7680,27 @@ fn release_raster(es: Es&) {
     es.frame_partial = false;
     es.frame_layers.clear(); es.frame_damage.clear();
     es.spans.clear(); es.span_images.clear(); es.span_ready = false;
+    if es.fb.len >= 262144 { let _ = ks_linux::ksl_discard(es.fb[..]); }
+    if es.fa.len >= 262144 { let _ = ks_linux::ksl_discard(es.fa[..]); }
+    if es.lay.len >= 262144 { let _ = ks_linux::ksl_discard(es.lay[..]); }
+    if es.la.len >= 262144 { let _ = ks_linux::ksl_discard(es.la[..]); }
     es.fb.clear(); es.fa.clear(); es.lay.clear(); es.la.clear();
     es.scan_row.clear(); es.scan_row_bg = -1;
     es.bg_stripe.clear(); es.bg_stripe_color = -1;
     es.alpha_op = -1.0;
+    note_held(es, es.capture_peak);
     es.capture_peak = 0;
     es.png_bands.clear(); es.png_saved.clear();
     es.png_b64.clear(); es.png_b64_ok = false;
     es.tile_band_slot.clear(); es.tile_rows.clear(); es.tile_bits.clear();
+    if es.zin.len >= 262144 { let _ = ks_linux::ksl_discard(es.zin[..]); }
+    if es.zout.len >= 262144 { let _ = ks_linux::ksl_discard(es.zout[..]); }
     es.zin.clear(); es.zout.clear(); es.zhash.clear();
     es.fill_cache.clear(); es.fill_mask.clear(); es.fill_tags.clear();
     es.raster_ver = -1;
     es.cm_for = -1; es.cmask.clear();
     es.raster_layers.clear(); es.raster_rgba.clear(); es.raster_tags.clear(); es.raster_patches.clear(); es.tmp_tags.clear();
     es.dl.clear(); es.dl_ver = -1;
-    let _trimmed = trim_memory();
 }
 
 // A partial capture retains only the original RGB buffer. Recompute the
@@ -11665,6 +11672,19 @@ recursive fn cdp_screenshot(es: Es&, id: i64, p: Val, caret: Val) {
     out_flush(es);
     let scratch_peak = max(es.fb.len, max(es.lay.len + es.zin.len + es.zout.len, es.cv_cov.len * 8 + es.acc.len * 8));
     es.capture_peak = max(es.capture_peak, scratch_peak);
+    // Reclaim commit + first-capture scratch + pool buffers once per document
+    // (after replying to the client), and whenever large scratch drops >= 8 MiB.
+    // Keep per-frame animation scratch hot on subsequent frames of the same doc.
+    let trim_now = (es.doc >= 0 && es.doc != es.trimmed_doc && es.capture_peak >= 2097152) || es.capture_peak - es.fb.len >= 8388608;
+    if trim_now {
+        if es.fa.len >= 262144 { let _ = ks_linux::ksl_discard(es.fa[..]); }
+        if es.lay.len >= 262144 { let _ = ks_linux::ksl_discard(es.lay[..]); }
+        if es.la.len >= 262144 { let _ = ks_linux::ksl_discard(es.la[..]); }
+        if es.zin.len >= 262144 { let _ = ks_linux::ksl_discard(es.zin[..]); }
+        if es.zout.len >= 262144 { let _ = ks_linux::ksl_discard(es.zout[..]); }
+        if es.sh_buf.len >= 32768 { let _ = ks_linux::ksl_release_f64(es.sh_buf[0..], es.sh_buf.len * 8); }
+        if es.sh_tmp.len >= 32768 { let _ = ks_linux::ksl_release_f64(es.sh_tmp[0..], es.sh_tmp.len * 8); }
+    }
     es.fa.clear();
     es.lay.clear();
     es.la.clear();
@@ -11675,16 +11695,17 @@ recursive fn cdp_screenshot(es: Es&, id: i64, p: Val, caret: Val) {
     es.sh_buf.clear();
     es.sh_tmp.clear();
     es.frame_direct = false;
-    if !es.frame_ready { es.fb.clear(); }
-    // Reclaim commit + first-capture scratch + pool buffers once per document
-    // (after replying to the client), and whenever large scratch drops >= 8 MiB.
-    if (es.doc >= 0 && es.doc != es.trimmed_doc && es.capture_peak >= 2097152) || es.capture_peak - es.fb.len >= 8388608 {
+    if !es.frame_ready {
+        if trim_now && es.fb.len >= 262144 { let _ = ks_linux::ksl_discard(es.fb[..]); }
+        es.fb.clear();
+    }
+    if trim_now {
         if es.doc >= 0 { es.trimmed_doc = es.doc; }
+        note_held(es, es.capture_peak - es.fb.len);
         if es.hp_stack.len == 0 {
             es.hp_vb.clear(); es.hp_nb.clear(); es.hp_an.clear(); es.hp_av.clear();
         }
         es.items.clear(); es.opens.clear(); es.floats.clear(); es.zl.clear();
-        let _trimmed = trim_memory();
         es.capture_peak = es.fb.len;
     }
 }

@@ -1412,6 +1412,10 @@ const legacyBoxDisplay = (el, pe, value) => {
 const get = (el, name, pe, plain) => {
   if (!pe && !plain) {
     if (name === 'display') {
+      if (!castOf) {
+        const fast = $.style(el, 3);
+        if (fast !== null) return fast;
+      }
       const raw = $.style(el, name, '');
       if (!raw) return '';
       return displayValue(el, '', raw);
@@ -1634,7 +1638,6 @@ const computedDataProto = {
   names() {
     const { el } = this;
     if (!$.connected(el)) return [];
-    if (K.inFrame || K.hasFrames && K.hasFrames()) return longhands().concat(customs(el));
     if (namesEl?.deref() === el && namesRv === $.renderVersion(2) && namesDv === $.version()) return namesList;
     namesList = longhands().concat(customs(el));
     // Finding them can bring styles up to date, which counts as a change.
@@ -1643,12 +1646,16 @@ const computedDataProto = {
   },
   get(p) {
     const el = this.el, pe = this.pe;
-    K.motionCheck(el);
-    if (pe !== '' || K.inFrame || (K.hasFrames && K.hasFrames())) {
+    if (pe !== '') {
+      K.motionCheck(el);
       if (!p.startsWith('--') && !CSSP.isProperty(p)) return '';
       return get(el, p, pe);
     }
-    const rv = $.renderVersion(2), dv = $.version();
+    let rv = $.renderVersion(2), dv = $.version();
+    if (!K.domWatch || K.domWatch[9] !== rv || (K.hasFrames && K.hasFrames())) {
+      K.motionCheck(el);
+      rv = $.renderVersion(2); dv = $.version();
+    }
     let row;
     if (rv !== csRv || dv !== csDv) {
       csCache.clear();
@@ -1663,6 +1670,13 @@ const computedDataProto = {
     }
     if (!CSSP.isProperty(p) && !p.startsWith('--')) return '';
     const val = get(el, p, '');
+    const rv2 = $.renderVersion(2), dv2 = $.version();
+    if (rv2 !== csRv || dv2 !== csDv) {
+      csCache.clear();
+      csRv = rv2;
+      csDv = dv2;
+      row = null;
+    }
     if (!row) {
       if (csCache.size >= 1024) csCache.clear();
       row = new Map();
@@ -1678,6 +1692,7 @@ const computedDataProto = {
 };
 makeComputedData = (el, pe) => ({ __proto__: computedDataProto, el, pe });
 const style = (el, pe) => makeStyle(makeComputedData(el, pe));
+if (K._prejit) K._prejit.push(displayValue, get, resolveStyle, computedDataProto.get, computedDataProto.names, makeComputedData, style);
 // Normalize the lengths, color position and omitted components through
 // the same path used by getComputedStyle before interpolating a shadow.
 const shadow = (el, pe, p, text) => {
@@ -1710,3 +1725,8 @@ K.inspectStyle = (el, inline) => {
   const names = [...COMPUTED.longhands(), ...COMPUTED.customs(el)];
   return JSON.stringify({computedStyle:names.map(name => ({name, value:COMPUTED.get(el, name, '')}))});
 };
+if (K._prejit) K._prejit.push(
+  kebab, DECLS.propName, dataOfTarget, styleData, declarationName,
+  CSSStyleDeclaration.prototype.getPropertyValue, CSSStyleDeclaration.prototype.setProperty,
+  CSSStyleDeclaration.prototype.removeProperty, styleProxy.get, styleProxy.set, makeStyle
+);

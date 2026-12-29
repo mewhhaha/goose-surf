@@ -8,8 +8,8 @@ import ks_prelude_io;
 import os;
 import binary;
 
-const HOST_MAGIC: i64 = 0x3448534B; // "KSH4"
-const PRELUDE_MAGIC: i64 = 0x3650534B; // "KSP6"
+const HOST_MAGIC: i64 = 0x3548534B; // "KSH5"
+const PRELUDE_MAGIC: i64 = 0x3750534B; // "KSP7"
 
 // Detect local edits before restoring a compiled script. Both recording and
 // source comparison use the same fingerprint. Packed assets omit the
@@ -92,9 +92,9 @@ fn dec_u64(src: const u8[:], r: Reader&) -> u64 {
     return v;
 }
 
-fn dec_uv(src: const u8[:], r: Reader&) -> i64 {
-    var v: i64 = 0;
-    var shift: i64 = 0;
+fn dec_uv_slow(src: const u8[:], r: Reader&, first: i64) -> i64 {
+    var v: i64 = first & 127;
+    var shift: i64 = 7;
     while r.pos < src.len && shift < 63 {
         let b = src[r.pos] as i64;
         r.pos += 1;
@@ -106,10 +106,44 @@ fn dec_uv(src: const u8[:], r: Reader&) -> i64 {
     return 0;
 }
 
+fn dec_uv(src: const u8[:], r: Reader&) -> i64 {
+    if r.pos < src.len {
+        let b = src[r.pos] as i64;
+        r.pos += 1;
+        if b < 128 { return b; }
+        return dec_uv_slow(src, r, b);
+    }
+    r.bad = true;
+    return 0;
+}
+
 fn dec_sv(src: const u8[:], r: Reader&) -> i64 {
     let u = dec_uv(src, r);
-    if (u & 1) == 0 { return u >> 1; }
-    return -((u + 1) >> 1);
+    return (u >> 1) ^ -(u & 1);
+}
+
+// The large BigInts from `from` on. They keep their places.
+fn enc_bigs(es: const Es&, from: i64, out: u8[>..]&) {
+    enc_uv(out, es.bigs.len - from);
+    for b in es.bigs[from..] {
+        enc_sv(out, b.len);
+        if big_len(b) <= 2 { enc_u64(out, b.mag); continue; }
+        for limb in es.big_limbs[b.mag as! i64..(b.mag as! i64) + big_len(b)] { enc_u32(out, limb); }
+    }
+}
+fn dec_bigs(es: Es&, src: const u8[:], r: Reader&) {
+    for _ in dec_uv(src, r) {
+        let len = dec_sv(src, r);
+        if r.bad { return; }
+        var mag: u64 = 0;
+        if abs(len) <= 2 { mag = dec_u64(src, r); }
+        else {
+            es.big_limbs.push(es.bigs.len as! u32);
+            mag = es.big_limbs.len as! u64;
+            for _ in abs(len) { es.big_limbs.push(dec_u32(src, r) as! u32); }
+        }
+        es.bigs.push(Big { mag: mag, len: len as i32 });
+    }
 }
 
 fn prelude_error(msg: const u8[:]) -> bool {
@@ -207,6 +241,7 @@ fn encode_program_sections(es: const Es&, base: PreludeBase, entry: i64, sec0: u
     // Block 1. Constants + Templates (delta code_start + compact slot layout)
     enc_u32(sec1, es.consts.len);
     for v in es.consts { enc_u64(sec1, v); }
+    enc_bigs(es, 0, sec1);
     enc_u32(sec1, es.tmpls.len);
     var n_tiers: i64 = 0;
     var prev_cs_end: i64 = 0;
@@ -348,7 +383,16 @@ fn load_program(es: Es&, base: PreludeBase, magic: i64, program: Program&) -> bo
         if r.bad || n_units < 0 || r.pos + n_units > src.len { return false; }
         es.units.resize(n_units, 0);
         let u_bytes = src[r.pos..r.pos + n_units];
-        for k in n_units { es.units[k] = u_bytes[k] as u16; }
+        var uk: i64 = 0;
+        let u_end4 = n_units - (n_units & 3);
+        while uk < u_end4 {
+            es.units[uk] = u_bytes[uk] as u16;
+            es.units[uk + 1] = u_bytes[uk + 1] as u16;
+            es.units[uk + 2] = u_bytes[uk + 2] as u16;
+            es.units[uk + 3] = u_bytes[uk + 3] as u16;
+            uk += 4;
+        }
+        while uk < n_units { es.units[uk] = u_bytes[uk] as u16; uk += 1; }
         r.pos += n_units;
         let n_wide_u = dec_u32(src, r);
         for _ in n_wide_u {
@@ -367,20 +411,39 @@ fn load_program(es: Es&, base: PreludeBase, magic: i64, program: Program&) -> bo
         es.atom_count = 0;
         es.base_atoms.resize(max(64, n_atoms), -1);
         var prev_end: i64 = 0;
+        let slen_src = src.len;
+        let u_len = es.units.len;
+        let ba_len = es.base_atoms.len;
         for id in n_strs {
-            let start = prev_end + dec_sv(src, r);
-            let tag = dec_uv(src, r);
+            var delta: i64 = 0;
+            if r.pos < slen_src && src[r.pos] < 128 {
+                let z = src[r.pos] as i64;
+                r.pos += 1;
+                delta = (z >> 1) ^ -(z & 1);
+            } else {
+                delta = dec_sv(src, r);
+            }
+            let start = prev_end + delta;
+            var tag: i64 = 0;
+            if r.pos < slen_src && src[r.pos] < 128 {
+                tag = src[r.pos] as i64;
+                r.pos += 1;
+            } else {
+                tag = dec_uv(src, r);
+            }
             let slen = tag >> 2;
             let amode = tag & 3;
-            if r.bad || start < 0 || start + slen > es.units.len || amode == 3 { return false; }
-            let a = if amode == 1 { id } else if amode == 2 { dec_uv(src, r) } else { -1 };
-            if amode == 2 && (a < 0 || a >= n_strs) { return false; }
-            let h = str_hash32(str_hash_units(es.units[start..start + slen]));
-            es.strs[id] = Str { start: start, len: slen, hash: h, atom: a as i32, hashed: true };
+            if r.bad || start < 0 || start + slen > u_len || amode == 3 { return false; }
             if amode == 1 {
-                let slot = atom_base_slot(h, es.base_atoms.len);
-                es.strs[id].chain = es.base_atoms[slot];
+                let h = str_hash32(str_hash_units(es.units[start..start + slen]));
+                let slot = atom_base_slot(h, ba_len);
+                let chain = es.base_atoms[slot];
                 es.base_atoms[slot] = id as i32;
+                es.strs[id] = Str { start: start, len: slen, hash: h, atom: id as i32, chain: chain, hashed: true };
+            } else {
+                let a = if amode == 2 { dec_uv(src, r) } else { -1 };
+                if amode == 2 && (a < 0 || a >= n_strs) { return false; }
+                es.strs[id] = Str { start: start, len: slen, atom: a as i32 };
             }
             prev_end = start + slen;
         }
@@ -411,6 +474,7 @@ fn load_program(es: Es&, base: PreludeBase, magic: i64, program: Program&) -> bo
         if r.bad || n_consts < 0 { return false; }
         es.consts.resize(n_consts, PV_UNDEF);
         for i in n_consts { es.consts[i] = dec_u64(src, r); }
+        dec_bigs(es, src, r);
         let n_tmpls = dec_u32(src, r);
         if r.bad || n_tmpls <= 0 { return false; }
         es.tmpls.resize(n_tmpls, Tmpl {});

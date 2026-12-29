@@ -3,6 +3,9 @@
 // + bold + 2 * italic. They load on first use from the asset directory.
 import ks_css;
 import ks_assets;
+import ks_codecs_bridge;
+import ks_linux;
+import binary;
 import ks_image;
 import os;
 import dictionary;
@@ -25,13 +28,36 @@ fn face_path(i: i64, out: u8[>..]&) {
     let v = i % 4;
     if v == 0 { out.append("-Regular.ttf"); } else if v == 1 { out.append("-Bold.ttf"); } else if v == 2 { out.append("-Italic.ttf"); } else { out.append("-BoldItalic.ttf"); }
 }
+fn read_font_asset(path: const u8[:], out: u8[>..]&) -> bool {
+    if ks_linux::read_file_raw(path, out) { return true; }
+    var zpath: u8[>..] = [];
+    zpath.append(path);
+    zpath.append(".zst");
+    var data: u8[>..] = [];
+    if ks_linux::read_file_raw(zpath[..], data) {
+        var ok = false;
+        if data.len >= 8 {
+            let n = binary::u32le(data[..], 0) as i64;
+            if n > 0 && n <= 16777216 {
+                let at = out.len;
+                out.resize(at + n, 0);
+                if ks_codecs::zstd_into(data[4..], out[at..]) { ok = true; }
+                else { out.resize(at); }
+            }
+        }
+        if data.len >= 4096 { let _ = ks_linux::ksl_discard(data[..]); }
+        return ok;
+    }
+    return read_asset(path, out);
+}
+
 fn face_load(es: Es&, i: i64) {
     while es.faces.len < 12 { es.faces.push(Face {}); }
     if es.faces[i].ok { return; }
     var path: u8[>..] = [];
     face_path(i, path);
     let at = es.fdata.len;
-    if !read_asset(path[..], es.fdata) { write_stderr("cannot read font "); write_stderr(path[..]); write_stderr("\n"); es.faces[i] = Face { ok: true, at: at }; return; }
+    if !read_font_asset(path[..], es.fdata) { write_stderr("cannot read font "); write_stderr(path[..]); write_stderr("\n"); es.faces[i] = Face { ok: true, at: at }; return; }
     face_parse(es, i, at, at);
     if es.faces[i].gpos > 0 { load_marks(es, i); }
 }
@@ -363,7 +389,10 @@ fn ascii_prepare(es: Es&, face: i64) -> bool {
 // individually shaped glyphs, including web fonts with integer advances.
 fn metric_advance(es: Es&, face: i64, cp: i64, size: f64) -> f64 {
     let em = char_adv(es, face, cp);
-    if face >= BUILTIN_FACES && es.faces[face_for(es,face,cp)].whole { return floor(em * floor(size + 0.5) + 0.5); }
+    if face >= BUILTIN_FACES {
+        let shown = face_for(es, face, cp);
+        if es.faces[shown].whole { return floor(em * floor(size + 0.5) + 0.5); }
+    }
     return em * size;
 }
 // Advance of a character in em units.

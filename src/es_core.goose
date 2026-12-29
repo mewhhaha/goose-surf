@@ -120,6 +120,7 @@ const OC_FINALIZATION: i64 = 24; // pv = callback, elements = triples of target,
 const OC_WASM_OBJ: i64 = 25;     // exported WebAssembly GC struct/array object
 const OC_RAW_JSON: i64 = 26;    // pv = validated primitive JSON text
 const OC_BUFFER: i64 = 22;   // a = start in es.bytes, b = length
+const OC_DATAVIEW: i64 = 27; // b = buffer object, c = byte offset, d = length or -1, see es_typed
 
 struct Obj {
     proto: i32 = -1,
@@ -144,6 +145,10 @@ struct Obj {
     d: i64 = -1,
     pv: u64 = PV_UNDEF,
     gc_epoch: u32 = 0,
+    // Bit n is set when no own property, copied from a seed yet or not, has a
+    // key whose last five bits are n.
+    // 0 is always safe: it only means that the properties must be searched.
+    absent: u32 = 0,
 }
 
 // A bytecode site can see the same object or many consecutive records.
@@ -331,6 +336,16 @@ struct ModCacheEntry {
     orig_realm: i64 = 0,
     out_start: i64 = 0,
     out_len: i64 = 0,
+    next: i64 = -1,
+}
+struct ScriptCacheEntry {
+    hash: i64 = 0,
+    src_start: i64 = 0,
+    src_end: i64 = 0,
+    url: i64 = -1,
+    line: i64 = 1,
+    host: i64 = 0,
+    tmpl: i64 = -1,
     next: i64 = -1,
 }
 // Interpreter frames grow on demand. Leave room for JS serializers
@@ -643,9 +658,14 @@ struct HeapMark { objs: i64 = 0, props: i64 = 0, accessors: i64 = 0, els: i64 = 
 // that it still holds then has to be on the stack. Where the older data ends is
 // only noted once the calls have added something, as most natives are done
 // before that.
-struct CallPace { objs: i64, els: i64, start: i64 = 0, left: i64 = PACE_CALLS, every: i64 = PACE_CALLS, limit: i64 = 0, weight: i64 = 0, before: HeapMark = HeapMark {} }
+struct CallPace { objs: i64, els: i64, limbs: i64, start: i64 = 0, left: i64 = PACE_CALLS, every: i64 = PACE_CALLS, limit: i64 = 0, weight: i64 = 0, before: HeapMark = HeapMark {} }
 const PACE_CALLS: i64 = 64; // look at the memory after so many calls, or up to 8 times as many when little is added
 struct TextRange { lo: i64, hi: i64 }
+// A BigInt with len limbs of 32 bits, below zero if it is negative. mag is the
+// magnitude if that has up to two limbs, else where the limbs start. A free
+// place has no limbs. Its mag is the next free place + 1.
+struct Big { mag: u64 = 0, len: i32 = 0, epoch: u32 = 0 }
+fn big_len(b: Big) -> i64 { return abs(b.len as i64); }
 // A custom property registered by @property or by script (syntax and initial
 // value are strings; -1 for none), and where in es.cvars its initial value is.
 struct CssReg { name: i64, syntax: i64, inherits: bool, initial: i64, media: i64 = -1, layer: i64 = -1, slot: i64 = -1 }
@@ -1331,11 +1351,15 @@ root struct Es {
     objs: Obj[>..] = [],
     gc_nodes: bool[>..] = [], gc_tree: i64[>..] = [], gc_pixel_next: i64 = 0,
     collections: i64 = 0, heap_peak: i64 = 0, heap_initial: i64 = 0,
+    // The most that the large arrays have held since memory was last given back,
+    // how much that was, and when it can be again, see tidy_arrays.
+    held_peak: i64 = 0, tidied: i64 = 0, tidy_at: i64 = 0, tidy_wait: i64 = 0,
     gc_retired: i64 = 0, gc_finish: bool = false,
     gc_byte_next: i64 = 0, gc_floor: i64 = 0, gc_base_objs: i64 = 0,
     gc_base_props: i64 = 0, gc_base_accessors: i64 = 1, gc_base_els: i64 = 0, gc_base_envs: i64 = 0, gc_base_env_vals: i64 = 0,
     gc_base_maptabs: i64 = 0, gc_base_mapents: i64 = 0, map_rehashed: bool = false,
     gc_free: i64 = -1, gc_holes: i64 = 0, gc_epoch: u32 = 1,
+    gc_base_bigs: i64 = 0, gc_big_live: bool[>..] = [], gc_limb_next: i64 = 0, gc_limb_due: i64 = 8388608,
     gc_next: i64 = 0, gc_bytes_min: i64 = 0, gc_started: bool = false,
     gc_strings: bool[>..] = [], gc_str_min: i64 = 1, gc_str_max: i64 = 0, gc_text_size: i64 = 0,
     gc_units_at: i64 = 0, gc_left: TextRange[>..] = [], gc_spans: TextRange[>..] = [], gc_roomy: bool = false,
@@ -1367,13 +1391,20 @@ root struct Es {
     seed_objs: Obj[>..] = [], seed_props: SeedProp[>..] = [],
     seed_vals: u64[>..] = [], seed_envs: Env[>..] = [],
     seed_entries: SeedEntry[>..] = [],
-    seed_refs: i64[>..] = [], seed_pins: i64[>..] = [],
+    seed_refs: i64[>..] = [], seed_pins: i64[>..] = [], seed_bigs: i64[>..] = [],
     seed_obj_dir_len: i64 = 0, seed_env_dir_len: i64 = 0,
     seed_dirs: i32[>..] = [], seed_chunks: i32[>..] = [],
     free_seed_dir: i32 = -1, free_seed_chunk: i32 = -1,
     clean_json: i64 = -1, clean_math: i64 = -1, clean_reflect: i64 = -1,
     gc_templates: TemplateSite[>..] = [], gc_work: i64[>..] = [],
     gc_live: bool[>..] = [], gc_index: i64[>..] = [],
+    // What gc_trace notes for the passes after it: the slots of properties and
+    // of elements in use, a bit each, and how many there are before each 64.
+    gc_prop_kept: u64[>..] = [], gc_prop_before: i64[>..] = [], gc_props_from: i64 = 0,
+    gc_el_kept: u64[>..] = [], gc_el_before: i64[>..] = [], gc_els_from: i64 = 0, gc_els_stay: i64 = 0,
+    // The properties with accessors, the functions with a scope, the
+    // collections, iterators and buffers in use, and the end of the templates.
+    gc_accessors: i32[>..] = [], gc_closures: i32[>..] = [], gc_stores: i32[>..] = [], gc_tmpls: i64 = 0,
     props: Prop[>..] = [],
     accessors: Accessor[>..] = [],
     field_ic: FieldCache[>..] = [],
@@ -1499,6 +1530,11 @@ root struct Es {
     mod_cache_at: dictionary<i64, i64> = dictionary<i64, i64> {},
     mod_cache_out: i64[>..] = [],
     mod_realm_hosts: dictionary<i64, i64> = dictionary<i64, i64> {},
+    pin_tmpl: i64 = 0,
+    script_cache: ScriptCacheEntry[>..] = [],
+    script_cache_at: dictionary<i64, i64> = dictionary<i64, i64> {},
+    script_cache_pack_gen: i64 = 1,
+    script_cache_cut_seq: i64 = 0,
     rejects: i64[>..] = [],   // promises rejected with nothing handling them yet
     job_head: i64 = 0,
     // VM
@@ -1567,10 +1603,13 @@ root struct Es {
     paces: CallPace[>..] = [],  // of the helpers of compiled code that are under way
     set_failed: bool = false,
     in_jobs: bool = false,  // a microtask checkpoint is under way
-    ba: i64[>..] = [],        // BigInt limbs, see es_bigint
-    bb: i64[>..] = [],
-    bc: i64[>..] = [],
-    bd: i64[>..] = [],
+    ba: u32[>..] = [],        // BigInt limbs, see es_bigint
+    bb: u32[>..] = [],
+    bc: u32[>..] = [],
+    bd: u32[>..] = [],
+    // Large BigInts, the first free place and the number of these. Limbs are in
+    // big_limbs, behind the place of the number they belong to.
+    bigs: Big[>..] = [], big_free: i64 = -1, big_holes: i64 = 0, big_limbs: u32[>..] = [],
     ibuf: u8[>..] = [],
     jout: u16[>..] = [],
     jind: u16[>..] = [],
@@ -1786,6 +1825,7 @@ root struct Es {
     pseudo_motion: bool = false,
     starting_rules: dictionary<i64,i64> = dictionary<i64,i64> {},
     include_starting: bool = false, matched_starting: bool = false,
+    watched_nodes: dictionary<i64,bool> = dictionary<i64,bool> {}, // what mutation observers watch
     anim_watch: dictionary<i64,i64> = dictionary<i64,i64> {}, // dynamic keyframe targets: 0 clean, 1 queued
     anim_restyle: i64[>..] = [],
     css_moving: i64[>..] = [],              // elements with an animation-name
@@ -2379,7 +2419,6 @@ root struct Es {
     jit_frames: JFrame[>..] = [],
     jit_fp: i64 = 0,
     jit_depth: i64 = 0,      // how many jit_exec run, one within the other
-    jit_mixed: bool = false, // see jit_own_view
     jit_self_waits: i64 = 0, // how many entries of jit_ret_stack a nested jit_exec has to keep
     jit_ret_kept: u64[>..] = [],
 }
@@ -3624,20 +3663,20 @@ fn obj_new(es: Es&, proto: i64, cls: i64) -> i64 {
     if es.gc_free >= 0 {
         let id = es.gc_free;
         es.gc_free = es.objs[id].a;
-        es.objs[id] = Obj { proto: proto as i32, cls: cls as! i8, owner_realm: owner, gc_epoch: es.gc_epoch };
+        es.objs[id] = Obj { proto: proto as i32, cls: cls as! i8, owner_realm: owner, gc_epoch: es.gc_epoch, absent: NO_KEYS };
         return id;
     }
     if es.jit_live_objs >= 0 {
         let id = es.jit_live_objs;
         if id < es.objs.len {
             es.jit_live_objs = id + 1;
-            es.objs[id] = Obj { proto: proto as i32, cls: cls as! i8, owner_realm: owner, gc_epoch: es.gc_epoch };
+            es.objs[id] = Obj { proto: proto as i32, cls: cls as! i8, owner_realm: owner, gc_epoch: es.gc_epoch, absent: NO_KEYS };
             return id;
         }
         es.jit_live_objs = -1;
     }
     let id = es.objs.len;
-    es.objs.push(Obj { proto: proto as i32, cls: cls as! i8, owner_realm: owner, gc_epoch: es.gc_epoch });
+    es.objs.push(Obj { proto: proto as i32, cls: cls as! i8, owner_realm: owner, gc_epoch: es.gc_epoch, absent: NO_KEYS });
     return id;
 }
 fn plain_obj(es: Es&) -> i64 { return obj_new(es, js_intrinsic(es, P_OBJECT), OC_PLAIN); }
@@ -3875,7 +3914,13 @@ fn pmap_base_add(es: Es&, slot: PMapSlot) {
 }
 fn pmap_freeze(es: Es&) {
     jit_flush_spares(es);
-    if es.pmap_count == 0 || es.base_pmap.len > 0 { return; }
+    if es.base_pmap.len > 0 { return; }
+    // An index made later would be private to each window.
+    for i in es.objs.len {
+        let o = es.objs[i];
+        if o.cls >= 0 && o.count > SMALL_PROPS && !o.indexed && o.shape == -1 { pmap_detach(es, i); }
+    }
+    if es.pmap_count == 0 { return; }
     pmap_base_init(es, es.pmap_count);
     for i in es.pmap_slots.len {
         let s = es.pmap_slots[i];
@@ -3904,7 +3949,18 @@ fn map_key_hash_pv(es: Es&, u: u64) -> u64 {
     let k = ((u >> 32) & 0xFFFF) as! i64;
     let r: i64 = pv_r(u);
     if k == VK_STR { return str_hash(es, r) ^ 0x5BD1E9955BD1E995; }
+    if k == VK_BIG { return pmap_hash(big_hash(es, r)); }
     return ((k as u64) << 48) ^ ((r as u64) * 0x9E3779B97F4A7C15) ^ 0xABCDEF;
+}
+// Equal for equal numbers, wherever they are.
+fn big_hash(es: const Es&, a: i64) -> u64 {
+    if (a & 1) != 0 { return a as! u64; }
+    let b = es.bigs[a >> 1];
+    var h = b.len as! u64;
+    let n = big_len(b);
+    if n <= 2 { return h ^ b.mag; }
+    for i in n { h = (h ^ es.big_limbs[(b.mag as! i64) + i]) * 0x9E3779B97F4A7C15; h = h ^ (h >> 29); }
+    return h;
 }
 fn map_slot(tab: i64, h: u64) -> u64 { return h ^ ((tab as u64) * 0xC2B2AE3D27D4EB4F); }
 fn map_new_tab(es: Es&) -> i64 {
@@ -4316,11 +4372,21 @@ fn seed_materialize_all_props(es: Es&, obj: i64) {
 }
 
 // Small objects already have an ordered list. Avoid allocating a second
-// index for each short-lived descriptor, result or function. Once promoted,
-// keep the index even after deletions so repeated edits never rebuild it.
+// index for each short-lived descriptor, result or function. A larger one gets
+// its index when a search first goes past SMALL_PROPS properties, since many
+// are only made and read in order. Once promoted, keep the index even after
+// deletions so repeated edits never rebuild it.
 // shape == -2 marks a pre-fork indexed object backed by read-only base_pmap.
 const SMALL_PROPS: i64 = 24;
-fn own_prop(es: Es&, obj: i64, key: i64) -> i64 {
+const BUILT_PROPS: i64 = 64; // the same while properties are written, as a literal does
+const NO_KEYS: u32 = 0xFFFFFFFF;
+fn key_bit(key: i64) -> u32 { return (1 as u32) << ((key & 31) as! u32); }
+fn own_prop(es: Es&, obj: i64, key: i64) -> i64 { return find_prop(es, obj, key, SMALL_PROPS); }
+// Looks through the first "small" properties one by one. If the object has
+// more, it gets an index for this and all later searches.
+fn find_prop(es: Es&, obj: i64, key: i64, small: i64) -> i64 {
+    // A method is absent on nearly every object it is called on.
+    if (es.objs[obj].absent & key_bit(key)) != 0 { return -1; }
     var hit: i64 = -1;
     if !es.objs[obj].indexed {
         let sh = es.objs[obj].shape;
@@ -4335,16 +4401,23 @@ fn own_prop(es: Es&, obj: i64, key: i64) -> i64 {
         let first: i64 = es.objs[obj].first;
         if first >= 0 {
             let last: i64 = es.objs[obj].last;
+            let large = (es.objs[obj].count as i64) > small;
             if last - first + 1 == (es.objs[obj].count as i64) {
-                for p in first..last + 1 {
+                let end = if large { first + small } else { last + 1 };
+                for p in first..end {
                     if es.props[p].key == key { return p; }
                 }
             } else {
                 var p: i64 = first;
-                while p >= 0 {
+                while p >= 0 && !large {
                     if es.props[p].key == key { return p; }
                     p = es.props[p].next;
                 }
+            }
+            if large {
+                pmap_detach(es, obj);
+                hit = pmap_get(es, pkey(obj, key));
+                if hit >= 0 { return hit; }
             }
         }
     } else {
@@ -4419,8 +4492,11 @@ recursive fn cached_proto_walk(es: Es&, at: i64, start_proto: i64, key: i64) -> 
         depth += 1;
         if depth > 64 { return -2; }
     }
-    return -2;
+    es.proto_ic[at] = ProtoCache { ver: lookup_ver(es), proto: start_proto as i32, key: key as i32 };
+    return -1;
 }
+// -1 when none of them has the property, -2 when that has to be found out
+// without the cache.
 fn cached_proto_prop(es: Es&, site: i64, start_proto: i64, key: i64) -> i64 {
     if start_proto < 0 { return -2; }
     let at = site & (PROTO_SITES - 1);
@@ -4428,7 +4504,8 @@ fn cached_proto_prop(es: Es&, site: i64, start_proto: i64, key: i64) -> i64 {
         if es.proto_ic[at].ver == lookup_ver(es) && es.proto_ic[at].proto == start_proto && es.proto_ic[at].key == key {
             let h: i64 = es.proto_ic[at].holder;
             let p: i64 = es.proto_ic[at].prop;
-            if h >= 0 && es.objs[h].count > 0 && p >= es.objs[h].first && p <= es.objs[h].last {
+            if h < 0 { return -1; }
+            if es.objs[h].count > 0 && p >= es.objs[h].first && p <= es.objs[h].last {
                 return p;
             }
         }
@@ -4452,10 +4529,11 @@ fn add_prop(es: Es&, obj: i64, key: i64, v: Val, flags: i64) -> i64 {
     if last >= 0 { es.props[last].next = id; } else { es.objs[obj].first = id; }
     es.objs[obj].last = id;
     es.objs[obj].count += 1;
+    es.objs[obj].absent = es.objs[obj].absent & ~key_bit(key);
     if es.prop_before.len > 0 { note_previous(es, id as i64, last as i64); }
     if es.objs[obj].indexed {
         pmap_insert(es, pkey(obj, key), id);
-    } else if es.objs[obj].count > SMALL_PROPS || es.objs[obj].shape != -1 {
+    } else if es.objs[obj].shape != -1 {
         pmap_detach(es, obj);
     }
     return id;
@@ -4529,7 +4607,7 @@ fn put_prop(es: Es&, obj: i64, key: i64, v: Val, flags: i64) {
     put_own_prop(es, obj, key, v, flags);
 }
 fn put_own_prop(es: Es&, obj: i64, key: i64, v: Val, flags: i64) {
-    let p = own_prop(es, obj, key);
+    let p = find_prop(es, obj, key, BUILT_PROPS);
     if p >= 0 {
         proto_touch(es, obj);
         clear_access(es, p);
@@ -5001,12 +5079,53 @@ fn script_mark(es: const Es&, start: i64) -> ScriptMark {
     };
 }
 
+// Scalar generation counters tracking script GC cuts/packs for es.script_cache.
+var script_cache_g_pack_gen: i64 = 1;
+var script_cache_g_cut_seq: i64 = 0;
+var script_cache_g_cut_min: i64 = -1;
+
+fn script_cache_prune(es: Es&, min_tmpl: i64) {
+    if es.script_cache.len == 0 { return; }
+    var keep: i64 = 0;
+    for i in es.script_cache.len {
+        let e = es.script_cache[i];
+        if e.tmpl >= min_tmpl { continue; }
+        es.script_cache[keep] = e;
+        keep += 1;
+    }
+    if keep == es.script_cache.len { return; }
+    es.script_cache.resize(keep);
+    es.script_cache_at.clear();
+    for i in keep {
+        let h = es.script_cache[i].hash;
+        let prev = dict_or(es.script_cache_at, h, -1);
+        es.script_cache[i].next = prev;
+        es.script_cache_at.insert(h, i);
+    }
+}
+
+fn script_cache_sync(es: Es&) {
+    if es.script_cache_pack_gen != script_cache_g_pack_gen {
+        script_cache_prune(es, es.pin_tmpl);
+        es.script_cache_pack_gen = script_cache_g_pack_gen;
+        es.script_cache_cut_seq = script_cache_g_cut_seq;
+        script_cache_g_cut_min = -1;
+    } else if es.script_cache_cut_seq != script_cache_g_cut_seq {
+        let cut = script_cache_g_cut_min;
+        if cut >= 0 { script_cache_prune(es, cut); }
+        es.script_cache_cut_seq = script_cache_g_cut_seq;
+        script_cache_g_cut_min = -1;
+    }
+}
+
 // Bootstrap code, modules and persisted CDP scripts can have template IDs
 // stored outside the closure graph. Never move or reuse this prefix.
 fn pin_scripts(es: Es&) {
+    script_cache_sync(es);
     es.scripts.clear();
     es.script_refs.clear();
     es.gc_pack_at = 128;
+    es.pin_tmpl = es.tmpls.len;
 }
 
 // The *_at helpers may append to the table being written. Keep the lookup

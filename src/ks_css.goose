@@ -281,6 +281,7 @@ fn css_init(es: Es&) {
     var i: i64 = 0;
     let t = CSS_PROPS;
     var id: i64 = 0;
+    var txt: u8[>..] = [];
     while i < t.len {
         // name type initial [i]
         let a = css_word_end(t, i);
@@ -288,7 +289,7 @@ fn css_init(es: Es&) {
         let ty = t[a + 1];
         let b0 = a + 3;
         let b = css_word_end(t, b0);
-        var txt: u8[>..] = [];
+        txt.clear();
         for k in b0..b { if t[k] == '_' { txt.push(' '); } else { txt.push(t[k]); } }
         let inh = b < t.len && t[b] == ' ';
         es.css_ids.insert(name, id);
@@ -317,6 +318,8 @@ fn css_init(es: Es&) {
     es.css_ids.insert(atom(es, "-webkit-hyphens"), X_HYPHENS);
     es.css_ids.insert(atom(es, "-webkit-hyphenate-character"), X_HYPHENATE_CHARACTER);
     let ws = CSS_WORDS;
+    var word: u8[>..] = [];
+    var wids: i64[>..] = [];
     i = 0;
     while i < ws.len {
         // the words come after the names
@@ -324,6 +327,7 @@ fn css_init(es: Es&) {
         while ws[w0] != ' ' { w0 += 1; }
         var end = w0;
         while end < ws.len && ws[end] != ';' { end += 1; }
+        wids.clear();
         var a = i;
         while a < w0 {
             var z = a;
@@ -331,14 +335,18 @@ fn css_init(es: Es&) {
             let prop = dict_or(es.css_ids, atom(es, ws[a..z]), -1);
             if prop >= 0 {
                 es.css_worded[prop] = true;
-                var p = w0 + 1;
-                while p < end {
-                    let q = min(css_word_end(ws, p), end);
-                    var word: u8[>..] = [];
-                    for k in p..q { if ws[k] == '_' { word.push(' '); } else { word.push(ws[k]); } }
-                    let key = (prop << 32) | atom(es, word[..]);
-                    es.css_words.insert(key, 1);
-                    p = q + 1;
+                if wids.len == 0 {
+                    var p = w0 + 1;
+                    while p < end {
+                        let q = min(css_word_end(ws, p), end);
+                        word.clear();
+                        for k in p..q { if ws[k] == '_' { word.push(' '); } else { word.push(ws[k]); } }
+                        wids.push(atom(es, word[..]));
+                        p = q + 1;
+                    }
+                }
+                for wid in wids {
+                    es.css_words.insert((prop << 32) | wid, 1);
                 }
             }
             a = z + 1;
@@ -398,11 +406,8 @@ fn css_init(es: Es&) {
     es.has_intrinsic_sizes = sizes;
     es.has_reading_flow = flow;
     es.any_parts = parts; es.any_column = column; es.any_marker = false;
-    var mb: u8[>..] = [];
-    ua_math_css(mb);
     math_tags(es);
-    let math = str_new(es, mb[..]);
-    es.ua_math = css_sheet(es, math, 0);
+    es.ua_math = -1;
     var qb: u8[>..] = [];
     qb.append("@namespace url(http://www.w3.org/1999/xhtml);\n");
     qb.append("li{list-style-position:inside}\n");
@@ -4565,7 +4570,8 @@ fn css_media_tokens(es: Es&, m: i64, n: i64) -> i64 {
         if how != 0 || (n != 1 && n != 3) { return 2; }
         if es.mq_node >= 0 {
             if !str_eq_ascii(es, t.s, "orientation") || n != 3 { return 2; }
-            let ratio = es.strs[atom(es, "aspect-ratio")];
+            let feature = atom(es, "aspect-ratio");
+            let ratio = es.strs[feature];
             let r, ok = cq_has(es, es.units[ratio.start..ratio.start + ratio.len]);
             if !ok { return 2; }
             if str_eq_ascii(es, es.vt[m + 2].s, "landscape") { return css_yes(r > 1.0); }
@@ -5278,6 +5284,7 @@ fn discard_author_sheets(es: Es&) {
     es.conts.resize(es.ua_conts);
     es.scopes.resize(es.ua_scopes);
     es.sel.resize(es.ua_selectors);
+    es.ua_math = -1;
     es.sel_cache.clear();
     es.sel_names.clear();
     // Declarations share storage with inline styles. The next collection
@@ -5413,7 +5420,18 @@ fn style_all(es: Es&) {
         es.sheet_units > es.sheet_unit_limit || es.sel.len > es.selector_limit);
     if recycle { discard_author_sheets(es); }
     css_activate(es, es.ua_sheet, 0, -1);
-    if es.has_math { css_activate(es, es.ua_math, 0, -1); }
+    if es.has_math {
+        if es.ua_math < 0 {
+            let saved_quirks = es.doc_quirks;
+            es.doc_quirks = false;
+            var mb: u8[>..] = [];
+            ua_math_css(mb);
+            let math = str_new(es, mb[..]);
+            es.ua_math = css_sheet(es, math, -1);
+            es.doc_quirks = saved_quirks;
+        }
+        css_activate(es, es.ua_math, 0, -1);
+    }
     if es.doc_quirks && es.ua_quirks >= 0 { css_activate(es, es.ua_quirks, 0, -1); }
     css_collect(es, es.doc);
     // What a <use> shows of another file has the styles of that file.

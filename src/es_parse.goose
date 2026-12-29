@@ -348,7 +348,7 @@ fn ps_reset(p: Ps&, collect_literals: bool, base: i64) {
 }
 
 fn ps_release(p: Ps&) {
-    if p.s.len > 65536 || p.nodes.len > 4096 || p.funcs.len > 512 {
+    if p.s.len > 1048576 || p.nodes.len > 65536 || p.funcs.len > 8192 {
         p.s = [];
         p.nodes = [];
         p.numbers = [];
