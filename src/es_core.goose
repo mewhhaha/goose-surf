@@ -105,7 +105,7 @@ const OC_STRING: i64 = 8;
 const OC_SYMBOL: i64 = 9;
 const OC_MAP: i64 = 10;      // a = map table id
 const OC_SET: i64 = 11;
-const OC_REGEXP: i64 = 12;   // a = source str, b = flags bits, c = compiled program id
+const OC_REGEXP: i64 = 12;   // a = source str, b = flags bits, c = compiled program id, -1 until it is needed
 const OC_DATE: i64 = 13;     // pv number
 const OC_PROMISE: i64 = 14;  // a = promise record
 const OC_ARGUMENTS: i64 = 15;
@@ -1538,6 +1538,7 @@ root struct Es {
     console: u8[>..] = [],
     depth: i64 = 0,
     // regex
+    re_room: i64 = RE_ROOM, // how long re_code can get before gc_regexps drops it, 0 to see what is in use first
     re_code: i32[>..] = [],
     re_progs: i32[>..] = [],
     re_caps: i64[>..] = [],
@@ -1745,7 +1746,7 @@ root struct Es {
     sub_node: i64 = -1, sub_taint: bool = false, sub_deep: i64 = 0,   // for attr()
     names_used: dictionary<i64, i64> = dictionary<i64, i64> {},   // every id and name an element has had, and its first IdHolder
     names_bits: u64[16] = [0; 16],                                // 1024-bit 2-hash bloom filter of names_used keys for JIT NODE_DOC reads
-    id_holders: IdHolder[>..] = [],
+    id_holders: IdHolder[>..] = [], free_holder: i64 = -1,
     keyframes: dictionary<i64, i64> = dictionary<i64, i64> {},   // @keyframes bodies by name
     try_values: CVal[>..] = [],
     try_last: dictionary<i64, TryResult> = dictionary<i64, TryResult> {},
@@ -3209,7 +3210,7 @@ fn atom_units(es: Es&, u: const u16[:]) -> i64 {
     return intern(es, str_new_units(es, u));
 }
 
-// Only traced owners (bytecode, class attributes, selectors and class
+// Only traced owners (bytecode, parsed attributes, selectors and class
 // spans) use this lookup. Never turn a pre-existing native name weak.
 fn traced_atom(es: Es&, u: const u16[:]) -> i64 {
     let hash = str_hash_units(u);
@@ -3228,6 +3229,8 @@ fn traced_atom(es: Es&, u: const u16[:]) -> i64 {
     es.strs[id].managed = true;
     return id;
 }
+// The atom with this text, for a lookup. Unlike intern() it doesn't keep it.
+fn atom_of(es: Es&, id: i64) -> i64 { return if es.strs[id].atom == id { id } else { intern(es, id) }; }
 fn traced_atom_ascii(es: Es&, b: const u8[:]) -> i64 {
     let traced = es.gc_floor > 0 && !es.gc_host && !es.loading_prelude;
     var out_h: i64[2] = [0, 0];
