@@ -1600,6 +1600,14 @@ jobs:
           KITESURF_SRC: ${{ github.workspace }}/.kitesurf-wpt-ci
           CHROMIUM: /opt/goose-surf-ci-chromium/chrome-headless-shell
         run: python3 tools/check-timing.py out/pr-wpt/timing
+      - &timer_clock
+        name: Check when timers come and the beat of intervals on both hosts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/timer-clock.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/timer-clock.mjs
       - &data_pictures
         name: Check pictures in data URLs and quotes without a language on both hosts
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -2704,6 +2712,7 @@ jobs:
       - *api
       - *kept_text
       - *timing
+      - *timer_clock
       - *data_pictures
       - *shrunk_pictures
       - *layout
