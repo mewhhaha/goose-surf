@@ -242,6 +242,14 @@ jobs:
         run: |
           KS_HOST= timeout 30s node test/adopted-sheets.mjs
           KS_HOST=out/ks-serve timeout 30s node test/adopted-sheets.mjs
+      - &restyle_less
+        name: Check that small changes restyle only what they concern on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/restyle-less.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/restyle-less.mjs
+
       - &shadow_states
         name: Check that the pointer and the focus cross shadow borders on both hosts
         env:
@@ -2145,6 +2153,20 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/narrow-lookups.mjs
           KS_HOST=out/ks-serve timeout 60s node test/narrow-lookups.mjs
+      - &parent_class_rules
+        name: Check rules for siblings below a class on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/parent-class-rules.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/parent-class-rules.mjs
+      - &has_answers
+        name: Check that :has() restyles what it changes, and nothing else, on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/has-answers.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/has-answers.mjs
       - &sibling_places
         name: Check places among siblings while parents take turns on both hosts
         env:
@@ -2851,6 +2873,8 @@ jobs:
       - *dom
       - *xml_names
       - *narrow_lookups
+      - *parent_class_rules
+      - *has_answers
       - *sibling_places
       - *forms
       - *listboxes
@@ -2908,6 +2932,7 @@ jobs:
       - *data_views
       - *typed_elements
       - *adopted_sheets
+      - *restyle_less
       - *shadow_states
       - *shadow_restyles
       - *restyle_less

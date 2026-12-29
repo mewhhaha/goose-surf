@@ -666,20 +666,83 @@ fn has_subj_sees(es: Es&, n: i64) -> bool {
 }
 fn has_invalidate(es: Es&, start: i64) {
     // :host can have it too.
-    if es.has_rel_sib || es.has_wide || es.has_subj_any || start >= 0 && node_root(es, start) != es.doc {
+    if es.has_wide || es.doc_quirks && (es.has_rel_sib || es.has_subj_any) || start >= 0 && node_root(es, start) != es.doc {
         es.sd_full = true;
         es.layout_struct_dirty = true;
         return;
     }
+    if es.has_rel_sib { es.has_due_all = true; return; }
     var anc = start;
     while anc >= 0 {
-        if es.nodes[anc].kind == NK_ELEMENT && has_subj_sees(es, anc) {
-            if !sx_has_in_anc && !es.rule_stale { style_mark_anim(es, anc); }
-            else { style_mark(es, anc); }
-            style_siblings(es, anc);
+        if es.nodes[anc].kind == NK_ELEMENT && !es.has_due_at.contains(anc) && (es.has_subj_any || has_subj_sees(es, anc)) {
+            es.has_due_at.insert(anc, true);
+            es.has_due.push(anc);
+            if es.has_due.len > 400 { es.sd_full = true; return; }
         }
         anc = es.nodes[anc].parent;
     }
+}
+// Before a partial pass: mark the elements of which a :has() now says something
+// else than what the styles go by.
+fn has_ask_again(es: Es&) {
+    if es.rule_stale && es.sheets_dirty { es.sd_full = true; return; }
+    if es.rule_stale { css_index(es); }
+    if es.has_due_all {
+        // Those a :has() with a sibling is said of can be anywhere. A full pass
+        // would ask all of them too.
+        if has_asked_late || es.has_bare { es.sd_full = true; }
+        for i in es.has_keys.len {
+            if es.sd_full { break; }
+            let n = es.has_keys[i] >> 32;
+            if es.nodes[n].kind == NK_ELEMENT && has_said_other(es, es.has_keys[i]) { has_mark(es, n, es.has_keys[i] & 0xffffffff); }
+        }
+    } else {
+        for i in es.has_due.len {
+            let n = es.has_due[i];
+            if es.nodes[n].kind == NK_ELEMENT {
+                let l = has_changed(es, n);
+                if l >= 0 || has_asked_late || es.has_bare || es.doc_quirks { has_mark(es, n, l); }
+            }
+            if es.sd_full { break; }
+        }
+    }
+    has_due_clear(es);
+}
+// Element n has another style: the :has() with list l says something else of it.
+fn has_mark(es: Es&, n: i64, l: i64) {
+    if (sx_has_in_anc || has_passes_on(es, n, l)) && holds_most(es, n) { es.sd_full = true; return; }
+    if sx_has_in_anc { style_mark(es, n); } else { style_mark_anim(es, n); }
+    style_siblings(es, n);
+}
+// Do the rules that this has a say in set what children inherit?
+fn has_passes_on(es: Es&, n: i64, l: i64) -> bool {
+    for i in es.has_own.len {
+        let own = es.has_own[i];
+        if own.list != l && !has_said_other(es, (n << 32) | own.list) { continue; }
+        css_rule_ready(es, own.rule);
+        let r = es.rules[own.rule];
+        for k in r.dn {
+            let p = es.decls[r.d0 + k].prop as i64;
+            if p < 0 && p != -4 || p >= 0 && prop_for_children(es, p) { return true; }
+        }
+    }
+    return false;
+}
+// Is most of a large page in element n? A full pass is faster than a partial
+// one over that much, since only a full one shares styles between elements.
+fn holds_most(es: const Es&, n: i64) -> bool {
+    let most = max(1000, es.sd_styles / 2);
+    var count: i64 = 0;
+    var c = node_next(es, n, n);
+    while c >= 0 {
+        if es.nodes[c].kind == NK_ELEMENT { count += 1; if count > most { return true; } }
+        c = node_next(es, c, n);
+    }
+    return false;
+}
+fn has_due_clear(es: Es&) {
+    es.has_due_all = false;
+    if es.has_due.len > 0 { es.has_due.resize(0); es.has_due_at.clear(); }
 }
 fn words_hit_bloom256(es: const Es&, v: i64, bloom: const u64[:]) -> bool {
     if v < 0 || (bloom[0] | bloom[1] | bloom[2] | bloom[3]) == 0 { return false; }
