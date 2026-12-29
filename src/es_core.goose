@@ -120,6 +120,7 @@ const OC_FINALIZATION: i64 = 24; // pv = callback, elements = triples of target,
 const OC_WASM_OBJ: i64 = 25;     // exported WebAssembly GC struct/array object
 const OC_RAW_JSON: i64 = 26;    // pv = validated primitive JSON text
 const OC_BUFFER: i64 = 22;   // a = start in es.bytes, b = length
+const OC_DATAVIEW: i64 = 27; // b = buffer object, c = byte offset, d = length or -1, see es_typed
 
 struct Obj {
     proto: i32 = -1,
