@@ -1661,9 +1661,11 @@ fn native_text_inputs(es: Es&, id: i64, ab: i64, argc: i64) {
         1486, 1487, 1497, 1498 => { return; }, // list, count, CDP promise replies
         1400, 1510, 1564, 1611 => { return; }, // wrappers and traced prototypes
         1430, 1431, 1433, 1434, 1435, 1436, 1439, 1442 => { return; }, // node reads, focus and state
+        1423 => { return; }, // the parser copies all that it keeps of its source
         1424, 1425, 1444, 1689 => { return; }, // source traced with the compiled selector
         1414, 1482 => { return; }, // attribute lookups keep only the canonical name
         1411, 1583 => { return; }, // gc_text traces text nodes and layout boxes
+        1432 => { return; }, // gc_text traces a node's value and the addresses of its style sheet
         1441, 1473 => { return; }, // source copied into the compiler, URL traced by srcs
         1446, 1448 => { return; }, // parser returns its unread input to the JS caller
         1440, 1443, 1605 => { return; }, // synchronous post, traced hooks and queued callbacks
@@ -3864,13 +3866,13 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         1430 => { return v_node(es, node_root(es, n)), true; },
         1431 => { return v_str_or_null(nd_value(es, n)), true; },
         1432 => {
+            if es.sheet_base.contains(n) { clear_sheet_sources(es, n); }
             if is_nullish(a1) { nd_set_value(es, n, -1); } else { let vs = web_str(es, a1); nd_set_value(es, n, vs); }
             if es.has_field_sizing && es.nodes[n].kind == NK_ELEMENT && touch_node(es, n) {
                 // A control may be as big as its value.
                 es.layout_struct_dirty = true;
                 style_mark(es, n);
             }
-            if es.sheet_base.contains(n) { clear_sheet_sources(es, n); }
             if argc >= 3 && a2.k == VK_STR && es.strs[a2.r].len > 0 {
                 es.sheet_base.insert(n, a2.r);
                 // Equal text can come from different URLs on a later load.

@@ -5199,8 +5199,12 @@ fn nd_slot_start(es: const Es&, n: i64) -> i64 { let x = es.nodes[n].ext; if x <
 fn nd_slot_len(es: const Es&, n: i64) -> i64 { let x = es.nodes[n].ext; if x < 0 { return 0; } return es.node_ext[x].slot_len; }
 fn nd_slot_manual(es: const Es&, n: i64) -> bool { let x = es.nodes[n].ext; if x < 0 { return false; } return es.node_ext[x].slot_manual; }
 fn nd_shadow_closed(es: const Es&, n: i64) -> bool { let x = es.nodes[n].ext; if x < 0 { return false; } return es.node_ext[x].shadow_closed; }
-// Consecutive import ranges for a single stylesheet owner.
+// Consecutive import ranges for a single stylesheet owner. Its sheet is also
+// known by the number of its text, which another text can get.
 fn clear_sheet_sources(es: Es&, n: i64) {
+    let sheet = ((n + 1) << 32) | nd_value(es, n);
+    es.sheet_by_str.remove(sheet);
+    es.sheet_by_str.remove(sheet | (1 << 31));
     var key = n << 32;
     while es.sheet_sources.contains(key) {
         es.sheet_sources.remove(key);
