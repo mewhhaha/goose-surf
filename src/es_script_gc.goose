@@ -31,6 +31,16 @@ fn gc_move_sites(es: Es&, slides: const ScriptSlide[:]) {
     es.gc_templates.resize(n);
 }
 
+fn gc_move_hosts(es: Es&, file: i64, to: i64) {
+    for r in es.realms.len {
+        let host = es.mod_realm_hosts.get((r << 32) | file);
+        if host {
+            es.mod_realm_hosts.remove((r << 32) | file);
+            if to >= 0 { es.mod_realm_hosts.insert((r << 32) | to, host); }
+        }
+    }
+}
+
 // The old and new streams can overlap. Read wide operands in emission
 // order, independent of the block index being rebuilt. Relocated indices
 // only decrease, so neither output stream can overtake its input.
@@ -168,8 +178,9 @@ fn gc_move_script(es: Es&, src: ScriptMark, end: ScriptMark, dst: ScriptMark&, m
 const PACK_BYTES: i64 = 4194304;
 fn gc_pack_scripts(es: Es&, waste: i64) {
     // gc_reclaim already requires empty execution stacks. A debugger pause
-    // can also hold absolute scope offsets until its handle group is cleared.
-    if es.in_pause_loop || es.paused_scopes.len != 0 || es.paused_scope_handles.count != 0 { return; }
+    // can also hold absolute scope offsets until its handle group is cleared,
+    // and breakpoints are places in the code.
+    if es.debug_bps.count != 0 || es.in_pause_loop || es.paused_scopes.len != 0 || es.paused_scope_handles.count != 0 { return; }
     let base = es.scripts[0].tmpl;
     let end = script_mark(es, es.src.len);
     // Decide once for the whole pack, before updating any live roots.
@@ -211,6 +222,14 @@ fn gc_pack_scripts(es: Es&, waste: i64) {
         for j in s.h_start..s.h_start+s.h_len { es.saved_handlers[j].pc -= slide.code; }
     }
     gc_move_sites(es, slides[..]);
+    if es.mod_realm_hosts.count > 0 {
+        var gone: i64 = 0;
+        for i in es.scripts.len {
+            let file = es.scripts[i].files;
+            if slides[i].code < 0 { gc_move_hosts(es, file, -1); gone += 1; } // one text for each script
+            else if gone > 0 { gc_move_hosts(es, file, file - gone); }
+        }
+    }
     var dst = es.scripts[0];
     var n: i64 = 0;
     for i in es.scripts.len {
@@ -222,12 +241,21 @@ fn gc_pack_scripts(es: Es&, waste: i64) {
         } else {
             dst.entry = if start.entry < 0 { -1 } else { start.entry - slides[i].tmpl };
             dst.idle = start.idle;
+            dst.hash = start.hash;
+            dst.out = start.out;
             es.scripts[n] = dst;
             gc_move_script(es, start, stop, dst, move_debug);
         }
         n += 1;
     }
     truncate_scripts(es, n, dst);
+    es.mod_at.clear();
+    for i in n {
+        if es.scripts[i].out < 0 { continue; }
+        let hash = es.scripts[i].hash;
+        es.scripts[i].next = dict_or(es.mod_at, hash, -1);
+        es.mod_at.insert(hash, i);
+    }
     jit_on_script_gc();
     // Both caches contain absolute positions. Rebuild them lazily.
     es.src_nl.clear();

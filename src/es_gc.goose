@@ -2168,6 +2168,18 @@ fn gc_scripts(es: Es&) -> i64 {
             else { es.gc_templates[keep] = site; keep += 1; }
         }
         es.gc_templates.resize(keep);
+        // The last of the units with one hash is the first in its chain.
+        var i = es.scripts.len;
+        while i > n {
+            i -= 1;
+            let unit = es.scripts[i];
+            if unit.out < 0 { continue; }
+            if unit.next >= 0 { es.mod_at.insert(unit.hash, unit.next); } else { es.mod_at.remove(unit.hash); }
+            if es.mod_realm_hosts.count > 0 { gc_move_hosts(es, unit.files, -1); }
+        }
+        if es.debug_bps.count > 0 {
+            for pc in cut.code..es.code.len { if es.code[pc] == OP_BREAK as u16 { es.debug_bps.remove(pc); } }
+        }
         truncate_scripts(es, n, cut);
         jit_on_script_cut(cut.tmpl);
     }

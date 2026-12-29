@@ -315,6 +315,9 @@ struct ScriptMark {
     literals: i64, tmpl: i64, code: i64, wide: i64, constants: i64,
     reductions: i64, marks: i64, src: i64, files: i64, refs: i64, entry: i64 = -1,
     idle: i64 = 0, // collections since a function of it was alive, see gc_scripts
+    // A module can run again when `out` is not -1: the first of the constants,
+    // from those of the unit, that hold what compile_module_source answers.
+    hash: i64 = 0, next: i64 = -1, out: i64 = -1,
 }
 struct TemplateSite { pc: i64, obj: i64, realm: i64 = 0 }
 struct EvalBind { name: i32, hops: i32, slot: i32, kind: i32, imported: i32, tdz: bool = false, arg: i32 = -1, arg_slot: i32 = -1, arg_load: bool = false, never: bool = false }
@@ -322,19 +325,6 @@ struct EvalSite { start: i32, count: i32, max_hops: i32, strict: bool }
 // A script's text in Es.src, starting on `line` of its URL. l0 and ln
 // index the line breaks in Es.src_nl, populated on demand.
 struct Src { start: i64, end: i64, script_id: i64 = 0, host: i64 = 0, url: i64 = -1, line: i64 = 1, l0: i64 = -1, ln: i64 = 0 }
-struct ModCacheEntry {
-    hash: i64 = 0,
-    src_start: i64 = 0,
-    src_end: i64 = 0,
-    url: i64 = -1,
-    line: i64 = 1,
-    tmpl: i64 = -1,
-    file: i64 = -1,
-    orig_realm: i64 = 0,
-    out_start: i64 = 0,
-    out_len: i64 = 0,
-    next: i64 = -1,
-}
 // Interpreter frames grow on demand. Leave room for JS serializers
 // which use multiple calls per level before CDP applies its wire limit.
 const MAX_JS_FRAMES: i64 = 4096;
@@ -1495,10 +1485,8 @@ root struct Es {
     compile_world: i64 = 0,
     world: i64 = 0,           // world of the CDP call under way
     mod_out: i64[>..] = [],   // see compile_module_source
-    mod_cache: ModCacheEntry[>..] = [],
-    mod_cache_at: dictionary<i64, i64> = dictionary<i64, i64> {},
-    mod_cache_out: i64[>..] = [],
-    mod_realm_hosts: dictionary<i64, i64> = dictionary<i64, i64> {},
+    mod_at: dictionary<i64, i64> = dictionary<i64, i64> {}, // hash -> the last of its units in scripts
+    mod_realm_hosts: dictionary<i64, i64> = dictionary<i64, i64> {}, // (realm, file) -> host, where it is not the file's own
     rejects: i64[>..] = [],   // promises rejected with nothing handling them yet
     job_head: i64 = 0,
     // VM
@@ -4990,11 +4978,12 @@ fn script_mark(es: const Es&, start: i64) -> ScriptMark {
     };
 }
 
-// Bootstrap code, modules and persisted CDP scripts can have template IDs
+// Bootstrap code and persisted CDP scripts can have template IDs
 // stored outside the closure graph. Never move or reuse this prefix.
 fn pin_scripts(es: Es&) {
     es.scripts.clear();
     es.script_refs.clear();
+    es.mod_at.clear();
     es.gc_pack_at = 128;
 }
 
