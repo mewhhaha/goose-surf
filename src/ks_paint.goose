@@ -5421,13 +5421,36 @@ fn draw_pixels(es: Es&, img: i64, shape: const Shape&, x0: f64, y0: f64, x1: f64
         }
         return;
     }
-    for y in py0..py1 { for x in px0..px1 {
-        let color, a = pixel_sample(es, m, ((x as f64) - x0) * kx, ((y as f64) - y0) * ky, kx, ky);
-        if a <= 0.0 { continue; }
-        var cover = alpha * a;
-        if round { cover = cover * shape_cov(shape, (x as f64) + 0.5, (y as f64) + 0.5); }
-        blend(es, x, y, color, cover);
-    } }
+    let kept = if kx > 1.0 || ky > 1.0 { shrunk_picture(es, img, x0, y0, x1 - x0, y1 - y0) } else { -1 };
+    let left = x0 as! i64;
+    let plain = !round && !es.cm_on && alpha == 1.0;
+    if kept >= 0 && plain && !es.in_layer { es.fb_clean_bg = -1; }
+    for y in py0..py1 {
+        let v = ((y as f64) - y0) * ky;
+        let row = if kept >= 0 { shrunk_row(es, m, kept, y - (y0 as! i64), px0 - left, px1 - left, (x1 - x0) as! i64, kx, ky) } else { -1 };
+        for x in px0..px1 {
+            var color: i64 = 0; var a = 0.0;
+            let state = if row >= 0 { es.shrunk_px[row + (x - left) * 4 + 3] } else { SHRUNK_PART };
+            if state == SHRUNK_NONE { continue; }
+            if state == 255 {
+                let q = es.shrunk_px[row + (x - left) * 4..row + (x - left) * 4 + 4];
+                if plain {
+                    // what blend does with an opaque colour
+                    let k = y * es.pw + x;
+                    let dst = es.fb[es.fb_at + k * 3..es.fb_at + k * 3 + 3];
+                    dst[0] = q[0]; dst[1] = q[1]; dst[2] = q[2];
+                    if es.in_layer { es.la[es.la_at + k] = 255; }
+                    continue;
+                }
+                color = ((q[0] as i64) << 24) | ((q[1] as i64) << 16) | ((q[2] as i64) << 8) | 255;
+                a = 1.0;
+            } else { color, a = pixel_sample(es, m, ((x as f64) - x0) * kx, v, kx, ky); }
+            if a <= 0.0 { continue; }
+            var cover = alpha * a;
+            if round { cover = cover * shape_cov(shape, (x as f64) + 0.5, (y as f64) + 0.5); }
+            blend(es, x, y, color, cover);
+        }
+    }
 }
 // The growing-image loop shares the vertical taps across a row and
 // calculates each horizontal tap once. Preserve the generic sampler's
@@ -5451,6 +5474,106 @@ inline fn pixel_sample_grow(es: const Es&, m: Img, u: f64, row: i64, next_row: i
     let color = (clamp8(r / a) << 24) | (clamp8(g / a) << 16) | (clamp8(b / a) << 8) | 255;
     return color, a / (n * 255.0);
 }
+const SHRUNK_BYTES: i64 = 16777216; // four bytes a pixel for a view of 2560 x 1600
+const SHRUNK_NEW: u8 = 0; // not worked out yet
+const SHRUNK_NONE: u8 = 1; // nothing to see
+const SHRUNK_PART: u8 = 2; // partly transparent, which a byte can't tell exactly
+// Where the pixels of image img are kept as it is shown w x h large at
+// (x0, y0), or -1. They come from shrunk_row as they are needed, so that
+// strips and clips cost nothing for the rest. The fourth byte is one of those
+// above, or 255 for an opaque pixel.
+fn shrunk_picture(es: Es&, img: i64, x0: f64, y0: f64, w: f64, h: f64) -> i64 {
+    let m = es.imgs[img];
+    if x0 != floor(x0) || y0 != floor(y0) || w != floor(w) || h != floor(h) || w * h > (m.w * m.h) as f64 ||
+       w > 65535.0 || h > 65535.0 || w * h * 4.0 > SHRUNK_BYTES as f64 { return -1; }
+    let key = (img << 32) | ((w as! i64) << 16) | (h as! i64);
+    let i = dict_or(es.shrunk_at, key, -1);
+    if i >= 0 {
+        let k = es.shrunk[i];
+        es.shrunk[i].turn = es.paint_turn;
+        if k.serial != m.serial || k.written != m.written {
+            es.shrunk_px[k.at..k.at + k.room].fill(SHRUNK_NEW);
+            es.shrunk[i].serial = m.serial; es.shrunk[i].written = m.written;
+        }
+        return k.at;
+    }
+    let room = (w as! i64) * (h as! i64) * 4;
+    if es.shrunk_px.len + room > SHRUNK_BYTES {
+        // Make room once for each capture at most, from the pictures that
+        // neither it nor the one before showed. When all that is shown
+        // doesn't fit, what is kept stays and the rest is done without.
+        if es.shrunk_swept != es.paint_turn { es.shrunk_swept = es.paint_turn; shrunk_sweep(es, es.paint_turn - 1); }
+        if es.shrunk_px.len + room > SHRUNK_BYTES { return -1; }
+    }
+    let at = es.shrunk_px.len;
+    zeros_to(es.shrunk_px, at + room);
+    es.shrunk_at.insert(key, es.shrunk.len);
+    es.shrunk.push(ShrunkPicture { key: key, serial: m.serial, written: m.written, at: at, room: room, turn: es.paint_turn });
+    return at;
+}
+// Works out what is not kept yet of columns x0..x1 in row y of the picture at
+// `kept`, w wide. Gives where the row starts.
+fn shrunk_row(es: Es&, m: Img, kept: i64, y: i64, x0: i64, x1: i64, w: i64, kx: f64, ky: f64) -> i64 {
+    let at = kept + y * w * 4;
+    let v = (y as f64) * ky;
+    let sy0 = max(0, min(m.h - 1, floor(v) as! i64));
+    let sy1 = max(sy0 + 1, min(m.h, floor(v + ky) as! i64));
+    let px = es.ipix[m.at..m.at + m.w * m.h * 4];
+    let out_ = es.shrunk_px[at..at + w * 4];
+    for x in x0..x1 {
+        let q = out_[x * 4..x * 4 + 4];
+        if q[3] != SHRUNK_NEW { continue; }
+        let u = (x as f64) * kx;
+        let sx0 = max(0, min(m.w - 1, floor(u) as! i64));
+        let sx1 = max(sx0 + 1, min(m.w, floor(u + kx) as! i64));
+        let color, a = box_average(px, m.w, sx0, sy0, sx1, sy1);
+        if a == 1.0 { q[0] = ((color >> 24) & 255) as! u8; q[1] = ((color >> 16) & 255) as! u8; q[2] = ((color >> 8) & 255) as! u8; q[3] = 255; }
+        else { q[3] = if a <= 0.0 { SHRUNK_NONE } else { SHRUNK_PART }; }
+    }
+    return at;
+}
+// The colour and alpha of the pixels sx0..sx1 of rows sy0..sy1, w to a row.
+fn box_average(px: const u8[:], w: i64, sx0: i64, sy0: i64, sx1: i64, sy1: i64) -> i64, f64 {
+    let count = (sx1 - sx0) * (sy1 - sy0);
+    // Opaque pixels, two at a time in lanes of 16 bits, which hold the sum of
+    // 257. Their alpha would only scale both sides of the division.
+    if count <= 257 {
+        var even: u64 = 0; var odd: u64 = 0; var all: u64 = 0xFFFFFFFFFFFFFFFF;
+        for sy in sy0..sy1 {
+            var at = (sy * w + sx0) * 4;
+            let end = (sy * w + sx1) * 4;
+            while at + 8 <= end {
+                let q = pixel_pair(px, at);
+                all &= q; even += q & 0x00FF00FF00FF00FF; odd += (q >> 8) & 0x00FF00FF00FF00FF;
+                at += 8;
+            }
+            if at < end {
+                let q = pixel_word(px, at) as u64;
+                all &= q | 0xFFFFFFFF00000000; even += q & 0x00FF00FF; odd += (q >> 8) & 0x00FF00FF;
+            }
+        }
+        if all & 0xFF000000FF000000 == 0xFF000000FF000000 {
+            let n = count as f64;
+            let r = (even & 65535) + ((even >> 32) & 65535);
+            let g = (odd & 65535) + ((odd >> 32) & 65535);
+            let b = ((even >> 16) & 65535) + (even >> 48);
+            return (clamp8(((r as! i64) as f64) / n) << 24) | (clamp8(((g as! i64) as f64) / n) << 16) | (clamp8(((b as! i64) as f64) / n) << 8) | 255, 1.0;
+        }
+    }
+    var r: i64 = 0; var g: i64 = 0; var b: i64 = 0; var a: i64 = 0;
+    for sy in sy0..sy1 {
+        let row = px[(sy * w + sx0) * 4..(sy * w + sx1) * 4];
+        var i: i64 = 0;
+        while i + 4 <= row.len {
+            let pa = row[i + 3] as i64;
+            r += pa * (row[i] as i64); g += pa * (row[i + 1] as i64); b += pa * (row[i + 2] as i64); a += pa;
+            i += 4;
+        }
+    }
+    if a == 0 { return 0, 0.0; }
+    let k = a as f64;
+    return (clamp8((r as f64) / k) << 24) | (clamp8((g as f64) / k) << 16) | (clamp8((b as f64) / k) << 8) | 255, k / ((count as f64) * 255.0);
+}
 // Exact device-pixel alignment needs only one source pixel. Otherwise
 // average when shrinking and interpolate the four neighbours when growing.
 fn pixel_sample(es: const Es&, m: Img, u0: f64, v0: f64, kx: f64, ky: f64) -> i64, f64 {
@@ -5465,11 +5588,7 @@ fn pixel_sample(es: const Es&, m: Img, u0: f64, v0: f64, kx: f64, ky: f64) -> i6
     if kx > 1.0 || ky > 1.0 {
         let sx0 = max(0, min(m.w - 1, floor(u0) as! i64)); let sy0 = max(0, min(m.h - 1, floor(v0) as! i64));
         let sx1 = max(sx0 + 1, min(m.w, floor(u0 + kx) as! i64)); let sy1 = max(sy0 + 1, min(m.h, floor(v0 + ky) as! i64));
-        for sy in sy0..sy1 { for sx in sx0..sx1 {
-            let at = m.at + (sy * m.w + sx) * 4;
-            let pa = es.ipix[at + 3] as f64;
-            r += pa * (es.ipix[at] as f64); g += pa * (es.ipix[at + 1] as f64); b += pa * (es.ipix[at + 2] as f64); a += pa; n += 1.0;
-        } }
+        return box_average(es.ipix[m.at..m.at + m.w * m.h * 4], m.w, sx0, sy0, sx1, sy1);
     } else {
         let u = u0 + kx / 2.0 - 0.5; let v = v0 + ky / 2.0 - 0.5;
         let fu = floor(u); let fv = floor(v);
@@ -7692,6 +7811,7 @@ fn release_raster(es: Es&) {
     es.raster_ver = -1;
     es.cm_for = -1; es.cmask.clear();
     es.raster_layers.clear(); es.raster_rgba.clear(); es.raster_tags.clear(); es.raster_patches.clear(); es.tmp_tags.clear();
+    es.shrunk.clear(); es.shrunk_at.clear(); es.shrunk_px.clear();
     es.dl.clear(); es.dl_ver = -1;
     let _trimmed = trim_memory();
 }
@@ -8266,15 +8386,24 @@ fn span_pixels(es: Es&, image: i64, left: i64, right: i64, y0: i64, y1: i64, at:
             return;
         }
     }
+    let wide = r0((m.w as f64) / v.kx);
+    let kept = if v.kx > 1.0 || v.ky > 1.0 { shrunk_picture(es, v.src, v.x, v.y, wide, r0((m.h as f64) / v.ky)) } else { -1 };
     for y in y0..y1 {
         let row = at + (y-y0) * stride;
-        let dst = es.zin[row..row + w * 3];
         let sy = ((y as f64) - v.y) * v.ky;
+        let from = if kept >= 0 { shrunk_row(es, m, kept, y - (v.y as! i64), left - (v.x as! i64), right - (v.x as! i64), wide as! i64, v.kx, v.ky) } else { -1 };
+        let dst = es.zin[row..row + w * 3];
         for x in left..right {
+            let pos = (x-left) * 3;
+            if from >= 0 {
+                let at_ = from + (x - (v.x as! i64)) * 4;
+                let q = es.shrunk_px[at_..at_ + 4];
+                if q[3] == SHRUNK_NONE { continue; }
+                if q[3] == 255 { dst[pos] = q[0]; dst[pos+1] = q[1]; dst[pos+2] = q[2]; continue; }
+            }
             let sx = ((x as f64) - v.x) * v.kx;
             let col, a = pixel_sample(es, m, sx, sy, v.kx, v.ky);
             if a <= 0.0 { continue; }
-            let pos = (x-left) * 3;
             let f0 = ((col >> 24) & 255) as f64;
             let f1 = ((col >> 16) & 255) as f64;
             let f2 = ((col >> 8) & 255) as f64;
@@ -11468,6 +11597,7 @@ recursive fn cdp_screenshot(es: Es&, id: i64, p: Val, caret: Val) {
     if pw < 1.0 || ph < 1.0 || pw * ph > 200000000.0 { reply_error(es, id, "Unable to capture screenshot"); return; }
     if repaint_profile { es.profile_canvas_parts = [0; 6]; }
     es.profile_canvas_paint = repaint_profile;
+    es.paint_turn += 1;
     es.fa.clear();
     let overlay = param(es, p, "highlightRects");
     let overlay_q = param(es, p, "highlightQuads");
