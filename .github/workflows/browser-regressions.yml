@@ -1721,6 +1721,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/narrow-lookups.mjs
           KS_HOST=out/ks-serve timeout 60s node test/narrow-lookups.mjs
+      - &compiled_results
+        name: Compare calls between compiled functions with Node on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/compiled-results.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/compiled-results.mjs
       - &retained
         name: Compare retained effects with exact full redraws
         run: |
@@ -2318,6 +2325,7 @@ jobs:
       - *pdf_text
       - *dom
       - *narrow_lookups
+      - *compiled_results
       - *forms
       - *listboxes
       - *modules
