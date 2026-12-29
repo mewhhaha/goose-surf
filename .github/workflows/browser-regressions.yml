@@ -1648,6 +1648,13 @@ jobs:
         run: |
           KS_HOST= timeout 120s node test/paint-only-changes.mjs
           KS_HOST=out/ks-serve timeout 120s node test/paint-only-changes.mjs
+      - &kept_scrolled
+        name: Check that scrolled pages keep boxes and their place on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/kept-scrolled.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/kept-scrolled.mjs
       - &kept_layout
         name: Compare kept boxes with a layout from scratch on both hosts
         env:
@@ -2337,6 +2344,7 @@ jobs:
       - *listboxes
       - *modules
       - *paint_only_changes
+      - *kept_scrolled
       - *kept_layout
       - *media
       - *huge_replies
