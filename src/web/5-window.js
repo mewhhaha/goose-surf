@@ -26,10 +26,11 @@ onHandlers(G.HTMLBodyElement.prototype, WINDOW_EVENTS);
 // The last flags say an ID write may retarget a custom form control, and
 // whether any element has an XML namespace prefix.
 const domWatch = K.domWatch = [
-  observers, ranges, iterators, customs, false, false, false,
+  observers, ranges, iterators, customs, !!K.scoped, false, false,
   watches.flags, watches.names && watches.names.size > 0 ? [...watches.names] : null, -1,
   K.cssStylePropsProto, K.cssStyleProxy, K.cssCsElSym, CSSStyleDeclaration.prototype.getPropertyValue,
   NodeList.prototype, HTMLCollection.prototype, K.cssCsPeSym, 'before', 'after', K.domCacheSym, false,
+  treeState,
 ];
 watches.doms.add(domWatch);
 let document = $.document();

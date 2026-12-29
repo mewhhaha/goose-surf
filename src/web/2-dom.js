@@ -1756,6 +1756,7 @@ const checkRegistry = (registry, d) => {
 const setRegistry = (node, registry, keep = false) => {
   const own = globalRegistry(docOf(node));
   K.scoped = true;
+  if (K.domWatch) K.domWatch[4] = true;
   if (registry && registry !== own) { hide(node, CE_REG, registry); registryUsedIn(registry, docOf(node)); }
   else if (node[CE_REG]) delete node[CE_REG];
   const none = node[CE_REG] ? 3 : registry === null && (keep || own) ? (keep ? 2 : 1) : 0;
