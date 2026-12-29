@@ -3683,6 +3683,8 @@ recursive fn position_box(es: Es&, c: i64, kcb: i64, cst: i64, base_anchor: i64,
         h = clamp_h(es, c, h, ch);
     }
     lay(es, c, w, h, lay_ch);
+    // A size it had before, without its contents. Nothing it is in is laid out now that would see to them.
+    if es.boxes[c].owed && es.lay_depth == 0 && es.axis_box < 0 { es.lay_owed = false; lay_owing(es, c); }
     es.fill_box = old_fill;
     es.fill_w = old_fill_w;
     es.fill_h = old_fill_h;
