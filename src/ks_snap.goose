@@ -6,6 +6,7 @@ import es_core;
 import ks_columns;
 import ks_css;
 import ks_layout;
+import ks_keep;
 import ks_markers;
 import ks_place;
 
@@ -214,7 +215,7 @@ fn snap_gather_boxes(es: Es&) {
     let kind = atom(es, "scroll-snap-type");
     let mode = atom(es, "scroll-snap-align");
     var ports: dictionary<i64, i64> = dictionary<i64, i64> {};
-    for b in es.boxes.len {
+    for b in boxes_in_order(es) {
         let q = es.boxes[b];
         if q.anon || q.node < 0 || q.st < 0 || q.kind == BX_TEXT || es.styles[q.st].vars < 0 || !snap_scrolls(es, b) { continue; }
         let v = kept_place(es, q.st, [kind], false);
@@ -246,7 +247,7 @@ fn snap_gather_boxes(es: Es&) {
         es.snap_ports.push(p);
     }
     if es.snap_ports.len == 0 { return; }
-    for b in es.boxes.len {
+    for b in boxes_in_order(es) {
         let q = es.boxes[b];
         if q.anon || q.node < 0 || q.st < 0 || q.kind == BX_TEXT || b == es.root_box || es.styles[q.st].vars < 0 { continue; }
         let v = kept_place(es, q.st, [mode], false);
@@ -631,7 +632,7 @@ fn start_adjust(es: Es&) -> bool {
     if es.print || es.root_box < 0 { return false; }
     var moved = false;
     for i in es.starts.len { if es.starts[i].doc == es.doc { es.starts[i].seen = false; } }
-    for b in es.boxes.len {
+    for b in boxes_in_order(es) {
         let q = es.boxes[b];
         if q.anon || q.node < 0 || q.st < 0 || q.kind == BX_TEXT || b == es.root_box || es.styles[q.st].vars < 0 { continue; }
         if es.nodes[q.node].style != q.st || es.nodes[q.node].box != b || !kept_is(es, q.st, "scroll-initial-target", "nearest") { continue; }
