@@ -1472,6 +1472,7 @@ root struct Es {
     console: u8[>..] = [],
     depth: i64 = 0,
     // regex
+    re_room: i64 = RE_ROOM, // how long re_code can get before gc_regexps drops it, 0 to see what is in use first
     re_code: i32[>..] = [],
     re_progs: i32[>..] = [],
     re_caps: i64[>..] = [],
@@ -1486,7 +1487,6 @@ root struct Es {
     re_depth: i64 = 0,
     re_ncap: i64 = 0,
     re_prog_cache: dictionary<u64, i64> = dictionary<u64, i64> {},
-    re_next: i64 = RE_ROOM, // how long re_code can get before gc_regexps drops it, 0 to see what is in use first
     re_ends: i64[>..] = [],
     re_saved: i64[>..] = [],
     // scratch stacks used with marks across re-entrant calls

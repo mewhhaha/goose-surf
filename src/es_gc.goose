@@ -2548,9 +2548,9 @@ fn gc_regexps(es: Es&) {
     // The snapshot of the prelude is made with its patterns compiled.
     if es.gc_base_objs == 0 { return; }
     let size = es.re_code.len;
-    if es.re_next == 0 { es.re_next = max(RE_ROOM, size * 2); }
-    if size < es.re_next { return; }
-    es.re_next = 0;
+    if es.re_room == 0 { es.re_room = max(RE_ROOM, size * 2); }
+    if size < es.re_room { return; }
+    es.re_room = 0;
     es.re_code.clear();
     es.re_progs.clear();
     es.re_prog_cache.clear();
