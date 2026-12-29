@@ -126,13 +126,13 @@ const inEdit = node => $.contains(treeState.editLog.host, node) ||
   (treeState.editLog.removed.size && treeState.editLog.removed.has($.root(node)));
 // Insert with DOM semantics: adoption, fragments, records and insertion steps.
 // Can an observer hear of children that come to this node?
-const childrenWatched = node => observers.length > 0 && ((watches.flags & 16) !== 0 || $.connected(node));
+const childrenWatched = node => observers.length > 0 && (watches.flags & 4) !== 0 && $.watched(node);
 // The native way looks at the nodes, and refuses when anything else has to
 // know: can_append in ks_web.goose.
 const simpleAppend = (parent, node) => {
   const watched = childrenWatched(parent);
   // A fragment has a record of its own, before it is empty.
-  if (watched && $.kind(node) === 11) return false;
+  if ($.kind(node) === 11 && (watched || childrenWatched(node))) return false;
   const prev = watched ? $.last(parent) : null;
   if (!$.tryAppend(parent, node)) return false;
   if (watched) record('childList', parent, { added: [node], prev });
@@ -249,7 +249,6 @@ const removeNode = (node, quiet, batch, moving = false) => {
   if (observers.length) {
     if (!quiet) record('childList', parent, { removed: [node], prev, next });
     watchRemoved(node, parent);
-    if (pk === 9 && nk === 1) K.syncMoSummary();
   }
   if (K.shadows) slotsAfterRemove(parent, node, slot);
   if ((wasConnected && watchCustom()) || (faceReactions && nk === 1)) {
