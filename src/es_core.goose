@@ -1311,6 +1311,7 @@ struct JFrame {
     outer_env: i32 = -1,
     osr_env: i32 = -1,
     osr_base: i32 = 0,
+    shadow: i32 = -1,  // where the frames end that jit_sync_frames wrote for it and those below
     this_u: u64 = PV_UNDEF,
 }
 

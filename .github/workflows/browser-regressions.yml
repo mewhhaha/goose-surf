@@ -1754,6 +1754,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/element-questions.mjs
           KS_HOST=out/ks-serve timeout 60s node test/element-questions.mjs
+      - &deep_calls
+        name: Check slow operations of compiled code under many calls on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/deep-calls.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/deep-calls.mjs
       - name: Baseline blended repaint and backdrop workloads (diagnostic)
         if: ${{ !cancelled() && steps.shell_setup.outcome == 'success' && ((github.event_name == 'workflow_dispatch' && inputs.runtime_benchmarks) || (github.event_name == 'push' && github.ref == 'refs/heads/main')) }}
         env:
@@ -2350,6 +2357,7 @@ jobs:
       - *computed_reads
       - *unshown_documents
       - *element_questions
+      - *deep_calls
       - *report_attempt
       - *send_report
 

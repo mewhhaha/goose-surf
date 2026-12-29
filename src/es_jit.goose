@@ -5903,7 +5903,11 @@ fn jit_sync_frames(es: Es&, cur_fn_id: i64, cur_jpc: i64, cur_fobj: i64, cur_wor
                    cur_outer_env: i64, cur_this_u: u64, cur_argc: i64, cur_osr_env: i64,
                    cur_rbase: i64, cur_rfp: i64, base_jfp: i64) -> i64 {
     let saved_fp = es.fp;
-    for i in base_jfp..es.jit_fp {
+    // While a call goes on, the frames below it stay as they were written.
+    var from = es.jit_fp;
+    while from > base_jfp && es.jit_frames[from - 1].shadow < 0 { from -= 1; }
+    if from > base_jfp { es.fp = es.jit_frames[from - 1].shadow as i64; }
+    for i in from..es.jit_fp {
         let jf = es.jit_frames[i];
         if jf.osr_env >= 0 {
             if es.fp > 0 {
@@ -5911,6 +5915,7 @@ fn jit_sync_frames(es: Es&, cur_fn_id: i64, cur_jpc: i64, cur_fobj: i64, cur_wor
                 let bc = es.jit_bc[jf.jpc] as i64;
                 es.frames[es.fp - 1].pc = (es.tmpls[t].code_start as i64) + bc;
             }
+            es.jit_frames[i].shadow = es.fp as i32;
             continue;
         }
         let t = es.jit_fns[jf.fn_id].tmpl as i64;
@@ -5923,6 +5928,7 @@ fn jit_sync_frames(es: Es&, cur_fn_id: i64, cur_jpc: i64, cur_fobj: i64, cur_wor
         };
         if es.fp < es.frames.len { es.frames[es.fp] = fr; } else { es.frames.push(fr); }
         es.fp += 1;
+        es.jit_frames[i].shadow = es.fp as i32;
     }
     // Also sync any pending self-recursion frames on es.jit_ret_stack[0..cur_rfp)!
     let cur_t = es.jit_fns[cur_fn_id].tmpl as i64;
@@ -9153,6 +9159,11 @@ recursive fn jit_exec(
                                 );
                                 jit_clear_regs(es, child_rbase, child_rbase + (es.jit_fns[cfn_id].nregs as i64));
                                 es.jit_fp -= 1;
+                                // It ran without the frames below it and wrote its own in their place.
+                                for i in base_jfp..es.jit_fp {
+                                    if es.jit_frames[i].shadow < 0 { break; }
+                                    es.jit_frames[i].shadow = -1;
+                                }
                                 cached_fn_id = -1;
                                 fast_new = true;
                                 if nst != JIT_DONE_OK {
