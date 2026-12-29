@@ -523,7 +523,7 @@ fn keep_end(es: Es&) {
     es.kept_vh = es.vh;
     es.kept_ok = es.storing && keep_fits(es) && !es.keep_cols;
     // Something here, such as ruby, showed only while it was laid out. It will next time too.
-    if es.storing && !es.kept_ok { es.keep_rest = 4; }
+    if es.storing && !es.kept_ok { es.keep_rest = if lay_has_ruby { 16 } else { 4 }; }
     if !es.kept_ok { es.keeping = false; es.kept_full = true; es.kept_list.clear(); return; }
     if !es.keeping {
         es.kept_boxes = es.boxes.len;
