@@ -815,7 +815,7 @@ fn gc_roots(es: Es&) {
         if cls == OC_ARGUMENTS || cls == OC_ITER || cls == OC_ERROR || cls == OC_DATE || cls == OC_STRING ||
             cls == OC_BOOLEAN || cls == OC_NUMBER || cls == OC_SYMBOL || cls == OC_RAW_JSON ||
             cls == OC_PROXY || cls == OC_BOUND || cls == OC_GENERATOR || cls == OC_WEAKREF || cls == OC_FINALIZATION ||
-            cls == OC_NODE || cls == OC_BUFFER || cls == OC_HOST || cls == OC_PROMISE || cls == OC_REGEXP ||
+            cls == OC_NODE || cls == OC_BUFFER || cls == OC_HOST || cls == OC_DATAVIEW || cls == OC_PROMISE || cls == OC_REGEXP ||
             gc_is_collection(cls) { continue; }
         if cls == OC_NATIVE {
             let a = es.objs[i].a;
@@ -1547,7 +1547,7 @@ fn gc_drain(es: Es&) {
                 }
             }
             else if cls == OC_NODE { gc_node(es, o.a); }
-            else if cls == OC_HOST { gc_mark(es, o.b); }
+            else if cls == OC_HOST || cls == OC_DATAVIEW { gc_mark(es, o.b); }
             else if cls == OC_ARGUMENTS && o.a > 0 && o.d != 1 && o.c >= 0 { gc_mark(es, o.c); }
             else if cls == OC_BUFFER || cls == OC_REGEXP { } // offsets, flags and program indices
             else if es.gc_weak && (cls == OC_WEAKMAP || cls == OC_WEAKSET) { gc_weak_table(es, o.a); }
