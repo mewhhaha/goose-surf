@@ -131,12 +131,12 @@ const simpleTree = () => plainTree() && !K.docs && !K.realms;
 // come from another one that could have brought shadow trees or custom elements?
 const bothHere = (a, b) => !K.docs && !K.realms || !treeState.adopted && docOf(a) === document && docOf(b) === document;
 // Can an observer hear of children that come to this node?
-const childrenWatched = node => observers.length > 0 && ((watches.flags & 16) !== 0 || $.connected(node));
+const childrenWatched = node => observers.length > 0 && (watches.flags & 4) !== 0 && $.watched(node);
 const simpleAppend = (parent, node) => {
   if (!plainTree() || $.name(node) === 'audio' || $.name(node) === 'video' || !bothHere(parent, node)) return false;
   const watched = childrenWatched(parent);
   // A fragment has a record of its own, before it is empty.
-  if (watched && $.kind(node) === 11) return false;
+  if ($.kind(node) === 11 && (watched || childrenWatched(node))) return false;
   const prev = watched ? $.last(parent) : null;
   if (!$.tryAppend(parent, node)) return false;
   if (watched) record('childList', parent, { added: [node], prev });
@@ -254,7 +254,6 @@ const removeNode = (node, quiet, batch, moving = false) => {
   if (observers.length) {
     if (!quiet) record('childList', parent, { removed: [node], prev, next });
     watchRemoved(node, parent);
-    if (pk === 9 && nk === 1) K.syncMoSummary();
   }
   if (K.shadows) slotsAfterRemove(parent, node, slot);
   if ((wasConnected && watchCustom()) || (faceReactions && nk === 1)) {
