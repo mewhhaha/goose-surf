@@ -3360,7 +3360,8 @@ fn draw_control(es: Es&, b: i64) {
         }
         let mn = attr_num(es, n, atom(es, "min"), 0.0);
         let mx = max(mn, attr_num(es, n, atom(es, "max"), 100.0));
-        let vs = es.strs[control_value(es, n)];
+        let value = control_value(es, n);
+        let vs = es.strs[value];
         var v = units_to_num(es.units[vs.start..vs.start + vs.len]);
         if vs.len == 0 || v != v { v = (mn + mx) / 2.0; }
         // It stands on a step, like its value.

@@ -200,6 +200,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/svg-layers.mjs
           KS_HOST=out/ks-serve timeout 60s node test/svg-layers.mjs
+      - &repeated_svg
+        name: Check where the tiles of repeated SVG backgrounds start on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/repeated-svg.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/repeated-svg.mjs
       - &attribute_places
         name: Check attribute reuse after collection on both hosts
         env:
@@ -1604,6 +1611,14 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/form-lookups.mjs
           KS_HOST=out/ks-serve timeout 60s node test/form-lookups.mjs
+      - &values_from_parts
+        name: Look up values that are put together from parts on both hosts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.shell_setup.outcome == 'success' }}
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/values-from-parts.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/values-from-parts.mjs
       - &listboxes
         name: Compare listbox geometry and measure rounded edges
         if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.shell_setup.outcome == 'success' }}
@@ -2440,6 +2455,7 @@ jobs:
       - *adopted_sheets
       - *scene_stream
       - *svg_layers
+      - *repeated_svg
       - *attribute_places
       - *event_paths
       - *observed_building
@@ -2466,6 +2482,7 @@ jobs:
       - *jpeg_images
       - *playwright_fill
       - *form_lookups
+      - *values_from_parts
       - *playwright_frames
       - *canvas_shortcuts
       - *canvas_extremes
