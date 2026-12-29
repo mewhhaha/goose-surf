@@ -7738,9 +7738,19 @@ recursive fn position_transitions(es: Es&) {
     }
     es.position_before.resize(mark);
 }
-// Elements that Tab may stop at, in document order, after two numbers: how
-// many come before n, and how many before or inside it. Whether each is a stop
-// is for the page to say. Null when something gives the document another order.
+// Does parseInt() read more than zero from it?
+fn str_positive(es: const Es&, id: i64) -> bool {
+    var i = es.strs[id].start;
+    let end = i + es.strs[id].len;
+    while i < end && is_ws_unit(es.units[i]) { i += 1; }
+    if i < end && es.units[i] == 43 { i += 1; }
+    while i < end && es.units[i] == 48 { i += 1; }
+    return i < end && es.units[i] >= 49 && es.units[i] <= 57;
+}
+// Elements that Tab may stop at, in document order, after two numbers and a
+// list: how many come before n, how many before or inside it, and the places of
+// those with a positive tabindex, if any. Whether each is a stop is for the page
+// to say. Null when something gives the document another order.
 // With whole, all below n that Tab can stop at or that orders what it holds.
 fn tab_stops(es: Es&, n: i64, whole: bool) -> Val, bool {
     layout_update(es);
@@ -7750,7 +7760,8 @@ fn tab_stops(es: Es&, n: i64, whole: bool) -> Val, bool {
     let tabindex = atom(es, "tabindex"); let editable = atom(es, "contenteditable"); let controls = atom(es, "controls");
     let group = atom(es, "focusgroup"); let summary = atom(es, "summary"); let iframe = atom(es, "iframe");
     let result = array_new(es);
-    if !whole { el_push(es, result, v_num(-1.0)); el_push(es, result, v_num(-1.0)); }
+    if !whole { el_push(es, result, v_num(-1.0)); el_push(es, result, v_num(-1.0)); el_push(es, result, v_null()); }
+    var positive: i64 = -1;
     var count: i64 = 0;
     var before: i64 = -1;
     var past: i64 = -1;
@@ -7768,9 +7779,11 @@ fn tab_stops(es: Es&, n: i64, whole: bool) -> Val, bool {
                 let name = es.attrs[a].name;
                 if name == group && !whole { return v_null(), true; }
                 if name == tabindex && !whole {
-                    let t = es.strs[es.attrs[a].val];
-                    if units_to_num(es.units[t.start..t.start + t.len]) >= 1.0 { return v_null(), true; }
                     may = true;
+                    if str_positive(es, es.attrs[a].val) {
+                        if positive < 0 { positive = array_new(es); el_set(es, result, 2, v_obj(positive)); }
+                        el_push(es, positive, v_num((count + 3) as f64));
+                    }
                 } else if name == A_HREF || name == editable || name == controls || whole && (name == tabindex || name == group || name == popover) { may = true; }
                 a = es.attrs[a].next;
             }
