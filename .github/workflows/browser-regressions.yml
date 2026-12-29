@@ -288,6 +288,13 @@ jobs:
         run: |
           npm ci --prefix test/launchers --ignore-scripts --no-audit --no-fund
           timeout 100s node test/launchers/run.mjs
+      - &indexeddb_changes
+        name: Check what IndexedDB transactions change, undo and cost on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/indexeddb-changes.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/indexeddb-changes.mjs
       - &network_lists
         name: Check pieces of answers, headers and many cache entries on both hosts
         env:
@@ -2561,6 +2568,7 @@ jobs:
       - *startup
       - *input_labels
       - *launchers
+      - *indexeddb_changes
       - *network_lists
       - *lato
       - *lazy_patterns
