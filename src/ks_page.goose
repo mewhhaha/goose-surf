@@ -732,7 +732,7 @@ fn read_pause_line(es: Es&) -> i64 {
         es.inq.append(line[..]);
         es.inq.push('\n');
         let blen = parse_raw_prefix_len(line[..]);
-        if blen > 0 { let _ok = ks_linux::stdin_read_exact(es.inq, blen); }
+        if blen < 0 || !ks_linux::stdin_read_exact(es.inq, blen) { return 0; }
         return 3;
     }
     if bytes_start(line[..], "{\"t\":\"dialog\",\"accept\":true") {
@@ -1231,7 +1231,7 @@ fn read_dialog_line(es: Es&) -> i64 {
         es.inq.append(line[..]);
         es.inq.push('\n');
         let blen = parse_raw_prefix_len(line[..]);
-        if blen > 0 { let _ok = ks_linux::stdin_read_exact(es.inq, blen); }
+        if blen < 0 || !ks_linux::stdin_read_exact(es.inq, blen) { return 0; }
         return 3;
     }
     if bytes_start(line[..], "{\"t\":\"dialog\",\"accept\":true") {
@@ -1249,15 +1249,16 @@ fn bytes_start(b: const u8[:], p: const u8[:]) -> bool {
     for c, i in p { if b[i] != c { return false; } }
     return true;
 }
+// The length in "#B <len> <header>", or -1.
 fn parse_raw_prefix_len(b: const u8[:]) -> i64 {
     var i: i64 = 3;
     var n: i64 = 0;
-    while i < b.len {
-        let c = b[i] as i64;
-        if c < '0' || c > '9' { break; }
-        n = n * 10 + (c - '0');
+    while i < b.len && b[i] >= '0' && b[i] <= '9' {
+        n = n * 10 + (b[i] - '0') as i64;
+        if n > 1073741824 { return -1; }
         i += 1;
     }
+    if i == 3 || i == b.len || b[i] != ' ' { return -1; }
     return n;
 }
 

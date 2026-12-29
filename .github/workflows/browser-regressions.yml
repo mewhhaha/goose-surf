@@ -2153,6 +2153,24 @@ jobs:
         run: |
           timeout 240s node test/huge-replies.mjs
           KS_HOST=out/ks-serve timeout 240s node test/huge-replies.mjs
+      - &unheard_messages
+        name: Check that only listening clients pay for large WebSocket messages
+        if: ${{ !cancelled() && steps.shell_setup.outcome == 'success' }}
+        run: |
+          timeout 60s node test/unheard-messages.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/unheard-messages.mjs
+      - &download_bytes
+        name: Check that downloads arrive whole, in little memory
+        if: ${{ !cancelled() && steps.shell_setup.outcome == 'success' }}
+        run: |
+          timeout 60s node test/download-bytes.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/download-bytes.mjs
+      - &raw_bodies
+        name: Check that bodies reach the page as raw bytes
+        if: ${{ !cancelled() && steps.shell_setup.outcome == 'success' }}
+        run: |
+          timeout 60s node test/raw-bodies.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/raw-bodies.mjs
       - &webgl
         name: Compare WebGL interfaces, software scenes and the Chromium WebGL 2 control
         if: ${{ !cancelled() && steps.wpt_deps.outcome == 'success' && steps.shell_setup.outcome == 'success' }}
@@ -2495,6 +2513,9 @@ jobs:
       - *media
       - *page_replies
       - *huge_replies
+      - *unheard_messages
+      - *download_bytes
+      - *raw_bodies
       - *webgl
       - *kept_nodes
       - *report_attempt
