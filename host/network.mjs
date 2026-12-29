@@ -1882,7 +1882,7 @@ export class PageNetwork {
             headers:kind === 'eventsource' ? response.headers : last.headers, url:hop,
             redirected:last.redirected, crossed, hops, cors:last.cors, opaque:last.opaque,
             cookies:page.context.cookies.forScript(frame.site) });
-          if (stream && first?.length) part({ more:true, chunk:first.toString('latin1') });
+          if (stream && first?.length) part({ more:true, raw:'chunk', _rawBytes:first });
         };
         if (!bufferBeforeStream && !orbPending) beginResponse(bytes);
         if (!bytes && !streams && !partial && !orbPending && response.stream?.body?.takeWhole) {
@@ -1920,7 +1920,7 @@ export class PageNetwork {
               }
               if (streams && !bufferBeforeStream) {
                 emitDataReceived(chunk.length, 0);
-                if (!opaqueFetch) part({ more: true, chunk: Buffer.from(chunk).toString('latin1') });
+                if (!opaqueFetch) part({ more: true, raw: 'chunk', _rawBytes: Buffer.from(chunk) });
                 if (kind === 'eventsource') continue;
               }
               size += chunk.length;
@@ -2277,7 +2277,7 @@ export class PageNetwork {
     const hops = o.policed ? [] : undefined;
     const r = response || await this.load(frame, { ...o, control: abort, part, sourceSite, asker, hops, follow:hops && follow, required:undefined,
       navigation:undefined, loaderId:undefined, requestId:undefined, referer:undefined, bypassWorkers:undefined, // the host's own
-      body: o.body && Buffer.from(o.body, 'latin1') });
+      body: o.body instanceof Buffer ? o.body : o.body && Buffer.from(o.body, 'latin1') });
     return this.#finishLoadForPage(frame, o, r, allowCachedBody, hops);
   }
   #finishLoadForPage(frame, o, r, allowCachedBody, hops) {
@@ -2362,7 +2362,10 @@ export class PageNetwork {
         }
       }
     }
-    out.body = isBin ? r.bytes.toString('latin1') : textOf(r.bytes, { type: r.type, kind: o.kind, label: o.charset, fallback: frame.charset });
+    if (isBin && allowCachedBody && r.bytes.length >= 256) {
+      out.raw = 'body';
+      out._rawBytes = r.bytes;
+    } else out.body = isBin ? r.bytes.toString('latin1') : textOf(r.bytes, { type: r.type, kind: o.kind, label: o.charset, fallback: frame.charset });
     if (r.bytes?._initialRaw) r.bytes.dropInitialRaw();
     return out;
   }
