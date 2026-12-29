@@ -89,6 +89,21 @@ const checks = {
     }, pictures.filter(p => names.includes(p.name)).map(p => [p.name, p.file]));
     assert.deepEqual(wrong, []);
   },
+  // The restart interval is a two-byte field. Neither partial length
+  // should prevent a subsequent complete picture from decoding.
+  async 'truncated restart interval'(page) {
+    const size = await page.evaluate(async file => {
+      const bytes = atob(file), marker = bytes.indexOf('\xff\xdd');
+      if (marker < 0) throw Error('missing restart interval');
+      for (const n of [0, 1]) {
+        const partial = bytes.slice(0, marker + 4 + n);
+        await pixels('data:image/jpeg;base64,' + btoa(partial)).catch(() => {});
+      }
+      const image = await pixels('data:image/jpeg;base64,' + file);
+      return [image.width, image.height];
+    }, pictures.find(p => p.name === 'restart').file);
+    assert.deepEqual(size, [37, 29]);
+  },
   // Any answer will do for these, as long as the page survives.
   async 'damaged files'(page) {
     const tried = await page.evaluate(async files => {

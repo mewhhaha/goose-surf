@@ -927,6 +927,9 @@ fn jrow(es: Es&, c: const JComp&, plane: i64, k: i64, hm: i64, vm: i64, w: i64, 
 fn jpeg_decode(es: Es&, reuse: i64, planar: bool) -> i64 {
     let n = es.isrc.len;
     huf_room(es);
+    // The scratch tables are shared with other images and inflate. An
+    // incomplete JPEG must not inherit codes from the previous stream.
+    for t in 8 { for i in 16 { es.huf[t * HUF + i] = 0; } }
     var at: i64 = 2;
     var w: i64 = 0; var h: i64 = 0; var nc: i64 = 0; var restart: i64 = 0; var adobe: i64 = -1;
     var orientation: i64 = 1;
@@ -969,8 +972,10 @@ fn jpeg_decode(es: Es&, reuse: i64, planar: bool) -> i64 {
                 for i in total { es.huf[base + 16 + i] = es.isrc[p + i] as i64; }
                 p += total;
             }
-        } else if m == 0xDD { restart = be16(es, p); }
-        else if m == 0xEE { if src_is(es, p, "Adobe") && p + 12 <= end { adobe = es.isrc[p + 11] as i64; } }
+        } else if m == 0xDD {
+            if p + 2 > end { return -1; }
+            restart = be16(es, p);
+        } else if m == 0xEE { if src_is(es, p, "Adobe") && p + 12 <= end { adobe = es.isrc[p + 11] as i64; } }
         else if m == 0xC0 || m == 0xC1 || m == 0xC2 {
             prog = m == 0xC2;
             if p + 6 > end { return -1; }
