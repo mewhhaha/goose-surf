@@ -155,12 +155,12 @@ const simpleTree = () => plainTree() && !K.docs && !K.realms;
 // come from another one that could have brought shadow trees or custom elements?
 const bothHere = (a, b) => !K.docs && !K.realms || !treeState.adopted && docOf(a) === document && docOf(b) === document;
 // Can an observer hear of children that come to this node?
-const childrenWatched = node => observers.length > 0 && ((watches.flags & 16) !== 0 || $.connected(node));
+const childrenWatched = node => observers.length > 0 && (watches.flags & 4) !== 0 && $.watched(node);
 const simpleAppend = (parent, node) => {
   if (!plainTree() || $.name(node) === 'audio' || $.name(node) === 'video' || !bothHere(parent, node)) return false;
   const watched = childrenWatched(parent);
   // A fragment has a record of its own, before it is empty.
-  if (watched && $.kind(node) === 11) return false;
+  if ($.kind(node) === 11 && (watched || childrenWatched(node))) return false;
   const prev = watched ? $.last(parent) : null;
   if (!$.tryAppend(parent, node)) return false;
   if (watched) record('childList', parent, { added: [node], prev });
@@ -191,7 +191,7 @@ const simpleInsert = (parent, node, before) => {
     if (cn !== 'div' && cn !== 'span' && SIMPLE_INSERT_SKIP_NODE.has(cn)) return false;
     if (conn && (K.attrGuard || $.attr(node, 'autofocus') !== null)) return false;
   }
-  const watched = observers.length > 0 && ((watches.flags & 16) !== 0 || conn);
+  const watched = childrenWatched(parent);
   const prev = watched ? $.prev(before) : null;
   rawInsert(parent, node, before);
   if (watched) record('childList', parent, { added: [node], prev, next: before });
@@ -246,7 +246,7 @@ const insertInto = (parent, node, before, quiet, moving) => {
   const from = K.docs || K.realms ? docOf(node) : null;
   const batch = watchCustom() ? [] : null;
   if (frag) {
-    if (ranges.length || iterators.length) for (let i = 0; i < list.length; i++) rangesRemove(list[i], node);
+    if ((ranges.length || iterators.length) && rangesReach(node)) for (let i = 0; i < list.length; i++) rangesRemove(list[i], node, false, 0); // each is the first when it goes
     if (observers.length) record('childList', node, { removed: list });
     if (batch && $.connected(node)) for (let i = 0; i < list.length; i++) disconnectCustom(list[i], batch, false);
   } else if ($.parent(node)) { if ($.name(node) === 'option') keepChoice(node); removeNode(node, false, batch, mv); }
@@ -330,7 +330,7 @@ const removeNode = (node, quiet, batch, moving) => {
     treeState.editLog.changes.push({ target: parent, child: node, add: false, next: $.next(node) });
     treeState.editLog.removed.add(node);
   }
-  $.remove(node);
+  $.remove(node, moving);
   if (nk === 1 && $.name(node) === 'track' && parent instanceof HTMLMediaElement) K.syncTextTracks(parent);
   if (pn === 'picture') {
     if (nk === 1 && $.name(node) === 'img') K.image(node, true);
@@ -353,7 +353,6 @@ const removeNode = (node, quiet, batch, moving) => {
   if (observers.length) {
     if (!quiet) record('childList', parent, { removed: [node], prev, next });
     watchRemoved(node, parent);
-    if (pk === 9 && nk === 1) K.syncMoSummary();
   }
   if (K.shadows) slotsAfterRemove(parent, node, slot);
   if ((wasConnected && watchCustom()) || (faceReactions && nk === 1)) {

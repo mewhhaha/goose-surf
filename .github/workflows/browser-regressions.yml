@@ -139,6 +139,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/queue-operations.mjs
           KS_HOST=out/ks-serve timeout 60s node test/queue-operations.mjs
+      - &many_properties
+        name: Check objects with few and many properties on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/many-properties.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/many-properties.mjs
       - &node_regressions
         name: Run regressions on the Node host
         env:
@@ -200,6 +207,20 @@ jobs:
         run: |
           KS_HOST= timeout 30s node test/attribute-places.mjs
           KS_HOST=out/ks-serve timeout 30s node test/attribute-places.mjs
+      - &event_paths
+        name: Check who hears an event and its path on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/event-paths.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/event-paths.mjs
+      - &observed_building
+        name: Check mutation records and building beside observers on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/observed-building.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/observed-building.mjs
       - &animation_frames
         name: Check the pace of observers beside animations on both hosts
         env:
@@ -207,6 +228,34 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/animation-frames.mjs
           KS_HOST=out/ks-serve timeout 60s node test/animation-frames.mjs
+      - &selection_depth
+        name: Select text that can't be selected in deep trees on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/selection-depth.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/selection-depth.mjs
+      - &isolated_members
+        name: Check how scripts of isolated worlds read nodes on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/isolated-members.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/isolated-members.mjs
+      - &hover_leaves
+        name: Check what is hovered after the element under the pointer goes on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/hover-leaves.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/hover-leaves.mjs
+      - &fragment_ranges
+        name: Check ranges while fragments are emptied into the page on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/fragment-ranges.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/fragment-ranges.mjs
       - &startup
         name: Compare debugger target startup on both Goose hosts
         run: |
@@ -1721,6 +1770,20 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/narrow-lookups.mjs
           KS_HOST=out/ks-serve timeout 60s node test/narrow-lookups.mjs
+      - &compiled_results
+        name: Compare calls between compiled functions with Node on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/compiled-results.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/compiled-results.mjs
+      - &compiled_dom_calls
+        name: Check DOM calls from compiled loops on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/compiled-dom-calls.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/compiled-dom-calls.mjs
       - &retained
         name: Compare retained effects with exact full redraws
         run: |
@@ -2318,6 +2381,8 @@ jobs:
       - *pdf_text
       - *dom
       - *narrow_lookups
+      - *compiled_results
+      - *compiled_dom_calls
       - *forms
       - *listboxes
       - *modules
@@ -2348,6 +2413,7 @@ jobs:
       - *select_tests
       - *gc
       - *queue_operations
+      - *many_properties
       - *node_regressions
       - *transform_toggles
       - *transition_lists
@@ -2356,7 +2422,13 @@ jobs:
       - *scene_stream
       - *svg_layers
       - *attribute_places
+      - *event_paths
+      - *observed_building
       - *animation_frames
+      - *selection_depth
+      - *isolated_members
+      - *hover_leaves
+      - *fragment_ranges
       - *startup
       - *input_labels
       - *launchers

@@ -310,6 +310,49 @@ fn never_offset_parent(es: const Es&, n: i64, zoom: f64) -> bool {
         s_kw(es, st, X_TRANSFORM) == W_NONE && s_kw(es, st, X_FILTER) == W_NONE && s_kw(es, st, X_BACKDROP_FILTER) == W_NONE &&
         s_kw(es, st, X_CONTAIN) == W_NONE && s_kw(es, st, X_WILL_CHANGE) == W_AUTO;
 }
+// Is this node, or one above it, watched by a mutation observer?
+fn node_watched(es: const Es&, n: i64) -> bool {
+    if es.watched_nodes.count == 0 { return false; }
+    var c = n;
+    while c >= 0 {
+        if es.watched_nodes.contains(c) { return true; }
+        c = es.nodes[c].parent;
+    }
+    return false;
+}
+// A node and those above it, up to the first one that is disabled if `press`
+// says so. Null if there is a shadow tree on the way.
+fn event_path(es: Es&, n: i64, press: bool) -> Val {
+    if n < 0 { return v_null(); }
+    var c = n;
+    loop {
+        if nd_host(es, c) >= 0 { return v_null(); }
+        c = es.nodes[c].parent;
+        if c < 0 { break; }
+        if nd_shadow(es, c) >= 0 { return v_null(); }
+    }
+    let path = array_new(es);
+    c = n;
+    while c >= 0 {
+        if press && es.nodes[c].name != A_FIELDSET && node_disabled(es, c) { break; }
+        el_push(es, path, v_node(es, c));
+        c = es.nodes[c].parent;
+    }
+    return v_obj(path);
+}
+// The next place in the path of an event, from `from` on in steps of `step`,
+// where something can listen: what is no node, or has either of two properties
+// that hold listeners or an attribute for a handler. -1 if there is none.
+fn next_hearer(es: Es&, path: i64, from: i64, step: i64, listeners: i64, handlers: i64) -> i64 {
+    var i = from + step;
+    while i >= 0 && i < es.objs[path].el_len {
+        let v = el_get(es, path, i);
+        let n = node_of(es, v);
+        if n < 0 || node_has_on_attr(es, n) || own_prop(es, v.r, listeners) >= 0 || own_prop(es, v.r, handlers) >= 0 { return i; }
+        i += step;
+    }
+    return -1;
+}
 // Whether what a native answers depends on the document shown.
 fn about_document(id: i64) -> bool {
     return ((id >= 1684 && id <= 1688) || (id >= 1690 && id <= 1695) || id == 1674 || id == 1677 || id == 1678 || id >= 1656 && id <= 1668 || (id >= 1716 && id <= 1719 || id >= 1721 && id <= 1723) || id == 1725) || (id >= 1450 && id <= 1461) || (id >= 1475 && id <= 1479) || (id >= 1423 && id <= 1425) || id == 1435 || id == 1436 || (id >= 1444 && id <= 1448) || id == 1485 || id == 1495 || id == 1525 || id == 1526 || id == 1527 || id == 1529 || id == 1515 || id == 1565 || id == 1567 || id == 1572 || id == 1575 || id == 1609 || id == 1618 || id == 1619 || id == 1620 || id == 1622 || id == 1656 || id == 1702 ||
@@ -664,6 +707,10 @@ fn web_init(es: Es&) {
     web_fn(es, o, "content", 1426);
     web_fn(es, o, "shadow", 1427);
     web_fn(es, o, "hostOf", 1428);
+    web_fn(es, o, "markWatched", 1743);
+    web_fn(es, o, "watched", 1744);
+    web_fn(es, o, "eventPath", 1741);
+    web_fn(es, o, "nextHearer", 1742);
     web_fn(es, o, "connected", 1429);
     web_fn(es, o, "root", 1430);
     web_fn(es, o, "value", 1431);
@@ -1443,6 +1490,9 @@ fn initial_text(es: Es&, parent: i64, text: Val, r: i64, rdoc: i64) -> bool {
         }
         return true;
     }
+    // Removing existing children must attach transient subtree observers even
+    // when no observer watches childList.
+    if node_watched(es, parent) { return false; }
     if f == l && es.nodes[f].kind == NK_TEXT {
         if tlen > 0 {
             // textContent replaces the Text node. Reuse its storage only
@@ -1557,7 +1607,7 @@ fn simple_attribute(es: Es&, op: i64, base: i64, argc: i64, n: i64, w: i64, ws: 
         if u7 >= PV_TAG { return false; }
         let mfl: i64 = val_unpack(u7).n as! i64;
         if (mfl & 3) != 0 {
-            if (mfl & 16) != 0 || node_root(es, n) == rdoc {
+            if node_watched(es, n) {
                 if (mfl & 1) != 0 { return false; }
                 let f8 = es.els[mws + 8];
                 if f8 != PV_NULL && f8 != PV_UNDEF {
@@ -1585,6 +1635,13 @@ fn simple_attribute(es: Es&, op: i64, base: i64, argc: i64, n: i64, w: i64, ws: 
     es.stack[base - 2] = v_undef();
     es.sp = base - 1;
     return true;
+}
+// The same question as childrenWatched() in web/2-dom.js, for the list `w`.
+fn children_watched(es: const Es&, w: i64, n: i64) -> bool {
+    if es.objs[w].el_len < 9 || es.objs[w].el_cap < 9 { return true; }
+    let flags = es.els[(es.objs[w].el_start as i64) + 7];
+    if flags >= PV_TAG { return true; }
+    return ((val_unpack(flags).n as! i64) & 4) != 0 && node_watched(es, n);
 }
 // Check whether treeState.editLog (domWatch[21]) is currently active.
 fn edit_log_active(es: Es&, w: i64, ws: i64) -> bool {
@@ -2000,10 +2057,15 @@ fn host_leaf(es: Es&, op: i64, base: i64, argc: i64) -> bool {
             let ui = es.els[ws + i];
             if ui < PV_TAG || ((ui >> 32) & 0xFFFF) != VK_OBJ { return false; }
             let ao: i64 = pv_r(ui);
-            if es.objs[ao].cls != OC_ARRAY || es.objs[ao].el_len != 0 { return false; }
+            if es.objs[ao].cls != OC_ARRAY { return false; }
+            // Observers that can't hear of this child don't matter.
+            if es.objs[ao].el_len != 0 && (i != 0 || children_watched(es, w, parent)) { return false; }
         }
         if op == 1 {
-            if !try_append(es, parent, node_of(es, v), r, rdoc) { return false; }
+            let child = node_of(es, v);
+            // A fragment tells its own observers that it is empty.
+            if child >= 0 && es.nodes[child].kind == NK_FRAGMENT && children_watched(es, w, child) { return false; }
+            if !try_append(es, parent, child, r, rdoc) { return false; }
             result = v;
         } else if op == 2 {
             if !append_batch(es, parent, -1, base, argc, r, rdoc) { return false; }
@@ -2059,6 +2121,7 @@ fn native_text_inputs(es: Es&, id: i64, ab: i64, argc: i64) {
         1450, 1451, 1454, 1455, 1458, 1529 => { return; }, // geometry and text reads
         1579, 1582, 1587, 1588, 1590, 1591, 1592, 1593, 1596, 1599, 1600, 1612, 1626, 1627, 1628, 1629, 1630, 1631, 1632, 1633, 1634, 1635, 1636, 1637, 1638, 1639, 1654 => { return; }, // append and prelude setup
         1740 => { return; }, // offsetSkip
+        1741, 1742, 1743, 1744 => { return; }, // paths of events, watched nodes
         1477 => { return; }, // gc_text traces each active animation overlay
         1585, 1603, 1710 => { return; }, // asciiLower, hasName, cssSeek only read the input
         1462, 1463, 1474, 1531, 1594, 1595, 1597, 1598 => { return; }, // UTF-8 conversion, image decode, draw
@@ -2807,6 +2870,16 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         let n = node_of(es, a0);
         if n < 0 || es.nodes[n].style < 0 { return v_int(1), true; }
         return v_num(st_zoom(es, es.nodes[n].style)), true;
+    }
+    if id == 1743 { // markWatched(node): null takes all marks away
+        let n = node_of(es, a0);
+        if n >= 0 { es.watched_nodes.insert(n, true); } else { es.watched_nodes.clear(); }
+        return v_undef(), true;
+    }
+    if id == 1744 { return v_bool(node_watched(es, node_of(es, a0))), true; }
+    if id == 1741 { return event_path(es, node_of(es, a0), truthy(es, arg(es, ab, argc, 1))), true; }
+    if id == 1742 { // nextHearer(path, from, step, two symbols): see next_hearer
+        return v_int(next_hearer(es, a0.r, arg(es, ab, argc, 1).n as! i64, arg(es, ab, argc, 2).n as! i64, key_sym(arg(es, ab, argc, 3).r), key_sym(arg(es, ab, argc, 4).r))), true;
     }
     if id == 1740 { // offsetSkip(element, of): the element, or the first ancestor that could be the offset parent of what is in it
         style_now(es);
@@ -4226,7 +4299,12 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
             node_insert(es, n, c, node_of(es, a2));
             return v_undef(), true;
         },
-        1413 => { node_detach(es, n); return v_undef(), true; },
+        1413 => { // remove(n, whether it is only moved, and keeps the pointer)
+            let at = es.hover;
+            node_detach(es, n);
+            if truthy(es, a1) { es.hover = at; }
+            return v_undef(), true;
+        },
         1414 => { // attr(element, name[, only one without a namespace])
             let nm = intern(es, web_str(es, a1));
             return v_str_or_null(if argc > 2 { attr_get_ns0(es, n, nm) } else { attr_get(es, n, nm) }), true;
