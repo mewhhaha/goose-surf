@@ -200,6 +200,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/unchanged-pictures.mjs
           KS_HOST=out/ks-serve timeout 60s node test/unchanged-pictures.mjs
+      - &transparent_captures
+        name: Check transparent pictures of pages with and without a background
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/transparent-captures.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/transparent-captures.mjs
       - &svg_layers
         name: Check the layers of effects in drawings on both hosts
         env:
@@ -2370,6 +2377,7 @@ jobs:
       - *scene_stream
       - *long_captures
       - *unchanged_pictures
+      - *transparent_captures
       - *svg_layers
       - *attribute_places
       - *animation_frames

@@ -11527,6 +11527,13 @@ fn paint_overlay(es: Es&, rects: Val) {
         i += 5;
     }
 }
+// Does the page's own background hide what is under the page everywhere?
+fn hides_paper(es: Es&) -> bool {
+    display_list(es);
+    if es.root_box < 0 || es.vt_wanted || es.vts.len > 0 || es.vt_caps.count > 0 || es.realms[es.shown].vt_page >= 0 { return false; }
+    let c = canvas_source(es);
+    return s_color(es, es.boxes[c].st, X_BACKGROUND_COLOR) & 255 == 255 && !canvas_in_effects(es);
+}
 const KEPT_SHOT_BYTES = 4194304;
 // The value of raster_ver when no layer is kept, but nothing asked for a new
 // picture since the last one.
@@ -11649,7 +11656,10 @@ recursive fn cdp_screenshot(es: Es&, id: i64, p: Val, caret: Val) {
         reply_error(es, id, "Unable to capture screenshot");
         return;
     }
-    if !strip_done && transparent && !jpeg {
+    if !strip_done && transparent && !jpeg && hides_paper(es) {
+        paint(es, x, y, s, pw_i, ph_i); paint_caret(es, caret); paint_overlay(es, overlay); paint_overlay_quads(es, overlay_q);
+        es.fa.resize(es.pw * es.ph, 255);
+    } else if !strip_done && transparent && !jpeg {
         // what differs between a black and a white canvas is transparent
         es.under = 0;
         paint(es, x, y, s, pw_i, ph_i); paint_caret(es, caret); paint_overlay(es, overlay); paint_overlay_quads(es, overlay_q);
