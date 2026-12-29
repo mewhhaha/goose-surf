@@ -1471,6 +1471,14 @@ jobs:
           print(host, 'list-counter cases passed:', len(results))
           PY
           done
+      - &control_changes
+        name: Check what a changed control changes on the page on both hosts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 90s node test/control-changes.mjs
+          KS_HOST=out/ks-serve timeout 90s node test/control-changes.mjs
       - &modules
         name: Check module scripts and worker variants against pinned Chromium
         if: ${{ !cancelled() && steps.wpt_deps.outcome == 'success' }}
@@ -2143,6 +2151,7 @@ jobs:
       - *dom
       - *forms
       - *listboxes
+      - *control_changes
       - *modules
       - *media
       - *webgl

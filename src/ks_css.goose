@@ -6418,9 +6418,18 @@ recursive fn styles_paint_only_check(es: const Es&, node: i64, old: i64, nst: i6
     }
     return true;
 }
-fn styles_paint_only_equal(es: const Es&, node: i64, old: i64, nst: i64) -> bool {
+fn styles_paint_only_equal(es: Es&, node: i64, old: i64, nst: i64) -> bool {
     po_cur_flags = 0;
-    return styles_paint_only_check(es, node, old, nst, 0);
+    if !styles_paint_only_check(es, node, old, nst, 0) { return false; }
+    if old == nst || es.nodes[node].ns != 0 { return true; }
+    // A file field is as big as its button, and one sized by its content as
+    // its placeholder.
+    let nm = es.nodes[node].name;
+    if nm == A_INPUT_TAG && !part_paint_only(es, old, nst, atom(es, "file-selector-button")) { return false; }
+    return !es.has_field_sizing || nm != A_INPUT_TAG && nm != A_TEXTAREA || part_paint_only(es, old, nst, A_PLACEHOLDER);
+}
+fn part_paint_only(es: const Es&, old: i64, nst: i64, part: i64) -> bool {
+    return styles_paint_only_check(es, -1, dict_or(es.style_pes, old * 65536 + part, -1), dict_or(es.style_pes, nst * 65536 + part, -1), 1);
 }
 recursive fn po_update_alpha_sub(es: Es&, b: i64, parent_al: f64) {
     var al = parent_al;
@@ -6920,6 +6929,8 @@ fn style_partial(es: Es&, layout_synced: bool) {
                 es.placement_pending = true;
             }
         } else if po_need_list { es.layout_seq += 1; }
+        // How far a field scrolls goes by its value, and its placeholder's style.
+        for n in es.sd_nodes { field_again(es, n); }
         es.layout_ver = es.dom_ver;
         es.flow_ver = -1;
     }
@@ -8002,6 +8013,13 @@ recursive fn sel_record_dep_ex(es: Es&, c: i64, in_anc: bool, in_sib: bool, el_g
                     if anc { sx_pseudo_dep = sx_pseudo_dep | 32; }
                     if sib { sx_pseudo_dep = sx_pseudo_dep | 256; }
                     if in_has { sx_pseudo_dep = sx_pseudo_dep | 4096; }
+                } else if ps == PS_VALID || ps == PS_INVALID || ps == PS_USER_VALID || ps == PS_USER_INVALID {
+                    sx_pseudo_dep = sx_pseudo_dep | 32768;
+                    if anc && !in_has { sx_pseudo_dep = sx_pseudo_dep | 65536; }
+                    if sib && !in_has { sx_pseudo_dep = sx_pseudo_dep | 131072; }
+                } else if ps == PS_CHECKED || ps == PS_INDETERMINATE || ps == PS_PLACEHOLDER || ps == PS_IN_RANGE || ps == PS_OUT_RANGE {
+                    if anc && !in_has { sx_pseudo_dep = sx_pseudo_dep | 8192; }
+                    if sib && !in_has { sx_pseudo_dep = sx_pseudo_dep | 16384; }
                 }
             }
             if anc || sib {

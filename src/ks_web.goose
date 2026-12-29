@@ -3613,7 +3613,7 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
             }
             c = node_next(es, c, n);
         }
-        touch_document(es, n);
+        touch_control(es, n, 0, false);
         return v_undef(), true;
     }
     if id >= 1450 { return native_layout(es, id, a0, a1, a2); }
@@ -3879,7 +3879,8 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
                     }
                 }
             }
-            touch_document(es, n);
+            // Without a value it can be of another type.
+            if is_nullish(a1) { touch_document(es, n); } else { touch_control(es, n, 0, true); }
             return v_undef(), true;
         },
         1433 => { return v_int(es.nodes[n].state), true; },
@@ -3888,7 +3889,7 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
             es.nodes[n].state = a1.n as! u16;
             if es.asks_defined && ((was ^ es.nodes[n].state) & (NS_CUSTOM as u16)) != 0 { es.sd_full = true; es.dom_ver += 1; }
             if (es.nodes[n].state & (NS_XML_DOC as u16)) != 0 { es.has_xml_docs = true; }
-            touch_document(es, n);
+            touch_control(es, n, (was ^ es.nodes[n].state) as i64, false);
             return v_undef(), true;
         },
         1439 => {
