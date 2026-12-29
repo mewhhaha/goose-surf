@@ -1708,10 +1708,49 @@ fn w_exec(
                                     var acc = frame[dst] as! u32;
                                     var hval = frame[h] as! u32;
                                     let mult = w_imm(i1) as! u32;
+                                    let src_s = mm[..end];
+                                    let dst_s = mm[st_off..end + st_off];
+                                    if st_off == 0 || st_off >= 16 {
+                                        while p + 16 <= end {
+                                            let s = src_s[p..];
+                                            assert(s.len >= 16);
+                                            let w0 = binary::u64le(s, 0);
+                                            let w1 = binary::u64le(s, 8);
+                                            let d = dst_s[p..];
+                                            assert(d.len >= 16);
+                                            acc = acc + (w0 as! u32);
+                                            d[0] = acc as! u8; d[1] = (acc >> 8) as! u8; d[2] = (acc >> 16) as! u8; d[3] = (acc >> 24) as! u8;
+                                            hval = (hval ^ acc) * mult;
+                                            acc = acc + ((w0 >> 32) as! u32);
+                                            d[4] = acc as! u8; d[5] = (acc >> 8) as! u8; d[6] = (acc >> 16) as! u8; d[7] = (acc >> 24) as! u8;
+                                            hval = (hval ^ acc) * mult;
+                                            acc = acc + (w1 as! u32);
+                                            d[8] = acc as! u8; d[9] = (acc >> 8) as! u8; d[10] = (acc >> 16) as! u8; d[11] = (acc >> 24) as! u8;
+                                            hval = (hval ^ acc) * mult;
+                                            acc = acc + ((w1 >> 32) as! u32);
+                                            d[12] = acc as! u8; d[13] = (acc >> 8) as! u8; d[14] = (acc >> 16) as! u8; d[15] = (acc >> 24) as! u8;
+                                            hval = (hval ^ acc) * mult;
+                                            p += 16;
+                                        }
+                                    }
+                                    if st_off == 0 || st_off >= 8 {
+                                        while p + 8 <= end {
+                                            let w = binary::u64le(src_s, p);
+                                            let d = dst_s[p..];
+                                            assert(d.len >= 8);
+                                            acc = acc + (w as! u32);
+                                            d[0] = acc as! u8; d[1] = (acc >> 8) as! u8; d[2] = (acc >> 16) as! u8; d[3] = (acc >> 24) as! u8;
+                                            hval = (hval ^ acc) * mult;
+                                            acc = acc + ((w >> 32) as! u32);
+                                            d[4] = acc as! u8; d[5] = (acc >> 8) as! u8; d[6] = (acc >> 16) as! u8; d[7] = (acc >> 24) as! u8;
+                                            hval = (hval ^ acc) * mult;
+                                            p += 8;
+                                        }
+                                    }
                                     while p + 4 <= end {
-                                        let s = mm[p..p + 4];
-                                        acc = acc + ((s[0] as u32) | ((s[1] as u32) << 8) | ((s[2] as u32) << 16) | ((s[3] as u32) << 24));
-                                        let d = mm[p + st_off..p + st_off + 4];
+                                        acc = acc + binary::u32le(src_s, p);
+                                        let d = dst_s[p..];
+                                        assert(d.len >= 4);
                                         d[0] = acc as! u8; d[1] = (acc >> 8) as! u8; d[2] = (acc >> 16) as! u8; d[3] = (acc >> 24) as! u8;
                                         hval = (hval ^ acc) * mult;
                                         p += 4;
@@ -1754,55 +1793,46 @@ fn w_exec(
                 ROP_LD32 => {
                     let e = ((frame[w_b(ins)] & W_LOW32) + w_imm(ins)) as! i64;
                     if e + 4 > mm.len { return WT_MEMORY, fp, 0, 0; }
-                    let s = mm[e..e + 4];
-                    frame[w_a(ins)] = (s[0] as u64) | ((s[1] as u64) << 8) | ((s[2] as u64) << 16) | ((s[3] as u64) << 24);
+                    frame[w_a(ins)] = binary::u32le(mm, e) as u64;
                 },
                 ROP_LD32_2 => {
                     let ba = frame[w_b(ins)] & W_LOW32;
                     let im = w_imm(ins);
                     let e1 = (ba + (im & 65535)) as! i64;
                     if e1 + 4 > mm.len { return WT_MEMORY, fp, 0, 0; }
-                    let s1 = mm[e1..e1 + 4];
-                    frame[w_c(ins)] = (s1[0] as u64) | ((s1[1] as u64) << 8) | ((s1[2] as u64) << 16) | ((s1[3] as u64) << 24);
+                    frame[w_c(ins)] = binary::u32le(mm, e1) as u64;
                     let e2 = (ba + (im >> 16)) as! i64;
                     if e2 + 4 > mm.len { return WT_MEMORY, fp, 0, 0; }
-                    let s2 = mm[e2..e2 + 4];
-                    frame[w_a(ins)] = (s2[0] as u64) | ((s2[1] as u64) << 8) | ((s2[2] as u64) << 16) | ((s2[3] as u64) << 24);
+                    frame[w_a(ins)] = binary::u32le(mm, e2) as u64;
                 },
                 ROP_LD32_CHASE => {
                     let im = w_imm(ins);
                     let e1 = ((frame[w_b(ins)] & W_LOW32) + (im & 65535)) as! i64;
                     if e1 + 4 > mm.len { return WT_MEMORY, fp, 0, 0; }
-                    let s1 = mm[e1..e1 + 4];
-                    let t = (s1[0] as u64) | ((s1[1] as u64) << 8) | ((s1[2] as u64) << 16) | ((s1[3] as u64) << 24);
+                    let t = binary::u32le(mm, e1) as u64;
                     frame[w_c(ins)] = t;
                     let e2 = (t + (im >> 16)) as! i64;
                     if e2 + 4 > mm.len { return WT_MEMORY, fp, 0, 0; }
-                    let s2 = mm[e2..e2 + 4];
-                    frame[w_a(ins)] = (s2[0] as u64) | ((s2[1] as u64) << 8) | ((s2[2] as u64) << 16) | ((s2[3] as u64) << 24);
+                    frame[w_a(ins)] = binary::u32le(mm, e2) as u64;
                 },
                 ROP_LD32_DEREF_IDX2 => {
                     let im = w_imm(ins);
                     let e1 = ((frame[w_b(ins)] & W_LOW32) + (im & 65535)) as! i64;
                     if e1 + 4 > mm.len { return WT_MEMORY, fp, 0, 0; }
-                    let s1 = mm[e1..e1 + 4];
-                    let ptr = (s1[0] as u64) | ((s1[1] as u64) << 8) | ((s1[2] as u64) << 16) | ((s1[3] as u64) << 24);
+                    let ptr = binary::u32le(mm, e1) as u64;
                     let e2 = (((ptr + (frame[w_c(ins)] << 2)) & W_LOW32) + (im >> 16)) as! i64;
                     if e2 + 4 > mm.len { return WT_MEMORY, fp, 0, 0; }
-                    let s2 = mm[e2..e2 + 4];
-                    frame[w_a(ins)] = (s2[0] as u64) | ((s2[1] as u64) << 8) | ((s2[2] as u64) << 16) | ((s2[3] as u64) << 24);
+                    frame[w_a(ins)] = binary::u32le(mm, e2) as u64;
                 },
                 ROP_LD32_IDX0 => {
                     let e = ((((frame[w_b(ins)] + frame[w_c(ins)]) & W_LOW32) + w_imm(ins)) as! i64);
                     if e + 4 > mm.len { return WT_MEMORY, fp, 0, 0; }
-                    let s = mm[e..e + 4];
-                    frame[w_a(ins)] = (s[0] as u64) | ((s[1] as u64) << 8) | ((s[2] as u64) << 16) | ((s[3] as u64) << 24);
+                    frame[w_a(ins)] = binary::u32le(mm, e) as u64;
                 },
                 ROP_LD32_IDX2 => {
                     let e = ((((frame[w_b(ins)] + (frame[w_c(ins)] << 2)) & W_LOW32) + w_imm(ins)) as! i64);
                     if e + 4 > mm.len { return WT_MEMORY, fp, 0, 0; }
-                    let s = mm[e..e + 4];
-                    frame[w_a(ins)] = (s[0] as u64) | ((s[1] as u64) << 8) | ((s[2] as u64) << 16) | ((s[3] as u64) << 24);
+                    frame[w_a(ins)] = binary::u32le(mm, e) as u64;
                 },
                 ROP_LD8U => {
                     let e = ((frame[w_b(ins)] & W_LOW32) + w_imm(ins)) as! i64;
@@ -1836,8 +1866,7 @@ fn w_exec(
                     if e1 + 4 > mm.len { return WT_MEMORY, fp, 0, 0; }
                     let e2 = (ptr + w_imm(ins)) as! i64;
                     if e2 + 4 > mm.len { return WT_MEMORY, fp, 0, 0; }
-                    let s = mm[e1..e1 + 4];
-                    let v = (s[0] as u32) | ((s[1] as u32) << 8) | ((s[2] as u32) << 16) | ((s[3] as u32) << 24);
+                    let v = binary::u32le(mm, e1);
                     let acc = ((frame[w_b(ins)] as! u32) + v) as u64;
                     frame[w_a(ins)] = acc;
                     let d = mm[e2..e2 + 4];

@@ -86,7 +86,6 @@ fn es_init(es: Es&) {
     es.dom_map_size_ver = -1;
     es.dom_doc_ver = -1;
     es.dom_doc_prop = -1;
-    if es.zero_chunk.len == 0 { es.zero_chunk.resize(32768, 0); }
     A_EMPTY = atom(es, "");
     A_LENGTH = atom(es, "length");
     A_PROTOTYPE = atom(es, "prototype");

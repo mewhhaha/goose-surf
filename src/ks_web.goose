@@ -1717,6 +1717,30 @@ fn native_text_inputs(es: Es&, id: i64, ab: i64, argc: i64) {
         text_escape(es, v);
     }
 }
+fn doc_has_no_author_styles_or_media(es: const Es&) -> bool {
+    if es.style_ver >= 0 || es.adopted >= 0 || es.sheet_parts.len > 0 ||
+        es.inline_count > 0 || es.use_nodes.len > 0 || es.vts.len > 0 ||
+        es.cssi.len > 0 || es.css_motion || es.css_moving.len > 0 ||
+        es.css_moves.len > 0 || es.anim_new.len > 0 || es.reg_js.len > 0 ||
+        es.shadow_sheets.count > 0 || es.doc < 0 {
+        return false;
+    }
+    var n = node_next(es, es.doc, es.doc);
+    var count: i64 = 0;
+    while n >= 0 {
+        count += 1;
+        if count > 16 { return false; }
+        let nd = es.nodes[n];
+        if nd.kind == NK_ELEMENT {
+            if nd.ns != 0 || nd.name == A_STYLE || nd.name == A_LINK ||
+                nd.attr >= 0 || nd.ext >= 0 {
+                return false;
+            }
+        }
+        n = node_next(es, n, es.doc);
+    }
+    return true;
+}
 fn pending_images(es: Es&, doc: i64) -> Val {
     let l = array_new(es);
     for i in es.cssi.len {
@@ -2647,7 +2671,9 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
     }
     if id == 1515 { // imageWants(): images the styles newly mention, [number, text, filter?, source?]
         if a0.k == VK_OBJ { pdf_wants(es, a0); }
-        else {
+        else if doc_has_no_author_styles_or_media(es) {
+            return v_obj(array_new(es)), true;
+        } else {
             style_now(es);
             // First letters get their styles with their boxes.
             if es.any_letter { layout_update(es); }

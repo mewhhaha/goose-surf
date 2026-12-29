@@ -21,9 +21,10 @@ fn next_line(es: Es&, line: u8[>..]&, raw_body: u8[>..]&) -> bool {
         while n < es.inq.len && es.inq[n] != '\n' { n += 1; }
         line.append(es.inq[0..n]);
         var consume = min(es.inq.len, n + 1);
-        if bytes_start(line[..], "#B ") {
+        if bytes_start(line[..], "#B ") || bytes_start(line[..], "#E ") {
             let blen = parse_raw_prefix_len(line[..]);
-            let end_b = min(es.inq.len, consume + blen);
+            if blen < 0 || blen > es.inq.len - consume { return false; }
+            let end_b = consume + blen;
             if end_b > consume { raw_body.append(es.inq[consume..end_b]); }
             consume = end_b;
         }
@@ -33,11 +34,9 @@ fn next_line(es: Es&, line: u8[>..]&, raw_body: u8[>..]&) -> bool {
         return true;
     }
     if !ks_linux::stdin_read_line(line) { return false; }
-    if bytes_start(line[..], "#B ") {
+    if bytes_start(line[..], "#B ") || bytes_start(line[..], "#E ") {
         let blen = parse_raw_prefix_len(line[..]);
-        if blen > 0 {
-            let _ok = ks_linux::stdin_read_exact(raw_body, blen);
-        }
+        if blen < 0 || !ks_linux::stdin_read_exact(raw_body, blen) { return false; }
     }
     return true;
 }
@@ -393,7 +392,8 @@ recursive fn handle(es: Es&, line: const u8[:], raw_body: const u8[:]) -> bool {
     es.world = 0;
     var j0: i64 = 0;
     let is_raw = bytes_start(line, "#B ");
-    if is_raw {
+    let is_raw_expr = !is_raw && bytes_start(line, "#E ");
+    if is_raw || is_raw_expr {
         j0 = 3;
         while j0 < line.len && line[j0] != ' ' { j0 += 1; }
         if j0 < line.len { j0 += 1; }
@@ -480,7 +480,11 @@ recursive fn handle(es: Es&, line: const u8[:], raw_body: const u8[:]) -> bool {
             out(es, "}"); reply_close(es);
             return false;
         }
-        cdp_call(es, id, m, param(es, msg, "params"));
+        if is_raw_expr && str_eq_ascii(es, m, "Runtime.evaluate") {
+            cdp_call_raw_eval(es, id, param(es, msg, "params"), raw_body);
+        } else {
+            cdp_call(es, id, m, param(es, msg, "params"));
+        }
     } else if str_eq_ascii(es, t, "fetched") {
         let burst = param_true(es, msg, "burst");
         hook2(es, "fetched", param(es, msg, "id"), param(es, msg, "r"));
@@ -528,6 +532,7 @@ fn boot_record(es: const Es&, first: i64) {
 // One document, made before the line that says what is in it is read: what
 // comes up to there is shared by every engine that comes of this process.
 fn main() {
+    let _ = ks_linux::prctl(ks_linux::PR_SET_THP_DISABLE, 1);
     var line: u8[>..] = [];
     var raw_body: u8[>..] = [];
     sum_wide = HAS_VECTORS;
@@ -687,6 +692,7 @@ fn main() {
     }
     if !es.gc_host {
         init_lex_atoms(es);
+        init_compiler_atoms(es);
         es.gc_base_objs = es.objs.len;
         es.gc_base_props = es.props.len;
         es.gc_base_accessors = max(1, es.accessors.len);
@@ -700,6 +706,14 @@ fn main() {
     es.heap_initial = heap_slots(es);
     if !record_pages && !record_prelude && !record {
         jit_precompile_prelude(es);
+        if es.zero_chunk.len == 0 {
+            es.zero_chunk.resize(2097152, 0);
+            let _ = ks_linux::ksl_discard(es.zero_chunk[..]);
+            var zp: i64 = 0;
+            var zacc: i64 = 0;
+            while zp < es.zero_chunk.len { zacc += es.zero_chunk[zp] as i64; zp += 4096; }
+            if zacc != 0 { write_stderr("zero_chunk corrupted\n"); return; }
+        }
     }
     // Drop the parser and compiler scratch pages before forking. Their
     // high-water marks would otherwise be inherited by every new page.
@@ -751,11 +765,14 @@ fn main() {
                 settle(es);
                 present_cast(es);
             }
-            // Deliver completed CDP replies before idle GC so clients do not stall behind compaction.
-            if es.out.len > 0 { out_flush(es); }
         }
         es.heap_peak = max(es.heap_peak, heap_slots(es));
-        if batch == 0 || (batch & 15) == 0 { gc_idle(es); }
+        if batch == 0 || (batch & 15) == 0 {
+            // Deliver completed CDP replies before idle GC so clients do not stall behind compaction,
+            // while coalescing reply + idle into a single write when no collection is due.
+            if es.out.len > 0 && gc_idle_due(es) { out_flush(es); }
+            gc_idle(es);
+        }
         for id in es.collected_awaits { reply_error(es, id, "Promise was collected"); }
         es.collected_awaits.clear();
         if batch == 0 { report_idle(es); }
