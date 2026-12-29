@@ -446,6 +446,9 @@ export class Frame {
   #post(type, data) {
     const { page } = this;
     switch (type) {
+      case 'fetch': this.#fetch(data); break;
+      case 'cancel': this.#streams.get(data.id)?.abort(); break;
+      case 'ask': this.#ask(data); break;
       case 'axNodes': page.accessibilityChanged(this,data); break;
       case 'ariaNotify': page.ariaNotified(this,data); break;
       case 'styleUpdate': page.styleUpdate(this,data); break;
@@ -466,30 +469,38 @@ export class Frame {
       case 'pageCancelTool': page.pageCancelTool(this, data); break;
       case 'deferFetch': this.#deferred.set(data.id, data); break;
       case 'finishDeferred': this.#finishDeferred(data.id, data.activate); break;
-      case 'fetch': this.#fetch(data); break;
-      case 'ask': this.#ask(data); break;
-      case 'cancel': this.#streams.get(data.id)?.abort(); break;
       case 'cancelDocument':
         if (data.loaderId === this.loaderId) page.network.cancelDocument(this, data.loaderId);
         break;
       case 'stop': this.stop(data.loading, data.local); break;
       case 'navigate': this.#scripted(data.url, data); break;
+      case 'policies': this.policies = data.list; this.framePolicy = data.frames; this.formPolicy = data.forms; this.objectPolicy = data.objects; break;
+      case 'watchSwap': this.watchSwap = true; break;
+      case 'swapped': this.#swapped?.(data.text); break;
+      case 'windowName': this.windowName = data.name; break;
+      case 'referrerPolicy': this.referrerPolicy = data.policy; break;
+      case 'replaceInitial': this.rewritten = true; if (this.history[this.at]) this.history[this.at].initial = false; break;
+      case 'focus': page.focusFrame(this); break;
+      case 'tabOn': page.tabOn(this, data); break;
+      case 'blobURL': page.context.blobURL(this.engine,this.origin,data,this.originKey); break;
+      case 'port': page.context.ports.post(data, this.engine); break;
+      case 'broadcast': page.browser.broadcast(this, this.engine, data); break;
+      default: this.#postOther(type, data); break;
+    }
+  }
+  #postOther(type, data) {
+    const { page } = this;
+    switch (type) {
       case 'reload':
         page.emit('Page', 'Page.frameRequestedNavigation', { frameId: this.id, reason: 'reload', url: this.url, disposition: 'currentTab' });
         this.#soon(() => this.reload(false, true));
         break;
-      case 'policies': this.policies = data.list; this.framePolicy = data.frames; this.formPolicy = data.forms; this.objectPolicy = data.objects; break;
-      case 'watchSwap': this.watchSwap = true; break;
-      case 'swapped': this.#swapped?.(data.text); break;
       case 'documentDomain': {
         if (this.origin === 'null' || this.sandbox || this.page.originClusters?.get(this.origin)) break;
         const host = new URL(this.origin).hostname;
         if (host === data.domain || host.endsWith('.' + data.domain)) this.domain = data.domain;
         break;
       }
-      case 'windowName': this.windowName = data.name; break;
-      case 'referrerPolicy': this.referrerPolicy = data.policy; break;
-      case 'replaceInitial': this.rewritten = true; if (this.history[this.at]) this.history[this.at].initial = false; break;
       case 'history': {
         const {tabHistory} = page;
         if (!data.request) {
@@ -568,12 +579,7 @@ export class Frame {
         this.parent?.setChildSight(this.key, this.#sightOn || this.#sightChildren.size > 0);
         break;
       }
-      case 'focus': page.focusFrame(this); break;
-      case 'tabOn': page.tabOn(this, data); break;
       case 'scrollOn': this.parent?.hook('frameScroll', { key: this.key, ...data }).catch(() => {}); break;
-      case 'blobURL': page.context.blobURL(this.engine,this.origin,data,this.originKey); break;
-      case 'port': page.context.ports.post(data, this.engine); break;
-      case 'broadcast': page.browser.broadcast(this, this.engine, data); break;
       case 'socket': case 'socketSend': case 'socketClose': {
         const { engine, base } = this;
         this.#sockets.post(this, type, data, (id, r) => {

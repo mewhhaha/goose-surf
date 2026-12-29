@@ -48,6 +48,7 @@ fn page_ticks(es: const Es&) -> i64 {
 }
 fn host_init(es: Es&) { tags_init(es); }
 fn host_now_ms(es: Es&) -> f64 { return floor((time_ns() as f64) / 1000000.0); }
+fn host_now_ms_fast() -> f64 { return (time_ns() / 1000000) as f64; }
 
 const PK_HTML_DEFAULT: i64 = -1;
 const PK_SVG: i64 = -2;

@@ -40,7 +40,9 @@ class Process {
   }
   on(name, fn) { this[name] = fn; }
   writeLine(text) { bridge(6, this.id, text); }
+  writeJson(obj) { if (bridge(6, this.id, obj) === -9) bridge(6, this.id, JSON.stringify(obj)); }
   writeFetchedCached(handle, headerJson) { return bridge(35, this.id, handle + headerJson) >= 0; }
+  writeFetchedCachedObj(handle, env) { return bridge(35, this.id, handle, env); }
   writeCdpExprCached(handle, headerJson) { return bridge(36, this.id, handle + headerJson) >= 0; }
   writeDocumentStream(loaderId, text, end) { return bridge(37, this.id * 4 + (end ? 1 : 0), loaderId + '\n' + text) >= 0; }
   writeDocumentStreamRaw(loaderId, rawBytes, end) { return bridge(37, this.id * 4 + 2 + (end ? 1 : 0), loaderId, rawBytes) >= 0; }
@@ -72,7 +74,7 @@ const intlRequest = json => {
   return res;
 };
 const fontCache = new Map();
-async function answer(network, frame, o, client = frame.engine) {
+function answer(network, frame, o, client = frame.engine) {
   switch (o.what) {
     case 'editing': return {text: bridge(10)};
     case 'cachedFont': return network.loadForPage(frame, { ...o, freshFont:true }, { control() {} });
@@ -249,19 +251,25 @@ function fetch(url, {method, headers, signal, body, contextId, bodySourceNull, u
     requests.set(id, {resolve, reject});
   });
 }
-fetch.direct = (url, {method, headers, contextId, urlJson}, onResponse, onError) => {
+let _lastDirectCtxId = null, _lastDirectCtxJson = '';
+fetch.direct = (url, {method, headers, contextId, urlJson, whole, omitReqHeaders}, onResponse, onError) => {
   let reqJson;
   if (headers && headers._json && typeof contextId === 'string') {
-    reqJson = '{"url":' + (urlJson ?? JSON.stringify(url)) + ',"method":"' + method + '","contextId":' + JSON.stringify(contextId) + ',"headers":' + headers._json + '}';
+    let ctxJson;
+    if (contextId === _lastDirectCtxId) ctxJson = _lastDirectCtxJson;
+    else { _lastDirectCtxId = contextId; ctxJson = _lastDirectCtxJson = JSON.stringify(contextId); }
+    reqJson = '{"url":' + (urlJson ?? JSON.stringify(url)) + ',"method":"' + method + '","contextId":' + ctxJson + ',"headers":' + headers._json +
+      (whole ? ',"whole":true' : '') + (omitReqHeaders ? ',"omitReqHeaders":true' : '') + '}';
   } else {
-    reqJson = JSON.stringify({url, method, contextId, bodySourceNull: false, headers});
+    reqJson = JSON.stringify({url, method, contextId, bodySourceNull: false, headers, whole: !!whole, omitReqHeaders: !!omitReqHeaders});
   }
   const id = bridge(8, 0, reqJson);
   if (id < 0) {
-    onError(new Error('Only loopback fixtures are supported'));
+    const err = new Error('Only loopback fixtures are supported');
+    if (onError) onError(err); else onResponse.onErr(err);
     return -1;
   }
-  requests.set(id, {resolve: onResponse, reject: onError});
+  requests.set(id, onError ? {resolve: onResponse, reject: onError} : onResponse);
   return id;
 };
 fetch.cancel = id => {
@@ -273,36 +281,44 @@ fetch.cancel = id => {
 function fetched(kind, id, text) {
   const pending = requests.get(id);
   if (!pending) return; // cancellation between reads
-  const {resolve, reject} = pending;
   requests.delete(id);
-  if (kind === 7) return reject(Object.assign(new Error('HTTP request failed'), {code:text || 'ECONNREFUSED'}));
+  if (kind === 7) {
+    const err = Object.assign(new Error('HTTP request failed'), {code:text || 'ECONNREFUSED'});
+    return pending.onErr ? pending.onErr(err) : pending.reject(err);
+  }
   if (kind === 17 || kind === 19) {
     pending.wire.bytes += text.length;
     if (kind === 19) pending.body._eof = true;
-    return resolve({done:false, value:new Buffer(text)});
+    return pending.resolve({done:false, value:new Buffer(text)});
   }
   if (kind === 20) {
-    const parts = text.split(' ');
-    pending.wire.bytes = Number(parts[2]);
-    pending.wire.framing = Number(parts[3] ?? 0);
+    const s1 = text.indexOf(' ');
+    const s2 = text.indexOf(' ', s1 + 1);
+    const s3 = text.indexOf(' ', s2 + 1);
+    const h = +text.slice(0, s1);
+    const len = +text.slice(s1 + 1, s2);
+    pending.wire.bytes = s3 < 0 ? +text.slice(s2 + 1) : +text.slice(s2 + 1, s3);
+    pending.wire.framing = s3 < 0 ? 0 : +text.slice(s3 + 1);
     pending.body._eof = true;
-    return resolve({done:false, value:new Buffer(null, Number(parts[0]), Number(parts[1]))});
+    return pending.resolve({done:false, value:new Buffer(null, h, len)});
   }
-  if (kind === 14) return resolve({done:false, value:Buffer.from(text, 'base64')});
+  if (kind === 14) return pending.resolve({done:false, value:Buffer.from(text, 'base64')});
   if (kind === 15) {
     const [bytes, framing] = text.split(' ');
     pending.wire.bytes = Number(bytes);
     pending.wire.framing = Number(framing ?? 0);
-    return resolve({done:true});
+    return pending.resolve({done:true});
   }
-  const response = JSON.parse(text);
+  const response = typeof text === 'string' ? JSON.parse(text) : text;
   const {headers, status, statusText} = response;
   const wire = new HttpWire(response);
   let body;
   if (response.rawHandle > 0) body = new WholeBody(new Buffer(null, response.rawHandle, response.rawLen));
+  else if (response.rawB64 !== undefined) body = new WholeBody(Buffer.from(response.rawB64, 'base64'));
   else if (response.noBody) body = emptyBody;
   else body = new HttpBody(id, wire);
-  resolve({status, statusText, headers, body, wire, ok:status >= 200 && status < 300});
+  const res = {status, statusText, headers, body, wire, ok:status >= 200 && status < 300};
+  if (pending.onResp) pending.onResp(res); else pending.resolve(res);
 }
 
 // Share methods across responses. Only CDP ExtraInfo needs the wire text.
@@ -315,7 +331,7 @@ class HttpWire {
     this.rawRequestHeaders = r.requestHeaders;
     this.rawResponseHeaders = r.headers;
     this.bytes = 0;
-    if (r.rawHandle > 0) this.bytes = r.rawLen;
+    if (r.rawHandle > 0 || r.rawB64 !== undefined) this.bytes = r.rawLen;
     this.framing = 0;
     this.status = r.status;
     this.statusText = r.statusText;

@@ -1809,6 +1809,51 @@ fn drain_http1_events() {
     var id: i64 = 0;
     var data: u8[>..] = [];
     while ks_http1::pop_event(k, id, data) {
+        if k == 28 {
+            let nl = position(data[..], '\n');
+            if nl > 0 {
+                let head = data[..nl];
+                let body = data[nl + 1..];
+                let h = body_cache_put_ex(body, 2, true);
+                var out: u8[>..] = [];
+                out.append(head);
+                if h > 0 {
+                    out.append(",\"rawHandle\":");
+                    format_int(out, h);
+                    out.append(",\"rawLen\":");
+                    format_int(out, body.len);
+                    out.push('}');
+                } else {
+                    out.append(",\"rawB64\":\"");
+                    ks_sha::b64_encode(body, out);
+                    out.append("\",\"rawLen\":");
+                    format_int(out, body.len);
+                    out.push('}');
+                }
+                post_event(6, id, out[..]);
+                ks_linux::discard(out[..]);
+                ks_linux::discard(data[..]);
+                data.clear();
+                continue;
+            }
+        }
+        if k == 27 {
+            let nl = position(data[..], '\n');
+            if nl > 0 {
+                let hdr = data[..nl];
+                let body = data[nl + 1..];
+                let h = body_cache_put_ex(body, 2, true);
+                if h > 0 {
+                    let meta = str(h, " ", body.len, " ", hdr);
+                    post_event(20, id, meta[..]);
+                } else {
+                    post_event(19, id, body);
+                }
+                ks_linux::discard(data[..]);
+                data.clear();
+                continue;
+            }
+        }
         if k == 29 {
             let h = body_cache_put_ex(data[..], 2, true);
             if h > 0 {

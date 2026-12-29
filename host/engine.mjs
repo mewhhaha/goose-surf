@@ -249,20 +249,37 @@ export class Engine {
       const r = message.r;
       if (r._bodyHandle && this.#process.writeFetchedCached) {
         const handle = r._bodyHandle;
-        const body = r.body, getBody = r._getBody, recache = r._recache, onEvict = r._onEvict, afterSend = r._afterSend;
-        r.body = r._bodyHandle = r._getBody = r._recache = r._onEvict = r._afterSend = undefined;
-        const env = { t: 'fetched', id: message.id, r };
+        const body = r.body, drop = r._bodyDrop, fb = r._bodyFallback;
+        const getBody = r._getBody, recache = r._recache, onEvict = r._onEvict, afterSend = r._afterSend;
+        r.body = r._bodyHandle = r._bodyDrop = r._bodyFallback = r._getBody = r._recache = r._onEvict = r._afterSend = undefined;
+        const env = { t: 'fetched', id: message.id };
         if (message.place !== undefined) env.place = message.place;
         if (message.burst) env.burst = true;
-        const envJson = JSON.stringify(env);
-        if (this.#process.writeFetchedCached(handle, envJson)) { if (afterSend) afterSend(); return; }
-        if (onEvict) onEvict();
-        const h2 = recache ? recache() : 0;
-        if (h2 > 0 && this.#process.writeFetchedCached(h2, envJson)) { if (afterSend) afterSend(); return; }
-        const mat = getBody ? getBody() : body;
-        if (afterSend) afterSend();
+        env.r = r;
+        let envJson;
+        if (this.#process.writeFetchedCachedObj) {
+          const rc = this.#process.writeFetchedCachedObj(handle, env);
+          if (rc >= 0) { if (drop) drop.dropInitialRaw(); else if (afterSend) afterSend(); return; }
+          if (rc === -9) {
+            envJson = JSON.stringify(env);
+            if (this.#process.writeFetchedCached(handle, envJson)) { if (drop) drop.dropInitialRaw(); else if (afterSend) afterSend(); return; }
+          }
+        } else {
+          envJson = JSON.stringify(env);
+          if (this.#process.writeFetchedCached(handle, envJson)) { if (drop) drop.dropInitialRaw(); else if (afterSend) afterSend(); return; }
+        }
+        if (fb) fb.r.bytes._textHandle = undefined;
+        else if (onEvict) onEvict();
+        const h2 = fb ? fb.net._recacheTextBody(fb) : (recache ? recache() : 0);
+        if (h2 > 0) {
+          if (this.#process.writeFetchedCachedObj && this.#process.writeFetchedCachedObj(h2, env) >= 0) { if (drop) drop.dropInitialRaw(); else if (afterSend) afterSend(); return; }
+          if (this.#process.writeFetchedCached(h2, envJson ?? JSON.stringify(env))) { if (drop) drop.dropInitialRaw(); else if (afterSend) afterSend(); return; }
+        }
+        const mat = fb ? fb.net._getTextBody(fb) : (getBody ? getBody() : body);
+        if (drop) drop.dropInitialRaw(); else if (afterSend) afterSend();
         r.body = mat;
-        this.#process.writeLine(JSON.stringify(env));
+        if (this.#process.writeJson) this.#process.writeJson(env);
+        else this.#process.writeLine(JSON.stringify(env));
         return;
       }
       if (message.id === -1 && r.documentStream !== undefined && r._rawBytes) {
@@ -310,7 +327,8 @@ export class Engine {
         }
       }
     }
-    this.#process.writeLine(JSON.stringify(message));
+    if (this.#process.writeJson) this.#process.writeJson(message);
+    else this.#process.writeLine(JSON.stringify(message));
   }
   #guard() {
     if (this.#owed > 0 && !this.#dialogOpen && !this.#exited) {
@@ -323,8 +341,6 @@ export class Engine {
   }
 
   #receive(chunk) {
-    // The native driver already framed the engine's UTF-8 output.
-    if (chunk?.result) { this.#line(chunk); return; }
     if (typeof chunk === 'string') {
       if (chunk === '{"idle":-1}') { this.#line(IDLE_NEG1); return; }
       if (chunk === '{"idle":0}') { this.#line(IDLE_0); return; }
@@ -332,6 +348,8 @@ export class Engine {
       this.#line(JSON.parse(chunk));
       return;
     }
+    // The native driver already parsed the engine's JSON object or special reply.
+    if (chunk && typeof chunk.subarray !== 'function') { this.#line(chunk); return; }
     let from = 0;
     for (;;) {
       const at = chunk.indexOf(10, from);
@@ -343,6 +361,15 @@ export class Engine {
       if (line.length) this.#line(JSON.parse(line.toString()));
     }
     if (from < chunk.length) this.#tail.push(chunk.subarray(from));
+  }
+  #scheduleTick(ms) {
+    this.#timer = setTimeout(() => this.#send({ t: 'tick' }), Math.min(ms, 2 ** 31 - 1));
+  }
+  #onCommitted() {
+    // Even a detached frame consumes its own queue entry. Otherwise the
+    // next navigation would cancel calls in the wrong document.
+    const { last, slot } = this.#commits.shift() ?? { last: 0, slot: 0 };
+    this.#drop((p, id) => id <= last && (!slot || (p.r === slot)), 'Inspected target navigated or closed');
   }
   #line(m) {
     if (this.#exited) return;
@@ -359,7 +386,7 @@ export class Engine {
         // A message backlog is runnable now. The asynchronous round trip
         // through the page process already yields to the rest of the host.
         if (m.idle === 0) this.#send({ t: 'tick' });
-        else this.#timer = setTimeout(() => this.#send({ t: 'tick' }), Math.min(m.idle, 2 ** 31 - 1));
+        else this.#scheduleTick(m.idle);
       }
       return;
     }
@@ -383,10 +410,7 @@ export class Engine {
     }
     if (m.realm !== undefined) { this.#about = m.realm; return; }
     if (m.committed !== undefined) {
-      // Even a detached frame consumes its own queue entry. Otherwise the
-      // next navigation would cancel calls in the wrong document.
-      const { last, slot } = this.#commits.shift() ?? { last: 0, slot: 0 };
-      this.#drop((p, id) => id <= last && (!slot || (p.r === slot)), 'Inspected target navigated or closed');
+      this.#onCommitted();
       return;
     }
     // A replacement document is already installed in the host while the

@@ -522,7 +522,9 @@ export class Browser {
   // ------------------------------------------------------------ messages
   receive(text) {
     let m;
-    try { m = JSON.parse(text); } catch { this.send({ error: { code: -32700, message: 'Message must be a valid JSON' } }); return; }
+    if (typeof text === 'string') {
+      try { m = JSON.parse(text); } catch { this.send({ error: { code: -32700, message: 'Message must be a valid JSON' } }); return; }
+    } else m = text;
     if (m === null) { this.send({error:{code:-32600, message:'Invalid request'}}); return; }
     const { id, method, params = {}, sessionId } = m;
     const response = {id};
@@ -545,9 +547,15 @@ export class Browser {
       return this.#receiveOther(response, method, params, page, sessionId);
     } catch (e) { this.#error(response, e); }
   }
-  async #respond(response, pending) {
-    try { response.result = await pending; }
-    catch (e) { this.#error(response, e); return; }
+  #respond(response, pending) {
+    if (pending && typeof pending.then === 'function') {
+      pending.then(
+        result => { response.result = result; this.send(response); },
+        e => { this.#error(response, e); }
+      );
+      return;
+    }
+    response.result = pending;
     this.send(response);
   }
   #error(response, e) {
@@ -557,7 +565,7 @@ export class Browser {
     this.send(response);
   }
   // Navigation and tool calls can reply before the command finishes.
-  async #receiveOther(response, method, params, page, sessionId) {
+  #receiveOther(response, method, params, page, sessionId) {
     let replied = false;
     const reply = result => {
       if (replied) return;
@@ -568,7 +576,11 @@ export class Browser {
     try {
       const pending = this.#handle(method, params, page, sessionId) ?? page?.handle(method, params, sessionId, reply);
       if (pending == null) throw Object.assign(new Error(`'${method}' wasn't found`), { code: -32601 });
-      reply(await pending);
+      if (typeof pending.then === 'function') {
+        pending.then(reply, e => { if (!replied) this.#error(response, e); });
+      } else {
+        reply(pending);
+      }
     } catch (e) {
       if (!replied) this.#error(response, e);
     }

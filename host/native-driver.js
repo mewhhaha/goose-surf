@@ -25,11 +25,15 @@ function openClient(id, text) {
     if (message.result instanceof ImageReply || message.result instanceof StringReply) {
       const {result, ...header} = message;
       bridge(14, result.page, id + JSON.stringify(header));
-    } else send(message);
+    } else if (bridge(3, id, message) === -9) send(message);
   };
   browser.writeBatch = msg => bridge(44, id, msg);
   browser.writeFastCacheNet = (sid, reqId, ldr, doc, url, reqh, type, fid, rp, ts, now, proto, sec, blen, enc) =>
     bridge(44, id, sid, reqId, ldr, doc, url, reqh, type, fid, rp, ts, now, proto, sec, blen, enc);
+  browser.writeFastReqSent = (sid, reqId, ldr, doc, url, reqh, ts, wt, initType, type, fid) =>
+    bridge(48, id, sid, reqId, ldr, doc, url, reqh, ts, wt, initType, type, fid);
+  browser.writeFastLiveNet = (sid, reqId, ldr, url, reqh, list, type, fid, st, mime, cs, flags, connId, hdrBytes, started, endMs, ts, now, blen, bodyBytes) =>
+    bridge(47, id, sid, reqId, ldr, url, reqh, list, type, fid, st, mime, cs, flags, connId, hdrBytes, started, endMs, ts, now, blen, bodyBytes) >= 0;
   browser.onclose = () => bridge(4, id);
   clients.set(id, browser);
   if (text) browser.openStartupPage();

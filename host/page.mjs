@@ -363,6 +363,12 @@ export class Page {
   singleNetSession() {
     return this._netState || null;
   }
+  #bindingMatches(id, params) {
+    const list = this.#bindings.get(id)?.get(params.name);
+    if (!list?.length) return false;
+    const base = this.#frameOf(params).base;
+    return list.some(b => (b.contextId ?? (base + b.world)) === params.executionContextId);
+  }
   // Sends an event to the sessions that enabled `domain` ('' for all).
   emit(domain, method, params) {
     if (method === 'Runtime.consoleAPICalled' || method === 'Log.entryAdded') {
@@ -373,12 +379,7 @@ export class Page {
     }
     for (const [id, domains] of this.sessions) {
       if (domain && !domains.has(domain)) continue;
-      if (method === 'Runtime.bindingCalled') {
-        const list = this.#bindings.get(id)?.get(params.name);
-        if (!list?.length) continue;
-        const base = this.#frameOf(params).base;
-        if (!list.some(b => (b.contextId ?? (base + b.world)) === params.executionContextId)) continue;
-      }
+      if (method === 'Runtime.bindingCalled' && !this.#bindingMatches(id, params)) continue;
       this.#sendEvent(id,method,params);
     }
   }
@@ -1024,9 +1025,15 @@ export class Page {
   }
   #shiftNodes(value, at) {
     if (!value || typeof value !== 'object') return;
-    for (const k of Object.keys(value)) {
+    const keys = Object.keys(value);
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
       if ((k === 'nodeId' || k === 'backendNodeId' || k === 'parentId') && value[k] > 0) value[k] += at;
-      else if (k === 'nodeIds') value[k] = value[k].map(n => n > 0 ? n + at : n);
+      else if (k === 'nodeIds') {
+        const src = value[k], out = new Array(src.length);
+        for (let j = 0; j < src.length; j++) out[j] = src[j] > 0 ? src[j] + at : src[j];
+        value[k] = out;
+      }
       else this.#shiftNodes(value[k], at);
     }
   }
