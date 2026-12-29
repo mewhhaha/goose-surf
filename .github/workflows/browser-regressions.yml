@@ -315,6 +315,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/animation-frames.mjs
           KS_HOST=out/ks-serve timeout 60s node test/animation-frames.mjs
+      - &element_questions
+        name: Check what elements answer without their JavaScript on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/element-questions.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/element-questions.mjs
       - &focus_scrolled
         name: Check the focus on scrolled pages on both hosts
         env:
@@ -2745,6 +2752,7 @@ jobs:
       - *event_paths
       - *observed_building
       - *animation_frames
+      - *element_questions
       - *focus_scrolled
       - *has_focus_restyles
       - *selection_depth
