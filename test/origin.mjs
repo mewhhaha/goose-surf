@@ -9,6 +9,10 @@ function comparisons() {
     failures.push(name);
   };
   const proto = Origin.prototype;
+  const global = Object.getOwnPropertyDescriptor(self, 'Origin');
+  check(!global.enumerable && global.configurable && global.writable, 'global descriptor');
+  const tag = Object.getOwnPropertyDescriptor(proto, Symbol.toStringTag);
+  check(tag.configurable && !tag.writable && !tag.enumerable && tag.value === 'Origin', 'tag descriptor');
   const desc = Object.getOwnPropertyDescriptor(proto, 'opaque');
   check(Origin.name === 'Origin' && Origin.length === 0 && !('parse' in Origin), 'interface');
   check(Object.getPrototypeOf(proto) === Object.prototype && proto.constructor === Origin, 'prototype');
@@ -18,6 +22,7 @@ function comparisons() {
   for (const [object, name] of [[Origin,'from'], [proto,'isSameOrigin'], [proto,'isSameSite']]) {
     const d = Object.getOwnPropertyDescriptor(object, name);
     check(d.configurable && d.writable && d.enumerable && d.value.name === name && d.value.length === 1, name);
+    rejects(() => d.value.call(new Origin()), 'missing argument ' + name);
     rejects(() => new d.value(), 'new ' + name);
   }
   const a = new Origin(), b = new Origin(), copy = Origin.from(a);
@@ -32,6 +37,7 @@ function comparisons() {
     rejects(() => Origin.from(invalid), 'from argument');
   }
   for (const value of ['null', '/relative', 'https://[', new String('http://a'), location,
+      'http://x:65536', new Proxy(new URL(location.href), {}),
       {toString() { return 'https://example.com'; }}, new MessageEvent('message', {origin: self.origin})])
     rejects(() => Origin.from(value), 'invalid conversion');
   const url = new URL('https://user:pass@EXAMPLE.com:443/path');
@@ -48,6 +54,11 @@ function comparisons() {
   const here = Origin.from(self);
   check(!here.opaque && here.isSameOrigin(expected), 'global');
   for (const [left, right, sameOrigin, sameSite] of [
+    ['https://example.com:0', 'https://example.com', false, true],
+    ['ws://a.example', 'http://a.example', false, false],
+    ['https://bücher.example', 'https://xn--bcher-kva.example', true, true],
+    ['https://a.city.kawasaki.jp', 'https://b.city.kawasaki.jp', false, true],
+    ['http://a.localhost', 'http://b.localhost', false, false],
     ['https://a.com', 'blob:https://a.com/uuid', true, true],
     ['https://a.com', 'http://a.com', false, false],
     ['https://a.co.uk', 'https://b.co.uk', false, false],
@@ -145,4 +156,20 @@ export async function originSandbox({page}, base) {
       a.isSameSite(Origin.from(other)), a.isSameOrigin(Origin.from(self))];
   });
   assert.deepEqual(checks, [true, true, true, true, false, false]);
+}
+
+export async function originWebSocket({page}, base) {
+  await page.goto(base + '/');
+  const matched = await page.evaluate(() => new Promise((resolve, reject) => {
+    const ws = new WebSocket(location.href.replace(/^http/, 'ws'));
+    ws.onopen = () => ws.send('hello');
+    ws.onerror = () => reject(new Error('WebSocket failed'));
+    ws.onmessage = event => {
+      ws.close();
+      Object.defineProperty(event, 'origin', {value:'https://spoof.invalid'});
+      try { resolve(Origin.from(event).isSameOrigin(Origin.from(ws.url))); }
+      catch (error) { reject(error); }
+    };
+  }));
+  assert.equal(matched, true);
 }
