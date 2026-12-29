@@ -179,6 +179,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/dataview.mjs
           KS_HOST=out/ks-serve timeout 60s node test/dataview.mjs
+      - &typed_elements
+        name: Check elements of typed arrays on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/typed-elements.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/typed-elements.mjs
       - &adopted_sheets
         name: Check shared adopted style sheets on both hosts
         env:
@@ -2399,6 +2406,7 @@ jobs:
       - *transition_lists
       - *native_regressions
       - *data_views
+      - *typed_elements
       - *adopted_sheets
       - *scene_stream
       - *svg_layers
