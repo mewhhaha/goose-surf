@@ -22,6 +22,7 @@ fn img_new(es: Es&, w: i64, h: i64, reuse: i64) -> i64 {
         es.imgs[reuse].orientation = 1;
         es.imgs[reuse].raw = -1;
         es.imgs[reuse].now = -1;
+        es.imgs[reuse].file = JpegFile {};
         es.imgs[reuse].w = w;
         es.imgs[reuse].h = h;
         let at = es.imgs[reuse].at;
@@ -624,6 +625,10 @@ fn jfill(src: const u8[:], b: JBits&) {
     }
 }
 inline fn jout(b: const JBits&) -> bool { return b.bad || b.n < b.zeros; }
+// Did the data last up to the marker after it, and no longer?
+fn jexact(src: const u8[:], b: const JBits&) -> bool {
+    return !jout(b) && b.n - b.zeros < 8 && b.pos + 1 < b.end && src[b.pos] == 0xFF && src[b.pos + 1] != 0;
+}
 inline fn jbits(b: JBits&, k: i64) -> i64 { b.n -= k; return (b.acc >> b.n) & ((1 << k) - 1); }
 // The number of k bits that follows a code.
 inline fn jext(b: JBits&, k: i64) -> i64 {
@@ -934,6 +939,7 @@ fn jpeg_decode(es: Es&, reuse: i64, planar: bool) -> i64 {
     var w: i64 = 0; var h: i64 = 0; var nc: i64 = 0; var restart: i64 = 0; var adobe: i64 = -1;
     var orientation: i64 = 1;
     var prog = false;
+    var whole = true;
     var comps: JComp[4] = [JComp {}; 4];
     var quant: i64[256] = [1; 256];
     var look: i32[8 << JLOOK] = [0; 8 << JLOOK];
@@ -979,6 +985,7 @@ fn jpeg_decode(es: Es&, reuse: i64, planar: bool) -> i64 {
         else if m == 0xC0 || m == 0xC1 || m == 0xC2 {
             prog = m == 0xC2;
             if p + 6 > end { return -1; }
+            if es.isrc[p] != 8 { whole = false; }
             h = be16(es, p + 1); w = be16(es, p + 3); nc = es.isrc[p + 5] as i64;
             if w < 1 || h < 1 || w * h > 100000000 || nc < 1 || nc > 4 || nc == 2 || p + 6 + nc * 3 > end { return -1; }
             for i in nc {
@@ -1032,6 +1039,7 @@ fn jpeg_decode(es: Es&, reuse: i64, planar: bool) -> i64 {
             for u in units {
                 if restart > 0 && u > 0 && u % restart == 0 {
                     // the next restart marker
+                    if !jexact(es.isrc[..], b) { whole = false; }
                     b.bad = jout(b);
                     b.n = 0; b.zeros = 0;
                     while b.pos + 1 < n && !(es.isrc[b.pos] == 0xFF && es.isrc[b.pos + 1] >= 0xD0 && es.isrc[b.pos + 1] <= 0xD7) { if es.isrc[b.pos] == 0xFF && es.isrc[b.pos + 1] != 0 && es.isrc[b.pos + 1] != 0xFF { break; } b.pos += 1; }
@@ -1052,6 +1060,7 @@ fn jpeg_decode(es: Es&, reuse: i64, planar: bool) -> i64 {
                     }
                 }
             }
+            if !jexact(es.isrc[..], b) { whole = false; }
             at = b.pos;
         }
     }
@@ -1073,6 +1082,7 @@ fn jpeg_decode(es: Es&, reuse: i64, planar: bool) -> i64 {
     let id = if orientation >= 5 { img_new(es, h, w, reuse) } else { img_new(es, w, h, reuse) };
     es.imgs[id].orientation = orientation;
     let ycc = nc > 1 && (adobe != 0 || nc == 3 && adobe < 0);
+    if whole && nc != 4 { es.jpeg_channels = nc; es.jpeg_ycc = ycc; }
     // the stretched rows, then the pixels of a row when they are not stored as they are
     es.itmp.clear();
     es.itmp.resize(w * (nc + 4), 0);
@@ -1119,13 +1129,154 @@ fn jpeg_decode(es: Es&, reuse: i64, planar: bool) -> i64 {
     es.idat.clear();
     return id;
 }
+// Most that the files kept for PDFs take together.
+const JPEGS_MOST: i64 = 33554432;
+// Keeps the JPEG in es.isrc, just decoded as picture `id`, for a PDF that
+// shows it. What says how to show it, and all that has no part in the picture,
+// is left out. A file that not every reader would take, or show as it is here,
+// is not kept, and a PDF gets its pixels.
+fn jpeg_keep(es: Es&, id: i64, turn: i64) {
+    let nc = es.jpeg_channels;
+    let m = es.imgs[id];
+    let n = es.isrc.len;
+    let mark = es.jpegs.len;
+    if nc == 0 || n > m.w * m.h * 2 || mark + n + 18 > JPEGS_MOST { return; }
+    es.jpegs.push(0xFF); es.jpegs.push(0xD8);
+    // This wins over what else readers guess the colours from.
+    if nc == 3 {
+        let adobe: u8[16] = [0xFF, 0xEE, 0, 14, 'A', 'd', 'o', 'b', 'e', 0, 100, 0, 0, 0, 0, if es.jpeg_ycc { 1 } else { 0 }];
+        es.jpegs.append(adobe[..]);
+    }
+    if jpeg_copy(es, nc) { es.imgs[id].file = JpegFile { at: mark, len: es.jpegs.len - mark, channels: nc, turn: turn }; }
+    else { es.jpegs.resize(mark); }
+}
+// The tables, frame and scans of the file in es.isrc, onto es.jpegs. It must
+// be in order from the first to the last byte: the decoder here puts up with
+// more than others do.
+fn jpeg_copy(es: Es&, nc: i64) -> bool {
+    let n = es.isrc.len;
+    var at: i64 = 2;
+    var tables: i64 = 0; // bit k: quantization table k, 4 + k and 8 + k: codes for DC and AC
+    var restart: i64 = 0;
+    var frame = false; var prog = false;
+    var ids: i64[3] = [-1; 3]; var blocks: i64[3] = [0; 3]; var quant: i64[3] = [0; 3];
+    var left: i64[192] = [-1; 192]; // low bits still to come of each coefficient, or -1 for all
+    var scans: i64 = 0;
+    while at + 2 <= n {
+        if es.isrc[at] != 0xFF { return false; }
+        let m = es.isrc[at + 1] as i64;
+        if m == 0xFF { at += 1; continue; }
+        if m == 0xD9 {
+            for i in nc * 64 { if left[i] != 0 { return false; } }
+            es.jpegs.push(0xFF); es.jpegs.push(0xD9);
+            return true;
+        }
+        if at + 4 > n { return false; }
+        let end = at + 2 + be16(es, at + 2);
+        if end < at + 4 || end > n { return false; }
+        var p = at + 4;
+        var to = end;
+        if (m >= 0xE0 && m <= 0xEF) || m == 0xFE { at = end; continue; }
+        if m == 0xDB {
+            // Readers don't agree on whether earlier scans take a later table.
+            if scans > 0 { return false; }
+            while p < end {
+                let t = es.isrc[p] as i64;
+                if t > 31 || (t & 15) > 3 { return false; }
+                tables |= 1 << (t & 3);
+                p += 65 + (t >> 4) * 64;
+            }
+            if p != end { return false; }
+        } else if m == 0xC4 {
+            while p < end {
+                let t = es.isrc[p] as i64;
+                if t > 31 || (t & 15) > 3 || p + 17 > end { return false; }
+                tables |= 1 << (4 + (t >> 4) * 4 + (t & 3));
+                var total: i64 = 0;
+                var code: i64 = 0;
+                for i in 16 {
+                    let some = es.isrc[p + 1 + i] as i64;
+                    total += some;
+                    code = code * 2 + some;
+                    // No code is all ones.
+                    if some > 0 && code >= 2 << i { return false; }
+                }
+                p += 17;
+                if total > 256 || p + total > end { return false; }
+                if t < 16 { for i in total { if es.isrc[p + i] > 15 { return false; } } }
+                p += total;
+            }
+            if p != end { return false; }
+        } else if m == 0xDD {
+            if end != p + 2 { return false; }
+            restart = be16(es, p);
+        } else if m >= 0xC0 && m <= 0xC2 {
+            if frame || end != p + 6 + nc * 3 || be16(es, p + 1) > 65500 || be16(es, p + 3) > 65500 { return false; }
+            frame = true; prog = m == 0xC2;
+            var hm: i64 = 1; var vm: i64 = 1;
+            for i in nc { let hv = es.isrc[p + 7 + i * 3] as i64; hm = max(hm, hv >> 4); vm = max(vm, hv & 15); }
+            for i in nc {
+                let q = p + 6 + i * 3;
+                let h = (es.isrc[q + 1] as i64) >> 4; let v = (es.isrc[q + 1] as i64) & 15;
+                if h < 1 || h > 4 || v < 1 || v > 4 || hm % h != 0 || vm % v != 0 || es.isrc[q + 2] > 3 { return false; }
+                ids[i] = es.isrc[q]; blocks[i] = h * v; quant[i] = es.isrc[q + 2];
+                for k in i { if ids[k] == ids[i] { return false; } }
+            }
+        } else if m == 0xDA {
+            let ns = es.isrc[p] as i64;
+            if !frame || ns < 1 || ns > nc || end != p + 4 + ns * 2 { return false; }
+            let q = p + 1 + ns * 2;
+            let ss = es.isrc[q] as i64; let se = es.isrc[q + 1] as i64;
+            let ah = (es.isrc[q + 2] as i64) >> 4; let al = (es.isrc[q + 2] as i64) & 15;
+            if prog {
+                if se < ss || se > 63 || (ss == 0) != (se == 0) || ss > 0 && ns > 1 || al > 13 || ah > 0 && ah != al + 1 { return false; }
+            } else if ss != 0 || se != 63 || ah != 0 || al != 0 { return false; }
+            var sum: i64 = 0;
+            var used: i64 = 0;
+            for i in ns {
+                let t = es.isrc[p + 2 + i * 2] as i64;
+                if (t >> 4) > 3 || (t & 15) > 3 { return false; }
+                var k: i64 = 0;
+                while k < nc && ids[k] != es.isrc[p + 1 + i * 2] { k += 1; }
+                if k == nc || ss > 0 && left[k * 64] < 0 { return false; }
+                for i in k * 64 + ss..k * 64 + se + 1 {
+                    if left[i] != (if ah == 0 { -1 } else { ah }) { return false; }
+                    left[i] = al;
+                }
+                sum += blocks[k];
+                used |= 1 << quant[k];
+                if ss == 0 && ah == 0 { used |= 16 << (t >> 4); }
+                if se > 0 { used |= 256 << (t & 15); }
+            }
+            if ns > 1 && sum > 10 || (used & ~tables) != 0 { return false; }
+            scans += 1;
+            // The data goes on up to a marker that isn't a restart, and these count from 0 to 7.
+            var count: i64 = 0;
+            loop {
+                while to < n && es.isrc[to] != 0xFF { to += 1; }
+                if to + 1 >= n { return false; }
+                let x = es.isrc[to + 1] as i64;
+                if x == 0 { to += 2; continue; }
+                if x < 0xD0 || x > 0xD7 { break; }
+                if restart == 0 || x != 0xD0 + (count & 7) { return false; }
+                count += 1;
+                to += 2;
+            }
+        } else { return false; }
+        es.jpegs.push(0xFF);
+        es.jpegs.append(es.isrc[at + 1..to]);
+        at = to;
+    }
+    return false;
+}
 fn clamp8(v: f64) -> i64 { return max(0.0, min(255.0, v + 0.5)) as! i64; }
 
 // The image in es.isrc, or -1 when it is no kind known here.
 fn image_decode(es: Es&, reuse: i64) -> i64 {
     icc_find(es);
+    es.jpeg_channels = 0;
     let id = image_decode_frame(es, reuse, 0, false);
-    if id >= 0 && es.icc.len > 0 { icc_apply(es, id); }
+    if id >= 0 && es.icc.len > 0 && icc_apply(es, id) { es.jpeg_channels = 0; }
     es.icc.clear();
     return id;
 }
@@ -1238,36 +1389,36 @@ fn icc_curve(es: const Es&, at: i64, out: f64[256]&) -> bool {
     return true;
 }
 fn icc_table(es: const Es&, at: i64, i: i64) -> f64 { return ((es.icc[at + i * 2] as i64) * 256 + (es.icc[at + i * 2 + 1] as i64)) as f64; }
-// Takes a picture's colours from those of its profile to sRGB.
-fn icc_apply(es: Es&, id: i64) {
+// Takes a picture's colours from those of its profile to sRGB. Were they others?
+fn icc_apply(es: Es&, id: i64) -> bool {
     let space = icc_word(es, 16);
-    if es.icc.len < 144 || icc_word(es, 36) != 0x61637370 || icc_word(es, 20) != 0x58595A20 { return; }
+    if es.icc.len < 144 || icc_word(es, 36) != 0x61637370 || icc_word(es, 20) != 0x58595A20 { return false; }
     var red: f64[256] = [0.0; 256]; var green: f64[256] = [0.0; 256]; var blue: f64[256] = [0.0; 256];
     var m: f64[9] = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
     if space == 0x47524159 {
-        if !icc_curve(es, icc_tag(es, 0x6B545243), red) { return; }
+        if !icc_curve(es, icc_tag(es, 0x6B545243), red) { return false; }
         green = red; blue = red;
     } else if space == 0x52474220 {
-        if !icc_curve(es, icc_tag(es, 0x72545243), red) || !icc_curve(es, icc_tag(es, 0x67545243), green) || !icc_curve(es, icc_tag(es, 0x62545243), blue) { return; }
+        if !icc_curve(es, icc_tag(es, 0x72545243), red) || !icc_curve(es, icc_tag(es, 0x67545243), green) || !icc_curve(es, icc_tag(es, 0x62545243), blue) { return false; }
         let names: i64[3] = [0x7258595A, 0x6758595A, 0x6258595A];
         // From the profile's white (D50) to the primaries of sRGB.
         let back: f64[9] = [3.1341359, -1.6172206, -0.4906860, -0.9787684, 1.9161415, 0.0334540, 0.0719453, -0.2289914, 1.4052427];
         for i in 3 {
             let at = icc_tag(es, names[i]);
-            if at < 0 || at + 20 > es.icc.len { return; }
+            if at < 0 || at + 20 > es.icc.len { return false; }
             for j in 3 {
                 var sum = 0.0;
                 for k in 3 { sum += back[j * 3 + k] * icc_fixed(es, at + 8 + k * 4); }
                 m[j * 3 + i] = sum;
             }
         }
-    } else { return; }
+    } else { return false; }
     let pic = es.imgs[id];
     // Leave a picture that is in sRGB, or nearly, as it is.
     var same = true;
     for i in 9 { if abs_f(m[i] - (if i % 4 == 0 { 1.0 } else { 0.0 })) > 0.003 { same = false; } }
     for i in 256 { if abs_i(wide_coded(red[i]) - i) > 1 || abs_i(wide_coded(green[i]) - i) > 1 || abs_i(wide_coded(blue[i]) - i) > 1 { same = false; } }
-    if same { return; }
+    if same { return false; }
     var last: i64 = -1;
     var r: i64 = 0; var g: i64 = 0; var b: i64 = 0;
     // The coded value of 4096 steps of brightness, by its root.
@@ -1284,6 +1435,7 @@ fn icc_apply(es: Es&, id: i64) {
         }
         es.ipix[at] = coded[r]; es.ipix[at + 1] = coded[g]; es.ipix[at + 2] = coded[b];
     }
+    return true;
 }
 fn icc_step(v: f64) -> i64 { return if v > 0.0 { (min(1.0, sqrt(v)) * 4096.0 + 0.5) as! i64 } else { 0 }; }
 // ------------------------------------------------------------- BMP and icons
