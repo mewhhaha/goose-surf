@@ -2214,6 +2214,24 @@ fn gc_images(es: Es&) {
     }
     es.img_order.resize(live);
     es.ipix.resize(n);
+    if es.shrunk.len > 0 { shrunk_sweep(es, 0); }
+}
+// Forgets the shrunk pictures of images that are gone or have become others,
+// and those last shown before capture `oldest`.
+fn shrunk_sweep(es: Es&, oldest: i64) {
+    es.shrunk_at.clear();
+    var n: i64 = 0; var to: i64 = 0;
+    for i in es.shrunk.len {
+        var k = es.shrunk[i];
+        if k.turn < oldest || es.imgs[k.key >> 32].serial != k.serial { continue; }
+        if k.at != to { es.shrunk_px[to..to + k.room].copy_from(es.shrunk_px[k.at..k.at + k.room]); k.at = to; }
+        to += k.room;
+        es.shrunk[n] = k;
+        es.shrunk_at.insert(k.key, n);
+        n += 1;
+    }
+    es.shrunk.resize(n);
+    es.shrunk_px.resize(to);
 }
 // Most commands generate only transient code. Trim that suffix without
 // moving any live data. Pack older gaps only when enough scripts build up.

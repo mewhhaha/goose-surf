@@ -1605,6 +1605,14 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/data-pictures.mjs
           KS_HOST=out/ks-serve timeout 60s node test/data-pictures.mjs
+      - &shrunk_pictures
+        name: Check pictures shown smaller than they are on both hosts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/shrunk-pictures.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/shrunk-pictures.mjs
       - &layout
         name: Check layout fixes against pinned Chromium and fresh rendering
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -2430,6 +2438,14 @@ jobs:
         run: |
           KS_HOST= timeout 90s node test/canvas-shortcuts.mjs
           KS_HOST=out/ks-serve timeout 90s node test/canvas-shortcuts.mjs
+      - &enlarged_canvas
+        name: Check canvases on screens of a higher density on both hosts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/enlarged-canvas.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/enlarged-canvas.mjs
       - &canvas_drawing
         name: Check circles, blurred shadows and letters on canvases on both hosts
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -2731,6 +2747,7 @@ jobs:
       - *timer_clock
       - *idle_input
       - *data_pictures
+      - *shrunk_pictures
       - *layout
       - *grid_placement
       - *gradients
@@ -2850,6 +2867,7 @@ jobs:
       - *playwright_frames
       - *tab_stops
       - *canvas_shortcuts
+      - *enlarged_canvas
       - *canvas_drawing
       - *canvas_extremes
       - *report_attempt
