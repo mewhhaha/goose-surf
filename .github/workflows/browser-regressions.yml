@@ -193,6 +193,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/svg-layers.mjs
           KS_HOST=out/ks-serve timeout 60s node test/svg-layers.mjs
+      - &repeated_svg
+        name: Check where the tiles of repeated SVG backgrounds start on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/repeated-svg.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/repeated-svg.mjs
       - &attribute_places
         name: Check attribute reuse after collection on both hosts
         env:
@@ -2363,6 +2370,7 @@ jobs:
       - *adopted_sheets
       - *scene_stream
       - *svg_layers
+      - *repeated_svg
       - *attribute_places
       - *animation_frames
       - *startup
