@@ -54,12 +54,20 @@ fn read_asset(path: const u8[:], out: u8[>..]&) -> bool {
     name.append(path);
     name.append(".lz4");
     var data: u8[>..] = [];
-    if !ks_linux::read_file_raw(name[..], data) || data.len < 5 { return false; }
+    if !ks_linux::read_file_raw(name[..], data) || data.len < 5 {
+        if data.len >= 4096 { let _ = ks_linux::ksl_discard(data[..]); }
+        return false;
+    }
     let n = binary::u32le(data[..], 0) as i64;
-    if n > 16777216 { return false; }
+    if n > 16777216 {
+        if data.len >= 4096 { let _ = ks_linux::ksl_discard(data[..]); }
+        return false;
+    }
     let at = out.len;
     out.resize(at + n, 0);
-    if asset_block(data[4..], out[at..]) { return true; }
+    let ok = asset_block(data[4..], out[at..]);
+    if data.len >= 4096 { let _ = ks_linux::ksl_discard(data[..]); }
+    if ok { return true; }
     out.resize(at);
     return false;
 }

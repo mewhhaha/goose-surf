@@ -523,6 +523,19 @@ fn body_cache_clear_unpinned() {
     body_cache_cursor = 0;
 }
 
+fn release_idle_pool() {
+    if host_pool.items.len == 0 {
+        host_pool.items.push(0);
+        let _ = ks_linux::ksl_release_u8(host_pool.items[0..], 2147483648 - 16777216);
+        host_pool.items.pop();
+    } else {
+        let room = 2147483648 - 16777216 - host_pool.items.len;
+        if room > 4096 {
+            let _ = ks_linux::ksl_release_u8(host_pool.items[host_pool.items.len - 1..], room);
+        }
+    }
+}
+
 fn body_cache_clear_all() {
     for i in body_cache_hi {
         if body_cache[i].buf.off >= 0 { pbuf_free_large(body_cache[i].buf); }
@@ -537,6 +550,7 @@ fn body_cache_clear_all() {
     body_cache_cursor = 0;
     body_free_top = 0;
     body_cache_hi = 0;
+    release_idle_pool();
 }
 
 fn body_raw_hash(s: const u8[:], cmode: i64) -> u64 {
@@ -1924,7 +1938,7 @@ fn page_message_pool(idx: i64, off: i64, nl: i64) {
                         let id_len = sep - 6;
                         id_buf[..id_len].copy_from(line[6..sep]);
                         pbuf_reserve(pages[idx].reply, payload_len);
-                        let src_off = pages[idx].in_buf.off + sep + pfx_len;
+                        let src_off = off + sep + pfx_len;
                         let dst_off = pages[idx].reply.off;
                         host_pool.items[dst_off..dst_off + payload_len].copy_from(host_pool.items[src_off..src_off + payload_len]);
                         pages[idx].reply.len = payload_len;

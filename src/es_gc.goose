@@ -22,7 +22,7 @@ fn gc_budget(es: Es&) {
     // New objects take free places first, and those are no reason to let the
     // store grow: with them counted as used it would double again and again.
     let kept = max(0, used - es.gc_holes);
-    let slack = if es.gc_host { max(524288, kept * 2) } else if kept >= 196608 { kept * 2 } else { max(65536, kept) };
+    let slack = if es.gc_host { max(65536, kept * 2) } else if kept >= 196608 { kept * 2 } else { max(65536, kept) };
     es.gc_next = used + max(16384, slack - es.gc_holes);
     // Large pages can reuse object slots while allocating many small
     // properties and values. Avoid tracing the entire live graph on every
@@ -1882,6 +1882,15 @@ fn gc_sweep(es: Es&) {
     es.jit_fl_doc_prop = -1;
     es.proto_ver += 1;
     es.proto_bits.clear();
+    if es.gc_host && es.pmap_slots.len > 1024 && es.pmap_count * 6 < es.pmap_slots.len {
+        if es.pmap_count == 0 {
+            es.pmap_slots.clear();
+        } else {
+            var cap: i64 = 64;
+            while cap < es.pmap_count * 3 { cap *= 2; }
+            if cap < es.pmap_slots.len { pmap_grow(es, cap); }
+        }
+    }
     if first < n {
         // Dead objects have lost their entries. When much of the table has
         // moved, translate the remaining slots in order rather than hashing
@@ -2349,7 +2358,7 @@ fn gc_frames_due(es: const Es&) -> bool {
 }
 fn gc_idle_due(es: const Es&) -> bool {
     let used = gc_slots(es);
-    let text_limit = if es.gc_host { max(16777216, min(134217728, es.units.len / 2)) } else if es.gc_units_at >= 3145728 { max(8388608, min(16777216, es.gc_units_at * 2)) } else { 4194304 };
+    let text_limit = if es.gc_host { max(4194304, min(134217728, es.units.len / 2)) } else if es.gc_units_at >= 3145728 { max(8388608, min(16777216, es.gc_units_at * 2)) } else { 4194304 };
     let unit_slack = if es.units.len >= 4194304 { 8388608 } else { 4194304 };
     let within = !es.gc_finish && es.inline_next > 0 && !gc_frames_due(es) && text_pending(es) < text_limit && (es.gc_host || es.units.len < es.gc_units_at + unit_slack) &&
         es.bytes.len < es.gc_byte_next &&
@@ -2360,7 +2369,7 @@ fn gc_idle_due(es: const Es&) -> bool {
 }
 fn gc_idle(es: Es&) {
     let used = gc_slots(es);
-    let text_limit = if es.gc_host { max(16777216, min(134217728, es.units.len / 2)) } else if es.gc_units_at >= 3145728 { max(8388608, min(16777216, es.gc_units_at * 2)) } else { 4194304 };
+    let text_limit = if es.gc_host { max(4194304, min(134217728, es.units.len / 2)) } else if es.gc_units_at >= 3145728 { max(8388608, min(16777216, es.gc_units_at * 2)) } else { 4194304 };
     let unit_slack = if es.units.len >= 4194304 { 8388608 } else { 4194304 };
     let within = !es.gc_finish && es.inline_next > 0 && !gc_frames_due(es) && text_pending(es) < text_limit && (es.gc_host || es.units.len < es.gc_units_at + unit_slack) &&
         es.bytes.len < es.gc_byte_next &&
@@ -2599,7 +2608,7 @@ fn gc_reclaim(es: Es&) -> bool {
     // At a command boundary there is no unwinding call. Caught values
     // are already in their actual owners (bindings, promises, handles).
     es.exc = v_undef();
-    let text_limit = if es.gc_host { max(33554432, min(134217728, es.units.len / 2)) } else if es.gc_units_at >= 3145728 { max(8388608, min(16777216, es.gc_units_at * 2)) } else { 4194304 };
+    let text_limit = if es.gc_host { max(8388608, min(134217728, es.units.len / 2)) } else if es.gc_units_at >= 3145728 { max(8388608, min(16777216, es.gc_units_at * 2)) } else { 4194304 };
     let do_text = es.gc_finish || text_pending(es) >= text_limit / 2 ||
         (!es.gc_host && es.units.len >= es.gc_units_at + 2097152);
     gc_trace(es, v_undef(), do_text);
