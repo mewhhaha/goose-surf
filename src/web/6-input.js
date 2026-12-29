@@ -2465,12 +2465,10 @@ const applyCapture = (who,p,end = false) => {
 };
 // The control of the label around an element, which is :hover and :active with it.
 const labeledBy = n => { const l = n && $.closest(n, 'label'); return l && $.ns(l) === 0 ? labelControl(l) : null; };
-let hovered = null;
 const hover = (t, p) => {
   const inPicker = p?.[HIT_PICKER] || false;
-  if (hovered !== t || overPicker !== inPicker || !mouseAt.over || t && $.name(t) === 'use') $.hover(t, inPicker, labeledBy(t));
+  $.hover(t, inPicker, labeledBy(t));
   overPicker = inPicker;
-  hovered = t;
   if (p[HIT_PSEUDO]) p = { ...p, [HIT_PSEUDO]:null };
   if (!p.touched) pointerCrosses(p.who, t, p);
   if (!t || $.connected(t)) mouseCrosses(t, p);
@@ -2605,7 +2603,7 @@ let quiet = false;
 // Whether the last press was dragged from.
 let dragged = false;
 // Whether user-select keeps an element's text from being selected.
-const unselectable = e => { for (; e; e = $.kind(e) === 11 ? $.hostOf(e) : $.parent(e)) { if ($.kind(e) !== 1) continue; const v = $.style(e, 'user-select'); if (richHost(e) === e) return false; if (v === 'none') return true; if (v !== 'auto' && v !== '') return false; } return false; };
+const unselectable = e => { for (; e; e = $.kind(e) === 11 ? $.hostOf(e) : $.parent(e)) { if ($.kind(e) !== 1) continue; const v = $.style(e, 'user-select'); if ($.attr(e, 'contenteditable') !== null && richHost(e) === e) return false; if (v === 'none') return true; if (v !== 'auto' && v !== '') return false; } return false; };
 // The text nearest to a point in the box an element is in, or one around that.
 const textAt = (t, x, y, out) => {
   for (let e = t; e; e = $.kind(e) === 11 ? $.hostOf(e) : $.parent(e)) {

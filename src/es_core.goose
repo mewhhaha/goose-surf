@@ -144,6 +144,10 @@ struct Obj {
     d: i64 = -1,
     pv: u64 = PV_UNDEF,
     gc_epoch: u32 = 0,
+    // Bit n is set when no own property, copied from a seed yet or not, has a
+    // key whose last five bits are n.
+    // 0 is always safe: it only means that the properties must be searched.
+    absent: u32 = 0,
 }
 
 // A bytecode site can see the same object or many consecutive records.
@@ -1799,6 +1803,7 @@ root struct Es {
     pseudo_motion: bool = false,
     starting_rules: dictionary<i64,i64> = dictionary<i64,i64> {},
     include_starting: bool = false, matched_starting: bool = false,
+    watched_nodes: dictionary<i64,bool> = dictionary<i64,bool> {}, // what mutation observers watch
     anim_watch: dictionary<i64,i64> = dictionary<i64,i64> {}, // dynamic keyframe targets: 0 clean, 1 queued
     anim_restyle: i64[>..] = [],
     css_moving: i64[>..] = [],              // elements with an animation-name
@@ -2391,6 +2396,8 @@ root struct Es {
     jit_sp: i64 = 0,
     jit_frames: JFrame[>..] = [],
     jit_fp: i64 = 0,
+    jit_self_waits: i64 = 0, // how many entries of jit_ret_stack a nested jit_exec has to keep
+    jit_ret_kept: u64[>..] = [],
 }
 // WebAssembly, see es_wasm. Types of values are numbers: 1 i32, 2 i64, 3 f32,
 // 4 f64, 5 v128, 6 and 7 the packed i8 and i16, and 16 + 2 * heap type + (1
@@ -3633,20 +3640,20 @@ fn obj_new(es: Es&, proto: i64, cls: i64) -> i64 {
     if es.gc_free >= 0 {
         let id = es.gc_free;
         es.gc_free = es.objs[id].a;
-        es.objs[id] = Obj { proto: proto as i32, cls: cls as! i8, owner_realm: owner, gc_epoch: es.gc_epoch };
+        es.objs[id] = Obj { proto: proto as i32, cls: cls as! i8, owner_realm: owner, gc_epoch: es.gc_epoch, absent: NO_KEYS };
         return id;
     }
     if es.jit_live_objs >= 0 {
         let id = es.jit_live_objs;
         if id < es.objs.len {
             es.jit_live_objs = id + 1;
-            es.objs[id] = Obj { proto: proto as i32, cls: cls as! i8, owner_realm: owner, gc_epoch: es.gc_epoch };
+            es.objs[id] = Obj { proto: proto as i32, cls: cls as! i8, owner_realm: owner, gc_epoch: es.gc_epoch, absent: NO_KEYS };
             return id;
         }
         es.jit_live_objs = -1;
     }
     let id = es.objs.len;
-    es.objs.push(Obj { proto: proto as i32, cls: cls as! i8, owner_realm: owner, gc_epoch: es.gc_epoch });
+    es.objs.push(Obj { proto: proto as i32, cls: cls as! i8, owner_realm: owner, gc_epoch: es.gc_epoch, absent: NO_KEYS });
     return id;
 }
 fn plain_obj(es: Es&) -> i64 { return obj_new(es, js_intrinsic(es, P_OBJECT), OC_PLAIN); }
@@ -3884,7 +3891,13 @@ fn pmap_base_add(es: Es&, slot: PMapSlot) {
 }
 fn pmap_freeze(es: Es&) {
     jit_flush_spares(es);
-    if es.pmap_count == 0 || es.base_pmap.len > 0 { return; }
+    if es.base_pmap.len > 0 { return; }
+    // An index made later would be private to each window.
+    for i in es.objs.len {
+        let o = es.objs[i];
+        if o.cls >= 0 && o.count > SMALL_PROPS && !o.indexed && o.shape == -1 { pmap_detach(es, i); }
+    }
+    if es.pmap_count == 0 { return; }
     pmap_base_init(es, es.pmap_count);
     for i in es.pmap_slots.len {
         let s = es.pmap_slots[i];
@@ -4325,11 +4338,21 @@ fn seed_materialize_all_props(es: Es&, obj: i64) {
 }
 
 // Small objects already have an ordered list. Avoid allocating a second
-// index for each short-lived descriptor, result or function. Once promoted,
-// keep the index even after deletions so repeated edits never rebuild it.
+// index for each short-lived descriptor, result or function. A larger one gets
+// its index when a search first goes past SMALL_PROPS properties, since many
+// are only made and read in order. Once promoted, keep the index even after
+// deletions so repeated edits never rebuild it.
 // shape == -2 marks a pre-fork indexed object backed by read-only base_pmap.
 const SMALL_PROPS: i64 = 24;
-fn own_prop(es: Es&, obj: i64, key: i64) -> i64 {
+const BUILT_PROPS: i64 = 64; // the same while properties are written, as a literal does
+const NO_KEYS: u32 = 0xFFFFFFFF;
+fn key_bit(key: i64) -> u32 { return (1 as u32) << ((key & 31) as! u32); }
+fn own_prop(es: Es&, obj: i64, key: i64) -> i64 { return find_prop(es, obj, key, SMALL_PROPS); }
+// Looks through the first "small" properties one by one. If the object has
+// more, it gets an index for this and all later searches.
+fn find_prop(es: Es&, obj: i64, key: i64, small: i64) -> i64 {
+    // A method is absent on nearly every object it is called on.
+    if (es.objs[obj].absent & key_bit(key)) != 0 { return -1; }
     var hit: i64 = -1;
     if !es.objs[obj].indexed {
         let sh = es.objs[obj].shape;
@@ -4344,16 +4367,23 @@ fn own_prop(es: Es&, obj: i64, key: i64) -> i64 {
         let first: i64 = es.objs[obj].first;
         if first >= 0 {
             let last: i64 = es.objs[obj].last;
+            let large = (es.objs[obj].count as i64) > small;
             if last - first + 1 == (es.objs[obj].count as i64) {
-                for p in first..last + 1 {
+                let end = if large { first + small } else { last + 1 };
+                for p in first..end {
                     if es.props[p].key == key { return p; }
                 }
             } else {
                 var p: i64 = first;
-                while p >= 0 {
+                while p >= 0 && !large {
                     if es.props[p].key == key { return p; }
                     p = es.props[p].next;
                 }
+            }
+            if large {
+                pmap_detach(es, obj);
+                hit = pmap_get(es, pkey(obj, key));
+                if hit >= 0 { return hit; }
             }
         }
     } else {
@@ -4428,8 +4458,11 @@ recursive fn cached_proto_walk(es: Es&, at: i64, start_proto: i64, key: i64) -> 
         depth += 1;
         if depth > 64 { return -2; }
     }
-    return -2;
+    es.proto_ic[at] = ProtoCache { ver: lookup_ver(es), proto: start_proto as i32, key: key as i32 };
+    return -1;
 }
+// -1 when none of them has the property, -2 when that has to be found out
+// without the cache.
 fn cached_proto_prop(es: Es&, site: i64, start_proto: i64, key: i64) -> i64 {
     if start_proto < 0 { return -2; }
     let at = site & (PROTO_SITES - 1);
@@ -4437,7 +4470,8 @@ fn cached_proto_prop(es: Es&, site: i64, start_proto: i64, key: i64) -> i64 {
         if es.proto_ic[at].ver == lookup_ver(es) && es.proto_ic[at].proto == start_proto && es.proto_ic[at].key == key {
             let h: i64 = es.proto_ic[at].holder;
             let p: i64 = es.proto_ic[at].prop;
-            if h >= 0 && es.objs[h].count > 0 && p >= es.objs[h].first && p <= es.objs[h].last {
+            if h < 0 { return -1; }
+            if es.objs[h].count > 0 && p >= es.objs[h].first && p <= es.objs[h].last {
                 return p;
             }
         }
@@ -4461,10 +4495,11 @@ fn add_prop(es: Es&, obj: i64, key: i64, v: Val, flags: i64) -> i64 {
     if last >= 0 { es.props[last].next = id; } else { es.objs[obj].first = id; }
     es.objs[obj].last = id;
     es.objs[obj].count += 1;
+    es.objs[obj].absent = es.objs[obj].absent & ~key_bit(key);
     if es.prop_before.len > 0 { note_previous(es, id as i64, last as i64); }
     if es.objs[obj].indexed {
         pmap_insert(es, pkey(obj, key), id);
-    } else if es.objs[obj].count > SMALL_PROPS || es.objs[obj].shape != -1 {
+    } else if es.objs[obj].shape != -1 {
         pmap_detach(es, obj);
     }
     return id;
@@ -4538,7 +4573,7 @@ fn put_prop(es: Es&, obj: i64, key: i64, v: Val, flags: i64) {
     put_own_prop(es, obj, key, v, flags);
 }
 fn put_own_prop(es: Es&, obj: i64, key: i64, v: Val, flags: i64) {
-    let p = own_prop(es, obj, key);
+    let p = find_prop(es, obj, key, BUILT_PROPS);
     if p >= 0 {
         proto_touch(es, obj);
         clear_access(es, p);
