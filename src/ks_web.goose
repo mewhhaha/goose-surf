@@ -708,6 +708,7 @@ fn web_init(es: Es&) {
     web_fn(es, o, "clone", 1419);
     web_fn(es, o, "contains", 1420);
     web_fn(es, o, "order", 1421);
+    web_fn(es, o, "index", 1746);
     web_fn(es, o, "html", 1422);
     web_fn(es, o, "parse", 1423);
     web_fn(es, o, "query", 1424);
@@ -2486,6 +2487,14 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
             p = item.next;
         }
         return v_undef(), true;
+    }
+    if id == 1746 { // index(n): how many siblings come before it
+        let n = node_of(es, a0);
+        if n < 0 { throw_type(es, "Illegal invocation"); return v_undef(), false; }
+        var before: i64 = 0;
+        var c = es.nodes[n].prev;
+        while c >= 0 { before += 1; c = es.nodes[c].prev; }
+        return v_int(before), true;
     }
     if id == 1631 {
         let n = node_of(es, a0);
