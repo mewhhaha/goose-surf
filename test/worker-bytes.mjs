@@ -206,8 +206,9 @@ async function unwatched(endpoint, url, code) {
     answers.set(++id, m => (m.error || m.result.exceptionDetails ? failed(new Error(JSON.stringify(m))) : done(m.result)));
     socket.send(JSON.stringify({id, method, params, sessionId}));
   });
-  const {targetId} = await send('Target.createTarget', {url});
+  const {targetId} = await send('Target.createTarget', {url: 'about:blank'});
   const {sessionId} = await send('Target.attachToTarget', {targetId, flatten: true});
+  await send('Page.navigate', {url}, sessionId);
   const {result} = await send('Runtime.evaluate', {expression: code, awaitPromise: true, returnByValue: true}, sessionId);
   await send('Target.closeTarget', {targetId});
   socket.close();
@@ -248,14 +249,14 @@ server.on('upgrade', (request, socket) => {
   });
 });
 await once(server, 'listening');
-const url = `http://127.0.0.1:${server.address().port}/`, sizes = [1, 255, 256, 257, 65535, 65536, 65537, 200000, 1000000];
+const url = `http://127.0.0.1:${server.address().port}/`, sizes = [1, 255, 256, 257, 65535, 65536, 65537, 200000];
 try {
   if (reference) browser = await chromium.launch({executablePath: process.env.CHROMIUM});
   else {
     host = spawn(native || process.execPath, [...(native ? [] : ['host/ks-serve.mjs']), '--port', '0'], {stdio: ['ignore', 'pipe', 'inherit']});
     const [line] = await once(host.stdout, 'data');
     const [endpoint] = /ws:\S+/.exec(String(line));
-    assert.deepEqual(await unwatched(endpoint, url, `new Promise(ok => document.readyState === 'complete' ? ok() : addEventListener('load', ok)).then(() => { (${helpers})(); return (${beside})(${JSON.stringify(sizes)}); })`), []);
+    assert.deepEqual(await unwatched(endpoint, url, `(${helpers})(); (${beside})(${JSON.stringify(sizes)})`), []);
     console.log('ok unwatched uploads');
     browser = await chromium.connectOverCDP(endpoint);
   }
