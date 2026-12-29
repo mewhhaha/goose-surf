@@ -1885,6 +1885,14 @@ jobs:
         run: |
           set -o pipefail
           timeout 100s node test/listbox-comparison.mjs examples/node_modules/playwright-core "$CHROMIUM" --measure-paint | tee out/pr-wpt/listboxes.log
+      - &rich_text_edits
+        name: Check replacing and pasting the blocks of an editor on both hosts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/rich-text-edits.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/rich-text-edits.mjs
       - &editor_text
         name: Check long texts in editors and ranges on both hosts
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -2841,6 +2849,7 @@ jobs:
       - *control_watchers
       - *decorations
       - *sheet_rules
+      - *rich_text_edits
       - *retained
       - *editor_text
       - *word_steps
