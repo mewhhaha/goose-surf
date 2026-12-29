@@ -1249,6 +1249,9 @@ struct Img {
     serial: i64 = 0, written: i64 = 0, dirty_start: i64 = 0, dirty_end: i64 = 0,
     previous_write: i64 = 0, write_y0: i64 = 0, write_y1: i64 = 0,
 }
+// An SVG image as it was painted, all that its pixels depend on, and whether
+// it was used since the last time that room was made. next is another of its node.
+struct KeptDrawing { node: i64, key: f64[13], at: i64, bytes: i64, next: i64, used: bool = false }
 struct GImg { at: i64, w: i64, h: i64, left: i64, top: i64 }
 struct GStop { p: f64, c: i64, color: i64 = -1, power: f64 = 1.0 }
 struct OpenI { box: i64, x: f64, shift: f64, cont: bool = false }
@@ -2260,6 +2263,9 @@ root struct Es {
     svg_foreign_depth: i64 = 0,
     svg_arc_joins: i64[>..] = [],
     svg_images: i64[>..] = [],
+    // The pixels of SVG images that were painted, and whether the one being
+    // painted shows something that can change without it.
+    drawn: KeptDrawing[>..] = [], drawn_of: dictionary<i64, i64> = dictionary<i64, i64> {}, drawn_rgba: u8[>..] = [], drawn_loose: bool = false,
     sheet_base: dictionary<i64, i64> = dictionary<i64, i64> {},
     sheet_parts: SheetParts[>..] = [], // style sheets whose rules are not joined yet
     sheet_sources: dictionary<i64, CssSourceRange> = dictionary<i64, CssSourceRange> {},

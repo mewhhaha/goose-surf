@@ -832,6 +832,7 @@ fn css_resource(es: Es&, lo: i64, hi: i64, filter: i64, source: i64) -> i64 {
         let c = es.cssi[hit];
         if c.doc == es.doc && c.filter == filter && c.source == source && (id >= 0 || str_units(es, c.url) == es.units[lo..hi]) {
             es.cssi[hit].used = true;
+            if c.how == 2 { es.drawn_loose = true; }
             return hit;
         }
         hit = c.next;
