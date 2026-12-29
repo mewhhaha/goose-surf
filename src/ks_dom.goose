@@ -1109,6 +1109,12 @@ recursive fn detach_styles(es: Es&, root: i64, motion: bool) {
         n = node_next(es, n, root);
     }
 }
+// What the pointer is on goes with n: until it moves again, it is on parent. So the
+// elements around stay :hover, and what takes the place of n has only itself styled.
+fn hover_leave(es: Es&, n: i64, parent: i64) {
+    if es.hover_end != -1 || es.hover_also >= 0 || es.nodes[parent].kind != NK_ELEMENT || nd_shadow(es, parent) >= 0 { return; }
+    if node_contains(es, n, es.hover) && node_connected(es, parent) { es.hover = parent; }
+}
 fn node_detach(es: Es&, n: i64) {
     let d = es.nodes[n];
     if d.parent < 0 { return; }
@@ -1133,6 +1139,7 @@ fn node_detach(es: Es&, n: i64) {
         detach_styles(es, n, es.css_motion && es.css_slot.count > 0);
     }
     if d.prev >= 0 { es.nodes[d.prev].next = d.next; } else { es.nodes[d.parent].first = d.next; }
+    if es.hover >= 0 { hover_leave(es, n, d.parent); }
     if d.next >= 0 { es.nodes[d.next].prev = d.prev; } else { es.nodes[d.parent].last = d.prev; }
     es.nodes[d.parent].child_ver += 1;
     es.nodes[n].parent = -1;

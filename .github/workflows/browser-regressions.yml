@@ -1942,6 +1942,14 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/fragment-ranges.mjs
           KS_HOST=out/ks-serve timeout 60s node test/fragment-ranges.mjs
+      - &hover_leaves
+        name: Check what is hovered after the element under the pointer goes on both hosts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/hover-leaves.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/hover-leaves.mjs
       - &counters
         name: Verify the complete original list-counter selection
         if: ${{ !cancelled() && steps.wpt.outcome == 'success' }}
@@ -2960,6 +2968,7 @@ jobs:
       - *word_steps
       - *selection_steps
       - *fragment_ranges
+      - *hover_leaves
       - *shell_setup
       - *smooth_steps
       - *style_writes
