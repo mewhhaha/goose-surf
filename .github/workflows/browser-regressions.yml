@@ -273,6 +273,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/svg-file-text.mjs
           KS_HOST=out/ks-serve timeout 60s node test/svg-file-text.mjs
+      - &svg_file_names
+        name: Check SVG images with other characters and prefixes on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/svg-file-names.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/svg-file-names.mjs
       - &kept_drawings
         name: Check the kept pixels of SVG files on both hosts
         env:
@@ -2835,6 +2842,7 @@ jobs:
       - *scene_stream
       - *svg_layers
       - *svg_file_text
+      - *svg_file_names
       - *kept_drawings
       - *repeated_svg
       - *attribute_places
