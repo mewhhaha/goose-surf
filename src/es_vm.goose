@@ -3759,7 +3759,7 @@ recursive fn exec_cold_op(es: Es&, op: i64, fi: i64, pc_in: i64, env: i64, code_
                 }
                 es.global_lex.insert(lk, slot);
                 es.proto_ver += 1;
-                if own_prop(es, realm_global(es, world), name) >= 0 { es.kept_any = true; } // a page's `let Map`
+                if own_prop(es, realm_global(es, world), name) >= 0 { jit_on_kept(es); } // a page's `let Map`
             }
         },
         OP_DEL_VAR => {

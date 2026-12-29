@@ -1,6 +1,6 @@
 // A page that changes built-ins: compiled code does what Node does, whenever the
-// change comes, and the engine's own scripts do not notice. KS_HOST names a
-// native host; without it the Node host runs.
+// change comes, the engine's own scripts do not notice, and loops cost no more
+// than before. KS_HOST names a native host; without it the Node host runs.
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
@@ -128,6 +128,22 @@ try {
   for (const name of Object.keys(wanted)) assert.deepEqual(got[name], wanted[name], name);
   for (const place of ['name', 'key']) assert.equal(await (await open()).evaluate(seenByPage, place), 'max', place);
   assert.deepEqual(await (await open()).evaluate(elements), [14000, 20000, 14000]);
+
+  const {before, after} = await (await open()).evaluate(() => {
+    const source = '(ab + 12) * x + '.repeat(700);
+    const letter = c => c >= 'a' && c <= 'z';
+    const scan = p => { let words = 0; while (p.at < p.source.length) { if (letter(p.source[p.at])) words++; p.at++; } return words; };
+    const time = () => {
+      let least = Infinity;
+      for (let i = 0; i < 20; i++) { const t = performance.now(); scan({source, at: 0}); least = Math.min(least, performance.now() - t); }
+      return least;
+    };
+    const before = time(), log = console.log;
+    console.log = (...a) => log(...a);
+    return {before, after: time()};
+  });
+  console.log(`A scanner takes ${before.toFixed(2)} ms, and ${after.toFixed(2)} ms once console.log is changed`);
+  assert(after < before * 3 + 0.5, 'a changed built-in slows compiled loops down');
   await browser.close();
   console.log('ok');
 } finally {
