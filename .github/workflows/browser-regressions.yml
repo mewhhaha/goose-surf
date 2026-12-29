@@ -441,6 +441,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/fragment-ranges.mjs
           KS_HOST=out/ks-serve timeout 60s node test/fragment-ranges.mjs
+      - &animation_effect_changes
+        name: Check animations whose effect or target changes on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/animation-effect-changes.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/animation-effect-changes.mjs
       - &startup
         name: Compare debugger target startup on both Goose hosts
         run: |
@@ -3129,6 +3136,7 @@ jobs:
       - *isolated_members
       - *hover_leaves
       - *fragment_ranges
+      - *animation_effect_changes
       - *startup
       - *input_labels
       - *launchers
