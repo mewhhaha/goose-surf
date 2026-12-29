@@ -1219,6 +1219,8 @@ K.enterWorker = o => {
   delete G.location;
   K.setWorkerLocation = setWorkerLocation;
   setWorkerLocation(K.url);
+  // WorkerLocation.prototype and self.origin can be replaced by worker code.
+  K.originRecord = originRecord(o.origin);
   delete G.origin;
   Object.defineProperty(WorkerGlobalScope.prototype, 'origin', {
     get() { checkGlobal(this); return o.origin; },
@@ -1288,7 +1290,9 @@ K.workerMessage = data => {
   else if (!K.workerClosing) {
     if (K.inSharedWorker) {
       const {ports} = deserialize(unwire(data));
-      fire(G,new MessageEvent('connect',{ports,source:ports[0],origin:G.origin,data:''}));
+      const event = new MessageEvent('connect',{ports,source:ports[0],origin:G.origin,data:''});
+      hide(event, MESSAGE_ORIGIN, K.comparisonOrigin());
+      fire(G, event);
     } else deliver(G,unwire(data));
   }
 };

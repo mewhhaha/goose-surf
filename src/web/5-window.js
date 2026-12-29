@@ -386,7 +386,7 @@ expose('postMessage', function postMessage(message, options) {
   // send time, but only a fully active target can receive the event.
   if (K.left) return;
   queueTask(() => {
-    if (!K.left && (target === '*' || target === K.originHere())) deliver(G, record, { origin, source });
+    if (!K.left && (target === '*' || target === K.originHere())) deliver(G, record, { origin, source }, false, K.comparisonOrigin());
   }, 'postMessage');
 });
 const dialog = (kind, m, d) => { K.inputHeld?.(); const from = K.now(), v = $.dialog(kind, m, d); K.paused?.(K.now() - from); return v; };
@@ -476,6 +476,7 @@ const otherWindow = (id, url, w) => {
     postMessage: { value(message, options) {
       const [target, transfer] = postArgs(arguments);
       const payload = { data: wire(serialize(message, transfer, "'postMessage' on 'Window'")), origin: K.originHere(), targetOrigin: target };
+      if (payload.origin === 'null') payload.opaqueId = K.comparisonOrigin().key;
       const sender = inside && K.nestedSender(id, $.incumbent());
       const send = () => sender ? sender.messageParent(payload) : tell('message', payload);
       if (K.leaving) send();
@@ -610,11 +611,13 @@ K.windowEvent = m => {
   else if (m.type === 'message' && (m.targetOrigin === '*' || m.targetOrigin === K.originHere())) {
     const ev = { origin: m.origin, source: m.from ? windowNamed(m.from) : null };
     queueTask(() => {
-      const record = unwire(m.data);
+      const record = unwire(m.data), sender = originRecord(m.origin, m.opaqueId);
       // A module is tied to its agent cluster, even inside another object.
       if (m.differentCluster && record.list.some(e => e[0] === 'X' && e[1] === 'WasmModule')) {
-        fire(G, new MessageEvent('messageerror', ev));
-      } else deliver(G, record, ev);
+        const error = new MessageEvent('messageerror', ev);
+        hide(error, MESSAGE_ORIGIN, sender);
+        fire(G, error);
+      } else deliver(G, record, ev, false, sender);
     }, 'postMessage');
   }
 };
@@ -3268,6 +3271,7 @@ K.start = (url, html, o) => {
   originTicks = $.clockTicks() - Math.round(ago * 10);
   hide(document, KEEPER, K); K.url = fragmentURL(url); K.origin = Math.floor(Date.now() - ago); K.sandbox = o.sandbox || null;
   if (K.sandbox && embedder) (treeState.sandboxed ??= new WeakMap()).set(G, K);
+  K.originRecord = null;
   K.base = o.base;
   // Blank and srcdoc documents inherit the creator's live origin.
   // Assigning document.domain must not change the network/storage origin.

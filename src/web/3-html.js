@@ -272,6 +272,19 @@ tokens(G.HTMLLinkElement, 'sizes', 'sizes');
 const A = el('HTMLAnchorElement', 'a', 'href:u target download rel hreflang type ping:v', { get text() { return $.text(this); }, set text(v) { this.textContent = v; }, toString() { return linkText(this, 'a'); }});
 tokens(A, 'relList', 'rel', ['noreferrer', 'noopener', 'opener']);
 Object.defineProperty(MathMLElement.prototype, 'relList', { get() { return $.name(this) === 'a' ? cached(this, 'relList', () => tokenList(this, 'rel', ['noreferrer', 'noopener', 'opener'])) : undefined; }, set(v) { this.setAttribute('rel', str(v)); }, configurable: true, enumerable: true });
+Object.defineProperty(MathMLElement.prototype, 'href', {
+  get() {
+    if ($.name(this) !== 'a') return undefined;
+    const href = $.attr(this, 'href');
+    if (href === null) return '';
+    return resolved(href, this) ?? href;
+  },
+  set(v) {
+    if ($.name(this) === 'a') this.setAttribute('href', usv(v));
+    else Object.defineProperty(this, 'href', {value:v, writable:true, enumerable:true, configurable:true});
+  },
+  configurable:true, enumerable:true,
+});
 tokens(G.HTMLAreaElement, 'relList', 'rel', ['noreferrer', 'noopener', 'opener']);
 
 // ------------------------------------------------------------- document
