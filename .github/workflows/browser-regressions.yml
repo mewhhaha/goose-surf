@@ -227,6 +227,13 @@ jobs:
         run: |
           npm ci --prefix test/launchers --ignore-scripts --no-audit --no-fund
           timeout 100s node test/launchers/run.mjs
+      - &network_lists
+        name: Check pieces of answers, headers and many cache entries on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/network-lists.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/network-lists.mjs
 
       - &wpt
         name: Check out pinned Web Platform Tests
@@ -2263,6 +2270,7 @@ jobs:
       - *startup
       - *input_labels
       - *launchers
+      - *network_lists
       - *lato
       - *lazy_patterns
       - *counters
