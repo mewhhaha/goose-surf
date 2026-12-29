@@ -214,6 +214,13 @@ jobs:
           KS_HOST= node test/playwright-features.mjs pinnedSelectionDecoration decorationSkipSpacesModes pinnedEmphasisRuby editingListCommandValues editingCommandArgumentComparison editingBlockFormatStateComparison textControlCommandHistory editingMixedCommandsComparison || rc=1
           KS_HOST=out/ks-serve node test/playwright-features.mjs pinnedSelectionDecoration decorationSkipSpacesModes pinnedEmphasisRuby editingListCommandValues editingCommandArgumentComparison editingBlockFormatStateComparison textControlCommandHistory editingMixedCommandsComparison || rc=1
           exit "$rc"
+      - &lazy_patterns
+        name: Check lazy regular expressions and their growth on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 30s node test/lazy-patterns.mjs
+          KS_HOST=out/ks-serve timeout 30s node test/lazy-patterns.mjs
       - &upstream
         name: Check out the pinned WPT runner
         id: wpt_runner
@@ -2194,6 +2201,7 @@ jobs:
       - *input_labels
       - *launchers
       - *lato
+      - *lazy_patterns
       - *counters
       - *control_watchers
       - *decorations
