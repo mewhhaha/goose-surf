@@ -30,6 +30,14 @@ fn keep_note(es: Es&, n: i64, deep: bool = false) {
     if es.keep_notes.len > 4096 { es.kept_ver = -2; return; }
     es.keep_notes.push(KeepNote { node: n, deep: deep });
 }
+// Node n is new. It may have the place of one that is gone.
+fn keep_listed(es: Es&, n: i64) {
+    if es.kept_full { return; }
+    // Twice, it would be compared with what it is itself. Places that are new to the notes aren't compared.
+    if n < es.kept.len { if es.kept[n].listed { return; } es.kept[n].listed = true; }
+    if es.kept_list.len > es.nodes.len * 2 + 1024 { es.kept_full = true; es.kept_list.clear(); return; }
+    es.kept_list.push(n as i32);
+}
 // The newest version of the document is no different, but for styles.
 fn keep_known(es: Es&) { if es.kept_ver == es.dom_ver - 1 { es.kept_ver = es.dom_ver; } }
 // Nothing on the page goes by more than its own box, for now.
@@ -52,7 +60,7 @@ fn keep_worn(es: const Es&) -> bool {
 }
 // Can this layout keep anything? Then it knows what has changed.
 fn keep_begin(es: Es&) -> bool {
-    let can = es.kept_ok && es.kept_ver == es.dom_ver && es.layout_ver >= 0 && es.kept_doc == es.doc && es.kept_shown == es.shown &&
+    let can = es.kept_ok && !es.kept_full && es.kept_ver == es.dom_ver && es.layout_ver >= 0 && es.kept_doc == es.doc && es.kept_shown == es.shown &&
         es.kept_vw == es.vw && es.kept_vh == es.vh && es.root_box >= 0 && keep_fits(es) && !keep_worn(es);
     es.keeping = false;
     es.kept_ok = false;
@@ -63,14 +71,15 @@ fn keep_begin(es: Es&) -> bool {
     es.kept.resize(es.nodes.len, KeptNode {});
     es.svg_has_foreign = false; es.svg_has_blend = false;
     let restyled = es.restyled;
-    for n in es.nodes.len {
+    for i in es.kept_list.len {
+        let n: i64 = es.kept_list[i];
         if !restyled && n < had && node_plain(es.nodes[n], es.kept[n]) { continue; }
         svg_look(es, n);
         let k = es.kept[n];
         let st = es.nodes[n].style;
         let same = n < had && (if es.restyled { style_same(es, k.style, st) } else { st == k.style });
         if same && es.nodes[n].data == k.data && es.nodes[n].child_ver == k.kids { if st != k.style { es.kept[n].style = st; } continue; }
-        es.kept[n].style = st; es.kept[n].data = es.nodes[n].data; es.kept[n].kids = es.nodes[n].child_ver;
+        es.kept[n].style = st; es.kept[n].data = es.nodes[n].data; es.kept[n].kids = es.nodes[n].child_ver; es.kept[n].listed = true;
         if n >= had || es.nodes[n].kind == 0 { continue; }
         keep_mark(es, n, if same { DIRT_OWN } else { style_reach(es, k.style, st) });
     }
@@ -96,10 +105,14 @@ fn keep_fresh(es: Es&) {
     es.svg_has_foreign = false; es.svg_has_blend = false;
     es.keep_dirty.clear();
     es.kept.resize(es.nodes.len, KeptNode {});
+    es.kept_list.clear();
+    es.kept_full = false;
     for n in es.nodes.len {
+        if es.nodes[n].kind == 0 { es.kept[n] = KeptNode {}; continue; }
+        es.kept_list.push(n as i32);
         es.nodes[n].box = -1;
         svg_look(es, n);
-        es.kept[n] = KeptNode { style: es.nodes[n].style, data: es.nodes[n].data, kids: es.nodes[n].child_ver };
+        es.kept[n] = KeptNode { style: es.nodes[n].style, data: es.nodes[n].data, kids: es.nodes[n].child_ver, listed: true };
     }
 }
 fn svg_look(es: Es&, n: i64) {
@@ -359,7 +372,8 @@ fn keep_sweep(es: Es&) -> bool {
     es.keep_live.resize(es.boxes.len, false);
     let pseudo = es.pseudo_boxes.count > 0;
     es.pseudo_boxes.clear();
-    keep_reach(es, es.root_box, pseudo);
+    // Room for what is gone is only worth its place while much is left.
+    es.kept_boxes = min(es.kept_boxes, keep_reach(es, es.root_box, pseudo));
     for b in es.keep_from {
         if es.keep_live[b] { continue; }
         // Text that makes no line has a box beside the tree.
@@ -396,11 +410,13 @@ fn keep_not(es: Es&) {
     es.keep_rest = 16;
     es.layout_ver = -1;
 }
-recursive fn keep_reach(es: Es&, b: i64, pseudo: bool) {
+recursive fn keep_reach(es: Es&, b: i64, pseudo: bool) -> i64 {
     es.keep_live[b] = true;
     if pseudo { keep_pseudo(es, b); }
+    var count = 1;
     var c: i64 = es.boxes[b].first;
-    while c >= 0 { keep_reach(es, c, pseudo); c = es.boxes[c].next; }
+    while c >= 0 { count += keep_reach(es, c, pseudo); c = es.boxes[c].next; }
+    return count;
 }
 // The boxes of pseudo-elements are found by their style, which can have another
 // number now, or be that of a box that is gone.
@@ -443,7 +459,7 @@ fn keep_end(es: Es&) {
     es.kept_ok = es.storing && keep_fits(es) && !es.keep_cols;
     // Something here, such as ruby, showed only while it was laid out. It will next time too.
     if es.storing && !es.kept_ok { es.keep_rest = 4; }
-    if !es.kept_ok { es.keeping = false; return; }
+    if !es.kept_ok { es.keeping = false; es.kept_full = true; es.kept_list.clear(); return; }
     if !es.keeping {
         es.kept_boxes = es.boxes.len;
         es.kept_memos = es.lay_memos.len + es.wide_memos.len;
