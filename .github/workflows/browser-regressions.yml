@@ -322,6 +322,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/animation-frames.mjs
           KS_HOST=out/ks-serve timeout 60s node test/animation-frames.mjs
+      - &element_questions
+        name: Check what elements answer without their JavaScript on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/element-questions.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/element-questions.mjs
       - &focus_scrolled
         name: Check the focus on scrolled pages on both hosts
         env:
@@ -1969,6 +1976,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/narrow-lookups.mjs
           KS_HOST=out/ks-serve timeout 60s node test/narrow-lookups.mjs
+      - &unshown_styles
+        name: Check styles asked for in documents that are not shown on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/unshown-styles.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/unshown-styles.mjs
       - &parent_class_rules
         name: Check rules for siblings below a class on both hosts
         env:
@@ -2672,6 +2686,7 @@ jobs:
       - *dom
       - *xml_names
       - *narrow_lookups
+      - *unshown_styles
       - *parent_class_rules
       - *has_answers
       - *sibling_places
@@ -2741,6 +2756,7 @@ jobs:
       - *event_paths
       - *observed_building
       - *animation_frames
+      - *element_questions
       - *focus_scrolled
       - *has_focus_restyles
       - *fragment_ranges
