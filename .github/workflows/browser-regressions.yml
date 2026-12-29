@@ -337,6 +337,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/network-lists.mjs
           KS_HOST=out/ks-serve timeout 60s node test/network-lists.mjs
+      - &legacy_encodings
+        name: Check text in older encodings from another folder on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/legacy-encodings.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/legacy-encodings.mjs
 
       - &wpt
         name: Check out pinned Web Platform Tests
@@ -2594,6 +2601,7 @@ jobs:
       - *indexeddb_changes
       - *indexeddb_keys
       - *network_lists
+      - *legacy_encodings
       - *lato
       - *lazy_patterns
       - *long_repeats
