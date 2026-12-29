@@ -508,17 +508,7 @@ fn layout_pass(es: Es&, size_only: bool) -> bool {
     es.cnt_mark = 0;
     es.cnt_wall = 0;
     es.quote_at = 0;
-    if !es.flow_reuse {
-        es.svg_has_foreign = false; es.svg_has_blend = false;
-        for i in es.nodes.len {
-            if !keep { es.nodes[i].box = -1; }
-            if es.nodes[i].ns == 1 && es.nodes[i].kind == NK_ELEMENT {
-                if svg_is(es, i, "foreignObject") { es.svg_has_foreign = true; }
-                let st = es.nodes[i].style;
-                if st >= 0 && st < es.styles.len && s_kw(es, st, X_MIX_BLEND_MODE) != W_NORMAL { es.svg_has_blend = true; }
-            }
-        }
-    }
+    if !es.flow_reuse && !keep { keep_fresh(es); }
     let h = doc_element(es);
     es.quirks = es.doc_quirks;
     es.doc_w = es.vw;
@@ -528,6 +518,7 @@ fn layout_pass(es: Es&, size_only: bool) -> bool {
     // A non-rendered frame keeps its document and style, but has no boxes.
     if es.realms[es.shown].frame_hidden || h < 0 || es.nodes[h].style < 0 || s_kw(es, es.nodes[h].style, X_DISPLAY) == W_NONE { return !keep; }
     es.tops_shown.clear();
+    es.storing = !es.flow_reuse && keep_worth(es);
     if !es.flow_reuse { build_node(es, h, -1, es.nodes[h].style); }
     let r = es.nodes[h].box;
     if r < 0 { return !keep; }
@@ -537,7 +528,7 @@ fn layout_pass(es: Es&, size_only: bool) -> bool {
     es.root_box = r;
     let axis = document_axis(es, r);
     if keep && (!keep_sweep(es) || axis != 0) { keep_not(es); return false; }
-    es.storing = !es.flow_reuse && axis == 0 && keep_worth(es);
+    es.storing = es.storing && axis == 0 && keep_worth(es);
     es.keep_rest = max(0, es.keep_rest - 1);
     // The viewport still defines vw and vh. A stable gutter only reduces
     // the initial containing block, including for fixed descendants.
@@ -1174,9 +1165,9 @@ recursive fn build_node(es: Es&, c: i64, pb: i64, pst: i64) {
         if deep { es.keep_deep += 1; }
         build_box(es, c, pb, pst);
         if deep { es.keep_deep -= 1; }
-        keep_tell(es, c, taint, items);
+        if es.storing || es.keeping { keep_tell(es, c, taint, items); }
     }
-    keep_told(es, c);
+    if es.storing || es.keeping { keep_told(es, c); }
     if alone { es.cnt_wall = wall; es.quote_at = quotes; }
     if held {
         es.cnts.resize(es.cnt_mark);
