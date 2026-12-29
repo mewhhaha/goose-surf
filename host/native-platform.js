@@ -272,9 +272,9 @@ function fetch(url, {method, headers, signal, body, contextId, bodySourceNull, u
       } else {
         pairs = Object.entries(headers || {}).map(([k, v]) => [String(k), String(v)]);
       }
-      reqJson = JSON.stringify({url, method, contextId, bodySourceNull, headers: pairs, body: body?.toString('base64')});
+      reqJson = JSON.stringify({url, method, contextId, bodySourceNull, headers: pairs});
     }
-    const id = bridge(8, 0, reqJson);
+    const id = body ? bridge(8, 0, reqJson, body.bytes) : bridge(8, 0, reqJson);
     if (id < 0) return reject(new Error('Only loopback fixtures are supported'));
     signal.addEventListener('abort', () => bridge(9, id));
     requests.set(id, {resolve, reject});

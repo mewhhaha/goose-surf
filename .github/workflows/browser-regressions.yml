@@ -2542,6 +2542,12 @@ jobs:
         run: |
           timeout 60s node test/raw-bodies.mjs
           KS_HOST=out/ks-serve timeout 60s node test/raw-bodies.mjs
+      - &raw_uploads
+        name: Check that uploads leave the page as raw bytes
+        if: ${{ !cancelled() && steps.shell_setup.outcome == 'success' }}
+        run: |
+          timeout 120s node test/raw-uploads.mjs
+          KS_HOST=out/ks-serve timeout 120s node test/raw-uploads.mjs
       - &host_survives
         name: Check that a page's bad lines, dates and long texts leave the other pages alone on both hosts
         if: ${{ !cancelled() && steps.shell_setup.outcome == 'success' }}
@@ -2926,6 +2932,7 @@ jobs:
       - *unheard_messages
       - *download_bytes
       - *raw_bodies
+      - *raw_uploads
       - *host_survives
       - *webgl
       - *kept_nodes

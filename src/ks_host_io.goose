@@ -1681,6 +1681,7 @@ struct HostPage {
     started: bool = false,
     in_buf: PoolBuf = PoolBuf {},
     in_off: i64 = 0,
+    raw_len: i64 = 0, // of the line at in_off with the bytes behind it, once it said how many
     out_buf: PoolBuf = PoolBuf {},
     out_off: i64 = 0,
     reply: PoolBuf = PoolBuf {},
@@ -1770,7 +1771,7 @@ fn large_turn(idx: i64) -> bool {
 }
 
 fn current_page() -> i64 {
-    return if cur_ev_kind == 4 || cur_ev_kind == 8 || cur_ev_kind == 16 { find_page_idx(cur_ev_id) } else { -1 };
+    return if cur_ev_kind == 4 || cur_ev_kind == 8 || cur_ev_kind == 16 || cur_ev_kind == 21 { find_page_idx(cur_ev_id) } else { -1 };
 }
 
 // A page waits while its client can't keep up.
@@ -1795,6 +1796,7 @@ fn drop_page(idx: i64) {
     pages[idx].pid = -1;
     pages[idx].started = false;
     pages[idx].in_off = 0;
+    pages[idx].raw_len = 0;
     pages[idx].out_off = 0;
     pages[idx].string_reply = false;
     pbuf_free(pages[idx].in_buf);
@@ -1955,6 +1957,20 @@ fn page_message_pool(idx: i64, off: i64, nl: i64) {
     post_event(4, pages[idx].id, line);
 }
 
+// "#B <length> <line>": the length, or -1, and where the line starts.
+fn raw_length(line: const u8[:]) -> i64, i64 {
+    let n, digits = parse_leading_u32(line[3..min(line.len, 13)]);
+    let at = 3 + digits;
+    if digits == 0 || at >= line.len || line[at] != ' ' { return -1, 0; }
+    return n, at + 1;
+}
+
+fn page_raw_message(idx: i64, data: const u8[:]) {
+    let _n, at = raw_length(data);
+    if too_heavy(data[at..position(data, '\n')]) { page_ended(idx); return; }
+    post_event(21, pages[idx].id, data[at..]);
+}
+
 fn page_read(idx: i64) {
     loop {
         if !pages[idx].live || ev_bytes.len + replies_held >= EVENTS_HIGH { return; }
@@ -1996,13 +2012,29 @@ fn page_read(idx: i64) {
         loop {
             let b = pages[idx].in_buf;
             let off = pages[idx].in_off;
-            if b.off < 0 || scan >= b.len { break; }
+            if b.off < 0 { break; }
             let base = b.off;
+            let raw_len = pages[idx].raw_len;
+            if raw_len > 0 {
+                if b.len - off < raw_len { break; }
+                pages[idx].raw_len = 0;
+                pages[idx].in_off = off + raw_len;
+                scan = off + raw_len;
+                page_raw_message(idx, host_pool.items[base + off..base + scan]);
+                if !pages[idx].live { return; }
+                continue;
+            }
             let found = find_newline(host_pool.items[base + scan..base + b.len]);
             if found < 0 { break; }
             let nl = scan + found;
             let line_len = nl - off;
             if line_len > max_page_bytes { page_ended(idx); return; }
+            if pages[idx].started && starts_with(host_pool.items[base + off..base + nl], "#B ") {
+                let n, _at = raw_length(host_pool.items[base + off..base + nl]);
+                if n < 0 || n > max_page_bytes - line_len - 1 { page_ended(idx); return; }
+                pages[idx].raw_len = line_len + 1 + n;
+                continue;
+            }
             pages[idx].in_off = nl + 1;
             scan = nl + 1;
             if !pages[idx].started {
@@ -2955,7 +2987,10 @@ fn transport(op: i64, id: i64, data: const u8[:]) -> i64 {
         if pi >= 0 { drop_page(pi); }
         return 0;
     }
-    if op == 8 { return ks_http1::send_request_json(data); }
+    if op == 8 { // the body, if there is one, follows the line
+        let nl = position(data, '\n');
+        return if nl < 0 { ks_http1::send_request_json(data, "", false) } else { ks_http1::send_request_json(data[..nl], data[nl + 1..], true) };
+    }
     if op == 9 { return ks_http1::cancel(id); }
     if op == 22 { return ks_http1::read_more(id); }
     if op == 16 { return ks_http1::ws_open_json(data); }
