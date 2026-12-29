@@ -40,8 +40,9 @@ const DOC = $.symbol('document'), OWNER = $.symbol('owner document'), THOST = $.
 const peerRealm = t => K.realms && t && t[REALM_WIN] && t[REALM_WIN] !== G ? t[REALM_WIN] : null;
 const HOME_DOC = $.symbol('node realm document');
 const docOf = n => {
-  if ($.kind(n) === 2) { const o = n[AOWNER]; if (o) return docOf(o); return n[OWNER] || G.document; }
-  if (!K.docs && !K.realms) return G.document;
+  // K.document is what G.document returns, without the two calls of its getter.
+  if ($.kind(n) === 2) { const o = n[AOWNER]; if (o) return docOf(o); return n[OWNER] || K.document; }
+  if (!K.docs && !K.realms) return K.document;
   let inert = false;
   for (;;) {
     const r = $.root(n);
@@ -51,9 +52,17 @@ const docOf = n => {
     if (kind === 11 && r[THOST] && !r[OWNER]) { inert = true; n = r[THOST]; continue; }
     const host = kind === 11 && $.hostOf(r);
     if (host) { n = host; continue; }
-    const doc = kind === 9 ? r : r[OWNER] || (K.realms && r[HOME_DOC]) || G.document;
+    const doc = kind === 9 ? r : r[OWNER] || (K.realms && r[HOME_DOC]) || K.document;
     return inert ? K.templateOwner(doc) : doc;
   }
+};
+// Does a node's document match classes and IDs in any case? Selector methods
+// ask this on every call, and the getter of compatMode costs more than a match.
+const quirky = n => {
+  const d = docOf(n);
+  if (d !== K.document) return d.compatMode === 'BackCompat';
+  const i = d[DOC];
+  return i ? !!i.quirks : $.quirks();
 };
 const isXML = d => (d[DOC] ? !!d[DOC].xml : d === G.document ? !!K.mainXML : /^(text\/xml|application\/xml|[^;]*\+xml)$/i.test(d.contentType || ''));
 const XML_OWNER = 32768; // NS_XML_DOC, independent of :tool-form-active.
@@ -1381,8 +1390,8 @@ class Element extends Node {
     return makeShadow(this, mode, { registry, early: !this[UP] && !this[CE_UPGRADING], delegatesFocus: !!init.delegatesFocus, slotAssignment: slots, clonable: !!init.clonable, serializable: !!init.serializable, referenceTarget: init.referenceTarget === undefined || init.referenceTarget === null ? null : str(init.referenceTarget) });
   }
   get shadowRoot() { checkElementReceiver(this); if (!K.shadows && !K.realms) return null; const r = $.shadow(this, false); return r && this[SMODE] !== 'closed' ? r : null; }
-  closest(s) { if (s === undefined) needCount(1, $.argumentCount(), "'closest' on 'Element'"); const r = $.closest(this, str(s), docOf(this).compatMode === 'BackCompat'); if (r === undefined) fail('SyntaxError', `Failed to execute 'closest' on 'Element': '${s}' is not a valid selector.`); return r; }
-  matches(s) { if (s === undefined) needCount(1, $.argumentCount(), "'matches' on 'Element'"); const r = $.matches(this, str(s), docOf(this).compatMode === 'BackCompat'); if (r === undefined) fail('SyntaxError', `Failed to execute 'matches' on 'Element': '${s}' is not a valid selector.`); return r; }
+  closest(s) { if (s === undefined) needCount(1, $.argumentCount(), "'closest' on 'Element'"); const r = $.closest(this, str(s), quirky(this)); if (r === undefined) fail('SyntaxError', `Failed to execute 'closest' on 'Element': '${s}' is not a valid selector.`); return r; }
+  matches(s) { if (s === undefined) needCount(1, $.argumentCount(), "'matches' on 'Element'"); const r = $.matches(this, str(s), quirky(this)); if (r === undefined) fail('SyntaxError', `Failed to execute 'matches' on 'Element': '${s}' is not a valid selector.`); return r; }
   webkitMatchesSelector(s) { need(1, arguments, "'webkitMatchesSelector' on 'Element'"); return this.matches(s); }
   getElementsByTagName(n) { checkElementReceiver(this); if (n === undefined) needCount(1, $.argumentCount(), "'getElementsByTagName' on 'Element'"); return byTag(this, n); }
   getElementsByTagNameNS(ns, n) { checkElementReceiver(this); need(2, arguments, "'getElementsByTagNameNS' on 'Element'"); return byTagNS(this, ns, n); }
