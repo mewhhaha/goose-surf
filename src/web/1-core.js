@@ -978,7 +978,9 @@ const mutationList = queue => {
   for (const r of queue) {
     if (Object.getPrototypeOf(r.addedNodes) !== NodeList.prototype) r.addedNodes = nodeList([...r.addedNodes]);
     if (Object.getPrototypeOf(r.removedNodes) !== NodeList.prototype) r.removedNodes = nodeList([...r.removedNodes]);
-    list.push(Object.setPrototypeOf(r, MutationRecord.prototype));
+    const record = Object.create(MutationRecord.prototype);
+    hide(record, MUTATION, r);
+    list.push(record);
   }
   return list;
 };
@@ -1147,7 +1149,7 @@ class MutationObserver {
     const deliver = K.realms && $.callbackHook(cb, true) || deliverMutations;
     watches.state.set(this, {cb, deliver, regs:[], queue:[], owner:ownObservers});
   }
-  observe(node, opts) {
+  observe(node, opts = undefined) {
     need(1, arguments, "'observe' on 'MutationObserver'");
     if (!$.isNode(node)) throw new TypeError("Failed to execute 'observe' on 'MutationObserver': parameter 1 is not of type 'Node'.");
     const o = { ...(opts || {}) };
@@ -1184,7 +1186,14 @@ const watchTree = (node, touched, keeps) => {
   o.observe(node, { subtree: true, childList: true, attributes: true });
   return o;
 };
+const MUTATION = $.symbol('mutation record');
 class MutationRecord { constructor() { illegal(); } }
+for (const name of ['type', 'target', 'addedNodes', 'removedNodes', 'previousSibling', 'nextSibling', 'attributeName', 'attributeNamespace', 'oldValue']) {
+  getters(MutationRecord.prototype, { [name]() {
+    if (!this || !_hasOwn.call(this, MUTATION)) throw new TypeError('Illegal invocation');
+    return this[MUTATION][name];
+  } });
+}
 tag(MutationRecord, 'MutationRecord');
 
 // ------------------------------------------------------------- node lists

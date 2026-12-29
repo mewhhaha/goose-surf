@@ -9425,7 +9425,9 @@ commands.inserttext = {
                 offset = 0;
             } else if (!next && isCollapsedLineBreak(br)) {
                 offset--;
-                if (isAtomicEditChild(br.previousSibling)) br.remove();
+                // Typing after a collapsed trailing break replaces it. A
+                // real line break before a second placeholder stays put.
+                br.remove();
             }
         }
         // Replace the placeholder on an empty final line.

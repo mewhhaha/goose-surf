@@ -364,6 +364,15 @@ class CaretPosition {
   }
 }
 tag(CaretPosition, 'CaretPosition');
+const makeProcessingInstruction = (doc, target, data) => {
+  target = str(target);
+  data = str(data);
+  if (!XMLNAME.test(target)) badChar(`Invalid processing instruction target '${target}'.`);
+  if (data.includes('?>')) badChar("Processing instruction data contains '?>'.");
+  const pi = own2($.create(7, target), doc);
+  $.setData(pi, data);
+  return pi;
+};
 const checkDocumentReceiver = d => {
   if (!$.isNode(d) || $.kind(d) !== 9) throw new TypeError('Illegal invocation');
 };
@@ -377,7 +386,7 @@ const implementationDocument = impl => {
 };
 class Document extends Node {
   get [LEFT_DOC]() { return K.left && !docInfo(this); }
-  get customElementRegistry() { return documentRegistry(this); }
+  get customElementRegistry() { checkDocumentReceiver(this); return documentRegistry(this); }
   caretRangeFromPoint(x = 0, y = 0) {
     if (!$.isNode(this) || $.kind(this) !== 9) illegal();
     const at = this.caretPositionFromPoint(x, y);
@@ -465,7 +474,7 @@ class Document extends Node {
   createTextNode(d) { const w = documentRealm(this); if (w) return w.Document.prototype.createTextNode.apply(this, arguments); need(1, arguments, "'createTextNode' on 'Document'"); return textIn(this, str(d)); }
   createCDATASection(d) { const w = documentRealm(this); if (w) return w.Document.prototype.createCDATASection.apply(this, arguments); need(1, arguments, "'createCDATASection' on 'Document'"); if (!isXML(this)) fail('NotSupportedError', "Failed to execute 'createCDATASection' on 'Document': This operation is not supported for HTML documents."); d = str(d); if (d.includes(']]>')) badChar("Failed to execute 'createCDATASection' on 'Document': String cannot contain ']]>' since that is the end delimiter of a CData section."); const t = own2($.create(4, '#cdata-section'), this); $.setData(t, d); return t; }
   createComment(d) { const w = documentRealm(this); if (w) return w.Document.prototype.createComment.apply(this, arguments); need(1, arguments, "'createComment' on 'Document'"); const t = own2($.create(8), this); $.setData(t, str(d)); return t; }
-  createProcessingInstruction(t, d) { const w = documentRealm(this); if (w) return w.Document.prototype.createProcessingInstruction.apply(this, arguments); need(2, arguments, "'createProcessingInstruction' on 'Document'"); t = str(t); d = str(d); if (!XMLNAME.test(t)) badChar(`Failed to execute 'createProcessingInstruction' on 'Document': The target provided ('${t}') is not a valid name.`); if (d.includes('?>')) badChar(`Failed to execute 'createProcessingInstruction' on 'Document': The data provided ('${d}') contains '?>'.`); const n = own2($.create(7, t), this); $.setData(n, d); return n; }
+  createProcessingInstruction(t, d) { const w = documentRealm(this); if (w) return w.Document.prototype.createProcessingInstruction.apply(this, arguments); need(2, arguments, "'createProcessingInstruction' on 'Document'"); return makeProcessingInstruction(this, t, d); }
   importNode(n, deep = false) { checkDocumentReceiver(this); need(1, arguments, "'importNode' on 'Document'"); isNode(n, 'importNode'); if ($.kind(n) === 9 || isRoot(n)) fail('NotSupportedError', "Failed to execute 'importNode' on 'Document': The node provided is a document, which may not be imported."); const options = deep && typeof deep === 'object' ? deep : null, registry = options?.customElementRegistry; if (registry === null) checkRegistry(undefined); if (registry !== undefined) checkRegistry(registry, this); return cloneNode(n, options ? !options.selfOnly : !!deep, this, registry || documentRegistry(this)); }
   adoptNode(n) { checkDocumentReceiver(this); need(1, arguments, "'adoptNode' on 'Document'"); isNode(n, 'adoptNode'); if ($.kind(n) === 9) fail('NotSupportedError', "Failed to execute 'adoptNode' on 'Document': The node provided is of type '#document', which may not be adopted."); if (isRoot(n)) hierarchy('The node provided is a shadow root, which may not be adopted.'); const from = K.docs ? docOf(n) : this; if ($.kind(n) === 2 && n[AOWNER]) dropAttr(n[AOWNER], findAttrNS(n[AOWNER], n.namespaceURI, n.localName)); removeNode(n); clearForeignSheets(n,this); if (from !== this) { K.docs = domWatch[4] = true; hide(n, OWNER, this); adoptRegistries(n, this); if (isXML(from) !== isXML(this)) { markXML(n, this); for (const c of $.query(n, '*', true)) markXML(c, this); } if (watchCustom()) { const batch = []; for (const e of customTree(n)) ceQueue(batch, e, 'adoptedCallback', [from, this]); ceFlush(batch); } K.imagesAdopted(n); } return n; }
   createAttribute(n) { const w = documentRealm(this); if (w) return w.Document.prototype.createAttribute.apply(this, arguments); need(1, arguments, "'createAttribute' on 'Document'"); n = str(n); if (!okAttrName(n)) badChar(`Failed to execute 'createAttribute' on 'Document': The localName provided ('${n}') contains an invalid character.`); if (plainDoc(this)) n = lc(n); return newAttr(n, n, 0, '', this); }
@@ -643,7 +652,7 @@ class DOMImplementation {
     if (e) insertNode(d, e, null);
     return d;
   }
-  createHTMLDocument(title) {
+  createHTMLDocument(title = undefined) {
     const w = peerRealm(implementationDocument(this)); if (w) return w.DOMImplementation.prototype.createHTMLDocument.apply(this, arguments);
     const d = htmlDocument(null, 'about:blank');
     const t = own2($.create(10, 'html'), d), add = (p, n) => { const e = $.create(1, n); rawInsert(p, e, null); return e; };
@@ -800,7 +809,9 @@ class NodeIterator {
   get filter() { return this[W].filter; }
   nextNode() { return iterate(this[W], true); }
   previousNode() { return iterate(this[W], false); }
-  detach() {}
+  detach() {
+    if (!this || !_hasOwn.call(this, W) || !('before' in this[W])) throw new TypeError('Illegal invocation');
+  }
 }
 tag(NodeIterator, 'NodeIterator');
 
@@ -813,7 +824,8 @@ const nodeLen = n => { const k = $.kind(n); if (k === 10 || k === 2) return 0; i
 const indexOf = n => { let i = 0, p = $.prev(n); while (p) { i++; p = $.prev(p); } return i; };
 // Compare boundary points: -1, 0 or 1.
 const cmpPoint = (a, ao, b, bo) => { if (a === b) return ao < bo ? -1 : ao > bo ? 1 : 0; const o = $.order(a, b); if (o === -1 && $.contains(a, b)) { let c = b; while ($.parent(c) !== a) c = $.parent(c); return indexOf(c) < ao ? 1 : -1; } if (o === 1 && $.contains(b, a)) { let c = a; while ($.parent(c) !== b) c = $.parent(c); return indexOf(c) < bo ? -1 : 1; } return o; };
-const rangesRemove = (node, parent) => {
+const rangesRemove = (node, parent, moving = false) => {
+  let lostCaret = null;
   let i = -1;
   let gap = null;
   let kept = 0;
@@ -842,6 +854,13 @@ const rangesRemove = (node, parent) => {
     const startInside = sc !== parent && (r.whole ? holdsWhole(sc) : $.contains(node, sc));
     const endInside = sc === ec ? startInside : ec !== parent && (r.whole ? holdsWhole(ec) : $.contains(node, ec));
     if (sc !== parent && ec !== parent && !startInside && !endInside) continue;
+    // A caret inside a detached shadow tree has no insertion position
+    // left in the document. Preserve its JS Range inside the old tree.
+    // A nonempty composed selection still contracts around removed content.
+    if (r.whole && sc === ec && r.so === r.eo && startInside && !$.contains(node, sc)) {
+      if (!moving) lostCaret = r;
+      continue;
+    }
     if (i < 0) i = indexOf(node);
     if (startInside) { r.sc = parent; r.so = i; }
     else if (sc === parent && r.so > i) r.so--;
@@ -860,6 +879,8 @@ const rangesRemove = (node, parent) => {
     }
   }
   if (kept < ranges.length) ranges.length = kept;
+  // Clearing removes the selection record from the shared ranges list.
+  if (lostCaret) lostCaret.clear();
   for (const w of iterators) {
     if (node === w.root || !$.contains(w.root, node)) continue;
     adjustIterator(w, w.root, node, parent);
@@ -938,13 +959,21 @@ const setBoundary = (r, sc, so, ec, eo) => { const p = writableRangePoints(r); p
 const contained = (p, n) => { const q = $.parent(n); if (!q) return false; const i = indexOf(n); return cmpPoint(n, 0, p.sc, p.so) > 0 && cmpPoint(n, nodeLen(n), p.ec, p.eo) < 0; };
 class AbstractRange {
   constructor() { illegal(); }
-  get startContainer() { return this[R].sc; }
   get startOffset() { return this[R].so; }
-  get endContainer() { return this[R].ec; }
   get endOffset() { return this[R].eo; }
   get collapsed() { const p = this[R]; return p.sc === p.ec && p.so === p.eo; }
 }
 tag(AbstractRange, 'AbstractRange');
+const nodeRangePoints = range => {
+  const points = range[R];
+  if (!points || points.control !== undefined) throw new TypeError('Illegal invocation');
+  return points;
+};
+class NodeRange extends AbstractRange {
+  get startContainer() { return nodeRangePoints(this).sc; }
+  get endContainer() { return nodeRangePoints(this).ec; }
+}
+tag(NodeRange, 'NodeRange');
 
 // Opaque endpoints are UTF-16 offsets in a control value. Keep these
 // records in the same weak list as live DOM ranges. No internal text
@@ -979,7 +1008,10 @@ const parentFor = n => $.parent(n) || fail('InvalidNodeTypeError', 'the given No
 const newRange = (sc, so, ec, eo) => { const r = new Range(); setBoundary(r, sc, so, ec, eo); return r; };
 const isData = n => { const k = $.kind(n); return k === 3 || k === 4 || k === 7 || k === 8; };
 const sliceOf = (n, s, e) => { const c = cloneNode(n, false, docOf(n)); $.setData(c, $.data(n).slice(s, e)); return c; };
-class Range extends AbstractRange {
+const checkRange = range => {
+  if (!range || !_hasOwn.call(range, RANGE_CELL)) throw new TypeError('Illegal invocation');
+};
+class Range extends NodeRange {
   constructor() {
     const r = Object.create(new.target.prototype), cell = {};
     hide(r, RANGE_CELL, cell);
@@ -988,18 +1020,20 @@ class Range extends AbstractRange {
   }
   get [R]() { return this[RANGE_CELL].points; }
   get commonAncestorContainer() { const p = this[R]; let n = p.sc; while (n && !$.contains(n, p.ec)) n = $.parent(n); return n; }
-  setStart(n, o) { need(2, arguments, "'setStart' on 'Range'"); setPoint(this, rangeNode(n, 'setStart'), o, true); }
-  setEnd(n, o) { need(2, arguments, "'setEnd' on 'Range'"); setPoint(this, rangeNode(n, 'setEnd'), o, false); }
-  setStartBefore(n) { need(1, arguments, "'setStartBefore' on 'Range'"); setPoint(this, parentFor(rangeNode(n, 'setStartBefore')), indexOf(n), true); }
-  setStartAfter(n) { need(1, arguments, "'setStartAfter' on 'Range'"); setPoint(this, parentFor(rangeNode(n, 'setStartAfter')), indexOf(n) + 1, true); }
-  setEndBefore(n) { need(1, arguments, "'setEndBefore' on 'Range'"); setPoint(this, parentFor(rangeNode(n, 'setEndBefore')), indexOf(n), false); }
-  setEndAfter(n) { need(1, arguments, "'setEndAfter' on 'Range'"); setPoint(this, parentFor(rangeNode(n, 'setEndAfter')), indexOf(n) + 1, false); }
+  setStart(n, o) { checkRange(this); need(2, arguments, "'setStart' on 'Range'"); setPoint(this, rangeNode(n, 'setStart'), o, true); }
+  setEnd(n, o) { checkRange(this); need(2, arguments, "'setEnd' on 'Range'"); setPoint(this, rangeNode(n, 'setEnd'), o, false); }
+  setStartBefore(n) { checkRange(this); need(1, arguments, "'setStartBefore' on 'Range'"); setPoint(this, parentFor(rangeNode(n, 'setStartBefore')), indexOf(n), true); }
+  setStartAfter(n) { checkRange(this); need(1, arguments, "'setStartAfter' on 'Range'"); setPoint(this, parentFor(rangeNode(n, 'setStartAfter')), indexOf(n) + 1, true); }
+  setEndBefore(n) { checkRange(this); need(1, arguments, "'setEndBefore' on 'Range'"); setPoint(this, parentFor(rangeNode(n, 'setEndBefore')), indexOf(n), false); }
+  setEndAfter(n) { checkRange(this); need(1, arguments, "'setEndAfter' on 'Range'"); setPoint(this, parentFor(rangeNode(n, 'setEndAfter')), indexOf(n) + 1, false); }
   collapse(start = false) { const p = writableRangePoints(this); if (start) { p.ec = p.sc; p.eo = p.so; } else { p.sc = p.ec; p.so = p.eo; } if (theSelection[SEL].r === this) rangeMoved(0); }
-  selectNode(n) { need(1, arguments, "'selectNode' on 'Range'"); const q = parentFor(rangeNode(n, 'selectNode')), i = indexOf(n); setBoundary(this, q, i, q, i + 1); }
-  selectNodeContents(n) { need(1, arguments, "'selectNodeContents' on 'Range'"); if ($.kind(rangeNode(n, 'selectNodeContents')) === 10) fail('InvalidNodeTypeError', 'The node provided is of type DocumentType.'); setBoundary(this, n, 0, n, nodeLen(n)); }
+  selectNode(n) { checkRange(this); need(1, arguments, "'selectNode' on 'Range'"); const q = parentFor(rangeNode(n, 'selectNode')), i = indexOf(n); setBoundary(this, q, i, q, i + 1); }
+  selectNodeContents(n) { checkRange(this); need(1, arguments, "'selectNodeContents' on 'Range'"); if ($.kind(rangeNode(n, 'selectNodeContents')) === 10) fail('InvalidNodeTypeError', 'The node provided is of type DocumentType.'); setBoundary(this, n, 0, n, nodeLen(n)); }
   compareBoundaryPoints(how, r) {
     need(2, arguments, "'compareBoundaryPoints' on 'Range'");
+    checkRange(this);
     how = toULong(how) & 0xffff;
+    checkRange(r);
     if (how > 3) fail('NotSupportedError', `The comparison method provided must be one of 'START_TO_START', 'START_TO_END', 'END_TO_END', or 'END_TO_START'.`);
     const a = this[R], b = r[R];
     if ($.root(a.sc) !== $.root(b.sc)) fail('WrongDocumentError', 'The source range is in a different document than this range.');
@@ -1057,7 +1091,7 @@ class Range extends AbstractRange {
   }
   expand(unit = '') { expandRange(this, str(unit)); }
   cloneRange() { const w = peerRealm(this); if (w) return w.Range.prototype.cloneRange.apply(this, arguments); const p = this[R]; return newRange(p.sc, p.so, p.ec, p.eo); }
-  detach() {}
+  detach() { checkRange(this); }
   isPointInRange(n, o) { need(2, arguments, "'isPointInRange' on 'Range'"); rangeNode(n, 'isPointInRange'); const p = this[R]; if ($.root(n) !== $.root(p.sc)) return false; pointOk(n, toULong(o)); o = toULong(o); return cmpPoint(n, o, p.sc, p.so) >= 0 && cmpPoint(n, o, p.ec, p.eo) <= 0; }
   comparePoint(n, o) { need(2, arguments, "'comparePoint' on 'Range'"); rangeNode(n, 'comparePoint'); const p = this[R]; if ($.root(n) !== $.root(p.sc)) fail('WrongDocumentError', 'The node provided and the Range are not in the same tree.'); o = toULong(o); pointOk(n, o); return cmpPoint(n, o, p.sc, p.so) < 0 ? -1 : cmpPoint(n, o, p.ec, p.eo) > 0 ? 1 : 0; }
   intersectsNode(n) { need(1, arguments, "'intersectsNode' on 'Range'"); rangeNode(n, 'intersectsNode'); const p = this[R]; if ($.root(n) !== $.root(p.sc)) return false; const q = $.parent(n); if (!q) return true; const i = indexOf(n); return cmpPoint(q, i, p.ec, p.eo) < 0 && cmpPoint(q, i + 1, p.sc, p.so) > 0; }
@@ -1156,7 +1190,7 @@ const takeContents = (range, take) => {
 };
 tag(Range, 'Range');
 for (const [k, v] of [['START_TO_START', 0], ['START_TO_END', 1], ['END_TO_END', 2], ['END_TO_START', 3]]) for (const o of [Range, Range.prototype]) Object.defineProperty(o, k, { value: v, enumerable: true });
-tag(class StaticRange extends AbstractRange {
+tag(class StaticRange extends NodeRange {
   constructor(i) {
     need(1, arguments, "'StaticRange'");
     if (i === null || (typeof i !== 'object' && typeof i !== 'function')) throw new TypeError("Failed to construct 'StaticRange': parameter 1 is not of type 'StaticRangeInit'.");
@@ -1817,4 +1851,4 @@ const theSelection = Object.create(Selection.prototype);
 // Text operations update the shared weak range records directly. Only the
 // composed record schedules a change, in its own document's realm.
 hide(theSelection, SEL, { r: null, back: false, dir: 'none', shown: null,
-  c: { sc: null, so: 0, ec: null, eo: 0, whole: true, moved: selectionMoved } });
+  c: { sc: null, so: 0, ec: null, eo: 0, whole: true, moved: selectionMoved, clear: () => selected(theSelection, null) } });
