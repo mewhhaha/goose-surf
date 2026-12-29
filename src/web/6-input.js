@@ -1057,13 +1057,14 @@ const restoreEditSelection = (host, point) => {
 // A deletion can be a supported command even when there is nothing to
 // remove. Keep that distinct from failure and from an actual edit.
 const unchangedDeletion = {};
+const logEdit = log => { treeState.editLog = log; for (const w of watches.doms) w[4] = !!log; };
 const recordEdit = (host, inputType, act, compositionGroup = null) => {
   if (!host || treeState.editLog) return act();
   const h = historyOf(host), start = editSelection(host);
   const changes = [];
-  treeState.editLog = { host, changes, removed: new Set() };
+  logEdit({ host, changes, removed: new Set() });
   let result;
-  try { result = act(); } finally { treeState.editLog = null; }
+  try { result = act(); } finally { logEdit(null); }
   if (!changes.length) {
     // Committing the last provisional value can move only the selection.
     // Redo must restore the committed caret.
