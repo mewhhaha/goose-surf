@@ -169,13 +169,14 @@ export fn check_geometry(length: i32) -> i32 {
         boxes[1].advance <= 0.0 || boxes[1].advance != boxes[3].advance { return 18; }
     if boxes[1].pen != 100.0 || boxes[3].pen != 200.0 || boxes[1].baseline != boxes[3].baseline ||
         boxes[1].baseline != face_asc(es, 4, 16.0) + floor(face_gap(es, 4, 16.0) / 2.0) { return 19; }
+    var images = PdfImages {};
     var stream: u8[>..] = [];
-    pdf_margin_paint(es, stream, sheet, boxes, true);
+    pdf_margin_paint(es, stream, images, sheet, boxes, true);
     if !has_sub(stream[..], "75 225 75 75 re f") || !has_sub(stream[..], "150 225 75 75 re f") ||
         !has_sub(stream[..], "75 0 150 75 re f") || !has_sub(stream[..], "75 289.50 Tm (PASS)") ||
         !has_sub(stream[..], "150 289.50 Tm (PASS)") { return 20; }
     stream.clear();
-    pdf_margin_paint(es, stream, sheet, boxes, false);
+    pdf_margin_paint(es, stream, images, sheet, boxes, false);
     if has_sub(stream[..], "re f") || !has_sub(stream[..], "(PASS)") { return 21; }
     // Non-square sheet, asymmetric margins and page edges. Zoom affects
     // the document area, while the physical page margins stay unchanged.
@@ -245,7 +246,7 @@ export fn check_geometry(length: i32) -> i32 {
             !str_eq_ascii(es, boxes[10].text, if i == 1 { "2" } else { "3" }) { return 33; }
         if !pdf_margin_layout(es, margins, next, i, boxes) || margins.number != i + 1 { return 34; }
         stream.clear();
-        pdf_margin_paint(es, stream, next, boxes, true);
+        pdf_margin_paint(es, stream, images, next, boxes, true);
         // The base-font writer positions each word separately.
         if !has_sub(stream[..], "48 205.50 Tm (Page ) Tj") || !has_sub(stream[..], " (of ) Tj") ||
             !has_sub(stream[..], if i == 1 { "48 37.50 Tm (2) Tj" } else { "48 37.50 Tm (3) Tj" }) { return 35; }

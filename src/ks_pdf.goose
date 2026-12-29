@@ -77,27 +77,6 @@ struct PdfFont { id: i64, n: i64 = 0, letters: i64[256] = [0; 256] }
 struct PdfFace { face: i64, size: f64, font: i64 = -1 }
 const PDF_EM: f64 = 10000.0;
 
-// The license bits of the font file: no embedding at all, no subsets, or
-// bitmaps only. A file without them has no such limits.
-fn pdf_embeds(es: const Es&, face: i64) -> bool {
-    let f = es.faces[face];
-    let many = fu32(es, f.at) == 0x74746366;
-    for i in if many { min(fu32(es, f.at + 8), 4096) } else { 1 } {
-        let dir = if many { f.at + fu32(es, f.at + 12 + i * 4) } else { f.at };
-        var own = !many;
-        var bits: i64 = 0;
-        for k in fu16(es, dir + 4) {
-            let e = dir + 12 + k * 16;
-            let tag = fu32(es, e);
-            let off = f.at + fu32(es, e + 8);
-            if tag == 0x686d7478 && off == f.hmtx { own = true; }
-            if tag == 0x4f532f32 && fu32(es, e + 12) >= 10 { bits = fu16(es, off + 8); }
-        }
-        // Old files can have several of the usage bits. The most liberal counts.
-        if own { return (bits & 15) != 2 && (bits & 0x300) == 0; }
-    }
-    return true;
-}
 fn pdf_face(es: Es&, images: PdfImages&, face: i64, fs: f64) -> i64 {
     let size = if es.faces[face].whole { fs } else { 0.0 };
     let key = (face << 32) | floor(size * 64.0) as! i64;
@@ -105,7 +84,7 @@ fn pdf_face(es: Es&, images: PdfImages&, face: i64, fs: f64) -> i64 {
     if hit { return hit; }
     let at = images.faces.len;
     images.faces.push(PdfFace { face: face, size: size });
-    if pdf_embeds(es, face) { images.faces[at].font = pdf_font_open(images); }
+    if es.faces[face].allow_subset { images.faces[at].font = pdf_font_open(images); }
     images.face_at.insert(key, at);
     return at;
 }
