@@ -2160,6 +2160,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/narrow-lookups.mjs
           KS_HOST=out/ks-serve timeout 60s node test/narrow-lookups.mjs
+      - &compiled_dom_calls
+        name: Check DOM calls from compiled loops on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/compiled-dom-calls.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/compiled-dom-calls.mjs
       - &compiled_results
         name: Compare calls between compiled functions with Node on both hosts
         env:
@@ -2887,6 +2894,7 @@ jobs:
       - *dom
       - *xml_names
       - *narrow_lookups
+      - *compiled_dom_calls
       - *compiled_results
       - *parent_class_rules
       - *has_answers
