@@ -67,6 +67,25 @@ def submit(html, size, requests):
     return [json.loads(line) for line in run.stdout.splitlines()]
 
 
+def check_raw_expression():
+    commit = json.dumps({"t": "commit", "url": "about:blank", "html": ""}) + "\n"
+    header = json.dumps(cdp(9, "Runtime.evaluate"), separators=(",", ":"))
+    dialog = json.dumps(cdp(8, "Runtime.evaluate", expression="alert(1)")) + "\n"
+    answer = '{"t":"dialog","accept":true}\n'
+    for prefix in ("", dialog):
+        for size, expected in ((4, [42]), (12, []), (2**64 + 4, [])):
+            wire = commit + prefix + f"#E {size} {header}\n40+2"
+            if prefix and size == 4:
+                wire += answer
+            run = subprocess.run([ENGINE, ASSETS], input=wire, env={}, cwd=ROOT,
+                                 capture_output=True, timeout=10, text=True, check=True)
+            events = [json.loads(line) for line in run.stdout.splitlines()]
+            replies = [e["result"]["result"]["value"] for e in events if e.get("id") == 9]
+            assert replies == expected, events
+            if prefix:
+                assert any(e.get("dialog") == "alert" for e in events), events
+
+
 def read(html):
     formats = ("png", "jpeg", "webp", "png")
     frames = [cdp(1, "Runtime.evaluate", expression=EXPR, returnByValue=True)]
@@ -196,5 +215,6 @@ print("Offline engine: DOM and microtasks, bundled data PNG, standards/quirks sw
 for shape in ((16, 11900), (512, 342), (1936, 804)):
     check_capture(*shape)
 check_overdue_cast()
+check_raw_expression()
 check_noise()
 print("PNG checksums and RGB/RGBA scanlines match after edits and on high-entropy images")
