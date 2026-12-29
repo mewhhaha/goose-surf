@@ -21,9 +21,9 @@ class Ports {
     if (data.out) { this.#at.delete(data.out); this.#held.set(data.out, data.queue.map(m => ({ id: data.out, data: m }))); }
     else if (data.in) {
       this.#at.set(data.in, engine);
-      for (const m of this.#held.get(data.in) ?? []) engine.fetched(-1, { port: m });
+      for (const m of this.#held.get(data.in) ?? []) engine.message('port', m);
       this.#held.delete(data.in);
-    } else if (data.to) this.#send({ id: data.to, data: data.data });
+    } else if (data.to) this.#send({ id: data.to, plain: data.plain, data: data.data, bytes: data.bytes });
     else if (data.closed) this.#send({ id: data.closed, closed: true });
     // the other end of a port that left may still be where it was made
     if (data.out && data.other) this.#at.set(data.other, engine);
@@ -36,8 +36,9 @@ class Ports {
   }
   #send(m) {
     const engine = this.#at.get(m.id);
-    if (engine) engine.fetched(-1, { port: m });
-    else if (this.#held.has(m.id)) this.#held.get(m.id).push(m);
+    if (engine) { engine.message('port', m); return; }
+    m.bytes?.keep?.();
+    if (this.#held.has(m.id)) this.#held.get(m.id).push(m);
     else this.#held.set(m.id, [m]);
   }
 }
@@ -412,12 +413,12 @@ export class Browser {
     for (const p of this.#pages.values()) if (matches(p)) for (const f of p.main.tree()) {
       if (f.originKey === originKey && f.engine) {
         const owner = f.engine.owner ?? f.engine;
-        if (!sent.has(owner)) { sent.add(owner); f.engine.fetched(-1, { broadcast: message }); }
+        if (!sent.has(owner)) { sent.add(owner); f.engine.message('broadcast', message); }
       }
       for (const w of f.workers.values()) for (const n of w.allWorkers()) {
         if (n.originKey === originKey && n.engine) {
           const owner = n.engine.owner ?? n.engine;
-          if (!sent.has(owner)) { sent.add(owner); n.engine.fetched(-1, { broadcast: message }); }
+          if (!sent.has(owner)) { sent.add(owner); n.engine.message('broadcast', message); }
         }
       }
     }
