@@ -262,7 +262,10 @@ fn keep_open(es: Es&, b: i64) {
     es.boxes[b].open = es.lay_gen;
     var c: i64 = es.boxes[b].first;
     while c >= 0 { keep_reset(es, c); c = es.boxes[c].next; }
+    if es.boxes[b].kind == BX_TABLE && bx_tbl(es, b) >= 0 { keep_cells(es, es.tinfo[bx_tbl(es, b)]); }
 }
+// Rows aren't laid out themselves, so their cells go with the table.
+fn keep_cells(es: Es&, t: const TInfo&) { for i in t.cells..t.cells + t.cells_n { keep_reset(es, es.tcells[i].box); } }
 // Put the box that element n still has back in pb, if nothing changed in it.
 fn keep_box(es: Es&, n: i64, pb: i64) -> bool {
     if !es.keeping || es.keep_deep > 0 || n >= es.kept.len || es.kept[n].dirt != 0 { return false; }

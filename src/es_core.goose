@@ -918,7 +918,7 @@ struct ColLine { baseline: f64, placed_y: f64 = 0.0, column: i32 = 0, slice: i32
 // A group of rows of a table: from which row, how many and how high they
 // are; its given height (0), a percentage (1) or neither (2).
 struct TSection { box: i64, r: i64, n: i64, h: f64 = 0.0, pct: f64 = 0.0, kind: i64 = 2, body: bool = false, y: f64 = 0.0 }
-struct TInfo { cells: i64 = 0, cells_n: i64 = 0, rows: i64 = 0, nr: i64 = 0, cols: i64 = 0, nc: i64 = 0, ev: i64 = 0, eh: i64 = 0, lines: i64 = -1, turn: i64 = 0, bt: f64 = 0.0, br: f64 = 0.0, bb: f64 = 0.0, bl: f64 = 0.0, endless: bool = false }
+struct TInfo { cells: i64 = 0, cells_n: i64 = 0, rows: i64 = 0, nr: i64 = 0, cols: i64 = 0, nc: i64 = 0, ev: i64 = 0, eh: i64 = 0, lines: i64 = -1, asked: i64 = -1, turn: i64 = 0, bt: f64 = 0.0, br: f64 = 0.0, bb: f64 = 0.0, bl: f64 = 0.0, endless: bool = false }
 // A border between cells; shut: it is inside of one.
 struct TEdge { w: f64 = 0.0, kind: i64 = -1, color: i64 = 0, rank: i64 = 0, shut: bool = false }
 // A column: the least and the most it may be, its part of the whole and whether it's of a given width.
@@ -2060,7 +2060,7 @@ root struct Es {
     grid_lines: f64[>..] = [],
     lane_slots: LaneSlot[>..] = [], lane_tracks: LaneTrack[>..] = [],
     subs: SubGrid[>..] = [], sub_at: f64[>..] = [], gn_sub: i64 = -1,
-    tinfo: TInfo[>..] = [], tcells: GItem[>..] = [], trows: i64[>..] = [], tcols: i64[>..] = [], tedge: TEdge[>..] = [], tlines: f64[>..] = [], tc: TCol[>..] = [],
+    tinfo: TInfo[>..] = [], tcells: GItem[>..] = [], trows: i64[>..] = [], tcols: i64[>..] = [], tedge: TEdge[>..] = [], tlines: f64[>..] = [], tc: TCol[>..] = [], tasked: TCol[>..] = [],
     col_deep: i64 = 0, col_lines: ColLine[>..] = [], col_atoms: i64[>..] = [], col_runs: ColRun[>..] = [], slices: Slice[>..] = [],
     flex_stacks: FlexStack[>..] = [], stack_base: i64 = 0,
     lanes: ColLane[>..] = [], set_empty: bool = false, cut_lane: i64 = -1, // the first of them for cut_move, if it's not for even columns

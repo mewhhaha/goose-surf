@@ -116,7 +116,7 @@ fn table_info(es: Es&, b: i64) -> i64 {
     }
     es.gi.resize(gm);
     t.cells_n = es.tcells.len - t.cells;
-    if es.keeping { for i in t.cells..t.cells + t.cells_n { keep_reset(es, es.tcells[i].box); } }
+    if es.keeping { keep_cells(es, t); }
     // the columns there are elements for
     t.cols = es.tcols.len;
     var n: i64 = 0;
@@ -291,6 +291,9 @@ recursive fn caption_least(es: Es&, c: i64) -> f64 {
 // The least and the most column widths of b's columns, onto es.tc.
 recursive fn table_columns(es: Es&, b: i64, id: i64, sp: f64) {
     let t = es.tinfo[id];
+    // They don't depend on the room, and a table is measured before its layout.
+    let still = es.axis_box < 0 && es.clamp.root < 0 && !es.flow_reuse && !es.paginating && es.col_deep == 0;
+    if still && t.asked >= 0 { for i in t.asked..t.asked + t.nc { let c = es.tasked[i]; es.tc.push(c); } return; }
     let m = es.tc.len;
     for i in t.nc {
         var c = TCol {};
@@ -388,6 +391,10 @@ recursive fn table_columns(es: Es&, b: i64, id: i64, sp: f64) {
         // no more than there is in all
         es.tc[k].pct = min(es.tc[k].pct, 100.0 - total);
         total += es.tc[k].pct;
+    }
+    if still {
+        es.tinfo[id].asked = es.tasked.len;
+        for k in m..es.tc.len { let c = es.tc[k]; es.tasked.push(c); }
     }
 }
 fn col_collapsed(es: const Es&, t: const TInfo&, c: i64) -> bool {

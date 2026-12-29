@@ -466,6 +466,7 @@ fn layout_pass(es: Es&, size_only: bool) -> bool {
         es.tcells.clear();
         es.trows.clear();
         es.tcols.clear();
+        es.tasked.clear();
         es.tedge.clear();
         es.tlines.clear();
         es.tc.clear();
