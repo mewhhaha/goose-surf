@@ -1362,6 +1362,7 @@ struct JFrame {
     osr_env: i32 = -1,
     osr_base: i32 = 0,
     written: bool = false, // has a Frame, see jit_sync_frames
+    first: i32 = -1, // for a call of `new`, which has a jit_exec of its own: the first of the calls that wait
     this_u: u64 = PV_UNDEF,
 }
 
