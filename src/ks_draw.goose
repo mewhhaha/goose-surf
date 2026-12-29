@@ -3401,7 +3401,7 @@ fn blur_layer(es: Es&, w: i64, h: i64, sigma: f64) {
             }
         }
     } else {
-        let d = floor(sigma * 3.0 * 2.5066282746310002 / 4.0 + 0.5) as! i64;
+        let d = floor(min(sigma, 1.0e9) * 3.0 * 2.5066282746310002 / 4.0 + 0.5) as! i64;
         let margin = 3 * ((d + 1) / 2) + 1;
         hx0 = max(0, ix0 - margin); hx1 = min(w, ix1 + margin);
         vy0 = max(0, iy0 - margin); vy1 = min(h, iy1 + margin);

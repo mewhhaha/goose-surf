@@ -2110,6 +2110,14 @@ jobs:
         run: |
           KS_HOST= timeout 90s node test/canvas-shortcuts.mjs
           KS_HOST=out/ks-serve timeout 90s node test/canvas-shortcuts.mjs
+      - &canvas_extremes
+        name: Draw on canvases with extreme numbers on both hosts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 90s node test/canvas-extremes.mjs
+          KS_HOST=out/ks-serve timeout 90s node test/canvas-extremes.mjs
       - &canvas_drawing
         name: Check circles, blurred shadows and letters on canvases on both hosts
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -2459,6 +2467,7 @@ jobs:
       - *form_lookups
       - *playwright_frames
       - *canvas_shortcuts
+      - *canvas_extremes
       - *canvas_drawing
       - *report_attempt
       - *send_report
