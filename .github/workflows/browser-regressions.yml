@@ -2082,6 +2082,15 @@ jobs:
           ref: e3950d9c140d007bd52853b45813c6274b24e36f
           path: .playwright-ci
           persist-credentials: false
+      - &gradients
+        name: Check gradients and moving layers on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          for host in "" out/ks-serve; do
+            KS_HOST=$host timeout 120s node test/gradients.mjs
+            KS_HOST=$host timeout 120s node test/moving-layers.mjs
+          done
       - &playwright_fill
         name: Verify fill, history and shadow typing with the pinned Playwright suite
         if: ${{ !cancelled() && steps.playwright_source.outcome == 'success' }}
@@ -2332,6 +2341,7 @@ jobs:
       - *timing
       - *data_pictures
       - *layout
+      - *gradients
       - *paper
       - *html_parser
       - *pdf_text
