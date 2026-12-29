@@ -297,7 +297,7 @@ const documentHost = () => {
 // Different origins retain separate engines regardless of domain strings.
 const sameDomain = other => K.domainRecord?.domain === other.domainRecord?.domain;
 const currentDoc = () => G.document;
-const namedChild = (d, t) => { const h = d.documentElement; if (!h || $.name(h) !== 'html' || $.ns(h) !== 0) return null; for (let c = $.first(h); c; c = $.next(c)) if ($.kind(c) === 1 && $.ns(c) === 0 && ($.name(c) === t || (t === 'body' && $.name(c) === 'frameset'))) return c; return null; };
+const namedChild = (d, t) => { checkDocumentReceiver(d); const h = nextElement($.first(d)); if (!h || $.name(h) !== 'html' || $.ns(h) !== 0) return null; for (let c = $.first(h); c; c = $.next(c)) if ($.kind(c) === 1 && $.ns(c) === 0 && ($.name(c) === t || (t === 'body' && $.name(c) === 'frameset'))) return c; return null; };
 const plainDoc = d => (d === G.document ? !K.mainXML : !isXML(d));
 const makeElement = (d, n, o, parsed = false) => {
   const explicit = o && typeof o === 'object' ? o.customElementRegistry : undefined;
