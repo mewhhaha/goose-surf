@@ -8,7 +8,27 @@ const STUCK_MS = 60_000;
 const IDLE_NEG1 = Object.freeze({ idle: -1 });
 const IDLE_0 = Object.freeze({ idle: 0 });
 const COMMITTED_TRUE = Object.freeze({ committed: true });
+// V8 has no longer strings, and ends the whole host when its heap is full. The
+// weight is counted as in src/ks_host_io.goose, where less fits.
+const LINE_MAX = 536870888;
+const WEIGHT_MAX = 4e9;
 const EXPR_HANDLES = new Map();
+
+const tooHeavy = line => {
+  // No byte adds more than 130.
+  if (line.length < WEIGHT_MAX / 130) return false;
+  let weight = line.length * 2, quoted = false;
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i];
+    if (quoted) {
+      if (c === 92) i++; // a backslash
+      else if (c === 34) quoted = false;
+    } else if (c === 34) { quoted = true; weight += 32; }
+    else if (c === 91 || c === 123) weight += 128; // [ or {
+    else if (c === 44) weight += 17;
+  }
+  return weight > WEIGHT_MAX;
+};
 
 export class Engine {
   get owner() { return this; }
@@ -27,6 +47,7 @@ export class Engine {
   #timer = null;
   #watchdog = null;
   #tail = [];
+  #tailSize = 0;
   #exited = false;
   #dialogOpen = false;
   #commits = []; // {last, slot, keep}: the last call sent before each commit under way
@@ -48,6 +69,7 @@ export class Engine {
       this.#process = child;
       this.#used = false;
       this.#tail = [];
+      this.#tailSize = 0;
       this.#owed = this.#about = 0;
       child.on('data', chunk => { if (child === this.#process) this.#receive(chunk); });
       child.on('exit', () => { if (child === this.#process) this.#crashed(); });
@@ -309,10 +331,17 @@ export class Engine {
       this.#tail.push(chunk.subarray(from, at));
       const line = this.#tail.length === 1 ? this.#tail[0] : Buffer.concat(this.#tail);
       this.#tail = [];
+      this.#tailSize = 0;
       from = at + 1;
-      if (line.length) this.#line(JSON.parse(line.toString()));
+      if (tooHeavy(line)) { this.#crashed(); return; }
+      // A bad line must not take those after it along.
+      if (line.length) try { this.#line(JSON.parse(line.toString())); } catch (error) { console.error('Uncaught', error?.stack ?? error); }
     }
-    if (from < chunk.length) this.#tail.push(chunk.subarray(from));
+    if (from < chunk.length) {
+      this.#tail.push(chunk.subarray(from));
+      this.#tailSize += chunk.length - from;
+      if (this.#tailSize > LINE_MAX) this.#crashed();
+    }
   }
   #line(m) {
     if (this.#exited) return;
