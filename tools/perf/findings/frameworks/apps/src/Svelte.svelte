@@ -1,0 +1,10 @@
+<script>
+import{flip}from'svelte/animate';import{fade,scale}from'svelte/transition';import{make,money}from'./data.js';
+let rows=$state(make(200)),q=$state(''),desc=$state(null),sel=$state({}),dlg=$state(false),tab=$state(0);
+let shown=$derived.by(()=>{let a=rows.filter(r=>(r.name+r.email).toLowerCase().includes(q.toLowerCase()));if(desc!==null)a=[...a].sort((x,y)=>desc?y.amount-x.amount:x.amount-y.amount);return a});
+</script>
+<header><input id="filter" bind:value={q}><button id="sort" onclick={()=>desc=!desc}>Sort</button><button id="add" onclick={()=>rows.push(...make(100,rows.length))}>Add</button><button id="dlg" onclick={()=>dlg=true}>New</button><button id="tab0" onclick={()=>tab=0}>List</button><button id="tab1" onclick={()=>tab=1}>Cards</button></header>
+{#if tab===0}<ul>{#each shown as r (r.id)}<li data-row={r.id} class:sel={sel[r.id]} animate:flip={{duration:200}} in:fade={{duration:150}}><input type="checkbox" bind:checked={sel[r.id]}><b>{r.name}</b><span>{r.email}</span><i>{r.role}</i><em>{money(r.amount)}</em></li>{/each}</ul>
+{:else}<div class="grid">{#each rows.slice(0,60) as r}<article class="card" in:scale={{duration:150}}><h3>{r.name}</h3><p>{r.email}</p></article>{/each}</div>{/if}
+{#if dlg}<div class="back" transition:fade={{duration:100}}><div class="modal" role="dialog" transition:scale><h2>New</h2><input><input><button id="close" onclick={()=>dlg=false}>Close</button></div></div>{/if}
+<style>header{display:flex;gap:8px;padding:12px;position:sticky;top:0;background:#fff;box-shadow:0 1px 4px #0003;z-index:1}ul{list-style:none;margin:0;padding:0 12px}li{display:flex;gap:12px;padding:6px;border-bottom:1px solid #eee;transition:background .2s,color .2s}li.sel{background:#eef}b{width:160px}span{flex:1}em{width:90px;text-align:right}.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;padding:12px}.card{border:1px solid #ddd;border-radius:8px;padding:12px}.back{position:fixed;inset:0;background:#0006;display:grid;place-items:center;z-index:2}.modal{background:#fff;padding:24px;border-radius:8px;display:grid;gap:8px}</style>
