@@ -130,6 +130,9 @@ fn give_back(es: Es&) {
     es.gc_work.push(0);
     let _ = ksl_forget_i64(es.gc_work[es.gc_work.len - 1], room_past(es.gc_work.len, 8));
     es.gc_work.pop();
+    es.gc_closures.push(0);
+    let _ = ksl_forget(es.gc_closures[es.gc_closures.len - 1], room_past(es.gc_closures.len, 4));
+    es.gc_closures.pop();
     es.gc_drop.push(0);
     let _ = ksl_forget_u64(es.gc_drop[es.gc_drop.len - 1], room_past(es.gc_drop.len, 8));
     es.gc_drop.pop();

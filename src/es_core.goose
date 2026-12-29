@@ -1375,6 +1375,13 @@ root struct Es {
     clean_json: i64 = -1, clean_math: i64 = -1, clean_reflect: i64 = -1,
     gc_templates: TemplateSite[>..] = [], gc_work: i64[>..] = [],
     gc_live: bool[>..] = [], gc_index: i64[>..] = [],
+    // What gc_trace notes for the passes after it: the slots of properties and
+    // of elements in use, a bit each, and how many there are before each 64.
+    gc_prop_kept: u64[>..] = [], gc_prop_before: i64[>..] = [], gc_props_from: i64 = 0,
+    gc_el_kept: u64[>..] = [], gc_el_before: i64[>..] = [], gc_els_from: i64 = 0, gc_els_stay: i64 = 0,
+    // The properties with accessors, the functions with a scope, the
+    // collections, iterators and buffers in use, and the end of the templates.
+    gc_accessors: i32[>..] = [], gc_closures: i32[>..] = [], gc_stores: i32[>..] = [], gc_tmpls: i64 = 0,
     props: Prop[>..] = [],
     accessors: Accessor[>..] = [],
     field_ic: FieldCache[>..] = [],
