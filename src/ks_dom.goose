@@ -1388,6 +1388,7 @@ fn name_note(es: Es&, n: i64, name: i64, k: i64) {
         if first == -3 { es.names_used.insert(k, NO_HOLDER); }
         return;
     }
+    if !es.ids_upper { es.ids_upper = has_upper(es, k); }
     if first == MANY_HOLDERS { return; }
     var count: i64 = 0;
     var stale: i64 = -1;
