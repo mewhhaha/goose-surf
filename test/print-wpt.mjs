@@ -10,6 +10,7 @@ import { createInterface } from 'node:readline';
 import { buildIds, gitRev } from './manifest.mjs';
 
 const repo = process.env.WPT_SRC;
+assert(repo, 'Set WPT_SRC to the pinned WPT checkout');
 const ledger = ['-B', 'tools/print-ledger.py', process.env.WPT_MANIFEST || resolve(repo, 'MANIFEST.json')];
 const {rows, pin, version, manifestSha256, paper, dpi} = JSON.parse(
   execFileSync('python3', [...ledger, '--inventory']));
@@ -21,6 +22,7 @@ if (requested.length !== 1 || requested[0] !== '--all') {
   assert(selected.length && selected.length === requested.length, 'Pass --all or distinct pinned print URLs');
 }
 const {chromium} = createRequire(resolve(process.env.KITESURF_TEST_DEPS || 'examples') + '/')('playwright-core');
+if (process.env.KS_HOST) assert.equal(resolve(process.env.KS_HOST), resolve('out/ks-serve'));
 const build = buildIds({hostPath:process.env.KS_HOST || null});
 const git = (...args) => execFileSync('git', args, {encoding:'utf8'}).trim();
 const tree = git('rev-parse', 'HEAD^{tree}');
@@ -64,6 +66,12 @@ const server = createServer((req, res) => {
 async function print(browser, url, path, timeout) {
   const page = await browser.newPage();
   const failures = [];
+  // page.evaluate and PDF streaming do not use Playwright's default timeout.
+  let expired = false;
+  const deadline = setTimeout(() => {
+    expired = true;
+    page.close().catch(() => {});
+  }, timeout);
   try {
     page.setDefaultTimeout(timeout);
     page.on('response', r => {
@@ -74,20 +82,32 @@ async function print(browser, url, path, timeout) {
     const response = await page.goto(target);
     if (url !== 'about:blank') assert.equal(response?.status(), 200);
     assert.equal(page.url(), target);
-    // Match wptrunner's test-wait.js. Some tests start their work only
-    // when the harness dispatches TestRendered after the first paints.
-    await page.evaluate(async () => {
+    // Match WPT's test-wait.js. Some fixtures cannot finish until they
+    // receive TestRendered, others remove reftest-wait during font loading.
+    const pending = await page.evaluate(async () => {
       await document.fonts.ready;
-      await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done(true))));
+      await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
       const root = document.documentElement;
-      if (root.classList.contains('reftest-wait'))
-        root.dispatchEvent(new Event('TestRendered', {bubbles:true}));
+      if (!root.classList.contains('reftest-wait')) return false;
+      root.dispatchEvent(new Event('TestRendered', {bubbles:true}));
+      return true;
     });
-    await page.waitForFunction(() => !document.documentElement.classList.contains('reftest-wait'));
+    if (pending) {
+      await page.waitForFunction(() => !document.documentElement.classList.contains('reftest-wait'));
+      await page.evaluate(() => new Promise(done =>
+        requestAnimationFrame(() => requestAnimationFrame(done))));
+    }
+    // Playwright streams Page.printToPDF using the host's normal CDP connection.
     const pdf = await page.pdf(paper);
     assert.equal(failures.length, 0, failures.join(', '));
     writeFileSync(path, pdf, {flag:'wx'});
-  } finally { await page.close(); }
+  } catch (error) {
+    if (expired) throw Object.assign(Error('Print deadline exceeded for ' + url), {name:'TimeoutError'});
+    throw error;
+  } finally {
+    clearTimeout(deadline);
+    await page.close();
+  }
 }
 
 const errors = {};
@@ -109,7 +129,9 @@ try {
     if (row.meta.timeout === 'long') timeout = 60000;
     try {
       await print(browser, row.url, directory + '/' + i + '-test.pdf', timeout);
-      await print(browser, row.refs[0][0], directory + '/' + i + '-ref.pdf', timeout);
+      for (const [j, [ref]] of row.refs.entries()) {
+        await print(browser, ref, directory + '/' + i + '-ref' + j + '.pdf', timeout);
+      }
     } catch (e) {
       let status = 'ERROR';
       if (e.name === 'TimeoutError') status = 'TIMEOUT';
