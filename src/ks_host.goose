@@ -967,7 +967,7 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
     let op = arg(es, ab, argc, 0).n as! i64;
     let channel = arg(es, ab, argc, 1).n as! i64;
     let data = arg(es, ab, argc, 2);
-    let large = if op == 8 && argc > 3 { arg(es, ab, argc, 3) } else { data }; // an upload has a short head
+    let large = if argc > 3 && (op == 8 || op == 13 || op == 18 || op == 35) && arg(es, ab, argc, 3).k == VK_STR { arg(es, ab, argc, 3) } else { data }; // raw-body ops put a short head in arg 2
     if es.units.len > EVENT_UNITS_MAX && (op == 15 || large.k == VK_STR && es.strs[large.r].len >= 65536) {
         end_sender();
         throw_range(es, "The message needs too much memory");

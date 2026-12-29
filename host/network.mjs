@@ -1177,10 +1177,18 @@ export class HttpCache {
     uncheckedBytes += e.bytes.length;
     // The last one stays, whatever its size.
     while (uncheckedBytes > CACHE_MAX_UNCHECKED && unchecked.size > 1) {
-      const [{ url }, cache] = unchecked.entries().next().value;
-      // A page can still wait for them. This reads those that the native host has outside.
-      for (const old of cache._entries.get(url)) void old.bytes.bytes;
-      cache._dropUrl(url);
+      const [old, cache] = unchecked.entries().next().value;
+      // A page can still wait for it. This reads one that the native host has outside.
+      void old.bytes.bytes;
+      const list = cache._entries.get(old.url);
+      const at = list ? list.indexOf(old) : -1;
+      if (at >= 0) {
+        cache._forget(old);
+        list.splice(at, 1);
+        if (!list.length) cache._dropUrl(old.url);
+      } else if (unchecked.delete(old)) {
+        uncheckedBytes -= old.bytes.length;
+      }
     }
   }
   _dropOldest() { this._dropUrl(this._entries.keys().next().value); }

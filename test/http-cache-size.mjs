@@ -40,6 +40,13 @@ if (!real) {
   put(cache, 'huge', {}, 11 * MiB);
   assert(has(cache, 'huge') && !has(cache, 'large9') && has(cache, 'etag'), 'one that is larger than the room');
   cache.clear(); other.clear();
+  // Evicting an unchecked Vary variant must not drop a fresh sibling at the same URL.
+  cache.store('http://h/vary', 200, 'OK', [['vary', 'X-V'], ['cache-control', 'no-cache']], [['x-v', 'A']], Buffer.alloc(MiB));
+  cache.store('http://h/vary', 200, 'OK', [['vary', 'X-V'], ['cache-control', 'max-age=3600']], [['x-v', 'B']], Buffer.from('FRESH-B'));
+  for (let i = 0; i < 9; i++) put(cache, 'vary-push' + i, {'cache-control': 'no-cache'}, MiB);
+  assert(!cache.lookup('http://h/vary', [['x-v', 'A']]), 'unchecked Vary sibling evicted');
+  assert.equal(cache.lookup('http://h/vary', [['x-v', 'B']])?.bytes.toString(), 'FRESH-B', 'fresh Vary sibling preserved');
+  cache.clear();
   for (let i = 0; i < 8; i++) put(cache, 'again' + i, {}, MiB);
   assert(has(cache, 'again0') && has(cache, 'again7'), 'an empty cache has all its room');
   cache.clear();
@@ -55,6 +62,16 @@ const server = createServer((q, r) => {
   if (what === 'module') { r.setHeader('content-type', 'text/javascript'); return r.end(`export default ${n}; /*${body(+n, 2e6)}*/`); }
   if (what === 'checked') { r.setHeader('etag', '"1"'); if (q.headers['if-none-match']) return r.writeHead(304).end(); }
   if (what === 'fresh') r.setHeader('cache-control', 'max-age=600');
+  if (what === 'vary-cache') {
+    r.setHeader('vary', 'X-V');
+    r.setHeader('content-type', 'text/plain');
+    if (q.headers['x-v'] === 'A') {
+      r.setHeader('cache-control', 'no-cache');
+      return r.end('A'.repeat(1024 * 1024));
+    }
+    r.setHeader('cache-control', 'max-age=3600');
+    return r.end(`FRESH-B-${hits.get(q.url)}`);
+  }
   r.setHeader('content-type', 'text/plain');
   r.end(body(+n || 0, +url.searchParams.get('size') || 1000));
 });
@@ -129,6 +146,19 @@ try {
   });
   assert.equal(sums, 0, 'answers that did not arrive whole');
   console.log('ok   large answers at once');
+
+  // Evicting an unchecked Vary variant must leave a fresh sibling at the same URL cached.
+  const varyRes = await page.evaluate(async () => {
+    const a = await (await fetch('/vary-cache', {headers: {'X-V': 'A'}})).text();
+    const b1 = await (await fetch('/vary-cache', {headers: {'X-V': 'B'}})).text();
+    for (let i = 0; i < 9; i++) await (await fetch(`/plain/${100 + i}?size=1048576`)).text();
+    const b2 = await (await fetch('/vary-cache', {headers: {'X-V': 'B'}})).text();
+    return {aLen: a.length, b1, b2};
+  });
+  assert.equal(varyRes.aLen, 1024 * 1024);
+  assert.equal(varyRes.b1, varyRes.b2, 'fresh Vary sibling survived unchecked eviction');
+  assert.equal(asked('/vary-cache'), 2, 'fresh Vary sibling served from cache without refetch');
+  console.log('ok   Vary fresh sibling survives unchecked eviction');
 } finally {
   if (real) await browser?.close();
   else { host.kill(); await exited; }

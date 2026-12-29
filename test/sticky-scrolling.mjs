@@ -28,11 +28,12 @@ try {
       #outer { height: 60px; top: 5px }
       #cut { overflow: hidden; border-radius: 4px; height: 10px; margin-top: 8px }
       #turned { transform: rotate(90deg); width: 40px; height: 20px }
+      #within { display: inline-block; width: 10px; height: 10px; margin-top: 5px; vertical-align: top }
       #up { position: absolute; left: 100px; top: 30px; width: 30px; height: 10px }
       #still { position: fixed; left: 300px; top: 100px; width: 20px; height: 20px }
       #frame { will-change: transform; height: 300px }
       #apart { position: fixed; left: 200px; top: 250px; width: 20px; height: 20px }
-      table { border-spacing: 0 } th { padding: 0; width: 60px; height: 20px } td { padding: 0; height: 100px }
+      table { border-spacing: 0; font: inherit } th { padding: 0; width: 60px; height: 20px } td { padding: 0; height: 100px }
       th { position: sticky; top: 0 } #side { left: 0 }
       #list { overflow: auto; height: 200px; width: 200px }
       #wide { width: 500px; height: 600px }

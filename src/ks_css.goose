@@ -10482,6 +10482,7 @@ fn tables_beside_body(es: const Es&) -> bool {
     var body: i64 = es.nodes[root].first;
     while body >= 0 && !is_el(es, body, A_BODY) { body = es.nodes[body].next; }
     if body < 0 || es.nodes[root].sdirty == 0 && es.nodes[body].sdirty == 0 { return false; }
+    if nd_shadow(es, root) >= 0 { return true; }
     var n = node_next(es, root, root);
     while n >= 0 {
         if n == body { n = node_skip(es, n, root); continue; }
