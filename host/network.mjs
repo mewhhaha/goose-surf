@@ -221,6 +221,7 @@ const fromData = url => {
 // bytes is for all contexts together.
 const CACHE_MAX_ENTRIES = 2048;
 const CACHE_MAX_BYTES = 96 * 1024 * 1024;
+const CACHE_MAX_UNCHECKED = 8 * 1024 * 1024;
 const CACHE_MAX_ITEM = 12 * 1024 * 1024;
 const CACHEABLE_STATUS = new Set([200, 203, 204, 206, 300, 301, 404, 405, 410, 414, 501]);
 
@@ -838,6 +839,12 @@ export class Logins {
 // Caches with contents, the one that was longest without a new entry first.
 const filled = new Set();
 let filledBytes = 0;
+// Answers that are never fresh and can't be checked with the server, oldest
+// first, and their caches. Only force-cache and only-if-cached read them.
+const unchecked = new Map();
+let uncheckedBytes = 0;
+// The native host has two bytes for each one that it read as text.
+const bodySize = ({ length, _bytes, _rawHandle }) => typeof _bytes !== 'string' ? length : _rawHandle > 0 ? 3 * length : 2 * length;
 
 // Most requests have no followers. Allocate a promise only when another
 // request actually needs to wait for this representation.
@@ -869,15 +876,17 @@ export class HttpCache {
     if (n > 0) { if (filled.size !== 1 || !filled.has(this)) { filled.delete(this); filled.add(this); } }
     else if (this._bytes === 0) filled.delete(this);
   }
+  _forget(e) {
+    e.bytes.releaseRaw?.();
+    this._resize(-e.size);
+    this._count--;
+    if (unchecked.delete(e)) uncheckedBytes -= e.size;
+  }
   _dropOldest() { this._dropUrl(this._entries.keys().next().value); }
   _dropUrl(key) {
     const list = this._entries.get(key);
     if (!list) return;
-    for (const e of list) {
-      e.bytes?.releaseRaw?.();
-      this._resize(-e.bytes.length);
-      this._count--;
-    }
+    for (const e of list) this._forget(e);
     this._entries.delete(key);
     const b = nvsBase(key);
     const set = this._byBase.get(b);
@@ -885,9 +894,9 @@ export class HttpCache {
   }
   clear() {
     for (const list of this._entries.values()) {
-      for (const e of list) e.bytes?.releaseRaw?.();
+      for (const e of list) this._forget(e);
     }
-    this._entries.clear(); this._byBase.clear(); this._resize(-this._bytes); this._count = 0;
+    this._entries.clear(); this._byBase.clear();
   }
   clearOrigin(origin) {
     for (const [k] of [...this._entries]) {
@@ -1049,7 +1058,7 @@ export class HttpCache {
     const entry = {
       url, status, statusText, protocol, headers: cleanHeaders, bytes,
       storedAt: now, age, maxAge, expiresLifetime, heuristicLifetime, swr, noCache,
-      mustRevalidate: cc._mustRevalidate, etag, lastModified, vary, simpleVary, cred, nvs, contentRange, sig, _meta: null,
+      mustRevalidate: cc._mustRevalidate, etag, lastModified, vary, simpleVary, cred, nvs, contentRange, sig, size: bodySize(bytes), _meta: null,
     };
     const existing = this._entries.get(url);
     const list = existing ?? [];
@@ -1060,9 +1069,7 @@ export class HttpCache {
       if (list[i].sig === sig) { prevIdx = i; break; }
     }
     if (prevIdx >= 0) {
-      list[prevIdx].bytes?.releaseRaw?.();
-      this._resize(-list[prevIdx].bytes.length);
-      this._count--;
+      this._forget(list[prevIdx]);
       list.splice(prevIdx, 1);
     }
     list.push(entry);
@@ -1074,8 +1081,20 @@ export class HttpCache {
       if (!set) { set = new Set(); this._byBase.set(b, set); }
       set.add(url);
     }
-    this._resize(bytes.length);
+    this._resize(entry.size);
     this._count++;
+    const canCheck = status !== 206 && (etag || lastModified), life = noCache ? null : this.lifetime(entry);
+    if (!canCheck && (life === null || age >= life + (swr ?? 0))) {
+      unchecked.set(entry, this);
+      uncheckedBytes += entry.size;
+      // The last one stays, whatever its size.
+      while (uncheckedBytes > CACHE_MAX_UNCHECKED && unchecked.size > 1) {
+        const [{ url }, cache] = unchecked.entries().next().value;
+        // A page can still wait for them. This reads those that the native host has outside.
+        for (const e of cache._entries.get(url)) void e.bytes.bytes;
+        cache._dropUrl(url);
+      }
+    }
     while (this._count > CACHE_MAX_ENTRIES) this._dropOldest();
     while (filledBytes > CACHE_MAX_BYTES) filled.values().next().value._dropOldest();
     return entry;
