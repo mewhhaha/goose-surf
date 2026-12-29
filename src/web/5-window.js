@@ -2511,7 +2511,12 @@ K.script = n => {
     fireSimple(n, 'load');
   }), false);
 };
-const setReady = s => { K.readyState = s; fireSimple(document, 'readystatechange'); };
+const setReady = s => {
+  K.readyState = s;
+  if (document[LIST]?.get('readystatechange')?.length || document[HAND]?.readystatechange || G[LIST]?.get('readystatechange')?.length) {
+    fireSimple(document, 'readystatechange');
+  }
+};
 // Makes the shadow root that a template with a shadowrootmode asks for, or
 // answers null if its host can't have one.
 const attachDeclared = (host, t) => {
@@ -3342,7 +3347,10 @@ K.start = (url, html, o) => {
     if (restore) s._m.clear();
     if (!embedder || restore) for (const [k, v] of (o[kind] || [])) s._m.set(k, v);
     hide(s, STORE_LOCAL, kind);
-    Object.defineProperty(Object.getPrototypeOf(s), STORE_LOCAL, { value: '', writable: true, configurable: true });
+    const sp = Object.getPrototypeOf(s);
+    if (!Object.prototype.hasOwnProperty.call(sp, STORE_LOCAL)) {
+      Object.defineProperty(sp, STORE_LOCAL, { value: '', writable: true, configurable: true });
+    }
   }
   K.stillHidden = o.blockHiddenPlayback;
   K.fullscreenAllowed = o.fullscreenAllowed ?? embedder?.fullscreenAllowed ?? true;
