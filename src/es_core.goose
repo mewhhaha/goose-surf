@@ -1951,6 +1951,8 @@ root struct Es {
     cvars: CssVar[>..] = [],
     root_vars: i64 = -1,
     root_var_at: dictionary<i64, i64> = dictionary<i64, i64> {},
+    own_vars: i64 = -1, own_vars_end: i64 = -1,  // the last long list of an element's own custom properties, and what follows it
+    own_var_at: dictionary<i64, i64> = dictionary<i64, i64> {},
     told_vars: CssVar[>..] = [], told_styles: Style[>..] = [], told_pseudo: dictionary<i64, i64> = dictionary<i64, i64> {}, css_told: bool = true, told_same_arena: bool = false, told_changed: i32[>..] = [], kept_seen: i64[>..] = [], css_easing: i64[>..] = [],  // the styles when motion() was last asked; elements with transitions
     // styles of pseudo-elements only script asks for, by 65536 * style + name
     // Generated boxes share their DOM node but have independent sizes and insets.

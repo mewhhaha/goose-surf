@@ -5498,6 +5498,7 @@ fn style_all(es: Es&) {
     es.cvars.clear();
     es.root_vars = -1;
     es.root_var_at.clear();
+    es.own_vars = -1;
     es.style_pes.clear();
     es.hi_measured = -1;
     es.hi_cached.clear();
@@ -10007,7 +10008,7 @@ fn style_values(es: Es&, n: i64, text: i64, part: i64) -> i64 {
     es.cvup = prev_cvup;
     es.rand_pe = prev_rpe;
     es.decls.resize(m);
-    es.cvars.resize(saved_vars);
+    css_vars_cut(es, saved_vars);
     es.cvals.resize(es.styles[st].values);
     es.styles.resize(st);
     es.cx_node = prev_node; es.cx_st = prev_st; es.cx_lh = prev_lh;
@@ -11202,6 +11203,12 @@ fn css_var_at(es: const Es&, head: i64, name: i64) -> i64 {
             let slot = dict_or(es.root_var_at, name, -1);
             if slot >= 0 { return slot; }
             break;
+        }
+        if v == es.own_vars {
+            let slot = dict_or(es.own_var_at, name, -1);
+            if slot >= 0 { return slot; }
+            v = es.own_vars_end;
+            continue;
         }
         let x = es.cvars[v].name;
         if x == name { return v; }
@@ -12457,6 +12464,29 @@ fn css_font_vars(es: Es&, st: i64) {
     }
     es.re_resolving_font_vars = false;
 }
+// Drop the entries from `len` on, which only a passing scope had.
+fn css_vars_cut(es: Es&, len: i64) {
+    es.cvars.resize(len);
+    if es.own_vars >= len { es.own_vars = -1; }
+}
+// Index the declarations that win in a list that goes on at `stop`, if it is
+// long. Its entries can't change their names or their order any more. The mark
+// that css_vars_start leaves stays outside, for lookups to see.
+fn css_own_vars_index(es: Es&, head: i64, stop: i64) {
+    var n: i64 = 0;
+    var i = head;
+    while i >= 0 && i != stop && n < 24 { n += 1; i = es.cvars[i].next; }
+    if n < 24 { return; }
+    es.own_vars = head;
+    es.own_var_at.clear();
+    i = head;
+    while i >= 0 && i != stop && es.cvars[i].name != -2 {
+        let name = es.cvars[i].name;
+        if !es.own_var_at.contains(name) { es.own_var_at.insert(name, i); }
+        i = es.cvars[i].next;
+    }
+    es.own_vars_end = i;
+}
 // Work out the custom properties style st has of its own.
 fn css_vars_resolve(es: Es&, st: i64) {
     let parent = es.styles[st].parent;
@@ -12475,6 +12505,7 @@ fn css_vars_resolve(es: Es&, st: i64) {
             i = es.cvars[i].next;
         }
     }
+    else { css_own_vars_index(es, head, stop); }
     es.sub_node = es.styles[st].node;
     es.cvup = stop;
     es.reg_st = st;

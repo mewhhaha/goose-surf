@@ -3499,7 +3499,7 @@ recursive fn position_box(es: Es&, c: i64, kcb: i64, cst: i64, base_anchor: i64,
         // or layout. Never install dimensions on a measured candidate.
         if values.anchor >= 0 {
             es.styles[st].vars = old_vars;
-            if es.cvars.len == mark + 1 { es.cvars.resize(mark); }
+            if es.cvars.len == mark + 1 { css_vars_cut(es, mark); }
         }
         return Rect { x: x0 + l, y: y0 + t, w: cw - l - r, h: ch - t - d }, false, false, false;
     }
@@ -3793,7 +3793,7 @@ recursive fn position_box(es: Es&, c: i64, kcb: i64, cst: i64, base_anchor: i64,
     es.anchoring.over = !fit;
     if values.anchor >= 0 {
         es.styles[st].vars = old_vars;
-        if es.cvars.len == mark + 1 { es.cvars.resize(mark); }
+        if es.cvars.len == mark + 1 { css_vars_cut(es, mark); }
     }
     return Rect { x: nx, y: ny, w: w, h: h }, fit, !la || !ra, !ta || !ba;
 }
