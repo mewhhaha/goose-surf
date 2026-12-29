@@ -1256,6 +1256,10 @@ recursive fn native_realm(es: Es&, id: i64, a0: Val, a1: Val, a2: Val) -> Val, b
     }
     return v_undef(), true;
 }
+// Places in domWatch (web/5-window.js).
+const WATCH_UPGRADED: i64 = 21;
+const WATCH_ATTR_NODES: i64 = 22;
+const WATCH_ARIA_REFS: i64 = 23;
 // Ordinary append without removal or JS insertion steps. The caller
 // excludes registration-dependent hooks, observers and tracked ranges.
 // Fail before touching the tree so insertNode can perform full validation.
@@ -1428,16 +1432,32 @@ fn initial_text(es: Es&, parent: i64, text: Val) -> bool {
     }
     return false;
 }
+// The key of a symbol that the prelude has in domWatch.
+fn watched_key(es: const Es&, ws: i64, i: i64) -> i64 {
+    let v = val_unpack(es.els[ws + i]);
+    return if v.k == VK_SYM { -(v.r as i64) - 1 } else { 0 };
+}
 // Attribute writes with no type-specific follow-up. Keep conversion,
 // observer delivery, existing Attr wrappers and custom element reactions
 // in JS. Named attribute setters do not dispatch through this.setAttribute.
 fn simple_attribute(es: Es&, op: i64, base: i64, argc: i64, n: i64, ws: i64) -> bool {
     let receiver = es.stack[base - 1];
     if es.nodes[n].kind != NK_ELEMENT || es.objs[receiver.r].seed_idx >= 0 { return false; }
+    // Of all that the prelude keeps on an element, a write has to know only
+    // of these: keep this in sync with setStringAttribute in web/2-dom.js.
+    var aria_refs = false;
     if es.objs[receiver.r].count > 0 {
+        if es.objs[es.dom_watch].el_len <= WATCH_ARIA_REFS { return false; }
+        let upgraded = watched_key(es, ws, WATCH_UPGRADED);
+        let nodes = watched_key(es, ws, WATCH_ATTR_NODES);
+        let refs = watched_key(es, ws, WATCH_ARIA_REFS);
         var pp: i64 = es.objs[receiver.r].first;
         while pp >= 0 {
-            if (es.props[pp].flags & PF_DELETED) == 0 && es.props[pp].key < 0 { return false; }
+            let k = es.props[pp].key as i64;
+            if (es.props[pp].flags & PF_DELETED) == 0 && k < 0 {
+                if k == upgraded || k == nodes { return false; }
+                if k == refs { aria_refs = true; }
+            }
             pp = es.props[pp].next;
         }
     }
@@ -1454,7 +1474,7 @@ fn simple_attribute(es: Es&, op: i64, base: i64, argc: i64, n: i64, ws: i64) -> 
         let name = if es.nodes[n].ns == 0 { web_lower(es, v.r) } else { v.r };
         if str_eq_ascii(es, name, "class") { key = A_CLASS; }
         else if str_eq_ascii(es, name, "id") { key = A_ID; }
-        else if str_starts_ascii(es, name, "data-") || str_starts_ascii(es, name, "aria-") ||
+        else if str_starts_ascii(es, name, "data-") || !aria_refs && str_starts_ascii(es, name, "aria-") ||
             str_eq_ascii(es, name, "title") || str_eq_ascii(es, name, "role") { key = intern(es, name); }
         else { return false; }
     }

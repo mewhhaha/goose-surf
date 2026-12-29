@@ -30,6 +30,7 @@ const domWatch = K.domWatch = [
   watches.flags, watches.names && watches.names.size > 0 ? [...watches.names] : null, -1,
   K.cssStylePropsProto, K.cssStyleProxy, K.cssCsElSym, CSSStyleDeclaration.prototype.getPropertyValue,
   NodeList.prototype, HTMLCollection.prototype, K.cssCsPeSym, 'before', 'after', K.domCacheSym, false,
+  UP, ATTRS, ARIA_REFS, // see WATCH_UPGRADED in ks_web.goose
 ];
 watches.doms.add(domWatch);
 let document = $.document();
