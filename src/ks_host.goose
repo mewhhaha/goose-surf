@@ -41,10 +41,10 @@ recursive fn host_code(es: Es&, realm: i64, part: Val) -> Val, bool { return par
 // How much of the heap stays in use before someone has to go, and how much text
 // one event may leave behind. The largest message fits in the rest of the 4 GiB.
 const HEAP_FULL: i64 = 2147483648;
-const HEAP_NORMAL: i64 = 33554432;
+const HEAP_NORMAL: i64 = 16777216;
 const HEAP_SMALL: i64 = 134217728;
 const EVENT_UNITS_MAX: i64 = 1610612736;
-const EVENTS_COLLECT: i64 = 67108864; // collect after this many bytes of events when heap grew
+const EVENTS_COLLECT: i64 = 33554432; // collect after this many bytes of events when heap grew
 
 var heap_due: i64 = HEAP_NORMAL * 2;
 var host_in_buf: u8[>..] = [];
@@ -435,6 +435,7 @@ fn relieve(es: Es&) {
     let _ = ks_linux::ksl_release_u16(es.units[es.units.len - 1..], STACK - es.units.len * 2);
     let _ = ks_linux::ksl_release_u16(es.jout[es.jout.len - 1..], STACK);
     let _ = ks_linux::ksl_release_u64(es.els[es.els.len - 1..], STACK - es.els.len * 8);
+    if es.env_vals.len > 0 { let _ = ks_linux::ksl_release_u64(es.env_vals[es.env_vals.len - 1..], STACK - es.env_vals.len * 8); }
     let _ = ks_linux::ksl_release_i64(es.gc_index[es.gc_index.len - 1..], STACK);
     let _ = ks_linux::ksl_release_u64(es.gc_drop[es.gc_drop.len - 1..], STACK);
     let _ = ksl_release_obj(es.objs[es.objs.len - 1..], STACK - es.objs.len * 128);
@@ -477,7 +478,10 @@ recursive fn start_host(es: Es&, directory: const u8[:], recording: bool, used_s
     if !recording { ks_prelude_init(directory, "host.snapshot"); }
     if !recording && use_snapshot(directory, src[..], found, "/host.seal") {
         let base = prelude_base(es);
-        if !prelude_load(es, base) {
+        let ok = prelude_load(es, base);
+        if src.len >= 4096 { let _ = ks_linux::ksl_discard(src[..]); }
+        src.clear();
+        if !ok {
             write_stderr("ks-serve: cannot restore the embedded controller\n");
             return false;
         }
@@ -490,10 +494,13 @@ recursive fn start_host(es: Es&, directory: const u8[:], recording: bool, used_s
     }
     if recording { return record_host(es, src[..]); }
     let _v, ran = run_script_text(es, src[..]);
+    if src.len >= 4096 { let _ = ks_linux::ksl_discard(src[..]); }
+    src.clear();
     if ran { let roots = es.objs.len; gc_init(es, roots); }
     return ran;
 }
 fn main() {
+    let _ = ks_linux::prctl(ks_linux::PR_SET_THP_DISABLE, 1);
     var dir: u8[>..] = [];
     var mode: u8[>..] = [];
     // Always allocate both pre-Es scratch regions before var es = Es {} so
