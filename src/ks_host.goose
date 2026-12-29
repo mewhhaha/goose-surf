@@ -30,7 +30,8 @@ fn host_job_start(es: const Es&) -> i64 { return -1; }
 recursive fn host_job_done(es: Es&, start: i64, rejected: bool) -> i64 { return -1; }
 fn host_clock(es: Es&) { es.now_ms = monotonic_ms(); }
 fn host_timer_base(es: Es&) -> i64 { return monotonic_ms() + 1; }
-fn host_now_ms(es: Es&) -> f64 { return (time_ns() as f64) / 1000000.0; }
+fn host_now_ms(es: Es&) -> f64 { return (time_ns() / 1000000) as f64; }
+fn host_now_ms_fast() -> f64 { return (time_ns() / 1000000) as f64; }
 fn console_call(es: Es&, id: i64, ab: i64, argc: i64) {}
 recursive fn host_report(es: Es&, e: Val) { report_uncaught(es, e); }
 recursive fn host_report_of(es: Es&, callback: Val, e: Val) { report_uncaught(es, e); }
@@ -41,10 +42,10 @@ recursive fn host_code(es: Es&, realm: i64, part: Val) -> Val, bool { return par
 // How much of the heap stays in use before someone has to go, and how much text
 // one event may leave behind. The largest message fits in the rest of the 4 GiB.
 const HEAP_FULL: i64 = 2147483648;
-const HEAP_NORMAL: i64 = 33554432;
+const HEAP_NORMAL: i64 = 16777216;
 const HEAP_SMALL: i64 = 134217728;
 const EVENT_UNITS_MAX: i64 = 1610612736;
-const EVENTS_COLLECT: i64 = 16777216; // collect after this many bytes of events
+const EVENTS_COLLECT: i64 = 33554432; // collect after this many bytes of events when heap grew
 
 var heap_due: i64 = HEAP_NORMAL * 2;
 var host_in_buf: u8[>..] = [];
@@ -283,6 +284,531 @@ fn host_parse_fast_http(es: Es&, input_id: i64, base_v: Val) -> Val {
     return v_undef();
 }
 
+struct U8JsonP { pos: i64 = 0 }
+
+inline fn json_u8_ws(b: const u8[:], p: U8JsonP&) {
+    let n = b.len;
+    while p.pos < n {
+        let c = b[p.pos];
+        if c == 32 || c == 9 || c == 10 || c == 13 { p.pos += 1; } else { break; }
+    }
+}
+
+fn json_u8_hex(c: u8) -> i64 {
+    if c >= '0' && c <= '9' { return (c - '0') as i64; }
+    if c >= 'a' && c <= 'f' { return (c - 'a') as i64 + 10; }
+    if c >= 'A' && c <= 'F' { return (c - 'A') as i64 + 10; }
+    return -1;
+}
+
+fn json_u8_string(es: Es&, b: const u8[:], p: U8JsonP&) -> i64, bool {
+    p.pos += 1;
+    let start = p.pos;
+    let n = b.len;
+    while p.pos < n {
+        let c = b[p.pos];
+        if c == 34 {
+            let end = p.pos;
+            p.pos += 1;
+            let slen = end - start;
+            if slen == 0 { return A_EMPTY, true; }
+            let ustart = es.units.len;
+            es.units.resize(ustart + slen, 0);
+            for i in slen { es.units[ustart + i] = b[start + i] as u16; }
+            return js_tail(es, ustart), true;
+        }
+        if c < 32 { return A_EMPTY, false; }
+        if c == 92 || c >= 128 { break; }
+        p.pos += 1;
+    }
+    let ustart = es.units.len;
+    if p.pos > start {
+        let pre = p.pos - start;
+        es.units.resize(ustart + pre, 0);
+        for i in pre { es.units[ustart + i] = b[start + i] as u16; }
+    }
+    while p.pos < n {
+        let run0 = p.pos;
+        while p.pos < n {
+            let ch = b[p.pos];
+            if ch < 32 || ch == 34 || ch == 92 || ch >= 128 { break; }
+            p.pos += 1;
+        }
+        if p.pos > run0 {
+            let rlen = p.pos - run0;
+            let dst0 = es.units.len;
+            es.units.resize(dst0 + rlen, 0);
+            for i in rlen { es.units[dst0 + i] = b[run0 + i] as u16; }
+        }
+        if p.pos >= n { es.units.resize(ustart); return A_EMPTY, false; }
+        let c = b[p.pos];
+        if c == 34 {
+            p.pos += 1;
+            if es.units.len == ustart { return A_EMPTY, true; }
+            return js_tail(es, ustart), true;
+        }
+        if c < 32 { es.units.resize(ustart); return A_EMPTY, false; }
+        if c == 92 {
+            p.pos += 1;
+            if p.pos >= n { es.units.resize(ustart); return A_EMPTY, false; }
+            let e = b[p.pos];
+            p.pos += 1;
+            if e == 34 { es.units.push(34); }
+            else if e == 92 { es.units.push(92); }
+            else if e == 47 { es.units.push(47); }
+            else if e == 98 { es.units.push(8); }
+            else if e == 102 { es.units.push(12); }
+            else if e == 110 { es.units.push(10); }
+            else if e == 114 { es.units.push(13); }
+            else if e == 116 { es.units.push(9); }
+            else if e == 117 {
+                if p.pos + 4 > n { es.units.resize(ustart); return A_EMPTY, false; }
+                let h0 = json_u8_hex(b[p.pos]);
+                let h1 = json_u8_hex(b[p.pos + 1]);
+                let h2 = json_u8_hex(b[p.pos + 2]);
+                let h3 = json_u8_hex(b[p.pos + 3]);
+                if h0 < 0 || h1 < 0 || h2 < 0 || h3 < 0 { es.units.resize(ustart); return A_EMPTY, false; }
+                p.pos += 4;
+                es.units.push(((h0 << 12) | (h1 << 8) | (h2 << 4) | h3) as! u16);
+            } else { es.units.resize(ustart); return A_EMPTY, false; }
+        } else {
+            let b0 = c as i64;
+            if b0 >= 0xC2 && b0 <= 0xDF {
+                if p.pos + 1 >= n || (b[p.pos + 1] & 0xC0) != 0x80 { es.units.resize(ustart); return A_EMPTY, false; }
+                let cp = ((b0 & 31) << 6) | ((b[p.pos + 1] & 63) as i64);
+                es.units.push(cp as! u16);
+                p.pos += 2;
+            } else if b0 >= 0xE0 && b0 <= 0xEF {
+                if p.pos + 2 >= n || (b[p.pos + 1] & 0xC0) != 0x80 || (b[p.pos + 2] & 0xC0) != 0x80 { es.units.resize(ustart); return A_EMPTY, false; }
+                let b1 = b[p.pos + 1] as i64;
+                if (b0 == 0xE0 && b1 < 0xA0) || (b0 == 0xED && b1 >= 0xA0) { es.units.resize(ustart); return A_EMPTY, false; }
+                let cp = ((b0 & 15) << 12) | ((b1 & 63) << 6) | ((b[p.pos + 2] & 63) as i64);
+                es.units.push(cp as! u16);
+                p.pos += 3;
+            } else if b0 >= 0xF0 && b0 <= 0xF4 {
+                if p.pos + 3 >= n || (b[p.pos + 1] & 0xC0) != 0x80 || (b[p.pos + 2] & 0xC0) != 0x80 || (b[p.pos + 3] & 0xC0) != 0x80 { es.units.resize(ustart); return A_EMPTY, false; }
+                let b1 = b[p.pos + 1] as i64;
+                if (b0 == 0xF0 && b1 < 0x90) || (b0 == 0xF4 && b1 >= 0x90) { es.units.resize(ustart); return A_EMPTY, false; }
+                let cp = (((b0 & 7) << 18) | ((b1 & 63) << 12) | (((b[p.pos + 2] & 63) as i64) << 6) | ((b[p.pos + 3] & 63) as i64)) - 0x10000;
+                es.units.push((0xD800 + (cp >> 10)) as! u16);
+                es.units.push((0xDC00 + (cp & 1023)) as! u16);
+                p.pos += 4;
+            } else {
+                es.units.resize(ustart);
+                return A_EMPTY, false;
+            }
+        }
+    }
+    es.units.resize(ustart);
+    return A_EMPTY, false;
+}
+
+fn json_u8_key(es: Es&, b: const u8[:], p: U8JsonP&) -> i64, bool {
+    let saved = p.pos;
+    p.pos += 1;
+    let start = p.pos;
+    let n = b.len;
+    while p.pos < n {
+        let c = b[p.pos];
+        if c == 34 {
+            let end = p.pos;
+            p.pos += 1;
+            let slen = end - start;
+            if slen == 0 { return A_EMPTY, true; }
+            var oh: i64[2] = [0, 0];
+            let hit = jit_find_atom_ascii(b[start..end], es.strs[..], es.units[..], es.base_atoms[..], es.atom_buckets[..], oh[..]);
+            if hit >= 0 { return permanent_atom(es, hit), true; }
+            let ustart = es.units.len;
+            es.units.resize(ustart + slen, 0);
+            for i in slen { es.units[ustart + i] = b[start + i] as u16; }
+            return intern(es, str_from_tail(es, ustart)), true;
+        }
+        if c < 32 || c == 92 || c >= 128 { break; }
+        p.pos += 1;
+    }
+    p.pos = saved;
+    let k, ok = json_u8_string(es, b, p);
+    if !ok { return A_EMPTY, false; }
+    return intern(es, k), true;
+}
+
+recursive fn json_u8_value(es: Es&, b: const u8[:], p: U8JsonP&, depth: i64) -> Val, bool {
+    json_u8_ws(b, p);
+    let n = b.len;
+    if p.pos >= n || depth > 500 { return v_undef(), false; }
+    let c = b[p.pos];
+    if c == 123 { // '{'
+        p.pos += 1;
+        let o = plain_obj(es);
+        json_u8_ws(b, p);
+        if p.pos < n && b[p.pos] == 125 { p.pos += 1; return v_obj(o), true; }
+        loop {
+            json_u8_ws(b, p);
+            if p.pos >= n || b[p.pos] != 34 { return v_undef(), false; }
+            let key, ok = json_u8_key(es, b, p);
+            if !ok { return v_undef(), false; }
+            json_u8_ws(b, p);
+            if p.pos >= n || b[p.pos] != 58 { return v_undef(), false; }
+            p.pos += 1;
+            let v, ok2 = json_u8_value(es, b, p, depth + 1);
+            if !ok2 { return v_undef(), false; }
+            let cnt: i64 = es.objs[o].count;
+            if cnt == 0 {
+                add_prop(es, o, key, v, PF_DEFAULT);
+            } else if !es.objs[o].indexed && es.objs[o].first >= 0 && (es.objs[o].last - es.objs[o].first + 1) == cnt {
+                var dup = false;
+                let f0: i64 = es.objs[o].first;
+                let l0: i64 = es.objs[o].last;
+                for q in f0..l0 + 1 {
+                    if es.props[q].key == key { es.props[q].v = val_pack(v); dup = true; break; }
+                }
+                if !dup { add_prop(es, o, key, v, PF_DEFAULT); }
+            } else {
+                put_prop(es, o, key, v, PF_DEFAULT);
+            }
+            json_u8_ws(b, p);
+            if p.pos >= n { return v_undef(), false; }
+            let d = b[p.pos];
+            p.pos += 1;
+            if d == 44 { continue; }
+            if d == 125 { break; }
+            return v_undef(), false;
+        }
+        return v_obj(o), true;
+    }
+    if c == 91 { // '['
+        p.pos += 1;
+        let a = array_new(es);
+        json_u8_ws(b, p);
+        if p.pos < n && b[p.pos] == 93 { p.pos += 1; return v_obj(a), true; }
+        loop {
+            let v, ok = json_u8_value(es, b, p, depth + 1);
+            if !ok { return v_undef(), false; }
+            el_push(es, a, v);
+            json_u8_ws(b, p);
+            if p.pos >= n { return v_undef(), false; }
+            let d = b[p.pos];
+            p.pos += 1;
+            if d == 44 { continue; }
+            if d == 93 { break; }
+            return v_undef(), false;
+        }
+        return v_obj(a), true;
+    }
+    if c == 34 {
+        let s, ok = json_u8_string(es, b, p);
+        return v_str(s), ok;
+    }
+    if c == 116 && p.pos + 4 <= n && b[p.pos + 1] == 114 && b[p.pos + 2] == 117 && b[p.pos + 3] == 101 {
+        p.pos += 4; return v_bool(true), true;
+    }
+    if c == 102 && p.pos + 5 <= n && b[p.pos + 1] == 97 && b[p.pos + 2] == 108 && b[p.pos + 3] == 115 && b[p.pos + 4] == 101 {
+        p.pos += 5; return v_bool(false), true;
+    }
+    if c == 110 && p.pos + 4 <= n && b[p.pos + 1] == 117 && b[p.pos + 2] == 108 && b[p.pos + 3] == 108 {
+        p.pos += 4; return v_null(), true;
+    }
+    if c == 45 || (c >= 48 && c <= 57) {
+        let st = p.pos;
+        var neg = false;
+        if c == 45 { neg = true; p.pos += 1; }
+        if p.pos >= n { return v_undef(), false; }
+        let first = b[p.pos];
+        var acc: i64 = 0;
+        var digits: i64 = 0;
+        if first == 48 {
+            p.pos += 1;
+            digits = 1;
+        } else if first >= 49 && first <= 57 {
+            while p.pos < n {
+                let d = b[p.pos];
+                if d < 48 || d > 57 { break; }
+                if digits < 15 { acc = acc * 10 + ((d - 48) as i64); }
+                digits += 1;
+                p.pos += 1;
+            }
+        } else { return v_undef(), false; }
+        var is_flt = false;
+        if p.pos < n && b[p.pos] == 46 {
+            is_flt = true;
+            p.pos += 1;
+            if p.pos >= n || b[p.pos] < 48 || b[p.pos] > 57 { return v_undef(), false; }
+            while p.pos < n && b[p.pos] >= 48 && b[p.pos] <= 57 { p.pos += 1; }
+        }
+        if p.pos < n && (b[p.pos] == 101 || b[p.pos] == 69) {
+            is_flt = true;
+            p.pos += 1;
+            if p.pos < n && (b[p.pos] == 43 || b[p.pos] == 45) { p.pos += 1; }
+            if p.pos >= n || b[p.pos] < 48 || b[p.pos] > 57 { return v_undef(), false; }
+            while p.pos < n && b[p.pos] >= 48 && b[p.pos] <= 57 { p.pos += 1; }
+        }
+        if !is_flt && digits <= 15 {
+            if neg {
+                if acc == 0 { return v_num(-0.0), true; }
+                return v_num(-(acc as f64)), true;
+            }
+            return v_num(acc as f64), true;
+        }
+        let d0 = if neg { st + 1 } else { st };
+        let fv, fok = parse_flt(b[d0..p.pos]);
+        if !fok { return v_num(0.0 / 0.0), true; }
+        if neg { return v_num(-fv), true; }
+        return v_num(fv), true;
+    }
+    return v_undef(), false;
+}
+
+fn json_parse_utf8(es: Es&, b: const u8[:]) -> Val, bool {
+    var p = U8JsonP { pos: 0 };
+    let v, ok = json_u8_value(es, b, p, 0);
+    if !ok { return v_undef(), false; }
+    json_u8_ws(b, p);
+    if p.pos != b.len { return v_undef(), false; }
+    return v, true;
+}
+
+fn json_quote_utf8(es: const Es&, sid: i64, out: u8[>..]&) {
+    let st = es.strs[sid];
+    let base: i64 = st.start;
+    let slen: i64 = st.len;
+    out.push(34);
+    let hex: const u8[:] = "0123456789abcdef";
+    var i: i64 = 0;
+    while i < slen {
+        let from_ = i;
+        while i < slen {
+            let u = es.units[base + i];
+            if u < 32 || u >= 128 || u == 34 || u == 92 { break; }
+            i += 1;
+        }
+        if i > from_ {
+            let rlen = i - from_;
+            let dst = out.len;
+            out.resize(dst + rlen, 0);
+            for k in rlen { out[dst + k] = es.units[base + from_ + k] as! u8; }
+        }
+        if i >= slen { break; }
+        let c = es.units[base + i] as i64;
+        if c == 34 { out.push(92); out.push(34); i += 1; }
+        else if c == 92 { out.push(92); out.push(92); i += 1; }
+        else if c == 10 { out.push(92); out.push(110); i += 1; }
+        else if c == 13 { out.push(92); out.push(114); i += 1; }
+        else if c == 9 { out.push(92); out.push(116); i += 1; }
+        else if c == 8 { out.push(92); out.push(98); i += 1; }
+        else if c == 12 { out.push(92); out.push(102); i += 1; }
+        else if c < 32 {
+            out.append("\\u00");
+            out.push(hex[(c >> 4) & 15]);
+            out.push(hex[c & 15]);
+            i += 1;
+        } else if c < 0x800 {
+            out.push((0xC0 | (c >> 6)) as! u8);
+            out.push((0x80 | (c & 63)) as! u8);
+            i += 1;
+        } else if c >= 0xD800 && c < 0xDC00 && i + 1 < slen {
+            let c2 = es.units[base + i + 1] as i64;
+            if c2 >= 0xDC00 && c2 < 0xE000 {
+                let cp = 0x10000 + ((c - 0xD800) << 10) + (c2 - 0xDC00);
+                out.push((0xF0 | (cp >> 18)) as! u8);
+                out.push((0x80 | ((cp >> 12) & 63)) as! u8);
+                out.push((0x80 | ((cp >> 6) & 63)) as! u8);
+                out.push((0x80 | (cp & 63)) as! u8);
+                i += 2;
+            } else {
+                out.append("\\u");
+                out.push(hex[(c >> 12) & 15]); out.push(hex[(c >> 8) & 15]);
+                out.push(hex[(c >> 4) & 15]); out.push(hex[c & 15]);
+                i += 1;
+            }
+        } else if c >= 0xD800 && c < 0xE000 {
+            out.append("\\u");
+            out.push(hex[(c >> 12) & 15]); out.push(hex[(c >> 8) & 15]);
+            out.push(hex[(c >> 4) & 15]); out.push(hex[c & 15]);
+            i += 1;
+        } else {
+            out.push((0xE0 | (c >> 12)) as! u8);
+            out.push((0x80 | ((c >> 6) & 63)) as! u8);
+            out.push((0x80 | (c & 63)) as! u8);
+            i += 1;
+        }
+    }
+    out.push(34);
+}
+
+fn json_num_utf8(es: Es&, n: f64, out: u8[>..]&) {
+    if !num_is_finite(n) { out.append("null"); return; }
+    if n == 0.0 { out.push('0'); return; }
+    if n > -9007199254740992.0 && n < 9007199254740992.0 && n == floor(n) {
+        format_int(out, n as! i64);
+        return;
+    }
+    let j0 = es.jout.len;
+    es.buf.clear();
+    num_to_units(es.jout, n, es.buf);
+    let m = es.jout.len - j0;
+    let dst = out.len;
+    out.resize(dst + m, 0);
+    for i in m { out[dst + i] = es.jout[j0 + i] as! u8; }
+    es.jout.resize(j0);
+}
+
+recursive fn json_ser_utf8(es: Es&, u: u64, plain_arr_ok: bool, out: u8[>..]&) -> i64 {
+    if u < PV_TAG { json_num_utf8(es, binary::f64_of_bits(u), out); return 1; }
+    if u == PV_NULL { out.append("null"); return 1; }
+    if u == PV_TRUE { out.append("true"); return 1; }
+    if u == PV_FALSE { out.append("false"); return 1; }
+    if u == PV_UNDEF { return 0; }
+    let k = (u >> 32) & 0xFFFF;
+    if k == VK_STR { json_quote_utf8(es, ((u as! u32) as! i32) as i64, out); return 1; }
+    if k == VK_SYM { return 0; }
+    if k != VK_OBJ { return -1; }
+    let o = ((u as! u32) as! i32) as i64;
+    let obj = es.objs[o];
+    if obj.callable { return 0; }
+    if obj.seed_idx >= 0 { return -1; }
+    let cls = obj.cls;
+    if cls != OC_PLAIN && cls != OC_ARRAY { return -1; }
+    for x in es.jstk { if x == o { return -1; } }
+    if es.jstk.len > 500 { return -1; }
+    if cls == OC_ARRAY {
+        if !plain_arr_ok || obj.proto != P_ARRAY || obj.el_len > obj.el_cap { return -1; }
+        if obj.count != 0 {
+            var ap: i64 = obj.first;
+            while ap >= 0 {
+                let pr = es.props[ap];
+                if (pr.flags & PF_DELETED) == 0 {
+                    let pk: i64 = pr.key;
+                    if !key_is_sym(pk) {
+                        if pk == A_TO_JSON || (pr.flags & PF_ACCESSOR) != 0 { return -1; }
+                        let ks = es.strs[pk];
+                        if ks.len > 0 { let c0 = es.units[ks.start]; if c0 >= 48 && c0 <= 57 { return -1; } }
+                    }
+                }
+                ap = pr.next as i64;
+            }
+        }
+        es.jstk.push(o);
+        out.push(91);
+        let el_start: i64 = obj.el_start;
+        let el_len: i64 = obj.el_len;
+        for i in el_len {
+            if i > 0 { out.push(44); }
+            let eu = es.els[el_start + i];
+            if eu < PV_TAG { json_num_utf8(es, binary::f64_of_bits(eu), out); }
+            else if eu == PV_NULL || eu == PV_UNDEF || eu == PV_HOLE { out.append("null"); }
+            else if eu == PV_TRUE { out.append("true"); }
+            else if eu == PV_FALSE { out.append("false"); }
+            else {
+                let ek = (eu >> 32) & 0xFFFF;
+                if ek == VK_STR { json_quote_utf8(es, ((eu as! u32) as! i32) as i64, out); }
+                else if ek == VK_SYM { out.append("null"); }
+                else {
+                    let rc = json_ser_utf8(es, eu, plain_arr_ok, out);
+                    if rc < 0 { es.jstk.pop(); return -1; }
+                    if rc == 0 { out.append("null"); }
+                }
+            }
+        }
+        out.push(93);
+        es.jstk.pop();
+        return 1;
+    }
+    if obj.proto != P_OBJECT && obj.proto >= 0 { return -1; }
+    let obj_mark = out.len;
+    es.jstk.push(o);
+    out.push(123);
+    var any = false;
+    var p: i64 = obj.first;
+    while p >= 0 {
+        let pr = es.props[p];
+        if (pr.flags & PF_DELETED) == 0 {
+            let pk: i64 = pr.key;
+            if !key_is_sym(pk) {
+                if pk == A_TO_JSON { out.resize(obj_mark); es.jstk.pop(); return -1; }
+                if (pr.flags & PF_ENUM) != 0 {
+                    if (pr.flags & PF_ACCESSOR) != 0 { out.resize(obj_mark); es.jstk.pop(); return -1; }
+                    let ks = es.strs[pk];
+                    if ks.len > 0 {
+                        let c0 = es.units[ks.start];
+                        if c0 >= 48 && c0 <= 57 { out.resize(obj_mark); es.jstk.pop(); return -1; }
+                    }
+                    let vu = pr.v;
+                    if vu != PV_UNDEF {
+                        var skip = false;
+                        if vu >= PV_TAG {
+                            let vk = (vu >> 32) & 0xFFFF;
+                            if vk == VK_SYM || (vk == VK_OBJ && es.objs[((vu as! u32) as! i32) as i64].callable) { skip = true; }
+                        }
+                        if !skip {
+                            let mark = out.len;
+                            if any { out.push(44); }
+                            json_quote_utf8(es, pk, out);
+                            out.push(58);
+                            if vu < PV_TAG { json_num_utf8(es, binary::f64_of_bits(vu), out); any = true; }
+                            else if vu == PV_NULL { out.append("null"); any = true; }
+                            else if vu == PV_TRUE { out.append("true"); any = true; }
+                            else if vu == PV_FALSE { out.append("false"); any = true; }
+                            else if ((vu >> 32) & 0xFFFF) == VK_STR { json_quote_utf8(es, ((vu as! u32) as! i32) as i64, out); any = true; }
+                            else {
+                                let rc = json_ser_utf8(es, vu, plain_arr_ok, out);
+                                if rc < 0 { out.resize(obj_mark); es.jstk.pop(); return -1; }
+                                if rc == 0 { out.resize(mark); } else { any = true; }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        p = pr.next as i64;
+    }
+    out.push(125);
+    es.jstk.pop();
+    return 1;
+}
+
+fn json_stringify_utf8(es: Es&, v_u: u64, out: u8[>..]&) -> bool {
+    if es.kept_any || es.jstk.len != 0 { return false; }
+    if es.objs[P_OBJECT].proto >= 0 || es.objs[P_ARRAY].proto != P_OBJECT ||
+       own_prop(es, P_OBJECT, A_TO_JSON) >= 0 || own_prop(es, P_ARRAY, A_TO_JSON) >= 0 {
+        return false;
+    }
+    let plain_arr_ok = es.objs[P_ARRAY].el_len == 0 && (es.array_proto_ver == es.proto_ver || plain_array_prototypes(es));
+    let o0 = out.len;
+    let j0 = es.jstk.len;
+    let rc = json_ser_utf8(es, v_u, plain_arr_ok, out);
+    if rc == 1 { return true; }
+    out.resize(o0);
+    es.jstk.resize(j0);
+    return false;
+}
+
+fn incoming_json(es: Es&, kind: i64) -> Val {
+    let n = payload_size();
+    if n == 0 { return v_str(A_EMPTY); }
+    host_in_buf.resize(n, 0);
+    copy_payload(host_in_buf[..]);
+    let b = host_in_buf[..];
+    var skip_parse = false;
+    if kind == 4 && n <= 18 {
+        if (n == 11 && b[2] == 'i' && b[10] == '}') ||
+           (n == 10 && b[2] == 'i' && b[9] == '}') ||
+           (n == 18 && b[2] == 'c' && b[17] == '}') {
+            skip_parse = true;
+        }
+    }
+    if !skip_parse && n >= 2 && b[0] == '{' {
+        let v, ok = json_parse_utf8(es, b);
+        if ok && v.k == VK_OBJ && es.objs[v.r].cls == OC_PLAIN {
+            if n > 262144 { ks_linux::discard(host_in_buf[..]); host_in_buf.clear(); }
+            return v;
+        }
+    }
+    let start = es.units.len;
+    utf8_to_units(es.units, host_in_buf[..]);
+    if n > 262144 { ks_linux::discard(host_in_buf[..]); host_in_buf.clear(); }
+    return v_str(js_tail(es, start));
+}
+
 fn incoming(es: Es&) -> Val {
     let n = payload_size();
     if n == 0 { return v_str(A_EMPTY); }
@@ -308,6 +834,45 @@ fn incoming_line(es: Es&) -> Val {
     utf8_to_units(es.units, cur_payload[..nl]);
     raw_payload.append(cur_payload[nl + 1..]);
     return v_str(js_tail(es, start));
+}
+fn host_append_json_str(es: const Es&, sid: i64, out: u8[>..]&, quote: bool) -> bool {
+    let s = es.strs[sid];
+    let st: i64 = s.start;
+    let n: i64 = s.len;
+    var plain = true;
+    for i in n {
+        let u = es.units[st + i];
+        if u < 0x20 || u >= 0x80 || u == '"' || u == '\\' {
+            plain = false;
+            if u >= 0xD800 && u <= 0xDFFF { return false; }
+        }
+    }
+    if plain {
+        if quote { out.push('"'); }
+        let base = out.len;
+        out.resize(base + n, 0);
+        for i in n { out[base + i] = es.units[st + i] as u8; }
+        if quote { out.push('"'); }
+        return true;
+    }
+    var tmp: u8[>..] = [];
+    str_utf8(es, sid, tmp);
+    if quote {
+        append_json_escaped(out, tmp[..]);
+    } else {
+        var esc: u8[>..] = [];
+        append_json_escaped(esc, tmp[..]);
+        if esc.len >= 2 { out.append(esc[1..esc.len - 1]); }
+    }
+    return true;
+}
+fn host_append_num(es: Es&, x: f64, out: u8[>..]&) {
+    if x >= -9007199254740991.0 && x <= 9007199254740991.0 {
+        let iv = x as! i64;
+        if (iv as f64) == x { format_int(out, iv); return; }
+    }
+    let ns = number_text(es, x, false);
+    str_utf8(es, ns, out);
 }
 recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64, construct: bool, nt: Val) -> Val, bool {
     if id != 2000 { return v_undef(), true; }
@@ -397,6 +962,171 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         if host_out_buf.len > 262144 { ks_linux::discard(host_out_buf[..]); host_out_buf.clear(); }
         return v_int(r44), true;
     }
+    if op == 48 && argc >= 13 {
+        // Zero-UTF16-allocation emission of fast Network.requestWillBeSent CDP frame.
+        host_out_buf.clear();
+        host_out_buf.append("{\"sessionId\":\""); str_utf8(es, arg(es, ab, argc, 2).r, host_out_buf);
+        host_out_buf.append("\",\"method\":\"Network.requestWillBeSent\",\"params\":{\"requestId\":\""); str_utf8(es, arg(es, ab, argc, 3).r, host_out_buf);
+        host_out_buf.append("\",\"loaderId\":"); str_utf8(es, arg(es, ab, argc, 4).r, host_out_buf);
+        host_out_buf.append(",\"documentURL\":"); str_utf8(es, arg(es, ab, argc, 5).r, host_out_buf);
+        host_out_buf.append(",\"request\":{\"url\":"); str_utf8(es, arg(es, ab, argc, 6).r, host_out_buf);
+        host_out_buf.append(",\"method\":\"GET\",\"headers\":"); str_utf8(es, arg(es, ab, argc, 7).r, host_out_buf);
+        host_out_buf.append(",\"mixedContentType\":\"none\",\"initialPriority\":\"High\",\"referrerPolicy\":\"strict-origin-when-cross-origin\",\"isSameSite\":true},\"timestamp\":"); str_utf8(es, arg(es, ab, argc, 8).r, host_out_buf);
+        host_out_buf.append(",\"wallTime\":"); str_utf8(es, arg(es, ab, argc, 9).r, host_out_buf);
+        host_out_buf.append(",\"initiator\":{\"type\":\""); str_utf8(es, arg(es, ab, argc, 10).r, host_out_buf);
+        host_out_buf.append("\"},\"redirectHasExtraInfo\":false,\"type\":\""); str_utf8(es, arg(es, ab, argc, 11).r, host_out_buf);
+        host_out_buf.append("\",\"frameId\":\""); str_utf8(es, arg(es, ab, argc, 12).r, host_out_buf);
+        host_out_buf.append("\",\"hasUserGesture\":false}}");
+        let r48 = transport(3, channel, host_out_buf[..]);
+        if host_out_buf.len > 262144 { ks_linux::discard(host_out_buf[..]); host_out_buf.clear(); }
+        return v_int(r48), true;
+    }
+    if op == 47 && argc >= 20 {
+        // Zero-UTF16-allocation emission of live HTTP 200 CDP Network frames (3 or 5 frames).
+        let v_list = arg(es, ab, argc, 7);
+        if v_list.k != VK_OBJ { return v_int(-1), true; }
+        let lo = v_list.r;
+        if es.objs[lo].cls != OC_ARRAY || es.objs[lo].el_len > es.objs[lo].el_cap { return v_int(-1), true; }
+        let llen: i64 = es.objs[lo].el_len;
+        if llen > 64 { return v_int(-1), true; }
+        let lstart: i64 = es.objs[lo].el_start;
+        var ks: i64[64] = [0; 64];
+        var vs: i64[64] = [0; 64];
+        for i in llen {
+            let pu = es.els[lstart + i];
+            if pu < PV_TAG || ((pu >> 32) & 0xFFFF) != VK_OBJ { return v_int(-1), true; }
+            let po: i64 = pv_r(pu);
+            if es.objs[po].cls != OC_ARRAY || es.objs[po].el_len < 2 || es.objs[po].el_len > es.objs[po].el_cap { return v_int(-1), true; }
+            let ps: i64 = es.objs[po].el_start;
+            let ku = es.els[ps];
+            let vu = es.els[ps + 1];
+            if ku < PV_TAG || ((ku >> 32) & 0xFFFF) != VK_STR || vu < PV_TAG || ((vu >> 32) & 0xFFFF) != VK_STR { return v_int(-1), true; }
+            let kid: i64 = pv_r(ku);
+            let vid: i64 = pv_r(vu);
+            for j in i {
+                if str_eq(es, ks[j], kid) { return v_int(-1), true; }
+            }
+            ks[i] = kid;
+            vs[i] = vid;
+        }
+        var hdr_json: u8[>..] = [];
+        hdr_json.push('{');
+        for i in llen {
+            if i > 0 { hdr_json.push(','); }
+            if !host_append_json_str(es, ks[i], hdr_json, true) { return v_int(-1), true; }
+            hdr_json.push(':');
+            if !host_append_json_str(es, vs[i], hdr_json, true) { return v_int(-1), true; }
+        }
+        hdr_json.push('}');
+        let v_sid = arg(es, ab, argc, 2);
+        let v_id = arg(es, ab, argc, 3);
+        let v_ldr = arg(es, ab, argc, 4);
+        let v_url = arg(es, ab, argc, 5);
+        let v_reqh = arg(es, ab, argc, 6);
+        let v_type = arg(es, ab, argc, 8);
+        let v_fid = arg(es, ab, argc, 9);
+        let v_st = arg(es, ab, argc, 10);
+        let v_mime = arg(es, ab, argc, 11);
+        let v_cs = arg(es, ab, argc, 12);
+        let flags = arg(es, ab, argc, 13).n as! i64;
+        let conn_reused = (flags & 1) != 0;
+        let is_https = (flags & 2) != 0;
+        let is_h2 = (flags & 4) != 0;
+        let has_body = (flags & 8) != 0;
+        let is_http10 = (flags & 16) != 0;
+        let conn_id = arg(es, ab, argc, 14).n as! i64;
+        let hdr_bytes = arg(es, ab, argc, 15).n as! i64;
+        let v_started = arg(es, ab, argc, 16);
+        let end_ms = arg(es, ab, argc, 17).n;
+        let v_ts = arg(es, ab, argc, 18);
+        let v_now = arg(es, ab, argc, 19);
+        host_out_buf.clear();
+        // Frame 1: Network.requestWillBeSentExtraInfo
+        host_out_buf.append("{\"sessionId\":\""); str_utf8(es, v_sid.r, host_out_buf);
+        host_out_buf.append("\",\"method\":\"Network.requestWillBeSentExtraInfo\",\"params\":{\"requestId\":\""); str_utf8(es, v_id.r, host_out_buf);
+        host_out_buf.append("\",\"associatedCookies\":[],\"headers\":"); str_utf8(es, v_reqh.r, host_out_buf);
+        host_out_buf.append("}}\n");
+        // Frame 2: Network.responseReceivedExtraInfo
+        host_out_buf.append("{\"sessionId\":\""); str_utf8(es, v_sid.r, host_out_buf);
+        host_out_buf.append("\",\"method\":\"Network.responseReceivedExtraInfo\",\"params\":{\"requestId\":\""); str_utf8(es, v_id.r, host_out_buf);
+        host_out_buf.append("\",\"blockedCookies\":[],\"headers\":"); host_out_buf.append(hdr_json[..]);
+        if !is_h2 {
+            host_out_buf.append(",\"headersText\":\"");
+            host_out_buf.append(if is_http10 { "HTTP/1.0 200 " } else { "HTTP/1.1 200 " });
+            if !host_append_json_str(es, v_st.r, host_out_buf, false) { return v_int(-1), true; }
+            host_out_buf.append("\\r\\n");
+            for i in llen {
+                if !host_append_json_str(es, ks[i], host_out_buf, false) { return v_int(-1), true; }
+                host_out_buf.append(": ");
+                if !host_append_json_str(es, vs[i], host_out_buf, false) { return v_int(-1), true; }
+                host_out_buf.append("\\r\\n");
+            }
+            host_out_buf.append("\\r\\n\"");
+        }
+        host_out_buf.append(",\"resourceIPAddressSpace\":\"Local\",\"statusCode\":200}}\n");
+        // Frame 3: Network.responseReceived
+        host_out_buf.append("{\"sessionId\":\""); str_utf8(es, v_sid.r, host_out_buf);
+        host_out_buf.append("\",\"method\":\"Network.responseReceived\",\"params\":{\"requestId\":\""); str_utf8(es, v_id.r, host_out_buf);
+        host_out_buf.append("\",\"loaderId\":"); str_utf8(es, v_ldr.r, host_out_buf);
+        host_out_buf.append(",\"timestamp\":"); str_utf8(es, v_ts.r, host_out_buf);
+        host_out_buf.append(",\"type\":\""); str_utf8(es, v_type.r, host_out_buf);
+        host_out_buf.append("\",\"response\":{\"url\":"); str_utf8(es, v_url.r, host_out_buf);
+        host_out_buf.append(",\"status\":200,\"statusText\":");
+        if !host_append_json_str(es, v_st.r, host_out_buf, true) { return v_int(-1), true; }
+        host_out_buf.append(",\"headers\":"); host_out_buf.append(hdr_json[..]);
+        host_out_buf.append(",\"mimeType\":");
+        if !host_append_json_str(es, v_mime.r, host_out_buf, true) { return v_int(-1), true; }
+        host_out_buf.append(",\"charset\":");
+        if !host_append_json_str(es, v_cs.r, host_out_buf, true) { return v_int(-1), true; }
+        host_out_buf.append(",\"connectionReused\":"); host_out_buf.append(if conn_reused { "true" } else { "false" });
+        host_out_buf.append(",\"connectionId\":"); format_int(host_out_buf, conn_id);
+        host_out_buf.append(",\"fromDiskCache\":false,\"fromServiceWorker\":false,\"fromPrefetchCache\":false,\"encodedDataLength\":");
+        format_int(host_out_buf, hdr_bytes);
+        host_out_buf.append(",\"timing\":{\"requestTime\":"); str_utf8(es, v_started.r, host_out_buf);
+        host_out_buf.append(",\"proxyStart\":-1,\"proxyEnd\":-1,\"dnsStart\":-1,\"dnsEnd\":-1,\"connectStart\":-1,\"connectEnd\":-1,\"sslStart\":-1,\"sslEnd\":-1,\"workerStart\":-1,\"workerReady\":-1,\"workerFetchStart\":-1,\"workerRespondWithSettled\":-1,\"sendStart\":0,\"sendEnd\":0,\"pushStart\":0,\"pushEnd\":0,\"receiveHeadersStart\":0,\"receiveHeadersEnd\":");
+        host_append_num(es, end_ms, host_out_buf);
+        host_out_buf.append("},\"responseTime\":"); str_utf8(es, v_now.r, host_out_buf);
+        host_out_buf.append(",\"protocol\":\""); host_out_buf.append(if is_h2 { "h2" } else if is_http10 { "http/1.0" } else { "http/1.1" });
+        host_out_buf.append("\",\"alternateProtocolUsage\":\"unspecifiedReason\",\"securityState\":\"");
+        host_out_buf.append(if is_https { "secure" } else { "insecure" });
+        host_out_buf.append("\"},\"hasExtraInfo\":true,\"frameId\":\""); str_utf8(es, v_fid.r, host_out_buf);
+        host_out_buf.append("\"}}");
+        if has_body && argc >= 22 {
+            let blen = arg(es, ab, argc, 20).n as! i64;
+            let body_bytes = arg(es, ab, argc, 21).n as! i64;
+            host_out_buf.append("\n{\"sessionId\":\""); str_utf8(es, v_sid.r, host_out_buf);
+            host_out_buf.append("\",\"method\":\"Network.dataReceived\",\"params\":{\"requestId\":\""); str_utf8(es, v_id.r, host_out_buf);
+            host_out_buf.append("\",\"timestamp\":"); str_utf8(es, v_ts.r, host_out_buf);
+            host_out_buf.append(",\"dataLength\":"); format_int(host_out_buf, blen);
+            host_out_buf.append(",\"encodedDataLength\":"); format_int(host_out_buf, body_bytes);
+            host_out_buf.append("}}\n{\"sessionId\":\""); str_utf8(es, v_sid.r, host_out_buf);
+            host_out_buf.append("\",\"method\":\"Network.loadingFinished\",\"params\":{\"requestId\":\""); str_utf8(es, v_id.r, host_out_buf);
+            host_out_buf.append("\",\"timestamp\":"); str_utf8(es, v_ts.r, host_out_buf);
+            host_out_buf.append(",\"encodedDataLength\":"); format_int(host_out_buf, hdr_bytes + body_bytes);
+            host_out_buf.append("}}");
+        }
+        let r47 = transport(44, channel, host_out_buf[..]);
+        if host_out_buf.len > 262144 { ks_linux::discard(host_out_buf[..]); host_out_buf.clear(); }
+        return v_int(r47), true;
+    }
+    if (op == 3 || op == 6) && data.k == VK_OBJ {
+        host_out_buf.clear();
+        if !json_stringify_utf8(es, val_pack(data), host_out_buf) { return v_int(-9), true; }
+        let res = transport(op, channel, host_out_buf[..]);
+        if host_out_buf.len > 262144 { ks_linux::discard(host_out_buf[..]); host_out_buf.clear(); }
+        return v_int(res), true;
+    }
+    if op == 35 && argc >= 4 && data.k == VK_NUM {
+        let env_v = arg(es, ab, argc, 3);
+        if env_v.k == VK_OBJ {
+            host_out_buf.clear();
+            format_int(host_out_buf, data.n as! i64);
+            if !json_stringify_utf8(es, val_pack(env_v), host_out_buf) { return v_int(-9), true; }
+            let res = transport(35, channel, host_out_buf[..]);
+            if host_out_buf.len > 262144 { ks_linux::discard(host_out_buf[..]); host_out_buf.clear(); }
+            return v_int(res), true;
+        }
+    }
     if op == 34 && (channel == 1 || channel == 2) {
         if data.k != VK_STR { return v_int(0), true; }
         let s = es.strs[data.r];
@@ -445,6 +1175,7 @@ fn relieve(es: Es&) {
     let _ = ks_linux::ksl_release_u16(es.units[es.units.len - 1..], STACK - es.units.len * 2);
     let _ = ks_linux::ksl_release_u16(es.jout[es.jout.len - 1..], STACK);
     let _ = ks_linux::ksl_release_u64(es.els[es.els.len - 1..], STACK - es.els.len * 8);
+    if es.env_vals.len > 0 { let _ = ks_linux::ksl_release_u64(es.env_vals[es.env_vals.len - 1..], STACK - es.env_vals.len * 8); }
     let _ = ks_linux::ksl_release_i64(es.gc_index[es.gc_index.len - 1..], STACK);
     let _ = ks_linux::ksl_release_u64(es.gc_drop[es.gc_drop.len - 1..], STACK);
     let _ = ksl_release_obj(es.objs[es.objs.len - 1..], STACK - es.objs.len * 128);
@@ -487,7 +1218,10 @@ recursive fn start_host(es: Es&, directory: const u8[:], recording: bool, used_s
     if !recording { ks_prelude_init(directory, "host.snapshot"); }
     if !recording && use_snapshot(directory, src[..], found, "/host.seal") {
         let base = prelude_base(es);
-        if !prelude_load(es, base) {
+        let ok = prelude_load(es, base);
+        if src.len >= 4096 { let _ = ks_linux::ksl_discard(src[..]); }
+        src.clear();
+        if !ok {
             write_stderr("ks-serve: cannot restore the embedded controller\n");
             return false;
         }
@@ -500,10 +1234,13 @@ recursive fn start_host(es: Es&, directory: const u8[:], recording: bool, used_s
     }
     if recording { return record_host(es, src[..]); }
     let _v, ran = run_script_text(es, src[..]);
+    if src.len >= 4096 { let _ = ks_linux::ksl_discard(src[..]); }
+    src.clear();
     if ran { let roots = es.objs.len; gc_init(es, roots); }
     return ran;
 }
 fn main() {
+    let _ = ks_linux::prctl(ks_linux::PR_SET_THP_DISABLE, 1);
     var dir: u8[>..] = [];
     var mode: u8[>..] = [];
     // Always allocate both pre-Es scratch regions before var es = Es {} so
@@ -555,20 +1292,29 @@ fn main() {
         if kind < 0 { break; }
         host_clock(es);
         var burst: i64 = 0;
+        var collect = false;
         while kind > 0 {
-            let msg = if kind == 21 { incoming_line(es) } else if kind == 11 || kind == 17 || kind == 19 { incoming_latin1(es) } else { incoming(es) };
+            // The heap check above predates this event. Finish large messages
+            // separately so their temporary text is released before the next one.
+            collect = payload_size() >= LARGE_MIN || (ev_taken >= EVENTS_COLLECT && litter);
+            let msg = if kind == 21 { incoming_line(es) }
+                      else if kind == 11 || kind == 17 || kind == 19 { incoming_latin1(es) }
+                      else if kind == 2 || kind == 4 || kind == 6 { incoming_json(es, kind) }
+                      else { incoming(es) };
             let result, success = call4(es, dispatch, v_undef(), v_int(kind), v_int(event_id()), msg, v_int(raw_payload.len));
             if kind == 21 { ks_linux::discard(raw_payload[..]); raw_payload.clear(); }
             if !success { let e = es.exc; host_report(es, e); }
             run_microtasks(es);
             burst += 1;
-            if burst >= 128 || ev_taken >= EVENTS_COLLECT { break; }
+            if collect || burst >= 128 { break; }
             kind = transport(31, 0, "");
         }
         run_event_loop(es, 0);
+        // Deliver queued CDP replies before host GC or HTTP pool shrinking.
+        flush_clients();
         flush_logs(es);
         gc_spins += 1;
-        if ev_taken >= EVENTS_COLLECT || gc_weight(es) >= heap_due || litter && kind == 0 && burst == 0 {
+        if collect || gc_weight(es) >= heap_due || litter && kind == 0 && burst == 0 {
             relieve(es);
             if burst == 0 { heap_kept = gc_weight(es); }
             gc_spins = 0;

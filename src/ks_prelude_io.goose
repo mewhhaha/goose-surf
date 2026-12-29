@@ -42,6 +42,7 @@ fn ks_prelude_slice(off: i64, dst: u8[:]) {
 fn ks_prelude_release(off: i64, len: i64) {
     // A partial release after loading the program must keep the heap section.
     if off < 0 || (off == 0 && len >= ks_prelude_blob.len) {
+        if ks_prelude_blob.len >= 4096 { let _ = ks_linux::ksl_discard(ks_prelude_blob[..]); }
         ks_prelude_blob = [];
         ks_prelude_loaded = false;
     }

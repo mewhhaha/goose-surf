@@ -2024,7 +2024,9 @@ jobs:
       - &page_replies
         name: Check pictures and strings from a page that is not to be trusted
         if: ${{ !cancelled() && steps.shell_setup.outcome == 'success' }}
-        run: KS_HOST=out/ks-serve timeout 60s node test/page-replies.mjs
+        run: |
+          timeout 60s node test/page-replies.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/page-replies.mjs
       - &huge_replies
         name: Check that a page's largest messages end only that page
         if: ${{ !cancelled() && steps.shell_setup.outcome == 'success' }}

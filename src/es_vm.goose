@@ -2925,11 +2925,10 @@ fn compile_direct_eval(es: Es&, s_id: i64, site: i64, world: i64) -> i64 {
         else { es.src.push((0xF0 | (cp >> 18)) as! u8); es.src.push((0x80 | ((cp >> 12) & 63)) as! u8); es.src.push((0x80 | ((cp >> 6) & 63)) as! u8); es.src.push((0x80 | (cp & 63)) as! u8); }
     }
     let unit = script_mark(es, start);
-    var p = Ps { collect_literals: es.gc_floor > 0 && !es.gc_host };
-    p.base = start;
-    p.s.append(es.src[start..es.src.len]);
+    ps_reset(shared_ps, es.gc_floor > 0 && !es.gc_host, start);
+    shared_ps.s.append(es.src[start..es.src.len]);
     let eflags = if es.eval_sites[site].strict { FN_STRICT } else { 0 };
-    let efi = parse_script(p, es, eflags);
+    let efi = parse_script(shared_ps, es, eflags);
     es.scripts.push(unit);
     let file = es.srcs.len;
     let prev_url = es.src_url;
@@ -2937,28 +2936,33 @@ fn compile_direct_eval(es: Es&, s_id: i64, site: i64, world: i64) -> i64 {
     let url = source_url(es, start, es.src.len);
     es.src_url = prev_url;
     es.srcs.push(Src { start: start, end: es.src.len, host: script_host(es, world), url: url, line: 1 });
-    if p.err {
+    if shared_ps.err {
         es.script_literals.resize(unit.literals);
-        es.thrown_pos = start + p.err_pos;
+        es.thrown_pos = start + shared_ps.err_pos;
         var b: u8[>..] = [];
-        b.append(p.err_msg[..]);
+        b.append(shared_ps.err_msg[..]);
+        ps_release(shared_ps);
         es.exc = make_error(es, P_SYNTAX_ERROR, b[..]);
         es.syntax_error = es.exc.r;
         if (es.realms[world_realm(world)].debug_mask & 8) != 0 && !es.in_pause_loop { host_script_event(es, file, world, true); }
         return -1;
     }
     es.compile_world = world;
-    var c = Cs { relocatable: p.collect_literals };
-    let t = compile_eval_script(c, p, es, efi, site);
+    cs_reset(shared_cs, shared_ps.collect_literals);
+    let t = compile_eval_script(shared_cs, shared_ps, es, efi, site);
     es.compile_world = 0;
-    if c.err {
+    if shared_cs.err {
         var b: u8[>..] = [];
-        b.append(c.err_msg[..]);
+        b.append(shared_cs.err_msg[..]);
+        ps_release(shared_ps);
+        cs_release(shared_cs);
         es.exc = make_error(es, P_SYNTAX_ERROR, b[..]);
         es.syntax_error = es.exc.r;
         if (es.realms[world_realm(world)].debug_mask & 8) != 0 && !es.in_pause_loop { host_script_event(es, file, world, true); }
         return -1;
     }
+    ps_release(shared_ps);
+    cs_release(shared_cs);
     if (es.realms[world_realm(world)].debug_mask & 8) != 0 && !es.in_pause_loop { host_script_event(es, file, world, false); }
     return t;
 }

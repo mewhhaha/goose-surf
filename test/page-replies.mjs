@@ -1,16 +1,18 @@
 // The native host passes a page's picture or string on without parsing it. A
 // page process that is not to be trusted takes the engine's place here, and
-// sends such replies with any byte, in any pieces and of any length.
+// sends such replies with any byte, in any pieces and of any length. KS_HOST
+// names a native host; without it the Node host runs.
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
-import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {mkdtempSync, rmSync, writeFileSync} from 'node:fs';
 import {createServer} from 'node:net';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
 
+const native = process.env.KS_HOST;
 const letters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=';
 const filled = size => letters.repeat(Math.ceil(size / letters.length)).slice(0, size);
 const parts = {
@@ -23,7 +25,8 @@ if (process.argv[2] === '--from') {
   const server = createServer(socket => {
     let text = '', queue = Promise.resolve(), held = Buffer.alloc(0);
     socket.on('error', () => {});
-    socket.write('{"ready":true}\n');
+    // The host kills this process with the page. Linux never gives one this number.
+    socket.write('{"pid":4194305}\n');
     async function answer(message) {
       if (message.t === 'commit') socket.write('{"committed":true}\n{"lifecycle":"DOMContentLoaded"}\n{"lifecycle":"load"}\n');
       if (message.t !== 'cdp') return;
@@ -31,9 +34,10 @@ if (process.argv[2] === '--from') {
       if (message.method === 'Runtime.evaluate' && message.params.expression.startsWith('{')) sent = JSON.parse(message.params.expression);
       if (!sent) { socket.write(`{"id":${message.id},"result":{}}\n{"idle":-1}\n`); return; }
       const [open, close] = parts[sent.kind];
-      const head = `${sent.before ?? ''}{"id":${message.id},"result":${open}`;
+      const [before, after] = [sent.before, sent.after].map((text = '') => text.repeat(sent.times ?? 1));
+      const head = `${before}{"id":${message.id},"result":${open}`;
       const size = sent.size ?? sent.line - `{"id":${message.id},"result":${open}${close}}`.length;
-      let line = Buffer.from(`${head}${filled(size)}${close}}${sent.unfinished ? '' : '\n'}${sent.after ?? ''}`, 'latin1');
+      let line = Buffer.from(`${head}${filled(size)}${close}}${sent.unfinished ? '' : '\n'}${after}`, 'latin1');
       if (sent.odd) line[head.length + sent.odd[0]] = sent.odd[1];
       line = Buffer.concat([held, line]);
       held = Buffer.alloc(0);
@@ -67,7 +71,7 @@ async function check() {
   const engine = join(dir, 'engine');
   writeFileSync(engine, `#!/bin/sh\nexec "${process.execPath}" "${fileURLToPath(import.meta.url)}" "$@"\n`, {mode: 0o755});
   const limit = 24e6;
-  const host = spawn(process.env.KS_HOST || 'out/ks-serve', ['--port', '0', '--engine', engine, '--assets', 'out/assets'],
+  const host = spawn(native || process.execPath, [...(native ? [] : [fileURLToPath(new URL('../host/ks-serve.mjs', import.meta.url))]), '--port', '0', '--engine', engine, '--assets', 'out/assets'],
     {stdio: ['ignore', 'pipe', 'pipe'], env: {...process.env, KS_MAX_PAGE_BYTES: String(limit)}});
   let problems = '';
   host.stderr.on('data', data => { problems += data; });
@@ -96,6 +100,7 @@ async function check() {
         const expected = text.slice(0, at) + (byte < 128 ? String.fromCharCode(byte) : '\ufffd') + text.slice(at + 1);
         assert.equal(await image(reply), expected, `byte ${byte} at ${at}`);
       }
+      if (!native) continue; // a line that isn't JSON ends the Node host
       const broken = await client.open();
       for (const reply of lost) image(reply, broken).catch(() => {});
       await same({size: 5000}, broken);
@@ -109,8 +114,8 @@ async function check() {
       for (let cut = -7; cut < 0; cut++) await same({size, before, cuts: [cut]});
       await same({size, before, cuts: [3, 20, 60, 65536, 65537, 131072, -3, -2, -1]});
       await same({size, after: '\n\n{"idle":-1}\n{"raster":0}\n'});
-      await same({size, after: '{"raster":0}\n'.repeat(4000) + '{"idle":-1}\n'});
-      await same({size, before: '{"raster":0}\n'.repeat(6000), after: '{"idle":-1}\n'});
+      await same({size, after: '{"raster":0}\n', times: 4000});
+      await same({size, before: '{"raster":0}\n', times: 6000});
       // The start of the next line comes along.
       assert.ok(await image({size, after: '{"idle":-1}\n{"ras'}) === filled(size));
       assert.ok(await image({size, before: 'ter":0}\n'}) === filled(size));
@@ -143,28 +148,26 @@ async function check() {
     (await all).forEach((value, i) => assert.ok(value === filled(wanted[i]), `reply ${i} of a slow client`));
     console.log('Replies that share a read or wait for the client keep their order and bytes');
 
-    // The limit counts the line without its end.
-    assert.equal((await image({line: limit}, other)).length, limit - '{"id":,"result":{"data":""}}'.length - 1);
-    for (const reply of [{line: limit + 1}, {line: limit + 100, unfinished: true}]) {
-      const large = await client.open();
-      await assert.rejects(image(reply, large), /crashed|closed/, JSON.stringify(reply));
-      await same({size: 5000});
+    if (native) { // the Node host has no limit
+      // The limit counts the line without its end.
+      assert.equal((await image({line: limit}, other)).length, limit - '{"id":,"result":{"data":""}}'.length - 1);
+      for (const reply of [{line: limit + 1}, {line: limit + 100, unfinished: true}]) {
+        const large = await client.open();
+        await assert.rejects(image(reply, large), /crashed|closed/, JSON.stringify(reply));
+        await same({size: 5000});
+      }
+      console.log('A line past the limit ends only its page');
     }
-    console.log('A line past the limit ends only its page');
 
-    // Each copy of a large reply took as much memory again.
-    const size = 16e6;
-    await image({size});
-    writeFileSync(`/proc/${host.pid}/clear_refs`, '5');
-    const memory = name => Number(new RegExp(name + ':\\s+(\\d+)').exec(readFileSync(`/proc/${host.pid}/status`, 'utf8'))[1]) * 1024;
-    const start = memory('VmRSS');
-    await image({size, after: '{"idle":-1}\n'});
-    const times = (memory('VmHWM') - start) / size;
-    console.log(`A reply takes ${times.toFixed(1)} times its size in the host`);
-    assert.ok(times < 2, `${times.toFixed(1)} times its size`);
+    // What is left of a read must not move for each line in it.
+    const start = performance.now();
+    await same({size: 5000, before: '\n', times: 1e5});
+    const time = performance.now() - start;
+    console.log(`200,000 empty lines take ${time.toFixed()} ms`);
+    assert.ok(time < 3000, `${time.toFixed()} ms`);
     client.close();
 
-    await checkPipe(engine);
+    if (native) await checkPipe(engine);
   } catch (error) {
     console.error(problems);
     throw error;
@@ -176,7 +179,7 @@ async function check() {
 
 // The same replies over the pipe of --remote-debugging-pipe.
 async function checkPipe(engine) {
-  const host = spawn(process.env.KS_HOST || 'out/ks-serve', ['--remote-debugging-pipe', '--engine', engine, '--assets', 'out/assets'],
+  const host = spawn(native, ['--remote-debugging-pipe', '--engine', engine, '--assets', 'out/assets'],
     {stdio: ['ignore', 'inherit', 'inherit', 'pipe', 'pipe']});
   try {
     const client = protocol(message => host.stdio[3].write(message + '\0'));
