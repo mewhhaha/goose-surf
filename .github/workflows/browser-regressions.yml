@@ -200,6 +200,13 @@ jobs:
         run: |
           KS_HOST= timeout 30s node test/attribute-places.mjs
           KS_HOST=out/ks-serve timeout 30s node test/attribute-places.mjs
+      - &event_paths
+        name: Check who hears an event and its path on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/event-paths.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/event-paths.mjs
       - &animation_frames
         name: Check the pace of observers beside animations on both hosts
         env:
@@ -2356,6 +2363,7 @@ jobs:
       - *scene_stream
       - *svg_layers
       - *attribute_places
+      - *event_paths
       - *animation_frames
       - *startup
       - *input_labels
