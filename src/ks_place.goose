@@ -7239,8 +7239,7 @@ fn style_of(es: Es&, n: i64, pe: i64) -> i64 {
     if st < 0 && es.nodes[n].kind == NK_ELEMENT && node_outer_root(es, n) == es.doc {
         es.sd_full = true;
         es.style_ver = -1;
-        // The boxes keep numbers of the styles that go.
-        es.layout_ver = -1;
+        es.layout_ver = -1; // its boxes know the styles by numbers that are given out anew
         style_now(es);
         st = es.nodes[n].style;
     }
