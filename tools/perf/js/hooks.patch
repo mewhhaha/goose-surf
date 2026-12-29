@@ -1,0 +1,161 @@
+diff --git a/src/es_compile.goose b/src/es_compile.goose
+index ddb2beb..65b1dae 100644
+--- a/src/es_compile.goose
++++ b/src/es_compile.goose
+@@ -1,6 +1,7 @@
+ // Bytecode compiler: AST -> per-function templates.
+ import es_parse;
+ import es_bigint;
++import es_prof;
+ 
+ // Opcodes: 0..73 fit in LLVM's single primary jump table in run_loop;
+ // 74..109 form the secondary hot jump table; OP_COLD_BASE (110)..177 go to exec_cold_op.
+@@ -385,7 +386,7 @@ fn code_done(c: Cs&, es: Es&, mark: i64, marks: i64) -> i64 {
+     c.refs.resize(first, 0);
+     c.code.resize(mark, 0);
+     let mcount = c.mark_pc.len - marks;
+-    if es.quiet_tmpls != 0 && mcount > 0 {
++    if (es.quiet_tmpls != 0 || (JS_PROF && prof_mapping())) && mcount > 0 {
+         let m0 = es.mark_pc.len;
+         es.mark_pc.resize(m0 + mcount, 0);
+         es.mark_pos.resize(m0 + mcount, 0);
+diff --git a/src/es_lib.goose b/src/es_lib.goose
+index 72374eb..995d6e6 100644
+--- a/src/es_lib.goose
++++ b/src/es_lib.goose
+@@ -1106,6 +1106,12 @@ fn is_frozen(es: Es&, o: i64, check_write: bool) -> bool {
+ // Native dispatcher
+ 
+ recursive fn native_call(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64, construct: bool, nt: Val) -> Val, bool {
++    if JS_PROF && prof_first() {
++        let mark = prof_native(es, id, f);
++        let r, ok = native_call(es, id, f, this, ab, argc, construct, nt);
++        prof_back(mark);
++        return r, ok;
++    }
+     if es.realms.len < 2 || id >= 1400 || f < 0 || pv_k(es.objs[f].pv) != VK_NULL {
+         return native_dispatch(es, id, f, this, ab, argc, construct, nt);
+     }
+diff --git a/src/es_run.goose b/src/es_run.goose
+index 9517afc..68cc42b 100644
+--- a/src/es_run.goose
++++ b/src/es_run.goose
+@@ -4,6 +4,7 @@ import es_vm;
+ // Parse + compile source as a script. Returns template id or -1 (es.exc set to SyntaxError).
+ // Source text must already be in es.src[start..end].
+ fn compile_source(es: Es&, start: i64, end: i64, async_top: bool) -> i64 {
++    let mark = if JS_PROF { prof_work(2) } else { 0 };
+     let unit = script_mark(es, start);
+     var p = Ps { collect_literals: es.gc_floor > 0 && !es.gc_host };
+     p.base = start;
+@@ -22,6 +23,7 @@ fn compile_source(es: Es&, start: i64, end: i64, async_top: bool) -> i64 {
+         b.append(p.err_msg[..]);
+         es.exc = make_error(es, P_SYNTAX_ERROR, b[..]);
+         es.syntax_error = es.exc.r;
++        if JS_PROF { prof_back(mark); }
+         return -1;
+     }
+     var c = Cs { relocatable: p.collect_literals };
+@@ -34,9 +36,11 @@ fn compile_source(es: Es&, start: i64, end: i64, async_top: bool) -> i64 {
+         b.append(c.err_msg[..]);
+         es.exc = make_error(es, P_SYNTAX_ERROR, b[..]);
+         es.syntax_error = es.exc.r;
++        if JS_PROF { prof_back(mark); }
+         return -1;
+     }
+     if !async_top && !c.has_template_site && !c.once && !own_names { es.scripts[es.scripts.len - 1].entry = t; }
++    if JS_PROF { prof_back(mark); }
+     return t;
+ }
+ 
+diff --git a/src/es_vm.goose b/src/es_vm.goose
+index 3a46861..481fe5d 100644
+--- a/src/es_vm.goose
++++ b/src/es_vm.goose
+@@ -1,5 +1,6 @@
+ // Interpreter: conversions, property access, calls and the bytecode loop.
+ import es_tier;
++import es_prof;
+ 
+ // ---------------------------------------------------------------------------
+ // Errors
+@@ -1628,6 +1629,7 @@ recursive fn enter_frame(es: Es&, f: i64, argbase: i64, argc: i64, construct: bo
+         es.fp -= 1;
+         return throw_range(es, "Maximum call stack size exceeded");
+     }
++    if JS_PROF { prof_enter(es, f, t, construct, argc); }
+     return true;
+ }
+ 
+@@ -1661,6 +1663,7 @@ recursive fn invoke(es: Es&, argbase: i64, argc: i64, construct: bool, newtarget
+         if es.depth > 400 {
+             es.depth -= 1;
+             es.fp -= 1;
++            if JS_PROF { prof_fp(es.fp); }
+             es.sp = argbase - 2;
+             return throw_range(es, "Maximum call stack size exceeded");
+         }
+@@ -1737,6 +1740,7 @@ fn suspend_frame(es: Es&, susp: i64) {
+     es.susp[susp].h_len = hn;
+     es.sp = lo;
+     es.fp -= 1;
++    if JS_PROF { prof_fp(es.fp); }
+ }
+ // Restore a suspended frame on top of the stack with stop=true.
+ fn resume_frame(es: Es&, susp: i64) {
+@@ -1750,6 +1754,7 @@ fn resume_frame(es: Es&, susp: i64) {
+     f2.hbase = es.hp;
+     if es.fp >= es.frames.len { es.frames.push(f2); } else { es.frames[es.fp] = f2; }
+     es.fp += 1;
++    if JS_PROF { prof_resume(es, f2.tmpl); }
+     for i in s.h_len {
+         let h = es.saved_handlers[s.h_start + i];
+         let hh = Handler { frame: es.fp - 1, pc: h.pc, sp: h.sp + lo, env: h.env, is_catch: h.is_catch };
+@@ -4236,6 +4241,7 @@ fn exec_return_val(es: Es&, v_in: Val, fi: i64, env: i64) -> bool, bool {
+     es.stack[f_args - 2] = v;
+     es.sp = f_args - 1;
+     es.fp -= 1;
++    if JS_PROF { prof_fp(es.fp); }
+     return true, f_stop;
+ }
+ recursive fn run_loop(es: Es&, floor: i64, can_pause: bool) -> i64 {
+@@ -5942,6 +5948,7 @@ fn unwind(es: Es&, floor: i64) -> bool {
+         // a loop's handler is for its body, not for its iterator
+         if es.code[h.pc] == OP_LOOP_CATCH && es.frames[h.frame].pc <= es.tmpls[es.frames[h.frame].tmpl].code_start + code_operand(es, h.pc + 1) { continue; }
+         es.fp = h.frame + 1;
++        if JS_PROF { prof_fp_keep(h.frame); }
+         es.sp = h.sp;
+         es.frames[h.frame].pc = h.pc;
+         es.frames[h.frame].env = h.env;
+@@ -5953,6 +5960,7 @@ fn unwind(es: Es&, floor: i64) -> bool {
+     es.sp = fr.args - 2;
+     es.hp = fr.hbase;
+     es.fp = floor;
++    if JS_PROF { prof_fp(floor); }
+     return false;
+ }
+ 
+diff --git a/src/ks_engine.goose b/src/ks_engine.goose
+index ec29def..82cee4d 100644
+--- a/src/ks_engine.goose
++++ b/src/ks_engine.goose
+@@ -507,6 +507,7 @@ fn main() {
+         es.ktmp.clear();
+         es.prelude = compile_source(es, start, es.src.len, false);
+         es.quiet_tmpls = es.tmpls.len;
++        if JS_PROF && record_prelude { prof_map(es, start + 9); }
+         if es.prelude >= 0 {
+             // Built-ins have native toString results and no script positions.
+             // Keep their bytecode for new realms. Only user scripts need the
+diff --git a/src/ks_host.goose b/src/ks_host.goose
+index 656c747..30a5e8e 100644
+--- a/src/ks_host.goose
++++ b/src/ks_host.goose
+@@ -354,6 +354,7 @@ recursive fn record_host(es: Es&, source: const u8[:]) -> bool {
+     let entry = compile_source(es, start, es.src.len, false);
+     if entry < 0 { return prelude_error("cannot compile host.js"); }
+     es.quiet_tmpls = es.tmpls.len;
++    if JS_PROF { prof_map(es, start); }
+     es.prelude = entry;
+     let f = closure_in_world(es, entry, -1, 0);
+     es.objs[f].ctor = false;

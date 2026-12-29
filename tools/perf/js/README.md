@@ -6,9 +6,15 @@ It also says how each function ran and why. Every process of the page gets its
 own table: the page, frames of other sites, and dedicated, shared and service
 workers. WebAssembly is split by function, and page code by line if asked.
 
+**On the pure Goose build.** "Compiled" (`jit`) now means register code run by an interpreter loop in `es_jit.goose`, not
+machine code: it is several times slower than in the first run. The hooks are not in `src/` any more; `hooks.patch`
+adds them to the build's copy, and `build.sh` stops if it no longer fits. There are no `left at line` entries. With `--lines`
+everything runs in the plain interpreter, so compare lines with each other and not with other runs. A C compiler is needed for
+the sampler only.
+
 ```sh
 npm ci --prefix examples            # once
-bash tools/perf/js/build.sh         # about 90 s, into out/js-profile/out
+bash tools/perf/js/build.sh         # about 30 s, into out/js-profile/out
 node tools/perf/js/jsprof.mjs PAGE.html        # or SCRIPT.js, or a URL
 ```
 
@@ -85,11 +91,8 @@ its body.
 The VM and the compiled code keep a stack of running functions in shared
 memory. `js-sampler`, another process, reads it every 20 µs. The page gets no
 signals and makes no extra system calls. Calls and exits are plain counters.
-The hooks in `src/` are behind `if JS_PROF` and `#ifdef KS_JS_PROFILE`, both off.
-`src/es_prof.goose` holds the empty hooks, and the profiler's build puts
-`tools/perf/js/es_prof.goose` in its place. The hooks for documents, wasm and
-lines are not in `src/`: `instrument.py` adds them to the build's copy of the
-sources, and stops the build if the text it looks for has changed.
+`hooks.patch` and `instrument.py` add the hooks to the build's copy of the sources, `recorder.goose` holds the
+shared memory, and `es_prof.goose` connects the two.
 
 ## Is it right?
 

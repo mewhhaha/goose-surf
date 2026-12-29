@@ -5,25 +5,27 @@ CDP calls, fetches, downloads, WebSockets, workers, frames, HTTPS, service
 workers) and says for each
 part of the wall time which process was working, or what everybody waited for.
 
+**On the pure Goose build.** `LD_PRELOAD` can't reach a static program, so the recorder is now Goose code
+(`recorder.goose`) in a browser of its own, built by `build.sh`. The ordinary `out/ks-serve` still gives the plain
+times in `--table`. Gone: `--copies`, `--sample` (use `tools/perf/native` for functions) and the HTTPS
+scenarios (the browser can't be given the test server's certificate), so ignore what the text below says about TLS.
+All four planted delays are found (95 to 107%).
+
 ```sh
-# Setup: build as usual. trace.c is compiled on each run and needs cc.
-npm ci --prefix examples && KS_SPLIT_BROWSER=1 bash build.sh --browser
+# Setup
+npm ci --prefix examples && bash build.sh --browser
+bash tools/perf/host/build.sh                           # the browser with the recorder, about 25 s
 
 node tools/perf/host/hostprof.mjs                       # list the scenarios
 node tools/perf/host/hostprof.mjs navigate              # breakdown of one (1-3 s)
 node tools/perf/host/hostprof.mjs navigate --timeline   # and one operation, event by event
-node tools/perf/host/hostprof.mjs download --copies     # and bytes copied by large memcpy calls
 node tools/perf/host/hostprof.mjs --table               # the core scenarios next to Chromium (about 60 s)
-node tools/perf/host/hostprof.mjs --table https         # HTTPS (about 30 s)
 node tools/perf/host/hostprof.mjs --table sw            # service workers (about 10 s)
 node tools/perf/host/hostprof.mjs --table navigate tab  # some of them
 node tools/perf/host/hostprof.mjs navigate --pipe       # any of these over --remote-debugging-pipe
 node tools/perf/host/hostprof.mjs --transports          # WebSocket next to pipe, both browsers (about 45 s)
 node tools/perf/host/hostprof.mjs --prove               # do planted delays show in the right part? (about 20 s)
 
-# Function names for --sample need a build that keeps symbols (about 2 minutes).
-bash tools/perf/host/build-symbols.sh /tmp/goose-surf-symbols
-KS_HOST=/tmp/goose-surf-symbols/out/ks-serve node tools/perf/host/hostprof.mjs download --sample --n 12
 ```
 
 `--n N` sets the number of timed operations, `--lines N` the length of the
@@ -87,13 +89,11 @@ from a third run with it. `recorder` is the difference between the two Goose run
 
 ## How it works
 
-`trace.c` is loaded with `LD_PRELOAD` and wraps the libc calls where the
-processes wait or talk (`poll`, `read`, `recv`, `write`, `send`, `writev`,
-`connect`, `accept`, `close`, `fork`, `dlopen`). Each call becomes a 128-byte
-record in shared memory, with the first 72 bytes of the message. Browser code
-and build are unchanged. The client and the test server note their own times on
-the same clock (`CLOCK_MONOTONIC`). The GnuTLS calls that `net.so` makes through
-libsoup and GIO are wrapped too, in every thread.
+`build.sh` copies the source to `out/host-trace/` and sends the system calls of
+`ks_linux_host.goose` through the recorder, which writes a 128-byte record for each one where the
+processes wait or talk, with the first 72 bytes of the message, to a file they all map. What a page
+writes goes through the runtime and is recorded in `out_flush`. The client and the test server note
+their own times on the same clock (`CLOCK_MONOTONIC`).
 
 ## Does it add up?
 
@@ -112,12 +112,10 @@ server; the host still works on the requests during the rest of the 20 ms.
 
 | Planted | Part | ms planted | Found there | In the total |
 | --- | --- | ---: | ---: | ---: |
-| sleep in each handshake call | TLS | 100 | 104 | 109 |
-| server starts each handshake late | handshake wait | 100 | 103 | 107 |
-| loop in the worker's fetch event | service worker | 100 | 99 | 109 |
-| server holds each request the worker passes on | server | 250 | 257 | 281 |
-| sleep after each read in the host | host | 100 | 108 | 116 |
-| the same over the pipe | host | 100 | 110 | 117 |
+| loop in the worker's fetch event | service worker | 100 | 95 | 84 |
+| server holds each request the worker passes on | server | 250 | 268 | 306 |
+| sleep after each read in the host | host | 500 | 524 | 543 |
+| the same over the pipe | host | 500 | 523 | 542 |
 
 Sleeps last a little longer than asked. The rest of the total is the other
 parts, which work more slowly after a longer pause. It fails when a part is off by
@@ -135,22 +133,12 @@ to 12.1 ms (`ping-page`), 85 to 91 ms (`fetch-many`) and 63 to 65 ms
 plain runs alone varied from 6.6 to 10.5 ms, so take small differences between
 short scenarios as noise. For the new scenarios, three pairs each gave -2 to +8%
 (`https-serial`) and -2 to +7% (`https-new`), and five of `sw-message` gave -25
-to +69%, with plain runs from 34 to 55 ms. `--copies` and `--sample` add a little more; they are
-meant for proportions, not for times.
+to +69%, with plain runs from 34 to 55 ms. These numbers are from the first run's recorder.
 
 ## What it can't show
 
 - What the page engine or the host's JavaScript does inside a busy stretch.
-  `--sample` gives C and Goose functions, but no JavaScript functions or call
-  stacks. It gets one sample per 4 ms of CPU time (the kernel's tick), so use
-  `--n` to get some hundreds. x86-64 only.
-- Names for all Goose functions. About half have one, found through source
-  places in the generated C; a place that was inlined can name the wrong one.
-  The rest show as `g_fn_...`. Functions that the C compiler inlined count for
-  their caller; much of the host's transport shows as `main`.
-- Copies made inline or by loops in Goose, such as UTF-8 to UTF-16.
-  `--copies` counts `memcpy` and `memmove` calls of 1 KiB or more made by the
-  programs and `net.so`, not copies inside libc or the kernel.
+  Use `tools/perf/native` and `tools/perf/js`.
 - Threads other than the main one (slow crypto), except for their TLS calls, and
   the graphics and media helper processes (left out of the breakdown).
 - TLS libraries other than GnuTLS (it warns), and which part of a handshake is

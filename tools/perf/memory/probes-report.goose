@@ -1,5 +1,4 @@
 // tools/perf/memory: what holds memory, printed with Kitesurf.getMemoryStats.
-extern fn ks_mp_memory(i: i64, what: i64) -> i64;
 fn mp_out(es: Es&, s: const u8[:]) { es.out.append(s); }
 fn mp_int(es: Es&, n: i64) { format(es.out, n); }
 fn mp_size(es: Es&, name: const u8[:], n: i64, each: i64) {
@@ -41,7 +40,7 @@ fn mp_strings(es: Es&) {
     for v in es.env_vals { mp_own_pv(es, own, v); }
     for e in es.mapents { if e.live { mp_own_pv(es, own, e.key); mp_own_pv(es, own, e.v); } }
     for v in es.consts { mp_own_pv(es, own, v); }
-    for v in es.handles { if v.k == VK_STR { mp_own(es, own, v.r, 4); } }
+    for h in es.handles { if h.value.k == VK_STR { mp_own(es, own, h.value.r, 4); } }
     for v in es.saved_stack { if v.k == VK_STR { mp_own(es, own, v.r, 4); } }
     for id in es.script_literals { mp_own(es, own, id, 4); }
     for d in es.decls { mp_own(es, own, d.v.s, 5); mp_own(es, own, d.v.source, 5); mp_own(es, own, d.base, 5); }
@@ -136,17 +135,7 @@ fn mp_report(es: Es&) {
     }
     mp_out(es, "]");
     es.mp_log.clear();
-    // Each growing array has a stretch of addresses of its own. mem.mjs compares
-    // how much of it is used with the pages that the process has there.
-    mp_out(es, ",\"pid\":"); mp_int(es, ks_mp_memory(-1, 4));
-    mp_out(es, ",\"heap\":[");
-    for k in 3 { if k > 0 { mp_out(es, ","); } mp_int(es, ks_mp_memory(-1, k)); }
-    mp_out(es, "],\"regions\":[");
-    for i in ks_mp_memory(-1, 3) {
-        if i > 0 { mp_out(es, ","); }
-        mp_int(es, ks_mp_memory(i, 0)); mp_out(es, ","); mp_int(es, ks_mp_memory(i, 1));
-    }
-    mp_out(es, "]");
+    mp_out(es, ",\"pid\":"); mp_int(es, ksl_getpid());
 }
 // What the tool asks for: 1 begins to track, 2 a new batch, 3 why and where, others only the sizes.
 fn mp_ask(es: Es&, what: i64) {

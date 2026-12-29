@@ -3,7 +3,7 @@
 
 Called by build.sh. Every edit has an anchor and stops the build when the anchor
 is gone or found more often than expected, so a changed engine gives an error
-and not wrong numbers. What the hooks do is in es_prof.goose and es_jit_prof.h.
+and not wrong numbers. What the hooks do is in es_prof.goose and recorder.goose.
 """
 import re
 import sys
@@ -63,7 +63,7 @@ f.sub(r'^recursive fn commit\(es: Es&, msg: Val, keep: bool\) \{',
     } else if frame.k == VK_OBJ { prof_document(es, 2, es.realm, param_str(es, msg, "url"), param_str(es, frame, "parent")); }
     else { prof_document(es, 1, es.realm, param_str(es, msg, "url"), -1); }''')
 f.sub(r'^    es_init\(es\);', r'\g<0>\n    prof_begin();')
-f.sub(r'^    let msg = parse_line\(es, line\);', r'    let mark = prof_work(4);\n\g<0>\n    prof_back(mark);')
+f.sub(r'^    let msg = parse_line\(es, line\[j0\.\.\]\);', r'    let mark = prof_work(4);\n\g<0>\n    prof_back(mark);')
 f.save()
 
 # WebAssembly. A frame is on the profiler's stack as long as it is in es.w_fr:
@@ -85,15 +85,38 @@ for name in 'w_call_js', 'w_call_promising':
     f.sub(rf'^recursive fn {name}\(es: Es&, fid: i64, args: i64\) -> Val, bool \{{', r'\g<0>\n    prof_wasm_called(es, fid);')
 f.save()
 
-# Lines, only with --lines: the interpreter says at every operation where it is,
-# compiled code at every statement of the page's own functions.
+# Lines, only with --lines: the interpreter says at every operation where it is, and register
+# code is off.
 f = File('es_vm.goose')
 f.sub(r'^        let op_pc = pc;', r'\g<0>\n        if prof_lines { prof_at(op_pc - code_base); }')
 f.save()
+
+# Register code: a frame for each call from outside, each loop entered, and each call from one to another.
 f = File('es_jit.goose')
-f.sub(r'^( +)(.*\bes_jit_run\()', r'\1if prof_lines { prof_marks(es); }\n\1\2', len(re.findall(r'\bes_jit_run\(', f.text)) - 1)
+f.sub(r'^import es_lib3;', r'\g<0>\nimport es_prof;')
+f.sub(r'^fn jit_on_script_gc\(\) \{', r'\g<0> prof_forget(-1);')
+f.sub(r'^fn jit_on_script_cut\(cut: i64\) \{', r'\g<0>\n    prof_forget(cut);')
+f.sub(r'if es\.loading_prelude \|\|', r'if prof_lines || es.loading_prelude ||', 2)
+f.sub(r'(let self_ok = )', r'\1!prof_calls && ')
+f.sub(r'^    let status, ret_u, _ = jit_exec\((?:.|\n)*?\n    \);', r'    let mark = prof_jit(es, jf.tmpl as i64, false);\n\g<0>\n    prof_back(mark);', within=('fn jit_try_call', 'fn jit_enter_loop'))
+f.sub(r'^    let status, ret_u, deopt_bc = jit_exec\((?:.|\n)*?\n    \);', r'    let mark = prof_jit(es, t, true);\n\g<0>\n    prof_back(mark);\n    if status == JIT_DONE_MID { prof_mid(t); }')
+f.sub(r'^( +else \{ es\.jit_frames\.push\(fr\); \}\n +es\.jit_fp \+= 1;)', r'\1 prof_jit_in(es, cfn.tmpl as i64);', 2)
+f.sub(r'^                es\.jit_fp -= 1;', r'\g<0> prof_jit_out(es);', 2)
+f.wrap('jit_compile', 'es: Es&, t: i64', 'i64', 'let began = prof_ns();', 'prof_compiled(es, t, began);')
 f.save()
-f = File('native/es_jit.c')
-f.sub(r'^        ulpcs\[(?:pc - head|pi)\] = a->len;', r'\g<0>\n        prof_emit_at(a, c->tmpl, pc);', 3)
-f.sub(r'^        if \(!in->reachable\) \{.*\}\n        int32_t sp = in->vsp;\n        int32_t abs_pc', r'        prof_emit_at(a, tmpl, pc);\n\g<0>')
+
+# The host passes few of its variables on.
+f = File('ks_host_io.goose')
+f.sub(r'let limit_names: const u8\[:\]\[5\] = \[', 'let limit_names: const u8[:][8] = [\n        "KS_JS_PROFILE", "KS_JS_PROFILE_NOINLINE", "KS_JS_PROFILE_LINES",')
+f.save()
+f = File('ks_host.goose')
+f.sub(r'^    es_init\(es\);', r'\g<0>\n    prof_begin();')
+f.save()
+f = File('es_gc.goose')
+f.wrap('gc_task', 'es: Es&, since: HeapMark', 'i64', 'let mark = prof_work(1);', 'prof_back(mark);')
+f.wrap('gc_reclaim', 'es: Es&', 'bool', 'let mark = prof_work(1);', 'prof_back(mark);')
+f.save()
+f = File('ks_linux_host.goose')
+f.sub(r'^export fn ksl_fork\(\).*\n', '')
+f.text += (Path(sys.argv[2]).read_text() + (Path(__file__).parent / 'recorder.goose').read_text())
 f.save()

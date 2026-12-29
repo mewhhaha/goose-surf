@@ -148,7 +148,6 @@ edit('es_lib.goose', ('    if es.realms.len < 2 || id >= 1400 || f < 0 ||', ''' 
 recursive fn mp_native_call(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64, construct: bool, nt: Val) -> Val, bool {
     if es.realms.len < 2 || id >= 1400 || f < 0 ||'''))
 edit('es_jit.goose', ('fn jit_on_gc() {', 'fn jit_on_gc() { ks_mp_moved();'))
-(src / 'native/prelude.c').write_text((src / 'native/prelude.c').read_text() + (HERE / 'probes.c').read_text())
 
 gc_file = src / 'es_gc.goose'
 gc = gc_file.read_text()
@@ -268,7 +267,7 @@ why += f"const MP_NODE_BYTES: i64 = {size('DNode')};\nconst MP_ATTR_BYTES: i64 =
 lines = [f'    mp_size(es, "{n}", es.{n}.len, {s});' for n, s in arrays]
 lines += [f'    mp_size(es, "{n}", es.{n}.slots.len, {s});' for n, s in tables]
 parts = [lines[i:i + 100] for i in range(0, len(lines), 100)]
-report = (HERE / 'probes-report.goose').read_text() + (HERE / 'probes-why.goose').read_text() + why
+report = (HERE / 'probes-made.goose').read_text() + (HERE / 'probes-report.goose').read_text() + (HERE / 'probes-why.goose').read_text() + why
 report += ''.join(f'fn mp_sizes{i}(es: Es&) {{\n' + '\n'.join(p) + '\n}\n' for i, p in enumerate(parts))
 report += 'fn mp_sizes(es: Es&) {\n' + ''.join(f'    mp_sizes{i}(es);\n' for i in range(len(parts))) + '}\n'
 gc_file.write_text(gc + report)
@@ -293,7 +292,7 @@ edit('ks_host.goose',
     }
     host_out_buf.clear();
     if data.k == VK_STR {'''),
-     ('        if kind == 0 || gc_spins >= 32 {\n            gc_idle(es);', '''        if kind == 0 || gc_spins >= 32 || es.mp_want > 0 {
+     ('        } else if kind == 0 || gc_spins >= 32 {\n            gc_idle(es);', '''        } else if kind == 0 || gc_spins >= 32 || es.mp_want > 0 {
             if es.mp_want > 0 && es.mp_want != 5 { es.gc_finish = true; }
             gc_idle(es);
             if es.mp_want > 0 {

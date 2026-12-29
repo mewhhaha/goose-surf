@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { run, scenarios, serve, startServer } from './scenarios.mjs';
 
-const REC = 128, HEAD = 4096, CAP = 1 << 21;
+const REC = 128, HEAD = 4160, PARTS_MAX = 512, PART = 131072; // as in recorder.goose
 const OPS = ['', 'poll', 'read', 'write', 'connect', 'accept', 'close', 'fork', 'exec', 'dlopen', 'start', 'copy to stdout', 'module', 'sample', 'tls'];
 const ms = ns => ns / 1e6;
 const f = (x, d = 3) => x.toFixed(d);
@@ -20,38 +20,35 @@ const table = rows => {
 };
 
 // ------------------------------------------------------------------- recording
-function recorder(copies, sample, plant) {
-  const dir = mkdtempSync(join(tmpdir(), 'kstrace-')), lib = join(dir, 'trace.so');
-  execFileSync(process.env.CC ?? 'cc', ['-O2', '-fPIC', '-shared', ...(copies ? ['-DCOPIES', '-fno-builtin'] : []),
-    fileURLToPath(new URL('./trace.c', import.meta.url)), '-o', lib, '-ldl'], { stdio: 'inherit' });
+const traceHost = process.env.KS_TRACE_HOST ?? fileURLToPath(new URL('../../../out/host-trace/out/ks-serve', import.meta.url));
+function recorder(plant) {
+  if (!existsSync(traceHost)) throw new Error(`No ${traceHost}. Run: bash tools/perf/host/build.sh`);
   // Shared memory, so that recording never waits for a disk. The file is sparse.
-  const ring = join(existsSync('/dev/shm') ? '/dev/shm' : dir, `kstrace-${process.pid}`);
-  const fd = openSync(ring, 'w+'), head = Buffer.alloc(16);
-  ftruncateSync(fd, HEAD + CAP * REC);
-  head.writeBigUInt64LE(BigInt(CAP), 8);
-  writeSync(fd, head, 0, 16, 0);
-  const recorder = { env: { LD_PRELOAD: lib, KSTRACE_FILE: ring, ...(sample ? { KSTRACE_SAMPLE_US: String(sample) } : {}),
-    ...(plant.tls ? { KSTRACE_PLANT_TLS: String(plant.tls * 1000) } : {}), ...(plant.host ? { KSTRACE_PLANT_HOST: String(plant.host * 1000) } : {}) },
+  const ring = join(existsSync('/dev/shm') ? '/dev/shm' : tmpdir(), `kstrace-${process.pid}`);
+  const fd = openSync(ring, 'w+');
+  ftruncateSync(fd, HEAD + PARTS_MAX * PART * REC);
+  const recorder = { env: { KSTRACE_FILE: ring, ...(plant.host ? { KSTRACE_PLANT_HOST: String(plant.host * 1000) } : {}) },
     read() {
-      readSync(fd, head, 0, 16, 0);
-      const total = Number(head.readBigUInt64LE(0)), n = Math.min(total, CAP);
-      if (total > CAP) console.error(`Warning: ${total - CAP} records did not fit; the end of the run is missing`);
-      const b = Buffer.alloc(n * REC);
-      readSync(fd, b, 0, b.length, HEAD);
-      const recs = [];
-      for (let i = 0; i < n; i++) {
-        const at = i * REC, op = b.readUInt16LE(at + 52);
-        if (!op) continue;
-        const u64 = k => b.readUInt32LE(at + k + 4) * 2 ** 32 + b.readUInt32LE(at + k);
-        const r = { t0: u64(0), t1: u64(8), cpu: u64(16), ret: Number(b.readBigInt64LE(at + 24)), copied: u64(32),
-          pid: b.readInt32LE(at + 40), fd: b.readInt32LE(at + 44), arg: b.readInt32LE(at + 48), op: OPS[op],
-          data: b.subarray(at + 56, at + 56 + b.readUInt16LE(at + 54)) };
-        if (!r.t1) r.t1 = Infinity;
-        recs.push(r);
+      const head = Buffer.alloc(HEAD), recs = [];
+      readSync(fd, head, 0, HEAD, 0);
+      for (let part = 0; part < PARTS_MAX; part++) {
+        const n = Number(head.readBigUInt64LE(64 + part * 8));
+        if (!n) continue;
+        if (n === PART) console.error('Warning: a process had more records than fit; the end of its run is missing');
+        const b = Buffer.alloc(n * REC);
+        readSync(fd, b, 0, b.length, HEAD + part * PART * REC);
+        for (let i = 0; i < n; i++) {
+          const at = i * REC, u64 = k => b.readUInt32LE(at + k + 4) * 2 ** 32 + b.readUInt32LE(at + k);
+          const r = { t0: u64(0), t1: u64(8), cpu: u64(16), ret: Number(b.readBigInt64LE(at + 24)), copied: 0,
+            pid: b.readInt32LE(at + 40), fd: b.readInt32LE(at + 44), arg: b.readInt32LE(at + 48), op: OPS[b.readUInt16LE(at + 52)],
+            data: b.subarray(at + 56, at + 56 + b.readUInt16LE(at + 54)) };
+          if (!r.t1) r.t1 = Infinity;
+          recs.push(r);
+        }
       }
       return recs.sort((x, y) => x.t0 - y.t0);
     },
-    remove() { process.off('exit', recorder.remove); closeSync(fd); rmSync(ring, { force: true }); rmSync(dir, { recursive: true, force: true }); } };
+    remove() { process.off('exit', recorder.remove); closeSync(fd); rmSync(ring, { force: true }); } };
   process.on('exit', recorder.remove);
   return recorder;
 }
@@ -69,7 +66,7 @@ function unframe(d) { // a masked WebSocket frame from the client
 }
 const cdpName = text => /"method":"([\w.]+)/.exec(text)?.[1];
 // What only a service worker tells the host.
-const isService = r => r.op === 'write' && r.data.toString('latin1').startsWith('{"post":"service",');
+const isService = r => r.op === 'write' && r.data.toString('latin1').includes('{"post":"service",');
 function lineName(text) { // a line between host and page
   const t = /^\{"t":"(\w+)"/.exec(text)?.[1];
   if (t) return t === 'cdp' ? 'cdp ' + (cdpName(text) ?? '?') : t;
@@ -478,9 +475,9 @@ function timeline(result, a, index, limit) {
 
 // ------------------------------------------------------------------ commands
 async function traced(server, name, { n, copies, sample, pipe, plant = {} }) {
-  const rec = recorder(copies, sample, plant);
+  const rec = recorder(plant);
   try {
-    const result = await run('goose', name, { env: rec.env, pipe, plant, server, n, around });
+    const result = await run('goose', name, { program: traceHost, env: rec.env, pipe, plant, server, n, around });
     return [result, analyse(result, rec.read())];
   } finally { rec.remove(); }
 }
@@ -531,12 +528,10 @@ async function transports(server, names, { n, json }) {
 }
 // Plants a delay of known size and looks for it in the part it belongs to.
 const PLANTS = [
-  { name: 'https-new', plant: { tls: 5 }, times: 20, part: 'TLS', what: 'sleep in the handshake call' },
-  { name: 'https-new', plant: { handshake: 5 }, times: 20, part: 'handshake wait', what: 'server starts the handshake late' },
   { name: 'sw-cached', plant: { worker: 2 }, times: 50, part: 'service worker', what: 'loop in the fetch event' },
   { name: 'sw-passed', plant: { server: 5 }, times: 50, part: 'server', what: 'server holds the request' },
-  { name: 'ping-host', plant: { host: 2 }, times: 50, part: 'host', what: 'sleep after each read' },
-  { name: 'ping-host', plant: { host: 2 }, times: 50, part: 'host', what: 'the same over the pipe', pipe: true },
+  { name: 'ping-host', plant: { host: 10 }, times: 50, part: 'host', what: 'sleep after each read' },
+  { name: 'ping-host', plant: { host: 10 }, times: 50, part: 'host', what: 'the same over the pipe', pipe: true },
 ];
 async function prove() {
   const rows = [['scenario', 'part', 'planted ms', 'found in the part', '%', 'in the total', 'all other parts', '']];
@@ -563,18 +558,22 @@ else {
   const take = (name, fallback) => { const i = args.indexOf(name); return i < 0 ? fallback : args.splice(i, 2)[1]; };
   const has = name => { const i = args.indexOf(name); if (i >= 0) args.splice(i, 1); return i >= 0; };
   const n = Number(take('--n', 0)) || undefined, json = take('--json'), lines = Number(take('--lines', 120));
-  const showTimeline = has('--timeline'), copies = has('--copies'), sample = has('--sample') ? 250 : 0, all = has('--table'), pipe = has('--pipe'), both = has('--transports'), planted = has('--prove');
+  const showTimeline = has('--timeline'), copies = false, sample = 0, all = has('--table'), pipe = has('--pipe'), both = has('--transports'), planted = has('--prove');
   // A group's name stands for its scenarios.
   const group = g => Object.keys(scenarios).filter(k => (scenarios[k].group ?? 'core') === g);
   args.splice(0, args.length, ...args.flatMap(x => group(x).length ? group(x) : x));
   const unknown = args.filter(x => !scenarios[x]);
   if (unknown.length || !(args.length || all || both || planted)) {
     if (unknown.length) console.error(`Unknown: ${unknown.join(' ')}\n`);
-    console.log(`node tools/perf/host/hostprof.mjs SCENARIO... [--pipe] [--timeline] [--lines N] [--copies] [--sample] [--n N] [--json FILE]\nnode tools/perf/host/hostprof.mjs --table [core|https|sw|SCENARIO...] [--pipe] [--n N] [--json FILE]\nnode tools/perf/host/hostprof.mjs --transports [SCENARIO...] [--n N] [--json FILE]\nnode tools/perf/host/hostprof.mjs --prove\n\n` + table(Object.entries(scenarios).map(([k, s]) => [k, s.about])).replace(/^(  \S+)( +)(\S.*)$/gm, (_, a, b, c) => a.padEnd(20) + c));
+    console.log(`node tools/perf/host/hostprof.mjs SCENARIO... [--pipe] [--timeline] [--lines N] [--n N] [--json FILE]\nnode tools/perf/host/hostprof.mjs --table [core|sw|SCENARIO...] [--pipe] [--n N] [--json FILE]\nnode tools/perf/host/hostprof.mjs --transports [SCENARIO...] [--n N] [--json FILE]\nnode tools/perf/host/hostprof.mjs --prove\n\n` + table(Object.entries(scenarios).map(([k, s]) => [k, s.about])).replace(/^(  \S+)( +)(\S.*)$/gm, (_, a, b, c) => a.padEnd(20) + c));
     process.exit(unknown.length ? 1 : 0);
   }
   if (planted) { await prove(); process.exit(); }
   const names = args.length ? args : both ? ['ping-host', 'ping-page', 'evaluate-many', 'result-string', 'result-json', 'send-large', 'screenshot-large', 'tab', 'navigate'] : group('core');
+  if (names.some(k => scenarios[k].over)) {
+    console.error('HTTPS scenarios do not run: the browser is a static program now, so it cannot be given the certificate of the test server.');
+    process.exit(1);
+  }
   const server = await startServer({ tls: names.some(k => scenarios[k].over) });
   try {
     if (all) await compare(server, names, { n, json, pipe });

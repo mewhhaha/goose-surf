@@ -10,7 +10,7 @@ import { createSecureServer } from 'node:http2';
 import { createServer as createTlsServer } from 'node:https';
 import { connect, createServer as createTcpServer, Socket } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 // CLOCK_MONOTONIC in nanoseconds, the clock trace.c uses.
@@ -123,10 +123,12 @@ export class Client {
   close() { this.socket.destroy(); this.also?.destroy(); }
 }
 
-export async function launch(kind, { env = {}, pipe = false, spki = '' } = {}) {
+export async function launch(kind, { program: other, env = {}, pipe = false, spki = '' } = {}) {
   const profile = await mkdtemp(join(tmpdir(), 'hostprof-'));
+  const goose = other ?? process.env.KS_HOST ?? fileURLToPath(new URL('../../../out/ks-serve', import.meta.url));
   const [program, args] = kind === 'goose'
-    ? [process.env.KS_HOST ?? fileURLToPath(new URL('../../../out/ks-serve', import.meta.url)), [pipe ? ['--remote-debugging-pipe'] : ['--port', '0']].flat()]
+    // Without --engine it takes out/ks-engine of the current directory first.
+    ? [goose, [pipe ? ['--remote-debugging-pipe'] : ['--port', '0'], '--engine', join(dirname(goose), 'ks-engine'), '--assets', join(dirname(goose), 'assets')].flat()]
     : [process.env.CHROMIUM ?? '/opt/pw-browsers/chromium', ['--headless', '--no-sandbox', pipe ? '--remote-debugging-pipe' : '--remote-debugging-port=0', '--hide-scrollbars',
         '--user-data-dir=' + profile, '--disable-background-networking', '--no-first-run',
         ...(spki ? ['--ignore-certificate-errors-spki-list=' + spki] : []), 'about:blank']];
@@ -471,10 +473,10 @@ async function limited(work, seconds = 20) {
   try { return await Promise.race([work, late]); } finally { clearTimeout(timer); }
 }
 // Runs one scenario and returns the timed windows and what the client saw.
-export async function run(kind, name, { env = {}, pipe = false, plant = {}, server, n, around } = {}) {
+export async function run(kind, name, { program, env = {}, pipe = false, plant = {}, server, n, around } = {}) {
   const s = scenarios[name], ops = [];
   if (pipe && name === 'playwright') throw new Error('connects over a WebSocket, so it has no --pipe');
-  const options = { env, pipe };
+  const options = { program, env, pipe };
   if (s.over) {
     options.spki = server.cert.spki;
     if (kind === 'goose') options.env = { ...env, HOSTPROF_CA: server.cert.ca, LD_PRELOAD: [env.LD_PRELOAD, server.cert.trust].filter(Boolean).join(':') };

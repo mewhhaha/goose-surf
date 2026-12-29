@@ -1,12 +1,6 @@
 // tools/perf/memory: where things are made, and what keeps them.
 
 // ---- where: called for each new object, string and node
-extern fn ks_mp_set(kind: i64, id: i64, v: i64);
-extern fn ks_mp_get(kind: i64, id: i64) -> i64;
-extern fn ks_mp_site(key: i64) -> i64;
-extern fn ks_mp_new_site(key: i64, text: const u8[:]) -> i64;
-extern fn ks_mp_site_char(site: i64, at: i64) -> i64;
-extern fn ks_mp_moved();
 const MP_OBJS: i64 = 0; const MP_STRS: i64 = 1; const MP_NODES: i64 = 2; const MP_GREW: i64 = 3;
 fn mp_made(es: Es&, kind: i64, id: i64) { if es.mp_track { ks_mp_set(kind, id, mp_site(es) * 8 + es.mp_batch); } }
 // A string that takes a free place, see manage_result.
@@ -145,7 +139,7 @@ fn mp_text_owners(es: Es&) {
     // Labels that mem.mjs knows by their number.
     for v in es.consts { mp_held_pv(es, v, MP_ROOT | 1); }
     for id in es.script_literals { mp_held(es, id, MP_ROOT | 1); }
-    for v in es.handles { if v.k == VK_STR { mp_held(es, v.r, MP_ROOT | 2); } }
+    for h in es.handles { if h.value.k == VK_STR { mp_held(es, h.value.r, MP_ROOT | 2); } }
     for d in es.decls { mp_held(es, d.v.s, MP_ROOT | 3); mp_held(es, d.v.source, MP_ROOT | 3); mp_held(es, d.base, MP_ROOT | 3); }
     for b in es.lazy_decls { mp_held(es, b.text, MP_ROOT | 3); mp_held(es, b.base, MP_ROOT | 3); }
     for v in es.cvals { mp_held(es, v.s, MP_ROOT | 3); mp_held(es, v.source, MP_ROOT | 3); }

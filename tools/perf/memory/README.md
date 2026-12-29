@@ -5,16 +5,21 @@ the collector with its cause and pause, and which kinds never level off. For wha
 stays, it names the path that holds it and the line that made it. The host process,
 workers and frames have their own figures.
 
+**On the pure Goose build.** The C probes became `probes-made.goose`. The browser is WebAssembly made native, so all
+its arrays share one linear memory: the split of the process into used and unused capacity, JIT code and C heap below
+no longer exists, only *linear memory*, *program* and *stack*. The rest works; `check.mjs` finds all planted leaks.
+`innerHTML`, a leak in the first run, is clean now.
+
 ```sh
 npm ci --prefix examples            # for playwright-core
-bash tools/perf/memory/build.sh     # about 100 s, only again after a change in src/
+bash tools/perf/memory/build.sh     # about 30 s, only again after a change in src/
 node tools/perf/memory/mem.mjs case:innerHTML
 node tools/perf/memory/mem.mjs tools/perf/memory/app.html --click '#next' --iters 40
 node tools/perf/memory/mem.mjs page.html --action "document.title = 'n' + i"
 node tools/perf/memory/mem.mjs page.html --reload --iters 20 --chromium
 node tools/perf/memory/mem.mjs case:leakHost --why --iters 100       # also asks the host what holds what
 node tools/perf/memory/mem.mjs page.html --setup "w = new Worker('w.js')" --close "w.terminate()"
-node tools/perf/memory/check.mjs    # about 30 s: are the planted leaks still found?
+node tools/perf/memory/check.mjs    # about 45 s: are the planted leaks still found?
 ```
 
 `--help` lists the options. `case:all` lists the 47 ready cases in `cases.html`, and a
@@ -95,16 +100,14 @@ collector and not a leak: for `churnObjects` it goes from 1.5 to 4.7 MiB in 12,0
 
 ### The process by its use
 
-`arrays, in use` and `unused capacity` compare the addresses of each growing array with the pages the
-process wrote to there (`/proc/PID/smaps`). JIT code, the C heap (with the libraries' own data and the small JIT stack),
-the program's data and the stack are the rest. These are private pages only. Kinds can add up to more, since
-pages also share memory with the process they were forked from. `process: C heap, in use` and `process: JIT code` are listed if they grow.
+`linear memory`, `program` and `stack` are the private pages the process wrote to (`/proc/PID/smaps`). Kinds can add up to more,
+since pages also share memory with the process they were forked from.
 
 ## What it can't show
 
 - Paths and lines exist for objects, strings and nodes. For styles, regular expressions, scopes, images, fonts and buffers' bytes
   only the array that grew is known (the owner of a buffer is an object and does appear).
-- Which array has the unused capacity, or which library has the C memory.
+- Which array has unused capacity.
 - A leak of less than one thing in 50 repeats, or fewer than 3 in a batch, isn't listed under *Why and where*. The growth itself still shows.
 - With `--reload` the page's engine starts anew each time, so only the host is explained (`--why`).
 - Without compiled code the tracked pass has the same allocations, but not the same speed. Things that depend on time can differ.

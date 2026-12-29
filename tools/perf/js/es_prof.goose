@@ -1,45 +1,53 @@
 // The JavaScript profiler's side of the VM. build.sh here puts this file in
-// the place of src/es_prof.goose. es_jit_prof.h keeps the data.
+// the place of src/es_prof.goose. recorder.goose keeps the data.
 import es_core;
+import ks_linux;
 
 const JS_PROF = true;
+extern fn ks_prof_open(dir: const u8[:], noinline: i64, lines: i64);
 extern fn ks_prof_enter(tmpl: i64, fp: i64, why: i64);
 extern fn ks_prof_resume(tmpl: i64, fp: i64);
 extern fn ks_prof_fp(fp: i64, keep: i64);
 extern fn ks_prof_mark() -> i64;
 extern fn ks_prof_back(mark: i64);
+extern fn ks_prof_jit(tmpl: i64, osr: i64) -> i64;
+extern fn ks_prof_jit_in(tmpl: i64, jfp: i64);
+extern fn ks_prof_jit_out(jfp: i64);
+extern fn ks_prof_mid(tmpl: i64);
+extern fn ks_prof_ns() -> i64;
+extern fn ks_prof_compiled(tmpl: i64, since: i64);
 extern fn ks_prof_leaf_in(tmpl: i64) -> i64;
 extern fn ks_prof_leaf_out(mark: i64, ran: i64);
 extern fn ks_prof_native(nid: i64) -> i64;
 extern fn ks_prof_work(kind: i64);
 extern fn ks_prof_forget(cut: i64);
 extern fn ks_prof_pending() -> i64;
-extern fn ks_prof_next(out: i64[:]) -> i64;
-extern fn ks_prof_meta(id: i64, nums: i64[:], name: u8[:], url: u8[:]);
-extern fn ks_prof_wants_map() -> i64;
-extern fn ks_prof_map(kind: i64, row: i64[:]);
-extern fn ks_prof_site(at: i64, line: i64, col: i64);
-
-extern fn ks_prof_document(kind: i64, realm: i64, url: u8[:], name: u8[:]);
+extern fn ks_prof_next() -> i64;
+extern fn ks_prof_tmpl(id: i64) -> i64;
+extern fn ks_prof_meta(id: i64, line: i64, col: i64, pos: i64, code_len: i64, flags: i64, prelude: i64, src_len: i64);
+extern fn ks_prof_name(name: const u8[:], id: i64);
+extern fn ks_prof_url(url: const u8[:], id: i64);
+extern fn ks_prof_document(url: const u8[:], name: const u8[:], kind: i64, realm: i64);
 extern fn ks_prof_wasm_read() -> i64;
-extern fn ks_prof_wasm_module(mark: i64, codes: i64, ncodes: i64, ifuncs: i64, bytes: const u8[:]);
+extern fn ks_prof_wasm_module(bytes: const u8[:], mark: i64, codes: i64, ncodes: i64, ifuncs: i64);
 extern fn ks_prof_wasm_in(code: i64, fp: i64);
 extern fn ks_prof_wasm_out(fp: i64);
 extern fn ks_prof_wasm_again(code: i64);
 extern fn ks_prof_wasm_called(code: i64);
 extern fn ks_prof_wasm_host(fid: i64) -> i64;
-extern fn ks_prof_lines() -> i64;
 extern fn ks_prof_at(pc: i64);
-extern fn ks_prof_marks(pcs: const i64[:]);
 extern fn ks_prof_line(id: i64, pc: i64, line: i64);
 
 const WHY_NEW: i64 = 1;       // `new` in the interpreter
 const WHY_SPECIAL: i64 = 2;   // async function or generator
-const WHY_NOT_NOW: i64 = 3;   // jit_allowed says no
-const WHY_ASK_JIT: i64 = 0;   // es_jit_prof.h looks at the compiler's state
+const WHY_COLD: i64 = 4;
+const WHY_NEVER: i64 = 6;     // the compiler gave up on it
+const WHY_SHORTCUT: i64 = 9;
 
 var prof_inside: bool = false;
 var prof_lines: bool = false;
+var prof_calls: bool = false;   // count each call, also of a function that calls itself
+var prof_places: bool = false;
 
 fn prof_text(es: const Es&, s: i64, out: u8[>..]&) {
     if s < 0 || s >= es.strs.len { return; }
@@ -53,44 +61,41 @@ fn prof_text(es: const Es&, s: i64, out: u8[>..]&) {
 }
 fn prof_flush(es: Es&) {
     if ks_prof_pending() == 0 { return; }
-    var next: i64[4] = [0; 4];
-    var nums: i64[8] = [0; 8];
     loop {
-        let kind = ks_prof_next(next[..]);
-        if kind == 0 { return; }
-        let t = next[1];
+        let id = ks_prof_next();
+        if id == 0 { return; }
+        let t = ks_prof_tmpl(id);
         if t < 0 || t >= es.tmpls.len { continue; }
-        if kind == 2 {
-            // A place that left compiled code
-            let _k, line, col = source_place(es, code_pos(es, t, es.tmpls[t].code_start + next[2]));
-            ks_prof_site(next[0], line, col);
-            continue;
-        }
         let tm = es.tmpls[t];
         let k, line, col = source_place(es, tm.src_start);
         var name: u8[>..] = [];
         var url: u8[>..] = [];
         prof_text(es, tm.name, name);
         if k >= 0 { prof_text(es, es.srcs[k].url, url); }
-        nums[0] = line; nums[1] = col;
-        nums[2] = if k >= 0 { tm.src_start - es.srcs[k].start } else { -1 };
-        nums[3] = tm.code_len; nums[4] = tm.flags; nums[5] = t;
-        nums[6] = if t < es.quiet_tmpls { 1 } else { 0 };
-        nums[7] = tm.src_end - tm.src_start;
-        ks_prof_meta(next[0], nums[..], name[..], url[..]);
-        if prof_lines && nums[6] == 0 { prof_table(es, next[0], t); }
+        let own = t < es.quiet_tmpls;
+        ks_prof_meta(id, line, col, if k >= 0 { tm.src_start - es.srcs[k].start } else { -1 }, tm.code_len as i64, tm.flags as i64,
+                     if own { 1 } else { 0 }, tm.src_end - tm.src_start);
+        ks_prof_name(name[..], id);
+        ks_prof_url(url[..], id);
+        if prof_lines && !own { prof_table(es, id, t); }
     }
 }
 fn prof_enter(es: Es&, f: i64, t: i64, construct: bool, argc: i64) {
+    prof_sync(es);
     let why = if construct { WHY_NEW }
         else if (es.tmpls[t].flags & (TF_GEN | TF_ASYNC)) != 0 { WHY_SPECIAL }
-        else if !jit_allowed(es, f, argc) { WHY_NOT_NOW }
-        else { WHY_ASK_JIT };
+        else if t < es.jit_tmpl_state.len && es.jit_tmpl_state[t] < 0 { WHY_NEVER }
+        else { WHY_COLD };
     ks_prof_enter(t, es.fp - 1, why);
     prof_flush(es);
 }
-fn prof_resume(es: Es&, t: i64) { ks_prof_resume(t, es.fp - 1); prof_flush(es); }
-fn prof_mid(t: i64, fp: i64) { ks_prof_resume(t, fp); }
+fn prof_resume(es: Es&, t: i64) { prof_sync(es); ks_prof_resume(t, es.fp - 1); prof_flush(es); }
+fn prof_jit(es: Es&, t: i64, osr: bool) -> i64 { prof_sync(es); let mark = ks_prof_jit(t, if osr { 1 } else { 0 }); prof_flush(es); return mark; }
+fn prof_jit_in(es: Es&, t: i64) { prof_sync(es); ks_prof_jit_in(t, es.jit_fp - 1); prof_flush(es); }
+fn prof_jit_out(es: const Es&) { ks_prof_jit_out(es.jit_fp); }
+fn prof_mid(t: i64) { ks_prof_mid(t); }
+fn prof_ns() -> i64 { return ks_prof_ns(); }
+fn prof_compiled(es: Es&, t: i64, since: i64) { if es.jit_tmpl_state[t] >= 0 { ks_prof_compiled(t, since); } prof_flush(es); }
 fn prof_fp(fp: i64) { ks_prof_fp(fp, 0); }
 fn prof_fp_keep(fp: i64) { ks_prof_fp(fp, 1); }
 // Around run_leaf and host_leaf, see build.sh here. Those know the code to run,
@@ -101,12 +106,19 @@ fn prof_leaf_in(es: Es&, base: i64, tier: i64) -> i64 {
     if f.k != VK_OBJ || es.objs[f.r].cls != OC_FUNC { return -1; }
     let t = es.objs[f.r].a;
     if (es.tmpl_tier[t] as i64) != tier { return -1; }
+    prof_sync(es);
     let mark = ks_prof_leaf_in(t);
     prof_flush(es);
     return mark;
 }
 fn prof_leaf_out(mark: i64, ran: bool) { if mark >= 0 { ks_prof_leaf_out(mark, if ran { 1 } else { 0 }); } }
-fn prof_forget(cut: i64) { ks_prof_forget(cut); }
+// Templates from `cut` on went away (-1: all but the browser's own). Their numbers get new meanings.
+var prof_drop: i64 = 0;
+var prof_dropped: bool = false;
+fn prof_forget(cut: i64) { prof_drop = if prof_dropped { min(prof_drop, cut) } else { cut }; prof_dropped = true; }
+fn prof_sync(es: const Es&) {
+    if prof_dropped { ks_prof_forget(if prof_drop < 0 { es.quiet_tmpls } else { prof_drop }); prof_dropped = false; }
+}
 // native_call, gc_task and the like call themselves once more, inside a mark.
 fn prof_first() -> bool { prof_inside = !prof_inside; return prof_inside; }
 fn prof_native(es: Es&, id: i64, f: i64) -> i64 {
@@ -114,9 +126,6 @@ fn prof_native(es: Es&, id: i64, f: i64) -> i64 {
     let fresh = ks_prof_native(id);
     if fresh != 0 {
         var name: u8[>..] = [];
-        var none: u8[0] = [];
-        var nums: i64[8] = [-1; 8];
-        nums[4] = 0; nums[5] = id;
         if f >= 0 && es.objs[f].seed_idx < 0 {
             let p = own_prop(es, f, A_NAME);
             if p >= 0 && (es.props[p].flags & PF_ACCESSOR) == 0 {
@@ -124,7 +133,8 @@ fn prof_native(es: Es&, id: i64, f: i64) -> i64 {
                 if v.k == VK_STR { prof_text(es, v.r, name); }
             }
         }
-        ks_prof_meta(fresh, nums[..], name[..], none[..]);
+        ks_prof_meta(fresh, -1, -1, -1, -1, 0, -1, -1);
+        ks_prof_name(name[..], fresh);
     }
     return mark;
 }
@@ -135,17 +145,19 @@ fn prof_work(kind: i64) -> i64 {
 }
 // The snapshot in the program has no positions of the browser's own functions.
 // While the build records it they are still there, so build.sh saves them.
-fn prof_mapping() -> bool { return ks_prof_wants_map() != 0; }
+fn prof_mapping() -> bool { return prof_places; }
 fn prof_map(es: Es&, start: i64) {
-    if ks_prof_wants_map() == 0 { return; }
-    var row: i64[4] = [0; 4];
+    if !prof_places { return; }
+    var line: u8[>..] = [];
     for t, i in es.tmpls {
-        row[0] = i; row[1] = t.code_start; row[2] = t.src_start - start; row[3] = t.src_end - start;
-        ks_prof_map(0, row[..]);
+        line.clear();
+        format(line, "T ", i, " ", t.code_start, " ", t.src_start - start, " ", t.src_end - start, "\n");
+        write_stderr(line[..]);
     }
     for pc, i in es.mark_pc {
-        row[0] = pc; row[1] = es.mark_pos[i] - start;
-        ks_prof_map(1, row[..]);
+        line.clear();
+        format(line, "M ", pc, " ", es.mark_pos[i] - start, "\n");
+        write_stderr(line[..]);
     }
 }
 fn prof_back(mark: i64) { ks_prof_back(mark); }
@@ -156,13 +168,13 @@ fn prof_document(es: const Es&, kind: i64, realm: i64, url: i64, name: i64) {
     var n: u8[>..] = [];
     prof_text(es, url, u);
     prof_text(es, name, n);
-    ks_prof_document(kind, realm, u[..], n[..]);
+    ks_prof_document(u[..], n[..], kind, realm);
 }
 fn prof_wasm_read() -> i64 { return ks_prof_wasm_read(); }
 fn prof_wasm_module(es: Es&, mark: i64, id: i64) {
-    if id < 0 { ks_prof_wasm_module(mark, -1, 0, 0, es.w_src[..0]); return; }
+    if id < 0 { ks_prof_wasm_module(es.w_src[..0], mark, -1, 0, 0); return; }
     let m = es.w_mods[id];
-    ks_prof_wasm_module(mark, m.codes, m.ncodes, m.ifuncs, es.w_src[m.src..m.src + m.len]);
+    ks_prof_wasm_module(es.w_src[m.src..m.src + m.len], mark, m.codes, m.ncodes, m.ifuncs);
 }
 fn prof_wasm_in(code: i64, fp: i64) { ks_prof_wasm_in(code, fp); }
 fn prof_wasm_out(fp: i64) { ks_prof_wasm_out(fp); }
@@ -174,8 +186,6 @@ fn prof_wasm_host(es: Es&, fid: i64) -> i64 {
     let fresh = ks_prof_wasm_host(fid);
     if fresh == 0 { return mark; }
     var name: u8[>..] = [];
-    var none: u8[0] = [];
-    var nums: i64[8] = [-1; 8];
     for x in es.w_insts {
         let m = es.w_mods[x.mod];
         for k in m.nimps {
@@ -186,7 +196,8 @@ fn prof_wasm_host(es: Es&, fid: i64) -> i64 {
             prof_text(es, p.n, name);
         }
     }
-    ks_prof_meta(fresh, nums[..], name[..], none[..]);
+    ks_prof_meta(fresh, -1, -1, -1, -1, 0, -1, -1);
+        ks_prof_name(name[..], fresh);
     return mark;
 }
 // Which line the code of a function is from, one entry for each change
@@ -202,6 +213,15 @@ fn prof_table(es: Es&, id: i64, t: i64) {
         lo += 1;
     }
 }
-fn prof_begin() { prof_lines = ks_prof_lines() != 0; }
+fn prof_begin() {
+    var dir: u8[>..] = [];
+    var one: u8[>..] = [];
+    prof_places = ks_linux::getenv("KS_JS_PROFILE_MAP", one);
+    if !ks_linux::getenv("KS_JS_PROFILE", dir) { return; }
+    one.clear();
+    prof_calls = ks_linux::getenv("KS_JS_PROFILE_NOINLINE", one) && one[..] == "1";
+    one.clear();
+    prof_lines = ks_linux::getenv("KS_JS_PROFILE_LINES", one) && one[..] == "1";
+    ks_prof_open(dir[..], if prof_calls { 1 } else { 0 }, if prof_lines { 1 } else { 0 });
+}
 fn prof_at(pc: i64) { ks_prof_at(pc); }
-fn prof_marks(es: Es&) { ks_prof_marks(es.mark_pc[..]); }

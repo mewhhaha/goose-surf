@@ -114,9 +114,7 @@ const ready = (child, stream, re) => new Promise((ok, fail) => {
 
 // What isn't the page itself: its process, its workers, frames of other sites and the host.
 async function around(s, reply, top, force, hostPid) {
-  s.memory = processParts(reply.pid, reply.regions);
-  s.parts['process: C heap, in use'] = reply.heap[1];
-  s.parts['process: JIT code'] = s.memory?.['JIT code'] ?? 0;
+  s.memory = processParts(reply.pid);
   const { workers } = await top.send('Kitesurf.getMemoryStats', { mpWorkers: true, gc: force });
   s.others = [...workers.map(w => ['workers', w.name || w.url.slice(0, 60), w]), ...(reply.frames ?? []).map(f => ['frames of other sites', f.url ?? '', f])]
     .filter(([, , r]) => r.arrays).map(([what, name, r]) => ({ what, name, pid: r.pid, process: dirty(r.pid), kinds: sum(r.arrays) }));
@@ -128,8 +126,8 @@ async function around(s, reply, top, force, hostPid) {
   // The host answers the second question with what it noted after the first: 4 collects before, 5 doesn't.
   const host = await askHost(top, force ? 4 : 5);
   s.hostKinds = sum(host.arrays);
-  s.hostMemory = processParts(hostPid, host.regions);
-  s.hostParts = { 'process: C heap, in use': host.heap[1], ...Object.fromEntries(Object.entries(host.arrays).filter(([n]) => kind(n) !== '(probe)').map(([n, [, bytes]]) => [`${kind(n)}: ${n}`, bytes])),
+  s.hostMemory = processParts(hostPid);
+  s.hostParts = { ...Object.fromEntries(Object.entries(host.arrays).filter(([n]) => kind(n) !== '(probe)').map(([n, [, bytes]]) => [`${kind(n)}: ${n}`, bytes])),
     ...Object.fromEntries(host.objectClasses.map((c, i) => [`count: ${CLASSES[i] ?? 'class ' + i} objects`, c]).slice(0, 47)) };
 }
 const sum = arrays => { const out = {}; for (const [n, [, bytes]] of Object.entries(arrays)) { const k = kind(n); if (k !== '(probe)') out[k] = (out[k] ?? 0) + bytes; } return out; };
@@ -207,7 +205,7 @@ async function pass(which, { force = false, idle = false, burst = false, why = f
         return s;
       }
       const add = (o, k, v) => { o[k] = (o[k] ?? 0) + v; };
-      if (reply.regions) await around(s, reply, top, force, child.pid);
+      if (reply.pid) await around(s, reply, top, force, child.pid);
       for (const r of [reply]) {
         for (const [n, [, bytes]] of Object.entries(r.arrays)) { const k = kind(n); if (k !== '(probe)') add(s.kinds, k, bytes); add(s.parts, `${k}: ${n}`, bytes); }
         OWNERS.forEach((o, i) => { add(s.parts, `text: ${o}`, 2 * r.stringUnits[i]); });

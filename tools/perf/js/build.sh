@@ -11,15 +11,18 @@ for item in *; do
 done
 cp -r src build.sh "$tree/"
 cp tools/perf/js/es_prof.goose "$tree/src/es_prof.goose"
-python3 -B tools/perf/js/instrument.py "$tree/src"
-export KS_REAL_CC="${CC:-clang}" CC="$root/tools/perf/js/cc" KS_SPLIT_BROWSER="${KS_SPLIT_BROWSER:-1}"
-bash "$tree/build.sh" --browser
+(cd "$tree" && patch -s -p1 < "$root/tools/perf/js/hooks.patch")
+cc="${CC:-cc}"
+"$cc" tools/perf/js/offsets.c -o "$tree/offsets"
+"$tree/offsets" > "$tree/offsets.goose"
+python3 -B tools/perf/js/instrument.py "$tree/src" "$tree/offsets.goose"
+bash "$tree/build.sh" --browser > "$tree/out/build.log" 2>&1 || { grep -E -A3 'error|Error' "$tree/out/build.log" | head -40 >&2; exit 1; }
 # Recording fails when it finds the positions it is asked for, after printing them.
 (cd "$tree"; export KS_JS_PROFILE_MAP=1
  out/ks-engine --record-prelude out/assets 2> out/web.places > /dev/null || true
  out/ks-serve --record-host out/assets 2> out/host.places > /dev/null || true)
 grep -q '^T ' "$tree/out/web.places" && grep -q '^T ' "$tree/out/host.places"
-"$KS_REAL_CC" -O2 -Wall -Itools/perf/js tools/perf/js/sampler.c -o "$tree/out/js-sampler"
+"$cc" -O2 -Wall -Itools/perf/js tools/perf/js/sampler.c -o "$tree/out/js-sampler"
 # web.js is these files one after another. Lines in it are found again with this.
 python3 - "$tree/out/web.map" <<'PY'
 import glob, sys
