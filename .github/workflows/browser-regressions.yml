@@ -1988,6 +1988,20 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/unshown-styles.mjs
           KS_HOST=out/ks-serve timeout 60s node test/unshown-styles.mjs
+      - &parent_class_rules
+        name: Check rules for siblings below a class on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/parent-class-rules.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/parent-class-rules.mjs
+      - &has_answers
+        name: Check that :has() restyles what it changes, and nothing else, on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/has-answers.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/has-answers.mjs
       - &compiled_results
         name: Compare calls between compiled functions with Node on both hosts
         env:
@@ -2650,6 +2664,8 @@ jobs:
       - *sibling_places
       - *building_ways
       - *unshown_styles
+      - *parent_class_rules
+      - *has_answers
       - *compiled_results
       - *compiled_frames
       - *compiled_dom_calls
