@@ -259,9 +259,9 @@ function fetch(url, {method, headers, signal, body, contextId, bodySourceNull}) 
       } else {
         pairs = Object.entries(headers || {}).map(([k, v]) => [String(k), String(v)]);
       }
-      reqJson = JSON.stringify({url, method, contextId, bodySourceNull, headers: pairs, body: body?.toString('base64')});
+      reqJson = JSON.stringify({url, method, contextId, bodySourceNull, headers: pairs});
     }
-    const id = bridge(8, 0, reqJson);
+    const id = body ? bridge(8, 0, reqJson, body.bytes) : bridge(8, 0, reqJson);
     if (id < 0) return reject(new Error('Only loopback fixtures are supported'));
     signal.addEventListener('abort', () => bridge(9, id));
     requests.set(id, {resolve, reject});
@@ -368,7 +368,7 @@ function fetched(kind, id, text) {
 const join = (dir, file) => ({dir, file});
 const mkdir = async () => {};
 async function writeFile({dir, file}, bytes) {
-  if (bridge(13, 0, JSON.stringify({dir, file, body:bytes.toString('base64')}))) throw Error('Download failed');
+  if (bridge(13, 0, JSON.stringify({dir, file}), bytes.bytes)) throw Error('Download failed');
 }
 async function readdir(path) {
   const entries = bridge(30, 0, path);
@@ -397,7 +397,7 @@ class WebSocket {
   }
   send(data) {
     if (typeof data === 'string') bridge(17, this.id, data);
-    else bridge(18, this.id, data.toString('base64'));
+    else bridge(18, this.id, '', data.bytes);
   }
   close(code = 1000, reason = '') {
     if (this.readyState >= 2) return;
@@ -416,7 +416,7 @@ class WebSocket {
         return;
       }
       case 10: this.onmessage({data:text}); return;
-      case 11: this.onmessage({data:Buffer.from(text, 'base64')}); return;
+      case 11: this.onmessage({data:new Buffer(text)}); return;
       case 13: this.onerror({message:'WebSocket handshake failed'}); break;
     }
     channels.delete(this.id);

@@ -1023,7 +1023,13 @@ const forgetAhead = links => {
     if (!entry.result && !entry.link) cancelLoad(entry.id);
   }
 };
-const hostFetch = (o, cb, by = o.kind) => { const id = ++fetchSeq, trace = $.asyncTrace('fetch'), wrapped = K.timeResource(by, o.url, cb, o); inflight.set(id, trace ? r => queueTask(() => wrapped(r), trace) : wrapped); $.post('fetch', JSON.stringify({ id, ...o, initiator: undefined, veiled: undefined })); return id; };
+// Posts something with bytes in one of its properties. More than a few go to the host as they are.
+const postBytes = (kind, o, name) => {
+  const bytes = o[name];
+  if (typeof bytes === 'string' && bytes.length >= 256) $.post(kind, JSON.stringify({ ...o, [name]: undefined }), bytes);
+  else $.post(kind, JSON.stringify(o));
+};
+const hostFetch = (o, cb, by = o.kind) => { const id = ++fetchSeq, trace = $.asyncTrace('fetch'), wrapped = K.timeResource(by, o.url, cb, o); inflight.set(id, trace ? r => queueTask(() => wrapped(r), trace) : wrapped); postBytes('fetch', { id, ...o, initiator: undefined, veiled: undefined }, 'body'); return id; };
 // Asks the host something, for a promise.
 K.hostAsk = (what, o) => new Promise((res, rej) => { const id = ++fetchSeq; inflight.set(id, r => res(r.answer)); $.post('ask', JSON.stringify({ id, what, ...o })); });
 const cancelLoad = id => { if (id && inflight.delete(id) | follows.delete(id)) $.post('cancel', JSON.stringify({ id })); };
@@ -1573,7 +1579,7 @@ class WebSocket extends EventTarget {
     if (s.state === 0) fail('InvalidStateError', "Failed to execute 'send' on 'WebSocket': Still in CONNECTING state.");
     const bytes = bytesOf(data), text = bytes === null ? usv(data) : undefined;
     s.buffered += bytes === null ? utf8(text).length : bytes.length;
-    if (s.state === 1) $.post('socketSend', JSON.stringify(bytes === null ? { id: s.id, text } : { id: s.id, bytes }));
+    if (s.state === 1) postBytes('socketSend', bytes === null ? { id: s.id, text } : { id: s.id, bytes }, 'bytes');
   }
   close(code = undefined, reason = undefined) {
     const s = wsOf(this), what = "Failed to execute 'close' on 'WebSocket': ";

@@ -225,7 +225,7 @@ fn copy_payload(dst: u8[:]) {
 
 fn copy_payload_u16(dst: u16[:]) {
     if dst.len > 0 && dst.len == cur_payload.len {
-        for i in dst.len { dst[i] = cur_payload[i] as u16; }
+        for b, i in cur_payload[..] { dst[i] = b as u16; }
     }
 }
 
@@ -527,12 +527,12 @@ fn body_raw_hash(s: const u8[:], cmode: i64) -> u64 {
     return h;
 }
 
-fn json_matches_raw(json_s: const u8[:], s: const u8[:], latin1: bool) -> bool {
+fn json_matches_raw(json_s: const u8[:], s: const u8[:]) -> bool {
     let jlen = json_s.len;
     if jlen < 2 || json_s[0] != '"' || json_s[jlen - 1] != '"' { return false; }
     if jlen == s.len + 2 { return json_s[1..jlen - 1] == s; }
     var tmp: u8[>..] = [];
-    append_json_escaped(tmp, s, latin1);
+    append_json_escaped(tmp, s, false);
     return tmp[..] == json_s;
 }
 
@@ -577,6 +577,7 @@ fn expr_cache_put_raw(json_str: const u8[:]) -> i64 {
     return id;
 }
 
+// Mode 0 keeps text as JSON, 1 keeps bytes, 2 keeps UTF-8 text as it came.
 fn body_cache_put_ex(src0: const u8[:], mode: i64, pin: bool) -> i64 {
     var src = src0;
     if src.len <= 0 || src.len > BODY_CACHE_MAX_ITEM { return 0; }
@@ -601,11 +602,7 @@ fn body_cache_put_ex(src0: const u8[:], mode: i64, pin: bool) -> i64 {
             let cb = body_cache[s];
             if cb.buf.off >= 0 && cb.raw_hash == rh && cb.raw_len == src.len && cb.mode == cmode {
                 let stored = host_pool.items[cb.buf.off..cb.buf.off + cb.buf.len];
-                let matched = if cmode == 2 {
-                    stored == src
-                } else {
-                    json_matches_raw(stored, src, cmode == 1)
-                };
+                let matched = if cmode != 0 { stored == src } else { json_matches_raw(stored, src) };
                 if matched {
                     if pin { body_cache[s].refs += 1; }
                     return cb.id;
@@ -636,11 +633,11 @@ fn body_cache_put_ex(src0: const u8[:], mode: i64, pin: bool) -> i64 {
     if !found { return 0; }
 
     var encoded: u8[>..] = [];
-    if cmode != 2 {
-        append_json_escaped(encoded, src, cmode == 1);
+    if cmode == 0 {
+        append_json_escaped(encoded, src, false);
         if encoded.len > BODY_CACHE_MAX_ITEM * 2 { return 0; }
     }
-    let stored_len = if cmode == 2 { src.len } else { encoded.len };
+    let stored_len = if cmode != 0 { src.len } else { encoded.len };
 
     body_cache_evict_slot(slot);
     var tries: i64 = 0;
@@ -654,7 +651,7 @@ fn body_cache_put_ex(src0: const u8[:], mode: i64, pin: bool) -> i64 {
     }
     if body_cache_bytes + stored_len > BODY_CACHE_MAX_BYTES || !pbuf_fits(body_cache[slot].buf, stored_len) { return 0; }
 
-    if cmode == 2 { pbuf_append(body_cache[slot].buf, src); }
+    if cmode != 0 { pbuf_append(body_cache[slot].buf, src); }
     else { pbuf_append(body_cache[slot].buf, encoded[..]); }
     body_cache[slot].id = id;
     body_cache[slot].raw_hash = rh;
@@ -2235,32 +2232,31 @@ fn mkdir_p(path: const u8[:], mode: i64) -> bool {
     return rc == 0 || rc == ks_linux::EEXIST;
 }
 
+// A line of JSON that says where the file goes, then its bytes.
 fn handle_download(data: const u8[:]) -> i64 {
+    let nl = position(data, '\n');
+    if nl <= 0 { return -1; }
+    let body = data[nl + 1..];
     var doc: json::Node[>..] = [];
     var dec: u8[>..] = [];
-    let root, err = json::parse(data, doc, dec);
+    let root, err = json::parse(data[..nl], doc, dec);
     if err.len > 0 || !root { return -1; }
     let dn = json::member(root, "dir");
     if !dn { return -1; }
     let fn_n = json::member(root, "file");
     if !fn_n { return -1; }
-    let bn = json::member(root, "body");
-    if !bn { return -1; }
     let dir, ok1 = json::as_string(dn);
     let file, ok2 = json::as_string(fn_n);
-    let body, ok3 = json::as_string(bn);
-    if !ok1 || !ok2 || !ok3 || file.len == 0 || file == "." || file == ".." { return -1; }
+    if !ok1 || !ok2 || file.len == 0 || file == "." || file == ".." { return -1; }
     if position(file, '/') >= 0 { return -1; }
     if !mkdir_p(dir, 448) { return -1; }
     var path: u8[>..] = [];
     path.append(dir);
     path.push('/');
     path.append(file);
-    var raw: u8[>..] = [];
-    if !ks_sha::b64_decode(body, raw) { return -1; }
     let fd = ks_linux::open_create(path[..], 384);
     if fd < 0 { return -1; }
-    let ok = ks_linux::write_all(fd, raw[..]);
+    let ok = ks_linux::write_all(fd, body);
     let rc = ks_linux::close(fd);
     return if ok && rc == 0 { 0 } else { -1 };
 }
@@ -2488,7 +2484,7 @@ fn transport(op: i64, id: i64, data: const u8[:]) -> i64 {
         if pos == 0 || pos + 2 > data.len || data[pos] != '{' { return -1; }
         let hdr = data[pos..];
         if hdr.len < 2 || hdr[hdr.len - 2] != '}' || hdr[hdr.len - 1] != '}' { return -1; }
-        var is_raw = false;
+        var mode: i64 = 0;
         var b = PoolBuf {};
         if (handle & 0x80000000) != 0 {
             let es = expr_cache_slot(handle);
@@ -2498,15 +2494,15 @@ fn transport(op: i64, id: i64, data: const u8[:]) -> i64 {
             let bs = body_cache_slot(handle);
             if bs < 0 { return -1; }
             b = body_cache[bs].buf;
-            is_raw = body_cache[bs].mode == 2;
+            mode = body_cache[bs].mode;
         }
         var wire: u8[>..] = [];
-        if is_raw {
+        if mode != 0 {
             wire.append("#B ");
             format_int(wire, b.len);
             wire.push(' ');
-            wire.append(hdr);
-            wire.push('\n');
+            wire.append(hdr[..hdr.len - 2]);
+            wire.append(if mode == 1 { ",\"raw\":\"body\"}}\n" } else { "}}\n" });
             wire.append(host_pool.items[b.off..b.off + b.len]);
         } else {
             wire.append(hdr[..hdr.len - 2]);
@@ -2530,7 +2526,7 @@ fn transport(op: i64, id: i64, data: const u8[:]) -> i64 {
             b = expr_cache[es].buf;
         } else {
             let bs = body_cache_slot(handle);
-            if bs < 0 || body_cache[bs].mode == 2 { return -1; }
+            if bs < 0 || body_cache[bs].mode != 0 { return -1; }
             b = body_cache[bs].buf;
         }
         var wire: u8[>..] = [];
@@ -2549,7 +2545,7 @@ fn transport(op: i64, id: i64, data: const u8[:]) -> i64 {
             b = expr_cache[es].buf;
         } else {
             let bs = body_cache_slot(id);
-            if bs < 0 || body_cache[bs].mode == 2 { return -1; }
+            if bs < 0 || body_cache[bs].mode != 0 { return -1; }
             b = body_cache[bs].buf;
         }
         set_current_bytes(host_pool.items[b.off..b.off + b.len]);
@@ -2626,11 +2622,15 @@ fn transport(op: i64, id: i64, data: const u8[:]) -> i64 {
         if pi >= 0 { drop_page(pi); }
         return 0;
     }
-    if op == 8 { return ks_http1::send_request_json(data); }
+    if op == 8 { // the body, if there is one, follows the line
+        let nl = position(data, '\n');
+        return if nl < 0 { ks_http1::send_request_json(data, "", false) } else { ks_http1::send_request_json(data[..nl], data[nl + 1..], true) };
+    }
     if op == 9 { return ks_http1::cancel(id); }
     if op == 22 { return ks_http1::read_more(id); }
     if op == 16 { return ks_http1::ws_open_json(data); }
-    if op == 17 || op == 18 { return ks_http1::ws_send(id, op == 18, data); }
+    if op == 17 { return ks_http1::ws_send(id, false, data); }
+    if op == 18 { return ks_http1::ws_send(id, true, data[1..]); } // after an empty header
     if op == 19 {
         let sp = position(data, ' ');
         let code_str = if sp >= 0 { data[..sp] } else { data };

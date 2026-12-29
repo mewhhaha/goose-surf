@@ -10,7 +10,7 @@ const IDLE_0 = Object.freeze({ idle: 0 });
 const COMMITTED_TRUE = Object.freeze({ committed: true });
 const EXPR_HANDLES = new Map();
 // What a page posts with bytes behind it, and the property that gets them.
-const RAW_POSTS = new Map([['workerMessage', 'bytes'], ['workerSays', 'bytes'], ['port', 'bytes'], ['broadcast', 'bytes']]);
+const RAW_POSTS = new Map([['workerMessage', 'bytes'], ['workerSays', 'bytes'], ['port', 'bytes'], ['broadcast', 'bytes'], ['fetch', 'body'], ['socketSend', 'bytes']]);
 const RAW_MAX = 2 ** 30;
 
 export class Engine {
@@ -259,6 +259,12 @@ export class Engine {
         this.#process.writeLine(JSON.stringify({ ...env, r: { ...rest, body: mat } }));
         return;
       }
+      if (r.raw) {
+        const { _rawBytes, raw, ...rest } = r;
+        if (_rawBytes.length >= 256) this.#process.writeFetchedRaw(JSON.stringify({ ...message, r: { ...rest, raw } }), _rawBytes);
+        else this.#process.writeLine(JSON.stringify({ ...message, r: { ...rest, [raw]: _rawBytes.toString('latin1') } }));
+        return;
+      }
       if (message.id === -1 && r.documentStream !== undefined && r._rawBytes) {
         if (message.place === undefined && !message.burst &&
             this.#process.writeDocumentStreamRaw &&
@@ -359,6 +365,8 @@ export class Engine {
     try { m = JSON.parse(head); } catch {}
     const name = RAW_POSTS.get(m?.post);
     if (!name || !m.data || typeof m.data !== 'object') { this.#crashed(); return; }
+    // An upload can take longer than this event.
+    if (m.post === 'fetch' || m.post === 'socketSend') bytes.keep?.();
     m.data[name] = bytes;
     this.#line(m);
   }
