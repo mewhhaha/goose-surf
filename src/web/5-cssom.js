@@ -1383,12 +1383,12 @@ const sheetRules = s => {
   return d.rules;
 };
 const writeSheet = (s, text) => {
-  const d = s[SH], n = d.owner;
+  const d = s[SH], n = d.owner, had = (n || s)[RULED];
   if (d.rule) return;
   let loweredText = null;
   if (n) { const turn = hide(n, IMPORTED, ++importSeq); loweredText = giveText(n, text); if (/@import/i.test(text)) { K.pending++; withImports(text, K.baseURL(), [], (t, chunks) => { if (n[IMPORTED] === turn) giveText(n, t, text, K.baseURL(), chunks); K.settle(); }, hide(n, IMPORTS, new Map())); } } else { d.text = text; syncAdopted(null, s); }
   readFonts(n || s, text, d.base || K.baseURL(), loweredText);
-  $.touch();
+  if (had || (n || s)[RULED]) $.touch();
 };
 // Rules whose text says something about the whole sheet, which then has to be
 // written at once, and those whose text can change without a word.
@@ -1416,7 +1416,6 @@ const sheetChanged = (s, at = 0, gone = 0, come = 0) => {
     hide(n, IMPORTED, ++importSeq);
     d.late = true;
     $.setValue(n, t.given);
-    $.touch();
     return;
   }
   d.late = false;
@@ -1478,7 +1477,7 @@ class CSSStyleSheet extends StyleSheet {
   removeRule(i = 0) { this.deleteRule(i); }
   replaceSync(t) { need(1, arguments, "'replaceSync' on 'CSSStyleSheet'"); const d = shBrand(this); if (!d.made) fail('NotAllowedError', "Failed to execute 'replaceSync' on 'CSSStyleSheet': Can't call replaceSync on non-constructed CSSStyleSheets."); mutable(this, 'replaceSync'); this._replace(str(t)); }
   replace(t) { try { need(1, arguments, "'replace' on 'CSSStyleSheet'"); t = str(t); const d = shBrand(this); if (!d.made) fail('NotAllowedError', "Failed to execute 'replace' on 'CSSStyleSheet': Can't call replace on non-constructed CSSStyleSheets."); mutable(this, 'replace'); d.replacing = true; const done = pledge(true); Promise.resolve().then(() => { d.replacing = false; this._replace(t); done.resolve(this); }).catch(done.reject); return done.promise; } catch (e) { return Promise.reject(e); } }
-  _replace(t) { const d = this[SH]; d.rules?.forEach(letGo); d.rules = null; d.text = t; d.revision = (d.revision || 0) + 1; const l = sheetRules(this); const k = l.filter(r => !(r instanceof CSSImportRule)); if (k.length !== l.length) { d.rules = k; sheetChanged(this); return; } syncAdopted(null, this); readFonts(this, t, d.base); $.touch(); }
+  _replace(t) { const d = this[SH]; d.rules?.forEach(letGo); d.rules = null; d.text = t; d.revision = (d.revision || 0) + 1; const l = sheetRules(this); const k = l.filter(r => !(r instanceof CSSImportRule)); if (k.length !== l.length) { d.rules = k; sheetChanged(this); return; } syncAdopted(null, this); const had = this[RULED]; readFonts(this, t, d.base); if (had || this[RULED]) $.touch(); }
 }
 hide(CSSStyleSheet.prototype, '_replace', CSSStyleSheet.prototype._replace);
 tag(CSSStyleSheet, 'CSSStyleSheet');
