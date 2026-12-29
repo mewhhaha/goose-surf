@@ -5291,13 +5291,13 @@ fn discard_author_sheets(es: Es&) {
 fn style_update(es: Es&) {
     if es.style_ver == es.dom_ver { return; }
     if es.left_view.realm >= 0 && view_change(es) { return; }
-    es.has_pass = es.sx_has > 0;
+    es.has_pass = true;
+    es.has_pass_no += 1;
     es.nth_keep = true;
     let from = page_ticks(es);
     style_all(es);
     es.style_spent += page_ticks(es) - from;
     es.has_pass = false;
-    if es.has_told.count > 0 { es.has_told.clear(); }
     nth_forget(es);
 }
 // What <meta name=color-scheme> says of the page: 1 light, 2 dark.
@@ -5580,6 +5580,9 @@ fn style_all(es: Es&) {
     if es.realms[es.shown].undrawn == 2 && !es.cq_again { forget_undrawn(es); }
     if es.sheet_parts.len > 0 { sheet_parts_join(es); }
     if es.use_nodes.len > 0 { uses_sync(es, es.doc); }
+    // First by the rules there were: style_sheets() keeps new answers as it looks
+    // for what the changed rules concern.
+    if !es.sd_full && (es.has_due.len > 0 || es.has_due_all) { has_ask_again(es); }
     if es.sheets_dirty { style_sheets(es); }
     // Image IDs stay stable for outstanding callbacks. Periodically
     // rediscover URLs in a full cascade, including pseudo elements and
@@ -5635,6 +5638,9 @@ fn style_all(es: Es&) {
             return;
         }
     }
+    has_due_clear(es);
+    es.has_bare = false;
+    if es.has_told.count > 0 { es.has_told.clear(); es.has_keys.resize(0); es.has_lists.resize(0); es.has_list_seen.clear(); }
     es.layout_struct_dirty = true;
     es.page_night = page_schemes(es);
     es.sheets_dirty = false;
@@ -6968,6 +6974,13 @@ fn cvar_skippable_for_children(es: const Es&, nm: i64) -> bool {
            str_eq_ascii(es, nm, "scale") || str_eq_ascii(es, nm, "caret-color") ||
            str_eq_ascii(es, nm, "animation");
 }
+// Do the styles of children go by this property of their parent?
+fn prop_for_children(es: const Es&, p: i64) -> bool {
+    return es.css_inh[p] || p == X_DISPLAY || p == X_ZOOM || p == X_POSITION || p == X_FLOAT ||
+        p == X_OVERFLOW_X || p == X_OVERFLOW_Y || p == X_CONTENT_VISIBILITY || p == X_CONTAIN || p == X_JUSTIFY_ITEMS ||
+        p == X_CONTAINER_TYPE || p == X_CONTAINER_NAME ||
+        p == X_TEXT_DECORATION_LINE || p == X_TEXT_DECORATION_COLOR || p == X_TEXT_DECORATION_STYLE;
+}
 fn styles_anim_self_only(es: const Es&, old: i64, nst: i64) -> bool {
     if old == nst { return true; }
     if old < 0 || nst < 0 { return false; }
@@ -6998,10 +7011,7 @@ fn styles_anim_self_only(es: const Es&, old: i64, nst: i64) -> bool {
     if a.values == b.values { return true; }
     let any_inh = (es.inh_used0 | es.inh_used1 | es.inh_used2 | es.inh_used3) != 0;
     for p in NX {
-        if !es.css_inh[p] && p != X_DISPLAY && p != X_ZOOM && p != X_POSITION && p != X_FLOAT &&
-           p != X_OVERFLOW_X && p != X_OVERFLOW_Y && p != X_CONTENT_VISIBILITY && p != X_CONTAIN && p != X_JUSTIFY_ITEMS &&
-           p != X_CONTAINER_TYPE && p != X_CONTAINER_NAME &&
-           p != X_TEXT_DECORATION_LINE && p != X_TEXT_DECORATION_COLOR && p != X_TEXT_DECORATION_STYLE &&
+        if !prop_for_children(es, p) &&
            (!any_inh || !prop_explicitly_inherited(es, p)) { continue; }
         let x = es.cvals[a.values + p];
         let y = es.cvals[b.values + p];
@@ -8181,6 +8191,10 @@ var sib_anc_tag: u64[4] = [0; 4];
 var sib_anc_cls: u64[4] = [0; 4];
 var sib_anc_attr: u64[4] = [0; 4];
 var sx_has_in_anc: bool = false;
+var sx_rule: i64 = -1; // the rule whose selector is looked at
+var sx_has_seen: bool = false;
+var has_in_bare: bool = false; // is there a :has() rule for ::before or ::after?
+var has_asked_late: bool = false; // may layout ask a :has(), after the pass over the styles?
 var sx_empty_in_anc: bool = false;
 var sx_pseudo_dep: i64 = 0;
 var p_anc_any: bool[3] = [false; 3];
@@ -8340,7 +8354,11 @@ recursive fn sel_record_dep_ex(es: Es&, c: i64, in_anc: bool, in_sib: bool, el_g
         for k in nsim {
             let sat = simples + k * 5;
             let sk = es.sel[sat];
-            if anc && sk == SK_HAS { sx_has_in_anc = true; }
+            if sk == SK_HAS {
+                sx_has_seen = true;
+                if anc { sx_has_in_anc = true; }
+                else if !in_has && sx_rule >= 0 { es.has_own.push(HasOwn { list: es.sel[sat + 1], rule: sx_rule }); }
+            }
             if anc && sk == SK_NTH { sx_nth_in_anc = true; }
             if sk == SK_PSEUDO {
                 let ps = es.sel[sat + 1];
@@ -8370,7 +8388,9 @@ recursive fn sel_record_dep_ex(es: Es&, c: i64, in_anc: bool, in_sib: bool, el_g
                     if sib && !in_has { sx_pseudo_dep = sx_pseudo_dep | 16384; }
                 }
             }
-            if anc || sib {
+            // has_invalidate() sees to a change of what :has() asks about, but
+            // in quirks mode not to names in another case.
+            if (anc || sib) && (!in_has || es.doc_quirks) {
                 if sk == SK_ID {
                     let aid = intern(es, es.sel[sat + 1]);
                     if anc { bloom256_set(anc_id_bloom[..], aid); }
@@ -8592,9 +8612,53 @@ fn can_match_pseudo_content(es: Es&, n: i64, nm: i64, part: i64, any_flag: bool,
     return true;
 }
 
+// The class or the tag that an element must have for a compound to match it,
+// as the kinds 7 and 6 of css_index(), and which.
+recursive fn sel_own_key(es: const Es&, simples: i64, nsim: i64) -> i64, i64 {
+    var kind: i64 = 0;
+    var what: i64 = 0;
+    for k in nsim {
+        let at = simples + k * 5;
+        let sk = es.sel[at];
+        let a = es.sel[at + 1];
+        if sk == SK_CLASS { return 7, a; }
+        if sk == SK_TAG && kind == 0 && es.sel[at + 2] == a { kind = 6; what = a; }
+        if sk == SK_IS && es.sel[a] == 1 {
+            // `&` in a nested rule, for one
+            let c = es.sel[a + 1];
+            let ik, iw = sel_own_key(es, es.sel[c + 4], es.sel[c + 5]);
+            if ik > kind { kind = ik; what = iw; }
+        }
+    }
+    return kind, what;
+}
+// The same for the parent of what complex selector c matches. Siblings have the
+// same parent, so `.x > * ~ *` says it too, and so does `:where(.x > * ~ *)`.
+recursive fn sel_parent_key(es: const Es&, c: i64) -> i64, i64 {
+    let n = es.sel[c + 2];
+    for i in n {
+        let at = c + 3 + i * 3;
+        let comb = es.sel[at];
+        if comb == 's' || comb == 'p' { break; }
+        for k in es.sel[at + 2] {
+            let s = es.sel[at + 1] + k * 5;
+            if es.sel[s] != SK_IS || es.sel[es.sel[s + 1]] != 1 { continue; }
+            let kind, what = sel_parent_key(es, es.sel[es.sel[s + 1] + 1]);
+            if kind > 0 { return kind, what; }
+        }
+        if i + 1 >= n { break; }
+        if comb == '>' {
+            if sel_host_able(es, c, i + 1) { break; }
+            let kind, what = sel_own_key(es, es.sel[at + 4], es.sel[at + 5]);
+            return kind, what;
+        }
+        if comb != '+' && comb != '~' { break; }
+    }
+    return 0, 0;
+}
 // Sort the rules in effect by the id, class, tag, attribute or selective
-// pseudo-class their last compound asks for, so that an element need only
-// look at those it may match.
+// pseudo-class their last compound asks for, or else by the class or tag of
+// the parent, so that an element need only look at those it may match.
 fn css_index(es: Es&) {
     es.rule_stale = false;
     es.rule_first.clear();
@@ -8642,6 +8706,9 @@ fn css_index(es: Es&) {
     sib_anc_has_cls = false;
     sib_anc_has_attr = false;
     sx_has_in_anc = false;
+    has_asked_late = false;
+    has_in_bare = false;
+    es.has_own.clear();
     sx_empty_in_anc = false;
     sx_pseudo_dep = 0;
     for pi in 3 {
@@ -8684,7 +8751,13 @@ fn css_index(es: Es&) {
         let r = es.rules[ar.rule];
         if ar.origin > 0 && r.pe >= 0 && has_ascii_end(es, r.pe, "marker") && !has_ascii_end(es, r.pe, "scroll-marker") { es.any_marker = true; }
         if ar.origin > 0 && r.pe >= 0 && has_ascii_end(es, r.pe, "placeholder") { es.any_placeholder = true; }
+        sx_has_seen = false;
+        sx_rule = ar.rule;
         sel_record_dep(es, r.sel, false, false);
+        sx_rule = -1;
+        if sx_has_seen && r.pe >= 0 {
+            if r.pe == W_BEFORE || r.pe == W_AFTER { has_in_bare = true; } else { has_asked_late = true; }
+        }
         var kind: i64 = 0;
         var what: i64 = 0;
         var pri: i64 = 0;
@@ -8757,6 +8830,12 @@ fn css_index(es: Es&) {
             ar_fl = ar_fl | 1;
         }
         es.act[i].flags = ar_fl;
+        // The root of an @scope can be the host around a shadow tree, which isn't
+        // the parent of what's in it. In quirks mode classes have no one name.
+        if kind == 0 && r.scope < 0 && !es.doc_quirks {
+            let pk, pw = sel_parent_key(es, r.sel);
+            if pk > 0 { kind = pk; what = pw; }
+        }
         if kind == 0 && es.sel[r.sel + 2] >= 2 && es.sel[r.sel + 3] == '>' && !sel_host_able(es, r.sel, 1) {
             let s1 = es.sel[r.sel + 7];
             for k in es.sel[r.sel + 8] {
@@ -9147,6 +9226,13 @@ fn css_tree_cand(es: Es&, n: i64, pe: i64, mask: i64, tree: i64) {
         let p = es.nodes[n].parent;
         if p >= 0 && es.nodes[p].kind == NK_ELEMENT { css_tree_chain(es, tree, css_rule_key(pe, 6, es.nodes[p].name)); }
     }
+    if (mask & 128) != 0 {
+        let p = es.nodes[n].parent;
+        if p >= 0 && es.nodes[p].kind == NK_ELEMENT {
+            let c0, cn = node_classes(es, p);
+            for k in cn { css_tree_chain(es, tree, css_rule_key(pe, 7, es.cls_pool[c0 + k])); }
+        }
+    }
 }
 fn css_match_collect(es: Es&, n: i64, pe: i64) {
     if es.rule_stale { css_index(es); }
@@ -9259,6 +9345,13 @@ fn css_match_collect(es: Es&, n: i64, pe: i64) {
             if pe >= 0 || pe_ptag_only < 0 || pnm == pe_ptag_only {
                 css_candidates(es, css_rule_key(pe, 6, pnm));
             }
+        }
+    }
+    if (mask & 128) != 0 {
+        let p = es.nodes[n].parent;
+        if p >= 0 && es.nodes[p].kind == NK_ELEMENT {
+            let c0, cn = node_classes(es, p);
+            for k in cn { css_candidates(es, css_rule_key(pe, 7, es.cls_pool[c0 + k])); }
         }
     }
     if es.rule_cand.len == 0 && es.tree_first.count == 0 { return; }
@@ -9665,6 +9758,7 @@ fn style_bare(es: Es&, st: i64, pe: i64) -> i64 {
     r = st_bare_before(es, st);
     if pe == W_AFTER { r = st_bare_after(es, st); }
     if r >= 0 { return r; }
+    if has_in_bare { es.has_bare = true; }
     let b = style_pseudo(es, st, es.styles[st].node, pe, true);
     if pe == W_AFTER { st_set_bare_after(es, st, b); } else { st_set_bare_before(es, st, b); }
     return b;
