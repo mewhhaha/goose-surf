@@ -377,6 +377,14 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/animation-frames.mjs
           KS_HOST=out/ks-serve timeout 60s node test/animation-frames.mjs
+      - &fragment_ranges
+        name: Check ranges while fragments are emptied into the page on both hosts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/fragment-ranges.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/fragment-ranges.mjs
       - &focus_scrolled
         name: Check the focus on scrolled pages on both hosts
         env:
@@ -2893,6 +2901,7 @@ jobs:
       - *event_paths
       - *observed_building
       - *animation_frames
+      - *fragment_ranges
       - *focus_scrolled
       - *has_focus_restyles
       - *animation_cancels
