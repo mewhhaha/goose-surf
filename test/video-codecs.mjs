@@ -20,8 +20,8 @@ const bin = process.env.KS_HOST || 'out/ks-serve';
 const host = spawn(bin,['--port','0','--engine',resolve(bin,'../ks-engine'),'--assets',resolve(bin,'../assets')],{stdio:['ignore','pipe','inherit']});
 const formats = [{codec:'vp8'},{codec:'vp09.00.10.08'},{codec:'av01.0.04M.08'},...['avc','annexb'].map(format => ({codec:'avc1.42001e',avc:{format}}))];
 
-async function exchange(source,destination,format) {
-  const packets = await source.evaluate(async format => {
+async function exchange(source,destination,format,relay) {
+  let packets = await source.evaluate(async format => {
     const packets = [];
     let error;
     const encoder = new VideoEncoder({error:e => { error = e; },output(chunk,meta) {
@@ -51,6 +51,18 @@ async function exchange(source,destination,format) {
   assert.equal(packets.length,3);
   assert.equal(packets[0].type,'key');
   assert.equal(!!packets[0].description,format.avc?.format === 'avc');
+  if (relay) {
+    // For formats with no Surf decoder, pass real packets
+    // through its WebCodecs objects, then decode the returned bytes in Chromium.
+    const copied = await relay.evaluate(packets => packets.map(p => {
+      const chunk = new EncodedVideoChunk({...p,data:new Uint8Array(p.data)});
+      const data = new Uint8Array(chunk.byteLength);
+      chunk.copyTo(data);
+      return {...p,type:chunk.type,timestamp:chunk.timestamp,data:[...data]};
+    }),packets);
+    assert.deepEqual(copied,packets);
+    packets = copied;
+  }
   const results = await destination.evaluate(async ({packets,codec}) => {
     const frames = [];
     let error;
@@ -128,12 +140,18 @@ try {
   goose = await chromium.connectOverCDP(endpoint);
   const a = await goose.newPage();
   await a.goto(url);
-  if (process.argv.includes('--no-video')) {
-    for (const f of formats) assert.equal(await a.evaluate(async f =>
-      (await VideoEncoder.isConfigSupported({...f,width:64,height:48})).supported ||
-      (await VideoDecoder.isConfigSupported(f)).supported,f),false);
-    console.log('Missing video module reported unsupported');
-  } else {
+  const disabled = process.argv.includes('--no-video');
+  const vp8 = process.argv.includes('--vp8');
+  if (disabled || vp8) {
+    for (const f of formats) {
+      const support = await a.evaluate(async f => [
+        (await VideoEncoder.isConfigSupported({...f,width:64,height:48})).supported,
+        (await VideoDecoder.isConfigSupported(f)).supported
+      ],f);
+      assert.deepEqual(support,[false,vp8 && f.codec === 'vp8'],f.codec);
+    }
+  }
+  if (!disabled || process.env.CHROMIUM) {
     chrome = await chromium.launch({executablePath:process.env.CHROMIUM});
     const b = await chrome.newPage();
     await b.goto(url);
@@ -143,6 +161,16 @@ try {
     }
     console.log('Both browsers agree on origin-keyed and site-keyed frame delivery');
     for (const f of formats) {
+      if (vp8 && f.codec === 'vp8') {
+        await exchange(b,a,f);
+        console.log('ok Chromium encode, Goose decode',f.codec);
+        continue;
+      }
+      if (disabled || vp8) {
+        await exchange(b,b,f,a);
+        console.log('ok Chromium encode, Goose chunk copy, Chromium decode',f.codec,f.avc?.format ?? '');
+        continue;
+      }
       for (const [source,dest] of [[a,b],[b,a]]) {
         const label = (source===a?'Goose to Chromium':'Chromium to Goose')+' '+f.codec+' '+(f.avc?.format ?? '');
         await exchange(source,dest,f);

@@ -32,13 +32,11 @@ permissions:
 
 jobs:
   build-ubuntu-24-04:
-    name: Ubuntu 24.04 x64 (PGO)
+    name: Ubuntu 24.04 x64 (static)
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
-      KS_ENGINE_BACKEND: clang
-      KS_PGO: '1'
-      KS_WEBGL2: '1'
+      KS_ENGINE_BACKEND: static
       KS_BUILD_TIMINGS: '1'
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -50,14 +48,9 @@ jobs:
       - name: Install build and runtime dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            clang llvm lld binutils pkg-config \
-            libsoup-3.0-dev libjson-c-dev libfontconfig1-dev libicu-dev \
-            libssl-dev libbrotli-dev zlib1g-dev libzstd-dev liblz4-1 \
-            libegl-dev libgles-dev libegl-mesa0 libgl1-mesa-dri
-          clang --version && llvm-profdata --version && ld.lld --version
+          sudo apt-get install -y --no-install-recommends binutils fontconfig fonts-dejavu-core liblz4-1
           npm ci --prefix examples
-      - name: Build PGO browser and run packaged tests
+      - name: Build static browser and run packaged tests
         run: |
           python3 -B test/table-order.py
           time bash build.sh --browser
@@ -89,13 +82,11 @@ jobs:
           if-no-files-found: error
 
   build-linux-x64:
-    name: Linux x64 / CachyOS (PGO)
+    name: Linux x64 / CachyOS (static)
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
-      KS_ENGINE_BACKEND: clang
-      KS_PGO: '1'
-      KS_WEBGL2: '1'
+      KS_ENGINE_BACKEND: static
       KS_BUILD_TIMINGS: '1'
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -110,14 +101,9 @@ jobs:
           npm ci --prefix examples
           docker build -t surf-cachyos-release - <<'DOCKER'
           FROM cachyos/cachyos@sha256:9fcca854d7c106e9898333418ba8dd14b68d210fe6ebc84987bfda690b8b1288
-          RUN pacman -Syu --needed --noconfirm \
-            clang llvm lld gcc binutils pkgconf \
-            libsoup3 json-c fontconfig icu openssl brotli lz4 \
-            python nodejs-lts-krypton ttf-liberation ttf-dejavu noto-fonts-emoji \
-            mesa libglvnd curl
-          RUN pkg-config --modversion zlib libzstd
+          RUN pacman -Syu --needed --noconfirm binutils fontconfig lz4 python nodejs-lts-krypton ttf-liberation ttf-dejavu noto-fonts-emoji curl
           DOCKER
-      - name: Build PGO browser, test package, and clean-verify Linux x64 archive
+      - name: Build static browser, test package, and clean-verify Linux x64 archive
         env:
           TAG: ${{ github.event.inputs.tag || github.ref_name }}
         run: |
@@ -126,10 +112,9 @@ jobs:
           mkdir -p dist
           docker run --rm --user "$(id -u):$(id -g)" --volume "$PWD:/project" --workdir /project \
             --env HOME=/tmp --env TAG="$TAG" --env EPOCH="$EPOCH" \
-            --env KS_ENGINE_BACKEND --env KS_PGO --env KS_WEBGL2 --env KS_BUILD_TIMINGS \
+            --env KS_ENGINE_BACKEND --env KS_BUILD_TIMINGS \
             surf-cachyos-release bash -ec '
               set -euo pipefail
-              clang --version && llvm-profdata --version && ld.lld --version
               node -e "process.exit(process.versions.node.split(\".\")[0] === \"24\" ? 0 : 1)"
               time bash build.sh --browser
               python3 -Bu tools/test-browser-package.py linux-x64

@@ -23,17 +23,18 @@ phase() {
 install_goosew "$probe"
 install_wtime "$probe"
 wasm="$probe/browser-engine.wasm"
-elf="$probe/engine.so"
+elf="$probe/ks-engine"
 compiler="$probe/$goose/bin/goosew"
 aot="$probe/wtime-$wtime_version/wtime-aot"
-# Measure the newest compiler on the native path too as a stage control.
-phase goose-latest-to-c "$probe/browser-engine.c" "$compiler" src/ks_engine.goose --target native \
-  -O2 --stack-reserve 64G -o "$probe/browser-engine.c" || true
-python3 -B tools/check-aot.py profile > "$probe/engine.regions"
+phase goose-linux-host "$probe/host.wasm" "$compiler" src/ks_linux_host.goose \
+  --library --target wasm-direct --wasm-memory64 --wasm-fixed-regions \
+  --wasm-max-pages 32 --wasm-outline -O2 -o "$probe/host.wasm"
 phase goose-latest-to-wasm "$wasm" "$compiler" src/ks_engine.goose --target wasm-direct \
-  --wasm-memory64 --wasm-bundled-host --wasm-max-pages 1048576 --wasm-region-profile "$probe/engine.regions" -O2 -o "$wasm"
+  --wasm-memory64 --wasm-sparse-stacks --wasm-stack-reserve 2G --wasm-bundled-host -O2 -o "$wasm"
 test -s "$wasm"
-phase wtime-aot-elf "$elf" "$aot" "$wasm" --backend x64 --target-cpu x86-64-v3 --cdylib --typed-callbacks -o "$elf"
-test -s "$elf"
+phase wtime-aot-elf "$elf" "$aot" "$wasm" --backend x64 --target-cpu x86-64-v3 \
+  --whole-program --host "$probe/host.wasm" -o "$elf"
+test -x "$elf"
 file "$elf"
+PYTHONPATH=tools python3 -B -c 'from engine_layout import check_static; import sys; from pathlib import Path; check_static(Path(sys.argv[1]))' "$elf"
 echo 'Compile probe succeeded. The candidate was not run and is not approved to replace the sandboxed engine.'

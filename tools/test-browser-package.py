@@ -15,23 +15,13 @@ def run(*args, **options):
     subprocess.run(args, check=True, **options)
 
 
-def versions(platform):
-    expected = {
-        'ubuntu-24.04-x64': ('3.4.', '74.', '3.'),
-        'linux-x64': ('3.8.', '78.', '4.'),
-    }[platform]
-    for pkg, prefix in zip(('libsoup-3.0', 'icu-uc', 'openssl'), expected):
-        version = subprocess.check_output(['pkg-config', '--modversion', pkg], text=True).strip()
-        print(platform, pkg, version)
-        if not version.startswith(prefix):
-            raise SystemExit(f'{platform} requires {pkg} {prefix}x')
-
-
 def check(root, backend):
+    # Both hosts still invoke fc-match for system fallback glyphs.
+    run('/usr/bin/fc-match', ':charset=064e')
     runtime = root / 'out'
     run(sys.executable, '-B', 'tools/pack-assets.py', '--runtime', 'out', runtime)
     run(sys.executable, '-B', 'tools/engine_layout.py', runtime, backend)
-    for file in engine_files(runtime):
+    for file in (runtime / 'ks-serve', *engine_files(runtime)):
         if file.read_bytes() != (Path('out') / file.name).read_bytes():
             raise SystemExit(f'{file.name} changed during packing')
     shutil.copytree('tools', root / 'tools')
@@ -61,7 +51,8 @@ def check(root, backend):
     cases = selections[0].split()
     if len(set(cases)) != len(cases) or len(cases) < 56:
         raise SystemExit('Incomplete browser selection')
-    env = dict(os.environ, KITESURF_TEST_DEPS=str(Path('examples').resolve()))
+    env = os.environ.copy()
+    env.setdefault('KITESURF_TEST_DEPS', str(Path('examples').resolve()))
     env.pop('KS_HOST', None)
     failed = []
     for host, flags in [('node', ['--node']), ('native', [])]:
@@ -73,6 +64,7 @@ def check(root, backend):
         passed = re.findall(r'^ok +(\w+) ', result.stdout, re.M)
         print(host, 'passed', len(passed), 'of', len(cases))
         if result.returncode or sorted(passed) != sorted(cases):
+            print(result.stdout)
             failed.append((host, sorted(set(cases) - set(passed))))
     if failed:
         raise SystemExit(f'Packaged regressions: {failed}')
@@ -81,6 +73,8 @@ def check(root, backend):
 
 
 if __name__ == '__main__':
-    versions(sys.argv[1])
+    if sys.argv[1:] not in (['ubuntu-24.04-x64'], ['linux-x64']):
+        raise SystemExit('Specify ubuntu-24.04-x64 or linux-x64')
+    print('Testing static runtime on', sys.argv[1])
     with tempfile.TemporaryDirectory() as directory:
-        check(Path(directory), os.environ['KS_ENGINE_BACKEND'])
+        check(Path(directory), os.environ.get('KS_ENGINE_BACKEND', 'static'))
