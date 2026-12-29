@@ -314,11 +314,33 @@ fn plain_text_ok(s: const u8[:]) -> bool {
     return utf8_valid_strict(s);
 }
 
+var b64_lut_ready: bool = false;
+var b64_lut: u8[256] = [1; 256];
+
+fn b64_lut_init() {
+    for c in 'A'..'Z' + 1 { b64_lut[c] = 0; }
+    for c in 'a'..'z' + 1 { b64_lut[c] = 0; }
+    for c in '0'..'9' + 1 { b64_lut[c] = 0; }
+    b64_lut['+'] = 0;
+    b64_lut['/'] = 0;
+    b64_lut['='] = 0;
+    b64_lut_ready = true;
+}
+
 fn b64_valid_fast(s: const u8[:]) -> bool {
-    for b in s {
-        let ok = (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') ||
-                 (b >= '0' && b <= '9') || b == '+' || b == '/' || b == '=';
-        if !ok { return false; }
+    if !b64_lut_ready { b64_lut_init(); }
+    var bad: u8 = 0;
+    var i: i64 = 0;
+    let n = s.len;
+    while i + 8 <= n {
+        bad |= b64_lut[s[i]] | b64_lut[s[i + 1]] | b64_lut[s[i + 2]] | b64_lut[s[i + 3]] |
+               b64_lut[s[i + 4]] | b64_lut[s[i + 5]] | b64_lut[s[i + 6]] | b64_lut[s[i + 7]];
+        if bad != 0 { return false; }
+        i += 8;
+    }
+    while i < n {
+        if b64_lut[s[i]] != 0 { return false; }
+        i += 1;
     }
     return true;
 }
@@ -935,6 +957,90 @@ fn ws_make_hdr(hdr: u8[10]&, first_byte: u8, payload_len: i64) -> i64 {
     hdr[1] = 127;
     for i in 8 { hdr[9 - i] = ((payload_len >> (i * 8)) & 255) as! u8; }
     return 10;
+}
+
+fn ws_send_reply(idx: i64, hdr: const u8[:], prefix: const u8[:], payload: PoolBuf, suffix: const u8[:]) {
+    let total = hdr.len + prefix.len + payload.len + suffix.len;
+    if !clients[idx].live || !clients[idx].ws_open || clients[idx].closing || !client_room(idx, total) { return; }
+    if clients[idx].is_pipe {
+        pbuf_reserve(clients[idx].out_buf, total + 1);
+        pbuf_append(clients[idx].out_buf, hdr);
+        pbuf_append(clients[idx].out_buf, prefix);
+        if payload.len > 0 {
+            let dst = clients[idx].out_buf.off + clients[idx].out_buf.len;
+            host_pool.items[dst..dst + payload.len].copy_from(host_pool.items[payload.off..payload.off + payload.len]);
+            clients[idx].out_buf.len += payload.len;
+        }
+        pbuf_append(clients[idx].out_buf, suffix);
+        pbuf_push(clients[idx].out_buf, 0);
+        client_flush(idx);
+        return;
+    }
+    var whdr: u8[10] = [0; 10];
+    let hlen = ws_make_hdr(whdr, 0x81, total);
+    let head_len = hlen + hdr.len + prefix.len;
+    if clients[idx].out_off >= clients[idx].out_buf.len && head_len <= 256 && payload.len >= 4096 {
+        var head: u8[256] = [0; 256];
+        head[..hlen].copy_from(whdr[..hlen]);
+        head[hlen..hlen + hdr.len].copy_from(hdr);
+        head[hlen + hdr.len..head_len].copy_from(prefix);
+        let fd = clients[idx].fd;
+        let w0 = ks_linux::send_nosig(fd, head[..head_len]);
+        if w0 == head_len {
+            let w1 = ks_linux::send_nosig(fd, host_pool.items[payload.off..payload.off + payload.len]);
+            if w1 == payload.len {
+                let w2 = ks_linux::send_nosig(fd, suffix);
+                if w2 == suffix.len { return; }
+                if w2 >= 0 || w2 == ks_linux::EAGAIN {
+                    let s2 = if w2 > 0 { w2 } else { 0 };
+                    pbuf_append(clients[idx].out_buf, suffix[s2..]);
+                    client_ep_sync(idx);
+                    return;
+                }
+                clients[idx].closing = true;
+                return;
+            }
+            if w1 >= 0 || w1 == ks_linux::EAGAIN {
+                let s1 = if w1 > 0 { w1 } else { 0 };
+                let rem1 = payload.len - s1;
+                pbuf_reserve(clients[idx].out_buf, rem1 + suffix.len);
+                if rem1 > 0 {
+                    let dst = clients[idx].out_buf.off + clients[idx].out_buf.len;
+                    host_pool.items[dst..dst + rem1].copy_from(host_pool.items[payload.off + s1..payload.off + payload.len]);
+                    clients[idx].out_buf.len += rem1;
+                }
+                pbuf_append(clients[idx].out_buf, suffix);
+                client_ep_sync(idx);
+                return;
+            }
+            clients[idx].closing = true;
+            return;
+        }
+        if w0 >= 0 || w0 == ks_linux::EAGAIN {
+            let s0 = if w0 > 0 { w0 } else { 0 };
+            pbuf_reserve(clients[idx].out_buf, (head_len - s0) + payload.len + suffix.len);
+            pbuf_append(clients[idx].out_buf, head[s0..head_len]);
+            let dst = clients[idx].out_buf.off + clients[idx].out_buf.len;
+            host_pool.items[dst..dst + payload.len].copy_from(host_pool.items[payload.off..payload.off + payload.len]);
+            clients[idx].out_buf.len += payload.len;
+            pbuf_append(clients[idx].out_buf, suffix);
+            client_ep_sync(idx);
+            return;
+        }
+        clients[idx].closing = true;
+        return;
+    }
+    pbuf_reserve(clients[idx].out_buf, hlen + total);
+    pbuf_append(clients[idx].out_buf, whdr[..hlen]);
+    pbuf_append(clients[idx].out_buf, hdr);
+    pbuf_append(clients[idx].out_buf, prefix);
+    if payload.len > 0 {
+        let dst = clients[idx].out_buf.off + clients[idx].out_buf.len;
+        host_pool.items[dst..dst + payload.len].copy_from(host_pool.items[payload.off..payload.off + payload.len]);
+        clients[idx].out_buf.len += payload.len;
+    }
+    pbuf_append(clients[idx].out_buf, suffix);
+    client_flush(idx);
 }
 
 fn ws_send_frame(idx: i64, opcode: u8, data: const u8[:]) {
@@ -1701,10 +1807,11 @@ fn send_wire(idx: i64, wire: u8[>..]&) -> bool {
 const IMAGE_PREFIX: const u8[:] = ",\"result\":{\"data\":\"";
 const STRING_PREFIX: const u8[:] = ",\"result\":{\"result\":{\"type\":\"string\",\"value\":\"";
 
-fn page_message(idx: i64, line: const u8[:]) {
-    if line.len >= 4096 && pages[idx].reply.len == 0 && starts_with(line, "{\"id\":") {
+fn page_message_pool(idx: i64, off: i64, nl: i64) {
+    let line = host_pool.items[off..off + nl];
+    if nl >= 4096 && pages[idx].reply.len == 0 && starts_with(line, "{\"id\":") {
         var sep: i64 = 6;
-        while sep < line.len && line[sep] >= '0' && line[sep] <= '9' { sep += 1; }
+        while sep < nl && line[sep] >= '0' && line[sep] <= '9' { sep += 1; }
         if sep > 6 && sep - 6 < 16 {
             let rem = line[sep..];
             let is_str = starts_with(rem, STRING_PREFIX);
@@ -1713,15 +1820,23 @@ fn page_message(idx: i64, line: const u8[:]) {
                 let pfx_len = if is_str { STRING_PREFIX.len } else { IMAGE_PREFIX.len };
                 let sfx: const u8[:] = if is_str { "\"}}}" } else { "\"}}" };
                 if rem.len >= pfx_len + sfx.len && ends_with(rem, sfx) {
+                    let payload_len = rem.len - pfx_len - sfx.len;
                     let payload = rem[pfx_len..rem.len - sfx.len];
                     let ok = if is_str { plain_text_ok(payload) } else { b64_valid_fast(payload) };
                     if ok {
-                        if !pbuf_fits(PoolBuf {}, payload.len) { page_ended(idx); return; }
-                        pbuf_append(pages[idx].reply, payload);
+                        if !pbuf_fits(PoolBuf {}, payload_len) { page_ended(idx); return; }
+                        var id_buf: u8[16] = [0; 16];
+                        let id_len = sep - 6;
+                        id_buf[..id_len].copy_from(line[6..sep]);
+                        pbuf_reserve(pages[idx].reply, payload_len);
+                        let src_off = pages[idx].in_buf.off + sep + pfx_len;
+                        let dst_off = pages[idx].reply.off;
+                        host_pool.items[dst_off..dst_off + payload_len].copy_from(host_pool.items[src_off..src_off + payload_len]);
+                        pages[idx].reply.len = payload_len;
                         pages[idx].string_reply = is_str;
                         pages[idx].reply_queued = true;
-                        replies_held += payload.len;
-                        post_event(if is_str { 16 } else { 8 }, pages[idx].id, line[6..sep]);
+                        replies_held += payload_len;
+                        post_event(if is_str { 16 } else { 8 }, pages[idx].id, id_buf[..id_len]);
                         return;
                     }
                 }
@@ -1733,50 +1848,67 @@ fn page_message(idx: i64, line: const u8[:]) {
 }
 
 fn page_read(idx: i64) {
-    var tmp: u8[65536] = [0; 65536];
     loop {
         if !pages[idx].live || ev_bytes.len + replies_held >= EVENTS_HIGH { return; }
-        let n = ks_linux::read(pages[idx].fd, tmp[..]);
-        if n == ks_linux::EAGAIN { return; }
-        if n <= 0 || !pbuf_fits(pages[idx].in_buf, n) { page_ended(idx); return; }
+        let want: i64 = if pages[idx].in_buf.cap >= 65536 { min(262144, pages[idx].in_buf.cap) } else { 65536 };
+        let free = pages[idx].in_buf.cap - pages[idx].in_buf.len;
+        let need = if free >= 65536 { 0 } else { want };
+        if need > 0 {
+            if !pbuf_fits(pages[idx].in_buf, need) { page_ended(idx); return; }
+            pbuf_reserve(pages[idx].in_buf, need);
+        }
+        let b0 = pages[idx].in_buf;
+        let avail = b0.cap - b0.len;
+        let start_scan = b0.len;
+        let n = ks_linux::read(pages[idx].fd, host_pool.items[b0.off + b0.len..b0.off + b0.cap]);
+        if n == ks_linux::EAGAIN {
+            if pages[idx].in_buf.len == 0 && pages[idx].in_buf.cap > 262144 { pbuf_free(pages[idx].in_buf); }
+            return;
+        }
+        if n <= 0 { page_ended(idx); return; }
+        pages[idx].in_buf.len += n;
         pages[idx].heavy += n;
-        let start_scan = pages[idx].in_buf.len;
-        pbuf_append(pages[idx].in_buf, tmp[..n]);
         var scan = start_scan;
         loop {
             let b = pages[idx].in_buf;
             if b.off < 0 || scan >= b.len { break; }
             var nl: i64 = -1;
-            for i in scan..b.len {
-                if host_pool.items[b.off + i] == '\n' { nl = i; break; }
+            let base = b.off;
+            let blen = b.len;
+            for i in scan..blen {
+                if host_pool.items[base + i] == '\n' { nl = i; break; }
             }
             if nl < 0 { break; }
             if nl > max_page_bytes { page_ended(idx); return; }
-            var line: u8[>..] = [];
-            if nl > 0 { line.append(host_pool.items[b.off..b.off + nl]); }
-            pbuf_consume(pages[idx].in_buf, nl + 1);
             if !pages[idx].started {
                 pages[idx].started = true;
-                if starts_with(line[..], "{\"pid\":") {
+                let line = host_pool.items[base..base + nl];
+                if starts_with(line, "{\"pid\":") {
                     var p: i64 = 7;
                     var pid: i64 = 0;
-                    while p < line.len && line[p] >= '0' && line[p] <= '9' {
+                    while p < nl && line[p] >= '0' && line[p] <= '9' {
                         pid = pid * 10 + ((line[p] - '0') as i64);
                         p += 1;
                     }
                     if pid > 1 { pages[idx].pid = pid; }
                 }
-            } else if line.len > 0 {
-                page_message(idx, line[..]);
-                ks_linux::discard(line[..]);
+                pbuf_consume(pages[idx].in_buf, nl + 1);
+            } else if nl > 0 {
+                page_message_pool(idx, base, nl);
                 if !pages[idx].live { return; }
+                pbuf_consume(pages[idx].in_buf, nl + 1);
+            } else {
+                pbuf_consume(pages[idx].in_buf, 1);
             }
             scan = 0;
         }
         if pages[idx].in_buf.len > max_page_bytes { page_ended(idx); return; }
         if pages[idx].in_buf.len < LARGE_MIN { end_turn(idx); }
         else if !large_turn(idx) { return; }
-        if n < 65536 { return; }
+        if n < avail {
+            if pages[idx].in_buf.len == 0 && pages[idx].in_buf.cap > 262144 { pbuf_free(pages[idx].in_buf); }
+            return;
+        }
     }
 }
 
@@ -2764,13 +2896,10 @@ fn transport(op: i64, id: i64, data: const u8[:]) -> i64 {
         if pi < 0 || pages[pi].reply.len == 0 { return -1; }
         let b = pages[pi].reply;
         let is_str = pages[pi].string_reply;
-        var payload: u8[>..] = [];
-        payload.append(host_pool.items[b.off..b.off + b.len]);
-        pbuf_free(pages[pi].reply);
-        pages[pi].string_reply = false;
         if op == 15 {
-            set_current_bytes(payload[..]);
-            ks_linux::discard(payload[..]);
+            set_current_bytes(host_pool.items[b.off..b.off + b.len]);
+            pbuf_free(pages[pi].reply);
+            pages[pi].string_reply = false;
             return -2;
         }
         let cid, pos = parse_leading_u32(data);
@@ -2778,17 +2907,15 @@ fn transport(op: i64, id: i64, data: const u8[:]) -> i64 {
         if ci >= 0 && clients[ci].ws_open && !clients[ci].closing && pos < data.len && data[pos] == '{' {
             let hdr = data[pos..];
             if hdr.len > 0 {
-                var frame: u8[>..] = [];
-                frame.append(hdr[..hdr.len - 1]);
-                frame.append(if is_str { STRING_PREFIX } else { IMAGE_PREFIX });
-                frame.append(payload[..]);
-                frame.append(if is_str { "\"}}}" } else { "\"}}" });
-                ws_send_frame(ci, 1, frame[..]);
-                ks_linux::discard(frame[..]);
+                ws_send_reply(ci, hdr[..hdr.len - 1], if is_str { STRING_PREFIX } else { IMAGE_PREFIX }, b, if is_str { "\"}}}" } else { "\"}}" });
+                pbuf_free(pages[pi].reply);
+                pages[pi].string_reply = false;
                 pace_page(ci);
+                return 0;
             }
         }
-        ks_linux::discard(payload[..]);
+        pbuf_free(pages[pi].reply);
+        pages[pi].string_reply = false;
         return 0;
     }
     if op == 13 { return handle_download(data); }
