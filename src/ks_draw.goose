@@ -1881,6 +1881,12 @@ fn shape_inside(s: const Shape&, y: i64, x0: i64, x1: i64) -> i64, i64 {
     if l >= r { return x0, x0; }
     return l, r;
 }
+// Where something is in its tile, of tiles that repeat after `step`. At an edge
+// the division can round either way, to just before or after the tile: at its start.
+fn tile_place(at: f64, step: f64) -> f64 {
+    let place = at - floor(at / step) * step;
+    return if place < 0.0 || place >= step { 0.0 } else { place };
+}
 // draw_tiles for a gradient that changes both across and down, in columns
 // x0..x1 and rows y0..y1. Every pixel gets what grad_at says.
 fn draw_gradient(es: Es&, gr: Grad, s: const Shape&, x0: i64, y0: i64, x1: i64, y1: i64, ox: f64, oy: f64, tw: f64, th: f64, stepx: f64, stepy: f64, mode: i64) {
@@ -1892,7 +1898,7 @@ fn draw_gradient(es: Es&, gr: Grad, s: const Shape&, x0: i64, y0: i64, x1: i64, 
     var gaps = false; // between tiles
     for i in w {
         let fx = ((x0 + i) as f64) + 0.5;
-        let u = fx - ox - floor((fx - ox) / stepx) * stepx;
+        let u = tile_place(fx - ox, stepx);
         us[i] = u;
         if u >= tw { gaps = true; continue; }
         var p = u - gr.x;
@@ -1911,7 +1917,7 @@ fn draw_gradient(es: Es&, gr: Grad, s: const Shape&, x0: i64, y0: i64, x1: i64, 
         var row0 = UNSET; var row1 = -UNSET;
         for y in y0..y1 {
             let fy = (y as f64) + 0.5;
-            let v = fy - oy - floor((fy - oy) / stepy) * stepy;
+            let v = tile_place(fy - oy, stepy);
             var p = v - gr.y;
             if gr.k == 0 { p = p * gr.dy; } else { p = p / gr.dy; p = p * p; }
             row0 = min(row0, p); row1 = max(row1, p);
@@ -1927,7 +1933,7 @@ fn draw_gradient(es: Es&, gr: Grad, s: const Shape&, x0: i64, y0: i64, x1: i64, 
     if !es.in_layer { es.fb_clean_bg = -1; }
     for y in y0..y1 {
         let fy = (y as f64) + 0.5;
-        let v = fy - oy - floor((fy - oy) / stepy) * stepy;
+        let v = tile_place(fy - oy, stepy);
         if v >= th { continue; }
         if gr.k == 0 { let q = (v - gr.y) * gr.dy; for i in w { places[i] = part[i] + q; } }
         else if gr.k == 1 { let q = (v - gr.y) / gr.dy; let q2 = q * q; for i in w { places[i] = sqrt(part[i] + q2); } }
@@ -2036,14 +2042,14 @@ fn draw_tiles(es: Es&, st: i64, pic: Pic, tok: VTok, s: const Shape&, ox: f64, o
             var u_lut: f64[128] = [0.0; 128];
             for tx in itw {
                 let fx_t = ((ox0 + tx) as f64) + 0.5;
-                u_lut[tx] = fx_t - ox - floor((fx_t - ox) / tw) * tw;
+                u_lut[tx] = tile_place(fx_t - ox, tw);
             }
             var tile_c: i64[>..] = [];
             tile_c.resize(itw * ith, 0);
             var row_nonempty: bool[128] = [false; 128];
             for ty in ith {
                 let fy_t = ((oy0 + ty) as f64) + 0.5;
-                let v_t = fy_t - oy - floor((fy_t - oy) / th) * th;
+                let v_t = tile_place(fy_t - oy, th);
                 let roff = ty * itw;
                 var any = false;
                 for tx in itw {
@@ -2085,7 +2091,7 @@ fn draw_tiles(es: Es&, st: i64, pic: Pic, tok: VTok, s: const Shape&, ox: f64, o
     if linear && !vertical && abs_f(gr.dy) <= abs_f(gr.dx) * 1.0e-15 {
         for x in x0..x1 {
             let fx = (x as f64) + 0.5;
-            let u = fx - ox - floor((fx - ox) / stepx) * stepx;
+            let u = tile_place(fx - ox, stepx);
             ramp.push(grad_at(es, gr, u, gr.y));
         }
     }
@@ -2096,7 +2102,7 @@ fn draw_tiles(es: Es&, st: i64, pic: Pic, tok: VTok, s: const Shape&, ox: f64, o
         let pw = es.pw;
         for y in y0..y1 {
             let fy = (y as f64) + 0.5;
-            let v = fy - oy - floor((fy - oy) / stepy) * stepy;
+            let v = tile_place(fy - oy, stepy);
             if v >= th { continue; }
             let c = grad_at(es, gr, gr.x, v);
             let ca = c & 255;
@@ -2128,13 +2134,13 @@ fn draw_tiles(es: Es&, st: i64, pic: Pic, tok: VTok, s: const Shape&, ox: f64, o
     }
     for y in y0..y1 {
         let fy = (y as f64) + 0.5;
-        let v = fy - oy - floor((fy - oy) / stepy) * stepy;
+        let v = tile_place(fy - oy, stepy);
         if v >= th { continue; }
         var row_color: i64 = 0;
         if vertical { row_color = grad_at(es, gr, gr.x, v); }
         for x in x0..x1 {
             let fx = (x as f64) + 0.5;
-            let u = fx - ox - floor((fx - ox) / stepx) * stepx;
+            let u = tile_place(fx - ox, stepx);
             if u >= tw { continue; }
             var cov = 1.0;
             if round { cov = shape_cov(s, fx, fy); if cov <= 0.0 { continue; } }
@@ -3020,7 +3026,10 @@ fn mask_loading(es: Es&, st: i64, k: i64) -> bool {
     var is = false;
     if es.vt.len > mark {
         let t = es.vt[mark];
-        if t.t == VT_FUNC && str_eq_ascii(es, t.s, "url") && !url_is_local(es, t) { is = es.cssi[css_img(es, t.lo, t.hi, sv(es, st, X_MASK_IMAGE).source, IMG_MASK)].how < 2; }
+        if t.t == VT_FUNC && str_eq_ascii(es, t.s, "url") && !url_is_local(es, t) {
+            let image = css_img(es, t.lo, t.hi, sv(es, st, X_MASK_IMAGE).source, IMG_MASK);
+            is = es.cssi[image].how < 2;
+        }
     }
     es.vt.resize(mark);
     return is;
