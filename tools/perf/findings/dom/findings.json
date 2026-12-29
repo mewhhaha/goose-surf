@@ -1,0 +1,236 @@
+[
+  {
+    "id": "members-lost-native",
+    "title": "The most used DOM members (getAttribute, parentElement, ownerDocument, id, document.body ...) are registered to run natively, but the native code for them went away with the C JIT",
+    "kind": "time",
+    "repro": "node tools/perf/findings/dom/repro.mjs members searches",
+    "case": "5 x getByText().count() over a 200-row table; getByLabel 73.7 / 11.4, getByRole 448 / 25.1, 3 role clicks 439 / 118, ariaSnapshot 560 / 38. One getAttribute: 2278 ns / 24, document.body 6000 / 10",
+    "goose": 245,
+    "chromium": 15.7,
+    "unit": "ms",
+    "growth": "Linear with elements (20 getByText at 100, 200, 400 rows: 563, 1437, 2060 ms, see automation/dom-methods-interpreted).",
+    "cause": "src/web/5-window.js:232 hands about 40 methods and getters to lowerDOM, which gives each a number. host_leaf (src/ks_web.goose:1497) serves numbers 0 to 18, but line 1590 returns false for 19 to 40, with a note that they are 'guarded in the JIT C fast path'. That was jit_host_leaf_fast_args in src/native/es_jit.c, removed in fbc78a1. So every call tries the native way, fails, and then interprets the JavaScript body. Three more paths never ask host_leaf at all: property reads in an isolated world (es_vm.goose:4827, 4915, 4966, 5018 want world_off == 0; Playwright runs there), getters met by jit_get_prop_fill (es_jit.goose:3023), and calls made by JOP_CALL (es_jit.goose:4095).",
+    "proof": "experiment",
+    "best": "Throwaway build with 21 of them native: getByText 71 ms, getByLabel 41, getByRole 320, 3 role clicks 342, ariaSnapshot 480; getAttribute 435 ns, parentElement 328, document.body 392. Testing Library getByLabelText 45 to 26 ms, user-event click 28 to 15, jQuery each/find/attr 20 to 14.5. Little or nothing for axe (5% of 6 s), DOMPurify and rrweb. What stays is the tools' own code being interpreted.",
+    "common": "every page: all scripts that read the DOM, every Playwright, Puppeteer and Testing Library search",
+    "fix": "See design.md. First step, one PR of about 80 lines: a node_leaf function in ks_web.goose for 19 to 30, 32, 33 and 37, following the checks of the old C code (git show fbc78a1^:src/native/es_jit.c, lines 2767 to 3143), called where line 1590 gives up. That alone gives most of the Playwright gain (getByText -62%). Then the three paths, then more members. Could break: XML documents (names keep their case), attribute nodes, nodes of other documents, getters called on the wrong object. All of these should fall back to the JavaScript body, as now.",
+    "files": [
+      "src/ks_web.goose",
+      "src/web/5-window.js",
+      "src/es_vm.goose",
+      "src/es_jit.goose"
+    ],
+    "lead": "automation/dom-methods-interpreted, content/aria"
+  },
+  {
+    "id": "building-latched-slow",
+    "title": "One harmless call, such as customElements.define or using a template, makes creating and filling elements 20 to 45 times slower for the rest of the page's life",
+    "kind": "time",
+    "repro": "node tools/perf/findings/dom/repro.mjs latch",
+    "case": "300 elements built (createElement, className, setAttribute, textContent, appendChild) after template.innerHTML was used once. createHTMLDocument 37, attachShadow 35, customElements.define 33, DOMParser 31, a kept Range or NodeIterator 22; without any of them 1.0",
+    "goose": 46.3,
+    "chromium": 0.67,
+    "unit": "us per element",
+    "growth": "Linear with elements, a fixed extra for each.",
+    "cause": "The native ways to create, append and fill (host_leaf, src/ks_web.goose:1326, 1379 and 1552ff; plainTree and simpleTree, src/web/2-dom.js:127) refuse when anything unusual exists anywhere in the page, instead of looking at the nodes at hand. The flags are never cleared: domWatch[4] for a second document or a shadow root (2-dom.js:70 and 1624, 3-html.js:187), customs.size, ranges.length, iterators.length. Merely loading DOMPurify or jQuery sets one.",
+    "proof": "experiment",
+    "best": "With checks on the nodes themselves: 1.0 to 1.7 us in all eight cases. 300 rows of plain DOM code with DOMPurify loaded 24.0 to 1.2 ms (Chromium 0.6), with a custom element 40.0 to 6.1. React with a custom element 112 to 60 ms, Vue 104 to 79.",
+    "common": "many pages: every page with a custom element, a template, a shadow root, DOMPurify, jQuery, or an editor that keeps a Range",
+    "fix": "Ask about the nodes instead of the page, about 60 lines in ks_web.goose: the root's wrapper has no OWNER symbol (so it is this window's document), the parent is not in or under a shadow host, and the subtree holds no name with a hyphen and no element made with `is`. Ranges and iterators matter only when something is removed or existing text changes, so appending and a first text can ignore them. Order: second documents, then ranges, then custom elements, then shadow roots. Could break: built-in elements extended with `is`. The throwaway build forgot these and test builtInNames caught it; it was the only extra failure among 845 browser tests.",
+    "files": [
+      "src/ks_web.goose",
+      "src/web/2-dom.js",
+      "src/web/5-window.js"
+    ],
+    "lead": "automation/frame-append-slow-path"
+  },
+  {
+    "id": "observer-slows-building",
+    "title": "A MutationObserver on body, or on any element but the root, makes building detached DOM 12 times slower, though it cannot see it",
+    "kind": "time",
+    "repro": "node tools/perf/findings/dom/repro.mjs observer",
+    "case": "500 elements built detached, each time in a new task, observer on document.body with childList and subtree. Observer on document 8.6, none 1.8",
+    "goose": 20.4,
+    "chromium": 0.8,
+    "unit": "us per element",
+    "growth": "Linear with elements: 20.4, 20.4, 20.3 us each at 250, 500, 1000.",
+    "cause": "syncMoSummary (src/web/1-core.js:996) sets flag 16, 'may concern detached nodes', for every observed node that is not the document or its root element. With it childrenWatched (2-dom.js:134) and the native guards treat all detached building as watched and take the long way with records. A node in the document cannot be above a detached one.",
+    "proof": "experiment",
+    "best": "With flag 16 only for observed nodes that are not in the document (one line), together with the native guards of building-latched-slow: 1.6 us, also for an observer on the document. After a remove() in the same task it stays at 22 us, because removed subtrees really are watched until the records are delivered (r.removed).",
+    "common": "many pages: Alpine, htmx-like libraries, analytics, extensions, Playwright helpers and most UI kits observe body",
+    "fix": "One line in syncMoSummary: compare $.root(node) with the document. The flags must then be worked out again when an observed node, or one above it, leaves the document (removeNode knows what it takes out) or comes back. About 10 lines. Second step for the same-task case: mark the removed root and ask for that mark, instead of one flag for the page. Could break: an observer on a node that is taken out of the document later; the throwaway change did not handle that. The gain for an observer on the document needs the second change in ks_web.goose.",
+    "files": [
+      "src/web/1-core.js",
+      "src/web/2-dom.js",
+      "src/ks_web.goose"
+    ],
+    "lead": null
+  },
+  {
+    "id": "dispatch-walks-ancestors",
+    "title": "Every event walks all ancestors in interpreted JavaScript, about 12 us for each, also when nobody listens",
+    "kind": "time",
+    "repro": "node tools/perf/findings/dom/repro.mjs dispatch",
+    "case": "dispatchEvent of a bubbling event without listeners on an element 40 levels deep. One click at depth 13: 222 us / 2",
+    "goose": 495,
+    "chromium": 1,
+    "unit": "us",
+    "growth": "Slightly more than linear with depth: 135, 245, 495, 1095, 2880 us at depth 10, 20, 40, 80, 160.",
+    "cause": "dispatch (src/web/1-core.js:740) makes an object for every ancestor, runs runListeners twice for each and looks back through the path for the nearest target (while (!path[j].target) j--), which makes it grow faster than the depth. A profile has nearly all of the time in run_loop.",
+    "proof": "experiment",
+    "best": "20 to 25 us at every depth, by asking the native side once which ancestors have a listener list, a handler or an on... attribute, and building the path from those only.",
+    "common": "every page: each mouse move, key and click is several events, and frameworks nest 20 to 40 deep",
+    "fix": "A native function that takes the target and the type and returns the ancestors that may hear it (own LIST or HAND symbol, or the attribute), about 40 lines, and a short path in dispatch, about 20. Use the long way when there are shadow roots, touches or a relatedTarget. Smallest first step, JavaScript only: remember the nearest target while going up. To keep right: composedPath() must still list everything (work it out when asked), a listener added to an ancestor during the dispatch must be heard, and disabled controls must still swallow clicks. test/event-dispatch-state.mjs reads the source of dispatch and will need a change. The throwaway build passed the browser suite.",
+    "files": [
+      "src/web/1-core.js",
+      "src/ks_web.goose"
+    ],
+    "lead": null
+  },
+  {
+    "id": "selector-method-wrappers",
+    "title": "matches, closest, querySelector and getElementById spend 4 to 6 us in their JavaScript wrapper and almost none on the selector",
+    "kind": "time",
+    "repro": "node tools/perf/findings/dom/repro.mjs wrappers",
+    "case": "e.matches('.x'). closest 4200 / 33, e.querySelector 4600 / 42, document.querySelector('#a') 5750 / 52, getElementById 3071 / 25",
+    "goose": 4300,
+    "chromium": 34.3,
+    "unit": "ns",
+    "growth": "A fixed cost per call.",
+    "cause": "src/web/2-dom.js:1363 and 1364: each call runs docOf, then the compatMode getter, which checks its receiver, calls docInfo and compares strings, then str. In a profile of matches the selector code (ks_sel.goose) has 0.7% of the time. querySelector goes through need(arguments) and query as well.",
+    "proof": "experiment",
+    "best": "Asking $.quirks() directly for a string argument when the page has one document: matches 4300 to 1367 ns, closest 4200 to 1367. One native function that also does the receiver and document checks should come to about 450, like getAttribute (estimate).",
+    "common": "every page: event delegation, jQuery, Testing Library (matches is 3.7% of all DOM calls that the tools make), Playwright",
+    "fix": "Two lines for matches and closest first. Then let the native functions work out the document's mode and check the receiver themselves, and give querySelector, querySelectorAll and getElementById the same, about 60 lines. They cannot simply become leaves of host_leaf: a selector can ask for layout (container queries), and the compiler refuses that there. Could break: quirks mode, documents from DOMParser, error messages.",
+    "files": [
+      "src/web/2-dom.js",
+      "src/web/3-html.js",
+      "src/ks_web.goose"
+    ],
+    "lead": "automation/dom-methods-interpreted"
+  },
+  {
+    "id": "nth-place-forgotten",
+    "title": ":first-child, :nth-child and the like take quadratic time when the parents take turns, as rows and cells do",
+    "kind": "time",
+    "repro": "node tools/perf/findings/dom/repro.mjs nth",
+    "case": "querySelectorAll(':first-child') over 2000 li with an a in each. Styling a table of 2000 rows with tr:nth-child(even) and td:first-child: 29.8 ms, with the first rule alone 18.4",
+    "goose": 10.0,
+    "chromium": 0.06,
+    "unit": "ms",
+    "growth": "Quadratic: 0.46, 2.3, 10.0 ms at 500, 1000, 2000 parents. :nth-child(odd) the same.",
+    "cause": "sel_nth (src/ks_sel.goose:1595) remembers the place of one element under one parent. Going through a tree in order, the child of each row takes that memory, so the next row counts all of its earlier siblings again. The memory for :nth-of-type works the same way.",
+    "proof": "experiment",
+    "best": ":first-child, by only looking for an element sibling before it: 0.04, 0.08, 0.14 ms. The table styles in 18.1 ms instead of 29.8, a list with li:first-child and a:first-child in 8.3 instead of 19.2 (Chromium 25).",
+    "common": "many pages: striped tables and lists, `> :first-child` resets in every CSS framework. Felt above about 1000 rows",
+    "fix": "Four lines in sel_nth: when the formula is exactly 1, look whether there is an element before (or after) and return. Tested. Then keep a place per depth, or a small table by parent as nth_told already does for `of`, for the other formulas: about 20 lines. Could break: very little; the first part keeps no state.",
+    "files": [
+      "src/ks_sel.goose"
+    ],
+    "lead": "scaling: select/qsa :first-child"
+  },
+  {
+    "id": "frame-in-page-slows-building",
+    "title": "A page with any iframe builds its own DOM 34 times slower",
+    "kind": "time",
+    "repro": "node tools/perf/findings/dom/repro.mjs iframe",
+    "case": "300 elements built in the page, with an empty iframe elsewhere in it. Without the iframe 1.0 / 0.67",
+    "goose": 34.3,
+    "chromium": 1.0,
+    "unit": "us per element",
+    "growth": "Linear with elements.",
+    "cause": "The native ways refuse as soon as there is a second window: es.realms.len != 1 in src/ks_web.goose:1326, 1379, 1552 and 1592. The JavaScript way behind them then also refuses its own short cut (2-dom.js:127).",
+    "proof": "experiment",
+    "best": "2.7 us, by lifting the check in a throwaway build. That build is not correct for frames; it only shows where the time goes.",
+    "common": "many pages: adverts, embedded videos, payment fields, Storybook, Vitest browser mode",
+    "fix": "Compare windows instead of counting them: the window that is running, the one the method belongs to and the one of the node's root must be the same. dom_watch is already kept for each window. About 25 lines, after building-latched-slow, whose per-node checks it needs. Could break: nodes that move between a page and its frame, observers in the other window (their flags are worked out for all windows together).",
+    "files": [
+      "src/ks_web.goose",
+      "src/web/2-dom.js"
+    ],
+    "lead": "automation/frame-append-slow-path"
+  },
+  {
+    "id": "touched-element-attributes",
+    "title": "Once a script has read childNodes, classList or dataset of an element, setAttribute on it is 24 times slower for good",
+    "kind": "time",
+    "repro": "node tools/perf/findings/dom/repro.mjs touched",
+    "case": "setAttribute('data-id', '1') on an element whose classList was read; childNodes 5250, dataset 5375; on a new element 220 / 97",
+    "goose": 5375,
+    "chromium": 95.7,
+    "unit": "ns",
+    "growth": "A fixed cost per call.",
+    "cause": "Those getters keep their object under a CACHE symbol on the element. simple_attribute (src/ks_web.goose:1434) refuses the native way for an element with any own symbol, because some symbols (an attribute node, for one) do matter.",
+    "proof": "experiment",
+    "best": "250 to 274 ns when the CACHE symbol is let through.",
+    "common": "many pages: any code that uses classList and then sets attributes, so most component code",
+    "fix": "Pass the CACHE symbol to the native side through domWatch and skip it in the check, about 6 lines. Could break: a cached object that must hear of attribute changes. classList re-reads the attribute, and the cached attributes list should be checked before the change is made.",
+    "files": [
+      "src/ks_web.goose",
+      "src/web/5-window.js"
+    ],
+    "lead": null
+  },
+  {
+    "id": "wrapper-objects-slow",
+    "title": "classList, dataset, style, getComputedStyle and element rectangles cost 3 to 21 us a use",
+    "kind": "time",
+    "repro": "node tools/perf/findings/dom/repro.mjs wrappers",
+    "case": "e.classList.toggle('z'). classList.contains 5875 / 34, dataset.id 8500 / 68, style.color 3750 / 88, getComputedStyle(e).display 7167 / 339, checkVisibility() 8500 / 159, compareDocumentPosition 8667 / 55",
+    "goose": 21000,
+    "chromium": 377,
+    "unit": "ns",
+    "growth": "A fixed cost per call, except Object.keys(dataset): 2.3, 7.6, 27.3 ms at 50, 100, 200 names, because each key is looked up in all attributes again.",
+    "cause": "Every step is interpreted: toggle copies the token list twice, checks tokens with map and a regular expression, joins and goes through the public setAttribute (src/web/2-dom.js:1106 to 1150). dataset is a Proxy whose traps turn the name with a regular expression and then search the attributes (2-dom.js:2055). getComputedStyle also makes a new Proxy each time; 60% of its profile is es_vm.goose.",
+    "proof": "profile and source",
+    "best": "Estimate: 0.5 to 1 us each when served by one native call, as measured for getAttribute.",
+    "common": "every page: classList and getComputedStyle are in nearly every library; axe asks for 72,000 style values in one run of its checks",
+    "fix": "One PR each, in this order: classList contains, add, remove and toggle with one string as a native function on the element (about 60 lines); named reads of dataset without the regular expression for lower-case names; a direct way for named reads of a computed style. Could break: observers and attributeChangedCallback, which must still hear of the change, so the native function has to give up when attributes are watched, as setAttribute does.",
+    "files": [
+      "src/web/2-dom.js",
+      "src/ks_web.goose"
+    ],
+    "lead": null
+  },
+  {
+    "id": "small-innerhtml",
+    "title": "Setting innerHTML to a small fragment costs 49 us before any parsing that matters",
+    "kind": "time",
+    "repro": "node tools/perf/findings/dom/repro.mjs wrappers",
+    "case": "e.innerHTML = '<b>1</b><i>2</i>' on a connected element. Cloning a template of 6 nodes is 11.8 us / 1.8",
+    "goose": 49,
+    "chromium": 1.6,
+    "unit": "us",
+    "growth": "A fixed cost per call. Large fragments are close to Chromium: 1.1 ms / 0.41 for 400 rows.",
+    "cause": "setHTML and fragmentFrom (src/web/2-dom.js:940) run about 20 interpreted checks (registries, XML, trusted types, scripts, choices, guards), then insert the fragment through the general way. In the profile the parser (ks_html.goose) has 0.8% and the DOM (ks_dom.goose) 1.2%; run_loop alone has 32%.",
+    "proof": "profile and source",
+    "best": "Not tried. A native way for the plain case should come to about 3 us (estimate).",
+    "common": "many pages: lists built row by row, templating libraries, jQuery",
+    "fix": "When the element is an ordinary one of this window's document, nothing is observed and no custom element, trusted types or registry is in use: one native function that parses, removes the old children and puts in the new ones, about 80 lines. Fragments with script, style, img or iframe take the way of today. Do building-latched-slow first, its checks are the same. Could break: insertion steps (images, autofocus, checked radios).",
+    "files": [
+      "src/web/2-dom.js",
+      "src/ks_web.goose"
+    ],
+    "lead": null
+  },
+  {
+    "id": "selection-by-word",
+    "title": "Moving the caret by a word reads the text of the whole page each time",
+    "kind": "time",
+    "repro": "node tools/perf/findings/dom/repro.mjs words",
+    "case": "20 x getSelection().modify('move', 'forward', 'word') in a short paragraph, with 1000 other paragraphs in the page; with none 2.2",
+    "goose": 136,
+    "chromium": 0.2,
+    "unit": "ms",
+    "growth": "Linear with the rest of the page: 71.5, 136, 269 ms at 500, 1000, 2000 other paragraphs. By line it is 44 times slower with other elements around.",
+    "cause": "src/web/3-html.js:1739ff: the step collects textRun($.root(node)), which visits every node of the document in JavaScript and asks for its style (display, visibility, content-visibility) on the way (textRun, :1357).",
+    "proof": "profile and source",
+    "best": "2.2 ms, the cost of the same steps in a page with nothing else.",
+    "common": "some pages: scripts that call modify(), and Ctrl+arrow in a large document outside of an editor, 7 to 13 ms a step",
+    "fix": "Collect only the block around the caret and go on to the next block when the step leaves it, about 40 lines. Could break: steps across blocks, tables and hidden content.",
+    "files": [
+      "src/web/3-html.js"
+    ],
+    "lead": "scaling: ranges/selection modify by word"
+  }
+]
