@@ -7906,6 +7906,7 @@ recursive fn native_layout(es: Es&, id: i64, a0: Val, a1: Val, a2: Val) -> Val, 
         return v_bool(es.doc_sx == 0.0 && es.doc_sy == 0.0), true;
     }
     if id == 1653 { // hasScrollSnap(): may something snap, or begin at an element of its own?
+        if doc_has_no_author_styles_or_media(es) { return v_bool(false), true; }
         if es.style_ver != es.dom_ver { style_update(es); }
         return v_bool(es.has_scroll_snap || es.has_scroll_start), true;
     }
@@ -8017,6 +8018,10 @@ recursive fn native_layout(es: Es&, id: i64, a0: Val, a1: Val, a2: Val) -> Val, 
         }
         // motion(): [elements with animations, changes as element, property, old, new ...]
         if a0.k != VK_BOOL && !es.css_motion && es.style_ver >= 0 { return v_null(), true; }
+        if doc_has_no_author_styles_or_media(es) {
+            es.css_told = true;
+            return v_null(), true;
+        }
         style_now(es);
         es.css_told = true;
         if !es.css_motion { return v_null(), true; }
@@ -8343,7 +8348,7 @@ recursive fn native_layout(es: Es&, id: i64, a0: Val, a1: Val, a2: Val) -> Val, 
         return v_str(computed(es, n, name, pe)), true;
     }
     if id == 1453 {
-        peek_inside(es, n);
+        peek_inside(es, n, a1.k == VK_BOOL);
         if a1.k == VK_NUM {
             layout_update(es);
             if a1.n == 1.0 { return resize_sizes(es, n), true; }
