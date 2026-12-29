@@ -1897,6 +1897,7 @@ fn crypto_cancel_job(id: i64) {
     }
 }
 
+// `due` is in tenths of a millisecond, or -1.
 fn poll_event(due: i64) -> i64 {
     for i in clients.len {
         if clients[i].live && clients[i].out_off < clients[i].out_buf.len {
@@ -1914,21 +1915,21 @@ fn poll_event(due: i64) -> i64 {
             if w == factory_pid || w == ks_linux::ECHILD { ks_linux::exit(70); }
         }
         let now = monotonic_ms();
-        var timeout_ms: i64 = -1;
+        var timeout: i64 = -1;
         if due >= 0 {
-            let rem = due - now;
+            let rem = due - ks_linux::clock_ticks_100us();
             if rem <= 0 { return 0; }
-            timeout_ms = if rem > 2147483647 { 2147483647 } else { rem };
+            timeout = min(rem, 2147483647);
         }
         let h1_wait = ks_http1::tick(now);
-        if h1_wait >= 0 && (timeout_ms < 0 || h1_wait < timeout_ms) {
-            timeout_ms = h1_wait;
+        if h1_wait >= 0 && (timeout < 0 || h1_wait * 10 < timeout) {
+            timeout = h1_wait * 10;
         }
         drain_http1_events();
         drain_crypto_jobs();
         if ev_head < ev_queue.len { break; }
-        if watch_factory_rss && (timeout_ms < 0 || timeout_ms > 250) { timeout_ms = 250; }
-        let rc = ks_linux::epoll_wait(epoll_fd, evs[..], timeout_ms);
+        if watch_factory_rss && (timeout < 0 || timeout > 2500) { timeout = 2500; }
+        let rc = ks_linux::epoll_wait(epoll_fd, evs[..], timeout);
         if rc < 0 { ks_linux::exit(70); }
         for i in rc {
             let ev = evs[i * 2];
@@ -1993,7 +1994,7 @@ fn poll_event(due: i64) -> i64 {
         }
         drain_http1_events();
         drain_crypto_jobs();
-        if due >= 0 && ev_head >= ev_queue.len && after >= due { return 0; }
+        if due >= 0 && ev_head >= ev_queue.len && ks_linux::clock_ticks_100us() >= due { return 0; }
     }
     return pop_host_event();
 }
