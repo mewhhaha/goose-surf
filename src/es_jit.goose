@@ -434,7 +434,7 @@ fn jit_stays_inside(es: Es&, t: i64) -> bool {
             OP_ADD, OP_SUB, OP_MUL, OP_DIV, OP_MOD, OP_ADD_LOCAL_LOCAL, OP_SUB_LOCAL_LOCAL,
             OP_LT, OP_GT, OP_LE, OP_GE, OP_SEQ, OP_SNE, OP_SHL, OP_SAR, OP_SHR, OP_BAND, OP_BOR, OP_BXOR,
             OP_NEG, OP_TO_NUMERIC, OP_INC, OP_DEC, OP_NOT, OP_BNOT,
-            OP_JMP, OP_JF, OP_JT, OP_JF_KEEP, OP_JT_KEEP, OP_STEP,
+            OP_JMP, OP_JF, OP_JT, OP_JF_KEEP, OP_JT_KEEP, OP_STEP, OP_SWITCH,
             OP_LT_LOCAL_JF, OP_LE_LOCAL_JF, OP_LT_IMM_JF, OP_GT_IMM_JF,
             OP_RETURN, OP_RET_UNDEF => {},
             OP_CALL => { calls += 1; },
@@ -444,7 +444,7 @@ fn jit_stays_inside(es: Es&, t: i64) -> bool {
             },
             _ => { return false; },
         }
-        pc += 1 + jit_bc_arity(op);
+        pc += 1 + (if op == OP_SWITCH { code_operand(es, pc + 1) + 1 } else { jit_bc_arity(op) });
     }
     return calls == 0;
 }
@@ -472,8 +472,10 @@ fn jit_compile(es: Es&, t: i64) -> i64 {
     // Pass 1a: Decode & validate.
     var p: i64 = 0;
     while p < clen {
-        let op = es.code[cstart + p] as i64;
-        let ar = jit_bc_arity(op);
+        var op = es.code[cstart + p] as i64;
+        var ar = jit_bc_arity(op);
+        // Compiled code goes through the tests.
+        if op == OP_SWITCH { op = OP_NOP; ar = 1 + code_operand(es, cstart + p + 1); }
         if ar < 0 || p + 1 + ar > clen || nins >= 2048 { return -1; }
         let idx = nins;
         off_to_idx[p] = idx as i32;

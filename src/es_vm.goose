@@ -4259,6 +4259,24 @@ fn exec_return_val(es: Es&, v_in: Val, fi: i64, env: i64) -> bool, bool {
     es.fp -= 1;
     return true, f_stop;
 }
+// From the start of a switch's tests to the first that the value on the stack may
+// pass, or to their end. It has to be tested still, since only a part of the hash is known.
+fn switch_way(es: Es&, table: i64, words: i64) -> i64 {
+    let v = es.stack[es.sp - 1];
+    let end = code_operand(es, table);
+    if v.k != VK_NUM && (v.k != VK_STR || str_len(es, v.r) > code_operand(es, table + 1)) { return end; }
+    let hash = switch_hash(es, v);
+    let mask = (words - 2) / 2 - 1;
+    var i = hash & mask;
+    loop {
+        let entry = table + 2 + i * 2;
+        let way = code_operand(es, entry + 1);
+        if way == 0 { return end; }
+        if code_operand(es, entry) == hash >> 16 { return way - 1; }
+        i = (i + 1) & mask;
+    }
+    return end;
+}
 recursive fn run_loop(es: Es&, floor: i64, can_pause: bool) -> i64 {
     es.debug_escape = 0;
     let before = heap_mark(es);
@@ -5974,6 +5992,13 @@ recursive fn run_loop(es: Es&, floor: i64, can_pause: bool) -> i64 {
                     else { async_await(es, v); return 3; }
                 }
                 if ok { continue; }
+            },
+            OP_SWITCH => {
+                let words = code_operand(es, pc);
+                let table = pc + 1;
+                pc = table + words;
+                if es.debug_bps.count == 0 && es.debug_step == 0 { pc += switch_way(es, table, words); }
+                continue;
             },
             OP_BREAK => {
                 pc = op_pc;
