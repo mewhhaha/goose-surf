@@ -4570,7 +4570,8 @@ fn css_media_tokens(es: Es&, m: i64, n: i64) -> i64 {
         if how != 0 || (n != 1 && n != 3) { return 2; }
         if es.mq_node >= 0 {
             if !str_eq_ascii(es, t.s, "orientation") || n != 3 { return 2; }
-            let ratio = es.strs[atom(es, "aspect-ratio")];
+            let feature = atom(es, "aspect-ratio");
+            let ratio = es.strs[feature];
             let r, ok = cq_has(es, es.units[ratio.start..ratio.start + ratio.len]);
             if !ok { return 2; }
             if str_eq_ascii(es, es.vt[m + 2].s, "landscape") { return css_yes(r > 1.0); }
