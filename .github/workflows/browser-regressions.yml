@@ -207,6 +207,14 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/animation-frames.mjs
           KS_HOST=out/ks-serve timeout 60s node test/animation-frames.mjs
+      - &fragment_ranges
+        name: Check ranges while fragments are emptied into the page on both hosts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/fragment-ranges.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/fragment-ranges.mjs
       - &startup
         name: Compare debugger target startup on both Goose hosts
         run: |
@@ -2357,6 +2365,7 @@ jobs:
       - *svg_layers
       - *attribute_places
       - *animation_frames
+      - *fragment_ranges
       - *startup
       - *input_labels
       - *launchers
