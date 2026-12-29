@@ -791,10 +791,16 @@ struct TurnMemo {
 }
 // The outer results of an earlier layout of a box, and what they came from.
 struct LayMemo {
-    prev: i32 = -1, known: u8 = 0, turn: u8 = 0, pct: bool = false,
+    prev: i32 = -1, known: u8 = 0, turn: u8 = 0, pct: bool = false, zero: bool = false,
     bw: f64 = 0.0, bh: f64 = 0.0, cbh: f64 = 0.0, ih: f64 = 0.0, edges: BoxEdges = BoxEdges {},
     h: f64 = 0.0, b0: f64 = 0.0, b1: f64 = 0.0, mbo: f64 = 0.0, mb_neg: f64 = 0.0, cdy: f64 = 0.0, cont: f64 = 0.0,
 }
+// A node as the last layout found it, and how it differs now (DIRT_*).
+struct KeptNode { style: i32 = -1, data: i32 = -1, kids: i32 = 0, dirt: u8 = 0 }
+struct EdgePut { box: i64, edges: BoxEdges }
+// How wide a box is at least and at most, in a container this high.
+struct WidthMemo { prev: i32, ih: f64, lo: f64, hi: f64 }
+struct KeepNote { node: i64, deep: bool }
 // The top margin of a box with those of its contents, or whether its margins
 // meet, with what that depends on: the room and see top_key.
 struct TopMemo { key: i64 = 0, room: f64 = 0.0, beside: f64 = 0.0, top: f64 = 0.0, neg: f64 = 0.0, meet: bool = false }
@@ -903,6 +909,7 @@ struct LBox {
     pct: bool = false,        // has percentages of a height that is not known
     cut: bool = false, bare: bool = false, hid: bool = false,
     owed: bool = false,       // its size is known from an earlier layout, but what is in it isn't in place
+    keep: u8 = 0, made: u8 = 0, open: u8 = 0, laid: u8 = 0, // can it stay for the next layout; the layouts that made it, looked into it and laid it out last
     x: f64 = 0.0, y: f64 = 0.0, w: f64 = 0.0, h: f64 = 0.0,
     ax: f64 = 0.0, ay: f64 = 0.0,
 }
@@ -923,7 +930,7 @@ struct ColLine { baseline: f64, placed_y: f64 = 0.0, column: i32 = 0, slice: i32
 // A group of rows of a table: from which row, how many and how high they
 // are; its given height (0), a percentage (1) or neither (2).
 struct TSection { box: i64, r: i64, n: i64, h: f64 = 0.0, pct: f64 = 0.0, kind: i64 = 2, body: bool = false, y: f64 = 0.0 }
-struct TInfo { cells: i64 = 0, cells_n: i64 = 0, rows: i64 = 0, nr: i64 = 0, cols: i64 = 0, nc: i64 = 0, ev: i64 = 0, eh: i64 = 0, lines: i64 = -1, turn: i64 = 0, bt: f64 = 0.0, br: f64 = 0.0, bb: f64 = 0.0, bl: f64 = 0.0, endless: bool = false }
+struct TInfo { cells: i64 = 0, cells_n: i64 = 0, rows: i64 = 0, nr: i64 = 0, cols: i64 = 0, nc: i64 = 0, ev: i64 = 0, eh: i64 = 0, lines: i64 = -1, asked: i64 = -1, turn: i64 = 0, bt: f64 = 0.0, br: f64 = 0.0, bb: f64 = 0.0, bl: f64 = 0.0, endless: bool = false }
 // A border between cells; shut: it is inside of one.
 struct TEdge { w: f64 = 0.0, kind: i64 = -1, color: i64 = 0, rank: i64 = 0, shut: bool = false }
 // A column: the least and the most it may be, its part of the whole and whether it's of a given width.
@@ -1912,6 +1919,8 @@ root struct Es {
     stx: i64 = -1,
     sty: i64 = -1,
     unstuck: i64 = 0,
+    edges_put: EdgePut[>..] = [], // of boxes that are measured again, see edges_hold
+    cells_move: bool = false, // of the table that is laid out, for columns that aren't shown
     zero_cell: i64 = -1,      // a cell that's measured, whose scrollers of a share of its height ask for none
     shared_hint: i64 = 0,       // the cell to look from for parts of a table whose borders are drawn
     own_table: i64 = -1,      // a table that's asked for its widths by its own layout
@@ -2119,6 +2128,18 @@ root struct Es {
     boxes: LBox[>..] = [],
     b_edges: BoxEdges[>..] = [],
     b_lay: BoxLay[>..] = [], turn_memos: TurnMemo[>..] = [], turn_last: i32[>..] = [], lay_memos: LayMemo[>..] = [], lay_last: i32[>..] = [], lay_debt: i32[>..] = [], lay_depth: i64 = 0, lay_owed: bool = false, lay_paying: i64 = -1,
+    // What the last layout left for the next (ks_keep): whether it can be used, up to which version all changes
+    // are accounted for, for which page, and how much of it there was when it was new.
+    kept: KeptNode[>..] = [], kept_ok: bool = false, kept_ver: i64 = -2, kept_doc: i64 = -1, kept_shown: i64 = -1, kept_vw: f64 = 0.0, kept_vh: f64 = 0.0,
+    kept_boxes: i64 = 0, kept_memos: i64 = 0, kept_side: i64 = 0,
+    keeping: bool = false, storing: bool = false, keep_notes: KeepNote[>..] = [], keep_dirty: i32[>..] = [], keep_live: bool[>..] = [], keep_counts: i32[>..] = [], keep_tops: i32[>..] = [], keep_cut: i32[>..] = [],
+    keep_from: i64 = 0, keep_deep: i64 = 0, keep_taint: i64 = 0, keep_items: i64 = 0, keep_cols: bool = false, keep_rest: i64 = 0,
+    lay_gen: u8 = 1, lay_pass0: i64 = 0, lay_in: i32[>..] = [], // the memo of what is in place in a box
+    // The styles of that layout, once a full pass has made new ones, and which of those is the same as an old one, row of
+    // values or list of variables.
+    restyled: bool = false, old_styles: Style[>..] = [], old_ext: StyleExtra[>..] = [], old_cvals: CVal[>..] = [], old_cvars: CssVar[>..] = [],
+    style_to: i32[>..] = [], row_to: i32[>..] = [], vars_to: i32[>..] = [], kept_root: i64 = -1,
+    wide_memos: WidthMemo[>..] = [], wide_last: i32[>..] = [], wide_pass0: i64 = 0,
     b_ext: BoxExt[>..] = [],
     frags: Frag[>..] = [],
     ruby_lines: RubyLine[>..] = [],
@@ -2129,7 +2150,7 @@ root struct Es {
     grid_lines: f64[>..] = [],
     lane_slots: LaneSlot[>..] = [], lane_tracks: LaneTrack[>..] = [],
     subs: SubGrid[>..] = [], sub_at: f64[>..] = [], gn_sub: i64 = -1,
-    tinfo: TInfo[>..] = [], tcells: GItem[>..] = [], trows: i64[>..] = [], tcols: i64[>..] = [], tedge: TEdge[>..] = [], tlines: f64[>..] = [], tc: TCol[>..] = [],
+    tinfo: TInfo[>..] = [], tcells: GItem[>..] = [], trows: i64[>..] = [], tcols: i64[>..] = [], tedge: TEdge[>..] = [], tlines: f64[>..] = [], tc: TCol[>..] = [], tasked: TCol[>..] = [],
     col_deep: i64 = 0, col_lines: ColLine[>..] = [], col_atoms: i64[>..] = [], col_runs: ColRun[>..] = [], slices: Slice[>..] = [],
     flex_stacks: FlexStack[>..] = [], stack_base: i64 = 0,
     lanes: ColLane[>..] = [], set_empty: bool = false, cut_lane: i64 = -1, // the first of them for cut_move, if it's not for even columns
