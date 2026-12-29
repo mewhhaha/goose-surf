@@ -1541,6 +1541,47 @@ var ntht_idx: i64 = 0;
 var ntht_total: i64 = -1;
 
 fn same_type(es: const Es&, a: i64, b: i64) -> bool { return es.nodes[a].name == es.nodes[b].name && es.nodes[a].ns == es.nodes[b].ns; }
+fn nth_forget(es: Es&) {
+    es.nth_keep = false;
+    if es.nth_told.count > 0 { es.nth_told.clear(); }
+}
+// The place of element n, which fits list `of`, among its siblings that do.
+// The last answer for a parent and list is where the next count can stop.
+recursive fn nth_of_place(es: Es&, n: i64, of: i64, scope: i64, back: bool) -> i64 {
+    let key = ((es.nodes[n].parent as i64) << 32) | of;
+    var was = NthOf { scope: scope };
+    let kept = es.nth_told.get(key);
+    if kept { if kept.scope == scope { was = kept; } }
+    var place: i64 = 1;
+    if n == was.node { place = was.place; }
+    else {
+        // It can be on either side: elements are not always asked in order.
+        var c = es.nodes[n].prev as i64;
+        var f = if was.node >= 0 { es.nodes[n].next as i64 } else { -1 };
+        var after: i64 = 0;
+        while c >= 0 {
+            if c == was.node { place += was.place; break; }
+            if es.nodes[c].kind == NK_ELEMENT && sel_list_match(es, c, of, scope) { place += 1; }
+            c = es.nodes[c].prev;
+            if f < 0 { continue; }
+            if f == was.node { place = was.place - after - 1; break; }
+            if es.nodes[f].kind == NK_ELEMENT && sel_list_match(es, f, of, scope) { after += 1; }
+            f = es.nodes[f].next;
+        }
+    }
+    if back && was.total < 0 {
+        was.total = place;
+        var c = es.nodes[n].next as i64;
+        while c >= 0 {
+            if es.nodes[c].kind == NK_ELEMENT && sel_list_match(es, c, of, scope) { was.total += 1; }
+            c = es.nodes[c].next;
+        }
+    }
+    was.node = n;
+    was.place = place;
+    if es.nth_keep { es.nth_told.insert(key, was); }
+    return if back { was.total - place + 1 } else { place };
+}
 recursive fn sel_nth(es: Es&, n: i64, a: i64, b: i64, kind: i64, of: i64, scope: i64) -> bool {
     if of >= 0 && !sel_list_match(es, n, of, scope) { return false; }
     var idx: i64 = 1;
@@ -1632,6 +1673,8 @@ recursive fn sel_nth(es: Es&, n: i64, a: i64, b: i64, kind: i64, of: i64, scope:
                 idx = ntht_total - fwd + 1;
             }
         }
+    } else if es.nth_keep && p >= 0 && es.part_owner < 0 && es.vt_now < 0 {
+        idx = nth_of_place(es, n, of, scope, back);
     } else {
         var c = n;
         loop {
@@ -2444,6 +2487,15 @@ recursive fn sel_has(es: Es&, n: i64, l: i64, scope: i64) -> bool {
         var root = n;
         if lead == '+' || lead == '~' { root = es.nodes[n].parent; d = es.nodes[n].next; if root < 0 { continue; } }
         else { d = es.nodes[n].first; }
+        if lead == '+' {
+            // Only the next element can fit, or something in it, unless
+            // the rest of the selector goes on to its siblings.
+            d = next_el(es, d);
+            if d < 0 { continue; }
+            let then = if ncomp > 1 { es.sel[c + 3 + (ncomp - 2) * 3] as i64 } else { 0 };
+            if then == 0 { if sel_complex(es, d, c, 0, scope) { return true; } continue; }
+            if then == ' ' || then == '>' { root = d; d = es.nodes[d].first; }
+        }
         while d >= 0 {
             if es.nodes[d].kind == NK_ELEMENT && sel_complex(es, d, c, 0, scope) { return true; }
             d = node_next(es, d, root);
@@ -2821,12 +2873,14 @@ recursive fn sel_query(es: Es&, root: i64, l: i64, all: bool) {
             }
         }
     }
+    es.nth_keep = es.sx_nth_of;
     var n = node_next(es, top, top);
     while n >= 0 {
         if es.nodes[n].kind == NK_ELEMENT && sel_list_match(es, n, l, root) {
             es.sel_out.push(n);
-            if !all { return; }
+            if !all { break; }
         }
         n = node_next(es, n, top);
     }
+    nth_forget(es);
 }

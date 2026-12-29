@@ -658,6 +658,7 @@ struct CssFontRule { offset: i64, layer: i64, media: i64 }
 struct SheetParts { owner: i64, texts: i64 }
 struct CssSourceRange { lo: i64, hi: i64, base: i64 }
 struct CssSheet { fonts: i64 = 0, nfonts: i64 = 0, first: i64, n: i64, uses: i64 = 0, nuses: i64 = 0, named: i64 = 0, nnamed: i64 = 0, regs: i64 = 0, nregs: i64 = 0, funcs: i64 = 0, nfuncs: i64 = 0, fparams: i64 = 0, nfparams: i64 = 0, vt_rule: bool = false }
+struct NthOf { scope: i64, node: i64 = -1, place: i64 = 0, total: i64 = -1 }
 struct ActRule { rule: i32, origin: i32, root: i32, flags: u8 = 0 }
 // A custom property (or one only script asks for) of a style, linked to those
 // before it and the inherited ones. how: 0 as written, 1 being worked out, 2 in
@@ -1630,6 +1631,8 @@ root struct Es {
     has_struct: bool = false,      // where elements are among their siblings
     has_told: dictionary<i64, i64> = dictionary<i64, i64> {},     // what :has() came to in this pass over the styles
     has_pass: bool = false,
+    nth_told: dictionary<i64, NthOf> = dictionary<i64, NthOf> {}, // the same for :nth-child(... of ...), by parent and list
+    nth_keep: bool = false,
     has_next: bool = false,        // which elements are side by side
     has_state: bool = false,       // states that attributes other than classes and ids make
     has_wide: bool = false,        // what is around the element :has() is said of
@@ -1889,6 +1892,9 @@ root struct Es {
     // the rules in es.act by what they ask of an element: the first with a
     // key, and for each rule the next
     rule_first: dictionary<i64, i64> = dictionary<i64, i64> {}, rule_next: i64[>..] = [], rule_pes: dictionary<i64, i64> = dictionary<i64, i64> {},
+    // Those of shadow trees: a number from 1 for each key, and by tree and number
+    // the first rule. Under number 0: the tree has any.
+    tree_keys: dictionary<i64, i64> = dictionary<i64, i64> {}, tree_first: dictionary<i64, i64> = dictionary<i64, i64> {},
     rule_stale: bool = true,
     // container queries: the one being read, the sizes of containers (node,
     // width, height) at the last layout, and the one being asked
