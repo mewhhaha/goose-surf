@@ -1584,6 +1584,14 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/word-steps.mjs
           KS_HOST=out/ks-serve timeout 60s node test/word-steps.mjs
+      - &selection_steps
+        name: Check moving and extending the selection by characters and lines on both hosts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/selection-steps.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/selection-steps.mjs
       - &counters
         name: Verify the complete original list-counter selection
         if: ${{ !cancelled() && steps.wpt.outcome == 'success' }}
@@ -2379,6 +2387,7 @@ jobs:
       - *retained
       - *editor_text
       - *word_steps
+      - *selection_steps
       - *shell_setup
       - *style_writes
       - *playwright_source
