@@ -43,7 +43,7 @@ const stageNames = spec.stages.map(s => s[0]);
 const groupOf = Object.fromEntries(spec.stages);
 for (const s of spans) assert(stageNames.includes(s.stage), 'Unknown stage ' + s.stage);
 
-// ---- the shared file, laid out by stages.c
+// ---- the shared file, laid out by stages.goose
 const IDS = 128, COUNTERS = 32, SLOTS = 512, REALMS = 64, HEAD = 64, SLOT = (16 + 4 * IDS + COUNTERS) * 8;
 const REALM = (8 + IDS + COUNTERS) * 8, REALM_AT = HEAD + SLOTS * SLOT;
 const tmp = mkdtempSync(join(tmpdir(), 'ks-render-'));
@@ -163,8 +163,10 @@ if (!/^(https?|data):/.test(target)) {
 const program = join(opt.build, 'ks-serve');
 assert(existsSync(program), `No ${program}. Run: bash tools/perf/render/build.sh`);
 const { chromium } = createRequire(join(root, 'examples/package.json'))('playwright-core');
+const ticker = spawn(join(opt.build, 'ks-ticker'), [mapPath], { stdio: 'ignore' });
+for (const tick = Buffer.alloc(8); !tick.readBigUInt64LE(0);) { await new Promise(r => setTimeout(r, 2)); readSync(mapFd, tick, 0, 8, 16); }
 const host = spawn(program, ['--port', '0', '--assets', join(opt.build, 'assets'), '--engine', join(opt.build, 'ks-engine')], { env: { ...process.env, TMPDIR: tmp }, stdio: ['ignore', 'pipe', 'pipe'] });
-const stop = () => { host.kill(); server?.close(); try { closeSync(mapFd); } catch {} rmSync(tmp, { recursive: true, force: true }); };
+const stop = () => { host.kill(); ticker.kill(); server?.close(); try { closeSync(mapFd); } catch {} rmSync(tmp, { recursive: true, force: true }); };
 process.on('exit', stop);
 const endpoint = await new Promise((done, fail) => {
   let text = '';
@@ -330,7 +332,7 @@ const work = d => {
     'glyphs shaped (--shaping)': fn('next_glyph').calls,
     'PDF pages': fn('pdf_document').units,
     'PDF text runs (chars)': [fn('pdf_text').calls, fn('pdf_text').units],
-    'chars drawn as outlines': fn('pdf_outlines').units,
+    'chars drawn as outlines': fn('pdf_letters').units,
     'PDF pictures drawn': fn('pdf_image_tile').calls,
   };
 };

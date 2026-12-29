@@ -5,6 +5,14 @@ into stages, and counts the work: elements restyled, boxes built and laid out,
 pixels painted and encoded, images decoded. It also splits the time by frame and
 process, and measures pages that never stop moving.
 
+
+> **On the pure Goose build** (December 2026): the clock is `stages.goose`, added to the copied system call module.
+> While `render.mjs` runs, `ticker.c` keeps one CPU busy writing the time for it, so leave a CPU free.
+> It needs a C compiler for that one file. Checked again on this version: the sum of the stages agrees with the
+> kernel's CPU time within about 4%, and 0.2 ms planted in `break_lines` appeared as +41 ms of `line breaking`
+> and nowhere else. The overhead table below is from the older version.
+> `print.html` was run next to a build: its images make the sum noisy.
+
 ## Use
 
 ```sh
@@ -147,7 +155,7 @@ frames, text and capture pages.
 
 The default build is unchanged: `build.sh` copies the sources to
 `out/perf-render/` and adds the timers there (`stages.json`, `instrument.py`,
-`stages.c`). No file outside `tools/perf/render/` is edited. If a listed function
+`stages.goose`, `ticker.c`). No file outside `tools/perf/render/` is edited. If a listed function
 is renamed, the build stops and names it; update `stages.json`.
 
 ## What it cannot show

@@ -59,7 +59,6 @@
   "span": [
     ["ks_engine", "next_line", "idle", null],
     ["es_vm", "run_loop", "script and DOM", null],
-    ["es_jit", "jit_run", "script and DOM", null],
     ["es_run", "compile_source", "script compile", "end - start"],
     ["es_run", "compile_global_in", "script compile", "end - start"],
     ["es_gc", "gc_collect", "garbage collection", null],
@@ -146,7 +145,7 @@
     ["ks_pdf", "pdf_contents", "pdf drawing", null],
     ["ks_page_margins", "pdf_margin_paint", "pdf drawing", null],
     ["ks_pdf", "pdf_text", "pdf text", "n"],
-    ["ks_pdf", "pdf_outlines", "pdf font outlines", "n"],
+    ["ks_pdf", "pdf_letters", "pdf font outlines", "n"],
     ["ks_pdf", "pdf_image_tile", "pdf images", null],
     ["ks_pdf", "pdf_image_objects", "pdf images", null],
     ["ks_pdf", "pdf_import", "pdf images", null],

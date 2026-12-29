@@ -3,9 +3,9 @@
 
 usage: instrument.py STAGES_JSON SRC_DIR [FILE:FUNCTION=MICROSECONDS ...]
 
-A span function f becomes f__st, and a new f calls it between two C calls
-(stages.c). Goose has no defer, so this covers every return path. A count
-function gets one C call as its first statement. Each span also says which
+A span function f becomes f__st, and a new f calls it between two calls of
+the clock (stages.goose). Goose has no defer, so this covers every return path. A count
+function gets one such call as its first statement. Each span also says which
 document it works for. Never run it on the checkout.
 
 The optional arguments make functions slow, to check that the time shows up in
@@ -69,7 +69,7 @@ for plant in sys.argv[3:]:
 groups = dict(spec['stages'])
 SHARED = ('idle', 'garbage collection', 'memory trim')
 if len(spec['span']) + 1 > 128 or len(spec['count']) > 32:
-    sys.exit('Too many spans or counters for stages.c.')
+    sys.exit('Too many spans or counters for stages.goose.')
 
 for index, (file, name, stage, units, *mode) in enumerate(spec['span']):
     path, m, sig, ret, body = find(file, name)
@@ -124,6 +124,16 @@ extern fn ks_st_count(id: i64, n: i64);
 extern fn ks_st_glyphs() -> i64;
 extern fn ks_st_document(realm: i64, context: i64);
 extern fn ks_st_burn(us: i64);
+extern fn ks_st_begin(path: const u8[:]);
+// The factory's third argument is $TMPDIR/ks-engine-XXXXXX/engine.
+fn st_begin(socket: const u8[:]) {{
+    var n = socket.len;
+    for _ in 2 {{ while n > 0 && socket[n - 1] != '/' {{ n -= 1; }} if n > 0 {{ n -= 1; }} }}
+    var path: u8[>..] = [];
+    path.append(socket[..n]);
+    path.append("/ks-stages.bin");
+    ks_st_begin(path[..]);
+}}
 fn st_damage(es: const Es&) -> i64 {{
     var n: i64 = 0;
     for r in es.frame_damage {{ n += (r.end - r.x) * (r.bottom - r.y); }}
@@ -134,6 +144,13 @@ fn st_trim_memory() -> bool {{ ks_st_in({trim}, -1); let r = trim_memory(); ks_s
 if not re.search(r'^import os;', text, re.M):
     text = re.sub(r'^import ', 'import os;\nimport ', text, count=1, flags=re.M)
 texts[core] = text
+first('ks_engine', 'arg(2, sock_path);', 'st_begin(sock_path[..]);')
+# The module with the system calls gets the clock, and its fork gives the child a slot.
+host = src / 'ks_linux_host.goose'
+text, n = re.subn(r'^export fn ksl_fork\(\).*\n', '', load(host), flags=re.M)
+if n != 1:
+    sys.exit('ks_linux_host.goose: ksl_fork not found.')
+texts[host] = text + (Path(__file__).parent / 'stages.goose').read_text()
 for path, text in texts.items():
     path.write_text(text)
 print(f'{trim + 1} spans, {len(spec["count"])} counters')
