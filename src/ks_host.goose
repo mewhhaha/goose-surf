@@ -521,6 +521,7 @@ fn main() {
     host_clock(es);
     var used_snapshot = false;
     let ok = start_host(es, dir[..], recording, used_snapshot);
+    encoding_dir.append(dir[..]);
     flush_logs(es);
     if recording || !ok { return; }
     let dispatch, found = get(es, v_obj(es.global), atom(es, "dispatch"));
