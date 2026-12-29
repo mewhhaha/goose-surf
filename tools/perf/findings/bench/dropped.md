@@ -6,8 +6,8 @@ Goose Surf 1e64e64 against Chromium 159 (headless shell) on the same 4 CPUs, med
 | Task | README | Quiet | Chromium, quiet | Before |
 | --- | ---: | ---: | ---: | ---: |
 | script | 128.9 | 24.1 | 66.9 | 22.7 |
-| static | ? | 25.4 | 65.8 | 19.6 |
-| resize | ? | 26.6 | 82.7 | 20.5 |
+| static | 101.9 | 25.4 | 65.8 | 19.6 |
+| resize | 153.8 | 26.6 | 82.7 | 20.5 |
 | dom | 43.8 | 11.9 | 13.3 | 10.8 |
 | app | 63.6 | 11.3 | **10.6** | 11.5 |
 | compute | 40.5 | 8.6 | 10.4 | 10.6 |
@@ -36,7 +36,7 @@ The differences only show at larger sizes, which is what sizes.mjs and the findi
 
 ## Leads that did not hold up
 
-- The tasks the README table shows as lost: that is load, not the engine. Goose Surf ran at a load of 43.8 on a Ryzen 3800X, the
+- The tasks the README table shows as lost: almost certainly load, not the engine. Goose Surf ran at a load of 43.8 on a Ryzen 3800X, the
   stored Chromium numbers come from a 7800X3D at 13.4. With 11 busy loops on these 4 CPUs both browsers get about three times slower
   (dom 43 against 32 ms, app 33 against 27, compute 37 against 43, script 88 against 108). tools/update-benchmarks.py
   could refuse to compare runs whose machine or load differ, and print the CPU time it already has.
@@ -46,8 +46,9 @@ The differences only show at larger sizes, which is what sizes.mjs and the findi
 
 ## Real, but not worth a finding here
 
-- Moving and turned layers are drawn 3 to 5 ms slower than before (project_rgba, src/ks_paint.goose:6168, a quarter of all CPU time of
-  `cards`): the compiler makes no vector code. Reading its settings into local variables first gained nothing. Still 3 times faster than Chromium.
+- Captures of moving layers take 3 to 5 ms longer than before. About 2 ms is ks-serve (screenshot-host-bytes). Much of the rest is drawing turned layers
+  (project_rgba, src/ks_paint.goose:6168, a quarter of the browser's CPU time in `cards`), probably because the compiler makes no vector code. Reading its
+  settings into local variables first gained nothing. Still 3 times faster than Chromium.
 - `updates` in tasks.html: one row of 8,000 changes height, 2.8 ms against 2.0. The whole page is laid out again: css/small-change-full-layout.
 - Unpacking LZ4 eight bytes at a time: about 1 ms of a start.
 - Opening the endpoint takes 13.5 ms, 6.1 before: ks-serve starts its own JavaScript controller. A third of it is the system
