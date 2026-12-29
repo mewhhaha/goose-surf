@@ -61,6 +61,8 @@ const cases = {
   'a dialog comes and goes': [`${flex}<p>a</p><div><dialog id=t><p>a</p><p>b</p></dialog><p id=u>${text}</p></div>`, 't.showModal()', 't.lastChild.textContent="longer text"', 'u.textContent="b"', 'u.parentNode.before("c")', 't.close()', 't.show()', 't.close()'],
   'a popover comes and goes': [`${flex}<ol><li>a<li id=t popover>b<p>c</p></li><li id=u>d</ol>`, 't.showPopover()', 't.firstChild.data="e"', 'u.before(document.createElement("li"))', 't.hidePopover()', 't.remove()'],
   'text in a box out of the flow': [`${flex}<div style="position:fixed;right:0;top:9px"><p id=t>a</p><p>b</p></div><div style="position:relative">${flex}<div style="position:absolute;bottom:0"><p id=u>a</p><p>b</p></div></div>`, 't.textContent="longer text"', 'u.textContent="longer text"', 't.remove()'],
+  'a page that is scrolled': [`${flex}<p id=t>a</p>${`<p>${text}</p>`.repeat(40)}<button id=u>a</button>${flex.repeat(20)}`, 'scrollTo(0,300);t.style.height="90px"', 't.textContent="longer text"', 'u.before("b")', 'u.focus()', 't.after(u)', 'u.blur()'],
+  'a box that is scrolled': [`${flex}<div style="overflow:auto;height:90px"><p id=t>a</p>${`<p>${text}</p>`.repeat(9)}<p id=u>b</p></div>`, 't.parentNode.scrollTop=70;t.style.height="50px"', 'u.textContent="longer text"', 't.remove()'],
 };
 
 function tools() {
@@ -238,6 +240,15 @@ try {
     [time(i => t.textContent = 'text ' + i), time(i => i % 2 ? d.close() : d.showModal()), time(i => b.textContent = 'text ' + i), time(i => i % 2 ? u.hidePopover() : u.showPopover()), time(i => document.body.style.zoom = 1 + i % 2 / 10)];
   }`);
   for (const [name, ms] of Object.entries({'a fixed text': fixed, 'a dialog': modal, 'a text below a dialog': below, 'a popover': popover})) assert.ok(ms < whole / 2, `${name} takes ${ms.toFixed(1)} ms, the whole page ${whole.toFixed(1)}`);
+  // Nor when the page has been scrolled.
+  const far = await open(`<style>:focus{color:red}</style><div>${'<div tabindex=0 style="display:flex;padding:4px"><b>name</b><p>some text of a message</p></div>'.repeat(1500)}</div>`);
+  const [scrolled, focus, again] = await far.evaluate(`{
+    const l = document.querySelectorAll('[tabindex]');
+    const time = f => { const list = []; for (let i = 0; i < 9; i++) { const from = performance.now(); f(i); document.body.offsetHeight; list.push(performance.now() - from); } return list.sort((a, b) => a - b)[4]; };
+    scrollTo(0, 5000);
+    [time(i => l[300].lastChild.textContent = 'text ' + i), time(i => l[300 + i].focus({preventScroll: true})), time(i => document.body.style.zoom = 1 + i % 2 / 10)];
+  }`);
+  for (const [name, ms] of Object.entries({'a text': scrolled * 2, 'a focus': focus})) assert.ok(ms < again / 2, `${name} takes too long on a scrolled page: ${scrolled.toFixed(1)} and ${focus.toFixed(1)} ms, the whole page ${again.toFixed(1)}`);
   await browser.close();
   console.log(`ok: ${Object.keys(cases).length} cases and ${opt.pages} random pages; a text takes ${few.toFixed(1)} ms, a sheet ${sheet.toFixed(1)}, the whole page ${all.toFixed(1)}; a cell ${cell.toFixed(1)}, the whole table ${cells.toFixed(1)}`);
 } finally {

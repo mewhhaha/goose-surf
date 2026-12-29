@@ -256,9 +256,13 @@ fn mark_focus_change(es: Es&, old_f: i64, old_seen: bool, had_part: i64, new_f: 
     // In a field such text is only painted in another way.
     let old_field = old_f >= 0 && is_text_control(es, old_f);
     let new_field = new_f >= 0 && is_text_control(es, new_f);
-    if old_f != new_f && (es.anchors.len > 0 || es.snaps.len > 0 ||
-       (old_f >= 0 && !old_field && sel_writable(es, old_f)) || (new_f >= 0 && !new_field && sel_writable(es, new_f))) {
+    if old_f != new_f && ((old_f >= 0 && !old_field && sel_writable(es, old_f)) || (new_f >= 0 && !new_field && sel_writable(es, new_f))) {
         touch_shown(es);
+        return;
+    }
+    // The first two are seen to after the layout, whatever that keeps.
+    if old_f != new_f && (es.anchors.len > 0 || es.snaps.len > 0) {
+        touch_styles(es);
         return;
     }
     if !es.rule_stale && (sx_pseudo_dep & 1) == 0 && (es.has_gate_mask & 1) == 0 &&
