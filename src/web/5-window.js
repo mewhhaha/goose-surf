@@ -269,7 +269,17 @@ $.lowerDOM(domWatch, Document.prototype.createElement, Node.prototype.appendChil
   Object.getOwnPropertyDescriptor(Node.prototype, 'ownerDocument').get,
   Object.getOwnPropertyDescriptor(Element.prototype, 'attributes').get,
   Object.getOwnPropertyDescriptor(NamedNodeMap.prototype, 'length').get,
-  Object.getOwnPropertyDescriptor(DOMTokenList.prototype, 'length').get);
+  Object.getOwnPropertyDescriptor(DOMTokenList.prototype, 'length').get,
+  Object.getOwnPropertyDescriptor(Document.prototype, 'head').get,
+  Node.prototype.contains,
+  Object.getOwnPropertyDescriptor(Node.prototype, 'nodeValue').get,
+  Object.getOwnPropertyDescriptor(Node.prototype, 'textContent').get,
+  Element.prototype.matches,
+  Element.prototype.closest,
+  Object.getOwnPropertyDescriptor(Element.prototype, 'assignedSlot').get,
+  Object.getOwnPropertyDescriptor(Element.prototype, 'scrollTop').get,
+  Object.getOwnPropertyDescriptor(Element.prototype, 'scrollLeft').get,
+  Element.prototype.checkVisibility);
 const raf = new Map(), rafOff = new Set();
 let rafSeq = 0, presented = 1;
 // A positive number identifies a completed frame with a successor due.

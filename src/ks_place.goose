@@ -7789,6 +7789,40 @@ fn tab_stops(es: Es&, n: i64, whole: bool) -> Val, bool {
     el_set(es, result, 1, v_num(past as f64));
     return v_obj(result), true;
 }
+// How far an element is scrolled, in its own pixels: metrics (id 1453) without
+// what takes a walk through everything in the element.
+recursive fn scrolled_by(es: Es&, n: i64, down: bool) -> f64 {
+    peek_inside(es, n);
+    layout_ensure(es, false);
+    if es.placement_pending { layout_place(es); }
+    let st: i64 = es.nodes[n].style;
+    let z = if st < 0 { 1.0 } else { st_zoom(es, st) };
+    if n == scroll_node(es) { return (if down { es.doc_sy } else { es.doc_sx }) / z; }
+    let b = es.nodes[n].box;
+    if b < 0 || es.boxes[b].kind == BX_INLINE || es.realms[es.shown].layout_off { return 0.0; }
+    return (if down { nd_sy(es, n) } else { nd_sx(es, n) }) / z;
+}
+// checkVisibility of web/2-dom.js without options: 1 or 0, or -1 when what is
+// around the element depends on slots or pickers.
+recursive fn shows_boxes(es: Es&, n: i64) -> i64 {
+    if !node_connected(es, n) { return 0; }
+    style_now(es);
+    if locked_by(es, n, false) >= 0 { return 0; }
+    peek_inside(es, n);
+    let mark = es.rect_out.len;
+    node_rects(es, n);
+    let some = es.rect_out.len > mark;
+    es.rect_out.resize(mark);
+    if !some { return 0; }
+    var c = es.nodes[n].parent;
+    while c >= 0 && es.nodes[c].kind == NK_ELEMENT {
+        let st: i64 = es.nodes[c].style;
+        if st < 0 || nd_shadow(es, c) >= 0 || es.nodes[c].name == A_SELECT { return -1; }
+        if s_kw(es, st, X_CONTENT_VISIBILITY) == W_HIDDEN { return 0; }
+        c = es.nodes[c].parent;
+    }
+    return if c >= 0 && es.nodes[c].kind == NK_DOCUMENT { 1 } else { -1 };
+}
 recursive fn native_layout(es: Es&, id: i64, a0: Val, a1: Val, a2: Val) -> Val, bool {
     if id == 1618 {
         layout_update(es);

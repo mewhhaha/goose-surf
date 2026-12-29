@@ -207,6 +207,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/animation-frames.mjs
           KS_HOST=out/ks-serve timeout 60s node test/animation-frames.mjs
+      - &element_questions
+        name: Check what elements answer without their JavaScript on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/element-questions.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/element-questions.mjs
       - &startup
         name: Compare debugger target startup on both Goose hosts
         run: |
@@ -2373,6 +2380,7 @@ jobs:
       - *svg_layers
       - *attribute_places
       - *animation_frames
+      - *element_questions
       - *startup
       - *input_labels
       - *launchers
