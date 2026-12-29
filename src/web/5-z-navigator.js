@@ -676,17 +676,20 @@ tag(IdleDeadline, 'IdleDeadline');
 // 50 ms, which would only make pages that work in idle time slower.)
 let idleNext = 1, idleArmed = false, idleBusy = false, idleOver = 0;
 const idleWaiting = new Map(), IDLE_STATE = { owner: windowScheduler, signal: undefined, priority: 'background', from: null };
+// Someone who types isn't idle between two keys: after any input, what an idle
+// callback asks for waits until a frame's time has gone by without more.
+const inputRest = () => Math.max(0, 16 - $.inputAgo());
 // (Not while an idle callback runs: this timer would end its time.)
 const armIdle = () => {
   if (idleArmed || idleBusy || !idleWaiting.size) return;
   idleArmed = true;
   let first = Infinity;
   for (const wait of idleWaiting.values()) first = Math.min(first, wait.after);
-  setTimeout(runIdle, Math.max(1, Math.ceil(first - performance.now())));
+  setTimeout(runIdle, Math.max(1, Math.ceil(Math.max(first - performance.now(), inputRest()))));
 };
 const runIdle = () => {
   idleArmed = false;
-  for (const [id, wait] of idleWaiting) {
+  if (inputRest() === 0) for (const [id, wait] of idleWaiting) {
     if (wait.after > performance.now()) continue;
     if (performance.now() >= wait.until) idleCall(id, true);
     else if (idleRoom() > 0) idleCall(id, false);

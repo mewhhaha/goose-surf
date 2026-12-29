@@ -488,6 +488,7 @@ recursive fn handle(es: Es&, line: const u8[:], raw_body: const u8[:]) -> bool {
         } else {
             cdp_call(es, id, m, param(es, msg, "params"));
         }
+        if str_starts_ascii(es, m, "Input.") { es.input_ticks = page_ticks(es); }
     } else if str_eq_ascii(es, t, "fetched") {
         let burst = param_true(es, msg, "burst");
         hook2(es, "fetched", param(es, msg, "id"), param(es, msg, "r"));
