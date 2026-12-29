@@ -449,9 +449,13 @@ fn touch_control(es: Es&, n: i64, changed: i64, value: bool) {
     if name < 0 { return; }
     var c = node_next(es, es.doc, es.doc);
     while c >= 0 && !es.sd_full {
-        if is_el(es, c, A_INPUT_TAG) && input_type_is(es, c, "radio") {
+        if c != x && is_el(es, c, A_INPUT_TAG) && input_type_is(es, c, "radio") {
             let other = attr_get(es, c, A_NAME_ATTR);
-            if other >= 0 && str_eq(es, other, name) && sel_form_owner(es, c) == form { mark_control(es, c, 65536, 131072); }
+            if other >= 0 && str_eq(es, other, name) && sel_form_owner(es, c) == form {
+                mark_control(es, c, 65536, 131072);
+                // A group can span fieldsets. Each reflects its own members' validity.
+                if es.nodes[c].parent != p { mark_validity(es, form, es.nodes[c].parent); }
+            }
         }
         c = node_next(es, c, es.doc);
     }

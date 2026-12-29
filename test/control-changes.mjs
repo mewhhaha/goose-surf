@@ -90,6 +90,9 @@ try {
   await run('radio group', 'input:invalid + p {color: red}',
     '<form><input type=radio name=n title=a required><p title=p>p</p><div><input type=radio name=n title=b><p title=q>q</p></div><input type=radio name=m title=c required><p title=r>r</p></form>', 'red()', [
       ["$('b').checked = true", 'r'], ["$('b').checked = false", 'pqr'], ["$('a').click()", 'r'], ["$('c').name = 'n'", ''], ["$('a').type = 'text'", 'pqr']]);
+  await run('radio group across fieldsets', 'fieldset:invalid b {color: red}',
+    '<section><fieldset><input type=radio name=n required><b title=b>b</b></fieldset></section><div><input type=radio name=n title=x checked></div>', 'red()', [
+      ["$('x').checked = false", 'b'], ["$('x').checked = true", '']]);
   await run('siblings', ':checked + p, :checked ~ div b, :indeterminate + p, :placeholder-shown ~ u, :out-of-range + i, input:nth-child(1 of :checked) {color: red}',
     '<input type=checkbox title=a><p title=p>p</p><input title=t placeholder=x value=y><input type=number max=5 title=n><i title=i>i</i><u title=u>u</u><div><s><b title=b>b</b></s></div><input type=checkbox title=c>', 'red()', [
       ["$('a').checked = true", 'apb'], ["$('a').click()", ''], ["$('a').indeterminate = true", 'p'], ["$('t').value = ''", 'pu'], ["$('n').value = 9", 'piu'],
