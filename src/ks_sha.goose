@@ -4,6 +4,7 @@ import std;
 import binary;
 import base64;
 import json;
+import ks_json_parse;
 import ks_linux;
 import ks_asym_crypto;
 
@@ -604,8 +605,8 @@ fn crypto_op(req_json: const u8[:], out: u8[>..]&) -> bool {
     if req_json.len >= 2147483647 { return false; }
     var doc: json::Node[>..] = [];
     var decoded: u8[>..] = [];
-    let obj, err = json::parse(req_json, doc, decoded);
-    if err.len != 0 { return false; }
+    let obj, parsed = ks_json_parse(req_json, doc, decoded);
+    if !parsed { return false; }
     let method, ok = json::as_string(json::member(obj, "method"));
     if !ok { return false; }
     if method == "asymmetric" { return ks_asym_crypto::run(obj, out); }

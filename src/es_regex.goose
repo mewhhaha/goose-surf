@@ -48,7 +48,7 @@ const RB_GREEDY: i64 = 4; // a: repeat of one character to end one earlier; its 
 const RB_LAZY: i64 = 5;   // a: repeat of one character to end one later; its rounds are below
 const RB_LOOK: i64 = 6;   // a: lookaround that found nothing; what was around it is below
 
-const RE_CLASS_BITS: i64 = 7; // where a class keeps a bit for each ASCII character
+const RE_CLASS_BITS: i64 = 7; // where a class keeps a bit for each ASCII character, for re_mask
 
 const RQ_GREEDY: i64 = 1;
 const RQ_ONE: i64 = 2; // repeats one character, whose group may be a capture
@@ -1150,8 +1150,9 @@ fn re_compile(es: Es&, src: i64, flags: i64) -> i64 {
     re_fix_named(es, root, rp.names[..]);
     let names_start = re_list(es, rp.names[..]);
     var first = re_first_char(es, root);
-    if first < 0 { first = re_start_hint(es, root); }
+    // A unit search could land inside a pair. Use the code point path instead.
     if (flags & (RE_UNICODE | RE_VSETS)) != 0 && first >= 0xDC00 && first < 0xE000 { first = -1; }
+    if first < 0 { first = re_start_hint(es, root); }
     var lit_start: i64 = 0;
     var lit_len: i64 = 0;
     if rp.ncap == 1 && (flags & (RE_UNICODE | RE_VSETS | RE_ICASE)) == 0 && es.re_code[root] == RN_SEQ {
@@ -1214,31 +1215,39 @@ recursive fn re_fix_named(es: Es&, n: i64, names: const i64[:]) {
     if k == RN_REPEAT { re_fix_named(es, es.re_code[n + 4], names); return; }
     if k == RN_LOOK { re_fix_named(es, es.re_code[n + 3], names); return; }
 }
-// A mandatory first character is cheap to search for. For alternatives
-// and optional prefixes, record the union of possible ASCII starts. The
-// matcher still handles every non-ASCII candidate, including surrogate pairs.
+// A mandatory literal is stored directly. -1 means nullable or unknown,
+// -2 means only position zero, and smaller values point to a FIRST set
+// in re_code (two 64-bit ASCII masks and a possible non-ASCII start).
 const RE_AT_START: i64 = -2;
+// Fifth word after the two masks. 0 rules out non-ASCII, 1 permits it,
+// 2 also requires a non-ASCII second unit after any ASCII start.
+const RE_WIDE_PREFIX: i32 = 2;
 struct RHead {
-    bits: i64[4] = [0; 4],
-    any: bool = false,
+    bits: u64[2] = [0; 2],
+    non_ascii: bool = false,
+    unknown: bool = false,
     anchored: bool = false,
     consumes: bool = false,
-    loose: bool = false, // take what reads no character for empty
-    left: i64 = 256,
+    loose: bool = false, // take assertions for empty
+}
+
+fn re_mark(h: RHead&, c: i64) {
+    if c >= 128 { h.non_ascii = true; return; }
+    h.bits[c >> 6] |= (1 as u64) << ((c & 63) as u64);
 }
 
 // Return whether this prefix could match without consuming a character.
-// Bail out for backreferences and large expression trees, and for lookaround
-// and line ends unless the head is loose.
+// Visit all alternatives, but only the nullable prefix and first required
+// term of each sequence. Backreferences disable skipping, and so do
+// assertions unless the head is loose.
 recursive fn re_head(es: const Es&, nd: i64, h: RHead&) -> bool {
-    if h.any || h.left <= 0 { h.any = true; return false; }
-    h.left -= 1;
     let kind = es.re_code[nd];
-    if kind == RN_EMPTY || kind == RN_WORDB || kind == RN_NWORDB { return true; }
-    if h.loose && (kind == RN_BOL || kind == RN_EOL || kind == RN_LOOK) { return true; }
+    if kind == RN_EMPTY { return true; }
+    if h.loose && (kind == RN_BOL || kind == RN_EOL || kind == RN_WORDB || kind == RN_NWORDB || kind == RN_LOOK) { return true; }
     if kind == RN_BOL && (es.re_code[nd + 4] & RE_MULTI) == 0 { h.anchored = true; return false; }
     if kind == RN_GROUP { return re_head(es, es.re_code[nd + 2], h); }
     if kind == RN_REPEAT {
+        if es.re_code[nd + 2] == 0 { return true; }
         let empty = re_head(es, es.re_code[nd + 4], h);
         return empty || es.re_code[nd + 1] == 0;
     }
@@ -1247,47 +1256,96 @@ recursive fn re_head(es: const Es&, nd: i64, h: RHead&) -> bool {
         var empty = false;
         for i in es.re_code[nd + 2] {
             let zero = re_head(es, es.re_code[l + i], h);
-            if h.any || (kind == RN_SEQ && !zero) { return false; }
+            if h.unknown || (kind == RN_SEQ && !zero) { return false; }
             if zero { empty = true; }
         }
         return empty || kind == RN_SEQ;
     }
+    let flags = es.re_code[nd + 4];
+    let icase = (flags & RE_ICASE) != 0;
+    let unicode = (flags & (RE_UNICODE | RE_VSETS)) != 0;
     if kind == RN_CHAR {
         let x = es.re_code[nd + 1];
         h.consumes = true;
-        if x < 128 { h.bits[x >> 5] |= 1 << (x & 31); }
-        if (es.re_code[nd + 4] & RE_ICASE) != 0 {
-            let unicode = (es.re_code[nd + 4] & (RE_UNICODE | RE_VSETS)) != 0;
-            let c = if unicode && x == 0x17f { 115 } else if unicode && x == 0x212a { 107 } else { lower_unit(x) };
-            if c >= 97 && c <= 122 {
-                h.bits[c >> 5] |= 1 << (c & 31);
-                h.bits[(c - 32) >> 5] |= 1 << (c & 31);
-            }
+        re_mark(h, x);
+        if icase && unicode {
+            var c = fold_next(x);
+            while c != x { re_mark(h, c); c = fold_next(c); }
+        } else if icase && x < 128 {
+            re_mark(h, lower_unit(x));
+            re_mark(h, upper_unit(x));
         }
         return false;
     }
     if kind == RN_CLASS {
         h.consumes = true;
-        for i in 4 { h.bits[i] |= es.re_code[nd + RE_CLASS_BITS + i]; }
+        let st = es.re_code[nd + 1];
+        let n = es.re_code[nd + 2];
+        let negated = es.re_code[nd + 3] != 0;
+        if negated || (n > 0 && es.re_code[st + 2 * n - 1] >= 128) || (unicode && icase) {
+            h.non_ascii = true;
+        }
+        for i in 2 { h.bits[i] |= re_mask(es, nd + RE_CLASS_BITS + i * 2); }
         return false;
     }
-    h.any = true;
+    if kind == RN_ANY {
+        h.consumes = true;
+        h.non_ascii = true;
+        for c in 128 {
+            if (flags & RE_DOTALL) != 0 || !re_is_lt(c) { re_mark(h, c); }
+        }
+        return false;
+    }
+    h.unknown = true;
     return false;
+}
+
+// Some alternatives start with punctuation or a digit only as part of a
+// longer Unicode sequence. Prove that every arm needs a non-ASCII unit
+// either first or immediately after a single ASCII character.
+fn re_needs_non_ascii(es: const Es&, root: i64) -> bool {
+    if es.re_code[root] != RN_ALT { return false; }
+    let arms = es.re_code[root + 1];
+    for i in es.re_code[root + 2] {
+        let arm = es.re_code[arms + i];
+        var head = RHead {};
+        if re_head(es, arm, head) || head.unknown || head.anchored { return false; }
+        if (head.bits[0] | head.bits[1]) == 0 { continue; }
+        if es.re_code[arm] != RN_SEQ { return false; }
+        let items = es.re_code[arm + 1];
+        if !re_is_single(es, es.re_code[items]) { return false; }
+        var tail = RHead {};
+        var empty = true;
+        for j in 1..es.re_code[arm + 2] {
+            empty = re_head(es, es.re_code[items + j], tail);
+            if !empty { break; }
+        }
+        if empty || tail.unknown || tail.anchored || (tail.bits[0] | tail.bits[1]) != 0 { return false; }
+    }
+    return true;
 }
 
 fn re_start_hint(es: Es&, root: i64) -> i64 {
     var head = RHead {};
-    let empty = re_head(es, root, head);
-    if !empty && !head.any && head.anchored && !head.consumes { return RE_AT_START; }
-    if empty || head.any || head.anchored {
-        // Without what only looks around, the set has the same characters or
-        // more, so no start is missed.
+    let can_match_empty = re_head(es, root, head);
+    if !can_match_empty && !head.unknown && head.anchored && !head.consumes { return RE_AT_START; }
+    if can_match_empty || head.unknown || head.anchored {
+        // Without the assertions the set has the same characters or more, so
+        // no start is missed.
         head = RHead { loose: true };
-        if re_head(es, root, head) || head.any { return -1; }
+        if re_head(es, root, head) || head.unknown { return -1; }
     }
     if !head.consumes { return -1; }
     let at = es.re_code.len;
-    for bits in head.bits { es.re_code.push(bits as! i32); }
+    for bits in head.bits {
+        es.re_code.push(bits as! i32);
+        es.re_code.push((bits >> 32) as! i32);
+    }
+    var mode = head.non_ascii as i32;
+    if head.non_ascii && (head.bits[0] | head.bits[1]) != 0 && re_needs_non_ascii(es, root) {
+        mode = RE_WIDE_PREFIX;
+    }
+    es.re_code.push(mode);
     return -3 - at;
 }
 
@@ -1328,6 +1386,8 @@ fn fold_next(c: i64) -> i64 {
     return c;
 }
 fn re_equiv(a: i64, b: i64, unicode: bool) -> bool {
+    // Legacy Canonicalize never folds a non-ASCII unit into ASCII.
+    if !unicode && (a < 128) != (b < 128) { return false; }
     if !unicode || (a < 128 && b < 128) { return lower_unit(a) == lower_unit(b); }
     var cp = a;
     loop {
@@ -1369,7 +1429,8 @@ fn re_class_search(es: const Es&, nd: i64, c: i64) -> bool {
         } else {
             let l = lower_unit(c);
             let u = upper_unit(c);
-            hit = (l != c && re_in_ranges(es, st, n, l)) || (u != c && re_in_ranges(es, st, n, u));
+            hit = (l != c && (c < 128 || l >= 128) && re_in_ranges(es, st, n, l)) ||
+                (u != c && (c < 128 || u >= 128) && re_in_ranges(es, st, n, u));
         }
     }
     if es.re_code[nd + 3] != 0 { return !hit; }
@@ -1839,6 +1900,61 @@ fn re_run(es: Es&, root: i64, start: i64) -> i64 {
 
 fn re_no_room(es: Es&) -> bool { return throw_range(es, "Maximum call stack size exceeded"); }
 
+fn re_mask(es: const Es&, at: i64) -> u64 {
+    return (es.re_code[at] as! u32) | ((es.re_code[at + 1] as! u64) << 32);
+}
+
+inline fn re_ascii(lo: u64, hi: u64, c: i64) -> bool {
+    var bits = lo;
+    if c >= 64 { bits = hi; }
+    return ((bits >> ((c & 63) as u64)) & 1) != 0;
+}
+
+fn re_find_unit(units: const u16[:], from: i64, c: i64) -> i64 {
+    var p = from;
+    while p + 4 <= units.len {
+        if units[p] == c || units[p + 1] == c || units[p + 2] == c || units[p + 3] == c { break; }
+        p += 4;
+    }
+    while p < units.len && units[p] != c { p += 1; }
+    return p;
+}
+
+// A rejected ASCII unit is always a whole code point. When non-ASCII
+// cannot match either, skipping both halves of a pair is safe too.
+fn re_skip(es: const Es&, from: i64, first: i64, lo: u64, hi: u64, mode: i32) -> i64 {
+    let base = es.re_s_start;
+    let end = base + es.re_s_len;
+    var p = base + from;
+    if first >= 0 {
+        return re_find_unit(es.units[base..end], from, first);
+    } else if (lo | hi) == 0 || mode == RE_WIDE_PREFIX {
+        if mode == 0 { return es.re_s_len; }
+        while p + 4 <= end {
+            if (es.units[p] | es.units[p + 1] | es.units[p + 2] | es.units[p + 3]) >= 128 { break; }
+            p += 4;
+        }
+        while p < end && es.units[p] < 128 { p += 1; }
+        // The last ASCII unit before this boundary may start the match.
+        if mode == RE_WIDE_PREFIX && p < end && p > base + from && re_ascii(lo, hi, es.units[p - 1]) { p -= 1; }
+    } else if hi == 0 && mode != 0 {
+        while p < end {
+            let c = es.units[p];
+            if c >= 128 || (c < 64 && ((lo >> (c as u64)) & 1) != 0) { break; }
+            p += 1;
+        }
+    } else {
+        while p < end {
+            let c = es.units[p];
+            if c >= 128 {
+                if mode != 0 { break; }
+            } else if re_ascii(lo, hi, c) { break; }
+            p += 1;
+        }
+    }
+    return p - base;
+}
+
 // Run program on string s from index `from`. Returns match start or -1; captures in es.re_caps.
 fn re_exec_at(es: Es&, prog: i64, s: i64, from: i64, sticky: bool) -> i64 {
     let base = prog * RP_STRIDE;
@@ -1887,7 +2003,7 @@ fn re_exec_at(es: Es&, prog: i64, s: i64, from: i64, sticky: bool) -> i64 {
             return st;
         }
         while st <= lim {
-            while st <= lim && (es.units[u0 + st] as i64) != c0 { st += 1; }
+            st = re_find_unit(es.units[u0..u0 + lim + 1], st, c0);
             if st > lim { return -1; }
             var matched = true;
             for k in 1..lit_len {
@@ -1902,91 +2018,60 @@ fn re_exec_at(es: Es&, prog: i64, s: i64, from: i64, sticky: bool) -> i64 {
         }
         return -1;
     }
+    var lo: u64 = 0;
+    var hi: u64 = 0;
+    var mode: i32 = 0;
+    if first < RE_AT_START {
+        let mask = -3 - first;
+        lo = re_mask(es, mask);
+        hi = re_mask(es, mask + 2);
+        mode = es.re_code[mask + 4];
+    }
+    let skip = !sticky && (first >= 0 || first < RE_AT_START);
     if ncap == 1 && (es.re_flags & (RE_UNICODE | RE_VSETS)) == 0 {
         let rk = es.re_code[root];
-        if rk == RN_CHAR || rk == RN_CLASS {
-            if rk == RN_CHAR && (es.re_flags & RE_ICASE) == 0 && first >= 0 && !sticky {
-                let u0 = es.re_s_start;
-                while st < es.re_s_len && (es.units[u0 + st] as i64) != first { st += 1; }
-                if st >= es.re_s_len { return -1; }
-                es.re_caps[0] = st;
-                es.re_caps[1] = st + 1;
-                return st;
-            }
+        var atom: i64 = root;
+        var least: i64 = 1;
+        var most: i64 = 1;
+        if rk == RN_REPEAT && (es.re_code[root + 3] & (RQ_GREEDY | RQ_ONE)) == (RQ_GREEDY | RQ_ONE) {
+            least = es.re_code[root + 1];
+            most = es.re_code[root + 2];
+            atom = es.re_code[root + 4];
+        }
+        // For a single character the mask is exact on ASCII. Reuse it for
+        // every unit in a greedy run, including failed short runs of spaces.
+        if least > 0 && (atom != root || rk == RN_CHAR || rk == RN_CLASS || rk == RN_ANY) {
             while st < es.re_s_len {
-                if first < RE_AT_START && !sticky {
-                    let mask = -3 - first;
-                    while st < es.re_s_len {
-                        let c = re_unit(es, st);
-                        if c >= 128 || (es.re_code[mask + (c >> 5)] & (1 << (c & 31))) != 0 { break; }
-                        st += 1;
-                    }
-                    if st >= es.re_s_len { return -1; }
-                } else if first >= 0 && !sticky {
-                    while st < es.re_s_len && re_unit(es, st) != first { st += 1; }
+                if skip {
+                    st = re_skip(es, st, first, lo, hi, mode);
                     if st >= es.re_s_len { return -1; }
                 }
-                if re_single(es, root, st) >= 0 {
+                var p = st;
+                while p < es.re_s_len && (most < 0 || p - st < most) {
+                    let c = re_unit(es, p);
+                    if first >= 0 {
+                        if c != first { break; }
+                    } else if c < 128 && first < RE_AT_START {
+                        if !re_ascii(lo, hi, c) { break; }
+                    } else if re_single(es, atom, p) < 0 { break; }
+                    p += 1;
+                }
+                if p - st >= least {
                     es.re_caps[0] = st;
-                    es.re_caps[1] = st + 1;
+                    es.re_caps[1] = p;
                     return st;
                 }
                 if sticky { return -1; }
-                st += 1;
+                st = p + 1; // p failed the same atom
             }
             return -1;
-        }
-        if rk == RN_REPEAT {
-            let rmin = es.re_code[root + 1];
-            let rmax = es.re_code[root + 2];
-            let rgreedy = (es.re_code[root + 3] & RQ_GREEDY) != 0;
-            let rchild = es.re_code[root + 4];
-            if rmin >= 1 && rgreedy && re_is_single(es, rchild) {
-                while st < es.re_s_len {
-                    if first < RE_AT_START && !sticky {
-                        let mask = -3 - first;
-                        while st < es.re_s_len {
-                            let c = re_unit(es, st);
-                            if c >= 128 || (es.re_code[mask + (c >> 5)] & (1 << (c & 31))) != 0 { break; }
-                            st += 1;
-                        }
-                        if st >= es.re_s_len { return -1; }
-                    } else if first >= 0 && !sticky {
-                        while st < es.re_s_len && re_unit(es, st) != first { st += 1; }
-                        if st >= es.re_s_len { return -1; }
-                    }
-                    var p = st;
-                    var n: i64 = 0;
-                    while p < es.re_s_len && (rmax < 0 || n < rmax) && re_single(es, rchild, p) >= 0 {
-                        p += 1;
-                        n += 1;
-                    }
-                    if n >= rmin {
-                        es.re_caps[0] = st;
-                        es.re_caps[1] = p;
-                        return st;
-                    }
-                    if sticky { return -1; }
-                    st = if n > 0 { p } else { st + 1 };
-                }
-                return -1;
-            }
         }
     }
     es.re_step_limit = RE_STEP_LIMIT + RE_STEPS_PER_UNIT * (es.re_s_len - st);
     var caps_dirty = true;
     while st <= es.re_s_len {
-        if first < RE_AT_START && !sticky {
-            let mask = -3 - first;
-            while st < es.re_s_len {
-                let c = re_unit(es, st);
-                if c >= 128 || (es.re_code[mask + (c >> 5)] & (1 << (c & 31))) != 0 { break; }
-                st += 1;
-            }
-            if st >= es.re_s_len { return -1; }
-        }
-        if first >= 0 && !sticky {
-            while st < es.re_s_len && re_unit(es, st) != first { st += 1; }
+        if skip {
+            st = re_skip(es, st, first, lo, hi, mode);
             if st >= es.re_s_len { return -1; }
         }
         if caps_dirty {
@@ -2893,19 +2978,25 @@ fn regexp_source_escaped(es: Es&, src: i64) -> i64 {
     let n = es.strs[src].len;
     if n == 0 { return atom(es, "(?:)"); }
     var need = false;
-    for i in n { let c = unit_at(es, src, i); if c == 47 || c == 10 || c == 13 { need = true; } }
+    for i in n { let c = unit_at(es, src, i); if c == 47 || re_is_lt(c) { need = true; } }
     if !need { return src; }
     var out: u16[>..] = [];
     var in_class = false;
     var i: i64 = 0;
     while i < n {
-        let c = unit_at(es, src, i);
-        if c == 92 && i + 1 < n { out.push(92); out.push(es.units[es.strs[src].start + i + 1]); i += 2; continue; }
+        var c = unit_at(es, src, i);
+        if c == 92 && i + 1 < n {
+            i += 1;
+            c = unit_at(es, src, i);
+            if !re_is_lt(c) { out.push(92); out.push(c as! u16); i += 1; continue; }
+        }
         if c == 91 { in_class = true; }
         if c == 93 { in_class = false; }
         if c == 47 && !in_class { out.push(92); out.push(47); }
         else if c == 10 { push_ascii(out, "\\n"); }
         else if c == 13 { push_ascii(out, "\\r"); }
+        else if c == 0x2028 { push_ascii(out, "\\u2028"); }
+        else if c == 0x2029 { push_ascii(out, "\\u2029"); }
         else { out.push(c as! u16); }
         i += 1;
     }
