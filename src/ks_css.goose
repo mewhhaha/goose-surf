@@ -6940,6 +6940,13 @@ fn cvar_skippable_for_children(es: const Es&, nm: i64) -> bool {
            str_eq_ascii(es, nm, "scale") || str_eq_ascii(es, nm, "caret-color") ||
            str_eq_ascii(es, nm, "animation");
 }
+// Do the styles of children go by this property of their parent?
+fn prop_for_children(es: const Es&, p: i64) -> bool {
+    return es.css_inh[p] || p == X_DISPLAY || p == X_ZOOM || p == X_POSITION || p == X_FLOAT ||
+        p == X_OVERFLOW_X || p == X_OVERFLOW_Y || p == X_CONTENT_VISIBILITY || p == X_CONTAIN || p == X_JUSTIFY_ITEMS ||
+        p == X_CONTAINER_TYPE || p == X_CONTAINER_NAME ||
+        p == X_TEXT_DECORATION_LINE || p == X_TEXT_DECORATION_COLOR || p == X_TEXT_DECORATION_STYLE;
+}
 fn styles_anim_self_only(es: const Es&, old: i64, nst: i64) -> bool {
     if old == nst { return true; }
     if old < 0 || nst < 0 { return false; }
@@ -6970,10 +6977,7 @@ fn styles_anim_self_only(es: const Es&, old: i64, nst: i64) -> bool {
     if a.values == b.values { return true; }
     let any_inh = (es.inh_used0 | es.inh_used1 | es.inh_used2 | es.inh_used3) != 0;
     for p in NX {
-        if !es.css_inh[p] && p != X_DISPLAY && p != X_ZOOM && p != X_POSITION && p != X_FLOAT &&
-           p != X_OVERFLOW_X && p != X_OVERFLOW_Y && p != X_CONTENT_VISIBILITY && p != X_CONTAIN && p != X_JUSTIFY_ITEMS &&
-           p != X_CONTAINER_TYPE && p != X_CONTAINER_NAME &&
-           p != X_TEXT_DECORATION_LINE && p != X_TEXT_DECORATION_COLOR && p != X_TEXT_DECORATION_STYLE &&
+        if !prop_for_children(es, p) &&
            (!any_inh || !prop_explicitly_inherited(es, p)) { continue; }
         let x = es.cvals[a.values + p];
         let y = es.cvals[b.values + p];
@@ -8094,6 +8098,7 @@ var sib_anc_tag: u64[4] = [0; 4];
 var sib_anc_cls: u64[4] = [0; 4];
 var sib_anc_attr: u64[4] = [0; 4];
 var sx_has_in_anc: bool = false;
+var sx_rule: i64 = -1; // the rule whose selector is looked at
 var sx_has_seen: bool = false;
 var has_in_bare: bool = false; // is there a :has() rule for ::before or ::after?
 var has_asked_late: bool = false; // may layout ask a :has(), after the pass over the styles?
@@ -8256,7 +8261,11 @@ recursive fn sel_record_dep_ex(es: Es&, c: i64, in_anc: bool, in_sib: bool, el_g
         for k in nsim {
             let sat = simples + k * 5;
             let sk = es.sel[sat];
-            if sk == SK_HAS { sx_has_seen = true; if anc { sx_has_in_anc = true; } }
+            if sk == SK_HAS {
+                sx_has_seen = true;
+                if anc { sx_has_in_anc = true; }
+                else if !in_has && sx_rule >= 0 { es.has_own.push(HasOwn { list: es.sel[sat + 1], rule: sx_rule }); }
+            }
             if sk == SK_PSEUDO {
                 let ps = es.sel[sat + 1];
                 if anc && ps == PS_EMPTY { sx_empty_in_anc = true; }
@@ -8602,6 +8611,7 @@ fn css_index(es: Es&) {
     sx_has_in_anc = false;
     has_asked_late = false;
     has_in_bare = false;
+    es.has_own.clear();
     sx_empty_in_anc = false;
     sx_pseudo_dep = 0;
     for pi in 3 {
@@ -8645,7 +8655,9 @@ fn css_index(es: Es&) {
         if ar.origin > 0 && r.pe >= 0 && has_ascii_end(es, r.pe, "marker") && !has_ascii_end(es, r.pe, "scroll-marker") { es.any_marker = true; }
         if ar.origin > 0 && r.pe >= 0 && has_ascii_end(es, r.pe, "placeholder") { es.any_placeholder = true; }
         sx_has_seen = false;
+        sx_rule = ar.rule;
         sel_record_dep(es, r.sel, false, false);
+        sx_rule = -1;
         if sx_has_seen && r.pe >= 0 {
             if r.pe == W_BEFORE || r.pe == W_AFTER { has_in_bare = true; } else { has_asked_late = true; }
         }

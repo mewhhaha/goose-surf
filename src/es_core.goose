@@ -629,6 +629,7 @@ struct CounterStyle {
     prefix: CounterSym, suffix: CounterSym, fall: i64 = -1, fall_root: i64 = -1,
 }
 struct CssRule { sel: i32, spec: i32, pe: i32, d0: i32, dn: i32, media: i32, layer: i32, cont: i32 = -1, scope: i32 = -1, need: i64 = 0 }
+struct HasOwn { list: i64, rule: i64 }
 struct CssLazyBody { text: i32, base: i32, lo: i32, hi: i32, d0: i32 = -1, dn: i32 = 0, quirks: bool = false }
 // The condition of an @container rule, and the one it is in.
 struct CssCont { text: i64, up: i64 }
@@ -1641,6 +1642,7 @@ root struct Es {
     has_lists: i64[>..] = [],      // the lists of those
     has_list_seen: dictionary<i64, bool> = dictionary<i64, bool> {},
     has_keys: i64[>..] = [],       // the keys of those
+    has_own: HasOwn[>..] = [],     // the rules for elements that :has() is said of
     has_due: i64[>..] = [],        // the elements to ask it of again
     has_due_all: bool = false,     // ask it of all that it was asked of
     has_bare: bool = false,        // a script asked for a ::before or ::after that isn't there, outside of a pass

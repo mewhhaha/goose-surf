@@ -667,22 +667,39 @@ fn has_ask_again(es: Es&) {
         for i in es.has_keys.len {
             if es.sd_full { break; }
             let n = es.has_keys[i] >> 32;
-            if es.nodes[n].kind == NK_ELEMENT && has_said_other(es, es.has_keys[i]) { has_mark(es, n); }
+            if es.nodes[n].kind == NK_ELEMENT && has_said_other(es, es.has_keys[i]) { has_mark(es, n, es.has_keys[i] & 0xffffffff); }
         }
     } else {
         for i in es.has_due.len {
             let n = es.has_due[i];
-            if es.nodes[n].kind == NK_ELEMENT && (has_asked_late || es.has_bare || es.doc_quirks || has_changed(es, n)) { has_mark(es, n); }
+            if es.nodes[n].kind == NK_ELEMENT {
+                let l = has_changed(es, n);
+                if l >= 0 || has_asked_late || es.has_bare || es.doc_quirks { has_mark(es, n, l); }
+            }
             if es.sd_full { break; }
         }
     }
     has_due_clear(es);
 }
-fn has_mark(es: Es&, n: i64) {
-    if !sx_has_in_anc { style_mark_anim(es, n); }
-    else if holds_most(es, n) { es.sd_full = true; return; }
-    else { style_mark(es, n); }
+// Element n has another style: the :has() with list l says something else of it.
+fn has_mark(es: Es&, n: i64, l: i64) {
+    if (sx_has_in_anc || has_passes_on(es, n, l)) && holds_most(es, n) { es.sd_full = true; return; }
+    if sx_has_in_anc { style_mark(es, n); } else { style_mark_anim(es, n); }
     style_siblings(es, n);
+}
+// Do the rules that this has a say in set what children inherit?
+fn has_passes_on(es: Es&, n: i64, l: i64) -> bool {
+    for i in es.has_own.len {
+        let own = es.has_own[i];
+        if own.list != l && !has_said_other(es, (n << 32) | own.list) { continue; }
+        css_rule_ready(es, own.rule);
+        let r = es.rules[own.rule];
+        for k in r.dn {
+            let p = es.decls[r.d0 + k].prop as i64;
+            if p < 0 && p != -4 || p >= 0 && prop_for_children(es, p) { return true; }
+        }
+    }
+    return false;
 }
 // Is most of a large page in element n? A full pass is faster than a partial
 // one over that much, since only a full one shares styles between elements.

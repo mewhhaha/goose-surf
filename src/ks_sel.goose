@@ -2488,9 +2488,10 @@ recursive fn has_kept(es: Es&, n: i64, l: i64, scope: i64) -> bool {
 fn has_told_scope(told: i64) -> i64 { return ((told >> 2) & 0xffffffff) - 1; }
 // Would a :has() now say something else of element n than it last did? One that
 // wasn't asked of n had no part in how anything looks.
-fn has_changed(es: Es&, n: i64) -> bool {
-    for i in es.has_lists.len { if has_said_other(es, (n << 32) | es.has_lists[i]) { return true; } }
-    return false;
+// Returns the list of that :has(), or -1.
+fn has_changed(es: Es&, n: i64) -> i64 {
+    for i in es.has_lists.len { if has_said_other(es, (n << 32) | es.has_lists[i]) { return es.has_lists[i]; } }
+    return -1;
 }
 fn has_said_other(es: Es&, key: i64) -> bool {
     let told = dict_or(es.has_told, key, 0);
