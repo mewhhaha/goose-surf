@@ -5296,7 +5296,7 @@ fn discard_author_sheets(es: Es&) {
 fn style_update(es: Es&) {
     if es.style_ver == es.dom_ver { return; }
     es.has_pass = es.sx_has > 0;
-    es.nth_keep = es.sx_nth_of;
+    es.nth_keep = true;
     let from = page_ticks(es);
     style_all(es);
     es.style_spent += page_ticks(es) - from;
