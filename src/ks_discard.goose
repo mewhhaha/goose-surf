@@ -9,6 +9,7 @@ extern fn ksl_forget(first: i32&, size: i64) -> i64;
 extern fn ksl_forget_i64(first: i64&, size: i64) -> i64;
 extern fn ksl_forget_u64(first: u64&, size: i64) -> i64;
 extern fn ksl_forget_f64(first: f64&, size: i64) -> i64;
+extern fn ksl_forget_u32(first: u32&, size: i64) -> i64;
 extern fn ksl_forget_u16(first: u16&, size: i64) -> i64;
 extern fn ksl_forget_u8(first: u8&, size: i64) -> i64;
 
@@ -75,6 +76,12 @@ fn give_back(es: Es&) {
     es.ipix.push(0);
     let _ = ksl_forget_u8(es.ipix[es.ipix.len - 1], room_past(es.ipix.len, 1));
     es.ipix.pop();
+    es.bigs.push(Big {});
+    let _ = ksl_forget_u64(es.bigs[es.bigs.len - 1].mag, room_past(es.bigs.len, 16));
+    es.bigs.pop();
+    es.big_limbs.push(0);
+    let _ = ksl_forget_u32(es.big_limbs[es.big_limbs.len - 1], room_past(es.big_limbs.len, 4));
+    es.big_limbs.pop();
     // Style and layout
     es.styles.push(Style { node: -1, parent: -1 });
     let _ = ksl_forget(es.styles[es.styles.len - 1].node, room_past(es.styles.len, 256));
