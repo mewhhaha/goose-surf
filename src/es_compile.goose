@@ -366,7 +366,7 @@ fn cs_reset(c: Cs&, relocatable: bool) {
 }
 
 fn cs_release(c: Cs&) {
-    if c.code.len > 16384 || c.binds.len > 2048 || c.bind_map.count > 1024 || c.num_consts.count > 1024 {
+    if c.code.len > 131072 || c.binds.len > 32768 || c.bind_map.count > 16384 || c.num_consts.count > 16384 {
         c.hidden = [];
         c.jstack = [];
         c.scopes = [];
