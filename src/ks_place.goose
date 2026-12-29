@@ -3445,7 +3445,7 @@ recursive fn position_box(es: Es&, c: i64, kcb: i64, cst: i64, base_anchor: i64,
     var def_ab = base_anchor;
     if values.anchor >= 0 {
         let pa = atom(es, "position-anchor");
-        es.cvars.push(CssVar { name: pa as i32, val: values.anchor as i32, next: old_vars, scope: opt.scope as i32 });
+        css_var_add(es, CssVar { name: pa as i32, val: values.anchor as i32, next: old_vars, scope: opt.scope as i32 });
         es.styles[st].vars = mark as i32;
         let name, scope = anchor_default_name(es, st);
         def_ab = anchor_find_box(es, c, name, scope, kcb);
@@ -3499,7 +3499,7 @@ recursive fn position_box(es: Es&, c: i64, kcb: i64, cst: i64, base_anchor: i64,
         // or layout. Never install dimensions on a measured candidate.
         if values.anchor >= 0 {
             es.styles[st].vars = old_vars;
-            if es.cvars.len == mark + 1 { es.cvars.resize(mark); }
+            if es.cvars.len == mark + 1 { css_vars_cut(es, mark); }
         }
         return Rect { x: x0 + l, y: y0 + t, w: cw - l - r, h: ch - t - d }, false, false, false;
     }
@@ -3793,7 +3793,7 @@ recursive fn position_box(es: Es&, c: i64, kcb: i64, cst: i64, base_anchor: i64,
     es.anchoring.over = !fit;
     if values.anchor >= 0 {
         es.styles[st].vars = old_vars;
-        if es.cvars.len == mark + 1 { es.cvars.resize(mark); }
+        if es.cvars.len == mark + 1 { css_vars_cut(es, mark); }
     }
     return Rect { x: nx, y: ny, w: w, h: h }, fit, !la || !ra, !ta || !ba;
 }
@@ -7330,27 +7330,29 @@ fn has_ascii_end(es: const Es&, s: i64, t: const u8[:]) -> bool {
     return true;
 }
 
-// The text of the first entry of a name in a chain, or -1.
-fn kept_first(vs: const CssVar[:], v0: i64, x: i64) -> i64 {
+// The text of the first entry of a name in a chain, or -1. With `all` it can
+// be a custom property without a type.
+fn kept_first(vs: const CssVar[:], v0: i64, x: i64, all: bool) -> i64 {
     var v = v0;
     while v >= 0 {
         if vs[v].name == x { return vs[v].val; }
-        v = vs[v].next;
+        v = if all { vs[v].next } else { vs[v].kept };
     }
     return -1;
 }
+// Properties that have a type now can have had none when motion was last asked.
+fn told_untyped(es: const Es&) -> bool { return !es.told_same_arena && es.regs.len > 0; }
 // The names in a chain that aren't custom properties go on es.kept_seen.
 // Custom properties without a type count only when `free`: they change
 // halfway, and only where transition-behavior allows that.
 fn kept_names(es: Es&, v0: i64, told: bool, free: bool) {
+    let all = free || told && told_untyped(es);
     var v = v0;
     while v >= 0 {
         var c = CssVar { name: 0, val: 0, next: 0 };
         if told { c = es.told_vars[v]; } else { c = es.cvars[v]; }
-        v = c.next;
-        if c.name < 0 { continue; }
-        let s = es.strs[c.name];
-        if !free && s.len > 1 && es.units[s.start] as i64 == '-' && es.units[s.start + 1] as i64 == '-' && dict_or(es.reg_at, c.name, -1) < 0 { continue; }
+        v = if all { c.next } else { c.kept };
+        if c.name < 0 || !free && css_untyped(es, c.name) { continue; }
         var had = false;
         for x in es.kept_seen { if x == c.name { had = true; } }
         if !had { es.kept_seen.push(c.name); }
@@ -7368,8 +7370,9 @@ fn kept_above(es: Es&, n: i64, x: i64) -> bool {
         if a == -2 { a = es.told_styles[told].vars; }
         var b = es.styles[st].plain_vars;
         if b == -2 { b = es.styles[st].vars; }
-        let was = kept_first(es.told_vars[..], a, x);
-        let now = kept_first(es.cvars[..], b, x);
+        let free = css_untyped(es, x);
+        let was = kept_first(es.told_vars[..], a, x, free || told_untyped(es));
+        let now = kept_first(es.cvars[..], b, x, free);
         if was < 0 || now < 0 { return was != now; }
         if !str_eq(es, was, now) { return true; }
         if !str_eq_ascii(es, now, "inherit") { return false; }
@@ -7401,9 +7404,9 @@ fn kept_moved(es: Es&, key: i64) -> i64 {
         if now == 0 { kept_names(es, a, true, free); } else { kept_names(es, b, false, free); }
         for i in es.kept_seen.len {
             let x = es.kept_seen[i];
-            let p = kept_first(es.told_vars[..], a, x);
+            let p = kept_first(es.told_vars[..], a, x, free || told_untyped(es));
             if now == 1 { if p >= 0 { continue; } }
-            else { let q = kept_first(es.cvars[..], b, x); if q >= 0 && (p == q || p >= 0 && str_eq(es, p, q)) && !(above && str_eq_ascii(es, q, "inherit") && kept_above(es, up, x)) { continue; } }
+            else { let q = kept_first(es.cvars[..], b, x, free); if q >= 0 && (p == q || p >= 0 && str_eq(es, p, q)) && !(above && str_eq_ascii(es, q, "inherit") && kept_above(es, up, x)) { continue; } }
             if l < 0 { l = array_new(es); }
             el_push(es, l, v_str(x));
         }
