@@ -2153,6 +2153,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/isolated-members.mjs
           KS_HOST=out/ks-serve timeout 60s node test/isolated-members.mjs
+      - &computed_reads
+        name: Compare computed styles read by layout with those of the JavaScript on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/computed-reads.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/computed-reads.mjs
       - name: Baseline blended repaint and backdrop workloads (diagnostic)
         if: ${{ !cancelled() && steps.shell_setup.outcome == 'success' && ((github.event_name == 'workflow_dispatch' && inputs.runtime_benchmarks) || (github.event_name == 'push' && github.ref == 'refs/heads/main')) }}
         env:
@@ -2855,6 +2862,7 @@ jobs:
       - *kept_nodes
       - *dom_members
       - *isolated_members
+      - *computed_reads
       - *report_attempt
       - *send_report
 

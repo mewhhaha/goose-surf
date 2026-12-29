@@ -17,6 +17,7 @@ import ks_http1;
 import os;
 
 fn host_leaf(es: Es&, op: i64, base: i64, argc: i64) -> bool { return false; }
+fn host_style_get(es: Es&, p: i64, key: i64) -> Val, bool { return v_undef(), false; }
 fn host_init(es: Es&) {
     let _f = def_fn(es, es.global, "bridge", 2000, 3);
 }
