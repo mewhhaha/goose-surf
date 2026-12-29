@@ -1,0 +1,4 @@
+// Shoelace (Lit): a settings view of 30 components, drawn anew each time.
+import '@shoelace-style/shoelace/dist/components/button/button.js'; import '@shoelace-style/shoelace/dist/components/input/input.js'; import '@shoelace-style/shoelace/dist/components/badge/badge.js'; import '@shoelace-style/shoelace/dist/components/card/card.js'; import '@shoelace-style/shoelace/dist/components/switch/switch.js';
+const app = document.getElementById('app');
+window.act = async i => { app.innerHTML = Array.from({ length: 6 }, (_, k) => `<sl-card><b slot=header>Card ${i}-${k}</b><sl-input label="Name ${k}" value="v${i}"></sl-input><sl-switch ${k % 2 ? 'checked' : ''}>On</sl-switch><sl-badge>${i}</sl-badge><sl-button variant=primary>Save</sl-button></sl-card>`).join(''); await Promise.all([...app.querySelectorAll('sl-card *')].map(e => e.updateComplete)); app.offsetHeight; await new Promise(r => setTimeout(r)); };

@@ -1,0 +1,169 @@
+[
+  {
+    "id": "static-field-order",
+    "title": "A class whose static field calls a static method written further down in the class throws, so some libraries do not start at all (wrong result)",
+    "kind": "hang",
+    "repro": "node tools/perf/findings/longrun/static.mjs",
+    "case": "class M { static x = M.f(); static f() { return 1 } }. Five of seven small cases are wrong; Tabulator from npm (apps.mjs tabulator) never starts",
+    "goose": null,
+    "chromium": null,
+    "unit": "cases wrong: 5 of 7, Chromium 0",
+    "growth": "none: always",
+    "cause": "src/es_compile.goose:4034: the loop \"for pass in 2\" puts private methods first and then all other members in source order. Static fields and static blocks therefore run before later methods exist. The language installs every method first and runs static fields and blocks last. The same loop evaluates a static field before the computed key of a later member.",
+    "proof": "experiment",
+    "best": "With a third pass for static fields and blocks, all cases of a call to a later method worked and Tabulator loaded (2.9 s with 100,000 rows of data; Chromium 0.16 s; that slowness was not looked into).",
+    "common": "some pages: any bundle with this pattern; Tabulator is one",
+    "fix": "Evaluate computed keys and install methods in source order, and only then run static fields and blocks. The throwaway version did not keep computed keys in source order; the last case of static.mjs checks that.",
+    "files": [
+      "src/es_compile.goose"
+    ],
+    "lead": null
+  },
+  {
+    "id": "adopters-kept",
+    "title": "A page made of web components keeps every component it ever showed, and each new view gets slower",
+    "kind": "memory",
+    "repro": "PACKAGES=DIR node tools/perf/findings/longrun/apps.mjs shoelace --n 480 --steps 4",
+    "case": "30 Shoelace components drawn again 480 times (the npm install line is at the top of apps.mjs)",
+    "goose": 286.5,
+    "chromium": 133,
+    "unit": "MiB of the page process (Chromium at 240 views, level up to 1,500)",
+    "growth": "0.54 MiB a view without end: 96, 160, 225, 287 MiB after 120, 240, 360, 480. Time of a view grows too: 87 ms for views 121 to 240, against 7.7 ms in Chromium (alone, median of five).",
+    "cause": "src/web/2-dom.js:832: K.adopters is a plain Set of every shadow root that adopted a sheet, and syncAdopted in src/web/5-cssom.js:1580 takes a root out only when its list becomes empty. A removed component keeps its list, so its whole tree stays, with the joined sheet text made for it.",
+    "proof": "experiment",
+    "best": "With weak references in the set: 41 to 47 MiB over 450 views, and a steady 56 ms a view.",
+    "common": "some pages: Lit, Shoelace and other web component apps that change views",
+    "fix": "Hold the roots weakly, or leave out roots whose host is not in a document and add them again when it is. Same place as apps-adopted-sheets.",
+    "files": [
+      "src/web/2-dom.js",
+      "src/web/5-cssom.js"
+    ],
+    "lead": "fragments-and-shadow-kept"
+  },
+  {
+    "id": "collection-pause",
+    "title": "An app that keeps much data freezes for a moment at each memory clean-up, longer the more it keeps",
+    "kind": "time",
+    "repro": "node tools/perf/findings/longrun/heap.mjs --arg 400000 --runs 3",
+    "case": "400,000 kept records, 1,000 new ones a tick; longest tick of 400, median of five runs",
+    "goose": 170,
+    "chromium": 1,
+    "unit": "ms",
+    "growth": "25, 60 and 170 ms with 25,000, 100,000 and 400,000 kept records (138 ms in an earlier set of three). Not quadratic. 50,000 table rows without records: 43 ms.",
+    "cause": "src/es_gc.goose:1164 (trace), :1772 (sweep), :1621 (scopes), :1010 (maps): every collection goes through the whole store in one go. Of 116 ms at 400,000 records sweep takes 49, trace 42, scopes 10, maps 8 and the scripts table 7. Collecting only young objects in the trace is therefore not enough: it gave 125 ms instead of 138.",
+    "proof": "experiment",
+    "best": "A prototype that collects only objects made since the last full collection had a longest pause of 65 ms instead of 138 (400,000), 32 instead of 58 (100,000) and 23 instead of 25 (25,000). It was not tested for correctness.",
+    "common": "some pages: dashboards, grids and editors with much data",
+    "fix": "First step, without a write barrier: after a full collection take the mark that gc_task already uses and make new objects only behind it. A small collection then treats all older ones as live, reads them in one straight pass for references to new ones, and limits sweep, maps, text and roots to the new part. At most 16 of these between full ones. Of the 62 ms left, 28 are that pass and 17 the scopes. Second step: limit gc_scopes too (about 45 ms, an estimate). Third step: note changed old objects at each write, so that the pass goes away; that costs a check on each write. Open risks: weak references, generators, maps, reuse of nodes, and dead old objects that stay until the next full collection.",
+    "files": [
+      "src/es_gc.goose"
+    ],
+    "lead": "collection-walks-all-text"
+  },
+  {
+    "id": "memory-never-returned",
+    "title": "A page never gives memory back: after a large table is cleared it stays as large as it ever was",
+    "kind": "memory",
+    "repro": "node tools/perf/findings/longrun/big.mjs cleared --gc --runs 3",
+    "case": "100,000 table rows shown, cleared, collected, 3 s later; median of five",
+    "goose": 396,
+    "chromium": 49,
+    "unit": "MiB of the page process",
+    "growth": "the peak of the page stays for its lifetime. 1,000,000 objects dropped: 185 MiB, Chromium 30.",
+    "cause": "src/es_gc.goose:2387 calls trim_memory(), which does nothing in these builds (said in src/ks_linux.goose:146). Only the browser process gives back the ends of its arrays, in relieve() in src/ks_host.goose.",
+    "proof": "experiment",
+    "best": "Giving back the ends of 23 arrays: 278 MiB for the table, 102 for the objects, 77 instead of 183 for 12 MB of JSON. The rest is mostly layout arrays that were not in the list, and an object array whose end is held by one late object (known as garbage-heap).",
+    "common": "many pages: any tab that was large once",
+    "fix": "Do in the page what relieve() does in the browser process, add the layout arrays, and place long-lived objects low. Measure with heap.mjs after each array: a function that released 23 arrays made heap.mjs 28% slower even when it was never called, while releasing two arrays cost nothing. Why is not known.",
+    "files": [
+      "src/es_gc.goose",
+      "src/ks_linux.goose",
+      "src/ks_host.goose"
+    ],
+    "lead": null
+  },
+  {
+    "id": "attribute-values-kept",
+    "title": "Every value a script gives to an attribute is kept forever, so a live SVG chart grows without end",
+    "kind": "memory",
+    "repro": "PACKAGES=DIR node tools/perf/findings/longrun/apps.mjs svgchart --n 6000 --steps 3",
+    "case": "two SVG paths of 1,000 points redrawn 6,000 times (no npm package but esbuild needed)",
+    "goose": 263,
+    "chromium": 285,
+    "unit": "MiB of the page process",
+    "growth": "37 KiB an update: 120, 194, 263 MiB after 2,000, 4,000, 6,000 (the same in five runs). Chromium also grew during this run, as it collects late; whether it levels off was not measured.",
+    "cause": "src/ks_web.goose:1714: only the values of style and of the src of a frame are exempt from text_escape, which marks a string as kept forever. gc_text (src/es_gc.goose:343) already keeps the values of attributes that still exist alive.",
+    "proof": "experiment",
+    "best": "With the value exempt for every attribute the page stays level at 122 MiB.",
+    "common": "many pages: 2.8 KiB a view in a React Router app, much more in charts that write d or points",
+    "fix": "Exempt the value argument of native 1415 for all attributes, after checking that every table that keeps an attribute value by its id (names, ids, classes) is visited by gc_text.",
+    "files": [
+      "src/ks_web.goose",
+      "src/es_gc.goose"
+    ],
+    "lead": "input-value-kept, parsed-text-kept"
+  },
+  {
+    "id": "host-http-cache",
+    "title": "The browser process grows while crawling because it keeps the body of every page it fetched, also of pages it can never use again (cause of host-allowance)",
+    "kind": "memory",
+    "repro": "node tools/perf/findings/memory/life.mjs crawlTab --n 1200 --steps 2",
+    "case": "1,200 different pages in one tab; median of five",
+    "goose": 118.7,
+    "chromium": null,
+    "unit": "MiB of the browser process",
+    "growth": "10, 78, 119 MiB after 0, 600, 1,200 pages, and 187 after 2,400. It ends at 2,048 entries or 96 million characters, which is up to 192 MiB of text.",
+    "cause": "host/network.mjs:207 and store() at :888: the cache counts characters although each takes two bytes, and it stores answers without lifetime, ETag or Last-Modified, which only force-cache or only-if-cached can use. The text of the articles accounts for the growth (25,000 characters a page).",
+    "proof": "experiment",
+    "best": "Without entries that cannot be checked or fresh, the process stays level at 71 MiB from 500 to 2,000 pages.",
+    "common": "some pages: crawlers and long test runs",
+    "fix": "Do not store those answers, count two bytes a character or keep bodies as bytes, and drop old entries when idle. The other 71 MiB: the browser process collects only when it weighs 32 MiB more than after the last collection, and keeps room for a million objects.",
+    "files": [
+      "host/network.mjs",
+      "src/ks_host.goose"
+    ],
+    "lead": "host-allowance"
+  },
+  {
+    "id": "object-size",
+    "title": "A small object takes five times the memory it takes in Chromium",
+    "kind": "memory",
+    "repro": "node tools/perf/findings/longrun/objects.mjs row6",
+    "case": "a kept object with six fields; the same in each of three runs",
+    "goose": 249,
+    "chromium": 50,
+    "unit": "bytes an object",
+    "growth": "99 bytes and about 25 for each field. Goose Surf against Chromium: empty 99/31, three fields 174/27, twelve 399/67, array of two 120/39, closure 127/54, Map 264/98.",
+    "cause": "src/es_core.goose:124 and :173: an object is a record of about 92 bytes, and each field has 17 bytes (name, flags, next, value) in every object, although objects from the same place have the same names. src/es_gc.goose:85 adds 8 bytes a field for gc_index, a work list of the collector that stays at its largest size.",
+    "proof": "experiment",
+    "best": "Giving back gc_index after a collection: 201 instead of 249 bytes (six fields), 303 instead of 399 (twelve), without lost time. This also covers gc_drop. Shared shapes: about 150, by calculation only.",
+    "common": "every page; it matters with much data",
+    "fix": "First step: release gc_index and gc_drop after a large collection. Large step: objects from literals and JSON.parse keep only 8-byte values and point to a list of names and flags that is stored once. They turn into the form of today when a field is added, deleted or redefined. About 20 files read props directly, most in vm, jit, lib, core and tier, so a small set of access functions comes first.",
+    "files": [
+      "src/es_gc.goose",
+      "src/es_core.goose",
+      "src/es_vm.goose",
+      "src/es_jit.goose",
+      "src/es_lib.goose"
+    ],
+    "lead": "small-objects-large"
+  },
+  {
+    "id": "json-large",
+    "title": "Turning a large object into JSON text takes nine times as long as in Chromium, reading it nearly three times",
+    "kind": "time",
+    "repro": "node tools/perf/findings/longrun/big.mjs json --arg 125000 --runs 3",
+    "case": "JSON.stringify of 125,000 records (12 MB); median of five",
+    "goose": 312,
+    "chromium": 33,
+    "unit": "ms",
+    "growth": "in line with the size: 1,344 ms at 51 MB (one run), Chromium 140. JSON.parse: 159 against 57 ms at 12 MB.",
+    "cause": "Not looked into. The work is done in json_stringify, src/es_lib2.goose:1695.",
+    "proof": "guess",
+    "best": null,
+    "common": "some pages: apps that save their state or send much data",
+    "fix": "Profile it first.",
+    "files": ["src/es_lib2.goose"],
+    "lead": null
+  }
+]
