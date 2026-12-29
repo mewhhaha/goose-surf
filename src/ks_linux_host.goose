@@ -463,6 +463,7 @@ export fn ksl_forget(ptr: i64, size: i64) -> i64 {
 export fn ksl_forget_i64(ptr: i64, size: i64) -> i64 { return ksl_forget(ptr, size); }
 export fn ksl_forget_u64(ptr: i64, size: i64) -> i64 { return ksl_forget(ptr, size); }
 export fn ksl_forget_f64(ptr: i64, size: i64) -> i64 { return ksl_forget(ptr, size); }
+export fn ksl_forget_u32(ptr: i64, size: i64) -> i64 { return ksl_forget(ptr, size); }
 export fn ksl_forget_u16(ptr: i64, size: i64) -> i64 { return ksl_forget(ptr, size); }
 export fn ksl_forget_u8(ptr: i64, size: i64) -> i64 { return ksl_forget(ptr, size); }
 
