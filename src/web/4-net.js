@@ -1478,7 +1478,7 @@ class EventSource extends EventTarget {
     const line = l => {
       if (l === '') {
         s.last = id;
-        if (data.length) fire(this, new MessageEvent(type || 'message', { data: data.join('\n'), origin, lastEventId: s.last }));
+        if (data.length) fire(this, receivedMessage(type || 'message', { data: data.join('\n'), origin, lastEventId: s.last }));
         type = ''; data = [];
         return;
       }
@@ -1532,7 +1532,7 @@ class WebSocket extends EventTarget {
     });
     const s = { id: ++fetchSeq, url: u.href, state: 0, buffered: 0, protocol: '', extensions: '', binary: 'blob' };
     hide(this, WS_STATE, s);
-    const says = data => fire(this, new MessageEvent('message', { data, origin: u.origin }));
+    const says = data => fire(this, receivedMessage('message', { data, origin: u.origin }));
     inflight.set(s.id, r => {
       if (r.opened) { if (s.state === 0) { s.state = 1; s.protocol = r.opened.protocol; s.extensions = r.opened.extensions; fireSimple(this, 'open'); } }
       else if (r.sent !== undefined) s.buffered = Math.max(0, s.buffered - r.sent);

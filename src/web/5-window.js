@@ -476,6 +476,7 @@ const otherWindow = (id, url, w) => {
     postMessage: { value(message, options) {
       const [target, transfer] = postArgs(arguments);
       const payload = { data: wire(serialize(message, transfer, "'postMessage' on 'Window'")), origin: K.originHere(), targetOrigin: target };
+      if (typeof K.globalOrigin === 'string') payload.opaqueId = K.globalOrigin;
       const sender = inside && K.nestedSender(id, $.incumbent());
       const send = () => sender ? sender.messageParent(payload) : tell('message', payload);
       if (K.leaving) send();
@@ -535,6 +536,8 @@ const otherWindow = (id, url, w) => {
     },
   });
   if (existing) {
+    // The WindowProxy survived, but its local document did not.
+    originSources().delete(w);
     Object.defineProperty(w, Symbol.toStringTag, { value: 'Window', configurable: true });
     Object.setPrototypeOf(w, new Proxy(Object.create(null), {
       get(t, k) {
@@ -608,12 +611,12 @@ K.windowEvent = m => {
   } else if (m.type === 'closed') { if (m.from) { K.gone.add(m.from); windows.delete(m.from); } }
   else if (m.type === 'fragment' && m.url.split('#')[0] === K.url.split('#')[0]) hashTo(m.url,m.replace,null,false,true);
   else if (m.type === 'message' && (m.targetOrigin === '*' || m.targetOrigin === K.originHere())) {
-    const ev = { origin: m.origin, source: m.from ? windowNamed(m.from) : null };
+    const ev = { origin: m.origin, opaqueId: m.opaqueId, source: m.from ? windowNamed(m.from) : null };
     queueTask(() => {
       const record = unwire(m.data);
       // A module is tied to its agent cluster, even inside another object.
       if (m.differentCluster && record.list.some(e => e[0] === 'X' && e[1] === 'WasmModule')) {
-        fire(G, new MessageEvent('messageerror', ev));
+        fire(G, receivedMessage('messageerror', ev));
       } else deliver(G, record, ev);
     }, 'postMessage');
   }
@@ -3272,6 +3275,7 @@ K.start = (url, html, o) => {
   // Blank and srcdoc documents inherit the creator's live origin.
   // Assigning document.domain must not change the network/storage origin.
   const inherited = embedder && /^about:/.test(K.url) && K.may('same-origin');
+  setGlobalOrigin(inherited, o.worker && o.origin);
   K.mediaCluster = inherited ? embedder.mediaCluster : o.mediaCluster;
   K.domainRecord = inherited ? embedder.domainRecord : {domain:null};
   K.originAgentCluster = inherited ? embedder.originAgentCluster :

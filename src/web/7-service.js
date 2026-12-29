@@ -356,6 +356,7 @@
           const message = deserialize(unwire(m.data));
           event = new ExtendableMessageEvent('message',{source,origin:G.origin,data:message.value,ports:message.ports});
         } catch { event = new ExtendableMessageEvent('messageerror',{source,origin:G.origin}); }
+        originSources().set(event, K.globalOrigin);
         await dispatchWork(event);
       } else if (m.type === 'install' || m.type === 'activate') {
         if (m.type === 'activate') {

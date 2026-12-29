@@ -317,8 +317,8 @@ const unwire = text => {
 const deliver = (target, record, init = {}, copyBuffers = false) => {
   if (record.activation) init = { ...init, userActivation: navMade(UserActivation, record.activation) };
   let m;
-  try { m = deserialize(record, copyBuffers); } catch { fire(target, new MessageEvent('messageerror', init)); return; }
-  const ev = new MessageEvent('message', { ...init, ports: m.ports });
+  try { m = deserialize(record, copyBuffers); } catch { fire(target, receivedMessage('messageerror', init)); return; }
+  const ev = receivedMessage('message', { ...init, ports: m.ports });
   ev[DATA].data = m.value;
   fire(target, ev);
 };
