@@ -2301,6 +2301,7 @@ fn gc_dom(es: Es&) {
         es.gimgs.clear();
         es.gcov.clear();
     }
+    if es.inks.len > 65536 { es.ink_at.clear(); es.inks.clear(); }
     var roots = false; // did a shadow root go?
     for i in es.nodes.len {
         if classes { es.nodes[i].csrc = -1; }
