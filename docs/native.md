@@ -2,6 +2,9 @@
 
 Use [the quick start](../README.md#get-started) for a first screenshot.
 Keep the host on loopback and use trusted content only.
+For the current static pure-Goose build and its isolation checks, see the
+[review packet](isolation-review-packet.md). The Clang and shared module
+instructions below describe earlier builds.
 
 ## Build requirements
 
@@ -240,9 +243,14 @@ to a method that a page can replace, such as `Map.prototype.set`.
 gives a page's process the text of a document, or what another site
 hasn't shared.
 
-On Linux the
-engine requires Landlock and seccomp. If either fails to install, the
-engine exits before accepting page commands. Use only trusted fixtures.
+On Linux the [Goose sandbox](../src/ks_sandbox.goose) prepares a Landlock
+filesystem ruleset in the factory. Each page child sets NoNewPrivs, applies
+the ruleset, then installs a 70-instruction seccomp BPF filter before reading
+commands. The filter limits system calls, blocks opening files for writing
+and rejects mappings that request write and execute permissions together.
+If installation fails, the engine exits with status 70. The
+[process checks](../test/process-budgets.py) exercise these refusal paths
+on the built engine. Use only trusted fixtures.
 An independent review is still required before public browsing.
 
 ### Hard limits on Linux
@@ -290,15 +298,15 @@ exclude other browser instances, automation clients and standalone pipe
 invocations. The Node adapter only supports the four child settings.
 
 `src/ks_host.goose` drives the host VM and timers. The shared modules in
-`host/` handle CDP, navigation, cookies, frames and workers. A C adapter
-in `src/native/host.c` uses GLib, libsoup and json-c for sockets, HTTP,
-file operations and the engine factory. It only connects to loopback
-fixtures. To limit this host to specific fixtures, set
+`host/` handle CDP, navigation, cookies, frames and workers.
+[Host I/O](../src/ks_host_io.goose) manages CDP sockets, file operations,
+engine slots and the factory. The [Goose transport](../src/ks_http1.goose)
+connects only to loopback fixtures. To restrict it to specific origins, set
 `KS_FIXTURE_ORIGINS=http://127.0.0.1:8080,http://localhost:9000`.
-Use a comma-separated list of exact loopback HTTP or HTTPS origins.
-The native transport checks redirect destinations and worker requests.
-It matches WebSocket connections against the corresponding HTTP or
-HTTPS origin. The Node adapter does not enforce this setting.
+Use a comma-separated list of exact loopback HTTP origins.
+The transport checks redirects and worker requests and matches WebSockets
+against the corresponding HTTP origin. An HTTPS entry cannot authorize
+plain HTTP or WS. The Node adapter does not enforce this setting.
 
 ### File inputs over CDP
 
