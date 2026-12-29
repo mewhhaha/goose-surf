@@ -60,8 +60,8 @@ const part = (v, k) => {
 const keyFor = v => { if (!v || !v[KEY]) throw new TypeError("parameter is not of type 'CryptoKey'."); return { k: v[KEY].id }; };
 // Bytes are copied once everything else has been read.
 const bytesFor = v => { if (v === null || typeof v !== 'object' || !(isBuffer(v) || G.ArrayBuffer.isView(v))) throw new TypeError("The provided value is not of type '(ArrayBuffer or ArrayBufferView)'."); return () => ({ b: bytesOf(v) }); };
-// Data to digest can be large. As base64 it needs no escapes on its way.
-const plainBase64 = G.btoa;
+// Data to work on can be large. As base64 it needs no escapes on its way.
+const plainBase64 = G.btoa, fromBase64 = G.atob;
 const messageFor = v => { const bytes = bytesFor(v); return () => ({ z: plainBase64(bytes().b) }); };
 const lengthFor = v => { if (v === undefined || v === null) return null; v = Math.trunc(Number(v)); if (!(v >= 0 && v <= 4294967295)) throw new TypeError("Value is outside the 'unsigned long' value range."); return v; };
 const usagesFor = v => { if (v === null || typeof v !== 'object' || typeof v[Symbol.iterator] !== 'function') throw new TypeError('The provided value cannot be converted to a sequence.'); return [...v].map(u => { u = str(u); if (!/^(encrypt|decrypt|sign|verify|deriveKey|deriveBits|wrapKey|unwrapKey|encapsulateKey|encapsulateBits|decapsulateKey|decapsulateBits)$/.test(u)) throw new TypeError(`The provided value '${u}' is not a valid enum value of type KeyUsage.`); return u; }); };
@@ -72,7 +72,7 @@ const dataFor = (format, v) => {
   return { j: JSON.parse(JSON.stringify(v)) };
 };
 const SUBTLE = {
-  encrypt: [algorithmFor, keyFor, bytesFor], decrypt: [algorithmFor, keyFor, bytesFor], sign: [algorithmFor, keyFor, bytesFor], verify: [algorithmFor, keyFor, bytesFor, bytesFor], digest: [algorithmFor, messageFor],
+  encrypt: [algorithmFor, keyFor, messageFor], decrypt: [algorithmFor, keyFor, messageFor], sign: [algorithmFor, keyFor, messageFor], verify: [algorithmFor, keyFor, bytesFor, messageFor], digest: [algorithmFor, messageFor],
   generateKey: [algorithmFor, v => !!v, usagesFor], deriveKey: [algorithmFor, keyFor, algorithmFor, v => !!v, usagesFor], deriveBits: [algorithmFor, keyFor, lengthFor],
   importKey: [formatFor, (v, l) => dataFor(str(l[0]), v), algorithmFor, v => !!v, usagesFor], exportKey: [formatFor, keyFor], wrapKey: [formatFor, keyFor, keyFor, algorithmFor], unwrapKey: [formatFor, bytesFor, keyFor, algorithmFor, algorithmFor, v => !!v, usagesFor],
   encapsulateBits: [algorithmFor, keyFor], encapsulateKey: [algorithmFor, keyFor, algorithmFor, v => !!v, usagesFor],
@@ -82,6 +82,7 @@ const SUBTLE = {
 const cryptoResult = v => {
   if (v === null || typeof v !== 'object') return v;
   if (typeof v.b === 'string') return bufferFrom(v.b);
+  if (typeof v.z === 'string') return bufferFrom(fromBase64(v.z));
   if (v.k !== undefined) return newKey(v);
   if (v.j !== undefined) return v.j;
   if ('sharedKey' in v && 'ciphertext' in v) return { sharedKey: cryptoResult(v.sharedKey), ciphertext: cryptoResult(v.ciphertext) };
