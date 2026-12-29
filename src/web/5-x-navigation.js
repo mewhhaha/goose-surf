@@ -202,7 +202,7 @@
       K.scroll(document,job.to.x,job.to.y);
       return;
     }
-    K.revealFragment(updateFragmentTarget(job.url), job.intercepted);
+    K.revealFragment(updateFragmentTarget(job.url), job.intercepted, !job.intercepted);
   };
   const success = job => {
     if (active !== job || K.left) return;

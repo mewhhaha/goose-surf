@@ -564,6 +564,14 @@ K.focus = (n, o) => {
   if ($.focus() === n) fire(n, new FocusEvent('focusin', { view: G, bubbles: true, composed: true, relatedTarget: was }));
 };
 hide(Document.prototype, K.FOCUS_IN, (n, o) => K.focus(n, o));
+K.focusFragment = n => {
+  if (focusable(n, true) || (delegates(n) && !blocked(n) && !!focusDelegate(n, false))) {
+    K.focus(n, { preventScroll: true });
+  } else {
+    K.focus(null);
+    tabStartsAt(n);
+  }
+};
 hide(Document.prototype, K.BLUR_IN, n => {
   const now = $.focus();
   if (now && (now === n || (delegates(n) && !$.contains(n, now) && n.matches(':focus')))) K.focus(null);

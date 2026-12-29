@@ -170,7 +170,7 @@ const fragmentURL = url => {
       }
     }
   };
-  K.revealFragment = ({n, id, range}, force) => {
+  K.revealFragment = ({n, id, range}, force, focus = true) => {
     // A fragment selects a part of a drawing, which the drawing shows. Only
     // what is no drawing itself is somewhere to scroll to.
     if (K.contentType === 'image/svg+xml' && (!n || $.ns(n) === 1)) return;
@@ -187,6 +187,7 @@ const fragmentURL = url => {
       });
     } else if (n) {
       revealAncestors(n);
+      if (focus && K.focusFragment) K.focusFragment(n);
       K.reveal(n, {block:'start'});
     } else if (force || !id || /^top$/i.test(id)) K.scroll(document, 0, 0);
   };

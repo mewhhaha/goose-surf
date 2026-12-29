@@ -53,7 +53,7 @@
       if (input.rotation !== undefined) c.rotation = integer(input.rotation);
     }
     const id = codecId(c.codec), w = c.width || c.codedWidth, h = c.height || c.codedHeight;
-    const supported = !!(id && ($.videoCodec() & (1<<id))) && !(w > 2048 || h > 2048) &&
+    const supported = !!(id && !encode && ($.videoCodec() & (1<<id))) && !(w > 2048 || h > 2048) &&
       !(encode && id === 3 && ((w|h)&1 || w < 16 || h < 16 || c.framerate > 60)) &&
       !(c.bitrate > 1000000000 || c.framerate > 240) && c.alpha !== 'keep' && c.bitrateMode !== 'quantizer' &&
       (!c.scalabilityMode || c.scalabilityMode === 'L1T1' || (id === 1 && c.scalabilityMode === 'L1T2'));

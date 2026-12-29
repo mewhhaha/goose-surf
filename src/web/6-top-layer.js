@@ -194,7 +194,7 @@ const hidePop = (n, refocus, events, loud, source) => {
     if (events) tellToggle(n, 'open', 'closed', source);
     const to = s.before;
     s.before = null;
-    if (to && refocus) { const f = $.focus(); if (!f || (isPicker(n) ? $.contains(to, f) : flatHas(n, f))) K.focus(to, { preventScroll: true }); }
+    if (to && refocus) { const f = $.focus(); if (isPicker(n) ? (!f || $.contains(to, f)) : (f && flatHas(n, f))) K.focus(to, { preventScroll: true }); }
   } finally { gone(); }
   void doc;
 };
