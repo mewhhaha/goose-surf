@@ -1931,7 +1931,7 @@ jobs:
                   print(mode, kind, 'CPU ms per ' + count, values, 'median', statistics.median(values))
           PY
       - &media
-        name: Verify timed text, static codec refusal and Chromium playback
+        name: Verify timed text, built-in VP8 decoding, codec refusal and Chromium playback
         if: ${{ !cancelled() && steps.wpt_deps.outcome == 'success' && steps.shell_setup.outcome == 'success' }}
         env:
           KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
@@ -1940,14 +1940,17 @@ jobs:
           CHROMIUM: /opt/goose-surf-ci-chromium/chrome-headless-shell
         run: |
           python3 tools/browser-issues.py tracks out/pr-wpt/tracks --run
-          # ks_sandbox has no external video or audio providers. Require
-          # refusal on Surf and exercise playback on the pinned control.
+          # Exercise the same frames and cues on Surf's built-in VP8 decoder.
+          # Keep the original AVC and VP9 fixtures for the Chromium control.
+          command -v ffmpeg >/dev/null || sudo apt-get install -y --no-install-recommends ffmpeg
           mkdir -p out/media
           cp -R out/ks-serve out/ks-engine out/assets out/media/
           export KS_HOST="$PWD/out/media/ks-serve"
-          CHROMIUM= timeout 45s node test/video-playback.mjs --no-video --webm --node
-          timeout 100s node test/video-playback.mjs --no-video --webm
-          timeout 100s node test/video-codecs.mjs --no-video
+          ffmpeg -v error -i "$WPT_SRC/media/green-at-15.mp4" -an -c:v libvpx -g 30 -b:v 500k out/media/green-vp8.webm
+          ffmpeg -v error -i test/fixtures/film.mp4 -an -c:v libvpx -b:v 500k out/media/film-vp8.webm
+          CHROMIUM= timeout 80s node test/video-playback.mjs --vp8 --webm --node
+          timeout 100s node test/video-playback.mjs --vp8 --webm
+          timeout 100s node test/video-codecs.mjs --vp8
           timeout 30s node test/audio-codecs.mjs --no-audio
       - &huge_replies
         name: Check that a page's largest messages end only that page
