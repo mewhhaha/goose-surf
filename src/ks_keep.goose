@@ -256,6 +256,7 @@ fn keep_forget(es: Es&, b: i64) {
 fn keep_reset(es: Es&, b: i64) {
     es.boxes[b].known = 0;
     es.boxes[b].cut = false;
+    es.boxes[b].pct = false;
     bx_set_imin(es, b, -1.0); bx_set_imax(es, b, -1.0); bx_set_imh(es, b, -1.0);
     if es.boxes[b].lay >= 0 { bx_set_lw(es, b, LAY_NEW.lw); bx_set_lh(es, b, LAY_NEW.lh); bx_set_lc(es, b, LAY_NEW.lc); }
 }
