@@ -228,6 +228,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/animation-frames.mjs
           KS_HOST=out/ks-serve timeout 60s node test/animation-frames.mjs
+      - &selection_depth
+        name: Select text that can't be selected in deep trees on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/selection-depth.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/selection-depth.mjs
       - &hover_leaves
         name: Check what is hovered after the element under the pointer goes on both hosts
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -2405,6 +2412,7 @@ jobs:
       - *event_paths
       - *observed_building
       - *animation_frames
+      - *selection_depth
       - *hover_leaves
       - *startup
       - *input_labels
