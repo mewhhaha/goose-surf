@@ -1295,6 +1295,7 @@ struct JOsr {
     bc_off: i32 = 0,
     jpc: i32 = 0,
     depth: i16 = 0,
+    rest: i16 = 0,       // how often to refuse this loop, which called the VM too much
 }
 struct JIC {
     key: i32 = -1,
@@ -1316,6 +1317,7 @@ struct JFrame {
     outer_env: i32 = -1,
     osr_env: i32 = -1,
     osr_base: i32 = 0,
+    outs: i32 = 0,
     this_u: u64 = PV_UNDEF,
 }
 
@@ -2385,6 +2387,7 @@ root struct Es {
     jit_sp: i64 = 0,
     jit_frames: JFrame[>..] = [],
     jit_fp: i64 = 0,
+    jit_outs: i64 = 0,   // operations that needed frames since the budget of turns was last looked at
 }
 // WebAssembly, see es_wasm. Types of values are numbers: 1 i32, 2 i64, 3 f32,
 // 4 f64, 5 v128, 6 and 7 the packed i8 and i16, and 16 + 2 * heap type + (1
