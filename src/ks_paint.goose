@@ -7872,6 +7872,7 @@ fn release_raster(es: Es&) {
     es.tile_band_slot.clear(); es.tile_rows.clear(); es.tile_bits.clear();
     es.zin.clear(); es.zout.clear(); es.zhash.clear();
     es.fill_cache.clear(); es.fill_mask.clear(); es.fill_tags.clear();
+    drawings_drop(es);
     es.raster_ver = -1;
     es.cm_for = -1; es.cmask.clear();
     es.raster_layers.clear(); es.raster_rgba.clear(); es.raster_tags.clear(); es.raster_patches.clear(); es.tmp_tags.clear();

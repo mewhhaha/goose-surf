@@ -2402,6 +2402,7 @@ fn gc_dom(es: Es&) {
         for a in es.func_roots { if a >= 0 && es.nodes[a].kind == 0 { es.sd_full = true; break; } }
     }
     // The number of a node that is gone can be given to another one.
+    for d in es.drawn { if es.nodes[d.node].kind == 0 { es.drawn.clear(); es.drawn_of.clear(); es.drawn_rgba.clear(); break; } }
     for i in es.standing.len { if es.standing[i].node >= 0 && es.nodes[es.standing[i].node].kind == 0 { es.standing[i].node = -1; } }
 }
 // Inline declarations and permanent stylesheet rules share the same

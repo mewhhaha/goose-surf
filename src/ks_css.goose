@@ -5604,8 +5604,10 @@ fn style_all(es: Es&) {
         let extra = if small_motion { 512 } else { 4000 };
         let extra_rows = if small_motion { 192 } else { 4000 };
         let cval_mult = if small_motion { 2 } else { 4 };
-        if !es.sd_full && es.ua_sheet >= 0 && es.root_st >= 0 &&
-            es.styles.len < es.sd_styles * 3 + extra &&
+        let partly = !es.sd_full && es.ua_sheet >= 0 && es.root_st >= 0;
+        // A whole pass only to get rid of old styles changes no drawing.
+        if !partly { drawings_drop(es); }
+        if partly && es.styles.len < es.sd_styles * 3 + extra &&
             es.cvals.len < es.sd_cvals * cval_mult + extra_rows * NX {
             es.sd_from = es.styles.len;
             style_partial(es, prev_style_ver == es.layout_ver);
