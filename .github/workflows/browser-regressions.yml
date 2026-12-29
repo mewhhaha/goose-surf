@@ -1287,13 +1287,6 @@ jobs:
         run: |
           KS_HOST= timeout 90s node test/kept-text.mjs
           KS_HOST=out/ks-serve timeout 90s node test/kept-text.mjs
-      - &kept_nodes
-        name: Check that shadow trees, fragments, comments and parsed text are kept while used and no longer on both hosts
-        env:
-          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
-        run: |
-          KS_HOST= timeout 90s node test/kept-nodes.mjs
-          KS_HOST=out/ks-serve timeout 90s node test/kept-nodes.mjs
       - &timing
         name: Check performance timeline and clock assertions on all three hosts
         if: ${{ !cancelled() && steps.wpt.outcome == 'success' }}
@@ -1582,6 +1575,13 @@ jobs:
         run: |
           set -o pipefail
           PROFILE_COMPOSITED_REPAINT=1 timeout 180s node test/retained.mjs | tee out/pr-wpt/retained-repaint.log
+      - &kept_nodes
+        name: Check that shadow trees, fragments, comments and parsed text are kept while used and no longer on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 90s node test/kept-nodes.mjs
+          KS_HOST=out/ks-serve timeout 90s node test/kept-nodes.mjs
       - name: Baseline blended repaint and backdrop workloads (diagnostic)
         if: ${{ !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.runtime_benchmarks) || (github.event_name == 'push' && github.ref == 'refs/heads/main')) }}
         env:
@@ -2151,7 +2151,6 @@ jobs:
       - *shell_setup
       - *api
       - *kept_text
-      - *kept_nodes
       - *timing
       - *layout
       - *paper
@@ -2162,6 +2161,7 @@ jobs:
       - *modules
       - *media
       - *webgl
+      - *kept_nodes
       - *report_attempt
       - *send_report
 
