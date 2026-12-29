@@ -17,18 +17,18 @@ const host = spawn(native || process.execPath, [...(native ? [] : ['host/ks-serv
 const exited = once(host, 'exit');
 
 // At the top level, where a function may call itself directly.
-const results = `// The functions and lines of the innermost calls, ten at most.
+const results = `// The functions and places of the innermost calls, ten at most.
 const where = () => {
-  const lines = new Error('x').stack.split('\\n').slice(2).map(line => /at (?:new )?(?:[\\w$]+\\.)*([\\w$]+) \\(.*:(\\d+):\\d+\\)/.exec(line));
+  const lines = new Error('x').stack.split('\\n').slice(2).map(line => /at (?:new )?(?:[\\w$]+\\.)*([\\w$]+) \\(.*?:(\\d+:\\d+)\\)/.exec(line));
   const calls = [];
-  for (const line of lines) { if (!line || line[1] === 'start') break; calls.push(line[1] + line[2]); }
+  for (const line of lines) { if (!line || line[1] === 'start') break; calls.push(line[1] + ' ' + line[2]); }
   return calls.join(' ');
 };
 let seen = [];
 const look = () => { seen.push(where()); };
 const slow = n => [n].map(x => x + 1)[0];
 
-// The same depth again and again, by other ways: each call must show its own line.
+// The same depth again and again, by other ways: each call must show its own place.
 function left(n, ways) {
   if (n === 0) { look(); return 1; }
   slow(n);
