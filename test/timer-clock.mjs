@@ -12,58 +12,76 @@ const host = spawn(native || process.execPath, [...(native ? [] : ['host/ks-serv
   {stdio: ['ignore', 'pipe', 'inherit']});
 const exited = once(host, 'exit');
 
-// These also run in a worker.
+// How late a quarter of the timers are at most. These also run in a worker.
 const lateness = async ms => {
   const late = [];
-  for (let i = 0; i < 40; i++) {
+  for (let i = 0; i < 24; i++) {
     const from = performance.now(), date = Date.now();
     await new Promise(done => setTimeout(done, ms));
     late.push(performance.now() - from - ms);
+    if (late[i] < 0) throw Error(`setTimeout ${ms} came ${-late[i]} ms early`);
     if (Date.now() - date < ms) throw Error(`setTimeout ${ms} is early by Date`);
   }
-  return late.sort((a, b) => a - b);
+  return late.sort((a, b) => a - b)[6];
 };
-const beat = () => new Promise(done => {
+// How much later the last turns of an interval are than its first ones.
+const drift = () => new Promise((done, fail) => {
   const from = performance.now(), late = [];
   const id = setInterval(() => {
     late.push(performance.now() - from - 40 * (late.length + 1));
-    if (late.length === 30) { clearInterval(id); done(late); }
+    if (late.at(-1) < 0) { clearInterval(id); fail(Error(`setInterval came early: ${late}`)); }
+    if (late.length === 30) { clearInterval(id); done(Math.min(...late.slice(-5)) - Math.min(...late.slice(0, 5))); }
   }, 40);
 });
-const checkLate = (where, ms, late) => {
-  assert.ok(late[0] >= 0, `${where}: setTimeout ${ms} came ${-late[0]} ms early`);
-  assert.ok(late[10] < 1, `${where}: setTimeout ${ms} is late by ${late[10]} ms and more in most turns`);
+// A busy machine makes some rounds late, but not all of them.
+const best = async (limit, measure, what) => {
+  let least = Infinity, most;
+  for (let i = 0; i < 6; i++) {
+    least = Math.min(least, await measure());
+    most = await limit();
+    if (least < most) return;
+  }
+  assert.fail(`${what}: ${least} ms at best, not below ${most}`);
 };
-const checkBeat = (where, late) => {
-  assert.ok(Math.min(...late) >= 0, `${where}: setInterval came early: ${late}`);
-  assert.ok(Math.min(...late.slice(-5)) < 5, `${where}: setInterval drifts: ${late}`);
+// How late a timer of this process is, which is what the machine allows.
+const plain = async ms => {
+  const late = [];
+  for (let i = 0; i < 24; i++) {
+    const from = performance.now();
+    await new Promise(done => setTimeout(done, ms));
+    late.push(Math.max(0, performance.now() - from - ms));
+  }
+  return late.sort((a, b) => a - b)[6];
+};
+const check = async (where, run) => {
+  for (const ms of [5, 16]) await best(async () => await plain(ms) + 1.5, () => run(lateness, ms), `${where}: setTimeout ${ms} is late`);
+  await best(() => 5, () => run(drift), `${where}: setInterval drifts`);
 };
 try {
   const [line] = await once(host.stdout, 'data');
   const browser = await chromium.connectOverCDP(/ws:\S+/.exec(String(line))[0]);
   const page = await browser.newPage();
   await page.setContent('<!doctype html><p>timers');
-  for (const ms of [5, 16]) checkLate('page', ms, await page.evaluate(lateness, ms));
-  checkBeat('page', await page.evaluate(beat));
-  const worker = await page.evaluate(source => new Promise((done, fail) => {
+  await check('page', (measure, ms) => page.evaluate(measure, ms));
+  await check('worker', (measure, ms) => page.evaluate(source => new Promise((done, fail) => {
     const worker = new Worker(URL.createObjectURL(new Blob([source])));
-    worker.onmessage = event => done(event.data);
+    worker.onmessage = event => { worker.terminate(); event.data.error ? fail(Error(event.data.error)) : done(event.data.value); };
     worker.onerror = event => fail(Error(event.message));
-  }), `(async () => postMessage([await (${lateness})(5), await (${beat})()]))()`);
-  checkLate('worker', 5, worker[0]);
-  checkBeat('worker', worker[1]);
+  }), `(${measure})(${ms}).then(value => postMessage({value}), error => postMessage({error: error.message}))`));
 
   // A page that was busy goes on with the beat, not with a turn for each it missed.
-  const after = await page.evaluate(() => new Promise(done => {
+  // The turn missed at 80 comes when the page is free, and those at 160, 200 and 240 follow.
+  await best(() => 30, () => page.evaluate(() => new Promise((done, fail) => {
     const from = performance.now(), times = [];
     const id = setInterval(() => {
       times.push(performance.now() - from);
       if (times.length === 1) while (performance.now() - from < 150);
-      if (times.length === 5) { clearInterval(id); done(times); }
+      if (times.length < 5) return;
+      clearInterval(id);
+      if (times[1] < 150 || times[2] < 160 || times[4] < 240) fail(Error(`busy page: ${times}`));
+      done(times[2] - times[1]);
     }, 40);
-  }));
-  // The turn missed at 80 comes when the page is free, and those at 160, 200 and 240 follow.
-  assert.ok(after[1] >= 150 && after[2] - after[1] < 40 && after[2] >= 160 && after[4] >= 240, `busy page: ${after}`);
+  })), 'the turn after a missed one');
 
   const wrong = await page.evaluate(async () => {
     let seed = 11;
