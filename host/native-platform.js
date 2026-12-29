@@ -98,7 +98,11 @@ function answer(network, frame, o, client = frame.engine) {
       const [alg, bytes] = o.args;
       const match = /^sha-(1|256|384|512)$/i.exec(typeof alg === 'string' ? alg : alg.name);
       if (!match) return {error:'NotSupportedError', message:'Unrecognized digest algorithm'};
-      return {value:{b:atob(bridge(24, Number(match[1]), bytes.z))}};
+      const bits = Number(match[1]);
+      const digest = () => bridge(24, bits, bytes.z);
+      if (bytes.z.length <= MANY_BYTES) return {value:{z:digest()}};
+      return runSlowly(frame.page.context, client, bits + ' ' + bytes.z, digest).then(z =>
+        z ? {value:{z}} : {error:'OperationError', message:'Operation failed'});
     }
     case 'encoding': return encodingOf(o.label);
     case 'declared': return inMeta(o.text);
