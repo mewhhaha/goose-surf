@@ -36,8 +36,8 @@ fn keep_known(es: Es&) { if es.kept_ver == es.dom_ver - 1 { es.kept_ver = es.dom
 fn keep_fits(es: const Es&) -> bool {
     return !es.quirks && !es.doc_quirks && !es.print && !es.paginating && !es.has_math && !lay_has_ruby && !es.has_emphasis &&
         !es.any_letter && pe_line < 0 && es.tops.len == 0 && es.vts.len == 0 && es.vt_caps.count == 0 && !es.cvd_on &&
-        !es.svg_has_foreign && !es.has_intrinsic_sizes && es.remembered_sizes.len == 0 && !es.any_parts && !es.cq_used &&
-        !es.has_anchor_names && es.shape_pics.len == 0 && es.subs.len == 0 && es.anchors.len == 0 && es.anchor_uses.len == 0 && es.try_pending.len == 0 &&
+        !es.svg_has_foreign && !es.any_parts && !es.cq_used &&
+        !es.has_anchor_names && es.shape_pics.len == 0 && es.subs.len == 0 && es.anchor_uses.len == 0 && es.try_pending.len == 0 &&
         !es.has_fit && !es.has_text_trim && !es.has_initial && es.col_runs.len == 0 && !es.framed_sizes &&
         !es.realms[es.shown].frame_hidden && !es.realms[es.shown].layout_off;
 }
@@ -73,6 +73,7 @@ fn keep_begin(es: Es&) -> bool {
     if es.restyled { boxes_restyle(es); old_styles_free(es); }
     for k in es.keep_notes { if k.node < es.nodes.len { keep_mark(es, k.node, if k.deep { DIRT_DEEP } else { DIRT_OWN }); } }
     es.keep_notes.clear();
+    keep_skipped(es, true);
     es.keeping = true;
     es.lay_gen += 1;
     es.keep_deep = 0;
@@ -81,6 +82,24 @@ fn keep_begin(es: Es&) -> bool {
     es.lay_pass0 = es.lay_memos.len;
     es.wide_pass0 = es.wide_memos.len;
     return true;
+}
+// What is far off has another size once it is skipped, and again when it is
+// near, though neither its style nor what is in it is different. A ::before
+// goes by what is known of its element, so that need not be skipped itself.
+fn keep_skipped(es: Es&, mark: bool) {
+    for i in es.remembered_sizes.len {
+        let entry = es.remembered_sizes[i];
+        let n = entry.node;
+        if entry.doc != es.doc || n >= es.nodes.len || remembered_index(es, n) != i { continue; }
+        let laid: i8 = if entry.offscreen && !auto_relevant(es, i) { 1 } else { 0 };
+        if mark {
+            if laid != entry.laid || laid == 1 && (entry.inline_size != entry.laid_inline || entry.block_size != entry.laid_block) { keep_mark(es, n, DIRT_OWN); }
+        } else {
+            es.remembered_sizes[i].laid = laid;
+            es.remembered_sizes[i].laid_inline = entry.inline_size;
+            es.remembered_sizes[i].laid_block = entry.block_size;
+        }
+    }
 }
 // What of n is made of more than its children, so that they can't stay either.
 fn keep_whole(es: const Es&, n: i64) -> bool {
@@ -414,6 +433,7 @@ fn keep_end(es: Es&) {
     }
     es.keeping = false;
     es.kept_ver = es.dom_ver;
+    keep_skipped(es, false);
 }
 // Is what this layout finds out worth storing? While a window is resized it
 // would only be thrown away.

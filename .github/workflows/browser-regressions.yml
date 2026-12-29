@@ -2100,6 +2100,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/sticky-scrolling.mjs
           KS_HOST=out/ks-serve timeout 60s node test/sticky-scrolling.mjs
+      - &skipped_sections
+        name: Skip sections that are far off
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/skipped-sections.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/skipped-sections.mjs
       - &letter_paint
         name: Check paint-only changes beside first letters on both hosts
         env:
@@ -2942,6 +2949,7 @@ jobs:
       - *paint_only_changes
       - *kept_layout
       - *sticky_scrolling
+      - *skipped_sections
       - *letter_paint
       - *media
       - *private_file_bytes
