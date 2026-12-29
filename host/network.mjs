@@ -2740,7 +2740,9 @@ export class PageNetwork {
     const r = response || await this.load(frame, { ...o, control: abort, part, sourceSite, asker, hops, follow:hops && follow, required:undefined,
       navigation:undefined, loaderId:undefined, requestId:undefined, referer:undefined, bypassWorkers:undefined, // the host's own
       body: o.body && Buffer.from(o.body, 'latin1') });
-    return this.#finishLoadForPage(frame, o, r, allowCachedBody, hops);
+    // Text that can't be read fails its own load. Without an answer the page
+    // would wait for it for ever.
+    try { return this.#finishLoadForPage(frame, o, r, allowCachedBody, hops); } catch { return { error: 'net::ERR_FAILED', hops, timed: r.timed }; }
   }
   #finishLoadForPage(frame, o, r, allowCachedBody, hops) {
     if (r.error) return { error: r.error, hops, timed: r.timed };
