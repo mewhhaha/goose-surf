@@ -385,6 +385,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/animation-frames.mjs
           KS_HOST=out/ks-serve timeout 60s node test/animation-frames.mjs
+      - &selection_depth
+        name: Select text that can't be selected in deep trees on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/selection-depth.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/selection-depth.mjs
       - &isolated_members
         name: Check how scripts of isolated worlds read nodes on both hosts
         env:
@@ -2951,6 +2958,7 @@ jobs:
       - *event_paths
       - *observed_building
       - *animation_frames
+      - *selection_depth
       - *isolated_members
       - *hover_leaves
       - *fragment_ranges
