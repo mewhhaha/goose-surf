@@ -30,6 +30,8 @@ fn keep_note(es: Es&, n: i64, deep: bool = false) {
     if es.keep_notes.len > 4096 { es.kept_ver = -2; return; }
     es.keep_notes.push(KeepNote { node: n, deep: deep });
 }
+// The newest version of the document is no different, but for styles.
+fn keep_known(es: Es&) { if es.kept_ver == es.dom_ver - 1 { es.kept_ver = es.dom_ver; } }
 // Nothing on the page goes by more than its own box, for now.
 fn keep_fits(es: const Es&) -> bool {
     return !es.quirks && !es.doc_quirks && !es.print && !es.paginating && !es.has_math && !lay_has_ruby && !es.has_emphasis &&

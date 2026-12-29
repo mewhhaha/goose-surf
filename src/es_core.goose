@@ -1620,6 +1620,7 @@ root struct Es {
     bl_ver: i64 = -1,
     sd_full: bool = true,          // must every style be worked out again?
     sd_nodes: i64[>..] = [],       // if not, the elements whose subtrees must
+    sheets_dirty: bool = false,    // did style sheets change since then?
     sd_inc: bool = false,
     sd_styles: i64 = 0,            // how many styles the last whole pass made          // a pass of only those is under way
     sd_cvals: i64 = 0,             // how many computed values the last whole pass made
