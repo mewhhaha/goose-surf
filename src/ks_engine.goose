@@ -358,7 +358,7 @@ fn heap_report(es: Es&, id: i64, details: bool, reset: bool) {
         out(es, ",\"wasmMemorySlots\":"); out_int(es, es.w_mems.len);
         out(es, ",\"regexProgBytes\":"); out_int(es, es.re_progs.len * 4 + es.re_code.len * 8);
         out(es, ",\"glyphCacheBytes\":"); out_int(es, es.gcov.len);
-        out(es, ",\"rasterCacheBytes\":"); out_int(es, es.raster_rgba.len + es.raster_tags.len + es.raster_patches.len);
+        out(es, ",\"rasterCacheBytes\":"); out_int(es, es.raster_rgba.len + es.raster_tags.len + es.raster_patches.len + es.shrunk_px.len);
         out(es, ",\"handleSlots\":"); out_int(es, es.handles.len);
         out(es, ",\"scriptBytes\":"); out_int(es, es.code.len * 2 + es.src.len);
         out(es, ",\"cssSlotCount\":"); out_int(es, es.css_slot.count);
