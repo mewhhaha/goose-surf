@@ -164,7 +164,6 @@ export const mediaSourceBuffers = async ({ page }) => {
 // Sound has no times of its own in MP3 and AAC.
 export const mediaSourceSound = async ({ page }) => {
   await withTools(page);
-  if (!await hasWebM(page)) return;
   assert.deepEqual(await page.evaluate(async () => {
     const out = [], { append, ranges, why, near } = T;
     for (const [type, make] of [['audio/mpeg', T.mp3], ['audio/aac', T.aac]]) {
@@ -470,4 +469,62 @@ export const mediaSourceWorker = async ({ page }, base) => {
     used: 'true DataCloneError',
     wrong: 'TypeError',
   });
+};
+
+// Audio is available even when the build has no video decoder.
+export const mediaSourceAudioWorker = async ({ page }, base) => {
+  await page.goto(base + '/');
+  await withTools(page);
+  assert.deepEqual(await page.evaluate(async () => {
+    const url = URL.createObjectURL(new Blob([`
+      const source = new MediaSource();
+      source.onsourceopen = () => {
+        const buffer = source.addSourceBuffer('audio/mpeg');
+        buffer.onupdateend = () => source.endOfStream();
+        onmessage = e => buffer.appendBuffer(e.data);
+        postMessage('ready');
+      };
+      source.onsourceclose = () => postMessage('closed');
+      postMessage(source.handle, [source.handle]);
+    `]));
+    const worker = new Worker(url);
+    const audio = document.createElement('audio');
+    document.body.append(audio);
+    const { once, near, ranges } = T;
+    try {
+      const handle = (await once(worker, 'message')).data;
+      const ready = once(worker, 'message');
+      audio.srcObject = handle;
+      const state = (await ready).data;
+      const ended = once(audio, 'ended');
+      worker.postMessage(T.mp3(10));
+      await audio.play();
+      await ended;
+      const result = [state, ranges(audio.buffered), near(audio.currentTime)];
+      const closed = once(worker, 'message');
+      audio.srcObject = null;
+      result.push((await closed).data);
+      return result;
+    } finally {
+      worker.terminate();
+      URL.revokeObjectURL(url);
+    }
+  }), ['ready', '0-0.261', 0.261, 'closed']);
+};
+
+// Surf's audio quota includes the part of a frame still waiting for input.
+export const mediaSourceQuota = async ({ page, reference }) => {
+  if (reference) return;
+  await withTools(page);
+  assert.deepEqual(await page.evaluate(async () => {
+    const [, source] = await T.open();
+    const b = source.addSourceBuffer('audio/mpeg');
+    await T.append(b, T.mp3(1).subarray(0, 3));
+    const full = new Uint8Array(12 << 20);
+    const before = T.why(() => b.appendBuffer(full));
+    b.abort();
+    const after = T.why(() => b.appendBuffer(full));
+    b.abort();
+    return [before, after];
+  }), ['QuotaExceededError', 'fine']);
 };

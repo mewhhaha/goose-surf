@@ -194,7 +194,7 @@ class MediaSource extends EventTarget {
     if (m.buffers.length >= SOURCE_MOST) fail('QuotaExceededError', what + ': This MediaSource has reached the limit of SourceBuffer objects it can handle. No additional SourceBuffer objects may be added.');
     const o = plainObject(SourceBuffer);
     const b = hide(o, MEDIA_SOURCE, {
-      source: m, kind, reader: kind.reader(), tracks: [], begun: false, updating: false, removing: false, run: 0, mode: kind.generates ? 'sequence' : 'segments', offset: 0,
+      source: m, kind, reader: kind.reader(), bytes: 0, tracks: [], begun: false, updating: false, removing: false, run: 0, mode: kind.generates ? 'sequence' : 'segments', offset: 0,
       from: 0, to: Infinity, groupStart: null, groupEnd: 0, groupFrom: null,
     });
     hide(b, ITS_OBJECT, o);
@@ -334,7 +334,6 @@ const beginStream = (b, { tracks, duration }) => {
   } else {
     b.begun = true;
     b.tracks = tracks.map(t => ({ of: t, id: t.id, video: t.video, made: t.made, frames: [], needKey: true, last: null, end: null, next: 0, late: 0, ranges: null, found: [], marks: [], dirty: 0, runs: [], runsDirty: 0 }));
-    b.bytes = 0;
   }
   if (m.duration !== m.duration) m.duration = tidyTime(duration);
   if (!m.active[MEDIA_SOURCE].list.includes(b)) syncList(m.active, m.buffers.filter(x => x === b || m.active[MEDIA_SOURCE].list.includes(x)));
@@ -437,7 +436,9 @@ const resetReader = b => {
 // Room for more: what was played long ago goes first.
 const makeRoom = (b, more) => {
   const most = b.tracks.some(t => t.video) || !b.begun && b.kind.codecs?.some(c => /^(?:avc1|vp[89]|av01)$/.test(c)) ? VIDEO_MOST : SOUND_MOST;
-  if ((b.bytes || 0) + more <= most) return true;
+  // Partial segments remain in the reader until the next append or reset.
+  more += b.reader.pending;
+  if (b.bytes + more <= most) return true;
   const now = b.source.link?.time() ?? 0;
   for (const t of b.tracks) {
     const past = t.frames.findLast(f => f.key && f.shown <= now - 1);

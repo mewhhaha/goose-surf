@@ -97,6 +97,7 @@ const mp4Stream = () => {
     queue.sort((a, b) => a.at - b.at);
   };
   const reader = {
+    get pending() { return rest.length; },
     get inside() { return at < queue.length || until > from; },
     read(bytes, out) {
       rest = joinBytes(rest, bytes);
@@ -269,7 +270,11 @@ const webmStream = () => {
       at = e.end;
     }
   };
-  return { get inside() { return !!cluster; }, read, reset };
+  return {
+    get pending() { return rest.length - at; },
+    get inside() { return !!cluster; },
+    read, reset,
+  };
 };
 
 // Sound without a container: each frame follows the one before it.
@@ -284,6 +289,7 @@ const frameStream = mp3 => {
     return hz && size >= 7 ? { size, length: ((rest[p + 6] & 3) + 1) * 1024 / hz, hz } : null;
   };
   return {
+    get pending() { return rest.length; },
     get inside() { return rest.length > 1 && rest[0] === 255 && (rest[1] & 0xe0) === 0xe0; },
     reset() { rest = new Uint8Array(0); },
     read(bytes, out) {
