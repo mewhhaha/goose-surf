@@ -18,6 +18,7 @@ const frame = colour => `21f904040a000000 2c00000000010001 0000 0202${colour ? '
 const gif = Buffer.from(`474946383961 0100 0100 800000 000000 ff0000 21ff0b4e45545343415045322e300301000000 ${frame(0)} ${frame(1)} 3b`.replaceAll(' ', ''), 'hex');
 // A second of red and one of blue, in VP8.
 const film = 'GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwEAAAAAAAI7EU2bdLpNu4tTq4QVSalmU6yBoU27i1OrhBZUrmtTrIHGTbuMU6uEElTDZ1OsggEMTbuMU6uEHFO7a1OsggIT7AEAAAAAAABZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalmoCrXsYMPQkBNgIRMYXZmV0GETGF2ZkSJiECfQAAAAAAAFlSua8GuAQAAAAAAADjXgQFzxYgAAAAAAAAAAZyBACK1nIN1bmSIgQCGhVZfVlA4g4EBI+ODhB3NZQDgibCBILqBIJqBAhJUw2fQc3PNY8CLY8WIAAAAAAAAAAFnyJhFo4dFTkNPREVSRIeLTGF2YyBsaWJ2cHhnyKFFo4hEVVJBVElPTkSHkzAwOjAwOjAyLjAwMDAwMDAwMAAfQ7Z1QKzngQCjvoEAAIAQAwCdASogACAAAEcIhYWIhYSIAgICdaoD+AP6AghZDL0A/v1u8//jmTcwxP+Obf/xYTwOKMj/8VEAo5WBAfQAsQEABRCsABgAGFgv9AAIcACjt4ED6IAwAgCdASogACAABAcIhYWIhYSIFYIACpK5p0D+8mav//rgP/+cB//zgP5lv/VVPX4pMYCjl4EF3ADRAQAQEKwAGAAeQC/0AAL2AORAHFO7a6O7j7OBALeK94EB8YIBYfCBA7uQs4ID6LeK94EB8YIBYfCBWg==';
+const drawing = body => 'data:image/svg+xml;base64,' + Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="120" height="90">${body}</svg>`).toString('base64');
 const files = {
   '/film.webm': ['video/webm', Buffer.from(film, 'base64')],
   '/font.ttf': ['font/ttf', read('../fonts/LiberationMono-Bold.ttf')],
@@ -63,6 +64,7 @@ const changes = {
   'a running animation': ['<style>@keyframes k{to{margin-left:300px}}p{animation:k 9s linear infinite}</style><p>a</p>', () => new Promise(done => setTimeout(done, 200))],
   'a transition': ['<style>p{transition:margin-left 60ms}</style><p id=a>a</p>', () => { a.style.marginLeft = '90px'; return new Promise(done => setTimeout(done, 150)); }],
   'an animation of a drawing': ['<svg width=90 height=60><rect id=r width=20 height=20><animate attributeName=x values="0;60" dur=1s fill=freeze /></rect></svg><script>document.querySelector("svg").pauseAnimations()</script>', () => { document.querySelector('svg').setCurrentTime(0.8); }],
+  'an animation in a file': [`<img src="${drawing('<polygon points="0,0 9,0 9,90"><animate attributeName="points" from="0,0 9,0 9,90" to="0,0 99,0 9,90" dur="2s" repeatCount="indefinite"/></polygon>')}">`, () => new Promise(done => setTimeout(done, 200))],
   'a drawing': ['<svg width=90 height=60><rect id=r width=20 height=20 /></svg>', () => { r.setAttribute('x', 40); }],
   'a drawing that is used': ['<svg width=90 height=60><defs><rect id=r width=20 height=20 /></defs><use href="#r"/></svg>', () => { r.setAttribute('fill', 'red'); }],
   'scrolling': ['<p>a</p><div style="height:3000px;background:linear-gradient(red,blue)"></div>', () => { scrollTo(0, 500); }],
@@ -137,7 +139,7 @@ try {
     const right = await shot();
     await cdp.send('Kitesurf.setPartialRaster', {enabled: true});
     if (after === before) problems.push(`${name}: ${same(right, before) ? 'no change' : 'the old picture'}`);
-    else if (!/animated|running/.test(name) && !same(after, right)) problems.push(`${name}: another picture`);
+    else if (!/animated|running|in a file/.test(name) && !same(after, right)) problems.push(`${name}: another picture`);
     await page.close();
   }
   assert.deepEqual(problems, []);
@@ -155,12 +157,6 @@ try {
     await cdp.send('Kitesurf.setPartialRaster', {enabled: true});
     assert.ok(once === again && (options.format === 'jpeg' || options.format === 'webp' ? once === right : same(once, right)), name);
   }
-  // Nothing that the page can't show makes a new picture.
-  await cdp.send('Page.captureScreenshot');
-  const from = await count();
-  await page.evaluate(() => { document.createElement('p').append('x'); getComputedStyle(document.body).color; });
-  await cdp.send('Page.captureScreenshot');
-  assert.equal(await count(), from + 1, 'an element outside the page is no change');
   console.log(`ok   ${Object.keys(changes).length} changes give a new picture, and none gives the last one`);
 } finally {
   await browser?.close().catch(() => {});

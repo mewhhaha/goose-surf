@@ -11539,8 +11539,8 @@ const KEPT_SHOT_BYTES = 4194304;
 // picture since the last one.
 const RASTER_SHOWN = -2;
 // What a picture depends on, besides what sets raster_ver.
-fn shot_key(es: const Es&, x: f64, y: f64, w: f64, h: f64, s: f64, kind: f64, quality: f64, transparent: bool) -> f64[18] {
-    return [es.render_all as f64, es.render_tree as f64, es.scroll_seq as f64, es.paint_serial as f64, es.shown as f64, es.doc as f64,
+fn shot_key(es: const Es&, x: f64, y: f64, w: f64, h: f64, s: f64, kind: f64, quality: f64, transparent: bool) -> f64[17] {
+    return [es.dom_ver as f64, es.scroll_seq as f64, es.paint_serial as f64, es.shown as f64, es.doc as f64,
         x, y, w, h, s, kind, quality, if transparent { 1.0 } else { 0.0 }, es.under as f64, es.vw, es.vh, es.dpr];
 }
 recursive fn cdp_screenshot(es: Es&, id: i64, p: Val, caret: Val) {

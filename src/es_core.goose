@@ -2262,7 +2262,7 @@ root struct Es {
     vpix: i64[>..] = [], vtok: i64[>..] = [], vcount: i64[>..] = [], vcode: i64[>..] = [], vweight: i64[>..] = [], vparent: i64[>..] = [],
     under: i64 = 255,         // 0 or 255: the grey under a page without a background
     clear_back: bool = false, // screenshots keep the page's transparency
-    kept_shot: u8[>..] = [], shot_kept: f64[18] = [0.0;18], // the last picture as base64, and what it depends on
+    kept_shot: u8[>..] = [], shot_kept: f64[17] = [0.0;17], // the last picture as base64, and what it depends on
     fa: u8[>..] = [],         // alpha of the framebuffer, when it has any
     zin: u8[>..] = [],
     zout: u8[>..] = [],
