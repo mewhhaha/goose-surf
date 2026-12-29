@@ -242,6 +242,13 @@ jobs:
         run: |
           KS_HOST= timeout 60s node test/isolated-members.mjs
           KS_HOST=out/ks-serve timeout 60s node test/isolated-members.mjs
+      - &hover_leaves
+        name: Check what is hovered after the element under the pointer goes on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/hover-leaves.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/hover-leaves.mjs
       - &startup
         name: Compare debugger target startup on both Goose hosts
         run: |
@@ -2413,6 +2420,7 @@ jobs:
       - *animation_frames
       - *selection_depth
       - *isolated_members
+      - *hover_leaves
       - *startup
       - *input_labels
       - *launchers
