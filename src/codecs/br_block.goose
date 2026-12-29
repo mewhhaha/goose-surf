@@ -12,7 +12,7 @@ struct Bits {
     used: u32 = 0,
 }
 
-inline fn emit_bits(out: u8[>..]&, bits: Bits&, value: u32, length: u32) {
+fn emit_bits(out: u8[>..]&, bits: Bits&, value: u32, length: u32) {
     bits.word |= (value as u64) << (bits.used as u64);
     bits.used += length;
     while bits.used >= 8 {
@@ -22,7 +22,7 @@ inline fn emit_bits(out: u8[>..]&, bits: Bits&, value: u32, length: u32) {
     }
 }
 
-inline fn reverse_code(v: u32, width: u32) -> u32 {
+fn reverse_code(v: u32, width: u32) -> u32 {
     return codecdf::reverse_bits(v as i64, width as i64) as! u32;
 }
 
@@ -46,7 +46,7 @@ struct Search {
     hist_len: i64 = 0,
 }
 
-inline fn ensure_head(s: Search&) {
+fn ensure_head(s: Search&) {
     if s.head.len == 0 {
         for _ in 4 { s.head.append(BR_ZERO_HEAD); }
     }
@@ -211,7 +211,7 @@ const BR_INSERT_BITS: u32[24] = [0,0,0,0,0,0,1,1,2,2,3,3,4,4,5,5,6,7,8,9,10,12,1
 const BR_COPY_BITS: u32[24] = [0,0,0,0,0,0,0,0,1,1,2,2,3,3,4,4,5,5,6,7,8,9,10,24];
 const BR_GROUP: i64[9] = [2,3,6,4,5,8,7,9,10];
 
-inline fn insert_code(n: i64) -> i64 {
+fn insert_code(n: i64) -> i64 {
     if n < 6 { return n; }
     if n < 10 { return 6 + ((n - 6) >> 1); }
     if n < 18 { return 8 + ((n - 10) >> 2); }
@@ -228,7 +228,7 @@ inline fn insert_code(n: i64) -> i64 {
     return 23;
 }
 
-inline fn copy_code(n: i64) -> i64 {
+fn copy_code(n: i64) -> i64 {
     if n < 10 { return n - 2; }
     if n < 14 { return 8 + ((n - 10) >> 1); }
     if n < 22 { return 10 + ((n - 14) >> 2); }
