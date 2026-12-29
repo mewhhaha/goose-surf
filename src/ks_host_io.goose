@@ -10,6 +10,7 @@ import std;
 import binary;
 import json;
 import slice_pool;
+import slice_pool_internal;
 
 // Epoll tag kinds stored in upper 32 bits of epoll_event.data.
 const EP_SERVER: i64 = 1;
@@ -29,6 +30,16 @@ const BODY_CACHE_MAX_BYTES: i64 = 100663296; // 96 MiB
 const BODY_CACHE_MAX_ITEM: i64 = 12582912;   // 12 MiB
 const EXPR_CACHE_SLOTS: i64 = 16;
 
+// A data stack that overflows ends the process, and with it every tab and
+// client. These limits keep what pages and clients send well below the 4 GiB
+// that build.sh reserves for each stack, and name the one that goes instead.
+const POOL_MAX: i64 = 2147483648;        // host_pool: slice_pool takes no more than 2 GiB
+const EVENTS_HIGH: i64 = 33554432;       // read no more sockets with this much queued
+const BACKLOG_HIGH: i64 = 67108864;      // a page waits while its client is this far behind
+const LARGE_MIN: i64 = 16777216;         // messages from here on come in one at a time
+const MESSAGE_WEIGHT_MAX: i64 = 1073741824; // what one parsed message may take in the VM
+const HEAVY_MIN: i64 = 67108864;         // too little to blame anyone for a full heap
+
 // Reusable coalescing byte pool for dynamic client/page/cache buffers.
 struct PoolBuf { off: i64 = -1, len: i64 = 0, cap: i64 = 0 }
 
@@ -36,6 +47,7 @@ var host_pool = slice_pool<u8> {};
 
 fn pbuf_free(b: PoolBuf&) {
     if b.off >= 0 && b.cap > 0 {
+        ks_linux::discard(host_pool.items[b.off..b.off + b.cap]);
         free_slice(host_pool, host_pool.items[b.off..b.off + b.cap]);
     }
     b.off = -1;
@@ -43,19 +55,61 @@ fn pbuf_free(b: PoolBuf&) {
     b.cap = 0;
 }
 
-fn pbuf_reserve(b: PoolBuf&, extra: i64) {
-    if extra <= 0 { return; }
+fn pbuf_next_cap(b: PoolBuf, extra: i64) -> i64 {
     let need = b.len + extra;
-    if b.off >= 0 && need <= b.cap { return; }
+    if b.off >= 0 && need <= b.cap { return b.cap; }
     var nc = if b.cap > 0 { b.cap * 2 } else { 256 };
     while nc < need { nc = nc * 2; }
+    // A page's line stops at the limit, so don't double past it.
+    let top = max_page_bytes + 65537;
+    return if nc > top && need <= top { top } else { nc };
+}
+
+// Growing b in place or at the end stays within the pool's stack.
+fn pbuf_grows(b: PoolBuf, nc: i64) -> bool {
+    let len = host_pool.items.len;
+    return len + nc <= POOL_MAX || b.off >= 0 && b.off + b.cap == len && b.off + nc <= POOL_MAX;
+}
+
+// Can `extra` more bytes go into b without the pool outgrowing its stack? Ask
+// before adding what a page or a client sent.
+fn pbuf_fits(b: PoolBuf, extra: i64) -> bool {
+    let nc = pbuf_next_cap(b, extra);
+    if nc == b.cap || pbuf_grows(b, nc) { return true; }
+    let len = host_pool.items.len;
+    // Only a free run can hold it now. Take the one that it would get, and
+    // give it back.
+    let at = slice_pool_detail::place(host_pool.nodes, host_pool.tree, len, nc);
+    let had = min(nc, len - at);
+    if had > 0 { slice_pool_detail::release_run(host_pool.nodes, host_pool.tree, at, had); }
+    return at + nc <= POOL_MAX;
+}
+
+fn pbuf_reserve(b: PoolBuf&, extra: i64) {
+    if extra <= 0 { return; }
+    let nc = pbuf_next_cap(b, extra);
+    if nc == b.cap { return; }
     if b.off < 0 {
         let s = alloc_slice(host_pool, nc);
         b.off = host_pool.items.range_index(s, "pbuf_alloc");
         b.cap = nc;
+    } else if !pbuf_grows(b, nc) {
+        // realloc_slice would extend the last run in place, past the end.
+        var moved = PoolBuf {};
+        let s = alloc_slice(host_pool, nc);
+        moved.off = host_pool.items.range_index(s, "pbuf_move");
+        moved.cap = nc;
+        moved.len = b.len;
+        host_pool.items[moved.off..moved.off + b.len].copy_from(host_pool.items[b.off..b.off + b.len]);
+        pbuf_free(b);
+        b = moved;
     } else {
-        let s = realloc_slice(host_pool, host_pool.items[b.off..b.off + b.cap], nc);
+        let old = b.off;
+        let s = realloc_slice(host_pool, host_pool.items[old..old + b.cap], nc);
         b.off = host_pool.items.range_index(s, "pbuf_realloc");
+        // The new place can begin before the old one and reach into it.
+        let from = if b.off <= old { max(old, b.off + nc) } else { old };
+        if from < old + b.cap { ks_linux::discard(host_pool.items[from..old + b.cap]); }
         b.cap = nc;
     }
 }
@@ -98,6 +152,9 @@ var ev_bytes: u8[>..] = [];
 var ev_head: i64 = 0;
 
 var cur_ev_id: i64 = 0;
+var cur_ev_kind: i64 = 0;
+var ev_taken: i64 = 0; // bytes of events since the last full collection
+var heap_kept: i64 = 0; // what a collection left once all was quiet, until a page ends
 var cur_payload: u8[>..] = [];
 
 fn post_event(kind: i64, id: i64, data: const u8[:]) {
@@ -106,8 +163,13 @@ fn post_event(kind: i64, id: i64, data: const u8[:]) {
     ev_queue.push(HostEvent { kind: kind, id: id, off: off, len: data.len });
 }
 
-fn set_current_bytes(data: const u8[:]) {
+fn clear_payload() {
+    ks_linux::discard(cur_payload[..]);
     cur_payload.clear();
+}
+
+fn set_current_bytes(data: const u8[:]) {
+    clear_payload();
     if data.len > 0 { cur_payload.append(data); }
 }
 
@@ -116,10 +178,14 @@ fn pop_host_event() -> i64 {
     let e = ev_queue[ev_head];
     ev_head += 1;
     cur_ev_id = e.id;
-    cur_payload.clear();
+    cur_ev_kind = e.kind;
+    if e.kind == 8 || e.kind == 16 { reply_taken(find_page_idx(e.id)); }
+    ev_taken += e.len;
+    clear_payload();
     if e.len > 0 { cur_payload.append(ev_bytes[e.off..e.off + e.len]); }
     if ev_head >= ev_queue.len {
         ev_queue.clear();
+        ks_linux::discard(ev_bytes[..]);
         ev_bytes.clear();
         ev_head = 0;
     }
@@ -129,6 +195,26 @@ fn pop_host_event() -> i64 {
 fn monotonic_ms() -> i64 { return ks_linux::monotonic_ms(); }
 fn event_id() -> i64 { return cur_ev_id; }
 fn payload_size() -> i64 { return cur_payload.len; }
+
+// Roughly what parsed JSON takes beside its text. A few MB of brackets become
+// GBs of objects.
+fn json_weight(s: const u8[:]) -> i64 {
+    var weight = s.len * 2;
+    var quoted = false;
+    var i: i64 = 0;
+    while i < s.len {
+        let c = s[i];
+        i += 1;
+        if quoted {
+            if c == '\\' { i += 1; }
+            else if c == '"' { quoted = false; }
+        } else if c == '"' { quoted = true; weight += 32; }
+        else if c == '{' || c == '[' { weight += 128; }
+        else if c == ',' { weight += 17; }
+    }
+    return weight;
+}
+fn too_heavy(s: const u8[:]) -> bool { return s.len >= 1048576 && json_weight(s) > MESSAGE_WEIGHT_MAX; }
 
 fn copy_payload(dst: u8[:]) {
     if dst.len > 0 && dst.len == cur_payload.len {
@@ -451,6 +537,7 @@ fn expr_cache_put_raw(json_str: const u8[:]) -> i64 {
     let slot = expr_cache_ring & (EXPR_CACHE_SLOTS - 1);
     expr_cache_ring += 1;
     pbuf_free(expr_cache[slot].buf);
+    if !pbuf_fits(expr_cache[slot].buf, json_str.len) { return 0; }
     pbuf_append(expr_cache[slot].buf, json_str);
     var seq = expr_cache_seq & 0x7FFFFFFF;
     expr_cache_seq += 1;
@@ -536,7 +623,7 @@ fn body_cache_put_ex(src0: const u8[:], mode: i64, pin: bool) -> i64 {
         }
         tries += 1;
     }
-    if body_cache_bytes + stored_len > BODY_CACHE_MAX_BYTES { return 0; }
+    if body_cache_bytes + stored_len > BODY_CACHE_MAX_BYTES || !pbuf_fits(body_cache[slot].buf, stored_len) { return 0; }
 
     if cmode == 2 { pbuf_append(body_cache[slot].buf, src); }
     else { pbuf_append(body_cache[slot].buf, encoded[..]); }
@@ -598,6 +685,7 @@ struct WsClient {
     out_off: i64 = 0,
     frag: PoolBuf = PoolBuf {},
     frag_op: i64 = 0,
+    heavy: i64 = 0, // bytes it sent since the heap was last small
 }
 
 var clients: WsClient[>..] = [];
@@ -654,6 +742,7 @@ fn drop_client(idx: i64, notify0: bool) {
     pbuf_free(clients[idx].out_buf);
     pbuf_free(clients[idx].frag);
     clients_active -= 1;
+    unblock_pages(cid);
     if was_pipe {
         pipe_mode_ended = true;
         notify = true;
@@ -690,7 +779,26 @@ fn client_flush(idx: i64) {
         else { clients[idx].out_buf.len = 0; }
         clients[idx].out_off = 0;
     }
+    if clients[idx].out_buf.len - clients[idx].out_off < BACKLOG_HIGH / 2 { unblock_pages(clients[idx].id); }
     client_ep_sync(idx);
+}
+
+// What was sent goes before more is added. A reader that never catches up
+// entirely would otherwise keep all of it here.
+fn drop_sent(b: PoolBuf&, off: i64&) {
+    if off < 1048576 || off < b.len / 2 { return; }
+    pbuf_consume(b, off);
+    off = 0;
+}
+
+// A client that is far behind, when there's no room for more, has to go. A
+// page that fills its client's backlog waits before it gets that far.
+fn client_room(idx: i64, n: i64) -> bool {
+    drop_sent(clients[idx].out_buf, clients[idx].out_off);
+    if pbuf_fits(clients[idx].out_buf, n + 16) { return true; }
+    clients[idx].out_off = clients[idx].out_buf.len;
+    clients[idx].closing = true;
+    return false;
 }
 
 fn client_queue_bytes(idx: i64, data: const u8[:]) {
@@ -728,7 +836,7 @@ fn ws_make_hdr(hdr: u8[10]&, first_byte: u8, payload_len: i64) -> i64 {
 }
 
 fn ws_send_frame(idx: i64, opcode: u8, data: const u8[:]) {
-    if !clients[idx].live || !clients[idx].ws_open || clients[idx].closing { return; }
+    if !clients[idx].live || !clients[idx].ws_open || clients[idx].closing || !client_room(idx, data.len) { return; }
     if clients[idx].is_pipe {
         if data.len > 0 { pbuf_append(clients[idx].out_buf, data); }
         pbuf_push(clients[idx].out_buf, 0);
@@ -743,7 +851,7 @@ fn ws_send_frame(idx: i64, opcode: u8, data: const u8[:]) {
 }
 
 fn ws_queue_frame(idx: i64, opcode: u8, data: const u8[:]) {
-    if !clients[idx].live || !clients[idx].ws_open || clients[idx].closing { return; }
+    if !clients[idx].live || !clients[idx].ws_open || clients[idx].closing || !client_room(idx, data.len) { return; }
     if clients[idx].is_pipe {
         if data.len > 0 { pbuf_append(clients[idx].out_buf, data); }
         pbuf_push(clients[idx].out_buf, 0);
@@ -777,11 +885,16 @@ fn pipe_read(idx: i64) {
     let n = ks_linux::read(PIPE_IN, tmp[..]);
     if n == ks_linux::EAGAIN { return; }
     if n <= 0 { pipe_stop(idx, ""); return; }
+    clients[idx].heavy += n;
     var at: i64 = 0;
     while at < n {
         var end = at;
         while end < n && tmp[end] != 0 { end += 1; }
         let len = end - at;
+        if !pbuf_fits(clients[idx].in_buf, len) {
+            pipe_stop(idx, "finds no more room");
+            return;
+        }
         if clients[idx].in_buf.len + len > MAX_WS_PAYLOAD {
             pipe_stop(idx, "is larger than 64 MiB");
             return;
@@ -796,7 +909,12 @@ fn pipe_read(idx: i64) {
                 pipe_stop(idx, "is not UTF-8");
                 return;
             }
+            if too_heavy(msg[..]) {
+                pipe_stop(idx, "has too many values");
+                return;
+            }
             post_ws_client_text(clients[idx].id, msg[..]);
+            ks_linux::discard(msg[..]);
         }
         if clients[idx].in_buf.cap > 262144 { pbuf_free(clients[idx].in_buf); }
         else { clients[idx].in_buf.len = 0; }
@@ -1169,18 +1287,23 @@ fn handle_client_ws(idx: i64) {
                 if clients[idx].frag_op == 1 {
                     var msg: u8[>..] = [];
                     if plen > 0 { msg.append(host_pool.items[pay_at..pay_at + plen]); }
+                    if too_heavy(msg[..]) { clients[idx].closing = true; break; }
                     post_ws_client_text(clients[idx].id, msg[..]);
+                    ks_linux::discard(msg[..]);
                 }
             } else {
                 var chunk: u8[>..] = [];
                 if plen > 0 { chunk.append(host_pool.items[pay_at..pay_at + plen]); }
+                if !pbuf_fits(clients[idx].frag, plen) { clients[idx].closing = true; break; }
                 pbuf_append(clients[idx].frag, chunk[..]);
                 if fin {
                     if clients[idx].frag_op == 1 {
                         let fb = clients[idx].frag;
                         var msg: u8[>..] = [];
                         if fb.off >= 0 && fb.len > 0 { msg.append(host_pool.items[fb.off..fb.off + fb.len]); }
+                        if too_heavy(msg[..]) { clients[idx].closing = true; break; }
                         post_ws_client_text(clients[idx].id, msg[..]);
+                        ks_linux::discard(msg[..]);
                     }
                     if clients[idx].frag.cap > 262144 { pbuf_free(clients[idx].frag); }
                     else { clients[idx].frag.len = 0; }
@@ -1201,8 +1324,11 @@ fn handle_client_ws(idx: i64) {
 fn client_read(idx: i64) {
     var tmp: u8[32768] = [0; 32768];
     loop {
+        if ev_bytes.len >= EVENTS_HIGH { return; }
         let n = ks_linux::recv(clients[idx].fd, tmp[..]);
         if n > 0 {
+            if !pbuf_fits(clients[idx].in_buf, n) { clients[idx].closing = true; break; }
+            clients[idx].heavy += n;
             pbuf_append(clients[idx].in_buf, tmp[..n]);
             if !clients[idx].ws_open { handle_client_http(idx); }
             if clients[idx].ws_open && !clients[idx].closing { handle_client_ws(idx); }
@@ -1253,11 +1379,18 @@ struct HostPage {
     out_off: i64 = 0,
     reply: PoolBuf = PoolBuf {},
     string_reply: bool = false,
+    reply_queued: bool = false, // the event for `reply` is still queued
+    client: i64 = 0,     // the last one that it sent to, or that sent to it
+    blocked_on: i64 = 0, // the client whose backlog it waits for, or -1 for its turn
+    heavy: i64 = 0,      // bytes to and from it since the heap was last small
 }
 
 var pages: HostPage[>..] = [];
 var pages_active: i64 = 0;
 var reserved_pages: i64 = 0;
+var pages_blocked: i64 = 0;
+var replies_held: i64 = 0; // bytes in `reply` of pages with reply_queued
+var large_page: i64 = 0;   // whose large message is coming in
 
 fn find_page_idx(id: i64) -> i64 {
     if id <= 0 { return -1; }
@@ -1277,13 +1410,77 @@ fn find_page_by_fd(fd: i64) -> i64 {
 fn page_ep_sync(idx: i64) {
     let fd = pages[idx].fd;
     if fd < 0 { return; }
-    var ev = ks_linux::EPOLLIN;
+    var ev = if pages[idx].blocked_on == 0 { ks_linux::EPOLLIN } else { 0 };
     if pages[idx].out_off < pages[idx].out_buf.len { ev |= ks_linux::EPOLLOUT; }
     ep_set(fd, EP_PAGE, ev);
 }
 
+fn unblock_page(idx: i64) {
+    if pages[idx].blocked_on == 0 { return; }
+    pages[idx].blocked_on = 0;
+    pages_blocked -= 1;
+    page_ep_sync(idx);
+}
+
+fn unblock_pages(what: i64) {
+    if pages_blocked == 0 || what == 0 { return; }
+    for i in pages.len {
+        if pages[i].live && pages[i].blocked_on == what { unblock_page(i); }
+    }
+}
+
+fn reply_taken(idx: i64) {
+    if idx < 0 || !pages[idx].reply_queued { return; }
+    pages[idx].reply_queued = false;
+    replies_held -= pages[idx].reply.len;
+}
+
+fn end_turn(idx: i64) {
+    if large_page == 0 || large_page != pages[idx].id { return; }
+    large_page = 0;
+    unblock_pages(-1);
+}
+
+// Leave the rest of what it writes in its own socket.
+fn block_page(idx: i64, what: i64) {
+    if pages[idx].blocked_on != 0 { return; }
+    end_turn(idx);
+    pages[idx].blocked_on = what;
+    pages_blocked += 1;
+    page_ep_sync(idx);
+}
+
+fn far_behind(client_idx: i64) -> bool {
+    return clients[client_idx].out_buf.len - clients[client_idx].out_off >= BACKLOG_HIGH;
+}
+
+// Many pages can answer at once with more than there's room for.
+fn large_turn(idx: i64) -> bool {
+    let ci = find_client_idx(pages[idx].client);
+    if ci >= 0 && far_behind(ci) { block_page(idx, pages[idx].client); return false; }
+    if large_page == 0 { large_page = pages[idx].id; }
+    if large_page != pages[idx].id { block_page(idx, -1); return false; }
+    return true;
+}
+
+fn current_page() -> i64 {
+    return if cur_ev_kind == 4 || cur_ev_kind == 8 || cur_ev_kind == 16 { find_page_idx(cur_ev_id) } else { -1 };
+}
+
+// A page waits while its client can't keep up.
+fn pace_page(client_idx: i64) {
+    let pi = current_page();
+    if pi < 0 { return; }
+    pages[pi].client = clients[client_idx].id;
+    if far_behind(client_idx) { block_page(pi, pages[pi].client); }
+}
+
 fn drop_page(idx: i64) {
     if !pages[idx].live { return; }
+    heap_kept = 0;
+    unblock_page(idx);
+    end_turn(idx);
+    reply_taken(idx);
     let fd = pages[idx].fd;
     let pid = pages[idx].pid;
     pages[idx].live = false;
@@ -1314,6 +1511,35 @@ fn page_ended(idx: i64) {
     post_event(5, id, "");
 }
 
+// The host ran out of room in the middle of an event: whoever sent it goes.
+fn end_sender() {
+    let pi = current_page();
+    if pi >= 0 { page_ended(pi); return; }
+    let ci = if cur_ev_kind == 2 { find_client_idx(cur_ev_id) } else { -1 };
+    if ci >= 0 { clients[ci].closing = true; }
+}
+
+// What pages and clients leave in the host has no other limit. Once all of it
+// is too much, the one with the most traffic goes.
+fn end_heaviest() {
+    var most = HEAVY_MIN;
+    var page: i64 = -1;
+    var client: i64 = -1;
+    for i in pages.len {
+        if pages[i].live && pages[i].heavy > most { most = pages[i].heavy; page = i; }
+    }
+    for i in clients.len {
+        if clients[i].live && !clients[i].closing && clients[i].heavy > most { most = clients[i].heavy; client = i; }
+    }
+    if client >= 0 { clients[client].closing = true; }
+    else if page >= 0 { page_ended(page); }
+}
+
+fn forgive_all() {
+    for i in pages.len { pages[i].heavy = 0; }
+    for i in clients.len { clients[i].heavy = 0; }
+}
+
 fn page_flush(idx: i64) {
     while pages[idx].out_off < pages[idx].out_buf.len {
         let b = pages[idx].out_buf;
@@ -1342,6 +1568,13 @@ fn page_send_bytes(idx: i64, data: const u8[:]) -> bool {
         page_ended(idx);
         return false;
     }
+    drop_sent(pages[idx].out_buf, pages[idx].out_off);
+    if !pbuf_fits(pages[idx].out_buf, data.len) {
+        page_ended(idx);
+        return false;
+    }
+    pages[idx].heavy += data.len;
+    if cur_ev_kind == 2 { pages[idx].client = cur_ev_id; }
     var off: i64 = 0;
     if queued == 0 {
         let w = ks_linux::send_nosig(pages[idx].fd, data);
@@ -1355,6 +1588,12 @@ fn page_send_bytes(idx: i64, data: const u8[:]) -> bool {
     pbuf_append(pages[idx].out_buf, data[off..]);
     page_flush(idx);
     return true;
+}
+
+fn send_wire(idx: i64, wire: u8[>..]&) -> bool {
+    let sent = page_send_bytes(idx, wire[..]);
+    ks_linux::discard(wire[..]);
+    return sent;
 }
 
 const IMAGE_PREFIX: const u8[:] = ",\"result\":{\"data\":\"";
@@ -1375,9 +1614,11 @@ fn page_message(idx: i64, line: const u8[:]) {
                     let payload = rem[pfx_len..rem.len - sfx.len];
                     let ok = if is_str { plain_text_ok(payload) } else { b64_valid_fast(payload) };
                     if ok {
-                        pbuf_free(pages[idx].reply);
+                        if !pbuf_fits(PoolBuf {}, payload.len) { page_ended(idx); return; }
                         pbuf_append(pages[idx].reply, payload);
                         pages[idx].string_reply = is_str;
+                        pages[idx].reply_queued = true;
+                        replies_held += payload.len;
                         post_event(if is_str { 16 } else { 8 }, pages[idx].id, line[6..sep]);
                         return;
                     }
@@ -1385,16 +1626,18 @@ fn page_message(idx: i64, line: const u8[:]) {
             }
         }
     }
+    if too_heavy(line) { page_ended(idx); return; }
     post_event(4, pages[idx].id, line);
 }
 
 fn page_read(idx: i64) {
     var tmp: u8[65536] = [0; 65536];
     loop {
-        if !pages[idx].live { return; }
+        if !pages[idx].live || ev_bytes.len + replies_held >= EVENTS_HIGH { return; }
         let n = ks_linux::read(pages[idx].fd, tmp[..]);
         if n == ks_linux::EAGAIN { return; }
-        if n <= 0 { page_ended(idx); return; }
+        if n <= 0 || !pbuf_fits(pages[idx].in_buf, n) { page_ended(idx); return; }
+        pages[idx].heavy += n;
         let start_scan = pages[idx].in_buf.len;
         pbuf_append(pages[idx].in_buf, tmp[..n]);
         var scan = start_scan;
@@ -1423,10 +1666,14 @@ fn page_read(idx: i64) {
                 }
             } else if line.len > 0 {
                 page_message(idx, line[..]);
+                ks_linux::discard(line[..]);
+                if !pages[idx].live { return; }
             }
             scan = 0;
         }
         if pages[idx].in_buf.len > max_page_bytes { page_ended(idx); return; }
+        if pages[idx].in_buf.len < LARGE_MIN { end_turn(idx); }
+        else if !large_turn(idx) { return; }
         if n < 65536 { return; }
     }
 }
@@ -1471,6 +1718,7 @@ fn drain_http1_events() {
     var data: u8[>..] = [];
     while ks_http1::pop_event(k, id, data) {
         post_event(k, id, data[..]);
+        ks_linux::discard(data[..]);
         data.clear();
     }
 }
@@ -1552,6 +1800,7 @@ fn crypto_queue_job(id: i64, data: const u8[:]) -> i64 {
         return 0;
     }
     var buf = PoolBuf {};
+    if !pbuf_fits(buf, data.len) { return -1; }
     pbuf_append(buf, data);
     crypto_queue.push(CryptoPending { id: id, buf: buf });
     return 0;
@@ -1588,6 +1837,7 @@ fn poll_event(due: i64) -> i64 {
         if clients[i].live && clients[i].out_off < clients[i].out_buf.len {
             client_flush(i);
         }
+        if clients[i].live && clients[i].closing && clients[i].out_off >= clients[i].out_buf.len { drop_client(i, true); }
     }
     drain_http1_events();
     drain_crypto_jobs();
@@ -1654,12 +1904,14 @@ fn poll_event(due: i64) -> i64 {
                 if pi < 0 { continue; }
                 if (ev & ks_linux::EPOLLOUT) != 0 { page_flush(pi); }
                 if pages[pi].live && pages[pi].fd == fd && (ev & (ks_linux::EPOLLIN | ks_linux::EPOLLHUP | ks_linux::EPOLLERR)) != 0 {
+                    unblock_page(pi);
                     page_read(pi);
                 }
             } else if kind == EP_HTTP1 {
                 ks_http1::handle_fd(fd, ev);
             } else if kind == EP_WS {
-                ks_http1::ws_handle_fd(fd, ev);
+                // Each message can be 64 MiB, so leave the others for later.
+                if ks_http1::queued_bytes < EVENTS_HIGH { ks_http1::ws_handle_fd(fd, ev); }
             } else if kind == EP_CRYPTO {
                 drain_crypto_jobs();
             }
@@ -2035,7 +2287,7 @@ fn parse_leading_u32(s: const u8[:]) -> i64, i64 {
 }
 
 fn transport(op: i64, id: i64, data: const u8[:]) -> i64 {
-    cur_payload.clear();
+    clear_payload();
 
     if op == -1 {
         raw_opts_off.push(raw_opts_buf.len);
@@ -2084,6 +2336,7 @@ fn transport(op: i64, id: i64, data: const u8[:]) -> i64 {
                 if clients[ci].out_off >= clients[ci].out_buf.len { drop_client(ci, false); }
             } else {
                 ws_queue_frame(ci, 1, data);
+                pace_page(ci);
             }
         }
         return 0;
@@ -2104,7 +2357,7 @@ fn transport(op: i64, id: i64, data: const u8[:]) -> i64 {
             var line: u8[>..] = [];
             line.append(data);
             line.push('\n');
-            if !page_send_bytes(pi, line[..]) { return -1; }
+            if !send_wire(pi, line) { return -1; }
         }
         return 0;
     }
@@ -2142,7 +2395,7 @@ fn transport(op: i64, id: i64, data: const u8[:]) -> i64 {
             wire.append(host_pool.items[b.off..b.off + b.len]);
             wire.append("}}\n");
         }
-        return if page_send_bytes(pi, wire[..]) { 0 } else { -1 };
+        return if send_wire(pi, wire) { 0 } else { -1 };
     }
     if op == 36 {
         let pi = find_page_idx(id);
@@ -2167,7 +2420,7 @@ fn transport(op: i64, id: i64, data: const u8[:]) -> i64 {
         else { wire.append(",\"expression\":"); }
         wire.append(host_pool.items[b.off..b.off + b.len]);
         wire.append("}}\n");
-        return if page_send_bytes(pi, wire[..]) { 0 } else { -1 };
+        return if send_wire(pi, wire) { 0 } else { -1 };
     }
     if op == 38 {
         var b = PoolBuf {};
@@ -2203,6 +2456,7 @@ fn transport(op: i64, id: i64, data: const u8[:]) -> i64 {
                 if nl < 0 { break; }
                 p += nl + 1;
             }
+            pace_page(ci);
         }
         return 0;
     }
@@ -2224,7 +2478,7 @@ fn transport(op: i64, id: i64, data: const u8[:]) -> i64 {
         wire.append(",\"html\":");
         append_json_escaped(wire, raw, false);
         wire.append("}\n");
-        return if page_send_bytes(pi, wire[..]) { 0 } else { -1 };
+        return if send_wire(pi, wire) { 0 } else { -1 };
     }
     if op == 37 {
         let page_id = id >> 2;
@@ -2246,7 +2500,7 @@ fn transport(op: i64, id: i64, data: const u8[:]) -> i64 {
         wire.append(",\"text\":");
         append_json_escaped(wire, txt, false);
         wire.append(if is_end { ",\"end\":true}}\n" } else { ",\"end\":false}}\n" });
-        return if page_send_bytes(pi, wire[..]) { 0 } else { -1 };
+        return if send_wire(pi, wire) { 0 } else { -1 };
     }
     if op == 7 {
         let pi = find_page_idx(id);
@@ -2343,6 +2597,7 @@ fn transport(op: i64, id: i64, data: const u8[:]) -> i64 {
         pages[pi].string_reply = false;
         if op == 15 {
             set_current_bytes(payload[..]);
+            ks_linux::discard(payload[..]);
             return -2;
         }
         let cid, pos = parse_leading_u32(data);
@@ -2356,8 +2611,11 @@ fn transport(op: i64, id: i64, data: const u8[:]) -> i64 {
                 frame.append(payload[..]);
                 frame.append(if is_str { "\"}}}" } else { "\"}}" });
                 ws_send_frame(ci, 1, frame[..]);
+                ks_linux::discard(frame[..]);
+                pace_page(ci);
             }
         }
+        ks_linux::discard(payload[..]);
         return 0;
     }
     if op == 13 { return handle_download(data); }

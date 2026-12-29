@@ -1788,7 +1788,8 @@ fn gc_sweep(es: Es&) {
             // allocations stay in private post-fork pages without COW.
             // Post-fork dead slots (even below gc_pin.objs) are safe to reuse
             // immediately because new allocations receive a newer gc_epoch.
-            if i < es.gc_base_objs {
+            // Below the floor of the host, they would never be collected.
+            if i < min_end {
                 if cls != -1 { es.objs[i] = Obj { cls: -1, a: -1 }; }
                 continue;
             }
