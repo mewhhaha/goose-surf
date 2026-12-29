@@ -77,6 +77,30 @@ fn sequence_methods(es: Es&, proto: i64, view: bool) {
     }
 }
 
+// A DataView's accessors, and the getter and setter of each kind of number.
+// They are made for the document that is running: its errors are theirs.
+fn dataview_methods(es: Es&, proto: i64) {
+    let names: const u8[:][11] = ["Uint8", "Int8", "Uint16", "Int16", "Uint32", "Int32", "Float32", "Float64", "BigInt64", "BigUint64", "Float16"];
+    let kinds: i64[11] = [TK_U8, TK_I8, TK_U16, TK_I16, TK_U32, TK_I32, TK_F32, TK_F64, TK_I64, TK_U64, TK_F16];
+    let world = pv_tag(1, world_make(realm_now(es), 0) as i32);
+    var f = def_getter(es, proto, "buffer", DATAVIEW_BUFFER);
+    es.objs[f].pv = world;
+    f = def_getter(es, proto, "byteOffset", DATAVIEW_OFFSET);
+    es.objs[f].pv = world;
+    f = def_getter(es, proto, "byteLength", DATAVIEW_LENGTH);
+    es.objs[f].pv = world;
+    for i in 11 {
+        var b: u8[>..] = [];
+        b.append("get");
+        b.append(names[i]);
+        f = def_fn(es, proto, b[..], DATAVIEW_GET + kinds[i], 1);
+        es.objs[f].pv = world;
+        b[0] = 's';
+        f = def_fn(es, proto, b[..], DATAVIEW_SET + kinds[i], 2);
+        es.objs[f].pv = world;
+    }
+}
+
 fn es_init(es: Es&) {
     es.accessors.push(Accessor {});
     es.field_ic.clear();
@@ -1186,6 +1210,7 @@ recursive fn native_dispatch(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc:
         if !ok3 { throw_range(es, BIG_SIZE_ERROR); }
         return r, ok3;
     }
+    if id >= DATAVIEW_GET && id <= DATAVIEW_LENGTH { return native_dataview(es, id, this, ab, argc); }
     return native_host(es, id, f, this, ab, argc, construct, nt);
 }
 
