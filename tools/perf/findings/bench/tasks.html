@@ -1,0 +1,22 @@
+<!doctype html><title>The benchmark tasks at any size</title><main></main>
+<script>
+// The script tasks of tools/bench-browser.mjs, split into their parts. The list in front of
+// each is its sizes: 1 is the size in the README. Used by sizes.mjs, or by hand: run('dom', 16)
+window.tasks={
+ dom:[[1,4,16],k=>{const main=document.querySelector('main');for(let r=0;r<5*k;r++){main.textContent='';for(let i=0;i<500;i++){const row=document.createElement('div');row.className='row';const n=document.createElement('span');n.textContent='Item '+i;const d=document.createElement('b');d.textContent='Details';row.append(n,d);main.appendChild(row);}}}],
+ app:[[1,4,16],k=>{const main=document.querySelector('main');const items=[];for(let id=0;id<500;id++)items.push({id,title:'Row '+id,score:(id*73)%500,active:id%3===0});
+   for(const item of items){const row=document.createElement('div');row.className=item.active?'row on':'row';row.setAttribute('data-id',String(item.id));const name=document.createElement('span');name.textContent=item.title;row.appendChild(name);main.appendChild(row);}
+   const nodes=main.childNodes;for(let cycle=0;cycle<5*k;cycle++){const sorted=items.filter(x=>x.score>=50).sort((a,b)=>b.score-a.score||a.id-b.id);const top=sorted.slice(0,200);for(let i=0;i<top.length;i++){const row=nodes[i],item=top[i];row.className=(i+cycle)%2===0?'row active':'row';row.firstChild.textContent=item.title+':'+(item.score+cycle);}
+   const t=nodes[199];for(let i=0;i<nodes.length;i++)if(nodes[i]===t)break;}}],
+ appSort:[[1,4,16],k=>{const items=[];for(let id=0;id<500;id++)items.push({id,score:(id*73)%500});for(let c=0;c<5*k;c++)items.filter(x=>x.score>=50).sort((a,b)=>b.score-a.score||a.id-b.id);}],
+ computeSieve:[[1,4,16],k=>{const n=15000*k;const f=new Array(n+1).fill(1);let c=0;for(let i=2;i<=n;i++){if(!f[i])continue;c++;for(let j=i*i;j<=n;j+=i)f[j]=0;}return c}],
+ computeScore:[[1,4,16],k=>{const rows=[];for(let i=0;i<1000;i++)rows.push({x:i,y:(i%7)+1,active:i%2===0,kind:i%3?'a':'b'});function score(rows){let s=0;for(let i=0;i<rows.length;i++){const r=rows[i];if(r.active&&r.kind==='a')s+=r.x*r.y;else s-=r.x;}return s}let s=0;for(let i=0;i<50*k;i++)s+=score(rows);return s}],
+ collections:[[1,4,16],k=>{const p=document.querySelector('main');p.innerHTML='<b></b>'.repeat(500);const fixed=p.querySelectorAll('b'),live=p.childNodes;const find=(ns,n)=>{for(let i=0;i<ns.length;i++)if(ns[i]===n)return i;return -1};let s=0;for(let i=0;i<2000*k;i++){if(i%100===0)p.appendChild(p.firstChild);const t=fixed[i*47%500];s+=find(fixed,t)+find(live,t);}return s}],
+ typedArrays:[[1,4,16],k=>{const count=65536*k;const s=new Uint16Array(count);s.fill(7);const m=s.map((x,i)=>x+i*3);const q=m.filter(x=>(x&1)===0);return q.reduce((a,x)=>a+x,0)}],
+ typedInputs:[[1,4,16],k=>{const src=Array.from({length:65536*k},(_,i)=>(i+3)&65535);let s=0;for(let i=0;i<5;i++){const v=new Uint16Array(src);s+=v[0]+v[v.length-1]}return s}],
+ wasmDecode:[[1,4,16],k=>{const count=1<<18;const bytes=new Uint8Array([0,97,115,109,1,0,0,0,1,6,1,96,1,127,1,127,3,2,1,0,5,3,1,0,32,7,19,2,6,109,101,109,111,114,121,2,0,6,100,101,99,111,100,101,0,0,10,53,1,51,1,3,127,3,64,32,1,32,2,32,1,40,2,0,106,34,2,54,2,128,128,64,32,2,32,3,115,65,147,131,128,8,108,33,3,32,1,65,4,106,34,1,32,0,73,13,0,11,32,3,11]);const {memory,decode}=new WebAssembly.Instance(new WebAssembly.Module(bytes)).exports;const w=new Int32Array(memory.buffer);w.set([1,-3,5,23,-8,41,-241,134,169,-171,-7,0,3,2,-44,161]);for(let n=16;n<count;n*=2)w.copyWithin(n,0,n);let r=0;for(let i=0;i<k;i++)r^=decode(count*4);return r}],
+ rows:[[1,4,16],k=>{const main=document.querySelector('main');for(let i=0;i<500*k;i++){const row=document.createElement('div');const n=document.createElement('span');n.textContent='Item '+i;const d=document.createElement('b');d.textContent='Details';row.append(n,d);main.appendChild(row);}return main.offsetHeight}],
+ updates:[[1,4,16],k=>{const main=document.querySelector('main');main.innerHTML='<style>.row{height:23px}.row.selected{height:32px}</style>'+'<div class=row><span>Item</span><b>Details</b></div>'.repeat(500*k);main.offsetHeight;const t=performance.now();for(let j=0;j<20;j++){main.children[1].className=j%2?'row':'row selected';main.offsetHeight}return {t:performance.now()-t}}],
+};
+window.run = (name, k) => { const t = performance.now(), r = tasks[name][1](k); return r?.t ?? performance.now() - t; };
+</script>
