@@ -345,6 +345,13 @@ jobs:
         run: |
           KS_HOST= timeout 30s node test/lazy-patterns.mjs
           KS_HOST=out/ks-serve timeout 30s node test/lazy-patterns.mjs
+      - &bytes_as_text
+        name: Check the base64 and hex methods of byte arrays on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/bytes-as-text.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/bytes-as-text.mjs
       - &long_repeats
         name: Check repeated groups on long texts on both hosts
         env:
@@ -2134,6 +2141,12 @@ jobs:
           timeout 100s node test/video-playback.mjs --vp8 --webm
           timeout 100s node test/video-codecs.mjs --vp8
           timeout 30s node test/audio-codecs.mjs --no-audio
+      - &private_file_bytes
+        name: Check JSON quoting and the bytes of private files on both hosts
+        if: ${{ !cancelled() && steps.shell_setup.outcome == 'success' }}
+        run: |
+          timeout 60s node test/private-file-bytes.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/private-file-bytes.mjs
       - &huge_replies
         name: Check that a page's largest messages end only that page
         if: ${{ !cancelled() && steps.shell_setup.outcome == 'success' }}
@@ -2470,6 +2483,7 @@ jobs:
       - *modules
       - *paint_only_changes
       - *media
+      - *private_file_bytes
       - *huge_replies
       - *host_survives
       - *webgl
@@ -2522,6 +2536,7 @@ jobs:
       - *network_lists
       - *lato
       - *lazy_patterns
+      - *bytes_as_text
       - *long_repeats
       - *repeated_formats
       - *bigints
