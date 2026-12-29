@@ -1892,6 +1892,234 @@ recursive fn sort_strings(es: Es&, cmp: Val, vb: i64, tb: i64, n: i64) -> bool, 
     return true, true;
 }
 
+// Key-extracted stable merge sort for pure finite-number subtraction comparators
+// ((a, b) => a - b, b - a, a.k - b.k, b.k - a.k, and ||-chained 2-key tie-breakers).
+// Returns false without mutating es.stack[vb..] on any guard miss (NaN, Infinity,
+// non-plain object, missing own property, accessor, etc.) so merge_sort runs verbatim.
+fn sort_leaf_field_num(es: const Es&, v: Val, key: i64, off: i64&) -> f64, bool {
+    if key < 0 {
+        if v.k != VK_NUM { return 0.0, false; }
+        let x = v.n;
+        if (x - x) != 0.0 { return 0.0, false; }
+        return x, true;
+    }
+    if v.k != VK_OBJ { return 0.0, false; }
+    let o = v.r;
+    if es.objs[o].cls != OC_PLAIN || es.objs[o].seed_idx >= 0 { return 0.0, false; }
+    let first: i64 = es.objs[o].first;
+    if first < 0 { return 0.0, false; }
+    let last: i64 = es.objs[o].last;
+    var p: i64 = -1;
+    if off >= 0 && last - first + 1 == (es.objs[o].count as i64) {
+        let cand = first + off;
+        if cand <= last && es.props[cand].key == key && (es.props[cand].flags & (PF_DELETED | PF_ACCESSOR)) == 0 {
+            p = cand;
+        }
+    }
+    if p < 0 {
+        var cur = first;
+        var steps: i64 = 0;
+        while cur >= 0 && steps < 48 {
+            if es.props[cur].key == key && (es.props[cur].flags & PF_DELETED) == 0 {
+                if (es.props[cur].flags & PF_ACCESSOR) != 0 { return 0.0, false; }
+                p = cur;
+                if last - first + 1 == (es.objs[o].count as i64) { off = p - first; }
+                break;
+            }
+            cur = es.props[cur].next;
+            steps += 1;
+        }
+    }
+    if p < 0 { return 0.0, false; }
+    let u = es.props[p].v;
+    if u >= PV_TAG { return 0.0, false; }
+    let x = binary::f64_of_bits(u);
+    if (x - x) != 0.0 { return 0.0, false; }
+    return x, true;
+}
+
+fn sort_leaf_fast(es: Es&, cmp: Val, vb: i64, tb: i64, n: i64) -> bool {
+    if n < 2 || es.debug_bps.count > 0 || es.debug_step != 0 || es.fp >= MAX_JS_FRAMES { return false; }
+    if cmp.k != VK_OBJ || es.objs[cmp.r].cls != OC_FUNC { return false; }
+    let t = es.objs[cmp.r].a;
+    if (es.tmpls[t].flags & (TF_GEN | TF_ASYNC | TF_CTOR)) != 0 { return false; }
+    var tier: i64 = es.tmpl_tier[t];
+    if tier >= 0 && tier < HOT_CALLS && n >= 8 {
+        tier = lower_leaf(es, t);
+        es.tmpl_tier[t] = tier as i16;
+    }
+    if tier < HOT_CALLS { return false; }
+    let lf0 = es.leaves[tier - HOT_CALLS];
+    if lf0.store || lf0.choose || lf0.right_assoc || lf0.combine != 0 || lf0.second != 0 || lf0.first != OP_SUB { return false; }
+    if lf0.a.constant != -1 || lf0.b.constant != -1 || lf0.a.key != lf0.b.key { return false; }
+    var dir1: i64 = 0;
+    if lf0.a.arg == 0 && lf0.b.arg == 1 { dir1 = 1; }
+    else if lf0.a.arg == 1 && lf0.b.arg == 0 { dir1 = -1; }
+    else { return false; }
+    let key1: i64 = lf0.a.key;
+    var has2 = false;
+    var dir2: i64 = 0;
+    var key2: i64 = -1;
+    if lf0.next_leaf >= 0 {
+        if lf0.chain_op != OP_JT_KEEP { return false; }
+        let lf1 = es.leaves[lf0.next_leaf];
+        if lf1.next_leaf >= 0 || lf1.store || lf1.choose || lf1.right_assoc || lf1.combine != 0 || lf1.second != 0 || lf1.first != OP_SUB { return false; }
+        if lf1.a.constant != -1 || lf1.b.constant != -1 || lf1.a.key != lf1.b.key { return false; }
+        if lf1.a.arg == 0 && lf1.b.arg == 1 { dir2 = 1; }
+        else if lf1.a.arg == 1 && lf1.b.arg == 0 { dir2 = -1; }
+        else { return false; }
+        key2 = lf1.a.key;
+        has2 = true;
+    }
+    // Count non-undefined items first; if < 2, JS never calls cmp so skip key extraction.
+    var non_undef: i64 = 0;
+    var last_nu: i64 = -1;
+    for i in n {
+        if es.stack[vb + i].k != VK_UNDEF { non_undef += 1; last_nu = i; }
+    }
+    if non_undef < 2 {
+        if non_undef == 1 { es.stack[vb] = es.stack[tb + last_nu]; }
+        for i in non_undef..n { es.stack[vb + i] = v_undef(); }
+        return true;
+    }
+    var idx: i32[>..] = [];
+    idx.resize(non_undef, 0);
+    var k1: f64[>..] = [];
+    k1.resize(non_undef, 0.0);
+    var k2: f64[>..] = [];
+    if has2 { k2.resize(non_undef, 0.0); }
+    var off1: i64 = -1;
+    var off2: i64 = -1;
+    var m: i64 = 0;
+    for i in n {
+        let v = es.stack[vb + i];
+        if v.k == VK_UNDEF { continue; }
+        let x1, ok1 = sort_leaf_field_num(es, v, key1, off1);
+        if !ok1 { return false; }
+        k1[m] = if dir1 < 0 { -x1 } else { x1 };
+        if has2 {
+            let x2, ok2 = sort_leaf_field_num(es, v, key2, off2);
+            if !ok2 { return false; }
+            k2[m] = if dir2 < 0 { -x2 } else { x2 };
+        }
+        idx[m] = i as i32;
+        m += 1;
+    }
+    // Bottom-up stable merge sort with insertion sort on runs of <= 16.
+    let run: i64 = 16;
+    if !has2 {
+        var lo: i64 = 0;
+        while lo < m {
+            let hi = min(lo + run, m);
+            var i = lo + 1;
+            while i < hi {
+                let v1 = k1[i];
+                let vi = idx[i];
+                var j = i - 1;
+                while j >= lo && k1[j] > v1 {
+                    k1[j + 1] = k1[j];
+                    idx[j + 1] = idx[j];
+                    j -= 1;
+                }
+                k1[j + 1] = v1;
+                idx[j + 1] = vi;
+                i += 1;
+            }
+            lo = hi;
+        }
+        if m > run {
+            var tk1: f64[>..] = [];
+            tk1.resize(m, 0.0);
+            var tidx: i32[>..] = [];
+            tidx.resize(m, 0);
+            var width = run;
+            while width < m {
+                var s: i64 = 0;
+                while s < m {
+                    let mid = min(s + width, m);
+                    let hi = min(s + width * 2, m);
+                    var i = s;
+                    var j = mid;
+                    var out = s;
+                    while i < mid && j < hi {
+                        if k1[i] <= k1[j] {
+                            tk1[out] = k1[i]; tidx[out] = idx[i]; i += 1;
+                        } else {
+                            tk1[out] = k1[j]; tidx[out] = idx[j]; j += 1;
+                        }
+                        out += 1;
+                    }
+                    while i < mid { tk1[out] = k1[i]; tidx[out] = idx[i]; i += 1; out += 1; }
+                    while j < hi { tk1[out] = k1[j]; tidx[out] = idx[j]; j += 1; out += 1; }
+                    s = hi;
+                }
+                for p in m { k1[p] = tk1[p]; idx[p] = tidx[p]; }
+                width = width * 2;
+            }
+        }
+    } else {
+        var lo: i64 = 0;
+        while lo < m {
+            let hi = min(lo + run, m);
+            var i = lo + 1;
+            while i < hi {
+                let v1 = k1[i];
+                let v2 = k2[i];
+                let vi = idx[i];
+                var j = i - 1;
+                while j >= lo && (k1[j] > v1 || (k1[j] == v1 && k2[j] > v2)) {
+                    k1[j + 1] = k1[j];
+                    k2[j + 1] = k2[j];
+                    idx[j + 1] = idx[j];
+                    j -= 1;
+                }
+                k1[j + 1] = v1;
+                k2[j + 1] = v2;
+                idx[j + 1] = vi;
+                i += 1;
+            }
+            lo = hi;
+        }
+        if m > run {
+            var tk1: f64[>..] = [];
+            tk1.resize(m, 0.0);
+            var tk2: f64[>..] = [];
+            tk2.resize(m, 0.0);
+            var tidx: i32[>..] = [];
+            tidx.resize(m, 0);
+            var width = run;
+            while width < m {
+                var s: i64 = 0;
+                while s < m {
+                    let mid = min(s + width, m);
+                    let hi = min(s + width * 2, m);
+                    var i = s;
+                    var j = mid;
+                    var out = s;
+                    while i < mid && j < hi {
+                        let a1 = k1[i];
+                        let b1 = k1[j];
+                        if a1 < b1 || (a1 == b1 && k2[i] <= k2[j]) {
+                            tk1[out] = a1; tk2[out] = k2[i]; tidx[out] = idx[i]; i += 1;
+                        } else {
+                            tk1[out] = b1; tk2[out] = k2[j]; tidx[out] = idx[j]; j += 1;
+                        }
+                        out += 1;
+                    }
+                    while i < mid { tk1[out] = k1[i]; tk2[out] = k2[i]; tidx[out] = idx[i]; i += 1; out += 1; }
+                    while j < hi { tk1[out] = k1[j]; tk2[out] = k2[j]; tidx[out] = idx[j]; j += 1; out += 1; }
+                    s = hi;
+                }
+                for p in m { k1[p] = tk1[p]; k2[p] = tk2[p]; idx[p] = tidx[p]; }
+                width = width * 2;
+            }
+        }
+    }
+    for p in m { es.stack[vb + p] = es.stack[tb + (idx[p] as i64)]; }
+    for p in m..n { es.stack[vb + p] = v_undef(); }
+    return true;
+}
+
 recursive fn sort_compare(es: Es&, cmp: Val, a: Val, b: Val) -> i64, bool {
     if a.k == VK_UNDEF && b.k == VK_UNDEF { return 0, true; }
     if a.k == VK_UNDEF { return 1, true; }
@@ -3265,6 +3493,170 @@ recursive fn native_array_impl(es: Es&, code: i64, f: i64, this: Val, ab: i64, a
             var pace = call_pace(es);
             var i: i64 = 0;
             while i < len {
+                if !view && leaf_fast && cb_plain_fn && is_arr && es.debug_bps.count == 0 && es.debug_step == 0 &&
+                   es.objs[o.r].cls == OC_ARRAY && es.objs[o.r].el_len <= es.objs[o.r].el_cap &&
+                   es.objs[o.r].count == 0 && es.objs[o.r].seed_idx < 0 &&
+                   es.objs[o.r].proto == P_ARRAY && plain_array_prototypes(es) {
+                    let cbt = es.objs[a0.r].a;
+                    var tier: i64 = es.tmpl_tier[cbt];
+                    if tier >= 0 && tier < HOT_CALLS && len >= 16 && es.fp < MAX_JS_FRAMES {
+                        tier = lower_leaf(es, cbt);
+                        es.tmpl_tier[cbt] = tier as i16;
+                    }
+                    if tier >= HOT_CALLS && leaf_is_pure(es, tier - HOT_CALLS) {
+                        let leaf_id = tier - HOT_CALLS;
+                        let bound = min(len, es.objs[o.r].el_len as i64);
+                        // Ultra-fast specialized loop for field-predicate filter/some/every (e.g. x => x.score >= 50).
+                        if (id == 326 && fresh) || id == 331 || id == 332 {
+                            let lf = es.leaves[leaf_id];
+                            if lf.next_leaf < 0 && !lf.store && !lf.choose && !lf.right_assoc &&
+                               lf.combine == 0 && lf.second == 0 &&
+                               lf.a.constant == -1 && lf.a.arg == 0 && lf.a.key >= 0 &&
+                               (lf.first == 0 || (leaf_cmp_op(lf.first) &&
+                                (lf.b.constant != -1 || (lf.b.arg <= -2 && lf.b.key < 0)))) {
+                                var rhs_u: u64 = PV_UNDEF;
+                                var rhs_ok = true;
+                                if lf.first != 0 {
+                                    if lf.b.constant >= 0 { rhs_u = es.consts[lf.b.constant]; }
+                                    else if lf.b.constant <= -2 { rhs_u = pv_tag(VK_STR, (-2 - lf.b.constant) as i32); }
+                                    else {
+                                        let enc = -2 - (lf.b.arg as i64);
+                                        var ce: i64 = es.objs[a0.r].b;
+                                        var ch = enc >> 16;
+                                        while ch > 0 && ce >= 0 { ce = es.envs[ce].parent; ch -= 1; }
+                                        let cslot = enc & 65535;
+                                        if ce >= 0 && cslot < es.envs[ce].len {
+                                            rhs_u = es.env_vals[es.envs[ce].start + cslot];
+                                            if rhs_u == PV_TDZ || rhs_u == PV_HOLE || pv_k(rhs_u) == VK_SEED { rhs_ok = false; }
+                                        } else { rhs_ok = false; }
+                                    }
+                                }
+                                if rhs_ok {
+                                    let fkey: i64 = lf.a.key;
+                                    let fop: i64 = lf.first;
+                                    let rhs_num = rhs_u < PV_TAG;
+                                    let rhs_f = if rhs_num { binary::f64_of_bits(rhs_u) } else { 0.0 };
+                                    var foff: i64 = -1;
+                                    if id == 326 && es.objs[out].el_cap < min(bound, 512) {
+                                        es.objs[out].el_len = kept as u32;
+                                        el_reserve(es, out, min(bound, 512));
+                                    }
+                                    var out_start: i64 = if id == 326 { es.objs[out].el_start } else { 0 };
+                                    var out_cap: i64 = if id == 326 { es.objs[out].el_cap } else { 0 };
+                                    while i < bound {
+                                        let item = es.els[(es.objs[o.r].el_start as i64) + i];
+                                        if item == PV_HOLE { i += 1; continue; }
+                                        if item < PV_TAG || ((item >> 32) & 0xFFFF) != VK_OBJ { leaf_fast = false; break; }
+                                        let io: i64 = pv_r(item);
+                                        if es.objs[io].cls != OC_PLAIN || es.objs[io].seed_idx >= 0 { leaf_fast = false; break; }
+                                        let first: i64 = es.objs[io].first;
+                                        if first < 0 { leaf_fast = false; break; }
+                                        let last: i64 = es.objs[io].last;
+                                        var p: i64 = -1;
+                                        if foff >= 0 && last - first + 1 == (es.objs[io].count as i64) {
+                                            let cand = first + foff;
+                                            if cand <= last && es.props[cand].key == fkey && (es.props[cand].flags & (PF_DELETED | PF_ACCESSOR)) == 0 {
+                                                p = cand;
+                                            }
+                                        }
+                                        if p < 0 {
+                                            var cur = first;
+                                            var steps: i64 = 0;
+                                            while cur >= 0 && steps < 48 {
+                                                if es.props[cur].key == fkey && (es.props[cur].flags & PF_DELETED) == 0 {
+                                                    if (es.props[cur].flags & PF_ACCESSOR) != 0 { p = -1; break; }
+                                                    p = cur;
+                                                    if last - first + 1 == (es.objs[io].count as i64) { foff = p - first; }
+                                                    break;
+                                                }
+                                                cur = es.props[cur].next;
+                                                steps += 1;
+                                            }
+                                        }
+                                        if p < 0 { leaf_fast = false; break; }
+                                        let vu = es.props[p].v;
+                                        var tr = false;
+                                        if fop == 0 {
+                                            tr = leaf_truthy_u(es, vu);
+                                        } else if fop == OP_SEQ || fop == OP_SNE {
+                                            let eq = leaf_seq_u(es, vu, rhs_u);
+                                            tr = if fop == OP_SEQ { eq } else { !eq };
+                                        } else {
+                                            if vu >= PV_TAG || !rhs_num { leaf_fast = false; break; }
+                                            tr = number_compare(fop, binary::f64_of_bits(vu), rhs_f);
+                                        }
+                                        if id == 326 {
+                                            if tr {
+                                                if kept >= out_cap {
+                                                    es.objs[out].el_len = kept as u32;
+                                                    el_reserve(es, out, min(bound, max(kept * 2, 64)));
+                                                    out_start = es.objs[out].el_start;
+                                                    out_cap = es.objs[out].el_cap;
+                                                }
+                                                es.els[out_start + kept] = item;
+                                                kept += 1;
+                                            }
+                                        } else if id == 331 && tr {
+                                            return v_bool(true), true;
+                                        } else if id == 332 && !tr {
+                                            return v_bool(false), true;
+                                        }
+                                        i += 1;
+                                    }
+                                    if id == 326 { es.objs[out].el_len = kept as u32; }
+                                    if leaf_fast && i >= len { break; }
+                                    continue;
+                                }
+                            }
+                        }
+                        // General pure-leaf fast loop for dense OC_ARRAY filter/map/some/every.
+                        if (id == 326 && fresh) || (id == 327 && fresh && es.objs[out].el_cap >= bound) || id == 331 || id == 332 {
+                            if id == 326 && es.objs[out].el_cap < min(bound, 512) {
+                                es.objs[out].el_len = kept as u32;
+                                el_reserve(es, out, min(bound, 512));
+                            }
+                            var out_start: i64 = if id == 326 || id == 327 { es.objs[out].el_start } else { 0 };
+                            var out_cap: i64 = if id == 326 || id == 327 { es.objs[out].el_cap } else { 0 };
+                            let base = es.sp;
+                            push(es, a0); push(es, a1); push(es, v_undef()); push(es, v_int(0)); push(es, o);
+                            while i < bound {
+                                let item = es.els[(es.objs[o.r].el_start as i64) + i];
+                                if item == PV_HOLE { i += 1; continue; }
+                                es.stack[base] = a0;
+                                es.stack[base + 2] = val_unpack(item);
+                                es.stack[base + 3] = v_int(i);
+                                es.sp = base + 5;
+                                if !run_leaf(es, leaf_id, base + 2, 3) { leaf_fast = false; break; }
+                                let r = es.stack[base];
+                                if id == 326 {
+                                    if truthy(es, r) {
+                                        if kept >= out_cap {
+                                            es.objs[out].el_len = kept as u32;
+                                            el_reserve(es, out, min(bound, max(kept * 2, 64)));
+                                            out_start = es.objs[out].el_start;
+                                            out_cap = es.objs[out].el_cap;
+                                        }
+                                        es.els[out_start + kept] = item;
+                                        kept += 1;
+                                    }
+                                } else if id == 327 {
+                                    es.els[out_start + i] = val_pack(r);
+                                } else if id == 331 && truthy(es, r) {
+                                    es.sp = base;
+                                    return v_bool(true), true;
+                                } else if id == 332 && !truthy(es, r) {
+                                    es.sp = base;
+                                    return v_bool(false), true;
+                                }
+                                i += 1;
+                            }
+                            es.sp = base;
+                            if id == 326 { es.objs[out].el_len = kept as u32; }
+                            if leaf_fast && i >= len { break; }
+                            continue;
+                        }
+                    }
+                }
                 if view && leaf_fast && cb_plain_fn {
                     let tier: i64 = es.tmpl_tier[es.objs[a0.r].a];
                     if tier >= HOT_CALLS && leaf_is_pure(es, tier - HOT_CALLS) {
@@ -3612,13 +4004,23 @@ recursive fn native_array_impl(es: Es&, code: i64, f: i64, this: Val, ab: i64, a
             for i in n { push(es, es.stack[vb + i]); }
             var pace = call_pace(es);
             let sorted, valid = sort_strings(es, a0, vb, tb, n);
-            if !valid || (!sorted && !merge_sort(es, vb, tb, 0, n, a0, pace)) { es.sp = vb; return v_undef(), false; }
+            var fast_sorted = false;
+            if valid && !sorted { fast_sorted = sort_leaf_fast(es, a0, vb, tb, n); }
+            if !valid || (!sorted && !fast_sorted && !merge_sort(es, vb, tb, 0, n, a0, pace)) { es.sp = vb; return v_undef(), false; }
             if id == 344 {
                 let out = array_new(es);
                 el_reserve(es, out, n);
                 for i in n { el_push(es, out, es.stack[vb + i]); }
                 es.sp = vb;
                 return v_obj(out), true;
+            }
+            // When fast_sorted ran zero user JS on a dense plain array, write back directly.
+            if fast_sorted && fast && n == len && es.objs[o.r].el_len == len &&
+               es.objs[o.r].el_len <= es.objs[o.r].el_cap && pv_k(es.objs[o.r].pv) != VK_BOOL {
+                let el_s: i64 = es.objs[o.r].el_start;
+                for i in n { es.els[el_s + i] = val_pack(es.stack[vb + i]); }
+                es.sp = vb;
+                return o, true;
             }
             // User comparators can change the receiver and its prototypes.
             // Perform observable writes and delete the remaining indices.
