@@ -3,6 +3,9 @@
 // no other page waits.
 const slowCrypto = new Map();
 let slowCryptoId = 0;
+// The native host runs so many jobs at once, and the rest wait for a place.
+const CRYPTO_PLACES = 16;
+let endlessJobs = 0; // running or waiting, and as long as the page likes
 const slowCryptoDone = (id, text) => { const done = slowCrypto.get(id); slowCrypto.delete(id); done?.(text); };
 // `client` is the engine of the document or worker that asks. Its work ends with it.
 class SlowCryptoJobs extends Map {
@@ -15,12 +18,17 @@ class SlowCryptoJobs extends Map {
   }
 }
 
-const runSlowly = (context, client, request) => new Promise(done => {
+// Work on bytes ends soon, and comes with a way to do it here and now: when
+// longer jobs can hold every place, it would wait for them.
+const runSlowly = (context, client, request, atOnce = null) => new Promise(done => {
+  if (atOnce && endlessJobs >= CRYPTO_PLACES) { done(atOnce()); return; }
   const id = slowCryptoId = slowCryptoId % 0x7fffffff + 1;
   const jobs = context.slowCrypto ??= new SlowCryptoJobs();
   jobs.add(client, id);
-  slowCrypto.set(id, text => { jobs.done(client, id); done(text); });
-  if (bridge(41, id, request) < 0) slowCryptoDone(id, '');
+  if (!atOnce) endlessJobs++;
+  const end = text => { if (!atOnce) endlessJobs--; jobs.done(client, id); done(text); };
+  slowCrypto.set(id, end);
+  if (bridge(41, id, request) < 0) { slowCrypto.delete(id); end(atOnce ? atOnce() : ''); }
 });
 // A job of its own costs a few milliseconds, and so does hashing or
 // encrypting about this much base64.
@@ -40,8 +48,8 @@ async function nativeKeyOperation(context, client, {method, args}, use = method)
   const jwkAlgorithm = alg => alg.name === 'HMAC' ? 'HS' + alg.hash.name.slice(4) :
     'A' + alg.length + alg.name.slice(4);
   const keys = context.keys ??= new Map();
-  const runWith = (key, params) => params.input.length > MANY_BYTES ||
-    key.type === 'private' && key.algorithm.modulusLength > 4096 ? runBeside(params) : run(params);
+  const runWith = (key, params) => key.type === 'private' && key.algorithm.modulusLength > 4096 ? runBeside(params) :
+    params.input.length > MANY_BYTES ? runSlowly(context, client, JSON.stringify({method, ...params}), () => run(params)) : run(params);
   // Data to work on comes as base64 from the page and as text from this file.
   const base64Of = data => data.z ?? btoa(data.b);
   const hashOf = alg => {

@@ -97,8 +97,9 @@ async function answer(network, frame, o, client = frame.engine) {
       const match = /^sha-(1|256|384|512)$/i.exec(typeof alg === 'string' ? alg : alg.name);
       if (!match) return {error:'NotSupportedError', message:'Unrecognized digest algorithm'};
       const bits = Number(match[1]);
-      if (bytes.z.length <= MANY_BYTES) return {value:{z:bridge(24, bits, bytes.z)}};
-      return runSlowly(frame.page.context, client, bits + ' ' + bytes.z).then(z =>
+      const digest = () => bridge(24, bits, bytes.z);
+      if (bytes.z.length <= MANY_BYTES) return {value:{z:digest()}};
+      return runSlowly(frame.page.context, client, bits + ' ' + bytes.z, digest).then(z =>
         z ? {value:{z}} : {error:'OperationError', message:'Operation failed'});
     }
     case 'encoding': return encodingOf(o.label);

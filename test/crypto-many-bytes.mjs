@@ -121,6 +121,22 @@ try {
     await page.waitForFunction(() => state !== 'working', null, {timeout: 60000});
     check(`${work}: the answer comes`, await page.evaluate(() => state), 'done');
   }
+
+  // One page keeps as many jobs going as the native host runs at once, and more.
+  // Work on bytes doesn't wait for them. Node leaves both to the same threads.
+  if (native) {
+    const busy = await open();
+    await busy.evaluate(async () => {
+      const key = await crypto.subtle.importKey('raw', new Uint8Array(8), 'PBKDF2', false, ['deriveBits']);
+      for (let i = 0; i < 20; i++) crypto.subtle.deriveBits({name: 'PBKDF2', hash: 'SHA-256', salt: new Uint8Array(8), iterations: 2e9}, key, 256).catch(() => {});
+    });
+    check('work on bytes beside endless jobs', await other.evaluate(async () => {
+      const s = crypto.subtle, data = new Uint8Array(300000), late = new Promise(done => setTimeout(done, 10000, 'too late'));
+      const aes = await s.importKey('raw', new Uint8Array(32), 'AES-GCM', false, ['encrypt']), mac = await s.importKey('raw', new Uint8Array(32), {name: 'HMAC', hash: 'SHA-512'}, false, ['sign']);
+      const work = Promise.all([s.digest('SHA-256', data), s.encrypt({name: 'AES-GCM', iv: new Uint8Array(12)}, aes, data), s.sign('HMAC', mac, data)]);
+      return Promise.race([work.then(all => all.map(made => made.byteLength)), late]);
+    }), [32, 300016, 64]);
+  }
   console.log(`${passed} passed, ${failed} failed`);
 } catch (e) {
   failed++; console.log(e.message);
