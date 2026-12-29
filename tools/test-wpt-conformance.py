@@ -78,6 +78,19 @@ class Audit(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'shard plan'):
             audit.shards({}, {'plan.json': b'{}'})
 
+    def test_shard_scorecard_matches_first_attempts(self):
+        report = audit.artifact('wpt-shards-results.json')
+        summary = audit.parse(SUMMARY.read_bytes())['cohorts']['203']['hosts']
+        lines = (audit.DOCS / 'wpt-conformance.md').read_text().splitlines()
+        row, = [line for line in lines if line.startswith('| [#203 executed shards]')]
+        cells = row.split('|')
+        for host, cell in zip(('node', 'native'), cells[2:4], strict=True):
+            results = report['hosts'][host]['results']
+            passed = sum(r['actual'] == 'PASS' for r in results.values())
+            rate = f'{passed}/{len(results)}'
+            self.assertEqual(summary[host]['passRate'], rate)
+            self.assertEqual(cell.strip(), f'{rate} ({passed / len(results):.2%})')
+
     def test_complete_denominator(self):
         scored = audit.cohort(['PASS', 'ERROR', 'FAIL', 'TIMEOUT'], 4)
         self.assertEqual(scored['passRate'], '1/4')
