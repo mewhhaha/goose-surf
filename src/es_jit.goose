@@ -23,6 +23,7 @@ const JIT_MAX_REGS: i64 = 240;
 const JIT_MAX_CODE: i64 = 524288;
 const JIT_LOOP_TURNS: i64 = 4096;
 const JIT_SELF_DEPTH: i64 = 380;
+const JIT_WRITTEN: u64 = 0x8000000000000000; // in jit_ret_stack: the call has a Frame, see jit_sync_frames
 const JIT_CALL_DEPTH: i64 = 64;
 const JF_FAST_SELF: u16 = 0x8000;
 const JF_FAST_CALL: u16 = 0x4000;
@@ -5907,31 +5908,46 @@ fn jit_sync_frames(es: Es&, cur_fn_id: i64, cur_jpc: i64, cur_fobj: i64, cur_wor
                    cur_rbase: i64, cur_rfp: i64, base_jfp: i64) -> i64 {
     let saved_fp = es.fp;
     es.jit_self_waits = cur_rfp;
-    for i in base_jfp..es.jit_fp {
-        let jf = es.jit_frames[i];
-        if jf.osr_env >= 0 {
-            if es.fp > 0 {
-                let t = es.jit_fns[jf.fn_id].tmpl as i64;
-                let bc = es.jit_bc[jf.jpc] as i64;
-                es.frames[es.fp - 1].pc = (es.tmpls[t].code_start as i64) + bc;
-            }
-            continue;
+    var first = base_jfp;
+    if first < es.jit_fp && es.jit_frames[first].osr_env >= 0 {
+        if es.fp > 0 {
+            let jf = es.jit_frames[first];
+            es.frames[es.fp - 1].pc = (es.tmpls[es.jit_fns[jf.fn_id].tmpl].code_start as i64) + (es.jit_bc[jf.jpc - 1] as i64);
         }
+        first += 1;
+    }
+    // Calls that wait do not change, so only those that are new since the last
+    // time are written, unless something else has used their places.
+    var from = es.jit_fp;
+    var from_self = cur_rfp;
+    if from > first || from_self > 0 {
+        var same = false;
+        if es.fp < es.frames.len {
+            let fr = es.frames[es.fp];
+            same = fr.waits == first && fr.base == es.sp && fr.hbase == es.hp;
+        }
+        while from_self > 0 && !(same && (es.jit_ret_stack[from_self - 1] & JIT_WRITTEN) != 0) { from_self -= 1; }
+        if from_self == 0 { while from > first && !(same && es.jit_frames[from - 1].written) { from -= 1; } }
+    }
+    es.fp += from - first + from_self;
+    for i in from..es.jit_fp {
+        let jf = es.jit_frames[i];
         let t = es.jit_fns[jf.fn_id].tmpl as i64;
-        let bc = es.jit_bc[jf.jpc] as i64;
+        let bc = es.jit_bc[jf.jpc - 1] as i64;
         let fr = Frame {
             world: jf.world as i64, fobj: jf.fobj as i64, tmpl: t,
             pc: (es.tmpls[t].code_start as i64) + bc,
             base: es.sp, env: -1, entry_env: -1, argc: jf.argc as i64, args: es.sp,
-            hbase: es.hp, thisv: val_unpack(jf.this_u), stop: true,
+            hbase: es.hp, thisv: val_unpack(jf.this_u), stop: true, waits: first as i32,
         };
         if es.fp < es.frames.len { es.frames[es.fp] = fr; } else { es.frames.push(fr); }
+        es.jit_frames[i].written = true;
         es.fp += 1;
     }
     // Also sync any pending self-recursion frames on es.jit_ret_stack[0..cur_rfp)!
     let cur_t = es.jit_fns[cur_fn_id].tmpl as i64;
     let cur_cstart = es.tmpls[cur_t].code_start as i64;
-    for k in cur_rfp {
+    for k in from_self..cur_rfp {
         let tag = es.jit_ret_stack[k];
         let rjpc = (tag & 0xFFFFFF) as! i64;
         let bc = if rjpc > 0 { es.jit_bc[rjpc - 1] as i64 } else { 0 };
@@ -5939,9 +5955,10 @@ fn jit_sync_frames(es: Es&, cur_fn_id: i64, cur_jpc: i64, cur_fobj: i64, cur_wor
             world: cur_world, fobj: cur_fobj, tmpl: cur_t,
             pc: cur_cstart + bc,
             base: es.sp, env: -1, entry_env: -1, argc: cur_argc, args: es.sp,
-            hbase: es.hp, thisv: val_unpack(cur_this_u), stop: true,
+            hbase: es.hp, thisv: val_unpack(cur_this_u), stop: true, waits: first as i32,
         };
         if es.fp < es.frames.len { es.frames[es.fp] = fr; } else { es.frames.push(fr); }
+        es.jit_ret_stack[k] = tag | JIT_WRITTEN;
         es.fp += 1;
     }
     let top_jf = JFrame {
