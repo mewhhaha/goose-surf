@@ -1501,6 +1501,11 @@ recursive fn call3(es: Es&, f: Val, this: Val, a: Val, b: Val, c: Val) -> Val, b
     push(es, f); push(es, this); push(es, a); push(es, b); push(es, c);
     return call_at(es, base + 2, 3);
 }
+recursive fn call4(es: Es&, f: Val, this: Val, a: Val, b: Val, c: Val, d: Val) -> Val, bool {
+    let base = es.sp;
+    push(es, f); push(es, this); push(es, a); push(es, b); push(es, c); push(es, d);
+    return call_at(es, base + 2, 4);
+}
 // Call with args from an array-like object's elements.
 recursive fn call_with_array(es: Es&, f: Val, this: Val, arr: i64) -> Val, bool {
     let base = es.sp;

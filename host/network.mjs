@@ -4178,7 +4178,7 @@ export class PageNetwork {
     const hops = o.policed ? [] : undefined;
     const r = response || await this.load(frame, { ...o, control: abort, part, sourceSite, asker, hops, follow:hops && follow, required:undefined,
       navigation:undefined, loaderId:undefined, requestId:undefined, referer:undefined, bypassWorkers:undefined, // the host's own
-      body: o.body && Buffer.from(o.body, 'latin1') });
+      body: o.body instanceof Buffer ? o.body : o.body && Buffer.from(o.body, 'latin1') });
     return this._finishLoadForPage(frame, o, r, allowCachedBody, hops);
   }
   _finishLoadForPage(frame, o, r, allowCachedBody, hops) {

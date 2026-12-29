@@ -13,6 +13,9 @@ const COMMITTED_TRUE = Object.freeze({ committed: true });
 const LINE_MAX = 536870888;
 const WEIGHT_MAX = 4e9;
 const EXPR_HANDLES = new Map();
+// What a page posts with bytes behind it, and the property that gets them.
+const RAW_POSTS = new Map([['fetch', 'body'], ['socketSend', 'bytes']]);
+const RAW_MAX = 2 ** 27; // the line and its bytes, as in src/ks_host_io.goose
 
 const tooHeavy = line => {
   // No byte adds more than 130.
@@ -30,9 +33,9 @@ const tooHeavy = line => {
   return weight > WEIGHT_MAX;
 };
 
-function _onProcessData(chunk) {
+function _onProcessData(chunk, raw) {
   const e = this._engine;
-  if (e !== null && this === e._process) e._receive(chunk);
+  if (e !== null && this === e._process) e._receive(chunk, raw);
 }
 function _onProcessExit() {
   const e = this._engine;
@@ -69,6 +72,8 @@ export class Engine {
   };
   _tail = [];
   _tailSize = 0;
+  _head = null; // a line whose bytes are still coming in
+  _missing = 0; // how many of them
   _exited = false;
   _dialogOpen = false;
   _commits = []; // {last, slot, keep}: the last call sent before each commit under way
@@ -97,6 +102,7 @@ export class Engine {
     this._used = false;
     this._tail = [];
     this._tailSize = 0;
+    this._head = null;
     this._owed = this._about = 0;
     this._suppressLifecycle = 0;
     child._engine = this;
@@ -407,7 +413,8 @@ export class Engine {
     }
   }
 
-  _receive(chunk) {
+  _receive(chunk, raw) {
+    if (raw !== undefined) { this._rawLine(chunk, raw); return; }
     if (chunk === -1) { this._line(IDLE_NEG1); return; }
     if (chunk === 0) { this._line(IDLE_0); return; }
     if (chunk === true) { this._line(COMMITTED_TRUE); return; }
@@ -422,6 +429,18 @@ export class Engine {
     if (chunk && typeof chunk.subarray !== 'function') { this._line(chunk); return; }
     let from = 0;
     for (;;) {
+      if (this._head !== null) {
+        const part = chunk.subarray(from, from + this._missing);
+        this._tail.push(part);
+        from += part.length;
+        this._missing -= part.length;
+        if (this._missing) return;
+        const head = this._head, bytes = this._tail.length === 1 ? part : Buffer.concat(this._tail);
+        this._head = null;
+        this._tail = [];
+        try { this._rawLine(head, bytes); } catch (error) { console.error('Uncaught', error?.stack ?? error); }
+        continue;
+      }
       const at = chunk.indexOf(10, from);
       if (at < 0) break;
       this._tail.push(chunk.subarray(from, at));
@@ -430,6 +449,13 @@ export class Engine {
       this._tailSize = 0;
       from = at + 1;
       if (line.length > LINE_MAX || tooHeavy(line)) { this._crashed(); return; }
+      if (line[0] === 35) { // "#B <length> <line>", then as many bytes
+        const length = /^#B (\d{1,10}) /.exec(line.toString('latin1', 0, 16));
+        if (!length || line.length + 1 + +length[1] > RAW_MAX) { this._crashed(); return; }
+        this._head = line.toString('utf8', length[0].length);
+        this._missing = +length[1];
+        continue;
+      }
       // A bad line must not take those after it along.
       if (line.length) try { this._line(JSON.parse(line.toString())); } catch (error) { console.error('Uncaught', error?.stack ?? error); }
     }
@@ -438,6 +464,15 @@ export class Engine {
       this._tailSize += chunk.length - from;
       if (this._tailSize > LINE_MAX) this._crashed();
     }
+  }
+  // Only what may carry bytes gets them. Any other line isn't from our engine.
+  _rawLine(head, bytes) {
+    let m = null;
+    try { m = JSON.parse(head); } catch {}
+    const name = RAW_POSTS.get(m?.post);
+    if (!name || !m.data || typeof m.data !== 'object') { this._crashed(); return; }
+    m.data[name] = bytes;
+    this._line(m);
   }
   _scheduleTick(ms) {
     this._timer = setTimeout(() => this._send({ t: 'tick' }), Math.min(ms, 2 ** 31 - 1));
