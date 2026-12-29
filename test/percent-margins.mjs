@@ -44,6 +44,31 @@ try {
     document.body.offsetHeight;
     return getComputedStyle(document.getElementById('p')).paddingTop;
   }), '10px', 'a padding after a change');
+  // Nor does asking for a margin change what is in the box, which is laid out:
+  // without a doctype the shares of the height are of the window.
+  const words = 'some words that go on for longer than the window is wide, so that they have to take two lines or more, as here';
+  const inside = {
+    'nothing': ['<div style="width:max-content"><div style="display:grid;height:50%"><div id=x style="height:50%"></div></div></div>', 121],
+    'words': [`<div style="width:max-content"><div style="display:grid;height:50%"><div id=x style="height:50%;width:200px;line-height:20px">${words}</div></div></div>`, 121],
+    'a ratio': ['<div style="width:max-content"><div style="height:50%"><div id=x style="height:50%;aspect-ratio:2"></div></div></div>', 121],
+    'a row': ['<div style="width:fit-content"><p style="margin:10%"></p><div style="display:flex;height:50%"><div id=x style="height:50%;aspect-ratio:2"></div></div></div>', 121],
+    'a height between': ['<div style="height:200px"><div style="width:max-content"><div style="display:grid;height:50%"><div id=x style="height:50%"></div></div></div></div>', 50],
+  };
+  for (const [name, [html, height]] of Object.entries(inside)) {
+    for (const [i, doctype] of ['', '<!doctype html>'].entries()) {
+      await page.setContent(`${doctype}<body><div>${html}</div><p id=t>a</p>`);
+      const got = await page.evaluate(() => {
+        const x = document.getElementById('x'), t = document.getElementById('t');
+        const first = x.getBoundingClientRect().height;
+        t.textContent = 'b';
+        const text = x.getBoundingClientRect().height;
+        t.style.margin = '5%';
+        return [first, text, x.getBoundingClientRect().height];
+      });
+      const want = i ? (name === 'words' ? 40 : 0) : height;
+      assert.deepEqual(got, [want, want, want], `a box with ${name} in it, ${i ? 'with' : 'without'} a doctype`);
+    }
+  }
   console.log(`ok margins in percent (${cases.length} cases)`);
   await browser.close();
 } finally {
