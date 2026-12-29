@@ -236,22 +236,35 @@ fn idna_prop(c: i64) -> i64 { return record(idna_data(), c, 4, 10); }
 
 fn normalized(s: const u8[:], label: i64[>..]&) {
     var chars: i64[>..] = [];
+    normalize_into(s,label,chars);
+}
+
+fn normalize_into(s: const u8[:], label: i64[>..]&, chars: i64[>..]&) {
+    label.clear();
+    chars.clear();
+    fn combining_class(c: i64) -> i64 {
+        if c < 128 { return 0; }
+        return idna_prop(c) & 255;
+    }
     fn add(c: i64) {
-        let cls = idna_prop(c) & 255;
+        let cls = combining_class(c);
+        if cls == 0 { chars.push(c); return; }
         var pos = chars.len;
-        while cls > 0 && pos > 0 && (idna_prop(chars[pos-1]) & 255) > cls { pos -= 1; }
+        while pos > 0 && combining_class(chars[pos-1]) > cls { pos -= 1; }
         insert_at(chars, pos, c);
     }
     each_utf8(s) { c =>
-        let offset = record(decomp_data(), c, 4, 7, true);
+        var offset = 0;
+        if c >= 128 { offset = record(decomp_data(), c, 4, 7, true); }
         if offset == 0 { add(c); }
         else { each_utf8(mapped(offset)) { d => add(d); } }
     }
     var starter = -1;
     var last = 0;
     for c in chars {
-        let cls = idna_prop(c) & 255;
-        if starter >= 0 && (last == 0 || last < cls) {
+        // ASCII can start a composition (e + acute), but never finishes one.
+        let cls = combining_class(c);
+        if c >= 128 && starter >= 0 && (last == 0 || last < cls) {
             let v = compose(label[starter], c);
             if v > 0 { label[starter] = v; continue; }
         }
@@ -1744,64 +1757,85 @@ fn numbers(op: const u8[:], tag: const u8[:], o: json::Node?, arg: json::Node?, 
 struct Weight { primary: i64, accent: i64, variant: i64, digit: i64 }
 struct Span { start: i64, end: i64 }
 
-fn weights(s: const u8[:], tailored: const u8[:], ignore: bool, upper: bool, sensitivity: const u8[:], locale: const u8[:], out: Weight[>..]&) {
-    var chars: i64[>..] = [];
-    normalized(s,chars);
-    let case_only = sensitivity == "case";
-    var expanded: i64[>..] = [];
-    var extra_accent: i64[>..] = [];
-    for c in chars {
-        if locale == "de" {
-            if c == 0xe4 { expanded.append([97,101]); extra_accent.append([1,0]); continue; }
-            if c == 0xc4 { expanded.append([65,101]); extra_accent.append([1,0]); continue; }
-            if c == 0xf6 { expanded.append([111,101]); extra_accent.append([1,0]); continue; }
-            if c == 0xd6 { expanded.append([79,101]); extra_accent.append([1,0]); continue; }
-            if c == 0xfc { expanded.append([117,101]); extra_accent.append([1,0]); continue; }
-            if c == 0xdc { expanded.append([85,101]); extra_accent.append([1,0]); continue; }
-        }
-        if case_only || sensitivity == "base" {
-            if c == 0xdf || c == 0x1e9e {
-                if c == 0xdf { expanded.append([115,115]); } else { expanded.append([83,83]); }
-                extra_accent.append([0,0]);
-                continue;
-            }
-            if !has("sv da fi is",locale) && (c == 0x153 || c == 0x152 || c == 0xe6 || c == 0xc6) {
-                if c == 0x153 { expanded.append([111,101]); }
-                if c == 0x152 { expanded.append([79,69]); }
-                if c == 0xe6 { expanded.append([97,101]); }
-                if c == 0xc6 { expanded.append([65,69]); }
-                extra_accent.append([0,0]);
-                continue;
-            }
-        }
-        expanded.push(c);
-        extra_accent.push(0);
+var ascii_default_weights: i64[128] = [0; 128];
+var ascii_default_ready: bool = false;
+
+// Only the sorted prefix of either table can contain ASCII overrides.
+fn patch_ascii(table: const u8[:], keys: i64[:]) {
+    for i in table.len / 9 {
+        let c = unpack(table,i*9,3);
+        if c >= 128 { break; }
+        let key = unpack(table,i*9+3,6);
+        if key != 0 { keys[c] = key; }
     }
-    for idx in expanded.len {
-        let c = expanded[idx];
-        var key = record(tailored,c,3,9,true);
-        if key == 0 { key = record(default_weights(),c,3,9,true); }
+}
+
+struct Collator {
+    ascii_table: i64[128],
+    ignore: bool, upper: bool, case_only: bool,
+    phonebook: bool, expand_ss: bool, expand_ligatures: bool,
+}
+
+fn weights(s: const u8[:], tailored: const u8[:], col: const Collator&,
+           chars: i64[>..]&, decomposed: i64[>..]&, out: Weight[>..]&) {
+    fn emit(c: i64, extra: i64 = 0) {
+        var key = 0;
+        if c < 128 { key = col.ascii_table[c]; }
+        else {
+            key = record(tailored,c,3,9,true);
+            if key == 0 { key = record(default_weights(),c,3,9,true); }
+        }
         var digit = -1;
         if c >= '0' && c <= '9' { digit = c - 48; }
         if key == 0 {
-            if ignore && ((c >= 0x3000 && c <= 0x303f) || (c >= 0xff01 && c <= 0xff0f)) { continue; }
+            if col.ignore && ((c >= 0x3000 && c <= 0x303f) || (c >= 0xff01 && c <= 0xff0f)) { return; }
             let is_han = (c >= 0x3400 && c <= 0x4dbf) || (c >= 0x4e00 && c <= 0x9fff) ||
                 (c >= 0xf900 && c <= 0xfaff) || (c >= 0x20000 && c <= 0x3ffff);
             let base_w = if is_han { 0x200000 + c } else { 100000 + c };
-            out.push(Weight { base_w,extra_accent[idx],0,digit });
-            continue;
+            out.push(Weight { base_w,extra,0,digit });
+            return;
         }
         key -= 1;
-        if (ignore && (key & 1) != 0) || key >> 18 == 0 { continue; }
+        if (col.ignore && (key & 1) != 0) || key >> 18 == 0 { return; }
         var tertiary = (key >> 2) & 255;
-        if upper && (key & 2) == 0 { tertiary += 256; }
-        if case_only {
+        if col.upper && (key & 2) == 0 { tertiary += 256; }
+        if col.case_only {
             tertiary = 0;
-            if ((key & 2) != 0) != upper { tertiary = 1; }
+            if ((key & 2) != 0) != col.upper { tertiary = 1; }
         }
-        out.push(Weight { key >> 18, ((key >> 10) & 255) + extra_accent[idx], tertiary, digit });
+        out.push(Weight { key >> 18, ((key >> 10) & 255) + extra, tertiary, digit });
+    }
+
+    let ascii = all(s) { it < 128 };
+    if ascii {
+        for byte in s { emit(byte); }
+        return;
+    }
+
+    normalize_into(s,chars,decomposed);
+    for c in chars {
+        if col.phonebook {
+            if c == 0xe4 { emit('a',1); emit('e'); continue; }
+            if c == 0xc4 { emit('A',1); emit('e'); continue; }
+            if c == 0xf6 { emit('o',1); emit('e'); continue; }
+            if c == 0xd6 { emit('O',1); emit('e'); continue; }
+            if c == 0xfc { emit('u',1); emit('e'); continue; }
+            if c == 0xdc { emit('U',1); emit('e'); continue; }
+        }
+        if col.expand_ss {
+            if c == 0xdf { emit('s'); emit('s'); continue; }
+            if c == 0x1e9e { emit('S'); emit('S'); continue; }
+        }
+        if col.expand_ligatures {
+            if c == 0x153 { emit('o'); emit('e'); continue; }
+            if c == 0x152 { emit('O'); emit('E'); continue; }
+            if c == 0xe6 { emit('a'); emit('e'); continue; }
+            if c == 0xc6 { emit('A'); emit('E'); continue; }
+        }
+        emit(c);
     }
 }
+
 fn collate(a: const Weight[:], b: const Weight[:], numeric: bool, accents: bool, cases: bool) -> i64 {
     var i = 0;
     var j = 0;
@@ -1848,10 +1882,10 @@ fn collation(op: const u8[:], tag: const u8[:], o: json::Node?, arg: json::Node?
     let accents = sensitivity != "base" && sensitivity != "case";
     let cases = sensitivity != "base" && sensitivity != "accent";
     let ignore = field(o,"ignorePunctuation") == "true" || (lang == "th" && !json::member(o,"ignorePunctuation"));
-    var first = str(field(o,"caseFirst",kf));
-    if !has("upper lower false",first[..]) {
-        first = str("false");
-        if lang == "da" { first = str("upper"); }
+    var first = field(o,"caseFirst",kf);
+    if !has("upper lower false",first) {
+        first = "false";
+        if lang == "da" { first = "upper"; }
     }
     let available = lookup(getCollations_list(),base,lookup(getCollations_list(),lang,"emoji eor"));
     let want = field(o,"collation");
@@ -1866,7 +1900,7 @@ fn collation(op: const u8[:], tag: const u8[:], o: json::Node?, arg: json::Node?
         if locale.len == 0 { locale.append("en-US"); }
         var ext: u8[>..] = [];
         if (name[..] == co || (co.len == 0 && name[..] == want)) && has(available,name[..]) { format(ext,"-co-",name[..]); }
-        if first[..] == kf { format(ext,"-kf-",kf); }
+        if first == kf { format(ext,"-kf-",kf); }
         if num == kn && has("true false",kn) {
             ext.append("-kn");
             if !numeric { ext.append("-false"); }
@@ -1879,20 +1913,32 @@ fn collation(op: const u8[:], tag: const u8[:], o: json::Node?, arg: json::Node?
         out.append(",\"ignorePunctuation\":"); json::format_bool(out,ignore);
         prop(out,"collation",name[..]);
         out.append(",\"numeric\":"); json::format_bool(out,numeric);
-        prop(out,"caseFirst",first[..]); out.push('}');
+        prop(out,"caseFirst",first); out.push('}');
         return true;
     }
-    var key = str(lang);
-    if lang == "de" && name[..] != "phonebk" { key.clear(); }
-    let table = lookup(locale_weights(),key[..]);
-    let upper = first[..] == "upper";
+    var key = lang;
+    if lang == "de" && name[..] != "phonebk" { key = ""; }
+    let table = lookup(locale_weights(),key);
+    if !ascii_default_ready {
+        patch_ascii(default_weights(),ascii_default_weights[..]);
+        ascii_default_ready = true;
+    }
+    var col = Collator {
+        ascii_table: ascii_default_weights,
+        ignore: ignore, upper: first == "upper", case_only: sensitivity == "case",
+        phonebook: key == "de", expand_ss: !accents,
+        expand_ligatures: !accents && !has("sv da fi is",key),
+    };
+    patch_ascii(table,col.ascii_table[..]);
+    var chars: i64[>..] = [];
+    var decomposed: i64[>..] = [];
     var data: Weight[>..] = [];
     if op == "compare" {
         let a,ok = json::as_string(arg);
         if !ok { return false; }
-        weights(a,table,ignore,upper,sensitivity,key[..],data);
+        weights(a,table,col,chars,decomposed,data);
         let cut = data.len;
-        weights(b,table,ignore,upper,sensitivity,key[..],data);
+        weights(b,table,col,chars,decomposed,data);
         format_int(out,collate(data[..cut],data[cut..],numeric,accents,cases));
         return true;
     }
@@ -1902,7 +1948,7 @@ fn collation(op: const u8[:], tag: const u8[:], o: json::Node?, arg: json::Node?
     var order: i64[>..] = [];
     for i in strings.len {
         let start = data.len;
-        weights(strings[i],table,ignore,upper,sensitivity,key[..],data);
+        weights(strings[i],table,col,chars,decomposed,data);
         spans.push(Span { start,data.len });
         order.push(i);
     }

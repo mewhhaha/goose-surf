@@ -44,7 +44,7 @@ const HEAP_FULL: i64 = 2147483648;
 const HEAP_NORMAL: i64 = 33554432;
 const HEAP_SMALL: i64 = 134217728;
 const EVENT_UNITS_MAX: i64 = 1610612736;
-const EVENTS_COLLECT: i64 = 16777216; // collect after this many bytes of events
+const EVENTS_COLLECT: i64 = 67108864; // collect after this many bytes of events when heap grew
 
 var heap_due: i64 = HEAP_NORMAL * 2;
 var host_in_buf: u8[>..] = [];
@@ -551,7 +551,7 @@ fn main() {
             if !success { let e = es.exc; host_report(es, e); }
             run_microtasks(es);
             burst += 1;
-            if burst >= 128 || ev_taken >= EVENTS_COLLECT { break; }
+            if burst >= 128 || (ev_taken >= EVENTS_COLLECT && litter) { break; }
             kind = transport(31, 0, "");
         }
         run_event_loop(es, 0);
@@ -559,7 +559,7 @@ fn main() {
         flush_clients();
         flush_logs(es);
         gc_spins += 1;
-        if ev_taken >= EVENTS_COLLECT || gc_weight(es) >= heap_due || litter && kind == 0 && burst == 0 {
+        if (ev_taken >= EVENTS_COLLECT && litter) || gc_weight(es) >= heap_due || litter && kind == 0 && burst == 0 {
             relieve(es);
             if burst == 0 { heap_kept = gc_weight(es); }
             gc_spins = 0;

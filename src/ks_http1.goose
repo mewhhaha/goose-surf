@@ -1176,7 +1176,10 @@ fn pull(c: Conn&) {
         decoded_part(c);
         return;
     }
-    if part.len > 0 { post(19, c.id, part[..]); }
+    if part.len > 0 {
+        let evk = if part.len == c.wire && c.framing == 0 && part.len >= 256 { 29 } else { 19 };
+        post(evk, c.id, part[..]);
+    }
     complete(c, part.len > 0);
 }
 fn read_more(id: i64) -> i64 {

@@ -28,6 +28,18 @@ export class Engine {
   #onIdle = null;
   #timer = null;
   #watchdog = null;
+  #deadline = 0;
+  #onWatchdog = () => {
+    this.#watchdog = null;
+    if (this.#owed <= 0 || this.#dialogOpen || this.#exited) return;
+    const rem = this.#deadline - Date.now();
+    if (rem > 0) {
+      this.#watchdog = setTimeout(this.#onWatchdog, rem);
+      this.#watchdog?.unref?.();
+    } else {
+      this.#crashed();
+    }
+  };
   #tail = [];
   #exited = false;
   #dialogOpen = false;
@@ -88,6 +100,8 @@ export class Engine {
     this.#exited = true;
     clearTimeout(this.#timer);
     clearTimeout(this.#watchdog);
+    this.#timer = null;
+    this.#watchdog = null;
     this.#lazy = false;
     this.#lazyCommit = null;
     this.#lazyLifecycleCtx = 0;
@@ -112,7 +126,7 @@ export class Engine {
     const id = ++this.#nextId;
     return new Promise((resolve, reject) => {
       this.#pending.set(id, { resolve, reject, r });
-      this.#send({ t: 'cdp', id, ...(r ? { place: r } : {}), method, params });
+      this.#send(r ? { t: 'cdp', id, place: r, method, params } : { t: 'cdp', id, method, params });
     });
   }
   // Runs a pause-safe inspection command while the engine is blocked in host_pause.
@@ -123,7 +137,7 @@ export class Engine {
     const id = ++this.#nextId;
     return new Promise((resolve, reject) => {
       this.#pending.set(id, { resolve, reject, r });
-      this.#write({ t: 'cdp', paused: true, id, ...(r ? { place: r } : {}), method, params });
+      this.#write(r ? { t: 'cdp', paused: true, id, place: r, method, params } : { t: 'cdp', paused: true, id, method, params });
     });
   }
   // `t` must stay the first key of every line: the engine looks for it there.
@@ -217,7 +231,7 @@ export class Engine {
     if (this.#owed && message.t === 'fetched' && message.id > 0 &&
         (message.r.status !== undefined || message.r.error !== undefined)) message.burst = true;
     this.#owed++;
-    clearTimeout(this.#timer);
+    if (this.#timer !== null) { clearTimeout(this.#timer); this.#timer = null; }
     this.#write(message);
     // Queuing more work cannot extend the current command's deadline.
     // Progress reports and dialog completion restart the clock.
@@ -237,16 +251,20 @@ export class Engine {
       const r = message.r;
       if (r._bodyHandle && this.#process.writeFetchedCached) {
         const handle = r._bodyHandle;
-        const { body, _bodyHandle, _getBody, _recache, _onEvict, _afterSend, ...rest } = r;
-        const env = { t: 'fetched', id: message.id, ...(message.place !== undefined ? { place: message.place } : {}), ...(message.burst ? { burst: true } : {}), r: rest };
+        const body = r.body, getBody = r._getBody, recache = r._recache, onEvict = r._onEvict, afterSend = r._afterSend;
+        r.body = r._bodyHandle = r._getBody = r._recache = r._onEvict = r._afterSend = undefined;
+        const env = { t: 'fetched', id: message.id, r };
+        if (message.place !== undefined) env.place = message.place;
+        if (message.burst) env.burst = true;
         const envJson = JSON.stringify(env);
-        if (this.#process.writeFetchedCached(handle, envJson)) { if (_afterSend) _afterSend(); return; }
-        if (_onEvict) _onEvict();
-        const h2 = _recache ? _recache() : 0;
-        if (h2 > 0 && this.#process.writeFetchedCached(h2, envJson)) { if (_afterSend) _afterSend(); return; }
-        const mat = _getBody ? _getBody() : body;
-        if (_afterSend) _afterSend();
-        this.#process.writeLine(JSON.stringify({ ...env, r: { ...rest, body: mat } }));
+        if (this.#process.writeFetchedCached(handle, envJson)) { if (afterSend) afterSend(); return; }
+        if (onEvict) onEvict();
+        const h2 = recache ? recache() : 0;
+        if (h2 > 0 && this.#process.writeFetchedCached(h2, envJson)) { if (afterSend) afterSend(); return; }
+        const mat = getBody ? getBody() : body;
+        if (afterSend) afterSend();
+        r.body = mat;
+        this.#process.writeLine(JSON.stringify(env));
         return;
       }
       if (message.id === -1 && r.documentStream !== undefined && r._rawBytes) {
@@ -297,8 +315,13 @@ export class Engine {
     this.#process.writeLine(JSON.stringify(message));
   }
   #guard() {
-    clearTimeout(this.#watchdog);
-    if (this.#owed > 0 && !this.#dialogOpen && !this.#exited) this.#watchdog = setTimeout(() => this.#crashed(), STUCK_MS);
+    if (this.#owed > 0 && !this.#dialogOpen && !this.#exited) {
+      this.#deadline = Date.now() + STUCK_MS;
+      if (this.#watchdog === null) {
+        this.#watchdog = setTimeout(this.#onWatchdog, STUCK_MS);
+        this.#watchdog?.unref?.();
+      }
+    }
   }
 
   #receive(chunk) {
@@ -332,7 +355,7 @@ export class Engine {
         this.#onIdle = null;
       }
       this.#guard();
-      clearTimeout(this.#timer);
+      if (this.#timer !== null) { clearTimeout(this.#timer); this.#timer = null; }
       if (this.#after) { this.#turn(); return; }
       if (m.idle >= 0 && this.#owed <= 0) {
         // A message backlog is runnable now. The asynchronous round trip

@@ -72,8 +72,9 @@ export class Frame {
   }
   get main() { return !this.parent; }
   get closed() { return this.#closed; }
+  get navSeq() { return this.#navigation; }
   // The document whose origin this one has.
-  get site() { return /^about:/.test(this.url) ? this.parent?.site ?? this.page.popup?.site ?? this.url : this.url; }
+  get site() { return this.url.startsWith('about:') ? this.parent?.site ?? this.page.popup?.site ?? this.url : this.url; }
   allows(what) { return !this.sandbox || this.sandbox.includes('allow-' + what); }
   // Is its document of an origin of its own?
   get opaque() { return !this.allows('same-origin'); }
@@ -81,7 +82,7 @@ export class Frame {
   #originVal = 'null';
   get origin() {
     if (this.opaque) return 'null';
-    if (/^about:/.test(this.url)) {
+    if (this.url.startsWith('about:')) {
       if (this.parent && this.parent.origin === 'null') return 'null';
       if (this.main && this.page.popup?.origin === 'null') return 'null';
     }
@@ -644,6 +645,10 @@ export class Frame {
       this.engine?.fetched(data.id, fast);
       return;
     }
+    if (!(data.kind === 'image' && data.url === this.url && this.#imageResponse) &&
+        this.page.network.tryFastFetch(this, data, this.#streams, this.engine, this.base, this.#navigation)) {
+      return;
+    }
     return this.#fetchSlow(data);
   }
   async #fetchSlow(data) {
@@ -893,16 +898,21 @@ export class Frame {
   // of transforms used for hit testing, in opposite directions.
   async mapPoints(points, inverse = false) {
     if (this.main) return points;
-    const input = inverse ? await this.parent.mapPoints(points, true) : points;
+    let input = points;
+    if (inverse && !this.parent.main) input = await this.parent.mapPoints(points, true);
     const mapped = await this.parent.hook('framePoints', {key:this.key, points:input, inverse});
     if (!mapped) throw Error('Frame has no layout box');
-    return inverse ? mapped : this.parent.mapPoints(mapped);
+    if (inverse || this.parent.main) return mapped;
+    return this.parent.mapPoints(mapped);
   }
   async hit(x, y) {
     if (this.children.size) {
       const at = await this.hook('frameAt', { x, y });
       const child = at && this.children.get(at.key);
-      if (child?.engine) return child.hit(at.x, at.y);
+      if (child?.engine) {
+        if (!child.children.size) return {frame:child, x:at.x, y:at.y};
+        return child.hit(at.x, at.y);
+      }
     }
     return { frame:this, x, y };
   }
