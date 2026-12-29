@@ -1372,6 +1372,7 @@ struct HostPage {
     pid: i64 = -1,
     started: bool = false,
     in_buf: PoolBuf = PoolBuf {},
+    raw_end: i64 = 0, // where the bytes behind the line at the start of in_buf end
     out_buf: PoolBuf = PoolBuf {},
     out_off: i64 = 0,
     reply: PoolBuf = PoolBuf {},
@@ -1461,7 +1462,7 @@ fn large_turn(idx: i64) -> bool {
 }
 
 fn current_page() -> i64 {
-    return if cur_ev_kind == 4 || cur_ev_kind == 8 || cur_ev_kind == 16 { find_page_idx(cur_ev_id) } else { -1 };
+    return if cur_ev_kind == 4 || cur_ev_kind == 8 || cur_ev_kind == 16 || cur_ev_kind == 21 { find_page_idx(cur_ev_id) } else { -1 };
 }
 
 // A page waits while its client can't keep up.
@@ -1627,6 +1628,20 @@ fn page_message(idx: i64, line: const u8[:]) {
     post_event(4, pages[idx].id, line);
 }
 
+// "#B <length> <line>": the length, or -1, and where the line starts.
+fn raw_length(line: const u8[:]) -> i64, i64 {
+    let n, digits = parse_leading_u32(line[3..min(line.len, 13)]);
+    let at = 3 + digits;
+    if digits == 0 || at >= line.len || line[at] != ' ' { return -1, 0; }
+    return n, at + 1;
+}
+
+fn page_raw_message(idx: i64, data: const u8[:]) {
+    let _n, at = raw_length(data);
+    if too_heavy(data[at..position(data, '\n')]) { page_ended(idx); return; }
+    post_event(21, pages[idx].id, data[at..]);
+}
+
 fn page_read(idx: i64) {
     var tmp: u8[65536] = [0; 65536];
     loop {
@@ -1640,6 +1655,19 @@ fn page_read(idx: i64) {
         var scan = start_scan;
         loop {
             let b = pages[idx].in_buf;
+            let raw_end = pages[idx].raw_end;
+            if raw_end > 0 {
+                if b.len < raw_end { break; }
+                var data: u8[>..] = [];
+                data.append(host_pool.items[b.off..b.off + raw_end]);
+                pages[idx].raw_end = 0;
+                pbuf_consume(pages[idx].in_buf, raw_end);
+                page_raw_message(idx, data[..]);
+                ks_linux::discard(data[..]);
+                if !pages[idx].live { return; }
+                scan = 0;
+                continue;
+            }
             if b.off < 0 || scan >= b.len { break; }
             var nl: i64 = -1;
             for i in scan..b.len {
@@ -1647,6 +1675,13 @@ fn page_read(idx: i64) {
             }
             if nl < 0 { break; }
             if nl > max_page_bytes { page_ended(idx); return; }
+            let start = host_pool.items[b.off..b.off + nl];
+            if pages[idx].started && starts_with(start, "#B ") {
+                let n, _at = raw_length(start);
+                if n < 0 || n > max_page_bytes - nl - 1 { page_ended(idx); return; }
+                pages[idx].raw_end = nl + 1 + n;
+                continue;
+            }
             var line: u8[>..] = [];
             if nl > 0 { line.append(host_pool.items[b.off..b.off + nl]); }
             pbuf_consume(pages[idx].in_buf, nl + 1);

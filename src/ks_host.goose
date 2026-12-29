@@ -301,6 +301,19 @@ fn incoming_latin1(es: Es&) -> Val {
     copy_payload_u16(es.units[start..start + n]);
     return v_str(js_tail(es, start));
 }
+// A line and the bytes behind it.
+fn incoming_raw(es: Es&) -> Val, Val {
+    let nl = position(cur_payload[..], '\n');
+    var start = es.units.len;
+    utf8_to_units(es.units, cur_payload[..nl]);
+    let line = v_str(js_tail(es, start));
+    let raw = cur_payload[nl + 1..];
+    start = es.units.len;
+    es.units.resize(start + raw.len, 0);
+    let to = es.units[start..start + raw.len];
+    for b, i in raw { to[i] = b as u16; }
+    return line, v_str(js_tail(es, start));
+}
 recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64, construct: bool, nt: Val) -> Val, bool {
     if id != 2000 { return v_undef(), true; }
     let op = arg(es, ab, argc, 0).n as! i64;
@@ -548,8 +561,11 @@ fn main() {
         host_clock(es);
         var burst: i64 = 0;
         while kind > 0 {
-            let msg = if kind == 11 || kind == 17 || kind == 19 { incoming_latin1(es) } else { incoming(es) };
-            let result, success = call3(es, dispatch, v_undef(), v_int(kind), v_int(event_id()), msg);
+            var msg = v_undef();
+            var raw = v_undef();
+            if kind == 21 { msg, raw = incoming_raw(es); }
+            else { msg = if kind == 11 || kind == 17 || kind == 19 { incoming_latin1(es) } else { incoming(es) }; }
+            let result, success = call4(es, dispatch, v_undef(), v_int(kind), v_int(event_id()), msg, raw);
             if !success { let e = es.exc; host_report(es, e); }
             run_microtasks(es);
             burst += 1;

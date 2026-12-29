@@ -87,13 +87,23 @@ fn line_open(es: Es&) {
 fn event_close(es: Es&) { out(es, "}\n"); }
 
 // The prelude asks the host for something (fetch, navigate, cookie...).
-fn host_post(es: Es&, kind: i64, json: i64) {
+// Bytes go behind the line as they are: "#B <length> <line>", then the bytes,
+// one from each unit of `raw`.
+fn host_post(es: Es&, kind: i64, json: i64, raw: i64) {
     line_open(es);
+    if raw >= 0 { out(es, "#B "); out_int(es, es.strs[raw].len); out(es, " "); }
     out(es, "{\"post\":");
     out_q(es, kind);
     out(es, ",\"data\":");
     out_raw(es, json);
     out(es, "}\n");
+    if raw >= 0 {
+        let st = es.strs[raw];
+        let base = es.out.len;
+        es.out.resize(base + st.len, 0);
+        let to = es.out[base..base + st.len];
+        for u, i in es.units[st.start..st.start + st.len] { to[i] = u as u8; }
+    }
     // Let the parent process consume a burst of worker messages while the
     // worker is still running. Flush only complete lines, in posting order.
     // The first ones of a task go at once: it may never end.

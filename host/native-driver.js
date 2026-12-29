@@ -18,7 +18,7 @@ class StringReply {
     return result;
   }
 }
-globalThis.dispatch = (kind, id, text) => {
+globalThis.dispatch = (kind, id, text, raw) => {
   switch (kind) {
     case 1: {
       const browser = new Browser({program:'', assets:'', send: msg => bridge(3, id, msg)});
@@ -40,6 +40,7 @@ globalThis.dispatch = (kind, id, text) => {
     case 2: clients.get(id)?.receive(text); break;
     case 3: clients.get(id)?.close(); clients.delete(id); break;
     case 4: engines.get(id)?.data(text); break;
+    case 21: engines.get(id)?.data(text, new Buffer(raw)); break;
     case 8: engines.get(id)?.data({id:Number(text), result:new ImageReply(id)}); break;
     case 16: engines.get(id)?.data({id:Number(text), result:new StringReply(id)}); break;
     case 5: engines.get(id)?.exit(); engines.delete(id); break;
