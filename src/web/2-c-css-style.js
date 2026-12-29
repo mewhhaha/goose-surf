@@ -1629,8 +1629,21 @@ let csRv = -1, csDv = -1;
 const csCache = new Map();
 // The names of the last style that was asked for them, and when.
 let namesEl = null, namesList = null, namesRv = -1, namesDv = -1;
+// The names, as scripts write them, of properties whose value is what layout
+// says. Once a name has been asked for, the host answers it (computed_of in
+// ks_web.goose).
+const direct = K.directStyles = new Map();
+const learn = (written, name) => {
+  if (direct.has(written)) return;
+  if (!simpleInit) initSimple();
+  if (SIMPLE_NATIVE.has(name) || name === 'display' || name === 'cursor' || name === 'content') direct.set(written, name);
+};
 const computedDataProto = {
-  name: DECLS.propName,
+  name(k) {
+    const name = DECLS.propName(k);
+    if (name) learn(k, name);
+    return name;
+  },
   names() {
     const { el } = this;
     if (!$.connected(el)) return [];
@@ -1643,6 +1656,7 @@ const computedDataProto = {
   },
   get(p) {
     const el = this.el, pe = this.pe;
+    learn(p, p);
     K.motionCheck(el);
     if (pe !== '' || K.inFrame || (K.hasFrames && K.hasFrames())) {
       if (!p.startsWith('--') && !CSSP.isProperty(p)) return '';

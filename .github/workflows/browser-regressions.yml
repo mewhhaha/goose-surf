@@ -2037,6 +2037,13 @@ jobs:
         run: |
           KS_HOST= timeout 90s node test/kept-nodes.mjs
           KS_HOST=out/ks-serve timeout 90s node test/kept-nodes.mjs
+      - &computed_reads
+        name: Compare computed styles read by layout with those of the JavaScript on both hosts
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/computed-reads.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/computed-reads.mjs
       - &dom_members
         name: Check what the DOM members that only read the tree answer, and what they cost, on both hosts
         env:
@@ -2685,6 +2692,7 @@ jobs:
       - *host_survives
       - *webgl
       - *kept_nodes
+      - *computed_reads
       - *dom_members
       - *report_attempt
       - *send_report
