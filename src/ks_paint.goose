@@ -5403,16 +5403,56 @@ fn draw_pixels(es: Es&, img: i64, shape: const Shape&, x0: f64, y0: f64, x1: f64
         } }
         return;
     }
+    let plain = !round && !es.cm_on && alpha == 1.0;
     if kx <= 1.0 && ky <= 1.0 && (kx != 1.0 || ky != 1.0) {
+        // At twice the size every weight is so many sixteenths. The sums in
+        // f64 are exact then, and whole numbers give the same.
+        let twice = kx == 0.5 && ky == 0.5;
+        // The last source column that is read.
+        let need = max(0, min(m.w - 1, (floor((((px1 - 1) as f64) - x0) * kx + kx / 2.0 - 0.5) as! i64) + 1));
         for y in py0..py1 {
             let v = ((y as f64) - y0) * ky + ky / 2.0 - 0.5;
             let fv = floor(v);
             let row = m.at + max(0, min(m.h - 1, fv as! i64)) * m.w * 4;
             let next_row = m.at + max(0, min(m.h - 1, (fv as! i64) + 1)) * m.w * 4;
             let ty = v - fv;
-            for x in px0..px1 {
+            let lower = (ty * 4.0) as! u64;
+            var next = px0;
+            while next < px1 {
+                let x = next;
+                next += 1;
                 let u = ((x as f64) - x0) * kx + kx / 2.0 - 0.5;
-                let color, a = pixel_sample_grow(es, m, u, row, next_row, ty);
+                let fu = floor(u);
+                let c0 = max(0, min(m.w - 1, fu as! i64)) * 4;
+                let c1 = max(0, min(m.w - 1, (fu as! i64) + 1)) * 4;
+                let p0 = pixel_word(es.ipix[row + c0..row + c0 + 4], 0); let p1 = pixel_word(es.ipix[row + c1..row + c1 + 4], 0);
+                let q0 = pixel_word(es.ipix[next_row + c0..next_row + c0 + 4], 0); let q1 = pixel_word(es.ipix[next_row + c1..next_row + c1 + 4], 0);
+                let common = p0 & p1 & q0 & q1;
+                let any = p0 | p1 | q0 | q1;
+                if any >> 24 == 0 {
+                    if common == any { next = even_run(es, m, p0, c1 / 4, need, x, px1, x0, kx, row, next_row); }
+                    continue;
+                }
+                var color: i64 = 0; var a = 1.0;
+                if common == any && plain && any >> 24 == 255 {
+                    next = even_run(es, m, p0, c1 / 4, need, x, px1, x0, kx, row, next_row);
+                    opaque_run(es, y, x, next, pixel_color(p0));
+                    continue;
+                }
+                if twice && common >> 24 == 255 {
+                    let right = ((u - fu) * 4.0) as! u64;
+                    let w0 = (4 - right) * (4 - lower); let w1 = right * (4 - lower); let w2 = (4 - right) * lower; let w3 = right * lower;
+                    let even = ((p0 & 0x00FF00FF) as u64) * w0 + ((p1 & 0x00FF00FF) as u64) * w1 + ((q0 & 0x00FF00FF) as u64) * w2 + ((q1 & 0x00FF00FF) as u64) * w3 + 0x00080008;
+                    let green = (((p0 >> 8) & 255) as u64) * w0 + (((p1 >> 8) & 255) as u64) * w1 + (((q0 >> 8) & 255) as u64) * w2 + (((q1 >> 8) & 255) as u64) * w3 + 8;
+                    if plain {
+                        let k = y * es.pw + x;
+                        let dst = es.fb[es.fb_at + k * 3..es.fb_at + k * 3 + 3];
+                        dst[0] = ((even >> 4) & 255) as! u8; dst[1] = (green >> 4) as! u8; dst[2] = ((even >> 20) & 255) as! u8;
+                        if es.in_layer { es.la[es.la_at + k] = 255; } else { es.fb_clean_bg = -1; }
+                        continue;
+                    }
+                    color = (((even >> 4) & 255) << 24 | (green >> 4) << 16 | ((even >> 20) & 255) << 8 | 255) as! i64;
+                } else { color, a = pixel_mix(p0, p1, q0, q1, u - fu, ty); }
                 if a <= 0.0 { continue; }
                 var cover = alpha * a;
                 if round { cover = cover * shape_cov(shape, (x as f64) + 0.5, (y as f64) + 0.5); }
@@ -5423,7 +5463,6 @@ fn draw_pixels(es: Es&, img: i64, shape: const Shape&, x0: f64, y0: f64, x1: f64
     }
     let kept = if kx > 1.0 || ky > 1.0 { shrunk_picture(es, img, x0, y0, x1 - x0, y1 - y0) } else { -1 };
     let left = x0 as! i64;
-    let plain = !round && !es.cm_on && alpha == 1.0;
     if kept >= 0 && plain && !es.in_layer { es.fb_clean_bg = -1; }
     for y in py0..py1 {
         let v = ((y as f64) - y0) * ky;
@@ -5452,24 +5491,47 @@ fn draw_pixels(es: Es&, img: i64, shape: const Shape&, x0: f64, y0: f64, x1: f64
         }
     }
 }
-// The growing-image loop shares the vertical taps across a row and
-// calculates each horizontal tap once. Preserve the generic sampler's
-// arithmetic order and alpha normalization, including clamped edge taps.
-inline fn pixel_sample_grow(es: const Es&, m: Img, u: f64, row: i64, next_row: i64, ty: f64) -> i64, f64 {
-    let fu = floor(u);
-    let col = max(0, min(m.w - 1, fu as! i64)) * 4;
-    let next_col = max(0, min(m.w - 1, (fu as! i64) + 1)) * 4;
-    let tx = u - fu;
+inline fn pixel_color(p: u32) -> i64 { return ((p & 255) as i64) << 24 | (((p >> 8) & 255) as i64) << 16 | (((p >> 16) & 255) as i64) << 8 | 255; }
+// The growing-image loop mixes four pixels p at column x, up to source column
+// `same`. Gives the first column that has another one in it, at most x1.
+fn even_run(es: const Es&, m: Img, p: u32, same: i64, need: i64, x: i64, x1: i64, x0: f64, kx: f64, row: i64, next_row: i64) -> i64 {
+    let above = es.ipix[row..row + m.w * 4]; let below = es.ipix[next_row..next_row + m.w * 4];
+    let pair = (p as u64) | (p as u64 << 32);
+    var last = same;
+    while last + 2 <= need && pixel_pair(above, last * 4 + 4) == pair && pixel_pair(below, last * 4 + 4) == pair { last += 2; }
+    while last < need && pixel_word(above, last * 4 + 4) == p && pixel_word(below, last * 4 + 4) == p { last += 1; }
+    if last >= need { return x1; }
+    // Guess where the next pixel comes in, then go by the loop's own sums.
+    var end = max(x + 1, min(x1, ceil_f(x0 + ((last as f64) + 0.5) / kx - 0.5) as! i64));
+    while end < x1 && ((end as f64) - x0) * kx + kx / 2.0 - 0.5 < last as f64 { end += 1; }
+    while end > x + 1 && (((end - 1) as f64) - x0) * kx + kx / 2.0 - 0.5 >= last as f64 { end -= 1; }
+    return end;
+}
+// What blend does with an opaque colour, for columns x0..x1 of row y.
+fn opaque_run(es: Es&, y: i64, x0: i64, x1: i64, color: i64) {
+    let at = y * es.pw;
+    let r = ((color >> 24) & 255) as! u8; let g = ((color >> 16) & 255) as! u8; let b = ((color >> 8) & 255) as! u8;
+    let dst = es.fb[es.fb_at + (at + x0) * 3..es.fb_at + (at + x1) * 3];
+    var i: i64 = 0;
+    while i + 12 <= dst.len {
+        let d = dst[i..i + 12];
+        const for <J> in [0, 3, 6, 9] { d[J] = r; d[J + 1] = g; d[J + 2] = b; }
+        i += 12;
+    }
+    while i + 3 <= dst.len { dst[i] = r; dst[i + 1] = g; dst[i + 2] = b; i += 3; }
+    if es.in_layer { es.la[es.la_at + at + x0..es.la_at + at + x1].fill(255); } else { es.fb_clean_bg = -1; }
+}
+// The growing-image loop reads its four pixels once. Preserve the generic
+// sampler's arithmetic order and alpha normalization. A weight of zero adds
+// nothing, as if the pixel were left out.
+inline fn pixel_mix(p0: u32, p1: u32, q0: u32, q1: u32, tx: f64, ty: f64) -> i64, f64 {
     var r = 0.0; var g = 0.0; var b = 0.0; var a = 0.0; var n = 0.0;
-    for j in 2 { for i in 2 {
-        let at = (if j == 0 { row } else { next_row }) + (if i == 0 { col } else { next_col });
-        let wx = if i == 0 { 1.0 - tx } else { tx };
-        let wy = if j == 0 { 1.0 - ty } else { ty };
-        let k = wx * wy;
-        if k <= 0.0 { continue; }
-        let pa = k * (es.ipix[at + 3] as f64);
-        r += pa * (es.ipix[at] as f64); g += pa * (es.ipix[at + 1] as f64); b += pa * (es.ipix[at + 2] as f64); a += pa; n += k;
-    } }
+    const for <I> in [0, 1, 2, 3] {
+        let p = if I == 0 { p0 } else if I == 1 { p1 } else if I == 2 { q0 } else { q1 };
+        let k = (if I % 2 == 0 { 1.0 - tx } else { tx }) * (if I < 2 { 1.0 - ty } else { ty });
+        let pa = k * (((p >> 24) as! i32) as f64);
+        r += pa * (((p & 255) as! i32) as f64); g += pa * ((((p >> 8) & 255) as! i32) as f64); b += pa * ((((p >> 16) & 255) as! i32) as f64); a += pa; n += k;
+    }
     if a <= 0.0 { return 0, 0.0; }
     let color = (clamp8(r / a) << 24) | (clamp8(g / a) << 16) | (clamp8(b / a) << 8) | 255;
     return color, a / (n * 255.0);

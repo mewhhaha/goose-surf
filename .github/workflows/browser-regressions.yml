@@ -2054,6 +2054,14 @@ jobs:
         run: |
           KS_HOST= timeout 90s node test/canvas-shortcuts.mjs
           KS_HOST=out/ks-serve timeout 90s node test/canvas-shortcuts.mjs
+      - &enlarged_canvas
+        name: Check canvases on screens of a higher density on both hosts
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          KITESURF_TEST_DEPS: ${{ github.workspace }}/examples
+        run: |
+          KS_HOST= timeout 60s node test/enlarged-canvas.mjs
+          KS_HOST=out/ks-serve timeout 60s node test/enlarged-canvas.mjs
       - &playwright_source
         name: Check out the scorecard Playwright tests
         if: ${{ !cancelled() && steps.wpt_runner.outcome == 'success' && steps.build.outcome == 'success' }}
@@ -2387,6 +2395,7 @@ jobs:
       - *form_lookups
       - *playwright_frames
       - *canvas_shortcuts
+      - *enlarged_canvas
       - *report_attempt
       - *send_report
 
