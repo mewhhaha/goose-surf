@@ -5394,7 +5394,6 @@ fn style_all(es: Es&) {
     }
     es.has_vt_rule = false;
     es.layout_struct_dirty = true;
-    es.kept_ok = false;     // it knows styles by their place
     es.page_night = page_schemes(es);
     es.act.clear();
     es.rule_stale = true;
@@ -5430,9 +5429,11 @@ fn style_all(es: Es&) {
     for w, i in es.web_fonts {
         if !w.live || w.owner < 0 || w.realm != es.shown { continue; }
         let priority = if w.layer == -2 { -1 } else { css_layer_at(es, w.layer) };
-        if priority != w.priority { es.web_fonts[i].priority = priority; es.face_of.clear(); font_cache_gen += 1; }
+        if priority != w.priority { es.kept_ok = false; es.web_fonts[i].priority = priority; es.face_of.clear(); font_cache_gen += 1; }
     }
+    let named = es.cstyles.count + es.font_values.count;
     css_named_rules(es);
+    if named + es.cstyles.count + es.font_values.count > 0 { es.kept_ok = false; }
     // A partial pass appends to cvals, so its previous styles are still
     // there on the first container retry. Later retries reuse this copy.
     if es.css_motion {
@@ -5483,6 +5484,7 @@ fn style_all(es: Es&) {
     es.shared_rules.clear();
     es.shared_hints.clear();
     es.sh_cache_gen += 1;
+    keep_styles(es);
     es.styles.clear();
     es.style_ext.clear();
     es.fit_styles.clear();

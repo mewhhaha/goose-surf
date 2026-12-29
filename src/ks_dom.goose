@@ -175,6 +175,11 @@ fn touch_shown(es: Es&) {
     es.render_tree = es.dom_ver;
     es.sd_full = true;
 }
+// The same, but no more than styles can be different.
+fn touch_styles(es: Es&) {
+    touch_shown(es);
+    if es.kept_ver == es.dom_ver - 1 { es.kept_ver = es.dom_ver; }
+}
 fn touch_shown_inc(es: Es&) {
     es.dom_ver += 1;
     es.realms[es.shown].render_ver = es.dom_ver;
@@ -221,7 +226,7 @@ fn mark_pointer_change(es: Es&, is_hover: bool, old_at: i64, old_end: i64, old_a
        (sx_pseudo_dep & has_bit) == 0 && es.forced_pseudo.count == 0 { return; }
     if es.sd_full || es.rule_stale || (es.has_gate_mask & gate_bit) != 0 || (sx_pseudo_dep & has_bit) != 0 ||
        es.forced_pseudo.count > 0 || es.any_parts || es.vts.len > 0 || old_end != -1 || new_end != -1 || es.doc_quirks {
-        touch_shown(es);
+        touch_styles(es);
         return;
     }
     var oc: i32[128] = [0; 128];
@@ -263,7 +268,7 @@ fn mark_focus_change(es: Es&, old_f: i64, old_seen: bool, had_part: i64, new_f: 
     }
     if es.sd_full || es.rule_stale || (es.has_gate_mask & 1) != 0 || (sx_pseudo_dep & 1024) != 0 ||
        es.forced_pseudo.count > 0 || es.any_parts || es.vts.len > 0 || had_part >= 0 || es.doc_quirks {
-        touch_shown(es);
+        touch_styles(es);
         return;
     }
     if old_f == new_f {

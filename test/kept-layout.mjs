@@ -43,6 +43,9 @@ const cases = {
   'form controls': [`${flex}<p><input id=t value=a> <textarea id=u>b</textarea> <select id=s><option>a<option>a longer one</select></p><p>c</p>`, 't.value="bb"', 'u.value="c\\n".repeat(9)', 's.options[0].text="the longest of them"'],
   'details': [`${flex}<details id=t><summary>a</summary><div style="display:flex"><p>b</p></div></details><p>c</p>`, 't.open=true', 't.lastChild.append("d")', 't.open=false'],
   'aspect ratio and grid areas': [`<div style="display:grid;grid-template-columns:auto 1fr;width:400px"><div id=t>a</div><div style="aspect-ratio:2">b</div><div style="min-width:50%;display:grid"><p>c</p></div></div>`, 't.textContent="a longer text"', 't.style.gridColumn="span 2"'],
+  'style sheets': [`${flex}<style id=t>.x{color:red}</style><style id=u>p::before{content:"x"}</style><ol class=x><li>a</li><li>b</li></ol><div style="display:grid;font-size:1rem;width:10rem"><p class=x>${text}</p></div>`,
+    't.textContent+=".none{width:3px}"', 't.sheet.insertRule("li::marker{font-size:2em}")', 'u.disabled=true', 't.textContent=".x{padding:9px}"', 't.textContent="html{font-size:20px}"', 't.textContent="@counter-style n{system:cyclic;symbols:nnn}li{list-style:n inside}"', 't.remove()'],
+  'a sheet that is adopted': [`${flex}<div style="display:flex"><p class=x>a</p><b>b</b></div>`, 'const a=new CSSStyleSheet(); a.replaceSync(".x{margin:9px}p+b{float:left}"); document.adoptedStyleSheets=[a]', 'document.adoptedStyleSheets=[]'],
   'moved and hidden': [`${flex}<section><p>a</p></section><section id=t><div style="display:flex"><p>b</p></div></section>`, 't.previousSibling.before(t)', 't.hidden=true', 't.hidden=false', 't.style.display="contents"'],
 };
 
@@ -115,7 +118,14 @@ function random(seed) {
   document.body.innerHTML = `<div style="display:flex">${make(0)}</div>${kids(0)}`;
   window.change = () => {
     const all = [...document.body.querySelectorAll('*')], e = pick(all);
-    const k = R(10);
+    const k = R(12);
+    if (k > 9) {
+      const last = document.head.lastChild;
+      if (last !== document.head.firstChild && R(3) === 0) { last.remove(); return 'a sheet less'; }
+      const rule = `${pick(['.none', `.c${R(12)}`, `.c${R(12)}::before`, `.c${R(12)}>*`, 'li::marker'])}{${style()}}`;
+      document.head.append(Object.assign(document.createElement('style'), {textContent: rule}));
+      return rule;
+    }
     if (k < 3) {
       const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT), texts = [];
       while (walk.nextNode()) texts.push(walk.currentNode);
@@ -183,16 +193,17 @@ try {
   assert.deepEqual(wrong, [], wrong.join('\n'));
 
   // One text of many next to a flex container takes a small part of the time
-  // that a new layout of the page takes.
+  // that a new layout of the page takes, and so does a sheet for nothing on it.
   const page = await open(`<div style="display:flex"><main>${'<div style="display:flex;padding:4px"><b>name</b><p>some text of a message</p></div>'.repeat(1500)}</main><p id=t>a</p></div>`);
-  const [few, all] = await page.evaluate(`{
+  const [few, sheet, all] = await page.evaluate(`{
     const t = document.getElementById('t'), time = f => { const list = []; for (let i = 0; i < 9; i++) { const from = performance.now(); f(i); document.body.offsetHeight; list.push(performance.now() - from); } return list.sort((a, b) => a - b)[4]; };
     document.body.offsetHeight;
-    [time(i => t.textContent = 'text ' + i), time(i => document.body.style.zoom = 1 + i % 2 / 10)];
+    [time(i => t.textContent = 'text ' + i), time(i => document.head.append(Object.assign(document.createElement('style'), {textContent: '.none' + i + '{color:red}'}))), time(i => document.body.style.zoom = 1 + i % 2 / 10)];
   }`);
   assert.ok(few < all / 3, `a text takes ${few.toFixed(1)} ms, the whole page ${all.toFixed(1)}`);
+  assert.ok(sheet < all * 0.6, `a sheet takes ${sheet.toFixed(1)} ms, the whole page ${all.toFixed(1)}`);
   await browser.close();
-  console.log(`ok: ${Object.keys(cases).length} cases and ${opt.pages} random pages; a text takes ${few.toFixed(1)} ms, the whole page ${all.toFixed(1)}`);
+  console.log(`ok: ${Object.keys(cases).length} cases and ${opt.pages} random pages; a text takes ${few.toFixed(1)} ms, a sheet ${sheet.toFixed(1)}, the whole page ${all.toFixed(1)}`);
 } finally {
   if (host.exitCode === null && host.signalCode === null) host.kill('SIGTERM');
   await exited;

@@ -2041,6 +2041,10 @@ root struct Es {
     keeping: bool = false, storing: bool = false, keep_notes: KeepNote[>..] = [], keep_dirty: i32[>..] = [], keep_live: bool[>..] = [], keep_counts: i32[>..] = [], keep_tops: i32[>..] = [],
     keep_from: i64 = 0, keep_deep: i64 = 0, keep_taint: i64 = 0, keep_items: i64 = 0, keep_cols: bool = false, keep_rest: i64 = 0,
     lay_gen: u8 = 1, lay_pass0: i64 = 0, lay_in: i32[>..] = [], // the memo of what is in place in a box
+    // The styles of that layout, once a full pass has made new ones, and which of those is the same as an old one, row of
+    // values or list of variables.
+    restyled: bool = false, old_styles: Style[>..] = [], old_ext: StyleExtra[>..] = [], old_cvals: CVal[>..] = [], old_cvars: CssVar[>..] = [],
+    style_to: i32[>..] = [], row_to: i32[>..] = [], vars_to: i32[>..] = [], kept_root: i64 = -1,
     wide_memos: WidthMemo[>..] = [], wide_last: i32[>..] = [], wide_pass0: i64 = 0,
     b_ext: BoxExt[>..] = [],
     frags: Frag[>..] = [],

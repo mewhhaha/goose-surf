@@ -17,6 +17,7 @@ import ks_counter;
 const KEEP_NEVER: u8 = 1;  // LBox.keep: something in it goes by what is around it
 const KEEP_MAY: u8 = 2;
 const KEEP_MOST: i64 = 200000; // boxes, or twice as many results
+const KEEP_VALUES: i64 = 2000000; // of styles, 32 bytes each
 const LAY_NEW: BoxLay = BoxLay {};
 const DIRT_OWN: u8 = 1;    // its own box is made again
 const DIRT_DEEP: u8 = 2;   // and those of all that is in it
@@ -53,7 +54,7 @@ fn keep_begin(es: Es&) -> bool {
         es.kept_vw == es.vw && es.kept_vh == es.vh && es.root_box >= 0 && keep_fits(es) && !keep_worn(es);
     es.keeping = false;
     es.kept_ok = false;
-    if !can { es.keep_notes.clear(); return false; }
+    if !can || es.restyled && !same_root(es) { es.keep_notes.clear(); old_styles_free(es); return false; }
     for i in es.keep_dirty { es.kept[i].dirt = 0; }
     es.keep_dirty.clear();
     let had = es.kept.len;
@@ -61,11 +62,13 @@ fn keep_begin(es: Es&) -> bool {
     for n in es.nodes.len {
         let d = es.nodes[n];
         let k = es.kept[n];
-        if d.style == k.style && d.data == k.data && d.child_ver == k.kids && n < had { continue; }
+        let same = n < had && (if es.restyled { style_same(es, k.style, d.style) } else { d.style == k.style });
+        if same && d.data == k.data && d.child_ver == k.kids { es.kept[n].style = d.style; continue; }
         es.kept[n].style = d.style; es.kept[n].data = d.data; es.kept[n].kids = d.child_ver;
         if n >= had || d.kind == 0 { continue; }
-        keep_mark(es, n, if d.style == k.style { DIRT_OWN } else { style_reach(es, k.style, d.style) });
+        keep_mark(es, n, if same { DIRT_OWN } else { style_reach(es, k.style, d.style) });
     }
+    if es.restyled { boxes_restyle(es); old_styles_free(es); }
     for k in es.keep_notes { if k.node < es.nodes.len { keep_mark(es, k.node, if k.deep { DIRT_DEEP } else { DIRT_OWN }); } }
     es.keep_notes.clear();
     es.keeping = true;
@@ -101,31 +104,132 @@ fn keep_mark(es: Es&, n0: i64, how: u8) {
 }
 // How far a new style reaches: sizes, margins and padding, and what is only
 // painted, make no difference to the boxes of children that kept their own.
-fn style_reach(es: const Es&, old: i64, now: i64) -> u8 {
-    if old < 0 || now < 0 || old >= es.styles.len { return DIRT_DEEP; }
-    let a = es.styles[old];
+fn style_reach(es: Es&, old: i64, now: i64) -> u8 {
+    if old < 0 || now < 0 || old >= (if es.restyled { es.old_styles.len } else { es.styles.len }) { return DIRT_DEEP; }
+    let a = if es.restyled { es.old_styles[old] } else { es.styles[old] };
     let b = es.styles[now];
     if a.extra >= 0 || b.extra >= 0 || a.parts || b.parts || a.cols || b.cols || a.broken || b.broken || a.deep != b.deep ||
         a.fabs != b.fabs || a.was_inline != b.was_inline { return DIRT_DEEP; }
-    var left: i64 = a.vars;
-    var right: i64 = b.vars;
-    while left != right {
-        if left < 0 || right < 0 { return DIRT_DEEP; }
-        let x = es.cvars[left];
-        let y = es.cvars[right];
-        if x.name != y.name || x.how != y.how || x.lev != y.lev { return DIRT_DEEP; }
-        if x.val != y.val && (x.val < 0 || y.val < 0 || !str_eq(es, x.val, y.val)) { return DIRT_DEEP; }
-        left = x.next;
-        right = y.next;
-    }
-    if a.values == b.values { return DIRT_OWN; }
+    if !vars_same(es, a.vars, b.vars) { return DIRT_DEEP; }
+    if a.values == b.values && !es.restyled { return DIRT_OWN; }
     for p in NX {
         if p >= X_MARGIN_TOP && p <= X_MAX_HEIGHT || is_paint_only_prop(p) { continue; }
-        let x = es.cvals[a.values + p];
-        let y = es.cvals[b.values + p];
-        if x.k != y.k || x.a != y.a || x.b != y.b || x.s != y.s { return DIRT_DEEP; }
+        let x = if es.restyled { es.old_cvals[a.values + p] } else { es.cvals[a.values + p] };
+        if !cv_same(es, x, es.cvals[b.values + p]) { return DIRT_DEEP; }
     }
     return DIRT_OWN;
+}
+fn vars_same(es: Es&, old: i64, now: i64) -> bool {
+    if es.restyled && old >= 0 && now >= 0 && es.vars_to[old] == now { return true; }
+    var left = old;
+    var right = now;
+    while es.restyled && (left >= 0 || right >= 0) || left != right {
+        if left < 0 || right < 0 { return false; }
+        let x = if es.restyled { es.old_cvars[left] } else { es.cvars[left] };
+        let y = es.cvars[right];
+        if x.name != y.name || x.how != y.how || x.lev != y.lev || x.taint != y.taint || x.unit_deps != y.unit_deps ||
+            x.image_taint != y.image_taint || x.scope != y.scope || !text_same(es, x.val, y.val) || !text_same(es, x.base, y.base) { return false; }
+        left = x.next;
+        right = y.next;
+        if es.restyled && left >= 0 && right >= 0 && es.vars_to[left] == right { break; }
+    }
+    if es.restyled && old >= 0 { es.vars_to[old] = now as i32; }
+    return true;
+}
+fn text_same(es: const Es&, a: i64, b: i64) -> bool { return a == b || a >= 0 && b >= 0 && str_eq(es, a, b); }
+
+// A full pass over the styles is about to replace them all. Put them aside for
+// the next layout, unless those of the last one already are.
+fn keep_styles(es: Es&) {
+    if !es.kept_ok { old_styles_free(es); return; }
+    if es.restyled { return; }
+    if es.cvals.len > KEEP_VALUES { es.kept_ok = false; return; }
+    es.restyled = true;
+    es.old_styles.append(es.styles[..]);
+    es.old_ext.append(es.style_ext[..]);
+    es.old_cvals.append(es.cvals[..]);
+    es.old_cvars.append(es.cvars[..]);
+}
+fn old_styles_free(es: Es&) {
+    if !es.restyled { return; }
+    es.restyled = false;
+    es.old_styles.clear(); es.old_ext.clear(); es.old_cvals.clear(); es.old_cvars.clear();
+}
+// Sizes anywhere can be in units of the root's text.
+fn same_root(es: Es&) -> bool {
+    es.style_to.clear(); es.style_to.resize(es.old_styles.len, -1);
+    es.row_to.clear(); es.row_to.resize(es.old_cvals.len / NX, -1);
+    es.vars_to.clear(); es.vars_to.resize(es.old_cvars.len, -1);
+    if es.kept_root < 0 || es.root_st < 0 { return false; }
+    let a: i64 = es.old_styles[es.kept_root].values;
+    let b: i64 = es.styles[es.root_st].values;
+    for p in NX { if es.css_inh[p] && !is_paint_only_prop(p) && !cv_same(es, es.old_cvals[a + p], es.cvals[b + p]) { return false; } }
+    return true;
+}
+// Does the new style say what the old one did, in every respect?
+recursive fn style_same(es: Es&, old: i64, now: i64) -> bool {
+    if old < 0 || now < 0 { return old < 0 && now < 0; }
+    if es.style_to[old] >= 0 { return es.style_to[old] == now; }
+    let a = es.old_styles[old];
+    let b = es.styles[now];
+    if a.combined != b.combined || a.parts != b.parts || a.cols != b.cols || a.broken != b.broken || a.deep != b.deep || a.fabs != b.fabs ||
+        a.was_inline != b.was_inline || a.own_color != b.own_color || a.ruby_flow != b.ruby_flow || a.has_intrinsic != b.has_intrinsic ||
+        a.has_own_kept != b.has_own_kept || a.dressed != b.dressed || a.math_depth != b.math_depth || a.math_flags != b.math_flags ||
+        !vars_same(es, a.vars, b.vars) { return false; }
+    if es.row_to[a.values / NX] != b.values {
+        for p in NX {
+            let x = es.old_cvals[a.values + p];
+            let y = es.cvals[b.values + p];
+            if !cv_same(es, x, y) || !text_same(es, x.source, y.source) { return false; }
+        }
+        es.row_to[a.values / NX] = b.values;
+    }
+    // The letters' features are those of the style that asked for them.
+    if a.feat_owner == old || b.feat_owner == now { if a.feat_owner != old || b.feat_owner != now { return false; } }
+    else if !style_same(es, a.feat_owner, b.feat_owner) { return false; }
+    if a.extra >= 0 || b.extra >= 0 {
+        let x = if a.extra >= 0 { es.old_ext[a.extra] } else { StyleExtra {} };
+        let y = if b.extra >= 0 { es.style_ext[b.extra] } else { StyleExtra {} };
+        if x.full >= 0 || y.full >= 0 || x.underlying >= 0 || y.underlying >= 0 || x.destination >= 0 || y.destination >= 0 || x.leaving || y.leaving ||
+            x.alignment != y.alignment || x.line_source != y.line_source || x.try_priority != y.try_priority || x.zoom != y.zoom { return false; }
+        if !style_same(es, x.before, y.before) || !style_same(es, x.after, y.after) || !style_same(es, x.marker, y.marker) ||
+            !style_same(es, x.first_line, y.first_line) || !style_same(es, x.backdrop, y.backdrop) || !style_same(es, x.glyph, y.glyph) ||
+            !style_same(es, x.bare_before, y.bare_before) || !style_same(es, x.bare_after, y.bare_after) { return false; }
+    }
+    es.style_to[old] = now as i32;
+    if a.copied { es.styles[now].copied = true; }
+    return true;
+}
+// Give the boxes and fragments that may stay the new places of their styles.
+// What has a style that is gone is made again, with all that is in it.
+fn boxes_restyle(es: Es&) {
+    let none = es.root_st;
+    for b in es.boxes.len {
+        let st: i64 = es.boxes[b].st;
+        var lost = st >= 0 && es.style_to[st] < 0;
+        es.boxes[b].st = if st < 0 { -1 } else if lost { none as i32 } else { es.style_to[st] };
+        let ext: i64 = es.boxes[b].ext;
+        if ext >= 0 && es.b_ext[ext].mst >= 0 {
+            let to = es.style_to[es.b_ext[ext].mst];
+            if to < 0 { lost = true; }
+            es.b_ext[ext].mst = if to < 0 { none as i32 } else { to };
+        }
+        if lost { keep_lost(es, b); }
+    }
+    for f in es.frags.len {
+        let st: i64 = es.frags[f].st;
+        if st < 0 { continue; }
+        let to = es.style_to[st];
+        es.frags[f].st = if to < 0 { none as i32 } else { to };
+        if to < 0 { keep_lost(es, es.frags[f].box); }
+    }
+}
+fn keep_lost(es: Es&, from: i64) {
+    var b = from;
+    while b >= 0 && (es.boxes[b].node < 0 || es.nodes[es.boxes[b].node].kind != NK_ELEMENT) { b = es.boxes[b].parent; }
+    if b < 0 { return; }
+    let n: i64 = es.boxes[b].node;
+    if n < es.kept.len && es.kept[n].dirt == 0 { keep_mark(es, n, DIRT_DEEP); }
 }
 // The box for node n in pb: the one it had, if there is one, made anew.
 fn box_own(es: Es&, pb: i64, n: i64, st: i64, kind: i64) -> i64 {
@@ -278,6 +382,7 @@ fn box_before(es: const Es&, a: i64, b: i64) -> bool {
 // The boxes are laid out and placed. Can the next layout keep them?
 fn keep_end(es: Es&) {
     es.keep_notes.clear();
+    es.kept_root = es.root_st;
     es.kept_doc = es.doc;
     es.kept_shown = es.shown;
     es.kept_vw = es.vw;
