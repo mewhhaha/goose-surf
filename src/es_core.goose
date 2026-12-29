@@ -779,7 +779,7 @@ struct TurnMemo {
 }
 // The outer results of an earlier layout of a box, and what they came from.
 struct LayMemo {
-    prev: i32 = -1, known: u8 = 0, turn: u8 = 0, pct: bool = false,
+    prev: i32 = -1, known: u8 = 0, turn: u8 = 0, pct: bool = false, zero: bool = false,
     bw: f64 = 0.0, bh: f64 = 0.0, cbh: f64 = 0.0, ih: f64 = 0.0, edges: BoxEdges = BoxEdges {},
     h: f64 = 0.0, b0: f64 = 0.0, b1: f64 = 0.0, mbo: f64 = 0.0, mb_neg: f64 = 0.0, cdy: f64 = 0.0, cont: f64 = 0.0,
 }
