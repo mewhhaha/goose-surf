@@ -232,7 +232,7 @@ fn mark_pointer_change(es: Es&, is_hover: bool, old_at: i64, old_end: i64, old_a
     if !es.rule_stale && (sx_pseudo_dep & use_bit) == 0 && (es.has_gate_mask & gate_bit) == 0 &&
        (sx_pseudo_dep & has_bit) == 0 && es.forced_pseudo.count == 0 { return; }
     if es.sd_full || es.rule_stale || (es.has_gate_mask & gate_bit) != 0 || (sx_pseudo_dep & has_bit) != 0 ||
-       es.forced_pseudo.count > 0 || es.any_parts || es.vts.len > 0 || old_end != -1 || new_end != -1 || es.doc_quirks {
+       es.forced_pseudo.count > 0 || es.any_parts || es.vts.len > 0 || old_end != -1 || new_end != -1 {
         touch_styles(es);
         return;
     }
@@ -272,7 +272,7 @@ fn mark_focus_change(es: Es&, old_f: i64, old_seen: bool, had_part: i64, new_f: 
         return;
     }
     if es.sd_full || es.rule_stale || (es.has_gate_mask & 1) != 0 || (sx_pseudo_dep & 1024) != 0 ||
-       es.forced_pseudo.count > 0 || es.any_parts || es.vts.len > 0 || had_part >= 0 || es.doc_quirks {
+       es.forced_pseudo.count > 0 || es.any_parts || es.vts.len > 0 || had_part >= 0 {
         touch_styles(es);
         return;
     }
@@ -557,8 +557,7 @@ fn has_words(es: Es&, v: i64) -> bool {
         let at = i;
         while i < s.len && !is_css_space(es.units[s.start + i] as i64) { i += 1; }
         if i == at { break; }
-        let word = es.units[s.start + at..s.start + i];
-        let a = existing_atom(es, word, str_hash_units(word));
+        let a = word_name(es, s.start + at, s.start + i);
         if a >= 0 && es.has_feat.contains(a) { return true; }
     }
     return false;
@@ -568,9 +567,9 @@ fn has_sees(es: Es&, n: i64) -> bool {
     if es.nodes[n].kind != NK_ELEMENT { return false; }
     if es.has_feat.contains(es.nodes[n].name) { return true; }
     let id = attr_get_ns0(es, n, A_ID);
-    if id >= 0 { let x = atom_of(es, id); if es.has_feat.contains(x) { return true; } }
+    if id >= 0 { let x = node_name(es, atom_of(es, id)); if es.has_feat.contains(x) { return true; } }
     let c0, cn = node_classes(es, n);
-    for k in cn { if es.has_feat.contains(es.cls_pool[c0 + k]) { return true; } }
+    for k in cn { if es.has_feat.contains(node_name(es, es.cls_pool[c0 + k])) { return true; } }
     var a = es.nodes[n].attr;
     while a >= 0 { if es.has_attr.contains(es.attrs[a].name) { return true; } a = es.attrs[a].next; }
     return false;
@@ -603,8 +602,7 @@ fn has_gate_words(es: Es&, v: i64) -> bool {
         let at = i;
         while i < s.len && !is_css_space(es.units[s.start + i] as i64) { i += 1; }
         if i == at { break; }
-        let word = es.units[s.start + at..s.start + i];
-        let a = existing_atom(es, word, str_hash_units(word));
+        let a = word_name(es, s.start + at, s.start + i);
         if a >= 0 && es.has_gate_feat.contains(a) { return true; }
     }
     return false;
@@ -661,9 +659,9 @@ fn has_subj_sees(es: Es&, n: i64) -> bool {
     if es.nodes[n].kind != NK_ELEMENT { return false; }
     if es.has_subj_feat.contains(es.nodes[n].name) { return true; }
     let id = attr_get_ns0(es, n, A_ID);
-    if id >= 0 { let x = atom_of(es, id); if es.has_subj_feat.contains(x) { return true; } }
+    if id >= 0 { let x = node_name(es, atom_of(es, id)); if es.has_subj_feat.contains(x) { return true; } }
     let c0, cn = node_classes(es, n);
-    for k in cn { if es.has_subj_feat.contains(es.cls_pool[c0 + k]) { return true; } }
+    for k in cn { if es.has_subj_feat.contains(node_name(es, es.cls_pool[c0 + k])) { return true; } }
     if es.has_subj_attr.count > 0 {
         var a = es.nodes[n].attr;
         while a >= 0 { if es.has_subj_attr.contains(es.attrs[a].name) { return true; } a = es.attrs[a].next; }
@@ -672,7 +670,7 @@ fn has_subj_sees(es: Es&, n: i64) -> bool {
 }
 fn has_invalidate(es: Es&, start: i64) {
     // :host can have it too.
-    if es.has_wide || es.doc_quirks && (es.has_rel_sib || es.has_subj_any) || start >= 0 && node_root(es, start) != es.doc {
+    if es.has_wide || start >= 0 && node_root(es, start) != es.doc {
         es.sd_full = true;
         es.layout_struct_dirty = true;
         return;
@@ -707,7 +705,7 @@ fn has_ask_again(es: Es&) {
             let n = es.has_due[i];
             if es.nodes[n].kind == NK_ELEMENT {
                 let l = has_changed(es, n);
-                if l >= 0 || has_asked_late || es.has_bare || es.doc_quirks { has_mark(es, n, l); }
+                if l >= 0 || has_asked_late || es.has_bare { has_mark(es, n, l); }
             }
             if es.sd_full { break; }
         }
@@ -750,7 +748,7 @@ fn has_due_clear(es: Es&) {
     es.has_due_all = false;
     if es.has_due.len > 0 { es.has_due.resize(0); es.has_due_at.clear(); }
 }
-fn words_hit_bloom256(es: const Es&, v: i64, bloom: const u64[:]) -> bool {
+fn words_hit_bloom256(es: Es&, v: i64, bloom: const u64[:]) -> bool {
     if v < 0 || (bloom[0] | bloom[1] | bloom[2] | bloom[3]) == 0 { return false; }
     let s = es.strs[v];
     var i: i64 = 0;
@@ -759,13 +757,12 @@ fn words_hit_bloom256(es: const Es&, v: i64, bloom: const u64[:]) -> bool {
         let at = i;
         while i < s.len && !is_css_space(es.units[s.start + i] as i64) { i += 1; }
         if i == at { break; }
-        let word = es.units[s.start + at..s.start + i];
-        let a = existing_atom(es, word, str_hash_units(word));
+        let a = word_name(es, s.start + at, s.start + i);
         if a >= 0 && bloom256_has(bloom, a) { return true; }
     }
     return false;
 }
-fn extract_class_atoms(es: const Es&, v: i64, out: i32[:]) -> i64 {
+fn extract_class_atoms(es: Es&, v: i64, out: i32[:]) -> i64 {
     if v < 0 { return 0; }
     let s = es.strs[v];
     var i: i64 = 0;
@@ -775,8 +772,7 @@ fn extract_class_atoms(es: const Es&, v: i64, out: i32[:]) -> i64 {
         let at = i;
         while i < s.len && !is_css_space(es.units[s.start + i] as i64) { i += 1; }
         if i == at { break; }
-        let word = es.units[s.start + at..s.start + i];
-        let a = existing_atom(es, word, str_hash_units(word));
+        let a = word_name(es, s.start + at, s.start + i);
         if a >= 0 {
             if n >= out.len { return -1; }
             out[n] = a as i32;
@@ -785,7 +781,7 @@ fn extract_class_atoms(es: const Es&, v: i64, out: i32[:]) -> i64 {
     }
     return n;
 }
-fn class_diff_hits(es: const Es&, was: i64, now: i64, want_anc: bool, want_sib: bool) -> bool, bool {
+fn class_diff_hits(es: Es&, was: i64, now: i64, want_anc: bool, want_sib: bool) -> bool, bool {
     if !want_anc && !want_sib { return false, false; }
     let anc_any = want_anc && (anc_cls_bloom[0] | anc_cls_bloom[1] | anc_cls_bloom[2] | anc_cls_bloom[3]) != 0;
     let sib_any = want_sib && (sib_cls_bloom[0] | sib_cls_bloom[1] | sib_cls_bloom[2] | sib_cls_bloom[3]) != 0;
@@ -826,12 +822,10 @@ fn class_diff_hits(es: const Es&, was: i64, now: i64, want_anc: bool, want_sib: 
     }
     return ha, hs;
 }
-fn str_atom_hits_bloom256(es: const Es&, v: i64, bloom: const u64[:]) -> bool {
+fn str_atom_hits_bloom256(es: Es&, v: i64, bloom: const u64[:]) -> bool {
     if v < 0 || (bloom[0] | bloom[1] | bloom[2] | bloom[3]) == 0 { return false; }
     let s = es.strs[v];
-    if s.atom >= 0 { return bloom256_has(bloom, s.atom); }
-    let word = es.units[s.start..s.start + s.len];
-    let a = existing_atom(es, word, str_hash_units(word));
+    let a = if s.atom >= 0 { node_name(es, s.atom) } else { word_name(es, s.start, s.start + s.len) };
     return a >= 0 && bloom256_has(bloom, a);
 }
 fn mark_attr_change(es: Es&, n: i64, name: i64, was: i64, now: i64) {
@@ -873,7 +867,7 @@ fn mark_attr_change(es: Es&, n: i64, name: i64, was: i64, now: i64) {
     }
     var affects_desc = true;
     var affects_sib = true;
-    if css_only && !es.doc_quirks && !es.rule_stale {
+    if css_only && !es.rule_stale {
         if name == A_CLASS {
             affects_desc = bloom256_has(anc_attr_bloom[..], name);
             affects_sib = bloom256_has(sib_attr_bloom[..], name);
@@ -908,12 +902,12 @@ fn mark_attr_change(es: Es&, n: i64, name: i64, was: i64, now: i64) {
 }
 fn node_hits_sib_anc(es: Es&, s: i64) -> bool {
     if !sx_sib_in_anc { return false; }
-    if sib_anc_any || es.rule_stale || es.doc_quirks { return true; }
+    if sib_anc_any || es.rule_stale { return true; }
     if es.nodes[s].kind != NK_ELEMENT { return false; }
     if sib_anc_has_tag && bloom256_has(sib_anc_tag[..], es.nodes[s].name) { return true; }
     if sib_anc_has_cls {
         let c0, cn = node_classes(es, s);
-        for k in cn { if bloom256_has(sib_anc_cls[..], es.cls_pool[c0 + k]) { return true; } }
+        for k in cn { if bloom256_has(sib_anc_cls[..], node_name(es, es.cls_pool[c0 + k])) { return true; } }
     }
     if sib_anc_has_attr {
         var a = es.nodes[s].attr;
