@@ -3115,7 +3115,8 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         if es.task_head < es.page_tasks.len { return v_int(0), true; }
         var due = es.now_ticks + 10000;
         for t in es.timers { if t.live { due = min(due, t.due); } }
-        return v_num(max(0.0, ((due - page_ticks(es)) as f64) / 10.0)), true;
+        // A timer comes up to a tenth after its delay is over: don't count that.
+        return v_num(max(0.0, ((due - 1 - page_ticks(es)) as f64) / 10.0)), true;
     }
     if id == 1705 { let r = realm_now(es); es.realms[r].eval_guard = truthy(es, a0); return v_undef(), true; }
     if id == 1706 { let r = realm_now(es); es.realms[r].attr_guard = truthy(es, a0); return v_undef(), true; }

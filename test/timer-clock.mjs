@@ -112,6 +112,18 @@ try {
   });
   assert.deepEqual(wrong, []);
 
+  // Idle time ends before the next timer. Of many tries, some take no time at all.
+  const room = await page.evaluate(() => new Promise(done => requestIdleCallback(deadline => {
+    let most = 0;
+    for (const until = performance.now() + 30; performance.now() < until;) {
+      const id = setTimeout(() => {}, 10);
+      most = Math.max(most, deadline.timeRemaining());
+      clearTimeout(id);
+    }
+    done(most);
+  })));
+  assert.ok(room > 5 && room <= 10, `idle for ${room} ms before a timer in 10`);
+
   // Set in one go, those with the same delay take turns as they were set.
   const turns = await page.evaluate(() => new Promise(done => {
     const seen = [];
