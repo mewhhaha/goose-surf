@@ -223,6 +223,7 @@ const fromData = url => {
 const CACHE_MAX_ENTRIES = 8192;
 const CACHE_MAX_BYTES = 512 * 1024 * 1024;
 const CACHE_MAX_HEAP_BYTES = 64 * 1024 * 1024;
+const CACHE_MAX_UNCHECKED = 8 * 1024 * 1024;
 const CACHE_MAX_ITEM = 12 * 1024 * 1024;
 const CACHEABLE_STATUS = new Set([200, 203, 204, 206, 300, 301, 404, 405, 410, 414, 501]);
 
@@ -1095,6 +1096,10 @@ let _lastFilled = null;
 const filledHeap = new Set();
 let filledHeapBytes = 0;
 let _lastFilledHeap = null;
+// Answers that are never fresh and can't be checked with the server, oldest
+// first, and their caches. Only force-cache and only-if-cached read them.
+const unchecked = new Map();
+let uncheckedBytes = 0;
 
 // Most requests have no followers. Allocate a promise only when another
 // request actually needs to wait for this representation.
@@ -1159,6 +1164,33 @@ export class HttpCache {
       }
     }
   }
+  _forget(e) {
+    e.bytes.releaseRaw?.();
+    this._resize(-e.bytes.length, -e.heapBytes);
+    this._count--;
+    if (unchecked.delete(e)) uncheckedBytes -= e.bytes.length;
+  }
+  _limitUnchecked(e) {
+    const canCheck = e.status !== 206 && (e.etag || e.lastModified), life = e.noCache ? null : e._lifetime;
+    if (canCheck || life !== null && e.age < life + (e.swr ?? 0)) return;
+    unchecked.set(e, this);
+    uncheckedBytes += e.bytes.length;
+    // The last one stays, whatever its size.
+    while (uncheckedBytes > CACHE_MAX_UNCHECKED && unchecked.size > 1) {
+      const [old, cache] = unchecked.entries().next().value;
+      // A page can still wait for it. This reads one that the native host has outside.
+      void old.bytes.bytes;
+      const list = cache._entries.get(old.url);
+      const at = list ? list.indexOf(old) : -1;
+      if (at >= 0) {
+        cache._forget(old);
+        list.splice(at, 1);
+        if (!list.length) cache._dropUrl(old.url);
+      } else if (unchecked.delete(old)) {
+        uncheckedBytes -= old.bytes.length;
+      }
+    }
+  }
   _dropOldest() { this._dropUrl(this._entries.keys().next().value); }
   _dropOldestHeap() {
     for (const [k, list] of this._entries) {
@@ -1171,11 +1203,7 @@ export class HttpCache {
   _dropUrl(key) {
     const list = this._entries.get(key);
     if (!list) return;
-    for (const e of list) {
-      e.bytes?.releaseRaw?.();
-      this._resize(-e.bytes.length, -e.heapBytes);
-      this._count--;
-    }
+    for (const e of list) this._forget(e);
     this._entries.delete(key);
     const b = nvsBase(key);
     const set = this._byBase.get(b);
@@ -1183,9 +1211,9 @@ export class HttpCache {
   }
   clear() {
     for (const list of this._entries.values()) {
-      for (const e of list) e.bytes?.releaseRaw?.();
+      for (const e of list) this._forget(e);
     }
-    this._entries.clear(); this._byBase.clear(); this._resize(-this._bytes, -this._heapBytes); this._count = 0;
+    this._entries.clear(); this._byBase.clear();
   }
   clearOrigin(origin) {
     for (const [k] of [...this._entries]) {
@@ -1414,10 +1442,7 @@ export class HttpCache {
       if (list[i].sig === sig) { prevIdx = i; break; }
     }
     if (prevIdx >= 0) {
-      const old = list[prevIdx];
-      if (old.bytes._rawHandle > 0) old.bytes.releaseRaw();
-      this._resize(-old.bytes.length, -old.heapBytes);
-      this._count--;
+      this._forget(list[prevIdx]);
       list.splice(prevIdx, 1);
     }
     list.push(entry);
@@ -1431,6 +1456,7 @@ export class HttpCache {
     }
     this._resize(bytes.length, heapBytes);
     this._count++;
+    this._limitUnchecked(entry);
     while (this._count > CACHE_MAX_ENTRIES) this._dropOldest();
     while (filledBytes > CACHE_MAX_BYTES) filled.values().next().value._dropOldest();
     while (filledHeapBytes > CACHE_MAX_HEAP_BYTES) filledHeap.values().next().value._dropOldestHeap();
@@ -1523,9 +1549,7 @@ export class HttpCache {
       if (list[i].sig === sig) { prevIdx = i; break; }
     }
     if (prevIdx >= 0) {
-      list[prevIdx].bytes?.releaseRaw?.();
-      this._resize(-list[prevIdx].bytes.length, -list[prevIdx].heapBytes);
-      this._count--;
+      this._forget(list[prevIdx]);
       list.splice(prevIdx, 1);
     }
     list.push(entry);
@@ -1539,6 +1563,7 @@ export class HttpCache {
     }
     this._resize(bytes.length, heapBytes);
     this._count++;
+    this._limitUnchecked(entry);
     while (this._count > CACHE_MAX_ENTRIES) this._dropOldest();
     while (filledBytes > CACHE_MAX_BYTES) filled.values().next().value._dropOldest();
     while (filledHeapBytes > CACHE_MAX_HEAP_BYTES) filledHeap.values().next().value._dropOldestHeap();
@@ -2594,7 +2619,7 @@ export class PageNetwork {
             headers:kind === 'eventsource' ? response.headers : last.headers, url:hop,
             redirected:last.redirected, crossed, hops, cors:last.cors, opaque:last.opaque,
             cookies:page.context.cookies.forScript(frame.site) });
-          if (stream && first?.length) part({ more:true, chunk:first.toString('latin1') });
+          if (stream && first?.length) part({ more:true, raw:'chunk', _rawBytes:first });
         };
         if (!bufferBeforeStream && !orbPending) beginResponse(bytes);
         if (!bytes && !streams && !partial && !orbPending && response.stream?.body?.takeWhole) {
@@ -2632,7 +2657,7 @@ export class PageNetwork {
               }
               if (streams && !bufferBeforeStream) {
                 if (!quietSW && page._netState !== '') this._emitDataReceived(page, id, chunk.length, 0);
-                if (!opaqueFetch) part({ more: true, chunk: Buffer.from(chunk).toString('latin1') });
+                if (!opaqueFetch) part({ more: true, raw: 'chunk', _rawBytes: Buffer.from(chunk) });
                 if (kind === 'eventsource') continue;
               }
               size += chunk.length;
@@ -3466,7 +3491,7 @@ export class PageNetwork {
       }
       bodyText = s;
     } else {
-      bodyText = textOf(bytes, { type: contentType, kind, label: undefined, fallback: frame.charset });
+      try { bodyText = textOf(bytes, { type: contentType, kind, label: undefined, fallback: frame.charset }); } catch { return false; } // the slow way answers with the error
     }
     const id = (this._idPrefix || (this._idPrefix = page.id + '.')) + (++this._nextId);
     const netState = page._netState;
@@ -4026,7 +4051,7 @@ export class PageNetwork {
       }
       bodyText = s;
     } else {
-      bodyText = textOf(bytes, { type: prevMeta.contentType, kind, label: undefined, fallback: frame.charset });
+      try { bodyText = textOf(bytes, { type: prevMeta.contentType, kind, label: undefined, fallback: frame.charset }); } catch { return false; } // the slow way answers with the error
     }
     const nowMs = Date.now();
     const pNow = _perfIsDateNow ? nowMs : performance.now();
@@ -4178,7 +4203,7 @@ export class PageNetwork {
     const hops = o.policed ? [] : undefined;
     const r = response || await this.load(frame, { ...o, control: abort, part, sourceSite, asker, hops, follow:hops && follow, required:undefined,
       navigation:undefined, loaderId:undefined, requestId:undefined, referer:undefined, bypassWorkers:undefined, // the host's own
-      body: o.body && Buffer.from(o.body, 'latin1') });
+      body: o.body instanceof Buffer ? o.body : o.body && Buffer.from(o.body, 'latin1') });
     return this._finishLoadForPage(frame, o, r, allowCachedBody, hops);
   }
   _finishLoadForPage(frame, o, r, allowCachedBody, hops) {
@@ -4200,14 +4225,31 @@ export class PageNetwork {
       if (r.bytes?._initialRaw) r.bytes.dropInitialRaw();
       return { ...out, headers: [] }; // only fills the cache
     }
-    if (o.kind === 'image') {
-      out.mime = r.mime;
-      [out.width, out.height] = imageSize(r.bytes, r.mime);
-    }
     const isBin = o.kind === 'fetch' || o.kind === 'xhr' || o.kind === 'image' || o.kind === 'font' || (o.kind === 'module' && r.mime === 'application/wasm');
-    if (allowCachedBody && r.bytes.length >= 256 && typeof Process !== 'undefined' && Process.cacheBody)
-      return this._withCachedBody(frame, o, r, out, isBin);
-    return this._inlineBody(frame, o, r, out, isBin);
+    // Text that can't be read fails its own load. Without an answer the page
+    // would wait for it for ever.
+    try {
+      if (o.kind === 'image') {
+        out.mime = r.mime;
+        [out.width, out.height] = imageSize(r.bytes, r.mime);
+      }
+      if (allowCachedBody && r.bytes.length >= 256 && typeof Process !== 'undefined' && Process.cacheBody)
+        return this._withCachedBody(frame, o, r, out, isBin);
+      if (allowCachedBody && r.bytes.length >= 256 && isBin) return this._rawBody(r, out);
+      return this._inlineBody(frame, o, r, out, isBin);
+    } catch {
+      if (r.bytes?._initialRaw) r.bytes.dropInitialRaw();
+      return { error: 'net::ERR_FAILED', hops, timed: r.timed };
+    }
+  }
+  _rawBody(r, out) {
+    out.raw = 'body';
+    out._rawBytes = r.bytes;
+    if (r.bytes._initialRaw) {
+      void r.bytes.bytes; // read them before they are let go
+      r.bytes.dropInitialRaw();
+    }
+    return out;
   }
   _tryRawBodyHandle(o, r, alwaysUtf8) {
     if (r.bytes._rawHandle > 0) {
@@ -4265,8 +4307,9 @@ export class PageNetwork {
           : Process.cacheBody(r.bytes.bytes, true)) || -1;
         r.bytes._binHandle = h;
       }
+      if (h <= 0) return this._rawBody(r, out);
       if (r.bytes._initialRaw) r.bytes.dropInitialRaw();
-      if (h > 0) return this._attachBinBody(out, h, r.bytes);
+      return this._attachBinBody(out, h, r.bytes);
     } else if (o.kind === 'module' || o.kind === 'worker' || o.kind === 'eventsource' ||
                ((o.kind === 'script' || o.kind === 'stylesheet') && !o.charset && (!frame.charset || frame.charset === 'UTF-8'))) {
       let h = r.bytes._textHandle;

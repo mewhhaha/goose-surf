@@ -870,16 +870,28 @@ const fireDocument = ev => { ev[EV].trusted = true; return dispatch(G, ev, docum
 // Asks for many targets in turn whether anyone would hear an event that is not
 // composed. What was found deaf stays so until a listener runs: call reset().
 const hearing = type => {
-  const deaf = new Set(), as = { type, composed: false }, on = 'on' + type;
+  const as = { type, composed: false }, types = LEGACY[type] ? [type, LEGACY[type]] : [type], on = types.map(k => 'on' + lc(k));
+  // The path out of a shadow tree depends on where it began.
+  const trees = new Map(), timed = TIMED.test(type);
+  let deaf = null, tree;
   const heard = target => {
-    if (K.shadows) return true;
+    // What a <use> shows is on the path of a timed event too.
+    if (K.shadows && timed || svgEvents !== null && svgEvents.has(type)) return true;
+    const root = K.shadows && $.isNode(target) ? $.root(target) : null;
+    if (!deaf || root !== tree) {
+      tree = root;
+      if (!(deaf = trees.get(root))) trees.set(root, deaf = new Set());
+    }
     for (let t = target; t && !deaf.has(t); t = pathParent(t, as, target)) {
-      if (t[LIST]?.get(type)?.length || t[HAND]?.[type] || $.isNode(t) && $.kind(t) === 1 && $.attr(t, on) !== null) return true;
+      const map = t[LIST], hand = t[HAND], el = $.isNode(t) && $.kind(t) === 1;
+      for (let i = 0; i < types.length; i++)
+        // Those on the way here aren't deaf after all.
+        if (map?.get(types[i])?.length || hand?.[types[i]] || el && $.attr(t, on[i]) !== null) { heard.reset(); return true; }
       deaf.add(t);
     }
     return false;
   };
-  heard.reset = () => deaf.clear();
+  heard.reset = () => { deaf = null; trees.clear(); };
   return heard;
 };
 const fireSimple = (target, type, bubbles, cancelable) => fire(target, new Event(type, { bubbles: !!bubbles, cancelable: !!cancelable }));

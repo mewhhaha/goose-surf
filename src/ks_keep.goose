@@ -30,13 +30,21 @@ fn keep_note(es: Es&, n: i64, deep: bool = false) {
     if es.keep_notes.len > 4096 { es.kept_ver = -2; return; }
     es.keep_notes.push(KeepNote { node: n, deep: deep });
 }
+// Node n is new. It may have the place of one that is gone.
+fn keep_listed(es: Es&, n: i64) {
+    if es.kept_full { return; }
+    // Twice, it would be compared with what it is itself. Places that are new to the notes aren't compared.
+    if n < es.kept.len { if es.kept[n].listed { return; } es.kept[n].listed = true; }
+    if es.kept_list.len > es.nodes.len * 2 + 1024 { es.kept_full = true; es.kept_list.clear(); return; }
+    es.kept_list.push(n as i32);
+}
 // The newest version of the document is no different, but for styles.
 fn keep_known(es: Es&) { if es.kept_ver == es.dom_ver - 1 { es.kept_ver = es.dom_ver; } }
 // Nothing on the page goes by more than its own box, for now.
 fn keep_fits(es: const Es&) -> bool {
-    return !es.quirks && !es.doc_quirks && !es.print && !es.paginating && !es.has_math && !lay_has_ruby && !es.has_emphasis &&
+    return !es.print && !es.paginating && !es.has_math && !lay_has_ruby && !es.has_emphasis &&
         !es.any_letter && pe_line < 0 && es.vts.len == 0 && es.vt_caps.count == 0 && !es.cvd_on &&
-        !es.svg_has_foreign && !es.has_intrinsic_sizes && es.remembered_sizes.len == 0 && !es.any_parts && !es.cq_used &&
+        !es.svg_has_foreign && !es.any_parts && !es.cq_used &&
         !es.has_anchor_names && es.shape_pics.len == 0 && es.subs.len == 0 && es.anchor_uses.len == 0 && es.try_pending.len == 0 &&
         !es.has_fit && !es.has_text_trim && !es.has_initial && es.col_runs.len == 0 && !es.framed_sizes &&
         !es.realms[es.shown].frame_hidden && !es.realms[es.shown].layout_off;
@@ -52,7 +60,7 @@ fn keep_worn(es: const Es&) -> bool {
 }
 // Can this layout keep anything? Then it knows what has changed.
 fn keep_begin(es: Es&) -> bool {
-    let can = es.kept_ok && es.kept_ver == es.dom_ver && es.layout_ver >= 0 && es.kept_doc == es.doc && es.kept_shown == es.shown &&
+    let can = es.kept_ok && !es.kept_full && es.kept_ver == es.dom_ver && es.layout_ver >= 0 && es.kept_doc == es.doc && es.kept_shown == es.shown &&
         es.kept_vw == es.vw && es.kept_vh == es.vh && es.root_box >= 0 && keep_fits(es) && !keep_worn(es);
     es.keeping = false;
     es.kept_ok = false;
@@ -61,18 +69,24 @@ fn keep_begin(es: Es&) -> bool {
     es.keep_dirty.clear();
     let had = es.kept.len;
     es.kept.resize(es.nodes.len, KeptNode {});
-    for n in es.nodes.len {
-        let d = es.nodes[n];
+    es.svg_has_foreign = false; es.svg_has_blend = false;
+    let restyled = es.restyled;
+    for i in es.kept_list.len {
+        let n: i64 = es.kept_list[i];
+        if !restyled && n < had && node_plain(es.nodes[n], es.kept[n]) { continue; }
+        svg_look(es, n);
         let k = es.kept[n];
-        let same = n < had && (if es.restyled { style_same(es, k.style, d.style) } else { d.style == k.style });
-        if same && d.data == k.data && d.child_ver == k.kids { es.kept[n].style = d.style; continue; }
-        es.kept[n].style = d.style; es.kept[n].data = d.data; es.kept[n].kids = d.child_ver;
-        if n >= had || d.kind == 0 { continue; }
-        keep_mark(es, n, if same { DIRT_OWN } else { style_reach(es, k.style, d.style) });
+        let st = es.nodes[n].style;
+        let same = n < had && (if es.restyled { style_same(es, k.style, st) } else { st == k.style });
+        if same && es.nodes[n].data == k.data && es.nodes[n].child_ver == k.kids { if st != k.style { es.kept[n].style = st; } continue; }
+        es.kept[n].style = st; es.kept[n].data = es.nodes[n].data; es.kept[n].kids = es.nodes[n].child_ver; es.kept[n].listed = true;
+        if n >= had || es.nodes[n].kind == 0 { continue; }
+        keep_mark(es, n, if same { DIRT_OWN } else { style_reach(es, k.style, st) });
     }
     if es.restyled { boxes_restyle(es); old_styles_free(es); }
     for k in es.keep_notes { if k.node < es.nodes.len { keep_mark(es, k.node, if k.deep { DIRT_DEEP } else { DIRT_OWN }); } }
     es.keep_notes.clear();
+    keep_skipped(es, true);
     // What is in the top layer is found on the way through what it is in.
     for t in es.tops { keep_mark(es, t, DIRT_OWN); }
     es.keeping = true;
@@ -84,6 +98,47 @@ fn keep_begin(es: Es&) -> bool {
     es.lay_pass0 = es.lay_memos.len;
     es.wide_pass0 = es.wide_memos.len;
     return true;
+}
+// Is this node as it was, and nothing that has to be looked at anyway?
+fn node_plain(d: const DNode&, k: const KeptNode&) -> bool { return d.style == k.style && d.data == k.data && d.child_ver == k.kids && d.ns != 1; }
+// Nothing stays. Take the notes for the next layout on the way.
+fn keep_fresh(es: Es&) {
+    es.svg_has_foreign = false; es.svg_has_blend = false;
+    es.keep_dirty.clear();
+    es.kept.resize(es.nodes.len, KeptNode {});
+    es.kept_list.clear();
+    es.kept_full = false;
+    for n in es.nodes.len {
+        if es.nodes[n].kind == 0 { es.kept[n] = KeptNode {}; continue; }
+        es.kept_list.push(n as i32);
+        es.nodes[n].box = -1;
+        svg_look(es, n);
+        es.kept[n] = KeptNode { style: es.nodes[n].style, data: es.nodes[n].data, kids: es.nodes[n].child_ver, listed: true };
+    }
+}
+fn svg_look(es: Es&, n: i64) {
+    if es.nodes[n].ns != 1 || es.nodes[n].kind != NK_ELEMENT { return; }
+    if svg_is(es, n, "foreignObject") { es.svg_has_foreign = true; }
+    let st = es.nodes[n].style;
+    if st >= 0 && st < es.styles.len && s_kw(es, st, X_MIX_BLEND_MODE) != W_NORMAL { es.svg_has_blend = true; }
+}
+// What is far off has another size once it is skipped, and again when it is
+// near, though neither its style nor what is in it is different. A ::before
+// goes by what is known of its element, so that need not be skipped itself.
+fn keep_skipped(es: Es&, mark: bool) {
+    for i in es.remembered_sizes.len {
+        let entry = es.remembered_sizes[i];
+        let n = entry.node;
+        if entry.doc != es.doc || n >= es.nodes.len || remembered_index(es, n) != i { continue; }
+        let laid: i8 = if entry.offscreen && !auto_relevant(es, i) { 1 } else { 0 };
+        if mark {
+            if laid != entry.laid || laid == 1 && (entry.inline_size != entry.laid_inline || entry.block_size != entry.laid_block) { keep_mark(es, n, DIRT_OWN); }
+        } else {
+            es.remembered_sizes[i].laid = laid;
+            es.remembered_sizes[i].laid_inline = entry.inline_size;
+            es.remembered_sizes[i].laid_block = entry.block_size;
+        }
+    }
 }
 // What of n is made of more than its children, so that they can't stay either.
 fn keep_whole(es: const Es&, n: i64) -> bool {
@@ -336,7 +391,8 @@ fn keep_sweep(es: Es&) -> bool {
     es.keep_live.resize(es.boxes.len, false);
     let pseudo = es.pseudo_boxes.count > 0;
     es.pseudo_boxes.clear();
-    keep_reach(es, es.root_box, pseudo);
+    // Room for what is gone is only worth its place while much is left.
+    es.kept_boxes = min(es.kept_boxes, keep_reach(es, es.root_box, pseudo));
     for b in es.keep_from {
         if es.keep_live[b] { continue; }
         // Text that makes no line has a box beside the tree.
@@ -373,11 +429,13 @@ fn keep_not(es: Es&) {
     es.keep_rest = 16;
     es.layout_ver = -1;
 }
-recursive fn keep_reach(es: Es&, b: i64, pseudo: bool) {
+recursive fn keep_reach(es: Es&, b: i64, pseudo: bool) -> i64 {
     es.keep_live[b] = true;
     if pseudo { keep_pseudo(es, b); }
+    var count = 1;
     var c: i64 = es.boxes[b].first;
-    while c >= 0 { keep_reach(es, c, pseudo); c = es.boxes[c].next; }
+    while c >= 0 { count += keep_reach(es, c, pseudo); c = es.boxes[c].next; }
+    return count;
 }
 // The boxes of pseudo-elements are found by their style, which can have another
 // number now, or be that of a box that is gone.
@@ -418,17 +476,17 @@ fn keep_end(es: Es&) {
     es.kept_vw = es.vw;
     es.kept_vh = es.vh;
     es.kept_ok = es.storing && keep_fits(es) && !es.keep_cols;
-    if !es.kept_ok { es.keeping = false; return; }
+    // Something here, such as ruby, showed only while it was laid out. It will next time too.
+    if es.storing && !es.kept_ok { es.keep_rest = 4; }
+    if !es.kept_ok { es.keeping = false; es.kept_full = true; es.kept_list.clear(); return; }
     if !es.keeping {
-        es.kept.clear();
-        for n in es.nodes.len { let d = es.nodes[n]; es.kept.push(KeptNode { style: d.style, data: d.data, kids: d.child_ver }); }
-        es.keep_dirty.clear();
         es.kept_boxes = es.boxes.len;
         es.kept_memos = es.lay_memos.len + es.wide_memos.len;
         es.kept_side = keep_side(es);
     }
     es.keeping = false;
     es.kept_ver = es.dom_ver;
+    keep_skipped(es, false);
 }
 // Is what this layout finds out worth storing? While a window is resized it
 // would only be thrown away.

@@ -99,6 +99,7 @@ K.advanceScrolls = time => {
       continue;
     }
     const progress = (time - (job.start ??= time)) / job.duration;
+    job.seen = time;
     if (progress <= 0) continue;
     const k = scrollCurve(progress);
     const x = progress >= 1 ? job.x : Math.round(job.left + job.dx * k);
@@ -142,8 +143,12 @@ K.scroll = (n, x, y, gesture, behavior = 'instant', way = SNAP_TO, axes = 3, by 
       // Repeating the destination replaces the promise but keeps the
       // animation clock running, even if requests arrive every frame.
       // Measured at 60 Hz, a 1000px move takes about 32 frames.
+      // Another one takes over where the last frame left the old one, or
+      // a new destination in every frame would never get anywhere. What a
+      // busy page missed since then is not made up for.
       const job = active && active.x === x && active.y === y ? active :
-        {left,top,x,y,dx,dy,duration:Math.min(1500,Math.sqrt(distance)*1000/60)};
+        {left,top,x,y,dx,dy,duration:Math.min(1500,Math.sqrt(distance)*1000/60),
+          start:active?.seen && Math.max(active.seen,K.now()-1000/60)};
       job.promise = new Promise(resolve => { job.resolve = resolve; });
       scrollMotions.set(t,job);
       $.snapHold(t, true);
@@ -684,7 +689,7 @@ K.click = (target, ev, trusted, onLabel = false) => {
   let undo = null;
   if (t === 'checkbox' || t === 'radio') {
     if (trusted && $.disabled(a)) return send();
-    const before = a.checked, ind = a.indeterminate, prev = t === 'radio' ? radioGroup(a).find(r => r.checked) : null;
+    const before = a.checked, ind = a.indeterminate, prev = t === 'radio' ? chosenRadios(a)[0] : null;
     if (t === 'checkbox') { userSets(a, 'checked', !before); userSets(a, 'indeterminate', false); } else userSets(a, 'checked', true);
     undo = () => { userSets(a, 'checked', before); userSets(a, 'indeterminate', ind); if (prev) userSets(prev, 'checked', true); };
     if (!send()) { undo(); return false; }

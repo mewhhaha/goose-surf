@@ -363,7 +363,7 @@ fn next_hearer(es: Es&, path: i64, from: i64, step: i64, listeners: i64, handler
 // Whether what a native answers depends on the document shown.
 fn about_document(id: i64) -> bool {
     return ((id >= 1684 && id <= 1688) || (id >= 1690 && id <= 1695) || id == 1674 || id == 1677 || id == 1678 || id >= 1656 && id <= 1668 || (id >= 1716 && id <= 1719 || id >= 1721 && id <= 1723) || id == 1725) || (id >= 1450 && id <= 1461) || (id >= 1475 && id <= 1479) || (id >= 1423 && id <= 1425) || id == 1435 || id == 1436 || (id >= 1444 && id <= 1448) || id == 1485 || id == 1495 || id == 1525 || id == 1526 || id == 1527 || id == 1529 || id == 1515 || id == 1565 || id == 1567 || id == 1572 || id == 1575 || id == 1609 || id == 1618 || id == 1619 || id == 1620 || id == 1622 || id == 1656 || id == 1702 ||
-        id == 1740 || id == 1850;
+        id == 1740 || id == 1810 || id == 1850;
 }
 var any_node_listeners_ever: bool = false;
 var html_proto_gen: i64 = 0;
@@ -580,6 +580,7 @@ fn native_bytes_install(es: Es&, o: i64) {
     web_fn(es, o, "fontWants", 1575);
     web_fn(es, o, "zoom", 1576);
     web_fn(es, o, "offsetSkip", 1740);
+    web_fn(es, o, "holdDrawing", 1810);
     web_fn(es, o, "bitmap", 1530);
     web_fn(es, o, "draw", 1531);
     web_fn(es, o, "strokePath", 1532);
@@ -2511,7 +2512,7 @@ fn native_text_inputs(es: Es&, id: i64, ab: i64, argc: i64) {
         1543, 1556, 1557, 1558 => { return; }, // Wasm instance and memory owners are traced objects, never raw strings
         1450, 1451, 1454, 1455, 1458, 1529, 1850 => { return; }, // geometry and text reads
         1579, 1582, 1587, 1588, 1590, 1591, 1592, 1593, 1596, 1599, 1600, 1612, 1626, 1627, 1628, 1629, 1630, 1631, 1632, 1633, 1634, 1635, 1636, 1637, 1638, 1639, 1654 => { return; }, // append and prelude setup
-        1740 => { return; }, // offsetSkip
+        1740, 1810 => { return; }, // offsetSkip, holdDrawing
         1741, 1742, 1743, 1744 => { return; }, // paths of events, watched nodes
         1750 => { return; }, // looks a name up
         1477 => { return; }, // gc_text traces each active animation overlay
@@ -2788,9 +2789,6 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         return v_int(async_schedule(es, kind) as i64), true;
     }
     if id == 1603 {
-        let r = realm_now(es);
-        let q = if r == es.shown { es.doc_quirks } else { es.realms[r].quirks };
-        if q { return v_bool(true), true; }
         let s = web_str(es, a0);
         let u = str_units(es, s);
         let a = existing_atom(es, u, str_hash_units(u));
@@ -3248,8 +3246,11 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
     if id == 1577 {
         // renderVersion(1 of any document, 2 with scrolling too): what depends on
         // where things are also changes when anything is scrolled. 3: do styles
-        // depend on how big containers are?
+        // depend on how big containers are? 4: like 2, and it changes with each
+        // layout too, as a picture that arrives asks for one without a
+        // change to the document. -1 while a layout is due.
         if a0.k == VK_NUM && a0.n == 3.0 { return v_bool(es.cq_used), true; }
+        if a0.k == VK_NUM && a0.n == 4.0 { return v_int(laid_version(es)), true; }
         let version = if truthy(es, a0) { es.render_tree } else { es.realms[realm_now(es)].render_ver };
         let moved = if a0.k == VK_NUM && a0.n == 2.0 { es.scroll_seq } else { 0 };
         return v_int(max(es.render_all, version) + moved), true;
@@ -3275,6 +3276,11 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
     if id == 1741 { return event_path(es, node_of(es, a0), truthy(es, arg(es, ab, argc, 1))), true; }
     if id == 1742 { // nextHearer(path, from, step, two symbols): see next_hearer
         return v_int(next_hearer(es, a0.r, arg(es, ab, argc, 1).n as! i64, arg(es, ab, argc, 2).n as! i64, key_sym(arg(es, ab, argc, 3).r), key_sym(arg(es, ab, argc, 4).r))), true;
+    }
+    if id == 1810 { // holdDrawing(on): the document isn't drawn until the style sheets of its head are there
+        es.realms[es.shown].undrawn = if truthy(es, a0) { 1 } else { 2 };
+        if !truthy(es, a0) { touch_shown(es); }
+        return v_undef(), true;
     }
     if id == 1740 { // offsetSkip(element, of): the element, or the first ancestor that could be the offset parent of what is in it
         style_now(es);
@@ -4448,10 +4454,16 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
     }
     if id == 1732 { return v_num(es.form_ver as f64), true; }
     if id == 1733 {
+        // radioGroup(n, whether only the checked ones)
         let n = node_of(es, a0);
+        let checked = truthy(es, a1);
         let l = array_new(es);
         var at = if n < 0 { -1 } else { radio_group(es, n) };
-        while at >= 0 { el_push(es, l, v_node(es, es.radios[at].node)); at = es.radios[at].next; }
+        while at >= 0 {
+            let r = es.radios[at].node;
+            if !checked || (es.nodes[r].state & (NS_CHECKED as u16)) != 0 { el_push(es, l, v_node(es, r)); }
+            at = es.radios[at].next;
+        }
         return v_obj(l), true;
     }
     if id == 1652 {
@@ -4638,7 +4650,7 @@ recursive fn native_host(es: Es&, id: i64, f: i64, this: Val, ab: i64, argc: i64
         return v_node(es, if d < 0 { es.doc } else { d }), true;
     }
     if id == 1438 { return v_bool(node_of(es, a0) >= 0), true; }
-    if id == 1440 { host_post(es, web_str(es, a0), web_str(es, a1)); return v_undef(), true; }
+    if id == 1440 { host_post(es, web_str(es, a0), web_str(es, a1), a2); return v_undef(), true; }
     if id == 1441 {
         // run(source, url, line, notify, host): evaluate as a global script
         let sid = web_str(es, a0);

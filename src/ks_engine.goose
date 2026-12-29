@@ -12,8 +12,9 @@ import ks_canvas;
 import ks_codec;
 import os;
 
-// Next input line into `line` (plus optional raw UTF-8 body into `raw_body`);
-// lines set aside during a dialog or debugger pause come first.
+// Next input line into `line` (plus an optional raw body into `raw_body`);
+// lines set aside during a dialog or debugger pause come first. A body that
+// is cut short ends the input.
 fn next_line(es: Es&, line: u8[>..]&, raw_body: u8[>..]&) -> bool {
     ks_linux::discard(line[..]);
     ks_linux::discard(raw_body[..]);
@@ -27,9 +28,8 @@ fn next_line(es: Es&, line: u8[>..]&, raw_body: u8[>..]&) -> bool {
         if bytes_start(line[..], "#B ") || bytes_start(line[..], "#E ") {
             let blen = parse_raw_prefix_len(line[..]);
             if blen < 0 || blen > es.inq.len - consume { return false; }
-            let end_b = consume + blen;
-            if end_b > consume { raw_body.append(es.inq[consume..end_b]); }
-            consume = end_b;
+            raw_body.append(es.inq[consume..consume + blen]);
+            consume += blen;
         }
         var w: i64 = 0;
         for i in consume..es.inq.len { es.inq[w] = es.inq[i]; w += 1; }
@@ -410,10 +410,19 @@ recursive fn handle(es: Es&, line: const u8[:], raw_body: const u8[:]) -> bool {
     if is_raw {
         let rv = param(es, msg, "r");
         if rv.k == VK_OBJ {
+            // `raw` names the property whose bytes these are, one unit each.
+            // Without it they are the text of the body. With `buffer` it
+            // gets an ArrayBuffer.
+            let field = param_str(es, rv, "raw");
+            let buffer = field >= 0 && param(es, rv, "buffer").k == VK_BOOL;
             var body_id: i64 = A_EMPTY;
-            if raw_body.len > 0 {
+            if raw_body.len > 0 && !buffer {
                 let ustart = es.units.len;
-                utf8_to_units(es.units, raw_body);
+                if field >= 0 {
+                    es.units.resize(ustart + raw_body.len, 0);
+                    let units = es.units[ustart..ustart + raw_body.len];
+                    for b, i in raw_body { units[i] = b as u16; }
+                } else { utf8_to_units(es.units, raw_body); }
                 let out_len = es.units.len - ustart;
                 if out_len > 128 && !es.gc_host {
                     if es.wire_ids.len == 0 { es.wire_ids.resize(256, -1); }
@@ -430,7 +439,15 @@ recursive fn handle(es: Es&, line: const u8[:], raw_body: const u8[:]) -> bool {
                     body_id = js_tail(es, ustart);
                 }
             }
-            put_prop(es, rv.r, atom(es, "body"), v_str(body_id), PF_DEFAULT);
+            let name = if field >= 0 { intern(es, field) } else { atom(es, "body") };
+            var got = v_str(body_id);
+            if buffer {
+                let o = buffer_new(es, 0, js_intrinsic(es, P_OBJECT));
+                es.objs[o].b = raw_body.len;
+                es.bytes.append(raw_body);
+                got = v_obj(o);
+            }
+            put_prop(es, rv.r, name, got, PF_DEFAULT);
         }
     }
     let t = param_str(es, msg, "t");
