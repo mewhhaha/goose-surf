@@ -68,6 +68,7 @@ export class PageSocket {
   }
   #emit(name, params) { this.#page.emit('Network', 'Network.webSocket' + name, { requestId: this.#id, ...params }); }
   #frame(way, text, data) {
+    if (this.#page._netState === '') return; // nobody hears it, and base64 of a large message is slow
     this.#emit('Frame' + way, { timestamp: now(), response: { opcode: text ? 1 : 2, mask: way === 'Sent', payloadData: text ? data : Buffer.from(data).toString('base64') } });
   }
   #fail(text) {
