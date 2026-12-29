@@ -381,7 +381,11 @@ fn advance_dom_ver_inert(es: Es&) {
 }
 // All mutations affect live DOM collections. Only a connected tree needs
 // rendering, and only the document currently shown can use partial styles.
-fn touch_node(es: Es&, n: i64) -> bool {
+fn touch_node(es: Es&, n: i64) -> bool { return touch_in(es, n, SHADOW_ALL); }
+const SHADOW_ALL: i64 = 0;   // a change in a shadow tree has everything styled again
+const SHADOW_ALONE: i64 = 1; // not if it stays among the elements of that tree
+const SHADOW_SHEETS: i64 = 2; // style_sheets finds what else it concerns
+fn touch_in(es: Es&, n: i64, shadow: i64) -> bool {
     let root = node_root(es, n);
     var doc = root;
     while nd_host(es, doc) >= 0 { doc = node_root(es, nd_host(es, doc)); }
@@ -397,8 +401,20 @@ fn touch_node(es: Es&, n: i64) -> bool {
     }
     if doc != es.doc { return false; }
     if es.sd_full && es.realms.len == 1 { es.render_all = es.dom_ver; return false; }
-    if root != doc { es.sd_full = true; }
+    if root != doc {
+        es.layout_struct_dirty = true;
+        if shadow == SHADOW_ALL || shadow == SHADOW_ALONE && (es.sx_has > 0 || es.sx_auto_dir || shadow_slots(es, root)) { es.sd_full = true; }
+    }
     return !es.sd_full;
+}
+// Can anything outside of the shadow tree of root inherit from what is in it?
+fn shadow_slots(es: const Es&, root: i64) -> bool {
+    var host = nd_host(es, root);
+    while host >= 0 {
+        if es.nodes[host].first >= 0 { return true; }
+        host = nd_host(es, node_root(es, host));
+    }
+    return false;
 }
 // A change whose effect may extend anywhere in the node's document.
 fn touch_document(es: Es&, n: i64) {
@@ -408,7 +424,19 @@ fn touch_document(es: Es&, n: i64) {
 // The style sheet of element n changed, or those that the root n adopted.
 fn touch_sheets(es: Es&, n: i64) {
     es.use_ver += 1;
-    if touch_node(es, n) { es.sheets_dirty = true; }
+    if touch_in(es, n, SHADOW_SHEETS) { es.sheets_dirty = true; }
+}
+// Element n comes into the top layer or leaves it, or is a popover or modal
+// from now on, or no longer.
+fn touch_top(es: Es&, n: i64) {
+    es.use_ver += 1;
+    if !node_connected(es, n) { touch_shown_inc(es); es.layout_struct_dirty = true; return; }
+    if !touch_in(es, n, SHADOW_ALONE) { return; }
+    if es.any_parts || es.vts.len > 0 || es.nodes[n].parent == es.doc ||
+       es.sx_has > 0 && (es.has_any || es.has_state || es.has_gate_any || es.has_gate_state || (es.has_gate_mask & 8) != 0) { es.sd_full = true; return; }
+    es.layout_struct_dirty = true;
+    style_mark(es, n);
+    style_siblings(es, n);
 }
 // Node n is to be painted again: styles and layout go by nothing that changed.
 fn touch_paint(es: Es&, n: i64) {
@@ -711,7 +739,7 @@ fn str_atom_hits_bloom256(es: const Es&, v: i64, bloom: const u64[:]) -> bool {
     return a >= 0 && bloom256_has(bloom, a);
 }
 fn mark_attr_change(es: Es&, n: i64, name: i64, was: i64, now: i64) {
-    if !touch_node(es, n) { return; }
+    if !touch_in(es, n, SHADOW_ALONE) { return; }
     let k = es.nodes[n].name;
     let p = es.nodes[n].parent;
     if es.sx_has > 0 {
@@ -899,7 +927,7 @@ fn touch_tree(es: Es&, parent: i64, n: i64, gone: bool) {
     }
     es.layout_struct_dirty = true;
     let clean = es.layout_ver >= es.render_tree && es.layout_ver >= es.render_all;
-    if !touch_node(es, parent) { return; }
+    if !touch_in(es, parent, SHADOW_ALONE) { return; }
     if es.sx_auto_dir { touch_direction(es, parent); }
     if es.nodes[n].kind == NK_ELEMENT { mark_controls_moved(es, parent, n); }
     if es.sx_has > 0 && es.nodes[n].kind == NK_ELEMENT {
@@ -916,7 +944,7 @@ fn touch_tree(es: Es&, parent: i64, n: i64, gone: bool) {
     }
     let says = styles_doc(es, n);
     if says == 1 || es.nodes[parent].name == A_STYLE { es.sheets_dirty = true; }
-    if es.nodes[parent].kind != NK_ELEMENT || nd_shadow(es, parent) >= 0 || says == 2 || es.nodes[parent].name == A_TEXTAREA || es.nodes[parent].name == A_HTML && es.nodes[n].kind != NK_ELEMENT { es.sd_full = true; return; }
+    if es.nodes[parent].kind != NK_ELEMENT && nd_host(es, parent) < 0 || nd_shadow(es, parent) >= 0 || says == 2 || es.nodes[parent].name == A_TEXTAREA || es.nodes[parent].name == A_HTML && es.nodes[n].kind != NK_ELEMENT { es.sd_full = true; return; }
     if es.nodes[n].name == A_SUMMARY && is_details(es, parent) { style_mark(es, parent); }
     if !gone { style_mark(es, n); }
     if es.nodes[n].kind != NK_ELEMENT {
@@ -999,11 +1027,11 @@ fn change_text(es: Es&, n: i64, data: i64) {
         if r >= 0 { dom_mut_push(es, r, 5, -1, n, -1, -1, data); }
     }
     let p = es.nodes[n].parent;
-    if !touch_node(es, n) || p < 0 { return; }
+    if !touch_in(es, n, SHADOW_ALONE) || p < 0 { return; }
     es.layout_struct_dirty = true;
     if es.sx_auto_dir { touch_direction(es, p); }
     let empty_flip = (es.strs[old].len == 0) != (es.strs[data].len == 0);
-    if (empty_flip && es.sx_has > 0 && (es.has_struct || es.has_any || (has_gate_active(es) && (es.has_gate_struct || es.has_gate_any)))) || es.nodes[p].kind != NK_ELEMENT || es.nodes[p].name == A_TEXTAREA { es.sd_full = true; return; }
+    if (empty_flip && es.sx_has > 0 && (es.has_struct || es.has_any || (has_gate_active(es) && (es.has_gate_struct || es.has_gate_any)))) || es.nodes[p].kind != NK_ELEMENT && nd_host(es, p) < 0 || es.nodes[p].name == A_TEXTAREA { es.sd_full = true; return; }
     if es.nodes[p].name == A_STYLE { es.sheets_dirty = true; }
     if empty_flip { touch_empty(es, p); }
     if es.layout_ver == es.dom_ver - 1 && es.nodes[n].kind == NK_TEXT && es.nodes[n].prev < 0 && es.nodes[n].next < 0 {

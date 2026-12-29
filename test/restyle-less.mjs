@@ -49,6 +49,15 @@ const cost = async page => {
       e.attachShadow({mode: 'open'}).innerHTML = '<style>b { color: red }</style><b>name</b>';
       return document.body.appendChild(e);
     }, out);
+    const root = put(document.body, 'div')().attachShadow({mode: 'open'});
+    root.innerHTML = '<i>name</i>';
+    time('child in a component', put(root, 'b'), out);
+    time('class in a component', i => { root.firstElementChild.className = 'c' + i; });
+    time('attachShadow', () => { const e = document.body.appendChild(document.createElement('div')); getComputedStyle(e).color; e.attachShadow({mode: 'open'}); return e; }, out);
+    const pop = put(document.body, 'div')();
+    pop.popover = 'manual';
+    pop.showPopover();
+    time('hidePopover', () => pop.hidePopover(), () => pop.showPopover());
     return tests;
   });
   for (const [what, ms] of Object.entries(times)) if (what !== 'everything') {
@@ -140,6 +149,73 @@ const STEPS = {
     getComputedStyle(p).width;
     sheet.replaceSync('slot { font-size: 30px; --x: 1 }');
   },
+  'inside a component': () => {
+    const e = document.body.appendChild(document.createElement('div')), root = e.attachShadow({mode: 'open'});
+    root.innerHTML = '<style>.x + i { color: red } .x b { width: 9px; display: block } b:last-child { font-size: 30px } u:empty { width: 7px; display: block }</style><p><b>x</b></p><i>y</i><u></u>';
+    const [p, i, u] = root.querySelectorAll('p, i, u');
+    getComputedStyle(i).color;
+    p.className = 'x';
+    getComputedStyle(i).color;
+    u.append('text');
+    getComputedStyle(u).width;
+    p.append(document.createElement('b'));
+    getComputedStyle(i).color;
+    root.prepend(document.createElement('b'), 'text');
+  },
+  'slot in a component': () => {
+    const e = document.createElement('div'), p = document.querySelector('.d'), root = e.attachShadow({mode: 'open'});
+    root.innerHTML = '<style>.x { color: red; font-size: 30px } .y ::slotted(p) { width: 9px }</style><section><slot></slot></section>';
+    p.replaceWith(e);
+    e.append(p);
+    getComputedStyle(p).width;
+    root.querySelector('section').className = 'x y';
+  },
+  'part of a component': () => {
+    const e = document.body.appendChild(document.createElement('div')), root = e.attachShadow({mode: 'open'});
+    root.innerHTML = '<b>x</b>';
+    document.head.append(Object.assign(document.createElement('style'), {textContent: 'div::part(in) { background-color: red }'}));
+    getComputedStyle(root.firstChild).color;
+    root.firstChild.setAttribute('part', 'in');
+  },
+  'attachShadow': () => {
+    const [e, other] = Array.from({length: 2}, () => document.querySelector('#a').appendChild(document.createElement('span')));
+    document.head.append(Object.assign(document.createElement('style'), {textContent: 'span { width: 9px }'}));
+    getComputedStyle(e).color;
+    e.attachShadow({mode: 'open'}).innerHTML = '<style>:host { color: red; display: block }</style><b>x</b>';
+    other.attachShadow({mode: 'open'});
+  },
+  'popover': () => {
+    document.head.append(Object.assign(document.createElement('style'), {textContent: ':popover-open + p { color: red } :popover-open b { width: 9px; display: block } #a:has(:popover-open) { background-color: red }'}));
+    const p = document.querySelector('.b');
+    p.popover = 'manual';
+    getComputedStyle(p).display;
+    p.showPopover();
+    getComputedStyle(p).display;
+    p.hidePopover();
+    getComputedStyle(p).display;
+    p.showPopover();
+  },
+  'popover without :has()': () => {
+    document.head.append(Object.assign(document.createElement('style'), {textContent: ':popover-open + p { color: red } :popover-open b { width: 9px; display: block } ::backdrop { color: red }'}));
+    const p = document.querySelector('.b');
+    p.popover = 'manual';
+    getComputedStyle(p).display;
+    p.showPopover();
+  },
+  'modal dialog': () => {
+    document.head.append(Object.assign(document.createElement('style'), {textContent: ':modal { color: red } :modal ~ ul { width: 90px } dialog:not(:modal) { color: blue }'}));
+    const d = document.createElement('dialog');
+    d.innerHTML = '<b>x</b>';
+    document.querySelector('#a').after(d);
+    d.show();
+    getComputedStyle(d).color;
+    d.close();
+    d.showModal();
+    getComputedStyle(d).color;
+    d.close();
+    getComputedStyle(d).color;
+    d.showModal();
+  },
   'transition': () => {
     document.head.append(Object.assign(document.createElement('style'), {textContent: '.c { transition: color 1000s steps(2, start); color: rgb(103, 0, 0) }'}));
   },
@@ -159,7 +235,7 @@ const styles = async page => {
     await page.setContent('<!doctype html>' + PAGE);
     const {changed, wrong} = await page.evaluate(async source => {
       const all = root => [...root.querySelectorAll('*')].flatMap(e => [e, ...(e.shadowRoot ? all(e.shadowRoot) : [])]);
-      const read = () => new Map(all(document).flatMap(e => [null, '::before', '::after', '::marker', '::first-line'].map(pseudo => {
+      const read = () => new Map(all(document).flatMap(e => [null, '::before', '::after', '::marker', '::first-line', '::backdrop'].map(pseudo => {
         const s = getComputedStyle(e, pseudo), size = e.getBoundingClientRect();
         return [(e.id || e.localName) + (e.className && '.' + e.className) + (pseudo || ''),
           ['color', 'background-color', 'font-size', 'width', 'display', 'content', '--x', '--y', 'translate', 'caret-color', 'animation-name', 'list-style-type', 'text-decoration-line', 'border-top-width'].map(p => p + ': ' + s.getPropertyValue(p)).join('; ') + `; ${size.width} x ${size.height}`];

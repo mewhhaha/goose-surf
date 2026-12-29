@@ -7037,6 +7037,7 @@ fn style_partial(es: Es&, layout_synced: bool) {
     po_need_place = false;
     po_need_list = false;
     po_len = 0;
+    if es.flow_ver == es.dom_ver && nd_host(es, node_root(es, es.flow_node)) >= 0 { es.flow_ver = -1; }
     // A sole text edit can leave every computed style intact.
     let same = es.flow_ver == es.dom_ver && es.flow_edit > 0 && es.sd_nodes.len == 0;
     if !same {
